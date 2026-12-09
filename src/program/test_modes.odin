@@ -1853,6 +1853,719 @@ when NEWTPAD_TESTS {
 		mode_done("selalltest", bad)
 	}
 
+	// --- `newtpad mruclosetest` -- closing a tab never spawns an untitled one ---
+	//
+	// Audit 2026-12-09, 08-01 (known bug #3): relaunch with three restored tabs,
+	// Ctrl+W the active one, and an "untitled" tab appeared -- and came straight
+	// back on every Ctrl+W after that. session_restore app_add-ed every tab but
+	// activated only one, so the MRU held one slot; app_close treated "the MRU is
+	// empty" as "the strip is empty" and opened a scratch with N-1 tabs still live.
+	//
+	// The fixture is built the way the bug needs it: a session RESTORED, with no
+	// tab activated by hand. Every earlier tab test activated each tab itself
+	// (the tab context menu's fixture even said so, and called the respawn an
+	// artefact of the fixture), which is exactly why none of them could see it.
+	//
+	// Part 2 drives app_close's own fallback with the MRU deliberately starved,
+	// so the fix is covered on both sides: restore seeding the MRU, and close
+	// never trusting the MRU to describe the strip.
+	// Part 3 of mruclosetest, in its own proc so the mode never holds two Apps
+	// in one frame. A restored session has no recency to replay, so restore
+	// invents one: distance from the active tab, right neighbour first. The
+	// first version used display order, so closing tab 7 of 10 after a relaunch
+	// jumped to tab 1 (whole-branch review, 2026-12-09). Five tabs, the middle
+	// one in front: the MRU must be exactly [2, 3, 1, 4, 0] and successive
+	// closes must walk it in that order.
+	@(private = "file")
+	mru_close_distance_part :: proc(bad: ^int) {
+		fmt.println("-- the restored MRU is ordered by distance from the active tab --")
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		paths: [5]string
+		for i in 0 ..< 5 {
+			paths[i] = fmt.tprintf("%s%cnewtpad_mrud_%d.txt", tmp, '\\', i)
+			plat.file_write_atomic(paths[i], transmute([]u8)fmt.tprintf("file %d\n", i))
+		}
+		{
+			w: App
+			for p in paths {
+				if fd, ok := doc_open(p); ok {
+					d := new(Document)
+					d^ = fd
+					app_add(&w, d)
+				}
+			}
+			w.active = 2
+			session_save(&w)
+			app_destroy(&w)
+		}
+		b: App
+		defer app_destroy(&b)
+		ok := session_restore(&b)
+		li_chk(bad, ok && app_live_count(&b) == 5, fmt.tprintf("the session restores five tabs (live %d)", app_live_count(&b)))
+		// Slots, by path: restore appends in display order, but ask rather than
+		// assume, so the check is about tabs and not about slot arithmetic.
+		slot_of :: proc(a: ^App, p: string) -> int {
+			for d, s in a.docs {if d != nil && d.path == p {return s}}
+			return -1
+		}
+		order := [5]int{2, 3, 1, 4, 0}
+		want: [5]int
+		for i, k in order {want[k] = slot_of(&b, paths[i])}
+		same := len(b.mru) == 5
+		if same {for k in 0 ..< 5 {if b.mru[k] != want[k] {same = false}}}
+		li_chk(bad, same, fmt.tprintf("the MRU is [active, +1, -1, +2, -2] = %v (got %v)", want, b.mru[:]))
+		// The close sequence the order implies, ending in the one legitimate
+		// untitled tab.
+		for i in order[1:] {
+			app_close(&b, b.active)
+			d := app_active(&b)
+			li_chk(bad, d != nil && d.path == paths[i], fmt.tprintf("...closing the active tab goes to file %d (got %q)", i, d.path if d != nil else "<nil>"))
+		}
+		app_close(&b, b.active)
+		d := app_active(&b)
+		li_chk(bad, app_live_count(&b) == 1 && d != nil && d.path == "", "...and closing the last leaves one untitled tab")
+	}
+
+	@(private = "file")
+	mru_close_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("mruclosetest") {
+			// A failure, not a skip: the restore half is the half that matters.
+			li_chk(&bad, false, "NEWTPAD_SESSION_DIR is set, so the session could be written and restored")
+			mode_done("mruclosetest", bad)
+			return
+		}
+		untitled_count :: proc(a: ^App) -> (n: int) {
+			for d in a.docs {if d != nil && d.path == "" {n += 1}}
+			return
+		}
+		is_one_of :: proc(d: ^Document, set: []^Document) -> bool {
+			for s in set {if s == d {return true}}
+			return false
+		}
+
+		// -- 1. a restored session, nothing activated by hand --------------------
+		fmt.println("-- a restored four-tab session --")
+		{
+			tmp := os.get_env("TEMP", context.temp_allocator)
+			paths: [4]string
+			for i in 0 ..< 4 {
+				paths[i] = fmt.tprintf("%s%cnewtpad_mru_%d.txt", tmp, '\\', i)
+				plat.file_write_atomic(paths[i], transmute([]u8)fmt.tprintf("file %d\nsecond line\n", i))
+			}
+			{
+				w: App
+				for p in paths {
+					if fd, ok := doc_open(p); ok {
+						d := new(Document)
+						d^ = fd
+						app_add(&w, d)
+					}
+				}
+				w.active = 2 // the third tab was in front when the session was left
+				session_save(&w)
+				app_destroy(&w)
+			}
+
+			b: App
+			defer app_destroy(&b)
+			ok := session_restore(&b)
+			li_chk(&bad, ok && app_live_count(&b) == 4, fmt.tprintf("the session restores four tabs (ok %v, live %d)", ok, app_live_count(&b)))
+			restored: [4]^Document
+			n := 0
+			for d in b.docs {if d != nil && n < 4 {restored[n] = d;n += 1}}
+			first := app_active(&b)
+			li_chk(&bad, first != nil && first.path == paths[2], "...with the tab that was in front in front again")
+
+			// The MRU names every restored tab, the active one most recent.
+			in_mru := 0
+			for d, s in b.docs {
+				if d == nil {continue}
+				for m in b.mru {if m == s {in_mru += 1;break}}
+			}
+			li_chk(&bad, in_mru == 4 && len(b.mru) == 4, fmt.tprintf("the MRU holds every restored tab, not just the active one (%d of 4, len %d)", in_mru, len(b.mru)))
+			li_chk(&bad, len(b.mru) > 0 && b.mru[0] == b.active, "...with the active tab at its front")
+
+			// THE BUG: close the active tab, the one gesture a relaunch invites.
+			closed := first
+			app_close(&b, b.active)
+			now := app_active(&b)
+			li_chk(&bad, untitled_count(&b) == 0, fmt.tprintf("closing the active restored tab opens NO untitled tab (%d untitled)", untitled_count(&b)))
+			li_chk(&bad, app_live_count(&b) == 3, fmt.tprintf("...the live count drops by exactly one (%d, want 3)", app_live_count(&b)))
+			li_chk(&bad, now != nil && now != closed && is_one_of(now, restored[:]), "...and the tab now in front is one of the restored ones")
+			li_chk(&bad, now != nil && now.idx.th != nil, "...reached through app_activate, so its line index has started")
+
+			// Close them all, one at a time, always the active one. An untitled tab
+			// may appear only when the LAST real tab goes.
+			// Bounded: with the bug present a close never lowers the count, and an
+			// unbounded loop would spin forever instead of failing.
+			for _ in 0 ..< 8 {
+				if app_live_count(&b) <= 1 {break}
+				before := app_live_count(&b)
+				app_close(&b, b.active)
+				ok_step := untitled_count(&b) == 0 && app_live_count(&b) == before - 1
+				li_chk(&bad, ok_step, fmt.tprintf("closing with %d tabs open leaves %d and no untitled (%d untitled)", before, app_live_count(&b), untitled_count(&b)))
+				if !ok_step {break}
+			}
+			last := app_active(&b)
+			app_close(&b, b.active)
+			scratch := app_active(&b)
+			li_chk(&bad, app_live_count(&b) == 1 && untitled_count(&b) == 1, fmt.tprintf("closing the LAST tab leaves exactly one untitled tab (live %d, untitled %d)", app_live_count(&b), untitled_count(&b)))
+			// Not `scratch != last`: the freed box is free to come back from new(),
+			// so comparing against it would be a coin toss rather than a check.
+			li_chk(&bad, scratch != nil && last != nil && scratch.path == "" && scratch.pt.length == 0, "...a fresh empty one, not the closed tab")
+
+			// That untitled tab is an ordinary tab: opening a file and closing the
+			// untitled leaves the file, with nothing respawned in its place.
+			ofile := fmt.tprintf("%s%cnewtpad_mru_open.txt", tmp, '\\')
+			plat.file_write_atomic(ofile, transmute([]u8)string("opened later\n"))
+			li_chk(&bad, app_open_path(&b, ofile), "a file opens beside the untitled tab")
+			for d, s in b.docs {if d == scratch {app_activate(&b, s)}}
+			app_close(&b, b.active)
+			fin := app_active(&b)
+			li_chk(&bad, app_live_count(&b) == 1 && untitled_count(&b) == 0 && fin != nil && fin.path == ofile, fmt.tprintf("...and closing the untitled tab leaves just the file (live %d, untitled %d)", app_live_count(&b), untitled_count(&b)))
+		}
+
+		// -- 2. app_close with a starved MRU -------------------------------------
+		//
+		// Any path that app_adds without activating has the shape restore had. The
+		// close must still find a live tab, by display neighbour, rightward first.
+		fmt.println("-- app_close when the MRU does not describe the strip --")
+		{
+			a: App
+			defer app_destroy(&a)
+			docs: [3]^Document
+			for i in 0 ..< 3 {
+				s := fmt.tprintf("tab %d\n", i)
+				c := make([]u8, len(s))
+				copy(c, transmute([]u8)s)
+				docs[i] = new(Document)
+				// A path, so untitled_count can tell these from a spawned scratch.
+				docs[i]^ = doc_from_content(c, fmt.tprintf("C:\\mru\\tab%d.txt", i), .UTF8)
+				docs[i].modified = false
+				app_add(&a, docs[i])
+			}
+			app_activate(&a, 1) // the MRU is [1]; slots 0 and 2 are live and absent
+			app_close(&a, 1)
+			li_chk(&bad, untitled_count(&a) == 0 && app_live_count(&a) == 2, fmt.tprintf("closing the only MRU tab with two others live opens no untitled tab (live %d, untitled %d)", app_live_count(&a), untitled_count(&a)))
+			li_chk(&bad, a.active == 2 && app_active(&a) == docs[2], fmt.tprintf("...and activates the right-hand neighbour (slot %d, want 2)", a.active))
+			li_chk(&bad, len(a.mru) > 0 && a.mru[0] == 2, "...through app_activate, so it is in the MRU now")
+			app_close(&a, 2)
+			li_chk(&bad, untitled_count(&a) == 0 && a.active == 0 && app_active(&a) == docs[0], fmt.tprintf("with nothing to the right, the left-hand one (slot %d, untitled %d)", a.active, untitled_count(&a)))
+		}
+
+		// -- 3. the restored MRU's ORDER ------------------------------------------
+		mru_close_distance_part(&bad)
+
+		// Leave an empty session behind, as sessiontest does.
+		{
+			empty: App
+			app_new_scratch(&empty)
+			session_save(&empty)
+			app_destroy(&empty)
+		}
+		mode_done("mruclosetest", bad)
+	}
+
+	// --- `newtpad stalefocustest` -- the frame never scrolls a closed document ---
+	//
+	// GitHub issue #1 / audit 2026-12-09 CRASH-01: main.odin captured `doc` once,
+	// the tab strip could free it (a middle-click or the close glyph on the ACTIVE
+	// tab), and the same frame's wheel tick then ran doc_scroll on the freed box --
+	// walking a freed piece tree and writing doc.top into freed memory.
+	//
+	// Driven through the frame's own phases, in the frame's own order: the
+	// capture main makes, frame_tab_strip (the real tabs_hit_test, with a real
+	// layout and a press on the active tab), then frame_wheel with whatever
+	// pointer the frame would hold. POINTER IDENTITY, not content: the freed box
+	// still reads like a document until something reuses it, which is exactly why
+	// the bug survived 23 minutes of use before it crashed. The wheel is only run
+	// when the identity check passes -- running it on the stale pointer would be
+	// the use-after-free itself.
+	// The CALL SITES, which the behavioural half above cannot guard: it drives
+	// frame_tab_strip directly, so main.odin could discard the result
+	// (`_ = frame_tab_strip(...)`, which @(require_results) accepts) or add a
+	// raw command_dispatch to the loop and every assertion above would still
+	// pass. The whole-branch review proved that by doing it. So, as
+	// tablegridtest's srows check does, read main.odin's own text:
+	//
+	//   1. every frame_* phase that can change the active tab is assigned to
+	//      `doc` at every call -- a call not of the form `doc = <phase>(` fails;
+	//   2. the calls those phases wrap (command_dispatch, link_follow,
+	//      tabs_hit_test, tab_detach) appear in CODE only inside their own
+	//      wrapper; palette_execute and history_activate not at all (the loop
+	//      runs them as .Palette_Confirm / .History_Jump). Comments are stripped
+	//      first, so prose may name them freely.
+	//
+	// The allow-list for (2) is the wrapper column of the table below and
+	// nothing else. A new in-frame dispatch site -- the planned context menu is
+	// the next one -- goes through frame_command or this fails.
+	@(private = "file")
+	stale_focus_source_part :: proc(bad: ^int) {
+		fmt.println("-- main.odin: every tab-changing phase hands its document back --")
+		src := #load("main.odin", string)
+		Rule :: struct {
+			call, wrapper: string, // wrapper "" = allowed nowhere in main.odin
+		}
+		rules := [?]Rule {
+			{"command_dispatch(", "frame_command"},
+			{"link_follow(", "frame_link_follow"},
+			{"tabs_hit_test(", "frame_tab_strip"},
+			{"tab_detach(", "frame_tab_strip"},
+			{"palette_execute(", ""},
+			{"history_activate(", ""},
+		}
+		phases := [?]string{"frame_command(", "frame_link_follow(", "frame_tab_strip("}
+		phase_calls, phase_assigned: [len(phases)]int
+		proc_name := ""
+		s := src
+		ln := 0
+		for line in strings.split_lines_iterator(&s) {
+			ln += 1
+			// A top-level declaration names the enclosing proc.
+			if len(line) > 0 && line[0] != '\t' && line[0] != ' ' && line[0] != '/' {
+				if i := strings.index(line, " :: proc"); i > 0 {proc_name = line[:i]}
+			}
+			code := line
+			if i := strings.index(code, "//"); i >= 0 {code = code[:i]}
+			// A call, not a suffix of a longer name: `link_follow(` is inside
+			// `frame_link_follow(`.
+			calls :: proc(code, call: string) -> bool {
+				rest := code
+				for {
+					i := strings.index(rest, call)
+					if i < 0 {return false}
+					if i == 0 {return true}
+					c := rest[i - 1]
+					if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {return true}
+					rest = rest[i + len(call):]
+				}
+			}
+			for r in rules {
+				if !calls(code, r.call) {continue}
+				if r.wrapper != "" && proc_name == r.wrapper {continue}
+				li_chk(bad, false, fmt.tprintf("main.odin:%d calls %s outside %s (in %s): %s", ln, r.call, r.wrapper if r.wrapper != "" else "<nowhere>", proc_name, strings.trim_space(code)))
+			}
+			for p, k in phases {
+				n := strings.count(code, p)
+				if n == 0 {continue}
+				// The declaration line is `name :: proc(`, which does not contain
+				// `name(`, so every hit here is a call.
+				phase_calls[k] += n
+				phase_assigned[k] += strings.count(code, fmt.tprintf("doc = %s", p))
+			}
+		}
+		for p, k in phases {
+			li_chk(bad, phase_calls[k] > 0 && phase_assigned[k] == phase_calls[k], fmt.tprintf("every %s call is `doc = %s...)` (%d of %d)", p, p, phase_assigned[k], phase_calls[k]))
+		}
+		li_chk(bad, strings.count(src, "doc = frame_tab_strip(&app, window, &text)") == 1, "the loop takes its document back from the tab strip exactly once")
+	}
+
+	@(private = "file")
+	stale_focus_test_run :: proc() {
+		bad := 0
+		txt: plat.Text
+		plat.text_load_faces(&txt)
+		px := BASE_PX_96
+		char_w := plat.text_char_width(&txt, px)
+
+		Gesture :: enum {Middle_Click, Close_Glyph}
+		for g in Gesture {
+			fmt.printfln("-- %v on the active tab, with a wheel tick in the same frame --", g)
+			a: App
+			defer app_destroy(&a)
+			a.settings = settings_default()
+			menu_init(&a.menu) // a zero Menu_State reads as a dropdown open, which takes the wheel
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 300 {fmt.sbprintf(&sb, "line %d of a document long enough to scroll\n", i)}
+			body := strings.to_string(sb)
+			docs: [3]^Document
+			for i in 0 ..< 3 {
+				c := make([]u8, len(body))
+				copy(c, transmute([]u8)body)
+				docs[i] = new(Document)
+				docs[i]^ = doc_from_content(c, fmt.tprintf("C:\\stale\\tab%d.txt", i), .UTF8)
+				docs[i].modified = false // clean: a dirty tab raises the discard dialog
+				app_activate(&a, app_add(&a, docs[i]))
+			}
+			// Every tab scrolled well down, so a wheel-up on any of them moves it.
+			mid := len(body) / 2
+			for d in docs {d.top = base.pt_line_start(&d.pt, mid)}
+			app_activate(&a, 2)
+			app_activate(&a, 1) // the middle tab is in front; slot 2 is next in the MRU
+
+			win: plat.Window
+			win.dpi = 96
+			win.width, win.height = 1280, 800
+			L := tabs_layout(&a, &win, &txt, f32(win.width))
+			hit := false
+			for r in L.tabs {
+				if r.slot != 1 || !r.drawn {continue}
+				hit = true
+				switch g {
+				case .Middle_Click:
+					win.mouse_x = i32(r.x + r.w * 0.3)
+					win.mouse_middle_pressed = true
+				case .Close_Glyph:
+					win.mouse_x = i32(r.close_x + 2)
+					win.mouse_pressed, win.mouse_down = true, true
+				}
+			}
+			win.mouse_y = i32(TAB_STRIP_H * 0.5)
+			win.scroll_delta = -3 // the wheel ticked as the button went down
+			li_chk(&bad, hit, "precondition: the active tab is drawn, so the press lands on it")
+			// The tab the close lands on has its find bar open, so its top inset
+			// and therefore its row budget differ from the closed tab's: the
+			// frame's numbers have to be re-taken for it, not carried over.
+			docs[2].find.active = true
+			line_h := line_height(px)
+
+			// The frame, in order.
+			doc := app_active(&a) // main.odin's capture near the top of the loop
+			closed := doc
+			fd: Frame_Doc
+			rows0, _, _, _ := frame_doc_resync(&fd, &a, &txt, &win, doc, line_h, px, char_w)
+			doc = frame_tab_strip(&a, &win, &txt)
+			live := false
+			for d in a.docs {if d != nil && d == doc {live = true}}
+			li_chk(&bad, app_live_count(&a) == 2 && a.docs[1] == nil, fmt.tprintf("the gesture closed the active tab (live %d)", app_live_count(&a)))
+			li_chk(&bad, doc != closed, "the frame no longer holds the closed tab's Document")
+			li_chk(&bad, doc == app_active(&a) && live, "...it holds the live active one, by pointer")
+			if doc != closed && live {
+				// Finding 6 of the whole-branch review: the per-document numbers.
+				rows, drawn, trows, srows := frame_doc_resync(&fd, &a, &txt, &win, doc, line_h, px, char_w)
+				vr := doc.view_rows // before `fresh` below writes it too
+				fresh: Frame_Doc
+				frows, fdrawn, ftrows, fsrows := frame_doc_resync(&fresh, &a, &txt, &win, doc, line_h, px, char_w)
+				li_chk(&bad, frows != rows0, fmt.tprintf("precondition: the two tabs' row budgets differ (%d vs %d)", frows, rows0))
+				li_chk(&bad, rows == frows && drawn == fdrawn && trows == ftrows && srows == fsrows, fmt.tprintf("the resync after the strip re-takes the rows for the NEW active tab (rows %d, want %d)", rows, frows))
+				li_chk(&bad, vr == frows, fmt.tprintf("...and writes its view_rows (%d, want %d)", vr, frows))
+				top_before := doc.top
+				other := docs[0]
+				other_before := other.top
+				frame_wheel(&a, nil, &txt, &win, doc, px, char_w, rows, trows)
+				li_chk(&bad, win.scroll_delta == 0, "the wheel tick was consumed")
+				li_chk(&bad, doc.top < top_before, fmt.tprintf("...by the live active document, which scrolled up (top %d -> %d)", top_before, doc.top))
+				li_chk(&bad, other.top == other_before, "...and by no other document")
+			} else {
+				li_chk(&bad, false, "the wheel would have scrolled a FREED document -- not run, that is the use-after-free")
+			}
+		}
+		stale_focus_source_part(&bad)
+		mode_done("stalefocustest", bad)
+	}
+
+	// --- `newtpad mdseldragtest` -- copying out of the markdown preview ---
+	//
+	// Audit 2026-12-09, known bug #7 (preview half), three findings:
+	//
+	//   MD-01  a mouse drag in the preview died on frame 2. The read-only swallow
+	//          zeroed window.mouse_down -- persistent platform state -- on the press
+	//          frame that started the selection, so the next frame saw the button
+	//          up. Every earlier test ran ONE frame with `down` supplied, so none
+	//          could see the feedback. This drives frame_press_route and
+	//          frame_preview_select frame after frame on ONE Window, moving the
+	//          pointer only while mouse_down is set (WM_MOUSEMOVE's own rule), so
+	//          each frame's swallow is what the next frame starts from.
+	//   MD-02  Ctrl+A, Ctrl+C past ~256 blocks returned a silently truncated copy.
+	//   MD-03  Ctrl+C after a bare click reported "too large for the clipboard".
+	// One frame of the loop's preview-press handling, in the loop's order:
+	// frame_md_sel_settle unconditionally near the top, then -- ONLY under the
+	// loop's content gate -- frame_press_route and frame_preview_select. The
+	// gate is restated here because it is where the latch leak lived: a release
+	// above CHROME_TOP never reached frame_preview_select. The source check in
+	// md_sel_latch_part pins that the loop really calls the settle outside it.
+	//
+	// Returns whether the press is still unconsumed at the end, i.e. whether the
+	// loop's editor branch ("Mouse: press places/extends the caret") would take
+	// it and place a caret from these pixels. Consumes it either way, as the
+	// end of a real frame does.
+	@(private = "file")
+	md_sel_frame :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px, split: f32) -> (editor_gets_press: bool) {
+		frame_md_sel_settle(win, doc)
+		if doc.kind == .Text && win.mouse_y >= i32(CHROME_TOP) {
+			ed_right := doc_editor_right(doc, f32(win.width), split)
+			// The latch built the way the loop builds it (no other drag is live).
+			route := frame_press_route(win, doc, ed_right, Drag_Latches{md_sel = doc.md_sel_drag})
+			frame_preview_select(&h.gfx, &h.text, win, doc, px, split, route)
+		}
+		editor_gets_press = win.mouse_pressed
+		win.mouse_pressed = false
+		return
+	}
+
+	// The md_sel latch has to end with the held button however the button comes
+	// up. Two ways it did not (whole-branch review, 2026-12-09):
+	//
+	//   1. released ABOVE the content area -- frame_preview_select, the only
+	//      thing that cleared it, runs under `mouse_y >= CHROME_TOP` and mouse_y
+	//      freezes where the drag left it;
+	//   2. a tab switch mid-drag -- the frame settles only the tab in front.
+	//
+	// Either way the next press in the preview was NOT swallowed (the latch is
+	// what turns the swallow off), and fell through to the editor branch, which
+	// placed the caret from preview-pane pixels.
+	@(private = "file")
+	md_sel_latch_part :: proc(bad: ^int, h: ^Headless_Gpu, px, W, H: f32) {
+		SPLIT :: f32(0.5)
+		a: App
+		defer app_destroy(&a)
+		a.settings = settings_default()
+		mk :: proc(a: ^App, s, name: string) -> ^Document {
+			c := make([]u8, len(s))
+			copy(c, transmute([]u8)s)
+			d := new(Document)
+			d^ = doc_from_content(c, name, .UTF8)
+			d.modified = false
+			app_activate(a, app_add(a, d))
+			return d
+		}
+		src :=
+			"# Heading\n\n" +
+			"A paragraph with enough words in it to occupy several lines of the measure, so that a probe " +
+			"lands on a glyph wherever it is taken.\n\n" +
+			"A second paragraph, equally long, for the same reason: every press below has to land on " +
+			"something the hit-test can resolve.\n"
+		other := mk(&a, "plain text\n", "other.txt")
+		doc := mk(&a, src, "latch.md")
+		doc.md_mode = .Preview
+		x0, x1, ytop, ybot, box_ok := md_pane_box(doc, W, H, SPLIT)
+		li_chk(bad, box_ok, "the preview pane has a box")
+		if !box_ok {return}
+		// Two points that resolve, found by asking the hit-test.
+		p1, p2 := [2]f32{-1, -1}, [2]f32{-1, -1}
+		for y := ytop; y < ybot && (p1.y < 0 || p2.y < 0); y += 1 {
+			if pos, ok := md_preview_pos_at(&h.gfx, &h.text, doc, px, W, H, SPLIT, x0 + 4, y); ok {
+				if p1.y < 0 && pos.block == strings.index(src, "A paragraph") {p1 = {x0 + 8, y + 3}}
+				if p2.y < 0 && pos.block == strings.index(src, "A second") {p2 = {x0 + (x1 - x0) * 0.4, y + 3}}
+			}
+		}
+		li_chk(bad, p1.y >= 0 && p2.y >= 0, "fixture: both paragraphs are on screen")
+		if p1.y < 0 || p2.y < 0 {return}
+		want2, ok2 := md_preview_pos_at(&h.gfx, &h.text, doc, px, W, H, SPLIT, p2.x, p2.y)
+		li_chk(bad, ok2, "fixture: the second press point resolves")
+
+		win: plat.Window
+		win.dpi = 96
+		win.width, win.height = i32(W), i32(H)
+		press :: proc(w: ^plat.Window, p: [2]f32) {
+			w.mouse_pressed, w.mouse_down, w.mouse_count = true, true, 1
+			w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)
+		}
+		move :: proc(w: ^plat.Window, p: [2]f32) {
+			if w.mouse_down {w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)} // WM_MOUSEMOVE's rule
+		}
+		// After a stranded drag, the press that must still behave: swallowed,
+		// starting a new preview selection at its own point, caret untouched.
+		second_press :: proc(bad: ^int, h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px: f32, p: [2]f32, want: Md_Pos, label: string) {
+			press(win, p)
+			editor := md_sel_frame(h, win, doc, px, SPLIT)
+			li_chk(bad, !editor, fmt.tprintf("%s: the next press in the preview is swallowed, so the editor branch cannot place a caret from it", label))
+			li_chk(bad, doc.md_sel_drag && md_pos_eq(doc.md_sel_a, want) && md_pos_eq(doc.md_sel_b, want), fmt.tprintf("%s: ...and starts a NEW preview selection at its own point (a %v, want %v)", label, doc.md_sel_a, want))
+			win.mouse_down = false
+			_ = md_sel_frame(h, win, doc, px, SPLIT)
+		}
+
+		// 1. Released above the content area.
+		fmt.println("-- a preview drag released ABOVE the content area --")
+		press(&win, p1);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		li_chk(bad, doc.md_sel_drag, "precondition: the press started a preview drag")
+		move(&win, p2);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		move(&win, {p2.x, CHROME_TOP - 6});_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		li_chk(bad, win.mouse_y < i32(CHROME_TOP), "precondition: the pointer left the content area upward, still held")
+		win.mouse_down = false;_ = md_sel_frame(h, &win, doc, px, SPLIT) // released up there
+		li_chk(bad, !doc.md_sel_drag, "the release above the content area still ends the latch")
+		second_press(bad, h, &win, doc, px, p2, want2, "after a release above the content")
+
+		// 2. A tab switch mid-drag, and back.
+		fmt.println("-- a tab switch in the middle of a preview drag --")
+		press(&win, p1);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		move(&win, p2);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		li_chk(bad, doc.md_sel_drag, "precondition: a preview drag is under way")
+		for d, s in a.docs {if d == other {app_activate(&a, s)}} // Ctrl+Tab, button still held
+		li_chk(bad, !doc.md_sel_drag, "a tab that is not in front holds no drag latch")
+		_ = md_sel_frame(h, &win, other, px, SPLIT)
+		win.mouse_down = false;_ = md_sel_frame(h, &win, other, px, SPLIT) // released on the other tab
+		for d, s in a.docs {if d == doc {app_activate(&a, s)}}
+		second_press(bad, h, &win, doc, px, p2, want2, "after a tab switch mid-drag")
+
+		// 3. The loop really settles the latch, outside the content gate and
+		//    before the latch is read into Drag_Latches.
+		fmt.println("-- main.odin settles the latch before the content gate --")
+		src_main := #load("main.odin", string)
+		call := "frame_md_sel_settle(window, doc)"
+		n := strings.count(src_main, call)
+		i_settle := strings.index(src_main, call)
+		i_gate := strings.index(src_main, "if doc.kind == .Text && window.mouse_y >= i32(CHROME_TOP) {")
+		i_drags := strings.index(src_main, "drags := Drag_Latches{")
+		li_chk(bad, n == 1, fmt.tprintf("the frame loop calls %s exactly once (%d)", call, n))
+		li_chk(bad, i_settle >= 0 && i_gate > i_settle && i_drags > i_settle, fmt.tprintf("...ahead of the content gate and of Drag_Latches (at %d; gate %d, drags %d)", i_settle, i_gate, i_drags))
+	}
+
+	@(private = "file")
+	md_sel_drag_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1280, 900, "mdseldragtest") {
+			li_chk(&bad, false, "an offscreen device came up, so the preview could be laid out")
+			mode_done("mdseldragtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		px := f32(16)
+		W, H := f32(1280), f32(900)
+		SPLIT :: f32(0.5)
+
+		// -- MD-01: a drag across frames, in full Preview and in Split -----------
+		{
+			src :=
+				"# Heading\n\n" +
+				"A paragraph with enough words in it to occupy several lines of the measure, so that a probe " +
+				"landing anywhere inside it finds a glyph rather than the space between two blocks.\n\n" +
+				"A second paragraph, equally long, for the same reason: the drag below ends somewhere inside " +
+				"it and has to land on something the hit-test can resolve.\n\n" +
+				"A third paragraph that the drag never reaches.\n"
+			content := make([]u8, len(src))
+			copy(content, transmute([]u8)src)
+			doc := doc_from_content(content, "drag.md", .UTF8)
+			defer doc_close(&doc)
+			p1_start := strings.index(src, "A paragraph")
+			p2_start := strings.index(src, "A second")
+
+			for mode in ([]Md_Mode{.Preview, .Split}) {
+				fmt.printfln("-- MD-01: a drag in %v --", mode)
+				doc.md_mode = mode
+				doc.md_top = {}
+				md_sel_clear(&doc)
+				x0, x1, ytop, ybot, box_ok := md_pane_box(&doc, W, H, SPLIT)
+				li_chk(&bad, box_ok, "the preview pane has a box")
+				if !box_ok {continue}
+				// Find each paragraph's first row by asking the hit-test, so the
+				// fixture follows the layout rather than guessing pixel offsets.
+				y1, y2 := f32(-1), f32(-1)
+				for y := ytop; y < ybot && (y1 < 0 || y2 < 0); y += 1 {
+					if pos, ok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, x0 + 4, y); ok {
+						if y1 < 0 && pos.block == p1_start {y1 = y + 3}
+						if y2 < 0 && pos.block == p2_start {y2 = y + 3}
+					}
+				}
+				li_chk(&bad, y1 >= 0 && y2 >= 0, fmt.tprintf("fixture: both paragraphs are on screen (y %.0f, %.0f)", y1, y2))
+				if y1 < 0 || y2 < 0 {continue}
+				start := [2]f32{x0 + 2, y1}
+				mid := [2]f32{x0 + (x1 - x0) * 0.5, (y1 + y2) * 0.5}
+				end := [2]f32{x0 + (x1 - x0) * 0.3, y2}
+				want_b, wok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, end.x, end.y)
+				want_a, aok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, start.x, start.y)
+				li_chk(&bad, wok && aok && want_a.block == p1_start && want_b.block == p2_start, "fixture: the drag's two ends resolve to the two paragraphs")
+
+				win: plat.Window
+				win.dpi = 96
+				win.width, win.height = i32(W), i32(H)
+				Step :: enum {Press, Move, Release}
+				steps := [?]struct {
+					s: Step,
+					p: [2]f32,
+				}{{.Press, start}, {.Move, mid}, {.Move, end}, {.Move, end}, {.Release, end}}
+				held_ok, latched_ok := true, true
+				for st, i in steps {
+					// What the platform does between frames: a press sets both
+					// flags; WM_MOUSEMOVE moves the pointer ONLY while mouse_down
+					// is set (window.odin); a release clears it.
+					switch st.s {
+					case .Press:
+						win.mouse_pressed, win.mouse_down, win.mouse_count = true, true, 1
+						win.mouse_x, win.mouse_y = i32(st.p.x), i32(st.p.y)
+					case .Move:
+						if win.mouse_down {win.mouse_x, win.mouse_y = i32(st.p.x), i32(st.p.y)}
+					case .Release:
+						win.mouse_down = false
+					}
+					// The frame's own calls, in the loop's order (md_sel_frame).
+					_ = md_sel_frame(&h, &win, &doc, px, SPLIT)
+					if st.s != .Release {
+						if !win.mouse_down {held_ok = false}
+						if !doc.md_sel_drag {latched_ok = false}
+					}
+					_ = i
+				}
+				li_chk(&bad, held_ok, "the held button survives every frame of the drag (the swallow no longer zeroes it)")
+				li_chk(&bad, latched_ok, "...and the selection stays latched until the release")
+				li_chk(&bad, !doc.md_sel_drag, "the release ends the drag")
+				li_chk(&bad, md_sel_ok(&doc), "the gesture leaves a selection with WIDTH, not a zero-width one")
+				li_chk(&bad, md_pos_eq(doc.md_sel_a, want_a) && md_pos_eq(doc.md_sel_b, want_b), fmt.tprintf("...from the press point to where the pointer stopped (b = %v, want %v)", doc.md_sel_b, want_b))
+				got, gok := md_preview_sel_text(&h.gfx, &h.text, &doc, px, W, H, SPLIT)
+				// The expected text: the same two ends set directly, so the claim is
+				// "the drag selected exactly what those two points name".
+				saved_a, saved_b := doc.md_sel_a, doc.md_sel_b
+				doc.md_sel_a, doc.md_sel_b = want_a, want_b
+				want, _ := md_preview_sel_text(&h.gfx, &h.text, &doc, px, W, H, SPLIT)
+				doc.md_sel_a, doc.md_sel_b = saved_a, saved_b
+				li_chk(&bad, gok && got != "" && got == want, fmt.tprintf("the copy is the rendered text between the two points (%d bytes, want %d)", len(got), len(want)))
+				li_chk(&bad, strings.has_prefix(got, "A paragraph with enough words") && strings.contains(got, "\nA second") && !strings.contains(got, "Heading") && !strings.contains(got, "third"), fmt.tprintf("...which is paragraph one in full and the start of paragraph two (%q)", got[:min(len(got), 60)]))
+			}
+		}
+
+		// -- the latch never outlives the held button (whole-branch review) -------
+		md_sel_latch_part(&bad, &h, px, W, H)
+
+		// -- MD-02: select all, copy, over a document of > 300 blocks ------------
+		fmt.println("-- MD-02: Ctrl+A, Ctrl+C over 320 paragraphs (640 blocks with the blanks) --")
+		{
+			N :: 320
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< N {fmt.sbprintf(&sb, "paragraph number %04d ends here\n\n", i)}
+			src := strings.to_string(sb)
+			content := make([]u8, len(src))
+			copy(content, transmute([]u8)src)
+			doc := doc_from_content(content, "many.md", .UTF8)
+			defer doc_close(&doc)
+			doc.md_mode = .Preview
+			md_preview_select_all(&doc)
+			got, ok := md_preview_sel_text(&h.gfx, &h.text, &doc, px, W, H, SPLIT)
+			li_chk(&bad, ok, "the copy is produced")
+			missing, dup := 0, 0
+			first_missing := -1
+			for i in 0 ..< N {
+				needle := fmt.tprintf("paragraph number %04d ends here", i)
+				c := strings.count(got, needle)
+				if c == 0 {missing += 1;if first_missing < 0 {first_missing = i}}
+				if c > 1 {dup += 1}
+			}
+			li_chk(&bad, missing == 0, fmt.tprintf("every paragraph's text is in the copy (%d of %d missing, first %d)", missing, N, first_missing))
+			li_chk(&bad, dup == 0, fmt.tprintf("...each exactly once (%d duplicated)", dup))
+			li_chk(&bad, strings.contains(got, "paragraph number 0319 ends here"), "...the last one included")
+		}
+
+		// -- MD-03: Ctrl+C after a bare click ------------------------------------
+		fmt.println("-- MD-03: Ctrl+C with an empty preview selection --")
+		{
+			a: App
+			defer app_destroy(&a)
+			a.settings = settings_default()
+			menu_init(&a.menu)
+			s := "# Title\n\nSome text.\n"
+			c := make([]u8, len(s))
+			copy(c, transmute([]u8)s)
+			d := new(Document)
+			d^ = doc_from_content(c, "click.md", .UTF8)
+			d.modified = false
+			d.md_mode = .Preview
+			app_activate(&a, app_add(&a, d))
+			// A bare click: md_sel_on with both ends equal, exactly what Sel_Start
+			// leaves when no drag follows.
+			pos := Md_Pos{block = strings.index(s, "Some"), span = 0, off = 2}
+			d.md_sel_a, d.md_sel_b, d.md_sel_on = pos, pos, true
+			li_chk(&bad, !md_sel_ok(d), "precondition: the selection is empty")
+			rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &a, &h.window, px, 0, 0, true}
+			active_render_ctx = &rc
+			defer active_render_ctx = nil
+			command_dispatch(.Copy, {}, &a, &h.window, &h.text, 30)
+			li_chk(&bad, !app_error_active(&a) && a.notice == "", fmt.tprintf("Ctrl+C copies nothing and says nothing (notice %q)", a.notice))
+		}
+
+		mode_done("mdseldragtest", bad)
+	}
+
 	// A Document over `s`. doc_from_content takes ownership of what it is given
 	// and doc_close frees it, so the bytes have to be an allocation of their own
 	// rather than a slice of a string literal.
@@ -4850,12 +5563,15 @@ when NEWTPAD_TESTS {
 			saved.modified, untitled.modified = false, false
 			s_saved := app_add(&a, saved)
 			s_untitled := app_add(&a, untitled)
-			// BOTH activated, then the saved one left in front. app_close picks the
-			// next tab off the MRU and falls back to opening a fresh scratch when
-			// that list empties, so a fixture where only one tab was ever activated
-			// grows a third tab on the first close -- an artefact of the fixture, not
-			// of the menu. Every real tab has been activated by the path that opened
-			// it.
+			// BOTH activated, then the saved one left in front -- so the fixture
+			// matches a strip the user built by opening tabs. This comment used to
+			// say a fixture with only one tab ever activated "grows a third tab on
+			// the first close -- an artefact of the fixture", and that "every real
+			// tab has been activated by the path that opened it". The second half was
+			// false: session restore activated only one tab, and the "artefact" was
+			// known bug #3, the untitled tab that respawned on every close (audit
+			// 2026-12-09, 08-01). app_close now falls back to a live slot whatever
+			// the MRU holds, and restore seeds the MRU; `mruclosetest` pins both.
 			app_activate(&a, s_untitled)
 			app_activate(&a, s_saved) // the SAVED tab is in front
 
@@ -18422,10 +19138,14 @@ when NEWTPAD_TESTS {
 				//    guarded behaviour completely intact. That is the check working --
 				//    it cannot tell a rename from the regression, so it reports both,
 				//    and the answer is to re-read the call and re-state it exactly.
+				//    Second time: 2026-12-09 routed every in-frame dispatch through
+				//    frame_command (CRASH-01), so the call became `doc = frame_command(...)`,
+				//    and the palette's click became the .Palette_Confirm command its
+				//    Enter key already was.
 				{
 					src := #load("main.odin", string)
-					nkey := strings.count(src, "command_dispatch(r.cmd, ev, &app, window, &text, srows)")
-					npal := strings.count(src, "palette_execute(&app, window, &text, srows)")
+					nkey := strings.count(src, "doc = frame_command(r.cmd, ev, &app, window, &text, srows)")
+					npal := strings.count(src, "doc = frame_command(.Palette_Confirm, {}, &app, window, &text, srows)")
 					chk(&bad, nkey == 1, fmt.tprintf("the keyboard path dispatches with the scroll model's count (%d matches for srows)", nkey))
 					chk(&bad, npal == 1, fmt.tprintf("...and so does the command palette (%d matches for srows)", npal))
 				}
@@ -27814,8 +28534,9 @@ when NEWTPAD_TESTS {
 					{divider = true},
 					{col_resize = true},
 					{menu_scroll = true},
+					{md_sel = true},
 				}
-				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll"}
+				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll", "md_sel"}
 				// The list above is written by hand, so a latch added to the
 				// struct and not to it would go untested -- which is how `hscroll`
 				// went missing from the predicate itself. Every field is a bool, so
@@ -27829,7 +28550,12 @@ when NEWTPAD_TESTS {
 				// enforces "every field of this struct is tested"; nothing enforces
 				// "every cross-frame drag latch in the app is a field of this struct".
 				// If you add a latch that survives a frame, it belongs here.
-				#assert(size_of(Drag_Latches) == 6)
+				//
+				// `md_sel` is the seventh, and it is the same story a third time:
+				// doc.md_sel_drag latched a preview selection from v0.62.0 without
+				// being a field, so the swallow killed every preview drag on frame 2
+				// (audit 2026-12-09, MD-01). `mdseldragtest` drives it across frames.
+				#assert(size_of(Drag_Latches) == 7)
 				for d, i in all {
 					// Grid: every latch must veto the swallow.
 					if ro_surface_swallows(true, .Off, false, d) {
@@ -39729,6 +40455,27 @@ when NEWTPAD_TESTS {
 		// trailing-blank-row trim and everything downstream of it.
 		if os.args[1] == "selalltest" {
 			select_all_test_run()
+			return true
+		}
+
+		// `newtpad mruclosetest` -- one-argument, sweepable. Closing a restored
+		// tab must never spawn an untitled one while other tabs are live (08-01).
+		if os.args[1] == "mruclosetest" {
+			mru_close_test_run()
+			return true
+		}
+
+		// `newtpad stalefocustest` -- one-argument, sweepable. A tab-strip close
+		// and a wheel tick in one frame must not scroll the freed Document (#1).
+		if os.args[1] == "stalefocustest" {
+			stale_focus_test_run()
+			return true
+		}
+
+		// `newtpad mdseldragtest` -- one-argument, sweepable. Preview selection
+		// across frames, copy-all past the layout cache, and the empty Ctrl+C.
+		if os.args[1] == "mdseldragtest" {
+			md_sel_drag_test_run()
 			return true
 		}
 

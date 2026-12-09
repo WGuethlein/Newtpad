@@ -5240,6 +5240,17 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 	sb := strings.builder_make(allocator)
 	first := true
 	for from <= doc.pt.length {
+		// A FRESH PASS PER WALK. blk.lay is a pointer into the layout cache, safe
+		// only while no walk can evict an entry it still holds -- and that rests on
+		// each walk getting its own md_layout_pass stamp (see Md_Walk_Block). This
+		// loop walked repeatedly under ONE stamp, so after the first walk every
+		// slot looked live, md_layout_slot fell through to slot 0 for every new
+		// block, and the walk's blk.lay pointers aliased one slot: a Ctrl+A copy
+		// past ~256 blocks silently returned whichever layout was built last
+		// (audit 2026-12-09, MD-02). The previous walk's pointers are dead by now
+		// -- its blocks were all emitted above -- so letting them be evicted is
+		// exactly right.
+		md_layout_pass += 1
 		n, _, _ := md_walk(gfx, text, doc, &m, measure, from, max(int), lo.block, 1e30, blocks)
 		if n == 0 {break}
 		done := false

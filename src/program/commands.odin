@@ -1602,6 +1602,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// editor's is not -- taking either one clears the other, so there is never
 		// a question of which highlight Ctrl+C meant (Wyatt, 2026-08-02).
 		if doc != nil && doc.md_sel_on {
+			// A BARE CLICK in the preview sets md_sel_on with both ends equal. That
+			// is an empty selection, and copying it is a no-op that says nothing --
+			// it used to fall into the error below and report a zero-width
+			// selection as "too large for the clipboard" (audit 2026-12-09, MD-03).
+			// md_sel_ok is the one producer of "has width", the same question the
+			// context menu greys its Copy row on.
+			if !md_sel_ok(doc) {return}
 			if rc := active_render_ctx; rc != nil && rc.window != nil {
 				if s, sok := md_preview_sel_text(rc.gfx, t, doc, rc.px, f32(rc.window.width), f32(rc.window.height), app.settings.split_frac); sok && s != "" {
 					plat.clipboard_set_text(w.hwnd, s)

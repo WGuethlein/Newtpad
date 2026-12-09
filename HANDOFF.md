@@ -6003,6 +6003,10 @@ that list empties, so a fixture where only one tab was activated grows a third t
 close), and a test that closes tabs must use **clean** documents unless it means to answer a discard
 dialog — `doc_from_content` marks every buffer it builds as modified.
 
+> **Correction (2026-12-09, §6df):** the first lesson was the bug, not the fixture. Session restore
+> builds exactly that shape for real, so the "third tab" was known bug 3 (audit 08-01) seen and
+> dismissed four months early.
+
 ### Owed, and reported during this batch
 
 Two tear-off defects from live use, in `reported-bugs.md` and **not fixed at Wyatt's direction**:
@@ -9343,6 +9347,99 @@ wrong thing.
 - Images and footnotes remain §9.2 gaps, as `preview-compare.md` §8 says.
 - **Nobody has seen any of this at 1:1.** `docs/preview-compare.md` in both applications is the pass
   that decides whether §3's numbers produced the thing they describe.
+
+## 6df. Three known bugs, fixed in the frame loop (2026-12-09, v0.92.0, branch `fix/known-bugs-1`)
+
+Batch 1 of the 2026-12-09 audit (`docs/audits/2026-12-09/`; `README.md` is the merged report): known
+bugs 2, 3 and the preview half of 7. All three lived in, or one call away from, main.odin's frame
+loop — the one path this environment cannot execute — so most of the work was lifting the loop's
+decisions into procs a headless mode can drive in the loop's own order.
+
+### The three bugs
+
+**08-01 (bug 3): an untitled tab that cannot be closed.** `session_restore` `app_add`-ed every tab
+and activated one, so the MRU held one slot. `app_close` read "the MRU is empty" as "the strip is
+empty" and opened a scratch with N-1 restored tabs still live — and that scratch, now the only MRU
+entry, came back on every close. Fixed on both sides, deliberately: restore seeds the MRU with every
+restored tab, and `app_close` falls back to a live display neighbour (right, then left) through
+`app_activate` before it ever opens a scratch. The MRU is a preference order; the live slots are the
+truth. **The seeded order is distance from the active tab, right neighbour first** (active, +1, -1,
++2, …). The first version used display order, so closing tab 7 of 10 after a relaunch jumped to tab
+1; distance order makes the first close land where `app_close`'s own fallback would.
+
+**This bug was seen in §6bj and filed as a fixture lesson** — "a fixture where only one tab was
+activated grows a third tab on the first close". Session restore builds that shape for real. A
+correction pointer is there now. *When a fixture has to be built a particular way to avoid a
+symptom, ask whether production ever builds it the other way.*
+
+**CRASH-01 (bug 2): a use-after-free of the active Document.** The loop captured `doc` once. A
+middle-click or the close glyph on the active tab freed it inside `tabs_hit_test`, and the same
+frame's wheel tick — the wheel *is* the middle button on most mice — ran `doc_scroll` on the freed
+box and stored `doc.top` into it. That is GitHub issue #1's stack. Every phase that can close, tear
+off or switch the active tab now hands the document back: `frame_tab_strip`, `frame_command`,
+`frame_link_follow`, each `@(require_results)`; the wheel is `frame_wheel` so `stalefocustest` can
+run strip-then-wheel with whatever pointer the frame holds, checked by **pointer identity**. CRASH-09
+(the status-cell and find-bar dispatches skipping the re-read) is the same fix.
+
+Three things came with it. **The palette and history clicks now dispatch `.Palette_Confirm` /
+`.History_Jump`**, the commands their Enter keys already ran — and the history click had been calling
+`history_activate` directly, past `command_dispatch`'s read-only guard, so a *click* on a history row
+rewrote the buffer under the table grid that the *key* was refused for. **`frame_doc_resync`** re-takes
+the per-document numbers (`rows/drawn/trows/srows`, the top inset, gutter, `view_cols`, the `h_scroll`
+clamp) whenever a phase changes the active document — by pointer *and* `gen`, because a closed tab
+and a fresh scratch can share an address. Before it, a frame that switched tabs hit-tested the new
+tab with the old tab's budgets for the rest of that frame. **And the call sites are guarded by
+source text**, because `@(require_results)` accepts `_ = frame_tab_strip(...)` — the review proved it
+by doing it with every test green. `stalefocustest` reads main.odin with comments stripped: every
+`frame_*` phase call is `doc = …`, and `command_dispatch`, `link_follow`, `tabs_hit_test` and
+`tab_detach` appear in code only inside their wrapper. **The planned context menu is the next
+dispatch site and must go through `frame_command` or that check fails.**
+
+**MD-01/02/03 (bug 7, preview half): selecting and copying in the preview.** A drag died on frame 2:
+the read-only swallow zeroed the persistent `window.mouse_down` on the press that started the
+selection, and the selection was never a drag latch — the §6bu/`col_resize` shape a third time.
+`md_sel` is now the seventh `Drag_Latches` field, the swallow leaves the held button to a live
+selection, and the editor's drag branch stands aside for it. `frame_press_route` and
+`frame_preview_select` are the loop's own calls, and `mdseldragtest` runs them frame after frame on
+one `Window`, feeding each frame's swallow into the next — the feedback every earlier one-frame test
+could not see. MD-02: `md_sel_text` walked repeatedly under one layout pass, so copy-all aliased cache
+slots past ~256 blocks; each walk gets its own pass. MD-03: Ctrl+C on a zero-width selection is a
+silent no-op, not a false "too large".
+
+### Two things this batch got wrong
+
+**The seventh latch leaked, and the review found it.** `md_sel_drag` was cleared in one place,
+`frame_preview_select`, which runs only under the content gate (`mouse_y >= CHROME_TOP`) — and
+`mouse_y` freezes wherever a held drag left it. Release above the content, or switch tabs mid-drag,
+and the latch outlived the button; the next press was then not swallowed (the latch is what turns the
+swallow off) and fell through to the editor, placing the caret from preview pixels. The other six
+latches never had this shape because each is cleared by an unconditional `!mouse_down` check outside
+any gate. Now `frame_md_sel_settle` runs at the top of every frame (a release *or a fresh press* ends
+the gesture) and `app_activate` drops the latch on the tab it leaves. *Adding a field to
+`Drag_Latches` is half of a latch's contract; ending it on every route the button comes up is the
+other half, and nothing enumerates that half yet.*
+
+**A commit left `tablegridtest` red.** The CRASH-01 commit renamed the keyboard dispatch to
+`doc = frame_command(...)`, which broke `tablegridtest`'s load-bearing source string; the repair
+landed two commits later. HEAD was green, so the sweep was too. It was folded back with a rebase and
+every commit was then built and run — *sweep per commit when a branch edits strings another mode
+reads.*
+
+### Owed
+
+- **The tear-off path and the editor drag branch's `!doc.md_sel_drag` guard have no headless test.**
+  `tab_detach` inside `frame_tab_strip` and the editor's selection branch are reachable only through
+  the real loop. A live driver is planned (`docs/superpowers/specs/2026-12-09-live-driver-design.md`).
+- **MD-04 is still open:** a preview click in a list, quote or fence ignores the block indent and lands
+  3–9 characters right. It shows more now that dragging works.
+- **CRASH-01 is a confirmed use-after-free, not the proven cause of GitHub issue #1.** The stack
+  matches; the `.dmp` is on another machine and has not been opened against this build.
+- `frame_doc_resync`'s `gen` half has no test that fails without it (nothing forces `new()` to reuse
+  the freed address), and it re-takes the numbers only when the *document* changes — a find-bar click
+  that toggles the filter banner on the same document is still one frame stale, as it always was.
+
+New modes, all one-argument and in §7: `mruclosetest`, `stalefocustest`, `mdseldragtest`.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -9382,11 +9479,11 @@ wrong thing.
     `mdtest`, `mdviewtest`, `splittest`, `replacetest`, `findtest`, `regextest <mb>`, `metricstest`,
     `quadsdftest`, `scrollgrabtest`, `tabseamtest`, `lineidxtest [file]`, `selalltest`,
     `tablesorttest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
-    `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`,
+    `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`, `stalefocustest`, `mdseldragtest`,
     `teartest`, `surfacetest`, `jsontest`
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
-    `bookmarktest`
+    `bookmarktest`, `mruclosetest`
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
     `newtpad <mode>; echo $LASTEXITCODE` is a real check. **Run `modeguardtest` in every sweep** — it

@@ -559,6 +559,7 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 
 	restored := 0
 	active_slot := 0
+	restored_slots := make([dynamic]int, 0, 16, context.temp_allocator)
 	ti := 0
 	for li in 2 ..< len(lines) {
 		if len(lines[li]) == 0 {continue}
@@ -699,6 +700,7 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 			// second, independent route to a scrambled rail and is pinned by
 			// `newtpad taborder` as well.
 			slot := app_add(a, d)
+			append(&restored_slots, slot)
 			if ti == active {active_slot = slot}
 			restored += 1
 		} else {
@@ -709,6 +711,33 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 
 	if restored == 0 {
 		return false
+	}
+	// EVERY restored tab goes into the MRU, not just the active one. app_add does
+	// not touch it, so restore used to leave `mru == [active]`, and closing that
+	// one tab found the MRU empty with the rest of the session still open -- the
+	// undeleteable untitled tab (audit 2026-12-09, 08-01; app_close now also falls
+	// back to a live slot on its own).
+	//
+	// In order of DISTANCE from the active tab, right neighbour first: active,
+	// +1, -1, +2, -2, ... A restored session has no real recency to replay, and
+	// display order was the first guess -- which made closing tab 7 of 10 jump to
+	// tab 1. Distance order makes the first close after a relaunch land on the
+	// right-hand neighbour, which is also what app_close's own strip fallback
+	// picks, so the two halves of this fix agree about where a close goes.
+	// Behind whatever the MRU already holds (an adopted orphan restores INTO a
+	// live App), then the active tab moved to the front by app_activate.
+	centre := 0
+	for s, i in restored_slots {if s == active_slot {centre = i;break}}
+	by_distance := make([dynamic]int, 0, len(restored_slots), context.temp_allocator)
+	append(&by_distance, restored_slots[centre])
+	for k := 1; len(by_distance) < len(restored_slots); k += 1 {
+		if centre + k < len(restored_slots) {append(&by_distance, restored_slots[centre + k])}
+		if centre - k >= 0 {append(&by_distance, restored_slots[centre - k])}
+	}
+	for s in by_distance {
+		in_mru := false
+		for m in a.mru {if m == s {in_mru = true;break}}
+		if !in_mru {append(&a.mru, s)}
 	}
 	app_activate(a, active_slot)
 	return true

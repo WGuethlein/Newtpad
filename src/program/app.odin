@@ -237,6 +237,12 @@ app_activate :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
 	}
+	// A preview selection being dragged belongs to the tab in front. Leaving it
+	// mid-drag (Ctrl+Tab with the button held) would otherwise strand the latch
+	// on a tab the frame no longer settles, and it would greet the next press
+	// there as a drag already under way. app_active is nil for a slot app_close
+	// has just freed, which is the one case with nothing to clear.
+	if prev := app_active(a); prev != nil && a.active != slot {prev.md_sel_drag = false}
 	a.active = slot
 	// move slot to MRU front
 	for s, i in a.mru {
@@ -355,6 +361,17 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 // Close the tab in `slot`. Frees its Document. If it was active, activates the
 // next MRU tab; if it was the last tab, opens a fresh scratch (the window never
 // falls to an empty state — only the OS window-close exits).
+//
+// "The last tab" is a question about the STRIP, never about the MRU. They used to
+// be treated as the same thing, and they are not: a tab that was app_add-ed but
+// never activated is live and absent from the MRU. Session restore did exactly
+// that for every tab but the active one, so closing the active tab after a
+// relaunch emptied the MRU with N-1 restored tabs still open, opened an untitled
+// tab, and -- that tab being the only MRU entry -- reopened it on every close
+// after that (audit 2026-12-09, 08-01). The MRU is a preference order; the live
+// slots are the truth. Through app_activate, not `a.active = `, in both branches:
+// a raw assignment skips the lazy index start, so a tab that had never been shown
+// would come up with no line index and no lexer index.
 app_close :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
@@ -369,10 +386,27 @@ app_close :: proc(a: ^App, slot: int) {
 		}
 	}
 	if a.active == slot {
-		if len(a.mru) > 0 {
-			a.active = a.mru[0]
+		next := -1
+		for s in a.mru {
+			if s >= 0 && s < len(a.docs) && a.docs[s] != nil {next = s;break}
+		}
+		if next < 0 {
+			// Nothing in the MRU is live, but the strip may still hold tabs: the
+			// display neighbour, rightward first (what closing a browser tab
+			// shows), then leftward.
+			for s in slot + 1 ..< len(a.docs) {
+				if a.docs[s] != nil {next = s;break}
+			}
+			if next < 0 {
+				for s := slot - 1; s >= 0; s -= 1 {
+					if a.docs[s] != nil {next = s;break}
+				}
+			}
+		}
+		if next >= 0 {
+			app_activate(a, next)
 		} else {
-			app_new_scratch(a) // last tab closed -> fresh scratch
+			app_new_scratch(a) // the strip really is empty -> fresh scratch
 		}
 	}
 }
