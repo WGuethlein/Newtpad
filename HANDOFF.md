@@ -9386,7 +9386,7 @@ wrong thing.
     `teartest`, `surfacetest`, `jsontest`
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
-    `bookmarktest`
+    `bookmarktest`, `mruclosetest`
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
     `newtpad <mode>; echo $LASTEXITCODE` is a real check. **Run `modeguardtest` in every sweep** — it

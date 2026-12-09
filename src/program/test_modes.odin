@@ -1853,6 +1853,220 @@ when NEWTPAD_TESTS {
 		mode_done("selalltest", bad)
 	}
 
+	// --- `newtpad mruclosetest` -- closing a tab never spawns an untitled one ---
+	//
+	// Audit 2026-12-09, 08-01 (known bug #3): relaunch with three restored tabs,
+	// Ctrl+W the active one, and an "untitled" tab appeared -- and came straight
+	// back on every Ctrl+W after that. session_restore app_add-ed every tab but
+	// activated only one, so the MRU held one slot; app_close treated "the MRU is
+	// empty" as "the strip is empty" and opened a scratch with N-1 tabs still live.
+	//
+	// The fixture is built the way the bug needs it: a session RESTORED, with no
+	// tab activated by hand. Every earlier tab test activated each tab itself
+	// (the tab context menu's fixture even said so, and called the respawn an
+	// artefact of the fixture), which is exactly why none of them could see it.
+	//
+	// Part 2 drives app_close's own fallback with the MRU deliberately starved,
+	// so the fix is covered on both sides: restore seeding the MRU, and close
+	// never trusting the MRU to describe the strip.
+	// Part 3 of mruclosetest, in its own proc so the mode never holds two Apps
+	// in one frame. A restored session has no recency to replay, so restore
+	// invents one: distance from the active tab, right neighbour first. The
+	// first version used display order, so closing tab 7 of 10 after a relaunch
+	// jumped to tab 1 (whole-branch review, 2026-12-09). Five tabs, the middle
+	// one in front: the MRU must be exactly [2, 3, 1, 4, 0] and successive
+	// closes must walk it in that order.
+	@(private = "file")
+	mru_close_distance_part :: proc(bad: ^int) {
+		fmt.println("-- the restored MRU is ordered by distance from the active tab --")
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		paths: [5]string
+		for i in 0 ..< 5 {
+			paths[i] = fmt.tprintf("%s%cnewtpad_mrud_%d.txt", tmp, '\\', i)
+			plat.file_write_atomic(paths[i], transmute([]u8)fmt.tprintf("file %d\n", i))
+		}
+		{
+			w: App
+			for p in paths {
+				if fd, ok := doc_open(p); ok {
+					d := new(Document)
+					d^ = fd
+					app_add(&w, d)
+				}
+			}
+			w.active = 2
+			session_save(&w)
+			app_destroy(&w)
+		}
+		b: App
+		defer app_destroy(&b)
+		ok := session_restore(&b)
+		li_chk(bad, ok && app_live_count(&b) == 5, fmt.tprintf("the session restores five tabs (live %d)", app_live_count(&b)))
+		// Slots, by path: restore appends in display order, but ask rather than
+		// assume, so the check is about tabs and not about slot arithmetic.
+		slot_of :: proc(a: ^App, p: string) -> int {
+			for d, s in a.docs {if d != nil && d.path == p {return s}}
+			return -1
+		}
+		order := [5]int{2, 3, 1, 4, 0}
+		want: [5]int
+		for i, k in order {want[k] = slot_of(&b, paths[i])}
+		same := len(b.mru) == 5
+		if same {for k in 0 ..< 5 {if b.mru[k] != want[k] {same = false}}}
+		li_chk(bad, same, fmt.tprintf("the MRU is [active, +1, -1, +2, -2] = %v (got %v)", want, b.mru[:]))
+		// The close sequence the order implies, ending in the one legitimate
+		// untitled tab.
+		for i in order[1:] {
+			app_close(&b, b.active)
+			d := app_active(&b)
+			li_chk(bad, d != nil && d.path == paths[i], fmt.tprintf("...closing the active tab goes to file %d (got %q)", i, d.path if d != nil else "<nil>"))
+		}
+		app_close(&b, b.active)
+		d := app_active(&b)
+		li_chk(bad, app_live_count(&b) == 1 && d != nil && d.path == "", "...and closing the last leaves one untitled tab")
+	}
+
+	@(private = "file")
+	mru_close_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("mruclosetest") {
+			// A failure, not a skip: the restore half is the half that matters.
+			li_chk(&bad, false, "NEWTPAD_SESSION_DIR is set, so the session could be written and restored")
+			mode_done("mruclosetest", bad)
+			return
+		}
+		untitled_count :: proc(a: ^App) -> (n: int) {
+			for d in a.docs {if d != nil && d.path == "" {n += 1}}
+			return
+		}
+		is_one_of :: proc(d: ^Document, set: []^Document) -> bool {
+			for s in set {if s == d {return true}}
+			return false
+		}
+
+		// -- 1. a restored session, nothing activated by hand --------------------
+		fmt.println("-- a restored four-tab session --")
+		{
+			tmp := os.get_env("TEMP", context.temp_allocator)
+			paths: [4]string
+			for i in 0 ..< 4 {
+				paths[i] = fmt.tprintf("%s%cnewtpad_mru_%d.txt", tmp, '\\', i)
+				plat.file_write_atomic(paths[i], transmute([]u8)fmt.tprintf("file %d\nsecond line\n", i))
+			}
+			{
+				w: App
+				for p in paths {
+					if fd, ok := doc_open(p); ok {
+						d := new(Document)
+						d^ = fd
+						app_add(&w, d)
+					}
+				}
+				w.active = 2 // the third tab was in front when the session was left
+				session_save(&w)
+				app_destroy(&w)
+			}
+
+			b: App
+			defer app_destroy(&b)
+			ok := session_restore(&b)
+			li_chk(&bad, ok && app_live_count(&b) == 4, fmt.tprintf("the session restores four tabs (ok %v, live %d)", ok, app_live_count(&b)))
+			restored: [4]^Document
+			n := 0
+			for d in b.docs {if d != nil && n < 4 {restored[n] = d;n += 1}}
+			first := app_active(&b)
+			li_chk(&bad, first != nil && first.path == paths[2], "...with the tab that was in front in front again")
+
+			// The MRU names every restored tab, the active one most recent.
+			in_mru := 0
+			for d, s in b.docs {
+				if d == nil {continue}
+				for m in b.mru {if m == s {in_mru += 1;break}}
+			}
+			li_chk(&bad, in_mru == 4 && len(b.mru) == 4, fmt.tprintf("the MRU holds every restored tab, not just the active one (%d of 4, len %d)", in_mru, len(b.mru)))
+			li_chk(&bad, len(b.mru) > 0 && b.mru[0] == b.active, "...with the active tab at its front")
+
+			// THE BUG: close the active tab, the one gesture a relaunch invites.
+			closed := first
+			app_close(&b, b.active)
+			now := app_active(&b)
+			li_chk(&bad, untitled_count(&b) == 0, fmt.tprintf("closing the active restored tab opens NO untitled tab (%d untitled)", untitled_count(&b)))
+			li_chk(&bad, app_live_count(&b) == 3, fmt.tprintf("...the live count drops by exactly one (%d, want 3)", app_live_count(&b)))
+			li_chk(&bad, now != nil && now != closed && is_one_of(now, restored[:]), "...and the tab now in front is one of the restored ones")
+			li_chk(&bad, now != nil && now.idx.th != nil, "...reached through app_activate, so its line index has started")
+
+			// Close them all, one at a time, always the active one. An untitled tab
+			// may appear only when the LAST real tab goes.
+			// Bounded: with the bug present a close never lowers the count, and an
+			// unbounded loop would spin forever instead of failing.
+			for _ in 0 ..< 8 {
+				if app_live_count(&b) <= 1 {break}
+				before := app_live_count(&b)
+				app_close(&b, b.active)
+				ok_step := untitled_count(&b) == 0 && app_live_count(&b) == before - 1
+				li_chk(&bad, ok_step, fmt.tprintf("closing with %d tabs open leaves %d and no untitled (%d untitled)", before, app_live_count(&b), untitled_count(&b)))
+				if !ok_step {break}
+			}
+			last := app_active(&b)
+			app_close(&b, b.active)
+			scratch := app_active(&b)
+			li_chk(&bad, app_live_count(&b) == 1 && untitled_count(&b) == 1, fmt.tprintf("closing the LAST tab leaves exactly one untitled tab (live %d, untitled %d)", app_live_count(&b), untitled_count(&b)))
+			// Not `scratch != last`: the freed box is free to come back from new(),
+			// so comparing against it would be a coin toss rather than a check.
+			li_chk(&bad, scratch != nil && last != nil && scratch.path == "" && scratch.pt.length == 0, "...a fresh empty one, not the closed tab")
+
+			// That untitled tab is an ordinary tab: opening a file and closing the
+			// untitled leaves the file, with nothing respawned in its place.
+			ofile := fmt.tprintf("%s%cnewtpad_mru_open.txt", tmp, '\\')
+			plat.file_write_atomic(ofile, transmute([]u8)string("opened later\n"))
+			li_chk(&bad, app_open_path(&b, ofile), "a file opens beside the untitled tab")
+			for d, s in b.docs {if d == scratch {app_activate(&b, s)}}
+			app_close(&b, b.active)
+			fin := app_active(&b)
+			li_chk(&bad, app_live_count(&b) == 1 && untitled_count(&b) == 0 && fin != nil && fin.path == ofile, fmt.tprintf("...and closing the untitled tab leaves just the file (live %d, untitled %d)", app_live_count(&b), untitled_count(&b)))
+		}
+
+		// -- 2. app_close with a starved MRU -------------------------------------
+		//
+		// Any path that app_adds without activating has the shape restore had. The
+		// close must still find a live tab, by display neighbour, rightward first.
+		fmt.println("-- app_close when the MRU does not describe the strip --")
+		{
+			a: App
+			defer app_destroy(&a)
+			docs: [3]^Document
+			for i in 0 ..< 3 {
+				s := fmt.tprintf("tab %d\n", i)
+				c := make([]u8, len(s))
+				copy(c, transmute([]u8)s)
+				docs[i] = new(Document)
+				// A path, so untitled_count can tell these from a spawned scratch.
+				docs[i]^ = doc_from_content(c, fmt.tprintf("C:\\mru\\tab%d.txt", i), .UTF8)
+				docs[i].modified = false
+				app_add(&a, docs[i])
+			}
+			app_activate(&a, 1) // the MRU is [1]; slots 0 and 2 are live and absent
+			app_close(&a, 1)
+			li_chk(&bad, untitled_count(&a) == 0 && app_live_count(&a) == 2, fmt.tprintf("closing the only MRU tab with two others live opens no untitled tab (live %d, untitled %d)", app_live_count(&a), untitled_count(&a)))
+			li_chk(&bad, a.active == 2 && app_active(&a) == docs[2], fmt.tprintf("...and activates the right-hand neighbour (slot %d, want 2)", a.active))
+			li_chk(&bad, len(a.mru) > 0 && a.mru[0] == 2, "...through app_activate, so it is in the MRU now")
+			app_close(&a, 2)
+			li_chk(&bad, untitled_count(&a) == 0 && a.active == 0 && app_active(&a) == docs[0], fmt.tprintf("with nothing to the right, the left-hand one (slot %d, untitled %d)", a.active, untitled_count(&a)))
+		}
+
+		// -- 3. the restored MRU's ORDER ------------------------------------------
+		mru_close_distance_part(&bad)
+
+		// Leave an empty session behind, as sessiontest does.
+		{
+			empty: App
+			app_new_scratch(&empty)
+			session_save(&empty)
+			app_destroy(&empty)
+		}
+		mode_done("mruclosetest", bad)
+	}
+
 	// A Document over `s`. doc_from_content takes ownership of what it is given
 	// and doc_close frees it, so the bytes have to be an allocation of their own
 	// rather than a slice of a string literal.
@@ -4850,12 +5064,15 @@ when NEWTPAD_TESTS {
 			saved.modified, untitled.modified = false, false
 			s_saved := app_add(&a, saved)
 			s_untitled := app_add(&a, untitled)
-			// BOTH activated, then the saved one left in front. app_close picks the
-			// next tab off the MRU and falls back to opening a fresh scratch when
-			// that list empties, so a fixture where only one tab was ever activated
-			// grows a third tab on the first close -- an artefact of the fixture, not
-			// of the menu. Every real tab has been activated by the path that opened
-			// it.
+			// BOTH activated, then the saved one left in front -- so the fixture
+			// matches a strip the user built by opening tabs. This comment used to
+			// say a fixture with only one tab ever activated "grows a third tab on
+			// the first close -- an artefact of the fixture", and that "every real
+			// tab has been activated by the path that opened it". The second half was
+			// false: session restore activated only one tab, and the "artefact" was
+			// known bug #3, the untitled tab that respawned on every close (audit
+			// 2026-12-09, 08-01). app_close now falls back to a live slot whatever
+			// the MRU holds, and restore seeds the MRU; `mruclosetest` pins both.
 			app_activate(&a, s_untitled)
 			app_activate(&a, s_saved) // the SAVED tab is in front
 
@@ -39729,6 +39946,13 @@ when NEWTPAD_TESTS {
 		// trailing-blank-row trim and everything downstream of it.
 		if os.args[1] == "selalltest" {
 			select_all_test_run()
+			return true
+		}
+
+		// `newtpad mruclosetest` -- one-argument, sweepable. Closing a restored
+		// tab must never spawn an untitled one while other tabs are live (08-01).
+		if os.args[1] == "mruclosetest" {
+			mru_close_test_run()
 			return true
 		}
 
