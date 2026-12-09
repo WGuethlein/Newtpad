@@ -2067,6 +2067,194 @@ when NEWTPAD_TESTS {
 		mode_done("mruclosetest", bad)
 	}
 
+	// --- `newtpad stalefocustest` -- the frame never scrolls a closed document ---
+	//
+	// GitHub issue #1 / audit 2026-12-09 CRASH-01: main.odin captured `doc` once,
+	// the tab strip could free it (a middle-click or the close glyph on the ACTIVE
+	// tab), and the same frame's wheel tick then ran doc_scroll on the freed box --
+	// walking a freed piece tree and writing doc.top into freed memory.
+	//
+	// Driven through the frame's own phases, in the frame's own order: the
+	// capture main makes, frame_tab_strip (the real tabs_hit_test, with a real
+	// layout and a press on the active tab), then frame_wheel with whatever
+	// pointer the frame would hold. POINTER IDENTITY, not content: the freed box
+	// still reads like a document until something reuses it, which is exactly why
+	// the bug survived 23 minutes of use before it crashed. The wheel is only run
+	// when the identity check passes -- running it on the stale pointer would be
+	// the use-after-free itself.
+	// The CALL SITES, which the behavioural half above cannot guard: it drives
+	// frame_tab_strip directly, so main.odin could discard the result
+	// (`_ = frame_tab_strip(...)`, which @(require_results) accepts) or add a
+	// raw command_dispatch to the loop and every assertion above would still
+	// pass. The whole-branch review proved that by doing it. So, as
+	// tablegridtest's srows check does, read main.odin's own text:
+	//
+	//   1. every frame_* phase that can change the active tab is assigned to
+	//      `doc` at every call -- a call not of the form `doc = <phase>(` fails;
+	//   2. the calls those phases wrap (command_dispatch, link_follow,
+	//      tabs_hit_test, tab_detach) appear in CODE only inside their own
+	//      wrapper; palette_execute and history_activate not at all (the loop
+	//      runs them as .Palette_Confirm / .History_Jump). Comments are stripped
+	//      first, so prose may name them freely.
+	//
+	// The allow-list for (2) is the wrapper column of the table below and
+	// nothing else. A new in-frame dispatch site -- the planned context menu is
+	// the next one -- goes through frame_command or this fails.
+	@(private = "file")
+	stale_focus_source_part :: proc(bad: ^int) {
+		fmt.println("-- main.odin: every tab-changing phase hands its document back --")
+		src := #load("main.odin", string)
+		Rule :: struct {
+			call, wrapper: string, // wrapper "" = allowed nowhere in main.odin
+		}
+		rules := [?]Rule {
+			{"command_dispatch(", "frame_command"},
+			{"link_follow(", "frame_link_follow"},
+			{"tabs_hit_test(", "frame_tab_strip"},
+			{"tab_detach(", "frame_tab_strip"},
+			{"palette_execute(", ""},
+			{"history_activate(", ""},
+		}
+		phases := [?]string{"frame_command(", "frame_link_follow(", "frame_tab_strip("}
+		phase_calls, phase_assigned: [len(phases)]int
+		proc_name := ""
+		s := src
+		ln := 0
+		for line in strings.split_lines_iterator(&s) {
+			ln += 1
+			// A top-level declaration names the enclosing proc.
+			if len(line) > 0 && line[0] != '\t' && line[0] != ' ' && line[0] != '/' {
+				if i := strings.index(line, " :: proc"); i > 0 {proc_name = line[:i]}
+			}
+			code := line
+			if i := strings.index(code, "//"); i >= 0 {code = code[:i]}
+			// A call, not a suffix of a longer name: `link_follow(` is inside
+			// `frame_link_follow(`.
+			calls :: proc(code, call: string) -> bool {
+				rest := code
+				for {
+					i := strings.index(rest, call)
+					if i < 0 {return false}
+					if i == 0 {return true}
+					c := rest[i - 1]
+					if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {return true}
+					rest = rest[i + len(call):]
+				}
+			}
+			for r in rules {
+				if !calls(code, r.call) {continue}
+				if r.wrapper != "" && proc_name == r.wrapper {continue}
+				li_chk(bad, false, fmt.tprintf("main.odin:%d calls %s outside %s (in %s): %s", ln, r.call, r.wrapper if r.wrapper != "" else "<nowhere>", proc_name, strings.trim_space(code)))
+			}
+			for p, k in phases {
+				n := strings.count(code, p)
+				if n == 0 {continue}
+				// The declaration line is `name :: proc(`, which does not contain
+				// `name(`, so every hit here is a call.
+				phase_calls[k] += n
+				phase_assigned[k] += strings.count(code, fmt.tprintf("doc = %s", p))
+			}
+		}
+		for p, k in phases {
+			li_chk(bad, phase_calls[k] > 0 && phase_assigned[k] == phase_calls[k], fmt.tprintf("every %s call is `doc = %s...)` (%d of %d)", p, p, phase_assigned[k], phase_calls[k]))
+		}
+		li_chk(bad, strings.count(src, "doc = frame_tab_strip(&app, window, &text)") == 1, "the loop takes its document back from the tab strip exactly once")
+	}
+
+	@(private = "file")
+	stale_focus_test_run :: proc() {
+		bad := 0
+		txt: plat.Text
+		plat.text_load_faces(&txt)
+		px := BASE_PX_96
+		char_w := plat.text_char_width(&txt, px)
+
+		Gesture :: enum {Middle_Click, Close_Glyph}
+		for g in Gesture {
+			fmt.printfln("-- %v on the active tab, with a wheel tick in the same frame --", g)
+			a: App
+			defer app_destroy(&a)
+			a.settings = settings_default()
+			menu_init(&a.menu) // a zero Menu_State reads as a dropdown open, which takes the wheel
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 300 {fmt.sbprintf(&sb, "line %d of a document long enough to scroll\n", i)}
+			body := strings.to_string(sb)
+			docs: [3]^Document
+			for i in 0 ..< 3 {
+				c := make([]u8, len(body))
+				copy(c, transmute([]u8)body)
+				docs[i] = new(Document)
+				docs[i]^ = doc_from_content(c, fmt.tprintf("C:\\stale\\tab%d.txt", i), .UTF8)
+				docs[i].modified = false // clean: a dirty tab raises the discard dialog
+				app_activate(&a, app_add(&a, docs[i]))
+			}
+			// Every tab scrolled well down, so a wheel-up on any of them moves it.
+			mid := len(body) / 2
+			for d in docs {d.top = base.pt_line_start(&d.pt, mid)}
+			app_activate(&a, 2)
+			app_activate(&a, 1) // the middle tab is in front; slot 2 is next in the MRU
+
+			win: plat.Window
+			win.dpi = 96
+			win.width, win.height = 1280, 800
+			L := tabs_layout(&a, &win, &txt, f32(win.width))
+			hit := false
+			for r in L.tabs {
+				if r.slot != 1 || !r.drawn {continue}
+				hit = true
+				switch g {
+				case .Middle_Click:
+					win.mouse_x = i32(r.x + r.w * 0.3)
+					win.mouse_middle_pressed = true
+				case .Close_Glyph:
+					win.mouse_x = i32(r.close_x + 2)
+					win.mouse_pressed, win.mouse_down = true, true
+				}
+			}
+			win.mouse_y = i32(TAB_STRIP_H * 0.5)
+			win.scroll_delta = -3 // the wheel ticked as the button went down
+			li_chk(&bad, hit, "precondition: the active tab is drawn, so the press lands on it")
+			// The tab the close lands on has its find bar open, so its top inset
+			// and therefore its row budget differ from the closed tab's: the
+			// frame's numbers have to be re-taken for it, not carried over.
+			docs[2].find.active = true
+			line_h := line_height(px)
+
+			// The frame, in order.
+			doc := app_active(&a) // main.odin's capture near the top of the loop
+			closed := doc
+			fd: Frame_Doc
+			rows0, _, _, _ := frame_doc_resync(&fd, &a, &txt, &win, doc, line_h, px, char_w)
+			doc = frame_tab_strip(&a, &win, &txt)
+			live := false
+			for d in a.docs {if d != nil && d == doc {live = true}}
+			li_chk(&bad, app_live_count(&a) == 2 && a.docs[1] == nil, fmt.tprintf("the gesture closed the active tab (live %d)", app_live_count(&a)))
+			li_chk(&bad, doc != closed, "the frame no longer holds the closed tab's Document")
+			li_chk(&bad, doc == app_active(&a) && live, "...it holds the live active one, by pointer")
+			if doc != closed && live {
+				// Finding 6 of the whole-branch review: the per-document numbers.
+				rows, drawn, trows, srows := frame_doc_resync(&fd, &a, &txt, &win, doc, line_h, px, char_w)
+				vr := doc.view_rows // before `fresh` below writes it too
+				fresh: Frame_Doc
+				frows, fdrawn, ftrows, fsrows := frame_doc_resync(&fresh, &a, &txt, &win, doc, line_h, px, char_w)
+				li_chk(&bad, frows != rows0, fmt.tprintf("precondition: the two tabs' row budgets differ (%d vs %d)", frows, rows0))
+				li_chk(&bad, rows == frows && drawn == fdrawn && trows == ftrows && srows == fsrows, fmt.tprintf("the resync after the strip re-takes the rows for the NEW active tab (rows %d, want %d)", rows, frows))
+				li_chk(&bad, vr == frows, fmt.tprintf("...and writes its view_rows (%d, want %d)", vr, frows))
+				top_before := doc.top
+				other := docs[0]
+				other_before := other.top
+				frame_wheel(&a, nil, &txt, &win, doc, px, char_w, rows, trows)
+				li_chk(&bad, win.scroll_delta == 0, "the wheel tick was consumed")
+				li_chk(&bad, doc.top < top_before, fmt.tprintf("...by the live active document, which scrolled up (top %d -> %d)", top_before, doc.top))
+				li_chk(&bad, other.top == other_before, "...and by no other document")
+			} else {
+				li_chk(&bad, false, "the wheel would have scrolled a FREED document -- not run, that is the use-after-free")
+			}
+		}
+		stale_focus_source_part(&bad)
+		mode_done("stalefocustest", bad)
+	}
+
 	// A Document over `s`. doc_from_content takes ownership of what it is given
 	// and doc_close frees it, so the bytes have to be an allocation of their own
 	// rather than a slice of a string literal.
@@ -18639,10 +18827,14 @@ when NEWTPAD_TESTS {
 				//    guarded behaviour completely intact. That is the check working --
 				//    it cannot tell a rename from the regression, so it reports both,
 				//    and the answer is to re-read the call and re-state it exactly.
+				//    Second time: 2026-12-09 routed every in-frame dispatch through
+				//    frame_command (CRASH-01), so the call became `doc = frame_command(...)`,
+				//    and the palette's click became the .Palette_Confirm command its
+				//    Enter key already was.
 				{
 					src := #load("main.odin", string)
-					nkey := strings.count(src, "command_dispatch(r.cmd, ev, &app, window, &text, srows)")
-					npal := strings.count(src, "palette_execute(&app, window, &text, srows)")
+					nkey := strings.count(src, "doc = frame_command(r.cmd, ev, &app, window, &text, srows)")
+					npal := strings.count(src, "doc = frame_command(.Palette_Confirm, {}, &app, window, &text, srows)")
 					chk(&bad, nkey == 1, fmt.tprintf("the keyboard path dispatches with the scroll model's count (%d matches for srows)", nkey))
 					chk(&bad, npal == 1, fmt.tprintf("...and so does the command palette (%d matches for srows)", npal))
 				}
@@ -39953,6 +40145,13 @@ when NEWTPAD_TESTS {
 		// tab must never spawn an untitled one while other tabs are live (08-01).
 		if os.args[1] == "mruclosetest" {
 			mru_close_test_run()
+			return true
+		}
+
+		// `newtpad stalefocustest` -- one-argument, sweepable. A tab-strip close
+		// and a wheel tick in one frame must not scroll the freed Document (#1).
+		if os.args[1] == "stalefocustest" {
+			stale_focus_test_run()
 			return true
 		}
 

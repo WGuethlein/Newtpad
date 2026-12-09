@@ -458,61 +458,12 @@ main :: proc() {
 			window.resized = false
 		}
 		doc := app_active(&app)
-		// The filter banner (Ctrl+L) insets the content top; set it before any
-		// row math this frame so the rows, hit-test and count agree.
-		doc_update_top_inset(doc)
-		// Two row budgets, and which one a consumer gets is load-bearing.
-		//
-		// `rows` is the FULLY visible count: everything that reasons about
-		// reachability takes it -- the scroll clamp, the page keys, the wheel,
-		// doc_filter_max_top, doc_max_hscroll -- so paging never advances by a
-		// sliver.
-		//
-		// `drawn` adds the partial last row, and goes to the DRAW and the
-		// HIT-TEST. A half-visible line is on screen, so it must be
-		// clickable; before this there was a full row's worth of dead space at
-		// the bottom of the viewport (Wyatt, live use). See doc_drawn_rows.
-		//
-		// doc_ensure_cursor_visible takes BOTH: `drawn` decides whether the
-		// caret already counts as on screen (it must agree with doc_pos_at, or
-		// a click on the partial row scrolls the view out from under itself --
-		// that was a live regression, not a hypothetical); `rows` still decides
-		// where the caret lands once an actual scroll is needed, so it parks on
-		// the last WHOLLY visible row rather than the partial one.
-		//
-		// The GRID view takes NEITHER. It used to take `rows`, on the reasoning
-		// that "table_draw has its own header/row geometry, and splitting a
-		// layout this task does not otherwise touch is how the two halves of a
-		// widget end up one row apart" -- but §10's geometry is now genuinely
-		// different (a 30px sticky header band above 26px rows, neither of them
-		// the editor's line_height), so `rows` over-counts the grid outright.
-		// Over-counting is not benign in either direction it reaches: it feeds
-		// doc_scroll's clamp, so doc_max_top would stop the wheel short of the
-		// last line, and it bounds the CELL HIT-TEST, so a press in the dead
-		// strip below the last drawn row would resolve to a row and start editing
-		// it. `trows` is the grid's budget, from the same producer table_draw
-		// positions its rows with.
-		rows := doc_visible_rows(doc, f32(window.height), line_h)
-		drawn := doc_drawn_rows(doc, f32(window.height), line_h)
-		trows := table_visible_rows(doc, f32(window.height), px)
-		// The vertical scroll model's count: `trows` in the grid, `rows`
-		// everywhere else. Equal to `rows` for every non-grid document, so this
-		// changes nothing outside table view -- see doc_scroll_rows for why the
-		// scrollbar, its drag and the wheel cannot be allowed to differ.
-		srows := doc_scroll_rows(doc, f32(window.height), line_h, px)
-		// Usable content width in cells (word wrap breaks here).
-		doc_update_gutter(doc, char_w, app.settings.gutter) // before view_cols: the gutter narrows the text
-		doc.view_cols = doc_view_cols(doc_editor_right(doc, f32(window.width), app.settings.split_frac), char_w, doc_wraps(doc))
-		doc.view_rows = rows
-		// Horizontal scroll: clamp to real content, then mirror into H_SCROLL for
-		// this frame so the whole frame's column geometry agrees. This is the
-		// one call per frame to the MUTATING scan (doc_update_max_hscroll) --
-		// it runs here, in the update phase, before render_frame, so every
-		// later read this frame (the wheel below, hscroll_model, the draw) can
-		// use the pure doc_max_hscroll and see a value already current for
-		// this frame without re-scanning or mutating from the draw path.
-		doc.h_scroll = clamp(doc.h_scroll, 0, doc_update_max_hscroll(doc, &text, rows))
-		doc_update_hscroll(doc)
+		// The row budgets and the per-document updates (top inset, gutter,
+		// view_cols, the h_scroll clamp) -- see frame_doc_resync. Re-run after
+		// every phase below that can change the active document, so the rest of
+		// the frame never hit-tests the new tab with the old tab's numbers.
+		fdoc: Frame_Doc
+		rows, drawn, trows, srows := frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		// Re-center on the caret only when it actually moves on THIS tab — never
 		// after a wheel/page scroll (which leaves the caret put) or a tab switch.
 		active_before := app.active
@@ -645,12 +596,12 @@ main :: proc() {
 			// pressed, which is the one route batch 18's srows split did not
 			// cover: the wheel and the scrollbar already went through
 			// doc_scroll_rows, and this call site still had the old rows.
-			command_dispatch(r.cmd, ev, &app, window, &text, srows)
+			doc = frame_command(r.cmd, ev, &app, window, &text, srows)
+			// Ctrl+Tab then Page Down in one frame: the second key pages the new
+			// tab, so it needs the new tab's srows/trows.
+			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		}
 		window.key_count = 0
-
-		// A tab switch/close may have changed the active document.
-		doc = app_active(&app)
 
 		// The palette is modal: clicking a result runs it, clicking elsewhere
 		// dismisses, and either way the click is consumed so it never reaches the
@@ -666,9 +617,11 @@ main :: proc() {
 			}
 			if chose {
 				// srows: the command palette can run Page Up/Down like any other
-				// command (see the keyboard dispatch above).
-				palette_execute(&app, window, &text, srows)
-				doc = app_active(&app)
+				// command (see the keyboard dispatch above). Through the same
+				// command Enter runs, so a click and the key share one route and
+				// one guard -- and through frame_command, like every dispatch in
+				// this loop (stalefocustest checks the source for a raw one).
+				doc = frame_command(.Palette_Confirm, {}, &app, window, &text, srows)
 			}
 		}
 
@@ -688,8 +641,7 @@ main :: proc() {
 		if !menu_scroll_mouse(&app, &text, window, f32(window.width), f32(window.height)) {
 			if mcmd, consumed := menu_hit_test(&app, &text, window, f32(window.width), f32(window.height)); consumed {
 				if mcmd != .None {
-					command_dispatch(mcmd, {}, &app, window, &text, srows)
-					doc = app_active(&app)
+					doc = frame_command(mcmd, {}, &app, window, &text, srows)
 				}
 			}
 		}
@@ -698,8 +650,12 @@ main :: proc() {
 		if app.history.open && window.mouse_pressed {
 			if r := history_row_at(&app, f32(window.mouse_x), f32(window.mouse_y), f32(window.width)); r >= 0 {
 				app.history.sel = r
-				history_activate(&app)
-				doc = app_active(&app)
+				// .History_Jump, the command Enter runs on the panel, rather than
+				// history_activate directly: the direct call skipped
+				// command_dispatch's read-only guard, so a CLICK on a history row
+				// rewrote the buffer under the table grid (and an open cell edit)
+				// that the key was already refused for.
+				doc = frame_command(.History_Jump, {}, &app, window, &text, srows)
 			}
 			if history_row_at(&app, f32(window.mouse_x), f32(window.mouse_y), f32(window.width)) >= 0 ||
 			   f32(window.mouse_x) >= f32(window.width) - HISTORY_W - SCROLLBAR_W {
@@ -708,23 +664,13 @@ main :: proc() {
 			}
 		}
 
-		// The tab strip claims clicks in its region before the caret sees them.
-		if window.mouse_pressed {app.kbd_tab_focus = false} // a click is not keyboard focus
-		tabs_hit_test(&app, window, &text)
-		// An in-progress tab reorder follows the cursor and ends on release.
-		if app.tab_drag {
-			if window.mouse_down {
-				tabs_drag_update(&app, window, &text)
-			} else {
-				// Released OUTSIDE the window: tear the tab off into one of its
-				// own. Checked here, on the release, rather than inside
-				// tabs_drag_update -- the drag itself must keep reordering right up
-				// to the moment the button comes up, so that dropping the tab back
-				// inside is an ordinary reorder and the way to change your mind.
-				if tabs_drag_outside(window) {tab_detach(&app, window)}
-				app.tab_drag = false
-			}
-		}
+		// The tab strip claims clicks in its region before the caret sees them. It
+		// can close or tear off the ACTIVE tab, so it hands back the document the
+		// rest of the frame must use -- see frame_tab_strip.
+		doc = frame_tab_strip(&app, window, &text)
+		// One resync covers everything above that can switch tabs with the mouse:
+		// the palette, a menu command, the history panel and the strip itself.
+		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 
 		// Settings and Font are full-window pages with no mouse targets of their
 		// own. Without this the click falls through to the document hidden behind
@@ -859,7 +805,8 @@ main :: proc() {
 				// decorates whatever links_scan finds in a cell, so a dead target here
 				// still underlines. link_follow at least says so instead of doing
 				// nothing. (Gating the table's decoration too is HANDOFF §6l work.)
-				link_follow(&app, &text, window, doc, tl.text, tl.link)
+				doc = frame_link_follow(&app, &text, window, doc, tl.text, tl.link)
+				rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 				window.mouse_pressed = false
 				window.mouse_down = false
 			}
@@ -1198,7 +1145,7 @@ main :: proc() {
 			if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) && app_error_dismiss(&app) {
 				window.mouse_pressed = false
 			} else if c := status_cell_at(&app, doc, &text, f32(window.width), f32(window.height), scw, f32(window.mouse_x), f32(window.mouse_y)); c != .None {
-				command_dispatch(c, {}, &app, window, &text, srows)
+				doc = frame_command(c, {}, &app, window, &text, srows)
 			}
 		}
 		if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) {
@@ -1226,11 +1173,14 @@ main :: proc() {
 		// from the same layout the draw used (find_actions / find_toggles).
 		if window.mouse_pressed && doc.find.active {
 			if c := find_action_at(doc, &text, f32(window.width), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
-				command_dispatch(c, {}, &app, window, &text, srows)
+				doc = frame_command(c, {}, &app, window, &text, srows)
 			} else if c := find_control_at(doc, &text, f32(window.width), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
-				command_dispatch(c, {}, &app, window, &text, srows)
+				doc = frame_command(c, {}, &app, window, &text, srows)
 			}
 		}
+		// After the status cells' and the find bar's dispatches: either can be a
+		// command that switches tabs.
+		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		if f32(window.mouse_y) >= CHROME_TOP && f32(window.mouse_y) < CONTENT_TOP + TOP_INSET {
 			if window.mouse_pressed || window.mouse_middle_pressed {
 				window.mouse_pressed = false
@@ -1325,16 +1275,17 @@ main :: proc() {
 			// above: the preview pane's shaped rectangles first, the editor's
 			// grid only where the editor actually is.
 			if h, found := md_preview_link_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
-				link_follow(&app, &text, window, doc, h.text, h.link)
+				doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
 				window.mouse_pressed = false
 				window.mouse_down = false
 			} else if !md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, mmx) {
 				if h, hfound := links_hit(links_layout(doc, &text, drawn), px, char_w, mmx, mmy); hfound {
-					link_follow(&app, &text, window, doc, h.text, h.link)
+					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
 					window.mouse_pressed = false
 					window.mouse_down = false
 				}
 			}
+			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		}
 
 		// Filter view: a press jumps to that line in the unfiltered document
@@ -1458,65 +1409,9 @@ main :: proc() {
 			}
 		}
 
-		// The wheel scrolls even with Ctrl held: Ctrl is the link-highlight modifier,
-		// so Ctrl+wheel is how you scroll through a document while its links are lit.
-		// Zoom lives on the keyboard instead (Ctrl+= / Ctrl+- / Ctrl+0) and Settings.
-		// An open dropdown takes the wheel before the document does -- it is on top
-		// of the content and the pointer is over it. Without this the list under the
-		// cursor sat still while the file behind it scrolled.
-		if window.scroll_delta != 0 && menu_wheel(&app, &text, int(window.scroll_delta), f32(window.width), f32(window.height)) {
-			window.scroll_delta = 0
-		}
-		if window.scroll_delta != 0 {
-			// The preview pane scrolls in PIXELS (9.1 item 4). Dispatch is by PANE,
-			// not by mode -- md_pane_owns, the same producer the link hit-test uses
-			// -- so in Split the wheel over the left half still moves the editor's
-			// rows and the wheel over the right half moves the preview's pixels,
-			// each carrying the other along by block.
-			if doc.kind == .Text && doc.md_mode != .Off && md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x)) {
-				if c, ok := md_scroll_ctx(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
-					md_preview_scroll(doc, &c, &text, md_scroll_px(&c, doc.md_top, f32(window.scroll_delta) * md_wheel_px(&c)), rows)
-				}
-			} else if doc.table {
-				if doc.table_editing {table_edit_commit(doc)} // rows shift underfoot
-				if plat.key_shift_down() { // Shift+wheel pans the grid horizontally
-					// FOUR CELLS a notch, in pixels, which is the same distance the
-					// text view's Shift+wheel moves (`* 4` on doc.h_scroll, which is
-					// measured in cells). It used to be ONE COLUMN a notch, and with
-					// columns laid out at their content width that was a jump of
-					// wildly varying size -- 8 cells here, 40 there -- which is half
-					// of what Wyatt reported as the scroll "snapping" (v0.34.1). A
-					// notch is now the same distance wherever it is taken.
-					step := int(char_w * 4 + 0.5)
-					doc.table_hscroll_px = clamp(doc.table_hscroll_px + window.scroll_delta * step, 0, table_max_scroll_x(doc, char_w, f32(window.width)))
-				} else {
-					// Normalised through table_data_start on BOTH sides of the
-					// scroll, because the header is sticky and therefore owns line
-					// 0: doc.top == 0 and doc.top == <start of line 1> are the same
-					// scroll position, so without the leading normalise the first
-					// notch off the top of a freshly-opened CSV moves doc.top from
-					// one to the other and renders an identical frame -- a wheel
-					// notch that visibly does nothing. Without the trailing one the
-					// last notch back up does the same in reverse. Same producer the
-					// draw and the hit-test read, so no third opinion about which
-					// line is the first data row.
-					if s, sok := table_data_start(doc); sok {doc.top = s}
-					doc_scroll(doc, &text, window.scroll_delta, trows)
-					if s, sok := table_data_start(doc); sok {doc.top = s}
-				}
-			} else if doc.filter {
-				// Stop at the point the list underfills the screen, rather than
-				// letting the last line scroll to the top over empty rows.
-				doc.filter_top = clamp(doc.filter_top + window.scroll_delta, 0, doc_filter_max_top(doc, rows))
-			} else if plat.key_shift_down() && !doc.wrap {
-				// Shift+wheel pans horizontally (no-op when wrapping — nothing runs
-				// off the edge then). A few cells per notch, clamped to real content.
-				doc.h_scroll = clamp(doc.h_scroll + window.scroll_delta * 4, 0, doc_max_hscroll(doc))
-			} else {
-				doc_scroll(doc, &text, window.scroll_delta, rows)
-			}
-			window.scroll_delta = 0
-		}
+		// The wheel. In a proc of its own so a headless mode can drive it with the
+		// document the frame really holds at this point (stalefocustest).
+		frame_wheel(&app, &gfx, &text, window, doc, px, char_w, rows, trows)
 
 		// External changes, merged once per frame. The worker only reports; every
 		// decision about what to do with a document is made here, on the thread
@@ -1725,6 +1620,216 @@ main :: proc() {
 	// next primary it may adopt these tabs. See session_release_window_store.
 	session_release_window_store()
 	perf_mark("exit: session_save")
+}
+
+// THE FRAME'S `doc` IS ONLY VALID UNTIL SOMETHING CAN CLOSE A TAB. The loop
+// captures the active document once, near its top, and every consumer below
+// reads and WRITES through that pointer -- doc.top on the wheel, the selection,
+// the scrollbars. Anything that can close, tear off or switch the active tab
+// frees or retires that box, so each such phase hands back the document the
+// rest of the frame must use, and is @(require_results) so a caller cannot run
+// the phase and keep the old pointer by accident.
+//
+// The key loop learned this first (Ctrl+W, see its comment). The mouse paths did
+// not: a middle-click on the active tab freed it inside tabs_hit_test, and the
+// same frame's wheel tick -- the wheel IS the middle button on most mice --
+// then walked the freed piece tree in doc_scroll and stored doc.top into the
+// freed box. That is GitHub issue #1's stack (read_rec <- pt_line_start_cap <-
+// eff_prev_row <- doc_scroll <- the wheel branch), audit 2026-12-09 CRASH-01.
+
+// The tab strip's turn: clicks on tabs, the close glyph, a middle-click close,
+// the + button, an in-progress reorder and the tear-off on release. Returns
+// the active document AFTER all of it.
+@(require_results)
+frame_tab_strip :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> ^Document {
+	if window.mouse_pressed {app.kbd_tab_focus = false} // a click is not keyboard focus
+	tabs_hit_test(app, window, text)
+	// An in-progress tab reorder follows the cursor and ends on release.
+	if app.tab_drag {
+		if window.mouse_down {
+			tabs_drag_update(app, window, text)
+		} else {
+			// Released OUTSIDE the window: tear the tab off into one of its
+			// own. Checked here, on the release, rather than inside
+			// tabs_drag_update -- the drag itself must keep reordering right up
+			// to the moment the button comes up, so that dropping the tab back
+			// inside is an ordinary reorder and the way to change your mind.
+			if tabs_drag_outside(window) {tab_detach(app, window)}
+			app.tab_drag = false
+		}
+	}
+	return app_active(app)
+}
+
+// Every command the frame loop runs goes through here, for the same reason: a
+// command can close the active tab (Close Tab, Close Others from a menu, a
+// status cell or a find-bar button tomorrow), and command_dispatch derives its
+// own document and returns nothing. Returns the active document afterwards.
+@(require_results)
+frame_command :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, window: ^plat.Window, text: ^plat.Text, rows: int) -> ^Document {
+	command_dispatch(cmd, ev, app, window, text, rows)
+	return app_active(app)
+}
+
+// A Ctrl+click on a link. Not a use-after-free risk -- link_follow never closes
+// a tab -- but a link to a text file goes through app_open_path and SWITCHES
+// tabs, after which the rest of the frame would act on the old document. Same
+// shape, same cure: hand back the active one.
+@(require_results)
+frame_link_follow :: proc(app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, s: string, l: Link) -> ^Document {
+	link_follow(app, text, window, doc, s, l)
+	return app_active(app)
+}
+
+// The per-document numbers the frame computes from the active document before
+// any input is handled: the row budgets, and the mutating updates (top inset,
+// gutter, view_cols/view_rows, the h_scroll clamp) that have to be current for
+// that document's hit-tests. They used to be computed once, at the top, so a
+// frame whose input SWITCHED tabs then hit-tested and scrolled the new document
+// with the old one's rows, inset and column budget for the rest of that frame.
+//
+// frame_doc_resync recomputes only when the active document is not the one the
+// numbers were taken from -- pointer AND gen, because a tab closed and a scratch
+// opened in the same frame can come back from new() at the very same address.
+// Called once at the top (fd zero, so it always computes) and again after every
+// phase that can change the active document.
+Frame_Doc :: struct {
+	doc:                       ^Document,
+	gen:                       u64,
+	rows, drawn, trows, srows: int,
+}
+
+frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, line_h, px, char_w: f32) -> (rows, drawn, trows, srows: int) {
+	if fd.doc != doc || fd.gen != doc.gen {
+		fd.doc = doc
+		fd.gen = doc.gen
+		// The filter banner (Ctrl+L) insets the content top; set it before any
+		// row math so the rows, hit-test and count agree.
+		doc_update_top_inset(doc)
+		// Two row budgets, and which one a consumer gets is load-bearing.
+		//
+		// `rows` is the FULLY visible count: everything that reasons about
+		// reachability takes it -- the scroll clamp, the page keys, the wheel,
+		// doc_filter_max_top, doc_max_hscroll -- so paging never advances by a
+		// sliver.
+		//
+		// `drawn` adds the partial last row, and goes to the DRAW and the
+		// HIT-TEST. A half-visible line is on screen, so it must be
+		// clickable; before this there was a full row's worth of dead space at
+		// the bottom of the viewport (Wyatt, live use). See doc_drawn_rows.
+		//
+		// doc_ensure_cursor_visible takes BOTH: `drawn` decides whether the
+		// caret already counts as on screen (it must agree with doc_pos_at, or
+		// a click on the partial row scrolls the view out from under itself --
+		// that was a live regression, not a hypothetical); `rows` still decides
+		// where the caret lands once an actual scroll is needed, so it parks on
+		// the last WHOLLY visible row rather than the partial one.
+		//
+		// The GRID view takes NEITHER. It used to take `rows`, on the reasoning
+		// that "table_draw has its own header/row geometry, and splitting a
+		// layout this task does not otherwise touch is how the two halves of a
+		// widget end up one row apart" -- but §10's geometry is now genuinely
+		// different (a 30px sticky header band above 26px rows, neither of them
+		// the editor's line_height), so `rows` over-counts the grid outright.
+		// Over-counting is not benign in either direction it reaches: it feeds
+		// doc_scroll's clamp, so doc_max_top would stop the wheel short of the
+		// last line, and it bounds the CELL HIT-TEST, so a press in the dead
+		// strip below the last drawn row would resolve to a row and start editing
+		// it. `trows` is the grid's budget, from the same producer table_draw
+		// positions its rows with.
+		fd.rows = doc_visible_rows(doc, f32(window.height), line_h)
+		fd.drawn = doc_drawn_rows(doc, f32(window.height), line_h)
+		fd.trows = table_visible_rows(doc, f32(window.height), px)
+		// The vertical scroll model's count: `trows` in the grid, `rows`
+		// everywhere else. Equal to `rows` for every non-grid document, so this
+		// changes nothing outside table view -- see doc_scroll_rows for why the
+		// scrollbar, its drag and the wheel cannot be allowed to differ.
+		fd.srows = doc_scroll_rows(doc, f32(window.height), line_h, px)
+		// Usable content width in cells (word wrap breaks here).
+		doc_update_gutter(doc, char_w, app.settings.gutter) // before view_cols: the gutter narrows the text
+		doc.view_cols = doc_view_cols(doc_editor_right(doc, f32(window.width), app.settings.split_frac), char_w, doc_wraps(doc))
+		doc.view_rows = fd.rows
+		// Horizontal scroll: clamp to real content, then mirror into H_SCROLL for
+		// this frame so the whole frame's column geometry agrees. This is the
+		// one call per frame to the MUTATING scan (doc_update_max_hscroll) --
+		// it runs here, in the update phase, before render_frame, so every
+		// later read this frame (the wheel below, hscroll_model, the draw) can
+		// use the pure doc_max_hscroll and see a value already current for
+		// this frame without re-scanning or mutating from the draw path. (Once
+		// more on a frame that switched tabs: the new document's own scan.)
+		doc.h_scroll = clamp(doc.h_scroll, 0, doc_update_max_hscroll(doc, text, fd.rows))
+		doc_update_hscroll(doc)
+	}
+	return fd.rows, fd.drawn, fd.trows, fd.srows
+}
+
+// The frame's mouse-wheel phase, lifted out of the loop verbatim so a headless
+// mode can reach it. `doc` MUST be the active document as it stands now, after
+// the tab strip and every command dispatched this frame: this writes doc.top
+// (doc_scroll), and a stale pointer here is a write into a freed box -- the
+// shape of GitHub issue #1 (audit 2026-12-09, CRASH-01). The caller gets that
+// pointer from frame_tab_strip / frame_command, never from a capture made
+// earlier in the frame.
+frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, char_w: f32, rows, trows: int) {
+	// The wheel scrolls even with Ctrl held: Ctrl is the link-highlight modifier,
+	// so Ctrl+wheel is how you scroll through a document while its links are lit.
+	// Zoom lives on the keyboard instead (Ctrl+= / Ctrl+- / Ctrl+0) and Settings.
+	// An open dropdown takes the wheel before the document does -- it is on top
+	// of the content and the pointer is over it. Without this the list under the
+	// cursor sat still while the file behind it scrolled.
+	if window.scroll_delta != 0 && menu_wheel(app, text, int(window.scroll_delta), f32(window.width), f32(window.height)) {
+		window.scroll_delta = 0
+	}
+	if window.scroll_delta != 0 {
+		// The preview pane scrolls in PIXELS (9.1 item 4). Dispatch is by PANE,
+		// not by mode -- md_pane_owns, the same producer the link hit-test uses
+		// -- so in Split the wheel over the left half still moves the editor's
+		// rows and the wheel over the right half moves the preview's pixels,
+		// each carrying the other along by block.
+		if doc.kind == .Text && doc.md_mode != .Off && md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x)) {
+			if c, ok := md_scroll_ctx(gfx, text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
+				md_preview_scroll(doc, &c, text, md_scroll_px(&c, doc.md_top, f32(window.scroll_delta) * md_wheel_px(&c)), rows)
+			}
+		} else if doc.table {
+			if doc.table_editing {table_edit_commit(doc)} // rows shift underfoot
+			if plat.key_shift_down() { // Shift+wheel pans the grid horizontally
+				// FOUR CELLS a notch, in pixels, which is the same distance the
+				// text view's Shift+wheel moves (`* 4` on doc.h_scroll, which is
+				// measured in cells). It used to be ONE COLUMN a notch, and with
+				// columns laid out at their content width that was a jump of
+				// wildly varying size -- 8 cells here, 40 there -- which is half
+				// of what Wyatt reported as the scroll "snapping" (v0.34.1). A
+				// notch is now the same distance wherever it is taken.
+				step := int(char_w * 4 + 0.5)
+				doc.table_hscroll_px = clamp(doc.table_hscroll_px + window.scroll_delta * step, 0, table_max_scroll_x(doc, char_w, f32(window.width)))
+			} else {
+				// Normalised through table_data_start on BOTH sides of the
+				// scroll, because the header is sticky and therefore owns line
+				// 0: doc.top == 0 and doc.top == <start of line 1> are the same
+				// scroll position, so without the leading normalise the first
+				// notch off the top of a freshly-opened CSV moves doc.top from
+				// one to the other and renders an identical frame -- a wheel
+				// notch that visibly does nothing. Without the trailing one the
+				// last notch back up does the same in reverse. Same producer the
+				// draw and the hit-test read, so no third opinion about which
+				// line is the first data row.
+				if s, sok := table_data_start(doc); sok {doc.top = s}
+				doc_scroll(doc, text, window.scroll_delta, trows)
+				if s, sok := table_data_start(doc); sok {doc.top = s}
+			}
+		} else if doc.filter {
+			// Stop at the point the list underfills the screen, rather than
+			// letting the last line scroll to the top over empty rows.
+			doc.filter_top = clamp(doc.filter_top + window.scroll_delta, 0, doc_filter_max_top(doc, rows))
+		} else if plat.key_shift_down() && !doc.wrap {
+			// Shift+wheel pans horizontally (no-op when wrapping — nothing runs
+			// off the edge then). A few cells per notch, clamped to real content.
+			doc.h_scroll = clamp(doc.h_scroll + window.scroll_delta * 4, 0, doc_max_hscroll(doc))
+		} else {
+			doc_scroll(doc, text, window.scroll_delta, rows)
+		}
+		window.scroll_delta = 0
+	}
 }
 
 // Everything render_frame needs; built once in main and handed to the resize
