@@ -2255,6 +2255,317 @@ when NEWTPAD_TESTS {
 		mode_done("stalefocustest", bad)
 	}
 
+	// --- `newtpad mdseldragtest` -- copying out of the markdown preview ---
+	//
+	// Audit 2026-12-09, known bug #7 (preview half), three findings:
+	//
+	//   MD-01  a mouse drag in the preview died on frame 2. The read-only swallow
+	//          zeroed window.mouse_down -- persistent platform state -- on the press
+	//          frame that started the selection, so the next frame saw the button
+	//          up. Every earlier test ran ONE frame with `down` supplied, so none
+	//          could see the feedback. This drives frame_press_route and
+	//          frame_preview_select frame after frame on ONE Window, moving the
+	//          pointer only while mouse_down is set (WM_MOUSEMOVE's own rule), so
+	//          each frame's swallow is what the next frame starts from.
+	//   MD-02  Ctrl+A, Ctrl+C past ~256 blocks returned a silently truncated copy.
+	//   MD-03  Ctrl+C after a bare click reported "too large for the clipboard".
+	// One frame of the loop's preview-press handling, in the loop's order:
+	// frame_md_sel_settle unconditionally near the top, then -- ONLY under the
+	// loop's content gate -- frame_press_route and frame_preview_select. The
+	// gate is restated here because it is where the latch leak lived: a release
+	// above CHROME_TOP never reached frame_preview_select. The source check in
+	// md_sel_latch_part pins that the loop really calls the settle outside it.
+	//
+	// Returns whether the press is still unconsumed at the end, i.e. whether the
+	// loop's editor branch ("Mouse: press places/extends the caret") would take
+	// it and place a caret from these pixels. Consumes it either way, as the
+	// end of a real frame does.
+	@(private = "file")
+	md_sel_frame :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px, split: f32) -> (editor_gets_press: bool) {
+		frame_md_sel_settle(win, doc)
+		if doc.kind == .Text && win.mouse_y >= i32(CHROME_TOP) {
+			ed_right := doc_editor_right(doc, f32(win.width), split)
+			// The latch built the way the loop builds it (no other drag is live).
+			route := frame_press_route(win, doc, ed_right, Drag_Latches{md_sel = doc.md_sel_drag})
+			frame_preview_select(&h.gfx, &h.text, win, doc, px, split, route)
+		}
+		editor_gets_press = win.mouse_pressed
+		win.mouse_pressed = false
+		return
+	}
+
+	// The md_sel latch has to end with the held button however the button comes
+	// up. Two ways it did not (whole-branch review, 2026-12-09):
+	//
+	//   1. released ABOVE the content area -- frame_preview_select, the only
+	//      thing that cleared it, runs under `mouse_y >= CHROME_TOP` and mouse_y
+	//      freezes where the drag left it;
+	//   2. a tab switch mid-drag -- the frame settles only the tab in front.
+	//
+	// Either way the next press in the preview was NOT swallowed (the latch is
+	// what turns the swallow off), and fell through to the editor branch, which
+	// placed the caret from preview-pane pixels.
+	@(private = "file")
+	md_sel_latch_part :: proc(bad: ^int, h: ^Headless_Gpu, px, W, H: f32) {
+		SPLIT :: f32(0.5)
+		a: App
+		defer app_destroy(&a)
+		a.settings = settings_default()
+		mk :: proc(a: ^App, s, name: string) -> ^Document {
+			c := make([]u8, len(s))
+			copy(c, transmute([]u8)s)
+			d := new(Document)
+			d^ = doc_from_content(c, name, .UTF8)
+			d.modified = false
+			app_activate(a, app_add(a, d))
+			return d
+		}
+		src :=
+			"# Heading\n\n" +
+			"A paragraph with enough words in it to occupy several lines of the measure, so that a probe " +
+			"lands on a glyph wherever it is taken.\n\n" +
+			"A second paragraph, equally long, for the same reason: every press below has to land on " +
+			"something the hit-test can resolve.\n"
+		other := mk(&a, "plain text\n", "other.txt")
+		doc := mk(&a, src, "latch.md")
+		doc.md_mode = .Preview
+		x0, x1, ytop, ybot, box_ok := md_pane_box(doc, W, H, SPLIT)
+		li_chk(bad, box_ok, "the preview pane has a box")
+		if !box_ok {return}
+		// Two points that resolve, found by asking the hit-test.
+		p1, p2 := [2]f32{-1, -1}, [2]f32{-1, -1}
+		for y := ytop; y < ybot && (p1.y < 0 || p2.y < 0); y += 1 {
+			if pos, ok := md_preview_pos_at(&h.gfx, &h.text, doc, px, W, H, SPLIT, x0 + 4, y); ok {
+				if p1.y < 0 && pos.block == strings.index(src, "A paragraph") {p1 = {x0 + 8, y + 3}}
+				if p2.y < 0 && pos.block == strings.index(src, "A second") {p2 = {x0 + (x1 - x0) * 0.4, y + 3}}
+			}
+		}
+		li_chk(bad, p1.y >= 0 && p2.y >= 0, "fixture: both paragraphs are on screen")
+		if p1.y < 0 || p2.y < 0 {return}
+		want2, ok2 := md_preview_pos_at(&h.gfx, &h.text, doc, px, W, H, SPLIT, p2.x, p2.y)
+		li_chk(bad, ok2, "fixture: the second press point resolves")
+
+		win: plat.Window
+		win.dpi = 96
+		win.width, win.height = i32(W), i32(H)
+		press :: proc(w: ^plat.Window, p: [2]f32) {
+			w.mouse_pressed, w.mouse_down, w.mouse_count = true, true, 1
+			w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)
+		}
+		move :: proc(w: ^plat.Window, p: [2]f32) {
+			if w.mouse_down {w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)} // WM_MOUSEMOVE's rule
+		}
+		// After a stranded drag, the press that must still behave: swallowed,
+		// starting a new preview selection at its own point, caret untouched.
+		second_press :: proc(bad: ^int, h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px: f32, p: [2]f32, want: Md_Pos, label: string) {
+			press(win, p)
+			editor := md_sel_frame(h, win, doc, px, SPLIT)
+			li_chk(bad, !editor, fmt.tprintf("%s: the next press in the preview is swallowed, so the editor branch cannot place a caret from it", label))
+			li_chk(bad, doc.md_sel_drag && md_pos_eq(doc.md_sel_a, want) && md_pos_eq(doc.md_sel_b, want), fmt.tprintf("%s: ...and starts a NEW preview selection at its own point (a %v, want %v)", label, doc.md_sel_a, want))
+			win.mouse_down = false
+			_ = md_sel_frame(h, win, doc, px, SPLIT)
+		}
+
+		// 1. Released above the content area.
+		fmt.println("-- a preview drag released ABOVE the content area --")
+		press(&win, p1);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		li_chk(bad, doc.md_sel_drag, "precondition: the press started a preview drag")
+		move(&win, p2);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		move(&win, {p2.x, CHROME_TOP - 6});_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		li_chk(bad, win.mouse_y < i32(CHROME_TOP), "precondition: the pointer left the content area upward, still held")
+		win.mouse_down = false;_ = md_sel_frame(h, &win, doc, px, SPLIT) // released up there
+		li_chk(bad, !doc.md_sel_drag, "the release above the content area still ends the latch")
+		second_press(bad, h, &win, doc, px, p2, want2, "after a release above the content")
+
+		// 2. A tab switch mid-drag, and back.
+		fmt.println("-- a tab switch in the middle of a preview drag --")
+		press(&win, p1);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		move(&win, p2);_ = md_sel_frame(h, &win, doc, px, SPLIT)
+		li_chk(bad, doc.md_sel_drag, "precondition: a preview drag is under way")
+		for d, s in a.docs {if d == other {app_activate(&a, s)}} // Ctrl+Tab, button still held
+		li_chk(bad, !doc.md_sel_drag, "a tab that is not in front holds no drag latch")
+		_ = md_sel_frame(h, &win, other, px, SPLIT)
+		win.mouse_down = false;_ = md_sel_frame(h, &win, other, px, SPLIT) // released on the other tab
+		for d, s in a.docs {if d == doc {app_activate(&a, s)}}
+		second_press(bad, h, &win, doc, px, p2, want2, "after a tab switch mid-drag")
+
+		// 3. The loop really settles the latch, outside the content gate and
+		//    before the latch is read into Drag_Latches.
+		fmt.println("-- main.odin settles the latch before the content gate --")
+		src_main := #load("main.odin", string)
+		call := "frame_md_sel_settle(window, doc)"
+		n := strings.count(src_main, call)
+		i_settle := strings.index(src_main, call)
+		i_gate := strings.index(src_main, "if doc.kind == .Text && window.mouse_y >= i32(CHROME_TOP) {")
+		i_drags := strings.index(src_main, "drags := Drag_Latches{")
+		li_chk(bad, n == 1, fmt.tprintf("the frame loop calls %s exactly once (%d)", call, n))
+		li_chk(bad, i_settle >= 0 && i_gate > i_settle && i_drags > i_settle, fmt.tprintf("...ahead of the content gate and of Drag_Latches (at %d; gate %d, drags %d)", i_settle, i_gate, i_drags))
+	}
+
+	@(private = "file")
+	md_sel_drag_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1280, 900, "mdseldragtest") {
+			li_chk(&bad, false, "an offscreen device came up, so the preview could be laid out")
+			mode_done("mdseldragtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		px := f32(16)
+		W, H := f32(1280), f32(900)
+		SPLIT :: f32(0.5)
+
+		// -- MD-01: a drag across frames, in full Preview and in Split -----------
+		{
+			src :=
+				"# Heading\n\n" +
+				"A paragraph with enough words in it to occupy several lines of the measure, so that a probe " +
+				"landing anywhere inside it finds a glyph rather than the space between two blocks.\n\n" +
+				"A second paragraph, equally long, for the same reason: the drag below ends somewhere inside " +
+				"it and has to land on something the hit-test can resolve.\n\n" +
+				"A third paragraph that the drag never reaches.\n"
+			content := make([]u8, len(src))
+			copy(content, transmute([]u8)src)
+			doc := doc_from_content(content, "drag.md", .UTF8)
+			defer doc_close(&doc)
+			p1_start := strings.index(src, "A paragraph")
+			p2_start := strings.index(src, "A second")
+
+			for mode in ([]Md_Mode{.Preview, .Split}) {
+				fmt.printfln("-- MD-01: a drag in %v --", mode)
+				doc.md_mode = mode
+				doc.md_top = {}
+				md_sel_clear(&doc)
+				x0, x1, ytop, ybot, box_ok := md_pane_box(&doc, W, H, SPLIT)
+				li_chk(&bad, box_ok, "the preview pane has a box")
+				if !box_ok {continue}
+				// Find each paragraph's first row by asking the hit-test, so the
+				// fixture follows the layout rather than guessing pixel offsets.
+				y1, y2 := f32(-1), f32(-1)
+				for y := ytop; y < ybot && (y1 < 0 || y2 < 0); y += 1 {
+					if pos, ok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, x0 + 4, y); ok {
+						if y1 < 0 && pos.block == p1_start {y1 = y + 3}
+						if y2 < 0 && pos.block == p2_start {y2 = y + 3}
+					}
+				}
+				li_chk(&bad, y1 >= 0 && y2 >= 0, fmt.tprintf("fixture: both paragraphs are on screen (y %.0f, %.0f)", y1, y2))
+				if y1 < 0 || y2 < 0 {continue}
+				start := [2]f32{x0 + 2, y1}
+				mid := [2]f32{x0 + (x1 - x0) * 0.5, (y1 + y2) * 0.5}
+				end := [2]f32{x0 + (x1 - x0) * 0.3, y2}
+				want_b, wok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, end.x, end.y)
+				want_a, aok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, start.x, start.y)
+				li_chk(&bad, wok && aok && want_a.block == p1_start && want_b.block == p2_start, "fixture: the drag's two ends resolve to the two paragraphs")
+
+				win: plat.Window
+				win.dpi = 96
+				win.width, win.height = i32(W), i32(H)
+				Step :: enum {Press, Move, Release}
+				steps := [?]struct {
+					s: Step,
+					p: [2]f32,
+				}{{.Press, start}, {.Move, mid}, {.Move, end}, {.Move, end}, {.Release, end}}
+				held_ok, latched_ok := true, true
+				for st, i in steps {
+					// What the platform does between frames: a press sets both
+					// flags; WM_MOUSEMOVE moves the pointer ONLY while mouse_down
+					// is set (window.odin); a release clears it.
+					switch st.s {
+					case .Press:
+						win.mouse_pressed, win.mouse_down, win.mouse_count = true, true, 1
+						win.mouse_x, win.mouse_y = i32(st.p.x), i32(st.p.y)
+					case .Move:
+						if win.mouse_down {win.mouse_x, win.mouse_y = i32(st.p.x), i32(st.p.y)}
+					case .Release:
+						win.mouse_down = false
+					}
+					// The frame's own calls, in the loop's order (md_sel_frame).
+					_ = md_sel_frame(&h, &win, &doc, px, SPLIT)
+					if st.s != .Release {
+						if !win.mouse_down {held_ok = false}
+						if !doc.md_sel_drag {latched_ok = false}
+					}
+					_ = i
+				}
+				li_chk(&bad, held_ok, "the held button survives every frame of the drag (the swallow no longer zeroes it)")
+				li_chk(&bad, latched_ok, "...and the selection stays latched until the release")
+				li_chk(&bad, !doc.md_sel_drag, "the release ends the drag")
+				li_chk(&bad, md_sel_ok(&doc), "the gesture leaves a selection with WIDTH, not a zero-width one")
+				li_chk(&bad, md_pos_eq(doc.md_sel_a, want_a) && md_pos_eq(doc.md_sel_b, want_b), fmt.tprintf("...from the press point to where the pointer stopped (b = %v, want %v)", doc.md_sel_b, want_b))
+				got, gok := md_preview_sel_text(&h.gfx, &h.text, &doc, px, W, H, SPLIT)
+				// The expected text: the same two ends set directly, so the claim is
+				// "the drag selected exactly what those two points name".
+				saved_a, saved_b := doc.md_sel_a, doc.md_sel_b
+				doc.md_sel_a, doc.md_sel_b = want_a, want_b
+				want, _ := md_preview_sel_text(&h.gfx, &h.text, &doc, px, W, H, SPLIT)
+				doc.md_sel_a, doc.md_sel_b = saved_a, saved_b
+				li_chk(&bad, gok && got != "" && got == want, fmt.tprintf("the copy is the rendered text between the two points (%d bytes, want %d)", len(got), len(want)))
+				li_chk(&bad, strings.has_prefix(got, "A paragraph with enough words") && strings.contains(got, "\nA second") && !strings.contains(got, "Heading") && !strings.contains(got, "third"), fmt.tprintf("...which is paragraph one in full and the start of paragraph two (%q)", got[:min(len(got), 60)]))
+			}
+		}
+
+		// -- the latch never outlives the held button (whole-branch review) -------
+		md_sel_latch_part(&bad, &h, px, W, H)
+
+		// -- MD-02: select all, copy, over a document of > 300 blocks ------------
+		fmt.println("-- MD-02: Ctrl+A, Ctrl+C over 320 paragraphs (640 blocks with the blanks) --")
+		{
+			N :: 320
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< N {fmt.sbprintf(&sb, "paragraph number %04d ends here\n\n", i)}
+			src := strings.to_string(sb)
+			content := make([]u8, len(src))
+			copy(content, transmute([]u8)src)
+			doc := doc_from_content(content, "many.md", .UTF8)
+			defer doc_close(&doc)
+			doc.md_mode = .Preview
+			md_preview_select_all(&doc)
+			got, ok := md_preview_sel_text(&h.gfx, &h.text, &doc, px, W, H, SPLIT)
+			li_chk(&bad, ok, "the copy is produced")
+			missing, dup := 0, 0
+			first_missing := -1
+			for i in 0 ..< N {
+				needle := fmt.tprintf("paragraph number %04d ends here", i)
+				c := strings.count(got, needle)
+				if c == 0 {missing += 1;if first_missing < 0 {first_missing = i}}
+				if c > 1 {dup += 1}
+			}
+			li_chk(&bad, missing == 0, fmt.tprintf("every paragraph's text is in the copy (%d of %d missing, first %d)", missing, N, first_missing))
+			li_chk(&bad, dup == 0, fmt.tprintf("...each exactly once (%d duplicated)", dup))
+			li_chk(&bad, strings.contains(got, "paragraph number 0319 ends here"), "...the last one included")
+		}
+
+		// -- MD-03: Ctrl+C after a bare click ------------------------------------
+		fmt.println("-- MD-03: Ctrl+C with an empty preview selection --")
+		{
+			a: App
+			defer app_destroy(&a)
+			a.settings = settings_default()
+			menu_init(&a.menu)
+			s := "# Title\n\nSome text.\n"
+			c := make([]u8, len(s))
+			copy(c, transmute([]u8)s)
+			d := new(Document)
+			d^ = doc_from_content(c, "click.md", .UTF8)
+			d.modified = false
+			d.md_mode = .Preview
+			app_activate(&a, app_add(&a, d))
+			// A bare click: md_sel_on with both ends equal, exactly what Sel_Start
+			// leaves when no drag follows.
+			pos := Md_Pos{block = strings.index(s, "Some"), span = 0, off = 2}
+			d.md_sel_a, d.md_sel_b, d.md_sel_on = pos, pos, true
+			li_chk(&bad, !md_sel_ok(d), "precondition: the selection is empty")
+			rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &a, &h.window, px, 0, 0, true}
+			active_render_ctx = &rc
+			defer active_render_ctx = nil
+			command_dispatch(.Copy, {}, &a, &h.window, &h.text, 30)
+			li_chk(&bad, !app_error_active(&a) && a.notice == "", fmt.tprintf("Ctrl+C copies nothing and says nothing (notice %q)", a.notice))
+		}
+
+		mode_done("mdseldragtest", bad)
+	}
+
 	// A Document over `s`. doc_from_content takes ownership of what it is given
 	// and doc_close frees it, so the bytes have to be an allocation of their own
 	// rather than a slice of a string literal.
@@ -28223,8 +28534,9 @@ when NEWTPAD_TESTS {
 					{divider = true},
 					{col_resize = true},
 					{menu_scroll = true},
+					{md_sel = true},
 				}
-				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll"}
+				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll", "md_sel"}
 				// The list above is written by hand, so a latch added to the
 				// struct and not to it would go untested -- which is how `hscroll`
 				// went missing from the predicate itself. Every field is a bool, so
@@ -28238,7 +28550,12 @@ when NEWTPAD_TESTS {
 				// enforces "every field of this struct is tested"; nothing enforces
 				// "every cross-frame drag latch in the app is a field of this struct".
 				// If you add a latch that survives a frame, it belongs here.
-				#assert(size_of(Drag_Latches) == 6)
+				//
+				// `md_sel` is the seventh, and it is the same story a third time:
+				// doc.md_sel_drag latched a preview selection from v0.62.0 without
+				// being a field, so the swallow killed every preview drag on frame 2
+				// (audit 2026-12-09, MD-01). `mdseldragtest` drives it across frames.
+				#assert(size_of(Drag_Latches) == 7)
 				for d, i in all {
 					// Grid: every latch must veto the swallow.
 					if ro_surface_swallows(true, .Off, false, d) {
@@ -40152,6 +40469,13 @@ when NEWTPAD_TESTS {
 		// and a wheel tick in one frame must not scroll the freed Document (#1).
 		if os.args[1] == "stalefocustest" {
 			stale_focus_test_run()
+			return true
+		}
+
+		// `newtpad mdseldragtest` -- one-argument, sweepable. Preview selection
+		// across frames, copy-all past the layout cache, and the empty Ctrl+C.
+		if os.args[1] == "mdseldragtest" {
+			md_sel_drag_test_run()
 			return true
 		}
 

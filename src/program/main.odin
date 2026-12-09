@@ -464,6 +464,9 @@ main :: proc() {
 		// the frame never hit-tests the new tab with the old tab's numbers.
 		fdoc: Frame_Doc
 		rows, drawn, trows, srows := frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+		// Unconditionally, and here, while mouse_pressed is still the platform's
+		// own: see frame_md_sel_settle.
+		frame_md_sel_settle(window, doc)
 		// Re-center on the caret only when it actually moves on THIS tab — never
 		// after a wheel/page scroll (which leaves the caret put) or a tab switch.
 		active_before := app.active
@@ -1019,7 +1022,7 @@ main :: proc() {
 			// died one frame later -- *"clicking the bar works but not hold and drag"*
 			// (Wyatt, v0.53.0). The filter dropdown only ever opens over the grid, so
 			// this path was not an edge case for it, it was the only path.
-			drags := Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag}
+			drags := Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, doc.md_sel_drag}
 			// THE COLUMN CONTROL takes its click first, before the read-only swallow
 			// below eats it. It is hit-tested unconditionally -- md_column_control is
 			// the same producer the draw reads, and the draw's own hover gate is
@@ -1057,13 +1060,7 @@ main :: proc() {
 
 			// THE DECISION IS press_route's, and nothing below re-derives any part
 			// of it. See its comment for why it was lifted out of this loop.
-			route := press_route(
-				doc.kind == .Text, doc.table, doc.md_mode,
-				f32(window.mouse_y), CHROME_TOP,
-				f32(window.mouse_x), ed_right,
-				window.mouse_pressed, window.mouse_down, plat.key_ctrl_down(),
-				window.mouse_count, doc.md_sel_drag, drags,
-			)
+			route := frame_press_route(window, doc, ed_right, drags)
 			ro := route.ro
 			// 9.1's one surviving pixel -> content mapping, wired to the gesture it
 			// exists for: "click-to-sync-scroll, which only needs the nearest
@@ -1103,28 +1100,7 @@ main :: proc() {
 					drags.vscroll, drags.hscroll, drags.preview, drags.divider, drags.col_resize, drags.menu_scroll,
 				)
 			}
-			switch route.action {
-			case .None:
-			case .Sel_Start:
-				if pos, pok := md_preview_pos_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
-					doc.md_sel_a, doc.md_sel_b = pos, pos
-					doc.md_sel_on, doc.md_sel_drag = true, true
-					// One live selection in the window (Wyatt, 2026-08-02): taking
-					// one here drops the editor's, so Ctrl+C is never ambiguous
-					// about which of two highlights it means.
-					doc.anchor = doc.cursor
-				}
-			case .Sel_Extend:
-				if pos, pok := md_preview_pos_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
-					doc.md_sel_b = pos
-				}
-			}
-			if !window.mouse_down {doc.md_sel_drag = false}
-			if ro && (window.mouse_pressed || window.mouse_down) {
-				window.mouse_pressed = false
-				window.mouse_middle_pressed = false
-				window.mouse_down = false
-			}
+			frame_preview_select(&gfx, &text, window, doc, px, app.settings.split_frac, route)
 		}
 
 		// The find/status bar owns the bottom strip. A fresh press there must not
@@ -1334,7 +1310,11 @@ main :: proc() {
 			press_x, press_y = window.mouse_x, window.mouse_y
 			sel_dragging = false // arm; a drag begins only once the pointer moves
 			window.mouse_pressed = false
-		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag {
+		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !doc.md_sel_drag {
+			// doc.md_sel_drag: a preview selection drag keeps mouse_down set across
+			// frames (frame_preview_select), so without this the held button would
+			// ALSO drag-select the editor, resolving preview-pane pixels through
+			// doc_pos_at.
 			// app.menu.scroll_drag is here for the same reason, and is the one latch
 			// that could not simply consume the press instead: menu_scroll_mouse
 			// deliberately leaves window.mouse_down set, because clearing it is what
@@ -1995,8 +1975,14 @@ hscrollbar_geo :: proc(doc: ^Document, winw, winh: f32, m: Hscroll) -> (b: Hbar)
 // Every gesture that owns the pointer across frames. The read-only swallow must
 // exclude all of them, and this struct exists so the list is one thing that can
 // be tested rather than four `&&` clauses nobody re-reads.
+//
+// `md_sel` is the seventh: a selection being dragged across the preview
+// (doc.md_sel_drag). It shipped with v0.62.0 WITHOUT being here, so the swallow
+// zeroed mouse_down on the press frame that started the selection and every
+// mouse selection in the preview ended zero-width on frame 2 (audit 2026-12-09,
+// MD-01) -- the §6bu/col_resize shape a third time.
 Drag_Latches :: struct {
-	vscroll, hscroll, preview, divider, col_resize, menu_scroll: bool,
+	vscroll, hscroll, preview, divider, col_resize, menu_scroll, md_sel: bool,
 }
 
 // Should a read-only surface swallow this mouse event?
@@ -2023,7 +2009,7 @@ Drag_Latches :: struct {
 // keeping the incident attached to the rule. The count is now pinned by an
 // assertion in hscrolltest so a SIXTH latch cannot be added silently.
 ro_surface_swallows :: proc(table: bool, md_mode: Md_Mode, in_preview_half: bool, d: Drag_Latches) -> bool {
-	if d.vscroll || d.hscroll || d.preview || d.divider || d.col_resize || d.menu_scroll {return false}
+	if d.vscroll || d.hscroll || d.preview || d.divider || d.col_resize || d.menu_scroll || d.md_sel {return false}
 	return table || md_mode == .Preview || (md_mode == .Split && in_preview_half)
 }
 
@@ -2075,6 +2061,14 @@ press_route :: proc(
 	// CHROME_TOP.
 	if !is_text || my < chrome_top {return}
 	r.ro = ro_surface_swallows(table, md_mode, mx >= ed_right, d)
+	// A selection drag already under way owns the pointer: it extends wherever
+	// the pointer is (md_preview_pos_at refuses a point outside the pane), and
+	// is not gated on `ro` -- the md_sel latch is exactly what turns `ro` off,
+	// so that the swallow stops zeroing the held button under it.
+	if md_mode != .Off && !pressed && sel_drag && down {
+		r.action = .Sel_Extend
+		return
+	}
 	// In Split the preview is only the columns right of the divider; in full
 	// Preview it is every column. The grid is read-only across the whole window
 	// and has no preview at all, so its presses route to .None and are simply
@@ -2104,6 +2098,76 @@ press_route :: proc(
 		r.action = .Sel_Extend
 	}
 	return
+}
+
+// press_route over the frame's live state: the one place the loop's arguments
+// are assembled, so a headless mode asking "what does the loop decide?" asks
+// with the same argument list the loop uses rather than a copy of it.
+frame_press_route :: proc(window: ^plat.Window, doc: ^Document, ed_right: f32, drags: Drag_Latches) -> Press_Route {
+	return press_route(
+		doc.kind == .Text, doc.table, doc.md_mode,
+		f32(window.mouse_y), CHROME_TOP,
+		f32(window.mouse_x), ed_right,
+		window.mouse_pressed, window.mouse_down, plat.key_ctrl_down(),
+		window.mouse_count, doc.md_sel_drag, drags,
+	)
+}
+
+// The md_sel latch belongs to ONE held-button gesture: a release ends it, and so
+// does a fresh press, which is by definition the start of a different gesture.
+//
+// frame_preview_select ends it on release too, but it only runs inside the
+// loop's content gate (`mouse_y >= CHROME_TOP`), and mouse_y only moves while
+// the button is held -- so a preview drag released ABOVE the content (over the
+// tab strip, or off the top of the window) never reached it, and the latch
+// outlived the button. The next press was then not swallowed (the latch is what
+// turns the read-only swallow off) and fell through to the editor, placing the
+// caret from preview-pane pixels (whole-branch review, 2026-12-09). The other
+// six latches never had this shape: each is cleared by an unconditional
+// `!mouse_down` check outside any gate. This is that check for the seventh.
+//
+// Called once per frame, near the top, before anything has consumed the press.
+// A tab switch mid-drag is covered from the other side: app_activate drops the
+// latch on the document it is leaving, so a tab that is not in front never
+// holds one.
+frame_md_sel_settle :: proc(window: ^plat.Window, doc: ^Document) {
+	if !window.mouse_down || window.mouse_pressed {doc.md_sel_drag = false}
+}
+
+// The ACTION half of a preview press -- start or extend the selection -- and the
+// read-only swallow, at the one point the loop applies them. Lifted out so a
+// headless mode can run it frame after frame on one Window and feed each
+// frame's swallow into the next, which is the feedback press_route alone cannot
+// see: MD-01 lived entirely in it (the swallow zeroed the persistent mouse_down
+// on the press frame, so frame 2 saw the button up and the selection was
+// zero-width). `mdseldragtest` drives this.
+frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, split_frac: f32, route: Press_Route) {
+	switch route.action {
+	case .None:
+	case .Sel_Start:
+		if pos, pok := md_preview_pos_at(gfx, text, doc, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
+			doc.md_sel_a, doc.md_sel_b = pos, pos
+			doc.md_sel_on, doc.md_sel_drag = true, true
+			// One live selection in the window (Wyatt, 2026-08-02): taking
+			// one here drops the editor's, so Ctrl+C is never ambiguous
+			// about which of two highlights it means.
+			doc.anchor = doc.cursor
+		}
+	case .Sel_Extend:
+		if pos, pok := md_preview_pos_at(gfx, text, doc, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
+			doc.md_sel_b = pos
+		}
+	}
+	if !window.mouse_down {doc.md_sel_drag = false}
+	if route.ro && (window.mouse_pressed || window.mouse_down) {
+		// The one-shot presses always go: nothing behind a read-only surface may
+		// act on them. The HELD button goes only when no selection owns it --
+		// including one this very press just started, which `ro` (decided before
+		// the action ran) cannot know about. Zeroing it there is MD-01.
+		window.mouse_pressed = false
+		window.mouse_middle_pressed = false
+		if !doc.md_sel_drag {window.mouse_down = false}
+	}
 }
 
 // Whether a press at (mx, my) is Split's click-to-sync-scroll gesture, and the

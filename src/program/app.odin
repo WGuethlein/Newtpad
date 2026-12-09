@@ -237,6 +237,12 @@ app_activate :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
 	}
+	// A preview selection being dragged belongs to the tab in front. Leaving it
+	// mid-drag (Ctrl+Tab with the button held) would otherwise strand the latch
+	// on a tab the frame no longer settles, and it would greet the next press
+	// there as a drag already under way. app_active is nil for a slot app_close
+	// has just freed, which is the one case with nothing to clear.
+	if prev := app_active(a); prev != nil && a.active != slot {prev.md_sel_drag = false}
 	a.active = slot
 	// move slot to MRU front
 	for s, i in a.mru {
