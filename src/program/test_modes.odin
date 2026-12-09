@@ -2180,6 +2180,119 @@ when NEWTPAD_TESTS {
 		li_chk(bad, strings.count(src, "doc = frame_tab_strip(&app, window, &text)") == 1, "the loop takes its document back from the tab strip exactly once")
 	}
 
+	// --- `newtpad drivetest` -- the live driver's platform core (spec T1) ---
+	//
+	// A real window in drive mode, real messages through the real wnd_proc. What
+	// it has to prove is mostly SAFETY: that the owner's real input cannot reach a
+	// driven window, that a driven window can never be found by -- or find -- the
+	// owner's Newtpad, and that showing one does not activate it. Then fidelity:
+	// injected chords carry the virtual modifiers, surrogates pair, and the click
+	// counter counts what the script says.
+	@(private = "file")
+	drive_test_platform_part :: proc(bad: ^int) {
+		fmt.println("-- platform: drive mode on a real window --")
+		ns := fmt.tprintf("drivetest-%d", plat.drive_pid())
+		li_chk(bad, plat.drive_enable(ns, false), "drive_enable accepts a valid namespace")
+		cls := plat.window_class_name()
+		li_chk(bad, cls != plat.WINDOW_CLASS, fmt.tprintf("the class is namespaced (%q), not the owner's %q", cls, plat.WINDOW_CLASS))
+
+		// At the owner's right-hand monitor, never his main one (spec, owner decisions).
+		w := plat.window_create("Newtpad drivetest", 640, 400, 2560, 32)
+		if w == nil || w.hwnd == nil {
+			li_chk(bad, false, "window_create made a window")
+			return
+		}
+		defer plat.window_hide(w)
+		// The NC hit-test needs a title bar to have caption buttons at all.
+		w.titlebar_h, w.tabs_right = 32, 200
+		reset :: proc(w: ^plat.Window) {
+			w.key_count, w.char_count = 0, 0
+			w.mouse_pressed, w.mouse_down, w.mouse_count = false, false, 0
+			w.mouse_x, w.mouse_y = 0, 0
+			w.focus_lost, w.alt_tapped = false, false
+			w.scroll_delta = 0
+		}
+
+		fg := plat.drive_foreground_snapshot(w)
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after create: GetActiveWindow() == nil, not foreground")
+		_, owner_finds_us := plat.drive_find_window_is(plat.WINDOW_CLASS, w)
+		li_chk(bad, !owner_finds_us, "FindWindowW(\"NewtpadWindowClass\") does not return this window")
+		_, ns_finds_us := plat.drive_find_window_is(cls, w)
+		li_chk(bad, ns_finds_us, "...while FindWindowW(the namespaced class) does (the lookup is live)")
+
+		// Ctrl+S, injected: the key event carries the VIRTUAL Ctrl.
+		reset(w)
+		plat.drive_chord(w, .S, true, false, false)
+		li_chk(bad, w.key_count == 1 && w.key_events[0] == plat.Key_Event{.S, true, false, false}, fmt.tprintf("injected Ctrl+S -> key_events[0] == (.S, ctrl) (count %d, got %v)", w.key_count, w.key_events[0]))
+		li_chk(bad, w.char_count == 0, "...and its control character (0x13) is dropped, as for real")
+		plat.drive_mod(w, .Ctrl, true)
+		li_chk(bad, plat.key_ctrl_down(), "key_ctrl_down() reads the virtual Ctrl while the driver holds it")
+		plat.drive_mod(w, .Ctrl, false)
+		li_chk(bad, !plat.key_ctrl_down(), "...and not after it is released")
+
+		// A surrogate pair is one rune; Shift+A types 'A' with a shifted key event.
+		reset(w)
+		plat.drive_char(w, 0x1F600, false)
+		li_chk(bad, w.char_count == 1 && w.chars[0] == 0x1F600, fmt.tprintf("an injected WM_CHAR surrogate pair -> one rune U+1F600 (count %d, got %X)", w.char_count, w.chars[0]))
+		reset(w)
+		plat.drive_type_rune(w, 'A')
+		li_chk(bad, w.char_count == 1 && w.chars[0] == 'A' && w.key_count == 1 && w.key_events[0] == plat.Key_Event{.A, false, true, false}, fmt.tprintf("type 'A' -> WM_CHAR 'A' plus (.A, shift) (chars %d, keys %d %v)", w.char_count, w.key_count, w.key_events[0]))
+
+		// REAL input -- posted through the queue as the OS would deliver it -- lands
+		// nowhere. This is the test that keeps the owner's mouse out of a run.
+		plat.drive_pointer(w, 123, 45)
+		reset(w)
+		for m in plat.Drive_Real {plat.drive_test_post_real(w, m)}
+		plat.window_pump_events(w)
+		li_chk(bad, w.key_count == 0 && w.char_count == 0, fmt.tprintf("real WM_KEYDOWN / WM_CHAR, pumped: no key or char queued (keys %d, chars %d)", w.key_count, w.char_count))
+		li_chk(bad, !w.mouse_pressed && !w.mouse_down && w.mouse_x == 0 && w.mouse_y == 0, "real WM_LBUTTONDOWN / WM_MOUSEMOVE, pumped: no press, no drag, no position")
+		li_chk(bad, w.active && !w.focus_lost, "real WM_ACTIVATE(WA_INACTIVE), pumped: still active, no focus_lost")
+		cx, cy := plat.window_cursor_client(w)
+		li_chk(bad, cx == 123 && cy == 45, fmt.tprintf("window_cursor_client is the virtual pointer (123,45), not the real cursor (got %d,%d)", cx, cy))
+		ht := plat.drive_test_real_nchittest(w, w.width - 10, 16)
+		li_chk(bad, plat.window_nc_hit(w, w.width - 10, 16, false) == plat.HT_CLOSE, "precondition: (W-10, 16) is the close button")
+		li_chk(bad, ht == plat.HT_CLIENT, fmt.tprintf("...but a REAL WM_NCHITTEST there answers HTCLIENT (got %d), so a real click cannot close or drag it", ht))
+
+		// The click counter: presses inside one command count, separate commands
+		// never merge however close together they are.
+		reset(w)
+		plat.drive_mouse_command_begin()
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		plat.drive_clock_tick(1)
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		li_chk(bad, w.mouse_count == 2, fmt.tprintf("clicks:2 in one command -> mouse_count == 2 (got %d)", w.mouse_count))
+		plat.drive_mouse_command_begin()
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		plat.drive_mouse_command_begin()
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		li_chk(bad, w.mouse_count == 1, fmt.tprintf("two separate click commands at one point -> mouse_count == 1 (got %d)", w.mouse_count))
+		_, cap_ok := plat.drive_button(w, .Left, true, 400, 16)
+		li_chk(bad, !cap_ok, "a press on the caption is refused (DefWindowProc's move loop tracks the real pointer)")
+		_, max_ok := plat.drive_button(w, .Left, true, w.width - 2 * plat.window_caption_btn_w(w) + 4, 16)
+		li_chk(bad, !max_ok, "a press on maximize is refused until risk R1 is measured")
+
+		// Showing it, and a window op: neither activates it.
+		plat.window_show(w)
+		li_chk(bad, plat.window_is_visible(w), "window_show made it visible (not --hidden)")
+		fg = plat.drive_foreground_snapshot(w)
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, fmt.tprintf("after show: GetActiveWindow() == nil and not foreground (active_is_us %v)", fg.active_is_us))
+		hit, min_ok := plat.drive_button(w, .Left, true, w.width - 3 * plat.window_caption_btn_w(w) + 4, 16)
+		li_chk(bad, min_ok && hit == plat.HT_MINBUTTON, fmt.tprintf("minimize goes in as an NC press (hit %d)", hit))
+		fg = plat.drive_foreground_snapshot(w)
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after minimize: GetActiveWindow() == nil and not foreground")
+	}
+
+	@(private = "file")
+	drive_test_run :: proc() {
+		bad := 0
+		drive_test_platform_part(&bad)
+		mode_done("drivetest", bad)
+	}
+
 	@(private = "file")
 	stale_focus_test_run :: proc() {
 		bad := 0
@@ -41266,6 +41379,14 @@ when NEWTPAD_TESTS {
 		// and a wheel tick in one frame must not scroll the freed Document (#1).
 		if os.args[1] == "stalefocustest" {
 			stale_focus_test_run()
+			return true
+		}
+
+		// `newtpad drivetest` -- one-argument, sweepable. The live driver's
+		// platform core: real input never lands, the class and mutex are
+		// namespaced, a driven window never activates.
+		if os.args[1] == "drivetest" {
+			drive_test_run()
 			return true
 		}
 
