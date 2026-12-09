@@ -620,3 +620,42 @@ Verify each commit builds with the `git archive` loop in development-loop §5.3.
 - D6 / §3: **Held share-everything handle.** The rule text in §3 replaces "never held handles".
 - D3 / D8: **Block reads only on local NTFS/ReFS.** Network, removable and other file systems keep the private RAM copy.
 - All other decisions stand as recommended until a measurement says otherwise.
+
+## Amendment 1 (2026-12-09): the held handle blocks rename-over; open only while reading
+
+**Measured by `lockprobe` (T1), NTFS and ReFS identical.** A plain handle held with
+share-read|write|delete and no mapping makes `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` over the
+file fail with ERROR_ACCESS_DENIED (5). Every other operation in the matrix succeeds. Today's
+mapping allows that call and blocks truncate / TRUNCATE_EXISTING / CREATE_ALWAYS / copytruncate
+with 1224. Section 3's claim that a held share-everything handle "blocks no rename, delete,
+truncate, overwrite or replace" is therefore false, and D6 as first decided is withdrawn.
+
+**Owner decision (Wyatt): open only while reading.** This replaces "held for the life of the tab"
+everywhere in this spec:
+
+- `File_Source` holds NO handle while idle. It opens the file (share-all, overlapped) on the first
+  disk read of a burst and closes it a short time after the last read (idle close; start at
+  250 ms and measure). A cache hit opens nothing.
+- A background job (index build, search, pin) keeps the source open for its duration through a
+  hold count (`file_source_hold` / `file_source_release`), so it does not reopen per block. This is
+  the one accepted window in which a rename-over by another program can fail, and it is bounded by
+  the job. `extmutatetest` must assert rename-over succeeds when no job is running and no read
+  happened within the idle-close time.
+- **Identity on every open.** Each open compares the handle's file ID, volume and size against the
+  source's recorded identity before any byte is served. A different ID, or a size below
+  `skip + len`, is a hard change (`Changed`, then `Frozen`): no byte of the new file is ever served
+  at an old offset. This removes the "stale but consistent old file object" behaviour in section 3's
+  table: after a replace or delete the old bytes are gone.
+  - Clean document: reload (as before).
+  - Dirty and pinned: unaffected; reads come from the spool, and the original is not opened again.
+  - Dirty and not yet pinned: `src_damaged`, as in section 4. The pin worker holds the source open
+    while it copies, so the exposed window is from the first edit to the start of the pin.
+- D9 (clusters of a deleted file stay allocated while the tab is open) no longer applies.
+- D13: after a save the source is re-pointed to the file just written (new identity) once undo
+  no longer needs the old offsets, or stays on the spool; the implementer must decide with the
+  undo snapshots in view and say which.
+- Rule text for CLAUDE.md: "Never lock the user's file. No mapping is ever made of it and no handle
+  is kept on it while idle: a large document opens it share-read|write|delete only to read, and
+  closes it shortly after. `extmutatetest` measures every outside operation. A document with
+  unsaved edits never depends on bytes another program can change: its original is copied to a
+  private spool."
