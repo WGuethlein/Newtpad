@@ -916,3 +916,82 @@ process_spawn :: proc(exe: string, args: []string) -> bool {
 	win.CloseHandle(pi.hThread)
 	return true
 }
+
+// Start `exe` with `args` and wait for it: the supervised counterpart of
+// process_spawn, for the harness's second-process tests (a real other process is
+// what a log rotator is, and the lock semantics being measured are per-handle).
+//
+// `ok` is true only when the child ran to completion inside `timeout_ms`, and
+// then `exit_code` is its real exit code. On a timeout the child is KILLED and
+// reaped before returning (ok = false), so a hung helper can never outlive the
+// test that started it. Every path closes both handles.
+//
+// The child gets no console and no standard handles: its output is not this
+// process's output, and interleaving it into a measurement's table would be
+// worse than losing it. A helper reports through its exit code.
+process_run_wait :: proc(exe: string, args: []string, timeout_ms: u32) -> (exit_code: u32, ok: bool) {
+	if exe == "" {return}
+	si: win.STARTUPINFOW
+	si.cb = size_of(si)
+	si.dwFlags = win.STARTF_USESTDHANDLES // all three left nil: nothing inherited
+	pi: win.PROCESS_INFORMATION
+	cmd := win.utf8_to_wstring(cmdline_quote(exe, args), context.temp_allocator)
+	if !win.CreateProcessW(nil, cmd, nil, nil, win.BOOL(false), win.CREATE_NO_WINDOW, nil, nil, &si, &pi) {
+		return
+	}
+	win.CloseHandle(pi.hThread)
+	defer win.CloseHandle(pi.hProcess)
+
+	if win.WaitForSingleObject(pi.hProcess, win.DWORD(timeout_ms)) != win.WAIT_OBJECT_0 {
+		// Timed out (or the wait itself failed): kill, then wait for the kill to
+		// land, so the caller can rely on the child being gone -- its handles on
+		// the files under test included -- when this returns.
+		win.TerminateProcess(pi.hProcess, PROCESS_KILLED_CODE)
+		win.WaitForSingleObject(pi.hProcess, 10_000)
+		return PROCESS_KILLED_CODE, false
+	}
+	code: win.DWORD
+	if !win.GetExitCodeProcess(pi.hProcess, &code) {return}
+	return u32(code), true
+}
+
+// The exit code process_run_wait hands a child it had to kill. Bit 29 set marks
+// it application-defined, so it cannot collide with a Win32 error code.
+PROCESS_KILLED_CODE :: u32(0x2000_DEAD)
+
+// One CreateProcessW command line, quoted by the rules CommandLineToArgvW and the
+// C runtime parse it back with: backslashes are literal EXCEPT in a run that
+// precedes a quote, where they are doubled -- including the run before the
+// closing quote, which is what a directory path ending in `\` needs.
+// (process_spawn's simpler quoting gets that last case wrong; it is only ever
+// handed file paths, which do not end in a separator.)
+@(private = "file")
+cmdline_quote :: proc(exe: string, args: []string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	one :: proc(sb: ^strings.Builder, s: string) {
+		strings.write_byte(sb, '"')
+		slashes := 0
+		for i in 0 ..< len(s) {
+			c := s[i]
+			if c == '\\' {
+				slashes += 1
+				continue
+			}
+			if c == '"' {
+				for _ in 0 ..< slashes * 2 + 1 {strings.write_byte(sb, '\\')}
+			} else {
+				for _ in 0 ..< slashes {strings.write_byte(sb, '\\')}
+			}
+			slashes = 0
+			strings.write_byte(sb, c)
+		}
+		for _ in 0 ..< slashes * 2 {strings.write_byte(sb, '\\')}
+		strings.write_byte(sb, '"')
+	}
+	one(&sb, exe)
+	for a in args {
+		strings.write_byte(&sb, ' ')
+		one(&sb, a)
+	}
+	return strings.to_string(sb)
+}

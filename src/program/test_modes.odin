@@ -73,6 +73,20 @@ when NEWTPAD_TESTS {
 		return true
 	}
 
+	// The same, for a HELPER whose exit code is its answer rather than a count:
+	// `fsmutate` exits with the Win32 error its operation hit, because the process
+	// that spawned it reads that number as one cell of a lock matrix. Same
+	// contract otherwise -- FAIL printed, non-zero exit -- so `modeguardtest`
+	// accepts it as the shared exit and the helper gets no exemption.
+	@(private = "file")
+	mode_done_code :: proc(name: string, code: u32) -> bool {
+		if code != 0 {
+			fmt.printfln("%s: FAIL -- code %d", name, code)
+			os.exit(int(code))
+		}
+		return mode_done(name, 0)
+	}
+
 	// Where `modeguardtest` looks when given no path. Relative, so it only works
 	// from the repo root -- which is where every other mode is run from, and the
 	// mode says so rather than guessing when the file is not there.
@@ -95,6 +109,7 @@ when NEWTPAD_TESTS {
 		// Measurements: they print numbers for a human to read and act on.
 		{"jsonperf", "measurement -- re-measure FORMAT_MAX with it; no pass/fail"},
 		{"bigfileperf", "measurement -- the block-read spec's baseline numbers; no pass/fail"},
+		{"lockprobe", "measurement -- the lock matrix; on today's code the mapping row refuses by design"},
 		{"mdperftest", "perf gate with its own measured DEBUG_MULT headroom and exit"},
 		// Modes that end the process by other means, or have no assertion at all.
 		{"crashtest", "triggers a real fault on purpose; the fault IS the result"},
@@ -138,6 +153,7 @@ when NEWTPAD_TESTS {
 		dispatch_needle := strings.concatenate({"os.args[1] ", "== \""}, context.temp_allocator)
 		exit_needle := strings.concatenate({"mode_", "done(\""}, context.temp_allocator)
 		flag_needle := strings.concatenate({"mode_", "done_flag(\""}, context.temp_allocator)
+		code_needle := strings.concatenate({"mode_", "done_code(\""}, context.temp_allocator)
 
 		names_after :: proc(text, needle: string) -> [dynamic]string {
 			out := make([dynamic]string, context.temp_allocator)
@@ -164,6 +180,7 @@ when NEWTPAD_TESTS {
 		dispatched := names_after(text, dispatch_needle)
 		exited := names_after(text, exit_needle)
 		for n in names_after(text, flag_needle) {append(&exited, n)}
+		for n in names_after(text, code_needle) {append(&exited, n)}
 
 		has :: proc(set: [dynamic]string, name: string) -> bool {
 			for s in set {if s == name {return true}}
@@ -8780,6 +8797,206 @@ when NEWTPAD_TESTS {
 		}
 		os.remove(save_path)
 		bfp_mem(&out, "end")
+	}
+
+	// --- the lock matrix (block-read spec §8 "Infrastructure", task T1) ---------
+	//
+	// `lockprobe` holds a file in each way the product could, and has a SECOND
+	// PROCESS (this exe, `fsmutate`) do one thing to it per cell -- a real other
+	// process, because that is what a log rotator is. The audit
+	// (docs/audits/2026-12-09/06-platform.md) measured the mapping row; the
+	// plain-handle row is the spec's proposal and had never been measured.
+
+	// Above FILE_MMAP_THRESHOLD, so file_open_readonly really maps it.
+	@(private = "file")
+	LOCKPROBE_SIZE :: 17 * 1024 * 1024
+
+	@(private = "file")
+	Lock_Holder :: enum {
+		None,
+		Mapping, // plat.file_open_readonly itself: how doc_open holds a large file today
+		Plain, // one share-read|write|delete handle, no mapping: the spec's proposal
+		Exclusive, // share mode 0 -- the control, which every operation must fail against
+	}
+
+	@(private = "file")
+	lockprobe_clean :: proc(path: string) {
+		os.remove(path)
+		for s in plat.FSMUTATE_SUFFIXES {os.remove(strings.concatenate({path, s}, context.temp_allocator))}
+	}
+
+	// An operation that exited 0: did it leave the file as it should have? Without
+	// this a helper that "succeeded" at nothing would read as a clean cell. The
+	// fixture starts with 'A' and every write fsmutate makes is 'B'.
+	@(private = "file")
+	lockprobe_effect :: proc(op, path: string, size: i64) -> bool {
+		st := plat.file_stamp(path)
+		first := u8(0)
+		if st.ok && st.size > 0 {
+			if b, _ := plat.file_read_range(path, 0, 1, context.temp_allocator); len(b) == 1 {first = b[0]}
+		}
+		side :: proc(path, s: string) -> plat.File_Stamp {return plat.file_stamp(strings.concatenate({path, s}, context.temp_allocator))}
+		MB :: i64(1024 * 1024)
+		switch op {
+		case "truncate", "trunc_existing":
+			return st.ok && st.size == 0
+		case "copytruncate":
+			return st.ok && st.size == 0 && side(path, ".1").size == size
+		case "create_always_smaller":
+			return st.ok && st.size == size / 2 && first == 'B'
+		case "create_always_same", "overwrite_inplace", "move_over", "replacefile_over", "delete_recreate":
+			return st.ok && st.size == size && first == 'B'
+		case "create_always_larger":
+			return st.ok && st.size == size + MB && first == 'B'
+		case "extend":
+			return st.ok && st.size == size + MB
+		case "append":
+			return st.ok && st.size == size + i64(len(plat.FSMUTATE_APPEND_LINE))
+		case "delete":
+			return !st.ok
+		case "rename_away":
+			return !st.ok && side(path, ".away").size == size
+		}
+		return false
+	}
+
+	@(private = "file")
+	lockprobe_check :: proc(bad: ^int, ok: bool, what: string) {
+		if !ok {bad^ += 1}
+		fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", what)
+	}
+
+	// `newtpad lockprobe [dir]`. Prints the matrix and then the harness's own
+	// self-checks, which are what make the matrix believable: the control row must
+	// refuse everything, the mapping must really be a mapping, and a hung child
+	// must really be killed. Returns how many of THOSE failed; the matrix itself
+	// has no pass/fail (on today's code the mapping row refuses by design).
+	@(private = "file")
+	lock_probe_mode :: proc(dir_arg: string) -> (bad: int) {
+		dir := dir_arg
+		if dir == "" {dir = fmt.aprintf("%s\\newtpad-lockprobe-%d", os.get_env("TEMP", context.temp_allocator), os.get_pid())}
+		defer if dir_arg == "" {delete(dir)}
+		made := false
+		if !os.exists(dir) {
+			if err := os.make_directory(dir); err != nil {
+				fmt.printfln("lockprobe: could not create %q: %v", dir, err)
+				return 1
+			}
+			made = true
+		}
+		defer if made {os.remove(dir)}
+		// Heap, not the frame arena: the loop below frees the arena once per cell.
+		exe := plat.exe_path(context.allocator)
+		defer delete(exe)
+		path := strings.concatenate({strings.trim_right(dir, "\\/"), "\\lockprobe-fixture.txt"})
+		defer delete(path)
+
+		// `A%08d\n` lines, so the fixture is recognisably not anything fsmutate writes.
+		data := make([]u8, LOCKPROBE_SIZE)
+		defer delete(data)
+		for i := 0; i < len(data); i += 1 {data[i] = '\n'}
+		for i := 0; i + 10 <= len(data); i += 10 {
+			data[i] = 'A'
+			v := i / 10
+			for d := 8; d >= 1; d -= 1 {
+				data[i + d] = u8('0' + v % 10)
+				v /= 10
+			}
+		}
+
+		Cell :: struct {
+			code:        u32,
+			ran, effect: bool,
+		}
+		OPS :: len(plat.FSMUTATE_OPS)
+		cells: [Lock_Holder][OPS]Cell
+		not_mapped, not_held := 0, 0
+		for holder in Lock_Holder {
+			for op, oi in plat.FSMUTATE_OPS {
+				free_all(context.temp_allocator)
+				lockprobe_clean(path)
+				if err := os.write_entire_file(path, data); err != nil {
+					fmt.printfln("lockprobe: could not write the fixture %q: %v", path, err)
+					return bad + 1
+				}
+				fv: plat.File_View
+				hf: plat.Held_File
+				held := true
+				switch holder {
+				case .None:
+				case .Mapping:
+					fv, held = plat.file_open_readonly(path)
+					if held && !fv.mapped {not_mapped += 1}
+				case .Plain:
+					hf, held = plat.file_hold(path, false)
+				case .Exclusive:
+					hf, held = plat.file_hold(path, true)
+				}
+				if !held {not_held += 1}
+				code, ran := plat.process_run_wait(exe, []string{"fsmutate", op, path}, 60_000)
+				plat.file_close(&fv)
+				plat.file_hold_release(&hf)
+				cells[holder][oi] = {code, ran, ran && code == 0 && lockprobe_effect(op, path, LOCKPROBE_SIZE)}
+			}
+		}
+		lockprobe_clean(path)
+
+		fmt.printfln("--- lockprobe: %s (%s), %d-byte fixture, one child process per cell ---", dir, plat.volume_fs_name(dir), LOCKPROBE_SIZE)
+		fmt.printfln("%-24s %-9s %-9s %-9s %-9s", "op", "none", "mapping", "plain", "exclusive")
+		for op, oi in plat.FSMUTATE_OPS {
+			row := fmt.tprintf("%-24s", op)
+			for holder in Lock_Holder {
+				c := cells[holder][oi]
+				s := "T/O" if !c.ran else fmt.tprintf("%d%s", c.code, "!" if c.code == 0 && !c.effect else "")
+				row = fmt.tprintf("%s %-9s", row, s)
+			}
+			fmt.println(row)
+		}
+		fmt.println("  0 = the operation succeeded; 5 ERROR_ACCESS_DENIED, 32 ERROR_SHARING_VIOLATION,")
+		fmt.println("  1224 ERROR_USER_MAPPED_FILE; '!' = exit 0 but the file was not left as the op should leave it")
+
+		fmt.println("--- harness self-checks ---")
+		refused, ran_all, honest := 0, 0, 0
+		for oi in 0 ..< OPS {
+			if c := cells[.Exclusive][oi]; c.ran && c.code != 0 {refused += 1}
+			for holder in Lock_Holder {
+				c := cells[holder][oi]
+				if c.ran {ran_all += 1}
+				if !c.ran || c.code != 0 || c.effect {honest += 1}
+			}
+		}
+		lockprobe_check(&bad, not_held == 0, fmt.tprintf("every holder was established (%d refused)", not_held))
+		lockprobe_check(&bad, not_mapped == 0, fmt.tprintf("the mapping holder was a real mapping on every run (%d were copies)", not_mapped))
+		lockprobe_check(&bad, refused == OPS, fmt.tprintf("control: a share-0 holder made every op fail (%d/%d)", refused, OPS))
+		lockprobe_check(&bad, ran_all == OPS * len(Lock_Holder), fmt.tprintf("every child ran to completion (%d/%d)", ran_all, OPS * len(Lock_Holder)))
+		lockprobe_check(&bad, honest == OPS * len(Lock_Holder), fmt.tprintf("every exit 0 left the file as its op should (%d/%d cells)", honest, OPS * len(Lock_Holder)))
+
+		_, spawned := plat.process_run_wait(strings.concatenate({path, ".no-such.exe"}, context.temp_allocator), nil, 5000)
+		lockprobe_check(&bad, !spawned, "spawning a missing exe reports ok = false")
+
+		// The kill: a child told to sleep 3 s and THEN create a marker, given 300 ms.
+		// Returning on time proves the wait timed out; the marker never appearing,
+		// 4 s later, proves the child died rather than being abandoned.
+		marker := strings.concatenate({path, ".marker"}, context.temp_allocator)
+		os.remove(marker)
+		t := time.tick_now()
+		kcode, kok := plat.process_run_wait(exe, []string{"fsmutate", "sleep", marker, "3000"}, 300)
+		kms := bfp_ms(t)
+		time.sleep(4 * time.Second)
+		appeared := os.exists(marker)
+		lockprobe_check(
+			&bad,
+			!kok && kcode == plat.PROCESS_KILLED_CODE && kms < 2500 && !appeared,
+			fmt.tprintf("a hung child is killed at the timeout: back after %.0f ms (timeout 300), ok=%v, marker appeared=%v", kms, kok, appeared),
+		)
+		os.remove(marker)
+		// ...and the marker mechanism works when nothing kills it, or the line above
+		// would pass for a helper that never writes a marker at all.
+		ncode, nok := plat.process_run_wait(exe, []string{"fsmutate", "sleep", marker, "50"}, 30_000)
+		appeared = os.exists(marker)
+		lockprobe_check(&bad, nok && ncode == 0 && appeared, fmt.tprintf("an unkilled sleep exits 0 and leaves its marker (ok=%v, code=%d, marker=%v)", nok, ncode, appeared))
+		os.remove(marker)
+		return bad
 	}
 
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
@@ -22751,6 +22968,29 @@ when NEWTPAD_TESTS {
 				return true
 			}
 			return mode_done("mkfixture", mkfixture_run(os.args[2:]))
+		}
+
+		// `newtpad fsmutate <op> <path> [arg]` -- a HELPER, spawned by `lockprobe`
+		// (and later `extmutatetest`) as the second process. One filesystem operation
+		// with raw Win32 calls; the exit code is 0 or the Win32 error. See
+		// plat.fsmutate_run for the operations. Bare, it prints usage and exits 0.
+		if os.args[1] == "fsmutate" {
+			if len(os.args) < 4 {
+				fmt.printfln("usage: newtpad fsmutate <op> <path> [arg]   ops: %v, sleep <path> <ms>", plat.FSMUTATE_OPS)
+				return true
+			}
+			code, known := plat.fsmutate_run(os.args[2], os.args[3], os.args[4] if len(os.args) > 4 else "")
+			if !known {fmt.printfln("fsmutate: unknown op %q", os.args[2])}
+			return mode_done_code("fsmutate", code)
+		}
+
+		// `newtpad lockprobe [dir]` -- see lock_probe_mode. A measurement: exits 0
+		// whatever the matrix says; its harness self-checks print FAIL when broken,
+		// which a sweep grepping FAIL sees. The dir defaults under %TEMP%.
+		if os.args[1] == "lockprobe" {
+			bad := lock_probe_mode(os.args[2] if len(os.args) > 2 else "")
+			fmt.printfln("lockprobe: measurement, exit 0 -- %d harness self-check(s) did not hold", bad)
+			return true
 		}
 
 		// `newtpad dpitest` guards the identity the whole cell grid rests on: the
