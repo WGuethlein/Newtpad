@@ -11,6 +11,7 @@ import "core:math"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -93,6 +94,7 @@ when NEWTPAD_TESTS {
 		{"drawcount", "falsifier -- reports what a frame costs; there is no pass"},
 		// Measurements: they print numbers for a human to read and act on.
 		{"jsonperf", "measurement -- re-measure FORMAT_MAX with it; no pass/fail"},
+		{"bigfileperf", "measurement -- the block-read spec's baseline numbers; no pass/fail"},
 		{"mdperftest", "perf gate with its own measured DEBUG_MULT headroom and exit"},
 		// Modes that end the process by other means, or have no assertion at all.
 		{"crashtest", "triggers a real fault on purpose; the fault IS the result"},
@@ -8258,6 +8260,526 @@ when NEWTPAD_TESTS {
 		if !grew {bad += 1}
 		if plat.text_atlas_full(&h.text) {bad += 1}
 		return bad
+	}
+
+	// --- the big-file baseline (block-read spec §7, task T0) --------------------
+	//
+	// `mkfixture` writes the files and `bigfileperf` measures the product on them.
+	// Both exist so the storage swap in that spec is judged against numbers taken
+	// from THIS code first: the mode reaches the document only through procedures
+	// that survive the swap (open, the index's done flag, scroll, the find bar,
+	// save), so the same mode runs unchanged on both sides of it.
+
+	// Deterministic fixture text. xorshift64* from a fixed seed: one kind always
+	// produces the same bytes, which is what lets `mkfixture` recognise its own
+	// earlier output (see mkfixture_run) and two machines measure the same file
+	// without anyone shipping it.
+	@(private = "file")
+	Fixture_Gen :: struct {
+		rng: u64,
+		ms:  i64, // milliseconds since 2026-01-01T00:00:00.000Z
+	}
+
+	@(private = "file")
+	FIXTURE_SEED :: u64(0x9E37_79B9_7F4A_7C15)
+
+	@(private = "file")
+	Fixture_Kind :: enum {
+		Log, // timestamped lines of varied length, a few very long, a rare FATAL
+		Oneline, // the same stream with every newline but the last turned to a space
+	}
+
+	@(private = "file")
+	fx_next :: proc(g: ^Fixture_Gen) -> u64 {
+		g.rng ~= g.rng >> 12
+		g.rng ~= g.rng << 25
+		g.rng ~= g.rng >> 27
+		return g.rng * 0x2545_F491_4F6C_DD1D
+	}
+
+	@(private = "file")
+	fx_below :: proc(g: ^Fixture_Gen, n: int) -> int {return int(fx_next(g) >> 11) % max(n, 1)}
+
+	@(private = "file")
+	FX_WORDS := [?]string {
+		"the", "request", "cache", "miss", "user", "session", "token", "retry", "backend", "timeout",
+		"connection", "pool", "upstream", "handler", "queue", "flush", "commit", "rollback", "index", "shard",
+		"replica", "lease", "expired", "accepted", "client", "payload", "checksum", "of", "for", "with",
+	}
+
+	@(private = "file")
+	fx_uint :: proc(b: ^[dynamic]u8, v: int, width := 0) {
+		digits: [20]u8
+		n, x := 0, v
+		for {
+			digits[n] = u8('0' + x % 10)
+			n += 1
+			x /= 10
+			if x == 0 {break}
+		}
+		for _ in n ..< width {append(b, '0')}
+		for i := n - 1; i >= 0; i -= 1 {append(b, digits[i])}
+	}
+
+	// One log line: `2026-01-01T00:00:00.123Z INFO  [worker-07] <message> <0..20 words>`,
+	// one in a thousand carrying a 1.5-4 KB payload so the line-length
+	// distribution has a real tail, one in 200 000 at level FATAL (the rare literal).
+	@(private = "file")
+	fx_log_line :: proc(g: ^Fixture_Gen, b: ^[dynamic]u8) {
+		month_days := [12]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+		g.ms += i64(fx_below(g, 250))
+		t := int(g.ms)
+		msec := t % 1000;t /= 1000
+		sec := t % 60;t /= 60
+		mins := t % 60;t /= 60
+		hour := t % 24;t /= 24
+		year, doy, month := 2026 + t / 365, t % 365, 0
+		for doy >= month_days[month] {
+			doy -= month_days[month]
+			month += 1
+		}
+		fx_uint(b, year, 4);append(b, '-');fx_uint(b, month + 1, 2);append(b, '-');fx_uint(b, doy + 1, 2)
+		append(b, 'T');fx_uint(b, hour, 2);append(b, ':');fx_uint(b, mins, 2);append(b, ':');fx_uint(b, sec, 2)
+		append(b, '.');fx_uint(b, msec, 3);append(b, "Z ")
+		r := fx_below(g, 200_000)
+		level := "INFO "
+		if r == 0 {level = "FATAL"} else if r < 4000 {level = "ERROR"} else if r < 16000 {level = "WARN "} else if r < 40000 {level = "DEBUG"}
+		append(b, level)
+		append(b, " [worker-");fx_uint(b, fx_below(g, 32), 2);append(b, "] ")
+		switch fx_below(g, 4) {
+		case 0:
+			status := [3]int{200, 404, 500}
+			append(b, "GET /api/v1/items/");fx_uint(b, fx_below(g, 100_000))
+			append(b, " status=");fx_uint(b, status[fx_below(g, 3)])
+			append(b, " dur=");fx_uint(b, fx_below(g, 2000));append(b, "ms")
+		case 1:
+			append(b, "cache miss key=user:");fx_uint(b, fx_below(g, 1_000_000))
+			append(b, " shard=");fx_uint(b, fx_below(g, 64))
+		case 2:
+			hex := "0123456789abcdef"
+			append(b, "request id=0x")
+			v := fx_next(g)
+			for i in 0 ..< 12 {append(b, hex[(v >> uint(i * 4)) & 15])}
+		case:
+			append(b, "handler")
+		}
+		for _ in 0 ..< fx_below(g, 21) {
+			append(b, ' ')
+			append(b, FX_WORDS[fx_below(g, len(FX_WORDS))])
+		}
+		if fx_below(g, 1000) == 0 {
+			b64 := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+			append(b, " payload=")
+			for _ in 0 ..< 1500 + fx_below(g, 2500) {append(b, b64[fx_below(g, 64)])}
+		}
+		append(b, '\n')
+	}
+
+	// Clear `buf` and fill it with at least `want` more bytes of the stream.
+	@(private = "file")
+	fx_fill :: proc(g: ^Fixture_Gen, kind: Fixture_Kind, buf: ^[dynamic]u8, want: int) {
+		clear(buf)
+		for len(buf) < want {
+			fx_log_line(g, buf)
+			if kind == .Oneline {buf[len(buf) - 1] = ' '}
+		}
+	}
+
+	// How much of an existing file must be this mode's own stream before it may be
+	// overwritten. Every fixture of one kind shares its prefix whatever its size,
+	// so the head is the signature, and it costs no header line in the fixture.
+	@(private = "file")
+	MKFIXTURE_HEAD :: 4096
+
+	// `newtpad mkfixture <path> <MB> [log|oneline] [--force]`. Returns the
+	// failure count for mode_done: a refusal is a failure, so a script that asked
+	// for a fixture and did not get one sees a non-zero exit.
+	//
+	// Two refusals, both about not destroying something:
+	//   * the path must be under %TEMP%, unless --force -- a multi-GB write into
+	//     the wrong directory is the expensive mistake here, and fixtures are
+	//     never committed (spec §7);
+	//   * an existing file is overwritten only if its first MKFIXTURE_HEAD bytes
+	//     are this kind's own stream, i.e. it IS an earlier fixture of this kind.
+	//     --force does not lift this one: nothing about measuring needs to
+	//     overwrite a file that is not a fixture.
+	@(private = "file")
+	mkfixture_run :: proc(args: []string) -> int {
+		USAGE :: "usage: newtpad mkfixture <path> <MB> [log|oneline] [--force]"
+		path, mb, kind, force := "", -1, Fixture_Kind.Log, false
+		for a in args {
+			switch a {
+			case "--force":
+				force = true
+			case "log":
+				kind = .Log
+			case "oneline":
+				kind = .Oneline
+			case:
+				if path == "" {
+					path = a
+				} else if mb < 0 {
+					v, ok := strconv.parse_int(a)
+					if !ok || v < 1 || v > 65536 {
+						fmt.printfln("mkfixture: size %q is not a whole number of MB in 1..65536", a)
+						return 1
+					}
+					mb = v
+				} else {
+					fmt.println(USAGE)
+					return 1
+				}
+			}
+		}
+		if path == "" || mb < 0 {
+			fmt.println(USAGE)
+			return 1
+		}
+
+		if !force {
+			temp := os.get_env("TEMP", context.temp_allocator)
+			abs, aerr := filepath.abs(path, context.temp_allocator)
+			tabs, terr := filepath.abs(temp, context.temp_allocator)
+			root := strings.concatenate({strings.trim_right(tabs, "\\/"), "\\"}, context.temp_allocator)
+			inside := temp != "" && aerr == nil && terr == nil && strings.has_prefix(strings.to_lower(abs, context.temp_allocator), strings.to_lower(root, context.temp_allocator))
+			if !inside {
+				fmt.printfln("mkfixture: refusing %q -- not under %%TEMP%% (%s); pass --force to write elsewhere", path, temp)
+				return 1
+			}
+		}
+
+		if exists, is_dir := plat.path_exists(path); exists {
+			if is_dir {
+				fmt.printfln("mkfixture: refusing %q -- it is a directory", path)
+				return 1
+			}
+			head, _ := plat.file_read_range(path, 0, MKFIXTURE_HEAD, context.temp_allocator)
+			g := Fixture_Gen {
+				rng = FIXTURE_SEED,
+			}
+			want := make([dynamic]u8, context.temp_allocator)
+			fx_fill(&g, kind, &want, MKFIXTURE_HEAD)
+			if len(head) == 0 || len(head) > len(want) || string(head) != string(want[:len(head)]) {
+				fmt.printfln("mkfixture: refusing to overwrite %q -- it is not an earlier %v fixture", path, kind)
+				return 1
+			}
+		}
+
+		aw, ok := plat.atomic_write_begin(path)
+		if !ok {
+			fmt.printfln("mkfixture: could not create a temp file beside %q", path)
+			return 1
+		}
+		target := mb * 1024 * 1024
+		g := Fixture_Gen {
+			rng = FIXTURE_SEED,
+		}
+		buf := make([dynamic]u8, 0, 2 << 20)
+		defer delete(buf)
+		t0 := time.tick_now()
+		for written := 0; written < target; {
+			fx_fill(&g, kind, &buf, 1 << 20)
+			n := min(len(buf), target - written)
+			if written + n == target {buf[n - 1] = '\n'} // the file ends on a line end
+			if !plat.atomic_write(&aw, buf[:n]) {
+				plat.atomic_write_abort(&aw)
+				fmt.printfln("mkfixture: write failed after %d bytes", written)
+				return 1
+			}
+			written += n
+		}
+		if err := plat.atomic_write_commit(&aw); err != .None {
+			fmt.printfln("mkfixture: commit failed: %v", err)
+			return 1
+		}
+		fmt.printfln("mkfixture: %d MB %v fixture -> %s (%.1f s)", mb, kind, path, time.duration_seconds(time.tick_since(t0)))
+		return 0
+	}
+
+	// One metric: `name<TAB>value<TAB>unit`, to stdout AND to the report, because a
+	// release build is GUI-subsystem and has no stdout to print to.
+	@(private = "file")
+	bfp_put :: proc(out: ^strings.Builder, name: string, v: f64, unit: string) {
+		line := fmt.tprintf("%s\t%.3f\t%s", name, v, unit)
+		fmt.println(line)
+		strings.write_string(out, line)
+		strings.write_byte(out, '\n')
+	}
+
+	@(private = "file")
+	bfp_note :: proc(out: ^strings.Builder, text: string) {
+		line := fmt.tprintf("# %s", text)
+		fmt.println(line)
+		strings.write_string(out, line)
+		strings.write_byte(out, '\n')
+	}
+
+	// A scroll family's p50 / p99 / max. Sorts `ms` in place.
+	@(private = "file")
+	bfp_dist :: proc(out: ^strings.Builder, name: string, ms: []f64) {
+		if len(ms) == 0 {return}
+		slice.sort(ms)
+		n := len(ms)
+		bfp_put(out, fmt.tprintf("%s_p50", name), ms[n / 2], "ms")
+		bfp_put(out, fmt.tprintf("%s_p99", name), ms[min(n - 1, n * 99 / 100)], "ms")
+		bfp_put(out, fmt.tprintf("%s_max", name), ms[n - 1], "ms")
+	}
+
+	@(private = "file")
+	bfp_mem :: proc(out: ^strings.Builder, stage: string) {
+		m, ok := plat.process_memory()
+		if !ok {
+			bfp_note(out, fmt.tprintf("memory at %s: GetProcessMemoryInfo failed", stage))
+			return
+		}
+		MB :: 1024.0 * 1024.0
+		bfp_put(out, fmt.tprintf("mem_%s_private", stage), f64(m.private_bytes) / MB, "MB")
+		bfp_put(out, fmt.tprintf("mem_%s_working_set", stage), f64(m.working_set) / MB, "MB")
+		bfp_put(out, fmt.tprintf("mem_%s_peak_working_set", stage), f64(m.peak_working_set) / MB, "MB")
+	}
+
+	@(private = "file")
+	bfp_ms :: proc(t: time.Tick) -> f64 {return time.duration_milliseconds(time.tick_since(t))}
+
+	@(private = "file")
+	bfp_frac :: proc(g: ^Fixture_Gen) -> f32 {return f32(fx_below(g, 1_000_001)) / 1_000_000}
+
+	// Does opening a file FILE_FLAG_NO_BUFFERING and closing it drop its cached
+	// pages? The spec's cold-cache method depends on it and marked it unverified.
+	// Prime the cache, time a warm read, purge, time the next read, time one more,
+	// and time an UNBUFFERED read as the disk-speed reference. A purge that worked
+	// makes the read after it cost about what the unbuffered one does, and the read
+	// after that warm again; one that did nothing leaves all three buffered reads
+	// at memory speed. A read between the two is a partial purge.
+	@(private = "file")
+	bfp_purge_probe :: proc(out: ^strings.Builder, path: string) {
+		read :: proc(path: string, unbuffered := false) -> f64 {
+			t := time.tick_now()
+			if _, ok := plat.file_read_sequential(path, unbuffered); !ok {return -1}
+			return bfp_ms(t)
+		}
+		read(path) // prime
+		warm := read(path)
+		opened := plat.file_cache_purge(path)
+		after := read(path)
+		rewarm := read(path)
+		disk := read(path, true)
+		bfp_put(out, "purgeprobe_warm_read", warm, "ms")
+		bfp_put(out, "purgeprobe_purge_opened", 1 if opened else 0, "bool")
+		bfp_put(out, "purgeprobe_read_after_purge", after, "ms")
+		bfp_put(out, "purgeprobe_rewarm_read", rewarm, "ms")
+		bfp_put(out, "purgeprobe_unbuffered_read", disk, "ms")
+		bfp_put(out, "purgeprobe_after_over_warm", after / max(warm, 0.001), "x")
+		bfp_put(out, "purgeprobe_after_over_unbuffered", after / max(disk, 0.001), "x")
+	}
+
+	// `newtpad bigfileperf <file> <out.txt> [--cold] [--purgeprobe]` -- the metrics
+	// table of the block-read spec §7, measured on the product's real open, index,
+	// draw, find and save. A MEASUREMENT: it always exits 0 and is swept by diffing
+	// its output, like `drawcount` and `jsonperf`.
+	//
+	// Rendering is offscreen through headless_gpu_init, as `drawcount` does, so a
+	// frame here is render_frame's CPU cost: the GPU work it queues is not waited
+	// for. Each scroll sample is one doc_* call plus one whole frame, with the
+	// frame arena freed before the clock starts, as the real loop frees it.
+	//
+	// --cold runs the NO_BUFFERING purge before the open; --purgeprobe first
+	// measures whether that purge does anything at all (bfp_purge_probe).
+	@(private = "file")
+	big_file_perf_mode :: proc(path, out_path: string, cold, purge_probe: bool) {
+		MB :: 1024.0 * 1024.0
+		out := strings.builder_make()
+		defer strings.builder_destroy(&out)
+		size := plat.file_stamp(path).size
+		bfp_note(&out, fmt.tprintf("bigfileperf %s", path))
+		bfp_note(
+			&out,
+			fmt.tprintf(
+				"%s build, volume %s, %s",
+				"debug" if ODIN_DEBUG else "-o:speed",
+				plat.volume_fs_name(path),
+				"cold (purged before open)" if cold else "warm",
+			),
+		)
+		bfp_put(&out, "file_size", f64(size) / MB, "MB")
+		defer if os.write_entire_file(out_path, out.buf[:]) != nil {fmt.printfln("bigfileperf: could not write %q", out_path)}
+
+		if purge_probe {bfp_purge_probe(&out, path)}
+		if cold {bfp_put(&out, "cold_purge_opened", 1 if plat.file_cache_purge(path) else 0, "bool")}
+
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1280, 720, "bigfileperf") {return}
+		defer headless_gpu_destroy(&h)
+
+		// The same setup as draw_count_mode, for the same reasons (see there).
+		app: App
+		menu_init(&app.menu)
+		app.settings = settings_load()
+		g_theme = theme_resolve(app.settings.theme_name)
+		rules_load()
+		defer rules_reset()
+		defer app_destroy(&app)
+		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
+		active_render_ctx = &rc
+		defer active_render_ctx = nil
+		BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+		plat.text_set_tab_width(&h.text, app.settings.tab_width)
+		if app.settings.font_family != "" && app.settings.font_family != "Consolas" {
+			plat.text_load_family(&h.text, app.settings.font_family, app.settings.font_style)
+		} else if app.settings.font_style != .Regular {
+			plat.text_load_family(&h.text, "Consolas", app.settings.font_style)
+		}
+		metrics_recompute(&rc)
+		bfp_note(&out, fmt.tprintf("1280x720 @96dpi offscreen, wrap default %v", app.settings.wrap_default))
+		bfp_mem(&out, "before_open")
+
+		// --- open to first frame, and the index ---
+		free_all(context.temp_allocator)
+		t_open := time.tick_now()
+		if !app_open_path(&app, path) {
+			bfp_note(&out, "could not open the file")
+			return
+		}
+		open_call := bfp_ms(t_open)
+		render_frame(&rc, false)
+		first_frame := bfp_ms(t_open)
+		bfp_put(&out, "open_call", open_call, "ms")
+		bfp_put(&out, "open_to_first_frame", first_frame, "ms")
+		bfp_mem(&out, "open")
+		doc := app_active(&app)
+
+		// The index worker starts inside app_open_path, so its clock starts there
+		// too: this is "open to index done", concurrent with the first frame, as
+		// it is in the product. Spun rather than slept: a 15 ms timer tick is a
+		// visible error on a sub-second index.
+		for !doc_workers_quiet(doc) {intrinsics.cpu_relax()}
+		index_ms := bfp_ms(t_open)
+		bfp_put(&out, "index_build", index_ms, "ms")
+		bfp_put(&out, "index_throughput", f64(size) / MB / max(index_ms / 1000, 1e-9), "MB/s")
+		bfp_put(&out, "index_done", 1 if doc_index_done(doc) else 0, "bool")
+		bfp_put(&out, "line_count", f64(doc_line_count(doc)), "lines")
+		bfp_mem(&out, "index")
+
+		H := f32(h.window.height)
+		srows := doc_scroll_rows(doc, H, rc.line_h, rc.px)
+		rows := doc_visible_rows(doc, H, rc.line_h)
+		drawn := doc_drawn_rows(doc, H, rc.line_h)
+		for _ in 0 ..< 4 {
+			free_all(context.temp_allocator)
+			render_frame(&rc, false)
+		}
+
+		rng := Fixture_Gen {
+			rng = 0x0123_4567_89AB_CDEF,
+		}
+		N :: 200
+		samples := make([]f64, N)
+		defer delete(samples)
+
+		// Wheel: 20 random tops, ten 3-row notches at each (five down, five up).
+		k := 0
+		for _ in 0 ..< 20 {
+			free_all(context.temp_allocator)
+			doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)
+			render_frame(&rc, false)
+			for step in 0 ..< 10 {
+				free_all(context.temp_allocator)
+				t := time.tick_now()
+				doc_scroll(doc, &h.text, 3 if step < 5 else -3, srows)
+				render_frame(&rc, false)
+				samples[k] = bfp_ms(t)
+				k += 1
+			}
+		}
+		bfp_dist(&out, "scroll_wheel", samples[:k])
+
+		// Page Down, exactly as commands.odin's .Page_Down does it, from the top;
+		// at the end of the file it restarts at a random place, outside the clock.
+		free_all(context.temp_allocator)
+		doc_scroll_to_fraction(doc, &h.text, 0, srows)
+		render_frame(&rc, false)
+		for i in 0 ..< N {
+			free_all(context.temp_allocator)
+			before := doc.top
+			t := time.tick_now()
+			doc_scroll(doc, &h.text, srows - 1, srows)
+			render_frame(&rc, false)
+			samples[i] = bfp_ms(t)
+			if doc.top == before {doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)}
+		}
+		bfp_dist(&out, "scroll_page", samples[:N])
+
+		// Ctrl+End from the top: caret to the end, follow it, draw. 20 runs.
+		for i in 0 ..< 20 {
+			free_all(context.temp_allocator)
+			doc.cursor, doc.anchor = 0, 0
+			doc_scroll_to_fraction(doc, &h.text, 0, srows)
+			render_frame(&rc, false)
+			free_all(context.temp_allocator)
+			t := time.tick_now()
+			doc.cursor, doc.anchor = doc.pt.length, doc.pt.length
+			doc_ensure_cursor_visible(doc, &h.text, rows, drawn)
+			render_frame(&rc, false)
+			samples[i] = bfp_ms(t)
+		}
+		bfp_dist(&out, "scroll_jump_end", samples[:20])
+
+		// Scrollbar drag: a random fraction per frame, which is what a fast drag is.
+		for i in 0 ..< N {
+			free_all(context.temp_allocator)
+			t := time.tick_now()
+			doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)
+			render_frame(&rc, false)
+			samples[i] = bfp_ms(t)
+		}
+		bfp_dist(&out, "scroll_drag", samples[:N])
+		bfp_mem(&out, "scroll")
+
+		// Find: the bar's own restart and the headless join. A query that hits the
+		// match cap stops early, so throughput is over the bytes actually scanned
+		// and the scanned size is reported beside it.
+		Query :: struct {
+			name, q: string,
+			rx:      bool,
+		}
+		queries := [3]Query{{"search_rare_literal", "FATAL", false}, {"search_common_literal", "the", false}, {"search_regex", `\d{4}-\d\d`, true}}
+		find_open(doc, false)
+		for q in queries {
+			free_all(context.temp_allocator)
+			doc.find.regex = q.rx
+			clear(&doc.find.query)
+			append(&doc.find.query, q.q)
+			t := time.tick_now()
+			find_recompute(doc)
+			find_wait(doc)
+			ms := bfp_ms(t)
+			scanned := find_scanned(doc)
+			bfp_put(&out, q.name, ms, "ms")
+			bfp_put(&out, fmt.tprintf("%s_throughput", q.name), f64(scanned) / MB / max(ms / 1000, 1e-9), "MB/s")
+			bfp_put(&out, fmt.tprintf("%s_scanned", q.name), f64(scanned) / MB, "MB")
+			bfp_put(&out, fmt.tprintf("%s_matches", q.name), f64(len(doc.find.matches)), "matches")
+		}
+		find_close(doc)
+		bfp_mem(&out, "search")
+
+		// Save: one inserted byte, then the real save to a sibling path on the
+		// same volume, which is removed again.
+		free_all(context.temp_allocator)
+		doc.cursor, doc.anchor = doc.pt.length / 2, doc.pt.length / 2
+		edit := [1]u8{'X'}
+		doc_insert_text(doc, edit[:])
+		save_path := strings.concatenate({path, ".bigfileperf-save.tmp"}, context.temp_allocator)
+		t_save := time.tick_now()
+		serr := doc_save_err(doc, save_path)
+		save_ms := bfp_ms(t_save)
+		if serr == .None {
+			bfp_put(&out, "save", save_ms, "ms")
+			bfp_put(&out, "save_throughput", f64(doc.pt.length) / MB / max(save_ms / 1000, 1e-9), "MB/s")
+		} else {
+			bfp_note(&out, fmt.tprintf("save failed: %v", serr))
+		}
+		os.remove(save_path)
+		bfp_mem(&out, "end")
 	}
 
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
@@ -22194,6 +22716,41 @@ when NEWTPAD_TESTS {
 			if len(os.args) > 4 && os.args[3] == "--find" {query = os.args[4]}
 			draw_count_mode(os.args[2], query)
 			return true
+		}
+
+		// See big_file_perf_mode. Matched on the name alone and refusing when
+		// short, for the reason drawcount's arm above gives.
+		if os.args[1] == "bigfileperf" {
+			USAGE :: "usage: newtpad bigfileperf <file> <out.txt> [--cold] [--purgeprobe]"
+			if len(os.args) < 4 {
+				fmt.eprintln(USAGE)
+				return true
+			}
+			if !require_scratch_session("bigfileperf") {return true}
+			cold, probe := false, false
+			for a in os.args[4:] {
+				switch a {
+				case "--cold":
+					cold = true
+				case "--purgeprobe":
+					probe = true
+				case:
+					fmt.eprintln(USAGE)
+					return true
+				}
+			}
+			big_file_perf_mode(os.args[2], os.args[3], cold, probe)
+			return true
+		}
+
+		// See mkfixture_run. Bare, it prints usage and exits 0 so a sweep that runs
+		// every mode with no arguments does not read a missing argument as red.
+		if os.args[1] == "mkfixture" {
+			if len(os.args) < 4 {
+				fmt.println("usage: newtpad mkfixture <path> <MB> [log|oneline] [--force]")
+				return true
+			}
+			return mode_done("mkfixture", mkfixture_run(os.args[2:]))
 		}
 
 		// `newtpad dpitest` guards the identity the whole cell grid rests on: the
