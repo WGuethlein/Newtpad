@@ -9509,6 +9509,24 @@ New modes, all one-argument and in §7: `mruclosetest`, `stalefocustest`, `mdsel
     time and peak bytes for one file and always exits 0. It exists because `JSON_FORMAT_MAX` was
     first picked by reasoning and the reasoning was wrong (§6bl). Re-measure with it before moving
     that constant.
+  - **Big-file baseline (block-read spec §7, T0, 2026-12-09).** `mkfixture <path> <MB> [log|oneline]
+    [--force]` writes a deterministic fixture (refuses outside `%TEMP%` without `--force`, and
+    refuses to overwrite anything that is not its own earlier output of the same kind; exits
+    non-zero on a refusal). `bigfileperf <file> <out.txt> [--cold] [--purgeprobe]` is a
+    **measurement** (always exits 0, exempt in `modeguardtest`): the spec's metrics table as
+    `name<TAB>value<TAB>unit` lines on stdout and in `<out.txt>`, so it works from a
+    `build.bat release tests` exe too. `--cold` purges the file's cache pages before the open
+    (`FILE_FLAG_NO_BUFFERING` open+close, which T0 measured as working on NTFS and ReFS);
+    `--purgeprobe` re-measures that claim. Both are bare-safe: no arguments prints usage.
+  - **Lock matrix (block-read spec §8, T1, 2026-12-09).** `lockprobe [dir]` is a **measurement**
+    (exits 0, exempt): for each holder {none, `file_open_readonly`'s mapping, a plain
+    share-all handle, a share-0 control} it spawns this exe's `fsmutate` per operation through
+    `plat.process_run_wait` and prints the exit-code matrix, then harness self-checks that print
+    `FAIL` when the harness itself is broken (control row must refuse everything, the mapping must
+    be real, a hung child must be killed). Dir defaults under `%TEMP%`; ~8 s.
+    `fsmutate <op> <path> [arg]` is the **helper** it spawns: one raw-Win32 operation, exit 0 or
+    the Win32 error, through `mode_done_code` (which `modeguardtest` accepts as the shared exit).
+    Bare, it prints usage and the op list and exits 0.
   - Two are **falsifiers**, not regression tests — they measure a claim rather than guard a
     behaviour: `menuseam` (does resolving scroll twice in one frame diverge? yes, in every case
     where the dropdown does not fit) and `drawcount` (what does a frame actually cost? 26 rows,
