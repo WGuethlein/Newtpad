@@ -1485,6 +1485,9 @@ main :: proc() {
 		tail_pin := doc.tail_follow && doc_tail_pinned(doc, &text)
 		find_merge(doc)
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
+		// Rebuild a lex index an edit made stale, once the buffer has been still
+		// for LEX_REBUILD_DEBOUNCE_MS (lex_index.odin). Never per keystroke.
+		lex_index_frame(doc, app_now())
 
 		// Keep the caret on screen only when it moved on this tab this frame.
 		if !doc.filter && app.active == active_before && (doc.cursor != cursor_before || doc.fsel.reveal) {
