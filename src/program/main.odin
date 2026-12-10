@@ -481,12 +481,13 @@ main :: proc() {
 		fdoc: Frame_Doc
 		rows, drawn, trows, srows := frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		// Unconditionally, and here, while mouse_pressed is still the platform's
-		// own: see frame_md_sel_settle.
-		frame_md_sel_settle(window, doc)
+		// own: see frame_sel_settle.
+		frame_sel_settle(window, doc)
 		// Re-center on the caret only when it actually moves on THIS tab — never
 		// after a wheel/page scroll (which leaves the caret put) or a tab switch.
 		active_before := app.active
 		cursor_before := doc.cursor
+		fcaret_before := doc.fsel.caret // the filter caret's twin of cursor_before
 
 		// AN ERROR IS DISMISSED BY THE NEXT THING YOU DO (Wyatt, 2026-08-05). UI
 		// spec 13 says errors hold the bar "until dismissed" and never says how;
@@ -1041,7 +1042,7 @@ main :: proc() {
 			// died one frame later -- *"clicking the bar works but not hold and drag"*
 			// (Wyatt, v0.53.0). The filter dropdown only ever opens over the grid, so
 			// this path was not an edge case for it, it was the only path.
-			drags := Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, doc.md_sel_drag}
+			drags := Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, doc.md_sel_drag, doc.fsel.drag}
 			// THE COLUMN CONTROL takes its click first, before the read-only swallow
 			// below eats it. It is hit-tested unconditionally -- md_column_control is
 			// the same producer the draw reads, and the draw's own hover gate is
@@ -1283,19 +1284,25 @@ main :: proc() {
 			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		}
 
-		// Filter view: a press jumps to that line in the unfiltered document
-		// (HANDOFF §6h item 2). Before the caret handling below, which would
-		// otherwise place a caret inside the filtered row and leave the view
-		// filtered.
+		// Filter view: a read-only editor over the filtered lines (filter-selection
+		// spec §8). A single press places the filter caret, Shift extends, a held
+		// drag selects, a DOUBLE press jumps to the line in the full document --
+		// the same .Filter_Jump that Enter dispatches, through frame_command.
+		// Before the editor's caret handling below, which must never see these
+		// presses: the document caret is hidden and stays put.
 		//
-		// The press is consumed either way while the view is actually filtering,
-		// including when it lands on the empty area past the last matching row:
-		// that means "none of these", and falling through would place the caret
-		// wherever doc_pos_at clamped the out-of-range row to. mouse_down goes
-		// with it so the next frames cannot turn the same gesture into a
-		// selection drag across the document the jump has just revealed.
+		// The decision is filter_press_route's (pure, in pressroutetest's table);
+		// the action is frame_filter_select's (filterseldragtest drives it frame
+		// after frame). A press in a filtering view the list does not own (no
+		// find bar, a read-only view) is still consumed, as it always was.
+		if filter_list_owns(doc) {
+			fact := filter_press_route(true, f32(window.mouse_x) < ed_right, f32(window.mouse_y), row_rect_y(px, 0), window.mouse_pressed, window.mouse_down, window.mouse_shift, plat.key_ctrl_down(), window.mouse_count, doc.fsel.drag)
+			if frame_filter_select(&text, window, doc, px, char_w, drawn, fact) {
+				doc = frame_command(.Filter_Jump, {}, &app, window, &text, srows)
+				rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+			}
+		}
 		if window.mouse_pressed && doc_filtering(doc) {
-			_ = find_filter_click(doc, &text, f32(window.mouse_x), f32(window.mouse_y), px, drawn)
 			window.mouse_pressed = false
 			window.mouse_down = false
 		}
@@ -1329,7 +1336,9 @@ main :: proc() {
 			press_x, press_y = window.mouse_x, window.mouse_y
 			sel_dragging = false // arm; a drag begins only once the pointer moves
 			window.mouse_pressed = false
-		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !doc.md_sel_drag {
+		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !doc.md_sel_drag && !doc.fsel.drag {
+			// doc.fsel.drag: the filter view's selection drag owns the held button
+			// (frame_filter_select); the hidden document caret must not follow it.
 			// doc.md_sel_drag: a preview selection drag keeps mouse_down set across
 			// frames (frame_preview_select), so without this the held button would
 			// ALSO drag-select the editor, resolving preview-pane pixels through
@@ -1471,9 +1480,18 @@ main :: proc() {
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 
 		// Keep the caret on screen only when it moved on this tab this frame.
-		if !doc.filter && app.active == active_before && doc.cursor != cursor_before {
+		if !doc.filter && app.active == active_before && (doc.cursor != cursor_before || doc.fsel.reveal) {
 			doc_ensure_cursor_visible(doc, &text, rows, drawn)
+		} else if filter_list_owns(doc) && app.active == active_before && (doc.fsel.caret != fcaret_before || doc.fsel.reveal) {
+			// The filter view's branch: its own caret, its own rows (spec §3). The
+			// hidden document caret never scrolls this view.
+			filter_ensure_caret_visible(doc, &text, rows, drawn)
 		}
+		doc.fsel.reveal = false
+		// The one point per frame the filter's scroll position meets the layout:
+		// a writer with no ^plat.Text (match auto-scroll, return, reload carry)
+		// only bounds the row index loosely under wrap (doc_filter_max_top).
+		filter_clamp_top(doc, &text, rows)
 
 		// An open cell edit that has stopped sitting on its own cell commits, at
 		// ONE point, after every path above that could have moved the view and
@@ -1822,7 +1840,7 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 		} else if doc.filter {
 			// Stop at the point the list underfills the screen, rather than
 			// letting the last line scroll to the top over empty rows.
-			doc.filter_top = clamp(doc.filter_top + window.scroll_delta, 0, doc_filter_max_top(doc, rows))
+			filter_scroll(doc, text, window.scroll_delta, rows) // visual rows (F7)
 		} else if plat.key_shift_down() && !doc.wrap {
 			// Shift+wheel pans horizontally (no-op when wrapping — nothing runs
 			// off the edge then). A few cells per notch, clamped to real content.
@@ -1909,7 +1927,7 @@ Hscroll :: struct {
 // measured against the actual row count. Removed rather than documented, since
 // there was nothing to document.
 hscroll_model :: proc(doc: ^Document, t: ^plat.Text, winw, char_w: f32) -> (m: Hscroll) {
-	if doc == nil || doc.filter {return}
+	if doc == nil {return} // the filter view pans like the editor (spec §3)
 	// The grid replaces the text pass entirely, so its axis is columns and the
 	// widest source line is irrelevant to it.
 	if doc.table && doc.kind == .Text {
@@ -2003,8 +2021,15 @@ hscrollbar_geo :: proc(doc: ^Document, winw, winh: f32, m: Hscroll) -> (b: Hbar)
 // zeroed mouse_down on the press frame that started the selection and every
 // mouse selection in the preview ended zero-width on frame 2 (audit 2026-12-09,
 // MD-01) -- the §6bu/col_resize shape a third time.
+//
+// `filter_sel` is the eighth: a selection being dragged in the filter view
+// (doc.fsel.drag, filter-selection spec §8). In Split a drag that crosses the
+// divider is over the preview half, where `ro` would zero the held button and
+// kill the drag on the crossing frame. It was added WITH its latch entry, its
+// settle (frame_sel_settle), its activate-drop and its editor-branch exclusion,
+// because each of the seven before it shipped missing one of those.
 Drag_Latches :: struct {
-	vscroll, hscroll, preview, divider, col_resize, menu_scroll, md_sel: bool,
+	vscroll, hscroll, preview, divider, col_resize, menu_scroll, md_sel, filter_sel: bool,
 }
 
 // Should a read-only surface swallow this mouse event?
@@ -2031,7 +2056,7 @@ Drag_Latches :: struct {
 // keeping the incident attached to the rule. The count is now pinned by an
 // assertion in hscrolltest so a SIXTH latch cannot be added silently.
 ro_surface_swallows :: proc(table: bool, md_mode: Md_Mode, in_preview_half: bool, d: Drag_Latches) -> bool {
-	if d.vscroll || d.hscroll || d.preview || d.divider || d.col_resize || d.menu_scroll || d.md_sel {return false}
+	if d.vscroll || d.hscroll || d.preview || d.divider || d.col_resize || d.menu_scroll || d.md_sel || d.filter_sel {return false}
 	return table || md_mode == .Preview || (md_mode == .Split && in_preview_half)
 }
 
@@ -2146,14 +2171,21 @@ frame_press_route :: proc(window: ^plat.Window, doc: ^Document, ed_right: f32, d
 // turns the read-only swallow off) and fell through to the editor, placing the
 // caret from preview-pane pixels (whole-branch review, 2026-12-09). The other
 // six latches never had this shape: each is cleared by an unconditional
-// `!mouse_down` check outside any gate. This is that check for the seventh.
+// `!mouse_down` check outside any gate. This is that check for the seventh --
+// and, generalised rather than copied, for the eighth: the filter view's
+// selection drag (doc.fsel.drag) has exactly the same shape, since its frame
+// proc also runs only under the content gate.
 //
 // Called once per frame, near the top, before anything has consumed the press.
 // A tab switch mid-drag is covered from the other side: app_activate drops the
-// latch on the document it is leaving, so a tab that is not in front never
+// latches on the document it is leaving, so a tab that is not in front never
 // holds one.
-frame_md_sel_settle :: proc(window: ^plat.Window, doc: ^Document) {
-	if !window.mouse_down || window.mouse_pressed {doc.md_sel_drag = false}
+frame_sel_settle :: proc(window: ^plat.Window, doc: ^Document) {
+	if doc == nil {return}
+	if !window.mouse_down || window.mouse_pressed {
+		doc.md_sel_drag = false
+		doc.fsel.drag, doc.fsel.dragging = false, false
+	}
 }
 
 // The ACTION half of a preview press -- start or extend the selection -- and the
@@ -2172,8 +2204,11 @@ frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Win
 			doc.md_sel_on, doc.md_sel_drag = true, true
 			// One live selection in the window (Wyatt, 2026-08-02): taking
 			// one here drops the editor's, so Ctrl+C is never ambiguous
-			// about which of two highlights it means.
+			// about which of two highlights it means. The filter view's
+			// selection is the third such highlight (filter_sel_set drops
+			// this one from its side).
 			doc.anchor = doc.cursor
+			filter_sel_clear(doc)
 		}
 	case .Sel_Extend:
 		if pos, pok := md_preview_pos_at(gfx, text, doc, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
@@ -2190,6 +2225,85 @@ frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Win
 		window.mouse_middle_pressed = false
 		if !doc.md_sel_drag {window.mouse_down = false}
 	}
+}
+
+// What one mouse event in the filter view MEANS (filter-selection spec §8): the
+// press_route precedent, for the filter list. Pure -- scalars and flags only --
+// so pressroutetest drives its whole truth table.
+//
+//   - not owned: nothing (the caller still consumes a stray press);
+//   - a held drag already under way extends wherever the pointer is, even across
+//     Split's divider (the filter_sel latch is what keeps `ro` off there);
+//   - a fresh press outside the editor pane (Split's preview half) or above the
+//     first row (the banner, which the loop also swallows) is not the list's;
+//   - a DOUBLE press jumps; Shift extends; anything else places -- Ctrl included,
+//     since Ctrl+click on a link in the filter view is F8's and not wired yet,
+//     and a triple press, since the filter view offers no word or line select.
+Filter_Press :: enum u8 {
+	None,
+	Place,
+	Extend,
+	Drag,
+	Jump,
+}
+
+filter_press_route :: proc(owns, in_editor_pane: bool, my, rows_top: f32, pressed, down, shift, ctrl: bool, clicks: int, sel_drag: bool) -> Filter_Press {
+	if !owns {return .None}
+	if !pressed {
+		return .Drag if sel_drag && down else .None
+	}
+	if !in_editor_pane || my < rows_top {return .None}
+	if clicks == 2 {return .Jump}
+	if shift {return .Extend}
+	return .Place
+}
+
+// The ACTION half of a filter press, at the one point the loop applies it.
+// Returns true for a jump; the caller dispatches .Filter_Jump through
+// frame_command, so the double-click and Enter are one command.
+//
+// Consumes mouse_pressed for every press it acts on. Keeps mouse_down for a
+// Place/Extend (the drag needs it), zeroes it for a Jump (the view is about to
+// change under the held button). The drag begins only past the editor's 3px
+// slop, so a still press-and-hold selects nothing; once dragging, the pointer
+// above the first row or below the last drawn one auto-scrolls by a row a frame.
+frame_filter_select :: proc(text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, char_w: f32, drawn: int, act: Filter_Press) -> (jump: bool) {
+	mx, my := window.mouse_x, window.mouse_y
+	switch act {
+	case .None:
+	case .Place, .Extend, .Jump:
+		// Through filter_target_at, the producer the context menu will read, so the
+		// press and the menu cannot name different bytes under one pointer.
+		off := filter_target_at(doc, text, f32(mx), f32(my), px, char_w, drawn).off
+		filter_sel_set(doc, off, act == .Extend)
+		doc.fsel.focus = true
+		doc.fsel.reveal = true
+		window.mouse_pressed = false
+		if act == .Jump {
+			window.mouse_down = false
+			doc.fsel.drag, doc.fsel.dragging = false, false
+			return true
+		}
+		doc.fsel.drag, doc.fsel.dragging = true, false
+		doc.fsel.press_x, doc.fsel.press_y = mx, my
+	case .Drag:
+		DRAG_SLOP :: 3 // the editor's, main loop
+		slop := i32(sx(DRAG_SLOP))
+		if !doc.fsel.dragging && (abs(mx - doc.fsel.press_x) > slop || abs(my - doc.fsel.press_y) > slop) {
+			doc.fsel.dragging = true
+		}
+		if doc.fsel.dragging {
+			fy := f32(my)
+			if fy < row_rect_y(px, 0) {
+				filter_scroll(doc, text, -1, doc.view_rows)
+			} else if fy >= row_rect_y(px, max(1, drawn)) {
+				filter_scroll(doc, text, 1, doc.view_rows)
+			}
+			filter_sel_set(doc, doc_pos_at(doc, text, mx, my, px, char_w, drawn), true)
+		}
+	}
+	if !window.mouse_down {doc.fsel.drag, doc.fsel.dragging = false, false}
+	return false
 }
 
 // Whether a press at (mx, my) is Split's click-to-sync-scroll gesture, and the
@@ -2564,6 +2678,11 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			if nfq := find_match_rects(doc, text, px, char_w, drawn, findq[:]); nfq > 0 {
 				plat.quads_draw(gfx, quad_pipe, findq[:nfq])
 			}
+		}
+		// The selection draws in the filter view too -- the FILTER selection, which
+		// doc_selection_rects reads through doc_view_sel_range -- and in the
+		// unfiltered fallback a filter with no rows shows (spec §3).
+		if !doc_filtering(doc) || filter_list_owns(doc) {
 			selq: [80]plat.Quad
 			// A column rectangle is still a selection (same fill role,
 			// Selection_Doc) -- it just gets its geometry from block_row_range
@@ -2873,9 +2992,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// exactly where menus and the palette drop down, and drawing it afterwards
 	// painted it over them.
 	if doc.filter && doc.find.active {
-		// Sits in the reserved inset below the menu bar (see FILTER_BANNER_H), so
-		// it no longer draws half under the menu or over the first matching line.
-		by := CHROME_TOP
+		// Sits in the inset doc_update_top_inset reserved for it, BELOW the find
+		// bar: filter_banner_band is the one producer of that rect.
+		by, bh := filter_banner_band(doc)
 		// Accent_Wash, the same fill a selected settings row uses. UI spec 12: "a
 		// mode must be obvious; it does not have to be the loudest thing on
 		// screen. Same fill as a selected settings row, so 'something is active'
@@ -2885,13 +3004,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			gfx,
 			quad_pipe,
 			[]plat.Quad {
-				{pos = {0, by}, size = {w, FILTER_BANNER_H}, color = g_theme[.Accent_Wash]},
-				{pos = {0, by}, size = {max(2, sx(2)), FILTER_BANNER_H}, color = g_theme[.Accent]},
+				{pos = {0, by}, size = {w, bh}, color = g_theme[.Accent_Wash]},
+				{pos = {0, by}, size = {max(2, sx(2)), bh}, color = g_theme[.Accent]},
 			},
 		)
 		// filter_banner_text (find.odin) owns the wording, so "searching" and
 		// "no matching lines" cannot collapse into one string again.
-		plat.text_draw(gfx, text, filter_banner_text(doc), sx(12), by + FILTER_BANNER_H - sx(7), UI_SMALL_PX, g_theme[.Text_Primary])
+		plat.text_draw(gfx, text, filter_banner_text(doc), sx(12), by + bh - sx(7), UI_SMALL_PX, g_theme[.Text_Primary])
 	}
 
 	// Keep the active tab on screen before the rail is drawn -- and before the
@@ -2950,18 +3069,23 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// happens to have a cursor in it.
 		plat.text_draw(gfx, text, "Filter" if doc.filter else "Find", sx(12), fbase, UI_SMALL_PX, g_theme[.Text_Muted])
 		ix, iy, iw, ih := find_input_box(doc, text, w, 0)
-		ring := max(1, sx(2))
+		// ONE focus at a time. With the filter LIST holding the keys (Down/Tab or a
+		// click in it), the list draws the caret and the field must not: two carets
+		// is two answers to "where does my typing go". The field keeps its box, at
+		// a 1px border_subtle edge, and drops the accent ring and its caret.
+		field_keys := !find_list_has_keys(doc)
+		ring := max(1, sx(2)) if field_keys else hairline()
 		plat.quads_draw(
 			gfx,
 			quad_pipe,
 			[]plat.Quad {
-				{pos = {ix, iy}, size = {iw, ih}, color = g_theme[.Accent], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
+				{pos = {ix, iy}, size = {iw, ih}, color = g_theme[.Accent] if field_keys else g_theme[.Border_Subtle], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
 				{pos = {ix + ring, iy + ring}, size = {max(0, iw - ring * 2), max(0, ih - ring * 2)}, color = g_theme[.Bg_Base], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
 			},
 		)
 		qx := ix + sx(10)
 		plat.text_draw(gfx, text, string(f.query[:]), qx, fbase, UI_PX, g_theme[.Text_Bright])
-		if f.field == 0 {
+		if f.field == 0 && field_keys {
 			// A real caret, 2x15 in accent (spec 12), not an underscore glyph --
 			// an underscore is a character in the field as far as the eye is
 			// concerned, and it moved with the font rather than with the metrics.
@@ -3000,7 +3124,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			}
 		}
 		if f.replace_mode {
-			rcaret := "_" if f.field == 1 else ""
+			rcaret := "_" if f.field == 1 && field_keys else ""
 			rline := fmt.tprintf("Replace: %s%s", string(f.replace[:]), rcaret)
 			plat.text_draw(gfx, text, rline, sx(12), fbase + row_h, UI_PX, g_theme[.Text_Bright])
 
@@ -3117,7 +3241,11 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// Error have their own homes above, so this is only ever a warning now.
 			if notice_live {
 				nt := rc.app.notice
-				plat.text_draw(gfx, text, nt, snap((w - f32(len(nt)) * cw) * 0.5), base_y, UI_SMALL_PX, g_theme[.Warning])
+				// Centred, but never over the left group: a selection widens those
+				// cells (`124 selected, 3 lines`), and the centred note overprinted
+				// them in the filter walk. L.msg_x is where the left group ends.
+				nx := max((w - f32(len(nt)) * cw) * 0.5, L.msg_x + f32(len(L.msg)) * cw + sx(12))
+				plat.text_draw(gfx, text, nt, snap(nx), base_y, UI_SMALL_PX, g_theme[.Warning])
 			}
 		}
 	}

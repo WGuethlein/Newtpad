@@ -122,7 +122,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Insert_Newline, .Insert_Tab, .Clear_Selection,
 	     .Palette_Open, .Palette_Close, .Palette_Confirm, .Palette_Next, .Palette_Prev, .Palette_Backspace,
 	     .Find_Close, .Find_Backspace, .Find_Paste, .Find_Confirm, .Find_Field_Toggle,
-	     .Find_Filter_Page_Up, .Find_Filter_Page_Down,
+	     .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Jump, .Filter_Focus_List, .Filter_Focus_Field,
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
 	     // Settings navigation likewise. Settings_Open stays — a real destination.
@@ -650,7 +650,9 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 		}
 	case .Goto:
 		if n, ok := strconv.parse_int(string(p.query[1:])); ok && n > 0 {
-			if d := app_active(app); d != nil {doc_goto_line(d, n)}
+			// Through the view: in the filter view `:N` is the filter caret on a
+			// listed line, or the Enter-style jump out for a hidden one.
+			if d := app_active(app); d != nil {doc_view_goto_line(d, n)}
 		}
 	case .Help:
 	// Enter just dismisses the help list.

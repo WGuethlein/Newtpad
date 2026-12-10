@@ -200,25 +200,44 @@ Search :: struct {
 @(private = "file")
 lower :: proc(b: u8) -> u8 {return b + 32 if b >= 'A' && b <= 'Z' else b}
 
-find_open :: proc(doc: ^Document, replace_mode: bool) {
+// `no_jump`: start the search with the auto-select spent, so its first merge --
+// which runs inside this call on a file at or below SEARCH_SYNC_MAX -- cannot
+// move the caret. `.Filter_Open` needs that (09-10): setting `jumped` after this
+// returned was too late for every file small enough to be searched in-line.
+find_open :: proc(doc: ^Document, replace_mode: bool, no_jump := false) {
+	seed, has := find_seed(doc)
+	find_open_seeded(doc, replace_mode, seed, has, no_jump)
+}
+
+// What Ctrl+F puts in the field (ui-spec §12, "Selection seeds the search"): the
+// selection the user can SEE, through doc_view_sel_text -- in the filter view the
+// filter selection's visible text, never the hidden document selection (which
+// sits wherever it was when the filter engaged). Under FIND_SEED_MAX bytes only.
+FIND_SEED_MAX :: 255
+find_seed :: proc(doc: ^Document) -> (string, bool) {
+	return doc_view_sel_text(doc, FIND_SEED_MAX)
+}
+
+// find_open with the seed already taken -- for a caller that must read it BEFORE
+// it changes the view (.Find_Open leaves the filter first).
+find_open_seeded :: proc(doc: ^Document, replace_mode: bool, seed: string, has_seed: bool, no_jump := false) {
 	doc.find.active = true
 	doc.find.replace_mode = replace_mode
 	doc.find.field = 0
-	if doc_has_sel(doc) { // seed with the current selection
-		lo, hi := doc_sel_range(doc)
-		if hi - lo < 256 {
-			clear(&doc.find.query)
-			buf := make([]u8, hi - lo, context.temp_allocator)
-			base.pt_read(&doc.pt, lo, buf)
-			append(&doc.find.query, ..buf)
-		}
+	if has_seed {
+		clear(&doc.find.query)
+		append(&doc.find.query, ..transmute([]u8)seed)
 	}
-	find_query_changed(doc)
+	doc.find.last_total = 0
+	doc.find.last_current = -1
+	find_recompute_core(doc, no_jump)
 }
 
 find_close :: proc(doc: ^Document) {
 	doc.find.active = false
 	doc.filter = false
+	doc.fsel.focus, doc.fsel.drag, doc.fsel.dragging = false, false, false // no list, no keys, no held press
+	doc.filter_return.pending = false // a pending restore waits for no search; Ctrl+L re-arms it
 	search_release(doc)
 }
 
@@ -479,6 +498,9 @@ active_buf :: proc(doc: ^Document) -> ^[dynamic]u8 {
 }
 
 find_input_rune :: proc(doc: ^Document, r: rune) {
+	// Typing with the filter list focused goes to the query and gives it the
+	// keyboard back (filter-selection spec, owner decision: typing refocuses).
+	doc.fsel.focus = false
 	bytes, n := utf8.encode_rune(r)
 	append(active_buf(doc), ..bytes[:n])
 	if doc.find.field == 0 {find_query_changed(doc)}
@@ -664,6 +686,14 @@ find_extend :: proc(doc: ^Document) {
 		pop(&doc.filter_lines)
 		pop(&doc.filter_line_nos)
 	}
+	// The trim keeps filter_gen, so a filter selection on a trimmed line would
+	// stay live -- and the rescan may not list that line again (the append grew
+	// `d ERROR` into `d ERRORX more`, which a whole-word ERROR no longer matches).
+	// Owed, not done here: the rescan may re-find the line, and dropping the
+	// selection now would lose it on every append to a file with no final
+	// newline. find_merge settles it once the extension is merged to the end
+	// (find_sel_recheck_owed).
+	f.sel_recheck = true
 	f.merged = min(f.merged, k)
 	f.matches, f.match_len = s.matches[:f.merged], s.match_len[:f.merged]
 	// An append never auto-selects. The jump exists for a query being typed; here
@@ -761,14 +791,37 @@ find_hold_release :: proc(doc: ^Document) {
 		}
 	}
 	if top_line >= 0 {
-		i := 0
-		for i < len(doc.filter_lines) && doc.filter_lines[i] < top_line {i += 1}
+		// The first row at or after the held top line, through the row model.
+		i, iok := filter_row_of(doc, top_line)
+		if !iok {
+			i = 0
+		} else if r, _ := filter_row_at(doc, i); r.line_start < top_line {
+			i += 1
+		}
 		doc.filter_top = clamp(i, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
+		doc.filter_top_off = 0
 	}
 	if n > 0 {
 		f.last_total = n
 		f.last_current = f.current
 	}
+	// The released list is complete, and it replaced the old one under the SAME
+	// filter_gen (find_recompute_core puts it back), so a selection whose line the
+	// re-run no longer lists would otherwise stay live. Settle it now.
+	filter_sel_recheck(doc)
+}
+
+// An extension (find_extend) trimmed the list; once the rescan is merged to the
+// end, drop a filter selection whose ends are no longer on listed lines. Deferred
+// from find_merge, so it runs after whichever merge completes the scan -- inside
+// find_extend for an ordinary tail, frames later for a big one.
+@(private = "file")
+find_sel_recheck_owed :: proc(doc: ^Document) {
+	f, s := &doc.find, &doc.search
+	if !f.sel_recheck || f.hold.on || f.dirty {return}
+	if !intrinsics.atomic_load(&s.done) || f.merged != intrinsics.atomic_load(&s.count) {return}
+	f.sel_recheck = false
+	filter_sel_recheck(doc)
 }
 
 // Re-run the search on a document a reload just rebuilt, keeping what the user
@@ -848,7 +901,11 @@ search_reset :: proc(doc: ^Document) {
 	f.reselect = 0
 	clear(&doc.filter_lines)
 	clear(&doc.filter_line_nos)
-	doc.filter_top = 0
+	doc.filter_top, doc.filter_top_off = 0, 0
+	// Every restart makes the filter rows mean something new, so a filter
+	// selection taken over the old ones is stale (filter_sel_live). The held
+	// re-run puts the old generation back -- see find_recompute_core.
+	doc.filter_gen += 1
 }
 
 // A query change invalidates the previous count; a buffer change (replace) does
@@ -876,7 +933,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 	h: Find_Hold
 	cur := -1
 	lines, nos: [dynamic]int
-	top := doc.filter_top
+	top, top_off := doc.filter_top, doc.filter_top_off
 	if hold {
 		f0 := &doc.find
 		h.on = true
@@ -889,21 +946,28 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 			cur = f0.current
 			h.current_at = f0.matches[cur]
 		}
-		h.top_line = doc.filter_lines[top] if top >= 0 && top < len(doc.filter_lines) else -1
+		h.top_line = -1
+		if tr, tok := filter_row_at(doc, top); tok {h.top_line = tr.line_start} // a ROW index, through the row model
 		h.truncated = f0.truncated
 		// The filter list itself moves aside untouched; search_reset clears the
 		// (now empty) fields and the release rebuilds them.
 		lines, nos = doc.filter_lines, doc.filter_line_nos
 		doc.filter_lines, doc.filter_line_nos = {}, {}
 	}
+	gen := doc.filter_gen
 	search_reset(doc)
+	// A held re-run is an append's, not a new query's: the rows it will publish
+	// are the same rows plus new ones, so the filter selection survives it.
+	// find_hold_release re-checks that the selection's ends are still listed
+	// (filter_sel_recheck), as find_merge does after an extension's trim.
+	if hold {doc.filter_gen = gen}
 	f := &doc.find
 	s := &doc.search
 	if hold {
 		delete(doc.filter_lines)
 		delete(doc.filter_line_nos)
 		doc.filter_lines, doc.filter_line_nos = lines, nos
-		doc.filter_top = top
+		doc.filter_top, doc.filter_top_off = top, top_off
 		f.hold = h
 		f.matches, f.match_len = h.matches, h.lens
 		f.current = cur
@@ -954,6 +1018,10 @@ find_merge :: proc(doc: ^Document) {
 	f := &doc.find
 	s := &doc.search
 	if !f.active {return}
+	// A return to the filter view waiting for its top line to be published
+	// (filter_return_apply) retries after every merge, whichever way it exits.
+	defer if doc.filter_return.pending {filter_return_apply(doc)}
+	defer find_sel_recheck_owed(doc)
 	if f.dirty && s.th == nil {
 		find_recompute(doc) // an edit landed; restart once, here
 		return
@@ -1831,21 +1899,35 @@ find_select_current :: proc(doc: ^Document) {
 		return
 	}
 	m := f.matches[f.current]
-	doc.anchor = m // select the match: highlights it + scrolls it into view
-	doc.cursor = m + f.match_len[f.current]
+	// With the filter LIST focused (F3 from the list), the hidden document caret
+	// stays where it is; the step selects in the list below. From the query
+	// field it moves as it always has -- Replace Match picks up from it.
+	if !(doc.fsel.focus && filter_list_owns(doc)) {
+		doc.anchor = m // select the match: highlights it + scrolls it into view
+		doc.cursor = m + f.match_len[f.current]
+	}
 	// Bypasses set_cursor -- jumping to a find match must drop a stale
 	// rectangle the same way a plain caret move does.
 	if block_active(doc) {block_clear(doc)}
 	if doc.filter { // keep the current match's line in the filtered view
-		mls := base.pt_line_start(&doc.pt, m)
-		for fl, i in doc.filter_lines {
-			if fl == mls {
-				// Clamp so the screen stays full. Scrolling to the match's index
-				// directly meant a match near the end left the view showing the
-				// last two or three lines with empty rows beneath.
-				doc.filter_top = clamp(i, 0, doc_filter_max_top(doc, doc.view_rows))
-				break
-			}
+		// By binary search over the row model (audit 09-13). This used to take an
+		// UNCAPPED pt_line_start of the match -- a backward scan of a whole
+		// multi-GB single line on the main thread -- and then walk filter_lines
+		// linearly to find it. The match's own line is listed by construction,
+		// so the floor row IS its row; no line start needs computing at all.
+		if ri, ok := filter_row_of(doc, m); ok {
+			// Clamp so the screen stays full. Scrolling to the match's index
+			// directly meant a match near the end left the view showing the
+			// last two or three lines with empty rows beneath.
+			doc.filter_top = clamp(ri, 0, doc_filter_max_top(doc, doc.view_rows))
+			doc.filter_top_off = 0
+			// Stepping matches in the filter view selects the match in the LIST
+			// too (spec §8), focus unchanged, so Ctrl+C or Enter-to-jump after
+			// F3/Enter acts on what is highlighted there.
+			focus := doc.fsel.focus
+			filter_sel_set(doc, m, false)
+			filter_sel_set(doc, m + f.match_len[f.current], true)
+			doc.fsel.focus = focus
 		}
 	}
 }
@@ -2235,6 +2317,13 @@ filter_searching :: proc(doc: ^Document) -> bool {
 filter_banner_text :: proc(doc: ^Document) -> string {
 	state: string
 	switch {
+	case doc_filtering(doc) && doc.find.truncated:
+		// 09-07: the count is a floor, not the total -- the search stopped at
+		// MAX_MATCHES. A "+" and the reason, the same story filter_copy_notice
+		// tells about a copy taken from this list.
+		state = fmt.tprintf("%d+ matching lines (stopped at the match limit)", len(doc.filter_lines))
+	case doc_filtering(doc) && filter_searching(doc):
+		state = fmt.tprintf("%d+ matching lines (still searching)", len(doc.filter_lines))
 	case doc_filtering(doc):
 		state = fmt.tprintf("%d matching lines", len(doc.filter_lines))
 	case len(doc.find.query) == 0:
@@ -2251,7 +2340,7 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 // Turn the filter view on or off.
 //
 // One path, so "leaving filter mode" means exactly one thing wherever it is
-// reached from -- the Ctrl+L command and find_filter_click below. A second
+// reached from -- the Ctrl+L command and filter_jump below. A second
 // teardown beside this one is how the two drift apart on what has to be reset.
 //
 // The block_clear is the half that is easy to leave out. A rectangle made before
@@ -2272,43 +2361,178 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 // that STARTED filtered (Ctrl+L, then type) has never fired it -- and the first
 // merge after doc.filter goes false fires it, replacing the caret with a
 // selection of a match somewhere else. main.odin runs that merge later in the
-// very frame the click ran in, so find_filter_click's post-condition did not
+// very frame the click ran in, so the jump's post-condition did not
 // survive its own frame: click a filtered row while the search is still
 // publishing, type one character, and it overwrites the matched word.
 // Leaving filter view is itself a caret placement -- by the click, or by the
 // user's own caret that Ctrl+L returns to -- so the jump is spent, not pending.
 // (`.Filter_Open` already does this on the way in, for the same reason.)
-find_set_filter :: proc(doc: ^Document, on: bool) {
+// `restore`: come back to the place an Enter jump left (filter_return_apply).
+// `.Filter_Open` passes false and restores itself, after its find_open.
+find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
 	was := doc.filter
 	doc.filter = on
-	doc.filter_top = 0
+	doc.filter_top, doc.filter_top_off = 0, 0
 	if was != on && block_active(doc) {block_clear(doc)}
 	if was && !on {doc.find.jumped = true}
+	if was != on {
+		// The two views pan over different rows, so neither's widest-row mark is
+		// the other's range; let the next frame's walk re-measure it.
+		doc.max_cells_seen = 0
+	}
+	if !on {
+		// Leaving the list: it no longer owns the keyboard or a held press. The
+		// selection itself is kept (it is the return's to restore, spec §5).
+		doc.fsel.focus, doc.fsel.drag, doc.fsel.dragging = false, false, false
+	}
+	if on && !was && restore {filter_return_apply(doc)} // Ctrl+L back after a jump: the same place
 }
 
-// A press in the filter view jumps to the line it landed on, in the unfiltered
-// document (HANDOFF 6h item 2). Reports whether it did: false means the press
-// fell on the empty area past the last matching row, where there is no line to
-// jump to and the caller must not fall through to placing a caret in a view it
-// is about to leave.
+// --- jump and return (filter-selection spec §5) ---------------------------------
 //
-// `mx` is taken and deliberately unused. A filter row is chosen by its ROW
-// alone, so a press in the line-number gutter selects the same line as a press
-// in the text -- which is the assertion (findtest) that goes red the moment
-// anyone reintroduces an x -> column step here, e.g. by reaching for doc_pos_at,
-// whose answer is an offset INTO the row rather than the line start this jumps
-// to. Taking the parameter is what lets the test press at both x positions and
-// demand the same answer.
-find_filter_click :: proc(doc: ^Document, t: ^plat.Text, mx, my, px: f32, rows: int) -> bool {
-	ls, hit := doc_filter_line_at(doc, t, my, px, rows)
-	if !hit {return false}
-	doc.cursor, doc.anchor = ls, ls
-	// Leaves filter mode through the one path (which also drops a live
-	// rectangle). The caret is brought on screen by the main loop's existing
-	// doc_ensure_cursor_visible, which fires because the cursor moved on this
-	// tab this frame and doc.filter is now false.
-	find_set_filter(doc, false)
+// Enter (or a double-click) leaves the filter for the full document; Ctrl+L
+// comes back to the same place. The place is saved at the jump as BYTE OFFSETS
+// -- the top row's line start and the selection -- shifted by every edit made
+// in between (filter_return_shift, in pt_edit_replace), and restored once the
+// list contains the top line again.
+//
+// The selection comes back when the rows still mean what they meant: the same
+// search generation, or -- because closing and reopening the bar re-runs the
+// search and so bumps the generation without changing a byte -- the same buffer
+// revision. An edit changes the revision AND re-runs the search, so after an
+// edit the place is kept and the selection is dropped, as the spec asks. A
+// DIFFERENT query is a fresh start at the top. doc_reload zeroes all of it with
+// the rest of the find state.
+Filter_Return :: struct {
+	valid:         bool,
+	key:           u64, // find_query_key at the jump
+	top_line:      int, // line start of the first visible row (shifted by edits)
+	top_off:       int, // wrap's sub-row within top_line (F7); filter_top_start snaps it
+	anchor, caret: int, // the selection (shifted by edits)
+	all, focus:    bool,
+	gen:           u64, // doc.filter_gen at the jump
+	rev:           u64, // doc.revision at the jump
+	pending:       bool, // waiting for the list to contain top_line, or the search to finish
+}
+
+// The query and every toggle that changes what it matches, as one number.
+find_query_key :: proc(doc: ^Document) -> u64 {
+	h := u64(14695981039346656037) // FNV-1a
+	mix :: proc(h: ^u64, b: u8) {h^ = (h^ ~ u64(b)) * 1099511628211}
+	for b in doc.find.query {mix(&h, b)}
+	mix(&h, 0xff)
+	mix(&h, u8(doc.find.regex))
+	mix(&h, u8(doc.find.case_sens))
+	mix(&h, u8(doc.find.whole_word))
+	return h
+}
+
+// An edit replaced [at, at+n) with `text`: move the saved place with it, the way
+// bookmarks_shift_replace moves the bookmarks. Offsets inside the replaced span
+// collapse to its start (the bytes they named are gone).
+filter_return_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
+	r := &doc.filter_return
+	if !r.valid {return}
+	d := len(text) - n
+	shift :: proc(p: ^int, at, n, d: int) {
+		if p^ >= at + n {
+			p^ += d
+		} else if p^ > at {
+			p^ = at
+		}
+	}
+	shift(&r.top_line, at, n, d)
+	shift(&r.anchor, at, n, d)
+	shift(&r.caret, at, n, d)
+}
+
+// Restore the saved place if the filter view is back on the same query. Called
+// from find_set_filter(on) and Filter_Open, and retried by find_merge while
+// `pending` -- the list is rebuilt by a search, and on a file over
+// SEARCH_SYNC_MAX the top line is published by the worker frames later.
+filter_return_apply :: proc(doc: ^Document) {
+	r := &doc.filter_return
+	if !r.valid || !doc.filter {return}
+	if r.key != find_query_key(doc) {
+		r^ = {} // a different query: today's fresh start at the top
+		return
+	}
+	n := filter_row_count(doc)
+	ri, ok := filter_row_of(doc, r.top_line)
+	tls, _ := base.pt_line_start_cap(&doc.pt, r.top_line, RENDER_LINE_CAP)
+	trow, _ := filter_row_at(doc, ri)
+	found := ok && trow.line_start == tls
+	// "Finished" means MERGED to the end, not that the worker is done: `done` can
+	// turn true between a merge's read of the count and this call, with the last
+	// rows still unpublished -- which restored to whatever row happened to be
+	// listed (filterreturntest, the over-SEARCH_SYNC_MAX case). `done` is read
+	// first, so the count read after it is final.
+	done := intrinsics.atomic_load(&doc.search.done)
+	merged := done && !doc.find.dirty && doc.find.merged == intrinsics.atomic_load(&doc.search.count)
+	if !found && (!merged || !doc.find.active) {
+		r.pending = true // not published yet; find_merge comes back
+		return
+	}
+	if n > 0 {
+		doc.filter_top = clamp(ri if ok else 0, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
+		// The sub-row too, when the saved top was mid-line under wrap (F7).
+		doc.filter_top_off = r.top_off if found else 0
+	}
+	if (r.gen == doc.filter_gen || r.rev == doc.revision) && filter_off_listed(doc, r.anchor) && filter_off_listed(doc, r.caret) {
+		doc.fsel.anchor, doc.fsel.caret, doc.fsel.all = r.anchor, r.caret, r.all
+		doc.fsel.on, doc.fsel.gen = true, doc.filter_gen
+		doc.fsel.focus = r.focus
+		md_sel_clear(doc)
+	} else {
+		filter_sel_clear(doc)
+	}
+	r^ = {}
+}
+
+// .Filter_Jump's body: leave the filter view for the full document, with the
+// document caret on the filter caret's byte -- the same byte, so the column is
+// kept, not just the line (filter-selection spec §5). Enter with list focus and
+// a double-click both arrive here through command_dispatch.
+//
+// This REPLACES the single-click jump (HANDOFF 6h item 2, find_filter_click):
+// a single press now places the filter caret, and it is the double press that
+// jumps -- a behaviour change Wyatt chose (owner decisions, 2026-12-09), not a
+// fix. The find bar stays open. The main loop's ensure-visible brings the line
+// on screen: it fires on the caret moving OR on fsel.reveal, which is set here
+// because a jump to the byte the hidden caret already sat on moves nothing.
+filter_jump :: proc(doc: ^Document) -> bool {
+	if !filter_sel_live(doc) {return false}
+	filter_jump_to(doc, doc.fsel.caret)
 	return true
+}
+
+// Leave the filter for the full document with the document caret at `at`, the
+// place remembered for Ctrl+L: Enter's body, and also how Go To Line leaves for a
+// line the filter does not list, and Ctrl+F for the plain search. With no live
+// selection the return keeps the place and restores no selection (-1 is never a
+// listed offset).
+filter_jump_to :: proc(doc: ^Document, at: int) {
+	live := filter_sel_live(doc)
+	// Remember the place for Ctrl+L to come back to (spec §5).
+	top, _ := filter_row_at(doc, doc.filter_top)
+	doc.filter_return = {
+		valid    = true,
+		key      = find_query_key(doc),
+		top_line = top.line_start,
+		top_off  = doc.filter_top_off,
+		anchor   = doc.fsel.anchor if live else -1,
+		caret    = doc.fsel.caret if live else -1,
+		all      = doc.fsel.all && live,
+		focus    = doc.fsel.focus,
+		gen      = doc.filter_gen,
+		rev      = doc.revision,
+	}
+	at := clamp(at, 0, doc.pt.length)
+	doc.cursor, doc.anchor = at, at
+	// Through the one path out of the filter (it also drops a live rectangle
+	// and the list's focus and drag).
+	find_set_filter(doc, false)
+	doc.fsel.reveal = true
 }
 
 // --- the find bar's status text ---

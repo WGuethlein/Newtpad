@@ -2884,7 +2884,7 @@ when NEWTPAD_TESTS {
 	// end of a real frame does.
 	@(private = "file")
 	md_sel_frame :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px, split: f32) -> (editor_gets_press: bool) {
-		frame_md_sel_settle(win, doc)
+		frame_sel_settle(win, doc)
 		if doc.kind == .Text && win.mouse_y >= i32(CHROME_TOP) {
 			ed_right := doc_editor_right(doc, f32(win.width), split)
 			// The latch built the way the loop builds it (no other drag is live).
@@ -2995,7 +2995,9 @@ when NEWTPAD_TESTS {
 		//    before the latch is read into Drag_Latches.
 		fmt.println("-- main.odin settles the latch before the content gate --")
 		src_main := #load("main.odin", string)
-		call := "frame_md_sel_settle(window, doc)"
+		// Generalised to frame_sel_settle when the filter view's latch arrived:
+		// one settle for both selection drags, not a copy per latch.
+		call := "frame_sel_settle(window, doc)"
 		n := strings.count(src_main, call)
 		i_settle := strings.index(src_main, call)
 		i_gate := strings.index(src_main, "if doc.kind == .Text && window.mouse_y >= i32(CHROME_TOP) {")
@@ -3166,6 +3168,1878 @@ when NEWTPAD_TESTS {
 		}
 
 		mode_done("mdseldragtest", bad)
+	}
+
+	// --- `newtpad filterseamtest` -- the filter view, drawn vs hit-tested ---
+	//
+	// Spec 2026-12-09-filter-selection §9. The filter view is a read-only editor
+	// over a subset of lines, and every one of its passes -- the draw, the gutter,
+	// the hit-test, the caret, the selection -- has to come out of ONE row walk.
+	// This renders doc_draw on an offscreen device with a Draw_Trace, so the rows
+	// it asserts on are the rows the DRAW walked, and holds each one against what
+	// the hit-test resolves at the row's boundary pixels and against line numbers
+	// counted the dumb way over the raw bytes.
+	Fs_Fix :: struct {
+		content: []u8, // a copy: the Document owns its own
+		matched: [dynamic]int, // line starts of every line containing MATCH, brute force
+		long_ls: int, // the 3000-column matching line
+		huge_ls: int, // the matching line longer than RENDER_LINE_CAP
+		tab_ls:  int, // a matching line with tabs in it
+	}
+
+	@(private = "file")
+	fs_fixture :: proc(eol := "\r\n") -> (f: Fs_Fix) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 400 {
+			switch {
+			case i == 100:
+				strings.write_string(&sb, "MATCH ")
+				for _ in 0 ..< 2994 {strings.write_byte(&sb, 'w')}
+			case i == 202:
+				strings.write_string(&sb, "MATCH ")
+				for _ in 0 ..< RENDER_LINE_CAP + 800 {strings.write_byte(&sb, 'z')}
+			case i % 3 == 1 && i % 9 == 4:
+				fmt.sbprintf(&sb, "\tMATCH\ttabbed %d\tvalue", i)
+			case i % 3 == 1:
+				fmt.sbprintf(&sb, "line %d has a MATCH in it", i)
+			case:
+				fmt.sbprintf(&sb, "line %d is plain filler text", i)
+			}
+			strings.write_string(&sb, eol)
+		}
+		s := strings.to_string(sb)
+		f.content = make([]u8, len(s), context.temp_allocator)
+		copy(f.content, s)
+		f.matched = make([dynamic]int, context.temp_allocator)
+		f.tab_ls = -1
+		ls := 0
+		for i := 0; i <= len(f.content); i += 1 {
+			if i == len(f.content) || f.content[i] == '\n' {
+				line := string(f.content[ls:i])
+				if strings.contains(line, "MATCH") {
+					append(&f.matched, ls)
+					if strings.has_prefix(line, "MATCH w") {f.long_ls = ls}
+					if strings.has_prefix(line, "MATCH z") {f.huge_ls = ls}
+					if f.tab_ls < 0 && strings.has_prefix(line, "\t") {f.tab_ls = ls}
+				}
+				ls = i + 1
+			}
+		}
+		return
+	}
+
+	// 1-based line number of `off`, counted byte by byte.
+	@(private = "file")
+	fs_line_no :: proc(content: []u8, off: int) -> int {
+		n := 1
+		for i in 0 ..< min(off, len(content)) {if content[i] == '\n' {n += 1}}
+		return n
+	}
+
+	// Line start of `off`, by walking back over the raw bytes.
+	@(private = "file")
+	fs_line_start :: proc(content: []u8, off: int) -> int {
+		p := min(off, len(content))
+		for p > 0 && content[p - 1] != '\n' {p -= 1}
+		return p
+	}
+
+	// The filter view on `content`, query MATCH, filter engaged.
+	@(private = "file")
+	fs_open :: proc(content: []u8, query := "MATCH") -> Document {
+		c := make([]u8, len(content))
+		copy(c, content)
+		doc := doc_from_content(c, "filter.log", .UTF8)
+		find_open(&doc, false)
+		for r in query {find_input_rune(&doc, r)}
+		find_wait(&doc)
+		find_set_filter(&doc, true)
+		return doc
+	}
+
+	// One configuration's frame: the per-frame updates the loop makes, then
+	// doc_draw with a trace. Returns the row budgets and the trace.
+	Fs_Frame :: struct {
+		px, char_w, lh: f32,
+		rows, drawn:    int,
+		trace:          Draw_Trace,
+		cx, cy:         f32,
+		caret:          bool,
+	}
+
+	@(private = "file")
+	fs_frame :: proc(h: ^Headless_Gpu, doc: ^Document, W, H, scale: f32) -> (fr: Fs_Frame) {
+		UI_SCALE = scale
+		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
+		fr.px = f32(int(BASE_PX_96 * scale + 0.5))
+		fr.char_w = plat.text_char_width(&h.text, fr.px, .Doc)
+		fr.lh = line_height(fr.px)
+		doc_update_top_inset(doc)
+		fr.rows = doc_visible_rows(doc, H, fr.lh)
+		fr.drawn = doc_drawn_rows(doc, H, fr.lh)
+		doc_update_gutter(doc, fr.char_w)
+		doc.view_cols = doc_view_cols(W, fr.char_w, doc_wraps(doc))
+		doc.view_rows = fr.rows
+		doc_update_hscroll(doc)
+		plat.text_frame_begin(&h.gfx, &h.text)
+		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+		fr.cx, fr.cy, fr.caret, _ = doc_draw(&h.gfx, &h.text, doc, fr.px, fr.char_w, fr.drawn, nil, &fr.trace)
+		plat.gfx_end_frame(&h.gfx, 0)
+		return
+	}
+
+	// The F1 seam: rows the draw walked == rows the hit-test resolves == the row
+	// model == the bytes; the gutter numbers == the real line numbers.
+	@(private = "file")
+	fs_rows_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document, fr: ^Fs_Frame, label: string) {
+		top := doc.filter_top
+		want_n := min(fr.drawn, len(fx.matched) - top)
+		li_chk(bad, len(fr.trace.rows) == want_n, fmt.tprintf("%s: the draw walked %d rows (want %d)", label, len(fr.trace.rows), want_n))
+		rows_ok, ri_ok := true, true
+		for tr, k in fr.trace.rows {
+			if top + k >= len(fx.matched) || tr.start != fx.matched[top + k] {rows_ok = false}
+			if tr.ri != top + k {ri_ok = false}
+		}
+		li_chk(bad, rows_ok, fmt.tprintf("%s: every drawn row is the next matching line, from the bytes", label))
+		li_chk(bad, ri_ok, fmt.tprintf("%s: ...and the iterator names its row-model index", label))
+
+		// The gutter, as the draw consumes it.
+		g := gutter_rows(doc, &h.text, fr.drawn)
+		g_ok := len(g) == len(fr.trace.rows)
+		first_bad := ""
+		for gr in g {
+			if gr.row >= len(fr.trace.rows) {g_ok = false;continue}
+			tr := fr.trace.rows[gr.row]
+			want := fs_line_no(fx.content, tr.start)
+			mr, _ := filter_row_at(doc, tr.ri)
+			if gr.line != want || mr.line_no != want || tr.line_no != want {
+				if g_ok {first_bad = fmt.tprintf(" (row %d: gutter %d, model %d, iter %d, bytes %d)", gr.row, gr.line, mr.line_no, tr.line_no, want)}
+				g_ok = false
+			}
+		}
+		li_chk(bad, g_ok, fmt.tprintf("%s: the drawn gutter number == filter_row_at(ri).line_no == the real line number%s", label, first_bad))
+
+		// Boundary pixels: the first row's top pixel, each row's top and bottom
+		// pixel, the partial last drawn row, 1px below the last drawn row, and
+		// the banner's bottom pixel.
+		hit_ok := true
+		why := ""
+		x := col_x(fr.char_w, 2)
+		for tr in fr.trace.rows {
+			for y in ([]f32{row_rect_y(fr.px, tr.row), row_rect_y(fr.px, tr.row) + fr.lh - 1}) {
+				p := doc_pos_at(doc, &h.text, i32(x), i32(y), fr.px, fr.char_w, fr.drawn)
+				ls, lok := doc_filter_line_at(doc, &h.text, y, fr.px, fr.drawn)
+				tg := filter_target_at(doc, &h.text, x, y, fr.px, fr.char_w, fr.drawn)
+				if fs_line_start(fx.content, p) != tr.start || !lok || ls != tr.start || !tg.ok || tg.row.line_start != tr.start || tg.off != p || tg.row.line_no != tr.line_no {
+					if hit_ok {why = fmt.tprintf(" (row %d y %.0f: pos %d -> line %d, line_at %d/%v, drawn %d)", tr.row, y, p, fs_line_start(fx.content, p), ls, lok, tr.start)}
+					hit_ok = false
+				}
+			}
+		}
+		li_chk(bad, hit_ok, fmt.tprintf("%s: at every drawn row's top and bottom pixel, doc_pos_at, doc_filter_line_at and filter_target_at name the row the draw drew%s", label, why))
+		if len(fr.trace.rows) > 0 {
+			last := fr.trace.rows[len(fr.trace.rows) - 1]
+			below := row_rect_y(fr.px, last.row + 1)
+			_, lok := doc_filter_line_at(doc, &h.text, below, fr.px, fr.drawn)
+			p := doc_pos_at(doc, &h.text, i32(x), i32(below), fr.px, fr.char_w, fr.drawn)
+			li_chk(bad, !lok && fs_line_start(fx.content, p) == last.start, fmt.tprintf("%s: 1px below the last drawn row, the row-only hit-test refuses and doc_pos_at clamps to the last row (line_at %v, pos line %d, want %d)", label, lok, fs_line_start(fx.content, p), last.start))
+		}
+		_, bok := doc_filter_line_at(doc, &h.text, row_rect_y(fr.px, 0) - 1, fr.px, fr.drawn)
+		btg := filter_target_at(doc, &h.text, col_x(fr.char_w, 2), row_rect_y(fr.px, 0) - 1, fr.px, fr.char_w, fr.drawn)
+		li_chk(bad, !bok && !btg.ok, fmt.tprintf("%s: the banner's bottom pixel is refused, not clamped to row 0 (line_at %v, target %v)", label, bok, btg.ok))
+	}
+
+	// The F2 seam: the caret the draw drew, the selection the rects cover, and
+	// what doc_pos_at resolves at those pixels, all in one space -- with the
+	// view panned. `ls` is a listed line, `col` a cell on it with no tabs before.
+	@(private = "file")
+	fs_caret_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document, ls, off: int, hs: int, label: string) {
+		ri, _ := filter_row_of(doc, ls)
+		doc.filter_top = clamp(ri - 2, 0, doc_filter_max_top(doc, 10))
+		doc.h_scroll = hs
+		doc.fsel = {}
+		filter_sel_set(doc, off, false)
+		doc.fsel.focus = true
+		fr := fs_frame(h, doc, 1400, 900, 1)
+		li_chk(bad, H_SCROLL == hs, fmt.tprintf("%s: the filter view pans (H_SCROLL %d, want %d)", label, H_SCROLL, hs))
+		want_x := col_x(fr.char_w, line_cell_col(doc, &h.text, ls, off), hs)
+		row := ri - doc.filter_top
+		// cy is the row's BASELINE (doc_draw's row_y), so the hit-test probes
+		// half a glyph above it, inside the row's box.
+		li_chk(bad, fr.caret && abs(fr.cx - want_x) < 0.5 && abs(fr.cy - row_baseline_y(fr.px, row)) < 0.5, fmt.tprintf("%s: the filter caret is drawn at its cell, panned (drawn %v at %.1f,%.1f; want %.1f,%.1f)", label, fr.caret, fr.cx, fr.cy, want_x, row_baseline_y(fr.px, row)))
+		p := doc_pos_at(doc, &h.text, i32(fr.cx + 1), i32(fr.cy - fr.px / 2), fr.px, fr.char_w, fr.drawn)
+		li_chk(bad, p == off, fmt.tprintf("%s: doc_pos_at at the drawn caret resolves to the caret's byte (%d, want %d)", label, p, off))
+		// Without list focus the filter caret is not drawn, and neither is the
+		// document caret, even sitting on this very row.
+		doc.fsel.focus = false
+		doc.cursor, doc.anchor = off, off
+		fr = fs_frame(h, doc, 1400, 900, 1)
+		li_chk(bad, !fr.caret, fmt.tprintf("%s: no list focus -- the hidden document caret on a visible filter row is NOT drawn", label))
+		doc.cursor, doc.anchor = 0, 0
+	}
+
+	// The F7 seam: with wrap on, what the draw walked == the filter row model's
+	// visual rows from filter_top_start; every drawn row's pixels resolve into
+	// that row; the gutter numbers first rows only; the caret on a continuation
+	// row is drawn on its row and clicks back to its byte.
+	@(private = "file")
+	fs_wrap_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document, W, H, scale: f32) {
+		label := fmt.tprintf("wrap %.0fx%.0f @%.0f%%", W, H, scale * 100)
+		doc.wrap = true
+		defer doc.wrap = false
+		doc.h_scroll = 0
+		fr0 := fs_frame(h, doc, W, H, scale) // view_cols for this width
+		ri, _ := filter_row_of(doc, fx.long_ls)
+		rows := filter_line_rows(doc, &h.text, ri)
+		li_chk(bad, len(rows) > 3, fmt.tprintf("%s: the 3000-column line wraps into %d visual rows", label, len(rows)))
+		// Top on the long line's third-from-last visual row -- a mid-line scroll
+		// position with the next line's first row still on screen.
+		k := max(1, len(rows) - 3)
+		filter_set_top(doc, rows[k])
+		doc.fsel = {}
+		caret := rows[k + 1] + 5 // on a continuation row, mid-row
+		filter_sel_set(doc, caret, false)
+		doc.fsel.focus = true
+		fr := fs_frame(h, doc, W, H, scale)
+		_ = fr0
+		// The walk the draw did, against the row model's own steppers.
+		walk_ok := len(fr.trace.rows) == fr.drawn
+		vs := filter_top_start(doc, &h.text)
+		for tr in fr.trace.rows {
+			if tr.start != vs {walk_ok = false;break}
+			nv, more := filter_next_row(doc, &h.text, vs)
+			if !more {break}
+			vs = nv
+		}
+		li_chk(bad, walk_ok && fr.trace.rows[0].start == rows[k], fmt.tprintf("%s: the draw walked filter_next_row's rows from the mid-line top (%d rows, drawn %d)", label, len(fr.trace.rows), fr.drawn))
+		// Pixels: every drawn row's top and bottom pixel resolve inside that row.
+		hit_ok := true
+		why := ""
+		for tr in fr.trace.rows {
+			for y in ([]f32{row_rect_y(fr.px, tr.row), row_rect_y(fr.px, tr.row) + fr.lh - 1}) {
+				for x in ([]f32{col_x(fr.char_w, 0) - 1, col_x(fr.char_w, 6), f32(W) - 4}) {
+					p := doc_pos_at(doc, &h.text, i32(x), i32(y), fr.px, fr.char_w, fr.drawn)
+					if p < tr.start || p > tr.vis_end {
+						if hit_ok {why = fmt.tprintf(" (row %d x %.0f y %.0f: pos %d outside [%d, %d])", tr.row, x, y, p, tr.start, tr.vis_end)}
+						hit_ok = false
+					}
+				}
+			}
+		}
+		li_chk(bad, hit_ok, fmt.tprintf("%s: at every drawn row's edges, doc_pos_at resolves into the row the draw drew%s", label, why))
+		// Gutter: one number per listed line whose FIRST row is on screen, on that
+		// row, equal to the real line number.
+		g := gutter_rows(doc, &h.text, fr.drawn)
+		firsts := 0
+		g_ok := true
+		for tr in fr.trace.rows {
+			r, _ := filter_row_at(doc, tr.ri)
+			if tr.start == r.line_start {firsts += 1}
+		}
+		for gr in g {
+			if gr.row >= len(fr.trace.rows) {g_ok = false;continue}
+			tr := fr.trace.rows[gr.row]
+			r, _ := filter_row_at(doc, tr.ri)
+			if tr.start != r.line_start || gr.line != fs_line_no(fx.content, tr.start) {g_ok = false}
+		}
+		li_chk(bad, g_ok && len(g) == firsts && firsts > 0, fmt.tprintf("%s: the gutter numbers each line's first visual row only, with its real number (%d numbers, %d first rows)", label, len(g), firsts))
+		// The caret on the continuation row.
+		crow := -1
+		for tr in fr.trace.rows {if caret >= tr.start && caret < tr.vis_end {crow = tr.row}}
+		li_chk(bad, fr.caret && crow >= 0 && abs(fr.cy - row_baseline_y(fr.px, crow)) < 0.5, fmt.tprintf("%s: the filter caret is drawn on its continuation row (row %d, drawn %v at y %.1f)", label, crow, fr.caret, fr.cy))
+		p := doc_pos_at(doc, &h.text, i32(fr.cx + 1), i32(fr.cy - fr.px / 2), fr.px, fr.char_w, fr.drawn)
+		li_chk(bad, p == caret, fmt.tprintf("%s: doc_pos_at at the drawn caret resolves to its byte (%d, want %d)", label, p, caret))
+		filter_set_top(doc, 0)
+	}
+
+	@(private = "file")
+	fs_sel_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document) {
+		doc.h_scroll = 0
+		doc.filter_top = 0
+		// A filter selection from row 1 col 3 to row 3 col 5.
+		r1, _ := filter_row_at(doc, 1)
+		r3, _ := filter_row_at(doc, 3)
+		doc.fsel = {}
+		filter_sel_set(doc, r1.line_start + 3, false)
+		filter_sel_set(doc, r3.line_start + 5, true)
+		// And a hidden DOCUMENT selection elsewhere, over rows 5..7, which must not draw.
+		r5, _ := filter_row_at(doc, 5)
+		r7, _ := filter_row_at(doc, 7)
+		doc.anchor, doc.cursor = r5.line_start, r7.line_start + 4
+		fr := fs_frame(h, doc, 1400, 900, 1)
+		q: [32]plat.Quad
+		n := doc_selection_rects(doc, &h.text, fr.px, fr.char_w, fr.drawn, q[:])
+		li_chk(bad, n == 3, fmt.tprintf("filter selection over rows 1..3 draws exactly 3 rects (%d) -- not the hidden selection's", n))
+		if n == 3 {
+			e1 := base.pt_line_end_cap(&doc.pt, r1.line_start, RENDER_LINE_CAP)
+			e1v := base.pt_row_vis_end(&doc.pt, r1.line_start, e1, true)
+			// Row 1 is a tabbed line, so lo's cell is measured, not assumed.
+			ok := abs(q[0].pos.x - col_x(fr.char_w, line_cell_col(doc, &h.text, r1.line_start, r1.line_start + 3))) < 0.5 && abs(q[0].pos.y - row_rect_y(fr.px, 1)) < 0.5
+			ok &= abs(q[0].pos.x + q[0].size.x - (col_x(fr.char_w, line_cell_col(doc, &h.text, r1.line_start, e1v)) + fr.char_w * 0.4)) < 0.5
+			ok &= abs(q[2].pos.x + q[2].size.x - col_x(fr.char_w, 5)) < 0.5 && abs(q[2].pos.y - row_rect_y(fr.px, 3)) < 0.5
+			li_chk(bad, ok, fmt.tprintf("...whose extents are col_x of lo and hi on their own rows (first %.1f+%.1f y %.0f, last %.1f+%.1f y %.0f; col_x(3) %.1f, col_x(5) %.1f)", q[0].pos.x, q[0].size.x, q[0].pos.y, q[2].pos.x, q[2].size.x, q[2].pos.y, col_x(fr.char_w, 3), col_x(fr.char_w, 5)))
+		}
+		// No filter selection at all: the hidden document selection still draws nothing.
+		filter_sel_clear(doc)
+		n = doc_selection_rects(doc, &h.text, fr.px, fr.char_w, fr.drawn, q[:])
+		li_chk(bad, n == 0, fmt.tprintf("no filter selection: the hidden document selection over listed rows draws nothing (%d rects)", n))
+		// A stale selection (a search restart since) is not drawn either.
+		filter_sel_set(doc, r1.line_start, false)
+		filter_sel_set(doc, r3.line_start, true)
+		doc.filter_gen += 1
+		n = doc_selection_rects(doc, &h.text, fr.px, fr.char_w, fr.drawn, q[:])
+		li_chk(bad, n == 0 && !filter_sel_live(doc), fmt.tprintf("a selection from an older filter generation is dead (%d rects)", n))
+		doc.filter_gen -= 1
+		doc.anchor, doc.cursor = 0, 0
+		filter_sel_clear(doc)
+	}
+
+	// --- `newtpad filterseldragtest` -- the filter selection, frame after frame ---
+	//
+	// Spec §9. One frame of the loop's filter-press handling, in the loop's
+	// order: frame_sel_settle unconditionally; under the content gate,
+	// frame_press_route with the latches built the way the loop builds them and
+	// frame_preview_select; then (outside the gate, as in main.odin)
+	// filter_press_route and frame_filter_select, a jump running .Filter_Jump's
+	// body; then the stray-press consume. Each frame starts from the previous
+	// frame's swallow, and the pointer moves only while the button is held.
+	//
+	// Returns whether the editor's branches would still see the event: a fresh
+	// press, or a held single-click button with no selection latch -- the
+	// editor's drag branch condition.
+	@(private = "file")
+	fsd_frame :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px, cw, split: f32, drawn: int) -> (editor_gets: bool, jumped: bool) {
+		frame_sel_settle(win, doc)
+		ed_right := doc_editor_right(doc, f32(win.width), split)
+		if doc.kind == .Text && win.mouse_y >= i32(CHROME_TOP) {
+			route := frame_press_route(win, doc, ed_right, Drag_Latches{md_sel = doc.md_sel_drag, filter_sel = doc.fsel.drag})
+			frame_preview_select(&h.gfx, &h.text, win, doc, px, split, route)
+		}
+		if filter_list_owns(doc) {
+			fact := filter_press_route(true, f32(win.mouse_x) < ed_right, f32(win.mouse_y), row_rect_y(px, 0), win.mouse_pressed, win.mouse_down, win.mouse_shift, false, win.mouse_count, doc.fsel.drag)
+			if frame_filter_select(&h.text, win, doc, px, cw, drawn, fact) {jumped = filter_jump(doc)}
+		}
+		if win.mouse_pressed && doc_filtering(doc) {
+			win.mouse_pressed = false
+			win.mouse_down = false
+		}
+		editor_gets = win.mouse_pressed || (win.mouse_down && win.mouse_count == 1 && !doc.md_sel_drag && !doc.fsel.drag)
+		win.mouse_pressed = false
+		return
+	}
+
+	// main.odin with every `//` comment removed, so a guard cannot be satisfied
+	// by a comment that mentions the call.
+	@(private = "file")
+	fsd_strip_comments :: proc(src: string) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		rest := src
+		for line in strings.split_lines_iterator(&rest) {
+			l := line
+			if i := strings.index(l, "//"); i >= 0 {l = l[:i]}
+			strings.write_string(&sb, l)
+			strings.write_byte(&sb, '\n')
+		}
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	filter_sel_drag_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		W, H := f32(1280), f32(900)
+		if !headless_gpu_init(&h, i32(W), i32(H), "filterseldragtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("filterseldragtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		SPLIT :: f32(0.5)
+
+		a: App
+		defer app_destroy(&a)
+		a.settings = settings_default()
+		mk :: proc(a: ^App, s, name: string) -> ^Document {
+			c := make([]u8, len(s))
+			copy(c, transmute([]u8)s)
+			d := new(Document)
+			d^ = doc_from_content(c, name, .UTF8)
+			d.modified = false
+			app_activate(a, app_add(a, d))
+			for !doc_index_done(d) {time.sleep(time.Millisecond)}
+			return d
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 120 {
+			if i % 2 == 1 {fmt.sbprintf(&sb, "row %d has the NEEDLE in it\n", i)} else {fmt.sbprintf(&sb, "row %d is filler\n", i)}
+		}
+		src := strings.to_string(sb)
+		other := mk(&a, "plain text\n", "other.txt")
+		doc := mk(&a, src, "drag.md")
+		find_open(doc, false)
+		for r in "NEEDLE" {find_input_rune(doc, r)}
+		find_wait(doc)
+		find_set_filter(doc, true)
+		defer {
+			find_set_filter(doc, false)
+			doc_update_gutter(doc, plat.text_char_width(&h.text, 16, .Doc))
+			doc_update_top_inset(nil)
+			H_SCROLL = 0
+		}
+		li_chk(&bad, filter_list_owns(doc) && filter_row_count(doc) == 60, fmt.tprintf("fixture: the list owns the view, 60 rows (%d)", filter_row_count(doc)))
+
+		win: plat.Window
+		win.dpi = 96
+		win.width, win.height = i32(W), i32(H)
+		press :: proc(w: ^plat.Window, p: [2]f32, clicks := 1) {
+			w.mouse_pressed, w.mouse_down, w.mouse_count = true, true, clicks
+			w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)
+		}
+		move :: proc(w: ^plat.Window, p: [2]f32) {
+			if w.mouse_down {w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)} // WM_MOUSEMOVE's rule
+		}
+		row_start :: proc(doc: ^Document, ri: int) -> int {r, _ := filter_row_at(doc, ri);return r.line_start}
+
+		for mode in ([]Md_Mode{.Off, .Split}) {
+			fmt.printfln("-- a drag across rows, md_mode %v --", mode)
+			doc.md_mode = mode
+			doc.filter_top = 0
+			filter_sel_clear(doc)
+			md_sel_clear(doc)
+			doc.cursor, doc.anchor = 0, 0
+			ew := doc_editor_right(doc, W, SPLIT)
+			fr := fs_frame(&h, doc, ew, H, 1)
+			pt :: proc(fr: Fs_Frame, row, col: int) -> [2]f32 {return {col_x(fr.char_w, col) + 1, row_rect_y(fr.px, row) + fr.lh * 0.5}}
+			step :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, fr: Fs_Frame) -> bool {
+				e, _ := fsd_frame(h, win, doc, fr.px, fr.char_w, SPLIT, fr.drawn)
+				return e
+			}
+			editor := false
+			press(&win, pt(fr, 1, 2));editor |= step(&h, &win, doc, fr)
+			li_chk(&bad, doc.fsel.drag && filter_sel_live(doc) && doc.fsel.caret == row_start(doc, 1) + 2 && doc.fsel.focus, fmt.tprintf("the press places the filter caret on row 1 col 2 and latches the drag (caret %d, want %d, drag %v)", doc.fsel.caret, row_start(doc, 1) + 2, doc.fsel.drag))
+			move(&win, pt(fr, 2, 4));editor |= step(&h, &win, doc, fr)
+			if mode == .Split {
+				// Across the divider, over the preview half: `ro` is true there,
+				// and only the filter_sel latch keeps it from zeroing the button.
+				move(&win, {ew + 60, row_rect_y(fr.px, 3) + fr.lh * 0.5});editor |= step(&h, &win, doc, fr)
+				li_chk(&bad, win.mouse_down && doc.fsel.drag, fmt.tprintf("Split: the drag survives the frame it crosses the divider (down %v, latch %v)", win.mouse_down, doc.fsel.drag))
+			}
+			move(&win, pt(fr, 4, 5));editor |= step(&h, &win, doc, fr)
+			win.mouse_down = false;editor |= step(&h, &win, doc, fr)
+			lo, hi, ok := filter_sel_range(doc)
+			li_chk(&bad, ok && lo == row_start(doc, 1) + 2 && hi == row_start(doc, 4) + 5, fmt.tprintf("press, move over frames, release: [%d, %d) (want [%d, %d))", lo, hi, row_start(doc, 1) + 2, row_start(doc, 4) + 5))
+			li_chk(&bad, !editor && doc.cursor == 0 && doc.anchor == 0, fmt.tprintf("the editor branch never received the press or the drag (editor %v, doc caret %d)", editor, doc.cursor))
+			li_chk(&bad, !doc.fsel.drag, "the release ends the latch")
+		}
+		doc.md_mode = .Off
+		ew := doc_editor_right(doc, W, SPLIT)
+		fr := fs_frame(&h, doc, ew, H, 1)
+		pt2 :: proc(fr: Fs_Frame, row, col: int) -> [2]f32 {return {col_x(fr.char_w, col) + 1, row_rect_y(fr.px, row) + fr.lh * 0.5}}
+		step2 :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, fr: Fs_Frame) -> (bool, bool) {
+			return fsd_frame(h, win, doc, fr.px, fr.char_w, SPLIT, fr.drawn)
+		}
+
+		fmt.println("-- a drag released ABOVE the content area --")
+		filter_sel_clear(doc)
+		press(&win, pt2(fr, 3, 1));_, _ = step2(&h, &win, doc, fr)
+		move(&win, pt2(fr, 5, 1));_, _ = step2(&h, &win, doc, fr)
+		move(&win, {pt2(fr, 5, 1).x, CHROME_TOP - 6});_, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, win.mouse_y < i32(CHROME_TOP) && doc.fsel.drag, "precondition: the pointer left the content upward, still held")
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, !doc.fsel.drag, "the release above the content area ends the latch")
+		doc.filter_top = 0
+		press(&win, pt2(fr, 2, 0))
+		e, _ := step2(&h, &win, doc, fr)
+		li_chk(&bad, !e && doc.fsel.caret == row_start(doc, 2) && doc.fsel.anchor == row_start(doc, 2), fmt.tprintf("...and the next press places afresh, the editor untouched (caret %d anchor %d, want %d)", doc.fsel.caret, doc.fsel.anchor, row_start(doc, 2)))
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+
+		fmt.println("-- a tab switch in the middle of a filter drag --")
+		press(&win, pt2(fr, 1, 0));_, _ = step2(&h, &win, doc, fr)
+		move(&win, pt2(fr, 3, 0));_, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, doc.fsel.drag, "precondition: a filter drag is under way")
+		for d, s in a.docs {if d == other {app_activate(&a, s)}} // Ctrl+Tab, button still held
+		li_chk(&bad, !doc.fsel.drag, "a tab that is not in front holds no filter drag latch")
+		_, _ = step2(&h, &win, other, fr)
+		win.mouse_down = false;_, _ = step2(&h, &win, other, fr)
+		for d, s in a.docs {if d == doc {app_activate(&a, s)}}
+		press(&win, pt2(fr, 4, 2))
+		e, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, !e && doc.fsel.caret == row_start(doc, 4) + 2 && doc.fsel.anchor == doc.fsel.caret, fmt.tprintf("...and back, the next press places afresh (caret %d, want %d)", doc.fsel.caret, row_start(doc, 4) + 2))
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+
+		// frame_sel_settle is the ONLY thing that ends the latch on a frame the
+		// list does not own: frame_filter_select (which ends it on a release
+		// itself) is not even called then. Every release above happened on a
+		// frame the list owned, so none of them could tell whether the settle ran
+		// (review finding 4). These two release while the list is NOT drawn.
+		fmt.println("-- a release on a frame the list does not own --")
+		{
+			// (a) The rows emptied by a restart mid-drag: the query stops
+			// matching anything while the button is held.
+			press(&win, pt2(fr, 2, 1));_, _ = step2(&h, &win, doc, fr)
+			move(&win, pt2(fr, 4, 1));_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, doc.fsel.drag, "precondition (restart): a filter drag is under way")
+			for r in "#nomatch#" {find_input_rune(doc, r)}
+			find_wait(doc)
+			li_chk(&bad, !filter_list_owns(doc) && doc.fsel.drag, fmt.tprintf("precondition: the restart emptied the list (rows %d) with the latch still set", filter_row_count(doc)))
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, !doc.fsel.drag, "a release while the restart has the list empty ends the latch")
+			for _ in "#nomatch#" {find_backspace(doc)}
+			find_wait(doc)
+			doc.filter_top = 0
+			press(&win, pt2(fr, 3, 2))
+			e2, _ := step2(&h, &win, doc, fr)
+			li_chk(&bad, !e2 && doc.fsel.caret == row_start(doc, 3) + 2 && doc.fsel.anchor == doc.fsel.caret, fmt.tprintf("...and with the rows back, the next press places afresh (caret %d anchor %d, want %d)", doc.fsel.caret, doc.fsel.anchor, row_start(doc, 3) + 2))
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+
+			// (b) Preview (Ctrl+Shift+M) mid-drag: the rendered markdown owns the
+			// view, the list is not drawn.
+			press(&win, pt2(fr, 2, 1));_, _ = step2(&h, &win, doc, fr)
+			move(&win, pt2(fr, 4, 1));_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, doc.fsel.drag, "precondition (Preview): a filter drag is under way")
+			doc.md_mode = .Preview
+			li_chk(&bad, !filter_list_owns(doc), "precondition: in Preview the list does not own the view")
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, !doc.fsel.drag, "a release while Preview has the view ends the latch")
+			doc.md_mode = .Off
+			press(&win, pt2(fr, 5, 0))
+			e3, _ := step2(&h, &win, doc, fr)
+			li_chk(&bad, !e3 && doc.fsel.caret == row_start(doc, 5) && doc.fsel.anchor == doc.fsel.caret, fmt.tprintf("...and back from Preview, the next press places afresh (caret %d anchor %d, want %d)", doc.fsel.caret, doc.fsel.anchor, row_start(doc, 5)))
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+		}
+
+		fmt.println("-- a double click jumps --")
+		doc.cursor, doc.anchor = 0, 0
+		press(&win, pt2(fr, 6, 3));_, _ = step2(&h, &win, doc, fr)
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+		press(&win, pt2(fr, 6, 3), 2)
+		_, jumped := step2(&h, &win, doc, fr)
+		li_chk(&bad, jumped && !doc.filter && doc.cursor == row_start(doc, 6) + 3 && doc.cursor == doc.fsel.caret && doc.anchor == doc.cursor, fmt.tprintf("the second press jumps: filter off %v, cursor %d == fsel.caret %d (want %d)", !doc.filter, doc.cursor, doc.fsel.caret, row_start(doc, 6) + 3))
+		li_chk(&bad, !win.mouse_down, "...and drops the held button, so no drag follows into the full document")
+		win.mouse_down = false
+
+		fmt.println("-- main.odin wires it the way this test drives it --")
+		src_main := fsd_strip_comments(#load("main.odin", string))
+		call := "frame_sel_settle(window, doc)"
+		i_settle := strings.index(src_main, call)
+		i_gate := strings.index(src_main, "if doc.kind == .Text && window.mouse_y >= i32(CHROME_TOP) {")
+		i_drags := strings.index(src_main, "drags := Drag_Latches{")
+		li_chk(&bad, strings.count(src_main, call) == 1 && i_settle >= 0 && i_gate > i_settle && i_drags > i_settle, fmt.tprintf("%s exactly once, ahead of the content gate and Drag_Latches (n %d)", call, strings.count(src_main, call)))
+		lit := ""
+		if i_drags >= 0 {
+			rest := src_main[i_drags:]
+			lit = rest[:strings.index(rest, "\n")]
+		}
+		li_chk(&bad, strings.contains(lit, "doc.fsel.drag"), fmt.tprintf("the loop's Drag_Latches literal carries doc.fsel.drag (%q)", lit))
+		li_chk(&bad, strings.count(src_main, "doc = frame_command(.Filter_Jump") == 1, "the double click dispatches as doc = frame_command(.Filter_Jump, ...)")
+		li_chk(&bad, !strings.contains(src_main, "find_filter_click"), "find_filter_click is gone from main.odin")
+		li_chk(&bad, strings.count(src_main, "filter_press_route(") == 1 && strings.count(src_main, "frame_filter_select(") == 1, "the loop routes the filter press through filter_press_route and frame_filter_select, once each")
+		li_chk(&bad, strings.contains(src_main, "!doc.md_sel_drag && !doc.fsel.drag {"), "the editor's drag branch excludes the filter latch")
+		li_chk(&bad, strings.contains(#load("app.odin", string), "prev.fsel.drag"), "app_activate drops the filter latch on the tab it leaves")
+		mode_done("filterseldragtest", bad)
+	}
+
+	// --- `newtpad filterkeytest` -- the filter list's keyboard ---
+	//
+	// Spec §9. Every key goes through key_route and command_dispatch, the loop's
+	// own two calls, so what is held here is the routing AND the movement.
+
+	// A document in its own App, found and filtered on `query`, list focused.
+	Fk_Doc :: struct {
+		app: App,
+		doc: ^Document,
+	}
+
+	@(private = "file")
+	fk_open :: proc(k: ^Fk_Doc, src, query: string, filter: bool, cols: int, name := "keys.txt") {
+		k.app.settings = settings_default()
+		menu_init(&k.app.menu) // a zero Menu reads as open, and would take every key
+		c := make([]u8, len(src))
+		copy(c, transmute([]u8)src)
+		k.doc = new(Document)
+		k.doc^ = doc_from_content(c, name, .UTF8)
+		k.doc.modified = false
+		app_activate(&k.app, app_add(&k.app, k.doc))
+		for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+		k.doc.view_cols, k.doc.view_rows = cols, 20
+		if filter {
+			find_open(k.doc, false)
+			for r in query {find_input_rune(k.doc, r)}
+			find_wait(k.doc)
+			find_set_filter(k.doc, true)
+			k.doc.fsel.focus = true
+		}
+	}
+
+	// The whole buffer, temp-allocated.
+	@(private = "file")
+	doc_text_for_test :: proc(d: ^Document) -> string {
+		buf := make([]u8, d.pt.length, context.temp_allocator)
+		base.pt_read(&d.pt, 0, buf)
+		return string(buf)
+	}
+
+	// One key, the loop's way: route it, then dispatch what it routed to.
+	@(private = "file")
+	fk_key :: proc(k: ^Fk_Doc, t: ^plat.Text, key: plat.Key, ctrl := false, shift := false, alt := false) -> Key_Route {
+		ev := plat.Key_Event{key = key, ctrl = ctrl, shift = shift, alt = alt}
+		r := key_route(&k.app, k.doc, ev, 20)
+		win: plat.Window
+		if !r.consumed && r.cmd != .None {command_dispatch(r.cmd, ev, &k.app, &win, t, 20)}
+		return r
+	}
+
+	Fk_Key :: struct {
+		key:         plat.Key,
+		ctrl:        bool,
+		name:        string,
+	}
+
+	@(private = "file")
+	fk_identity_part :: proc(bad: ^int, t: ^plat.Text, crlf: bool, wrap := false) {
+		eol := "\r\n" if crlf else "\n"
+		label := fmt.tprintf("%s%s", "CRLF" if crlf else "LF", ", wrap at 10 columns" if wrap else "")
+		sb := strings.builder_make(context.temp_allocator)
+		lines := []string{"x alpha beta", "\tx tabbed\tgamma", "x", "x delta-epsilon zeta.eta", "  x indented words here", "x last line"}
+		for l, i in lines {
+			strings.write_string(&sb, l)
+			if i + 1 < len(lines) {strings.write_string(&sb, eol)} // no trailing newline: see the Down/Right notes
+		}
+		src := strings.to_string(sb)
+		a, b: Fk_Doc
+		cols := 10 if wrap else 200
+		fk_open(&a, src, "", false, cols)
+		fk_open(&b, src, "x", true, cols)
+		defer app_destroy(&a.app)
+		defer app_destroy(&b.app)
+		// Wrap at 10 columns: every line but "x" takes two or three visual rows,
+		// so Up/Down step sub-rows and a line's rows hang at its indent (F7).
+		a.doc.wrap, b.doc.wrap = wrap, wrap
+		li_chk(bad, filter_row_count(b.doc) == len(lines), fmt.tprintf("identity fixture (%s): every line is listed (%d)", label, filter_row_count(b.doc)))
+		keys := []Fk_Key{{.Left, false, "Left"}, {.Right, false, "Right"}, {.Up, false, "Up"}, {.Down, false, "Down"}, {.Home, false, "Home"}, {.End, false, "End"}, {.Left, true, "Ctrl+Left"}, {.Right, true, "Ctrl+Right"}, {.Page_Up, false, "PageUp"}, {.Page_Down, false, "PageDown"}, {.Home, true, "Ctrl+Home"}, {.End, true, "Ctrl+End"}}
+		// Start offsets: every byte a caret may sit on (never between CR and LF).
+		starts := make([dynamic]int, context.temp_allocator)
+		for i in 0 ..= len(src) {
+			if i > 0 && i < len(src) && src[i - 1] == '\r' && src[i] == '\n' {continue}
+			append(&starts, i)
+		}
+		mism := 0
+		first := ""
+		routes_ok := true
+		for k in keys {
+			// Under wrap Up/Down are compared with the editor too, since audit
+			// 07-06's fix (eff_next_row passes the line start, so the editor's
+			// Down steps the rows its draw draws); the filter's are ALSO held to
+			// the drawn rows directly, below.
+			for shift in ([]bool{false, true}) {
+				for s, si in starts {
+					// The anchor: the caret itself, or another offset (a selection).
+					an := s if si % 2 == 0 else starts[(si * 7) % len(starts)]
+					a.doc.cursor, a.doc.anchor = s, an
+					filter_sel_clear(b.doc)
+					filter_sel_set(b.doc, an, false)
+					filter_sel_set(b.doc, s, true)
+					b.doc.fsel.focus = true
+					b.doc.cursor, b.doc.anchor = 0, 0
+					ra := fk_key(&a, t, k.key, k.ctrl, shift)
+					rb := fk_key(&b, t, k.key, k.ctrl, shift)
+					if ra.ctx != .Editor || rb.ctx != .Filter_List || ra.cmd != rb.cmd {routes_ok = false}
+					if a.doc.cursor != b.doc.fsel.caret || a.doc.anchor != b.doc.fsel.anchor || b.doc.cursor != 0 || b.doc.anchor != 0 {
+						if mism == 0 {first = fmt.tprintf(" (first: %s shift %v from %d/%d: editor %d/%d, filter %d/%d, hidden %d/%d)", k.name, shift, s, an, a.doc.cursor, a.doc.anchor, b.doc.fsel.caret, b.doc.fsel.anchor, b.doc.cursor, b.doc.anchor)}
+						mism += 1
+					}
+				}
+			}
+		}
+		li_chk(bad, routes_ok, "every key routes to the same command in the list (.Filter_List) as in the editor (.Editor)")
+		li_chk(bad, mism == 0, fmt.tprintf("identity filter, %s: every key x shift x start offset leaves the filter caret and anchor where the editor's land, hidden caret unmoved (%d mismatches)%s", label, mism, first))
+		if !wrap {return}
+		// Up/Down against the rows the walk DRAWS: from every caret position,
+		// Down lands on the next drawn row and Up on the previous one, at the
+		// same cell column measured from the row start; the first and last rows
+		// clamp to their ends.
+		b.doc.filter_top, b.doc.filter_top_off = 0, 0
+		drawn: [dynamic]int
+		drawn.allocator = context.temp_allocator
+		ends: [dynamic]int
+		ends.allocator = context.temp_allocator
+		it := visible_begin(b.doc, t, 1000)
+		for {
+			_, s, _, ve, _, _, more := visible_next(&it)
+			if !more {break}
+			append(&drawn, s)
+			append(&ends, ve)
+		}
+		vm := 0
+		vfirst := ""
+		for s in starts {
+			row := 0
+			for row + 1 < len(drawn) && drawn[row + 1] <= s {row += 1}
+			col := line_cell_col(b.doc, t, drawn[row], s)
+			for up in ([]bool{false, true}) {
+				want: int
+				switch {
+				case up && row == 0:
+					want = 0
+				case !up && row + 1 == len(drawn):
+					want = ends[row]
+				case:
+					nr := row - 1 if up else row + 1
+					want = line_offset_at_cell(b.doc, t, drawn[nr], ends[nr], col)
+				}
+				filter_sel_set(b.doc, s, false)
+				b.doc.fsel.focus = true
+				fk_key(&b, t, .Up if up else .Down)
+				if b.doc.fsel.caret != want {
+					if vm == 0 {vfirst = fmt.tprintf(" (first: %s from %d: %d, want %d)", "Up" if up else "Down", s, b.doc.fsel.caret, want)}
+					vm += 1
+				}
+			}
+		}
+		li_chk(bad, vm == 0 && len(drawn) > len(lines), fmt.tprintf("%s: Up/Down step the DRAWN visual rows (%d rows for %d lines; %d mismatches)%s", label, len(drawn), len(lines), vm, vfirst))
+	}
+
+	// The visual rows the walk yields from the current scroll position: each
+	// row's start, and whether it begins its listed line.
+	@(private = "file")
+	fk_walk :: proc(d: ^Document, t: ^plat.Text, rows: int) -> (starts: []int, firsts: int, last_end: int) {
+		out := make([dynamic]int, context.temp_allocator)
+		it := visible_begin(d, t, rows)
+		for {
+			_, s, e, _, _, _, more := visible_next(&it)
+			if !more {break}
+			append(&out, s)
+			if s == it.line_st {firsts += 1}
+			last_end = e
+		}
+		return out[:], firsts, last_end
+	}
+
+	@(private = "file")
+	fk_wrap_scroll_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 120 {
+			if i % 3 == 0 {fmt.sbprintf(&sb, "line %03d x has quite a few words in it\n", i)} else {fmt.sbprintf(&sb, "line %03d hidden\n", i)}
+		}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 10)
+		defer app_destroy(&k.app)
+		d := k.doc
+		d.wrap = true
+		R := d.view_rows
+		n := filter_row_count(d)
+		per := len(filter_line_rows(d, t, 0))
+		li_chk(bad, n == 40 && per >= 3, fmt.tprintf("fixture: 40 listed lines of %d visual rows each at 10 columns", per))
+
+		// The bottom: from filter_max_top the walk fills the screen exactly and
+		// ends on the last line's last byte.
+		mri, moff := filter_max_top(d, t, R)
+		d.filter_top, d.filter_top_off = mri, moff
+		st, _, le := fk_walk(d, t, R + 1)
+		lr, _ := filter_row_at(d, n - 1)
+		lend := base.pt_line_end(&d.pt, lr.line_start)
+		li_chk(bad, len(st) == R && le == lend, fmt.tprintf("filter_max_top fills the %d rows exactly and its last row ends the last line (%d rows, end %d want %d)", R, len(st), le, lend))
+		li_chk(bad, mri > doc_filter_max_top_nowrap(n, R), fmt.tprintf("...a bound the line-count formula cannot reach (row %d > %d)", mri, doc_filter_max_top_nowrap(n, R)))
+
+		// The wheel: one notch is one VISUAL row.
+		d.filter_top, d.filter_top_off = 0, 0
+		filter_scroll(d, t, 1, R)
+		r0, _ := filter_row_at(d, 0)
+		st, _, _ = fk_walk(d, t, 1)
+		li_chk(bad, d.filter_top == 0 && d.filter_top_off > 0 && st[0] == filter_line_rows(d, t, 0)[1], fmt.tprintf("one scroll step moves to line 0's second visual row (top %d off %d)", d.filter_top, d.filter_top_off))
+		filter_scroll(d, t, 100000, R)
+		li_chk(bad, d.filter_top == mri && d.filter_top_off == moff, fmt.tprintf("scrolling far down stops at filter_max_top (%d/%d, want %d/%d)", d.filter_top, d.filter_top_off, mri, moff))
+		filter_scroll(d, t, -100000, R)
+		li_chk(bad, d.filter_top == 0 && d.filter_top_off == 0, "...and far up stops at the first row")
+		_ = r0
+
+		// Page Down through the keymap: R-1 visual rows.
+		before := filter_top_start(d, t)
+		fk_key(&k, t, .Page_Down)
+		after := filter_top_start(d, t)
+		steps := 0
+		for v := before; v < after; steps += 1 {
+			nv, more := filter_next_row(d, t, v)
+			if !more {break}
+			v = nv
+		}
+		li_chk(bad, steps == R - 1, fmt.tprintf("Page Down scrolls %d visual rows (%d)", R - 1, steps))
+
+		// A stale sub-row offset (a writer that moved only filter_top) snaps onto
+		// a real row start instead of starting a row mid-word.
+		d.filter_top, d.filter_top_off = 5, 3
+		st, _, _ = fk_walk(d, t, 1)
+		r5, _ := filter_row_at(d, 5)
+		li_chk(bad, st[0] == r5.line_start, fmt.tprintf("a sub-row offset inside the first visual row snaps to the line start (%d, want %d)", st[0], r5.line_start))
+
+		// The frame's clamp pulls a loose top back to filter_max_top.
+		d.filter_top, d.filter_top_off = n - 1, 0
+		filter_clamp_top(d, t, R)
+		li_chk(bad, d.filter_top == mri && d.filter_top_off == moff, fmt.tprintf("filter_clamp_top pulls a top past the bottom back to filter_max_top (%d/%d)", d.filter_top, d.filter_top_off))
+
+		// The gutter numbers first rows only: one per listed line on screen.
+		d.filter_top, d.filter_top_off = 0, 0
+		firsts: int
+		st, firsts, _ = fk_walk(d, t, R)
+		li_chk(bad, firsts == (R + per - 1) / per && len(st) == R, fmt.tprintf("of %d rows, %d begin a listed line (want %d)", len(st), firsts, (R + per - 1) / per))
+
+		// Ensure-visible by visual rows: the caret at the end of line 30 lands
+		// on the last wholly visible row.
+		r30, _ := filter_row_at(d, 30)
+		e30 := base.pt_line_end(&d.pt, r30.line_start)
+		filter_sel_set(d, e30, false)
+		filter_ensure_caret_visible(d, t, R, R)
+		st, _, _ = fk_walk(d, t, R)
+		cv := filter_vrow_start(d, t, e30)
+		crow, _ := slice.linear_search(st, cv)
+		li_chk(bad, len(st) == R && st[R - 1] == cv, fmt.tprintf("a caret below the view lands on the last visible row (row of caret: %d)", crow))
+		filter_sel_set(d, filter_line_rows(d, t, 2)[1], false)
+		filter_ensure_caret_visible(d, t, R, R)
+		st, _, _ = fk_walk(d, t, 1)
+		li_chk(bad, st[0] == filter_line_rows(d, t, 2)[1], fmt.tprintf("a caret above the view puts ITS SUB-ROW at the top (%d)", st[0]))
+	}
+
+	@(private = "file")
+	doc_filter_max_top_nowrap :: proc(n, rows: int) -> int {return max(0, n - max(1, rows))}
+
+	@(private = "file")
+	fk_sparse_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 30 {
+			if i % 3 == 0 {fmt.sbprintf(&sb, "line %02d x has some words\r\n", i)} else {fmt.sbprintf(&sb, "line %02d hidden filler and more\r\n", i)}
+		}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		hc, ha := d.cursor, d.anchor // wherever the search's auto-select left it
+		li_chk(bad, filter_row_count(d) == 10, fmt.tprintf("sparse fixture: every 3rd line listed (%d rows)", filter_row_count(d)))
+		row0, _ := filter_row_at(d, 0)
+		filter_sel_set(d, row0.line_start + 6, false)
+		d.fsel.focus = true
+		hidden_ok, col_ok := true, true
+		for i in 1 ..< 10 {
+			_ = fk_key(&k, t, .Down)
+			r, _ := filter_row_at(d, i)
+			if !filter_off_listed(d, d.fsel.caret) {hidden_ok = false}
+			if d.fsel.caret != r.line_start + 6 {col_ok = false}
+		}
+		li_chk(bad, hidden_ok, "Down never lands on a hidden line")
+		li_chk(bad, col_ok, fmt.tprintf("Down from line i lands on line i+3 at the same cell column (caret %d)", d.fsel.caret))
+		last, _ := filter_row_at(d, 9)
+		_ = fk_key(&k, t, .Down)
+		le := strings.index(src[last.line_start:], "\r\n") + last.line_start
+		li_chk(bad, d.fsel.caret == le, fmt.tprintf("Down on the last row clamps to its visible end (%d, want %d)", d.fsel.caret, le))
+		for _ in 0 ..< 12 {_ = fk_key(&k, t, .Up)}
+		li_chk(bad, d.fsel.caret == row0.line_start, fmt.tprintf("Up clamps at the first row's start (%d)", d.fsel.caret))
+		end_ok := true
+		for i in 0 ..< 10 {
+			r, _ := filter_row_at(d, i)
+			filter_sel_set(d, r.line_start + 2, false)
+			_ = fk_key(&k, t, .End)
+			if src[d.fsel.caret] != '\r' {end_ok = false}
+		}
+		li_chk(bad, end_ok, "End lands before the CR on every row, never between CR and LF")
+		// Right off a row's end goes to the NEXT LISTED row's start; Left back.
+		r3, _ := filter_row_at(d, 3)
+		r4, _ := filter_row_at(d, 4)
+		e3 := strings.index(src[r3.line_start:], "\r\n") + r3.line_start
+		filter_sel_set(d, e3, false)
+		_ = fk_key(&k, t, .Right)
+		ok1 := d.fsel.caret == r4.line_start
+		_ = fk_key(&k, t, .Left)
+		li_chk(bad, ok1 && d.fsel.caret == e3, fmt.tprintf("Right off a row's end crosses to the next listed row and Left comes back (%d)", d.fsel.caret))
+		li_chk(bad, d.cursor == hc && d.anchor == ha, fmt.tprintf("the hidden document caret never moved (%d/%d, was %d/%d)", d.cursor, d.anchor, hc, ha))
+	}
+
+	@(private = "file")
+	fk_route_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 40 {fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		d.fsel.focus = false
+		// A hidden SELECTION, so a Cut that got through would have bytes to take.
+		d.cursor, d.anchor = 3, 0
+		// A replace text, so a Replace Match that got through would write.
+		append(&d.find.replace, "ZZ")
+		r := fk_key(&k, t, .Down)
+		li_chk(bad, r.ctx == .Find && r.cmd == .Filter_Focus_List && d.fsel.focus && filter_sel_live(d), fmt.tprintf("Down in the query field focuses the list (ctx %v, cmd %v, focus %v)", r.ctx, r.cmd, d.fsel.focus))
+		r = fk_key(&k, t, .Down)
+		li_chk(bad, r.ctx == .Filter_List && r.cmd == .Cursor_Down, fmt.tprintf("with list focus the context is .Filter_List and Down is a caret move (%v, %v)", r.ctx, r.cmd))
+		r = fk_key(&k, t, .Escape)
+		li_chk(bad, r.cmd == .Filter_Focus_Field && !d.fsel.focus && d.find.active, fmt.tprintf("Esc in the list goes back to the field, the bar stays (%v)", r.cmd))
+		r = fk_key(&k, t, .Tab)
+		li_chk(bad, d.fsel.focus, fmt.tprintf("Tab in the field focuses the list (%v)", r.cmd))
+		r = fk_key(&k, t, .Tab)
+		li_chk(bad, !d.fsel.focus && r.cmd == .Filter_Focus_Field, "...and Tab in the list gives the field back")
+		_ = fk_key(&k, t, .Down)
+
+		// The writers, from list focus: keys and named commands alike.
+		before := strings.clone(doc_text_for_test(d), context.temp_allocator)
+		rev := d.revision
+		wr := []Fk_Key{{.Delete, false, "Delete"}, {.Z, true, "Ctrl+Z"}, {.Y, true, "Ctrl+Y"}, {.X, true, "Ctrl+X"}, {.Backspace, true, "Ctrl+Backspace"}}
+		for w in wr {
+			d.fsel.focus = true
+			rr := fk_key(&k, t, w.key, w.ctrl)
+			li_chk(bad, rr.ctx == .Filter_List && doc_text_for_test(d) == before && d.revision == rev, fmt.tprintf("%s with list focus changes nothing (routed %v)", w.name, rr.cmd))
+		}
+		d.fsel.focus = true
+		r = fk_key(&k, t, .Up, alt = true)
+		li_chk(bad, doc_text_for_test(d) == before && d.revision == rev, fmt.tprintf("Alt+Up (move line) with list focus changes nothing (routed %v)", r.cmd))
+		d.fsel.focus = true
+		rv := key_route(&k.app, d, plat.Key_Event{key = .V, ctrl = true}, 20)
+		li_chk(bad, rv.cmd == .Find_Paste, fmt.tprintf("Ctrl+V with list focus is the QUERY's paste, never the document's (%v)", rv.cmd))
+		win: plat.Window
+		for c in ([]Command_Id{.Paste, .Cut, .Undo, .Insert_Newline, .Format_Document, .Reflow_Paragraph, .Sort_Lines, .Eol_CRLF, .Move_Line_Down, .Find_Replace_One}) {
+			d.fsel.focus = true
+			// Against the state just before THIS command, so each row stands on
+			// its own rather than inheriting an earlier one's change.
+			b1, r1 := strings.clone(doc_text_for_test(d), context.temp_allocator), d.revision
+			command_dispatch(c, {}, &k.app, &win, t, 20)
+			li_chk(bad, doc_text_for_test(d) == b1 && d.revision == r1, fmt.tprintf("%v from the menu or palette, list focused: the buffer is byte-identical, revision unchanged", c))
+		}
+		li_chk(bad, d.cursor == 3 && d.anchor == 0, fmt.tprintf("the hidden document caret never moved (%d/%d)", d.cursor, d.anchor))
+		// Movement with FIELD focus is swallowed, not sent to the hidden caret.
+		d.fsel.focus = false
+		c0 := d.fsel.caret
+		command_dispatch(.Cursor_Right, {}, &k.app, &win, t, 20)
+		command_dispatch(.Doc_End, {}, &k.app, &win, t, 20)
+		li_chk(bad, d.cursor == 3 && d.fsel.caret == c0, "movement with field focus moves neither caret")
+		// Typing with list focus: the query takes it and the keyboard back.
+		d.fsel.focus = true
+		ql := len(d.find.query)
+		find_input_rune(d, ' ')
+		li_chk(bad, !d.fsel.focus && len(d.find.query) == ql + 1, "a typed character refocuses the query and extends it")
+		find_wait(d)
+		li_chk(bad, !filter_sel_live(d), "...and the query change drops the selection (filter_gen)")
+		// Backspace with list focus edits the query too.
+		_ = fk_key(&k, t, .Down)
+		r = fk_key(&k, t, .Backspace)
+		li_chk(bad, r.cmd == .Find_Backspace && !d.fsel.focus && len(d.find.query) == ql && doc_text_for_test(d) == before, fmt.tprintf("Backspace with list focus edits the QUERY (%v), not the document", r.cmd))
+		// Ctrl+A: every row, and the caret keys still work from it.
+		find_wait(d)
+		_ = fk_key(&k, t, .Down)
+		_ = fk_key(&k, t, .A, ctrl = true)
+		lo, hi, ok := filter_sel_range(d)
+		r0, _ := filter_row_at(d, 0)
+		li_chk(bad, ok && d.fsel.all && lo == r0.line_start && hi == d.pt.length, fmt.tprintf("Ctrl+A selects every listed row ([%d, %d))", lo, hi))
+		// Esc twice: list -> field -> closed.
+		_ = fk_key(&k, t, .Escape)
+		_ = fk_key(&k, t, .Escape)
+		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
+	}
+
+	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back (spec §5) ---
+
+	// `n` lines, every third one matching "x"; `pad` widens each line so a big
+	// fixture crosses SEARCH_SYNC_MAX.
+	@(private = "file")
+	fr_src :: proc(n: int, pad := 0) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< n {
+			fmt.sbprintf(&sb, "row %d %s ", i, "x hit" if i % 3 == 0 else "filler")
+			for _ in 0 ..< pad {strings.write_byte(&sb, '.')}
+			strings.write_byte(&sb, '\n')
+		}
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	fr_top_line :: proc(d: ^Document) -> int {
+		r, _ := filter_row_at(d, d.filter_top)
+		return r.line_start
+	}
+
+	// Put the filter at row `top` with a selection over rows [a, b], list focused.
+	@(private = "file")
+	fr_place :: proc(d: ^Document, top, a, b: int) -> (lo, hi: int) {
+		d.filter_top = top
+		ra, _ := filter_row_at(d, a)
+		rb, _ := filter_row_at(d, b)
+		filter_sel_set(d, ra.line_start + 2, false)
+		filter_sel_set(d, rb.line_start + 4, true)
+		d.fsel.focus = true
+		return ra.line_start + 2, rb.line_start + 4
+	}
+
+	@(private = "file")
+	filter_return_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+
+		fmt.println("-- no edit: Enter, then Ctrl+L, is the same place and the same selection --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			lo, hi := fr_place(d, 10, 12, 14)
+			top := fr_top_line(d)
+			fk_key(&k, &t, .Enter)
+			li_chk(&bad, !d.filter && d.cursor == hi && d.anchor == hi, fmt.tprintf("Enter jumps to the caret's line in the full document (filter %v, caret %d, want %d)", d.filter, d.cursor, hi))
+			fk_key(&k, &t, .L, ctrl = true)
+			s0, s1, live := filter_sel_range(d)
+			li_chk(&bad, d.filter && d.filter_top == 10 && fr_top_line(d) == top, fmt.tprintf("Ctrl+L comes back at the same top row (%d, want 10)", d.filter_top))
+			li_chk(&bad, live && s0 == lo && s1 == hi && d.fsel.focus, fmt.tprintf("...with the same selection, list focused ([%d, %d) live %v focus %v; want [%d, %d))", s0, s1, live, d.fsel.focus, lo, hi))
+			li_chk(&bad, !d.filter_return.valid, "...and the saved place is spent")
+			// Ctrl+L again from here is the ordinary toggle, not a second restore.
+			fk_key(&k, &t, .L, ctrl = true)
+			fk_key(&k, &t, .L, ctrl = true)
+			li_chk(&bad, d.filter && d.filter_top == 0, fmt.tprintf("a plain Ctrl+L, Ctrl+L with no jump starts at the top, as before (%d)", d.filter_top))
+		}
+
+		fmt.println("-- an edit above: the place moves with it, the selection is dropped --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			fr_place(d, 10, 12, 14)
+			top := fr_top_line(d)
+			fk_key(&k, &t, .Enter)
+			ins := "an inserted line\n"
+			doc_replace_range(d, 0, 0, transmute([]u8)ins)
+			li_chk(&bad, d.filter_return.top_line == top + len(ins), fmt.tprintf("filter_return_shift moved the saved top line with the edit (%d, want %d)", d.filter_return.top_line, top + len(ins)))
+			fk_key(&k, &t, .L, ctrl = true)
+			find_wait(d)
+			_, _, live := filter_sel_range(d)
+			li_chk(&bad, d.filter && fr_top_line(d) == top + len(ins) && d.filter_top == 10, fmt.tprintf("Ctrl+L restores the shifted top line (row %d, line %d, want %d)", d.filter_top, fr_top_line(d), top + len(ins)))
+			li_chk(&bad, !live && !d.filter_return.valid, "...and drops the selection, because the edit re-ran the search")
+		}
+
+		fmt.println("-- a different query starts at the top --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			fr_place(d, 10, 12, 14)
+			fk_key(&k, &t, .Enter)
+			find_input_rune(d, ' ')
+			find_wait(d)
+			fk_key(&k, &t, .L, ctrl = true)
+			find_wait(d)
+			li_chk(&bad, d.filter && d.filter_top == 0 && !filter_sel_live(d) && !d.filter_return.valid, fmt.tprintf("Ctrl+L after the query changed is today's fresh start (top %d, sel %v)", d.filter_top, filter_sel_live(d)))
+		}
+
+		fmt.println("-- Esc to close, Ctrl+L through .Filter_Open, on a file over SEARCH_SYNC_MAX --")
+		{
+			src := fr_src(6000, 60)
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			li_chk(&bad, len(src) > SEARCH_SYNC_MAX, fmt.tprintf("fixture: %d bytes, over SEARCH_SYNC_MAX (%d) so the worker publishes", len(src), SEARCH_SYNC_MAX))
+			n := filter_row_count(d)
+			lo, hi := fr_place(d, n - 40, n - 30, n - 28)
+			top := fr_top_line(d)
+			fk_key(&k, &t, .Enter)
+			// Out of the find bar the loop's way: Esc until find is closed.
+			for i := 0; i < 3 && d.find.active; i += 1 {fk_key(&k, &t, .Escape)}
+			li_chk(&bad, !d.find.active && d.filter_return.valid, fmt.tprintf("Esc closed find and kept the saved place (active %v)", d.find.active))
+			r := fk_key(&k, &t, .L, ctrl = true)
+			li_chk(&bad, r.cmd == .Filter_Open, fmt.tprintf("Ctrl+L with find closed is .Filter_Open (%v)", r.cmd))
+			li_chk(&bad, d.filter_return.pending && !intrinsics.atomic_load(&d.search.done), "the restore is PENDING while the worker has not reached the top line")
+			find_wait(d)
+			s0, s1, live := filter_sel_range(d)
+			li_chk(&bad, d.filter && fr_top_line(d) == top && d.filter_top == n - 40, fmt.tprintf("once published, the top row is restored (row %d, want %d)", d.filter_top, n - 40))
+			li_chk(&bad, live && s0 == lo && s1 == hi, fmt.tprintf("...and so is the selection: no edit, same revision ([%d, %d) live %v)", s0, s1, live))
+		}
+
+		fmt.println("-- 09-10: .Filter_Open never moves the caret --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			for i := 0; i < 3 && d.find.active; i += 1 {fk_key(&k, &t, .Escape)}
+			// A caret on a "filler" line, between two matches.
+			at := strings.index(fr_src(300), "row 151 filler") + 3
+			d.cursor, d.anchor = at, at
+			fk_key(&k, &t, .L, ctrl = true)
+			li_chk(&bad, d.filter && d.cursor == at && d.anchor == at, fmt.tprintf("Ctrl+L with a retained query on a small file leaves the caret where it was (%d/%d, want %d)", d.cursor, d.anchor, at))
+			li_chk(&bad, d.filter_top == 0, "...and the list starts at the top")
+		}
+		mode_done("filterreturntest", bad)
+	}
+
+	// --- `newtpad filtercopytest` -- Ctrl+C in the filter view (spec §4) ---
+
+	// The listed lines of `src` (containing "x"), each with its own terminator,
+	// computed the dumb way over the bytes.
+	Fc_Line :: struct {
+		start, vis_end: int, // [start, vis_end): the line's content
+		term:           string, // "\n", "\r\n" or "" at EOF
+	}
+
+	@(private = "file")
+	fc_lines :: proc(src: string) -> []Fc_Line {
+		out := make([dynamic]Fc_Line, context.temp_allocator)
+		ls := 0
+		for ls <= len(src) {
+			nl := strings.index_byte(src[ls:], '\n')
+			le := len(src) if nl < 0 else ls + nl
+			ve, term := le, ""
+			if nl >= 0 {
+				term = "\n"
+				if le > ls && src[le - 1] == '\r' {ve, term = le - 1, "\r\n"}
+			}
+			if strings.contains(src[ls:ve], "x") {append(&out, Fc_Line{ls, ve, term})}
+			if nl < 0 {break}
+			ls = le + 1
+		}
+		return out[:]
+	}
+
+	@(private = "file")
+	fc_part :: proc(bad: ^int, label, eol_a, eol_b: string) {
+		// Alternating terminators when eol_a != eol_b: a Mixed document.
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 24 {
+			switch {
+			case i == 10:
+				strings.write_string(&sb, "x huge ")
+				for _ in 0 ..< RENDER_LINE_CAP + 3000 {strings.write_byte(&sb, 'h')}
+			case i % 2 == 0:
+				fmt.sbprintf(&sb, "line %d has x here", i)
+			case:
+				fmt.sbprintf(&sb, "line %d plain", i)
+			}
+			if i < 23 {strings.write_string(&sb, eol_a if i % 4 < 2 else eol_b)}
+		}
+		src := strings.to_string(sb)
+		want := fc_lines(src)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		li_chk(bad, filter_row_count(d) == len(want), fmt.tprintf("%s: the filter lists the %d lines with x (%d)", label, len(want), filter_row_count(d)))
+
+		// Partial first and last: row 1 from byte 3, to row 4 at byte 5.
+		filter_sel_set(d, want[1].start + 3, false)
+		filter_sel_set(d, want[4].start + 5, true)
+		exp := strings.builder_make(context.temp_allocator)
+		strings.write_string(&exp, src[want[1].start + 3:want[1].vis_end])
+		for r in 2 ..= 4 {
+			strings.write_string(&exp, want[r - 1].term)
+			strings.write_string(&exp, src[want[r].start:want[r].vis_end] if r < 4 else src[want[r].start:want[r].start + 5])
+		}
+		s, res, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		li_chk(bad, res == .Ok && n == 4 && s == strings.to_string(exp), fmt.tprintf("%s: a partial first and last row copy exactly, joined by each line's own terminator (%v, %d lines, %d bytes, want %d)", label, res, n, len(s), len(strings.to_string(exp))))
+
+		// Shift+Down x3 from column 0: rows 1-3 whole, ending at the START of row
+		// 4. Row 4's empty segment is in the selection, so row 3's terminator is
+		// copied -- three lines come with their line ends, as in the editor.
+		filter_sel_set(d, want[1].start, false)
+		filter_sel_set(d, want[4].start, true)
+		ex3 := strings.builder_make(context.temp_allocator)
+		for r in 1 ..= 3 {
+			strings.write_string(&ex3, src[want[r].start:want[r].vis_end])
+			strings.write_string(&ex3, want[r].term)
+		}
+		s, res, n = filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		li_chk(bad, res == .Ok && n == 3 && s == strings.to_string(ex3), fmt.tprintf("%s: a selection ending at a row start copies the lines above it WITH their terminators (%d lines, %q)", label, n, s))
+
+		// Ctrl+A: every listed line, whole -- the 8 KiB+ one included -- and no
+		// terminator after the last.
+		filter_select_all(d)
+		all := strings.builder_make(context.temp_allocator)
+		for l, i in want {
+			if i > 0 {strings.write_string(&all, want[i - 1].term)}
+			strings.write_string(&all, src[l.start:l.vis_end])
+		}
+		s, res, n = filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		li_chk(bad, res == .Ok && n == len(want) && s == strings.to_string(all), fmt.tprintf("%s: Ctrl+A then copy == the join of every listed line (%d bytes, want %d)", label, len(s), len(strings.to_string(all))))
+		huge := want[5]
+		li_chk(bad, strings.contains(s, src[huge.start:huge.vis_end]) && huge.vis_end - huge.start > RENDER_LINE_CAP, fmt.tprintf("%s: the line longer than RENDER_LINE_CAP (%d bytes) is copied whole", label, huge.vis_end - huge.start))
+		li_chk(bad, !strings.has_suffix(s, "\n"), fmt.tprintf("%s: no terminator after the last row", label))
+	}
+
+	@(private = "file")
+	filter_copy_test_run :: proc() {
+		bad := 0
+		fmt.println("-- the bytes: partial rows, terminators, long lines --")
+		fc_part(&bad, "LF", "\n", "\n")
+		fc_part(&bad, "CRLF", "\r\n", "\r\n")
+		fc_part(&bad, "Mixed", "\n", "\r\n")
+
+		fmt.println("-- the limits and the honest failures --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 200 {fmt.sbprintf(&sb, "row %d %s\n", i, "x match" if i % 2 == 0 else "filler")}
+			k: Fk_Doc
+			fk_open(&k, strings.to_string(sb), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			filter_select_all(d)
+			full, fres, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			_, res, _ := filter_sel_text(d, len(full) - 1, context.temp_allocator)
+			_, res2, _ := filter_sel_text(d, len(full), context.temp_allocator)
+			li_chk(&bad, fres == .Ok && res == .Too_Large && res2 == .Ok, fmt.tprintf("one byte over the limit is Too_Large, exactly at it is Ok (%v, %v)", res, res2))
+			win: plat.Window
+			cb0, cok0 := plat.clipboard_get_text(nil, context.temp_allocator)
+			k.app.notice = ""
+			filter_copy(&k.app, d, &win, len(full) - 1)
+			cb1, cok1 := plat.clipboard_get_text(nil, context.temp_allocator)
+			li_chk(&bad, cb0 == cb1 && cok0 == cok1, "over the limit, the clipboard is untouched")
+			li_chk(&bad, k.app.notice_kind == .Error && strings.contains(k.app.notice, "Could not copy"), fmt.tprintf("...and an error says so (%q)", k.app.notice))
+			// An empty selection: no copy, no error.
+			k.app.notice, k.app.notice_kind = "", .Info
+			r0, _ := filter_row_at(d, 0)
+			filter_sel_set(d, r0.line_start + 2, false)
+			_, eres, _ := filter_sel_text(d)
+			filter_copy(&k.app, d, &win)
+			li_chk(&bad, eres == .Empty && k.app.notice == "", fmt.tprintf("an empty selection is a silent no-op (%v, notice %q)", eres, k.app.notice))
+			// A truncated list: the copy and the banner tell the same story.
+			d.find.truncated = true
+			note := filter_copy_notice(d, 7)
+			banner := filter_banner_text(d)
+			li_chk(&bad, strings.contains(note, "match limit") && strings.contains(note, "7 LINES"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
+			li_chk(&bad, strings.contains(banner, "+ matching") && strings.contains(banner, "match limit"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
+			d.find.truncated = false
+			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+ matching"), fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
+
+			// A query change discards the selection.
+			filter_sel_set(d, r0.line_start, false)
+			r3, _ := filter_row_at(d, 3)
+			filter_sel_set(d, r3.line_start + 2, true)
+			_, okr, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			find_input_rune(d, ' ')
+			find_wait(d)
+			_, after, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, okr == .Ok && after == .Empty && !filter_sel_live(d), fmt.tprintf("a query change discards the selection through filter_gen (%v -> %v)", okr, after))
+		}
+
+		fmt.println("-- an append keeps the selection, and Ctrl+A grows with it --")
+		// Through a real file and doc_absorb_append -- the tail-follow path, which
+		// extends the search (find_absorb_append) rather than restarting it.
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		dir, _ := filepath.join({tmp, "newtpad-filtercopytest"}, context.temp_allocator)
+		if !os.exists(dir) {_ = os.make_directory(dir)}
+		path := fmt.tprintf("%s\\grow.log", dir)
+		append_file :: proc(path, s: string) -> plat.File_Stamp {
+			f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+			os.write(f, transmute([]u8)s)
+			os.close(f)
+			return plat.file_stamp(path)
+		}
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 50 {fmt.sbprintf(&sb, "row %d %s\n", i, "x match" if i % 2 == 0 else "filler")}
+			plat.file_write_atomic(path, transmute([]u8)strings.to_string(sb))
+			k: Fk_Doc
+			k.app.settings = settings_default()
+			menu_init(&k.app.menu)
+			k.doc = new(Document)
+			ok: bool
+			k.doc^, ok = doc_open(path)
+			app_activate(&k.app, app_add(&k.app, k.doc))
+			for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+			defer app_destroy(&k.app)
+			d := k.doc
+			find_open(d, false)
+			find_input_rune(d, 'x')
+			find_wait(d)
+			find_set_filter(d, true)
+			li_chk(&bad, ok && filter_list_owns(d), "fixture: a real file, filtered")
+			r1, _ := filter_row_at(d, 1)
+			r2, _ := filter_row_at(d, 2)
+			filter_sel_set(d, r1.line_start + 1, false)
+			filter_sel_set(d, r2.line_start + 4, true)
+			before, _, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			gen := d.filter_gen
+			n0 := filter_row_count(d)
+			absorbed := doc_absorb_append(d, append_file(path, "row 50 x appended\nrow 51 filler\nrow 52 x appended too\n"))
+			find_wait(d)
+			li_chk(&bad, absorbed, "the append was absorbed, not reloaded")
+			kept, kres, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, filter_row_count(d) == n0 + 2 && d.filter_gen == gen, fmt.tprintf("the append extends the list without a restart (%d -> %d rows, gen %d -> %d)", n0, filter_row_count(d), gen, d.filter_gen))
+			li_chk(&bad, kres == .Ok && kept == before, fmt.tprintf("...and the selection survives it, byte for byte (%q)", kept))
+			filter_select_all(d)
+			d.disk_stamp = plat.file_stamp(path) // the watcher's half of an absorb
+			a2 := doc_absorb_append(d, append_file(path, "row 53 x after ctrl+a\n"))
+			find_wait(d)
+			li_chk(&bad, a2, "the second append was absorbed too")
+			s, _, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, n == filter_row_count(d) && strings.has_suffix(s, "row 53 x after ctrl+a"), fmt.tprintf("Ctrl+A covers rows appended after it (%d lines of %d)", n, filter_row_count(d)))
+		}
+
+		// THE STALE COPY (review finding 1). A file with no final newline whose
+		// last line matches; the user selects that row; the log appends to the
+		// SAME line, so it stops matching. find_extend trims the line and
+		// rescans it, the row disappears -- and the selection, still current by
+		// filter_gen, used to copy the hidden line's bytes. Two halves, each
+		// sabotaged on its own: filter_sel_recheck drops the selection once the
+		// extension has merged; filter_sel_walk walks LISTED rows only, which is
+		// what keeps a copy honest in between.
+		fmt.println("-- an append that unlists the selected row drops the selection (finding 1) --")
+		stale_part :: proc(bad: ^int, path, label: string, regex: bool) {
+			plat.file_write_atomic(path, transmute([]u8)string("a ERROR\nb ERROR\nc ok\nd ERROR"))
+			k: Fk_Doc
+			k.app.settings = settings_default()
+			menu_init(&k.app.menu)
+			k.doc = new(Document)
+			ok: bool
+			k.doc^, ok = doc_open(path)
+			app_activate(&k.app, app_add(&k.app, k.doc))
+			for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+			defer app_destroy(&k.app)
+			d := k.doc
+			find_open(d, false)
+			// Literal whole-word: find_extend's resumable rescan. A regex goes
+			// through find_rerun_held and the hold's release instead.
+			if regex {
+				d.find.regex, d.find.whole_word = true, true
+				for r in "ERRO[R]" {find_input_rune(d, r)}
+			} else {
+				d.find.whole_word = true
+				for r in "ERROR" {find_input_rune(d, r)}
+			}
+			find_wait(d)
+			find_set_filter(d, true)
+			li_chk(bad, ok && filter_row_count(d) == 3, fmt.tprintf("%s: fixture lists the three ERROR lines (%d)", label, filter_row_count(d)))
+			last, _ := filter_row_at(d, 2)
+			filter_sel_set(d, last.line_start, false)
+			filter_sel_set(d, d.pt.length, true)
+			d.fsel.focus = true
+			s0, _, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(bad, s0 == "d ERROR", fmt.tprintf("%s: the last row is selected (%q)", label, s0))
+			gen := d.filter_gen
+			t: plat.Text
+			f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+			os.write(f, transmute([]u8)string("X more\n"))
+			os.close(f)
+			// The watcher's own entry point, not doc_absorb_append directly.
+			doc_take_disk_change(d, plat.file_stamp(path), &t)
+			find_wait(d)
+			li_chk(bad, strings.has_suffix(doc_text_for_test(d), "d ERRORX more\n") && filter_row_count(d) == 2, fmt.tprintf("%s: the append was taken and the row left the list (%d rows)", label, filter_row_count(d)))
+			s1, res, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(bad, !filter_sel_live(d), fmt.tprintf("%s: the selection on the unlisted row is dropped (live %v, gen %d -> %d)", label, filter_sel_live(d), gen, d.filter_gen))
+			li_chk(bad, !strings.contains(s1, "ERRORX") && res != .Ok, fmt.tprintf("%s: ...and Ctrl+C has nothing to copy (%v, %q)", label, res, s1))
+			li_chk(bad, d.fsel.focus, fmt.tprintf("%s: ...while the list keeps the keys", label))
+		}
+		stale_part(&bad, fmt.tprintf("%s\\stale.log", dir), "literal, whole word", false)
+		stale_part(&bad, fmt.tprintf("%s\\stale_re.log", dir), "regex (the hold)", true)
+
+		// The walk's half on its own: a live selection whose end sits on a line
+		// the list does not show copies only the listed rows -- never the hidden
+		// line's bytes. Set directly, past the recheck, which is the window
+		// between find_extend's trim and the merge that runs it.
+		{
+			src := "a ERROR\nb hidden\nc ERROR\nd hidden tail"
+			k: Fk_Doc
+			fk_open(&k, src, "ERROR", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			r0, _ := filter_row_at(d, 0)
+			filter_sel_set(d, r0.line_start + 2, false)
+			filter_sel_set(d, len(src) - 2, true) // inside "d hidden tail"
+			s, res, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, res == .Ok && s == "ERROR\nc ERROR" && n == 2, fmt.tprintf("a selection ending on a hidden line copies the listed rows only (%q, %d lines)", s, n))
+			filter_sel_set(d, strings.index(src, "b hidden") + 3, false) // the anchor on a hidden line too
+			filter_sel_set(d, len(src) - 2, true)
+			s, res, n = filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, s == "c ERROR" && n == 1, fmt.tprintf("...and one starting on a hidden line starts at the next listed row (%q)", s))
+		}
+
+		// Ctrl+A (fsel.all) through the same unlisting append: the selection
+		// stays (it means "every listed row"), and the copy is the listed rows.
+		{
+			path := fmt.tprintf("%s\\stale_all.log", dir)
+			plat.file_write_atomic(path, transmute([]u8)string("a ERROR\nb ERROR\nc ok\nd ERROR"))
+			k: Fk_Doc
+			k.app.settings = settings_default()
+			menu_init(&k.app.menu)
+			k.doc = new(Document)
+			ok: bool
+			k.doc^, ok = doc_open(path)
+			app_activate(&k.app, app_add(&k.app, k.doc))
+			for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+			defer app_destroy(&k.app)
+			d := k.doc
+			find_open(d, false)
+			d.find.whole_word = true
+			for r in "ERROR" {find_input_rune(d, r)}
+			find_wait(d)
+			find_set_filter(d, true)
+			filter_select_all(d)
+			t: plat.Text
+			f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+			os.write(f, transmute([]u8)string("X more\ne ERROR\n"))
+			os.close(f)
+			doc_take_disk_change(d, plat.file_stamp(path), &t)
+			find_wait(d)
+			s, res, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, ok && filter_sel_live(d) && d.fsel.all, "Ctrl+A survives an append that unlists its last row")
+			li_chk(&bad, res == .Ok && s == "a ERROR\nb ERROR\ne ERROR" && n == 3, fmt.tprintf("...and copies the listed rows, the unlisted one left out and the new one in (%q)", s))
+		}
+		mode_done("filtercopytest", bad)
+	}
+
+	// THE STRUCTURAL GUARD (review finding 2): EVERY Command_Id, dispatched by name
+	// with the list holding the keys, leaves the hidden document caret, the hidden
+	// selection and every byte exactly where they were -- except the commented
+	// allow-list. F2, Ctrl+G, Open Link and Ctrl+F were each found reading or
+	// moving the hidden caret one at a time; this enumerates the table, so the
+	// next command added is held to the rule the day it lands. filter_cmd_class's
+	// switch (no default) is the compile-time half.
+	//
+	// Drive mode stubs every dialog (Cancel / No), the shell, the clipboard and
+	// the network, so even Save As, Exit and Check For Updates are safe to run;
+	// the document is modified so every closer asks and is cancelled. It is the
+	// mode's LAST part: drive mode cannot be turned off again.
+	@(private = "file")
+	fk_every_command_part :: proc(bad: ^int, t: ^plat.Text) {
+		if os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
+			li_chk(bad, false, "NEWTPAD_SESSION_DIR is set (the settings, theme and keymap commands write under it)")
+			return
+		}
+		// A PRIVATE session dir for this part. Running every command runs the
+		// settings toggles, zoom, font size and Theme/Keys/Rules Edit, and each of
+		// those SAVES under session_dir(): against the sweep's shared directory
+		// they left `gutter 0` and a custom theme behind for every later mode's
+		// settings_load (gutterdrawtest went red). session_dir() reads the
+		// variable on every call, so redirecting it here is enough.
+		outer := strings.clone(os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator), context.temp_allocator)
+		private, _ := filepath.join({outer, "filterkeytest-every"}, context.temp_allocator)
+		if !os.exists(private) {_ = os.make_directory(private)}
+		os.set_env("NEWTPAD_SESSION_DIR", private)
+		defer os.set_env("NEWTPAD_SESSION_DIR", outer)
+		ns := fmt.tprintf("filterkeytest-%d", plat.drive_pid())
+		// An ABSOLUTE path under that dir: Save writes the modified fixture (no
+		// dialog when the document has a path), and a bare name would land in the
+		// working directory -- the repository, when run from it.
+		fpath, _ := filepath.join({private, "every.txt"}, context.temp_allocator)
+		li_chk(bad, plat.drive_enable(ns, true), "drive mode on: every dialog, the shell and the network are stubbed")
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 40 {
+			switch {
+			case i == 6:
+				strings.write_string(&sb, "row 6 x see https://host.invalid/listed\n")
+			case i == 7:
+				strings.write_string(&sb, "row 7 plain https://host.invalid/hidden\n")
+			case:
+				fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")
+			}
+		}
+		src := strings.to_string(sb)
+		hidden_at := strings.index(src, "/hidden") // the hidden caret: on a HIDDEN line, inside its link
+		// The allow-list: commands that move the document caret or write the
+		// buffer ON PURPOSE from the filter view.
+		allowed :: proc(c: Command_Id) -> bool {
+			#partial switch c {
+			case .Filter_Jump, // Enter: leaves the filter AT the filter caret (spec §5)
+			     .Find_Open, //    Ctrl+F: leaves the filter the same way, for the plain search
+			     .Find_Replace_All: // the bar's own verb over the query's matches
+				return true
+			}
+			return false
+		}
+		win: plat.Window
+		moved, wrote, unnoted := 0, 0, 0
+		first_m, first_w, first_n := "", "", ""
+		ran := 0
+		for c in Command_Id {
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200, fpath)
+			d := k.doc
+			d.modified = true // every closer asks, and drive mode answers Cancel
+			append(&d.bookmarks, strings.index(src, "row 7 plain")) // a mark on a HIDDEN line
+			append(&d.find.replace, "ZZ")
+			d.cursor, d.anchor = hidden_at, hidden_at - 4
+			r2, _ := filter_row_at(d, 2)
+			r4, _ := filter_row_at(d, 4)
+			filter_sel_set(d, r2.line_start + 1, false)
+			filter_sel_set(d, r4.line_start + 3, true)
+			d.fsel.focus = true
+			before := strings.clone(doc_text_for_test(d), context.temp_allocator)
+			rev, cur, anc := d.revision, d.cursor, d.anchor
+			k.app.notice = ""
+			command_dispatch(c, {}, &k.app, &win, t, 20)
+			for update_running(&k.app.update) {time.sleep(time.Millisecond)}
+			ran += 1
+			// app_active, not d: Tab_New activates another tab but d stays open
+			// (a cancelled close leaves it alive).
+			if !allowed(c) {
+				if d.cursor != cur || d.anchor != anc {
+					if moved == 0 {first_m = fmt.tprintf(" (first: %v moved %d/%d to %d/%d)", c, cur, anc, d.cursor, d.anchor)}
+					moved += 1
+				}
+				if doc_text_for_test(d) != before || d.revision != rev {
+					if wrote == 0 {first_w = fmt.tprintf(" (first: %v)", c)}
+					wrote += 1
+				}
+			}
+			if filter_cmd_class(c) == .Writer && k.app.notice != FILTER_READ_ONLY_NOTE {
+				if unnoted == 0 {first_n = fmt.tprintf(" (first: %v said %q)", c, k.app.notice)}
+				unnoted += 1
+			}
+			app_destroy(&k.app)
+		}
+		li_chk(bad, ran == len(Command_Id), fmt.tprintf("every command was dispatched (%d of %d)", ran, len(Command_Id)))
+		li_chk(bad, moved == 0, fmt.tprintf("no command outside the allow-list moves the hidden caret or selection (%d did)%s", moved, first_m))
+		li_chk(bad, wrote == 0, fmt.tprintf("no command outside the allow-list changes a byte or the revision (%d did)%s", wrote, first_w))
+		li_chk(bad, unnoted == 0, fmt.tprintf("every refused writer says [READ-ONLY - press Enter to edit] (%d did not)%s", unnoted, first_n))
+
+		// The KEY route's half: Delete with list focus never reaches dispatch
+		// (resolve_key refuses it), and says so all the same.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			k.app.notice = ""
+			r := fk_key(&k, t, .Delete)
+			li_chk(bad, r.ctx == .Filter_List && r.cmd == .None && k.app.notice == FILTER_READ_ONLY_NOTE, fmt.tprintf("Delete with list focus is refused with the notice (cmd %v, %q)", r.cmd, k.app.notice))
+			k.app.notice = ""
+			fk_key(&k, t, .Down)
+			li_chk(bad, k.app.notice == "", "...and a key that is not a writer says nothing")
+		}
+
+		// What the caret READERS act on: the filter caret, through the accessors.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at
+			r6, _ := filter_row_of(d, strings.index(src, "row 6 x"))
+			r6r, _ := filter_row_at(d, r6)
+			filter_sel_set(d, r6r.line_start + 2, false)
+			ln, l, ok := link_at_cursor(d)
+			li_chk(bad, !ok, fmt.tprintf("Open Link with the filter caret at the start of a listed line finds no link there -- not the hidden caret's (%v, %q)", ok, ln))
+			filter_sel_set(d, strings.index(src, "/listed"), false)
+			ln, l, ok = link_at_cursor(d)
+			lt := ln[l.start:l.start + l.len] if ok else ""
+			li_chk(bad, ok && strings.contains(lt, "/listed"), fmt.tprintf("...and on the listed link it opens THAT one (%q)", lt))
+			// Find / Replace seed from the filter selection's visible text.
+			filter_sel_set(d, r6r.line_start, false)
+			filter_sel_set(d, r6r.line_start + 7, true)
+			command_dispatch(.Replace_Open, {}, &k.app, &win, t, 20)
+			li_chk(bad, string(d.find.query[:]) == "row 6 x", fmt.tprintf("Replace (Ctrl+H) seeds from the filter selection (%q)", string(d.find.query[:])))
+			li_chk(bad, d.cursor == hidden_at, "...without moving the hidden caret")
+		}
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at - 3 // a hidden selection: "row 7 ...hidden" bytes
+			r6, _ := filter_row_at(d, 3) // "row 6 x see ..."
+			filter_sel_set(d, r6.line_start + 4, false)
+			filter_sel_set(d, r6.line_start + 7, true)
+			command_dispatch(.Find_Open, {}, &k.app, &win, t, 20)
+			li_chk(bad, string(d.find.query[:]) == "6 x", fmt.tprintf("Ctrl+F from the list seeds from the FILTER selection, not the hidden one (%q)", string(d.find.query[:])))
+			li_chk(bad, !d.filter && d.filter_return.valid, "...and leaves the filter the way Enter does (Ctrl+L comes back)")
+		}
+
+		// F2 / Shift+F2: listed marks only, the filter caret moves.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at
+			m10 := strings.index(src, "row 10 ")
+			m20 := strings.index(src, "row 20 ")
+			append(&d.bookmarks, strings.index(src, "row 7 plain"), m10, strings.index(src, "row 13 plain"), m20)
+			r0, _ := filter_row_at(d, 0)
+			filter_sel_set(d, r0.line_start, false)
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			a := d.fsel.caret
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			b := d.fsel.caret
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			c := d.fsel.caret
+			command_dispatch(.Bookmark_Cycle, plat.Key_Event{shift = true}, &k.app, &win, t, 20)
+			li_chk(bad, a == m10 && b == m20 && c == m10 && d.fsel.caret == m20, fmt.tprintf("F2 cycles the LISTED marks with the filter caret, skipping hidden ones and wrapping; Shift+F2 goes back (%d %d %d %d; want %d %d %d %d)", a, b, c, d.fsel.caret, m10, m20, m10, m20))
+			li_chk(bad, d.cursor == hidden_at && d.anchor == hidden_at && d.filter, "...the hidden caret stays put and the list keeps the view")
+			clear(&d.bookmarks)
+			append(&d.bookmarks, strings.index(src, "row 7 plain"))
+			k.app.notice = ""
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			li_chk(bad, d.fsel.caret == m20 && strings.contains(k.app.notice, "NO BOOKMARKS"), fmt.tprintf("with marks only on hidden lines, F2 says so and moves nothing (%q)", k.app.notice))
+		}
+
+		// Ctrl+G's `:N` (the Goto_Line decision): a listed line moves the filter
+		// caret and keeps the list; an unlisted one leaves the filter at that line,
+		// the way Enter does, and Ctrl+L comes back.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at
+			goto_n :: proc(k: ^Fk_Doc, t: ^plat.Text, win: ^plat.Window, n: string) {
+				palette_open(&k.app)
+				for r in n {palette_input_rune(&k.app, r)}
+				palette_execute(&k.app, win, t, 20)
+			}
+			goto_n(&k, t, &win, ":11") // line 11 is "row 10 has x"
+			l11 := strings.index(src, "row 10 ")
+			li_chk(bad, d.filter && filter_sel_live(d) && d.fsel.caret == l11 && d.fsel.focus && d.cursor == hidden_at, fmt.tprintf("`:11` on a listed line moves the filter caret there, list kept (filter %v caret %d want %d, hidden %d)", d.filter, d.fsel.caret, l11, d.cursor))
+			goto_n(&k, t, &win, ":12") // "row 11 plain": hidden
+			l12 := strings.index(src, "row 11 ")
+			li_chk(bad, !d.filter && d.cursor == l12 && d.anchor == l12 && d.filter_return.valid, fmt.tprintf("`:12` on a hidden line leaves the filter at that line, return remembered (filter %v caret %d want %d)", d.filter, d.cursor, l12))
+		}
+	}
+
+	// The status bar while the list owns the view (review finding 3b): Ln/Col are
+	// the FILTER caret's, and §13's selection count is the filter selection's
+	// visible size -- what Ctrl+C would copy. It reported the hidden document
+	// caret (Ln 3 with the list's caret on line 11) and the hidden selection.
+	@(private = "file")
+	fk_status_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 40 {fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		cells :: proc(k: ^Fk_Doc, t: ^plat.Text) -> (lncol, count: string, accent: bool) {
+			b: [STATUS_CELL_MAX]ui.Button
+			L := status_bar_layout(&k.app, k.doc, t, 1280, 900, 8, &b)
+			for c, i in L.cells {
+				if strings.has_prefix(c.label, "Ln") || strings.has_prefix(c.label, "Col") {lncol = c.label}
+				if strings.contains(c.label, "selected") || strings.has_suffix(c.label, "lines") {count = c.label}
+				if i == L.accent {accent = true}
+			}
+			return
+		}
+		// The hidden caret and a hidden selection on line 3 ("row 2 has x").
+		l3 := strings.index(src, "row 2 ")
+		d.cursor, d.anchor = l3 + 4, l3
+		r5, _ := filter_row_at(d, 5) // "row 10 has x": line 11
+		filter_sel_set(d, r5.line_start + 4, false)
+		d.fsel.focus = true
+		ln, cnt, acc := cells(&k, t)
+		f := strings.fields(ln, context.temp_allocator)
+		li_chk(bad, len(f) == 4 && f[1] == "11," && f[3] == "5", fmt.tprintf("Ln/Col are the FILTER caret's: line 11, col 5 (%q)", ln))
+		li_chk(bad, !acc && strings.has_suffix(cnt, "lines") && !strings.contains(cnt, "selected"), fmt.tprintf("...and the hidden selection is not counted (%q)", cnt))
+		r7, _ := filter_row_at(d, 7)
+		filter_sel_set(d, r7.line_start + 3, true)
+		s, _, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		_, cnt, acc = cells(&k, t)
+		cf := strings.fields(cnt, context.temp_allocator)
+		li_chk(bad, acc && len(cf) == 4 && cf[0] == fmt.tprintf("%d", len(s)) && cf[2] == fmt.tprintf("%d", n), fmt.tprintf("the count is the filter selection's VISIBLE size, what Ctrl+C copies: %d bytes, %d lines (%q)", len(s), n, cnt))
+		li_chk(bad, len(s) < r7.line_start + 3 - (r5.line_start + 4), "...which is smaller than the raw byte span (the hidden lines are not in it)")
+		filter_sel_clear(d)
+		ln, cnt, acc = cells(&k, t)
+		li_chk(bad, ln == "Ln -, Col -" && !acc, fmt.tprintf("no filter caret yet: `Ln -, Col -`, never the hidden caret (%q)", ln))
+		// Field focus: the list still owns the VIEW, so it is still the list's.
+		filter_sel_set(d, r5.line_start + 4, false)
+		d.fsel.focus = false
+		ln, _, _ = cells(&k, t)
+		f = strings.fields(ln, context.temp_allocator)
+		li_chk(bad, len(f) == 4 && f[1] == "11,", fmt.tprintf("...with the query field focused too (%q)", ln))
+		// Out of the filter: the document caret again.
+		find_set_filter(d, false)
+		ln, _, _ = cells(&k, t)
+		f = strings.fields(ln, context.temp_allocator)
+		li_chk(bad, len(f) == 4 && f[1] == "3,", fmt.tprintf("leaving the filter, the bar is the document caret's again (%q)", ln))
+	}
+
+	@(private = "file")
+	filter_key_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+		plat.text_load_faces(&t)
+		fmt.println("-- identity filter: the list's keys are the editor's --")
+		fk_identity_part(&bad, &t, false)
+		fk_identity_part(&bad, &t, true)
+		fk_identity_part(&bad, &t, false, wrap = true)
+		fk_identity_part(&bad, &t, true, wrap = true)
+		fmt.println("-- wrap: scrolling by visual rows --")
+		fk_wrap_scroll_part(&bad, &t)
+		fmt.println("-- sparse filter: steps between LISTED lines --")
+		fk_sparse_part(&bad, &t)
+		fmt.println("-- routing and the read-only rule --")
+		fk_route_part(&bad, &t)
+		// Format Document is not on command_mutates_doc (it rewrites the whole
+		// buffer through its own path), so it is refused by name. A JSON fixture
+		// so a Format that got through would really change the bytes.
+		{
+			k: Fk_Doc
+			fk_open(&k, "{\"x\": [1, 2, 3], \"y\": {\"x\": 1}}\n", "x", true, 200, "fmt.json")
+			defer app_destroy(&k.app)
+			before := strings.clone(doc_text_for_test(k.doc), context.temp_allocator)
+			win: plat.Window
+			command_dispatch(.Format_Document, {}, &k.app, &win, &t, 20)
+			li_chk(&bad, doc_text_for_test(k.doc) == before, "Format Document from the palette, list focused, on a JSON document: refused, bytes identical")
+			k.doc.fsel.focus = false
+			command_dispatch(.Format_Document, {}, &k.app, &win, &t, 20)
+			li_chk(&bad, doc_text_for_test(k.doc) == before, "...and from field focus too: the filter view is read-only whichever part has the keys")
+		}
+		fmt.println("-- the status bar reads the filter caret and selection --")
+		fk_status_part(&bad, &t)
+		fmt.println("-- every command, list focused: the hidden caret, selection and bytes stay put --")
+		fk_every_command_part(&bad, &t) // LAST: it turns drive mode on for good
+		mode_done("filterkeytest", bad)
+	}
+
+	@(private = "file")
+	filter_seam_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "filterseamtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("filterseamtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+
+		fx := fs_fixture()
+		li_chk(&bad, len(fx.matched) > 100 && fx.long_ls > 0 && fx.huge_ls > 0 && fx.tab_ls > 0, fmt.tprintf("fixture: %d matching lines, a long one, a huge one, a tabbed one", len(fx.matched)))
+		doc := fs_open(fx.content)
+		defer doc_close(&doc)
+		defer {
+			find_set_filter(&doc, false)
+			doc_update_gutter(&doc, plat.text_char_width(&h.text, 16, .Doc))
+			doc_update_top_inset(nil)
+			H_SCROLL = 0
+		}
+		li_chk(&bad, doc_filtering(&doc) && filter_row_count(&doc) == len(fx.matched), fmt.tprintf("the filter lists every matching line (%d, want %d)", filter_row_count(&doc), len(fx.matched)))
+		model_ok := true
+		for ls, i in fx.matched {
+			r, ok := filter_row_at(&doc, i)
+			ri, rok := filter_row_of(&doc, ls + 1)
+			if !ok || r.line_start != ls || r.kind != .Match || !rok || ri != i {model_ok = false}
+		}
+		li_chk(&bad, model_ok, "filter_row_at / filter_row_of agree with the bytes on every row")
+
+		Cfg :: struct {
+			W, H, scale: f32,
+			top:         int,
+		}
+		cfgs := [?]Cfg{{1400, 900, 1, 0}, {520, 437, 1, 0}, {1400, 900, 1.25, 30}, {700, 611, 1.5, 60}, {1400, 900, 1, len(fx.matched) - 5}}
+		for c in cfgs {
+			label := fmt.tprintf("%.0fx%.0f @%.0f%% top %d", c.W, c.H, c.scale * 100, c.top)
+			fmt.printfln("-- %s --", label)
+			doc.filter_top = c.top
+			fr := fs_frame(&h, &doc, c.W, c.H, c.scale)
+			fs_rows_part(&bad, &h, &fx, &doc, &fr, label)
+		}
+
+		fmt.println("-- the filter caret and selection, h_scroll 0 and panned --")
+		fs_caret_part(&bad, &h, &fx, &doc, fx.long_ls, fx.long_ls + 40, 0, "long line col 40, h_scroll 0")
+		// VISIBLE_COLS (2048) caps a row's drawn cells, so the spec's "h_scroll
+		// 2500" on a 3000-column line becomes 1000 here: still far enough that a
+		// caret measured without the pan lands a whole screen away.
+		fs_caret_part(&bad, &h, &fx, &doc, fx.long_ls, fx.long_ls + 1100, 1000, "long line col 1100, h_scroll 1000")
+		fs_caret_part(&bad, &h, &fx, &doc, fx.tab_ls, fx.tab_ls + 2, 0, "tabbed line, after the first tab")
+		fs_sel_part(&bad, &h, &fx, &doc)
+
+		fmt.println("-- wrap (F7) --")
+		fs_wrap_part(&bad, &h, &fx, &doc, 1400, 900, 1)
+		fs_wrap_part(&bad, &h, &fx, &doc, 520, 437, 1)
+		fs_wrap_part(&bad, &h, &fx, &doc, 700, 611, 1.5)
+
+		// filter_ensure_caret_visible: a caret below the view lands on the last
+		// wholly visible row; above it, on the top row; a pan follows the column.
+		{
+			doc.filter_top, doc.h_scroll = 0, 0
+			fr := fs_frame(&h, &doc, 1400, 900, 1)
+			doc.fsel = {}
+			r, _ := filter_row_at(&doc, 60)
+			filter_sel_set(&doc, r.line_start, false)
+			filter_ensure_caret_visible(&doc, &h.text, fr.rows, fr.drawn)
+			li_chk(&bad, doc.filter_top == 60 - fr.rows + 1, fmt.tprintf("a caret below the view scrolls it onto the last whole row (top %d, want %d)", doc.filter_top, 60 - fr.rows + 1))
+			r2, _ := filter_row_at(&doc, 3)
+			filter_sel_set(&doc, r2.line_start, false)
+			filter_ensure_caret_visible(&doc, &h.text, fr.rows, fr.drawn)
+			li_chk(&bad, doc.filter_top == 3, fmt.tprintf("a caret above the view puts its row on top (top %d)", doc.filter_top))
+			ri, _ := filter_row_of(&doc, fx.long_ls)
+			filter_sel_set(&doc, fx.long_ls + 900, false)
+			filter_ensure_caret_visible(&doc, &h.text, fr.rows, fr.drawn)
+			li_chk(&bad, doc.h_scroll > 0 && 900 >= doc.h_scroll && 900 < doc.h_scroll + doc.view_cols && doc.filter_top <= ri && ri < doc.filter_top + fr.drawn, fmt.tprintf("a caret past the right edge pans the filter view to it (h_scroll %d, view_cols %d)", doc.h_scroll, doc.view_cols))
+			doc.h_scroll = 0
+			filter_sel_clear(&doc)
+		}
+		fs_chrome_part(&bad, &h)
+		mode_done("filterseamtest", bad)
+	}
+
+	// The chrome around the list, through the REAL render_frame and read back
+	// (review finding 3a/3c):
+	//   - the banner sits in the band filter_banner_band names, BELOW the find bar:
+	//     the draw put it at CHROME_TOP, under the bar, and the inset reserved for
+	//     it showed as an empty strip, so §12's banner was never on screen;
+	//   - one focus at a time: with the list holding the keys, the query field
+	//     draws neither its accent ring nor its caret.
+	@(private = "file")
+	fs_chrome_part :: proc(bad: ^int, h: ^Headless_Gpu) {
+		fmt.println("-- the chrome: the banner below the bar, one focus ring --")
+		UI_SCALE = 1
+		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
+		app: App
+		menu_init(&app.menu)
+		app.settings = settings_default()
+		g_theme = theme_resolve(app.settings.theme_name)
+		defer app_destroy(&app)
+		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, false}
+		active_render_ctx = &rc
+		defer active_render_ctx = nil
+		BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+		metrics_recompute(&rc)
+		g := Gd{h, &rc, &app}
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 200 {fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")}
+		d := gd_add(g, strings.to_string(sb), "C:\\fs_chrome.txt")
+		find_open(d, false)
+		find_input_rune(d, 'x')
+		find_wait(d)
+		find_set_filter(d, true)
+		W := int(h.gfx.width)
+		near :: proc(buf: []u8, W, x, y: int, c: [4]f32) -> bool {
+			i := (y * W + x) * 4
+			want := [3]int{int(c[2] * 255 + 0.5), int(c[1] * 255 + 0.5), int(c[0] * 255 + 0.5)} // BGRA
+			for k in 0 ..< 3 {if abs(int(buf[i + k]) - want[k]) > 40 {return false}}
+			return true
+		}
+		// The banner band.
+		d.fsel.focus = false
+		frame := gd_frame(g)
+		by, bh := filter_banner_band(d)
+		bar_h := doc_top_bar_h(d)
+		li_chk(bad, bh > 0 && by == CHROME_TOP + bar_h, fmt.tprintf("the band is directly below the find bar (y %.0f, want %.0f; h %.0f)", by, CHROME_TOP + bar_h, bh))
+		li_chk(bad, TOP_INSET == bar_h + bh, fmt.tprintf("...and TOP_INSET reserves exactly it (%.0f, want %.0f + %.0f)", TOP_INSET, bar_h, bh))
+		mid := int(by + bh * 0.5)
+		li_chk(bad, near(frame, W, 0, mid, g_theme[.Accent]), fmt.tprintf("the banner's 2px accent edge is ON SCREEN in that band (x 0, y %d)", mid))
+		// Its text: pixels in the band that are neither the wash nor the edge.
+		inked := 0
+		for x in 12 ..< 400 {
+			for y in int(by) + 1 ..< int(by + bh) - 1 {
+				if !near(frame, W, x, y, g_theme[.Accent_Wash]) {inked += 1}
+			}
+		}
+		li_chk(bad, inked > 20, fmt.tprintf("...with its wording drawn there (%d inked pixels in the band)", inked))
+		// The query field, field focus: ring and caret.
+		ix, iy, iw, ih := find_input_box(d, &h.text, f32(W), 0)
+		caret_px :: proc(buf: []u8, W: int, ix, iy, iw, ih: f32) -> (n: int) {
+			for x in int(ix) + 3 ..< int(ix + iw) - 3 {
+				if near(buf, W, x, int(iy + ih * 0.5), g_theme[.Caret]) {n += 1}
+			}
+			return
+		}
+		ring_y, ring_x := int(iy), int(ix + iw * 0.5)
+		li_chk(bad, near(frame, W, ring_x, ring_y, g_theme[.Accent]) && caret_px(frame, W, ix, iy, iw, ih) > 0, fmt.tprintf("field focus: the field draws its accent ring and its caret (%d caret px)", caret_px(frame, W, ix, iy, iw, ih)))
+		// List focus.
+		r3, _ := filter_row_at(d, 3)
+		filter_sel_set(d, r3.line_start + 2, false)
+		d.fsel.focus = true
+		frame = gd_frame(g)
+		li_chk(bad, !near(frame, W, ring_x, ring_y, g_theme[.Accent]), "list focus: the field's accent ring is gone")
+		li_chk(bad, caret_px(frame, W, ix, iy, iw, ih) == 0, fmt.tprintf("...and so is its caret: one caret on screen, the list's (%d px)", caret_px(frame, W, ix, iy, iw, ih)))
 	}
 
 	// --- `newtpad gutterdrawtest` -- the line-number gutter, as DRAWN ---
@@ -3516,6 +5390,13 @@ when NEWTPAD_TESTS {
 			gd_check(&bad, g, d, "filter, top row 0")
 			d.filter_top = 15
 			gd_check(&bad, g, d, "filter, top row 15")
+			// The filter view pans now (filter-selection spec §3), which is
+			// exactly 07-02's condition: panned text must not draw over the
+			// numbers here either.
+			d.h_scroll = 12
+			gd_check(&bad, g, d, "filter, top row 15, h_scroll 12")
+			gd_chk(&bad, H_SCROLL == 12, fmt.tprintf("...and the filter view really was panned (H_SCROLL %d)", H_SCROLL))
+			d.h_scroll = 0
 			find_set_filter(d, false)
 			find_close(d)
 		}
@@ -13328,17 +15209,31 @@ when NEWTPAD_TESTS {
 			return mode_done("regextest", bad)
 		}
 
-		// Clicking a row in the filter view jumps to that line in the unfiltered
-		// document (HANDOFF §6h item 2). Its own proc, with its own Document and
-		// its own plat.Text: test_mode_dispatch is one enormous procedure and
-		// another few hundred bytes of frame inside findtest's case is how it
-		// blows the stack.
+		// The filter view's press, through the loop's own route and action: a
+		// SINGLE press places the filter caret, a DOUBLE press jumps to the line
+		// in the full document (filter-selection spec §8, owner decisions
+		// 2026-12-09). Rewritten from the single-click-jumps assertions (HANDOFF
+		// §6h item 2) as a BEHAVIOUR CHANGE Wyatt chose, not a test fix: the old
+		// "a single press jumps" and "a press past the last row does nothing"
+		// would both be wrong now. Its own proc, with its own Document and its own
+		// plat.Text: test_mode_dispatch is one enormous procedure.
 		//
-		// The seam under test is drawn-row vs clicked-row. find_filter_click is
-		// the whole action -- hit-test, caret, leave filter mode -- so this is
-		// what main.odin calls, not a re-implementation of it beside the real one.
+		// The seam under test is drawn-row vs clicked-row. filter_press_route and
+		// frame_filter_select are exactly what main.odin calls, and a jump runs
+		// filter_jump, .Filter_Jump's whole body.
+		fc_press :: proc(doc: ^Document, t: ^plat.Text, x, y, px, cw: f32, rows, clicks: int, shift := false) -> (jumped: bool) {
+			win: plat.Window
+			win.dpi = 96
+			win.mouse_pressed, win.mouse_down, win.mouse_count, win.mouse_shift = true, true, clicks, shift
+			win.mouse_x, win.mouse_y = i32(x), i32(y)
+			act := filter_press_route(filter_list_owns(doc), true, y, row_rect_y(px, 0), true, true, shift, false, clicks, doc.fsel.drag)
+			if frame_filter_select(t, &win, doc, px, cw, rows, act) {jumped = filter_jump(doc)}
+			doc.fsel.drag, doc.fsel.dragging = false, false // the button comes up
+			return
+		}
+
 		findtest_filter_click :: proc() -> (bad: int) {
-			fmt.println("--- filter click-to-jump ---")
+			fmt.println("--- filter click: single places, double jumps ---")
 			fc_chk :: proc(bad: ^int, ok: bool, msg: string) {
 				fmt.printfln("  %-5s %s", "ok" if ok else "FAIL", msg)
 				if !ok {bad^ += 1}
@@ -13381,7 +15276,7 @@ when NEWTPAD_TESTS {
 			px := f32(16)
 			ROWS :: 10 // deliberately more rows than matches
 			row_y :: proc(px: f32, r: int) -> f32 {return row_rect_y(px, r) + line_height(px) * 0.5}
-			text_x := col_x(cw, 3) // well inside the text column
+			text_x := col_x(cw, 3) // well inside the text column: byte 3 of the row
 			gutter_x := GUTTER.x + GUTTER.w * 0.5 // inside the line-number gutter
 
 			fc_chk(
@@ -13392,58 +15287,63 @@ when NEWTPAD_TESTS {
 			fc_chk(&bad, GUTTER.w > 0, fmt.tprintf("the filter view really has a gutter to click in: %.0f px", GUTTER.w))
 			fc_chk(&bad, gutter_x < col_x(cw, 0), fmt.tprintf("...and the gutter x is left of column 0: %.0f < %.0f", gutter_x, col_x(cw, 0)))
 
-			// Each drawn row maps to its own line, and the whole action lands the
-			// caret on that line's START. Row 1 is the one an off-by-one gets
-			// wrong in a direction row 0 cannot show.
-			//
-			// Both x positions on every row: the gutter and the text column must
-			// give the same line, which is what fails if the x ever re-enters
-			// this path as a column.
+			// Each drawn row maps to its own line. Row 1 is the one an off-by-one
+			// gets wrong in a direction row 0 cannot show.
 			for want, r in ([]int{starts[1], starts[3]}) {
-				for x, xi in ([]f32{text_x, gutter_x}) {
-					place := "text" if xi == 0 else "gutter" // `where` is a keyword
-					find_set_filter(&doc, true)
-					doc.cursor, doc.anchor = 0, 0
-					j := find_filter_click(&doc, &t, x, row_y(px, r), px, ROWS)
-					find_merge(&doc) // main.odin runs one later in the SAME frame
-					fc_chk(
-						&bad,
-						j && doc.cursor == want && doc.anchor == want && !doc.filter,
-						fmt.tprintf("press in the %-6s of row %d -> cursor %d (want %d), anchor==cursor=%v, filter off=%v, jumped=%v", place, r, doc.cursor, want, doc.anchor == doc.cursor, !doc.filter, j),
-					)
-				}
+				// A single press in the text: the FILTER caret lands on the byte
+				// under the pointer, the list takes focus, the view stays
+				// filtered, and the hidden document caret does not move.
+				find_set_filter(&doc, true)
+				filter_sel_clear(&doc)
+				doc.cursor, doc.anchor = 0, 0
+				j := fc_press(&doc, &t, text_x, row_y(px, r), px, cw, ROWS, 1)
+				fc_chk(&bad, !j && doc.filter && doc.fsel.caret == want + 3 && doc.fsel.anchor == want + 3 && doc.fsel.focus && doc.cursor == 0 && doc.anchor == 0,
+					fmt.tprintf("single press, text of row %d -> filter caret %d (want %d), focus %v, still filtered %v, doc caret %d (want 0)", r, doc.fsel.caret, want + 3, doc.fsel.focus, doc.filter, doc.cursor))
+				// A single press in the gutter: the same row, column 0.
+				filter_sel_clear(&doc)
+				j = fc_press(&doc, &t, gutter_x, row_y(px, r), px, cw, ROWS, 1)
+				fc_chk(&bad, !j && doc.filter && doc.fsel.caret == want, fmt.tprintf("single press, gutter of row %d -> filter caret %d (want the line start %d)", r, doc.fsel.caret, want))
+				// The double press: the second press of the cluster jumps, and
+				// the document caret lands on the very byte (the column is kept).
+				filter_sel_clear(&doc)
+				_ = fc_press(&doc, &t, text_x, row_y(px, r), px, cw, ROWS, 1)
+				j = fc_press(&doc, &t, text_x, row_y(px, r), px, cw, ROWS, 2)
+				find_merge(&doc) // main.odin runs one later in the SAME frame
+				fc_chk(&bad, j && doc.cursor == want + 3 && doc.anchor == want + 3 && !doc.filter,
+					fmt.tprintf("double press, row %d -> jumped %v, cursor %d (want %d), anchor==cursor=%v, filter off=%v", r, j, doc.cursor, want + 3, doc.anchor == doc.cursor, !doc.filter))
 			}
 
-			// A press past the last matching row is a no-op: no jump, still
-			// filtered, caret untouched.
+			// A press past the last matching row clamps to the last row, the
+			// editor's convention for a click on empty space (spec §3) -- it used
+			// to mean "none of these". Still no jump, still filtered, caret hidden.
 			find_set_filter(&doc, true)
+			filter_sel_clear(&doc)
 			doc.cursor, doc.anchor = 0, 0
-			jumped := find_filter_click(&doc, &t, text_x, row_y(px, 3), px, ROWS)
-			fc_chk(&bad, !jumped && doc.filter && doc.cursor == 0, fmt.tprintf("a press past the last row does nothing: jumped=%v filter=%v cursor=%d", jumped, doc.filter, doc.cursor))
+			jumped := fc_press(&doc, &t, text_x, row_y(px, 3), px, cw, ROWS, 1)
+			fc_chk(&bad, !jumped && doc.filter && doc.cursor == 0 && doc.fsel.caret == starts[3] + 3, fmt.tprintf("a press past the last row places on the last row: jumped=%v filter=%v caret %d (want %d) doc cursor=%d", jumped, doc.filter, doc.fsel.caret, starts[3] + 3, doc.cursor))
 
 			// Scrolled: the hit-test must read filter_top, not assume 0.
 			find_set_filter(&doc, true)
 			doc.filter_top = 1
+			filter_sel_clear(&doc)
 			doc.cursor, doc.anchor = 0, 0
-			jumped = find_filter_click(&doc, &t, text_x, row_y(px, 0), px, ROWS)
-			fc_chk(
-				&bad,
-				jumped && doc.cursor == starts[3],
-				fmt.tprintf("scrolled by one, row 0 jumps to %d (want %d)", doc.cursor, starts[3]),
-			)
+			_ = fc_press(&doc, &t, text_x, row_y(px, 0), px, cw, ROWS, 1)
+			jumped = fc_press(&doc, &t, text_x, row_y(px, 0), px, cw, ROWS, 2)
+			fc_chk(&bad, jumped && doc.cursor == starts[3] + 3, fmt.tprintf("scrolled by one, a double press on row 0 jumps to %d (want %d)", doc.cursor, starts[3] + 3))
 
 			// A press on the banner strip above the first row is not a press on
-			// row 0.
+			// row 0: neither the row hit-test nor the press route takes it.
 			find_set_filter(&doc, true)
 			_, hit := doc_filter_line_at(&doc, &t, row_rect_y(px, 0) - 1, px, ROWS)
-			fc_chk(&bad, !hit, "a press above the first row is refused, not clamped to it")
+			act := filter_press_route(true, true, row_rect_y(px, 0) - 1, row_rect_y(px, 0), true, true, false, false, 1, false)
+			fc_chk(&bad, !hit && act == .None, fmt.tprintf("a press above the first row is refused, not clamped to it (line_at %v, route %v)", hit, act))
 
-			fmt.printfln("filter click-to-jump: %d failures", bad)
+			fmt.printfln("filter click: %d failures", bad)
 			return
 		}
 
 		// The same click, one level up: its post-condition has to survive the REST
-		// OF THE FRAME, not just the return from find_filter_click.
+		// OF THE FRAME, not just the return from the jump (formerly find_filter_click).
 		//
 		// main.odin runs the click at the top of the frame and find_merge near the
 		// bottom of it. With the filter armed BEFORE the query was typed (Ctrl+L,
@@ -13494,9 +15394,13 @@ when NEWTPAD_TESTS {
 			cf_chk(&bad, len(doc.filter_lines) >= 2 && doc.filter_lines[0] == rows_at[0], fmt.tprintf("the first frame has rows to click: %d, first at %d (want %d)", len(doc.filter_lines), doc.filter_lines[0] if len(doc.filter_lines) > 0 else -1, rows_at[0]))
 			cf_chk(&bad, filter_searching(&doc), "...and the search is still running, as it is in life")
 
-			want := rows_at[1]
-			jumped := find_filter_click(&doc, &t, col_x(cw, 3), row_rect_y(px, 1) + line_height(px) * 0.5, px, ROWS)
-			cf_chk(&bad, jumped && doc.cursor == want && doc.anchor == want, fmt.tprintf("the click itself lands the caret on the row's line start: cursor %d anchor %d (want %d)", doc.cursor, doc.anchor, want))
+			// The jump is now a DOUBLE press, landing on the byte under it (column
+			// 3 of the row), not the line start -- see findtest_filter_click.
+			want := rows_at[1] + 3
+			cy := row_rect_y(px, 1) + line_height(px) * 0.5
+			_ = fc_press(&doc, &t, col_x(cw, 3), cy, px, cw, ROWS, 1)
+			jumped := fc_press(&doc, &t, col_x(cw, 3), cy, px, cw, ROWS, 2)
+			cf_chk(&bad, jumped && doc.cursor == want && doc.anchor == want, fmt.tprintf("the double click itself lands the caret on the pressed byte: cursor %d anchor %d (want %d)", doc.cursor, doc.anchor, want))
 
 			// Everything the rest of the frame does, and every frame after it.
 			find_wait(&doc)
@@ -32867,8 +34771,9 @@ when NEWTPAD_TESTS {
 					{col_resize = true},
 					{menu_scroll = true},
 					{md_sel = true},
+					{filter_sel = true},
 				}
-				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll", "md_sel"}
+				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll", "md_sel", "filter_sel"}
 				// The list above is written by hand, so a latch added to the
 				// struct and not to it would go untested -- which is how `hscroll`
 				// went missing from the predicate itself. Every field is a bool, so
@@ -32887,7 +34792,12 @@ when NEWTPAD_TESTS {
 				// doc.md_sel_drag latched a preview selection from v0.62.0 without
 				// being a field, so the swallow killed every preview drag on frame 2
 				// (audit 2026-12-09, MD-01). `mdseldragtest` drives it across frames.
-				#assert(size_of(Drag_Latches) == 7)
+				//
+				// `filter_sel` is the eighth (filter-selection spec §8): a selection
+				// dragged in the filter view across Split's divider. It was added
+				// here in the same change as the latch, and `filterseldragtest`
+				// drives it across frames.
+				#assert(size_of(Drag_Latches) == 8)
 				for d, i in all {
 					// Grid: every latch must veto the swallow.
 					if ro_surface_swallows(true, .Off, false, d) {
@@ -44927,6 +46837,41 @@ when NEWTPAD_TESTS {
 			return true
 		}
 
+		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
+		// draw, gutter, hit-test, caret and selection from one row walk.
+		if os.args[1] == "filterseamtest" {
+			filter_seam_test_run()
+			return true
+		}
+
+		// `newtpad filterseldragtest` -- one-argument, sweepable. The filter
+		// selection's press/drag/release across frames, and its latch.
+		if os.args[1] == "filterseldragtest" {
+			filter_sel_drag_test_run()
+			return true
+		}
+
+		// `newtpad filterkeytest` -- one-argument, sweepable. The filter list's
+		// keyboard: editor parity, sparse steps, routing, read-only.
+		if os.args[1] == "filterkeytest" {
+			filter_key_test_run()
+			return true
+		}
+
+		// `newtpad filtercopytest` -- one-argument, sweepable. Ctrl+C in the
+		// filter view: the bytes, the terminators, the limits.
+		if os.args[1] == "filtercopytest" {
+			filter_copy_test_run()
+			return true
+		}
+
+		// `newtpad filterreturntest` -- one-argument, sweepable. Enter jumps out
+		// of the filter view; Ctrl+L comes back to the same place.
+		if os.args[1] == "filterreturntest" {
+			filter_return_test_run()
+			return true
+		}
+
 		// `newtpad gutterdrawtest` -- one-argument, sweepable. The line-number
 		// gutter rendered offscreen and compared, pixel for pixel, against
 		// brute-force line numbers (audit 2026-12-09, 07-01/02/03).
@@ -45246,6 +47191,41 @@ when NEWTPAD_TESTS {
 				fmt.println("-- the grid is read-only too, but has no preview --")
 				r = press(.Off, 300, 200, table = true)
 				pr_chk(&bad, r.ro && r.action == .None, "a table grid swallows its press and starts no selection")
+
+				// filter_press_route's whole truth table (filter-selection spec §8).
+				fmt.println("-- the filter view's press --")
+				RT :: f32(120) // the first filter row's top
+				fp :: proc(owns := true, in_ed := true, my := f32(300), pressed := true, down := true, shift := false, ctrl := false, clicks := 1, sel_drag := false) -> Filter_Press {
+					return filter_press_route(owns, in_ed, my, RT, pressed, down, shift, ctrl, clicks, sel_drag)
+				}
+				Fp_Row :: struct {
+					got, want: Filter_Press,
+					what:      string,
+				}
+				rows := []Fp_Row {
+					{fp(), .Place, "a single press places the filter caret"},
+					{fp(clicks = 2), .Jump, "a double press jumps to the line"},
+					{fp(clicks = 3), .Place, "a triple press places (no line select in the filter view)"},
+					{fp(shift = true), .Extend, "Shift+press extends"},
+					{fp(shift = true, clicks = 2), .Jump, "Shift+double press still jumps"},
+					{fp(ctrl = true), .Place, "Ctrl+press places (filter-row links are not wired yet)"},
+					{fp(owns = false), .None, "a list that does not own the view takes nothing"},
+					{fp(owns = false, pressed = false, sel_drag = true), .None, "...not even a live drag"},
+					{fp(in_ed = false), .None, "a press in Split's preview half is not the list's"},
+					{fp(my = RT - 1), .None, "a press above the first row (the banner) is not the list's"},
+					{fp(my = RT), .Place, "...the first row's top pixel is"},
+					{fp(pressed = false, sel_drag = true), .Drag, "a held drag extends with no fresh press"},
+					{fp(pressed = false, sel_drag = true, in_ed = false), .Drag, "...across Split's divider too"},
+					{fp(pressed = false, sel_drag = true, my = 10), .Drag, "...and above the rows (it auto-scrolls)"},
+					{fp(pressed = false, down = false, sel_drag = true), .None, "...but not once the button is up"},
+					{fp(pressed = false, sel_drag = false), .None, "a held button with no drag latched is nothing"},
+				}
+				for fr in rows {
+					pr_chk(&bad, fr.got == fr.want, fmt.tprintf("filter: %s (%v)", fr.what, fr.got))
+				}
+				// The filter latch stands the read-only surface down like the others.
+				r = press(.Split, ED + 40, 200, pressed = false, d = Drag_Latches{filter_sel = true})
+				pr_chk(&bad, !r.ro, "while a filter selection is dragging, Split's preview half stands down")
 				return bad
 			}
 			fmt.println("pressroutetest:")
@@ -45653,6 +47633,59 @@ when NEWTPAD_TESTS {
 				}
 				wi(&bad, distinct_y, "...and they are on two different rows")
 				find_close(&doc)
+			}
+
+			// AUDIT 07-06: DOWN AND THE WHEEL LAND ON THE ROWS THE DRAW DREW.
+			// eff_next_row called next_visual_row without the line start, so it
+			// broke a continuation row at the full measure rather than the measure
+			// minus the hang, and returned a row start the draw never produced. The
+			// audit's probe: 3 of 10 Down presses landed mid-row in indented prose.
+			// Held against visible_next's own walk -- the draw's producer -- for an
+			// indented AND an unindented paragraph, three times over so the walk
+			// crosses line boundaries in both directions of the hang.
+			{
+				fmt.println("-- Down and the wheel step the DRAWN rows (audit 07-06) --")
+				psrc := strings.repeat(src, 3, context.temp_allocator)
+				pdoc := doc_from_content(transmute([]u8)strings.clone(psrc), "p.txt", .UTF8)
+				defer doc_close(&pdoc)
+				pdoc.wrap = true
+				pdoc.view_cols = 40
+				pdoc.top = 0
+				starts := make([dynamic]int, context.temp_allocator)
+				it := visible_begin(&pdoc, &t, 64)
+				for {
+					_, s, _, _, _, _, ok := visible_next(&it)
+					if !ok {break}
+					append(&starts, s)
+				}
+				conts := 0 // continuation rows of an indented line: where the bug lived
+				for s in starts {
+					if ls := base.pt_line_start(&pdoc.pt, s); ls < s && psrc[ls] == ' ' {conts += 1}
+				}
+				wi(&bad, len(starts) >= 12 && conts >= 6, fmt.tprintf("fixture: %d drawn rows, %d of them continuations of an indented line", len(starts), conts))
+				N :: 12
+				pdoc.cursor, pdoc.anchor = 0, 0
+				down_ok, first_bad := 0, -1
+				for k in 1 ..= N {
+					doc_cursor_down(&pdoc, &t, false)
+					if k < len(starts) && pdoc.cursor == starts[k] {
+						down_ok += 1
+					} else if first_bad < 0 {
+						first_bad = k
+					}
+				}
+				wi(&bad, down_ok == N, fmt.tprintf("Down x%d from column 0 lands on each drawn row's start (%d of %d; first miss at press %d)", N, down_ok, N, first_bad))
+				pdoc.top = 0
+				wheel_ok, wfirst := 0, -1
+				for k in 1 ..= N {
+					doc_scroll(&pdoc, &t, 1, 3)
+					if k < len(starts) && pdoc.top == starts[k] {
+						wheel_ok += 1
+					} else if wfirst < 0 {
+						wfirst = k
+					}
+				}
+				wi(&bad, wheel_ok == N, fmt.tprintf("the wheel, one row a notch x%d, tops the view on each drawn row (%d of %d; first miss at notch %d)", N, wheel_ok, N, wfirst))
 			}
 
 			return mode_done("wrapindenttest", bad)
