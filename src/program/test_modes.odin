@@ -9449,16 +9449,24 @@ when NEWTPAD_TESTS {
 		li_chk(bad, g[2].kind == .List && g[3].kind == .List, fmt.tprintf("precondition: two list items (%v, %v)", g[2].kind, g[3].kind))
 		li_chk(bad, g[5].kind == .Para && g[5].content == "after the list", fmt.tprintf("precondition: the prose after the list is its OWN paragraph block, not swallowed into the item (%v %q)", g[5].kind, g[5].content))
 
-		// A tight list's items TOUCH (6dr): their air is their own padding.
-		li_chk(bad, abs(g[3].gap) < 0.01, fmt.tprintf("two adjacent items touch, their air is padding (gap %.2f)", g[3].gap))
+		// A tight list's items TOUCH (6dr): their air is their padding -- since batch 2's
+		// review the closing item's BOTTOM padding is a gap (it sits below everything
+		// the item holds, md_cont_items_closed), and the next item's top padding is in
+		// its own block. So the gap is exactly one item padding.
+		li_chk(bad, abs(g[3].gap - m.list_pad) < 0.01, fmt.tprintf("two adjacent items touch, their air is padding (gap %.2f, want %.2f)", g[3].gap, m.list_pad))
+		// ...and an item's block carries its TOP padding only: one line of body text
+		// (the one-line paragraph above it) plus one padding, never two.
+		li_chk(bad, abs(g[2].h - g[0].h - m.list_pad) < 0.01, fmt.tprintf("an item's block is its line plus ONE padding (%.2f vs paragraph %.2f)", g[2].h, g[0].h))
 
 		// The distance from the last bullet to the prose under it: every gap and
 		// height strictly between them, which over a zero-height blank is just the
 		// blank's gap plus the paragraph's.
 		exit := g[4].gap + g[4].h + g[5].gap
 		para_break := g[6].gap + g[6].h + g[7].gap
-		li_chk(bad, abs(exit - m.para_below) < 0.01, fmt.tprintf("a list ends with a paragraph's gap under it (%.2f, want %.2f)", exit, m.para_below))
-		li_chk(bad, abs(exit - para_break) < 0.01, fmt.tprintf("...which is the SAME air as between two paragraphs (%.2f vs %.2f)", exit, para_break))
+		// Plus the last item's bottom padding, which is inside the ul in Obsidian (the
+		// paragraph's 16 px margin is outside it): 17.2 px at 16, as measured.
+		li_chk(bad, abs(exit - (m.para_below + m.list_pad)) < 0.01, fmt.tprintf("a list ends with a paragraph's gap and the item's padding under it (%.2f, want %.2f)", exit, m.para_below + m.list_pad))
+		li_chk(bad, abs(exit - m.list_pad - para_break) < 0.01, fmt.tprintf("...which is the SAME air as between two paragraphs, plus that padding (%.2f vs %.2f)", exit, para_break))
 		// ...and that is bigger than an item gap, or the two checks above would be
 		// satisfied by a metric that made everything 0.25 S.
 		li_chk(bad, exit > g[3].gap + 0.01, fmt.tprintf("...and genuinely larger than the gap between two items (%.2f vs %.2f)", exit, g[3].gap))

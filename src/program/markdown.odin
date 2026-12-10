@@ -3574,12 +3574,12 @@ md_heading_set :: proc(t: ^plat.Text, level: int) -> plat.Font_Set {
 	return plat.text_styled_set(t, .Body, .Bold)
 }
 
-// Pad a shaped block by `pad` above and below its lines, in place.
+// Pad a shaped block by `top` above its lines and `bottom` below, in place.
 @(private = "file")
-md_shaped_pad :: proc(sh: ^plat.Shaped, pad: f32) {
-	for &lb in sh.line_boxes {lb.top += pad;lb.y += pad}
-	for &g in sh.glyphs {g.y += pad}
-	sh.height += pad * 2
+md_shaped_pad :: proc(sh: ^plat.Shaped, top, bottom: f32) {
+	for &lb in sh.line_boxes {lb.top += top;lb.y += top}
+	for &g in sh.glyphs {g.y += top}
+	sh.height += top + bottom
 }
 
 // Where a list item's marker sits: the top of its first line box and that line's
@@ -4298,10 +4298,12 @@ md_layout_build :: proc(
 		e.sh = plat.shape_columns(gfx, t, cols, lead)
 	} else {
 		e.sh = plat.shape_spans(gfx, t, e.shape, max(1, measure - e.indent), lead, css_leading = true)
-		// A list item's padding, applied to the SHAPED result so every consumer --
-		// draw, hit-test, span boxes, the marker, the dump -- reads one geometry: the
-		// lines move down by the top padding and the block grows by both.
-		if e.cls.kind == .List {md_shaped_pad(&e.sh, m.list_pad)}
+		// A list item's TOP padding, applied to the SHAPED result so every consumer --
+		// draw, hit-test, span boxes, the marker, the dump -- reads one geometry. The
+		// BOTTOM padding is not the block's: Obsidian pads an <li> once, below
+		// everything the item holds (a continuation paragraph, a fence, a nested
+		// list), so md_walk adds it where the item CLOSES (md_cont_items_closed).
+		if e.cls.kind == .List {md_shaped_pad(&e.sh, m.list_pad, 0)}
 	}
 	e.boxes = md_span_boxes(gfx, t, &e.sh, e.shape, context.allocator)
 	// THE height, read back rather than assumed: Shaped.height is the SUM of the
@@ -4951,11 +4953,14 @@ md_walk :: proc(
 	// walk keeps besides prev_below, and both exist for the same reason -- a gap is
 	// a property of a pair, not of a block.
 	after_list := false
-	// The level of the last list item passed (-1: none since the last non-list
-	// content). Leaving a NESTED item closes the <li>s around it, and each one's
-	// bottom padding (m.list_pad) is air Obsidian draws there -- 1.2 px a level at
-	// 16 px (6dr). Padding, not margin, so it ADDS to the gap rather than collapsing.
-	list_level := -1
+	// The containers of the last non-blank block passed. Every list item that block
+	// sat in and the next one does not CLOSES between them, and each closed <li>'s
+	// bottom padding (m.list_pad) is air Obsidian draws there -- 1.2 px an item at
+	// 16 px. Padding, not margin, so it ADDS to the gap rather than collapsing.
+	// Seeded from the context above the entry, so a walk that starts inside an item
+	// still closes it.
+	prev_path := ctx.path
+	prev_ccloses := 0
 	blank_acc := f32(0) // the gaps of the blanks since the last list item (see below)
 	blank_air := f32(0) // gap + height of the blank run just above this block
 	// The last CONTENT kind the walk passed, for the heading pair rule above.
@@ -5084,9 +5089,8 @@ md_walk :: proc(
 		// BATCH 2: the air a blank run above already gave is kept in blank_air; the
 		// collapse that reads it is applied where the gap is first taken, above.
 		if lay.cls.kind != .Blank {
-			to := lay.cls.level if lay.cls.kind == .List else 0
-			if list_level > to {gap += f32(list_level - to) * m.list_pad}
-			list_level = lay.cls.level if lay.cls.kind == .List else -1
+			gap += f32(md_cont_items_closed(prev_path, lay.cls.path, prev_ccloses)) * m.list_pad
+			prev_path, prev_ccloses = lay.cls.path, int(lay.ccloses)
 		}
 		if lay.cls.kind == .List {after_list, blank_acc = true, 0}
 		// Latched AFTER this block's own gap is decided, and skipping .Blank -- see

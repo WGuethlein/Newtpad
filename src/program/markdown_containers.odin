@@ -955,6 +955,11 @@ md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: 
 		if k >= int(np.n) || np.e[k].first || np.e[k].kind != .Callout {closes += 1}
 	}
 	e.ccloses = u8(closes)
+	// The list items inside the closing callouts close first, each with its li
+	// bottom padding, inside the box (md_walk skips them: md_cont_items_closed).
+	cut := md_cont_closing_callout(path, closes)
+	items := 0
+	if cut >= 0 {for i in cut + 1 ..< int(path.n) {if md_cont_is_item(path.e[i].kind) {items += 1}}}
 	// Each callout that closes here ends with its last child's bottom margin (or,
 	// for an outer one, the inner callout's) and then its bottom padding: Obsidian's
 	// p has margin 16 inside the box, and padding stops it collapsing outward. A
@@ -963,11 +968,42 @@ md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: 
 	if closes > 0 {
 		margins := closes
 		if e.cls.ctitle || e.cls.kind == .Blank {margins -= 1}
-		extra := pad * f32(closes) + m.para_below * f32(margins)
+		extra := pad * f32(closes) + m.para_below * f32(margins) + m.list_pad * f32(items)
 		if e.cls.kind == .Blank {e.h = extra} else {e.h += extra}
 		e.ctail = extra
 	}
 	e.multiline = true
+}
+
+// How many list items open on `prev` (a block's path) are closed by the time the
+// block with path `next` starts: every item from the first entry the two do not
+// share (md_cont_shares' rule: same box, and not reopened on `next`'s line) down.
+// md_walk adds one item padding per closed item -- Obsidian's li padding-bottom,
+// which sits below everything the item held, not below its first line.
+//
+// `prev_ccloses` is the previous block's lay.ccloses: items inside a callout that
+// block CLOSED are padded inside the callout's tail (md_cont_finish), so they are
+// not counted again here.
+md_cont_items_closed :: proc(prev, next: Md_Path, prev_ccloses: int = 0) -> int {
+	k := 0
+	for k < int(prev.n) && k < int(next.n) && md_cont_shares(prev, next, k) {k += 1}
+	cut := md_cont_closing_callout(prev, prev_ccloses)
+	n := 0
+	for i in k ..< int(prev.n) {
+		if cut >= 0 && i > cut {break}
+		if md_cont_is_item(prev.e[i].kind) {n += 1}
+	}
+	return n
+}
+
+// The path index of the OUTERMOST callout among the `ccloses` innermost ones (the
+// callouts a block closes), or -1.
+md_cont_closing_callout :: proc(path: Md_Path, ccloses: int) -> int {
+	if ccloses <= 0 {return -1}
+	for k in 0 ..< int(path.n) {
+		if path.e[k].kind == .Callout && md_cont_closes_at(path, k, ccloses) {return k}
+	}
+	return -1
 }
 
 // --- decorations ----------------------------------------------------------------
@@ -1380,7 +1416,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				block_css(&n, b)
 				// The li's padding is the li's, not the p's: Obsidian's p is the text's own
 				// height, inset by it at both edges.
-				n.y, n.h = n.y + b.lpad, max(0, n.h - 2 * b.lpad)
+				n.y, n.h = n.y + b.lpad, max(0, n.h - b.lpad)
 				idx := leaf(&nodes, &stack, n)
 				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
 				runs_into(&nodes, &stack, b.runs)
@@ -1428,7 +1464,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				block_css(&n, b)
 				// The li's padding is the li's, not the p's: Obsidian's p is the text's own
 				// height, inset by it at both edges.
-				n.y, n.h = n.y + b.lpad, max(0, n.h - 2 * b.lpad)
+				n.y, n.h = n.y + b.lpad, max(0, n.h - b.lpad)
 				idx := leaf(&nodes, &stack, n)
 				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
 				runs_into(&nodes, &stack, b.runs)
@@ -1443,6 +1479,10 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 	has := make([]bool, len(nodes), context.temp_allocator)
 	for n, i in nodes {has[i] = n.w > 0 || n.h > 0 || n.tag == "#text"}
 	for i := len(nodes) - 1; i >= 0; i -= 1 {
+		// An li's bottom padding sits below everything it holds (md_walk adds it where
+		// the item closes, as gap): its children are final here, so add it now, before
+		// the li grows its own parent.
+		if nodes[i].tag == "li" && has[i] {nodes[i].h += d.m.list_pad}
 		n := nodes[i]
 		r := [4]f32{n.x, n.y, n.x + n.w, n.y + n.h}
 		if n.tag == "#text" {
