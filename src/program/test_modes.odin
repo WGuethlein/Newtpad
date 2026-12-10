@@ -3829,13 +3829,10 @@ when NEWTPAD_TESTS {
 		first := ""
 		routes_ok := true
 		for k in keys {
-			// Under wrap, Up/Down are NOT compared with the editor: the editor's
-			// eff_next_row steps through next_visual_row WITHOUT the line start,
-			// so its Down ignores the hanging indent its own draw applies and
-			// lands one grid off the row it shows (a pre-existing editor bug,
-			// HANDOFF §6dl). The filter's Up/Down are held to the DRAWN rows
-			// instead, below.
-			if wrap && (k.key == .Up || k.key == .Down) {continue}
+			// Under wrap Up/Down are compared with the editor too, since audit
+			// 07-06's fix (eff_next_row passes the line start, so the editor's
+			// Down steps the rows its draw draws); the filter's are ALSO held to
+			// the drawn rows directly, below.
 			for shift in ([]bool{false, true}) {
 				for s, si in starts {
 					// The anchor: the caret itself, or another offset (a selection).
@@ -47636,6 +47633,59 @@ when NEWTPAD_TESTS {
 				}
 				wi(&bad, distinct_y, "...and they are on two different rows")
 				find_close(&doc)
+			}
+
+			// AUDIT 07-06: DOWN AND THE WHEEL LAND ON THE ROWS THE DRAW DREW.
+			// eff_next_row called next_visual_row without the line start, so it
+			// broke a continuation row at the full measure rather than the measure
+			// minus the hang, and returned a row start the draw never produced. The
+			// audit's probe: 3 of 10 Down presses landed mid-row in indented prose.
+			// Held against visible_next's own walk -- the draw's producer -- for an
+			// indented AND an unindented paragraph, three times over so the walk
+			// crosses line boundaries in both directions of the hang.
+			{
+				fmt.println("-- Down and the wheel step the DRAWN rows (audit 07-06) --")
+				psrc := strings.repeat(src, 3, context.temp_allocator)
+				pdoc := doc_from_content(transmute([]u8)strings.clone(psrc), "p.txt", .UTF8)
+				defer doc_close(&pdoc)
+				pdoc.wrap = true
+				pdoc.view_cols = 40
+				pdoc.top = 0
+				starts := make([dynamic]int, context.temp_allocator)
+				it := visible_begin(&pdoc, &t, 64)
+				for {
+					_, s, _, _, _, _, ok := visible_next(&it)
+					if !ok {break}
+					append(&starts, s)
+				}
+				conts := 0 // continuation rows of an indented line: where the bug lived
+				for s in starts {
+					if ls := base.pt_line_start(&pdoc.pt, s); ls < s && psrc[ls] == ' ' {conts += 1}
+				}
+				wi(&bad, len(starts) >= 12 && conts >= 6, fmt.tprintf("fixture: %d drawn rows, %d of them continuations of an indented line", len(starts), conts))
+				N :: 12
+				pdoc.cursor, pdoc.anchor = 0, 0
+				down_ok, first_bad := 0, -1
+				for k in 1 ..= N {
+					doc_cursor_down(&pdoc, &t, false)
+					if k < len(starts) && pdoc.cursor == starts[k] {
+						down_ok += 1
+					} else if first_bad < 0 {
+						first_bad = k
+					}
+				}
+				wi(&bad, down_ok == N, fmt.tprintf("Down x%d from column 0 lands on each drawn row's start (%d of %d; first miss at press %d)", N, down_ok, N, first_bad))
+				pdoc.top = 0
+				wheel_ok, wfirst := 0, -1
+				for k in 1 ..= N {
+					doc_scroll(&pdoc, &t, 1, 3)
+					if k < len(starts) && pdoc.top == starts[k] {
+						wheel_ok += 1
+					} else if wfirst < 0 {
+						wfirst = k
+					}
+				}
+				wi(&bad, wheel_ok == N, fmt.tprintf("the wheel, one row a notch x%d, tops the view on each drawn row (%d of %d; first miss at notch %d)", N, wheel_ok, N, wfirst))
 			}
 
 			return mode_done("wrapindenttest", bad)

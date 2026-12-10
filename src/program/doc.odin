@@ -955,15 +955,16 @@ prev_visual_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int) -> int {
 	if ls < p { // p is mid logical line: the segment just before it
 		s := ls
 		for {
-			ns, _ := next_visual_row(doc, t, s, cols)
+			ns, _ := next_visual_row(doc, t, s, cols, ls)
 			if ns >= p {return s}
 			s = ns
 		}
 	}
 	// p is a logical line start: last segment of the previous logical line
-	s := base.pt_prev_line_start(&doc.pt, p)
+	pls := base.pt_prev_line_start(&doc.pt, p)
+	s := pls
 	for {
-		e, le := wrap_row_end(doc, t, s, cols)
+		e, le := wrap_row_end(doc, t, s, cols, pls)
 		if le {return s}
 		s = e
 	}
@@ -978,9 +979,16 @@ prev_visual_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int) -> int {
 
 // Next visual row start, wrap-aware. `ok` is false when `p`'s row was the last —
 // see next_row_start_capped for why that is distinct from "starts at length".
+//
+// WITH THE LINE START, as the draw passes it (visible_next's it.line_st, which is
+// eff_wrap_at's answer for the first row). Without it wrap_row_end cannot tell a
+// continuation row from a first one, breaks it at the full width instead of the
+// width minus the hanging indent, and returns a row start the draw never drew:
+// Down and the wheel then landed mid-row in indented prose (audit 07-06; 3 of 10
+// Down presses in its probe). The filter view's walk always passed it.
 eff_next_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int) -> (start: int, ok: bool) {
-	if wrap, _ := eff_wrap_at(doc, t, p); wrap {
-		return next_visual_row(doc, t, p, cols)
+	if wrap, ls := eff_wrap_at(doc, t, p); wrap {
+		return next_visual_row(doc, t, p, cols, ls)
 	}
 	return next_row_start_capped(doc, p)
 }
