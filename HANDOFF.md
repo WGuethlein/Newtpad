@@ -10022,7 +10022,7 @@ its body, nor a misspelling more than two edits away that does not end in `test`
 frame hit-tests against, takes every headless mode off the owner's real clipboard, and puts the
 driver behind an MCP server. Usage: `tools/drive/README.md`. All of it is `when NEWTPAD_TESTS`;
 the release exe is the same size before and after: 1,540,608 bytes at the old merge-base, and
-**1,561,600 bytes on `main` (4466cdf) and on this branch rebased onto it**, both built from a
+**1,640,960 bytes on `main` (7321932) and on this branch rebased onto it**, both built from a
 same-length scratch path (Odin embeds source paths for its panic locations, so a build from a
 longer directory name is 512 bytes bigger and looks like a product change when it is not).
 `drawcount`'s 22 lines are identical between the two.
@@ -10182,6 +10182,14 @@ two-argument modes), **0 red, 0 FAIL lines**. The counter moved 0 across every o
 headless-mode steps and 120 across the 686 s selftest step; each selftest group run alone (t2,
 refuse, t3, sinks, clock, second, mcp) moved it 0, and a 45 s idle sample straight afterwards moved
 it 20 — so the selftest figure is the machine, not the driver.
+
+**Sweep after the review fixes, rebased onto 7321932:** 133 rows in **345 s** (was ~800 s, almost
+all of it the seam test) — 115 ok, 17 no-verdict, **1 red: `tablesorttest`**, on its timing ratio
+`2 keys cost under 1.80x one key (2.12x)`. That check is flaky on `main` too: three runs each gave
+1.81 / 1.64 / 1.87 on this branch and 1.84 / 1.65 / 1.71 on 7321932 (one FAIL on main). It is a
+wall-clock ratio on a debug build and wants headroom or a release-build gate, not this branch. The
+selftest step (fast seam subset + MCP smoke) took 216 s, all ok; the clipboard counter moved 0
+across every step.
 
 ### MCP server
 
