@@ -2628,6 +2628,11 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	// done colour (md_task_prose_style returns Md_Done), and muting it again is
 	// Finding 1's double mute.
 	own := run.code || run.ital || run.link || run.bold || run.strike
+	// Emphasis inside a done item is the done colour itself: Obsidian's
+	// --checklist-done-color covers `strong`, `em` and `del` there (task-in-quote
+	// reference: 179 on bold and struck runs under Obsidian Dark), so only code
+	// and links keep a role of their own to mute.
+	if mute > 0 && !run.code && !run.link {return base_col}
 	if mute > 0 && own {col = md_mute(col, mute)}
 	return col
 }
@@ -2649,6 +2654,11 @@ Md_Palette :: struct {
 	box_border:  [4]f32, // --checkbox-border-color
 	box_fill:    [4]f32, // --checkbox-color
 	box_tick:    [4]f32, // --checkbox-marker-color
+	// Batch 2's containers and Obsidian syntax.
+	guide:       [4]f32, // --indentation-guide-color (list indent guides)
+	mark_bg:     [4]f32, // --text-highlight-bg (==highlight==)
+	tag_bg:      [4]f32, // --tag-background (#tag pill)
+	callout:     [Color_Role][4]f32, // --callout-* by family: index with MD_CALLOUT_ROLE
 }
 
 md_palette :: proc() -> Md_Palette {
@@ -2663,6 +2673,10 @@ md_palette :: proc() -> Md_Palette {
 		box_border  = g_theme[.Text_Muted],
 		box_fill    = g_theme[.Accent],
 		box_tick    = g_theme[.Bg_Base],
+		guide       = g_theme[.Md_Rule],
+		mark_bg     = g_theme[.Find_Match_Bg],
+		tag_bg      = g_theme[.Accent_Wash],
+		callout     = g_theme,
 	}
 }
 
@@ -5745,8 +5759,7 @@ md_table_row_index :: proc(doc: ^Document, table_start, row: int) -> int {
 //
 // §10 made the same call for the grid ("column rules are gone, table_zebra
 // carries the eye instead") and this is that rule in the preview, which is what
-// §9.2 item 6 asks for.
-@(private = "file")
+// §9.2 item 6 asks for. Package-visible: the container dump reports the band too.
 md_zebra_row :: proc(trow: int) -> bool {
 	if trow < 2 {return false} // 0 header, 1 separator
 	return (trow - 2) % 2 == 1

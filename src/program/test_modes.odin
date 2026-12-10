@@ -41144,6 +41144,14 @@ if __name__ == "__main__":
 			// is the seam the "every role differs" rule below is expressed through,
 			// and a future deliberately-shared role needs somewhere to say so.
 			is_shared_role :: proc(role: Color_Role) -> (shared: bool, reason: string) {
+				// The callout families (batch 2): a callout type's colour is its
+				// IDENTITY (a warning is orange), drawn on a 10% wash of itself, so
+				// Dark and Light keep the one value batch 2 drew under both. Only the
+				// Obsidian themes, which match Obsidian's per-theme palettes, differ.
+				#partial switch role {
+				case .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey:
+					return true, "a callout type's identity colour, drawn on its own wash"
+				}
 				return false, ""
 			}
 

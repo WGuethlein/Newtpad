@@ -134,24 +134,24 @@ MD_CALLOUT_NAMES := [?]struct {
 	{"cite", .Quote},
 }
 
-// Obsidian's --callout-* colours (app.css, default theme; the dark and light
-// values are the same RGB triples). These are the TYPE's identity, not a theme
-// role, which is why they are data here; the Obsidian themes (batch 4) may move
-// them into Color_Role later.
-MD_CALLOUT_RGB := [Md_Callout][3]u8 {
-	.Note     = {2, 122, 255},
-	.Abstract = {83, 223, 221},
-	.Info     = {2, 122, 255},
-	.Todo     = {2, 122, 255},
-	.Tip      = {83, 223, 221},
-	.Success  = {68, 207, 110},
-	.Question = {233, 151, 63},
-	.Warning  = {233, 151, 63},
-	.Failure  = {251, 70, 76},
-	.Danger   = {251, 70, 76},
-	.Bug      = {251, 70, 76},
-	.Example  = {168, 130, 255},
-	.Quote    = {158, 158, 158},
+// Obsidian's --callout-* colours, as the theme role of each type's colour family
+// (theme.odin, Md_Callout_*). The Obsidian themes state Obsidian's values per
+// theme (they differ between dark and light); Dark and Light derive the values
+// batch 2 drew, so they do not change.
+MD_CALLOUT_ROLE := [Md_Callout]Color_Role {
+	.Note     = .Md_Callout_Blue,
+	.Abstract = .Md_Callout_Cyan,
+	.Info     = .Md_Callout_Blue,
+	.Todo     = .Md_Callout_Blue,
+	.Tip      = .Md_Callout_Cyan,
+	.Success  = .Md_Callout_Green,
+	.Question = .Md_Callout_Orange,
+	.Warning  = .Md_Callout_Orange,
+	.Failure  = .Md_Callout_Red,
+	.Danger   = .Md_Callout_Red,
+	.Bug      = .Md_Callout_Red,
+	.Example  = .Md_Callout_Purple,
+	.Quote    = .Md_Callout_Grey,
 }
 
 // THE ICON DECISION. Obsidian draws a Lucide SVG per type; Newtpad has no SVG
@@ -177,8 +177,8 @@ MD_CALLOUT_ICON := [Md_Callout]string {
 }
 
 md_callout_color :: proc(k: Md_Callout, a: f32 = 1) -> [4]f32 {
-	c := MD_CALLOUT_RGB[k]
-	return {f32(c[0]) / 255, f32(c[1]) / 255, f32(c[2]) / 255, a}
+	c := md_palette().callout[MD_CALLOUT_ROLE[k]]
+	return {c[0], c[1], c[2], a}
 }
 
 // `[!type]`, an optional fold marker, then the title. `s` is the text after the
@@ -993,24 +993,24 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 	// Inline backgrounds: a highlight's band and a tag's pill, from the same span
 	// boxes the draw and the link hit-test read. A box below the admitted height
 	// is on a line the pane refused, so it gets no background either.
+	pal := md_palette()
 	ox := md_block_origin(lay, cx)
 	for b in lay.boxes {
 		if b.span < 0 || b.span >= len(lay.spans) || b.y + b.h > h + 0.5 {continue}
 		st := lay.spans[b.span].style
 		if .Highlight in st {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x, y + b.y}, size = {b.w, b.h}, color = {1, 208.0 / 255, 0, 0.4}}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x, y + b.y}, size = {b.w, b.h}, color = pal.mark_bg}})
 		}
 		if .Tag in st {
-			a := g_theme[.Accent]
 			padx := md_scale(m.s, 0.57) // 9.1 px at 16
 			r := b.h * 0.5
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x - padx, y + b.y}, size = {b.w + 2 * padx, b.h}, color = {a[0], a[1], a[2], 0.1}, radius = {r, r, r, r}}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x - padx, y + b.y}, size = {b.w + 2 * padx, b.h}, color = pal.tag_bg, radius = {r, r, r, r}}})
 		}
 	}
 	if lay.cls.fnote > 0 {
 		if !lay.in_ctx.fndef {
 			// The section's rule, in the middle of the 66 px above the first item.
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, y - md_scale(m.s, 2.125)}, size = {x1 - cx, sx(2)}, color = g_theme[.Md_Rule]}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, y - md_scale(m.s, 2.125)}, size = {x1 - cx, sx(2)}, color = pal.rule}})
 		}
 		if len(lay.sh.line_boxes) > 0 {
 			lb := lay.sh.line_boxes[0]
@@ -1032,7 +1032,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 		x := cx + xs[k]
 		switch e.kind {
 		case .Quote:
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {max(m.quote_bar_w, 2), bot - top}, color = g_theme[.Accent]}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {max(m.quote_bar_w, 2), bot - top}, color = pal.quote_bar}})
 		case .Callout:
 			kind := Md_Callout(e.mark)
 			r := sx(4)
@@ -1058,7 +1058,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 			// At the ancestor's bullet: its content x less Obsidian's 0.8em hang, plus
 			// half a bullet dot.
 			gx := cx + md_cont_item_x(m, path, k) - m.list_hang + sx(3)
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {gx, top}, size = {max(hairline(), 1), bot - top}, color = g_theme[.Md_Rule]}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {gx, top}, size = {max(hairline(), 1), bot - top}, color = pal.guide}})
 		case .None:
 		}
 	}
@@ -1174,7 +1174,9 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			depth := len(stack)
 			for st in MD_DUMP_INLINE_ORDER {
 				if st not_in r.style {continue}
-				push(nodes, stack, MD_DUMP_INLINE_TAG[st], MD_DUMP_INLINE_CLS[st], 7)
+				el := push(nodes, stack, MD_DUMP_INLINE_TAG[st], MD_DUMP_INLINE_CLS[st], 7)
+				// md_block_draw's own condition for the chip: code, not inside a link.
+				if st == .Code && .Link not_in r.style {nodes[el].deco, nodes[el].bg = true, md_palette().code_bg}
 				if st == .Sup {push(nodes, stack, "a", "footnote-link", 7)} // <sup><a>[n]</a></sup>
 			}
 			// A plain run inherits the enclosing element's asked-for weight (a heading's),
@@ -1192,6 +1194,8 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		return f.role == role && f.entry.kind == e.kind && f.entry.col == e.col && f.entry.mark == e.mark
 	}
 
+	pal := md_palette()
+	trow := 0 // the row index within the open table, separator included (md_zebra_row's)
 	pending_blank := false
 	for b in d.blocks {
 		if b.kind == .Blank {
@@ -1214,7 +1218,8 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 					continue
 				}
 				pop_to(&stack, fi)
-				push(&nodes, &stack, "blockquote", "", 2, e)
+				q := push(&nodes, &stack, "blockquote", "", 2, e)
+				nodes[q].deco, nodes[q].border = true, pal.quote_bar
 				fi += 1
 			case .Callout:
 				if !e.first && fi + 1 < len(stack) && same(stack[fi], e, 3) && stack[fi + 1].role == 4 {
@@ -1298,11 +1303,13 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		case .Fence_Open:
 			pre := push(&nodes, &stack, "pre", "", 5)
 			nodes[pre].x, nodes[pre].y, nodes[pre].w, nodes[pre].h = d.cx + content, b.y, d.column - content - outer_rpad, b.h
+			nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
 			push(&nodes, &stack, "code", "", 6)
 		case .Fence_Body, .Fence_Close:
 			if len(stack) == 0 || stack[len(stack) - 1].role != 6 {
 				pre := push(&nodes, &stack, "pre", "", 5)
 				nodes[pre].x, nodes[pre].y, nodes[pre].w = d.cx + content, b.y, d.column - content - outer_rpad
+				nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
 				push(&nodes, &stack, "code", "", 6)
 			}
 			pre := stack[len(stack) - 2].node
@@ -1312,7 +1319,10 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		case .Table:
 			if len(stack) == 0 || stack[len(stack) - 1].role != 9 {
 				push(&nodes, &stack, "table", "", 9)
+				trow = 0
 			}
+			row := trow
+			trow += 1
 			if b.is_sep {continue}
 			tdepth := len(stack)
 			tr := push(&nodes, &stack, "tr", "", 10)
@@ -1325,6 +1335,14 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				cell := push(&nodes, &stack, "th" if b.tbl_first else "td", "", 10)
 				block_css(&nodes[cell], b)
 				nodes[cell].x, nodes[cell].w = b.x + c.x, c.w
+				// md_block_draw's table quads: rules on every cell, the header fill on
+				// the first row, the band on md_zebra_row's rows, nothing elsewhere.
+				nodes[cell].deco, nodes[cell].border = true, pal.table_rule
+				if b.tbl_first {
+					nodes[cell].bg = pal.table_head
+				} else if md_zebra_row(row) {
+					nodes[cell].bg = pal.table_zebra
+				}
 				span := Cell{b.x + c.x, b.x + c.x + c.w}
 				in_cell :: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box {
 					s := (^Cell)(data)
@@ -1340,6 +1358,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			n := Md_Dump_Node{tag = "hr"}
 			block_css(&n, b)
 			n.x, n.w = d.cx + content, d.column - content - outer_rpad
+			n.deco, n.border = true, pal.rule
 			leaf(&nodes, &stack, n)
 		case .Front_Matter:
 			n := Md_Dump_Node{tag = "div", cls = "metadata-container"}
@@ -1352,6 +1371,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				if !fn_open {
 					hr := Md_Dump_Node{tag = "hr"}
 					hr.x, hr.y, hr.w, hr.h = d.cx, b.y - md_scale(d.m.s, 2.125), d.column, sx(2)
+					hr.deco, hr.border = true, pal.rule
 					leaf(&nodes, &stack, hr)
 					push(&nodes, &stack, "ol", "", 0, Md_Container{kind = .Ordered, mark = 'f'})
 				}
@@ -1391,6 +1411,16 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			if b.marker[2] > 0 && (!in_loose || b.task) {
 				mk := Md_Dump_Node{tag = "input" if b.task else "span", cls = "task-list-item-checkbox" if b.task else "list-bullet"}
 				mk.x, mk.y, mk.w, mk.h = b.marker[0], b.marker[1], b.marker[2], b.marker[3]
+				// md_block_draw's marker colours: a done box filled with its tick
+				// knocked out, an open box outlined, a bullet or number as text.
+				mk.deco = true
+				if !b.task {
+					mk.fg = pal.marker
+				} else if b.done {
+					mk.border, mk.bg, mk.tick = pal.box_fill, pal.box_fill, pal.box_tick
+				} else {
+					mk.border = pal.box_border
+				}
 				leaf(&nodes, &stack, mk)
 			}
 			if in_loose {
@@ -1588,16 +1618,16 @@ md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
 	if run.tag {
 		d.style += {.Tag}
 		d.px = md_scale(m.s, 0.875)
-		d.color = g_theme[.Accent]
+		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
 	}
 	if run.wiki {
 		d.style += {.Wiki}
-		d.color = g_theme[.Accent]
+		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
 	}
 	if run.sup {
 		d.style += {.Sup}
 		d.px = md_scale(m.s, 0.8333)
-		d.color = g_theme[.Accent]
+		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
 	}
 }
 
