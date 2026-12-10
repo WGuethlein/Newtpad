@@ -821,6 +821,14 @@ MD_CALLOUT_PAD :: 12
 MD_CALLOUT_ICON_W :: 18
 MD_CALLOUT_ICON_GAP :: 4
 
+// The first footnote li's top padding (0.075 em of its 14 px: 1.05 px at 16), which
+// sits between the section's rule and the first definition's text.
+md_fn_lpad :: proc(m: ^Md_Metrics) -> f32 {return m.s * 0.065625}
+
+// How far above the first definition's top the section's rule is drawn: the 32 px
+// below the rule plus that padding. One producer for the draw and the dump.
+md_fn_rule_dy :: proc(m: ^Md_Metrics) -> f32 {return md_scale(m.s, 2.125) + md_fn_lpad(m)}
+
 // THE HOOK after md_layout_build's kind switch: indent, marker and wrap width from
 // the path. Returns how much the right edge moves in (a callout's padding).
 md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead, px: ^f32) -> (rin: f32) {
@@ -832,7 +840,7 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead,
 		px^ = md_scale(m.s, 0.875)
 		lead^ = md_scale(m.s, 1.3125)
 		e.indent = m.s * 1.4125
-		e.above = 0 if e.in_ctx.fndef else md_scale(m.s, 4.125)
+		e.above = 0 if e.in_ctx.fndef else md_scale(m.s, 4.125) + md_fn_lpad(m)
 		e.below = m.s * 0.13
 		return 0
 	}
@@ -1252,7 +1260,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 	if lay.cls.fnote > 0 {
 		if !lay.in_ctx.fndef {
 			// The section's rule, in the middle of the 66 px above the first item.
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, y - md_scale(m.s, 2.125)}, size = {x1 - cx, sx(2)}, color = pal.rule}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, y - md_fn_rule_dy(m)}, size = {x1 - cx, sx(2)}, color = pal.rule}})
 		}
 		if len(lay.sh.line_boxes) > 0 {
 			lb := lay.sh.line_boxes[0]
@@ -1638,7 +1646,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				// the comparer, so it is not emitted).
 				if !fn_open {
 					hr := Md_Dump_Node{tag = "hr"}
-					hr.x, hr.y, hr.w, hr.h = d.cx, b.y - md_scale(d.m.s, 2.125), d.column, sx(2)
+					hr.x, hr.y, hr.w, hr.h = d.cx, b.y - md_fn_rule_dy(&d.m), d.column, sx(2)
 					hr.deco, hr.border = true, pal.rule
 					leaf(&nodes, &stack, hr)
 					push(&nodes, &stack, "ol", "", 0, Md_Container{kind = .Ordered, mark = 'f'})
