@@ -10082,7 +10082,9 @@ its body, nor a misspelling more than two edits away that does not end in `test`
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
     `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a
-    second process through the merge: 06-01/06-03/06-06/06-09, §6dj)
+    second process through the merge: 06-01/06-03/06-06/06-09, §6dj), `srctest` (the block-read
+    file source, not yet used by documents: its cache, no handle while idle, identity on every
+    open, hard/Frozen, holds, a worker beside the main thread; spawns `fsmutate`; ~7 s, §6dn)
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
     `newtpad <mode>; echo $LASTEXITCODE` is a real check. **Run `modeguardtest` in every sweep** — it
@@ -10120,10 +10122,12 @@ its body, nor a misspelling more than two edits away that does not end in `test`
     `--purgeprobe` re-measures that claim. Both are bare-safe: no arguments prints usage.
   - **Lock matrix (block-read spec §8, T1, 2026-12-09).** `lockprobe [dir]` is a **measurement**
     (exits 0, exempt): for each holder {none, `file_open_readonly`'s mapping, a plain
-    share-all handle, a share-0 control} it spawns this exe's `fsmutate` per operation through
+    share-all handle, a share-0 control, a `File_Source` left idle past its idle close, a
+    `File_Source` held by a job (§6dn)} it spawns this exe's `fsmutate` per operation through
     `plat.process_run_wait` and prints the exit-code matrix, then harness self-checks that print
     `FAIL` when the harness itself is broken (control row must refuse everything, the mapping must
-    be real, a hung child must be killed). Dir defaults under `%TEMP%`; ~8 s.
+    be real, the idle source must hold no handle and the held one must, a hung child must be
+    killed). Dir defaults under `%TEMP%`; ~18 s.
     `fsmutate <op> <path> [arg]` is the **helper** it spawns: one raw-Win32 operation, exit 0 or
     the Win32 error, through `mode_done_code` (which `modeguardtest` accepts as the shared exit).
     Bare, it prints usage and the op list and exits 0. Two ops take a source file as `arg` and are
