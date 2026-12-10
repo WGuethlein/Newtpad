@@ -157,6 +157,7 @@ def normalise(dump):
             elif k.tag in BLOCK_LEAF or k.tag in CONTAINER or k.tag == "li" or k.tag == "div":
                 continue  # nested blocks are their own leaves
             else:
+                leaf.extra.setdefault("inline", []).append(k)
                 st = set(styles)
                 code = INLINE.get(k.tag, "")
                 if k.tag == "a" and k.has("tag"):
@@ -296,7 +297,94 @@ def first_style(leaf):
     return "", leaf.node.css, leaf.node.font, leaf.node.role
 
 
-def compare(ref, npd, fixture="?", colours=True):
+RGB = re.compile(r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)")
+TOL_RGB = 1  # per 8-bit channel: Newtpad's f32 roles round to the nearest step
+
+
+def parse_rgb(s, page=None):
+    """(r, g, b) of a CSS colour; a fully transparent one is the PAGE it shows
+    (Obsidian's `transparent` header or zebra is the page colour on screen)."""
+    m = RGB.match(str(s or ""))
+    if not m:
+        return None
+    if m.group(4) is not None and float(m.group(4)) == 0:
+        return parse_rgb(page) if page else None
+    return tuple(round(float(m.group(i))) for i in (1, 2, 3))
+
+
+def same_rgb(a, b):
+    return a is not None and b is not None and all(abs(x - y) <= TOL_RGB for x, y in zip(a, b))
+
+
+def ancestor(n, tag):
+    p = n.parent
+    while p is not None:
+        if p.tag == tag:
+            return p
+        p = p.parent
+    return None
+
+
+def decorations(leaf, vars_):
+    """The non-text colours a leaf is drawn with, as {name: (r,g,b)} -- each one
+    an element's computed colour in the reference and the md_palette() field the
+    preview painted it from in a Newtpad dump (6dt). Variables stand in where the
+    reference has no element: a ::marker and a checkbox's tick are pseudo-content."""
+    page = vars_.get("--background-primary")
+    out = {}
+
+    def put(name, css_val):
+        c = parse_rgb(css_val, page)
+        if c is not None:
+            out[name] = c
+
+    n = leaf.node
+    css = n.css or {}
+    if leaf.tag == "pre":
+        put("bg", css.get("background-color"))
+    if leaf.tag == "hr":
+        put("border", css.get("border-left-color"))
+    q = ancestor(n, "blockquote")
+    if q is not None and leaf.tag != "div.callout-title" and "callout" not in leaf.path:
+        put("quote-bar", (q.css or {}).get("border-left-color"))
+    if leaf.tag == "table":
+        for r, row in enumerate(leaf.extra.get("rows", [])):
+            for tag, _, cl in row:
+                cc = cl.node.css or {}
+                put("cell-border", cc.get("border-left-color"))
+                # The header fill, and the alternate-row fill on the second body
+                # row (the first one Obsidian or Newtpad could band).
+                if tag == "th":
+                    put("head-bg", cc.get("background-color") or "rgba(0, 0, 0, 0)")
+                elif r == 2:
+                    put("zebra-bg", cc.get("background-color") or "rgba(0, 0, 0, 0)")
+    for k in leaf.extra.get("inline", []) if leaf.tag != "pre" else []:
+        if k.tag == "code" and "code-bg" not in out:
+            put("code-bg", (k.css or {}).get("background-color"))
+    if leaf.tag == "li":
+        box = next((k for k in n.kids if k.tag == "input"), None)
+        if box is not None:
+            bc = box.css or {}
+            put("box-border", bc.get("border-left-color"))
+            put("box-fill", bc.get("background-color") or "rgba(0, 0, 0, 0)")
+            if leaf.extra.get("task") == "checked":
+                # The tick is a ::after mask in --checkbox-marker-color, which the
+                # references' head.vars predate; it is --background-primary in both
+                # stock themes (read over CDP from 1.12.7, HANDOFF 6dt).
+                put("box-tick", bc.get("--tick") or vars_.get("--checkbox-marker-color") or page)
+        elif leaf.extra.get("marker") in ("bullet", "number"):
+            mk = next((k for k in n.kids if k.tag == "span" and k.has("list-bullet")), None)
+            mc = (mk.css or {}).get("color") if mk is not None and mk.css else None
+            put("marker", mc or vars_.get("--list-marker-color"))
+    return out
+
+
+def compare(ref, npd, fixture="?", colours=True, exact=False):
+    """`exact`: compare colours as VALUES (rgb within TOL_RGB) rather than roles --
+    the mode for a Newtpad dump taken under the Obsidian theme matching the
+    reference (6dt), where the preview must draw Obsidian's own colours. It also
+    compares the decorations (code and table backgrounds, rules, the quote bar,
+    list markers, the checkbox), which a role comparison cannot express."""
     obs = normalise(ref)
     new = normalise(npd)
     vars_ = (ref.get("head") or {}).get("vars") or {}
@@ -385,6 +473,20 @@ def compare(ref, npd, fixture="?", colours=True):
         # --- style ---
         ost, ocss, ofont, _ = first_style(o)
         nst, ncss, nfont, nrole = first_style(n)
+        if colours and exact:
+            # Decorations first: hr and table leaves have no text style to compare.
+            page = vars_.get("--background-primary")
+            od, nd = decorations(o, vars_), decorations(n, vars_)
+            for name in sorted(od):
+                if name not in nd:
+                    add("style", bid, name, "rgb%s" % (od[name],), "none", 30)
+                elif not same_rgb(od[name], nd[name]):
+                    add("style", bid, name, "rgb%s" % (od[name],), "rgb%s" % (nd[name],), 30)
+            for name in sorted(set(nd) - set(od)):
+                # A decoration Newtpad paints that the reference does not have, unless
+                # it is painted in the page colour (an invisible fill).
+                if not same_rgb(nd[name], parse_rgb(page)):
+                    add("style", bid, name, "none", "rgb%s" % (nd[name],), 30)
         if o.tag in ("hr", "table", "div.metadata-container"):
             continue
         if ofont and nfont and ofont != nfont:
@@ -398,7 +500,23 @@ def compare(ref, npd, fixture="?", colours=True):
         olh, nlh = px(ocss.get("line-height")), px(ncss.get("line-height"))
         if olh is not None and nlh is not None and abs(olh - nlh) > TOL_LH:
             add("style", bid, "line-height", olh, nlh, abs(olh - nlh))
-        if colours:
+        if colours and exact:
+            page = vars_.get("--background-primary")
+            oc, nc = parse_rgb(ocss.get("color"), page), parse_rgb(ncss.get("color"), page)
+            if oc is not None and not same_rgb(oc, nc):
+                add("style", bid, "color", "rgb%s" % (oc,), "rgb%s" % (nc,) if nc else ncss.get("color"), 30)
+            # Inline runs: each text run's colour, where the run structure matches.
+            orr3 = [r for r in o.runs if r[1].strip()]
+            nrr3 = [r for r in n.runs if r[1].strip()]
+            if len(orr3) == len(nrr3):
+                for k, (a, b) in enumerate(zip(orr3, nrr3)):
+                    if k == 0 or a[0] != b[0]:
+                        continue
+                    ac = parse_rgb((a[2] or {}).get("color"), page)
+                    bc = parse_rgb((b[2] or {}).get("color"), page)
+                    if ac is not None and bc is not None and not same_rgb(ac, bc):
+                        add("style", bid, "run%d-color" % k, "rgb%s" % (ac,), "rgb%s" % (bc,), 20)
+        elif colours:
             cands = [r for r in color_roles(ocss.get("color"), vars_) if r in ROLE_MAP]
             nroles = set(nrole.split("|")) if nrole else set()
             if cands and nroles and not any(nroles & ROLE_MAP[r] for r in cands):
@@ -446,12 +564,12 @@ def selftest(ref_path):
     base = load(ref_path)
     bad = 0
 
-    def check(label, mutate, kind, field):
+    def check(label, mutate, kind, field, exact=False):
         nonlocal bad
         d = copy.deepcopy(base)
         if mutate:
             mutate(d)
-        ds = compare(base, d, "selftest")
+        ds = compare(base, d, "selftest", exact=exact)
         hit = [x for x in ds if x["kind"] == kind and (field is None or x["field"] == field)]
         ok = bool(hit) if mutate else not ds
         print("  %-4s %s -> %s" % ("ok" if ok else "FAIL", label,
@@ -534,6 +652,21 @@ def selftest(ref_path):
     check("everything from the first pre down 3px", lambda d: regap(d, "pre"), "geometry", "gap-above")
     check("first two-line p made one line", lambda d: unbreak(d, "p"), "lines", "count")
     check("a done task un-checked", lambda d: untask(d, "li"), "structure", "task")
+
+    # Exact colours (6dt): one channel off by 2 on one element's property.
+    def nudge(d, tag, prop):
+        i = first(d, tag)
+        n = nodes(d)[i]
+        c = parse_rgb(n["css"][prop])
+        n["css"] = dict(n["css"], **{prop: "rgb(%d, %d, %d)" % (c[0], c[1], min(255, c[2] + 2) if c[2] < 254 else c[2] - 2)})
+        for k in nodes(d)[i + 1:subtree_end(d, i)]:
+            if k["tag"] == "#text" and prop == "color" and k.get("css"):
+                k["css"] = dict(k["css"], color=n["css"]["color"])
+    check("exact: identical", None, None, None, exact=True)
+    check("exact: the first p's text colour +2 blue", lambda d: nudge(d, "p", "color"), "style", "color", exact=True)
+    check("exact: the first pre's background +2 blue", lambda d: nudge(d, "pre", "background-color"), "style", "bg", exact=True)
+    check("exact: the first blockquote's bar +2 blue", lambda d: nudge(d, "blockquote", "border-left-color"), "style",
+          "quote-bar", exact=True)
     return bad
 
 

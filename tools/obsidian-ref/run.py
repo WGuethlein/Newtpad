@@ -45,25 +45,41 @@ def write_dump(path, dump):
         f.write("\n]}\n")
 
 
-def newtpad_dump(fixture_path, width, column_cell):
+# The Obsidian theme each reference config is compared under (6dt). Structure,
+# geometry and typography are theme-independent; colours are compared as VALUES,
+# so they must be drawn by the theme that carries Obsidian's palette.
+THEMES = {"dark-r700": "Obsidian Dark", "light-r700": "Obsidian Light"}
+CONFIGS = ["dark-r700", "light-r700"]
+
+
+def newtpad_dump(fixture_path, width, column_cell, theme):
     # A stopped instance can still hold its scratch session directory for a moment,
-    # and `fresh=True` deletes it: WinError 32 on the next start. Retry that, only.
+    # and wiping it then fails: WinError 32 on the next start. Retry that, only.
     for attempt in range(4):
         try:
-            return newtpad_dump_once(fixture_path, width, column_cell)
+            return newtpad_dump_once(fixture_path, width, column_cell, theme)
         except OSError as e:
             if getattr(e, "winerror", None) != 32 or attempt == 3:
                 raise
             time.sleep(0.5 * (attempt + 1))
 
 
-def newtpad_dump_once(fixture_path, width, column_cell):
+def newtpad_dump_once(fixture_path, width, column_cell, theme):
+    import shutil
     import newtpad_drive as nd
     try:
         nd.stop(NS, kill=True)
     except Exception:
         pass
-    nd.start(NS, [fixture_path], hidden=True, size="%d,%d" % (width, WIN_H), fresh=True, idle_exit=120)
+    # A fresh session holding only the theme: settings.txt is read at startup, so
+    # the instance draws its first frame in the theme rather than switching to it.
+    session = os.path.join(nd._inst_dir(NS), "session")
+    if os.path.isdir(session):
+        shutil.rmtree(session)
+    os.makedirs(session)
+    with open(os.path.join(session, "settings.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("newtpad-settings 1\ntheme_name %s\n" % theme)
+    nd.start(NS, [fixture_path], hidden=True, size="%d,%d" % (width, WIN_H), session=session, idle_exit=120)
     try:
         r = nd.send(NS, "key", chord="ctrl+m")
         if not r.get("ok"):
@@ -101,7 +117,8 @@ def construct(block):
 
 def summary():
     rows = json.load(open(LEDGER, encoding="utf-8"))
-    for title, keyf in (("kind", lambda r: r["kind"]), ("construct", lambda r: construct(r["block"])),
+    for title, keyf in (("config", lambda r: r["config"]), ("kind", lambda r: r["kind"]),
+                        ("construct", lambda r: construct(r["block"])),
                         ("class", lambda r: r["class"]), ("task", lambda r: r["task"])):
         c = {}
         for r in rows:
@@ -114,7 +131,7 @@ def summary():
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
-    ap.add_argument("--config", default="dark-r700")
+    ap.add_argument("--config", default=",".join(CONFIGS), help="comma list; each runs under THEMES[config]")
     ap.add_argument("--out", default=os.path.join(os.environ.get("TEMP", "."), "newtpad-" + NS))
     ap.add_argument("--write-ledger", action="store_true")
     ap.add_argument("--from-dumps", default="", help="compare saved Newtpad dumps in DIR instead of driving")
@@ -123,13 +140,20 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.summary:
         return summary()
-    # The comparer's own sabotage suite first: a comparer that cannot fail would
-    # pass every fixture below.
-    if compare.selftest(os.path.join(HERE, "ref", a.config, "structure.json")):
-        print("FAIL compare.py selftest")
-        return 1
+    rc = 0
+    for cfg in a.config.split(","):
+        # The comparer's own sabotage suite first: a comparer that cannot fail would
+        # pass every fixture below.
+        if compare.selftest(os.path.join(HERE, "ref", cfg, "structure.json")):
+            print("FAIL compare.py selftest (%s)" % cfg)
+            return 1
+        rc |= run_config(a, cfg)
+    return rc
 
-    refdir = os.path.join(HERE, "ref", a.config)
+
+def run_config(a, config):
+    theme = THEMES[config]
+    refdir = os.path.join(HERE, "ref", config)
     fixdir = os.path.join(HERE, "fixtures")
     names = sorted(f[:-5] for f in os.listdir(refdir) if f.endswith(".json"))
     if a.only:
@@ -143,26 +167,36 @@ def main(argv=None):
     errors = []
     for name in names:
         ref = compare.load(os.path.join(refdir, name + ".json"))
-        dpath = os.path.join(a.from_dumps or a.out, "npad", a.config, name + ".json")
+        dpath = os.path.join(a.from_dumps or a.out, "npad", config, name + ".json")
         if a.from_dumps:
             npd = compare.load(dpath)
         else:
             width = ref["head"]["viewport"][0]
-            column = 2 if a.config.endswith("r700") else 0
+            column = 2 if config.endswith("r700") else 0
             try:
-                npd = newtpad_dump(os.path.join(fixdir, name + ".md"), width, column)
+                npd = newtpad_dump(os.path.join(fixdir, name + ".md"), width, column, theme)
             except Exception as e:  # noqa: BLE001
                 errors.append("%s: %s" % (name, e))
                 print("ERROR %s: %s" % (name, e))
                 continue
             write_dump(dpath, npd)
+        # Proof the theme was really in effect: a dump drawn under any other theme
+        # would compare every colour against the wrong palette (and a light config
+        # silently run in Dark is how "light is exercised" stops being true).
+        page = compare.parse_rgb(npd["head"].get("page"))
+        want = compare.parse_rgb(ref["head"]["vars"].get("--background-primary"))
+        if not compare.same_rgb(page, want):
+            errors.append("%s: page %s is not %s's --background-primary %s -- is %r applied?"
+                          % (name, npd["head"].get("page"), config, want, theme))
+            print("ERROR " + errors[-1])
+            continue
         if a.dump_only:
             continue
-        ds = compare.compare(ref, npd, fixture=name)
+        ds = compare.compare(ref, npd, fixture=name, exact=True)
         for d in ds:
-            d["config"] = a.config
+            d["config"] = config
         all_diffs.extend(ds)
-        with open(os.path.join(a.out, "%s.%s.txt" % (a.config, name)), "w", encoding="utf-8") as f:
+        with open(os.path.join(a.out, "%s.%s.txt" % (config, name)), "w", encoding="utf-8") as f:
             f.write(compare.report(ds) + "\n")
 
     if a.dump_only:
@@ -170,13 +204,19 @@ def main(argv=None):
     ran = set(names)
     seen = {(d["config"], d["key"]) for d in all_diffs}
     new = [d for d in all_diffs if (d["config"], d["key"]) not in lkeys]
-    gone = [r for k, r in lkeys.items() if k[0] == a.config and r["fixture"] in ran and k not in seen]
+    gone = [r for k, r in lkeys.items() if k[0] == config and r["fixture"] in ran and k not in seen]
 
     if a.write_ledger:
-        keep = [r for k, r in lkeys.items() if not (k[0] == a.config and r["fixture"] in ran)]
+        keep = [r for k, r in lkeys.items() if not (k[0] == config and r["fixture"] in ran)]
+        # A difference new to this config but already classified under another (the
+        # light config repeats the dark one's theme-independent rows) keeps that
+        # classification rather than coming in as "?".
+        by_key = {}
+        for (c, k), r in lkeys.items():
+            by_key.setdefault(k, r)
         rows = []
         for d in all_diffs:
-            old = lkeys.get((d["config"], d["key"]))
+            old = lkeys.get((d["config"], d["key"])) or by_key.get(d["key"])
             rows.append({"config": d["config"], "key": d["key"], "fixture": d["fixture"], "kind": d["kind"],
                          "block": d["block"], "field": d["field"],
                          "class": old["class"] if old else "?", "task": old["task"] if old else "?",
@@ -192,12 +232,13 @@ def main(argv=None):
     by_kind = {}
     for d in all_diffs:
         by_kind[d["kind"]] = by_kind.get(d["kind"], 0) + 1
-    print("parity %s: %d fixtures, %d differences %s, %d new, %d fixed-but-ledgered, %d errors"
-          % (a.config, len(names), len(all_diffs), json.dumps(by_kind, sort_keys=True), len(new), len(gone), len(errors)))
+    print("parity %s (%s): %d fixtures, %d differences %s, %d new, %d fixed-but-ledgered, %d errors"
+          % (config, theme, len(names), len(all_diffs), json.dumps(by_kind, sort_keys=True), len(new), len(gone),
+             len(errors)))
     for d in new:
-        print("FAIL new: %s  obs=%s npad=%s" % (d["key"], d["obs"], d["npad"]))
+        print("FAIL new: %s %s  obs=%s npad=%s" % (config, d["key"], d["obs"], d["npad"]))
     for r in gone:
-        print("FAIL fixed, remove from ledger: %s" % r["key"])
+        print("FAIL fixed, remove from ledger: %s %s" % (config, r["key"]))
     for e in errors:
         print("FAIL error: %s" % e)
     return 1 if (new or gone or errors) else 0
@@ -205,3 +246,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
