@@ -30,9 +30,16 @@ python tools\obsidian-ref\compare.py ref\dark-r700\tasks.json %TEMP%\newtpad-obs
 .\tools\sweep.ps1 -Parity                     # the sweep with this suite as an extra step
 ```
 
-Per-fixture reports land in `%TEMP%\newtpad-obsref\<config>.<fixture>.txt`, the Newtpad
-dumps in `%TEMP%\newtpad-obsref\npad\`. Every Newtpad instance is HIDDEN (namespace
-`obsref`, `--size 1280,1150`, i.e. the reference viewport's width).
+Per-fixture reports land in `%TEMP%\newtpad-<ns>\<config>.<fixture>.txt`, the Newtpad
+dumps in `%TEMP%\newtpad-<ns>\npad\`. Every Newtpad instance is HIDDEN (`--size 1280,2400`:
+the reference viewport's width, and tall enough for the longest fixture).
+
+**One namespace per worktree.** `<ns>` is `NEWTPAD_OBSREF_NS`, default `obsref`. Two
+worktrees running the suite at once on the same namespace answer each other's pipe with
+the other branch's build, and overwrite each other's dumps -- it happened during batch 1,
+when a batch-2 branch's pre-fix build answered a batch-1 run. Set a distinct namespace in
+any worktree that is not the only one running the suite. And rebuild before trusting a
+run: the suite drives whatever `build\newtpad.exe` is, not the source.
 
 ## The ledger
 
