@@ -30,7 +30,9 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "drive"))
 sys.path.insert(0, HERE)
 import compare  # noqa: E402
 
-NS = "obsref"
+# The driver namespace. Two worktrees running the suite at once must not share
+# one: they would answer each other's pipe with the other branch's build.
+NS = os.environ.get("NEWTPAD_OBSREF_NS", "obsref")
 LEDGER = os.path.join(HERE, "known-diffs.json")
 WIN_H = 2400  # a hidden window may exceed the monitor; the longest fixture needs ~1.4k px
 
@@ -113,7 +115,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
     ap.add_argument("--config", default="dark-r700")
-    ap.add_argument("--out", default=os.path.join(os.environ.get("TEMP", "."), "newtpad-obsref"))
+    ap.add_argument("--out", default=os.path.join(os.environ.get("TEMP", "."), "newtpad-" + NS))
     ap.add_argument("--write-ledger", action="store_true")
     ap.add_argument("--from-dumps", default="", help="compare saved Newtpad dumps in DIR instead of driving")
     ap.add_argument("--dump-only", action="store_true")

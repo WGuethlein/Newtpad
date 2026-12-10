@@ -9256,8 +9256,8 @@ when NEWTPAD_TESTS {
 		li_chk(bad, g[2].kind == .List && g[3].kind == .List, fmt.tprintf("precondition: two list items (%v, %v)", g[2].kind, g[3].kind))
 		li_chk(bad, g[5].kind == .Para && g[5].content == "after the list", fmt.tprintf("precondition: the prose after the list is its OWN paragraph block, not swallowed into the item (%v %q)", g[5].kind, g[5].content))
 
-		// A tight list keeps its 0.25 S between items.
-		li_chk(bad, abs(g[3].gap - m.list_gap) < 0.01, fmt.tprintf("two adjacent items are still %0.f apart, the item gap (%.2f)", m.list_gap, g[3].gap))
+		// A tight list's items TOUCH (6dr): their air is their own padding.
+		li_chk(bad, abs(g[3].gap) < 0.01, fmt.tprintf("two adjacent items touch, their air is padding (gap %.2f)", g[3].gap))
 
 		// The distance from the last bullet to the prose under it: every gap and
 		// height strictly between them, which over a zero-height blank is just the
@@ -9268,7 +9268,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, abs(exit - para_break) < 0.01, fmt.tprintf("...which is the SAME air as between two paragraphs (%.2f vs %.2f)", exit, para_break))
 		// ...and that is bigger than an item gap, or the two checks above would be
 		// satisfied by a metric that made everything 0.25 S.
-		li_chk(bad, exit > m.list_gap + 0.01, fmt.tprintf("...and genuinely larger than the gap between two items (%.2f vs %.2f)", exit, m.list_gap))
+		li_chk(bad, exit > g[3].gap + 0.01, fmt.tprintf("...and genuinely larger than the gap between two items (%.2f vs %.2f)", exit, g[3].gap))
 
 		// Entering the list is unchanged, which is the end Wyatt was comparing
 		// against: it was already a paragraph gap and must stay one.
@@ -23181,7 +23181,7 @@ when NEWTPAD_TESTS {
 						{m.head_below[6], r(s, 1.00), "h6 space below 1.0 S"},
 						{m.head_pair, r(s, 2.50), "heading-after-content 2.50 S (--heading-spacing)"},
 						{m.para_below, r(s, 1.00), "paragraph space below 1.0 S (--p-spacing)"},
-						{m.list_gap, r(s, 0.15), "list gap 0.15 S (--list-spacing, both edges)"},
+						{m.list_pad, s * 0.075, "list item padding 0.075 S (--list-spacing, both edges)"},
 						{m.quote_above, r(s, 1.00), "blockquote space above 1.0 S"},
 						{m.quote_below, r(s, 1.00), "blockquote space below 1.0 S"},
 						{m.fence_above, r(s, 1.00), "fenced code space above 1.0 S"},
@@ -24584,7 +24584,7 @@ when NEWTPAD_TESTS {
 				{"paragraph", "block text", body_h, 0, m.para_below, true, false},
 				// A list item and a quote lay out at the body face and do not wrap
 				// at this measure, so their block height is a paragraph's.
-				{"list item", "- block text", body_h, 0, m.list_gap, false, false},
+				{"list item", "- block text", body_h + m.list_pad * 2, 0, 0, false, false},
 				{"blockquote", "> block text", body_h, m.quote_above, m.quote_below, false, false},
 				// h1 and h2 carry their rule INSIDE their own height (9.2 item 1).
 				// Leading is m.head_lead[n], not line_height(): C7 gave headings a
@@ -24619,7 +24619,7 @@ when NEWTPAD_TESTS {
 				content: bool,
 			} {
 				{"a paragraph", "lead text", m.para_below, true, true},
-				{"a list item", "- lead text", m.list_gap, true, true},
+				{"a list item", "- lead text", 0, true, true},
 				// A heading absorbs nothing -- the prose line under it is its own
 				// block -- so `absorbs` is false and every row is measured.
 				{"a heading", "## lead text", m.head_below[2], false, false},
@@ -24717,7 +24717,7 @@ when NEWTPAD_TESTS {
 					want: f32,
 					what: string,
 				} {
-					{m.rule_gap, sx(24), "thematic break gap 24px"},
+					{m.rule_gap, sx(32), "thematic break gap 32px (Obsidian, 6dr)"},
 					{m.rule_h, sx(2), "thematic break 2px thick (--hr-thickness)"},
 					{m.fence_pad, sx(12), "fence vertical pad 12px (--size-4-3)"},
 					{m.fence_pad_x, sx(16), "fence horizontal pad 16px (--size-4-4)"},

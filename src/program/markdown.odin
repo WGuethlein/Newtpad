@@ -1857,7 +1857,11 @@ Md_Metrics :: struct {
 	// document's first block, do not get it.
 	head_pair:    f32,
 	para_below:   f32, // 0.8 S
-	list_gap:     f32, // 0.25 S between items
+	// 0.075 S INSIDE a list item, top and bottom: Obsidian's `li { padding-block:
+	// var(--list-spacing) }`. Padding, not a gap: items touch, 26.4 px each at 16 px
+	// (6dr). It used to be a 0.15 S gap below every item, which put the text 1.2 px
+	// high in a box 2.4 px short.
+	list_pad:     f32,
 	quote_above:  f32, // 0.8 S
 	quote_below:  f32, // 0.8 S
 	fence_above:  f32, // 1.0 S
@@ -1865,7 +1869,7 @@ Md_Metrics :: struct {
 	// Fixed pixel quantities, DPI-scaled rather than S-scaled: they are
 	// decorations, not type. Values from Obsidian's own tokens under C7, with
 	// what §9.2/9.3 asked for noted where the two differ.
-	rule_gap:     f32, // 24px above and below a thematic break (9.2 item 10)
+	rule_gap:     f32, // 32px above and below a thematic break (Obsidian; 9.2 item 10 said 24)
 	rule_h:       f32, // 2px -- --hr-thickness. Was a bare hairline() at the draw.
 	fence_pad:    f32, // 12px VERTICAL inside a fenced block -- --size-4-3
 	fence_pad_x:  f32, // 16px HORIZONTAL -- --size-4-4. Obsidian's fence padding
@@ -2031,10 +2035,10 @@ md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	m.head_below = {0, md_scale(s, 1.00), md_scale(s, 1.00), md_scale(s, 1.00), md_scale(s, 1.00), md_scale(s, 1.00), md_scale(s, 1.00)}
 	m.head_pair = md_scale(s, 2.50) // --heading-spacing: calc(--p-spacing * 2.5)
 	m.para_below = md_scale(s, 1.00) // --p-spacing: 1rem. Was 0.80.
-	m.list_gap = md_scale(s, 0.15) // --list-spacing 0.075em, applied top AND bottom.
+	m.list_pad = s * 0.075 // --list-spacing: 0.075em, as padding on both edges
 	m.quote_above, m.quote_below = md_scale(s, 1.00), md_scale(s, 1.00)
 	m.fence_above, m.fence_below = md_scale(s, 1.00), md_scale(s, 1.00)
-	m.rule_gap = sx(24)
+	m.rule_gap = sx(32) // Obsidian's hr margin, measured 32/32 (6dr). Was 24 (9.2 item 10).
 	m.rule_h = sx(2)
 	m.fence_pad = sx(12)
 	m.fence_pad_x = sx(16)
@@ -3524,6 +3528,24 @@ md_heading_set :: proc(t: ^plat.Text, level: int) -> plat.Font_Set {
 	return plat.text_styled_set(t, .Body, .Bold)
 }
 
+// Pad a shaped block by `pad` above and below its lines, in place.
+@(private = "file")
+md_shaped_pad :: proc(sh: ^plat.Shaped, pad: f32) {
+	for &lb in sh.line_boxes {lb.top += pad;lb.y += pad}
+	for &g in sh.glyphs {g.y += pad}
+	sh.height += pad * 2
+}
+
+// Where a list item's marker sits: the top of its first line box and that line's
+// baseline, block-relative. The marker shares the text's baseline -- it used to
+// sit at the block top plus the face ascent, which ignored the half-leading and
+// now would ignore the item's padding too.
+md_marker_line :: proc(lay: ^Md_Layout, asc: f32) -> (top, baseline, h: f32) {
+	if lay == nil || len(lay.sh.line_boxes) == 0 {return 0, asc, lay.h if lay != nil else 0}
+	lb := lay.sh.line_boxes[0]
+	return lb.top, lb.y, lb.h
+}
+
 // The size the list bullet glyph is drawn at -- md_block_draw and the dump.
 md_bullet_px :: proc(m: ^Md_Metrics) -> f32 {return m.body}
 
@@ -3984,8 +4006,8 @@ md_layout_build :: proc(
 		// indent of a `ul` inside an `li` comes out.
 		e.indent = m.list_indent + f32(e.cls.level) * m.list_step
 		// Both come out of here, so md_block_draw has no expression of its own to
-		// keep in step (2026-07-29 review, L2).
-		e.below = m.list_gap
+		// keep in step (2026-07-29 review, L2). No `below`: an item's air is its own
+		// padding (m.list_pad, applied after shaping), and items touch.
 		if e.cls.task {
 			// The checkbox is wider than a bullet glyph, so it hangs by its own
 			// width plus the same 0.8em gap the bullet leaves between mark and text.
@@ -4201,6 +4223,10 @@ md_layout_build :: proc(
 		e.sh = plat.shape_columns(gfx, t, cols, lead)
 	} else {
 		e.sh = plat.shape_spans(gfx, t, e.shape, max(1, measure - e.indent), lead, css_leading = true)
+		// A list item's padding, applied to the SHAPED result so every consumer --
+		// draw, hit-test, span boxes, the marker, the dump -- reads one geometry: the
+		// lines move down by the top padding and the block grows by both.
+		if e.cls.kind == .List {md_shaped_pad(&e.sh, m.list_pad)}
 	}
 	e.boxes = md_span_boxes(gfx, t, &e.sh, e.shape, context.allocator)
 	// THE height, read back rather than assumed: Shaped.height is the SUM of the
@@ -4842,6 +4868,11 @@ md_walk :: proc(
 	// walk keeps besides prev_below, and both exist for the same reason -- a gap is
 	// a property of a pair, not of a block.
 	after_list := false
+	// The level of the last list item passed (-1: none since the last non-list
+	// content). Leaving a NESTED item closes the <li>s around it, and each one's
+	// bottom padding (m.list_pad) is air Obsidian draws there -- 1.2 px a level at
+	// 16 px (6dr). Padding, not margin, so it ADDS to the gap rather than collapsing.
+	list_level := -1
 	// The last CONTENT kind the walk passed, for the heading pair rule above.
 	// Blanks do not overwrite it, so `paragraph / blank line / heading` still reads
 	// as the pair Obsidian's `+` combinator matches -- a blank line is how markdown
@@ -4951,6 +4982,11 @@ md_walk :: proc(
 			after_list = false
 		}
 		if lay.cls.kind == .List {after_list = true}
+		if lay.cls.kind != .Blank {
+			to := lay.cls.level if lay.cls.kind == .List else 0
+			if list_level > to {gap += f32(list_level - to) * m.list_pad}
+			list_level = lay.cls.level if lay.cls.kind == .List else -1
+		}
 		// Latched AFTER this block's own gap is decided, and skipping .Blank -- see
 		// the declaration. A heading updates it too, so heading-after-heading is
 		// correctly not a content pair.
@@ -6588,7 +6624,8 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			// well as the tone -- never colour alone (UI spec 18).
 			bs := m.task_box
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
-			by := ytop + max(0, asc - bs)
+			ltop, _, _ := md_marker_line(lay, asc)
+			by := ytop + ltop + max(0, asc - bs)
 			edge := hairline()
 			bq: [4 + MD_TICK_STEPS * 2]plat.Quad
 			nq := 0
@@ -6610,7 +6647,8 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			plat.quads_draw(gfx, qp, bq[:nq])
 		} else if len(lay.cls.bullet) > 0 {
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
-			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + asc, md_bullet_px(m), g_theme[.Accent], .Body)
+			_, base_y, _ := md_marker_line(lay, asc)
+			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + base_y, md_bullet_px(m), g_theme[.Accent], .Body)
 		}
 	case .Heading:
 	case .Para:
@@ -6913,13 +6951,13 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 		m := &d.m
 		asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
 		lx := cx + lay.marker // md_block_draw's own expression
+		ltop, _, lh := md_marker_line(lay, asc)
 		if lay.cls.task {
-			b.marker = {lx, y + max(0, asc - m.task_box), m.task_box, m.task_box}
+			b.marker = {lx, y + ltop + max(0, asc - m.task_box), m.task_box, m.task_box}
 		} else if len(lay.cls.bullet) > 0 {
 			w := f32(0)
 			for r in lay.cls.bullet {w += plat.text_advance(nil, text, r, md_bullet_px(m), .Body)}
-			lh := lay.sh.line_boxes[0].h if len(lay.sh.line_boxes) > 0 else lay.h
-			b.marker = {lx, y, w, lh}
+			b.marker = {lx, y + ltop, w, lh}
 		}
 	}
 	runs := make([]Md_Dump_Run, len(lay.shape), a)
@@ -7066,7 +7104,9 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 		return len(nodes) - 1
 	}
 	// The inline runs of a block, as Obsidian's inline elements around #text.
-	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil) {
+	// `weight` is the enclosing element's asked-for weight (a heading's), which a
+	// plain run inherits as #text does in the DOM.
+	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil, weight := 0) {
 		for r in runs {
 			boxes := r.boxes if keep == nil else keep(r, data)
 			if keep != nil && len(boxes) == 0 {continue}
@@ -7083,7 +7123,8 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 				cls := "external-link" if st == .Link else ""
 				push(nodes, stack, TAGS[st], cls, "")
 			}
-			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color})
+			w := weight if r.style & {.Bold, .Code} == {} else 0
+			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color, weight = w})
 			resize(stack, depth)
 		}
 	}
@@ -7163,7 +7204,7 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			if b.kind == .Heading {n.weight = md_heading_weight(b.level)}
 			idx := leaf(&nodes, &stack, n)
 			append(&stack, Open{tag = n.tag, node = idx})
-			runs_into(&nodes, &stack, b.runs)
+			runs_into(&nodes, &stack, b.runs, weight = n.weight)
 			pop_to(&stack, 0)
 		case .Quote:
 			// L blockquotes, kept open across consecutive quote lines.
