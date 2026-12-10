@@ -5,8 +5,8 @@
 // program was neither noticed nor reloaded, and saving silently clobbered it.
 //
 // Polling runs on a worker because a stat on a dropped network share blocks for
-// the redirector timeout — the same reason file_open_readonly refuses to mmap
-// non-fixed drives. The main thread must never block on the filesystem.
+// the redirector timeout — the same reason doc_open never reads a non-fixed
+// drive through a file source (it copies the file instead). The main thread must never block on the filesystem.
 //
 // The worker copies its inputs (CLAUDE.md: "Jobs copy their inputs, work in
 // private memory, merge results once per frame"). It holds no Document pointer

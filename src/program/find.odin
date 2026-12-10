@@ -567,7 +567,7 @@ find_backspace :: proc(doc: ^Document) {
 // --- search lifecycle ---
 
 // Stop the worker and wait for it. Must complete before anything the worker's
-// view points into goes away (pt_destroy's chunks, or a mapped `original` being
+// view points into goes away (pt_destroy's chunks, or a file source being
 // detached), and before results are consumed as final.
 @(private = "file")
 search_stop :: proc(doc: ^Document) {
@@ -849,7 +849,7 @@ search_release :: proc(doc: ^Document) {
 // to the next frame, so find_replace_all's edit-per-match loop costs one restart
 // instead of one per match.
 // Deliberately not gated on find.active: doc_recover_from_fault calls this to
-// guarantee the worker is joined before the mapping goes away, and that must
+// guarantee the worker is joined before the source is reloaded or frozen, and that must
 // hold regardless of what the find bar is doing.
 find_invalidate :: proc(doc: ^Document) {
 	search_stop(doc)

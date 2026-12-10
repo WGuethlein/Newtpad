@@ -802,9 +802,9 @@ save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -
 // How large a file may be and still be re-decoded under a forced encoding.
 //
 // Reopening as anything but UTF-8 transcodes, and doc_open's transcode branch
-// materialises the whole file on the UI thread: make([]u8, len) + safe_copy for
-// a private guarded copy, then decode_to_utf8 into a second allocation. Above
-// plat.FILE_MMAP_THRESHOLD (16 MB) the file is mapped precisely so that none of
+// materialises the whole file on the UI thread: a private copy of the bytes,
+// then decode_to_utf8 into a second allocation. Above
+// plat.FILE_SOURCE_THRESHOLD (16 MB) the file is read in blocks precisely so that none of
 // that happens at open time, and one menu click would undo it -- on a 500 MB log
 // that is a multi-second freeze on the "opens multi-GB files" property, and if
 // the allocation fails the document comes back EMPTY, which a following Ctrl+S
@@ -812,7 +812,7 @@ save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -
 //
 // So it refuses above a cap, the same shape as a column edit refusing past
 // BLOCK_EDIT_MAX_LINES: a refusal that changes nothing beats a partial result.
-// 64 MB is four times the mmap threshold. Below 16 MB the bytes were copied into
+// 64 MB is four times the file-source threshold. Below 16 MB the bytes were copied into
 // private memory at open time anyway, so a transcode there adds nothing new in
 // kind; between 16 and 64 MB sits the band of large-but-ordinary logs and dumps
 // where a mis-detected encoding is still worth correcting and the cost is a
@@ -833,7 +833,7 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 	// Before the confirm, not after: refusing is not a decision the user should
 	// be asked to discard unsaved work for first. Only the transcoding rows are
 	// capped -- doc_open takes the private copy only when the resolved encoding
-	// is not UTF-8, so Reopen as UTF-8 keeps the mapping and costs nothing extra
+	// is not UTF-8, so Reopen as UTF-8 keeps the file source and costs nothing extra
 	// however large the file is.
 	//
 	// Stat NOW rather than reading doc.disk_stamp.size, which is what this used
@@ -1382,8 +1382,8 @@ sort_lines_dispatch :: proc(app: ^App, doc: ^Document, mode: Sort_Mode) {
 	case .Unresolved:
 		app_note(app, fmt.tprintf("[%s UNAVAILABLE HERE - a line runs longer than it can scan]", what))
 	case .Faulted:
-		// The file changed on disk mid-read. main.odin's recovery detaches from
-		// the mapping at the end of this frame and prints its own line; say here
+		// The file changed on disk mid-read. main.odin's recovery reacts at the
+		// end of this frame and prints its own line; say here
 		// that the command did not run, because from the user's side it simply
 		// did nothing.
 		app_note(app, fmt.tprintf("[%s REFUSED - the file changed on disk while it was being read]", what))

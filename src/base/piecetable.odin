@@ -49,30 +49,15 @@ Piece_Table :: struct {
 	fault:      bool, // a read out of `src` came back short (see pt_take_fault)
 }
 
-// Copy hook for a GUARDED memory source (Source.guarded: the bytes alias a
-// memory mapping). Defaults to a plain copy; the platform layer overrides it
-// (seh.odin) with an SEH-guarded copy so a read from a memory-mapped file that
-// faults - truncated or decompression-broken underneath us - is caught instead
-// of crashing. Returns false if any source bytes were unreadable (they come back
-// zero-filled); the owning document then detaches from the mapping. Private
-// memory and the `add` arena are always copied plainly (heap memory can't
-// fault). The proc value is set once at startup, before threads, so concurrent
-// reads of it are safe. TRANSITIONAL: goes with the SEH shim (spec T9).
-safe_copy: proc(dst, src: []u8) -> bool = default_copy
-
-default_copy :: proc(dst, src: []u8) -> bool {
-	copy(dst, src)
-	return true
-}
-
-// Set on the Piece_Table whose read faulted; the owning document polls it once
-// per frame (pt_take_fault) and detaches from the mapping.
+// Set on the Piece_Table whose read of `src` came back short (a file source
+// refused: the file changed underneath it, or an I/O error); the owning
+// document polls it once per frame (pt_take_fault) and reacts
+// (doc_recover_from_fault).
 //
 // This is per-table, not global: each document has its own `original`, and a
 // worker reading a pt_view gets the flag on its own copy of the struct. A global
 // would let one document's fault trigger recovery on whichever document happened
-// to be active — unmapping a file that never faulted and marking it modified,
-// while the real fault went unnoticed.
+// to be active, while the real fault went unnoticed.
 //
 // Only ever touched by the one thread reading that table, so it needs no atomic;
 // a worker mirrors it into its own atomic flag for the main thread to observe.
@@ -86,8 +71,7 @@ pt_take_fault :: proc(pt: ^Piece_Table) -> bool {
 // region and has to decide whether the bytes it is holding are real, but must
 // not consume the flag -- doc_fault_pending is the one place allowed to do that,
 // because taking it is what arms the recovery. A mid-command check that took it
-// would refuse correctly and then leave the document still attached to a mapping
-// it can no longer read.
+// would refuse correctly and then leave the document unrecovered.
 pt_faulted :: proc(pt: ^Piece_Table) -> bool {return pt.fault}
 
 @(private = "file")
@@ -248,9 +232,8 @@ pt_delete :: proc(pt: ^Piece_Table, pos, count: int) {
 
 // One src_read per original piece, however many blocks it spans: the source
 // walks its own blocks. A short count -- the backend refused (the file changed
-// underneath it, an I/O error) or a guarded copy faulted -- is zero-filled here
-// and raises pt.fault, which is exactly what a faulted safe_copy produced before
-// sources existed. So pt_read keeps returning the full count, and the many
+// underneath it, an I/O error) -- is zero-filled here and raises pt.fault. So
+// pt_read keeps returning the full count, and the many
 // callers that ignore the count see no change; the ones that must not trust the
 // bytes peek pt_faulted.
 @(private = "file")
@@ -328,8 +311,7 @@ pt_snapshot :: proc(pt: ^Piece_Table) -> ^Node {return clone(pt.root)}
 // whose content never changes (a file source's cache is internal to it).
 //
 // The view therefore stays valid across any number of edits. It does NOT survive
-// pt_destroy (frees the chunks) or the owning document detaching from a mapped
-// original or closing its file source; a worker holding one must be cancelled
+// pt_destroy (frees the chunks) or the owning document closing its file source; a worker holding one must be cancelled
 // and joined before any of those.
 //
 // Views are for workers, so `stream` defaults to true: a worker's sequential

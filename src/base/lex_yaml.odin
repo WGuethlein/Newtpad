@@ -31,7 +31,7 @@
 //
 // So the byte-width fear in the brief does NOT materialize. What DOES is a
 // separate, real limitation worth being just as explicit about: the bounded
-// BACKWARD RESYNC this batch built for huge/mapped files (lex_resync_state,
+// BACKWARD RESYNC this batch built for huge/file-backed files (lex_resync_state,
 // program/lex_index.odin) has NO way to express "unambiguously Normal" for
 // this grammar. Every other stateful lexer's resync_anchor is either a
 // fixed byte sequence that can only ever CLOSE a construct (XML's "-->",
@@ -43,7 +43,7 @@
 // it) cannot express. Rather than approximate that unsoundly, YAML's
 // registration (program/highlight.odin's EXT_LEXERS) supplies a
 // resync_validate that ALWAYS rejects — see lex_yaml_resync_valid below —
-// so a huge/mapped yaml file's bounded resync always falls back to the
+// so a huge/file-backed yaml file's bounded resync always falls back to the
 // documented .Normal cap-hit, on every call, not merely when a scalar
 // outgrows the window. Small and medium files (the overwhelming majority
 // of yaml Wyatt would ever open) are unaffected: the background per-line

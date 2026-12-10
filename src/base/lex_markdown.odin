@@ -50,7 +50,7 @@
 // this lexer -- see mk_match_fence. This is a toggle, not a
 // counted-nesting construct — see EXT_LEXERS's registration comment
 // (program/highlight.odin) for why that shape defeats the bounded backward
-// resync used for huge/mapped files specifically (unlike XML's "-->" or
+// resync used for huge/file-backed files specifically (unlike XML's "-->" or
 // C's validated "*/", the SAME marker opens and closes here, so knowing
 // "the last occurrence in a window" doesn't tell you whether that occurrence
 // opened or closed — you need the PARITY of every occurrence since a known
@@ -466,7 +466,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 // base.lex_c_resync_valid's nest_comments carve-out, the first place this
 // batch established the pattern). The small/medium-file background index
 // is unaffected — it always scans from the file's true start, where parity
-// is exact — only a huge/mapped markdown file's resync always cap-hits to
+// is exact — only a huge/file-backed markdown file's resync always cap-hits to
 // .Normal.
 lex_markdown_resync_valid :: proc(line: []u8, candidate_end: int) -> bool {
 	return false

@@ -1908,9 +1908,9 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !still, fmt.tprintf("...and offset %d still refuses (exact=%v)", above, still))
 	}
 
-	// The index RESTARTS under a repaired array. doc_detach_mapping and
-	// doc_recover_from_fault both do this: they copy the mapped original into
-	// private memory and re-scan it, which produces checkpoints in `content`'s
+	// The index RESTARTS under a repaired array. A reload does this (and, before
+	// the block-read swap, doc_detach_mapping and doc_recover_from_fault did: they
+	// copied the mapped original into private memory) and re-scans, which produces checkpoints in `content`'s
 	// coordinates again. The repaired-mode flag has to go off with the array it
 	// described -- left on, the fresh grid is read as document offsets and every
 	// row below the edit comes back exact and wrong.
@@ -1934,7 +1934,7 @@ when NEWTPAD_TESTS {
 		doc_replace_range(&d, mid, 0, transmute([]u8)string("inserted\n"))
 		li_chk(bad, d.idx.ckpt_doc, "precondition -- the array was repaired before the restart")
 
-		doc_index_start(&d) // the shape doc_detach_mapping / doc_recover_from_fault have
+		doc_index_start(&d) // the shape a restart over the same content has
 		for !doc_index_done(&d) {time.sleep(time.Millisecond)}
 		li_chk(bad, !d.idx.ckpt_doc, "the restart put the array back into content coordinates")
 		li_chk(bad, d.idx.edit_floor == mid, fmt.tprintf("...and edit_floor still knows where they diverged (%d, want %d)", d.idx.edit_floor, mid))
@@ -2048,8 +2048,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// A source that refuses every read: what a file source returns once the file
-	// changed underneath it, and what a faulted guarded copy of a mapping comes
-	// back as. Swapped into a document's table for the duration of one call, so a
+	// changed underneath it. Swapped into a document's table for the duration of one call, so a
 	// test drives the real fault path rather than a simulated flag. Returns the
 	// source to put back (`pt.src = saved`).
 	test_fault_source :: proc(pt: ^base.Piece_Table) -> (saved: base.Source) {
@@ -2061,18 +2060,15 @@ when NEWTPAD_TESTS {
 
 	// A read that faulted must not come back as `exact`.
 	//
-	// The forward scan goes through pt_read -> safe_copy, which on a mapped
-	// original that has been truncated underneath us ZERO-FILLS what it could not
-	// read, returns false, and sets pt.fault. Nothing in the returned count says
-	// so, so the honest-looking answer is a confidently TOO-LOW line number -- the
+	// The forward scan goes through pt_read -> src_read, and a file source whose
+	// file changed underneath it refuses: read_rec ZERO-FILLS what it did not get
+	// and sets pt.fault. Nothing in the returned count says so, so the honest-looking answer is a confidently TOO-LOW line number -- the
 	// bounded scan reporting a confident wrong answer that this signature's second
 	// result exists to prevent.
 	//
 	// The failing read is a faulting test SOURCE (test_fault_source): the backend
 	// refuses, read_rec zero-fills what it did not get and raises pt.fault --
-	// exactly what the SEH shim used to leave behind, and exactly what a file
-	// source's refusal produces. The program-level code under test sees the same
-	// event either way.
+	// exactly what a file source's refusal produces.
 	@(private = "file")
 	li_part_fault :: proc(bad: ^int) {
 		fmt.println("-- a faulted read refuses --")
@@ -2087,7 +2083,7 @@ when NEWTPAD_TESTS {
 
 		// Deliberately NOT on a stride boundary: a probe that lands on one counts
 		// zero bytes forward, reads nothing, and so could not fault however broken
-		// the mapping is. The bug needs a scan to hide in.
+		// the source is. The bug needs a scan to hide in.
 		probe := 3 * LINE_CKPT_STRIDE + 4321
 		want := li_truth(snapshot, probe)
 		got, exact := doc_line_no_at(&d, probe)
@@ -2103,7 +2099,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !fexact, fmt.tprintf("...and refuses once that read faults (%d, exact=%v)", fgot, fexact))
 		// PEEKED, not taken. doc_fault_pending is what arms the recovery, and a
 		// reader that consumed the flag would refuse correctly and then leave the
-		// document attached to a mapping it can no longer read.
+		// document unrecovered.
 		li_chk(bad, base.pt_take_fault(&d.pt), "...and the flag survives for doc_fault_pending to take")
 
 		// The index worker's own copy of the same event: it aborts mid-chunk, so
@@ -2119,35 +2115,14 @@ when NEWTPAD_TESTS {
 		li_chk(bad, rexact && rgot == want, fmt.tprintf("and it answers again once both flags clear (%d, want %d, exact=%v)", rgot, want, rexact))
 	}
 
-	// The index WORKER reads the document's source, not a slice: a guarded one
-	// (a mapping) is copied through the SEH shim chunk by chunk, and a refusing
-	// one (a file source after a change) stops the scan with idx.fault. Both are
-	// driven for real -- a page of test memory revoked under the guard, and a
-	// source that refuses -- because the worker scanning a guarded source in
-	// place would not fail an assertion, it would take the process down.
+	// The index WORKER reads the document's source, not a slice: a refusing one
+	// (a file source after a change) stops the scan with idx.fault. Driven for
+	// real, through a source that refuses. (Until the block-read swap a mapping
+	// was copied through the SEH shim here, and a page of test memory was revoked
+	// under it; nothing maps a file any more -- HANDOFF 6ea.)
 	@(private = "file")
 	li_part_worker_source :: proc(bad: ^int) {
 		fmt.println("-- the index worker reads through the source --")
-		c := li_fixture(512 * 1024)
-		region := plat.seh_test_region(len(c))
-		li_chk(bad, region != nil, "a region to stand in for the mapping")
-		if region == nil {return}
-		defer plat.seh_test_region_free(region)
-		copy(region, c)
-		delete(c)
-		d := doc_from_content(region, "", .UTF8)
-		d.owned_orig = false // the region is freed above, not by doc_close
-		d.pt.src = base.src_from_bytes(region, guarded = true)
-		d.idx.src = d.pt.src
-		defer doc_close(&d)
-		li_chk(bad, plat.seh_test_region_revoke(region, 5 * LINE_CKPT_STRIDE + 100), "a page in stride 5 is made to fault")
-		doc_index_start(&d)
-		for !doc_index_done(&d) && !intrinsics.atomic_load(&d.idx.fault) {time.sleep(time.Millisecond)}
-		doc_index_stop(&d)
-		li_chk(bad, intrinsics.atomic_load(&d.idx.fault), "a guarded scan over a faulting page stops with idx.fault (and the process is alive)")
-		li_chk(bad, !doc_index_done(&d), "...and does not claim to be done")
-		li_chk(bad, intrinsics.atomic_load(&d.idx.ckpt_n) <= 6, fmt.tprintf("...having published no checkpoint past the fault (%d)", intrinsics.atomic_load(&d.idx.ckpt_n)))
-
 		// A file-source-shaped refusal: the worker gets a short count and stops.
 		e := doc_from_content(li_fixture(256 * 1024), "", .UTF8)
 		defer doc_close(&e)
@@ -2160,8 +2135,8 @@ when NEWTPAD_TESTS {
 		e.pt.src = base.src_from_bytes(e.original) // doc_close frees e.original
 	}
 
-	// A Document whose indexed content is swapped underneath it -- the shape
-	// doc_detach_mapping and doc_recover_from_fault both have. Without a reset in
+	// A Document whose indexed content is swapped underneath it -- the shape the
+	// old doc_detach_mapping and doc_recover_from_fault both had. Without a reset in
 	// doc_index_start the published count outlives the file it described, and the
 	// next lookup answers from the previous file's offsets.
 	@(private = "file")
@@ -8669,7 +8644,7 @@ when NEWTPAD_TESTS {
 	// external change below is made by a SECOND PROCESS -- this exe's `fsmutate`
 	// helper through plat.process_run_wait -- because a real other program is what
 	// a logger or another editor is, and then applied through the frame loop's own
-	// sequence: doc_detach_mapping, then doc_merge_disk_change.
+	// sequence: doc_take_disk_change (settle, then doc_merge_disk_change).
 	@(private = "file")
 	dm_chk :: proc(bad: ^int, cond: bool, label: string) {
 		if !cond {bad^ += 1}
@@ -9545,12 +9520,6 @@ when NEWTPAD_TESTS {
 	}
 
 	// 06-06: a save whose stream hit a faulted read writes nothing.
-	@(private = "file")
-	dm_faulting :: proc(dst, src: []u8) -> bool {
-		for i in 0 ..< len(dst) {dst[i] = 0}
-		return false
-	}
-
 	@(private = "file")
 	dm_save_abort_part :: proc(bad: ^int) {
 		fmt.println("-- 06-06: a save over a faulted read aborts before the commit --")
@@ -22503,6 +22472,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 		}
 		bfp_dist(&out, "scroll_wheel", samples[:k])
+		bfp_mem(&out, "wheel")
 
 		// Page Down, exactly as commands.odin's .Page_Down does it, from the top;
 		// at the end of the file it restarts at a random place, outside the clock.
@@ -22519,6 +22489,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if doc.top == before {doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)}
 		}
 		bfp_dist(&out, "scroll_page", samples[:N])
+		bfp_mem(&out, "page")
 
 		// Ctrl+End from the top: caret to the end, follow it, draw. 20 runs.
 		for i in 0 ..< 20 {
@@ -22534,6 +22505,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			samples[i] = bfp_ms(t)
 		}
 		bfp_dist(&out, "scroll_jump_end", samples[:20])
+		bfp_mem(&out, "jump")
 
 		// Scrollbar drag: a random fraction per frame, which is what a fast drag is.
 		for i in 0 ..< N {
@@ -24337,7 +24309,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	commit_inject: Commit_Inject
 
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
-	// caller should then exit). `seh_install` has already run in main.
+	// caller should then exit).
 	//
 	// THE CLIPBOARD SWITCH. Every mode runs on the virtual clipboard
 	// (platform/clipboard.odin) except `clipboardrealtest`; a command line that
@@ -24437,17 +24409,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		if os.args[1] == "clipguardtest" {
 			return mode_done("clipguardtest", clipboard_guard_run())
-		}
-
-		// `newtpad sehtest` proves the SEH guard catches a real page fault.
-		if os.args[1] == "sehtest" {
-			// The bool was printed and never checked. A false here means the guard
-			// standing between a mapped-file page fault and a hard crash is not
-			// working -- the single worst thing this mode could discover, reported at
-			// exit 0.
-			caught := plat.seh_selftest()
-			fmt.printfln("seh guard caught + zero-filled a page fault: %v  %s", caught, "OK" if caught else "FAIL")
-			return mode_done("sehtest", 0 if caught else 1)
 		}
 
 		// `newtpad regextest` times an incremental regex find over a synthetic buffer

@@ -528,8 +528,7 @@ file_read_range :: proc(path: string, offset: i64, count: int, allocator := cont
 }
 
 // Write data to a sibling temp file then atomically rename it over `path`, so a
-// crash mid-write never corrupts the original. Never holds `path` open. Works
-// even when the original is memory-mapped (delete+rename succeed; see bench/).
+// crash mid-write never corrupts the original. Never holds `path` open.
 // (This header had drifted up the file and was sitting above File_Stamp, which
 // it says nothing true about.)
 // Read a whole file, through the long-path form.
@@ -886,8 +885,8 @@ Write_Error :: enum {
 	Write, // the write itself failed (disk full)
 	Replace, // couldn't replace the target — usually another process holds it open
 	// The document's own original could not be read back while the save
-	// streamed it (a mapped page faulted: the file was truncated, went offline,
-	// or failed to decompress), so what would have been written holds zeros.
+	// streamed it (its file source refused: the file changed underneath it, or
+	// an I/O error), so what would have been written holds zeros.
 	// The temp is abandoned BEFORE the commit and the target is untouched
 	// (audit 06-06).
 	Source_Changed,

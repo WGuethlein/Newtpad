@@ -247,7 +247,7 @@ lex_shell_ps1_valid :: proc(line: []u8, candidate_end: int) -> bool {
 //     base.lex_yaml_resync_valid's comment.
 //
 // Both are still stateful=true (so the small-file background index, which never
-// consults resync_anchor, stays exactly correct); only a huge/mapped file of
+// consults resync_anchor, stays exactly correct); only a huge/file-backed file of
 // either kind always cap-hits to .Normal on resync.
 //
 // Python and Sass are rows with a NAME and nothing else: Python has no lexer that

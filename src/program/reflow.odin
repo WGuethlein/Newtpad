@@ -301,7 +301,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	buf := make([]u8, hi - lo)
 	defer delete(buf)
 	// The same refusal doc_sort_lines carries, for the same reason: a faulted read
-	// out of a mapped original leaves the tail ZEROED, and this proc would write
+	// out of a file-backed original leaves the tail ZEROED, and this proc would write
 	// those NULs back as a real edit.
 	if base.pt_read(&doc.pt, lo, buf) != len(buf) || base.pt_faulted(&doc.pt) {return .Faulted}
 

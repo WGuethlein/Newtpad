@@ -10,8 +10,7 @@
 // `off` and returns how many it copied. It returns FEWER only past s.len or when
 // the backend refuses (the file changed underneath it, an I/O error). It never
 // faults and never blocks on a lock another thread holds across I/O. A short
-// count is the whole signal -- read_rec zero-fills the rest and raises pt.fault,
-// which is exactly what a faulted safe_copy produced before this existed.
+// count is the whole signal -- read_rec zero-fills the rest and raises pt.fault.
 //
 // No Win32 here: `impl` is opaque, and the platform layer supplies `read`.
 package base
@@ -32,19 +31,15 @@ Source_Read_Proc :: #type proc(impl: rawptr, off: int, dst: []u8, stream: bool) 
 
 Source :: struct {
 	// Memory-backed content; nil when file-backed.
-	bytes:   []u8,
-	// TRANSITIONAL (block-read spec T4-T9): `bytes` aliases a memory mapping, so
-	// every copy out of it goes through safe_copy (the SEH shim). Removed with the
-	// shim once no document maps its file.
-	guarded: bool,
+	bytes: []u8,
 	// File-backed: an opaque backend (^platform.File_Source) and its reader.
-	impl:    rawptr,
-	read:    Source_Read_Proc,
-	len:     int,
+	impl:  rawptr,
+	read:  Source_Read_Proc,
+	len:   int,
 }
 
-src_from_bytes :: proc(b: []u8, guarded := false) -> Source {
-	return Source{bytes = b, guarded = guarded, len = len(b)}
+src_from_bytes :: proc(b: []u8) -> Source {
+	return Source{bytes = b, len = len(b)}
 }
 
 src_is_memory :: proc(s: ^Source) -> bool {return s.read == nil}
@@ -53,18 +48,11 @@ src_is_memory :: proc(s: ^Source) -> bool {return s.read == nil}
 // `stream` tells a cached backend that this is a sequential scan by a worker (or
 // a bulk read) that must not go through, or pollute, the main thread's cache.
 // Memory sources ignore it.
-//
-// A guarded memory source whose copy faulted returns 0: safe_copy cannot say
-// how much of the range it managed, and the caller zero-fills and flags it.
 src_read :: proc(s: ^Source, off: int, dst: []u8, stream := false) -> int {
 	if off < 0 || off >= s.len || len(dst) == 0 {return 0}
 	n := min(len(dst), s.len - off)
 	if s.read != nil {
 		return s.read(s.impl, off, dst[:n], stream)
-	}
-	if s.guarded {
-		if !safe_copy(dst[:n], s.bytes[off:][:n]) {return 0}
-		return n
 	}
 	copy(dst[:n], s.bytes[off:][:n])
 	return n

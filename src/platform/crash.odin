@@ -124,7 +124,7 @@ g_crash: Crash_State
 
 // Arm crash handling. `crash_dir` is where reports are written (created by the
 // caller); `version` is stamped into every report; `on_fatal` saves open work.
-// Call once, early -- after seh_install, before the window exists is fine.
+// Call once, early -- before the window exists is fine.
 crash_install :: proc(crash_dir: string, version: string, on_fatal: proc()) {
 	g_crash.dir = strings.clone(crash_dir) // must outlive every frame's temp arena
 	g_crash.version = strings.clone(version)

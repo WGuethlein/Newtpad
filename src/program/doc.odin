@@ -3730,7 +3730,7 @@ doc_index_start :: proc(doc: ^Document) {
 	doc.idx.ckpt_doc = false
 	// The table view's sort goes too. Every restart site here is a wholesale
 	// content change -- a reload, an encoding change, doc_set_line_ending, fault
-	// recovery, detaching a mapping -- after which the sort's line offsets describe
+	// recovery -- after which the sort's line offsets describe
 	// a buffer that no longer exists. table_sort_shift can carry a permutation
 	// across an EDIT; nothing can carry it across a replacement, and a stale one
 	// resolves visible rows to whatever now occupies those bytes. One reset, not a
@@ -3847,7 +3847,7 @@ index_worker :: proc(data: rawptr) {
 	// (never through the main thread's block cache), and a short copy is the
 	// backend saying the bytes are gone: stop, and let the main thread see
 	// idx.fault.
-	direct := base.src_is_memory(&s) && !s.guarded
+	direct := base.src_is_memory(&s)
 	CHUNK :: LINE_CKPT_STRIDE
 	WINDOW :: INDEX_READ_STRIDES * CHUNK
 	buf: []u8
@@ -4312,7 +4312,7 @@ ckpt_at_or_below :: proc(ck: []Line_Ckpt, at: int) -> int {
 //     cell edited further down) leave that prefix exact -- see edit_floor;
 //   - repaired only: the nearest checkpoint below `at` is further than
 //     CKPT_SCAN_CAP away, which is what a huge paste or a huge cut leaves behind;
-//   - a read of the mapped original faulted, so the bytes counted are not the
+//   - a read of the file-backed original was refused, so the bytes counted are not the
 //     file's (see the fault check below the scan).
 //
 // MAIN THREAD ONLY. Not merely because of edit_floor: this reads the `ckpts`
@@ -4376,19 +4376,19 @@ doc_line_no_at :: proc(doc: ^Document, at: int) -> (line_no: int, exact: bool) {
 	// the last four instances were all a scan that could not tell it had been
 	// handed the wrong floor.
 	if at < ck.offset || at - ck.offset > scan_cap {return 0, false}
-	// Through the piece tree rather than idx.content directly: reads of a mapped
-	// original must go through the SEH shim, and pt_read is where that lives. It
+	// Through the piece tree rather than idx.content directly: a file-backed
+	// original is read through its source, and pt_read is where that lives. It
 	// is also the read that matches `at`'s space -- exact against document offsets
 	// by the edit_floor gate above.
 	c := count_newlines(doc, ck.offset, at - ck.offset)
-	// ...and that shim can come back SHORT AND SILENT. safe_copy zero-fills a page
-	// it could not read, returns false, and read_rec sets pt.fault
-	// (base/piecetable.odin) -- so a mapped file truncated underneath us yields a
+	// ...and that read can come back SHORT AND SILENT. A file source refuses a
+	// read once the file changed underneath it, read_rec zero-fills and sets
+	// pt.fault (base/piecetable.odin) -- so a file truncated underneath us yields a
 	// too-low newline count with nothing in `c` to say so. Returning it as exact
 	// is development-loop.md §4 Shape A in the one procedure whose second result
 	// exists to prevent it. PEEKED via pt_faulted, never taken: doc_fault_pending
 	// is what arms the recovery, and consuming the flag here would leave the
-	// document attached to a mapping it can no longer read.
+	// document unrecovered.
 	//
 	// This is deliberately stricter than the rest of the tree, and the difference
 	// is worth naming because doc_apply_region's comment argues the other way:
@@ -5214,7 +5214,7 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 //      through the handle the bytes are read with.
 //   2. PREFIX. The disk's [0, old) must still be the buffer's, checked against a
 //      witness that is NOT the file itself (doc_verify_prefix): in full up to
-//      VERIFY_FULL_MAX (= FILE_MMAP_THRESHOLD, so every copied document),
+//      VERIFY_FULL_MAX (= FILE_SOURCE_THRESHOLD, so every copied document),
 //      otherwise the head, the tail, VERIFY_SAMPLES sampled regions and a
 //      rotating sweep of the stride hashes (tail.odin).
 //      HONEST LIMIT, for documents over VERIFY_FULL_MAX only (a file source, or
@@ -5827,7 +5827,7 @@ Sort_Result :: enum u8 {
 	Unchanged, // already sorted / no duplicates -- nothing written, NO undo entry
 	Too_Big, // over SORT_MAX_BYTES or SORT_MAX_LINES: refused, nothing changed
 	Unresolved, // a line start or line end further than the cap away: refused
-	Faulted, // the region's read faulted on the mapping: refused, nothing changed
+	Faulted, // the region's read was refused by the file source: refused, nothing changed
 }
 
 Sort_Mode :: enum u8 {
@@ -6001,15 +6001,15 @@ doc_sort_lines :: proc(doc: ^Document, mode: Sort_Mode) -> Sort_Result {
 
 	buf := make([]u8, hi - lo)
 	defer delete(buf)
-	// A read out of a MAPPED original can fail: another process truncates the
-	// file underneath us, the SEH shim catches the access violation, read_rec
+	// A read out of a FILE-BACKED original can fail: another process truncates
+	// the file underneath us, the file source refuses the read, read_rec
 	// (piecetable.odin) sets pt.fault and leaves the uncopied tail ZEROED. Every
 	// other reader of a faulted region only DISPLAYS it for one frame; this one
 	// would write it back as a real edit, splicing a run of NULs into the
 	// document and marking it modified. main.odin's doc_fault_pending recovery
-	// runs after the command and only detaches the mapping -- it cannot un-write
+	// runs after the command and only reacts to the source -- it cannot un-write
 	// them, and the undo entry it would leave behind restores a tree read out of
-	// the same broken mapping.
+	// the same broken source.
 	//
 	// Peeked, not taken: doc_fault_pending must still see the flag this frame and
 	// recover. A short return from pt_read is checked too, because a truncation
@@ -6523,7 +6523,7 @@ Filter_Copy :: enum u8 {
 	Ok,
 	Empty, // nothing selected: a silent no-op (the MD-03 precedent)
 	Too_Large, // over `limit`: refused whole, nothing returned
-	Unreadable, // a mapped read came back short
+	Unreadable, // a file source's read came back short
 }
 
 // The visible filtered lines in the selection, partial first and last, each

@@ -860,7 +860,7 @@ table_byte_at :: proc(doc: ^Document, i: int) -> u8 {
 // doc_line_no_at refuses when the background index has not reached the offset,
 // when an edit raced that initial scan and left the buffer diverged at or below
 // it, when a huge paste left the nearest checkpoint further than CKPT_SCAN_CAP
-// away, and after a faulted read of a mapped original; all of them arrive here as
+// away, and after a refused read of a file-backed original; all of them arrive here as
 // the same refusal. An ordinary edit is NOT one of them any more -- the
 // checkpoints are repaired across it (Line_Index.ckpt_doc). A caller draws
 // NOTHING for a refused row (development-loop.md §4, Shape A) -- not a zero, not
@@ -2107,7 +2107,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 		if end >= doc.pt.length {break}
 		p = end + 1
 	}
-	// A short read through the SEH shim (a mapped original that changed underneath)
+	// A short read (a file source whose file changed underneath it)
 	// zero-fills what it could not read and says so on the piece tree, so the keys
 	// above may describe bytes the file no longer has. Refusing is the same
 	// fail-closed answer doc_line_no_at gives for the same event -- an order derived
@@ -4311,7 +4311,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	//
 	// A REFUSED row draws NO NUMBER. table_abs_rows hands back TABLE_ABS_NONE
 	// when the file's numbering cannot be answered -- the background index has not
-	// reached the row, the buffer was edited at or below it, or a mapped read
+	// reached the row, the buffer was edited at or below it, or a file source's read
 	// faulted -- and a plausible-looking wrong row number is worse than a blank,
 	// because the reader has no way to tell it apart from a right one. This is
 	// development-loop.md §4 Shape A, and blank is the honest answer.
@@ -4326,7 +4326,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// edit (Line_Index.ckpt_doc, doc.odin), so an edit and a save now leave the
 	// numbering intact. What still refuses is genuinely unanswerable -- the worker
 	// has not reached the row, the edit raced the initial scan, a huge paste left
-	// two checkpoints further apart than CKPT_SCAN_CAP, or a mapped read faulted.
+	// two checkpoints further apart than CKPT_SCAN_CAP, or a file source's read was refused.
 	// Guessing in any of those would be exactly the Shape A the flag exists to
 	// prevent.
 	//
@@ -4718,7 +4718,7 @@ Table_Cell_Refusal :: enum u8 {
 	// further than one click may (table_quote_step). The scan has moved on by that
 	// much, so pressing again gets further; nothing is guessed meanwhile.
 	Quote_Pending,
-	// ...or cannot be known: the row is past table_quote_cap, or a mapped read
+	// ...or cannot be known: the row is past table_quote_cap, or a file source's read
 	// faulted during the scan. Refused for the life of the view, not guessed.
 	Quote_Unknown,
 }
@@ -4829,7 +4829,7 @@ table_quote_invalidate :: proc(doc: ^Document, at: int) {
 }
 
 // Scan [from, to) starting in `mode`. With `record`, `from` is q.front and every
-// stride boundary crossed gets a checkpoint. ok = false when a mapped read faulted:
+// stride boundary crossed gets a checkpoint. ok = false when a file source's read was refused:
 // the bytes it returned are zeros, not the file, and no state derived from them is
 // kept.
 @(private = "file")
@@ -5071,7 +5071,7 @@ table_edit_start :: proc(doc: ^Document, r, col, fs, fe: int, val: string) {
 	// Same capped extent table_field_at derived fs/fe from, so [fs,fe) is a
 	// sub-range of what is copied here by construction.
 	//
-	// A SHORT read (a mapped original that faulted mid-copy, via safe_copy)
+	// A SHORT read (a file source that refused: the file changed underneath it)
 	// leaves fewer bytes than the line's extent, and table_edit_line_intact then
 	// refuses on the length compare for the rest of the edit's life. That is
 	// deliberate and fail-closed: if the bytes could not be read at capture there
