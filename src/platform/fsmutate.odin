@@ -177,6 +177,50 @@ when NEWTPAD_TESTS {
 		case "copytruncate":
 			if !win.CopyFileW(wide_path(path), wide_path(other(path, ".1")), win.BOOL(false)) {return last_err(), true}
 			err = truncate_to_zero(path)
+		// The two operations below take a SOURCE file in `arg` and are not in
+		// FSMUTATE_OPS (lockprobe passes no arg). They exist for the disk-merge
+		// tests, which need another program's save of chosen bytes rather than
+		// fill: `move_from` is an atomic-rename save (a NEW file ID at the path),
+		// `rewrite_from` an in-place one (the SAME ID, rewritten and resized).
+		case "move_from":
+			if arg == "" {return FSMUTATE_BAD_OP, true}
+			if !win.MoveFileExW(wide_path(arg), wide_path(path), win.MOVEFILE_REPLACE_EXISTING) {err = last_err()}
+		case "rewrite_from":
+			if arg == "" {return FSMUTATE_BAD_OP, true}
+			src, ok := file_read_all(arg, context.temp_allocator)
+			if !ok {return last_err(), true}
+			h, e := open_write(path, win.GENERIC_WRITE, win.OPEN_EXISTING)
+			if e != 0 {return e, true}
+			defer win.CloseHandle(h)
+			total := 0
+			for total < len(src) {
+				w: win.DWORD
+				if !win.WriteFile(h, raw_data(src[total:]), win.DWORD(min(len(src) - total, 1 << 30)), &w, nil) {return last_err(), true}
+				if w == 0 {return FSMUTATE_NO_ERROR_CODE, true}
+				total += int(w)
+			}
+			if !win.SetEndOfFile(h) {err = last_err()}
+		// `move_loop <path> <n>`: n rename-overs of the file by a copy of itself
+		// (CopyFileW keeps the size and the mtime, so a size+mtime poll sees no
+		// change; only the file ID moves). For `stamplockprobe`, which polls the
+		// path in a tight loop meanwhile. THE EXIT CODE IS THE NUMBER OF RENAMES
+		// THAT FAILED, not a Win32 error -- the one op of this helper whose answer
+		// is a count. Not in FSMUTATE_OPS.
+		case "move_loop":
+			n := 0
+			for c in arg {
+				if c < '0' || c > '9' {return FSMUTATE_BAD_OP, true}
+				n = n * 10 + int(c - '0')
+			}
+			src := other(path, ".new")
+			wsrc, wdst := wide_path(src), wide_path(path)
+			fails := u32(0)
+			for _ in 0 ..< n {
+				if !win.CopyFileW(wdst, wsrc, win.BOOL(false)) {return last_err(), true}
+				if !win.MoveFileExW(wsrc, wdst, win.MOVEFILE_REPLACE_EXISTING) {fails += 1}
+			}
+			win.DeleteFileW(wsrc)
+			err = fails
 		case "sleep":
 			ms := 60_000
 			if arg != "" {
@@ -192,6 +236,16 @@ when NEWTPAD_TESTS {
 			return FSMUTATE_BAD_OP, false
 		}
 		return
+	}
+
+	// A file symlink `link` -> `target`, or the Win32 error that refused it.
+	// Unprivileged creation needs Developer Mode; without it this answers
+	// ERROR_PRIVILEGE_NOT_HELD (1314) and the caller says so rather than passing.
+	file_symlink_create :: proc(link, target: string) -> u32 {
+		if win.CreateSymbolicLinkW(wide_path(link), wide_path(target), win.SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) == false {
+			return last_err()
+		}
+		return 0
 	}
 
 	@(private = "file")

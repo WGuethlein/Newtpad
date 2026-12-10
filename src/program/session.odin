@@ -136,7 +136,14 @@ handover_write :: proc(d: ^Document, path: string) -> bool {
 	carries := d.modified || d.path == ""
 	if carries && d.pt.length > BACKUP_MAX {return false}
 	content: []u8
-	if carries {content = base.pt_collect(&d.pt, context.temp_allocator)}
+	if carries {
+		content = base.pt_collect(&d.pt, context.temp_allocator)
+		// A read of the original faulted mid-collect: those bytes are zeros, and
+		// the receiving window would adopt them as the document (06-06). Refuse;
+		// the tab stays where it is. Peeked, not taken -- the frame's recovery
+		// needs the flag.
+		if base.pt_faulted(&d.pt) {return false}
+	}
 	head := fmt.tprintf(
 		"%s\n%d %d %d %d %d %d %s\n",
 		HANDOVER_VERSION,
@@ -377,10 +384,21 @@ session_save :: proc(a: ^App, sweep_backups := true) -> bool {
 		// one huge dirty buffer, which the status bar flags.
 		if (d.modified || (d.path == "" && d.pt.length > 0)) && d.pt.length <= BACKUP_MAX {
 			content := base.pt_collect(&d.pt, context.temp_allocator) // internal UTF-8
-			if plat.file_write_atomic(backup_path(backups, ti), content) {
+			if base.pt_faulted(&d.pt) {
+				// A read of the original faulted mid-collect (06-06): `content`
+				// holds zeros where text was, and on restore a backup BECOMES the
+				// document. Keep the last good one instead of writing this. Peeked,
+				// not taken -- the frame's recovery needs the flag.
+				backup_idx = session_keep_backup(d, backups, ti, &used)
+			} else if plat.file_write_atomic(backup_path(backups, ti), content) {
 				backup_idx = ti
 				used[ti] = true
+				d.backup_slot = ti + 1
+			} else {
+				d.backup_slot = 0 // swept below as unused
 			}
+		} else {
+			d.backup_slot = 0 // clean, or too large: no backup of it survives this save
 		}
 		if slot == a.active {active_idx = ti}
 		// mtime/size go in the line (format 2) so a restored dirty buffer knows what
@@ -461,6 +479,39 @@ session_save :: proc(a: ^App, sweep_backups := true) -> bool {
 	return true
 }
 
+// The tab at session position `ti` cannot be backed up this time (its collect
+// faulted). Keep its last good backup referenced, rather than writing zeros over
+// it or dropping it -- the edits it holds are older than the buffer, but they are
+// the user's, and a zero-filled backup would restore as the document.
+//
+// Backups are named by POSITION, so "its last good backup" is the file this
+// document was last written to (backup_slot), which is position `ti` unless tabs
+// moved since the last autosave. This pass writes positions in order, so:
+//   - the same position: untouched, just keep referencing it;
+//   - a LATER position: not yet overwritten this pass -- copy it to `ti`;
+//   - an EARLIER one: already overwritten by another tab this pass. Nothing left
+//     to keep; the tab restores from disk if the process dies before the next
+//     clean autosave. Rare (a fault and a tab move inside one ~2 s window).
+@(private = "file")
+session_keep_backup :: proc(d: ^Document, backups: string, ti: int, used: ^[MAX_SESSION_TABS]bool) -> int {
+	prev := d.backup_slot - 1
+	switch {
+	case prev == ti:
+		used[ti] = true
+		return ti
+	case prev > ti && prev < MAX_SESSION_TABS:
+		if b, ok := plat.file_read_all(backup_path(backups, prev), context.temp_allocator); ok {
+			if plat.file_write_atomic(backup_path(backups, ti), b) {
+				used[ti] = true
+				d.backup_slot = ti + 1
+				return ti
+			}
+		}
+	}
+	d.backup_slot = 0
+	return -1
+}
+
 // Reopen the last session into `a` (which must be empty). Returns false if there
 // is no session or nothing could be restored.
 //
@@ -526,6 +577,35 @@ session_restore_bookmarks :: proc(d: ^Document, field: string, stamp: plat.File_
 		prev = v
 		if len(d.bookmarks) >= SESSION_BOOKMARKS_MAX {break}
 	}
+}
+
+// The change-detection baseline for a dirty tab rebuilt from its backup, with
+// its `recorded` stamp from the session line (which has no file ID: the store
+// never carries one -- adding fields would bump the format, and an older build
+// reading a newer line takes the extra fields as part of the path, silently
+// dropping clean tabs and restoring dirty ones under a bogus name).
+//
+// The identity is therefore read LIVE, through one handle opened here, and
+// adopted only when that file's size and mtime are still the recorded ones --
+// i.e. it is, as far as anything can tell, the file this buffer was edited
+// against. A file that changed while Newtpad was closed keeps the recorded,
+// ID-less stamp: the watcher then sees a size or mtime difference and reports
+// it, and with no ID the merge's identity gate answers "cannot tell", as it
+// did before IDs existed. Adopting the new file's ID there would be wrong --
+// it would vouch for a file the buffer never saw.
+//
+// One open per restored dirty tab, on the UI thread, beside the read of its
+// backup (plat.file_stamp_id's caller list).
+session_restore_stamp :: proc(path: string, recorded: plat.File_Stamp) -> plat.File_Stamp {
+	// No usable record (format 1, or a tab that was never stamped): the live
+	// size and mtime, as before -- and no ID, for the same reason as below.
+	if !recorded.ok {return plat.file_stamp(path)}
+	s := recorded
+	live := plat.file_stamp_id(path)
+	if live.ok && live.size == recorded.size && live.mtime == recorded.mtime {
+		s.vol, s.id = live.vol, live.id
+	}
+	return s
 }
 
 // `from` overrides the store to read, and exists for exactly one caller:
@@ -663,6 +743,7 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 				d^ = doc_from_content(content, path, enc)
 				created = true
 				from_backup = true
+				d.backup_slot = bidx + 1 // a good backup: the one to keep if a later collect faults
 			}
 		}
 		if !created && path != "" { // clean tab: reopen from disk
@@ -683,7 +764,7 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 			// what the session recorded so an unchanged file stays quiet -- and a file
 			// that genuinely changed while we were closed still reports.
 			if !d.disk_stamp.ok && d.path != "" {
-				d.disk_stamp = stamp if stamp.ok else plat.file_stamp(d.path)
+				d.disk_stamp = session_restore_stamp(d.path, stamp)
 			}
 			// Same for the BOM and line endings, which doc_from_content does not set
 			// either. Only for the backup path: doc_open detected both from the real

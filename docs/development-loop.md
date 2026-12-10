@@ -288,8 +288,19 @@ Each of these cost real time at least once.
   in 0.3 s** — it opened a visible window whose DPI and mouse position moved the reading, which is
   reason enough not to trust it, but it did not hang. What hung past 20 s was **bare `drawcount`
   with no path**, falling through to the real GUI. So the hazard was never this mode; it was the
-  missing-argument fall-through, which is the trap the rest of this bullet describes. **That trap is
-  still live everywhere else, so keep reading.** `keytest` used to take `<path> <mode>`, two
+  missing-argument fall-through, which is the trap the rest of this bullet describes. **As of
+  2026-12-09 (v0.96.0, HANDOFF §6dj) a debug exe refuses it before any arm runs:** if `os.args[1]`
+  names a mode (or `os.args[2]` a `<file> <mode>` one) and the argument count is below that arm's
+  `len(os.args) > N` guard, it prints the mode's usage line and exits 2; if `os.args[1]` is not an
+  existing path and looks like a mode name (ends in `test`, or within two edits of a real one) but no
+  arm answers to it, it prints "unknown test mode" and exits 2. The arms are read from
+  `test_modes.odin`'s own text (`#load`), so the table cannot go stale, and `modeguardtest` fails on
+  a guarded arm with no `MODE_USAGE` line, on a guard written in a form the pre-check cannot read,
+  and — by running the exe as a child — on a short or mistyped mode that does not exit 2 within 2 s.
+  It happened three times on 2026-12-09, twice with a window on the owner's screen. **What it does
+  not cover:** an exe built before it (a stale or a *release* exe — the trap below), an arm whose
+  arity check lives inside its body instead of on the arm line, and a misspelling more than two edits
+  away that does not end in `test`. So the rest of this bullet still applies. `keytest` used to take `<path> <mode>`, two
   arguments, and with only one it fell through to opening the real GUI window and hung; it takes either
   form now (see the bullet above). **`edittest` and `seltest` still do it when their two arguments are
   in the wrong order** — the path comes FIRST — and that cost a ten-minute timeout once. Any
@@ -390,8 +401,9 @@ editor — while an agent drives a debug build. Each of these put, or nearly put
 screen.
 
 - **Never drive or "test" a release exe, and never run a mode against an exe you have not just
-  built.** A mode name the exe does not know falls through to `case:` and the real, visible GUI.
-  On 2026-12-09 a sabotage run launched `build\newtpad.exe` by a *relative* path from a .NET
+  built.** A mode name the exe does not know falls through to `case:` and the real, visible GUI
+  (a debug exe from v0.96.0 on refuses a mode-like name it does not know, exit 2; an older one, or
+  a release exe, has no such check). On 2026-12-09 a sabotage run launched `build\newtpad.exe` by a *relative* path from a .NET
   `ProcessStartInfo`; .NET resolves relative paths against `[Environment]::CurrentDirectory`, which
   was the **main checkout**, not the worktree PowerShell was sitting in. That exe was v0.92.0 with
   no `drivetest`, so a visible Newtpad window sat on the desktop for 60 s until the harness killed

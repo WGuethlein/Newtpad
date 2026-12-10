@@ -15,6 +15,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 import "core:unicode/utf16"
@@ -110,6 +111,7 @@ when NEWTPAD_TESTS {
 		{"jsonperf", "measurement -- re-measure FORMAT_MAX with it; no pass/fail"},
 		{"bigfileperf", "measurement -- the block-read spec's baseline numbers; no pass/fail"},
 		{"lockprobe", "measurement -- the lock matrix; on today's code the mapping row refuses by design"},
+		{"stamplockprobe", "measurement -- how often the change poll fails a rename-over; no pass/fail"},
 		{"mdperftest", "perf gate with its own measured DEBUG_MULT headroom and exit"},
 		// Modes that end the process by other means, or have no assertion at all.
 		{"crashtest", "triggers a real fault on purpose; the fault IS the result"},
@@ -228,7 +230,275 @@ when NEWTPAD_TESTS {
 			}
 		}
 
+		bad += mode_precheck_guard(text)
+
 		return mode_done("modeguardtest", bad)
+	}
+
+	// --- the argv pre-check: a short or mistyped mode never opens the GUI ------
+	//
+	// A dispatch arm that does not match falls through to `case:` and then to the
+	// normal startup -- the real, visible editor window, which then sits there
+	// until something kills it. It happened three times on 2026-12-09 alone, twice
+	// with a window on the owner's screen: a mode run with one argument too few,
+	// and a mode name the exe did not know. So before ANY arm runs, the argv is
+	// checked against the arms themselves:
+	//
+	//   - os.args[1] names a `newtpad <mode>` arm (or os.args[2] a
+	//     `newtpad <file> <mode>` arm) but the argument count is below that arm's
+	//     guard: print the arm's usage line, exit 2;
+	//   - os.args[1] is not an existing path and LOOKS like a mode (lowercase,
+	//     no dot or separator, and ending in "test" or within two edits of a real
+	//     mode's name) but no arm answers to it: "unknown test mode", exit 2.
+	//
+	// The arms are read from this file's own text (#load), with the same scan
+	// modeguardtest makes, so the table is the dispatch itself and cannot go
+	// stale. The one hand-kept part is MODE_USAGE, and modeguardtest fails when an
+	// arm has a guard it has no usage line for, or a guard the scan cannot read.
+	// Release builds have no modes and none of this.
+	@(private = "file")
+	Mode_Form :: enum {
+		First, // `newtpad <mode> ...`: an `if` arm on os.args[1]
+		Second, // `newtpad <file> <mode> ...`: a `case` arm on os.args[2]
+	}
+
+	@(private = "file")
+	Mode_Arm :: struct {
+		name:     string,
+		form:     Mode_Form,
+		min_args: int, // len(os.args) the arm needs before it matches
+		guard:    bool, // the arm line carries a length guard
+		unread:   bool, // ...mentions the argument count in a form the scan does not read
+	}
+
+	// This file, as compiled. Debug and `release tests` only (the harness gate).
+	@(private = "file")
+	MODE_SRC_TEXT :: #load("test_modes.odin", string)
+
+	@(private = "file")
+	Mode_Usage :: struct {
+		name, usage: string,
+	}
+
+	// One line per arm that has a length guard. modeguardtest fails on a guarded
+	// arm with no line here and on a line whose arm has no guard (stale).
+	@(private = "file")
+	MODE_USAGE := []Mode_Usage {
+		{"savefailtest", "usage: newtpad savefailtest <dir>"},
+		{"savepathtest", "usage: newtpad savepathtest <dir>"},
+		{"colperftest", "usage: newtpad colperftest <mb>"},
+		{"scrollperftest", "usage: newtpad scrollperftest <mb>"},
+		{"sessionlosstest", "usage: newtpad sessionlosstest <file> [old]"},
+		{"savetest", "usage: newtpad <file> savetest <outpath>"},
+		{"repltest", "usage: newtpad <file> repltest <query> <repl>"},
+		{"filtertest", "usage: newtpad <file> filtertest <query>"},
+		{"findtest", "usage: newtpad <file> findtest <query> [rx]"},
+	}
+
+	// Every dispatch arm in `text`, with what its line demands of the argument
+	// count. The needles are assembled at runtime for the reason mode_guard_run's
+	// are: written as literals they would be found in this procedure.
+	@(private = "file")
+	mode_arms_scan :: proc(text: string) -> [dynamic]Mode_Arm {
+		out := make([dynamic]Mode_Arm, context.temp_allocator)
+		needles := [2]string {
+			strings.concatenate({"os.args[1] ", "== \""}, context.temp_allocator),
+			strings.concatenate({"case mode ", "== \""}, context.temp_allocator),
+		}
+		count_key := strings.concatenate({"len(os.", "args)"}, context.temp_allocator)
+		gt_key := strings.concatenate({count_key, " > "}, context.temp_allocator)
+		for needle, fi in needles {
+			form := Mode_Form(fi)
+			i := 0
+			for {
+				j := strings.index(text[i:], needle)
+				if j < 0 {break}
+				start := i + j + len(needle)
+				end := strings.index(text[start:], "\"")
+				if end < 0 {break}
+				name := text[start:][:end]
+				i = start + end
+				clean := len(name) > 0
+				for c in name {
+					if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {clean = false}
+				}
+				if !clean {continue}
+				// The rest of the arm's own line, up to its `{` (an if) or `:` (a case).
+				rest := text[i + 1:]
+				if nl := strings.index_byte(rest, '\n'); nl >= 0 {rest = rest[:nl]}
+				if stop := strings.index_byte(rest, '{' if form == .First else ':'); stop >= 0 {rest = rest[:stop]}
+				arm := Mode_Arm {
+					name     = name,
+					form     = form,
+					min_args = 2 if form == .First else 3,
+				}
+				if k := strings.index(rest, gt_key); k >= 0 {
+					digits := rest[k + len(gt_key):]
+					n := 0
+					for n < len(digits) && digits[n] >= '0' && digits[n] <= '9' {n += 1}
+					if v, ok := strconv.parse_int(digits[:n]); ok && n > 0 {
+						arm.guard = true
+						arm.min_args = v + 1
+					} else {
+						arm.unread = true
+					}
+				} else if strings.contains(rest, count_key) {
+					arm.unread = true
+				}
+				append(&out, arm)
+			}
+		}
+		return out
+	}
+
+	@(private = "file")
+	mode_usage_line :: proc(name: string) -> string {
+		for u in MODE_USAGE {if u.name == name {return u.usage}}
+		return fmt.tprintf("usage: newtpad %s needs more arguments (see its arm in test_modes.odin)", name)
+	}
+
+	// Levenshtein distance, capped: only "is it at most 2" is ever asked.
+	@(private = "file")
+	mode_edit_distance :: proc(a, b: string) -> int {
+		if abs(len(a) - len(b)) > 2 || len(b) > 63 {return 3}
+		prev, cur: [64]int
+		for j in 0 ..= len(b) {prev[j] = j}
+		for i in 1 ..= len(a) {
+			cur[0] = i
+			for j in 1 ..= len(b) {
+				cost := 0 if a[i - 1] == b[j - 1] else 1
+				cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+			}
+			prev = cur
+		}
+		return prev[len(b)]
+	}
+
+	@(private = "file")
+	mode_name_like :: proc(s: string, arms: []Mode_Arm) -> bool {
+		if len(s) < 3 {return false}
+		for c in s {
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {return false}
+		}
+		if strings.has_suffix(s, "test") {return true}
+		for arm in arms {
+			if len(arm.name) >= 4 && mode_edit_distance(s, arm.name) <= 2 {return true}
+		}
+		return false
+	}
+
+	// The decision, as a pure function of the argv, the arms and whether
+	// os.args[1] exists on disk -- so modeguardtest can ask it about a real file
+	// named like a mode without starting a window to find out. code 0 = carry on.
+	@(private = "file")
+	mode_precheck :: proc(args: []string, arms: []Mode_Arm, a1_exists: bool) -> (code: int, msg: string) {
+		if len(args) < 2 {return}
+		a1 := args[1]
+		// Flags (`--version`, `--detach ...`), and the two words main.odin answers
+		// itself, are not modes.
+		if a1 == "" || a1[0] == '-' || a1 == "version" || a1 == "drive" {return}
+		found, satisfied := false, false
+		for arm in arms {
+			if arm.form != .First || arm.name != a1 {continue}
+			found = true
+			if len(args) >= arm.min_args {satisfied = true}
+		}
+		if found {
+			if !satisfied {return 2, mode_usage_line(a1)}
+			return
+		}
+		if len(args) >= 3 {
+			found, satisfied = false, false
+			for arm in arms {
+				if arm.form != .Second || arm.name != args[2] {continue}
+				found = true
+				if len(args) >= arm.min_args {satisfied = true}
+			}
+			if found && !satisfied {return 2, mode_usage_line(args[2])}
+		}
+		if !a1_exists && mode_name_like(a1, arms) {
+			return 2, fmt.tprintf("unknown test mode %q -- not a dispatch arm in test_modes.odin, and not an existing file", a1)
+		}
+		return
+	}
+
+	// Runs first in test_mode_dispatch. Exits 2 with a line saying why, or returns.
+	@(private = "file")
+	mode_precheck_run :: proc() {
+		if len(os.args) < 2 {return}
+		arms := mode_arms_scan(MODE_SRC_TEXT)
+		code, msg := mode_precheck(os.args, arms[:], os.exists(os.args[1]))
+		if code != 0 {
+			fmt.println(msg)
+			os.exit(code)
+		}
+	}
+
+	// modeguardtest's half: the pre-check knows every arm's guard, has a usage
+	// line for each, and actually keeps a short or mistyped mode out of the GUI --
+	// asserted on this exe run as a CHILD, by exit code and by its exiting at all.
+	@(private = "file")
+	mode_precheck_guard :: proc(text: string) -> int {
+		bad := 0
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if cond else "FAIL", label)
+		}
+		fmt.println("--- the argv pre-check ---")
+		arms := mode_arms_scan(text)
+		guarded := 0
+		for arm in arms {
+			if arm.unread {
+				chk(&bad, false, fmt.tprintf("%s: its arm tests the argument count in a form the pre-check cannot read -- write it `&& len(os.args) > N`", arm.name))
+			}
+			if !arm.guard {continue}
+			guarded += 1
+			has_usage := false
+			for u in MODE_USAGE {if u.name == arm.name {has_usage = true}}
+			if !has_usage {chk(&bad, false, fmt.tprintf("%s: arm guards on %d arguments but MODE_USAGE has no line for it", arm.name, arm.min_args))}
+		}
+		for u in MODE_USAGE {
+			live := false
+			for arm in arms {if arm.name == u.name && arm.guard {live = true}}
+			if !live {chk(&bad, false, fmt.tprintf("MODE_USAGE names %q, which has no guarded arm -- stale entry", u.name))}
+		}
+		chk(&bad, guarded == len(MODE_USAGE), fmt.tprintf("%d guarded arms, %d usage lines", guarded, len(MODE_USAGE)))
+		// The scan of the COMPILED text agrees with the scan of the file on disk,
+		// so the pre-check in this exe is checking the arms this exe has.
+		chk(&bad, len(mode_arms_scan(MODE_SRC_TEXT)) == len(arms), "the exe's embedded arm table matches the source on disk (rebuild if not)")
+
+		// The decision itself, on argvs that must and must not be stopped.
+		exe := "newtpad"
+		dec :: proc(args: []string, exists: bool, arms: []Mode_Arm) -> int {
+			c, _ := mode_precheck(args, arms, exists)
+			return c
+		}
+		chk(&bad, dec({exe, "sessionlosstest"}, false, arms[:]) == 2, "bare `sessionlosstest` is stopped (it needs <file>)")
+		chk(&bad, dec({exe, "sessionlosstest", "x.txt"}, false, arms[:]) == 0, "`sessionlosstest <file>` passes")
+		chk(&bad, dec({exe, "x.txt", "savetest"}, true, arms[:]) == 2, "`<file> savetest` without <outpath> is stopped")
+		chk(&bad, dec({exe, "x.txt", "count"}, true, arms[:]) == 0, "`<file> count` passes")
+		chk(&bad, dec({exe, "sesionlosstest"}, false, arms[:]) == 2, "a mistyped name is stopped")
+		chk(&bad, dec({exe, "diskmergetset"}, false, arms[:]) == 2, "a transposed name is stopped")
+		chk(&bad, dec({exe, "selalltest"}, false, arms[:]) == 0, "a real one-argument mode passes")
+		chk(&bad, dec({exe, "notes.txt"}, false, arms[:]) == 0, "a file name that does not exist yet passes (the GUI creates it)")
+		chk(&bad, dec({exe, "--version"}, false, arms[:]) == 0 && dec({exe, "drive", "x"}, false, arms[:]) == 0, "flags and `drive` pass")
+		// A REAL file named like a mode is opened, not refused -- only when it exists.
+		look := fmt.tprintf("%s\\lookalikezztest", os.get_env("TEMP", context.temp_allocator))
+		plat.file_write_atomic(look, transmute([]u8)string("x\n"))
+		chk(&bad, dec({exe, "lookalikezztest"}, true, arms[:]) == 0, "an existing file named like a mode passes (it is opened, not refused)")
+		chk(&bad, dec({exe, "lookalikezztest"}, false, arms[:]) == 2, "...and the same name with no such file is stopped")
+		chk(&bad, os.exists(look), "precondition: the lookalike file exists for the child case below")
+
+		// End to end: THIS exe as a child, with no console and nothing to click.
+		// A child that falls through to the GUI does not exit, so the 2 s timeout
+		// kills it and process_run_wait says not-ok: "exited, with 2" is the claim.
+		self := plat.exe_path()
+		for argv in ([][]string{{"sessionlosstest"}, {"sesionlosstest"}, {look, "findtest"}}) {
+			code, ok := plat.process_run_wait(self, argv, 2000)
+			chk(&bad, ok && code == 2, fmt.tprintf("child `newtpad %s` exited within 2 s with 2 (ok=%v code=%d)", strings.join(argv, " ", context.temp_allocator), ok, code))
+		}
+		_ = os.remove(look)
+		return bad
 	}
 
 	// Counts, as well as prints. It printed only for a year, which made every
@@ -3339,6 +3609,786 @@ when NEWTPAD_TESTS {
 		}
 
 		mode_done("gutterdrawtest", bad)
+	}
+
+	// --- `newtpad stamplockprobe [n]` -- does the change poll lock the file? ----
+	//
+	// A SECOND PROCESS (`fsmutate move_loop`) renames a copy of the file over it
+	// n times (MoveFileExW REPLACE_EXISTING, which fails with error 5 while
+	// anyone has the file open), and exits with how many failed. Meanwhile this
+	// process stats the path in a tight loop, one row per way of stat-ing:
+	//   old stat  plat.file_stamp on a plain file: GetFileAttributesExW, no
+	//             handle of ours -- what the poll was before identity stamps;
+	//   id stamp  plat.file_stamp_id: a FILE_READ_ATTRIBUTES handle per call --
+	//             what the poll was while it carried the ID on every pass;
+	//   poll      watch_poll, the poll as shipped, against a baseline the file
+	//             still matches (move_loop's copy keeps size and mtime), which is
+	//             the steady state: a file that has not changed is never opened.
+	// A tight loop is the worst case by far -- the real poll runs once a second
+	// -- so read the rows against each other, not as absolute odds.
+	@(private = "file")
+	Stamp_Probe :: struct {
+		exe, path, n: string,
+		code:         u32,
+		ok:           bool,
+		done:         bool, // atomic
+	}
+
+	@(private = "file")
+	stamp_probe_child :: proc(data: rawptr) {
+		p := (^Stamp_Probe)(data)
+		p.code, p.ok = plat.process_run_wait(p.exe, []string{"fsmutate", "move_loop", p.path, p.n}, 600_000)
+		intrinsics.atomic_store(&p.done, true)
+	}
+
+	@(private = "file")
+	stamp_lock_probe_run :: proc(n: int) {
+		Row :: enum {
+			Old_Stat,
+			Id_Stamp,
+			Poll,
+		}
+		NAMES := [Row]string {
+			.Old_Stat = "old stat (GetFileAttributesExW)",
+			.Id_Stamp = "id stamp (handle per call)",
+			.Poll     = "poll (cheap stat; ID only on change)",
+		}
+		dir := strings.clone(os.get_env("TEMP", context.temp_allocator))
+		defer delete(dir)
+		path := strings.concatenate({dir, "\\newtpad-stamplock.txt"})
+		defer delete(path)
+		exe := strings.clone(plat.exe_path())
+		defer delete(exe)
+		ns := strings.clone(fmt.tprintf("%d", n))
+		defer delete(ns)
+		fill := make([]u8, 64 * 1024)
+		defer delete(fill)
+		for i in 0 ..< len(fill) {fill[i] = '\n' if i % 64 == 63 else 'a'}
+		fmt.printfln("stamplockprobe: %d rename-overs per row by a second process, this one stat-ing in a tight loop", n)
+		for row in Row {
+			plat.file_write_atomic(path, fill)
+			seen := plat.file_stamp_id(path)
+			p := Stamp_Probe{exe = exe, path = path, n = ns}
+			th := thread.create_and_start_with_data(&p, stamp_probe_child)
+			polls, opened := 0, 0
+			for !intrinsics.atomic_load(&p.done) {
+				switch row {
+				case .Old_Stat:
+					_ = plat.file_stamp(path)
+				case .Id_Stamp:
+					_ = plat.file_stamp_id(path)
+				case .Poll:
+					now, changed := watch_poll(path, seen)
+					if plat.file_stamp_has_id(now) {opened += 1}
+					if changed {seen = now}
+				}
+				polls += 1
+				if polls % 256 == 0 {free_all(context.temp_allocator)}
+			}
+			thread.join(th)
+			thread.destroy(th)
+			if p.ok {
+				fmt.printfln("  %-38s %d / %d rename-overs failed   (%d stats; %d took a handle)", NAMES[row], p.code, n, polls, polls if row == .Id_Stamp else opened)
+			} else {
+				fmt.printfln("  %-38s FAIL: the move_loop child did not finish (code %d)", NAMES[row], p.code)
+			}
+		}
+		_ = os.remove(path)
+		_ = os.remove(fmt.tprintf("%s.new", path))
+	}
+
+	// --- `newtpad diskmergetest` -- what an external change does to a document ---
+	//
+	// Audit 2026-12-09, 06-01 / 06-03 / 06-06 (block-read spec T2 + T3). Every
+	// external change below is made by a SECOND PROCESS -- this exe's `fsmutate`
+	// helper through plat.process_run_wait -- because a real other program is what
+	// a logger or another editor is, and then applied through the frame loop's own
+	// sequence: doc_detach_mapping, then doc_merge_disk_change.
+	@(private = "file")
+	dm_chk :: proc(bad: ^int, cond: bool, label: string) {
+		if !cond {bad^ += 1}
+		fmt.printfln("  %-4s %s", "ok" if cond else "FAIL", label)
+	}
+
+	@(private = "file")
+	dm_dir :: proc() -> string {
+		dir, _ := filepath.join({os.get_env("TEMP", context.temp_allocator), "newtpad-diskmerge"}, context.temp_allocator)
+		if !os.exists(dir) {_ = os.make_directory(dir)}
+		return dir
+	}
+
+	@(private = "file")
+	dm_path :: proc(name: string) -> string {
+		return fmt.tprintf("%s\\%s", dm_dir(), name)
+	}
+
+	@(private = "file")
+	dm_bytes :: proc(path: string) -> string {
+		b, _ := plat.file_read_all(path, context.temp_allocator)
+		return string(b)
+	}
+
+	// The frame loop's merge, for one reported change: doc_take_disk_change, the
+	// one proc main.odin calls (settle, detach, merge), with the stamp the
+	// watcher's own poll reports (watch_poll: the cheap stat, then the ID once it
+	// has seen a change). No view rows, so no pin: these cases are about the
+	// bytes, and tailfollowtest owns the view.
+	@(private = "file")
+	dm_merge :: proc(d: ^Document) {
+		t: plat.Text
+		now, _ := watch_poll(d.path, d.disk_stamp)
+		doc_take_disk_change(d, now, &t)
+	}
+
+	// Did the watcher's poll see a change since the document's baseline?
+	@(private = "file")
+	dm_poll_changed :: proc(d: ^Document) -> bool {
+		_, changed := watch_poll(d.path, d.disk_stamp)
+		return changed
+	}
+
+	// The 06-03 race, made deterministic: plat.file_read_hook runs between the
+	// stamp doc_open takes and the read, and appends a line.
+	@(private = "file")
+	dm_race_path: string
+	@(private = "file")
+	DM_RACE_LINE :: "raced in between\n"
+	@(private = "file")
+	dm_race_hook :: proc() {
+		plat.file_read_hook = nil // once
+		f, _ := os.open(dm_race_path, os.O_WRONLY | os.O_APPEND)
+		os.write(f, transmute([]u8)string(DM_RACE_LINE))
+		os.close(f)
+	}
+
+	@(private = "file")
+	dm_race_part :: proc(bad: ^int) {
+		fmt.println("-- 06-03: a line appended between the stamp and the read is shown by the next merge --")
+		path := dm_path("race.log")
+		first := "one\ntwo\n"
+		plat.file_write_atomic(path, transmute([]u8)first)
+		dm_race_path = path
+		plat.file_read_hook = dm_race_hook
+		d, ok := doc_open(path)
+		plat.file_read_hook = nil
+		defer doc_close(&d)
+		on_disk := plat.file_stamp(path)
+		dm_chk(bad, ok && on_disk.size == i64(len(first) + len(DM_RACE_LINE)), fmt.tprintf("precondition: the hook appended mid-open (disk %d bytes)", on_disk.size))
+		dm_chk(bad, d.pt.length == len(first) && i64(d.pt.length) == d.disk_stamp.size, fmt.tprintf("the buffer and its stamp agree: %d bytes, stamp says %d", d.pt.length, d.disk_stamp.size))
+		dm_chk(bad, watch_stamp_changed(on_disk, d.disk_stamp), "...so the watcher sees the file as changed")
+		dm_merge(&d)
+		got := doc_debug_string(&d)
+		dm_chk(bad, got == dm_bytes(path) && d.appended == len(DM_RACE_LINE), fmt.tprintf("the merge ABSORBED the line (appended %d, content %q)", d.appended, got))
+	}
+
+	// diskstamptest: the session store records no file ID, so a restored dirty
+	// tab's identity is read live -- and adopted only when the file is unchanged.
+	// Driven from a hand-written line in v0.94.0's exact grammar, so it is also
+	// the proof that a store an older build wrote restores here.
+	@(private = "file")
+	disk_stamp_restore_id_part :: proc(bad: ^int, tmpf: string) {
+		fmt.println("--- restore: the live ID is adopted when unchanged, and stays unknown when the file changed while closed ---")
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %s %s", "OK" if cond else "FAIL", label)
+		}
+		plat.file_write_atomic(tmpf, transmute([]u8)string("format six content\n"))
+		st := plat.file_stamp(tmpf)
+		dir, _ := session_dir()
+		bdir := fmt.tprintf("%s\\backups", dir)
+		plat.dir_create(bdir)
+		plat.file_write_atomic(fmt.tprintf("%s\\backup-0", bdir), transmute([]u8)string("edited format six content\n"))
+		// Exactly what v0.94.0's session_save wrote: 15 fields, the path last.
+		line := fmt.tprintf("0 0 0 0 %d 0 %d %d 0 0 0 0 - 0 %s\n", int(base.Encoding.UTF8), st.mtime, st.size, tmpf)
+		plat.file_write_atomic(fmt.tprintf("%s\\session.txt", dir), transmute([]u8)fmt.tprintf("newtpad-session 6\nactive 0\n%s", line))
+		{
+			h: App
+			defer app_destroy(&h)
+			session_restore(&h)
+			hd := app_active(&h)
+			live := plat.file_stamp_id(tmpf)
+			pre := hd != nil && hd.modified && hd.disk_stamp.ok
+			chk(bad, pre, "precondition: restored from the backup")
+			if !pre {return}
+			chk(bad, plat.file_stamp_has_id(live) && hd.disk_stamp.vol == live.vol && hd.disk_stamp.id == live.id, "unchanged since the session was written: the live ID is adopted")
+			now := plat.file_stamp(tmpf)
+			// Non-vacuity: the poll's cheap stat has NO ID and the restored stamp
+			// now has one, so a plain == really would call this a change.
+			chk(bad, !plat.file_stamp_has_id(now) && now != hd.disk_stamp, "...and == would call the poll's stamp different (the case is live)")
+			_, changed := watch_poll(tmpf, hd.disk_stamp)
+			chk(bad, !changed, "the watcher's poll reports no change for the unchanged file")
+		}
+		// The file changes while Newtpad is closed (different size), then restore.
+		time.sleep(16 * time.Millisecond)
+		plat.file_write_atomic(tmpf, transmute([]u8)string("format six, changed by someone else\n"))
+		{
+			h: App
+			defer app_destroy(&h)
+			session_restore(&h)
+			hd := app_active(&h)
+			pre := hd != nil && hd.modified && hd.disk_stamp.ok
+			chk(bad, pre, "precondition: restored from the backup again")
+			if !pre {return}
+			chk(bad, !plat.file_stamp_has_id(hd.disk_stamp) && hd.disk_stamp.size == st.size && hd.disk_stamp.mtime == st.mtime, "changed while closed: the recorded stamp is kept, identity unknown (the new file's ID would vouch for bytes the buffer never saw)")
+			now, changed := watch_poll(tmpf, hd.disk_stamp)
+			chk(bad, changed && plat.file_stamp_has_id(now), "...and the watcher's poll reports the change, with the new file's ID")
+		}
+	}
+
+	// diskstamptest: the watcher's poll opens NO handle on a file that has not
+	// changed (a held or frequent open is what fails another program's
+	// rename-over -- `stamplockprobe` measures it), and exactly one, for the ID,
+	// once the cheap stat has seen a change.
+	@(private = "file")
+	disk_stamp_poll_open_part :: proc(bad: ^int) {
+		fmt.println("--- the poll stats cheaply, and takes the ID through a handle only after a change ---")
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %s %s", "OK" if cond else "FAIL", label)
+		}
+		path := dm_path("pollopen.log")
+		plat.file_write_atomic(path, transmute([]u8)string("one\n"))
+		seen := plat.file_stamp_id(path)
+		n0 := plat.stamp_id_opens
+		quiet := true
+		for _ in 0 ..< 10 {
+			if _, changed := watch_poll(path, seen); changed {quiet = false}
+		}
+		chk(bad, quiet && plat.stamp_id_opens == n0, fmt.tprintf("ten polls of the unchanged file: no change, %d handle opens (want 0)", plat.stamp_id_opens - n0))
+		f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+		os.write(f, transmute([]u8)string("two\n"))
+		os.close(f)
+		n1 := plat.stamp_id_opens
+		now, changed := watch_poll(path, seen)
+		chk(bad, changed && plat.file_stamp_has_id(now) && now.id == seen.id && plat.stamp_id_opens == n1 + 1, fmt.tprintf("after an append: a change, reported with the file's ID, %d handle open (want 1)", plat.stamp_id_opens - n1))
+		_ = os.remove(path)
+	}
+
+	// diskstamptest: what this build writes, an older build reads. A golden line
+	// in v0.94.0's grammar (`git show v0.94.0:src/program/session.odin`: header
+	// "newtpad-session 6", `case ver >= 6: nf = 15`, path = parts[14] when there
+	// are exactly 15), parsed here with that grammar and nothing else. A store
+	// that grew fields would put them in front of the path, and an older build
+	// would then read "<vol> <id> <path>" AS the path: clean tabs silently gone,
+	// dirty ones restored under a bogus name, and the store rewritten without them.
+	@(private = "file")
+	disk_stamp_golden_part :: proc(bad: ^int) {
+		fmt.println("--- the store this build writes is the store v0.94.0 reads ---")
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %s %s", "OK" if cond else "FAIL", label)
+		}
+		path := dm_path("golden file with spaces.txt")
+		plat.file_write_atomic(path, transmute([]u8)string("golden\n"))
+		{
+			a: App
+			defer app_destroy(&a)
+			d := new(Document)
+			ok: bool
+			d^, ok = doc_open(path)
+			app_add(&a, d)
+			doc_insert_text(d, transmute([]u8)string("abc")) // dirty: backup 0, cursor 3
+			chk(bad, ok && session_save(&a), "precondition: saved a session with one dirty tab")
+		}
+		dir, _ := session_dir()
+		data, _ := plat.file_read_all(fmt.tprintf("%s\\session.txt", dir), context.temp_allocator)
+		lines := strings.split_lines(string(data), context.temp_allocator)
+		st := plat.file_stamp(path)
+		golden := fmt.tprintf("3 3 0 0 %d 0 %d %d 0 %d 0 0 - 0 %s", int(base.Encoding.UTF8), st.mtime, st.size, int(base.Line_Ending.LF), path)
+		chk(bad, len(lines) >= 3 && lines[0] == "newtpad-session 6" && lines[1] == "active 0", fmt.tprintf("header: %q", lines[0] if len(lines) > 0 else ""))
+		got := lines[2] if len(lines) > 2 else ""
+		chk(bad, got == golden, "the tab line is the golden line" if got == golden else fmt.tprintf("the tab line is the golden line\n         got  %q\n         want %q", got, golden))
+		// v0.94.0's reader, verbatim in what it does with the line.
+		if len(lines) >= 3 {
+			parts := strings.split_n(lines[2], " ", 15, context.temp_allocator)
+			old_path := parts[14] if len(parts) == 15 else ""
+			chk(bad, old_path == path && parts[6] == fmt.tprintf("%d", st.mtime) && parts[7] == fmt.tprintf("%d", st.size), fmt.tprintf("v0.94.0's grammar reads the same path back (%q) and the stamp in fields 7-8", old_path))
+		}
+		empty: App
+		app_new_scratch(&empty)
+		session_save(&empty)
+		app_destroy(&empty)
+		_ = os.remove(path)
+	}
+
+	// diskstamptest: a symlinked file is stamped as its TARGET (audit 06-05, the
+	// detection half). Needs symlink creation, which an unprivileged user has only
+	// with Developer Mode on; without it the case says so and does not pass.
+	@(private = "file")
+	disk_stamp_symlink_part :: proc(bad: ^int) {
+		fmt.println("--- a symlink is stamped as its target ---")
+		target := dm_path("symtarget.log")
+		link := dm_path("symlink.log")
+		plat.file_write_atomic(target, transmute([]u8)string("abc\n"))
+		_ = os.remove(link)
+		if err := plat.file_symlink_create(link, target); err != 0 {
+			fmt.printfln("  SKIP symlink case NOT RUN: CreateSymbolicLinkW refused with error %d (1314 = no privilege: Developer Mode is off)", err)
+			return
+		}
+		defer {_ = os.remove(link);_ = os.remove(target)}
+		s0 := plat.file_stamp(link)
+		ok0 := s0.ok && s0.size == 4
+		fmt.printfln("  %s the link's stamp is the target's size (%d, want 4)", "OK" if ok0 else "FAIL", s0.size)
+		if !ok0 {bad^ += 1}
+		f, _ := os.open(target, os.O_WRONLY | os.O_APPEND)
+		os.write(f, transmute([]u8)string("defg\n"))
+		os.close(f)
+		s1 := plat.file_stamp(link)
+		ok1 := watch_stamp_changed(s1, s0) && s1.size == 9
+		fmt.printfln("  %s an append to the target changes the link's stamp (%d -> %d)", "OK" if ok1 else "FAIL", s0.size, s1.size)
+		if !ok1 {bad^ += 1}
+		d, dok := doc_open(link)
+		ok2 := dok && d.pt.length == 9 && i64(d.pt.length) == d.disk_stamp.size
+		fmt.printfln("  %s opening through the link reads the target and stamps it (%d bytes)", "OK" if ok2 else "FAIL", d.pt.length)
+		if !ok2 {bad^ += 1}
+		if dok {doc_close(&d)}
+	}
+
+	// One operation by a second process: this exe's `fsmutate` helper.
+	@(private = "file")
+	dm_mutate :: proc(op, path: string, arg := "") -> bool {
+		code, ok := plat.process_run_wait(plat.exe_path(), []string{"fsmutate", op, path, arg}, 120_000)
+		if !ok || code != 0 {fmt.printfln("  (fsmutate %s %q -> ok=%v code=%d)", op, path, ok, code)}
+		return ok && code == 0
+	}
+
+	// `n` lines "A00000000\n" (or `eol` = "\r\n"): every line distinct, so a
+	// splice, a shift or a one-byte change is visible anywhere.
+	@(private = "file")
+	dm_lines :: proc(from, to: int, eol := "\n") -> []u8 {
+		b := strings.builder_make(context.temp_allocator)
+		for i in from ..< to {fmt.sbprintf(&b, "A%08d%s", i, eol)}
+		return transmute([]u8)strings.to_string(b)
+	}
+
+	@(private = "file")
+	dm_concat :: proc(a, b: []u8) -> []u8 {
+		out := make([]u8, len(a) + len(b), context.temp_allocator)
+		copy(out, a)
+		copy(out[len(a):], b)
+		return out
+	}
+
+	// A copy of `b` with the byte at `off` changed. Same length, so only the
+	// prefix check -- not a size or a line count -- can see it.
+	@(private = "file")
+	dm_poke :: proc(b: []u8, off: int) -> []u8 {
+		out := make([]u8, len(b), context.temp_allocator)
+		copy(out, b)
+		out[off] = 'Z'
+		return out
+	}
+
+	// The 06-01 repro, exactly as the audit wrote it: another editor inserts a
+	// line in the middle and saves in place. The file grows, so the old merge
+	// absorbed [12, 17) -- "mma\n\n" -- after the old text.
+	@(private = "file")
+	dm_splice_part :: proc(bad: ^int) {
+		fmt.println("-- 06-01: a rewrite that grows the file is not an append --")
+		path := dm_path("splice.txt")
+		src := dm_path("splice.src")
+		plat.file_write_atomic(path, transmute([]u8)string("alpha\ngamma\n"))
+		plat.file_write_atomic(src, transmute([]u8)string("alpha\nbeta\ngamma\n"))
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		id0 := d.disk_stamp
+		dm_chk(bad, ok && dm_mutate("rewrite_from", path, src), "precondition: a second process rewrote the file in place")
+		now := plat.file_stamp_id(path)
+		dm_chk(bad, plat.file_stamp_has_id(now) && now.id == id0.id && now.size == 17, "precondition: the SAME file ID, grown 12 -> 17 (the identity gate cannot see this one)")
+		dm_merge(&d)
+		got := doc_debug_string(&d)
+		dm_chk(bad, got == "alpha\nbeta\ngamma\n", fmt.tprintf("the buffer is the file, never the splice (%q)", got))
+		dm_chk(bad, !d.modified && d.appended == 0, "...by a reload, and it is not marked modified")
+	}
+
+	// Memory-backed, 2.5 MB (compared in full since the full-compare limit became
+	// FILE_MMAP_THRESHOLD): an in-place rewrite that grows the file and changes
+	// ONE byte inside what is a sampled region for a larger document.
+	@(private = "file")
+	dm_sampled_part :: proc(bad: ^int) {
+		fmt.println("-- same-ID rewrite-larger, 2.5 MB: one byte differs, inside a sample's region --")
+		path := dm_path("sampled.log")
+		src := dm_path("sampled.src")
+		old := dm_lines(0, 250_000) // 2.5 MB
+		plat.file_write_atomic(path, old)
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		dm_chk(bad, ok && !d.fv.mapped && d.vsnap == nil && d.pt.length > 1 << 20, fmt.tprintf("precondition: %d bytes, private memory, past the old 1 MB full-compare limit", d.pt.length))
+		regs := verify_regions(len(old))
+		off := regs[2 + 3].off + 100 // inside sample 4
+		plat.file_write_atomic(src, dm_concat(dm_poke(old, off), dm_lines(250_000, 250_010)))
+		dm_chk(bad, dm_mutate("rewrite_from", path, src), "precondition: rewritten in place by a second process")
+		dm_merge(&d)
+		dm_chk(bad, doc_debug_string(&d) == dm_bytes(path) && d.appended == 0, fmt.tprintf("the buffer is the file, by a reload (appended %d)", d.appended))
+	}
+
+	// Above VERIFY_FULL_MAX (a mapped document -- every copied one is verified in
+	// full now): a replace-by-rename whose new file differs only BETWEEN two
+	// samples -- head, tail and every sample identical -- and is larger. Only the
+	// file ID can tell.
+	@(private = "file")
+	dm_rename_part :: proc(bad: ^int) {
+		fmt.println("-- replace-by-rename with identical head, tail and samples: only the ID check catches it --")
+		path := dm_path("renamed.log")
+		src := dm_path("renamed.src")
+		old := dm_lines(0, 1_800_000) // 18 MB: mapped, so sampled
+		plat.file_write_atomic(path, old)
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		id0 := d.disk_stamp
+		regs := verify_regions(len(old))
+		off := (regs[2 + 3].off + regs[2 + 4].off) / 2 // between samples 4 and 5
+		dm_chk(bad, ok && d.fv.mapped && d.pt.length > VERIFY_FULL_MAX && off > regs[2 + 3].off + regs[2 + 3].len, "precondition: mapped, past the full compare, and the changed byte is in no verified region")
+		plat.file_write_atomic(src, dm_concat(dm_poke(old, off), dm_lines(250_000, 250_010)))
+		dm_chk(bad, dm_mutate("move_from", path, src), "precondition: a second process renamed a new file over it")
+		now := plat.file_stamp_id(path)
+		dm_chk(bad, plat.file_stamp_has_id(now) && now.id != id0.id, "precondition: a NEW file ID at the path")
+		dm_merge(&d)
+		dm_chk(bad, doc_debug_string(&d) == dm_bytes(path) && d.appended == 0, fmt.tprintf("the buffer is the new file, by a reload (appended %d)", d.appended))
+	}
+
+	// The review's repro, kept: a memory-backed document over the OLD 1 MB
+	// full-compare limit, rewritten in place by another program (same ID, so the
+	// identity gate is silent) with ONE byte changed between samples 4 and 5 and
+	// ten lines appended. Sampling absorbed that as an append: the tab kept the
+	// old byte, unmarked, and an edit + save wrote it back over the other
+	// program's change. Asserted on the bytes the SAVE leaves on disk, which is
+	// the loss itself, not on a flag that predicts it. At 2.5 MB and at just
+	// under FILE_MMAP_THRESHOLD, the largest file the open still copies.
+	@(private = "file")
+	dm_stale_middle_part :: proc(bad: ^int, label: string, lines: int) {
+		fmt.printfln("-- %s, same-ID rewrite-larger, one byte changed between samples: merge, edit, save --", label)
+		path := dm_path("stale-middle.log")
+		src := dm_path("stale-middle.src")
+		old := dm_lines(0, lines)
+		plat.file_write_atomic(path, old)
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		regs := verify_regions(len(old))
+		off := (regs[2 + 3].off + regs[2 + 4].off) / 2 // between samples 4 and 5
+		theirs := dm_concat(dm_poke(old, off), dm_lines(lines, lines + 10))
+		dm_chk(bad, ok && !d.fv.mapped && d.vsnap == nil && len(theirs) < plat.FILE_MMAP_THRESHOLD && off > regs[2 + 3].off + regs[2 + 3].len, fmt.tprintf("precondition: %d bytes, private memory, the changed byte in no sampled region", d.pt.length))
+		plat.file_write_atomic(src, theirs)
+		dm_chk(bad, dm_mutate("rewrite_from", path, src), "precondition: rewritten in place by a second process (same ID, grown)")
+		dm_merge(&d)
+		dm_chk(bad, d.appended == 0 && !d.modified, fmt.tprintf("the growth is refused as an append and the document reloaded (appended %d)", d.appended))
+		d.cursor, d.anchor = 0, 0
+		doc_insert_text(&d, transmute([]u8)string("X"))
+		serr := doc_save_err(&d, path)
+		disk, _ := plat.file_read_all(path, context.temp_allocator)
+		kept := serr == .None && len(disk) == len(theirs) + 1 && string(disk[1:]) == string(theirs)
+		dm_chk(bad, kept, fmt.tprintf("after an edit and a save the file is the other program's bytes plus the edit (byte %d on disk: %q, theirs %q)", off, string(disk[off + 1:][:1]) if len(disk) > off + 1 else "", string(theirs[off:][:1])))
+	}
+
+	// What a full verify costs at the largest size that gets one: a plain append
+	// to a copied document just under FILE_MMAP_THRESHOLD, absorbed through the
+	// real doc_absorb_append (identity, full prefix compare, read). The time is
+	// PRINTED, not gated -- a wall-clock threshold on a debug build reddens on
+	// machine load (HANDOFF §7) -- and HANDOFF §6dj records it. Warm cache: the
+	// file was just written, which is the case for a log that is growing.
+	@(private = "file")
+	dm_verify_cost_part :: proc(bad: ^int) {
+		fmt.println("-- the cost of a full verify, just under 16 MB (measurement, printed) --")
+		path := dm_path("verify-cost.log")
+		plat.file_write_atomic(path, dm_lines(0, 1_677_000))
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		dm_chk(bad, ok && !d.fv.mapped && d.pt.length <= VERIFY_FULL_MAX, fmt.tprintf("precondition: %d bytes, copied, compared in full", d.pt.length))
+		best := max(f64)
+		for round in 0 ..< 3 {
+			dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
+			now, _ := watch_poll(path, d.disk_stamp)
+			// The FIRST open after another program wrote the file is where
+			// real-time AV scans it, whatever Newtpad then reads; timed on its own
+			// so the verify is not blamed for it (the pre-verify absorb opened the
+			// file too, to read the appended bytes).
+			t1 := time.tick_now()
+			if r, _, rok := plat.file_reader_open(path); rok {plat.file_reader_close(&r)}
+			open_ms := time.duration_milliseconds(time.tick_since(t1))
+			t0 := time.tick_now()
+			took := doc_absorb_append(&d, now)
+			ms := time.duration_milliseconds(time.tick_since(t0))
+			best = min(best, ms)
+			dm_chk(bad, took, fmt.tprintf("round %d: absorbed after a full verify of %d bytes in %.2f ms (the first open after the write, alone: %.2f ms)", round + 1, d.pt.length - len(plat.FSMUTATE_APPEND_LINE), ms, open_ms))
+		}
+		fmt.printfln("  measured: full verify + absorb at %.1f MB, best of 3: %.2f ms (%s build)", f64(d.pt.length) / (1 << 20), best, "debug" if ODIN_DEBUG else "optimized")
+	}
+
+	// The open-time witness's tail, on its own (it was covered only for the
+	// wrong reason before: dm_tail_refresh_part expects a refusal, and a tail
+	// that was never refreshed refuses too). Mapped and not detached, two plain
+	// appends: the witness's tail must BE the file's last bytes after the first,
+	// so the second -- a pure append -- verifies against it and is absorbed.
+	@(private = "file")
+	dm_witness_tail_part :: proc(bad: ^int) {
+		fmt.println("-- mapped, not detached: the witness's tail holds the absorbed bytes, so the next append verifies --")
+		path := dm_path("mapped-tail2.log")
+		plat.file_write_atomic(path, dm_lines(0, 1_800_000))
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil, "precondition: mapped, witness captured")
+		dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
+		took := doc_absorb_append(&d, plat.file_stamp_id(path))
+		tail_ok := false
+		if s := d.vsnap; took && s != nil {
+			disk := dm_bytes(path)
+			n := s.regs[1].len
+			// Slot 1 of the witness is the tail (VERIFY_EDGE bytes in).
+			tail_ok = n > 0 && s.regs[1].off + n == d.pt.length && string(s.data[VERIFY_EDGE:][:n]) == disk[len(disk) - n:]
+		}
+		dm_chk(bad, took && tail_ok, "absorbed, and the witness's tail is byte-for-byte the file's last bytes")
+		dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended another line")
+		again := doc_absorb_append(&d, plat.file_stamp_id(path))
+		dm_chk(bad, again && d.appended == 2 * len(plat.FSMUTATE_APPEND_LINE), fmt.tprintf("the second plain append verifies against the refreshed tail and is absorbed (appended %d)", d.appended))
+	}
+
+	// A line another program appends between the save's commit and its stamp
+	// (made deterministic by save_commit_hook). The stamp used to be read back
+	// after that, so it counted the line, the watcher saw no difference, the line
+	// was never shown, and the next save erased it.
+	@(private = "file")
+	DM_GAP_LINE :: "appended in the save's gap\n"
+	@(private = "file")
+	dm_save_gap_hook :: proc(path: string) {
+		save_commit_hook = nil // once
+		f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+		os.write(f, transmute([]u8)string(DM_GAP_LINE))
+		os.close(f)
+	}
+
+	@(private = "file")
+	dm_save_gap_part :: proc(bad: ^int) {
+		fmt.println("-- a line appended between the save's commit and its stamp is merged, and the next save keeps it --")
+		path := dm_path("savegap.log")
+		plat.file_write_atomic(path, transmute([]u8)string("one\ntwo\n"))
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		doc_insert_text(&d, transmute([]u8)string("zero\n"))
+		save_commit_hook = dm_save_gap_hook
+		err := doc_save_err(&d, path)
+		save_commit_hook = nil
+		want :: "zero\none\ntwo\n" + DM_GAP_LINE
+		dm_chk(bad, ok && err == .None && dm_bytes(path) == want, fmt.tprintf("precondition: saved, and the hook appended after the commit (%q)", dm_bytes(path)))
+		dm_chk(bad, d.disk_stamp.ok && i64(d.pt.length) == d.disk_stamp.size, fmt.tprintf("the stamp records the %d bytes Newtpad wrote (says %d)", d.pt.length, d.disk_stamp.size))
+		dm_chk(bad, dm_poll_changed(&d), "...so the watcher's next poll sees a change")
+		dm_merge(&d)
+		dm_chk(bad, doc_debug_string(&d) == want && d.appended == len(DM_GAP_LINE), fmt.tprintf("the merge absorbed the line (appended %d)", d.appended))
+		d.cursor, d.anchor = d.pt.length, d.pt.length
+		doc_insert_text(&d, transmute([]u8)string("three\n"))
+		err2 := doc_save_err(&d, path)
+		dm_chk(bad, err2 == .None && dm_bytes(path) == want + "three\n", fmt.tprintf("the next save keeps it (%q)", dm_bytes(path)))
+	}
+
+	// A stamp that fails after its handle was opened must close that handle:
+	// file_open_readonly used to return on `!s0.ok` with the GENERIC_READ handle
+	// still open, and a leaked handle fails every rename-over of the file (error
+	// 5) for the rest of the process. Fault-injected (plat.handle_stamp_fail),
+	// then proved from a SECOND process, which is who a leak hurts.
+	@(private = "file")
+	dm_leak_part :: proc(bad: ^int) {
+		fmt.println("-- a failed stamp closes its handle: another program can still rename over the file --")
+		path := dm_path("leak.txt")
+		plat.file_write_atomic(path, transmute([]u8)string("leak\n"))
+		plat.handle_stamp_fail = true
+		d, ok := doc_open(path)
+		_, _, sok := plat.file_read_snapshot(path, context.temp_allocator)
+		r, _, rok := plat.file_reader_open(path)
+		plat.handle_stamp_fail = false
+		if ok {doc_close(&d)}
+		if rok {plat.file_reader_close(&r)}
+		dm_chk(bad, !ok && !sok && !rok, "precondition: the open, the snapshot and the reader all failed at their stamp")
+		dm_chk(bad, dm_mutate("move_over", path), "a second process renamed a file over it afterwards (no handle was leaked)")
+	}
+
+	// Tail-follow must keep working: a plain append by another process is still
+	// absorbed, at every size class.
+	@(private = "file")
+	dm_append_part :: proc(bad: ^int, name: string, lines: int, mapped: bool) {
+		fmt.printfln("-- a plain append is still absorbed, not reloaded: %s --", name)
+		path := dm_path(name)
+		plat.file_write_atomic(path, dm_lines(0, lines, "\r\n"))
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		dm_chk(bad, ok && d.fv.mapped == mapped && (d.vsnap != nil) == mapped, fmt.tprintf("precondition: %d bytes, mapped=%v, witness captured=%v", d.pt.length, d.fv.mapped, d.vsnap != nil))
+		for round in 0 ..< 2 {
+			dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
+			before := d.appended
+			dm_merge(&d)
+			got := d.appended - before
+			same := d.pt.length == int(plat.file_stamp(path).size)
+			if d.pt.length <= 4 << 20 {same = same && doc_debug_string(&d) == dm_bytes(path)}
+			dm_chk(bad, got == len(plat.FSMUTATE_APPEND_LINE) && same, fmt.tprintf("round %d: absorbed %d bytes (want %d) and the buffer is the file", round + 1, got, len(plat.FSMUTATE_APPEND_LINE)))
+		}
+		dm_chk(bad, d.vsnap == nil, "...and once detached, the open-time witness is released (pt_read is a real witness again)")
+	}
+
+	// A mapped document, an in-place rewrite that grows it and changes one byte
+	// inside a sampled region. On today's mapping the detached copy already holds
+	// the new byte (the mapping is coherent with the writer), so comparing
+	// against pt_read would pass and absorb; the open-time witness refuses, and
+	// the document reloads.
+	@(private = "file")
+	dm_mapped_rewrite_part :: proc(bad: ^int) {
+		fmt.println("-- mapped: a same-ID rewrite is verified against the bytes captured at open, not the mapping --")
+		path := dm_path("mapped-rewrite.log")
+		src := dm_path("mapped-rewrite.src")
+		old := dm_lines(0, 1_800_000) // 18 MB
+		plat.file_write_atomic(path, old)
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil, "precondition: mapped, witness captured")
+		regs := verify_regions(len(old))
+		plat.file_write_atomic(src, dm_concat(dm_poke(old, regs[2 + 3].off + 100), dm_lines(1_800_000, 1_800_010)))
+		dm_chk(bad, dm_mutate("rewrite_from", path, src), "precondition: rewritten in place by a second process (allowed under the mapping)")
+		dm_merge(&d)
+		dm_chk(bad, d.appended == 0 && d.pt.length == int(plat.file_stamp(path).size), fmt.tprintf("refused and reloaded, not absorbed (appended %d)", d.appended))
+	}
+
+	// The witness's tail moves with each absorb: bytes absorbed last time are
+	// verified next time. Absorbed WITHOUT the detach, which is the only way the
+	// snapshot outlives an absorb today (main.odin always detaches first); it is
+	// the shape the block-read file source will have.
+	@(private = "file")
+	dm_tail_refresh_part :: proc(bad: ^int) {
+		fmt.println("-- mapped, not detached: the witness's tail follows the absorbed bytes --")
+		path := dm_path("mapped-tail.log")
+		src := dm_path("mapped-tail.src")
+		old := dm_lines(0, 1_800_000)
+		plat.file_write_atomic(path, old)
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil, "precondition: mapped, witness captured")
+		dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
+		took := doc_absorb_append(&d, plat.file_stamp(path))
+		dm_chk(bad, took && d.vsnap != nil && d.vsnap.regs[1].off + d.vsnap.regs[1].len == d.pt.length, "absorbed while still mapped; the witness's tail now ends at the new end")
+		// Now rewrite in place: the line just absorbed changes, and the file grows.
+		line := transmute([]u8)strings.clone(plat.FSMUTATE_APPEND_LINE, context.temp_allocator)
+		line[0] = 'X'
+		plat.file_write_atomic(src, dm_concat(dm_concat(old, line), dm_lines(1_800_000, 1_800_010)))
+		dm_chk(bad, dm_mutate("rewrite_from", path, src), "precondition: the absorbed line rewritten in place, file grown")
+		again := doc_absorb_append(&d, plat.file_stamp(path))
+		dm_chk(bad, !again, "the next growth is refused: the changed bytes were the ones absorbed last")
+	}
+
+	// 06-06: a save whose stream hit a faulted read writes nothing.
+	@(private = "file")
+	dm_faulting :: proc(dst, src: []u8) -> bool {
+		for i in 0 ..< len(dst) {dst[i] = 0}
+		return false
+	}
+
+	@(private = "file")
+	dm_save_abort_part :: proc(bad: ^int) {
+		fmt.println("-- 06-06: a save over a faulted read aborts before the commit --")
+		path := dm_path("saveabort.txt")
+		plat.file_write_atomic(path, transmute([]u8)string("keep me\n"))
+		d, ok := doc_open(path)
+		defer doc_close(&d)
+		doc_insert_text(&d, transmute([]u8)string("edit "))
+		base.safe_copy = dm_faulting
+		err := doc_save_err(&d, path)
+		base.safe_copy = base.default_copy
+		faulted := base.pt_take_fault(&d.pt)
+		dm_chk(bad, ok && faulted, "precondition: the stream's read of the original faulted")
+		dm_chk(bad, err == .Source_Changed, fmt.tprintf("the save reports Source_Changed (%v)", err))
+		dm_chk(bad, dm_bytes(path) == "keep me\n", fmt.tprintf("the file on disk is untouched (%q)", dm_bytes(path)))
+		tmp_left, _ := plat.path_exists(fmt.tprintf("%s.newtpad~", path))
+		dm_chk(bad, !tmp_left && d.modified, "no temp left behind, and the document is still dirty")
+		txt := plat.write_error_text(.Source_Changed, path)
+		dm_chk(bad, strings.contains(txt, "Nothing was written") && strings.contains(txt, "Save As"), "the message says nothing was written and offers Save As")
+	}
+
+	// 06-06: an autosave whose collect faulted keeps the last good backup, and a
+	// tear-off of that buffer is refused.
+	@(private = "file")
+	dm_backup_keep_part :: proc(bad: ^int) {
+		fmt.println("-- 06-06: a faulted collect keeps the last good backup; the hand-over refuses --")
+		path := dm_path("backup.txt")
+		plat.file_write_atomic(path, transmute([]u8)string("base\n"))
+		dir, _ := session_dir()
+		b0 := fmt.tprintf("%s\\backups\\backup-0", dir)
+		{
+			a: App
+			defer app_destroy(&a)
+			d := new(Document)
+			ok: bool
+			d^, ok = doc_open(path)
+			app_add(&a, d)
+			doc_insert_text(d, transmute([]u8)string("GOOD "))
+			session_save(&a)
+			dm_chk(bad, ok && dm_bytes(b0) == "GOOD base\n", fmt.tprintf("precondition: the first autosave wrote the good backup (%q)", dm_bytes(b0)))
+			doc_insert_text(d, transmute([]u8)string("LATER "))
+			base.safe_copy = dm_faulting
+			session_save(&a)
+			hp := handover_path()
+			handed := handover_write(d, hp)
+			base.safe_copy = base.default_copy
+			base.pt_take_fault(&d.pt)
+			plat.file_delete(hp)
+			dm_chk(bad, dm_bytes(b0) == "GOOD base\n", fmt.tprintf("the faulted autosave left the good backup alone (%q)", dm_bytes(b0)))
+			dm_chk(bad, !handed, "the hand-over refused the faulted buffer")
+		}
+		{
+			b: App
+			defer app_destroy(&b)
+			session_restore(&b)
+			rd := app_active(&b)
+			got := doc_debug_string(rd) if rd != nil else ""
+			dm_chk(bad, got == "GOOD base\n", fmt.tprintf("...and the session still names it: restore gives %q", got))
+		}
+		empty: App
+		app_new_scratch(&empty)
+		session_save(&empty)
+		app_destroy(&empty)
+	}
+
+	// 06-09: the line ending of a mapped file is decided from the guarded copy
+	// of its head, not by reading the mapping directly. Made observable by the
+	// fault hook: a faulted guarded read comes back zeroed (no newlines -> LF),
+	// while an unguarded read of the mapping sees the real CRLF.
+	@(private = "file")
+	dm_eol_guard_part :: proc(bad: ^int) {
+		fmt.println("-- 06-09: a mapped file's line ending is read through the guard --")
+		path := dm_path("eol-crlf.log")
+		plat.file_write_atomic(path, dm_lines(0, 1_800_000, "\r\n"))
+		base.safe_copy = dm_faulting
+		d, ok := doc_open(path)
+		base.safe_copy = base.default_copy
+		defer doc_close(&d)
+		base.pt_take_fault(&d.pt)
+		dm_chk(bad, ok && d.fv.mapped && d.recovered, "precondition: mapped, and the guarded sniff faulted")
+		dm_chk(bad, d.eol == .LF, fmt.tprintf("the line ending came from the guarded (zeroed) copy: %v, not the mapping's CRLF", d.eol))
+	}
+
+	@(private = "file")
+	disk_merge_test_run :: proc() -> int {
+		bad := 0
+		// Each part is self-contained, and several build 18 MB fixtures in the
+		// frame arena, so it is cleared between them.
+		dm_race_part(&bad);free_all(context.temp_allocator)
+		dm_splice_part(&bad);free_all(context.temp_allocator)
+		dm_sampled_part(&bad);free_all(context.temp_allocator)
+		dm_rename_part(&bad);free_all(context.temp_allocator)
+		dm_stale_middle_part(&bad, "2.5 MB", 250_000);free_all(context.temp_allocator)
+		// 16,770,000 bytes, + 100 appended: under FILE_MMAP_THRESHOLD (16,777,216)
+		// before and after, so the open and the reload both copy.
+		dm_stale_middle_part(&bad, "just under 16 MB", 1_677_000);free_all(context.temp_allocator)
+		dm_verify_cost_part(&bad);free_all(context.temp_allocator)
+		dm_witness_tail_part(&bad);free_all(context.temp_allocator)
+		dm_save_gap_part(&bad);free_all(context.temp_allocator)
+		dm_leak_part(&bad);free_all(context.temp_allocator)
+		dm_append_part(&bad, "append-small.log", 1_000, false);free_all(context.temp_allocator)
+		dm_append_part(&bad, "append-large.log", 200_000, false);free_all(context.temp_allocator)
+		dm_append_part(&bad, "append-mapped.log", 1_800_000, true);free_all(context.temp_allocator)
+		dm_mapped_rewrite_part(&bad);free_all(context.temp_allocator)
+		dm_tail_refresh_part(&bad);free_all(context.temp_allocator)
+		dm_save_abort_part(&bad);free_all(context.temp_allocator)
+		dm_backup_keep_part(&bad);free_all(context.temp_allocator)
+		dm_eol_guard_part(&bad);free_all(context.temp_allocator)
+		for name in ([]string{"race.log", "splice.txt", "splice.src", "sampled.log", "sampled.src", "renamed.log", "renamed.src", "append-small.log", "append-large.log", "append-mapped.log", "mapped-rewrite.log", "mapped-rewrite.src", "mapped-tail.log", "mapped-tail.src", "saveabort.txt", "backup.txt", "eol-crlf.log", "symtarget.log", "stale-middle.log", "stale-middle.src", "mapped-tail2.log", "savegap.log", "leak.txt", "leak.txt.new", "verify-cost.log"}) {
+			_ = os.remove(dm_path(name))
+		}
+		return bad
 	}
 
 	// --- `newtpad tailfollowtest` -- a view at the bottom of a growing file ---
@@ -7132,7 +8182,7 @@ when NEWTPAD_TESTS {
 			ce_untouched(bad, d, 0, 0, "r0", "5: before the append")
 			grown := "h0,h1\nr0,v\nn,\"m1\nm2\",o\np,q\n"
 			li_chk(bad, os.write_entire_file(path, transmute([]u8)grown) == nil, "5: the file grows on disk")
-			li_chk(bad, doc_absorb_append(d, i64(len(grown))), "5: the append is absorbed")
+			li_chk(bad, doc_absorb_append(d, plat.file_stamp(path)), "5: the append is absorbed")
 			ce_refuses(bad, d, 2, 0, .Continuation, "5: the appended record's second line")
 			ce_untouched(bad, d, 3, 1, "q", "5: the appended row after it")
 		}
@@ -12170,6 +13220,9 @@ when NEWTPAD_TESTS {
 	// caller should then exit). `seh_install` has already run in main.
 	test_mode_dispatch :: proc() -> (handled: bool) {
 		if len(os.args) < 2 {return false}
+		// Before any arm: a mode with too few arguments, or a name no arm answers
+		// to, exits 2 here instead of falling through to the real window.
+		mode_precheck_run()
 
 		// `newtpad sehtest` proves the SEH guard catches a real page fault.
 		if os.args[1] == "sehtest" {
@@ -14336,7 +15389,7 @@ when NEWTPAD_TESTS {
 			doc.anchor = doc.cursor
 			caret0 := doc.cursor
 			rev0 := doc.revision
-			absorbed := doc_absorb_append(&doc, s1.size)
+			absorbed := doc_absorb_append(&doc, s1)
 			txt := doc_debug_string(&doc)
 			tail_ok := absorbed && doc.pt.length == int(s1.size) && doc.cursor == caret0
 			fmt.printfln("absorbed=%v len=%d (want %d) caret left alone=%v  %s", absorbed, doc.pt.length, s1.size, doc.cursor == caret0, "OK" if tail_ok else "FAIL")
@@ -14362,7 +15415,7 @@ when NEWTPAD_TESTS {
 				os.close(f2)
 				s2 := plat.file_stamp(path)
 				rev1 := doc.revision
-				doc_absorb_append(&doc, s2.size)
+				doc_absorb_append(&doc, s2)
 				got := doc_debug_string(&doc)
 				want := fmt.tprintf("%s%s", saved, "tail\n")
 				dup_ok := got == want
@@ -14377,7 +15430,7 @@ when NEWTPAD_TESTS {
 			}
 
 			// Shrinking is not an append: it must be refused so the caller reloads.
-			refused := !doc_absorb_append(&doc, 5)
+			refused := !doc_absorb_append(&doc, plat.File_Stamp{size = 5, ok = true})
 			fmt.printfln("shrink refused by append path: %v  %s", refused, "OK" if refused else "FAIL")
 			if !refused {bad += 1}
 
@@ -14414,10 +15467,10 @@ when NEWTPAD_TESTS {
 			// Encodings whose bytes do not map 1:1 to document bytes must never take
 			// the append fast path: a BOM shifts every offset, UTF-16 is transcoded.
 			doc.enc = .UTF16LE
-			u16_refused := !doc_absorb_append(&doc, i64(doc.pt.length + 10))
+			u16_refused := !doc_absorb_append(&doc, plat.File_Stamp{size = i64(doc.pt.length + 10), ok = true})
 			doc.enc = .UTF8
 			doc.had_bom = true
-			bom_refused := !doc_absorb_append(&doc, i64(doc.pt.length + 10))
+			bom_refused := !doc_absorb_append(&doc, plat.File_Stamp{size = i64(doc.pt.length + 10), ok = true})
 			doc.had_bom = false
 			fmt.printfln("append refused for UTF-16=%v and BOM=%v  %s", u16_refused, bom_refused, "OK" if u16_refused && bom_refused else "FAIL")
 			if !(u16_refused && bom_refused) {bad += 1}
@@ -26176,6 +27229,18 @@ when NEWTPAD_TESTS {
 			return true
 		}
 
+		// `newtpad stamplockprobe [n]` -- see stamp_lock_probe_run. A measurement
+		// (exempt from mode_done): how often the change poll makes another
+		// program's rename-over fail. n defaults to 3000 renames per row.
+		if os.args[1] == "stamplockprobe" {
+			n := 3000
+			if len(os.args) > 2 {
+				if v, ok := strconv.parse_int(os.args[2]); ok && v > 0 {n = v}
+			}
+			stamp_lock_probe_run(n)
+			return true
+		}
+
 		// `newtpad dpitest` guards the identity the whole cell grid rests on: the
 		// column grid the program lays out with (col_x, caret, selection, find rects)
 		// must advance by exactly the same amount as the pen inside text_draw. If a
@@ -30147,13 +31212,14 @@ when NEWTPAD_TESTS {
 				// the buffer past the disk stamp.)
 				block_replace(&doc, t, transmute([]u8)string("x"))
 
-				f, fok := os.open(tmpf, os.O_WRONLY | os.O_APPEND)
-				if fok == os.ERROR_NONE {
-					os.write(f, transmute([]u8)string("delta\n"))
-					os.close(f)
-				}
+				// The file becomes the buffer's bytes plus a line, rewritten in
+				// place (same file ID). doc_absorb_append now verifies that the
+				// disk's prefix IS the buffer (audit 06-01) -- appending "delta\n"
+				// to the unedited file would fail that, rightly, and this case is
+				// about the undo run, not about a splice.
+				_ = os.write_entire_file(tmpf, transmute([]u8)fmt.tprintf("%sdelta\n", doc_debug_string(&doc)))
 				s := plat.file_stamp(tmpf)
-				absorbed := doc_absorb_append(&doc, s.size)
+				absorbed := doc_absorb_append(&doc, s)
 
 				block_replace(&doc, t, transmute([]u8)string("y"))
 				two := len(doc.undo) == 2
@@ -32160,6 +33226,15 @@ when NEWTPAD_TESTS {
 		// launch. Suppressing the report would have been the wrong fix: it would also
 		// suppress a file that really did change while we were closed. So the session
 		// carries the stamp, and both directions are asserted here.
+		// `newtpad diskmergetest` -- external changes applied to a document through
+		// the merge: the 06-03 open race (and, with the block-read spec's T3, the
+		// 06-01 splice cases, the identity gate and the save/backup aborts). One
+		// argument, exits non-zero. Fixtures under %TEMP%\newtpad-diskmerge.
+		if os.args[1] == "diskmergetest" {
+			if !require_scratch_session("diskmergetest") {return true}
+			return mode_done("diskmergetest", disk_merge_test_run())
+		}
+
 		if os.args[1] == "diskstamptest" {
 			if !require_scratch_session("diskstamptest") {return true}
 			tmpf := fmt.tprintf("%s%cnewtpad_stamptest.txt", os.get_env("TEMP", context.temp_allocator), '\\')
@@ -32186,18 +33261,38 @@ when NEWTPAD_TESTS {
 
 			// This is exactly the comparison watch_worker makes.
 			now := plat.file_stamp(tmpf)
-			quiet := now == d.disk_stamp
+			quiet := !watch_stamp_changed(now, d.disk_stamp)
 			fmt.printfln("  unchanged file reports a change: %v %s", !quiet, "OK" if quiet else "FAIL")
 			if !quiet {bad += 1}
+
+			// The store records no ID (format 6, unchanged), so restore reads it live
+			// and adopts it because the file is unchanged -- what doc_absorb_append's
+			// identity gate needs to refuse a different file renamed over this one
+			// (audit 06-01) before the file's first change.
+			live := plat.file_stamp_id(tmpf)
+			id_kept := plat.file_stamp_has_id(live) && d.disk_stamp.vol == live.vol && d.disk_stamp.id == live.id
+			fmt.printfln("  the restored stamp adopted the unchanged file's volume and ID: %v %s", id_kept, "OK" if id_kept else "FAIL")
+			if !id_kept {bad += 1}
+			_, polled := watch_poll(tmpf, d.disk_stamp)
+			fmt.printfln("  the watcher's poll reports no change: %v %s", !polled, "OK" if !polled else "FAIL")
+			if polled {bad += 1}
 
 			// Now let the file really change underneath us.
 			time.sleep(16 * time.Millisecond) // mtime granularity
 			plat.file_write_atomic(tmpf, transmute([]u8)string("changed by someone else\n"))
 			now2 := plat.file_stamp(tmpf)
-			detects := now2 != d.disk_stamp
+			detects := watch_stamp_changed(now2, d.disk_stamp)
 			fmt.printfln("  genuine external change still detected: %v %s", detects, "OK" if detects else "FAIL")
 			if !detects {bad += 1}
 			app_destroy(&b)
+
+			// The store never records a file ID. A restored dirty tab reads it live
+			// and adopts it only when the file is unchanged; the poll's cheap stat
+			// has none either way, so a plain == would call every such tab changed.
+			disk_stamp_restore_id_part(&bad, tmpf)
+			disk_stamp_poll_open_part(&bad)
+			disk_stamp_golden_part(&bad)
+			disk_stamp_symlink_part(&bad)
 
 			// doc_from_content sets neither had_bom nor eol, so a dirty tab restored
 			// from a backup forgot both and the next save wrote a BOM-less LF file over
