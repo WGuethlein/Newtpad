@@ -629,6 +629,8 @@ def main(argv=None):
     p = sub.add_parser("layout", help="named widget rects from the real producers")
     p.add_argument("--name", default=None)
 
+    sub.add_parser("preview", help="the preview's block tree from the real layout pass (tools/obsidian-ref)")
+
     p = sub.add_parser("clipboard", help="the instance's VIRTUAL clipboard (the real one is never touched)")
     p.add_argument("op", choices=["get", "set"])
     p.add_argument("text", nargs="?", default="")
@@ -680,6 +682,8 @@ def main(argv=None):
             r = _with_shot(send(a.ns, "mouse", shot=bool(a.shot), **kw), a.shot)
         elif a.cmd == "layout":
             r = send(a.ns, "layout", **({"name": a.name} if a.name else {}))
+        elif a.cmd == "preview":
+            r = send(a.ns, "preview")
         elif a.cmd == "clipboard":
             r = send(a.ns, "clipboard", op=a.op, **({"text": a.text} if a.op == "set" else {}))
         elif a.cmd == "dialog":

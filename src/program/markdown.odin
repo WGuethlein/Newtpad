@@ -3337,9 +3337,20 @@ Md_Draft_Span :: struct {
 // faces" for emphasis), the base face when it does not. Code is always the mono
 // chain -- 9.2 item 3, "always Neon even in serif body"; Neon is not embedded
 // until batch 20, so the mono chain here is .Doc, the editor's own face.
+// The face code is set in, inline and fenced. One producer: md_run_set, the fence
+// spans and the parity dump all ask it.
+md_code_set :: proc(t: ^plat.Text) -> plat.Font_Set {return .Doc}
+
+// The face a heading of `level` is set in. Read by md_layout_build's spans and by
+// the parity dump, so the two cannot name different weights.
+md_heading_set :: proc(t: ^plat.Text, level: int) -> plat.Font_Set {return plat.text_styled_set(t, .Body, .Bold)}
+
+// The size the list bullet glyph is drawn at -- md_block_draw and the dump.
+md_bullet_px :: proc(m: ^Md_Metrics) -> f32 {return m.body}
+
 @(private = "file")
 md_run_set :: proc(t: ^plat.Text, style: Md_Styles) -> plat.Font_Set {
-	if .Code in style {return .Doc}
+	if .Code in style {return md_code_set(t)}
 	switch {
 	case .Bold in style && .Italic in style:
 		return plat.text_styled_set(t, .Body, .Bold_Italic)
@@ -3893,20 +3904,21 @@ md_layout_build :: proc(
 		nt, st := fence_lex(transmute([]u8)e.src, fence_state, toks[:])
 		e.out_state = st
 		cut := 0
-		emit :: proc(sb: ^strings.Builder, draft: ^[dynamic]Md_Draft_Span, s: string, col: [4]f32, px: f32) {
+		emit :: proc(sb: ^strings.Builder, draft: ^[dynamic]Md_Draft_Span, s: string, col: [4]f32, px: f32, set: plat.Font_Set) {
 			if len(s) == 0 {return}
 			off := strings.builder_len(sb^)
 			strings.write_string(sb, s)
-			append(draft, Md_Draft_Span{off = off, len = len(s), color = col, px = px, set = .Doc})
+			append(draft, Md_Draft_Span{off = off, len = len(s), color = col, px = px, set = set})
 		}
+		cset := md_code_set(t)
 		for i in 0 ..< nt {
 			tk := toks[i]
-			if tk.start > cut {emit(&sb, &draft, e.src[cut:tk.start], base_col, px)}
+			if tk.start > cut {emit(&sb, &draft, e.src[cut:tk.start], base_col, px, cset)}
 			hi := min(tk.start + tk.len, len(e.src))
-			if hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[highlight_kind_role(tk.kind)], px)}
+			if hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[highlight_kind_role(tk.kind)], px, cset)}
 			cut = hi
 		}
-		if cut < len(e.src) {emit(&sb, &draft, e.src[cut:], base_col, px)}
+		if cut < len(e.src) {emit(&sb, &draft, e.src[cut:], base_col, px, cset)}
 	} else if e.cls.kind == .Fence_Body {
 		// A FENCE BODY WITH NO LEXER: one raw span, on the mono face, with no
 		// inline parsing at all.
@@ -3935,7 +3947,7 @@ md_layout_build :: proc(
 		// raw line exactly as written, including its leading whitespace.
 		off := strings.builder_len(sb)
 		strings.write_string(&sb, e.src)
-		append(&draft, Md_Draft_Span{off = off, len = len(e.src), color = base_col, px = px, set = .Doc})
+		append(&draft, Md_Draft_Span{off = off, len = len(e.src), color = base_col, px = px, set = md_code_set(t)})
 	} else {
 		content := e.cls.content
 		// UI spec §9.3: h6 is CAPS. It is the one level with no size of its own --
@@ -3958,7 +3970,7 @@ md_layout_build :: proc(
 		for run in md_inline(content) {
 			if len(run.text) == 0 {continue}
 			st := md_run_styles(run)
-			if e.cls.kind == .Heading {st += {.Bold}} // 9.3: weight 700, every level
+			if e.cls.kind == .Heading {st += {.Bold}} // a heading is never regular weight
 			col := md_run_color(run, base_col, mute)
 			// A heading keeps its OWN colour through emphasis (2026-07-29 review,
 			// L7). md_run_color repaints a bold run Text_Bright and an italic run
@@ -4927,6 +4939,10 @@ md_pass :: proc(
 	// reason md_preview_link_at's header gives about links -- a second walk is a
 	// second chance to place a block somewhere the draw did not.
 	sel_at: ^Md_Sel_Probe = nil,
+	// Optional parity dump (HANDOFF 6dr): every placed block's geometry, copied out
+	// of THIS walk -- the same placement the draw paints -- so the driver's
+	// `preview` command never re-derives a coordinate (Shape B).
+	dump: ^Md_Dump = nil,
 ) -> (
 	bottom: int,
 	shown:  int,
@@ -5005,6 +5021,10 @@ md_pass :: proc(
 		// stop at the reader's column, not at the pane. See its own comment.
 		if qp != nil {md_block_draw(gfx, qp, text, doc, &m, p.blk.lay, cx, cx + measure, p.y, p.admit, p.blk.start, trow)}
 		if links != nil {md_block_links(doc, p.blk.lay, cx, p.y, p.admit, links)}
+		if dump != nil {
+			dump.cx, dump.ytop, dump.column, dump.m = cx, ytop, measure, m
+			md_dump_capture(text, dump, p.blk, cx, p.y)
+		}
 		if sel_at != nil && !sel_at.ok {
 			// First block whose admitted band contains the point wins. `>= p.y` and
 			// the admitted height, not the layout height, so a point over the part of
@@ -6409,7 +6429,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			plat.quads_draw(gfx, qp, bq[:nq])
 		} else if len(lay.cls.bullet) > 0 {
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
-			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + asc, m.body, g_theme[.Accent], .Body)
+			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + asc, md_bullet_px(m), g_theme[.Accent], .Body)
 		}
 	case .Heading:
 	case .Para:
@@ -6584,3 +6604,587 @@ md_row_is_sep :: proc(line: string) -> bool {
 // the wrap points, the column rules and the link rects all come out of one place.
 // The only thing this removal loses is the "│" glyph, replaced by a quad that can
 // span a wrapped row's full height.
+
+// --- the parity dump (HANDOFF 6dr) ---------------------------------------------------
+//
+// The preview as a box tree in Obsidian's vocabulary, for tools/obsidian-ref's
+// comparer. Two halves, and the split is the point:
+//
+//   md_dump_capture  rides md_pass (its `dump` argument) and COPIES what the walk
+//                    placed -- md_block_origin, the placed y, the layout's own
+//                    height, span boxes and glyphs. No coordinate is computed
+//                    here that the draw did not already use (Shape B).
+//   md_dump_tree     is pure over those copies: it groups the flat per-line blocks
+//                    into the containers they imply (blockquote, ul/ol > li, pre,
+//                    table) and serialises. Unit-tested by `mddumptest`.
+//
+// The grouping is the dump's, not the preview's: the preview has no containers
+// (that is batch 2's container path), and the dump states what the flat model
+// amounts to so the comparer can show where it differs from Obsidian's tree.
+
+Md_Dump_Box :: struct {
+	line:       int,
+	x, y, w, h: f32, // client pixels
+	first:      rune, // the first glyph of this span on this line
+}
+
+Md_Dump_Run :: struct {
+	style:  Md_Styles,
+	color:  [4]f32,
+	px:     f32,
+	set:    plat.Font_Set,
+	family: string,
+	text:   string,
+	boxes:  []Md_Dump_Box,
+}
+
+Md_Dump_Block :: struct {
+	kind:       Md_Kind,
+	level:      int,
+	bullet:     string,
+	task, done: bool,
+	is_sep:     bool,
+	tbl_first:  bool,
+	start, end: int,
+	x, y, w, h: f32, // glyph origin, placed top, wrap width at the origin, height
+	gap:        f32,
+	marker:     [4]f32, // list bullet / checkbox box; zero when none
+	lines:      int,
+	tcols:      []Md_Table_Col,
+	runs:       []Md_Dump_Run,
+	glyphs:     []Md_Dump_Glyph, // only when Md_Dump.want_glyphs
+	// The block's base face, for the leaf element's own css.
+	px, lead:   f32,
+	set:        plat.Font_Set,
+	family:     string,
+	color:      [4]f32,
+}
+
+Md_Dump :: struct {
+	blocks:           [dynamic]Md_Dump_Block,
+	cx, ytop, column: f32,
+	m:                Md_Metrics,
+	want_glyphs:      bool, // also copy every drawn glyph (the hit-test seam tests)
+}
+
+// One DRAWN glyph: where shaped_draw put it (md_block_origin + g.x), the middle of
+// its line box, its advance, and the position it is.
+Md_Dump_Glyph :: struct {
+	x, y, adv: f32,
+	span, off: int,
+	r:         rune,
+}
+
+// The base face a block's leaf is set in -- the same choices md_layout_build makes.
+@(private = "file")
+md_dump_base :: proc(text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout) -> (px, lead: f32, set: plat.Font_Set, col: [4]f32) {
+	px, lead, set, col = m.body, m.body_lead, .Body, g_theme[.Text_Primary]
+	#partial switch lay.cls.kind {
+	case .Heading:
+		lv := clamp(lay.cls.level, 1, 6)
+		px, lead, col = m.head[lv], m.head_lead[lv], g_theme[.Md_Heading]
+		set = md_heading_set(text, lv)
+	case .Fence_Body, .Fence_Open, .Fence_Close:
+		px, lead, set, col = m.code, line_height(m.code), md_code_set(text), g_theme[.Md_Code]
+	case .Table:
+		px, lead = m.table, md_table_lead(m)
+	case .Quote:
+		col = g_theme[.Md_Quote]
+	}
+	if len(lay.spans) > 0 && lay.cls.kind != .Fence_Body && lay.cls.kind != .Table {
+		// The first prose span's colour is what the leaf's own text is drawn in.
+		for sp in lay.spans {
+			if sp.style == {} || sp.style == {.Bold} {col = sp.color;break}
+		}
+	}
+	return
+}
+
+@(private = "file")
+md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y: f32) {
+	lay := blk.lay
+	if lay == nil {return}
+	a := context.temp_allocator
+	b := Md_Dump_Block {
+		kind      = lay.cls.kind,
+		level     = lay.cls.level,
+		task      = lay.cls.task,
+		done      = lay.cls.task_done,
+		is_sep    = lay.cls.is_sep,
+		tbl_first = lay.cls.tbl_first,
+		start     = blk.start,
+		end       = blk.end,
+		gap       = blk.gap,
+	}
+	b.bullet = strings.clone(lay.cls.bullet, a)
+	b.x = md_block_origin(lay, cx)
+	b.y = y
+	b.w = max(0, lay.wrap_w - lay.indent)
+	b.h = lay.h
+	b.lines = len(lay.sh.line_boxes)
+	b.px, b.lead, b.set, b.color = md_dump_base(text, &d.m, lay)
+	b.family = plat.text_set_family(text, b.set)
+	if len(lay.tcols) > 0 {
+		b.tcols = make([]Md_Table_Col, len(lay.tcols), a)
+		copy(b.tcols, lay.tcols)
+	}
+	if lay.cls.kind == .List {
+		m := &d.m
+		asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
+		lx := cx + lay.marker // md_block_draw's own expression
+		if lay.cls.task {
+			b.marker = {lx, y + max(0, asc - m.task_box), m.task_box, m.task_box}
+		} else if len(lay.cls.bullet) > 0 {
+			w := f32(0)
+			for r in lay.cls.bullet {w += plat.text_advance(nil, text, r, md_bullet_px(m), .Body)}
+			lh := lay.sh.line_boxes[0].h if len(lay.sh.line_boxes) > 0 else lay.h
+			b.marker = {lx, y, w, lh}
+		}
+	}
+	runs := make([]Md_Dump_Run, len(lay.shape), a)
+	for sp, i in lay.shape {
+		r := &runs[i]
+		r.text = strings.clone(sp.text, a)
+		r.px, r.set = sp.px, sp.set
+		r.family = plat.text_set_family(text, sp.set)
+		if i < len(lay.spans) {r.style, r.color = lay.spans[i].style, lay.spans[i].color}
+		// A heading's weight is the ELEMENT's (h1-h6 css), not a <strong> run: md_layout_build
+		// adds .Bold to every heading span, which is that weight, not emphasis.
+		if lay.cls.kind == .Heading {r.style -= {.Bold}}
+		bx := make([dynamic]Md_Dump_Box, 0, 1, a)
+		for bb in lay.boxes {
+			if bb.span != i {continue}
+			first: rune
+			for g in lay.sh.glyphs {
+				if int(g.span) == i && int(g.line) == bb.line {first = g.r;break}
+			}
+			append(&bx, Md_Dump_Box{line = bb.line, x = b.x + bb.x, y = y + bb.y, w = bb.w, h = bb.h, first = first})
+		}
+		r.boxes = bx[:]
+	}
+	b.runs = runs
+	if d.want_glyphs {
+		gs := make([]Md_Dump_Glyph, len(lay.sh.glyphs), a)
+		for g, i in lay.sh.glyphs {
+			li := int(g.line)
+			adv := f32(0)
+			if i + 1 < len(lay.sh.glyphs) && int(lay.sh.glyphs[i + 1].line) == li {
+				adv = lay.sh.glyphs[i + 1].x - g.x
+			} else if li < len(lay.sh.line_boxes) {
+				adv = max(0, lay.sh.line_boxes[li].width - g.x)
+			}
+			lb := lay.sh.line_boxes[li] if li < len(lay.sh.line_boxes) else plat.Shaped_Line{}
+			// b.x is md_block_origin, the x md_block_draw hands shaped_draw.
+			gs[i] = {x = b.x + g.x, y = y + lb.top + lb.h * 0.5, adv = adv, span = int(g.span), off = int(g.off), r = g.r}
+		}
+		b.glyphs = gs
+	}
+	append(&d.blocks, b)
+}
+
+// The dump of `doc` from its top in an explicit pane, for headless tests.
+md_dump_for_test :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, x0, x1, ytop, ybot: f32, glyphs := false) -> Md_Dump {
+	d := Md_Dump {
+		blocks      = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+		want_glyphs = glyphs,
+	}
+	md_pass(gfx, nil, text, doc, px, x0, x1, ytop, ybot, Md_Anchor{}, nil, nil, &d)
+	return d
+}
+
+// THE SEAM TEST FOR MD-04: every glyph the draw placed, probed a quarter of the way
+// into its advance through the selection hit-test's own pass, must resolve to that
+// glyph's own position. Returns the probe count, the misses and the first miss.
+md_hit_roundtrip_for_test :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, x0, x1, ytop, ybot: f32) -> (probes, bad: int, first: string) {
+	d := md_dump_for_test(gfx, text, doc, px, x0, x1, ytop, ybot, true)
+	for b in d.blocks {
+		for g in b.glyphs {
+			if g.r == ' ' || g.r == '\n' || g.adv <= 0 {continue}
+			pr := Md_Sel_Probe {
+				x = g.x + g.adv * 0.25,
+				y = g.y,
+			}
+			md_pass(gfx, nil, text, doc, px, x0, x1, ytop, ybot, Md_Anchor{}, nil, &pr)
+			probes += 1
+			want := Md_Pos{block = b.start, span = g.span, off = g.off}
+			if !pr.ok || !md_pos_eq(pr.pos, want) {
+				bad += 1
+				if first == "" {
+					first = fmt.tprintf("%v block %d glyph %q at x=%.1f -> %v (want %v)", b.kind, b.start, g.r, g.x, pr.pos, want)
+				}
+			}
+		}
+	}
+	return
+}
+
+// One node of the serialised tree. `parent` is an index into the same list.
+Md_Dump_Node :: struct {
+	d, parent:  int,
+	tag, cls:   string,
+	x, y, w, h: f32,
+	text:       string,
+	lines:      []Md_Dump_Box,
+	css:        bool,
+	px, lead:   f32,
+	set:        plat.Font_Set,
+	family:     string,
+	color:      [4]f32,
+}
+
+@(private = "file")
+md_dump_weight :: proc(set: plat.Font_Set) -> int {
+	#partial switch set {
+	case .Body_Bold, .Body_Bold_Italic:
+		return 700
+	}
+	return 400
+}
+
+@(private = "file")
+// EVERY role whose colour this is, joined by '|'. A colour carries no role of its
+// own once it is baked into a span, and several roles share a value (a plain fence
+// and a link can both be one hue), so naming only the first would report a role
+// that was never asked for. compare.py treats the field as a set.
+md_dump_role :: proc(c: [4]f32) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	for col, r in g_theme {
+		if col != c {continue}
+		if strings.builder_len(sb) > 0 {strings.write_byte(&sb, '|')}
+		fmt.sbprintf(&sb, "%v", r)
+	}
+	return strings.to_string(sb)
+}
+
+// Group the captured blocks into containers and return the nodes, pre-order.
+// Pure: reads only `d`. Container rects are the union of their children.
+md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_Dump_Node {
+	nodes := make([dynamic]Md_Dump_Node, 0, 64, allocator)
+	Open :: struct {
+		tag, key: string,
+		node:     int,
+	}
+	stack := make([dynamic]Open, 0, 16, context.temp_allocator)
+	push :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, tag, cls, key: string) -> int {
+		parent := stack[len(stack) - 1].node if len(stack) > 0 else -1
+		append(nodes, Md_Dump_Node{d = len(stack), parent = parent, tag = tag, cls = cls})
+		append(stack, Open{tag = tag, key = key, node = len(nodes) - 1})
+		return len(nodes) - 1
+	}
+	leaf :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, n: Md_Dump_Node) -> int {
+		v := n
+		v.d = len(stack)
+		v.parent = stack[len(stack) - 1].node if len(stack) > 0 else -1
+		append(nodes, v)
+		return len(nodes) - 1
+	}
+	// The inline runs of a block, as Obsidian's inline elements around #text.
+	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil) {
+		for r in runs {
+			boxes := r.boxes if keep == nil else keep(r, data)
+			if keep != nil && len(boxes) == 0 {continue}
+			depth := len(stack)
+			TAGS := [Md_Style]string {
+				.Link   = "a",
+				.Bold   = "strong",
+				.Italic = "em",
+				.Strike = "del",
+				.Code   = "code",
+			}
+			for st in ([5]Md_Style{.Link, .Bold, .Italic, .Strike, .Code}) {
+				if st not_in r.style {continue}
+				cls := "external-link" if st == .Link else ""
+				push(nodes, stack, TAGS[st], cls, "")
+			}
+			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color})
+			resize(stack, depth)
+		}
+	}
+	// Pop to `keep` entries.
+	pop_to :: proc(stack: ^[dynamic]Open, keep: int) {if len(stack) > keep {resize(stack, keep)}}
+	block_css :: proc(n: ^Md_Dump_Node, b: Md_Dump_Block) {
+		n.css, n.px, n.lead, n.set, n.family, n.color = true, b.px, b.lead, b.set, b.family, b.color
+		n.x, n.y, n.w, n.h = b.x, b.y, b.w, b.h
+	}
+
+	pre := -1 // the open pre node, while inside a fence
+	tbl := -1 // the open table node, while inside a table
+	for b, bi in d.blocks {
+		if b.kind != .Fence_Body && b.kind != .Fence_Close {pre = -1}
+		if b.kind != .Table {tbl = -1}
+		switch b.kind {
+		case .Blank:
+			continue
+		case .Fence_Open:
+			pop_to(&stack, 0)
+			pre = push(&nodes, &stack, "pre", "", "")
+			nodes[pre].x, nodes[pre].y, nodes[pre].w, nodes[pre].h = d.cx, b.y, d.column, b.h
+			push(&nodes, &stack, "code", "", "")
+		case .Fence_Body, .Fence_Close:
+			if pre < 0 {
+				pop_to(&stack, 0)
+				pre = push(&nodes, &stack, "pre", "", "")
+				nodes[pre].x, nodes[pre].y, nodes[pre].w = d.cx, b.y, d.column
+				push(&nodes, &stack, "code", "", "")
+			}
+			nodes[pre].h = b.y + b.h - nodes[pre].y
+			if b.kind == .Fence_Body {runs_into(&nodes, &stack, b.runs)}
+			if b.kind == .Fence_Close {pop_to(&stack, 0);pre = -1}
+		case .Table:
+			if tbl < 0 {
+				pop_to(&stack, 0)
+				tbl = push(&nodes, &stack, "table", "", "")
+			}
+			if b.is_sep {continue}
+			pop_to(&stack, 1)
+			tr := push(&nodes, &stack, "tr", "", "")
+			nodes[tr].x, nodes[tr].y, nodes[tr].h = b.x, b.y, b.h
+			nodes[tr].w = md_table_extent(b.tcols)
+			Cell :: struct {
+				lo, hi: f32,
+			}
+			for c, ci in b.tcols {
+				cell := push(&nodes, &stack, "th" if b.tbl_first else "td", "", "")
+				block_css(&nodes[cell], b)
+				nodes[cell].x, nodes[cell].w = b.x + c.x, c.w
+				span := Cell{b.x + c.x, b.x + c.x + c.w}
+				in_cell :: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box {
+					s := (^Cell)(data)
+					out := make([dynamic]Md_Dump_Box, 0, 1, context.temp_allocator)
+					for bx in r.boxes {if bx.x >= s.lo - 0.5 && bx.x < s.hi {append(&out, bx)}}
+					return out[:]
+				}
+				runs_into(&nodes, &stack, b.runs, in_cell, &span)
+				pop_to(&stack, 2)
+				_ = ci
+			}
+		case .Rule:
+			pop_to(&stack, 0)
+			n := Md_Dump_Node{tag = "hr"}
+			block_css(&n, b)
+			n.x, n.w = d.cx, d.column
+			leaf(&nodes, &stack, n)
+		case .Front_Matter:
+			pop_to(&stack, 0)
+			n := Md_Dump_Node{tag = "div", cls = "metadata-container"}
+			block_css(&n, b)
+			leaf(&nodes, &stack, n)
+		case .Heading, .Para:
+			pop_to(&stack, 0)
+			n := Md_Dump_Node{tag = fmt.aprintf("h%d", clamp(b.level, 1, 6), allocator = context.temp_allocator) if b.kind == .Heading else "p"}
+			block_css(&n, b)
+			idx := leaf(&nodes, &stack, n)
+			append(&stack, Open{tag = n.tag, node = idx})
+			runs_into(&nodes, &stack, b.runs)
+			pop_to(&stack, 0)
+		case .Quote:
+			// L blockquotes, kept open across consecutive quote lines.
+			keep := 0
+			for keep < len(stack) && keep < b.level && stack[keep].tag == "blockquote" {keep += 1}
+			pop_to(&stack, keep)
+			for len(stack) < b.level {push(&nodes, &stack, "blockquote", "", "")}
+			n := Md_Dump_Node{tag = "p"}
+			block_css(&n, b)
+			idx := leaf(&nodes, &stack, n)
+			append(&stack, Open{tag = "p", node = idx})
+			runs_into(&nodes, &stack, b.runs)
+			pop_to(&stack, b.level)
+		case .List:
+			// [list, li] per level above this one, then this item's list and a new li.
+			ordered := b.bullet != "•" && len(b.bullet) > 0
+			ltag := "ol" if ordered else "ul"
+			lkey := b.bullet[len(b.bullet) - 1:] if ordered else "-"
+			keep := 0
+			for keep < len(stack) && keep < 2 * b.level {
+				want := "li" if keep % 2 == 1 else ""
+				s := stack[keep]
+				if want == "li" && s.tag != "li" {break}
+				if want == "" && s.tag != "ul" && s.tag != "ol" {break}
+				keep += 1
+			}
+			if keep == 2 * b.level && keep < len(stack) && stack[keep].tag == ltag && stack[keep].key == lkey {keep += 1}
+			pop_to(&stack, keep)
+			for len(stack) < 2 * b.level + 1 {
+				if len(stack) % 2 == 1 {
+					push(&nodes, &stack, "li", "", "")
+				} else if len(stack) == 2 * b.level {
+					push(&nodes, &stack, ltag, "", lkey)
+				} else {
+					push(&nodes, &stack, "ul", "", "-")
+				}
+			}
+			cls := ""
+			if b.task {cls = "is-checked task-list-item" if b.done else "task-list-item"}
+			li := push(&nodes, &stack, "li", cls, "")
+			block_css(&nodes[li], b)
+			if b.marker[2] > 0 {
+				mk := Md_Dump_Node{tag = "input" if b.task else "span", cls = "task-list-item-checkbox" if b.task else "list-bullet"}
+				mk.x, mk.y, mk.w, mk.h = b.marker[0], b.marker[1], b.marker[2], b.marker[3]
+				leaf(&nodes, &stack, mk)
+			}
+			runs_into(&nodes, &stack, b.runs)
+		}
+		_ = bi
+	}
+	// Containers that were given no rect of their own take the union of their
+	// children's; walked backwards so a child is final before its parent reads it.
+	has := make([]bool, len(nodes), context.temp_allocator)
+	for n, i in nodes {has[i] = n.w > 0 || n.h > 0 || n.tag == "#text"}
+	for i := len(nodes) - 1; i >= 0; i -= 1 {
+		n := nodes[i]
+		r := [4]f32{n.x, n.y, n.x + n.w, n.y + n.h}
+		if n.tag == "#text" {
+			if len(n.lines) == 0 {continue}
+			r = {1e9, 1e9, -1e9, -1e9}
+			for l in n.lines {r = {min(r[0], l.x), min(r[1], l.y), max(r[2], l.x + l.w), max(r[3], l.y + l.h)}}
+		} else if !has[i] {continue}
+		p := n.parent
+		if p < 0 || has[p] && nodes[p].tag != "li" && nodes[p].tag != "ul" && nodes[p].tag != "ol" && nodes[p].tag != "blockquote" && nodes[p].tag != "table" {continue}
+		q := &nodes[p]
+		if q.w <= 0 && q.h <= 0 {
+			q.x, q.y, q.w, q.h = r[0], r[1], r[2] - r[0], r[3] - r[1]
+		} else {
+			x0, y0 := min(q.x, r[0]), min(q.y, r[1])
+			x1, y1 := max(q.x + q.w, r[2]), max(q.y + q.h, r[3])
+			q.x, q.y, q.w, q.h = x0, y0, x1 - x0, y1 - y0
+		}
+		has[p] = true
+	}
+	return nodes[:]
+}
+
+@(private = "file")
+md_dump_num :: proc(sb: ^strings.Builder, v: f32) {
+	r := f64(int(f64(v) * 10 + (0.5 if v >= 0 else -0.5))) / 10
+	if r == f64(int(r)) {fmt.sbprintf(sb, "%d", int(r))} else {fmt.sbprintf(sb, "%.1f", r)}
+}
+
+@(private = "file")
+md_dump_str :: proc(sb: ^strings.Builder, s: string) {
+	strings.write_byte(sb, '"')
+	for r in s {
+		switch r {
+		case '"':
+			strings.write_string(sb, "\\\"")
+		case '\\':
+			strings.write_string(sb, "\\\\")
+		case '\n':
+			strings.write_string(sb, "\\n")
+		case '\r':
+			strings.write_string(sb, "\\r")
+		case '\t':
+			strings.write_string(sb, "\\t")
+		case:
+			if r < 0x20 {fmt.sbprintf(sb, "\\u%04x", int(r))} else {strings.write_rune(sb, r)}
+		}
+	}
+	strings.write_byte(sb, '"')
+}
+
+@(private = "file")
+md_dump_rgb :: proc(c: [4]f32) -> string {
+	ch :: proc(v: f32) -> int {return clamp(int(v * 255 + 0.5), 0, 255)}
+	return fmt.tprintf("rgb(%d, %d, %d)", ch(c[0]), ch(c[1]), ch(c[2]))
+}
+
+// The nodes as JSON, in refresh.mjs's shape: one object per line, keys sorted,
+// coordinates relative to the column's top-left (cx, ytop), one decimal.
+md_dump_tree :: proc(d: ^Md_Dump, sb: ^strings.Builder) {
+	nodes := md_dump_nodes(d)
+	strings.write_string(sb, "[")
+	for n, i in nodes {
+		strings.write_byte(sb, '{')
+		if n.css {
+			strings.write_string(sb, "\"css\":{\"color\":")
+			md_dump_str(sb, md_dump_rgb(n.color))
+			strings.write_string(sb, ",\"font-size\":\"")
+			md_dump_num(sb, n.px)
+			strings.write_string(sb, "px\",\"font-style\":")
+			italic := n.set == .Body_Italic || n.set == .Body_Bold_Italic
+			md_dump_str(sb, "italic" if italic else "normal")
+			fmt.sbprintf(sb, ",\"font-weight\":\"%d\"", md_dump_weight(n.set))
+			if n.lead > 0 {
+				strings.write_string(sb, ",\"line-height\":\"")
+				md_dump_num(sb, n.lead)
+				strings.write_string(sb, "px\"")
+			}
+			strings.write_string(sb, "},")
+		}
+		strings.write_string(sb, "\"cls\":")
+		md_dump_str(sb, n.cls)
+		fmt.sbprintf(sb, ",\"d\":%d", n.d)
+		if n.css {
+			strings.write_string(sb, ",\"font\":")
+			md_dump_str(sb, n.family)
+		}
+		if n.tag == "#text" {
+			strings.write_string(sb, ",\"lines\":[")
+			for l, k in n.lines {
+				if k > 0 {strings.write_byte(sb, ',')}
+				strings.write_byte(sb, '[')
+				md_dump_num(sb, l.x - d.cx);strings.write_byte(sb, ',')
+				md_dump_num(sb, l.y - d.ytop);strings.write_byte(sb, ',')
+				md_dump_num(sb, l.w);strings.write_byte(sb, ',')
+				md_dump_num(sb, l.h);strings.write_byte(sb, ',')
+				buf: [4]u8
+				eb, en := utf8.encode_rune(l.first)
+				copy(buf[:], eb[:en])
+				md_dump_str(sb, string(buf[:en]) if l.first != 0 else "")
+				strings.write_byte(sb, ']')
+			}
+			strings.write_byte(sb, ']')
+		} else {
+			strings.write_string(sb, ",\"r\":[")
+			md_dump_num(sb, n.x - d.cx);strings.write_byte(sb, ',')
+			md_dump_num(sb, n.y - d.ytop);strings.write_byte(sb, ',')
+			md_dump_num(sb, n.w);strings.write_byte(sb, ',')
+			md_dump_num(sb, n.h)
+			strings.write_byte(sb, ']')
+		}
+		if n.css {
+			strings.write_string(sb, ",\"role\":")
+			md_dump_str(sb, md_dump_role(n.color))
+		}
+		strings.write_string(sb, ",\"tag\":")
+		md_dump_str(sb, n.tag)
+		if n.tag == "#text" {
+			strings.write_string(sb, ",\"text\":")
+			md_dump_str(sb, n.text)
+		}
+		// No newline between nodes: a driver reply is ONE line on the pipe. The
+		// comparer writes the one-node-per-line file form.
+		strings.write_string(sb, "}," if i + 1 < len(nodes) else "}")
+	}
+	strings.write_string(sb, "]")
+}
+
+// The preview of `doc` from its top, as the driver's `preview` command answers it:
+// the pane md_pane_box gives this window, walked by md_pass with the dump on.
+// Refuses (ok=false) unless the whole document was placed -- a reference fixture
+// that does not fit the pane would be compared against half of itself.
+md_preview_dump :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32, sb: ^strings.Builder) -> (ok: bool, why: string) {
+	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
+	if !pok {return false, "no preview pane (the document is not in Preview or Split)"}
+	d := Md_Dump {
+		blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+	}
+	_, shown := md_pass(gfx, nil, text, doc, px, x0, x1, ytop, ybot, Md_Anchor{}, nil, nil, &d)
+	// `shown` is the last placed block's END, which sits ON its newline: a document
+	// ending in one is wholly placed at length - 1.
+	if shown + 1 < doc.pt.length {
+		return false, fmt.tprintf("the document does not fit the pane: placed %d of %d bytes", shown, doc.pt.length)
+	}
+	total := f32(0)
+	if n := len(d.blocks); n > 0 {total = d.blocks[n - 1].y + d.blocks[n - 1].h - ytop}
+	strings.write_string(sb, ",\"head\":{\"column\":[")
+	md_dump_num(sb, d.cx);strings.write_byte(sb, ',')
+	md_dump_num(sb, ytop);strings.write_byte(sb, ',')
+	md_dump_num(sb, d.column);strings.write_byte(sb, ',')
+	md_dump_num(sb, total)
+	fmt.sbprintf(sb, "],\"md_column\":%q,\"px\":", fmt.tprintf("%v", d.m.column))
+	md_dump_num(sb, d.m.s)
+	fmt.sbprintf(sb, ",\"ui_scale\":%v,\"blocks\":%d}", UI_SCALE, len(d.blocks))
+	strings.write_string(sb, ",\"nodes\":")
+	md_dump_tree(&d, sb)
+	return true, ""
+}

@@ -6,6 +6,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:mem"
@@ -9430,6 +9431,105 @@ when NEWTPAD_TESTS {
 				fmt.tprintf("front matter is still a card followed by its body (%v, want [Front_Matter Para Blank])", kinds),
 			)
 		}
+	}
+
+	// `newtpad mdparitytest` -- the preview parity dump (HANDOFF 6dr) and the seams
+	// the comparison against Obsidian leans on. One-argument, sweepable.
+	@(private = "file")
+	md_parity_test_run :: proc() -> int {
+		bad := 0
+		pc :: proc(bad: ^int, ok: bool, msg: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", msg)
+		}
+		fmt.println("-- md_dump_nodes groups the flat blocks into Obsidian's containers --")
+		{
+			d := Md_Dump {
+				blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+				column = 700,
+			}
+			add :: proc(d: ^Md_Dump, k: Md_Kind, level: int, bullet: string, y: f32, first := false) {
+				cols := make([]Md_Table_Col, 2, context.temp_allocator)
+				cols[0], cols[1] = {x = 0, w = 50}, {x = 60, w = 50}
+				append(&d.blocks, Md_Dump_Block{kind = k, level = level, bullet = bullet, x = 10 + f32(level) * 36, y = y, w = 100, h = 24, tcols = cols if k == .Table else nil, tbl_first = first})
+			}
+			add(&d, .List, 0, "•", 0);add(&d, .List, 1, "•", 24);add(&d, .List, 1, "1.", 48);add(&d, .List, 0, "•", 72)
+			add(&d, .Blank, 0, "", 96);add(&d, .Quote, 1, "", 96);add(&d, .Quote, 1, "", 120);add(&d, .Para, 0, "", 150)
+			add(&d, .Fence_Open, 0, "", 180);add(&d, .Fence_Body, 0, "", 192);add(&d, .Fence_Close, 0, "", 216)
+			add(&d, .Table, 0, "", 250, true)
+			append(&d.blocks, Md_Dump_Block{kind = .Table, is_sep = true, y = 274, h = 1})
+			add(&d, .Table, 0, "", 275)
+			nodes := md_dump_nodes(&d)
+			sb := strings.builder_make(context.temp_allocator)
+			for n, i in nodes {
+				if i > 0 {strings.write_byte(&sb, ' ')}
+				fmt.sbprintf(&sb, "%s%d", n.tag, n.d)
+			}
+			got := strings.to_string(sb)
+			want := "ul0 li1 ul2 li3 ol2 li3 li1 blockquote0 p1 p1 p0 pre0 code1 table0 tr1 th2 th2 tr1 td2 td2"
+			pc(&bad, got == want, fmt.tprintf("tags and depths\n         got  %s\n         want %s", got, want))
+			// A container's rect is the union of its children: the outer list runs
+			// from the first item's top to the last item's bottom.
+			pc(&bad, len(nodes) > 0 && nodes[0].y == 0 && nodes[0].h == 96, fmt.tprintf("ul's rect is the union of its items (y %v h %v, want 0 96)", nodes[0].y if len(nodes) > 0 else -1, nodes[0].h if len(nodes) > 0 else -1))
+			pre := -1
+			for n, i in nodes {if n.tag == "pre" {pre = i}}
+			pc(&bad, pre >= 0 && nodes[pre].y == 180 && nodes[pre].h == 60, "pre spans its open cap to its close cap (180 + 60)")
+			js := strings.builder_make(context.temp_allocator)
+			md_dump_tree(&d, &js)
+			_, jerr := json.parse(transmute([]u8)strings.to_string(js), json.DEFAULT_SPECIFICATION, true, context.temp_allocator)
+			pc(&bad, jerr == .None, fmt.tprintf("md_dump_tree emits valid JSON (%v)", jerr))
+			pc(&bad, !strings.contains(strings.to_string(js), "\n"), "...on ONE line (a driver reply is one line on the pipe)")
+		}
+
+		W, H :: 1000, 900
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdparitytest") {
+			pc(&bad, false, "offscreen device init")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+		pdoc :: proc(s: string) -> Document {
+			d := doc_from_content(transmute([]u8)strings.clone(s), "p.md", .UTF8)
+			d.md_mode = .Preview
+			return d
+		}
+
+		fmt.println("-- the dump is what the DRAW painted: first ink right of a list bullet --")
+		{
+			// The seam is dump-vs-pixels, not dump-vs-producer: render, find the first
+			// inked column right of the bullet in the item's band, and compare it with
+			// the dump's first text x. A glyph's left side bearing is a pixel or two.
+			d := pdoc("- item\n")
+			defer doc_close(&d)
+			dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860, true)
+			gx, gy, mk_r := f32(-1), f32(-1), f32(0)
+			for b in dm.blocks {
+				if b.kind == .List && len(b.glyphs) > 0 {gx, gy, mk_r = b.glyphs[0].x, b.glyphs[0].y, b.marker[0] + b.marker[2]}
+			}
+			bg := g_theme[.Bg_Base]
+			plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+			markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 40, 960, 60, 860, Md_Anchor{})
+			buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+			ink := -1
+			if ok && gx > 0 {
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				for x in int(mk_r) + 1 ..< W {
+					hit := false
+					for y in int(gy) - 6 ..< int(gy) + 6 {
+						i := (y * W + x) * 4
+						if i >= 0 && i + 3 < len(buf) && (abs(int(buf[i]) - int(bb[0])) > 40 || abs(int(buf[i + 1]) - int(bb[1])) > 40 || abs(int(buf[i + 2]) - int(bb[2])) > 40) {hit = true;break}
+					}
+					if hit {ink = x;break}
+				}
+			}
+			// One-sided: ink starts at the pen position plus the glyph's left side
+			// bearing ('i' is ~1px at 16px), never left of it.
+			pc(&bad, ink >= 0 && f32(ink) - gx >= -0.5 && f32(ink) - gx <= 2.5, fmt.tprintf("first ink at x=%d, dump says the pen starts at %.1f (ink - pen in [-0.5, 2.5])", ink, gx))
+		}
+		return bad
 	}
 
 	// One-argument and non-zero on failure, per the keytest/resavetest incident: a
@@ -49150,6 +49250,12 @@ when NEWTPAD_TESTS {
 		}
 
 		// `newtpad mdzebratest` -- zebra rows in the preview's tables (§9.2 item 6).
+		// `newtpad mdparitytest` -- the parity dump and the seams it exposes
+		// (HANDOFF 6dr). One-argument, sweepable.
+		if os.args[1] == "mdparitytest" {
+			return mode_done("mdparitytest", md_parity_test_run())
+		}
+
 		if os.args[1] == "mdzebratest" {
 			bad := 0
 			zc :: proc(bad: ^int, cond: bool, label: string) {

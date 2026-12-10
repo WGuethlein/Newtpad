@@ -138,6 +138,16 @@ Face_Chain :: struct {
 	// keep its synthetic emphasis instead of drawing regular text believing it
 	// is bold.
 	style:       Font_Style,
+	// The family the primary face came from, as its table named it. Read by the
+	// preview parity dump (HANDOFF 6dr) to compare against Chromium's resolved
+	// platform font; nothing draws with it.
+	family:      string,
+}
+
+// The family name of `set`'s primary face, or "" when the chain is empty.
+text_set_family :: proc(t: ^Text, set: Font_Set) -> string {
+	if t == nil || t.chains[set].n == 0 {return ""}
+	return t.chains[set].family
 }
 
 Font_Style :: enum u8 {
@@ -758,6 +768,19 @@ text_load_family :: proc(t: ^Text, family: string, style: Font_Style, set := Fon
 	}
 
 	chosen, _ := find_family(family, set)
+	return text_load_family_def(t, chosen, style, set)
+}
+
+// text_load_family with the family already resolved -- for the preview's own
+// faces (.Heading, .Code), which name families that are not in the Settings
+// lists and must not be offered there (HANDOFF 6dr).
+text_load_family_def :: proc(t: ^Text, chosen: Font_Family, style: Font_Style, set: Font_Set) -> bool {
+	if t.factory == nil {
+		if hr := DWriteCreateFactory(.SHARED, &IID_IFactory, &t.factory); !win.SUCCEEDED(hr) {
+			fmt.eprintfln("DWriteCreateFactory failed: 0x%X", u32(hr))
+			return false
+		}
+	}
 	file, got, fidx := font_style_file(chosen, style)
 
 	// Build into a scratch chain so a failure can't strand us faceless.
@@ -772,6 +795,7 @@ text_load_family :: proc(t: ^Text, family: string, style: Font_Style, set := Fon
 		got = .Regular
 	}
 	fresh.style = got
+	fresh.family = chosen.name
 	for fdef in FALLBACK_FONTS {
 		add_face(t, &fresh, fdef.file, fdef.kind, fdef.face)
 	}
