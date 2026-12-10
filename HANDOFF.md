@@ -12626,6 +12626,115 @@ view, where the bottom is `(filter_top, filter_top_off)`), `langtest`, `keytest`
 - **Not shipped:** key=value colouring on a borrowed split, and field-aware Home/End.
 
 
+## 6dz. Copying out of preview blocks, the properties panel, and the filter's bottom row (2026-12-10, v0.112.0, branch `fix/preview-copy-and-properties`)
+
+v0.111.0 is `feat/field-wrap`'s; this branch takes 0.112.0.
+
+### "I couldn't copy from blocks in the preview"
+
+Reproduced with the hidden driver (`pvfix`) in Preview and in Split. Every block kind was tested
+four ways: a drag inside the block, a drag from a paragraph into it, a drag across the whole block,
+and a drag from the air above it. Each was copied with Ctrl+C and with the menu's Copy. Ctrl+A was
+also copied.
+
+- **What was broken.** Every press that landed on no glyph anchored the selection at the END OF THE
+  DOCUMENT. That covers the air between blocks, a fence's padding, a blank line inside a fence, a
+  rule, and a drawn image. So "from the air above it" copied the tail of the document. "Whole" on a
+  fence was empty in Preview, and ran from the fence to the end of the file in Split. A drag that
+  started on a glyph worked, which is why it looked intermittent. The menu's Copy matched Ctrl+C in
+  every case. MD-03's false "selection too large" notice did not come back.
+- **Root cause.** `md_pass`'s probe (markdown.odin:5922 before the fix, :6099 now) admitted a point
+  only inside a block's own band, and `md_block_pos_at` refused a block with no glyphs. A point that
+  fell through every block reached `md_preview_pos_at`'s "below every block" clamp. Now a point
+  above a text block resolves to that block's start, and glyphless blocks are passed over.
+  `md_block_pos_at` (:6616) picks the nearest admitted line rather than "line 0 if above, else the
+  last". The old rule put padding above a wrapped table cell on the row's LAST line.
+- **Copy format.** The fence's ``` lines and a table's separator row no longer count as lines (they
+  used to add a blank line around code and under a header). Ctrl+A no longer ends in a newline.
+  Separators now come from the layout (`Md_Span.after`). This also fixed a table cell of two runs
+  (`**ripe** plum`), which copied with a tab inside it.
+- **Why the earlier tests missed it.** v0.62.0's mdseltest set positions directly. v0.92.0's
+  mdseldragtest pressed only on paragraph glyphs. v0.106.0's mdhittest round-trips only drawn
+  glyphs. None of them ever pressed in the air, in a fence's padding, or on a glyphless block.
+- **New tests.** `mdseldragtest` adds two checks, each run in Preview and in Split:
+  - `md_preview_pos_at` is monotone down the whole pane at 1%, 50% and 99% of the column;
+  - a drag from the air above each construct to the air above the next copies exactly its text, for
+    each of 16 constructs.
+- **Sabotages** (each restored):
+  - the old probe gives 34 FAILs, the first being `x at 1% of the column: a lower point never
+    resolves earlier in the text (y 134 -> ... block = 10 ... after ... block = 532 ...)`;
+  - counting structural lines gives `table: ... (got "Name\tQty\n\napple\t3...")`;
+  - the old line clamp gives `x at 1% ...: (y 779 -> Md_Pos{block = 362, span = 0, off = 0} after
+    ... off = 160)`;
+  - a tab after every table span gives `table: ... (got "...ripe\t plum\t7")`.
+- **After the fix**, the walk copies every kind correctly in both modes. A drawn image is still not
+  selectable: it has no text, and Obsidian's plain-text copy has none for it either.
+
+### The properties panel (P7, owner 2026-12-10: "forget the hyphen thing, just make it look like Obsidian")
+
+- **What it is.** Front matter renders as Obsidian's panel. There is a muted "Properties" heading.
+  Each key is muted and its value sits at x 148 of the column. Strings, numbers, booleans and dates
+  show as text. Lists show as outlined pills (`.Pill`, Border_Subtle). `tags`/`tag` use the #tag
+  pill. The `---` lines are not drawn, and there are no type icons.
+- **Geometry.** Obsidian's numbers at 16 px, scaled with S (`md_fm_geom`): the panel sits 4 px left
+  of the column, the first row is at 43.3, rows are 29 px and 3 px apart, and there is 32 px below
+  it.
+- **How it is built.** It is SHAPED TEXT. `md_fm_layout` shapes the heading and each row (key and
+  value as two `shape_columns` columns) into the block's one Shaped. So the draw, the hit-test, the
+  selection and the copy all read the same layout. `.Front_Matter` moved to the shaped side of
+  `md_kind_lines`. The panel copies as `key<TAB>value` lines, with pills joined by ", " and the
+  heading left out.
+- **Empty or unparseable front matter.** Front matter that is empty, or that has only comments,
+  becomes a zero-height `.Blank`, as Obsidian draws nothing for it.
+- **What it does not handle.** `md_fm_parse` is not a YAML parser. Nested mappings and block
+  scalars' bodies are not rows.
+- **Fixtures.** `properties-lists`, `-tags`, `-empty` and `-not-top` were added, with references from
+  the isolated Obsidian.
+- **Ledger.** The `x` row and the body's `gap-above` row are closed in both configs. The container
+  height row stays, now class B, in all three panel fixtures. Obsidian draws an "Add property"
+  button row (29 px plus its gaps), which a read-only preview should not draw. Its number and
+  checkbox rows are also 28 px where ours are 29. `-empty` and `-not-top` match exactly.
+- **Tests.** mdtest's card checks were replaced with parser checks and a real render:
+  - the height is md_fm_geom's arithmetic for two rows, and the rule below sits there;
+  - no `-` run is drawn;
+  - the key is muted ink and the value is primary ink;
+  - Ctrl+A copies `IIII\tIIII\ntags\tone, two`.
+- **Panel sabotages:**
+  - with no separators, Ctrl+A copies `"IIIIIIIItagsonetwo"`;
+  - with the row gap left out of the height, mdtest reports `the panel is two rows tall (163.9, want
+    168.4)`.
+- **Other test change.** mdtest's 50-line wheel fixture now sweeps 100 notches: the panel is taller
+  than the card it replaced.
+
+### Filter return: wheel to the bottom, Enter, Ctrl+L came back one row higher
+
+- **Reproduced, and not a regression.** The driver reproduced it on HEAD, and on v0.109.0 built in a
+  scratch worktree (since removed): top 374, then 373, in both. So it predates context lines, but it
+  is a real off-by-one.
+- **Cause.** The filter view is a row shorter than the full document because of its banner, and
+  Ctrl+L read the full document's row count twice. `filter_return_apply` clamped against the stale
+  `doc.view_rows`. Then the frame's own `filter_clamp_top` used rows that `frame_doc_resync` had not
+  re-taken, because it re-ran only when the DOCUMENT changed.
+- **Fix.** The restore clamps only to the row count. Frame_Doc is also keyed on the top inset, which
+  is a main.odin hunk: `inset` in Frame_Doc and the key in `frame_doc_resync`. The find bar opening
+  or closing now re-takes the rows mid-frame too.
+- **Tests.** filterreturntest adds the bottom-row return and the resync check.
+- **Sabotages:**
+  - `FAIL Ctrl+L comes back at the bottom row the jump left (79, want 80)`;
+  - `FAIL the frame re-takes its rows when Ctrl+L moves the top inset (rows 27, view_rows 26, want 26)`.
+- **Live.** After the fix the driver shows 374, then 374. The same stale-rows clamp exists in
+  find.odin's match auto-scroll (:787) and in tail.odin (:535). Neither was touched.
+
+### Owed
+
+- The empty-first-cell case: a table row whose first cell is empty loses that leading tab on copy.
+- The properties panel shows a date as written (`2024-03-15`), where Obsidian shows a locale date
+  input, and a boolean as `true`/`false` text rather than a checkbox.
+- `md_fm_parse` handles the front-matter shapes seen in practice. A file that needs real YAML
+  (anchors, flow mappings, multi-line scalars) will show fewer rows than Obsidian.
+- The ledger's panel height row (B) closes only if an "Add property" row is ever wanted.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the

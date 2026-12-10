@@ -248,58 +248,39 @@ md_selftest :: proc() -> (bad: int) {
 		chk(&bad, !t3 && r3 == "[y] neither", "[y] is not a task box")
 		chk(&bad, !t4 && r4 == "not a task", "plain text is not a task")
 	}
-	// --- front matter draws as ONE card, not a bar per line (live pass 0.27) ---
+	// --- front matter: md_fm_parse, what the properties panel shows (P7) ---
 	//
-	// Wyatt: "I see like a quote bar on the side but it's thinner" -- the old
-	// code drew a 2px Md_Rule at the left of every front-matter line, which is
-	// the blockquote's own decoration. Two assertions, and the second is the
-	// one the old shape fails: exactly one quad comes back (the pre-fix shape
-	// is N of them, one per line), and NONE of them is Md_Rule. The panel's
-	// height is checked against the block, since "one quad" alone would also
-	// be satisfied by a single 2px bar.
+	// One row per key, in order; lists from both YAML spellings; quotes removed;
+	// tags without their `#`; comments and nested lines not rows.
 	{
-		old_theme := g_theme
-		defer g_theme = old_theme
-		g_theme = theme_dark()
-		x0, x1, ytop, line_h := f32(40), f32(600), f32(100), f32(20)
-		// The delimiters are ROWS again (item 3, 2026-07-29). Stated as a
-		// number here so the card's height and md_draw_front_matter's row walk
-		// cannot both drop them and still agree with each other.
-		chk(&bad, md_fm_rows(0) == 2, fmt.tprintf("an empty front-matter block still draws its two `---` rows (%d)", md_fm_rows(0)))
-		chk(&bad, md_fm_rows(3) == 5, fmt.tprintf("3 key/value lines -> 5 rows, the two delimiters included (%d)", md_fm_rows(3)))
-		for inner in ([]int{1, 4, 12}) {
-			q: [MD_FM_MAX_LINES + 2]plat.Quad
-			n := md_front_matter_quads(x0, x1, ytop, line_h, inner, q[:])
-			chk(&bad, n == 1, fmt.tprintf("%d-line front matter -> exactly 1 quad (%d)", inner, n))
-			if n != 1 {continue}
-			rules := 0
-			for i in 0 ..< n {
-				if q[i].color == g_theme[.Md_Rule] {rules += 1}
-			}
-			chk(&bad, rules == 0, fmt.tprintf("%d-line front matter -> no Md_Rule quad (%d)", inner, rules))
-			chk(&bad, q[0].color == g_theme[.Md_Code_Bg], fmt.tprintf("%d-line front matter -> the card is Md_Code_Bg", inner))
-			// It spans the block, not one row: the panel must cover every inner
-			// line's row, the TWO DELIMITER rows (item 3, 2026-07-29 -- the
-			// `---` lines are drawn as muted text on the card now, so they take
-			// rows the card has to cover), plus an inset above the first and
-			// below the last.
-			//
-			// Written out as `inner + 2` rather than through md_fm_rows on
-			// purpose: this is the arithmetic the test STATES, so dropping the
-			// delimiter rows from md_fm_rows fails here instead of quietly
-			// moving both sides together.
-			pad := md_fm_pad()
-			want_h := f32(inner + 2) * line_h + pad * 2
-			chk(&bad, pad > 0 && q[0].size.y == want_h, fmt.tprintf("%d-line front matter -> card covers the block + inset (%.1f == %.1f)", inner, q[0].size.y, want_h))
-			// And it starts at the skipped fence's row rather than reaching up
-			// past the pane's top edge.
-			chk(&bad, q[0].pos.y == ytop, fmt.tprintf("%d-line front matter -> card top is the fence's own row (%.1f == %.1f)", inner, q[0].pos.y, ytop))
-			// And it is a PANEL: full content width and rounded, not a bar.
-			chk(&bad, q[0].size.x == x1 - x0 && q[0].radius[0] > 0, fmt.tprintf("%d-line front matter -> full-width, rounded panel", inner))
+		props := md_fm_parse([]string{
+			"title: My note # a comment",
+			"aliases: [First alias, 'Sec''ond']",
+			"authors:",
+			"  - Ada Lovelace",
+			"  - \"Alan Turing\"",
+			"# a comment line",
+			"tags: '#project, idea'",
+			"empty:",
+			"nested:",
+			"  inner: not a row",
+			"quoted: \"a: quoted value\"",
+		})
+		keys := make([dynamic]string, 0, 8, context.temp_allocator)
+		for p in props {append(&keys, p.key)}
+		chk(&bad, len(props) == 7, fmt.tprintf("front matter -> 7 rows, comments and a nested line are not rows (%v)", keys[:]))
+		if len(props) == 7 {
+			chk(&bad, !props[0].list && len(props[0].vals) == 1 && props[0].vals[0] == "My note", fmt.tprintf("a plain scalar, trailing comment dropped (%v)", props[0].vals[:]))
+			chk(&bad, props[1].list && len(props[1].vals) == 2 && props[1].vals[0] == "First alias" && props[1].vals[1] == "Sec'ond", fmt.tprintf("an inline list, quotes removed (%v)", props[1].vals[:]))
+			chk(&bad, props[2].list && len(props[2].vals) == 2 && props[2].vals[1] == "Alan Turing", fmt.tprintf("a block list under its key (%v)", props[2].vals[:]))
+			chk(&bad, props[3].tags && props[3].list && len(props[3].vals) == 2 && props[3].vals[0] == "project" && props[3].vals[1] == "idea", fmt.tprintf("a tags string is tags, without the # (%v)", props[3].vals[:]))
+			chk(&bad, props[4].key == "empty" && len(props[4].vals) == 0, "an empty value is a row with no value")
+			chk(&bad, props[5].key == "nested" && len(props[5].vals) == 0, "a mapping's own key is a row; its nested line is not")
+			chk(&bad, props[6].vals[0] == "a: quoted value", fmt.tprintf("a quoted value keeps its colon (%v)", props[6].vals[:]))
 		}
-		// The card's height comes from md_front_matter_end's inner count, so
-		// that count is checked against real documents too -- a card sized from
-		// a wrong count is the same bug one level up.
+		chk(&bad, len(md_fm_parse([]string{"# only a comment"})) == 0, "front matter of only comments -> no rows (drawn as nothing)")
+		// md_front_matter_end decides where the panel's block ends, so it is
+		// checked against real documents too.
 		//
 		// Its own procedure so md_selftest's frame does not also carry a
 		// Document; `content` is DEFAULT-allocated on purpose, since
@@ -577,6 +558,10 @@ md_mode_name :: proc(m: Md_Mode) -> string {
 // the batch-1 spec for why that is deferred.
 MD_TABLE_BUDGET :: 1 * 1024 * 1024
 MD_TABLE_MAX_COLS :: 32
+// One tab per possible column boundary: Md_Span.after slices it (md_layout_build).
+MD_TABS :: "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t"
+#assert(len(MD_TABS) == MD_TABLE_MAX_COLS)
+md_tabs := MD_TABS // a variable, so a copy separator can slice it
 MD_TABLE_FIXED_CELLS :: 16 // fixed column width past the budget
 MD_TABLE_PAD :: 2 // cells of gap between columns
 // Cells of breathing room INSIDE the card, at each end of a row.
@@ -2732,9 +2717,7 @@ md_tick_quads :: proc(bx, by, bs: f32, col: [4]f32, out: []plat.Quad) -> (n: int
 // by a line budget so a file whose first line happens to be `---` cannot make
 // this scan to EOF looking for a close that is not there.
 //
-// `inner` is what sizes the card md_front_matter_quads draws, via md_fm_rows:
-// the block draws its two fence lines TOO (see md_fm_rows), so the card covers
-// inner + 2 rows.
+// `inner` counts the lines md_fm_layout reads properties from.
 MD_FM_MAX_LINES :: 64
 
 md_front_matter_end :: proc(doc: ^Document) -> (end: int, inner: int) {
@@ -2762,113 +2745,292 @@ md_front_matter_end :: proc(doc: ^Document) -> (end: int, inner: int) {
 	return 0, 0
 }
 
-// Inset between the front-matter card's top/bottom edge and its text, at 96 dpi.
-MD_FM_PAD_96 :: f32(5)
-
-md_fm_pad :: #force_inline proc() -> f32 {return max(2, sx(MD_FM_PAD_96))}
-
-// How many TEXT ROWS a front-matter block of `inner_lines` key/value lines
-// draws: the key/value lines plus the opening and the closing delimiter.
+// --- the properties panel (P7) ----------------------------------------------------
 //
-// The `+ 2` is item 3 of the 2026-07-29 live-pass regressions. The card
-// originally swallowed the `---` lines entirely -- "the card IS the delimiter"
-// -- but Wyatt's description of what he wants to see is "i see the start and
-// end ---", so the delimiters are back, drawn as muted TEXT on the card surface
-// rather than as the Md_Rule horizontal rules that made the block read as two
-// separate lines in the first place. Still a PLACEHOLDER for his eye: this
-// restores information he had, it does not settle the design.
+// YAML front matter renders as Obsidian's properties panel: a muted "Properties"
+// heading, then one row per key -- the key muted on the left, its value at a fixed
+// column on the right. A string, number, boolean or date is its text; a list is a
+// row of pills (a `tags` list in the #tag pill, anything else outlined, as
+// Obsidian's multi-select draws it). No type icons (P7) and no "Add property"
+// button: the preview is a reading view, and a control that does nothing is worse
+// than none. The `---` lines are not drawn (owner, 2026-12-10: "forget the hyphen
+// thing, just make it look like Obsidian").
 //
-// One producer, and this is the reason it exists as a named procedure rather
-// than a `+ 2` spelled inline: md_fm_height sizes the card, md_draw_front_matter
-// draws exactly this many rows onto it, and markdown_draw advances past the
-// block by md_fm_height. A row count that disagreed with the card's height would
-// put text outside the card, which mdtest samples for.
-md_fm_rows :: #force_inline proc(inner_lines: int) -> int {return max(0, inner_lines) + 2}
+// It is SHAPED TEXT like every other block, which is what makes it selectable and
+// copyable: the rows are md_layout_build's spans, md_fm_layout places them, and the
+// draw, the hit-test, the selection and the copy all read that one Shaped. It used
+// to be a card painted with plat.text_draw, which had no glyphs to press on.
+//
+// Geometry is Obsidian's at 16 px (tools/obsidian-ref/ref/*/properties*.json),
+// scaled with S: the panel sits 4 px left of the column (its negative margin), pads
+// 8 px top and bottom, puts the heading's text at 11.1 and the first row at 43.3,
+// and stacks 29 px rows 3 px apart, each a 21 px line inside 4 px of padding, with
+// the value text at x 148 of the column. 32 px below it before the next block.
 
-// The card's height for a block of `inner_lines` key/value lines: every row it
-// draws (md_fm_rows) plus the inset above the first and below the last.
-md_fm_height :: #force_inline proc(line_h: f32, inner_lines: int) -> f32 {
-	return f32(md_fm_rows(inner_lines)) * line_h + md_fm_pad() * 2
+// Pure: the properties in the lines BETWEEN the fences, in order. Not a YAML parser
+// -- what Obsidian's panel shows for the shapes front matter takes in practice:
+// `key: value`, `key: [a, b]`, `key:` followed by `- item` lines, quoted scalars
+// and `#` comments. A line it does not understand (a nested mapping, a block
+// scalar's body) is not a row.
+Md_Fm_Prop :: struct {
+	key:  string,
+	vals: [dynamic]string,
+	list: bool, // a sequence (inline or block): pills, not text
+	tags: bool, // `tags` / `tag`: the #tag pill
 }
 
-// The card behind YAML front matter. ONE panel spanning the whole block, at
-// the surface fenced code already uses (Md_Code_Bg) and the radius tabs and
-// the find bar use, with the text inset from its edges.
-//
-// PLACEHOLDER, and stated as one: this is a first draft for Wyatt to react to
-// on the next live pass, per "I don't know about the colour shades... just put
-// in a placeholder that would be close to the final anyways". It reuses a
-// surface he has already accepted rather than inventing a value, so it sits
-// consistently with the rest of the preview, but the final treatment is his
-// call. What it REPLACES is not a placeholder question, though: the old code
-// drew a 2px Md_Rule down the left of every front-matter line, which is the
-// blockquote's own decoration -- "I see like a quote bar on the side but it's
-// thinner" -- so front matter and a quote read as the same construct. UI spec
-// 9.2 item 12 asks for a muted card.
-//
-// Returns the quads instead of drawing them so mdtest can assert the shape
-// (one panel, no per-line rules) without a device -- the md_row_fits
-// precedent.
-// `ytop` is the TOP of the block's first row -- the opening `---`, which since
-// item 3 of the 2026-07-29 regressions is drawn as muted text ON this card
-// rather than skipped. The card starts exactly at that row top and its `pad`
-// inset is taken out of the row, so the card never reaches up past the pane's
-// own top edge.
-md_front_matter_quads :: proc(x0, x1, ytop, line_h: f32, inner_lines: int, out: []plat.Quad) -> (n: int) {
-	if len(out) == 0 || inner_lines < 0 {return 0}
-	r := RADIUS_TAB
-	out[0] = {
-		pos = {x0, ytop},
-		size = {max(0, x1 - x0), md_fm_height(line_h, inner_lines)},
-		color = g_theme[.Md_Code_Bg],
-		radius = {r, r, r, r},
+md_fm_parse :: proc(lines: []string, allocator := context.temp_allocator) -> []Md_Fm_Prop {
+	out := make([dynamic]Md_Fm_Prop, 0, len(lines), allocator)
+	for raw in lines {
+		l := strings.trim_right(raw, " \t\r")
+		t := strings.trim_left(l, " \t")
+		if len(t) == 0 || t[0] == '#' {continue}
+		if t == "-" || (len(t) >= 2 && t[0] == '-' && (t[1] == ' ' || t[1] == '\t')) {
+			// A block sequence item: the last key's, unless that key already has a
+			// scalar (then this is not YAML Obsidian would show as a list either).
+			if len(out) == 0 {continue}
+			p := &out[len(out) - 1]
+			if !p.list && len(p.vals) > 0 {continue}
+			p.list = true
+			if v := md_fm_scalar(strings.trim_space(t[1:]), allocator); len(v) > 0 {append(&p.vals, v)}
+			continue
+		}
+		if l[0] == ' ' || l[0] == '\t' {continue} // a nested mapping's line
+		k := -1
+		for i in 0 ..< len(t) {
+			if t[i] == ':' && (i + 1 == len(t) || t[i + 1] == ' ' || t[i + 1] == '\t') {k = i;break}
+		}
+		if k <= 0 {continue}
+		p := Md_Fm_Prop{key = md_fm_scalar(strings.trim_space(t[:k]), allocator)}
+		p.vals = make([dynamic]string, 0, 2, allocator)
+		p.tags = p.key == "tags" || p.key == "tag"
+		v := strings.trim_space(t[k + 1:])
+		if len(v) >= 2 && v[0] == '[' && v[len(v) - 1] == ']' {
+			p.list = true
+			for item in strings.split(v[1:len(v) - 1], ",", allocator) {
+				if s := md_fm_scalar(strings.trim_space(item), allocator); len(s) > 0 {append(&p.vals, s)}
+			}
+		} else if len(v) > 0 {
+			s := md_fm_scalar(v, allocator)
+			if p.tags {
+				// A tags STRING is still tags: Obsidian splits it on commas and spaces.
+				p.list = true
+				sp, _ := strings.replace_all(s, ",", " ", allocator)
+				for f in strings.fields(sp, allocator) {append(&p.vals, f)}
+			} else if len(s) > 0 {
+				append(&p.vals, s)
+			}
+		}
+		if p.tags {
+			for &s in p.vals {s = strings.trim_left(s, "#")}
+		}
+		append(&out, p)
 	}
-	return 1
+	return out[:]
 }
 
-// The whole front-matter block: the card, then every one of its lines drawn on
-// top of it -- INCLUDING the two `---` delimiters.
-//
-// Drawn as ONE unit rather than a row at a time inside markdown_draw's loop,
-// which is what makes md_fm_height the single producer of the block's height.
-// The old shape composed that height TWICE: md_fm_height sized the card, while
-// the loop re-derived the same total as a sum of per-fence `md_fm_pad()` and
-// per-row `line_h` increments. Nothing forced the two to stay equal, and item 3
-// (which adds two rows) would have had to be applied to both. Here the caller
-// advances past the block by md_fm_height and nothing else, so a row count that
-// disagreed with the card would be visible as text spilling off the card --
-// which is exactly what mdtest samples for.
-//
-// PLACEHOLDER: the delimiters draw at Text_Muted, the same tier as the values,
-// which is the least invented thing available and reads as "muted text on a
-// muted card". Wyatt's to retune on the next live pass along with the card
-// itself.
+// One YAML scalar as the panel shows it: quotes removed (`''` inside single quotes
+// is one quote, `\"` inside double quotes is one), a trailing ` # comment` dropped
+// from a plain scalar.
 @(private = "file")
-md_draw_front_matter :: proc(
-	gfx: ^plat.Gfx,
-	qp: ^plat.Quad_Pipeline,
-	text: ^plat.Text,
-	doc: ^Document,
-	x0, x1, card_top, px, char_w, line_h: f32,
-	fm_end, fm_inner: int,
-) {
-	fq: [1]plat.Quad
-	nq := md_front_matter_quads(x0, x1, card_top, line_h, fm_inner, fq[:])
-	plat.quads_draw(gfx, qp, fq[:nq])
-	// No markdown parsing at all: it is YAML, and running a `*` or `_` in a
-	// value through the inline parser would style it as emphasis. The
-	// delimiters go through the same plain path for the same reason -- and
-	// because `---` through the block classifier is an Md_Rule, the horizontal
-	// rule this card exists to replace.
-	buf: [RENDER_LINE_CAP]u8
-	ry := card_top + md_fm_pad() + px // first baseline inside the card
-	for p := 0; p < fm_end; {
-		line, end, _ := md_line_at(doc, p, buf[:])
-		plat.text_draw(gfx, text, line, x0 + char_w, ry, px, g_theme[.Text_Muted], .Doc)
-		ry += line_h
-		if end >= doc.pt.length {break}
-		p = end + 1
+md_fm_scalar :: proc(v: string, allocator := context.temp_allocator) -> string {
+	if len(v) >= 2 && v[0] == '\'' && v[len(v) - 1] == '\'' {
+		s, _ := strings.replace_all(v[1:len(v) - 1], "''", "'", allocator)
+		return s
 	}
+	if len(v) >= 2 && v[0] == '"' && v[len(v) - 1] == '"' {
+		s, _ := strings.replace_all(v[1:len(v) - 1], "\\\"", "\"", allocator)
+		return s
+	}
+	if i := strings.index(v, " #"); i >= 0 {return strings.trim_right(v[:i], " \t")}
+	return v
+}
+
+// The panel's geometry at S, from Obsidian's 16 px numbers. One producer: the
+// layout reads it, and so does mdtest.
+Md_Fm_Geom :: struct {
+	out:      f32, // the panel's left edge, this far left of the column
+	head_top: f32, // the heading's text box, from the panel's top
+	head_h:   f32,
+	rows_top: f32, // the first row's top
+	row_pad:  f32, // above and below a row's text lines
+	row_line: f32, // one text line of a row
+	row_gap:  f32, // between two rows
+	pad_b:    f32, // below the last row
+	key_x:    f32, // the key's text, from the panel's left edge
+	key_w:    f32,
+	val_x:    f32, // the value's text, from the panel's left edge
+	pill_gap: f32, // between two pills
+	below:    f32, // the panel's margin-bottom
+}
+
+md_fm_geom :: proc(m: ^Md_Metrics) -> Md_Fm_Geom {
+	f := m.s / 16
+	return {
+		out = 4 * f,
+		head_top = 11.1 * f,
+		head_h = 19.2 * f,
+		rows_top = 43.3 * f,
+		row_pad = 4 * f,
+		row_line = 21 * f,
+		row_gap = 3 * f,
+		pad_b = 8 * f,
+		key_x = 4 * f, // the column's own edge: under the heading, since there is no icon (P7)
+		key_w = 132 * f,
+		val_x = 152 * f, // x 148 of the column
+		pill_gap = 6 * f,
+		below = 32 * f,
+	}
+}
+
+// A list item's outlined pill: 18.2 px at 16, centred on its 21 px line.
+md_fm_pill_h :: proc(m: ^Md_Metrics) -> f32 {return 18.2 * m.s / 16}
+
+// Lay the panel out into `e`: spans, the Shaped every consumer reads, its boxes and
+// its height. Front matter with nothing to show (`---` over `---`, or only comments)
+// becomes a zero-height .Blank, as Obsidian draws nothing for it.
+@(private = "file")
+md_fm_layout :: proc(e: ^Md_Layout, gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document, m: ^Md_Metrics, measure: f32, fm_end: int) {
+	lines := make([dynamic]string, 0, 8, context.temp_allocator)
+	buf: [RENDER_LINE_CAP]u8
+	_, e0, _ := md_line_at(doc, 0, buf[:])
+	for p := e0 + 1; p < fm_end; {
+		l, le, _ := md_line_at(doc, p, buf[:])
+		if le + 1 >= fm_end {break} // the closing fence
+		append(&lines, strings.clone(l, context.temp_allocator))
+		p = le + 1
+	}
+	props := md_fm_parse(lines[:])
+	if len(props) == 0 {
+		e.cls = Md_Class{kind = .Blank}
+		return
+	}
+	g := md_fm_geom(m)
+	e.indent = -g.out
+	e.wrap_w = measure - g.out // so the panel is the column's width, moved left
+	e.below = g.below
+
+	px := md_scale(m.s, 0.875) // Obsidian's --metadata-label/input-font-size, 14 at 16
+	pad := md_tag_pad(m)
+	spadv := plat.text_advance(gfx, t, ' ', px, .Body)
+	sb := strings.builder_make(context.temp_allocator)
+	draft := make([dynamic]Md_Draft_Span, 0, 16, context.temp_allocator)
+	add :: proc(sb: ^strings.Builder, draft: ^[dynamic]Md_Draft_Span, s: string, d: Md_Draft_Span) {
+		v := d
+		v.off, v.len = strings.builder_len(sb^), len(s)
+		strings.write_string(sb, s)
+		append(draft, v)
+	}
+	after := make([dynamic]string, 0, 16, context.temp_allocator) // Md_Span.after, by span
+	// The heading: drawn, not document text (.Label, as P10's labels are).
+	add(&sb, &draft, "Properties", {style = {.Label}, color = g_theme[.Text_Secondary], px = m.s, set = plat.text_styled_set(t, .Body, .Bold)})
+	append(&after, "")
+	Row :: struct {
+		lo, hi: int, // its spans: the key at lo, the value's after it
+	}
+	rows := make([dynamic]Row, 0, len(props), context.temp_allocator)
+	for p in props {
+		r := Row{lo = len(draft)}
+		add(&sb, &draft, p.key, {color = g_theme[.Text_Secondary], px = px, set = .Body})
+		append(&after, "\t")
+		for v, i in p.vals {
+			if !p.list {
+				add(&sb, &draft, v, {color = g_theme[.Text_Primary], px = px, set = .Body})
+				append(&after, "")
+				continue
+			}
+			if i > 0 {
+				// A space between two pills, so a long list wraps between them. Not
+				// copied (the pill before it carries the ", ").
+				add(&sb, &draft, " ", {style = {.Label}, px = px, set = .Body})
+				append(&after, "")
+			}
+			d := Md_Draft_Span{px = px, set = .Body, pad_l = pad, pad_r = pad + max(0, g.pill_gap - spadv)}
+			if p.tags {
+				d.style, d.color = {.Tag}, g_theme[.Link] // the #tag pill (md_cont_span)
+			} else {
+				d.style, d.color = {.Pill}, g_theme[.Text_Primary]
+			}
+			add(&sb, &draft, v, d)
+			append(&after, ", " if i + 1 < len(p.vals) else "")
+		}
+		r.hi = len(draft)
+		// The row ends on a newline -- after its last COPIED span: the key, when the
+		// value is empty.
+		last := r.hi - 1
+		for last > r.lo && (.Label in draft[last].style) {last -= 1}
+		after[last] = "\n"
+		append(&rows, r)
+	}
+
+	e.store = strings.clone(strings.to_string(sb))
+	e.shape = make([]plat.Shape_Span, len(draft))
+	e.spans = make([]Md_Span, len(draft))
+	for d, i in draft {
+		e.shape[i] = {text = e.store[d.off:d.off + d.len], px = d.px, set = d.set, pad_l = d.pad_l, pad_r = d.pad_r}
+		e.spans[i] = {style = d.style, color = d.color, after = after[i]}
+	}
+
+	// Shape the heading and each row on their own, then stack them into the ONE
+	// Shaped the block owns -- a row's key and value as two columns
+	// (plat.shape_columns, the table row's breaker), so a long value wraps in the
+	// value column and the row grows with it.
+	Part :: struct {
+		sh:   plat.Shaped,
+		base: int, // the part's first span in e.shape
+		top:  f32, // its top, from the panel's top
+	}
+	parts := make([dynamic]Part, 0, len(rows) + 1, context.temp_allocator)
+	hs := plat.shape_spans(gfx, t, e.shape[0:1], max(1, measure), g.head_h, context.temp_allocator, true)
+	head_x := g.out // the heading's text is at the column's edge
+	for &gl in hs.glyphs {gl.x += head_x}
+	for &lb in hs.line_boxes {lb.width += head_x}
+	append(&parts, Part{sh = hs, base = 0, top = g.head_top})
+	y := g.rows_top
+	val_w := max(1, measure - g.val_x - g.pad_b)
+	for r, ri in rows {
+		cols: [2]plat.Shape_Column
+		nc := 1
+		cols[0] = {spans = e.shape[r.lo:r.lo + 1], x = g.key_x, w = g.key_w}
+		if r.hi > r.lo + 1 {
+			cols[1] = {spans = e.shape[r.lo + 1:r.hi], x = g.val_x, w = val_w}
+			nc = 2
+		}
+		rs := plat.shape_columns(gfx, t, cols[:nc], g.row_line, context.temp_allocator, true)
+		append(&parts, Part{sh = rs, base = r.lo, top = y + g.row_pad})
+		y += rs.height + 2 * g.row_pad
+		if ri + 1 < len(rows) {y += g.row_gap}
+	}
+
+	ng, nl := 0, 0
+	for pt in parts {ng += len(pt.sh.glyphs);nl += len(pt.sh.line_boxes)}
+	gls := make([]plat.Shaped_Glyph, ng)
+	lbs := make([]plat.Shaped_Line, nl)
+	gi, li := 0, 0
+	for pt in parts {
+		for g2 in pt.sh.glyphs {
+			v := g2
+			v.y += pt.top
+			v.line += i32(li)
+			v.span += i32(pt.base)
+			gls[gi] = v
+			gi += 1
+		}
+		for lb in pt.sh.line_boxes {
+			v := lb
+			v.top += pt.top
+			v.y += pt.top
+			lbs[li] = v
+			li += 1
+		}
+		e.sh.width = max(e.sh.width, pt.sh.width)
+	}
+	e.sh.glyphs, e.sh.line_boxes, e.sh.lines = gls, lbs, nl
+	e.sh.line_h = g.row_line
+	if len(parts) > 1 {e.sh.ascent, e.sh.descent = parts[1].sh.ascent, parts[1].sh.descent}
+	e.sh.height = y + g.pad_b
+	e.boxes = md_span_boxes(gfx, t, &e.sh, e.shape, context.allocator)
+	e.h = e.sh.height
 }
 
 // Lerp a colour toward the page background, for muting a completed task item.
@@ -3042,9 +3204,9 @@ md_block_fits :: #force_inline proc(ytop, h, ybot: f32) -> bool {
 // Is this kind's height a stack of independently admissible SHAPED lines?
 //
 // False for everything the shaper did not place: a rule and a fence's open/close
-// padding strip are one indivisible band, and the front-matter card is drawn whole
-// (md_draw_front_matter paints its frame and all its rows in one call, so there is
-// no line to stop at). A Blank block has no height at all. Those kinds keep
+// padding strip are one indivisible band. A Blank block has no height at all.
+// (.Front_Matter moved to the shaped side 2026-12-10: the properties panel is
+// shaped rows, md_fm_layout.) Those kinds keep
 // whole-block admission, and md_block_lines returning 1 for them is what makes
 // that literally the same test they had before.
 //
@@ -3058,9 +3220,9 @@ md_block_fits :: #force_inline proc(ytop, h, ybot: f32) -> bool {
 @(private = "file")
 md_kind_lines :: #force_inline proc(k: Md_Kind) -> bool {
 	switch k {
-	case .Para, .Heading, .Quote, .List, .Fence_Body, .Table:
+	case .Para, .Heading, .Quote, .List, .Fence_Body, .Table, .Front_Matter:
 		return true
-	case .Blank, .Rule, .Fence_Open, .Fence_Close, .Front_Matter:
+	case .Blank, .Rule, .Fence_Open, .Fence_Close:
 		return false
 	}
 	return false
@@ -3200,8 +3362,9 @@ Md_Style :: enum u8 {
 	Ext, // a link to a URL with a scheme: Obsidian's .external-link, with its icon
 	HSup, // <sup>: raised as a footnote reference is, in the text's own colour
 	Label, // a source block's "math"/"mermaid" label (P10): drawn, never selected or copied
+	Pill, // a list item in the properties panel (P7): an outlined pill, as Obsidian's multi-select
 }
-Md_Styles :: bit_set[Md_Style;u16]
+Md_Styles :: bit_set[Md_Style;u32]
 
 // What KIND of block one source line is. The switch in md_block_draw has
 // exactly these branches and Odin's exhaustiveness check keeps the two lists
@@ -3258,6 +3421,13 @@ Md_Span :: struct {
 	style: Md_Styles,
 	color: [4]f32,
 	url:   string, // .Link spans only; slices into the block's own text store
+	// What a COPY writes after this span when the selection runs past it: the tab
+	// between two table cells, the tab between a property's key and its value, the
+	// ", " between two pills, the newline between two property rows. Separators the
+	// layout shows as GEOMETRY (a column, a gap) rather than as text, decided where
+	// that geometry is -- so the copy does not have to re-derive which span ends a
+	// cell. A static string, never owned.
+	after: string,
 }
 
 // What one source line classifies as, before anything is measured or laid out.
@@ -3824,7 +3994,6 @@ Md_Layout :: struct {
 	out_fence:   Md_Fence,
 	out_lex:     Lexer_Proc,
 	out_state:   base.Lex_State,
-	fm_inner:    int, // Front_Matter only: key/value lines between the fences
 	used:        u64, // the md_layout_pass that last read or built this entry
 	// --- containers (markdown_containers.odin) ---
 	in_ctx:      Md_Ctx, // KEY: the containers open above this block
@@ -4329,16 +4498,14 @@ md_layout_build :: proc(
 	measure := pane
 	e.wrap_w = measure
 
-	// Front matter is a BLOCK, not a pre-loop special case. Its height comes
-	// from md_fm_height and from nowhere else, which is what removed its
-	// two-producer risk; here it is simply this block's `h`.
+	// Front matter is a BLOCK, not a pre-loop special case: the properties panel
+	// (P7), laid out by md_fm_layout into the same spans/Shaped/height every other
+	// block has.
 	if p == 0 && in_fence.n == 0 {
-		if fm_end, fm_inner := md_front_matter_end(doc); fm_end > 0 {
+		if fm_end, _ := md_front_matter_end(doc); fm_end > 0 {
 			e.cls = Md_Class{kind = .Front_Matter}
-			e.fm_inner = fm_inner
 			e.end, e.next = fm_end, fm_end
-			e.h = md_fm_height(line_height(m.code), fm_inner)
-			e.below = m.para_below
+			md_fm_layout(&e, gfx, t, doc, m, measure, fm_end)
 			return
 		}
 	}
@@ -4785,6 +4952,16 @@ md_layout_build :: proc(
 		e.shape[i] = {text = e.store[d.off:d.off + d.len], px = d.px, set = d.set, rise = d.rise, box = d.box, pad_l = d.pad_l, pad_r = d.pad_r}
 		e.spans[i] = {style = d.style, color = d.color}
 		if d.url_len > 0 {e.spans[i].url = e.store[d.url_off:d.url_off + d.url_len]}
+	}
+	// A copy's TAB between two cells, on the last span of every column but the
+	// last -- a COLUMN's end, not every span's: a cell holding `**a** b` is two
+	// spans, and a tab between them put half a cell in the next spreadsheet column.
+	// An empty column ends where the one before it did, so its tab lands on the same
+	// span. (A row whose FIRST cell is empty loses that leading tab.)
+	if e.cls.kind == .Table && !e.cls.is_sep {
+		for ci in 0 ..< len(tcol_end) - 1 {
+			if j := tcol_end[ci] - 1; j >= 0 {e.spans[j].after = md_tabs[:min(len(md_tabs), len(e.spans[j].after) + 1)]}
+		}
 	}
 
 	if e.cls.kind == .Table {
@@ -5919,18 +6096,31 @@ md_pass :: proc(
 			dump.cx, dump.ytop, dump.column, dump.m = cx, ytop, measure, m
 			md_dump_capture(text, dump, p.blk, cx, p.y)
 		}
-		if sel_at != nil && !sel_at.ok {
-			// First block whose admitted band contains the point wins. `>= p.y` and
-			// the admitted height, not the layout height, so a point over the part of
-			// a block the pane refused resolves in the NEXT block instead of one the
-			// reader cannot see -- the same bound md_block_links applies.
-			if sel_at.y >= p.y && sel_at.y < p.y + p.admit.h {
+		if sel_at != nil && !sel_at.ok && md_block_has_text(p.blk.lay) && p.admit.h > 0 {
+			// The first block WITH TEXT whose admitted band reaches down past the
+			// point wins. `p.y + admit.h`, not the layout height, so a point over the
+			// part of a block the pane refused resolves in the NEXT block instead of
+			// one the reader cannot see -- the same bound md_block_links applies.
+			//
+			// Blocks with no glyphs are passed over, and so is the air between
+			// blocks: a fence's opening and closing padding, a blank line inside a
+			// fence, a rule, a drawn image, the gap above a paragraph. Each of those
+			// used to resolve to NOTHING, so the probe fell through to the
+			// below-every-block clamp and anchored the press at the END OF THE
+			// DOCUMENT -- a drag that began a hair above a code block selected from
+			// the last line of the file back to the pointer (owner, 2026-12-10: "I
+			// couldn't copy from blocks in the preview"). A point there now means
+			// "the start of the next block that has text", which is where a text
+			// view puts a press in the margin between paragraphs.
+			if sel_at.y < p.y {
+				sel_at.pos, sel_at.ok = Md_Pos{block = p.blk.start}, true
+			} else if sel_at.y < p.y + p.admit.h {
 				sel_at.pos, sel_at.ok = md_block_pos_at(p.blk, cx, p.y, p.admit, sel_at.x, sel_at.y)
 			}
-			// Remember the last block the walk admitted, so a point BELOW every block
-			// (the empty pane under a short document) can still clamp to the end of
-			// the text rather than selecting nothing.
-			if p.admit.h > 0 {sel_at.last, sel_at.last_y, sel_at.last_ad, sel_at.cx = p.blk, p.y, p.admit, cx}
+			// Remember the last text block the walk admitted, so a point BELOW every
+			// block (the empty pane under a short document) can still clamp to the
+			// end of the text rather than selecting nothing.
+			sel_at.last, sel_at.last_y, sel_at.last_ad, sel_at.cx = p.blk, p.y, p.admit, cx
 		}
 		// `bottom` advances only past a block that is FINISHED. A partially drawn
 		// block reports its own start (i.e. leaves `bottom` where the previous block
@@ -6153,7 +6343,7 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 	blocks := make([]Md_Walk_Block, MD_WALK_BLOCKS, context.temp_allocator)
 	from := md_runup_start(doc, lo.block, MD_RUNUP_LINES)
 	sb := strings.builder_make(allocator)
-	first := true
+	owed := Md_Sel_Out{} // the separators owed before the next text (md_sel_emit)
 	for from <= doc.pt.length {
 		// A FRESH PASS PER WALK. blk.lay is a pointer into the layout cache, safe
 		// only while no walk can evict an entry it still holds -- and that rests on
@@ -6173,7 +6363,7 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 			blk := blocks[bi]
 			if blk.start < lo.block {continue} // still in the run-up
 			if blk.start > hi.block {done = true;break}
-			md_sel_block_text(&sb, blk.lay, blk.start, lo, hi, &first)
+			md_sel_block_text(&sb, blk.lay, blk.start, lo, hi, &owed)
 		}
 		if done {break}
 		nxt := blocks[n - 1].next
@@ -6221,21 +6411,44 @@ md_preview_select_all :: proc(doc: ^Document) {
 
 // One block's contribution to a copy. Split out so the walk above reads as a
 // walk and the Obsidian-shaped formatting decisions live in one place.
+//
+// THE SEPARATORS. Every block is one line of the copy, and a blank line renders
+// nothing but DOES end a paragraph, so each block boundary counts one newline
+// (`nl`) and md_sel_emit writes the count only in front of the next TEXT. So:
+//   - two paragraphs copy as "a\n\nb" (the blank between them is a boundary);
+//   - list items, table rows, code lines, a callout's title and body copy one
+//     newline apart, as Chrome's plain-text copy of Obsidian's reading view does;
+//   - a copy never starts or ends with a newline -- Ctrl+A used to end in one;
+//   - outside a code block a run of boundaries is at most one blank line, so a
+//     rule or a drawn image between two paragraphs is not three newlines.
+// Lines that are STRUCTURE, not text -- a fence's ``` lines and a table's
+// separator row -- are not boundaries at all. They used to be: a fenced block
+// copied with a blank line above and below its code, and a table with an empty
+// line under its header row.
 @(private = "file")
-md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi: Md_Pos, first: ^bool) {
+md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi: Md_Pos, nl: ^Md_Sel_Out) {
 	if lay == nil {return}
-	// A blank line renders nothing and contributes no text, but it DOES end a
-	// paragraph -- the newline BETWEEN blocks is what carries that, which is why it
-	// is written before the block rather than after (no trailing newline on a copy).
-	if !first^ {strings.write_byte(sb, '\n')}
-	first^ = false
+	#partial switch lay.cls.kind {
+	case .Fence_Open, .Fence_Close:
+		return
+	case .Table:
+		if lay.cls.is_sep {return}
+	}
+	// A selection that ends exactly at this block's start -- a drag released in
+	// the air above it -- takes nothing of it, its bullet included.
+	if p == hi.block && hi.span == 0 && hi.off == 0 {return}
+	nl.nl += 1
+	// Inside a code block the newlines ARE the text: two blank code lines copy as
+	// two. Everywhere else a run collapses to one blank line.
+	cap_nl := lay.cls.kind != .Fence_Body
 	// The list marker is drawn from cls.bullet at an offset rather than being one
 	// of the shaped spans, so a copy that only walked spans would lose it. Obsidian
 	// keeps it, and a bulleted list pasted without its bullets reads as a paragraph
-	// of fragments.
-	if lay.cls.kind == .List && len(lay.cls.bullet) > 0 {
-		strings.write_string(sb, lay.cls.bullet)
-		strings.write_byte(sb, ' ')
+	// of fragments. Only when the selection takes the item from its start: a drag
+	// that begins mid-item copies from there, not with a bullet in front.
+	if lay.cls.kind == .List && len(lay.cls.bullet) > 0 && (p > lo.block || (lo.span == 0 && lo.off == 0)) {
+		md_sel_emit(sb, nl, cap_nl, lay.cls.bullet)
+		md_sel_emit(sb, nl, cap_nl, " ")
 	}
 	for sp, i in lay.shape {
 		// Trim the two END blocks to the selection; every block between them
@@ -6248,14 +6461,41 @@ md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi:
 		b := hi.off if (p == hi.block && i == hi.span) else len(s)
 		a = clamp(a, 0, len(s))
 		b = clamp(b, a, len(s))
-		strings.write_string(sb, s[a:b])
-		// A table row's cells are separate spans, and a TAB between them is what
-		// makes the paste land in a spreadsheet's columns -- which is exactly what
-		// copying a table out of Obsidian's reading view does.
-		if lay.cls.kind == .Table && !lay.cls.is_sep && i + 1 < len(lay.shape) {
-			strings.write_byte(sb, '\t')
+		md_sel_emit(sb, nl, cap_nl, s[a:b])
+		// The separator the layout put after this span (Md_Span.after): a table
+		// cell's TAB, which is what makes the paste land in a spreadsheet's columns
+		// (as copying a table out of Obsidian's reading view does), and the
+		// properties panel's tabs, commas and newlines. OWED, not written: it goes
+		// out only in front of more text, so a selection that ends at the start of
+		// the next cell or row does not end on a tab.
+		if i < len(lay.spans) && !(p == hi.block && i >= hi.span) {nl.sep = lay.spans[i].after}
+	}
+}
+
+// Write `s`, preceded by the block boundaries counted since the last text (see
+// md_sel_block_text). Nothing is written for an empty `s`, which is what keeps a
+// copy from starting or ending on a newline.
+@(private = "file")
+Md_Sel_Out :: struct {
+	nl:  int, // block boundaries since the last text written
+	sep: string, // the separator the last span written owes (Md_Span.after)
+}
+
+@(private = "file")
+md_sel_emit :: proc(sb: ^strings.Builder, o: ^Md_Sel_Out, cap_nl: bool, s: string) {
+	if len(s) == 0 {return}
+	if strings.builder_len(sb^) > 0 {
+		// A block boundary wins over a span's separator: the last cell of a row owes
+		// nothing, and the row below starts on a newline either way.
+		if o.nl > 0 {
+			n := min(o.nl, 2) if cap_nl else o.nl
+			for _ in 0 ..< n {strings.write_byte(sb, '\n')}
+		} else {
+			strings.write_string(sb, o.sep)
 		}
 	}
+	o.nl, o.sep = 0, ""
+	strings.write_string(sb, s)
 }
 
 
@@ -6373,7 +6613,7 @@ md_zebra_row_for_test :: proc(trow: int) -> bool {return md_zebra_row(trow)}
 @(private = "file")
 md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my: f32) -> (Md_Pos, bool) {
 	lay := blk.lay
-	if lay == nil || len(lay.sh.glyphs) == 0 {return {}, false}
+	if lay == nil || len(lay.sh.glyphs) == 0 || len(lay.sh.line_boxes) == 0 {return {}, false}
 	// Which visual line the point is on, bounded to the lines this block was
 	// ADMITTED -- a line the pane refused was never drawn, so a point cannot be
 	// on it even though the layout has geometry for it.
@@ -6384,10 +6624,19 @@ md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my:
 		if my >= top && my < top + lb.h {line = i;break}
 	}
 	if line < 0 {
-		// Above the first admitted line or below the last: clamp to the block's
-		// nearer end so a drag that runs off the block still resolves inside it.
-		last := max(0, min(len(lay.sh.line_boxes), ad.lines if ad.lines > 0 else len(lay.sh.line_boxes)) - 1)
-		line = 0 if my < ytop else last
+		// Between lines, or above the first admitted line or below the last: the
+		// NEAREST admitted line. It used to be "line 0 if above the block's top,
+		// else the last line", so a point in a block's own top padding (a callout's
+		// title row, a list item's 1.2 px, a table row's cell padding) -- below
+		// ytop but above the first line box -- resolved to the block's LAST line.
+		best_d := f32(1e30)
+		for lb, i in lay.sh.line_boxes {
+			if ad.lines > 0 && i >= ad.lines {break}
+			top := ytop + lb.top
+			dist := top - my if my < top else my - (top + lb.h)
+			if dist < best_d {best_d, line = dist, i}
+		}
+		if line < 0 {line = 0}
 	}
 	best := -1
 	best_after := false
@@ -6427,6 +6676,11 @@ md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my:
 	}
 	return Md_Pos{block = blk.start, span = int(g.span), off = off}, true
 }
+
+// Does a press have anything in this block to land on? md_pass's selection probe
+// passes over a block that drew no glyphs (see its comment there).
+@(private = "file")
+md_block_has_text :: #force_inline proc(lay: ^Md_Layout) -> bool {return lay != nil && len(lay.sh.glyphs) > 0}
 
 // The rendered position under a client-space point in the preview pane, or
 // ok=false when the point is not in the pane at all.
@@ -7222,8 +7476,8 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	case .Blank:
 		return
 	case .Front_Matter:
-		md_draw_front_matter(gfx, qp, text, doc, cx, x1, ytop, m.code, plat.text_char_width(text, m.code, .Doc), line_height(m.code), lay.end, lay.fm_inner)
-		return
+		// The properties panel is text and its pills (md_cont_draw): nothing of its
+		// own to paint under the glyphs, which fall through to shaped_draw.
 	case .Rule:
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h) - md_cont_px(ytop)}, color = pal.rule}})
 		return
