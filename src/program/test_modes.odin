@@ -5581,6 +5581,151 @@ when NEWTPAD_TESTS {
 		mode_done("fieldsourcetest", bad)
 	}
 
+	// --- fieldcolourtest: field roles in the lexer slot (spec §3) ------------------
+
+	@(private = "file")
+	fc_role_colour :: proc(name: string) -> [4]f32 {
+		r, ok := base.lang_role_index(lang_roles(), name)
+		assert(ok, name)
+		role, rok := token_role(base.Token{kind = .Lang, role = r})
+		return g_theme[role] if rok else {}
+	}
+
+	@(private = "file")
+	fc_span_at :: proc(spans: []plat.Text_Span, start, length: int) -> (plat.Text_Span, bool) {
+		for s in spans {if s.start == start && s.len == length {return s, true}}
+		return {}, false
+	}
+
+	@(private = "file")
+	fc_sorted_disjoint :: proc(spans: []plat.Text_Span) -> bool {
+		for k in 1 ..< max(1, len(spans)) {
+			if spans[k].start < spans[k - 1].start + spans[k - 1].len {return false}
+		}
+		return true
+	}
+
+	@(private = "file")
+	field_colour_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldcolourtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldcolourtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		old_theme := g_theme
+		g_theme = theme_dark()
+		defer g_theme = old_theme
+		// Every role this test tells apart must be a distinct, visible colour, or a
+		// colour comparison proves nothing.
+		{
+			names := [?]string{"Text_Muted", "Syn_Number", "Danger", "Syn_Keyword"}
+			apart := g_theme[.Accent].a > 0
+			for a, i in names {
+				ca := fc_role_colour(a)
+				if ca.a == 0 || ca == g_theme[.Accent] {apart = false}
+				for b in names[i + 1:] {if ca == fc_role_colour(b) {apart = false}}
+			}
+			li_chk(&bad, apart, "fixture: the theme's field colours are visible and distinct")
+		}
+		langs_load_all(nil)
+		rules_install(rules_parse("pid= = Syn_Keyword\nTASK_BROKER = Accent\n"))
+		defer rules_reset()
+		fx := fw_fixture(60)
+		doc := fw_open(fx.content)
+		defer doc_close(&doc)
+		li_chk(&bad, doc.file_type == .Log && field_source_name(&doc) == "angle-field-log", fmt.tprintf("fixture: a .log borrowing angle-field-log's [fields] (%v %q)", doc.file_type, field_source_name(&doc)))
+		// An <error> line (levels rotate debug/info/warn/error/trace).
+		ls := -1
+		for l in fx.normal {if strings.contains(fw_line_at(fx.content, l), "<error>") {ls = l;break}}
+		line := fw_line_at(fx.content, ls)
+		brk := fw_expect_breaks(line)
+		doc.top = ls
+		fr := fw_frame(&h, &doc, 200)
+		row_of :: proc(rows: []Draw_Trace_Row, start: int) -> (Draw_Trace_Row, bool) {
+			for r in rows {if r.start == start {return r, true}}
+			return {}, false
+		}
+		rows := fr.trace.rows[:]
+		all_ok := true
+		for r in rows {if !fc_sorted_disjoint(r.hl) {all_ok = false}}
+		li_chk(&bad, all_ok, "every row's lexer-slot spans are sorted and disjoint (the merge's precondition)")
+		// Row 0: the stamp, muted.
+		r0, ok0 := row_of(rows, ls)
+		stamp := strings.index_byte(line, '>') + 1
+		s0, sok0 := fc_span_at(r0.hl, 0, stamp)
+		li_chk(&bad, ok0 && sok0 && s0.color == fc_role_colour("Text_Muted"), fmt.tprintf("the stamp field is one Text_Muted span (%v)", r0.hl))
+		// The ids field `<0:51200:N>` is Syn_Number whole: lex_log's number spans inside it are dropped.
+		ids_lo := stamp + 1
+		ids_len := strings.index_byte(line[ids_lo:], '>') + 1
+		si, soki := fc_span_at(r0.hl, ids_lo, ids_len)
+		inside := 0
+		for s in r0.hl {if s.start > ids_lo && s.start < ids_lo + ids_len {inside += 1}}
+		li_chk(&bad, soki && si.color == fc_role_colour("Syn_Number") && inside == 0, fmt.tprintf("the ids field is one Syn_Number span, no lexer span inside it (%d inside)", inside))
+		// The level row: `<error>` in [levels]' error colour.
+		rl, okl := row_of(rows, ls + brk[3])
+		sl, sokl := fc_span_at(rl.hl, 0, len("<error>"))
+		li_chk(&bad, okl && sokl && sl.color == fc_role_colour("Danger"), fmt.tprintf("<error> takes [levels]' Danger colour (%v)", rl.hl))
+		// The message row keeps the document's lexer: exactly lex_log's spans.
+		msg := ls + brk[len(brk) - 1]
+		rm, okm := row_of(rows, msg)
+		{
+			cache: Highlight_Row_Cache
+			buf: [HL_MAX_ROW_TOKENS]plat.Text_Span
+			bytes := transmute([]u8)fx.content[rm.start:rm.vis_end]
+			want_n, _ := doc_row_lex_spans(&doc, &cache, rm.start, rm.vis_end, true, bytes, .Normal, buf[:])
+			same := okm && len(rm.hl) == want_n && want_n > 0
+			if same {for k in 0 ..< want_n {if rm.hl[k] != buf[k] {same = false}}}
+			li_chk(&bad, same, fmt.tprintf("the message row's spans are lex_log's own (%d drawn, %d lexed)", len(rm.hl), want_n))
+			// rules.txt colours inside the message...
+			rbuf: [RULES_MAX_ROW_SPANS]plat.Text_Span
+			rn := rules_row_spans(bytes, rbuf[:])
+			merged := make([]plat.Text_Span, len(rm.hl) + rn, context.temp_allocator)
+			mn := highlight_merge_row(nil, rm.hl, rbuf[:rn], merged)
+			pid := strings.index(string(bytes), "pid=")
+			_, has_pid := fc_span_at(merged[:mn], pid, 4)
+			li_chk(&bad, has_pid, "a rules.txt rule (pid=) colours inside the message")
+		}
+		{ // ...and loses to a coloured field whole: <TASK_BROKER> is Syn_Keyword.
+			rmod, okmod := row_of(rows, ls + brk[2])
+			bytes := transmute([]u8)fx.content[rmod.start:rmod.vis_end]
+			rbuf: [RULES_MAX_ROW_SPANS]plat.Text_Span
+			rn := rules_row_spans(bytes, rbuf[:])
+			merged := make([]plat.Text_Span, len(rmod.hl) + rn, context.temp_allocator)
+			mn := highlight_merge_row(nil, rmod.hl, rbuf[:rn], merged)
+			accent := false
+			for s in merged[:mn] {if s.color == g_theme[.Accent] {accent = true}}
+			sm, sokm := fc_span_at(merged[:mn], 0, len("<TASK_BROKER>"))
+			li_chk(&bad, okmod && rn > 0 && !accent && sokm && sm.color == fc_role_colour("Syn_Keyword"), fmt.tprintf("a rule matching inside the coloured <TASK_BROKER> field is dropped whole (rules %d, accent %v)", rn, accent))
+		}
+		{ // Field wrap off: every row's spans are exactly the lexer's, as before.
+			doc.field_wrap = false
+			doc.wrap = true
+			doc.top = ls
+			fo := fw_frame(&h, &doc, 200)
+			same := true
+			why := ""
+			for r in fo.trace.rows {
+				cache: Highlight_Row_Cache
+				buf: [HL_MAX_ROW_TOKENS]plat.Text_Span
+				bytes := transmute([]u8)fx.content[r.start:r.vis_end]
+				n, _ := doc_row_lex_spans(&doc, &cache, r.start, r.vis_end, true, bytes, .Normal, buf[:])
+				ok := len(r.hl) == n
+				if ok {for k in 0 ..< n {if r.hl[k] != buf[k] {ok = false}}}
+				if !ok && same {same, why = false, fmt.tprintf("row at %d: %d drawn, %d lexed", r.start, len(r.hl), n)}
+			}
+			li_chk(&bad, same && len(fo.trace.rows) > 0, fmt.tprintf("field wrap off: every row's spans are the lexer's alone %s", why))
+			_, sok := fc_span_at(fo.trace.rows[0].hl, 0, stamp)
+			li_chk(&bad, !sok, "...and the stamp is not one muted field span")
+			doc.field_wrap = true
+		}
+		mode_done("fieldcolourtest", bad)
+	}
+
 	// fs_frame with the measure set in CELLS, so a boundary width is exact.
 	@(private = "file")
 	fw_frame :: proc(h: ^Headless_Gpu, doc: ^Document, cols: int, gutter := false, H := f32(900)) -> (fr: Fs_Frame) {
@@ -54934,6 +55079,10 @@ if __name__ == "__main__":
 		}
 		if os.args[1] == "fieldnavtest" {
 			field_nav_test_run()
+			return true
+		}
+		if os.args[1] == "fieldcolourtest" {
+			field_colour_test_run()
 			return true
 		}
 		if os.args[1] == "fieldsourcetest" {

@@ -7741,6 +7741,21 @@ doc_draw :: proc(
 					trace.rows[len(trace.rows) - 1].hl = slice.clone(hl_buf[:hl_n], context.temp_allocator)
 				}
 			}
+			// Field wrap's field colours (fields.odin) go into the lexer's slot, so
+			// highlight_merge_row's three producers stay links > lexer > rules. Not
+			// on a Context row (`plain`: muted, no lexer -- C1); a Gap never gets
+			// here. Outside the hl_lexer block: a Plain document borrowing a
+			// definition's [fields] has no lexer and still gets the field roles.
+			if doc.field_wrap && !plain && it.line_st >= 0 {
+				if fsplit, fok := field_line_split(doc, it.line_st); fok {
+					merged: [HL_MAX_ROW_TOKENS]plat.Text_Span
+					hl_n = doc_row_field_spans(fsplit, it.line_st, start, start + n, hl_buf[:hl_n], merged[:])
+					copy(hl_buf[:], merged[:hl_n])
+					if trace != nil && len(trace.rows) > 0 {
+						trace.rows[len(trace.rows) - 1].hl = slice.clone(hl_buf[:hl_n], context.temp_allocator)
+					}
+				}
+			}
 
 			// Colour rules (rules.odin) are the THIRD span producer and the
 			// lowest-priority one: links > lexer > rules, fixed here and

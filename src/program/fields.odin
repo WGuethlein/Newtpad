@@ -139,6 +139,58 @@ field_split_line :: proc(doc: ^Document, line: []u8) -> (base.Field_Split, bool)
 	return {}, false
 }
 
+// --- colour (spec §3) ----------------------------------------------------------------
+
+// The lexer slot's spans for one row under field wrap: a span per COLOURED field
+// (role set; an `@level` that [levels] did not know is uncoloured), clipped to
+// the row [start, end) and made row-relative, plus each lexer span that touches
+// no coloured field, merged by start. So the message and any uncoloured field
+// keep the document's own lexer (lex_log for a .log), and rules.txt -- still the
+// lowest producer in highlight_merge_row -- colours inside them and loses to a
+// coloured field whole, exactly as it loses to a lexer token (decision D3). Both
+// inputs are sorted and non-overlapping, so the output is too: the merge's
+// precondition. The caller skips Context and Gap rows (C1).
+doc_row_field_spans :: proc(s: ^base.Field_Split, ls, start, end: int, lex: []plat.Text_Span, out: []plat.Text_Span) -> int {
+	fs: [base.FIELD_MAX]plat.Text_Span
+	nf := 0
+	for k in 0 ..< int(s.n) {
+		r := s.role[k]
+		if r == base.LANG_ROLE_NONE || !base.field_present(s, k) {continue}
+		lo := max(ls + int(s.lo[k]), start)
+		hi := min(ls + int(s.hi[k]), end)
+		if hi <= lo {continue}
+		role, ok := token_role(base.Token{kind = .Lang, role = r})
+		if !ok {continue}
+		fs[nf] = {start = lo - start, len = hi - lo, color = g_theme[role]}
+		nf += 1
+	}
+	if nf == 0 {
+		n := min(len(lex), len(out))
+		copy(out, lex[:n])
+		return n
+	}
+	n, i, j := 0, 0, 0
+	for (i < nf || j < len(lex)) && n < len(out) {
+		if j < len(lex) {
+			l := lex[j]
+			hit := false
+			for f in fs[:nf] {
+				if l.start < f.start + f.len && f.start < l.start + l.len {hit = true;break}
+			}
+			if hit {j += 1;continue}
+		}
+		if j >= len(lex) || (i < nf && fs[i].start <= lex[j].start) {
+			out[n] = fs[i]
+			i += 1
+		} else {
+			out[n] = lex[j]
+			j += 1
+		}
+		n += 1
+	}
+	return n
+}
+
 // --- the source (spec §2.3) -------------------------------------------------------
 
 Field_Source_Kind :: enum u8 {None, Definition, Auto}
