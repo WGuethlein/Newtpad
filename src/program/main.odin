@@ -1429,18 +1429,12 @@ main :: proc() {
 				continue
 			}
 			d.disk_gone = false
-			// A pending in-cell edit holds byte offsets into the current buffer; an
-			// absorb/reload below rebuilds it, so drop the edit rather than splice at
-			// a stale offset when it commits. The one deliberate CANCEL in the
-			// pending-edit rule (table_edit_settle): the user did not ask to leave,
-			// and the bytes the edit was opened on are being replaced. Only on the
-			// branches that touch the buffer -- a MODIFIED tab keeps its bytes below
-			// (disk_changed is set and the user chooses), so its open cell is still
-			// valid and cancelling it threw the typed text away for nothing.
-			if d.table_editing && !d.modified {table_edit_cancel(d)}
-			// Get off the mapping before anything else: while we hold it, the
-			// other writer cannot rotate or replace the file.
-			doc_detach_mapping(d)
+			// An open grid cell is SETTLED first (committed if typed into), then off
+			// the mapping -- while we hold it, the other writer cannot rotate or
+			// replace the file -- then the merge. One proc, doc_take_disk_change, so
+			// the tests drive this order; see it for why the cell commits rather than
+			// cancels.
+			//
 			// Record the version we just saw in every branch. The worker re-reports
 			// any file whose stamp differs from the one we publish, so a change the
 			// user has not acted on used to be re-reported once a second forever --
@@ -1449,7 +1443,7 @@ main :: proc() {
 			// disk_changed is the flag that remembers; disk_stamp only records what
 			// we have already been told.
 			// Modified / append / reload, plus the tail-follow pin around them.
-			doc_merge_disk_change(d, c.stamp, &text)
+			doc_take_disk_change(d, c.stamp, &text)
 			// If what changed on disk was the active theme's file, re-apply it.
 			// Only on a branch that actually took the new bytes: when
 			// d.disk_changed is set the user's edits won.
