@@ -487,6 +487,7 @@ main :: proc() {
 		// after a wheel/page scroll (which leaves the caret put) or a tab switch.
 		active_before := app.active
 		cursor_before := doc.cursor
+		fcaret_before := doc.fsel.caret // the filter caret's twin of cursor_before
 
 		// AN ERROR IS DISMISSED BY THE NEXT THING YOU DO (Wyatt, 2026-08-05). UI
 		// spec 13 says errors hold the bar "until dismissed" and never says how;
@@ -1471,9 +1472,14 @@ main :: proc() {
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 
 		// Keep the caret on screen only when it moved on this tab this frame.
-		if !doc.filter && app.active == active_before && doc.cursor != cursor_before {
+		if !doc.filter && app.active == active_before && (doc.cursor != cursor_before || doc.fsel.reveal) {
 			doc_ensure_cursor_visible(doc, &text, rows, drawn)
+		} else if filter_list_owns(doc) && app.active == active_before && (doc.fsel.caret != fcaret_before || doc.fsel.reveal) {
+			// The filter view's branch: its own caret, its own rows (spec §3). The
+			// hidden document caret never scrolls this view.
+			filter_ensure_caret_visible(doc, &text, rows, drawn)
 		}
+		doc.fsel.reveal = false
 
 		// An open cell edit that has stopped sitting on its own cell commits, at
 		// ONE point, after every path above that could have moved the view and
@@ -1909,7 +1915,7 @@ Hscroll :: struct {
 // measured against the actual row count. Removed rather than documented, since
 // there was nothing to document.
 hscroll_model :: proc(doc: ^Document, t: ^plat.Text, winw, char_w: f32) -> (m: Hscroll) {
-	if doc == nil || doc.filter {return}
+	if doc == nil {return} // the filter view pans like the editor (spec §3)
 	// The grid replaces the text pass entirely, so its axis is columns and the
 	// widest source line is irrelevant to it.
 	if doc.table && doc.kind == .Text {
@@ -2564,6 +2570,11 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			if nfq := find_match_rects(doc, text, px, char_w, drawn, findq[:]); nfq > 0 {
 				plat.quads_draw(gfx, quad_pipe, findq[:nfq])
 			}
+		}
+		// The selection draws in the filter view too -- the FILTER selection, which
+		// doc_selection_rects reads through doc_view_sel_range -- and in the
+		// unfiltered fallback a filter with no rows shows (spec §3).
+		if !doc_filtering(doc) || filter_list_owns(doc) {
 			selq: [80]plat.Quad
 			// A column rectangle is still a selection (same fill role,
 			// Selection_Doc) -- it just gets its geometry from block_row_range

@@ -2294,6 +2294,16 @@ find_set_filter :: proc(doc: ^Document, on: bool) {
 	doc.filter_top = 0
 	if was != on && block_active(doc) {block_clear(doc)}
 	if was && !on {doc.find.jumped = true}
+	if was != on {
+		// The two views pan over different rows, so neither's widest-row mark is
+		// the other's range; let the next frame's walk re-measure it.
+		doc.max_cells_seen = 0
+	}
+	if !on {
+		// Leaving the list: it no longer owns the keyboard or a held press. The
+		// selection itself is kept (it is the return's to restore, spec §5).
+		doc.fsel.focus, doc.fsel.drag, doc.fsel.dragging = false, false, false
+	}
 }
 
 // A press in the filter view jumps to the line it landed on, in the unfiltered

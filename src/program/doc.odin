@@ -251,7 +251,9 @@ H_SCROLL: int = 0
 // That was latent while the grid's first column started at TEXT_MARGIN_X and went
 // live the moment §10's zebra bands and header reached x = 0.
 doc_update_hscroll :: proc(doc: ^Document) {
-	H_SCROLL = doc.h_scroll if (doc != nil && !doc_wraps(doc) && !doc.filter && !doc_read_only_view(doc)) else 0
+	// The filter view pans too (spec §3, 09-09): its rows are row-local, so
+	// col_x's pan applies to them exactly as to the editor's.
+	H_SCROLL = doc.h_scroll if (doc != nil && !doc_wraps(doc) && !doc_read_only_view(doc)) else 0
 }
 
 // The editing gutter's number box, UI spec §8: "44px right-aligned + 12px gap".
@@ -1669,6 +1671,134 @@ filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
 	return lo, true
 }
 
+// --- the filter view's selection (spec §2) -------------------------------------
+//
+// DOCUMENT BYTE OFFSETS, each on a listed row -- not (row, column). Filtered rows
+// are an ascending subset of document lines, so [lo, hi) in document space read
+// through the row set is exactly "the visible filtered lines, partial first and
+// last", and doc_selection_rects' per-row overlap test draws that unchanged.
+// Offsets survive the list growing (an append adds rows after the end) and are
+// what jump-and-return consumes.
+//
+// The document's own caret and selection (doc.cursor / doc.anchor) are NOT this:
+// they stay where they were when the filter engaged, hidden, and nothing in the
+// filter view moves them (the hidden-caret rule).
+Filter_Sel :: struct {
+	on:               bool, // a filter caret exists
+	focus:            bool, // the LIST owns the keyboard, not the query field
+	all:              bool, // Ctrl+A: every listed row, resolved at use time (tracks growth)
+	anchor:           int, // document byte offsets, each on a listed row
+	caret:            int,
+	gen:              u64, // doc.filter_gen when written; a mismatch discards it
+	drag, dragging:   bool, // the press is held (Drag_Latches.filter_sel) / past the slop
+	press_x, press_y: i32,
+	// One-shot: the next update phase scrolls the filter caret into view even if
+	// its offset did not change (a click on the row it already sat on, a restore).
+	reveal:           bool,
+}
+
+// The filter view is a live, selectable list: filtering, with the find bar up,
+// in a view whose text pass draws (not the grid, not full Preview).
+filter_list_owns :: proc(doc: ^Document) -> bool {
+	return doc != nil && doc.kind == .Text && doc_filtering(doc) && doc.find.active && !doc_read_only_view(doc)
+}
+
+// The selection exists, is current (no search restart since it was written), and
+// the list is up to show it.
+filter_sel_live :: proc(doc: ^Document) -> bool {
+	return filter_list_owns(doc) && doc.fsel.on && doc.fsel.gen == doc.filter_gen
+}
+
+// [lo, hi) of the live selection. `all` resolves at USE time, from the first
+// listed row to the end of the document, so rows appended after Ctrl+A are in it.
+filter_sel_range :: proc(doc: ^Document) -> (lo, hi: int, ok: bool) {
+	if !filter_sel_live(doc) {return}
+	if doc.fsel.all {
+		r, rok := filter_row_at(doc, 0)
+		if !rok {return}
+		return r.line_start, doc.pt.length, true
+	}
+	return min(doc.fsel.anchor, doc.fsel.caret), max(doc.fsel.anchor, doc.fsel.caret), true
+}
+
+// THE one writer of the filter caret. `extend` keeps the anchor (a stale or absent
+// selection has no anchor worth keeping, so it starts fresh). Clears `all`, and
+// clears the preview selection: one live selection per window (2026-08-02 rule).
+filter_sel_set :: proc(doc: ^Document, off: int, extend: bool) {
+	if doc == nil {return}
+	off := clamp(off, 0, doc.pt.length)
+	live := filter_sel_live(doc)
+	if live && doc.fsel.all {
+		// Materialize `all` before a move extends from it.
+		lo, hi, _ := filter_sel_range(doc)
+		doc.fsel.anchor, doc.fsel.caret = lo, hi
+	}
+	if !extend || !live {doc.fsel.anchor = off}
+	doc.fsel.caret = off
+	doc.fsel.on, doc.fsel.all = true, false
+	doc.fsel.gen = doc.filter_gen
+	md_sel_clear(doc)
+}
+
+filter_sel_clear :: proc(doc: ^Document) {
+	if doc == nil {return}
+	doc.fsel = {}
+}
+
+// The selection the view SHOWS: the filter's while the list owns the view, the
+// document's otherwise. doc_selection_rects reads this, never doc_sel_range, so the
+// hidden document selection is not drawn over filter rows.
+doc_view_sel_range :: proc(doc: ^Document) -> (lo, hi: int) {
+	if filter_list_owns(doc) {
+		l, h, ok := filter_sel_range(doc)
+		if !ok {return 0, 0}
+		return l, h
+	}
+	return doc_sel_range(doc)
+}
+
+// The caret the view SHOWS. In the filter view, the filter caret and only with
+// list focus; the document caret never (it is hidden, and drawing it on a filter
+// row it happened to share was the hidden-caret leak). Outside, doc.cursor.
+doc_view_caret :: proc(doc: ^Document) -> (off: int, show: bool) {
+	if doc == nil {return 0, false}
+	if doc_filtering(doc) {
+		if filter_list_owns(doc) && doc.fsel.focus && filter_sel_live(doc) {return doc.fsel.caret, true}
+		return 0, false
+	}
+	return doc.cursor, true
+}
+
+// Keep the filter caret on screen: the update phase's filter branch of
+// doc_ensure_cursor_visible (never called from the draw). Vertically by row
+// index, landing a caret below the view on the last WHOLLY visible row; then
+// horizontally, the same pan as the editor's.
+filter_ensure_caret_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: int) {
+	if !filter_sel_live(doc) {return}
+	off := doc.fsel.caret
+	ri, ok := filter_row_of(doc, off)
+	if !ok {return}
+	if ri < doc.filter_top {
+		doc.filter_top = ri
+	} else if ri >= doc.filter_top + max(1, drawn) {
+		doc.filter_top = ri - max(1, rows) + 1
+	}
+	doc.filter_top = clamp(doc.filter_top, 0, doc_filter_max_top(doc, rows))
+	if !doc_wraps(doc) {
+		r, _ := filter_row_at(doc, ri)
+		end := base.pt_line_end_cap(&doc.pt, r.line_start, RENDER_LINE_CAP)
+		if off <= end {
+			ccol := line_cell_col(doc, t, r.line_start, off)
+			vc := max(1, doc.view_cols)
+			if ccol < doc.h_scroll {
+				doc.h_scroll = ccol
+			} else if ccol >= doc.h_scroll + vc {
+				doc.h_scroll = ccol - vc + 1
+			}
+		}
+	}
+}
+
 // Is `off` on a LISTED line? Bounded: an offset further than RENDER_LINE_CAP
 // into its line cannot be placed by any filter gesture, so it answers false.
 filter_off_listed :: proc(doc: ^Document, off: int) -> bool {
@@ -2354,6 +2484,9 @@ Document :: struct {
 	// a held re-run (find_rerun_held) must NOT bump it: the rows they keep are
 	// the same rows, and the selection survives growth by construction.
 	filter_gen:   u64,
+	// The filter view's own caret and selection (Filter_Sel). Never doc.cursor:
+	// the document caret stays hidden and unmoved while the list owns the view.
+	fsel:         Filter_Sel,
 }
 
 // Incremental find/replace state (see find.odin).
@@ -5160,7 +5293,7 @@ doc_pos_at :: proc(doc: ^Document, t: ^plat.Text, mx, my: i32, px, char_w: f32, 
 // Selection highlight rectangles for the visible lines (opaque; drawn behind
 // text). Fills `out`, returns the count.
 doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
-	lo, hi := doc_sel_range(doc)
+	lo, hi := doc_view_sel_range(doc) // the filter's selection over filter rows, never the hidden one
 	if lo == hi {return 0}
 	col := g_theme[.Selection_Doc]
 	lh := line_height(px)
@@ -5372,7 +5505,7 @@ HSCROLL_PAD :: 3
 // read that render_frame and everything else should use instead; splitting
 // the two is what makes the draw idempotent again.
 doc_update_max_hscroll :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> int {
-	if doc == nil || doc_wraps(doc) || doc.filter {return 0}
+	if doc == nil || doc_wraps(doc) {return 0} // the filter view measures its own rows by the same walk
 	if doc.max_cells_rev != doc.revision {
 		// An edit happened since this was last measured. It may have SHRUNK
 		// the content (deleted the line that set the mark), so the mark
@@ -5399,7 +5532,7 @@ doc_update_max_hscroll :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> int 
 // that only wants the number for this frame, since the update above already
 // ran once before the draw.
 doc_max_hscroll :: proc(doc: ^Document) -> int {
-	if doc == nil || doc_wraps(doc) || doc.filter {return 0}
+	if doc == nil || doc_wraps(doc) {return 0}
 	reach := min(doc.max_cells_seen + HSCROLL_PAD, VISIBLE_COLS)
 	return max(0, reach - max(1, doc.view_cols))
 }
@@ -5987,8 +6120,10 @@ doc_draw :: proc(
 
 		// Caret on this row: [start, vis_end], but a wrap point (non-line-end
 		// vis_end) belongs to the next visual row's start, so exclude it here.
-		if doc.cursor >= start && doc.cursor <= vis_end && (line_end || doc.cursor < vis_end) {
-			cprefix := min(doc.cursor - start, n) // cells before caret, clipped to drawn text
+		// doc_view_caret, not doc.cursor: in the filter view the caret drawn is the
+		// filter caret (list focus only), and the hidden document caret never is.
+		if vc, vshow := doc_view_caret(doc); vshow && vc >= start && vc <= vis_end && (line_end || vc < vis_end) {
+			cprefix := min(vc - start, n) // cells before caret, clipped to drawn text
 			// col0 = 0: line_buf was read from `start`, the visual row start,
 			// and the glyphs above were drawn from col_x(char_w, 0, rhs) with
 			// the same buffer -- so the caret is measured in exactly the space

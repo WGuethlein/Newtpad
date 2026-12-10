@@ -3345,6 +3345,77 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !bok, fmt.tprintf("%s: the banner's bottom pixel is refused, not clamped to row 0", label))
 	}
 
+	// The F2 seam: the caret the draw drew, the selection the rects cover, and
+	// what doc_pos_at resolves at those pixels, all in one space -- with the
+	// view panned. `ls` is a listed line, `col` a cell on it with no tabs before.
+	@(private = "file")
+	fs_caret_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document, ls, off: int, hs: int, label: string) {
+		ri, _ := filter_row_of(doc, ls)
+		doc.filter_top = clamp(ri - 2, 0, doc_filter_max_top(doc, 10))
+		doc.h_scroll = hs
+		doc.fsel = {}
+		filter_sel_set(doc, off, false)
+		doc.fsel.focus = true
+		fr := fs_frame(h, doc, 1400, 900, 1)
+		li_chk(bad, H_SCROLL == hs, fmt.tprintf("%s: the filter view pans (H_SCROLL %d, want %d)", label, H_SCROLL, hs))
+		want_x := col_x(fr.char_w, line_cell_col(doc, &h.text, ls, off), hs)
+		row := ri - doc.filter_top
+		// cy is the row's BASELINE (doc_draw's row_y), so the hit-test probes
+		// half a glyph above it, inside the row's box.
+		li_chk(bad, fr.caret && abs(fr.cx - want_x) < 0.5 && abs(fr.cy - row_baseline_y(fr.px, row)) < 0.5, fmt.tprintf("%s: the filter caret is drawn at its cell, panned (drawn %v at %.1f,%.1f; want %.1f,%.1f)", label, fr.caret, fr.cx, fr.cy, want_x, row_baseline_y(fr.px, row)))
+		p := doc_pos_at(doc, &h.text, i32(fr.cx + 1), i32(fr.cy - fr.px / 2), fr.px, fr.char_w, fr.drawn)
+		li_chk(bad, p == off, fmt.tprintf("%s: doc_pos_at at the drawn caret resolves to the caret's byte (%d, want %d)", label, p, off))
+		// Without list focus the filter caret is not drawn, and neither is the
+		// document caret, even sitting on this very row.
+		doc.fsel.focus = false
+		doc.cursor, doc.anchor = off, off
+		fr = fs_frame(h, doc, 1400, 900, 1)
+		li_chk(bad, !fr.caret, fmt.tprintf("%s: no list focus -- the hidden document caret on a visible filter row is NOT drawn", label))
+		doc.cursor, doc.anchor = 0, 0
+	}
+
+	@(private = "file")
+	fs_sel_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document) {
+		doc.h_scroll = 0
+		doc.filter_top = 0
+		// A filter selection from row 1 col 3 to row 3 col 5.
+		r1, _ := filter_row_at(doc, 1)
+		r3, _ := filter_row_at(doc, 3)
+		doc.fsel = {}
+		filter_sel_set(doc, r1.line_start + 3, false)
+		filter_sel_set(doc, r3.line_start + 5, true)
+		// And a hidden DOCUMENT selection elsewhere, over rows 5..7, which must not draw.
+		r5, _ := filter_row_at(doc, 5)
+		r7, _ := filter_row_at(doc, 7)
+		doc.anchor, doc.cursor = r5.line_start, r7.line_start + 4
+		fr := fs_frame(h, doc, 1400, 900, 1)
+		q: [32]plat.Quad
+		n := doc_selection_rects(doc, &h.text, fr.px, fr.char_w, fr.drawn, q[:])
+		li_chk(bad, n == 3, fmt.tprintf("filter selection over rows 1..3 draws exactly 3 rects (%d) -- not the hidden selection's", n))
+		if n == 3 {
+			e1 := base.pt_line_end_cap(&doc.pt, r1.line_start, RENDER_LINE_CAP)
+			e1v := base.pt_row_vis_end(&doc.pt, r1.line_start, e1, true)
+			// Row 1 is a tabbed line, so lo's cell is measured, not assumed.
+			ok := abs(q[0].pos.x - col_x(fr.char_w, line_cell_col(doc, &h.text, r1.line_start, r1.line_start + 3))) < 0.5 && abs(q[0].pos.y - row_rect_y(fr.px, 1)) < 0.5
+			ok &= abs(q[0].pos.x + q[0].size.x - (col_x(fr.char_w, line_cell_col(doc, &h.text, r1.line_start, e1v)) + fr.char_w * 0.4)) < 0.5
+			ok &= abs(q[2].pos.x + q[2].size.x - col_x(fr.char_w, 5)) < 0.5 && abs(q[2].pos.y - row_rect_y(fr.px, 3)) < 0.5
+			li_chk(bad, ok, fmt.tprintf("...whose extents are col_x of lo and hi on their own rows (first %.1f+%.1f y %.0f, last %.1f+%.1f y %.0f; col_x(3) %.1f, col_x(5) %.1f)", q[0].pos.x, q[0].size.x, q[0].pos.y, q[2].pos.x, q[2].size.x, q[2].pos.y, col_x(fr.char_w, 3), col_x(fr.char_w, 5)))
+		}
+		// No filter selection at all: the hidden document selection still draws nothing.
+		filter_sel_clear(doc)
+		n = doc_selection_rects(doc, &h.text, fr.px, fr.char_w, fr.drawn, q[:])
+		li_chk(bad, n == 0, fmt.tprintf("no filter selection: the hidden document selection over listed rows draws nothing (%d rects)", n))
+		// A stale selection (a search restart since) is not drawn either.
+		filter_sel_set(doc, r1.line_start, false)
+		filter_sel_set(doc, r3.line_start, true)
+		doc.filter_gen += 1
+		n = doc_selection_rects(doc, &h.text, fr.px, fr.char_w, fr.drawn, q[:])
+		li_chk(bad, n == 0 && !filter_sel_live(doc), fmt.tprintf("a selection from an older filter generation is dead (%d rects)", n))
+		doc.filter_gen -= 1
+		doc.anchor, doc.cursor = 0, 0
+		filter_sel_clear(doc)
+	}
+
 	@(private = "file")
 	filter_seam_test_run :: proc() {
 		bad := 0
@@ -3388,6 +3459,37 @@ when NEWTPAD_TESTS {
 			doc.filter_top = c.top
 			fr := fs_frame(&h, &doc, c.W, c.H, c.scale)
 			fs_rows_part(&bad, &h, &fx, &doc, &fr, label)
+		}
+
+		fmt.println("-- the filter caret and selection, h_scroll 0 and panned --")
+		fs_caret_part(&bad, &h, &fx, &doc, fx.long_ls, fx.long_ls + 40, 0, "long line col 40, h_scroll 0")
+		// VISIBLE_COLS (2048) caps a row's drawn cells, so the spec's "h_scroll
+		// 2500" on a 3000-column line becomes 1000 here: still far enough that a
+		// caret measured without the pan lands a whole screen away.
+		fs_caret_part(&bad, &h, &fx, &doc, fx.long_ls, fx.long_ls + 1100, 1000, "long line col 1100, h_scroll 1000")
+		fs_caret_part(&bad, &h, &fx, &doc, fx.tab_ls, fx.tab_ls + 2, 0, "tabbed line, after the first tab")
+		fs_sel_part(&bad, &h, &fx, &doc)
+
+		// filter_ensure_caret_visible: a caret below the view lands on the last
+		// wholly visible row; above it, on the top row; a pan follows the column.
+		{
+			doc.filter_top, doc.h_scroll = 0, 0
+			fr := fs_frame(&h, &doc, 1400, 900, 1)
+			doc.fsel = {}
+			r, _ := filter_row_at(&doc, 60)
+			filter_sel_set(&doc, r.line_start, false)
+			filter_ensure_caret_visible(&doc, &h.text, fr.rows, fr.drawn)
+			li_chk(&bad, doc.filter_top == 60 - fr.rows + 1, fmt.tprintf("a caret below the view scrolls it onto the last whole row (top %d, want %d)", doc.filter_top, 60 - fr.rows + 1))
+			r2, _ := filter_row_at(&doc, 3)
+			filter_sel_set(&doc, r2.line_start, false)
+			filter_ensure_caret_visible(&doc, &h.text, fr.rows, fr.drawn)
+			li_chk(&bad, doc.filter_top == 3, fmt.tprintf("a caret above the view puts its row on top (top %d)", doc.filter_top))
+			ri, _ := filter_row_of(&doc, fx.long_ls)
+			filter_sel_set(&doc, fx.long_ls + 900, false)
+			filter_ensure_caret_visible(&doc, &h.text, fr.rows, fr.drawn)
+			li_chk(&bad, doc.h_scroll > 0 && 900 >= doc.h_scroll && 900 < doc.h_scroll + doc.view_cols && doc.filter_top <= ri && ri < doc.filter_top + fr.drawn, fmt.tprintf("a caret past the right edge pans the filter view to it (h_scroll %d, view_cols %d)", doc.h_scroll, doc.view_cols))
+			doc.h_scroll = 0
+			filter_sel_clear(&doc)
 		}
 		mode_done("filterseamtest", bad)
 	}
@@ -3740,6 +3842,13 @@ when NEWTPAD_TESTS {
 			gd_check(&bad, g, d, "filter, top row 0")
 			d.filter_top = 15
 			gd_check(&bad, g, d, "filter, top row 15")
+			// The filter view pans now (filter-selection spec §3), which is
+			// exactly 07-02's condition: panned text must not draw over the
+			// numbers here either.
+			d.h_scroll = 12
+			gd_check(&bad, g, d, "filter, top row 15, h_scroll 12")
+			gd_chk(&bad, H_SCROLL == 12, fmt.tprintf("...and the filter view really was panned (H_SCROLL %d)", H_SCROLL))
+			d.h_scroll = 0
 			find_set_filter(d, false)
 			find_close(d)
 		}
