@@ -26138,7 +26138,8 @@ if __name__ == "__main__":
 			// A fenced block is THREE blocks -- an open pad, the body, a close pad --
 			// so its "height" for this test is the whole run, and its space-above and
 			// space-below are the open block's and the close block's.
-			fence_h := m.fence_pad * 2 + one_line(&h, "code", m.code, measure - m.fence_pad, line_height(m.code), .Doc)
+			// The body sits on the body's line box since 6du, as Obsidian's does.
+			fence_h := m.fence_pad * 2 + one_line(&h, "code", m.code, measure - m.fence_pad, m.body_lead, .Doc)
 
 			Row :: struct {
 				what:    string,
