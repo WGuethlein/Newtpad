@@ -5367,10 +5367,243 @@ when NEWTPAD_TESTS {
 		li_chk(bad, hits == 0, fmt.tprintf("filter_lines / filter_line_nos are written and indexed only by filter_lines_* and the row model (%d stray uses)%s", hits, first))
 	}
 
+	// X2's oracle: the rows context lines SHOULD produce, by brute force over the
+	// raw bytes -- the union of every match's [L-N, L+N], a Gap wherever two shown
+	// lines are not adjacent, and each context line's readability decided from the
+	// line lengths the way the bounded walks see them. Shares no code with the row
+	// model it checks.
+	Fctx_Ref_Row :: struct {
+		kind:       Filter_Row_Kind,
+		gap:        Filter_Gap,
+		line_no:    int,
+		hidden:     int,
+		line_start: int,
+	}
+
+	@(private = "file")
+	filter_rows_reference :: proc(content: []u8, query: string, N: int) -> [dynamic]Fctx_Ref_Row {
+		starts := make([dynamic]int, context.temp_allocator)
+		clen := make([dynamic]int, context.temp_allocator) // content bytes, '\r' included, '\n' not
+		nl := make([dynamic]bool, context.temp_allocator)
+		ls := 0
+		for i := 0; i <= len(content); i += 1 {
+			if i == len(content) || content[i] == '\n' {
+				if i == len(content) && ls == len(content) && ls > 0 {break} // the empty line after a final newline
+				append(&starts, ls)
+				append(&clen, i - ls)
+				append(&nl, i < len(content))
+				ls = i + 1
+			}
+		}
+		T := len(starts)
+		is_match := make([]bool, T + 2, context.temp_allocator)
+		ms := make([dynamic]int, context.temp_allocator)
+		for y in 1 ..= T {
+			if strings.contains(string(content[starts[y - 1]:starts[y - 1] + clen[y - 1]]), query) {
+				is_match[y] = true
+				append(&ms, y)
+			}
+		}
+		out := make([dynamic]Fctx_Ref_Row, context.temp_allocator)
+		if len(ms) == 0 {return out}
+		CAP :: FILTER_CTX_SCAN_CAP
+		Kind :: enum {None, Match, Ctx, Unread}
+		shown := make([]Kind, T + 2, context.temp_allocator)
+		last := ms[len(ms) - 1]
+		for y in 1 ..= T {
+			if is_match[y] {shown[y] = .Match;continue}
+			// The owner: the match before when within N (an after-line), else the
+			// match after when within N (a before-line).
+			prev, next := -1, -1
+			for m in ms {
+				if m < y {prev = m}
+				if m > y && next < 0 {next = m}
+			}
+			if prev > 0 && y - prev <= N {
+				ok := true // after-line: every line from the match to y-1 has its '\n' within the cap
+				for z in prev ..< y {if clen[z - 1] > CAP || !nl[z - 1] {ok = false}}
+				if prev == last {
+					if ok {shown[y] = .Ctx} // the tail claims no line it cannot reach
+				} else {
+					shown[y] = .Ctx if ok else .Unread
+				}
+			} else if next > 0 && next - y <= N {
+				ok := true // before-line: every line from y to the match-1 fits the backward scan
+				// Line 1 has no '\n' before it: reaching offset 0 is the find.
+				for z in y ..< next {if clen[z - 1] > (CAP if z == 1 else CAP - 1) {ok = false}}
+				shown[y] = .Ctx if ok else .Unread
+			}
+		}
+		prev_y := -1
+		for y in 1 ..= T {
+			if shown[y] == .None {continue}
+			if prev_y > 0 && y > prev_y + 1 {append(&out, Fctx_Ref_Row{kind = .Gap, gap = .Hidden, line_no = prev_y + 1, hidden = y - prev_y - 1})}
+			switch shown[y] {
+			case .Match:
+				append(&out, Fctx_Ref_Row{kind = .Match, line_no = y, line_start = starts[y - 1]})
+			case .Ctx:
+				append(&out, Fctx_Ref_Row{kind = .Context, line_no = y, line_start = starts[y - 1]})
+			case .Unread:
+				append(&out, Fctx_Ref_Row{kind = .Gap, gap = .Unread, line_no = y, hidden = 1})
+			case .None:
+			}
+			prev_y = y
+		}
+		// A Gap's line start is the next real row's.
+		nxt := -1
+		#reverse for &r in out {
+			if r.kind == .Gap {r.line_start = nxt} else {nxt = r.line_start}
+		}
+		return out
+	}
+
+	// Every row and every offset of `doc` against the oracle. Returns the first
+	// mismatch, "" when none.
+	@(private = "file")
+	fctx_check_model :: proc(doc: ^Document, content: []u8, query: string) -> string {
+		want := filter_rows_reference(content, query, FILTER_CONTEXT_LINES)
+		n := filter_row_count(doc)
+		if n != len(want) {return fmt.tprintf("row count %d, want %d", n, len(want))}
+		for w, ri in want {
+			r, ok := filter_row_at(doc, ri)
+			if !ok || r.kind != w.kind || r.line_no != w.line_no || r.line_start != w.line_start || (w.kind == .Gap && (r.gap != w.gap || r.hidden != w.hidden)) {
+				return fmt.tprintf("row %d: got %v %v line %d start %d hidden %d, want %v %v line %d start %d hidden %d", ri, r.kind, r.gap, r.line_no, r.line_start, r.hidden, w.kind, w.gap, w.line_no, w.line_start, w.hidden)
+			}
+		}
+		// filter_row_of at every byte: the last REAL row whose start is <= off.
+		for off in 0 ..= len(content) {
+			want_ri, want_ok := -1, false
+			for w, ri in want {
+				if w.kind != .Gap && w.line_start <= off {want_ri, want_ok = ri, true}
+			}
+			ri, ok := filter_row_of(doc, off)
+			if ok != want_ok || (ok && ri != want_ri) {
+				return fmt.tprintf("filter_row_of(%d) = %d/%v, want %d/%v", off, ri, ok, want_ri, want_ok)
+			}
+		}
+		return ""
+	}
+
+	@(private = "file")
+	fctx_open :: proc(content: string, query := "MATCH", on := true) -> Document {
+		doc := fs_open(transmute([]u8)content, query)
+		doc.find.show_context = on
+		return doc
+	}
+
+	@(private = "file")
+	fctx_model_part :: proc(bad: ^int) {
+		fmt.println("-- X2: the arithmetic row model --")
+		{
+			// The spec's worked case: matches on {1, 3, 10, 11, 30} of 40 lines.
+			sb := strings.builder_make(context.temp_allocator)
+			for y in 1 ..= 40 {
+				hit := y == 1 || y == 3 || y == 10 || y == 11 || y == 30
+				fmt.sbprintf(&sb, "line %d%s\n", y, " MATCH" if hit else "")
+			}
+			content := strings.to_string(sb)
+			doc := fctx_open(content)
+			defer doc_close(&doc)
+			got := make([dynamic]string, context.temp_allocator)
+			for ri in 0 ..< filter_row_count(&doc) {
+				r, _ := filter_row_at(&doc, ri)
+				append(&got, fmt.tprintf("gap%d" if r.kind == .Gap else "%d", r.hidden if r.kind == .Gap else r.line_no))
+			}
+			want := "1 2 3 4 5 6 7 8 9 10 11 12 13 14 gap12 27 28 29 30 31 32 33"
+			s := strings.join(got[:], " ", context.temp_allocator)
+			li_chk(bad, s == want, fmt.tprintf("worked case {{1,3,10,11,30}}: rows %q (want %q)", s, want))
+			r14, _ := filter_row_at(&doc, 14)
+			r15, _ := filter_row_at(&doc, 15)
+			li_chk(bad, r14.kind == .Gap && r14.line_no == 15 && r14.line_start == r15.line_start && r15.line_no == 27, fmt.tprintf("...the gap stands for 15-26 and starts where line 27 does (%v line %d start %d, next %d)", r14.kind, r14.line_no, r14.line_start, r15.line_start))
+			k := map[Filter_Row_Kind]int{}
+			defer delete(k)
+			for ri in 0 ..< filter_row_count(&doc) {r, _ := filter_row_at(&doc, ri);k[r.kind] += 1}
+			li_chk(bad, k[.Match] == 5 && k[.Gap] == 1 && k[.Context] == 16, fmt.tprintf("...5 matches, 16 context rows, 1 gap (%d, %d, %d)", k[.Match], k[.Context], k[.Gap]))
+			why := fctx_check_model(&doc, transmute([]u8)content, "MATCH")
+			li_chk(bad, why == "", fmt.tprintf("...and every row and offset agree with the oracle %s", why))
+			doc.find.show_context = false
+			li_chk(bad, filter_row_count(&doc) == 5, fmt.tprintf("switched off, the rows are the matches again (%d)", filter_row_count(&doc)))
+		}
+		{
+			// Property: random line sets, random line lengths, CRLF and LF, with
+			// and without a final newline.
+			seed := u64(0x9e3779b97f4a7c15)
+			rnd :: proc(s: ^u64, n: int) -> int {
+				s^ = s^ * 6364136223846793005 + 1442695040888963407
+				return int((s^ >> 33) % u64(max(1, n)))
+			}
+			fails, cases := 0, 0
+			first := ""
+			for c in 0 ..< 300 {
+				sb := strings.builder_make(context.temp_allocator)
+				T := 1 + rnd(&seed, 60)
+				density := 1 + rnd(&seed, 12)
+				eol := "\r\n" if c % 3 == 0 else "\n"
+				for y in 1 ..= T {
+					for _ in 0 ..< rnd(&seed, 12) {strings.write_byte(&sb, u8('a' + rnd(&seed, 26)))}
+					if rnd(&seed, density) == 0 {strings.write_string(&sb, "MATCH")}
+					if y < T || c % 4 != 1 {strings.write_string(&sb, eol)}
+				}
+				content := strings.to_string(sb)
+				if !strings.contains(content, "MATCH") {continue}
+				doc := fctx_open(content)
+				why := fctx_check_model(&doc, transmute([]u8)content, "MATCH")
+				doc_close(&doc)
+				cases += 1
+				if why != "" {
+					fails += 1
+					if first == "" {first = fmt.tprintf(" -- case %d (%d lines): %s", c, T, why)}
+				}
+			}
+			li_chk(bad, cases > 200 && fails == 0, fmt.tprintf("%d random line sets: filter_row_at at every row and filter_row_of at every byte equal the oracle (%d differ)%s", cases, fails, first))
+		}
+		{
+			// Unread: context lines past FILTER_CTX_SCAN_CAP, on both sides, and the
+			// exact cap boundaries the bounded walks see (Shape A's home ground).
+			CAP :: FILTER_CTX_SCAN_CAP
+			Case :: struct {
+				name: string,
+				lens: []int, // per line: >= 0 a filler of that many bytes, -1 a match line
+			}
+			cases := []Case {
+				{"a too-long before-line hides it and the lines beyond it", {5, 5, CAP + 10, 5, -1, 5, 5, 5, 5, 5}},
+				{"a too-long after-line, the next match far away", {5, -1, 5, CAP + 10, 5, 5, 5, 5, 5, 5, -1, 5}},
+				{"a too-long MATCH line: its after-lines are unread", {5, 5, 5, 5, 5, -1, 5, 5, 5, 5, 5, 5, 5, -1}},
+				{"after-line exactly at the cap is read", {5, -1, CAP, 5, 5, 5, 5, 5, 5, 5, -1}},
+				{"after-line one past the cap is not", {5, -1, CAP + 1, 5, 5, 5, 5, 5, 5, 5, -1}},
+				{"before-line one under the cap is read", {5, 5, 5, CAP - 1, 5, -1}},
+				{"before-line exactly at the cap is not", {5, 5, 5, CAP, 5, -1}},
+				{"the tail stops at a line it cannot finish", {5, -1, 5, CAP + 10, 5, 5}},
+			}
+			for cs, ci in cases {
+				sb := strings.builder_make(context.temp_allocator)
+				for l, y in cs.lens {
+					if l < 0 {
+						strings.write_string(&sb, "MATCH")
+						if ci == 2 && y == 5 {for _ in 0 ..< CAP + 50 {strings.write_byte(&sb, 'm')}}
+					} else {
+						for _ in 0 ..< l {strings.write_byte(&sb, 'x')}
+					}
+					strings.write_byte(&sb, '\n')
+				}
+				content := strings.to_string(sb)
+				doc := fctx_open(content)
+				unread := 0
+				for ri in 0 ..< filter_row_count(&doc) {
+					if r, _ := filter_row_at(&doc, ri); r.kind == .Gap && r.gap == .Unread {unread += 1}
+				}
+				why := fctx_check_model(&doc, transmute([]u8)content, "MATCH")
+				doc_close(&doc)
+				li_chk(bad, why == "", fmt.tprintf("unread: %s (%d unread rows) %s", cs.name, unread, why))
+			}
+		}
+	}
+
 	@(private = "file")
 	filter_ctx_test_run :: proc() {
 		bad := 0
 		fctx_source_guard(&bad)
+		fctx_model_part(&bad)
 		mode_done("filterctxtest", bad)
 	}
 

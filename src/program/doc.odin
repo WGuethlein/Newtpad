@@ -1803,21 +1803,226 @@ Filter_Row_Kind :: enum u8 {
 	Gap,
 }
 
-Filter_Row :: struct {
-	kind:       Filter_Row_Kind,
-	line_start: int, // byte offset of the row's line start
-	line_no:    int, // 1-based, the REAL line number in the document
-	fi:         int, // the owning match's filter_lines index
+// Why a Gap row is there: lines between two groups the radius does not reach
+// (`hidden` of them), or ONE context line whose start a bounded walk could not
+// find (development-loop §4's Shape A, answered honestly: "line too long to
+// show", never a guessed offset).
+Filter_Gap :: enum u8 {
+	Hidden,
+	Unread,
 }
 
-// The context-row index (filled in by X2 of the context-lines spec).
+Filter_Row :: struct {
+	kind:       Filter_Row_Kind,
+	line_start: int, // byte offset of the row's line start (a Gap: the next real row's)
+	line_no:    int, // 1-based, the REAL line number in the document (a Hidden gap: its first hidden line)
+	fi:         int, // the owning match's filter_lines index
+	gap:        Filter_Gap, // .Gap only
+	hidden:     int, // .Gap only: the lines it stands for (1 for .Unread)
+}
+
+// --- context lines (spec 2026-12-09-filter-context-lines, HANDOFF §6dx) --------
+//
+// ONE global switch (Find.show_context) at a fixed radius, like `grep -C3`. The
+// rows are ARITHMETIC over the matches' line numbers, which the search worker
+// counted exactly: for match i at line L_i,
+//   prev_hi = L_{i-1} + after_{i-1}   (0 for the first match)
+//   lo_i    = max(L_i - N, prev_hi + 1, 1);  before_i = L_i - lo_i
+//   gap_i   = 1 when i > 0 and lo_i > prev_hi + 1 (hiding lo_i - prev_hi - 1 lines)
+//   after_i = min(N, L_{i+1} - 1 - L_i), or for the last match the lines that
+//             exist past it (tail_after, one bounded walk per buffer length)
+// A line inside two radii belongs to the earlier match's after-context; a line
+// that is itself a match is always a Match row; no leading or trailing gap. So
+// counting needs no byte: base[i] (match i's first row) is a prefix sum, and a
+// row index maps to (match, offset) by binary search. Only the line STARTS of
+// drawn context rows are read, by bounded walks from the match, cached by row.
+FILTER_CONTEXT_LINES :: 3
+// Per context line, each direction: a walk that finds no line break within this
+// many bytes stops, and that line and every line beyond it in that direction are
+// .Unread gaps. Measured in filterctxperf (HANDOFF §6dx).
+FILTER_CTX_SCAN_CAP :: 64 * 1024
+FILTER_CTX_LC :: 256 // line-start cache slots, direct-mapped by row index
+
 Filter_Ctx :: struct {
-	valid: int, // filter_lines[:valid] folded into the index; lowered by every writer
+	n:          int, // the radius in effect; 0 = the rows ARE the matches, nothing built
+	gen:        u64, // the doc.filter_gen it describes
+	// filter_lines[:valid] are folded into `base`. LOWERED BY EVERY WRITER
+	// (filter_lines_*): the index keys on this AND gen, never on gen alone --
+	// find_extend pops and re-appends without bumping gen.
+	valid:      int,
+	base:       [dynamic]int, // base[i] = row index of match i's first row
+	count:      int, // rows in all
+	tail_after: int, // after-lines that exist past the last match...
+	tail_len:   int, // ...measured at this pt.length (-1 = not yet)
+	tail_ls:    int, // ...from this last match line start
+	lc_epoch:   u64, // the doc.offset_epoch the cache was filled at
+	lc_ri:      [FILTER_CTX_LC]int, // row index + 1 (0 = empty)
+	lc_off:     [FILTER_CTX_LC]int, // its line start, or -1 = not found within the cap
+}
+
+// The radius the user asked for.
+filter_ctx_radius :: proc(doc: ^Document) -> int {
+	return FILTER_CONTEXT_LINES if doc.find.show_context else 0
+}
+
+// Bring the index up to date with filter_lines: O(matches added since `valid`),
+// or O(matches) after a restart, a radius change or a writer's trim. Called at
+// the entry of filter_row_count/at/of, so no consumer can read a stale index.
+filter_ctx_sync :: proc(doc: ^Document) {
+	c := &doc.filter_ctx
+	n := filter_ctx_radius(doc)
+	m := len(doc.filter_lines)
+	if n != c.n || c.gen != doc.filter_gen {
+		c.n, c.gen, c.valid = n, doc.filter_gen, 0
+		c.tail_len = -1
+		c.lc_ri = {}
+	}
+	if c.lc_epoch != doc.offset_epoch {
+		// A write that moved existing offsets: every cached line start is suspect.
+		c.lc_epoch = doc.offset_epoch
+		c.lc_ri = {}
+		c.tail_len = -1
+	}
+	if n == 0 {
+		c.valid, c.count = m, m
+		return
+	}
+	if c.valid > m {c.valid = m}
+	if c.valid < m || len(c.base) != m {
+		// Adding match j+1 changes match j's after-count, so rebuild from valid-1.
+		j0 := max(0, c.valid - 1)
+		resize(&c.base, m)
+		if m > 0 && j0 == 0 {c.base[0] = 0}
+		for j in j0 ..< m - 1 {c.base[j + 1] = c.base[j] + filter_ctx_rows_of(doc, j)}
+		// Cached starts at or past match j0's rows may describe the old rows.
+		if m > 0 {
+			floor := c.base[j0]
+			for k in 0 ..< FILTER_CTX_LC {if c.lc_ri[k] - 1 >= floor {c.lc_ri[k] = 0}}
+		}
+		c.valid = m
+		c.tail_len = -1
+	}
+	if m == 0 {
+		c.count = 0
+		return
+	}
+	if c.tail_len != doc.pt.length || c.tail_ls != doc.filter_lines[m - 1] {
+		c.tail_after = filter_ctx_tail_walk(doc, doc.filter_lines[m - 1], n)
+		c.tail_len, c.tail_ls = doc.pt.length, doc.filter_lines[m - 1]
+	}
+	c.count = c.base[m - 1] + filter_ctx_rows_of(doc, m - 1)
+}
+
+// How many of the `n` lines after the one starting at `ls` exist. Bounded: a
+// line with no break within FILTER_CTX_SCAN_CAP stops the count there (we cannot
+// tell whether a line follows it, so none is claimed). The empty "line" after a
+// final newline is not counted -- grep's convention, and nothing to read.
+@(private = "file")
+filter_ctx_tail_walk :: proc(doc: ^Document, ls, n: int) -> int {
+	p, cnt := ls, 0
+	for cnt < n {
+		nx, ok := filter_ctx_step_fwd(doc, p)
+		if !ok || nx >= doc.pt.length {break}
+		cnt += 1
+		p = nx
+	}
+	return cnt
+}
+
+// The line start after the line starting at `s`, or ok=false when no '\n' is
+// found within FILTER_CTX_SCAN_CAP (or the buffer ends first). The byte AT the
+// cap is checked, so a line of exactly the cap is found, not refused.
+@(private = "file")
+filter_ctx_step_fwd :: proc(doc: ^Document, s: int) -> (int, bool) {
+	e := base.pt_line_end_cap(&doc.pt, s, FILTER_CTX_SCAN_CAP)
+	if e >= doc.pt.length || byte_at(doc, e) != '\n' {return -1, false}
+	return e + 1, true
+}
+
+// The start of the line before the one starting at `s`, bounded the same way;
+// pt_line_start_cap's `exact` is the honesty bit.
+@(private = "file")
+filter_ctx_step_back :: proc(doc: ^Document, s: int) -> (int, bool) {
+	if s <= 0 {return -1, false}
+	ls, exact := base.pt_line_start_cap(&doc.pt, s - 1, FILTER_CTX_SCAN_CAP)
+	if !exact {return -1, false}
+	return ls, true
+}
+
+// Match i's row counts, by arithmetic on line numbers (the block comment above).
+// Defensive against a non-increasing line list (a test fixture's, never the
+// worker's): every count clamps at 0.
+filter_ctx_counts :: proc(doc: ^Document, i: int) -> (gap, hidden, before, after: int) {
+	N := doc.filter_ctx.n
+	m := len(doc.filter_lines)
+	L := doc.filter_line_nos[i]
+	prev_hi := 0
+	if i > 0 {
+		lp := doc.filter_line_nos[i - 1]
+		prev_hi = lp + clamp(L - 1 - lp, 0, N)
+	}
+	lo := min(max(L - N, prev_hi + 1, 1), L)
+	before = max(0, L - lo)
+	if i > 0 && lo > prev_hi + 1 {
+		gap, hidden = 1, lo - prev_hi - 1
+	}
+	if i + 1 < m {
+		after = clamp(doc.filter_line_nos[i + 1] - 1 - L, 0, N)
+	} else {
+		after = doc.filter_ctx.tail_after
+	}
+	return
+}
+
+@(private = "file")
+filter_ctx_rows_of :: proc(doc: ^Document, i: int) -> int {
+	gap, _, before, after := filter_ctx_counts(doc, i)
+	return gap + before + 1 + after
+}
+
+// The line start of match i's context line at distance `d` (d < 0 before, d > 0
+// after), whose row index is `ri`: one bounded step from its neighbour toward
+// the match, which is itself cached, so a drawn group costs each line once.
+// ok=false = .Unread: that line, or one between it and the match, has no break
+// within the cap.
+filter_ctx_line_start :: proc(doc: ^Document, i, d, ri: int) -> (ls: int, ok: bool) {
+	if d == 0 {return doc.filter_lines[i], true}
+	c := &doc.filter_ctx
+	slot := ri % FILTER_CTX_LC
+	if c.lc_ri[slot] == ri + 1 {
+		v := c.lc_off[slot]
+		return v, v >= 0
+	}
+	from: int
+	fok: bool
+	if d < 0 {
+		from, fok = filter_ctx_line_start(doc, i, d + 1, ri + 1)
+		if fok {ls, ok = filter_ctx_step_back(doc, from)}
+	} else {
+		from, fok = filter_ctx_line_start(doc, i, d - 1, ri - 1)
+		if fok {ls, ok = filter_ctx_step_fwd(doc, from)}
+	}
+	c.lc_ri[slot], c.lc_off[slot] = ri + 1, ls if ok else -1
+	return ls if ok else -1, ok
+}
+
+// The start of match i's first READABLE row: its deepest readable before-line,
+// else the match itself. What a Gap in front of that row (or an Unread
+// after-line of match i-1) uses as its line start.
+@(private = "file")
+filter_ctx_group_start :: proc(doc: ^Document, i: int) -> int {
+	gap, _, before, _ := filter_ctx_counts(doc, i)
+	mri := doc.filter_ctx.base[i] + gap + before
+	for d := -before; d < 0; d += 1 {
+		if ls, ok := filter_ctx_line_start(doc, i, d, mri + d); ok {return ls}
+	}
+	return doc.filter_lines[i]
 }
 
 filter_row_count :: proc(doc: ^Document) -> int {
 	if doc == nil {return 0}
-	return len(doc.filter_lines)
+	filter_ctx_sync(doc)
+	return doc.filter_ctx.count
 }
 
 // --- THE writers of filter_lines / filter_line_nos ------------------------------
@@ -1871,34 +2076,110 @@ filter_lines_put :: proc(doc: ^Document, lines, nos: [dynamic]int) {
 }
 
 filter_row_at :: proc(doc: ^Document, ri: int) -> (r: Filter_Row, ok: bool) {
-	if doc == nil || ri < 0 || ri >= len(doc.filter_lines) {return}
-	r.kind = .Match
-	r.line_start = doc.filter_lines[ri]
-	r.line_no = doc.filter_line_nos[ri] if ri < len(doc.filter_line_nos) else 0
-	r.fi = ri
+	if doc == nil || ri < 0 || ri >= filter_row_count(doc) {return} // count syncs the index
+	c := &doc.filter_ctx
+	if c.n == 0 {
+		r.kind = .Match
+		r.line_start = doc.filter_lines[ri]
+		r.line_no = doc.filter_line_nos[ri] if ri < len(doc.filter_line_nos) else 0
+		r.fi = ri
+		return r, true
+	}
+	// The match whose group holds ri: the last i with base[i] <= ri.
+	lo, hi := 0, len(c.base)
+	for hi - lo > 1 {
+		mid := (lo + hi) / 2
+		if c.base[mid] <= ri {lo = mid} else {hi = mid}
+	}
+	i := lo
+	k := ri - c.base[i]
+	gap, hidden, before, _ := filter_ctx_counts(doc, i)
+	L := doc.filter_line_nos[i]
+	r.fi = i
+	if gap == 1 && k == 0 {
+		r.kind, r.gap, r.hidden = .Gap, .Hidden, hidden
+		r.line_no = L - before - hidden
+		r.line_start = filter_ctx_group_start(doc, i)
+		return r, true
+	}
+	d := k - gap - before // -before..-1 before-lines, 0 the match, 1.. after-lines
+	r.line_no = L + d
+	if d == 0 {
+		r.kind, r.line_start = .Match, doc.filter_lines[i]
+		return r, true
+	}
+	if ls, lok := filter_ctx_line_start(doc, i, d, ri); lok {
+		r.kind, r.line_start = .Context, ls
+		return r, true
+	}
+	// Unread: a Gap whose line start is the next REAL row's, as every Gap's is.
+	r.kind, r.gap, r.hidden = .Gap, .Unread, 1
+	if d < 0 {
+		r.line_start = doc.filter_lines[i]
+		for dd := d + 1; dd < 0; dd += 1 {
+			if ls, lok := filter_ctx_line_start(doc, i, dd, ri + (dd - d)); lok {
+				r.line_start = ls
+				break
+			}
+		}
+	} else if i + 1 < len(doc.filter_lines) {
+		r.line_start = filter_ctx_group_start(doc, i + 1)
+	} else {
+		r.line_start = doc.pt.length // unreachable: the tail walk never counts an unread line
+	}
 	return r, true
 }
 
 // The row whose line holds byte `off`: the last row whose line start is at or
-// before it, by binary search. ok is false only when `off` lies before the first
-// row. It does NOT prove `off` is on that row's line rather than on a hidden
-// line after it -- filter_off_listed answers that, at the cost of a bounded scan.
+// before it. ok is false only when `off` lies before the first row. It does NOT
+// prove `off` is on that row's line rather than on a hidden line after it --
+// filter_off_listed answers that, at the cost of a bounded scan.
 //
-// Through filter_row_at, not filter_lines: once context rows exist the row index
-// and the filter_lines index differ, and this is the search every consumer leans
-// on. A Gap row shares its line start with the row after it, and the search
-// returns the LAST row at or before `off` -- so an offset never resolves to a
-// Gap, it resolves to the real row the gap precedes.
+// A Gap row shares its line start with the row after it, and this returns the
+// LAST real row at or before `off` -- so an offset never resolves to a Gap, it
+// resolves to the real row the gap precedes.
+//
+// By MATCH, not by row: a binary search over filter_lines for the last match at
+// or before `off`, then at most N cached walks over that match's after-lines and
+// the next match's before-lines. Searching rows by filter_row_at would make every
+// probe a walk under context.
 filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
 	n := filter_row_count(doc)
 	if n == 0 {return 0, false}
-	if r0, _ := filter_row_at(doc, 0); off < r0.line_start {return 0, false}
-	lo, hi := 0, n // invariant: row(lo).line_start <= off, answer in [lo, hi)
+	c := &doc.filter_ctx
+	m := len(doc.filter_lines)
+	// i = the last match whose line starts at or before off, -1 if none.
+	lo, hi := -1, m // invariant: filter_lines[lo] <= off (lo = -1: none), answer in [lo, hi)
 	for hi - lo > 1 {
 		mid := (lo + hi) / 2
-		if r, _ := filter_row_at(doc, mid); r.line_start <= off {lo = mid} else {hi = mid}
+		if doc.filter_lines[mid] <= off {lo = mid} else {hi = mid}
 	}
-	return lo, true
+	i := lo
+	if c.n == 0 {
+		if i < 0 {return 0, false}
+		return i, true
+	}
+	// The next match's before-lines come after everything of match i's: the
+	// deepest-numbered (closest to the match) one at or before off wins.
+	if j := i + 1; j < m {
+		gap, _, before, _ := filter_ctx_counts(doc, j)
+		mri := c.base[j] + gap + before
+		for d := -1; d >= -before; d -= 1 {
+			ls, lok := filter_ctx_line_start(doc, j, d, mri + d)
+			if !lok {break}
+			if ls <= off {return mri + d, true}
+		}
+	}
+	if i < 0 {return 0, false}
+	gap, _, before, after := filter_ctx_counts(doc, i)
+	mri := c.base[i] + gap + before
+	best := 0
+	for d in 1 ..= after {
+		ls, lok := filter_ctx_line_start(doc, i, d, mri + d)
+		if !lok || ls > off {break}
+		best = d
+	}
+	return mri + best, true
 }
 
 // The top row as something that survives a rebuild of the rows (a reload's
@@ -3062,6 +3343,11 @@ Find :: struct {
 	// labelled toggles, which only means anything once all three exist.
 	case_sens:    bool, // match case exactly
 	whole_word:   bool, // the match must not be flanked by word characters
+	// The filter view shows FILTER_CONTEXT_LINES around each match (HANDOFF §6dx).
+	// A view setting with the toggles' lifetime: it survives a query change,
+	// growth, jump-and-return and a reload (doc_reload_carry_take copies it).
+	// `context` is an Odin keyword, hence the name.
+	show_context: bool,
 	query:        [dynamic]u8, // UTF-8
 	replace:      [dynamic]u8,
 	// Slices into the Search arrays, re-sliced once per frame to whatever the
@@ -3410,6 +3696,7 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.find.replace)
 	delete(doc.filter_lines)
 	delete(doc.filter_line_nos)
+	delete(doc.filter_ctx.base)
 	delete(doc.table_widths)
 	delete(doc.table_align)
 	delete(doc.table_user_w)
