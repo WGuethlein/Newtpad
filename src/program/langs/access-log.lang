@@ -1,0 +1,50 @@
+# nginx / Apache access log (Common and Combined Log Format) -- a built-in
+# language definition.
+format = 1
+id = "access-log"
+name = "Access Log"
+
+[files]
+# Not access.log: a .log file is the built-in Log type; Set File Type picks this.
+filenames = ["access_log"]
+fence = ["accesslog", "nginx-log", "apache-log"]
+
+[detect]
+# The client is an IPv4 or IPv6 address and the month a month name.
+sample_line = '^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|\h*:[\h:]+) \S+ \S+ \[\d\d/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/\d{4}:\d\d:\d\d:\d\d [+-]\d{4}\] "'
+min_matches = 2
+
+[syntax]
+numbers = false
+
+# The client address at the start of the line.
+[[match]]
+pattern = '^([\d.:a-fA-F]+)'
+role = "Syn_Type"
+
+[[match]]
+pattern = '\[\d\d/\u\l\l/\d{4}:[^\]]*\]'
+role = "Text_Muted"
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+# The status code: the first three-digit number after the request.
+[[match]]
+pattern = '\b5\d\d\b'
+role = "Danger"
+
+[[match]]
+pattern = '\b4\d\d\b'
+role = "Warning"
+
+[[match]]
+pattern = '\b[23]\d\d\b'
+role = "Success"
+
+[[sample]]
+line = '203.0.113.9 - - [09/Dec/2026:14:03:22 +0000] "GET /x HTTP/1.1" 502 157 "-" "curl/8.4"'
+expect = ["203.0.113.9=Syn_Type", "[09/Dec/2026:14:03:22 +0000]=Text_Muted", '"GET /x HTTP/1.1"=Syn_String', "502=Danger"]

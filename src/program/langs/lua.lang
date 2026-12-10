@@ -1,0 +1,71 @@
+# Lua -- a built-in language definition.
+#
+# Long brackets of level 0 only: --[[ ]] and [[ ]]. --[==[ ]==] and [=[ ]=] are
+# not recognised (a region's end is a fixed string, and the level is per use).
+format = 1
+id = "lua"
+name = "Lua"
+
+[files]
+extensions = [".lua", ".luau", ".rockspec"]
+fence = ["lua", "luau"]
+
+[detect]
+shebang = ["lua", "luajit", "lua5.1", "lua5.4"]
+
+[syntax]
+operators = "+-*/%^#=<>~&|:"
+punctuation = "()[]{},;."
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if", "in", "local", "not", "or", "repeat", "return", "then", "until", "while"]
+
+[[keywords]]
+role = "Syn_Number"
+words = ["true", "false", "nil"]
+
+[[keywords]]
+role = "Syn_Type"
+words = ["self", "_G", "_ENV", "string", "table", "math", "io", "os", "coroutine", "debug", "utf8", "require", "print", "pairs", "ipairs", "type", "tostring", "tonumber", "setmetatable", "getmetatable", "pcall", "error", "assert", "select"]
+
+# Longest begin first: --[[ is a block comment, -- the rest of the line.
+[[region]]
+role = "Syn_Comment"
+begin = "--[["
+end = "]]"
+multiline = true
+
+[[region]]
+role = "Syn_Comment"
+begin = "--"
+
+[[region]]
+role = "Syn_String"
+begin = "[["
+end = "]]"
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[region]]
+role = "Syn_String"
+begin = "'"
+end = "'"
+escape = '\'
+
+[[match]]
+pattern = '(function)\s+([\w.:]+)'
+roles = ["", "Syn_Keyword", "Syn_Xml_Attr"]
+
+[[sample]]
+line = 'local function greet(name) -- hi'
+expect = ["local=Syn_Keyword", "greet=Syn_Xml_Attr", "-- hi=Syn_Comment"]
+
+[[sample]]
+line = 'local s = [[raw]] .. "x" .. nil'
+expect = ["[[raw]]=Syn_String", '"x"=Syn_String', "nil=Syn_Number"]

@@ -9,7 +9,9 @@ package main
 
 import "base:intrinsics"
 import "core:thread"
+import "core:time"
 import base "src:base"
+import plat "src:platform"
 
 // Background per-line lexer-state index for small files. Mirrors Line_Index
 // (doc.odin:586) field-for-field and lifecycle-for-lifecycle: immutable
@@ -40,13 +42,14 @@ import base "src:base"
 // the edit point on, not just a count — so this index is simply never
 // trusted once `doc.revision` has moved past `built_for_revision` (see
 // lex_index_valid) or the document's lexer has changed (a Save As across
-// extensions). It is not rebuilt when that happens: doc_lex_state_at falls
-// back to the bounded resync below instead, which reads through the LIVE
-// piece table and is correct at any revision, just slower than an O(log n)
-// lookup. A future task could add incremental rebuild; today "fall back to
-// what the huge-file path already does" is the honest, simple answer.
+// extensions). Until 2026-12-10 it was never rebuilt after that; now
+// lex_index_frame REBUILDS it, debounced (LEX_REBUILD_DEBOUNCE_MS after the
+// last edit), on a worker over a pt_view taken at that moment -- a whole
+// rebuild, not an incremental one. Meanwhile doc_lex_state_at falls back to
+// the bounded resync below, which reads through the LIVE piece table and is
+// correct at any revision wherever it finds a trusted anchor.
 Lex_State_Index :: struct {
-	content:            []u8, // == doc.original; immutable, an edit never touches it
+	content:            []u8, // == doc.original for the first build; nil for a rebuild (the worker copies `view`)
 	total:              int,
 	lexer:              Lexer_Proc, // which lexer these states were computed against
 	built_for_revision: u64, // doc.revision at build time; a mismatch means stale
@@ -87,12 +90,36 @@ Lex_State_Index :: struct {
 	// lex_index_fence_open for why this array can be binary-searched when
 	// `states` alone cannot.
 	opens:       [dynamic]int,
+
+	// A rebuild's snapshot of the edited buffer (base.pt_view: a cloned tree
+	// over the never-moving source and add chunks). Owned by this index from
+	// lex_index_rebuild_start until lex_index_stop has joined the worker, which
+	// is why doc_close's lex_index_stop must stay ahead of its pt_destroy.
+	view:     base.Piece_Table,
+	has_view: bool,
+	// The rebuild's debounce (main thread only): the revision lex_index_frame
+	// last saw and when it first saw it.
+	seen_revision: u64,
+	seen_at:       time.Tick,
 }
 
 @(private = "file")
 lex_index_worker :: proc(data: rawptr) {
 	idx := (^Lex_State_Index)(data)
 	c := idx.content
+	// A rebuild lexes a private copy of its view, read here on the worker so the
+	// main thread pays only for the tree clone. Peak extra memory is the
+	// document's size (< plat.FILE_MMAP_THRESHOLD, see lex_index_rebuild_wanted),
+	// freed the moment the scan ends or is cancelled. A copy rather than a
+	// chunked walk over the view so a rebuild lexes exactly what the first build
+	// does -- whole raw lines -- and the two cannot disagree on a long line.
+	owned: []u8
+	defer delete(owned)
+	if idx.has_view {
+		owned = make([]u8, idx.view.length)
+		got := base.pt_read(&idx.view, 0, owned)
+		c = owned[:got]
+	}
 
 	tok_buf: [HL_MAX_ROW_TOKENS]base.Token
 	state := base.Lex_State.Normal
@@ -135,6 +162,10 @@ lex_index_start :: proc(doc: ^Document) {
 	lexer, stateful, _, _ := doc_lexer(doc)
 	if !stateful || lexer == nil {return}
 	if doc_is_file_backed(doc) {return}
+	// The worker lexes `original` and stamps the current revision: over an
+	// edited buffer (a restored session's unsaved edits, say) that would publish
+	// states for text the buffer no longer holds. lex_index_frame rebuilds those.
+	if !base.pt_is_original(&doc.pt) {return}
 	doc.lex_idx.content = doc.original
 	doc.lex_idx.total = len(doc.original)
 	doc.lex_idx.lexer = lexer
@@ -152,6 +183,79 @@ lex_index_stop :: proc(doc: ^Document) {
 	thread.join(doc.lex_idx.th)
 	thread.destroy(doc.lex_idx.th)
 	doc.lex_idx.th = nil
+	// After the join, never before: the worker reads it.
+	if doc.lex_idx.has_view {
+		base.pt_view_destroy(&doc.lex_idx.view)
+		doc.lex_idx.has_view = false
+	}
+}
+
+// How long the buffer must sit unedited before lex_index_frame rebuilds the
+// index. Long enough that typing never starts one (a fast typist's gap is
+// 100-200 ms) and short enough that the rows a toggle definition leaves
+// uncoloured meanwhile repaint before anyone reads them.
+LEX_REBUILD_DEBOUNCE_MS :: 300
+
+// Rebuilds started, ever (main thread only): lexstatetest asserts the debounce
+// with it -- twenty edits 10 ms apart must start none.
+lex_index_rebuilds: int
+
+// Whether `doc` is owed an index it does not have: its lexer is stateful, it
+// is not mapped, it is under plat.FILE_MMAP_THRESHOLD (the size above which
+// the first build never ran either -- such a document resyncs, as always),
+// and no index is built or building for its current revision and lexer.
+lex_index_rebuild_wanted :: proc(doc: ^Document) -> bool {
+	if doc == nil || doc.kind != .Text {return false}
+	lexer, stateful, _, _ := doc_lexer(doc)
+	if !stateful || lexer == nil {return false}
+	if doc_is_file_backed(doc) || doc.pt.length >= plat.FILE_MMAP_THRESHOLD {return false}
+	idx := &doc.lex_idx
+	return idx.th == nil || idx.built_for_revision != doc.revision || idx.lexer != lexer
+}
+
+// Stop whatever index `doc` has and start a rebuild over its buffer as it is
+// now. The worker gets a pt_view, so later edits cannot disturb it; they make
+// it stale, and lex_index_frame cancels it and starts the next.
+lex_index_rebuild_start :: proc(doc: ^Document) {
+	lex_index_stop(doc)
+	idx := &doc.lex_idx
+	clear(&idx.line_starts)
+	clear(&idx.states)
+	clear(&idx.opens)
+	idx.done = false
+	idx.cancel = false
+	idx.fault = false
+	idx.scanned = 0
+	lexer, stateful, _, _ := doc_lexer(doc)
+	if !stateful || lexer == nil {return}
+	idx.view = base.pt_view(&doc.pt)
+	idx.has_view = true
+	idx.content = nil
+	idx.total = idx.view.length
+	idx.lexer = lexer
+	idx.built_for_revision = doc.revision
+	lex_index_rebuilds += 1
+	idx.th = thread.create_and_start_with_data(idx, lex_index_worker)
+}
+
+// Once per frame, for the document on screen: rebuild a stale index once the
+// buffer has been still for LEX_REBUILD_DEBOUNCE_MS. A build still running
+// for an older revision is cancelled at once (the worker polls the flag per
+// line) and joined when the next one starts. `now` is a parameter so the
+// headless tests can drive the clock.
+lex_index_frame :: proc(doc: ^Document, now: time.Tick) {
+	if !lex_index_rebuild_wanted(doc) {return}
+	idx := &doc.lex_idx
+	if idx.th != nil && idx.built_for_revision != doc.revision && !intrinsics.atomic_load(&idx.done) {
+		intrinsics.atomic_store(&idx.cancel, true)
+	}
+	if idx.seen_revision != doc.revision || idx.seen_at == {} {
+		idx.seen_revision = doc.revision
+		idx.seen_at = now
+		return
+	}
+	if time.duration_milliseconds(time.tick_diff(idx.seen_at, now)) < LEX_REBUILD_DEBOUNCE_MS {return}
+	lex_index_rebuild_start(doc)
 }
 
 // Whether doc.lex_idx can be trusted right now: built, finished, unfaulted,
@@ -353,14 +457,60 @@ hl_resync_bytes_examined: int
 // to resync in that case specifically. Flagging rather than leaving it
 // implicit, same as this file's other documented trade-offs.
 doc_lex_state_at :: proc(doc: ^Document, at: int, window: int) -> base.Lex_State {
-	lexer, stateful, anchor, validate := doc_lexer(doc)
-	if !stateful || lexer == nil {return .Normal}
-	if lex_index_valid(doc) && len(doc.lex_idx.line_starts) > 0 && at <= doc.lex_idx.total {
-		return lex_index_lookup(&doc.lex_idx, at)
-	}
-	state, _ := lex_resync_state(doc, at, window, lexer, anchor, validate)
+	state, _ := doc_lex_state_known(doc, at, window)
 	return state
 }
+
+// doc_lex_state_at, and whether the draw may colour from it. `known` is false
+// in ONE case: the resync hit its cap (no trusted anchor in the window and
+// byte 0 out of reach) for a `.lang` definition that trusts no anchor at all
+// (resync_reject_all: a toggle region such as Python's """, a nesting region,
+// or two different multiline ends), AND an index is building or owed
+// (lex_index_pending), so the answer is a fraction of a second away. The
+// .Normal a cap hit returns is the inverted guess for a toggle -- the
+// docstring as code, the code between as string -- so the draw colours
+// nothing there until the index lands (doc_draw's hl_unknown).
+//
+// Every other cap hit colours from .Normal, as before 2026-12-10: the hand
+// lexers (C-family `*/`, XML/HTML `-->`, PowerShell `#>`, Markdown, YAML) and
+// the definitions with a validated anchor. For them .Normal is right for
+// almost all code, and a cap hit after an edit is common -- 64 KB of C# with
+// no block comment in it is one -- so drawing those rows uncoloured was a
+// regression (24bf963) on the owner's daily files. A toggle definition with no
+// index possible (a mapped file, or one at or over FILE_MMAP_THRESHOLD) also
+// colours from .Normal: "uncoloured until the index lands" would be forever.
+doc_lex_state_known :: proc(doc: ^Document, at: int, window: int) -> (state: base.Lex_State, known: bool) {
+	lexer, stateful, anchor, validate := doc_lexer(doc)
+	if !stateful || lexer == nil {return .Normal, true}
+	if lex_index_valid(doc) && len(doc.lex_idx.line_starts) > 0 && at <= doc.lex_idx.total {
+		return lex_index_lookup(&doc.lex_idx, at), true
+	}
+	cap_hit: bool
+	state, cap_hit = lex_resync_state(doc, at, window, lexer, anchor, validate)
+	if cap_hit && lex_resync_untrusted(doc) && lex_index_pending(doc) {return state, false}
+	return state, true
+}
+
+// The document's lexer is a `.lang` definition whose resync can never trust an
+// anchor (base.Lang_Def.resync_reject_all), so a cap hit there is a coin flip.
+lex_resync_untrusted :: proc(doc: ^Document) -> bool {
+	k := lang_slot_of(doc_file_type(doc))
+	return k >= 0 && g_langs[k].loaded && g_langs[k].def.resync_reject_all
+}
+
+// An index is building for `doc`, or owed to it (lex_index_rebuild_wanted:
+// lex_index_frame will start one once the buffer has been still for
+// LEX_REBUILD_DEBOUNCE_MS). main's loop keeps polling while this holds, so
+// the frame after the index lands repaints the rows drawn uncoloured meanwhile.
+lex_index_pending :: proc(doc: ^Document) -> bool {
+	if doc == nil {return false}
+	if doc.lex_idx.th != nil && !intrinsics.atomic_load(&doc.lex_idx.done) {return true}
+	return lex_index_rebuild_wanted(doc)
+}
+
+// Rows doc_draw drew without syntax colour because their state was unknown,
+// accumulated across frames (main thread only), for highlighttest / langtest.
+hl_rows_unknown: int
 
 // Scan backward from `target` (any byte offset — need NOT be a logical
 // line's start; see doc_lex_state_at's comment) up to `window` bytes for the
@@ -376,11 +526,12 @@ doc_lex_state_at :: proc(doc: ^Document, at: int, window: int) -> base.Lex_State
 // safe to call with a synthetic RENDER_LINE_CAP split point as `target`.
 //
 // If the window is exhausted without finding the anchor and without
-// reaching byte 0, that is a CAP HIT: bail to .Normal rather than guess
-// further back or truncate the scan silently — the documented failure mode
-// (a comment/string longer than `window` mis-colours until scrolled to its
-// start). `cap_hit` is returned so a test can assert on it directly instead
-// of inferring it from a wrong colour.
+// reaching byte 0, that is a CAP HIT: return .Normal with cap_hit set rather
+// than guess further back or truncate the scan silently. .Normal is NOT an
+// answer then, and since 2026-12-10 (HANDOFF §6dq) the editor's draw treats it
+// as "unknown" (doc_lex_state_known) and colours nothing there, rather than
+// mis-colouring a comment/string longer than `window` until scrolled to its
+// start.
 //
 // The FORWARD-LEXING half of this proc is bounded to `window` bytes: the
 // anchor (or byte 0) is found at or after target-window, so lexing from

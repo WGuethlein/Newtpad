@@ -1,0 +1,89 @@
+# PHP -- a built-in language definition.
+#
+# The whole file is lexed as PHP: HTML outside <?php ... ?> is not coloured as
+# HTML (one definition, one language -- mixed-language files are owed work).
+# Heredoc/nowdoc (<<<EOT) is not recognised; its body reads as code.
+format = 1
+id = "php"
+name = "PHP"
+
+[files]
+extensions = [".php", ".phtml", ".php3", ".php4", ".php5", ".phps"]
+fence = ["php"]
+
+[detect]
+shebang = ["php"]
+first_line = '^<\?php'
+
+[syntax]
+# `#` is a comment too, but `#[` opens an attribute: both are regions below, so
+# the longer begin wins.
+line_comment = ["//"]
+number_separator = "_"
+operators = "+-*/%=<>!&|^~?:."
+punctuation = "()[]{},;"
+
+[[keywords]]
+role = "Syn_Keyword"
+case = "insensitive"
+words = ["abstract", "and", "as", "break", "callable", "case", "catch", "class", "clone", "const", "continue", "declare", "default", "do", "echo", "else", "elseif", "empty", "enddeclare", "endfor", "endforeach", "endif", "endswitch", "endwhile", "enum", "extends", "final", "finally", "fn", "for", "foreach", "function", "global", "goto", "if", "implements", "include", "include_once", "instanceof", "insteadof", "interface", "isset", "list", "match", "namespace", "new", "or", "print", "private", "protected", "public", "readonly", "require", "require_once", "return", "static", "switch", "throw", "trait", "try", "unset", "use", "var", "while", "xor", "yield"]
+
+[[keywords]]
+role = "Syn_Number"
+case = "insensitive"
+words = ["true", "false", "null"]
+
+[[keywords]]
+role = "Syn_Type"
+words = ["int", "float", "string", "bool", "array", "object", "mixed", "void", "never", "iterable", "self", "parent"]
+
+[[region]]
+role = "Syn_Comment"
+begin = "/*"
+end = "*/"
+multiline = true
+
+[[region]]
+role = "Syn_Xml_Attr"
+begin = "#["
+end = "]"
+
+[[region]]
+role = "Syn_Comment"
+begin = "#"
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[region]]
+role = "Syn_String"
+begin = "'"
+end = "'"
+escape = '\'
+
+[[match]]
+pattern = '<\?(php|=)?|\?>'
+role = "Syn_Xml_Tag"
+
+[[match]]
+pattern = '\$\$?\w+'
+role = "Syn_Type"
+
+[[match]]
+pattern = '(function|fn)\s+(\w+)'
+roles = ["", "Syn_Keyword", "Syn_Xml_Attr"]
+
+[[sample]]
+line = '<?php echo $user->name; // done'
+expect = ["<?php=Syn_Xml_Tag", "echo=Syn_Keyword", "$user=Syn_Type", "// done=Syn_Comment"]
+
+[[sample]]
+line = '#[Route("/x")] # a comment'
+expect = ['#[Route("/x")]=Syn_Xml_Attr', "# a comment=Syn_Comment"]
+
+[[sample]]
+line = 'public function find(int $id): ?User {'
+expect = ["public=Syn_Keyword", "find=Syn_Xml_Attr", "int=Syn_Type", "$id=Syn_Type"]

@@ -129,6 +129,96 @@ Keyword_Set :: struct {
 	// marker of each real table by name, so a twelfth language that forgets
 	// it fails a test instead of silently losing its comments.
 	line_comment:  string,
+	// C#'s own shapes (2026-12-09, HANDOFF §6dq): verbatim @"..." (a doubled ""
+	// escapes, a backslash does not -- `@"C:\x\"` used to close late), $"..."
+	// interpolation whose {holes} may hold their own strings, raw """...""",
+	// attributes ([Obsolete], [return: X]) at a line's start -> .Type, and a
+	// #region's label as a comment. Same-line only: see lc_scan_cs_string.
+	csharp:        bool,
+}
+
+// Length of a C# string literal with a prefix or a raw quote run at line[i] --
+// @"..", $"..", $@"..", @$"..", $$"..", """..""" -- coloured to the line's end
+// when it does not close here (the same rule as an ordinary "..."), or 0 when
+// line[i] begins none of them (a plain "..." is the caller's).
+//
+// Same-line only, disclosed: a verbatim or raw string that continues onto the
+// next line colours its first line to the end and the rest as code. Carrying it
+// would need Lex_State values beyond the comment depth, and the C# row's "*/"
+// resync anchor cannot see a string that crosses lines -- owed, with the
+// resync story, to the code-token parity batch.
+@(private = "file")
+lc_scan_cs_string :: proc(line: []u8, i: int) -> int {
+	j := i
+	verbatim, interp := false, false
+	for j < len(line) && j - i < 4 && (line[j] == '@' || line[j] == '$') {
+		if line[j] == '@' {verbatim = true} else {interp = true}
+		j += 1
+	}
+	if j >= len(line) || line[j] != '"' {return 0}
+	q := 0
+	for j + q < len(line) && line[j + q] == '"' {q += 1}
+	if q >= 3 && !verbatim {
+		// A raw string: closes at a run of at least as many quotes.
+		k := j + q
+		for k < len(line) {
+			if line[k] == '"' {
+				r := 0
+				for k + r < len(line) && line[k + r] == '"' {r += 1}
+				if r >= q {return k + r - i}
+				k += r
+				continue
+			}
+			k += 1
+		}
+		return len(line) - i
+	}
+	if j == i {return 0}
+	k := j + 1
+	depth := 0
+	for k < len(line) {
+		c := line[k]
+		if interp {
+			switch {
+			case c == '{' && depth == 0 && k + 1 < len(line) && line[k + 1] == '{':
+				k += 2
+				continue
+			case c == '{':
+				depth += 1
+				k += 1
+				continue
+			case c == '}' && depth > 0:
+				depth -= 1
+				k += 1
+				continue
+			case depth > 0 && (c == '"' || c == '\''):
+				l := lc_scan_quoted(line, k, c)
+				if l == 0 {return len(line) - i}
+				k += l
+				continue
+			case depth > 0:
+				k += 1
+				continue
+			}
+		}
+		if verbatim {
+			if c == '"' {
+				if k + 1 < len(line) && line[k + 1] == '"' {
+					k += 2
+					continue
+				}
+				return k + 1 - i
+			}
+		} else {
+			if c == '\\' && k + 1 < len(line) {
+				k += 2
+				continue
+			}
+			if c == '"' {return k + 1 - i}
+		}
+		k += 1
+	}
+	return len(line) - i
 }
 
 // Does this language's line-comment marker begin at line[i]? A zero-length
@@ -537,13 +627,13 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		close, depth_out := lc_find_block_comment_close_depth(line, 0, int(state), kw.nest_comments)
 		if close < 0 {
 			if len(line) > 0 && n < len(out) {
-				out[n] = Token{0, len(line), .Comment}
+				out[n] = Token{0, len(line), .Comment, 0}
 				n += 1
 			}
 			return n, Lex_State(u8(depth_out))
 		}
 		if n < len(out) {
-			out[n] = Token{0, close, .Comment}
+			out[n] = Token{0, close, .Comment, 0}
 			n += 1
 		}
 		i = close
@@ -563,10 +653,36 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			k := j + 1
 			for k < len(line) && lc_is_ident_char(line[k]) {k += 1}
 			if n < len(out) {
-				out[n] = Token{j, k - j, .Keyword}
+				out[n] = Token{j, k - j, .Keyword, 0}
 				n += 1
 			}
 			i = k
+			// C#'s #region / #endregion carry a free-text label, not code.
+			dir := string(line[j + 1:k])
+			if kw.csharp && (dir == "region" || dir == "endregion") {
+				for i < len(line) && (line[i] == ' ' || line[i] == '\t') {i += 1}
+				end := len(line)
+				if end > i && line[end - 1] == '\r' {end -= 1}
+				if end > i && n < len(out) {
+					out[n] = Token{i, end - i, .Comment, 0}
+					n += 1
+				}
+				return n, state
+			}
+		}
+	}
+
+	// C# attribute: a `[` that is the line's first token opens one; the name
+	// after it (and after each top-level `,` inside it) is coloured .Type. A
+	// target (`[return: X]`, `[assembly: X]`) is a keyword and the name follows.
+	attr_open := false // inside an attribute's [ ]
+	attr_name := false // the next identifier is an attribute name
+	attr_parens := 0
+	if kw.csharp {
+		lead := i
+		for lead < len(line) && (line[lead] == ' ' || line[lead] == '\t') {lead += 1}
+		if lead < len(line) && line[lead] == '[' && i == 0 {
+			attr_open, attr_name = true, true
 		}
 	}
 
@@ -604,7 +720,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		// own comment and the capacity tests in lex_c_test.odin).
 		if lc_line_comment_at(line, i, kw.line_comment) {
 			if n < len(out) {
-				out[n] = Token{i, len(line) - i, .Comment}
+				out[n] = Token{i, len(line) - i, .Comment, 0}
 				n += 1
 			}
 			i = len(line)
@@ -621,13 +737,13 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			close, depth_out := lc_find_block_comment_close_depth(line, i + 2, 1, kw.nest_comments)
 			if close < 0 {
 				if n < len(out) {
-					out[n] = Token{i, len(line) - i, .Comment}
+					out[n] = Token{i, len(line) - i, .Comment, 0}
 					n += 1
 				}
 				return n, Lex_State(u8(depth_out)) // NOTE: unconditional -- see header
 			}
 			if n < len(out) {
-				out[n] = Token{i, close - i, .Comment}
+				out[n] = Token{i, close - i, .Comment, 0}
 				n += 1
 			}
 			i = close
@@ -639,7 +755,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.regex && b == '/' && !expr_complete {
 			if l := lc_scan_regex(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -656,7 +772,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.raw_string != .None && (b == 'r' || (kw.raw_string == .Cpp && b == 'R')) {
 			if l := lc_scan_raw_string(line, i, kw.raw_string); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -669,7 +785,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.backtick && b == '`' {
 			if l := lc_scan_backtick(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -683,11 +799,33 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			continue
 		}
 
+		// C#'s verbatim identifier: @class is a NAME that happens to be spelled
+		// like a keyword, so none of it is coloured.
+		if kw.csharp && b == '@' && i + 1 < len(line) && lc_is_ident_start(line[i + 1]) {
+			i += 1 + lc_scan_ident(line, i + 1)
+			pending_type = false
+			expr_complete = true
+			continue
+		}
+
+		if kw.csharp && (b == '@' || b == '$' || b == '"') {
+			if l := lc_scan_cs_string(line, i); l > 0 {
+				if n < len(out) {
+					out[n] = Token{i, l, .String, 0}
+					n += 1
+				}
+				i += l
+				pending_type = false
+				expr_complete = true
+				continue
+			}
+		}
+
 		if b == '"' {
 			l := lc_scan_quoted(line, i, '"')
 			if l == 0 {l = len(line) - i} // unterminated: colour to EOL, like lex_json
 			if n < len(out) {
-				out[n] = Token{i, l, .String}
+				out[n] = Token{i, l, .String, 0}
 				n += 1
 			}
 			i += l
@@ -699,7 +837,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if b == '\'' {
 			if l := lc_scan_quoted(line, i, '\''); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -715,7 +853,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if lc_is_digit(b) || (b == '.' && i + 1 < len(line) && lc_is_digit(line[i + 1])) {
 			if l := lc_scan_number(line, i, kw.digit_sep); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Number}
+					out[n] = Token{i, l, .Number, 0}
 					n += 1
 				}
 				i += l
@@ -740,8 +878,23 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			} else if pending_type {
 				kind = .Type
 			}
+			if attr_name && attr_parens == 0 {
+				// `return:` / `assembly:` is the target; the NAME comes after it.
+				k := i + l
+				if k < len(line) && line[k] == ':' && (k + 1 >= len(line) || line[k + 1] != ':') {
+					kind = .Keyword
+				} else {
+					// A dotted name (System.Obsolete) is one attribute name.
+					for k + 1 < len(line) && line[k] == '.' && lc_is_ident_start(line[k + 1]) {
+						k += 1 + lc_scan_ident(line, k + 1)
+					}
+					l = k - i
+					kind = .Type
+					attr_name = false
+				}
+			}
 			if kind != .None && n < len(out) {
-				out[n] = Token{i, l, kind}
+				out[n] = Token{i, l, kind, 0}
 				n += 1
 			}
 			pending_type = next_pending
@@ -756,8 +909,20 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 
 		if lc_is_punct(b) {
 			if n < len(out) {
-				out[n] = Token{i, 1, .Punct}
+				out[n] = Token{i, 1, .Punct, 0}
 				n += 1
+			}
+			if attr_open {
+				switch b {
+				case '(':
+					attr_parens += 1
+				case ')':
+					attr_parens = max(attr_parens - 1, 0)
+				case ',':
+					if attr_parens == 0 {attr_name = true}
+				case ']':
+					if attr_parens == 0 {attr_open, attr_name = false, false}
+				}
 			}
 			i += 1
 			pending_type = false
@@ -1204,6 +1369,7 @@ CS_KW := Keyword_Set {
 	},
 	types = {"bool", "byte", "char", "decimal", "double", "float", "int", "long", "object", "sbyte", "short", "string", "uint", "ulong", "ushort", "void", "dynamic", "nint", "nuint"},
 	type_intro    = {"class", "struct", "interface", "enum", "record"},
+	csharp        = true,
 	preproc       = true,
 	digit_sep     = '_',
 	raw_string    = .None,

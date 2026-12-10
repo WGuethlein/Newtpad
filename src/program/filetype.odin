@@ -60,8 +60,60 @@ File_Type :: enum u8 {
 	Odin,
 	Css,
 	Sql,
-	Python, // name only: no lexer fits
+	Python, // a built-in language DEFINITION (langs/python.lang), see langs.odin
 	Sass, // name only, and formatter .None (audit 05-02: the CSS formatter flattened it)
+	// Built-in language definitions (src/program/langs/*.lang, langs.odin): each a
+	// row whose lexer is its slot's trampoline, written at startup.
+	Dockerfile,
+	Makefile,
+	Registry,
+	Jsonc,
+	Diff,
+	Iis_Log,
+	Access_Log,
+	Syslog,
+	Lua,
+	Ruby,
+	Php,
+	Kotlin,
+	Swift,
+	Vue,
+	Svelte,
+	Handlebars,
+	// The user's `languages\*.lang`, one row per slot. An empty slot is a row with
+	// no name, no key and no lexer, and the picker does not list it.
+	User_00,
+	User_01,
+	User_02,
+	User_03,
+	User_04,
+	User_05,
+	User_06,
+	User_07,
+	User_08,
+	User_09,
+	User_10,
+	User_11,
+	User_12,
+	User_13,
+	User_14,
+	User_15,
+	User_16,
+	User_17,
+	User_18,
+	User_19,
+	User_20,
+	User_21,
+	User_22,
+	User_23,
+	User_24,
+	User_25,
+	User_26,
+	User_27,
+	User_28,
+	User_29,
+	User_30,
+	User_31,
 }
 
 // Why a document has the type it has. Shown nowhere directly, but it decides what
@@ -102,6 +154,10 @@ EXT_TYPES := [?]struct {
 	{".tab", .Tsv},
 	{".psv", .Psv},
 	{".json", .Json},
+	// JSON Lines: lex_json is line-local, so it is exactly right for one object
+	// per line (user-colouring spec §1.2 rank 2).
+	{".jsonl", .Json},
+	{".ndjson", .Json},
 	{".xml", .Xml},
 	{".svg", .Xml},
 	{".xaml", .Xml},
@@ -116,8 +172,6 @@ EXT_TYPES := [?]struct {
 	{".html", .Html},
 	{".htm", .Html},
 	{".xhtml", .Html},
-	{".vue", .Html},
-	{".svelte", .Html},
 	{".md", .Markdown},
 	{".markdown", .Markdown},
 	{".mkd", .Markdown},
@@ -135,9 +189,13 @@ EXT_TYPES := [?]struct {
 	{".conf", .Config},
 	{".gitignore", .Config},
 	{".sh", .Shell},
+	{".bash", .Shell},
+	{".zsh", .Shell},
 	{".bat", .Batch},
 	{".cmd", .Batch},
 	{".ps1", .PowerShell},
+	{".psm1", .PowerShell},
+	{".psd1", .PowerShell},
 	{".c", .C},
 	{".h", .C},
 	{".cpp", .Cpp},
@@ -146,7 +204,11 @@ EXT_TYPES := [?]struct {
 	{".cs", .CSharp},
 	{".java", .Java},
 	{".js", .JavaScript},
+	{".mjs", .JavaScript},
+	{".cjs", .JavaScript},
+	{".jsx", .JavaScript}, // JSX tags are not coloured (spec §1.2 rank 11)
 	{".ts", .TypeScript},
+	{".tsx", .TypeScript},
 	{".go", .Go},
 	{".rs", .Rust},
 	{".odin", .Odin},
@@ -172,7 +234,7 @@ GENERIC_EXTS := []string{"", ".txt", ".text", ".dat", ".out", ".tmp", ".bak", ".
 // resolve to no lexer: `.txt` is generic (a sniff may still colour one), and `.py`
 // has a name and no grammar that fits it (see FILE_TYPES). lexcoveragetest
 // asserts every extension in text_exts.txt has a lexer or is listed here.
-DELIBERATELY_PLAIN_EXTS := []string{".txt", ".py"}
+DELIBERATELY_PLAIN_EXTS := []string{".txt"}
 
 Ext_Strength :: enum u8 {
 	Generic,
@@ -214,6 +276,14 @@ file_type_for_path :: proc(path: string) -> (t: File_Type, strength: Ext_Strengt
 	if path == "" {return}
 	name := path
 	if s := strings.last_index_any(path, "\\/"); s >= 0 {name = path[s + 1:]}
+	// A language definition's `filenames` / `extensions` come first: a user's
+	// definition may claim a built-in extension (owner decision D2), and the
+	// built-in DATA definitions claim their own (`Dockerfile`, `.py`).
+	{
+		ext := ""
+		if dot := strings.last_index_byte(name, '.'); dot > 0 {ext = name[dot:]}
+		if lt, lok := langs_claim_path(name, ext); lok {return lt, .Known}
+	}
 	for b in BASENAME_TYPES {
 		if strings.equal_fold(name, b.name) {return b.type, .Known}
 	}
@@ -242,6 +312,7 @@ doc_type_info :: proc(doc: ^Document) -> ^Type_Info {return &FILE_TYPES[doc_file
 // The lexer for the document's type (nil when it has none), whether it carries
 // state across lines, and the resync anchor and validator. See FILE_TYPES.
 doc_lexer :: proc(doc: ^Document) -> (lexer: Lexer_Proc, stateful: bool, resync_anchor: string, resync_validate: Resync_Validate_Proc) {
+	langs_ensure()
 	info := doc_type_info(doc)
 	return info.lexer, info.stateful, info.resync_anchor, info.resync_validate
 }
@@ -253,6 +324,9 @@ Resolve_Why :: enum u8 {
 	Appended,
 	Pasted_Into_Empty,
 	Restored,
+	// The language definitions were reloaded (langs.odin): a claim or a [detect]
+	// may now say something different. Unattended, like a reload.
+	Langs_Changed,
 }
 
 // THE ONLY RESOLVER: decide the type from the precedence rule and hand it to
@@ -283,6 +357,19 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 	// 3. A known extension. Sniffing never overrules one.
 	t, strength := file_type_for_path(doc.path)
 	if doc.path != "" && strength == .Known {
+		// A log FORMAT is a kind of log: `.log` names the family, and a
+		// definition the USER wrote may say which member. A refinement, not a
+		// guess about the family, so it is recorded as Sniffed and never changes
+		// a view (logs have none). The built-in formats (IIS, access log, syslog)
+		// are NOT asked: side by side with the Log lexer they lost its level and
+		// number colours and outranked rules.txt (review round 2, HANDOFF §6dq),
+		// so they are a Set File Type choice, never a silent re-type.
+		if t == .Log && why != .Appended {
+			if lt, lok := langs_detect(doc, user_only = true); lok {
+				doc_type_set(doc, lt, .Sniffed)
+				return
+			}
+		}
 		doc_type_set(doc, t, .Extension)
 		return
 	}
@@ -296,7 +383,12 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 	r := doc_type_sniff(doc)
 	doc.type_sniff = r
 	st, decided := file_type_from_sniff(r)
-	unattended := why == .Reload || why == .Appended || why == .Path_Changed
+	// A definition's [detect] outranks the built-in sniffers (spec §1.3.8 step 5):
+	// a user who wrote a log format for their `.txt` logs means it. A content
+	// that is already a Log is refined only by the user's definitions, as `.log`
+	// is above.
+	if lt, lok := langs_detect(doc, user_only = decided && st == .Log); lok {st, decided = lt, true}
+	unattended := why == .Reload || why == .Appended || why == .Path_Changed || why == .Langs_Changed
 	if !decided {st = .Plain}
 	if unattended && prev_src == .Sniffed {
 		// 5. A look with too little to go on keeps the decision it would overturn.
@@ -574,6 +666,11 @@ Type_Memory_Entry :: struct {
 	key:  string, // type_memory_fold(identity), heap
 	path: string, // identity form, heap
 	type: File_Type,
+	// A `lang:<id>` key no loaded definition answers to (heap; "" otherwise): kept
+	// VERBATIM, so a definition that is broken for a while -- or a file not yet
+	// in the folder -- does not erase every choice made with it at the next write.
+	// It resolves again the moment the definition loads.
+	raw:  string,
 }
 
 // One store: the parsed file and the stamp it was parsed at. The product has one,
@@ -631,6 +728,7 @@ type_memory_free :: proc(list: ^[dynamic]Type_Memory_Entry) {
 	for e in list {
 		delete(e.key)
 		delete(e.path)
+		delete(e.raw)
 	}
 	clear(list)
 }
@@ -655,17 +753,20 @@ type_memory_read :: proc(path: string, out: ^[dynamic]Type_Memory_Entry) -> (new
 		if sp <= 0 || sp == len(l) - 1 {continue}
 		key, p := l[:sp], l[sp + 1:]
 		t, known := file_type_from_key(key)
-		if !known {continue}
+		keep_raw := !known && strings.has_prefix(key, "lang:")
+		if !known && !keep_raw {continue}
 		k := type_memory_fold(p, context.temp_allocator)
 		dup := false
 		for e in out {if e.key == k {dup = true}}
 		if dup || len(out) >= TYPE_MEMORY_MAX {continue}
-		append(out, Type_Memory_Entry{strings.clone(k), strings.clone(p), t})
+		append(out, Type_Memory_Entry{strings.clone(k), strings.clone(p), t, strings.clone(key) if keep_raw else ""})
 	}
 	return false
 }
 
 file_type_from_key :: proc(key: string) -> (File_Type, bool) {
+	langs_ensure()
+	if key == "" {return .Plain, false}
 	for info, t in FILE_TYPES {
 		if info.key == key {return t, true}
 	}
@@ -705,7 +806,9 @@ type_memory_lookup_in :: proc(m: ^Type_Memory, path: string) -> (File_Type, bool
 	type_memory_sync(m)
 	k := type_memory_key(path)
 	for e in m.entries {
-		if e.key == k {return e.type, true}
+		if e.key != k {continue}
+		if e.raw != "" {return file_type_from_key(e.raw)} // a definition not loaded right now
+		return e.type, true
 	}
 	return .Plain, false
 }
@@ -729,23 +832,25 @@ type_memory_set_in :: proc(m: ^Type_Memory, path: string, t: Maybe(File_Type)) -
 		if e.key == k {
 			delete(e.key)
 			delete(e.path)
+			delete(e.raw)
 			ordered_remove(&fresh, i)
 			break
 		}
 	}
 	if nt, has := t.?; has {
-		inject_at(&fresh, 0, Type_Memory_Entry{strings.clone(k), strings.clone(id), nt})
+		inject_at(&fresh, 0, Type_Memory_Entry{strings.clone(k), strings.clone(id), nt, ""})
 	}
 	for len(fresh) > TYPE_MEMORY_MAX {
 		last := pop(&fresh)
 		delete(last.key)
 		delete(last.path)
+		delete(last.raw)
 	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, TYPE_MEMORY_HEADER)
 	strings.write_byte(&b, '\n')
 	for e in fresh {
-		strings.write_string(&b, FILE_TYPES[e.type].key)
+		strings.write_string(&b, e.raw if e.raw != "" else FILE_TYPES[e.type].key)
 		strings.write_byte(&b, ' ')
 		strings.write_string(&b, e.path)
 		strings.write_byte(&b, '\n')
@@ -757,7 +862,7 @@ type_memory_set_in :: proc(m: ^Type_Memory, path: string, t: Maybe(File_Type)) -
 	// re-read our own write), and the pre-read one when it did not (so a later
 	// change by anyone else is still noticed).
 	type_memory_free(&m.entries)
-	for e in fresh {append(&m.entries, Type_Memory_Entry{strings.clone(e.key), strings.clone(e.path), e.type})}
+	for e in fresh {append(&m.entries, Type_Memory_Entry{strings.clone(e.key), strings.clone(e.path), e.type, strings.clone(e.raw) if e.raw != "" else ""})}
 	m.stamp = plat.file_stamp(file) if wrote else st
 	m.read = true
 	return wrote

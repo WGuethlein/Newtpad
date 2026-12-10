@@ -10880,6 +10880,412 @@ all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages 
   - the external-link icon
   - `1)` markers render as `1.` in Obsidian
 
+## 6dq. Language definitions: one `.lang` file per language (2026-12-09, v0.102.0, branch `feat/lang-definitions`)
+
+"Linting" in the owner's request means **colouring**. Newtpad now colours a language from a
+declarative definition. A definition is either a built-in embedded from `src/program/langs/*.lang`
+or a user file in `<session root>\languages\` (honours `NEWTPAD_SESSION_DIR`). The first wave of
+built-ins is in that format. Three hand lexers (PowerShell, cmd, C#) learned their languages'
+real shapes. The user reference is `docs/languages.md`. The design spec is
+`docs/superpowers/specs/2026-12-09-user-colouring-design.md` (§1).
+
+### The format, and why
+
+The three audit proposals were:
+
+1. TextMate/Sublime grammars, which means regex;
+2. a Lua-ish scripting hook;
+3. a declarative table.
+
+Owner decisions picked the third: **a strict TOML subset**, so the file colours as TOML in
+Newtpad itself.
+
+- **Inert data only.** The file holds keys, strings, integers, bools and string arrays. It has
+  no includes, paths, commands or inline tables. It cannot read or run anything.
+- **All or nothing.** Any error rejects the whole file, and the last good version stays in use.
+  The notice reads `[name.lang:LINE: msg -- not applied; its last good version stays in use]`.
+  A half-loaded grammar would mis-colour a file with nothing to say why.
+- **Warnings still load.** Unknown keys and tables, and `[[sample]]` mismatches, are warnings.
+- **Roles, never RGB.** Only the 24 foreground roles in `LANG_FG_ROLES` are allowed. Fill roles
+  are refused by name.
+- **Claims and replacement.** A user file may claim any extension, including built-in ones like
+  `.log`, and replaces a built-in by `id`. `rules.txt` is unchanged.
+- **Self-test.** `[[sample]]` golden spans run on every load. Every built-in ships with some, and
+  `langtest` holds them.
+
+### Why no regex
+
+`core:text/regex` renumbers captures when a group does not take part, and `roles = [...]` is
+keyed by group number. It is also a Pike VM, and its semantics are block-scoped. These patterns
+run per visible row, per rule, on the frame path.
+
+`lang_pat.odin` is instead a ~700-line possessive PEG:
+
+- no backtracking: quantifiers never give back, and `|` is ordered choice;
+- each attempt is linear in the line;
+- groups are fixed by `(` position, and a group in an abandoned branch is cleared;
+- caps of 200 bytes, 128 nodes, 9 groups and depth 4.
+
+The authoring cost is documented: `\w+x` never matches, and `(m|ms)\b` fails on `30ms`.
+
+### The bounded-resync state model
+
+`Lex_State` stays one byte:
+
+- the low 4 bits are the multiline region number (1..15);
+- the high 4 bits are the nesting depth minus 1.
+
+**Matches never change state.** A match is cut before any comment marker or region `begin`, and
+group spans are clamped to the match. So the state depends only on the structural scan: not on
+the rules, the step budget, or the size of `out`. The tests run with a budget of 0 and with
+`out` empty to prove it.
+
+Resync uses a **single anchor**: the common `end` of the multiline regions. `resync_reject_all`
+is set when any of these holds:
+
+- a region toggles (`begin == end`, like Python's `"""`);
+- a region nests;
+- the multiline regions have more than one distinct end.
+
+The validator then refuses every candidate. *Round 2 changed what happens next, and round 3
+narrowed it:* for these definitions only, a window that cannot be resolved (`cap_hit`) does not
+guess `.Normal` while an index is building or owed -- the rows are drawn uncoloured until it lands,
+then repainted. Everywhere else a cap hit colours from `.Normal`, as on `main` (see "Round 3"
+below).
+
+### The budget
+
+`LANG_ROW_STEPS :: 2048` pattern steps per line, shared by all `[[match]]` rules. When the budget
+runs out:
+
+- the rest of the line gets no match spans (it is never coloured by a guess);
+- the structure scan still runs;
+- `budget_hits` and `hot_rule` feed one notice naming `file:line` (`langs_frame`).
+
+The value was measured rather than guessed. A step costs ~6.6 ns. The first value, 8192, cost
+2.8 ms per 60-row frame on an adversarial line without ever hitting the budget, and `langperftest`
+failed on it. 2048 measures **849 µs** worst-case for a 60-row frame (gate 1000). A realistic
+Python frame is **24 µs** (gate 200). *Round 2:* that number bounded the rules, not the frame --
+see below; every loop is now charged and the worst frame is **925 µs**.
+
+### Built-ins: data vs hand lexers
+
+**Data (17):**
+
+- python, dockerfile, makefile, reg
+- jsonc, diff
+- iis-log, access-log, syslog
+- lua, ruby, php, kotlin, swift
+- vue, svelte, handlebars
+
+**Aliased onto existing hand lexers:**
+
+- JSON Lines (`.jsonl`, `.ndjson`) uses the JSON lexer.
+- JSX/TSX use the JS/TS lexers.
+- `.bash`/`.zsh` use the shell lexer, and `.psm1`/`.psd1` the PowerShell lexer.
+
+**Stay hand lexers:** C/C++/C#/Java/JS/TS/Go/Rust/CSS/SQL/shell/PowerShell/cmd/JSON/XML/YAML/TOML/INI/markdown/log.
+
+Recorded limits per built-in:
+
+- **jsonc:** keys colour as strings.
+- **lua:** only level-0 long brackets.
+- **ruby:** no heredocs, `%w` or regex literals.
+- **php:** PHP only, no HTML.
+- **vue/svelte:** the `<script>`/`<style>` bodies are not lexed, and an apostrophe in text opens
+  a one-line string.
+- **handlebars:** the HTML is not lexed.
+- **JSX:** tags are not coloured.
+
+### Hand-lexer improvements
+
+The goldens are in `lang_handlex_test.odin`.
+
+- **PowerShell:**
+  - Verb-Noun cmdlets become `.Function`.
+  - `-Name` parameters become `.Param` (after whitespace, `(` or `{`).
+  - Scoped variables like `$env:X` are recognised.
+  - Aliases are coloured only in command position.
+  - Backtick escapes and the doubled `""` replace the backslash approximation, which closed
+    `"C:\temp\"` late.
+  - `@"`/`@'` here-strings are line state: they open only at end of line and close only at
+    column 0.
+  - `<# #>` block comments are handled.
+- **cmd:**
+  - Built-in commands are coloured in command position.
+  - `REM` and `::` comments are recognised.
+  - `:labels` are recognised.
+  - `/switches` are coloured, but only after whitespace.
+  - `%VAR%`, `%~dp0`, `%%i`, `%%~nxf` and `!delayed!` variables are recognised.
+  - Echo text stays text.
+- **C#:**
+  - Verbatim `@""`, interpolated `$""`/`$@""` (holes may nest strings) and raw `"""` strings are
+    recognised. These are same-line only.
+  - Attributes at line start are handled, including dotted names, `return:`/`assembly:` targets
+    and comma lists.
+  - `@identifier` is recognised.
+  - `#region` labels are coloured as comments.
+  - Contextual keywords were already in `CS_KW`.
+
+There are two new `Token_Kind`s:
+
+- `.Function` borrows `Syn_Xml_Attr`;
+- `.Param` borrows `Syn_Punct`.
+
+`Token` gained a `role: u8` for `.Lang` tokens. `token_role(tok)` is the one token→role mapping,
+used by the editor rows and by markdown.
+
+### Wiring (for review)
+
+- **Slots:** 49 slots, 17 built-in and 32 user (`File_Type.User_00..31`), each with fixed
+  trampolines.
+- **Reload:** stops every lang-typed document's lex index, swaps the definitions, bumps
+  `g_lang_gen` (markdown's theme hash includes it), restarts the indexes, and re-resolves types
+  with `.Langs_Changed`.
+- **Detection:** `file_type_for_path` asks `langs_claim_path` first. `[detect]` (shebang /
+  `first_line` / `sample_line`) runs in the sniff path and refines `.log`.
+- **Remembered choices:** unknown `lang:` keys survive in the type memory, so a removed file's
+  choice comes back with it.
+- **Command:** **Open Languages Folder**, which seeds `example.lang`.
+- **`main.odin` hunks (3):**
+  1. `langs_startup(&app); defer langs_destroy()` after the rules load;
+  2. `langs_reload_if_active(&app, d.path)` in the watcher, beside `rules_reload_if_active`;
+  3. `langs_frame(&app)` after `update_poll`.
+- **Files touched outside the brief's list:**
+  - `palette.odin`: `pick_type_score` made public; empty-name rows skipped; search matches
+    definition extensions.
+  - `markdown.odin`: fences and `token_role`.
+  - A mechanical `Token{a, b, .K}` → `Token{a, b, .K, 0}` change in lex_config, lex_delimited,
+    lex_json, lex_log, lex_markdown, lex_xml and lex_yaml.
+
+### Tests, sabotages, numbers
+
+Every sabotage below was reverted afterwards, and each FAIL was recorded first.
+
+| Guard | Sabotage | FAIL lines |
+|---|---|---|
+| budget | `LANG_ROW_STEPS :: 1 << 30` | `the adversarial line stops at the budget (7040 steps of 1073741824)`; `...a 60-row frame of it costs 2720 us (gate 1000 us)`; `...the hits are counted for the notice (0)`; base `test_lang_budget: the hit is counted` |
+| matches never hide structure | skip the structural cut | `test_lang_match_never_hides_structure: the comment opens even…`; `test_lang_fuzz_small: 84 fuzz failures` |
+| `^` only at column 0 | matcher ignores `anchored` | `test_pat_semantics: ^ never matches mid-line` |
+| CRLF | drop the `\r` strip | `CRLF lexes like LF: "let a = \"x…` (×3) |
+| scan past `out` | stop when `out` is full | `test_lang_engine_invariants: state with no out matches state…` (×3) |
+| toggle / nest anchors | trust a lone toggle; trust a lone nest | `a lone toggle (begin == end) trusts no anchor…`; `a lone nesting region trusts no anchor…` |
+| abandoned groups cleared | drop the clear | `an abandoned branch's group is unset ([[0, …` |
+| group clamp | drop the clamp and the empty skip | `test_lang_fuzz_small: 145 fuzz failures` |
+| fill roles refused | no fill check | `want line 5 "background role", got line 5 "unknown…` |
+| `g_lang_gen` in the md hash | `h = h` | `a reload rebuilds the fence's block (0)` |
+| unknown `lang:` kept | `keep_raw := false` | `an unknown lang: entry survives another write (…)` |
+| last good version kept | drop it on a failure | `...and its last good version stays loaded` |
+| index restart on reload | skip it | `the index was restarted and finished`; `...against the NEW definition: no comment on line 2 now` |
+| PS escapes | backslash escape back on | `lang_handlex_test: "if ($count -gt 0 …` golden mismatches |
+| C# verbatim strings | skip `lc_scan_cs_string` | `"var path = @\"C:\\temp\\\"; …"` golden mismatches |
+| docs examples | a wrong `expect` | `docs example 1:37: sample: "CR-1190" is drawn as Syn_Number, expected Syn_String` |
+
+Two sabotages caught nothing, and the reason was understood each time:
+
+- Moving the engine's `^` mask is redundant with the matcher's own check, which is what the
+  `^` row above sabotages.
+- `max`/`min` in place of `clamp` was equivalent while the empty-span skip stayed. Removing the
+  skip too is the group-clamp row above.
+
+**Fuzz:** 10,000 definitions × 20 lines with 0 failures, in 2.3 s (`langfuzztest`, seed
+`0x6c616e67`). Its first run found the group-clamp bug: a group span painted over a following
+line comment.
+
+**Before / after** (main at 7321932 → this branch):
+
+| Mode | Before | After |
+|---|---|---|
+| `highlighttest` | 15 ok | 15 ok |
+| `lexstatetest` | 10 ok | 10 ok |
+| `lexcoveragetest` | 36 ok | 36 ok |
+| `filetypeseamtest` | 251 ok | 251 ok |
+| `scrollperftest 128` (uncapped scan / +1 scroll) | 249 / 1.43 ms | 239 / 1.42 ms |
+| `colperftest 128` (uncapped scan / first call) | 269 / 1.81 ms | 257 / 1.83 ms |
+
+**Release exe:** 1,642,496 bytes on main (v0.100.0), **1,820,160** here (+174 KB, 1.74 MB),
+inside the 2–3 MB target. The 17 embedded sources plus the engine account for it.
+
+**Live** (driver, hidden, namespace `lang`):
+
+- Python, PowerShell, cmd and C# samples were shown, plus a user `shiplog.lang` for an invented
+  log format.
+- That definition was edited and saved from inside Newtpad. `DELAYED` turned from Warning to
+  Danger at once, with the notice `[LANGUAGES RELOADED - 1 user definition]`.
+- A broken save showed the file:line error and kept the old colours.
+
+### What went wrong
+
+- **The budget was a guess at first (8192).** It was the perf mode, not review, that showed it
+  never bit and cost 2.8 ms a frame. Its constant now says it was measured.
+- **The fuzz generator's first version produced 22% parseable definitions**, so it fuzzed the
+  parser's error paths rather than the engine. It now builds well-formed patterns, with 1-in-5
+  "atom soup", and fails if fewer than a quarter parse.
+- **`PAT_MAX_NODES` was 64**, and real built-ins (Kotlin, Swift) needed more. It is now 128, the
+  i8-link limit.
+- **The reload notice said "this language was not loaded"** when the last good version was in
+  fact kept. The first live save of a broken file showed it, and the wording is fixed.
+- **`lexcoveragetest` and `palettetest` encoded the old world.** The first assumed every
+  extension resolves through `file_type_for_ext`; the second assumed every `File_Type` is a picker
+  row. The sweep caught both. They now resolve through `file_type_for_path` and count only named
+  types.
+- **`tablesorttest`'s "2 keys under 1.80× one key"** went red once in the sweep (1.80×), while a
+  sabotage build ran beside it. Alone it measured 1.63× and then 1.79×. That gate is at the noise
+  floor and is not this branch's code.
+
+### Review round 2 (2026-12-10)
+
+Five findings, all real except half of one.
+
+1. **The budget did not bound the frame.** It charged `[[match]]` attempts only; the region-begin
+   re-checks, the comment scan, keyword lookups and numbers were free. The reviewer's 8 KB row
+   (16 near-miss begins + `a{1,255}`) cost **9.3 ms** a frame. `lex_lang` is now two passes: a
+   skeleton walk (shift-and over all region begins and comment markers, 64 positions per block,
+   bit-scan run skipping) decides structure, and `lx_colour` colours each gap between structural
+   events, charging matches, keywords (4) and numbers (2). Worst 60-row frame of four adversarial
+   8 KB shapes, `-o:speed`: **925 µs** (operator near misses); the reviewer's is 306 µs. Gate
+   1000 µs, debug gate 12 ms (measured debug multiplier 8-10x). The fuzzer makes every 8th
+   definition adversarial on 8 KB lines and bounds each row's time. Budget out now leaves the
+   *whole rest* of the row uncoloured and sets `lang_last_budget_hit`.
+   Sabotage (an uncharged re-check of every begin after each match): `FAIL near-miss begins +
+   a{1,255}: a 60-row frame of 8 KB rows costs 80759 us (gate 12000 us, debug build)` and the fuzzer
+   `FAIL a 8192-byte row took 1306200 ns (bound 898720 ns, 2048 steps)`. Removing the keyword and
+   number charges: `FAIL a keyword and a number every two bytes: ... 13983 us (gate 12000 us)`.
+2. **Huge-file resync guessed for toggle/nest definitions.** When the 64 KB lookback cannot
+   resolve the state (`cap_hit`), the rows are now drawn **uncoloured** (`hl_rows_unknown`) until
+   the background lex index covers them, then repainted (`lex_index_pending` keeps the frame loop
+   polling). ~~The hand lexers keep their resync but stop guessing the same way: XML/HTML, Markdown,
+   YAML, PowerShell, C-family, CSS, SQL.~~ **Wrong, and reverted in round 3:** applied to the hand
+   lexers, with an index that was never rebuilt after an edit, one keystroke in a 150 KB C# or
+   PowerShell file greyed out every row past 64 KB with no block comment in reach, until the file
+   was reopened. Sabotage (lex anyway): `FAIL no index yet: 12 rows drawn, 28 syntax spans on them
+   -- none, not a guess`. The markdown preview's fence check (`markdown.odin`) still treats unknown
+   as Normal.
+3. **`diff.lang` claimed notes.** `[detect]` gained `confirm_line`, a second signal on another of
+   the first 32 non-blank lines: Diff needs `+++ ` or `@@ -N`; IIS a second `#Directive:`; Registry
+   a `[HK...` key; Dockerfile a second instruction. Syslog and access-log now require a month
+   name, and access-log an IP address. `filetypeseamtest` has the three diffs (unified, `diff
+   --git`, svn `Index:`) plus one negative per built-in rule; the old rules fail six of them
+   (`FAIL dashes.txt -> Diff (must not be Diff)`, `diary.txt -> Syslog`, `chat.txt -> Access Log`,
+   `changelog.txt -> IIS Log`, `regnote.txt -> Registry`, `letter.txt -> Dockerfile`).
+4. **Detection cost and log re-typing.** (a) One `LANG_DETECT_STEPS` budget shared by every
+   definition per resolve: 32 pathological definitions ahead of the built-ins over a 64 KB head
+   cost **79 µs** (`-o:speed`), 503 µs debug; per-definition budgets cost 18.4 ms debug
+   (`FAIL detect: the worst resolve costs 18447 us`). (b) Was already true, half the finding:
+   an append re-sniffs nothing decided. Now proved: `tail.log`/`tail.txt` -- 1 detect pass on
+   open, 0 over 20 appends; letting `.log` re-detect on append gives `FAIL tail.log: ... 20 appends
+   ran it 20 times`. (c) Screenshots of syslog, access and IIS samples under v0.100.0's `Log` and
+   under the definitions: Syslog lost INFO/DEBUG level colours, numbers and strings; all three
+   outranked `rules.txt` (POST, favicon, sshd went to the definition's colour). **Decision: the
+   built-in log formats never re-type a `.log` or a log-shaped `.txt`;** only the user's own
+   definitions may. They are a Set File Type choice (rules.txt still applies on top -- checked
+   live with Syslog picked). `auth.log`/`kern.log`/`daemon.log`/`access.log` are no longer claimed
+   by name, and the seeded `example.lang`'s `[detect]` ships commented out (it matched every
+   ISO-timestamped log). Sabotage: `FAIL w3c.log -> IIS Log want Log` and the same for syslog and
+   access.
+5. **NITs.** `.lang` files are stat'ed before reading; `name` refuses control bytes and invalid
+   UTF-8; PowerShell colours a hyphenated bareword as a cmdlet only in command position (now also
+   after `=` and a closing `#>`) with an approved verb or a following `-Parameter` (`npm run
+   build-prod`, `yyyy-MM-dd` in `$()` stay plain); cmd echo text honours quotes; Vue/Svelte take
+   `'...'` as a match, so prose apostrophes colour nothing; the docs list five value kinds, say
+   `[levels]` is case-insensitive, and define `\w` (ASCII word bytes plus every non-ASCII byte,
+   never `word_chars`), `\s` (space, tab, CR, VT, FF) and `\b` (the definition's word set).
+
+**Version and merge.** Local `main` moved during the round: it is at `9f80f05` (Obsidian parity
+batch 1, **v0.101.0**), so `0.102.0` here is already the next free number. *Round 3 rebased the
+branch onto `9f80f05`* and resolved the three conflicts there: `version.odin` (0.102.0),
+`HANDOFF.md` (§6dr, then §6dq), and `md_layout_build` in `markdown.odin`, where main added a
+`cset` argument and this branch replaced `highlight_kind_role(tk.kind)` -- the resolution is
+`g_theme[token_role(tk)], px, cset`. Every commit passes `odin check` after the rebase. The
+Obsidian parity suite (namespace `obslang`) passes on the rebased branch: 31 fixtures, 107 ledger
+rows before and after, 0 new, 0 fixed-but-ledgered -- the Python fence colouring moved no
+`b3-code` row, so the ledger was not rewritten. **Round-3 sweep** (`-Parity`, rebased HEAD): 138
+modes, 1 red -- `tablesorttest`, whose sweep row read 42 failures while the log beside it showed
+only the 1.80x timing gate (the default `%TEMP%\newtpad-sweep` is shared with any other worktree
+sweeping at the time). Alone it ran green, green, then red on that gate alone (1.79x, 1.65x,
+1.95x). **Release exe:** 1,846,784 bytes (+11 KB on round 2).
+
+**Release exe after round 2:** 1,835,520 bytes (+15 KB on round 1). **Sweep:** 136 modes, 0 red.
+
+### Round 3 (2026-12-10): the uncoloured-rows regression, and the index rebuild
+
+**What round 2 broke.** Finding 2's fix (24bf963) was applied, on an over-broad instruction, to
+every stateful lexer, while the lex index was never rebuilt after an edit. Open a 150 KB C# or
+PowerShell file, type one character, and every row past the first 64 KB with no `*/` / `#>` in
+reach drew with no syntax colour until the file was reopened. On `main` those rows coloured from
+`.Normal`, which is right for almost all code.
+
+**1. The hand lexers are back to `main`.** `doc_lex_state_known` (lex_index.odin) reports "unknown"
+in one case only: a cap hit, for a `.lang` definition with `resync_reject_all`
+(`lex_resync_untrusted`), while `lex_index_pending` -- an index building or owed. Every other cap
+hit colours from `.Normal`: the hand lexers, definitions with a validated anchor, and a toggle
+definition in a file no index will ever cover (mapped, or >= `FILE_MMAP_THRESHOLD`, 16 MB --
+there "uncoloured until the index lands" would mean forever, so it takes `main`'s guess and its
+documented failure mode).
+
+**2. The index is rebuilt after edits.** Not a structural problem: the piece tree's add arena is
+chunked precisely so a `pt_view` survives edits (§ Buffer), and the find worker already lives on
+one. `lex_index_frame(doc, now)` runs once per frame for the active document after `find_merge`:
+when `lex_index_rebuild_wanted` (stateful lexer, not mapped, under 16 MB, no index built or
+building for this revision and lexer), it waits until the revision has been unchanged for
+`LEX_REBUILD_DEBOUNCE_MS` (300) and then `lex_index_rebuild_start` takes a `pt_view`, and a worker
+copies it into private memory (peak extra = the document's size, freed when the scan ends) and
+runs the same line loop as the first build. A newer edit sets the old worker's cancel flag at
+once; the next start joins it. `lex_index_stop` destroys the view after the join, and `doc_close`
+already stops the index before `pt_destroy`. `lex_index_pending` now includes "owed", so main's
+loop polls at 200 ms until the rebuild lands. Two adjacent fixes: `lex_index_start` refuses an
+edited buffer (it would lex `original` and stamp the current revision -- reachable through
+`app_activate` on a restored tab with unsaved edits), and the rebuild covers that case instead.
+
+**Tests** (`lexstatetest`): a 240 KB C# and PowerShell file, indexed, edited once at byte 0, drawn
+at 160 KB with the resync asserted to cap: every row's spans equal a second, unedited, indexed
+document's at the same offset (12 rows, 132 and 60 spans). A 216 KB Python file with a 200 KB
+docstring: twenty keystrokes 10 ms apart above it and twenty inside it, a frame after each --
+every frame draws no syntax span past the window and none from the inverted state, no rebuild
+starts during the burst, none 100 ms after, exactly one at 350 ms, and the frame after it lands
+is coloured right with no unknown row. `langtest`'s round-2 case now asserts the unknown is owed.
+
+| Sabotage | FAIL lines |
+|---|---|
+| the blanket rule back (`if cap_hit {return state, false}`) | `FAIL big.cs: an edited file past 64 KB with no block comment in reach draws main's colours (12 rows differ of 12)`, same for `big.ps1`, and `...no row is unknown after the edit (12)` |
+| "owed" not pending | `FAIL edit outside, keystroke 1: no row is coloured from the inverted state (11)`; `...12 rows drawn, 28 syntax spans on them -- none, not a guess` |
+| no debounce (rebuild on first sight of a revision) | `FAIL edit outside: 20 keystrokes 10 ms apart started no rebuild (20)` |
+| no rebuild | `FAIL edit outside: 350 ms after it, exactly one rebuild started (0)`; `FAIL edit outside: no row is unknown after the rebuild (12)` |
+
+`scrollperftest 128`: +1 scroll 1.47 ms; `colperftest 128`: first call 1.83 ms -- unchanged.
+
+### The Plugins amendment (to apply to CLAUDE.md; not applied here)
+
+Replace the Plugins row with:
+
+> | Plugins | Post-V1 only; **narrow C-ABI** (formatters + viewers), worker threads, timeouts, never generic scripting. *Amended 2026-12-09 (HANDOFF §6dq):* **colouring is not a plugin.** A language is added by a declarative `languages\*.lang` file (strict TOML subset, possessive no-backtracking patterns, theme roles only; docs/languages.md). It is inert data, not code: it cannot read, run or allocate past fixed caps, a per-row step budget bounds its cost on the frame path, and a file with any error is rejected whole while its last good version stays in use. Built-ins ship in the same format, embedded. This does not open the door to scripting: anything a `.lang` file cannot express stays a hand lexer in `base`. |
+
+### Owed
+
+- **The rest of the wave** (candidates, not yet demand-checked): Perl, R, Dart, Elixir, Haskell, Scala, Zig, Nim, HCL/Terraform,
+  GraphQL, Protobuf, CMake, Nix, AsciiDoc/RST, LaTeX, Apache/nginx config, W3C extended logs
+  beyond IIS, and Windows Event exports.
+- **Mixed-language templates:** HTML with embedded `<script>`/`<style>`, PHP inside HTML, the
+  bodies of Vue and Svelte, and Handlebars' HTML. This needs a region that hands off to another
+  lexer and a state encoding with room for it.
+- **Deferred token roles:** `Function` and `Param` borrow `Syn_Xml_Attr` and `Syn_Punct`. Real
+  `Syn_Function` / `Syn_Param` theme roles need a theme-format change and ui-spec §17 work.
+- **Same-line-only constructs:**
+  - C# multi-line verbatim and raw strings;
+  - Ruby heredocs;
+  - PowerShell here-strings inside an expression.
+- **Resync for toggle and nest definitions:** needs a two-anchor or parity scheme.
+- **Rebuild granularity:** the round-3 rebuild re-lexes the whole document (< 16 MB) once per
+  pause in typing, and copies it once on the worker to do so. That is cheap at the sizes it runs
+  at; an incremental rebuild from the edit point is the next step if a measurement asks for one.
+- **Only the active document is ticked.** A toggle definition's rows in a document that is drawn
+  but not active would stay uncoloured until it becomes active -- moot while only the active
+  document's text is drawn, but a two-document split would need `lex_index_frame` per pane.
+- **Watcher reload:** happens only for `.lang` files open in a tab. An edit in another editor to a
+  file that is not open applies at the next start.
+- **Picker search:** "Set File Type" searches extensions only for definitions. Hand-lexer rows
+  search by name.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -10966,6 +11372,17 @@ all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages 
     (name × content × constructor × source), the sniff corpus, the resolve events, and a source guard
     that nothing outside `filetype.odin` reads an extension; `typememtest` — the remembered-choice
     store. Both one-argument and need `NEWTPAD_SESSION_DIR`.
+  - Language definitions (§6dq): `langtest` — every built-in `.lang` loads clean, and its
+    `[[sample]]` golden spans, extensions, file names, fences and picker row all hold. It also
+    covers the user folder under `NEWTPAD_SESSION_DIR`: a claim over `.log`, a broken file named
+    by file:line with its last good version kept, replacement by id, the 32-file cap, unknown
+    `lang:` keys kept, a reload that restarts the lex index and rebuilds markdown fences, and
+    docs/languages.md's two worked examples. `langfuzztest` — 10,000 generated definitions × 20
+    lines (no bad token, no budget overrun, state independent of `out` and of the budget, ~2.5 s).
+    `langperftest` — a Python frame (gate 200 µs) and an adversarial rule held to
+    `LANG_ROW_STEPS` (a 60-row frame within 1000 µs). All three are one-argument and need
+    `NEWTPAD_SESSION_DIR`. Engine-level goldens and the hand-lexer goldens are in
+    `odin test src\base` (`lang_test.odin` and `lang_handlex_test.odin`).
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
     `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a

@@ -1,0 +1,86 @@
+# Python -- a built-in language definition (docs/languages.md).
+#
+# What it does not do: f-string {expressions} are coloured as string, not code
+# (a region cannot hold code); a decorator's arguments are not coloured.
+format = 1
+id = "python"
+name = "Python"
+
+[files]
+extensions = [".py", ".pyw", ".pyi"]
+filenames = ["SConstruct", "SConscript"]
+fence = ["python", "py", "python3"]
+
+[detect]
+shebang = ["python", "python3", "python2", "pypy", "pypy3"]
+
+[syntax]
+line_comment = ["#"]
+number_separator = "_"
+operators = "+-*/%=<>!&|^~@:"
+punctuation = "()[]{},;."
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case"]
+
+[[keywords]]
+role = "Syn_Number"
+words = ["True", "False", "None"]
+
+[[keywords]]
+role = "Syn_Type"
+words = ["self", "cls", "int", "float", "str", "bytes", "bool", "list", "dict", "set", "tuple", "object", "type", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError", "OSError", "StopIteration", "NotImplemented", "Ellipsis"]
+
+# Triple-quoted first: the longest begin wins, so """ is never read as "" + ".
+[[region]]
+role = "Syn_String"
+begin = '"""'
+end = '"""'
+escape = '\'
+multiline = true
+prefix = "rRbBuUfF"
+
+[[region]]
+role = "Syn_String"
+begin = "'''"
+end = "'''"
+escape = '\'
+multiline = true
+prefix = "rRbBuUfF"
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+prefix = "rRbBuUfF"
+
+[[region]]
+role = "Syn_String"
+begin = "'"
+end = "'"
+escape = '\'
+prefix = "rRbBuUfF"
+
+# Decorators.
+[[match]]
+pattern = '@[\w.]+'
+role = "Syn_Xml_Attr"
+
+# The name after def / class.
+[[match]]
+pattern = '(def|class)\s+(\w+)'
+roles = ["", "Syn_Keyword", "Syn_Type"]
+
+[[sample]]
+line = '@dataclass'
+expect = ["@dataclass=Syn_Xml_Attr"]
+
+[[sample]]
+line = 'def greet(name: str) -> None:  # say hi'
+expect = ["def=Syn_Keyword", "greet=Syn_Type", "str=Syn_Type", "None=Syn_Number", "# say hi=Syn_Comment"]
+
+[[sample]]
+line = 'x = rb"\x00" + 1_000 if y else f"{z}"'
+expect = ['rb"\x00"=Syn_String', "1_000=Syn_Number", "if=Syn_Keyword", 'f"{z}"=Syn_String']

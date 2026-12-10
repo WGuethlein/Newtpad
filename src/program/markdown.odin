@@ -1978,6 +1978,10 @@ Md_Metrics :: struct {
 @(private = "file")
 md_theme_gen :: proc() -> u64 {
 	h := u64(0xcbf29ce484222325) // FNV-1a
+	// The language definitions are part of what a fence's colours were baked
+	// from: a reload keeps every fence lexer's POINTER and changes what it does
+	// (langs.odin), so it must change this key too.
+	h = (h ~ g_lang_gen) * 0x100000001b3
 	for role in g_theme {
 		for c in role {
 			h = (h ~ u64(transmute(u32)c)) * 0x100000001b3
@@ -2299,6 +2303,9 @@ md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	if tag == "" {return nil}
 	// Only the first word: ```js title="x" is a real thing people write.
 	if sp := strings.index_byte(tag, ' '); sp > 0 {tag = tag[:sp]}
+	// A language definition's `fence` names first (```python, ```dockerfile, a
+	// user's own): same producer as the file rows, so a fence and a file agree.
+	if lx := langs_fence_lexer(tag); lx != nil {return lx}
 	// A handful of names that are not their own extension. Everything else is
 	// tried as one directly, which covers c, cs, cpp, json, xml, yaml, toml, ini,
 	// sh, bat, md and any lexer added later.
@@ -4128,7 +4135,7 @@ md_layout_build :: proc(
 			tk := toks[i]
 			if tk.start > cut {emit(&sb, &draft, e.src[cut:tk.start], base_col, px, cset)}
 			hi := min(tk.start + tk.len, len(e.src))
-			if hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[highlight_kind_role(tk.kind)], px, cset)}
+			if hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[token_role(tk)], px, cset)}
 			cut = hi
 		}
 		if cut < len(e.src) {emit(&sb, &draft, e.src[cut:], base_col, px, cset)}

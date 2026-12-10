@@ -243,9 +243,17 @@ palette_pick_evidence :: proc(r: base.Sniff_Result) -> string {
 
 // A File Type row's score: the better of its name and its extensions, so `yml`
 // finds YAML and `semi` finds CSV (semicolon).
-@(private = "file")
 pick_type_score :: proc(pat: string, t: File_Type) -> (best: int, ok: bool) {
+	// An empty language slot (langs.odin) is not a type: fuzzy_score("", "")
+	// would otherwise list it as a blank row.
+	if FILE_TYPES[t].name == "" {return 0, false}
 	best, ok = fuzzy_score(pat, FILE_TYPES[t].name)
+	// A language definition's own extensions find it too ("py" -> Python).
+	if k := lang_slot_of(t); k >= 0 && g_langs[k].loaded {
+		for e in g_langs[k].def.extensions {
+			if s, eok := fuzzy_score(pat, e[1:]); eok && (!ok || s > best) {best, ok = s, true}
+		}
+	}
 	for e in EXT_TYPES {
 		if e.type != t {continue}
 		ext := e.ext[1:] if len(e.ext) > 1 && e.ext[0] == '.' else e.ext

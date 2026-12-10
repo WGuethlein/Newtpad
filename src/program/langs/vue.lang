@@ -1,0 +1,69 @@
+# Vue single-file component -- a built-in language definition.
+#
+# THE LIMIT, recorded honestly: a .vue file is three languages (an HTML
+# template, a <script>, a <style>), and a definition is one. This colours the
+# markup -- tags, attributes, directives (v-if, :prop, @event, #slot), {{ }}
+# interpolation and comments -- and the strings and keywords that are common to
+# the script; it does NOT lex the <script> block as JavaScript or the <style>
+# block as CSS. Mixed-language files are owed work (HANDOFF §6dq).
+format = 1
+id = "vue"
+name = "Vue"
+
+[files]
+extensions = [".vue"]
+fence = ["vue"]
+
+[syntax]
+word_chars = "_-"
+numbers = false
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["import", "export", "default", "from", "const", "let", "var", "function", "return", "if", "else", "for", "of", "in", "new", "this", "async", "await", "true", "false", "null", "undefined", "defineProps", "defineEmits", "ref", "computed", "watch", "reactive"]
+
+[[region]]
+role = "Syn_Comment"
+begin = "<!--"
+end = "-->"
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+
+# A '...' string is a MATCH, not a region: an apostrophe inside a word
+# (don't, it's) is prose in the template, so a word that contains one is
+# taken whole first, and a quote with no partner on its line colours nothing.
+[[match]]
+pattern = "\\a+'\\a+"
+role = "Text_Primary"
+
+[[match]]
+pattern = "'([^'\\\\]|\\\\.)*'"
+role = "Syn_String"
+
+[[match]]
+pattern = '\{\{[^}]*\}\}'
+role = "Syn_Type"
+
+[[match]]
+pattern = '</?[\w-]+|/?>'
+role = "Syn_Xml_Tag"
+
+[[match]]
+pattern = '(v-[\w-]+|[:@#][\w.-]+)(:[\w-]+)?(\.[\w.]+)?='
+role = "Syn_Keyword"
+
+[[match]]
+pattern = '[\w-]+='
+role = "Syn_Xml_Attr"
+
+[[sample]]
+line = '<button v-if="ok" :disabled="busy" @click.prevent="save">{{ label }}</button>'
+expect = ["<button=Syn_Xml_Tag", "v-if==Syn_Keyword", ":disabled==Syn_Keyword", '"busy"=Syn_String', "@click.prevent==Syn_Keyword", "{{ label }}=Syn_Type", "</button=Syn_Xml_Tag"]
+
+[[sample]]
+line = '<script setup lang="ts">'
+expect = ["<script=Syn_Xml_Tag", "lang==Syn_Xml_Attr"]

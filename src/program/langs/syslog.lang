@@ -1,0 +1,38 @@
+# syslog (RFC 3164 "BSD" lines, as /var/log/syslog and journalctl write them)
+# -- a built-in language definition.
+format = 1
+id = "syslog"
+name = "Syslog"
+
+[files]
+# Not auth.log, kern.log or daemon.log: a .log file is the built-in Log type,
+# whose level and number colours this definition lacks -- Set File Type picks it.
+filenames = ["syslog", "messages"]
+fence = ["syslog"]
+
+[detect]
+# A month name, not any capitalised three-letter word: `Mon 14 09:00:00` is a diary.
+sample_line = '^(<\d+>)?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d\d:\d\d:\d\d \S+ [\w./-]+(\[\d+\])?:'
+min_matches = 2
+
+[syntax]
+numbers = false
+
+# Mmm dd hh:mm:ss host program[pid]:
+[[match]]
+pattern = '^(<\d+>)?(\u\l\l [ \d]\d \d\d:\d\d:\d\d) (\S+) ([\w./-]+)(\[\d+\])?:'
+roles = ["", "Text_Muted", "Text_Muted", "Syn_Type", "Syn_Keyword", "Text_Muted"]
+
+[[match]]
+pattern = '\b(error|failed|failure|fatal|panic|denied|refused|segfault)\b'
+role = "Danger"
+case = "insensitive"
+
+[[match]]
+pattern = '\b(warning|warn|timeout|timed out|retry)\b'
+role = "Warning"
+case = "insensitive"
+
+[[sample]]
+line = 'Dec  9 14:03:22 web01 sshd[4121]: Failed password for root'
+expect = ["Dec  9 14:03:22=Text_Muted", "web01=Syn_Type", "sshd=Syn_Keyword", "[4121]=Text_Muted", "Failed=Danger"]

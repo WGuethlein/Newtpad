@@ -131,11 +131,13 @@ test_lex_shell_batch_percent_variables :: proc(t: ^testing.T) {
 	bytes := transmute([]u8)line
 	out: [8]Token
 	n, _ := lex_shell(bytes, .Normal, &BATCH, out[:])
-	testing.expectf(t, n == 3, "want 3 tokens, got %d", n)
-	if n != 3 {return}
-	shtok_eq(t, out[0], strings.index(line, "%PATH%"), len("%PATH%"), .Type, "%PATH%")
-	shtok_eq(t, out[1], strings.index(line, "%1"), 2, .Type, "%1 positional")
-	shtok_eq(t, out[2], strings.index(line, "%*"), 2, .Type, "%* all-args")
+	// 2026-12-09: `echo` in command position is now a .Function (§6dq).
+	testing.expectf(t, n == 4, "want 4 tokens, got %d", n)
+	if n != 4 {return}
+	shtok_eq(t, out[0], 0, 4, .Function, "echo, a cmd built-in")
+	shtok_eq(t, out[1], strings.index(line, "%PATH%"), len("%PATH%"), .Type, "%PATH%")
+	shtok_eq(t, out[2], strings.index(line, "%1"), 2, .Type, "%1 positional")
+	shtok_eq(t, out[3], strings.index(line, "%*"), 2, .Type, "%* all-args")
 }
 
 // A REM must be followed by a space or the line's end -- "REMOVE" is an

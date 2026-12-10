@@ -1,0 +1,64 @@
+# Svelte component -- a built-in language definition.
+#
+# THE LIMIT, as for Vue: the markup is coloured -- tags, attributes, directives
+# (on:click, bind:value, class:x, use:action), {#if}/{:else}/{/if} blocks, {...}
+# expressions and comments -- but <script> is not lexed as JavaScript nor <style>
+# as CSS.
+format = 1
+id = "svelte"
+name = "Svelte"
+
+[files]
+extensions = [".svelte"]
+fence = ["svelte"]
+
+[syntax]
+word_chars = "_-"
+numbers = false
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["import", "export", "default", "from", "const", "let", "var", "function", "return", "if", "else", "for", "of", "in", "new", "this", "async", "await", "true", "false", "null", "undefined"]
+
+[[region]]
+role = "Syn_Comment"
+begin = "<!--"
+end = "-->"
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+
+# A '...' string is a MATCH, not a region: an apostrophe inside a word
+# (don't, it's) is prose in the template, so a word that contains one is
+# taken whole first, and a quote with no partner on its line colours nothing.
+[[match]]
+pattern = "\\a+'\\a+"
+role = "Text_Primary"
+
+[[match]]
+pattern = "'([^'\\\\]|\\\\.)*'"
+role = "Syn_String"
+
+# {#each items as item}, {:else}, {/if}, {@html x}
+[[match]]
+pattern = '\{[#:/@]\w+'
+role = "Syn_Keyword"
+
+[[match]]
+pattern = '</?[\w:-]+|/?>'
+role = "Syn_Xml_Tag"
+
+[[match]]
+pattern = '(on|bind|class|use|transition|in|out|animate|let|style):[\w-]+(\|[\w|]+)?='
+role = "Syn_Keyword"
+
+[[match]]
+pattern = '[\w-]+='
+role = "Syn_Xml_Attr"
+
+[[sample]]
+line = '{#each items as item}<li on:click|once={() => pick(item)}>{item.name}</li>{/each}'
+expect = ["{#each=Syn_Keyword", "<li=Syn_Xml_Tag", "on:click|once==Syn_Keyword", "</li=Syn_Xml_Tag", "{/each=Syn_Keyword"]

@@ -18,10 +18,10 @@
 //     with backslash-escaping for bash and (an approximation — PowerShell's
 //     real escape lead-in is the backtick, `` ` ``, not backslash) for
 //     PowerShell too; batch's `"..."` gets no escape processing at all.
-//     Disclosed rather than silently wrong: a PowerShell double-quoted
-//     string containing a literal `\"` (rare — PS scripts overwhelmingly
-//     use backtick-escaping or single quotes for this) would close one
-//     character early. Batch barely has a real quoting grammar in the same
+//     *Superseded 2026-12-09 (HANDOFF §6dq):* PowerShell now scans "..." with
+//     its real escapes -- the backtick and a doubled "" -- and no backslash
+//     escape, because `"C:\temp\"` (a path ending in a separator, common)
+//     closed late under the approximation. Batch barely has a real quoting grammar in the same
 //     sense; `"..."` is mostly used for paths containing spaces, and no
 //     escape convention exists for it at all.
 //   - Only PowerShell's `<# ... #>` block comment is genuinely multi-line —
@@ -67,7 +67,26 @@ Shell_Set :: struct {
 	sq_doubled_escape:  bool, // '' escapes a quote inside '...' (PowerShell); false: no escape at all (bash)
 	dq_backslash_escape: bool, // "..." uses backslash escapes (bash, PowerShell approximation); false: no escape (batch)
 	dash_operators:     bool, // "-eq"/"-and"/... colour as one Keyword run (PowerShell)
+	// Command names coloured .Function in COMMAND POSITION only (the line's first
+	// word, or the first after | ; & ( { or a batch `do`/`else`): cmd's built-ins,
+	// PowerShell's common aliases. Out of command position they are just words --
+	// `Select-Object -Property dir` names a property, not the alias.
+	commands:           []string,
+	// PowerShell's shapes (2026-12-09, HANDOFF §6dq): Verb-Noun cmdlets -> .Function,
+	// -Name parameters -> .Param, scoped variables ($env:PATH, $script:x),
+	// backtick escapes in "..." (the real escape; the backslash approximation
+	// is gone), and @" "@ / @' '@ here-strings as multi-line state.
+	ps_extras:          bool,
+	// cmd's shapes: :labels -> .Json_Key, /switches -> .Param, %~dp0 / %%i /
+	// %%~fi / !delayed! variables, and `echo` text left as text.
+	batch_extras:       bool,
 }
+
+// PowerShell here-string states. Lex_State is a raw byte (lex.odin) and only its
+// first two values are named; lex_shell never produces 2 or 3 for any other
+// dialect. In_Comment stays `<# #>`.
+PS_HERE_DQ :: Lex_State(2) // inside @" ... "@
+PS_HERE_SQ :: Lex_State(3) // inside @' ... '@
 
 @(private = "file")
 sh_is_digit :: #force_inline proc(b: u8) -> bool {return b >= '0' && b <= '9'}
@@ -129,7 +148,7 @@ sh_find_block_close :: proc(line: []u8, from: int) -> int {
 // variable reference, but the same principle: don't assert brokenness a
 // simple lexer can't actually confirm).
 @(private = "file")
-sh_scan_dollar_var :: proc(line: []u8, i: int) -> int {
+sh_scan_dollar_var :: proc(line: []u8, i: int, scoped := false) -> int {
 	if i + 1 >= len(line) {return 0}
 	c := line[i + 1]
 	if c == '{' {
@@ -141,6 +160,13 @@ sh_scan_dollar_var :: proc(line: []u8, i: int) -> int {
 	if sh_is_ident_char(c) {
 		j := i + 1
 		for j < len(line) && sh_is_ident_char(line[j]) {j += 1}
+		// PowerShell's scope / drive qualifier: $env:PATH, $script:count,
+		// $using:x. Only when an identifier follows the colon -- `$x::Member`
+		// and `"$x: text"` stay `$x`.
+		if scoped && j + 1 < len(line) && line[j] == ':' && line[j + 1] != ':' && sh_is_ident_char(line[j + 1]) {
+			j += 1
+			for j < len(line) && sh_is_ident_char(line[j]) {j += 1}
+		}
 		return j - i
 	}
 	switch c {
@@ -153,10 +179,29 @@ sh_scan_dollar_var :: proc(line: []u8, i: int) -> int {
 // Length of a %name% / %1.."%9" / %* batch variable reference starting at
 // line[i] (line[i] == '%'), or 0.
 @(private = "file")
-sh_scan_percent_var :: proc(line: []u8, i: int) -> int {
+sh_scan_percent_var :: proc(line: []u8, i: int, extras := false) -> int {
 	if i + 1 >= len(line) {return 0}
 	c := line[i + 1]
 	if c == '*' || (c >= '0' && c <= '9') {return 2}
+	if extras {
+		// %%i and %%~fi: a FOR variable (one letter, after optional ~modifiers).
+		if c == '%' {
+			j := i + 2
+			if j < len(line) && line[j] == '~' {
+				j += 1
+				for j + 1 < len(line) && sh_is_alpha(line[j]) && sh_is_alpha(line[j + 1]) {j += 1}
+			}
+			if j < len(line) && sh_is_alpha(line[j]) {return j + 1 - i}
+			return 0
+		}
+		// %~dp0, %~nx1, %~f*: an argument with modifiers.
+		if c == '~' {
+			j := i + 2
+			for j < len(line) && sh_is_alpha(line[j]) {j += 1}
+			if j < len(line) && (sh_is_digit(line[j]) || line[j] == '*') {return j + 1 - i}
+			return 0
+		}
+	}
 	j := i + 1
 	for j < len(line) && line[j] != '%' && !sh_is_ws(line[j]) {j += 1}
 	if j < len(line) && line[j] == '%' && j > i + 1 {return j + 1 - i}
@@ -164,10 +209,15 @@ sh_scan_percent_var :: proc(line: []u8, i: int) -> int {
 }
 
 @(private = "file")
-sh_scan_dquote :: proc(line: []u8, i: int, backslash_escape: bool) -> int {
+sh_scan_dquote :: proc(line: []u8, i: int, backslash_escape: bool, backtick_escape := false) -> int {
 	j := i + 1
 	for j < len(line) {
-		if backslash_escape && line[j] == '\\' && j + 1 < len(line) {
+		if ((backslash_escape && line[j] == '\\') || (backtick_escape && line[j] == '`')) && j + 1 < len(line) {
+			j += 2
+			continue
+		}
+		// PowerShell also escapes a quote by doubling it: "say ""hi"""
+		if backtick_escape && line[j] == '"' && j + 1 < len(line) && line[j + 1] == '"' {
 			j += 2
 			continue
 		}
@@ -214,6 +264,31 @@ PS_OPERATORS :: []string{
 	"is", "isnot", "replace", "join", "split",
 }
 
+// PowerShell's approved verbs (Get-Verb), plus the verbs of the built-in
+// *-Object cmdlets that are not on that list. The verb half of a Verb-Noun in
+// command position must be one of these, or a -Parameter must follow it.
+PS_VERBS :: []string{
+	"Add", "Approve", "Assert", "Backup", "Block", "Build", "Checkpoint", "Clear", "Close", "Compare",
+	"Complete", "Compress", "Confirm", "Connect", "Convert", "ConvertFrom", "ConvertTo", "Copy",
+	"Debug", "Deny", "Deploy", "Disable", "Disconnect", "Dismount", "Edit", "Enable", "Enter", "Exit",
+	"Expand", "Export", "Find", "Format", "Get", "Grant", "Group", "Hide", "Import", "Initialize",
+	"Install", "Invoke", "Join", "Limit", "Lock", "Measure", "Merge", "Mount", "Move", "New", "Open",
+	"Optimize", "Out", "Ping", "Pop", "Protect", "Publish", "Push", "Read", "Receive", "Redo",
+	"Register", "Remove", "Rename", "Repair", "Request", "Reset", "Resize", "Resolve", "Restart",
+	"Restore", "Resume", "Revoke", "Save", "Search", "Select", "Send", "Set", "Show", "Skip", "Split",
+	"Start", "Step", "Stop", "Submit", "Suspend", "Switch", "Sync", "Test", "Trace", "Unblock", "Undo",
+	"Uninstall", "Unlock", "Unprotect", "Unpublish", "Unregister", "Update", "Use", "Wait", "Watch",
+	"Write", "ForEach", "Where", "Sort", "Tee",
+}
+
+// The run of ASCII letters at line[i:].
+@(private = "file")
+sh_alpha_run :: proc(line: []u8, i: int) -> string {
+	j := i
+	for j < len(line) && sh_is_alpha(line[j]) {j += 1}
+	return string(line[i:j])
+}
+
 // Lex one line of shell script per `sh`'s dialect. `state_in`/`state_out`
 // mean "inside an unterminated PowerShell <# ... #> block comment" — never
 // anything else, and never touched at all when `sh.block_comment` is false
@@ -226,17 +301,39 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 	i := 0
 	n = 0
 
+	// Inside a PowerShell here-string: only `"@` (or `'@`) at column 0 closes it
+	// -- PowerShell's own rule, so an indented "@ is text, as it is to the shell.
+	if sh.ps_extras && (state == PS_HERE_DQ || state == PS_HERE_SQ) {
+		q: u8 = '"' if state == PS_HERE_DQ else '\''
+		if len(line) >= 2 && line[0] == q && line[1] == '@' {
+			if n < len(out) {
+				out[n] = Token{0, 2, .String, 0}
+				n += 1
+			}
+			i = 2
+			state = .Normal
+		} else {
+			if len(line) > 0 && n < len(out) {
+				out[n] = Token{0, len(line), .String, 0}
+				n += 1
+			}
+			return n, state
+		}
+	} else if state != .In_Comment {
+		state = .Normal // a state this dialect cannot have reads as Normal
+	}
+
 	if state == .In_Comment {
 		close := sh_find_block_close(line, 0)
 		if close < 0 {
 			if len(line) > 0 && n < len(out) {
-				out[n] = Token{0, len(line), .Comment}
+				out[n] = Token{0, len(line), .Comment, 0}
 				n += 1
 			}
 			return n, .In_Comment
 		}
 		if n < len(out) {
-			out[n] = Token{0, close, .Comment}
+			out[n] = Token{0, close, .Comment, 0}
 			n += 1
 		}
 		i = close
@@ -256,36 +353,79 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			(lead + 3 == len(line) || sh_is_ws(line[lead + 3]))
 		if is_colon_comment || is_rem {
 			if n < len(out) {
-				out[n] = Token{lead, len(line) - lead, .Comment}
+				out[n] = Token{lead, len(line) - lead, .Comment, 0}
 				n += 1
 			}
 			return n, state
 		}
+		// A label: `:name` as the line's first token (`:eof` is cmd's own).
+		if sh.batch_extras && lead < len(line) && line[lead] == ':' {
+			j := lead + 1
+			for j < len(line) && !sh_is_ws(line[j]) {j += 1}
+			if j > lead + 1 {
+				if n < len(out) {
+					out[n] = Token{lead, j - lead, .Json_Key, 0}
+					n += 1
+				}
+				i = j
+			}
+		}
 	}
+
+	// Command position: where a command NAME can stand. True at the line's
+	// start and after | ; & ( { (and a batch `do` / `else` / `@`).
+	// A block comment that closes on this line is whitespace to the parser:
+	// `#> Get-Date` runs Get-Date.
+	cmd_pos := i == 0 || state_in == .In_Comment
+	// Batch `echo` text: words after `echo` are text, not keywords, until a
+	// command separator.
+	echo_text := false
 
 	for i < len(line) {
 		b := line[i]
+		if sh_is_ws(b) {
+			i += 1
+			continue
+		}
+		at_cmd := cmd_pos
+		cmd_pos = false
+		prev: u8 = line[i - 1] if i > 0 else ' '
+
+		// A here-string opens with @" or @' as the LAST thing on its line.
+		if sh.ps_extras && b == '@' && i + 1 < len(line) && (line[i + 1] == '"' || line[i + 1] == '\'') {
+			rest := i + 2
+			for rest < len(line) && (sh_is_ws(line[rest]) || line[rest] == '\r') {rest += 1}
+			if rest == len(line) {
+				if n < len(out) {
+					out[n] = Token{i, len(line) - i, .String, 0}
+					n += 1
+				}
+				return n, PS_HERE_DQ if line[i + 1] == '"' else PS_HERE_SQ
+			}
+		}
+
 
 		if sh.block_comment && b == '<' && i + 1 < len(line) && line[i + 1] == '#' {
 			close := sh_find_block_close(line, i + 2)
 			if close < 0 {
 				if n < len(out) {
-					out[n] = Token{i, len(line) - i, .Comment}
+					out[n] = Token{i, len(line) - i, .Comment, 0}
 					n += 1
 				}
 				return n, .In_Comment
 			}
 			if n < len(out) {
-				out[n] = Token{i, close - i, .Comment}
+				out[n] = Token{i, close - i, .Comment, 0}
 				n += 1
 			}
 			i = close
+			cmd_pos = at_cmd
 			continue
 		}
 
 		if sh.line_comment_hash && b == '#' {
 			if n < len(out) {
-				out[n] = Token{i, len(line) - i, .Comment}
+				out[n] = Token{i, len(line) - i, .Comment, 0}
 				n += 1
 			}
 			i = len(line)
@@ -293,9 +433,9 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		}
 
 		if sh.var_dollar && b == '$' {
-			if l := sh_scan_dollar_var(line, i); l > 0 {
+			if l := sh_scan_dollar_var(line, i, sh.ps_extras); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Type}
+					out[n] = Token{i, l, .Type, 0}
 					n += 1
 				}
 				i += l
@@ -304,9 +444,9 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		}
 
 		if sh.var_percent && b == '%' {
-			if l := sh_scan_percent_var(line, i); l > 0 {
+			if l := sh_scan_percent_var(line, i, sh.batch_extras); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Type}
+					out[n] = Token{i, l, .Type, 0}
 					n += 1
 				}
 				i += l
@@ -314,11 +454,50 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			}
 		}
 
+		// Delayed expansion: !name!
+		if sh.batch_extras && b == '!' && i + 1 < len(line) && sh_is_ident_char(line[i + 1]) {
+			j := i + 1
+			for j < len(line) && line[j] != '!' && !sh_is_ws(line[j]) {j += 1}
+			if j < len(line) && line[j] == '!' {
+				if n < len(out) {
+					out[n] = Token{i, j + 1 - i, .Type, 0}
+					n += 1
+				}
+				i = j + 1
+				continue
+			}
+		}
+
+		if echo_text && b != '&' && b != '|' && b != '>' && b != '<' && b != ')' {
+			// cmd honours quotes in echo text: `echo "a & b" > out.txt` echoes
+			// the quoted & and redirects after it. The quotes are text too.
+			if b == '"' {
+				j := i + 1
+				for j < len(line) && line[j] != '"' {j += 1}
+				i = min(j + 1, len(line))
+				continue
+			}
+			i += 1
+			continue
+		}
+
+		// A /switch: cmd's named argument, after whitespace only (C:/x is a path).
+		if sh.batch_extras && b == '/' && sh_is_ws(prev) && i + 1 < len(line) && (sh_is_ident_char(line[i + 1]) || line[i + 1] == '?') {
+			j := i + 1
+			for j < len(line) && (sh_is_ident_char(line[j]) || line[j] == '?' || line[j] == ':' || line[j] == '-') {j += 1}
+			if n < len(out) {
+				out[n] = Token{i, j - i, .Param, 0}
+				n += 1
+			}
+			i = j
+			continue
+		}
+
 		if b == '"' {
-			l := sh_scan_dquote(line, i, sh.dq_backslash_escape)
+			l := sh_scan_dquote(line, i, sh.dq_backslash_escape, sh.ps_extras)
 			if l == 0 {l = len(line) - i}
 			if n < len(out) {
-				out[n] = Token{i, l, .String}
+				out[n] = Token{i, l, .String, 0}
 				n += 1
 			}
 			i += l
@@ -329,7 +508,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			l := sh_scan_squote(line, i, sh.sq_doubled_escape)
 			if l == 0 {l = len(line) - i}
 			if n < len(out) {
-				out[n] = Token{i, l, .String}
+				out[n] = Token{i, l, .String, 0}
 				n += 1
 			}
 			i += l
@@ -339,7 +518,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		if sh_is_digit(b) {
 			if l := sh_scan_number(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Number}
+					out[n] = Token{i, l, .Number, 0}
 					n += 1
 				}
 				i += l
@@ -353,7 +532,18 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			word := string(line[i + 1:j])
 			if sh_word_in(word, PS_OPERATORS, true) {
 				if n < len(out) {
-					out[n] = Token{i, j - i, .Keyword}
+					out[n] = Token{i, j - i, .Keyword, 0}
+					n += 1
+				}
+				i = j
+				continue
+			}
+			// -Name: a parameter, where an argument can start (after whitespace
+			// or an opening bracket -- `$a-b` is arithmetic).
+			if sh.ps_extras && (sh_is_ws(prev) || prev == '(' || prev == '{') {
+				for j < len(line) && (sh_is_ident_char(line[j]) || line[j] == '-') {j += 1}
+				if n < len(out) {
+					out[n] = Token{i, j - i, .Param, 0}
 					n += 1
 				}
 				i = j
@@ -364,12 +554,45 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		if sh_is_alpha(b) || b == '_' {
 			j := i
 			for j < len(line) && sh_is_ident_char(line[j]) {j += 1}
-			word := string(line[i:j])
-			if sh_word_in(word, sh.keywords, sh.case_insensitive) {
-				if n < len(out) {
-					out[n] = Token{i, j - i, .Keyword}
+			// A hyphenated bareword. It is a Verb-Noun cmdlet or advanced function
+			// (Get-ChildItem, ConvertTo-Json) only in COMMAND POSITION, and only when
+			// the verb is one of PowerShell's approved verbs or a -Parameter follows
+			// it (a function of the user's own). Anywhere else it is an argument:
+			// `npm run build-prod`, `-Format yyyy-MM-dd`. Either way it is consumed
+			// whole, so no piece of it reads as a parameter or an operator.
+			if sh.ps_extras && j + 1 < len(line) && line[j] == '-' && sh_is_alpha(line[j + 1]) && !sh_word_in(string(line[i:j]), PS_OPERATORS, true) {
+				k := j + 1
+				for k < len(line) && (sh_is_ident_char(line[k]) || (line[k] == '-' && k + 1 < len(line) && sh_is_alpha(line[k + 1]))) {k += 1}
+				cmdlet := false
+				if at_cmd {
+					cmdlet = sh_word_in(string(line[i:j]), PS_VERBS, true)
+					if !cmdlet {
+						p := k
+						for p < len(line) && sh_is_ws(line[p]) {p += 1}
+						cmdlet = p > k && p + 1 < len(line) && line[p] == '-' && sh_is_alpha(line[p + 1]) && !sh_word_in(sh_alpha_run(line, p + 1), PS_OPERATORS, true)
+					}
+				}
+				if cmdlet && n < len(out) {
+					out[n] = Token{i, k - i, .Function, 0}
 					n += 1
 				}
+				i = k
+				continue
+			}
+			word := string(line[i:j])
+			if !echo_text && sh_word_in(word, sh.keywords, sh.case_insensitive) {
+				if n < len(out) {
+					out[n] = Token{i, j - i, .Keyword, 0}
+					n += 1
+				}
+				// A batch `do` / `else` is followed by a command.
+				if sh.batch_extras && (sh_word_eq(word, "do", true) || sh_word_eq(word, "else", true)) {cmd_pos = true}
+			} else if at_cmd && sh_word_in(word, sh.commands, sh.case_insensitive) {
+				if n < len(out) {
+					out[n] = Token{i, j - i, .Function, 0}
+					n += 1
+				}
+				if sh.batch_extras && sh_word_eq(word, "echo", true) {echo_text = true}
 			}
 			i = j
 			continue
@@ -378,11 +601,22 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		switch b {
 		case '|', '<', '>', ';', '&', '(', ')', '{', '}', '[', ']':
 			if n < len(out) {
-				out[n] = Token{i, 1, .Punct}
+				out[n] = Token{i, 1, .Punct, 0}
 				n += 1
 			}
 			i += 1
+			switch b {
+			case '|', ';', '&', '(', '{':
+				cmd_pos = true
+			}
+			if b != '<' {echo_text = false}
 			continue
+		case '@':
+			// cmd's `@echo off`: the @ only silences the echo.
+			if sh.batch_extras {cmd_pos = at_cmd}
+		case '=':
+			// `$d = Get-Date`: an assignment's right side is a pipeline.
+			if sh.ps_extras {cmd_pos = true}
 		}
 
 		i += 1
@@ -472,6 +706,16 @@ BATCH := Shell_Set {
 	sq_doubled_escape     = false,
 	dq_backslash_escape   = false,
 	dash_operators        = false,
+	// cmd.exe's internal commands (`help` lists them) plus the handful of
+	// external tools every batch file calls. In command position only.
+	commands = {
+		"echo", "set", "cd", "chdir", "pushd", "popd", "copy", "xcopy", "robocopy", "del", "erase",
+		"move", "ren", "rename", "md", "mkdir", "rd", "rmdir", "type", "start", "pause", "cls",
+		"title", "color", "choice", "timeout", "where", "findstr", "find", "dir", "mklink", "attrib",
+		"assoc", "ftype", "path", "prompt", "ver", "vol", "date", "time", "break", "verify",
+		"taskkill", "tasklist", "sc", "net", "reg", "powershell", "cmd", "msbuild", "nuget", "git",
+	},
+	batch_extras = true,
 }
 
 // --- PowerShell (.ps1) ------------------------------------------------------
@@ -498,6 +742,19 @@ POWERSHELL := Shell_Set {
 	var_dollar            = true,
 	var_percent           = false,
 	sq_doubled_escape     = true,
-	dq_backslash_escape   = true,
+	// The backtick is PowerShell's escape (ps_extras); a backslash is a path
+	// separator, and "C:\temp\" closing late was the visible cost of the old
+	// approximation.
+	dq_backslash_escape   = false,
 	dash_operators        = true,
+	// The aliases PowerShell ships and people actually type. In command
+	// position only: `Select-Object -Property dir` names a property.
+	commands = {
+		"cd", "ls", "dir", "cat", "cp", "mv", "rm", "del", "echo", "pwd", "cls", "clear", "man",
+		"gci", "gc", "gi", "gp", "gm", "gcm", "gps", "gsv", "iex", "iwr", "irm", "sls", "sc",
+		"select", "where", "sort", "measure", "tee", "ft", "fl", "fw", "oh", "ni", "ri", "mi",
+		"copy", "move", "ren", "md", "mkdir", "rd", "rmdir", "type", "start", "kill", "sleep",
+		"write",
+	},
+	ps_extras = true,
 }

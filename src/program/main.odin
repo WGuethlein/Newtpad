@@ -240,6 +240,9 @@ main :: proc() {
 	// rules.txt leaves no rules active (rules.odin).
 	rules_load()
 	defer rules_reset()
+	// Language definitions, before any document resolves its type (langs.odin).
+	langs_startup(&app)
+	defer langs_destroy()
 	defer perf_mark("exit: app_destroy done")
 	perf_mark("start: keymap+rules_load")
 	had_session := primary && session_exists()
@@ -430,7 +433,7 @@ main :: proc() {
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
 			// idle by definition while the user waits for the answer.
-			polling := session_dirty || !doc_index_done(d0) || search_running(d0) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update)
+			polling := session_dirty || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update)
 			idle := 200 if polling else 1000
 			// The caret blink is the ONE timer in this app (UI spec §10), so it
 			// shortens this sleep to the next phase change and to nothing else --
@@ -1463,6 +1466,8 @@ main :: proc() {
 				keymap_reload_if_active(&app, d.path)
 				// And the colour rules, same reason again.
 				rules_reload_if_active(&app, d.path)
+				// And a language definition edited elsewhere while open here.
+				langs_reload_if_active(&app, d.path)
 			}
 			session_dirty = true
 		}
@@ -1471,6 +1476,8 @@ main :: proc() {
 		// every decision about what to tell the user is made here, once per
 		// frame, on the thread that owns the App.
 		update_poll(&app, window)
+		// A definition's rules that ran out of steps on a drawn line: say so once.
+		langs_frame(&app)
 
 		// Take whatever the search worker published since the last frame (and
 		// restart it if an edit invalidated the results).
@@ -1478,6 +1485,9 @@ main :: proc() {
 		tail_pin := doc.tail_follow && doc_tail_pinned(doc, &text)
 		find_merge(doc)
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
+		// Rebuild a lex index an edit made stale, once the buffer has been still
+		// for LEX_REBUILD_DEBOUNCE_MS (lex_index.odin). Never per keystroke.
+		lex_index_frame(doc, app_now())
 
 		// Keep the caret on screen only when it moved on this tab this frame.
 		if !doc.filter && app.active == active_before && (doc.cursor != cursor_before || doc.fsel.reveal) {

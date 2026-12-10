@@ -226,7 +226,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 
 	if l := ym_match_doc_marker(line, i); l > 0 {
 		if n < len(out) {
-			out[n] = Token{i, l, .Punct}
+			out[n] = Token{i, l, .Punct, 0}
 			n += 1
 		}
 		return
@@ -234,7 +234,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 
 	if ym_match_seq_marker(line, i) {
 		if n < len(out) {
-			out[n] = Token{i, 1, .Punct}
+			out[n] = Token{i, 1, .Punct, 0}
 			n += 1
 		}
 		i += 1
@@ -248,18 +248,18 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 			for j < len(line) && ym_is_ws(line[j]) {j += 1}
 			if j < len(line) && line[j] == ':' && (j + 1 >= len(line) || ym_is_ws(line[j + 1])) {
 				if n < len(out) {
-					out[n] = Token{i, kl, .Json_Key}
+					out[n] = Token{i, kl, .Json_Key, 0}
 					n += 1
 				}
 				if n < len(out) {
-					out[n] = Token{j, 1, .Punct}
+					out[n] = Token{j, 1, .Punct, 0}
 					n += 1
 				}
 				val_start := j + 1
 				for val_start < len(line) && ym_is_ws(line[val_start]) {val_start += 1}
 				if ind_len, ok := ym_match_block_scalar(line, val_start); ok {
 					if n < len(out) {
-						out[n] = Token{val_start, ind_len, .Punct}
+						out[n] = Token{val_start, ind_len, .Punct, 0}
 						n += 1
 					}
 					depth := min(lead + 1, YM_MAX_SCALAR_INDENT)
@@ -275,7 +275,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 		b := line[i]
 
 		if b == '#' && (i == 0 || ym_is_ws(line[i - 1])) {
-			out[n] = Token{i, len(line) - i, .Comment}
+			out[n] = Token{i, len(line) - i, .Comment, 0}
 			n += 1
 			i = len(line)
 			continue
@@ -284,7 +284,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 		if b == '"' || b == '\'' {
 			l := ym_scan_quoted(line, i)
 			if l == 0 {l = len(line) - i}
-			out[n] = Token{i, l, .String}
+			out[n] = Token{i, l, .String, 0}
 			n += 1
 			i += l
 			continue
@@ -292,7 +292,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 
 		if b == '-' || ym_is_digit(b) {
 			if l := ym_scan_number(line, i); l > 0 {
-				out[n] = Token{i, l, .Number}
+				out[n] = Token{i, l, .Number, 0}
 				n += 1
 				i += l
 				continue
@@ -300,7 +300,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 		}
 
 		if b == '~' {
-			out[n] = Token{i, 1, .Keyword}
+			out[n] = Token{i, 1, .Keyword, 0}
 			n += 1
 			i += 1
 			continue
@@ -311,7 +311,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 			for j < len(line) && (ym_is_alpha(line[j]) || ym_is_digit(line[j])) {j += 1}
 			word := string(line[i:j])
 			if ym_word_in(word, YAML_KEYWORDS) {
-				out[n] = Token{i, j - i, .Keyword}
+				out[n] = Token{i, j - i, .Keyword, 0}
 				n += 1
 			}
 			i = j
@@ -319,7 +319,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 		}
 
 		if b == '[' || b == ']' || b == '{' || b == '}' || b == ',' {
-			out[n] = Token{i, 1, .Punct}
+			out[n] = Token{i, 1, .Punct, 0}
 			n += 1
 			i += 1
 			continue

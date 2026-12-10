@@ -161,6 +161,7 @@ Command_Id :: enum u8 {
 	Rules_Edit,
 	Open_Logs_Folder,
 	Open_Themes_Folder,
+	Open_Languages_Folder,
 	// help
 	Check_For_Updates,
 	// font page (Edit > Font)
@@ -362,6 +363,7 @@ command_table := [Command_Id]Command {
 	.Rules_Edit               = {"Edit Colour Rules…", "View"},
 	.Open_Logs_Folder         = {"Open Logs Folder", "View"},
 	.Open_Themes_Folder       = {"Open Themes Folder", "View"},
+	.Open_Languages_Folder    = {"Open Languages Folder", "View"},
 	// The only command in the product that touches the network, and the title
 	// says so. The user should not have to guess which row leaves the machine,
 	// and the menu row and the palette entry both read from this one string.
@@ -711,6 +713,9 @@ save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -
 		keymap_reload_if_active(app, path)
 		// And for the colour rules: saving rules.txt recolours the next frame.
 		rules_reload_if_active(app, path)
+		// And for language definitions: saving a .lang in the languages folder
+		// reloads every definition and recolours every open tab (langs.odin).
+		langs_reload_if_active(app, path)
 	}
 	return saved
 }
@@ -1612,7 +1617,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	     .Palette_Prev, .Palette_Backspace, .Tab_New, .Tab_Open, .Tab_Close, .Tab_Next, .Tab_Prev, .Exit, .Menu_Close, .Menu_Next,
 	     .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Settings_Open, .Settings_Close,
 	     .Settings_Next, .Settings_Prev, .Settings_Toggle, .Settings_Inc, .Settings_Dec, .Theme_Edit, .Keys_Edit, .Rules_Edit,
-	     .Open_Logs_Folder, .Open_Themes_Folder, .Check_For_Updates, .Font_Open, .Font_Close, .Font_Next, .Font_Prev, .Font_Inc,
+	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Font_Open, .Font_Close, .Font_Next, .Font_Prev, .Font_Inc,
 	     .Font_Dec, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
 		return .Pass
 	}
@@ -2732,6 +2737,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		} else {
 			app_note(app, "[COULD NOT OPEN THE THEMES FOLDER]")
 		}
+	case .Open_Languages_Folder:
+		// Same shape as the themes folder: created on asking, and seeded with a
+		// commented example.lang when it holds no definition, so the first thing a
+		// user sees there is a file that works (langs.odin).
+		if !langs_open_folder(app) {app_note(app, "[COULD NOT OPEN THE LANGUAGES FOLDER]")}
 
 	// --- help ---
 	case .Check_For_Updates:

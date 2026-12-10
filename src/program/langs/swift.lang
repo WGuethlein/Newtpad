@@ -1,0 +1,72 @@
+# Swift -- a built-in language definition.
+#
+# Interpolation \( ... ) is coloured as string; raw strings #"..."# are read as
+# a # then an ordinary string.
+format = 1
+id = "swift"
+name = "Swift"
+
+[files]
+extensions = [".swift"]
+fence = ["swift"]
+
+[detect]
+shebang = ["swift"]
+
+[syntax]
+line_comment = ["//"]
+number_separator = "_"
+operators = "+-*/%=<>!&|^~?:"
+punctuation = "()[]{},;."
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func", "import", "init", "inout", "internal", "let", "open", "operator", "private", "precedencegroup", "protocol", "public", "rethrows", "static", "struct", "subscript", "typealias", "var", "break", "case", "catch", "continue", "default", "defer", "do", "else", "fallthrough", "for", "guard", "if", "in", "repeat", "return", "throw", "switch", "where", "while", "as", "any", "await", "async", "is", "some", "super", "self", "Self", "throws", "try", "convenience", "dynamic", "final", "indirect", "lazy", "mutating", "nonmutating", "optional", "override", "required", "unowned", "weak", "willSet", "didSet", "get", "set", "actor", "nonisolated", "consume", "borrowing", "consuming"]
+
+[[keywords]]
+role = "Syn_Number"
+words = ["true", "false", "nil"]
+
+[[region]]
+role = "Syn_Comment"
+begin = "/*"
+end = "*/"
+multiline = true
+nest = true
+
+[[region]]
+role = "Syn_String"
+begin = '"""'
+end = '"""'
+escape = '\'
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[match]]
+pattern = '@\w+'
+role = "Syn_Xml_Attr"
+
+[[match]]
+pattern = '#(available|if|elseif|else|endif|selector|keyPath|warning|error|file|line|function|sourceLocation|unavailable)\b'
+role = "Syn_Keyword"
+
+[[match]]
+pattern = '(func)\s+(\w+)'
+roles = ["", "Syn_Keyword", "Syn_Xml_Attr"]
+
+[[match]]
+pattern = '\b\u\w*'
+role = "Syn_Type"
+
+[[sample]]
+line = '@MainActor func load() async throws -> [Item] { // go'
+expect = ["@MainActor=Syn_Xml_Attr", "func=Syn_Keyword", "load=Syn_Xml_Attr", "async=Syn_Keyword", "Item=Syn_Type", "// go=Syn_Comment"]
+
+[[sample]]
+line = 'guard let x = y else { return nil }'
+expect = ["guard=Syn_Keyword", "let=Syn_Keyword", "nil=Syn_Number"]

@@ -1,0 +1,44 @@
+# JSON with Comments (VS Code workspaces, .jsonc, .json5) -- a built-in language
+# definition. Plain .json keeps the hand lexer.
+#
+# The limit, recorded: a KEY is coloured like any other string. Telling a key
+# from a value needs "a string followed by a colon", and a [[match]] may not
+# hide a string -- a "//" or "/*" inside it would then be read as a comment
+# whenever the match did not run. So strings are regions, and a region has no
+# "followed by". The hand lexer for .json does tell them apart.
+format = 1
+id = "jsonc"
+name = "JSON with Comments"
+
+[files]
+extensions = [".jsonc", ".json5", ".code-workspace", ".code-snippets"]
+fence = ["jsonc", "json5"]
+
+[syntax]
+line_comment = ["//"]
+operators = ":"
+punctuation = "{}[],"
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["true", "false", "null"]
+
+[[region]]
+role = "Syn_Comment"
+begin = "/*"
+end = "*/"
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[sample]]
+line = '  "url": "http://x/*y", // big'
+expect = ['"http://x/*y"=Syn_String', "// big=Syn_Comment"]
+
+[[sample]]
+line = '  "size": 14, "on": true,'
+expect = ["14=Syn_Number", "true=Syn_Keyword"]

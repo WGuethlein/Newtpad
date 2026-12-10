@@ -168,13 +168,13 @@ lex_log :: proc(line: []u8, out: []Token) -> int {
 
 		if i == 0 {
 			if l := lg_scan_bracketed(line); l > 0 {
-				out[n] = Token{0, l, .Number}
+				out[n] = Token{0, l, .Number, 0}
 				n += 1
 				i += l
 				continue
 			}
 			if l := lg_scan_iso(line); l > 0 {
-				out[n] = Token{0, l, .Number}
+				out[n] = Token{0, l, .Number, 0}
 				n += 1
 				i += l
 				continue
@@ -183,7 +183,7 @@ lex_log :: proc(line: []u8, out: []Token) -> int {
 
 		if b >= 'A' && b <= 'Z' {
 			if l := lg_scan_level(line, i); l > 0 {
-				out[n] = Token{i, l, .Keyword}
+				out[n] = Token{i, l, .Keyword, 0}
 				n += 1
 				i += l
 				continue
@@ -192,7 +192,7 @@ lex_log :: proc(line: []u8, out: []Token) -> int {
 
 		if b == '"' || b == '\'' {
 			if l := lg_scan_string(line, i); l > 0 {
-				out[n] = Token{i, l, .String}
+				out[n] = Token{i, l, .String, 0}
 				n += 1
 				i += l
 				continue
@@ -203,7 +203,7 @@ lex_log :: proc(line: []u8, out: []Token) -> int {
 
 		if lg_is_digit(b) {
 			if l := lg_scan_number(line, i); l > 0 {
-				out[n] = Token{i, l, .Number}
+				out[n] = Token{i, l, .Number, 0}
 				n += 1
 				i += l
 				continue
