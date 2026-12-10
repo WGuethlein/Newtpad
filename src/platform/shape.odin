@@ -182,11 +182,12 @@ shape_run :: proc(
 	px, max_width, line_height: f32,
 	set := Font_Set.Body,
 	allocator := context.allocator,
+	css_leading := false,
 ) -> (
 	s: Shaped,
 ) {
 	one := [1]Shape_Span{{text = str, px = px, set = set}}
-	return shape_spans(gfx, t, one[:], max_width, line_height, allocator)
+	return shape_spans(gfx, t, one[:], max_width, line_height, allocator, css_leading)
 }
 
 // Shape a SEQUENCE of runs — each with its own face and size — as one line-broken
@@ -233,6 +234,12 @@ shape_spans :: proc(
 	spans: []Shape_Span,
 	max_width, line_height: f32,
 	allocator := context.allocator,
+	// CSS's rule instead of the clamp: the requested leading is the box even when
+	// it is shorter than the face's ink, which then overflows the box by half the
+	// difference each side. A browser does this, so the markdown preview -- which
+	// is measured against Obsidian -- asks for it; an h1 at line-height 1.2 is
+	// 31.07 px there, where the clamp made it Segoe UI's 1.33 em (HANDOFF 6dr).
+	css_leading := false,
 ) -> (
 	s: Shaped,
 ) {
@@ -255,7 +262,7 @@ shape_spans :: proc(
 		ndesc = max(ndesc, m.desc)
 		ngap = max(ngap, m.gap)
 	}
-	s.line_h = line_box_h(line_height, nasc, ndesc, ngap)
+	s.line_h = line_box_h(line_height, nasc, ndesc, ngap, css_leading)
 	s.ascent, s.descent = nasc, ndesc
 	if total == 0 {return}
 
@@ -427,7 +434,7 @@ shape_spans :: proc(
 			m := sm[seed[l]]
 			b.ascent, b.descent, gaps[l] = m.asc, m.desc, m.gap
 		}
-		b.h = line_box_h(line_height, b.ascent, b.descent, gaps[l])
+		b.h = line_box_h(line_height, b.ascent, b.descent, gaps[l], css_leading)
 		b.top = top
 		// Half the leading above, half below, as browsers do, so the first
 		// baseline is not jammed against the top of the block. THE one producer
@@ -690,8 +697,9 @@ Span_Metrics :: struct {
 // reports and once per line — and two copies of a clamp is how the reported
 // height and the emitted glyphs drift apart.
 @(private = "file")
-line_box_h :: proc(requested, asc, desc, gap: f32) -> f32 {
+line_box_h :: proc(requested, asc, desc, gap: f32, css := false) -> f32 {
 	h := requested
 	if h <= 0 {h = asc + desc + gap}
+	if css && requested > 0 {return h}
 	return max(h, asc + desc)
 }

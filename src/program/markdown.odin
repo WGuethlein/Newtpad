@@ -1774,16 +1774,11 @@ Md_Run :: struct {
 // whole preview for free, and every one of them is `round(k * S)` computed ONCE
 // into this struct.
 //
-// The rounding is load-bearing, not cosmetic, and it is the one rule in this
-// file that is enforced by a hazard rather than by taste. Glyph_Key.px is a u16
-// and glyph_get truncates into it (`u16(px)`, platform/text.odin), so two
-// fractional sizes that truncate to the same integer SHARE one cache entry —
-// and that entry carries whichever advance and rasterized bitmap arrived first.
-// Let 0.92 * S = 14.72 reach the atlas and it silently collides with a 14 px
-// entry: the shaper then lays out with 14 px advances while asking for 14.72 px
-// ink, or the other way round, depending on which size was seen first. Task 2a
-// flagged this rather than changing the key (it belongs to its own change with
-// its own test); honouring the rounding here is the other side of that contract.
+// The rounding USED to be load-bearing: Glyph_Key.px was a u16 that glyph_get
+// truncated into, so two fractional sizes that truncated alike shared one cache
+// entry, advance and bitmap both. The key is 1/64 px now (glyph_key_px, 6dr), so
+// a fractional size is safe, and the heading sizes are exact to match Obsidian's.
+// The rest stay rounded because Obsidian's own computed sizes for them are whole.
 //
 // So: nothing in the preview may multiply S by a ratio at a draw site. It reads
 // a field of this struct, which was rounded when the struct was built.
@@ -1819,7 +1814,7 @@ g_md_column: Md_Column = .Full
 
 Md_Metrics :: struct {
 	s:            f32, // the base document size S, as handed in
-	// Sizes, round(k * S). head[0] is unused so head[level] indexes directly.
+	// Sizes, round(k * S) -- except head, exact (6dr). head[0] is unused so head[level] indexes directly.
 	head:         [7]f32,
 	// Per-level heading leading, from Obsidian's --h1-line-height … --h6-line-height
 	// (1.2 / 1.2 / 1.3 / 1.4 / 1.5 / 1.5). Indexed like `head`, head_lead[0] unused.
@@ -1829,13 +1824,10 @@ Md_Metrics :: struct {
 	// grid. Using it gave every heading one leading, which is most of why our
 	// headings read as loose beside Obsidian's: a 1.618 S h1 wants 1.2, not 1.5.
 	//
-	// Rounded through the same int() the grid's is, for the reason doc.odin:224
-	// states: an unrounded fractional leading drifts half a pixel per line. A
-	// heading is rarely tall enough for that to show as text, but the block HEIGHT
-	// feeds the scroll anchor, so a fractional one drifts the anchor instead.
+	// NOT rounded (6dr): Obsidian's are fractional, and see md_metrics.
 	head_lead:    [7]f32,
 	body:         f32, // 1.00 S
-	code:         f32, // 0.92 S -- inline and fenced
+	code:         f32, // 0.875 S -- inline and fenced (6dr)
 	table:        f32, // 0.95 S
 	// 0.88 S. RESERVED, and deliberately still computed: 9.3 gives the preview a
 	// caption row, but every construct that would use one -- image captions,
@@ -2007,17 +1999,17 @@ md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	// --h1-size: 1.618em and so down -- not eyeballed from a screenshot. Ours was
 	// far more contrasty: 1.85 at the top and 1.00 by h5, against a near-geometric
 	// ladder where each step is about 1.10x the next.
-	m.head = {0, md_scale(s, 1.618), md_scale(s, 1.462), md_scale(s, 1.318), md_scale(s, 1.188), md_scale(s, 1.076), md_scale(s, 1.000)}
-	m.head_lead = {0,
-		f32(int(m.head[1] * 1.2 + 0.5)),
-		f32(int(m.head[2] * 1.2 + 0.5)),
-		f32(int(m.head[3] * 1.3 + 0.5)),
-		f32(int(m.head[4] * 1.4 + 0.5)),
-		f32(int(m.head[5] * 1.5 + 0.5)),
-		f32(int(m.head[6] * 1.5 + 0.5)),
-	}
+	//
+	// UNROUNDED since 6dr, sizes and leading both. Chromium lays an h1 out at
+	// 25.888 px in a 31.07 px box, and rounding each to whole pixels put every
+	// heading up to half a pixel off in size and the blocks below it off by the
+	// sum. The drift the rounding guarded against is real on the editor GRID
+	// (doc.odin:224), where thousands of rows stack; a document has a handful of
+	// headings, and Obsidian's own positions are fractional the same way.
+	m.head = {0, max(1, s * 1.618), max(1, s * 1.462), max(1, s * 1.318), max(1, s * 1.188), max(1, s * 1.076), max(1, s * 1.000)}
+	m.head_lead = {0, m.head[1] * 1.2, m.head[2] * 1.2, m.head[3] * 1.3, m.head[4] * 1.4, m.head[5] * 1.5, m.head[6] * 1.5}
 	m.body = md_scale(s, 1.00)
-	m.code = md_scale(s, 0.80) // --code-size -> --font-smallest: 0.8em. Was 0.92.
+	m.code = md_scale(s, 0.875) // Obsidian's computed code size: 14px at 16 (6dr). Was 0.80, a wrong reading of --code-size.
 	m.table = md_scale(s, 1.00) // --table-text-size IS --font-text-size. Was 0.95.
 	m.caption = md_scale(s, 0.88)
 	m.body_lead = md_scale(s, 1.50) // --line-height-normal. Was 1.65, 10% looser.
@@ -2047,7 +2039,7 @@ md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	m.fence_pad = sx(12)
 	m.fence_pad_x = sx(16)
 	m.code_radius = sx(4)
-	m.code_pad_x = md_scale(m.code, 0.30)
+	m.code_pad_x = m.code * 0.30 // 4.2px at 14: Chromium does not round padding
 	m.fence_radius = sx(4)
 	m.quote_inset = sx(24)
 	m.quote_bar_w = sx(2)
@@ -2731,6 +2723,20 @@ md_line_bottom :: #force_inline proc(lay: ^Md_Layout, l: int) -> f32 {
 	return lay.sh.line_boxes[l].top + lay.sh.line_boxes[l].h
 }
 
+// Where line `l`'s INK ends, which under CSS leading (shape_spans' css_leading,
+// 6dr) can be below its box: an h1 at line-height 1.2 has Segoe UI's 1.33 em of
+// ink in a 1.2 em box, half the excess hanging out of each side, exactly as a
+// browser draws it. The admit test reads THIS, so a block whose descenders would
+// cross ybot is refused rather than painted onto whatever is below the pane.
+// Placement still reads md_line_bottom: the box is what the next block stacks on.
+@(private = "file")
+md_line_ink_bottom :: #force_inline proc(lay: ^Md_Layout, l: int) -> f32 {
+	b := md_line_bottom(lay, l)
+	if lay == nil || !md_kind_lines(lay.cls.kind) || l >= len(lay.sh.line_boxes) {return b}
+	lb := lay.sh.line_boxes[l]
+	return max(b, lb.y + lb.descent)
+}
+
 // How much of one block a pane admits.
 //
 // `lines` is how many of its visual lines were admitted (0 == none: the block is
@@ -2765,7 +2771,7 @@ Md_Admit :: struct {
 md_block_admit :: proc(lay: ^Md_Layout, y, ybot: f32, forced: bool) -> (a: Md_Admit) {
 	n := md_block_lines(lay)
 	for l in 0 ..< n {
-		if !md_block_fits(y, md_line_bottom(lay, l), ybot) {break}
+		if !md_block_fits(y, md_line_ink_bottom(lay, l), ybot) {break}
 		a.lines = l + 1
 	}
 	if a.lines == 0 && forced {a.lines = 1}
@@ -3496,12 +3502,27 @@ Md_Draft_Span :: struct {
 // chain -- 9.2 item 3, "always Neon even in serif body"; Neon is not embedded
 // until batch 20, so the mono chain here is .Doc, the editor's own face.
 // The face code is set in, inline and fenced. One producer: md_run_set, the fence
-// spans and the parity dump all ask it.
-md_code_set :: proc(t: ^plat.Text) -> plat.Font_Set {return .Doc}
+// spans and the parity dump all ask it. The preview's own .Code chain (Cascadia
+// Mono, then Consolas -- 6dr), not the editor's .Doc: Obsidian's code face does not
+// follow anyone's editor setting. .Doc only if .Code somehow failed to load.
+md_code_set :: proc(t: ^plat.Text) -> plat.Font_Set {
+	return .Code if t != nil && t.chains[.Code].n > 0 else .Doc
+}
 
-// The face a heading of `level` is set in. Read by md_layout_build's spans and by
-// the parity dump, so the two cannot name different weights.
-md_heading_set :: proc(t: ^plat.Text, level: int) -> plat.Font_Set {return plat.text_styled_set(t, .Body, .Bold)}
+// Obsidian's per-level heading weights (--h1-weight .. --h6-weight), 6dr.
+md_heading_weight :: proc(level: int) -> int {
+	W := [7]int{700, 700, 680, 660, 640, 620, 600}
+	return W[clamp(level, 0, 6)]
+}
+
+// The face a heading of `level` is set in, chosen FROM its weight the way Chromium
+// resolves it against Segoe UI's real files: 660 and up draw the 700 face
+// (.Heading), below that the 600 one (.Body_Bold, Semibold). Read by
+// md_layout_build's spans and by the parity dump, so the two cannot disagree.
+md_heading_set :: proc(t: ^plat.Text, level: int) -> plat.Font_Set {
+	if md_heading_weight(level) >= 660 && t != nil && t.chains[.Heading].n > 0 {return .Heading}
+	return plat.text_styled_set(t, .Body, .Bold)
+}
 
 // The size the list bullet glyph is drawn at -- md_block_draw and the dump.
 md_bullet_px :: proc(m: ^Md_Metrics) -> f32 {return m.body}
@@ -4131,7 +4152,7 @@ md_layout_build :: proc(
 				style = st,
 				color = col,
 				px    = m.code if .Code in st else px,
-				set   = md_run_set(t, st),
+				set   = md_heading_set(t, e.cls.level) if e.cls.kind == .Heading && .Code not_in st && .Italic not_in st else md_run_set(t, st),
 			}
 			if .Link in st {
 				d.url_off = strings.builder_len(sb)
@@ -4179,7 +4200,7 @@ md_layout_build :: proc(
 		}
 		e.sh = plat.shape_columns(gfx, t, cols, lead)
 	} else {
-		e.sh = plat.shape_spans(gfx, t, e.shape, max(1, measure - e.indent), lead)
+		e.sh = plat.shape_spans(gfx, t, e.shape, max(1, measure - e.indent), lead, css_leading = true)
 	}
 	e.boxes = md_span_boxes(gfx, t, &e.sh, e.shape, context.allocator)
 	// THE height, read back rather than assumed: Shaped.height is the SUM of the
@@ -4224,7 +4245,7 @@ md_layout_build :: proc(
 	if e.cls.kind == .Table && e.cls.is_sep {
 		e.h = hairline()
 	}
-		if e.h <= 0 {e.h = plat.shape_run(gfx, t, " ", px, measure, lead, fallback_set, context.temp_allocator).line_h}
+		if e.h <= 0 {e.h = plat.shape_run(gfx, t, " ", px, measure, lead, fallback_set, context.temp_allocator, true).line_h}
 	// h1 and h2 carry a rule (9.2 item 1). It is part of the block's OWN height,
 	// not decoration painted after it: a rule drawn at the block's bottom edge
 	// while the height stopped above it is a row of pixels the admit decision
@@ -4934,13 +4955,24 @@ md_walk :: proc(
 		// the declaration. A heading updates it too, so heading-after-heading is
 		// correctly not a content pair.
 		if lay.cls.kind != .Blank {last_kind = lay.cls.kind}
+		// A BLANK RUN IS TRANSPARENT TO THE COLLAPSE. It has no height and no
+		// margins of its own, so the gap it would have taken is CARRIED to the next
+		// block instead of spent here -- which is the only way the next block's own
+		// space-above can collapse against the block above the blank. Spending it
+		// here stacked them: `paragraph, blank, heading` came to the paragraph's
+		// 16 px PLUS the heading's 40 px pair gap, 56 px where Obsidian has 40
+		// (6dr). A blank directly after a list still raises the carry to a
+		// paragraph's gap (the after_list rule above), so a loose list keeps it.
+		if lay.cls.kind == .Blank {
+			prev_below, gap = gap, 0
+		}
 		out[n] = {start = p, end = lay.end, next = lay.next, slot_top = total, gap = gap, h = lay.h, lay = lay}
 		n += 1
 		total += gap + lay.h
 		// See MD_MAX_EMPTY_BLOCKS: a zero-height block is invisible to a height
 		// limit, so it needs a bound of its own.
 		empties = empties + 1 if lay.h <= 0 else empties
-		prev_below = lay.below
+		if lay.cls.kind != .Blank {prev_below = lay.below}
 		in_fence, fence_lex, fence_state = lay.out_fence, lay.out_lex, lay.out_state
 		if lay.next > doc.pt.length {
 			reached = true
@@ -6979,13 +7011,19 @@ Md_Dump_Node :: struct {
 	set:        plat.Font_Set,
 	family:     string,
 	color:      [4]f32,
+	weight:     int, // the CSS weight asked for, where it is not the face's own (a heading)
 }
 
+// The weight a node reports: the one it ASKED for when it has one (a heading's
+// md_heading_weight, which is also what chose its face), otherwise its face's.
 @(private = "file")
-md_dump_weight :: proc(set: plat.Font_Set) -> int {
-	#partial switch set {
-	case .Body_Bold, .Body_Bold_Italic:
+md_dump_weight :: proc(n: Md_Dump_Node) -> int {
+	if n.weight > 0 {return n.weight}
+	#partial switch n.set {
+	case .Heading:
 		return 700
+	case .Body_Bold, .Body_Bold_Italic:
+		return 600 if strings.has_suffix(n.family, "Semibold") else 700
 	}
 	return 400
 }
@@ -7122,6 +7160,7 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			pop_to(&stack, 0)
 			n := Md_Dump_Node{tag = fmt.aprintf("h%d", clamp(b.level, 1, 6), allocator = context.temp_allocator) if b.kind == .Heading else "p"}
 			block_css(&n, b)
+			if b.kind == .Heading {n.weight = md_heading_weight(b.level)}
 			idx := leaf(&nodes, &stack, n)
 			append(&stack, Open{tag = n.tag, node = idx})
 			runs_into(&nodes, &stack, b.runs)
@@ -7251,7 +7290,7 @@ md_dump_tree :: proc(d: ^Md_Dump, sb: ^strings.Builder) {
 			strings.write_string(sb, "px\",\"font-style\":")
 			italic := n.set == .Body_Italic || n.set == .Body_Bold_Italic
 			md_dump_str(sb, "italic" if italic else "normal")
-			fmt.sbprintf(sb, ",\"font-weight\":\"%d\"", md_dump_weight(n.set))
+			fmt.sbprintf(sb, ",\"font-weight\":\"%d\"", md_dump_weight(n))
 			if n.lead > 0 {
 				strings.write_string(sb, ",\"line-height\":\"")
 				md_dump_num(sb, n.lead)

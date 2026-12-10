@@ -84,6 +84,14 @@ Font_Set :: enum u8 {
 	Body_Bold,
 	Body_Italic,
 	Body_Bold_Italic,
+	// The markdown preview's own faces (HANDOFF 6dr), standalone like .UI/.Doc:
+	// .Heading is the body family at its HEAVY bold, for h1-h3 (Obsidian asks for
+	// 700/680/660, which Chromium resolves to Segoe UI Bold) now that .Body_Bold is
+	// Segoe UI SEMIBOLD, Obsidian's 600 for <strong> and h4-h6. .Code is Cascadia
+	// Mono, then Consolas -- Obsidian's --font-monospace on Windows -- independent of
+	// the editor's font setting.
+	Heading,
+	Code,
 }
 
 // Which regular set a member is a style of, and which style. The SINGLE table
@@ -108,6 +116,8 @@ FONT_SETS := [Font_Set]Font_Set_Def {
 	.Body_Bold        = {.Body, .Bold},
 	.Body_Italic      = {.Body, .Italic},
 	.Body_Bold_Italic = {.Body, .Bold_Italic},
+	.Heading          = {.Heading, .Regular},
+	.Code             = {.Code, .Regular},
 }
 
 // The (base, style) of `set`. Exposed so a test can assert the table above is a
@@ -262,7 +272,9 @@ FONT_FAMILIES := [?]Font_Family {
 // Newtpad embeds no fonts until batch 20, so everything here has to already be
 // on the machine.
 BODY_FAMILIES := [?]Font_Family {
-	{"Segoe UI", "segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf", {}},
+	// Bold is SEMIBOLD (seguisb): Obsidian's --bold-weight is 600, which Chromium
+	// draws with Segoe UI Semibold. The 700 file is the .Heading face (6dr).
+	{"Segoe UI", "segoeui.ttf", "seguisb.ttf", "segoeuii.ttf", "seguisbi.ttf", {}},
 	{"Georgia", "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", {}},
 	{"Constantia", "constan.ttf", "constanb.ttf", "constani.ttf", "constanz.ttf", {}},
 	{"Times New Roman", "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf", {}},
@@ -329,8 +341,17 @@ Glyph_Key :: struct {
 	set:   u8, // which chain the face index belongs to
 	face:  u8,
 	index: u16,
-	px:    u16,
+	// The size in 1/64 px (glyph_key_px), not truncated to whole pixels. It was
+	// u16(px), so two fractional sizes that truncated alike shared an entry, and
+	// with it whichever advance and bitmap arrived first -- which is why the
+	// preview rounded every size to an integer. Obsidian's heading sizes are not
+	// integers (25.888 px for an h1), and the preview matches them since 6dr.
+	px:    u32,
 }
+
+// A size as Glyph_Key stores it. Sizes closer than 1/64 px share an entry, which
+// rasterizes and advances identically to within that.
+glyph_key_px :: #force_inline proc(px: f32) -> u32 {return u32(max(px, 0) * 64 + 0.5)}
 
 Glyph :: struct {
 	uv_min, uv_max: [2]f32,
@@ -511,6 +532,9 @@ text_load_faces :: proc(t: ^Text) -> (ok: bool) {
 	// same family until settings say otherwise.
 	if !text_load_family(t, "Consolas", .Regular, .UI) {return false}
 	if !text_load_family(t, "Consolas", .Regular, .Doc) {return false}
+	// The preview's code face. Consolas is already loaded above, so the fallback
+	// cannot fail on a machine that started at all.
+	if !text_load_family(t, "Cascadia Mono", .Regular, .Code) {text_load_family(t, "Consolas", .Regular, .Code)}
 	// The preview's proportional face. Not fatal if it fails: text_load_body_face
 	// degrades to the mono family rather than leaving .Body faceless, and a
 	// missing serif must never stop the app from starting.
@@ -550,6 +574,18 @@ text_load_body_face :: proc(t: ^Text) -> (family: string, ok: bool) {
 			if d.base != .Body || d.style == .Regular {continue}
 			text_load_family(t, name, d.style, s)
 		}
+		// The heading face: the family's bold, or for Segoe UI -- whose table row
+		// names Semibold as its bold -- the real 700 file.
+		fam, _ := find_family(name, .Body)
+		if fam.name == "Segoe UI" {
+			fam.bold = "segoeuib.ttf"
+			// Chromium reports Windows' Semibold as its own legacy family; the parity
+			// dump compares that name, and nothing draws with it.
+			for b in ([]Font_Set{.Body_Bold, .Body_Bold_Italic}) {
+				if t.chains[b].n > 0 && t.chains[b].style != .Regular {t.chains[b].family = "Segoe UI Semibold"}
+			}
+		}
+		if !text_load_family_def(t, fam, .Bold, .Heading) {text_load_family_def(t, fam, .Regular, .Heading)}
 	}
 	// A named preference first (the Preview font setting, §9.3). Empty means "no
 	// preference", which falls through to the curated order below -- so a fresh
@@ -1353,7 +1389,7 @@ text_submit_instances :: proc(gfx: ^Gfx, t: ^Text, instances: []Text_Instance) {
 
 @(private)
 glyph_get :: proc(gfx: ^Gfx, t: ^Text, set: Font_Set, face: int, index: u16, px: f32) -> Glyph {
-	key := Glyph_Key{u8(set), u8(face), index, u16(px)}
+	key := Glyph_Key{u8(set), u8(face), index, glyph_key_px(px)}
 	if g, found := t.cache[key]; found {
 		return g
 	}

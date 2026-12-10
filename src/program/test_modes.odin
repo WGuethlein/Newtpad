@@ -21519,8 +21519,8 @@ when NEWTPAD_TESTS {
 				// stopped using line_height() for headings with C7.
 				cx, measure := md_content_span(&m, x0, x1)
 				_ = cx
-				hh := plat.shape_run(&h.gfx, &h.text, "Hgjpqy", m.head[lvl], measure, m.head_lead[lvl], .Body, context.temp_allocator).height
-				bh := plat.shape_run(&h.gfx, &h.text, "body", m.body, measure, m.body_lead, .Body, context.temp_allocator).height
+				hh := plat.shape_run(&h.gfx, &h.text, "Hgjpqy", m.head[lvl], measure, m.head_lead[lvl], .Body, context.temp_allocator, true).height
+				bh := plat.shape_run(&h.gfx, &h.text, "body", m.body, measure, m.body_lead, .Body, context.temp_allocator, true).height
 				if hh > bh {taller += 1}
 				if lvl == 6 {
 					hchk(
@@ -22311,7 +22311,7 @@ when NEWTPAD_TESTS {
 
 				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 				full_bottom := markdown_draw(&h.gfx, &h.quads, &h.text, &doc, px_, x0, x1, ytop, ybot_full, Md_Anchor{})
-				pchk(bad, full_bottom > 0, fmt.tprintf("band[%s]: the fixture fits and draws whole at full pane height", name))
+				pchk(bad, full_bottom >= len(src) - 1, fmt.tprintf("band[%s]: the fixture fits and draws whole at full pane height (bottom %d of %d)", name, full_bottom, len(src)))
 				pix_full, pok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 				pchk(bad, pok, fmt.tprintf("band[%s]: the full-pane readback resolves", name))
 				if !pok {return}
@@ -22344,8 +22344,11 @@ when NEWTPAD_TESTS {
 				pchk(bad, over == 0, fmt.tprintf("band[%s]: the band never paints below ybot while partial (%d of %d, first at ybot=%d)", name, over, partial_seen, worst_yb))
 			}
 
+			// 12 tokens, not 20: at the preview's code face since 6dr (Cascadia Mono at
+			// 0.875 S, wider than Consolas at 0.80 S) twenty no longer fit the full
+			// pane, so the "full" draw was itself partial and the sweep saw nothing.
 			fence_src := "lead line\n\n```\n"
-			for i in 0 ..< 20 {fence_src = fmt.tprintf("%slet token_%02d = some_long_identifier_value_%02d; ", fence_src, i, i)}
+			for i in 0 ..< 12 {fence_src = fmt.tprintf("%slet token_%02d = some_long_identifier_value_%02d; ", fence_src, i, i)}
 			fence_src = fmt.tprintf("%s\n```\n", fence_src)
 			run(&bad, &h, bg, px_, "fence.md", fence_src, .Md_Code_Bg, W, H)
 
@@ -23138,14 +23141,14 @@ when NEWTPAD_TESTS {
 						// ratios the application we are measured against uses, not a
 						// house scale. §9.3's 1.85/1.50/1.25/1.10 was far more
 						// contrasty and is the rejected one.
-						{m.head[1], r(s, 1.618), "h1 1.618 S"},
-						{m.head[2], r(s, 1.462), "h2 1.462 S"},
-						{m.head[3], r(s, 1.318), "h3 1.318 S"},
-						{m.head[4], r(s, 1.188), "h4 1.188 S"},
-						{m.head[5], r(s, 1.076), "h5 1.076 S"},
-						{m.head[6], r(s, 1.000), "h6 1.000 S"},
+						{m.head[1], max(1, s * 1.618), "h1 1.618 S, exact (6dr)"},
+						{m.head[2], max(1, s * 1.462), "h2 1.462 S, exact (6dr)"},
+						{m.head[3], max(1, s * 1.318), "h3 1.318 S, exact (6dr)"},
+						{m.head[4], max(1, s * 1.188), "h4 1.188 S, exact (6dr)"},
+						{m.head[5], max(1, s * 1.076), "h5 1.076 S, exact (6dr)"},
+						{m.head[6], max(1, s * 1.000), "h6 1.000 S, exact (6dr)"},
 						{m.body, r(s, 1.00), "paragraph 1.00 S"},
-						{m.code, r(s, 0.80), "code 0.80 S (--font-smallest)"},
+						{m.code, r(s, 0.875), "code 0.875 S (Obsidian computes 14px at 16)"},
 						{m.table, r(s, 1.00), "table 1.00 S (--table-text-size)"},
 						{m.caption, r(s, 0.88), "caption 0.88 S"},
 						{m.body_lead, r(s, 1.50), "body leading 1.50 S (--line-height-normal)"},
@@ -23153,12 +23156,12 @@ when NEWTPAD_TESTS {
 						// every heading used line_height(), the editor grid's flat 1.5.
 						// Derived from m.head, not from S, because Obsidian's
 						// --hN-line-height is a multiple of the HEADING's size.
-						{m.head_lead[1], f32(int(m.head[1] * 1.2 + 0.5)), "h1 leading 1.2"},
-						{m.head_lead[2], f32(int(m.head[2] * 1.2 + 0.5)), "h2 leading 1.2"},
-						{m.head_lead[3], f32(int(m.head[3] * 1.3 + 0.5)), "h3 leading 1.3"},
-						{m.head_lead[4], f32(int(m.head[4] * 1.4 + 0.5)), "h4 leading 1.4"},
-						{m.head_lead[5], f32(int(m.head[5] * 1.5 + 0.5)), "h5 leading 1.5"},
-						{m.head_lead[6], f32(int(m.head[6] * 1.5 + 0.5)), "h6 leading 1.5"},
+						{m.head_lead[1], m.head[1] * 1.2, "h1 leading 1.2"},
+						{m.head_lead[2], m.head[2] * 1.2, "h2 leading 1.2"},
+						{m.head_lead[3], m.head[3] * 1.3, "h3 leading 1.3"},
+						{m.head_lead[4], m.head[4] * 1.4, "h4 leading 1.4"},
+						{m.head_lead[5], m.head[5] * 1.5, "h5 leading 1.5"},
+						{m.head_lead[6], m.head[6] * 1.5, "h6 leading 1.5"},
 						// THE RHYTHM IS FLAT. Obsidian's `h1..h6 { margin-block: 1rem }`
 						// does not vary by level, and the graduated 1.6/1.4/1.2 and
 						// 0.6/0.5/0.4 ladders are gone with §9.3's scale. Every level
@@ -23191,7 +23194,7 @@ when NEWTPAD_TESTS {
 							if first == "" {first = fmt.tprintf("%s: got %.3f want %.3f", row.what, row.got, row.want)}
 						}
 					}
-					mchk(&bad, wrong == 0, fmt.tprintf("scale %.1f S=%.0f: every row of C7's Obsidian table is round(k*S) (%d wrong; %s)", scale, s, wrong, first))
+					mchk(&bad, wrong == 0, fmt.tprintf("scale %.1f S=%.0f: every row of C7's Obsidian table is as specified (%d wrong; %s)", scale, s, wrong, first))
 					// THE RHYTHM IS FLAT, asserted as a PROPERTY rather than as six
 					// more equalities -- the rows above already pin each value, and
 					// this says the thing those values are FOR. §9.3's graduated
@@ -23209,22 +23212,19 @@ when NEWTPAD_TESTS {
 					}
 					mchk(&bad, flat, fmt.tprintf("scale %.1f S=%.0f: every heading level has the SAME space above and below", scale, s))
 
-					// THE hazard. Every size must survive u16 truncation unchanged,
-					// or it shares an atlas entry with the integer below it.
+					// THE hazard, restated for the 1/64 px key (6dr). Every DISTINCT size
+					// of the scale must get a distinct atlas key, and a fractional one
+					// must not share the integer's below it -- which the old u16 key
+					// failed for every exact heading size.
 					sizes := []f32{m.head[1], m.head[2], m.head[3], m.head[4], m.head[5], m.head[6], m.body, m.code, m.table, m.caption}
 					lossy := 0
-					for v in sizes {
-						if f32(u16(v)) != v {lossy += 1}
+					for v, i in sizes {
+						for w in sizes[i + 1:] {
+							if v != w && plat.glyph_key_px(v) == plat.glyph_key_px(w) {lossy += 1}
+						}
+						if f32(int(v)) != v && plat.glyph_key_px(v) == plat.glyph_key_px(f32(int(v))) {lossy += 1}
 					}
-					mchk(&bad, lossy == 0, fmt.tprintf("scale %.1f S=%.0f: every size survives Glyph_Key.px's u16 truncation (%d lossy)", scale, s, lossy))
-					// ...and the check above is NOT vacuous: the unrounded product
-					// really would have been lossy at these sizes. If this ever goes
-					// false for every S in the sweep, the rounding rule stopped
-					// being testable here and the sweep needs a size that exercises
-					// it, not a weaker assertion.
-					if s == 16 {
-						mchk(&bad, m.code == 13 && int(0.80 * s) == 12, fmt.tprintf("S=16: 0.80*S rounds to %.0f, where TRUNCATING it would key %d instead", m.code, int(0.80 * s)))
-					}
+					mchk(&bad, lossy == 0, fmt.tprintf("scale %.1f S=%.0f: every distinct size keys a distinct atlas entry (%d aliased)", scale, s, lossy))
 				}
 			}
 			// The fixed-pixel decorations DO scale with the UI, and the S-derived
@@ -24310,7 +24310,10 @@ when NEWTPAD_TESTS {
 			// positions, soft-wrap points, the block's own height -- out of the
 			// shaper at whatever advances the loaded families have, and Settings >
 			// Font (settings_apply_font) reloads the .Doc chain, which is what
-			// inline code, fenced blocks and tables draw on. text_reset_atlas drops
+			// inline code, fenced blocks and tables draw on. (Since 6dr code draws
+			// on the preview's own .Code chain and Settings > Font no longer moves
+			// it, so this section reloads .Code instead: the key term is face_gen,
+			// which ANY chain reload bumps, .Body's Preview-font change included.) text_reset_atlas drops
 			// the rasterized glyphs and nothing else, so without a key term the
 			// atlas fills with the new family while every cached entry keeps the old
 			// family's spacing: wrong advances, wrong wrap points, inline-code
@@ -24354,19 +24357,19 @@ when NEWTPAD_TESTS {
 						}
 						return 0, false
 					}
-					kchk(&bad, plat.text_load_family(&h.text, fams[0], .Regular, .Doc), fmt.tprintf("faces: %s loads for the .Doc chain", fams[0]))
+					kchk(&bad, plat.text_load_family(&h.text, fams[0], .Regular, .Code), fmt.tprintf("faces: %s loads for the .Code chain", fams[0]))
 					md_layout_reset(&doc)
 					g1 := plat.text_face_gen(&h.text)
-					w1 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Doc)
+					w1 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Code)
 					hits1 := markdown_links(&h.gfx, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{}, context.temp_allocator)
 					xa, oka := link_x(hits1)
 
 					// The switch, exactly as Settings > Font makes it: load the family,
 					// then draw the SAME document again with every block's entry still
 					// resident. No md_layout_reset here -- that is the whole point.
-					kchk(&bad, plat.text_load_family(&h.text, fams[1], .Regular, .Doc), fmt.tprintf("faces: %s loads for the .Doc chain", fams[1]))
+					kchk(&bad, plat.text_load_family(&h.text, fams[1], .Regular, .Code), fmt.tprintf("faces: %s loads for the .Code chain", fams[1]))
 					g2 := plat.text_face_gen(&h.text)
-					w2 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Doc)
+					w2 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Code)
 					hits2 := markdown_links(&h.gfx, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{}, context.temp_allocator)
 					xb, okb := link_x(hits2)
 
@@ -24378,7 +24381,7 @@ when NEWTPAD_TESTS {
 					// Put the harness back on what headless_gpu_init loaded, through
 					// the same loader -- assigning the chain directly would leak the
 					// faces this section created and skip the counter's only bump.
-					plat.text_load_family(&h.text, "Consolas", .Regular, .Doc)
+					plat.text_load_family(&h.text, "Cascadia Mono", .Regular, .Code)
 
 					// Non-vacuity, both halves. The counter moved, and the .Doc cell
 					// width really differs -- without the second the whole section
@@ -24441,19 +24444,24 @@ when NEWTPAD_TESTS {
 						defer g_md_column = .Full
 						for i in 0 ..< 60 {
 							fmt.sbprintf(&fb, "line %02d of prose with ", i)
-							for k in 0 ..< 31 {fmt.sbprintf(&fb, "`code_%02d_span` and ", k)}
+							// 150 spans (6dr; was 31). The third time this went quiet: with the preview's
+							// own code face at 0.875 S the two families differ by ~0.9 px a glyph, and
+							// only a span count whose accumulated difference exceeds a whole column
+							// width differs in wrap count reliably -- swept: 8..60 spans gave equal
+							// ceilings at all but one count; 120, 150 and 200 all differ.
+							for k in 0 ..< 150 {fmt.sbprintf(&fb, "`code_%02d_span` and ", k)}
 							strings.write_string(&fb, "a tail.\n\n")
 						}
 						fsrc := strings.to_string(fb)
 						fdoc := mk(fsrc, "facemax.md")
 						defer doc_close(&fdoc)
 						fdoc.md_mode = .Preview
-						plat.text_load_family(&h.text, fams[0], .Regular, .Doc)
+						plat.text_load_family(&h.text, fams[0], .Regular, .Code)
 						fc, fok := md_scroll_ctx(&h.gfx, &h.text, &fdoc, px_, f32(W), f32(H), 0.5)
 						kchk(&bad, fok, "faces: the inline-code fixture has a preview pane")
 						if fok {
 							m_a := md_max_anchor(&fc)
-							plat.text_load_family(&h.text, fams[1], .Regular, .Doc)
+							plat.text_load_family(&h.text, fams[1], .Regular, .Code)
 							fc2, _ := md_scroll_ctx(&h.gfx, &h.text, &fdoc, px_, f32(W), f32(H), 0.5)
 							warm := md_max_anchor(&fc2) // the entry from before the change
 							fdoc.md_max_key = {} // ...against a recomputation of it
@@ -24461,7 +24469,7 @@ when NEWTPAD_TESTS {
 							kchk(&bad, m_a != cold, fmt.tprintf("faces: the two families really do give the fixture different ceilings (%d/%.1f vs %d/%.1f)", m_a.block, m_a.px, cold.block, cold.px))
 							kchk(&bad, warm == cold, fmt.tprintf("faces: ...and Md_Max_Key notices the change rather than serving the old ceiling (%d/%.1f vs %d/%.1f)", warm.block, warm.px, cold.block, cold.px))
 						}
-						plat.text_load_family(&h.text, "Consolas", .Regular, .Doc)
+						plat.text_load_family(&h.text, "Cascadia Mono", .Regular, .Code)
 					}
 				}
 			}
@@ -24549,7 +24557,7 @@ when NEWTPAD_TESTS {
 
 			// A one-line block's height, through the shaper the layout uses.
 			one_line :: proc(h: ^Headless_Gpu, s: string, px, measure, lead: f32, set: plat.Font_Set) -> f32 {
-				return plat.shape_run(&h.gfx, &h.text, s, px, measure, lead, set, context.temp_allocator).height
+				return plat.shape_run(&h.gfx, &h.text, s, px, measure, lead, set, context.temp_allocator, true).height
 			}
 			body_h := one_line(&h, "block text", m.body, measure, m.body_lead, .Body)
 			bold := plat.text_styled_set(&h.text, .Body, .Bold)
@@ -26410,9 +26418,9 @@ when NEWTPAD_TESTS {
 						return lay.shape[0].set, true
 					}
 					unk, uok := fence_set(&h, &m, "notalanguage")
-					mf_chk(&bad, uok && unk == .Doc, fmt.tprintf("a fence with NO lexer is still mono (.Doc), not the proportional body face (got %v)", unk))
+					mf_chk(&bad, uok && unk == .Code, fmt.tprintf("a fence with NO lexer is still mono (.Code, the preview code face), not the proportional body face (got %v)", unk))
 					bare, bok := fence_set(&h, &m, "")
-					mf_chk(&bad, bok && bare == .Doc, fmt.tprintf("...and so is a fence naming no language at all (got %v)", bare))
+					mf_chk(&bad, bok && bare == .Code, fmt.tprintf("...and so is a fence naming no language at all (got %v)", bare))
 					// The control, and it has to prove the LEXER path specifically,
 					// not just that the result is mono. Both paths emit .Doc now, so
 					// "is it .Doc" cannot tell them apart -- the first version of this
