@@ -51,6 +51,7 @@ LANG_BUILTINS := [?]Lang_Builtin {
 	{"iis-log", .Iis_Log, #load("langs/iis-log.lang", string)},
 	{"access-log", .Access_Log, #load("langs/access-log.lang", string)},
 	{"syslog", .Syslog, #load("langs/syslog.lang", string)},
+	{"angle-field-log", .Angle_Field_Log, #load("langs/angle-field-log.lang", string)},
 	{"lua", .Lua, #load("langs/lua.lang", string)},
 	{"ruby", .Ruby, #load("langs/ruby.lang", string)},
 	{"php", .Php, #load("langs/php.lang", string)},
@@ -60,7 +61,7 @@ LANG_BUILTINS := [?]Lang_Builtin {
 	{"svelte", .Svelte, #load("langs/svelte.lang", string)},
 	{"handlebars", .Handlebars, #load("langs/handlebars.lang", string)},
 }
-LANG_BUILTIN_N :: 17
+LANG_BUILTIN_N :: 18
 LANG_SLOTS :: LANG_BUILTIN_N + LANG_USER_MAX
 #assert(len(LANG_BUILTINS) == LANG_BUILTIN_N)
 #assert(int(File_Type.User_31) - int(File_Type.User_00) + 1 == LANG_USER_MAX)
@@ -546,6 +547,11 @@ langs_frame :: proc(app: ^App) {
 		line := 0
 		if hot >= 0 && hot < len(s.def.matches) {line = s.def.matches[hot].line}
 		file := s.file if s.file != "" else fmt.tprintf("%s.lang", s.def.id)
+		if hot == base.LANG_HOT_FIELDS {
+			// Field wrap's split (fields.odin): a line it gave up on word-wraps.
+			app_note(app, fmt.tprintf("[%s:%d: the [fields] pattern is too slow for some lines - those lines are not field-wrapped]", file, s.def.fields_line))
+			continue
+		}
 		app_note(app, fmt.tprintf("[%s:%d: a [[match]] rule is too slow for some lines - those lines are drawn partly uncoloured]", file, line))
 	}
 }
@@ -767,6 +773,10 @@ lang_valid_47 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_
 lang_lex_48 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[48].def, line, state_in, out)}
 @(private = "file")
 lang_valid_48 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[48].def, line, candidate_end)}
+@(private = "file")
+lang_lex_49 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[49].def, line, state_in, out)}
+@(private = "file")
+lang_valid_49 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[49].def, line, candidate_end)}
 
 LANG_LEXERS := [LANG_SLOTS]Lexer_Proc {
 	lang_lex_00,
@@ -818,6 +828,7 @@ LANG_LEXERS := [LANG_SLOTS]Lexer_Proc {
 	lang_lex_46,
 	lang_lex_47,
 	lang_lex_48,
+	lang_lex_49,
 }
 
 LANG_VALIDATORS := [LANG_SLOTS]Resync_Validate_Proc {
@@ -870,4 +881,5 @@ LANG_VALIDATORS := [LANG_SLOTS]Resync_Validate_Proc {
 	lang_valid_46,
 	lang_valid_47,
 	lang_valid_48,
+	lang_valid_49,
 }

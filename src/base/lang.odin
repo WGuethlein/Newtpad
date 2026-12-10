@@ -112,8 +112,15 @@ Lang_Expect :: struct {
 Lang_Sample :: struct {
 	text:   string,
 	expect: []Lang_Expect,
+	fields: []string, // [fields]' expected field texts, in order ("" = absent); nil = not checked
 	line:   int,
 }
+
+// hot_rule when the [fields] pattern, not a [[match]] rule, spent the budget.
+LANG_HOT_FIELDS :: -2
+LANG_FIELD_NAME_MAX :: 16
+LANG_FIELD_INDENT_MIN :: 2
+LANG_FIELD_INDENT_MAX :: 8
 
 Lang_Def :: struct {
 	format:            int,
@@ -183,6 +190,17 @@ Lang_Def :: struct {
 	levels:            []Lang_Level,
 	samples:           []Lang_Sample,
 
+	// [fields] (field wrap, base/fields.odin): one `^` pattern, one flat group
+	// per field; the end of the whole match is where the message begins. Never
+	// changes the type, detection or colouring -- read only under field wrap.
+	fields:            Pat_Prog,
+	has_fields:        bool,
+	field_names:       []string,
+	field_roles:       [FIELD_MAX]u8, // LANG_ROLE_NONE / LANG_ROLE_LEVEL / an fg index
+	field_header:      u8, // fields 0..field_header-1 share the first row
+	field_indent:      u8, // cells; 0 = the program's default
+	fields_line:       int, // the pattern's line, for the budget notice
+
 	// Resync (program/lex_index.odin): one anchor, or none that can be trusted.
 	stateful:          bool,
 	anchor:            string,
@@ -209,6 +227,7 @@ Table :: enum u8 {
 	Region,
 	Match,
 	Sample,
+	Fields,
 	Unknown,
 }
 
@@ -269,8 +288,19 @@ Sample_Draft :: struct {
 	text:        string,
 	expect:      [dynamic]string,
 	expect_line: int,
+	fields:      [dynamic]string,
+	has_fields:  bool,
 	line:        int,
 	has_text:    bool,
+}
+
+@(private = "file")
+Fields_Draft :: struct {
+	pattern, header:                                    string,
+	names, roles:                                       [dynamic]string,
+	indent:                                             int,
+	line, pattern_line, names_line, roles_line, header_line, indent_line: int,
+	has_names, has_roles, has_header, has_indent:       bool,
 }
 
 @(private = "file")
@@ -301,6 +331,7 @@ Parser :: struct {
 	word_chars:   string,
 	has_word_chars: bool,
 	lc_line:      int,
+	flds:         Fields_Draft,
 }
 
 @(private = "file")
@@ -514,6 +545,7 @@ TABLE_NAMES := [Table]string {
 	.Region   = "region",
 	.Match    = "match",
 	.Sample   = "sample",
+	.Fields   = "fields",
 	.Unknown  = "",
 }
 
@@ -571,6 +603,8 @@ p_header :: proc(p: ^Parser) -> bool {
 	case .Sample:
 		if len(p.smps) >= LANG_SAMPLES_MAX {p_err(p, line, "more than %d [[sample]] entries", LANG_SAMPLES_MAX);return false}
 		append(&p.smps, Sample_Draft{line = line})
+	case .Fields:
+		p.flds.line = line
 	case .Top, .Files, .Detect, .Syntax, .Levels, .Unknown:
 	}
 	return true
@@ -922,11 +956,128 @@ p_apply :: proc(p: ^Parser, line: int, key: string, v: Val) -> bool {
 			s.expect = make([dynamic]string, context.temp_allocator)
 			for e in v.arr {append(&s.expect, strings.clone(e, context.temp_allocator))}
 			s.expect_line = line
+		case "fields":
+			if !want(p, line, key, v, .Arr) {return false}
+			s.fields = make([dynamic]string, context.temp_allocator)
+			for e in v.arr {append(&s.fields, strings.clone(e, context.temp_allocator))}
+			s.has_fields = true
+		case:
+			return p_unknown_key(p, line, key)
+		}
+	case .Fields:
+		f := &p.flds
+		switch key {
+		case "pattern":
+			if !want(p, line, key, v, .Str) {return false}
+			f.pattern, f.pattern_line = strings.clone(v.s, context.temp_allocator), line
+		case "names", "roles":
+			if !want(p, line, key, v, .Arr) {return false}
+			l := make([dynamic]string, context.temp_allocator)
+			for s in v.arr {append(&l, strings.clone(s, context.temp_allocator))}
+			if key == "names" {
+				f.names, f.names_line, f.has_names = l, line, true
+			} else {
+				f.roles, f.roles_line, f.has_roles = l, line, true
+			}
+		case "header":
+			if !want(p, line, key, v, .Str) {return false}
+			f.header, f.header_line, f.has_header = strings.clone(v.s, context.temp_allocator), line, true
+		case "indent":
+			if !want(p, line, key, v, .Int) {return false}
+			if v.n < LANG_FIELD_INDENT_MIN || v.n > LANG_FIELD_INDENT_MAX {
+				p_err(p, line, "indent must be %d to %d cells", LANG_FIELD_INDENT_MIN, LANG_FIELD_INDENT_MAX)
+				return false
+			}
+			f.indent, f.indent_line, f.has_indent = v.n, line, true
 		case:
 			return p_unknown_key(p, line, key)
 		}
 	}
 	return true
+}
+
+// [fields]: validate and compile into d.fields / field_*. Errors name the line.
+@(private = "file")
+lang_compile_fields :: proc(p: ^Parser) {
+	f := &p.flds
+	d := p.d
+	if f.line == 0 {return}
+	if f.pattern_line == 0 {p_err(p, f.line, "[fields] needs a pattern");return}
+	if len(f.pattern) == 0 || f.pattern[0] != '^' {
+		p_err(p, f.pattern_line, "a [fields] pattern must start with ^ (fields are read from the start of the line)")
+		return
+	}
+	if e := pat_compile(f.pattern, false, &d.fields); e != "" {
+		p_err(p, f.pattern_line, "pattern: %s", e)
+		return
+	}
+	groups := int(d.fields.groups)
+	if groups == 0 {p_err(p, f.pattern_line, "a [fields] pattern needs one (group) per field");return}
+	// Flat: a group that holds another would give one field two numbers.
+	for k in 0 ..< int(d.fields.n) {
+		nd := &d.fields.nodes[k]
+		if nd.kind == .Group && nd.g_hi != nd.g_lo {
+			p_err(p, f.pattern_line, "fields are flat -- one group per field (a group holds another)")
+			return
+		}
+	}
+	if !f.has_names {p_err(p, f.line, "[fields] needs names = [...], one per group");return}
+	if len(f.names) != groups {
+		p_err(p, f.names_line, "names lists %d entries but the pattern has %d group(s)", len(f.names), groups)
+		return
+	}
+	for nm, k in f.names {
+		if len(nm) == 0 || len(nm) > LANG_FIELD_NAME_MAX {
+			p_err(p, f.names_line, "a field name must be 1 to %d characters", LANG_FIELD_NAME_MAX)
+			return
+		}
+		for c in transmute([]u8)nm {
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+				p_err(p, f.names_line, "field name \"%s\" may only hold a-z, 0-9, '_' and '-'", nm)
+				return
+			}
+		}
+		for j in 0 ..< k {
+			if f.names[j] == nm {
+				p_err(p, f.names_line, "field name \"%s\" appears twice", nm)
+				return
+			}
+		}
+	}
+	if f.has_roles && len(f.roles) != groups {
+		p_err(p, f.roles_line, "roles lists %d entries but the pattern has %d group(s)", len(f.roles), groups)
+		return
+	}
+	for k in 0 ..< FIELD_MAX {d.field_roles[k] = LANG_ROLE_NONE}
+	if f.has_roles {
+		for rn, k in f.roles {
+			if rn == "" {continue}
+			if rn == "@level" {
+				if len(p.levels) == 0 {p_warn(p, f.roles_line, "\"@level\" is used but [levels] is empty -- that field stays uncoloured")}
+				d.field_roles[k] = LANG_ROLE_LEVEL
+				continue
+			}
+			r, rok := p_role(p, f.roles_line, rn)
+			if !rok {return}
+			d.field_roles[k] = r
+		}
+	}
+	d.field_header = 1
+	if f.has_header {
+		found := -1
+		for nm, k in f.names {if nm == f.header {found = k}}
+		if found < 0 {
+			p_err(p, f.header_line, "header names \"%s\", which is not in names", f.header)
+			return
+		}
+		d.field_header = u8(found + 1)
+	}
+	d.field_indent = u8(f.indent) if f.has_indent else 0
+	names := make([]string, groups, d.alloc)
+	for nm, k in f.names {names[k] = p_own(d, nm)}
+	d.field_names = names
+	d.fields_line = f.pattern_line
+	d.has_fields = true
 }
 
 @(private = "file")
@@ -1053,6 +1204,7 @@ lang_parse :: proc(src: string, roles: Lang_Roles, allocator := context.allocato
 		return def, errs, warns, false
 	}
 	lang_check_samples(&def, roles, &warns)
+	lang_check_field_samples(&def, &warns)
 	lang_errs_sort(warns[:])
 	return def, errs, warns, true
 }
@@ -1078,7 +1230,8 @@ lang_def_bytes :: proc(d: ^Lang_Def) -> int {
 	n += len(d.matches) * size_of(Lang_Match)
 	n += len(d.kw_words) * size_of(string) + len(d.kw_role) + (len(d.kw_cs) + len(d.kw_ci)) * size_of(u16)
 	n += len(d.levels) * size_of(Lang_Level)
-	for s in d.samples {n += size_of(Lang_Sample) + len(s.expect) * size_of(Lang_Expect)}
+	for s in d.samples {n += size_of(Lang_Sample) + len(s.expect) * size_of(Lang_Expect) + len(s.fields) * size_of(string)}
+	n += len(d.field_names) * size_of(string)
 	n += (len(d.extensions) + len(d.filenames) + len(d.fences) + len(d.shebangs)) * size_of(string)
 	return n
 }
@@ -1101,8 +1254,9 @@ lang_destroy :: proc(d: ^Lang_Def) {
 	delete(d.kw_ci, a)
 	delete(d.matches, a)
 	delete(d.levels, a)
-	for s in d.samples {delete(s.expect, a)}
+	for s in d.samples {delete(s.expect, a);delete(s.fields, a)}
 	delete(d.samples, a)
+	delete(d.field_names, a)
 	d^ = {}
 }
 
@@ -1378,6 +1532,9 @@ lang_compile :: proc(p: ^Parser) {
 	}
 	if len(p.errs) > 0 {return}
 
+	lang_compile_fields(p)
+	if len(p.errs) > 0 {return}
+
 	// [detect]
 	if p.first_line_line > 0 {
 		if e := pat_compile(p.first_line_src, false, &d.first_line); e != "" {
@@ -1422,6 +1579,14 @@ lang_compile :: proc(p: ^Parser) {
 			r, rok := p_role(p, s.expect_line, e[eq + 1:])
 			if !rok {break}
 			ds.expect[j] = {p_own(d, e[:eq]), r}
+		}
+		if s.has_fields {
+			if !d.has_fields {
+				p_err(p, s.line, "a [[sample]] lists fields but the definition has no [fields]")
+				continue
+			}
+			ds.fields = make([]string, len(s.fields), a)
+			for fv, j in s.fields {ds.fields[j] = p_own(d, fv)}
 		}
 	}
 

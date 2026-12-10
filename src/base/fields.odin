@@ -14,6 +14,10 @@
 // confidence, which is the confident wrong answer this codebase keeps meeting.
 package base
 
+import "base:intrinsics"
+import "core:fmt"
+import "core:strings"
+
 FIELD_MAX :: PAT_MAX_GROUPS // 9 fields, + the message
 FIELD_SPLIT_STEPS :: LANG_ROW_STEPS // one budget per line, the same as a row's colouring
 
@@ -79,6 +83,78 @@ field_level_key :: proc(b: []u8) -> []u8 {
 		}
 	}
 	return s
+}
+
+// A definition's [fields] split of one line (no newline; a trailing CR is
+// trimmed). `steps` is the caller's counter, normally zeroed per line; the
+// budget is FIELD_SPLIT_STEPS on top of it. Out of steps is NO split (never a
+// partial one) and is counted on the definition's own budget_hits / hot_rule
+// (LANG_HOT_FIELDS), so the program's existing notice names [fields]' line.
+lang_fields_split :: proc(d: ^Lang_Def, line: []u8, steps: ^int) -> (s: Field_Split, ok: bool) {
+	if d == nil || !d.has_fields {return}
+	ln := line
+	if len(ln) > 0 && ln[len(ln) - 1] == '\r' {ln = ln[:len(ln) - 1]}
+	caps: Pat_Caps
+	end, matched, oos := pat_match(&d.fields, ln, 0, &d.word, steps, steps^ + FIELD_SPLIT_STEPS, &caps)
+	if oos {
+		intrinsics.atomic_add(&d.budget_hits, 1)
+		intrinsics.atomic_store(&d.hot_rule, LANG_HOT_FIELDS)
+		return {}, false
+	}
+	if !matched {return {}, false}
+	s.n = d.fields.groups
+	s.header = min(d.field_header, s.n)
+	s.indent = d.field_indent
+	for k in 0 ..< FIELD_MAX {s.lo[k], s.hi[k] = -1, -1}
+	for k in 0 ..< int(s.n) {
+		s.lo[k], s.hi[k] = caps[k + 1][0], caps[k + 1][1]
+		s.role[k] = d.field_roles[k]
+		if s.role[k] == LANG_ROLE_LEVEL {
+			// `@level`: the capture, trimmed of one enclosing pair, looked up in
+			// [levels] (case-insensitively, as [levels] is). Not found = uncoloured.
+			s.role[k] = LANG_ROLE_NONE
+			if field_present(&s, k) {
+				key := string(field_level_key(ln[s.lo[k]:s.hi[k]]))
+				for &lv in d.levels {
+					if strings.equal_fold(lv.word, key) {s.role[k] = lv.role;break}
+				}
+			}
+		}
+	}
+	s.msg = i32(end) if end < len(ln) else -1
+	if !fields_breaks(&s, len(ln)) {return {}, false}
+	return s, true
+}
+
+// [[sample]] fields = [...]: split each sample line with [fields] and WARN on a
+// mismatch, like the colour expectations (a sample is documentation that can
+// rot). "" = the field is absent.
+lang_check_field_samples :: proc(d: ^Lang_Def, warns: ^[dynamic]Lang_Error) -> (failed: int) {
+	for &smp in d.samples {
+		if smp.fields == nil {continue}
+		line := transmute([]u8)smp.text
+		steps := 0
+		s, ok := lang_fields_split(d, line, &steps)
+		if !ok {
+			append(warns, Lang_Error{smp.line, "sample: [fields] does not split this line"})
+			failed += 1
+			continue
+		}
+		for want, k in smp.fields {
+			got := ""
+			if field_present(&s, k) {got = smp.text[s.lo[k]:s.hi[k]]}
+			if k >= int(s.n) || got != want {
+				append(warns, Lang_Error{smp.line, strings.concatenate({"sample: field ", fmt.tprintf("%d", k + 1), " is \"", got, "\", expected \"", want, "\""}, context.temp_allocator)})
+				failed += 1
+				break
+			}
+		}
+		if len(smp.fields) != int(s.n) {
+			append(warns, Lang_Error{smp.line, fmt.tprintf("sample: fields lists %d entries, the pattern has %d", len(smp.fields), s.n)})
+			failed += 1
+		}
+	}
+	return
 }
 
 // F1's fixed splitter: comma-joined <...> tokens from column 0, the first three

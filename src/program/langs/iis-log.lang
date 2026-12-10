@@ -54,6 +54,15 @@ role = "Success"
 line = '#Fields: date time s-ip cs-method cs-uri-stem sc-status'
 expect = ["#Fields: date time s-ip cs-method cs-uri-stem sc-status=Syn_Comment"]
 
+# Field wrap (HANDOFF §6dy): the column order is whatever #Fields: says, which a
+# per-line pattern cannot know, so the stamp gets the first row and the rest is
+# the message. Directive lines (#...) do not match, so they do not split.
+[fields]
+pattern = '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) '
+names = ["time"]
+roles = ["Text_Muted"]
+
 [[sample]]
 line = '2026-12-09 14:03:22 10.0.0.5 GET /api/items 404 0 2 31'
 expect = ["2026-12-09 14:03:22=Text_Muted", "10.0.0.5=Syn_Type", "GET=Syn_Keyword", "/api/items=Syn_String", "404=Warning"]
+fields = ["2026-12-09 14:03:22"]

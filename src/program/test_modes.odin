@@ -18928,7 +18928,8 @@ when NEWTPAD_TESTS {
 				for w in warns {fmt.printfln("       docs example %d:%d: %s", blocks, w.line, w.msg)}
 				li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("docs/languages.md example %d loads clean, its samples included", blocks))
 			}
-			li_chk(&bad, blocks == 2, fmt.tprintf("docs/languages.md has its two worked examples (%d)", blocks))
+			// Two worked examples plus [fields]' own (field wrap, HANDOFF §6dy).
+			li_chk(&bad, blocks == 3, fmt.tprintf("docs/languages.md has its three worked examples (%d)", blocks))
 		}
 		{
 			blank := 0
@@ -19076,6 +19077,26 @@ when NEWTPAD_TESTS {
 			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
 		}
 		langs_load_all(nil)
+		{
+			// Field wrap's vendor definition (HANDOFF §6dy): its [detect] is
+			// conservative -- an ISO stamp in angle brackets, three lines of it --
+			// and angle text that is not that (HTML-ish notes, a 2-line sample)
+			// is not claimed. Every built-in with [fields] split its own sample
+			// above (a mismatch is a warning, and warnings fail this mode).
+			k := lang_slot_of(.Angle_Field_Log)
+			d := &g_langs[k].def
+			vendor := strings.repeat("<2026-12-02 10:20:02.574-05:00>,<0:1:2>,<A.exe>,<a.cpp(1)>,<f>,<M>,<info>, hi\n", 3, context.temp_allocator)
+			steps := 0
+			li_chk(&bad, base.lang_detect(d, transmute([]u8)vendor, &steps), "angle-field-log's [detect] claims three vendor lines")
+			notes := "<b>bold</b>, <i>then</i>\n<b>2026</b>,<i>x</i>\n<p>para</p>,<p>two</p>\n<b>again</b>\n"
+			steps = 0
+			li_chk(&bad, !base.lang_detect(d, transmute([]u8)notes, &steps), "...and not a note full of <b>-like angle text")
+			steps = 0
+			li_chk(&bad, !base.lang_detect(d, transmute([]u8)vendor[:strings.index(vendor, "\n") * 2 + 2], &steps), "...nor two vendor lines (min_matches 3)")
+			n := 0
+			for b, j in LANG_BUILTINS {if g_langs[j].def.has_fields {n += 1;_ = b}}
+			li_chk(&bad, n == 4 && g_langs[lang_slot_of(.Syslog)].def.has_fields && g_langs[lang_slot_of(.Access_Log)].def.has_fields && g_langs[lang_slot_of(.Iis_Log)].def.has_fields, fmt.tprintf("[fields] ships in angle-field-log, syslog, access-log and iis-log (%d built-ins have it)", n))
+		}
 		mode_done("langtest", bad)
 	}
 

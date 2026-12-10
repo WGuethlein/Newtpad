@@ -33,6 +33,15 @@ pattern = '\b(warning|warn|timeout|timed out|retry)\b'
 role = "Warning"
 case = "insensitive"
 
+# Field wrap (HANDOFF §6dy): everything before the message is the header row,
+# so a long line becomes a header row and an indented message.
+[fields]
+pattern = '^(<\d+>)?(\u\l\l [ \d]\d \d\d:\d\d:\d\d) (\S+) ([\w./-]+\[?\d*\]?):\s*'
+names = ["pri", "time", "host", "program"]
+roles = ["Text_Muted", "Text_Muted", "Syn_Type", "Syn_Keyword"]
+header = "program"
+
 [[sample]]
 line = 'Dec  9 14:03:22 web01 sshd[4121]: Failed password for root'
 expect = ["Dec  9 14:03:22=Text_Muted", "web01=Syn_Type", "sshd=Syn_Keyword", "[4121]=Text_Muted", "Failed=Danger"]
+fields = ["", "Dec  9 14:03:22", "web01", "sshd[4121]"]
