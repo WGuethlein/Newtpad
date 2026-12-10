@@ -14,17 +14,23 @@ Obsidian, and every difference is either fixed or a row in `known-diffs.json`.
 | `known-diffs.json` | the ledger of KNOWN differences, each classified (A/B/C) and owned by a batch |
 
 Configs: `dark-r700` (Obsidian dark, readable line length on -- 700px centred column)
-and `light-r700`. The suite compares against `dark-r700`; structure, geometry and
-typography are theme-independent and colour is compared as a ROLE (Obsidian's colour
-mapped to the CSS variable it equals, Newtpad's to the `Color_Role` it was drawn in),
-so the light references matter only once the Obsidian themes exist (batch 4).
+and `light-r700`. The suite runs BOTH (HANDOFF 6dt): `dark-r700` with Newtpad on the
+built-in `Obsidian Dark` theme and `light-r700` on `Obsidian Light`, chosen through
+the scratch session's `settings.txt`. A run refuses a dump whose page colour is not
+the reference's `--background-primary`, so a config cannot silently run under the
+wrong theme. Structure, geometry and typography are theme-independent (the two
+configs ledger the same rows); colours are compared as VALUES (rgb within 1/255):
+each leaf's text and inline-run colours, plus the decorations `md_palette()` paints --
+code backgrounds, the hr and table rules, table header and band fills, the quote bar,
+list markers and the checkbox (border, fill, tick). `compare.py` without `exact=True`
+still compares colour ROLES, for a dump taken under any other theme.
 
 ## Running
 
 ```powershell
 .\build.bat                                   # debug build: the driver lives only there
-python tools\obsidian-ref\run.py              # all fixtures; FAILs on a new or a fixed-but-ledgered diff
-python tools\obsidian-ref\run.py --only lists-nested,tasks
+python tools\obsidian-ref\run.py              # all fixtures, both configs; FAILs on a new or a fixed-but-ledgered diff
+python tools\obsidian-ref\run.py --only lists-nested,tasks --config light-r700
 python tools\obsidian-ref\run.py --write-ledger   # after a fix: rewrites the ledger, keeps classifications
 python tools\obsidian-ref\compare.py ref\dark-r700\tasks.json %TEMP%\newtpad-obsref\npad\dark-r700\tasks.json
 .\tools\sweep.ps1 -Parity                     # the sweep with this suite as an extra step

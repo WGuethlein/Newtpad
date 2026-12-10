@@ -2348,6 +2348,116 @@ when NEWTPAD_TESTS {
 		li_chk(bad, app_live_count(&b) == 1 && d != nil && d.path == "", "...and closing the last leaves one untitled tab")
 	}
 
+	// themetest's Obsidian part (HANDOFF 6dt): both themes resolve by name and are
+	// listed, every role is filled, the contrast rules the model holds Dark and
+	// Light to either pass or are one of Obsidian's documented exceptions (and an
+	// exception that starts passing is a FAIL too, so the list cannot go stale), and
+	// the four derived preview roles reproduce exactly what Dark and Light drew
+	// before they were roles -- and keep following their inputs through a file.
+	@(private = "file")
+	theme_obsidian_test :: proc() -> (fail: bool) {
+		chk :: proc(fail: ^bool, ok: bool, what: string) {
+			if !ok {fail^ = true}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", what)
+		}
+		lum :: proc(c: [4]f32) -> f64 {
+			ch :: proc(v: f32) -> f64 {
+				x := f64(v)
+				return x / 12.92 if x <= 0.04045 else math.pow((x + 0.055) / 1.055, 2.4)
+			}
+			return 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+		}
+		ratio :: proc(fg, bg: [4]f32) -> f64 {
+			a, b := lum(fg), lum(bg)
+			if a < b {a, b = b, a}
+			return (a + 0.05) / (b + 0.05)
+		}
+		names := theme_available_names(context.temp_allocator)
+		for want, wi in ([]string{"Obsidian Dark", "Obsidian Light"}) {
+			th := theme_obsidian_dark() if wi == 0 else theme_obsidian_light()
+			listed := false
+			for n in names {if n == want {listed = true}}
+			chk(&fail, listed, fmt.tprintf("%s is in the Settings theme list", want))
+			chk(&fail, theme_resolve(want) == th, fmt.tprintf("theme_resolve(%q) is the compiled-in theme", want))
+			_, has_file := theme_active_file_path(want)
+			chk(&fail, !has_file && theme_export_target(want) == fmt.tprintf("%s Custom", want), fmt.tprintf("%s is a built-in: no file, exports as \"%s Custom\"", want, want))
+			unset := 0
+			for role in Color_Role {if th[role].a != 1 {unset += 1}}
+			chk(&fail, unset == 0, fmt.tprintf("%s: every role is set and opaque (%d not)", want, unset))
+
+			// The model's contrast pairs. Obsidian's own palette fails four; they are
+			// its choices and stay (the theme exists to match), listed here.
+			Pair :: struct {
+				fg, bg:    Color_Role,
+				min:       f64,
+				exception: bool, // fails in Obsidian's palette, by design
+				why:       string,
+			}
+			dark := wi == 0
+			pairs := []Pair {
+				{.Text_Primary, .Bg_Base, 4.5, false, "body on the page"},
+				{.Text_Secondary, .Bg_Panel, 4.5, false, "chrome text on the frame"},
+				{.Text_Muted, .Bg_Base, 4.5, true, "--text-faint (markers, gutter): 2.9 / 2.3 in Obsidian"},
+				{.Text_Primary, .Selection_Doc, 4.5, false, "body inside a selection"},
+				{.Text_Primary, .Find_Match_Bg, 4.5, dark, "the find match: --text-highlight-bg over the page, 4.09 in dark (the exception)"},
+				{.Text_Primary, .Accent_Wash, 4.5, false, "the filter band"},
+				{.Text_Primary, .Table_Zebra, 4.5, false, "body on the CSV band"},
+				{.Scrollbar_Thumb, .Bg_Base, 3.0, true, "--scrollbar-thumb-bg: 1.36 / 1.25 in Obsidian"},
+			}
+			for p in pairs {
+				r := ratio(th[p.fg], th[p.bg])
+				if p.exception {
+					chk(&fail, r < p.min, fmt.tprintf("%s %v on %v: %.2f:1 -- documented exception (%s); it must keep failing, so the list cannot go stale", want, p.fg, p.bg, r, p.why))
+				} else {
+					chk(&fail, r >= p.min, fmt.tprintf("%s %v on %v: %.2f:1 (need %.1f) -- %s", want, p.fg, p.bg, r, p.min, p.why))
+				}
+			}
+			// themetest's separation pair Obsidian does not keep: comments and the
+			// faint tier are one variable there (--code-comment = --text-faint).
+			chk(&fail, th[.Syn_Comment] == th[.Text_Muted], fmt.tprintf("%s Syn_Comment == Text_Muted -- documented exception (--code-comment is --text-faint)", want))
+		}
+
+		// Derived roles: the value Dark and Light drew before the role existed.
+		old := g_theme
+		defer g_theme = old
+		for th, ti in ([]Theme{theme_dark(), theme_light()}) {
+			name := "Dark" if ti == 0 else "Light"
+			g_theme = th
+			chk(&fail, th[.Md_Done] == md_mute(th[.Text_Primary], MD_DONE_MUTE), fmt.tprintf("%s Md_Done is md_mute(Text_Primary, MD_DONE_MUTE), bit for bit", name))
+			chk(&fail, th[.Md_Strike] == th[.Text_Muted], fmt.tprintf("%s Md_Strike is Text_Muted", name))
+			chk(&fail, th[.Md_Table_Head] == th[.Bg_Raised], fmt.tprintf("%s Md_Table_Head is Bg_Raised", name))
+			chk(&fail, th[.Md_Table_Zebra] == th[.Table_Zebra], fmt.tprintf("%s Md_Table_Zebra is Table_Zebra", name))
+		}
+
+		// Through a file: on a Dark base an unnamed derived role follows its input;
+		// a named one is pinned; on an Obsidian base nothing is re-derived.
+		dir, dok := themes_dir_ensure()
+		chk(&fail, dok, "the scratch themes directory exists")
+		if !dok {return}
+		write :: proc(dir, name, body: string) -> string {
+			path := fmt.tprintf("%s%c%s.theme", dir, '\\', name)
+			plat.file_write_atomic(path, transmute([]u8)body)
+			return path
+		}
+		p1 := write(dir, "obsth-follow", "base dark\ntext_primary #000000\ntext_muted #102030\n")
+		t1 := theme_load_file(p1, theme_dark())
+		want1 := theme_dark()
+		want1[.Text_Primary], want1[.Text_Muted] = theme_rgb(0, 0, 0), theme_rgb(0x10, 0x20, 0x30)
+		theme_derive(&want1, THEME_DERIVED)
+		chk(&fail, t1[.Md_Done] == want1[.Md_Done] && t1[.Md_Done] != theme_dark()[.Md_Done], "a Dark-based file that retunes text_primary moves Md_Done with it")
+		chk(&fail, t1[.Md_Strike] == theme_rgb(0x10, 0x20, 0x30), "...and text_muted moves Md_Strike")
+		p2 := write(dir, "obsth-pin", "base dark\ntext_primary #000000\nmd_done #112233\n")
+		t2 := theme_load_file(p2, theme_dark())
+		chk(&fail, t2[.Md_Done] == theme_rgb(0x11, 0x22, 0x33), "a file that names md_done pins it")
+		p3 := write(dir, "obsth-obs", "base obsidian-dark\ntext_primary #000000\n")
+		t3 := theme_load_file(p3, theme_dark())
+		chk(&fail, t3[.Md_Done] == theme_obsidian_dark()[.Md_Done] && t3[.Bg_Base] == theme_obsidian_dark()[.Bg_Base], "base obsidian-dark overlays Obsidian Dark and re-derives nothing")
+		p4 := write(dir, "obsth-obsl", "base obsidian-light\n")
+		chk(&fail, theme_load_file(p4, theme_dark()) == theme_obsidian_light(), "base obsidian-light is Obsidian Light")
+		for p in ([]string{p1, p2, p3, p4}) {os.remove(p)}
+		return
+	}
+
 	@(private = "file")
 	mru_close_test_run :: proc() {
 		bad := 0
@@ -40308,6 +40418,8 @@ if __name__ == "__main__":
 					)
 				}
 			}
+
+			if theme_obsidian_test() {fail = true}
 
 			return mode_done_flag("themetest", fail)
 		}

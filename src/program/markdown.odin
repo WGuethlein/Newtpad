@@ -2631,7 +2631,10 @@ MD_DONE_MUTE :: f32(0.26)
 @(private = "file")
 md_task_prose_style :: proc(done: bool) -> (col: [4]f32, mute: f32) {
 	if !done {return g_theme[.Text_Primary], 0}
-	return g_theme[.Text_Primary], MD_DONE_MUTE
+	// Md_Done is the base now (6dt): Dark and Light derive it as exactly
+	// md_mute(Text_Primary, MD_DONE_MUTE), and md_run_color mutes only a run
+	// that took a role of its own, so the plain prose is muted ONCE, as before.
+	return g_theme[.Md_Done], MD_DONE_MUTE
 }
 
 // One inline run's colour: its role, then the done-item mute.
@@ -2652,9 +2655,47 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	// "never colour alone" runs both ways: the LINE is the primary cue, so a
 	// reader who cannot see the tone still gets it, and the tone stops struck
 	// text competing with live text for attention.
-	if run.strike {col = g_theme[.Text_Muted]}
-	if mute > 0 {col = md_mute(col, mute)}
+	if run.strike {col = g_theme[.Md_Strike]}
+	// Only a run that took a role of its own is muted: the base is already the
+	// done colour (md_task_prose_style returns Md_Done), and muting it again is
+	// Finding 1's double mute.
+	own := run.code || run.ital || run.link || run.bold || run.strike
+	if mute > 0 && own {col = md_mute(col, mute)}
 	return col
+}
+
+// Every NON-text colour the preview draws, resolved from the theme in one place
+// (6dt). md_block_draw paints from it and md_dump_nodes reports from it, so the
+// colour the comparer checks against Obsidian is the colour on screen: change a
+// role's value and both move; route a draw to another role and this is the line
+// that changes. Each field names the Obsidian variable it is matched to under
+// the Obsidian themes.
+Md_Palette :: struct {
+	code_bg:     [4]f32, // --code-background (inline code and code blocks)
+	rule:        [4]f32, // --hr-color
+	table_rule:  [4]f32, // --table-border-color
+	table_head:  [4]f32, // --table-header-background
+	table_zebra: [4]f32, // --table-row-alt-background
+	quote_bar:   [4]f32, // --blockquote-border-color
+	marker:      [4]f32, // --list-marker-color (bullets and numbers)
+	box_border:  [4]f32, // --checkbox-border-color
+	box_fill:    [4]f32, // --checkbox-color
+	box_tick:    [4]f32, // --checkbox-marker-color
+}
+
+md_palette :: proc() -> Md_Palette {
+	return {
+		code_bg     = g_theme[.Md_Code_Bg],
+		rule        = g_theme[.Md_Rule],
+		table_rule  = g_theme[.Md_Rule],
+		table_head  = g_theme[.Md_Table_Head],
+		table_zebra = g_theme[.Md_Table_Zebra],
+		quote_bar   = g_theme[.Accent],
+		marker      = g_theme[.Text_Muted],
+		box_border  = g_theme[.Text_Muted],
+		box_fill    = g_theme[.Accent],
+		box_tick    = g_theme[.Bg_Base],
+	}
 }
 
 // Does something whose TOP edge is `ytop` and whose extent is `h` fit entirely
@@ -6487,6 +6528,7 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 // agreeing with itself.
 md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, doc: ^Document, m: ^Md_Metrics, lay: ^Md_Layout, cx, x1, ytop: f32, ad: Md_Admit, blk_start := -1, trow := -1) {
 	x := md_block_origin(lay, cx)
+	pal := md_palette()
 	// The selection, UNDER everything this block draws (UI spec §9.4: "Selection
 	// uses selection_doc"). First so the glyphs, the rules and the quote bars all
 	// read on top of it, the same ordering the current-line tint uses in the
@@ -6507,7 +6549,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	if qp != nil && md_zebra_row(trow) && ad.h > 0 {
 		w := min(md_table_extent(lay.tcols), x1 - x)
 		if w > 0 {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {w, ad.h}, color = g_theme[.Table_Zebra]}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {w, ad.h}, color = pal.table_zebra}})
 		}
 	}
 	if qp != nil && blk_start >= 0 {
@@ -6544,15 +6586,15 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		md_draw_front_matter(gfx, qp, text, doc, cx, x1, ytop, m.code, plat.text_char_width(text, m.code, .Doc), line_height(m.code), lay.end, lay.fm_inner)
 		return
 	case .Rule:
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = g_theme[.Md_Rule]}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = pal.rule}})
 		return
 	case .Fence_Open:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = g_theme[.Md_Code_Bg], radius = {r, r, 0, 0}}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = pal.code_bg, radius = {r, r, 0, 0}}})
 		return
 	case .Fence_Close:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = g_theme[.Md_Code_Bg], radius = {0, 0, r, r}}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = pal.code_bg, radius = {0, 0, r, r}}})
 		return
 	case .Table:
 		// Decoration only. The CELLS fall through to shaped_draw below, from
@@ -6580,12 +6622,12 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			if tw > 0 {
 				edge := hairline()
 				r := m.fence_radius
-				rule := g_theme[.Md_Rule]
+				rule := pal.table_rule
 				// The header is the row ABOVE the separator, which is the first row
 				// of any well-formed table -- and `tbl_first` is how the card knows
 				// its top anyway, so the fill needs no separate notion of "header".
 				if lay.cls.tbl_first {
-					plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {tw, ad.h}, color = g_theme[.Bg_Raised], radius = {r, r, 0, 0}}})
+					plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {tw, ad.h}, color = pal.table_head, radius = {r, r, 0, 0}}})
 				}
 				// Side edges, every row.
 				plat.quads_draw(
@@ -6622,13 +6664,13 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 				prev, cur := lay.tcols[i - 1], lay.tcols[i]
 				mid := x + (prev.x + prev.w + cur.x) * 0.5
 				if mid >= x1 {break}
-				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {mid, ytop}, size = {hairline(), ad.h}, color = g_theme[.Md_Rule]}})
+				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {mid, ytop}, size = {hairline(), ad.h}, color = pal.table_rule}})
 			}
 		}
 	case .Fence_Body:
 		// ad.h, not lay.h: a wrapped code line whose second half the pane refused
 		// must not have its background band painted below the glyphs that were.
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, ad.h}, color = g_theme[.Md_Code_Bg]}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, ad.h}, color = pal.code_bg}})
 	case .Quote:
 		// One bar per nesting level (9.2 item 7: "2px bar + 16px inset per
 		// level"), so a reply inside a reply is visibly deeper. The step comes
@@ -6644,7 +6686,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			// it read as decoration in the muted quote colour, which is the TEXT's
 			// role. The text stays Md_Quote; only the bar moves, the same split the
 			// bullet glyph already uses (accent mark, ordinary body text).
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + f32(d) * step, ytop}, size = {max(m.quote_bar_w, 2), ad.h}, color = g_theme[.Accent]}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + f32(d) * step, ytop}, size = {max(m.quote_bar_w, 2), ad.h}, color = pal.quote_bar}})
 		}
 	case .List:
 		lx := cx + lay.marker // md_layout_build's own number, not a second copy
@@ -6663,10 +6705,10 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 				// is `bg=#d99b62 fg=#221f1c r=3px`. A done item should read as done from
 				// across the pane; an outline reads as a control nobody has touched.
 				r := edge * 3
-				bq[0] = {pos = {lx, by}, size = {bs, bs}, color = g_theme[.Accent], radius = {r, r, r, r}}
-				nq = 1 + md_tick_quads(lx, by, bs, g_theme[.Bg_Base], bq[1:])
+				bq[0] = {pos = {lx, by}, size = {bs, bs}, color = pal.box_fill, radius = {r, r, r, r}}
+				nq = 1 + md_tick_quads(lx, by, bs, pal.box_tick, bq[1:])
 			} else {
-				bc := g_theme[.Text_Muted]
+				bc := pal.box_border
 				bq[0] = {pos = {lx, by}, size = {bs, edge}, color = bc}
 				bq[1] = {pos = {lx, by + bs - edge}, size = {bs, edge}, color = bc}
 				bq[2] = {pos = {lx, by}, size = {edge, bs}, color = bc}
@@ -6677,7 +6719,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		} else if len(lay.cls.bullet) > 0 {
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
 			_, base_y, _ := md_marker_line(lay, asc)
-			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + base_y, md_bullet_px(m), g_theme[.Text_Muted], .Body) // --list-marker-color is --text-faint, the dimmest text tier (6dr; was Accent)
+			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + base_y, md_bullet_px(m), pal.marker, .Body) // --list-marker-color is --text-faint, the dimmest text tier (6dr; was Accent)
 		}
 	case .Heading:
 	case .Para:
@@ -6706,7 +6748,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			// a reason: the two moved together whenever the radius was tuned, and at
 			// radius 3 that left 1.5px, so a code span touched the words either side.
 			pad := max(1, m.code_pad_x)
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {bx - pad, by}, size = {b.w + pad * 2, b.h}, color = g_theme[.Md_Code_Bg], radius = {r, r, r, r}}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {bx - pad, by}, size = {b.w + pad * 2, b.h}, color = pal.code_bg, radius = {r, r, r, r}}})
 		}
 	}
 	colors := make([][4]f32, len(lay.spans), context.temp_allocator)
@@ -7089,6 +7131,13 @@ Md_Dump_Node :: struct {
 	family:     string,
 	color:      [4]f32,
 	weight:     int, // the CSS weight asked for, where it is not the face's own (a heading)
+	// The decoration colours md_block_draw paints for this element, from the same
+	// md_palette() (6dt); alpha 0 = not painted. `fg` is a marker glyph's colour,
+	// `tick` a checked box's tick.
+	deco:       bool,
+	fg, bg:     [4]f32,
+	border:     [4]f32,
+	tick:       [4]f32,
 }
 
 // The weight a node reports: the one it ASKED for when it has one (a heading's
@@ -7160,7 +7209,9 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			for st in ([5]Md_Style{.Link, .Bold, .Italic, .Strike, .Code}) {
 				if st not_in r.style {continue}
 				cls := "external-link" if st == .Link else ""
-				push(nodes, stack, TAGS[st], cls, "")
+				el := push(nodes, stack, TAGS[st], cls, "")
+				// md_block_draw's own condition for the chip: code, not inside a link.
+				if st == .Code && .Link not_in r.style {nodes[el].deco, nodes[el].bg = true, md_palette().code_bg}
 			}
 			w := weight if r.style & {.Bold, .Code} == {} else 0
 			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color, weight = w})
@@ -7176,6 +7227,8 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 
 	pre := -1 // the open pre node, while inside a fence
 	tbl := -1 // the open table node, while inside a table
+	trow := 0 // the row index within the open table, separator included (md_zebra_row's)
+	pal := md_palette()
 	for b, bi in d.blocks {
 		if b.kind != .Fence_Body && b.kind != .Fence_Close {pre = -1}
 		if b.kind != .Table {tbl = -1}
@@ -7186,12 +7239,14 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			pop_to(&stack, 0)
 			pre = push(&nodes, &stack, "pre", "", "")
 			nodes[pre].x, nodes[pre].y, nodes[pre].w, nodes[pre].h = d.cx, b.y, d.column, b.h
+			nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
 			push(&nodes, &stack, "code", "", "")
 		case .Fence_Body, .Fence_Close:
 			if pre < 0 {
 				pop_to(&stack, 0)
 				pre = push(&nodes, &stack, "pre", "", "")
 				nodes[pre].x, nodes[pre].y, nodes[pre].w = d.cx, b.y, d.column
+				nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
 				push(&nodes, &stack, "code", "", "")
 			}
 			nodes[pre].h = b.y + b.h - nodes[pre].y
@@ -7201,7 +7256,10 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			if tbl < 0 {
 				pop_to(&stack, 0)
 				tbl = push(&nodes, &stack, "table", "", "")
+				trow = 0
 			}
+			row := trow
+			trow += 1
 			if b.is_sep {continue}
 			pop_to(&stack, 1)
 			tr := push(&nodes, &stack, "tr", "", "")
@@ -7214,6 +7272,14 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 				cell := push(&nodes, &stack, "th" if b.tbl_first else "td", "", "")
 				block_css(&nodes[cell], b)
 				nodes[cell].x, nodes[cell].w = b.x + c.x, c.w
+				// md_block_draw's table quads: rules on every cell, the header fill on
+				// the first row, the band on md_zebra_row's rows, nothing elsewhere.
+				nodes[cell].deco, nodes[cell].border = true, pal.table_rule
+				if b.tbl_first {
+					nodes[cell].bg = pal.table_head
+				} else if md_zebra_row(row) {
+					nodes[cell].bg = pal.table_zebra
+				}
 				span := Cell{b.x + c.x, b.x + c.x + c.w}
 				in_cell :: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box {
 					s := (^Cell)(data)
@@ -7230,6 +7296,7 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			n := Md_Dump_Node{tag = "hr"}
 			block_css(&n, b)
 			n.x, n.w = d.cx, d.column
+			n.deco, n.border = true, pal.rule
 			leaf(&nodes, &stack, n)
 		case .Front_Matter:
 			pop_to(&stack, 0)
@@ -7250,7 +7317,10 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			keep := 0
 			for keep < len(stack) && keep < b.level && stack[keep].tag == "blockquote" {keep += 1}
 			pop_to(&stack, keep)
-			for len(stack) < b.level {push(&nodes, &stack, "blockquote", "", "")}
+			for len(stack) < b.level {
+				q := push(&nodes, &stack, "blockquote", "", "")
+				nodes[q].deco, nodes[q].border = true, pal.quote_bar
+			}
 			n := Md_Dump_Node{tag = "p"}
 			block_css(&n, b)
 			idx := leaf(&nodes, &stack, n)
@@ -7288,6 +7358,16 @@ md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_
 			if b.marker[2] > 0 {
 				mk := Md_Dump_Node{tag = "input" if b.task else "span", cls = "task-list-item-checkbox" if b.task else "list-bullet"}
 				mk.x, mk.y, mk.w, mk.h = b.marker[0], b.marker[1], b.marker[2], b.marker[3]
+				// md_block_draw's marker colours: a done box filled with its tick
+				// knocked out, an open box outlined, a bullet or number as text.
+				mk.deco = true
+				if !b.task {
+					mk.fg = pal.marker
+				} else if b.done {
+					mk.border, mk.bg, mk.tick = pal.box_fill, pal.box_fill, pal.box_tick
+				} else {
+					mk.border = pal.box_border
+				}
 				leaf(&nodes, &stack, mk)
 			}
 			runs_into(&nodes, &stack, b.runs)
@@ -7355,6 +7435,26 @@ md_dump_rgb :: proc(c: [4]f32) -> string {
 	return fmt.tprintf("rgb(%d, %d, %d)", ch(c[0]), ch(c[1]), ch(c[2]))
 }
 
+// A node's decoration colours as css keys (no braces, no trailing comma). A
+// background that is not painted is `transparent`, as Chromium reports it.
+@(private = "file")
+md_dump_deco :: proc(sb: ^strings.Builder, n: Md_Dump_Node) {
+	strings.write_string(sb, "\"background-color\":")
+	md_dump_str(sb, md_dump_rgb(n.bg) if n.bg.a > 0 else "rgba(0, 0, 0, 0)")
+	if n.border.a > 0 {
+		strings.write_string(sb, ",\"border-left-color\":")
+		md_dump_str(sb, md_dump_rgb(n.border))
+	}
+	if n.tick.a > 0 {
+		strings.write_string(sb, ",\"--tick\":")
+		md_dump_str(sb, md_dump_rgb(n.tick))
+	}
+	if n.fg.a > 0 && !n.css {
+		strings.write_string(sb, ",\"color\":")
+		md_dump_str(sb, md_dump_rgb(n.fg))
+	}
+}
+
 // The nodes as JSON, in refresh.mjs's shape: one object per line, keys sorted,
 // coordinates relative to the column's top-left (cx, ytop), one decimal.
 md_dump_tree :: proc(d: ^Md_Dump, sb: ^strings.Builder) {
@@ -7362,8 +7462,17 @@ md_dump_tree :: proc(d: ^Md_Dump, sb: ^strings.Builder) {
 	strings.write_string(sb, "[")
 	for n, i in nodes {
 		strings.write_byte(sb, '{')
+		if n.deco && !n.css {
+			// A decoration-only element (pre, blockquote, a marker): its painted
+			// colours and nothing else.
+			strings.write_string(sb, "\"css\":{")
+			md_dump_deco(sb, n)
+			strings.write_string(sb, "},")
+		}
 		if n.css {
-			strings.write_string(sb, "\"css\":{\"color\":")
+			strings.write_string(sb, "\"css\":{")
+			if n.deco {md_dump_deco(sb, n);strings.write_byte(sb, ',')}
+			strings.write_string(sb, "\"color\":")
 			md_dump_str(sb, md_dump_rgb(n.color))
 			strings.write_string(sb, ",\"font-size\":\"")
 			md_dump_num(sb, n.px)
@@ -7451,7 +7560,12 @@ md_preview_dump :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, wi
 	md_dump_num(sb, total)
 	fmt.sbprintf(sb, "],\"md_column\":%q,\"px\":", fmt.tprintf("%v", d.m.column))
 	md_dump_num(sb, d.m.s)
-	fmt.sbprintf(sb, ",\"ui_scale\":%v,\"blocks\":%d}", UI_SCALE, len(d.blocks))
+	fmt.sbprintf(sb, ",\"ui_scale\":%v,\"blocks\":%d", UI_SCALE, len(d.blocks))
+	// The page colour, so a caller can tell which theme drew this (run.py refuses a
+	// dump whose page is not the reference's --background-primary, 6dt).
+	strings.write_string(sb, ",\"page\":")
+	md_dump_str(sb, md_dump_rgb(doc_canvas_clear()))
+	strings.write_byte(sb, '}')
 	strings.write_string(sb, ",\"nodes\":")
 	md_dump_tree(&d, sb)
 	return true, ""

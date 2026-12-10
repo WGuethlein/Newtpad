@@ -11286,6 +11286,257 @@ Replace the Plugins row with:
 - **Picker search:** "Set File Type" searches extensions only for definitions. Hand-lexer rows
   search by name.
 
+## 6dt. Obsidian Dark and Obsidian Light: the preview's colours, exactly (2026-12-10, v0.103.0, branch `feat/obsidian-themes`)
+
+Owner decision P11 (spec `2026-12-09-obsidian-parity-design.md`): structure, geometry and
+typography match Obsidian under every theme; **Obsidian's colours come only with two new built-in
+themes**, and with one of them selected the preview's colours must be Obsidian's default theme's.
+This is the colour half of batch 4 (the 27 `b4-colour` ledger rows). Version 0.104.0, not 0.102.0:
+`feat/lang-definitions` already claims 0.102.0 and `feat/obsidian-parity-1` carried 0.103.0.
+
+### What was built
+
+- **Two built-in themes**, `Obsidian Dark` and `Obsidian Light` (`theme.odin`), listed in the
+  Settings cycle after Dark and Light. Built-in names now come from one table, `THEME_BUILTINS`;
+  `theme_resolve`, `theme_available_names`, `theme_active_file_path`, `theme_export_target` and
+  the export's `base` line used to spell "Dark"/"Light" out separately. A theme file can say
+  `base obsidian-dark` / `base obsidian-light`.
+- **Four preview roles**, the only ones Obsidian needs that no role holds:
+
+  | role | why it exists (Obsidian) | Dark/Light value (derived) |
+  |---|---|---|
+  | `Md_Done` | done-task prose is `--checklist-done-color`, a tier between text and the marker | `md_mute(Text_Primary, MD_DONE_MUTE)`, the expression the draw used |
+  | `Md_Strike` | `del` keeps `--text-normal`; Newtpad mutes struck text | `Text_Muted` |
+  | `Md_Table_Head` | `--table-header-background` is transparent | `Bg_Raised` |
+  | `Md_Table_Zebra` | `--table-row-alt-background` is transparent, but the CSV grid's band (`Table_Zebra`) must survive | `Table_Zebra` |
+
+  Dark and Light **derive** them (`theme_derive`, `THEME_DERIVED`), so neither changes: before/after
+  screenshots of 8 fixtures under Dark and under Light are **byte-identical** (driver PNGs, SHA-256).
+  A file theme on a Dark/Light base re-derives any of the four it does not name, so retuning
+  `text_primary` still moves the done colour; a file that names one pins it; an Obsidian base
+  re-derives nothing. No other role was added: everything else Obsidian draws maps onto an existing
+  role (table below), including the quote bar and the checked box (`Accent` = `--interactive-accent`
+  = `--blockquote-border-color` = `--checkbox-color`), the tick (`Bg_Base` = `--checkbox-marker-color`)
+  and inline-code vs code-block backgrounds (one variable in Obsidian).
+- **`md_palette()`** (`markdown.odin`): every non-text colour the preview paints, resolved once.
+  `md_block_draw` paints from it and the preview dump reports from it, so the colour the comparer
+  checks is the one on screen. The markdown edits are otherwise line-level: two draw lookups moved
+  to the new roles, `md_task_prose_style` returns `Md_Done`, and `md_run_color` mutes only a run that
+  took a role of its own (so done prose is muted once, as before).
+- **The comparer compares colours as values.** `run.py` runs `dark-r700` under Obsidian Dark and
+  `light-r700` under Obsidian Light (a fresh scratch `settings.txt`), and refuses a dump whose page
+  colour is not the reference's `--background-primary` -- the proof that light is really exercised.
+  `compare.py`'s `exact` mode checks each leaf's text colour, inline-run colours, and the decorations:
+  `bg` (pre), `code-bg`, `border` (hr), `cell-border`, `head-bg`, `zebra-bg`, `quote-bar`, `marker`,
+  `box-border`, `box-fill`, `box-tick`. Transparent reference fills compare as the page. Where the
+  reference has no element (a `::marker`, the tick's `::after` mask) the variable stands in. The
+  comparer's self-test gained four exact-mode sabotages.
+
+### Where every colour came from
+
+Values are Obsidian 1.12.7's. **Dump** = the reference dumps (`ref/*/head.vars` and computed
+styles). **CSS** = read over CDP from the isolated instance (port 9333) on a detached probe
+element: `body`'s custom-property declarations plus the theme class's, copied inline onto an element
+with class `theme-dark`/`theme-light`. The probe changes no setting, so it cannot disturb another
+agent's capture. Every value the dumps also carry agreed with the probe. A translucent variable is
+stored composited over the surface noted, because a role is opaque.
+
+| role | Obsidian variable | Dark | Light | from |
+|---|---|---|---|---|
+| Bg_Base | `--background-primary` | 30,30,30 | 255,255,255 | dump |
+| Bg_Panel | `--background-secondary` (titlebar, tabs) | 38 | 246 | CSS |
+| Bg_Raised | `--background-modifier-form-field` | 42 | 255 | CSS |
+| Bg_Hover | `--background-modifier-hover` over `--background-secondary` | 53 | 230 | CSS |
+| Border_Subtle | `--background-modifier-border` | 54 | 224 | CSS |
+| Border_Strong | `--background-modifier-border-focus` | 85 | 189 | CSS |
+| Text_Muted | `--text-faint` (= `--list-marker-color`, `--checkbox-border-color`) | 102 | 171 | dump |
+| Text_Dim | `--color-base-40` (below faint: disabled only) | 85 | 189 | CSS |
+| Text_Secondary | `--text-muted` | 179 | 92 | dump |
+| Text_Primary | `--text-normal` | 218 | 34 | dump |
+| Text_Bright | `--text-normal` (`--bold-color` unset; nothing is brighter) | 218 | 34 | dump |
+| Selection_Doc | `--text-selection` over the page | 66,50,101 | 232,222,253 | CSS |
+| Selection_List | `--background-modifier-active-hover` over `--background-secondary` | 48,43,59 | 235,231,246 | CSS |
+| Caret | `--caret-color` | 218 | 34 | CSS |
+| Accent, Focus_Ring | `--interactive-accent` (= checkbox, quote bar) | 138,92,245 | 152,115,247 | dump |
+| Accent_Wash | `--background-modifier-active-hover` over the page | 41,36,52 | 243,239,254 | CSS |
+| Scrollbar_Thumb | `--scrollbar-thumb-bg` over the page | 53 | 230 | CSS |
+| Table_Zebra (CSV grid) | `--background-primary-alt` | 36 | 250 | CSS |
+| Find_Match_Bg | `--text-highlight-bg` over the page | 120,101,18 | 255,236,153 | dump |
+| Link | `--link-color` = `--link-external-color` | 166,138,249 | 138,92,245 | dump |
+| Warning / Danger / Success | `--text-warning` / `--background-modifier-error` / `--text-success` | 233,151,63 / 251,70,76 / 68,207,110 | 236,117,0 / 233,49,71 / 8,185,78 | CSS |
+| Md_Heading, Md_Italic | `--h1..h6-color`, `--italic-color` unset: `--text-normal` | 218 | 34 | dump |
+| Md_Code | `--code-normal` | 218 | 34 | dump |
+| Md_Code_Bg | `--code-background` (inline and block) | 36 | 250 | dump |
+| Md_Quote | blockquote text is `--text-normal` | 218 | 34 | dump |
+| Md_Rule | `--hr-color` = `--table-border-color` | 54 | 224 | dump |
+| Md_Done | `--checklist-done-color` | 179 | 92 | dump |
+| Md_Strike | `del` colour, `--text-normal` | 218 | 34 | dump |
+| Md_Table_Head, Md_Table_Zebra | transparent: the page | 30 | 255 | dump |
+| Bookmark | `--text-accent` | 166,138,249 | 138,92,245 | CSS |
+| Match_Mark | `--color-orange` | 233,151,63 | 236,117,0 | CSS |
+| Syn_Keyword | `--code-keyword` | 250,153,205 | 213,57,132 | dump |
+| Syn_String, Syn_Xml_Attr | `--code-string` (Prism attr-name is string) | 68,207,110 | 8,185,78 | dump |
+| Syn_Number | `--code-value` | 168,130,255 | 120,82,238 | dump |
+| Syn_Comment | `--code-comment` | 102 | 171 | dump |
+| Syn_Type | `--code-function` (Prism class-name) | 224,222,113 | 224,172,0 | dump |
+| Syn_Punct | `--code-punctuation` | 179 | 92 | dump |
+| Syn_Json_Key | `--code-property` | 83,223,221 | 0,191,188 | CSS |
+| Syn_Xml_Tag | `--code-tag` | 251,70,76 | 233,49,71 | CSS |
+
+The chrome rows (panel, hover, borders, selection list, wash, thumb, bookmark, match mark) are
+Obsidian's app colours, so the whole window is coherent. They are **not** checked by the comparer,
+which sees only the preview.
+
+**Obsidian's palette fails four of the model's rules.** themetest records each as a documented
+exception that must keep failing, so the list cannot go stale. They are Obsidian's choices, not
+"fixed":
+- `Text_Muted` on the page: 2.90 / 2.30
+- `Find_Match_Bg` in dark: 4.09
+- `Scrollbar_Thumb`: 1.36 / 1.25
+- `Syn_Comment == Text_Muted` (`--code-comment` is `--text-faint`)
+
+The colourblind-separation floor is not asserted for these two themes.
+
+### For batch 2 (callouts, highlight, tags, wikilinks)
+
+Use these existing roles; under the Obsidian themes they already hold Obsidian's values:
+- `==highlight==` background: **`Find_Match_Bg`** (`--text-highlight-bg` over the page, both themes).
+- `#tag` text: **`Link`** (`--tag-color`). Pill fill: **`Accent_Wash`** (rgba(accent, 0.1) over the
+  page, exactly).
+- Resolved wikilink: **`Link`**.
+
+Roles are needed only for what has no value yet: the tag pill's border (rgba(accent, 0.15)), an
+unresolved link's 0.7 opacity, and the callout colours (`--callout-*`). Add them the 6dt way: one
+line of justification each, a derived default in Dark and Light (`theme_derive`) so those themes
+do not move, and an explicit value in both Obsidian themes. Then paint and dump them through
+`md_palette()`.
+
+### Ledger
+
+| | dark-r700 | light-r700 |
+|---|---|---|
+| before (role comparison, dark only) | 107 rows, 27 `b4-colour` | not run |
+| after (exact values, Obsidian themes) | 81 rows, **0 `b4-colour`** | 81 rows, **0 `b4-colour`** |
+| after rebase onto v0.102.0 (`.lang` Python) | 79 rows, **0 `b4-colour`** | 79 rows, **0 `b4-colour`** |
+
+The 29 rows that went (27 `b4-colour`, plus a fence and an image row whose colour-role reading had
+gone stale) were all colour rows. The exact comparison then found colour rows the role mapping
+could not express:
+- the Python fence's first token (`fence-python` and `structure`): Prism `keyword`, but main had no
+  Python lexer. **Closed by the rebase:** `python.lang` classes `def` as Keyword, and `Syn_Keyword`
+  already held `--code-keyword`, so all four rows dropped as fixed with no change here.
+- the missing-image notice in `--text-muted` (`b3-substitutes`, C), one per config, still ledgered.
+
+The light config's rows are the dark config's, key for key, apart from that notice. That is the theme independence
+of structure, geometry and typography, measured. `--write-ledger` now inherits a row's
+class/task/note from the same key in another config.
+
+### Code-block tokens (spec 2.2)
+
+Under the Obsidian themes, `Syn_*` hold the Prism palette for the token kinds Newtpad emits.
+**Unrepresentable until the code-token batch** (no `Token_Kind`, or a lexer that classes it
+differently):
+- `function`/`builtin` (`--code-function`): function names render plain. Only class names reach
+  it, through `Syn_Type`.
+- `operator` (`--code-operator`): emitted as Punct, so it takes `--code-punctuation`.
+- `boolean` (`--code-value`): coloured as Keyword.
+- `attr-value` (`--code-function`): emitted as String, green instead of yellow.
+- `property`/`variable`/`parameter` (`--code-property`): only JSON keys reach it.
+- `regex`/`important` (`--code-important`): none.
+- `interpolation`: none.
+- Python: `python.lang` (v0.102.0) now colours keywords exactly; its other classes go through the
+  same `Token_Kind`s and so share the gaps above.
+
+`highlight_kind_role(tk.kind)` was not touched, for `feat/lang-definitions`.
+
+### Side by side (Obsidian left, Newtpad right; dark 9 fixtures, light 4)
+
+Every measured colour matches. Checked by eye and by pixel probe:
+- the hr is 54,54,54, two rows in both
+- the link underline is 1px, link-coloured, 13px below the ink top in both
+- strike, done, marker, quote-bar, checkbox and code colours all match
+
+What still differs is not colour:
+- the external-link icon
+- inline-code padding
+- the quote and callout containers, highlight, tags and wikilinks (batch 2)
+- table row rules: Obsidian rules every cell edge, Newtpad draws a card and column rules (batch 2)
+- Python tokens (no lexer when the PNGs were taken, before the rebase)
+- a ~10px vertical offset between the two crops. Unverified, but probably the crop origins (the
+  sizer's top against the pane's column top); the comparer's gap and height rows are the
+  measurement, not these PNGs
+
+### The external-link icon: decided, not built
+
+Obsidian draws a ~11px grey box-and-arrow (peak ~136/255 in dark) inside the link's
+`padding-right: 14.4px` (0.9 em). The underline stops at the text.
+
+Building it is a layout change, not a colour one. The run needs 0.9 em of advance after
+`.external-link`, which moves every following glyph under every theme. That is the structure
+batch's span work, and it is outside this batch's "colour lookups only" brief while
+`feat/obsidian-parity-2` is editing the layout.
+
+The design when it is built:
+- A padded tail on a Link span in `md_layout_build`.
+- Drawn as quads, not a font glyph: the open box is 3 rects and the arrow is a `md_tick_quads`-style
+  diagonal staircase plus a 2-rect head.
+- Coloured by a new derived role (Obsidian's grey is `--icon-color`-like; measure it first).
+- Fidelity: pixel-close at 100%, not path-exact.
+- The fallback is Segoe Fluent Icons U+E8A7, then Segoe MDL2 Assets. It needs a new font set and
+  draws a different arrow, so it is second choice.
+
+### What this batch got wrong
+
+- **The first CSS-variable probe returned dark values for `theme-light`.** Obsidian resolves its
+  semantic variables on `body`, so a child with class `theme-light` inherited dark's resolved
+  values. The CDP read looked authoritative. Validating every value against the dumps' `head.vars`
+  is what caught it, and copying `body`'s declarations onto the probe fixed it.
+- **themetest's passing exception lines first said "FAILS if it starts passing".** The sweep's
+  case-sensitive `FAIL` grep would have marked a green themetest red. Reworded before the sweep.
+- **The role comparison had been hiding two colour rows per config.** Prism's colours are in no
+  `ROLE_MAP` entry, so the fence's first token was never compared. "0 colour rows" under the old
+  comparer was partly vacuous.
+
+### Owed
+
+- **The external-link icon**: the design is above.
+- **Styled runs inside a done task** still mute `MD_DONE_MUTE` toward the page (bold, italic, link,
+  code). Obsidian inherits the done colour for bold and italic and keeps link and code colours. The
+  comparer cannot see it: it checks a leaf's first run, and no fixture puts emphasis in a done item.
+- **`theme_export` writes the four derived roles explicitly**, so an exported "Dark Custom" pins
+  them: retuning `text_primary` there no longer moves `md_done`. Write them commented out.
+- **The colourblind-separation check** for the Obsidian themes, as a report.
+- **Selection, hover and the chrome rows** are composites of translucent Obsidian colours over an
+  assumed surface. The comparer measures none of them.
+
+### Verification
+
+Recorded at land time, rebased onto `main` at v0.102.0 (`e998a56`):
+- `.\tools\sweep.ps1 -Parity` covered 138 modes with 1 red: `tablesorttest`'s timing gate "2 keys
+  under 1.80x one key" (1.82-1.83x). It is just as red on the pre-branch baseline exe (1.87x), and
+  §6dq/§6dr record the same flake. All of themetest, mdparitytest and the 12 `md*` modes are ok,
+  and both parity configs are 31 fixtures, 79 differences, 0 new, 0 errors.
+  - The sweep before the rebase also showed `tablereadonlytest`, `taborder` and `longpathtest` red.
+    Run alone they passed on both this branch's exe and the baseline, and they were green in the
+    sweep after the rebase. Read them as contention with other worktrees' runs.
+- `odin test src\base`: 282/282. `src\ui`: 20/20. Every commit `odin check`s from a clean
+  `git archive`.
+- `.\build.bat release` succeeded (1,844,736 bytes), and debug was rebuilt after it.
+- Pixel identity: 8 fixtures under Dark and Light, before and after, are byte-identical PNGs.
+- Sabotages, each restored afterwards:
+  - Obsidian Dark `Md_Code_Bg` set to 36,36,39 gives
+    `FAIL new: dark-r700 fence-plain|style|pre@:plain code line indented|bg obs=rgb(36, 36, 36) npad=rgb(36, 36, 39)`,
+    plus the `inline-mix` `code-bg` and `structure` `bg` rows.
+  - Obsidian Light `Md_Heading` set to 34,34,40 gives
+    `FAIL new: light-r700 headings-all|style|h1@:Heading 1|color obs=rgb(34, 34, 34) npad=rgb(34, 34, 40)`,
+    and the same for every heading.
+  - With `md_palette().quote_bar` set to Link, the run gives
+    `FAIL new: light-r700 quote-nested|style|p@blockquote:outer|quote-bar obs=rgb(152, 115, 247) npad=rgb(138, 92, 245)`.
+  - When the light config is run under "Light", the result is
+    `FAIL error: tasks: page rgb(250, 248, 243) is not light-r700's --background-primary (255, 255, 255)`.
+  - With `theme_derive`'s Md_Strike set to Text_Primary, themetest exits 1 with
+    `FAIL Dark Md_Strike is Text_Muted` and `FAIL ...and text_muted moves Md_Strike`.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the

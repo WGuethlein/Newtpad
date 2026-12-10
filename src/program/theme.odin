@@ -189,6 +189,27 @@ Color_Role :: enum u8 {
 	// CHROME role, shared with dropdown borders and the split divider -- so an
 	// author tuning menu borders moves every markdown rule with them.
 	Md_Rule,
+	// --- preview roles added for the Obsidian themes (HANDOFF 6dt) ---
+	// Each exists because Obsidian's default theme draws that thing in a colour
+	// no other role holds, and each is DERIVED in Dark and Light (theme_derive)
+	// so those two, and every file theme based on them, draw exactly what they
+	// drew before the role existed.
+	//
+	// A done task's prose. Obsidian: --checklist-done-color (= --text-muted),
+	// one tier ABOVE the list marker's --text-faint. Derived: Text_Primary
+	// muted MD_DONE_MUTE toward Bg_Base, the value md_task_prose_style computed.
+	Md_Done,
+	// ~~struck~~ text. Obsidian keeps it at --text-normal (only the line marks
+	// it); Newtpad's own themes drop it to Text_Muted. Derived: Text_Muted.
+	Md_Strike,
+	// The preview table's header-row fill. Obsidian: --table-header-background,
+	// transparent. Derived: Bg_Raised, the chrome tier it borrowed until now.
+	Md_Table_Head,
+	// The preview table's alternate-row band. Obsidian:
+	// --table-row-alt-background, transparent. Not Table_Zebra itself because
+	// the CSV grid's banding is the only thing separating its rows (Table_Zebra's
+	// note) and must survive a theme whose preview has none. Derived: Table_Zebra.
+	Md_Table_Zebra,
 	// Filter_Bg and Filter_Text are GONE. They existed for one band, and UI spec
 	// 12 folds that band into the same Accent_Wash a selected settings row uses:
 	// "a mode must be obvious; it does not have to be the loudest thing on
@@ -276,7 +297,7 @@ doc_canvas_clear :: proc() -> [4]f32 {
 // shift slightly once they're migrated, which is the intended, measured cost
 // of consolidating 66 roles down to 25.
 theme_dark :: proc() -> Theme {
-	return Theme {
+	t := Theme {
 		// Warm neutrals, chroma under 0.02: every grey carries a trace of the
 		// accent's hue. Cold greys read as tooling, warm greys read as paper,
 		// and that is most of what the UI spec means by "cosy" (spec §1.3).
@@ -337,6 +358,10 @@ theme_dark :: proc() -> Theme {
 		.Md_Italic       = {0.769, 0.718, 0.624, 1}, // #C4B79F  8.0
 		.Md_Quote        = {0.651, 0.608, 0.545, 1}, // #A69B8B  5.6
 		.Md_Rule         = {0.227, 0.204, 0.180, 1}, // #3A342E
+		.Md_Done         = {}, // derived: theme_derive
+		.Md_Strike       = {}, // derived
+		.Md_Table_Head   = {}, // derived
+		.Md_Table_Zebra  = {}, // derived
 		.Bookmark        = {0.592, 0.765, 0.847, 1}, // #97C3D8
 		// 6.2:1 against Bg_Raised (#2B2724), the scrollbar track it is drawn
 		// on -- judged there, not against Bg_Base, because that is the surface
@@ -371,6 +396,8 @@ theme_dark :: proc() -> Theme {
 		.Syn_Xml_Tag     = {0.820, 0.576, 0.820, 1}, // #D193D1  tags are keywords
 		.Syn_Xml_Attr    = {0.894, 0.714, 0.490, 1}, // #E4B67D
 	}
+	theme_derive(&t, THEME_DERIVED)
+	return t
 }
 
 // A genuinely designed light theme, not theme_dark inverted. Every one of the
@@ -408,7 +435,7 @@ theme_dark :: proc() -> Theme {
 // because the surface it sits against moved; Danger's surface (its own
 // opaque quad) didn't.
 theme_light :: proc() -> Theme {
-	return Theme {
+	t := Theme {
 		// Two deliberate departures from the previous light theme, both from
 		// spec §1.2: the page is #FAF8F3 rather than pure white so it does not
 		// glare beside a dark desktop, and the neutrals are warm rather than
@@ -458,6 +485,10 @@ theme_light :: proc() -> Theme {
 		.Md_Italic       = {0.361, 0.322, 0.251, 1}, // #5C5240  7.4
 		.Md_Quote        = {0.420, 0.380, 0.337, 1}, // #6B6156  6.0
 		.Md_Rule         = {0.871, 0.847, 0.800, 1}, // #DED8CC
+		.Md_Done         = {}, // derived: theme_derive
+		.Md_Strike       = {}, // derived
+		.Md_Table_Head   = {}, // derived
+		.Md_Table_Zebra  = {}, // derived
 		.Bookmark        = {0.122, 0.373, 0.471, 1}, // #1F5F78
 		// Judged against Bg_Raised (#FFFFFF here), not Bg_Base: this is the
 		// one accent drawn on the scrollbar track. 4.9:1 there -- above the
@@ -486,6 +517,172 @@ theme_light :: proc() -> Theme {
 		.Syn_Xml_Tag     = {0.494, 0.306, 0.494, 1}, // #7E4E7E
 		.Syn_Xml_Attr    = {0.565, 0.416, 0.231, 1}, // #906A3B
 	}
+	theme_derive(&t, THEME_DERIVED)
+	return t
+}
+
+// The roles Dark and Light DERIVE rather than state (the four preview roles
+// above Bookmark): each is a function of other roles, so a file theme that
+// retunes Text_Primary or Bg_Raised on a Dark/Light base moves them too, exactly
+// as it did when they were computed at the draw. The Obsidian themes state all
+// four, because Obsidian's values are not functions of anything Newtpad has.
+THEME_DERIVED :: bit_set[Color_Role]{.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra}
+
+// Fill in the roles in `follow` from the ones they derive from. The Md_Done
+// expression is md_mute's, term for term, so Dark and Light draw a done item's
+// prose in the bit-identical colour they drew before the role existed.
+theme_derive :: proc(t: ^Theme, follow: bit_set[Color_Role]) {
+	if .Md_Done in follow {
+		c, bg, k := t[.Text_Primary], t[.Bg_Base], MD_DONE_MUTE
+		t[.Md_Done] = {c.r + k * (bg.r - c.r), c.g + k * (bg.g - c.g), c.b + k * (bg.b - c.b), c.a}
+	}
+	if .Md_Strike in follow {t[.Md_Strike] = t[.Text_Muted]}
+	if .Md_Table_Head in follow {t[.Md_Table_Head] = t[.Bg_Raised]}
+	if .Md_Table_Zebra in follow {t[.Md_Table_Zebra] = t[.Table_Zebra]}
+}
+
+// Obsidian's default dark theme (1.12.7), for the preview's colour parity
+// (HANDOFF 6dt; spec 2026-12-09-obsidian-parity-design.md P11). Every value is
+// one of Obsidian's own: read from the reference dumps where the reading view
+// draws it (tools/obsidian-ref/ref/dark-r700/*.json, head.vars and computed
+// styles), and from the isolated instance's app.css variables over CDP for the
+// rest. A translucent Obsidian colour is stored composited over the surface it
+// sits on there, since a role is opaque. HANDOFF 6dt's table maps each role to
+// its variable. Obsidian's palette fails some of the contrast rules Dark and
+// Light are held to (themetest lists them): those are Obsidian's choices and
+// are kept, not "fixed", because the point of this theme is to match.
+theme_obsidian_dark :: proc() -> Theme {
+	h :: theme_rgb
+	return Theme {
+		.Bg_Base         = h(30, 30, 30), // --background-primary
+		.Bg_Panel        = h(38, 38, 38), // --background-secondary (titlebar, tab container)
+		.Bg_Raised       = h(42, 42, 42), // --background-modifier-form-field
+		.Bg_Hover        = h(53, 53, 53), // --background-modifier-hover (white 0.067) over --background-secondary
+		.Border_Subtle   = h(54, 54, 54), // --background-modifier-border
+		.Border_Strong   = h(85, 85, 85), // --background-modifier-border-focus
+		.Text_Muted      = h(102, 102, 102), // --text-faint (list markers, checkbox border, gutter)
+		.Text_Dim        = h(85, 85, 85), // --color-base-40 (below faint: disabled only)
+		.Text_Secondary  = h(179, 179, 179), // --text-muted
+		.Text_Primary    = h(218, 218, 218), // --text-normal
+		.Text_Bright     = h(218, 218, 218), // --text-normal (--bold-color inherits it; nothing is brighter)
+		.Selection_Doc   = h(66, 50, 101), // --text-selection (accent 0.33) over --background-primary
+		.Selection_List  = h(48, 43, 59), // --background-modifier-active-hover (accent 0.1) over --background-secondary
+		.Caret           = h(218, 218, 218), // --caret-color
+		.Accent          = h(138, 92, 245), // --interactive-accent (= --checkbox-color, --blockquote-border-color)
+		.Accent_Wash     = h(41, 36, 52), // --background-modifier-active-hover over --background-primary
+		.Focus_Ring      = h(138, 92, 245), // --interactive-accent
+		.Scrollbar_Thumb = h(53, 53, 53), // --scrollbar-thumb-bg (white 0.1) over --background-primary
+		.Table_Zebra     = h(36, 36, 36), // --background-primary-alt (the CSV grid keeps a band; see Md_Table_Zebra)
+		.Find_Match_Bg   = h(120, 101, 18), // --text-highlight-bg (rgba(255,208,0,0.4)) over --background-primary
+		.Link            = h(166, 138, 249), // --link-color (= --link-external-color)
+		.Warning         = h(233, 151, 63), // --text-warning
+		.Danger          = h(251, 70, 76), // --background-modifier-error
+		.Success         = h(68, 207, 110), // --text-success
+		.Md_Heading      = h(218, 218, 218), // --h1..h6-color are unset: headings inherit --text-normal
+		.Md_Code         = h(218, 218, 218), // --code-normal
+		.Md_Code_Bg      = h(36, 36, 36), // --code-background (inline code AND code blocks)
+		.Md_Italic       = h(218, 218, 218), // --italic-color unset: inherits --text-normal
+		.Md_Quote        = h(218, 218, 218), // blockquote text is --text-normal (ref dump)
+		.Md_Rule         = h(54, 54, 54), // --hr-color (= --table-border-color)
+		.Md_Done         = h(179, 179, 179), // --checklist-done-color
+		.Md_Strike       = h(218, 218, 218), // del keeps --text-normal (ref dump)
+		.Md_Table_Head   = h(30, 30, 30), // --table-header-background: transparent, i.e. the page
+		.Md_Table_Zebra  = h(30, 30, 30), // --table-row-alt-background: transparent, i.e. the page
+		.Bookmark        = h(166, 138, 249), // --text-accent
+		.Match_Mark      = h(233, 151, 63), // --color-orange
+		.Syn_Keyword     = h(250, 153, 205), // --code-keyword
+		.Syn_String      = h(68, 207, 110), // --code-string
+		.Syn_Number      = h(168, 130, 255), // --code-value
+		.Syn_Comment     = h(102, 102, 102), // --code-comment
+		.Syn_Type        = h(224, 222, 113), // --code-function (Prism class-name)
+		.Syn_Punct       = h(179, 179, 179), // --code-punctuation
+		.Syn_Json_Key    = h(83, 223, 221), // --code-property
+		.Syn_Xml_Tag     = h(251, 70, 76), // --code-tag
+		.Syn_Xml_Attr    = h(68, 207, 110), // --code-string (Prism attr-name)
+	}
+}
+
+// Obsidian's default light theme (1.12.7). Same sources and rules as
+// theme_obsidian_dark, from ref/light-r700 and the theme-light variables.
+theme_obsidian_light :: proc() -> Theme {
+	h :: theme_rgb
+	return Theme {
+		.Bg_Base         = h(255, 255, 255), // --background-primary
+		.Bg_Panel        = h(246, 246, 246), // --background-secondary
+		.Bg_Raised       = h(255, 255, 255), // --background-modifier-form-field
+		.Bg_Hover        = h(230, 230, 230), // --background-modifier-hover (black 0.067) over --background-secondary
+		.Border_Subtle   = h(224, 224, 224), // --background-modifier-border
+		.Border_Strong   = h(189, 189, 189), // --background-modifier-border-focus
+		.Text_Muted      = h(171, 171, 171), // --text-faint
+		.Text_Dim        = h(189, 189, 189), // --color-base-40
+		.Text_Secondary  = h(92, 92, 92), // --text-muted
+		.Text_Primary    = h(34, 34, 34), // --text-normal
+		.Text_Bright     = h(34, 34, 34), // --text-normal
+		.Selection_Doc   = h(232, 222, 253), // --text-selection (accent 0.2) over --background-primary
+		.Selection_List  = h(235, 231, 246), // --background-modifier-active-hover over --background-secondary
+		.Caret           = h(34, 34, 34), // --caret-color
+		.Accent          = h(152, 115, 247), // --interactive-accent
+		.Accent_Wash     = h(243, 239, 254), // --background-modifier-active-hover over --background-primary
+		.Focus_Ring      = h(152, 115, 247), // --interactive-accent
+		.Scrollbar_Thumb = h(230, 230, 230), // --scrollbar-thumb-bg (black 0.1) over --background-primary
+		.Table_Zebra     = h(250, 250, 250), // --background-primary-alt
+		.Find_Match_Bg   = h(255, 236, 153), // --text-highlight-bg over --background-primary
+		.Link            = h(138, 92, 245), // --link-color
+		.Warning         = h(236, 117, 0), // --text-warning
+		.Danger          = h(233, 49, 71), // --background-modifier-error
+		.Success         = h(8, 185, 78), // --text-success
+		.Md_Heading      = h(34, 34, 34), // inherits --text-normal
+		.Md_Code         = h(34, 34, 34), // --code-normal
+		.Md_Code_Bg      = h(250, 250, 250), // --code-background
+		.Md_Italic       = h(34, 34, 34), // inherits --text-normal
+		.Md_Quote        = h(34, 34, 34), // --text-normal
+		.Md_Rule         = h(224, 224, 224), // --hr-color (= --table-border-color)
+		.Md_Done         = h(92, 92, 92), // --checklist-done-color
+		.Md_Strike       = h(34, 34, 34), // --text-normal
+		.Md_Table_Head   = h(255, 255, 255), // transparent: the page
+		.Md_Table_Zebra  = h(255, 255, 255), // transparent: the page
+		.Bookmark        = h(138, 92, 245), // --text-accent
+		.Match_Mark      = h(236, 117, 0), // --color-orange
+		.Syn_Keyword     = h(213, 57, 132), // --code-keyword
+		.Syn_String      = h(8, 185, 78), // --code-string
+		.Syn_Number      = h(120, 82, 238), // --code-value
+		.Syn_Comment     = h(171, 171, 171), // --code-comment
+		.Syn_Type        = h(224, 172, 0), // --code-function
+		.Syn_Punct       = h(92, 92, 92), // --code-punctuation
+		.Syn_Json_Key    = h(0, 191, 188), // --code-property
+		.Syn_Xml_Tag     = h(233, 49, 71), // --code-tag
+		.Syn_Xml_Attr    = h(8, 185, 78), // --code-string
+	}
+}
+
+// An 8-bit colour as a role value. The Obsidian themes are written in Obsidian's
+// own 8-bit values so the comparer (which reads rgb() back at 8 bits) sees them
+// exactly; a 3-decimal float would round to a neighbour on some channels.
+theme_rgb :: proc(r, g, b: int) -> [4]f32 {
+	return {f32(r) / 255, f32(g) / 255, f32(b) / 255, 1}
+}
+
+// The compiled-in themes, by name, with the roles each DERIVES (see
+// THEME_DERIVED): one table, so theme_resolve, theme_available_names,
+// theme_active_file_path and theme_export_target cannot disagree about which
+// names are built in -- they used to spell "Dark"/"Light" out four times.
+Theme_Builtin :: struct {
+	name, base_key: string,
+	make:           proc() -> Theme,
+	derived:        bit_set[Color_Role],
+}
+THEME_BUILTINS := [4]Theme_Builtin {
+	{"Dark", "dark", theme_dark, THEME_DERIVED},
+	{"Light", "light", theme_light, THEME_DERIVED},
+	{"Obsidian Dark", "obsidian-dark", theme_obsidian_dark, {}},
+	{"Obsidian Light", "obsidian-light", theme_obsidian_light, {}},
+}
+
+theme_builtin :: proc(name: string) -> (b: Theme_Builtin, ok: bool) {
+	for x in THEME_BUILTINS {
+		if x.name == name {return x, true}
+	}
+	return {}, false
 }
 
 // --- theme files ---
@@ -606,6 +803,10 @@ theme_role_keys := [Color_Role]string {
 	.Md_Italic      = "md_italic",
 	.Md_Quote       = "md_quote",
 	.Md_Rule        = "md_rule",
+	.Md_Done        = "md_done",
+	.Md_Strike      = "md_strike",
+	.Md_Table_Head  = "md_table_head",
+	.Md_Table_Zebra = "md_table_zebra",
 	.Bookmark       = "bookmark",
 	.Match_Mark     = "match_mark",
 	.Syn_Keyword    = "syn_keyword",
@@ -680,18 +881,21 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 	// falls. Starts at Dark so an absent or unrecognized value already
 	// lands on the required fallback without a separate branch.
 	t := theme_dark()
+	derived := THEME_DERIVED
 	for line in lines {
 		parts := strings.split_n(strings.trim_space(line), " ", 2, context.temp_allocator)
 		if len(parts) < 2 {continue}
 		if strings.trim_space(parts[0]) != "base" {continue}
-		switch strings.trim_space(parts[1]) {
-		case "dark": t = theme_dark()
-		case "light": t = theme_light()
-		// anything else is malformed: leave t at whatever a prior valid
-		// `base` line set it to, or Dark if none has appeared yet -- never
-		// black, same fallback contract every other malformed value here has.
+		// "dark", "light", "obsidian-dark", "obsidian-light". Anything else is
+		// malformed: leave t at whatever a prior valid `base` line set it to, or
+		// Dark if none has appeared yet -- never black, same fallback contract
+		// every other malformed value here has.
+		key := strings.trim_space(parts[1])
+		for b in THEME_BUILTINS {
+			if b.base_key == key {t, derived = b.make(), b.derived}
 		}
 	}
+	set: bit_set[Color_Role]
 
 	// Pass 2: overlay named roles onto the base resolved above. `base`
 	// itself is skipped explicitly rather than falling through to
@@ -708,7 +912,12 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 		col, cok := theme_parse_hex(strings.trim_space(parts[1]))
 		if !cok {continue} // malformed colour: role keeps base's value, never black
 		t[role] = col
+		set += {role}
 	}
+	// A derived role the file did not name follows the roles it derives from,
+	// so retuning Text_Primary on a Dark base moves a done item's prose with it,
+	// as it did when the draw computed it.
+	theme_derive(&t, derived - set)
 	return t
 }
 
@@ -720,8 +929,7 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 // allocator if the result must outlive the current frame/call.
 theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 	names := make([dynamic]string, allocator)
-	append(&names, "Dark")
-	append(&names, "Light")
+	for b in THEME_BUILTINS {append(&names, b.name)}
 	dir, ok := themes_dir()
 	if !ok {
 		return names[:]
@@ -738,7 +946,7 @@ theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 		// answers those two names from the compiled-in themes before it looks at
 		// disk. Listing it would offer a Settings entry that silently does
 		// nothing, and a duplicate of a name already in this list.
-		if stem == "Dark" || stem == "Light" {continue}
+		if _, builtin := theme_builtin(stem); builtin {continue}
 		append(&names, stem)
 	}
 	return names[:]
@@ -754,11 +962,8 @@ theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 // its `base` argument unchanged when the file can't be read, so this never
 // needs a separate existence check.
 theme_resolve :: proc(name: string) -> Theme {
-	switch name {
-	case "Dark":
-		return theme_dark()
-	case "Light":
-		return theme_light()
+	if b, ok := theme_builtin(name); ok {
+		return b.make()
 	}
 	dir, ok := themes_dir()
 	if !ok {
@@ -774,7 +979,7 @@ theme_resolve :: proc(name: string) -> Theme {
 // out here, and the reason "reload the theme file" needs an export step before
 // it can mean anything.
 theme_active_file_path :: proc(name: string) -> (path: string, ok: bool) {
-	if name == "Dark" || name == "Light" {
+	if _, builtin := theme_builtin(name); builtin {
 		return "", false
 	}
 	dir, dok := themes_dir()
@@ -791,11 +996,8 @@ theme_active_file_path :: proc(name: string) -> (path: string, ok: bool) {
 // as itself, which combined with theme_export's no-overwrite rule means
 // "export" on an already-exported theme is just "open it".
 theme_export_target :: proc(name: string) -> string {
-	switch name {
-	case "Dark":
-		return "Dark Custom"
-	case "Light":
-		return "Light Custom"
+	if _, builtin := theme_builtin(name); builtin {
+		return fmt.tprintf("%s Custom", name)
 	}
 	return name
 }
@@ -833,7 +1035,11 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 		return target, path, true // never clobber the user's edits
 	}
 
-	base_name := "light" if from_name == "Light" else "dark"
+	// The built-in the file overlays: its own name's when it is one, else Dark --
+	// an exported custom theme already holds every role, so its base only
+	// decides what a deleted line falls back to.
+	base_name := "dark"
+	if b, ok := theme_builtin(from_name); ok {base_name = b.base_key}
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "# Newtpad theme -- %s\n", target)
 	fmt.sbprint(&b, "#\n")
