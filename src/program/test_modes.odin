@@ -14797,6 +14797,30 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("the seeded example.lang loads clean (%d errors, %d warnings)", len(errs), len(warns)))
 		}
 		{
+			// docs/languages.md's worked examples are definitions a user will copy:
+			// every ```toml block there must load clean, samples included.
+			doc := #load("../../docs/languages.md", string)
+			blocks := 0
+			for {
+				at := strings.index(doc, "```toml\n")
+				if at < 0 {
+					at = strings.index(doc, "```toml\r\n")
+					if at < 0 {break}
+				}
+				doc = doc[at + 7:]
+				end := strings.index(doc, "```")
+				if end < 0 {break}
+				src := doc[:end]
+				doc = doc[end + 3:]
+				blocks += 1
+				_, errs, warns, ok := base.lang_parse(src, lang_roles())
+				for e in errs {fmt.printfln("       docs example %d:%d: error: %s", blocks, e.line, e.msg)}
+				for w in warns {fmt.printfln("       docs example %d:%d: %s", blocks, w.line, w.msg)}
+				li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("docs/languages.md example %d loads clean, its samples included", blocks))
+			}
+			li_chk(&bad, blocks == 2, fmt.tprintf("docs/languages.md has its two worked examples (%d)", blocks))
+		}
+		{
 			blank := 0
 			for t in File_Type {if _, ok := pick_type_score("", t); ok && FILE_TYPES[t].name == "" {blank += 1}}
 			li_chk(&bad, blank == 0, fmt.tprintf("the picker lists no empty user slot (%d)", blank))

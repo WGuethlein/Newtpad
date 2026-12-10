@@ -108,6 +108,7 @@ test_handlex_batch_file :: proc(t: ^testing.T) {
 	golden_line(t, bat, `echo if you do this, %USERNAME% gets !count! & dir /b`, {
 		{"echo", .Function}, {"if", .None}, {"do", .None}, {"%USERNAME%", .Type}, {"!count!", .Type}, {"&", .Punct}, {"dir", .Function}, {"/b", .Param},
 	})
+	golden_line(t, bat, `    echo compiling %%~nxf for !TARGET!`, {{"echo", .Function}, {"%%~nxf", .Type}, {"for", .None}, {"!TARGET!", .Type}})
 	golden_line(t, bat, `xcopy src dst /s /e /?`, {{"xcopy", .Function}, {"/s", .Param}, {"/e", .Param}, {"/?", .Param}})
 	golden_line(t, bat, `call :sub %1 %*`, {{"call", .Keyword}, {"%1", .Type}, {"%*", .Type}})
 }
