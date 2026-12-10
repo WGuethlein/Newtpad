@@ -35,22 +35,29 @@ ADD_CHUNK_MIN :: 4 << 10
 ADD_CHUNK_MAX :: 1 << 20
 
 Piece_Table :: struct {
-	original:   []u8,
+	// The immutable original, read only through src_read (source.odin): memory,
+	// or a file read in blocks on demand. Pieces name offsets in it.
+	src:        Source,
+	// How this table's reads of `src` are issued: false for the document's own
+	// table (the main thread, through a file source's block cache), true for a
+	// worker's view (pt_view), whose sequential scans must bypass that cache.
+	stream:     bool,
 	add_chunks: [dynamic][]u8,
 	add_used:   int, // bytes used in the last chunk (only the last is ever written)
 	root:       ^Node,
 	length:     int,
-	fault:      bool, // a read out of `original` faulted (see pt_take_fault)
+	fault:      bool, // a read out of `src` came back short (see pt_take_fault)
 }
 
-// Copy hook for reads out of the immutable `original`. Defaults to a plain copy;
-// the platform layer overrides it (seh.odin) with an SEH-guarded copy so a read
-// from a memory-mapped file that faults - truncated or decompression-broken
-// underneath us - is caught instead of crashing. Returns false if any source
-// bytes were unreadable (they come back zero-filled); the owning document then
-// detaches from the mapping. Reads out of the `add` arena are always plain (heap
-// memory can't fault). The proc value is set once at startup, before threads, so
-// concurrent reads of it are safe.
+// Copy hook for a GUARDED memory source (Source.guarded: the bytes alias a
+// memory mapping). Defaults to a plain copy; the platform layer overrides it
+// (seh.odin) with an SEH-guarded copy so a read from a memory-mapped file that
+// faults - truncated or decompression-broken underneath us - is caught instead
+// of crashing. Returns false if any source bytes were unreadable (they come back
+// zero-filled); the owning document then detaches from the mapping. Private
+// memory and the `add` arena are always copied plainly (heap memory can't
+// fault). The proc value is set once at startup, before threads, so concurrent
+// reads of it are safe. TRANSITIONAL: goes with the SEH shim (spec T9).
 safe_copy: proc(dst, src: []u8) -> bool = default_copy
 
 default_copy :: proc(dst, src: []u8) -> bool {
@@ -162,12 +169,17 @@ split :: proc(t: ^Node, pos: int) -> (l, r: ^Node) {
 	return merge(tl, mk(lp)), merge(mk(rp), tr)
 }
 
+// A table over memory: the wrapper every test and every memory document uses.
 pt_init :: proc(original: []u8) -> (pt: Piece_Table) {
-	pt.original = original
+	return pt_init_src(src_from_bytes(original))
+}
+
+pt_init_src :: proc(src: Source) -> (pt: Piece_Table) {
+	pt.src = src
 	pt.add_chunks = make([dynamic][]u8, 0, 8)
-	if len(original) > 0 {
-		pt.root = mk(Piece{false, 0, 0, len(original)})
-		pt.length = len(original)
+	if src.len > 0 {
+		pt.root = mk(Piece{false, 0, 0, src.len})
+		pt.length = src.len
 	}
 	return
 }
@@ -224,46 +236,51 @@ pt_delete :: proc(pt: ^Piece_Table, pos, count: int) {
 	pt.length -= n
 }
 
+// One src_read per original piece, however many blocks it spans: the source
+// walks its own blocks. A short count -- the backend refused (the file changed
+// underneath it, an I/O error) or a guarded copy faulted -- is zero-filled here
+// and raises pt.fault, which is exactly what a faulted safe_copy produced before
+// sources existed. So pt_read keeps returning the full count, and the many
+// callers that ignore the count see no change; the ones that must not trust the
+// bytes peek pt_faulted.
 @(private = "file")
-piece_src :: proc(pt: ^Piece_Table, p: Piece) -> []u8 {
-	if p.from_add {
-		return pt.add_chunks[p.chunk][p.start:p.start + p.len]
-	}
-	return pt.original[p.start:p.start + p.len]
-}
-
-@(private = "file")
-read_rec :: proc(pt: ^Piece_Table, t: ^Node, pos: int, dst: []u8, d: ^int) {
+read_rec :: proc(pt: ^Piece_Table, t: ^Node, pos: int, dst: []u8, d: ^int, stream: bool) {
 	if t == nil || d^ >= len(dst) {return}
 	lb := subbytes(t.left)
 	if pos < lb {
-		read_rec(pt, t.left, pos, dst, d)
+		read_rec(pt, t.left, pos, dst, d, stream)
 	}
 	if d^ >= len(dst) {return}
 	piece_off := max(pos, lb) - lb
 	if piece_off < t.piece.len {
-		src := piece_src(pt, t.piece)
-		take := min(t.piece.len - piece_off, len(dst) - d^)
+		p := t.piece
+		take := min(p.len - piece_off, len(dst) - d^)
 		dsub := dst[d^:d^ + take]
-		ssub := src[piece_off:piece_off + take]
-		if t.piece.from_add {
-			copy(dsub, ssub)
-		} else if !safe_copy(dsub, ssub) {
-			pt.fault = true // read faulted on the mapped original
+		if p.from_add {
+			copy(dsub, pt.add_chunks[p.chunk][p.start + piece_off:][:take])
+		} else if got := src_read(&pt.src, p.start + piece_off, dsub, stream); got < take {
+			for i in max(got, 0) ..< take {dsub[i] = 0}
+			pt.fault = true
 		}
 		d^ += take
 	}
 	if d^ >= len(dst) {return}
-	read_rec(pt, t.right, max(pos - lb - t.piece.len, 0), dst, d)
+	read_rec(pt, t.right, max(pos - lb - t.piece.len, 0), dst, d, stream)
 }
 
 // Copy up to len(dst) logical bytes starting at pos into dst; returns bytes copied.
 pt_read :: proc(pt: ^Piece_Table, pos: int, dst: []u8) -> int {
+	return pt_read_ex(pt, pos, dst, pt.stream)
+}
+
+// pt_read with the source's read mode chosen by the caller rather than by the
+// table: `stream` bypasses a file source's block cache (see Piece_Table.stream).
+pt_read_ex :: proc(pt: ^Piece_Table, pos: int, dst: []u8, stream: bool) -> int {
 	if pos < 0 || pos >= pt.length || len(dst) == 0 {
 		return 0
 	}
 	d := 0
-	read_rec(pt, pt.root, pos, dst, &d)
+	read_rec(pt, pt.root, pos, dst, &d, stream)
 	return d
 }
 
@@ -292,18 +309,26 @@ pt_snapshot :: proc(pt: ^Piece_Table) -> ^Node {return clone(pt.root)}
 
 // An immutable read-only view of the buffer as it is right now, safe to hand to
 // another thread and to keep reading while the main thread edits. Cloning the
-// tree is not sufficient on its own: pieces name bytes in `original` and in the
+// tree is not sufficient on its own: pieces name bytes in `src` and in the
 // add chunks, and readers reach the chunks *through* the header array, which
 // reallocs when a chunk is added. So the view copies the tree and the headers —
 // both proportional to piece/chunk count, never to file size — while the bytes
-// themselves are aliased, because neither `original` nor a chunk ever moves.
+// themselves are aliased, because neither the source nor a chunk ever moves.
+// The Source is copied by value: a slice, or a backend pointer plus a length,
+// whose content never changes (a file source's cache is internal to it).
 //
 // The view therefore stays valid across any number of edits. It does NOT survive
 // pt_destroy (frees the chunks) or the owning document detaching from a mapped
-// `original`; a worker holding one must be cancelled and joined before either.
-pt_view :: proc(pt: ^Piece_Table, allocator := context.allocator) -> Piece_Table {
+// original or closing its file source; a worker holding one must be cancelled
+// and joined before any of those.
+//
+// Views are for workers, so `stream` defaults to true: a worker's sequential
+// scan must not go through the main thread's block cache (which is not thread
+// safe, and which it would flush).
+pt_view :: proc(pt: ^Piece_Table, allocator := context.allocator, stream := true) -> Piece_Table {
 	v: Piece_Table
-	v.original = pt.original
+	v.src = pt.src
+	v.stream = stream
 	v.add_chunks = make([dynamic][]u8, len(pt.add_chunks), allocator)
 	copy(v.add_chunks[:], pt.add_chunks[:])
 	v.add_used = pt.add_used
@@ -313,7 +338,7 @@ pt_view :: proc(pt: ^Piece_Table, allocator := context.allocator) -> Piece_Table
 }
 
 // Free a view. Releases only what pt_view allocated — the cloned tree and the
-// header array — never the chunks or `original`, which the document owns.
+// header array — never the chunks or the source, which the document owns.
 pt_view_destroy :: proc(v: ^Piece_Table) {
 	free_tree(v.root)
 	delete(v.add_chunks)

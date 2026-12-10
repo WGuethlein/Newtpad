@@ -1945,6 +1945,18 @@ when NEWTPAD_TESTS {
 		li_chk(bad, entries > 500, fmt.tprintf("...measured over a genuinely large array (%d entries)", entries))
 	}
 
+	// A source that refuses every read: what a file source returns once the file
+	// changed underneath it, and what a faulted guarded copy of a mapping comes
+	// back as. Swapped into a document's table for the duration of one call, so a
+	// test drives the real fault path rather than a simulated flag. Returns the
+	// source to put back (`pt.src = saved`).
+	test_fault_source :: proc(pt: ^base.Piece_Table) -> (saved: base.Source) {
+		refuse :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int {return 0}
+		saved = pt.src
+		pt.src = base.Source{read = refuse, len = saved.len}
+		return
+	}
+
 	// A read that faulted must not come back as `exact`.
 	//
 	// The forward scan goes through pt_read -> safe_copy, which on a mapped
@@ -1954,10 +1966,11 @@ when NEWTPAD_TESTS {
 	// bounded scan reporting a confident wrong answer that this signature's second
 	// result exists to prevent.
 	//
-	// safe_copy is a mutable global (base/piecetable.odin) exactly so a test can be
-	// the failing mapping. The fixture leaves the BYTES correct and only reports
-	// the copy as failed, so what is under test is the guard rather than garbage
-	// input -- and the answer it suppresses is a plausible one, not an obvious one.
+	// The failing read is a faulting test SOURCE (test_fault_source): the backend
+	// refuses, read_rec zero-fills what it did not get and raises pt.fault --
+	// exactly what the SEH shim used to leave behind, and exactly what a file
+	// source's refusal produces. The program-level code under test sees the same
+	// event either way.
 	@(private = "file")
 	li_part_fault :: proc(bad: ^int) {
 		fmt.println("-- a faulted read refuses --")
@@ -1978,18 +1991,13 @@ when NEWTPAD_TESTS {
 		got, exact := doc_line_no_at(&d, probe)
 		li_chk(bad, exact && got == want, fmt.tprintf("clean read at %d is exact (%d, want %d)", probe, got, want))
 
-		faulting :: proc(dst, src: []u8) -> bool {
-			// Exactly what the SEH shim leaves behind for a page it could not read:
-			// the destination zeroed, and `false` returned. Zeros hold no newlines,
-			// so the count comes back genuinely too LOW rather than merely flagged --
-			// the assertion below is then about a confident WRONG ANSWER, which is
-			// the failure this guard exists to stop, not about a bookkeeping bit.
-			for i in 0 ..< len(dst) {dst[i] = 0}
-			return false
-		}
-		base.safe_copy = faulting
+		// The refused range comes back zeroed. Zeros hold no newlines, so the count
+		// comes back genuinely too LOW rather than merely flagged -- the assertion
+		// below is then about a confident WRONG ANSWER, which is the failure this
+		// guard exists to stop, not about a bookkeeping bit.
+		saved := test_fault_source(&d.pt)
 		fgot, fexact := doc_line_no_at(&d, probe)
-		base.safe_copy = base.default_copy
+		d.pt.src = saved
 		li_chk(bad, !fexact, fmt.tprintf("...and refuses once that read faults (%d, exact=%v)", fgot, fexact))
 		// PEEKED, not taken. doc_fault_pending is what arms the recovery, and a
 		// reader that consumed the flag would refuse correctly and then leave the
@@ -4285,9 +4293,9 @@ when NEWTPAD_TESTS {
 		d, ok := doc_open(path)
 		defer doc_close(&d)
 		doc_insert_text(&d, transmute([]u8)string("edit "))
-		base.safe_copy = dm_faulting
+		saved := test_fault_source(&d.pt)
 		err := doc_save_err(&d, path)
-		base.safe_copy = base.default_copy
+		d.pt.src = saved
 		faulted := base.pt_take_fault(&d.pt)
 		dm_chk(bad, ok && faulted, "precondition: the stream's read of the original faulted")
 		dm_chk(bad, err == .Source_Changed, fmt.tprintf("the save reports Source_Changed (%v)", err))
@@ -4318,11 +4326,11 @@ when NEWTPAD_TESTS {
 			session_save(&a)
 			dm_chk(bad, ok && dm_bytes(b0) == "GOOD base\n", fmt.tprintf("precondition: the first autosave wrote the good backup (%q)", dm_bytes(b0)))
 			doc_insert_text(d, transmute([]u8)string("LATER "))
-			base.safe_copy = dm_faulting
+			saved := test_fault_source(&d.pt)
 			session_save(&a)
 			hp := handover_path()
 			handed := handover_write(d, hp)
-			base.safe_copy = base.default_copy
+			d.pt.src = saved
 			base.pt_take_fault(&d.pt)
 			plat.file_delete(hp)
 			dm_chk(bad, dm_bytes(b0) == "GOOD base\n", fmt.tprintf("the faulted autosave left the good backup alone (%q)", dm_bytes(b0)))
@@ -8550,6 +8558,7 @@ when NEWTPAD_TESTS {
 		d^ = doc_from_content(region, "", .UTF8)
 		d.owned_orig = false // the region is ours; recovery hands the doc a copy it owns
 		d.fv.mapped = true // no view or handle: file_close has nothing to unmap
+		d.pt.src = base.src_from_bytes(region, guarded = true) // read as doc_open reads a mapping
 		d.modified = false
 		d.table, d.table_delim = true, ','
 		table_compute_widths(d, t)
@@ -42933,21 +42942,18 @@ when NEWTPAD_TESTS {
 			// mapping. main.odin's doc_fault_pending recovery runs after the command
 			// and only detaches; it cannot un-write them.
 			//
-			// The fixture keeps the BYTES correct and only reports the copy as failed,
-			// so the region resolution above the read behaves exactly as it always
-			// does and this case is about the guard rather than about garbage input.
+			// The source refuses only for the command's own reads; the document is
+			// built normally, so this case is about the guard rather than about
+			// garbage input.
 			sl_fault :: proc(bad: ^int) {
 				fmt.println("--- a faulted region read refuses ---")
 				src := "d\nc\nb\na\n"
 				d := doc_from_content(transmute([]u8)strings.clone(src), "", .UTF8)
 				defer doc_close(&d)
-				faulting :: proc(dst, src: []u8) -> bool {
-					copy(dst, src)
-					return false // "the mapping went away mid-copy"
-				}
-				base.safe_copy = faulting
+				// "the file went away mid-read": the source refuses.
+				saved := test_fault_source(&d.pt)
 				r := doc_sort_lines(&d, .Ascending)
-				base.safe_copy = base.default_copy
+				d.pt.src = saved
 				got := doc_debug_string(&d)
 				sl_chk(bad, r == .Faulted, fmt.tprintf("a region read that faulted refuses: %v (want Faulted)", r))
 				sl_chk(bad, got == src && len(d.undo) == 0, fmt.tprintf("...and nothing is written back: %q (want %q) undo=%d (want 0)", got, src, len(d.undo)))

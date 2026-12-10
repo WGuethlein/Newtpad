@@ -2380,7 +2380,9 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	} else {
 		doc.original, doc.owned_orig = base.decode_to_utf8(fv.bytes, enc, bom)
 	}
-	doc.pt = base.pt_init(doc.original)
+	// The original aliases the mapping only when nothing transcoded it; then every
+	// read of it is a guarded one (through the SEH shim).
+	doc.pt = base.pt_init_src(base.src_from_bytes(doc.original, guarded = doc.fv.mapped && !doc.owned_orig))
 
 	doc.idx.content = doc.original
 	doc.idx.total = len(doc.original)
@@ -2650,7 +2652,7 @@ doc_recover_from_fault :: proc(doc: ^Document) {
 	base.safe_copy(priv, doc.original)
 	doc.original = priv
 	doc.owned_orig = true
-	doc.pt.original = priv // pieces index by offset, so this repoint is transparent
+	doc.pt.src = base.src_from_bytes(priv) // pieces index by offset, so this repoint is transparent
 	doc.revision += 1 // faulted pages came back as zeros: real content change
 	plat.file_close(&doc.fv) // unmaps and zeroes fv
 	doc.recovered = true
@@ -3750,7 +3752,7 @@ doc_detach_mapping :: proc(doc: ^Document) {
 	base.safe_copy(priv, doc.original)
 	doc.original = priv
 	doc.owned_orig = true
-	doc.pt.original = priv // pieces index by offset, so the repoint is transparent
+	doc.pt.src = base.src_from_bytes(priv) // pieces index by offset, so the repoint is transparent
 	plat.file_close(&doc.fv)
 
 	doc.idx.content = priv
