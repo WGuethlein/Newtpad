@@ -1746,9 +1746,9 @@ Ctx_Press :: enum u8 {
 	Swallow, // consumed, no menu: the status bar, the find fields, an overlay, a held left button
 	Editor,
 	Gutter,
-	Filter, // the filter list's menu (owed, C6): consumed until it exists
+	Filter, // the filter list's menu (filter_ctx_items)
 	Preview,
-	Table_Cell, // the grid cell's menu (owed, C7): consumed until it exists
+	Table_Cell, // the grid cell's menu (table_cell_ctx_items)
 	Table_Header,
 }
 
@@ -1813,10 +1813,35 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		on_header,
 	)
 	switch route {
-	case .None, .Swallow, .Filter, .Table_Cell:
-	// C6 (the filter list) and C7 (the grid cell) are owed: consumed, no menu.
+	case .None, .Swallow:
 	case .Table_Header:
 		menu_open_target(app, table_header_menu_items, mx, my, menu_header_target(app, hcol))
+	case .Table_Cell:
+		// A cell open for editing is SETTLED first -- the pending-edit rule: what the
+		// menu acts on is what is on screen, committed -- and the target is
+		// captured after, so a commit that moved bytes or reordered rows is already
+		// in it. A refused cell (continuation row, capped row, open quote) still gets
+		// the menu: Copy Cell and Copy Row act on what it shows.
+		table_edit_settle(doc)
+		r, col, under := table_cell_under(doc, mx, my, px, char_w, trows, W)
+		if !under {break}
+		tg, ok := menu_cell_target(doc, r, col)
+		if !ok {break}
+		menu_open_target(app, table_cell_ctx_items, mx, my, tg)
+	case .Filter:
+		// filter_target_at: the producer the left Place reads (frame_filter_select),
+		// so the right press and the left one name one byte under one pointer. Inside
+		// the live filter selection keeps it; outside places the FILTER caret there
+		// and gives the list the keys, exactly as a left Place does. The document
+		// caret is hidden and stays where it is.
+		ft := filter_target_at(doc, text, mx, my, px, char_w, drawn)
+		if !ft.ok {break} // below the last row, the banner: nothing to name
+		if !ft.in_sel {filter_sel_set(doc, ft.off, false)}
+		doc.fsel.focus = true
+		doc.fsel.reveal = true
+		tg := menu_filter_target(doc, ft)
+		if ft.has_link {menu_target_link(app, &tg, ft.link.text, ft.link.link)}
+		menu_open_target(app, filter_link_ctx_items if tg.has_link else filter_ctx_items, mx, my, tg)
 	case .Preview:
 		// Inside the preview's selection: keep it. Outside: collapse to the press.
 		pos, pok := md_preview_pos_at(gfx, text, doc, px, W, H, app.settings.split_frac, mx, my)
@@ -1828,7 +1853,10 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 			doc.md_sel_a, doc.md_sel_b, doc.md_sel_on = pos, pos, true
 		}
 		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = doc.md_sel_a, b = doc.md_sel_b, on = doc.md_sel_on}}
-		menu_open_target(app, preview_menu_items, mx, my, tg)
+		// A link under the press: md_preview_link_at, the producer the underline,
+		// the hand cursor and the Ctrl+click read.
+		if h, found := md_preview_link_at(gfx, text, doc, px, W, H, app.settings.split_frac, mx, my); found {menu_target_link(app, &tg, h.text, h.link)}
+		menu_open_target(app, preview_link_menu_items if tg.has_link else preview_menu_items, mx, my, tg)
 	case .Editor:
 		off := doc_pos_at(doc, text, i32(mx), i32(my), px, char_w, drawn)
 		// Inside the selection -- a live column rectangle counts -- keeps it, so
@@ -1849,7 +1877,11 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 			md_sel_clear(doc)
 			doc.cursor, doc.anchor = off, off
 		}
-		menu_open_target(app, editor_ctx_items, mx, my, menu_editor_target(doc, off))
+		tg := menu_editor_target(doc, off)
+		// A link or file path under the press: links_hit over links_layout, the
+		// pair the underline and the Ctrl+click read -- no second detection.
+		if h, found := links_hit(links_layout(doc, text, drawn), px, char_w, mx, my); found {menu_target_link(app, &tg, h.text, h.link)}
+		menu_open_target(app, editor_link_ctx_items if tg.has_link else editor_ctx_items, mx, my, tg)
 	case .Gutter:
 		off := doc_pos_at(doc, text, i32(mx), i32(my), px, char_w, drawn)
 		ls := base.pt_line_start(&doc.pt, off)
@@ -1872,7 +1904,10 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 // The keyboard's context menu (Apps): the active surface's menu, opened from the
 // keyboard -- its first row pre-armed -- at where the caret is DRAWN
 // (doc_caret_point, doc_draw's own producer), on the selection as it stands.
-// The grid and the filter list get none until their menus exist (C7, C6).
+// The filter list's menu opens at the FILTER caret (doc_caret_point draws through
+// doc_view_caret, which is the filter caret there); the grid's at the cell being
+// edited, settled first -- with no cell open the grid has no keyboard position,
+// so nothing opens.
 context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
 	doc := app_active(app)
 	rc := active_render_ctx
@@ -1885,7 +1920,32 @@ context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
 		menu_open_target(app, preview_menu_items, x0 + sx(8), ytop + sx(8), tg, true)
 		return
 	}
-	if doc.table || filter_list_owns(doc) {return}
+	if doc.table {
+		if !doc.table_editing {return}
+		r, col, line := doc.table_edit_row, doc.table_edit_col, doc.table_edit_line
+		table_edit_settle(doc)
+		// A commit that re-sorted moved the line out of that visible row: there is
+		// no honest cell to point at, so no menu rather than the row now there.
+		if p, ok := table_row_start(doc, r); !ok || p != line {return}
+		tg, ok := menu_cell_target(doc, r, col)
+		if !ok {return}
+		x := table_gutter_w()
+		for c in table_cols_layout(doc, rc.char_w, W) {if c.c == col {x = c.x}}
+		menu_open_target(app, table_cell_ctx_items, x, table_row_rect_y(rc.px, r) + table_row_h(rc.px), tg, true)
+		return
+	}
+	if filter_list_owns(doc) {
+		ft := filter_target_caret(doc, t, rc.px, rc.char_w, doc_drawn_rows(doc, H, rc.line_h))
+		if !ft.ok {return} // no filter caret: nothing to point at
+		x, y, ok := doc_caret_point(doc, t, rc.px, rc.char_w, doc_drawn_rows(doc, H, rc.line_h))
+		if !ok {
+			top, _ := doc_content_box(doc, H)
+			x, y = GUTTER.clip_x, top + rc.px
+		}
+		doc.fsel.focus = true
+		menu_open_target(app, filter_ctx_items, x, y - rc.px + line_height(rc.px), menu_filter_target(doc, ft), true)
+		return
+	}
 	x, y, ok := doc_caret_point(doc, t, rc.px, rc.char_w, doc_drawn_rows(doc, H, rc.line_h))
 	if !ok {
 		// The caret is scrolled off: the top-left of the text, not off screen.
