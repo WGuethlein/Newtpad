@@ -14299,6 +14299,7 @@ when NEWTPAD_TESTS {
 			{"filter: Select All", .Select_All, {-1, -1}, 1, 3, true},
 			{"filter: Go to Line in Document at the press", .Filter_Jump, {-1, -1}, 2, 4, true},
 			{"filter: Toggle Bookmark marks the pressed row inside a kept selection", .Bookmark_Toggle, {0, 2}, 1, 3, true},
+			{"filter: Show Context turns context lines on", .Filter_Context_Toggle, {-1, -1}, 2, 4, true},
 			{"filter: Open Link opens the link under the press", .Open_Link_At, {-1, -1}, 2, -1, true},
 		}
 		for c in cases {
@@ -14359,9 +14360,48 @@ when NEWTPAD_TESTS {
 			case .Open_Link_At:
 				u := cm_shell_urls()
 				li_chk(bad, strings.contains(u, "host.invalid/listed"), fmt.tprintf("%s: the shell was asked for the pressed link (%q)", c.name, u))
+			case .Filter_Context_Toggle:
+				li_chk(bad, d.find.show_context && filter_row_count(d) == 8, fmt.tprintf("%s: context is on and every line is listed (%v, %d rows)", c.name, d.find.show_context, filter_row_count(d)))
 			}
 			if c.cmd != .Filter_Jump {
 				li_chk(bad, d.cursor == hidden_at && d.anchor == hidden_at - 2, fmt.tprintf("%s: the hidden document caret never moved (%d/%d)", c.name, d.cursor, d.anchor))
+			}
+			app_destroy(&s.a)
+		}
+		// Show Context from the menu anchors on the PRESSED row, not on the filter
+		// caret (HANDOFF §6dx: "right-click and inspect the surrounding lines").
+		// Long enough that neither anchor is clamped, with the caret moved away
+		// between the press and the pick, as above.
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 400 {fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 20 == 5 else "plain")}
+			s: Cm_Surf
+			cm_surf_open(&s, h, strings.to_string(sb), "filter.txt", W, H)
+			d := s.d
+			find_open(d, false)
+			find_input_rune(d, 'x')
+			find_wait(d)
+			find_set_filter(d, true)
+			d.fsel.focus = true
+			d.filter_top = 2
+			cm_surf_frame(&s, h, W, H)
+			// The press lands INSIDE a kept selection over rows 4..8, so the filter
+			// caret is at row 8's end and only the target knows row 6 was pressed.
+			press_row := 6
+			pressed, _ := filter_row_at(d, d.filter_top + press_row)
+			ra, _ := filter_row_at(d, d.filter_top + 4)
+			rb, _ := filter_row_at(d, d.filter_top + 8)
+			filter_sel_set(d, ra.line_start, false)
+			filter_sel_set(d, rb.line_start + 4, true)
+			cm_surf_press(&s, h, col_x(s.char_w, 3), row_rect_y(s.px, press_row) + s.lh * 0.5)
+			lo, hi, kept := filter_sel_range(d)
+			li_chk(bad, kept && lo == ra.line_start && hi == rb.line_start + 4, fmt.tprintf("filter: precondition: the press kept the selection (%v, %d..%d)", kept, lo, hi))
+			if s.a.menu.ctx && cm_surf_pick(bad, &s, h, "filter: Show Context, anchored", .Filter_Context_Toggle, true, W, H) {
+				d = s.d
+				at := filter_screen_row_of(d, &h.text, pressed.line_start, s.drawn)
+				li_chk(bad, d.find.show_context && at == press_row, fmt.tprintf("filter: Show Context keeps the PRESSED row on its screen row (%d, want %d)", at, press_row))
+			} else {
+				li_chk(bad, false, "filter: the press opened the menu for Show Context")
 			}
 			app_destroy(&s.a)
 		}

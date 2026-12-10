@@ -2030,6 +2030,18 @@ when NEWTPAD_TESTS {
 					strings.write_string(b, "null")
 				}
 			}
+			// Context lines (HANDOFF §6dx): the switch, and the kinds of the rows
+			// from the top down, one screenful -- what a driven run needs to see
+			// dim rows and gaps without reading pixels.
+			fmt.sbprintf(b, ",\"context\":%v,\"top_rows\":[", doc.find.show_context)
+			for k in 0 ..< max(1, doc.view_rows) {
+				r, rok := filter_row_at(doc, doc.filter_top + k)
+				if !rok {break}
+				if k > 0 {strings.write_byte(b, ',')}
+				kind := "match" if r.kind == .Match else ("context" if r.kind == .Context else ("gap" if r.gap == .Hidden else "unread"))
+				fmt.sbprintf(b, "{{\"kind\":\"%s\",\"line\":%d,\"hidden\":%d}}", kind, r.line_no, r.hidden)
+			}
+			strings.write_byte(b, ']')
 			live := filter_sel_live(doc)
 			fmt.sbprintf(b, ",\"sel\":{{\"live\":%v,\"focus\":%v,\"all\":%v,\"anchor\":%d,\"caret\":%d", live, fs.focus, fs.all, fs.anchor, fs.caret)
 			line_of(b, doc, "anchor_line", fs.anchor)

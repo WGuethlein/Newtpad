@@ -214,6 +214,13 @@ is_regex :: proc(app: ^App, _: Menu_Item) -> bool {
 	return d != nil && d.find.regex
 }
 
+// The filter view's context lines (HANDOFF §6dx).
+@(private = "file")
+is_show_context :: proc(app: ^App, _: Menu_Item) -> bool {
+	d := app_active(app)
+	return d != nil && d.find.show_context
+}
+
 // The encoding rows are the first menu items whose check mark tracks a VALUE
 // rather than a bool, so each gets its own predicate rather than one proc with
 // a parameter -- Menu_Item.checked takes only the app.
@@ -1071,13 +1078,15 @@ gutter_ctx_items := []Menu_Item {
 // selection the target carries, or leaves the filter on purpose (Go to Line in
 // Document is Enter's .Filter_Jump): the hidden document caret never moves --
 // filter_cmd_class holds each command to that and filterkeytest runs every row
-// from list focus. "Show Context" is ABSENT, not greyed, until the context-lines
-// feature lands (its spec reserves the row between the two separators).
+// from list focus. Show Context sits between the two separators, where the
+// context-lines spec reserved it: checkable, and it anchors on the row that was
+// pressed (menu_run_pick) so that row stays where it is on screen.
 filter_ctx_items := []Menu_Item {
 	{cmd = .Copy, enabled = target_has_sel},
 	{cmd = .Select_All, enabled = has_doc},
 	sep,
 	{cmd = .Filter_Jump, enabled = has_doc},
+	{cmd = .Filter_Context_Toggle, checked = is_show_context, enabled = has_doc},
 	sep,
 	{cmd = .Bookmark_Toggle, enabled = has_doc},
 }
@@ -1087,6 +1096,7 @@ filter_link_ctx_items := []Menu_Item {
 	{cmd = .Select_All, enabled = has_doc},
 	sep,
 	{cmd = .Filter_Jump, enabled = has_doc},
+	{cmd = .Filter_Context_Toggle, checked = is_show_context, enabled = has_doc},
 	sep,
 	{cmd = .Bookmark_Toggle, enabled = has_doc},
 	{cmd = .Open_Link_At, enabled = target_has_link},
@@ -1307,6 +1317,14 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 			if _, ok := doc_bookmark_toggle_at(d, f.line_start); !ok {
 				app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
 			}
+			return
+		}
+		// Show Context anchors on that same pressed row (HANDOFF §6dx): "right-click
+		// and inspect the surrounding lines" means the row under the pointer stays
+		// put while its neighbours open around it.
+		if f, is_f := app.menu.target.v.(Filter_Row_Target); is_f && it.cmd == .Filter_Context_Toggle {
+			d, _, _ := menu_target_doc(app)
+			filter_context_toggle(d, t, rows, f.line_start)
 			return
 		}
 	}
