@@ -2688,12 +2688,17 @@ when NEWTPAD_TESTS {
 		}
 		fg = plat.drive_foreground_snapshot(w)
 		li_chk(bad, fg.active_nil && !fg.foreground_is_us, fmt.tprintf("after show: GetActiveWindow() == nil and not foreground (active_is_us %v)", fg.active_is_us))
+		// Minimize is refused like maximize: where Windows parks a minimized window
+		// with no taskbar button (perhaps the PRIMARY monitor's bottom-left) was
+		// never measured. The press is not sent at all.
 		hit, min_ok := plat.drive_button(w, .Left, true, w.width - 3 * plat.window_caption_btn_w(w) + 4, 16)
-		li_chk(bad, min_ok && hit == plat.HT_MINBUTTON, fmt.tprintf("minimize goes in as an NC press (hit %d)", hit))
+		li_chk(bad, hit == plat.HT_MINBUTTON && !min_ok, fmt.tprintf("a press on minimize is refused (hit %d, sent %v)", hit, min_ok))
+		li_chk(bad, !plat.drive_press_allowed(.Left, plat.HT_MINBUTTON) && !plat.drive_press_allowed(.Left, plat.HT_MAXBUTTON) && plat.drive_press_allowed(.Left, plat.HT_CLOSE), "drive_press_allowed: close only, among the caption buttons")
 		fg = plat.drive_foreground_snapshot(w)
-		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after minimize: GetActiveWindow() == nil and not foreground")
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after the refused minimize: GetActiveWindow() == nil and not foreground")
+		li_chk(bad, !plat.drive_window_iconic(w), "...and the window is not minimized")
 		if !visible {
-			li_chk(bad, !plat.window_is_visible(w), "hidden: a minimize press does not show it (ShowWindow would put it on the desktop)")
+			li_chk(bad, !plat.window_is_visible(w), "hidden: still not shown")
 		}
 	}
 

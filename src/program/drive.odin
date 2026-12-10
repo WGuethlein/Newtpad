@@ -810,8 +810,8 @@ when NEWTPAD_TESTS {
 	//                                user (scroll up), dx > 0 is a tilt right
 	//
 	// "button" is left (default), right or middle. A press the non-client
-	// hit-test puts on the caption, a border or maximize is refused before
-	// anything is sent (platform drive_press_allowed); min and close go in as the
+	// hit-test puts on the caption, a border, minimize or maximize is refused
+	// before anything is sent (platform drive_press_allowed); close goes in as the
 	// real WM_NCLBUTTONDOWN.
 	@(private = "file")
 	drive_mouse_accept :: proc(d: ^Driver, c: ^Drive_Cmd, obj: json.Object, w: ^plat.Window) {
@@ -869,7 +869,7 @@ when NEWTPAD_TESTS {
 		hit := plat.drive_nc_hit(w, x, y)
 		if op == "press" || op == "click" || op == "drag" {
 			if !plat.drive_press_allowed(button, hit) {
-				drive_fail(c, "refused_nonclient", fmt.tprintf("a %v press at (%d,%d) lands on the window's %s; caption and border presses enter the OS move/size loop (which tracks the real pointer), and maximize waits on risk R1", button, x, y, plat.drive_hit_name(hit)))
+				drive_fail(c, "refused_nonclient", fmt.tprintf("a %v press at (%d,%d) lands on the window's %s; caption and border presses enter the OS move/size loop (which tracks the real pointer); maximize waits on risk R1, and minimize on measuring where a window with no taskbar button is parked", button, x, y, plat.drive_hit_name(hit)))
 				return
 			}
 			if op == "drag" && hit != plat.HT_CLIENT {
@@ -1115,7 +1115,10 @@ when NEWTPAD_TESTS {
 					y1 = y + 1
 				}
 				if y0 < 0 {continue}
-				eff := "close_window" if k == 0 else ("refused" if k == 1 else "minimize")
+				// Only close is delivered; min and max are refused (platform
+				// drive_press_allowed says why), so naming them is still useful --
+				// the reply says so instead of the agent finding a blank spot.
+				eff := "close_window" if k == 0 else "refused"
 				add(&out, fmt.tprintf("caption.%s", hits[k]), W - bw * f32(k + 1), y0, bw, y1 - y0, eff)
 			}
 		}
@@ -1658,6 +1661,7 @@ when NEWTPAD_TESTS {
 			bl, br, bm := plat.drive_buttons_held()
 			fmt.sbprintf(b, ",\"buttons\":{{\"left\":%v,\"right\":%v,\"middle\":%v}}", bl, br, bm)
 			dr := f.drags
+			#assert(size_of(Drag_Latches) == 8, "a new Drag_Latches field must be reported in state.window.drags")
 			// sel_dragging and block_drag.alt are re-armed at the NEXT press, not
 			// cleared at the release -- harmless, because every reader also needs
 			// mouse_down -- so they are reported live only while the button is held.

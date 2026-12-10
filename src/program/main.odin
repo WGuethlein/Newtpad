@@ -1617,7 +1617,28 @@ main :: proc() {
 			session_save(&app, session_can_sweep)
 			session_dirty = false
 		}
-		when NEWTPAD_TESTS {if g_driver.on {drive_frame_end(&g_driver, &rc, Drive_Frame{session_dirty = session_dirty, drags = Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, app_active(&app).md_sel_drag, app_active(&app).fsel.drag}, sel_dragging = sel_dragging, block_alt = block_drag.alt, drawn = drawn, trows = trows})}}
+		when NEWTPAD_TESTS {
+			if g_driver.on {
+				// NAMED fields, every one: all eight are bools, so a positional
+				// literal maps by order alone, and a latch inserted mid-struct but
+				// appended here would read its neighbour's value and still compile.
+				// A named literal silently zeroes a field it omits, so the assert
+				// sits with the list -- grow Drag_Latches and this stops building
+				// until the new latch is named here too.
+				#assert(size_of(Drag_Latches) == 8, "a new Drag_Latches field must be named in the driver's frame-end hook")
+				fdrags := Drag_Latches {
+					vscroll     = scrollbar_drag,
+					hscroll     = hscrollbar_drag,
+					preview     = md_preview_drag,
+					divider     = divider_drag,
+					col_resize  = table_resize_col >= 0,
+					menu_scroll = app.menu.scroll_drag,
+					md_sel      = app_active(&app).md_sel_drag,
+					filter_sel  = app_active(&app).fsel.drag,
+				}
+				drive_frame_end(&g_driver, &rc, Drive_Frame{session_dirty = session_dirty, drags = fdrags, sel_dragging = sel_dragging, block_alt = block_drag.alt, drawn = drawn, trows = trows})
+			}
+		}
 		free_all(context.temp_allocator)
 	}
 

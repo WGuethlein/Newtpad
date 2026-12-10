@@ -15,7 +15,8 @@
 //     wnd_proc (drive_is_input_msg / drive_swallow). The owner's pointer passing
 //     over a visible driven window, his wheel, a stray click: none of it lands.
 //   * The window never activates: WS_EX_NOACTIVATE at create, SW_SHOWNOACTIVATE
-//     at show (or nothing at all with --hidden), SW_SHOWMINNOACTIVE on minimize.
+//     at show (or nothing at all with --hidden); minimize and maximize are
+//     refused (drive_press_allowed) and no-ops in wnd_proc.
 //   * Every live-OS read the frame makes (modifier keys, the cursor position, the
 //     click clock) answers from the virtual state below instead.
 //   * The window class and the single-instance mutex are namespaced, so a driven
@@ -498,6 +499,9 @@ when NEWTPAD_TESTS {
 		return window_nc_hit(w, x, y, bool(win.IsZoomed(w.hwnd)))
 	}
 
+	// Whether the window is minimized (drivetest: a refused minimize stays refused).
+	drive_window_iconic :: proc(w: ^Window) -> bool {return bool(win.IsIconic(w.hwnd))}
+
 	drive_hit_name :: proc(hit: int) -> string {
 		switch hit {
 		case HT_CLIENT:
@@ -515,12 +519,22 @@ when NEWTPAD_TESTS {
 	}
 
 	// Whether a PRESS at this hit code is one the driver will deliver: the client
-	// area, or a left press on min or close. Caption and border presses would
-	// enter DefWindowProc's modal move/size loop, which tracks the real pointer;
+	// area, or a left press on close. Caption and border presses would enter
+	// DefWindowProc's modal move/size loop, which tracks the real pointer;
 	// maximize waits on risk R1 (does SW_MAXIMIZE activate?).
+	//
+	// MINIMIZE IS REFUSED TOO, and for the owner's screen rather than ours. A
+	// driven window has no taskbar button (WS_EX_NOACTIVATE), and where Windows
+	// parks a minimized window that has none -- off-screen, or as a small iconic
+	// title bar at the bottom-left of the PRIMARY monitor, which is the one the
+	// owner games on -- depends on the shell's minimized-window arrangement. It
+	// was never measured, and measuring it means showing a window there. Once
+	// minimized, nothing short of the driver could restore it either. So a
+	// minimize is refused like a maximize until someone measures it on a spare
+	// desktop; wnd_proc's HT_MINBUTTON case is the second line.
 	drive_press_allowed :: proc(b: Drive_Button, hit: int) -> bool {
 		if hit == HT_CLIENT {return true}
-		return b == .Left && (hit == HT_MINBUTTON || hit == HT_CLOSE)
+		return b == .Left && hit == HT_CLOSE
 	}
 
 	// The MK_* bits of the buttons the driver holds, as names.
