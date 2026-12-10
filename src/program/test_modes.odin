@@ -19718,6 +19718,30 @@ if __name__ == "__main__":
 
 	PNT_EDIT :: "EDIT\n"
 
+	// Every wait in pintest is bounded by the CLOCK, like dm_index_wait: a loop
+	// of `time.sleep(1 ms)` counted to 20,000 is 20,000 timer ticks -- five
+	// minutes, not twenty seconds -- and under a sabotage that never satisfies
+	// the condition, each such loop cost that (the run took ~15 min).
+	@(private = "file")
+	PNT_WAIT_S :: 20.0
+
+	@(private = "file")
+	pnt_within :: proc(t0: time.Tick, secs := PNT_WAIT_S) -> bool {
+		return time.duration_seconds(time.tick_since(t0)) < secs
+	}
+
+	// Run the frame's two steps until the pin is pinned, has failed, or `secs`
+	// pass.
+	@(private = "file")
+	pnt_settle :: proc(d: ^Document, secs := PNT_WAIT_S) {
+		for t0 := time.tick_now(); pnt_within(t0, secs); {
+			pnt_frame(d)
+			st, _, _, _ := plat.file_source_pin_poll(d.fsrc)
+			if st == .Done || st == .Failed || d.src_damaged {return}
+			time.sleep(time.Millisecond)
+		}
+	}
+
 	@(private = "file")
 	pnt_open_edit :: proc(bad: ^int, path: string) -> (d: Document, ok: bool) {
 		d, ok = doc_open(path)
@@ -19770,7 +19794,7 @@ if __name__ == "__main__":
 			if !ok {continue}
 			pnt_frame(&d)
 			progress := status_pin_text(&d)
-			for t := 0; !plat.file_source_pinned(d.fsrc) && t < 20_000; t += 1 {
+			for t0 := time.tick_now(); !plat.file_source_pinned(d.fsrc) && pnt_within(t0); {
 				pnt_frame(&d)
 				time.sleep(time.Millisecond)
 			}
@@ -19811,7 +19835,7 @@ if __name__ == "__main__":
 					time.sleep(time.Duration(plat.FILE_SOURCE_SLICE_MS * 2) * time.Millisecond)
 				}
 			}
-			for t := 0; !d.src_damaged && t < 20_000; t += 1 {
+			for t0 := time.tick_now(); !d.src_damaged && pnt_within(t0); {
 				pnt_frame(&d)
 				time.sleep(time.Millisecond)
 			}
@@ -19885,6 +19909,73 @@ if __name__ == "__main__":
 				st_chk(&bad, code == 0 && got == string(disk) && !d.src_damaged && !d.modified && d.fsrc != nil, fmt.tprintf("reloaded: the buffer is the new file (%d bytes, %v), not damaged, not modified", len(got), got == string(disk)))
 				doc_close(&d)
 			} else {st_chk(&bad, false, "open")}
+		}
+
+		// 7. The review's repro: the pin starts before the index has hashed
+		// anything (real use), and a block the main thread cached at 5 MB was
+		// changed in place since -- same ID, same size. The pin used to copy the
+		// changed byte into the spool and pin: the buffer showed the cached old
+		// byte until the block was evicted, then the new one, silently. Its copy
+		// must now disagree with the cache, and the document be src_damaged. The
+		// second row is the case nothing can see (no read and no hash before the
+		// change): the copy is the first truth there is, and the buffer shows it
+		// consistently.
+		fmt.println("-- the pin's copy against a block cached ahead of the index (no index run) --")
+		for cached in ([]bool{true, false}) {
+			N :: 20 << 20
+			path := st_path(dir, fmt.tprintf("ahead-%v.txt", cached))
+			src := st_path(dir, fmt.tprintf("ahead-%v.src", cached))
+			data := st_fixture(path, N)
+			defer delete(data)
+			defer {st_clean(path);os.remove(src)}
+			d, ok := doc_open(path)
+			if !ok || d.fsrc == nil {
+				st_chk(&bad, false, fmt.tprintf("precondition: %q opens through the file source", path))
+				if ok {doc_close(&d)}
+				continue
+			}
+			off := (5 << 20) + 100
+			k := off / B
+			if cached {
+				probe: [16]u8
+				base.pt_read(&d.pt, off, probe[:]) // the cached (main-thread) path
+			}
+			theirs := make([]u8, N)
+			defer delete(theirs)
+			copy(theirs, data)
+			theirs[off] = 'B'
+			_ = os.write_entire_file(src, theirs)
+			code := st_mutate("rewrite_from", path, src)
+			seen := plat.file_source_seen(d.fsrc, k)
+			idx_ran := d.idx.th != nil || doc_index_done(&d)
+			d.cursor, d.anchor = 0, 0
+			doc_insert_text(&d, transmute([]u8)string(PNT_EDIT))
+			pnt_settle(&d)
+			pnt_frame(&d)
+			pinned := plat.file_source_pinned(d.fsrc)
+			body := pnt_body(&d)
+			// The byte at 5 MB as the screen reads it: a small read, the cached
+			// path (pnt_body's whole-document read is a bulk stream read, which
+			// bypasses the cache and, from a frozen source, reads as a gap).
+			at := len(PNT_EDIT) + off
+			one: [1]u8
+			base.pt_read(&d.pt, at, one[:])
+			base.pt_take_fault(&d.pt)
+			mine := one[0]
+			if cached {
+				st_chk(&bad, code == 0 && seen && !idx_ran, fmt.tprintf("precondition: stride %d cached and its first read recorded (%v), no index ever ran (%v), rewritten in place (exit %d)", k, seen, !idx_ran, code))
+				st_chk(&bad, d.src_damaged && !pinned, fmt.tprintf("cached, then changed in place: the pin's copy disagrees with the cache -- src_damaged %v, pinned %v (state %v)", d.src_damaged, pinned, plat.file_source_state(d.fsrc)))
+				st_chk(&bad, !st_has_b(transmute([]u8)body) && mine == data[off], fmt.tprintf("no byte of the new file in the buffer; at 5 MB it is the cached old byte (%q, old %q)", rune(mine), rune(data[off])))
+			} else {
+				st_chk(&bad, code == 0 && !seen && !idx_ran, fmt.tprintf("precondition: stride %d never read (%v), no index ever ran (%v), rewritten in place (exit %d)", k, !seen, !idx_ran, code))
+				// Evict everything, so the buffer is read back from the spool: the
+				// copy is what it shows, before and after.
+				plat.file_source_trim(d.fsrc)
+				again := pnt_body(&d)
+				st_chk(&bad, pinned && !d.src_damaged, fmt.tprintf("never read, never indexed: nothing to compare the copy with, so it is the truth -- pinned %v, src_damaged %v", pinned, d.src_damaged))
+				st_chk(&bad, mine == 'B' && body == again && body[len(PNT_EDIT):] == string(theirs), fmt.tprintf("...and the buffer is the edit plus the file as copied, consistently (%q at 5 MB, same after eviction %v)", rune(mine), body == again))
+			}
+			doc_close(&d)
 		}
 
 		// 6. Leftovers from a crashed run are swept; nothing else in the directory.

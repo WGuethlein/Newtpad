@@ -218,3 +218,21 @@ stride_hashes_publish_in_order :: proc(t: ^testing.T) {
 	testing.expect_value(t, stride_hash_published(&s), 3)
 	testing.expect_value(t, stride_hash_published(nil), 0)
 }
+
+// A second scanner's offer: compared below the count, published at it, unknown
+// past it.
+@(test)
+stride_hashes_offer :: proc(t: ^testing.T) {
+	s := stride_hashes_make(3 * SRC_BLOCK)
+	defer stride_hashes_free(&s)
+	testing.expect(t, stride_hash_offer(&s, 2, 99), "past the next one: unknown, agrees")
+	testing.expect_value(t, stride_hash_published(&s), 0)
+	testing.expect(t, stride_hash_offer(&s, 0, 10), "the next one: published")
+	testing.expect_value(t, stride_hash_published(&s), 1)
+	testing.expect(t, stride_hash_offer(&s, 0, 10), "the same value again agrees")
+	testing.expect(t, !stride_hash_offer(&s, 0, 11), "a different value disagrees")
+	testing.expect(t, !stride_hash_publish(&s, 0, 11), "and publish still refuses to rewrite it")
+	v, _ := stride_hash_get(&s, 0)
+	testing.expect_value(t, v, u64(10))
+	testing.expect(t, stride_hash_offer(&s, 7, 1), "out of range: agrees, changes nothing")
+}

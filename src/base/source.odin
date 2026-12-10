@@ -136,9 +136,24 @@ stride_hash :: proc(b: []u8) -> u64 {
 // entry it covers (the same order Line_Index.ckpts uses), so a reader on another
 // thread loads n first and never reads past it.
 Stride_Hashes :: struct {
-	h: []u64,
-	n: int, // atomic
+	h:     []u64,
+	n:     int, // atomic
+	// Writers serialise on this (readers never take it): two of them -- the index
+	// worker and the pin, which both scan from stride 0 -- can reach the same k
+	// together, and an unguarded "is k next? store, bump" lets both store.
+	wlock: bool, // atomic
 }
+
+@(private = "file")
+writer_lock :: proc(s: ^Stride_Hashes) {
+	for {
+		if _, ok := intrinsics.atomic_compare_exchange_strong(&s.wlock, false, true); ok {return}
+		intrinsics.cpu_relax()
+	}
+}
+
+@(private = "file")
+writer_unlock :: proc(s: ^Stride_Hashes) {intrinsics.atomic_store(&s.wlock, false)}
 
 // Strides in `len` bytes: the last one may be short.
 stride_count :: proc(len: int) -> int {return (len + SRC_BLOCK - 1) / SRC_BLOCK}
@@ -156,9 +171,29 @@ stride_hashes_free :: proc(s: ^Stride_Hashes, allocator := context.allocator) {
 // ignored, so a writer restarted over the same original (doc_set_line_ending)
 // cannot rewrite an entry a reader may be comparing against.
 stride_hash_publish :: proc(s: ^Stride_Hashes, k: int, v: u64) -> bool {
-	if k < 0 || k >= len(s.h) || k != intrinsics.atomic_load(&s.n) {return false}
+	if k < 0 || k >= len(s.h) {return false}
+	writer_lock(s)
+	defer writer_unlock(s)
+	if k != intrinsics.atomic_load(&s.n) {return false}
 	s.h[k] = v
 	intrinsics.atomic_store(&s.n, k + 1)
+	return true
+}
+
+// A second scanner's word on stride k (the pin's, block-read spec T7): does `v`
+// agree with what is known? Already published: compare. The next one: publish it
+// -- this scanner is ahead, and every later reader verifies against it. Beyond
+// the next (or out of range): nothing is known, so nothing disagrees.
+stride_hash_offer :: proc(s: ^Stride_Hashes, k: int, v: u64) -> (agrees: bool) {
+	if k < 0 || k >= len(s.h) {return true}
+	writer_lock(s)
+	defer writer_unlock(s)
+	n := intrinsics.atomic_load(&s.n)
+	if k < n {return s.h[k] == v}
+	if k == n {
+		s.h[k] = v
+		intrinsics.atomic_store(&s.n, k + 1)
+	}
 	return true
 }
 

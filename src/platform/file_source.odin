@@ -203,6 +203,15 @@ File_Source :: struct {
 
 	// --- stride hashes: published by the index worker, read by every reader ---
 	hashes:     base.Stride_Hashes,
+	// The hash of the FIRST bytes any cache fill or scanner (index, pin) got for
+	// each stride, set once by compare-and-swap (0 = none yet; a real 0 is stored
+	// as 1). `hashes` can only be published in stride order, so a block the main
+	// thread cached ahead of the index had no witness at all: a same-size change
+	// to it was copied into the spool by the pin, and the buffer changed silently
+	// when the cached block was evicted and refilled from the spool (review round
+	// 1). Every later read of the stride -- a refill, the pin's copy, the index's
+	// scan -- must agree with this one, or the source is hard.
+	seen:       []u64, // atomic entries
 
 	// --- the pin ---
 	pin_state:  u8, // Pin_State, atomic
@@ -344,6 +353,7 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	fs.ident = st
 	fs.len = int(st.size)
 	fs.hashes = base.stride_hashes_make(fs.len)
+	fs.seen = make([]u64, base.stride_count(fs.len))
 	fs.idle_ms = FILE_SOURCE_IDLE_MS
 	fs.slice_ms = FILE_SOURCE_SLICE_MS
 	fs.owner_tid = u32(win.GetCurrentThreadId())
@@ -366,6 +376,8 @@ file_source_set_skip :: proc(fs: ^File_Source, skip: int) {
 	fs.len = int(fs.ident.size) - fs.skip
 	base.stride_hashes_free(&fs.hashes)
 	fs.hashes = base.stride_hashes_make(fs.len)
+	delete(fs.seen)
+	fs.seen = make([]u64, base.stride_count(fs.len))
 	file_source_trim(fs)
 }
 
@@ -410,6 +422,35 @@ file_source_hashes :: proc(fs: ^File_Source) -> ^base.Stride_Hashes {return &fs.
 file_source_publish_hash :: proc(fs: ^File_Source, k: int, h: u64) -> bool {return base.stride_hash_publish(&fs.hashes, k, h)}
 
 file_source_hash :: proc(fs: ^File_Source, k: int) -> (h: u64, ok: bool) {return base.stride_hash_get(&fs.hashes, k)}
+
+// A scanner's hash of stride k, as it read it (the index worker, the pin):
+// checked against the first read of k by anyone (`seen`: a cached fill, or the
+// other scanner) and against the published hash, and published if it is the
+// next one. False: two reads of the same stride disagree, so the file changed
+// under us -- the source goes hard (unless it is already reading the spool,
+// whose bytes were checked as they were copied).
+file_source_note_hash :: proc(fs: ^File_Source, k: int, h: u64) -> bool {
+	if seen_agrees(fs, k, h) && base.stride_hash_offer(&fs.hashes, k, h) {return true}
+	if !intrinsics.atomic_load(&fs.pinned) {set_hard(fs, .Changed)}
+	return false
+}
+
+// Record `h` as stride k's first-seen hash, or compare with the one recorded.
+@(private = "file")
+seen_agrees :: proc(fs: ^File_Source, k: int, h: u64) -> bool {
+	if k < 0 || k >= len(fs.seen) {return true}
+	v := h if h != 0 else 1
+	old, swapped := intrinsics.atomic_compare_exchange_strong(&fs.seen[k], 0, v)
+	return swapped || old == v
+}
+
+when NEWTPAD_TESTS {
+	// Has any read recorded a first-seen hash for stride k? (pintest: the no-cache
+	// case has none where the change lands.)
+	file_source_seen :: proc(fs: ^File_Source, k: int) -> bool {
+		return k >= 0 && k < len(fs.seen) && intrinsics.atomic_load(&fs.seen[k]) != 0
+	}
+}
 
 // Register a background job. Its handle is still SLICED: closed once it has
 // been open slice_ms with no read in flight, and reopened (by ID, identity
@@ -473,6 +514,7 @@ file_source_close :: proc(fs: ^File_Source) {
 	delete(fs.events)
 	file_source_trim(fs)
 	base.stride_hashes_free(&fs.hashes)
+	delete(fs.seen)
 	delete(fs.vol_root)
 	free(rawptr(fs.wpath))
 	free(fs)
@@ -566,6 +608,16 @@ cache_fill :: proc(fs: ^File_Source, blk: int) -> int {
 	fs.slot_blk[v] = -1
 	if fs.memo == v {fs.memo = -1}
 	if !backend_read(fs, blk * base.SRC_BLOCK, fs.slot_mem[v][:want]) {return -1}
+	// Block blk IS stride blk, whole. Ahead of the published hashes (which the
+	// read above already checked where they exist), this fill is the witness the
+	// pin's copy and any refill of the block will be held to -- or, if one was
+	// recorded first, must agree with it. One hash per miss, ~10 us.
+	if _, published := base.stride_hash_get(&fs.hashes, blk); !published && !intrinsics.atomic_load(&fs.pinned) {
+		if !seen_agrees(fs, blk, base.stride_hash(fs.slot_mem[v][:want])) {
+			set_hard(fs, .Changed)
+			return -1
+		}
+	}
 	fs.slot_blk[v] = blk
 	fs.slot_len[v] = want
 	return v
@@ -1015,6 +1067,20 @@ pin_worker :: proc(data: rawptr) {
 				break copy_loop
 			}
 			win.Sleep(50)
+		}
+		// The read checked the strides whose hashes were published when it ran.
+		// The rest -- the pin usually starts before the index is done -- are held
+		// to the first read anyone made of them (a block the main thread cached,
+		// whose bytes the buffer may already show) and then PUBLISHED, so every
+		// later fill, refill and absorb is held to what the spool holds. A stride
+		// nobody has read yet has no witness: this copy is the first truth there
+		// is (HANDOFF §6do: the index closes that window as it advances).
+		for s := 0; s < n; s += base.SRC_BLOCK {
+			b := buf[s:min(s + base.SRC_BLOCK, n)]
+			if !file_source_note_hash(fs, (off + s) / base.SRC_BLOCK, base.stride_hash(b)) {
+				why = .Source_Changed
+				break copy_loop
+			}
 		}
 		if !overlapped_write(fs.spool, ev, i64(off), buf[:n]) {
 			why = .Write

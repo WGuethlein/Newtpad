@@ -3407,7 +3407,16 @@ index_worker :: proc(data: rawptr) {
 			}
 			scan = buf[:end - i]
 		}
-		if hs != nil && i / CHUNK >= base.stride_hash_published(hs) {
+		if idx.fsrc != nil {
+			// A file source: every stride, against the first read anyone made of
+			// it (a block the main thread cached ahead of this scan, or the pin's
+			// copy) as well as the published hash -- a stride published by the pin
+			// after this read's own check ran is compared here, not skipped.
+			if !plat.file_source_note_hash(idx.fsrc, i / CHUNK, base.stride_hash(scan)) {
+				intrinsics.atomic_store(&idx.fault, true)
+				return
+			}
+		} else if hs != nil && i / CHUNK >= base.stride_hash_published(hs) {
 			base.stride_hash_publish(hs, i / CHUNK, base.stride_hash(scan))
 		}
 		for b in scan {if b == '\n' {line += 1}}
