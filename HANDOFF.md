@@ -12859,6 +12859,113 @@ langperftest's `defs: [32]Lang_Def` is heap-allocated.
 
 stalefocustest is green.
 
+
+## 6ec. An untitled buffer's Split preview drew raw source after a fence (2026-12-10, v0.114.0, branch `fix/split-preview-raw`)
+
+Owner, live use: *"Certain scrolls in the preview split make the preview lose its formatting."* His
+screenshot: an untitled, modified tab (945 lines, a pasted Markdown test document), Markdown Split,
+the right pane showing section 14 ("Math (MathJax)") as raw source lines on a code background, and
+the type cell reading **Plain Text**.
+
+### Reproduction
+
+Driver, hidden, namespace `splitraw`: a generated 945-line document with section 14 at line 666,
+pasted into an untitled tab (virtual clipboard, Ctrl+V), Ctrl+M twice. The type cell reads Plain
+Text **from the paste on**, before any scroll. Wheeling the preview put a blockquote and the next
+fence opener inside a code block (the frame after a run-up that started inside a fence). The new
+mode `splitrawtest` reproduces it headless, through the producers the frame uses
+(`md_anchor_from_top` for the source pane's scroll, `md_scroll_px` by `md_wheel_px` for the
+preview's wheel, `md_pass` with the parity dump for the placement):
+
+    FAIL md_fence_seed says "in a fence" at all 40 body lines (40 said not)
+    FAIL source scroll: nothing below the closing fence draws as code (2 of 210 tops did, first at byte 1259)
+
+The same bytes under `control.md` pass every line.
+
+### The hypotheses
+
+- **H1 (a re-sniff flips the type): false.** Markdown is never sniffed (§6dm), so a pasted untitled
+  buffer is Plain Text from the start and stays Plain Text; nothing re-resolves the type on a scroll,
+  an edit or the index rebuild (`doc_type_resolve` runs only at the §6dm events). The cell was honest.
+  `splitrawtest` asserts the type is unchanged across every scroll it drives.
+- **H2 (an unknown lex state falls back to raw): true in substance, but not through a fallback.** The
+  preview has no "draw source" path. It drew source because it believed it was inside a fence.
+- **H3 (the math path mis-parses): not the cause, but two defects found** (below).
+
+### Root cause
+
+`md_fence_seed` (`src/program/markdown.odin:3780` at `35fb2a8`) asked
+`doc_lex_state_at` for the fence state at the walk's first byte. That reads the **document's** lexer,
+and `doc_lex_state_known` (`src/program/lex_index.odin:488`) answers `.Normal` at once when the lexer
+is not stateful. Plain Text has no lexer. But `doc_is_markdownish` admits every untitled buffer into
+the markdown views, so the walk of an untitled buffer was seeded "not in a fence" at every byte. When
+a walk began inside a fence -- the run-up above an anchor, or `md_ctx_seed`'s look-back reset line
+landing in a fence body -- the CLOSING fence opened one, and everything after it drew as code until
+the next fence line. In the owner's file that ran through all of section 14. **Which scrolls:** any
+that puts the start of the preview's walk (or its container seed's reset line) inside a fenced block
+-- a source-pane scroll of any kind (wheel, PageDown, scrollbar, Ctrl+End; all go through
+`md_sync_top` → `md_anchor_from_top`) and the preview's own wheel. `md_fence_known` already used
+Markdown's grammar for this case; its sibling did not.
+
+**Why the tests did not catch it:** every md*/split* fixture is built under a `.md` name
+(`mdfencetest` uses `x.md`), so the lexer was always Markdown's. The comment above `md_fence_seed`
+even listed "an unsaved buffer switched into preview" as a known way to seed `false` -- written when
+that was an extension-lookup edge, and never revisited when untitled buffers became Plain Text.
+
+### The fix
+
+`md_fence_lexing(doc)` is the one answer to "which lexer reads the fence state": the document's own
+when its type is Markdown (`own`; its index may answer), else `base.lex_markdown` with the Markdown
+row's anchor and validator. `md_fence_seed` and `md_fence_known` both read it. When not `own`, the
+seed uses `lex_resync_state` (exact within `LEX_RESYNC_WINDOW` of byte 0) and does not ask
+`lex_index_fence_open`, whose openers belong to the document's own lexer.
+
+**Not done, deliberately:** the brief proposed "a type that is not Markdown drops the view to
+Source". That would take Ctrl+M away from every untitled buffer, which is the very case the owner
+was using, and it targeted H1, which is false. The type cell stays "Plain Text" in Split; whether a
+paste into an empty untitled buffer should be sniffed as Markdown is a product question (§6dm says
+Markdown is never sniffed) and is listed below.
+
+### H3: the math section
+
+From the drive screenshot after the fix: `\$5 and \$10` render as `$5 and $10`, inline `$...$` as
+code-face spans, and the `\int`, `vmatrix` and `aligned` blocks as labelled "math" source blocks.
+Two defects:
+
+1. **Fixed: a line-final `\\` lost a backslash.** The paragraph join strips a trailing `\` as a
+   hard-break marker, so `f(x) &= (x + 1)^2 \\` showed as `... \`. `md_join_run` now keeps the lines
+   as written when the joined run is a math block (`md_math_block`).
+2. **Owed: the `cases` block is not one block.** `|x| = \begin{cases} ... \end{cases}` starts with a
+   pipe, `md_line_sig` does not call it paragraph text, and the run breaks: `$$`, the TeX line and
+   `$$` draw as three paragraphs. Obsidian parses `$$` at block level, so anything may sit inside.
+   The fix is to make `$$ ... $$` a block construct (a fence-like extent) rather than a joined
+   paragraph -- which §6dv avoided because the fence seed knows nothing of `$$`. Not a bug-fix-sized
+   change.
+
+### Sabotage
+
+| Sabotage | Result |
+|---|---|
+| `md_fence_lexing` returns the document's own lexer always (`if true {return l, a, v, true}`) | `FAIL md_fence_seed says "in a fence" at all 40 body lines (40 said not)`; `FAIL source scroll: nothing below the closing fence draws as code (2 of 210 tops did, first at byte 1259)` |
+| `md_join_run` without the math-block swap | `FAIL the aligned block keeps its line-final \\ (a TeX row break, shown as written)` (untitled and control) |
+
+Screenshots (scratchpad, not in the tree): before `splitraw\wheel\s04.png`, after
+`splitraw\wheel2\s04.png` and `splitraw\after_math.png`.
+
+### Owed
+
+- **Past 64 KB, an untitled buffer's fence seed is still a guess.** It has no Markdown lex index, so
+  past `LEX_RESYNC_WINDOW` the resync caps and answers `.Normal` (the old answer). A `.md` file has
+  the index. Closing it means lexing a buffer shown in a markdown view as Markdown in the index too.
+- The `cases` block (H3 item 2).
+- Whether a paste into an empty untitled buffer should sniff Markdown -- Wyatt's call (§6dm).
+- `splitrawtest`'s wheel half never failed on its fixture: the preview's own run-up did not land in a
+  fence there. The driver showed the wheel case live; a fixture that pins it is owed.
+
+**`main.odin`: no hunk.** Files touched: `markdown.odin`, `test_modes.odin` (one new file-private
+proc and one dispatch arm; the `defs` array is not touched), `version.odin`, this file.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the

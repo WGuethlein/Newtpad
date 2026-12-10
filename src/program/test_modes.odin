@@ -21294,6 +21294,221 @@ if __name__ == "__main__":
 		return bad
 	}
 
+	// `newtpad splitrawtest` -- an UNTITLED buffer in Markdown Split, scrolled so the
+	// preview's walk starts inside a fenced code block (HANDOFF §6ec). Owner, live use
+	// 2026-12-10: "Certain scrolls in the preview split make the preview lose its
+	// formatting" -- a pasted 945-line test document whose preview drew the source,
+	// raw, from a code block's CLOSING fence to the end of the file.
+	//
+	// An untitled buffer's type is Plain Text (Markdown is never sniffed, §6dm), and
+	// every markdown view admits it (doc_is_markdownish). md_fence_seed asked the
+	// DOCUMENT's lexer for the fence state above the pane -- none, for Plain, so
+	// .Normal at every byte -- and the walk started inside a fence believing it was
+	// outside: the closing ``` opened a "fence" and everything after it drew as code.
+	// Every md*/split* mode built its fixture under a `.md` name, so the lexer was
+	// always Markdown's and the seam an untitled buffer crosses was never walked.
+	//
+	// Driven through the producers the frame uses: md_anchor_from_top (the source
+	// pane's scroll, main.odin's md_sync_top), md_scroll_px by md_wheel_px (the
+	// preview's wheel) and md_pass with the parity dump (the draw's own placement).
+	@(private = "file")
+	split_raw_test :: proc() -> int {
+		bad := 0
+		ck :: proc(bad: ^int, ok: bool, msg: string) {
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", msg)
+			if !ok {bad^ += 1}
+		}
+		g_theme, UI_SCALE = theme_dark(), 1
+		W, H :: 1920, 1150
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "splitrawtest") {
+			ck(&bad, false, "offscreen device init")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+
+		// The owner's section 14 verbatim, under a 40-line fence and an indented code
+		// block like the lines above it in his screenshot. No fence after the heading:
+		// a fence wrongly opened by the closer above runs to the end of the file.
+		MATH :: `## 14. Math (MathJax)
+
+Inline: $e^{i\pi} + 1 = 0$ and $\sum_{i=1}^{n} i = \frac{n(n+1)}{2}$
+
+Dollar sign that is not math: it costs \$5 and \$10.
+
+Block:
+
+$$
+\int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi}
+$$
+
+Matrix:
+
+$$
+\begin{vmatrix} a & b \\ c & d \end{vmatrix} = ad - bc
+$$
+
+Aligned:
+
+$$
+\begin{aligned}
+f(x) &= (x + 1)^2 \\
+     &= x^2 + 2x + 1
+\end{aligned}
+$$
+
+Cases:
+
+$$
+|x| = \begin{cases} x & \text{if } x \ge 0 \\ -x & \text{if } x < 0 \end{cases}
+$$
+
+Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exists, \in, \subseteq, \Rightarrow$
+
+---
+`
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "# Markdown Rendering Test\n\nSome prose first.\n\n```python\n")
+		for i in 0 ..< 40 {fmt.sbprintf(&sb, "x_%d = %d  # code line\n", i, i)}
+		strings.write_string(&sb, "```\n\nIndented code:\n\n    indented code line 1\n    indented code line 2\n\n---\n\n")
+		head_off := strings.builder_len(sb)
+		// This file is CRLF, and a raw string keeps the CRs; the paste was LF.
+		math, _ := strings.remove_all(MATH, "\r", context.temp_allocator)
+		strings.write_string(&sb, math)
+		for i in 0 ..< 60 {fmt.sbprintf(&sb, "\nTail paragraph %d with *emphasis*.\n", i)}
+		src := strings.to_string(sb)
+		fence_open := strings.index(src, "```python")
+		fence_close := strings.index(src[fence_open + 3:], "```") + fence_open + 3
+
+		run :: proc(h: ^Headless_Gpu, bad: ^int, src, path: string, head_off, fence_open, fence_close: int) {
+			fmt.printfln("-- %s --", path if path != "" else "untitled")
+			content := make([]u8, len(src))
+			copy(content, src)
+			d := doc_from_content(content, path, .UTF8)
+			defer doc_close(&d)
+			d.md_mode = .Split
+			type0 := doc_file_type(&d)
+			if path == "" {
+				// The type the status cell names. Plain, and honestly so: nothing
+				// re-evaluates it on a scroll (H1 of the report, refuted).
+				ck(bad, type0 == .Plain, fmt.tprintf("a pasted untitled buffer is Plain Text (%v)", type0))
+			}
+			// The seed itself, at every line start inside the fence: inside.
+			inside_wrong := 0
+			for p := fence_open; p < fence_close; {
+				e := base.pt_line_end_cap(&d.pt, p, RENDER_LINE_CAP) + 1
+				if p > fence_open {
+					f, _ := md_fence_seed(&d, p)
+					if f.n == 0 {inside_wrong += 1}
+				}
+				p = e
+			}
+			ck(bad, inside_wrong == 0, fmt.tprintf("md_fence_seed says \"in a fence\" at all 40 body lines (%d said not)", inside_wrong))
+			after, _ := md_fence_seed(&d, head_off)
+			ck(bad, after.n == 0, "md_fence_seed below the closing fence says not in a fence")
+
+			c, cok := md_scroll_ctx(&h.gfx, &h.text, &d, 16, W, H, 0.5)
+			if !cok {
+				ck(bad, false, "a preview scroll context")
+				return
+			}
+			x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
+			// One frame's placement at anchor `a`: does the heading draw as a heading,
+			// and does no block past the fence draw as code?
+			Frame :: struct {
+				head_seen, head_ok: bool,
+				code_after:         int,
+				first_bad:          int,
+			}
+			frame :: proc(h: ^Headless_Gpu, d: ^Document, a: Md_Anchor, x0, x1, ytop, ybot: f32, head_off, fence_close: int) -> (fr: Frame) {
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, d, 16, x0, x1, ytop, ybot, a, nil, nil, &dm)
+				fr.first_bad = -1
+				lo, hi := max(int), -1
+				for b in dm.blocks {
+					lo, hi = min(lo, b.start), max(hi, b.end)
+					if b.start == head_off {
+						fr.head_seen = true
+						fr.head_ok = b.kind == .Heading && b.level == 2
+					}
+					is_code := b.kind == .Fence_Open || b.kind == .Fence_Body || b.kind == .Fence_Close
+					if is_code && b.start > fence_close {
+						fr.code_after += 1
+						if fr.first_bad < 0 {fr.first_bad = b.start}
+					}
+				}
+				// A frame whose blocks span the heading's line must have placed it as
+				// its own block: swallowed into a code block, no block starts there.
+				if lo <= head_off && head_off < hi {fr.head_seen = true}
+				return
+			}
+			// The source pane's scroll: every line start as doc.top.
+			n_tops, n_head, head_bad, code_bad, first_top := 0, 0, 0, 0, -1
+			for p := 0; p < d.pt.length; {
+				a := md_anchor_from_top(&c, p)
+				fr := frame(h, &d, a, x0, x1, ytop, ybot, head_off, fence_close)
+				n_tops += 1
+				if fr.head_seen {n_head += 1}
+				if fr.head_seen && !fr.head_ok {head_bad += 1}
+				if fr.code_after > 0 || (fr.head_seen && !fr.head_ok) {
+					if code_bad < 4 {fmt.printfln("       top line %d (byte %d): walk from block %d, %d code block(s) below the fence", n_tops - 1, p, a.block, fr.code_after)}				}
+				if fr.code_after > 0 {
+					code_bad += 1
+					if first_top < 0 {first_top = p}
+				}
+				p = base.pt_line_end_cap(&d.pt, p, RENDER_LINE_CAP) + 1
+			}
+			ck(bad, n_head > 0, fmt.tprintf("source scroll: the heading was placed in %d of %d frames", n_head, n_tops))
+			ck(bad, head_bad == 0, fmt.tprintf("source scroll: \"## 14. Math (MathJax)\" is an h2 in every frame that places it (%d were not)", head_bad))
+			ck(bad, code_bad == 0, fmt.tprintf("source scroll: nothing below the closing fence draws as code (%d of %d tops did, first at byte %d)", code_bad, n_tops, first_top))
+			// The preview's wheel: notch by notch from the top to the end.
+			notch := md_wheel_px(&c)
+			a := Md_Anchor{}
+			steps, w_head_bad, w_code_bad, w_head := 0, 0, 0, 0
+			for steps < 4000 {
+				fr := frame(h, &d, a, x0, x1, ytop, ybot, head_off, fence_close)
+				if fr.head_seen {w_head += 1}
+				if fr.head_seen && !fr.head_ok {w_head_bad += 1}
+				if fr.code_after > 0 {w_code_bad += 1}
+				nx := md_scroll_px(&c, a, notch)
+				steps += 1
+				if nx == a {break}
+				a = nx
+			}
+			ck(bad, w_head > 0 && w_head_bad == 0, fmt.tprintf("wheel: the heading is an h2 in all %d frames that place it (%d were not)", w_head, w_head_bad))
+			ck(bad, w_code_bad == 0, fmt.tprintf("wheel: nothing below the closing fence draws as code (%d of %d notches did)", w_code_bad, steps))
+			// H3 of the report: the math section as Obsidian reads it. From the heading,
+			// the `$$` blocks are labelled source blocks and their TeX is shown as
+			// written -- `\\` at a line end is a row break, not a hard-break marker.
+			{
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, &d, 16, x0, x1, ytop, ybot, md_anchor_from_top(&c, head_off), nil, nil, &dm)
+				aligned, int_ok, escapes := false, false, false
+				for b in dm.blocks {
+					tb := strings.builder_make(context.temp_allocator)
+					for r in b.runs {strings.write_string(&tb, r.text)}
+					t := strings.to_string(tb)
+					if strings.contains(t, "begin{aligned}") {aligned = strings.contains(t, "f(x) &= (x + 1)^2 \\\\\n")}
+					if strings.contains(t, "\\int_") {int_ok = !strings.contains(t, "$$")}
+					if strings.contains(t, "it costs") {escapes = strings.contains(t, "$5 and $10")}
+				}
+				ck(bad, aligned, "the aligned block keeps its line-final \\\\ (a TeX row break, shown as written)")
+				ck(bad, int_ok, "the \\int block draws its source without the $$ delimiters")
+				ck(bad, escapes, "\\$5 and \\$10 are escaped dollars: \"$5 and $10\", no math")
+			}
+			// The type the status cell shows did not move under any of it.
+			ck(bad, doc_file_type(&d) == type0, fmt.tprintf("the type is unchanged by the scrolling (%v -> %v)", type0, doc_file_type(&d)))
+		}
+		run(&h, &bad, src, "", head_off, fence_open, fence_close)
+		// The control: the same bytes as a .md, which has always had the lexer.
+		run(&h, &bad, src, "control.md", head_off, fence_open, fence_close)
+		return bad
+	}
+
 	@(private = "file")
 	Headless_Gpu :: struct {
 		gfx:    plat.Gfx,
@@ -56772,6 +56987,10 @@ if __name__ == "__main__":
 		// `newtpad mdconttest` -- the container path (Obsidian parity batch 2).
 		if os.args[1] == "mdconttest" {
 			return mode_done("mdconttest", mc_test_run())
+		}
+		// `newtpad splitrawtest` -- an untitled buffer's preview scrolled into a fence.
+		if os.args[1] == "splitrawtest" {
+			return mode_done("splitrawtest", split_raw_test())
 		}
 		// `newtpad mdimagetest` -- local images in the preview (batch 4 item 1).
 		if os.args[1] == "mdimagetest" {

@@ -4,4 +4,4 @@
 // changes a release covers; SemVer-ish (0.x while pre-1.0).
 package main
 
-NEWTPAD_VERSION :: "0.113.0"
+NEWTPAD_VERSION :: "0.114.0"
