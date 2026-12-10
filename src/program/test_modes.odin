@@ -6677,7 +6677,10 @@ when NEWTPAD_TESTS {
 		merge_ms := make([dynamic]f64, context.temp_allocator)
 		open_ms := make([dynamic]f64, context.temp_allocator)
 		reloads0 = doc_reload_count
-		for _ in 0 ..< 16 {
+		// 16 when measuring for the table (NEWTPAD_GROWTH_MB set), 8 in a sweep:
+		// each growth's open is ~0.35 s at 200 MB here.
+		rounds := 16 if os.get_env("NEWTPAD_GROWTH_MB", context.temp_allocator) != "" else 8
+		for _ in 0 ..< rounds {
 			if f, err := os.open(path, os.O_WRONLY | os.O_APPEND); err == nil {
 				os.write(f, transmute([]u8)string("C00000000 measured\r\n"))
 				os.close(f)
@@ -6696,7 +6699,7 @@ when NEWTPAD_TESTS {
 		if len(merge_ms) > 0 && len(open_ms) > 0 {
 			fmt.printfln("  measured: per growth at %d MB (%d strides, sweep of %d): merge p50 %.3f ms, max %.3f ms; the first open after the write, alone, p50 %.2f ms (%s build)", mb, base.stride_count(d.pt.src.len), min(base.stride_count(d.pt.src.len), VERIFY_HASH_SAMPLES + 2), merge_ms[len(merge_ms) / 2], merge_ms[len(merge_ms) - 1], open_ms[len(open_ms) / 2], "debug" if ODIN_DEBUG else "optimized")
 		}
-		dm_chk(bad, len(merge_ms) == 16 && doc_reload_count == reloads0, fmt.tprintf("...and every measured growth was absorbed (%d of 16, %d reloads)", len(merge_ms), doc_reload_count - reloads0))
+		dm_chk(bad, len(merge_ms) == rounds && doc_reload_count == reloads0, fmt.tprintf("...and every measured growth was absorbed (%d of %d, %d reloads)", len(merge_ms), rounds, doc_reload_count - reloads0))
 	}
 
 	// The sizes the tail loop runs at: NEWTPAD_GROWTH_MB (a comma list, e.g.
