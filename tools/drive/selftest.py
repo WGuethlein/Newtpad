@@ -4,7 +4,7 @@ docs/superpowers/specs/2026-12-09-live-driver-design.md, the side-channel checks
 stalled-client checks, run against real driven processes. Standard library only.
 
     python tools/drive/selftest.py                      # every check, debug build, ALL HIDDEN
-    python tools/drive/selftest.py --only t2            # one group: t2 refuse t3 sinks clock stall second
+    python tools/drive/selftest.py --only t2            # one group: t2 refuse t3 sinks clock stall second t4 mcp
     python tools/drive/selftest.py --visible            # + the hidden-vs-visible comparison
     python tools/drive/selftest.py --release-exe build\\newtpad.exe   # + the exit-3 arm
 
@@ -26,6 +26,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import newtpad_drive as nd  # noqa: E402
+import seamtest  # noqa: E402
 
 BAD = [0]
 
@@ -574,18 +575,32 @@ def release_arm(release_exe):
     shutil.rmtree(root, ignore_errors=True)
 
 
+# --- T7: the MCP server ------------------------------------------------------------------
+
+def mcp_smoke():
+    print("-- T7: the MCP server over stdio (tools/drive/mcp_smoke.py) --")
+    p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_smoke.py")],
+                       capture_output=True, timeout=300)
+    out = p.stdout.decode("utf-8", "replace")
+    for line in out.splitlines():
+        if "FAIL" in line:
+            print(line)
+    check(p.returncode == 0, "mcp_smoke: %s" % (out.strip().splitlines() or ["no output"])[-1])
+
+
 # --- main ----------------------------------------------------------------------------
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=nd.DEFAULT_EXE)
-    ap.add_argument("--only", default=None, help="t2 refuse t3 sinks clock stall busy second release")
+    ap.add_argument("--only", default=None, help="t2 refuse t3 sinks clock stall busy second t4 mcp release")
     ap.add_argument("--release-exe", default=None)
     ap.add_argument("--visible", action="store_true", help="also run the one check that SHOWS a window (at 2560,32, never activated)")
     a = ap.parse_args()
     groups = {"t2": lambda: t2(a.exe), "refuse": lambda: refuse(a.exe), "t3": lambda: t3(a.exe, a.visible),
               "sinks": lambda: sinks(a.exe), "clock": lambda: clock(a.exe), "stall": lambda: stall(a.exe),
-              "busy": busy_message, "second": lambda: second(a.exe)}
+              "busy": busy_message, "second": lambda: second(a.exe),
+              "t4": lambda: seamtest.t4(a.exe, check), "mcp": mcp_smoke}
     if a.release_exe:
         groups["release"] = lambda: release_arm(a.release_exe)
     for name, fn in groups.items():
