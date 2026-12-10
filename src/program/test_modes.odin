@@ -40112,9 +40112,29 @@ if __name__ == "__main__":
 			// default for a Theme entry nobody wrote a value for -- an invisible
 			// hole rather than an obvious error (see theme.odin's header comment).
 			for role in Color_Role {
+				// The extended syntax roles are unset ON PURPOSE (6du): it is
+				// the switch that keeps Dark drawing the pre-6du token classes.
+				if role in THEME_EXTENDED_ROLES {
+					if d[role].a != 0 {
+						fmt.printfln("  FAIL   %v is SET in Dark: every C-family file would start colouring it", role)
+						fail = true
+					}
+					continue
+				}
 				if d[role] == ([4]f32{0, 0, 0, 0}) {
 					fmt.printfln("  FAIL   %v is zero (unfilled Dark slot)", role)
 					fail = true
+				}
+			}
+			{
+				ext := [4]bool{}
+				dd, ll, od, ol := theme_dark(), theme_light(), theme_obsidian_dark(), theme_obsidian_light()
+				ext = {theme_extended(&dd), theme_extended(&ll), theme_extended(&od), theme_extended(&ol)}
+				if ext != {false, false, true, true} {
+					fmt.printfln("  FAIL   theme_extended is %v for Dark, Light, Obsidian Dark, Obsidian Light (want false false true true)", ext)
+					fail = true
+				} else {
+					fmt.println("  ok     only the Obsidian themes draw Prism's token classes (6du)")
 				}
 			}
 
@@ -40531,6 +40551,13 @@ if __name__ == "__main__":
 			}
 
 			for role in Color_Role {
+				if role in THEME_EXTENDED_ROLES {
+					if l[role].a != 0 {
+						fmt.printfln("  FAIL   %v is SET in Light (6du: it must stay unset)", role)
+						fail = true
+					}
+					continue
+				}
 				if l[role] == ([4]f32{0, 0, 0, 0}) {
 					fmt.printfln("  FAIL   %v is zero (unfilled Light slot)", role)
 					fail = true
@@ -40538,6 +40565,7 @@ if __name__ == "__main__":
 			}
 
 			for role in Color_Role {
+				if role in THEME_EXTENDED_ROLES {continue} // unset in both, by design (above)
 				is_shared, reason := is_shared_role(role)
 				same := l[role] == d[role]
 				ok := same == is_shared // shared roles MUST match; every other role MUST differ

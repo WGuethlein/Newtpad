@@ -39,6 +39,38 @@ Token_Kind :: enum u8 {
 	// `Token.role`, an index into the role list the definition was parsed
 	// against (Lang_Roles.fg), not a fixed mapping from the kind.
 	Lang,
+	// --- Prism's classes (HANDOFF 6du): what the markdown preview needs to
+	// colour a code fence the way Obsidian's reading view does. Each maps to
+	// one theme role (program/highlight.odin); several Prism classes share one
+	// where Obsidian gives them one colour.
+	// Prism `operator` (+ = -> && ...): its own role, Syn_Operator.
+	Operator,
+	// Prism `regex` / `important` (a JS regex, a shebang, CSS !important):
+	// Syn_Important.
+	Important,
+	// Prism `property` / `variable` / `parameter` (a key, $var, a param name):
+	// Obsidian draws them in --code-property, the colour Syn_Json_Key holds.
+	Property,
+	// Prism `constant` / `symbol` / `tag`-red things (NULL, ALL_CAPS, $HOME):
+	// --code-tag, the colour Syn_Xml_Tag holds.
+	Constant,
+	// Only ever a Token.legacy value: "before 6du this token was not drawn at
+	// all", so a theme without the extended roles draws it as plain text.
+	Unstyled,
+}
+
+// Before 6du every lexer had ONE vocabulary and every theme drew it. Matching
+// Prism needed finer classes than Dark and Light ever coloured -- function
+// names, operators and properties were plain text there -- and those themes
+// must not change. So a token carries both: `kind` is the class an extended
+// theme (one that sets Syn_Function/Syn_Operator/Syn_Important: the Obsidian
+// themes) draws, and `legacy` the kind it was before 6du, which every other
+// theme draws (.None = the same as `kind`; .Unstyled = nothing). Anything that
+// reasons about STRUCTURE (a resync validator asking "is this inside a
+// string?") must ask token_legacy, never `kind`: a string split into pieces
+// for colouring is still one string.
+token_legacy :: #force_inline proc(t: Token) -> Token_Kind {
+	return t.legacy if t.legacy != .None else t.kind
 }
 
 // Lexer state carried from the end of one line to the start of the next, for
@@ -79,7 +111,9 @@ Token :: struct {
 	len:   int,
 	kind:  Token_Kind,
 	role:  u8, // .Lang only: index into the definition's Lang_Roles.fg; 0 otherwise
+	// The kind this token drew as before 6du (see token_legacy); .None = `kind`.
+	legacy: Token_Kind,
 }
-// The role byte lives in what was padding: every fixed token array on the row
-// path (HL_MAX_ROW_TOKENS of them per frame) stays the size it was.
+// The role and legacy bytes live in what was padding: every fixed token array
+// on the row path (HL_MAX_ROW_TOKENS of them per frame) stays the size it was.
 #assert(size_of(Token) == 24)

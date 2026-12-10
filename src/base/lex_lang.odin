@@ -159,7 +159,7 @@ lx_at :: #force_inline proc(x: ^Lx, p: int) -> u32 {
 lx_emit :: proc(x: ^Lx, start, length: int, role: u8) {
 	if x.quiet || length <= 0 || role == LANG_ROLE_NONE {return}
 	if x.n >= len(x.out) {return}
-	x.out[x.n] = Token{start, length, .Lang, role}
+	x.out[x.n] = Token{start, length, .Lang, role, .None}
 	x.n += 1
 }
 

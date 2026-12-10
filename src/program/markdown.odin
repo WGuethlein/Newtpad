@@ -4176,7 +4176,7 @@ md_layout_build :: proc(
 			tk := toks[i]
 			if tk.start > cut {emit(&sb, &draft, e.src[cut:tk.start], base_col, px, cset)}
 			hi := min(tk.start + tk.len, len(e.src))
-			if hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[token_role(tk)], px, cset)}
+			if r, ok := token_role(tk); hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[r] if ok else base_col, px, cset)}
 			cut = hi
 		}
 		if cut < len(e.src) {emit(&sb, &draft, e.src[cut:], base_col, px, cset)}

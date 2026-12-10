@@ -99,7 +99,7 @@ lex_delimited :: proc(line: []u8, delim: u8, out: []Token) -> int {
 		b := line[i]
 
 		if b == delim {
-			out[n] = Token{i, 1, .Punct, 0}
+			out[n] = Token{i, 1, .Punct, 0, .None}
 			n += 1
 			i += 1
 			continue
@@ -108,7 +108,7 @@ lex_delimited :: proc(line: []u8, delim: u8, out: []Token) -> int {
 		if b == '"' {
 			l := ld_scan_quoted_field(line, i)
 			if l == 0 {l = len(line) - i} // unterminated: colour to EOL, see header
-			out[n] = Token{i, l, .String, 0}
+			out[n] = Token{i, l, .String, 0, .None}
 			n += 1
 			i += l
 			continue
@@ -118,7 +118,7 @@ lex_delimited :: proc(line: []u8, delim: u8, out: []Token) -> int {
 		field_end := i
 		for field_end < len(line) && line[field_end] != delim {field_end += 1}
 		if ld_field_is_number(line, i, field_end) {
-			out[n] = Token{i, field_end - i, .Number, 0}
+			out[n] = Token{i, field_end - i, .Number, 0, .None}
 			n += 1
 		}
 		i = field_end

@@ -307,14 +307,14 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		q: u8 = '"' if state == PS_HERE_DQ else '\''
 		if len(line) >= 2 && line[0] == q && line[1] == '@' {
 			if n < len(out) {
-				out[n] = Token{0, 2, .String, 0}
+				out[n] = Token{0, 2, .String, 0, .None}
 				n += 1
 			}
 			i = 2
 			state = .Normal
 		} else {
 			if len(line) > 0 && n < len(out) {
-				out[n] = Token{0, len(line), .String, 0}
+				out[n] = Token{0, len(line), .String, 0, .None}
 				n += 1
 			}
 			return n, state
@@ -327,13 +327,13 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		close := sh_find_block_close(line, 0)
 		if close < 0 {
 			if len(line) > 0 && n < len(out) {
-				out[n] = Token{0, len(line), .Comment, 0}
+				out[n] = Token{0, len(line), .Comment, 0, .None}
 				n += 1
 			}
 			return n, .In_Comment
 		}
 		if n < len(out) {
-			out[n] = Token{0, close, .Comment, 0}
+			out[n] = Token{0, close, .Comment, 0, .None}
 			n += 1
 		}
 		i = close
@@ -353,7 +353,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			(lead + 3 == len(line) || sh_is_ws(line[lead + 3]))
 		if is_colon_comment || is_rem {
 			if n < len(out) {
-				out[n] = Token{lead, len(line) - lead, .Comment, 0}
+				out[n] = Token{lead, len(line) - lead, .Comment, 0, .None}
 				n += 1
 			}
 			return n, state
@@ -364,7 +364,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			for j < len(line) && !sh_is_ws(line[j]) {j += 1}
 			if j > lead + 1 {
 				if n < len(out) {
-					out[n] = Token{lead, j - lead, .Json_Key, 0}
+					out[n] = Token{lead, j - lead, .Json_Key, 0, .None}
 					n += 1
 				}
 				i = j
@@ -397,7 +397,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			for rest < len(line) && (sh_is_ws(line[rest]) || line[rest] == '\r') {rest += 1}
 			if rest == len(line) {
 				if n < len(out) {
-					out[n] = Token{i, len(line) - i, .String, 0}
+					out[n] = Token{i, len(line) - i, .String, 0, .None}
 					n += 1
 				}
 				return n, PS_HERE_DQ if line[i + 1] == '"' else PS_HERE_SQ
@@ -409,13 +409,13 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			close := sh_find_block_close(line, i + 2)
 			if close < 0 {
 				if n < len(out) {
-					out[n] = Token{i, len(line) - i, .Comment, 0}
+					out[n] = Token{i, len(line) - i, .Comment, 0, .None}
 					n += 1
 				}
 				return n, .In_Comment
 			}
 			if n < len(out) {
-				out[n] = Token{i, close - i, .Comment, 0}
+				out[n] = Token{i, close - i, .Comment, 0, .None}
 				n += 1
 			}
 			i = close
@@ -425,7 +425,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 
 		if sh.line_comment_hash && b == '#' {
 			if n < len(out) {
-				out[n] = Token{i, len(line) - i, .Comment, 0}
+				out[n] = Token{i, len(line) - i, .Comment, 0, .None}
 				n += 1
 			}
 			i = len(line)
@@ -435,7 +435,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		if sh.var_dollar && b == '$' {
 			if l := sh_scan_dollar_var(line, i, sh.ps_extras); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Type, 0}
+					out[n] = Token{i, l, .Type, 0, .None}
 					n += 1
 				}
 				i += l
@@ -446,7 +446,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		if sh.var_percent && b == '%' {
 			if l := sh_scan_percent_var(line, i, sh.batch_extras); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Type, 0}
+					out[n] = Token{i, l, .Type, 0, .None}
 					n += 1
 				}
 				i += l
@@ -460,7 +460,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			for j < len(line) && line[j] != '!' && !sh_is_ws(line[j]) {j += 1}
 			if j < len(line) && line[j] == '!' {
 				if n < len(out) {
-					out[n] = Token{i, j + 1 - i, .Type, 0}
+					out[n] = Token{i, j + 1 - i, .Type, 0, .None}
 					n += 1
 				}
 				i = j + 1
@@ -486,7 +486,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			j := i + 1
 			for j < len(line) && (sh_is_ident_char(line[j]) || line[j] == '?' || line[j] == ':' || line[j] == '-') {j += 1}
 			if n < len(out) {
-				out[n] = Token{i, j - i, .Param, 0}
+				out[n] = Token{i, j - i, .Param, 0, .None}
 				n += 1
 			}
 			i = j
@@ -497,7 +497,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			l := sh_scan_dquote(line, i, sh.dq_backslash_escape, sh.ps_extras)
 			if l == 0 {l = len(line) - i}
 			if n < len(out) {
-				out[n] = Token{i, l, .String, 0}
+				out[n] = Token{i, l, .String, 0, .None}
 				n += 1
 			}
 			i += l
@@ -508,7 +508,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			l := sh_scan_squote(line, i, sh.sq_doubled_escape)
 			if l == 0 {l = len(line) - i}
 			if n < len(out) {
-				out[n] = Token{i, l, .String, 0}
+				out[n] = Token{i, l, .String, 0, .None}
 				n += 1
 			}
 			i += l
@@ -518,7 +518,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		if sh_is_digit(b) {
 			if l := sh_scan_number(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Number, 0}
+					out[n] = Token{i, l, .Number, 0, .None}
 					n += 1
 				}
 				i += l
@@ -532,7 +532,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			word := string(line[i + 1:j])
 			if sh_word_in(word, PS_OPERATORS, true) {
 				if n < len(out) {
-					out[n] = Token{i, j - i, .Keyword, 0}
+					out[n] = Token{i, j - i, .Keyword, 0, .None}
 					n += 1
 				}
 				i = j
@@ -543,7 +543,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			if sh.ps_extras && (sh_is_ws(prev) || prev == '(' || prev == '{') {
 				for j < len(line) && (sh_is_ident_char(line[j]) || line[j] == '-') {j += 1}
 				if n < len(out) {
-					out[n] = Token{i, j - i, .Param, 0}
+					out[n] = Token{i, j - i, .Param, 0, .None}
 					n += 1
 				}
 				i = j
@@ -573,7 +573,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 					}
 				}
 				if cmdlet && n < len(out) {
-					out[n] = Token{i, k - i, .Function, 0}
+					out[n] = Token{i, k - i, .Function, 0, .None}
 					n += 1
 				}
 				i = k
@@ -582,14 +582,14 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 			word := string(line[i:j])
 			if !echo_text && sh_word_in(word, sh.keywords, sh.case_insensitive) {
 				if n < len(out) {
-					out[n] = Token{i, j - i, .Keyword, 0}
+					out[n] = Token{i, j - i, .Keyword, 0, .None}
 					n += 1
 				}
 				// A batch `do` / `else` is followed by a command.
 				if sh.batch_extras && (sh_word_eq(word, "do", true) || sh_word_eq(word, "else", true)) {cmd_pos = true}
 			} else if at_cmd && sh_word_in(word, sh.commands, sh.case_insensitive) {
 				if n < len(out) {
-					out[n] = Token{i, j - i, .Function, 0}
+					out[n] = Token{i, j - i, .Function, 0, .None}
 					n += 1
 				}
 				if sh.batch_extras && sh_word_eq(word, "echo", true) {echo_text = true}
@@ -601,7 +601,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		switch b {
 		case '|', '<', '>', ';', '&', '(', ')', '{', '}', '[', ']':
 			if n < len(out) {
-				out[n] = Token{i, 1, .Punct, 0}
+				out[n] = Token{i, 1, .Punct, 0, .None}
 				n += 1
 			}
 			i += 1
@@ -640,9 +640,10 @@ lex_shell_resync_valid :: proc(sh: ^Shell_Set, line: []u8, candidate_end: int) -
 	if n == len(toks) {return false} // truncated: cannot know, see base.lex_c_resync_valid
 	for k in 0 ..< n {
 		tk := toks[k]
-		if tk.kind == .String {
+		lk := token_legacy(tk) // a string split for colour is still one string (6du)
+		if lk == .String {
 			if tk.start < candidate_end && candidate_end <= tk.start + tk.len {return false}
-		} else if tk.kind == .Comment {
+		} else if lk == .Comment {
 			if tk.start < candidate_end && candidate_end < tk.start + tk.len {return false}
 		}
 	}

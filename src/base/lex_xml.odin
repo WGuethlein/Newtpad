@@ -106,14 +106,14 @@ lx_scan_tag_rest :: proc(line: []u8, start: int, out: []Token, n: ^int) -> int {
 		}
 		if b == '/' && i + 1 < len(line) && line[i + 1] == '>' {
 			if n^ < len(out) {
-				out[n^] = Token{i, 2, .Xml_Tag, 0}
+				out[n^] = Token{i, 2, .Xml_Tag, 0, .None}
 				n^ += 1
 			}
 			return i + 2
 		}
 		if b == '>' {
 			if n^ < len(out) {
-				out[n^] = Token{i, 1, .Xml_Tag, 0}
+				out[n^] = Token{i, 1, .Xml_Tag, 0, .None}
 				n^ += 1
 			}
 			return i + 1
@@ -121,7 +121,7 @@ lx_scan_tag_rest :: proc(line: []u8, start: int, out: []Token, n: ^int) -> int {
 		if lx_is_name_start(b) {
 			l := lx_scan_name(line, i)
 			if n^ < len(out) {
-				out[n^] = Token{i, l, .Xml_Attr, 0}
+				out[n^] = Token{i, l, .Xml_Attr, 0, .None}
 				n^ += 1
 			}
 			i += l
@@ -139,7 +139,7 @@ lx_scan_tag_rest :: proc(line: []u8, start: int, out: []Token, n: ^int) -> int {
 					vl := k + 1 - j if k < len(line) else 0
 					if vl > 0 {
 						if n^ < len(out) {
-							out[n^] = Token{j, vl, .String, 0}
+							out[n^] = Token{j, vl, .String, 0, .None}
 							n^ += 1
 						}
 						j += vl
@@ -173,13 +173,13 @@ lex_xml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state
 		close := lx_find_comment_close(line, 0)
 		if close < 0 {
 			if len(line) > 0 && n < len(out) {
-				out[n] = Token{0, len(line), .Comment, 0}
+				out[n] = Token{0, len(line), .Comment, 0, .None}
 				n += 1
 			}
 			return n, .In_Comment
 		}
 		if n < len(out) {
-			out[n] = Token{0, close, .Comment, 0}
+			out[n] = Token{0, close, .Comment, 0, .None}
 			n += 1
 		}
 		i = close
@@ -204,13 +204,13 @@ lex_xml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state
 			close := lx_find_comment_close(line, i + 4)
 			if close < 0 {
 				if n < len(out) {
-					out[n] = Token{i, len(line) - i, .Comment, 0}
+					out[n] = Token{i, len(line) - i, .Comment, 0, .None}
 					n += 1
 				}
 				return n, .In_Comment // still open at end of line
 			}
 			if n < len(out) {
-				out[n] = Token{i, close - i, .Comment, 0}
+				out[n] = Token{i, close - i, .Comment, 0, .None}
 				n += 1
 			}
 			i = close
@@ -223,7 +223,7 @@ lex_xml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state
 			l := lx_scan_name(line, j)
 			delim_len := (j + l) - i
 			if n < len(out) {
-				out[n] = Token{i, delim_len, .Xml_Tag, 0}
+				out[n] = Token{i, delim_len, .Xml_Tag, 0, .None}
 				n += 1
 			}
 			i = lx_scan_tag_rest(line, i + delim_len, out, &n)
@@ -233,7 +233,7 @@ lex_xml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state
 		if b == '&' {
 			if l := lx_scan_entity(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Keyword, 0}
+					out[n] = Token{i, l, .Keyword, 0, .None}
 					n += 1
 				}
 				i += l
