@@ -193,9 +193,11 @@ along a line and its runs become the rects — so the table can only say what a
 click would reach. Every rect is clipped to the part of the window the window's own
 hit-test calls client, and one that clips to nothing is not listed (at small sizes
 the producers lay out past the edges). Each widget has `name`, `x/y/w/h`, `centre`, `effect` (what a
-plain click does), and `cmd` / `slot` / `label` where they apply. `not_exposed`
-lists what has no producer and why (Settings rows, text positions, preview text and
-links, table column edges, scrollbar tracks, the dropdown scrollbar). Names:
+plain click does), and `cmd` / `slot` / `label` where they apply (a palette row also
+has `pick_cmd` or `pick_slot`: what Palette_Confirm picks from it). `not_exposed`
+lists what has no producer and why (Settings rows — the product itself takes no
+mouse there — preview text and links, table column edges, scrollbar tracks, the
+dropdown scrollbar). Names:
 `tab[i]`, `tab[i].close`, `tabs.plus`, `tabs.overflow`, `menu_button`,
 `caption.min|max|close`, `menubar.<title>`, `menubar.commands`, `menu.item[k]`,
 `menu.dropdown`, `palette.row[k]`, `palette.query`, `history.row[k]`,
@@ -213,21 +215,35 @@ python tools/drive/newtpad_drive.py mouse drag --x 120 --y 200 --to 400,320 [--m
 python tools/drive/newtpad_drive.py mouse wheel --x 400 --y 300 --dy -3     # 3 notches down
 python tools/drive/newtpad_drive.py mouse click --on editor --clicks 2      # word
 python tools/drive/newtpad_drive.py mouse click --on "link[0]" --mods ctrl
+python tools/drive/newtpad_drive.py send "{\"cmd\":\"mouse\",\"op\":\"click\",\"at\":{\"line\":5,\"col\":10}}"
+python tools/drive/newtpad_drive.py send "{\"cmd\":\"mouse\",\"op\":\"drag\",\"at\":{\"offset\":40},\"to_at\":{\"line\":4,\"col\":15}}"
 ```
 
 `mouse` ops: `move`, `press`, `release`, `click` (`clicks` 1–3, press/release a frame
-apart, the click clock 1 ms between), `drag` (`to:[x,y]` or `to_on`, `steps`
+apart, the click clock 1 ms between), `drag` (`to:[x,y]`, `to_on` or `to_at`, `steps`
 interpolated moves one per frame), `wheel` (`dy` > 0 is up; `dx` is a tilt). The
-point is `x,y` (client px), `on:"<name>"` (the rect's centre), or nothing (where the
-virtual pointer is). `mods` are held for the whole of a click/drag/wheel; for
+point is `x,y` (client px), `on:"<name>"` (the rect's centre), `at:{"offset":N}` or
+`at:{"line":L,"col":C}` (a text position, as `state.doc.caret` states it), or nothing
+(where the virtual pointer is). **`at` is found by probing `doc_pos_at`** — the
+predicate the editor's press itself asks — row by row and then by binary search
+along x, so the point it clicks is one the press was shown to resolve to that exact
+position; there is no second offset→pixel formula to drift. It fails with
+`not_visible` when no drawn pixel reaches the position (scroll there first; a column
+inside a tab or past the panned edge has none) and `not_exposed` when the editor
+would not take the press (an overlay, the grid, the filter view, a full Preview).
+`mods` are held for the whole of a click/drag/wheel; for
 press/release hold them with `mods`. Replies carry `at`, `hit` (the window's own
 hit-test: `client`, `min`, `close`, ...), `target`, and `dispatched` — every
 command the frame loop ran through `frame_command` while this command was in
 flight (a palette pick adds `pick_cmd` / `pick_slot`). `key`, `type`, `mods` and
 `focus` replies carry `dispatched` too.
 
-- A press on the caption, a border or **maximize** is refused (`refused_nonclient`)
-  before anything is sent; min and close go in as the real `WM_NCLBUTTONDOWN`.
+- A press on the caption, a border, **minimize** or **maximize** is refused
+  (`refused_nonclient`) before anything is sent; close goes in as the real
+  `WM_NCLBUTTONDOWN` and runs the real close path. Minimize is refused because a
+  driven window has no taskbar button and where Windows parks such a window when it
+  is minimized (possibly a small title bar at the bottom-left of the *primary*
+  monitor) was never measured.
 - A **release is always delivered**, in client coordinates, wherever it is — what
   capture does for a real drag — so a drag released above the window ends cleanly.
   The driver never calls `SetCapture` and never moves the real pointer.
@@ -235,8 +251,6 @@ flight (a palette pick adds `pick_cmd` / `pick_slot`). `key`, `type`, `mods` and
   would turn a right-up over the caption into the system menu).
 - `dx` (a tilt) reaches `WM_MOUSEHWHEEL`, which the product does not handle; the
   reply says so. **Shift+wheel** is the product's horizontal scroll.
-- `mouse at:{line,col}` is declined (`not_exposed`): there is no offset→pixel
-  producer (spec R8). Place the caret with keys and click `on:"caret"`.
 
 `state.window` gains `hover` (the first `layout` widget under the pointer, overlays
 first), `buttons`, `click_count`, and `drags` (`vscroll hscroll preview divider
@@ -245,11 +259,18 @@ main()'s `sel_dragging` / `block_drag.alt`, which the product re-arms at the nex
 press rather than clearing at the release, so they read true only while the button
 is held); `state.doc` gains `block`,
 `table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`,
-`table_sorted`.
+`table_sorted`, `table_sort_cols` (the live sort's key columns, primary first).
 
-`seamtest.py` (selftest group `t4`) clicks the centre of every widget at 318×240,
-1280×720 and 1920×1150 and asserts each effect, plus Shift+click, multi-click,
-Alt+drag column blocks, the wheel, a preview drag and a release above the window.
+`seamtest.py` clicks the centre of every widget and asserts each effect, plus
+Shift+click, multi-click, Alt+drag column blocks, the wheel, a preview drag, a
+release above the window, the refusals and `at`. A status cell whose own click does
+nothing is checked at its **edges** instead (the columns just inside and just outside
+each edge must dispatch what the layout says is there), because a click that misses
+onto another dead spot also does nothing. **By default** (selftest group `t4`, and so
+`tools\sweep.ps1`) it runs every part but the menus at 1280×720, about 3 minutes on a
+debug build; **`python tools\drive\seamtest.py --full`** runs every part at 318×240,
+1280×720 and 1920×1150 (~12 minutes) — run it when a change touches a producer or
+the window's edges. `--parts` and `--sizes` pick pieces.
 
 ### MCP server (T7)
 

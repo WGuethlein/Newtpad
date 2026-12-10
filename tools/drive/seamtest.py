@@ -14,6 +14,7 @@ preview drag, a drag released above the client area) alongside.
 """
 
 import argparse
+import math
 import os
 import sys
 import time
@@ -156,10 +157,6 @@ def assert_click(S, w, label):
         check(not rep.get("ok") and rep["error"]["code"] == "refused_nonclient",
               "%s %s: a press is refused before anything is sent (%r)" % (label, name, rep.get("error")))
         return True
-    if eff == "minimize":
-        rep = S.click(name)
-        check(rep.get("ok") and rep.get("hit") == "min", "%s %s: lands on the window's min button (hit %r)" % (label, name, rep.get("hit")))
-        return True
     if eff == "close_window":
         pid = S.pid
         rep = S.click(name)
@@ -201,8 +198,12 @@ def assert_click(S, w, label):
               "%s %s (%s, disabled): dispatches nothing, the menu stays open (%r)" % (label, name, w.get("label", ""), disp))
         return False
     if eff == "palette_pick":
-        ok = len(disp) >= 1 and disp[0]["cmd"] == "Palette_Confirm" and ("pick_cmd" in disp[0] or "pick_slot" in disp[0])
-        check(ok, "%s %s (%s): Palette_Confirm with a pick -- %r" % (label, name, w.get("label", ""), disp))
+        # WHICH row was picked, not just that one was: a click on the neighbouring
+        # row also dispatches Palette_Confirm.
+        want = {k: w[k] for k in ("pick_cmd", "pick_slot") if k in w}
+        got = {k: disp[0][k] for k in ("pick_cmd", "pick_slot") if disp and k in disp[0]}
+        ok = len(disp) >= 1 and disp[0]["cmd"] == "Palette_Confirm" and want and got == want
+        check(ok, "%s %s (%s): Palette_Confirm picks %r -- %r" % (label, name, w.get("label", ""), want, disp))
         return False
     if eff == "none":
         check(disp == [], "%s %s (%s): a cell with no command dispatches nothing (%r)" % (label, name, w.get("label", ""), disp))
@@ -248,7 +249,10 @@ def assert_click(S, w, label):
                   "%s %s: a click places the caret (%d -> %d)" % (label, name, d0["caret"]["offset"], d1["caret"]["offset"]))
         return True
     if eff == "sort":
-        check(st["doc"]["table_sorted"], "%s %s: sorts the grid" % (label, name))
+        # By THIS column: a click on the neighbouring header sorts too.
+        cols = st["doc"].get("table_sort_cols", [])
+        check(st["doc"]["table_sorted"] and cols[:1] == [w["slot"]],
+              "%s %s: sorts the grid by column %d (sort columns %r)" % (label, name, w["slot"], cols))
         return False
     if eff == "sort_clear":
         check(not st["doc"]["table_sorted"], "%s %s: clears the sort" % (label, name))
@@ -289,6 +293,49 @@ def sweep_widgets(S, label, names=None, skip=()):
     return n
 
 
+def _containing(widgets, x, y, prefix):
+    for w in widgets:
+        if w["name"].startswith(prefix) and w["x"] <= x < w["x"] + w["w"] and w["y"] <= y < w["y"] + w["h"]:
+            return w
+    return None
+
+
+def status_edges(S, label):
+    """A status cell whose click does nothing (effect `none`: the line count, the
+    size, `Saved`) cannot be checked by clicking its centre -- a miss that lands on
+    another dead spot does nothing too, which is how a dump-only offset on these
+    cells once passed. So each one is checked at its EDGES: the first and last
+    pixel columns inside it must dispatch nothing, and the pixel just outside each
+    edge must dispatch whatever the layout says is there -- the neighbour's
+    command, or nothing. A rect reported anywhere but where status_cell_at hit-
+    tests it moves one of those four points onto a neighbour and fails."""
+    base = S.snapshot()
+    L = S.layout()
+    n = 0
+    for w in [w for w in L if w["name"].startswith("status.cell[") and w["effect"] == "none"]:
+        y = int(w["y"] + w["h"] / 2)
+        x0, x1 = int(math.ceil(w["x"])), int(math.ceil(w["x"] + w["w"]))
+        for px, where in ((x0, "first column inside"), (x1 - 1, "last column inside"),
+                          (x0 - 1, "column left of it"), (x1, "column right of it")):
+            exp = _containing(L, px, y, "status.")
+            want = [exp["cmd"]] if exp and exp.get("cmd") else []
+            rep = S.send("mouse", op="click", x=px, y=y)
+            got = [d["cmd"] for d in rep.get("dispatched", [])]
+            if not rep.get("ok") and rep.get("error", {}).get("code") == "refused_nonclient" and not want and not exp:
+                # The cell reaches the window's resize border (a narrow window): the
+                # point beyond it is not client, so nothing can be clicked there --
+                # which is what the layout says (no widget).
+                n += 1
+                continue
+            S.check(rep.get("ok") and got == want,
+                    "%s %s (%s) %s, x=%d: dispatches %r as the layout says (%s) -- got %r"
+                    % (label, w["name"], w.get("label", ""), where, px, want, exp["name"] if exp else "no widget", got))
+            n += 1
+            if got:
+                S.settle(base)
+    return n
+
+
 def menus(S, label):
     """Every row of every bar menu: open it by its title, click the row."""
     base = S.snapshot()
@@ -319,17 +366,43 @@ def to_split(S):
         S.key("ctrl+m")
 
 
-def run_size(exe, check, size, fx):
+ALL_PARTS = ("text", "edges", "menus", "find", "palette", "grid", "md", "close")
+# The default for selftest (and so for tools\sweep.ps1): one size, and every part
+# except the menus -- every row of every menu runs a real command and most need a
+# restart after, so that part alone costs minutes. `seamtest.py --full` runs
+# everything at all three sizes (318x240 is where the producers' rects first run
+# past the window edge, and 1920x1150 where the menu bar shows every title).
+FAST_PARTS = ("text", "edges", "find", "palette", "grid", "md", "close")
+FAST_SIZES = [(1280, 720)]
+
+
+def run_size(exe, check, size, fx, parts=ALL_PARTS):
     W, H = size
     label = "%dx%d" % size
     S = Seam(exe, check, size, label.replace("x", "-"))
     total = 0
+    clock = [time.monotonic()]
+
+    def lap(what):
+        now = time.monotonic()
+        print("  --   %s %s: %.1f s" % (label, what, now - clock[0]))
+        clock[0] = now
+
     try:
         # 1. A text file, a second tab: the chrome, the status bar, the editor.
-        S.begin([fx["txt"], fx["other"]])
-        total += sweep_widgets(S, label)
-        S.restart()
-        total += menus(S, label)
+        if "text" in parts or "edges" in parts or "menus" in parts:
+            S.begin([fx["txt"], fx["other"]])
+        if "text" in parts:
+            total += sweep_widgets(S, label)
+            lap("text surface")
+        if "edges" in parts:
+            S.restart()
+            total += status_edges(S, label)
+            lap("status edges")
+        if "menus" in parts:
+            S.restart()
+            total += menus(S, label)
+            lap("menus")
 
         def each(prefix, what):
             base = S.snapshot()
@@ -348,58 +421,68 @@ def run_size(exe, check, size, fx):
             return n
 
         # 2. The find bar's control row and replace row.
-        def find_bar():
-            S.key("ctrl+h")
-            S.send("type", text="line", burst=True)
-        S.begin([fx["txt"]], find_bar)
-        total += each("find.", "the find bar")
+        if "find" in parts:
+            def find_bar():
+                S.key("ctrl+h")
+                S.send("type", text="line", burst=True)
+            S.begin([fx["txt"]], find_bar)
+            total += each("find.", "the find bar")
+            lap("find bar")
 
         # 3. The palette's rows (each pick runs a command: a restart between).
-        def palette():
-            S.key("ctrl+p")
-            S.send("type", text=">", burst=True)
-        S.begin([fx["txt"]], palette)
-        total += each("palette.", "the palette")
+        if "palette" in parts:
+            def palette():
+                S.key("ctrl+p")
+                S.send("type", text=">", burst=True)
+            S.begin([fx["txt"]], palette)
+            total += each("palette.", "the palette")
+            lap("palette")
 
         # 4. The grid.
-        def grid():
-            if not S.state("doc")["doc"]["table"]:
-                S.key("ctrl+p")
-                S.send("type", text=">table view", burst=True)
-                S.key("enter")
-        S.begin([fx["csv"]], grid)
-        st = S.state("doc")
-        check(st["doc"]["table"], "%s the CSV is in table view" % label)
-        base = S.snapshot()
-        grid = [w["name"] for w in S.layout() if w["name"].startswith("table.")]
-        check(any(n.startswith("table.cell[") for n in grid), "%s the grid exposes cells (%d widgets)" % (label, len(grid)))
-        for nm in grid:
-            w = S.lmap().get(nm)
-            if w is None:
-                continue
-            assert_click(S, w, label)
-            total += 1
-            S.key("esc")
-            if S.state("doc")["doc"]["table_sorted"]:
-                clr = S.lmap().get("table.summary.clear")
-                if clr:
-                    assert_click(S, clr, label)
-                    total += 1
-            S.settle(base)
+        if "grid" in parts:
+            def grid():
+                if not S.state("doc")["doc"]["table"]:
+                    S.key("ctrl+p")
+                    S.send("type", text=">table view", burst=True)
+                    S.key("enter")
+            S.begin([fx["csv"]], grid)
+            st = S.state("doc")
+            check(st["doc"]["table"], "%s the CSV is in table view" % label)
+            base = S.snapshot()
+            gnames = [w["name"] for w in S.layout() if w["name"].startswith("table.")]
+            check(any(n.startswith("table.cell[") for n in gnames), "%s the grid exposes cells (%d widgets)" % (label, len(gnames)))
+            for nm in gnames:
+                w = S.lmap().get(nm)
+                if w is None:
+                    continue
+                assert_click(S, w, label)
+                total += 1
+                S.key("esc")
+                if S.state("doc")["doc"]["table_sorted"]:
+                    clr = S.lmap().get("table.summary.clear")
+                    if clr:
+                        assert_click(S, clr, label)
+                        total += 1
+                S.settle(base)
+            lap("grid")
 
         # 5. Markdown Split: the column control, the divider, the preview bar.
-        S.begin([fx["md"]], lambda: to_split(S))
-        st = S.state("doc")
-        check(st["doc"]["md_mode"] == "split", "%s Ctrl+M reaches Split on the .md file (%r)" % (label, st["doc"]["md_mode"]))
-        total += each("md.", "Markdown Split")
-        total += each("vscroll.", "Markdown Split's scrollbars")
+        if "md" in parts:
+            S.begin([fx["md"]], lambda: to_split(S))
+            st = S.state("doc")
+            check(st["doc"]["md_mode"] == "split", "%s Ctrl+M reaches Split on the .md file (%r)" % (label, st["doc"]["md_mode"]))
+            total += each("md.", "Markdown Split")
+            total += each("vscroll.", "Markdown Split's scrollbars")
+            lap("markdown split")
 
         # 6. Close last: a fresh instance, its caption close button.
-        S.begin([fx["txt"]])
-        w = S.lmap().get("caption.close")
-        if check(w is not None, "%s caption.close is in the layout" % label):
-            assert_click(S, w, label)
-            total += 1
+        if "close" in parts:
+            S.begin([fx["txt"]])
+            w = S.lmap().get("caption.close")
+            if check(w is not None, "%s caption.close is in the layout" % label):
+                assert_click(S, w, label)
+                total += 1
+            lap("caption close")
     finally:
         S.stop()
     check(total > 0, "%s clicked %d widgets" % (label, total))
@@ -486,8 +569,32 @@ def gestures(exe, check, fx):
         check(not rep.get("ok") and rep["error"]["code"] == "refused_nonclient", "a press on the resize border is refused (%r)" % rep.get("error"))
         rep = S.send("mouse", op="click", on="caption.max")
         check(not rep.get("ok") and rep["error"]["code"] == "refused_nonclient", "a press on maximize is refused")
-        rep = S.send("mouse", op="click", at={"line": 1, "col": 1})
-        check(not rep.get("ok") and rep["error"]["code"] == "not_exposed", "mouse at:{line,col} is declined: no producer (R8)")
+        rep = S.send("mouse", op="click", on="caption.min")
+        check(not rep.get("ok") and rep["error"]["code"] == "refused_nonclient", "a press on minimize is refused")
+        check(S.state("window")["window"]["visible"] is False, "...and the hidden window stays hidden")
+
+        # Text positions. `at` is resolved through doc_pos_at, the predicate the
+        # press itself asks, so the caret must land exactly where it was aimed --
+        # read back through the state dump's own line/col.
+        S.key("ctrl+home")
+        for ln, col in ((5, 10), (2, 1), (12, 31), (1, 32)):
+            rep = S.send("mouse", op="click", at={"line": ln, "col": col})
+            c = S.state("doc")["doc"]["caret"]
+            check(rep.get("ok") and (c["line"], c["col"]) == (ln, col),
+                  "mouse at:{line %d, col %d} puts the caret there (got line %r col %r, %r)" % (ln, col, c["line"], c["col"], rep.get("error")))
+        for off in (0, 123, 200):
+            rep = S.send("mouse", op="click", at={"offset": off})
+            got = S.state("doc")["doc"]["caret"]["offset"]
+            check(rep.get("ok") and got == off, "mouse at:{offset %d} puts the caret there (got %r)" % (off, got))
+        S.send("mouse", op="click", at={"line": 3, "col": 6})
+        a36 = S.state("doc")["doc"]["caret"]["offset"]
+        rep = S.send("mouse", op="drag", at={"line": 3, "col": 6}, to_at={"line": 4, "col": 15}, steps=4)
+        d = S.state("doc")["doc"]
+        check(rep.get("ok") and d["anchor"]["offset"] == a36 and (d["caret"]["line"], d["caret"]["col"]) == (4, 15),
+              "a drag from at:{3,6} to to_at:{4,15} selects exactly that span (anchor %r, want offset %d; caret %r)" % (d["anchor"], a36, d["caret"]))
+        rep = S.send("mouse", op="click", at={"line": 280, "col": 1})
+        check(not rep.get("ok") and rep["error"]["code"] == "not_visible", "at: a line on no drawn row is not_visible, not a guess (%r)" % rep.get("error"))
+        S.key("ctrl+home")
         rep = S.send("mouse", op="click", on="no.such.widget")
         check(not rep.get("ok") and rep["error"]["code"] == "unknown_widget", "an unknown widget name is an error, not a guess")
         # Hover follows the virtual pointer.
@@ -537,11 +644,12 @@ def fixtures():
     return fx
 
 
-def t4(exe, check, sizes=SIZES):
-    print("-- T4: the layout seam (every widget clicked) and the mouse gestures --")
+def t4(exe, check, sizes=FAST_SIZES, parts=FAST_PARTS):
+    print("-- T4: the layout seam (%s at %s; seamtest.py --full for everything) and the mouse gestures --"
+          % (",".join(parts), ";".join("%dx%d" % s for s in sizes)))
     fx = fixtures()
     for size in sizes:
-        n = run_size(exe, check, size, fx)
+        n = run_size(exe, check, size, fx, parts)
         print("  --   %dx%d: %d widget clicks" % (size[0], size[1], n))
     gestures(exe, check, fx)
 
@@ -549,7 +657,9 @@ def t4(exe, check, sizes=SIZES):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=nd.DEFAULT_EXE)
-    ap.add_argument("--sizes", default=None, help="e.g. 1280,720;318,240")
+    ap.add_argument("--full", action="store_true", help="every part at 318x240, 1280x720 and 1920x1150 (slow)")
+    ap.add_argument("--sizes", default=None, help="e.g. 1280,720;318,240 (default: 1280,720, or all three with --full)")
+    ap.add_argument("--parts", default=None, help="comma list of %s (default: %s, or all with --full)" % (",".join(ALL_PARTS), ",".join(FAST_PARTS)))
     ap.add_argument("--no-gestures", action="store_true")
     a = ap.parse_args()
     bad = [0]
@@ -557,26 +667,33 @@ def main():
     def check(cond, label):
         if not cond:
             bad[0] += 1
-        print("  %-4s %s" % ("ok" if cond else "FAIL", label))
+        print("  %-4s %s" % ("ok" if cond else "FAIL", label), flush=True)
         return cond
 
-    sizes = SIZES
+    sizes = SIZES if a.full else FAST_SIZES
     if a.sizes == "none":
         sizes = []
     elif a.sizes:
         sizes = [tuple(int(v) for v in s.split(",")) for s in a.sizes.split(";")]
+    parts = ALL_PARTS if a.full else FAST_PARTS
+    if a.parts:
+        parts = tuple(p for p in a.parts.split(",") if p)
+        unknown = [p for p in parts if p not in ALL_PARTS]
+        if unknown:
+            ap.error("unknown part(s) %s" % unknown)
     fx = fixtures()
+    t0 = time.monotonic()
     try:
         for size in sizes:
-            n = run_size(a.exe, check, size, fx)
-            print("  --   %dx%d: %d widget clicks" % (size[0], size[1], n))
+            n = run_size(a.exe, check, size, fx, parts)
+            print("  --   %dx%d: %d widget clicks" % (size[0], size[1], n), flush=True)
         if not a.no_gestures:
             gestures(a.exe, check, fx)
     except Exception as e:
         import traceback
         traceback.print_exc()
         check(False, "seamtest raised %s: %s" % (type(e).__name__, e))
-    print("seamtest: %s" % ("all ok" if bad[0] == 0 else "FAIL -- %d failure(s)" % bad[0]))
+    print("seamtest: %s (%.0f s)" % ("all ok" if bad[0] == 0 else "FAIL -- %d failure(s)" % bad[0], time.monotonic() - t0))
     return 1 if bad[0] else 0
 
 
