@@ -379,6 +379,72 @@ def decorations(leaf, vars_):
     return out
 
 
+def code_chars(leaf):
+    """A code block's characters as [(char, rgb, label, token)], whitespace dropped.
+
+    `label` is the Prism class chain of the token the character is in (outermost
+    first, `>`-joined, the `token` class itself dropped: "function",
+    "template-string>interpolation>punctuation"), or "plain" for text outside every
+    token. `token` numbers the #text node, so a token is one range however many
+    characters it has. A Newtpad dump has no classes: every label is "plain".
+    The colour is the nearest element's computed colour, as Chromium paints it."""
+    out = []
+    tok = [0]
+
+    def walk(n, chain, col):
+        for k in n.kids:
+            if k.tag == "#text":
+                c = (k.css or {}).get("color") or col
+                tok[0] += 1
+                lab = ">".join(chain) or "plain"
+                for ch in k.text or "":
+                    if not ch.isspace():
+                        out.append((ch, c, lab, tok[0]))
+                continue
+            cls = [c for c in k.cls.split() if c not in ("token", "is-loaded") and not c.startswith("language-")]
+            walk(k, chain + ([".".join(cls)] if cls and k.tag == "span" else []), (k.css or {}).get("color") or col)
+
+    walk(leaf.node, [], (leaf.node.css or {}).get("color"))
+    return out
+
+
+def code_token_diffs(o, n, page):
+    """Per Prism class: the reference's tokens whose colour Newtpad does not draw.
+
+    Character by character over the non-whitespace text (difflib-aligned if the
+    texts differ, which the text rule reports on its own); a token counts once
+    however many of its characters differ. Returns {label: [count, [examples],
+    {obs rgb}, {npad rgb}]}."""
+    oc, nc = code_chars(o), code_chars(n)
+    a, b = "".join(x[0] for x in oc), "".join(x[0] for x in nc)
+    pairs = []
+    if a == b:
+        pairs = list(zip(range(len(oc)), range(len(nc))))
+    else:
+        sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+        for blk in sm.get_matching_blocks():
+            pairs.extend((blk.a + k, blk.b + k) for k in range(blk.size))
+    bad = {}
+    seen = set()
+    for i, j in pairs:
+        ch, ocol, lab, tid = oc[i]
+        ncol = nc[j][1]
+        orgb, nrgb = parse_rgb(ocol, page), parse_rgb(ncol, page)
+        if orgb is None or same_rgb(orgb, nrgb):
+            continue
+        e = bad.setdefault(lab, [0, [], set(), set()])
+        e[2].add("rgb%s" % (orgb,))
+        e[3].add("rgb%s" % (nrgb,) if nrgb else str(ncol))
+        if tid in seen:
+            continue
+        seen.add(tid)
+        e[0] += 1
+        text = "".join(x[0] for x in oc if x[3] == tid)
+        if len(e[1]) < 4 and text not in e[1]:
+            e[1].append(text[:16])
+    return bad
+
+
 def compare(ref, npd, fixture="?", colours=True, exact=False):
     """`exact`: compare colours as VALUES (rgb within TOL_RGB) rather than roles --
     the mode for a Newtpad dump taken under the Obsidian theme matching the
@@ -420,9 +486,20 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
             else:
                 ofc = "".join(l[4] or "" for l in ol)
                 nfc = "".join(l[4] or "" for l in nl)
+                if o.tag == "pre" and len(ofc) == len(nfc):
+                    # A tab-indented code line's first box is the tab in Chromium
+                    # and the first glyph in Newtpad (which draws no box for it):
+                    # compare the lines that start with a visible character.
+                    keep = [k for k, ch in enumerate(ofc) if not ch.isspace()]
+                    ofc, nfc = "".join(ofc[k] for k in keep), "".join(nfc[k] for k in keep)
                 if ofc != nfc:
                     add("lines", bid, "first-chars", ofc, nfc, 400)
             ot, nt = o.text, n.text
+            if o.tag == "pre":
+                # Code's line breaks are #text "\n" nodes in Obsidian and line boxes
+                # in Newtpad, so "a\nb" and "a"+"b" must agree: compare code text
+                # without its whitespace (the line rules above still see the lines).
+                ot, nt = re.sub(r"\s+", "", ot), re.sub(r"\s+", "", nt)
             if ot != nt:
                 add("text", bid, "text", ot[:60], nt[:60], 300)
             else:
@@ -500,7 +577,15 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
         olh, nlh = px(ocss.get("line-height")), px(ncss.get("line-height"))
         if olh is not None and nlh is not None and abs(olh - nlh) > TOL_LH:
             add("style", bid, "line-height", olh, nlh, abs(olh - nlh))
-        if colours and exact:
+        if colours and exact and o.tag == "pre":
+            # A code block's colours are its TOKENS (6du): every Prism class's
+            # ranges, character by character, instead of the first run and the
+            # run-count-gated inline check below, which saw one token at most.
+            page = vars_.get("--background-primary")
+            for lab, (cnt, ex, ocs, ncs) in sorted(code_token_diffs(o, n, page).items()):
+                add("token", bid, lab, "%d: %s %s" % (cnt, " ".join(repr(x) for x in ex), "/".join(sorted(ocs))),
+                    "/".join(sorted(ncs)), 10 + cnt)
+        elif colours and exact:
             page = vars_.get("--background-primary")
             oc, nc = parse_rgb(ocss.get("color"), page), parse_rgb(ncss.get("color"), page)
             if oc is not None and not same_rgb(oc, nc):
@@ -539,14 +624,14 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
                 asz, bsz = px((a[2] or {}).get("font-size")), px((b[2] or {}).get("font-size"))
                 if asz is not None and bsz is not None and abs(asz - bsz) > TOL_SIZE:
                     add("style", bid, "run%d-size" % k, asz, bsz, abs(asz - bsz))
-    order = {"structure": 0, "lines": 1, "text": 2, "inline": 3, "geometry": 4, "style": 5}
+    order = {"structure": 0, "lines": 1, "text": 2, "inline": 3, "geometry": 4, "style": 5, "token": 6}
     out.sort(key=lambda m: (order[m["kind"]], -m["mag"], m["key"]))
     return out
 
 
 def report(diffs):
     lines = []
-    for kind in ("structure", "lines", "text", "inline", "geometry", "style"):
+    for kind in ("structure", "lines", "text", "inline", "geometry", "style", "token"):
         ds = [d for d in diffs if d["kind"] == kind]
         if not ds:
             continue
@@ -667,6 +752,19 @@ def selftest(ref_path):
     check("exact: the first pre's background +2 blue", lambda d: nudge(d, "pre", "background-color"), "style", "bg", exact=True)
     check("exact: the first blockquote's bar +2 blue", lambda d: nudge(d, "blockquote", "border-left-color"), "style",
           "quote-bar", exact=True)
+
+    # Code tokens (6du): recolour ONE token inside the first pre -- the first
+    # keyword span -- and require the token rule to name its Prism class.
+    def retoken(d, tag):
+        i = first(d, "pre")
+        for k in nodes(d)[i:subtree_end(d, i)]:
+            if k["tag"] == "span" and "keyword" in (k.get("cls") or "").split() and k.get("css"):
+                c = parse_rgb(k["css"]["color"])
+                k["css"] = dict(k["css"], color="rgb(%d, %d, %d)" % (c[0], max(0, c[1] - 9), c[2]))
+                return
+        raise RuntimeError("no keyword token in the first pre")
+    check("exact: one keyword token in the first pre recoloured", lambda d: retoken(d, "pre"), "token", "keyword",
+          exact=True)
     return bad
 
 
