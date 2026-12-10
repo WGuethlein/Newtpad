@@ -2859,6 +2859,9 @@ Document :: struct {
 	// (after the index worker that publishes into it is joined) -- a save drops
 	// the witness, never the memory a running worker writes.
 	shash_mem:    ^base.Stride_Hashes,
+	// Growths verified so far: which share of the strides (and of the absorbed
+	// bytes) the next growth checks (tail.odin, the sweep).
+	verify_sweep: int,
 	// The original as a file source rather than a mapping (block-read spec T5-T7).
 	// Only under the test switch doc_source_threshold until T8; nil otherwise.
 	fsrc:         ^plat.File_Source,
@@ -3023,6 +3026,9 @@ when NEWTPAD_TESTS {
 	// Makes doc_pin_poll never start a pin: the "pin unavailable" row, which
 	// must end in src_damaged and never serve a byte of the new file.
 	doc_pin_disabled: bool
+	// Every doc_reload_forced, counted: a tail loop's "0 reloads" is read here,
+	// not inferred from a length.
+	doc_reload_count: int
 }
 
 // `force_enc` overrides what detect_encoding decided -- the Reopen As commands.
@@ -4705,12 +4711,13 @@ doc_detach_mapping :: proc(doc: ^Document) {
 //   2. PREFIX. The disk's [0, old) must still be the buffer's, checked against a
 //      witness that is NOT the file itself (doc_verify_prefix): in full up to
 //      VERIFY_FULL_MAX (= FILE_MMAP_THRESHOLD, so every copied document),
-//      otherwise the head, the tail and VERIFY_SAMPLES sampled regions.
+//      otherwise the head, the tail, VERIFY_SAMPLES sampled regions and a
+//      rotating sweep of the stride hashes (tail.odin).
 //      HONEST LIMIT, for documents over VERIFY_FULL_MAX only (mapped, detached
 //      from a mapping, or copied off a non-fixed drive): a same-ID rewrite that
-//      grows the file and changes only bytes between the samples is still
-//      absorbed as an append. HANDOFF §6dj spells out what that costs per class;
-//      the block-read spec's work (T6-T8) is what closes it.
+//      grows the file and changes only bytes this growth's sweep did not reach is
+//      absorbed as an append, until a later growth's sweep reaches them and
+//      reloads. tail.odin spells out what that costs per class.
 //   3. One handle for the verify AND the read, stamped before and after, so the
 //      bytes absorbed come from the file that was verified.
 //
@@ -4799,6 +4806,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	if doc.path == "" {return false}
 	fresh, ok := doc_open(doc.path, force_enc)
 	if !ok {return false}
+	when NEWTPAD_TESTS {doc_reload_count += 1}
 
 	cursor, anchor, top := doc.cursor, doc.anchor, doc.top
 	view := doc_view_capture(doc)

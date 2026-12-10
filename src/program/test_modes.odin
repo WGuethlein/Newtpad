@@ -6449,9 +6449,17 @@ when NEWTPAD_TESTS {
 		defer doc_close(&d)
 		if ok {dm_index_wait(&d)}
 		regs := verify_regions(len(old))
-		off := (regs[2 + 3].off + regs[2 + 4].off) / 2
+		// Between samples 4 and 5, in a stride THIS growth's sweep checks (the
+		// sweep covers every stride once in `step` growths, not all on each:
+		// tail.odin). The loop case below covers a change the sweep reaches later.
+		B :: base.SRC_BLOCK
+		ns := base.stride_count(len(old))
+		k := (regs[2 + 3].off + regs[2 + 3].len) / B + 1
+		for k * B + B < regs[2 + 4].off && !verify_sweep_hits(ns, d.verify_sweep + 1, k) {k += 1}
+		off := k * B + 100
 		pub := base.stride_hash_published(d.shash) if d.shash != nil else 0
-		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil && len(old) > 17 << 20 && off > regs[2 + 3].off + regs[2 + 3].len, fmt.tprintf("precondition: mapped, %d bytes, the changed byte (at %d) in no sampled region", len(old), off))
+		dm_chk(bad, ok && verify_sweep_hits(ns, d.verify_sweep + 1, k) && ns > VERIFY_HASH_SAMPLES, fmt.tprintf("precondition: stride %d of %d is in this growth's sweep, which is not every stride", k, ns))
+		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil && len(old) > 17 << 20 && off > regs[2 + 3].off + regs[2 + 3].len && off < regs[2 + 4].off, fmt.tprintf("precondition: mapped, %d bytes, the changed byte (at %d) in no sampled region", len(old), off))
 		dm_chk(bad, doc_index_done(&d) && pub == base.stride_count(len(old)), fmt.tprintf("precondition: the index is done and published every stride hash (%d of %d)", pub, base.stride_count(len(old))))
 		theirs := dm_concat(dm_poke(old, off), dm_lines(1_800_000, 1_800_010))
 		plat.file_write_atomic(src, theirs)
@@ -6466,9 +6474,9 @@ when NEWTPAD_TESTS {
 		dm_chk(bad, kept, fmt.tprintf("after an edit and a save the file is the other program's bytes plus the edit (byte %d on disk: %q, theirs %q)", off, string(disk[off + 1:][:1]) if len(disk) > off + 1 else "", string(theirs[off:][:1])))
 
 		// The cost: a plain append to the same 18 MB mapped document, absorbed
-		// through the real doc_absorb_append -- the samples, then every stride
-		// hash. Printed, not gated (HANDOFF §7: wall-clock gates on a
-		// debug build redden on load).
+		// through the real doc_absorb_append -- the samples, then one sweep of
+		// the stride hashes. Printed, not gated (HANDOFF §7: wall-clock gates on
+		// a debug build redden on load).
 		cpath := dm_path("mapped-cost.log")
 		plat.file_write_atomic(cpath, old)
 		c, cok := doc_open(cpath)
@@ -6477,13 +6485,231 @@ when NEWTPAD_TESTS {
 		best := max(f64)
 		for round in 0 ..< 3 {
 			dm_chk(bad, dm_mutate("append", cpath), "precondition: a second process appended a line")
+			// The first open after another program's write is the AV scan, not
+			// the check (dm_tail_loop_part measures it): taken out of the timing.
+			if r, _, rok := plat.file_reader_open(cpath); rok {plat.file_reader_close(&r)}
 			t0 := time.tick_now()
 			took := doc_absorb_append(&c, plat.file_stamp_id(cpath))
 			ms := time.duration_milliseconds(time.tick_since(t0))
 			best = min(best, ms)
 			dm_chk(bad, cok && c.fv.mapped && took, fmt.tprintf("round %d: a plain append is still absorbed (%.2f ms)", round + 1, ms))
 		}
-		fmt.printfln("  measured: samples + %d stride hashes + absorb at %.1f MB, best of 3: %.2f ms (%s build)", base.stride_count(len(old)), f64(len(old)) / (1 << 20), best, "debug" if ODIN_DEBUG else "optimized")
+		fmt.printfln("  measured: samples + a sweep of %d stride hashes + absorb at %.1f MB, best of 3: %.2f ms (%s build)", base.stride_count(len(old)), f64(len(old)) / (1 << 20), best, "debug" if ODIN_DEBUG else "optimized")
+	}
+
+	// --- the tail loop: a mapped log another program appends to, merged the way
+	// the frame loop merges it -------------------------------------------------
+	//
+	// The review's 60-second loop, made permanent and bounded (~2-3 s a size): a
+	// writer THREAD appends CRLF lines to the file through its own handle, a few
+	// at a time, the whole time; the main thread polls the stamp the watcher's way
+	// and, when it moved, runs doc_take_disk_change (settle, detach, merge) --
+	// faster than the product's 1 s poll, so a run covers ~100 growths. Every
+	// growth must be an absorb, never a reload (doc_reload_count), and when the
+	// writer stops, the buffer must be the file byte for byte. With `poke` set,
+	// one byte at 1 MB is changed in place partway through (same ID, same size --
+	// only the stride hashes can see it), while the appends go on: that must be
+	// EXACTLY one reload -- the sweep reaches the changed stride within `step`
+	// growths -- and the buffer must still end equal to the file.
+	@(private = "file")
+	Dm_Writer :: struct {
+		path:  string,
+		next:  int,
+		stop:  bool, // atomic
+		lines: int,
+	}
+
+	@(private = "file")
+	dm_writer_run :: proc(p: rawptr) {
+		w := (^Dm_Writer)(p)
+		f, err := os.open(w.path, os.O_WRONLY | os.O_APPEND)
+		if err != nil {return}
+		defer os.close(f)
+		buf: [64]u8
+		for !intrinsics.atomic_load(&w.stop) {
+			// A few lines per wake: a sleep is a timer tick (~15 ms), not 1 ms.
+			for _ in 0 ..< 4 {
+				s := fmt.bprintf(buf[:], "W%08d log line\r\n", w.next)
+				os.write(f, transmute([]u8)s)
+				w.next += 1
+				w.lines += 1
+			}
+			time.sleep(time.Millisecond)
+		}
+	}
+
+	// `mb` megabytes of "A%08d\r\n" lines, written in 4 MB chunks (a 1 GB fixture
+	// is never one allocation), digits by hand (fmt per line is minutes in debug).
+	@(private = "file")
+	dm_write_crlf_fixture :: proc(path: string, mb: int) -> bool {
+		f, err := os.open(path, os.O_WRONLY | os.O_CREATE | os.O_TRUNC)
+		if err != nil {return false}
+		defer os.close(f)
+		LINE :: 11
+		CHUNK_LINES :: (4 << 20) / LINE
+		chunk := make([]u8, CHUNK_LINES * LINE)
+		defer delete(chunk)
+		total := (mb << 20) / LINE
+		for i := 0; i < total; {
+			n := min(CHUNK_LINES, total - i)
+			for j in 0 ..< n {
+				v := i + j
+				o := j * LINE
+				chunk[o] = 'A'
+				for d := 8; d >= 1; d -= 1 {
+					chunk[o + d] = u8('0' + v % 10)
+					v /= 10
+				}
+				chunk[o + 9] = '\r'
+				chunk[o + 10] = '\n'
+			}
+			if wn, werr := os.write(f, chunk[:n * LINE]); werr != nil || wn != n * LINE {return false}
+			i += n
+		}
+		return true
+	}
+
+	// The buffer against the file, 1 MB at a time.
+	@(private = "file")
+	dm_buffer_is_file :: proc(d: ^Document, path: string) -> (same: bool, first_diff: int) {
+		f, err := os.open(path, os.O_RDONLY)
+		if err != nil {return false, -1}
+		defer os.close(f)
+		size, _ := os.file_size(f)
+		if i64(d.pt.length) != size {return false, min(d.pt.length, int(size))}
+		a := make([]u8, 1 << 20)
+		b := make([]u8, 1 << 20)
+		defer {delete(a);delete(b)}
+		for at := 0; at < d.pt.length; {
+			n := min(len(a), d.pt.length - at)
+			got, _ := os.read_full(f, b[:n])
+			if got != n || base.pt_read(&d.pt, at, a[:n]) != n {return false, at}
+			if string(a[:n]) != string(b[:n]) {
+				for i in 0 ..< n {if a[i] != b[i] {return false, at + i}}
+			}
+			at += n
+		}
+		return true, -1
+	}
+
+	@(private = "file")
+	dm_tail_loop_part :: proc(bad: ^int, mb: int, poke: bool, secs: f64) {
+		fmt.printfln("-- tail loop, mapped, %d MB, CRLF, a writer appending throughout%s --", mb, ", one byte changed at 1 MB partway" if poke else "")
+		path := strings.clone(dm_path(fmt.tprintf("tail-loop-%d%s.log", mb, "-poke" if poke else "")))
+		defer {_ = os.remove(path);delete(path)}
+		if !dm_write_crlf_fixture(path, mb) {
+			dm_chk(bad, false, "precondition: the fixture was written")
+			return
+		}
+		d, ok := doc_open(path)
+		defer if ok {doc_close(&d)}
+		if ok {dm_index_wait(&d)}
+		pub := base.stride_hash_published(d.shash) if ok && d.shash != nil else 0
+		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil && pub == base.stride_count(d.pt.length), fmt.tprintf("precondition: mapped, the index done and every stride hash published (%d of %d)", pub, base.stride_count(d.pt.length)))
+		if !ok {return}
+		w := Dm_Writer {
+			path = path,
+		}
+		th := thread.create_and_start_with_data(&w, dm_writer_run)
+		reloads0 := doc_reload_count
+		growths, poked_at := 0, -1
+		costs := make([dynamic]f64)
+		defer delete(costs)
+		first_ms := 0.0
+		t: plat.Text
+		t0 := time.tick_now()
+		for time.duration_seconds(time.tick_since(t0)) < secs {
+			time.sleep(time.Millisecond)
+			if poke && poked_at < 0 && growths >= 10 {
+				// One byte, in place, through its own handle: same ID, same size.
+				if f, err := os.open(path, os.O_WRONLY); err == nil {
+					os.write_at(f, transmute([]u8)string("#"), 1 << 20)
+					os.close(f)
+					poked_at = growths
+				}
+			}
+			now, changed := watch_poll(d.path, d.disk_stamp)
+			if !changed {continue}
+			before := d.pt.length
+			c0 := time.tick_now()
+			doc_take_disk_change(&d, now, &t)
+			ms := time.duration_milliseconds(time.tick_since(c0))
+			if d.pt.length == before {continue}
+			growths += 1
+			// The first growth detaches the mapping (a copy of the whole file,
+			// v0.104.0's cost, not this check's); the rest are the steady state.
+			if growths == 1 {first_ms = ms} else {append(&costs, ms)}
+			free_all(context.temp_allocator)
+		}
+		intrinsics.atomic_store(&w.stop, true)
+		thread.join(th)
+		thread.destroy(th)
+		// The writer has stopped: merge what is left, then the buffer is the file.
+		for _ in 0 ..< 20 {
+			now, changed := watch_poll(d.path, d.disk_stamp)
+			if !changed {break}
+			doc_take_disk_change(&d, now, &t)
+		}
+		reloads := doc_reload_count - reloads0
+		slice.sort(costs[:])
+		p50 := costs[len(costs) / 2] if len(costs) > 0 else 0
+		fmt.printfln("  loop: %d growths, %d lines appended; merge p50 %.2f ms with the open; the first (the detach) %.1f ms", growths, w.lines, p50, first_ms)
+		same, at := dm_buffer_is_file(&d, path)
+		if poke {
+			dm_chk(bad, poked_at >= 0 && reloads == 1, fmt.tprintf("the byte changed at 1 MB after growth %d is caught by the sweep: exactly one reload (%d)", poked_at, reloads))
+		} else {
+			// Few at 200 MB: the first open after each write costs ~2 ms/MB here
+			// (below), so a 2 s run gets 3-6 growths there and ~30-50 at 20 MB;
+			// the 16 measured growths below add their own "no reload".
+			dm_chk(bad, growths >= 2 && reloads == 0, fmt.tprintf("%d growths, every one absorbed: no reload (%d)", growths, reloads))
+		}
+		dm_chk(bad, same && !d.modified, fmt.tprintf("the buffer is the file, byte for byte, %d bytes (first difference at %d)", d.pt.length, at))
+		if poke {return}
+
+		// THE PER-GROWTH COST, steady state (detached), measured apart from the
+		// loop: one line appended, then the file opened and closed once on its own,
+		// then the merge timed. The first open after another write is where
+		// real-time AV scans the file -- measured here at ~2 ms per MB whatever
+		// Newtpad then reads (it was in v0.104.0 too: every absorb opens the file)
+		// -- so it is timed apart and printed, and the merge is what our code
+		// costs the main thread. Printed, not gated (a wall clock on a loaded or
+		// debug build).
+		merge_ms := make([dynamic]f64, context.temp_allocator)
+		open_ms := make([dynamic]f64, context.temp_allocator)
+		reloads0 = doc_reload_count
+		for _ in 0 ..< 16 {
+			if f, err := os.open(path, os.O_WRONLY | os.O_APPEND); err == nil {
+				os.write(f, transmute([]u8)string("C00000000 measured\r\n"))
+				os.close(f)
+			}
+			o0 := time.tick_now()
+			if r, _, rok := plat.file_reader_open(path); rok {plat.file_reader_close(&r)}
+			append(&open_ms, time.duration_milliseconds(time.tick_since(o0)))
+			now, changed := watch_poll(d.path, d.disk_stamp)
+			if !changed {continue}
+			c0 := time.tick_now()
+			doc_take_disk_change(&d, now, &t)
+			append(&merge_ms, time.duration_milliseconds(time.tick_since(c0)))
+		}
+		slice.sort(merge_ms[:])
+		slice.sort(open_ms[:])
+		if len(merge_ms) > 0 && len(open_ms) > 0 {
+			fmt.printfln("  measured: per growth at %d MB (%d strides, sweep of %d): merge p50 %.3f ms, max %.3f ms; the first open after the write, alone, p50 %.2f ms (%s build)", mb, base.stride_count(d.pt.src.len), min(base.stride_count(d.pt.src.len), VERIFY_HASH_SAMPLES + 2), merge_ms[len(merge_ms) / 2], merge_ms[len(merge_ms) - 1], open_ms[len(open_ms) / 2], "debug" if ODIN_DEBUG else "optimized")
+		}
+		dm_chk(bad, len(merge_ms) == 16 && doc_reload_count == reloads0, fmt.tprintf("...and every measured growth was absorbed (%d of 16, %d reloads)", len(merge_ms), doc_reload_count - reloads0))
+	}
+
+	// The sizes the tail loop runs at: NEWTPAD_GROWTH_MB (a comma list, e.g.
+	// "20,63,1024" for the per-growth cost table) or 20 and 200.
+	@(private = "file")
+	dm_tail_loop_sizes :: proc() -> []int {
+		spec := os.get_env("NEWTPAD_GROWTH_MB", context.temp_allocator)
+		if spec == "" {return slice.clone([]int{20, 200})}
+		out := make([dynamic]int)
+		for s in strings.split(spec, ",", context.temp_allocator) {
+			if v, vok := strconv.parse_int(strings.trim_space(s)); vok && v >= 17 {append(&out, v)}
+		}
+		return out[:]
 	}
 
 	// The witness's tail moves with each absorb: bytes absorbed last time are
@@ -6624,6 +6850,13 @@ when NEWTPAD_TESTS {
 		dm_append_part(&bad, "append-mapped.log", 1_800_000, true);free_all(context.temp_allocator)
 		dm_mapped_rewrite_part(&bad);free_all(context.temp_allocator)
 		dm_mapped_between_part(&bad);free_all(context.temp_allocator)
+		{
+			sizes := dm_tail_loop_sizes()
+			defer delete(sizes)
+			// Longer for a larger file: each growth's first open costs ~2 ms/MB here.
+			for mb in sizes {dm_tail_loop_part(&bad, mb, false, max(1.5, f64(mb) / 100));free_all(context.temp_allocator)}
+		}
+		dm_tail_loop_part(&bad, 20, true, 1.5);free_all(context.temp_allocator)
 		dm_tail_refresh_part(&bad);free_all(context.temp_allocator)
 		dm_save_abort_part(&bad);free_all(context.temp_allocator)
 		dm_backup_keep_part(&bad);free_all(context.temp_allocator)
