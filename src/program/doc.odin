@@ -4357,9 +4357,17 @@ doc_cursor_line :: proc(doc: ^Document) -> int {
 	// Recompute on a cursor move, or on the first call (both fields start at 0).
 	if doc.cursor != doc.status_cursor || (doc.status_line == 0 && doc.cursor <= STATUS_LINE_CAP) {
 		doc.status_cursor = doc.cursor
-		doc.status_line = 1 + count_newlines(doc, 0, doc.cursor) if doc.cursor <= STATUS_LINE_CAP else 0
+		doc.status_line = doc_line_at(doc, doc.cursor)
 	}
 	return doc.status_line
+}
+
+// 1-based line of any offset under the status bar's cap, 0 past it: the one
+// producer doc_cursor_line caches, so anything else that states a line number
+// (the live driver's selection anchor) states it the same way, cap included.
+doc_line_at :: proc(doc: ^Document, off: int) -> int {
+	if off < 0 || off > STATUS_LINE_CAP {return 0}
+	return 1 + count_newlines(doc, 0, off)
 }
 
 // Lines spanned by the selection, for §13's `42 selected, 3 lines`. 0 means "too
