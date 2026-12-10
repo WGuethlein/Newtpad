@@ -11786,6 +11786,48 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, cm_clip() == "sentinel", fmt.tprintf("...and the pick refuses rather than copy shifted bytes (%q)", cm_clip()))
 			li_chk(&bad, a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("...saying so (%q)", a.notice))
 		}
+
+		// (f) A COLUMN selection: find's first merge (find_select_current) clears the
+		// block without moving an offset. The pick puts the RECTANGLE back, so Copy
+		// copies the rectangle, not nothing. After an edit it refuses instead.
+		// Sabotage: re-impose anchor/cursor only (the old block branch).
+		fmt.println("-- (f) a column-selection target survives find clearing the block --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			da := cm_add_doc(&a, "abcd\nefgh\nijkl\n", "blk.txt")
+			set_block :: proc(d: ^Document) {
+				d.anchor, d.cursor = 5, 5
+				d.block = true
+				d.block_anchor_line_start, d.block_anchor_cell = 0, 1
+				d.block_cursor_line_start, d.block_cursor_cell = 5, 3
+			}
+			// What Copy gives with the rectangle live: the reference.
+			set_block(da)
+			plat.drive_clip_set("sentinel")
+			command_dispatch(.Copy, {}, &a, &w, &t, 10)
+			want := strings.clone(cm_clip(), context.temp_allocator)
+			li_chk(&bad, strings.contains(want, "bc") && strings.contains(want, "fg") && !strings.contains(want, "abcd"), fmt.tprintf("precondition: Copy of the live rectangle is its columns (%q)", want))
+
+			set_block(da)
+			menu_open_target(&a, editor_ctx_items, 100, 200, menu_editor_target(da, 2))
+			block_clear(da) // find_select_current: the block goes, offset_epoch does not move
+			da.anchor, da.cursor = 10, 14
+			plat.drive_clip_set("sentinel")
+			menu_run_pick(&a, copy_row, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == want, fmt.tprintf("Copy after find cleared the block copies the captured rectangle (%q, want %q)", cm_clip(), want))
+			li_chk(&bad, block_active(da) && da.block_cursor_cell == 3, "...and the rectangle is the live selection again")
+
+			set_block(da)
+			menu_open_target(&a, editor_ctx_items, 100, 200, menu_editor_target(da, 2))
+			block_clear(da)
+			doc_replace_range(da, 0, 0, transmute([]u8)string(">"))
+			plat.drive_clip_set("sentinel")
+			delete(a.notice);a.notice = ""
+			menu_run_pick(&a, copy_row, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "sentinel" && a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("after an edit the rectangle cannot be restored: the pick refuses (%q, %q)", cm_clip(), a.notice))
+		}
 		mode_done("ctxmenutargettest", bad)
 	}
 

@@ -880,11 +880,15 @@ Menu_Surface :: enum u8 {
 
 // The editor's: the press offset and the selection the press left (kept when the
 // press landed inside it, collapsed to the press otherwise). `block`: a live
-// column rectangle was kept, and anchor/cursor are not the selection.
+// column rectangle was kept, and anchor/cursor are not the selection -- the
+// rectangle's corners are, and they are captured so a pick can put the
+// RECTANGLE back (find's first merge clears a block without moving an offset).
 Text_Target :: struct {
 	off:            int,
 	anchor, cursor: int,
 	block:          bool,
+	block_anchor_line_start, block_anchor_cell: int,
+	block_cursor_line_start, block_cursor_cell: int,
 }
 
 // The gutter's: the line the press selected.
@@ -1010,7 +1014,24 @@ menu_target_apply :: proc(app: ^App) -> bool {
 	d, _, _ := menu_target_doc(app)
 	switch v in app.menu.target.v {
 	case Text_Target:
-		if v.block && block_active(d) {break} // the rectangle IS the selection
+		if v.block {
+			// The RECTANGLE goes back, corners and all, not a collapsed caret: find's
+			// first merge (find_select_current) clears a block without bumping
+			// offset_epoch, and re-imposing anchor/cursor alone made Cut and Copy do
+			// nothing and Paste insert at a point. The epoch check above says the
+			// corners' byte offsets still mean what they meant; a view the rectangle
+			// cannot live in (filter, wrap) means it cannot be restored -- refuse.
+			if d.filter || doc_wraps(d) {
+				app_note(app, MENU_TARGET_STALE_NOTE)
+				return false
+			}
+			md_sel_clear(d)
+			d.anchor, d.cursor = v.anchor, v.cursor
+			d.block = true
+			d.block_anchor_line_start, d.block_anchor_cell = v.block_anchor_line_start, v.block_anchor_cell
+			d.block_cursor_line_start, d.block_cursor_cell = v.block_cursor_line_start, v.block_cursor_cell
+			break
+		}
 		if block_active(d) {block_clear(d)}
 		md_sel_clear(d) // one live selection per window
 		d.anchor, d.cursor = v.anchor, v.cursor
@@ -1103,7 +1124,12 @@ menu_open_target :: proc(app: ^App, items: []Menu_Item, x, y: f32, tg: Menu_Targ
 
 // The target of an EDITOR press at `off`, as frame_context_press leaves it.
 menu_editor_target :: proc(d: ^Document, off: int) -> Menu_Target {
-	return {surface = .Editor, doc_gen = d.gen, epoch = d.offset_epoch, v = Text_Target{off = off, anchor = d.anchor, cursor = d.cursor, block = block_active(d)}}
+	tt := Text_Target{off = off, anchor = d.anchor, cursor = d.cursor, block = block_active(d)}
+	if tt.block {
+		tt.block_anchor_line_start, tt.block_anchor_cell = d.block_anchor_line_start, d.block_anchor_cell
+		tt.block_cursor_line_start, tt.block_cursor_cell = d.block_cursor_line_start, d.block_cursor_cell
+	}
+	return {surface = .Editor, doc_gen = d.gen, epoch = d.offset_epoch, v = tt}
 }
 
 // Menu bar / dropdown state. `mode` is menu-bar keyboard mode with nothing open
