@@ -1272,7 +1272,12 @@ main :: proc() {
 			// above: the preview pane's shaped rectangles first, the editor's
 			// grid only where the editor actually is.
 			if h, found := md_preview_link_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
-				doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
+				if h.missing != "" {
+					// A wikilink or embed with no note beside the file (P1): say so.
+					app_note(&app, fmt.tprintf("[No note named %s beside this file]", h.missing))
+				} else {
+					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
+				}
 				window.mouse_pressed = false
 				window.mouse_down = false
 			} else if !md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, mmx) {

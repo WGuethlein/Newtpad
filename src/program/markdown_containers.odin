@@ -1166,7 +1166,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x, y + b.y}, size = {b.w, b.h}, color = pal.mark_bg}})
 		}
 		if .Tag in st {
-			padx := md_scale(m.s, 0.57) // 9.1 px at 16
+			padx := md_tag_pad(m) // the shaper advanced by the same number (md_cont_span)
 			r := b.h * 0.5
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x - padx, y + b.y}, size = {b.w + 2 * padx, b.h}, color = pal.tag_bg, radius = {r, r, r, r}}})
 		}
@@ -1342,6 +1342,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 	pop_to :: proc(stack: ^[dynamic]Md_Dump_Frame, keep: int) {if len(stack) > keep {resize(stack, keep)}}
 	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Md_Dump_Frame, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil, weight := 0) {
 		for r in runs {
+			if .Label in r.style {continue} // P10's label: drawn, not document text
 			boxes := r.boxes if keep == nil else keep(r, data)
 			if keep != nil && len(boxes) == 0 {continue}
 			depth := len(stack)
@@ -1349,7 +1350,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				if st not_in r.style {continue}
 				el := push(nodes, stack, MD_DUMP_INLINE_TAG[st], MD_DUMP_INLINE_CLS[st], 7)
 				// md_block_draw's own condition for the chip: code, not inside a link.
-				if st == .Code && .Link not_in r.style {nodes[el].deco, nodes[el].bg = true, md_palette().code_bg}
+				if (st == .Code || st == .Kbd || st == .Math) && .Link not_in r.style {nodes[el].deco, nodes[el].bg = true, md_palette().code_bg}
 				if st == .Sup {push(nodes, stack, "a", "footnote-link", 7)} // <sup><a>[n]</a></sup>
 			}
 			// A plain run inherits the enclosing element's asked-for weight (a heading's),
@@ -1646,7 +1647,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 }
 
 // The inline element each run style is dumped as, outermost first.
-MD_DUMP_INLINE_ORDER := [?]Md_Style{.Sup, .Tag, .Wiki, .Link, .Highlight, .Bold, .Italic, .Strike, .Code}
+MD_DUMP_INLINE_ORDER := [?]Md_Style{.Sup, .HSup, .Sub, .Tag, .Wiki, .Link, .Highlight, .Bold, .Italic, .Under, .Strike, .Kbd, .Math, .Code}
 MD_DUMP_INLINE_TAG := [Md_Style]string {
 	.Link      = "a",
 	.Bold      = "strong",
@@ -1657,12 +1658,20 @@ MD_DUMP_INLINE_TAG := [Md_Style]string {
 	.Tag       = "a",
 	.Sup       = "sup",
 	.Wiki      = "a",
+	.Under     = "u",
+	.Kbd       = "kbd",
+	.Sub       = "sub",
+	.Math      = "span",
+	.Ext       = "a",
+	.HSup      = "sup",
+	.Label     = "",
 }
 MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 	.Link = "external-link",
 	.Tag  = "tag",
 	.Sup  = "footnote-ref",
 	.Wiki = "internal-link",
+	.Math = "math math-inline",
 }
 
 // --- Obsidian's inline syntax (look only) --------------------------------------------
@@ -1677,8 +1686,11 @@ MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 //                  `_`, `-` and `/`; all-digit `#123` and a bare `#` are not tags.
 //   [^label]       <sup><a>[n]</a></sup>: n is the label's order of FIRST REFERENCE
 //                  in the document (md_cont_fn_number).
-// The pill's 9.1 px side padding is not reserved in the line (the shaper has no
-// per-span padding), so text after a tag sits 18 px left of Obsidian's: ledgered.
+// The pill's 9.1 px side padding is reserved in the line (Shape_Span.pad_l/pad_r,
+// batch 4), so the text after a tag sits where Obsidian's does.
+
+md_tag_pad :: proc(m: ^Md_Metrics) -> f32 {return md_scale(m.s, 0.57)} // 0.65 em of the tag's 14 px: 9.1 at 16
+MD_WIKI_UNRESOLVED_ALPHA :: f32(0.7) // `.is-unresolved { opacity: 0.7 }`
 
 md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 	out := make([dynamic]Md_Run, 0, len(runs) + 4, context.temp_allocator)
@@ -1747,11 +1759,18 @@ md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 				k := strings.index(s[i + 2:], "]]")
 				if k > 0 && strings.index_byte(s[i + 2:i + 2 + k], '\n') < 0 {
 					inner := s[i + 2:i + 2 + k]
-					if bar := strings.index_byte(inner, '|'); bar >= 0 {inner = inner[bar + 1:]}
+					target := inner
+					if bar := strings.index_byte(inner, '|'); bar >= 0 {
+						target, inner = inner[:bar], inner[bar + 1:]
+					} else {
+						inner = md_wiki_label(inner) // [[x#h]] reads "x > h", as Obsidian shows it
+					}
 					flush(&out, r, s[start:i], in_mark)
 					t := r
 					t.text = inner
 					t.wiki = true
+					t.url = target // what Ctrl+click opens (P1)
+					t.unresolved = !md_sibling_resolves(doc, target)
 					append(&out, t)
 					i += 2 + k + 2
 					start = i
@@ -1796,10 +1815,15 @@ md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
 		d.style += {.Tag}
 		d.px = md_scale(m.s, 0.875)
 		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
+		// The pill's side padding is the TAG's (`.tag { padding: 0.25em 0.65em }`): the
+		// text after a tag moves by it, and md_cont_draw paints the pill from it.
+		d.pad_l, d.pad_r = md_tag_pad(m), md_tag_pad(m)
 	}
 	if run.wiki {
 		d.style += {.Wiki}
 		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
+		// P1: an [[x]] with no x.md beside the file is `.is-unresolved`, opacity 0.7.
+		if run.unresolved {d.color.a *= MD_WIKI_UNRESOLVED_ALPHA}
 	}
 	if run.sup {
 		// <sup>: font-size `smaller` (1/1.2), raised by CSS's `super` -- Chrome's
@@ -1818,6 +1842,15 @@ md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
 // block for it.
 md_cont_all_comment :: proc(s: string) -> bool {
 	t := strings.trim_space(s)
+	// An HTML comment block (`<!-- ... -->`, batch 4) is hidden the same way.
+	if strings.has_prefix(t, "<!--") {
+		for strings.has_prefix(t, "<!--") {
+			k := strings.index(t, "-->")
+			if k < 0 {return false}
+			t = strings.trim_space(t[k + 3:])
+		}
+		return len(t) == 0
+	}
 	if !strings.has_prefix(t, "%%") {return false}
 	in_c := false
 	i := 0
@@ -2054,4 +2087,97 @@ md_cont_fence_next :: proc(f: Md_Fence, line: string, off: int) -> Md_Fence {
 
 md_cont_px :: #force_inline proc(v: f32) -> f32 {
 	return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))
+}
+
+// --- wikilinks and embeds: sibling resolution (batch 4, P1/P2) --------------------
+
+// `[[x#h]]` reads "x > h" in Obsidian's preview; `[[#h]]` reads "h".
+md_wiki_label :: proc(target: string) -> string {
+	h := strings.index_byte(target, '#')
+	if h < 0 {return target}
+	if h == 0 {return target[1:]}
+	return strings.concatenate({target[:h], " > ", target[h + 1:]}, context.temp_allocator)
+}
+
+// The file a wikilink or embed target names beside the document: `x` -> `x.md`,
+// `x.png` stays itself, `x#h` and `x|alias` drop their suffix. "" for a
+// same-note link (`[[#h]]`), which always resolves.
+md_wiki_file :: proc(target: string) -> string {
+	t := target
+	if k := strings.index_any(t, "#|^"); k >= 0 {t = t[:k]}
+	t = strings.trim_space(t)
+	if len(t) == 0 {return ""}
+	dot := strings.last_index_byte(t, '.')
+	sep := strings.last_index_any(t, "\\/")
+	if dot > sep && dot > 0 {return t}
+	return strings.concatenate({t, ".md"}, context.temp_allocator)
+}
+
+// Is the target's file beside this document? (P1: Obsidian searches the whole
+// vault; Newtpad has no vault, so "beside the file" is the honest subset.)
+//
+// A stat, so it goes through link_stat (the single door, which refuses a
+// non-local volume WITHOUT a syscall) and a bounded cache, dropped whole when the
+// document, its path or its revision changes -- a note created beside the file
+// shows as resolved on the next edit. Layout is cached per block, so this runs
+// when a block is (re)built, not per frame.
+@(private = "file")
+Md_Wiki_Cache :: struct {
+	doc:      rawptr,
+	revision: u64,
+	anchor:   string, // OWNED copy of doc.path
+	entries:  map[string]bool, // owned keys: the absolute path -> exists
+}
+@(private = "file")
+md_wiki_cache: Md_Wiki_Cache
+MD_WIKI_CACHE_CAP :: 256
+
+md_wiki_cache_reset :: proc() {
+	for k in md_wiki_cache.entries {delete(k)}
+	delete(md_wiki_cache.entries)
+	delete(md_wiki_cache.anchor)
+	md_wiki_cache = {}
+}
+
+// The absolute path of the target's file and whether it exists, or ok=false when
+// there is no anchor (an unsaved document) or the target is not a sibling name.
+md_wiki_abs :: proc(doc: ^Document, target: string) -> (abs: string, exists: bool, ok: bool) {
+	f := md_wiki_file(target)
+	if f == "" || doc == nil {return}
+	abs, ok = link_target_path(doc, f)
+	if !ok {return}
+	c := &md_wiki_cache
+	if c.doc != rawptr(doc) || c.revision != doc.revision || c.anchor != doc.path {
+		md_wiki_cache_reset()
+		c.doc, c.revision, c.anchor = rawptr(doc), doc.revision, strings.clone(doc.path)
+	}
+	if v, hit := c.entries[abs]; hit {return abs, v, true}
+	// link_resolve's own door: link_stat, which refuses a non-local path without a syscall.
+	_, exists = link_resolve(doc, abs, Link{len = len(abs), kind = .Path, target_len = len(abs)})
+	if len(c.entries) < MD_WIKI_CACHE_CAP {c.entries[strings.clone(abs)] = exists}
+	return abs, exists, true
+}
+
+md_sibling_resolves :: proc(doc: ^Document, target: string) -> bool {
+	if md_wiki_file(target) == "" {return true} // [[#heading]]: this note
+	_, exists, _ := md_wiki_abs(doc, target)
+	return exists
+}
+
+// The preview's link hit for a wikilink or embed: a .Path link over the sibling's
+// absolute path when it exists (link_follow opens it as a tab), else `missing`
+// set to the name -- main.odin notes "No note named x beside this file" rather
+// than opening anything.
+md_wiki_hit :: proc(doc: ^Document, target: string, rect: plat.Quad, base_y: f32) -> Md_Link_Hit {
+	h := Md_Link_Hit{rect = rect, base_y = base_y, url = target}
+	abs, exists, ok := md_wiki_abs(doc, target)
+	if ok && exists {
+		h.text = abs
+		h.link = Link{start = 0, len = len(abs), kind = .Path, target_len = len(abs)}
+		return h
+	}
+	name := target
+	if k := strings.index_any(name, "#|^"); k >= 0 {name = name[:k]}
+	h.missing = name if len(name) > 0 else target
+	return h
 }

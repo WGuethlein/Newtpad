@@ -26810,7 +26810,10 @@ if __name__ == "__main__":
 						if !seen {append(&ys, hit.rect.pos.y)}
 						if len(cols) == 2 {
 							l, r := cx + cols[1].x, cx + cols[1].x + cols[1].w
-							if hit.rect.pos.x < l - 1 || hit.rect.pos.x + hit.rect.size.x > r + 1 {esc += 1}
+							if hit.rect.pos.x < l - 1 || hit.rect.pos.x + hit.rect.size.x > r + 1 {
+								esc += 1
+								fmt.printfln("  escape: %s x %.1f..%.1f (text to %.1f), column %.1f..%.1f", hit.url, hit.rect.pos.x, hit.rect.pos.x + hit.rect.size.x, hit.rect.pos.x + md_link_text_w(hit), l, r)
+							}
 						}
 					}
 				}
@@ -27460,7 +27463,9 @@ if __name__ == "__main__":
 					// since 6dr), not a glyph: glyph rows have gaps between letters.
 					first, last := -1, -1
 					for yy in max(0, int(probe.rect.pos.y) - 12) ..< min(H, int(probe.rect.pos.y + probe.rect.size.y) + 12) {
-						xa, xb := max(0, int(probe.rect.pos.x) + 1), min(W, int(probe.rect.pos.x + probe.rect.size.x) - 1)
+						// The TEXT's columns (md_link_text_w): the rect also reaches over the
+						// external-link icon (batch 4), which the underline does not span.
+						xa, xb := max(0, int(probe.rect.pos.x) + 1), min(W, int(probe.rect.pos.x + md_link_text_w(probe)) - 1)
 						inked := 0
 						for xx in xa ..< xb {if link_ink(pix, W, xx, yy) {inked += 1}}
 						if inked == 0 || inked >= xb - xa {continue}
@@ -35585,7 +35590,7 @@ if __name__ == "__main__":
 				// has never seen that glyph array.
 				fmt.println("--- shape_spans: a word straddling a span boundary ---")
 				JOIN := "an alphabe"
-				two := [2]plat.Shape_Span{{"an alpha", S, .Body, 0, 0}, {"be", S, .Body, 0, 0}}
+				two := [2]plat.Shape_Span{{"an alpha", S, .Body, 0, 0, 0, 0}, {"be", S, .Body, 0, 0, 0, 0}}
 				// The measure has to sit in a window with three walls, all of them
 				// MEASURED rather than guessed:
 				//   lower: >= width("an alpha"), so span 0 alone would NOT break
@@ -35664,9 +35669,9 @@ if __name__ == "__main__":
 				for order in 0 ..< 2 {
 					mix: [2]plat.Shape_Span
 					if order == 0 {
-						mix = {{"Head", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
+						mix = {{"Head", S_H1, .Body_Bold, 0, 0, 0, 0}, {"code", S_CODE, .Doc, 0, 0, 0, 0}}
 					} else {
-						mix = {{"code", S_CODE, .Doc, 0, 0}, {"Head", S_H1, .Body_Bold, 0, 0}}
+						mix = {{"code", S_CODE, .Doc, 0, 0, 0, 0}, {"Head", S_H1, .Body_Bold, 0, 0, 0, 0}}
 					}
 					what := "big first" if order == 0 else "small first"
 					m := plat.shape_spans(nil, &t, mix[:], WIDE, 0, context.temp_allocator)
@@ -35701,7 +35706,7 @@ if __name__ == "__main__":
 				// must differ. A shaper that gave every line the run's nominal box
 				// passes every check above and fails here.
 				fmt.println("--- shape_spans: different lines get different boxes ---")
-				stack := [2]plat.Shape_Span{{"Head\n", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
+				stack := [2]plat.Shape_Span{{"Head\n", S_H1, .Body_Bold, 0, 0, 0, 0}, {"code", S_CODE, .Doc, 0, 0, 0, 0}}
 				st := plat.shape_spans(nil, &t, stack[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, st.lines == 2 && len(st.line_boxes) == 2, "a hard break inside span 0 gives two lines")
 				if st.lines == 2 {
@@ -35729,7 +35734,7 @@ if __name__ == "__main__":
 				sh_chk(bad, reads, "every glyph's y IS its line's line_boxes[].y")
 
 				// --- an empty line still owes a height ------------------------
-				blank := [2]plat.Shape_Span{{"Head\n\n", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
+				blank := [2]plat.Shape_Span{{"Head\n\n", S_H1, .Body_Bold, 0, 0, 0, 0}, {"code", S_CODE, .Doc, 0, 0, 0, 0}}
 				bl := plat.shape_spans(nil, &t, blank[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, bl.lines == 3, "two hard breaks leave an empty line in the middle")
 				if bl.lines == 3 {
@@ -35752,13 +35757,13 @@ if __name__ == "__main__":
 				fmt.println("--- shape_spans: degenerate input ---")
 				empty := plat.shape_spans(nil, &t, nil, WIDE, 0, context.temp_allocator)
 				sh_chk(bad, empty.lines == 0 && len(empty.glyphs) == 0 && empty.height == 0, "no spans at all: nothing, and no crash")
-				only := [1]plat.Shape_Span{{"", S, .Body, 0, 0}}
+				only := [1]plat.Shape_Span{{"", S, .Body, 0, 0, 0, 0}}
 				eo := plat.shape_spans(nil, &t, only[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, eo.lines == 0 && eo.line_h > 0 && eo.ascent > 0, "one empty span: no glyphs, but the line box is still reported")
 				// An empty span BETWEEN two others must not renumber anything or
 				// break the carry — the block model will produce them (an empty
 				// `` `` code span, a zero-length emphasis run).
-				gap3 := [3]plat.Shape_Span{{"an alpha", S, .Body, 0, 0}, {"", S_CODE, .Doc, 0, 0}, {"be", S, .Body, 0, 0}}
+				gap3 := [3]plat.Shape_Span{{"an alpha", S, .Body, 0, 0, 0, 0}, {"", S_CODE, .Doc, 0, 0, 0, 0}, {"be", S, .Body, 0, 0, 0, 0}}
 				g3 := plat.shape_spans(nil, &t, gap3[:], mw, 0, context.temp_allocator)
 				g3ok := len(g3.glyphs) == len(ref.glyphs)
 				if g3ok {
@@ -35786,7 +35791,7 @@ if __name__ == "__main__":
 				defer headless_gpu_destroy(&h)
 				px := f32(20)
 				one_w := plat.shape_run(&h.gfx, &h.text, "aa", px, 100000, 0, .Body, context.temp_allocator).width
-				spans := [1]plat.Shape_Span{{"aa bb cc", px, .Body, 0, 0}}
+				spans := [1]plat.Shape_Span{{"aa bb cc", px, .Body, 0, 0, 0, 0}}
 				// Narrow enough to force one word per line.
 				s := plat.shape_spans(&h.gfx, &h.text, spans[:], one_w + 1, 0, context.temp_allocator)
 				sh_chk(bad, s.lines >= 3, fmt.tprintf("shaped_draw: (precondition) the fixture wraps to several lines (%d)", s.lines))
@@ -35892,7 +35897,7 @@ if __name__ == "__main__":
 				px := f32(20)
 				white := [4]f32{1, 1, 1, 1}
 
-				spans := [1]plat.Shape_Span{{"\t\t\t", px, .Body, 0, 0}}
+				spans := [1]plat.Shape_Span{{"\t\t\t", px, .Body, 0, 0, 0, 0}}
 				s := plat.shape_spans(&h.gfx, &h.text, spans[:], 100000, 0, context.temp_allocator)
 				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
 				plat.shaped_draw(&h.gfx, &h.text, &s, spans[:], 10, 30, white)
@@ -35903,7 +35908,7 @@ if __name__ == "__main__":
 				// The control, and it is the one that makes the check above mean
 				// something: the identical path with a visible rune DOES ink. Without
 				// it, a readback that silently returned an empty surface would pass.
-				cspans := [1]plat.Shape_Span{{"X", px, .Body, 0, 0}}
+				cspans := [1]plat.Shape_Span{{"X", px, .Body, 0, 0, 0, 0}}
 				cs := plat.shape_spans(&h.gfx, &h.text, cspans[:], 100000, 0, context.temp_allocator)
 				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
 				plat.shaped_draw(&h.gfx, &h.text, &cs, cspans[:], 10, 30, white)

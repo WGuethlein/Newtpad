@@ -31,6 +31,7 @@
 package platform
 
 import "core:math"
+import "core:unicode/utf8"
 
 // One positioned glyph. `x` and `y` are pixels relative to the run's origin,
 // with `y` on the BASELINE (the same convention text_draw takes) rather than at
@@ -68,6 +69,13 @@ Shape_Span :: struct {
 	// Zero for everything else.
 	rise: f32,
 	box:  f32,
+	// An inline box's HORIZONTAL padding (CSS `padding-inline`): `pad_l` px of pen
+	// advance before the span's first glyph, `pad_r` after its last. The glyphs do
+	// not move inside the span; the text AROUND it does, which is what Chromium does
+	// with an inline code span's 0.3 em padding or a link's room for its
+	// external-link icon. Zero for everything else (batch 4).
+	pad_l: f32,
+	pad_r: f32,
 }
 
 // One visual line's box, in the run's own coordinate space.
@@ -281,6 +289,7 @@ shape_spans :: proc(
 	ink: f32 = 0 // pen after the last NON-SPACE glyph on this line
 	brk := -1 // glyph index a break on this line would move to, or -1
 	brk_ink: f32 = 0 // this line's ink width if it broke at `brk`
+	brk_pen: f32 = 0 // the pen where `brk`'s glyph began (its x less any left padding)
 	in_spaces := false // currently inside a run of spaces
 	pending_ink: f32 = 0 // ink width recorded when that space run started
 	// One entry per line, appended when that line is FINISHED — which is the
@@ -296,6 +305,11 @@ shape_spans :: proc(
 	append(&seed, 0)
 
 	for sp, si in spans {
+		// The span's left padding rides on its FIRST glyph: it is part of that
+		// glyph's advance for the overflow test and the glyph sits after it, so a
+		// span that wraps to a new line keeps its padding there (CSS slices the box
+		// and the first fragment carries the start edge).
+		lead := sp.pad_l
 		for r, off in sp.text {
 			if r == '\n' {
 				// A hard break. The block model above will normally have split these
@@ -316,6 +330,12 @@ shape_spans :: proc(
 			// and which real shaping (IDWriteTextAnalyzer) will replace.
 			if !space && is_zero_width(r) {continue}
 			adv := text_advance(gfx, t, r, sp.px, sp.set)
+			pad := lead
+			lead = 0
+			adv += pad
+			// The right padding rides on the LAST glyph's overflow test the same way, so
+			// a padded span (a link's icon) wraps rather than hanging past the measure.
+			tail := sp.pad_r if off + utf8.rune_size(r) >= len(sp.text) else 0
 
 			if !space {
 				// The first non-space after a run of spaces is where this line may be
@@ -324,6 +344,7 @@ shape_spans :: proc(
 				// word's.
 				if in_spaces {
 					brk, brk_ink, in_spaces = len(ga), pending_ink, false
+					brk_pen = pen // before any left padding: a carried padded span keeps it
 				}
 				// Greedy break at the last space: carry everything from `brk` onward
 				// down to the next line and re-origin it. `brk` points at the first
@@ -339,9 +360,9 @@ shape_spans :: proc(
 				// `brk` and `line_first` index the ONE array every span appends to,
 				// so both can point into a previous span — which is exactly how a
 				// word straddling a span boundary breaks as one word.
-				if pen + adv > mw && len(ga) > line_first && brk > line_first {
+				if pen + adv + tail > mw && len(ga) > line_first && brk > line_first {
 					bx := pen
-					if brk < len(ga) {bx = ga[brk].x}
+					if brk < len(ga) {bx = brk_pen}
 					append(&lw, brk_ink)
 					for j in brk ..< len(ga) {
 						ga[j].x -= bx
@@ -368,7 +389,7 @@ shape_spans :: proc(
 				// Either way: break between characters, before this glyph. The line
 				// held at least one glyph (tested here), so this always makes progress
 				// and the shaper cannot spin.
-				if pen + adv > mw && len(ga) > line_first {
+				if pen + adv + tail > mw && len(ga) > line_first {
 					append(&lw, ink)
 					line += 1
 					append(&seed, i32(si))
@@ -396,7 +417,7 @@ shape_spans :: proc(
 			// business being there, while a tab is ordinary whitespace whose width
 			// already says everything it has to say.
 			if r != '\t' {
-				append(&ga, Shaped_Glyph{x = pen, off = i32(off), line = line, span = i32(si), r = r})
+				append(&ga, Shaped_Glyph{x = pen + pad, off = i32(off), line = line, span = i32(si), r = r})
 			}
 			pen += adv
 			if space {
@@ -406,6 +427,13 @@ shape_spans :: proc(
 			} else {
 				ink = pen
 			}
+		}
+		// The right padding: the pen moves on, and the padding counts as ink (it is
+		// the box's, not trailing white space). Only for a span that drew a glyph.
+		if sp.pad_r > 0 && lead == 0 && len(sp.text) > 0 {
+			pen += sp.pad_r
+			ink = pen
+			in_spaces = false
 		}
 	}
 	append(&lw, ink)
