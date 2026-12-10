@@ -1,0 +1,5 @@
+- [ ] open task
+- [x] done task
+- [ ] open with **bold**
+- [X] done upper
+- plain item

@@ -1,0 +1,1 @@
+This paragraph is deliberately long so that it wraps across several lines inside the seven hundred pixel reading column, which lets the comparison check the wrap width, the number of line boxes and the first character of every wrapped line against Obsidian's own line breaking at the same width and font size.
