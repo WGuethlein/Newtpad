@@ -393,6 +393,27 @@ escape = "'"
 	testing.expect(t, !lang_resync_valid(&d, transmute([]u8)string("a ]] b"), 4))
 }
 
+// Each untrustworthy shape ALONE must make every anchor untrustworthy: with
+// several regions the "different ends" rule fires too and would hide a missing
+// toggle or nest rule.
+@(test)
+test_lang_resync_single_shapes :: proc(t: ^testing.T) {
+	{
+		d, ok := parse_ok(t, HEAD + "[[region]]\nrole = \"Syn_String\"\nbegin = '\"\"\"'\nend = '\"\"\"'\nmultiline = true\n")
+		if !ok {return}
+		defer lang_destroy(&d)
+		testing.expect(t, d.stateful && d.resync_reject_all, "a lone toggle (begin == end) trusts no anchor: \"\"\" opens as often as it closes")
+		testing.expect(t, !lang_resync_valid(&d, transmute([]u8)string(`x = """`), 7))
+	}
+	{
+		d, ok := parse_ok(t, HEAD + "[[region]]\nrole = \"Syn_Comment\"\nbegin = '/*'\nend = '*/'\nmultiline = true\nnest = true\n")
+		if !ok {return}
+		defer lang_destroy(&d)
+		testing.expect(t, d.stateful && d.resync_reject_all, "a lone nesting region trusts no anchor: the depth is the fact one line cannot see")
+		testing.expect(t, !lang_resync_valid(&d, transmute([]u8)string("/* a */ b"), 7))
+	}
+}
+
 @(test)
 test_lang_resync_valid :: proc(t: ^testing.T) {
 	d, ok := parse_ok(t, TOY)
