@@ -3626,6 +3626,275 @@ when NEWTPAD_TESTS {
 		mode_done("filterseldragtest", bad)
 	}
 
+	// --- `newtpad filterkeytest` -- the filter list's keyboard ---
+	//
+	// Spec §9. Every key goes through key_route and command_dispatch, the loop's
+	// own two calls, so what is held here is the routing AND the movement.
+
+	// A document in its own App, found and filtered on `query`, list focused.
+	Fk_Doc :: struct {
+		app: App,
+		doc: ^Document,
+	}
+
+	@(private = "file")
+	fk_open :: proc(k: ^Fk_Doc, src, query: string, filter: bool, cols: int, name := "keys.txt") {
+		k.app.settings = settings_default()
+		menu_init(&k.app.menu) // a zero Menu reads as open, and would take every key
+		c := make([]u8, len(src))
+		copy(c, transmute([]u8)src)
+		k.doc = new(Document)
+		k.doc^ = doc_from_content(c, name, .UTF8)
+		k.doc.modified = false
+		app_activate(&k.app, app_add(&k.app, k.doc))
+		for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+		k.doc.view_cols, k.doc.view_rows = cols, 20
+		if filter {
+			find_open(k.doc, false)
+			for r in query {find_input_rune(k.doc, r)}
+			find_wait(k.doc)
+			find_set_filter(k.doc, true)
+			k.doc.fsel.focus = true
+		}
+	}
+
+	// The whole buffer, temp-allocated.
+	@(private = "file")
+	doc_text_for_test :: proc(d: ^Document) -> string {
+		buf := make([]u8, d.pt.length, context.temp_allocator)
+		base.pt_read(&d.pt, 0, buf)
+		return string(buf)
+	}
+
+	// One key, the loop's way: route it, then dispatch what it routed to.
+	@(private = "file")
+	fk_key :: proc(k: ^Fk_Doc, t: ^plat.Text, key: plat.Key, ctrl := false, shift := false, alt := false) -> Key_Route {
+		ev := plat.Key_Event{key = key, ctrl = ctrl, shift = shift, alt = alt}
+		r := key_route(&k.app, k.doc, ev, 20)
+		win: plat.Window
+		if !r.consumed && r.cmd != .None {command_dispatch(r.cmd, ev, &k.app, &win, t, 20)}
+		return r
+	}
+
+	Fk_Key :: struct {
+		key:         plat.Key,
+		ctrl:        bool,
+		name:        string,
+	}
+
+	@(private = "file")
+	fk_identity_part :: proc(bad: ^int, t: ^plat.Text, crlf: bool) {
+		eol := "\r\n" if crlf else "\n"
+		sb := strings.builder_make(context.temp_allocator)
+		lines := []string{"x alpha beta", "\tx tabbed\tgamma", "x", "x delta-epsilon zeta.eta", "  x indented words here", "x last line"}
+		for l, i in lines {
+			strings.write_string(&sb, l)
+			if i + 1 < len(lines) {strings.write_string(&sb, eol)} // no trailing newline: see the Down/Right notes
+		}
+		src := strings.to_string(sb)
+		a, b: Fk_Doc
+		fk_open(&a, src, "", false, 200)
+		fk_open(&b, src, "x", true, 200)
+		defer app_destroy(&a.app)
+		defer app_destroy(&b.app)
+		li_chk(bad, filter_row_count(b.doc) == len(lines), fmt.tprintf("identity fixture (%s): every line is listed (%d)", "CRLF" if crlf else "LF", filter_row_count(b.doc)))
+		keys := []Fk_Key{{.Left, false, "Left"}, {.Right, false, "Right"}, {.Up, false, "Up"}, {.Down, false, "Down"}, {.Home, false, "Home"}, {.End, false, "End"}, {.Left, true, "Ctrl+Left"}, {.Right, true, "Ctrl+Right"}, {.Page_Up, false, "PageUp"}, {.Page_Down, false, "PageDown"}, {.Home, true, "Ctrl+Home"}, {.End, true, "Ctrl+End"}}
+		// Start offsets: every byte a caret may sit on (never between CR and LF).
+		starts := make([dynamic]int, context.temp_allocator)
+		for i in 0 ..= len(src) {
+			if i > 0 && i < len(src) && src[i - 1] == '\r' && src[i] == '\n' {continue}
+			append(&starts, i)
+		}
+		mism := 0
+		first := ""
+		routes_ok := true
+		for k in keys {
+			for shift in ([]bool{false, true}) {
+				for s, si in starts {
+					// The anchor: the caret itself, or another offset (a selection).
+					an := s if si % 2 == 0 else starts[(si * 7) % len(starts)]
+					a.doc.cursor, a.doc.anchor = s, an
+					filter_sel_clear(b.doc)
+					filter_sel_set(b.doc, an, false)
+					filter_sel_set(b.doc, s, true)
+					b.doc.fsel.focus = true
+					b.doc.cursor, b.doc.anchor = 0, 0
+					ra := fk_key(&a, t, k.key, k.ctrl, shift)
+					rb := fk_key(&b, t, k.key, k.ctrl, shift)
+					if ra.ctx != .Editor || rb.ctx != .Filter_List || ra.cmd != rb.cmd {routes_ok = false}
+					if a.doc.cursor != b.doc.fsel.caret || a.doc.anchor != b.doc.fsel.anchor || b.doc.cursor != 0 || b.doc.anchor != 0 {
+						if mism == 0 {first = fmt.tprintf(" (first: %s shift %v from %d/%d: editor %d/%d, filter %d/%d, hidden %d/%d)", k.name, shift, s, an, a.doc.cursor, a.doc.anchor, b.doc.fsel.caret, b.doc.fsel.anchor, b.doc.cursor, b.doc.anchor)}
+						mism += 1
+					}
+				}
+			}
+		}
+		li_chk(bad, routes_ok, "every key routes to the same command in the list (.Filter_List) as in the editor (.Editor)")
+		li_chk(bad, mism == 0, fmt.tprintf("identity filter, %s: every key x shift x start offset leaves the filter caret and anchor where the editor's land, hidden caret unmoved (%d mismatches)%s", "CRLF" if crlf else "LF", mism, first))
+	}
+
+	@(private = "file")
+	fk_sparse_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 30 {
+			if i % 3 == 0 {fmt.sbprintf(&sb, "line %02d x has some words\r\n", i)} else {fmt.sbprintf(&sb, "line %02d hidden filler and more\r\n", i)}
+		}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		hc, ha := d.cursor, d.anchor // wherever the search's auto-select left it
+		li_chk(bad, filter_row_count(d) == 10, fmt.tprintf("sparse fixture: every 3rd line listed (%d rows)", filter_row_count(d)))
+		row0, _ := filter_row_at(d, 0)
+		filter_sel_set(d, row0.line_start + 6, false)
+		d.fsel.focus = true
+		hidden_ok, col_ok := true, true
+		for i in 1 ..< 10 {
+			_ = fk_key(&k, t, .Down)
+			r, _ := filter_row_at(d, i)
+			if !filter_off_listed(d, d.fsel.caret) {hidden_ok = false}
+			if d.fsel.caret != r.line_start + 6 {col_ok = false}
+		}
+		li_chk(bad, hidden_ok, "Down never lands on a hidden line")
+		li_chk(bad, col_ok, fmt.tprintf("Down from line i lands on line i+3 at the same cell column (caret %d)", d.fsel.caret))
+		last, _ := filter_row_at(d, 9)
+		_ = fk_key(&k, t, .Down)
+		le := strings.index(src[last.line_start:], "\r\n") + last.line_start
+		li_chk(bad, d.fsel.caret == le, fmt.tprintf("Down on the last row clamps to its visible end (%d, want %d)", d.fsel.caret, le))
+		for _ in 0 ..< 12 {_ = fk_key(&k, t, .Up)}
+		li_chk(bad, d.fsel.caret == row0.line_start, fmt.tprintf("Up clamps at the first row's start (%d)", d.fsel.caret))
+		end_ok := true
+		for i in 0 ..< 10 {
+			r, _ := filter_row_at(d, i)
+			filter_sel_set(d, r.line_start + 2, false)
+			_ = fk_key(&k, t, .End)
+			if src[d.fsel.caret] != '\r' {end_ok = false}
+		}
+		li_chk(bad, end_ok, "End lands before the CR on every row, never between CR and LF")
+		// Right off a row's end goes to the NEXT LISTED row's start; Left back.
+		r3, _ := filter_row_at(d, 3)
+		r4, _ := filter_row_at(d, 4)
+		e3 := strings.index(src[r3.line_start:], "\r\n") + r3.line_start
+		filter_sel_set(d, e3, false)
+		_ = fk_key(&k, t, .Right)
+		ok1 := d.fsel.caret == r4.line_start
+		_ = fk_key(&k, t, .Left)
+		li_chk(bad, ok1 && d.fsel.caret == e3, fmt.tprintf("Right off a row's end crosses to the next listed row and Left comes back (%d)", d.fsel.caret))
+		li_chk(bad, d.cursor == hc && d.anchor == ha, fmt.tprintf("the hidden document caret never moved (%d/%d, was %d/%d)", d.cursor, d.anchor, hc, ha))
+	}
+
+	@(private = "file")
+	fk_route_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 40 {fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		d.fsel.focus = false
+		// A hidden SELECTION, so a Cut that got through would have bytes to take.
+		d.cursor, d.anchor = 3, 0
+		// A replace text, so a Replace Match that got through would write.
+		append(&d.find.replace, "ZZ")
+		r := fk_key(&k, t, .Down)
+		li_chk(bad, r.ctx == .Find && r.cmd == .Filter_Focus_List && d.fsel.focus && filter_sel_live(d), fmt.tprintf("Down in the query field focuses the list (ctx %v, cmd %v, focus %v)", r.ctx, r.cmd, d.fsel.focus))
+		r = fk_key(&k, t, .Down)
+		li_chk(bad, r.ctx == .Filter_List && r.cmd == .Cursor_Down, fmt.tprintf("with list focus the context is .Filter_List and Down is a caret move (%v, %v)", r.ctx, r.cmd))
+		r = fk_key(&k, t, .Escape)
+		li_chk(bad, r.cmd == .Filter_Focus_Field && !d.fsel.focus && d.find.active, fmt.tprintf("Esc in the list goes back to the field, the bar stays (%v)", r.cmd))
+		r = fk_key(&k, t, .Tab)
+		li_chk(bad, d.fsel.focus, fmt.tprintf("Tab in the field focuses the list (%v)", r.cmd))
+		r = fk_key(&k, t, .Tab)
+		li_chk(bad, !d.fsel.focus && r.cmd == .Filter_Focus_Field, "...and Tab in the list gives the field back")
+		_ = fk_key(&k, t, .Down)
+
+		// The writers, from list focus: keys and named commands alike.
+		before := strings.clone(doc_text_for_test(d), context.temp_allocator)
+		rev := d.revision
+		wr := []Fk_Key{{.Delete, false, "Delete"}, {.Z, true, "Ctrl+Z"}, {.Y, true, "Ctrl+Y"}, {.X, true, "Ctrl+X"}, {.Backspace, true, "Ctrl+Backspace"}}
+		for w in wr {
+			d.fsel.focus = true
+			rr := fk_key(&k, t, w.key, w.ctrl)
+			li_chk(bad, rr.ctx == .Filter_List && doc_text_for_test(d) == before && d.revision == rev, fmt.tprintf("%s with list focus changes nothing (routed %v)", w.name, rr.cmd))
+		}
+		d.fsel.focus = true
+		r = fk_key(&k, t, .Up, alt = true)
+		li_chk(bad, doc_text_for_test(d) == before && d.revision == rev, fmt.tprintf("Alt+Up (move line) with list focus changes nothing (routed %v)", r.cmd))
+		d.fsel.focus = true
+		rv := key_route(&k.app, d, plat.Key_Event{key = .V, ctrl = true}, 20)
+		li_chk(bad, rv.cmd == .Find_Paste, fmt.tprintf("Ctrl+V with list focus is the QUERY's paste, never the document's (%v)", rv.cmd))
+		win: plat.Window
+		for c in ([]Command_Id{.Paste, .Cut, .Undo, .Insert_Newline, .Format_Document, .Reflow_Paragraph, .Sort_Lines, .Eol_CRLF, .Move_Line_Down, .Find_Replace_One}) {
+			d.fsel.focus = true
+			// Against the state just before THIS command, so each row stands on
+			// its own rather than inheriting an earlier one's change.
+			b1, r1 := strings.clone(doc_text_for_test(d), context.temp_allocator), d.revision
+			command_dispatch(c, {}, &k.app, &win, t, 20)
+			li_chk(bad, doc_text_for_test(d) == b1 && d.revision == r1, fmt.tprintf("%v from the menu or palette, list focused: the buffer is byte-identical, revision unchanged", c))
+		}
+		li_chk(bad, d.cursor == 3 && d.anchor == 0, fmt.tprintf("the hidden document caret never moved (%d/%d)", d.cursor, d.anchor))
+		// Movement with FIELD focus is swallowed, not sent to the hidden caret.
+		d.fsel.focus = false
+		c0 := d.fsel.caret
+		command_dispatch(.Cursor_Right, {}, &k.app, &win, t, 20)
+		command_dispatch(.Doc_End, {}, &k.app, &win, t, 20)
+		li_chk(bad, d.cursor == 3 && d.fsel.caret == c0, "movement with field focus moves neither caret")
+		// Typing with list focus: the query takes it and the keyboard back.
+		d.fsel.focus = true
+		ql := len(d.find.query)
+		find_input_rune(d, ' ')
+		li_chk(bad, !d.fsel.focus && len(d.find.query) == ql + 1, "a typed character refocuses the query and extends it")
+		find_wait(d)
+		li_chk(bad, !filter_sel_live(d), "...and the query change drops the selection (filter_gen)")
+		// Backspace with list focus edits the query too.
+		_ = fk_key(&k, t, .Down)
+		r = fk_key(&k, t, .Backspace)
+		li_chk(bad, r.cmd == .Find_Backspace && !d.fsel.focus && len(d.find.query) == ql && doc_text_for_test(d) == before, fmt.tprintf("Backspace with list focus edits the QUERY (%v), not the document", r.cmd))
+		// Ctrl+A: every row, and the caret keys still work from it.
+		find_wait(d)
+		_ = fk_key(&k, t, .Down)
+		_ = fk_key(&k, t, .A, ctrl = true)
+		lo, hi, ok := filter_sel_range(d)
+		r0, _ := filter_row_at(d, 0)
+		li_chk(bad, ok && d.fsel.all && lo == r0.line_start && hi == d.pt.length, fmt.tprintf("Ctrl+A selects every listed row ([%d, %d))", lo, hi))
+		// Esc twice: list -> field -> closed.
+		_ = fk_key(&k, t, .Escape)
+		_ = fk_key(&k, t, .Escape)
+		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
+	}
+
+	@(private = "file")
+	filter_key_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+		plat.text_load_faces(&t)
+		fmt.println("-- identity filter: the list's keys are the editor's --")
+		fk_identity_part(&bad, &t, false)
+		fk_identity_part(&bad, &t, true)
+		fmt.println("-- sparse filter: steps between LISTED lines --")
+		fk_sparse_part(&bad, &t)
+		fmt.println("-- routing and the read-only rule --")
+		fk_route_part(&bad, &t)
+		// Format Document is not on command_mutates_doc (it rewrites the whole
+		// buffer through its own path), so it is refused by name. A JSON fixture
+		// so a Format that got through would really change the bytes.
+		{
+			k: Fk_Doc
+			fk_open(&k, "{\"x\": [1, 2, 3], \"y\": {\"x\": 1}}\n", "x", true, 200, "fmt.json")
+			defer app_destroy(&k.app)
+			before := strings.clone(doc_text_for_test(k.doc), context.temp_allocator)
+			win: plat.Window
+			command_dispatch(.Format_Document, {}, &k.app, &win, &t, 20)
+			li_chk(&bad, doc_text_for_test(k.doc) == before, "Format Document from the palette, list focused, on a JSON document: refused, bytes identical")
+			k.doc.fsel.focus = false
+			command_dispatch(.Format_Document, {}, &k.app, &win, &t, 20)
+			li_chk(&bad, doc_text_for_test(k.doc) == before, "...and from field focus too: the filter view is read-only whichever part has the keys")
+		}
+		mode_done("filterkeytest", bad)
+	}
+
 	@(private = "file")
 	filter_seam_test_run :: proc() {
 		bad := 0
@@ -45510,6 +45779,13 @@ when NEWTPAD_TESTS {
 		// selection's press/drag/release across frames, and its latch.
 		if os.args[1] == "filterseldragtest" {
 			filter_sel_drag_test_run()
+			return true
+		}
+
+		// `newtpad filterkeytest` -- one-argument, sweepable. The filter list's
+		// keyboard: editor parity, sparse steps, routing, read-only.
+		if os.args[1] == "filterkeytest" {
+			filter_key_test_run()
 			return true
 		}
 

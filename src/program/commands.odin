@@ -24,6 +24,10 @@ Ctx :: enum u8 {
 	Settings,
 	History,
 	Font,
+	// The filter view's list, when it has the keyboard (fsel.focus): its own rows
+	// first, then .Find's, then .Editor's for every modifier minus the writers
+	// (resolve_key). Last, so no existing context changes value.
+	Filter_List,
 }
 
 Command_Id :: enum u8 {
@@ -215,6 +219,10 @@ Command_Id :: enum u8 {
 	// Filter_Jump: leave the filter for the full document at the filter caret --
 	// Enter with list focus and a double-click both dispatch it.
 	Filter_Jump,
+	// Keyboard focus between the query field and the list: Down or Tab in the
+	// field gives the list the keys, Esc or Tab in the list gives them back.
+	Filter_Focus_List,
+	Filter_Focus_Field,
 }
 
 // Palette metadata for a command. (Behavior is in command_dispatch; key chords
@@ -387,6 +395,8 @@ command_table := [Command_Id]Command {
 	.Find_Filter_Page_Up      = {"Find: Filter Page Up", "Search"},
 	.Find_Filter_Page_Down    = {"Find: Filter Page Down", "Search"},
 	.Filter_Jump              = {"Filter: Go to Line", "Search"},
+	.Filter_Focus_List        = {"Filter: Focus the List", "Search"},
+	.Filter_Focus_Field       = {"Filter: Focus the Query", "Search"},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -536,6 +546,21 @@ default_bindings := []Binding {
 	{.H, true, false, .Find, .Find_Toggle_Replace_Mode},
 	{.Page_Up, false, false, .Find, .Find_Filter_Page_Up},
 	{.Page_Down, false, false, .Find, .Find_Filter_Page_Down},
+	// Down from the query field gives the list the keyboard (a no-op unless the
+	// filter view is showing rows). Tab does too, via .Find_Field_Toggle's arm.
+	{.Down, false, false, .Find, .Filter_Focus_List},
+	// --- filter list context (fsel.focus) ---
+	// Only what differs from .Find and .Editor; resolve_key falls through to
+	// those for everything else (the arrows, Home/End, Ctrl+A, Ctrl+C...).
+	{.Enter, false, false, .Filter_List, .Filter_Jump},
+	{.Escape, false, false, .Filter_List, .Filter_Focus_Field}, // one level back; Esc again closes
+	{.Tab, false, false, .Filter_List, .Filter_Focus_Field},
+	// The page keys are the editor's own commands here, which filter_command
+	// turns into a scroll of the list -- as they scroll the editor (doc_scroll
+	// moves no caret either). Their own rows only so .Find's Find_Filter_Page_*
+	// do not win the lookup first: the list routes what the editor routes.
+	{.Page_Up, false, false, .Filter_List, .Page_Up},
+	{.Page_Down, false, false, .Filter_List, .Page_Down},
 }
 
 // Human-readable chord for a command, e.g. "Ctrl+S", or "" if unbound. The first
@@ -938,6 +963,20 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
 		if find_fallback_writes_doc(cmd) {return .None}
 		return cmd
 	}
+	// The filter list (filter-selection spec §8): its own rows above, then the
+	// find bar's (Backspace edits the query, Ctrl+L/Alt+C toggle, Esc is its own
+	// row), then the EDITOR's for every modifier -- unmodified included, which is
+	// the difference from .Find: the list is a read-only editor, so the arrows,
+	// Home/End and Page keys belong to it. The writers are refused exactly as in
+	// .Find, so Delete and Ctrl+Z reach nothing. Going through .Editor is also
+	// what gives a keys.txt overlay (which binds .Editor only) to the list.
+	// Down is the field's way INTO the list; from the list it is a caret move.
+	if ctx == .Filter_List {
+		if cmd := lookup_binding(key, ctrl, alt, .Find); cmd != .None && cmd != .Filter_Focus_List {return cmd}
+		cmd := lookup_binding(key, ctrl, alt, .Editor)
+		if find_fallback_writes_doc(cmd) {return .None}
+		return cmd
+	}
 	if ctx == .Menu && (ctrl || alt) {
 		return lookup_binding(key, ctrl, alt, .Editor)
 	}
@@ -1061,8 +1100,11 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 		ctx = .Menu
 	} else if app.palette.active {
 		ctx = .Palette
-	} else if app_active(app).find.active {
+	} else if ad := app_active(app); ad.find.active {
 		ctx = .Find
+		// The list has the keyboard: fsel.focus, and only while it actually owns
+		// the view, so a stale focus flag can never route arrows anywhere.
+		if ad.fsel.focus && filter_list_owns(ad) {ctx = .Filter_List}
 	}
 	cmd := resolve_key(ev.key, ev.ctrl, ev.alt, ctx)
 	// A global chord taken while the menu is open should close it first.
@@ -1448,6 +1490,56 @@ leave_table_view :: proc(doc: ^Document) {
 // .Block_Extend_Right and nothing else.
 command_named :: proc(ev: plat.Key_Event) -> bool {return ev.key == .None}
 
+// command_dispatch's filter-view interception. Returns true when it handled (or
+// refused) the command; false lets the ordinary arm run.
+//
+//   - Movement moves the FILTER caret with list focus (ev.shift extends) and is
+//     swallowed with field focus, so the hidden document caret never moves.
+//   - Page keys scroll the list (doc_scroll moves no caret in the editor either).
+//   - Select All, Copy and the bookmark toggle work in either focus.
+//   - Writers are refused: everything on command_mutates_doc except Replace All
+//     (the bar's own verb, which acts on the query's matches) and Replace Match
+//     from the FIELD; plus Format Document, which rewrites the whole buffer and
+//     is not on that list. A named invocation (palette, menu) says why; a key
+//     says nothing, like every other read-only refusal.
+@(private = "file")
+filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_Event, w: ^plat.Window, t: ^plat.Text, rows: int) -> bool {
+	focus := doc.fsel.focus
+	#partial switch cmd {
+	case .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End, .Word_Left, .Word_Right, .Doc_Start, .Doc_End:
+		if focus {filter_caret_move(doc, t, cmd, ev.shift)}
+		return true
+	case .Page_Up:
+		doc.filter_top = max(0, doc.filter_top - (rows - 1))
+		return true
+	case .Page_Down:
+		doc.filter_top = min(doc_filter_max_top(doc, rows), doc.filter_top + (rows - 1))
+		return true
+	case .Select_All:
+		filter_select_all(doc)
+		return true
+	case .Bookmark_Toggle:
+		// On the FILTER caret's line, through the editor's own toggle: the hidden
+		// caret is borrowed for the call and put back, so it does not move.
+		if !filter_sel_live(doc) {return true}
+		saved := doc.cursor
+		doc.cursor = doc.fsel.caret
+		_, ok := doc_bookmark_toggle(doc)
+		doc.cursor = saved
+		if !ok {app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")}
+		return true
+	case .Find_Replace_All:
+		return false
+	case .Find_Replace_One:
+		if !focus {return false}
+	case .Format_Document:
+	case:
+		if !command_mutates_doc(cmd) {return false}
+	}
+	if command_named(ev) {app_note(app, "[READ-ONLY IN THE FILTER VIEW - press Enter on a line to edit it]")}
+	return true
+}
+
 command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	if cmd != .None {diag_cmd(cmd)} // breadcrumb: what the user was doing
 	// Recency for the palette's tie-break. Recorded at the one point every route
@@ -1481,6 +1573,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// Except Undo and Redo in the grid with no cell open (2026-12-09 audit T-08):
 	// table_undo_allowed carries why that is safe.
 	if doc_read_only_view(doc) && command_mutates_doc(cmd) && !table_undo_allowed(doc, cmd) {return}
+	// The filter view is a read-only editor over the filtered lines (filter-
+	// selection spec §8): while its list owns the view, movement, Select All,
+	// Copy and the bookmark toggle act on the FILTER caret, and the writers are
+	// refused -- they reach here from the Edit menu and the palette too, which
+	// bypass resolve_key's fallback refusal. One interception, so the hidden
+	// document caret cannot be moved or written at from any route.
+	if filter_list_owns(doc) && filter_command(app, doc, cmd, ev, w, t, rows) {return}
 	// A live rectangle is only meaningful to the handful of commands that know
 	// about it. Every OTHER document-mutating command edits at doc.cursor
 	// through a path that writes doc.cursor directly rather than via set_cursor
@@ -2492,6 +2591,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Find_Close:
 		find_close(doc)
 	case .Find_Backspace:
+		// From the filter list too (its keys fall through to .Find's): the edit
+		// goes to the query, so the query takes the keyboard back first -- the
+		// typing-refocuses rule, find_input_rune's twin.
+		doc.fsel.focus = false
 		find_backspace(doc)
 	case .Find_Paste:
 		// Guarded on find being open, not on the chord. NOT because the palette
@@ -2504,6 +2607,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// it anyway, so opening the Windows clipboard first would be work done
 		// for a refusal. Guard the effect where the effect is.
 		if doc != nil && doc.find.active {
+			doc.fsel.focus = false // pasting into the query refocuses it, as typing does
 			if s, ok := plat.clipboard_get_text(w.hwnd, context.temp_allocator); ok {
 				find_paste(doc, s)
 			}
@@ -2541,7 +2645,14 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			if ev.shift {find_prev(doc)} else {find_next(doc)}
 		}
 	case .Find_Field_Toggle:
-		if doc.find.replace_mode {find_toggle_field(doc)}
+		// Tab: between the two fields in replace mode, as before; with a filter
+		// list showing and no replace field, from the query into the list (the
+		// list's own Tab row brings it back, .Filter_Focus_Field).
+		if doc.find.replace_mode {
+			find_toggle_field(doc)
+		} else {
+			_ = filter_focus_list(doc)
+		}
 	case .Find_Toggle_Case:
 		find_toggle_case(doc)
 	case .Find_Toggle_Word:
@@ -2574,6 +2685,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if doc.filter {doc.filter_top = min(doc_filter_max_top(doc, rows), doc.filter_top + (rows - 1))}
 	case .Filter_Jump:
 		_ = filter_jump(doc)
+	case .Filter_Focus_List:
+		_ = filter_focus_list(doc)
+	case .Filter_Focus_Field:
+		if doc != nil {doc.fsel.focus = false}
 
 	case .None:
 	// unbound: ignore

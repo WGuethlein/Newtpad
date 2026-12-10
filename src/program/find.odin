@@ -479,6 +479,9 @@ active_buf :: proc(doc: ^Document) -> ^[dynamic]u8 {
 }
 
 find_input_rune :: proc(doc: ^Document, r: rune) {
+	// Typing with the filter list focused goes to the query and gives it the
+	// keyboard back (filter-selection spec, owner decision: typing refocuses).
+	doc.fsel.focus = false
 	bytes, n := utf8.encode_rune(r)
 	append(active_buf(doc), ..bytes[:n])
 	if doc.find.field == 0 {find_query_changed(doc)}
@@ -1840,8 +1843,13 @@ find_select_current :: proc(doc: ^Document) {
 		return
 	}
 	m := f.matches[f.current]
-	doc.anchor = m // select the match: highlights it + scrolls it into view
-	doc.cursor = m + f.match_len[f.current]
+	// With the filter LIST focused (F3 from the list), the hidden document caret
+	// stays where it is; the step selects in the list below. From the query
+	// field it moves as it always has -- Replace Match picks up from it.
+	if !(doc.fsel.focus && filter_list_owns(doc)) {
+		doc.anchor = m // select the match: highlights it + scrolls it into view
+		doc.cursor = m + f.match_len[f.current]
+	}
 	// Bypasses set_cursor -- jumping to a find match must drop a stale
 	// rectangle the same way a plain caret move does.
 	if block_active(doc) {block_clear(doc)}
@@ -1856,6 +1864,13 @@ find_select_current :: proc(doc: ^Document) {
 			// directly meant a match near the end left the view showing the
 			// last two or three lines with empty rows beneath.
 			doc.filter_top = clamp(ri, 0, doc_filter_max_top(doc, doc.view_rows))
+			// Stepping matches in the filter view selects the match in the LIST
+			// too (spec §8), focus unchanged, so Ctrl+C or Enter-to-jump after
+			// F3/Enter acts on what is highlighted there.
+			focus := doc.fsel.focus
+			filter_sel_set(doc, m, false)
+			filter_sel_set(doc, m + f.match_len[f.current], true)
+			doc.fsel.focus = focus
 		}
 	}
 }

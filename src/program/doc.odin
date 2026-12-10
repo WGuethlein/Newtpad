@@ -5167,6 +5167,133 @@ word_right_of :: proc(doc: ^Document, pos: int) -> int {
 doc_word_left :: proc(doc: ^Document, select: bool) {set_cursor(doc, word_left_of(doc, doc.cursor), select)}
 doc_word_right :: proc(doc: ^Document, select: bool) {set_cursor(doc, word_right_of(doc, doc.cursor), select)}
 
+// --- the filter caret's movement (filter-selection spec §8) --------------------
+//
+// The editor's keys over the filter ROWS: the same steps as doc_cursor_*, written
+// over the row model so that a step never lands on a hidden line. With every line
+// listed (an identity filter) each one answers exactly what its editor twin does,
+// which is what filterkeytest holds them to; with a sparse list, Up/Down step to
+// the next LISTED line at the same cell column, Left/Right cross from one listed
+// row's visible end to the next one's start, and End never lands on the CR.
+// In this file for prev_rune/next_rune/word_*_of, which are file-private here.
+// Lines are capped rows (RENDER_LINE_CAP), as the filter draw caps them.
+
+// [start, vis_end] of filter row `ri`: the bytes a caret may sit on.
+@(private = "file")
+filter_row_span :: proc(doc: ^Document, ri: int) -> (ls, ve: int) {
+	r, _ := filter_row_at(doc, ri)
+	le := base.pt_line_end_cap(&doc.pt, r.line_start, RENDER_LINE_CAP)
+	return r.line_start, base.pt_row_vis_end(&doc.pt, r.line_start, le, true)
+}
+
+filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select: bool) {
+	n := filter_row_count(doc)
+	if n == 0 {return}
+	if !filter_sel_live(doc) {
+		// No caret yet: the first key shows one at the top visible row.
+		ls, _ := filter_row_span(doc, clamp(doc.filter_top, 0, n - 1))
+		filter_sel_set(doc, ls, false)
+		return
+	}
+	if doc.fsel.all {
+		// Materialize Ctrl+A before a key moves from it: first row start to the
+		// last row's visible end, the caret at the end like doc_select_all's.
+		f, _ := filter_row_span(doc, 0)
+		_, l := filter_row_span(doc, n - 1)
+		doc.fsel.anchor, doc.fsel.caret, doc.fsel.all = f, l, false
+	}
+	c := doc.fsel.caret
+	ri, _ := filter_row_of(doc, c)
+	ls, ve := filter_row_span(doc, ri)
+	c = clamp(c, ls, ve)
+	lo, hi := min(doc.fsel.anchor, doc.fsel.caret), max(doc.fsel.anchor, doc.fsel.caret)
+	target := c
+	#partial switch cmd {
+	case .Cursor_Left:
+		if !select && lo != hi {
+			target = lo // collapse, as doc_cursor_left does
+		} else if c > ls {
+			target = prev_rune(doc, c)
+		} else if ri > 0 {
+			_, target = filter_row_span(doc, ri - 1)
+		}
+	case .Cursor_Right:
+		if !select && lo != hi {
+			target = hi
+		} else if c < ve {
+			target = next_rune(doc, c)
+		} else if ri + 1 < n {
+			target, _ = filter_row_span(doc, ri + 1)
+		}
+	case .Cursor_Home:
+		target = ls
+	case .Cursor_End:
+		target = ve
+	case .Doc_Start:
+		target, _ = filter_row_span(doc, 0)
+	case .Doc_End:
+		_, target = filter_row_span(doc, n - 1)
+	case .Word_Left:
+		w := word_left_of(doc, c)
+		if w >= ls {
+			target = w
+		} else if ri > 0 {
+			pls, pve := filter_row_span(doc, ri - 1)
+			// Onto the previous LISTED row only when the word step lands on it;
+			// a step into a hidden line stops at that row's end instead.
+			target = w if w >= pls && w <= pve else (ls if c > ls else pve)
+		} else {
+			target = ls
+		}
+	case .Word_Right:
+		w := word_right_of(doc, c)
+		if w <= ve {
+			target = w
+		} else if ri + 1 < n {
+			nls, nve := filter_row_span(doc, ri + 1)
+			target = w if w >= nls && w <= nve else (ve if c < ve else nls)
+		} else {
+			target = ve
+		}
+	case .Cursor_Up, .Cursor_Down:
+		up := cmd == .Cursor_Up
+		if up && ri == 0 {
+			target = ls // already the first row: clamp to its start, mirroring the editor
+		} else if !up && ri + 1 >= n {
+			target = ve // already the last row: clamp to its visible end
+		} else {
+			col := line_cell_col(doc, t, ls, c)
+			nls, nve := filter_row_span(doc, ri - 1 if up else ri + 1)
+			target = line_offset_at_cell(doc, t, nls, nve, col)
+		}
+	case:
+		return
+	}
+	filter_sel_set(doc, target, select)
+}
+
+// Ctrl+A in the filter view: every listed row, resolved at use time so rows
+// appended afterwards are in it (spec owner decision 6).
+filter_select_all :: proc(doc: ^Document) {
+	if filter_row_count(doc) == 0 {return}
+	f, _ := filter_row_span(doc, 0)
+	filter_sel_set(doc, f, false)
+	doc.fsel.all = true
+}
+
+// Give the list the keyboard. With no live caret, one appears at the start of
+// the top visible row, so the first arrow has somewhere to move from.
+filter_focus_list :: proc(doc: ^Document) -> bool {
+	if !filter_list_owns(doc) {return false}
+	if !filter_sel_live(doc) {
+		ls, _ := filter_row_span(doc, clamp(doc.filter_top, 0, filter_row_count(doc) - 1))
+		filter_sel_set(doc, ls, false)
+	}
+	doc.fsel.focus = true
+	doc.fsel.reveal = true
+	return true
+}
+
 doc_delete_word_back :: proc(doc: ^Document) {
 	if doc_has_sel(doc) {
 		doc_backspace(doc)
