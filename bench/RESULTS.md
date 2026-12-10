@@ -156,7 +156,10 @@ number here is today's `main` (v0.99.0, `7321932`), which still MAPS any file of
 at the end of this section.
 
 **Machine.** Intel i9-13900K, 64 GB RAM, NVMe SSDs; `%TEMP%` on C: (NTFS), the
-`bench/data` fixture on E: (NTFS). Windows 11 Pro 26300.
+`bench/data` fixture on E: (**ReFS** -- corrected 2026-12-10; this line said NTFS,
+while every raw `test1024` output in the directory below says `volume ReFS`).
+Windows 11 Pro 26300. So `test1024` measures the mapped path on ReFS and the two
+`mkfixture` files measure it on NTFS.
 
 **Build.** `build.bat release tests` (`-o:speed`, harness compiled in, console
 subsystem), copied aside before the runs so later builds in the worktree could not
@@ -302,7 +305,7 @@ mapped pages stop counting).
 | open -> first frame, warm (ms) | <= 7.59 | <= 9.91 | <= 7.08 |
 | open -> first frame, cold (ms) | <= 13.91 | <= 15.09 | <= 12.35 |
 | index build, warm (ms) | <= 4611 | <= 985 | <= 991 |
-| index build, cold (ms) | <= 6160 | <= 1287 | <= 1627 |
+| index build, cold (ms) | <= 6160 | <= 1273 (re-measured; was 1287) | <= 1627 |
 | wheel p99, warm (ms) | <= 3.22 | <= 5.37 | <= 1.85 |
 | page p99, warm (ms) | <= 1.96 | <= 5.28 | <= 1.83 |
 | jump-to-end p99, warm / cold (ms) | <= 1.76 / 1.25 | <= 4.19 / 5.50 | <= 1.58 / 0.99 |
@@ -341,3 +344,41 @@ median cost of **+3.6 %**. The 1169.8 ms baseline median came from a different h
 disk; cold reads are what moved, not the hashing (a CPU cost, about 15-50 ms per GB whether warm or
 cold). **Accepted: hashing stays in the index scan, no hash-on-demand.** Every other metric is
 within the run-to-run spread of the baseline (search and save unchanged; scroll unchanged).
+
+### The oneline1024 cold index row, re-measured (2026-12-10, review round 1)
+
+The review found the T8 gate for this row (<= 1287 ms, 1.10x the T0 median) only 0.7 % above the
+interleaved baseline median just above (1277.3 ms): a gate with no room in it, because the two
+baselines came from different hours of the same disk. Re-measured on the **T0 baseline exe itself**
+(`7321932`, `build.bat release tests`, built aside from a `git archive`), same fixture
+(`mkfixture %TEMP%\np_bench_1024_oneline.txt 1024 oneline`, NTFS), same method, three `--cold`
+runs on a quiet machine. Raw outputs and the load log in `bench/bigfileperf/2026-12-10-remeasure/`.
+
+| run | load (5 s before) | index build, cold (ms) |
+|---|---|---|
+| 1 | 4.4 % | 1168.3 |
+| 2 | 3.3 % | 1137.8 |
+| 3 | 9.0 % | 1157.7 |
+| **median** | | **1157.7** |
+
+The same hour as the T0 median (1169.8 ms, -1.0 %), not the interleaved session's (1277.3 ms):
+that session was the slow one. **The gate is recomputed from this median: 1.10 x 1157.7 =
+1273 ms** (the table above is updated).
+
+Then, still quiet, interleaved with the branch's head (`release tests`, stride hashes in the index
+scan) to see what the gate leaves for T8:
+
+| pair | baseline (ms) | with hashes (ms) |
+|---|---|---|
+| 1 | 1132.8 | 1188.9 |
+| 2 | 1146.4 | 1273.1 |
+| 3 | 1241.6 | 1323.6 |
+| **median** | **1146.4** | **1273.1 (+11.1 %)** |
+
+**This is the finding that matters for T8: the hashes alone put this row AT its gate** (1273.1
+against 1273). The earlier "+3.6 %" came from the slow session, where cold reads dominated and
+hid the CPU cost; on a quiet disk the one-line fixture's index is CPU-bound enough for the hash
+(~15-50 ms per GB) to show. D11's 15 % hash budget still holds (+11.1 %), but the spec's T8 gate
+"index build (stride hash included), cold <= 1.10x" leaves this row no room for the file source's
+own cost. Not decided here; owed to T8 (HANDOFF §6do): either the gate is read against a
+with-hashes baseline, or the hash gets faster.

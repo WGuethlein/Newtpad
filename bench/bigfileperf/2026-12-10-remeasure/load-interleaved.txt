@@ -1,0 +1,6 @@
+oneline1024 cold before 1 load=4.5% waited=0s exit=0
+oneline1024 cold head 1 load=2% waited=0s exit=0
+oneline1024 cold before 2 load=6.8% waited=0s exit=0
+oneline1024 cold head 2 load=5.3% waited=0s exit=0
+oneline1024 cold before 3 load=5.7% waited=0s exit=0
+oneline1024 cold head 3 load=5.9% waited=0s exit=0
