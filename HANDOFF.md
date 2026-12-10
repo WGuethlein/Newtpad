@@ -9670,6 +9670,108 @@ cell took Accent**, which §13 gives to the selection count.
 - **The block-read branch will rewrite `doc_absorb_append`'s verification.** It must keep calling
   `find_absorb_append` and must not move the caret — following is `doc_tail_follow`'s decision now.
 
+## 6di. The grid's CSV data-loss fixes (2026-12-09, v0.95.0, branch `fix/table-csv-data-loss`)
+
+Task S1 of `docs/superpowers/specs/2026-12-09-file-type-design.md`, the prerequisite for sniffed CSVs
+entering the editable grid: audit 11's T-01, T-02, T-03, T-08 and T-13 (`docs/audits/2026-12-09/README.md`
+is the merged report), plus what the review of the batch found.
+
+### One grammar, structurally
+
+**T-01 was two parsers disagreeing.** A cell's value came from `csv_fields` (a quote opens only at a
+field's first byte) and its byte range from `csv_field_ranges` (a quote anywhere toggles). On
+`5" pipe,steel,3` the value was `steel` and the range was the rest of the line, so a click and a
+click-away replaced `steel,3` with one cell. Fixing either parser to match the other leaves two
+encodings of one grammar that will drift again. `base.csv_next_field` is now the only one: it returns
+each field's raw span with its flags (`quoted`, `open`, `trailing`, `cont`), the value is derived from
+that span, and `csv_fields`, `csv_field_into` (sort, filter) and the editor's spans are thin views over
+it. Agreement is not checked into being; there is nothing left to disagree.
+
+**The no-op commit (T-02).** Every click-away used to commit: modified flag, undo step, quoting
+stripped. `table_edit_commit` now compares the edit buffer to `table_edit_orig` and writes nothing —
+no modified flag, no undo step, no revision bump — when they match. **Quoting is preserved**: a field
+that was quoted is written back quoted (`force_quote`). Re-serialising an *unedited* value does not
+always reproduce its raw bytes, in two cases: trailing bytes after a closing quote (`"b"x` has value
+`bx` and re-serialises as `"bx"`), and a stray quote in an unquoted field (`5" pipe` re-serialises as
+`"5"" pipe"`). Both are safe only because the no-op guard never re-serialises an unedited cell; an
+edited one is rewritten in canonical form, which is the user's change.
+
+**T-03's real extent.** The spec's one-liner (run `table_sort_shift` when a filter is live, not only a
+sort) was necessary and not sufficient. Tracing every writer of the shared `offs` found two more:
+clearing the sort under a live filter cleared the filter's offsets too and blanked the grid, and a
+commit that moved the edited row did not re-apply the filter. **T-08**: Undo/Redo work in the grid
+whenever no cell is open (`table_undo_allowed`, read by both the dispatch guard and Edit > Undo), and
+since this review they **re-derive** the sort keys and the filter's unticked values over the restored
+bytes instead of dropping them (one filter pass; a notice if the file is too large to re-sort).
+**T-13**: any row of a line over `RENDER_LINE_CAP` refuses, with a notice.
+
+### Multi-line records (the review's blocker)
+
+The grid draws one row per physical line, so a quoted field holding a newline (`a,"line1\nline2",c`)
+spans rows. The batch refused the *first* line's open field and left the continuation lines editable:
+editing `line2",c` as a row rewrote the record. **A row that begins inside a quote opened earlier is
+now refused** (`[THIS ROW CONTINUES A MULTI-LINE RECORD - edit it in the text view]`), by click and by
+Tab alike (Tab now shows the click's notice for every refusal; it is the only key that opens a cell).
+Continuation rows still draw as separate rows with the stray quote visible — grouping them is owed.
+
+Knowing whether a row begins inside a quote needs every byte before it. `base.csv_scan` is a streaming
+state machine over the same grammar (`csv_line_ends_in_quote` is the reference built on
+`csv_next_field`, and a property test holds the two equal at every line start and across any resume
+point). `Table_Quote_Scan` caches the state at 256 KiB checkpoints plus a front; a write at `at` drops
+everything past `at` (`table_quote_invalidate`, called from `pt_edit_replace`, `apply_snapshot` and
+`doc_index_start`, so edits, undo, redo, reload and append all reach it). **The bound is Shape A
+honoured**: one click may extend the scan by at most 16 MiB (`table_quote_step`) and answers
+`Pending` (`STILL CHECKING`) if it does not reach the row; past 256 MiB (`table_quote_cap`) it answers
+`Unknown` and refuses. It never guesses "not in a quote". **Measured** (csvedittest's cost line, 32 MiB):
+755 MiB/s in an `-o:speed` build, so a step is ~21 ms of a click; 156 MiB/s in debug (~103 ms). An ask
+behind the front re-reads at most one stride: 0.33 ms release.
+
+### The pending-edit rule
+
+An open cell is **committed** (`table_edit_settle`) before save and save-as (`save_checked`), close
+(`close_needs_prompt` — so a clean tab with typed text now asks), tab switch (`app_activate`, every
+route), tear-off (`tab_detach`), window close and GPU loss (`app_settle_cell_edits` before the
+session write), reopen-with-encoding, the Reload command and Format Document. View switches and the
+wheel already committed. It is **cancelled** only when the file changes on disk under an unmodified
+tab. The idle session autosave deliberately does not settle: it would close a cell under the user's
+typing. Before, Ctrl+S saved without the edit and closing a clean tab dropped it.
+
+`table_view_reset` drops a filter then a sort with no filter pass; the old pair re-applied the filter
+over every row and then threw it away (counter `table_filter_passes`, asserted zero on six paths).
+
+### What this batch got wrong
+
+- **`ce_edit`'s assertion was self-referential**: it checked that only the returned span changed, which
+  any span passes, T-01's whole-line one included. It now names the field's raw text.
+- **The spec's T-03 one-liner was incomplete** (above).
+- **The continuation-line hole**: the open-field refusal looked at one line and the record spans several.
+- `tablecellstest` part 5 compared the three views with each other, which cannot fail once they are one
+  iterator; it now compares each with fixture values.
+
+| Sabotage | Result |
+|---|---|
+| No continuation refusal | 8+ FAIL (repros A and B, rows after a record, invalidation 1) |
+| `table_quote_invalidate` returns at once | 4 FAIL (edit above, text edit, undo, redo) |
+| No invalidation in `apply_snapshot` | 2 FAIL (undo, redo) |
+| Cap answers Known/not-in-quote | 2 FAIL (both rows past the cap open) |
+| No settle in save / close / switch | 4 / 2 / 1 FAIL |
+| Undo predicate without `!table_editing` | 3 FAIL (menu row, chord, key path) |
+| `table_view_reset` back to sort-then-filter | 7 FAIL (one pass on each of six paths; undo 2) |
+| `table_undo` does not re-derive | 5 FAIL |
+| Drop trailing bytes in `csv_field_value` | 2 FAIL (`tablecellstest` fixture) |
+| Base: `Quote_Seen` `"` → `Unquoted` | `test_csv_scan_property_carry` fails |
+
+`tablesorttest` is unchanged by it: 1 key 374 → 379 ms, 2 keys 559 → 561 ms (debug, 100k rows).
+
+### Owed
+
+- **T-05**: the column count is still sampled from 500 lines; wider later rows are not drawn or editable.
+- **`lex_delimited` still has its own quote handling** — a third encoding of the grammar, for colouring.
+- **Grid row grouping for multi-line records**: continuation rows refuse but still draw as rows, and
+  sort/filter treat each physical line as a row.
+- Records past 256 MiB cannot be edited in the grid at all; a background scan could lift that.
+- The idle autosave writes a session that lacks an open cell's text until the cell is committed.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
