@@ -10718,6 +10718,161 @@ deactivate, and the deleted-file decision above. **T9** delete the SEH shim, `So
 `safe_copy`, and amend CLAUDE.md's Buffer row and the "never lock the user's file" rule to
 Amendment 1's text.
 
+## 6do. Reopen by identity, sliced holds, stride hashes and the pin (2026-12-10, v0.105.0, branch `feat/block-read-pin`)
+
+The block-read spec's **T0, the T5 carry-overs (Amendment 2), T6 and T7**
+(`docs/superpowers/specs/2026-12-09-block-read-source-design.md`). **No user-visible behaviour
+changed for any real document** except two: a mapped document (16 MB or more) now gets its prefix
+verified against stride hashes on every growth, and every save's commit now retries a brief sharing
+error. Documents still map their file; the file source, the pin and `src_damaged` run only under the
+test switch `doc_source_threshold` until T8.
+
+### T0 — the baseline, before anything moved
+
+`bench/RESULTS.md`, section "Big-file baseline on the mapped storage (2026-12-09, block-read spec
+T0)", raw outputs in `bench/bigfileperf/2026-12-09-before/`. Main at `7321932`, `build.bat release
+tests`, three fixtures (4.5 GB log, 1 GB one-line, `bench/data/test_1024MB.txt`), warm ×3 and
+`--cold` ×3, medians with min–max; CPU load sampled before every run (2.4–8.9 %, never waited). The
+section ends with spec §7's thresholds turned into numbers per fixture — **T8 is judged against that
+table**. Two queries were added to `bigfileperf` that match nothing (`status=999`, `status=9\d\d`):
+the find bar's 100,000-match cap stopped `the` after 66.8 MB and `\d{4}-\d\d` after 9.8 MB of the
+generated logs, so those rows never measured a scan.
+
+### Reopen by identity and sliced holds (Amendment 2a, 2c)
+
+- **Every reopen is `OpenFileById`** with the volume + file ID recorded at open; the volume root is
+  opened (attributes only) as the hint for the call and closed before it returns. A file another
+  program **renames** stays readable; a deleted or replaced one (`move_over`, `replacefile_over`,
+  `delete`) cannot be reopened and the source goes `Changed`. A volume with no file ID is refused at
+  `file_source_open`.
+- **Sliced holds.** A held handle (index, pin) is closed once it has been open
+  `FILE_SOURCE_SLICE_MS` (50) and no read is in flight; the job's next read reopens it by ID, with
+  the identity check. Measured: a second process retrying `MoveFileExW` back to back landed after
+  **48 ms** of a job that had done 952 reads, and the job then saw `Changed` and stopped with no
+  byte of the new file. Control (slicing off): exit 5 for the whole 1.5 s budget.
+- **A sharing violation on reopen (32/33)** is retried (2/5/10 ms) and then refuses THAT read
+  without going hard; the next read tries again.
+- A failed `CreateEventW` is `Io_Error`, never a short read with `Ok`. `file_source_close` asserts
+  `users == 0 && holds == 0` (a test hook records instead). `markdown.odin` asks
+  `doc_is_file_backed`.
+- **`atomic_write_commit` retries** 10/20/40/80 ms on 32/5/1175/1176, around `ReplaceFileW` and
+  around the `MoveFileExW` fallback, separately. Fault injection in `savestreamtest`.
+  `longpathtest`: 20/20 green.
+
+### T6 — stride hashes
+
+`base.stride_hash` (64-bit, four lanes) and `base.Stride_Hashes` (one per 64 KB stride, published
+in order behind an atomic count). The index worker publishes one per stride on its first scan — for
+a file source into the source, for a **mapped document into `doc.shash`** (kept across the detach,
+dropped by a save).
+
+- **File source:** every cache fill and every whole stride of a stream read is compared with its
+  published hash; a mismatch is `Changed`. This is the one detector for a same-ID rewrite that keeps
+  the file at least as large, which size and mtime report as `Grown`.
+- **Mapped documents, today:** `doc_verify_prefix` checks every published stride (up to
+  `VERIFY_HASH_FULL_MAX`, 64 MB; 64 rotating samples above it) plus the absorbed bytes
+  `[L, old)` against `pt_read`, on top of the old head/tail/sample witness. **The T5 reviewer's
+  repro is closed:** an 18 MB mapped log rewritten in place with one byte changed between samples 4
+  and 5, plus an append, is now refused and reloaded (it was absorbed). The old byte never reached
+  the save even before, because the mapping is coherent with the writer — the wrong *decision* was
+  the bug; T8's cache would have made it a splice.
+- **Cost** (`bench/RESULTS.md`, "Index cost of the stride hashes"): index build medians −0.6 % to
+  +5.7 % warm, +1.8 % to +5.5 % cold on the three T0 fixtures; the one-line fixture's cold row
+  read +15.5 % against the T0 median but **+3.6 %** re-measured interleaved with the baseline exe
+  (cold disk reads moved between the two hours, not the hashing). Inside the 15 % budget, so the
+  hashes stay in the index scan. Verify at 17.2 MB (samples + 275 hashes + absorb): 47.8 ms best of
+  3 in a **debug** build (the hash is unoptimised there).
+- **Window left (spec D10):** a stride not yet hashed, changed in place, read before the index
+  reaches it.
+
+### T7 — the pin
+
+**The rule: a document with unsaved edits never depends on bytes another program can change.**
+`doc_pin_poll` runs once per frame for every tab (`main.odin`, after the fault reaction). A
+file-source document that becomes modified starts `file_source_pin_start`: a worker copies the
+original in 1 MB chunks — each a checked stream read, so the identity, the post-read stamp and the
+stride hashes all apply — into `spool-<pid>-<n>.tmp` under `%LOCALAPPDATA%\Newtpad\spool`
+(`NEWTPAD_SESSION_DIR\spool` in tests), `CREATE_NEW`, `TEMPORARY | DELETE_ON_CLOSE`, share-read
+only. Refused up front when the spool's volume has less than `len + 256 MB` free. When the copy
+completes, `pinned` flips atomically: every read is a positioned read of the spool and the
+original's handle is retired. Status: `Securing original… N%`; `[NOT SECURED …]` when refused.
+Leftover spools are swept at startup (a live one refuses the delete). `doc_close` joins the pin.
+
+A change the source sees before the pin completes — a pin that fails `Source_Changed`, or a read
+fault — makes a dirty document **`src_damaged`**: the source is frozen (cached blocks still served,
+nothing new ever), the status bar says `[ORIGINAL CHANGED ON DISK - parts of this document may be
+lost]`, and a save to the same path asks first (`commands.odin`, `save_checked`). A clean document
+reloads.
+
+### Tests and sabotages
+
+`srctest` (now ~25 s) and the new **`pintest`** (one argument, needs `NEWTPAD_SESSION_DIR`, ~4 s).
+pintest drives real documents through the frame loop's two steps while a second process changes
+the original: pinned then `move_over` / `create_always_same` / `delete` → the buffer is the edit
+plus the old file **byte for byte**, and Save As writes exactly that; a change during the pin or
+with the pin disabled → `src_damaged`, no byte of the new file; no space → refused, no spool; a
+clean document reloads; leftovers swept. `diskmergetest` gains the 18 MB between-samples repro and
+the verify-cost line. `tablesorttest`'s cost gate is now a **byte count** (see below).
+
+| Guard | Sabotage | FAIL lines (abridged) |
+|---|---|---|
+| commit retry | no retry | 5 rows, e.g. `replace: 32 x3, then it lands (… attempts replace 1 move 1 …)` |
+| retry only on sharing errors | retry any error | `a non-sharing error is not retried (… replace 5 move 5 …)` |
+| transient not hard | transient → hard | `…the source stays Io_Error, one transient refusal counted (+0)` |
+| lock never held across I/O | lock around the read | `…leaves the lock free (stalled true, lock free false)`; owner's read 77946 ms |
+| event failure | short read, Ok | `CreateEventW fails: … (0 bytes, Ok)` |
+| no-ID refusal | accept | `…file_source_open refuses (ok true)` |
+| close check | none | `…trips the check (users -1, holds -1)` |
+| slicing | `slice_ms = max` | `sliced: the rename-over landed (exit 5) after 1530 ms …` (+3) |
+| reopen by ID | reopen by path | `rename_away: the file still reads … (0 / 0 bytes, Changed)` |
+| stride check on read | none | `cached: rewritten in place … (64 bytes, Grown)` (+5, incl. the mid-copy pin) |
+| pin swap | never set `pinned` | `move_over after the pin (exit 5) …` (+7) |
+| space check | none | `one byte short of len + margin: refused (Running None) …` |
+| pinned retires the handle | keep it | `…the original's handle is retired (open true)` (+5) |
+| absorb hash verify | off | `the growth is refused as an append … (appended 100, …)` |
+| index publishes hashes | off | `…published every stride hash (0 of 275)`; pintest `create_always_same mid-pin … src_damaged false` (+3) |
+| dirty fault → damaged | → recovered | `…the document is src_damaged (false)` ×2 |
+| spool DELETE_ON_CLOSE | off | `…one spool while open, none after close (1, 1)` (+3) |
+| sweep | deletes nothing | `spool-* removed (false)` |
+| sort reads once | re-read per key | `…2 keys read the file once, like one key (823562909 bytes against 411783503)` |
+| pin starts on an edit | never | `move_over: the edit starts the pin (status "" …) … (pinned false …)` (+19; the Save As row then fails with `Source_Changed`, which is the save abort doing its job) |
+
+### What this batch got wrong
+
+- **`tablesorttest`'s ratio gate measured nothing.** It is not noise: at idle, best of 5, 2 keys
+  cost 1.79–1.85× one key against a 1.80× bound (the 1.47–1.52× in its comment were single runs
+  whose first build paid the warm-up). And the regression it claimed to catch — a pass per key —
+  measured 1.81–1.98×, inside the spread: the line read is a small share of a build dominated by
+  the comparator. Replaced with a counting `Source`: the 2-key build must read no more bytes than
+  the 1-key one (exact, load-proof); the time ratio is printed and WARNs at 0.95k. 20/20 green under
+  ~65 % CPU load. Side finding: the build reads ~4 KB per 26-byte row (411 MB for a 2.6 MB file),
+  `pt_line_end_cap`'s read-ahead — harmless in memory, worth a look before T8 puts a file source
+  under a sort.
+- Two of my own sabotages were wrong on the first try (one left the hook outside the lock, one
+  removed only one of the two slice-close sites) and passed; the table above is the corrected run.
+- `srctest` waits used `time.sleep(1 ms)` loop counts as timeouts; a sleep is a timer tick (~15 ms),
+  so "20,000 iterations" is five minutes, not twenty seconds. `dm_index_wait` waits by the clock.
+
+### Deviations and what the spec got wrong
+
+- **Slicing only helps a program that retries tightly.** The gap between slices is the reopen
+  (~0.1 ms per 50 ms). A back-to-back retry lands within one slice; a save that sleeps between
+  tries (our own 10/20/40/80 ms commit retry, most editors' none) almost never does. The spec's
+  "short retry budget" holds only for the tight retrier.
+- The pin starts while the index may still be running; a stride it copies before it is hashed is
+  window D10, same as any read.
+- `fsmutate` (outside the listed files) gained `move_over_retry <path> <ms>`.
+
+### Owed
+
+**T8** the swap, judged against §T0's threshold table with after-runs on a quiet machine, plus
+`extmutatetest` (a second process during a real index/search/pin, end to end), the save rebase after
+a commit (today a save over a not-yet-pinned source makes the next read reload the saved file), the
+search worker's hold, and `file_source_trim` on deactivate. **T9** delete the SEH shim,
+`Source.guarded` and `safe_copy`, and amend CLAUDE.md's Buffer row and the never-lock rule. The
+**"file is gone, N MB not available"** state for a clean tab whose file was deleted (today:
+recovered copy with gaps). **Hot exit over 128 MB** via a persisted spool.
+
 ## 6dp. Context menus act on a target, and the editor has one (2026-12-09, v0.104.0, branch `feat/context-menu`)
 
 Spec: `docs/superpowers/specs/2026-12-09-context-menu-design.md`. Tasks C1–C5 of it; C6–C9 are owed.
@@ -11958,7 +12113,12 @@ match. **Release exe:** 1,913,856 bytes.
     `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a
     second process through the merge: 06-01/06-03/06-06/06-09, §6dj), `srctest` (the block-read
     file source, not yet used by documents: its cache, no handle while idle, identity on every
-    open, hard/Frozen, holds, a worker beside the main thread; spawns `fsmutate`; ~7 s, §6dn)
+    open, hard/Frozen, holds, a worker beside the main thread; spawns `fsmutate`; ~7 s, §6dn;
+    since §6do also reopen by ID, sliced holds with a second process's rename-over landing during a
+    job, transient refusals, stride hashes and the pin at the source; ~25 s), `pintest` (the pin
+    through real documents under the test switch while a second process changes the original;
+    needs `NEWTPAD_SESSION_DIR`, the spool lives under it; ~4 s, §6do). `savestreamtest` also
+    fault-injects the save commit's retry (§6do).
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
     `newtpad <mode>; echo $LASTEXITCODE` is a real check. **Run `modeguardtest` in every sweep** — it
@@ -12011,6 +12171,8 @@ match. **Release exe:** 1,913,856 bytes.
     **how many failed** (a count, not a Win32 error) for `stamplockprobe [n]`, the **measurement**
     (exits 0, exempt) of how often the change poll fails another program's rename-over: old stat,
     a handle per stat, and the shipped `watch_poll`, 3000 renames each, ~10 s (§6dj's table).
+    A fourth, `move_over_retry <path> <ms>`, is `move_over` retried back to back for up to `ms`
+    (exit = the last error) — `srctest`/`pintest`'s rename-over between two slices (§6do).
   - Two are **falsifiers**, not regression tests — they measure a claim rather than guard a
     behaviour: `menuseam` (does resolving scroll twice in one frame diverge? yes, in every case
     where the dropdown does not fit) and `drawcount` (what does a frame actually cost? 26 rows,
