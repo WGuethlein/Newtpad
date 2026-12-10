@@ -11658,7 +11658,7 @@ Spec: `docs/superpowers/specs/2026-12-09-obsidian-parity-design.md`, batch 2. Re
 - hidden `%%comments%%`, including whole comment-only paragraphs
 - footnote references, numbered by first reference, with the definitions section below its rule
 
-Obsidian **does not strike through done tasks**; it only mutes them. The brief assumed otherwise. Newtpad keeps its strike, and the mute colour is batch 4's.
+Obsidian **strikes through done tasks and mutes them**: the reference dump shows `line-through` and `--text-muted` on a checked item. *(Corrected 2026-12-10: this line used to say Obsidian does not strike them, which the dump contradicts.)* Newtpad strikes and mutes them too; the mute colour is batch 4's.
 
 **The task toggle.** There are two routes, and both go through the `Md_Toggle_Task` command, so the write is one byte and one undo step:
 - **A click** on a preview checkbox. `md_preview_task_at` hit-tests with the same `md_pass` the draw runs; the dump's marker rectangle is the draw's expression, and a seam test compares the drawn ink against it.

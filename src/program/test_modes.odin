@@ -10611,7 +10611,7 @@ when NEWTPAD_TESTS {
 				d.table = true
 				g_md_task_click, g_md_task_done = 0, false
 				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
-				ck(&bad, bytes_of(d) == "- [ ] a\n", "refused in table view (command_mutates_doc)")
+				ck(&bad, bytes_of(d) == "- [ ] a\n", "refused in table view (md_task_toggle_dispatch's own guard; the command is not on command_mutates_doc)")
 				d.table = false
 			}
 			{
