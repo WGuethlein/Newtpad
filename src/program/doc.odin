@@ -1295,11 +1295,13 @@ status_bar_layout :: proc(
 	// 1.5s of one other cell; dropping it loses the save confirmation outright, on
 	// exactly the narrow window where the tab's asterisk is hardest to see.
 	//
-	// Both `Markdown` and `Tab 4` dispatch .Settings_Open: neither the language
-	// nor the tab width is a two-state toggle the way encoding and line endings
-	// are, so there is nothing honest for a click to cycle. §13 asks that every
-	// cell be clickable, and a cell that takes you to where the setting lives
-	// satisfies that without inventing a hidden cycle through forty languages.
+	// The language cell names the document's TYPE (doc_file_type: "Plain Text",
+	// "CSV", "Log" -- never an uppercased extension) and opens the type picker,
+	// which is §13's "the language opens the lexer list". The label changes only
+	// at a resolution event, never per keystroke, so it keeps §6db's fixed home.
+	// `Tab 4` dispatches .Settings_Open: the tab width is not a two-state toggle
+	// the way encoding and line endings are, so a click takes you to where the
+	// setting lives rather than inventing a hidden cycle.
 	Cand :: struct {
 		label:   string,
 		cmd:     Command_Id,
@@ -1334,7 +1336,7 @@ status_bar_layout :: proc(
 		cands[rn] = {app.notice, .None, 0, true, false}
 		rn += 1
 	}
-	cands[rn] = {FILE_TYPES[doc_file_type(doc)].name, .Settings_Open, 1, false, false}
+	cands[rn] = {FILE_TYPES[doc_file_type(doc)].name, .Set_File_Type, 1, false, false}
 	cands[rn + 1] = {enc_name(doc.enc), .Enc_UTF8 if doc.enc != .UTF8 else .Enc_UTF16LE, 2, false, false}
 	cands[rn + 2] = {base.line_ending_name(doc.eol), .Eol_CRLF if doc.eol == .LF else .Eol_LF, 3, false, false}
 	cands[rn + 3] = {fmt.tprintf("Tab %d", plat.text_tab_width(text)), .Settings_Open, 4, false, false}

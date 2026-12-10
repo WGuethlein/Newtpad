@@ -121,6 +121,13 @@ Menu :: struct {
 @(private = "file")
 has_doc :: proc(app: ^App) -> bool {return app_active(app) != nil}
 
+// A text document is in front: Settings and the font page have no file type.
+@(private = "file")
+has_text_doc :: proc(app: ^App) -> bool {
+	d := app_active(app)
+	return d != nil && d.kind == .Text
+}
+
 // Reload needs a file on disk to reload from; an untitled buffer has none.
 @(private = "file")
 has_file :: proc(app: ^App) -> bool {
@@ -441,6 +448,15 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 		return fmt.tprintf("%s (%d%%)", command_table[it.cmd].title, app.settings.zoom_pct)
 	case .Font_Open:
 		return fmt.tprintf("%s (tab width %d)", command_table[it.cmd].title, app.settings.tab_width)
+	case .Set_File_Type:
+		// "File Type: CSV…": the type the active file has, before you open the list.
+		// A colon, not parentheses: three type names carry their own -- "CSV
+		// (semicolon)" -- and "File Type (CSV (semicolon))…" read as a typo.
+		// dropdown_w sizes from this same procedure, so the longer label widens
+		// the dropdown and its hit rect together (menutest's seam check).
+		d := app_active(app)
+		if d == nil || d.kind != .Text {return ""}
+		return fmt.tprintf("File Type: %s…", FILE_TYPES[doc_file_type(d)].name)
 	}
 	#partial switch it.cmd {
 	case .Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines:
@@ -597,6 +613,7 @@ menus := []Menu {
 			{cmd = .Toggle_Wrap, checked = is_wrapped, enabled = has_doc},
 			{cmd = .Toggle_Table, checked = is_table, enabled = can_table},
 			{cmd = .Toggle_Preview, checked = is_md_view, enabled = can_md_view},
+			{cmd = .Set_File_Type, enabled = has_text_doc},
 			sep,
 			{cmd = .Filter_Open, checked = is_filtered, enabled = has_doc},
 			{cmd = .Find_Toggle_Regex, checked = is_regex, enabled = has_doc},
@@ -1152,7 +1169,9 @@ consume_click :: proc(win: ^plat.Window) {
 command_disabled_hint :: proc(cmd: Command_Id) -> string {
 	#partial switch cmd {
 	case .Toggle_Table:
-		return "CSV and TSV only"
+		// Actionable: the grid follows the file's TYPE, and the type is one menu
+		// row away when the guess (or the extension) is wrong.
+		return "delimited text only — File Type…"
 	case .Toggle_Preview:
 		return "Markdown files only"
 	case .Reopen_UTF8, .Reopen_UTF16LE, .Reopen_CP1252:

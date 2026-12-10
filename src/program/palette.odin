@@ -3,13 +3,16 @@
 //   (none) fuzzy-switch open tabs
 //   >      fuzzy-run a command from the command table
 //   :      go to a line number
-// Filter-as-you-type, Up/Down to move, Enter to run, Esc to close.
+// Filter-as-you-type, Up/Down to move, Enter to run, Esc to close. A fourth,
+// Pick, is opened by a command rather than a prefix (palette_open_pick): a list
+// of choices for one pinned document -- today, its file type.
 package main
 
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
 import "core:unicode/utf8"
+import base "src:base"
 import plat "src:platform"
 
 Palette_Mode :: enum {
@@ -17,6 +20,13 @@ Palette_Mode :: enum {
 	Commands,
 	Goto,
 	Help,
+	Pick, // a list of choices for one target (palette_open_pick); prefixes do not apply
+}
+
+// What a Pick-mode palette is choosing. None = the ordinary palette.
+Pick_Kind :: enum u8 {
+	None,
+	File_Type,
 }
 
 // `?` lists the prefixes. One reserved character is the cheapest way for a modal
@@ -35,7 +45,11 @@ Palette_Result :: struct {
 	used:  u32, // app.cmd_used at the time of the search; the tie-break
 	cmd:   Command_Id, // Commands mode
 	slot:  int, // Tabs mode
+	item:  int, // Pick mode: PICK_DETECT, else int(File_Type)
 }
+
+// The File Type picker's first row: forget the user's answer, look again.
+PICK_DETECT :: -1
 
 Palette :: struct {
 	active:   bool,
@@ -58,6 +72,15 @@ Palette :: struct {
 	// whatever the mouse was lying on. UI spec 6's "two selection colours, two
 	// states, two weights" is the same split, stated as appearance.
 	hover:    int,
+	// Pick mode. `pick_gen` pins the document the picker was opened FOR: the
+	// palette's command path runs against whatever is active at Enter, which
+	// is how a tab command ended up closing a tab nobody chose (audit U-04).
+	// palette_execute finds the target by generation and does nothing if it is
+	// gone. `pick_sniff` is the content verdict taken when it opened -- the
+	// evidence the Detect row shows.
+	pick:       Pick_Kind,
+	pick_gen:   u64,
+	pick_sniff: base.Sniff_Result,
 }
 
 // Case-insensitive subsequence match with fzf-style bonuses (consecutive run,
@@ -157,14 +180,80 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 
 palette_open :: proc(app: ^App) {
 	app.palette.active = true
+	app.palette.pick = .None
 	clear(&app.palette.query)
 	palette_recompute(app)
 }
 
+// Open the palette as a list of choices for the ACTIVE document. A no-op with no
+// text document in front -- there is nothing to choose a type for.
+palette_open_pick :: proc(app: ^App, kind: Pick_Kind) {
+	d := app_active(app)
+	if d == nil || d.kind != .Text || kind == .None {return}
+	p := &app.palette
+	p.active = true
+	p.pick = kind
+	p.pick_gen = d.gen
+	// The evidence for the Detect row: a fresh look, whatever the type's source.
+	// One bounded read (doc_type_sniff), once per opening, never per frame.
+	p.pick_sniff = doc_type_sniff(d)
+	clear(&p.query)
+	palette_recompute(app)
+	// With nothing typed, the cursor starts on the type the document HAS, so the
+	// list opens showing where you are and Enter changes nothing.
+	for r, i in p.results {
+		if r.item == int(d.file_type) {
+			p.selected = i
+			p.top = palette_resolve_top(0, i, len(p.results), PALETTE_MAX_ROWS)
+			break
+		}
+	}
+}
+
 palette_close :: proc(app: ^App) {
 	app.palette.active = false
+	app.palette.pick = .None
 	clear(&app.palette.query)
 	clear(&app.palette.results)
+}
+
+// The document a Pick palette was opened for, or nil if it has gone.
+palette_pick_target :: proc(app: ^App) -> ^Document {
+	for d in app.docs {
+		if d != nil && d.gen == app.palette.pick_gen {return d}
+	}
+	return nil
+}
+
+// The Detect row's evidence: what the content says, and how strongly.
+palette_pick_evidence :: proc(r: base.Sniff_Result) -> string {
+	t, ok := file_type_from_sniff(r)
+	if !ok {
+		if r.undecided {return "too little to tell"}
+		return "nothing recognised"
+	}
+	#partial switch r.kind {
+	case .Delimited:
+		return fmt.tprintf("%s · %d columns, %d of %d lines", FILE_TYPES[t].name, r.cols, r.hits, r.lines)
+	case .Log:
+		return fmt.tprintf("%s · %d of %d lines", FILE_TYPES[t].name, r.hits, r.lines)
+	}
+	return FILE_TYPES[t].name
+}
+
+// A File Type row's score: the better of its name and its extensions, so `yml`
+// finds YAML and `semi` finds CSV (semicolon).
+@(private = "file")
+pick_type_score :: proc(pat: string, t: File_Type) -> (best: int, ok: bool) {
+	best, ok = fuzzy_score(pat, FILE_TYPES[t].name)
+	for e in EXT_TYPES {
+		if e.type != t {continue}
+		ext := e.ext[1:] if len(e.ext) > 1 && e.ext[0] == '.' else e.ext
+		if s, eok := fuzzy_score(pat, ext); eok && (!ok || s > best) {
+			best, ok = s, true
+		}
+	}
+	return
 }
 
 palette_input_rune :: proc(app: ^App, r: rune) {
@@ -221,7 +310,11 @@ palette_recompute :: proc(app: ^App) {
 	q := string(p.query[:])
 	pat := q
 	p.mode = .Tabs
-	if len(q) > 0 && q[0] == '>' {
+	if p.pick != .None {
+		// A pick list owns the whole query: `>` or `:` typed here is text to match,
+		// not a way out into another mode with a different target.
+		p.mode = .Pick
+	} else if len(q) > 0 && q[0] == '>' {
 		p.mode = .Commands
 		pat = q[1:]
 	} else if len(q) > 0 && q[0] == ':' {
@@ -258,6 +351,24 @@ palette_recompute :: proc(app: ^App) {
 	// no list; Enter parses the number
 	case .Help:
 	// static text; nothing to match
+	case .Pick:
+		switch p.pick {
+		case .None:
+		case .File_Type:
+			// Detect first, then the types in table order. Sorted by score only
+			// when something is typed: with an empty query every score is 0, and
+			// the table's order (Plain Text, Log, the delimited family...) is the
+			// one to read.
+			if s, ok := fuzzy_score(pat, "Detect from content"); ok {
+				append(&p.results, Palette_Result{score = s, item = PICK_DETECT})
+			}
+			for t in File_Type {
+				if s, ok := pick_type_score(pat, t); ok {
+					append(&p.results, Palette_Result{score = s, item = int(t)})
+				}
+			}
+			if pat != "" {slice.stable_sort_by(p.results[:], by_score)}
+		}
 	}
 }
 
@@ -344,7 +455,7 @@ palette_layout :: proc(app: ^App, width, height: f32) -> Palette_Layout {
 		body_rows = 1
 	case .Help:
 		body_rows = f32(len(PALETTE_HELP))
-	case .Tabs, .Commands:
+	case .Tabs, .Commands, .Pick:
 	}
 	// The prefix legend is a dimmed FOOTER row, per the 7 mockup, not a caption
 	// inside the input. The mockup shows it while a query is being typed, so it is
@@ -359,7 +470,7 @@ palette_layout :: proc(app: ^App, width, height: f32) -> Palette_Layout {
 // query field and the Goto/Help bodies are not rows.
 palette_row_at :: proc(app: ^App, mx, my, width, height: f32) -> int {
 	p := &app.palette
-	if !p.active || (p.mode != .Tabs && p.mode != .Commands) {return -1}
+	if !p.active || (p.mode != .Tabs && p.mode != .Commands && p.mode != .Pick) {return -1}
 	l := palette_layout(app, width, height)
 	if mx < l.x0 || mx >= l.x0 + l.w {return -1}
 	top := l.y0 + l.qh
@@ -422,6 +533,8 @@ palette_total :: proc(app: ^App) -> int {
 		}
 	case .Tabs:
 		n = app_live_count(app)
+	case .Pick:
+		n = len(File_Type) + 1 // every type, plus Detect
 	case .Goto, .Help:
 	}
 	return n
@@ -488,6 +601,26 @@ palette_draw_match :: proc(gfx: ^plat.Gfx, text: ^plat.Text, label, query: strin
 @(private = "file")
 ascii_lower :: proc(c: u8) -> u8 {return c + 32 if c >= 'A' && c <= 'Z' else c}
 
+// What the input row shows before the query: the prompt glyph, and -- with
+// nothing typed -- a dimmed placeholder.
+//
+// The ordinary palette's prompt is `>`, the 7 mockup's. A PICK list gets no
+// glyph: `>` is this palette's own grammar for "commands", and showing it over a
+// list of file types promises a command search that typing does not do (`>` typed
+// there is matched as text). It gets a placeholder instead, naming what typing
+// does -- §7's "dimmed hint row when empty", for the one mode with no prefixes to
+// hint at.
+palette_prompt :: proc(p: ^Palette) -> (glyph, placeholder: string) {
+	if p.mode != .Pick {return ">", ""}
+	if len(p.query) > 0 {return "", ""}
+	switch p.pick {
+	case .File_Type:
+		return "", "Type to filter file types"
+	case .None:
+	}
+	return "", ""
+}
+
 palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Text, app: ^App, width, height: f32) {
 	p := &app.palette
 	l := palette_layout(app, width, height)
@@ -506,8 +639,16 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 	// field is for and which vanished the moment you typed; the legend is a footer
 	// row now, so it is there when you need it rather than only before you start.
 	cwq := plat.text_char_width(text, UI_PX)
-	plat.text_draw(gfx, text, ">", x0 + sx(12), y0 + sx(22), UI_PX, g_theme[.Accent])
-	plat.text_draw(gfx, text, string(p.query[:]), x0 + sx(12) + 2 * cwq, y0 + sx(22), UI_PX, g_theme[.Text_Primary])
+	glyph, placeholder := palette_prompt(p)
+	qx := x0 + sx(12)
+	if glyph != "" {
+		plat.text_draw(gfx, text, glyph, qx, y0 + sx(22), UI_PX, g_theme[.Accent])
+		qx += 2 * cwq
+	}
+	if placeholder != "" {
+		plat.text_draw(gfx, text, placeholder, qx, y0 + sx(22), UI_PX, g_theme[.Text_Muted])
+	}
+	plat.text_draw(gfx, text, string(p.query[:]), qx, y0 + sx(22), UI_PX, g_theme[.Text_Primary])
 	// The result count, in the input row. UI spec 7: "it is feedback on what was
 	// just typed and belongs next to the caret", not 700 pixels away in the
 	// status bar.
@@ -515,7 +656,7 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 	// "N of M", not a bare N -- the mockup reads `4 of 62`, and the denominator is
 	// what makes the numerator mean anything: 4 of 62 says the filter is working,
 	// 4 alone could be the whole product.
-	if len(p.query) > 0 && (p.mode == .Commands || p.mode == .Tabs) {
+	if len(p.query) > 0 && (p.mode == .Commands || p.mode == .Tabs || p.mode == .Pick) {
 		n := fmt.tprintf("%d of %d", len(p.results), palette_total(app))
 		cw := plat.text_char_width(text, UI_SMALL_PX)
 		col := g_theme[.Text_Muted] if len(p.results) > 0 else g_theme[.Danger]
@@ -533,7 +674,12 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 		fy := y0 + boxh - sx(9)
 		cwf := plat.text_char_width(text, UI_SMALL_PX)
 		q := string(p.query[:])
-		if p.mode != .Tabs && len(q) > 0 {
+		if p.mode == .Pick {
+			// No prefix grammar here: say what Enter does, and to which file.
+			name := "this file"
+			if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
+			plat.text_draw(gfx, text, fmt.tprintf("file type for %s · Enter sets it · Esc leaves it", name), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+		} else if p.mode != .Tabs && len(q) > 0 {
 			// The prefix in the accent, the argument in primary text, the hint
 			// dimmed -- the mockup's three colours, in its order.
 			pre := q[:1]
@@ -546,7 +692,7 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 				hint = "command · type to filter"
 			case .Help:
 				hint = "help"
-			case .Tabs:
+			case .Tabs, .Pick:
 			}
 			plat.text_draw(gfx, text, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent])
 			fx += f32(len(pre) + 1) * cwf
@@ -624,6 +770,28 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 			if chord := command_chord(r.cmd); chord != "" {
 				plat.text_draw(gfx, text, chord, chord_x + (chord_col - f32(len(chord)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
 			}
+		} else if p.mode == .Pick {
+			// The label, and one right-aligned muted column that marks the row:
+			// the Detect row carries the content's verdict and its evidence, the
+			// type the file has now says "current", and the type the content
+			// suggests says "detected". UI spec 7: no second colour.
+			label := "Detect from content" if r.item == PICK_DETECT else FILE_TYPES[File_Type(r.item)].name
+			palette_draw_match(gfx, text, label, string(p.query[:]), x0 + sx(16), ry + sx(17), fg)
+			mark := ""
+			target := palette_pick_target(app)
+			st, sok := file_type_from_sniff(p.pick_sniff)
+			if r.item == PICK_DETECT {
+				mark = palette_pick_evidence(p.pick_sniff)
+			} else if target != nil && File_Type(r.item) == target.file_type {
+				mark = "current"
+			} else if sok && File_Type(r.item) == st {
+				mark = "detected"
+			}
+			if mark != "" {
+				cw := plat.text_char_width(text, UI_SMALL_PX)
+				w := f32(utf8.rune_count_in_string(mark)) * cw
+				plat.text_draw(gfx, text, mark, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+			}
 		} else if r.slot >= 0 && r.slot < len(app.docs) && app.docs[r.slot] != nil {
 			plat.text_draw(gfx, text, doc_display_name(app.docs[r.slot]), x0 + sx(16), ry + sx(17), UI_PX, fg)
 		}
@@ -654,6 +822,25 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 		}
 	case .Help:
 	// Enter just dismisses the help list.
+	case .Pick:
+		if p.selected < len(p.results) {
+			item := p.results[p.selected].item
+			// The document it was opened FOR, never "whatever is active now".
+			d := palette_pick_target(app)
+			kind := p.pick
+			palette_close(app)
+			if d == nil {return}
+			switch kind {
+			case .None:
+			case .File_Type:
+				if item == PICK_DETECT {
+					doc_type_detect(d)
+				} else {
+					doc_type_set_user(d, File_Type(item))
+				}
+			}
+			return
+		}
 	}
 	palette_close(app)
 }

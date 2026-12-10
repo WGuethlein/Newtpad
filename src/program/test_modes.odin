@@ -12103,10 +12103,9 @@ when NEWTPAD_TESTS {
 		fmt.printfln("  %-4s %s -> %s%s", "ok" if ok else "FAIL", label, FILE_TYPES[t].name, "" if ok else fmt.tprintf("  [%s]", strings.join(why[:], "; ", context.temp_allocator)))
 	}
 
-	// The command the language cell runs. Settings until the File Type picker
-	// exists; the picker after.
+	// The command the language cell runs: the File Type picker.
 	@(private = "file")
-	FT_CELL_COMMAND :: Command_Id.Settings_Open
+	FT_CELL_COMMAND :: Command_Id.Set_File_Type
 
 	@(private = "file")
 	ft_seam_app :: proc(a: ^App, d: ^Document) {
@@ -17707,6 +17706,72 @@ when NEWTPAD_TESTS {
 				} else {
 					pm_chk(&bad, false, "menutest has an active document to hang a selection on")
 				}
+			}
+
+			// --- View > File Type… (spec 2026-12-09 §5) --------------------------
+			// A row in View's first group, enabled for a text document, whose label
+			// carries the live type, and the Table View hint points at it.
+			{
+				ft_chk :: proc(bad: ^int, ok: bool, label: string) {
+					if !ok {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+				}
+				fa: App
+				menu_init(&fa.menu)
+				defer app_destroy(&fa)
+				fb := make([]u8, 4);copy(fb, transmute([]u8)string("a,b\n"))
+				fd := new(Document);fd^ = doc_from_content(fb, "data.csv", .UTF8)
+				app_activate(&fa, app_add(&fa, fd))
+				row: Menu_Item
+				found := false
+				group := 0
+				for m in menus {
+					if m.title != "View" {continue}
+					for it in m.items {
+						if it.cmd == .None {group += 1;continue}
+						if it.cmd == .Set_File_Type {row, found = it, true;break}
+					}
+				}
+				ft_chk(&bad, found && group == 0, fmt.tprintf("View's first group has a File Type… row (found %v, group %d)", found, group))
+				ft_chk(&bad, found && item_enabled(&fa, row), "...enabled with a text document in front")
+				lbl := menu_item_label(&fa, row)
+				ft_chk(&bad, lbl == "File Type: CSV…", fmt.tprintf("...labelled with the live type (%q)", lbl))
+				// THE SEAM: the longest name lengthens the row, and the box the draw
+				// fills, the rect the hit-test accepts, and the row's own last label
+				// pixel must all move together. Asked at the row's far end, where a
+				// width computed from the bare command title would stop short.
+				doc_type_set(fd, .Csv_Semicolon, .User)
+				long := menu_item_label(&fa, row)
+				ft_chk(&bad, long == "File Type: CSV (semicolon)…", fmt.tprintf("a type name with its own parentheses reads cleanly (%q)", long))
+				vi := -1
+				for m, i in menus {if m.title == "View" {vi = i}}
+				menu_open_at(&fa, vi)
+				W, H := f32(1600), f32(1200)
+				dx, dy, dw, _ := menu_dropdown_rect(&t, &fa, W, H)
+				items := menu_items(&fa)
+				pad, gutter := sx(MENU_CONTENT_PAD_96), menu_gutter(items)
+				cw := plat.text_char_width(&t, UI_PX)
+				lw := f32(plat.text_cells(&t, transmute([]u8)long, 0)) * cw
+				ri := -1
+				ry := dy + sx(1)
+				for it, i in items {
+					if it.cmd == .Set_File_Type {ri = i;break}
+					ry += MENU_ITEM_H if it.cmd != .None || it.text != "" else MENU_ITEM_H * 0.4
+				}
+				ft_chk(&bad, dw >= 2 * pad + gutter + lw, fmt.tprintf("View's dropdown (%.0f) holds the long label (%.0f + %.0f of padding)", dw, lw, 2 * pad + gutter))
+				// View's other rows are wider today, so the box above would hold the
+				// label even if the sizing ignored it. Asked of the row alone, the
+				// width producer must have read the LIVE label, not the table's title.
+				if ri >= 0 {
+					solo := dropdown_w(&fa, &t, items[ri:ri + 1])
+					ft_chk(&bad, solo >= 2 * pad + menu_gutter(items[ri:ri + 1]) + lw, fmt.tprintf("dropdown_w sizes the row from its live label (%.0f for a %.0f label)", solo, lw))
+				}
+				last_px := dx + pad + gutter + lw - 1
+				got := menu_item_at(&t, &fa, last_px, ry + MENU_ITEM_H * 0.5, W, H)
+				ft_chk(&bad, ri >= 0 && got == ri, fmt.tprintf("the label's last pixel (x %.0f) hit-tests to its own row (%d, want %d)", last_px, got, ri))
+				ft_chk(&bad, menu_dropdown_hit(&t, &fa, last_px, ry + 2, W, H), "...and is inside the dropdown's box")
+				menu_close(&fa)
+				ft_chk(&bad, strings.contains(command_disabled_hint(.Toggle_Table), "File Type"), fmt.tprintf("Table View's disabled hint names the way out (%q)", command_disabled_hint(.Toggle_Table)))
 			}
 
 			// Non-zero exit, for the reason keytest grew one: a mode that only ever
@@ -34976,6 +35041,97 @@ when NEWTPAD_TESTS {
 				pf_chk(&bad, strings.contains(PALETTE_LEGEND, "go to line"), fmt.tprintf("the resting legend still lists the prefixes (%q)", PALETTE_LEGEND))
 			}
 
+			// --- the File Type picker (spec 2026-12-09 §5) ---------------------
+			//
+			// Pick mode: every type plus Detect; name AND extension matching; Enter
+			// sets the user's type on the document the picker was opened FOR; Esc
+			// changes nothing. The pinning is U-04's lesson: the palette's command
+			// path runs against whatever is active at Enter, and a pick list that
+			// inherited it would retype a tab nobody chose.
+			fmt.println("-- the File Type picker --")
+			if !require_scratch_session("palettetest") {
+				bad += 1 // Enter writes the per-file store; never into the real one
+			} else {
+				pk_chk :: proc(bad: ^int, cond: bool, msg: string) {
+					if !cond {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if cond else "FAIL", msg)
+				}
+				pk: App
+				pkw: plat.Window
+				pkt: plat.Text
+				menu_init(&pk.menu)
+				defer app_destroy(&pk)
+				pdir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+				pa_path := fmt.tprintf("%s\\pick-a.txt", pdir)
+				pb_path := fmt.tprintf("%s\\pick-b.txt", pdir)
+				csv := "id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n"
+				_ = os.write_entire_file(pa_path, transmute([]u8)csv)
+				_ = os.write_entire_file(pb_path, transmute([]u8)string("just words\n"))
+				app_open_path(&pk, pa_path)
+				da := app_active(&pk)
+				app_open_path(&pk, pb_path)
+				db := app_active(&pk)
+				app_activate(&pk, 0)
+				pk_chk(&bad, da != nil && db != nil && da.file_type == .Csv && db.file_type == .Plain, fmt.tprintf("fixtures: a sniffed CSV .txt and a plain one (%v, %v)", da.file_type if da != nil else File_Type.Plain, db.file_type if db != nil else File_Type.Plain))
+				command_dispatch(.Set_File_Type, {}, &pk, &pkw, &pkt, 10)
+				pp := &pk.palette
+				pk_chk(&bad, pp.active && pp.mode == .Pick && pp.pick == .File_Type, fmt.tprintf("File Type… opens the palette as a pick list (%v %v)", pp.mode, pp.pick))
+				pk_chk(&bad, len(pp.results) == len(File_Type) + 1 && pp.results[0].item == PICK_DETECT, fmt.tprintf("it lists Detect then every type (%d rows, want %d)", len(pp.results), len(File_Type) + 1))
+				pk_chk(&bad, pp.selected < len(pp.results) && pp.results[pp.selected].item == int(File_Type.Csv), "the cursor starts on the type the file has")
+				pk_chk(&bad, palette_pick_evidence(pp.pick_sniff) == "CSV · 3 columns, 6 of 6 lines", fmt.tprintf("the Detect row states the evidence (%q)", palette_pick_evidence(pp.pick_sniff)))
+				for r in ">semi" {palette_input_rune(&pk, r)}
+				pk_chk(&bad, pp.mode == .Pick, "a typed '>' is text to match, not a way into Commands")
+				clear(&pp.query);palette_recompute(&pk)
+				for r in "semi" {palette_input_rune(&pk, r)}
+				pk_chk(&bad, len(pp.results) > 0 && pp.results[0].item == int(File_Type.Csv_Semicolon), fmt.tprintf("'semi' puts CSV (semicolon) first (%v)", File_Type(pp.results[0].item) if len(pp.results) > 0 && pp.results[0].item >= 0 else File_Type.Plain))
+				clear(&pp.query);palette_recompute(&pk)
+				for r in "yml" {palette_input_rune(&pk, r)}
+				pk_chk(&bad, len(pp.results) > 0 && pp.results[0].item == int(File_Type.Yaml), "'yml' finds YAML through its extension")
+				// The input row: no `>` (that is the Commands prefix, and typing it here
+				// matches text), and a dimmed placeholder only while nothing is typed.
+				{
+					g, ph := palette_prompt(pp)
+					pk_chk(&bad, g == "" && ph == "", fmt.tprintf("with a query typed, the pick row shows neither prompt nor placeholder (%q, %q)", g, ph))
+					clear(&pp.query);palette_recompute(&pk)
+					g, ph = palette_prompt(pp)
+					pk_chk(&bad, g == "" && strings.contains(ph, "file type"), fmt.tprintf("empty, it shows no `>` and a placeholder naming what typing does (%q, %q)", g, ph))
+					saved := pp.mode
+					pp.mode = .Commands
+					g, _ = palette_prompt(pp)
+					pp.mode = saved
+					pk_chk(&bad, g == ">", fmt.tprintf("...while the ordinary palette keeps its `>` (%q)", g))
+				}
+				// Esc: nothing changes.
+				command_dispatch(.Palette_Close, {}, &pk, &pkw, &pkt, 10)
+				pk_chk(&bad, !pp.active && pp.pick == .None && da.file_type == .Csv && da.type_src == .Sniffed, fmt.tprintf("Esc closes it and changes nothing (%v/%v)", da.file_type, da.type_src))
+				// Enter on Plain Text, with ANOTHER tab brought to the front while the
+				// picker was open: the pick lands on the file it was opened for.
+				command_dispatch(.Set_File_Type, {}, &pk, &pkw, &pkt, 10)
+				for r in "plain" {palette_input_rune(&pk, r)}
+				app_activate(&pk, 1)
+				palette_execute(&pk, &pkw, &pkt, 10)
+				pk_chk(&bad, da.file_type == .Plain && da.type_src == .User, fmt.tprintf("Enter sets the user's type on the picker's file (%v/%v)", da.file_type, da.type_src))
+				pk_chk(&bad, db.type_src != .User, fmt.tprintf("...and not on the tab in front at Enter (%v)", db.type_src))
+				pk_chk(&bad, !command_needs_menu_target(.Set_File_Type) && command_in_palette(.Set_File_Type), "File Type… is a palette command with no menu target")
+				// Detect forgets it.
+				app_activate(&pk, 0)
+				command_dispatch(.Set_File_Type, {}, &pk, &pkw, &pkt, 10)
+				pp.selected = 0
+				palette_execute(&pk, &pkw, &pkt, 10)
+				pk_chk(&bad, da.file_type == .Csv && da.type_src == .Sniffed, fmt.tprintf("Detect from content looks again (%v/%v)", da.file_type, da.type_src))
+				// Ctrl+T and Ctrl+M on a type that closes their gate SAY so, and name
+				// the way out; they used to do nothing.
+				app_activate(&pk, 1)
+				delete(pk.notice);pk.notice = ""
+				command_dispatch(.Toggle_Table, {}, &pk, &pkw, &pkt, 10)
+				pk_chk(&bad, !db.table && strings.contains(pk.notice, "NO TABLE FOR PLAIN TEXT") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+T on Plain Text explains itself (%q)", pk.notice))
+				delete(pk.notice);pk.notice = ""
+				command_dispatch(.Toggle_Preview, {}, &pk, &pkw, &pkt, 10)
+				pk_chk(&bad, db.md_mode == .Off && strings.contains(pk.notice, "NO PREVIEW FOR PLAIN TEXT") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+M on Plain Text explains itself (%q)", pk.notice))
+				os.remove(pa_path)
+				os.remove(pb_path)
+			}
+
 			// Non-zero exit, for the reason keytest grew one: a mode that only ever
 			// prints its verdict is a mode whose verdict a sweep can miss.
 			mode_done("palettetest", bad)
@@ -38489,6 +38645,46 @@ when NEWTPAD_TESTS {
 						}
 					}
 					sb_chk(&bad, leaked == .None, fmt.tprintf("a dropped cell is not clickable where it used to be (x=%.0f dispatched %v)", leak_x, leaked))
+				}
+
+				// -- the language cell names the file TYPE (spec 2026-12-09 §5) -----
+				//
+				// It opens the type picker, and a longer name moves only itself and
+				// what sits left of it: Encoding, the line ending and Tab keep their
+				// boxes EXACTLY (an equality, as §6db asserted for the caret cells).
+				{
+					find_cell :: proc(L: Status_Bar, label: string) -> int {
+						for c, i in L.cells {if c.label == label {return i}}
+						return -1
+					}
+					p0 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					li := find_cell(p0, "Plain Text")
+					sb_chk(&bad, li >= 0 && Command_Id(p0.cells[li].tag) == .Set_File_Type, fmt.tprintf("a .txt of prose reads \"Plain Text\" and the cell opens File Type… (%d)", li))
+					before := make([dynamic]ui.Button, context.temp_allocator)
+					if li >= 0 {for c in p0.cells[li + 1:] {append(&before, c)}}
+					prev_t, prev_src := sd.file_type, sd.type_src
+					doc_type_set_user(&sd, .Csv_Semicolon)
+					p1 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					l1 := find_cell(p1, "CSV (semicolon)")
+					same := l1 >= 0 && len(p1.cells) - l1 - 1 == len(before) && len(before) >= 3
+					if same {
+						for c, k in p1.cells[l1 + 1:] {
+							b := before[k]
+							if c.x != b.x || c.w != b.w || c.tx != b.tx || c.label != b.label {same = false}
+						}
+					}
+					sb_chk(&bad, same, fmt.tprintf("\"Plain Text\" -> \"CSV (semicolon)\" leaves the %d cells right of it exactly where they were", len(before)))
+					doc_type_set(&sd, prev_t, prev_src)
+
+					// Typing never re-resolves: a sniffed CSV stays "CSV" while its text
+					// stops looking like one.
+					csvb := transmute([]u8)strings.clone("id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n")
+					cd := doc_from_content(csvb, "sniffed.txt", .UTF8)
+					defer doc_close(&cd)
+					cd.cursor, cd.anchor = 0, cd.pt.length
+					doc_insert_text(&cd, transmute([]u8)string("Dear diary, today was long.\n"))
+					p2 := status_bar_layout(&a, &cd, &mt, W, H, cw, &buf)
+					sb_chk(&bad, find_cell(p2, "CSV") >= 0, "typing prose over a sniffed CSV leaves the cell reading \"CSV\"")
 				}
 				return bad
 			}

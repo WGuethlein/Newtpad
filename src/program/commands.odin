@@ -69,6 +69,9 @@ Command_Id :: enum u8 {
 	Toggle_Wrap,
 	Toggle_Table,
 	Toggle_Preview,
+	// Opens the palette's type picker for the active document. The status bar's
+	// language cell runs it too.
+	Set_File_Type,
 	Bookmark_Toggle,
 	// ONE cycle command, not a next/prev pair: Binding is (key, ctrl, alt, ctx)
 	// and shift is not part of a chord (see Binding's own comment and the
@@ -266,6 +269,7 @@ command_table := [Command_Id]Command {
 	.Toggle_Wrap              = {"Word Wrap", "View"},
 	.Toggle_Table             = {"Table View (CSV/TSV)", "View"},
 	.Toggle_Preview           = {"Markdown Preview / Split", "View"},
+	.Set_File_Type            = {"File Type…", "View"},
 	.Bookmark_Toggle          = {"Toggle Bookmark on This Line", "Cursor"},
 	.Bookmark_Cycle           = {"Go to Next Bookmark (Shift: Previous)", "Cursor"},
 	// The titles carry the two things a user would otherwise have to discover by
@@ -1765,6 +1769,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// and reopens itself in that mode.
 		palette_open(app)
 		palette_input_rune(app, ':')
+	case .Set_File_Type:
+		// The type picker, for THE ACTIVE DOCUMENT -- pinned by generation when
+		// it opens, so the pick cannot land on another tab (audit U-04's shape).
+		palette_open_pick(app, .File_Type)
 	case .Open_Link:
 		// The keyboard route to what Ctrl+click does, so links are not a mouse-only
 		// feature and the action shows up in the palette by name. Scans only the
@@ -2056,6 +2064,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				app.settings.table_default = doc.table
 				settings_save(app.settings)
 			}
+		} else if doc.kind == .Text {
+			// Ctrl+T on a file whose type has no delimiter used to do nothing at
+			// all: the menu row says why it is disabled, but a chord has no row.
+			// The type is the gate, so the notice names it and the way to change it.
+			app_note(app, fmt.tprintf("[NO TABLE FOR %s - set View > File Type… to CSV or TSV]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
 		}
 	// The header menu's six rows (menu.odin's table_header_menu_items), all
 	// aimed at app.menu.ctx_col -- the column the menu was opened on. Guarded
@@ -2211,6 +2224,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				app.settings.md_default = doc.md_mode
 				settings_save(app.settings)
 			}
+		} else if doc.kind == .Text {
+			// The same silence as Ctrl+T's, on Ctrl+M: say which type closed the gate.
+			app_note(app, fmt.tprintf("[NO PREVIEW FOR %s - set View > File Type… to Markdown]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
 		}
 
 	// --- command palette ---
