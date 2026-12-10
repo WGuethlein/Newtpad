@@ -21,8 +21,11 @@ extensions = [".examplelog"]   # claim an extension -- even a built-in one, like
 
 [detect]
 # Or recognise the content: at least 3 of the first 8 lines look like this.
-sample_line = '^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d'
-min_matches = 3
+# Commented out because every timestamped log would match it, and a .log or a
+# log-shaped .txt is re-typed by YOUR definitions' [detect] -- say something
+# only your own files say before you turn it on.
+# sample_line = '^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d'
+# min_matches = 3
 
 [syntax]
 numbers = false

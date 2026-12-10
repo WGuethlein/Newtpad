@@ -74,10 +74,25 @@ following keys wins.
 
 | Key | Meaning |
 |---|---|
-| `shebang` | Interpreter names, for example `["python", "python3"]`. Matches `#!/usr/bin/python3`, and also `#!/usr/bin/env python3` (including `env -S`). |
-| `first_line` | A pattern that the first line must match. |
+| `shebang` | Interpreter names, for example `["python", "python3"]`. Matches `#!/usr/bin/python3`, and also `#!/usr/bin/env python3` (including `env -S`). Only the interpreter counts: `#!/bin/sh` followed by `exec python3` is not Python. |
+| `first_line` | A pattern that the first non-blank line must match. |
 | `sample_line` | A pattern. The file matches if at least `min_matches` of its first 8 non-blank lines match it. |
 | `min_matches` | 1–8, and requires `sample_line`. Defaults to 1. |
+| `confirm_line` | A second signal. When it is set, a `first_line` or `sample_line` hit counts only if some **other** line among the first 32 non-blank lines also matches it. The built-in Diff uses it so that a note beginning `--- ` is not a diff: a diff also has a `+++ ` line or an `@@` hunk header. Requires `first_line` or `sample_line`. |
+
+Two rules keep detection cheap and unsurprising:
+
+- **One budget for all definitions.** Every definition asked about one file
+  shares 65,536 pattern steps. A file is never looked at more slowly because
+  more definitions are installed; the worst case measured, 32 pathological
+  definitions ahead of every built-in over a 64 KB head, is 0.08 ms. Once
+  the budget is spent, the definitions still waiting answer no.
+- **A log stays a log.** A `.log` file, or a `.txt` file whose content is a
+  log, is re-typed only by a definition **you** wrote. The built-in IIS Log,
+  Access Log and Syslog are chosen from Set File Type: beside the built-in
+  Log type they lack its level and number colours, and their colours
+  outrank `rules.txt`. Detection never runs again on an append once a file's
+  type is decided.
 
 ### `[syntax]`: the basic scanner
 

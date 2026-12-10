@@ -12,7 +12,9 @@ filenames = ["Dockerfile", "Containerfile", "dockerfile"]
 fence = ["dockerfile", "docker", "containerfile"]
 
 [detect]
-first_line = '^(FROM|ARG|#\s*syntax=)'
+first_line = '^(FROM\s+\S|ARG\s+\w|#\s*syntax=)'
+# A second instruction on another line: `FROM the desk of Ann` is a letter.
+confirm_line = '^(FROM|RUN|COPY|ADD|CMD|ENTRYPOINT|WORKDIR|ENV|EXPOSE|LABEL|USER|VOLUME|ARG|SHELL|HEALTHCHECK|STOPSIGNAL|ONBUILD)\s+\S'
 
 [syntax]
 line_comment = ["#"]

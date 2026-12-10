@@ -358,11 +358,14 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 	t, strength := file_type_for_path(doc.path)
 	if doc.path != "" && strength == .Known {
 		// A log FORMAT is a kind of log: `.log` names the family, and a
-		// definition's [detect] (IIS, access log, syslog, or the user's own) may
-		// say which member. A refinement, not a guess about the family, so it is
-		// recorded as Sniffed and never changes a view (logs have none).
+		// definition the USER wrote may say which member. A refinement, not a
+		// guess about the family, so it is recorded as Sniffed and never changes
+		// a view (logs have none). The built-in formats (IIS, access log, syslog)
+		// are NOT asked: side by side with the Log lexer they lost its level and
+		// number colours and outranked rules.txt (review round 2, HANDOFF §6dq),
+		// so they are a Set File Type choice, never a silent re-type.
 		if t == .Log && why != .Appended {
-			if lt, lok := langs_detect(doc); lok {
+			if lt, lok := langs_detect(doc, user_only = true); lok {
 				doc_type_set(doc, lt, .Sniffed)
 				return
 			}
@@ -381,8 +384,10 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 	doc.type_sniff = r
 	st, decided := file_type_from_sniff(r)
 	// A definition's [detect] outranks the built-in sniffers (spec §1.3.8 step 5):
-	// a user who wrote a log format for their `.txt` logs means it.
-	if lt, lok := langs_detect(doc); lok {st, decided = lt, true}
+	// a user who wrote a log format for their `.txt` logs means it. A content
+	// that is already a Log is refined only by the user's definitions, as `.log`
+	// is above.
+	if lt, lok := langs_detect(doc, user_only = decided && st == .Log); lok {st, decided = lt, true}
 	unattended := why == .Reload || why == .Appended || why == .Path_Changed || why == .Langs_Changed
 	if !decided {st = .Plain}
 	if unattended && prev_src == .Sniffed {

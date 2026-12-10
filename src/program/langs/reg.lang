@@ -8,7 +8,9 @@ extensions = [".reg"]
 fence = ["reg", "registry"]
 
 [detect]
-first_line = '^(Windows Registry Editor Version|REGEDIT4)'
+first_line = '^(Windows Registry Editor Version \d|REGEDIT4)'
+# ...and a key below it, so a note that starts by naming the header is a note.
+confirm_line = '^\[-?HK'
 
 [syntax]
 line_comment = [";"]

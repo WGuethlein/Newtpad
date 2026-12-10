@@ -8,7 +8,10 @@ extensions = [".diff", ".patch", ".rej"]
 fence = ["diff", "patch"]
 
 [detect]
+# A `--- ` line alone is an ordinary note's underline; a diff also has a `+++ `
+# line or an `@@` hunk header among its first lines.
 first_line = '^(diff --git |--- |Index: |From \h{40} )'
+confirm_line = '^(\+\+\+ |@@ -\d)'
 
 [syntax]
 numbers = false

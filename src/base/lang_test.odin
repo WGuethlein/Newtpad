@@ -5,6 +5,12 @@ import "core:math/rand"
 import "core:strings"
 import "core:testing"
 
+@(private = "file")
+detect_once :: proc(d: ^Lang_Def, s: []u8) -> bool {
+	n := 0
+	return lang_detect(d, s, &n)
+}
+
 // The role list the tests parse against: the program's real list is longer and
 // in a different order, which is the point -- nothing here may depend on an index.
 @(private = "file")
@@ -483,8 +489,8 @@ test_lang_matches_levels_eol :: proc(t: ^testing.T) {
 	// Detect: 3 of the first 8 non-blank lines.
 	yes := "2026-12-09 14:03:22 INFO a\n\n2026-12-09 14:03:23 INFO b\n2026-12-09 14:03:24 WARN c\n"
 	no := "2026-12-09 14:03:22 INFO a\nhello\n"
-	testing.expect(t, lang_detect(&d, transmute([]u8)string(yes)))
-	testing.expect(t, !lang_detect(&d, transmute([]u8)string(no)))
+	testing.expect(t, detect_once(&d, transmute([]u8)string(yes)))
+	testing.expect(t, !detect_once(&d, transmute([]u8)string(no)))
 }
 
 @(test)
@@ -530,11 +536,51 @@ test_lang_detect_shebang_first_line :: proc(t: ^testing.T) {
 	d, ok := parse_ok(t, HEAD + "[detect]\nshebang = [\"python3\", \"python\"]\nfirst_line = '^<\\?php'\n")
 	if !ok {return}
 	defer lang_destroy(&d)
-	testing.expect(t, lang_detect(&d, transmute([]u8)string("#!/usr/bin/env python3\nprint(1)\n")))
-	testing.expect(t, lang_detect(&d, transmute([]u8)string("#!/usr/bin/python\n")))
-	testing.expect(t, !lang_detect(&d, transmute([]u8)string("#!/bin/sh\n")))
-	testing.expect(t, lang_detect(&d, transmute([]u8)string("\n\n<?php echo 1;\n")))
-	testing.expect(t, !lang_detect(&d, transmute([]u8)string("x <?php\n")))
+	testing.expect(t, detect_once(&d, transmute([]u8)string("#!/usr/bin/env python3\nprint(1)\n")))
+	testing.expect(t, detect_once(&d, transmute([]u8)string("#!/usr/bin/python\n")))
+	testing.expect(t, !detect_once(&d, transmute([]u8)string("#!/bin/sh\n")))
+	testing.expect(t, detect_once(&d, transmute([]u8)string("\n\n<?php echo 1;\n")))
+	testing.expect(t, !detect_once(&d, transmute([]u8)string("x <?php\n")))
+}
+
+@(test)
+test_lang_detect_confirm_line :: proc(t: ^testing.T) {
+	d, ok := parse_ok(t, HEAD + "[detect]\nfirst_line = '^--- '\nconfirm_line = '^(\\+\\+\\+ |@@ )'\n")
+	if !ok {return}
+	defer lang_destroy(&d)
+	testing.expect(t, detect_once(&d, transmute([]u8)string("--- a/x\n+++ b/x\n@@ -1 +1 @@\n")), "first line and a second signal")
+	testing.expect(t, !detect_once(&d, transmute([]u8)string("--- notes\nbuy milk\n")), "the first line alone is not enough")
+	testing.expect(t, !detect_once(&d, transmute([]u8)string("+++ \n")), "the second signal alone is not enough")
+	// The confirm must be ANOTHER line: a pattern both lines share does not confirm itself.
+	e, eok := parse_ok(t, HEAD + "[detect]\nfirst_line = '^FROM '\nconfirm_line = '^(FROM|RUN) '\n")
+	if !eok {return}
+	defer lang_destroy(&e)
+	testing.expect(t, !detect_once(&e, transmute([]u8)string("FROM the desk of Ann\nhello\n")))
+	testing.expect(t, detect_once(&e, transmute([]u8)string("FROM alpine\nRUN true\n")))
+	x, errs, _, xok := lang_parse(HEAD + "[detect]\nconfirm_line = 'x'\n", T_ROLES)
+	if xok {lang_destroy(&x)}
+	testing.expect(t, !xok && len(errs) == 1, "confirm_line alone is an error")
+}
+
+@(test)
+test_lang_detect_shared_budget :: proc(t: ^testing.T) {
+	// One counter across definitions: once a pathological one spends it, the
+	// next answers no instead of spending its own LANG_DETECT_STEPS.
+	bad, ok := parse_ok(t, HEAD + "[detect]\nsample_line = 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b'\nmin_matches = 8\n")
+	if !ok {return}
+	defer lang_destroy(&bad)
+	good, gok := parse_ok(t, HEAD + "[detect]\nfirst_line = '^a'\n")
+	if !gok {return}
+	defer lang_destroy(&good)
+	b := strings.builder_make(context.temp_allocator)
+	for _ in 0 ..< 8 {strings.write_string(&b, strings.repeat("a", 4000, context.temp_allocator));strings.write_byte(&b, '\n')}
+	s := transmute([]u8)strings.to_string(b)
+	n := 0
+	testing.expect(t, !lang_detect(&bad, s, &n))
+	testing.expectf(t, n >= LANG_DETECT_STEPS && n <= LANG_DETECT_STEPS + 64, "the first spends the shared budget (%d)", n)
+	testing.expect(t, !lang_detect(&good, s, &n), "...and the next gets none of its own")
+	m := 0
+	testing.expect(t, lang_detect(&good, s, &m), "with a fresh counter it matches")
 }
 
 // Random definitions crossed with random lines: never a crash, a bad token, a

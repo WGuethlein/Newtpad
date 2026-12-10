@@ -5,11 +5,14 @@ id = "syslog"
 name = "Syslog"
 
 [files]
-filenames = ["syslog", "messages", "auth.log", "kern.log", "daemon.log"]
+# Not auth.log, kern.log or daemon.log: a .log file is the built-in Log type,
+# whose level and number colours this definition lacks -- Set File Type picks it.
+filenames = ["syslog", "messages"]
 fence = ["syslog"]
 
 [detect]
-sample_line = '^(<\d+>)?\u\l\l [ \d]\d \d\d:\d\d:\d\d \S+ [\w./-]+(\[\d+\])?:'
+# A month name, not any capitalised three-letter word: `Mon 14 09:00:00` is a diary.
+sample_line = '^(<\d+>)?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d\d:\d\d:\d\d \S+ [\w./-]+(\[\d+\])?:'
 min_matches = 2
 
 [syntax]

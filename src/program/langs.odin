@@ -253,19 +253,29 @@ langs_fence_lexer :: proc(tag: string) -> Lexer_Proc {
 	return nil
 }
 
+// How many times langs_detect has looked at a document (for filetypeseamtest:
+// an append to a decided document must cost none).
+langs_detect_calls: int
+
 // [detect] over a document's head: the first definition (user first, then
 // built-in, each in slot order) whose shebang / first_line / sample_line holds.
-langs_detect :: proc(doc: ^Document) -> (File_Type, bool) {
+// ONE step budget (base.LANG_DETECT_STEPS) is shared by every definition asked,
+// so the cost of a resolve does not grow with the number of definitions loaded.
+// `user_only` skips the built-ins: a log is refined only by a definition the
+// user wrote (doc_type_resolve).
+langs_detect :: proc(doc: ^Document, user_only := false) -> (File_Type, bool) {
 	langs_ensure()
+	langs_detect_calls += 1
 	n := min(base.SNIFF_TYPE_BYTES, doc.pt.length)
 	if n == 0 {return .Plain, false}
 	buf := make([]u8, n, context.temp_allocator)
 	got := base.pt_read(&doc.pt, 0, buf)
-	for pass in 0 ..< 2 {
+	steps := 0
+	for pass in 0 ..< (1 if user_only else 2) {
 		for k in 0 ..< LANG_SLOTS {
 			s := &g_langs[k]
 			if !s.loaded || s.user != (pass == 0) {continue}
-			if base.lang_detect(&s.def, buf[:got]) {return s.type, true}
+			if base.lang_detect(&s.def, buf[:got], &steps) {return s.type, true}
 		}
 	}
 	return .Plain, false

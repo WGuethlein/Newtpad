@@ -14387,6 +14387,68 @@ when NEWTPAD_TESTS {
 			}
 			li_chk(bad, got == c.want, fmt.tprintf("%-18s -> %-16s want %s", c.file, FILE_TYPES[got].name, FILE_TYPES[c.want].name))
 		}
+		ft_seam_detect_fixtures(bad, cdir)
+	}
+
+	// The definitions' [detect] rules against the ordinary files they must NOT
+	// claim (review round 2: diff.lang took every note that began `--- `), and
+	// the files they must. `exact` false means "anything but `want`".
+	@(private = "file")
+	ft_seam_detect_fixtures :: proc(bad: ^int, cdir: string) {
+		fmt.println("-- [detect]: one negative per built-in rule, and the diffs it must still find --")
+		Fx :: struct {
+			file, text: string,
+			want:       File_Type,
+			exact:      bool,
+		}
+		fx := [?]Fx {
+			// diff.lang: a second signal (+++ or @@) is required.
+			{"unified.txt", "--- a/x.c\n+++ b/x.c\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n", .Diff, true},
+			{"gitdiff.txt", "diff --git a/x b/x\nindex 83db48f..bf269f4 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", .Diff, true},
+			{"svndiff.txt", "Index: x.c\n===================================================================\n--- x.c\t(revision 1)\n+++ x.c\t(working copy)\n@@ -1 +1 @@\n-a\n+b\n", .Diff, true},
+			{"dashes.txt", "--- Meeting notes ---\nBring the slides.\nAsk about the budget.\n", .Diff, false},
+			{"frontmatter.txt", "---\ntitle: Notes\ntags: [a, b]\n---\nBody text here.\n", .Diff, false},
+			// syslog.lang: a month name, not any capitalised three-letter word.
+			{"diary.txt", "Mon 14 09:00:00 standup Sam: notes\nTue 15 10:00:00 dentist Ann: bring card\nWed 16 11:00:00 lunch Bob: pizza\n", .Syslog, false},
+			// access-log.lang: the client is an address.
+			{"chat.txt", "Me - - [09/Dec/2026:14:03:22 +0000] \"said hi\"\nYou - - [09/Dec/2026:14:03:23 +0000] \"hello\"\nMe - - [09/Dec/2026:14:03:24 +0000] \"bye\"\n", .Access_Log, false},
+			// iis-log.lang: a second directive.
+			{"changelog.txt", "#Version: 1.0\nFirst release.\nFixed the thing.\n", .Iis_Log, false},
+			// reg.lang: a key below the header.
+			{"regnote.txt", "REGEDIT4 is the old header for .reg files\nUse the new one instead.\n", .Registry, false},
+			// dockerfile.lang: a second instruction.
+			{"letter.txt", "FROM the desk of Ann\nRe: lunch on Friday\nSee you there.\n", .Dockerfile, false},
+			// Shebangs: the interpreter, never a word further along.
+			{"py-launcher.txt", "#!/bin/sh\nexec python3 \"$0\" \"$@\"\n", .Python, false},
+			{"rb-launcher.txt", "#!/bin/bash\nruby x.rb\n", .Ruby, false},
+			{"lua-launcher.txt", "#!/usr/bin/env bash\nlua x.lua\n", .Lua, false},
+			{"kt-launcher.txt", "#!/bin/sh\nkotlinc x.kt -include-runtime\n", .Kotlin, false},
+			{"swift-launcher.txt", "#!/bin/sh\nswift run\n", .Swift, false},
+			{"php-note.txt", "Notes on <?php tags\n<?php echo 1;\n", .Php, false},
+			// Logs stay Log: the built-in formats are a Set File Type choice (4c).
+			{"w3c.log", "#Software: Microsoft Internet Information Services 10.0\n#Version: 1.0\n#Fields: date time s-ip cs-method\n2026-12-09 14:03:22 10.0.0.5 GET\n", .Log, true},
+			{"auth.log", "Dec  9 14:03:22 web01 sshd[4121]: Failed password for root\nDec  9 14:03:25 web01 sshd[4121]: error: too many\n", .Log, true},
+			{"access.log", "203.0.113.9 - - [09/Dec/2026:14:03:22 +0000] \"GET / HTTP/1.1\" 200 5\n203.0.113.9 - - [09/Dec/2026:14:03:23 +0000] \"GET /x HTTP/1.1\" 404 5\n", .Log, true},
+		}
+		for c in fx {
+			p := fmt.tprintf("%s\\%s", cdir, c.file)
+			if werr := os.write_entire_file(p, transmute([]u8)c.text); werr != nil {
+				li_chk(bad, false, fmt.tprintf("write %s", p))
+				continue
+			}
+			d, ok := doc_open(p)
+			if !ok {
+				li_chk(bad, false, fmt.tprintf("open %s", p))
+				continue
+			}
+			got := d.file_type
+			doc_close(&d)
+			if c.exact {
+				li_chk(bad, got == c.want, fmt.tprintf("%-18s -> %-12s want %s", c.file, FILE_TYPES[got].name, FILE_TYPES[c.want].name))
+			} else {
+				li_chk(bad, got != c.want, fmt.tprintf("%-18s -> %-12s (must not be %s)", c.file, FILE_TYPES[got].name, FILE_TYPES[c.want].name))
+			}
+		}
 	}
 
 	// --- the events: when the type may change, and when it must not ---
@@ -14464,6 +14526,26 @@ when NEWTPAD_TESTS {
 				li_chk(bad, was == .Csv && d.pt.length == len(CSV6) + strings.builder_len(logs) && d.file_type == .Csv && d.type_src == .Sniffed, fmt.tprintf("a .txt already judged CSV stays CSV across an append that looks like a log (%v -> %v/%v)", was, d.file_type, d.type_src))
 			} else {li_chk(bad, false, "open decided.txt")}
 			ft_seam_drop(d)
+		}
+		{ // a decided type runs no [detect] on an append: N appends, 0 passes
+			// Both shapes: a `.log` (the extension decides) and a sniffed `.txt`
+			// log. The open must count (or the counter proves nothing); the
+			// twenty appends after it must not.
+			for name in ([?]string{"tail.log", "tail.txt"}) {
+				p := fmt.tprintf("%s\\%s", dir, name)
+				before := langs_detect_calls
+				d := ft_seam_open(p, LOG6)
+				if d == nil {li_chk(bad, false, fmt.tprintf("open %s", name));continue}
+				opened := langs_detect_calls - before
+				at := langs_detect_calls
+				N :: 20
+				for i in 0 ..< N {
+					ft_append(p, fmt.tprintf("2026-12-09 11:%02d:00 INFO appended %d\n", i, i))
+					ft_take(d)
+				}
+				li_chk(bad, opened >= 1 && langs_detect_calls == at && d.file_type == .Log && d.pt.length > len(LOG6), fmt.tprintf("%s: the open ran [detect] (%d), %d appends ran it %d times (%v)", name, opened, N, langs_detect_calls - at, d.file_type))
+				ft_seam_drop(d)
+			}
 		}
 		{ // a sniffed CSV in the GRID survives a rewrite caught mid-write
 			// Reproduced live (review round 1): sales.txt in the grid; an editor
@@ -15159,6 +15241,37 @@ when NEWTPAD_TESTS {
 			src := "format = 1\nid = \"w4\"\nname = \"W4\"\n[syntax]\nnumbers = true\n[[keywords]]\nrole = \"Syn_Keyword\"\nwords = [\"a\", \"b\"]\n[[keywords]]\nrole = \"Syn_Keyword\"\ncase = \"insensitive\"\nwords = [\"c\"]\n"
 			line := strings.repeat("a 1 ", RENDER_LINE_CAP / 4, context.temp_allocator)
 			frame_shape(&bad, "a keyword and a number every two bytes", src, line, gate)
+		}
+		{
+			// [detect] for one document: 32 pathological definitions ahead of every
+			// built-in, over a 64 KB head of near misses, all sharing ONE budget as
+			// langs_detect does. Without the sharing this is 32 x LANG_DETECT_STEPS.
+			N :: 32
+			defs: [N]base.Lang_Def
+			n := 0
+			for k in 0 ..< N {
+				src := strings.concatenate({fmt.tprintf("format = 1\nid = \"d%d\"\nname = \"D%d\"\n[detect]\n", k, k), "sample_line = 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b'\nmin_matches = 8\nconfirm_line = 'a{1,255}a*c'\n"}, context.temp_allocator)
+				d, errs, _, ok := base.lang_parse(src, lang_roles())
+				if !ok {li_chk(&bad, false, fmt.tprintf("fixture: detect definition %d parses (%v)", k, errs));continue}
+				defs[n] = d
+				n += 1
+			}
+			defer for k in 0 ..< n {base.lang_destroy(&defs[k])}
+			head := strings.builder_make(context.temp_allocator)
+			for strings.builder_len(head) + 2001 <= base.SNIFF_TYPE_BYTES {strings.write_string(&head, strings.repeat("a", 2000, context.temp_allocator));strings.write_byte(&head, '\n')}
+			sample := transmute([]u8)strings.to_string(head)
+			best := max(f64)
+			steps, asked := 0, 0
+			for _ in 0 ..< 20 {
+				t0 := time.tick_now()
+				steps, asked = 0, n
+				for k in 0 ..< n {base.lang_detect(&defs[k], sample, &steps)}
+				for k in 0 ..< LANG_SLOTS {if g_langs[k].loaded {base.lang_detect(&g_langs[k].def, sample, &steps);asked += 1}}
+				best = min(best, time.duration_microseconds(time.tick_since(t0)))
+			}
+			dgate := 1000.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+			li_chk(&bad, steps <= base.LANG_DETECT_STEPS + 300, fmt.tprintf("detect: %d definitions share %d steps (budget %d)", asked, steps, base.LANG_DETECT_STEPS))
+			li_chk(&bad, best <= dgate, fmt.tprintf("detect: the worst resolve costs %.0f us (gate %.0f us, %s build)", best, dgate, "debug" if ODIN_DEBUG else "-o:speed"))
 		}
 		mode_done("langperftest", bad)
 	}

@@ -12,6 +12,8 @@ fence = ["iis", "w3c"]
 
 [detect]
 first_line = '^#(Software: Microsoft Internet Information Services|Version: 1\.0|Fields: date time)'
+# `#Version: 1.0` alone starts many a changelog: a W3C log has a second directive.
+confirm_line = '^#(Software|Version|Date|Fields): '
 
 [syntax]
 line_comment = ["#"]

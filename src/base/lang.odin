@@ -51,6 +51,7 @@ LANG_MATCHES_MAX :: 32
 LANG_LEVELS_MAX :: 64
 LANG_SAMPLES_MAX :: 16
 LANG_MIN_MATCHES_MAX :: 8
+LANG_CONFIRM_LINES :: 32 // non-blank lines a confirm_line may be found among
 LANG_AC_PATS :: LANG_REGIONS_MAX + LANG_LC_MAX
 LANG_REGION_BITS :: u32(1) << LANG_REGIONS_MAX - 1
 LANG_K_SPACE :: 1
@@ -125,6 +126,10 @@ Lang_Def :: struct {
 	sample_line:       Pat_Prog,
 	has_sample_line:   bool,
 	min_matches:       int,
+	// A second signal: when set, a first_line or sample_line hit counts only if
+	// some OTHER line among the first LANG_CONFIRM_LINES also matches this.
+	confirm_line:      Pat_Prog,
+	has_confirm_line:  bool,
 
 	// [syntax]
 	word:              [4]u64, // bytes that continue a word
@@ -288,8 +293,8 @@ Parser :: struct {
 	has_format:   bool,
 	has_id:       bool,
 	has_name:     bool,
-	first_line_src, sample_line_src: string,
-	first_line_line, sample_line_line, min_matches_line: int,
+	first_line_src, sample_line_src, confirm_line_src: string,
+	first_line_line, sample_line_line, min_matches_line, confirm_line_line: int,
 	has_min_matches: bool,
 	word_chars:   string,
 	has_word_chars: bool,
@@ -741,6 +746,9 @@ p_apply :: proc(p: ^Parser, line: int, key: string, v: Val) -> bool {
 		case "sample_line":
 			if !want(p, line, key, v, .Str) {return false}
 			p.sample_line_src, p.sample_line_line = strings.clone(v.s, context.temp_allocator), line
+		case "confirm_line":
+			if !want(p, line, key, v, .Str) {return false}
+			p.confirm_line_src, p.confirm_line_line = strings.clone(v.s, context.temp_allocator), line
 		case "min_matches":
 			if !want(p, line, key, v, .Int) {return false}
 			if v.n < 1 || v.n > LANG_MIN_MATCHES_MAX {
@@ -1369,6 +1377,15 @@ lang_compile :: proc(p: ^Parser) {
 		}
 	}
 	if p.has_min_matches && p.sample_line_line == 0 {p_err(p, p.min_matches_line, "min_matches needs sample_line")}
+	if p.confirm_line_line > 0 {
+		if p.first_line_line == 0 && p.sample_line_line == 0 {
+			p_err(p, p.confirm_line_line, "confirm_line needs first_line or sample_line")
+		} else if e := pat_compile(p.confirm_line_src, false, &d.confirm_line); e != "" {
+			p_err(p, p.confirm_line_line, "confirm_line: %s", e)
+		} else {
+			d.has_confirm_line = true
+		}
+	}
 
 	// [[sample]]
 	d.samples = make([]Lang_Sample, len(p.smps), a)

@@ -692,12 +692,18 @@ lang_resync_valid :: proc(d: ^Lang_Def, line: []u8, candidate_end: int) -> bool 
 
 // Does the content `sample` (the head of a file; `whole` when it is all of it)
 // look like this definition's language? [detect] only: shebang, first_line,
-// sample_line + min_matches, sharing LANG_DETECT_STEPS.
-lang_detect :: proc(d: ^Lang_Def, sample: []u8) -> bool {
-	if d == nil {return false}
-	steps := 0
-	// The first LANG_MIN_MATCHES_MAX non-blank lines.
-	lines: [LANG_MIN_MATCHES_MAX][]u8
+// sample_line + min_matches, and confirm_line as a second signal.
+//
+// `steps` is SHARED: the caller passes one counter to every definition it asks
+// about one document (langs_detect), so a resolve costs at most
+// LANG_DETECT_STEPS pattern steps however many definitions are loaded. Once it
+// is spent every later definition answers no -- a definition late in the order
+// can be starved by pathological earlier ones, which is the price of a bound.
+lang_detect :: proc(d: ^Lang_Def, sample: []u8, steps: ^int) -> bool {
+	if d == nil || steps^ >= LANG_DETECT_STEPS {return false}
+	// The first LANG_CONFIRM_LINES non-blank lines; first_line and sample_line
+	// look at the first LANG_MIN_MATCHES_MAX of them.
+	lines: [LANG_CONFIRM_LINES][]u8
 	nl := 0
 	first_raw: []u8
 	pos := 0
@@ -744,15 +750,24 @@ lang_detect :: proc(d: ^Lang_Def, sample: []u8) -> bool {
 		}
 		return false
 	}
-	if d.has_first_line && nl > 0 {
-		if search(&d.first_line, d, lines[0], &steps) {return true}
-	}
-	if d.has_sample_line && d.min_matches > 0 && nl >= d.min_matches {
-		hits := 0
-		for k in 0 ..< nl {
-			if search(&d.sample_line, d, lines[k], &steps) {hits += 1}
+	// A second signal on a line other than `not`.
+	confirmed :: proc(d: ^Lang_Def, lines: [][]u8, not: int, steps: ^int) -> bool {
+		if !d.has_confirm_line {return true}
+		for l, k in lines {
+			if k != not && search(&d.confirm_line, d, l, steps) {return true}
 		}
-		if hits >= d.min_matches {return true}
+		return false
+	}
+	ns := min(nl, LANG_MIN_MATCHES_MAX)
+	if d.has_first_line && nl > 0 {
+		if search(&d.first_line, d, lines[0], steps) && confirmed(d, lines[:nl], 0, steps) {return true}
+	}
+	if d.has_sample_line && d.min_matches > 0 && ns >= d.min_matches {
+		hits := 0
+		for k in 0 ..< ns {
+			if search(&d.sample_line, d, lines[k], steps) {hits += 1}
+		}
+		if hits >= d.min_matches && confirmed(d, lines[:nl], -1, steps) {return true}
 	}
 	return false
 }
