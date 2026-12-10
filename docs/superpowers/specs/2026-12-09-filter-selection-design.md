@@ -420,3 +420,12 @@ It replaces `main.odin:1278-1282`:
 - E:\Code\Newtpad\src\program\find.odin
 - E:\Code\Newtpad\src\program\commands.odin
 - E:\Code\Newtpad\src\program\test_modes.odin
+
+---
+
+## Owner decisions (Wyatt, 2026-12-09)
+
+- Full selection in the filter view. (Taken before this spec.)
+- §12.1: a single click places the caret; double-click or Enter jumps; Ctrl+L returns. No double-click word selection in the filter view.
+- §12.3 / §12.4: Esc goes one level back (list, then field, then close); typing with list focus refocuses the query and types into it.
+- All other §12 items stand as recommended.

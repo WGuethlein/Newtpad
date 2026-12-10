@@ -511,3 +511,11 @@ Also: a CRLF twin of every fixture gives the same verdict.
 - E:\Code\Newtpad\src\program\table.odin
 - E:\Code\Newtpad\src\program\palette.odin
 - E:\Code\Newtpad\src\program\session.odin
+
+---
+
+## Owner decisions (Wyatt, 2026-12-09)
+
+- Detect from content, with an override; remember the choice per file. (Taken before this spec.)
+- §11.5: the status cell shows the real type ("Plain Text", "CSV", "Log"), not the uppercased extension.
+- §11.1: T-01/T-02 are fixed first, in this batch. All other §11 items stand as recommended.
