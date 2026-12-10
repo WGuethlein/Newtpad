@@ -2310,8 +2310,16 @@ md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	// tried as one directly, which covers c, cs, cpp, json, xml, yaml, toml, ini,
 	// sh, bat, md and any lexer added later.
 	switch strings.to_lower(tag, context.temp_allocator) {
-	case "javascript", "js", "typescript", "ts":
-		tag = "c" // close enough for braces, strings and // comments
+	case "javascript":
+		tag = "js"
+	case "typescript":
+		tag = "ts"
+	case "rust":
+		tag = "rs"
+	case "golang":
+		tag = "go"
+	case "batch":
+		tag = "bat"
 	case "shell", "console", "bash", "zsh":
 		tag = "sh"
 	// POWERSHELL, and it is the one that mattered most in practice: EXT_LEXERS has
