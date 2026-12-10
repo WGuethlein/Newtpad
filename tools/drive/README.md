@@ -262,7 +262,7 @@ flight (a palette pick adds `pick_cmd` / `pick_slot`). `key`, `type`, `mods` and
 
 `state.window` gains `hover` (the first `layout` widget under the pointer, overlays
 first), `buttons`, `click_count`, and `drags` (`vscroll hscroll preview divider
-col_resize menu_scroll md_sel tab select block_alt`; `select` and `block_alt` are
+col_resize menu_scroll md_sel filter_sel tab select block_alt`; `select` and `block_alt` are
 main()'s `sel_dragging` / `block_drag.alt`, which the product re-arms at the next
 press rather than clearing at the release, so they read true only while the button
 is held); `state.doc` gains `block`,

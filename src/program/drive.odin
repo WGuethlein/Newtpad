@@ -1057,7 +1057,7 @@ when NEWTPAD_TESTS {
 		case doc.table:
 			why = "the grid takes no caret (use table.cell[r][c])"
 		case doc.filter:
-			why = "the filter view jumps rather than placing a caret (the editor widget, effect filter_jump)"
+			why = "the filter view's caret is a row position in the filtered list, not a document offset doc_pos_at resolves (frame_filter_select owns the press)"
 		case doc.md_mode == .Preview:
 			why = "a full Preview has no editor pane"
 		}
@@ -1165,7 +1165,7 @@ when NEWTPAD_TESTS {
 		{"table.edge[c]", "the resize grab zone is a predicate (table_edge_at, +-4px around a boundary) with no rect; drag from a header boundary by coordinates"},
 		{"vscroll.*.track", "only the thumb is exposed: a track press jumps by vbar_grab_at, whose landing depends on the thumb, so the track has no single effect"},
 		{"menu.vbar", "menu_vbar_at exists but the dropdown overflows only past ~20 rows (the column filter); not wired until a test needs it"},
-		{"filter rows", "find_filter_click resolves a filtered row from the editor's grid; it is exposed as `editor` with effect filter_jump"},
+		{"filter rows", "filter_press_route / frame_filter_select resolve a press in the filter list; it is exposed as `editor` with effect filter_caret (a click places the filter view's caret, a double click jumps), with no per-row rect"},
 	}
 
 	// What a click can reach: every producer's rect clipped to the part of the
@@ -1460,8 +1460,8 @@ when NEWTPAD_TESTS {
 		if doc.md_mode != .Preview {
 			g := GUTTER
 			lo, _ := editor_scrollbar_hit_x(doc, ed_right)
-			if g.on {add(&out, "gutter", g.x, ctop, g.box_w, cbot - ctop, "filter_jump" if doc.filter else "caret")}
-			add(&out, "editor", g.clip_x, ctop, (lo if scrollbar_shown else ed_right) - g.clip_x, cbot - ctop, "filter_jump" if doc.filter else "caret")
+			if g.on {add(&out, "gutter", g.x, ctop, g.box_w, cbot - ctop, "filter_caret" if doc.filter else "caret")}
+			add(&out, "editor", g.clip_x, ctop, (lo if scrollbar_shown else ed_right) - g.clip_x, cbot - ctop, "filter_caret" if doc.filter else "caret")
 		}
 		return out
 	}

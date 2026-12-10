@@ -10084,7 +10084,7 @@ either, and the driver can only expose one once a settings hit-test exists; prev
 (`table_edge_at`) with no rect; scrollbar *tracks* — a track press lands relative to the thumb, so
 it has no single effect (thumbs are exposed); `menu.vbar` — `menu_vbar_at` exists but only the
 column filter's dropdown overflows, so it waits for a test; filter rows — exposed as `editor` with
-effect `filter_jump`. Each is the next producer to extract when a test needs it.
+effect `filter_caret` (a click places the filter view's caret, a double click jumps — §6dl). Each is the next producer to extract when a test needs it.
 
 ### State
 
@@ -10095,8 +10095,12 @@ product re-arms at the next press rather than clearing at release (harmless — 
 needs `mouse_down`), so the dump reports them only while the button is held. `state.doc` gains
 `block`, `table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`, `table_sorted`,
 `table_sort_cols`. The frame-end hook builds `Drag_Latches` with **named** fields and an `#assert`
-on its size beside the list (review fix: it was positional, so a new latch would have taken a
-neighbour's slot and still compiled).
+on its size beside the list (review fix: every latch is a bool, so the positional literal mapped by
+order alone — a latch inserted mid-struct but appended there would have read its neighbour's value;
+a named literal zeroes an omitted field silently, hence the assert). §6dl's `filter_sel` is the
+eighth latch and is reported as `drags.filter_sel`. The rebase onto §6dl is what showed the
+positional form's one saving grace: Odin rejects a positional literal with too *few* values, so
+the old hook stopped building rather than misreporting.
 
 ### The seam test (`tools/drive/seamtest.py`, selftest group `t4`)
 
