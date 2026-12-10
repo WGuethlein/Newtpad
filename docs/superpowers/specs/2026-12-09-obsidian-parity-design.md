@@ -373,3 +373,8 @@ Every batch ends with the ledger shrinking and a sabotage pass (development-loop
 - P4 is changed: **local images are drawn** (Windows Imaging Component, no new library); remote images are a placeholder (no network use to draw a document).
 - P10: math and Mermaid show as labelled source blocks for now. The owner wants real rendering to be possible later, perhaps as a premium feature; the product/commerce model is an open discussion (not decided here). Keep the block kinds and the fixture rows so a renderer can be added without changing the model.
 - P1, P3, P5, P6, P7, P8, P9 stand as recommended (wikilinks resolve to a sibling note; a task checkbox click toggles the mark in the buffer; proportional tables with a bold header; no h6 caps; properties rows; the inline-HTML whitelist; no inline title).
+
+## Owner decision 2026-12-10: properties
+
+P7 stands: front matter renders as Obsidian's properties panel; the visible `---` lines of the
+2026-07-29 request are withdrawn ("forget the hyphen thing, just make it look like Obsidian").
