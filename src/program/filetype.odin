@@ -28,6 +28,7 @@ package main
 
 import "core:strings"
 import base "src:base"
+import plat "src:platform"
 
 File_Type :: enum u8 {
 	Plain, // zero value: "Plain Text"; correct for doc_new and the pseudo-tabs
@@ -265,7 +266,19 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 	if doc.type_src == .User || doc.type_src == .Remembered {
 		if why != .Path_Changed {return}
 		t, strength := file_type_for_path(doc.path)
-		if strength != .Known || t == doc.file_type {return}
+		if strength != .Known || t == doc.file_type {
+			// The answer moves with the file: remembered under its new name too.
+			// A failed write costs only the memory, never this session's type.
+			_ = type_memory_set(doc.path, doc.file_type)
+			return
+		}
+	}
+	// 2. A choice remembered for this path, from an earlier session.
+	if doc.path != "" && why != .Appended && why != .Pasted_Into_Empty {
+		if rt, ok := type_memory_lookup(doc.path); ok {
+			doc_type_set(doc, rt, .Remembered)
+			return
+		}
 	}
 	// 3. A known extension. Sniffing never overrules one.
 	t, strength := file_type_for_path(doc.path)
@@ -320,18 +333,26 @@ doc_type_view_blocks :: proc(doc: ^Document, t: File_Type) -> bool {
 }
 
 // The user's answer: Set File Type. It outranks everything until they pick
-// "Detect from content" (doc_type_detect).
-doc_type_set_user :: proc(doc: ^Document, t: File_Type) {
-	if doc == nil || doc.kind != .Text {return}
+// "Detect from content" (doc_type_detect), and it is remembered for the file's
+// path. `remembered` is false only when that write failed -- the type still
+// applies for this session, and the caller says so.
+doc_type_set_user :: proc(doc: ^Document, t: File_Type) -> (remembered: bool) {
+	if doc == nil || doc.kind != .Text {return true}
 	doc_type_set(doc, t, .User)
+	if doc.path == "" {return true} // nothing to key it on
+	return type_memory_set(doc.path, t)
 }
 
-// "Detect from content": forget the user's answer and resolve as if opening.
-doc_type_detect :: proc(doc: ^Document) {
-	if doc == nil || doc.kind != .Text {return}
+// "Detect from content": forget the user's answer -- here and in the store --
+// and resolve as if opening.
+doc_type_detect :: proc(doc: ^Document) -> (remembered: bool) {
+	if doc == nil || doc.kind != .Text {return true}
+	remembered = true
+	if doc.path != "" {remembered = type_memory_set(doc.path, nil)}
 	doc.type_src = .Default
 	doc.type_sniff = {}
 	doc_type_resolve(doc, .Open)
+	return
 }
 
 // Did someone NAME this type -- the file's extension, the user, or the user's
@@ -511,4 +532,233 @@ format_kind_for :: proc(doc: ^Document) -> Format_Kind {
 		}
 	}
 	return .None
+}
+
+// --- Remembered choices ----------------------------------------------------------
+//
+// A user's Set File Type, remembered per file in `filetypes.txt` beside the
+// session (session_root, so it honours NEWTPAD_SESSION_DIR and is SHARED by a
+// torn-off window's process rather than split per window). Its own file, not a
+// session field: the session format is not bumped by this feature.
+//
+//   newtpad-filetypes 1
+//   <key> <path...>
+//
+// Most recently SET first; the path is last because it may hold spaces (the
+// session.txt convention), and the type is stored by FILE_TYPES[t].key, never by
+// enum integer, so reordering File_Type cannot retype anyone's files.
+//
+// THE CACHE RULE: the in-memory copy is good only while the FILE is unchanged.
+// Every lookup (open, reload, restore) and every set first compares the file's
+// stamp with the one it was read at, and reads it again when they differ -- so a
+// choice made in another window is honoured here at the next open, not at the
+// next restart. A set re-reads unconditionally, applies its one change, moves the
+// entry to the front, evicts past TYPE_MEMORY_MAX (oldest set first) and writes
+// atomically (plat.file_write_atomic: a temp file and a rename, never a torn
+// file). Two windows setting at the same instant can still race between one's
+// read and its rename; the loser's ONE entry is lost and nothing is corrupted,
+// which typememtest drives with two stores alternating in one process.
+// TOLERANT: an unreadable or corrupt file is an empty store; an unknown type key
+// drops only its line; a NEWER format version is ignored on read and never
+// overwritten (the write refuses, so an older build cannot destroy it).
+//
+// KEYED BY IDENTITY, then compared case-insensitively ('/' and '\' alike): the
+// path goes through plat.path_identity first, so `\\?\C:\x.txt`,
+// `C:\PROGRA~1\x.txt` and the long spelling are one entry. A file moved outside
+// Newtpad loses its entry and is sniffed again. Paths are STORED in identity form,
+// so reading the file back needs only the fold.
+TYPE_MEMORY_MAX :: 512
+TYPE_MEMORY_HEADER :: "newtpad-filetypes 1"
+
+Type_Memory_Entry :: struct {
+	key:  string, // type_memory_fold(identity), heap
+	path: string, // identity form, heap
+	type: File_Type,
+}
+
+// One store: the parsed file and the stamp it was parsed at. The product has one,
+// g_type_memory; typememtest makes two over one file to play two windows.
+Type_Memory :: struct {
+	entries: [dynamic]Type_Memory_Entry,
+	stamp:   plat.File_Stamp, // the file's stamp when `entries` was read
+	read:    bool,
+	file:    string, // "" = session_root()'s filetypes.txt; a test names its own (not owned)
+}
+
+@(private = "file")
+g_type_memory: Type_Memory
+
+// The comparison key: identity form, separators unified, ASCII case folded. NTFS
+// names are case-insensitive, and a path typed with the other case is the same
+// file.
+type_memory_key :: proc(path: string, allocator := context.temp_allocator) -> string {
+	return type_memory_fold(plat.path_identity(path), allocator)
+}
+
+@(private = "file")
+type_memory_fold :: proc(path: string, allocator := context.temp_allocator) -> string {
+	b := make([]u8, len(path), allocator)
+	for i in 0 ..< len(path) {
+		c := path[i]
+		if c == '/' {c = '\\'}
+		if c >= 'A' && c <= 'Z' {c += 32}
+		b[i] = c
+	}
+	return string(b)
+}
+
+// Where the product's store lives. A headless test mode run without
+// NEWTPAD_SESSION_DIR has NO store: statusbartest once wrote a "fixture.txt" entry
+// into the user's real filetypes.txt through doc_type_set_user, and refusing here
+// is what makes that class impossible rather than merely fixed once.
+type_memory_file :: proc() -> (string, bool) {
+	when NEWTPAD_TESTS {
+		if headless_store_refused() {return "", false}
+	}
+	dir, ok := session_root()
+	if !ok {return "", false}
+	return strings.concatenate({dir, "\\filetypes.txt"}, context.temp_allocator), true
+}
+
+@(private = "file")
+type_memory_path :: proc(m: ^Type_Memory) -> (string, bool) {
+	if m.file != "" {return m.file, true}
+	return type_memory_file()
+}
+
+@(private = "file")
+type_memory_free :: proc(list: ^[dynamic]Type_Memory_Entry) {
+	for e in list {
+		delete(e.key)
+		delete(e.path)
+	}
+	clear(list)
+}
+
+// Parse `path` into `out` (heap strings). newer=true: a format this build does
+// not know, which the caller must leave alone.
+@(private = "file")
+type_memory_read :: proc(path: string, out: ^[dynamic]Type_Memory_Entry) -> (newer: bool) {
+	data, rok := plat.file_read_all(path, context.temp_allocator)
+	if !rok {return false}
+	text := string(data)
+	first := true
+	for line in strings.split_lines_iterator(&text) {
+		l := strings.trim_right(line, "\r")
+		if first {
+			first = false
+			if l == TYPE_MEMORY_HEADER {continue}
+			if strings.has_prefix(l, "newtpad-filetypes ") {return true}
+			return false // not ours, or corrupt: an empty store
+		}
+		sp := strings.index_byte(l, ' ')
+		if sp <= 0 || sp == len(l) - 1 {continue}
+		key, p := l[:sp], l[sp + 1:]
+		t, known := file_type_from_key(key)
+		if !known {continue}
+		k := type_memory_fold(p, context.temp_allocator)
+		dup := false
+		for e in out {if e.key == k {dup = true}}
+		if dup || len(out) >= TYPE_MEMORY_MAX {continue}
+		append(out, Type_Memory_Entry{strings.clone(k), strings.clone(p), t})
+	}
+	return false
+}
+
+file_type_from_key :: proc(key: string) -> (File_Type, bool) {
+	for info, t in FILE_TYPES {
+		if info.key == key {return t, true}
+	}
+	return .Plain, false
+}
+
+// Bring `m` up to the file: read it when never read, or when its stamp moved.
+@(private = "file")
+type_memory_sync :: proc(m: ^Type_Memory) {
+	file, ok := type_memory_path(m)
+	if !ok {
+		if !m.read {m.read = true} // no store: an empty one, read once
+		return
+	}
+	st := plat.file_stamp(file)
+	if m.read && st == m.stamp {return}
+	type_memory_free(&m.entries)
+	type_memory_read(file, &m.entries)
+	m.stamp, m.read = st, true
+}
+
+// Forget the in-memory copy; the next lookup reads the file again. Tests.
+type_memory_reset :: proc() {type_memory_drop(&g_type_memory)}
+
+type_memory_drop :: proc(m: ^Type_Memory) {
+	type_memory_free(&m.entries)
+	delete(m.entries)
+	m.entries = nil
+	m.read = false
+	m.stamp = {}
+}
+
+type_memory_lookup :: proc(path: string) -> (File_Type, bool) {return type_memory_lookup_in(&g_type_memory, path)}
+
+type_memory_lookup_in :: proc(m: ^Type_Memory, path: string) -> (File_Type, bool) {
+	if path == "" {return .Plain, false}
+	type_memory_sync(m)
+	k := type_memory_key(path)
+	for e in m.entries {
+		if e.key == k {return e.type, true}
+	}
+	return .Plain, false
+}
+
+// Remember `t` for `path` (nil forgets it). Re-reads the file first, so another
+// window's entries survive. Returns false when the store could not be written --
+// the caller's type still applies for this session.
+type_memory_set :: proc(path: string, t: Maybe(File_Type)) -> bool {return type_memory_set_in(&g_type_memory, path, t)}
+
+type_memory_set_in :: proc(m: ^Type_Memory, path: string, t: Maybe(File_Type)) -> bool {
+	if path == "" {return true}
+	file, ok := type_memory_path(m)
+	if !ok {return false}
+	fresh := make([dynamic]Type_Memory_Entry)
+	defer {type_memory_free(&fresh);delete(fresh)}
+	st := plat.file_stamp(file)
+	if type_memory_read(file, &fresh) {return false} // a newer build's file: leave it be
+	id := plat.path_identity(path)
+	k := type_memory_fold(id)
+	for e, i in fresh {
+		if e.key == k {
+			delete(e.key)
+			delete(e.path)
+			ordered_remove(&fresh, i)
+			break
+		}
+	}
+	if nt, has := t.?; has {
+		inject_at(&fresh, 0, Type_Memory_Entry{strings.clone(k), strings.clone(id), nt})
+	}
+	for len(fresh) > TYPE_MEMORY_MAX {
+		last := pop(&fresh)
+		delete(last.key)
+		delete(last.path)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, TYPE_MEMORY_HEADER)
+	strings.write_byte(&b, '\n')
+	for e in fresh {
+		strings.write_string(&b, FILE_TYPES[e.type].key)
+		strings.write_byte(&b, ' ')
+		strings.write_string(&b, e.path)
+		strings.write_byte(&b, '\n')
+	}
+	wrote := plat.file_write_atomic(file, transmute([]u8)strings.to_string(b))
+	// The in-memory copy takes the change whether or not the write landed, so a
+	// failed write still honours the choice for this session. Its stamp is the
+	// file's as it now stands when the write landed (so the next lookup does not
+	// re-read our own write), and the pre-read one when it did not (so a later
+	// change by anyone else is still noticed).
+	type_memory_free(&m.entries)
+	for e in fresh {append(&m.entries, Type_Memory_Entry{strings.clone(e.key), strings.clone(e.path), e.type})}
+	m.stamp = plat.file_stamp(file) if wrote else st
+	m.read = true
+	return wrote
 }

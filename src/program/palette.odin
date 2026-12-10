@@ -833,11 +833,10 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 			switch kind {
 			case .None:
 			case .File_Type:
-				if item == PICK_DETECT {
-					doc_type_detect(d)
-				} else {
-					doc_type_set_user(d, File_Type(item))
-				}
+				remembered := doc_type_detect(d) if item == PICK_DETECT else doc_type_set_user(d, File_Type(item))
+				// §6db's .Error class: the user asked for something and part of it
+				// did not happen. The type itself still applies.
+				if !remembered {app_error(app, "Could not remember the file type: the settings folder is not writable")}
 			}
 			return
 		}

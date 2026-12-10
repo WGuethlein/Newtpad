@@ -52,6 +52,7 @@ when NEWTPAD_TESTS {
 	// replace one. `modeguardtest` enforces that every mode ends here.
 	@(private = "file")
 	mode_done :: proc(name: string, bad: int) -> bool {
+		bad := bad + mode_store_leaks(name)
 		if bad > 0 {
 			fmt.printfln("%s: FAIL -- %d failure(s)", name, bad)
 			os.exit(1)
@@ -66,6 +67,7 @@ when NEWTPAD_TESTS {
 	// the kind of comment-claiming-evidence-it-lacks that §6bc caught eleven of.
 	@(private = "file")
 	mode_done_flag :: proc(name: string, fail: bool) -> bool {
+		fail := fail || mode_store_leaks(name) > 0
 		if fail {
 			fmt.printfln("%s: FAIL", name)
 			os.exit(1)
@@ -432,6 +434,52 @@ when NEWTPAD_TESTS {
 			fmt.println(msg)
 			os.exit(code)
 		}
+		for arm in arms {
+			at := 1 if arm.form == .First else 2
+			if len(os.args) > at && os.args[at] == arm.name {g_headless_mode = true}
+		}
+		if g_headless_mode {
+			// What the per-file type store held as this mode began: mode_done
+			// compares against it, so an entry is blamed on the mode that wrote it.
+			if f, ok := type_memory_file(); ok {
+				data, _ := os.read_entire_file(f, context.temp_allocator)
+				g_store_at_start = strings.clone(string(data))
+			}
+		}
+	}
+
+	// A headless test mode is running (argv named one of this file's arms). The
+	// per-file type store refuses to exist in one unless NEWTPAD_SESSION_DIR names
+	// a scratch root -- see type_memory_file.
+	g_headless_mode: bool
+	@(private = "file")
+	g_store_at_start: string
+
+	headless_store_refused :: proc() -> bool {
+		return g_headless_mode && os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == ""
+	}
+
+	// Entries a mode added to the type store and left there. The only mode allowed
+	// to leave any is none: typememtest's own scratch lives under `<root>\typemem`
+	// and it deletes the store on the way out regardless; the exemption is for the
+	// files it works on mid-run if it exits early. Returns the count, printing each.
+	@(private = "file")
+	mode_store_leaks :: proc(name: string) -> int {
+		if !g_headless_mode {return 0}
+		f, ok := type_memory_file()
+		if !ok {return 0}
+		data, _ := os.read_entire_file(f, context.temp_allocator)
+		leaks := 0
+		text := string(data)
+		for line in strings.split_lines_iterator(&text) {
+			l := strings.trim_right(line, "\r")
+			if l == "" || strings.has_prefix(l, "newtpad-filetypes") {continue}
+			if strings.contains(g_store_at_start, l) {continue}
+			if name == "typememtest" && strings.contains(l, "\\typemem\\") {continue}
+			leaks += 1
+			fmt.printfln("  FAIL %s left an entry in the type store: %q", name, l)
+		}
+		return leaks
 	}
 
 	// modeguardtest's half: the pre-check knows every arm's guard, has a usage
@@ -12118,6 +12166,9 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	ft_seam_case :: proc(bad: ^int, dir: string, mt: ^plat.Text, e: Ft_Seam_Ext, c: Ft_Seam_Content, via_open, user: bool) {
 		if via_open && e.file == "" {return} // an untitled buffer has no file to open
+		// Each case starts with nothing remembered: the user rows below write the
+		// store for these same paths, and a remembered type outranks the extension.
+		ft_seam_forget()
 		path := "" if e.file == "" else fmt.tprintf("%s\\%s", dir, e.file)
 		d := new(Document)
 		if via_open {
@@ -12152,6 +12203,12 @@ when NEWTPAD_TESTS {
 		}
 		label := fmt.tprintf("%-12s x %-13s via %s", e.label, c.name, how)
 		ft_seam_consumers(bad, &a, d, mt, want, c.text, label)
+	}
+
+	@(private = "file")
+	ft_seam_forget :: proc() {
+		if store, ok := type_memory_file(); ok {os.remove(store)}
+		type_memory_reset()
 	}
 
 	// --- the corpus: what the sniffer makes of real-shaped files named .txt ---
@@ -12556,12 +12613,208 @@ when NEWTPAD_TESTS {
 				}
 			}
 		}
+		ft_seam_forget()
 		ft_seam_corpus(&bad, dir)
 		ft_seam_events(&bad, dir, &mt)
 		ft_seam_source(&bad)
+		ft_seam_forget()
 		mode_done("filetypeseamtest", bad)
 	}
 
+	// --- `newtpad typememtest` -- the remembered-choice store ---------------------
+	//
+	// Spec 2026-12-09 §6: filetypes.txt under the session root. Set, forget,
+	// evict, merge with another writer, follow a Save As, lose a moved file, and
+	// survive a corrupt or newer file.
+	@(private = "file")
+	tm_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("typememtest") {os.exit(1)}
+		root := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		dir := fmt.tprintf("%s\\typemem", root)
+		if !os.exists(dir) {os.make_directory(dir)}
+		store, _ := type_memory_file()
+		os.remove(store)
+		type_memory_reset()
+		defer type_memory_reset()
+		CSV6 :: "id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n"
+		p := fmt.tprintf("%s\\data.txt", dir)
+		ft_seam_write(p, CSV6)
+
+		fmt.println("-- set, restart, reopen --")
+		{
+			d := ft_seam_open(p, CSV6)
+			li_chk(&bad, d != nil && d.file_type == .Csv && d.type_src == .Sniffed, "fixture: a CSV-shaped .txt sniffs as CSV")
+			if d != nil {li_chk(&bad, doc_type_set_user(d, .Plain), "Set File Type -> Plain Text writes the store")}
+			ft_seam_drop(d)
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			li_chk(&bad, strings.has_prefix(string(raw), "newtpad-filetypes 1\nplain "), fmt.tprintf("the store names the type by key, path last (%q)", string(raw)))
+			type_memory_reset() // a new process
+			e := ft_seam_open(p, CSV6)
+			li_chk(&bad, e != nil && e.file_type == .Plain && e.type_src == .Remembered, fmt.tprintf("reopening it after a restart is Plain Text, Remembered (%v/%v)", e.file_type if e != nil else File_Type.Plain, e.type_src if e != nil else Type_Source.Default))
+			ft_seam_drop(e)
+			upper := strings.to_upper(p, context.temp_allocator)
+			ut, uok := type_memory_lookup(upper)
+			li_chk(&bad, uok && ut == .Plain, "the path matches case-insensitively")
+			slash, _ := strings.replace_all(p, "\\", "/", context.temp_allocator)
+			_, sok := type_memory_lookup(slash)
+			li_chk(&bad, sok, "...and with forward slashes")
+		}
+		fmt.println("-- Detect forgets; Save As carries; a moved file is sniffed again --")
+		{
+			d := ft_seam_open(p, CSV6)
+			if d != nil {
+				doc_type_detect(d)
+				_, still := type_memory_lookup(p)
+				li_chk(&bad, !still && d.file_type == .Csv, fmt.tprintf("Detect from content deletes the entry and looks again (%v, entry %v)", d.file_type, still))
+				doc_type_set_user(d, .Tsv)
+				q := fmt.tprintf("%s\\moved.dat", dir)
+				doc_save_err(d, q)
+				qt, qok := type_memory_lookup(q)
+				li_chk(&bad, d.file_type == .Tsv && qok && qt == .Tsv, fmt.tprintf("Save As a generic name keeps the choice and remembers it for the new path (%v, %v)", d.file_type, qt))
+				r := fmt.tprintf("%s\\renamed.txt", dir)
+				_ = os.rename(q, r)
+				e := ft_seam_open(r, CSV6)
+				li_chk(&bad, e != nil && e.type_src == .Sniffed && e.file_type == .Csv, "a file moved outside Newtpad has no entry and is sniffed again")
+				ft_seam_drop(e)
+			}
+			ft_seam_drop(d)
+		}
+		fmt.println("-- eviction: most recently SET first, 512 kept --")
+		{
+			os.remove(store)
+			type_memory_reset()
+			for i in 0 ..< TYPE_MEMORY_MAX + 1 {
+				type_memory_set(fmt.tprintf("%s\\f%03d.txt", dir, i), File_Type.Log)
+			}
+			_, first := type_memory_lookup(fmt.tprintf("%s\\f000.txt", dir))
+			_, second := type_memory_lookup(fmt.tprintf("%s\\f001.txt", dir))
+			_, last := type_memory_lookup(fmt.tprintf("%s\\f%03d.txt", dir, TYPE_MEMORY_MAX))
+			type_memory_reset()
+			_, disk_first := type_memory_lookup(fmt.tprintf("%s\\f000.txt", dir))
+			_, disk_second := type_memory_lookup(fmt.tprintf("%s\\f001.txt", dir))
+			li_chk(&bad, !first && second && last, "the 513th entry evicts the oldest, and only it")
+			li_chk(&bad, !disk_first && disk_second, "...on disk too")
+		}
+		fmt.println("-- two writers --")
+		{
+			os.remove(store)
+			type_memory_reset()
+			a := fmt.tprintf("%s\\a.txt", dir)
+			b := fmt.tprintf("%s\\b.txt", dir)
+			c := fmt.tprintf("%s\\c.txt", dir)
+			type_memory_set(a, File_Type.Csv)
+			// Another window writes B behind this process's back.
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			ft_seam_write(store, fmt.tprintf("newtpad-filetypes 1\nlog %s\n%s", b, string(raw)[len("newtpad-filetypes 1\n"):]))
+			type_memory_set(c, File_Type.Json)
+			type_memory_reset()
+			at, aok := type_memory_lookup(a)
+			bt, bok := type_memory_lookup(b)
+			ct, cok := type_memory_lookup(c)
+			li_chk(&bad, aok && at == .Csv && bok && bt == .Log && cok && ct == .Json, "a set re-reads the file first, so the other window's entry survives")
+		}
+		fmt.println("-- two stores over one file: a change is seen at the next lookup --")
+		{
+			os.remove(store)
+			type_memory_reset()
+			// Two windows' processes, played by two stores in this one.
+			w1 := Type_Memory{file = store}
+			w2 := Type_Memory{file = store}
+			defer {type_memory_drop(&w1);type_memory_drop(&w2)}
+			a := fmt.tprintf("%s\\w-a.txt", dir)
+			b := fmt.tprintf("%s\\w-b.txt", dir)
+			_, none := type_memory_lookup_in(&w2, a)
+			li_chk(&bad, !none, "precondition: window 2 has read the empty store")
+			type_memory_set_in(&w1, a, File_Type.Csv)
+			at, aok := type_memory_lookup_in(&w2, a)
+			li_chk(&bad, aok && at == .Csv, fmt.tprintf("window 1's choice is seen by window 2's NEXT lookup, not its next restart (%v %v)", aok, at))
+			// Alternating writes, each from a store whose copy is stale by one.
+			torn := 0
+			for i in 0 ..< 40 {
+				m := &w1 if i % 2 == 0 else &w2
+				type_memory_set_in(m, fmt.tprintf("%s\\alt%02d.txt", dir, i), File_Type.Log if i % 3 == 0 else File_Type.Json)
+				raw, _ := os.read_entire_file(store, context.temp_allocator)
+				if !strings.has_prefix(string(raw), TYPE_MEMORY_HEADER + "\n") || !strings.has_suffix(string(raw), "\n") {torn += 1}
+			}
+			missing := 0
+			for i in 0 ..< 40 {
+				want := File_Type.Log if i % 3 == 0 else File_Type.Json
+				t1, ok1 := type_memory_lookup_in(&w1, fmt.tprintf("%s\\alt%02d.txt", dir, i))
+				t2, ok2 := type_memory_lookup_in(&w2, fmt.tprintf("%s\\alt%02d.txt", dir, i))
+				if !ok1 || !ok2 || t1 != want || t2 != want {missing += 1}
+			}
+			li_chk(&bad, torn == 0 && missing == 0, fmt.tprintf("40 alternating writes: the file is whole after each (%d torn) and both stores hold all 40 (%d missing)", torn, missing))
+			// A store whose copy is stale (window 2 last synced before window 1's
+			// write) still merges: its set re-reads, so window 1's entry survives.
+			// The one window this cannot reach is between a set's read and its
+			// rename -- not enterable from one thread; there the loser's one entry
+			// is lost and the rename still leaves a whole file.
+			type_memory_set_in(&w1, b, File_Type.Tsv)
+			type_memory_set_in(&w2, a, File_Type.Xml)
+			bt, bok := type_memory_lookup_in(&w1, b)
+			at2, _ := type_memory_lookup_in(&w1, a)
+			li_chk(&bad, bok && bt == .Tsv && at2 == .Xml, fmt.tprintf("a stale store's write keeps the other store's newer entry (%v %v, %v)", bok, bt, at2))
+		}
+		fmt.println("-- one file, however it is spelled --")
+		{
+			p2 := fmt.tprintf("%s\\Long Name Directory", dir)
+			if !os.exists(p2) {os.make_directory(p2)}
+			f := fmt.tprintf("%s\\spelled.txt", p2)
+			ft_seam_write(f, "x\n")
+			type_memory_set(fmt.tprintf("\\\\?\\%s", f), File_Type.Ini)
+			st, sok := type_memory_lookup(f)
+			li_chk(&bad, sok && st == .Ini, fmt.tprintf("set through `\\\\?\\`, found without it (%v %v)", sok, st))
+			type_memory_set(f, File_Type.Toml)
+			pt, pok := type_memory_lookup(fmt.tprintf("\\\\?\\%s", f))
+			li_chk(&bad, pok && pt == .Toml, fmt.tprintf("...and set without it, found through it (%v %v)", pok, pt))
+			type_memory_set(f, File_Type.Ini)
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			li_chk(&bad, !strings.contains(string(raw), "\\\\?\\"), "...and stored without the prefix")
+			short := plat.path_short_form_for_test(f)
+			if short == f || !strings.contains(short, "~") {
+				fmt.printfln("  skip   8.3 names: this volume makes none (%q)", short)
+			} else {
+				kt, kok := type_memory_lookup(short)
+				li_chk(&bad, kok && kt == .Ini, fmt.tprintf("an 8.3 spelling finds it (%q -> %v %v)", short, kok, kt))
+			}
+			nf := fmt.tprintf("%s\\not-yet-created.txt", plat.path_short_form_for_test(p2))
+			type_memory_set(nf, File_Type.Log)
+			nt, nok := type_memory_lookup(fmt.tprintf("%s\\not-yet-created.txt", p2))
+			li_chk(&bad, nok && nt == .Log, fmt.tprintf("a file not yet created has its directories expanded (%v %v)", nok, nt))
+			os.remove(f)
+		}
+		fmt.println("-- a headless mode without a scratch root has no store --")
+		{
+			saved := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+			os.unset_env("NEWTPAD_SESSION_DIR")
+			_, has := type_memory_file()
+			refused := !type_memory_set(fmt.tprintf("%s\\refused.txt", dir), File_Type.Csv)
+			os.set_env("NEWTPAD_SESSION_DIR", saved)
+			li_chk(&bad, !has && refused, fmt.tprintf("type_memory_file refuses (%v) and a set writes nothing (%v)", !has, refused))
+		}
+		fmt.println("-- a damaged or newer store --")
+		{
+			x := fmt.tprintf("%s\\x.txt", dir)
+			ft_seam_write(store, fmt.tprintf("newtpad-filetypes 1\nno-such-type %s\nlog\ncsv %s\n", x, x))
+			type_memory_reset()
+			xt, xok := type_memory_lookup(x)
+			li_chk(&bad, xok && xt == .Csv, "an unknown key or a short line drops only that line")
+			ft_seam_write(store, "\x00\x01garbage\n")
+			type_memory_reset()
+			_, gok := type_memory_lookup(x)
+			li_chk(&bad, !gok && type_memory_set(x, File_Type.Csv), "a corrupt file is an empty store, and is rewritten")
+			NEWER :: "newtpad-filetypes 2\ncsv C:\\future.txt\n"
+			ft_seam_write(store, NEWER)
+			type_memory_reset()
+			_, fok := type_memory_lookup("C:\\future.txt")
+			wrote := type_memory_set(x, File_Type.Log)
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			li_chk(&bad, !fok && !wrote && string(raw) == NEWER, "a newer format is ignored on read and never overwritten")
+		}
+		os.remove(store)
+		mode_done("typememtest", bad)
+	}
 	// A real D3D11 device with no OS window. An offscreen render target stands in
 	// for the swapchain, so a mode can drive the product's actual draw path,
 	// print numbers, and exit.
@@ -38663,7 +38916,10 @@ when NEWTPAD_TESTS {
 					before := make([dynamic]ui.Button, context.temp_allocator)
 					if li >= 0 {for c in p0.cells[li + 1:] {append(&before, c)}}
 					prev_t, prev_src := sd.file_type, sd.type_src
-					doc_type_set_user(&sd, .Csv_Semicolon)
+					// The non-persisting setter: this is a layout check, and the user
+					// setter writes the per-file store -- which this mode once did, for
+					// a "fixture.txt" in the working directory, into the real one.
+					doc_type_set(&sd, .Csv_Semicolon, .User)
 					p1 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
 					l1 := find_cell(p1, "CSV (semicolon)")
 					same := l1 >= 0 && len(p1.cells) - l1 - 1 == len(before) && len(before) >= 3
@@ -45751,6 +46007,13 @@ when NEWTPAD_TESTS {
 		// and a wheel tick in one frame must not scroll the freed Document (#1).
 		if os.args[1] == "stalefocustest" {
 			stale_focus_test_run()
+			return true
+		}
+
+		// `newtpad typememtest` -- one-argument, sweepable, needs
+		// NEWTPAD_SESSION_DIR. The per-file remembered type store.
+		if os.args[1] == "typememtest" {
+			tm_test_run()
 			return true
 		}
 
