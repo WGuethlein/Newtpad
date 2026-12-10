@@ -4808,6 +4808,80 @@ when NEWTPAD_TESTS {
 		mode_done("instancetest", bad)
 	}
 
+	// --- `newtpad crashreporttest` -- what a real crash leaves behind (CRASH-02..07) ---
+	//
+	// Runs `crashtest null` as a CHILD process on a scratch session directory --
+	// a real access violation through the real unhandled-exception filter -- and
+	// then reads what it wrote: the .txt (module base, RVAs, the fault's data
+	// address, registers, the newest breadcrumbs, no account name, no document
+	// path) and the hot-exit save (session.txt and the dirty tab's backup).
+	crash_report_test_run :: proc() {
+		bad := 0
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		dir := fmt.tprintf("%s%cnewtpad-crashreport-%d", tmp, '\\', plat.drive_pid())
+		os.remove_all(dir)
+		os.make_directory(dir)
+		defer os.remove_all(dir)
+		os.set_env("NEWTPAD_SESSION_DIR", dir)
+		li_chk(&bad, os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == dir, "the child gets a scratch session directory")
+
+		code, ok := plat.process_run_wait(plat.exe_path(), []string{"crashtest", "null"}, 60_000)
+		li_chk(&bad, ok && code == 0xC0000005, fmt.tprintf("the child died of the access violation (ok %v, code 0x%x)", ok, code))
+
+		crashes := fmt.tprintf("%s%ccrashes", dir, '\\')
+		txt_path, dmp_path := "", ""
+		if fh, err := os.open(crashes); err == nil {
+			if fis, rerr := os.read_dir(fh, -1, context.temp_allocator); rerr == nil {
+				for fi in fis {
+					if strings.has_suffix(fi.name, ".txt") {txt_path = fi.fullpath}
+					if strings.has_suffix(fi.name, ".dmp") {dmp_path = fi.fullpath}
+				}
+			}
+			os.close(fh)
+		}
+		li_chk(&bad, txt_path != "" && dmp_path != "", fmt.tprintf("a .txt and a .dmp were written (%q, %q)", txt_path, dmp_path))
+		raw, _ := os.read_entire_file(txt_path, context.temp_allocator)
+		rep := string(raw)
+
+		fmt.println("-- CRASH-02: resolvable without the lucky frame chain --")
+		li_chk(&bad, strings.contains(rep, "module:    base 0x") && !strings.contains(rep, "module:    base 0x0 "), "the report names the image base")
+		li_chk(&bad, strings.contains(rep, " timestamp 0x") && !strings.contains(rep, "timestamp 0x00000000"), "...and the PE timestamp that names the build")
+		li_chk(&bad, strings.contains(rep, "  newtpad+0x"), "backtrace frames carry their RVA in the exe")
+		li_chk(&bad, strings.contains(rep, "  rva 0x"), "the fault address carries its RVA")
+
+		fmt.println("-- CRASH-03: the fault's own facts --")
+		li_chk(&bad, strings.contains(rep, "access:    write at 0x0\n"), "the access violation says write, at data address 0x0")
+		li_chk(&bad, strings.contains(rep, "registers:") && strings.contains(rep, "  rip 0x") && strings.contains(rep, "rip rva 0x"), "the faulting thread's registers, rip resolved into the exe")
+
+		fmt.println("-- CRASH-04: the breadcrumbs that matter are kept --")
+		li_chk(&bad, strings.contains(rep, "LAST-BREADCRUMB"), "the NEWEST line before the fault is in the report, past a full ring")
+		li_chk(&bad, strings.contains(rep, "INF tab close slot=1 active=false open=2"), "a tab close is an info-level breadcrumb")
+		li_chk(&bad, strings.contains(rep, "INF cmd Find_Open"), "a command is an info-level breadcrumb")
+		li_chk(&bad, diag_cmd_retained(.Find_Open) && !diag_cmd_retained(.Cursor_Left) && !diag_cmd_retained(.Insert_Tab) && !diag_cmd_retained(.Block_Extend_Down), "keystroke-rate commands stay at debug so a held key cannot flush the ring")
+
+		fmt.println("-- CRASH-06: nothing of the user's in the report --")
+		home := os.get_env("USERPROFILE", context.temp_allocator)
+		li_chk(&bad, len(home) > 3 && strings.has_prefix(strings.to_lower(dir, context.temp_allocator), strings.to_lower(home, context.temp_allocator)), fmt.tprintf("precondition: the session dir is under %%USERPROFILE%% (%q)", dir))
+		li_chk(&bad, strings.contains(rep, "%USERPROFILE%"), "a path under the home folder is written as %USERPROFILE%")
+		li_chk(&bad, len(home) > 3 && !strings.contains(strings.to_lower(rep, context.temp_allocator), strings.to_lower(home, context.temp_allocator)), "the home folder (the account name) appears nowhere")
+		li_chk(&bad, !strings.contains(rep, "resignation-letter") && !strings.contains(rep, "Documents"), "an opened file's path is not logged")
+		li_chk(&bad, strings.contains(rep, "open \".txt\" file (29 bytes)"), "...its extension and size are")
+
+		fmt.println("-- CRASH-07: the hot-exit save ran --")
+		sess, serr := os.read_entire_file(fmt.tprintf("%s%csession.txt", dir, '\\'), context.temp_allocator)
+		li_chk(&bad, serr == nil && len(sess) > 0, "session.txt was written by the crash handler")
+		bk, berr := os.read_entire_file(fmt.tprintf("%s%cbackups%cbackup-0", dir, '\\', '\\'), context.temp_allocator)
+		li_chk(&bad, berr == nil && string(bk) == "crash-survivor: unsaved text\n", fmt.tprintf("the dirty tab's text is in its backup (%q)", string(bk)))
+
+		fmt.println("-- CRASH-05/06: the issue does not ask for the dump --")
+		{
+			ubuf: [1024]u8
+			url := plat.crash_issue_url(0xC0000005, 0x1234, ubuf[:])
+			li_chk(&bad, url != "" && strings.contains(url, "do%20not%20post%20it%20publicly") && !strings.contains(url, "attach%20them"), "the prefilled issue says the dump stays private")
+		}
+		mode_done("crashreporttest", bad)
+	}
+
 	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back (spec §5) ---
 
 	// `n` lines, every third one matching "x"; `pad` widens each line so a big
@@ -37058,6 +37132,37 @@ if __name__ == "__main__":
 			plat.crash_set_silent(true) // no message box in a headless run
 			diag_init()
 			context = diag_context()
+			// A PRIMARY App with a dirty untitled tab, bound the way main binds it,
+			// so the fault runs the hot-exit save (CRASH-07: without this,
+			// diag_on_fatal skipped session_save and the crash suite never tested
+			// that unsaved work survives a crash). Only with a scratch session
+			// directory: the save writes session.txt and backups there.
+			if sdir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator); sdir != "" {
+				// More lines than the report holds FIRST, so everything below has to
+				// survive as the newest (CRASH-04: the report used to keep the oldest).
+				// Long lines, so the ring holds far more than the report's 64 KB.
+				pad := strings.repeat("x", 200, context.temp_allocator)
+				for i in 0 ..< base.LOG_RING + 100 {base.log_info("filler %d %s", i, pad)}
+				app := new(App)
+				d := new(Document)
+				d^ = doc_from_content(transmute([]u8)strings.clone("crash-survivor: unsaved text\n"), "", .UTF8)
+				d.modified = true
+				app_add(app, d)
+				app.active = 0
+				// A second tab, closed through the real path: its breadcrumb is what
+				// crashreporttest looks for (CRASH-04).
+				d2 := new(Document)
+				d2^ = doc_from_content(transmute([]u8)strings.clone("x\n"), "", .UTF8)
+				app_add(app, d2)
+				app_close(app, 1)
+				diag_bind_app(app, true, false)
+				// A path the report must never show (CRASH-06).
+				diag_open("C:\\Users\\someone\\Documents\\resignation-letter.txt", 29, true)
+				diag_cmd(.Find_Open)
+				// A path under the home folder, which the report must redact.
+				base.log_info("session at %s", sdir)
+				base.log_info("LAST-BREADCRUMB before the fault")
+			}
 			base.log_info("crashtest about to trigger %q", kind)
 			base.log_info("breadcrumb: pretend the user opened a file and typed")
 			switch kind {
@@ -56020,6 +56125,13 @@ if __name__ == "__main__":
 		// window follow the primary, never a torn-off window (08-05).
 		if os.args[1] == "instancetest" {
 			instance_test_run()
+			return true
+		}
+
+		// `newtpad crashreporttest` -- one-argument, sweepable. Crashes a CHILD
+		// (`crashtest null`) and reads its report and hot-exit save.
+		if os.args[1] == "crashreporttest" {
+			crash_report_test_run()
 			return true
 		}
 

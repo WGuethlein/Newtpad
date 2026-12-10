@@ -242,6 +242,7 @@ app_add :: proc(a: ^App, d: ^Document) -> int {
 		pop(&a.docs)
 	}
 	append(&a.docs, d)
+	diag_tab("add", len(a.docs) - 1, false, app_live_count(a))
 	return len(a.docs) - 1
 }
 
@@ -251,6 +252,7 @@ app_activate :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
 	}
+	if a.active != slot {diag_tab("activate", slot, true, app_live_count(a))}
 	// A preview selection being dragged belongs to the tab in front. Leaving it
 	// mid-drag (Ctrl+Tab with the button held) would otherwise strand the latch
 	// on a tab the frame no longer settles, and it would greet the next press
@@ -410,6 +412,7 @@ app_close :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
 	}
+	diag_tab("close", slot, a.active == slot, app_live_count(a))
 	// A context menu on the document going away goes with it. Its target would be
 	// refused anyway (found by gen, and this gen is about to have no document), but
 	// a menu that can only refuse should not stay on screen.

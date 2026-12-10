@@ -701,6 +701,7 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	// Closed directly rather than through request_close_tab: that path exists to
 	// ASK about unsaved work, and tab_can_detach has already established there is
 	// none. Going through it would put a dialog in the middle of a drag.
+	diag_tab("detach", slot, app.active == slot, app_live_count(app))
 	app_close(app, slot)
 	return true
 }

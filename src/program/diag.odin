@@ -151,8 +151,31 @@ diag_assert_fail :: proc(prefix, message: string, loc: runtime.Source_Code_Locat
 // Compact, cheap lines that make a crash report readable. Kept out of the hot
 // per-frame path; these mark user-visible events.
 
+// Commands at INFO, so a release report keeps them (CRASH-04: the 0.91.0 report
+// retained 3 lines over 23 minutes, because this was debug-only). Except the
+// keystroke-rate ones -- caret moves, typing's edits, block extends -- which a
+// held key would repeat until they pushed everything else out of the ring.
 diag_cmd :: proc(cmd: Command_Id) {
-	base.log_debug("cmd %v", cmd)
+	if diag_cmd_retained(cmd) {
+		base.log_info("cmd %v", cmd)
+	} else {
+		base.log_debug("cmd %v", cmd)
+	}
+}
+
+diag_cmd_retained :: proc(cmd: Command_Id) -> bool {
+	#partial switch cmd {
+	case .None, .Cursor_Left ..= .Insert_Tab, .Block_Extend_Left ..= .Block_Extend_Down:
+		return false
+	}
+	return true
+}
+
+// Tab lifecycle at INFO (CRASH-04): which slot, whether it was the active one,
+// how many are open -- and never a path (CRASH-06). A retained "tab close slot=2
+// active=true" would have settled issue #1 from the .txt alone.
+diag_tab :: proc(what: string, slot: int, active: bool, open: int) {
+	base.log_info("tab %s slot=%d active=%v open=%d", what, slot, active, open)
 }
 
 // PRESS-ROUTING DIAGNOSTIC, off unless NEWTPAD_PREVIEW_DIAG is set.
@@ -189,11 +212,16 @@ diag_preview_press :: proc(
 // Set once at startup from the environment.
 DIAG_PREVIEW := false
 
+// The file's extension and size, not its path (CRASH-06): the log ring goes into
+// a crash report the user is invited to attach to a public issue, and a path
+// names the account and the document.
 diag_open :: proc(path: string, size: int, ok: bool) {
+	ext := filepath.ext(path)
+	if len(ext) > 12 {ext = ext[:12]}
 	if ok {
-		base.log_info("open %q (%d bytes)", path, size)
+		base.log_info("open %q file (%d bytes)", ext, size)
 	} else {
-		base.log_warn("open failed %q", path)
+		base.log_warn("open failed (%q file)", ext)
 	}
 }
 
