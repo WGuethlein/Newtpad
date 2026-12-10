@@ -3995,7 +3995,7 @@ md_layout_build :: proc(
 			e.tcols[0] = {x = 0, w = max(1, measure)}
 		}
 	case .Fence_Body:
-		px, lead = m.code, line_height(m.code)
+		px, lead = m.code, m.body_lead // Obsidian's code line box is the body's 1.5 (24 px), not the code face's (6du)
 		base_col = g_theme[.Md_Code]
 		// THE MONO FACE, and its absence was a real bug rather than an omission.
 		// `fallback_set` defaults to .Body at the top of this proc and only .Table
@@ -6993,7 +6993,7 @@ md_dump_base :: proc(text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout) -> (px, 
 		px, lead, col = m.head[lv], m.head_lead[lv], g_theme[.Md_Heading]
 		set = md_heading_set(text, lv)
 	case .Fence_Body, .Fence_Open, .Fence_Close:
-		px, lead, set, col = m.code, line_height(m.code), md_code_set(text), g_theme[.Md_Code]
+		px, lead, set, col = m.code, m.body_lead, md_code_set(text), g_theme[.Md_Code]
 	case .Table:
 		px, lead = m.table, md_table_lead(m)
 	case .Quote:
