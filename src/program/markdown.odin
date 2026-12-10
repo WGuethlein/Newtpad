@@ -4027,6 +4027,15 @@ md_layout_build :: proc(
 			e.marker = max(0, e.indent - m.task_box * 1.5)
 		} else {
 			e.marker = max(0, e.indent - m.list_hang)
+			// An ORDERED marker is Chromium's decimal ::marker, "1. " -- the number, its
+			// period and a space -- set flush against the text. A fixed 0.8 em hang put
+			// a two-glyph "1." right up against the prose ("1.first"), seen in the 6dr
+			// side-by-side and invisible to the comparer, which has no ::marker box.
+			if b := e.cls.bullet; len(b) > 0 && b[0] >= '0' && b[0] <= '9' {
+				w := plat.text_advance(gfx, t, ' ', md_bullet_px(m), .Body)
+				for r in b {w += plat.text_advance(gfx, t, r, md_bullet_px(m), .Body)}
+				e.marker = max(0, e.indent - w)
+			}
 		}
 		if e.cls.task_done {base_col, mute = md_task_prose_style(true)}
 		// A lazily continued list item, on exactly the same terms as .Quote above:
