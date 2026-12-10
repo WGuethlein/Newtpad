@@ -309,7 +309,7 @@ settings_default :: proc() -> Settings {
 		md_default = .Off,
 		table_default = false,
 		table_header_mode = .Auto, // judge each file on its own bytes until told otherwise
-		md_column = .Full, // no readable-width cap; the text fills the pane
+		md_column = .Centre, // Obsidian's own default: a centred 700px column (6dr)
 		remember_views = true, // remembering is on by default; the toggle pins it
 		caret_blink = true, // spec §8's 500ms blink; the setting exists to turn it OFF
 		current_line = false, // spec §8: "off by default"

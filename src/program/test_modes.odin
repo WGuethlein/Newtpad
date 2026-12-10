@@ -20954,9 +20954,9 @@ when NEWTPAD_TESTS {
 				task_ind := m.list_indent
 				probe_spans := []plat.Shape_Span{
 					{text = "IIII ", px = m.body, set = .Body},
-					{text = "II", px = m.code, set = .Doc},
+					{text = "II", px = m.code, set = md_code_set(&h.text)},
 				}
-				probe := plat.shape_spans(&h.gfx, &h.text, probe_spans, measure - task_ind, m.body_lead, context.temp_allocator)
+				probe := plat.shape_spans(&h.gfx, &h.text, probe_spans, measure - task_ind, m.body_lead, context.temp_allocator, true)
 				span_x :: proc(s: ^plat.Shaped, span: int) -> (lo, hi: f32, found: bool) {
 					for g in s.glyphs {
 						if int(g.span) != span {continue}
@@ -20973,9 +20973,11 @@ when NEWTPAD_TESTS {
 				// peak scan wander onto the neighbouring run and pass while sampling
 				// something else entirely.
 				gx0, gx1 := int(bx + plo), int(bx + plo + (phi - plo) / 3 + 2)
-				cx0, cx1 := int(bx + clo), int(bx + chi + 2)
+				// +1: the done item's strike (6dr) runs across the prose box right up to the
+				// code glyph, so its antialiased end can share the window's first column.
+				cx0, cx1 := int(bx + clo) + 1, int(bx + chi + 2)
 				gy0 := int(ytop)
-				gy1 := int(ytop + probe.height)
+				gy1 := int(ytop + probe.height + m.list_pad * 2) // + the item padding (6dr)
 				render :: proc(h: ^Headless_Gpu, doc: ^Document, x0, x1, ytop, ybot, px_: f32) -> (buf: []u8, ok: bool) {
 					bg := g_theme[.Bg_Base]
 					plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
@@ -23481,14 +23483,16 @@ when NEWTPAD_TESTS {
 				}
 				schk(&bad, pfound, "seam/v: the no-descender probe link is placed")
 				if pfound {
+					// A row inked across the WHOLE link is its underline (drawn always
+					// since 6dr), not a glyph: glyph rows have gaps between letters.
 					first, last := -1, -1
 					for yy in max(0, int(probe.rect.pos.y) - 12) ..< min(H, int(probe.rect.pos.y + probe.rect.size.y) + 12) {
-						for xx in max(0, int(probe.rect.pos.x)) ..< min(W, int(probe.rect.pos.x + probe.rect.size.x)) {
-							if !link_ink(pix, W, xx, yy) {continue}
-							if first < 0 {first = yy}
-							last = yy
-							break
-						}
+						xa, xb := max(0, int(probe.rect.pos.x) + 1), min(W, int(probe.rect.pos.x + probe.rect.size.x) - 1)
+						inked := 0
+						for xx in xa ..< xb {if link_ink(pix, W, xx, yy) {inked += 1}}
+						if inked == 0 || inked >= xb - xa {continue}
+						if first < 0 {first = yy}
+						last = yy
 					}
 					schk(&bad, first >= 0, fmt.tprintf("seam/v: the probe's glyphs are on screen (rows %d..%d)", first, last))
 					// Two rows of tolerance and no more: the whole point is that a

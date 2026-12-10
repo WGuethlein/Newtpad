@@ -1784,12 +1784,11 @@ Md_Run :: struct {
 // a field of this struct, which was rounded when the struct was built.
 // Where the preview's readable column sits in its pane, and whether there is one.
 //
-// FULL IS THE DEFAULT because it is what Obsidian does as Wyatt runs it: his
-// vault's app.json sets `readableLineLength: false`, so the reading view he put
-// beside ours has no 700px column and no centring -- text fills the pane with
-// only the file margins. A default of .Centre would have made our preview
-// narrower than the thing it is supposed to look like, on first launch, for the
-// one person who reported the problem.
+// CENTRE IS THE DEFAULT since 6dr, because it is OBSIDIAN'S default
+// (readableLineLength: true, a 700px column centred in the pane) and the preview
+// now matches Obsidian as it ships. It used to be .Full, because Wyatt's own vault
+// turns readable line length off; the setting is persisted, so an existing
+// settings.txt keeps whatever it says and only a fresh install sees the change.
 //
 // FULL AND LEFT SHARE AN ORIGIN AND DIFFER IN WIDTH. Full stretches the column to
 // the pane; Left caps it at `measure` and pins it to the left. They are not the
@@ -6662,7 +6661,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		} else if len(lay.cls.bullet) > 0 {
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
 			_, base_y, _ := md_marker_line(lay, asc)
-			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + base_y, md_bullet_px(m), g_theme[.Accent], .Body)
+			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + base_y, md_bullet_px(m), g_theme[.Text_Muted], .Body) // --list-marker-color is --text-faint, the dimmest text tier (6dr; was Accent)
 		}
 	case .Heading:
 	case .Para:
@@ -6719,11 +6718,21 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		if b.line >= ad.lines {continue}
 		if b.span < 0 || b.span >= len(lay.spans) {continue}
 		sp := lay.spans[b.span]
-		if .Strike not_in sp.style {continue}
+		spx := lay.shape[b.span].px
+		// A link is ALWAYS underlined, as Obsidian draws `.external-link` (6dr): the
+		// preview has no Ctrl affordance to reveal it, so the line is the cue that
+		// the run is clickable. Just under the baseline, where Chromium puts it.
+		if .Link in sp.style {
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x + b.x, ytop + b.baseline + max(1, spx * 0.1)}, size = {b.w, hairline()}, color = sp.color}})
+		}
+		// A DONE task is struck through as well as muted, as Obsidian does (6dr).
+		// (Not through a code span: its own background already sets it apart, and a
+		// line across a code chip reads as a rendering fault.)
+		if .Strike not_in sp.style && !(lay.cls.kind == .List && lay.cls.task_done && .Code not_in sp.style) {continue}
 		// At the x-height centre per UI spec 9.2 -- through the middle of the
 		// lowercase, not through the baseline, or it reads as a slipped
 		// underline.
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x + b.x, ytop + b.baseline - lay.shape[b.span].px * 0.28}, size = {b.w, hairline()}, color = sp.color}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x + b.x, ytop + b.baseline - spx * 0.28}, size = {b.w, hairline()}, color = sp.color}})
 	}
 	// h1 and h2 carry a rule (9.2 item 1), on the LAST row of the block's own
 	// height -- md_layout_build already made room for it, so this consumes that
