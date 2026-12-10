@@ -4895,7 +4895,7 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, strings.contains(rep, "%USERPROFILE%"), "a path under the home folder is written as %USERPROFILE%")
 		li_chk(&bad, len(home) > 3 && !strings.contains(strings.to_lower(rep, context.temp_allocator), strings.to_lower(home, context.temp_allocator)), "the home folder (the account name) appears nowhere")
 		li_chk(&bad, !strings.contains(rep, "resignation-letter") && !strings.contains(rep, "Documents"), "an opened file's path is not logged")
-		li_chk(&bad, strings.contains(rep, "open \".txt\" file (29 bytes)"), "...its extension and size are")
+		li_chk(&bad, strings.contains(rep, "open file (29 bytes)"), "...its size is")
 
 		fmt.println("-- CRASH-07: the hot-exit save ran --")
 		sess, serr := os.read_entire_file(fmt.tprintf("%s%csession.txt", dir, '\\'), context.temp_allocator)

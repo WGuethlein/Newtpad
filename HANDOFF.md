@@ -12807,8 +12807,8 @@ is quoted). `docs/audits/2026-12-09/14-verification.md` has a "Fix status" table
 - **03.** Access violations print `access: write at 0x0`; the registers follow.
 - **04.** The report keeps the NEWEST 160 lines (it kept the oldest that fitted). Tab add/activate/
   close/detach and non-keystroke commands log at info, without paths.
-- **05/06.** The home folder is written `%USERPROFILE%`; opens log the extension and size, not the
-  path. The dialog and the issue body say the `.dmp` can hold document text and must not be posted.
+- **05/06.** The home folder is written `%USERPROFILE%`; opens log the size only (not the path; not the extension,
+  which filetypeseamtest counts as a type decision outside filetype.odin). The dialog and the issue body say the `.dmp` can hold document text and must not be posted.
   A small shareable dump is not written (owed).
 - **07.** `crashtest` builds a primary App with a dirty tab when a scratch session dir is set.
   New `crashreporttest` crashes it as a child and checks the report, session.txt and the backup.

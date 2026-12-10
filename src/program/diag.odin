@@ -212,16 +212,16 @@ diag_preview_press :: proc(
 // Set once at startup from the environment.
 DIAG_PREVIEW := false
 
-// The file's extension and size, not its path (CRASH-06): the log ring goes into
-// a crash report the user is invited to attach to a public issue, and a path
-// names the account and the document.
+// The size, not the path (CRASH-06): the log ring goes into a crash report the
+// user is invited to attach to a public issue, and a path names the account and
+// the document. Not the extension either: reading one outside filetype.odin is a
+// type decision (filetypeseamtest).
 diag_open :: proc(path: string, size: int, ok: bool) {
-	ext := filepath.ext(path)
-	if len(ext) > 12 {ext = ext[:12]}
+	_ = path
 	if ok {
-		base.log_info("open %q file (%d bytes)", ext, size)
+		base.log_info("open file (%d bytes)", size)
 	} else {
-		base.log_warn("open failed (%q file)", ext)
+		base.log_warn("open failed")
 	}
 }
 
