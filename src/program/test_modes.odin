@@ -3378,6 +3378,80 @@ when NEWTPAD_TESTS {
 		doc.cursor, doc.anchor = 0, 0
 	}
 
+	// The F7 seam: with wrap on, what the draw walked == the filter row model's
+	// visual rows from filter_top_start; every drawn row's pixels resolve into
+	// that row; the gutter numbers first rows only; the caret on a continuation
+	// row is drawn on its row and clicks back to its byte.
+	@(private = "file")
+	fs_wrap_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document, W, H, scale: f32) {
+		label := fmt.tprintf("wrap %.0fx%.0f @%.0f%%", W, H, scale * 100)
+		doc.wrap = true
+		defer doc.wrap = false
+		doc.h_scroll = 0
+		fr0 := fs_frame(h, doc, W, H, scale) // view_cols for this width
+		ri, _ := filter_row_of(doc, fx.long_ls)
+		rows := filter_line_rows(doc, &h.text, ri)
+		li_chk(bad, len(rows) > 3, fmt.tprintf("%s: the 3000-column line wraps into %d visual rows", label, len(rows)))
+		// Top on the long line's third-from-last visual row -- a mid-line scroll
+		// position with the next line's first row still on screen.
+		k := max(1, len(rows) - 3)
+		filter_set_top(doc, rows[k])
+		doc.fsel = {}
+		caret := rows[k + 1] + 5 // on a continuation row, mid-row
+		filter_sel_set(doc, caret, false)
+		doc.fsel.focus = true
+		fr := fs_frame(h, doc, W, H, scale)
+		_ = fr0
+		// The walk the draw did, against the row model's own steppers.
+		walk_ok := len(fr.trace.rows) == fr.drawn
+		vs := filter_top_start(doc, &h.text)
+		for tr in fr.trace.rows {
+			if tr.start != vs {walk_ok = false;break}
+			nv, more := filter_next_row(doc, &h.text, vs)
+			if !more {break}
+			vs = nv
+		}
+		li_chk(bad, walk_ok && fr.trace.rows[0].start == rows[k], fmt.tprintf("%s: the draw walked filter_next_row's rows from the mid-line top (%d rows, drawn %d)", label, len(fr.trace.rows), fr.drawn))
+		// Pixels: every drawn row's top and bottom pixel resolve inside that row.
+		hit_ok := true
+		why := ""
+		for tr in fr.trace.rows {
+			for y in ([]f32{row_rect_y(fr.px, tr.row), row_rect_y(fr.px, tr.row) + fr.lh - 1}) {
+				for x in ([]f32{col_x(fr.char_w, 0) - 1, col_x(fr.char_w, 6), f32(W) - 4}) {
+					p := doc_pos_at(doc, &h.text, i32(x), i32(y), fr.px, fr.char_w, fr.drawn)
+					if p < tr.start || p > tr.vis_end {
+						if hit_ok {why = fmt.tprintf(" (row %d x %.0f y %.0f: pos %d outside [%d, %d])", tr.row, x, y, p, tr.start, tr.vis_end)}
+						hit_ok = false
+					}
+				}
+			}
+		}
+		li_chk(bad, hit_ok, fmt.tprintf("%s: at every drawn row's edges, doc_pos_at resolves into the row the draw drew%s", label, why))
+		// Gutter: one number per listed line whose FIRST row is on screen, on that
+		// row, equal to the real line number.
+		g := gutter_rows(doc, &h.text, fr.drawn)
+		firsts := 0
+		g_ok := true
+		for tr in fr.trace.rows {
+			r, _ := filter_row_at(doc, tr.ri)
+			if tr.start == r.line_start {firsts += 1}
+		}
+		for gr in g {
+			if gr.row >= len(fr.trace.rows) {g_ok = false;continue}
+			tr := fr.trace.rows[gr.row]
+			r, _ := filter_row_at(doc, tr.ri)
+			if tr.start != r.line_start || gr.line != fs_line_no(fx.content, tr.start) {g_ok = false}
+		}
+		li_chk(bad, g_ok && len(g) == firsts && firsts > 0, fmt.tprintf("%s: the gutter numbers each line's first visual row only, with its real number (%d numbers, %d first rows)", label, len(g), firsts))
+		// The caret on the continuation row.
+		crow := -1
+		for tr in fr.trace.rows {if caret >= tr.start && caret < tr.vis_end {crow = tr.row}}
+		li_chk(bad, fr.caret && crow >= 0 && abs(fr.cy - row_baseline_y(fr.px, crow)) < 0.5, fmt.tprintf("%s: the filter caret is drawn on its continuation row (row %d, drawn %v at y %.1f)", label, crow, fr.caret, fr.cy))
+		p := doc_pos_at(doc, &h.text, i32(fr.cx + 1), i32(fr.cy - fr.px / 2), fr.px, fr.char_w, fr.drawn)
+		li_chk(bad, p == caret, fmt.tprintf("%s: doc_pos_at at the drawn caret resolves to its byte (%d, want %d)", label, p, caret))
+		filter_set_top(doc, 0)
+	}
+
 	@(private = "file")
 	fs_sel_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document) {
 		doc.h_scroll = 0
@@ -3683,8 +3757,9 @@ when NEWTPAD_TESTS {
 	}
 
 	@(private = "file")
-	fk_identity_part :: proc(bad: ^int, t: ^plat.Text, crlf: bool) {
+	fk_identity_part :: proc(bad: ^int, t: ^plat.Text, crlf: bool, wrap := false) {
 		eol := "\r\n" if crlf else "\n"
+		label := fmt.tprintf("%s%s", "CRLF" if crlf else "LF", ", wrap at 10 columns" if wrap else "")
 		sb := strings.builder_make(context.temp_allocator)
 		lines := []string{"x alpha beta", "\tx tabbed\tgamma", "x", "x delta-epsilon zeta.eta", "  x indented words here", "x last line"}
 		for l, i in lines {
@@ -3693,11 +3768,15 @@ when NEWTPAD_TESTS {
 		}
 		src := strings.to_string(sb)
 		a, b: Fk_Doc
-		fk_open(&a, src, "", false, 200)
-		fk_open(&b, src, "x", true, 200)
+		cols := 10 if wrap else 200
+		fk_open(&a, src, "", false, cols)
+		fk_open(&b, src, "x", true, cols)
 		defer app_destroy(&a.app)
 		defer app_destroy(&b.app)
-		li_chk(bad, filter_row_count(b.doc) == len(lines), fmt.tprintf("identity fixture (%s): every line is listed (%d)", "CRLF" if crlf else "LF", filter_row_count(b.doc)))
+		// Wrap at 10 columns: every line but "x" takes two or three visual rows,
+		// so Up/Down step sub-rows and a line's rows hang at its indent (F7).
+		a.doc.wrap, b.doc.wrap = wrap, wrap
+		li_chk(bad, filter_row_count(b.doc) == len(lines), fmt.tprintf("identity fixture (%s): every line is listed (%d)", label, filter_row_count(b.doc)))
 		keys := []Fk_Key{{.Left, false, "Left"}, {.Right, false, "Right"}, {.Up, false, "Up"}, {.Down, false, "Down"}, {.Home, false, "Home"}, {.End, false, "End"}, {.Left, true, "Ctrl+Left"}, {.Right, true, "Ctrl+Right"}, {.Page_Up, false, "PageUp"}, {.Page_Down, false, "PageDown"}, {.Home, true, "Ctrl+Home"}, {.End, true, "Ctrl+End"}}
 		// Start offsets: every byte a caret may sit on (never between CR and LF).
 		starts := make([dynamic]int, context.temp_allocator)
@@ -3709,6 +3788,13 @@ when NEWTPAD_TESTS {
 		first := ""
 		routes_ok := true
 		for k in keys {
+			// Under wrap, Up/Down are NOT compared with the editor: the editor's
+			// eff_next_row steps through next_visual_row WITHOUT the line start,
+			// so its Down ignores the hanging indent its own draw applies and
+			// lands one grid off the row it shows (a pre-existing editor bug,
+			// HANDOFF §6dl). The filter's Up/Down are held to the DRAWN rows
+			// instead, below.
+			if wrap && (k.key == .Up || k.key == .Down) {continue}
 			for shift in ([]bool{false, true}) {
 				for s, si in starts {
 					// The anchor: the caret itself, or another offset (a selection).
@@ -3730,8 +3816,156 @@ when NEWTPAD_TESTS {
 			}
 		}
 		li_chk(bad, routes_ok, "every key routes to the same command in the list (.Filter_List) as in the editor (.Editor)")
-		li_chk(bad, mism == 0, fmt.tprintf("identity filter, %s: every key x shift x start offset leaves the filter caret and anchor where the editor's land, hidden caret unmoved (%d mismatches)%s", "CRLF" if crlf else "LF", mism, first))
+		li_chk(bad, mism == 0, fmt.tprintf("identity filter, %s: every key x shift x start offset leaves the filter caret and anchor where the editor's land, hidden caret unmoved (%d mismatches)%s", label, mism, first))
+		if !wrap {return}
+		// Up/Down against the rows the walk DRAWS: from every caret position,
+		// Down lands on the next drawn row and Up on the previous one, at the
+		// same cell column measured from the row start; the first and last rows
+		// clamp to their ends.
+		b.doc.filter_top, b.doc.filter_top_off = 0, 0
+		drawn: [dynamic]int
+		drawn.allocator = context.temp_allocator
+		ends: [dynamic]int
+		ends.allocator = context.temp_allocator
+		it := visible_begin(b.doc, t, 1000)
+		for {
+			_, s, _, ve, _, _, more := visible_next(&it)
+			if !more {break}
+			append(&drawn, s)
+			append(&ends, ve)
+		}
+		vm := 0
+		vfirst := ""
+		for s in starts {
+			row := 0
+			for row + 1 < len(drawn) && drawn[row + 1] <= s {row += 1}
+			col := line_cell_col(b.doc, t, drawn[row], s)
+			for up in ([]bool{false, true}) {
+				want: int
+				switch {
+				case up && row == 0:
+					want = 0
+				case !up && row + 1 == len(drawn):
+					want = ends[row]
+				case:
+					nr := row - 1 if up else row + 1
+					want = line_offset_at_cell(b.doc, t, drawn[nr], ends[nr], col)
+				}
+				filter_sel_set(b.doc, s, false)
+				b.doc.fsel.focus = true
+				fk_key(&b, t, .Up if up else .Down)
+				if b.doc.fsel.caret != want {
+					if vm == 0 {vfirst = fmt.tprintf(" (first: %s from %d: %d, want %d)", "Up" if up else "Down", s, b.doc.fsel.caret, want)}
+					vm += 1
+				}
+			}
+		}
+		li_chk(bad, vm == 0 && len(drawn) > len(lines), fmt.tprintf("%s: Up/Down step the DRAWN visual rows (%d rows for %d lines; %d mismatches)%s", label, len(drawn), len(lines), vm, vfirst))
 	}
+
+	// The visual rows the walk yields from the current scroll position: each
+	// row's start, and whether it begins its listed line.
+	@(private = "file")
+	fk_walk :: proc(d: ^Document, t: ^plat.Text, rows: int) -> (starts: []int, firsts: int, last_end: int) {
+		out := make([dynamic]int, context.temp_allocator)
+		it := visible_begin(d, t, rows)
+		for {
+			_, s, e, _, _, _, more := visible_next(&it)
+			if !more {break}
+			append(&out, s)
+			if s == it.line_st {firsts += 1}
+			last_end = e
+		}
+		return out[:], firsts, last_end
+	}
+
+	@(private = "file")
+	fk_wrap_scroll_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 120 {
+			if i % 3 == 0 {fmt.sbprintf(&sb, "line %03d x has quite a few words in it\n", i)} else {fmt.sbprintf(&sb, "line %03d hidden\n", i)}
+		}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 10)
+		defer app_destroy(&k.app)
+		d := k.doc
+		d.wrap = true
+		R := d.view_rows
+		n := filter_row_count(d)
+		per := len(filter_line_rows(d, t, 0))
+		li_chk(bad, n == 40 && per >= 3, fmt.tprintf("fixture: 40 listed lines of %d visual rows each at 10 columns", per))
+
+		// The bottom: from filter_max_top the walk fills the screen exactly and
+		// ends on the last line's last byte.
+		mri, moff := filter_max_top(d, t, R)
+		d.filter_top, d.filter_top_off = mri, moff
+		st, _, le := fk_walk(d, t, R + 1)
+		lr, _ := filter_row_at(d, n - 1)
+		lend := base.pt_line_end(&d.pt, lr.line_start)
+		li_chk(bad, len(st) == R && le == lend, fmt.tprintf("filter_max_top fills the %d rows exactly and its last row ends the last line (%d rows, end %d want %d)", R, len(st), le, lend))
+		li_chk(bad, mri > doc_filter_max_top_nowrap(n, R), fmt.tprintf("...a bound the line-count formula cannot reach (row %d > %d)", mri, doc_filter_max_top_nowrap(n, R)))
+
+		// The wheel: one notch is one VISUAL row.
+		d.filter_top, d.filter_top_off = 0, 0
+		filter_scroll(d, t, 1, R)
+		r0, _ := filter_row_at(d, 0)
+		st, _, _ = fk_walk(d, t, 1)
+		li_chk(bad, d.filter_top == 0 && d.filter_top_off > 0 && st[0] == filter_line_rows(d, t, 0)[1], fmt.tprintf("one scroll step moves to line 0's second visual row (top %d off %d)", d.filter_top, d.filter_top_off))
+		filter_scroll(d, t, 100000, R)
+		li_chk(bad, d.filter_top == mri && d.filter_top_off == moff, fmt.tprintf("scrolling far down stops at filter_max_top (%d/%d, want %d/%d)", d.filter_top, d.filter_top_off, mri, moff))
+		filter_scroll(d, t, -100000, R)
+		li_chk(bad, d.filter_top == 0 && d.filter_top_off == 0, "...and far up stops at the first row")
+		_ = r0
+
+		// Page Down through the keymap: R-1 visual rows.
+		before := filter_top_start(d, t)
+		fk_key(&k, t, .Page_Down)
+		after := filter_top_start(d, t)
+		steps := 0
+		for v := before; v < after; steps += 1 {
+			nv, more := filter_next_row(d, t, v)
+			if !more {break}
+			v = nv
+		}
+		li_chk(bad, steps == R - 1, fmt.tprintf("Page Down scrolls %d visual rows (%d)", R - 1, steps))
+
+		// A stale sub-row offset (a writer that moved only filter_top) snaps onto
+		// a real row start instead of starting a row mid-word.
+		d.filter_top, d.filter_top_off = 5, 3
+		st, _, _ = fk_walk(d, t, 1)
+		r5, _ := filter_row_at(d, 5)
+		li_chk(bad, st[0] == r5.line_start, fmt.tprintf("a sub-row offset inside the first visual row snaps to the line start (%d, want %d)", st[0], r5.line_start))
+
+		// The frame's clamp pulls a loose top back to filter_max_top.
+		d.filter_top, d.filter_top_off = n - 1, 0
+		filter_clamp_top(d, t, R)
+		li_chk(bad, d.filter_top == mri && d.filter_top_off == moff, fmt.tprintf("filter_clamp_top pulls a top past the bottom back to filter_max_top (%d/%d)", d.filter_top, d.filter_top_off))
+
+		// The gutter numbers first rows only: one per listed line on screen.
+		d.filter_top, d.filter_top_off = 0, 0
+		firsts: int
+		st, firsts, _ = fk_walk(d, t, R)
+		li_chk(bad, firsts == (R + per - 1) / per && len(st) == R, fmt.tprintf("of %d rows, %d begin a listed line (want %d)", len(st), firsts, (R + per - 1) / per))
+
+		// Ensure-visible by visual rows: the caret at the end of line 30 lands
+		// on the last wholly visible row.
+		r30, _ := filter_row_at(d, 30)
+		e30 := base.pt_line_end(&d.pt, r30.line_start)
+		filter_sel_set(d, e30, false)
+		filter_ensure_caret_visible(d, t, R, R)
+		st, _, _ = fk_walk(d, t, R)
+		cv := filter_vrow_start(d, t, e30)
+		crow, _ := slice.linear_search(st, cv)
+		li_chk(bad, len(st) == R && st[R - 1] == cv, fmt.tprintf("a caret below the view lands on the last visible row (row of caret: %d)", crow))
+		filter_sel_set(d, filter_line_rows(d, t, 2)[1], false)
+		filter_ensure_caret_visible(d, t, R, R)
+		st, _, _ = fk_walk(d, t, 1)
+		li_chk(bad, st[0] == filter_line_rows(d, t, 2)[1], fmt.tprintf("a caret above the view puts ITS SUB-ROW at the top (%d)", st[0]))
+	}
+
+	@(private = "file")
+	doc_filter_max_top_nowrap :: proc(n, rows: int) -> int {return max(0, n - max(1, rows))}
 
 	@(private = "file")
 	fk_sparse_part :: proc(bad: ^int, t: ^plat.Text) {
@@ -4210,6 +4444,10 @@ when NEWTPAD_TESTS {
 		fmt.println("-- identity filter: the list's keys are the editor's --")
 		fk_identity_part(&bad, &t, false)
 		fk_identity_part(&bad, &t, true)
+		fk_identity_part(&bad, &t, false, wrap = true)
+		fk_identity_part(&bad, &t, true, wrap = true)
+		fmt.println("-- wrap: scrolling by visual rows --")
+		fk_wrap_scroll_part(&bad, &t)
 		fmt.println("-- sparse filter: steps between LISTED lines --")
 		fk_sparse_part(&bad, &t)
 		fmt.println("-- routing and the read-only rule --")
@@ -4285,6 +4523,11 @@ when NEWTPAD_TESTS {
 		fs_caret_part(&bad, &h, &fx, &doc, fx.long_ls, fx.long_ls + 1100, 1000, "long line col 1100, h_scroll 1000")
 		fs_caret_part(&bad, &h, &fx, &doc, fx.tab_ls, fx.tab_ls + 2, 0, "tabbed line, after the first tab")
 		fs_sel_part(&bad, &h, &fx, &doc)
+
+		fmt.println("-- wrap (F7) --")
+		fs_wrap_part(&bad, &h, &fx, &doc, 1400, 900, 1)
+		fs_wrap_part(&bad, &h, &fx, &doc, 520, 437, 1)
+		fs_wrap_part(&bad, &h, &fx, &doc, 700, 611, 1.5)
 
 		// filter_ensure_caret_visible: a caret below the view lands on the last
 		// wholly visible row; above it, on the top row; a pan follows the column.

@@ -1488,6 +1488,10 @@ main :: proc() {
 			filter_ensure_caret_visible(doc, &text, rows, drawn)
 		}
 		doc.fsel.reveal = false
+		// The one point per frame the filter's scroll position meets the layout:
+		// a writer with no ^plat.Text (match auto-scroll, return, reload carry)
+		// only bounds the row index loosely under wrap (doc_filter_max_top).
+		filter_clamp_top(doc, &text, rows)
 
 		// An open cell edit that has stopped sitting on its own cell commits, at
 		// ONE point, after every path above that could have moved the view and
@@ -1836,7 +1840,7 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 		} else if doc.filter {
 			// Stop at the point the list underfills the screen, rather than
 			// letting the last line scroll to the top over empty rows.
-			doc.filter_top = clamp(doc.filter_top + window.scroll_delta, 0, doc_filter_max_top(doc, rows))
+			filter_scroll(doc, text, window.scroll_delta, rows) // visual rows (F7)
 		} else if plat.key_shift_down() && !doc.wrap {
 			// Shift+wheel pans horizontally (no-op when wrapping — nothing runs
 			// off the edge then). A few cells per notch, clamped to real content.
@@ -2289,9 +2293,9 @@ frame_filter_select :: proc(text: ^plat.Text, window: ^plat.Window, doc: ^Docume
 		if doc.fsel.dragging {
 			fy := f32(my)
 			if fy < row_rect_y(px, 0) {
-				doc.filter_top = max(0, doc.filter_top - 1)
+				filter_scroll(doc, text, -1, doc.view_rows)
 			} else if fy >= row_rect_y(px, max(1, drawn)) {
-				doc.filter_top = min(doc.filter_top + 1, doc_filter_max_top(doc, doc.view_rows))
+				filter_scroll(doc, text, 1, doc.view_rows)
 			}
 			filter_sel_set(doc, doc_pos_at(doc, text, mx, my, px, char_w, drawn), true)
 		}

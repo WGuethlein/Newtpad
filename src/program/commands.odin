@@ -1546,10 +1546,10 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 		if focus {filter_caret_move(doc, t, cmd, ev.shift)}
 		return true
 	case .Page_Up:
-		doc.filter_top = max(0, doc.filter_top - (rows - 1))
+		filter_scroll(doc, t, -(rows - 1), rows) // visual rows, so wrap pages too
 		return true
 	case .Page_Down:
-		doc.filter_top = min(doc_filter_max_top(doc, rows), doc.filter_top + (rows - 1))
+		filter_scroll(doc, t, rows - 1, rows)
 		return true
 	case .Select_All:
 		filter_select_all(doc)
@@ -2728,9 +2728,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Find_Toggle_Replace_Mode:
 		doc.find.replace_mode = !doc.find.replace_mode
 	case .Find_Filter_Page_Up:
-		if doc.filter {doc.filter_top = max(0, doc.filter_top - (rows - 1))}
+		if doc.filter {filter_scroll(doc, t, -(rows - 1), rows)}
 	case .Find_Filter_Page_Down:
-		if doc.filter {doc.filter_top = min(doc_filter_max_top(doc, rows), doc.filter_top + (rows - 1))}
+		if doc.filter {filter_scroll(doc, t, rows - 1, rows)}
 	case .Filter_Jump:
 		_ = filter_jump(doc)
 	case .Filter_Focus_List:

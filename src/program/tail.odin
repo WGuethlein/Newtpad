@@ -9,7 +9,7 @@
 // still at EOF was yanked back down on every append, because the caret moved and
 // the frame loop scrolls to a caret that moved. Pinned now means "the last row is
 // on screen", asked of the same scroll model the scrollbar draws from
-// (doc_max_top; doc_filter_max_top in the filter view), so it holds with wrap on
+// (doc_max_top; filter_max_top in the filter view), so it holds with wrap on
 // and in the filter view without a case of its own.
 package main
 
@@ -24,7 +24,11 @@ import plat "src:platform"
 // tail; Split's editor pane does.
 doc_tail_pinned :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 	if doc == nil || doc.kind != .Text || doc_read_only_view(doc) || doc.view_rows <= 0 {return false}
-	if doc_filtering(doc) {return doc.filter_top >= doc_filter_max_top(doc, doc.view_rows)}
+	if doc_filtering(doc) {
+		// (row, sub-row) against filter_max_top, so a wrapped list pins too (F7).
+		mri, moff := filter_max_top(doc, t, doc.view_rows)
+		return doc.filter_top > mri || (doc.filter_top == mri && doc.filter_top_off >= moff)
+	}
 	return doc.top >= doc_max_top(doc, t, doc.view_rows)
 }
 
@@ -32,14 +36,17 @@ doc_tail_pinned :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 // top. Read from the same scroll model as doc_tail_pinned.
 doc_tail_scrollable :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 	if doc == nil || doc.view_rows <= 0 {return false}
-	if doc_filtering(doc) {return doc_filter_max_top(doc, doc.view_rows) > 0}
+	if doc_filtering(doc) {
+		mri, moff := filter_max_top(doc, t, doc.view_rows)
+		return mri > 0 || moff > 0
+	}
 	return doc_max_top(doc, t, doc.view_rows) > 0
 }
 
 // Put the view back at its bottom.
 doc_tail_repin :: proc(doc: ^Document, t: ^plat.Text) {
 	if doc_filtering(doc) {
-		doc.filter_top = doc_filter_max_top(doc, doc.view_rows)
+		doc.filter_top, doc.filter_top_off = filter_max_top(doc, t, doc.view_rows)
 	} else {
 		doc.top = doc_max_top(doc, t, doc.view_rows)
 	}

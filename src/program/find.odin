@@ -775,6 +775,7 @@ find_hold_release :: proc(doc: ^Document) {
 		i := 0
 		for i < len(doc.filter_lines) && doc.filter_lines[i] < top_line {i += 1}
 		doc.filter_top = clamp(i, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
+		doc.filter_top_off = 0
 	}
 	if n > 0 {
 		f.last_total = n
@@ -859,7 +860,7 @@ search_reset :: proc(doc: ^Document) {
 	f.reselect = 0
 	clear(&doc.filter_lines)
 	clear(&doc.filter_line_nos)
-	doc.filter_top = 0
+	doc.filter_top, doc.filter_top_off = 0, 0
 	// Every restart makes the filter rows mean something new, so a filter
 	// selection taken over the old ones is stale (filter_sel_live). The held
 	// re-run puts the old generation back -- see find_recompute_core.
@@ -891,7 +892,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 	h: Find_Hold
 	cur := -1
 	lines, nos: [dynamic]int
-	top := doc.filter_top
+	top, top_off := doc.filter_top, doc.filter_top_off
 	if hold {
 		f0 := &doc.find
 		h.on = true
@@ -923,7 +924,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 		delete(doc.filter_lines)
 		delete(doc.filter_line_nos)
 		doc.filter_lines, doc.filter_line_nos = lines, nos
-		doc.filter_top = top
+		doc.filter_top, doc.filter_top_off = top, top_off
 		f.hold = h
 		f.matches, f.match_len = h.matches, h.lens
 		f.current = cur
@@ -1875,6 +1876,7 @@ find_select_current :: proc(doc: ^Document) {
 			// directly meant a match near the end left the view showing the
 			// last two or three lines with empty rows beneath.
 			doc.filter_top = clamp(ri, 0, doc_filter_max_top(doc, doc.view_rows))
+			doc.filter_top_off = 0
 			// Stepping matches in the filter view selects the match in the LIST
 			// too (spec §8), focus unchanged, so Ctrl+C or Enter-to-jump after
 			// F3/Enter acts on what is highlighted there.
@@ -2326,7 +2328,7 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
 	was := doc.filter
 	doc.filter = on
-	doc.filter_top = 0
+	doc.filter_top, doc.filter_top_off = 0, 0
 	if was != on && block_active(doc) {block_clear(doc)}
 	if was && !on {doc.find.jumped = true}
 	if was != on {
@@ -2361,7 +2363,7 @@ Filter_Return :: struct {
 	valid:         bool,
 	key:           u64, // find_query_key at the jump
 	top_line:      int, // line start of the first visible row (shifted by edits)
-	top_off:       int, // reserved for wrap's sub-row (F7): always 0 here
+	top_off:       int, // wrap's sub-row within top_line (F7); filter_top_start snaps it
 	anchor, caret: int, // the selection (shifted by edits)
 	all, focus:    bool,
 	gen:           u64, // doc.filter_gen at the jump
@@ -2426,7 +2428,11 @@ filter_return_apply :: proc(doc: ^Document) {
 		r.pending = true // not published yet; find_merge comes back
 		return
 	}
-	if n > 0 {doc.filter_top = clamp(ri if ok else 0, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))}
+	if n > 0 {
+		doc.filter_top = clamp(ri if ok else 0, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
+		// The sub-row too, when the saved top was mid-line under wrap (F7).
+		doc.filter_top_off = r.top_off if found else 0
+	}
 	if (r.gen == doc.filter_gen || r.rev == doc.revision) && filter_off_listed(doc, r.anchor) && filter_off_listed(doc, r.caret) {
 		doc.fsel.anchor, doc.fsel.caret, doc.fsel.all = r.anchor, r.caret, r.all
 		doc.fsel.on, doc.fsel.gen = true, doc.filter_gen
@@ -2458,6 +2464,7 @@ filter_jump :: proc(doc: ^Document) -> bool {
 		valid    = true,
 		key      = find_query_key(doc),
 		top_line = top.line_start,
+		top_off  = doc.filter_top_off,
 		anchor   = doc.fsel.anchor,
 		caret    = doc.fsel.caret,
 		all      = doc.fsel.all,

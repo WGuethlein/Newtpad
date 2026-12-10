@@ -1608,8 +1608,189 @@ doc_drawn_rows :: proc(doc: ^Document, height, line_h: f32) -> int {
 // page keys and the match auto-scroll each had their own, so Page-Down could
 // scroll to a single line above a screen of empty rows while the wheel refused
 // to move at all.
+//
+// The ROW-INDEX bound, for the callers that hold no ^plat.Text (the match
+// auto-scroll, the return, the reload carry). Exact without wrap. With wrap a
+// line can take several screen rows, so the real bound is a (row, sub-row) pair
+// only filter_max_top can measure; this answers the loose count-1 and the frame's
+// filter_clamp_top tightens it before anything is drawn.
 doc_filter_max_top :: proc(doc: ^Document, rows: int) -> int {
+	if doc_wraps(doc) {return max(0, filter_row_count(doc) - 1)}
 	return max(0, filter_row_count(doc) - max(1, rows))
+}
+
+// --- wrap in the filter view (spec §3, F7) ------------------------------------
+//
+// With wrap on, each listed line wraps through wrap_row_end with ITS OWN start as
+// the logical line start, so the hanging indent, the draw and the hit-test agree
+// with the editor's. The scroll position is (filter_top, filter_top_off): the row
+// index and the visual-row start within that line, relative to its start (0 = the
+// line start), like doc.top's mid-line rows. A line longer than WRAP_START_CAP
+// stays a capped row, as in the editor's mixed layout; without wrap everything is
+// line-granular and filter_top_off is always 0.
+
+// Does listed line `ls` wrap? Bounded: one scan of at most WRAP_START_CAP bytes.
+filter_line_wraps :: proc(doc: ^Document, ls: int) -> bool {
+	if !doc_wraps(doc) {return false}
+	return base.pt_line_end_cap(&doc.pt, ls, WRAP_START_CAP + 1) - ls <= WRAP_START_CAP
+}
+
+// Every visual-row start of filter row `ri`, in order (one element when it does
+// not wrap). Temp-allocated; one forward pass, so walking back over a long line
+// costs its rows once rather than once per step.
+filter_line_rows :: proc(doc: ^Document, t: ^plat.Text, ri: int) -> []int {
+	r, ok := filter_row_at(doc, ri)
+	if !ok {return nil}
+	out := make([dynamic]int, 0, 4, context.temp_allocator)
+	append(&out, r.line_start)
+	if !filter_line_wraps(doc, r.line_start) {return out[:]}
+	s := r.line_start
+	for {
+		e, le := wrap_row_end(doc, t, s, doc.view_cols, r.line_start)
+		if le || e <= s {break}
+		append(&out, e)
+		s = e
+	}
+	return out[:]
+}
+
+// The visual row containing `off` (on a listed line): the last row start <= off.
+// A caret exactly at a wrap point belongs to the row after it, as in
+// eff_row_start.
+filter_vrow_of :: proc(doc: ^Document, t: ^plat.Text, off: int) -> (ri, idx: int, starts: []int) {
+	ri, _ = filter_row_of(doc, off)
+	starts = filter_line_rows(doc, t, ri)
+	for idx + 1 < len(starts) && starts[idx + 1] <= off {idx += 1}
+	return
+}
+
+filter_vrow_start :: proc(doc: ^Document, t: ^plat.Text, off: int) -> int {
+	_, idx, starts := filter_vrow_of(doc, t, off)
+	return starts[idx] if len(starts) > 0 else 0
+}
+
+// [vs, vis_end) of the visual row starting at `vs` -- where a caret may sit.
+filter_vrow_end :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {
+	ri, _ := filter_row_of(doc, vs)
+	r, _ := filter_row_at(doc, ri)
+	if filter_line_wraps(doc, r.line_start) {
+		e, le := wrap_row_end(doc, t, vs, doc.view_cols, r.line_start)
+		return base.pt_row_vis_end(&doc.pt, vs, e, le)
+	}
+	e := base.pt_line_end_cap(&doc.pt, r.line_start, RENDER_LINE_CAP)
+	return base.pt_row_vis_end(&doc.pt, r.line_start, e, true)
+}
+
+// The visual row after the one starting at `vs`: the next sub-row of its line,
+// else the next listed line. ok is false on the last row.
+filter_next_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> (int, bool) {
+	ri, idx, starts := filter_vrow_of(doc, t, vs)
+	if idx + 1 < len(starts) {return starts[idx + 1], true}
+	nr, ok := filter_row_at(doc, ri + 1)
+	if !ok {return vs, false}
+	return nr.line_start, true
+}
+
+// `n` visual rows before the one starting at `vs`, stopping at the first row.
+filter_back_rows :: proc(doc: ^Document, t: ^plat.Text, vs, n: int) -> int {
+	ri, idx, starts := filter_vrow_of(doc, t, vs)
+	if len(starts) == 0 {return vs}
+	left := n
+	for left > 0 {
+		if idx > 0 {
+			step := min(left, idx)
+			idx -= step
+			left -= step
+		} else if ri > 0 {
+			ri -= 1
+			starts = filter_line_rows(doc, t, ri)
+			idx = len(starts) - 1
+			left -= 1
+		} else {
+			break
+		}
+	}
+	return starts[idx]
+}
+
+filter_prev_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {return filter_back_rows(doc, t, vs, 1)}
+
+// The first visual row on screen, snapped onto a real row start of filter_top's
+// line -- so a filter_top_off left stale by a writer that moved only filter_top
+// can never start a row mid-word.
+filter_top_start :: proc(doc: ^Document, t: ^plat.Text) -> int {
+	r, ok := filter_row_at(doc, doc.filter_top)
+	if !ok {return 0}
+	if doc.filter_top_off <= 0 || !filter_line_wraps(doc, r.line_start) {return r.line_start}
+	return filter_vrow_start(doc, t, r.line_start + doc.filter_top_off)
+}
+
+filter_set_top :: proc(doc: ^Document, vs: int) {
+	ri, _ := filter_row_of(doc, vs)
+	r, _ := filter_row_at(doc, ri)
+	doc.filter_top, doc.filter_top_off = ri, max(0, vs - r.line_start)
+}
+
+// The highest scroll position that still fills `rows` screen rows. Replaces
+// doc_filter_max_top for every caller that can measure.
+filter_max_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> (ri, off: int) {
+	n := filter_row_count(doc)
+	if n == 0 {return 0, 0}
+	if !doc_wraps(doc) {return max(0, n - max(1, rows)), 0}
+	last := filter_line_rows(doc, t, n - 1)
+	vs := filter_back_rows(doc, t, last[len(last) - 1], max(1, rows) - 1)
+	ri, _ = filter_row_of(doc, vs)
+	r, _ := filter_row_at(doc, ri)
+	return ri, vs - r.line_start
+}
+
+@(private = "file")
+filter_max_start :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> int {
+	mri, moff := filter_max_top(doc, t, rows)
+	r, _ := filter_row_at(doc, mri)
+	return r.line_start + moff
+}
+
+// Scroll the filter view by `delta` visual rows, clamped to [first row,
+// filter_max_top]. The wheel, the page keys and the drag's edge scroll.
+filter_scroll :: proc(doc: ^Document, t: ^plat.Text, delta, rows: int) {
+	if filter_row_count(doc) == 0 {return}
+	if !doc_wraps(doc) {
+		doc.filter_top = clamp(doc.filter_top + delta, 0, doc_filter_max_top(doc, rows))
+		doc.filter_top_off = 0
+		return
+	}
+	vs := filter_top_start(doc, t)
+	maxvs := filter_max_start(doc, t, rows)
+	if delta > 0 {
+		for _ in 0 ..< delta {
+			if vs >= maxvs {break}
+			nv, ok := filter_next_row(doc, t, vs)
+			if !ok {break}
+			vs = nv
+		}
+		vs = min(vs, maxvs)
+	} else if delta < 0 {
+		vs = filter_back_rows(doc, t, vs, -delta)
+	}
+	filter_set_top(doc, vs)
+}
+
+// Once per frame, before anything is drawn: pull a top that a t-less writer left
+// past the bottom (doc_filter_max_top's loose bound under wrap) back to
+// filter_max_top, and drop a sub-row offset the layout no longer has.
+filter_clamp_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) {
+	if !doc_filtering(doc) {return}
+	n := filter_row_count(doc)
+	doc.filter_top = clamp(doc.filter_top, 0, n - 1)
+	if !doc_wraps(doc) {
+		doc.filter_top = min(doc.filter_top, doc_filter_max_top(doc, rows))
+		doc.filter_top_off = 0
+		return
+	}
+	vs := filter_top_start(doc, t)
+	vs = min(vs, filter_max_start(doc, t, rows))
+	filter_set_top(doc, vs)
 }
 
 // --- the filter view's row model ---------------------------------------------
@@ -1778,13 +1959,34 @@ filter_ensure_caret_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: 
 	off := doc.fsel.caret
 	ri, ok := filter_row_of(doc, off)
 	if !ok {return}
+	if doc_wraps(doc) {
+		// By VISUAL rows (F7): the caret's sub-row within [top, top + drawn),
+		// landing below the view on the last wholly visible row.
+		cv := filter_vrow_start(doc, t, off)
+		tv := filter_top_start(doc, t)
+		if cv < tv {
+			filter_set_top(doc, cv)
+		} else {
+			vs, seen := tv, false
+			for _ in 0 ..< max(1, drawn) {
+				if vs == cv {seen = true;break}
+				nv, more := filter_next_row(doc, t, vs)
+				if !more {break}
+				vs = nv
+			}
+			if !seen {filter_set_top(doc, filter_back_rows(doc, t, cv, max(1, rows) - 1))}
+		}
+		filter_clamp_top(doc, t, rows)
+		return
+	}
 	if ri < doc.filter_top {
 		doc.filter_top = ri
 	} else if ri >= doc.filter_top + max(1, drawn) {
 		doc.filter_top = ri - max(1, rows) + 1
 	}
 	doc.filter_top = clamp(doc.filter_top, 0, doc_filter_max_top(doc, rows))
-	if !doc_wraps(doc) {
+	doc.filter_top_off = 0
+	{
 		r, _ := filter_row_at(doc, ri)
 		end := base.pt_line_end_cap(&doc.pt, r.line_start, RENDER_LINE_CAP)
 		if off <= end {
@@ -1898,14 +2100,28 @@ visible_next :: proc(it: ^Visible_Iter) -> (row, start, end, vis_end: int, line_
 	if it.done || it.r >= it.rows {return}
 	d := it.doc
 	if doc_filtering(d) {
-		// Through the row model, never filter_lines directly (§6 of the spec).
-		ri := d.filter_top + it.r
-		frow, fok := filter_row_at(d, ri)
-		if !fok {return}
-		start = frow.line_start
-		end = base.pt_line_end_cap(&d.pt, start, RENDER_LINE_CAP)
-		line_end = true // filter view is never force-wrapped
-		it.ri, it.kind, it.line_no, it.line_st = ri, frow.kind, frow.line_no, start
+		// Through the row model, never filter_lines directly (§6 of the spec). A
+		// new listed line begins on the first row and after a row that ended its
+		// line (`fresh`); with wrap, the rows between are its sub-rows (F7).
+		if it.r == 0 || it.fresh {
+			ri := d.filter_top if it.r == 0 else it.ri + 1
+			frow, fok := filter_row_at(d, ri)
+			if !fok {return}
+			it.ri, it.kind, it.line_no, it.line_st = ri, frow.kind, frow.line_no, frow.line_start
+			it.cur_wrap = filter_line_wraps(d, frow.line_start)
+			it.pos = filter_top_start(d, it.t) if it.r == 0 else frow.line_start
+		}
+		start = it.pos
+		if it.cur_wrap {
+			wrapped = true
+			end, line_end = wrap_row_end(d, it.t, start, d.view_cols, it.line_st)
+			it.fresh = line_end || end <= start
+			it.pos = end
+		} else {
+			end = base.pt_line_end_cap(&d.pt, start, RENDER_LINE_CAP)
+			line_end = true // a capped row: one per listed line
+			it.fresh = true
+		}
 	} else {
 		if it.pos > d.pt.length {return}
 		start = it.pos
@@ -2539,6 +2755,9 @@ Document :: struct {
 	// Where Ctrl+L goes back to after a jump out of the filter view (find.odin,
 	// Filter_Return). Shifted by edits in pt_edit_replace.
 	filter_return: Filter_Return,
+	// Wrap only: the first visual row's start within filter_top's line, relative
+	// to the line start (0 = the line start). See filter_top_start.
+	filter_top_off: int,
 }
 
 // Incremental find/replace state (see find.odin).
@@ -5261,7 +5480,27 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		}
 	case .Cursor_Up, .Cursor_Down:
 		up := cmd == .Cursor_Up
-		if up && ri == 0 {
+		if doc_wraps(doc) {
+			// By VISUAL rows, keeping the cell column measured from the row start
+			// -- doc_cursor_up/down's exact steps over the filter's rows (F7).
+			vs := filter_vrow_start(doc, t, c)
+			col := line_cell_col(doc, t, vs, c)
+			if up {
+				pv := filter_prev_row(doc, t, vs)
+				if pv == vs {
+					target = ls // the first row: clamp to its start
+				} else {
+					target = line_offset_at_cell(doc, t, pv, filter_vrow_end(doc, t, pv), col)
+				}
+			} else {
+				nv, more := filter_next_row(doc, t, vs)
+				if !more {
+					_, target = filter_row_span(doc, n - 1) // the last row: its visible end
+				} else {
+					target = line_offset_at_cell(doc, t, nv, filter_vrow_end(doc, t, nv), col)
+				}
+			}
+		} else if up && ri == 0 {
 			target = ls // already the first row: clamp to its start, mirroring the editor
 		} else if !up && ri + 1 >= n {
 			target = ve // already the last row: clamp to its visible end
