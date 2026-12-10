@@ -1729,6 +1729,9 @@ frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^p
 		doc_update_gutter(doc, char_w, app.settings.gutter) // before view_cols: the gutter narrows the text
 		doc.view_cols = doc_view_cols(doc_editor_right(doc, f32(window.width), app.settings.split_frac), char_w, doc_wraps(doc))
 		doc.view_rows = fd.rows
+		// The width just changed under the anchor (gutter toggle, resize, zoom):
+		// keep the same text at the top and the caret on screen.
+		doc_reanchor_view(doc, text, fd.rows, fd.drawn)
 		// Horizontal scroll: clamp to real content, then mirror into H_SCROLL for
 		// this frame so the whole frame's column geometry agrees. This is the
 		// one call per frame to the MUTATING scan (doc_update_max_hscroll) --
@@ -2626,12 +2629,31 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	}
 
 	// Horizontal scroll draws each line shifted left, so glyphs left of the first
-	// visible cell bleed into the left margin. Cover that thin strip with the
-	// background (the caret sits at/after the margin, so it is never covered; the
-	// right-side overrun is already hidden by the scrollbar drawn below).
+	// visible cell bleed into the left margin AND the line-number gutter. Cover
+	// [0, GUTTER.clip_x) -- the text column's left edge, from the gutter's own
+	// producer -- with the background (the caret sits at/after that edge, so it is
+	// never covered; the right-side overrun is already hidden by the scrollbar
+	// drawn below). This was TEXT_MARGIN_X wide, a width that predates the gutter
+	// and never grew with it, so panned text drew over the numbers (07-02).
 	if H_SCROLL > 0 {
 		ctop, cbot := doc_content_box(doc, f32(window.height))
-		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, ctop}, size = {TEXT_MARGIN_X, cbot - ctop}, color = g_theme[.Bg_Base]}})
+		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, ctop}, size = {GUTTER.clip_x, cbot - ctop}, color = g_theme[.Bg_Base]}})
+		// The current-line tint runs from x = 0 under everything; the strip just
+		// erased its left end, so put that end back. Same producer, clipped to the
+		// strip -- the tint over Bg_Base is exactly what was there before.
+		if !doc.filter && rc.app.settings.current_line {
+			if q, ok := doc_current_line_rect(doc, text, px, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), drawn); ok {
+				q.size.x = min(q.size.x, GUTTER.clip_x)
+				plat.quads_draw(gfx, quad_pipe, []plat.Quad{q})
+			}
+		}
+	}
+
+	// The line-number gutter, AFTER the cover strip so nothing the text pass drew
+	// can sit on top of it. Only where the text pass ran: the grid and full Preview
+	// replace it (and gutter_layout reserves nothing there outside the filter).
+	if doc != nil && doc.kind == .Text && !doc.table && doc.md_mode != .Preview {
+		doc_draw_gutter(gfx, text, doc, px, char_w, drawn)
 	}
 
 	// Bookmark marks, in the left margin. AFTER the H_SCROLL cover strip above,

@@ -897,6 +897,7 @@ when NEWTPAD_TESTS {
 		li_part_saved(&bad)
 		li_part_destroyed(&bad)
 		li_part_bigpaste(&bad)
+		li_part_toppaste(&bad)
 		li_part_undo(&bad)
 		li_part_midscan_edits(&bad)
 		li_part_restart(&bad)
@@ -1363,11 +1364,13 @@ when NEWTPAD_TESTS {
 		li_verify(bad, &d, body, "after the multi-stride delete")
 	}
 
-	// A paste bigger than CKPT_SCAN_CAP. Two surviving checkpoints are now further
-	// apart than the lookup will scan, so the offsets between them are REFUSED --
-	// which is the bound being real. The rest of the file must be unaffected: the
-	// whole reason the cap exists is that a huge paste should cost the rows near it
-	// their numbers, not the file its numbering.
+	// A paste bigger than CKPT_SCAN_CAP. This used to assert the paste was REFUSED
+	// -- two surviving checkpoints further apart than the lookup will scan -- and
+	// called that the bound being real. It was also the gutter going blank for good
+	// over every pasted or tail-appended region more than 128 KB long (audit
+	// 2026-12-09, 07-03), so ckpt_extend now gives inserted text checkpoints of its
+	// own, and the contract is the opposite: every offset in the paste answers, and
+	// answers correctly (li_verify counts newlines over the whole buffer).
 	@(private = "file")
 	li_part_bigpaste :: proc(bad: ^int) {
 		fmt.println("-- a paste wider than the scan cap --")
@@ -1386,13 +1389,43 @@ when NEWTPAD_TESTS {
 		body := base.pt_collect(&d.pt)
 		defer delete(body)
 		answered, refused := li_verify(bad, &d, body, "after a 384 KB paste")
-		li_chk(bad, refused > 0, fmt.tprintf("the cap really did refuse something (%d refused)", refused))
+		li_chk(bad, refused == 0, fmt.tprintf("the pasted region got checkpoints of its own: nothing refused (%d refused)", refused))
 		li_chk(bad, answered > 100, fmt.tprintf("...and the rest of the file still answers (%d)", answered))
 		// The refusal is local, stated as a place rather than a count: an offset a
 		// stride BELOW the paste is nowhere near it and must still be exact.
 		below := d.idx.ckpts[3].offset - LINE_CKPT_STRIDE / 2
 		got, exact := doc_line_no_at(&d, below)
 		li_chk(bad, exact && got == li_truth(body, below), fmt.tprintf("an offset below the paste is unaffected (%d, exact=%v, want %d)", got, exact, li_truth(body, below)))
+	}
+
+	// Ctrl+Home, paste 60 KB, three times. Each paste on its own ends inside one
+	// stride of the checkpoint at 0, so ckpt_extend's first early-out -- which
+	// measured to the end of the INSERT -- let all three through without a
+	// checkpoint, while together they widened the gap at the top past
+	// CKPT_SCAN_CAP and blanked every number in it. It measures the gap now.
+	@(private = "file")
+	li_part_toppaste :: proc(bad: ^int) {
+		fmt.println("-- three 60 KB pastes at the top of a small file --")
+		c := li_fixture(40 * 1024)
+		d := doc_from_content(c, "", .UTF8)
+		defer doc_close(&d)
+		doc_index_start(&d)
+		for !doc_index_done(&d) {time.sleep(time.Millisecond)}
+		doc_replace_range(&d, 10, 0, transmute([]u8)string("z")) // take the promotion
+		blob := li_fixture(60 * 1024, 0x0BAD_F00D_1234_5678)
+		defer delete(blob)
+		for k in 1 ..= 3 {
+			doc_replace_range(&d, 0, 0, blob)
+			body := base.pt_collect(&d.pt)
+			defer delete(body)
+			_, refused := li_verify(bad, &d, body, fmt.tprintf("after paste %d", k))
+			wrong, blank := 0, 0
+			for at := 0; at <= len(body); at += 997 {
+				got, exact := doc_line_no_at(&d, at)
+				if !exact {blank += 1} else if got != li_truth(body, at) {wrong += 1}
+			}
+			li_chk(bad, refused == 0 && blank == 0 && wrong == 0, fmt.tprintf("paste %d (%d KB): every probed offset is numbered and exact (%d refused, %d blank, %d wrong)", k, len(body) / 1024, refused, blank, wrong))
+		}
 	}
 
 	// Undo and redo restore a whole piece tree through pt_restore and do NOT go
@@ -2583,6 +2616,449 @@ when NEWTPAD_TESTS {
 		}
 
 		mode_done("mdseldragtest", bad)
+	}
+
+	// --- `newtpad gutterdrawtest` -- the line-number gutter, as DRAWN ---
+	//
+	// Audit 2026-12-09, known bug 1 (07-01/02/03). gutterseamtest checks the
+	// gutter's arithmetic; every one of these bugs lived where that arithmetic met
+	// the screen, so this renders the real render_frame offscreen and reads the
+	// pixels back.
+	//
+	// The EXPECTED numbers are computed here by brute force -- newlines counted
+	// byte by byte up to each visible row's start -- never through doc_line_no_at
+	// or gutter_rows, so a wrong index or a wrong walk cannot agree with itself.
+	// The expected IMAGE is those numbers drawn onto a bare canvas at the gutter's
+	// slot; the product's frame must match it over the whole strip left of the
+	// text column [0, clip_x), which is what makes "panned text drawn over the
+	// numbers" and "a number missing" the same kind of failure: a pixel that
+	// differs.
+	@(private = "file")
+	Gd_Want :: struct {
+		row, line: int,
+		current:   bool,
+	}
+
+	@(private = "file")
+	Gd :: struct {
+		h:   ^Headless_Gpu,
+		rc:  ^Render_Ctx,
+		app: ^App,
+	}
+
+	@(private = "file")
+	gd_chk :: proc(bad: ^int, cond: bool, label: string) {
+		if !cond {bad^ += 1}
+		fmt.printfln("  %-4s %s", "ok" if cond else "FAIL", label)
+	}
+
+	@(private = "file")
+	gd_line_of :: proc(doc: ^Document, at: int) -> int {
+		buf := make([]u8, at, context.temp_allocator)
+		base.pt_read(&doc.pt, 0, buf)
+		n := 1
+		for c in buf {if c == '\n' {n += 1}}
+		return n
+	}
+
+	@(private = "file")
+	gd_byte :: proc(doc: ^Document, i: int) -> u8 {
+		one: [1]u8
+		base.pt_read(&doc.pt, i, one[:])
+		return one[0]
+	}
+
+	@(private = "file")
+	gd_head :: proc(doc: ^Document, start: int) -> bool {
+		return start == 0 || gd_byte(doc, start - 1) == '\n'
+	}
+
+	@(private = "file")
+	gd_frame :: proc(g: Gd) -> []u8 {
+		free_all(context.temp_allocator)
+		render_frame(g.rc, false)
+		buf, _ := plat.gfx_readback_bgra(&g.h.gfx, context.temp_allocator)
+		return buf
+	}
+
+	// What the gutter SHOULD show for the frame just rendered, by brute force.
+	@(private = "file")
+	gd_expect :: proc(g: Gd, doc: ^Document) -> []Gd_Want {
+		rows := doc_drawn_rows(doc, f32(g.h.window.height), g.rc.line_h)
+		out := make([dynamic]Gd_Want, context.temp_allocator)
+		cs := doc.cursor
+		for cs > 0 && gd_byte(doc, cs - 1) != '\n' {cs -= 1}
+		it := visible_begin(doc, &g.h.text, rows)
+		for {
+			row, start, _, _, _, _, ok := visible_next(&it)
+			if !ok {break}
+			if doc_filtering(doc) {
+				fi := doc.filter_top + row
+				if fi < len(doc.filter_lines) {append(&out, Gd_Want{row, gd_line_of(doc, doc.filter_lines[fi]), false})}
+				continue
+			}
+			if gd_head(doc, start) {append(&out, Gd_Want{row, gd_line_of(doc, start), start == cs})}
+		}
+		return out[:]
+	}
+
+	// The expected strip: only `want`'s numbers, on the bare canvas.
+	@(private = "file")
+	gd_ref :: proc(g: Gd, want: []Gd_Want) -> []u8 {
+		bg := doc_canvas_clear()
+		plat.text_frame_begin(&g.h.gfx, &g.h.text)
+		plat.gfx_begin_frame(&g.h.gfx, bg[0], bg[1], bg[2])
+		for w in want {
+			num := fmt.tprintf("%d", w.line)
+			nx := GUTTER.x + GUTTER.box_w - f32(len(num)) * g.rc.char_w
+			col := g_theme[.Text_Primary] if w.current else g_theme[.Text_Muted]
+			plat.text_draw(&g.h.gfx, &g.h.text, num, nx, row_baseline_y(g.rc.px, w.row), g.rc.px, col, .Doc)
+		}
+		plat.gfx_end_frame(&g.h.gfx, 0)
+		buf, _ := plat.gfx_readback_bgra(&g.h.gfx, context.temp_allocator)
+		return buf
+	}
+
+	@(private = "file")
+	gd_px_far :: proc(a, b: []u8, i: int) -> bool {
+		for c in 0 ..< 3 {if abs(int(a[i + c]) - int(b[i + c])) > 24 {return true}}
+		return false
+	}
+
+	// Rows whose strip [0, clip_x - 2) differs between the frame and the reference.
+	@(private = "file")
+	gd_bad_rows :: proc(g: Gd, doc: ^Document, frame, ref: []u8, only_rows := -1) -> (n: int, first: int) {
+		first = -1
+		W, H := int(g.h.gfx.width), int(g.h.gfx.height)
+		rows := doc_drawn_rows(doc, f32(H), g.rc.line_h)
+		if only_rows >= 0 {rows = min(rows, only_rows)}
+		x1 := int(GUTTER.clip_x) - 2
+		// Only inside the content box: the find bar and the status bar sit over
+		// the last rows, and what they draw there is theirs.
+		_, cbot := doc_content_box(doc, f32(H))
+		for r in 0 ..< rows {
+			y0 := int(row_rect_y(g.rc.px, r))
+			y1 := min(int(cbot), int(row_rect_y(g.rc.px, r + 1)))
+			hit := false
+			for y in max(0, y0) ..< y1 {
+				for x in 0 ..< x1 {
+					if gd_px_far(frame, ref, (y * W + x) * 4) {
+						hit = true
+						if first < 0 {fmt.printfln("       (first differing pixel: x %d y %d, row %d)", x, y, r)}
+						break
+					}
+				}
+				if hit {break}
+			}
+			if hit {
+				n += 1
+				if first < 0 {first = r}
+			}
+		}
+		return
+	}
+
+	// The one assertion every scenario makes: the strip left of the text column
+	// is exactly the brute-force numbers, and nothing else.
+	@(private = "file")
+	gd_check :: proc(bad: ^int, g: Gd, doc: ^Document, label_in: string, only_rows := -1) -> []Gd_Want {
+		// The caller's label is usually temp memory, which the frame frees.
+		label := strings.clone(label_in)
+		defer delete(label)
+		frame := gd_frame(g)
+		want := gd_expect(g, doc)
+		ref := gd_ref(g, want)
+		n, first := gd_bad_rows(g, doc, frame, ref, only_rows)
+		lo, hi := -1, -1
+		if len(want) > 0 {lo, hi = want[0].line, want[len(want) - 1].line}
+		gd_chk(bad, n == 0, fmt.tprintf("%s: gutter strip matches numbers %d..%d (%d heads; %d rows differ, first row %d)", label, lo, hi, len(want), n, first))
+		return want
+	}
+
+	// Columns of `buf` in [x0, x1) x [y0, y1) holding any non-canvas pixel.
+	@(private = "file")
+	gd_ink :: proc(g: Gd, buf: []u8, x0, x1, y0, y1: int) -> (lo, hi: int, any: bool) {
+		W := int(g.h.gfx.width)
+		bg := doc_canvas_clear()
+		bgb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+		lo, hi = max(int), -1
+		for y in y0 ..< y1 {
+			for x in max(0, x0) ..< x1 {
+				i := (y * W + x) * 4
+				far := false
+				for c in 0 ..< 3 {if abs(int(buf[i + c]) - int(bgb[c])) > 24 {far = true}}
+				if far {lo, hi, any = min(lo, x), max(hi, x), true}
+			}
+		}
+		return
+	}
+
+	@(private = "file")
+	gd_add :: proc(g: Gd, src: string, name: string, activate := true) -> ^Document {
+		content := make([]u8, len(src))
+		copy(content, transmute([]u8)src)
+		d := new(Document)
+		d^ = doc_from_content(content, name, .UTF8)
+		slot := app_add(g.app, d)
+		if activate {
+			app_activate(g.app, slot)
+			for !doc_index_done(d) {time.sleep(time.Millisecond)}
+		} else {
+			g.app.active = slot // the index never starts: a file still being indexed
+		}
+		return d
+	}
+
+	@(private = "file")
+	gd_row_start :: proc(g: Gd, doc: ^Document, want_row: int) -> (int, bool) {
+		it := visible_begin(doc, &g.h.text, want_row + 1)
+		for {
+			row, start, _, _, _, _, ok := visible_next(&it)
+			if !ok {return 0, false}
+			if row == want_row {return start, true}
+		}
+	}
+
+	@(private = "file")
+	gutter_draw_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1000, 640, "gutterdrawtest") {
+			gd_chk(&bad, false, "an offscreen device came up")
+			mode_done("gutterdrawtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		app: App
+		menu_init(&app.menu)
+		app.settings = settings_load()
+		app.settings.gutter = true
+		// The current-line tint runs under the gutter; off, so the strip holds
+		// nothing but the numbers and the canvas.
+		app.settings.current_line = false
+		g_theme = theme_resolve(app.settings.theme_name)
+		defer app_destroy(&app)
+		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, false}
+		active_render_ctx = &rc
+		defer active_render_ctx = nil
+		BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+		metrics_recompute(&rc)
+		g := Gd{&h, &rc, &app}
+		H := f32(h.window.height)
+		rows_of :: proc(g: Gd, d: ^Document) -> int {return doc_visible_rows(d, f32(g.h.window.height), g.rc.line_h)}
+
+		b := strings.builder_make()
+		defer strings.builder_destroy(&b)
+		for i in 1 ..= 300 {fmt.sbprintf(&b, "line %d of the fixture\n", i)}
+		strings.write_string(&b, "the last line has no newline")
+		fixture_a := strings.clone(strings.to_string(b))
+		defer delete(fixture_a)
+
+		fmt.println("-- 07-01: line 1 on screen, and every number the real one --")
+		{
+			d := gd_add(g, fixture_a, "C:\\gd_a.txt")
+			d.top, d.cursor, d.anchor = 0, 0, 0
+			want := gd_check(&bad, g, d, "top = line 1")
+			gd_chk(&bad, len(want) > 0 && want[0].line == 1 && want[0].row == 0, "...and the expectation really has line 1 on row 0")
+			gd_chk(&bad, len(gutter_rows(d, &h.text, rows_of(g, d))) > 0, "...and the producer emits numbers at all")
+			d.top = base.pt_line_start(&d.pt, strings.index(fixture_a, "line 98 of"))
+			d.cursor = strings.index(fixture_a, "line 105 of") + 3
+			d.anchor = d.cursor
+			gd_check(&bad, g, d, "top = line 98 (99 -> 100 digits on screen), caret on 105")
+			d.top = doc_max_top(d, &h.text, rows_of(g, d))
+			want = gd_check(&bad, g, d, "scrolled to the end")
+			gd_chk(&bad, len(want) > 0 && want[len(want) - 1].line == 301, "...the last line, with no trailing newline, is line 301 and is numbered")
+		}
+
+		fmt.println("-- wrap on: continuation rows get no number --")
+		{
+			bw := strings.builder_make(context.allocator)
+			defer strings.builder_destroy(&bw)
+			for i in 1 ..= 150 {
+				if i % 3 == 0 {
+					fmt.sbprintf(&bw, "long %d:", i)
+					for _ in 0 ..< 40 {strings.write_string(&bw, " wrapping words")}
+					strings.write_byte(&bw, '\n')
+				} else {
+					fmt.sbprintf(&bw, "short %d\n", i)
+				}
+			}
+			d := gd_add(g, strings.to_string(bw), "C:\\gd_b.txt")
+			d.wrap = true
+			d.top, d.cursor, d.anchor = 0, 0, 0
+			want := gd_check(&bad, g, d, "wrap, top = line 1")
+			conts := doc_drawn_rows(d, H, rc.line_h) - len(want)
+			gd_chk(&bad, conts > 0, fmt.tprintf("...and the screen really has continuation rows (%d)", conts))
+			// A top that is a CONTINUATION row: the first row is unnumbered and
+			// the next head is still the right line.
+			if s, ok := gd_row_start(g, d, 3); ok && !gd_head(d, s) {
+				d.top = s
+				gd_check(&bad, g, d, "wrap, top = a continuation row of line 3")
+			} else {
+				gd_chk(&bad, false, "precondition: row 3 is a continuation row")
+			}
+			d.top = base.pt_line_start(&d.pt, strings.index(strings.to_string(bw), "long 60:"))
+			gd_check(&bad, g, d, "wrap, top = line 60")
+		}
+
+		fmt.println("-- 07-02: horizontal scroll never draws text over the numbers --")
+		{
+			bh := strings.builder_make(context.allocator)
+			defer strings.builder_destroy(&bh)
+			for i in 1 ..= 200 {
+				fmt.sbprintf(&bh, "line %d ", i)
+				for _ in 0 ..< 300 {strings.write_byte(&bh, 'M')}
+				strings.write_byte(&bh, '\n')
+			}
+			d := gd_add(g, strings.to_string(bh), "C:\\gd_c.txt")
+			d.wrap = false
+			d.top = base.pt_line_start(&d.pt, strings.index(strings.to_string(bh), "line 50 "))
+			d.cursor, d.anchor = d.top, d.top
+			d.h_scroll = 12
+			gd_check(&bad, g, d, "h_scroll 12, top = line 50")
+			gd_chk(&bad, H_SCROLL == 12, fmt.tprintf("...and the frame really was panned (H_SCROLL %v)", H_SCROLL))
+			// Not vacuous: there IS text immediately right of the column edge.
+			frame := gd_frame(g)
+			y0 := int(row_rect_y(rc.px, 0))
+			_, _, any := gd_ink(g, frame, int(GUTTER.clip_x) + 1, int(GUTTER.clip_x) + 40, y0, y0 + int(rc.line_h))
+			gd_chk(&bad, any, "...and text is drawn right up to the column edge")
+		}
+
+		fmt.println("-- 07-03: a new, empty document is line 1 --")
+		{
+			app_new_scratch(&app)
+			d := app_active(&app)
+			for !doc_index_done(d) {time.sleep(time.Millisecond)}
+			// Row 0 only: §15's empty-state hints sit bottom-left, from the margin.
+			want := gd_check(&bad, g, d, "empty untitled", only_rows = 1)
+			gd_chk(&bad, len(want) == 1 && want[0].line == 1, "...whose expectation is exactly \"1\"")
+			doc_insert_text(d, transmute([]u8)string("abc\ndef\n"))
+			gd_check(&bad, g, d, "after typing two lines")
+			// A paste far past one checkpoint stride: the numbers must survive it.
+			bp := strings.builder_make(context.allocator)
+			defer strings.builder_destroy(&bp)
+			for i in 0 ..< 6000 {fmt.sbprintf(&bp, "pasted row %d of a large paste\n", i)}
+			doc_insert_text(d, transmute([]u8)strings.to_string(bp))
+			d.top = doc_max_top(d, &h.text, rows_of(g, d))
+			want = gd_check(&bad, g, d, fmt.tprintf("after a %d KB paste, at the bottom", d.pt.length / 1024))
+			gd_chk(&bad, len(want) > 0, "...where there are numbers to draw")
+		}
+
+		fmt.println("-- markdown Split: the editor pane has the gutter too --")
+		{
+			d := gd_add(g, fixture_a, "C:\\gd_a.md")
+			d.md_mode = .Split
+			d.top, d.cursor, d.anchor = 0, 0, 0
+			gd_check(&bad, g, d, "Split, top = line 1")
+			gd_chk(&bad, GUTTER.on, "...and Split reserved a gutter")
+			d.top = base.pt_line_start(&d.pt, strings.index(fixture_a, "line 40 of"))
+			gd_check(&bad, g, d, "Split, top = line 40")
+		}
+
+		fmt.println("-- the filter view shows each row's REAL line number --")
+		{
+			d := gd_add(g, fixture_a, "C:\\gd_f.txt")
+			find_open(d, false)
+			for r in "line 1" {find_input_rune(d, r)}
+			find_wait(d)
+			find_set_filter(d, true)
+			gd_chk(&bad, doc_filtering(d) && len(d.filter_lines) > 20, fmt.tprintf("precondition: filtering, %d rows", len(d.filter_lines)))
+			gd_check(&bad, g, d, "filter, top row 0")
+			d.filter_top = 15
+			gd_check(&bad, g, d, "filter, top row 15")
+			find_set_filter(d, false)
+			find_close(d)
+		}
+
+		fmt.println("-- Shape A: no index yet means no number, never a guessed one --")
+		{
+			d := gd_add(g, fixture_a, "C:\\gd_i.txt", activate = false)
+			d.top = base.pt_line_start(&d.pt, strings.index(fixture_a, "line 120 of"))
+			frame := gd_frame(g)
+			ref := gd_ref(g, nil)
+			n, _ := gd_bad_rows(g, d, frame, ref)
+			gd_chk(&bad, GUTTER.on && n == 0, fmt.tprintf("unindexed: the width is reserved and the strip is blank (%d rows differ)", n))
+		}
+
+		fmt.println("-- boundary widths: what is drawn is what is clicked, at 10^k lines --")
+		for k in 1 ..= 6 {
+			L := 1
+			for _ in 0 ..< k {L *= 10}
+			for lines in ([]int{L - 1, L}) {
+				bx := strings.builder_make(context.allocator)
+				for _ in 0 ..< lines - 1 {strings.write_string(&bx, "x\n")}
+				strings.write_byte(&bx, 'x')
+				d := gd_add(g, strings.to_string(bx), "C:\\gd_k.txt")
+				strings.builder_destroy(&bx)
+				d.top = doc_max_top(d, &h.text, rows_of(g, d))
+				d.cursor, d.anchor = 0, 0
+				want := gd_check(&bad, g, d, fmt.tprintf("%d lines", lines))
+				last := want[len(want) - 1] if len(want) > 0 else Gd_Want{} // before the frame frees `want`
+				frame := gd_frame(g)
+				y0 := int(row_rect_y(rc.px, last.row))
+				y1 := y0 + int(rc.line_h)
+				nlo, nhi, nany := gd_ink(g, frame, 0, int(GUTTER.clip_x) - 2, y0, y1)
+				tlo, _, tany := gd_ink(g, frame, int(GUTTER.clip_x) - 2, int(GUTTER.clip_x) + int(rc.char_w) * 2, y0, y1)
+				c1 := last.line == lines && nany && tany
+				c2 := f32(nlo) >= GUTTER.x - 1 && f32(nhi) < GUTTER.x + GUTTER.box_w + 1 // the number fits its box
+				c3 := GUTTER.clip_x == GUTTER.x + GUTTER.w && col_x(rc.char_w, 0) == GUTTER.clip_x // draw origin == clip edge
+				c4 := f32(tlo) >= GUTTER.clip_x - 1 && cell_at_x(rc.char_w, f32(tlo) + 1) == 0 // first glyph clicks as column 0
+				c5 := cell_at_x(rc.char_w, GUTTER.clip_x - 1) == 0 // a click in the gap is column 0, not negative
+				gd_chk(&bad, c1 && c2 && c3 && c4 && c5, fmt.tprintf("%d lines: number ink %d..%d in box [%.0f, %.0f), text ink at %d, clip %.0f (%v %v %v %v %v)", lines, nlo, nhi, GUTTER.x, GUTTER.x + GUTTER.box_w, tlo, GUTTER.clip_x, c1, c2, c3, c4, c5))
+				app_close(&app, app.active)
+			}
+		}
+
+		fmt.println("-- toggling the gutter keeps the scroll anchor and the caret --")
+		{
+			bt := strings.builder_make(context.allocator)
+			defer strings.builder_destroy(&bt)
+			for i in 1 ..= 120 {
+				fmt.sbprintf(&bt, "para %d:", i)
+				for _ in 0 ..< 23 {strings.write_string(&bt, " flowing words")}
+				strings.write_byte(&bt, '\n')
+			}
+			d := gd_add(g, strings.to_string(bt), "C:\\gd_t.txt")
+			d.wrap = true
+			app.settings.gutter = false
+			d.top = base.pt_line_start(&d.pt, strings.index(strings.to_string(bt), "para 40:"))
+			_ = gd_frame(g)
+			drawn := doc_drawn_rows(d, H, rc.line_h)
+			doc_reanchor_view(d, &h.text, rows_of(g, d), drawn) // settles the anchor on this grid
+			s, sok := gd_row_start(g, d, 2) // a continuation row of para 40
+			gd_chk(&bad, sok && !gd_head(d, s), "precondition: row 2 is a continuation row")
+			d.top = s
+			if c, cok := gd_row_start(g, d, 5); cok {d.cursor, d.anchor = c + 2, c + 2}
+			_ = gd_frame(g)
+			old_top := d.top
+			app.settings.gutter = true
+			_ = gd_frame(g) // the width changes here
+			doc_reanchor_view(d, &h.text, rows_of(g, d), drawn)
+			_ = gd_frame(g)
+			r1, r1ok := gd_row_start(g, d, 1)
+			gd_chk(&bad, d.top <= old_top && r1ok && old_top < r1, fmt.tprintf("the same text is still on the top row (top %d, old %d, next row %d)", d.top, old_top, r1))
+			// ...and top is a ROW START on the new grid, walked from its line's
+			// start: a top left mid-row lays the screen out from a byte no row
+			// begins at.
+			p := base.pt_line_start(&d.pt, d.top)
+			for p < d.top {
+				np, more := eff_next_row(d, &h.text, p, d.view_cols)
+				if !more {break}
+				p = np
+			}
+			gd_chk(&bad, p == d.top && d.top != old_top, fmt.tprintf("the top was re-snapped to a row start of the narrower grid (top %d, row start %d)", d.top, p))
+			on_screen := false
+			it := visible_begin(d, &h.text, rows_of(g, d))
+			for {
+				_, st, en, _, _, _, ok := visible_next(&it)
+				if !ok {break}
+				if d.cursor >= st && d.cursor <= en {on_screen = true}
+			}
+			gd_chk(&bad, on_screen, "the caret is still on screen")
+			gd_chk(&bad, d.snap_cols == d.view_cols, "...and the anchor is settled on the new grid")
+		}
+
+		mode_done("gutterdrawtest", bad)
 	}
 
 	// A Document over `s`. doc_from_content takes ownership of what it is given
@@ -9868,7 +10344,7 @@ when NEWTPAD_TESTS {
 			find_set_filter(&doc, true)
 			doc_update_gutter(&doc, cw)
 			defer {
-				// GUTTER_W is a global read by col_x/col_at_x: leaving it set
+				// GUTTER.w is a global read by col_x/col_at_x: leaving it set
 				// would follow every later mode in this process.
 				find_set_filter(&doc, false)
 				doc_update_gutter(&doc, cw)
@@ -9878,14 +10354,14 @@ when NEWTPAD_TESTS {
 			ROWS :: 10 // deliberately more rows than matches
 			row_y :: proc(px: f32, r: int) -> f32 {return row_rect_y(px, r) + line_height(px) * 0.5}
 			text_x := col_x(cw, 3) // well inside the text column
-			gutter_x := TEXT_MARGIN_X + GUTTER_W * 0.5 // inside the line-number gutter
+			gutter_x := GUTTER.x + GUTTER.w * 0.5 // inside the line-number gutter
 
 			fc_chk(
 				&bad,
 				len(doc.filter_lines) == 2 && doc.filter_lines[0] == starts[1] && doc.filter_lines[1] == starts[3],
 				fmt.tprintf("the fixture filters to lines 2 and 4: %v (want [%d %d])", doc.filter_lines, starts[1], starts[3]),
 			)
-			fc_chk(&bad, GUTTER_W > 0, fmt.tprintf("the filter view really has a gutter to click in: %.0f px", GUTTER_W))
+			fc_chk(&bad, GUTTER.w > 0, fmt.tprintf("the filter view really has a gutter to click in: %.0f px", GUTTER.w))
 			fc_chk(&bad, gutter_x < col_x(cw, 0), fmt.tprintf("...and the gutter x is left of column 0: %.0f < %.0f", gutter_x, col_x(cw, 0)))
 
 			// Each drawn row maps to its own line, and the whole action lands the
@@ -9984,7 +10460,7 @@ when NEWTPAD_TESTS {
 			for r in NEEDLE {find_input_rune(&doc, r)}
 			doc_update_gutter(&doc, cw)
 			defer {
-				find_set_filter(&doc, false) // GUTTER_W is a global; leave it clear
+				find_set_filter(&doc, false) // GUTTER.w is a global; leave it clear
 				doc_update_gutter(&doc, cw)
 			}
 			cf_chk(&bad, len(doc.filter_lines) >= 2 && doc.filter_lines[0] == rows_at[0], fmt.tprintf("the first frame has rows to click: %d, first at %d (want %d)", len(doc.filter_lines), doc.filter_lines[0] if len(doc.filter_lines) > 0 else -1, rows_at[0]))
@@ -11460,12 +11936,12 @@ when NEWTPAD_TESTS {
 				cw := plat.text_char_width(&t2, 16)
 				doc.filter = true
 				doc_update_gutter(&doc, cw)
-				g := GUTTER_W
+				g := GUTTER.w
 				round := col_at_x(cw, col_x(cw, 7)) == 7
 				fmt.printfln("gutter %0.f px, col_x/col_at_x round-trip: %v  %s", g, round, "OK" if g > 0 && round else "FAIL")
 				doc.filter = false
 				doc_update_gutter(&doc, cw)
-				off := GUTTER_W == 0
+				off := GUTTER.w == 0
 				fmt.printfln("no gutter outside filter view: %v  %s", off, "OK" if off else "FAIL")
 			}
 
@@ -33302,7 +33778,7 @@ when NEWTPAD_TESTS {
 			fmt.println("metricstest:")
 			// UI_SCALE is a global the whole program reads, so it is saved and put
 			// back -- leaving it at 2.0 would follow every later mode in this
-			// process, exactly the way findtest's GUTTER_W note describes.
+			// process, exactly the way findtest's GUTTER.w note describes.
 			saved := UI_SCALE
 			defer UI_SCALE = saved
 
@@ -38209,12 +38685,12 @@ when NEWTPAD_TESTS {
 				clear_of_text := n == 2 && q[0].pos.x >= 0 && q[0].pos.x + q[0].size.x <= col_x(cw, 0)
 				bm_chk(bad, clear_of_text, fmt.tprintf("the mark sits left of column 0: [%v,%v) vs col_x(0)=%v", q[0].pos.x, q[0].pos.x + q[0].size.x, col_x(cw, 0)))
 				// ...and with a filter-view gutter present it is still clear of it,
-				// since GUTTER_W only pushes column 0 further right.
-				saved := GUTTER_W
-				GUTTER_W = 40
+				// since GUTTER.w only pushes column 0 further right.
+				saved := GUTTER
+				GUTTER.w, GUTTER.clip_x = 40, GUTTER.x + 40
 				n2 := doc_bookmark_rects(&d, t, px, 4, q[:])
 				bm_chk(bad, n2 == 2 && q[0].pos.x + q[0].size.x <= col_x(cw, 0), fmt.tprintf("...and still clear with a gutter: [%v,%v) vs col_x(0)=%v", q[0].pos.x, q[0].pos.x + q[0].size.x, col_x(cw, 0)))
-				GUTTER_W = saved
+				GUTTER = saved
 
 				// Scrolled: only the bookmarks in view are drawn, at their row
 				// within the view rather than their row in the file.
@@ -41276,6 +41752,14 @@ when NEWTPAD_TESTS {
 			return true
 		}
 
+		// `newtpad gutterdrawtest` -- one-argument, sweepable. The line-number
+		// gutter rendered offscreen and compared, pixel for pixel, against
+		// brute-force line numbers (audit 2026-12-09, 07-01/02/03).
+		if os.args[1] == "gutterdrawtest" {
+			gutter_draw_test_run()
+			return true
+		}
+
 		// `newtpad mdjointest` -- one-argument, no path, sweepable. Covers
 		// md_para_bounds (the single producer of a paragraph's extent) and, as of
 		// this task, the layout join itself: consecutive prose lines becoming one
@@ -42205,7 +42689,7 @@ when NEWTPAD_TESTS {
 		//
 		// CLAUDE.md's one-layout rule exists because of the sixteen bugs in §6j, and
 		// every one of them was a correct function fed the wrong input or read in the
-		// wrong space. GUTTER_W is exactly that hazard: col_x (what is DRAWN) and
+		// wrong space. GUTTER.w is exactly that hazard: col_x (what is DRAWN) and
 		// col_at_x (what is CLICKED) both add it, and nothing but agreement between
 		// those two keeps the caret under the cursor. So this compares the draw's
 		// column geometry against the hit-test's, with a gutter present, rather than
@@ -42216,8 +42700,8 @@ when NEWTPAD_TESTS {
 				if !cond {bad^ += 1}
 				fmt.printfln("  %-4s %s", "ok" if cond else "FAIL", label)
 			}
-			saved_g, saved_hs := GUTTER_W, H_SCROLL
-			defer {GUTTER_W, H_SCROLL = saved_g, saved_hs}
+			saved_g, saved_hs := GUTTER, H_SCROLL
+			defer {GUTTER, H_SCROLL = saved_g, saved_hs}
 			H_SCROLL = 0
 
 			// ~1200 lines, so the line count needs four digits and one more push
@@ -42233,15 +42717,15 @@ when NEWTPAD_TESTS {
 
 			fmt.println("-- the setting gates it, and the two rendered views never get one --")
 			doc_update_gutter(&d, cw, false)
-			gs(&bad, GUTTER_W == 0, "off by default: no gutter, no reserved width")
+			gs(&bad, GUTTER.w == 0, "off by default: no gutter, no reserved width")
 			doc_update_gutter(&d, cw, true)
-			on_w := GUTTER_W
+			on_w := GUTTER.w
 			gs(&bad, on_w > 0, fmt.tprintf("on: the gutter reserves %.1f px", on_w))
 
 			fmt.println("-- 44px minimum, growing only when the digits need it (spec §8 + §14) --")
 			box := gutter_box_w(&d, cw)
 			gs(&bad, box == max(sx(GUTTER_MIN_W), 4 * cw), fmt.tprintf("1200 lines -> 4 digits, box is the 44px floor (%.1f)", box))
-			gs(&bad, on_w == box + sx(GUTTER_GAP), "GUTTER_W is the box plus §8's 12px gap, exactly")
+			gs(&bad, on_w == box + sx(GUTTER_GAP), "GUTTER.w is the box plus §8's 12px gap, exactly")
 			// A 10 GB log is §14's own case: nine digits do not fit in 44px, and a
 			// truncated line number is worse than a wider gutter.
 			huge := doc_from_content(transmute([]u8)strings.clone("x\n"), "C:\\h.txt", .UTF8)
@@ -42262,7 +42746,7 @@ when NEWTPAD_TESTS {
 				if col_at_x(cw, x) != col {round_trip += 1}
 			}
 			gs(&bad, round_trip == 0, fmt.tprintf("400 columns round-trip draw->click with a gutter (%d wrong)", round_trip))
-			// The failure this catches is a hit-test that forgot GUTTER_W: every
+			// The failure this catches is a hit-test that forgot GUTTER.w: every
 			// click would land a fixed number of cells right of the glyph.
 			gs(&bad, cell_at_x(cw, col_x(cw, 0)) == 0, "a click on the first glyph is column 0, not a gutter-width offset")
 			gs(&bad, col_at_x(cw, TEXT_MARGIN_X) == 0, "a click INSIDE the gutter clamps to column 0 rather than going negative")
@@ -42272,10 +42756,10 @@ when NEWTPAD_TESTS {
 			// since col_x adds it, the whole text column would slide under the caret.
 			d.top = 0
 			doc_update_gutter(&d, cw, true)
-			w_top := GUTTER_W
+			w_top := GUTTER.w
 			d.top = base.pt_line_start(&d.pt, d.pt.length - 3)
 			doc_update_gutter(&d, cw, true)
-			gs(&bad, GUTTER_W == w_top, "scrolled to the end, the gutter is the same width as at the top")
+			gs(&bad, GUTTER.w == w_top, "scrolled to the end, the gutter is the same width as at the top")
 			d.top = 0
 
 			fmt.println("-- it narrows the text, and both frames must agree that it does --")
@@ -42312,7 +42796,7 @@ when NEWTPAD_TESTS {
 			append(&d.filter_line_nos, 900)
 			d.filter = true
 			doc_update_gutter(&d, cw, false)
-			gs(&bad, GUTTER_W > 0, "filtering with the setting OFF still has a gutter")
+			gs(&bad, GUTTER.w > 0, "filtering with the setting OFF still has a gutter")
 			d.filter = false
 
 			return mode_done("gutterseamtest", bad)

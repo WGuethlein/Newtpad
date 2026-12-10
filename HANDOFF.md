@@ -9463,7 +9463,8 @@ New modes, all one-argument and in §7: `mruclosetest`, `stalefocustest`, `mdsel
     this list can fail at all.
   - Grid:  — what the grid draws as a link against what it treats as clickable.
   - Editor surface: `gutterseamtest` — the line-number gutter, tested where the draw and the
-    hit-test meet rather than at the width formula.
+    hit-test meet rather than at the width formula. `gutterdrawtest` — the gutter as *drawn*:
+    render_frame offscreen, compared pixel for pixel against brute-force line numbers.
   - Grid: `gridlinktest` — what the grid *draws* as a link against what it treats as *clickable*,
     plus whether those links resolve. Written for the still-open "links do not open in table view"
     report; green, which is what eliminated the geometry hypothesis (see `reported-bugs.md`).
