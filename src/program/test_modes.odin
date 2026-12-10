@@ -4698,6 +4698,116 @@ when NEWTPAD_TESTS {
 		mode_done("regexlinetest", bad)
 	}
 
+	// --- `newtpad instancetest` -- the mutex and the hand-off follow the primary (08-05) ---
+	//
+	// Two real processes on a namespaced mutex and class (drive_enable's names, so
+	// the owner's Newtpad is never involved). The child runs main's own
+	// instance_startup_claim, as a torn-off window (`detached`) or as a primary,
+	// says so through a file, and holds whatever it got until told to stop.
+
+	@(private = "file")
+	Inst_Child :: struct {
+		exe, ns, dir, role: string,
+		code:               u32,
+		ok:                 bool,
+		done:               bool, // atomic
+	}
+
+	@(private = "file")
+	inst_child_thread :: proc(data: rawptr) {
+		c := (^Inst_Child)(data)
+		c.code, c.ok = plat.process_run_wait(c.exe, []string{"instancetest", "child", c.role, c.ns, c.dir}, 20_000)
+		intrinsics.atomic_store(&c.done, true)
+	}
+
+	// The child side: `instancetest child <role> <ns> <dir>`.
+	@(private = "file")
+	inst_child_run :: proc(role, ns, dir: string) {
+		plat.instance_test_mutex = fmt.tprintf("Local\\NewtpadSingleInstance.test.%s", ns)
+		got := instance_startup_claim(role == "detached")
+		ready := fmt.tprintf("%s%cready", dir, '\\')
+		plat.file_write_atomic(ready, transmute([]u8)fmt.tprintf("%v", got))
+		stop := fmt.tprintf("%s%cstop", dir, '\\')
+		for _ in 0 ..< 1500 {
+			if os.exists(stop) {break}
+			time.sleep(10 * time.Millisecond)
+		}
+		mode_done("instancetest child", 0)
+	}
+
+	// Start a child in `role`, wait for its claim, run `parent`, stop it. Returns
+	// what the CHILD's claim said and what the parent's own claim said meanwhile.
+	@(private = "file")
+	inst_with_child :: proc(role, ns: string) -> (child_primary, parent_primary, ran: bool) {
+		dir := fmt.tprintf("%s%cnewtpad-insttest-%d-%s", os.get_env("TEMP", context.temp_allocator), '\\', plat.drive_pid(), role)
+		os.make_directory(dir)
+		defer os.remove_all(dir)
+		c := Inst_Child{exe = plat.exe_path(), ns = ns, dir = dir, role = role}
+		th := thread.create_and_start_with_data(&c, inst_child_thread)
+		ready := fmt.tprintf("%s%cready", dir, '\\')
+		for i := 0; i < 1000 && !os.exists(ready) && !intrinsics.atomic_load(&c.done); i += 1 {time.sleep(10 * time.Millisecond)}
+		if b, rerr := os.read_entire_file(ready, context.temp_allocator); rerr == nil {
+			ran = true
+			child_primary = string(b) == "true"
+			parent_primary = instance_startup_claim(false)
+			plat.instance_release_for_test()
+		}
+		plat.file_write_atomic(fmt.tprintf("%s%cstop", dir, '\\'), transmute([]u8)string("1"))
+		thread.join(th)
+		thread.destroy(th)
+		if !ran {fmt.printfln("  (child %s: exited ok=%v code=%d, dir %q)", role, c.ok, c.code, dir)}
+		return
+	}
+
+	instance_test_run :: proc() {
+		if len(os.args) > 5 && os.args[2] == "child" {
+			inst_child_run(os.args[3], os.args[4], os.args[5])
+			return
+		}
+		bad := 0
+		ns := fmt.tprintf("insttest-%d", plat.drive_pid())
+		plat.instance_test_mutex = fmt.tprintf("Local\\NewtpadSingleInstance.test.%s", ns)
+		li_chk(&bad, plat.instance_test_mutex != "Local\\NewtpadSingleInstance", fmt.tprintf("a private mutex name (%s), never the owner's", plat.instance_test_mutex))
+
+		fmt.println("-- the mutex: a torn-off window never holds it --")
+		{
+			// Control first: a PRIMARY child holds the mutex, so this process is
+			// not primary. Proves the check can see a held mutex at all.
+			cp, pp, ran := inst_with_child("primary", ns)
+			li_chk(&bad, ran && cp && !pp, fmt.tprintf("control: while a primary child holds it, a new launch is not primary (child %v, parent %v, ran %v)", cp, pp, ran))
+			// The bug: a torn-off window (detached) held it for its whole life, so
+			// with the main window gone no launch could become primary again.
+			cp, pp, ran = inst_with_child("detached", ns)
+			li_chk(&bad, ran && !cp && pp, fmt.tprintf("with only a torn-off window alive, a new launch IS primary (child %v, parent %v, ran %v)", cp, pp, ran))
+		}
+
+		fmt.println("-- the hand-off: the primary's window, not the first of the class --")
+		{
+			cls := fmt.tprintf("NewtpadInstTest.%d", plat.drive_pid())
+			prim := plat.instance_test_window(cls, true)
+			torn := plat.instance_test_window(cls, false) // newer, so first in z-order
+			defer plat.instance_test_window_destroy(prim)
+			defer plat.instance_test_window_destroy(torn)
+			first := plat.instance_find_first_for_test(cls)
+			li_chk(&bad, prim != nil && torn != nil && first == torn, fmt.tprintf("precondition: FindWindowW returns the torn-off window first (%v; primary %v, torn %v)", first, prim, torn))
+			got := plat.instance_find_primary_for_test(cls)
+			li_chk(&bad, got == prim, fmt.tprintf("the hand-off finds the PRIMARY's window (%v, want %v)", got, prim))
+			plat.instance_test_window_destroy(prim)
+			prim = nil
+			got = plat.instance_find_primary_for_test(cls)
+			li_chk(&bad, got == nil, fmt.tprintf("with no primary window, the hand-off finds none rather than a torn-off one (%v)", got))
+		}
+
+		// main's call sites, by source: the claim goes through the proc the test
+		// runs, and the primary marks its window.
+		{
+			src := #load("main.odin", string)
+			li_chk(&bad, strings.contains(src, "primary := instance_startup_claim(detach)"), "main.odin claims through instance_startup_claim")
+			li_chk(&bad, strings.contains(src, "if primary {plat.instance_mark_primary(window)}"), "main.odin marks the primary's window")
+		}
+		mode_done("instancetest", bad)
+	}
+
 	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back (spec §5) ---
 
 	// `n` lines, every third one matching "x"; `pad` widens each line so a big
@@ -55873,6 +55983,14 @@ if __name__ == "__main__":
 		// `.` are line-scoped in find, the filter view and Replace All (09-01).
 		if os.args[1] == "regexlinetest" {
 			regex_line_test_run()
+			return true
+		}
+
+		// `newtpad instancetest` -- one-argument, sweepable (it spawns itself as
+		// `instancetest child ...`). The single-instance mutex and the hand-off
+		// window follow the primary, never a torn-off window (08-05).
+		if os.args[1] == "instancetest" {
+			instance_test_run()
 			return true
 		}
 
