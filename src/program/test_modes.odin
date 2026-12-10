@@ -4546,6 +4546,213 @@ when NEWTPAD_TESTS {
 		mode_done("filtercopytest", bad)
 	}
 
+	// THE STRUCTURAL GUARD (review finding 2): EVERY Command_Id, dispatched by name
+	// with the list holding the keys, leaves the hidden document caret, the hidden
+	// selection and every byte exactly where they were -- except the commented
+	// allow-list. F2, Ctrl+G, Open Link and Ctrl+F were each found reading or
+	// moving the hidden caret one at a time; this enumerates the table, so the
+	// next command added is held to the rule the day it lands. filter_cmd_class's
+	// switch (no default) is the compile-time half.
+	//
+	// Drive mode stubs every dialog (Cancel / No), the shell, the clipboard and
+	// the network, so even Save As, Exit and Check For Updates are safe to run;
+	// the document is modified so every closer asks and is cancelled. It is the
+	// mode's LAST part: drive mode cannot be turned off again.
+	@(private = "file")
+	fk_every_command_part :: proc(bad: ^int, t: ^plat.Text) {
+		if os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
+			li_chk(bad, false, "NEWTPAD_SESSION_DIR is set (the settings, theme and keymap commands write under it)")
+			return
+		}
+		// A PRIVATE session dir for this part. Running every command runs the
+		// settings toggles, zoom, font size and Theme/Keys/Rules Edit, and each of
+		// those SAVES under session_dir(): against the sweep's shared directory
+		// they left `gutter 0` and a custom theme behind for every later mode's
+		// settings_load (gutterdrawtest went red). session_dir() reads the
+		// variable on every call, so redirecting it here is enough.
+		outer := strings.clone(os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator), context.temp_allocator)
+		private, _ := filepath.join({outer, "filterkeytest-every"}, context.temp_allocator)
+		if !os.exists(private) {_ = os.make_directory(private)}
+		os.set_env("NEWTPAD_SESSION_DIR", private)
+		defer os.set_env("NEWTPAD_SESSION_DIR", outer)
+		ns := fmt.tprintf("filterkeytest-%d", plat.drive_pid())
+		// An ABSOLUTE path under that dir: Save writes the modified fixture (no
+		// dialog when the document has a path), and a bare name would land in the
+		// working directory -- the repository, when run from it.
+		fpath, _ := filepath.join({private, "every.txt"}, context.temp_allocator)
+		li_chk(bad, plat.drive_enable(ns, true), "drive mode on: every dialog, the shell and the network are stubbed")
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 40 {
+			switch {
+			case i == 6:
+				strings.write_string(&sb, "row 6 x see https://host.invalid/listed\n")
+			case i == 7:
+				strings.write_string(&sb, "row 7 plain https://host.invalid/hidden\n")
+			case:
+				fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")
+			}
+		}
+		src := strings.to_string(sb)
+		hidden_at := strings.index(src, "/hidden") // the hidden caret: on a HIDDEN line, inside its link
+		// The allow-list: commands that move the document caret or write the
+		// buffer ON PURPOSE from the filter view.
+		allowed :: proc(c: Command_Id) -> bool {
+			#partial switch c {
+			case .Filter_Jump, // Enter: leaves the filter AT the filter caret (spec §5)
+			     .Find_Open, //    Ctrl+F: leaves the filter the same way, for the plain search
+			     .Find_Replace_All: // the bar's own verb over the query's matches
+				return true
+			}
+			return false
+		}
+		win: plat.Window
+		moved, wrote, unnoted := 0, 0, 0
+		first_m, first_w, first_n := "", "", ""
+		ran := 0
+		for c in Command_Id {
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200, fpath)
+			d := k.doc
+			d.modified = true // every closer asks, and drive mode answers Cancel
+			append(&d.bookmarks, strings.index(src, "row 7 plain")) // a mark on a HIDDEN line
+			append(&d.find.replace, "ZZ")
+			d.cursor, d.anchor = hidden_at, hidden_at - 4
+			r2, _ := filter_row_at(d, 2)
+			r4, _ := filter_row_at(d, 4)
+			filter_sel_set(d, r2.line_start + 1, false)
+			filter_sel_set(d, r4.line_start + 3, true)
+			d.fsel.focus = true
+			before := strings.clone(doc_text_for_test(d), context.temp_allocator)
+			rev, cur, anc := d.revision, d.cursor, d.anchor
+			k.app.notice = ""
+			command_dispatch(c, {}, &k.app, &win, t, 20)
+			for update_running(&k.app.update) {time.sleep(time.Millisecond)}
+			ran += 1
+			// app_active, not d: Tab_New activates another tab but d stays open
+			// (a cancelled close leaves it alive).
+			if !allowed(c) {
+				if d.cursor != cur || d.anchor != anc {
+					if moved == 0 {first_m = fmt.tprintf(" (first: %v moved %d/%d to %d/%d)", c, cur, anc, d.cursor, d.anchor)}
+					moved += 1
+				}
+				if doc_text_for_test(d) != before || d.revision != rev {
+					if wrote == 0 {first_w = fmt.tprintf(" (first: %v)", c)}
+					wrote += 1
+				}
+			}
+			if filter_cmd_class(c) == .Writer && k.app.notice != FILTER_READ_ONLY_NOTE {
+				if unnoted == 0 {first_n = fmt.tprintf(" (first: %v said %q)", c, k.app.notice)}
+				unnoted += 1
+			}
+			app_destroy(&k.app)
+		}
+		li_chk(bad, ran == len(Command_Id), fmt.tprintf("every command was dispatched (%d of %d)", ran, len(Command_Id)))
+		li_chk(bad, moved == 0, fmt.tprintf("no command outside the allow-list moves the hidden caret or selection (%d did)%s", moved, first_m))
+		li_chk(bad, wrote == 0, fmt.tprintf("no command outside the allow-list changes a byte or the revision (%d did)%s", wrote, first_w))
+		li_chk(bad, unnoted == 0, fmt.tprintf("every refused writer says [READ-ONLY - press Enter to edit] (%d did not)%s", unnoted, first_n))
+
+		// The KEY route's half: Delete with list focus never reaches dispatch
+		// (resolve_key refuses it), and says so all the same.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			k.app.notice = ""
+			r := fk_key(&k, t, .Delete)
+			li_chk(bad, r.ctx == .Filter_List && r.cmd == .None && k.app.notice == FILTER_READ_ONLY_NOTE, fmt.tprintf("Delete with list focus is refused with the notice (cmd %v, %q)", r.cmd, k.app.notice))
+			k.app.notice = ""
+			fk_key(&k, t, .Down)
+			li_chk(bad, k.app.notice == "", "...and a key that is not a writer says nothing")
+		}
+
+		// What the caret READERS act on: the filter caret, through the accessors.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at
+			r6, _ := filter_row_of(d, strings.index(src, "row 6 x"))
+			r6r, _ := filter_row_at(d, r6)
+			filter_sel_set(d, r6r.line_start + 2, false)
+			ln, l, ok := link_at_cursor(d)
+			li_chk(bad, !ok, fmt.tprintf("Open Link with the filter caret at the start of a listed line finds no link there -- not the hidden caret's (%v, %q)", ok, ln))
+			filter_sel_set(d, strings.index(src, "/listed"), false)
+			ln, l, ok = link_at_cursor(d)
+			lt := ln[l.start:l.start + l.len] if ok else ""
+			li_chk(bad, ok && strings.contains(lt, "/listed"), fmt.tprintf("...and on the listed link it opens THAT one (%q)", lt))
+			// Find / Replace seed from the filter selection's visible text.
+			filter_sel_set(d, r6r.line_start, false)
+			filter_sel_set(d, r6r.line_start + 7, true)
+			command_dispatch(.Replace_Open, {}, &k.app, &win, t, 20)
+			li_chk(bad, string(d.find.query[:]) == "row 6 x", fmt.tprintf("Replace (Ctrl+H) seeds from the filter selection (%q)", string(d.find.query[:])))
+			li_chk(bad, d.cursor == hidden_at, "...without moving the hidden caret")
+		}
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at - 3 // a hidden selection: "row 7 ...hidden" bytes
+			r6, _ := filter_row_at(d, 3) // "row 6 x see ..."
+			filter_sel_set(d, r6.line_start + 4, false)
+			filter_sel_set(d, r6.line_start + 7, true)
+			command_dispatch(.Find_Open, {}, &k.app, &win, t, 20)
+			li_chk(bad, string(d.find.query[:]) == "6 x", fmt.tprintf("Ctrl+F from the list seeds from the FILTER selection, not the hidden one (%q)", string(d.find.query[:])))
+			li_chk(bad, !d.filter && d.filter_return.valid, "...and leaves the filter the way Enter does (Ctrl+L comes back)")
+		}
+
+		// F2 / Shift+F2: listed marks only, the filter caret moves.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at
+			m10 := strings.index(src, "row 10 ")
+			m20 := strings.index(src, "row 20 ")
+			append(&d.bookmarks, strings.index(src, "row 7 plain"), m10, strings.index(src, "row 13 plain"), m20)
+			r0, _ := filter_row_at(d, 0)
+			filter_sel_set(d, r0.line_start, false)
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			a := d.fsel.caret
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			b := d.fsel.caret
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			c := d.fsel.caret
+			command_dispatch(.Bookmark_Cycle, plat.Key_Event{shift = true}, &k.app, &win, t, 20)
+			li_chk(bad, a == m10 && b == m20 && c == m10 && d.fsel.caret == m20, fmt.tprintf("F2 cycles the LISTED marks with the filter caret, skipping hidden ones and wrapping; Shift+F2 goes back (%d %d %d %d; want %d %d %d %d)", a, b, c, d.fsel.caret, m10, m20, m10, m20))
+			li_chk(bad, d.cursor == hidden_at && d.anchor == hidden_at && d.filter, "...the hidden caret stays put and the list keeps the view")
+			clear(&d.bookmarks)
+			append(&d.bookmarks, strings.index(src, "row 7 plain"))
+			k.app.notice = ""
+			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
+			li_chk(bad, d.fsel.caret == m20 && strings.contains(k.app.notice, "NO BOOKMARKS"), fmt.tprintf("with marks only on hidden lines, F2 says so and moves nothing (%q)", k.app.notice))
+		}
+
+		// Ctrl+G's `:N` (the Goto_Line decision): a listed line moves the filter
+		// caret and keeps the list; an unlisted one leaves the filter at that line,
+		// the way Enter does, and Ctrl+L comes back.
+		{
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.cursor, d.anchor = hidden_at, hidden_at
+			goto_n :: proc(k: ^Fk_Doc, t: ^plat.Text, win: ^plat.Window, n: string) {
+				palette_open(&k.app)
+				for r in n {palette_input_rune(&k.app, r)}
+				palette_execute(&k.app, win, t, 20)
+			}
+			goto_n(&k, t, &win, ":11") // line 11 is "row 10 has x"
+			l11 := strings.index(src, "row 10 ")
+			li_chk(bad, d.filter && filter_sel_live(d) && d.fsel.caret == l11 && d.fsel.focus && d.cursor == hidden_at, fmt.tprintf("`:11` on a listed line moves the filter caret there, list kept (filter %v caret %d want %d, hidden %d)", d.filter, d.fsel.caret, l11, d.cursor))
+			goto_n(&k, t, &win, ":12") // "row 11 plain": hidden
+			l12 := strings.index(src, "row 11 ")
+			li_chk(bad, !d.filter && d.cursor == l12 && d.anchor == l12 && d.filter_return.valid, fmt.tprintf("`:12` on a hidden line leaves the filter at that line, return remembered (filter %v caret %d want %d)", d.filter, d.cursor, l12))
+		}
+	}
+
 	@(private = "file")
 	filter_key_test_run :: proc() {
 		bad := 0
@@ -4577,6 +4784,8 @@ when NEWTPAD_TESTS {
 			command_dispatch(.Format_Document, {}, &k.app, &win, &t, 20)
 			li_chk(&bad, doc_text_for_test(k.doc) == before, "...and from field focus too: the filter view is read-only whichever part has the keys")
 		}
+		fmt.println("-- every command, list focused: the hidden caret, selection and bytes stay put --")
+		fk_every_command_part(&bad, &t) // LAST: it turns drive mode on for good
 		mode_done("filterkeytest", bad)
 	}
 

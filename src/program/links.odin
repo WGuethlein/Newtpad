@@ -780,9 +780,15 @@ links_at :: proc(links: []Link, off: int) -> (Link, bool) {
 
 // The link the caret is sitting in, if any, plus the line text it indexes.
 // Scans only the caret's line, capped like every other line walk here.
+//
+// The caret is doc_view_point's: in the filter view that is the FILTER caret, so
+// Open Link acts on the line the user is looking at, never on the hidden
+// document caret's line (which could launch a link nobody can see).
 link_at_cursor :: proc(doc: ^Document, allocator := context.temp_allocator) -> (line: string, l: Link, ok: bool) {
 	if doc == nil {return "", {}, false}
-	start := base.pt_line_start(&doc.pt, doc.cursor)
+	at, aok := doc_view_point(doc)
+	if !aok {return "", {}, false}
+	start := base.pt_line_start(&doc.pt, at)
 	end := base.pt_line_end_cap(&doc.pt, start, LINK_SCAN_CAP)
 	n := end - start
 	if n <= 0 {return "", {}, false}
@@ -790,7 +796,7 @@ link_at_cursor :: proc(doc: ^Document, allocator := context.temp_allocator) -> (
 	got := base.pt_read(&doc.pt, start, buf)
 	text := string(buf[:got])
 	if len(text) > 0 && text[len(text) - 1] == '\r' {text = text[:len(text) - 1]}
-	hit, found := links_at(links_scan(text, allocator), doc.cursor - start)
+	hit, found := links_at(links_scan(text, allocator), at - start)
 	return text, hit, found
 }
 

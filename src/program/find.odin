@@ -205,17 +205,28 @@ lower :: proc(b: u8) -> u8 {return b + 32 if b >= 'A' && b <= 'Z' else b}
 // move the caret. `.Filter_Open` needs that (09-10): setting `jumped` after this
 // returned was too late for every file small enough to be searched in-line.
 find_open :: proc(doc: ^Document, replace_mode: bool, no_jump := false) {
+	seed, has := find_seed(doc)
+	find_open_seeded(doc, replace_mode, seed, has, no_jump)
+}
+
+// What Ctrl+F puts in the field (ui-spec §12, "Selection seeds the search"): the
+// selection the user can SEE, through doc_view_sel_text -- in the filter view the
+// filter selection's visible text, never the hidden document selection (which
+// sits wherever it was when the filter engaged). Under FIND_SEED_MAX bytes only.
+FIND_SEED_MAX :: 255
+find_seed :: proc(doc: ^Document) -> (string, bool) {
+	return doc_view_sel_text(doc, FIND_SEED_MAX)
+}
+
+// find_open with the seed already taken -- for a caller that must read it BEFORE
+// it changes the view (.Find_Open leaves the filter first).
+find_open_seeded :: proc(doc: ^Document, replace_mode: bool, seed: string, has_seed: bool, no_jump := false) {
 	doc.find.active = true
 	doc.find.replace_mode = replace_mode
 	doc.find.field = 0
-	if doc_has_sel(doc) { // seed with the current selection
-		lo, hi := doc_sel_range(doc)
-		if hi - lo < 256 {
-			clear(&doc.find.query)
-			buf := make([]u8, hi - lo, context.temp_allocator)
-			base.pt_read(&doc.pt, lo, buf)
-			append(&doc.find.query, ..buf)
-		}
+	if has_seed {
+		clear(&doc.find.query)
+		append(&doc.find.query, ..transmute([]u8)seed)
 	}
 	doc.find.last_total = 0
 	doc.find.last_current = -1
@@ -2491,7 +2502,17 @@ filter_return_apply :: proc(doc: ^Document) {
 // because a jump to the byte the hidden caret already sat on moves nothing.
 filter_jump :: proc(doc: ^Document) -> bool {
 	if !filter_sel_live(doc) {return false}
-	at := doc.fsel.caret
+	filter_jump_to(doc, doc.fsel.caret)
+	return true
+}
+
+// Leave the filter for the full document with the document caret at `at`, the
+// place remembered for Ctrl+L: Enter's body, and also how Go To Line leaves for a
+// line the filter does not list, and Ctrl+F for the plain search. With no live
+// selection the return keeps the place and restores no selection (-1 is never a
+// listed offset).
+filter_jump_to :: proc(doc: ^Document, at: int) {
+	live := filter_sel_live(doc)
 	// Remember the place for Ctrl+L to come back to (spec §5).
 	top, _ := filter_row_at(doc, doc.filter_top)
 	doc.filter_return = {
@@ -2499,19 +2520,19 @@ filter_jump :: proc(doc: ^Document) -> bool {
 		key      = find_query_key(doc),
 		top_line = top.line_start,
 		top_off  = doc.filter_top_off,
-		anchor   = doc.fsel.anchor,
-		caret    = doc.fsel.caret,
-		all      = doc.fsel.all,
+		anchor   = doc.fsel.anchor if live else -1,
+		caret    = doc.fsel.caret if live else -1,
+		all      = doc.fsel.all && live,
 		focus    = doc.fsel.focus,
 		gen      = doc.filter_gen,
 		rev      = doc.revision,
 	}
+	at := clamp(at, 0, doc.pt.length)
 	doc.cursor, doc.anchor = at, at
 	// Through the one path out of the filter (it also drops a live rectangle
 	// and the list's focus and drag).
 	find_set_filter(doc, false)
 	doc.fsel.reveal = true
-	return true
 }
 
 // --- the find bar's status text ---

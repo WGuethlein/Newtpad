@@ -650,7 +650,9 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 		}
 	case .Goto:
 		if n, ok := strconv.parse_int(string(p.query[1:])); ok && n > 0 {
-			if d := app_active(app); d != nil {doc_goto_line(d, n)}
+			// Through the view: in the filter view `:N` is the filter caret on a
+			// listed line, or the Enter-style jump out for a hidden one.
+			if d := app_active(app); d != nil {doc_view_goto_line(d, n)}
 		}
 	case .Help:
 	// Enter just dismisses the help list.

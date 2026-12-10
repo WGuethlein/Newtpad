@@ -1913,6 +1913,14 @@ filter_list_owns :: proc(doc: ^Document) -> bool {
 	return doc != nil && doc.kind == .Text && doc_filtering(doc) && doc.find.active && !doc_read_only_view(doc)
 }
 
+// The LIST has the keyboard, not the query field: one predicate for the key
+// route (.Filter_List), the field's focus ring and caret (render_frame draws one
+// focus at a time) and the driver's state. fsel.focus alone is not enough -- a
+// stale flag on a view the list no longer owns must route nothing anywhere.
+find_list_has_keys :: proc(doc: ^Document) -> bool {
+	return doc != nil && doc.fsel.focus && filter_list_owns(doc)
+}
+
 // The selection exists, is current (no search restart since it was written), and
 // the list is up to show it.
 filter_sel_live :: proc(doc: ^Document) -> bool {
@@ -1977,6 +1985,100 @@ doc_view_caret :: proc(doc: ^Document) -> (off: int, show: bool) {
 		return 0, false
 	}
 	return doc.cursor, true
+}
+
+// --- the view accessors every COMMAND reads (HANDOFF §6dl) ----------------------
+//
+// While the filter list owns the view, the document's caret and selection are
+// HIDDEN: they sit wherever they were when the filter engaged, and acting on them
+// acts on text the user cannot see. doc_view_caret / doc_view_sel_range answer
+// "what is drawn"; these answer "what a command acts on", and a command that
+// reads doc.cursor or doc.anchor directly is a filter-view bug by construction --
+// filter_cmd_class (commands.odin) is where each command is held to that.
+
+// The caret a command acts on: the filter caret while the list owns the view
+// (ok only when one exists -- no caret, nothing to act on), doc.cursor otherwise.
+// Unlike doc_view_caret this does not care which part has the keys: a palette or
+// menu command with the field focused still means the list's caret.
+doc_view_point :: proc(doc: ^Document) -> (off: int, ok: bool) {
+	if doc == nil {return 0, false}
+	if filter_list_owns(doc) {return doc.fsel.caret, filter_sel_live(doc)}
+	return doc.cursor, true
+}
+
+// The selected TEXT a command reads (Find's seed), capped at `cap` bytes; ok is
+// false when there is no selection or it is longer. In the filter view this is
+// the VISIBLE text -- filter_sel_text's rows joined -- never the raw bytes of
+// [lo, hi), which would carry the hidden lines between the selected rows.
+doc_view_sel_text :: proc(doc: ^Document, cap: int, allocator := context.temp_allocator) -> (s: string, ok: bool) {
+	if doc == nil {return "", false}
+	if filter_list_owns(doc) {
+		t, res, _ := filter_sel_text(doc, cap, allocator)
+		return t, res == .Ok && len(t) > 0
+	}
+	if !doc_has_sel(doc) {return "", false}
+	lo, hi := doc_sel_range(doc)
+	if hi - lo > cap {return "", false}
+	buf := make([]u8, hi - lo, allocator)
+	n := base.pt_read(&doc.pt, lo, buf)
+	return string(buf[:n]), n > 0
+}
+
+// Ctrl+G / the palette's `:N` while the list owns the view. The line numbers the
+// filter shows ARE the document's (ui-spec §12: "Filter keeps original line
+// numbers. That is the whole value of the feature"), so `:N` means document line
+// N either way:
+//   - listed: the filter caret goes there, the list keeps the view (no reason to
+//     leave a view that already shows the line);
+//   - not listed: leave the filter for the full document at that line, the way
+//     Enter does (filter_jump_to) -- remembered, so Ctrl+L comes back.
+// Outside the filter view it is doc_goto_line.
+doc_view_goto_line :: proc(doc: ^Document, n: int) {
+	if doc == nil {return}
+	if !filter_list_owns(doc) {
+		doc_goto_line(doc, n)
+		return
+	}
+	p := 0
+	for _ in 1 ..< max(n, 1) {
+		np := base.pt_next_line_start(&doc.pt, p)
+		if np == p {break}
+		p = np
+	}
+	if ri, ok := filter_row_of(doc, p); ok && filter_row_holds(doc, ri, p) {
+		filter_sel_set(doc, p, false)
+		doc.fsel.focus = true
+		doc.fsel.reveal = true
+		return
+	}
+	filter_jump_to(doc, p)
+}
+
+// F2 / Shift+F2 in the filter view: the next (previous) bookmark on a LISTED line,
+// after (before) the filter caret, wrapping; the filter caret moves there. Marks on
+// hidden lines are skipped -- going to one would mean showing a line the filter
+// hides. false when no listed line carries a mark.
+filter_bookmark_cycle :: proc(doc: ^Document, back: bool) -> bool {
+	if !filter_list_owns(doc) || len(doc.bookmarks) == 0 {return false}
+	from := doc.fsel.caret if filter_sel_live(doc) else -1
+	if back && from < 0 {from = max(int)}
+	best, wrap := -1, -1
+	for b in doc.bookmarks {
+		if !filter_off_listed(doc, b) {continue}
+		if back {
+			if b < from {best = b} // ascending: the last one before `from`
+			wrap = b // ...else the last listed mark overall
+		} else {
+			if b > from && best < 0 {best = b}
+			if wrap < 0 {wrap = b}
+		}
+	}
+	target := best if best >= 0 else wrap
+	if target < 0 {return false}
+	filter_sel_set(doc, target, false)
+	doc.fsel.focus = true
+	doc.fsel.reveal = true
+	return true
 }
 
 // Keep the filter caret on screen: the update phase's filter branch of
@@ -3917,8 +4019,15 @@ pt_edit_delete :: proc(doc: ^Document, at, n: int) {
 // be resolved within the cap -- the same refusal block_extend makes, and for the
 // same reason: guessing would silently bookmark the wrong line.
 doc_bookmark_toggle :: proc(doc: ^Document) -> (on, ok: bool) {
+	if doc == nil {return false, false}
+	return doc_bookmark_toggle_at(doc, doc.cursor)
+}
+
+// The same toggle, on the line holding `at` -- the filter view passes its own
+// caret (doc_view_point) rather than borrowing doc.cursor for the call.
+doc_bookmark_toggle_at :: proc(doc: ^Document, at: int) -> (on, ok: bool) {
 	if doc == nil || doc.kind != .Text {return false, false}
-	ls, exact := base.pt_line_start_cap(&doc.pt, doc.cursor, BOOKMARK_LINE_CAP)
+	ls, exact := base.pt_line_start_cap(&doc.pt, at, BOOKMARK_LINE_CAP)
 	if !exact {return false, false}
 	idx, found := bookmark_find(doc, ls)
 	if found {
