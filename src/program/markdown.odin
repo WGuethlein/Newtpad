@@ -888,7 +888,7 @@ md_table_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, oversize, o
 @(private = "file")
 md_is_para_line :: proc(line: string) -> bool {
 	trimmed := strings.trim_left(line, " \t")
-	return md_classify(line, trimmed, false).kind == .Para
+	return md_classify(line, trimmed, {}).kind == .Para
 }
 
 // The setext heading level this line UNDERLINES: 1 for a run of `=`, 2 for a run
@@ -967,7 +967,7 @@ md_is_run_line :: proc(line: string) -> bool {
 @(private = "file")
 md_is_continuable :: proc(line: string) -> bool {
 	trimmed := strings.trim_left(line, " \t")
-	k := md_classify(line, trimmed, false).kind
+	k := md_classify(line, trimmed, {}).kind
 	return k == .List || k == .Quote
 }
 
@@ -2872,12 +2872,14 @@ Md_Class :: struct {
 	tbl_last:  bool,
 }
 
-md_classify :: proc(line, trimmed: string, in_fence: bool) -> (c: Md_Class) {
+md_classify :: proc(line, trimmed: string, fence: Md_Fence) -> (c: Md_Class) {
 	switch {
-	case md_is_fence_line(line):
-		c.kind = .Fence_Close if in_fence else .Fence_Open
-	case in_fence:
+	case fence.n > 0 && md_fence_closes(line, fence):
+		c.kind = .Fence_Close
+	case fence.n > 0:
 		c.kind, c.content = .Fence_Body, line
+	case md_is_fence_line(line):
+		c.kind = .Fence_Open
 	case len(strings.trim_space(line)) == 0:
 		c.kind = .Blank
 	case md_is_rule(trimmed):
@@ -3040,14 +3042,45 @@ md_link_at :: proc(hits: []Md_Link_Hit, mx, my: f32) -> (Md_Link_Hit, bool) {
 // its first byte is the tab itself, never a backtick or tilde. This is now
 // the SAME rule the lexer applies, not merely a looser one that fails safe.
 md_is_fence_line :: proc(line: string) -> bool {
+	return md_fence_of(line).n > 0
+}
+
+// The fence a block is inside: the opener's marker character and run length.
+// Zero is "not in a fence" (CLAUDE.md's zero-is-initialisation).
+//
+// MD-06 (audit 2026-12-09): the preview used to carry a bool, so ANY fence-shaped
+// line closed ANY fence. A ```` block quoting a ``` block -- the way every
+// markdown README documents markdown -- ended at the inner ``` and drew the rest
+// as prose, and a ~~~ line closed a ``` fence. CommonMark 4.5: the closer is the
+// opener's character, at least as long, and nothing after it but spaces.
+Md_Fence :: struct {
+	ch: u8,
+	n:  u8, // the opener's run length, saturated at 255
+}
+
+// The fence-marker run this line opens with, or zero. The SAME positional rule as
+// base.lex_markdown's mk_leading_spaces/mk_match_fence (see md_is_fence_line).
+md_fence_of :: proc(line: string) -> Md_Fence {
 	lead := 0
 	for lead < len(line) && lead < 4 && line[lead] == ' ' {lead += 1}
-	if lead > 3 || lead >= len(line) {return false}
+	if lead > 3 || lead >= len(line) {return {}}
 	ch := line[lead]
-	if ch != '`' && ch != '~' {return false}
+	if ch != '`' && ch != '~' {return {}}
 	run := 0
 	for lead + run < len(line) && line[lead + run] == ch {run += 1}
-	return run >= 3
+	if run < 3 {return {}}
+	return {ch, u8(min(run, 255))}
+}
+
+// Does `line` close the fence `f`?
+md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
+	if f.n == 0 {return false}
+	lead := 0
+	for lead < len(line) && lead < 4 && line[lead] == ' ' {lead += 1}
+	if lead > 3 || lead >= len(line) || line[lead] != f.ch {return false}
+	run := 0
+	for lead + run < len(line) && line[lead + run] == f.ch {run += 1}
+	return run >= int(f.n) && strings.trim_space(line[lead + run:]) == ""
 }
 
 // The fence state markdown_draw must START in when it begins drawing at
@@ -3088,8 +3121,8 @@ md_is_fence_line :: proc(line: string) -> bool {
 //     (CommonMark: 4+ columns is an indented code block instead) and
 //     md_is_fence_line now agrees (see its own comment, Finding 2) -- so the
 //     seed correctly stays out, matching what a walk from byte 0 would do.
-md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: bool, fence_lex: Lexer_Proc) {
-	if doc == nil || top_byte <= 0 {return false, nil}
+md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
+	if doc == nil || top_byte <= 0 {return {}, nil}
 	// Finding 4 (2026-07 review): in .Preview mode markdown_draw REPLACES the
 	// text pass (main.odin's .Preview branch), so doc_draw's bootstrap resync
 	// never runs and this doc_lex_state_at call is net-new per-frame work.
@@ -3118,12 +3151,15 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: bool, fence_l
 	// file scrolled only partway in -- an unconditional mapped-skip would
 	// silently reintroduce Wyatt's original bug for it, so the guard checks
 	// top_byte against the window too, not "mapped" alone.
-	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return false, nil}
-	if doc_lex_state_at(doc, top_byte, LEX_RESYNC_WINDOW) == .Normal {return false, nil}
-	in_fence = true
+	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return {}, nil}
+	if doc_lex_state_at(doc, top_byte, LEX_RESYNC_WINDOW) == .Normal {return {}, nil}
+	// The opener's marker decides what closes it (MD-06). Without the opener
+	// line, ``` at the CommonMark minimum length is the lexer's own model.
+	in_fence = {'`', 3}
 	if open, ok := lex_index_fence_open(doc, top_byte); ok {
 		buf: [RENDER_LINE_CAP]u8
 		line, _, _ := md_line_at(doc, open, buf[:])
+		if f := md_fence_of(line); f.n > 0 {in_fence = f}
 		fence_lex = md_fence_lexer(strings.trim_left(line, " \t"))
 	}
 	return
@@ -3256,7 +3292,7 @@ Md_Layout :: struct {
 	// --- the key (see MD_LAYOUT_SLOTS) ---
 	start:       int,
 	src:         string, // OWNED copy of the block's source line
-	in_fence:    bool,
+	in_fence:    Md_Fence,
 	fence_lex:   Lexer_Proc,
 	fence_state: base.Lex_State,
 	measure:     f32,
@@ -3326,7 +3362,7 @@ Md_Layout :: struct {
 	// as `cx + level * m.list_indent`, a second expression that had to agree with
 	// the one this file computes two lines above.
 	marker:      f32,
-	out_fence:   bool,
+	out_fence:   Md_Fence,
 	out_lex:     Lexer_Proc,
 	out_state:   base.Lex_State,
 	fm_inner:    int, // Front_Matter only: key/value lines between the fences
@@ -3651,7 +3687,7 @@ md_layout_build :: proc(
 	m: ^Md_Metrics,
 	p, line_end: int,
 	line: string,
-	in_fence: bool,
+	in_fence: Md_Fence,
 	fence_lex: Lexer_Proc,
 	fence_state: base.Lex_State,
 	pane: f32,
@@ -3692,7 +3728,7 @@ md_layout_build :: proc(
 	// Front matter is a BLOCK, not a pre-loop special case. Its height comes
 	// from md_fm_height and from nowhere else, which is what removed its
 	// two-producer risk; here it is simply this block's `h`.
-	if p == 0 && !in_fence {
+	if p == 0 && in_fence.n == 0 {
 		if fm_end, fm_inner := md_front_matter_end(doc); fm_end > 0 {
 			e.cls = Md_Class{kind = .Front_Matter}
 			e.fm_inner = fm_inner
@@ -3778,13 +3814,13 @@ md_layout_build :: proc(
 		e.above, e.below = m.rule_gap, m.rule_gap
 		return
 	case .Fence_Open:
-		e.out_fence = true
+		e.out_fence = md_fence_of(e.src)
 		e.out_lex, e.out_state = md_fence_lexer(trimmed), .Normal
 		e.h = m.fence_pad
 		e.above = m.fence_above
 		return
 	case .Fence_Close:
-		e.out_fence, e.out_lex = false, nil
+		e.out_fence, e.out_lex = {}, nil
 		e.h = m.fence_pad
 		e.below = m.fence_below
 		return
@@ -4228,7 +4264,7 @@ md_block_gaps_for_test :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document, m:
 md_layout_build_for_test :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document, m: ^Md_Metrics, p: int, measure: f32) -> Md_Layout {
 	buf: [RENDER_LINE_CAP]u8
 	line, lend, _ := md_line_at(doc, p, buf[:])
-	return md_layout_build(gfx, t, doc, m, p, lend, line, false, nil, {}, measure)
+	return md_layout_build(gfx, t, doc, m, p, lend, line, {}, nil, {}, measure)
 }
 
 // The same, but with the fence state THREADED FROM BYTE 0 the way md_walk
@@ -4252,7 +4288,7 @@ md_layout_build_for_test :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document, 
 // this problem: it takes `out_lex` from the `.Fence_Open` block it just built.
 md_layout_build_fenced_for_test :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document, m: ^Md_Metrics, p: int, measure: f32) -> Md_Layout {
 	buf: [RENDER_LINE_CAP]u8
-	in_fence, fence_lex := false, Lexer_Proc(nil)
+	in_fence, fence_lex := Md_Fence{}, Lexer_Proc(nil)
 	fence_state := base.Lex_State{}
 	q := 0
 	for q < p && q <= doc.pt.length {
@@ -4287,7 +4323,7 @@ md_layout_ensure :: proc(
 	m: ^Md_Metrics,
 	p, line_end: int,
 	line: string,
-	in_fence: bool,
+	in_fence: Md_Fence,
 	fence_lex: Lexer_Proc,
 	fence_state: base.Lex_State,
 	measure: f32,
@@ -4336,7 +4372,7 @@ md_layout_ensure :: proc(
 md_layout_ensure_for_test :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document, m: ^Md_Metrics, p: int, measure: f32) -> ^Md_Layout {
 	buf: [RENDER_LINE_CAP]u8
 	line, lend, _ := md_line_at(doc, p, buf[:])
-	return md_layout_ensure(gfx, t, doc, m, p, lend, line, false, nil, {}, measure)
+	return md_layout_ensure(gfx, t, doc, m, p, lend, line, {}, nil, {}, measure)
 }
 
 // The slot a new layout goes in: an empty one, else the LEAST RECENTLY USED

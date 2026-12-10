@@ -26129,11 +26129,16 @@ when NEWTPAD_TESTS {
 					n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 					if n > 0 && buf[n - 1] == '\r' {n -= 1}
 					line := string(buf[:n])
-					if md_is_fence_line(line) {
-						in_fence = !in_fence
+					// md_classify's own fence rule (MD-06): a closer must match
+					// the opener's character and be at least as long.
+					if in_fence.n > 0 && md_fence_closes(line, in_fence) {
+						in_fence = {}
 						out[i] = false // the fence line draws no body of its own
+					} else if in_fence.n == 0 && md_is_fence_line(line) {
+						in_fence = md_fence_of(line)
+						out[i] = false
 					} else {
-						out[i] = in_fence
+						out[i] = in_fence.n > 0
 					}
 					p = end + 1
 				}
@@ -26196,7 +26201,7 @@ when NEWTPAD_TESTS {
 				mf_chk(bad, found && open == mf_line_offset(&doc, OPEN_LINE), "the fence-open line is findable from inside the block")
 
 				seed_in, seed_lex := md_fence_seed(&doc, inside)
-				mf_chk(bad, seed_in, "seeding at a scrolled top says: inside a fence")
+				mf_chk(bad, seed_in.n > 0, "seeding at a scrolled top says: inside a fence")
 				mf_chk(bad, seed_lex != nil, "the recovered fence line still yields its tag's lexer")
 
 				// The symptom Wyatt reported, both halves: with the bit lost, lines
@@ -26215,7 +26220,7 @@ when NEWTPAD_TESTS {
 				// that answered "true" unconditionally would pass everything above.
 				after := mf_line_offset(&doc, AFTER_LINE)
 				after_in, _ := md_fence_seed(&doc, after)
-				mf_chk(bad, !after_in, "a top below the closing fence is not in a fence")
+				mf_chk(bad, after_in.n == 0, "a top below the closing fence is not in a fence")
 				got2: [TOTAL_LINES - AFTER_LINE]bool
 				mf_walk(&doc, AFTER_LINE, got2[:])
 				same2 := true
@@ -26265,8 +26270,8 @@ when NEWTPAD_TESTS {
 
 				body_off := mf_line_offset(&doc, 2)
 				seed_in, _ := md_fence_seed(&doc, body_off)
-				mf_chk(&bad, seed_in, "indent fixture: seed at body text also says inside a fence")
-				mf_chk(&bad, seed_in == truth[2], "indent fixture: seed agrees with the walk from byte 0")
+				mf_chk(&bad, seed_in.n > 0, "indent fixture: seed at body text also says inside a fence")
+				mf_chk(&bad, (seed_in.n > 0) == truth[2], "indent fixture: seed agrees with the walk from byte 0")
 			}
 
 			// --- C7: the fence's FACE and its language aliases -------------------
