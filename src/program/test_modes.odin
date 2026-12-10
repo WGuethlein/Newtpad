@@ -5715,7 +5715,7 @@ when NEWTPAD_TESTS {
 				total^ += us
 				// A split reads at most FIELD_LINE_CAP+1; anything else is the
 				// one-byte predicate, at most once per row.
-				if bytes > fills * (FIELD_LINE_CAP + 1) + rows && why^ == "" {why^ = fmt.tprintf(" (%s: %d bytes for %d fills, %d rows)", name, bytes, fills, rows)}
+				if bytes > fills * (FIELD_LINE_CAP + 1) + rows && why^ == "" {why^ = fmt.aprintf(" (%s: %d bytes for %d fills, %d rows)", name, bytes, fills, rows)} // heap: frame() frees temp
 			}
 			us, b, f, r := frame(&h, d)
 			step("open", us, b, f, r, &worst, &worst_b, &total, &why, &bad)
@@ -9446,6 +9446,67 @@ when NEWTPAD_TESTS {
 			tf_append(path, transmute([]u8)tf_lines(60, 64, 0, 150))
 			tf_merge(d, &t)
 			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows), "the wrapped view followed to its new last row")
+		}
+
+		fmt.println("-- field wrap on: the bottom is the last FIELD row (HANDOFF §6dy) --")
+		{
+			langs_load_all(nil)
+			fx := fw_fixture(140)
+			// Records of the vendor format, 3-5 field rows each at 60 cols and more.
+			rec :: proc(fx: ^Fw_Fix, from, to: int) -> string {
+				b := strings.builder_make(context.temp_allocator)
+				for k in from ..< to {
+					strings.write_string(&b, fw_line_at(fx.content, fx.normal[k % len(fx.normal)]))
+					strings.write_byte(&b, '\n')
+				}
+				return strings.to_string(b)
+			}
+			path := tf_path("fields.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)rec(&fx, 0, 80))
+			defer tf_close(d)
+			d.field_wrap = true
+			li := field_source_name(d)
+			d.field_wrap, d.wrap = false, true
+			word_top := doc_max_top(d, &t, d.view_rows)
+			d.field_wrap, d.wrap = true, false
+			d.top = doc_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, li == "angle-field-log" && doc_tail_pinned(d, &t) && d.top != word_top, fmt.tprintf("precondition: field-wrapped from angle-field-log, pinned, at a bottom the fields moved (%q, %d vs %d word-wrapped)", li, d.top, word_top))
+			for k in 0 ..< 4 {
+				tf_append(path, transmute([]u8)rec(&fx, 80 + k, 81 + k))
+				tf_merge(d, &t)
+				tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows) && doc_tail_pinned(d, &t), fmt.tprintf("append %d: the field-wrapped view followed to its new last row (top %d)", k, d.top))
+			}
+			a: App
+			menu_init(&a.menu)
+			b: [STATUS_CELL_MAX]ui.Button
+			L := status_bar_layout(&a, d, &t, 1280, 900, 7, &b)
+			has := false
+			for c in L.cells {if c.label == "Following" {has = true}}
+			tf_chk(&bad, has, "the Following cell shows")
+			d.top = 0
+			tf_chk(&bad, !doc_tail_pinned(d, &t), "scrolled up: unpinned")
+			top0 := d.top
+			tf_append(path, transmute([]u8)rec(&fx, 90, 93))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.top == top0, "...and an append does not move it")
+			// The filter view, pinned, field-wrapped.
+			find_open(d, false)
+			for r in "debug" {find_input_rune(d, r)}
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			// Wrapped, the list's bottom is a (row, sub-row) pair: filter_max_top.
+			d.filter_top, d.filter_top_off = filter_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, doc_filtering(d) && doc_tail_pinned(d, &t) && d.filter_top_off > 0, fmt.tprintf("precondition: the field-wrapped filter list is at its bottom, mid-line (off %d)", d.filter_top_off))
+			n0 := len(d.filter_lines)
+			tf_append(path, transmute([]u8)rec(&fx, 100, 110))
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_frame(d, &t)
+			mri, moff := filter_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, len(d.filter_lines) > n0 && d.filter_top == mri && d.filter_top_off == moff && doc_tail_pinned(d, &t), fmt.tprintf("pinned in the filter view: it follows (%d -> %d rows, top %d+%d of %d+%d)", n0, len(d.filter_lines), d.filter_top, d.filter_top_off, mri, moff))
+			find_set_filter(d, false)
 		}
 
 		fmt.println("-- the Following cell --")
