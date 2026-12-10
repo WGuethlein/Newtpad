@@ -3,27 +3,24 @@ package base
 import "core:testing"
 
 // The token stream a theme WITHOUT the extended roles sees (HANDOFF 6du): each
-// token's kind replaced by its legacy kind, the ones that were plain text
-// before 6du dropped, and a token 6du split for colouring (`#include` into `#`
-// and `include`) joined back -- every piece of a split carries an explicit
-// legacy, which is what tells a split apart from two tokens that merely touch.
+// token's kind replaced by its legacy kind, and the ones that were plain text
+// before 6du dropped. Compacts `toks` in place.
 //
-// The pre-6du goldens are asserted against THIS view, unchanged: that is the
-// proof Dark and Light lex exactly as they did. Compacts `toks` in place.
+// The pre-6du goldens are asserted against THIS view: that is the proof Dark and
+// Light lex as they did. A token 6du split for colour (`#include` into `#` and
+// `include`) is joined back through TOKEN_PIECE. Bytes are the real claim, and
+// same_legacy_bytes below checks those.
 legacy_view :: proc(toks: []Token) -> int {
 	n := 0
-	prev_explicit := false
 	for tok in toks {
 		lk := token_legacy(tok)
 		if lk == .Unstyled {continue}
-		explicit := tok.legacy != .None
-		if n > 0 && explicit && prev_explicit && toks[n - 1].kind == lk && toks[n - 1].start + toks[n - 1].len == tok.start {
-			toks[n - 1].len += tok.len
+		if n > 0 && tok.kind != .Lang && tok.role == TOKEN_PIECE && toks[n - 1].kind == lk && toks[n - 1].start + toks[n - 1].len == tok.start {
+			toks[n - 1].len += tok.len // a piece of the token before: one token again
 			continue
 		}
-		toks[n] = Token{tok.start, tok.len, lk, tok.role, .None}
+		toks[n] = Token{tok.start, tok.len, lk, 0 if tok.kind != .Lang else tok.role, .None}
 		n += 1
-		prev_explicit = explicit
 	}
 	return n
 }
@@ -170,16 +167,15 @@ test_overlay_lexers_are_their_base_under_legacy :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_legacy_view_joins_splits_and_drops_new_tokens :: proc(t: ^testing.T) {
+test_legacy_view_maps_and_drops :: proc(t: ^testing.T) {
 	toks := []Token {
 		{0, 1, .Property, 0, .Keyword}, // `#`
-		{1, 7, .Keyword, 0, .Keyword}, // `include`
+		{1, 7, .Keyword, TOKEN_PIECE, .Keyword}, // `include`, a piece of `#include`
 		{9, 9, .String, 0, .Unstyled}, // `<stdio.h>`: plain before 6du
-		{20, 1, .Punct, 0, .None},
-		{21, 1, .Punct, 0, .None}, // touches the last, but neither is a split
+		{20, 1, .Operator, 0, .Punct},
 	}
 	n := legacy_view(toks)
-	testing.expectf(t, n == 3, "want 3 tokens, got %d", n)
+	testing.expectf(t, n == 2, "want 2 tokens, got %d", n)
 	testing.expectf(t, toks[0] == Token{0, 8, .Keyword, 0, .None}, "the split `#include` is one Keyword again: %v", toks[0])
-	testing.expectf(t, toks[1].start == 20 && toks[2].start == 21, "two touching ordinary tokens stay two")
+	testing.expectf(t, toks[1] == Token{20, 1, .Punct, 0, .None}, "an operator that was punctuation: %v", toks[1])
 }

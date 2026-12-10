@@ -69,6 +69,12 @@ Token_Kind :: enum u8 {
 // reasons about STRUCTURE (a resync validator asking "is this inside a
 // string?") must ask token_legacy, never `kind`: a string split into pieces
 // for colouring is still one string.
+// A non-.Lang token's `role` is TOKEN_PIECE when it continues the token before it:
+// one pre-6du token split for colour (`#include` into `#` and `include`, an
+// overlay cutting a string at an interpolation). Structure-minded code and the
+// legacy view of the tests join such pieces back; drawing ignores it.
+TOKEN_PIECE :: u8(1)
+
 token_legacy :: #force_inline proc(t: Token) -> Token_Kind {
 	return t.legacy if t.legacy != .None else t.kind
 }

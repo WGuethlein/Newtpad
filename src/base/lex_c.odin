@@ -735,9 +735,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 					n += 1
 				}
 				if k > j + 1 && n < len(out) {
-					// Explicit legacy on BOTH pieces: that is what marks them as one
-					// token split for colour (legacy_view, lex_legacy_test.odin).
-					out[n] = Token{j + 1, k - j - 1, .Keyword, 0, .Keyword}
+					out[n] = Token{j + 1, k - j - 1, .Keyword, TOKEN_PIECE, .Keyword}
 					n += 1
 				}
 				in_define = string(line[j + 1:k]) == "define"

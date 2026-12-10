@@ -70,6 +70,7 @@ lex_overlay :: proc(old: []Token, spans: []Prism_Span, out: []Token) -> int {
 		o := old[src[k]]
 		ol := token_legacy(o)
 		whole := out[k].start == o.start && out[k].len == o.len
+		if k > 0 && src[k - 1] == src[k] {out[k].role = TOKEN_PIECE}
 		out[k].legacy = .None if whole && out[k].kind == ol else ol
 	}
 	return n
