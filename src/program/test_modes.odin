@@ -6759,6 +6759,82 @@ when NEWTPAD_TESTS {
 		ce_edit(bad, d, 3, 1, "R", "R", "the row after them edits where it should")
 	}
 
+	// T-03: a filter with no sort, then a length-changing edit. The rows below the
+	// edit still resolve to real line starts, the grid shows no fragment row, and
+	// the next edit lands on the row that is drawn there.
+	@(private = "file")
+	ce_case_filter_no_sort :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- T-03: edit under a filter with no sort --")
+		d, ok := ce_open("ce_filter.csv", "k,v\na,1\nb,2\nc,3\nd,4\n", t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		defer ce_close(d)
+		li_chk(bad, table_filter_open(d, 0) && table_filtered(d) && !table_sorted(d), "precondition: filtered, not sorted")
+		ce_edit(bad, d, 0, 1, "11111", "11111", "row 0 grows by four bytes")
+		got := ce_drawn(d)
+		li_chk(bad, got == "a,11111|b,2|c,3|d,4", fmt.tprintf("the grid draws every row whole, none a fragment (%q)", got))
+		ce_edit(bad, d, 2, 1, "ZZ", "ZZ", "the next edit, on visible row 2")
+		li_chk(bad, ce_body(d) == "k,v\na,11111\nb,2\nc,ZZ\nd,4\n", fmt.tprintf("...lands on c, the row drawn there (%q)", ce_body(d)))
+		// With a row HIDDEN, so the visible index and the file index differ.
+		for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
+		table_filter_apply(d)
+		ce_edit(bad, d, 0, 1, "1", "1", "row 0 shrinks back")
+		got2 := ce_drawn(d)
+		li_chk(bad, got2 == "a,1|c,ZZ|d,4", fmt.tprintf("with b hidden: a, c, d and no fragment (%q)", got2))
+		ce_edit(bad, d, 2, 1, "44", "44", "visible row 2 is d")
+		li_chk(bad, ce_body(d) == "k,v\na,1\nb,2\nc,ZZ\nd,44\n", fmt.tprintf("...and the hidden row is untouched (%q)", ce_body(d)))
+	}
+
+	// Filtered AND sorted: the edit still lands on the drawn row.
+	@(private = "file")
+	ce_case_filter_sorted :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- an edit under a filter and a sort --")
+		d, ok := ce_open("ce_filtersort.csv", "k,v\na,1\nb,2\nc,3\nd,4\n", t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		defer ce_close(d)
+		table_sort_set(d, 1, true) // v descending: d c b a
+		table_filter_open(d, 0)
+		for v, i in d.table_filter.values {if v == "c" {d.table_filter.on[i] = false}}
+		table_filter_apply(d)
+		li_chk(bad, ce_drawn(d) == "d,4|b,2|a,1", fmt.tprintf("precondition: d, b, a (%q)", ce_drawn(d)))
+		ce_edit(bad, d, 1, 1, "2222", "2222", "visible row 1 is b")
+		li_chk(bad, ce_body(d) == "k,v\na,1\nb,2222\nc,3\nd,4\n", fmt.tprintf("...in the file (%q)", ce_body(d)))
+		// The view stays on the row that was at the top (table_edit_commit's "the view
+		// is deliberately not moved with the row"), so b has sorted ABOVE it...
+		got := ce_drawn(d)
+		li_chk(bad, got == "d,4|a,1", fmt.tprintf("...the re-sort moves b above the top row, whole rows only (%q)", got))
+		// ...and the whole filtered order, from the top, has it first. Before the
+		// commit re-applied the filter, `view` kept b where it used to sort.
+		table_sort_scroll_top(d)
+		got = ce_drawn(d)
+		li_chk(bad, got == "b,2222|d,4|a,1", fmt.tprintf("...and scrolled to the top the filtered order is b, d, a (%q)", got))
+		ce_edit(bad, d, 2, 1, "0", "0", "visible row 2 is a")
+		li_chk(bad, ce_body(d) == "k,v\na,0\nb,2222\nc,3\nd,4\n", fmt.tprintf("...in the file (%q)", ce_body(d)))
+	}
+
+	// Clearing the SORT under a live filter: the filter still owns a row index, and
+	// the grid must keep drawing the filtered rows in file order -- not go blank
+	// because the sort's clear took `offs` with it.
+	@(private = "file")
+	ce_case_sort_clear_under_filter :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- clearing the sort leaves a live filter working --")
+		d, ok := ce_open("ce_sortclear.csv", "k,v\na,1\nb,2\nc,3\nd,4\n", t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		defer ce_close(d)
+		table_filter_open(d, 0)
+		for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
+		table_filter_apply(d)
+		table_sort_set(d, 1, true)
+		li_chk(bad, ce_drawn(d) == "d,4|c,3|a,1", fmt.tprintf("precondition: filtered and sorted (%q)", ce_drawn(d)))
+		table_sort_cycle(d, 1) // descending -> cleared
+		li_chk(bad, !table_sorted(d) && table_filtered(d), "the sort is gone and the filter is not")
+		got := ce_drawn(d)
+		li_chk(bad, got == "a,1|c,3|d,4", fmt.tprintf("...and the grid shows the filtered rows in file order (%q)", got))
+		ce_edit(bad, d, 1, 1, "33", "33", "an edit after the clear lands on c")
+	}
+
 	@(private = "file")
 	csv_edit_test_run :: proc() {
 		bad := 0
@@ -6774,6 +6850,9 @@ when NEWTPAD_TESTS {
 			ce_case_open_field(&bad, &t)
 			ce_case_quote_all(&bad, &t)
 			ce_case_line_cap(&bad, &t)
+			ce_case_filter_no_sort(&bad, &t)
+			ce_case_filter_sorted(&bad, &t)
+			ce_case_sort_clear_under_filter(&bad, &t)
 		}
 		mode_done("csvedittest", bad)
 	}

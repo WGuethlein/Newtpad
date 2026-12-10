@@ -1285,8 +1285,26 @@ table_sort_pos :: proc(doc: ^Document, off: int) -> (pos: int, ok: bool) {
 // Drop the sort. Idempotent, and safe on a zero-value Table_Sort (Odin's dynamic
 // arrays delete cleanly when nil), which matters because doc_index_start calls it
 // on documents that have never been a table.
+//
+// `offs` IS SHARED WITH THE FILTER, and this used to clear it regardless. A filter
+// on an unsorted document resolves its rows through the same array
+// (table_filter_open builds it for exactly that case), so clearing the sort under
+// a live filter -- the third header click, Clear Sort, the summary row's clear,
+// First Row Is Data -- left `view` indexing an empty array and the grid blank, with
+// nothing editable, until the filter was reopened. Now the offsets stay while the
+// filter does, and the filter is re-applied in FILE order (its `view` was the old
+// permutation narrowed). Found tracing who rebuilds `offs` for T-03.
 table_sort_clear :: proc(doc: ^Document) {
 	if doc == nil {return}
+	sort_drop_keys(doc)
+	if doc.table_filter.active {table_filter_apply(doc)}
+}
+
+// The sort's own state, gone; `offs` kept exactly when the filter still owns it.
+// table_sort_clear without the filter re-apply, for table_sort_build, which is
+// about to rebuild both and must not pay a pass over every row to get there.
+@(private = "file")
+sort_drop_keys :: proc(doc: ^Document) {
 	s := &doc.table_sort
 	s.nkeys, s.refused = 0, false
 	// A zeroed Sort_Key.col is 0, a valid column -- Odin's zero-is-init gives an
@@ -1295,7 +1313,7 @@ table_sort_clear :: proc(doc: ^Document) {
 	// read as live, but leaving `col` at 0 would still be a slot lying about what it
 	// is the moment anyone reads the array directly instead of through nkeys.
 	for &k in s.keys {k.col = TABLE_SORT_NONE}
-	clear(&s.offs)
+	if !doc.table_filter.active {clear(&s.offs)}
 	clear(&s.perm)
 	clear(&s.rank)
 }
@@ -1497,6 +1515,10 @@ table_filter_clear :: proc(doc: ^Document) {
 	clear(&f.on)
 	clear(&f.view)
 	clear(&f.vrank)
+	// ...and the row index, when the filter was its only owner. Left behind it was
+	// harmless only by luck: table_sort_shift stops maintaining `offs` once neither
+	// owner is live, so it went stale on the next edit while still non-empty.
+	if doc.table_sort.nkeys == 0 {clear(&doc.table_sort.offs)}
 }
 
 // Release everything the filter OWNS, for doc_close.
@@ -1839,10 +1861,15 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// Cleared before the first refusal rather than after the last, so that every
 	// `return false` below -- including the two the caller can provoke with a bad
 	// vector -- leaves the document genuinely unsorted rather than half-sorted.
-	table_sort_clear(doc)
-	if !usable {return false}
+	//
+	// sort_drop_keys rather than table_sort_clear: under a live filter the latter
+	// re-applies it, a pass over every row this build is about to repeat. Each
+	// refusal below goes through table_sort_clear instead, so a refused sort still
+	// leaves a live filter showing its rows in file order.
+	sort_drop_keys(doc)
+	if !usable {table_sort_clear(doc);return false}
 	first, fok := table_first_data_row(doc)
-	if !fok {return false}
+	if !fok {table_sort_clear(doc);return false}
 	// Refuse before scanning when the row count is already SETTLED and over the
 	// ceiling. Without this every click on a 12M-row file pays for a full
 	// TABLE_SORT_MAX-row pass -- 285 ms in a debug build, which tablegridtest's
@@ -1852,10 +1879,17 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// the truth
 	// by construction, so refusing off it would refuse files that fit.
 	if n, exact := table_row_count(doc); exact && n > TABLE_SORT_MAX {
+		table_sort_clear(doc)
 		s.refused = true
 		return false
 	}
 	delim := doc.table_delim if doc.table_delim != 0 else ','
+
+	// The row offsets are built into their own array and swapped in only on
+	// success. `s.offs` may belong to a live filter (see table_sort_clear), and a
+	// refusal part-way through the scan must hand it back whole rather than half
+	// rebuilt.
+	noffs := make([dynamic]int, 0, 1024)
 
 	// The key bytes, and one item per row. Heap, with explicit frees, rather than
 	// the frame's temp allocator: at the ceiling this is tens of megabytes and the
@@ -1903,6 +1937,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 		// the very bottom, and it goes away when the sort is cleared.
 		if p >= doc.pt.length {break}
 		if len(items) >= TABLE_SORT_MAX {
+			delete(noffs)
 			table_sort_clear(doc)
 			s.refused = true
 			return false
@@ -1927,7 +1962,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 			}
 		}
 		append(&items, it)
-		append(&s.offs, p)
+		append(&noffs, p)
 		if end >= doc.pt.length {break}
 		p = end + 1
 	}
@@ -1937,9 +1972,14 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// fail-closed answer doc_line_no_at gives for the same event -- an order derived
 	// from zeroes is not a partial answer, it is a wrong one.
 	if base.pt_faulted(&doc.pt) || len(items) == 0 {
+		delete(noffs)
 		table_sort_clear(doc)
 		return false
 	}
+	// Past the last refusal: the new offsets replace the old. The filter, if one is
+	// live, is re-applied against them at the end of this procedure.
+	delete(s.offs)
+	s.offs = noffs
 	// The arena has stopped growing: materialise every key now, never before.
 	//
 	// SABOTAGED AND WATCHED TO FAIL, because this rule's violation is invisible at any
@@ -2429,7 +2469,14 @@ sort_range_has_newline :: proc(doc: ^Document, at, n: int) -> bool {
 // there is nothing here to shift.
 table_sort_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
 	s := &doc.table_sort
-	if s.nkeys == 0 || len(s.offs) == 0 {return}
+	// `offs` has TWO owners, the sort and the filter (table_filter_open builds it
+	// for an unsorted document, because a filter needs a row index either way), so
+	// the guard asks whether either is live -- not `nkeys == 0` alone. It used to,
+	// and a filter with no sort then kept its offsets through every cell edit: one
+	// length-changing commit left each row below it starting mid-line, the grid
+	// drew a fragment row and lost its last one, and the next edit landed in the
+	// middle of a real line (2026-08-04 audit 04 CRITICAL; 2026-12-09 T-03).
+	if (s.nkeys == 0 && !doc.table_filter.active) || len(s.offs) == 0 {return}
 	for b in text {
 		if b == '\n' {table_sort_clear(doc);table_filter_clear(doc);return}
 	}
@@ -4867,6 +4914,11 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 			// a sort gesture, it is an edit.
 			kv, nk := doc.table_sort.keys, doc.table_sort.nkeys
 			table_sort_build(doc, kv[:nk])
+		} else if doc.table_filter.active {
+			// A live filter's `view` is `perm` narrowed, so it has to follow the row
+			// that just moved -- table_sort_build re-applies it, the reposition did
+			// not, and the filtered grid kept the edited row where it used to sort.
+			table_filter_apply(doc)
 		}
 	}
 }
