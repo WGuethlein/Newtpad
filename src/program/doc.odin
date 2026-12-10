@@ -997,6 +997,8 @@ Visible_Iter :: struct {
 	ri:       int,
 	kind:     Filter_Row_Kind,
 	line_no:  int,
+	gap:      Filter_Gap, // .Gap rows: why, and how many lines it stands for
+	hidden:   int,
 }
 
 visible_begin :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> Visible_Iter {
@@ -1624,13 +1626,15 @@ filter_line_wraps :: proc(doc: ^Document, ls: int) -> bool {
 
 // Every visual-row start of filter row `ri`, in order (one element when it does
 // not wrap). Temp-allocated; one forward pass, so walking back over a long line
-// costs its rows once rather than once per step.
+// costs its rows once rather than once per step. A Gap is one row with no bytes:
+// its line start is the NEXT row's, so asking whether that wraps would read
+// another row's line.
 filter_line_rows :: proc(doc: ^Document, t: ^plat.Text, ri: int) -> []int {
 	r, ok := filter_row_at(doc, ri)
 	if !ok {return nil}
 	out := make([dynamic]int, 0, 4, context.temp_allocator)
 	append(&out, r.line_start)
-	if !filter_line_wraps(doc, r.line_start) {return out[:]}
+	if r.kind == .Gap || !filter_line_wraps(doc, r.line_start) {return out[:]}
 	s := r.line_start
 	for {
 		e, le := wrap_row_end(doc, t, s, doc.view_cols, r.line_start)
@@ -1647,7 +1651,7 @@ filter_line_rows :: proc(doc: ^Document, t: ^plat.Text, ri: int) -> []int {
 filter_vrow_of :: proc(doc: ^Document, t: ^plat.Text, off: int) -> (ri, idx: int, starts: []int) {
 	ri, _ = filter_row_of(doc, off)
 	starts = filter_line_rows(doc, t, ri)
-	for idx + 1 < len(starts) && starts[idx + 1] <= off {idx += 1}
+	idx = filter_vpos_idx(starts, off)
 	return
 }
 
@@ -1668,39 +1672,94 @@ filter_vrow_end :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {
 	return base.pt_row_vis_end(&doc.pt, r.line_start, e, true)
 }
 
-// The visual row after the one starting at `vs`: the next sub-row of its line,
-// else the next listed line. ok is false on the last row.
-filter_next_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> (int, bool) {
-	ri, idx, starts := filter_vrow_of(doc, t, vs)
-	if idx + 1 < len(starts) {return starts[idx + 1], true}
-	nr, ok := filter_row_at(doc, ri + 1)
-	if !ok {return vs, false}
-	return nr.line_start, true
+// A SCREEN position in the filter view: a row index and a visual-row start within
+// that row. Scrolling steps these, not bare offsets: a Gap row (context lines,
+// HANDOFF §6dx) has the same line start as the row after it, so an offset alone
+// cannot say whether the gap or that row is on top -- stepping by offsets skipped
+// the gap going down and stuck on it going up.
+Filter_VPos :: struct {
+	ri, vs: int,
 }
 
-// `n` visual rows before the one starting at `vs`, stopping at the first row.
-filter_back_rows :: proc(doc: ^Document, t: ^plat.Text, vs, n: int) -> int {
-	ri, idx, starts := filter_vrow_of(doc, t, vs)
-	if len(starts) == 0 {return vs}
+@(private = "file")
+filter_vpos_idx :: proc(starts: []int, vs: int) -> int {
+	idx := 0
+	for idx + 1 < len(starts) && starts[idx + 1] <= vs {idx += 1}
+	return idx
+}
+
+filter_vpos_less :: proc(a, b: Filter_VPos) -> bool {return a.ri < b.ri || (a.ri == b.ri && a.vs < b.vs)}
+
+// The visual row after `p`: the next sub-row of its line, else the next row.
+filter_vpos_next :: proc(doc: ^Document, t: ^plat.Text, p: Filter_VPos) -> (Filter_VPos, bool) {
+	starts := filter_line_rows(doc, t, p.ri)
+	if idx := filter_vpos_idx(starts, p.vs); idx + 1 < len(starts) {return {p.ri, starts[idx + 1]}, true}
+	nr, ok := filter_row_at(doc, p.ri + 1)
+	if !ok {return p, false}
+	return {p.ri + 1, nr.line_start}, true
+}
+
+// `n` visual rows before `p`, stopping at the first row. `skip_gaps`: a Gap row is
+// crossed without counting -- the caret's step (it never lands on one); a scroll
+// counts it, because it takes a screen row.
+filter_vpos_back :: proc(doc: ^Document, t: ^plat.Text, p: Filter_VPos, n: int, skip_gaps := false) -> Filter_VPos {
+	starts := filter_line_rows(doc, t, p.ri)
+	if len(starts) == 0 {return p}
+	ri, idx := p.ri, filter_vpos_idx(starts, p.vs)
 	left := n
 	for left > 0 {
 		if idx > 0 {
 			step := min(left, idx)
 			idx -= step
 			left -= step
-		} else if ri > 0 {
-			ri -= 1
-			starts = filter_line_rows(doc, t, ri)
-			idx = len(starts) - 1
-			left -= 1
-		} else {
-			break
+			continue
 		}
+		pri := ri - 1
+		if skip_gaps {
+			for pri >= 0 {
+				if r, _ := filter_row_at(doc, pri); r.kind != .Gap {break}
+				pri -= 1
+			}
+		}
+		if pri < 0 {break}
+		ri = pri
+		starts = filter_line_rows(doc, t, ri)
+		idx = len(starts) - 1
+		left -= 1
 	}
-	return starts[idx]
+	return {ri, starts[idx]}
 }
 
-filter_prev_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {return filter_back_rows(doc, t, vs, 1)}
+// The screen position on top.
+filter_top_vpos :: proc(doc: ^Document, t: ^plat.Text) -> Filter_VPos {return {doc.filter_top, filter_top_start(doc, t)}}
+
+filter_set_top_vpos :: proc(doc: ^Document, p: Filter_VPos) {
+	r, _ := filter_row_at(doc, p.ri)
+	doc.filter_top = p.ri
+	doc.filter_top_off = 0 if r.kind == .Gap else max(0, p.vs - r.line_start)
+}
+
+// The visual row after the one starting at `vs`: the next sub-row of its line,
+// else the next row's start (for a Gap, the row after it -- the same offset).
+// ok is false on the last row. A caret step; scrolling uses filter_vpos_next.
+filter_next_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> (int, bool) {
+	ri, _ := filter_row_of(doc, vs)
+	p, ok := filter_vpos_next(doc, t, {ri, vs})
+	return p.vs, ok
+}
+
+// `n` visual rows before the one starting at `vs`, stopping at the first row.
+// Gap rows count (they take a screen row); filter_prev_row is the caret's step.
+filter_back_rows :: proc(doc: ^Document, t: ^plat.Text, vs, n: int) -> int {
+	ri, _ := filter_row_of(doc, vs)
+	return filter_vpos_back(doc, t, {ri, vs}, n).vs
+}
+
+// The caret's step up: crosses a Gap, never lands on one.
+filter_prev_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {
+	ri, _ := filter_row_of(doc, vs)
+	return filter_vpos_back(doc, t, {ri, vs}, 1, true).vs
+}
 
 // The first visual row on screen, snapped onto a real row start of filter_top's
 // line -- so a filter_top_off left stale by a writer that moved only filter_top
@@ -1708,7 +1767,7 @@ filter_prev_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {return f
 filter_top_start :: proc(doc: ^Document, t: ^plat.Text) -> int {
 	r, ok := filter_row_at(doc, doc.filter_top)
 	if !ok {return 0}
-	if doc.filter_top_off <= 0 || !filter_line_wraps(doc, r.line_start) {return r.line_start}
+	if r.kind == .Gap || doc.filter_top_off <= 0 || !filter_line_wraps(doc, r.line_start) {return r.line_start}
 	return filter_vrow_start(doc, t, r.line_start + doc.filter_top_off)
 }
 
@@ -1718,24 +1777,22 @@ filter_set_top :: proc(doc: ^Document, vs: int) {
 	doc.filter_top, doc.filter_top_off = ri, max(0, vs - r.line_start)
 }
 
+@(private = "file")
+filter_max_vpos :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> Filter_VPos {
+	n := filter_row_count(doc)
+	last := filter_line_rows(doc, t, n - 1)
+	return filter_vpos_back(doc, t, {n - 1, last[len(last) - 1]}, max(1, rows) - 1)
+}
+
 // The highest scroll position that still fills `rows` screen rows. Replaces
 // doc_filter_max_top for every caller that can measure.
 filter_max_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> (ri, off: int) {
 	n := filter_row_count(doc)
 	if n == 0 {return 0, 0}
 	if !doc_wraps(doc) {return max(0, n - max(1, rows)), 0}
-	last := filter_line_rows(doc, t, n - 1)
-	vs := filter_back_rows(doc, t, last[len(last) - 1], max(1, rows) - 1)
-	ri, _ = filter_row_of(doc, vs)
-	r, _ := filter_row_at(doc, ri)
-	return ri, vs - r.line_start
-}
-
-@(private = "file")
-filter_max_start :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> int {
-	mri, moff := filter_max_top(doc, t, rows)
-	r, _ := filter_row_at(doc, mri)
-	return r.line_start + moff
+	p := filter_max_vpos(doc, t, rows)
+	r, _ := filter_row_at(doc, p.ri)
+	return p.ri, 0 if r.kind == .Gap else p.vs - r.line_start
 }
 
 // Scroll the filter view by `delta` visual rows, clamped to [first row,
@@ -1747,20 +1804,20 @@ filter_scroll :: proc(doc: ^Document, t: ^plat.Text, delta, rows: int) {
 		doc.filter_top_off = 0
 		return
 	}
-	vs := filter_top_start(doc, t)
-	maxvs := filter_max_start(doc, t, rows)
+	p := filter_top_vpos(doc, t)
+	maxp := filter_max_vpos(doc, t, rows)
 	if delta > 0 {
 		for _ in 0 ..< delta {
-			if vs >= maxvs {break}
-			nv, ok := filter_next_row(doc, t, vs)
+			if !filter_vpos_less(p, maxp) {break}
+			np, ok := filter_vpos_next(doc, t, p)
 			if !ok {break}
-			vs = nv
+			p = np
 		}
-		vs = min(vs, maxvs)
+		if filter_vpos_less(maxp, p) {p = maxp}
 	} else if delta < 0 {
-		vs = filter_back_rows(doc, t, vs, -delta)
+		p = filter_vpos_back(doc, t, p, -delta)
 	}
-	filter_set_top(doc, vs)
+	filter_set_top_vpos(doc, p)
 }
 
 // Once per frame, before anything is drawn: pull a top that a t-less writer left
@@ -1775,9 +1832,9 @@ filter_clamp_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) {
 		doc.filter_top_off = 0
 		return
 	}
-	vs := filter_top_start(doc, t)
-	vs = min(vs, filter_max_start(doc, t, rows))
-	filter_set_top(doc, vs)
+	p := filter_top_vpos(doc, t)
+	if maxp := filter_max_vpos(doc, t, rows); filter_vpos_less(maxp, p) {p = maxp}
+	filter_set_top_vpos(doc, p)
 }
 
 // --- the filter view's row model ---------------------------------------------
@@ -2442,19 +2499,21 @@ filter_ensure_caret_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: 
 	if doc_wraps(doc) {
 		// By VISUAL rows (F7): the caret's sub-row within [top, top + drawn),
 		// landing below the view on the last wholly visible row.
-		cv := filter_vrow_start(doc, t, off)
-		tv := filter_top_start(doc, t)
-		if cv < tv {
-			filter_set_top(doc, cv)
+		// Screen positions (Filter_VPos), so a Gap row on screen counts as the
+		// row it takes.
+		cv := Filter_VPos{ri, filter_vrow_start(doc, t, off)}
+		tv := filter_top_vpos(doc, t)
+		if filter_vpos_less(cv, tv) {
+			filter_set_top_vpos(doc, cv)
 		} else {
-			vs, seen := tv, false
+			p, seen := tv, false
 			for _ in 0 ..< max(1, drawn) {
-				if vs == cv {seen = true;break}
-				nv, more := filter_next_row(doc, t, vs)
+				if p == cv {seen = true;break}
+				np, more := filter_vpos_next(doc, t, p)
 				if !more {break}
-				vs = nv
+				p = np
 			}
-			if !seen {filter_set_top(doc, filter_back_rows(doc, t, cv, max(1, rows) - 1))}
+			if !seen {filter_set_top_vpos(doc, filter_vpos_back(doc, t, cv, max(1, rows) - 1))}
 		}
 		filter_clamp_top(doc, t, rows)
 		return
@@ -2606,11 +2665,19 @@ visible_next :: proc(it: ^Visible_Iter) -> (row, start, end, vis_end: int, line_
 			frow, fok := filter_row_at(d, ri)
 			if !fok {return}
 			it.ri, it.kind, it.line_no, it.line_st = ri, frow.kind, frow.line_no, frow.line_start
-			it.cur_wrap = filter_line_wraps(d, frow.line_start)
+			it.gap, it.hidden = frow.gap, frow.hidden
+			// A Gap has no bytes: one row, never wrapped -- and its line start is the
+			// NEXT row's, so asking whether that line wraps would read the next row.
+			it.cur_wrap = frow.kind != .Gap && filter_line_wraps(d, frow.line_start)
 			it.pos = filter_top_start(d, it.t) if it.r == 0 else frow.line_start
 		}
 		start = it.pos
-		if it.cur_wrap {
+		if it.kind == .Gap {
+			// start = end = vis_end = the next row's line start, no byte read
+			// (spec §2): a press on it resolves to the next row by construction.
+			end, line_end = start, true
+			it.fresh = true
+		} else if it.cur_wrap {
 			wrapped = true
 			end, line_end = wrap_row_end(d, it.t, start, d.view_cols, it.line_st)
 			it.fresh = line_end || end <= start
@@ -6453,11 +6520,17 @@ Filter_Copy :: enum u8 {
 // remaining budget as the cap -- never the display row's RENDER_LINE_CAP, which
 // would silently truncate a long line (Shape A). A line longer than the budget
 // is over the limit by definition and refuses the copy.
-filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := context.allocator) -> (s: string, res: Filter_Copy, lines: int) {
+//
+// Across a Gap (context lines, HANDOFF §6dx) it emits `--` and the terminator,
+// grep's separator, when the selection has bytes on both sides of it -- a
+// silently joined excerpt reads as contiguous text. `unread`, when given, counts
+// the .Unread gaps crossed: lines the copy could not include, which the notice
+// names.
+filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := context.allocator, unread: ^int = nil) -> (s: string, res: Filter_Copy, lines: int) {
 	lo, hi, ok := filter_sel_range(doc)
 	if !ok || lo >= hi {return "", .Empty, 0}
 	buf := make([dynamic]u8, 0, min(hi - lo, limit, 1 << 20), allocator)
-	_, res, lines = filter_sel_walk(doc, lo, hi, limit, &buf)
+	_, res, lines = filter_sel_walk(doc, lo, hi, limit, &buf, unread)
 	if res != .Ok {
 		delete(buf)
 		return "", res, 0
@@ -6481,7 +6554,7 @@ filter_sel_measure :: proc(doc: ^Document, limit := SEL_LINE_CAP) -> (bytes, lin
 // The one walk behind the copy and the count. Appends to `out` when it is not
 // nil; either way returns the bytes produced, so far as `limit` allows.
 @(private = "file")
-filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -> (total: int, res: Filter_Copy, lines: int) {
+filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, unread: ^int = nil) -> (total: int, res: Filter_Copy, lines: int) {
 	// ONLY LISTED ROWS are ever emitted. The walk starts at the row whose line
 	// holds `lo` -- or, when `lo` is not on a listed line (a stale selection whose
 	// line left the list: an append that grew it past the match, a re-run that
@@ -6499,6 +6572,8 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -
 	term: [2]u8
 	nterm := 0
 	first := true
+	gap_pending, unread_pending := false, 0
+	if unread != nil {unread^ = 0}
 	// Through the row that CONTAINS hi, inclusive (spec §4: "to filter_row_of(hi)").
 	// A selection that ends at the start of a row -- Shift+Down from column 0 --
 	// takes that row's empty segment, so the join before it is copied: three
@@ -6507,7 +6582,14 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -
 	for ; ri < filter_row_count(doc); ri += 1 {
 		r, _ := filter_row_at(doc, ri)
 		if r.line_start > hi {break}
-		if r.kind == .Gap {continue}
+		if r.kind == .Gap {
+			// Owed to the next row: a separator if the selection carries bytes past it.
+			if !first {
+				gap_pending = true
+				if r.gap == .Unread {unread_pending += 1}
+			}
+			continue
+		}
 		start := max(lo, r.line_start)
 		budget := limit - total - nterm
 		if budget < 0 {return total, .Too_Large, 0}
@@ -6517,7 +6599,18 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -
 		if !first {
 			if out != nil {append(out, ..term[:nterm])}
 			total += nterm
+			// Bytes on both sides: everything before (the walk has emitted a row)
+			// and this row is inside the selection, not merely touched at its
+			// start (a selection ending at column 0 after a gap copies no `--`).
+			if gap_pending && r.line_start < hi {
+				sep := "--\n" if nterm < 2 else "--\r\n"
+				if total + len(sep) > limit {return total, .Too_Large, 0}
+				if out != nil {append(out, sep)}
+				total += len(sep)
+				if unread != nil {unread^ += unread_pending}
+			}
 		}
+		gap_pending, unread_pending = false, 0
 		first = false
 		if n := end - start; n > 0 {
 			if total + n > limit {return total, .Too_Large, 0}
@@ -6751,6 +6844,9 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 	for n < len(out) {
 		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
 		if !ok {break}
+		// A Gap is never selectable: it shares its offset with the next row, so the
+		// overlap test alone would paint it (spec §3).
+		if it.kind == .Gap {continue}
 		if lo <= end && hi > start { // selection overlaps [start, end]
 			rhs := 0 if wrapped else H_SCROLL
 			startcol := min(line_cell_col(doc, t, start, max(start, lo)), VISIBLE_COLS)
@@ -6840,6 +6936,7 @@ doc_bookmark_rects :: proc(doc: ^Document, t: ^plat.Text, px: f32, rows: int, ou
 	for n < len(out) {
 		row, start, _, _, _, _, ok := visible_next(&it)
 		if !ok {break}
+		if it.kind == .Gap {continue} // shares the next row's start, not its mark
 		if _, found := bookmark_find(doc, start); !found {continue}
 		out[n] = {pos = {x, row_rect_y(px, row)}, size = {w, lh}, color = col}
 		n += 1
@@ -7383,6 +7480,7 @@ Draw_Trace_Row :: struct {
 	ri, line_no:         int, // filter view: the row model's index and real line number
 	x0:                  f32, // where the row's first glyph was drawn
 	hl:                  []plat.Text_Span, // the row's syntax spans as drawn (temp-allocated)
+	kind:                Filter_Row_Kind, // filter view: the row's kind as drawn
 }
 Draw_Trace :: struct {
 	rows: [dynamic]Draw_Trace_Row, // temp-allocated by doc_draw
@@ -7465,7 +7563,7 @@ doc_draw :: proc(
 		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
 		if trace != nil {
 			if trace.rows == nil {trace.rows = make([dynamic]Draw_Trace_Row, 0, rows, context.temp_allocator)}
-			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x, nil})
+			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x, nil, it.kind})
 		}
 
 		draw_len := min(vis_end - start, len(line_buf))

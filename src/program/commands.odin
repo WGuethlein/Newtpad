@@ -1560,7 +1560,8 @@ command_named :: proc(ev: plat.Key_Event) -> bool {return ev.key == .None}
 // than the silent no-op the editor's Copy has always been. `limit` is a
 // parameter so filtercopytest can reach the refusal without 32 MB of fixture.
 filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_COPY_MAX) {
-	s, res, lines := filter_sel_text(doc, limit)
+	unread := 0
+	s, res, lines := filter_sel_text(doc, limit, context.allocator, &unread)
 	defer delete(s)
 	switch res {
 	case .Empty:
@@ -1573,19 +1574,27 @@ filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_
 			app_error(app, "Could not copy: the clipboard did not accept the text")
 			return
 		}
-		if note := filter_copy_notice(doc, lines); note != "" {app_note(app, note)}
+		if note := filter_copy_notice(doc, lines, unread); note != "" {app_note(app, note)}
 	}
 }
 
 // A copy that succeeded but is not the whole story says so, in the same words
 // the banner uses for the same condition (filter_banner_text): the list stopped
-// at the match limit, or the search has not finished.
-filter_copy_notice :: proc(doc: ^Document, lines: int) -> string {
+// at the match limit, or the search has not finished. Or -- context lines -- it
+// crossed `unread` lines too long to show, which the copy left out (`--` in
+// their place).
+filter_copy_notice :: proc(doc: ^Document, lines: int, unread := 0) -> string {
 	if doc.find.truncated {
 		return fmt.tprintf("[COPIED %d LINES - the filter stopped at the match limit]", lines)
 	}
 	if filter_searching(doc) {
 		return fmt.tprintf("[COPIED %d LINES - the filter is still searching]", lines)
+	}
+	if unread == 1 {
+		return fmt.tprintf("[COPIED %d LINES - 1 line too long to show was left out]", lines)
+	}
+	if unread > 1 {
+		return fmt.tprintf("[COPIED %d LINES - %d lines too long to show were left out]", lines, unread)
 	}
 	return ""
 }

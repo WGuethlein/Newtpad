@@ -2132,6 +2132,7 @@ find_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: i
 	for n < len(out) {
 		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
 		if !ok {break}
+		if it.kind == .Gap {continue} // a filter Gap row has no bytes; the next row draws its match
 		ry := row_rect_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL
 		for mi < len(f.matches) && f.matches[mi] <= end && n < len(out) {

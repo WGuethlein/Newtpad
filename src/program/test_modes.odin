@@ -5599,11 +5599,238 @@ when NEWTPAD_TESTS {
 		}
 	}
 
+	// The seam fixture: 600 CRLF lines, a match every 20th line (from 7) so
+	// groups of 7 rows are separated by Hidden gaps of 13, a 3000-column context
+	// line (128, after-line of 127) and a 70 KB one (248, after-line of 247, so
+	// 249 and 250 are .Unread).
+	@(private = "file")
+	fctx_fixture :: proc() -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		for y in 1 ..= 600 {
+			switch {
+			case y % 20 == 7:
+				fmt.sbprintf(&sb, "line %d has a MATCH in it", y)
+			case y == 128:
+				strings.write_string(&sb, "long ")
+				for _ in 0 ..< 2995 {strings.write_byte(&sb, 'w')}
+			case y == 248:
+				for _ in 0 ..< FILTER_CTX_SCAN_CAP + 5000 {strings.write_byte(&sb, 'q')}
+			case:
+				fmt.sbprintf(&sb, "line %d is plain filler", y)
+			}
+			strings.write_string(&sb, "\r\n")
+		}
+		return strings.to_string(sb)
+	}
+
+	// The first row index of `kind` (and, for a Gap, `gap`) at or after `from`.
+	@(private = "file")
+	fctx_find_row :: proc(doc: ^Document, from: int, kind: Filter_Row_Kind, gap := Filter_Gap.Hidden) -> int {
+		for ri in from ..< filter_row_count(doc) {
+			r, _ := filter_row_at(doc, ri)
+			if r.kind == kind && (kind != .Gap || r.gap == gap) {return ri}
+		}
+		return -1
+	}
+
+	// X3: the draw, the hit-test, the gutter and the selection rects over context
+	// and Gap rows, from one real offscreen frame per configuration.
+	@(private = "file")
+	fctx_seam_part :: proc(bad: ^int, h: ^Headless_Gpu, content: string, doc: ^Document) {
+		fmt.println("-- X3: drawn == clickable == the model, with context rows and gaps --")
+		g0 := fctx_find_row(doc, 0, .Gap)
+		u0 := fctx_find_row(doc, 0, .Gap, .Unread)
+		li_chk(bad, g0 > 0 && u0 > 0, fmt.tprintf("the fixture has Hidden gaps (first at row %d) and Unread ones (row %d)", g0, u0))
+		Cfg :: struct {
+			W, H, scale: f32,
+			top:         int,
+		}
+		cfgs := [?]Cfg{{1400, 900, 1, 0}, {520, 437, 1, g0}, {1400, 900, 1.25, u0 - 3}, {700, 611, 1.5, g0 - 1}}
+		for c in cfgs {
+			label := fmt.tprintf("context %.0fx%.0f @%.0f%% top %d", c.W, c.H, c.scale * 100, c.top)
+			doc.filter_top, doc.h_scroll = c.top, 0
+			fr := fs_frame(h, doc, c.W, c.H, c.scale)
+			rows_ok, gap_ok := true, true
+			gaps := 0
+			why := ""
+			for tr, k in fr.trace.rows {
+				r, _ := filter_row_at(doc, c.top + k)
+				if tr.ri != c.top + k || tr.start != r.line_start || tr.line_no != r.line_no || tr.kind != r.kind {
+					if rows_ok {why = fmt.tprintf(" (row %d: ri %d start %d line %d %v; model %d %d %v)", k, tr.ri, tr.start, tr.line_no, tr.kind, r.line_start, r.line_no, r.kind)}
+					rows_ok = false
+				}
+				if r.kind == .Gap {
+					gaps += 1
+					nx, _ := filter_row_at(doc, c.top + k + 1)
+					if tr.vis_end != tr.start || tr.start != nx.line_start {gap_ok = false}
+				} else if r.kind == .Context && fs_line_start(transmute([]u8)content, tr.start) != tr.start {
+					rows_ok = false
+				}
+			}
+			li_chk(bad, len(fr.trace.rows) == min(fr.drawn, filter_row_count(doc) - c.top) && rows_ok, fmt.tprintf("%s: every drawn row is filter_row_at's, kind and line included (%d rows)%s", label, len(fr.trace.rows), why))
+			li_chk(bad, gaps > 0 && gap_ok, fmt.tprintf("%s: each of the %d drawn Gap rows has no bytes and starts where the next row does", label, gaps))
+			// The gutter: real numbers on real rows only, from the bytes.
+			g := gutter_rows(doc, &h.text, fr.drawn)
+			g_ok := true
+			nreal := 0
+			for tr in fr.trace.rows {if tr.kind != .Gap {nreal += 1}}
+			for gr in g {
+				tr := fr.trace.rows[gr.row]
+				if tr.kind == .Gap || gr.line != fs_line_no(transmute([]u8)content, tr.start) {g_ok = false}
+			}
+			li_chk(bad, g_ok && len(g) == nreal, fmt.tprintf("%s: the gutter numbers every real row with its line from the bytes, and no Gap (%d numbers, %d real rows)", label, len(g), nreal))
+			// Pixels: a real row resolves to itself; a Gap resolves to the row after it.
+			hit_ok := true
+			why = ""
+			x := col_x(fr.char_w, 2)
+			for tr in fr.trace.rows {
+				for y in ([]f32{row_rect_y(fr.px, tr.row), row_rect_y(fr.px, tr.row) + fr.lh - 1}) {
+					p := doc_pos_at(doc, &h.text, i32(x), i32(y), fr.px, fr.char_w, fr.drawn)
+					ls, lok := doc_filter_line_at(doc, &h.text, y, fr.px, fr.drawn)
+					tg := filter_target_at(doc, &h.text, x, y, fr.px, fr.char_w, fr.drawn)
+					want_ls := tr.start
+					okk := lok && ls == want_ls && tg.ok && tg.row.line_start == want_ls && tg.row.kind != .Gap && tg.off == p
+					if tr.kind == .Gap {
+						okk &= p == tr.start
+					} else {
+						okk &= fs_line_start(transmute([]u8)content, p) == tr.start && tg.row.line_no == tr.line_no
+					}
+					if !okk {
+						if hit_ok {why = fmt.tprintf(" (row %d %v y %.0f: pos %d, line_at %d/%v, target %v %d, drawn %d)", tr.row, tr.kind, y, p, ls, lok, tg.row.kind, tg.row.line_start, tr.start)}
+						hit_ok = false
+					}
+				}
+			}
+			li_chk(bad, hit_ok, fmt.tprintf("%s: doc_pos_at, doc_filter_line_at and filter_target_at name the drawn row -- a Gap names the row after it%s", label, why))
+		}
+		// Selection rects: from a context row above a gap to one below it.
+		{
+			doc.filter_top, doc.h_scroll = 0, 0
+			fr := fs_frame(h, doc, 1400, 900, 1)
+			a, _ := filter_row_at(doc, g0 - 1) // the last row of group 0
+			b, _ := filter_row_at(doc, g0 + 1) // the first row of group 1
+			doc.fsel = {}
+			filter_sel_set(doc, a.line_start + 2, false)
+			filter_sel_set(doc, b.line_start + 3, true)
+			q: [32]plat.Quad
+			n := doc_selection_rects(doc, &h.text, fr.px, fr.char_w, fr.drawn, q[:])
+			gy := row_rect_y(fr.px, g0)
+			at_gap := false
+			for k in 0 ..< n {if abs(q[k].pos.y - gy) < 0.5 {at_gap = true}}
+			li_chk(bad, n == 2 && !at_gap, fmt.tprintf("a selection across a gap draws on the two rows it covers and never on the gap (%d rects, one at the gap's y: %v)", n, at_gap))
+			// The copy: `--` between them, in the document's line ending.
+			s, res, lines := filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator)
+			want := fmt.tprintf("%s\r\n--\r\n%s", content[a.line_start + 2:a.line_start + len(fmt.tprintf("line %d is plain filler", a.line_no))], content[b.line_start:b.line_start + 3])
+			li_chk(bad, res == .Ok && s == want && lines == 2, fmt.tprintf("copy across a gap is the two parts joined by `--` (%q, want %q, %d lines)", s, want, lines))
+			// One row: exactly its bytes, no separator.
+			filter_sel_set(doc, a.line_start, false)
+			filter_sel_set(doc, a.line_start + 9, true)
+			s, res, _ = filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(bad, res == .Ok && s == content[a.line_start:a.line_start + 9], fmt.tprintf("copy of one context row is its bytes (%q)", s))
+			// Ending at column 0 of the row after the gap: no bytes after it, no `--`.
+			filter_sel_set(doc, a.line_start, false)
+			filter_sel_set(doc, b.line_start, true)
+			s, res, _ = filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(bad, res == .Ok && !strings.contains(s, "--") && strings.has_suffix(s, "\r\n"), fmt.tprintf("a selection ending at column 0 past a gap copies the line and its terminator, no `--` (%q)", s))
+			// Across the Unread rows: `--` once, and the notice names them.
+			ua, _ := filter_row_at(doc, u0 - 1)
+			ub, _ := filter_row_at(doc, fctx_find_row(doc, u0, .Context))
+			filter_sel_set(doc, ua.line_start, false)
+			filter_sel_set(doc, ub.line_start + 4, true)
+			unread := 0
+			s, res, lines = filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator, &unread)
+			note := filter_copy_notice(doc, lines, unread)
+			li_chk(bad, res == .Ok && strings.count(s, "\r\n--\r\n") == 1 && unread == 2 && note == fmt.tprintf("[COPIED %d LINES - 2 lines too long to show were left out]", lines), fmt.tprintf("copy across two unread lines: one `--`, %d unread, notice %q", unread, note))
+			// Ctrl+A covers every row, context included.
+			filter_select_all(doc)
+			s, res, lines = filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator)
+			nonGap := 0
+			for ri in 0 ..< filter_row_count(doc) {if r, _ := filter_row_at(doc, ri); r.kind != .Gap {nonGap += 1}}
+			first, _ := filter_row_at(doc, 0)
+			li_chk(bad, res == .Ok && lines == nonGap && strings.has_prefix(s, content[first.line_start:first.line_start + 6]), fmt.tprintf("Ctrl+A copies every real row, context included (%d lines, want %d)", lines, nonGap))
+			filter_sel_clear(doc)
+		}
+	}
+
+	// X3: the caret over context rows and gaps (spec test 3).
+	@(private = "file")
+	fctx_key_part :: proc(bad: ^int, h: ^Headless_Gpu, doc: ^Document) {
+		fmt.println("-- X3: keys across a gap --")
+		g0 := fctx_find_row(doc, 0, .Gap)
+		a, _ := filter_row_at(doc, g0 - 1)
+		b, _ := filter_row_at(doc, g0 + 1)
+		doc.fsel = {}
+		filter_sel_set(doc, a.line_start + 2, false)
+		doc.fsel.focus = true
+		filter_caret_move(doc, &h.text, .Cursor_Down, false)
+		li_chk(bad, doc.fsel.caret == b.line_start + 2, fmt.tprintf("Down from the row above a gap lands on the row below it, same column (%d, want %d)", doc.fsel.caret, b.line_start + 2))
+		filter_caret_move(doc, &h.text, .Cursor_Up, false)
+		li_chk(bad, doc.fsel.caret == a.line_start + 2, fmt.tprintf("...and Up comes back over it (%d, want %d)", doc.fsel.caret, a.line_start + 2))
+		filter_caret_move(doc, &h.text, .Cursor_End, false)
+		ae := a.line_start + len(fmt.tprintf("line %d is plain filler", a.line_no))
+		li_chk(bad, doc.fsel.caret == ae, fmt.tprintf("End on a context row is its visible end, not the CR (%d, want %d)", doc.fsel.caret, ae))
+		filter_caret_move(doc, &h.text, .Cursor_Right, false)
+		li_chk(bad, doc.fsel.caret == b.line_start, fmt.tprintf("Right at a row's end crosses the gap to the next row's start (%d, want %d)", doc.fsel.caret, b.line_start))
+		filter_caret_move(doc, &h.text, .Cursor_Left, false)
+		li_chk(bad, doc.fsel.caret == ae, fmt.tprintf("...and Left crosses back (%d, want %d)", doc.fsel.caret, ae))
+		filter_caret_move(doc, &h.text, .Cursor_Home, false)
+		filter_caret_move(doc, &h.text, .Cursor_Down, true)
+		lo, hi, _ := filter_sel_range(doc)
+		li_chk(bad, lo == a.line_start && hi == b.line_start, fmt.tprintf("Shift+Down across a gap selects to the row below (%d..%d, want %d..%d)", lo, hi, a.line_start, b.line_start))
+		filter_caret_move(doc, &h.text, .Cursor_Down, true)
+		s, _, _ := filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator)
+		li_chk(bad, strings.count(s, "--") == 1, fmt.tprintf("...a second Shift+Down and the copy carries the `--` (%q)", s))
+		// Wrap on: the same steps by visual rows.
+		doc.wrap = true
+		fr := fs_frame(h, doc, 1400, 900, 1)
+		_ = fr
+		filter_sel_set(doc, a.line_start + 2, false)
+		filter_caret_move(doc, &h.text, .Cursor_Down, false)
+		down_ok := doc.fsel.caret == b.line_start + 2
+		filter_caret_move(doc, &h.text, .Cursor_Up, false)
+		li_chk(bad, down_ok && doc.fsel.caret == a.line_start + 2, fmt.tprintf("wrap on: Down and Up cross the gap too (caret %d, want %d)", doc.fsel.caret, a.line_start + 2))
+		// Scrolling by visual rows: a gap is a screen row both ways.
+		filter_set_top_vpos(doc, {g0 - 1, a.line_start})
+		filter_scroll(doc, &h.text, 1, fr.rows)
+		on_gap := doc.filter_top == g0
+		filter_scroll(doc, &h.text, 1, fr.rows)
+		past := doc.filter_top == g0 + 1
+		filter_scroll(doc, &h.text, -1, fr.rows)
+		back := doc.filter_top == g0
+		filter_scroll(doc, &h.text, -1, fr.rows)
+		li_chk(bad, on_gap && past && back && doc.filter_top == g0 - 1, fmt.tprintf("wrap on: the wheel steps onto the gap, past it, and back over it one row at a time (%v %v %v, top %d)", on_gap, past, back, doc.filter_top))
+		doc.wrap = false
+		filter_sel_clear(doc)
+		doc.filter_top, doc.filter_top_off = 0, 0
+	}
+
 	@(private = "file")
 	filter_ctx_test_run :: proc() {
 		bad := 0
 		fctx_source_guard(&bad)
 		fctx_model_part(&bad)
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "filterctxtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("filterctxtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		content := fctx_fixture()
+		doc := fctx_open(content)
+		defer doc_close(&doc)
+		defer {
+			find_set_filter(&doc, false)
+			doc_update_gutter(&doc, plat.text_char_width(&h.text, 16, .Doc))
+			doc_update_top_inset(nil)
+			H_SCROLL = 0
+		}
+		why := fctx_check_model(&doc, transmute([]u8)content, "MATCH")
+		li_chk(&bad, why == "", fmt.tprintf("the seam fixture's rows agree with the oracle %s", why))
+		fctx_seam_part(&bad, &h, content, &doc)
+		fctx_key_part(&bad, &h, &doc)
 		mode_done("filterctxtest", bad)
 	}
 
