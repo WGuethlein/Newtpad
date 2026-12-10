@@ -3704,15 +3704,14 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // (huge mapped file, or an index stale against the current revision) the block
 // draws UNCOLOURED: still correctly a fence, just without syntax colours.
 //
-// Two documented ways this seeds `false` where a draw from byte 0 would have
-// been inside a fence, both of them the pre-fix behaviour and neither of them a
-// new wrong answer:
-//   - doc.path's extension isn't in EXT_LEXERS with base.lex_markdown (an
-//     unsaved buffer switched into preview, or -- before this task's Finding 1
-//     fix -- one of .mkd/.mdown/.mdwn/.mdtext/.mdx/.mtext, which
-//     doc_is_markdownish (doc.odin's MARKDOWN_EXTS) let into Preview but
-//     EXT_LEXERS never gave a lexer), so highlight_lexer_for picks no lexer
-//     and the state is .Normal.
+// Ways this seeds `false` where a draw from byte 0 would have been inside a fence:
+//   - a document whose type is not Markdown (an untitled buffer is Plain Text)
+//     more than LEX_RESYNC_WINDOW into it: it has no Markdown index, so the
+//     bounded resync guesses .Normal there. Within the window it is exact --
+//     md_fence_lexing reads it with Markdown's grammar. Until 2026-12-10 it
+//     asked the document's own lexer, which for Plain Text is none, so EVERY
+//     byte said .Normal: the owner's "certain scrolls make the preview lose its
+//     formatting" (HANDOFF §6ec).
 //   - the opening fence is indented 4+ spaces or led by a tab, which
 //     base.lex_markdown deliberately does not treat as a fence-opener
 //     (CommonMark: 4+ columns is an indented code block instead) and
@@ -3733,17 +3732,28 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // cached container seed (once per revision) and a click -- never per frame.
 md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
 	if doc == nil || top_byte <= 0 {return true}
-	lexer, stateful, anchor, validate := doc_lexer(doc)
-	if lexer != base.lex_markdown || !stateful {
-		// The Markdown row's own anchor and validator (EXT_LEXERS): with an empty
-		// anchor lex_resync_state answers .Normal without reading anything.
-		lexer, anchor, validate = base.lex_markdown, "```", base.lex_markdown_resync_valid
-	} else if lex_index_live(doc) && top_byte <= doc.lex_idx.total {
-		return true
-	}
+	lexer, anchor, validate, own := md_fence_lexing(doc)
+	if own && lex_index_live(doc) && top_byte <= doc.lex_idx.total {return true}
 	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return false}
 	_, cap_hit := lex_resync_state(doc, top_byte, LEX_RESYNC_WINDOW, lexer, anchor, validate)
 	return !cap_hit
+}
+
+// THE ONE ANSWER to "which lexer reads the fence state above the pane", for
+// md_fence_seed and md_fence_known alike. Always Markdown's: the document's own
+// lexer when its type is Markdown (`own`, and then its lex index may answer),
+// otherwise base.lex_markdown with the Markdown row's anchor and validator. Every
+// markdown view admits a document whose type is not Markdown -- an untitled buffer
+// is Plain Text until the user says otherwise (doc_is_markdownish) -- and its own
+// lexer (none) answers .Normal at every byte. md_fence_seed asked it anyway, so a
+// walk that began inside a fence in a pasted buffer believed it was outside, and
+// the CLOSING fence opened one that ran to the end of the file (HANDOFF §6ec).
+// With an empty anchor lex_resync_state answers .Normal without reading anything,
+// which is why the anchor comes from here and not from the document's row.
+md_fence_lexing :: proc(doc: ^Document) -> (lexer: Lexer_Proc, anchor: string, validate: Resync_Validate_Proc, own: bool) {
+	l, stateful, a, v := doc_lexer(doc)
+	if l == base.lex_markdown && stateful {return l, a, v, true}
+	return base.lex_markdown, "```", base.lex_markdown_resync_valid, false
 }
 
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
@@ -3777,10 +3787,25 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	// silently reintroduce Wyatt's original bug for it, so the guard checks
 	// top_byte against the window too, not "mapped" alone.
 	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return {}, nil}
-	if doc_lex_state_at(doc, top_byte, LEX_RESYNC_WINDOW) == .Normal {return {}, nil}
+	// Markdown's grammar whatever the document's TYPE is (md_fence_lexing): an
+	// untitled Plain Text buffer in Split has no lexer of its own, and asking it
+	// (doc_lex_state_at) answered .Normal inside every fence (HANDOFF §6ec).
+	lexer, anchor, validate, own := md_fence_lexing(doc)
+	st: base.Lex_State
+	if own {
+		st = doc_lex_state_at(doc, top_byte, LEX_RESYNC_WINDOW)
+	} else {
+		// No index exists for this lexer here, so the bounded resync: exact within
+		// LEX_RESYNC_WINDOW of byte 0, .Normal (the old answer) past it.
+		st, _ = lex_resync_state(doc, top_byte, LEX_RESYNC_WINDOW, lexer, anchor, validate)
+	}
+	if st == .Normal {return {}, nil}
 	// The opener's marker decides what closes it (MD-06). Without the opener
 	// line, ``` at the CommonMark minimum length is the lexer's own model.
 	in_fence = {'`', 3}
+	// The index's opener list is the document's OWN lexer's; another stateful type
+	// (an untitled buffer set to C#) records something else there.
+	if !own {return}
 	if open, ok := lex_index_fence_open(doc, top_byte); ok {
 		buf: [RENDER_LINE_CAP]u8
 		line, _, _ := md_line_at(doc, open, buf[:])
