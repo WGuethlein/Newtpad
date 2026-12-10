@@ -5431,6 +5431,156 @@ when NEWTPAD_TESTS {
 		return doc
 	}
 
+	// --- fieldsourcetest: which source a document's splits come from (spec §2.3) ---
+
+	@(private = "file")
+	FS_USER_FIELDS :: "format = 1\nid = \"my-vendor\"\nname = \"My Vendor\"\n[detect]\nsample_line = '^<\\d\\d\\d\\d-\\d\\d-\\d\\d[ T]'\nmin_matches = 3\n[fields]\npattern = '^(<[^>]*>),(<[^>]*>),(<[^>]*>),\\s*'\nnames = [\"time\", \"ids\", \"exe\"]\nheader = \"%s\"\n"
+
+	@(private = "file")
+	fsrc_open :: proc(dir, name, text: string) -> ^Document {
+		p := fmt.tprintf("%s\\%s", dir, name)
+		if werr := os.write_entire_file(p, transmute([]u8)text); werr != nil {fmt.printfln("  FAIL could not write %s: %v", p, werr);return nil}
+		doc, ok := doc_open(p)
+		if !ok {return nil}
+		d := new(Document)
+		d^ = doc
+		d.field_wrap = true
+		return d
+	}
+
+	@(private = "file")
+	fsrc_drop :: proc(d: ^Document) {if d != nil {doc_close(d);free(d)}}
+
+	@(private = "file")
+	field_source_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("fieldsourcetest") {os.exit(1)}
+		root := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		dir := fmt.tprintf("%s\\fieldsrc", root)
+		os.make_directory(dir)
+		ldir, _ := langs_dir_ensure()
+		if infos, err := os.read_all_directory_by_path(ldir, context.temp_allocator); err == nil {
+			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
+		}
+		type_memory_reset()
+		defer type_memory_reset()
+		langs_load_all(nil)
+		fx := fw_fixture(200)
+
+		{ // 1. vendor.log: the type stays Log, the split is borrowed from the built-in.
+			d := fsrc_open(dir, "vendor.log", fx.content)
+			if d != nil {
+				name := field_source_name(d)
+				li_chk(&bad, d.file_type == .Log && d.field_src.kind == .Definition && name == "angle-field-log", fmt.tprintf("vendor.log: type stays Log, source Definition(angle-field-log) (%v, %v %q)", d.file_type, d.field_src.kind, name))
+				s, ok := field_line_split(d, fx.normal[0])
+				li_chk(&bad, ok && s.n == 7 && s.header == 3, fmt.tprintf("...and its lines split into 7 fields, header through exe (%v n %d header %d)", ok, s.n if ok else 0, s.header if ok else 0))
+				// Not re-resolved per call: the key holds.
+				r := field_source_resolves
+				for _ in 0 ..< 50 {_ = doc_field_source(d)}
+				li_chk(&bad, field_source_resolves == r, fmt.tprintf("...and the source is resolved once, not per call (%d more)", field_source_resolves - r))
+				// 3. Set File Type -> Angle-Field Log: step 1, a fresh gen.
+				g := d.field_src.gen
+				doc_type_set(d, .Angle_Field_Log, .User)
+				_ = doc_field_source(d)
+				li_chk(&bad, d.field_src.kind == .Definition && d.field_src.slot == lang_slot_of(.Angle_Field_Log) && d.field_src.gen != g, fmt.tprintf("type set to Angle-Field Log: Definition by step 1, a new gen (%v slot %d gen %d -> %d)", d.field_src.kind, d.field_src.slot, g, d.field_src.gen))
+				// Field wrap off: nothing splits, and nothing is resolved for it.
+				d.field_wrap = false
+				_, off_ok := field_line_split(d, fx.normal[0])
+				li_chk(&bad, !off_ok && field_source_name(d) == "", "field wrap off: no split, no source name")
+			} else {li_chk(&bad, false, "open vendor.log")}
+			fsrc_drop(d)
+		}
+		{ // 2. The same as .txt. Spec §5 said Plain; the generic-name resolver asks
+			// every definition's [detect] (built-ins included, filetype.odin step 4),
+			// so it is Angle-Field Log, SNIFFED -- never remembered (D7) -- and the
+			// split comes from step 1. Recorded as a deviation in HANDOFF §6dy.
+			d := fsrc_open(dir, "vendor.txt", fx.content)
+			if d != nil {
+				li_chk(&bad, d.file_type == .Angle_Field_Log && d.type_src == .Sniffed && field_source_name(d) == "angle-field-log", fmt.tprintf("vendor.txt: Angle-Field Log (Sniffed), source Definition (%v/%v %q)", d.file_type, d.type_src, field_source_name(d)))
+			} else {li_chk(&bad, false, "open vendor.txt")}
+			fsrc_drop(d)
+		}
+		{ // 4-5. A user definition with [fields] and a matching [detect] wins, and a
+			// reload with changed [fields] re-splits.
+			up := fmt.tprintf("%s\\my-vendor.lang", ldir)
+			_ = os.write_entire_file(up, transmute([]u8)fmt.tprintf(FS_USER_FIELDS, "time"))
+			langs_load_all(nil)
+			{
+				pd, perrs, _, pok := base.lang_parse(fmt.tprintf(FS_USER_FIELDS, "time"), lang_roles())
+				for e in perrs {fmt.printfln("       my-vendor.lang:%d: %s", e.line, e.msg)}
+				li_chk(&bad, pok, "fixture: the user definition parses")
+				if pok {base.lang_destroy(&pd)}
+			}
+			d := fsrc_open(dir, "vendor2.log", fx.content)
+			if d != nil {
+				// A user definition's [detect] refines a .log's type already (the
+				// existing rule, filetype.odin step 3), so step 1 answers. Pin the type
+				// to Log as the user would, so step 2's user-first order is what's
+				// asked.
+				li_chk(&bad, d.file_type == lang_slot_type(LANG_BUILTIN_N) && field_source_name(d) == "my-vendor", fmt.tprintf("a user definition with [fields] claims vendor2.log (%v %q)", d.file_type, field_source_name(d)))
+				doc_type_set(d, .Log, .User)
+				s, ok := field_line_split(d, fx.normal[0])
+				li_chk(&bad, d.file_type == .Log && field_source_name(d) == "my-vendor" && ok && s.n == 3 && s.header == 1, fmt.tprintf("...and with the type set to Log, its [fields] still wins over the built-in's (step 2, user first) (%v %q n %d header %d)", d.file_type, field_source_name(d), s.n if ok else 0, s.header if ok else 0))
+				g := d.field_src.gen
+				_ = os.write_entire_file(up, transmute([]u8)fmt.tprintf(FS_USER_FIELDS, "exe"))
+				langs_load_all(nil)
+				s2, ok2 := field_line_split(d, fx.normal[0])
+				li_chk(&bad, d.field_src.gen != g && ok2 && s2.header == 3, fmt.tprintf(".lang reload with a changed [fields]: a new gen, the rows re-split (gen %d -> %d, header %d)", g, d.field_src.gen, s2.header if ok2 else 0))
+			} else {li_chk(&bad, false, "open vendor2.log")}
+			fsrc_drop(d)
+			os.remove(up)
+			langs_load_all(nil)
+		}
+		{ // 6. A pipe log no definition claims: Auto.
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 40 {fmt.sbprintf(&sb, "2026-12-02 10:20:%02d | %s | auth | user %d signed in\n", i % 60, "info" if i % 3 > 0 else "warn", i)}
+			d := fsrc_open(dir, "pipe.log", strings.to_string(sb))
+			if d != nil {
+				s, ok := field_line_split(d, 0)
+				li_chk(&bad, d.field_src.kind == .Auto && field_source_name(d) == "auto-pipe" && ok && s.n == 3 && s.header == 2, fmt.tprintf("pipe log: Auto (%v %q, n %d header %d)", d.field_src.kind, field_source_name(d), s.n if ok else 0, s.header if ok else 0))
+			} else {li_chk(&bad, false, "open pipe.log")}
+			fsrc_drop(d)
+		}
+		{ // 7. Prose: None (the status label's "no fields found" is statusbartest's).
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 40 {fmt.sbprintf(&sb, "We met on day %d, talked about the plan, and agreed, mostly, to ship it.\n", i)}
+			d := fsrc_open(dir, "notes.txt", strings.to_string(sb))
+			if d != nil {
+				_, ok := field_line_split(d, 0)
+				li_chk(&bad, d.file_type == .Plain && d.field_src.kind == .None && !d.field_src.undecided && !ok, fmt.tprintf("prose: None, nothing splits (%v %v)", d.file_type, d.field_src.kind))
+			} else {li_chk(&bad, false, "open notes.txt")}
+			fsrc_drop(d)
+		}
+		{ // 8. An empty log: undecided; after six appended lines, Auto.
+			p := fmt.tprintf("%s\\grow.log", dir)
+			d := fsrc_open(dir, "grow.log", "")
+			if d != nil {
+				_ = doc_field_source(d)
+				li_chk(&bad, d.field_src.kind == .None && d.field_src.undecided, fmt.tprintf("an empty log: undecided (%v %v)", d.field_src.kind, d.field_src.undecided))
+				f, err := os.open(p, os.O_WRONLY | os.O_APPEND)
+				if err == nil {
+					for i in 0 ..< 6 {fmt.fprintf(f, "[2026-12-02 10:20:%02d] [info] [net] connection %d reset\n", i, i)}
+					os.close(f)
+				}
+				t: plat.Text
+				now, _ := watch_poll(d.path, d.disk_stamp)
+				doc_take_disk_change(d, now, &t)
+				s, ok := field_line_split(d, 0)
+				li_chk(&bad, d.pt.length > 0 && d.field_src.kind == .Auto && field_source_name(d) == "auto-bracketed" && ok && s.n == 3, fmt.tprintf("...after 6 appended lines, Auto (%d bytes, %v %q)", d.pt.length, d.field_src.kind, field_source_name(d)))
+				// Decided: a further append does not re-resolve.
+				r := field_source_resolves
+				f2, err2 := os.open(p, os.O_WRONLY | os.O_APPEND)
+				if err2 == nil {fmt.fprintf(f2, "[2026-12-02 10:21:00] [info] [net] more\n");os.close(f2)}
+				now, _ = watch_poll(d.path, d.disk_stamp)
+				doc_take_disk_change(d, now, &t)
+				_ = doc_field_source(d)
+				li_chk(&bad, field_source_resolves == r, fmt.tprintf("...and once decided, an append does not re-resolve (%d more)", field_source_resolves - r))
+			} else {li_chk(&bad, false, "open grow.log")}
+			fsrc_drop(d)
+		}
+		mode_done("fieldsourcetest", bad)
+	}
+
 	// fs_frame with the measure set in CELLS, so a boundary width is exact.
 	@(private = "file")
 	fw_frame :: proc(h: ^Headless_Gpu, doc: ^Document, cols: int, gutter := false, H := f32(900)) -> (fr: Fs_Frame) {
@@ -54784,6 +54934,10 @@ if __name__ == "__main__":
 		}
 		if os.args[1] == "fieldnavtest" {
 			field_nav_test_run()
+			return true
+		}
+		if os.args[1] == "fieldsourcetest" {
+			field_source_test_run()
 			return true
 		}
 

@@ -3069,6 +3069,7 @@ Document :: struct {
 	// word-wrap choice underneath so turning field wrap off returns to it.
 	field_wrap:  bool,
 	field_cache: [FIELD_CACHE_N]Field_Cache_Entry,
+	field_src:   Field_Source, // where the splits come from (fields.odin); lazy
 	// Read-only table view of a CSV/TSV (see table.odin), toggled per document.
 	table:       bool,
 	table_delim: u8, // ',' or '\t'; chosen when the view is turned on

@@ -1,5 +1,6 @@
 package base
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 
@@ -107,6 +108,74 @@ fields_no_partial_test :: proc(t: ^testing.T) {
 	steps = 0
 	ss, ssok := lang_fields_split(&sys, transmute([]u8)ln, &steps)
 	testing.expectf(t, ssok && ss.lo[0] == -1 && ss.nb == 2 && int(ss.breaks[0]) == 0 + strings.index(ln, "web01") && int(ss.breaks[1]) == strings.index(ln, "Failed"), "the absent <pri> breaks nothing (%v)", ss.breaks[:ss.nb])
+}
+
+@(private = "file")
+f_lines :: proc(n: int, f: proc(i: int) -> string) -> []u8 {
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< n {strings.write_string(&sb, f(i));strings.write_byte(&sb, '\n')}
+	return transmute([]u8)strings.to_string(sb)
+}
+
+@(private = "file")
+F_LV := [5]string{"debug", "info", "warn", "error", "trace"}
+
+@(test)
+fields_auto_corpus_test :: proc(t: ^testing.T) {
+	angle := f_lines(40, proc(i: int) -> string {
+		return fmt.tprintf("<2026-12-02 10:20:%02d.574-05:00>,<0:51200:%d>,<LumenAgent.exe>,<TaskBroker.cpp(412)>,<acme::Broker::Run>,<TASK_BROKER>,<%s>, Evaluating task %d, state=done", i % 60, i, F_LV[i % 5], i)
+	})
+	a, und := fields_auto_detect(angle, true)
+	testing.expectf(t, !und && a.kind == .Bracketed && a.count == 7 && a.open == '<' && a.sep == ',', "angle-comma log: Bracketed, 7 (%v, undecided %v)", a, und)
+	testing.expectf(t, a.header == 1, "...its first two fields are a stamp and ids, so header 1 (%d)", a.header)
+	{
+		ln := transmute([]u8)string("<2026-12-02 10:20:02.574-05:00>,<0:1:2>,<A.exe>,<a.cpp(1)>,<f>,<M>,<info>, message, with, commas")
+		s, ok := fields_auto_split(a, ln)
+		msg := strings.index(string(ln), "message")
+		testing.expectf(t, ok && s.n == 7 && int(s.msg) == msg && int(s.breaks[s.nb - 1]) == msg, "...and a line splits with its message after the seventh ', ' (msg %d want %d)", s.msg, msg)
+		tm := transmute([]u8)string("<2026-12-02 11:00:00.000-05:00>,<0:1:2>,<A.exe>,<a.cpp(1)>,<acme::Pool<int>::Take>,<M>,<warn>, x")
+		_, tok := fields_auto_split(a, tm)
+		testing.expect(t, !tok, "...a Foo<int> line reproduces only 4 fields: no split, never a partial one")
+	}
+	brk := f_lines(30, proc(i: int) -> string {return fmt.tprintf("[2026-12-02 10:20:%02d] [%s] [net] connection %d reset by peer, retrying", i % 60, F_LV[i % 5], i)})
+	a, und = fields_auto_detect(brk, true)
+	testing.expectf(t, a.kind == .Bracketed && a.count == 3 && a.sep == ' ' && a.header == 2, "[ts] [lvl] [mod] msg: Bracketed 3, stamp+level on row 0 (%v)", a)
+	tab := f_lines(30, proc(i: int) -> string {return fmt.tprintf("2026-12-02T10:20:%02d\t%s\tworker-%d\tjob finished in %d ms", i % 60, F_LV[i % 5], i % 4, i * 3)})
+	a, und = fields_auto_detect(tab, true)
+	testing.expectf(t, a.kind == .Tab && a.count == 3 && a.header == 2, "tab log: Tab 3 (%v)", a)
+	pipe := f_lines(30, proc(i: int) -> string {return fmt.tprintf("2026-12-02 10:20:%02d | %s | auth | user %d signed in", i % 60, F_LV[i % 5], i)})
+	a, und = fields_auto_detect(pipe, true)
+	testing.expectf(t, a.kind == .Pipe && a.count == 3, "pipe log: Pipe 3 (%v)", a)
+	{
+		ln := transmute([]u8)string("2026-12-02 10:20:02 | info | auth | a | b")
+		s, ok := fields_auto_split(a, ln)
+		testing.expectf(t, ok && int(s.msg) == strings.index(string(ln), "a | b"), "...extra separators belong to the message (%v)", s.msg)
+	}
+	prose := f_lines(30, proc(i: int) -> string {return fmt.tprintf("We met on day %d, talked about the plan, and agreed, mostly, to ship.", i)})
+	a, und = fields_auto_detect(prose, true)
+	testing.expectf(t, a.kind == .None && !und, "prose with commas: None (%v)", a)
+	csv := f_lines(30, proc(i: int) -> string {return fmt.tprintf("%d,alpha,beta,%d,gamma", i, i * 2)})
+	a, _ = fields_auto_detect(csv, true)
+	testing.expectf(t, a.kind == .None, "CSV: None (%v)", a)
+	mixed := f_lines(30, proc(i: int) -> string {
+		if i % 5 < 3 {return fmt.tprintf("[2026-12-02 10:20:%02d] [info] [net] reset %d", i % 60, i)}
+		return fmt.tprintf("free text line %d without fields", i)
+	})
+	a, _ = fields_auto_detect(mixed, true)
+	testing.expectf(t, a.kind == .None, "60%% mixed: None (%v)", a)
+	// Bracketed and Tab both qualify, with different counts: ambiguous.
+	amb := f_lines(30, proc(i: int) -> string {return fmt.tprintf("[2026-12-02 10:20:%02d] [info] [net]\tx\ty z %d", i % 60, i)})
+	a, _ = fields_auto_detect(amb, true)
+	testing.expectf(t, a.kind == .None, "two qualifying candidates with different counts: None (%v)", a)
+	three := f_lines(3, proc(i: int) -> string {return fmt.tprintf("[2026-12-02 10:20:%02d] [info] [net] reset %d", i % 60, i)})
+	a, und = fields_auto_detect(three, true)
+	testing.expectf(t, und && a.kind == .Bracketed, "3-line whole sample: undecided, provisionally Bracketed (%v, %v)", a, und)
+	a, und = fields_auto_detect(three[:len(three) - 1], false)
+	testing.expectf(t, !und && a.kind == .None, "...a CUT head of 3 lines is not undecided, just None (%v, %v)", a, und)
+	// A line that does not reproduce the count is no split.
+	b, _ := fields_auto_detect(brk, true)
+	_, ok := fields_auto_split(b, transmute([]u8)string("[2026-12-02 10:20:02] only one field here"))
+	testing.expect(t, !ok, "a line with fewer fields than the verdict: no split")
 }
 
 @(test)

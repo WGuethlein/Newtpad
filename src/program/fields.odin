@@ -122,13 +122,141 @@ row_hang_cells :: proc(doc: ^Document, t: ^plat.Text, line_start, row_start, col
 	return wrap_indent_cells(doc, t, line_start, cols)
 }
 
-// The split of one line's bytes (no newline). F1: the fixed angle-comma splitter.
+// The split of one line's bytes (no newline), from the document's source.
 @(private = "file")
 field_split_line :: proc(doc: ^Document, line: []u8) -> (base.Field_Split, bool) {
-	return base.fields_angle_split(line)
+	src := doc_field_source(doc)
+	switch src.kind {
+	case .None:
+		return {}, false
+	case .Definition:
+		if src.slot < 0 || src.slot >= LANG_SLOTS || !g_langs[src.slot].loaded {return {}, false}
+		steps := 0
+		return base.lang_fields_split(&g_langs[src.slot].def, line, &steps)
+	case .Auto:
+		return base.fields_auto_split(src.auto, line)
+	}
+	return {}, false
 }
 
-// The cache key's source generation. F1 has one fixed source.
+// --- the source (spec §2.3) -------------------------------------------------------
+
+Field_Source_Kind :: enum u8 {None, Definition, Auto}
+
+Field_Source :: struct {
+	kind:      Field_Source_Kind,
+	slot:      int, // lang slot for .Definition
+	auto:      base.Field_Auto, // for .Auto
+	resolved:  bool, // a zeroed source (a fresh document, a reload) resolves on first use
+	key_type:  File_Type, // resolved for this type...
+	key_lgen:  u64, // ...and this g_lang_gen
+	key_len:   int, // ...and, while undecided, this length (an append re-asks)
+	undecided: bool, // the sample was whole and too short to judge
+	gen:       u64, // fresh on every re-resolve; the split cache's key
+}
+
+// A process-wide counter, so a gen is never reused -- not across documents, and
+// not after a reload zeroes the source.
+@(private = "file")
+g_field_src_gen: u64
+
+// How many times a source was resolved (a re-resolve reads the head; the test
+// proves it happens on the triggers and not every frame).
+field_source_resolves: int
+
+// The document's field source, re-resolved when its key moved: a type change, a
+// .lang reload (g_lang_gen), or an append while undecided. Nothing is pushed.
+doc_field_source :: proc(doc: ^Document) -> ^Field_Source {
+	src := &doc.field_src
+	if src.resolved && src.key_type == doc.file_type && src.key_lgen == g_lang_gen && (!src.undecided || src.key_len == doc.pt.length) {
+		return src
+	}
+	field_source_resolve(doc)
+	return src
+}
+
+@(private = "file")
+field_source_resolve :: proc(doc: ^Document) {
+	langs_ensure()
+	field_source_resolves += 1
+	g_field_src_gen += 1
+	src := &doc.field_src
+	src^ = {
+		resolved = true,
+		key_type = doc.file_type,
+		key_lgen = g_lang_gen,
+		key_len  = doc.pt.length,
+		gen      = g_field_src_gen,
+		slot     = -1,
+	}
+	// 1. The type IS a definition with [fields] (picked, claimed, or by extension).
+	if k := lang_slot_of(doc.file_type); k >= 0 && g_langs[k].loaded && g_langs[k].def.has_fields {
+		src.kind, src.slot = .Definition, k
+		return
+	}
+	// Steps 2 and 3 only for text that could be a log. A CSV row has the grid,
+	// Markdown its views, and code has no "fields".
+	if doc.file_type != .Plain && doc.file_type != .Log {return}
+	n := min(base.SNIFF_TYPE_BYTES, doc.pt.length)
+	if n == 0 {
+		src.undecided = true
+		return
+	}
+	buf := make([]u8, n, context.temp_allocator)
+	got := base.pt_read(&doc.pt, 0, buf)
+	// 2. A definition whose [detect] matches lends its [fields]; the TYPE stays.
+	if k, ok := langs_detect_fields(buf[:got]); ok {
+		src.kind, src.slot = .Definition, k
+		return
+	}
+	// 3. The automatic fallback, honest about doubt.
+	a, und := base.fields_auto_detect(buf[:got], doc.pt.length <= base.SNIFF_TYPE_BYTES)
+	src.undecided = und
+	if a.kind != .None {src.kind, src.auto = .Auto, a}
+}
+
+// [detect] of every loaded definition that HAS [fields], over a document's head:
+// user definitions first, then built-ins, sharing one LANG_DETECT_STEPS budget,
+// as langs_detect does. The type is not touched (D2, spec §2.3).
+langs_detect_fields :: proc(head: []u8) -> (slot: int, ok: bool) {
+	langs_ensure()
+	steps := 0
+	for pass in 0 ..< 2 {
+		for k in 0 ..< LANG_SLOTS {
+			s := &g_langs[k]
+			if !s.loaded || s.user != (pass == 0) || !s.def.has_fields {continue}
+			if base.lang_detect(&s.def, head, &steps) {return k, true}
+		}
+	}
+	return -1, false
+}
+
+// The cache key's source generation.
 field_source_gen :: proc(doc: ^Document) -> u64 {
-	return 0
+	return doc_field_source(doc).gen
+}
+
+// The source's name for the driver's state and the tests: "" (none),
+// "auto-bracketed" / "auto-tab" / "auto-pipe", or the definition's id.
+field_source_name :: proc(doc: ^Document) -> string {
+	if doc == nil || !doc.field_wrap {return ""}
+	src := doc_field_source(doc)
+	switch src.kind {
+	case .None:
+		return ""
+	case .Definition:
+		if src.slot >= 0 && src.slot < LANG_SLOTS && g_langs[src.slot].loaded {return g_langs[src.slot].def.id}
+		return ""
+	case .Auto:
+		switch src.auto.kind {
+		case .Bracketed:
+			return "auto-bracketed"
+		case .Tab:
+			return "auto-tab"
+		case .Pipe:
+			return "auto-pipe"
+		case .None:
+		}
+	}
+	return ""
 }
