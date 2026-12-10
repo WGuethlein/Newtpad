@@ -699,6 +699,12 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead,
 		e.below = m.s * 0.13
 		return 0
 	}
+	if e.cls.kind == .Table && e.cls.tbl_first {
+		// Obsidian wraps a table in a block whose 16 px margin does NOT collapse
+		// with the table's own (reference: structure, table-align): 32 px above it
+		// after a paragraph, where a collapsed pair would give 16.
+		e.above = max(e.above, 2 * m.para_below)
+	}
 	if e.cls.path.n == 0 {return 0}
 	_, content, rpad := md_cont_layout(m, e.cls.path)
 	e.cbox = content

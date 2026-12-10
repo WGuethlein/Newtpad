@@ -603,7 +603,9 @@ MD_TABLE_LEAD_96 :: f32(4)
 // every probe disagree by exactly the leading -- two expressions for one number,
 // which is the shape of every seam bug in this codebase.
 md_table_lead :: proc(m: ^Md_Metrics) -> f32 {
-	return line_height(m.table) + sx(MD_TABLE_LEAD_96)
+	// Obsidian's row (reference: table-align): a 1.3 em line, 4 px of cell padding
+	// top and bottom, and the 1 px border between rows -- 29.8 px at 16 px.
+	return md_scale(m.s, 1.3) + sx(2 * MD_TABLE_LEAD_96 + 1)
 }
 
 // The clamps md_table_fit_cells fits a table's natural columns to the measure
