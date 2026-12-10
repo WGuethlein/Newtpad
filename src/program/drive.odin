@@ -1907,6 +1907,10 @@ when NEWTPAD_TESTS {
 			jkv_s(b, "text", string(sel))
 			fmt.sbprintf(b, ",\"truncated\":%v}}", hi - lo > SEL_TEXT_CAP)
 			fmt.sbprintf(b, ",\"top_offset\":%d,\"h_scroll\":%d,\"wrap\":%v", doc.top, doc.h_scroll, doc.wrap)
+			// Field wrap (HANDOFF §6dy): on/off, and where the splits come from --
+			// a definition's id, "auto-tab"/"auto-pipe"/"auto-bracketed", or "".
+			fmt.sbprintf(b, ",\"field_wrap\":%v,\"fields\":", doc.field_wrap)
+			jstr(b, field_source_name(doc))
 			view := "text"
 			if doc.kind != .Text {
 				view = lower_v(doc.kind)

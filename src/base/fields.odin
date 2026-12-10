@@ -91,11 +91,11 @@ field_level_key :: proc(b: []u8) -> []u8 {
 // partial one) and is counted on the definition's own budget_hits / hot_rule
 // (LANG_HOT_FIELDS), so the program's existing notice names [fields]' line.
 lang_fields_split :: proc(d: ^Lang_Def, line: []u8, steps: ^int) -> (s: Field_Split, ok: bool) {
-	if d == nil || !d.has_fields {return}
+	if d == nil || !d.has_fields || d.fields == nil {return}
 	ln := line
 	if len(ln) > 0 && ln[len(ln) - 1] == '\r' {ln = ln[:len(ln) - 1]}
 	caps: Pat_Caps
-	end, matched, oos := pat_match(&d.fields, ln, 0, &d.word, steps, steps^ + FIELD_SPLIT_STEPS, &caps)
+	end, matched, oos := pat_match(d.fields, ln, 0, &d.word, steps, steps^ + FIELD_SPLIT_STEPS, &caps)
 	if oos {
 		intrinsics.atomic_add(&d.budget_hits, 1)
 		intrinsics.atomic_store(&d.hot_rule, LANG_HOT_FIELDS)

@@ -288,6 +288,16 @@ field_source_gen :: proc(doc: ^Document) -> u64 {
 	return doc_field_source(doc).gen
 }
 
+// The status bar's view name (main.odin's mode slot, between the groups; not a
+// cell -- the menus own the view, decision D6). "" when field wrap is off. The
+// second form is the fallback's honesty made visible: the rows did not break
+// because nothing said where the fields are.
+field_wrap_label :: proc(doc: ^Document) -> string {
+	if doc == nil || !doc.field_wrap || doc.kind != .Text {return ""}
+	if doc_field_source(doc).kind == .None {return "    Field Wrap - no fields found (Ctrl+Alt+Z)"}
+	return "    Field Wrap (Ctrl+Alt+Z)"
+}
+
 // The source's name for the driver's state and the tests: "" (none),
 // "auto-bracketed" / "auto-tab" / "auto-pipe", or the definition's id.
 field_source_name :: proc(doc: ^Document) -> string {

@@ -657,6 +657,8 @@ when NEWTPAD_TESTS {
 		key_chk(&bad, resolve_key(.Up, false, true, .Editor), .Move_Line_Up, "Alt+Up / Editor")
 		key_chk(&bad, resolve_key(.Down, false, true, .Editor), .Move_Line_Down, "Alt+Down / Editor")
 		key_chk(&bad, resolve_key(.Z, false, true, .Editor), .Toggle_Wrap, "Alt+Z / Editor")
+		key_chk(&bad, resolve_key(.Z, true, true, .Editor), .Toggle_Field_Wrap, "Ctrl+Alt+Z / Editor")
+		key_chk(&bad, resolve_key(.Z, true, false, .Editor), .Undo, "Ctrl+Z / Editor (not taken by Ctrl+Alt+Z)")
 		key_chk(&bad, resolve_key(.Enter, false, false, .Editor), .Insert_Newline, "Enter / Editor")
 		key_chk(&bad, resolve_key(.Enter, false, false, .Find), .Find_Confirm, "Enter / Find")
 		key_chk(&bad, resolve_key(.Escape, false, false, .Find), .Find_Close, "Esc / Find")
@@ -5579,6 +5581,189 @@ when NEWTPAD_TESTS {
 			fsrc_drop(d)
 		}
 		mode_done("fieldsourcetest", bad)
+	}
+
+	// --- fieldfiltertest: Ctrl+L under field wrap, and the toggle (spec §4, §5.4) ---
+
+	@(private = "file")
+	ff_toggle_part :: proc(bad: ^int) {
+		fmt.println("-- the toggle: radio with word wrap, refusals, the label --")
+		li_chk(bad, filter_cmd_class(.Toggle_Field_Wrap) == .Pass && command_table[.Toggle_Field_Wrap].title == "Field Wrap" && command_table[.Toggle_Field_Wrap].category == "View", "Toggle_Field_Wrap is a .Pass view command titled Field Wrap")
+		{
+			// Source guard (spec §4.5): the readers of `doc.wrap` that mean "is the
+			// view wrapping" read doc_wraps or field_wrap. A new one that reads
+			// `wrap` alone would leave field wrap behaving as unwrapped there.
+			MAIN :: #load("main.odin", string)
+			MENU :: #load("menu.odin", string)
+			DRIVE :: #load("drive.odin", string)
+			BLOCK :: #load("block.odin", string)
+			li_chk(bad, !strings.contains(MAIN, "key_shift_down() && !doc.wrap") && strings.contains(MAIN, "key_shift_down() && !doc_wraps(doc)"), "source: Shift+wheel pans only when !doc_wraps (main.odin)")
+			li_chk(bad, strings.contains(MAIN, "if doc.field_wrap {mode = field_wrap_label(doc)}"), "source: the status view name reads field_wrap (main.odin)")
+			li_chk(bad, strings.contains(MENU, "d.wrap && !d.field_wrap"), "source: View > Word Wrap's check excludes field wrap (menu.odin)")
+			li_chk(bad, strings.contains(DRIVE, "\\\"field_wrap\\\":%v,\\\"fields\\\":"), "source: the driver's state carries field_wrap and fields (drive.odin)")
+			li_chk(bad, strings.contains(BLOCK, "if doc.wrap || doc.field_wrap {"), "source: column select refuses under field wrap (block.odin)")
+		}
+		a: App
+		menu_init(&a.menu)
+		defer app_destroy(&a)
+		fx := fw_fixture(40)
+		c := make([]u8, len(fx.content));copy(c, fx.content)
+		d := new(Document);d^ = doc_from_content(c, "vendor.log", .UTF8)
+		app_activate(&a, app_add(&a, d))
+		dummy: plat.Window
+		t: plat.Text
+		d.top = fx.normal[3] + 5
+		command_dispatch(resolve_key(.Z, true, true, .Editor), {.Z, true, true, false}, &a, &dummy, &t, 10)
+		li_chk(bad, d.field_wrap && !d.wrap && d.top == fx.normal[3], fmt.tprintf("Ctrl+Alt+Z turns field wrap on, leaves word wrap alone, re-anchors top (field %v wrap %v top %d)", d.field_wrap, d.wrap, d.top))
+		li_chk(bad, field_wrap_label(d) == "    Field Wrap (Ctrl+Alt+Z)", fmt.tprintf("the status label names it (%q)", field_wrap_label(d)))
+		command_dispatch(.Toggle_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && d.wrap, fmt.tprintf("Alt+Z from field wrap gives word wrap (field %v wrap %v)", d.field_wrap, d.wrap))
+		command_dispatch(.Toggle_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && !d.wrap, "...and Alt+Z again gives none")
+		d.wrap = true
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && d.wrap, "field wrap off returns to the word wrap underneath")
+		// The refusals, each naming the way out, and nothing flipped.
+		d.table = true
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && a.notice == "[FIELD WRAP DOESN'T APPLY IN TABLE VIEW - press Ctrl+T]", fmt.tprintf("refused in table view (%q)", a.notice))
+		d.table = false
+		d.md_mode = .Preview
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && a.notice == "[FIELD WRAP DOESN'T APPLY IN MARKDOWN PREVIEW - press Ctrl+M]", fmt.tprintf("refused in Markdown Preview (%q)", a.notice))
+		d.md_mode = .Split
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && a.notice == "[MARKDOWN SPLIT ALWAYS WRAPS - press Ctrl+M to leave it]", fmt.tprintf("refused in Markdown Split (%q)", a.notice))
+		d.md_mode = .Off
+		// Column selection refuses as under wrap (doc_wraps).
+		d.field_wrap = true
+		d.wrap = false
+		ref := block_extend(d, &t, 0, 1)
+		li_chk(bad, ref == .Wrap_On && !d.block, fmt.tprintf("column selection is refused under field wrap, word wrap off underneath (%v, block %v)", ref, d.block))
+		// The View menu: both rows, never both checked.
+		fwrow, wrow: Menu_Item
+		for m in menus {
+			if m.title != "View" {continue}
+			for it in m.items {
+				if it.cmd == .Toggle_Field_Wrap {fwrow = it}
+				if it.cmd == .Toggle_Wrap {wrow = it}
+			}
+		}
+		d.wrap = true
+		li_chk(bad, fwrow.cmd == .Toggle_Field_Wrap && fwrow.checked(&a, fwrow) && !wrow.checked(&a, wrow), "View > Field Wrap is checked and Word Wrap is not, while field wrap rides on word wrap")
+		lbl := menu_item_label(&a, fwrow)
+		if lbl == "" {lbl = command_table[.Toggle_Field_Wrap].title} // "" = the static title
+		li_chk(bad, lbl == "Field Wrap" && command_chord(.Toggle_Field_Wrap) == "Ctrl+Alt+Z", fmt.tprintf("...labelled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
+		// Prose: the label says why nothing broke.
+		p := new(Document)
+		pc := make([]u8, 200)
+		for k in 0 ..< 200 {pc[k] = '\n' if k % 40 == 39 else 'w'}
+		p^ = doc_from_content(pc, "notes.txt", .UTF8)
+		app_activate(&a, app_add(&a, p))
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, p.field_wrap && field_wrap_label(p) == "    Field Wrap - no fields found (Ctrl+Alt+Z)", fmt.tprintf("prose: \"no fields found\" (%q)", field_wrap_label(p)))
+	}
+
+	@(private = "file")
+	field_filter_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldfiltertest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldfiltertest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		langs_load_all(nil)
+		ff_toggle_part(&bad)
+		fmt.println("-- Ctrl+L debug under field wrap --")
+		fx := fw_fixture(400)
+		doc := fs_open(transmute([]u8)fx.content, "debug")
+		defer doc_close(&doc)
+		defer find_set_filter(&doc, false)
+		doc.field_wrap = true
+		li_chk(&bad, field_source_name(&doc) == "angle-field-log" && len(doc.filter_lines) > 20, fmt.tprintf("fixture: a .log filtered on debug, borrowing angle-field-log (%q, %d lines)", field_source_name(&doc), len(doc.filter_lines)))
+		t := &h.text
+		for pass in 0 ..< 2 {
+			doc.find.show_context = pass == 1
+			label := "context ON" if pass == 1 else "context off"
+			doc.filter_top, doc.filter_top_off = 0, 0
+			fr := fs_frame(&h, &doc, 900, 900, 1)
+			rows := fr.trace.rows[:]
+			// The drawn rows are filter_next_row's chain.
+			chain_ok := len(rows) > 2
+			why := ""
+			for k in 0 ..< len(rows) - 1 {
+				nx, ok := filter_next_row(&doc, t, rows[k].start)
+				if !ok || nx != rows[k + 1].start {
+					if chain_ok {why = fmt.tprintf(" (after row %d at %d: next %d/%v, drawn %d)", k, rows[k].start, nx, ok, rows[k + 1].start)}
+					chain_ok = false
+				}
+			}
+			li_chk(&bad, chain_ok, fmt.tprintf("%s: the drawn rows are filter_next_row's chain%s", label, why))
+			// Every listed (or context) ordinary line on screen has its field breaks as row starts.
+			starts := make(map[int]bool, len(rows), context.temp_allocator)
+			for r in rows {starts[r.start] = true}
+			brk_ok, lines_seen := true, 0
+			for r in rows[:len(rows) - 1] {
+				if r.kind == .Gap || fw_line_start(fx.content, r.start) != r.start {continue}
+				if _, normal := slice.binary_search(fx.normal[:], r.start); !normal {continue}
+				line := fw_line_at(fx.content, r.start)
+				bs := fw_expect_breaks(line)
+				if !starts[r.start + bs[len(bs) - 1]] {continue} // runs off the bottom
+				lines_seen += 1
+				for b in bs {if !starts[r.start + b] {brk_ok = false}}
+			}
+			li_chk(&bad, brk_ok && lines_seen > 1, fmt.tprintf("%s: every whole line on screen breaks at its fields (%d lines)", label, lines_seen))
+			// filter_target_at per row: that row's line.
+			hit_ok := true
+			for r in rows {
+				if r.kind == .Gap {continue}
+				y := row_rect_y(fr.px, r.row) + fr.lh / 2
+				tg := filter_target_at(&doc, t, col_x(fr.char_w, 12), y, fr.px, fr.char_w, fr.drawn)
+				if !tg.ok || tg.row.line_start != fw_line_start(fx.content, r.start) {
+					if hit_ok {why = fmt.tprintf(" (row %d at %d: target %v line %d)", r.row, r.start, tg.ok, tg.row.line_start)}
+					hit_ok = false
+				}
+			}
+			li_chk(&bad, hit_ok, fmt.tprintf("%s: filter_target_at on every field row is that row's line%s", label, why if !hit_ok else ""))
+			// Context rows keep the field LAYOUT but no field colour (C1); a Gap is one row.
+			if pass == 1 {
+				nctx, ctx_split, ctx_plain, gaps_ok := 0, 0, true, true
+				for r, k in rows {
+					switch r.kind {
+					case .Context:
+						nctx += 1
+						if len(r.hl) > 0 {ctx_plain = false}
+						if fw_line_start(fx.content, r.start) != r.start {ctx_split += 1}
+					case .Gap:
+						if k + 1 < len(rows) && rows[k + 1].kind == .Gap {gaps_ok = false}
+					case .Match:
+					}
+				}
+				li_chk(&bad, nctx > 0 && ctx_split > 0 && ctx_plain, fmt.tprintf("context rows are field-split (%d continuation rows of %d) and carry no field spans", ctx_split, nctx))
+				li_chk(&bad, gaps_ok, "a Gap draws one row")
+			}
+			// A filter selection over the first listed line: one rect per row, at its y and x0.
+			r0, _ := filter_row_at(&doc, 0)
+			lrows := make([dynamic]Draw_Trace_Row, context.temp_allocator)
+			for r in rows {if r.kind == .Match && fw_line_start(fx.content, r.start) == r0.line_start {append(&lrows, r)}}
+			le := r0.line_start + len(fw_line_at(fx.content, r0.line_start))
+			filter_sel_set(&doc, r0.line_start, false)
+			filter_sel_set(&doc, le, true)
+			q := make([]plat.Quad, len(lrows) + 4, context.temp_allocator)
+			nq := doc_selection_rects(&doc, t, fr.px, fr.char_w, fr.drawn, q)
+			sel_ok := nq == len(lrows) && len(lrows) > 1
+			for k in 0 ..< min(nq, len(lrows)) {
+				if abs(q[k].pos.y - row_rect_y(fr.px, lrows[k].row)) > 0.5 || abs(q[k].pos.x - lrows[k].x0) > 0.5 {sel_ok = false}
+			}
+			li_chk(&bad, sel_ok, fmt.tprintf("%s: a selection over a listed line draws one rect per field row at its x0 (%d rects, %d rows)", label, nq, len(lrows)))
+			filter_sel_clear(&doc)
+		}
+		mode_done("fieldfiltertest", bad)
 	}
 
 	// --- fieldcolourtest: field roles in the lexer slot (spec §3) ------------------
@@ -55079,6 +55264,10 @@ if __name__ == "__main__":
 		}
 		if os.args[1] == "fieldnavtest" {
 			field_nav_test_run()
+			return true
+		}
+		if os.args[1] == "fieldfiltertest" {
+			field_filter_test_run()
 			return true
 		}
 		if os.args[1] == "fieldcolourtest" {

@@ -193,7 +193,9 @@ Lang_Def :: struct {
 	// [fields] (field wrap, base/fields.odin): one `^` pattern, one flat group
 	// per field; the end of the whole match is where the message begins. Never
 	// changes the type, detection or colouring -- read only under field wrap.
-	fields:            Pat_Prog,
+	// Heap-allocated (d.alloc) and only with [fields]: a Pat_Prog inline would grow
+	// every definition, and every one of g_langs' slots, by its size.
+	fields:            ^Pat_Prog,
 	has_fields:        bool,
 	field_names:       []string,
 	field_roles:       [FIELD_MAX]u8, // LANG_ROLE_NONE / LANG_ROLE_LEVEL / an fg index
@@ -1007,7 +1009,8 @@ lang_compile_fields :: proc(p: ^Parser) {
 		p_err(p, f.pattern_line, "a [fields] pattern must start with ^ (fields are read from the start of the line)")
 		return
 	}
-	if e := pat_compile(f.pattern, false, &d.fields); e != "" {
+	d.fields = new(Pat_Prog, d.alloc)
+	if e := pat_compile(f.pattern, false, d.fields); e != "" {
 		p_err(p, f.pattern_line, "pattern: %s", e)
 		return
 	}
@@ -1232,6 +1235,7 @@ lang_def_bytes :: proc(d: ^Lang_Def) -> int {
 	n += len(d.levels) * size_of(Lang_Level)
 	for s in d.samples {n += size_of(Lang_Sample) + len(s.expect) * size_of(Lang_Expect) + len(s.fields) * size_of(string)}
 	n += len(d.field_names) * size_of(string)
+	if d.fields != nil {n += size_of(Pat_Prog)}
 	n += (len(d.extensions) + len(d.filenames) + len(d.fences) + len(d.shebangs)) * size_of(string)
 	return n
 }
@@ -1257,6 +1261,7 @@ lang_destroy :: proc(d: ^Lang_Def) {
 	for s in d.samples {delete(s.expect, a);delete(s.fields, a)}
 	delete(d.samples, a)
 	delete(d.field_names, a)
+	if d.fields != nil {free(d.fields, a)}
 	d^ = {}
 }
 
