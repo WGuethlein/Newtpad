@@ -16488,11 +16488,81 @@ when NEWTPAD_TESTS {
 
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
 	// caller should then exit). `seh_install` has already run in main.
+	//
+	// THE CLIPBOARD SWITCH. Every mode runs on the virtual clipboard
+	// (platform/clipboard.odin) except `clipboardrealtest`; a command line that
+	// is not a mode turns it back off before falling through to the GUI. Here,
+	// at the one entry, rather than in the forty modes that touch the clipboard,
+	// so the next mode somebody writes cannot forget it.
 	test_mode_dispatch :: proc() -> (handled: bool) {
 		if len(os.args) < 2 {return false}
 		// Before any arm: a mode with too few arguments, or a name no arm answers
-		// to, exits 2 here instead of falling through to the real window.
+		// to, exits 2 here instead of falling through to the real window. It reads
+		// argv and the file's own text only -- no clipboard -- so the switch below
+		// still precedes everything that could touch one.
 		mode_precheck_run()
+		plat.clipboard_set_virtual(os.args[1] != "clipboardrealtest")
+		handled = test_mode_dispatch_modes()
+		if !handled {plat.clipboard_set_virtual(false)}
+		return
+	}
+
+	// `newtpad clipboardrealtest` -- TOUCHES THE REAL CLIPBOARD; run only when
+	// asked. The one mode the switch above leaves on the real path, so that path
+	// keeps a test: a set/get round trip through CF_UNICODETEXT that must move
+	// GetClipboardSequenceNumber, with whatever text was there put back after.
+	// Excluded from tools\sweep.ps1.
+	@(private = "file")
+	clipboard_real_run :: proc() -> int {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, what: string) {
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", what)
+			if !ok {bad^ += 1}
+		}
+		chk(&bad, !plat.clipboard_is_virtual(), "clipboardrealtest runs on the REAL clipboard (the switch left it off)")
+		saved, had := plat.clipboard_get_text(nil, context.allocator)
+		defer if had {
+			plat.clipboard_set_text(nil, saved)
+			delete(saved)
+		}
+		seq0 := plat.drive_clipboard_sequence()
+		set_ok := plat.clipboard_set_text(nil, "clipboardrealtest ✓")
+		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		chk(&bad, set_ok && got_ok && got == "clipboardrealtest ✓", fmt.tprintf("real set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
+		chk(&bad, plat.drive_clipboard_sequence() != seq0, "GetClipboardSequenceNumber moved: the write really reached the OS clipboard")
+		return bad
+	}
+
+	// `newtpad clipguardtest` -- the switch, from inside a mode: the clipboard is
+	// virtual, a set/get still round-trips, and the OS clipboard's change counter
+	// does not move. tools\sweep.ps1 makes the same check across the WHOLE sweep.
+	@(private = "file")
+	clipboard_guard_run :: proc() -> int {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, what: string) {
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", what)
+			if !ok {bad^ += 1}
+		}
+		seq0 := plat.drive_clipboard_sequence()
+		chk(&bad, plat.clipboard_is_virtual(), "a headless mode runs on the VIRTUAL clipboard")
+		set_ok := plat.clipboard_set_text(nil, "clipguardtest ✓")
+		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		chk(&bad, set_ok && got_ok && got == "clipguardtest ✓", fmt.tprintf("virtual set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
+		raw := [3]u8{'a', 0xFF, 'b'}
+		chk(&bad, !plat.clipboard_set_text(nil, string(raw[:])), "invalid UTF-8 still fails before the virtual write")
+		seq1 := plat.drive_clipboard_sequence()
+		chk(&bad, seq1 == seq0, fmt.tprintf("GetClipboardSequenceNumber unchanged (%d -> %d)", seq0, seq1))
+		return bad
+	}
+
+	@(private = "file")
+	test_mode_dispatch_modes :: proc() -> (handled: bool) {
+		if os.args[1] == "clipboardrealtest" {
+			return mode_done("clipboardrealtest", clipboard_real_run())
+		}
+		if os.args[1] == "clipguardtest" {
+			return mode_done("clipguardtest", clipboard_guard_run())
+		}
 
 		// `newtpad sehtest` proves the SEH guard catches a real page fault.
 		if os.args[1] == "sehtest" {
