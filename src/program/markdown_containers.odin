@@ -1590,11 +1590,15 @@ md_cont_fn_def :: proc(line: string) -> (label, text: string, ok: bool) {
 // so the write re-derives the box from the BUFFER: the line's container path from
 // md_ctx_seed + md_ctx_step, the item must be a task opened on that very line, and
 // the three bytes there must be `[`, the state the click saw, `]`. Anything else is
-// refused with a note and nothing is written. Table view, the filter view and a
-// read-only view refuse through command_mutates_doc / filter_cmd_class.
+// refused with a note and nothing is written. The table and filter views refuse in
+// md_task_toggle_dispatch itself (the command is NOT on command_mutates_doc, which
+// the Preview refuses wholesale). The palette route acts on the caret's line and
+// is refused in the full Preview, where no caret is drawn. The pending click is
+// consumed by command_dispatch on entry, so a refused click cannot linger.
 
 // The pending click: the line start of the clicked task and the state drawn. -1
-// when the command comes from the palette (the caret's line, either state).
+// when the command comes from the palette (the caret's line, either state). Read
+// and reset by command_dispatch on entry.
 g_md_task_click := -1
 g_md_task_done := false
 
@@ -1619,9 +1623,22 @@ md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px,
 }
 
 // Where the `[` of the task opened on the line at `ls` is, from the buffer alone.
+// Refuses (ok = false) whenever it cannot be SURE: `ls` that is not a line start
+// (an offset captured before an edit moved the line), a context seed that hit its
+// look-back bound (the line is then read locally, and a local reading is a guess
+// about nesting and about a fence opened further up -- fine for drawing, not for
+// writing), a fence, a capped line.
 md_task_box_at :: proc(doc: ^Document, ls: int) -> (at: int, done, ok: bool) {
-	f := Md_Fence{}
+	if doc == nil || ls < 0 || ls >= doc.pt.length {return}
+	if ls > 0 {
+		prev: [1]u8
+		if base.pt_read(&doc.pt, ls - 1, prev[:]) != 1 || prev[0] != '\n' {return}
+	}
+	// The draw's own fence answer first (md_walk seeds the same way); the container
+	// seed overrides it only when exact.
+	f, _ := md_fence_seed(doc, ls)
 	ctx := md_ctx_seed(doc, ls, &f)
+	if !ctx.exact {return}
 	if f.n > 0 {return} // inside a fence: not a task
 	buf: [RENDER_LINE_CAP]u8
 	line, _, capped := md_line_at(doc, ls, buf[:])
@@ -1642,9 +1659,7 @@ md_task_box_at :: proc(doc: ^Document, ls: int) -> (at: int, done, ok: bool) {
 	return
 }
 
-md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document) {
-	click, want := g_md_task_click, g_md_task_done
-	g_md_task_click = -1
+md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: bool) {
 	// NOT on command_mutates_doc: that list is refused in every read-only VIEW, and
 	// the Preview is one -- the very view a checkbox is clicked in. So the guards
 	// are here: a non-text document (hex, binary) has no tasks; the grid and the
@@ -1656,7 +1671,21 @@ md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document) {
 	}
 	ls := click
 	if ls < 0 {
-		ls, _ = base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP)
+		// The palette route acts on the CARET's line, so only where the caret is
+		// drawn. The full Preview draws none: the caret there is left over from the
+		// editor, on a line the user may not be able to see, and toggling it would
+		// be a write the user never pointed at. In the Preview the click is the
+		// only route.
+		if doc.md_mode == .Preview {
+			app_note(app, "[NO TASK HERE - click a checkbox in the preview, or use Split]")
+			return
+		}
+		exact: bool
+		ls, exact = base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP)
+		if !exact {
+			app_note(app, "[NO TASK HERE - the line is not a task item]")
+			return
+		}
 	}
 	at, done, ok := md_task_box_at(doc, ls)
 	if !ok {

@@ -1722,6 +1722,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		app.cmd_used[cmd] = app.cmd_clock
 	}
 	doc := app_active(app)
+	// A pending task-checkbox click is CONSUMED by the first dispatch after it was
+	// set, whatever that dispatch does: if a guard below refuses the click's
+	// Md_Toggle_Task, the click must not survive to be acted on by a later palette
+	// run of the same command, which would then toggle the clicked line rather
+	// than the caret's (review of batch 2, 2026-12-10).
+	task_click, task_done := g_md_task_click, g_md_task_done
+	g_md_task_click = -1
 	// The document-kind gate, ahead of every other guard: it is the one rule the
 	// menu and the palette have to agree on, and this is the point both of them
 	// reach. Silent, exactly like the greyed-out menu row it mirrors -- there is
@@ -2907,7 +2914,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Filter_Focus_Field:
 		if doc != nil {doc.fsel.focus = false}
 	case .Md_Toggle_Task:
-		md_task_toggle_dispatch(app, doc)
+		md_task_toggle_dispatch(app, doc, task_click, task_done)
 
 	case .None:
 	// unbound: ignore

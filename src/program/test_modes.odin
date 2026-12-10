@@ -10183,13 +10183,99 @@ when NEWTPAD_TESTS {
 				d.table = false
 			}
 			{
-				// From the palette: the caret's line.
+				// From the palette in the full Preview: there is no drawn caret, so the
+				// caret's line is one the user may not see. Refused, nothing written.
 				a := mk("text\n- [ ] a\n", .Preview)
 				defer app_destroy(&a)
 				d := app_active(&a)
 				d.cursor, d.anchor = 7, 7
 				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
-				ck(&bad, bytes_of(d) == "text\n- [x] a\n" && d.cursor == 7, fmt.tprintf("the palette command toggles the caret's line and leaves the caret (%q, caret %d)", bytes_of(d), d.cursor))
+				ck(&bad, bytes_of(d) == "text\n- [ ] a\n", fmt.tprintf("the palette command in the Preview (no drawn caret) writes nothing (%q)", bytes_of(d)))
+			}
+			{
+				// From the palette in Split: the caret's line, with a SELECTION in the
+				// source pane. Selection and caret survive; one Undo restores the one
+				// byte and the selection exactly.
+				a := mk("text\n- [ ] a\nmore\n", .Split)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.anchor, d.cursor = 2, 9 // "xt\n- [ " .. inside the task line
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "text\n- [x] a\nmore\n" && d.anchor == 2 && d.cursor == 9, fmt.tprintf("Split palette: the caret's line toggles, selection kept (%q, anchor %d caret %d)", bytes_of(d), d.anchor, d.cursor))
+				command_dispatch(.Undo, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "text\n- [ ] a\nmore\n" && d.anchor == 2 && d.cursor == 9, fmt.tprintf("...one Undo restores the byte and the selection (%q, anchor %d caret %d)", bytes_of(d), d.anchor, d.cursor))
+			}
+			{
+				// The filter view refuses (its own writers are refused too).
+				a := mk("- [ ] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.filter = true
+				g_md_task_click, g_md_task_done = 0, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "- [ ] a\n", fmt.tprintf("refused in the filter view (%q)", bytes_of(d)))
+				d.filter = false
+				// A REFUSED click is consumed: the next palette run in Split acts on the
+				// caret's line (here: a non-task line), never on the old click.
+				d.md_mode = .Split
+				g_md_task_click, g_md_task_done = 0, false
+				d.table = true
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				d.table = false
+				d.cursor, d.anchor = d.pt.length, d.pt.length // the blank last line
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "- [ ] a\n", fmt.tprintf("a click refused by a guard does not linger for the next dispatch (%q)", bytes_of(d)))
+			}
+			{
+				// A line start that no longer is one (an edit moved the line under an
+				// offset captured before it): refused, even though the bytes there read
+				// like a task.
+				a := mk("ab - [ ] x\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = 3, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "ab - [ ] x\n", fmt.tprintf("an offset that is not a line start writes nothing (%q)", bytes_of(d)))
+			}
+			{
+				// A nested task deep inside a list with no reset line within
+				// MD_CTX_LOOKBACK: the seed is a local guess, so the write is refused.
+				b := strings.builder_make(context.temp_allocator)
+				strings.write_string(&b, "- top\n")
+				for _ in 0 ..< MD_CTX_LOOKBACK + 8 {strings.write_string(&b, "  - item\n")}
+				at := strings.builder_len(b)
+				strings.write_string(&b, "  - [ ] deep\n")
+				src := strings.to_string(b)
+				a := mk(src, .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = at, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == src, "a task whose context seed hit the look-back bound writes nothing")
+			}
+			{
+				// Bytes that LOOK like a box but are not one: in inline code, in a link,
+				// as the second of two identical tasks (keyed by line, not text), a task
+				// on the last line with no newline, a task in a callout and a nested item.
+				a := mk("- `[ ]` code\n- [link](x) [ ] y\n- [ ] same\n- [ ] same\n> [!todo]\n> - [ ] in callout\n- a\n  - [ ] nested\n- [ ] last", .Split)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				try :: proc(a: ^App, t: ^plat.Text, d: ^Document, ls: int) {
+					d.cursor, d.anchor = ls, ls
+					command_dispatch(.Md_Toggle_Task, {}, a, nil, t, 10)
+				}
+				src := bytes_of(d)
+				try(&a, &t, d, 0)
+				try(&a, &t, d, strings.index(src, "- [link]"))
+				ck(&bad, bytes_of(d) == src, fmt.tprintf("a box-shaped `[ ]` in inline code or after a link is not a task (%q)", bytes_of(d)))
+				two := strings.index(src, "- [ ] same\n- [ ] same") + len("- [ ] same\n")
+				try(&a, &t, d, two)
+				ck(&bad, strings.contains(bytes_of(d), "- [ ] same\n- [x] same"), fmt.tprintf("two identical tasks: the second toggles, not the first (%q)", bytes_of(d)))
+				try(&a, &t, d, strings.index(src, "> - [ ] in callout"))
+				try(&a, &t, d, strings.index(src, "  - [ ] nested"))
+				try(&a, &t, d, strings.index(src, "- [ ] last"))
+				got := bytes_of(d)
+				ck(&bad, strings.contains(got, "> - [x] in callout") && strings.contains(got, "  - [x] nested") && strings.has_suffix(got, "- [x] last") && len(got) == len(src), fmt.tprintf("a task in a callout, a nested one and one on an unterminated last line each toggle one byte (%q)", got))
 			}
 			{
 				// SPLIT: the preview is the right half; its boxes resolve there and a
