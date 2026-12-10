@@ -350,3 +350,120 @@ lex_ini :: proc(line: []u8, out: []Token) -> int {
 	k := lex_ini_prism(line, old[:m], spans[:])
 	return lex_overlay(old[:m], spans[:k], out)
 }
+
+// --- XML / HTML -------------------------------------------------------------
+// Prism's markup: a tag's `<`, `</`, `>` and `/>` are punctuation and its name
+// a tag (--code-tag); an attribute value is --code-function with its quotes
+// and `=` punctuation; an entity is a property; a prolog (<?xml ?>), a CDATA
+// section and a doctype's words are comment-coloured. A tag whose attributes
+// continue on the next line is plain there (Prism matches the whole tag; this
+// is line-local, as lex_xml_base is): 6du, class B.
+lex_xml_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
+	n := 0
+	oi := 0
+	i := 0
+	in_tag := false
+	for i < len(line) {
+		for oi < len(old) && old[oi].start + old[oi].len <= i {oi += 1}
+		if oi < len(old) && old[oi].start <= i && old[oi].kind == .Comment {
+			ps_add(sp, &n, i, old[oi].start + old[oi].len - i, .Comment)
+			i = old[oi].start + old[oi].len
+			continue
+		}
+		b := line[i]
+		rest := string(line[i:])
+		switch {
+		case b == '<' && len(rest) >= 2 && rest[1] == '?':
+			// A prolog / processing instruction, to its `?>`.
+			e := i + 2
+			for e + 1 < len(line) && !(line[e] == '?' && line[e + 1] == '>') {e += 1}
+			e = min(e + 2, len(line))
+			ps_add(sp, &n, i, e - i, .Comment)
+			i = e
+		case b == '<' && len(rest) >= 9 && rest[:9] == "<![CDATA[":
+			e := i + 9
+			for e + 2 < len(line) && !(line[e] == ']' && line[e + 1] == ']' && line[e + 2] == '>') {e += 1}
+			e = min(e + 3, len(line))
+			ps_add(sp, &n, i, e - i, .Comment)
+			i = e
+		case b == '<' && len(rest) >= 2 && rest[1] == '!':
+			// A doctype: punctuation around comment-coloured words.
+			ps_add(sp, &n, i, 2, .Punct)
+			e := i + 2
+			for e < len(line) && line[e] != '>' {e += 1}
+			k := i + 2
+			for k < e {
+				for k < e && (line[k] == ' ' || line[k] == '\t') {k += 1}
+				w := k
+				for w < e && line[w] != ' ' && line[w] != '\t' {w += 1}
+				ps_add(sp, &n, k, w - k, .Comment)
+				k = w
+			}
+			if e < len(line) {ps_add(sp, &n, e, 1, .Punct)}
+			i = e + 1
+		case b == '<' && len(rest) >= 2 && (rest[1] == '/' || ps_is_name(rest[1])):
+			p := 2 if rest[1] == '/' else 1
+			ps_add(sp, &n, i, p, .Punct)
+			e := i + p
+			for e < len(line) && (ps_is_name(line[e]) || line[e] == '.' || line[e] == ':') {e += 1}
+			ps_add(sp, &n, i + p, e - i - p, .Xml_Tag)
+			i = e
+			in_tag = true
+		case in_tag && (b == '>' || (b == '/' && len(rest) >= 2 && rest[1] == '>')):
+			l := 1 if b == '>' else 2
+			ps_add(sp, &n, i, l, .Punct)
+			i += l
+			in_tag = false
+		case in_tag && b == '=':
+			ps_add(sp, &n, i, 1, .Punct)
+			i += 1
+			for i < len(line) && (line[i] == ' ' || line[i] == '\t') {i += 1}
+			if i >= len(line) {break}
+			q := line[i]
+			if q == '"' || q == '\'' {
+				e := i + 1
+				for e < len(line) && line[e] != q {e += 1}
+				ps_add(sp, &n, i, 1, .Punct)
+				ps_add(sp, &n, i + 1, e - i - 1, .Function)
+				if e < len(line) {ps_add(sp, &n, e, 1, .Punct)}
+				i = e + 1
+			} else {
+				e := i
+				for e < len(line) && line[e] != ' ' && line[e] != '\t' && line[e] != '>' && !(line[e] == '/' && e + 1 < len(line) && line[e + 1] == '>') {e += 1}
+				ps_add(sp, &n, i, e - i, .Function)
+				i = max(e, i + 1)
+			}
+		case in_tag && ps_is_name(b):
+			e := i
+			for e < len(line) && (ps_is_name(line[e]) || line[e] == '.' || line[e] == ':') {e += 1}
+			ps_add(sp, &n, i, e - i, .Xml_Attr)
+			i = e
+		case b == '&':
+			// An entity: exactly the old lexer's token, when it saw one.
+			if oi < len(old) && old[oi].start == i && old[oi].kind == .Keyword {
+				ps_add(sp, &n, i, old[oi].len, .Property)
+				i += old[oi].len
+			} else {
+				i += 1
+			}
+		case:
+			i += 1
+		}
+	}
+	return n
+}
+
+@(private = "file")
+ps_is_name :: #force_inline proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b >= 0x80
+}
+
+// XML and HTML: lex_xml_base's tokens and state, with Prism's markup spans laid
+// over them (the editor's .xml/.html/.svg rows and those fences alike).
+lex_xml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state_out: Lex_State) {
+	old: [PRISM_MAX_SPANS]Token
+	m, st := lex_xml_base(line, state_in, old[:])
+	spans: [PRISM_MAX_SPANS]Prism_Span
+	k := lex_xml_prism(line, old[:m], spans[:])
+	return lex_overlay(old[:m], spans[:k], out), st
+}

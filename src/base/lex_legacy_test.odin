@@ -60,12 +60,6 @@ lex_yaml_legacy :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (int, 
 	return legacy_into(buf[:], n, out), st
 }
 
-lex_xml_legacy :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (int, Lex_State) {
-	buf: [2048]Token
-	n, st := lex_xml(line, state_in, buf[:])
-	return legacy_into(buf[:], n, out), st
-}
-
 lex_markdown_legacy :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (int, Lex_State) {
 	buf: [2048]Token
 	n, st := lex_markdown(line, state_in, buf[:])
@@ -122,6 +116,23 @@ test_overlay_lexers_are_their_base_under_legacy :: proc(t: ^testing.T) {
 		`/* Layout */`, `@media (max-width: 600px) {`, `  .card > h2::before,`, `  #main a:hover {`,
 		`    color: #fa99cd;`, `    margin: 0 auto !important;`, `    font-family: "Segoe UI", sans-serif;`,
 		`    width: calc(100% - 2rem);`, `    background: url(https://example.com/bg.png);`, `:root { --accent: rgb(138, 92, 245); }`,
+	}
+	xml := []string {
+		`<?xml version="1.0" encoding="UTF-8"?>`, `<!-- settings -->`, `<config xmlns:x="urn:example" version="2">`,
+		`  <item key="name" x:type="string">Newtpad &lt;fast&gt;</item>`, `  <![CDATA[ raw <text> ]]>`, `  <empty/>`,
+		`<!DOCTYPE html>`, `<body class="dark" data-id='42'>`, `  <a href="https://example.com" target=_blank>Link</a>`,
+		`  <input type="checkbox" checked disabled />`, `<!-- open`, `still --> <b>x</b>`, `<a b="unterminated`, `a < b && c`,
+	}
+	st_base, st_new: Lex_State
+	for s in xml {
+		line := transmute([]u8)s
+		want: [64]Token
+		wn: int
+		wn, st_base = lex_xml_base(line, st_base, want[:])
+		got: [256]Token
+		gn: int
+		gn, st_new = lex_xml(line, st_new, got[:])
+		testing.expectf(t, same_legacy_bytes(got[:gn], want[:wn], len(line)) && st_base == st_new, "xml %q: %v, base %v", s, got[:gn], want[:wn])
 	}
 	plain := CSS_KW
 	plain.css_prism = false

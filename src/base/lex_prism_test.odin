@@ -69,3 +69,17 @@ test_prism_css :: proc(t: ^testing.T) {
 	check(t, `:root { --accent: url(a.png); }`, {{":root", .String}, {"{", .Punct}, {"--accent", .Property}, {"url", .Function}, {"(", .Punct}, {"a.png", .Property}, {")", .Punct}})
 	_ = toks
 }
+
+@(test)
+test_prism_xml :: proc(t: ^testing.T) {
+	toks: [64]Token
+	check :: proc(t: ^testing.T, line: string, want: []Prism_Golden, loc := #caller_location) {
+		toks: [64]Token
+		n, _ := lex_xml(transmute([]u8)line, .Normal, toks[:])
+		prism_check(t, line, toks[:n], want, loc)
+	}
+	check(t, `<a href="x" target=_blank>Link &amp;</a>`, {{"<", .Punct}, {"a", .Xml_Tag}, {"href", .Xml_Attr}, {"=", .Punct}, {`"`, .Punct}, {"x", .Function}, {`"`, .Punct}, {"_blank", .Function}, {">", .Punct}, {"Link", .None}, {"&amp;", .Property}, {"</", .Punct}, {"a", .Xml_Tag}})
+	check(t, `<?xml version="1.0"?><br/>`, {{`<?xml version="1.0"?>`, .Comment}, {"<", .Punct}, {"br", .Xml_Tag}, {"/>", .Punct}})
+	check(t, `<!DOCTYPE html> <![CDATA[ <x> ]]>`, {{"<!", .Punct}, {"DOCTYPE", .Comment}, {"html", .Comment}, {">", .Punct}, {"<![CDATA[ <x> ]]>", .Comment}})
+	_ = toks
+}

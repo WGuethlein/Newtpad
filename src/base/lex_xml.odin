@@ -165,7 +165,9 @@ lx_scan_tag_rest :: proc(line: []u8, start: int, out: []Token, n: ^int) -> int {
 //
 // No allocation, stops at `out`'s capacity rather than overflowing it --
 // same contract as lex_log and lex_json.
-lex_xml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state_out: Lex_State) {
+// The pre-6du lexer, unchanged: lex_xml (lex_prism.odin) lays Prism's markup
+// classes over its tokens.
+lex_xml_base :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state_out: Lex_State) {
 	state := state_in
 	i := 0
 
