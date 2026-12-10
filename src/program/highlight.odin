@@ -369,7 +369,7 @@ TOKEN_KIND_ROLE := [base.Token_Kind]Color_Role {
 	.Important = .Syn_Important,
 	.Property  = .Syn_Json_Key, // --code-property
 	.Constant  = .Syn_Xml_Tag, // --code-tag
-	.Unstyled  = .Text_Primary, // unreachable: never a token's kind
+	.Unstyled  = .Text_Primary, // unreachable: token_role answers plain for it first
 }
 
 // The LEGACY table: every kind as Dark and Light drew it before 6du, for a
@@ -446,6 +446,9 @@ token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
 		l := TOKEN_KIND_LEGACY[tok.kind]
 		return l.role, l.ok
 	}
+	// A token that is plain in Prism but was coloured before (Go's type names):
+	// kind .Unstyled carries only its legacy.
+	if tok.kind == .Unstyled {return .Text_Primary, false}
 	role = TOKEN_KIND_ROLE[tok.kind]
 	return role, g_theme[role].a > 0
 }

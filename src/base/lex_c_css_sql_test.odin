@@ -14,7 +14,7 @@ import "core:testing"
 @(private = "file")
 csql_word_kind :: proc(line: string, kw: ^Keyword_Set, word: string) -> Token_Kind {
 	out: [32]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, kw, out[:])
 	start := strings.index(line, word)
 	for i in 0 ..< n {
 		if out[i].start == start {return out[i].kind}
@@ -30,7 +30,7 @@ test_lex_c_css_keywords_and_block_comment :: proc(t: ^testing.T) {
 	testing.expectf(t, csql_word_kind(line, &kw, "important") == .Keyword, "CSS: 'important' is a Keyword")
 
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	comment_start := strings.index(line, "/*")
 	found_comment := false
 	for i in 0 ..< n {
@@ -49,7 +49,7 @@ test_lex_c_css_number_with_unit_suffix :: proc(t: ^testing.T) {
 	kw := CSS_KW
 	line := `margin: 10px;`
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	num_start := strings.index(line, "10px")
 	found := false
 	for i in 0 ..< n {
@@ -69,7 +69,7 @@ test_lex_c_css_url_double_slash_is_not_a_comment :: proc(t: ^testing.T) {
 	kw := CSS_KW
 	line := `a { background: url(https://x/y); display: none }`
 	out: [16]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "a url() is not a comment and opens no state, got %v", state)
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].kind != .Comment, "CSS has no line comment: want no Comment token at all, got one at %d len %d", out[i].start, out[i].len)
@@ -94,7 +94,7 @@ test_lex_c_css_slash_star_inside_url_does_open_a_block_comment :: proc(t: ^testi
 	kw := CSS_KW
 	line := `background: url(https://x/a/*/b);`
 	out: [16]Token
-	_, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	_, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .In_Comment, "disclosed consequence: '/*' in a URL path opens a real block comment (see CSS_KW's comment), got %v", state)
 }
 
@@ -110,7 +110,7 @@ test_lex_c_css_block_comment_threads_across_lines :: proc(t: ^testing.T) {
 	line2 := `this rule */ display: none }`
 	out: [16]Token
 
-	n1, s1 := lex_c(transmute([]u8)line1, .Normal, &kw, out[:])
+	n1, s1 := lex_c_legacy(transmute([]u8)line1, .Normal, &kw, out[:])
 	testing.expectf(t, s1 == .In_Comment, "CSS: an unterminated /* must carry In_Comment forward, got %v", s1)
 	c1 := strings.index(line1, "/*")
 	found1 := false
@@ -119,7 +119,7 @@ test_lex_c_css_block_comment_threads_across_lines :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, found1, "CSS: the open comment runs to the line's end as one Comment token")
 
-	n2, s2 := lex_c(transmute([]u8)line2, s1, &kw, out[:])
+	n2, s2 := lex_c_legacy(transmute([]u8)line2, s1, &kw, out[:])
 	testing.expectf(t, s2 == .Normal, "CSS: the close returns to Normal, got %v", s2)
 	close_end := strings.index(line2, "*/") + 2
 	found2 := false
@@ -145,7 +145,7 @@ test_lex_c_css_empty_marker_keeps_scanning_past_out_capacity :: proc(t: ^testing
 	kw := CSS_KW
 	line := `{}{}{}{}//x/*`
 	out: [2]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, n == 2, "want exactly 2 tokens (out's capacity), got %d", n)
 	testing.expectf(t, state == .In_Comment, "CSS: '//' opens nothing, so the later '/*' must still be SEEN past the emit cap, got %v", state)
 }
@@ -171,7 +171,7 @@ test_lex_c_sql_types_and_string :: proc(t: ^testing.T) {
 
 	line2 := `WHERE name = 'O''Brien'`
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line2, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line2, .Normal, &kw, out[:])
 	found_string := false
 	for i in 0 ..< n {
 		if out[i].kind == .String {found_string = true}
@@ -193,7 +193,7 @@ test_lex_c_sql_dash_dash_is_a_line_comment :: proc(t: ^testing.T) {
 	kw := SQL_KW
 	line := `-- SELECT the right index`
 	out: [16]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "a line comment never carries state, got %v", state)
 	testing.expectf(t, n == 1, "the whole run from '--' to EOL is ONE Comment token, got %d tokens", n)
 	if n >= 1 {
@@ -219,7 +219,7 @@ test_lex_c_sql_dash_dash_inside_string_is_not_a_comment :: proc(t: ^testing.T) {
 	kw := SQL_KW
 	line := `WHERE note = 'a -- b' AND x = 1`
 	out: [16]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "no state should be opened here, got %v", state)
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].kind != .Comment, "a '--' inside a string literal must not open a comment, got one at %d", out[i].start)
@@ -238,7 +238,7 @@ test_lex_c_sql_minus_minus_with_space_is_arithmetic :: proc(t: ^testing.T) {
 	kw := SQL_KW
 	line := `SELECT a - -1 FROM t`
 	out: [16]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].kind != .Comment, "'a - -1' is arithmetic, not a comment, got a Comment at %d", out[i].start)
 	}
@@ -271,7 +271,7 @@ test_lex_c_sql_line_comment_hides_block_open_past_out_capacity :: proc(t: ^testi
 	kw := SQL_KW
 	line := `{}{}{}{} -- /*`
 	out: [2]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, n == 2, "want exactly 2 tokens (out's capacity), got %d", n)
 	testing.expectf(t, state == .Normal, "a '/*' inside a '--' comment must not open block state, got %v", state)
 }

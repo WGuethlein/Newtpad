@@ -56,7 +56,7 @@ test_lex_c_line_comment :: proc(t: ^testing.T) {
 	line := `int x = 1; // trailing remark`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "line comment doesn't change state, got %v", state)
 	// find the comment token among the results
 	c_start := strings.index(line, "//")
@@ -86,7 +86,7 @@ test_lex_c_empty_line_comment_marker_matches_nothing :: proc(t: ^testing.T) {
 	kw.line_comment = ""
 	line := `int x = 1; // not a comment in this language`
 	out: [16]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "an empty marker must not open any state, got %v", state)
 	testing.expectf(t, n > 0, "an empty marker must not stop the scan: want real tokens, got %d", n)
 	for i in 0 ..< n {
@@ -103,7 +103,7 @@ test_lex_c_double_dash_is_not_a_comment_in_c :: proc(t: ^testing.T) {
 	kw := C_KW
 	line := `int x = 1; x--; return x;`
 	out: [16]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "no state opened by 'x--;', got %v", state)
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].kind != .Comment, "C: '--' is post-decrement, not a comment, got a Comment at %d", out[i].start)
@@ -153,7 +153,7 @@ test_lex_c_block_comment_single_line :: proc(t: ^testing.T) {
 	line := `before /* a comment */ after`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "closed block comment leaves state Normal, got %v", state)
 	c_start := strings.index(line, "/*")
 	c_end := strings.index(line, "*/") + 2
@@ -175,7 +175,7 @@ test_lex_c_block_comment_does_not_nest :: proc(t: ^testing.T) {
 	line := `/* /* */ int x;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "comment closes at the first */, want Normal, got %v", state)
 	want_end := strings.index(line, "*/") + 2
 	testing.expectf(t, n >= 1, "want at least 1 token, got %d", n)
@@ -201,7 +201,7 @@ test_lex_c_block_comment_open_at_eol :: proc(t: ^testing.T) {
 	line := `int x; /* still going`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .In_Comment, "unterminated block comment -> In_Comment, got %v", state)
 	c_start := strings.index(line, "/*")
 	found := false
@@ -224,18 +224,18 @@ test_lex_c_block_comment_spans_three_lines :: proc(t: ^testing.T) {
 	kw := LC_TEST_KW_C
 	out: [8]Token
 
-	n1, s1 := lex_c(transmute([]u8)line1, .Normal, &kw, out[:])
+	n1, s1 := lex_c_legacy(transmute([]u8)line1, .Normal, &kw, out[:])
 	testing.expectf(t, s1 == .In_Comment, "line1: want In_Comment, got %v", s1)
 	_ = n1
 
-	n2, s2 := lex_c(transmute([]u8)line2, s1, &kw, out[:])
+	n2, s2 := lex_c_legacy(transmute([]u8)line2, s1, &kw, out[:])
 	testing.expectf(t, s2 == .In_Comment, "line2: still open, got %v", s2)
 	testing.expectf(t, n2 == 1, "line2: want 1 token (whole line is comment), got %d", n2)
 	if n2 == 1 {
 		ctok_eq(t, out[0], 0, len(line2), .Comment, "line2: entirely inside the open comment")
 	}
 
-	n3, s3 := lex_c(transmute([]u8)line3, s2, &kw, out[:])
+	n3, s3 := lex_c_legacy(transmute([]u8)line3, s2, &kw, out[:])
 	testing.expectf(t, s3 == .Normal, "line3: comment closes here, want Normal, got %v", s3)
 	c_end := strings.index(line3, "*/") + 2
 	found := false
@@ -259,7 +259,7 @@ test_lex_c_stops_emitting_but_not_scanning_at_capacity :: proc(t: ^testing.T) {
 	line := `{}{}{}{}{}/*`
 	kw := LC_TEST_KW_C
 	out: [2]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, n == 2, "want exactly 2 tokens (out's capacity), got %d", n)
 	testing.expectf(t, state == .In_Comment, "want In_Comment (scan must continue past emit capacity), got %v", state)
 }
@@ -271,7 +271,7 @@ test_lex_c_string_with_escape :: proc(t: ^testing.T) {
 	line := `char *s = "a\"b";`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	str_start := strings.index(line, `"a\"b"`)
 	found := false
 	for i in 0 ..< n {
@@ -288,7 +288,7 @@ test_lex_c_unterminated_string_colours_to_eol :: proc(t: ^testing.T) {
 	line := `x = "abc`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "an unterminated string is line-local, not carried state, got %v", state)
 	str_start := strings.index(line, `"`)
 	found := false
@@ -306,7 +306,7 @@ test_lex_c_char_literal :: proc(t: ^testing.T) {
 	line := `char c = '\n';`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	lit_start := strings.index(line, `'\n'`)
 	found := false
 	for i in 0 ..< n {
@@ -325,7 +325,7 @@ test_lex_c_rust_raw_string_same_line :: proc(t: ^testing.T) {
 	line := `let re = r#"a"quote"b"#;`
 	kw := Keyword_Set{raw_string = .Rust, digit_sep = '_', line_comment = "//"}
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	rs_start := strings.index(line, `r#"`)
 	rs_end := strings.index(line, `"#`) + len(`"#`)
 	found := false
@@ -343,7 +343,7 @@ test_lex_c_cpp_raw_string_same_line :: proc(t: ^testing.T) {
 	line := `auto re = R"delim(a)b)delim";`
 	kw := Keyword_Set{raw_string = .Cpp, digit_sep = '\'', line_comment = "//"}
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	rs_start := strings.index(line, `R"delim(`)
 	rs_end := strings.index(line, `)delim"`) + len(`)delim"`)
 	found := false
@@ -361,7 +361,7 @@ test_lex_c_backtick_same_line :: proc(t: ^testing.T) {
 	line := "x := `hello world`"
 	kw := Keyword_Set{backtick = true, line_comment = "//"}
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	bt_start := strings.index(line, "`")
 	found := false
 	for i in 0 ..< n {
@@ -383,7 +383,7 @@ test_lex_c_unterminated_backtick_left_plain :: proc(t: ^testing.T) {
 	line := "x := `hello"
 	kw := Keyword_Set{backtick = true, line_comment = "//"}
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "backtick state is never carried across lines, got %v", state)
 	bt_start := strings.index(line, "`")
 	for i in 0 ..< n {
@@ -398,7 +398,7 @@ test_lex_c_number_hex :: proc(t: ^testing.T) {
 	line := `x = 0xFF_AA;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	num_start := strings.index(line, "0x")
 	found := false
 	for i in 0 ..< n {
@@ -415,7 +415,7 @@ test_lex_c_number_hex_float :: proc(t: ^testing.T) {
 	line := `x = 0x1p3;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	num_start := strings.index(line, "0x")
 	found := false
 	for i in 0 ..< n {
@@ -432,7 +432,7 @@ test_lex_c_number_binary :: proc(t: ^testing.T) {
 	line := `x = 0b1010_1100;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	num_start := strings.index(line, "0b")
 	found := false
 	for i in 0 ..< n {
@@ -449,7 +449,7 @@ test_lex_c_number_octal :: proc(t: ^testing.T) {
 	line := `x = 0o755;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	num_start := strings.index(line, "0o")
 	found := false
 	for i in 0 ..< n {
@@ -466,7 +466,7 @@ test_lex_c_number_decimal_separator :: proc(t: ^testing.T) {
 	line := `x = 1_000_000;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	num_start := strings.index(line, "1_000_000")
 	found := false
 	for i in 0 ..< n {
@@ -483,7 +483,7 @@ test_lex_c_number_float_exponent :: proc(t: ^testing.T) {
 	line := `x = 3.14e-2;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	num_start := strings.index(line, "3.14e-2")
 	found := false
 	for i in 0 ..< n {
@@ -502,7 +502,7 @@ test_lex_c_preprocessor_line_then_normal_scan_resumes :: proc(t: ^testing.T) {
 	line := `#include "foo.h"`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "a preprocessor line doesn't change state, got %v", state)
 	testing.expectf(t, n >= 2, "want at least 2 tokens (directive + string), got %d", n)
 	if n >= 1 {
@@ -527,7 +527,7 @@ test_lex_c_preprocessor_disabled_for_language_without_it :: proc(t: ^testing.T) 
 	line := `#count = 1;`
 	kw := Keyword_Set{preproc = false, digit_sep = '_', line_comment = "//"}
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].start != 0 || out[i].kind != .Keyword, "leading '#' must not become a Keyword when preproc is false")
 	}
@@ -540,7 +540,7 @@ test_lex_c_keyword_and_type :: proc(t: ^testing.T) {
 	line := `int main(void) { return 0; }`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	int_found, ret_found, void_found := false, false, false
 	for i in 0 ..< n {
 		if out[i].start == 0 && out[i].len == 3 {
@@ -567,7 +567,7 @@ test_lex_c_type_intro_colours_next_identifier :: proc(t: ^testing.T) {
 	line := `struct Widget w;`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	struct_start := 0
 	widget_start := strings.index(line, "Widget")
 	struct_ok, widget_ok := false, false
@@ -599,7 +599,7 @@ test_lex_c_unknown_identifier_is_none :: proc(t: ^testing.T) {
 	line := `frobnicate(widget);`
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].kind != .None, "lex_c must never emit a .None token (callers rely on absence, not the kind)")
 		testing.expectf(t, out[i].start != 0, "'frobnicate' is not a keyword/type and has no type_intro before it -- must not appear as a coloured token")
@@ -612,7 +612,7 @@ test_lex_c_unknown_identifier_is_none :: proc(t: ^testing.T) {
 test_lex_c_empty_line :: proc(t: ^testing.T) {
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(nil, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(nil, .Normal, &kw, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens on empty line, got %d", n)
 	testing.expectf(t, state == .Normal, "empty line preserves state_in, got %v", state)
 }
@@ -621,7 +621,7 @@ test_lex_c_empty_line :: proc(t: ^testing.T) {
 test_lex_c_empty_line_inside_comment_stays_open :: proc(t: ^testing.T) {
 	kw := LC_TEST_KW_C
 	out: [8]Token
-	n, state := lex_c(nil, .In_Comment, &kw, out[:])
+	n, state := lex_c_legacy(nil, .In_Comment, &kw, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens, got %d", n)
 	testing.expectf(t, state == .In_Comment, "empty line inside an open comment stays In_Comment, got %v", state)
 }
@@ -706,7 +706,7 @@ test_lex_c_resync_valid_accepts_close_of_already_open_comment :: proc(t: ^testin
 @(private = "file")
 lc_word_kind :: proc(line: string, kw: ^Keyword_Set, word: string) -> Token_Kind {
 	out: [32]Token
-	n, _ := lex_c(transmute([]u8)line, .Normal, kw, out[:])
+	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, kw, out[:])
 	start := strings.index(line, word)
 	for i in 0 ..< n {
 		if out[i].start == start {return out[i].kind}
@@ -837,7 +837,7 @@ test_lex_c_nested_comment_closes_on_same_line :: proc(t: ^testing.T) {
 	kw := ODIN_KW
 	line := `/* outer /* inner */ still comment */`
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "a balanced nested comment must close by the line's end, got %v", state)
 	testing.expectf(t, n >= 1, "want at least 1 token, got %d", n)
 	if n >= 1 {
@@ -856,15 +856,15 @@ test_lex_c_nested_comment_depth_threads_across_lines :: proc(t: ^testing.T) {
 	line3 := `outer close */ let x = 1;`
 	out: [8]Token
 
-	_, s1 := lex_c(transmute([]u8)line1, .Normal, &kw, out[:])
+	_, s1 := lex_c_legacy(transmute([]u8)line1, .Normal, &kw, out[:])
 	testing.expectf(t, s1 != .Normal, "line1: two opens, no closes -- must still be open, got %v", s1)
 	testing.expectf(t, int(s1) == 2, "line1: depth must be 2 (two nested opens), got %d", int(s1))
 
-	_, s2 := lex_c(transmute([]u8)line2, s1, &kw, out[:])
+	_, s2 := lex_c_legacy(transmute([]u8)line2, s1, &kw, out[:])
 	testing.expectf(t, s2 != .Normal, "line2: one close of two -- still open, got %v", s2)
 	testing.expectf(t, int(s2) == 1, "line2: depth must drop to 1, not close fully, got %d", int(s2))
 
-	n3, s3 := lex_c(transmute([]u8)line3, s2, &kw, out[:])
+	n3, s3 := lex_c_legacy(transmute([]u8)line3, s2, &kw, out[:])
 	testing.expectf(t, s3 == .Normal, "line3: the matching outer close -- must be Normal now, got %v", s3)
 	testing.expectf(t, n3 > 0, "line3: real code after the close must still be scanned, got 0 tokens")
 	let_start := strings.index(line3, "let")
@@ -887,7 +887,7 @@ test_lex_c_nested_comment_depth_saturates_not_wraps :: proc(t: ^testing.T) {
 	kw := ODIN_KW
 	line := strings.repeat("/* ", 300, context.temp_allocator)
 	out: [8]Token
-	_, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	_, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state != .Normal, "300 unmatched opens must never read back as Normal, got %v", state)
 	testing.expectf(t, int(state) == LC_MAX_COMMENT_DEPTH, "depth must saturate at %d, got %d", LC_MAX_COMMENT_DEPTH, int(state))
 }
@@ -901,7 +901,7 @@ test_lex_c_cpp_still_non_nesting_via_real_table :: proc(t: ^testing.T) {
 	kw := CPP_KW
 	line := `/* /* */ int x;`
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "C++ does not nest -- first */ must close, got %v", state)
 	want_end := strings.index(line, "*/") + 2
 	testing.expectf(t, n >= 1, "want at least 1 token, got %d", n)
@@ -967,7 +967,7 @@ test_lex_c_regex_with_embedded_slash_star_does_not_open_phantom_comment :: proc(
 	kw := JS_KW
 	line := `var re = /^https?:\/\/*/;`
 	out: [8]Token
-	_, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	_, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "a same-line regex literal must never leave a comment open, got %v", state)
 }
 
@@ -976,7 +976,7 @@ test_lex_c_regex_literal_recognized_as_one_token :: proc(t: ^testing.T) {
 	kw := JS_KW
 	line := `const re = /ab\/c/gi;`
 	out: [8]Token
-	n, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	n, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "regex literal must not open comment state, got %v", state)
 	re_start := strings.index(line, `/ab`)
 	found := false
@@ -997,7 +997,7 @@ test_lex_c_slash_after_value_is_division_not_regex :: proc(t: ^testing.T) {
 	kw := JS_KW
 	line := `x = a / b;`
 	out: [8]Token
-	_, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	_, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .Normal, "ordinary division must not be mistaken for an unterminated regex, got %v", state)
 }
 
@@ -1010,6 +1010,6 @@ test_lex_c_regex_disabled_for_language_without_it :: proc(t: ^testing.T) {
 	kw := LC_TEST_KW_C
 	line := `x = /^https?:\/\/*/;`
 	out: [8]Token
-	_, state := lex_c(transmute([]u8)line, .Normal, &kw, out[:])
+	_, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	testing.expectf(t, state == .In_Comment, "kw.regex == false: the pre-existing (unfixed) behaviour for other languages must be unchanged")
 }
