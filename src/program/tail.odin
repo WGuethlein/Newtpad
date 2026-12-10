@@ -99,6 +99,33 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 	if d.revision != rev {doc_tail_follow(d, t, pinned, old_len)}
 }
 
+// The whole of what the frame loop does with one reported change to `d`, in its
+// order. A proc so csvedittest and tailfollowtest drive the sequence the product
+// runs rather than a copy of it.
+//
+//  1. AN OPEN GRID CELL IS SETTLED FIRST -- committed if its text changed, closed
+//     if not (table_edit_settle). It used to be CANCELLED here whenever the tab was
+//     unmodified, on the grounds that the absorb or reload below rebuilds the
+//     buffer under the edit's captured span. But the tab is unmodified BECAUSE the
+//     typed text lives only in table_edit_buf, so the cancel threw it away with no
+//     notice and nothing to undo -- on every append, which since tail-follow is
+//     the normal life of a growing CSV. Committing instead puts the text in the
+//     buffer, which makes the tab modified, which sends doc_merge_disk_change down
+//     its MODIFIED branch: nothing is absorbed or reloaded, disk_changed is set and
+//     the user chooses. An untouched cell commits nothing, the tab stays clean, and
+//     the append is absorbed (or the rewrite reloaded) exactly as before.
+//     Before the detach: the commit's line-identity check reads the bytes the edit
+//     was opened on, and on a mapped file those are still the mapping. A rewrite
+//     in place under a mapping fails that check and the commit refuses -- the same
+//     "nowhere safe to write" answer it gives any moved line.
+//  2. Off the mapping, before anything else touches the file (doc_detach_mapping).
+//  3. Modified / append / reload, and the tail-follow pin (doc_merge_disk_change).
+doc_take_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text) {
+	table_edit_settle(d)
+	doc_detach_mapping(d)
+	doc_merge_disk_change(d, stamp, t)
+}
+
 // --- what a reload keeps ---------------------------------------------------
 //
 // doc_reload_forced rebuilds the Document from a fresh doc_open, which zeroes

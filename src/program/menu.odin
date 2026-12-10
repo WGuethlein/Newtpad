@@ -1210,7 +1210,9 @@ item_enabled :: proc(app: ^App, it: Menu_Item) -> bool {
 	// on click there -- the refusal happened later, in command_dispatch. This
 	// is the same fix find_actions already got for the find-bar buttons: one
 	// predicate change so the draw, hover and hit-test all agree.
-	if command_mutates_doc(it.cmd) && doc_read_only_view(app_active(app)) {return false}
+	// Undo/Redo in the grid are the one exception, through the same predicate the
+	// dispatch guard reads (table_undo_allowed), so the row and the chord agree.
+	if command_mutates_doc(it.cmd) && doc_read_only_view(app_active(app)) && !table_undo_allowed(app_active(app), it.cmd) {return false}
 	return it.enabled == nil || it.enabled(app)
 }
 

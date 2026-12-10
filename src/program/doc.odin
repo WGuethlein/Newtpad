@@ -2026,6 +2026,10 @@ Document :: struct {
 	table_edit_col:    int,
 	table_edit_buf:    [dynamic]u8,
 	table_edit_caret:  int, // byte offset within table_edit_buf
+	// The value table_edit_buf was opened with. table_edit_commit compares the two
+	// and writes nothing when they match: a click and a click-away is a read, not
+	// an edit (2026-12-09 audit T-02).
+	table_edit_orig:   [dynamic]u8,
 	// The byte offset of the LINE table_edit_row named when the edit began. The
 	// two coordinates above are in different spaces -- table_edit_row is a
 	// VISIBLE row index and table_edit_s/e are ABSOLUTE byte offsets -- so a
@@ -2044,6 +2048,12 @@ Document :: struct {
 	// offset compare alone reads a sort as "nothing moved" while [s,e) has come
 	// to span a different row's field. See table_edit_line_intact (table.odin).
 	table_edit_snap:   [dynamic]u8,
+	// Which rows begin INSIDE a multi-line quoted record -- a quote opened on an
+	// earlier line -- carried from byte 0 and cached (table.odin, Table_Quote_Scan).
+	// The cell editor refuses those rows. Kept honest across writes by the same
+	// three hooks the sort uses: pt_edit_replace pulls it back to the write,
+	// apply_snapshot and doc_index_start drop it.
+	table_q:           Table_Quote_Scan,
 	// §10's view-only sort (table.odin). A permutation over the data rows; the
 	// bytes never move and cell editing keeps working through it. Everything
 	// about its lifetime is in Table_Sort's own comment -- including the two
@@ -2448,8 +2458,13 @@ doc_index_start :: proc(doc: ^Document) {
 	// recovery, detaching a mapping -- after which the sort's line offsets describe
 	// a buffer that no longer exists. table_sort_shift can carry a permutation
 	// across an EDIT; nothing can carry it across a replacement, and a stale one
-	// resolves visible rows to whatever now occupies those bytes.
-	table_sort_clear(doc);table_filter_clear(doc)
+	// resolves visible rows to whatever now occupies those bytes. One reset, not a
+	// sort clear (which re-applies a live filter) followed by a filter clear.
+	table_view_reset(doc)
+	// Same wholesale replacement, same reason. NOT redundant with pt_edit_replace's
+	// invalidation: doc_recover_from_fault changes bytes (faulted pages come back as
+	// zeros) without any edit, and csvedittest's fault case fails without this line.
+	table_quote_invalidate(doc, 0)
 	doc.idx.th = thread.create_and_start_with_data(&doc.idx, index_worker)
 }
 
@@ -2499,7 +2514,10 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.table_align)
 	delete(doc.table_user_w)
 	delete(doc.table_edit_buf)
+	delete(doc.table_edit_orig)
 	delete(doc.table_edit_snap)
+	delete(doc.table_q.ckpts)
+	doc.table_q = {} // a reload zeroes the struct anyway; a bare close must not keep a dangling header
 	table_sort_free(doc)
 	// The filter owns a clone per distinct value, three arrays and a map, and none
 	// of it was freed here -- table_sort_free sat alone on this line for the whole
@@ -3256,6 +3274,10 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 		// resolve to a line the user is not looking at -- which the cell editor
 		// then writes to. See Table_Sort (table.odin) for the whole lifetime.
 		table_sort_shift(doc, at, n, text)
+		// ...and the grid's multi-line-record scan: the open-quote state at every
+		// offset past `at` may change, the state at or before it cannot (it is a
+		// function of the bytes before it). See table_quote_invalidate.
+		table_quote_invalidate(doc, at)
 		// Still maintained even when ckpt_doc makes nobody read it. Below `at` the
 		// document and the indexed original are byte-for-byte the same, and if
 		// doc_index_start ever throws the repaired array away and re-scans
@@ -3383,7 +3405,14 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 	// snapshotted -- unlike the checkpoints there is nothing to preserve, since the
 	// sort is a view state the user re-applies with one click, and unlike the
 	// checkpoints a wrong entry here is a cell edit written to the wrong row.
-	table_sort_clear(doc);table_filter_clear(doc)
+	//
+	// table_view_reset rather than the two clears in a row: table_sort_clear on its
+	// own re-applies a live filter -- a pass over up to TABLE_SORT_MAX rows -- which
+	// the filter clear then threw away, on every undo in a filtered grid.
+	table_view_reset(doc)
+	// The multi-line-record scan describes the old bytes from byte 0 on; nothing
+	// recorded where the restored tree first differs, so it starts again.
+	table_quote_invalidate(doc, 0)
 	base.pt_restore(&doc.pt, s.root, s.length) // takes ownership of s.root
 	doc.cursor = s.cursor
 	doc.anchor = s.anchor

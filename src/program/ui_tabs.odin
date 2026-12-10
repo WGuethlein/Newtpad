@@ -650,6 +650,9 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	slot := app.tab_drag_slot
 	if slot < 0 || slot >= len(app.docs) {return false}
 	doc := app.docs[slot]
+	// The handover carries the buffer, so an open grid cell goes into it first --
+	// and before tab_can_detach, which reads `modified` (table_edit_settle).
+	table_edit_settle(doc)
 	if !tab_can_detach(doc) {return false}
 	// THE ONLY TAB GOES NOWHERE. Tearing it off spawns a second window holding
 	// this document and then closes the only tab here -- which, because a window

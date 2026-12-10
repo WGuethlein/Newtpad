@@ -257,6 +257,12 @@ app_activate :: proc(a: ^App, slot: int) {
 	// there as a drag already under way. app_active is nil for a slot app_close
 	// has just freed, which is the one case with nothing to clear.
 	if prev := app_active(a); prev != nil && a.active != slot {prev.md_sel_drag = false}
+	// ...and an open grid cell on the tab being left is committed, the pending-edit
+	// rule (table_edit_settle): every route to another tab -- Ctrl+Tab, a click on
+	// the strip, opening a file, a new tab, the palette -- comes through here, so
+	// the rule is enforced once rather than at each of them. Left open, the text sat
+	// in a buffer nothing draws, and a later close or quit of that tab lost it.
+	if prev := app_active(a); prev != nil && a.active != slot {table_edit_settle(prev)}
 	a.active = slot
 	// move slot to MRU front
 	for s, i in a.mru {
@@ -442,6 +448,13 @@ app_switch_relative :: proc(a: ^App, dir: int) {
 		}
 	}
 	app_activate(a, live[(cur + dir + len(live)) % len(live)])
+}
+
+// Commit every tab's open grid cell, for the paths that end the window: the
+// hot-exit session write is the only copy of an unsaved buffer, and a cell's typed
+// text is not in the buffer until it commits (table_edit_settle).
+app_settle_cell_edits :: proc(a: ^App) {
+	for d in a.docs {table_edit_settle(d)}
 }
 
 app_destroy :: proc(a: ^App) {

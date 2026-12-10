@@ -1020,8 +1020,11 @@ main :: proc() {
 		if doc.table && doc.kind == .Text && window.mouse_pressed && !plat.key_ctrl_down() &&
 		   f32(window.mouse_y) >= CONTENT_TOP + TOP_INSET && f32(window.mouse_y) < f32(window.height) - doc_bottom_bar_h(doc) {
 			if doc.table_editing {table_edit_commit(doc)}
-			if ok, r, col, fs, fe, val := table_cell_at(doc, f32(window.mouse_x), f32(window.mouse_y), px, char_w, trows, f32(window.width)); ok {
+			why: Table_Cell_Refusal
+			if ok, r, col, fs, fe, val := table_cell_at(doc, f32(window.mouse_x), f32(window.mouse_y), px, char_w, trows, f32(window.width), &why); ok {
 				table_edit_start(doc, r, col, fs, fe, val)
+			} else if why != .None {
+				app_note(&app, table_cell_refusal_note(why))
 			}
 			// don't consume: let the read-only block below swallow it uniformly
 		}
@@ -1426,13 +1429,12 @@ main :: proc() {
 				continue
 			}
 			d.disk_gone = false
-			// A pending in-cell edit holds byte offsets into the current buffer; an
-			// absorb/reload below rebuilds it, so drop the edit rather than splice at
-			// a stale offset when it commits.
-			if d.table_editing {table_edit_cancel(d)}
-			// Get off the mapping before anything else: while we hold it, the
-			// other writer cannot rotate or replace the file.
-			doc_detach_mapping(d)
+			// An open grid cell is SETTLED first (committed if typed into), then off
+			// the mapping -- while we hold it, the other writer cannot rotate or
+			// replace the file -- then the merge. One proc, doc_take_disk_change, so
+			// the tests drive this order; see it for why the cell commits rather than
+			// cancels.
+			//
 			// Record the version we just saw in every branch. The worker re-reports
 			// any file whose stamp differs from the one we publish, so a change the
 			// user has not acted on used to be re-reported once a second forever --
@@ -1441,7 +1443,7 @@ main :: proc() {
 			// disk_changed is the flag that remembers; disk_stamp only records what
 			// we have already been told.
 			// Modified / append / reload, plus the tail-follow pin around them.
-			doc_merge_disk_change(d, c.stamp, &text)
+			doc_take_disk_change(d, c.stamp, &text)
 			// If what changed on disk was the active theme's file, re-apply it.
 			// Only on a branch that actually took the new bytes: when
 			// d.disk_changed is set the user's edits won.
@@ -1576,6 +1578,7 @@ main :: proc() {
 		// only during a GPU fault is a worse failure than a clean exit.
 		if plat.gfx_is_lost(&gfx) {
 			reason := plat.gfx_lost_reason(&gfx)
+			app_settle_cell_edits(&app) // an open cell's text is unsaved work too
 			saved := primary && session_save(&app, session_can_sweep)
 			tail :=
 				"Your open tabs and unsaved changes have been saved, and will be restored when you start Newtpad again." if saved else "Newtpad could not save your session, so unsaved changes may be lost."
@@ -1604,6 +1607,10 @@ main :: proc() {
 	perf_mark("exit: loop exited (WM_CLOSE)")
 	// Off screen first, then do the teardown. See window_hide.
 	plat.window_hide(window)
+	// The window is going: an open grid cell commits into its buffer so the hot-exit
+	// write below carries it (table_edit_settle). Unconditional -- a window that does
+	// not own the store has nothing to persist to, and the commit costs nothing.
+	app_settle_cell_edits(&app)
 	if owns_store {
 		session_save(&app, session_can_sweep) // hot-exit: persist tabs + unsaved buffers
 	}

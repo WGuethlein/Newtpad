@@ -1285,8 +1285,44 @@ table_sort_pos :: proc(doc: ^Document, off: int) -> (pos: int, ok: bool) {
 // Drop the sort. Idempotent, and safe on a zero-value Table_Sort (Odin's dynamic
 // arrays delete cleanly when nil), which matters because doc_index_start calls it
 // on documents that have never been a table.
+//
+// `offs` IS SHARED WITH THE FILTER, and this used to clear it regardless. A filter
+// on an unsorted document resolves its rows through the same array
+// (table_filter_open builds it for exactly that case), so clearing the sort under
+// a live filter -- the third header click, Clear Sort, the summary row's clear,
+// First Row Is Data -- left `view` indexing an empty array and the grid blank, with
+// nothing editable, until the filter was reopened. Now the offsets stay while the
+// filter does, and the filter is re-applied in FILE order (its `view` was the old
+// permutation narrowed). Found tracing who rebuilds `offs` for T-03.
 table_sort_clear :: proc(doc: ^Document) {
 	if doc == nil {return}
+	sort_drop_keys(doc)
+	if doc.table_filter.active {table_filter_apply(doc)}
+}
+
+// Drop the sort AND the filter, with no filter pass. For the paths that leave the
+// view or replace the buffer -- leaving the grid, applying a view, an undo, a
+// wholesale reload, a moved newline -- which all used to call table_sort_clear and
+// then table_filter_clear. Since table_sort_clear re-applies a live filter, that
+// pair paid one pass over up to TABLE_SORT_MAX rows for a view the very next line
+// discarded; on an undo in a filtered grid, every time. The filter goes FIRST, so
+// the sort clear finds nothing to re-apply and takes the row index with it.
+// csvedittest counts table_filter_passes across every such path and wants zero.
+table_view_reset :: proc(doc: ^Document) {
+	if doc == nil {return}
+	table_filter_clear(doc)
+	table_sort_clear(doc)
+}
+
+// Filter passes run, for the tests: table_filter_apply bumps it once per pass that
+// walks rows. Process-wide and never read by the product.
+table_filter_passes: int
+
+// The sort's own state, gone; `offs` kept exactly when the filter still owns it.
+// table_sort_clear without the filter re-apply, for table_sort_build, which is
+// about to rebuild both and must not pay a pass over every row to get there.
+@(private = "file")
+sort_drop_keys :: proc(doc: ^Document) {
 	s := &doc.table_sort
 	s.nkeys, s.refused = 0, false
 	// A zeroed Sort_Key.col is 0, a valid column -- Odin's zero-is-init gives an
@@ -1295,7 +1331,7 @@ table_sort_clear :: proc(doc: ^Document) {
 	// read as live, but leaving `col` at 0 would still be a slot lying about what it
 	// is the moment anyone reads the array directly instead of through nkeys.
 	for &k in s.keys {k.col = TABLE_SORT_NONE}
-	clear(&s.offs)
+	if !doc.table_filter.active {clear(&s.offs)}
 	clear(&s.perm)
 	clear(&s.rank)
 }
@@ -1497,6 +1533,10 @@ table_filter_clear :: proc(doc: ^Document) {
 	clear(&f.on)
 	clear(&f.view)
 	clear(&f.vrank)
+	// ...and the row index, when the filter was its only owner. Left behind it was
+	// harmless only by luck: table_sort_shift stops maintaining `offs` once neither
+	// owner is live, so it went stale on the next edit while still non-empty.
+	if doc.table_sort.nkeys == 0 {clear(&doc.table_sort.offs)}
 }
 
 // Release everything the filter OWNS, for doc_close.
@@ -1534,7 +1574,18 @@ table_filter_free :: proc(doc: ^Document) {
 // It also rebuilds `offs`, because a filter needs the row index whether or not a
 // sort exists -- table_sort_build is the only other thing that fills it, and a
 // filter on an unsorted document would otherwise have no row index at all.
-table_filter_open :: proc(doc: ^Document, col: int) -> bool {
+//
+// `hidden` re-applies a selection by VALUE -- table_undo's re-derivation over the
+// restored bytes. Unticked after filter_sort_values has fixed the order, so no
+// tick ever exists across that reorder, and before the one apply pass.
+//
+// A COLUMN NO ROW HAS is refused, with `gone` set. Every row then reads "" there,
+// so the filter would offer one checkbox standing for nothing -- and if that value
+// was unticked when table_undo re-derives a filter over a restored file that lost
+// the column, every row is hidden and the grid comes up empty with no reason
+// given. A header click cannot ask for such a column; an undo can.
+table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil, gone: ^bool = nil) -> bool {
+	if gone != nil {gone^ = false}
 	if doc == nil || col < 0 {return false}
 	if doc.table_editing {table_edit_commit(doc, resort = false)}
 	table_filter_clear(doc)
@@ -1554,6 +1605,7 @@ table_filter_open :: proc(doc: ^Document, col: int) -> bool {
 	clear(&doc.table_sort.offs)
 	buf: [RENDER_LINE_CAP]u8
 	key: [RENDER_LINE_CAP]u8
+	has_col := false
 	p := first
 	for {
 		if p >= doc.pt.length {break}
@@ -1566,7 +1618,9 @@ table_filter_open :: proc(doc: ^Document, col: int) -> bool {
 		n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 		if n > 0 && buf[n - 1] == '\r' {n -= 1}
 		append(&doc.table_sort.offs, p)
-		t := strings.trim_space(csv_field_into(string(buf[:n]), delim, col, key[:]))
+		raw, has := csv_field_into_ok(string(buf[:n]), delim, col, key[:])
+		if has {has_col = true}
+		t := strings.trim_space(raw)
 		// One map probe, where this used to be a linear walk of the distinct set
 		// under a 512-value cap that existed to bound the resulting quadratic. Every
 		// distinct value in a filterable file now gets a checkbox -- see the batch
@@ -1589,8 +1643,14 @@ table_filter_open :: proc(doc: ^Document, col: int) -> bool {
 		table_filter_clear(doc)
 		return false
 	}
+	if !has_col {
+		table_filter_clear(doc)
+		if gone != nil {gone^ = true}
+		return false
+	}
 	// BEFORE `active`, and that ordering is load-bearing -- see filter_sort_values.
 	filter_sort_values(f)
+	for h in hidden {if i, ok := f.index[h]; ok {f.on[i] = false}}
 	f.col, f.active = col, true
 	table_filter_apply(doc)
 	return true
@@ -1632,6 +1692,7 @@ table_filter_apply :: proc(doc: ^Document) {
 	resize(&f.vrank, len(s.offs))
 	for i in 0 ..< len(f.vrank) {f.vrank[i] = -1}
 	if !f.active {return}
+	table_filter_passes += 1
 
 	delim := doc.table_delim if doc.table_delim != 0 else ','
 	buf: [RENDER_LINE_CAP]u8
@@ -1839,10 +1900,15 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// Cleared before the first refusal rather than after the last, so that every
 	// `return false` below -- including the two the caller can provoke with a bad
 	// vector -- leaves the document genuinely unsorted rather than half-sorted.
-	table_sort_clear(doc)
-	if !usable {return false}
+	//
+	// sort_drop_keys rather than table_sort_clear: under a live filter the latter
+	// re-applies it, a pass over every row this build is about to repeat. Each
+	// refusal below goes through table_sort_clear instead, so a refused sort still
+	// leaves a live filter showing its rows in file order.
+	sort_drop_keys(doc)
+	if !usable {table_sort_clear(doc);return false}
 	first, fok := table_first_data_row(doc)
-	if !fok {return false}
+	if !fok {table_sort_clear(doc);return false}
 	// Refuse before scanning when the row count is already SETTLED and over the
 	// ceiling. Without this every click on a 12M-row file pays for a full
 	// TABLE_SORT_MAX-row pass -- 285 ms in a debug build, which tablegridtest's
@@ -1852,10 +1918,17 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// the truth
 	// by construction, so refusing off it would refuse files that fit.
 	if n, exact := table_row_count(doc); exact && n > TABLE_SORT_MAX {
+		table_sort_clear(doc)
 		s.refused = true
 		return false
 	}
 	delim := doc.table_delim if doc.table_delim != 0 else ','
+
+	// The row offsets are built into their own array and swapped in only on
+	// success. `s.offs` may belong to a live filter (see table_sort_clear), and a
+	// refusal part-way through the scan must hand it back whole rather than half
+	// rebuilt.
+	noffs := make([dynamic]int, 0, 1024)
 
 	// The key bytes, and one item per row. Heap, with explicit frees, rather than
 	// the frame's temp allocator: at the ceiling this is tens of megabytes and the
@@ -1903,6 +1976,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 		// the very bottom, and it goes away when the sort is cleared.
 		if p >= doc.pt.length {break}
 		if len(items) >= TABLE_SORT_MAX {
+			delete(noffs)
 			table_sort_clear(doc)
 			s.refused = true
 			return false
@@ -1927,7 +2001,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 			}
 		}
 		append(&items, it)
-		append(&s.offs, p)
+		append(&noffs, p)
 		if end >= doc.pt.length {break}
 		p = end + 1
 	}
@@ -1937,9 +2011,14 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// fail-closed answer doc_line_no_at gives for the same event -- an order derived
 	// from zeroes is not a partial answer, it is a wrong one.
 	if base.pt_faulted(&doc.pt) || len(items) == 0 {
+		delete(noffs)
 		table_sort_clear(doc)
 		return false
 	}
+	// Past the last refusal: the new offsets replace the old. The filter, if one is
+	// live, is re-applied against them at the end of this procedure.
+	delete(s.offs)
+	s.offs = noffs
 	// The arena has stopped growing: materialise every key now, never before.
 	//
 	// SABOTAGED AND WATCHED TO FAIL, because this rule's violation is invisible at any
@@ -2429,11 +2508,21 @@ sort_range_has_newline :: proc(doc: ^Document, at, n: int) -> bool {
 // there is nothing here to shift.
 table_sort_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
 	s := &doc.table_sort
-	if s.nkeys == 0 || len(s.offs) == 0 {return}
+	// `offs` has TWO owners, the sort and the filter (table_filter_open builds it
+	// for an unsorted document, because a filter needs a row index either way), so
+	// the guard asks whether either is live -- not `nkeys == 0` alone. It used to,
+	// and a filter with no sort then kept its offsets through every cell edit: one
+	// length-changing commit left each row below it starting mid-line, the grid
+	// drew a fragment row and lost its last one, and the next edit landed in the
+	// middle of a real line (2026-08-04 audit 04 CRITICAL; 2026-12-09 T-03).
+	if (s.nkeys == 0 && !doc.table_filter.active) || len(s.offs) == 0 {return}
+	// A moved newline drops both through table_view_reset, which does not re-apply
+	// the filter first: this runs BEFORE the mutation, so a re-apply here would be a
+	// pass over every row of the old bytes, thrown away one line later.
 	for b in text {
-		if b == '\n' {table_sort_clear(doc);table_filter_clear(doc);return}
+		if b == '\n' {table_view_reset(doc);return}
 	}
-	if n > 0 && sort_range_has_newline(doc, at, n) {table_sort_clear(doc);table_filter_clear(doc);return}
+	if n > 0 && sort_range_has_newline(doc, at, n) {table_view_reset(doc);return}
 	d := len(text) - n
 	if d == 0 {return}
 	// The everyday case first, for the same reason ckpt_repair takes it first: an
@@ -3660,39 +3749,19 @@ table_choose_delim :: proc(doc: ^Document) -> u8 {
 	return '\t' if tabs > commas else ','
 }
 
-// Split one line into fields on `delim`, honouring "..." quoting ("" is a literal
-// quote). Unquoted fields alias `line`; quoted ones are rebuilt. Temp-allocated.
+// Split one line into fields on `delim`: the VALUES, through base.csv_next_field,
+// the one grammar (src/base/csv.odin carries it and why there is only one).
+// Unquoted fields alias `line`; quoted ones are rebuilt. Temp-allocated.
+//
+// A thin view, deliberately. This, csv_field_into and csv_field_spans used to be
+// three hand-written walks of two different grammars, and the cell editor took
+// its value from one and its byte range from another -- 2026-12-09 audit T-01,
+// where a click and a click-away on `5" pipe,steel,3` deleted `steel,3`.
 csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator) -> []string {
 	out := make([dynamic]string, 0, 8, allocator)
-	i, n := 0, len(line)
-	for {
-		if i < n && line[i] == '"' {
-			i += 1
-			sb := strings.builder_make(allocator)
-			for i < n {
-				if line[i] == '"' {
-					if i + 1 < n && line[i + 1] == '"' {
-						strings.write_byte(&sb, '"')
-						i += 2
-					} else {
-						i += 1
-						break
-					}
-				} else {
-					strings.write_byte(&sb, line[i])
-					i += 1
-				}
-			}
-			append(&out, strings.to_string(sb))
-			for i < n && line[i] != delim {i += 1} // ignore anything after the close quote
-		} else {
-			s := i
-			for i < n && line[i] != delim {i += 1}
-			append(&out, line[s:i])
-		}
-		if i >= n {break}
-		i += 1 // skip the delimiter
-		if i >= n {append(&out, "");break} // a trailing delimiter means a final empty field
+	pos := 0
+	for f in base.csv_next_field(line, delim, &pos) {
+		append(&out, base.csv_field_value(line, f, allocator))
 	}
 	return out[:]
 }
@@ -3706,7 +3775,8 @@ csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator)
 // click would leave well over a hundred megabytes of arena behind, permanently,
 // since the temp allocator keeps its high-water mark. This walks the same grammar
 // (quotes, "" escapes, a trailing delimiter meaning a final empty field) and writes
-// one field.
+// one field -- through the same iterator, so it cannot come to read a different
+// field than the draw shows.
 //
 // An absent field -- fewer fields on the line than `n` -- is EMPTY, matching what
 // csv_fields' consumers see when they index past the end. For a sort key that is
@@ -3717,37 +3787,19 @@ csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator)
 // a smaller one is not an option.
 @(private = "file")
 csv_field_into :: proc(line: string, delim: u8, n: int, out: []u8) -> string {
-	i, ln := 0, len(line)
-	for f := 0; ; f += 1 {
-		want := f == n
-		w := 0
-		if i < ln && line[i] == '"' {
-			i += 1
-			for i < ln {
-				if line[i] == '"' {
-					if i + 1 < ln && line[i + 1] == '"' {
-						if want && w < len(out) {out[w] = '"';w += 1}
-						i += 2
-						continue
-					}
-					i += 1
-					break
-				}
-				if want && w < len(out) {out[w] = line[i];w += 1}
-				i += 1
-			}
-			for i < ln && line[i] != delim {i += 1} // ignore anything after the close quote
-		} else {
-			s := i
-			for i < ln && line[i] != delim {i += 1}
-			if want {
-				w = min(i - s, len(out))
-				copy(out[:w], line[s:s + w])
-			}
-		}
-		if want {return string(out[:w])}
-		if i >= ln {return ""} // no such field on this line
-		i += 1 // skip the delimiter
+	s, _ := csv_field_into_ok(line, delim, n, out)
+	return s
+}
+
+// csv_field_into, saying whether the line HAS field `n` at all -- an empty field
+// and a missing one both read as "", and only table_filter_open needs to tell them
+// apart (a filter on a column no row has).
+csv_field_into_ok :: proc(line: string, delim: u8, n: int, out: []u8) -> (string, bool) {
+	pos := 0
+	for k := 0; ; k += 1 {
+		f, ok := base.csv_next_field(line, delim, &pos)
+		if !ok {return "", false} // no such field on this line
+		if k == n {return base.csv_field_value_into(line, f, out), true}
 	}
 }
 
@@ -4440,50 +4492,27 @@ table_chevron :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, r: Table_Rect, co
 
 // --- in-cell editing -------------------------------------------------------
 
-@(private = "file")
-Field_Range :: struct {
-	s, e: int, // raw byte span [s,e) of the field within its line (between delimiters)
-}
-
 // Raw byte spans of each field in `line` (quotes included), so an edit can
-// replace exactly one field's source text.
+// replace exactly one field's source text. The third view over
+// base.csv_next_field, beside csv_fields and csv_field_into -- the span and the
+// value of a field come out of ONE walk, which is the whole of the T-01 fix.
 @(private = "file")
-csv_field_ranges :: proc(line: string, delim: u8, allocator := context.temp_allocator) -> []Field_Range {
-	out := make([dynamic]Field_Range, 0, 8, allocator)
-	i, n, s := 0, len(line), 0
-	in_q := false
-	for i < n {
-		c := line[i]
-		if in_q {
-			if c == '"' {
-				if i + 1 < n && line[i + 1] == '"' {i += 2;continue}
-				in_q = false
-			}
-			i += 1
-		} else {
-			switch c {
-			case '"':
-				in_q = true
-				i += 1
-			case delim:
-				append(&out, Field_Range{s, i})
-				s = i + 1
-				i += 1
-			case:
-				i += 1
-			}
-		}
-	}
-	append(&out, Field_Range{s, n})
+csv_field_spans :: proc(line: string, delim: u8, allocator := context.temp_allocator) -> []base.Csv_Field {
+	out := make([dynamic]base.Csv_Field, 0, 8, allocator)
+	pos := 0
+	for f in base.csv_next_field(line, delim, &pos) {append(&out, f)}
 	return out[:]
 }
 
 // Serialize a cell value back to CSV: quote (and "" -escape) only if it contains
-// the delimiter, a quote, or a newline.
+// the delimiter, a quote, or a newline -- or when `force_quote`, which the commit
+// passes for a field that WAS quoted, so a quote-all export keeps its style on
+// the cells that are edited (T-02: an edit used to strip the quotes).
 @(private = "file")
-csv_serialize :: proc(value: string, delim: u8, allocator := context.temp_allocator) -> string {
-	needs := false
+csv_serialize :: proc(value: string, delim: u8, force_quote := false, allocator := context.temp_allocator) -> string {
+	needs := force_quote
 	for i in 0 ..< len(value) {
+		if needs {break}
 		if value[i] == delim || value[i] == '"' || value[i] == '\n' || value[i] == '\r' {needs = true;break}
 	}
 	if !needs {return value}
@@ -4497,29 +4526,281 @@ csv_serialize :: proc(value: string, delim: u8, allocator := context.temp_alloca
 	return strings.to_string(sb)
 }
 
+// Why a cell that exists on screen will not open for editing. `.None` covers
+// both "it opened" and "there is no cell there" (a press on the gutter, past the
+// last field, below the last row) -- those are silent, like any click on nothing.
+// The other two are refusals the user has to be TOLD about, because the cell is
+// right there and pressing it doing nothing reads as a broken grid.
+Table_Cell_Refusal :: enum u8 {
+	None,
+	// The field opens a quote that does not close on this physical line: the
+	// record continues on the next one, which the grid does not model. Editing it
+	// used to rewrite the field without its opening quote (T-02), turning one
+	// multi-line record into two malformed ones for every real CSV parser.
+	Open_Field,
+	// The line is longer than RENDER_LINE_CAP, so every read of it here is a
+	// prefix. Shape A (development-loop §4): the field straddling the cap would be
+	// edited as though the line ended there, and the commit would leave the old
+	// tail glued on after the new value (T-13).
+	Line_Too_Long,
+	// The row BEGINS inside a quote opened on an earlier line: it is the second (or
+	// later) physical line of one multi-line record, drawn as a row of its own.
+	// Its "fields" are not fields -- the first one is the tail of a quoted value --
+	// so a commit there spliced a re-quoted value into the middle of the record
+	// (review of this batch: `line2"` edited to `line2X` left an unclosed quote that
+	// swallowed the rest of the file in any CSV reader). See Table_Quote_Scan.
+	Continuation,
+	// Whether the row is a continuation is not known YET: reaching it means scanning
+	// further than one click may (table_quote_step). The scan has moved on by that
+	// much, so pressing again gets further; nothing is guessed meanwhile.
+	Quote_Pending,
+	// ...or cannot be known: the row is past table_quote_cap, or a mapped read
+	// faulted during the scan. Refused for the life of the view, not guessed.
+	Quote_Unknown,
+}
+
+// What the click path shows for a refusal. One place, so the wording and the
+// enum cannot drift; "" for .None.
+table_cell_refusal_note :: proc(why: Table_Cell_Refusal) -> string {
+	switch why {
+	case .None:
+	case .Open_Field:
+		return "[THIS CELL CONTINUES ON THE NEXT LINE - edit it in the text view]"
+	case .Line_Too_Long:
+		return fmt.tprintf("[THIS ROW IS LONGER THAN %d BYTES - edit it in the text view]", RENDER_LINE_CAP)
+	case .Continuation:
+		return "[THIS ROW CONTINUES A MULTI-LINE RECORD - edit it in the text view]"
+	case .Quote_Pending:
+		return "[STILL CHECKING EARLIER ROWS FOR MULTI-LINE RECORDS - try again]"
+	case .Quote_Unknown:
+		return "[THIS ROW CANNOT BE CHECKED FOR MULTI-LINE RECORDS - edit it in the text view]"
+	}
+	return ""
+}
+
+// --- multi-line records: where does each row begin? -----------------------
+//
+// THE GRID DRAWS ONE ROW PER PHYSICAL LINE, and a quoted CSV value may contain a
+// newline, so one record can be several rows. Whether a row begins inside such a
+// record is not a property of the row: it is the open-quote state carried from
+// the FIRST BYTE OF THE FILE, through every line before it. Parsing a row on its
+// own -- what the cell editor did -- reads `line2",c` as a field `line2"` and a
+// field `c`, and a commit to the first one wrote `line2X` with the closing quote
+// gone. Nothing local to the row can see that; only the carry can.
+//
+// So the carry is a scan, from byte 0, with base.csv_scan -- and cached, because a
+// click on row 90,000 must not re-read the file from the top:
+//
+//   front/mode  the furthest offset scanned and the state there.
+//   ckpts       the state at every TABLE_QSCAN_STRIDE boundary below `front`, so a
+//               question about an EARLIER row re-reads at most one stride.
+//
+// Invalidated where the sort's offsets are (table_quote_invalidate): a write at
+// `at` cannot change the state at or before `at`, and can change it anywhere after,
+// so everything past `at` is dropped and `front` falls back to the last checkpoint
+// at or below it. That is "pull the cached point back to the write" made exact:
+// the state at any offset is a function of the bytes before it, so a checkpoint
+// between the write's line start and the write is as good as the line start. A
+// restored snapshot and a wholesale reload drop it all.
+//
+// BOUNDED TWICE, and neither bound guesses (development-loop §4, Shape A):
+//   table_quote_step  how far ONE question may extend `front`. Past it the answer
+//                     is Pending -- the scan keeps what it did, so asking again
+//                     gets further. This is the click-latency bound.
+//   table_quote_cap   rows that begin past this offset are refused outright. A
+//                     multi-gigabyte log viewed as a grid is not edited cell by
+//                     cell, and stepping a click at a time to 4 GiB is not a
+//                     feature.
+// The values, and the measurement behind them, are at their declarations.
+Table_Quote_Ckpt :: struct {
+	off:  int,
+	mode: base.Csv_Scan,
+}
+
+Table_Quote_Scan :: struct {
+	ckpts:   [dynamic]Table_Quote_Ckpt, // ascending; ckpts[k].off == (k+1) * TABLE_QSCAN_STRIDE
+	front:   int, // bytes [0, front) have been scanned...
+	mode:    base.Csv_Scan, // ...and this is the state at `front`
+	delim:   u8, // the delimiter the states were computed under; 0 when nothing is cached
+	scanned: int, // bytes read by the scan, ever -- for csvedittest's cost and invalidation checks
+}
+
+Table_Quote_Verdict :: enum u8 {
+	Known,
+	Pending, // not reached within table_quote_step; ask again
+	Unknown, // past table_quote_cap, or a read faulted
+}
+
+TABLE_QSCAN_STRIDE :: 256 * 1024
+TABLE_QSCAN_CHUNK :: 64 * 1024
+#assert(TABLE_QSCAN_STRIDE % TABLE_QSCAN_CHUNK == 0)
+
+// MEASURED (csvedittest's cost line, a 32 MiB file, cold carry; HANDOFF §6di):
+// 755 MiB/s in an -o:speed build (`build.bat release tests`), 156 MiB/s in the
+// debug build. So one 16 MiB step is ~21 ms of a click in what ships -- under the
+// ~50 ms a click can spend with room for a cold page cache -- and ~103 ms in debug,
+// which nobody runs a 16 MiB grid in. An ask BEHIND the front re-reads at most one
+// stride: 0.33 ms release, 1.6 ms debug. The cap is 16 steps: past 256 MiB a row
+// is refused rather than reached by a sixteenth click. Variables rather than
+// constants only so csvedittest can lower them and drive the Pending and Unknown
+// paths without a 256 MiB fixture.
+TABLE_QSCAN_STEP :: 16 * 1024 * 1024
+TABLE_QSCAN_CAP :: 256 * 1024 * 1024
+table_quote_step := TABLE_QSCAN_STEP
+table_quote_cap := TABLE_QSCAN_CAP
+
+// A write at `at` is about to happen (or a wholesale replacement, at = 0).
+table_quote_invalidate :: proc(doc: ^Document, at: int) {
+	if doc == nil {return}
+	q := &doc.table_q
+	if q.front <= at {return} // nothing scanned past the write: every cached state still holds
+	k := len(q.ckpts)
+	for k > 0 && q.ckpts[k - 1].off > at {k -= 1}
+	resize(&q.ckpts, k)
+	if k > 0 {
+		q.front, q.mode = q.ckpts[k - 1].off, q.ckpts[k - 1].mode
+	} else {
+		q.front, q.mode = 0, .Field_Start
+	}
+}
+
+// Scan [from, to) starting in `mode`. With `record`, `from` is q.front and every
+// stride boundary crossed gets a checkpoint. ok = false when a mapped read faulted:
+// the bytes it returned are zeros, not the file, and no state derived from them is
+// kept.
+@(private = "file")
+quote_scan_range :: proc(doc: ^Document, from: int, mode: base.Csv_Scan, to: int, delim: u8, record: bool) -> (st: base.Csv_Scan, ok: bool) {
+	q := &doc.table_q
+	buf: [TABLE_QSCAN_CHUNK]u8
+	st = mode
+	p := from
+	for p < to {
+		// Chunk ends fall on CHUNK multiples, so every stride boundary is one.
+		e := min(to, (p / TABLE_QSCAN_CHUNK + 1) * TABLE_QSCAN_CHUNK)
+		got := base.pt_read(&doc.pt, p, buf[:e - p])
+		if got != e - p || base.pt_faulted(&doc.pt) {return st, false}
+		st = base.csv_scan(st, buf[:got], delim)
+		q.scanned += got
+		p = e
+		if record && p % TABLE_QSCAN_STRIDE == 0 && (len(q.ckpts) == 0 || q.ckpts[len(q.ckpts) - 1].off < p) {
+			append(&q.ckpts, Table_Quote_Ckpt{p, st})
+		}
+	}
+	return st, true
+}
+
+// Does the line starting at `p` begin inside a quote opened on an earlier line?
+// `p` MUST be a line start; the answer anywhere else is meaningless (see
+// base.csv_scan_in_quote). Main thread, bounded by table_quote_step per call.
+table_quote_at :: proc(doc: ^Document, p: int) -> (in_quote: bool, v: Table_Quote_Verdict) {
+	q := &doc.table_q
+	delim := doc.table_delim if doc.table_delim != 0 else ','
+	if q.delim != delim {
+		// Every state was computed under the old delimiter, which decides where a
+		// field -- and so where a quote may open -- begins.
+		clear(&q.ckpts)
+		q.front, q.mode, q.delim = 0, .Field_Start, delim
+	}
+	if p <= 0 {return false, .Known}
+	if p > table_quote_cap || p > doc.pt.length {return false, .Unknown}
+	if p > q.front {
+		target := min(p, q.front + max(table_quote_step, 1))
+		st, ok := quote_scan_range(doc, q.front, q.mode, target, delim, true)
+		if !ok {
+			// Checkpoints recorded before the fault sit past `front`; drop them so the
+			// cache never holds a state for an offset it does not claim to have reached.
+			k := len(q.ckpts)
+			for k > 0 && q.ckpts[k - 1].off > q.front {k -= 1}
+			resize(&q.ckpts, k)
+			return false, .Unknown
+		}
+		q.front, q.mode = target, st
+		if target < p {return false, .Pending}
+		return base.csv_scan_in_quote(st), .Known
+	}
+	if p == q.front {return base.csv_scan_in_quote(q.mode), .Known}
+	// Behind the front: resume from the last checkpoint at or below p, at most one
+	// stride back. Nothing cached changes -- this is a read of settled state.
+	from, mode := 0, base.Csv_Scan.Field_Start
+	lo, hi := 0, len(q.ckpts)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if q.ckpts[mid].off <= p {lo = mid + 1} else {hi = mid}
+	}
+	if lo > 0 {from, mode = q.ckpts[lo - 1].off, q.ckpts[lo - 1].mode}
+	st, ok := quote_scan_range(doc, from, mode, p, delim, false)
+	if !ok {return false, .Unknown}
+	return base.csv_scan_in_quote(st), .Known
+}
+
+// Did pt_line_end_cap stop at the CAP rather than at a newline or the end of the
+// buffer? Its return value alone cannot say: `p + cap` is also where a line of
+// exactly `cap` bytes ends. So the byte AT the stop is read -- a '\n' there means
+// the line really ended, anything else means it was cut.
+@(private = "file")
+table_line_capped :: proc(doc: ^Document, p, end: int) -> bool {
+	if end - p < RENDER_LINE_CAP || end >= doc.pt.length {return false}
+	b: [1]u8
+	if base.pt_read(&doc.pt, end, b[:]) != 1 {return true} // unreadable: fail closed
+	return b[0] != '\n'
+}
+
 // The field at (visible data row r, column col): its source byte range and its
 // unquoted value. The tail both hit-tests share, so a click and a Tab step
 // resolve one line through one walk. `p` comes from table_row_start, never from
 // a walk of this proc's own.
+//
+// The range and the value come out of ONE base.csv_next_field call -- the same
+// grammar the draw splits the row with -- so the bytes a commit replaces are the
+// bytes of the cell that was drawn, by construction (T-01).
 @(private = "file")
-table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, val: string) {
+table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, val: string, why: Table_Cell_Refusal) {
 	p, pok := table_row_start(doc, r)
-	if !pok {return}
+	if !pok || col < 0 {return}
 	delim := doc.table_delim if doc.table_delim != 0 else ','
 	end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
+	// Refused before the walk: on a capped line every span is measured against a
+	// prefix, and the one crossing the cap is wrong in a way no check below can see.
+	//
+	// BOTH ENDS, because the cap cuts a long line into several visible rows
+	// (table_row_next steps onto a synthetic break, not past it). The head row is
+	// caught by its end; every CONTINUATION row begins mid-line, and its last
+	// segment ends on a real newline, so only its START gives it away -- a field
+	// parsed from there begins wherever the cap happened to fall.
+	if table_line_capped(doc, p, end) || (p > 0 && table_byte_at(doc, p - 1) != '\n') {
+		why = .Line_Too_Long
+		return
+	}
+	// A row that begins inside a multi-line record is not a row of fields, and no
+	// parse of the row alone can tell (see Table_Quote_Scan). Asked of the carried
+	// state, and refused unless the answer is KNOWN and "no".
+	inq, qv := table_quote_at(doc, p)
+	switch qv {
+	case .Pending:
+		why = .Quote_Pending
+		return
+	case .Unknown:
+		why = .Quote_Unknown
+		return
+	case .Known:
+		if inq {why = .Continuation;return}
+	}
 	buf := make([]u8, end - p, context.temp_allocator)
 	got := base.pt_read(&doc.pt, p, buf)
 	ln := got
 	if ln > 0 && buf[ln - 1] == '\r' {ln -= 1}
 	line := string(buf[:ln])
-	ranges := csv_field_ranges(line, delim)
-	if col >= len(ranges) {return} // past the last field on the row
-	fs = p + ranges[col].s
-	fe = p + ranges[col].e
-	fields := csv_fields(line, delim)
-	val = strings.clone(fields[col] if col < len(fields) else "", context.temp_allocator)
-	ok = true
-	return
+	pos := 0
+	for k := 0; ; k += 1 {
+		f, fok := base.csv_next_field(line, delim, &pos)
+		if !fok {return} // past the last field on the row
+		if k < col {continue}
+		if f.open {why = .Open_Field;return}
+		fs, fe = p + f.s, p + f.e
+		val = strings.clone(base.csv_field_value(line, f), context.temp_allocator)
+		ok = true
+		return
+	}
 }
 
 // The cell under a client-space point, and its source byte range + unquoted
@@ -4531,7 +4812,12 @@ table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, v
 // A press on the sticky header returns ok=false (table_row_at_y refuses it), so
 // the header is inert for now rather than editing the first data row's cell.
 // §10 gives that click to sort, which is group C.
-table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width: f32) -> (ok: bool, r, col, fs, fe: int, val: string) {
+//
+// `why`, when given, receives the reason a cell that IS under the point would not
+// open -- see Table_Cell_Refusal. An out-parameter rather than a seventh result so
+// the thirty-odd test call sites that only want the cell keep reading as they do.
+table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width: f32, why: ^Table_Cell_Refusal = nil) -> (ok: bool, r, col, fs, fe: int, val: string) {
+	if why != nil {why^ = .None}
 	if len(doc.table_widths) == 0 {return}
 	rr, rok := table_row_at_y(px, my)
 	if !rok || rr >= rows {return}
@@ -4547,15 +4833,20 @@ table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width:
 		if mx >= c.x && mx < c.x + c.w {col = c.c;break}
 	}
 	if col < 0 {return}
-	ok, fs, fe, val = table_field_at(doc, r, col)
+	w: Table_Cell_Refusal
+	ok, fs, fe, val, w = table_field_at(doc, r, col)
+	if why != nil {why^ = w}
 	return
 }
 
 // A cell by (visible row, column) rather than by point — for Tab stepping to
 // the next cell. Returns the same source range + value as table_cell_at.
-table_cell_at_index :: proc(doc: ^Document, r, col, rows: int) -> (ok: bool, rr, cc, fs, fe: int, val: string) {
+table_cell_at_index :: proc(doc: ^Document, r, col, rows: int, why: ^Table_Cell_Refusal = nil) -> (ok: bool, rr, cc, fs, fe: int, val: string) {
+	if why != nil {why^ = .None}
 	if r < 0 || r >= rows || col < 0 || col >= doc.table_cols {return}
-	ok, fs, fe, val = table_field_at(doc, r, col)
+	w: Table_Cell_Refusal
+	ok, fs, fe, val, w = table_field_at(doc, r, col)
+	if why != nil {why^ = w}
 	if ok {rr, cc = r, col}
 	return
 }
@@ -4594,6 +4885,10 @@ table_edit_start :: proc(doc: ^Document, r, col, fs, fe: int, val: string) {
 	clear(&doc.table_edit_buf)
 	append(&doc.table_edit_buf, ..transmute([]u8)val)
 	doc.table_edit_caret = len(doc.table_edit_buf)
+	// The value as it was opened, so a commit with nothing typed can be told apart
+	// from a real edit -- see the no-op return at the top of table_edit_commit.
+	clear(&doc.table_edit_orig)
+	append(&doc.table_edit_orig, ..transmute([]u8)val)
 }
 
 // Is the open cell edit still ON the cell it was started on?
@@ -4761,6 +5056,14 @@ table_edit_end :: proc(doc: ^Document) {doc.table_edit_caret = len(doc.table_edi
 table_edit_commit :: proc(doc: ^Document, resort := true) {
 	if !doc.table_editing {return}
 	doc.table_editing = false
+	// NOTHING TYPED, NOTHING WRITTEN (2026-12-09 audit T-02). A plain click opens an
+	// edit and the next click anywhere commits it, so READING a grid by clicking
+	// cells came through here once per cell -- and every one of those commits
+	// re-serialized the field, pushed an undo step, bumped the revision and marked
+	// the tab modified. On a quote-all export it rewrote `"b"` as `b`, so merely
+	// looking at a file changed it on save. Before everything below, so an untouched
+	// cell costs no undo entry, no modified flag, no revision and not one byte.
+	if string(doc.table_edit_buf[:]) == string(doc.table_edit_orig[:]) {return}
 	// GUARD THE WRITE, NOT THE ROUTES TO IT. If the bytes under [s,e) are no
 	// longer the bytes the edit was started on, this splice would land the user's
 	// typed value on somebody else's field, and there is no offset to redirect it
@@ -4793,8 +5096,17 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	// only the calls that actually splice may drop the user's selection.
 	if block_active(doc) {block_clear(doc)}
 	delim := doc.table_delim if doc.table_delim != 0 else ','
-	ser := csv_serialize(string(doc.table_edit_buf[:]), delim)
 	at, n := doc.table_edit_s, doc.table_edit_e - doc.table_edit_s
+	// A field that WAS quoted stays quoted. Read from the span itself rather than
+	// carried from table_edit_start: table_edit_line_intact above has just proved
+	// these are the bytes the field was parsed from, and a quoted field's raw span
+	// begins with its quote by the grammar's own definition (base.Csv_Field.quoted).
+	quoted := false
+	if n > 0 {
+		q: [1]u8
+		quoted = base.pt_read(&doc.pt, at, q[:]) == 1 && q[0] == '"'
+	}
+	ser := csv_serialize(string(doc.table_edit_buf[:]), delim, force_quote = quoted)
 	doc_replace_range(doc, at, n, transmute([]u8)ser)
 	clear(&doc.table_widths) // re-fit columns next frame
 
@@ -4841,12 +5153,175 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 			// a sort gesture, it is an edit.
 			kv, nk := doc.table_sort.keys, doc.table_sort.nkeys
 			table_sort_build(doc, kv[:nk])
+		} else if doc.table_filter.active {
+			// A live filter's `view` is `perm` narrowed, so it has to follow the row
+			// that just moved -- table_sort_build re-applies it, the reposition did
+			// not, and the filtered grid kept the edited row where it used to sort.
+			table_filter_apply(doc)
 		}
 	}
 }
 
 table_edit_cancel :: proc(doc: ^Document) {
 	doc.table_editing = false
+}
+
+// THE PENDING-EDIT RULE. Whatever takes the user away from a document while a cell
+// is open -- saving it, closing it, switching tabs, tearing it off, quitting --
+// COMMITS the cell first, so what is saved, asked about or carried is what the
+// user saw on screen. Two holes this closes (review of this batch):
+//
+//   - Ctrl+S with a cell open saved the file WITHOUT the pending text: Ctrl chords
+//     bypass the cell editor (key_route), and the edit committed later, on the next
+//     click, into a buffer that then no longer matched the file on disk.
+//   - Closing an unmodified tab with a cell open closed it without asking: the
+//     typed text lived only in table_edit_buf, `modified` was false, and
+//     request_close_tab had nothing to ask about.
+//
+// An external change to the file commits too (doc_take_disk_change, before the
+// merge). It used to CANCEL on an unmodified tab, and that was the third hole: the
+// tab is unmodified precisely because the typed text exists only here, so an
+// append -- routine on a growing CSV once tail-follow shipped -- threw the text
+// away with no notice. Committed, the text makes the tab modified, and the merge
+// then leaves the buffer alone and asks. The idle session autosave deliberately
+// does neither -- it fires two seconds after the last keystroke, and committing
+// there would close the cell under a user who had paused mid-word.
+//
+// A commit like a click-away, reorder included: Ctrl+S leaves the user on the grid,
+// and a sorted row left where its OLD value sorted would stay there until some
+// other commit happened to move it.
+table_edit_settle :: proc(doc: ^Document) {
+	if doc != nil && doc.table_editing {table_edit_commit(doc)}
+}
+
+// Is this Undo or Redo allowed IN THE GRID? (2026-12-09 audit T-08.)
+//
+// The grid is a read-only view and command_dispatch refuses every mutating
+// command there, Undo and Redo included -- so a cell edit, the grid's one write,
+// could only be undone by leaving the grid, pressing Ctrl+Z, and coming back
+// without the sort, the filter or the column widths. These two are let through
+// because they are not what the refusal guards against:
+//
+//   - The refusal keeps an INVISIBLE CARET from editing at an offset nobody can
+//     see. Undo and Redo do not edit at the caret; they restore a whole snapshot.
+//   - It also keeps a buffer rewrite from landing under an OPEN cell edit's
+//     captured span, which is why an open edit still refuses (`!table_editing`).
+//     The user commits or cancels first; an undo of the cell being typed into
+//     is Backspace.
+//   - The grid holds nothing derived from the bytes that survives the restore
+//     wrongly: apply_snapshot drops the sort and the filter (their offsets name
+//     bytes of a document that no longer exists) and table_undo below RE-DERIVES
+//     them from the restored bytes, drops the column widths and puts doc.top back
+//     on a line start. Everything else the grid draws -- rows, fields, the column
+//     count -- is re-derived from the buffer every frame.
+//
+// One predicate, read by the dispatch guard and by menu.odin's item_enabled, so
+// Ctrl+Z and Edit > Undo cannot disagree about whether the grid allows it. It is
+// also the ONLY gate in front of table_undo, which has no guard of its own: a
+// second copy of `!table_editing` there made this one untestable from the key
+// path (deleting it here changed nothing a keystroke could see), so csvedittest
+// drives Ctrl+Z through key_route with a cell open and checks the buffer.
+table_undo_allowed :: proc(doc: ^Document, cmd: Command_Id) -> bool {
+	return doc != nil && doc.kind == .Text && doc.table && !doc.table_editing && (cmd == .Undo || cmd == .Redo)
+}
+
+// Undo or Redo in the grid, and re-derive what the grid caches from the bytes.
+// PRECONDITION: table_undo_allowed(doc, .Undo) -- see there for why that is the
+// only gate.
+//
+// THE SORT AND THE FILTER COME BACK. apply_snapshot has to drop them -- their row
+// offsets name the old bytes -- and the first version of this left them dropped,
+// so one Ctrl+Z silently reset a grid the user had sorted by three keys and
+// filtered down to forty rows. Re-deriving is correct for the same reason a header
+// click is: the keys are column positions and the filter's selection is a set of
+// VALUES, and both mean the same thing over the restored bytes. A value the
+// restored column no longer has just has no checkbox; one it newly has starts
+// ticked, which is the filter's fail-open rule (table_filter_apply's keep()). It
+// costs what the user already paid to build them -- one bounded pass each, refused
+// past TABLE_SORT_MAX exactly as the original click would be -- and reports which
+// one refused and why, so the caller can say so rather than show an unsorted grid
+// as though nothing had happened.
+//
+// Also drops the fitted widths and moves doc.top back onto a line start, since
+// the restored buffer may be shorter, or differ before the top row, and the
+// unsorted grid walks its rows from doc.top. A top it cannot place exactly within
+// the cap is left on the scan floor, which only ever costs a fragment top row --
+// and a cell on a row that does not begin at a line start refuses to open
+// (table_field_at).
+//
+// What was dropped, and why, comes back per half so the notice can say which and
+// say it accurately (table_undo_note). It used to be one bool, and the one notice
+// blamed the file's size for every refusal -- including a filter whose column the
+// undo had just removed.
+Table_Undo_Drop :: enum u8 {
+	Kept, // re-applied, or there was nothing to re-apply
+	Too_Large, // past TABLE_SORT_MAX rows
+	Column_Gone, // the filter's column is in no row of the restored file
+	No_Rows, // no data rows to apply it to, or a read of them faulted
+}
+
+Table_Undo_Result :: struct {
+	sort, filter: Table_Undo_Drop,
+}
+
+table_undo_kept :: proc(r: Table_Undo_Result) -> bool {return r.sort == .Kept && r.filter == .Kept}
+
+// The notice for a table_undo that dropped something; "" when nothing was.
+table_undo_note :: proc(r: Table_Undo_Result) -> string {
+	why :: proc(d: Table_Undo_Drop) -> string {
+		switch d {
+		case .Kept:
+		case .Too_Large:
+			return fmt.tprintf("THE FILE IS OVER %d ROWS", TABLE_SORT_MAX)
+		case .Column_Gone:
+			return "ITS COLUMN IS GONE"
+		case .No_Rows:
+			return "NO ROWS TO APPLY IT TO"
+		}
+		return ""
+	}
+	switch {
+	case r.sort != .Kept && r.filter != .Kept:
+		if r.sort == r.filter {return fmt.tprintf("[UNDONE - SORT AND FILTER DROPPED: %s]", why(r.sort))}
+		return fmt.tprintf("[UNDONE - SORT DROPPED: %s; FILTER DROPPED: %s]", why(r.sort), why(r.filter))
+	case r.sort != .Kept:
+		return fmt.tprintf("[UNDONE - SORT DROPPED: %s]", why(r.sort))
+	case r.filter != .Kept:
+		return fmt.tprintf("[UNDONE - FILTER DROPPED: %s]", why(r.filter))
+	}
+	return ""
+}
+
+table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
+	if doc == nil {return}
+	keys, nk := doc.table_sort.keys, doc.table_sort.nkeys
+	fcol, factive := doc.table_filter.col, doc.table_filter.active
+	hidden := make([dynamic]string, 0, 8, context.temp_allocator)
+	if factive {
+		f := &doc.table_filter
+		for v, i in f.values {if !f.on[i] {append(&hidden, strings.clone(v, context.temp_allocator))}}
+	}
+	rev := doc.revision
+	if redo {doc_redo(doc)} else {doc_undo(doc)}
+	if doc.revision == rev {return} // nothing to undo: nothing was dropped either
+	clear(&doc.table_widths)
+	top := clamp(doc.top, 0, doc.pt.length)
+	doc.top, _ = base.pt_line_start_cap(&doc.pt, top, RENDER_LINE_CAP)
+	if nk > 0 && !table_sort_build(doc, keys[:nk]) {
+		res.sort = .Too_Large if doc.table_sort.refused else .No_Rows
+	}
+	gone: bool
+	if factive && !table_filter_open(doc, fcol, hidden[:], &gone) {
+		switch {
+		case gone:
+			res.filter = .Column_Gone
+		case doc.table_filter.refused:
+			res.filter = .Too_Large
+		case:
+			res.filter = .No_Rows
+		}
+	}
+	return
 }
 
 // Exercises the byte-range parser and the serializer, and the edit as a whole:
@@ -4858,7 +5333,7 @@ table_selftest :: proc() -> (bad: int) {
 	// 1. field ranges cover the raw fields exactly (quotes included).
 	{
 		line := `a,"b,c",d`
-		r := csv_field_ranges(line, ',')
+		r := csv_field_spans(line, ',')
 		want := []string{"a", `"b,c"`, "d"}
 		ok := len(r) == len(want)
 		if ok {for f, i in want {if line[r[i].s:r[i].e] != f {ok = false;break}}}
@@ -4901,12 +5376,86 @@ table_selftest :: proc() -> (bad: int) {
 			{"a,b,c", 2, `he said "hi"`, `a,b,"he said ""hi"""`},
 		}
 		for c in cases {
-			r := csv_field_ranges(c.line, ',')
+			r := csv_field_spans(c.line, ',')
 			ser := csv_serialize(c.new_val, ',')
 			got := fmt.tprintf("%s%s%s", c.line[:r[c.col].s], ser, c.line[r[c.col].e:])
 			ok := got == c.want_line
 			fmt.printfln("  splice %-12q [%d]=%-10q -> %-16q %s", c.line, c.col, c.new_val, got, "OK" if ok else fmt.tprintf("FAIL want %q", c.want_line))
 			if !ok {bad += 1}
+		}
+	}
+	// 4. force_quote: a field that was quoted is written back quoted, even when the
+	//    new value would not need it -- what table_edit_commit passes for a quoted
+	//    field, so a quote-all export keeps its style.
+	{
+		got := csv_serialize("plain", ',', force_quote = true)
+		ok := got == `"plain"`
+		fmt.printfln("  serial %-14q force -> %-16q %s", "plain", got, "OK" if ok else `FAIL want "\"plain\""`)
+		if !ok {bad += 1}
+		got2 := csv_serialize(`a"b`, ',', force_quote = true)
+		ok2 := got2 == `"a""b"`
+		fmt.printfln("  serial %-14q force -> %-16q %s", `a"b`, got2, "OK" if ok2 else "FAIL")
+		if !ok2 {bad += 1}
+	}
+	// 5. ONE GRAMMAR (2026-12-09 audit T-01), against the FIXTURE. Each of the
+	//    three views -- csv_fields (the draw, widths, header), csv_field_into (sort,
+	//    filter) and the editor's csv_field_spans -- is compared with the values
+	//    written down here, malformed lines above all: those are where two
+	//    hand-written parsers disagreed and a click-away deleted the rest of the
+	//    row. It used to compare the three with EACH OTHER, which cannot fail now
+	//    that all three are one iterator (review of this batch): a grammar change
+	//    moved them together and the check stayed green. And splicing a field's own
+	//    value back into its span, serialized the way the commit serializes it,
+	//    leaves every OTHER field's value unchanged.
+	{
+		Want :: struct {
+			line: string,
+			vals: []string,
+		}
+		corpus := []Want {
+			{`5" pipe,steel,3`, {`5" pipe`, "steel", "3"}},
+			{`a, "x,y",c`, {"a", ` "x`, `y"`, "c"}},
+			{`a,"b"x,c`, {"a", "bx", "c"}}, // trailing bytes after the close are SHOWN
+			{`a,"unterminated`, {"a", "unterminated"}},
+			{`"q1","q2","q3"`, {"q1", "q2", "q3"}},
+			{`a,b,`, {"a", "b", ""}},
+			{`a,"b",c`, {"a", "b", "c"}},
+			{`"he said ""hi""",x`, {`he said "hi"`, "x"}},
+			{``, {""}},
+			{`,`, {"", ""}},
+			{`"a,b"c",d`, {`a,bc"`, "d"}},
+		}
+		for w in corpus {
+			line := w.line
+			vals := csv_fields(line, ',')
+			spans := csv_field_spans(line, ',')
+			ok := len(vals) == len(w.vals) && len(spans) == len(w.vals)
+			key: [256]u8
+			for i in 0 ..< len(w.vals) {
+				if !ok {break}
+				if vals[i] != w.vals[i] {ok = false;break}
+				if base.csv_field_value(line, spans[i]) != w.vals[i] {ok = false;break}
+				if csv_field_into(line, ',', i, key[:]) != w.vals[i] {ok = false;break}
+			}
+			if csv_field_into(line, ',', len(w.vals), key[:]) != "" {ok = false}
+			fmt.printfln("  views  %-22q %v %s", line, w.vals, "OK" if ok else fmt.tprintf("FAIL a view disagrees with the fixture (fields %v, %d spans)", vals, len(spans)))
+			if !ok {bad += 1;continue}
+			for i in 0 ..< len(spans) {
+				f := spans[i]
+				if f.open {continue} // never editable: table_field_at refuses it
+				ser := csv_serialize(vals[i], ',', force_quote = f.quoted)
+				spliced := fmt.tprintf("%s%s%s", line[:f.s], ser, line[f.e:])
+				after := csv_fields(spliced, ',')
+				same := len(after) == len(vals)
+				for j in 0 ..< len(vals) {
+					if !same {break}
+					if j != i && after[j] != vals[j] {same = false}
+				}
+				if !same || after[i] != vals[i] {
+					fmt.printfln("  FAIL splice %q [%d] -> %q changed another field (%v -> %v)", line, i, spliced, vals, after)
+					bad += 1
+				}
+			}
 		}
 	}
 	return
