@@ -117,6 +117,9 @@ when NEWTPAD_TESTS {
 		{"lockprobe", "measurement -- the lock matrix; on today's code the mapping row refuses by design"},
 		{"stamplockprobe", "measurement -- how often the change poll fails a rename-over; no pass/fail"},
 		{"mdperftest", "perf gate with its own measured DEBUG_MULT headroom and exit"},
+		// Tools: they take a file argument and print or write for a human.
+		{"mdcontdump", "tool -- prints a file's placed preview blocks; no assertion"},
+		{"mdcontshot", "tool -- renders a file's preview to a BMP for a side-by-side; no assertion"},
 		// Modes that end the process by other means, or have no assertion at all.
 		{"crashtest", "triggers a real fault on purpose; the fault IS the result"},
 		{"celltest", "prints a cell/byte round trip that it never asserts on -- OWED a real check, not exempt on merit"},
@@ -9847,7 +9850,7 @@ when NEWTPAD_TESTS {
 	mc_dump_run :: proc() -> int {
 		if len(os.args) < 3 {
 			fmt.println("usage: newtpad mdcontdump <file.md>")
-			return 1
+			return 0 // a tool run bare (the sweep) is not a failure
 		}
 		data, err := os.read_entire_file_from_path(os.args[2], context.allocator)
 		if err != nil {
@@ -9873,7 +9876,7 @@ when NEWTPAD_TESTS {
 	mc_shot_run :: proc() -> int {
 		if len(os.args) < 4 {
 			fmt.println("usage: newtpad mdcontshot <file.md> <out.bmp> [light]")
-			return 1
+			return 0 // a tool run bare (the sweep) is not a failure
 		}
 		data, err := os.read_entire_file_from_path(os.args[2], context.allocator)
 		if err != nil {
