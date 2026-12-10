@@ -2536,6 +2536,9 @@ Document :: struct {
 	// The filter view's own caret and selection (Filter_Sel). Never doc.cursor:
 	// the document caret stays hidden and unmoved while the list owns the view.
 	fsel:         Filter_Sel,
+	// Where Ctrl+L goes back to after a jump out of the filter view (find.odin,
+	// Filter_Return). Shifted by edits in pt_edit_replace.
+	filter_return: Filter_Return,
 }
 
 // Incremental find/replace state (see find.odin).
@@ -3625,6 +3628,7 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 		doc.idx.edit_floor = min(doc.idx.edit_floor, at)
 	}
 	bookmarks_shift_replace(doc, at, n, text) // before the mutation: it reads byte_at(at-1)
+	filter_return_shift(doc, at, n, text) // the filter view's saved place (find.odin)
 	if n > 0 {base.pt_delete(&doc.pt, at, n)}
 	if len(text) > 0 {base.pt_insert(&doc.pt, at, text)}
 }

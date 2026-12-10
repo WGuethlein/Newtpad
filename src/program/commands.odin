@@ -1895,13 +1895,19 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// Arm the filter and open find. With no query yet there is nothing to
 		// filter, so the view stays whole until matches arrive — which is what
 		// makes this filter-as-you-type rather than a blank screen.
-		find_open(doc, false)
-		doc.filter = true
-		doc.filter_top = 0
-		// Suppress the jump-to-nearest-match. Opening the filter deliberately
-		// means "show me all of them", so the list starts at the top rather than
-		// scrolled to wherever the caret happened to be.
-		doc.find.jumped = true
+		//
+		// The filter is set FIRST, through find_set_filter (the one path in), and
+		// the search starts with the jump-to-nearest-match already spent. Opening
+		// the filter means "show me all of them", so the list starts at the top
+		// -- or, after an Enter jump, at the place it was left (filter_return).
+		// 09-10: this used to run find_open first and set `jumped` after it, by
+		// when a file small enough to search in-line had already moved the caret.
+		find_set_filter(doc, true, restore = false)
+		find_open(doc, false, no_jump = true)
+		// The restore waits for find_open's run, which re-publishes the rows (and
+		// bumps filter_gen -- the revision check is what keeps the selection): it
+		// resolves now, or from find_merge once the worker gets there.
+		filter_return_apply(doc)
 	case .Goto_Line:
 		// Go-to-line lives in the palette as its ':' mode. Routing it through a
 		// real command makes it findable by name and bindable; the palette closes

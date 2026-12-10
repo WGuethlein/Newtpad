@@ -3865,6 +3865,140 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
 	}
 
+	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back (spec §5) ---
+
+	// `n` lines, every third one matching "x"; `pad` widens each line so a big
+	// fixture crosses SEARCH_SYNC_MAX.
+	@(private = "file")
+	fr_src :: proc(n: int, pad := 0) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< n {
+			fmt.sbprintf(&sb, "row %d %s ", i, "x hit" if i % 3 == 0 else "filler")
+			for _ in 0 ..< pad {strings.write_byte(&sb, '.')}
+			strings.write_byte(&sb, '\n')
+		}
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	fr_top_line :: proc(d: ^Document) -> int {
+		r, _ := filter_row_at(d, d.filter_top)
+		return r.line_start
+	}
+
+	// Put the filter at row `top` with a selection over rows [a, b], list focused.
+	@(private = "file")
+	fr_place :: proc(d: ^Document, top, a, b: int) -> (lo, hi: int) {
+		d.filter_top = top
+		ra, _ := filter_row_at(d, a)
+		rb, _ := filter_row_at(d, b)
+		filter_sel_set(d, ra.line_start + 2, false)
+		filter_sel_set(d, rb.line_start + 4, true)
+		d.fsel.focus = true
+		return ra.line_start + 2, rb.line_start + 4
+	}
+
+	@(private = "file")
+	filter_return_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+
+		fmt.println("-- no edit: Enter, then Ctrl+L, is the same place and the same selection --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			lo, hi := fr_place(d, 10, 12, 14)
+			top := fr_top_line(d)
+			fk_key(&k, &t, .Enter)
+			li_chk(&bad, !d.filter && d.cursor == hi && d.anchor == hi, fmt.tprintf("Enter jumps to the caret's line in the full document (filter %v, caret %d, want %d)", d.filter, d.cursor, hi))
+			fk_key(&k, &t, .L, ctrl = true)
+			s0, s1, live := filter_sel_range(d)
+			li_chk(&bad, d.filter && d.filter_top == 10 && fr_top_line(d) == top, fmt.tprintf("Ctrl+L comes back at the same top row (%d, want 10)", d.filter_top))
+			li_chk(&bad, live && s0 == lo && s1 == hi && d.fsel.focus, fmt.tprintf("...with the same selection, list focused ([%d, %d) live %v focus %v; want [%d, %d))", s0, s1, live, d.fsel.focus, lo, hi))
+			li_chk(&bad, !d.filter_return.valid, "...and the saved place is spent")
+			// Ctrl+L again from here is the ordinary toggle, not a second restore.
+			fk_key(&k, &t, .L, ctrl = true)
+			fk_key(&k, &t, .L, ctrl = true)
+			li_chk(&bad, d.filter && d.filter_top == 0, fmt.tprintf("a plain Ctrl+L, Ctrl+L with no jump starts at the top, as before (%d)", d.filter_top))
+		}
+
+		fmt.println("-- an edit above: the place moves with it, the selection is dropped --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			fr_place(d, 10, 12, 14)
+			top := fr_top_line(d)
+			fk_key(&k, &t, .Enter)
+			ins := "an inserted line\n"
+			doc_replace_range(d, 0, 0, transmute([]u8)ins)
+			li_chk(&bad, d.filter_return.top_line == top + len(ins), fmt.tprintf("filter_return_shift moved the saved top line with the edit (%d, want %d)", d.filter_return.top_line, top + len(ins)))
+			fk_key(&k, &t, .L, ctrl = true)
+			find_wait(d)
+			_, _, live := filter_sel_range(d)
+			li_chk(&bad, d.filter && fr_top_line(d) == top + len(ins) && d.filter_top == 10, fmt.tprintf("Ctrl+L restores the shifted top line (row %d, line %d, want %d)", d.filter_top, fr_top_line(d), top + len(ins)))
+			li_chk(&bad, !live && !d.filter_return.valid, "...and drops the selection, because the edit re-ran the search")
+		}
+
+		fmt.println("-- a different query starts at the top --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			fr_place(d, 10, 12, 14)
+			fk_key(&k, &t, .Enter)
+			find_input_rune(d, ' ')
+			find_wait(d)
+			fk_key(&k, &t, .L, ctrl = true)
+			find_wait(d)
+			li_chk(&bad, d.filter && d.filter_top == 0 && !filter_sel_live(d) && !d.filter_return.valid, fmt.tprintf("Ctrl+L after the query changed is today's fresh start (top %d, sel %v)", d.filter_top, filter_sel_live(d)))
+		}
+
+		fmt.println("-- Esc to close, Ctrl+L through .Filter_Open, on a file over SEARCH_SYNC_MAX --")
+		{
+			src := fr_src(6000, 60)
+			k: Fk_Doc
+			fk_open(&k, src, "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			li_chk(&bad, len(src) > SEARCH_SYNC_MAX, fmt.tprintf("fixture: %d bytes, over SEARCH_SYNC_MAX (%d) so the worker publishes", len(src), SEARCH_SYNC_MAX))
+			n := filter_row_count(d)
+			lo, hi := fr_place(d, n - 40, n - 30, n - 28)
+			top := fr_top_line(d)
+			fk_key(&k, &t, .Enter)
+			// Out of the find bar the loop's way: Esc until find is closed.
+			for i := 0; i < 3 && d.find.active; i += 1 {fk_key(&k, &t, .Escape)}
+			li_chk(&bad, !d.find.active && d.filter_return.valid, fmt.tprintf("Esc closed find and kept the saved place (active %v)", d.find.active))
+			r := fk_key(&k, &t, .L, ctrl = true)
+			li_chk(&bad, r.cmd == .Filter_Open, fmt.tprintf("Ctrl+L with find closed is .Filter_Open (%v)", r.cmd))
+			li_chk(&bad, d.filter_return.pending && !intrinsics.atomic_load(&d.search.done), "the restore is PENDING while the worker has not reached the top line")
+			find_wait(d)
+			s0, s1, live := filter_sel_range(d)
+			li_chk(&bad, d.filter && fr_top_line(d) == top && d.filter_top == n - 40, fmt.tprintf("once published, the top row is restored (row %d, want %d)", d.filter_top, n - 40))
+			li_chk(&bad, live && s0 == lo && s1 == hi, fmt.tprintf("...and so is the selection: no edit, same revision ([%d, %d) live %v)", s0, s1, live))
+		}
+
+		fmt.println("-- 09-10: .Filter_Open never moves the caret --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			for i := 0; i < 3 && d.find.active; i += 1 {fk_key(&k, &t, .Escape)}
+			// A caret on a "filler" line, between two matches.
+			at := strings.index(fr_src(300), "row 151 filler") + 3
+			d.cursor, d.anchor = at, at
+			fk_key(&k, &t, .L, ctrl = true)
+			li_chk(&bad, d.filter && d.cursor == at && d.anchor == at, fmt.tprintf("Ctrl+L with a retained query on a small file leaves the caret where it was (%d/%d, want %d)", d.cursor, d.anchor, at))
+			li_chk(&bad, d.filter_top == 0, "...and the list starts at the top")
+		}
+		mode_done("filterreturntest", bad)
+	}
+
 	// --- `newtpad filtercopytest` -- Ctrl+C in the filter view (spec §4) ---
 
 	// The listed lines of `src` (containing "x"), each with its own terminator,
@@ -45983,6 +46117,13 @@ when NEWTPAD_TESTS {
 		// filter view: the bytes, the terminators, the limits.
 		if os.args[1] == "filtercopytest" {
 			filter_copy_test_run()
+			return true
+		}
+
+		// `newtpad filterreturntest` -- one-argument, sweepable. Enter jumps out
+		// of the filter view; Ctrl+L comes back to the same place.
+		if os.args[1] == "filterreturntest" {
+			filter_return_test_run()
 			return true
 		}
 
