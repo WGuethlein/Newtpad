@@ -1020,8 +1020,11 @@ main :: proc() {
 		if doc.table && doc.kind == .Text && window.mouse_pressed && !plat.key_ctrl_down() &&
 		   f32(window.mouse_y) >= CONTENT_TOP + TOP_INSET && f32(window.mouse_y) < f32(window.height) - doc_bottom_bar_h(doc) {
 			if doc.table_editing {table_edit_commit(doc)}
-			if ok, r, col, fs, fe, val := table_cell_at(doc, f32(window.mouse_x), f32(window.mouse_y), px, char_w, trows, f32(window.width)); ok {
+			why: Table_Cell_Refusal
+			if ok, r, col, fs, fe, val := table_cell_at(doc, f32(window.mouse_x), f32(window.mouse_y), px, char_w, trows, f32(window.width), &why); ok {
 				table_edit_start(doc, r, col, fs, fe, val)
+			} else if why != .None {
+				app_note(&app, table_cell_refusal_note(why))
 			}
 			// don't consume: let the read-only block below swallow it uniformly
 		}

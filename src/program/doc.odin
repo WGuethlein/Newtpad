@@ -2026,6 +2026,10 @@ Document :: struct {
 	table_edit_col:    int,
 	table_edit_buf:    [dynamic]u8,
 	table_edit_caret:  int, // byte offset within table_edit_buf
+	// The value table_edit_buf was opened with. table_edit_commit compares the two
+	// and writes nothing when they match: a click and a click-away is a read, not
+	// an edit (2026-12-09 audit T-02).
+	table_edit_orig:   [dynamic]u8,
 	// The byte offset of the LINE table_edit_row named when the edit began. The
 	// two coordinates above are in different spaces -- table_edit_row is a
 	// VISIBLE row index and table_edit_s/e are ABSOLUTE byte offsets -- so a
@@ -2499,6 +2503,7 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.table_align)
 	delete(doc.table_user_w)
 	delete(doc.table_edit_buf)
+	delete(doc.table_edit_orig)
 	delete(doc.table_edit_snap)
 	table_sort_free(doc)
 	// The filter owns a clone per distinct value, three arrays and a map, and none

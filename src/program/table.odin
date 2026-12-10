@@ -3660,39 +3660,19 @@ table_choose_delim :: proc(doc: ^Document) -> u8 {
 	return '\t' if tabs > commas else ','
 }
 
-// Split one line into fields on `delim`, honouring "..." quoting ("" is a literal
-// quote). Unquoted fields alias `line`; quoted ones are rebuilt. Temp-allocated.
+// Split one line into fields on `delim`: the VALUES, through base.csv_next_field,
+// the one grammar (src/base/csv.odin carries it and why there is only one).
+// Unquoted fields alias `line`; quoted ones are rebuilt. Temp-allocated.
+//
+// A thin view, deliberately. This, csv_field_into and csv_field_spans used to be
+// three hand-written walks of two different grammars, and the cell editor took
+// its value from one and its byte range from another -- 2026-12-09 audit T-01,
+// where a click and a click-away on `5" pipe,steel,3` deleted `steel,3`.
 csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator) -> []string {
 	out := make([dynamic]string, 0, 8, allocator)
-	i, n := 0, len(line)
-	for {
-		if i < n && line[i] == '"' {
-			i += 1
-			sb := strings.builder_make(allocator)
-			for i < n {
-				if line[i] == '"' {
-					if i + 1 < n && line[i + 1] == '"' {
-						strings.write_byte(&sb, '"')
-						i += 2
-					} else {
-						i += 1
-						break
-					}
-				} else {
-					strings.write_byte(&sb, line[i])
-					i += 1
-				}
-			}
-			append(&out, strings.to_string(sb))
-			for i < n && line[i] != delim {i += 1} // ignore anything after the close quote
-		} else {
-			s := i
-			for i < n && line[i] != delim {i += 1}
-			append(&out, line[s:i])
-		}
-		if i >= n {break}
-		i += 1 // skip the delimiter
-		if i >= n {append(&out, "");break} // a trailing delimiter means a final empty field
+	pos := 0
+	for f in base.csv_next_field(line, delim, &pos) {
+		append(&out, base.csv_field_value(line, f, allocator))
 	}
 	return out[:]
 }
@@ -3706,7 +3686,8 @@ csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator)
 // click would leave well over a hundred megabytes of arena behind, permanently,
 // since the temp allocator keeps its high-water mark. This walks the same grammar
 // (quotes, "" escapes, a trailing delimiter meaning a final empty field) and writes
-// one field.
+// one field -- through the same iterator, so it cannot come to read a different
+// field than the draw shows.
 //
 // An absent field -- fewer fields on the line than `n` -- is EMPTY, matching what
 // csv_fields' consumers see when they index past the end. For a sort key that is
@@ -3717,37 +3698,11 @@ csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator)
 // a smaller one is not an option.
 @(private = "file")
 csv_field_into :: proc(line: string, delim: u8, n: int, out: []u8) -> string {
-	i, ln := 0, len(line)
-	for f := 0; ; f += 1 {
-		want := f == n
-		w := 0
-		if i < ln && line[i] == '"' {
-			i += 1
-			for i < ln {
-				if line[i] == '"' {
-					if i + 1 < ln && line[i + 1] == '"' {
-						if want && w < len(out) {out[w] = '"';w += 1}
-						i += 2
-						continue
-					}
-					i += 1
-					break
-				}
-				if want && w < len(out) {out[w] = line[i];w += 1}
-				i += 1
-			}
-			for i < ln && line[i] != delim {i += 1} // ignore anything after the close quote
-		} else {
-			s := i
-			for i < ln && line[i] != delim {i += 1}
-			if want {
-				w = min(i - s, len(out))
-				copy(out[:w], line[s:s + w])
-			}
-		}
-		if want {return string(out[:w])}
-		if i >= ln {return ""} // no such field on this line
-		i += 1 // skip the delimiter
+	pos := 0
+	for k := 0; ; k += 1 {
+		f, ok := base.csv_next_field(line, delim, &pos)
+		if !ok {return ""} // no such field on this line
+		if k == n {return base.csv_field_value_into(line, f, out)}
 	}
 }
 
@@ -4440,50 +4395,27 @@ table_chevron :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, r: Table_Rect, co
 
 // --- in-cell editing -------------------------------------------------------
 
-@(private = "file")
-Field_Range :: struct {
-	s, e: int, // raw byte span [s,e) of the field within its line (between delimiters)
-}
-
 // Raw byte spans of each field in `line` (quotes included), so an edit can
-// replace exactly one field's source text.
+// replace exactly one field's source text. The third view over
+// base.csv_next_field, beside csv_fields and csv_field_into -- the span and the
+// value of a field come out of ONE walk, which is the whole of the T-01 fix.
 @(private = "file")
-csv_field_ranges :: proc(line: string, delim: u8, allocator := context.temp_allocator) -> []Field_Range {
-	out := make([dynamic]Field_Range, 0, 8, allocator)
-	i, n, s := 0, len(line), 0
-	in_q := false
-	for i < n {
-		c := line[i]
-		if in_q {
-			if c == '"' {
-				if i + 1 < n && line[i + 1] == '"' {i += 2;continue}
-				in_q = false
-			}
-			i += 1
-		} else {
-			switch c {
-			case '"':
-				in_q = true
-				i += 1
-			case delim:
-				append(&out, Field_Range{s, i})
-				s = i + 1
-				i += 1
-			case:
-				i += 1
-			}
-		}
-	}
-	append(&out, Field_Range{s, n})
+csv_field_spans :: proc(line: string, delim: u8, allocator := context.temp_allocator) -> []base.Csv_Field {
+	out := make([dynamic]base.Csv_Field, 0, 8, allocator)
+	pos := 0
+	for f in base.csv_next_field(line, delim, &pos) {append(&out, f)}
 	return out[:]
 }
 
 // Serialize a cell value back to CSV: quote (and "" -escape) only if it contains
-// the delimiter, a quote, or a newline.
+// the delimiter, a quote, or a newline -- or when `force_quote`, which the commit
+// passes for a field that WAS quoted, so a quote-all export keeps its style on
+// the cells that are edited (T-02: an edit used to strip the quotes).
 @(private = "file")
-csv_serialize :: proc(value: string, delim: u8, allocator := context.temp_allocator) -> string {
-	needs := false
+csv_serialize :: proc(value: string, delim: u8, force_quote := false, allocator := context.temp_allocator) -> string {
+	needs := force_quote
 	for i in 0 ..< len(value) {
+		if needs {break}
 		if value[i] == delim || value[i] == '"' || value[i] == '\n' || value[i] == '\r' {needs = true;break}
 	}
 	if !needs {return value}
@@ -4497,29 +4429,92 @@ csv_serialize :: proc(value: string, delim: u8, allocator := context.temp_alloca
 	return strings.to_string(sb)
 }
 
+// Why a cell that exists on screen will not open for editing. `.None` covers
+// both "it opened" and "there is no cell there" (a press on the gutter, past the
+// last field, below the last row) -- those are silent, like any click on nothing.
+// The other two are refusals the user has to be TOLD about, because the cell is
+// right there and pressing it doing nothing reads as a broken grid.
+Table_Cell_Refusal :: enum u8 {
+	None,
+	// The field opens a quote that does not close on this physical line: the
+	// record continues on the next one, which the grid does not model. Editing it
+	// used to rewrite the field without its opening quote (T-02), turning one
+	// multi-line record into two malformed ones for every real CSV parser.
+	Open_Field,
+	// The line is longer than RENDER_LINE_CAP, so every read of it here is a
+	// prefix. Shape A (development-loop §4): the field straddling the cap would be
+	// edited as though the line ended there, and the commit would leave the old
+	// tail glued on after the new value (T-13).
+	Line_Too_Long,
+}
+
+// What the click path shows for a refusal. One place, so the wording and the
+// enum cannot drift; "" for .None.
+table_cell_refusal_note :: proc(why: Table_Cell_Refusal) -> string {
+	switch why {
+	case .None:
+	case .Open_Field:
+		return "[THIS CELL CONTINUES ON THE NEXT LINE - edit it in the text view]"
+	case .Line_Too_Long:
+		return fmt.tprintf("[THIS ROW IS LONGER THAN %d BYTES - edit it in the text view]", RENDER_LINE_CAP)
+	}
+	return ""
+}
+
+// Did pt_line_end_cap stop at the CAP rather than at a newline or the end of the
+// buffer? Its return value alone cannot say: `p + cap` is also where a line of
+// exactly `cap` bytes ends. So the byte AT the stop is read -- a '\n' there means
+// the line really ended, anything else means it was cut.
+@(private = "file")
+table_line_capped :: proc(doc: ^Document, p, end: int) -> bool {
+	if end - p < RENDER_LINE_CAP || end >= doc.pt.length {return false}
+	b: [1]u8
+	if base.pt_read(&doc.pt, end, b[:]) != 1 {return true} // unreadable: fail closed
+	return b[0] != '\n'
+}
+
 // The field at (visible data row r, column col): its source byte range and its
 // unquoted value. The tail both hit-tests share, so a click and a Tab step
 // resolve one line through one walk. `p` comes from table_row_start, never from
 // a walk of this proc's own.
+//
+// The range and the value come out of ONE base.csv_next_field call -- the same
+// grammar the draw splits the row with -- so the bytes a commit replaces are the
+// bytes of the cell that was drawn, by construction (T-01).
 @(private = "file")
-table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, val: string) {
+table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, val: string, why: Table_Cell_Refusal) {
 	p, pok := table_row_start(doc, r)
-	if !pok {return}
+	if !pok || col < 0 {return}
 	delim := doc.table_delim if doc.table_delim != 0 else ','
 	end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
+	// Refused before the walk: on a capped line every span is measured against a
+	// prefix, and the one crossing the cap is wrong in a way no check below can see.
+	//
+	// BOTH ENDS, because the cap cuts a long line into several visible rows
+	// (table_row_next steps onto a synthetic break, not past it). The head row is
+	// caught by its end; every CONTINUATION row begins mid-line, and its last
+	// segment ends on a real newline, so only its START gives it away -- a field
+	// parsed from there begins wherever the cap happened to fall.
+	if table_line_capped(doc, p, end) || (p > 0 && table_byte_at(doc, p - 1) != '\n') {
+		why = .Line_Too_Long
+		return
+	}
 	buf := make([]u8, end - p, context.temp_allocator)
 	got := base.pt_read(&doc.pt, p, buf)
 	ln := got
 	if ln > 0 && buf[ln - 1] == '\r' {ln -= 1}
 	line := string(buf[:ln])
-	ranges := csv_field_ranges(line, delim)
-	if col >= len(ranges) {return} // past the last field on the row
-	fs = p + ranges[col].s
-	fe = p + ranges[col].e
-	fields := csv_fields(line, delim)
-	val = strings.clone(fields[col] if col < len(fields) else "", context.temp_allocator)
-	ok = true
-	return
+	pos := 0
+	for k := 0; ; k += 1 {
+		f, fok := base.csv_next_field(line, delim, &pos)
+		if !fok {return} // past the last field on the row
+		if k < col {continue}
+		if f.open {why = .Open_Field;return}
+		fs, fe = p + f.s, p + f.e
+		val = strings.clone(base.csv_field_value(line, f), context.temp_allocator)
+		ok = true
+		return
+	}
 }
 
 // The cell under a client-space point, and its source byte range + unquoted
@@ -4531,7 +4526,12 @@ table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, v
 // A press on the sticky header returns ok=false (table_row_at_y refuses it), so
 // the header is inert for now rather than editing the first data row's cell.
 // §10 gives that click to sort, which is group C.
-table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width: f32) -> (ok: bool, r, col, fs, fe: int, val: string) {
+//
+// `why`, when given, receives the reason a cell that IS under the point would not
+// open -- see Table_Cell_Refusal. An out-parameter rather than a seventh result so
+// the thirty-odd test call sites that only want the cell keep reading as they do.
+table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width: f32, why: ^Table_Cell_Refusal = nil) -> (ok: bool, r, col, fs, fe: int, val: string) {
+	if why != nil {why^ = .None}
 	if len(doc.table_widths) == 0 {return}
 	rr, rok := table_row_at_y(px, my)
 	if !rok || rr >= rows {return}
@@ -4547,15 +4547,20 @@ table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width:
 		if mx >= c.x && mx < c.x + c.w {col = c.c;break}
 	}
 	if col < 0 {return}
-	ok, fs, fe, val = table_field_at(doc, r, col)
+	w: Table_Cell_Refusal
+	ok, fs, fe, val, w = table_field_at(doc, r, col)
+	if why != nil {why^ = w}
 	return
 }
 
 // A cell by (visible row, column) rather than by point — for Tab stepping to
 // the next cell. Returns the same source range + value as table_cell_at.
-table_cell_at_index :: proc(doc: ^Document, r, col, rows: int) -> (ok: bool, rr, cc, fs, fe: int, val: string) {
+table_cell_at_index :: proc(doc: ^Document, r, col, rows: int, why: ^Table_Cell_Refusal = nil) -> (ok: bool, rr, cc, fs, fe: int, val: string) {
+	if why != nil {why^ = .None}
 	if r < 0 || r >= rows || col < 0 || col >= doc.table_cols {return}
-	ok, fs, fe, val = table_field_at(doc, r, col)
+	w: Table_Cell_Refusal
+	ok, fs, fe, val, w = table_field_at(doc, r, col)
+	if why != nil {why^ = w}
 	if ok {rr, cc = r, col}
 	return
 }
@@ -4594,6 +4599,10 @@ table_edit_start :: proc(doc: ^Document, r, col, fs, fe: int, val: string) {
 	clear(&doc.table_edit_buf)
 	append(&doc.table_edit_buf, ..transmute([]u8)val)
 	doc.table_edit_caret = len(doc.table_edit_buf)
+	// The value as it was opened, so a commit with nothing typed can be told apart
+	// from a real edit -- see the no-op return at the top of table_edit_commit.
+	clear(&doc.table_edit_orig)
+	append(&doc.table_edit_orig, ..transmute([]u8)val)
 }
 
 // Is the open cell edit still ON the cell it was started on?
@@ -4761,6 +4770,14 @@ table_edit_end :: proc(doc: ^Document) {doc.table_edit_caret = len(doc.table_edi
 table_edit_commit :: proc(doc: ^Document, resort := true) {
 	if !doc.table_editing {return}
 	doc.table_editing = false
+	// NOTHING TYPED, NOTHING WRITTEN (2026-12-09 audit T-02). A plain click opens an
+	// edit and the next click anywhere commits it, so READING a grid by clicking
+	// cells came through here once per cell -- and every one of those commits
+	// re-serialized the field, pushed an undo step, bumped the revision and marked
+	// the tab modified. On a quote-all export it rewrote `"b"` as `b`, so merely
+	// looking at a file changed it on save. Before everything below, so an untouched
+	// cell costs no undo entry, no modified flag, no revision and not one byte.
+	if string(doc.table_edit_buf[:]) == string(doc.table_edit_orig[:]) {return}
 	// GUARD THE WRITE, NOT THE ROUTES TO IT. If the bytes under [s,e) are no
 	// longer the bytes the edit was started on, this splice would land the user's
 	// typed value on somebody else's field, and there is no offset to redirect it
@@ -4793,8 +4810,17 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	// only the calls that actually splice may drop the user's selection.
 	if block_active(doc) {block_clear(doc)}
 	delim := doc.table_delim if doc.table_delim != 0 else ','
-	ser := csv_serialize(string(doc.table_edit_buf[:]), delim)
 	at, n := doc.table_edit_s, doc.table_edit_e - doc.table_edit_s
+	// A field that WAS quoted stays quoted. Read from the span itself rather than
+	// carried from table_edit_start: table_edit_line_intact above has just proved
+	// these are the bytes the field was parsed from, and a quoted field's raw span
+	// begins with its quote by the grammar's own definition (base.Csv_Field.quoted).
+	quoted := false
+	if n > 0 {
+		q: [1]u8
+		quoted = base.pt_read(&doc.pt, at, q[:]) == 1 && q[0] == '"'
+	}
+	ser := csv_serialize(string(doc.table_edit_buf[:]), delim, force_quote = quoted)
 	doc_replace_range(doc, at, n, transmute([]u8)ser)
 	clear(&doc.table_widths) // re-fit columns next frame
 
@@ -4858,7 +4884,7 @@ table_selftest :: proc() -> (bad: int) {
 	// 1. field ranges cover the raw fields exactly (quotes included).
 	{
 		line := `a,"b,c",d`
-		r := csv_field_ranges(line, ',')
+		r := csv_field_spans(line, ',')
 		want := []string{"a", `"b,c"`, "d"}
 		ok := len(r) == len(want)
 		if ok {for f, i in want {if line[r[i].s:r[i].e] != f {ok = false;break}}}
@@ -4901,12 +4927,78 @@ table_selftest :: proc() -> (bad: int) {
 			{"a,b,c", 2, `he said "hi"`, `a,b,"he said ""hi"""`},
 		}
 		for c in cases {
-			r := csv_field_ranges(c.line, ',')
+			r := csv_field_spans(c.line, ',')
 			ser := csv_serialize(c.new_val, ',')
 			got := fmt.tprintf("%s%s%s", c.line[:r[c.col].s], ser, c.line[r[c.col].e:])
 			ok := got == c.want_line
 			fmt.printfln("  splice %-12q [%d]=%-10q -> %-16q %s", c.line, c.col, c.new_val, got, "OK" if ok else fmt.tprintf("FAIL want %q", c.want_line))
 			if !ok {bad += 1}
+		}
+	}
+	// 4. force_quote: a field that was quoted is written back quoted, even when the
+	//    new value would not need it -- what table_edit_commit passes for a quoted
+	//    field, so a quote-all export keeps its style.
+	{
+		got := csv_serialize("plain", ',', force_quote = true)
+		ok := got == `"plain"`
+		fmt.printfln("  serial %-14q force -> %-16q %s", "plain", got, "OK" if ok else `FAIL want "\"plain\""`)
+		if !ok {bad += 1}
+		got2 := csv_serialize(`a"b`, ',', force_quote = true)
+		ok2 := got2 == `"a""b"`
+		fmt.printfln("  serial %-14q force -> %-16q %s", `a"b`, got2, "OK" if ok2 else "FAIL")
+		if !ok2 {bad += 1}
+	}
+	// 5. ONE GRAMMAR (2026-12-09 audit T-01). The three views -- csv_fields (the
+	//    draw, widths, header), csv_field_into (sort, filter) and csv_field_spans
+	//    (the editor's byte range) -- agree on field count and value for every
+	//    line, malformed ones above all: those are where two hand-written parsers
+	//    disagreed and a click-away deleted the rest of the row. And splicing a
+	//    field's own value back into its span, serialized the way the commit
+	//    serializes it, leaves every OTHER field's value unchanged.
+	{
+		corpus := []string {
+			`5" pipe,steel,3`,
+			`a, "x,y",c`,
+			`a,"b"x,c`,
+			`a,"unterminated`,
+			`"q1","q2","q3"`,
+			`a,b,`,
+			`a,"b",c`,
+			`"he said ""hi""",x`,
+			``,
+			`,`,
+			`"a,b"c",d`,
+		}
+		for line in corpus {
+			vals := csv_fields(line, ',')
+			spans := csv_field_spans(line, ',')
+			ok := len(vals) == len(spans)
+			key: [256]u8
+			for i in 0 ..< len(spans) {
+				if !ok {break}
+				v := base.csv_field_value(line, spans[i])
+				if v != vals[i] {ok = false;break}
+				if csv_field_into(line, ',', i, key[:]) != vals[i] {ok = false;break}
+			}
+			if csv_field_into(line, ',', len(vals), key[:]) != "" {ok = false}
+			fmt.printfln("  views  %-22q %d values / %d spans %s", line, len(vals), len(spans), "OK" if ok else "FAIL the three views disagree")
+			if !ok {bad += 1;continue}
+			for i in 0 ..< len(spans) {
+				f := spans[i]
+				if f.open {continue} // never editable: table_field_at refuses it
+				ser := csv_serialize(vals[i], ',', force_quote = f.quoted)
+				spliced := fmt.tprintf("%s%s%s", line[:f.s], ser, line[f.e:])
+				after := csv_fields(spliced, ',')
+				same := len(after) == len(vals)
+				for j in 0 ..< len(vals) {
+					if !same {break}
+					if j != i && after[j] != vals[j] {same = false}
+				}
+				if !same || after[i] != vals[i] {
+					fmt.printfln("  FAIL splice %q [%d] -> %q changed another field (%v -> %v)", line, i, spliced, vals, after)
+					bad += 1
+				}
+			}
 		}
 	}
 	return
