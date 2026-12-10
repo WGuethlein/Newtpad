@@ -318,3 +318,26 @@ mapped pages stop counting).
 tighter than this machine's run-to-run spread on the same build (test1024 wheel p99
 0.68-3.86 ms warm). Judge T8 on medians of three runs, as here, and re-run a
 failing family before reading it as a regression.
+
+## Index cost of the stride hashes (2026-12-10, block-read spec T6)
+
+The same three fixtures, method and machine as the baseline above, with the T6 build (`build.bat
+release tests` of `feat/block-read-pin` before the rebase): the index worker of a mapped document
+now hashes every 64 KB stride (`base.stride_hash`) as it scans. Load before each run 1.7-11.6 %,
+never waited. Raw outputs in `bench/bigfileperf/2026-12-10-hash/`.
+
+| index build, median (ms) | baseline | with hashes | change |
+|---|---|---|---|
+| log4608 warm | 4009.9 | 3987.4 | -0.6 % |
+| log4608 cold | 5600.0 | 5906.6 | +5.5 % |
+| oneline1024 warm | 856.9 | 905.7 | +5.7 % |
+| oneline1024 cold | 1169.8 | 1351.4 | +15.5 % |
+| test1024 warm | 861.9 | 876.4 | +1.7 % |
+| test1024 cold | 1478.8 | 1505.4 | +1.8 % |
+
+The one row over budget was re-measured **interleaved** (before, after, before, after... three
+pairs, cold): before 1276.8 / 1277.3 / 1281.5 ms, with hashes 1309.6 / 1323.5 / 1428.5 ms -- a
+median cost of **+3.6 %**. The 1169.8 ms baseline median came from a different hour of the same
+disk; cold reads are what moved, not the hashing (a CPU cost, about 15-50 ms per GB whether warm or
+cold). **Accepted: hashing stays in the index scan, no hash-on-demand.** Every other metric is
+within the run-to-run spread of the baseline (search and save unchanged; scroll unchanged).
