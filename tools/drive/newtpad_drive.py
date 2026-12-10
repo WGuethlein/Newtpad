@@ -134,19 +134,25 @@ def _check_exe(exe):
 def _open_pipe(ns, timeout):
     path = "\\\\.\\pipe\\" + PIPE_PREFIX + ns
     deadline = time.monotonic() + timeout
+    busy = False
     while True:
         try:
             return open(path, "r+b", buffering=0)
         except FileNotFoundError:
-            pass
+            busy = False
         except OSError as e:
             # Between two clients the server is re-arming ConnectNamedPipe for a few
             # microseconds to a frame: PIPE_BUSY (231), NO_DATA (232, "being
             # closed"), or EINVAL from the CRT for the same states. Retry those.
-            last = e
             if getattr(e, "winerror", None) not in (231, 232, 2, 535, None) and e.errno != 22:
                 raise
+            busy = getattr(e, "winerror", None) == 231 or e.errno == 22
         if time.monotonic() > deadline:
+            if busy:
+                # The pipe exists but another client holds its one instance. The
+                # driver drops a client that sends no complete line within 5 s, so
+                # this persisting past the timeout means a client is mid-command.
+                raise DriveError("pipe busy: %s exists but another client held it for %.0f s" % (path, timeout))
             raise DriveError("no driver on %s (is it running? `start` first)" % path)
         time.sleep(0.02)
 
@@ -482,6 +488,14 @@ def _with_shot(rep, out):
 
 # --- CLI ---------------------------------------------------------------------------
 
+def dialog_entry(s):
+    """`kind=answer` (confirm_discard=discard) or, for open_file/save_file, `kind=path`."""
+    kind, _, val = s.partition("=")
+    if kind in ("open_file", "save_file") and val not in ("cancel", "ok", ""):
+        return {"kind": kind, "path": os.path.abspath(val)}
+    return {"kind": kind, "answer": val}
+
+
 def _quad(s):
     v = [int(x) for x in s.split(",")]
     if len(v) != 4:
@@ -539,6 +553,21 @@ def main(argv=None):
     p.add_argument("--zoom", type=int, default=1, choices=[1, 2, 3, 4])
     p.add_argument("--scale", type=float, default=1.0, choices=[1.0, 0.5])
 
+    p = sub.add_parser("clipboard", help="the instance's VIRTUAL clipboard (the real one is never touched)")
+    p.add_argument("op", choices=["get", "set"])
+    p.add_argument("text", nargs="?", default="")
+
+    p = sub.add_parser("dialog", help="queue answers for the next modal dialogs")
+    p.add_argument("entries", nargs="*", help="kind=answer or kind=path, e.g. confirm_discard=discard save_file=C:\\x.txt")
+    p.add_argument("--clear", action="store_true")
+
+    p = sub.add_parser("clock", help="advance the virtual clock (autosave, notices, caret)")
+    p.add_argument("advance_ms", type=int)
+
+    p = sub.add_parser("wait", help="frames N | ms N (virtual clock moves too) | idle")
+    p.add_argument("form", choices=["frames", "ms", "idle"])
+    p.add_argument("n", nargs="?", type=int, default=None, help="N, or the idle timeout in ms (default 5000)")
+
     sub.add_parser("kill-all", help="terminate every driven newtpad.exe under the scratch root")
     sub.add_parser("list", help="driven processes still running")
 
@@ -568,6 +597,17 @@ def main(argv=None):
             r = send(a.ns, "state", **kw)
         elif a.cmd == "shot":
             r = shot(a.ns, a.out, a.region, a.zoom, a.scale)
+        elif a.cmd == "clipboard":
+            r = send(a.ns, "clipboard", op=a.op, **({"text": a.text} if a.op == "set" else {}))
+        elif a.cmd == "dialog":
+            r = send(a.ns, "dialog", clear=a.clear, queue=[dialog_entry(e) for e in a.entries])
+        elif a.cmd == "clock":
+            r = send(a.ns, "clock", advance_ms=a.advance_ms)
+        elif a.cmd == "wait":
+            if a.form == "idle":
+                r = send(a.ns, "wait", until="idle", timeout_ms=a.n or 5000)
+            else:
+                r = send(a.ns, "wait", **{a.form: a.n if a.n is not None else 1})
         elif a.cmd == "kill-all":
             r = kill_all()
         elif a.cmd == "list":

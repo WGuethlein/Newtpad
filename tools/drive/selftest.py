@@ -1,15 +1,18 @@
 """Self-test for Newtpad's live driver: the T2 and T3 checks of
-docs/superpowers/specs/2026-12-09-live-driver-design.md, run against real
-driven processes. Standard library only.
+docs/superpowers/specs/2026-12-09-live-driver-design.md, the side-channel checks
+(clipboard, dialogs, shell, network, the second launch) and the clock / wait /
+stalled-client checks, run against real driven processes. Standard library only.
 
-    python tools/drive/selftest.py                      # every check, debug build
-    python tools/drive/selftest.py --only t2            # one group: t2, refuse, t3
+    python tools/drive/selftest.py                      # every check, debug build, ALL HIDDEN
+    python tools/drive/selftest.py --only t2            # one group: t2 refuse t3 sinks clock stall second
+    python tools/drive/selftest.py --visible            # + the hidden-vs-visible comparison
     python tools/drive/selftest.py --release-exe build\\newtpad.exe   # + the exit-3 arm
 
-Prints `ok`/`FAIL` per check and exits non-zero on any failure. Every instance it
-starts is hidden (except the one hidden-vs-visible comparison, which shows a window
-at the right-hand monitor without activating it), and every one is stopped or
-killed before it returns, pass or fail.
+Prints `ok`/`FAIL` per check and exits non-zero on any failure. By default every
+instance it starts is hidden: nothing appears on screen. `--visible` adds the one
+check that needs a shown window (hidden and visible frames are pixel-identical); it
+shows a window at the right-hand monitor (2560,32) WITHOUT activating it. Every
+instance is stopped or killed before the run returns, pass or fail.
 """
 
 import argparse
@@ -130,7 +133,7 @@ def _diff_rows(w, h, a, b):
     return None if first is None else (first, last)
 
 
-def t3(exe):
+def t3(exe, visible=False):
     print("-- T3: screenshots of the true frame --")
     ns = "selftest-t3-%d" % os.getpid()
     # 1100 wide: NOT a multiple of 64 px, so a staging RowPitch is padded and a
@@ -190,16 +193,21 @@ def t3(exe):
         check((pw, ph) == (550, 300), "scale 0.5 is a 550x300 PNG -- got %dx%d" % (pw, ph))
 
         # The same document, shown: at the right-hand monitor, never activated.
-        vis_ns = ns + "-vis"
-        hv = nd.start(vis_ns, hidden=False, fresh=True, exe=exe, size="1100,600")
-        check(hv["window"]["visible"] is True and (hv["window"]["x"], hv["window"]["y"]) == (2560, 32), "a visible instance is at (2560,32)")
-        nd.send(vis_ns, "type", text="abX")
-        rv = nd.send(vis_ns, "screenshot")
-        check("warning" not in rv, "the visible instance never took the foreground (no warning)")
-        _, _, v = nd.read_raw(rv["raw"])
-        check(v == c, "hidden and visible frames are pixel-identical")
-        nd.stop(vis_ns)
-        vis_ns = None
+        # OPT-IN (--visible): this is the only check in the file that puts a window
+        # on screen.
+        if visible:
+            vis_ns = ns + "-vis"
+            hv = nd.start(vis_ns, hidden=False, fresh=True, exe=exe, size="1100,600")
+            check(hv["window"]["visible"] is True and (hv["window"]["x"], hv["window"]["y"]) == (2560, 32), "a visible instance is at (2560,32)")
+            nd.send(vis_ns, "type", text="abX")
+            rv = nd.send(vis_ns, "screenshot")
+            check("warning" not in rv, "the visible instance never took the foreground (no warning)")
+            _, _, v = nd.read_raw(rv["raw"])
+            check(v == c, "hidden and visible frames are pixel-identical")
+            nd.stop(vis_ns)
+            vis_ns = None
+        else:
+            print("  (skipped: hidden-vs-visible comparison -- pass --visible to show a window at 2560,32)")
         nd.stop(ns)
     finally:
         for n in (ns, vis_ns):
@@ -211,6 +219,248 @@ def t3(exe):
 
 def _is_under_session(path, session):
     return nd._is_under(path, os.path.join(session, "drive", "shots"))
+
+
+# --- side channels: clipboard, dialogs, shell, network ---------------------------------
+
+class Events:
+    """Every reply carries the side-channel events since the previous reply;
+    collect them across a script."""
+
+    def __init__(self, ns):
+        self.ns = ns
+        self.all = {}
+        self.tripped = 0
+
+    def send(self, cmd, **kw):
+        rep = nd.send(self.ns, cmd, **kw)
+        for k, v in (rep.get("events") or {}).items():
+            self.all.setdefault(k, []).extend(v)
+        self.tripped = rep.get("tripped", self.tripped)
+        return rep
+
+    def take(self, k):
+        v = self.all.get(k, [])
+        self.all[k] = []
+        return v
+
+
+def _seq():
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+
+def sinks(exe):
+    print("-- side channels: virtual clipboard, dialog oracle, shell and network stubs --")
+    ns = "selftest-sinks-%d" % os.getpid()
+    hello = nd.start(ns, hidden=True, fresh=True, exe=exe)
+    pid = hello["pid"]
+    E = Events(ns)
+    try:
+        # Clipboard. The real clipboard's change counter must not move across a
+        # driven Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V -- that cannot pass while the real
+        # clipboard is touched (each write bumps it).
+        seq0 = _seq()
+        E.send("type", text="abc")
+        for ch in ("ctrl+a", "ctrl+c", "ctrl+x", "ctrl+v", "ctrl+v"):
+            E.send("key", chord=ch)
+        seq1 = _seq()
+        check(seq0 == seq1, "GetClipboardSequenceNumber unchanged across driven Ctrl+A/C/X/V (%d -> %d)" % (seq0, seq1))
+        st = E.send("state", sections=["doc"])
+        check(st["doc"]["bytes"] == 6, "Ctrl+X then Ctrl+V twice pasted 'abc' twice from the virtual clipboard (bytes %d)" % st["doc"]["bytes"])
+        rep = E.send("clipboard", op="get")
+        check(rep.get("text") == "abc" and rep.get("has_text") is True, "clipboard get returns the virtual text -- got %r" % rep.get("text"))
+        E.send("clipboard", op="set", text="XYZ")
+        E.send("key", chord="ctrl+v")
+        st = E.send("state", sections=["doc"])
+        check(st["doc"]["bytes"] == 9, "clipboard set, then Ctrl+V pastes it (bytes %d)" % st["doc"]["bytes"])
+        cl = E.take("clipboard")
+        check(any(e["op"] == "set" for e in cl) and any(e["op"] == "get" for e in cl), "events.clipboard records sets and gets (%d events)" % len(cl))
+        check(_seq() == seq0, "...and the real clipboard still has not changed")
+
+        # Dialogs. Ctrl+W on a dirty tab with nothing queued: answered at once with
+        # Cancel. A modal here would block the loop and this reply would time out.
+        t0 = time.monotonic()
+        rep = E.send("key", chord="ctrl+w")
+        dt = time.monotonic() - t0
+        dl = E.take("dialogs")
+        check(rep.get("ok") and dt < 5.0, "Ctrl+W on a dirty tab with nothing queued replies promptly (%.2f s)" % dt)
+        check(len(dl) == 1 and dl[0]["kind"] == "confirm_discard" and dl[0]["answered"] == "default-cancel", "events.dialogs[0] = confirm_discard, answered default-cancel -- got %r" % dl)
+        st = E.send("state", sections=["tabs"])
+        check(len(st["tabs"]) == 1, "...and the tab is still open")
+
+        tdir = os.path.join(nd._inst_dir(ns), "files")
+        os.makedirs(tdir, exist_ok=True)
+        saved = os.path.join(tdir, "saved-as.txt")
+        if os.path.exists(saved):
+            os.remove(saved)
+        rep = E.send("dialog", queue=[{"kind": "save_file", "path": saved}])
+        check(rep.get("pending") == 1, "dialog queue: one answer pending")
+        E.send("key", chord="ctrl+shift+s")
+        dl = E.take("dialogs")
+        check(os.path.isfile(saved) and len(dl) == 1 and dl[0]["answered"] == "queued", "Ctrl+Shift+S with save_file queued saves to that path (exists %s, %r)" % (os.path.isfile(saved), dl))
+        E.send("type", text="!")
+        E.send("dialog", queue=[{"kind": "confirm_discard", "answer": "discard"}])
+        E.send("key", chord="ctrl+w")
+        st = E.send("state", sections=["tabs", "doc"])
+        dl = E.take("dialogs")
+        check(len(dl) == 1 and dl[0]["answer"] == "discard" and st["doc"]["bytes"] == 0, "a queued discard closes the dirty tab (a fresh scratch takes its place) -- %r" % dl)
+
+        rep = E.send("key", chord="ctrl+o")
+        dl = E.take("dialogs")
+        check(rep.get("ok") and len(dl) == 1 and dl[0]["kind"] == "open_file" and dl[0]["answered"] == "default-cancel", "Ctrl+O with nothing queued: open_file, default-cancel -- %r" % dl)
+        E.send("dialog", queue=[{"kind": "open_file", "path": saved}])
+        E.send("key", chord="ctrl+o")
+        st = E.send("state", sections=["tabs"])
+        check(any(nd._is_under(t["path"], saved) for t in st["tabs"] if t["path"]), "Ctrl+O with open_file queued opens that file")
+
+        # Shell and network, through the real command palette.
+        def palette(name):
+            E.send("key", chord="ctrl+p")
+            E.send("type", text=">" + name, burst=True)  # '>' is the palette's Commands mode
+            st = E.send("state", sections=["overlay"])
+            check(st["overlay"]["palette"]["mode"] == "Commands" and st["overlay"]["palette"]["results"] >= 1, "palette '>%s' lists the command (%r)" % (name, st["overlay"]["palette"]))
+            E.send("key", chord="enter")
+
+        palette("open logs folder")
+        sh = E.take("shell")
+        check(len(sh) == 1 and sh[0]["op"] == "open_folder" and sh[0]["target"].lower().endswith("logs"), "Open Logs Folder: events.shell records open_folder, no Explorer -- %r" % sh)
+        palette("check for updates")
+        rep = E.send("wait", until="idle", timeout_ms=10000)
+        check(rep.get("ok"), "wait idle after the update check -- %r" % rep.get("error"))
+        st = E.send("state", sections=["notice"])
+        nw = E.take("network")
+        check(len(nw) == 1 and nw[0]["op"] == "http_get" and nw[0]["result"] == "canned-no-update", "Check for Updates: events.network records http_get, canned -- %r" % nw)
+        check("latest version" in st["notice"]["text"], "...and the canned answer reads as up to date (%r)" % st["notice"]["text"])
+        check(E.tripped == 0 and not E.take("tripwire"), "no tripwire hit: every real side-channel call was gated (tripped %d)" % E.tripped)
+        nd.stop(ns)
+    finally:
+        if nd._pid_alive(pid):
+            nd._terminate(pid)
+
+
+# --- the virtual clock, wait, autosave ---------------------------------------------------
+
+def clock(exe):
+    print("-- clock advance / wait frames|ms|idle, and autosave under the virtual clock --")
+    ns = "selftest-clock-%d" % os.getpid()
+    hello = nd.start(ns, hidden=True, fresh=True, exe=exe)
+    pid = hello["pid"]
+    sess = os.path.join(hello["session_dir"], "session.txt")
+    try:
+        r0 = nd.send(ns, "wait", frames=3)
+        r1 = nd.send(ns, "wait", frames=5)
+        check(r0["ok"] and r1["frame"] - r0["frame"] >= 5, "wait frames 5 runs at least 5 frames (%d -> %d)" % (r0["frame"], r1["frame"]))
+        v0 = r1["vclock_ms"]
+        t0 = time.monotonic()
+        r2 = nd.send(ns, "wait", ms=300)
+        dt = time.monotonic() - t0
+        check(r2["ok"] and r2["vclock_ms"] == v0 + 300 and dt >= 0.3, "wait ms 300: real time passes (%.2f s) and the virtual clock moves by exactly 300 (%d -> %d)" % (dt, v0, r2["vclock_ms"]))
+
+        before = os.path.getmtime(sess) if os.path.exists(sess) else None
+        nd.send(ns, "type", text="autosave me")
+        time.sleep(2.5)  # REAL time past the 2 s debounce: must not save, the clock is virtual
+        nd.send(ns, "wait", frames=2)
+        mid = os.path.getmtime(sess) if os.path.exists(sess) else None
+        check(mid == before, "2.5 s of real time does not autosave: the debounce reads the virtual clock")
+        rc = nd.send(ns, "clock", advance_ms=2100)
+        after = os.path.getmtime(sess) if os.path.exists(sess) else None
+        check(rc["ok"] and rc["vclock_ms"] == r2["vclock_ms"] + 2100, "clock advance 2100 moves the virtual clock (%d)" % rc["vclock_ms"])
+        text = ""
+        if after is not None:
+            with open(sess, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        check(after is not None and after != before, "...and the autosave fires in the frame that sees it (session.txt written)")
+        rep = nd.send(ns, "wait", until="idle", timeout_ms=5000)
+        check(rep["ok"], "wait idle succeeds on a quiet instance -- %r" % rep.get("error"))
+        rep = nd.send(ns, "wait", frames=1, ms=5)
+        check(not rep["ok"] and rep["error"]["code"] == "bad_args", "wait with two forms is bad_args")
+        nd.stop(ns)
+    finally:
+        if nd._pid_alive(pid):
+            nd._terminate(pid)
+
+
+# --- a client that connects and never sends --------------------------------------------
+
+def stall(exe):
+    print("-- a stalled client is dropped after ~5 s; the next client gets through --")
+    ns = "selftest-stall-%d" % os.getpid()
+    hello = nd.start(ns, hidden=True, fresh=True, exe=exe)
+    pid = hello["pid"]
+    squatter = None
+    try:
+        squatter = nd._open_pipe(ns, 5.0)  # connects, never writes
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        try:
+            rep = nd.send(ns, "hello")
+            err = None
+        except nd.DriveError as e:
+            rep, err = None, str(e)
+        dt = time.monotonic() - t0
+        check(rep is not None and rep.get("ok"), "the next client is answered once the squatter is dropped (%.1f s; error %r)" % (dt, err))
+        check(rep is not None and 3.5 <= dt <= 9.0, "...after roughly the 5 s stall limit, not the client's 10 s give-up (%.1f s)" % dt)
+        check(rep is not None and rep.get("stalled_clients") == 1, "hello counts the dropped client (stalled_clients %r)" % (rep or {}).get("stalled_clients"))
+        nd.stop(ns)
+    finally:
+        if squatter:
+            try:
+                squatter.close()
+            except OSError:
+                pass
+        if nd._pid_alive(pid):
+            nd._terminate(pid)
+
+
+def busy_message():
+    print("-- the client names a busy pipe as busy --")
+    # A pipe server of our own with one instance, held by a first client: the
+    # second must get "pipe busy", not "no driver".
+    k32 = ctypes.windll.kernel32
+    k32.CreateNamedPipeW.restype = wt.HANDLE
+    ns = "selftest-busy-%d" % os.getpid()
+    h = k32.CreateNamedPipeW("\\\\.\\pipe\\" + nd.PIPE_PREFIX + ns, 3, 0, 1, 4096, 4096, 0, None)
+    first = None
+    try:
+        first = open("\\\\.\\pipe\\" + nd.PIPE_PREFIX + ns, "r+b", buffering=0)
+        try:
+            nd._open_pipe(ns, 1.0)
+            msg = ""
+        except nd.DriveError as e:
+            msg = str(e)
+        check(msg.startswith("pipe busy"), "a held pipe is reported as 'pipe busy' -- got %r" % msg)
+    finally:
+        if first:
+            first.close()
+        k32.CloseHandle(h)
+
+
+# --- a second launch in the same namespace ----------------------------------------------
+
+def second(exe):
+    print("-- a second driven launch in a live namespace exits 2 and touches nothing --")
+    ns = "selftest-second-%d" % os.getpid()
+    hello = nd.start(ns, hidden=True, fresh=True, exe=exe)
+    pid = hello["pid"]
+    try:
+        st0 = nd.send(ns, "state", sections=["tabs"])
+        run_exe = hello["client"]["exe"]
+        env = dict(os.environ)
+        env["NEWTPAD_SESSION_DIR"] = os.path.join(nd._inst_dir(ns), "session2")
+        env.pop("NEWTPAD_DRIVE", None)
+        f = os.path.join(nd._inst_dir(ns), "files", "second.txt")
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, "w") as fh:
+            fh.write("x")
+        code, out = _run_copy(run_exe, ["drive", "--pipe", ns, "--hidden", "--idle-exit", "2", f], env)
+        check(code == 2 and "already has a driven instance" in out, "the second launch exits 2 with the reason (got %d: %s)" % (code, out.strip()[:160]))
+        st1 = nd.send(ns, "state", sections=["tabs", "window"])
+        check(len(st1["tabs"]) == len(st0["tabs"]), "the first instance gained no tab (%d -> %d)" % (len(st0["tabs"]), len(st1["tabs"])))
+        check(st1["window"]["visible"] is False, "...and is still hidden")
+        nd.stop(ns)
+    finally:
+        if nd._pid_alive(pid):
+            nd._terminate(pid)
 
 
 # --- refusals ------------------------------------------------------------------------
@@ -329,12 +579,13 @@ def release_arm(release_exe):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=nd.DEFAULT_EXE)
-    ap.add_argument("--only", default=None, help="t2, refuse, t3 or release")
+    ap.add_argument("--only", default=None, help="t2 refuse t3 sinks clock stall busy second release")
     ap.add_argument("--release-exe", default=None)
+    ap.add_argument("--visible", action="store_true", help="also run the one check that SHOWS a window (at 2560,32, never activated)")
     a = ap.parse_args()
-    groups = {"t2": lambda: t2(a.exe), "refuse": lambda: refuse(a.exe)}
-    if "t3" in globals():
-        groups["t3"] = lambda: globals()["t3"](a.exe)
+    groups = {"t2": lambda: t2(a.exe), "refuse": lambda: refuse(a.exe), "t3": lambda: t3(a.exe, a.visible),
+              "sinks": lambda: sinks(a.exe), "clock": lambda: clock(a.exe), "stall": lambda: stall(a.exe),
+              "busy": busy_message, "second": lambda: second(a.exe)}
     if a.release_exe:
         groups["release"] = lambda: release_arm(a.release_exe)
     for name, fn in groups.items():
