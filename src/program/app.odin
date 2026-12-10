@@ -271,6 +271,8 @@ app_activate :: proc(a: ^App, slot: int) {
 	// comes through here -- Ctrl+Tab, the strip, a file handed over by Explorer --
 	// so this is the one place that has to say it.
 	if a.active != slot && a.menu.ctx {menu_close(a)}
+	// ...and a file source's block cache (up to 8 MB) goes with the tab being left.
+	if prev := app_active(a); prev != nil && a.active != slot {doc_deactivate(prev)}
 	a.active = slot
 	// move slot to MRU front
 	for s, i in a.mru {

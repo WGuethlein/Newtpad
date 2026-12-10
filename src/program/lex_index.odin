@@ -208,7 +208,7 @@ lex_index_rebuild_wanted :: proc(doc: ^Document) -> bool {
 	if doc == nil || doc.kind != .Text {return false}
 	lexer, stateful, _, _ := doc_lexer(doc)
 	if !stateful || lexer == nil {return false}
-	if doc_is_file_backed(doc) || doc.pt.length >= plat.FILE_MMAP_THRESHOLD {return false}
+	if doc_is_file_backed(doc) || doc.pt.length >= plat.FILE_SOURCE_THRESHOLD {return false}
 	idx := &doc.lex_idx
 	return idx.th == nil || idx.built_for_revision != doc.revision || idx.lexer != lexer
 }

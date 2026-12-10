@@ -1,7 +1,9 @@
 // Layer: platform — read-only file access honoring the locked buffer decision:
-// copy small files into private memory (crash-immune), memory-map large ones
-// (instant open, ~0 private memory). Always share-everything so we never lock
-// the user's file (delete + rename verified to work while mapped; see bench/).
+// copy small files into private memory, and read large ones in blocks on demand
+// through a File_Source (file_source.odin) that holds no handle while idle. No
+// file is ever memory-mapped (block-read spec T8, HANDOFF §6ea): a mapping made
+// truncation and CREATE_ALWAYS rewrites by other programs fail with 1224 for as
+// long as the tab was open. Every open here is share-read|write|delete.
 package platform
 
 import "core:fmt"
@@ -25,7 +27,9 @@ DRIVE_RAMDISK :: 6
 REPLACEFILE_WRITE_THROUGH :: win.DWORD(0x1)
 REPLACEFILE_IGNORE_MERGE_ERRORS :: win.DWORD(0x2)
 
-FILE_MMAP_THRESHOLD :: 16 * 1024 * 1024 // copy below, mmap above
+// Copy below, a File_Source at or above (on a local fixed NTFS/ReFS volume; a
+// private copy everywhere else -- file_source_open decides).
+FILE_SOURCE_THRESHOLD :: 16 * 1024 * 1024
 
 // Mirrors program/test_modes.odin's NEWTPAD_TESTS -- same name, same default,
 // so one -define:NEWTPAD_TESTS=... on the odin build command line gates both
@@ -55,14 +59,14 @@ get_drive_type :: proc(letter: u8) -> u32 {
 //
 // This cache feeds ONLY path_is_local's link-safety judgment below, where a
 // stale answer costs at most one skipped (or one over-eager) decoration -- never
-// a data-safety decision. It is NOT used by the mmap-vs-copy choice in
-// file_open_readonly, which calls get_drive_type live instead: a drive letter
+// a data-safety decision. It is NOT used by the file-source-vs-copy choice in
+// file_source_open, which calls get_drive_type live instead: a drive letter
 // that was a local fixed volume when first asked and is later ejected and
 // `net use`'d to the same letter (or vice versa) must be seen immediately there,
-// because a stale "fixed" would both bypass the UI-thread stat guard AND mmap a
-// file over SMB -- which the CAUTION comment on the mapping path below forbids
-// outright. The trade this cache still makes, for the link guard alone, is that
-// such a re-mapping is not noticed there until restart.
+// because a stale "fixed" would put main-thread block reads on SMB, where one
+// miss can block for the redirector timeout. The trade this cache still makes,
+// for the link guard alone, is that such a re-mapping is not noticed there until
+// restart.
 //
 // 0 is DRIVE_UNKNOWN, which is also the zero value, so an unknown answer is simply
 // re-asked. It is folded into "not safe to treat as local" wherever it is read.
@@ -81,11 +85,11 @@ drive_type_cached :: proc(letter: u8) -> u32 {
 	return drive_type_cache[i]
 }
 
-// mmap only on a local fixed drive, using a LIVE volume-type call (see the
-// comment on drive_type_cache -- this must never read the cache). Drive-letter
+// A file source only on a local fixed drive, using a LIVE volume-type call (see
+// the comment on drive_type_cache -- this must never read the cache). Drive-letter
 // paths are checked by volume type; UNC / relative paths are treated as
-// non-fixed (copy, crash-safe).
-@(private = "file")
+// non-fixed (a private copy).
+@(private)
 drive_is_fixed_live :: proc(path: string) -> bool {
 	if len(path) >= 3 && path[1] == ':' {
 		return get_drive_type(path[0]) == DRIVE_FIXED
@@ -153,10 +157,7 @@ drive_type_is_local :: proc(kind: u32) -> bool {
 }
 
 File_View :: struct {
-	bytes:  []u8, // the file's bytes (mapped or copied); empty for a 0-byte file
-	hmap:   win.HANDLE,
-	view:   rawptr,
-	mapped: bool,
+	bytes:  []u8, // the file's bytes, a private copy; empty for a 0-byte file
 	// The file as it was BEFORE any byte of it was read (audit 06-03): taken
 	// through the same handle the read used, so it describes `bytes` and not
 	// whatever the file became a moment later. doc_open adopts it as the
@@ -177,80 +178,30 @@ when NEWTPAD_TESTS {
 @(private = "file")
 SNAPSHOT_TRIES :: 3
 
+// The whole file as a private copy, with the stamp that describes exactly those
+// bytes (06-03). Every file the document layer does not read through a
+// File_Source comes here: anything under FILE_SOURCE_THRESHOLD, and a large file
+// on a volume a file source refuses (network, removable, FAT, no file IDs) or in
+// an encoding that must be transcoded anyway. Nothing is ever mapped.
 file_open_readonly :: proc(path: string) -> (fv: File_View, ok: bool) {
 	// One share-everything handle for the stamp AND the read (audit 06-07: the
 	// copy path used core:os's open, whose share mode has no FILE_SHARE_DELETE,
 	// so a logger's rename or delete failed for the length of every read).
 	// wide_path makes the \\?\ decision here, so no registry opt-in is needed.
-	for _ in 0 ..< SNAPSHOT_TRIES {
-		// ok implies s0.ok, and on !ok there is no handle to close (file_reader_open
-		// closes one whose stamp failed). Every return below closes `r` itself.
-		r, s0, rok := file_reader_open(path)
-		if !rok {return}
-		n := int(s0.size)
-		if n == 0 {
-			file_reader_close(&r)
-			fv.stamp = s0
-			return fv, true // empty file: bytes = nil
-		}
-
-		// Copy (crash-immune) unless the file is large AND on a local fixed drive.
-		// mmap'd pages on a network/removable volume fault - and block the faulting
-		// thread for the SMB timeout - if the media drops; copying avoids that. Live
-		// call, deliberately not the link guard's cache above: this decision governs
-		// whether a fault can block the UI thread, so a stale answer here is a data-
-		// safety bug, not a missed optimisation.
-		if n < FILE_MMAP_THRESHOLD || !drive_is_fixed_live(path) {
-			data, st, sok := reader_snapshot(&r, context.allocator)
-			file_reader_close(&r)
-			if !sok {return}
-			fv.bytes = data
-			fv.stamp = st
-			return fv, true
-		}
-
-		// Large: memory-map, share everything, then close the file handle.
-		//
-		// CAUTION: a mapping is NOT free of consequences for other programs. While a
-		// user-mapped section is open, Windows fails truncation and CREATE_ALWAYS
-		// rewrites of that file with ERROR_USER_MAPPED_FILE (1224) regardless of the
-		// sharing mode requested here (06-platform's matrix). A service rotating a
-		// log therefore cannot roll it while we hold the mapping. The block-read
-		// spec (docs/superpowers/specs/2026-12-09-block-read-source-design.md) is
-		// the fix; until it lands, the document layer detaches to a private copy as
-		// soon as it detects the file changing (see doc_detach_mapping).
-		//
-		// S0 (above) is taken before the section exists, which is "before the read"
-		// for a mapping: the bytes are read lazily, later. The second stamp below
-		// is after it, and from then on the file cannot shrink (1224), so a file
-		// that is at least as large as S0 then really does back every byte of
-		// [0, n). One that shrank in between is retried.
-		when NEWTPAD_TESTS {if file_read_hook != nil {file_read_hook()}}
-		hmap := win.CreateFileMappingW(r.h, nil, win.PAGE_READONLY, 0, 0, nil)
-		if hmap == nil {
-			file_reader_close(&r)
-			return
-		}
-		s1 := file_reader_stamp(&r)
-		if !s1.ok || s1.size < s0.size || !file_stamp_same_file(s0, s1) {
-			win.CloseHandle(hmap)
-			file_reader_close(&r)
-			continue
-		}
-		view := win.MapViewOfFile(hmap, win.FILE_MAP_READ, 0, 0, 0)
-		file_reader_close(&r)
-		if view == nil {
-			win.CloseHandle(hmap)
-			return
-		}
-		fv.hmap = hmap
-		fv.view = view
-		fv.bytes = (cast([^]u8)view)[:n]
-		fv.mapped = true
+	// ok implies s0.ok, and on !ok there is no handle to close (file_reader_open
+	// closes one whose stamp failed).
+	r, s0, rok := file_reader_open(path)
+	if !rok {return}
+	defer file_reader_close(&r)
+	if s0.size == 0 {
 		fv.stamp = s0
-		return fv, true
+		return fv, true // empty file: bytes = nil
 	}
-	return
+	data, st, sok := reader_snapshot(&r, context.allocator)
+	if !sok {return}
+	fv.bytes = data
+	fv.stamp = st
+	return fv, true
 }
 
 // An opaque identity for "the file as we last saw it". The program layer never
@@ -1241,12 +1192,7 @@ path_is_directory :: proc(path: string) -> bool {
 }
 
 file_close :: proc(fv: ^File_View) {
-	if fv.mapped {
-		if fv.view != nil {win.UnmapViewOfFile(fv.view)}
-		if fv.hmap != nil {win.CloseHandle(fv.hmap)}
-	} else if fv.bytes != nil {
-		delete(fv.bytes)
-	}
+	if fv.bytes != nil {delete(fv.bytes)}
 	fv^ = {}
 }
 

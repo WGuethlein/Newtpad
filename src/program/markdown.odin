@@ -3734,7 +3734,7 @@ md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
 	if doc == nil || top_byte <= 0 {return true}
 	lexer, anchor, validate, own := md_fence_lexing(doc)
 	if own && lex_index_live(doc) && top_byte <= doc.lex_idx.total {return true}
-	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return false}
+	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return false}
 	_, cap_hit := lex_resync_state(doc, top_byte, LEX_RESYNC_WINDOW, lexer, anchor, validate)
 	return !cap_hit
 }

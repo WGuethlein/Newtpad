@@ -2858,8 +2858,8 @@ Line_Ckpt :: struct {
 // plus nl_delta (net newlines from edits). Published via atomics.
 Line_Index :: struct {
 	// The original the worker scans: doc.pt.src, by value. Private memory is
-	// scanned in place; a guarded mapping or a file source is copied through
-	// src_read in stream mode (index_worker).
+	// scanned in place; a file source is copied through src_read in stream mode
+	// (index_worker).
 	src:        base.Source,
 	line_count: int, // atomic
 	indexed:    int, // atomic (bytes scanned, for progress)
@@ -2868,14 +2868,16 @@ Line_Index :: struct {
 	cancel:     bool, // atomic
 	fault:      bool, // atomic: a read came back short (the original changed underneath)
 	th:         ^thread.Thread,
-	// Where the worker publishes one stride_hash per LINE_CKPT_STRIDE of `src`,
-	// in stride order (T6), or nil. Set only while `src` IS the original those
-	// hashes describe: doc_open points it at the witness, and every restart over
-	// a different source (detach, recover) clears it first.
-	hashes:     ^base.Stride_Hashes,
 	// The file source the worker reads, so it can register as a job (a sliced
-	// hold); nil for memory and mapped originals.
+	// hold) and, once the line count is published, hash every stride of it into
+	// the source (index_worker's second pass); nil for a memory original.
 	fsrc:       ^plat.File_Source,
+	// The hash pass (atomics). `hashing` is true from the worker's start until
+	// the pass has published every stride or stopped; `hashed` once every stride
+	// is published. doc_hashes_pending reads them: a growth waits for the pass
+	// rather than reloading a log whose hashes are still coming.
+	hashing:    bool,
+	hashed:     bool,
 
 	// Sparse offset->line checkpoints over `content`, for doc_line_no_at.
 	//
@@ -2902,8 +2904,7 @@ Line_Index :: struct {
 	//
 	// Still maintained exactly as before even when ckpt_doc is true and nothing
 	// reads it, because doc_index_start can throw the repaired array away and
-	// re-scan `content` at any time (doc_detach_mapping, doc_recover_from_fault,
-	// doc_set_line_ending). The moment it does, the surviving state has to be able
+	// re-scan `content` at any time (doc_set_line_ending). The moment it does, the surviving state has to be able
 	// to say where the document and the original diverge, and this is the only
 	// field that knows.
 	edit_floor: int,
@@ -3343,7 +3344,7 @@ Document :: struct {
 	// `doc^ = fresh`, like `revision`, so a reload cannot reset it to a value an
 	// old target still holds.
 	offset_epoch: u64,
-	recovered:  bool, // a mapped read faulted; buffer is now a private copy, not the file
+	recovered:  bool, // a clean file-source document could not be reloaded after its file changed: cached text with gaps
 	// External-change detection (watch.odin). `gen` distinguishes this document
 	// from a later one reusing the same tab slot, so a stat result that arrives
 	// after a close is discarded instead of applied to a stranger.
@@ -3353,27 +3354,23 @@ Document :: struct {
 	disk_gone:    bool, // it stopped existing
 	appended:     int, // bytes absorbed from the file's tail since it was opened
 	// Bytes of the file captured at open, for doc_absorb_append to verify a
-	// growth against when the buffer's own bytes cannot be the witness: a mapped
-	// original IS the file, so comparing it with the disk compares the file with
-	// itself (tail.odin, doc_verify_prefix). nil for every memory-backed document.
+	// growth against when the buffer's own bytes cannot be the witness: a file
+	// source reads the file itself, so comparing it with the disk compares the
+	// file with itself (tail.odin, doc_verify_prefix). nil for every
+	// memory-backed document.
 	vsnap:        ^Verify_Snap,
-	// The stride hashes of the original as the FIRST index scanned it (T6), the
-	// other half of that witness: doc_verify_prefix hashes the disk's strides and
-	// compares. For a mapped document they are this allocation, kept across
-	// doc_detach_mapping (whose private copy is taken AFTER the change); for a
-	// file source they are the source's own (plat.file_source_hashes), which its
-	// reads verify against too. nil for every memory-backed document, and once a
-	// save has put the buffer at the path (the file is no longer the original).
+	// The stride hashes of the original as first read (T6), the other half of
+	// that witness: doc_verify_prefix hashes the disk's strides and compares.
+	// The file source's own (plat.file_source_hashes), which its reads verify
+	// against too; the index worker's second pass fills them. nil for every
+	// memory-backed document, and once a save has put the buffer at the path
+	// (the file is no longer the original).
 	shash:        ^base.Stride_Hashes,
-	// The allocation behind a mapped document's shash, freed only in doc_close
-	// (after the index worker that publishes into it is joined) -- a save drops
-	// the witness, never the memory a running worker writes.
-	shash_mem:    ^base.Stride_Hashes,
 	// Growths verified so far: which share of the strides (and of the absorbed
 	// bytes) the next growth checks (tail.odin, the sweep).
 	verify_sweep: int,
-	// The original as a file source rather than a mapping (block-read spec T5-T7).
-	// Only under the test switch doc_source_threshold until T8; nil otherwise.
+	// The original as a file source (block-read spec T5-T8): every UTF-8 file of
+	// doc_source_threshold or more on a local NTFS/ReFS volume. nil otherwise.
 	fsrc:         ^plat.File_Source,
 	// The original changed on disk under unsaved edits before the pin finished
 	// (or with the pin unavailable): the source is frozen, uncached ranges read
@@ -3531,21 +3528,21 @@ doc_new :: proc() -> (doc: Document) {
 
 // Is this document's original read from the user's FILE rather than from
 // private memory? The one predicate for "large, and the bytes can change
-// underneath us": today a memory mapping (true even when a transcode made the
-// buffer private, exactly as every caller of the old `doc.fv.mapped` test
-// read it); after the block-read swap, a file source.
+// underneath us": a file source (block-read spec T8). A transcoded or copied
+// large file is private memory and answers no.
 doc_is_file_backed :: proc(doc: ^Document) -> bool {
-	return doc.fv.mapped || doc.fsrc != nil
+	return doc.fsrc != nil
 }
 
+// A UTF-8 file of at least this many bytes, on a volume plat.file_source_open
+// accepts, opens through a plat.File_Source: read in blocks on demand, no
+// mapping, no handle while idle (block-read spec T8, HANDOFF §6ea). A variable
+// rather than the constant so the tests can lower it, in the style of
+// reopen_transcode_max_bytes: srctest, pintest and extmutatetest run the file
+// source end to end on small fixtures.
+doc_source_threshold := plat.FILE_SOURCE_THRESHOLD
+
 when NEWTPAD_TESTS {
-	// THE TEST SWITCH for the file source (block-read spec T6/T7, before T8's
-	// swap): a UTF-8 file of at least this many bytes opens through
-	// plat.File_Source instead of a mapping. max(int) = never, which is every
-	// real document; srctest's document cases lower it, in the style of
-	// reopen_transcode_max_bytes, so the stride hashes and the pin run end to end
-	// on small fixtures while the product still maps.
-	doc_source_threshold := max(int)
 	// Makes doc_pin_poll never start a pin: the "pin unavailable" row, which
 	// must end in src_damaged and never serve a byte of the new file.
 	doc_pin_disabled: bool
@@ -3557,11 +3554,10 @@ when NEWTPAD_TESTS {
 // `force_enc` overrides what detect_encoding decided -- the Reopen As commands.
 // The sniff still runs, because a BOM is also how many bytes to skip.
 doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: Document, ok: bool) {
-	when NEWTPAD_TESTS {
-		if doc_source_threshold != max(int) {
-			if d, dok, took := doc_open_source(path, force_enc); took {return d, dok}
-		}
-	}
+	if d, dok, took := doc_open_source(path, force_enc); took {return d, dok}
+	// Everything else is a private copy: under the threshold, a volume the file
+	// source refuses (network, removable, FAT, no file IDs), or an encoding that
+	// is transcoded (which reads every byte into private memory anyway).
 	fv, fok := plat.file_open_readonly(path)
 	if !fok {
 		return
@@ -3569,31 +3565,9 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	doc.fv = fv
 	doc.path = strings.clone(path)
 	doc.path_owned = true
-
-	// Both the sniff and any transcode read the mapping directly, on the main
-	// thread, outside the SEH guard -- read_rec routes through safe_copy, these
-	// did not. A mapped file that is rotated, truncated, or (NTFS-compressed)
-	// fails to decompress mid-open raises EXCEPTION_IN_PAGE_ERROR, which is not a
-	// catchable Odin error: it took the whole process down and every other tab's
-	// unsaved work with it. So read through the guard before touching the bytes.
-	enc: base.Encoding
-	bom: int
-	// One BOM past the sniff, so the line-ending guess below sees as many content
-	// bytes from this guarded copy as it would from the original.
-	head: [base.SNIFF + 3]u8
-	head_n := 0
-	if doc_is_file_backed(&doc) {
-		head_n = min(len(fv.bytes), len(head))
-		if head_n > 0 && !base.safe_copy(head[:head_n], fv.bytes[:head_n]) {
-			doc.recovered = true // faulted pages came back zeroed; say so
-		}
-	}
-	// The encoding is judged over more than the head (05-04), through src_read:
-	// guarded over a mapping, whole over private memory.
-	{
-		sniff := base.src_from_bytes(fv.bytes, guarded = doc_is_file_backed(&doc))
-		enc, bom, _ = base.detect_encoding_src(&sniff)
-	}
+	// The encoding is judged over more than the head (05-04), through src_read.
+	sniff := base.src_from_bytes(fv.bytes)
+	enc, bom, _ := base.detect_encoding_src(&sniff)
 	if fe, has := force_enc.?; has {
 		// The BOM belonged to the encoding it announced. Under a different
 		// reading those bytes are content, so the skip goes with the detection
@@ -3604,58 +3578,16 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	}
 	doc.enc = enc
 	doc.had_bom = bom > 0
-
-	// UTF-8 hands back the same bytes without reading them, so the mapping can
-	// stay. Every other encoding transcodes, which reads every byte -- take a
-	// private guarded copy first and decode from that.
-	if doc_is_file_backed(&doc) && enc != .UTF8 {
-		priv := make([]u8, len(fv.bytes))
-		if !base.safe_copy(priv, fv.bytes) {
-			doc.recovered = true
-		}
-		doc.original, doc.owned_orig = base.decode_to_utf8(priv, enc, bom)
-		if !doc.owned_orig {
-			// Defensive: every non-UTF-8 path allocates, but if that ever changes,
-			// doc.original would alias priv and freeing it would be a dangling read.
-			doc.owned_orig = true
-		} else {
-			delete(priv)
-		}
-	} else {
-		doc.original, doc.owned_orig = base.decode_to_utf8(fv.bytes, enc, bom)
-	}
-	// The original aliases the mapping only when nothing transcoded it; then every
-	// read of it is a guarded one (through the SEH shim).
-	doc.pt = base.pt_init_src(base.src_from_bytes(doc.original, guarded = doc_is_file_backed(&doc) && !doc.owned_orig))
-
-	// The index scans the same source the table reads. A guarded one (content
-	// aliases the mapping: UTF-8, no transcode) is copied through the shim chunk
-	// by chunk; a transcoded or copied original is private memory and can't fault.
+	// UTF-8 hands back the same bytes (owned by fv, freed by file_close); every
+	// other encoding allocates its transcode.
+	doc.original, doc.owned_orig = base.decode_to_utf8(fv.bytes, enc, bom)
+	doc.pt = base.pt_init_src(base.src_from_bytes(doc.original))
 	doc.idx.src = doc.pt.src
 	doc.idx.total = doc.idx.src.len
 	// Nothing has been edited yet, so every document offset is an original offset.
 	// Set at construction rather than at doc_index_start: see that procedure.
 	doc.idx.edit_floor = max(int)
-	if doc.pt.src.guarded {
-		// The guarded copy, never the mapping (audit 06-09): this was the one
-		// unguarded read of a mapped original, one line after the guarded sniff
-		// of the same pages -- so a page the sniff had just seen fault was read
-		// again here with nothing to catch it, and the process died.
-		doc.eol = base.detect_line_ending(head[min(bom, head_n):head_n])
-		// The witness doc_absorb_append verifies a growth against. UTF-8 with no
-		// BOM only: absorb refuses everything else, and only then are document
-		// offsets file offsets. The stride hashes are the rest of that witness: the
-		// index worker fills them on its first scan of the mapping (T6).
-		if bom == 0 && enc == .UTF8 {
-			doc.vsnap = verify_snap_capture(&doc.pt.src)
-			doc.shash_mem = new(base.Stride_Hashes)
-			doc.shash_mem^ = base.stride_hashes_make(len(doc.original))
-			doc.shash = doc.shash_mem
-			doc.idx.hashes = doc.shash_mem
-		}
-	} else {
-		doc.eol = base.detect_line_ending(doc.original)
-	}
+	doc.eol = base.detect_line_ending(doc.original)
 	// The baseline for change detection is the stamp the read took BEFORE it read
 	// (audit 06-03), not a fresh stat now: a stat after the read can already count
 	// bytes a writer appended meanwhile, which this buffer does not have, and the
@@ -3665,53 +3597,60 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	return doc, true
 }
 
-when NEWTPAD_TESTS {
-	// doc_open through a file source (the test switch above). `took` is false when
-	// the file is below the threshold, cannot be opened as a source, or is not
-	// UTF-8 -- a transcode reads every byte into private memory anyway (spec T8),
-	// so those take the ordinary path. The sniff, the line ending and the verify
-	// witness all come from the source's own reads: there is no mapping to alias.
-	@(private = "file")
-	doc_open_source :: proc(path: string, force_enc: Maybe(base.Encoding)) -> (doc: Document, ok, took: bool) {
-		fs, st, fok := plat.file_source_open(path)
-		if !fok {return}
-		if st.size < i64(doc_source_threshold) {
-			plat.file_source_close(fs)
-			return
-		}
-		head: [base.SNIFF + 3]u8
-		n := plat.file_source_read(fs, 0, head[:], false)
-		// The sniff reads through the source (05-04: head, middle and tail).
-		sniff := plat.file_source_as_source(fs)
-		enc, bom, _ := base.detect_encoding_src(&sniff)
-		if fe, has := force_enc.?; has {
-			if fe != enc {bom = 0}
-			enc = fe
-		}
-		if enc != .UTF8 {
-			plat.file_source_close(fs)
-			return
-		}
-		took, ok = true, true
-		plat.file_source_set_skip(fs, bom)
-		doc.fsrc = fs
-		doc.path = strings.clone(path)
-		doc.path_owned = true
-		doc.enc = .UTF8
-		doc.had_bom = bom > 0
-		doc.pt = base.pt_init_src(plat.file_source_as_source(fs))
-		doc.idx.src = doc.pt.src
-		doc.idx.total = doc.idx.src.len
-		doc.idx.edit_floor = max(int)
-		doc.idx.fsrc = fs
-		doc.shash = plat.file_source_hashes(fs) // the source owns them
-		doc.idx.hashes = doc.shash
-		doc.eol = base.detect_line_ending(head[min(bom, n):n])
-		if bom == 0 {doc.vsnap = verify_snap_capture(&doc.pt.src)}
-		doc.disk_stamp = st
-		doc_type_resolve(&doc, .Open)
+// doc_open through a file source. `took` is false -- and the caller takes a
+// private copy -- when the file is below doc_source_threshold, when
+// plat.file_source_open refuses it (not a local fixed NTFS/ReFS volume, no file
+// ID), or when it is not UTF-8: a transcode reads every byte into private memory
+// anyway (spec T8). The sniff, the line ending and the verify witness all come
+// from the source's own reads; doc.original stays nil.
+//
+// The size is asked with the CHEAP stat first, so a small file is opened once
+// (by file_open_readonly), not twice: every data-access open can cost an AV scan
+// (§6dj measured 36-44 ms for the first one after another program wrote the
+// file). file_source_open then takes the real stamp through its handle.
+@(private = "file")
+doc_open_source :: proc(path: string, force_enc: Maybe(base.Encoding)) -> (doc: Document, ok, took: bool) {
+	if pre := plat.file_stamp(path); !pre.ok || pre.size < i64(doc_source_threshold) {return}
+	fs, st, fok := plat.file_source_open(path)
+	if !fok {return}
+	if st.size < i64(doc_source_threshold) {
+		plat.file_source_close(fs)
 		return
 	}
+	head: [base.SNIFF + 3]u8
+	n := plat.file_source_read(fs, 0, head[:], false)
+	// The sniff reads through the source (05-04: head, middle and tail).
+	sniff := plat.file_source_as_source(fs)
+	enc, bom, _ := base.detect_encoding_src(&sniff)
+	if fe, has := force_enc.?; has {
+		if fe != enc {bom = 0}
+		enc = fe
+	}
+	if enc != .UTF8 {
+		plat.file_source_close(fs)
+		return
+	}
+	took, ok = true, true
+	plat.file_source_set_skip(fs, bom)
+	doc.fsrc = fs
+	doc.path = strings.clone(path)
+	doc.path_owned = true
+	doc.enc = .UTF8
+	doc.had_bom = bom > 0
+	doc.pt = base.pt_init_src(plat.file_source_as_source(fs))
+	doc.idx.src = doc.pt.src
+	doc.idx.total = doc.idx.src.len
+	doc.idx.edit_floor = max(int)
+	doc.idx.fsrc = fs
+	doc.shash = plat.file_source_hashes(fs) // the source owns them
+	doc.eol = base.detect_line_ending(head[min(bom, n):n])
+	// The witness doc_absorb_append verifies a growth against: UTF-8 with no BOM
+	// only, since absorb refuses everything else (only then are document offsets
+	// file offsets).
+	if bom == 0 {doc.vsnap = verify_snap_capture(&doc.pt.src)}
+	doc.disk_stamp = st
+	doc_type_resolve(&doc, .Open)
+	return
 }
 
 // Build an in-memory document from `content` (internal UTF-8, ownership taken)
@@ -3769,6 +3708,10 @@ doc_index_start :: proc(doc: ^Document) {
 	intrinsics.atomic_store(&doc.idx.done, false)
 	intrinsics.atomic_store(&doc.idx.fault, false)
 	intrinsics.atomic_store(&doc.idx.cancel, false)
+	intrinsics.atomic_store(&doc.idx.hashed, false)
+	// Set here as well as by the worker, so a growth in the frames before the
+	// thread runs already waits for the pass instead of reloading.
+	intrinsics.atomic_store(&doc.idx.hashing, doc.idx.fsrc != nil)
 	// edit_floor is deliberately NOT reset here. A restart re-scans the same
 	// original bytes; it does not undo the edits that made the buffer differ from
 	// them. Resetting it would have made doc_set_line_ending -- which rewrites
@@ -3864,7 +3807,7 @@ doc_close :: proc(doc: ^Document) {
 	// otherwise leak a screenful of shaped glyphs per file.
 	md_layout_reset(doc)
 	verify_snap_free(&doc.vsnap)
-	doc_shash_free(doc)
+	doc.shash = nil // the source's own; file_source_close frees it
 	base.pt_destroy(&doc.pt)
 	if doc.owned_orig {
 		delete(doc.original)
@@ -3882,79 +3825,87 @@ doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: done")
 }
 
+// The index worker's reads: this many strides per backend call. A file source
+// pays an open check, a positioned read and a two-call stamp per call, so 64 KB
+// calls cost ~16x the syscalls of 1 MB ones over a multi-GB file; a whole number
+// of strides, so every checkpoint and every hash still falls on a read's grid.
+INDEX_READ_STRIDES :: 16
+
+when NEWTPAD_TESTS {
+	// Called before each read window of the hash pass (the stride it starts at):
+	// extmutatetest stalls the pass here to hold a document in "hashes not ready".
+	index_hash_hook: proc(k: int)
+}
+
 @(private = "file")
 index_worker :: proc(data: rawptr) {
 	idx := (^Line_Index)(data)
 	s := idx.src // by value: a slice, or a backend pointer and a length
 	total := s.len
-	// Private memory is scanned in place. Anything else -- a guarded mapping, a
-	// file source -- is COPIED chunk by chunk into this thread's own buffer with
-	// a stream read (never through the main thread's block cache), and a short
-	// copy is the backend saying the bytes are gone: stop, and let the main
-	// thread see idx.fault.
+	// Private memory is scanned in place. Anything else -- a file source -- is
+	// COPIED a window at a time into this thread's own buffer with a stream read
+	// (never through the main thread's block cache), and a short copy is the
+	// backend saying the bytes are gone: stop, and let the main thread see
+	// idx.fault.
 	direct := base.src_is_memory(&s) && !s.guarded
 	CHUNK :: LINE_CKPT_STRIDE
-	buf: [CHUNK]u8
+	WINDOW :: INDEX_READ_STRIDES * CHUNK
+	buf: []u8
+	if !direct {buf = make([]u8, WINDOW)}
+	defer delete(buf)
+	fs := idx.fsrc
+	if fs != nil {
+		plat.file_source_hold(fs)
+		intrinsics.atomic_store(&idx.hashing, true)
+	}
+	defer if fs != nil {
+		intrinsics.atomic_store(&idx.hashing, false)
+		plat.file_source_release(fs)
+	}
 	line, i, k := 0, 0, 0
-	// Stride hashes, published in stride order: chunk k IS stride k (CHUNK ==
-	// LINE_CKPT_STRIDE == SRC_BLOCK, asserted below). Only strides past what an
-	// earlier run over the same original already published are computed.
-	hs := idx.hashes
-	if idx.fsrc != nil {plat.file_source_hold(idx.fsrc)}
-	defer if idx.fsrc != nil {plat.file_source_release(idx.fsrc)}
 	for i < total {
 		if intrinsics.atomic_load(&idx.cancel) {return}
-		// Checkpoint the state at `i` BEFORE scanning the chunk that starts there:
-		// `line` is still the number of newlines strictly before `i`, which is what
-		// the entry means. Written first, counted second.
-		//
-		// The publish order is the whole correctness argument for the reader. The
-		// entry is a plain store into an array whose base pointer has not moved
-		// since before this thread existed; the count is a sequentially-consistent
-		// store that happens after it. A reader loads ckpt_n first and only ever
-		// touches entries below what it loaded, so it either does not see this
-		// entry at all or sees it complete -- there is no interleaving that shows
-		// half of one. Publishing the count first, or growing a [dynamic] here,
-		// both break that.
-		if k < len(idx.ckpts) {
-			idx.ckpts[k] = Line_Ckpt{offset = i, line_no = line}
-			intrinsics.atomic_store(&idx.ckpt_n, k + 1)
-			k += 1
-		}
-		end := min(i + CHUNK, total)
-		scan: []u8
+		wend := min(i + WINDOW, total)
+		window: []u8
 		if direct {
-			scan = s.bytes[i:end]
+			window = s.bytes[i:wend]
 		} else {
-			// A mapping is copied through the SEH guard, so a truncated or
-			// decompression-broken page stops the scan instead of crashing; a file
-			// source refuses once the file changed. Either way the main thread sees
+			// A file source refuses once the file changed; the main thread sees
 			// idx.fault and recovers.
-			if base.src_read(&s, i, buf[:end - i], stream = true) != end - i {
+			if base.src_read(&s, i, buf[:wend - i], stream = true) != wend - i {
 				intrinsics.atomic_store(&idx.fault, true)
 				return
 			}
-			scan = buf[:end - i]
+			window = buf[:wend - i]
 		}
-		if idx.fsrc != nil {
-			// A file source: every stride, against the first read anyone made of
-			// it (a block the main thread cached ahead of this scan, or the pin's
-			// copy) as well as the published hash -- a stride published by the pin
-			// after this read's own check ran is compared here, not skipped.
-			if !plat.file_source_note_hash(idx.fsrc, i / CHUNK, base.stride_hash(scan)) {
-				intrinsics.atomic_store(&idx.fault, true)
-				return
+		for j := 0; j < len(window); j += CHUNK {
+			at := i + j
+			// Checkpoint the state at `at` BEFORE scanning the stride that starts
+			// there: `line` is still the number of newlines strictly before `at`,
+			// which is what the entry means. Written first, counted second.
+			//
+			// The publish order is the whole correctness argument for the reader. The
+			// entry is a plain store into an array whose base pointer has not moved
+			// since before this thread existed; the count is a sequentially-consistent
+			// store that happens after it. A reader loads ckpt_n first and only ever
+			// touches entries below what it loaded, so it either does not see this
+			// entry at all or sees it complete -- there is no interleaving that shows
+			// half of one. Publishing the count first, or growing a [dynamic] here,
+			// both break that.
+			if k < len(idx.ckpts) {
+				idx.ckpts[k] = Line_Ckpt{offset = at, line_no = line}
+				intrinsics.atomic_store(&idx.ckpt_n, k + 1)
+				k += 1
 			}
-		} else if hs != nil && i / CHUNK >= base.stride_hash_published(hs) {
-			base.stride_hash_publish(hs, i / CHUNK, base.stride_hash(scan))
+			scan := window[j:min(j + CHUNK, len(window))]
+			for b in scan {if b == '\n' {line += 1}}
+			intrinsics.atomic_store(&idx.indexed, at + len(scan))
+			intrinsics.atomic_store(&idx.line_count, line + 1)
 		}
-		for b in scan {if b == '\n' {line += 1}}
-		i = end
-		intrinsics.atomic_store(&idx.indexed, i)
-		intrinsics.atomic_store(&idx.line_count, line + 1)
+		i = wend
 	}
 	// EMPTY content still has a line, and it has a number. The loop above writes
-	// its checkpoints only inside `for i < len(c)`, so an empty buffer -- every new
+	// its checkpoints only inside `for i < total`, so an empty buffer -- every new
 	// tab, every empty file -- published ckpt_n = 0, and doc_line_no_at refuses
 	// everything when there is no checkpoint. ckpt_adopt then promoted that empty
 	// array on the first keystroke, so the refusal was permanent: a reserved,
@@ -3967,19 +3918,66 @@ index_worker :: proc(data: rawptr) {
 	intrinsics.atomic_store(&idx.line_count, line + 1)
 	intrinsics.atomic_store(&idx.indexed, total)
 	intrinsics.atomic_store(&idx.done, true)
+	if fs != nil {index_hash_pass(idx, &s, buf)}
 }
 
-// The stride-hash witness's memory, when the document owns it (a mapped
-// original's; a file source owns its own and frees it in file_source_close).
-// doc_close only: the index worker that publishes into it is joined first.
-doc_shash_free :: proc(doc: ^Document) {
-	if doc.shash_mem != nil {
-		base.stride_hashes_free(doc.shash_mem)
-		free(doc.shash_mem)
+// THE HASH PASS (block-read spec T6, moved off the index's critical path in T8).
+// The stride hashes used to be computed inside the line count's scan, and on a
+// quiet disk that put the 1 GB one-line file's cold index at +11.1 % -- AT its
+// T8 gate (bench/RESULTS.md). The line count does not need them: they are the
+// witness a later read, absorb or pin is held to. So the count is published
+// first (`done`), and the same worker then re-reads the source -- warm now, the
+// count just read it -- and hashes every stride, checked against the first read
+// anyone made of it (a block the main thread cached, the pin's copy) and
+// published in order.
+//
+// What that costs, and where: no time to the count; a second read of the file
+// (from the cache) plus the hash, on this background thread, after the count.
+// What it moves: the window in which a stride nobody has hashed can change in
+// place undetected (spec D10) now lasts until this pass reaches the stride, not
+// until the count does. A growth that arrives before the pass is done WAITS for
+// it (doc_hashes_pending, tail.odin) rather than absorbing against half a
+// witness; one that arrives when no pass is coming reloads.
+@(private = "file")
+index_hash_pass :: proc(idx: ^Line_Index, s: ^base.Source, buf: []u8) {
+	CHUNK :: LINE_CKPT_STRIDE
+	total := s.len
+	for i := 0; i < total; {
+		if intrinsics.atomic_load(&idx.cancel) {return}
+		when NEWTPAD_TESTS {if index_hash_hook != nil {index_hash_hook(i / CHUNK)}}
+		wend := min(i + len(buf), total)
+		if base.src_read(s, i, buf[:wend - i], stream = true) != wend - i {return}
+		for j := 0; j < wend - i; j += CHUNK {
+			b := buf[j:min(j + CHUNK, wend - i)]
+			// False: two reads of the stride disagree; the source is hard now and
+			// the frame loop reacts (doc_fault_pending).
+			if !plat.file_source_note_hash(idx.fsrc, (i + j) / CHUNK, base.stride_hash(b)) {return}
+		}
+		i = wend
 	}
-	doc.shash_mem = nil
-	doc.shash = nil
-	doc.idx.hashes = nil
+	intrinsics.atomic_store(&idx.hashed, true)
+}
+
+// The tab stopped being the active one (app_activate): a file source releases
+// its block cache, up to 8 MB per document (spec D4). Refills come from the OS
+// cache at ~15 us a block when the tab is shown again. NOT a hard source's: a
+// frozen document (src_damaged, or a clean one whose file is gone) can never
+// refill, and its cached blocks are the only copy of those bytes it has.
+doc_deactivate :: proc(doc: ^Document) {
+	if doc.fsrc != nil && plat.file_source_state(doc.fsrc) < .Changed {plat.file_source_trim(doc.fsrc)}
+}
+
+// Every stride hash of a file source is published: a growth can be verified.
+// True for a memory document, which has none to wait for.
+doc_hashes_ready :: proc(doc: ^Document) -> bool {
+	if doc.fsrc == nil || doc.shash == nil {return true}
+	return base.stride_hash_published(doc.shash) >= base.stride_count(doc.pt.src.len)
+}
+
+// The hashes are not all published, and the index worker's hash pass is still
+// running to publish them: a growth should wait for it (tail.odin).
+doc_hashes_pending :: proc(doc: ^Document) -> bool {
+	return !doc_hashes_ready(doc) && doc.idx.th != nil && intrinsics.atomic_load(&doc.idx.hashing)
 }
 
 // A file-source document's reaction to a hard source (Amendment 2b), once:
@@ -4010,51 +4008,17 @@ doc_source_fault :: proc(doc: ^Document) {
 	plat.file_source_freeze(fs)
 }
 
-// A mapped read faulted (the file was truncated or its NTFS decompression failed
-// underneath us). Copy whatever pages are still readable into private memory,
-// detach from the mapping, and mark the document recovered so the user knows the
-// content is no longer the file on disk. Main thread only; idempotent.
+// A read of the original came back short (the file changed underneath a file
+// source). Main thread only; idempotent. A memory original cannot refuse a read,
+// so there is nothing to do for one.
 doc_recover_from_fault :: proc(doc: ^Document) {
-	if doc.fsrc != nil {
-		doc_source_fault(doc)
-		return
-	}
-	if doc.recovered || !doc_is_file_backed(doc) {return}
-	// The offsets survive the repoint but the bytes under them may not (bad pages
-	// read back as zeros): a context menu's captured text is no longer what is there.
-	doc.offset_epoch += 1
-	// Stop the index worker before touching/unmapping the shared mapped bytes.
-	if doc.idx.th != nil {
-		intrinsics.atomic_store(&doc.idx.cancel, true)
-		thread.join(doc.idx.th)
-		thread.destroy(doc.idx.th)
-		doc.idx.th = nil
-	}
-	// Same for the search worker: its view aliases the mapping about to be
-	// unmapped. Restart it next frame against the recovered buffer.
-	find_invalidate(doc)
-	// Guarded copy of the mapped original into private memory (bad pages -> zeros).
-	priv := make([]u8, len(doc.original))
-	base.safe_copy(priv, doc.original)
-	doc.original = priv
-	doc.owned_orig = true
-	doc.pt.src = base.src_from_bytes(priv) // pieces index by offset, so this repoint is transparent
-	doc.revision += 1 // faulted pages came back as zeros: real content change
-	plat.file_close(&doc.fv) // unmaps and zeroes fv
-	doc.recovered = true
-	doc.modified = true // buffer differs from disk; don't let a save look clean
-
-	// Re-index over the now-private buffer for a correct final line count. Not
-	// into the stride hashes: they describe the original as first scanned.
-	doc.idx.hashes = nil
-	doc.idx.src = doc.pt.src
-	doc.idx.total = len(priv)
-	doc_index_start(doc) // resets every published field and resizes the checkpoints
+	if doc.fsrc != nil {doc_source_fault(doc)}
 }
 
-// True if a mapped read faulted on either the main thread or the index worker.
-// The buffer flag is this document's own, so a fault on a background tab no
-// longer recovers whichever document happens to be active.
+// True if a read of the original came back short on the main thread, the index
+// worker or the search worker. The buffer flag is this document's own, so a
+// fault on a background tab never recovers whichever document happens to be
+// active.
 doc_fault_pending :: proc(doc: ^Document) -> bool {
 	// A file source that went hard and has not been reacted to (frozen) counts
 	// even when no read faulted yet: a pin that saw the change, or a check after
@@ -5017,7 +4981,7 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 	//                  is a complete array in that state's document coordinates.
 	//   done        -- no worker is writing the live array right now. A
 	//                  doc_index_start between the snapshot and this restore
-	//                  (doc_detach_mapping, doc_recover_from_fault) would have one
+	//                  (doc_set_line_ending, a reload) would have one
 	//                  running, and clobbering its array mid-scan is the exact
 	//                  hazard doc_index_start's stable-base-pointer promise rules
 	//                  out.
@@ -5222,9 +5186,8 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 	doc.cursor = clamp(doc.cursor, 0, doc.pt.length)
 	doc.anchor = doc.cursor
 	doc.nl_delta = 0
-	// No doc_index_stop here: doc_index_start does it first, and unlike
-	// doc_recover_from_fault/doc_detach_mapping there is nothing to unmap that the
-	// join has to be ordered against. Its own copy of the stop is what this
+	// No doc_index_stop here: doc_index_start does it first, and there is nothing
+	// to release that the join has to be ordered against. Its own copy of the stop is what this
 	// procedure got wrong before -- see doc_index_start's comment.
 	doc.idx.src = doc.pt.src // the UNCONVERTED original, as before; see edit_floor
 	doc.idx.total = doc.idx.src.len
@@ -5233,44 +5196,7 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 
 // --- external changes ---
 
-// Copy the mapped bytes into private memory and drop the mapping.
-//
-// This is the "never lock the user's file" rule made real. A user-mapped section
-// makes Windows refuse truncation, deletion and replacement of the file
-// (ERROR_USER_MAPPED_FILE), so a service cannot roll a log while we hold it
-// mapped. As soon as the file starts changing we get out of the way.
-//
-// Also removes the moving-target problem: an external in-place write changes the
-// bytes under a mapping with no size change and no fault, so every offset the
-// buffer derived from them would silently describe different content.
-doc_detach_mapping :: proc(doc: ^Document) {
-	// A mapping only: a file source holds nothing to detach from (no mapping, no
-	// handle while idle), and doc.original is nil for it.
-	if !doc.fv.mapped {return}
-	// The search worker holds a view aliasing the mapping. A FINISHED search only
-	// needs that view released: its results are offsets into bytes this copies
-	// verbatim, and restarting it re-selected the first match and emptied the
-	// filter list on the first growth of every mapped (>= 16 MB) log.
-	find_detach_view(doc)
-	doc_index_stop(doc)
-
-	priv := make([]u8, len(doc.original))
-	base.safe_copy(priv, doc.original)
-	doc.original = priv
-	doc.owned_orig = true
-	doc.pt.src = base.src_from_bytes(priv) // pieces index by offset, so the repoint is transparent
-	plat.file_close(&doc.fv)
-
-	// The private copy was taken AFTER the change that brought us here, so it is
-	// not what the stride hashes describe: the re-index must not publish into
-	// them. They stay as doc_verify_prefix's witness (doc.shash).
-	doc.idx.hashes = nil
-	doc.idx.src = doc.pt.src
-	doc.idx.total = len(priv)
-	doc_index_start(doc) // resets every published field and resizes the checkpoints
-}
-
-// Bytes appended to the file since we last looked, pulled in without remapping.
+// Bytes appended to the file since we last looked, pulled in through the add arena.
 // Returns false whenever the change cannot be PROVEN to be an append -- the
 // caller then reloads, which is always correct, only slower.
 //
@@ -5291,8 +5217,8 @@ doc_detach_mapping :: proc(doc: ^Document) {
 //      VERIFY_FULL_MAX (= FILE_MMAP_THRESHOLD, so every copied document),
 //      otherwise the head, the tail, VERIFY_SAMPLES sampled regions and a
 //      rotating sweep of the stride hashes (tail.odin).
-//      HONEST LIMIT, for documents over VERIFY_FULL_MAX only (mapped, detached
-//      from a mapping, or copied off a non-fixed drive): a same-ID rewrite that
+//      HONEST LIMIT, for documents over VERIFY_FULL_MAX only (a file source, or
+//      a copy off a non-fixed drive or of a transcoded file): a same-ID rewrite that
 //      grows the file and changes only bytes this growth's sweep did not reach is
 //      absorbed as an append, until a later growth's sweep reaches them and
 //      reloads. tail.odin spells out what that costs per class.
@@ -5319,6 +5245,13 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	if i64(doc.pt.length) != doc.disk_stamp.size {return false}
 	old := doc.disk_stamp.size
 	if !now.ok || now.size <= old {return false}
+	// A file source verifies a growth against its stride hashes, and until the
+	// index's hash pass has published all of them there are strides nothing can
+	// vouch for -- the head/tail/sample witness alone would absorb a same-ID
+	// rewrite between its samples, and the source would then serve cached old
+	// blocks beside new ones. The merge WAITS while the pass is running
+	// (doc_hashes_pending); a pass that is not coming falls back to the reload.
+	if !doc_hashes_ready(doc) {return false}
 
 	r, s0, rok := plat.file_reader_open(doc.path)
 	if !rok {return false}

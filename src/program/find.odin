@@ -192,9 +192,15 @@ Search :: struct {
 	total:      int,
 	done:       bool, // atomic
 	cancel:     bool, // atomic
-	fault:      bool, // atomic: a read faulted (mapped file changed underneath)
+	fault:      bool, // atomic: a read came back short (the file changed underneath a file source)
 	truncated:  bool, // atomic: hit MAX_MATCHES
 	th:         ^thread.Thread,
+	// The file source the worker's view reads, or nil: the worker registers as a
+	// background job on it (a SLICED hold, plat.file_source_hold), so a scan of a
+	// multi-GB file reopens by ID every 50 ms instead of keeping one handle -- and
+	// another program's rename-over blocked -- for the whole scan. Set with the
+	// thread; doc_close joins the worker (search_release) before the source closes.
+	fsrc:       ^plat.File_Source,
 }
 
 @(private = "file")
@@ -592,9 +598,9 @@ search_join :: proc(doc: ^Document) {
 	base.pt_view_destroy(&s.view)
 }
 
-// The buffer is about to stop aliasing a mapping (doc_detach_mapping). A worker
-// still scanning must be stopped and the search restarted; a finished one only
-// holds a view, and its results stay true of the copied bytes.
+// Let go of the worker's view when the search has finished; restart one that is
+// still scanning. (Its caller was doc_detach_mapping, which the block-read swap
+// deleted; tailfollowtest still drives it.)
 //
 // `done` alone decides it. It used to also require a live thread, so a finished
 // search whose worker had already been joined -- or that never needed one --
@@ -718,6 +724,7 @@ find_extend :: proc(doc: ^Document) {
 			intrinsics.atomic_store(&s.done, true)
 		} else {
 			s.view = base.pt_view(&doc.pt)
+			s.fsrc = doc.fsrc
 			s.th = thread.create_and_start_with_data(s, search_worker)
 		}
 	}
@@ -971,7 +978,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 	scan_all(s, &doc.pt, max(int) if doc.pt.length <= SEARCH_SYNC_MAX else SEARCH_FIRST_PAINT)
 	if !intrinsics.atomic_load(&s.done) {
 		if intrinsics.atomic_load(&s.fault) {
-			// The mapping changed underneath the inline pass. doc_fault_pending
+			// The file changed underneath the inline pass. doc_fault_pending
 			// picks the flag up and recovers the document; handing the same
 			// buffer to a worker would only fault it again. Nothing further is
 			// coming, so say so rather than leave the UI polling (and find_wait
@@ -979,6 +986,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 			intrinsics.atomic_store(&s.done, true)
 		} else {
 			s.view = base.pt_view(&doc.pt)
+			s.fsrc = doc.fsrc
 			s.th = thread.create_and_start_with_data(s, search_worker)
 		}
 	}
@@ -988,6 +996,8 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 @(private = "file")
 search_worker :: proc(data: rawptr) {
 	s := (^Search)(data)
+	if s.fsrc != nil {plat.file_source_hold(s.fsrc)}
+	defer if s.fsrc != nil {plat.file_source_release(s.fsrc)}
 	// Unbounded: resumes at s.at.pos and runs to the end of the buffer.
 	scan_all(s, &s.view, max(int))
 }
