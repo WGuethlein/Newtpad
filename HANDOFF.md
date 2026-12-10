@@ -10752,7 +10752,14 @@ the column, and `palettetest` walks every `Command_Id`.
 hit-test, the wheel and the scrollbar read it; `menu_settle` resolves scroll in the input phase.
 `ctxmenuseamtest` holds the drawn rows (`Menu_Draw_Trace`) against it over 792 menus and checks
 `doc_caret_point` (the Apps-key anchor) against `doc_draw`'s caret — both go through
-`row_caret_point`. Right presses below the tab strip have one reader, `frame_context_press`, routed
+`row_caret_point`. **Corrected in review round 1:** as first landed, the trace appended the
+LAYOUT's own `Menu_Row_Rect` (and the layout's box), so it compared the producer with itself — a
+draw changed to `y := y0 + sx(1) + f32(i - L.top) * MENU_ITEM_H` (ignoring separator heights)
+passed `ctxmenuseamtest`, `menutest`, `menuseam` and `ctxmenusurfacetest`. The trace now records
+the panel quad and each row's `{i, y, h}` as handed to the quad and text calls; that sabotage
+fails it (`row 5 drawn at {y = 141}, laid out at {y = 124.2}`). It was the only draw trace this
+branch added; `doc_draw`'s returned caret is what the caller paints, so the caret check is sound.
+Right presses below the tab strip have one reader, `frame_context_press`, routed
 by the pure `ctx_press_route` (truth table in `pressroutetest`); picks run only as
 `doc = frame_menu_command(` (`stalefocustest`'s source guard).
 
@@ -10763,6 +10770,36 @@ Copy, Cut | Toggle Bookmark). A tab switch closes the menu. A gutter right-click
 unless a selection already covers it. No menus on status cells or find fields (consumed). A right
 press outside an open menu closes it and reopens at the new point. Typed characters are swallowed
 while a context menu is open; a right press while the left button is held is ignored.
+
+**Ctrl chords while a context menu is open close it and do nothing else** (Ctrl+C, Ctrl+W…). ui-spec
+§6 says nothing about dismissal, so this is recorded as the decided behaviour rather than changed:
+Esc and a click outside close without acting, and so does any other chord. Revisit only if the owner
+asks for chords to fall through.
+
+### Review round 1 (2026-12-10)
+
+- **Column-selection targets.** `Text_Target` now carries the rectangle's four corners. Find's
+  first merge (`find_select_current`) clears a block WITHOUT bumping `offset_epoch`, and the pick used
+  to re-impose a collapsed anchor/cursor: Cut and Copy did nothing, Paste inserted at a point.
+  `menu_target_apply` now puts the rectangle back when the epoch matches, and refuses with the stale
+  notice when the view cannot hold one (filter, wrap). `ctxmenutargettest` (f); with the old branch
+  restored it prints `FAIL Copy after find cleared the block copies the captured rectangle
+  ("sentinel", want "bc\nfg")`.
+- **Shift+F10 is implemented.** One path, `context_key` (window.odin), queues the bare `.Apps`
+  event for: the Apps key's RELEASE (its down is swallowed), Shift+F10's first down (Ctrl and Alt
+  excluded), and a `WM_CONTEXTMENU` with lParam -1 from anything else. Neither key reaches
+  DefWindowProc, so it cannot raise a second request or arm the F10 `SC_KEYMENU` loop on the up
+  (`f10_ctx` swallows that up too). A `WM_CONTEXTMENU` with a point queues nothing and goes on to
+  DefWindowProc (system menu over the caption, nothing over the client). Drive mode filters real
+  `WM_CONTEXTMENU`; the driver allows `shift+f10` and still refuses bare F10, Alt+F10, and Shift+F10
+  while a `mods` Alt is held. Verified hidden (`ctxfix`): Shift+F10 and Apps each dispatch exactly
+  one `Context_Menu`, the box opens at the caret, menu-bar mode stays off, and the instance keeps
+  answering (Esc, Ctrl+Home, typing). `seamtest.py`'s fast gestures now check both.
+- **Driver `layout` for menus** reads the panel (`items_y0`, `h`) and rows from `menu_layout`
+  instead of probing `menu_item_at` over `menu_dropdown_rect`'s box, which began 1 px above the rows
+  and so dropped the editor menu's last row (`menu.item[6]`). With the old code restored,
+  `seamtest.py` prints `FAIL apps: layout reports every clickable row of the editor menu
+  ([0, 1, 2, 3, 5])`.
 
 ### What went wrong
 
@@ -10777,9 +10814,10 @@ while a context menu is open; a right press while the left button is held is ign
 ### Owed
 
 **C6** (the filter-list menu; its right press is consumed today), **C7** (the grid cell menu, with
-Filter to This Value; consumed today), **C8**, **C9**. **Shift+F10**: the driver refuses bare F10
-(`refused_modal_chord`) and sends non-SYS `WM_KEYDOWN`, so it could not be verified; only the Apps key
-is bound. The Apps key does nothing in the table grid or the filter list yet.
+Filter to This Value; consumed today), **C8**, **C9**. The Apps key and Shift+F10 do nothing in the
+table grid or the filter list yet. Shift+F10 was verified through the driver's injected messages
+(the same wnd_proc path), not a physical keyboard: the owner's first real press is the check that
+Windows delivers nothing extra.
 
 ## 6dr. Obsidian parity, batch 1: a measured reference, a ledger, and the typography (2026-12-10, v0.101.0, branch `feat/obsidian-parity-1`)
 
