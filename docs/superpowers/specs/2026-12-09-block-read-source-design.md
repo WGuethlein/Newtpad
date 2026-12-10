@@ -659,3 +659,39 @@ everywhere in this spec:
   closes it shortly after. `extmutatetest` measures every outside operation. A document with
   unsaved edits never depends on bytes another program can change: its original is copied to a
   private spool."
+
+## Amendment 2 (2026-12-09): answers to the five problems T5 found in Amendment 1
+
+T4 and T5 are merged (v0.99.0); nothing uses `File_Source` yet. The T5 implementer and its reviewer
+found five gaps in Amendment 1. Decisions (engineering, inside the owner's rule "open only while
+reading"):
+
+- **(a) Reopen by identity, not by path.** `File_Source` reopens with `OpenFileById` (recorded
+  volume + 128-bit ID), so a file another program RENAMES stays readable. A file that was deleted
+  or replaced cannot be reopened: the source goes hard. The document layer then keeps what is
+  cached and shows a clear state ("file is gone, N MB not available") with Close and Save As; a
+  clean document reloads when a file exists at the path again. `OpenFileById` needs a volume hint
+  handle: open the volume root (or the parent directory) only for the call, never hold it.
+- **(b) Frozen document.** Clean: reload at once. Dirty and pinned: read the spool. Dirty and not
+  yet pinned: `src_damaged` (read-only, save refused, a warning). The save abort on `pt_faulted`
+  (v0.96.0) stays the last line of defence.
+- **(c) Sliced holds.** A background job (index, search, pin) never holds the handle longer than
+  about 50 ms: it releases and re-acquires between slices; each re-acquire repeats the identity
+  check. Measured reopen cost on an unchanged warm file: 77 / 127 / 1649 µs (min / median / max),
+  so the overhead is about 0.25%. `extmutatetest` must show a second process's rename-over
+  succeeding DURING a long job within a short retry budget.
+- **(d) Idle time stays 250 ms** for every tab, the active one included.
+- **(e) Changed → Frozen** is done by the main thread's per-frame poll, next to
+  `doc_fault_pending`: it runs the reaction in (b), then calls `file_source_freeze`. Reads are
+  already refused from `Changed` onward, so the timing affects bookkeeping, not data safety.
+
+Carried from the T5 review (fix before T8 wires the source in): a transient sharing violation
+(error 32/33) on open must retry and then refuse WITHOUT going hard; `file_source_open` refuses a
+volume with no file ID; `srctest` must detect a lock held across I/O; `markdown.odin` still reads
+`fv.mapped`; assert `users == 0 && holds == 0` in `file_source_close`; a failed `CreateEventW` must
+not return a short read with state `Ok`. For T8: recover/detach copy `doc.original`, which is nil
+for a file source; the `doc_open` sniff, transcode and verify snapshot read `fv.bytes`; save's
+`MoveFileExW` fallback fails with error 5 while our own handle is inside its idle window, and the
+source must be rebased after the commit. `atomic_write_commit` gets a short retry (about
+10/20/40/80 ms) on errors 32/5/1175/1176 around `ReplaceFileW` and around the `MoveFileExW`
+fallback (the cause of `longpathtest`'s flake, and a real intermittent in save).
