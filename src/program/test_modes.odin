@@ -37040,7 +37040,47 @@ if __name__ == "__main__":
 				return
 			}
 
+			// T-05: the column count must cover a visible row past the 500-row sample.
+			tg_late_columns :: proc() -> (bad: int) {
+				fmt.println("-- T-05: fields that first appear past the sample get columns --")
+				W, H :: 1200, 500
+				h: Headless_Gpu
+				if !headless_gpu_init(&h, W, H, "tablegridtest/late-columns") {
+					fmt.println("  (skipped: offscreen device init failed)")
+					return
+				}
+				defer headless_gpu_destroy(&h)
+				px := BASE_PX_96
+				cw := plat.text_char_width(&h.text, px, .Doc)
+				sb := strings.builder_make(context.temp_allocator)
+				for _ in 0 ..< 600 {strings.write_string(&sb, "a,b,c\n")}
+				late := strings.builder_len(sb)
+				for _ in 0 ..< 40 {strings.write_string(&sb, "a,b,c,d,e\n")}
+				doc := doc_from_content(transmute([]u8)strings.clone(strings.to_string(sb)), "late.csv", .UTF8)
+				defer doc_close(&doc)
+				doc.table, doc.table_delim, doc.table_headerless = true, ',', true
+				rows := table_visible_rows(&doc, f32(H), px)
+
+				doc.top = 0
+				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+				table_draw(&h.gfx, &h.quads, &h.text, &doc, px, cw, rows, f32(W), f32(H))
+				w3 := slice.clone(doc.table_widths[:], context.temp_allocator)
+				li_chk(&bad, len(doc.table_widths) == 3, fmt.tprintf("at the top, the sample's 3 columns (%d)", len(doc.table_widths)))
+
+				doc.top = late
+				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+				table_draw(&h.gfx, &h.quads, &h.text, &doc, px, cw, rows, f32(W), f32(H))
+				cols := table_cols_layout(&doc, cw, f32(W))
+				li_chk(&bad, len(doc.table_widths) == 5 && doc.table_cols == 5, fmt.tprintf("scrolled to rows of 5 fields: 5 columns (widths %d, drawn %d)", len(doc.table_widths), doc.table_cols))
+				li_chk(&bad, len(cols) == 5 && len(doc.table_align) == 5, fmt.tprintf("...and the layout the hit-test reads has all 5 (%d), with an alignment each (%d)", len(cols), len(doc.table_align)))
+				same := len(doc.table_widths) >= 3
+				for c in 0 ..< min(3, len(w3), len(doc.table_widths)) {if doc.table_widths[c] != w3[c] {same = false}}
+				li_chk(&bad, same, "the sampled columns kept their widths (nothing shifts on scroll)")
+				return
+			}
+
 			bad := tg_abs_cost()
+			bad += tg_late_columns()
 			bad += tg_header_fit()
 			bad += tg_live_pass()
 			bad += tg_abs_overcap()

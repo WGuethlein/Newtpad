@@ -3766,6 +3766,44 @@ table_compute_widths :: proc(doc: ^Document, text: ^plat.Text, char_w: f32 = 0, 
 	}
 }
 
+// Give the grid a column for every field a VISIBLE row has (audit T-05).
+//
+// table_compute_widths fixes the columns from the first TABLE_SAMPLE rows, so a
+// CSV whose rows grow fields past row 500 -- a log that gained columns, an export
+// with a ragged tail -- drew only the sampled count, and the extra fields were
+// unreachable: not drawn, not clickable, not editable. This appends columns ONLY
+// (sized from the visible rows' cells, left-aligned), never resizes the existing
+// ones, so the promise the sample makes -- columns do not shift as you scroll --
+// still holds. Columns are kept once added; the next full recompute (an edit, a
+// DPI change) starts again from the sample.
+//
+// Called by table_draw before it reads the widths, through the same row walk the
+// draw uses, so what is drawn and what table_cols_layout hands the hit-test are
+// the same columns on every frame after this one.
+table_widths_cover_visible :: proc(doc: ^Document, text: ^plat.Text, rows: int) {
+	if len(doc.table_widths) == 0 {return}
+	delim := doc.table_delim if doc.table_delim != 0 else ','
+	p, ok := table_row_start(doc, 0)
+	if !ok {return}
+	have := len(doc.table_widths)
+	for r in 0 ..< rows {
+		if !table_is_row_start(doc, p) {break}
+		for f, c in csv_fields(table_row_shown_line(doc, p), delim) {
+			if c < have {continue}
+			for c >= len(doc.table_widths) {
+				append(&doc.table_widths, TABLE_COL_MIN)
+				append(&doc.table_align, Table_Align.Left)
+			}
+			w := clamp(plat.text_cells(text, transmute([]u8)f, 0, .Doc), TABLE_COL_MIN, TABLE_COL_MAX)
+			if c < len(doc.table_user_w) && doc.table_user_w[c] > 0 {w = doc.table_user_w[c]}
+			if w > doc.table_widths[c] {doc.table_widths[c] = w}
+		}
+		np, more, _ := table_row_next(doc, p, r + 1)
+		if !more {break}
+		p = np
+	}
+}
+
 // Does this cell hold a number? Deliberately narrow, because the cost of a false
 // positive is a whole column of prose shoved to the right: an optional sign,
 // digits with optional ',' group separators in the integer part only, an
@@ -4069,6 +4107,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// the currently-visible rows, so columns don't shift as you scroll different
 	// rows (a wider header, then narrower data) into view.
 	if len(doc.table_widths) == 0 || doc.table_widths_at != {char_w, px} {table_compute_widths(doc, text, char_w, px)}
+	table_widths_cover_visible(doc, text, rows)
 	colw := doc.table_widths
 	doc.table_cols = len(colw)
 	cols := table_cols_layout(doc, char_w, width)
