@@ -480,6 +480,13 @@ build_filter :: proc(dst: ^[256]u16, parts: []string) {
 // (so a name typed without an extension becomes name.txt). Returns the chosen
 // path (heap-allocated) or ok=false if cancelled.
 file_save_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
+	// Driven: the dialog oracle answers (drive.odin); nothing is shown.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			ans, p := drive_dialog_answer(.Save_File, "Save As")
+			return p, ans == "ok" && p != ""
+		}
+	}
 	buf: [520]u16
 	fbuf: [256]u16
 	build_filter(
@@ -508,6 +515,7 @@ file_save_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 		lpstrDefExt  = win.wstring(&defext[0]),
 		Flags        = u32(win.OFN_OVERWRITEPROMPT | win.OFN_EXPLORER | win.OFN_NOCHANGEDIR),
 	}
+	when NEWTPAD_TESTS {if drive_trip("file_save_dialog") {return "", false}}
 	if !win.GetSaveFileNameW(&ofn) {
 		return "", false
 	}
@@ -524,6 +532,12 @@ file_save_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 // Native Open dialog. Returns the chosen path (temp-allocated; the caller clones
 // it) or ok=false if cancelled. The file must exist (OFN_FILEMUSTEXIST).
 file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			ans, p := drive_dialog_answer(.Open_File, "Open")
+			return p, ans == "ok" && p != ""
+		}
+	}
 	buf: [520]u16
 	fbuf: [256]u16
 	build_filter(&fbuf, {"All Files (*.*)", "*.*", "Text (*.txt;*.md;*.log)", "*.txt;*.md;*.log", "Data (*.json;*.xml;*.yaml;*.toml;*.csv)", "*.json;*.xml;*.yaml;*.toml;*.csv"})
@@ -536,6 +550,7 @@ file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 		nFilterIndex = 1,
 		Flags        = u32(win.OFN_FILEMUSTEXIST | win.OFN_EXPLORER | win.OFN_NOCHANGEDIR),
 	}
+	when NEWTPAD_TESTS {if drive_trip("file_open_dialog") {return "", false}}
 	if !win.GetOpenFileNameW(&ofn) {
 		return "", false
 	}
@@ -589,10 +604,17 @@ when NEWTPAD_TESTS {
 // indistinguishable from a successful one.
 message_error :: proc(owner: win.HWND, text: string) {
 	when NEWTPAD_TESTS {
+		// Driven: recorded (events.dialogs), never shown. Before the silent
+		// check so a driven run still sees that the error happened.
+		if g_drive.on {
+			drive_dialog_answer(.Message_Error, text)
+			return
+		}
 		if message_error_silent {return}
 	}
 	wmsg := win.utf8_to_wstring(text, context.temp_allocator)
 	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("message_error") {return}}
 	win.MessageBoxW(owner, wmsg, wcap, MB_ICONWARNING)
 }
 
@@ -622,15 +644,35 @@ write_error_text :: proc(e: Write_Error, path: string) -> string {
 // is the default button (unlike confirm_reopen, where a mis-aimed Enter costs
 // unsaved work). The caller supplies the whole text; this only owns the framing.
 confirm_question :: proc(owner: win.HWND, text: string) -> bool {
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			ans, _ := drive_dialog_answer(.Confirm_Question, text)
+			return ans == "yes"
+		}
+	}
 	wmsg := win.utf8_to_wstring(text, context.temp_allocator)
 	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("confirm_question") {return false}}
 	return win.MessageBoxW(owner, wmsg, wcap, MB_YESNO | MB_ICONQUESTION) == ID_YES
 }
 
 confirm_discard :: proc(owner: win.HWND, name: string) -> Save_Choice {
 	msg := strings.concatenate({"Save changes to ", name, "?"}, context.temp_allocator)
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			ans, _ := drive_dialog_answer(.Confirm_Discard, msg)
+			switch ans {
+			case "save":
+				return .Save
+			case "discard":
+				return .Discard
+			}
+			return .Cancel
+		}
+	}
 	wmsg := win.utf8_to_wstring(msg, context.temp_allocator)
 	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("confirm_discard") {return .Cancel}}
 	switch win.MessageBoxW(owner, wmsg, wcap, MB_YESNOCANCEL | MB_ICONWARNING) {
 	case ID_YES:
 		return .Save
@@ -654,8 +696,15 @@ confirm_reopen :: proc(owner: win.HWND, name, enc: string) -> bool {
 		},
 		context.temp_allocator,
 	)
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			ans, _ := drive_dialog_answer(.Confirm_Reopen, msg)
+			return ans == "yes"
+		}
+	}
 	wmsg := win.utf8_to_wstring(msg, context.temp_allocator)
 	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("confirm_reopen") {return false}}
 	return win.MessageBoxW(owner, wmsg, wcap, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == ID_YES
 }
 
@@ -686,8 +735,21 @@ confirm_lossy_encoding :: proc(owner: win.HWND, name, enc: string, lost: int) ->
 		},
 		context.temp_allocator,
 	)
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			ans, _ := drive_dialog_answer(.Confirm_Lossy_Encoding, msg)
+			switch ans {
+			case "utf8":
+				return .Save_As_UTF8
+			case "anyway":
+				return .Save_Anyway
+			}
+			return .Cancel
+		}
+	}
 	wmsg := win.utf8_to_wstring(msg, context.temp_allocator)
 	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("confirm_lossy_encoding") {return .Cancel}}
 	switch win.MessageBoxW(owner, wmsg, wcap, MB_YESNOCANCEL | MB_ICONWARNING) {
 	case ID_YES:
 		return .Save_As_UTF8
@@ -726,10 +788,19 @@ shell_open_url :: proc(url: string) -> bool {
 	if !url_is_openable(url) {
 		return false
 	}
+	// Driven: recorded (events.shell), no browser. After the whitelist, so a
+	// driven run still sees a refused scheme refused.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			drive_event(.Shell, "open_url", url, "recorded")
+			return true
+		}
+	}
 	// NOT wide_path: this is a URL, not a path, and ShellExecuteW rejects \\?\
 	// outright. Prefixing here would be a regression, not a fix.
 	wurl := win.utf8_to_wstring(url, context.temp_allocator)
 	wop := win.utf8_to_wstring("open", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("shell_open_url") {return false}}
 	r := win.ShellExecuteW(nil, wop, wurl, nil, nil, win.SW_SHOWNORMAL)
 	return uintptr(rawptr(r)) > 32 // ShellExecute's documented success threshold
 }
@@ -784,6 +855,10 @@ when NEWTPAD_TESTS {
 shell_reveal :: proc(path: string) -> bool {
 	when NEWTPAD_TESTS {
 		shell_reveal_count += 1
+		if g_drive.on {
+			drive_event(.Shell, "reveal", path, "recorded")
+			return true
+		}
 		if shell_reveal_silent {return true}
 	}
 	arg := explorer_select_arg(path)
@@ -794,6 +869,7 @@ shell_reveal :: proc(path: string) -> bool {
 	warg := win.utf8_to_wstring(arg, context.temp_allocator)
 	wexe := win.utf8_to_wstring("explorer.exe", context.temp_allocator)
 	wop := win.utf8_to_wstring("open", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("shell_reveal") {return false}}
 	r := win.ShellExecuteW(nil, wop, wexe, warg, nil, win.SW_SHOWNORMAL)
 	return uintptr(rawptr(r)) > 32
 }
@@ -808,6 +884,12 @@ shell_open_folder :: proc(path: string) -> bool {
 	if !exists || !is_dir {
 		return false
 	}
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			drive_event(.Shell, "open_folder", path, "recorded")
+			return true
+		}
+	}
 	arg := explorer_folder_arg(path)
 	// NOT wide_path, same reason as shell_reveal: inter-process, and explorer.exe
 	// rejects \\?\. (The path_exists guard above *is* long-path aware, so the
@@ -815,6 +897,7 @@ shell_open_folder :: proc(path: string) -> bool {
 	warg := win.utf8_to_wstring(arg, context.temp_allocator)
 	wexe := win.utf8_to_wstring("explorer.exe", context.temp_allocator)
 	wop := win.utf8_to_wstring("open", context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("shell_open_folder") {return false}}
 	r := win.ShellExecuteW(nil, wop, wexe, warg, nil, win.SW_SHOWNORMAL)
 	return uintptr(rawptr(r)) > 32
 }
@@ -907,7 +990,18 @@ process_spawn :: proc(exe: string, args: []string) -> bool {
 	// The command line buffer must be WRITABLE -- CreateProcessW is documented to
 	// be able to modify it in place -- so it is a wstring built here and owned by
 	// the frame, never a literal.
+	// Driven: REFUSED and recorded (events.process). The one caller is the tab
+	// tear-off, whose child would need to be driven too (same namespace, no
+	// activation, its own pipe) -- that is T6. Until then a driven tear-off is a
+	// recorded no-op: tab_detach sees the spawn fail and leaves the tab where it is.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			drive_event(.Process, "process_spawn", strings.to_string(sb), "refused")
+			return false
+		}
+	}
 	cmd := win.utf8_to_wstring(strings.to_string(sb), context.temp_allocator)
+	when NEWTPAD_TESTS {if drive_trip("process_spawn") {return false}}
 	ok := win.CreateProcessW(nil, cmd, nil, nil, win.BOOL(false), 0, nil, nil, &si, &pi)
 	if !ok {return false}
 	// Neither handle is wanted: this is a sibling, not a child we supervise, and
@@ -936,6 +1030,15 @@ process_run_wait :: proc(exe: string, args: []string, timeout_ms: u32) -> (exit_
 	si.dwFlags = win.STARTF_USESTDHANDLES // all three left nil: nothing inherited
 	pi: win.PROCESS_INFORMATION
 	cmd := win.utf8_to_wstring(cmdline_quote(exe, args), context.temp_allocator)
+	// Driven: refused like process_spawn. Only the harness's own modes call this,
+	// never the frame loop, so this is belt-and-braces.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			drive_event(.Process, "process_run_wait", cmdline_quote(exe, args), "refused")
+			return
+		}
+		if drive_trip("process_run_wait") {return}
+	}
 	if !win.CreateProcessW(nil, cmd, nil, nil, win.BOOL(false), win.CREATE_NO_WINDOW, nil, nil, &si, &pi) {
 		return
 	}

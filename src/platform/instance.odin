@@ -40,7 +40,13 @@ instance_mutex: win.HANDLE
 // the session file; false = another instance is already live. Windows releases
 // the mutex on process exit, so a crash doesn't wedge the next launch.
 instance_claim :: proc() -> bool {
-	instance_mutex = CreateMutexW(nil, win.BOOL(false), win.utf8_to_wstring(MUTEX_NAME))
+	// A driven instance (drive.odin) claims a namespaced mutex, so it can never
+	// collide with -- or be mistaken for -- the owner's real Newtpad.
+	name := MUTEX_NAME
+	when NEWTPAD_TESTS {
+		if g_drive.on {name = g_drive.mutex_name}
+	}
+	instance_mutex = CreateMutexW(nil, win.BOOL(false), win.utf8_to_wstring(name))
 	if instance_mutex == nil {return true} // can't tell; behave as primary
 	return win.GetLastError() != win.ERROR_ALREADY_EXISTS
 }
@@ -49,7 +55,12 @@ instance_claim :: proc() -> bool {
 // was found — the owner is still starting up or already shutting down, and the
 // caller should run normally rather than drop the file on the floor.
 instance_send_open :: proc(path: string) -> bool {
-	hwnd := win.FindWindowW(win.utf8_to_wstring(WINDOW_CLASS), nil)
+	// Never in a driven process: main.odin exits a non-primary driven launch
+	// with code 2 before it gets here, because this hand-off ends in
+	// SW_RESTORE + SetForegroundWindow on the driven window. A tripwire, so a
+	// bypassed gate is caught rather than raising a window over the owner's work.
+	when NEWTPAD_TESTS {if drive_trip("instance_send_open") {return false}}
+	hwnd := win.FindWindowW(win.utf8_to_wstring(window_class_name()), nil)
 	if hwnd == nil {return false}
 
 	// The receiving instance has its own working directory, so a relative path

@@ -26,6 +26,14 @@ QS_ALLINPUT :: 0x04FF
 // here, waking the instant an event lands. The caller spins (skips this) only
 // while it genuinely needs continuous frames (a drag auto-scrolling).
 window_wait_message :: proc(w: ^Window, timeout_ms: u32) {
+	// Driven: also wake for the driver's pipe and its parent process, so a
+	// command lands at once whatever the idle timeout is (drive.odin).
+	when NEWTPAD_TESTS {
+		if g_drive.on && g_drive.wait_n > 0 {
+			MsgWaitForMultipleObjectsEx(u32(g_drive.wait_n), &g_drive.wait[0], timeout_ms, QS_ALLINPUT, 0)
+			return
+		}
+	}
 	MsgWaitForMultipleObjectsEx(0, nil, timeout_ms, QS_ALLINPUT, 0)
 }
 @(default_calling_convention = "system")
@@ -121,6 +129,93 @@ HT_CLOSE :: 20
 
 // Window class name, also used by instance.odin to find a running instance.
 WINDOW_CLASS :: "NewtpadWindowClass"
+
+// The class this process registers and looks for. Always WINDOW_CLASS in a real
+// launch; a driven instance (platform/drive.odin) gets a namespaced one, so the
+// owner's FindWindowW can never return a driven window, nor the reverse. One
+// proc used at both sites -- registration and lookup -- so they cannot diverge.
+window_class_name :: proc() -> string {
+	when NEWTPAD_TESTS {
+		if g_drive.on {return g_drive.class_name}
+	}
+	return WINDOW_CLASS
+}
+
+// A modifier key's state. The real keyboard in a real launch; the driver's
+// virtual modifiers in a driven one, because the person at the keyboard is not
+// the one driving it. "contextless" so wnd_proc can call it.
+@(private)
+mod_down :: proc "contextless" (vk: i32) -> bool {
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			switch vk {
+			case win.VK_CONTROL:
+				return g_drive.ctrl
+			case win.VK_SHIFT:
+				return g_drive.shift
+			case win.VK_MENU:
+				return g_drive.alt
+			}
+			return false
+		}
+	}
+	return (int(win.GetKeyState(vk)) & 0x8000) != 0
+}
+
+// The click clock and the double-click window. Per-machine and real-time in a
+// real launch; in a driven one the virtual clock (only the driver advances it)
+// and a pinned 500 ms, so whether two presses count as a double-click is decided
+// by the script, not by how fast the agent happened to send them.
+@(private)
+click_now :: proc "contextless" () -> (now, dbl: u32) {
+	when NEWTPAD_TESTS {
+		if g_drive.on {return g_drive.clock_ms, 500}
+	}
+	return GetTickCount(), GetDoubleClickTime()
+}
+
+// The non-client hit-test, pure: client coordinates in, HT_* out. wnd_proc's
+// WM_NCHITTEST is this plus the coordinate conversion, and the driver asks it
+// before every press so a click is non-client exactly when the OS would say so.
+window_nc_hit :: proc "contextless" (w: ^Window, x, y: i32, zoomed: bool) -> int {
+	W, H := w.width, w.height
+	if !zoomed {
+		rb := window_resize_border(w)
+		top, bot, lft, rgt := y < rb, y >= H - rb, x < rb, x >= W - rb
+		switch {
+		case top && lft:
+			return HT_TOPLEFT
+		case top && rgt:
+			return HT_TOPRIGHT
+		case bot && lft:
+			return HT_BOTTOMLEFT
+		case bot && rgt:
+			return HT_BOTTOMRIGHT
+		case top:
+			return HT_TOP
+		case bot:
+			return HT_BOTTOM
+		case lft:
+			return HT_LEFT
+		case rgt:
+			return HT_RIGHT
+		}
+	}
+	if y < w.titlebar_h {
+		switch {
+		case x >= W - window_caption_btn_w(w):
+			return HT_CLOSE
+		case x >= W - 2 * window_caption_btn_w(w):
+			return HT_MAXBUTTON
+		case x >= W - 3 * window_caption_btn_w(w):
+			return HT_MINBUTTON
+		case x < w.tabs_right:
+			return HT_CLIENT // tabs / menu / + : the program handles the click
+		}
+		return HT_CAPTION // empty title-bar area: OS drag / double-click-maximize
+	}
+	return HT_CLIENT
+}
 
 // Per-frame capacity for cross-instance open requests (selecting a batch of
 // files in Explorer sends one per file). Overflow is dropped, not truncated.
@@ -359,7 +454,7 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 	hinstance := win.HINSTANCE(win.GetModuleHandleW(nil))
 
 	// RegisterClassExW copies the class name, so a temp wstring is fine here.
-	class_name := win.utf8_to_wstring(WINDOW_CLASS)
+	class_name := win.utf8_to_wstring(window_class_name())
 
 	// Resource id 1 in the ICON namespace, embedded by newtpad.rc (see that
 	// file's comment) from src/platform/newtpad.ico. Setting both hIcon and
@@ -414,8 +509,14 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 	// 132-145 ms of that 196 -- D3D11 device + swapchain creation, which cannot
 	// usefully be made faster and must simply not be watched.
 	title_w := win.utf8_to_wstring(title)
+	// A driven window must never activate: no click, show or minimize can make it
+	// the foreground window while its owner is using the machine (drive.odin).
+	ex_style: u32 = 0
+	when NEWTPAD_TESTS {
+		if g_drive.on {ex_style = win.WS_EX_NOACTIVATE}
+	}
 	w.hwnd = win.CreateWindowExW(
-		0,
+		ex_style,
 		class_name,
 		title_w,
 		win.WS_OVERLAPPEDWINDOW,
@@ -454,12 +555,24 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 	corner := DWMWCP_ROUND
 	DwmSetWindowAttribute(w.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, size_of(corner))
 	// Force the frame to recompute now that our WM_NCCALCSIZE is in effect.
-	win.SetWindowPos(w.hwnd, nil, 0, 0, 0, 0, win.SWP_FRAMECHANGED | win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOZORDER)
+	frame_flags := u32(win.SWP_FRAMECHANGED) | win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOZORDER
+	when NEWTPAD_TESTS {
+		if g_drive.on {frame_flags |= win.SWP_NOACTIVATE}
+	}
+	win.SetWindowPos(w.hwnd, nil, 0, 0, 0, 0, frame_flags)
 
 	// Explorer drag-and-drop. Dropped paths join the same queue the
 	// single-instance handoff uses (WM_COPYDATA below), so there is one producer
-	// contract and one consumer rather than two to keep in sync.
-	win.DragAcceptFiles(w.hwnd, true)
+	// contract and one consumer rather than two to keep in sync. Not on a driven
+	// window: the owner must not be able to drop a file onto one by accident.
+	accept_drops := true
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			accept_drops = false
+			g_drive.hwnd = w.hwnd
+		}
+	}
+	win.DragAcceptFiles(w.hwnd, win.BOOL(accept_drops))
 	return w
 }
 
@@ -479,6 +592,14 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 // both no-ops anyway.
 window_show :: proc(w: ^Window) {
 	if w.hwnd == nil {return}
+	// A driven window is shown WITHOUT activation, and never asks for the
+	// foreground; with --hidden it is not shown at all.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			if !g_drive.hidden {win.ShowWindow(w.hwnd, win.SW_SHOWNOACTIVATE)}
+			return
+		}
+	}
 	win.ShowWindow(w.hwnd, win.SW_SHOW)
 	win.SetForegroundWindow(w.hwnd)
 }
@@ -536,17 +657,17 @@ keys_ignore_physical :: proc(on: bool) {keys_ignored = on}
 
 key_ctrl_down :: proc() -> bool {
 	if keys_ignored {return false}
-	return (int(win.GetKeyState(win.VK_CONTROL)) & 0x8000) != 0
+	return mod_down(win.VK_CONTROL)
 }
 
 key_shift_down :: proc() -> bool {
 	if keys_ignored {return false}
-	return (int(win.GetKeyState(win.VK_SHIFT)) & 0x8000) != 0
+	return mod_down(win.VK_SHIFT)
 }
 
 key_alt_down :: proc() -> bool {
 	if keys_ignored {return false}
-	return (int(win.GetKeyState(win.VK_MENU)) & 0x8000) != 0
+	return mod_down(win.VK_MENU)
 }
 
 // Ask the window to close, exactly as the ✕ button does.
@@ -604,6 +725,10 @@ window_cursor_client :: proc(w: ^Window) -> (x, y: i32) {
 	// whatever it landed on. Report a point outside every widget instead, so a
 	// headless frame draws no hover state at all.
 	if w.hwnd == nil {return -1, -1}
+	// Driven: the virtual pointer, never the owner's real one.
+	when NEWTPAD_TESTS {
+		if g_drive.on {return g_drive.px, g_drive.py}
+	}
 	pt: win.POINT
 	win.GetCursorPos(&pt)
 	win.ScreenToClient(w.hwnd, &pt)
@@ -620,6 +745,14 @@ window_cursor_client :: proc(w: ^Window) -> (x, y: i32) {
 WINDOW_POS_DEFAULT :: i32(win.CW_USEDEFAULT)
 
 cursor_screen :: proc() -> (x, y: i32) {
+	// Driven: the virtual pointer mapped through the window's position.
+	when NEWTPAD_TESTS {
+		if g_drive.on && g_drive.hwnd != nil {
+			vp := win.POINT{g_drive.px, g_drive.py}
+			win.ClientToScreen(g_drive.hwnd, &vp)
+			return vp.x, vp.y
+		}
+	}
 	pt: win.POINT
 	win.GetCursorPos(&pt)
 	return pt.x, pt.y
@@ -700,6 +833,13 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 	w := (^Window)(uintptr(win.GetWindowLongPtrW(hwnd, win.GWLP_USERDATA)))
 	if w == nil {
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+	}
+
+	// Driven: real input never lands. Only what drive_send injects does.
+	when NEWTPAD_TESTS {
+		if g_drive.on && !g_drive.injecting && drive_is_input_msg(msg) {
+			return drive_swallow(hwnd, msg, wparam, lparam)
+		}
 	}
 
 	switch msg {
@@ -823,49 +963,28 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 	case win.WM_NCHITTEST:
 		pt := win.POINT{i32(i16(lparam & 0xFFFF)), i32(i16((lparam >> 16) & 0xFFFF))}
 		win.ScreenToClient(hwnd, &pt)
-		x, y, W, H := pt.x, pt.y, w.width, w.height
-		if !bool(win.IsZoomed(hwnd)) {
-			rb := window_resize_border(w)
-			top, bot, lft, rgt := y < rb, y >= H - rb, x < rb, x >= W - rb
-			switch {
-			case top && lft:
-				return HT_TOPLEFT
-			case top && rgt:
-				return HT_TOPRIGHT
-			case bot && lft:
-				return HT_BOTTOMLEFT
-			case bot && rgt:
-				return HT_BOTTOMRIGHT
-			case top:
-				return HT_TOP
-			case bot:
-				return HT_BOTTOM
-			case lft:
-				return HT_LEFT
-			case rgt:
-				return HT_RIGHT
-			}
-		}
-		if y < w.titlebar_h {
-			switch {
-			case x >= W - window_caption_btn_w(w):
-				return HT_CLOSE
-			case x >= W - 2 * window_caption_btn_w(w):
-				return HT_MAXBUTTON
-			case x >= W - 3 * window_caption_btn_w(w):
-				return HT_MINBUTTON
-			case x < w.tabs_right:
-				return HT_CLIENT // tabs / menu / + : the program handles the click
-			}
-			return HT_CAPTION // empty title-bar area: OS drag / double-click-maximize
-		}
-		return HT_CLIENT
+		return win.LRESULT(window_nc_hit(w, pt.x, pt.y, bool(win.IsZoomed(hwnd))))
 	case win.WM_NCLBUTTONDOWN:
 		switch wparam {
 		case HT_MINBUTTON:
-			win.ShowWindow(hwnd, win.SW_MINIMIZE)
+			minimize := win.SW_MINIMIZE
+			when NEWTPAD_TESTS {
+				if g_drive.on {
+					// Any ShowWindow would SHOW a --hidden window (minimized, but
+					// on the desktop); a hidden one stays hidden.
+					if g_drive.hidden {return 0}
+					minimize = win.SW_SHOWMINNOACTIVE // SW_MINIMIZE activates the next window
+				}
+			}
+			win.ShowWindow(hwnd, minimize)
 			return 0
 		case HT_MAXBUTTON:
+			// Driven: a no-op. SW_MAXIMIZE is documented to activate and would show
+			// a hidden window (spec risk R1, unmeasured); drive_button refuses the
+			// press, and this is the second line.
+			when NEWTPAD_TESTS {
+				if g_drive.on {return 0}
+			}
 			win.ShowWindow(hwnd, win.SW_RESTORE if bool(win.IsZoomed(hwnd)) else win.SW_MAXIMIZE)
 			return 0
 		case HT_CLOSE:
@@ -974,9 +1093,9 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		if key == .None || key_belongs_to_windows(key, msg == win.WM_SYSKEYDOWN) {
 			break
 		}
-		ctrl := (int(win.GetKeyState(win.VK_CONTROL)) & 0x8000) != 0
-		shift := (int(win.GetKeyState(win.VK_SHIFT)) & 0x8000) != 0
-		alt := (int(win.GetKeyState(win.VK_MENU)) & 0x8000) != 0
+		ctrl := mod_down(win.VK_CONTROL)
+		shift := mod_down(win.VK_SHIFT)
+		alt := mod_down(win.VK_MENU)
 		if w.key_count < len(w.key_events) {
 			w.kbd_nav = true
 			w.key_events[w.key_count] = {key, ctrl, shift, alt}
@@ -988,8 +1107,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		xi := int(lp & 0xFFFF);if xi >= 0x8000 {xi -= 0x10000}
 		yi := int(lp >> 16);if yi >= 0x8000 {yi -= 0x10000}
 		x, y := i32(xi), i32(yi)
-		now := GetTickCount()
-		if now - w.last_click_ms < GetDoubleClickTime() && abs(x - w.last_click_x) < 4 && abs(y - w.last_click_y) < 4 {
+		now, dbl := click_now()
+		if now - w.last_click_ms < dbl && abs(x - w.last_click_x) < 4 && abs(y - w.last_click_y) < 4 {
 			w.click_count += 1
 			if w.click_count > 3 {w.click_count = 1}
 		} else {
@@ -1000,10 +1119,15 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		w.kbd_nav = false
 		w.mouse_pressed = true
 		w.mouse_count = w.click_count
-		w.mouse_shift = (int(win.GetKeyState(win.VK_SHIFT)) & 0x8000) != 0
+		w.mouse_shift = mod_down(win.VK_SHIFT)
 		w.mouse_down = true
 		if w.alt_down {w.alt_used = true} // Alt is a modifier here, not a tap
-		win.SetCapture(hwnd)
+		// Not when driven: capture only keeps moves arriving from outside the
+		// window, injected moves can carry any coordinate, and capture would make
+		// the owner's real pointer ours for the length of the drag.
+		capture := true
+		when NEWTPAD_TESTS {capture = !g_drive.on}
+		if capture {win.SetCapture(hwnd)}
 		return 0
 	case win.WM_MOUSEMOVE:
 		if w.mouse_down {
@@ -1015,7 +1139,9 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		return 0
 	case win.WM_LBUTTONUP:
 		w.mouse_down = false
-		win.ReleaseCapture()
+		release := true
+		when NEWTPAD_TESTS {release = !g_drive.on}
+		if release {win.ReleaseCapture()}
 		return 0
 	case win.WM_MBUTTONDOWN:
 		lp := u32(uintptr(lparam))

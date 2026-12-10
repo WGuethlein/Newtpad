@@ -208,16 +208,94 @@ gfx_readback_bgra :: proc(gfx: ^Gfx, allocator := context.allocator) -> (pixels:
 	}
 	defer gfx.ctx->Unmap((^d3d.IResource)(staging), 0)
 
-	// RowPitch is the GPU's stride and is NOT width*4 in general -- it is padded
-	// to the driver's alignment. Copying the whole mapped block would shear the
-	// image; copy row by row.
-	out := make([]u8, int(gfx.width) * int(gfx.height) * 4, allocator)
+	return copy_mapped_rows(mapped, gfx.width, gfx.height, allocator), true
+}
+
+// A mapped BGRA texture to tightly packed rows. RowPitch is the GPU's stride and
+// is NOT width*4 in general -- it is padded to the driver's alignment. Copying the
+// whole mapped block would shear the image; copy row by row. Shared by the
+// offscreen readback and the driver's swapchain capture so there is one copy loop.
+@(private)
+copy_mapped_rows :: proc(mapped: d3d.MAPPED_SUBRESOURCE, width, height: i32, allocator := context.allocator) -> []u8 {
+	out := make([]u8, int(width) * int(height) * 4, allocator)
 	src := ([^]u8)(mapped.pData)
-	row := int(gfx.width) * 4
-	for y in 0 ..< int(gfx.height) {
+	row := int(width) * 4
+	for y in 0 ..< int(height) {
 		copy(out[y * row:][:row], src[y * int(mapped.RowPitch):][:row])
 	}
-	return out, true
+	return out
+}
+
+when NEWTPAD_TESTS {
+	// The live driver's screenshot (drive.odin). The swapchain is FLIP_DISCARD,
+	// so after Present the back buffer's contents are undefined: the copy has to
+	// happen BEFORE Present, inside gfx_end_frame, of exactly the frame that is
+	// about to be shown. GetBuffer(0) is always the current back buffer in D3D11's
+	// flip model. Because the copy precedes Present it does not depend on DWM
+	// compositing the window, so a --hidden window captures the same pixels.
+	//
+	// The bytes are sRGB-encoded exactly as displayed (the RTV is _SRGB over this
+	// UNORM buffer); the alpha byte means nothing.
+	@(private)
+	Gfx_Capture :: struct {
+		armed, copied: bool,
+		staging:       ^d3d.ITexture2D,
+		w, h:          i32,
+	}
+	@(private)
+	g_capture: Gfx_Capture
+
+	// Ask for the next presented frame to be captured.
+	gfx_capture_arm :: proc(gfx: ^Gfx) {
+		g_capture.armed = true
+		g_capture.copied = false
+	}
+
+	@(private)
+	gfx_capture_copy :: proc(gfx: ^Gfx) {
+		g_capture.armed = false
+		w, h := gfx.width, gfx.height
+		if w <= 0 || h <= 0 {return}
+		back: ^d3d.ITexture2D
+		if hr := gfx.swapchain->GetBuffer(0, d3d.ITexture2D_UUID, (^rawptr)(&back)); !win.SUCCEEDED(hr) || back == nil {return}
+		defer back->Release()
+		if g_capture.staging != nil && (g_capture.w != w || g_capture.h != h) {
+			g_capture.staging->Release()
+			g_capture.staging = nil
+		}
+		if g_capture.staging == nil {
+			desc := d3d.TEXTURE2D_DESC {
+				Width          = u32(w),
+				Height         = u32(h),
+				MipLevels      = 1,
+				ArraySize      = 1,
+				Format         = .B8G8R8A8_UNORM, // the swapchain's own format
+				SampleDesc     = {Count = 1},
+				Usage          = .STAGING,
+				CPUAccessFlags = {.READ},
+			}
+			if hr := gfx.device->CreateTexture2D(&desc, nil, &g_capture.staging); !win.SUCCEEDED(hr) {
+				g_capture.staging = nil
+				return
+			}
+			g_capture.w, g_capture.h = w, h
+		}
+		// The window-sized top-left of a buffer that is larger than the window
+		// (SCALING_NONE presents exactly this region).
+		box := d3d.BOX{0, 0, 0, u32(w), u32(h), 1}
+		gfx.ctx->CopySubresourceRegion((^d3d.IResource)(g_capture.staging), 0, 0, 0, 0, (^d3d.IResource)(back), 0, &box)
+		g_capture.copied = true
+	}
+
+	// The captured frame as tightly packed BGRA rows. Map waits for the copy.
+	gfx_capture_take :: proc(gfx: ^Gfx, allocator := context.allocator) -> (bgra: []u8, w, h: i32, ok: bool) {
+		if !g_capture.copied || g_capture.staging == nil {return}
+		g_capture.copied = false
+		mapped: d3d.MAPPED_SUBRESOURCE
+		if hr := gfx.ctx->Map((^d3d.IResource)(g_capture.staging), 0, .READ, {}, &mapped); !win.SUCCEEDED(hr) {return}
+		defer gfx.ctx->Unmap((^d3d.IResource)(g_capture.staging), 0)
+		return copy_mapped_rows(mapped, g_capture.w, g_capture.h, allocator), g_capture.w, g_capture.h, true
+	}
 }
 
 // Release everything gfx_init / gfx_init_offscreen created, in reverse order.
@@ -369,6 +447,9 @@ gfx_end_frame :: proc(gfx: ^Gfx, sync: u32 = 1) -> Device_Status {
 	// never updated again while the loop kept issuing calls into dead COM objects
 	// -- a frozen editor holding every unsaved buffer, with no message and no way
 	// to get the text back.
+	when NEWTPAD_TESTS {
+		if g_capture.armed {gfx_capture_copy(gfx)} // before Present: see Gfx_Capture
+	}
 	hr := gfx.swapchain->Present(sync, flags)
 	if hr == dxgi.ERROR_DEVICE_REMOVED || hr == dxgi.ERROR_DEVICE_RESET {
 		gfx.lost = true

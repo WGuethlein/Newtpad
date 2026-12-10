@@ -2180,6 +2180,286 @@ when NEWTPAD_TESTS {
 		li_chk(bad, strings.count(src, "doc = frame_tab_strip(&app, window, &text)") == 1, "the loop takes its document back from the tab strip exactly once")
 	}
 
+	// --- `newtpad drivetest` -- the live driver's platform core (spec T1) ---
+	//
+	// A real window in drive mode, real messages through the real wnd_proc. What
+	// it has to prove is mostly SAFETY: that the owner's real input cannot reach a
+	// driven window, that a driven window can never be found by -- or find -- the
+	// owner's Newtpad, and that showing one does not activate it. Then fidelity:
+	// injected chords carry the virtual modifiers, surrogates pair, and the click
+	// counter counts what the script says.
+	@(private = "file")
+	drive_test_platform_part :: proc(bad: ^int, visible: bool) {
+		fmt.printfln("-- platform: drive mode on a real window (%s) --", "VISIBLE at 2560,32, never activated" if visible else "hidden: nothing is ever shown")
+		ns := fmt.tprintf("drivetest-%d", plat.drive_pid())
+		li_chk(bad, plat.drive_enable(ns, !visible), "drive_enable accepts a valid namespace")
+		cls := plat.window_class_name()
+		li_chk(bad, cls != plat.WINDOW_CLASS, fmt.tprintf("the class is namespaced (%q), not the owner's %q", cls, plat.WINDOW_CLASS))
+
+		// At the owner's right-hand monitor, never his main one (spec, owner decisions).
+		w := plat.window_create("Newtpad drivetest", 640, 400, 2560, 32)
+		if w == nil || w.hwnd == nil {
+			li_chk(bad, false, "window_create made a window")
+			return
+		}
+		defer plat.window_hide(w)
+		// The NC hit-test needs a title bar to have caption buttons at all.
+		w.titlebar_h, w.tabs_right = 32, 200
+		reset :: proc(w: ^plat.Window) {
+			w.key_count, w.char_count = 0, 0
+			w.mouse_pressed, w.mouse_down, w.mouse_count = false, false, 0
+			w.mouse_x, w.mouse_y = 0, 0
+			w.focus_lost, w.alt_tapped = false, false
+			w.scroll_delta = 0
+		}
+
+		fg := plat.drive_foreground_snapshot(w)
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after create: GetActiveWindow() == nil, not foreground")
+		_, owner_finds_us := plat.drive_find_window_is(plat.WINDOW_CLASS, w)
+		li_chk(bad, !owner_finds_us, "FindWindowW(\"NewtpadWindowClass\") does not return this window")
+		_, ns_finds_us := plat.drive_find_window_is(cls, w)
+		li_chk(bad, ns_finds_us, "...while FindWindowW(the namespaced class) does (the lookup is live)")
+
+		// Ctrl+S, injected: the key event carries the VIRTUAL Ctrl.
+		reset(w)
+		plat.drive_chord(w, .S, true, false, false)
+		li_chk(bad, w.key_count == 1 && w.key_events[0] == plat.Key_Event{.S, true, false, false}, fmt.tprintf("injected Ctrl+S -> key_events[0] == (.S, ctrl) (count %d, got %v)", w.key_count, w.key_events[0]))
+		li_chk(bad, w.char_count == 0, "...and its control character (0x13) is dropped, as for real")
+		plat.drive_mod(w, .Ctrl, true)
+		li_chk(bad, plat.key_ctrl_down(), "key_ctrl_down() reads the virtual Ctrl while the driver holds it")
+		plat.drive_mod(w, .Ctrl, false)
+		li_chk(bad, !plat.key_ctrl_down(), "...and not after it is released")
+
+		// A surrogate pair is one rune; Shift+A types 'A' with a shifted key event.
+		reset(w)
+		plat.drive_char(w, 0x1F600, false)
+		li_chk(bad, w.char_count == 1 && w.chars[0] == 0x1F600, fmt.tprintf("an injected WM_CHAR surrogate pair -> one rune U+1F600 (count %d, got %X)", w.char_count, w.chars[0]))
+		reset(w)
+		plat.drive_type_rune(w, 'A')
+		li_chk(bad, w.char_count == 1 && w.chars[0] == 'A' && w.key_count == 1 && w.key_events[0] == plat.Key_Event{.A, false, true, false}, fmt.tprintf("type 'A' -> WM_CHAR 'A' plus (.A, shift) (chars %d, keys %d %v)", w.char_count, w.key_count, w.key_events[0]))
+
+		// REAL input -- posted through the queue as the OS would deliver it -- lands
+		// nowhere. This is the test that keeps the owner's mouse out of a run.
+		plat.drive_pointer(w, 123, 45)
+		reset(w)
+		for m in plat.Drive_Real {plat.drive_test_post_real(w, m)}
+		plat.window_pump_events(w)
+		li_chk(bad, w.key_count == 0 && w.char_count == 0, fmt.tprintf("real WM_KEYDOWN / WM_CHAR, pumped: no key or char queued (keys %d, chars %d)", w.key_count, w.char_count))
+		li_chk(bad, !w.mouse_pressed && !w.mouse_down && w.mouse_x == 0 && w.mouse_y == 0, "real WM_LBUTTONDOWN / WM_MOUSEMOVE, pumped: no press, no drag, no position")
+		li_chk(bad, w.active && !w.focus_lost, "real WM_ACTIVATE(WA_INACTIVE), pumped: still active, no focus_lost")
+		cx, cy := plat.window_cursor_client(w)
+		li_chk(bad, cx == 123 && cy == 45, fmt.tprintf("window_cursor_client is the virtual pointer (123,45), not the real cursor (got %d,%d)", cx, cy))
+		ht := plat.drive_test_real_nchittest(w, w.width - 10, 16)
+		li_chk(bad, plat.window_nc_hit(w, w.width - 10, 16, false) == plat.HT_CLOSE, "precondition: (W-10, 16) is the close button")
+		li_chk(bad, ht == plat.HT_CLIENT, fmt.tprintf("...but a REAL WM_NCHITTEST there answers HTCLIENT (got %d), so a real click cannot close or drag it", ht))
+
+		// The click counter: presses inside one command count, separate commands
+		// never merge however close together they are.
+		reset(w)
+		plat.drive_mouse_command_begin()
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		plat.drive_clock_tick(1)
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		li_chk(bad, w.mouse_count == 2, fmt.tprintf("clicks:2 in one command -> mouse_count == 2 (got %d)", w.mouse_count))
+		plat.drive_mouse_command_begin()
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		plat.drive_mouse_command_begin()
+		plat.drive_button(w, .Left, true, 300, 200)
+		plat.drive_button(w, .Left, false, 300, 200)
+		li_chk(bad, w.mouse_count == 1, fmt.tprintf("two separate click commands at one point -> mouse_count == 1 (got %d)", w.mouse_count))
+		_, cap_ok := plat.drive_button(w, .Left, true, 400, 16)
+		li_chk(bad, !cap_ok, "a press on the caption is refused (DefWindowProc's move loop tracks the real pointer)")
+		_, max_ok := plat.drive_button(w, .Left, true, w.width - 2 * plat.window_caption_btn_w(w) + 4, 16)
+		li_chk(bad, !max_ok, "a press on maximize is refused until risk R1 is measured")
+
+		// Showing it, and a window op: neither activates it. Hidden by default --
+		// the sweep runs this mode while the owner is using the machine -- so the
+		// hidden run proves nothing is SHOWN; `drivetest --visible` is the opt-in
+		// that proves a shown one is not ACTIVATED (the SW_SHOW sabotage).
+		plat.window_show(w)
+		if visible {
+			li_chk(bad, plat.window_is_visible(w), "window_show made it visible (--visible)")
+		} else {
+			li_chk(bad, !plat.window_is_visible(w), "hidden: window_show leaves it invisible")
+		}
+		fg = plat.drive_foreground_snapshot(w)
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, fmt.tprintf("after show: GetActiveWindow() == nil and not foreground (active_is_us %v)", fg.active_is_us))
+		hit, min_ok := plat.drive_button(w, .Left, true, w.width - 3 * plat.window_caption_btn_w(w) + 4, 16)
+		li_chk(bad, min_ok && hit == plat.HT_MINBUTTON, fmt.tprintf("minimize goes in as an NC press (hit %d)", hit))
+		fg = plat.drive_foreground_snapshot(w)
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after minimize: GetActiveWindow() == nil and not foreground")
+		if !visible {
+			li_chk(bad, !plat.window_is_visible(w), "hidden: a minimize press does not show it (ShowWindow would put it on the desktop)")
+		}
+	}
+
+	// Every side channel of a driven process -- clipboard, dialogs, shell, child
+	// processes, network -- gated in platform and recorded instead of acting
+	// (BLOCKER from the first review). Runs with drive mode on (the platform part
+	// turned it on). Each sink also has a tripwire right before its real OS call:
+	// `tripped` must stay 0, and it is what a sabotaged (bypassed) gate trips --
+	// so a sabotage fails THIS test without a dialog, browser, Explorer window or
+	// clipboard write ever reaching the owner.
+	@(private = "file")
+	drive_test_sinks_part :: proc(bad: ^int) {
+		fmt.println("-- platform: side channels are gated and recorded --")
+		has :: proc(evs: []plat.Drive_Event, kind: plat.Drive_Event_Kind, what: string, answered := "") -> bool {
+			for e in evs {
+				if e.kind == kind && e.what == what && (answered == "" || e.answered == answered) {return true}
+			}
+			return false
+		}
+		take :: proc() -> []plat.Drive_Event {return plat.drive_events_take()}
+		plat.drive_events_free(take()) // start clean
+
+		// Clipboard: virtual, and the real one's change counter never moves.
+		seq0 := plat.drive_clipboard_sequence()
+		set_ok := plat.clipboard_set_text(nil, "drive-virtual \u2713")
+		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		li_chk(bad, set_ok && got_ok && got == "drive-virtual \u2713", fmt.tprintf("clipboard set/get round-trips through the VIRTUAL clipboard (set %v, get %v %q)", set_ok, got_ok, got))
+		bad_bytes := []u8{'a', 0xFF, 'b'}
+		bad_utf8 := string(bad_bytes)
+		li_chk(bad, !plat.clipboard_set_text(nil, bad_utf8), "invalid UTF-8 still fails before the virtual write (a cut still refuses to delete)")
+		li_chk(bad, plat.drive_clipboard_sequence() == seq0, fmt.tprintf("GetClipboardSequenceNumber unchanged (%d -> %d): the owner's clipboard was never opened", seq0, plat.drive_clipboard_sequence()))
+		evs := take()
+		li_chk(bad, has(evs, .Clipboard, "set") && has(evs, .Clipboard, "get"), "events.clipboard records the set and the get")
+		plat.drive_events_free(evs)
+
+		// Dialogs: nothing queued -> the safe default at once, recorded.
+		li_chk(bad, plat.confirm_discard(nil, "a.txt") == .Cancel, "confirm_discard, nothing queued -> Cancel at once")
+		li_chk(bad, !plat.confirm_question(nil, "Open the releases page?"), "confirm_question, nothing queued -> no")
+		li_chk(bad, !plat.confirm_reopen(nil, "a.txt", "UTF-16 LE"), "confirm_reopen, nothing queued -> no")
+		li_chk(bad, plat.confirm_lossy_encoding(nil, "a.txt", "Windows-1252", 3) == .Cancel, "confirm_lossy_encoding, nothing queued -> Cancel")
+		_, oko := plat.file_open_dialog(nil)
+		_, oks := plat.file_save_dialog(nil)
+		li_chk(bad, !oko && !oks, "file_open_dialog / file_save_dialog, nothing queued -> cancelled")
+		plat.message_error(nil, "Could not write all data")
+		evs = take()
+		li_chk(bad, has(evs, .Dialog, "confirm_discard", "default-cancel") && has(evs, .Dialog, "confirm_question", "default-no") && has(evs, .Dialog, "confirm_reopen", "default-no") && has(evs, .Dialog, "confirm_lossy_encoding", "default-cancel") && has(evs, .Dialog, "open_file", "default-cancel") && has(evs, .Dialog, "save_file", "default-cancel") && has(evs, .Dialog, "message_error", "default-ok"), "every dialog is in events.dialogs with answered default-<answer>")
+		plat.drive_events_free(evs)
+
+		// Queued answers, in order; a head meant for another dialog stays queued.
+		li_chk(bad, plat.drive_dialog_queue(.Confirm_Discard, "discard", "") == "", "queue confirm_discard=discard")
+		li_chk(bad, plat.drive_dialog_queue(.Save_File, "", "C:\\scratch\\out.txt") == "", "queue save_file path")
+		li_chk(bad, plat.drive_dialog_queue(.Confirm_Discard, "maybe", "") != "", "an answer the dialog does not have is refused")
+		li_chk(bad, !plat.confirm_question(nil, "unrelated"), "a dialog the head is not for gets the default...")
+		li_chk(bad, plat.drive_dialog_pending() == 2, "...and the queue is untouched")
+		li_chk(bad, plat.confirm_discard(nil, "a.txt") == .Discard, "the queued discard answers confirm_discard")
+		sp, sok := plat.file_save_dialog(nil)
+		li_chk(bad, sok && sp == "C:\\scratch\\out.txt", fmt.tprintf("the queued path answers file_save_dialog (%v %q)", sok, sp))
+		evs = take()
+		li_chk(bad, has(evs, .Dialog, "confirm_discard", "queued") && has(evs, .Dialog, "save_file", "queued"), "queued answers are recorded as answered: queued")
+		plat.drive_events_free(evs)
+		plat.drive_dialog_clear()
+
+		// Shell: recorded, nothing launched; the URL whitelist still refuses first.
+		li_chk(bad, plat.shell_open_url("https://example.invalid/x"), "shell_open_url reports success...")
+		li_chk(bad, !plat.shell_open_url("ms-msdt:/id x"), "...a non-whitelisted scheme is still refused")
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		li_chk(bad, plat.shell_reveal(fmt.tprintf("%s\\nothing.txt", tmp)), "shell_reveal reports success")
+		li_chk(bad, plat.shell_open_folder(tmp), "shell_open_folder reports success")
+		// Process: the tear-off's spawn is refused (T6).
+		li_chk(bad, !plat.process_spawn(plat.exe_path(), []string{"--version"}), "process_spawn is refused (tab_detach then leaves the tab in place)")
+		// Network: canned, never a socket.
+		body, status, res := plat.http_get("api.github.com", "/repos/x/y/releases/latest", 4096, 1000)
+		li_chk(bad, res == .Ok && status == 200 && strings.contains(string(body), "v0.0.0"), fmt.tprintf("http_get answers the canned no-update release (%v %d %q)", res, status, string(body)))
+		delete(body)
+		evs = take()
+		li_chk(bad, has(evs, .Shell, "open_url") && has(evs, .Shell, "reveal") && has(evs, .Shell, "open_folder"), "events.shell records open_url, reveal, open_folder")
+		n_url := 0
+		for e in evs {if e.kind == .Shell && e.what == "open_url" {n_url += 1}}
+		li_chk(bad, n_url == 1, fmt.tprintf("...and the refused scheme is not among them (%d open_url)", n_url))
+		li_chk(bad, has(evs, .Process, "process_spawn") && has(evs, .Network, "http_get"), "events.process and events.network record the spawn and the request")
+		plat.drive_events_free(evs)
+
+		li_chk(bad, plat.drive_tripped() == 0, fmt.tprintf("no tripwire was hit: every real clipboard / dialog / shell / process / network call was gated (tripped %d)", plat.drive_tripped()))
+	}
+
+	// The session-directory guard against the LIVE roots: known-folder AND
+	// environment, real store AND install dir. Pure -- nothing here creates or
+	// opens anything under them -- so a broken guard fails this check and harms
+	// nothing. %APPDATA% is pointed at a fake first, so only the known-folder
+	// half can catch the real store.
+	@(private = "file")
+	drive_test_guard_part :: proc(bad: ^int) {
+		fmt.println("-- platform: the session guard's roots --")
+		real_roaming := plat.drive_known_roaming_appdata()
+		li_chk(bad, real_roaming != "", "precondition: SHGetKnownFolderPath(RoamingAppData) answers")
+		fake := fmt.tprintf("%s\\drivetest-fake-appdata", os.get_env("TEMP", context.temp_allocator))
+		saved := os.get_env("APPDATA", context.temp_allocator)
+		os.set_env("APPDATA", fake)
+		defer os.set_env("APPDATA", saved)
+		roots := plat.drive_forbidden_roots()
+		_, r1 := drive_session_dir_refused(fmt.tprintf("%s\\Newtpad", real_roaming), roots[:])
+		li_chk(bad, r1, "the real store (known folder) is refused even with %APPDATA% pointed elsewhere")
+		_, r2 := drive_session_dir_refused(fmt.tprintf("%s\\NEWTPAD\\sub\\..\\x", real_roaming), roots[:])
+		li_chk(bad, r2, "...case-folded, and anything inside it after GetFullPathNameW")
+		if short := plat.drive_short_path(real_roaming); short != "" && !strings.equal_fold(short, real_roaming) {
+			_, r3 := drive_session_dir_refused(fmt.tprintf("%s\\Newtpad", short), roots[:])
+			li_chk(bad, r3, fmt.tprintf("...and spelt with 8.3 short names (%s)", short))
+		} else {
+			fmt.println("  (no 8.3 spelling of the roaming folder on this volume; short-name case not exercised)")
+		}
+		local := os.get_env("LOCALAPPDATA", context.temp_allocator)
+		_, r4 := drive_session_dir_refused(fmt.tprintf("%s\\Newtpad", local), roots[:])
+		li_chk(bad, r4, "%LOCALAPPDATA%\\Newtpad (the install directory) is refused")
+		_, r5 := drive_session_dir_refused(fmt.tprintf("%s\\Newtpad\\s", fake), roots[:])
+		li_chk(bad, r5, "the environment's %APPDATA%\\Newtpad (what session_root would use) is refused too")
+		_, r6 := drive_session_dir_refused(fmt.tprintf("%s\\NewtpadScratch", real_roaming), roots[:])
+		li_chk(bad, !r6, "a sibling that merely shares the prefix is allowed")
+		_, r7 := drive_session_dir_refused(fmt.tprintf("%s\\newtpad-drive\\x\\session", os.get_env("TEMP", context.temp_allocator)), roots[:])
+		li_chk(bad, !r7, "a scratch directory under %TEMP% is allowed")
+	}
+
+	// The command line and the session-directory guard, pure (spec T2). The
+	// process-level halves -- exit code 2 with the reason, bare `drive` never
+	// reaching the GUI, a release exe exiting 3 -- are in tools/drive/selftest.py,
+	// because they need a process to watch.
+	@(private = "file")
+	drive_test_args_part :: proc(bad: ^int) {
+		fmt.println("-- program: drive arguments and the session guard --")
+		_, is_drive, _ := drive_parse_args([]string{"newtpad.exe", "notes.txt"})
+		li_chk(bad, !is_drive, "an ordinary launch is not a drive line")
+		_, is_drive, _ = drive_parse_args([]string{"newtpad.exe"})
+		li_chk(bad, !is_drive, "a bare launch is not a drive line")
+		_, is_drive2, err := drive_parse_args([]string{"newtpad.exe", "drive"})
+		li_chk(bad, is_drive2 && strings.contains(err, "usage"), "bare `drive` is a drive line that cannot run, and says the usage")
+		_, _, err = drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "Bad_NS"})
+		li_chk(bad, err != "", "a namespace outside [a-z0-9-] is refused")
+		_, _, err = drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "x", "--frobnicate"})
+		li_chk(bad, err != "", "an unknown option is refused rather than opened as a file")
+		a, _, aerr := drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "abc-1", "--hidden", "--pos", "10,-20", "--size", "800,600", "--idle-exit", "0", "a.txt", "b.txt"})
+		li_chk(bad, aerr == "" && a.ns == "abc-1" && a.hidden && a.x == 10 && a.y == -20 && a.w == 800 && a.h == 600 && a.idle_exit_s == 0 && len(a.files) == 2 && a.files[1] == "b.txt", fmt.tprintf("a full line parses (err %q, %v)", aerr, a))
+		d, _, _ := drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "p"})
+		li_chk(bad, d.x == 2560 && d.y == 32 && d.idle_exit_s == 900 && !d.hidden, "defaults: --pos 2560,32 (the right-hand monitor), --idle-exit 900, visible")
+
+		ad := []string{plat.drive_canonical_path("C:\\Users\\someone\\AppData\\Roaming\\Newtpad")}
+		_, s1 := drive_session_dir_refused("C:\\Users\\someone\\AppData\\Roaming\\Newtpad", ad)
+		_, s2 := drive_session_dir_refused("c:\\users\\SOMEONE\\appdata\\roaming\\newtpad\\", ad)
+		_, s3 := drive_session_dir_refused("C:\\Users\\someone\\AppData\\Roaming\\Newtpad\\sub\\..\\x", ad)
+		_, s4 := drive_session_dir_refused("C:\\Users\\someone\\AppData\\Roaming\\NewtpadScratch", ad)
+		_, s5 := drive_session_dir_refused("C:\\Temp\\drive\\session", ad)
+		li_chk(bad, s1, "a forbidden root itself is refused")
+		li_chk(bad, s2, "...case-folded, with a trailing slash")
+		li_chk(bad, s3, "...and anything inside it, after GetFullPathNameW")
+		li_chk(bad, !s4, "a sibling that merely shares the prefix is allowed")
+		li_chk(bad, !s5, "a scratch directory is allowed")
+	}
+
+	// `newtpad drivetest [--visible]`. Hidden unless asked: the sweep runs it.
+	@(private = "file")
+	drive_test_run :: proc(visible: bool) {
+		bad := 0
+		drive_test_args_part(&bad)
+		drive_test_guard_part(&bad)
+		drive_test_platform_part(&bad, visible)
+		drive_test_sinks_part(&bad)
+		mode_done("drivetest", bad)
+	}
+
 	@(private = "file")
 	stale_focus_test_run :: proc() {
 		bad := 0
@@ -41266,6 +41546,14 @@ when NEWTPAD_TESTS {
 		// and a wheel tick in one frame must not scroll the freed Document (#1).
 		if os.args[1] == "stalefocustest" {
 			stale_focus_test_run()
+			return true
+		}
+
+		// `newtpad drivetest` -- one-argument, sweepable. The live driver's
+		// platform core: real input never lands, the class and mutex are
+		// namespaced, a driven window never activates.
+		if os.args[1] == "drivetest" {
+			drive_test_run(len(os.args) > 2 && os.args[2] == "--visible")
 			return true
 		}
 

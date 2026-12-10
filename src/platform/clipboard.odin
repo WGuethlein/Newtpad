@@ -28,6 +28,18 @@ clipboard_set_text :: proc(owner: win.HWND, s: string) -> (ok: bool) {
 	n := 0
 	for src[n] != 0 {n += 1} // count units, excluding null
 
+	// Driven (drive.odin): the VIRTUAL clipboard. After the conversion above, so
+	// invalid UTF-8 still fails here exactly as it does for real (and a cut still
+	// refuses to delete what it could not copy); the owner's clipboard is never
+	// opened.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			drive_clip_set(s)
+			drive_event(.Clipboard, "set", "", "virtual", "", len(s))
+			return true
+		}
+	}
+
 	h := win.GlobalAlloc(win.GMEM_MOVEABLE, uint(n + 1) * 2)
 	if h == nil {
 		return false
@@ -40,6 +52,12 @@ clipboard_set_text :: proc(owner: win.HWND, s: string) -> (ok: bool) {
 	for i in 0 ..= n {dst[i] = src[i]} // include the terminating null
 	win.GlobalUnlock(win.HGLOBAL(h))
 
+	when NEWTPAD_TESTS {
+		if drive_trip("clipboard_set_text") {
+			win.GlobalFree(win.HGLOBAL(h))
+			return false
+		}
+	}
 	if !win.OpenClipboard(owner) {
 		// Routine, not exotic: any clipboard manager, an RDP session, or another
 		// app mid-copy holds it briefly.
@@ -56,6 +74,19 @@ clipboard_set_text :: proc(owner: win.HWND, s: string) -> (ok: bool) {
 }
 
 clipboard_get_text :: proc(owner: win.HWND, allocator := context.allocator) -> (text: string, ok: bool) {
+	// Driven: paste from the virtual clipboard; an empty one is an empty clipboard.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			text, ok = drive_clip_get(allocator)
+			drive_event(.Clipboard, "get", "", "virtual", "", len(text))
+			if !ok {
+				delete(text, allocator)
+				return "", false
+			}
+			return
+		}
+		if drive_trip("clipboard_get_text") {return "", false}
+	}
 	if !win.OpenClipboard(owner) {
 		return "", false
 	}
