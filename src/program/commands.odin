@@ -706,6 +706,13 @@ save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -
 	// written is what the user sees (table_edit_settle). Here rather than in the
 	// .Save arm so Save As and the close prompt's Save get it too.
 	table_edit_settle(doc)
+	// The original changed on disk under unsaved edits before it was secured
+	// (block-read spec section 4, src_damaged): writing back over it is asked, not
+	// assumed. Save As to another path is not -- it overwrites nothing of theirs.
+	if doc.src_damaged && path == doc.path {
+		q := "The file this document was opened from changed on disk before Newtpad could secure a private copy of it, so parts of this document may be missing.\n\nSave over the changed file anyway? (Save will refuse if a missing part is needed. Choose No and use Save As to keep both.)"
+		if !plat.confirm_question(w.hwnd if w != nil else nil, q) {return false}
+	}
 	if doc.enc == .CP1252 {
 		body := base.pt_collect(&doc.pt, context.temp_allocator)
 		if lost := base.encode_lossy_count(body, doc.enc); lost > 0 {

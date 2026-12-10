@@ -196,15 +196,17 @@ verify_slot :: proc(i: int) -> int {
 	return 2 * VERIFY_EDGE + (i - 2) * VERIFY_SAMPLE
 }
 
-verify_snap_capture :: proc(orig: []u8) -> ^Verify_Snap {
+// Captured through the source's own read: a mapping's goes through the SEH guard
+// (a guarded source), a file source's is a stream read checked like any other.
+// A short read means the capture itself failed.
+verify_snap_capture :: proc(src: ^base.Source) -> ^Verify_Snap {
 	s := new(Verify_Snap)
-	s.len = len(orig)
-	s.regs = verify_regions(len(orig))
+	s.len = src.len
+	s.regs = verify_regions(src.len)
 	s.data = make([]u8, 2 * VERIFY_EDGE + VERIFY_SAMPLES * VERIFY_SAMPLE)
 	for g, i in s.regs {
 		dst := s.data[verify_slot(i):][:g.len]
-		// Through the guard: this reads the mapping on the main thread.
-		if !base.safe_copy(dst, orig[g.off:][:g.len]) {s.len = -1}
+		if base.src_read(src, g.off, dst, stream = true) != g.len {s.len = -1}
 	}
 	return s
 }
@@ -240,6 +242,21 @@ verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	s.regs[1] = {L - e, e}
 }
 
+// THE STRIDE HASHES (block-read spec T6) close most of the mapped class's honest
+// limit. The index worker hashes every 64 KB stride of the original on its first
+// scan (doc.shash), from the bytes the buffer was built from, so they are a
+// witness that is not the file. A growth is checked against EVERY published
+// stride while the original is at most VERIFY_HASH_FULL_MAX -- so a same-ID
+// rewrite that changes one byte between the samples and appends is refused, at
+// any size up to that -- and against VERIFY_HASH_SAMPLES strides above it, a
+// different set on each growth (the set rotates with the length), so a log that
+// keeps growing is eventually checked everywhere. What is left: a stride the
+// index has not reached yet (the hashes are published in order; only those are
+// checked), and above the cap, a change in a stride this growth did not sample.
+// Cost: one 64 KB read and one hash per stride, measured by disk_merge_test.
+VERIFY_HASH_FULL_MAX :: 64 * 1024 * 1024
+VERIFY_HASH_SAMPLES :: 64
+
 // Is the disk's [0, old) still this document's? `r` is the handle the absorb
 // will read the new bytes through.
 doc_verify_prefix :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
@@ -252,12 +269,63 @@ doc_verify_prefix :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> boo
 			if plat.file_reader_read(r, i64(g.off), disk[:g.len]) != g.len {return false}
 			if string(disk[:g.len]) != string(s.data[verify_slot(i):][:g.len]) {return false}
 		}
-		return true
+		return verify_against_hashes(doc, r, old) && verify_absorbed(doc, r, old)
 	}
 	if old <= VERIFY_FULL_MAX {
 		return verify_against_buffer(doc, r, {{0, old}})
 	}
 	regs := verify_regions(old)
+	return verify_against_buffer(doc, r, regs[:]) && verify_against_hashes(doc, r, old) && verify_absorbed(doc, r, old)
+}
+
+// The original's strides against the hashes taken on the index's first scan.
+// True when there is nothing to check (no witness, nothing published yet): the
+// other checks are the floor, and refusing here would reload a large log on
+// every growth until its index finished.
+@(private = "file")
+verify_against_hashes :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
+	hs := doc.shash
+	if hs == nil {return true}
+	B :: base.SRC_BLOCK
+	L := doc.pt.src.len // the original's length: what the hashes were sized for
+	if base.stride_count(L) != len(hs.h) {return true}
+	n := base.stride_hash_published(hs)
+	if n == 0 {return true}
+	buf := make([]u8, B, context.temp_allocator)
+	one :: proc(r: ^plat.File_Reader, hs: ^base.Stride_Hashes, buf: []u8, k, L, old: int) -> bool {
+		s := k * B
+		e := min(s + B, L)
+		if e > old {return false} // the prefix is shorter than the original: not a growth of it
+		if plat.file_reader_read(r, i64(s), buf[:e - s]) != e - s {return false}
+		want, _ := base.stride_hash_get(hs, k)
+		return base.stride_hash(buf[:e - s]) == want
+	}
+	if L <= VERIFY_HASH_FULL_MAX || n <= VERIFY_HASH_SAMPLES {
+		for k in 0 ..< n {if !one(r, hs, buf, k, L, old) {return false}}
+		return true
+	}
+	// Spread over what is published, offset by the length so the next growth
+	// checks a different set.
+	step := n / VERIFY_HASH_SAMPLES
+	first := old % step
+	for i in 0 ..< VERIFY_HASH_SAMPLES {
+		if !one(r, hs, buf, min(first + i * step, n - 1), L, old) {return false}
+	}
+	return true
+}
+
+// The bytes absorbed since open, [L, old): they live in the add arena -- private,
+// what was read from the disk when they arrived -- so pt_read is a true witness
+// for them even while the original is the file itself. In full up to
+// VERIFY_FULL_MAX, sampled above.
+@(private = "file")
+verify_absorbed :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
+	L := doc.pt.src.len
+	if old <= L {return true}
+	span := old - L
+	if span <= VERIFY_FULL_MAX {return verify_against_buffer(doc, r, {{L, span}})}
+	regs := verify_regions(span)
+	for &g in regs {g.off += L}
 	return verify_against_buffer(doc, r, regs[:])
 }
 

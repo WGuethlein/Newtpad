@@ -5,6 +5,7 @@
 // probe.odin, and on this side of the seam because every call is Win32.
 package platform
 
+import "core:time"
 import win "core:sys/windows"
 
 when NEWTPAD_TESTS {
@@ -221,6 +222,29 @@ when NEWTPAD_TESTS {
 			}
 			win.DeleteFileW(wsrc)
 			err = fails
+		// `move_over_retry <path> <ms>`: move_over, retried back to back for up to
+		// `ms` milliseconds -- what a program that retries a refused save does, at its
+		// most persistent. srctest runs it against a source a job is streaming: with
+		// sliced holds it lands in a gap between two slices. Exits with the last
+		// error (0 = it landed). Not in FSMUTATE_OPS.
+		case "move_over_retry":
+			ms := 0
+			for c in arg {
+				if c < '0' || c > '9' {return FSMUTATE_BAD_OP, true}
+				ms = ms * 10 + int(c - '0')
+			}
+			src := other(path, ".new")
+			if e := create_filled(src, win.CREATE_ALWAYS, max(size, 1)); e != 0 {return e, true}
+			wsrc, wdst := wide_path(src), wide_path(path)
+			start := time.tick_now()
+			for {
+				if win.MoveFileExW(wsrc, wdst, win.MOVEFILE_REPLACE_EXISTING) {
+					err = 0
+					break
+				}
+				err = last_err()
+				if time.duration_milliseconds(time.tick_since(start)) >= f64(ms) {break}
+			}
 		case "sleep":
 			ms := 60_000
 			if arg != "" {

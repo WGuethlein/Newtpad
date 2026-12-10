@@ -1,10 +1,11 @@
 // Layer: platform -- a large file read in blocks on demand, with no mapping and
 // no handle held while idle (block-read spec, docs/superpowers/specs/
-// 2026-12-09-block-read-source-design.md, section 2 and Amendment 1).
+// 2026-12-09-block-read-source-design.md, section 2, Amendment 1 and Amendment 2).
 //
-// NOTHING USES THIS YET. Documents still map their file (file_open_readonly);
-// the swap is the spec's T8. This file is T5: the backend, its tests (`srctest`)
-// and its row in the lock matrix (`lockprobe`).
+// NOTHING IN THE PRODUCT USES THIS YET. Documents still map their file
+// (file_open_readonly); the swap is the spec's T8. A test switch in doc.odin
+// (doc_source_threshold) opens documents through it so the stride hashes (T6)
+// and the pin (T7) are exercised end to end before the swap.
 //
 // WHAT IT PROMISES
 //   - Reads never fault and never serve a byte of a different version of the
@@ -20,19 +21,37 @@
 //     fail with error 5 for as long as it is open -- measured by `lockprobe`,
 //     Amendment 1. So no handle is kept while idle: the file is opened on the
 //     first disk read of a burst and closed FILE_SOURCE_IDLE_MS after the last
-//     one. A cache hit opens nothing. A background job (index, search, pin)
-//     takes a hold for its duration so it does not reopen per block; that is the
-//     one accepted window in which a rename-over can fail, bounded by the job.
-//   - IDENTITY ON EVERY OPEN. Because the handle is not kept, the path may name a
-//     different file by the next open (an atomic save renamed over it, a rotation,
-//     a delete and recreate). Every open compares the handle's volume + file ID
-//     and size against what was recorded at file_source_open BEFORE serving a
-//     byte; a different ID, or a size below skip + len, is hard.
+//     one. A cache hit opens nothing.
+//   - SLICED HOLDS (Amendment 2c). A background job (index, search, pin) takes a
+//     hold so it is not reopened per block, but a held handle is closed once it
+//     has been open FILE_SOURCE_SLICE_MS and no read is in flight; the job's next
+//     read reopens it. So a job of any length leaves another program's
+//     rename-over a gap every slice, and each reopen repeats the identity check.
+//   - REOPEN BY IDENTITY (Amendment 2a). Every reopen is OpenFileById with the
+//     volume + 128-bit file ID recorded at file_source_open (the volume root is
+//     opened as the hint only for the call). A file another program RENAMES
+//     stays readable; a file that was deleted, or replaced by a rename-over or
+//     ReplaceFileW, cannot be reopened and the source goes hard. Then the size
+//     must still cover skip + len. A volume that gives no file ID is refused at
+//     file_source_open: identity could not be proved.
+//   - STRIDE HASHES (T6). Every cache fill, and every fully covered 64 KB stride
+//     of a stream read, is compared with the hash the index worker published
+//     for that stride (when it has). This is what catches a same-ID rewrite that
+//     keeps the file at least as large, which size and mtime report as Grown.
+//     The window that remains: a stride not yet hashed, changed in place, read
+//     before the index reaches it (spec D10).
+//   - A TRANSIENT sharing violation on reopen (error 32/33: another program
+//     holds the file share-none for a moment) is retried briefly and then the
+//     read is refused WITHOUT going hard: the next read tries again.
 //
-// WHAT IT DOES NOT CATCH (owed to the spec's T6 stride hashes): a rewrite of the
-// SAME file (same ID) that keeps it at least as large -- CREATE_ALWAYS with larger
-// content, an in-place overwrite -- looks like an append to size and mtime. It is
-// reported as Grown (soft), and uncached blocks then read the new bytes.
+// THE PIN (T7, spec section 5). A document with unsaved edits must not depend on
+// bytes another program can change, so file_source_pin_start copies the source
+// into a private spool file (DELETE_ON_CLOSE, so a crash cleans it up) on a
+// worker, with every read checked as above. When the copy is complete the
+// backend is swapped atomically: from then on every read is a positioned read of
+// the spool, the original is never opened again, and its handle is retired
+// (closed as soon as no read is using it). A copy that sees the source change
+// fails, and the document decides what that means (src_damaged).
 //
 // THREADS
 //   - The block cache is the OWNER thread's (the thread that opened the source:
@@ -44,9 +63,10 @@
 //     not flush the viewport's blocks.
 //   - The handle is shared. `lock` (an SRWLOCK) guards only the handle's
 //     lifetime -- open, close, the user and hold counts, the idle timer -- and is
-//     NEVER held across a read or an open. The handle is opened with
-//     FILE_FLAG_OVERLAPPED and every read is positioned, so a main-thread miss
-//     does not queue behind a worker's large read on the file object's lock.
+//     NEVER held across a read or an open (srctest proves it with a read that
+//     stalls inside the I/O). The handle is opened with FILE_FLAG_OVERLAPPED and
+//     every read is positioned, so a main-thread miss does not queue behind a
+//     worker's large read on the file object's lock.
 //
 // THE IDLE CLOSE is a threadpool timer, not a main-thread tick. The frame loop
 // blocks in GetMessage while the editor is idle, so a tick would stop exactly
@@ -58,6 +78,7 @@ package platform
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:thread"
 import "core:time"
 import win "core:sys/windows"
 import base "src:base"
@@ -65,20 +86,52 @@ import base "src:base"
 foreign import kernel32_src "system:Kernel32.lib"
 @(private = "file")
 Tp_Timer_Callback :: #type proc "system" (instance: rawptr, ctx: rawptr, timer: rawptr)
+
+// FILE_ID_DESCRIPTOR: dwSize, a FILE_ID_TYPE, then a union whose widest member
+// (FILE_ID_128) is 16 bytes at offset 8 -- 24 bytes in all.
+@(private = "file")
+File_Id_Descriptor :: struct {
+	size: win.DWORD,
+	kind: i32, // 0 FileIdType (64-bit), 2 ExtendedFileIdType (128-bit)
+	id:   struct #raw_union {
+		short: i64,
+		long:  [16]u8,
+	},
+}
+#assert(size_of(File_Id_Descriptor) == 24)
+
 @(default_calling_convention = "system", private = "file")
 foreign kernel32_src {
 	CreateThreadpoolTimer :: proc(pfnti: Tp_Timer_Callback, pv: rawptr, pcbe: rawptr) -> rawptr ---
 	SetThreadpoolTimer :: proc(pti: rawptr, pftDueTime: ^win.FILETIME, msPeriod: win.DWORD, msWindowLength: win.DWORD) ---
 	WaitForThreadpoolTimerCallbacks :: proc(pti: rawptr, fCancelPendingCallbacks: win.BOOL) ---
 	CloseThreadpoolTimer :: proc(pti: rawptr) ---
+	OpenFileById :: proc(hVolumeHint: win.HANDLE, lpFileId: ^File_Id_Descriptor, dwDesiredAccess, dwShareMode: win.DWORD, lpSecurityAttributes: rawptr, dwFlagsAndAttributes: win.DWORD) -> win.HANDLE ---
+	GetVolumePathNameW :: proc(lpszFileName: win.wstring, lpszVolumePathName: [^]u16, cchBufferLength: win.DWORD) -> win.BOOL ---
 }
 
 // 64 KB x 128 = 8 MB per source at most, allocated slot by slot as they fill.
 FILE_SOURCE_SLOTS :: 128
 // How long after the last disk read the handle is closed. The spec's starting
-// value; measure before moving it (a shorter one reopens more on a slow scroll,
-// a longer one widens the rename-over window after every burst).
+// value, and Amendment 2(d) keeps it for every tab; measure before moving it (a
+// shorter one reopens more on a slow scroll, a longer one widens the
+// rename-over window after every burst).
 FILE_SOURCE_IDLE_MS :: 250
+// The longest a background job keeps one handle (Amendment 2c). Reopen cost on
+// an unchanged warm file measured 77 / 127 / 1649 us (min / median / max), so
+// this costs a job about 0.25%.
+FILE_SOURCE_SLICE_MS :: 50
+// A reopen refused by a sharing violation is retried after each of these.
+@(private = "file")
+OPEN_RETRY_MS := [3]u32{2, 5, 10}
+
+// The pin copies in reads of this size; each is a whole number of strides, so
+// every one is checked against the stride hashes.
+FILE_SOURCE_PIN_CHUNK :: 1024 * 1024
+// Free space the spool's volume must keep beyond the copy itself.
+FILE_SOURCE_PIN_MARGIN :: 256 * 1024 * 1024
+
+#assert(FILE_SOURCE_PIN_CHUNK % base.SRC_BLOCK == 0)
 
 // Ok and Grown serve reads. Changed, Io_Error and Frozen refuse every disk
 // read; Changed / Io_Error say why, and Frozen is what the owner moves it to
@@ -91,48 +144,112 @@ Src_State :: enum u8 {
 	Frozen, // hard, acknowledged by the owner
 }
 
+Pin_State :: enum u8 {
+	None,
+	Running,
+	Done, // every read now comes from the private spool
+	Failed, // see Pin_Fail
+}
+
+Pin_Fail :: enum u8 {
+	None,
+	No_Space, // refused before starting: the spool's volume is too full
+	Spool, // the spool file could not be created
+	Source_Changed, // the original changed (or could not be read) mid-copy
+	Write, // writing the spool failed
+	Cancelled, // the document closed first
+}
+
 File_Source_Stats :: struct {
 	hits, misses:  u64, // cached path, per block touched
 	memo_hits:     u64, // ...of which answered by the one-entry memo
 	backend_reads: u64, // reads issued to the file (fills and stream reads)
 	opens, closes: u64, // handles opened and closed
+	transient:     u64, // reopens refused by a sharing violation (not hard)
+	hash_checks:   u64, // strides compared with a published hash
+	spool_reads:   u64, // reads served by the spool after the pin
 }
 
 File_Source :: struct {
-	wpath:     win.wstring, // heap; the path every reopen uses
-	ident:     File_Stamp, // the file at file_source_open: identity, size, mtime
-	skip:      int, // leading bytes not part of the source (a BOM)
-	len:       int, // ident.size - skip
-	state:     u8, // Src_State, atomic
+	wpath:      win.wstring, // heap; the path the first open used
+	vol_root:   []u16, // heap, NUL-terminated; the volume hint for OpenFileById
+	ident:      File_Stamp, // the file at file_source_open: identity, size, mtime
+	skip:       int, // leading bytes not part of the source (a BOM)
+	len:        int, // ident.size - skip
+	state:      u8, // Src_State, atomic
 
 	// --- the handle: guarded by `lock`, which is never held across I/O ---
-	lock:      win.SRWLOCK,
-	h:         win.HANDLE, // nil while idle
-	users:     int, // reads in flight on `h`
-	holds:     int, // background jobs keeping `h` open
-	last_use:  time.Tick,
-	armed:     bool, // the idle timer is set
-	closing:   bool,
-	timer:     rawptr,
-	idle_ms:   u32,
-	events:    [dynamic]win.HANDLE, // free manual-reset events for overlapped reads
+	lock:       win.SRWLOCK,
+	h:          win.HANDLE, // nil while idle
+	users:      int, // reads in flight on `h`
+	holds:      int, // background jobs registered (file_source_hold)
+	last_use:   time.Tick,
+	opened_at:  time.Tick, // when `h` was opened: a held handle closes a slice later
+	armed:      bool, // the idle timer is set
+	closing:    bool,
+	timer:      rawptr,
+	idle_ms:    u32,
+	slice_ms:   u32,
+	events:     [dynamic]win.HANDLE, // free manual-reset events for overlapped reads
 
 	// --- the block cache: owner thread only, no lock ---
-	owner_tid: u32,
-	slot_blk:  [FILE_SOURCE_SLOTS]int, // block index held, -1 = empty
-	slot_len:  [FILE_SOURCE_SLOTS]int, // bytes valid (the last block can be short)
-	slot_tick: [FILE_SOURCE_SLOTS]u64,
-	slot_mem:  [FILE_SOURCE_SLOTS][]u8,
-	tick:      u64,
-	memo:      int, // the slot of the last block served, -1 = none
+	owner_tid:  u32,
+	slot_blk:   [FILE_SOURCE_SLOTS]int, // block index held, -1 = empty
+	slot_len:   [FILE_SOURCE_SLOTS]int, // bytes valid (the last block can be short)
+	slot_tick:  [FILE_SOURCE_SLOTS]u64,
+	slot_mem:   [FILE_SOURCE_SLOTS][]u8,
+	tick:       u64,
+	memo:       int, // the slot of the last block served, -1 = none
 
-	stats:     File_Source_Stats, // fields updated atomically
+	// --- stride hashes: published by the index worker, read by every reader ---
+	hashes:     base.Stride_Hashes,
+
+	// --- the pin ---
+	pin_state:  u8, // Pin_State, atomic
+	pin_fail:   u8, // Pin_Fail, atomic
+	pin_done:   i64, // bytes copied, atomic
+	pin_cancel: bool, // atomic
+	pinned:     bool, // atomic: the swap -- every read comes from `spool`
+	spool:      win.HANDLE, // written by the pin worker; read-only once pinned
+	pin_th:     ^thread.Thread,
+
+	stats:      File_Source_Stats, // fields updated atomically
 }
 
 when NEWTPAD_TESTS {
 	// Called instead of panicking when the cached path runs on a thread that does
 	// not own the cache, so srctest can prove the check fires. nil = assert.
 	file_source_thread_hook: proc()
+	// Called inside every original-file read, after the handle is taken and
+	// before the bytes are requested -- i.e. while a read is "in the I/O". srctest
+	// stalls one thread here and proves another can still take the lock.
+	file_source_io_hook: proc(fs: ^File_Source)
+	// Makes the next event creation fail (CreateEventW returning NULL).
+	file_source_event_fail: bool
+	// Makes file_source_open see a stamp with no file ID (a FAT-like volume).
+	file_source_force_no_id: bool
+	// Called instead of the close assertion when a source is closed with a read
+	// in flight or a hold outstanding. nil = assert.
+	file_source_close_hook: proc(users, holds: int)
+	// Called before each pin chunk is read: srctest slows the pin to land a
+	// change in the middle of it.
+	file_source_pin_hook: proc(fs: ^File_Source, off: int)
+	// Free bytes the pin's space check sees; negative = ask the volume.
+	file_source_free_space_override: i64 = -1
+
+	// Can the lock be taken right now? srctest asks while a read is stalled
+	// inside the I/O: the lock must be free then.
+	file_source_lock_free :: proc(fs: ^File_Source) -> bool {
+		if !win.TryAcquireSRWLockExclusive(&fs.lock) {return false}
+		win.ReleaseSRWLockExclusive(&fs.lock)
+		return true
+	}
+
+	// The path the source was opened on, for a test hook that has only the source.
+	file_source_path :: proc(fs: ^File_Source) -> string {
+		s, _ := win.wstring_to_utf8(fs.wpath, -1, context.temp_allocator)
+		return s
+	}
 }
 
 @(private = "file")
@@ -145,10 +262,67 @@ open_overlapped :: proc(w: win.wstring) -> (h: win.HANDLE, err: win.DWORD) {
 	return h, 0
 }
 
+// Reopen the file this source was opened on, BY ITS ID, not by its path: a
+// rename moves the path and not the ID. The volume root is the hint handle,
+// opened (attributes only, share-all) for this call and closed before it
+// returns -- never held.
+@(private = "file")
+open_by_id :: proc(fs: ^File_Source) -> (h: win.HANDLE, err: win.DWORD) {
+	hint := win.CreateFileW(win.wstring(raw_data(fs.vol_root)), win.FILE_READ_ATTRIBUTES, SHARE_ALL_FS, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	if hint == win.INVALID_HANDLE_VALUE {return nil, win.GetLastError()}
+	defer win.CloseHandle(hint)
+	d := File_Id_Descriptor {
+		size = size_of(File_Id_Descriptor),
+	}
+	hi_zero := true
+	for b in fs.ident.id[8:] {if b != 0 {hi_zero = false}}
+	if hi_zero {
+		// The 64-bit index (NTFS's FILE_ID_INFO is the file reference, zero-
+		// extended, so this is also what a 128-bit ID with an empty top half is).
+		d.kind = 0
+		v: i64
+		for i in 0 ..< 8 {v |= i64(fs.ident.id[i]) << (8 * uint(i))}
+		d.id.short = v
+	} else {
+		d.kind = 2
+		d.id.long = fs.ident.id
+	}
+	h = OpenFileById(hint, &d, win.GENERIC_READ, SHARE_ALL_FS, nil, win.FILE_FLAG_OVERLAPPED)
+	if h == win.INVALID_HANDLE_VALUE {return nil, win.GetLastError()}
+	return h, 0
+}
+
+// The errors an open by ID gives for "that file is not there any more": deleted,
+// or replaced (a rename-over or ReplaceFileW deletes the file it replaces).
+// Anything else that is not a sharing violation is an I/O error. Both are hard.
+@(private = "file")
+gone_error :: proc(e: win.DWORD) -> bool {
+	switch e {
+	case win.ERROR_FILE_NOT_FOUND, win.ERROR_PATH_NOT_FOUND, win.ERROR_INVALID_PARAMETER, 303 /* ERROR_DELETE_PENDING */, 1168 /* ERROR_NOT_FOUND */, win.ERROR_ACCESS_DENIED:
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+transient_error :: proc(e: win.DWORD) -> bool {
+	return e == win.ERROR_SHARING_VIOLATION || e == win.ERROR_LOCK_VIOLATION
+}
+
+@(private = "file")
+wclone :: proc(w: []u16) -> []u16 {
+	n := 0
+	for n < len(w) && w[n] != 0 {n += 1}
+	out := make([]u16, n + 1)
+	copy(out, w[:n])
+	return out
+}
+
 // Open `path` as a source. The stamp is taken through the handle BEFORE any
 // byte is read (06-03) and is what every later open must still match. The
 // handle stays open as the first burst's (the caller sniffs the head next) and
-// closes on the idle timer like any other.
+// closes on the idle timer like any other. Refused on a volume that gives no
+// file ID (Amendment 2): every reopen is by that ID.
 file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, ok: bool) {
 	w := wide_path(path, context.allocator)
 	h, _ := open_overlapped(w)
@@ -157,16 +331,21 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 		return
 	}
 	st := handle_stamp(h)
-	if !st.ok {
+	when NEWTPAD_TESTS {if file_source_force_no_id {st.vol, st.id = 0, {}}}
+	vbuf: [1024]u16
+	if !st.ok || !file_stamp_has_id(st) || !GetVolumePathNameW(w, &vbuf[0], len(vbuf)) {
 		win.CloseHandle(h)
 		free(rawptr(w))
 		return
 	}
 	fs = new(File_Source)
 	fs.wpath = w
+	fs.vol_root = wclone(vbuf[:])
 	fs.ident = st
 	fs.len = int(st.size)
+	fs.hashes = base.stride_hashes_make(fs.len)
 	fs.idle_ms = FILE_SOURCE_IDLE_MS
+	fs.slice_ms = FILE_SOURCE_SLICE_MS
 	fs.owner_tid = u32(win.GetCurrentThreadId())
 	fs.memo = -1
 	for i in 0 ..< FILE_SOURCE_SLOTS {fs.slot_blk[i] = -1}
@@ -174,18 +353,19 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	fs.h = h
 	fs.stats.opens = 1
 	fs.last_use = time.tick_now()
-	if fs.timer != nil {
-		fs.armed = true
-		arm_timer(fs, fs.idle_ms)
-	}
+	fs.opened_at = fs.last_use
+	if fs.timer != nil {arm_locked(fs)}
 	return fs, st, true
 }
 
 // The BOM length, after the sniff: source offset 0 is file offset `skip`.
-// Drops anything cached, whose block numbers were in the old coordinates.
+// Drops anything cached, whose block numbers were in the old coordinates, and
+// the stride hashes, which were sized for the old length. Before any reader.
 file_source_set_skip :: proc(fs: ^File_Source, skip: int) {
 	fs.skip = clamp(skip, 0, int(fs.ident.size))
 	fs.len = int(fs.ident.size) - fs.skip
+	base.stride_hashes_free(&fs.hashes)
+	fs.hashes = base.stride_hashes_make(fs.len)
 	file_source_trim(fs)
 }
 
@@ -210,22 +390,35 @@ file_source_stats :: proc(fs: ^File_Source) -> (s: File_Source_Stats) {
 	s.backend_reads = intrinsics.atomic_load(&fs.stats.backend_reads)
 	s.opens = intrinsics.atomic_load(&fs.stats.opens)
 	s.closes = intrinsics.atomic_load(&fs.stats.closes)
+	s.transient = intrinsics.atomic_load(&fs.stats.transient)
+	s.hash_checks = intrinsics.atomic_load(&fs.stats.hash_checks)
+	s.spool_reads = intrinsics.atomic_load(&fs.stats.spool_reads)
 	return
 }
 
-// Is a handle open right now? For the tests and the lock probe.
+// Is a handle on the ORIGINAL open right now? For the tests and the lock probe.
 file_source_handle_open :: proc(fs: ^File_Source) -> bool {
 	win.AcquireSRWLockExclusive(&fs.lock)
 	defer win.ReleaseSRWLockExclusive(&fs.lock)
 	return fs.h != nil
 }
 
-// Keep the handle across a background job, so it is not reopened per block.
-// It opens on the job's first read, not here; release lets the idle timer
-// close it again. Every hold must be released before file_source_close.
+// The stride hashes the index worker publishes into (in stride order) and every
+// read of this source verifies against.
+file_source_hashes :: proc(fs: ^File_Source) -> ^base.Stride_Hashes {return &fs.hashes}
+
+file_source_publish_hash :: proc(fs: ^File_Source, k: int, h: u64) -> bool {return base.stride_hash_publish(&fs.hashes, k, h)}
+
+file_source_hash :: proc(fs: ^File_Source, k: int) -> (h: u64, ok: bool) {return base.stride_hash_get(&fs.hashes, k)}
+
+// Register a background job. Its handle is still SLICED: closed once it has
+// been open slice_ms with no read in flight, and reopened (by ID, identity
+// checked) by the job's next read. A hold does not open the file; the job's
+// first read does. Every hold must be released before file_source_close.
 file_source_hold :: proc(fs: ^File_Source) {
 	win.AcquireSRWLockExclusive(&fs.lock)
 	fs.holds += 1
+	if fs.h != nil && fs.users == 0 && fs.timer != nil && !fs.closing {arm_locked(fs)}
 	win.ReleaseSRWLockExclusive(&fs.lock)
 }
 
@@ -249,33 +442,51 @@ file_source_trim :: proc(fs: ^File_Source) {
 	fs.memo = -1
 }
 
-// The caller has joined every worker that could read this source first.
+// The caller has joined every worker that could read this source first; the
+// pin worker, which this file owns, is cancelled and joined here.
 file_source_close :: proc(fs: ^File_Source) {
 	if fs == nil {return}
+	file_source_pin_join(fs)
 	win.AcquireSRWLockExclusive(&fs.lock)
+	users, holds := fs.users, fs.holds
 	fs.closing = true
 	win.ReleaseSRWLockExclusive(&fs.lock)
+	// A read in flight or a job still registered would use the handle, the events
+	// and the cache freed below.
+	when NEWTPAD_TESTS {
+		if users != 0 || holds != 0 {
+			if file_source_close_hook != nil {file_source_close_hook(users, holds)} else {
+				assert(false, "file_source_close with a read in flight or a hold outstanding")
+			}
+		}
+	} else {
+		assert(users == 0 && holds == 0, "file_source_close with a read in flight or a hold outstanding")
+	}
 	if fs.timer != nil {
 		SetThreadpoolTimer(fs.timer, nil, 0, 0)
 		WaitForThreadpoolTimerCallbacks(fs.timer, true)
 		CloseThreadpoolTimer(fs.timer)
 	}
 	if fs.h != nil {win.CloseHandle(fs.h)}
+	if fs.spool != nil {win.CloseHandle(fs.spool)} // DELETE_ON_CLOSE: the spool goes with it
 	for e in fs.events {win.CloseHandle(e)}
 	delete(fs.events)
 	file_source_trim(fs)
+	base.stride_hashes_free(&fs.hashes)
+	delete(fs.vol_root)
 	free(rawptr(fs.wpath))
 	free(fs)
 }
 
 // The Source_Read_Proc. Copies up to len(dst) bytes of the source at `off`;
-// fewer only past the end or when the source is (or just became) hard.
+// fewer only past the end or when the source is (or just became) hard, or a
+// reopen was refused by a sharing violation.
 file_source_read :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int {
 	fs := (^File_Source)(impl)
 	if off < 0 || off >= fs.len || len(dst) == 0 {return 0}
 	n := min(len(dst), fs.len - off)
 	if stream || n >= base.SRC_BULK {
-		if !backend_read(fs, i64(fs.skip + off), dst[:n]) {return 0}
+		if !backend_read(fs, off, dst[:n]) {return 0}
 		return n
 	}
 	return cached_read(fs, off, dst[:n])
@@ -354,39 +565,98 @@ cache_fill :: proc(fs: ^File_Source, blk: int) -> int {
 	// half-new block behind to be served later.
 	fs.slot_blk[v] = -1
 	if fs.memo == v {fs.memo = -1}
-	if !backend_read(fs, i64(fs.skip + blk * base.SRC_BLOCK), fs.slot_mem[v][:want]) {return -1}
+	if !backend_read(fs, blk * base.SRC_BLOCK, fs.slot_mem[v][:want]) {return -1}
 	fs.slot_blk[v] = blk
 	fs.slot_len[v] = want
 	return v
 }
 
-// --- the backend: open-while-reading, identity, post-read stamp ---------------
+// --- the backend: open-while-reading, identity, post-read checks ---------------
 
-// Read exactly len(dst) bytes at file offset `foff`, or report the source hard
-// and return false. Any thread.
+// Read exactly len(dst) bytes at SOURCE offset `off`, or refuse and return
+// false. Any thread. After the pin, from the spool; before it, from the original
+// through a handle opened (by ID) only while reading.
 @(private = "file")
-backend_read :: proc(fs: ^File_Source, foff: i64, dst: []u8) -> bool {
+backend_read :: proc(fs: ^File_Source, off: int, dst: []u8) -> bool {
+	if intrinsics.atomic_load(&fs.pinned) {return spool_read(fs, off, dst)}
 	h, ev, ok := acquire(fs)
-	if !ok {return false}
-	n, rok := overlapped_read(h, ev, foff, dst)
+	if !ok {
+		// The swap may have happened while this read waited; the spool has the bytes.
+		if intrinsics.atomic_load(&fs.pinned) {return spool_read(fs, off, dst)}
+		return false
+	}
+	when NEWTPAD_TESTS {if file_source_io_hook != nil {file_source_io_hook(fs)}}
+	n, rok := overlapped_read(h, ev, i64(fs.skip + off), dst)
 	intrinsics.atomic_add(&fs.stats.backend_reads, 1)
 	// The post-read stamp, through the same handle: what the file is NOW, after
 	// the bytes arrived. Two calls, no ID (the handle's identity was checked at
 	// open and a handle cannot change files).
 	size, mtime, sok := handle_size_mtime(h)
 	release(fs, ev)
+	bad := Src_State.Ok
 	if !rok || !sok {
-		set_hard(fs, .Io_Error)
-		return false
+		bad = .Io_Error
+	} else if size < i64(fs.skip + fs.len) || n != len(dst) {
+		// Shorter than our length: what was just read may already be the new
+		// content (a CREATE_ALWAYS rewrite that came out smaller, a copytruncate
+		// that has been appended to again). Discarded, whatever it looked like.
+		bad = .Changed
+	} else if !strides_match(fs, off, dst) {
+		// The same file, at least as long, but not the bytes the index saw: a
+		// same-ID rewrite or an in-place overwrite, which size and mtime cannot tell
+		// from an append.
+		bad = .Changed
 	}
-	// Shorter than our length: what was just read may already be the new
-	// content (a CREATE_ALWAYS rewrite that came out smaller, a copytruncate
-	// that has been appended to again). Discarded, whatever it looked like.
-	if size < i64(fs.skip + fs.len) || n != len(dst) {
-		set_hard(fs, .Changed)
+	if bad != .Ok {
+		// Pinned meanwhile: the original no longer matters, the spool is the truth.
+		if intrinsics.atomic_load(&fs.pinned) {return spool_read(fs, off, dst)}
+		set_hard(fs, bad)
 		return false
 	}
 	if size != fs.ident.size || mtime != fs.ident.mtime {set_soft(fs, .Grown)}
+	return true
+}
+
+// Every whole stride of [off, off+len(b)) that has a published hash must still
+// hash to it. Published in stride order, so the first stride without one ends
+// the check.
+@(private = "file")
+strides_match :: proc(fs: ^File_Source, off: int, b: []u8) -> bool {
+	B :: base.SRC_BLOCK
+	end := off + len(b)
+	for k := (off + B - 1) / B;; k += 1 {
+		s := k * B
+		e := min(s + B, fs.len)
+		if s >= fs.len || e > end {break}
+		want, ok := base.stride_hash_get(&fs.hashes, k)
+		if !ok {break}
+		intrinsics.atomic_add(&fs.stats.hash_checks, 1)
+		if base.stride_hash(b[s - off:e - off]) != want {return false}
+	}
+	return true
+}
+
+// A read of the private spool, after the pin. Positioned and overlapped like
+// any other; the spool is ours and never changes once pinned, so there is no
+// stamp to check. Its failure is an I/O error on our own file: hard.
+@(private = "file")
+spool_read :: proc(fs: ^File_Source, off: int, dst: []u8) -> bool {
+	win.AcquireSRWLockExclusive(&fs.lock)
+	ev := take_event_locked(fs)
+	win.ReleaseSRWLockExclusive(&fs.lock)
+	if ev == nil {
+		set_hard(fs, .Io_Error)
+		return false
+	}
+	n, ok := overlapped_read(fs.spool, ev, i64(off), dst)
+	intrinsics.atomic_add(&fs.stats.spool_reads, 1)
+	win.AcquireSRWLockExclusive(&fs.lock)
+	append(&fs.events, ev)
+	win.ReleaseSRWLockExclusive(&fs.lock)
+	if !ok || n != len(dst) {
+		set_hard(fs, .Io_Error)
+		return false
+	}
 	return true
 }
 
@@ -404,6 +674,7 @@ acquire :: proc(fs: ^File_Source) -> (h: win.HANDLE, ev: win.HANDLE, ok: bool) {
 		ev = take_event_locked(fs)
 		if ev == nil {
 			win.ReleaseSRWLockExclusive(&fs.lock)
+			set_hard(fs, .Io_Error)
 			return
 		}
 		fs.users += 1
@@ -413,25 +684,35 @@ acquire :: proc(fs: ^File_Source) -> (h: win.HANDLE, ev: win.HANDLE, ok: bool) {
 	}
 	win.ReleaseSRWLockExclusive(&fs.lock)
 
-	nh, err := open_overlapped(fs.wpath)
+	nh, err := open_by_id(fs)
+	for i := 0; nh == nil && transient_error(err) && i < len(OPEN_RETRY_MS); i += 1 {
+		win.Sleep(OPEN_RETRY_MS[i])
+		nh, err = open_by_id(fs)
+	}
 	intrinsics.atomic_add(&fs.stats.opens, 1)
 	if nh == nil {
-		// Gone from the path (deleted, renamed away) is a change: the bytes the
-		// buffer was built from are no longer reachable. Anything else is I/O.
-		set_hard(fs, .Changed if err == win.ERROR_FILE_NOT_FOUND || err == win.ERROR_PATH_NOT_FOUND else .Io_Error)
+		// Someone holds the file share-none for a moment: refuse THIS read, but the
+		// file is still ours to read later -- not hard (Amendment 2).
+		if transient_error(err) {
+			intrinsics.atomic_add(&fs.stats.transient, 1)
+			return
+		}
+		// Gone (deleted, or replaced by a rename-over): the bytes the buffer was
+		// built from are no longer reachable. Anything else is I/O.
+		set_hard(fs, .Changed if gone_error(err) else .Io_Error)
 		return
 	}
-	// IDENTITY ON EVERY OPEN, before a byte is served (Amendment 1).
+	// IDENTITY ON EVERY OPEN, before a byte is served. OpenFileById already chose
+	// the file by ID; the stamp still has to agree, and the size must still cover
+	// the source.
 	st := handle_stamp(nh)
 	if !st.ok {
-		win.CloseHandle(nh)
-		intrinsics.atomic_add(&fs.stats.closes, 1)
+		close_counted(fs, nh)
 		set_hard(fs, .Io_Error)
 		return
 	}
 	if !source_same_file(fs, st) || st.size < i64(fs.skip + fs.len) {
-		win.CloseHandle(nh)
-		intrinsics.atomic_add(&fs.stats.closes, 1)
+		close_counted(fs, nh)
 		set_hard(fs, .Changed)
 		return
 	}
@@ -439,35 +720,38 @@ acquire :: proc(fs: ^File_Source) -> (h: win.HANDLE, ev: win.HANDLE, ok: bool) {
 
 	win.AcquireSRWLockExclusive(&fs.lock)
 	extra: win.HANDLE
-	if fs.h == nil && Src_State(intrinsics.atomic_load(&fs.state)) < .Changed && !fs.closing {
+	if fs.h == nil && Src_State(intrinsics.atomic_load(&fs.state)) < .Changed && !fs.closing && !intrinsics.atomic_load(&fs.pinned) {
 		fs.h = nh
+		fs.opened_at = time.tick_now()
 	} else {
 		extra = nh
 	}
 	if fs.h == nil {
 		win.ReleaseSRWLockExclusive(&fs.lock)
-		win.CloseHandle(extra)
-		intrinsics.atomic_add(&fs.stats.closes, 1)
+		close_counted(fs, extra)
 		return
 	}
 	ev = take_event_locked(fs)
-	if ev != nil {fs.users += 1}
-	h = fs.h
-	drop := idle_locked(fs) if ev == nil else nil
+	drop: win.HANDLE
+	if ev != nil {
+		fs.users += 1
+		h = fs.h
+	} else {
+		// Hard first, so idle_locked retires the handle we just installed.
+		set_hard(fs, .Io_Error)
+		drop = idle_locked(fs)
+	}
 	win.ReleaseSRWLockExclusive(&fs.lock)
 	if extra != nil {close_counted(fs, extra)}
 	if drop != nil {close_counted(fs, drop)}
-	return h, ev, ev != nil
+	if ev == nil {return nil, nil, false}
+	return h, ev, true
 }
 
 // Is the file the handle names the one this source was opened on? By volume +
-// file ID when the open recorded one. A file system that gives no ID cannot
-// prove identity, so there the mtime must be unchanged too -- stricter than
-// needed for an append, which then reads as a change; T8 uses file sources only
-// on NTFS / ReFS, which always give one.
+// file ID, which file_source_open refuses to go without.
 @(private = "file")
 source_same_file :: proc(fs: ^File_Source, st: File_Stamp) -> bool {
-	if !file_stamp_has_id(fs.ident) {return st.mtime == fs.ident.mtime}
 	return file_stamp_has_id(st) && st.vol == fs.ident.vol && st.id == fs.ident.id
 }
 
@@ -482,22 +766,35 @@ release :: proc(fs: ^File_Source, ev: win.HANDLE) {
 	if drop != nil {close_counted(fs, drop)}
 }
 
-// Under the lock, after a user or a hold went away. A hard source closes at
-// once (it will never read again); otherwise the idle timer is armed. Returns a
-// handle the caller closes AFTER releasing the lock.
+@(private = "file")
+ms_since :: proc(t: time.Tick) -> u32 {
+	return u32(min(time.duration_milliseconds(time.tick_since(t)), f64(max(u32))))
+}
+
+// Under the lock, after a user or a hold went away. A hard or pinned source
+// closes at once (it will never read the original again), and so does a held
+// handle whose slice is up; otherwise the idle timer is armed. Returns a handle
+// the caller closes AFTER releasing the lock.
 @(private = "file")
 idle_locked :: proc(fs: ^File_Source) -> (drop: win.HANDLE) {
 	if fs.h == nil || fs.users > 0 {return nil}
-	if Src_State(intrinsics.atomic_load(&fs.state)) >= .Changed {
+	if Src_State(intrinsics.atomic_load(&fs.state)) >= .Changed || intrinsics.atomic_load(&fs.pinned) || (fs.holds > 0 && ms_since(fs.opened_at) >= fs.slice_ms) {
 		drop = fs.h
 		fs.h = nil
 		return
 	}
-	if fs.holds == 0 && !fs.armed && fs.timer != nil && !fs.closing {
-		fs.armed = true
-		arm_timer(fs, fs.idle_ms)
-	}
+	if !fs.armed && fs.timer != nil && !fs.closing {arm_locked(fs)}
 	return nil
+}
+
+// Set the timer for whichever comes first: the idle close, or (while a job holds
+// the source) the end of the handle's slice.
+@(private = "file")
+arm_locked :: proc(fs: ^File_Source) {
+	due := fs.idle_ms - min(ms_since(fs.last_use), fs.idle_ms)
+	if fs.holds > 0 {due = min(due, fs.slice_ms - min(ms_since(fs.opened_at), fs.slice_ms))}
+	fs.armed = true
+	arm_timer(fs, max(due, 1))
 }
 
 @(private = "file")
@@ -510,11 +807,11 @@ close_counted :: proc(fs: ^File_Source, h: win.HANDLE) {
 arm_timer :: proc(fs: ^File_Source, ms: u32) {
 	due := -i64(ms) * 10_000 // relative, in 100 ns units
 	ft := transmute(win.FILETIME)due
-	SetThreadpoolTimer(fs.timer, &ft, 0, 10) // 10 ms of slack lets the pool batch it
+	SetThreadpoolTimer(fs.timer, &ft, 0, 5) // a few ms of slack lets the pool batch it
 }
 
-// A pool thread. Closes the handle when nothing has used it for idle_ms; if a
-// read came since the timer was set, re-arms for the remainder.
+// A pool thread. Closes the handle when nothing has used it for idle_ms, or a
+// held one once its slice is up; otherwise re-arms for the remainder.
 @(private = "file")
 idle_timer_cb :: proc "system" (instance: rawptr, ctx: rawptr, timer: rawptr) {
 	context = runtime.default_context()
@@ -522,14 +819,12 @@ idle_timer_cb :: proc "system" (instance: rawptr, ctx: rawptr, timer: rawptr) {
 	drop: win.HANDLE
 	win.AcquireSRWLockExclusive(&fs.lock)
 	fs.armed = false
-	if fs.h != nil && fs.users == 0 && fs.holds == 0 && !fs.closing {
-		el := u32(time.duration_milliseconds(time.tick_since(fs.last_use)))
-		if el >= fs.idle_ms {
+	if fs.h != nil && fs.users == 0 && !fs.closing {
+		if ms_since(fs.last_use) >= fs.idle_ms || (fs.holds > 0 && ms_since(fs.opened_at) >= fs.slice_ms) {
 			drop = fs.h
 			fs.h = nil
 		} else {
-			fs.armed = true
-			arm_timer(fs, fs.idle_ms - el)
+			arm_locked(fs)
 		}
 	}
 	win.ReleaseSRWLockExclusive(&fs.lock)
@@ -539,12 +834,20 @@ idle_timer_cb :: proc "system" (instance: rawptr, ctx: rawptr, timer: rawptr) {
 	}
 }
 
+// A free event, or a new one; nil when CreateEventW fails, which every caller
+// turns into Io_Error -- never a short read that leaves the source Ok.
 @(private = "file")
 take_event_locked :: proc(fs: ^File_Source) -> win.HANDLE {
 	if n := len(fs.events); n > 0 {
 		e := fs.events[n - 1]
 		pop(&fs.events)
 		return e
+	}
+	when NEWTPAD_TESTS {
+		if file_source_event_fail {
+			file_source_event_fail = false
+			return nil
+		}
 	}
 	return win.CreateEventW(nil, true, false, nil)
 }
@@ -594,10 +897,150 @@ overlapped_read :: proc(h, ev: win.HANDLE, foff: i64, dst: []u8) -> (n: int, ok:
 }
 
 @(private = "file")
+overlapped_write :: proc(h, ev: win.HANDLE, foff: i64, src: []u8) -> bool {
+	n := 0
+	for n < len(src) {
+		ov: win.OVERLAPPED
+		ov.OffsetFull = u64(foff + i64(n))
+		ov.hEvent = ev
+		want := win.DWORD(min(len(src) - n, 1 << 30))
+		got: win.DWORD
+		if !win.WriteFile(h, raw_data(src[n:]), want, nil, &ov) {
+			if win.GetLastError() != win.ERROR_IO_PENDING {return false}
+		}
+		if !win.GetOverlappedResult(h, &ov, &got, true) || got == 0 {return false}
+		n += int(got)
+	}
+	return true
+}
+
+@(private = "file")
 handle_size_mtime :: proc(h: win.HANDLE) -> (size: i64, mtime: u64, ok: bool) {
 	bi: win.FILE_BASIC_INFO
 	si: win.FILE_STANDARD_INFO
 	if !win.GetFileInformationByHandleEx(h, .FileBasicInfo, &bi, size_of(bi)) {return}
 	if !win.GetFileInformationByHandleEx(h, .FileStandardInfo, &si, size_of(si)) {return}
 	return i64(si.EndOfFile), u64(bi.LastWriteTime), true
+}
+
+// --- the pin (T7) --------------------------------------------------------------
+
+// Start copying the source into a private spool at `spool_path` (which must
+// not exist). False when it could not start; file_source_pin_poll then says
+// why. Refused before anything is written when the spool's volume has less
+// than len + FILE_SOURCE_PIN_MARGIN free, or when the source is already hard.
+file_source_pin_start :: proc(fs: ^File_Source, spool_path: string) -> bool {
+	if Pin_State(intrinsics.atomic_load(&fs.pin_state)) != .None {return false}
+	fail :: proc(fs: ^File_Source, why: Pin_Fail) -> bool {
+		intrinsics.atomic_store(&fs.pin_fail, u8(why))
+		intrinsics.atomic_store(&fs.pin_state, u8(Pin_State.Failed))
+		return false
+	}
+	if file_source_state(fs) >= .Changed {return fail(fs, .Source_Changed)}
+	// The spool's directory, for the free-space question.
+	dir := spool_path
+	for i := len(dir) - 1; i >= 0; i -= 1 {
+		if dir[i] == '\\' || dir[i] == '/' {
+			dir = dir[:i + 1]
+			break
+		}
+	}
+	avail: win.ULARGE_INTEGER
+	have := bool(win.GetDiskFreeSpaceExW(wide_path(dir), &avail, nil, nil))
+	when NEWTPAD_TESTS {
+		if file_source_free_space_override >= 0 {
+			avail = win.ULARGE_INTEGER(file_source_free_space_override)
+			have = true
+		}
+	}
+	if !have || u64(avail) < u64(fs.len) + FILE_SOURCE_PIN_MARGIN {return fail(fs, .No_Space)}
+	h := win.CreateFileW(
+		wide_path(spool_path),
+		win.GENERIC_READ | win.GENERIC_WRITE,
+		win.FILE_SHARE_READ,
+		nil,
+		win.CREATE_NEW,
+		win.FILE_ATTRIBUTE_TEMPORARY | win.FILE_FLAG_DELETE_ON_CLOSE | win.FILE_FLAG_OVERLAPPED,
+		nil,
+	)
+	if h == win.INVALID_HANDLE_VALUE {return fail(fs, .Spool)}
+	fs.spool = h
+	intrinsics.atomic_store(&fs.pin_done, 0)
+	intrinsics.atomic_store(&fs.pin_state, u8(Pin_State.Running))
+	fs.pin_th = thread.create_and_start_with_data(fs, pin_worker)
+	return true
+}
+
+// Where the pin is: its state, bytes copied, bytes in all, and why it failed.
+file_source_pin_poll :: proc(fs: ^File_Source) -> (st: Pin_State, done, total: i64, why: Pin_Fail) {
+	st = Pin_State(intrinsics.atomic_load(&fs.pin_state))
+	why = Pin_Fail(intrinsics.atomic_load(&fs.pin_fail))
+	return st, intrinsics.atomic_load(&fs.pin_done), i64(fs.len), why
+}
+
+file_source_pinned :: proc(fs: ^File_Source) -> bool {return intrinsics.atomic_load(&fs.pinned)}
+
+// Cancel a running pin and wait for its worker. Idempotent.
+file_source_pin_join :: proc(fs: ^File_Source) {
+	if fs.pin_th == nil {return}
+	intrinsics.atomic_store(&fs.pin_cancel, true)
+	thread.join(fs.pin_th)
+	thread.destroy(fs.pin_th)
+	fs.pin_th = nil
+}
+
+@(private = "file")
+pin_worker :: proc(data: rawptr) {
+	fs := (^File_Source)(data)
+	why := Pin_Fail.None
+	ev := win.CreateEventW(nil, true, false, nil)
+	if ev == nil {why = .Write}
+	buf: []u8
+	if why == .None {buf = make([]u8, FILE_SOURCE_PIN_CHUNK)}
+	file_source_hold(fs)
+	copy_loop: for off := 0; why == .None && off < fs.len; off += FILE_SOURCE_PIN_CHUNK {
+		if intrinsics.atomic_load(&fs.pin_cancel) {
+			why = .Cancelled
+			break
+		}
+		when NEWTPAD_TESTS {if file_source_pin_hook != nil {file_source_pin_hook(fs, off)}}
+		n := min(FILE_SOURCE_PIN_CHUNK, fs.len - off)
+		// A stream read: the identity check, the post-read stamp and the stride
+		// hashes all apply, so a change mid-copy fails the pin instead of being
+		// copied. A refusal that left the source NOT hard was a transient sharing
+		// violation: wait and try that chunk again, for about a second.
+		for tries := 0; !backend_read(fs, off, buf[:n]); tries += 1 {
+			if file_source_state(fs) >= .Changed || tries >= 20 || intrinsics.atomic_load(&fs.pin_cancel) {
+				why = .Cancelled if intrinsics.atomic_load(&fs.pin_cancel) else .Source_Changed
+				break copy_loop
+			}
+			win.Sleep(50)
+		}
+		if !overlapped_write(fs.spool, ev, i64(off), buf[:n]) {
+			why = .Write
+			break
+		}
+		intrinsics.atomic_store(&fs.pin_done, i64(off + n))
+	}
+	file_source_release(fs)
+	delete(buf)
+	if ev != nil {win.CloseHandle(ev)}
+	if why == .None {
+		// THE SWAP. Every read from here on is the spool's; the cache already
+		// holds the same bytes. The original's handle is retired: closed now if
+		// no read is using it, else by the last one out (idle_locked).
+		intrinsics.atomic_store(&fs.pinned, true)
+		win.AcquireSRWLockExclusive(&fs.lock)
+		drop := idle_locked(fs)
+		win.ReleaseSRWLockExclusive(&fs.lock)
+		if drop != nil {close_counted(fs, drop)}
+		intrinsics.atomic_store(&fs.pin_state, u8(Pin_State.Done))
+		return
+	}
+	// Nothing reads the spool until `pinned` is set, so it can go now (and with
+	// DELETE_ON_CLOSE, its disk space with it).
+	win.CloseHandle(fs.spool)
+	fs.spool = nil
+	intrinsics.atomic_store(&fs.pin_fail, u8(why))
+	intrinsics.atomic_store(&fs.pin_state, u8(Pin_State.Failed))
 }

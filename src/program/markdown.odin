@@ -3323,7 +3323,7 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	// Skipping straight to that constant in exactly this case is a pure cost
 	// cut, not a behaviour change.
 	//
-	// Deliberately NOT "if doc.fv.mapped {return false, nil}" unconditionally:
+	// Deliberately NOT "if doc_is_file_backed(doc) {return false, nil}" unconditionally:
 	// when top_byte <= LEX_RESYNC_WINDOW the backward scan DOES reach byte 0
 	// (unambiguously .Normal on its own -- see lex_resync_state), so
 	// lex_resync_state does a real forward lex from byte 0 to top_byte and can
@@ -3332,7 +3332,7 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	// file scrolled only partway in -- an unconditional mapped-skip would
 	// silently reintroduce Wyatt's original bug for it, so the guard checks
 	// top_byte against the window too, not "mapped" alone.
-	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return {}, nil}
+	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return {}, nil}
 	if doc_lex_state_at(doc, top_byte, LEX_RESYNC_WINDOW) == .Normal {return {}, nil}
 	// The opener's marker decides what closes it (MD-06). Without the opener
 	// line, ``` at the CommonMark minimum length is the lexer's own model.
