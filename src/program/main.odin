@@ -2005,16 +2005,26 @@ frame_link_follow :: proc(app: ^App, text: ^plat.Text, window: ^plat.Window, doc
 // opened in the same frame can come back from new() at the very same address.
 // Called once at the top (fd zero, so it always computes) and again after every
 // phase that can change the active document.
+//
+// ...or its TOP INSET, which moves the row grid's origin and so the row count:
+// Ctrl+L shows the filter banner, Ctrl+F/Ctrl+H the find bar. Keyed on the
+// document alone, a frame that toggled the filter clamped the filter view's
+// scroll against the full document's row count, a row too many -- a Ctrl+L
+// return saved at the bottom came back one row higher (HANDOFF 6dz).
 Frame_Doc :: struct {
 	doc:                       ^Document,
 	gen:                       u64,
+	inset:                     f32, // the top inset the numbers were taken under
 	rows, drawn, trows, srows: int,
 }
 
 frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, line_h, px, char_w: f32) -> (rows, drawn, trows, srows: int) {
-	if fd.doc != doc || fd.gen != doc.gen {
+	_, banner := filter_banner_band(doc)
+	inset := banner + doc_top_bar_h(doc) // doc_update_top_inset's TOP_INSET, before it is set
+	if fd.doc != doc || fd.gen != doc.gen || fd.inset != inset {
 		fd.doc = doc
 		fd.gen = doc.gen
+		fd.inset = inset
 		// The filter banner (Ctrl+L) insets the content top; set it before any
 		// row math so the rows, hit-test and count agree.
 		doc_update_top_inset(doc)

@@ -4639,6 +4639,55 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, d.filter && d.filter_top == 0, fmt.tprintf("a plain Ctrl+L, Ctrl+L with no jump starts at the top, as before (%d)", d.filter_top))
 		}
 
+		// HANDOFF 6dz: wheel to the bottom, Enter, Ctrl+L came back one row HIGHER
+		// (top 373, was 374) -- and v0.109.0 did the same. The filter view is a row
+		// shorter than the full document (its banner), and both halves of the return
+		// read the full document's row count: the restore's own clamp
+		// (filter_return_apply), and the frame's, whose rows were not re-taken when
+		// Ctrl+L moved the top inset (frame_doc_resync).
+		fmt.println("-- at the bottom: Enter, then Ctrl+L, is the same bottom row --")
+		{
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			R :: 20 // the filter view's rows (fk_open's view_rows)
+			bottom := doc_filter_max_top(d, R)
+			fr_place(d, bottom, bottom + 2, bottom + 4)
+			fk_key(&k, &t, .Enter)
+			// The full document's frames wrote ITS row count: no banner, a row more.
+			d.view_rows = R + 1
+			fk_key(&k, &t, .L, ctrl = true)
+			// The next frame lays the filter view out with its own rows.
+			d.view_rows = R
+			filter_clamp_top(d, &t, R)
+			li_chk(&bad, d.filter && d.filter_top == bottom, fmt.tprintf("Ctrl+L comes back at the bottom row the jump left (%d, want %d)", d.filter_top, bottom))
+		}
+		{
+			txt: plat.Text
+			plat.text_load_faces(&txt)
+			px := BASE_PX_96
+			char_w := plat.text_char_width(&txt, px)
+			line_h := line_height(px)
+			k: Fk_Doc
+			fk_open(&k, fr_src(300), "x", false, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			find_open(d, false)
+			find_input_rune(d, 'x')
+			find_wait(d)
+			win: plat.Window
+			win.dpi = 96
+			win.width, win.height = 1280, 800
+			fd: Frame_Doc
+			r0, _, _, _ := frame_doc_resync(&fd, &k.app, &txt, &win, d, line_h, px, char_w)
+			find_set_filter(d, true) // Ctrl+L, mid-frame
+			r1, _, _, _ := frame_doc_resync(&fd, &k.app, &txt, &win, d, line_h, px, char_w)
+			fresh: Frame_Doc
+			r2, _, _, _ := frame_doc_resync(&fresh, &k.app, &txt, &win, d, line_h, px, char_w)
+			li_chk(&bad, r2 < r0, fmt.tprintf("precondition: the filter view has fewer rows than the find view (%d vs %d)", r2, r0))
+			li_chk(&bad, r1 == r2 && d.view_rows == r2, fmt.tprintf("the frame re-takes its rows when Ctrl+L moves the top inset (rows %d, view_rows %d, want %d)", r1, d.view_rows, r2))
+		}
 		fmt.println("-- context lines on: Enter from a context row, then Ctrl+L, is the same place (HANDOFF §6dx) --")
 		{
 			sb := strings.builder_make(context.temp_allocator)

@@ -2459,7 +2459,12 @@ filter_return_apply :: proc(doc: ^Document) {
 		return
 	}
 	if n > 0 {
-		doc.filter_top = clamp(ri if ok else 0, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
+		// Bounded by the row count only. doc.view_rows is the FULL document's here --
+		// Ctrl+L runs before any frame has laid the filter view out, and the filter
+		// view is a row shorter (its banner) -- so clamping against it pulled a top
+		// saved at the bottom one row up (the off-by-one, also in v0.109.0). The
+		// frame's filter_clamp_top bounds it against the rows actually drawn.
+		doc.filter_top = clamp(ri if ok else 0, 0, n - 1)
 		// The sub-row too, when the saved top was mid-line under wrap (F7).
 		doc.filter_top_off = r.top_off if found else 0
 	}
