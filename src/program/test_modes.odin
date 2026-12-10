@@ -24725,7 +24725,7 @@ when NEWTPAD_TESTS {
 					{m.fence_radius, sx(4), "fence radius 4px (the SAME --radius-s)"},
 					{m.quote_inset, sx(24), "blockquote inset 24px (--size-4-6)"},
 					{m.quote_bar_w, sx(2), "blockquote bar 2px (--blockquote-border-thickness)"},
-					{m.task_box, sx(14), "checkbox 14px"},
+					{m.task_box, f32(int(px_ + 0.5)), "checkbox 1 em (Obsidian, 6dr), S-derived"},
 				}
 				wrongd, firstd := 0, ""
 				for d in dec {

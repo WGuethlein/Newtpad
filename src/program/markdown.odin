@@ -2047,7 +2047,9 @@ md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	m.fence_radius = sx(4)
 	m.quote_inset = sx(24)
 	m.quote_bar_w = sx(2)
-	m.task_box = sx(14)
+	// 1 em, Obsidian's --checkbox-size (--font-text-size), so S-derived (6dr). Was
+	// a fixed 14px from 9.2 item 9.
+	m.task_box = md_scale(s, 1.00)
 	m.pad = sx(20) // --file-margins: var(--size-4-5), all four sides
 	m.column = g_md_column
 	// A `ch` is the body face's advance for '0' -- CSS's own definition, and the
@@ -3546,6 +3548,10 @@ md_marker_line :: proc(lay: ^Md_Layout, asc: f32) -> (top, baseline, h: f32) {
 	return lb.top, lb.y, lb.h
 }
 
+// The checkbox's top, block-relative: centred on the first line box, which is
+// where Chromium's middle-aligned checkbox lands. The draw and the dump both ask.
+md_task_box_dy :: #force_inline proc(ltop, lh, bs: f32) -> f32 {return ltop + max(0, (lh - bs) * 0.5)}
+
 // The size the list bullet glyph is drawn at -- md_block_draw and the dump.
 md_bullet_px :: proc(m: ^Md_Metrics) -> f32 {return m.body}
 
@@ -4005,13 +4011,21 @@ md_layout_build :: proc(
 		// level adds --list-indent (2.25em) on top, which is how the cumulative CSS
 		// indent of a `ul` inside an `li` comes out.
 		e.indent = m.list_indent + f32(e.cls.level) * m.list_step
+		// A NESTED ORDERED item steps by 3ch, not --list-indent: Obsidian measures an
+		// <ol> inside an <li> at 25.9 px past its parent's text where a nested <ul> is
+		// 36 (6dr; `ol > li` carries the same 3ch margin a top-level item does).
+		if e.cls.level > 0 && len(e.cls.bullet) > 0 && e.cls.bullet[0] >= '0' && e.cls.bullet[0] <= '9' {
+			e.indent = m.list_indent * 2 + f32(e.cls.level - 1) * m.list_step
+		}
 		// Both come out of here, so md_block_draw has no expression of its own to
 		// keep in step (2026-07-29 review, L2). No `below`: an item's air is its own
 		// padding (m.list_pad, applied after shaping), and items touch.
 		if e.cls.task {
 			// The checkbox is wider than a bullet glyph, so it hangs by its own
 			// width plus the same 0.8em gap the bullet leaves between mark and text.
-			e.marker = max(0, e.indent - m.task_box - m.list_hang * 0.5)
+			// 1.5 box widths left of the text: Obsidian's 16 px box sits 24 px left of
+			// the prose (x 1.9 against 25.9 at 16 px, measured -- 6dr).
+			e.marker = max(0, e.indent - m.task_box * 1.5)
 		} else {
 			e.marker = max(0, e.indent - m.list_hang)
 		}
@@ -6624,8 +6638,8 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			// well as the tone -- never colour alone (UI spec 18).
 			bs := m.task_box
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
-			ltop, _, _ := md_marker_line(lay, asc)
-			by := ytop + ltop + max(0, asc - bs)
+			ltop, _, lh := md_marker_line(lay, asc)
+			by := ytop + md_task_box_dy(ltop, lh, bs)
 			edge := hairline()
 			bq: [4 + MD_TICK_STEPS * 2]plat.Quad
 			nq := 0
@@ -6953,7 +6967,7 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 		lx := cx + lay.marker // md_block_draw's own expression
 		ltop, _, lh := md_marker_line(lay, asc)
 		if lay.cls.task {
-			b.marker = {lx, y + ltop + max(0, asc - m.task_box), m.task_box, m.task_box}
+			b.marker = {lx, y + md_task_box_dy(ltop, lh, m.task_box), m.task_box, m.task_box}
 		} else if len(lay.cls.bullet) > 0 {
 			w := f32(0)
 			for r in lay.cls.bullet {w += plat.text_advance(nil, text, r, md_bullet_px(m), .Body)}
