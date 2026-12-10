@@ -1060,7 +1060,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		return len(nodes) - 1
 	}
 	pop_to :: proc(stack: ^[dynamic]Md_Dump_Frame, keep: int) {if len(stack) > keep {resize(stack, keep)}}
-	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Md_Dump_Frame, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil) {
+	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Md_Dump_Frame, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil, weight := 0) {
 		for r in runs {
 			boxes := r.boxes if keep == nil else keep(r, data)
 			if keep != nil && len(boxes) == 0 {continue}
@@ -1070,7 +1070,10 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				push(nodes, stack, MD_DUMP_INLINE_TAG[st], MD_DUMP_INLINE_CLS[st], 7)
 				if st == .Sup {push(nodes, stack, "a", "footnote-link", 7)} // <sup><a>[n]</a></sup>
 			}
-			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color})
+			// A plain run inherits the enclosing element's asked-for weight (a heading's),
+			// as #text does in the DOM (batch 1's md_dump_weight).
+			w := weight if r.style & {.Bold, .Code} == {} else 0
+			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color, weight = w})
 			resize(stack, depth)
 		}
 	}
@@ -1248,6 +1251,9 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				push(&nodes, &stack, "li", "", 1)
 				n := Md_Dump_Node{tag = "p"}
 				block_css(&n, b)
+				// The li's padding is the li's, not the p's: Obsidian's p is the text's own
+				// height, inset by it at both edges.
+				n.y, n.h = n.y + b.lpad, max(0, n.h - 2 * b.lpad)
 				idx := leaf(&nodes, &stack, n)
 				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
 				runs_into(&nodes, &stack, b.runs)
@@ -1258,9 +1264,10 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			if b.kind == .Heading {tag = fmt.aprintf("h%d", clamp(b.level, 1, 6), allocator = context.temp_allocator)}
 			n := Md_Dump_Node{tag = tag}
 			block_css(&n, b)
+			if b.kind == .Heading {n.weight = md_heading_weight(b.level)}
 			idx := leaf(&nodes, &stack, n)
 			append(&stack, Md_Dump_Frame{tag = tag, node = idx, role = 7})
-			runs_into(&nodes, &stack, b.runs)
+			runs_into(&nodes, &stack, b.runs, weight = n.weight)
 			pop_to(&stack, len(stack) - 1)
 		case .List:
 			li := stack[len(stack) - 1].node if len(stack) > 0 && stack[len(stack) - 1].role == 1 else -1
@@ -1282,6 +1289,9 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			if in_loose {
 				n := Md_Dump_Node{tag = "p"}
 				block_css(&n, b)
+				// The li's padding is the li's, not the p's: Obsidian's p is the text's own
+				// height, inset by it at both edges.
+				n.y, n.h = n.y + b.lpad, max(0, n.h - 2 * b.lpad)
 				idx := leaf(&nodes, &stack, n)
 				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
 				runs_into(&nodes, &stack, b.runs)

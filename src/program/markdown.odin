@@ -3915,7 +3915,7 @@ md_layout_build :: proc(
 		e.above, e.below = m.rule_gap, m.rule_gap
 		return
 	case .Fence_Open:
-		e.out_fence = md_fence_of(e.src)
+		e.out_fence = md_fence_of(e.src[e.cont_off:]) // past a container prefix
 		e.out_lex, e.out_state = md_fence_lexer(trimmed), .Normal
 		e.h = m.fence_pad
 		e.above = m.fence_above
@@ -5072,7 +5072,6 @@ md_walk :: proc(
 			if list_level > to {gap += f32(list_level - to) * m.list_pad}
 			list_level = lay.cls.level if lay.cls.kind == .List else -1
 		}
-		blank_air = blank_air + gap + lay.h if lay.cls.kind == .Blank else 0
 		if lay.cls.kind == .List {after_list, blank_acc = true, 0}
 		// Latched AFTER this block's own gap is decided, and skipping .Blank -- see
 		// the declaration. A heading updates it too, so heading-after-heading is
@@ -5089,6 +5088,9 @@ md_walk :: proc(
 		if lay.cls.kind == .Blank {
 			prev_below, gap = gap, 0
 		}
+		// What the blank run ACTUALLY advanced: a blank's gap is carried forward as
+		// prev_below (above) and collapses there, so only a blank's own height counts.
+		blank_air = blank_air + gap + lay.h if lay.cls.kind == .Blank else 0
 		out[n] = {start = p, end = lay.end, next = lay.next, slot_top = total, gap = gap, h = lay.h, lay = lay}
 		n += 1
 		total += gap + lay.h
@@ -6970,6 +6972,7 @@ Md_Dump_Block :: struct {
 	ctitle:     bool,
 	fnote:      int,
 	ctail:      f32, // h includes this much closing-callout margin + padding
+	lpad:       f32, // a list item's padding on each edge (m.list_pad), inside h
 }
 
 Md_Dump :: struct {
@@ -7030,6 +7033,7 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 	}
 	b.bullet = strings.clone(lay.cls.bullet, a)
 	b.path, b.ctitle, b.ctail, b.fnote = lay.cls.path, lay.cls.ctitle, lay.ctail, lay.cls.fnote
+	if lay.cls.kind == .List {b.lpad = lay.px * 0.075} // = md_metrics' list_pad at this S
 	b.x = md_block_origin(lay, cx)
 	b.y = y
 	b.w = max(0, lay.wrap_w - lay.indent)
