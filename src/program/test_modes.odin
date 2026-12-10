@@ -10362,6 +10362,108 @@ when NEWTPAD_TESTS {
 				ck(&bad, inside, fmt.tprintf("the drawn checkbox (ink %v..%v) lies inside the clickable rectangle %v", lo, hi, r))
 			}
 		}
+		fmt.println("-- folded callouts: [!x]- starts collapsed, a title click flips it, view state only --")
+		{
+			fdump :: proc(h: ^Headless_Gpu, d: ^Document, at: Md_Anchor = {}) -> Md_Dump {
+				x0, x1, ytop, ybot, _ := md_pane_box(d, W, H, 0.5)
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 32, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, d, 16, x0, x1, ytop, ybot, at, nil, nil, &dm)
+				return dm
+			}
+			has :: proc(dm: ^Md_Dump, s: string) -> bool {
+				for b in dm.blocks {for r in b.runs {if strings.contains(r.text, s) {return true}}}
+				return false
+			}
+			title :: proc(dm: ^Md_Dump) -> (Md_Dump_Block, bool) {
+				for b in dm.blocks {if b.ctitle {return b, true}}
+				return {}, false
+			}
+			src := "> [!info]- Folded\n> body one\n>\n> body two\n\nafter\n"
+			d := cdoc(src)
+			defer doc_close(&d)
+			dm := fdump(&h, &d)
+			tb, tok := title(&dm)
+			ck(&bad, tok && tb.folded && !has(&dm, "body") && has(&dm, "after"), "a [!x]- callout starts collapsed: its title and what follows are placed, its body is not")
+			pad := sx(MD_CALLOUT_PAD)
+			ck(&bad, abs(tb.ctail - pad) < 0.01, fmt.tprintf("the collapsed title closes its box with the bottom padding alone (%.2f, want %.2f)", tb.ctail, pad))
+			md_fold_toggle(&d, 0)
+			dm2 := fdump(&h, &d)
+			tb2, _ := title(&dm2)
+			ck(&bad, !tb2.folded && has(&dm2, "body one") && has(&dm2, "body two"), "a title click expands it: the whole body is placed")
+			ck(&bad, abs((tb.h - tb.ctail) - tb2.h) < 0.01, fmt.tprintf("the title row is the same either way (collapsed %.2f less its tail, open %.2f)", tb.h, tb2.h))
+			md_fold_toggle(&d, 0)
+			dm3 := fdump(&h, &d)
+			tb3, _ := title(&dm3)
+			ck(&bad, tb3.folded && !has(&dm3, "body"), "a second click collapses it again")
+			{
+				// Longer than the run-up (MD_RUNUP_LINES), so the walk really starts
+				// INSIDE the body rather than at the title above it.
+				lb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&lb, "> [!info]- Long\n")
+				for i in 0 ..< 60 {fmt.sbprintf(&lb, "> body %d\n>\n", i)}
+				strings.write_string(&lb, "\nafter\n")
+				ls := strings.to_string(lb)
+				dl := cdoc(ls)
+				defer doc_close(&dl)
+				dm4 := fdump(&h, &dl, Md_Anchor{block = strings.index(ls, "> body 50")})
+				ck(&bad, !has(&dm4, "body") && has(&dm4, "after"), "a walk that enters INSIDE a collapsed body (past the run-up) shows none of it")
+			}
+			md_fold_toggle(&d, 0)
+			d.offset_epoch += 1 // what any offset-moving edit or a reload does
+			dm5 := fdump(&h, &d)
+			tb5, _ := title(&dm5)
+			ck(&bad, tb5.folded, "a flip is dropped once offsets may have moved: the source's state again")
+
+			d2 := cdoc("> [!tip]+ Open\n> inner\n\n> [!note] Plain\n> text\n\nafter\n")
+			defer doc_close(&d2)
+			dm6 := fdump(&h, &d2)
+			ck(&bad, has(&dm6, "inner"), "a [!x]+ callout starts expanded")
+			md_fold_toggle(&d2, 0)
+			dm7 := fdump(&h, &d2)
+			ck(&bad, !has(&dm7, "inner") && has(&dm7, "text"), "...and a click collapses it, and only it")
+
+			// Nested: a collapsed callout whose body ends its OUTER callout too carries
+			// the outer box's padding and margin as well as its own padding.
+			d3 := cdoc("> [!note] Outer\n> > [!info]- Inner\n> > hidden\n\nafter\n")
+			defer doc_close(&d3)
+			dm8 := fdump(&h, &d3)
+			ib := Md_Dump_Block{}
+			for b in dm8.blocks {if b.ctitle && b.path.n == 2 {ib = b}}
+			ck(&bad, ib.folded && !has(&dm8, "hidden") && abs(ib.ctail - (2 * pad + dm8.m.para_below)) < 0.01, fmt.tprintf("a collapsed inner callout closing its outer one carries both paddings and the outer's margin (%.2f)", ib.ctail))
+
+			// THE SEAM: what resolves a click is where the title is drawn, and the
+			// pixels below the collapsed box are the page, not the box.
+			x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
+			dmz := fdump(&h, &d)
+			tz, _ := title(&dmz)
+			xs, _, _ := md_cont_layout(&dmz.m, tz.path)
+			bx := dmz.cx + xs[0]
+			at, hit := md_preview_fold_at(&h.gfx, &h.text, &d, 16, W, H, 0.5, bx + 40, tz.y + (tz.h - tz.ctail) * 0.5)
+			_, below := md_preview_fold_at(&h.gfx, &h.text, &d, 16, W, H, 0.5, bx + 40, tz.y + tz.h + 2)
+			ck(&bad, hit && at == 0 && !below, fmt.tprintf("a click on the title row folds callout 0 (%v at %d); one below the box does not (%v)", hit, at, below))
+			bg := g_theme[.Bg_Base]
+			plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+			markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top)
+			buf, rok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+			bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+			last := -1
+			xx := int(bx) + 8
+			for yy in int(tz.y) ..< int(tz.y + tz.h) + 20 {
+				i := (yy * W + xx) * 4
+				if i < 0 || i + 3 >= len(buf) {continue}
+				if abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2])) > 3 {last = yy}
+			}
+			ck(&bad, rok && abs(f32(last + 1) - (tz.y + tz.h)) <= 1, fmt.tprintf("the drawn collapsed box ends where its block does (ink to row %d, block bottom %.1f)", last, tz.y + tz.h))
+			// The fill is the BROWSER's composite of the 10% wash (sRGB), not the linear-
+			// light blend the render target would give a translucent quad (~25%).
+			want := md_over(md_callout_color(.Info, 0.1), bg)
+			wi := ((int(tz.y) + 3) * W + xx) * 4
+			got := [3]int{int(buf[wi + 2]), int(buf[wi + 1]), int(buf[wi])}
+			wb := [3]int{int(want[0] * 255 + 0.5), int(want[1] * 255 + 0.5), int(want[2] * 255 + 0.5)}
+			ck(&bad, rok && abs(got[0] - wb[0]) <= 2 && abs(got[1] - wb[1]) <= 2 && abs(got[2] - wb[2]) <= 2, fmt.tprintf("a callout's fill is its wash composited in sRGB, as a browser does (%v, want %v)", got, wb))
+		}
 		return bad
 	}
 

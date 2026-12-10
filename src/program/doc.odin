@@ -2722,6 +2722,13 @@ Document :: struct {
 	// md_ctx_seed_cached). Same shape as md_para: fixed, keyed on doc.revision.
 	md_seed:      [MD_SEED_SLOTS]Md_Seed_Cache,
 	md_seed_next: int,
+	// Folded-callout view state (markdown_containers.odin, md_fold_toggle): title
+	// offsets + 1 the user flipped, valid while md_fold_epoch == offset_epoch; and
+	// the walk's memo of where each collapsed body ends.
+	md_fold_flips:     [MD_FOLD_FLIPS]int,
+	md_fold_epoch:     u64,
+	md_fold_skip:      [MD_FOLD_SKIP_SLOTS]Md_Fold_Skip,
+	md_fold_skip_next: int,
 	// Per-block laid-out glyph positions (UI spec 9.1's layout cache). Keyed on
 	// the block's start byte and its own source text -- see MD_LAYOUT_SLOTS.
 	//

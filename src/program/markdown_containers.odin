@@ -55,6 +55,11 @@ Md_Container :: struct {
 	col:   u16, // the column this container's content starts at, in the source line
 	mark:  u8, // list: '-', '*', '+' or '.', ')'; callout: Md_Callout index
 	fold:  u8, // callout: 0, '+' or '-'
+	// The byte offset of the line this container opened on, when the stepper was
+	// told it (md_ctx_step's `at`); 0 otherwise. A folded callout's view state is
+	// keyed on it (md_cont_folded), so a walk that enters mid-callout still knows
+	// which callout it is in.
+	at:    int,
 }
 
 Md_Path :: struct {
@@ -179,6 +184,17 @@ MD_CALLOUT_ICON := [Md_Callout]string {
 md_callout_color :: proc(k: Md_Callout, a: f32 = 1) -> [4]f32 {
 	c := md_palette().callout[MD_CALLOUT_ROLE[k]]
 	return {c[0], c[1], c[2], a}
+}
+
+// `top` over `under`, composited in sRGB -- as a browser does it. The render target
+// blends in LINEAR light (gfx.odin, the _SRGB view), where a 10% wash comes out at
+// roughly 25%: Obsidian's callout fill, rgba(2,122,255,0.1) over (30,30,30), is
+// (27,39,52) in a browser and drew as (28,49,93) here. So a translucent preview fill
+// is resolved against what is under it before it reaches the GPU, and the GPU only
+// ever sees it opaque.
+md_over :: proc(top, under: [4]f32) -> [4]f32 {
+	a := top[3]
+	return {top[0] * a + under[0] * (1 - a), top[1] * a + under[1] * (1 - a), top[2] * a + under[2] * (1 - a), a + under[3] * (1 - a)}
 }
 
 // `[!type]`, an optional fold marker, then the title. `s` is the text after the
@@ -340,8 +356,15 @@ md_cont_joins :: proc(a, b: Md_Line_Sig) -> bool {
 // One RAW line against the containers open above it. Returns the line's path
 // (entries opened on this line marked `first`), the byte offset where the line's
 // own text starts after its container prefix, and the context for the next line.
-md_ctx_step :: proc(prev: Md_Ctx, line: string, in_fence: bool) -> (path: Md_Path, off: int, next: Md_Ctx) {
+md_ctx_step :: proc(prev: Md_Ctx, line: string, in_fence: bool, at := -1) -> (path: Md_Path, off: int, next: Md_Ctx) {
 	path, off, next = md_ctx_step_raw(prev, line, in_fence)
+	if at >= 0 {
+		for k in 0 ..< int(path.n) {
+			if !path.e[k].first {continue}
+			path.e[k].at = at
+			if k < int(next.path.n) && next.path.e[k].kind == path.e[k].kind {next.path.e[k].at = at}
+		}
+	}
 	// Footnote definitions form one section; its rule goes above the first.
 	blank := len(strings.trim_space(line)) == 0
 	_, _, def := md_cont_fn_def(line)
@@ -604,7 +627,7 @@ md_ctx_seed_memo :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, from: ^Md_
 		g_md_seed_lines += 1
 		line, le, _ := md_line_at(doc, x, buf[:])
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
-		_, off, nx := md_ctx_step(c, line, f.n > 0)
+		_, off, nx := md_ctx_step(c, line, f.n > 0, x)
 		f = md_cont_fence_next(f, line, off)
 		c = nx
 		x = le + 1
@@ -647,7 +670,7 @@ md_ctx_seed_cached :: proc(doc: ^Document, p: int, fence: ^Md_Fence) -> Md_Ctx {
 //   * anything else                               -> what the prefix-free text is
 md_cont_apply :: proc(doc: ^Document, e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_Fence) {
 	in_fence := fence.n > 0
-	path, off, next := md_ctx_step(in_ctx, e.src, in_fence)
+	path, off, next := md_ctx_step(in_ctx, e.src, in_fence, e.start)
 	e.in_ctx, e.out_ctx = in_ctx, next
 	e.cls.path = path
 	if path.n == 0 {
@@ -904,7 +927,7 @@ md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: 
 	for q <= e.end && q <= doc.pt.length {
 		line, le, _ := md_line_at(doc, q, buf[:])
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
-		_, _, nx := md_ctx_step(c, line, f.n > 0)
+		_, _, nx := md_ctx_step(c, line, f.n > 0, q)
 		c = nx
 		if le <= q {break}
 		q = le + 1
@@ -949,30 +972,132 @@ md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: 
 	}
 	np, _, _ := md_ctx_step(c, nl, e.out_fence.n > 0)
 	if e.next > doc.pt.length {np = {}}
+	closes := md_cont_count_closes(path, np)
+	e.ccloses = u8(closes)
+	if closes > 0 {
+		extra := md_cont_tail(m, path, closes, e.cls.ctitle || e.cls.kind == .Blank)
+		if e.cls.kind == .Blank {e.h = extra} else {e.h += extra}
+		e.ctail = extra
+	}
+	e.multiline = true
+}
+
+// How many callouts on `path` close before a line whose path is `np`.
+md_cont_count_closes :: proc(path, np: Md_Path) -> int {
 	closes := 0
 	for k in 0 ..< int(path.n) {
 		if path.e[k].kind != .Callout {continue}
 		if k >= int(np.n) || np.e[k].first || np.e[k].kind != .Callout {closes += 1}
 	}
-	e.ccloses = u8(closes)
-	// The list items inside the closing callouts close first, each with its li
-	// bottom padding, inside the box (md_walk skips them: md_cont_items_closed).
+	return closes
+}
+
+// The air below a block that closes `closes` callouts: each ends with its last
+// child's bottom margin (or, for an outer one, the inner callout's) and then its
+// bottom padding -- Obsidian's p has margin 16 inside the box, and padding stops it
+// collapsing outward. A title with no body has no child, so the innermost close is
+// padding alone; an empty `>` line already sat one gap below the text, so it owes
+// no margin (`no_margin`). The list items inside the closing callouts close first,
+// each with its li bottom padding, inside the box (md_walk skips them:
+// md_cont_items_closed).
+md_cont_tail :: proc(m: ^Md_Metrics, path: Md_Path, closes: int, no_margin: bool) -> f32 {
+	if closes <= 0 {return 0}
 	cut := md_cont_closing_callout(path, closes)
 	items := 0
 	if cut >= 0 {for i in cut + 1 ..< int(path.n) {if md_cont_is_item(path.e[i].kind) {items += 1}}}
-	// Each callout that closes here ends with its last child's bottom margin (or,
-	// for an outer one, the inner callout's) and then its bottom padding: Obsidian's
-	// p has margin 16 inside the box, and padding stops it collapsing outward. A
-	// title with no body has no child, so the innermost close is padding alone; an
-	// empty `>` line already sat one gap below the text, so it owes no margin.
-	if closes > 0 {
-		margins := closes
-		if e.cls.ctitle || e.cls.kind == .Blank {margins -= 1}
-		extra := pad * f32(closes) + m.para_below * f32(margins) + m.list_pad * f32(items)
-		if e.cls.kind == .Blank {e.h = extra} else {e.h += extra}
-		e.ctail = extra
+	margins := closes - 1 if no_margin else closes
+	return sx(MD_CALLOUT_PAD) * f32(closes) + m.para_below * f32(margins) + m.list_pad * f32(items)
+}
+
+// --- folded callouts ------------------------------------------------------------
+//
+// `> [!type]-` starts collapsed and `> [!type]+` expanded; a click on the title
+// flips it (md_fold_toggle). VIEW state, per document: the flips are keyed on the
+// title line's offset and dropped whenever an offset may have moved (offset_epoch)
+// -- an edit or a reload starts every callout over from what its source says.
+
+MD_FOLD_FLIPS :: 16
+
+// Is this path entry a callout that is collapsed right now?
+md_cont_folded :: proc(doc: ^Document, e: Md_Container) -> bool {
+	if e.kind != .Callout || e.fold == 0 {return false}
+	return (e.fold == '-') != md_fold_flipped(doc, e.at)
+}
+
+@(private = "file")
+md_fold_flipped :: proc(doc: ^Document, at: int) -> bool {
+	if doc == nil || doc.md_fold_epoch != doc.offset_epoch {return false}
+	for f in doc.md_fold_flips {if f == at + 1 {return true}}
+	return false
+}
+
+// Flip the callout whose title line starts at `at`. View state only: no undo step,
+// no write.
+md_fold_toggle :: proc(doc: ^Document, at: int) {
+	if doc == nil {return}
+	if doc.md_fold_epoch != doc.offset_epoch {
+		doc.md_fold_flips = {}
+		doc.md_fold_epoch = doc.offset_epoch
 	}
-	e.multiline = true
+	for &f in doc.md_fold_flips {
+		if f == at + 1 {f = 0;return}
+	}
+	for &f in doc.md_fold_flips {
+		if f == 0 {f = at + 1;return}
+	}
+	// Full: forget the oldest.
+	copy(doc.md_fold_flips[:], doc.md_fold_flips[1:])
+	doc.md_fold_flips[MD_FOLD_FLIPS - 1] = at + 1
+}
+
+Md_Fold_Skip :: struct {
+	valid:            bool,
+	from, k:          int,
+	revision:         u64,
+	length:           int,
+	ctx:              Md_Ctx,
+	fence:            Md_Fence,
+	to:               int,
+	out_ctx:          Md_Ctx,
+	out_fence:        Md_Fence,
+}
+MD_FOLD_SKIP_SLOTS :: 4
+
+// Step the raw lines from `from` while they stay inside container `k` of `hold`
+// (a collapsed callout): where the first line outside it starts, and the context
+// and fence there. md_walk jumps the collapsed body with this instead of laying it
+// out, so a collapsed callout of any length costs one bounded memo per frame and
+// none of the layout cache's slots. Remembered per document on the revision.
+md_fold_skip :: proc(doc: ^Document, from: int, ctx: Md_Ctx, fence: Md_Fence, hold: Md_Path, k: int) -> (to: int, out_ctx: Md_Ctx, out_fence: Md_Fence) {
+	for s in doc.md_fold_skip {
+		if s.valid && s.from == from && s.k == k && s.revision == doc.revision && s.length == doc.pt.length && s.ctx == ctx && s.fence == fence {
+			return s.to, s.out_ctx, s.out_fence
+		}
+	}
+	buf: [RENDER_LINE_CAP]u8
+	c, f, x := ctx, fence, from
+	for x <= doc.pt.length {
+		line, le, _ := md_line_at(doc, x, buf[:])
+		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
+		path, off, nx := md_ctx_step(c, line, f.n > 0, x)
+		if !md_cont_shares(hold, path, k) {break}
+		f = md_cont_fence_next(f, line, off)
+		c = nx
+		x = max(le, x) + 1
+	}
+	doc.md_fold_skip[doc.md_fold_skip_next] = {true, from, k, doc.revision, doc.pt.length, ctx, fence, x, c, f}
+	doc.md_fold_skip_next = (doc.md_fold_skip_next + 1) % MD_FOLD_SKIP_SLOTS
+	return x, c, f
+}
+
+// The path of the line at `p` under `ctx` (empty past the end).
+md_cont_peek_path :: proc(doc: ^Document, p: int, ctx: Md_Ctx, fence: Md_Fence) -> Md_Path {
+	if p > doc.pt.length {return {}}
+	buf: [RENDER_LINE_CAP]u8
+	line, _, _ := md_line_at(doc, p, buf[:])
+	if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
+	np, _, _ := md_ctx_step(ctx, line, fence.n > 0)
+	return np
 }
 
 // How many list items open on `prev` (a block's path) are closed by the time the
@@ -1024,14 +1149,17 @@ md_cont_shares :: proc(prev, path: Md_Path, k: int) -> bool {
 // UNDER its text over [y - gap, y + h] when the block above shares the container,
 // else [y, y + h] -- so a container's decoration is continuous from its first
 // block to its last, with no seam at a block boundary. `h` is the ADMITTED height.
-md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout, cx, x1, y, gap, h: f32) {
+md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, doc: ^Document, m: ^Md_Metrics, blk: Md_Walk_Block, cx, x1, y, h: f32) {
+	lay, gap := blk.lay, blk.gap
 	if qp == nil || lay == nil {return}
 	// Inline backgrounds: a highlight's band and a tag's pill, from the same span
 	// boxes the draw and the link hit-test read. A box below the admitted height
-	// is on a line the pane refused, so it gets no background either.
+	// is on a line the pane refused, so it gets no background either. DEFERRED, so
+	// they land on top of the container fills below (a callout's fill is opaque
+	// once composited: md_over).
 	pal := md_palette()
 	ox := md_block_origin(lay, cx)
-	for b in lay.boxes {
+	defer for b in lay.boxes {
 		if b.span < 0 || b.span >= len(lay.spans) || b.y + b.h > h + 0.5 {continue}
 		st := lay.spans[b.span].style
 		if .Highlight in st {
@@ -1058,6 +1186,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 	xs, _, _ := md_cont_layout(m, path)
 	prev := lay.in_ctx.path
 	rin := f32(0)
+	under := g_theme[.Bg_Base] // what a callout's translucent fill composites over (md_over)
 	for k in 0 ..< int(path.n) {
 		e := path.e[k]
 		bridge := md_cont_shares(prev, path, k)
@@ -1075,14 +1204,22 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 			rad := [4]f32{0, 0, 0, 0}
 			if !bridge {rad[0], rad[1] = r, r}
 			// The block that closes this callout carries its bottom corners.
-			if lay.ccloses > 0 && md_cont_closes_at(path, k, int(lay.ccloses)) {rad[2], rad[3] = r, r}
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {(x1 - rin) - x, bot - top}, color = md_callout_color(kind, 0.1), radius = rad}})
+			if blk.ccloses > 0 && md_cont_closes_at(path, k, int(blk.ccloses)) {rad[2], rad[3] = r, r}
+			fill := md_over(md_callout_color(kind, 0.1), under)
+			under = fill
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {(x1 - rin) - x, bot - top}, color = fill, radius = rad}})
 			rin += sx(12)
 			if lay.cls.ctitle && k == int(path.n) - 1 && !bridge && h > 0 {
 				// The icon: an 18px box at the title's left, baseline-aligned with it.
 				if len(lay.sh.line_boxes) > 0 {
 					lb := lay.sh.line_boxes[0]
 					plat.text_draw(gfx, text, MD_CALLOUT_ICON[kind], x + sx(24), y + lb.y, m.body, md_callout_color(kind), .Body)
+					// A foldable callout's chevron, 4 px after the title: pointing right
+					// while collapsed, down while open.
+					if e.fold != 0 {
+						chev := "›" if blk.folded else "⌄"
+						plat.text_draw(gfx, text, chev, md_block_origin(lay, cx) + lb.width + sx(MD_CALLOUT_ICON_GAP), y + lb.y, m.body, md_callout_color(kind), .Body)
+					}
 				}
 			}
 		case .Bullet, .Task, .Ordered:
@@ -1786,6 +1923,30 @@ md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px,
 		r := b.marker
 		if mx >= r[0] - slack && mx < r[0] + r[2] + slack && my >= r[1] - slack && my < r[1] + r[3] + slack {
 			return b.start, b.done, true
+		}
+	}
+	return
+}
+
+// The foldable callout title under a preview point: the title line's offset (the
+// key md_fold_toggle takes). From the SAME pass the draw runs (md_pass's dump), over
+// the title block less its closing air -- the box's top padding and the title row,
+// as wide as the callout.
+md_preview_fold_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (at: int, ok: bool) {
+	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
+	if !pok || my < ytop || my >= ybot || mx < x0 || mx >= x1 {return}
+	d := Md_Dump {
+		blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+	}
+	md_pass(gfx, nil, text, doc, px, x0, x1, ytop, ybot, doc.md_top, nil, nil, &d)
+	for b in d.blocks {
+		if !b.ctitle || b.path.n == 0 {continue}
+		e := b.path.e[b.path.n - 1]
+		if e.kind != .Callout || e.fold == 0 {continue}
+		xs, _, _ := md_cont_layout(&d.m, b.path)
+		bx := d.cx + xs[b.path.n - 1]
+		if mx >= bx && mx < d.cx + d.column && my >= b.y && my < b.y + b.h - b.ctail {
+			return b.start, true
 		}
 	}
 	return

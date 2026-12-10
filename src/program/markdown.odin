@@ -4856,7 +4856,6 @@ md_sel_clear :: proc(doc: ^Document) {
 	doc.md_sel_a, doc.md_sel_b = {}, {}
 }
 
-@(private = "file")
 Md_Walk_Block :: struct {
 	start:    int,
 	end:      int,
@@ -4865,6 +4864,11 @@ Md_Walk_Block :: struct {
 	gap:      f32,
 	h:        f32,
 	lay:      ^Md_Layout,
+	// The block's callout closes and closing air -- lay's own, except on a COLLAPSED
+	// callout's title, which closes the box itself (md_fold_skip).
+	ccloses:  u8,
+	ctail:    f32,
+	folded:   bool,
 }
 
 // Blocks one walk may hold at once. See Md_Walk_Block: this is not a tuning
@@ -4943,6 +4947,14 @@ md_walk :: proc(
 	ctx := md_ctx_seed_cached(doc, p, &cf)
 	if cf != in_fence {in_fence, fence_lex = cf, nil}
 	fence_state: base.Lex_State
+	// Entered INSIDE a collapsed callout (a run-up or a scrollbar map that landed in
+	// its body): jump to the end of the outermost collapsed one -- none of it shows.
+	for k in 0 ..< int(ctx.path.n) {
+		if !md_cont_folded(doc, ctx.path.e[k]) {continue}
+		to, c2, f2 := md_fold_skip(doc, p, ctx, in_fence, ctx.path, k)
+		if to != p {p, ctx, in_fence, fence_lex = to, c2, f2, nil}
+		break
+	}
 	// Adjacent margins collapse: the gap between two blocks is the larger of the
 	// upper one's space-below and the lower one's space-above, which is what
 	// browsers do and what 9.3's own numbers assume (a paragraph's 0.8 S and an
@@ -4984,6 +4996,20 @@ md_walk :: proc(
 		nb := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 		if nb > 0 && buf[nb - 1] == '\r' {nb -= 1}
 		lay := md_layout_ensure(gfx, text, doc, m, p, end, string(buf[:nb]), in_fence, fence_lex, fence_state, measure, ctx)
+		// A COLLAPSED callout's title is its last visible block: the body is jumped
+		// (md_fold_skip), and the title carries the box's closing air and corners.
+		bh, bcl, btail, folded := lay.h, lay.ccloses, lay.ctail, false
+		nxt, nctx, nfence := lay.next, lay.out_ctx, lay.out_fence
+		if lay.cls.ctitle && lay.cls.path.n > 0 && md_cont_folded(doc, lay.cls.path.e[lay.cls.path.n - 1]) && lay.next <= doc.pt.length {
+			k := int(lay.cls.path.n) - 1
+			to, c2, f2 := md_fold_skip(doc, lay.next, lay.out_ctx, lay.out_fence, lay.cls.path, k)
+			if to > lay.next {
+				closes := md_cont_count_closes(lay.cls.path, md_cont_peek_path(doc, to, c2, f2))
+				tail := md_cont_tail(m, lay.cls.path, closes, true)
+				bh, bcl, btail, folded = lay.h - lay.ctail + tail, u8(closes), tail, true
+				nxt, nctx, nfence = to, c2, f2
+			}
+		}
 		gap := max(prev_below, lay.above)
 		// BATCH 2: inside a container, a block's own top margin collapses with the
 		// air the blank lines above already gave -- a blank line is not a second
@@ -5090,7 +5116,7 @@ md_walk :: proc(
 		// collapse that reads it is applied where the gap is first taken, above.
 		if lay.cls.kind != .Blank {
 			gap += f32(md_cont_items_closed(prev_path, lay.cls.path, prev_ccloses)) * m.list_pad
-			prev_path, prev_ccloses = lay.cls.path, int(lay.ccloses)
+			prev_path, prev_ccloses = lay.cls.path, int(bcl)
 		}
 		if lay.cls.kind == .List {after_list, blank_acc = true, 0}
 		// Latched AFTER this block's own gap is decided, and skipping .Blank -- see
@@ -5111,20 +5137,23 @@ md_walk :: proc(
 		// What the blank run ACTUALLY advanced: a blank's gap is carried forward as
 		// prev_below (above) and collapses there, so only a blank's own height counts.
 		blank_air = blank_air + gap + lay.h if lay.cls.kind == .Blank else 0
-		out[n] = {start = p, end = lay.end, next = lay.next, slot_top = total, gap = gap, h = lay.h, lay = lay}
+		// A collapsed callout's title block spans its hidden body: what it placed ends
+		// where the body does.
+		out[n] = {start = p, end = max(lay.end, nxt - 1) if folded else lay.end, next = nxt, slot_top = total, gap = gap, h = bh, lay = lay, ccloses = bcl, ctail = btail, folded = folded}
 		n += 1
-		total += gap + lay.h
+		total += gap + bh
 		// See MD_MAX_EMPTY_BLOCKS: a zero-height block is invisible to a height
 		// limit, so it needs a bound of its own.
-		empties = empties + 1 if lay.h <= 0 else empties
+		empties = empties + 1 if bh <= 0 else empties
 		if lay.cls.kind != .Blank {prev_below = lay.below}
 		in_fence, fence_lex, fence_state = lay.out_fence, lay.out_lex, lay.out_state
 		ctx = lay.out_ctx
-		if lay.next > doc.pt.length {
+		if folded {in_fence, fence_lex, fence_state, ctx = nfence, nil, {}, nctx}
+		if nxt > doc.pt.length {
 			reached = true
 			break
 		}
-		p = lay.next
+		p = nxt
 		reached = p >= stop_at
 		if counting && total - base_h >= limit_h {break}
 	}
@@ -5217,6 +5246,9 @@ md_place_next :: proc(p: ^Md_Placer) -> (out: Md_Placed, ok: bool) {
 		return
 	}
 	p.forced = false
+	// Whole, it is the WALK's height, not the layout's: they differ on a collapsed
+	// callout's title, which also carries its box's closing air (md_fold_skip).
+	if a.whole {a.h = b.h}
 	// A partially admitted block is the LAST thing on screen: there is no room
 	// below its unadmitted lines for anything else, and the pass must not report
 	// having finished it. Stop here.
@@ -5335,7 +5367,7 @@ md_pass :: proc(
 		// stop at the reader's column, not at the pane. See its own comment.
 		// Container decorations first (quote bars, callout boxes, indent guides), under
 		// the block, bridging the gap above it when the block above shares the container.
-		if qp != nil {md_cont_draw(gfx, qp, text, &m, p.blk.lay, cx, cx + measure, p.y, p.blk.gap, p.admit.h)}
+		if qp != nil {md_cont_draw(gfx, qp, text, doc, &m, p.blk, cx, cx + measure, p.y, p.admit.h)}
 		if qp != nil {md_block_draw(gfx, qp, text, doc, &m, p.blk.lay, cx, cx + measure, p.y, p.admit, p.blk.start, trow)}
 		if links != nil {md_block_links(doc, p.blk.lay, cx, p.y, p.admit, links)}
 		if dump != nil {
@@ -6991,6 +7023,7 @@ Md_Dump_Block :: struct {
 	ctitle:     bool,
 	fnote:      int,
 	ctail:      f32, // h includes this much closing-callout margin + padding
+	folded:     bool, // a collapsed callout's title (its body is not in the walk)
 	lpad:       f32, // a list item's padding on each edge (m.list_pad), inside h
 }
 
@@ -7051,12 +7084,13 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 		gap       = blk.gap,
 	}
 	b.bullet = strings.clone(lay.cls.bullet, a)
-	b.path, b.ctitle, b.ctail, b.fnote = lay.cls.path, lay.cls.ctitle, lay.ctail, lay.cls.fnote
+	b.path, b.ctitle, b.ctail, b.fnote = lay.cls.path, lay.cls.ctitle, blk.ctail, lay.cls.fnote
+	b.folded = blk.folded
 	if lay.cls.kind == .List {b.lpad = lay.px * 0.075} // = md_metrics' list_pad at this S
 	b.x = md_block_origin(lay, cx)
 	b.y = y
 	b.w = max(0, lay.wrap_w - lay.indent)
-	b.h = lay.h
+	b.h = blk.h
 	b.lines = len(lay.sh.line_boxes)
 	b.px, b.lead, b.set, b.color = md_dump_base(text, &d.m, lay)
 	b.family = plat.text_set_family(text, b.set)
