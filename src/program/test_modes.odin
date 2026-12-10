@@ -15,6 +15,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 import "core:unicode/utf16"
@@ -110,6 +111,7 @@ when NEWTPAD_TESTS {
 		{"jsonperf", "measurement -- re-measure FORMAT_MAX with it; no pass/fail"},
 		{"bigfileperf", "measurement -- the block-read spec's baseline numbers; no pass/fail"},
 		{"lockprobe", "measurement -- the lock matrix; on today's code the mapping row refuses by design"},
+		{"stamplockprobe", "measurement -- how often the change poll fails a rename-over; no pass/fail"},
 		{"mdperftest", "perf gate with its own measured DEBUG_MULT headroom and exit"},
 		// Modes that end the process by other means, or have no assertion at all.
 		{"crashtest", "triggers a real fault on purpose; the fault IS the result"},
@@ -3339,6 +3341,338 @@ when NEWTPAD_TESTS {
 		}
 
 		mode_done("gutterdrawtest", bad)
+	}
+
+	// --- `newtpad stamplockprobe [n]` -- does the change poll lock the file? ----
+	//
+	// A SECOND PROCESS (`fsmutate move_loop`) renames a copy of the file over it
+	// n times (MoveFileExW REPLACE_EXISTING, which fails with error 5 while
+	// anyone has the file open), and exits with how many failed. Meanwhile this
+	// process stats the path in a tight loop, one row per way of stat-ing:
+	//   old stat  plat.file_stamp on a plain file: GetFileAttributesExW, no
+	//             handle of ours -- what the poll was before identity stamps;
+	//   id stamp  plat.file_stamp_id: a FILE_READ_ATTRIBUTES handle per call --
+	//             what the poll was while it carried the ID on every pass;
+	//   poll      watch_poll, the poll as shipped, against a baseline the file
+	//             still matches (move_loop's copy keeps size and mtime), which is
+	//             the steady state: a file that has not changed is never opened.
+	// A tight loop is the worst case by far -- the real poll runs once a second
+	// -- so read the rows against each other, not as absolute odds.
+	@(private = "file")
+	Stamp_Probe :: struct {
+		exe, path, n: string,
+		code:         u32,
+		ok:           bool,
+		done:         bool, // atomic
+	}
+
+	@(private = "file")
+	stamp_probe_child :: proc(data: rawptr) {
+		p := (^Stamp_Probe)(data)
+		p.code, p.ok = plat.process_run_wait(p.exe, []string{"fsmutate", "move_loop", p.path, p.n}, 600_000)
+		intrinsics.atomic_store(&p.done, true)
+	}
+
+	@(private = "file")
+	stamp_lock_probe_run :: proc(n: int) {
+		Row :: enum {
+			Old_Stat,
+			Id_Stamp,
+			Poll,
+		}
+		NAMES := [Row]string {
+			.Old_Stat = "old stat (GetFileAttributesExW)",
+			.Id_Stamp = "id stamp (handle per call)",
+			.Poll     = "poll (cheap stat; ID only on change)",
+		}
+		dir := strings.clone(os.get_env("TEMP", context.temp_allocator))
+		defer delete(dir)
+		path := strings.concatenate({dir, "\\newtpad-stamplock.txt"})
+		defer delete(path)
+		exe := strings.clone(plat.exe_path())
+		defer delete(exe)
+		ns := strings.clone(fmt.tprintf("%d", n))
+		defer delete(ns)
+		fill := make([]u8, 64 * 1024)
+		defer delete(fill)
+		for i in 0 ..< len(fill) {fill[i] = '\n' if i % 64 == 63 else 'a'}
+		fmt.printfln("stamplockprobe: %d rename-overs per row by a second process, this one stat-ing in a tight loop", n)
+		for row in Row {
+			plat.file_write_atomic(path, fill)
+			seen := plat.file_stamp_id(path)
+			p := Stamp_Probe{exe = exe, path = path, n = ns}
+			th := thread.create_and_start_with_data(&p, stamp_probe_child)
+			polls, opened := 0, 0
+			for !intrinsics.atomic_load(&p.done) {
+				switch row {
+				case .Old_Stat:
+					_ = plat.file_stamp(path)
+				case .Id_Stamp:
+					_ = plat.file_stamp_id(path)
+				case .Poll:
+					now, changed := watch_poll(path, seen)
+					if plat.file_stamp_has_id(now) {opened += 1}
+					if changed {seen = now}
+				}
+				polls += 1
+				if polls % 256 == 0 {free_all(context.temp_allocator)}
+			}
+			thread.join(th)
+			thread.destroy(th)
+			if p.ok {
+				fmt.printfln("  %-38s %d / %d rename-overs failed   (%d stats; %d took a handle)", NAMES[row], p.code, n, polls, polls if row == .Id_Stamp else opened)
+			} else {
+				fmt.printfln("  %-38s FAIL: the move_loop child did not finish (code %d)", NAMES[row], p.code)
+			}
+		}
+		_ = os.remove(path)
+		_ = os.remove(fmt.tprintf("%s.new", path))
+	}
+
+	// --- `newtpad diskmergetest` -- what an external change does to a document ---
+	//
+	// Audit 2026-12-09, 06-01 / 06-03 / 06-06 (block-read spec T2 + T3). Every
+	// external change below is made by a SECOND PROCESS -- this exe's `fsmutate`
+	// helper through plat.process_run_wait -- because a real other program is what
+	// a logger or another editor is, and then applied through the frame loop's own
+	// sequence: doc_detach_mapping, then doc_merge_disk_change.
+	@(private = "file")
+	dm_chk :: proc(bad: ^int, cond: bool, label: string) {
+		if !cond {bad^ += 1}
+		fmt.printfln("  %-4s %s", "ok" if cond else "FAIL", label)
+	}
+
+	@(private = "file")
+	dm_dir :: proc() -> string {
+		dir, _ := filepath.join({os.get_env("TEMP", context.temp_allocator), "newtpad-diskmerge"}, context.temp_allocator)
+		if !os.exists(dir) {_ = os.make_directory(dir)}
+		return dir
+	}
+
+	@(private = "file")
+	dm_path :: proc(name: string) -> string {
+		return fmt.tprintf("%s\\%s", dm_dir(), name)
+	}
+
+	@(private = "file")
+	dm_bytes :: proc(path: string) -> string {
+		b, _ := plat.file_read_all(path, context.temp_allocator)
+		return string(b)
+	}
+
+	// The frame loop's merge, for one reported change: off the mapping first (as
+	// main.odin does), then the merge with the stamp the watcher would report.
+	// No view rows, so no pin: these cases are about the bytes, and
+	// tailfollowtest owns the view.
+	@(private = "file")
+	dm_merge :: proc(d: ^Document) {
+		t: plat.Text
+		doc_detach_mapping(d)
+		doc_merge_disk_change(d, plat.file_stamp(d.path), &t)
+	}
+
+	// The 06-03 race, made deterministic: plat.file_read_hook runs between the
+	// stamp doc_open takes and the read, and appends a line.
+	@(private = "file")
+	dm_race_path: string
+	@(private = "file")
+	DM_RACE_LINE :: "raced in between\n"
+	@(private = "file")
+	dm_race_hook :: proc() {
+		plat.file_read_hook = nil // once
+		f, _ := os.open(dm_race_path, os.O_WRONLY | os.O_APPEND)
+		os.write(f, transmute([]u8)string(DM_RACE_LINE))
+		os.close(f)
+	}
+
+	@(private = "file")
+	dm_race_part :: proc(bad: ^int) {
+		fmt.println("-- 06-03: a line appended between the stamp and the read is shown by the next merge --")
+		path := dm_path("race.log")
+		first := "one\ntwo\n"
+		plat.file_write_atomic(path, transmute([]u8)first)
+		dm_race_path = path
+		plat.file_read_hook = dm_race_hook
+		d, ok := doc_open(path)
+		plat.file_read_hook = nil
+		defer doc_close(&d)
+		on_disk := plat.file_stamp(path)
+		dm_chk(bad, ok && on_disk.size == i64(len(first) + len(DM_RACE_LINE)), fmt.tprintf("precondition: the hook appended mid-open (disk %d bytes)", on_disk.size))
+		dm_chk(bad, d.pt.length == len(first) && i64(d.pt.length) == d.disk_stamp.size, fmt.tprintf("the buffer and its stamp agree: %d bytes, stamp says %d", d.pt.length, d.disk_stamp.size))
+		dm_chk(bad, watch_stamp_changed(on_disk, d.disk_stamp), "...so the watcher sees the file as changed")
+		dm_merge(&d)
+		got := doc_debug_string(&d)
+		dm_chk(bad, got == dm_bytes(path) && d.appended == len(DM_RACE_LINE), fmt.tprintf("the merge ABSORBED the line (appended %d, content %q)", d.appended, got))
+	}
+
+	// diskstamptest: the session store records no file ID, so a restored dirty
+	// tab's identity is read live -- and adopted only when the file is unchanged.
+	// Driven from a hand-written line in v0.94.0's exact grammar, so it is also
+	// the proof that a store an older build wrote restores here.
+	@(private = "file")
+	disk_stamp_restore_id_part :: proc(bad: ^int, tmpf: string) {
+		fmt.println("--- restore: the live ID is adopted when unchanged, and stays unknown when the file changed while closed ---")
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %s %s", "OK" if cond else "FAIL", label)
+		}
+		plat.file_write_atomic(tmpf, transmute([]u8)string("format six content\n"))
+		st := plat.file_stamp(tmpf)
+		dir, _ := session_dir()
+		bdir := fmt.tprintf("%s\\backups", dir)
+		plat.dir_create(bdir)
+		plat.file_write_atomic(fmt.tprintf("%s\\backup-0", bdir), transmute([]u8)string("edited format six content\n"))
+		// Exactly what v0.94.0's session_save wrote: 15 fields, the path last.
+		line := fmt.tprintf("0 0 0 0 %d 0 %d %d 0 0 0 0 - 0 %s\n", int(base.Encoding.UTF8), st.mtime, st.size, tmpf)
+		plat.file_write_atomic(fmt.tprintf("%s\\session.txt", dir), transmute([]u8)fmt.tprintf("newtpad-session 6\nactive 0\n%s", line))
+		{
+			h: App
+			defer app_destroy(&h)
+			session_restore(&h)
+			hd := app_active(&h)
+			live := plat.file_stamp_id(tmpf)
+			pre := hd != nil && hd.modified && hd.disk_stamp.ok
+			chk(bad, pre, "precondition: restored from the backup")
+			if !pre {return}
+			chk(bad, plat.file_stamp_has_id(live) && hd.disk_stamp.vol == live.vol && hd.disk_stamp.id == live.id, "unchanged since the session was written: the live ID is adopted")
+			now := plat.file_stamp(tmpf)
+			// Non-vacuity: the poll's cheap stat has NO ID and the restored stamp
+			// now has one, so a plain == really would call this a change.
+			chk(bad, !plat.file_stamp_has_id(now) && now != hd.disk_stamp, "...and == would call the poll's stamp different (the case is live)")
+			_, changed := watch_poll(tmpf, hd.disk_stamp)
+			chk(bad, !changed, "the watcher's poll reports no change for the unchanged file")
+		}
+		// The file changes while Newtpad is closed (different size), then restore.
+		time.sleep(16 * time.Millisecond)
+		plat.file_write_atomic(tmpf, transmute([]u8)string("format six, changed by someone else\n"))
+		{
+			h: App
+			defer app_destroy(&h)
+			session_restore(&h)
+			hd := app_active(&h)
+			pre := hd != nil && hd.modified && hd.disk_stamp.ok
+			chk(bad, pre, "precondition: restored from the backup again")
+			if !pre {return}
+			chk(bad, !plat.file_stamp_has_id(hd.disk_stamp) && hd.disk_stamp.size == st.size && hd.disk_stamp.mtime == st.mtime, "changed while closed: the recorded stamp is kept, identity unknown (the new file's ID would vouch for bytes the buffer never saw)")
+			now, changed := watch_poll(tmpf, hd.disk_stamp)
+			chk(bad, changed && plat.file_stamp_has_id(now), "...and the watcher's poll reports the change, with the new file's ID")
+		}
+	}
+
+	// diskstamptest: the watcher's poll opens NO handle on a file that has not
+	// changed (a held or frequent open is what fails another program's
+	// rename-over -- `stamplockprobe` measures it), and exactly one, for the ID,
+	// once the cheap stat has seen a change.
+	@(private = "file")
+	disk_stamp_poll_open_part :: proc(bad: ^int) {
+		fmt.println("--- the poll stats cheaply, and takes the ID through a handle only after a change ---")
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %s %s", "OK" if cond else "FAIL", label)
+		}
+		path := dm_path("pollopen.log")
+		plat.file_write_atomic(path, transmute([]u8)string("one\n"))
+		seen := plat.file_stamp_id(path)
+		n0 := plat.stamp_id_opens
+		quiet := true
+		for _ in 0 ..< 10 {
+			if _, changed := watch_poll(path, seen); changed {quiet = false}
+		}
+		chk(bad, quiet && plat.stamp_id_opens == n0, fmt.tprintf("ten polls of the unchanged file: no change, %d handle opens (want 0)", plat.stamp_id_opens - n0))
+		f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+		os.write(f, transmute([]u8)string("two\n"))
+		os.close(f)
+		n1 := plat.stamp_id_opens
+		now, changed := watch_poll(path, seen)
+		chk(bad, changed && plat.file_stamp_has_id(now) && now.id == seen.id && plat.stamp_id_opens == n1 + 1, fmt.tprintf("after an append: a change, reported with the file's ID, %d handle open (want 1)", plat.stamp_id_opens - n1))
+		_ = os.remove(path)
+	}
+
+	// diskstamptest: what this build writes, an older build reads. A golden line
+	// in v0.94.0's grammar (`git show v0.94.0:src/program/session.odin`: header
+	// "newtpad-session 6", `case ver >= 6: nf = 15`, path = parts[14] when there
+	// are exactly 15), parsed here with that grammar and nothing else. A store
+	// that grew fields would put them in front of the path, and an older build
+	// would then read "<vol> <id> <path>" AS the path: clean tabs silently gone,
+	// dirty ones restored under a bogus name, and the store rewritten without them.
+	@(private = "file")
+	disk_stamp_golden_part :: proc(bad: ^int) {
+		fmt.println("--- the store this build writes is the store v0.94.0 reads ---")
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %s %s", "OK" if cond else "FAIL", label)
+		}
+		path := dm_path("golden file with spaces.txt")
+		plat.file_write_atomic(path, transmute([]u8)string("golden\n"))
+		{
+			a: App
+			defer app_destroy(&a)
+			d := new(Document)
+			ok: bool
+			d^, ok = doc_open(path)
+			app_add(&a, d)
+			doc_insert_text(d, transmute([]u8)string("abc")) // dirty: backup 0, cursor 3
+			chk(bad, ok && session_save(&a), "precondition: saved a session with one dirty tab")
+		}
+		dir, _ := session_dir()
+		data, _ := plat.file_read_all(fmt.tprintf("%s\\session.txt", dir), context.temp_allocator)
+		lines := strings.split_lines(string(data), context.temp_allocator)
+		st := plat.file_stamp(path)
+		golden := fmt.tprintf("3 3 0 0 %d 0 %d %d 0 %d 0 0 - 0 %s", int(base.Encoding.UTF8), st.mtime, st.size, int(base.Line_Ending.LF), path)
+		chk(bad, len(lines) >= 3 && lines[0] == "newtpad-session 6" && lines[1] == "active 0", fmt.tprintf("header: %q", lines[0] if len(lines) > 0 else ""))
+		got := lines[2] if len(lines) > 2 else ""
+		chk(bad, got == golden, "the tab line is the golden line" if got == golden else fmt.tprintf("the tab line is the golden line\n         got  %q\n         want %q", got, golden))
+		// v0.94.0's reader, verbatim in what it does with the line.
+		if len(lines) >= 3 {
+			parts := strings.split_n(lines[2], " ", 15, context.temp_allocator)
+			old_path := parts[14] if len(parts) == 15 else ""
+			chk(bad, old_path == path && parts[6] == fmt.tprintf("%d", st.mtime) && parts[7] == fmt.tprintf("%d", st.size), fmt.tprintf("v0.94.0's grammar reads the same path back (%q) and the stamp in fields 7-8", old_path))
+		}
+		empty: App
+		app_new_scratch(&empty)
+		session_save(&empty)
+		app_destroy(&empty)
+		_ = os.remove(path)
+	}
+
+	// diskstamptest: a symlinked file is stamped as its TARGET (audit 06-05, the
+	// detection half). Needs symlink creation, which an unprivileged user has only
+	// with Developer Mode on; without it the case says so and does not pass.
+	@(private = "file")
+	disk_stamp_symlink_part :: proc(bad: ^int) {
+		fmt.println("--- a symlink is stamped as its target ---")
+		target := dm_path("symtarget.log")
+		link := dm_path("symlink.log")
+		plat.file_write_atomic(target, transmute([]u8)string("abc\n"))
+		_ = os.remove(link)
+		if err := plat.file_symlink_create(link, target); err != 0 {
+			fmt.printfln("  SKIP symlink case NOT RUN: CreateSymbolicLinkW refused with error %d (1314 = no privilege: Developer Mode is off)", err)
+			return
+		}
+		defer {_ = os.remove(link);_ = os.remove(target)}
+		s0 := plat.file_stamp(link)
+		ok0 := s0.ok && s0.size == 4
+		fmt.printfln("  %s the link's stamp is the target's size (%d, want 4)", "OK" if ok0 else "FAIL", s0.size)
+		if !ok0 {bad^ += 1}
+		f, _ := os.open(target, os.O_WRONLY | os.O_APPEND)
+		os.write(f, transmute([]u8)string("defg\n"))
+		os.close(f)
+		s1 := plat.file_stamp(link)
+		ok1 := watch_stamp_changed(s1, s0) && s1.size == 9
+		fmt.printfln("  %s an append to the target changes the link's stamp (%d -> %d)", "OK" if ok1 else "FAIL", s0.size, s1.size)
+		if !ok1 {bad^ += 1}
+		d, dok := doc_open(link)
+		ok2 := dok && d.pt.length == 9 && i64(d.pt.length) == d.disk_stamp.size
+		fmt.printfln("  %s opening through the link reads the target and stamps it (%d bytes)", "OK" if ok2 else "FAIL", d.pt.length)
+		if !ok2 {bad^ += 1}
+		if dok {doc_close(&d)}
+	}
+
+	@(private = "file")
+	disk_merge_test_run :: proc() -> int {
+		bad := 0
+		dm_race_part(&bad)
+		return bad
 	}
 
 	// --- `newtpad tailfollowtest` -- a view at the bottom of a growing file ---
@@ -26176,6 +26510,18 @@ when NEWTPAD_TESTS {
 			return true
 		}
 
+		// `newtpad stamplockprobe [n]` -- see stamp_lock_probe_run. A measurement
+		// (exempt from mode_done): how often the change poll makes another
+		// program's rename-over fail. n defaults to 3000 renames per row.
+		if os.args[1] == "stamplockprobe" {
+			n := 3000
+			if len(os.args) > 2 {
+				if v, ok := strconv.parse_int(os.args[2]); ok && v > 0 {n = v}
+			}
+			stamp_lock_probe_run(n)
+			return true
+		}
+
 		// `newtpad dpitest` guards the identity the whole cell grid rests on: the
 		// column grid the program lays out with (col_x, caret, selection, find rects)
 		// must advance by exactly the same amount as the pen inside text_draw. If a
@@ -32160,6 +32506,15 @@ when NEWTPAD_TESTS {
 		// launch. Suppressing the report would have been the wrong fix: it would also
 		// suppress a file that really did change while we were closed. So the session
 		// carries the stamp, and both directions are asserted here.
+		// `newtpad diskmergetest` -- external changes applied to a document through
+		// the merge: the 06-03 open race (and, with the block-read spec's T3, the
+		// 06-01 splice cases, the identity gate and the save/backup aborts). One
+		// argument, exits non-zero. Fixtures under %TEMP%\newtpad-diskmerge.
+		if os.args[1] == "diskmergetest" {
+			if !require_scratch_session("diskmergetest") {return true}
+			return mode_done("diskmergetest", disk_merge_test_run())
+		}
+
 		if os.args[1] == "diskstamptest" {
 			if !require_scratch_session("diskstamptest") {return true}
 			tmpf := fmt.tprintf("%s%cnewtpad_stamptest.txt", os.get_env("TEMP", context.temp_allocator), '\\')
@@ -32186,18 +32541,38 @@ when NEWTPAD_TESTS {
 
 			// This is exactly the comparison watch_worker makes.
 			now := plat.file_stamp(tmpf)
-			quiet := now == d.disk_stamp
+			quiet := !watch_stamp_changed(now, d.disk_stamp)
 			fmt.printfln("  unchanged file reports a change: %v %s", !quiet, "OK" if quiet else "FAIL")
 			if !quiet {bad += 1}
+
+			// The store records no ID (format 6, unchanged), so restore reads it live
+			// and adopts it because the file is unchanged -- what doc_absorb_append's
+			// identity gate needs to refuse a different file renamed over this one
+			// (audit 06-01) before the file's first change.
+			live := plat.file_stamp_id(tmpf)
+			id_kept := plat.file_stamp_has_id(live) && d.disk_stamp.vol == live.vol && d.disk_stamp.id == live.id
+			fmt.printfln("  the restored stamp adopted the unchanged file's volume and ID: %v %s", id_kept, "OK" if id_kept else "FAIL")
+			if !id_kept {bad += 1}
+			_, polled := watch_poll(tmpf, d.disk_stamp)
+			fmt.printfln("  the watcher's poll reports no change: %v %s", !polled, "OK" if !polled else "FAIL")
+			if polled {bad += 1}
 
 			// Now let the file really change underneath us.
 			time.sleep(16 * time.Millisecond) // mtime granularity
 			plat.file_write_atomic(tmpf, transmute([]u8)string("changed by someone else\n"))
 			now2 := plat.file_stamp(tmpf)
-			detects := now2 != d.disk_stamp
+			detects := watch_stamp_changed(now2, d.disk_stamp)
 			fmt.printfln("  genuine external change still detected: %v %s", detects, "OK" if detects else "FAIL")
 			if !detects {bad += 1}
 			app_destroy(&b)
+
+			// The store never records a file ID. A restored dirty tab reads it live
+			// and adopts it only when the file is unchanged; the poll's cheap stat
+			// has none either way, so a plain == would call every such tab changed.
+			disk_stamp_restore_id_part(&bad, tmpf)
+			disk_stamp_poll_open_part(&bad)
+			disk_stamp_golden_part(&bad)
+			disk_stamp_symlink_part(&bad)
 
 			// doc_from_content sets neither had_bom nor eol, so a dirty tab restored
 			// from a backup forgot both and the next save wrote a BOM-less LF file over

@@ -5,7 +5,6 @@
 package platform
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import win "core:sys/windows"
 
@@ -158,53 +157,289 @@ File_View :: struct {
 	hmap:   win.HANDLE,
 	view:   rawptr,
 	mapped: bool,
+	// The file as it was BEFORE any byte of it was read (audit 06-03): taken
+	// through the same handle the read used, so it describes `bytes` and not
+	// whatever the file became a moment later. doc_open adopts it as the
+	// change-detection baseline; a stamp taken after the read could already
+	// include an append the buffer does not have, and the watcher would then
+	// never report it.
+	stamp:  File_Stamp,
 }
 
-file_open_readonly :: proc(path: string) -> (fv: File_View, ok: bool) {
-	// core:os does its own long-path fixing, but only when HKLM LongPathsEnabled
-	// is set — the registry opt-in CLAUDE.md forbids relying on, and one that does
-	// nothing without a `longPathAware` manifest entry we deliberately do not
-	// ship. It also gives up on any path containing "..". So the \\?\ decision is
-	// made here and core:os is handed a path it will pass through untouched.
-	// Without these two conversions the whole feature is dead for every file under
-	// FILE_MMAP_THRESHOLD, i.e. essentially every file.
-	long := long_path_form(path)
-	info, serr := os.stat(long, context.allocator)
-	if serr != nil {
-		return
-	}
-	n := int(info.size)
-	if n == 0 {
-		return fv, true // empty file: bytes = nil
-	}
+when NEWTPAD_TESTS {
+	// Runs between the "before" stamp and the read in file_open_readonly, so a
+	// test can make the 06-03 race happen every time instead of 2 opens in 300.
+	// nil outside the one test that sets it.
+	file_read_hook: proc()
+}
 
-	// Copy (crash-immune) unless the file is large AND on a local fixed drive.
-	// mmap'd pages on a network/removable volume fault - and block the faulting
-	// thread for the SMB timeout - if the media drops; copying avoids that. Live
-	// call, deliberately not the link guard's cache above: this decision governs
-	// whether a fault can block the UI thread, so a stale answer here is a data-
-	// safety bug, not a missed optimisation.
-	if n < FILE_MMAP_THRESHOLD || !drive_is_fixed_live(path) {
-		data, rerr := os.read_entire_file(long, context.allocator)
-		if rerr != nil {
+// How often a small-file read is retried when the file changes underneath it.
+@(private = "file")
+SNAPSHOT_TRIES :: 3
+
+file_open_readonly :: proc(path: string) -> (fv: File_View, ok: bool) {
+	// One share-everything handle for the stamp AND the read (audit 06-07: the
+	// copy path used core:os's open, whose share mode has no FILE_SHARE_DELETE,
+	// so a logger's rename or delete failed for the length of every read).
+	// wide_path makes the \\?\ decision here, so no registry opt-in is needed.
+	for _ in 0 ..< SNAPSHOT_TRIES {
+		// ok implies s0.ok, and on !ok there is no handle to close (file_reader_open
+		// closes one whose stamp failed). Every return below closes `r` itself.
+		r, s0, rok := file_reader_open(path)
+		if !rok {return}
+		n := int(s0.size)
+		if n == 0 {
+			file_reader_close(&r)
+			fv.stamp = s0
+			return fv, true // empty file: bytes = nil
+		}
+
+		// Copy (crash-immune) unless the file is large AND on a local fixed drive.
+		// mmap'd pages on a network/removable volume fault - and block the faulting
+		// thread for the SMB timeout - if the media drops; copying avoids that. Live
+		// call, deliberately not the link guard's cache above: this decision governs
+		// whether a fault can block the UI thread, so a stale answer here is a data-
+		// safety bug, not a missed optimisation.
+		if n < FILE_MMAP_THRESHOLD || !drive_is_fixed_live(path) {
+			data, st, sok := reader_snapshot(&r, context.allocator)
+			file_reader_close(&r)
+			if !sok {return}
+			fv.bytes = data
+			fv.stamp = st
+			return fv, true
+		}
+
+		// Large: memory-map, share everything, then close the file handle.
+		//
+		// CAUTION: a mapping is NOT free of consequences for other programs. While a
+		// user-mapped section is open, Windows fails truncation and CREATE_ALWAYS
+		// rewrites of that file with ERROR_USER_MAPPED_FILE (1224) regardless of the
+		// sharing mode requested here (06-platform's matrix). A service rotating a
+		// log therefore cannot roll it while we hold the mapping. The block-read
+		// spec (docs/superpowers/specs/2026-12-09-block-read-source-design.md) is
+		// the fix; until it lands, the document layer detaches to a private copy as
+		// soon as it detects the file changing (see doc_detach_mapping).
+		//
+		// S0 (above) is taken before the section exists, which is "before the read"
+		// for a mapping: the bytes are read lazily, later. The second stamp below
+		// is after it, and from then on the file cannot shrink (1224), so a file
+		// that is at least as large as S0 then really does back every byte of
+		// [0, n). One that shrank in between is retried.
+		when NEWTPAD_TESTS {if file_read_hook != nil {file_read_hook()}}
+		hmap := win.CreateFileMappingW(r.h, nil, win.PAGE_READONLY, 0, 0, nil)
+		if hmap == nil {
+			file_reader_close(&r)
 			return
 		}
-		fv.bytes = data
+		s1 := file_reader_stamp(&r)
+		if !s1.ok || s1.size < s0.size || !file_stamp_same_file(s0, s1) {
+			win.CloseHandle(hmap)
+			file_reader_close(&r)
+			continue
+		}
+		view := win.MapViewOfFile(hmap, win.FILE_MAP_READ, 0, 0, 0)
+		file_reader_close(&r)
+		if view == nil {
+			win.CloseHandle(hmap)
+			return
+		}
+		fv.hmap = hmap
+		fv.view = view
+		fv.bytes = (cast([^]u8)view)[:n]
+		fv.mapped = true
+		fv.stamp = s0
 		return fv, true
 	}
+	return
+}
 
-	// Large: memory-map, share everything, then close the file handle.
-	//
-	// CAUTION: a mapping is NOT free of consequences for other programs. While a
-	// user-mapped section is open, Windows fails truncation, deletion and
-	// replacement of that file with ERROR_USER_MAPPED_FILE (1224) regardless of
-	// the sharing mode requested here. A service rotating a log therefore cannot
-	// roll it while we hold the mapping. The document layer detaches to a private
-	// copy as soon as it detects the file changing (see doc_detach_mapping), which
-	// is what keeps "never lock the user's file" true in practice.
-	wpath := wide_path(path)
-	hfile := win.CreateFileW(
-		wpath,
+// An opaque identity for "the file as we last saw it". The program layer never
+// sees a FILETIME or a file ID's layout (platform types don't leak upward); it
+// compares with file_stamp_same, NOT ==, because a stamp restored from an older
+// session has no ID (see file_stamp_same).
+File_Stamp :: struct {
+	mtime: u64,
+	size:  i64,
+	// Which file this is, not just what it looks like: the volume serial and the
+	// 128-bit FILE_ID_INFO id (128-bit so ReFS works). Both zero = unknown -- the
+	// watcher's cheap stat (file_stamp), a dirty tab restored from a session whose
+	// file changed while Newtpad was closed (the session store never records an
+	// ID), or a file system that gives none. An atomic-rename save by another
+	// editor, `git checkout`, and a rotate-by-rename all put a NEW file at the
+	// same path, which size and mtime alone can mistake for the old one grown
+	// (audit 06-01).
+	vol:   u64,
+	id:    [16]u8,
+	ok:    bool, // false when the file could not be stat'd (missing, unreachable)
+}
+
+// Does this stamp say which file it is?
+file_stamp_has_id :: proc(s: File_Stamp) -> bool {
+	return s.vol != 0 || s.id != {}
+}
+
+// Are these the same FILE (not the same contents)? Unknown on either side is
+// "cannot tell", which answers yes: the caller then has only size and mtime to
+// go on, which is all it ever had before IDs existed.
+file_stamp_same_file :: proc(a, b: File_Stamp) -> bool {
+	if !file_stamp_has_id(a) || !file_stamp_has_id(b) {return true}
+	return a.vol == b.vol && a.id == b.id
+}
+
+// The comparison the watcher makes: has the file changed since `b` was taken?
+// IDs count only when BOTH sides carry one. The watcher's own poll carries none
+// (file_stamp), and a document's baseline usually does (the open's handle), so
+// a plain == would call every watched file changed on every poll -- the exact
+// bug session.odin's format-2 comment describes, back again.
+file_stamp_same :: proc(a, b: File_Stamp) -> bool {
+	return a.ok == b.ok && a.mtime == b.mtime && a.size == b.size && file_stamp_same_file(a, b)
+}
+
+when NEWTPAD_TESTS {
+	// Fault injection: makes handle_stamp fail, so a test can drive every early
+	// return that follows a failed stamp and prove the handle was closed on it
+	// (a leaked GENERIC_READ handle blocks another program's rename-over of the
+	// file for the rest of the process). false outside the one test that sets it.
+	handle_stamp_fail: bool
+}
+
+// Everything a stamp needs, through an open handle. One FileBasicInfo, one
+// FileStandardInfo, one FileIdInfo (falling back to the 64-bit index on a file
+// system without FileIdInfo).
+@(private = "file")
+handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
+	when NEWTPAD_TESTS {if handle_stamp_fail {return {}}}
+	bi: win.FILE_BASIC_INFO
+	si: win.FILE_STANDARD_INFO
+	if !win.GetFileInformationByHandleEx(h, .FileBasicInfo, &bi, size_of(bi)) {return {}}
+	if !win.GetFileInformationByHandleEx(h, .FileStandardInfo, &si, size_of(si)) {return {}}
+	s := File_Stamp {
+		mtime = u64(bi.LastWriteTime),
+		size  = i64(si.EndOfFile),
+		ok    = true,
+	}
+	ii: win.FILE_ID_INFO
+	if win.GetFileInformationByHandleEx(h, .FileIdInfo, &ii, size_of(ii)) {
+		s.vol = u64(ii.VolumeSerialNumber)
+		s.id = transmute([16]u8)ii.FileId.Identifier
+	} else {
+		bh: win.BY_HANDLE_FILE_INFORMATION
+		if win.GetFileInformationByHandle(h, &bh) {
+			s.vol = u64(bh.dwVolumeSerialNumber)
+			lo, hi := bh.nFileIndexLow, bh.nFileIndexHigh
+			for i in 0 ..< 4 {
+				s.id[i] = u8(lo >> (8 * uint(i)))
+				s.id[4 + i] = u8(hi >> (8 * uint(i)))
+			}
+		}
+	}
+	return s
+}
+
+// The CHEAP stat: size and mtime by GetFileAttributesExW, no handle of ours, no
+// file ID. This is what the watcher polls with, once a second per open file,
+// forever -- so it is the call whose lock window matters.
+//
+// MEASURED (HANDOFF §6dj, `stamplockprobe`): a second process renaming a file
+// over the polled path (MoveFileExW REPLACE_EXISTING) in a loop fails with error
+// 5 whenever the rename lands while someone has the file open. A tight loop of
+// GetFileAttributesExW (whose own internal open is all the window there is)
+// failed it about 136 times in 3000; a tight loop of an ID stamp through a
+// FILE_READ_ATTRIBUTES handle failed it about 3x as often. "Never lock the
+// user's file" means the poll must not be the wider one, so the poll stays here
+// and the ID is taken through a handle only where it is needed (file_stamp_id):
+// once at open/reload (File_View.stamp), inside doc_absorb_append on the handle
+// it reads with anyway, once after a save, once per restored dirty tab, and in
+// the watcher only AFTER this cheap stat has already reported a change.
+//
+// THE ONE EXCEPTION: a reparse point. GetFileAttributesExW does not follow a
+// symlink -- it reports the LINK, size 0 and the link's own mtime, which never
+// change when the target is appended to, so a symlinked log was never seen to
+// change (audit 06-05, the detection half; saving through a link is a separate,
+// still-open defect). Following it takes an open, so a path whose attributes
+// say REPARSE_POINT is stamped through the handle on every poll. The wider
+// window then applies to that file only, and to its target. (OneDrive
+// placeholders and dedup files are reparse points too; a FILE_READ_ATTRIBUTES
+// open does not hydrate them.)
+//
+// Cheap only when the path is reachable: on a dropped network share the call
+// blocks for the SMB redirector timeout -- tens of seconds -- so the watcher
+// worker calls it with its mutex released (watch.odin) rather than holding the
+// main thread out of the lock.
+//
+// Some call sites run it on the UI THREAD anyway. That is a real risk, not a
+// contract violation this comment can wish away, and each one accepts it for the
+// same reason: it stands next to a blocking file operation on the same path, so
+// it adds a timeout only where one was already going to be paid.
+//   commands.odin reopen_with_encoding -- only on the branch that is about to
+//                                open the file; the recorded stamp refuses first
+//                                when it can, costing nothing
+//   main.odin the tear-off receiver -- beside the open of a handed-over dirty tab
+// and file_stamp_id's two (below). doc_open and doc_reload_forced used to be on
+// this list; they adopt the stamp the read itself took now (File_View.stamp),
+// which is also the 06-03 fix. A NEW UI-thread caller is not covered by that
+// argument, and there is no bounded or off-thread stat helper in the tree to
+// reach for instead.
+file_stamp :: proc(path: string) -> File_Stamp {
+	d: win.WIN32_FILE_ATTRIBUTE_DATA
+	if !win.GetFileAttributesExW(wide_path(path), win.GetFileExInfoStandard, &d) {
+		return File_Stamp{}
+	}
+	if d.dwFileAttributes & win.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return file_stamp_id(path)
+	}
+	return File_Stamp {
+		mtime = (u64(d.ftLastWriteTime.dwHighDateTime) << 32) | u64(d.ftLastWriteTime.dwLowDateTime),
+		size = (i64(d.nFileSizeHigh) << 32) | i64(d.nFileSizeLow),
+		ok = true,
+	}
+}
+
+// The stat WITH the file's identity, through a FILE_READ_ATTRIBUTES handle
+// opened share-everything and closed before returning. It follows symlinks (no
+// FILE_FLAG_OPEN_REPARSE_POINT) and makes no data access, so no AV scan; but it
+// IS an open, and an open is what fails another program's rename-over while it
+// lasts -- see file_stamp for the measurement, and for why this is never the
+// poll. FILE_FLAG_BACKUP_SEMANTICS so a directory can be stamped too.
+//
+// UI-thread callers, each beside a blocking operation on the same path (the
+// argument file_stamp's list makes): doc.odin doc_save_err, immediately after
+// writing it; session.odin session_restore, once per restored dirty tab, beside
+// the read of its backup.
+when NEWTPAD_TESTS {
+	// How many times file_stamp_id has opened a handle: diskstamptest asserts the
+	// watcher's poll of an unchanged file adds none. Not atomic -- the tests that
+	// read it run no watcher thread.
+	stamp_id_opens: int
+}
+
+file_stamp_id :: proc(path: string) -> File_Stamp {
+	when NEWTPAD_TESTS {stamp_id_opens += 1}
+	h := win.CreateFileW(
+		wide_path(path),
+		win.FILE_READ_ATTRIBUTES,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_FLAG_BACKUP_SEMANTICS,
+		nil,
+	)
+	if h == win.INVALID_HANDLE_VALUE {return File_Stamp{}}
+	defer win.CloseHandle(h)
+	return handle_stamp(h)
+}
+
+// A file opened for reading, share-everything, for as long as one operation
+// needs it and no longer. The stamp, every read and the stamp after all go
+// through the same handle, so they describe the same file object even if
+// another program renames a different file over the path meanwhile.
+File_Reader :: struct {
+	h: win.HANDLE,
+}
+
+file_reader_open :: proc(path: string) -> (r: File_Reader, s0: File_Stamp, ok: bool) {
+	h := win.CreateFileW(
+		wide_path(path),
 		win.GENERIC_READ,
 		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
 		nil,
@@ -212,64 +447,85 @@ file_open_readonly :: proc(path: string) -> (fv: File_View, ok: bool) {
 		win.FILE_ATTRIBUTE_NORMAL,
 		nil,
 	)
-	if hfile == win.INVALID_HANDLE_VALUE {
-		return
+	if h == win.INVALID_HANDLE_VALUE {return}
+	// A handle whose stamp failed is closed HERE, not handed back with ok=false
+	// for every caller to remember: file_open_readonly once returned on
+	// `!s0.ok` without closing, and a leaked GENERIC_READ handle fails every
+	// rename-over of that file (error 5) for as long as the process lives.
+	s0 = handle_stamp(h)
+	if !s0.ok {
+		win.CloseHandle(h)
+		return {}, {}, false
 	}
-	fv.hmap = win.CreateFileMappingW(hfile, nil, win.PAGE_READONLY, 0, 0, nil)
-	if fv.hmap == nil {
-		win.CloseHandle(hfile)
-		return
-	}
-	fv.view = win.MapViewOfFile(fv.hmap, win.FILE_MAP_READ, 0, 0, 0)
-	win.CloseHandle(hfile)
-	if fv.view == nil {
-		win.CloseHandle(fv.hmap)
-		fv.hmap = nil
-		return
-	}
-	fv.bytes = (cast([^]u8)fv.view)[:n]
-	fv.mapped = true
-	return fv, true
+	r.h = h
+	return r, s0, true
 }
 
-// An opaque identity for "the file as we last saw it". Compared with ==; the
-// program layer never sees a FILETIME (platform types don't leak upward).
-File_Stamp :: struct {
-	mtime: u64,
-	size:  i64,
-	ok:    bool, // false when the file could not be stat'd (missing, unreachable)
+file_reader_stamp :: proc(r: ^File_Reader) -> File_Stamp {
+	if r.h == nil {return {}}
+	return handle_stamp(r.h)
 }
 
-// Stat with no handle held open. Cheap only when the path is reachable: on a
-// dropped network share GetFileAttributesExW blocks for the SMB redirector
-// timeout -- tens of seconds -- so the watcher worker calls it with its mutex
-// released (watch.odin) rather than holding the main thread out of the lock.
+// Read up to len(dst) bytes at `off`. Returns how many arrived; fewer than asked
+// means the file ended there (or the read failed).
+file_reader_read :: proc(r: ^File_Reader, off: i64, dst: []u8) -> int {
+	if r.h == nil || len(dst) == 0 {return 0}
+	// SetFilePointerEx, not SetFilePointer: see file_read_range on 4 GB - 1.
+	if !win.SetFilePointerEx(r.h, win.LARGE_INTEGER(off), nil, win.FILE_BEGIN) {return 0}
+	total := 0
+	for total < len(dst) {
+		want := min(len(dst) - total, 1 << 30)
+		got: win.DWORD
+		if !win.ReadFile(r.h, raw_data(dst[total:]), win.DWORD(want), &got, nil) || got == 0 {break}
+		total += int(got)
+	}
+	return total
+}
+
+file_reader_close :: proc(r: ^File_Reader) {
+	if r.h != nil {win.CloseHandle(r.h)}
+	r^ = {}
+}
+
+// The whole file, with the stamp that describes exactly these bytes (06-03).
 //
-// Five call sites run it on the UI THREAD anyway. That is a real risk, not a
-// contract violation this comment can wish away, and each one accepts it for the
-// same reason: it stands next to a blocking file operation on the same path, so
-// it adds a timeout only where one was already going to be paid.
-//   doc.odin  doc_open        -- immediately after opening and reading the file
-//   doc.odin  doc_save_err    -- immediately after writing it
-//   doc.odin  doc_reload_forced -- immediately after re-reading it
-//   session.odin session_restore -- only when the session file carried no usable
-//                                stamp, beside the open that rebuilt the tab
-//   commands.odin reopen_with_encoding -- only on the branch that is about to
-//                                open the file; the recorded stamp refuses first
-//                                when it can, costing nothing
-// A NEW UI-thread caller is not covered by that argument, and there is no
-// bounded or off-thread stat helper in the tree to reach for instead.
-file_stamp :: proc(path: string) -> File_Stamp {
-	wpath := wide_path(path)
-	d: win.WIN32_FILE_ATTRIBUTE_DATA
-	if !win.GetFileAttributesExW(wpath, win.GetFileExInfoStandard, &d) {
-		return File_Stamp{}
+// S0 is taken BEFORE the read and the read is exactly S0.size bytes, so anything
+// a writer appends while we read is past the end of what we return -- and S0's
+// size says so, which makes the next poll see a larger file and absorb it. The
+// old order (read, then stat) handed back a stamp that already counted the
+// appended bytes; the buffer did not have them, the watcher saw no difference,
+// and the lines never appeared (measured: 2 opens in 300 under a 1 ms appender).
+//
+// A file that shrank, or was swapped for another, while we read is retried;
+// after SNAPSHOT_TRIES the bytes that did arrive are kept with `size` set to
+// their count, so the stamp cannot equal the file's and the next poll must look
+// again rather than trust them.
+file_read_snapshot :: proc(path: string, allocator := context.allocator) -> (bytes: []u8, stamp: File_Stamp, ok: bool) {
+	r, _, rok := file_reader_open(path)
+	if !rok {return}
+	defer file_reader_close(&r)
+	return reader_snapshot(&r, allocator)
+}
+
+@(private = "file")
+reader_snapshot :: proc(r: ^File_Reader, allocator := context.allocator) -> (bytes: []u8, stamp: File_Stamp, ok: bool) {
+	for attempt in 0 ..< SNAPSHOT_TRIES {
+		s0 := file_reader_stamp(r)
+		if !s0.ok {return}
+		when NEWTPAD_TESTS {if file_read_hook != nil {file_read_hook()}}
+		buf := make([]u8, int(s0.size), allocator)
+		n := file_reader_read(r, 0, buf)
+		s1 := file_reader_stamp(r)
+		if n == len(buf) && s1.ok && s1.size >= s0.size && file_stamp_same_file(s0, s1) {
+			return buf, s0, true
+		}
+		if attempt == SNAPSHOT_TRIES - 1 {
+			s0.size = i64(n)
+			return buf[:n], s0, true
+		}
+		delete(buf, allocator)
 	}
-	return File_Stamp {
-		mtime = (u64(d.ftLastWriteTime.dwHighDateTime) << 32) | u64(d.ftLastWriteTime.dwLowDateTime),
-		size = (i64(d.nFileSizeHigh) << 32) | i64(d.nFileSizeLow),
-		ok = true,
-	}
+	return
 }
 
 // Read [offset, offset+count) with no handle retained. Used to pick up bytes

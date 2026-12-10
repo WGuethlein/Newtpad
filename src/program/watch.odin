@@ -142,6 +142,31 @@ watcher_take :: proc(w: ^Watcher, out: ^[dynamic]Watch_Entry) {
 	intrinsics.atomic_store(&w.pending, false)
 }
 
+// The worker's one decision: is `now` a change from the stamp we were given?
+// Through plat.file_stamp_same, never ==. The poll's cheap stat has no file ID
+// and a document's baseline usually has one (taken through the open's handle),
+// and == would call every such tab changed on every poll -- telling the user to
+// reload away the work hot exit had just restored. Its own proc so diskstamptest
+// asks the exact question the worker does.
+watch_stamp_changed :: proc(now, seen: plat.File_Stamp) -> bool {
+	return !plat.file_stamp_same(now, seen)
+}
+
+// One poll of one file, exactly as the worker makes it: the CHEAP stat first
+// (no handle of ours -- plat.file_stamp says why, with the measurement), and the
+// file's identity through a handle only once that has ALREADY seen a change, so
+// the merge's identity gate (doc_absorb_append) has an ID to compare. A file
+// that has not changed is never opened by the poll. Its own proc so the tests
+// drive the poll the product runs.
+watch_poll :: proc(path: string, seen: plat.File_Stamp) -> (now: plat.File_Stamp, changed: bool) {
+	now = plat.file_stamp(path)
+	if !watch_stamp_changed(now, seen) {return now, false}
+	if now.ok && !plat.file_stamp_has_id(now) {
+		if id := plat.file_stamp_id(path); id.ok {now = id}
+	}
+	return now, watch_stamp_changed(now, seen)
+}
+
 @(private = "file")
 watch_worker :: proc(data: rawptr) {
 	w := (^Watcher)(data)
@@ -159,8 +184,8 @@ watch_worker :: proc(data: rawptr) {
 
 		for &e in local {
 			if intrinsics.atomic_load(&w.cancel) {break}
-			now := plat.file_stamp(e.path)
-			if now == e.stamp {continue}
+			now, changed := watch_poll(e.path, e.stamp)
+			if !changed {continue}
 			sync.mutex_lock(&w.mu)
 			append(&w.found, Watch_Entry{e.slot, e.gen, strings.clone(e.path), now})
 			sync.mutex_unlock(&w.mu)

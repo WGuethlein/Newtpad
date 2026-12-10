@@ -528,6 +528,35 @@ session_restore_bookmarks :: proc(d: ^Document, field: string, stamp: plat.File_
 	}
 }
 
+// The change-detection baseline for a dirty tab rebuilt from its backup, with
+// its `recorded` stamp from the session line (which has no file ID: the store
+// never carries one -- adding fields would bump the format, and an older build
+// reading a newer line takes the extra fields as part of the path, silently
+// dropping clean tabs and restoring dirty ones under a bogus name).
+//
+// The identity is therefore read LIVE, through one handle opened here, and
+// adopted only when that file's size and mtime are still the recorded ones --
+// i.e. it is, as far as anything can tell, the file this buffer was edited
+// against. A file that changed while Newtpad was closed keeps the recorded,
+// ID-less stamp: the watcher then sees a size or mtime difference and reports
+// it, and with no ID the merge's identity gate answers "cannot tell", as it
+// did before IDs existed. Adopting the new file's ID there would be wrong --
+// it would vouch for a file the buffer never saw.
+//
+// One open per restored dirty tab, on the UI thread, beside the read of its
+// backup (plat.file_stamp_id's caller list).
+session_restore_stamp :: proc(path: string, recorded: plat.File_Stamp) -> plat.File_Stamp {
+	// No usable record (format 1, or a tab that was never stamped): the live
+	// size and mtime, as before -- and no ID, for the same reason as below.
+	if !recorded.ok {return plat.file_stamp(path)}
+	s := recorded
+	live := plat.file_stamp_id(path)
+	if live.ok && live.size == recorded.size && live.mtime == recorded.mtime {
+		s.vol, s.id = live.vol, live.id
+	}
+	return s
+}
+
 // `from` overrides the store to read, and exists for exactly one caller:
 // session_adopt_orphans, which restores the tabs of a torn-off window whose
 // process died. Everything else passes nothing and gets this process's own store.
@@ -683,7 +712,7 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 			// what the session recorded so an unchanged file stays quiet -- and a file
 			// that genuinely changed while we were closed still reports.
 			if !d.disk_stamp.ok && d.path != "" {
-				d.disk_stamp = stamp if stamp.ok else plat.file_stamp(d.path)
+				d.disk_stamp = session_restore_stamp(d.path, stamp)
 			}
 			// Same for the BOM and line endings, which doc_from_content does not set
 			// either. Only for the backup path: doc_open detected both from the real

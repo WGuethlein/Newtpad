@@ -2379,7 +2379,11 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	// a transcoded or copied original is private memory and can't fault.
 	doc.idx.guard = doc.fv.mapped && !doc.owned_orig
 	doc.eol = base.detect_line_ending(doc.original)
-	doc.disk_stamp = plat.file_stamp(path) // baseline for change detection
+	// The baseline for change detection is the stamp the read took BEFORE it read
+	// (audit 06-03), not a fresh stat now: a stat after the read can already count
+	// bytes a writer appended meanwhile, which this buffer does not have, and the
+	// watcher would then see nothing new and never show them.
+	doc.disk_stamp = fv.stamp
 	return doc, true
 }
 
@@ -3783,7 +3787,8 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// clones the path into `fresh`, so doc.path is valid the instant doc^ = fresh
 	// runs. Sabotaging the order fails through `top`, not through the gates.)
 	doc_view_apply(doc, view)
-	doc.disk_stamp = plat.file_stamp(doc.path)
+	// doc.disk_stamp is fresh's: doc_open took it before reading (06-03). A stat
+	// here, after the read, is what used to lose an append that landed between.
 	doc.disk_changed = false
 	doc.disk_gone = false
 	doc.recovered = false // freshly read; no longer a salvaged copy
