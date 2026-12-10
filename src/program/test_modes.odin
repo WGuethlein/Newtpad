@@ -5311,6 +5311,69 @@ when NEWTPAD_TESTS {
 		mode_done("filterseamtest", bad)
 	}
 
+	// --- `newtpad filterctxtest` -- context lines in the filter view (§6dx) ---
+	//
+	// Spec 2026-12-09-filter-context-lines §7. The source guard (X1), the
+	// arithmetic row model against a brute-force oracle (X2), and the consumers,
+	// the toggle and the draw over a real offscreen frame (X3-X5).
+
+	// X1: filter_lines / filter_line_nos are written only by the filter_lines_*
+	// procs and indexed only by them and the row model. Read from the source tree
+	// (run from the repo root), comments stripped, by enclosing top-level proc.
+	@(private = "file")
+	fctx_source_guard :: proc(bad: ^int) {
+		fmt.println("-- X1: one writer of the filter list --")
+		infos, rerr := os.read_all_directory_by_path("src\\program", context.temp_allocator)
+		if rerr != nil {
+			li_chk(bad, false, fmt.tprintf("cannot list src\\program (%v): run from the repo root", rerr))
+			return
+		}
+		pats := [?]string{"filter_lines[", "filter_line_nos[", "&doc.filter_lines", "&doc.filter_line_nos", "filter_lines =", "filter_line_nos ="}
+		allowed_prefix := [?]string{"filter_lines_", "filter_ctx_", "filter_row_at", "filter_row_of", "filter_row_count"}
+		files, hits, users := 0, 0, 0
+		first := ""
+		for fi in infos {
+			if !strings.has_suffix(fi.name, ".odin") || fi.name == "test_modes.odin" {continue}
+			data, ferr := os.read_entire_file(fi.fullpath, context.temp_allocator)
+			if ferr != nil {
+				li_chk(bad, false, fmt.tprintf("read %s (%v)", fi.name, ferr))
+				continue
+			}
+			files += 1
+			s := string(data)
+			cur := ""
+			ln := 0
+			for line in strings.split_lines_iterator(&s) {
+				ln += 1
+				code := line
+				if i := strings.index(code, "//"); i >= 0 {code = code[:i]}
+				if len(code) > 0 && code[0] != '\t' && code[0] != ' ' {
+					if i := strings.index(code, " :: proc"); i > 0 {cur = strings.trim_space(code[:i])}
+				}
+				for p in pats {
+					if !strings.contains(code, p) {continue}
+					users += 1
+					ok := false
+					for a in allowed_prefix {if strings.has_prefix(cur, a) {ok = true}}
+					if !ok {
+						hits += 1
+						if first == "" {first = fmt.tprintf(" (first: %s:%d in %s: %s)", fi.name, ln, cur, strings.trim_space(code))}
+					}
+					break
+				}
+			}
+		}
+		li_chk(bad, files > 20 && users >= 4, fmt.tprintf("the guard read %d files and found the writers (%d uses)", files, users))
+		li_chk(bad, hits == 0, fmt.tprintf("filter_lines / filter_line_nos are written and indexed only by filter_lines_* and the row model (%d stray uses)%s", hits, first))
+	}
+
+	@(private = "file")
+	filter_ctx_test_run :: proc() {
+		bad := 0
+		fctx_source_guard(&bad)
+		mode_done("filterctxtest", bad)
+	}
+
 	// The chrome around the list, through the REAL render_frame and read back
 	// (review finding 3a/3c):
 	//   - the banner sits in the band filter_banner_band names, BELOW the find bar:
@@ -53015,6 +53078,13 @@ if __name__ == "__main__":
 		// draw, gutter, hit-test, caret and selection from one row walk.
 		if os.args[1] == "filterseamtest" {
 			filter_seam_test_run()
+			return true
+		}
+
+		// `newtpad filterctxtest` -- one-argument, sweepable. Context lines in the
+		// filter view: the one writer, the row model, consumers, toggle, draw.
+		if os.args[1] == "filterctxtest" {
+			filter_ctx_test_run()
 			return true
 		}
 

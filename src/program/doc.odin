@@ -340,8 +340,11 @@ gutter_layout :: proc(doc: ^Document, char_w: f32, gutter_on := false) -> (g: Gu
 	g.clip_x = TEXT_MARGIN_X
 	if doc == nil {return}
 	if doc_filtering(doc) {
-		if len(doc.filter_line_nos) == 0 {return}
-		biggest := doc.filter_line_nos[len(doc.filter_line_nos) - 1]
+		// The LAST ROW's number, not the last match's: under context lines the
+		// last match's after-lines can add a digit (HANDOFF §6dx).
+		last, lok := filter_row_at(doc, filter_row_count(doc) - 1)
+		if !lok {return}
+		biggest := last.line_no
 		// The filter view's own character-based width, unchanged: one cell of
 		// leading room and one of gap around the digits.
 		g.box_w = f32(gutter_digits(biggest) + 1) * char_w
@@ -1807,9 +1810,64 @@ Filter_Row :: struct {
 	fi:         int, // the owning match's filter_lines index
 }
 
+// The context-row index (filled in by X2 of the context-lines spec).
+Filter_Ctx :: struct {
+	valid: int, // filter_lines[:valid] folded into the index; lowered by every writer
+}
+
 filter_row_count :: proc(doc: ^Document) -> int {
 	if doc == nil {return 0}
 	return len(doc.filter_lines)
+}
+
+// --- THE writers of filter_lines / filter_line_nos ------------------------------
+//
+// Nothing else appends, pops, clears or swaps the two arrays, and nothing outside
+// these and the row model indexes them (filterctxtest's source guard holds both).
+// One writer is what lets the context-row index (Filter_Ctx) key on a low-water
+// mark: every write that can remove or change an entry lowers `valid`, so an index
+// built over the old entries cannot outlive them -- find_extend's pop-and-re-append
+// keeps filter_gen, and an index keyed on filter_gen alone would keep stale rows.
+
+// Append a matching line, deduped against the last one (matches are sorted, so
+// same-line matches are adjacent).
+filter_lines_push :: proc(doc: ^Document, ls, line_no: int) {
+	if n := len(doc.filter_lines); n > 0 && doc.filter_lines[n - 1] == ls {return}
+	append(&doc.filter_lines, ls)
+	append(&doc.filter_line_nos, line_no)
+}
+
+// Keep the first `n` entries.
+filter_lines_trim :: proc(doc: ^Document, n: int) {
+	n := clamp(n, 0, len(doc.filter_lines))
+	resize(&doc.filter_lines, n)
+	resize(&doc.filter_line_nos, min(n, len(doc.filter_line_nos)))
+	doc.filter_ctx.valid = min(doc.filter_ctx.valid, n)
+}
+
+// Drop every entry whose line starts at or past `ls` (an append's re-scan point).
+filter_lines_trim_at :: proc(doc: ^Document, ls: int) {
+	n := len(doc.filter_lines)
+	for n > 0 && doc.filter_lines[n - 1] >= ls {n -= 1}
+	filter_lines_trim(doc, n)
+}
+
+filter_lines_reset :: proc(doc: ^Document) {filter_lines_trim(doc, 0)}
+
+// The held re-run's swap: move the list aside (the document is left empty) and
+// later put it back, or free it. The index is rebuilt from scratch after either.
+filter_lines_take :: proc(doc: ^Document) -> (lines, nos: [dynamic]int) {
+	lines, nos = doc.filter_lines, doc.filter_line_nos
+	doc.filter_lines, doc.filter_line_nos = {}, {}
+	doc.filter_ctx.valid = 0
+	return
+}
+
+filter_lines_put :: proc(doc: ^Document, lines, nos: [dynamic]int) {
+	delete(doc.filter_lines)
+	delete(doc.filter_line_nos)
+	doc.filter_lines, doc.filter_line_nos = lines, nos
+	doc.filter_ctx.valid = 0
 }
 
 filter_row_at :: proc(doc: ^Document, ri: int) -> (r: Filter_Row, ok: bool) {
@@ -1841,6 +1899,32 @@ filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
 		if r, _ := filter_row_at(doc, mid); r.line_start <= off {lo = mid} else {hi = mid}
 	}
 	return lo, true
+}
+
+// The top row as something that survives a rebuild of the rows (a reload's
+// re-run, a held re-run, jump-and-return): its line start, and how many Gap rows
+// above the real row it is -- a Gap shares its line start with the row after it,
+// so the line start alone would land one row low. ok is false with no rows.
+filter_top_ref :: proc(doc: ^Document) -> (line, back: int, ok: bool) {
+	r, rok := filter_row_at(doc, doc.filter_top)
+	if !rok {return -1, 0, false}
+	ri, _ := filter_row_of(doc, r.line_start)
+	return r.line_start, max(0, ri - doc.filter_top), true
+}
+
+// The first row at or after line start `line`, stepped back over up to `back`
+// Gap rows that share it (filter_top_ref's pair). 0 when the list is empty or
+// `line` precedes it. The caller clamps against the bottom.
+filter_top_resolve :: proc(doc: ^Document, line, back: int) -> int {
+	i, ok := filter_row_of(doc, line)
+	if !ok {return 0}
+	if r, _ := filter_row_at(doc, i); r.line_start < line {return i + 1}
+	for _ in 0 ..< back {
+		p, pok := filter_row_at(doc, i - 1)
+		if !pok || p.kind != .Gap || p.line_start != line {break}
+		i -= 1
+	}
+	return i
 }
 
 // Does row `ri`'s line hold byte `off` -- is there no line break in
@@ -2938,6 +3022,9 @@ Document :: struct {
 	// during its pass. Without it a filtered view shows matching lines with no
 	// indication of where in the file they came from.
 	filter_line_nos: [dynamic]int,
+	// The context-row index over the two arrays above (Filter_Ctx, HANDOFF §6dx).
+	// Written by filter_ctx_sync and lowered by the filter_lines_* writers.
+	filter_ctx:   Filter_Ctx,
 	filter_top:   int, // index into the row model (filter_row_at)
 	// Bumped by every search restart (search_reset): a query change, a toggle,
 	// an edit-driven re-run. The filter selection records the generation it was
