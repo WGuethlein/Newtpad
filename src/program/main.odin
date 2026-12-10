@@ -176,6 +176,10 @@ main :: proc() {
 	// -off tab would otherwise restore the whole previous session into itself and
 	// then start writing it back.
 	primary := plat.instance_claim() && !detach
+	// A driven launch that is not the primary of its namespace stops HERE: the
+	// hand-off below would SW_RESTORE + SetForegroundWindow the driven window
+	// that already owns the namespace. Same-namespace hand-off is T6 work.
+	when NEWTPAD_TESTS {if g_driver.on && !primary {drive_refuse_second()}}
 	if !primary && !detach && plat.instance_send_open(path) {
 		return
 	}

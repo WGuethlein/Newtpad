@@ -13,6 +13,7 @@
 // App and Document; every Win32 detail stays behind plat.drive_*.
 package main
 
+import "base:intrinsics"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -124,13 +125,25 @@ when NEWTPAD_TESTS {
 		return true
 	}
 
-	// Is `dir` the owner's real store, or inside it? Compared on GetFullPathNameW
-	// forms, case-folded, so `%APPDATA%\newtpad\.\x` is caught as well.
-	drive_session_dir_is_real :: proc(dir, appdata: string) -> bool {
-		if appdata == "" {return false}
-		full := strings.to_lower(strings.trim_right(plat.drive_full_path(dir), "\\/"), context.temp_allocator)
-		real := strings.to_lower(strings.trim_right(plat.drive_full_path(fmt.tprintf("%s\\Newtpad", appdata)), "\\/"), context.temp_allocator)
-		return full == real || strings.has_prefix(full, fmt.tprintf("%s\\", real))
+	// Is `dir` one of `roots` (plat.drive_forbidden_roots: the real store and the
+	// install directory, from the known-folder API and from the environment), or
+	// inside one? Both sides in plat.drive_canonical_path's one spelling -- full
+	// path, 8.3 names expanded, lower case -- so `%APPDATA%\newtpad\.\x` and
+	// `C:\Users\WYATT~1\...` are caught as well. Returns the root it hit.
+	drive_session_dir_refused :: proc(dir: string, roots: []string) -> (hit: string, refused: bool) {
+		full := plat.drive_canonical_path(dir)
+		for r in roots {
+			if r == "" {continue}
+			if full == r || strings.has_prefix(full, fmt.tprintf("%s\\", r)) {return r, true}
+		}
+		return "", false
+	}
+
+	// A second driven launch in a namespace that already has one. Exits: the
+	// single-instance hand-off would raise the first one's window (main.odin).
+	drive_refuse_second :: proc() {
+		fmt.eprintfln("drive: namespace %q already has a driven instance -- a second launch is refused (a same-namespace hand-off is T6 work)", g_driver.args.ns)
+		os.exit(2)
 	}
 
 	// --- the driver --------------------------------------------------------------
@@ -177,6 +190,14 @@ when NEWTPAD_TESTS {
 		quit_kill: bool,
 		fg_before: plat.Drive_Fg,
 		shot:      bool,
+		extra:     string, // owned: command-specific reply fields, ",\"k\":v..."
+		// `wait`: real time (ms) or idle, after any frames. Pending while set.
+		wait_ms:   i64,
+		wait_idle: bool,
+		timeout:   i64, // ms, for wait idle
+		wait_t0:   time.Tick, // real time the wait began
+		wait_v0:   i64, // vclock_ms when it began (wait ms moves the clock with it)
+		waiting:   bool, // the wait has not been satisfied yet
 	}
 
 	// What the frame loop knows that the driver cannot reach from App: locals of
@@ -235,9 +256,9 @@ when NEWTPAD_TESTS {
 	drive_begin :: proc(d: ^Driver, a: Drive_Args) -> string {
 		sd := os.get_env("NEWTPAD_SESSION_DIR", context.allocator)
 		if sd == "" {return "NEWTPAD_SESSION_DIR is not set (a driven instance must never touch the real session store)"}
-		appdata := os.get_env("APPDATA", context.temp_allocator)
-		if drive_session_dir_is_real(sd, appdata) {
-			return fmt.tprintf("NEWTPAD_SESSION_DIR (%s) is the real store under %%APPDATA%%\\Newtpad, or inside it", sd)
+		roots := plat.drive_forbidden_roots()
+		if hit, refused := drive_session_dir_refused(sd, roots[:]); refused {
+			return fmt.tprintf("NEWTPAD_SESSION_DIR (%s) is the real store or the install directory (%s), or inside it", sd, hit)
 		}
 		if !plat.drive_enable(a.ns, a.hidden) {return fmt.tprintf("bad namespace %q", a.ns)}
 		d.on = true
@@ -294,13 +315,61 @@ when NEWTPAD_TESTS {
 			}
 		}
 		c := d.cur
-		if c == nil || c.err_code != "" || c.next >= c.n_frames {return}
-		for a in c.acts {
-			if a.frame != c.next {continue}
-			drive_exec(w, a)
+		if c == nil || c.err_code != "" {return}
+		if c.next < c.n_frames {
+			for a in c.acts {
+				if a.frame != c.next {continue}
+				drive_exec(w, a)
+			}
+			c.next += 1
+			if c.shot && c.next == c.n_frames {plat.gfx_capture_arm(d.gfx)}
+			return
 		}
-		c.next += 1
-		if c.shot && c.next == c.n_frames {plat.gfx_capture_arm(d.gfx)}
+		if !c.waiting {return}
+		if c.wait_ms > 0 {
+			// `wait ms`: real frames for real time, and the virtual clock moves
+			// with it -- landing EXACTLY on v0 + ms, so what a script sees after a
+			// wait does not depend on how long the frames happened to take.
+			el := i64(time.duration_milliseconds(time.tick_since(c.wait_t0)))
+			if el >= c.wait_ms {
+				d.vclock_ms = c.wait_v0 + c.wait_ms
+				c.waiting = false
+			} else {
+				d.vclock_ms = c.wait_v0 + el
+				time.sleep(time.Duration(min(c.wait_ms - el, 10)) * time.Millisecond)
+			}
+		} else if c.wait_idle {
+			// Checked at frame_end, against the frame just drawn. Do not spin a
+			// core while the workers finish (a hidden window's Present need not
+			// block on vsync).
+			time.sleep(5 * time.Millisecond)
+		}
+	}
+
+	// What still keeps a driven instance from being idle: every live document's
+	// index and lex-index workers (unless faulted: a faulted worker never sets
+	// `done`), a search worker still scanning, a search restart that WILL happen
+	// (find_poll only restarts for an open find bar or filter), the update check,
+	// and a held button or tab drag. Empty = idle.
+	//
+	// Not test_modes.odin's doc_workers_quiet, deliberately: that one counts
+	// search_running, which is `th != nil || find.dirty` -- and every edit sets
+	// find.dirty (find_invalidate) whether or not the find bar is open, and only
+	// an open bar clears it. After one typed character with the bar closed it
+	// never reports quiet, so `wait idle` built on it could never succeed.
+	drive_idle_blockers :: proc(app: ^App, w: ^plat.Window) -> [dynamic]string {
+		out := make([dynamic]string, context.temp_allocator)
+		for d, i in app.docs {
+			if d == nil {continue}
+			if d.idx.th != nil && !doc_index_done(d) && !intrinsics.atomic_load(&d.idx.fault) {append(&out, fmt.tprintf("doc[%d].index", i))}
+			if d.lex_idx.th != nil && !lex_index_done(d) && !intrinsics.atomic_load(&d.lex_idx.fault) {append(&out, fmt.tprintf("doc[%d].lex", i))}
+			if d.search.th != nil && !intrinsics.atomic_load(&d.search.done) {append(&out, fmt.tprintf("doc[%d].search", i))}
+			if d.find.dirty && (d.find.active || d.filter) {append(&out, fmt.tprintf("doc[%d].find", i))}
+		}
+		if update_running(&app.update) {append(&out, "update")}
+		if w.mouse_down {append(&out, "mouse_down")}
+		if app.tab_drag {append(&out, "tab_drag")}
+		return out
 	}
 
 	@(private = "file")
@@ -522,6 +591,84 @@ when NEWTPAD_TESTS {
 			active, ok := jbool(obj, "active", true)
 			if _, has := jget(obj, "active"); !has || !ok {drive_fail(c, "bad_args", "focus needs \"active\": bool");break}
 			append(&c.acts, Drive_Act{kind = .Activate, active = active})
+		case "clipboard":
+			// The VIRTUAL clipboard a driven Ctrl+C/X writes and Ctrl+V reads; the
+			// owner's real one is never opened (platform/clipboard.odin).
+			op, _ := jstring(obj, "op")
+			switch op {
+			case "get":
+				text, has := plat.drive_clip_get(context.temp_allocator)
+				b := strings.builder_make(context.temp_allocator)
+				strings.write_string(&b, ",\"text\":")
+				jstr(&b, text)
+				fmt.sbprintf(&b, ",\"has_text\":%v", has)
+				c.extra = strings.clone(strings.to_string(b))
+			case "set":
+				text, tok := jstring(obj, "text")
+				if !tok {drive_fail(c, "bad_args", "clipboard set needs \"text\"");break}
+				if !utf8.valid_string(text) {drive_fail(c, "bad_args", "text is not valid UTF-8");break}
+				plat.drive_clip_set(text)
+			case:
+				drive_fail(c, "bad_args", "clipboard op is get or set")
+			}
+		case "dialog":
+			// Queue answers for the modal dialogs the next commands will raise. With
+			// nothing queued a dialog is answered at once with its safe default.
+			if clr, ok := jbool(obj, "clear", false); !ok {
+				drive_fail(c, "bad_args", "clear must be a bool")
+				break
+			} else if clr {plat.drive_dialog_clear()}
+			if qv, has := jget(obj, "queue"); has {
+				arr, aok := qv.(json.Array)
+				if !aok {drive_fail(c, "bad_args", "queue must be an array of {kind, answer, path}");break}
+				for e in arr {
+					eo, eok := e.(json.Object)
+					if !eok {drive_fail(c, "bad_args", "each queue entry is an object");break}
+					kname, _ := jstring(eo, "kind")
+					kind, kok := plat.drive_dialog_kind_from_name(kname)
+					if !kok {drive_fail(c, "bad_args", fmt.tprintf("unknown dialog kind %q", kname));break}
+					ans, _ := jstring(eo, "answer")
+					path, _ := jstring(eo, "path")
+					if why := plat.drive_dialog_queue(kind, ans, path); why != "" {
+						drive_fail(c, "bad_args", fmt.tprintf("%s: %q -- %s (one of %v)", kname, ans, why, plat.DRIVE_DIALOG_ANSWERS[kind]))
+						break
+					}
+				}
+			}
+			if c.err_code == "" {c.extra = strings.clone(fmt.tprintf(",\"pending\":%d", plat.drive_dialog_pending()))}
+		case "clock":
+			// Advance the virtual clock (app_now). The frame this command is
+			// answered after already runs on the new time: an autosave debounce,
+			// a notice's expiry, a caret phase.
+			ms, ok := jint(obj, "advance_ms", -1)
+			if !ok || ms < 0 || ms > 86_400_000 {drive_fail(c, "bad_args", "clock needs \"advance_ms\": 0..86400000");break}
+			d.vclock_ms += ms
+		case "wait":
+			// One of: {"frames":N} real frames; {"ms":N} real time, with the
+			// virtual clock moving by exactly N; {"until":"idle","timeout_ms":T}.
+			_, hf := jget(obj, "frames")
+			_, hm := jget(obj, "ms")
+			until, hu := jstring(obj, "until")
+			forms := 0
+			for h in ([3]bool{hf, hm, hu}) {if h {forms += 1}}
+			if forms != 1 {drive_fail(c, "bad_args", "wait takes exactly one of frames, ms, until");break}
+			switch {
+			case hf:
+				n, ok := jint(obj, "frames", 1)
+				if !ok || n < 1 || n > 10_000 {drive_fail(c, "bad_args", "frames must be 1..10000");break}
+				c.n_frames = int(n)
+			case hm:
+				n, ok := jint(obj, "ms", 0)
+				if !ok || n < 1 || n > 60_000 {drive_fail(c, "bad_args", "ms must be 1..60000");break}
+				c.wait_ms, c.waiting = n, true
+			case hu:
+				if until != "idle" {drive_fail(c, "bad_args", "until must be \"idle\"");break}
+				t, ok := jint(obj, "timeout_ms", 5000)
+				if !ok || t < 1 || t > 60_000 {drive_fail(c, "bad_args", "timeout_ms must be 1..60000");break}
+				c.wait_idle, c.timeout, c.waiting = true, t, true
+			}
+			c.wait_t0 = time.tick_now()
+			c.wait_v0 = d.vclock_ms
 		case "quit":
 			mode, _ := jstring(obj, "mode")
 			switch mode {
@@ -562,6 +709,7 @@ when NEWTPAD_TESTS {
 		delete(c.id)
 		delete(c.name)
 		delete(c.err_msg)
+		delete(c.extra)
 		delete(c.acts)
 		free(c)
 	}
@@ -584,7 +732,15 @@ when NEWTPAD_TESTS {
 			}
 		}
 		c := d.cur
-		if c == nil || (c.err_code == "" && c.next < c.n_frames) {return}
+		if c != nil && c.err_code == "" && c.next >= c.n_frames && c.waiting && c.wait_idle {
+			blockers := drive_idle_blockers(rc.app, rc.window)
+			if len(blockers) == 0 {
+				c.waiting = false
+			} else if i64(time.duration_milliseconds(time.tick_since(c.wait_t0))) >= c.timeout {
+				drive_fail(c, "timeout", fmt.tprintf("not idle after %d ms; still busy: %v", c.timeout, blockers[:]))
+			}
+		}
+		if c == nil || (c.err_code == "" && (c.next < c.n_frames || c.waiting)) {return}
 
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, "{{\"id\":%s,", c.id)
@@ -594,7 +750,9 @@ when NEWTPAD_TESTS {
 			jstr(&b, c.err_code)
 			strings.write_string(&b, ",\"message\":")
 			jstr(&b, c.err_msg)
-			fmt.sbprintf(&b, "}},\"frame\":%d}}", d.frame)
+			fmt.sbprintf(&b, "}},\"frame\":%d", d.frame)
+			drive_events_json(&b)
+			strings.write_byte(&b, '}')
 		} else {
 			fmt.sbprintf(&b, "\"ok\":true,\"frame\":%d,\"vclock_ms\":%d", d.frame, d.vclock_ms)
 			switch c.name {
@@ -603,6 +761,7 @@ when NEWTPAD_TESTS {
 			case "state":
 				drive_state_json(&b, rc, f, c.sections)
 			}
+			strings.write_string(&b, c.extra)
 			if c.shot {
 				strings.write_string(&b, ",\"raw\":")
 				jstr(&b, d.shot_path)
@@ -613,7 +772,8 @@ when NEWTPAD_TESTS {
 				strings.write_string(&b, ",\"warning\":\"foreground_changed\"")
 				fmt.eprintfln("drive: WARNING -- the driven window became foreground/active during %q (fg %v, active %v)", c.name, fg.foreground_is_us, fg.active_is_us)
 			}
-			strings.write_string(&b, ",\"events\":{\"dialogs\":[],\"shell\":[],\"spawned\":[]}}")
+			drive_events_json(&b)
+			strings.write_byte(&b, '}')
 		}
 		reply := strings.to_string(b)
 		plat.drive_pipe_reply(&d.pipe, reply)
@@ -682,18 +842,57 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// Newlines in [0, end), for the anchor's line. The caller caps end at
-	// STATUS_LINE_CAP, the same bound doc_cursor_line answers under.
-	@(private = "file")
-	drive_count_newlines :: proc(doc: ^Document, end: int) -> (n: int) {
-		buf: [65536]u8
-		for at := 0; at < end; {
-			got := base.pt_read(&doc.pt, at, buf[:min(len(buf), end - at)])
-			if got <= 0 {break}
-			for c in buf[:got] {if c == '\n' {n += 1}}
-			at += got
+	// Every side-channel event since the previous reply (platform/drive.odin),
+	// by category. Each category is really collected -- an empty array means
+	// nothing happened, not "not implemented". `tripped` is cumulative and must
+	// stay 0: it counts real OS calls that a bypassed gate let through as far as
+	// their tripwire.
+	drive_events_json :: proc(b: ^strings.Builder) {
+		evs := plat.drive_events_take()
+		defer plat.drive_events_free(evs)
+		names := [plat.Drive_Event_Kind]string {
+			.Dialog    = "dialogs",
+			.Clipboard = "clipboard",
+			.Shell     = "shell",
+			.Process   = "process",
+			.Network   = "network",
+			.Tripwire  = "tripwire",
 		}
-		return
+		strings.write_string(b, ",\"events\":{")
+		first := true
+		for kind in plat.Drive_Event_Kind {
+			if !first {strings.write_byte(b, ',')}
+			first = false
+			jstr(b, names[kind])
+			strings.write_string(b, ":[")
+			n := 0
+			for e in evs {
+				if e.kind != kind {continue}
+				if n > 0 {strings.write_byte(b, ',')}
+				n += 1
+				switch kind {
+				case .Dialog:
+					strings.write_string(b, "{\"kind\":")
+					jstr(b, e.what)
+					jkv_s(b, "text", e.text)
+					jkv_s(b, "answer", e.answer)
+					jkv_s(b, "answered", e.answered)
+					strings.write_byte(b, '}')
+				case .Clipboard:
+					strings.write_string(b, "{\"op\":")
+					jstr(b, e.what)
+					fmt.sbprintf(b, ",\"bytes\":%d}}", e.bytes)
+				case .Shell, .Process, .Network, .Tripwire:
+					strings.write_string(b, "{\"op\":")
+					jstr(b, e.what)
+					jkv_s(b, "target", e.text)
+					jkv_s(b, "result", e.answer)
+					strings.write_byte(b, '}')
+				}
+			}
+			strings.write_byte(b, ']')
+		}
+		fmt.sbprintf(b, "}},\"tripped\":%d", plat.drive_tripped())
 	}
 
 	// --- JSON output ---------------------------------------------------------------
@@ -751,6 +950,7 @@ when NEWTPAD_TESTS {
 		jkv_s(b, "ns", d.args.ns)
 		jkv_s(b, "pipe", d.pipe_name)
 		jkv_s(b, "session_dir", d.session_dir)
+		fmt.sbprintf(b, ",\"stalled_clients\":%d,\"dialogs_pending\":%d", d.pipe.stalled, plat.drive_dialog_pending())
 		x, y, _, _ := plat.window_screen_rect(w)
 		fmt.sbprintf(b, ",\"window\":{{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":%d,\"visible\":%v,\"hidden\":%v}}", x, y, w.width, w.height, w.dpi, plat.window_is_visible(w), plat.drive_is_hidden())
 	}
@@ -806,7 +1006,7 @@ when NEWTPAD_TESTS {
 			if col > 0 {fmt.sbprintf(b, "%d", col)} else {strings.write_string(b, "null")}
 			fmt.sbprintf(b, ",\"line_capped\":%v}}", line == 0)
 			fmt.sbprintf(b, ",\"anchor\":{{\"offset\":%d,\"line\":", doc.anchor)
-			if doc.anchor <= STATUS_LINE_CAP {fmt.sbprintf(b, "%d", 1 + drive_count_newlines(doc, doc.anchor))} else {strings.write_string(b, "null")}
+			if al := doc_line_at(doc, doc.anchor); al > 0 {fmt.sbprintf(b, "%d", al)} else {strings.write_string(b, "null")}
 			strings.write_byte(b, '}')
 			lo, hi := doc_sel_range(doc)
 			SEL_TEXT_CAP :: 4096

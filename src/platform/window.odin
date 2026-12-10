@@ -969,11 +969,22 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		case HT_MINBUTTON:
 			minimize := win.SW_MINIMIZE
 			when NEWTPAD_TESTS {
-				if g_drive.on {minimize = win.SW_SHOWMINNOACTIVE} // SW_MINIMIZE activates the next window
+				if g_drive.on {
+					// Any ShowWindow would SHOW a --hidden window (minimized, but
+					// on the desktop); a hidden one stays hidden.
+					if g_drive.hidden {return 0}
+					minimize = win.SW_SHOWMINNOACTIVE // SW_MINIMIZE activates the next window
+				}
 			}
 			win.ShowWindow(hwnd, minimize)
 			return 0
 		case HT_MAXBUTTON:
+			// Driven: a no-op. SW_MAXIMIZE is documented to activate and would show
+			// a hidden window (spec risk R1, unmeasured); drive_button refuses the
+			// press, and this is the second line.
+			when NEWTPAD_TESTS {
+				if g_drive.on {return 0}
+			}
 			win.ShowWindow(hwnd, win.SW_RESTORE if bool(win.IsZoomed(hwnd)) else win.SW_MAXIMIZE)
 			return 0
 		case HT_CLOSE:

@@ -55,6 +55,11 @@ instance_claim :: proc() -> bool {
 // was found — the owner is still starting up or already shutting down, and the
 // caller should run normally rather than drop the file on the floor.
 instance_send_open :: proc(path: string) -> bool {
+	// Never in a driven process: main.odin exits a non-primary driven launch
+	// with code 2 before it gets here, because this hand-off ends in
+	// SW_RESTORE + SetForegroundWindow on the driven window. A tripwire, so a
+	// bypassed gate is caught rather than raising a window over the owner's work.
+	when NEWTPAD_TESTS {if drive_trip("instance_send_open") {return false}}
 	hwnd := win.FindWindowW(win.utf8_to_wstring(window_class_name()), nil)
 	if hwnd == nil {return false}
 

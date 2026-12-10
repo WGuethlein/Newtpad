@@ -22,7 +22,9 @@
 //     process and the owner's real Newtpad can never find each other.
 package platform
 
+import "base:runtime"
 import "core:strings"
+import "core:sync"
 import win "core:sys/windows"
 
 foreign import user32_drive "system:User32.lib"
@@ -645,15 +647,21 @@ when NEWTPAD_TESTS {
 
 	// Opaque to the program: it holds one by value and passes its address.
 	Drive_Pipe :: struct {
-		h:     win.HANDLE,
-		ev:    win.HANDLE,
-		ov:    win.OVERLAPPED,
-		state: Drive_Pipe_State,
-		rbuf:  [8192]u8,
-		acc:   [dynamic]u8,
+		h:       win.HANDLE,
+		ev:      win.HANDLE,
+		ov:      win.OVERLAPPED,
+		state:   Drive_Pipe_State,
+		rbuf:    [8192]u8,
+		acc:     [dynamic]u8,
+		since:   u64, // GetTickCount64 when the current client last had to send a line
+		stalled: int, // clients dropped for sending no complete line in time
 	}
 
 	DRIVE_LINE_MAX :: 1 << 20
+	// A connected client that has not completed a request line in this long is
+	// dropped. The pipe has ONE instance, so a client that connects and never
+	// writes would otherwise hold every other client off until it gave up.
+	DRIVE_STALL_MS :: 5000
 	@(private)
 	ERROR_IO_INCOMPLETE :: 996
 	@(private)
@@ -697,6 +705,7 @@ when NEWTPAD_TESTS {
 	@(private)
 	drive_pipe_listen :: proc(p: ^Drive_Pipe) {
 		clear(&p.acc)
+		p.since = GetTickCount64() // only counts once a client is on (Connected/Reading)
 		win.ResetEvent(p.ev)
 		p.ov = {}
 		p.ov.hEvent = p.ev
@@ -734,6 +743,18 @@ when NEWTPAD_TESTS {
 	// one line per connection is taken before a reply is required.
 	drive_pipe_poll :: proc(p: ^Drive_Pipe, lines: ^[dynamic]string) {
 		if p.h == nil {return}
+		if (p.state == .Connected || p.state == .Reading) && GetTickCount64() - p.since > DRIVE_STALL_MS {
+			// Cancel the pending read and wait for the cancel to land before the
+			// OVERLAPPED is reused, then free the pipe for the next client.
+			if p.state == .Reading {
+				n: u32
+				win.CancelIo(p.h)
+				win.GetOverlappedResult(p.h, &p.ov, &n, true)
+			}
+			p.stalled += 1
+			drive_pipe_drop(p)
+			return
+		}
 		for _ in 0 ..< 8 {
 			switch p.state {
 			case .Closed, .Awaiting_Reply:
@@ -749,6 +770,7 @@ when NEWTPAD_TESTS {
 					}
 				}
 				p.state = .Connected
+				p.since = GetTickCount64() // the client's clock to send a line starts now
 			case .Connected:
 				win.ResetEvent(p.ev)
 				p.ov = {}
@@ -817,6 +839,7 @@ when NEWTPAD_TESTS {
 		}
 		win.ResetEvent(p.ev)
 		p.state = .Connected
+		p.since = GetTickCount64() // a client that keeps the connection gets a fresh window
 		if !ok {drive_pipe_drop(p)}
 		return ok
 	}
@@ -834,4 +857,319 @@ when NEWTPAD_TESTS {
 		p.acc = nil
 		p.state = .Closed
 	}
+
+	// --- side channels: events, the dialog oracle, the virtual clipboard -----------
+	//
+	// Everything a driven instance could do that reaches OUTSIDE its own window --
+	// a modal dialog, the clipboard, the shell, a child process, the network -- is
+	// gated where it happens, in this layer: `when NEWTPAD_TESTS { if g_drive.on
+	// {...} }` at the top of the sink records an event here and answers without
+	// acting. The owner is using the machine while a run goes; a dialog over his
+	// game, a browser tab, an Explorer window or a clobbered clipboard are each a
+	// visible failure, and a modal also blocks the frame loop so --idle-exit never
+	// fires and the process is stranded.
+	//
+	// Each sink ALSO carries a tripwire, `drive_trip`, immediately before its real
+	// OS call. With the gate in place it is never reached. With the gate bypassed
+	// (the sabotage that proves the gate is what makes the test pass) it counts,
+	// records a `tripwire` event and makes the sink return its safe default -- so a
+	// sabotaged build FAILS its test without ever opening the dialog, the browser
+	// or Explorer, or writing the real clipboard.
+
+	Drive_Event_Kind :: enum u8 {
+		Dialog,
+		Clipboard,
+		Shell,
+		Process,
+		Network,
+		Tripwire,
+	}
+
+	// One thing a side channel was asked to do. Strings are heap-owned (this can
+	// be recorded from a worker thread: http_get runs on the update worker).
+	Drive_Event :: struct {
+		kind:     Drive_Event_Kind,
+		what:     string, // dialog kind, shell op, "process_spawn", "http_get", clipboard op
+		text:     string, // the dialog's text, URL, path, command line, host+path
+		answer:   string, // dialog answer, "refused", "virtual", "canned-no-update"
+		answered: string, // dialogs: "queued" or "default-<answer>"
+		bytes:    int, // clipboard: how many UTF-8 bytes moved
+	}
+
+	@(private)
+	Drive_Side :: struct {
+		mu:      sync.Mutex,
+		events:  [dynamic]Drive_Event,
+		tripped: int, // tripwires hit since start: must stay 0
+		dialogs: [dynamic]Drive_Answer, // the oracle's FIFO
+		clip:    string, // the virtual clipboard
+		clip_ok: bool, // something has been put on it
+	}
+	@(private)
+	g_side: Drive_Side
+
+	@(private)
+	EVENT_TEXT_CAP :: 512
+
+	drive_event :: proc(kind: Drive_Event_Kind, what, text: string, answer := "", answered := "", bytes := 0) {
+		a := runtime.heap_allocator()
+		t := text
+		if len(t) > EVENT_TEXT_CAP {t = t[:EVENT_TEXT_CAP]} // a byte cut; the JSON writer escapes, so a split rune is harmless
+		e := Drive_Event{kind, strings.clone(what, a), strings.clone(t, a), strings.clone(answer, a), strings.clone(answered, a), bytes}
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		if g_side.events.allocator.procedure == nil {g_side.events.allocator = a}
+		append(&g_side.events, e)
+	}
+
+	// Everything recorded since the last take. The caller owns the result and
+	// gives it back with drive_events_free.
+	drive_events_take :: proc() -> []Drive_Event {
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		out := g_side.events[:]
+		g_side.events = make([dynamic]Drive_Event, runtime.heap_allocator())
+		return out
+	}
+
+	drive_events_free :: proc(evs: []Drive_Event) {
+		a := runtime.heap_allocator()
+		for e in evs {
+			delete(e.what, a)
+			delete(e.text, a)
+			delete(e.answer, a)
+			delete(e.answered, a)
+		}
+		delete(evs, a)
+	}
+
+	drive_tripped :: proc() -> int {
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		return g_side.tripped
+	}
+
+	// The fail-safe in front of every real side-channel call. True (and counted,
+	// and recorded) when this is a driven process -- the caller then returns its
+	// safe default instead of making the call. Only ever true if the gate above it
+	// was bypassed, which is exactly what the tests check.
+	drive_trip :: proc(what: string) -> bool {
+		if !g_drive.on {return false}
+		sync.mutex_lock(&g_side.mu)
+		g_side.tripped += 1
+		sync.mutex_unlock(&g_side.mu)
+		drive_event(.Tripwire, what, "the gate was bypassed: the real call was refused at the tripwire", "refused")
+		return true
+	}
+
+	// --- the dialog oracle ---
+
+	Drive_Dialog_Kind :: enum u8 {
+		Open_File,
+		Save_File,
+		Confirm_Question,
+		Confirm_Discard,
+		Confirm_Reopen,
+		Confirm_Lossy_Encoding,
+		Message_Error,
+	}
+
+	DRIVE_DIALOG_NAMES := [Drive_Dialog_Kind]string {
+		.Open_File              = "open_file",
+		.Save_File              = "save_file",
+		.Confirm_Question       = "confirm_question",
+		.Confirm_Discard        = "confirm_discard",
+		.Confirm_Reopen         = "confirm_reopen",
+		.Confirm_Lossy_Encoding = "confirm_lossy_encoding",
+		.Message_Error          = "message_error",
+	}
+
+	// The answers each kind accepts; the first is the safe default an unexpected
+	// dialog gets (cancel, or the non-destructive "no").
+	DRIVE_DIALOG_ANSWERS := [Drive_Dialog_Kind][]string {
+		.Open_File              = {"cancel", "ok"},
+		.Save_File              = {"cancel", "ok"},
+		.Confirm_Question       = {"no", "yes"},
+		.Confirm_Discard        = {"cancel", "save", "discard"},
+		.Confirm_Reopen         = {"no", "yes"},
+		.Confirm_Lossy_Encoding = {"cancel", "utf8", "anyway"},
+		.Message_Error          = {"ok"},
+	}
+
+	Drive_Answer :: struct {
+		kind:   Drive_Dialog_Kind,
+		answer: string, // one of DRIVE_DIALOG_ANSWERS[kind]
+		path:   string, // open_file / save_file with "ok"
+	}
+
+	drive_dialog_kind_from_name :: proc(s: string) -> (Drive_Dialog_Kind, bool) {
+		for n, k in DRIVE_DIALOG_NAMES {if n == s {return k, true}}
+		return .Open_File, false
+	}
+
+	// Queue one answer. "" means "the kind's non-default answer" for file dialogs
+	// (ok, with `path`) and is refused otherwise. Returns why it was refused.
+	drive_dialog_queue :: proc(kind: Drive_Dialog_Kind, answer, path: string) -> string {
+		ans := answer
+		if ans == "" && (kind == .Open_File || kind == .Save_File) && path != "" {ans = "ok"}
+		valid := false
+		for v in DRIVE_DIALOG_ANSWERS[kind] {if v == ans {valid = true}}
+		if !valid {return "answer is not one this dialog has"}
+		if kind == .Message_Error {return "message_error has only one button; nothing to queue"}
+		if ans == "ok" && path == "" {return "a file dialog answered ok needs a path"}
+		a := runtime.heap_allocator()
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		if g_side.dialogs.allocator.procedure == nil {g_side.dialogs.allocator = a}
+		append(&g_side.dialogs, Drive_Answer{kind, strings.clone(ans, a), strings.clone(path, a)})
+		return ""
+	}
+
+	drive_dialog_clear :: proc() {
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		for d in g_side.dialogs {
+			delete(d.answer, runtime.heap_allocator())
+			delete(d.path, runtime.heap_allocator())
+		}
+		clear(&g_side.dialogs)
+	}
+
+	drive_dialog_pending :: proc() -> int {
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		return len(g_side.dialogs)
+	}
+
+	// Answer a dialog the program is about to show. The head of the FIFO answers
+	// it if it is for this kind; anything else -- an empty queue, or a head meant
+	// for a different dialog, which stays queued -- gets the safe default at once.
+	// Either way the dialog is recorded. `path` is temp-allocated.
+	@(private)
+	drive_dialog_answer :: proc(kind: Drive_Dialog_Kind, text: string) -> (answer: string, path: string) {
+		answer = DRIVE_DIALOG_ANSWERS[kind][0]
+		answered := ""
+		{
+			sync.mutex_lock(&g_side.mu)
+			defer sync.mutex_unlock(&g_side.mu)
+			if len(g_side.dialogs) > 0 && g_side.dialogs[0].kind == kind {
+				d := g_side.dialogs[0]
+				ordered_remove(&g_side.dialogs, 0)
+				answer = strings.clone(d.answer, context.temp_allocator)
+				path = strings.clone(d.path, context.temp_allocator)
+				delete(d.answer, runtime.heap_allocator())
+				delete(d.path, runtime.heap_allocator())
+				answered = "queued"
+			}
+		}
+		if answered == "" {
+			answer = DRIVE_DIALOG_ANSWERS[kind][0]
+			answered = strings.concatenate({"default-", answer}, context.temp_allocator)
+		}
+		drive_event(.Dialog, DRIVE_DIALOG_NAMES[kind], text if path == "" else path, answer, answered)
+		return
+	}
+
+	// --- the virtual clipboard ---
+
+	// What a driven Ctrl+C left, for the `clipboard get` command.
+	drive_clip_get :: proc(allocator := context.allocator) -> (text: string, ok: bool) {
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		return strings.clone(g_side.clip, allocator), g_side.clip_ok
+	}
+
+	// The `clipboard set` command: what a driven Ctrl+V will paste.
+	drive_clip_set :: proc(text: string) {
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		delete(g_side.clip, runtime.heap_allocator())
+		g_side.clip = strings.clone(text, runtime.heap_allocator())
+		g_side.clip_ok = true
+	}
+
+	// The real clipboard's change counter: reading it touches nothing. The test
+	// that the virtual clipboard is virtual compares it before and after.
+	drive_clipboard_sequence :: proc() -> u32 {return u32(win.GetClipboardSequenceNumber())}
+
+	// --- the session-directory guard ---
+
+	// Roots a driven instance's NEWTPAD_SESSION_DIR must be neither equal to nor
+	// inside: the real store and the install directory, each from the KNOWN-FOLDER
+	// API (what the shell says, whatever the environment claims) AND from the
+	// environment (what session.odin's session_root would actually use if the
+	// override were absent). Canonical forms, lower-cased.
+	drive_forbidden_roots :: proc(allocator := context.temp_allocator) -> [dynamic]string {
+		out := make([dynamic]string, allocator)
+		add :: proc(out: ^[dynamic]string, base: string, allocator := context.temp_allocator) {
+			if base == "" {return}
+			append(out, drive_canonical_path(strings.concatenate({base, "\\Newtpad"}, context.temp_allocator), allocator))
+		}
+		add(&out, known_folder(win.FOLDERID_RoamingAppData), allocator)
+		add(&out, known_folder(win.FOLDERID_LocalAppData), allocator)
+		add(&out, os_env("APPDATA"), allocator)
+		add(&out, os_env("LOCALAPPDATA"), allocator)
+		return out
+	}
+
+	@(private)
+	known_folder :: proc(folder: win.GUID) -> string {
+		id := folder
+		p: win.LPWSTR
+		if hr := win.SHGetKnownFolderPath(&id, 0, nil, &p); !win.SUCCEEDED(hr) || p == nil {return ""}
+		defer win.CoTaskMemFree(p)
+		u := ([^]u16)(p)
+		n := 0
+		for u[n] != 0 {n += 1}
+		if n == 0 {return ""}
+		s, err := win.wstring_to_utf8(win.wstring(p), n, context.temp_allocator)
+		return "" if err != nil else s
+	}
+
+	@(private)
+	os_env :: proc(name: string) -> string {
+		buf: [1024]u16
+		n := win.GetEnvironmentVariableW(win.utf8_to_wstring(name, context.temp_allocator), &buf[0], u32(len(buf)))
+		if n == 0 || int(n) >= len(buf) {return ""}
+		s, err := win.wstring_to_utf8(win.wstring(&buf[0]), int(n), context.temp_allocator)
+		return "" if err != nil else s
+	}
+
+	// One spelling per directory: GetFullPathNameW (resolves `.`, `..`, relative
+	// paths and `/`), then GetLongPathNameW on the longest prefix that exists
+	// (expands 8.3 short names such as WYATT~1), then lower case, no trailing
+	// separator. A suffix that does not exist yet is kept as written.
+	drive_canonical_path :: proc(path: string, allocator := context.temp_allocator) -> string {
+		full := drive_full_path(path)
+		head := strings.trim_right(full, "\\/")
+		tail := ""
+		for head != "" {
+			buf: [4096]u16
+			n := win.GetLongPathNameW(win.utf8_to_wstring(head, context.temp_allocator), win.LPCWSTR(&buf[0]), u32(len(buf)))
+			if n > 0 && int(n) < len(buf) {
+				if s, err := win.wstring_to_utf8(win.wstring(&buf[0]), int(n), context.temp_allocator); err == nil {
+					head = s
+					break
+				}
+			}
+			cut := strings.last_index_any(head, "\\/")
+			if cut <= 0 {break}
+			tail = strings.concatenate({head[cut:], tail}, context.temp_allocator)
+			head = head[:cut]
+		}
+		joined := strings.trim_right(strings.concatenate({head, tail}, context.temp_allocator), "\\/")
+		return strings.to_lower(joined, allocator)
+	}
+
+	// A short (8.3) spelling of an existing path, or "" if the volume has none.
+	// For drivetest: the guard must refuse the real store however it is spelt.
+	drive_short_path :: proc(path: string) -> string {
+		buf: [4096]u16
+		n := win.GetShortPathNameW(win.utf8_to_wstring(path, context.temp_allocator), win.LPCWSTR(&buf[0]), u32(len(buf)))
+		if n == 0 || int(n) >= len(buf) {return ""}
+		s, err := win.wstring_to_utf8(win.wstring(&buf[0]), int(n), context.temp_allocator)
+		return "" if err != nil else s
+	}
+
+	drive_known_roaming_appdata :: proc() -> string {return known_folder(win.FOLDERID_RoamingAppData)}
 }

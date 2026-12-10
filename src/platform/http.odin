@@ -27,6 +27,7 @@
 package platform
 
 import base "src:base"
+import "core:strings"
 import win "core:sys/windows"
 
 foreign import winhttp_lib "system:winhttp.lib"
@@ -196,6 +197,20 @@ http_get :: proc(
 	if !http_host_ok(host) || !http_path_ok(path) || max_bytes <= 0 || timeout_ms <= 0 {
 		base.log_warn("http: refusing malformed request host=%q path_len=%d", host, len(path))
 		return nil, 0, .Network
+	}
+	// Driven (drive.odin): no network. Recorded in events.network, and answered
+	// with a canned release whose tag (v0.0.0) is never newer than this build, so
+	// the one caller -- the update check -- reports "up to date" and never goes
+	// on to offer the releases page.
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			drive_event(.Network, "http_get", strings.concatenate({host, path}, context.temp_allocator), "canned-no-update")
+			canned := `{"tag_name":"v0.0.0"}`
+			body = make([]u8, len(canned), allocator)
+			copy(body, canned)
+			return body, 200, .Ok
+		}
+		if drive_trip("http_get") {return nil, 0, .Network}
 	}
 
 	whost: [256]u16

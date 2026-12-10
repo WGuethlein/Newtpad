@@ -201,7 +201,15 @@ crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 	//    procedure is chosen for how little it depends on the process still being
 	//    healthy, and MessageBoxW is already proven to work here. The three
 	//    buttons are labelled in the body text instead.
-	if !g_crash.silent {
+	// A driven process never shows this box -- and so never reaches the browser
+	// or Explorer behind its buttons -- whatever crash_set_silent was told:
+	// structural here rather than an event, because this is an exception filter
+	// and the process is ending. The client sees the pipe close (`crashed`).
+	silent := g_crash.silent
+	when NEWTPAD_TESTS {
+		if g_drive.on {silent = true}
+	}
+	if !silent {
 		msg := fmt.tprintf(
 			"Newtpad hit a problem and has to close.\n\n" +
 			"Your open tabs and unsaved changes have been saved and will be restored next launch.\n\n" +
