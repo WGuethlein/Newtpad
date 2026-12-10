@@ -163,3 +163,58 @@ test_src_memory :: proc(t: ^testing.T) {
 str_of :: proc(pt: ^Piece_Table) -> string {
 	return string(pt_collect(pt, context.temp_allocator))
 }
+
+// stride_hash: one changed bit anywhere changes the hash; the result does not
+// depend on where the bytes sit in memory; length is part of it.
+@(test)
+stride_hash_detects_every_bit :: proc(t: ^testing.T) {
+	buf := make([]u8, 257 + 1)
+	defer delete(buf)
+	for i in 0 ..< len(buf) {buf[i] = u8(i * 131 + 7)}
+	b := buf[1:] // deliberately unaligned
+	base_h := stride_hash(b)
+	same := 0
+	for i in 0 ..< len(b) {
+		for bit in 0 ..< 8 {
+			b[i] ~= u8(1) << uint(bit)
+			if stride_hash(b) == base_h {same += 1}
+			b[i] ~= u8(1) << uint(bit)
+		}
+	}
+	testing.expect_value(t, same, 0)
+	testing.expect_value(t, stride_hash(b), base_h)
+	cp := make([]u8, len(b))
+	defer delete(cp)
+	copy(cp, b)
+	testing.expect_value(t, stride_hash(cp), base_h)
+	// Length: a prefix, and the same bytes plus a zero.
+	testing.expect(t, stride_hash(b[:len(b) - 1]) != base_h, "a prefix hashes differently")
+	z := [3]u8{'a', 'b', 0}
+	testing.expect(t, stride_hash(z[:2]) != stride_hash(z[:3]), "\"ab\" and \"ab\\x00\" differ")
+	testing.expect(t, stride_hash(nil) != stride_hash(z[2:3]), "empty and one zero byte differ")
+	// Every tail length 0..40 hashes to something distinct from its neighbours.
+	for n in 1 ..= 40 {
+		testing.expect(t, stride_hash(b[:n]) != stride_hash(b[:n - 1]), "neighbouring lengths differ")
+	}
+}
+
+// Published in order only, read only below the published count.
+@(test)
+stride_hashes_publish_in_order :: proc(t: ^testing.T) {
+	s := stride_hashes_make(2 * SRC_BLOCK + 1)
+	defer stride_hashes_free(&s)
+	testing.expect_value(t, len(s.h), 3)
+	testing.expect_value(t, stride_count(0), 0)
+	testing.expect_value(t, stride_count(SRC_BLOCK), 1)
+	_, ok := stride_hash_get(&s, 0)
+	testing.expect(t, !ok, "nothing published yet")
+	testing.expect(t, !stride_hash_publish(&s, 1, 11), "out of order is refused")
+	testing.expect(t, stride_hash_publish(&s, 0, 10), "k = 0 first")
+	testing.expect(t, !stride_hash_publish(&s, 0, 99), "a republished entry is refused")
+	v, ok2 := stride_hash_get(&s, 0)
+	testing.expect(t, ok2 && v == 10, "entry 0 is the first value")
+	testing.expect(t, stride_hash_publish(&s, 1, 11) && stride_hash_publish(&s, 2, 12), "then 1 and 2")
+	testing.expect(t, !stride_hash_publish(&s, 3, 13), "past the end is refused")
+	testing.expect_value(t, stride_hash_published(&s), 3)
+	testing.expect_value(t, stride_hash_published(nil), 0)
+}
