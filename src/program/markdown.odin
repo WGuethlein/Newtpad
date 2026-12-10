@@ -4112,23 +4112,12 @@ md_layout_build :: proc(
 		append(&draft, Md_Draft_Span{off = off, len = len(e.src), color = base_col, px = px, set = md_code_set(t)})
 	} else {
 		content := e.cls.content
-		// UI spec §9.3: h6 is CAPS. It is the one level with no size of its own --
-		// §9.3 gives h5 and h6 the same 1.00 S and the same weight -- so without
-		// this an h6 is indistinguishable from an h5, which is what shipped.
-		//
-		// Uppercased HERE, on the block's text, rather than at the draw: the
-		// shaper measures what it is given, and a draw-time transform would size
-		// every line against lower-case metrics and then paint wider glyphs into
-		// the box. That is the drawn-column-versus-byte-column seam §6j records
-		// sixteen bugs against, in its narrowest form.
-		//
-		// §9.3 also asks for tracking on h6 and this does NOT add it: the shaper
-		// has no letter-spacing parameter, and threading one through shape_spans
-		// for a single heading level is its own task. Recorded rather than quietly
-		// dropped.
-		if e.cls.kind == .Heading && e.cls.level == 6 {
-			content = strings.to_upper(content, context.temp_allocator)
-		}
+		// No h6 CAPS (MD-05, 2026-12-09). §9.3 asked for it to tell h6 from h5, but
+		// it uppercased the source BEFORE md_inline, so a link's URL and an inline
+		// code span inside an h6 were uppercased too -- Ctrl+click opened the wrong
+		// page. And Obsidian, which the preview now matches (HANDOFF 6dr), keeps an
+		// h6's case: it is told from h5 by size and weight (620 vs 600), which T6's
+		// type scale carries.
 		for run in md_inline(content) {
 			if len(run.text) == 0 {continue}
 			st := md_run_styles(run)
@@ -5661,7 +5650,10 @@ md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my:
 	best_after := false
 	for g, i in lay.sh.glyphs {
 		if int(g.line) != line {continue}
-		gx := cx + g.x
+		// md_block_origin, the draw's own glyph origin: `cx + g.x` dropped lay.indent
+		// and resolved every click in a list, quote or fence 3-9 characters right
+		// (MD-04). mdparitytest round-trips every drawn glyph through here.
+		gx := md_block_origin(lay, cx) + g.x
 		if best < 0 {best = i}
 		if mx >= gx {
 			best = i

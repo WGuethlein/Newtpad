@@ -9529,6 +9529,85 @@ when NEWTPAD_TESTS {
 			// bearing ('i' is ~1px at 16px), never left of it.
 			pc(&bad, ink >= 0 && f32(ink) - gx >= -0.5 && f32(ink) - gx <= 2.5, fmt.tprintf("first ink at x=%d, dump says the pen starts at %.1f (ink - pen in [-0.5, 2.5])", ink, gx))
 		}
+
+		fmt.println("-- MD-04: every DRAWN glyph hit-tests to itself, per block kind --")
+		{
+			// The seam: the glyph positions come from the dump (the draw's own
+			// md_block_origin + g.x), the answer from md_pass's selection probe.
+			// Every kind with an inset is here -- the bug was exactly lay.indent.
+			cases := [][2]string {
+				{"paragraph", "plain paragraph text\n"},
+				{"heading", "## A heading\n"},
+				{"list", "- a list item\n"},
+				{"nested list", "- outer\n  - nested item\n    1. deeper\n"},
+				{"task", "- [x] done task\n"},
+				{"quote", "> quoted text\n"},
+				{"nested quote", "> > twice quoted\n"},
+				{"fence", "```\ncode line\n```\n"},
+				{"table", "| a | b |\n| --- | --- |\n| cell | two |\n"},
+			}
+			for c in cases {
+				d := pdoc(c[1])
+				probes, miss, first := md_hit_roundtrip_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+				doc_close(&d)
+				pc(&bad, probes > 0 && miss == 0, fmt.tprintf("%s: %d of %d glyphs resolve elsewhere %s", c[0], miss, probes, first))
+			}
+		}
+
+		fmt.println("-- MD-07: a table needs its delimiter row --")
+		{
+			kinds :: proc(h: ^Headless_Gpu, s: string) -> string {
+				d := pdoc(s)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+				sb := strings.builder_make(context.temp_allocator)
+				for b in dm.blocks {fmt.sbprintf(&sb, "%v ", b.kind)}
+				// The document's final newline is a trailing Blank block; not the point here.
+				return strings.trim_suffix(strings.trim_space(strings.to_string(sb)), " Blank")
+			}
+			k1 := kinds(&h, "if a || b then c\n")
+			pc(&bad, k1 == "Para", fmt.tprintf("prose with two pipes is a paragraph (%s)", k1))
+			k2 := kinds(&h, "run `ls | grep x | wc` to count\n")
+			pc(&bad, k2 == "Para", fmt.tprintf("pipes inside a code span do not make a row (%s)", k2))
+			k3 := kinds(&h, "| a | b |\n| c | d |\n")
+			pc(&bad, !strings.contains(k3, "Table"), fmt.tprintf("two piped rows with no delimiter row are not a table (%s)", k3))
+			k4 := kinds(&h, "| a | b |\n| --- | --- |\n| c | d |\n")
+			pc(&bad, k4 == "Table Table Table", fmt.tprintf("a real GFM table still is one (%s)", k4))
+		}
+
+		fmt.println("-- MD-06: a fence closes only on its own marker --")
+		{
+			kinds :: proc(h: ^Headless_Gpu, s: string) -> string {
+				d := pdoc(s)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+				sb := strings.builder_make(context.temp_allocator)
+				for b in dm.blocks {fmt.sbprintf(&sb, "%v ", b.kind)}
+				// The document's final newline is a trailing Blank block; not the point here.
+				return strings.trim_suffix(strings.trim_space(strings.to_string(sb)), " Blank")
+			}
+			k := kinds(&h, "````md\n```js\nx = 1\n```\n````\nAfter.\n")
+			want := "Fence_Open Fence_Body Fence_Body Fence_Body Fence_Close Para"
+			pc(&bad, k == want, fmt.tprintf("```` quoting ``` keeps the inner fence as code\n         got  %s\n         want %s", k, want))
+			k2 := kinds(&h, "```\n~~~\nstill code\n```\nAfter.\n")
+			want2 := "Fence_Open Fence_Body Fence_Body Fence_Close Para"
+			pc(&bad, k2 == want2, fmt.tprintf("~~~ does not close a ``` fence (%s)", k2))
+			k3 := kinds(&h, "```\ncode\n``` not a closer\n```\n")
+			want3 := "Fence_Open Fence_Body Fence_Body Fence_Close"
+			pc(&bad, k3 == want3, fmt.tprintf("a closer carries no info string (%s)", k3))
+		}
+
+		fmt.println("-- MD-05: an h6 keeps its case, its URL and its code --")
+		{
+			d := pdoc("###### see [docs](http://Example.com/Path) and `Code`\n")
+			defer doc_close(&d)
+			dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+			txt := ""
+			for b in dm.blocks {for r in b.runs {txt = strings.concatenate({txt, r.text}, context.temp_allocator)}}
+			pc(&bad, txt == "see docs and Code", fmt.tprintf("h6 text as written (%q)", txt))
+			links := markdown_links(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860, Md_Anchor{}, context.temp_allocator)
+			pc(&bad, len(links) == 1 && links[0].url == "http://Example.com/Path", fmt.tprintf("its link URL is unchanged (%v)", links[0].url if len(links) > 0 else "none"))
+		}
 		return bad
 	}
 
