@@ -1275,30 +1275,25 @@ when NEWTPAD_TESTS {
 			return out
 		}
 
-		// An open dropdown (a bar menu or a context menu), rows probed through
-		// menu_item_at -- the predicate the click itself asks.
+		// An open dropdown (a bar menu or a context menu): the panel and every row
+		// straight from menu_layout, the one producer the draw, menu_item_at and
+		// menu_dropdown_hit all read. It used to probe menu_item_at over
+		// menu_dropdown_rect's box, which starts 1 px above the rows (they begin at
+		// items_y0 = y0 + sx(1)), so the last row of an unscrolled menu that exactly
+		// fills the box fell outside the probe and was not reported.
 		// menu.odin's file-private menu_dropdown_active, restated: a dropdown is
 		// open (bar or context), not just Alt-tap keyboard mode.
 		if app.menu.open >= 0 || app.menu.ctx {
-			mx0, my0, mw, mh := menu_dropdown_rect(text, app, W, H)
-			Menu_Probe :: struct {
-				app:  ^App,
-				t:    ^plat.Text,
-				W, H: f32,
-			}
-			mp := Menu_Probe{app, text, W, H}
-			mprobe :: proc(data: rawptr, x, y: f32) -> int {
-				m := (^Menu_Probe)(data)
-				return menu_item_at(m.t, m.app, x, y, m.W, m.H)
-			}
+			L := menu_layout(text, app, W, H)
 			items := menu_items(app)
-			for run in probe_rows(&out, &mp, mprobe, mx0, mx0 + mw, my0, my0 + mh) {
-				idx := int(run[2])
-				it := items[idx]
+			for r in L.rows {
+				it := items[r.i]
+				if it.cmd == .None {continue} // separators and the search row pick nothing
 				en := item_enabled(app, it)
-				add(&out, fmt.tprintf("menu.item[%d]", idx), mx0, run[0], mw, run[1] - run[0], "command" if en else "disabled", it.cmd, idx, menu_item_label(app, it), en)
+				// The lane is not the row (menu_item_at excludes it), so neither is the rect.
+				add(&out, fmt.tprintf("menu.item[%d]", r.i), L.x0, r.y, L.w - L.lane, r.h, "command" if en else "disabled", it.cmd, r.i, menu_item_label(app, it), en)
 			}
-			add(&out, "menu.dropdown", mx0, my0, mw, mh, "menu_stays_open")
+			add(&out, "menu.dropdown", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
 		}
 
 		// The history panel, rows probed through history_row_at.
