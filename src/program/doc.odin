@@ -1920,6 +1920,10 @@ Document :: struct {
 	// pannable width is table_view_w, not table_right.
 	table_hscroll_px: int,
 	table_cols:   int, // column count seen this frame (set by table_draw)
+	// The (char_w, px) the widths were last fitted at. The header's sort marks
+	// reserve PIXELS, so the cells they take depend on both; table_draw refits
+	// when either moves (zoom, a monitor change). {0,0}: fitted without metrics.
+	table_widths_at: [2]f32,
 	table_widths: [dynamic]int, // per-column cell widths, computed once from a
 	// sample when the view opens — so columns don't shift as different rows scroll
 	// into view.

@@ -8660,8 +8660,9 @@ when NEWTPAD_TESTS {
 		li_chk(bad, ce_body(d) == src, fmt.tprintf("undo restores the two-column file (%q)", ce_body(d)))
 		li_chk(bad, !table_filtered(d), "...and drops the filter on the column that is gone")
 		got := ce_drawn(d)
-		// Unfiltered, the walk draws the empty line after the final newline too.
-		li_chk(bad, got == "a,1|b,2|", fmt.tprintf("...so the grid shows every row, not none (%q)", got))
+		// Every data row and nothing else: the empty line after the final newline
+		// is the file's terminator, not a row (table_is_row_start).
+		li_chk(bad, got == "a,1|b,2",fmt.tprintf("...so the grid shows every row, not none (%q)", got))
 		want := table_undo_note({filter = .Column_Gone})
 		li_chk(bad, a.notice == want && strings.contains(want, "COLUMN IS GONE"), fmt.tprintf("...and the notice says the column is gone (%q)", a.notice))
 		// Each reason has its own text.
@@ -25342,10 +25343,12 @@ when NEWTPAD_TESTS {
 
 				// Visible row 1 is the TAIL of data row 0, so it draws no number at
 				// all; rows 2 and 3 are data rows 1 and 2 and must say so. Row 4 is
-				// the trailing empty line the grid already shows after a final
-				// newline -- pinned here only so a change to that is not silent.
+				// past the end: the empty line after the final newline is the file's
+				// terminator and not a row (table_is_row_start), so it has no number.
+				// This pinned the old artefact -- a numbered blank row -- so that a
+				// change to it would not be silent; this is that change.
 				absn := table_abs_rows(&d, 5)
-				want := [5]int{0, TABLE_ABS_NONE, 1, 2, 3}
+				want := [5]int{0, TABLE_ABS_NONE, 1, 2, TABLE_ABS_NONE}
 				for r in 0 ..< 5 {
 					chk(&bad, absn[r] == want[r], fmt.tprintf("visible row %d numbers as %d (want %d)", r, absn[r], want[r]))
 				}
@@ -27294,7 +27297,93 @@ when NEWTPAD_TESTS {
 				return
 			}
 
+			// Two defects seen in the file-type branch's walk (review round 1), both
+			// older than it: a header cut short ("price" drawn "pric") and a 6-row
+			// CSV drawing a 7th, numbered row of dashes for its final newline.
+			tg_header_fit :: proc() -> (bad: int) {
+				chk :: proc(bad: ^int, ok: bool, msg: string) {
+					if !ok {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", msg)
+				}
+				fmt.println("--- every header name fits its label box; the rows drawn are the rows counted ---")
+				SALES :: "id,name,qty,price\n1,apple,3,0.50\n2,pear,4,0.75\n3,plum,5,1.10\n4,fig,6,2.00\n5,kiwi,7,0.30\n6,lime,8,0.25\n"
+				t: plat.Text
+				plat.text_load_faces(&t)
+				saved_scale := UI_SCALE
+				defer UI_SCALE = saved_scale
+				for s in ([]f32{1, 1.25, 1.5, 2}) {
+					UI_SCALE = s
+					px := BASE_PX_96 * s
+					cw := plat.text_char_width(&t, px, .Doc)
+					doc := doc_from_content(transmute([]u8)strings.clone(SALES), "sales.txt", .UTF8)
+					doc.table, doc.table_delim = true, ','
+					table_compute_widths(&doc, &t, cw, px)
+					cols := table_cols_layout(&doc, cw, 4000)
+					head := table_header_fields(&doc)
+					cut := make([dynamic]string, context.temp_allocator)
+					for col in cols {
+						if col.c >= len(head) {continue}
+						lab := table_header_label_col(col, cw, px, false)
+						shown, _ := table_header_label_text(&t, head[col.c], lab)
+						if shown != head[col.c] {append(&cut, fmt.tprintf("%q drawn %q", head[col.c], shown))}
+					}
+					chk(&bad, len(cols) == 4 && len(cut) == 0, fmt.tprintf("scale %.2f: all %d header names drawn whole [%s]", s, len(cols), strings.join(cut[:], ", ", context.temp_allocator)))
+					doc_close(&doc)
+				}
+				UI_SCALE = 1
+				// The rows: the step the draw takes, counted, against the footer's count.
+				for body, i in ([]string{SALES, strings.trim_right(SALES, "\n"), "a,b\n", "a,b\n\n1,2\n"}) {
+					doc := doc_from_content(transmute([]u8)strings.clone(body), "rows.csv", .UTF8)
+					doc.table, doc.table_delim = true, ','
+					doc_index_start(&doc)
+					for !doc_index_done(&doc) {time.sleep(time.Millisecond)}
+					want, _ := table_row_count(&doc)
+					drawn := 0
+					if p, ok := table_row_start(&doc, 0); ok {
+						for {
+							drawn += 1
+							np, more, _ := table_row_next(&doc, p, drawn)
+							if !more {break}
+							p = np
+						}
+					}
+					_, past := table_row_start(&doc, want)
+					chk(&bad, drawn == want && !past, fmt.tprintf("fixture %d: the draw's walk yields %d rows, the footer counts %d, and row %d does not exist (%v)", i, drawn, want, want, past))
+					doc_close(&doc)
+				}
+				// Through the real draw: widths fitted WITHOUT metrics (as Ctrl+T and
+				// the scroll model do) are refitted by table_draw at its own.
+				{
+					W, H :: 1200, 500
+					h: Headless_Gpu
+					if !headless_gpu_init(&h, W, H, "tablegridtest/header-fit") {
+						fmt.println("  (skipped: offscreen device init failed)")
+						return
+					}
+					defer headless_gpu_destroy(&h)
+					px := BASE_PX_96
+					cw := plat.text_char_width(&h.text, px, .Doc)
+					doc := doc_from_content(transmute([]u8)strings.clone(SALES), "sales.txt", .UTF8)
+					defer doc_close(&doc)
+					doc.table, doc.table_delim = true, ','
+					table_compute_widths(&doc, &h.text)
+					plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+					table_draw(&h.gfx, &h.quads, &h.text, &doc, px, cw, table_visible_rows(&doc, f32(H), px), f32(W), f32(H))
+					cols := table_cols_layout(&doc, cw, f32(W))
+					head := table_header_fields(&doc)
+					whole := 0
+					for col in cols {
+						if col.c >= len(head) {continue}
+						shown, _ := table_header_label_text(&h.text, head[col.c], table_header_label_col(col, cw, px, false))
+						if shown == head[col.c] {whole += 1}
+					}
+					chk(&bad, doc.table_widths_at == {cw, px} && whole == len(head), fmt.tprintf("table_draw refits widths fitted without metrics (%v) and every header is whole (%d of %d)", doc.table_widths_at, whole, len(head)))
+				}
+				return
+			}
+
 			bad := tg_abs_cost()
+			bad += tg_header_fit()
 			bad += tg_live_pass()
 			bad += tg_abs_overcap()
 			bad += tg_sort_leaves()

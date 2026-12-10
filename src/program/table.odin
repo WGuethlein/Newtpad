@@ -281,9 +281,8 @@ table_visible_rows :: proc(doc: ^Document, height, px: f32) -> int {
 // Two subtractions from the line count, and both are about what a "line" is:
 //   - the HEADER is line 0 and is not a data row (table_first_data_row);
 //   - a file ending in '\n' leaves a zero-length final line, which is the file's
-//     terminator and not a row. The unsorted grid still draws it as a blank row at
-//     the bottom (a pre-existing artefact tracked separately) and the sort's own
-//     pass already excludes it; the count agrees with the sort.
+//     terminator and not a row (table_is_row_start) -- the rule the draw, the
+//     gutter and the sort step by, so this count is the number of rows drawn.
 table_row_count :: proc(doc: ^Document) -> (n: int, exact: bool) {
 	if doc == nil || doc.pt.length == 0 {return 0, true}
 	// The -1 is the HEADER, so a headerless document does not pay it: its line 0 is
@@ -589,7 +588,12 @@ table_col_label :: proc(doc: ^Document, c: int, allocator := context.temp_alloca
 table_data_start :: proc(doc: ^Document) -> (start: int, ok: bool) {
 	f, fok := table_first_data_row(doc)
 	if !fok {return 0, false}
-	return max(doc.top, f), true
+	s := max(doc.top, f)
+	// doc.top is shared with text view, where the terminator line is a line you
+	// can scroll to. In the grid it is not a row, so a top parked there shows the
+	// last real row instead of nothing at all.
+	if !table_is_row_start(doc, s) {s = max(f, base.pt_line_start(&doc.pt, doc.pt.length - 1))}
+	return s, true
 }
 
 // Byte offset of the FILE's first data row -- line 1, whatever doc.top is.
@@ -607,7 +611,9 @@ table_first_data_row :: proc(doc: ^Document) -> (start: int, ok: bool) {
 	// header with no data under it, which is not a state this branch can be in.
 	if doc.table_headerless {return 0, true}
 	e0 := base.pt_line_end_cap(&doc.pt, 0, RENDER_LINE_CAP)
-	if e0 >= doc.pt.length {return 0, false} // header only: nothing below it
+	// Header only: nothing below it -- including a header and its newline, whose
+	// "line 1" is the terminator (table_is_row_start).
+	if !table_is_row_start(doc, e0 + 1) {return 0, false}
 	return e0 + 1, true
 }
 
@@ -772,7 +778,7 @@ table_row_start :: proc(doc: ^Document, r: int) -> (p: int, ok: bool) {
 		if !more {return 0, false} // no such row
 		p = np
 	}
-	if p > doc.pt.length {return 0, false}
+	if !table_is_row_start(doc, p) {return 0, false}
 	return p, true
 }
 
@@ -811,8 +817,23 @@ table_row_next :: proc(doc: ^Document, p, r: int) -> (np: int, ok: bool, line_en
 	// starts ON it. This used to return e+1 either way, which dropped one byte per
 	// 8 KiB of an over-long row out of the grid and put this step half a byte away
 	// from next_row_start_capped -- the one doc_scroll writes doc.top with.
-	if table_byte_at(doc, e) == '\n' {return e + 1, true, true}
+	if table_byte_at(doc, e) == '\n' {
+		// The zero-length line after a file's LAST newline is the file's
+		// terminator, not a row (table_is_row_start). It used to be stepped onto,
+		// so the grid drew a numbered row of dashes under "6 rows".
+		if e + 1 >= doc.pt.length {return 0, false, false}
+		return e + 1, true, true
+	}
 	return e, true, false
+}
+
+// Is a line starting at `p` a ROW? Every line start is, except the zero-length
+// line after the file's final newline: that is the terminator, and
+// table_row_count has never counted it. The rule the grid, its gutter and its
+// footer all share -- the draw stepped onto it while the count subtracted it,
+// which is how a 6-row CSV came to draw 7.
+table_is_row_start :: #force_inline proc(doc: ^Document, p: int) -> bool {
+	return p < doc.pt.length
 }
 
 // One byte, by absolute offset: an O(log n) tree lookup, not a scan. doc.odin's
@@ -1967,14 +1988,11 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	for i in 0 ..< nk {num_all[i] = true}
 	for {
 		// The file's TERMINATOR is not a row. A file ending in '\n' leaves a
-		// zero-length line after the last real one, and the unsorted walk shows it as
-		// a blank row at the bottom (a pre-existing artefact, tracked separately).
-		// Sorting it in would move that blank into the middle of the data, where it
-		// reads as a hole in the file rather than as the end of it -- so the sorted
-		// row set is the file's data rows and nothing else. This is the one place the
-		// sorted and unsorted row sets differ, it differs by that one phantom row at
-		// the very bottom, and it goes away when the sort is cleared.
-		if p >= doc.pt.length {break}
+		// zero-length line after the last real one (table_is_row_start). Sorting it in
+		// would move a blank into the middle of the data, where it reads as a hole in
+		// the file rather than as the end of it -- so the sorted row set is the file's
+		// data rows and nothing else, the same set the unsorted walk now steps.
+		if !table_is_row_start(doc, p) {break}
 		if len(items) >= TABLE_SORT_MAX {
 			delete(noffs)
 			table_sort_clear(doc)
@@ -3400,6 +3418,16 @@ table_sort_mark :: proc(doc: ^Document, col: Table_Col, char_w, px, right: f32, 
 //
 // x is unchanged, so table_cell_text_x still answers for the label; only the
 // width narrows.
+// What of a header name the draw SHOWS in its label box, and its width in cells:
+// the name cut to `lab.cells`. The producer the header draw reads and the seam
+// test asks, so "the header fits" is asserted about the drawn string.
+table_header_label_text :: proc(text: ^plat.Text, field: string, lab: Table_Col) -> (shown: string, cells: int) {
+	fb := transmute([]u8)field
+	cells = plat.text_cells(text, fb, 0, .Doc)
+	if cells <= lab.cells {return field, cells}
+	return field[:plat.text_bytes_for_cells(text, fb, lab.cells, 0, .Doc)], lab.cells
+}
+
 table_header_label_col :: proc(col: Table_Col, char_w, px: f32, digit: bool) -> Table_Col {
 	lab := col
 	n := min(table_header_marks_cells(char_w, px, digit), max(0, col.cells - 1)) // never below one cell of name
@@ -3568,9 +3596,19 @@ table_header_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (c: i
 //
 // One pass produces both, because they are answers about the same sampled cells
 // and two passes would be two chances to sample different rows.
-table_compute_widths :: proc(doc: ^Document, text: ^plat.Text) {
+//
+// THE HEADER PAYS FOR ITS MARKS. Given the metrics (char_w, px), a header name's
+// width includes the cells table_header_label_col takes off every header cell for
+// the sort arrow and the chevron -- so a column sized by its header shows the whole
+// name. Without them, "price" over short numbers fitted 8 cells, the marks took 4,
+// and the header read "pric" (review round 1 of the file-type branch). Without
+// metrics (a caller with no px to hand) the reserve is left out, and table_draw
+// refits at its own metrics on the next frame (table_widths_at).
+table_compute_widths :: proc(doc: ^Document, text: ^plat.Text, char_w: f32 = 0, px: f32 = 0) {
 	clear(&doc.table_widths)
 	clear(&doc.table_align)
+	doc.table_widths_at = {char_w, px}
+	marks := table_header_marks_cells(char_w, px, false) if char_w > 0 && px > 0 else 0
 	delim := doc.table_delim if doc.table_delim != 0 else ','
 	// Per-column evidence for the type decision, grown alongside the widths.
 	// `nonempty` is what stops a vacuous all-true: a column whose sampled cells
@@ -3597,6 +3635,7 @@ table_compute_widths :: proc(doc: ^Document, text: ^plat.Text) {
 			// spec left open, settled this way because it is the only one where
 			// the measured width and the drawn width are the same number.
 			w := plat.text_cells(text, transmute([]u8)f, 0, .Doc)
+			if row == 0 && !doc.table_headerless && w > 0 {w += marks}
 			for c >= len(doc.table_widths) {
 				append(&doc.table_widths, 0)
 				append(&nonempty, 0)
@@ -3857,7 +3896,7 @@ table_links :: proc(doc: ^Document, text: ^plat.Text, px, char_w: f32, rows: int
 	gw := table_gutter_w()
 	buf: [RENDER_LINE_CAP]u8
 	for r in 0 ..< rows {
-		if p > doc.pt.length {break}
+		if !table_is_row_start(doc, p) {break}
 		end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
 		n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 		if n > 0 && buf[n - 1] == '\r' {n -= 1}
@@ -3945,7 +3984,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// Column widths come from a one-time sample (table_compute_widths), NOT from
 	// the currently-visible rows, so columns don't shift as you scroll different
 	// rows (a wider header, then narrower data) into view.
-	if len(doc.table_widths) == 0 {table_compute_widths(doc, text)}
+	if len(doc.table_widths) == 0 || doc.table_widths_at != {char_w, px} {table_compute_widths(doc, text, char_w, px)}
 	colw := doc.table_widths
 	doc.table_cols = len(colw)
 	cols := table_cols_layout(doc, char_w, width)
@@ -3980,7 +4019,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	if p, pok := table_row_start(doc, 0); pok {
 		bottom = p
 		for r in 0 ..< rows {
-			if p > doc.pt.length {break}
+			if !table_is_row_start(doc, p) {break}
 			end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
 			n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 			vb := n
@@ -4279,17 +4318,12 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// because a right-aligned header pushed to the cell's right inner edge
 			// would otherwise land under the arrow no matter how short it was.
 			lab := table_header_label_col(col, char_w, px, table_sort_digit_col(doc, col.c))
-			fb := transmute([]u8)field
 			// fcells, not hcells: that name is already the layout slice above (the
 			// header's two hit regions), and this is an unrelated int -- the
-			// field's own width in cells -- thirty lines inside its loop. Same name
-			// as table_draw's row pass (:2781), which counts a cell's field the
-			// same way.
-			fcells := plat.text_cells(text, fb, 0, .Doc)
-			if fcells > lab.cells {
-				field = field[:plat.text_bytes_for_cells(text, fb, lab.cells, 0, .Doc)]
-				fcells = lab.cells
-			}
+			// field's own width in cells -- thirty lines inside its loop. Through
+			// table_header_label_text, the producer the header-fit seam test asks.
+			fcells: int
+			field, fcells = table_header_label_text(text, field, lab)
 			// The header takes its column's alignment, so a right-aligned numeric
 			// column reads as ONE column rather than as a left-aligned label with
 			// right-aligned numbers wandering away underneath it.
