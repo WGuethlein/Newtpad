@@ -270,7 +270,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		// A bare `###` with no text has nothing left to emit, and a zero-length
 		// token would be a span the draw has to skip rather than never see.
 		if lead + l < len(line) && n < len(out) {
-			out[n] = Token{lead + l, len(line) - lead - l, .Keyword, 0, .None}
+			out[n] = Token{lead + l, len(line) - lead - l, .Important, 0, .Keyword} // Prism: important.title
 			n += 1
 		}
 		return
@@ -290,7 +290,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		// single-marker version applied and not something this changes.
 		for i < len(line) && line[i] == '>' {
 			if n < len(out) {
-				out[n] = Token{i, 1, .Comment, 0, .None}
+				out[n] = Token{i, 1, .Punct, 0, .Comment} // Prism: blockquote punctuation
 				n += 1
 			}
 			i += 1
@@ -321,7 +321,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		if b == '`' {
 			if l := mk_scan_code_span(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String, 0, .None}
+					out[n] = Token{i, l, .Keyword, 0, .String} // Prism: code-snippet, a keyword
 					n += 1
 				}
 				i += l
@@ -342,7 +342,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 					n += 1
 				}
 				if l > 4 && n < len(out) {
-					out[n] = Token{i + 2, l - 4, .Keyword, 0, .None}
+					out[n] = Token{i + 2, l - 4, .Unstyled, 0, .Keyword} // Prism: bold content is plain
 					n += 1
 				}
 				if n < len(out) {
@@ -364,7 +364,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 					n += 1
 				}
 				if l > 2 && n < len(out) {
-					out[n] = Token{i + 1, l - 2, .Type, 0, .None}
+					out[n] = Token{i + 1, l - 2, .Unstyled, 0, .Type} // Prism: italic content is plain
 					n += 1
 				}
 				if n < len(out) {
@@ -418,21 +418,30 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 				}
 			}
 			if n < len(out) {
-				out[n] = Token{link_start, 1, .Punct, 0, .None}
+				// Prism: the whole link is one url (--code-property), brackets and all.
+				out[n] = Token{link_start, 1, .Property, 0, .Punct}
+				n += 1
+			}
+			if close_bracket > link_start + 1 && n < len(out) {
+				out[n] = Token{link_start + 1, close_bracket - link_start - 1, .Property, 0, .Unstyled}
 				n += 1
 			}
 			if n < len(out) {
-				out[n] = Token{close_bracket, 1, .Punct, 0, .None}
+				out[n] = Token{close_bracket, 1, .Property, 0, .Punct}
+				n += 1
+			}
+			if n < len(out) {
+				out[n] = Token{close_bracket + 1, 1, .Property, 0, .Unstyled}
 				n += 1
 			}
 			url_start := close_bracket + 2
 			url_len := close_paren - url_start
 			if url_len > 0 && n < len(out) {
-				out[n] = Token{url_start, url_len, .String, 0, .None}
+				out[n] = Token{url_start, url_len, .Property, 0, .String}
 				n += 1
 			}
 			if n < len(out) {
-				out[n] = Token{close_paren, 1, .Punct, 0, .None}
+				out[n] = Token{close_paren, 1, .Property, 0, .Punct}
 				n += 1
 			}
 			i = close_paren + 1
