@@ -12735,6 +12735,130 @@ also copied.
 - The ledger's panel height row (B) closes only if an "Add property" row is ever wanted.
 
 
+## 6eb. Audit HIGHs: regex lines, formatters, encoding, instance, watcher, installer, crash reports, tests (2026-12-10, v0.113.0, branch `fix/audit-highs`)
+
+This branch landed first and took 0.113.0; `feat/block-read-swap` takes 0.114.0. It fixes the 2026-12-09 audit
+findings named below, one commit each. Every fix has a test that failed with the bug put back (the FAIL line
+is quoted). `docs/audits/2026-12-09/14-verification.md` has a "Fix status" table with the commits.
+
+### 09-01 — regex `^` and `$` were block-scoped (`ba783d4`)
+
+- **Root cause.** `scan_regex` ran one VM over a 256 KB block, so `^`/`$` meant the block's start and end.
+- **Fix.** One iterator per block, reset per line (`it.vm.memory` = the line, CR stripped). The
+  substitution window in `find_subst_one` is the same line.
+- **Test.** New `regexlinetest`; findtest and tailfollowtest expectations moved to line semantics.
+  Sabotage: `FAIL ^ERROR matches the two lines that start with it (0+5; want 0+5 15+5)`.
+- **Changed behaviour.** A regex that spans lines (`o\nb`) now finds nothing. A multi-line opt-in is a
+  decision for Wyatt. Regex over 64 MB in debug: ~1085 ms before, ~1220 ms after.
+- **Owed.** A line longer than SEARCH_BLOCK + slack is still split, so `^`/`$` can be wrong there.
+
+### 05-01 / 05-03 — formatters that changed the document (`c7b5780`, `614c39a`)
+
+- **CSS.** `:not(:last-child)` got a space after the colon. Colons inside parens, `url(` and `#{}` are
+  now copied as written, and a tokenizer backstop (`css_same`) refuses with `.Changes_Meaning`.
+- **XML.** `<?php "a>b" ?>` and a DOCTYPE internal subset were cut; empty elements were expanded.
+  PIs end at `?>`, `<!` honours quotes and `[]`, stray top-level text is refused, and an event-stream
+  backstop (`xml_same`) refuses anything else that would change.
+- **Tests.** Base tests `test_css_format_audit_inputs`, `test_xml_format_audit_inputs`, `test_css_same`,
+  `test_xml_same`. Without the backstops: `got "li:not(: last-child) {...}"`, `got "<r>\n  <a>\n  </a>..."`.
+- **Owed.** The XML verifier does not know HTML inline whitespace. 05-02 (.sass) was already fixed.
+
+### 05-04 — encoding judged on the first 4 KB (`75fa971`)
+
+- **Fix.** `detect_encoding_src` reads through `src_read`: the 64 KB head, then the whole file if it is
+  in memory and ≤16 MB, else middle and tail samples. `utf8_valid_prefix` judges a cut sequence's
+  present bytes. `doc_open` and `doc_open_source` call it (sniff lines only; the read paths are untouched).
+- **Test.** enctest's 100 KB late-CP1252 case; base `test_detect_encoding_past_the_head`. Sabotage:
+  `FAIL a Windows-1252 byte at 100 KB is Windows-1252: enc=UTF8`.
+- **Owed.** `exact=false` is not yet shown as "UTF-8 (guessed)". A large mapped file is sampled, not proven.
+
+### 08-05 — a torn-off window held the single-instance mutex (`0b07d65`)
+
+- **Root cause.** `instance_claim() && !detach` claimed first, so every torn-off window held the mutex
+  for life. With the main window closed, each launch handed its file to a torn-off window. The hand-off
+  also used FindWindowW, which returns the first window of the class.
+- **Fix.** `instance_startup_claim` checks `detach` first. The primary marks its window with a property
+  (`instance_mark_primary`), and the hand-off finds that window.
+- **Test.** New `instancetest`: two real processes on a private mutex name, plus two test windows.
+  Sabotage: `FAIL with only a torn-off window alive, a new launch IS primary (child false, parent false)`;
+  `FAIL the hand-off finds the PRIMARY's window`.
+
+### 04-01 — the watcher leaked its temp arena (`2131c10`)
+
+- **Fix.** `watch_worker` frees its own `context.temp_allocator` every cycle; `plat.file_stamp`'s wide
+  path went there and nothing freed it (~54 B a stat, ~63 MB a day with six tabs).
+- **Test.** watchtest, 60 polls of 3 long paths. Sabotage: `FAIL the watcher's temp arena holds 82440 bytes`.
+
+### 04-05 — `install.ps1 -SkipBuild` installed a debug exe (`02d7e58`)
+
+- **Fix.** `tools\exe_kind.ps1` reads the PE subsystem (2 = GUI) and the size (< 3 MB). install.ps1
+  refuses before it stops Newtpad or copies, and says why.
+- **Test.** `tools\exe_kind.ps1 -SelfTest` (synthetic PE files, plus the order in install.ps1).
+  Sabotage: `FAIL install.ps1 refuses a non-release exe before it stops Newtpad or copies (refuse -1)`.
+  It is not in the sweep; run it by hand.
+
+### CRASH-02..07 — crash reports (`4cc3875`)
+
+- **02 (partial).** The `.txt` has the image base, size, PE timestamp, the fault RVA and `newtpad+0x…`
+  per frame. **Owed: a release PDB.** Measured: `-debug -o:speed` adds 5 KB to the exe and writes an
+  8.5 MB PDB, but it sets ODIN_DEBUG (log level Debug in release, `file_source.odin:543`). A linker-only
+  `/DEBUG /OPT:REF /OPT:ICF` PDB adds 512 bytes but holds publics only: Odin procs resolve to compiler-rt
+  names (`_modti3 +0x115eb`). Wyatt's call; then release.ps1 must archive the PDB per tag.
+- **03.** Access violations print `access: write at 0x0`; the registers follow.
+- **04.** The report keeps the NEWEST 160 lines (it kept the oldest that fitted). Tab add/activate/
+  close/detach and non-keystroke commands log at info, without paths.
+- **05/06.** The home folder is written `%USERPROFILE%`; opens log the size only (not the path; not the extension,
+  which filetypeseamtest counts as a type decision outside filetype.odin). The dialog and the issue body say the `.dmp` can hold document text and must not be posted.
+  A small shareable dump is not written (owed).
+- **07.** `crashtest` builds a primary App with a dirty tab when a scratch session dir is set.
+  New `crashreporttest` crashes it as a child and checks the report, session.txt and the backup.
+- **Sabotages** (all at once, 11 FAILs), e.g. `FAIL session.txt was written by the crash handler`;
+  oldest-first report: `FAIL the NEWEST line before the fault is in the report, past a full ring`.
+- **Seen.** In a `release tests` build `crashtest null` dies as ILLEGAL_INSTRUCTION (the optimizer
+  turns the null store into ud2), so crashreporttest's 0xC0000005 check is debug-build only.
+- **Not done.** CRASH-08 (non-atomic `handling`), CRASH-09, CRASH-10.
+
+### T-05 and the tests that could not fail (`28524da`, `ecdcaf5`)
+
+- **T-05.** `table_widths_cover_visible`, called by `table_draw` before it reads the widths, appends a
+  column for each field a visible row has beyond the sample. Sampled columns never resize.
+  Test: tablegridtest, 600 rows of `a,b,c` then `a,b,c,d,e`. Sabotage: `FAIL scrolled to rows of 5
+  fields: 5 columns (widths 3, drawn 3)`.
+- **TS-02.** The CRLF Enter checks moved from two-argument edittest to a counted `entereoltest`.
+  Sabotage: `FAIL Enter on CRLF -> "hello\n\r\nworld\r\n"`, exit 1.
+- **TS-05.** findtest's prologue is counted (`bad` first). Sabotage S07: `FAIL gutter 54 px,
+  col_x/col_at_x round-trip: false`, now in the count.
+- **TS-06.** `require_scratch_session` exits 2 (sessiontest without the variable: exit 2, was 0).
+- **Owed.** The audit's modeguard scan that rejects a literal FAIL outside the check helper.
+
+### The defs stack array (`391ec71`)
+
+langperftest's `defs: [32]Lang_Def` is heap-allocated.
+
+### Field wrap owed items and the 320 KB (`1240f17`, `9e47c0c`)
+
+- **Refusal text.** Column select under field wrap said "press Alt+Z" (which gives word wrap, which
+  refuses again). New refusals `.Field_Wrap_On` / `.Field_And_Word_Wrap_On` name Ctrl+Alt+Z (and then
+  Alt+Z). One `block_refusal_note` replaces the two copies. Test: fieldfiltertest.
+- **Driver state.** `doc.field_wrap_label`, from `field_wrap_label`. Test: selftest t2.
+- **Release size.** Measured with `build.bat release`: v0.111.0's first parent 2,158,080 bytes;
+  v0.111.0 2,489,344; main (v0.112.0) 2,508,288. `.text` grew 321 KB. A per-function diff of
+  `-debug -o:speed` builds put ~100 KB each on `main`, `app_open_path` and `session_restore`: the
+  64-entry split cache was inline in Document (10.7 KB), and LLVM compiles every by-value Document copy
+  as a per-field copy. The cache is now one process-wide table (keyed by the field source's gen,
+  which is never reused across documents). **This branch's release: 2,242,560 bytes.** Test:
+  fieldsourcetest (two documents share the cache; `size_of(Document)` ≤ 16 KB). Sabotage:
+  `FAIL two documents ... (pipe 3, vendor 3, pipe again 3; want 3, 7, 3)`, `FAIL Document is 23776 bytes`.
+- **Lesson.** A big fixed array in Document costs code at every by-value copy, not just memory.
+
+### main.odin hunks
+
+- `instance_startup_claim` (new proc) and its call: `primary := instance_startup_claim(detach)`.
+- `if primary {plat.instance_mark_primary(window)}` after `window_create`.
+- The Alt-drag refusal switch became `block_refusal_note(refusal)`.
+
+stalefocustest is green.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the

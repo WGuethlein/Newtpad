@@ -1402,7 +1402,18 @@ scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 		// nothing in regex mode -- a toggle that is drawn, labelled and inert.
 		flags: regex.Flags
 		if !s.case_sens {flags += {.Case_Insensitive}}
-		it, err := regex.create_iterator(string(buf[:got]), string(s.query), flags, context.temp_allocator, context.temp_allocator)
+		// The pattern runs PER LINE, never over the block (09-01). Odin's `.`
+		// matches '\n', and without .Multiline `^`/`$` are start/end of the
+		// string the VM is given -- so over a whole block `^ERROR` found only the
+		// block's first line, `ERROR$` only its last, and `ERROR.*` was one match
+		// to the end of the block (which Replace All then rewrote wholesale).
+		// .Multiline is NOT the fix: its `$` consumes the newline, so a match
+		// would include the line break and Replace would delete it. Instead the
+		// VM's memory is each line's text WITHOUT its '\n' (and without a '\r'
+		// before it, so `$` holds before a CRLF too and `.*` never eats the '\r'),
+		// compiled once per block and reset per line. find_subst_one builds the
+		// same line-local window, so find, filter and replace see one answer.
+		it, err := regex.create_iterator(string(buf[:0]), string(s.query), flags, context.temp_allocator, context.temp_allocator)
 		if err != nil {
 			// Say so, rather than reporting "no matches" for a pattern that never
 			// compiled. Those two look identical from the find bar and mean
@@ -1412,56 +1423,57 @@ scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 			ended = true // invalid pattern -> no matches, and none are coming
 			break scan
 		}
-		c := 0 // newline-tracking cursor, walked forward to each match
+		ls := 0 // start of the current line within buf
 		for {
 			if intrinsics.atomic_load(&s.cancel) {
 				halted = true
 				break scan
 			}
-			cap, _, ok := regex.match_iterator(&it)
-			if !ok || len(cap.pos) == 0 {
-				break
+			le := ls // the line's '\n', or got when the block ends mid-line
+			for le < got && buf[le] != '\n' {le += 1}
+			if ls == got && got > 0 && buf[got - 1] == '\n' && pos + got < L {
+				break // nothing after the block's last newline: the next block owns it
 			}
-			ms, me := cap.pos[0][0], cap.pos[0][1]
-			// Whole word, applied to the regex path as a post-filter rather than
-			// by wrapping the pattern in : the user's pattern is their own, and
-			// splicing anchors into it changes what alternation and anchoring mean
-			// ("a|b" becomes "a|b", which is not what anyone typed). Filtering
-			// the RESULT asks the same question the literal path asks, with the
-			// same is_word_byte, so both modes agree by construction.
-			if s.whole_word {
-				before: u8 = 0
-				if ms > 0 {before = buf[ms - 1]} else if pos > 0 {before = s.at.prev}
-				after: u8 = 0
-				if me < got {after = buf[me]}
-				if is_word_byte(before) || is_word_byte(after) {
-					// Advance the newline cursor past it anyway, or the line
-					// numbers of later matches in this block drift.
-					for ; c < ms; c += 1 {
-						if buf[c] == '\n' {
-							last_nl = pos + c
-							nlines += 1
-						}
-					}
-					continue
+			te := le // end of the line's TEXT: a '\r' before the '\n' is not text
+			if te > ls && te < got && buf[te - 1] == '\r' {te -= 1}
+			regex.reset(&it)
+			it.vm.memory = string(buf[ls:te])
+			// reset() leaves next_rune alone, and run() refreshes it only for a
+			// non-empty string, so an empty line would otherwise start with the
+			// previous line's first byte as its "next" rune.
+			it.vm.next_rune, it.vm.next_rune_size = 0, 0
+			for {
+				if intrinsics.atomic_load(&s.cancel) {
+					halted = true
+					break scan
+				}
+				cap, _, ok := regex.match_iterator(&it)
+				if !ok || len(cap.pos) == 0 {
+					break
+				}
+				ms, me := ls + cap.pos[0][0], ls + cap.pos[0][1]
+				// Whole word, applied to the regex path as a post-filter rather than
+				// by wrapping the pattern in : the user's pattern is their own, and
+				// splicing anchors into it changes what alternation and anchoring mean
+				// ("a|b" becomes "a|b", which is not what anyone typed). Filtering
+				// the RESULT asks the same question the literal path asks, with the
+				// same is_word_byte, so both modes agree by construction.
+				if s.whole_word {
+					before: u8 = 0
+					if ms > 0 {before = buf[ms - 1]} else if pos > 0 {before = s.at.prev}
+					after: u8 = 0
+					if me < got {after = buf[me]}
+					if is_word_byte(before) || is_word_byte(after) {continue}
+				}
+				if !emit(s, &n, pos + ms, me - ms, last_nl + 1, nlines + 1) {
+					halted = true // emit published count/done/truncated itself
+					break scan
 				}
 			}
-			for ; c < ms; c += 1 {
-				if buf[c] == '\n' {
-					last_nl = pos + c
-					nlines += 1
-				}
-			}
-			if !emit(s, &n, pos + ms, me - ms, last_nl + 1, nlines + 1) {
-				halted = true // emit published count/done/truncated itself
-				break scan
-			}
-		}
-		for ; c < got; c += 1 {
-			if buf[c] == '\n' {
-				last_nl = pos + c
-				nlines += 1
-			}
+			if le >= got {break}
+			last_nl = pos + le
+			nlines += 1
+			ls = le + 1
 		}
 		if got > 0 {s.at.prev = buf[got - 1]} // carried for whole-word at a block's first byte
 		was := pos
@@ -1778,13 +1790,9 @@ find_subst_end :: proc(sub: ^Subst) {
 // DIFFERENT GROUP for a span that verified. (3) is what closes that for `$`;
 // nothing closes it for `^`.
 //
-//   - `^` is still window-relative against the scan's block-relative one (the
-//     flags carry no .Multiline, so `^` means start-of-block, not start-of-line).
-//     A match at offset 0 of the buffer keeps it; everywhere else `^` is simply
-//     false here. That direction only ever costs a match, so the worst case is a
-//     rejection: `(^a)|(a)` at a block start reports group 2 where the scan
-//     reported group 1. Genuinely rare — it needs the match to sit at a 256 KB
-//     block boundary — which is why it is left alone.
+//   - `^` agrees with the scan since 09-01: both are start-of-LINE, because the
+//     scan hands the VM one line at a time and this window starts at the match
+//     when the match starts a line. (Before, the scan's `^` was start-of-BLOCK.)
 //   - `$` is fixed for every line SHORT ENOUGH to reach its newline inside
 //     REGEX_SUBST_TAIL. On a longer line the window still ends at a synthetic
 //     cap break, so `$` is true there and the scan had it false. That cannot
@@ -1806,17 +1814,31 @@ find_subst_one :: proc(sub: ^Subst, pt: ^base.Piece_Table, m, mlen: int, repl: [
 	// INCLUDING the newline that ends the match's line (see (3)), bounded by
 	// REGEX_SUBST_TAIL so a multi-GB single-line file cannot turn one replacement
 	// into a whole-file scan.
-	at := 1 if m > 0 else 0
+	//
+	// 09-01: the scan now matches each LINE's text (no '\n', no CR before it),
+	// so this window is that line's text too. At a line start the window starts
+	// AT the match and `^` is true, exactly as in the scan; anywhere else it keeps
+	// its one byte of left context and `^` is false, as in the scan.
+	at := 0
+	if m > 0 {
+		prev: [1]u8
+		if base.pt_read(pt, m - 1, prev[:]) == 1 && prev[0] != '\n' {at = 1}
+	}
 	w0 := m - at
-	w1 := max(base.pt_line_end_cap(pt, m + mlen, REGEX_SUBST_TAIL), m + mlen)
-	// ...AND ONE BYTE PAST IT, which is the whole of `$`'s correctness (see (3)).
-	// pt_line_end_cap returns the offset OF the '\n', so without this the window
-	// would end exactly where the line's text ends and `Assert_End` (`sp ==
-	// len(memory)`) would be TRUE at a position where the scan -- reading a 256 KB
-	// block that runs on past the newline -- had it FALSE. At end of buffer w1 is
-	// already pt.length and there is nothing to add, which is also right: `$` is
-	// true there in both.
-	if w1 < pt.length {w1 += 1}
+	e := base.pt_line_end_cap(pt, m + mlen, REGEX_SUBST_TAIL)
+	w1 := max(e, m + mlen)
+	nlb: [1]u8
+	real_end := e >= pt.length || (base.pt_read(pt, e, nlb[:]) == 1 && nlb[0] == '\n')
+	if real_end {
+		// The window ends where the line's TEXT ends, so `$` is true there and
+		// nowhere else, as in the scan. A CR before the '\n' is not text.
+		cr: [1]u8
+		if e > m + mlen && e < pt.length && base.pt_read(pt, e - 1, cr[:]) == 1 && cr[0] == '\r' {w1 = e - 1}
+	} else if w1 < pt.length {
+		// A synthetic cap break: the line goes on, so `$` must be FALSE at the
+		// window's end. One byte past it does that (see (3)).
+		w1 += 1
+	}
 	win := make([]u8, max(w1 - w0, 0))
 	win = win[:base.pt_read(pt, w0, win)]
 

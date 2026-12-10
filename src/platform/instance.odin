@@ -45,6 +45,7 @@ instance_claim :: proc() -> bool {
 	name := MUTEX_NAME
 	when NEWTPAD_TESTS {
 		if g_drive.on {name = g_drive.mutex_name}
+		if instance_test_mutex != "" {name = instance_test_mutex}
 	}
 	instance_mutex = CreateMutexW(nil, win.BOOL(false), win.utf8_to_wstring(name))
 	if instance_mutex == nil {return true} // can't tell; behave as primary
@@ -60,7 +61,10 @@ instance_send_open :: proc(path: string) -> bool {
 	// SW_RESTORE + SetForegroundWindow on the driven window. A tripwire, so a
 	// bypassed gate is caught rather than raising a window over the owner's work.
 	when NEWTPAD_TESTS {if drive_trip("instance_send_open") {return false}}
-	hwnd := win.FindWindowW(win.utf8_to_wstring(window_class_name()), nil)
+	// The PRIMARY's window, not the first window of the class (08-05): torn-off
+	// windows share the class, and FindWindowW returns whichever is first in
+	// z-order, so an Explorer open could land in a torn-off window's private store.
+	hwnd := instance_find_primary_in(window_class_name())
 	if hwnd == nil {return false}
 
 	// The receiving instance has its own working directory, so a relative path
@@ -87,6 +91,72 @@ instance_send_open :: proc(path: string) -> bool {
 	if bool(win.IsIconic(hwnd)) {win.ShowWindow(hwnd, win.SW_RESTORE)}
 	win.SetForegroundWindow(hwnd)
 	return true
+}
+
+// The window property that marks the primary instance's window. Only the
+// process that won instance_claim sets it, once, right after creating its window.
+@(private = "file")
+PRIMARY_PROP :: "NewtpadPrimary"
+
+instance_mark_primary :: proc(w: ^Window) {
+	if w == nil || w.hwnd == nil {return}
+	SetPropW(w.hwnd, win.utf8_to_wstring(PRIMARY_PROP), win.HANDLE(uintptr(1)))
+}
+
+// The top-level window of `class` that carries the primary mark, or nil.
+@(private = "file")
+instance_find_primary_in :: proc(class: string) -> win.HWND {
+	wc := win.utf8_to_wstring(class)
+	prop := win.utf8_to_wstring(PRIMARY_PROP)
+	h := FindWindowExW(nil, nil, wc, nil)
+	for h != nil {
+		if GetPropW(h, prop) != nil {return h}
+		h = FindWindowExW(nil, h, wc, nil)
+	}
+	return nil
+}
+
+@(default_calling_convention = "system")
+foreign user32_inst {
+	@(link_name = "SetPropW")
+	SetPropW :: proc(hwnd: win.HWND, name: win.wstring, data: win.HANDLE) -> win.BOOL ---
+	@(link_name = "GetPropW")
+	GetPropW :: proc(hwnd: win.HWND, name: win.wstring) -> win.HANDLE ---
+	@(link_name = "FindWindowExW")
+	FindWindowExW :: proc(parent, after: win.HWND, class, title: win.wstring) -> win.HWND ---
+}
+
+when NEWTPAD_TESTS {
+	// instancetest's own mutex name, so its two processes can never touch the
+	// owner's (and without drive mode, which refuses to spawn a process).
+	instance_test_mutex: string
+
+	// instancetest's handles on this file's private state.
+	instance_release_for_test :: proc() {
+		if instance_mutex != nil {win.CloseHandle(instance_mutex)}
+		instance_mutex = nil
+	}
+	instance_find_primary_for_test :: proc(class: string) -> rawptr {return rawptr(instance_find_primary_in(class))}
+	instance_find_first_for_test :: proc(class: string) -> rawptr {return rawptr(win.FindWindowW(win.utf8_to_wstring(class), nil))}
+
+	// A bare, never-shown top-level window of `class` (registered here with
+	// DefWindowProcW, so nothing of the product's wnd_proc runs), optionally
+	// marked primary. It cannot take focus: it is never shown.
+	instance_test_window :: proc(class: string, primary: bool) -> rawptr {
+		wc := win.utf8_to_wstring(class)
+		inst := win.HINSTANCE(win.GetModuleHandleW(nil))
+		cls := win.WNDCLASSEXW {
+			cbSize        = size_of(win.WNDCLASSEXW),
+			lpfnWndProc   = win.DefWindowProcW,
+			hInstance     = inst,
+			lpszClassName = wc,
+		}
+		win.RegisterClassExW(&cls) // a second registration fails harmlessly
+		h := win.CreateWindowExW(win.WS_EX_TOOLWINDOW, wc, win.utf8_to_wstring("instancetest"), win.WS_POPUP, 0, 0, 1, 1, nil, nil, inst, nil)
+		if h != nil && primary {SetPropW(h, win.utf8_to_wstring(PRIMARY_PROP), win.HANDLE(uintptr(1)))}
+		return rawptr(h)
+	}
+	instance_test_window_destroy :: proc(h: rawptr) {if h != nil {win.DestroyWindow(win.HWND(h))}}
 }
 
 // Absolute form of `path`, temp-allocated. Falls back to the input unchanged if

@@ -37,6 +37,19 @@ parse_args :: proc(args: []string) -> (path: string, detach: bool, x, y, w, h: i
 	return args[1], false, x, y, w, h
 }
 
+// Claim the single-instance mutex -- unless this is a torn-off window (08-05).
+//
+// The ORDER is the fix. `instance_claim() && !detach` claimed first, so every
+// torn-off window also opened the named mutex and held it for its whole life; a
+// named mutex lives while any handle does, so once the main window closed every
+// new launch saw ERROR_ALREADY_EXISTS, handed its file to a torn-off window, and
+// the main session could not be reached until every torn-off window was closed.
+// A detached window never touches the mutex now, so it dies with the primary.
+// Its own proc so `instancetest` runs the very expression main runs.
+instance_startup_claim :: proc(detach: bool) -> bool {
+	return !detach && plat.instance_claim()
+}
+
 // Is a blinking caret on screen right now?
 //
 // ONE predicate, asked by the frame loop's sleep AND by the draw, because a sleep
@@ -175,7 +188,7 @@ main :: proc() {
 	// not -- a parent that died between spawning us and our claim -- where a torn
 	// -off tab would otherwise restore the whole previous session into itself and
 	// then start writing it back.
-	primary := plat.instance_claim() && !detach
+	primary := instance_startup_claim(detach)
 	// A driven launch that is not the primary of its namespace stops HERE: the
 	// hand-off below would SW_RESTORE + SetForegroundWindow the driven window
 	// that already owns the namespace. Same-namespace hand-off is T6 work.
@@ -190,6 +203,9 @@ main :: proc() {
 	perf_mark("start: instance_claim")
 
 	window := plat.window_create("Newtpad", dw, dh, dx, dy)
+	// The window a second launch hands its file to (08-05): torn-off windows share
+	// the class, so the class alone cannot name the primary.
+	if primary {plat.instance_mark_primary(window)}
 	perf_mark("start: window_create")
 
 	gfx, ok := plat.gfx_init(window)
@@ -1396,17 +1412,7 @@ main :: proc() {
 				// never imported the App type.
 				refusal, note := block_drag_update(&block_drag, doc, &text, mp, cell_at_x(char_w, f32(window.mouse_x)))
 				if note {
-					switch refusal {
-					case .Wrap_On:
-						app_note(&app, "[COLUMN SELECT NEEDS WRAP OFF - press Alt+Z]")
-					case .Split_On:
-						app_note(&app, "[COLUMN SELECT NEEDS SPLIT OFF - press Ctrl+M]")
-					case .Filter_On:
-						app_note(&app, "[COLUMN SELECT UNAVAILABLE - TURN OFF FILTER]")
-					case .Caret_Unresolved:
-						app_note(&app, "[COLUMN SELECT UNAVAILABLE HERE - the line is too far into a very large file]")
-					case .None:
-					}
+					if s := block_refusal_note(refusal); s != "" {app_note(&app, s)}
 				}
 				// Auto-scroll while the pointer is dragged above the first row or at/
 				// below the last one — the edges are the content area, so entering the

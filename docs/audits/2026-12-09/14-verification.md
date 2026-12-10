@@ -24,15 +24,15 @@ Skipped on instruction (fix branch in progress): 08-01, MD-01, MD-02, MD-03. Rep
 | T-03 | CRITICAL | **CONFIRMED-BUT-LOWER (HIGH)** | probe (real Document) | Offsets go stale exactly as claimed, but the draw and the editor read the same stale `offs`, so writes land on the row the grid *shows*; the damage is a corrupted view (fragment rows, last row hidden) that invites a wrong edit, not a silent write elsewhere |
 | 06-01 | HIGH | **CONFIRMED** (arguably CRITICAL) | probe | `alpha\ngamma\n` rewritten to `alpha\nbeta\ngamma\n` → absorb=true, buffer `alpha\ngamma\namma\n`, not marked modified |
 | 07-04 | CRITICAL | **CONFIRMED** | probe | `reflow.odin(226:12) Invalid slice length for make: -1` → Illegal_Instruction; LF control case fine |
-| 05-01 | HIGH | **CONFIRMED** | probe | `li:not(:last-child)` → `li:not(: last-child)`; `img:first-child` inside `:has()` likewise |
+| 05-01 | HIGH | **CONFIRMED** → **FIXED** `c7b5780` (fix/audit-highs) | probe | `li:not(:last-child)` → `li:not(: last-child)`; `img:first-child` inside `:has()` likewise |
 | 05-02 | HIGH | **CONFIRMED** | probe + trace | Indented Sass → `a color: red &: hover color: blue`, reported as `[FORMATTED]` (undoable) |
-| 05-03 | HIGH | **CONFIRMED** | probe | DOCTYPE subset loses `]>`; `<?php echo "a>b"; ?>` → `<?php echo "a>` |
-| 05-04 | HIGH | **CONFIRMED** | probe + trace | `0xE9` at byte 4500 → `.UTF8`; at byte 100 → `.CP1252`. No other validation pass exists |
+| 05-03 | HIGH | **CONFIRMED** → **FIXED** `614c39a` (fix/audit-highs) | probe | DOCTYPE subset loses `]>`; `<?php echo "a>b"; ?>` → `<?php echo "a>` |
+| 05-04 | HIGH | **CONFIRMED** → **FIXED** `75fa971` (fix/audit-highs) | probe + trace | `0xE9` at byte 4500 → `.UTF8`; at byte 100 → `.CP1252`. No other validation pass exists |
 | CRASH-01 | CRITICAL | **CONFIRMED** (UAF); link to issue #1 **UNDETERMINED** | code-trace | No `doc` re-read between `tabs_hit_test` (713) / `tab_detach` (724) and `:1583`; `doc.kind` read at `:733` and wheel `doc_scroll` writes `doc.top` |
-| 09-01 | HIGH | **CONFIRMED** | ran-product-code | `^ERROR` → 1 match (want 2), `ERROR$` → 0 (want 1), `ERROR.*` → 1 match ending at 31 |
+| 09-01 | HIGH | **CONFIRMED** → **FIXED** `ba783d4` (fix/audit-highs) | ran-product-code | `^ERROR` → 1 match (want 2), `ERROR$` → 0 (want 1), `ERROR.*` → 1 match ending at 31 |
 | 09-02 | HIGH | **CONFIRMED** | probe | Caret at EOF, find open, absorb an append → cursor 5 / anchor 0 (first match selected) |
 | 09-03 | HIGH | **CONFIRMED** | probe | Filter, `filter_top`=80 (max), absorb an append → `filter_top`=0 |
-| 08-05 | HIGH | **CONFIRMED** | code-trace | `instance_claim()` runs before `!detach`; mutex handle never closed; nothing else ever releases or re-claims |
+| 08-05 | HIGH | **CONFIRMED** → **FIXED** `0b07d65` (fix/audit-highs) | code-trace | `instance_claim()` runs before `!detach`; mutex handle never closed; nothing else ever releases or re-claims |
 | U-04 | HIGH | **CONFIRMED** | code-trace | Palette filters only by `command_in_palette`; `command_needs_menu_target` is consulted only by `keymap.odin:291`; `ctx_tab` is 0 at startup |
 | MD-04 | HIGH | **CONFIRMED** (REGISTERED) | code-trace | `md_block_pos_at` uses `cx + g.x`; draw/highlight/links use `md_block_origin` = `cx + lay.indent` |
 | 07-01 | HIGH | **CONFIRMED** | probe (real `doc_draw`, offscreen D3D11) | `line_no_at(0)=(0,true)` fails `ln >= 1`; gutter pixels at top=0: **0**; second line labelled "1" |
@@ -44,13 +44,31 @@ Skipped on instruction (fix branch in progress): 08-01, MD-01, MD-02, MD-03. Rep
 | 08-02 | HIGH | **CONFIRMED** | code-trace | `at_end := doc.cursor >= doc.pt.length` (`doc.odin:3491`) is the only follow rule; nothing view-based after the merge |
 | 08-03 | HIGH | **CONFIRMED** | code-trace | `doc_reload_forced` clamps the old caret (`:3543`), `doc^ = fresh` zeroes find/filter |
 | TS-01 | HIGH | **CONFIRMED** (evidence weaker than stated) | code-trace | No test acts on an open file from outside; but S19 was near a no-op sabotage (see notes) |
-| TS-02 | HIGH | **CONFIRMED** | code-trace | CRLF-Enter checks at `test_modes.odin:40966-41019` only `printfln`, no `bad +=`, no `mode_done` |
+| TS-02 | HIGH | **CONFIRMED** → **FIXED** `ecdcaf5` (fix/audit-highs) | code-trace | CRLF-Enter checks at `test_modes.odin:40966-41019` only `printfln`, no `bad +=`, no `mode_done` |
 | TS-03 | HIGH | **CONFIRMED** | code-trace + 07-01 probe | Zero `doc_draw(` calls in `test_modes.odin`; 07-01 is live while every mode is green |
 | TS-04 | HIGH | **CONFIRMED-BUT-LOWER (MEDIUM)** | code-trace | Gap is real, but product code is correct today (`push_undo` clears redo, `doc.odin:3275-3276`); a missing regression guard, not a shipped defect |
-| CRASH-02 | HIGH | **CONFIRMED-BUT-LOWER (MEDIUM)** | code-trace | Release is `-o:speed` without `-debug` → no PDB; `.txt` has absolute addresses only. Not user-facing, and the `.dmp` carries the module list |
+| CRASH-02 | HIGH | **CONFIRMED-BUT-LOWER (MEDIUM)** → **FIXED** `4cc3875 (partial: PDB owed)` (fix/audit-highs) | code-trace | Release is `-o:speed` without `-debug` → no PDB; `.txt` has absolute addresses only. Not user-facing, and the `.dmp` carries the module list |
 
 Counts: **26 CONFIRMED, 3 CONFIRMED-BUT-LOWER (T-03, TS-04, CRASH-02), 0 REFUTED, 0 UNDETERMINED** (one sub-claim,
 CRASH-01 as the cause of issue #1, is UNDETERMINED).
+
+## Fix status — `fix/audit-highs` (v0.113.0, 2026-12-10)
+
+Each fix has a test that failed with the bug reintroduced; HANDOFF §6eb has root cause, test and what is owed.
+
+| ID | Status | Commit |
+|---|---|---|
+| 09-01 | FIXED — regex `^`/`$` per line, not per 256 KB block (`regexlinetest`) | `ba783d4` |
+| 05-01 | FIXED — CSS formatter refuses unless the output re-tokenizes to the input | `c7b5780` |
+| 05-03 | FIXED — XML formatter: PI/DOCTYPE extents, stray text refused, event-stream backstop | `614c39a` |
+| 05-04 | FIXED — encoding judged on 64 KB head + middle/tail samples (whole file ≤16 MB in memory) | `75fa971` |
+| 08-05 | FIXED — `--detach` never claims the mutex; hand-off finds the window marked primary (`instancetest`) | `0b07d65` |
+| 04-01 | FIXED — watcher frees its own temp arena every poll (`watchtest`) | `2131c10` |
+| 04-05 | FIXED — `install.ps1 -SkipBuild` refuses a non-release exe (PE subsystem + size, `tools\exe_kind.ps1 -SelfTest`) | `02d7e58` |
+| CRASH-02 | PARTIAL — `.txt` has module base, PE timestamp, per-frame RVAs; release PDB not built (owed, see §6eb) | `4cc3875` |
+| CRASH-03..07 | FIXED — data address + registers; newest 160 breadcrumbs, tab lifecycle at info; no home folder or paths; dump kept private; hot-exit save tested (`crashreporttest`) | `4cc3875` |
+| T-05 | FIXED — visible rows past the 500-row sample add columns (`tablegridtest`) | `28524da` |
+| TS-02 / TS-05 / TS-06 | FIXED — `entereoltest` counted; `findtest` prologue counted; scratch-session refusal exits 2 | `ecdcaf5` |
 
 ## Per-finding notes
 

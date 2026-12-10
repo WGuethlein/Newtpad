@@ -488,6 +488,13 @@ Block_Refusal :: enum {
 	Caret_Unresolved,
 	Filter_On,
 	Split_On,
+	// Field wrap is its own cause with its own key (Ctrl+Alt+Z, not Alt+Z), split
+	// out for the reason Split_On is: "press Alt+Z" from a field-wrapped view
+	// switches to WORD wrap, which refuses again (§6dy owed). Two variants, because
+	// turning field wrap off returns to the word-wrap choice underneath, and with
+	// word wrap on there it takes both keys.
+	Field_Wrap_On,
+	Field_And_Word_Wrap_On,
 }
 
 // The single decision behind Wrap_On vs Split_On -- see Block_Refusal's own
@@ -501,8 +508,11 @@ block_wrap_refusal :: proc(doc: ^Document) -> Block_Refusal {
 		return .Split_On
 	}
 	// Field wrap breaks a line into rows too (HANDOFF §6dy), with `wrap` possibly
-	// off underneath.
-	if doc.wrap || doc.field_wrap {
+	// off underneath -- and is left with its own key, so it is named first.
+	if doc.field_wrap {
+		return .Field_And_Word_Wrap_On if doc.wrap else .Field_Wrap_On
+	}
+	if doc.wrap {
 		return .Wrap_On
 	}
 	return .None

@@ -71,6 +71,43 @@ test_css_format_idempotent :: proc(t: ^testing.T) {
 	testing.expectf(t, string(once) == string(twice), "idempotent:\n once %q\ntwice %q", string(once), string(twice))
 }
 
+// Audit 2026-12-09, 05-01 and the carried url()/interpolation items: each input
+// must come out formatted AND re-parse to the same stylesheet (css_same).
+@(test)
+test_css_format_audit_inputs :: proc(t: ^testing.T) {
+	css_ok(t, `li:not(:last-child){margin:0}`, 2, "li:not(:last-child) {\n  margin: 0\n}\n", "05-01: a pseudo-class inside :not() takes no space")
+	css_ok(t, `a:has(> img:first-child){x:y}`, 2, "a:has(> img:first-child) {\n  x: y\n}\n", "05-01: ...nor inside :has()")
+	css_ok(t, `a:is(:hover,:focus){x:y}`, 2, "a:is(:hover, :focus) {\n  x: y\n}\n", "05-01: ...nor in a selector list inside :is()")
+	css_ok(t, `@media (hover:hover){a{b:c}}`, 2, "@media (hover:hover) {\n  a {\n    b: c\n  }\n}\n", "a media feature followed by a name keeps its own spacing")
+	css_ok(t, `a{background:url(http://x.org/a.png)}b:hover{c:d}`, 2, "a {\n  background: url(http://x.org/a.png)\n}\n\nb:hover {\n  c: d\n}\n", "url(): verbatim, and the selector after it untouched")
+	css_ok(t, `a{background:url(data:image/png;base64,AA==)}`, 2, "a {\n  background: url(data:image/png;base64,AA==)\n}\n", "url(): a data URI keeps its ; and ,")
+	css_ok(t, `a{content:"};{"}`, 2, "a {\n  content: \"};{\"\n}\n", "a string holding } ; { is text")
+	css_ok(t, `a:hover /* ; */ {color:red}`, 2, "a:hover /* ; */ {\n  color: red\n}\n", "a ; inside a comment does not make a selector a declaration")
+	css_ok(t, `.a-#{$n}{width:#{$w}px}`, 2, ".a-#{$n} {\n  width: #{$w}px\n}\n", "05-08: SCSS interpolation is verbatim")
+	css_ok(t, `a{filter:progid:DXImage(x=1)}`, 2, "a {\n  filter: progid:DXImage(x=1)\n}\n", "only the first colon of a declaration takes a space")
+	css_ok(t, `@extend a:hover;`, 2, "@extend a:hover;\n", "an at-rule's colon is not a declaration colon")
+}
+
+// The backstop itself: css_same must tell a whitespace-only reflow from a change
+// of meaning, independently of the formatter.
+@(test)
+test_css_same :: proc(t: ^testing.T) {
+	same :: proc(t: ^testing.T, a, b: string, want: bool, label: string) {
+		got := css_same(transmute([]u8)a, transmute([]u8)b)
+		testing.expectf(t, got == want, "%s: css_same(%q, %q) = %v, want %v", label, a, b, got, want)
+	}
+	same(t, "a{color:red}", "a {\n  color: red\n}\n", true, "a reflow is the same sheet")
+	same(t, "li:not(:last-child){}", "li:not(: last-child) {}", false, "05-01's output is a different sheet")
+	same(t, "a b{}", "ab{}", false, "a descendant combinator is not whitespace to drop")
+	same(t, "a:hover{}", "a: hover{}", false, "a pseudo-class colon's space matters")
+	same(t, "a{x:url(a b)}", "a{x:url(a  b)}", false, "url() is compared byte for byte")
+	same(t, "a{content:\"a  b\"}", "a{content:\"a b\"}", false, "a string is compared byte for byte")
+	same(t, "// c\na{}", "// c a{}", false, "a line comment's newline is required")
+	same(t, "@media(min-width:1px){}", "@media(min-width: 1px){}", true, "a media feature's value colon")
+	same(t, "a{x:#{$a}}", "a{x:# {$a}}", false, "interpolation is one token")
+	same(t, "a{b:c}", "a{b:d}", false, "a changed word is a change")
+}
+
 @(test)
 test_css_format_refuses :: proc(t: ^testing.T) {
 	bad :: proc(t: ^testing.T, src: string, want: Css_Error, label: string) {

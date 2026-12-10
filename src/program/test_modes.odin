@@ -4580,6 +4580,338 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
 	}
 
+	// --- `newtpad regexlinetest` -- regex is line-scoped (audit 09-01) ---
+
+	// A regex search over `src`, the way the find bar runs one. `filter` puts the
+	// result in the filter view too, so the list and the matches can be compared.
+	@(private = "file")
+	rl_open :: proc(src, pattern: string, filter := false) -> ^Document {
+		c := make([]u8, len(src))
+		copy(c, transmute([]u8)src)
+		d := new(Document)
+		d^ = doc_from_content(c, "rl.txt", .UTF8)
+		d.find.regex = true
+		d.find.case_sens = true
+		find_open(d, false, no_jump = true)
+		for r in pattern {find_input_rune(d, r)}
+		find_wait(d)
+		if filter {find_set_filter(d, true)}
+		return d
+	}
+
+	@(private = "file")
+	rl_close :: proc(d: ^Document) {
+		doc_close(d)
+		free(d)
+	}
+
+	@(private = "file")
+	rl_offsets :: proc(d: ^Document) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		for m, i in d.find.matches {fmt.sbprintf(&sb, "%s%d+%d", "" if i == 0 else " ", m, d.find.match_len[i])}
+		return strings.to_string(sb)
+	}
+
+	regex_line_test_run :: proc() {
+		bad := 0
+		ANCH :: "ERROR a\nINFO b\nERROR c\nx ERROR\n" // lines at 0, 8, 15, 23; the last ERROR is at 25
+
+		fmt.println("-- find: ^, $ and . stop at the line --")
+		{
+			d := rl_open(ANCH, "^ERROR")
+			li_chk(&bad, rl_offsets(d) == "0+5 15+5", fmt.tprintf("^ERROR matches the two lines that start with it (%s; want 0+5 15+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open(ANCH, "ERROR$")
+			li_chk(&bad, rl_offsets(d) == "25+5", fmt.tprintf("ERROR$ matches the line that ends with it (%s; want 25+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open(ANCH, "ERROR.*")
+			li_chk(&bad, rl_offsets(d) == "0+7 15+7 25+5", fmt.tprintf("ERROR.* is one match per line, none past its newline (%s; want 0+7 15+7 25+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open(ANCH, "a.INFO")
+			li_chk(&bad, len(d.find.matches) == 0, fmt.tprintf("`.` does not match the newline: a.INFO finds nothing (%s)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open("a\n\nb\n", "^$")
+			li_chk(&bad, len(d.find.matches) >= 1 && d.find.matches[0] == 2, fmt.tprintf("^$ finds the empty line at 2 (%s)", rl_offsets(d)))
+			rl_close(d)
+		}
+
+		fmt.println("-- CRLF: $ holds before the CR, and .* does not take it --")
+		{
+			d := rl_open("ERROR a\r\nx ERROR\r\n", "ERROR$")
+			li_chk(&bad, rl_offsets(d) == "11+5", fmt.tprintf("ERROR$ on CRLF (%s; want 11+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open("ERROR a\r\nx ERROR\r\n", "ERROR.*")
+			li_chk(&bad, rl_offsets(d) == "0+7 11+5", fmt.tprintf("ERROR.* on CRLF stops before the CR (%s; want 0+7 11+5)", rl_offsets(d)))
+			rl_close(d)
+		}
+
+		fmt.println("-- the filter view lists the lines find matched --")
+		{
+			d := rl_open(ANCH, "^ERROR", filter = true)
+			li_chk(&bad, doc_filtering(d) && len(d.filter_lines) == 2, fmt.tprintf("filter on ^ERROR lists 2 lines (%d)", len(d.filter_lines)))
+			rl_close(d)
+		}
+
+		fmt.println("-- Replace All rewrites lines, not blocks --")
+		{
+			d := rl_open(ANCH, "ERROR.*")
+			append(&d.find.replace, ..transmute([]u8)string("X"))
+			n, _ := find_replace_all(d)
+			got := doc_text_for_test(d)
+			li_chk(&bad, n == 3 && got == "X\nINFO b\nX\nx X\n", fmt.tprintf("ERROR.* -> X replaces 3 line tails (%d, %q)", n, got))
+			rl_close(d)
+			d = rl_open("ERROR a\r\nx ERROR\r\n", "ERROR.*")
+			append(&d.find.replace, ..transmute([]u8)string("X"))
+			n, _ = find_replace_all(d)
+			got = doc_text_for_test(d)
+			li_chk(&bad, n == 2 && got == "X\r\nx X\r\n", fmt.tprintf("...and keeps every CRLF (%d, %q)", n, got))
+			rl_close(d)
+			// Captures re-matched in find_subst_one's window: `^` and `$` must
+			// hold there exactly where the scan had them, or the groups come out
+			// empty.
+			d = rl_open("ERROR a\nINFO b\n", "^(\\w+) (\\w)$")
+			append(&d.find.replace, ..transmute([]u8)string("$2-$1"))
+			n, _ = find_replace_all(d)
+			got = doc_text_for_test(d)
+			li_chk(&bad, n == 2 && got == "a-ERROR\nb-INFO\n", fmt.tprintf("^(\\w+) (\\w)$ -> $2-$1 keeps its groups on every line (%d, %q)", n, got))
+			rl_close(d)
+		}
+
+		fmt.println("-- over SEARCH_SYNC_MAX: the worker's blocks are line-scoped too --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			want := 0
+			for i := 0; strings.builder_len(sb) <= SEARCH_SYNC_MAX * 3; i += 1 {
+				if i % 7 == 0 {fmt.sbprintf(&sb, "ERROR line %d tail\n", i);want += 1} else {fmt.sbprintf(&sb, "info line %d ERROR inside\n", i)}
+			}
+			src := strings.to_string(sb)
+			d := rl_open(src, "^ERROR.*")
+			crossing := 0
+			for m, i in d.find.matches {
+				if strings.contains_rune(src[m:m + d.find.match_len[i]], '\n') {crossing += 1}
+			}
+			li_chk(&bad, len(src) > SEARCH_SYNC_MAX, fmt.tprintf("fixture: %d bytes, over SEARCH_SYNC_MAX (%d)", len(src), SEARCH_SYNC_MAX))
+			li_chk(&bad, len(d.find.matches) == want && crossing == 0, fmt.tprintf("^ERROR.* finds every ERROR line and nothing else (%d, want %d; %d span a newline)", len(d.find.matches), want, crossing))
+			rl_close(d)
+		}
+
+		mode_done("regexlinetest", bad)
+	}
+
+	// --- `newtpad instancetest` -- the mutex and the hand-off follow the primary (08-05) ---
+	//
+	// Two real processes on a namespaced mutex and class (drive_enable's names, so
+	// the owner's Newtpad is never involved). The child runs main's own
+	// instance_startup_claim, as a torn-off window (`detached`) or as a primary,
+	// says so through a file, and holds whatever it got until told to stop.
+
+	@(private = "file")
+	Inst_Child :: struct {
+		exe, ns, dir, role: string,
+		code:               u32,
+		ok:                 bool,
+		done:               bool, // atomic
+	}
+
+	@(private = "file")
+	inst_child_thread :: proc(data: rawptr) {
+		c := (^Inst_Child)(data)
+		c.code, c.ok = plat.process_run_wait(c.exe, []string{"instancetest", "child", c.role, c.ns, c.dir}, 20_000)
+		intrinsics.atomic_store(&c.done, true)
+	}
+
+	// The child side: `instancetest child <role> <ns> <dir>`.
+	@(private = "file")
+	inst_child_run :: proc(role, ns, dir: string) {
+		plat.instance_test_mutex = fmt.tprintf("Local\\NewtpadSingleInstance.test.%s", ns)
+		got := instance_startup_claim(role == "detached")
+		ready := fmt.tprintf("%s%cready", dir, '\\')
+		plat.file_write_atomic(ready, transmute([]u8)fmt.tprintf("%v", got))
+		stop := fmt.tprintf("%s%cstop", dir, '\\')
+		for _ in 0 ..< 1500 {
+			if os.exists(stop) {break}
+			time.sleep(10 * time.Millisecond)
+		}
+		mode_done("instancetest child", 0)
+	}
+
+	// Start a child in `role`, wait for its claim, run `parent`, stop it. Returns
+	// what the CHILD's claim said and what the parent's own claim said meanwhile.
+	@(private = "file")
+	inst_with_child :: proc(role, ns: string) -> (child_primary, parent_primary, ran: bool) {
+		dir := fmt.tprintf("%s%cnewtpad-insttest-%d-%s", os.get_env("TEMP", context.temp_allocator), '\\', plat.drive_pid(), role)
+		os.make_directory(dir)
+		defer os.remove_all(dir)
+		c := Inst_Child{exe = plat.exe_path(), ns = ns, dir = dir, role = role}
+		th := thread.create_and_start_with_data(&c, inst_child_thread)
+		ready := fmt.tprintf("%s%cready", dir, '\\')
+		for i := 0; i < 1000 && !os.exists(ready) && !intrinsics.atomic_load(&c.done); i += 1 {time.sleep(10 * time.Millisecond)}
+		if b, rerr := os.read_entire_file(ready, context.temp_allocator); rerr == nil {
+			ran = true
+			child_primary = string(b) == "true"
+			parent_primary = instance_startup_claim(false)
+			plat.instance_release_for_test()
+		}
+		plat.file_write_atomic(fmt.tprintf("%s%cstop", dir, '\\'), transmute([]u8)string("1"))
+		thread.join(th)
+		thread.destroy(th)
+		if !ran {fmt.printfln("  (child %s: exited ok=%v code=%d, dir %q)", role, c.ok, c.code, dir)}
+		return
+	}
+
+	instance_test_run :: proc() {
+		if len(os.args) > 5 && os.args[2] == "child" {
+			inst_child_run(os.args[3], os.args[4], os.args[5])
+			return
+		}
+		bad := 0
+		ns := fmt.tprintf("insttest-%d", plat.drive_pid())
+		plat.instance_test_mutex = fmt.tprintf("Local\\NewtpadSingleInstance.test.%s", ns)
+		li_chk(&bad, plat.instance_test_mutex != "Local\\NewtpadSingleInstance", fmt.tprintf("a private mutex name (%s), never the owner's", plat.instance_test_mutex))
+
+		fmt.println("-- the mutex: a torn-off window never holds it --")
+		{
+			// Control first: a PRIMARY child holds the mutex, so this process is
+			// not primary. Proves the check can see a held mutex at all.
+			cp, pp, ran := inst_with_child("primary", ns)
+			li_chk(&bad, ran && cp && !pp, fmt.tprintf("control: while a primary child holds it, a new launch is not primary (child %v, parent %v, ran %v)", cp, pp, ran))
+			// The bug: a torn-off window (detached) held it for its whole life, so
+			// with the main window gone no launch could become primary again.
+			cp, pp, ran = inst_with_child("detached", ns)
+			li_chk(&bad, ran && !cp && pp, fmt.tprintf("with only a torn-off window alive, a new launch IS primary (child %v, parent %v, ran %v)", cp, pp, ran))
+		}
+
+		fmt.println("-- the hand-off: the primary's window, not the first of the class --")
+		{
+			cls := fmt.tprintf("NewtpadInstTest.%d", plat.drive_pid())
+			prim := plat.instance_test_window(cls, true)
+			torn := plat.instance_test_window(cls, false) // newer, so first in z-order
+			defer plat.instance_test_window_destroy(prim)
+			defer plat.instance_test_window_destroy(torn)
+			first := plat.instance_find_first_for_test(cls)
+			li_chk(&bad, prim != nil && torn != nil && first == torn, fmt.tprintf("precondition: FindWindowW returns the torn-off window first (%v; primary %v, torn %v)", first, prim, torn))
+			got := plat.instance_find_primary_for_test(cls)
+			li_chk(&bad, got == prim, fmt.tprintf("the hand-off finds the PRIMARY's window (%v, want %v)", got, prim))
+			plat.instance_test_window_destroy(prim)
+			prim = nil
+			got = plat.instance_find_primary_for_test(cls)
+			li_chk(&bad, got == nil, fmt.tprintf("with no primary window, the hand-off finds none rather than a torn-off one (%v)", got))
+		}
+
+		// main's call sites, by source: the claim goes through the proc the test
+		// runs, and the primary marks its window.
+		{
+			src := #load("main.odin", string)
+			li_chk(&bad, strings.contains(src, "primary := instance_startup_claim(detach)"), "main.odin claims through instance_startup_claim")
+			li_chk(&bad, strings.contains(src, "if primary {plat.instance_mark_primary(window)}"), "main.odin marks the primary's window")
+		}
+		mode_done("instancetest", bad)
+	}
+
+	// --- `newtpad entereoltest` -- Enter writes the document's own terminator (TS-02) ---
+	//
+	// A bare '\n' in a CRLF file silently mixes line endings, and doc.eol is only
+	// detected at open, so the status bar keeps saying CRLF and nothing tells the
+	// user. These checks used to live in the two-argument `<file> edittest`, which
+	// has no verdict: with the CRLF branch sabotaged they printed FAIL and exited 0.
+	@(private = "file")
+	enter_eol_case :: proc(bad: ^int, label, text: string, eol: base.Line_Ending, anchor, cursor: int, want: string) {
+		d: Document
+		d.pt = base.pt_init(transmute([]u8)text)
+		defer base.pt_destroy(&d.pt)
+		d.eol = eol
+		d.anchor, d.cursor = anchor, cursor
+		doc_insert_newline(&d)
+		got := doc_debug_string(&d)
+		li_chk(bad, got == want, fmt.tprintf("%s -> %q (want %q)", label, got, want))
+	}
+
+	enter_eol_test_run :: proc() {
+		bad := 0
+		enter_eol_case(&bad, "Enter on CRLF", "hello\r\nworld\r\n", .CRLF, 5, 5, "hello\r\n\r\nworld\r\n")
+		// Mirror on LF: the fix must not be a hardcoded CRLF.
+		enter_eol_case(&bad, "Enter on LF", "hello\nworld\n", .LF, 5, 5, "hello\n\nworld\n")
+		// .Mixed (a file that already disagrees with itself) takes the LF path.
+		enter_eol_case(&bad, "Enter on Mixed", "hello\nworld\n", .Mixed, 5, 5, "hello\n\nworld\n")
+		// Enter replaces an active selection exactly as doc_insert_rune does.
+		enter_eol_case(&bad, "Enter replaces a selection (CRLF)", "hello\r\nworld\r\n", .CRLF, 7, 12, "hello\r\n\r\n\r\n")
+		mode_done("entereoltest", bad)
+	}
+
+	// --- `newtpad crashreporttest` -- what a real crash leaves behind (CRASH-02..07) ---
+	//
+	// Runs `crashtest null` as a CHILD process on a scratch session directory --
+	// a real access violation through the real unhandled-exception filter -- and
+	// then reads what it wrote: the .txt (module base, RVAs, the fault's data
+	// address, registers, the newest breadcrumbs, no account name, no document
+	// path) and the hot-exit save (session.txt and the dirty tab's backup).
+	crash_report_test_run :: proc() {
+		bad := 0
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		dir := fmt.tprintf("%s%cnewtpad-crashreport-%d", tmp, '\\', plat.drive_pid())
+		os.remove_all(dir)
+		os.make_directory(dir)
+		defer os.remove_all(dir)
+		os.set_env("NEWTPAD_SESSION_DIR", dir)
+		li_chk(&bad, os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == dir, "the child gets a scratch session directory")
+
+		code, ok := plat.process_run_wait(plat.exe_path(), []string{"crashtest", "null"}, 60_000)
+		li_chk(&bad, ok && code == 0xC0000005, fmt.tprintf("the child died of the access violation (ok %v, code 0x%x)", ok, code))
+
+		crashes := fmt.tprintf("%s%ccrashes", dir, '\\')
+		txt_path, dmp_path := "", ""
+		if fh, err := os.open(crashes); err == nil {
+			if fis, rerr := os.read_dir(fh, -1, context.temp_allocator); rerr == nil {
+				for fi in fis {
+					if strings.has_suffix(fi.name, ".txt") {txt_path = fi.fullpath}
+					if strings.has_suffix(fi.name, ".dmp") {dmp_path = fi.fullpath}
+				}
+			}
+			os.close(fh)
+		}
+		li_chk(&bad, txt_path != "" && dmp_path != "", fmt.tprintf("a .txt and a .dmp were written (%q, %q)", txt_path, dmp_path))
+		raw, _ := os.read_entire_file(txt_path, context.temp_allocator)
+		rep := string(raw)
+
+		fmt.println("-- CRASH-02: resolvable without the lucky frame chain --")
+		li_chk(&bad, strings.contains(rep, "module:    base 0x") && !strings.contains(rep, "module:    base 0x0 "), "the report names the image base")
+		li_chk(&bad, strings.contains(rep, " timestamp 0x") && !strings.contains(rep, "timestamp 0x00000000"), "...and the PE timestamp that names the build")
+		li_chk(&bad, strings.contains(rep, "  newtpad+0x"), "backtrace frames carry their RVA in the exe")
+		li_chk(&bad, strings.contains(rep, "  rva 0x"), "the fault address carries its RVA")
+
+		fmt.println("-- CRASH-03: the fault's own facts --")
+		li_chk(&bad, strings.contains(rep, "access:    write at 0x0\n"), "the access violation says write, at data address 0x0")
+		li_chk(&bad, strings.contains(rep, "registers:") && strings.contains(rep, "  rip 0x") && strings.contains(rep, "rip rva 0x"), "the faulting thread's registers, rip resolved into the exe")
+
+		fmt.println("-- CRASH-04: the breadcrumbs that matter are kept --")
+		li_chk(&bad, strings.contains(rep, "LAST-BREADCRUMB"), "the NEWEST line before the fault is in the report, past a full ring")
+		li_chk(&bad, strings.contains(rep, "INF tab close slot=1 active=false open=2"), "a tab close is an info-level breadcrumb")
+		li_chk(&bad, strings.contains(rep, "INF cmd Find_Open"), "a command is an info-level breadcrumb")
+		li_chk(&bad, diag_cmd_retained(.Find_Open) && !diag_cmd_retained(.Cursor_Left) && !diag_cmd_retained(.Insert_Tab) && !diag_cmd_retained(.Block_Extend_Down), "keystroke-rate commands stay at debug so a held key cannot flush the ring")
+
+		fmt.println("-- CRASH-06: nothing of the user's in the report --")
+		home := os.get_env("USERPROFILE", context.temp_allocator)
+		li_chk(&bad, len(home) > 3 && strings.has_prefix(strings.to_lower(dir, context.temp_allocator), strings.to_lower(home, context.temp_allocator)), fmt.tprintf("precondition: the session dir is under %%USERPROFILE%% (%q)", dir))
+		li_chk(&bad, strings.contains(rep, "%USERPROFILE%"), "a path under the home folder is written as %USERPROFILE%")
+		li_chk(&bad, len(home) > 3 && !strings.contains(strings.to_lower(rep, context.temp_allocator), strings.to_lower(home, context.temp_allocator)), "the home folder (the account name) appears nowhere")
+		li_chk(&bad, !strings.contains(rep, "resignation-letter") && !strings.contains(rep, "Documents"), "an opened file's path is not logged")
+		li_chk(&bad, strings.contains(rep, "open file (29 bytes)"), "...its size is")
+
+		fmt.println("-- CRASH-07: the hot-exit save ran --")
+		sess, serr := os.read_entire_file(fmt.tprintf("%s%csession.txt", dir, '\\'), context.temp_allocator)
+		li_chk(&bad, serr == nil && len(sess) > 0, "session.txt was written by the crash handler")
+		bk, berr := os.read_entire_file(fmt.tprintf("%s%cbackups%cbackup-0", dir, '\\', '\\'), context.temp_allocator)
+		li_chk(&bad, berr == nil && string(bk) == "crash-survivor: unsaved text\n", fmt.tprintf("the dirty tab's text is in its backup (%q)", string(bk)))
+
+		fmt.println("-- CRASH-05/06: the issue does not ask for the dump --")
+		{
+			ubuf: [1024]u8
+			url := plat.crash_issue_url(0xC0000005, 0x1234, ubuf[:])
+			li_chk(&bad, url != "" && strings.contains(url, "do%20not%20post%20it%20publicly") && !strings.contains(url, "attach%20them"), "the prefilled issue says the dump stays private")
+		}
+		mode_done("crashreporttest", bad)
+	}
+
 	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back (spec §5) ---
 
 	// `n` lines, every third one matching "x"; `pad` widens each line so a big
@@ -5735,6 +6067,34 @@ when NEWTPAD_TESTS {
 			} else {li_chk(&bad, false, "open pipe.log")}
 			fsrc_drop(d)
 		}
+		{ // 6b. The split cache is ONE process-wide table (g_field_cache, §6eb):
+			// two documents asking about the same line start must each get their own
+			// split, through each other's evictions. Both are fresh, so both are at
+			// revision 0 -- only the source gen tells their entries apart.
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 40 {fmt.sbprintf(&sb, "2026-12-02 10:20:%02d | %s | auth | user %d signed in\n", i % 60, "info" if i % 3 > 0 else "warn", i)}
+			da := fsrc_open(dir, "pipe-a.log", strings.to_string(sb))
+			db := fsrc_open(dir, "vendor-b.log", fx.content)
+			if da != nil && db != nil {
+				g_field_cache = {}
+				sa, oka := field_line_split(da, 0)
+				na := sa.n if oka else 0
+				sb2, okb := field_line_split(db, 0)
+				nb := sb2.n if okb else 0
+				sa2, oka2 := field_line_split(da, 0)
+				na2 := sa2.n if oka2 else 0
+				li_chk(&bad, da.revision == db.revision && da.field_src.gen != db.field_src.gen, fmt.tprintf("precondition: same revision (%d, %d), different source gens", da.revision, db.revision))
+				li_chk(&bad, na == 3 && nb == 7 && na2 == 3, fmt.tprintf("two documents at line start 0 each get their own split through the shared cache (pipe %d, vendor %d, pipe again %d; want 3, 7, 3)", na, nb, na2))
+			} else {li_chk(&bad, false, "open the two cache-sharing documents")}
+			fsrc_drop(da)
+			fsrc_drop(db)
+			// And Document no longer carries a cache by value.
+			// A budget, not an exact size: 13,024 bytes when the cache moved out, 23,776 with
+			// the cache inline. Every by-value copy is compiled as a per-field copy,
+			// so this number is release .text -- raise it only with a measurement.
+			DOC_SIZE_BUDGET :: 16 * 1024
+			li_chk(&bad, size_of(Document) <= DOC_SIZE_BUDGET, fmt.tprintf("Document is %d bytes, within its %d-byte budget (the split cache, %d bytes, is not inline)", size_of(Document), DOC_SIZE_BUDGET, size_of(g_field_cache)))
+		}
 		{ // 7. Prose: None (the status label's "no fields found" is statusbartest's).
 			sb := strings.builder_make(context.temp_allocator)
 			for i in 0 ..< 40 {fmt.sbprintf(&sb, "We met on day %d, talked about the plan, and agreed, mostly, to ship it.\n", i)}
@@ -5809,7 +6169,7 @@ when NEWTPAD_TESTS {
 		cold60 :: proc(doc: ^Document, starts: []int) -> (best: f64, oks: int) {
 			best = max(f64)
 			for _ in 0 ..< 10 {
-				doc.field_cache = {}
+				g_field_cache = {}
 				oks = 0
 				t0 := time.tick_now()
 				for ls in starts[:60] {if _, ok := field_line_split(doc, ls); ok {oks += 1}}
@@ -5834,7 +6194,7 @@ when NEWTPAD_TESTS {
 			best, oks := cold60(&doc, starts[:])
 			li_chk(&bad, oks == 0 && best <= gate, fmt.tprintf("60 cold near-miss splits cost %.0f us, none split (gate %.0f us, %s build)", best, gate, build))
 			// A real frame: one fill per drawn logical line, none on a warm frame.
-			doc.field_cache = {}
+			g_field_cache = {}
 			doc.top = starts[10]
 			f0, b0 := field_split_fills, field_split_bytes
 			fr := fw_frame(&h, &doc, 200)
@@ -6062,7 +6422,8 @@ when NEWTPAD_TESTS {
 			li_chk(bad, strings.contains(MAIN, "if doc.field_wrap {mode = field_wrap_label(doc)}"), "source: the status view name reads field_wrap (main.odin)")
 			li_chk(bad, strings.contains(MENU, "d.wrap && !d.field_wrap"), "source: View > Word Wrap's check excludes field wrap (menu.odin)")
 			li_chk(bad, strings.contains(DRIVE, "\\\"field_wrap\\\":%v,\\\"fields\\\":"), "source: the driver's state carries field_wrap and fields (drive.odin)")
-			li_chk(bad, strings.contains(BLOCK, "if doc.wrap || doc.field_wrap {"), "source: column select refuses under field wrap (block.odin)")
+			li_chk(bad, strings.contains(BLOCK, "return .Field_And_Word_Wrap_On if doc.wrap else .Field_Wrap_On"), "source: column select refuses under field wrap, with its own refusal (block.odin)")
+			li_chk(bad, strings.contains(DRIVE, "jkv_s(b, \"field_wrap_label\", strings.trim_space(field_wrap_label(doc)))"), "source: the driver's state carries the field-wrap label (drive.odin)")
 		}
 		a: App
 		menu_init(&a.menu)
@@ -6101,7 +6462,17 @@ when NEWTPAD_TESTS {
 		d.field_wrap = true
 		d.wrap = false
 		ref := block_extend(d, &t, 0, 1)
-		li_chk(bad, ref == .Wrap_On && !d.block, fmt.tprintf("column selection is refused under field wrap, word wrap off underneath (%v, block %v)", ref, d.block))
+		li_chk(bad, ref == .Field_Wrap_On && !d.block, fmt.tprintf("column selection is refused under field wrap, word wrap off underneath (%v, block %v)", ref, d.block))
+		// ...and the note names the key that leaves FIELD wrap (§6dy owed): Alt+Z
+		// from here switches to word wrap, which refuses again.
+		a.notice = ""
+		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
+		li_chk(bad, a.notice == "[COLUMN SELECT NEEDS FIELD WRAP OFF - press Ctrl+Alt+Z]", fmt.tprintf("the refusal note names Ctrl+Alt+Z (%q)", a.notice))
+		d.wrap = true
+		a.notice = ""
+		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
+		li_chk(bad, a.notice == "[COLUMN SELECT NEEDS WRAP OFF - press Ctrl+Alt+Z, then Alt+Z]" && !d.block, fmt.tprintf("with word wrap underneath, it names both keys (%q)", a.notice))
+		d.wrap = false
 		// The View menu: both rows, never both checked.
 		fwrow, wrow: Menu_Item
 		for m in menus {
@@ -9466,12 +9837,14 @@ when NEWTPAD_TESTS {
 			for _ in 0 ..< (MAX_MATCHES - 3) % 10 {strings.write_byte(&b, 'e')}
 			tf_seam(bad, t, {name = "cap", initial = strings.to_string(b), query = "e", appends = {"\neeeeeeeeee\neeeeeeeeee\neeeeeeeeee\n"}, cur = -1, want_n = MAX_MATCHES, want_trunc = true})
 		}
-		// Regex across lines (`o\nb`): the match at 3 starts on the old last line
-		// and ends in the appended bytes. Resuming from the old last line's start
-		// gave [12] where a fresh search gives [3, 12]; regex mode re-runs now.
-		tf_seam(bad, t, {name = "regexnl", initial = "halo\n", query = "o\\nb", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
+		// Regex is line-scoped since 09-01, so a pattern can no longer span the
+		// old last line and the appended bytes (`o\nb` matches nothing at all).
+		// What is left to guard is an ANCHOR at the seam: `o$` on the old last
+		// line ("halo") and on appended lines, extended == fresh.
+		tf_seam(bad, t, {name = "regexnl", initial = "halo\n", query = "o$", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
 		// ...and in the filter view, where the row list has to match too.
-		tf_seam(bad, t, {name = "regexnlfilter", initial = "halo\n", query = "o\\nb", regex = true, filter = true, appends = {"bar\nzoo\nbee\n", "go\nbe\n"}, cur = -1, want_n = 3})
+		tf_seam(bad, t, {name = "regexnlfilter", initial = "halo\n", query = "o$", regex = true, filter = true, appends = {"bar\nzoo\nbee\n", "go\nbe\n"}, cur = -1, want_n = 3})
+		tf_seam(bad, t, {name = "regexnlnone", initial = "halo\n", query = "o\\nb", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 0})
 		// A LITERAL query can hold a '\n' too: find_open seeds it from a selection.
 		tf_seam(bad, t, {name = "literalnl", initial = "halo\n", query = "o\nb", appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
 		// ...and that one CAN start before the old last line and end exactly at the
@@ -19109,8 +19482,11 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	require_scratch_session :: proc(mode: string) -> bool {
 		if os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
-			fmt.printfln("%s: refusing to run without NEWTPAD_SESSION_DIR", mode)
-			return false
+			// Exit 2, not a `return false` its caller turns into a normal return:
+			// that exited 0, so a sweep that forgot the variable got 20 green modes
+			// that had run nothing (audit TS-06).
+			fmt.printfln("%s: FAIL -- refusing to run without NEWTPAD_SESSION_DIR", mode)
+			os.exit(2)
 		}
 		return true
 	}
@@ -20491,7 +20867,9 @@ when NEWTPAD_TESTS {
 			// built-in, over a 64 KB head of near misses, all sharing ONE budget as
 			// langs_detect does. Without the sharing this is 32 x LANG_DETECT_STEPS.
 			N :: 32
-			defs: [N]base.Lang_Def
+			// Heap, not stack: 32 Lang_Defs are ~950 KB, which warned on every build.
+			defs := make([]base.Lang_Def, N)
+			defer delete(defs)
 			n := 0
 			for k in 0 ..< N {
 				src := strings.concatenate({fmt.tprintf("format = 1\nid = \"d%d\"\nname = \"D%d\"\n[detect]\n", k, k), "sample_line = 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b'\nmin_matches = 8\nconfirm_line = 'a{1,255}a*c'\n"}, context.temp_allocator)
@@ -24584,12 +24962,15 @@ if __name__ == "__main__":
 			//     and EVERY group falls back to empty -- the captured `a` is gone
 			//     from the document.
 			//
-			// Fixed by extending the window one byte past the line's text (see
-			// find_subst_one (3)), so `$` is false at a line end exactly as it was
-			// in the block. Sabotage by dropping `w1 += 1`: both fail with the
-			// outputs named above.
-			e2e(&bad, "pa\npa\npa\n", "(a)$|(a)", "<$1/$2>", "p</a>\np</a>\np</a>\n", "`$` is false at an ordinary line end, so the scan's branch is the one re-matched")
-			e2e(&bad, "xab\n", "(ab)$|(a)", "[$1|$2]", "x[|a]b\n", "...and a longer `$` branch cannot steal the span and take the captures with it")
+			// The point of both cases is still that the scan and the re-match
+			// AGREE. Since 09-01 the scan is line-scoped, so `$` is TRUE at an
+			// ordinary line end in the scan -- and the window now ends at the
+			// line's text so it is true there too. The expected outputs moved
+			// with the scan's answer: `(a)$` wins both, and `(ab)$` takes both
+			// bytes. A window that ran one byte past the line (the old fix)
+			// would now disagree with the scan: "p</a>" and empty groups.
+			e2e(&bad, "pa\npa\npa\n", "(a)$|(a)", "<$1/$2>", "p<a/>\np<a/>\np<a/>\n", "`$` is true at an ordinary line end in the scan AND the re-match, so the same branch wins")
+			e2e(&bad, "xab\n", "(ab)$|(a)", "[$1|$2]", "x[ab|]\n", "...and the longer `$` branch is the scan's match, so its capture survives")
 			// The same anchor, at END OF BUFFER, where `$` genuinely IS true and
 			// the window has nothing to add: the fix must not turn it off. Same
 			// pattern, no trailing newline, so the first branch is the right one.
@@ -25207,14 +25588,17 @@ if __name__ == "__main__":
 			defer base.pt_destroy(&doc.pt)
 			defer find_close(&doc)
 
+			// COUNTED from the first line (audit TS-05): this prologue used to print
+			// FAIL before `bad` existed, so a broken gutter round-trip exited 0.
+			bad := 0
 			find_open(&doc, false)
 			for r in straddle {find_input_rune(&doc, r)}
 			find_wait(&doc)
 			fmt.printfln("buffer %d KB, block %d KB", doc.pt.length / 1024, SEARCH_BLOCK / 1024)
-			fmt.printfln("straddling match: %d found, want 2", len(doc.find.matches))
+			li_chk(&bad, len(doc.find.matches) == 2, fmt.tprintf("straddling match: %d found, want 2", len(doc.find.matches)))
 			for m, i in doc.find.matches {
 				want := at if i == 0 else later
-				fmt.printfln("  match %d at %d want %d  %s", i, m, want, "OK" if m == want else "FAIL")
+				li_chk(&bad, m == want, fmt.tprintf("match %d at %d want %d", i, m, want))
 			}
 			// Line numbers for the filter gutter, counted by the worker in the same
 			// pass. Every match here is on its own line, so number == index+1 within
@@ -25224,11 +25608,11 @@ if __name__ == "__main__":
 			for ln, i in doc.filter_line_nos {
 				want := doc.filter_lines[i] / len(line) + 1 // fixed-width lines
 				if ln != want {
-					fmt.printfln("  line %d: got %d want %d FAIL", i, ln, want)
+					fmt.printfln("    line %d: got %d want %d", i, ln, want)
 					nums_ok = false
 				}
 			}
-			fmt.printfln("line numbers correct: %v  %s", nums_ok, "OK" if nums_ok else "FAIL")
+			li_chk(&bad, nums_ok, "filter line numbers are correct")
 
 			// The gutter must widen with the largest number, and col_x/col_at_x must
 			// both shift by it or the caret lands in the wrong column.
@@ -25240,27 +25624,28 @@ if __name__ == "__main__":
 				doc_update_gutter(&doc, cw)
 				g := GUTTER.w
 				round := col_at_x(cw, col_x(cw, 7)) == 7
-				fmt.printfln("gutter %0.f px, col_x/col_at_x round-trip: %v  %s", g, round, "OK" if g > 0 && round else "FAIL")
+				li_chk(&bad, g > 0 && round, fmt.tprintf("gutter %0.f px, col_x/col_at_x round-trip: %v", g, round))
 				doc.filter = false
 				doc_update_gutter(&doc, cw)
 				off := GUTTER.w == 0
-				fmt.printfln("no gutter outside filter view: %v  %s", off, "OK" if off else "FAIL")
+				li_chk(&bad, off, "no gutter outside filter view")
 			}
 
 			// Line starts drive the filter view; each match is on its own line here.
-			fmt.printfln("filter lines: %d (want 2)", len(doc.filter_lines))
+			li_chk(&bad, len(doc.filter_lines) == 2 && len(doc.find.matches) == 2, fmt.tprintf("filter lines: %d (want 2)", len(doc.filter_lines)))
 			for fl, i in doc.filter_lines {
+				if i >= len(doc.find.matches) {break}
 				m := doc.find.matches[i]
 				want := (m / len(line)) * len(line)
-				fmt.printfln("  line %d start %d want %d  %s", i, fl, want, "OK" if fl == want else "FAIL")
+				li_chk(&bad, fl == want, fmt.tprintf("filter line %d starts at %d want %d", i, fl, want))
 			}
 			// Case-insensitive, matching the find bar's behaviour.
 			clear(&doc.find.query)
 			for r in "straddle" {find_input_rune(&doc, r)}
 			find_wait(&doc)
-			fmt.printfln("case-insensitive: %d found, want 2", len(doc.find.matches))
+			li_chk(&bad, len(doc.find.matches) == 2, fmt.tprintf("case-insensitive: %d found, want 2", len(doc.find.matches)))
 
-			bad := findtest_filter_click()
+			bad += findtest_filter_click()
 			bad += findtest_filter_click_frame()
 			bad += findtest_first_paint()
 			bad += findtest_autoselect()
@@ -25839,6 +26224,35 @@ if __name__ == "__main__":
 			// observable.
 			watch_publish_part(&bad, dir, WATCH_MAX + 8, WATCH_MAX + 7)
 			watch_publish_part(&bad, dir, 5, 2)
+
+			// Audit 04-01: the worker's OWN temp arena, over many polls. Each stat
+			// puts a wide path on the worker thread's temp allocator, which the frame
+			// loop's free_all never reaches. Three ~200-byte paths, 60 cycles at 5 ms:
+			// unfreed, that is 180 stats and well over 30 KB held at the end; freed per
+			// cycle, it is nothing.
+			watch_temp_part :: proc(bad: ^int, dir: string) {
+				a: App
+				defer app_destroy(&a)
+				for i in 0 ..< 3 {
+					d := new(Document)
+					d^ = doc_from_content(transmute([]u8)strings.clone("x\n"), fmt.tprintf("%s\\%s-%d.txt", dir, strings.repeat("long-path-segment", 10, context.temp_allocator), i), .UTF8)
+					app_add(&a, d)
+				}
+				a.active = 0
+				w: Watcher
+				w.interval_ms = 5
+				watcher_start(&w)
+				defer watcher_stop(&w)
+				watcher_publish(&w, &a)
+				CYCLES :: 60
+				for i := 0; i < 2000 && intrinsics.atomic_load(&w.cycles) < CYCLES; i += 1 {time.sleep(5 * time.Millisecond)}
+				n := intrinsics.atomic_load(&w.cycles)
+				held := intrinsics.atomic_load(&w.temp_held)
+				ok := n >= CYCLES && held < 1024
+				fmt.printfln("  %-6s the watcher's temp arena holds %d bytes after %d polls of 3 paths (want < 1024)", "ok" if ok else "FAIL", held, n)
+				if !ok {bad^ += 1}
+			}
+			watch_temp_part(&bad, dir)
 
 			// watcher_stop must not wait out the poll interval.
 			//
@@ -36702,7 +37116,47 @@ if __name__ == "__main__":
 				return
 			}
 
+			// T-05: the column count must cover a visible row past the 500-row sample.
+			tg_late_columns :: proc() -> (bad: int) {
+				fmt.println("-- T-05: fields that first appear past the sample get columns --")
+				W, H :: 1200, 500
+				h: Headless_Gpu
+				if !headless_gpu_init(&h, W, H, "tablegridtest/late-columns") {
+					fmt.println("  (skipped: offscreen device init failed)")
+					return
+				}
+				defer headless_gpu_destroy(&h)
+				px := BASE_PX_96
+				cw := plat.text_char_width(&h.text, px, .Doc)
+				sb := strings.builder_make(context.temp_allocator)
+				for _ in 0 ..< 600 {strings.write_string(&sb, "a,b,c\n")}
+				late := strings.builder_len(sb)
+				for _ in 0 ..< 40 {strings.write_string(&sb, "a,b,c,d,e\n")}
+				doc := doc_from_content(transmute([]u8)strings.clone(strings.to_string(sb)), "late.csv", .UTF8)
+				defer doc_close(&doc)
+				doc.table, doc.table_delim, doc.table_headerless = true, ',', true
+				rows := table_visible_rows(&doc, f32(H), px)
+
+				doc.top = 0
+				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+				table_draw(&h.gfx, &h.quads, &h.text, &doc, px, cw, rows, f32(W), f32(H))
+				w3 := slice.clone(doc.table_widths[:], context.temp_allocator)
+				li_chk(&bad, len(doc.table_widths) == 3, fmt.tprintf("at the top, the sample's 3 columns (%d)", len(doc.table_widths)))
+
+				doc.top = late
+				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+				table_draw(&h.gfx, &h.quads, &h.text, &doc, px, cw, rows, f32(W), f32(H))
+				cols := table_cols_layout(&doc, cw, f32(W))
+				li_chk(&bad, len(doc.table_widths) == 5 && doc.table_cols == 5, fmt.tprintf("scrolled to rows of 5 fields: 5 columns (widths %d, drawn %d)", len(doc.table_widths), doc.table_cols))
+				li_chk(&bad, len(cols) == 5 && len(doc.table_align) == 5, fmt.tprintf("...and the layout the hit-test reads has all 5 (%d), with an alignment each (%d)", len(cols), len(doc.table_align)))
+				same := len(doc.table_widths) >= 3
+				for c in 0 ..< min(3, len(w3), len(doc.table_widths)) {if doc.table_widths[c] != w3[c] {same = false}}
+				li_chk(&bad, same, "the sampled columns kept their widths (nothing shifts on scroll)")
+				return
+			}
+
 			bad := tg_abs_cost()
+			bad += tg_late_columns()
 			bad += tg_header_fit()
 			bad += tg_live_pass()
 			bad += tg_abs_overcap()
@@ -36794,6 +37248,37 @@ if __name__ == "__main__":
 			plat.crash_set_silent(true) // no message box in a headless run
 			diag_init()
 			context = diag_context()
+			// A PRIMARY App with a dirty untitled tab, bound the way main binds it,
+			// so the fault runs the hot-exit save (CRASH-07: without this,
+			// diag_on_fatal skipped session_save and the crash suite never tested
+			// that unsaved work survives a crash). Only with a scratch session
+			// directory: the save writes session.txt and backups there.
+			if sdir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator); sdir != "" {
+				// More lines than the report holds FIRST, so everything below has to
+				// survive as the newest (CRASH-04: the report used to keep the oldest).
+				// Long lines, so the ring holds far more than the report's 64 KB.
+				pad := strings.repeat("x", 200, context.temp_allocator)
+				for i in 0 ..< base.LOG_RING + 100 {base.log_info("filler %d %s", i, pad)}
+				app := new(App)
+				d := new(Document)
+				d^ = doc_from_content(transmute([]u8)strings.clone("crash-survivor: unsaved text\n"), "", .UTF8)
+				d.modified = true
+				app_add(app, d)
+				app.active = 0
+				// A second tab, closed through the real path: its breadcrumb is what
+				// crashreporttest looks for (CRASH-04).
+				d2 := new(Document)
+				d2^ = doc_from_content(transmute([]u8)strings.clone("x\n"), "", .UTF8)
+				app_add(app, d2)
+				app_close(app, 1)
+				diag_bind_app(app, true, false)
+				// A path the report must never show (CRASH-06).
+				diag_open("C:\\Users\\someone\\Documents\\resignation-letter.txt", 29, true)
+				diag_cmd(.Find_Open)
+				// A path under the home folder, which the report must redact.
+				base.log_info("session at %s", sdir)
+				base.log_info("LAST-BREADCRUMB before the fault")
+			}
 			base.log_info("crashtest about to trigger %q", kind)
 			base.log_info("breadcrumb: pretend the user opened a file and typed")
 			switch kind {
@@ -43841,6 +44326,24 @@ if __name__ == "__main__":
 			ok1 := de == .UTF8 && dt == "café"
 			fmt.printfln("  %-6s default open detects UTF-8: enc=%v text=%q", "ok" if ok1 else "FAIL", de, dt)
 			if !ok1 {bad += 1}
+
+			// Audit 05-04: the first non-ASCII byte at 100 KB, past every head-only
+			// sniff. A Windows-1252 "é" there makes the file Windows-1252 through the
+			// real doc_open, and the text decodes to a real "é".
+			{
+				late := fmt.tprintf("%s%cnewtpad_enc_late1252.txt", tmp, '\\')
+				body := make([]u8, 100 * 1024 + 5, context.temp_allocator)
+				for i in 0 ..< len(body) {body[i] = 'a' if i % 64 != 63 else '\n'}
+				copy(body[100 * 1024:], transmute([]u8)string("caf\xE9\n"))
+				plat.file_write_atomic(late, body)
+				d, ok := doc_open(late)
+				txt := doc_debug_string(&d) if ok else ""
+				good := ok && d.enc == .CP1252 && strings.has_suffix(txt, "café\n")
+				fmt.printfln("  %-6s a Windows-1252 byte at 100 KB is Windows-1252: enc=%v tail=%q", "ok" if good else "FAIL", d.enc, txt[max(0, len(txt) - 6):])
+				if !good {bad += 1}
+				if ok {doc_close(&d)}
+				os.remove(late)
+			}
 
 			enc_forced :: proc(path: string, force: base.Encoding) -> (enc: base.Encoding, text: string) {
 				d, ok := doc_open(path, force)
@@ -55726,6 +56229,34 @@ if __name__ == "__main__":
 			return true
 		}
 
+		// `newtpad regexlinetest` -- one-argument, sweepable. Regex `^`, `$` and
+		// `.` are line-scoped in find, the filter view and Replace All (09-01).
+		if os.args[1] == "regexlinetest" {
+			regex_line_test_run()
+			return true
+		}
+
+		// `newtpad instancetest` -- one-argument, sweepable (it spawns itself as
+		// `instancetest child ...`). The single-instance mutex and the hand-off
+		// window follow the primary, never a torn-off window (08-05).
+		if os.args[1] == "instancetest" {
+			instance_test_run()
+			return true
+		}
+
+		// `newtpad crashreporttest` -- one-argument, sweepable. Crashes a CHILD
+		// (`crashtest null`) and reads its report and hot-exit save.
+		if os.args[1] == "crashreporttest" {
+			crash_report_test_run()
+			return true
+		}
+
+		// `newtpad entereoltest` -- one-argument, counted (audit TS-02).
+		if os.args[1] == "entereoltest" {
+			enter_eol_test_run()
+			return true
+		}
+
 		// `newtpad gutterdrawtest` -- one-argument, sweepable. The line-number
 		// gutter rendered offscreen and compared, pixel for pixel, against
 		// brute-force line numbers (audit 2026-12-09, 07-01/02/03).
@@ -57153,60 +57684,9 @@ if __name__ == "__main__":
 			fmt.printfln("redo x1    : %q", pre(doc_debug_string(&doc)))
 			doc_close(&doc)
 
-			// Enter must write the document's own terminator. A bare '\n' in a CRLF
-			// file silently mixes line endings, and doc.eol is only detected at open,
-			// so the status bar keeps saying CRLF and nothing tells the user.
-			nl: Document
-			nl.pt = base.pt_init(transmute([]u8)string("hello\r\nworld\r\n"))
-			defer base.pt_destroy(&nl.pt)
-			nl.eol = .CRLF
-			nl.cursor, nl.anchor = 5, 5
-			doc_insert_newline(&nl)
-			got := doc_debug_string(&nl)
-			want := "hello\r\n\r\nworld\r\n"
-			ok := got == want
-			fmt.printfln("  %-6s Enter on CRLF -> %q (want %q)", "ok" if ok else "FAIL", got, want)
-
-			// Mirror on LF: the fix must not be a hardcoded CRLF.
-			nl2: Document
-			nl2.pt = base.pt_init(transmute([]u8)string("hello\nworld\n"))
-			defer base.pt_destroy(&nl2.pt)
-			nl2.eol = .LF
-			nl2.cursor, nl2.anchor = 5, 5
-			doc_insert_newline(&nl2)
-			got2 := doc_debug_string(&nl2)
-			want2 := "hello\n\nworld\n"
-			ok2 := got2 == want2
-			fmt.printfln("  %-6s Enter on LF   -> %q (want %q)", "ok" if ok2 else "FAIL", got2, want2)
-
-			// .Mixed (a file that already disagrees with itself) falls through to
-			// the same LF path as .LF -- this was verified by inspection only until
-			// now; same buffer as the LF case above, so a bare LF is the only
-			// possible right answer either way.
-			nl2m: Document
-			nl2m.pt = base.pt_init(transmute([]u8)string("hello\nworld\n"))
-			defer base.pt_destroy(&nl2m.pt)
-			nl2m.eol = .Mixed
-			nl2m.cursor, nl2m.anchor = 5, 5
-			doc_insert_newline(&nl2m)
-			got2m := doc_debug_string(&nl2m)
-			want2m := "hello\n\nworld\n"
-			ok2m := got2m == want2m
-			fmt.printfln("  %-6s Enter on Mixed -> %q (want %q)", "ok" if ok2m else "FAIL", got2m, want2m)
-
-			// Enter must replace an active selection exactly as doc_insert_rune does,
-			// not just splice in beside it -- otherwise Enter with a selection active
-			// behaves differently from typing any other character.
-			nl3: Document
-			nl3.pt = base.pt_init(transmute([]u8)string("hello\r\nworld\r\n"))
-			defer base.pt_destroy(&nl3.pt)
-			nl3.eol = .CRLF
-			nl3.anchor, nl3.cursor = 7, 12 // selects "world"
-			doc_insert_newline(&nl3)
-			got3 := doc_debug_string(&nl3)
-			want3 := "hello\r\n\r\n\r\n"
-			ok3 := got3 == want3
-			fmt.printfln("  %-6s Enter replaces selection -> %q (want %q)", "ok" if ok3 else "FAIL", got3, want3)
+			// The Enter/EOL checks that lived here moved to the counted one-argument
+			// mode `entereoltest` (audit TS-02): this arm has no verdict, so they
+			// printed FAIL and exited 0.
 
 		case mode == "savetest" && len(os.args) > 3:
 			outp := os.args[3]

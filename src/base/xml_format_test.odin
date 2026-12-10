@@ -54,6 +54,40 @@ test_xml_format_idempotent :: proc(t: ^testing.T) {
 	testing.expectf(t, string(once) == string(twice), "idempotent:\n once %q\ntwice %q", string(once), string(twice))
 }
 
+// Audit 2026-12-09, 05-03 / 05-07 and the carried top-level-text item. Each
+// output is also re-parsed against its input by xml_same (the formatter's own
+// backstop), so a pass here is "formatted AND the same document".
+@(test)
+test_xml_format_audit_inputs :: proc(t: ^testing.T) {
+	svg := "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [ <!ENTITY ns_svg \"http://www.w3.org/2000/svg\"> ]><svg><g/></svg>"
+	xml_ok(t, svg, 2, "<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [ <!ENTITY ns_svg \"http://www.w3.org/2000/svg\"> ]>\n<svg>\n  <g/>\n</svg>\n", "05-03: a DOCTYPE internal subset keeps its ]>")
+	xml_ok(t, `<r><?php echo "a>b"; ?><x/></r>`, 2, "<r>\n  <?php echo \"a>b\"; ?>\n  <x/>\n</r>\n", "05-03: a PI ends at ?>, not at the first >")
+	xml_ok(t, `<r><a></a><b/></r>`, 2, "<r>\n  <a></a>\n  <b/>\n</r>\n", "05-07: an empty element stays empty")
+	xml_ok(t, `<r><sep> </sep><b/></r>`, 2, "<r>\n  <sep> </sep>\n  <b/>\n</r>\n", "05-07: a whitespace-only value is a value")
+	xml_ok(t, `<r><a x="1>2" y='<'/><b>t</b></r>`, 2, "<r>\n  <a x=\"1>2\" y='<'/>\n  <b>t</b>\n</r>\n", "attributes holding > and < are not tag ends")
+	xml_ok(t, `<r><c><![CDATA[ a ]]> b <![CDATA[<x>]]></c></r>`, 2, "<r>\n  <c><![CDATA[ a ]]> b <![CDATA[<x>]]></c>\n</r>\n", "CDATA holding markup is text")
+	xml_ok(t, `<r><p>Hi <b>x</b> there</p><q/></r>`, 2, "<r>\n  <p>Hi <b>x</b> there</p>\n  <q/>\n</r>\n", "mixed content is verbatim")
+	xml_ok(t, `<r><!-- a > b --><s/></r>`, 2, "<r>\n  <!-- a > b -->\n  <s/>\n</r>\n", "a comment holding > is one comment")
+	out, err, _ := xml_format(transmute([]u8)string("hello <b>x</b>"), 2, context.temp_allocator)
+	testing.expectf(t, err == .Stray_Text && out == nil, "text outside the root is refused, not dropped (got %v, %q)", err, string(out))
+}
+
+// The backstop itself, independently of the formatter.
+@(test)
+test_xml_same :: proc(t: ^testing.T) {
+	same :: proc(t: ^testing.T, a, b: string, want: bool, label: string) {
+		got := xml_same(transmute([]u8)a, transmute([]u8)b)
+		testing.expectf(t, got == want, "%s: xml_same(%q, %q) = %v, want %v", label, a, b, got, want)
+	}
+	same(t, "<a><b/></a>", "<a>\n  <b/>\n</a>\n", true, "indentation between markup is not content")
+	same(t, "<a></a>", "<a>\n</a>", false, "an empty value is not whitespace to add")
+	same(t, "<a> </a>", "<a>\n  </a>", false, "a whitespace value is content")
+	same(t, "<!DOCTYPE x [ <!ENTITY e \"v\"> ]><x/>", "<!DOCTYPE x [ <!ENTITY e \"v\">\n<x/>", false, "a lost ]> is a different document")
+	same(t, "<?php echo \"a>b\"; ?><x/>", "<?php echo \"a>\n<x/>", false, "a cut PI is a different document")
+	same(t, "t<a/>", "<a/>", false, "text outside the root is content")
+	same(t, "<a>x <b/></a>", "<a>x<b/></a>", false, "a space beside text is content")
+}
+
 @(test)
 test_xml_format_refuses :: proc(t: ^testing.T) {
 	bad :: proc(t: ^testing.T, src: string, want: Xml_Error, label: string) {

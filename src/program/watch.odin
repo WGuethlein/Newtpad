@@ -15,6 +15,7 @@
 package main
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -62,6 +63,20 @@ Watcher :: struct {
 	want:    [dynamic]Watch_Entry, // what the main thread asked to watch
 	found:   [dynamic]Watch_Entry, // stamps the worker observed as changed
 	pending: bool, // atomic: `found` is non-empty
+	// What the worker's own temp arena still holds at the end of a cycle, and how
+	// many cycles it has run (both atomic; watchtest reads them -- audit 04-01).
+	temp_held: int,
+	cycles:    int,
+	// The wait between cycles; 0 is WATCH_INTERVAL_MS. Only watchtest sets it.
+	interval_ms: int,
+}
+
+// Bytes the calling thread's default temp arena holds right now; 0 when the
+// context's temp allocator is something else.
+watch_temp_used :: proc() -> int {
+	ta := context.temp_allocator
+	if ta.procedure != runtime.default_temp_allocator_proc || ta.data == nil {return 0}
+	return int((^runtime.Default_Temp_Allocator)(ta.data).arena.total_used)
 }
 
 watcher_start :: proc(w: ^Watcher) {
@@ -193,6 +208,16 @@ watch_worker :: proc(data: rawptr) {
 			e.stamp = now // don't re-report the same change every cycle
 		}
 
+		// THIS THREAD'S temp arena, every cycle (audit 04-01). plat.file_stamp's
+		// wide path goes on context.temp_allocator, and the frame loop's free_all
+		// frees only the MAIN thread's -- this one belongs to the worker and nothing
+		// freed it, so it grew ~54 B per stat forever: about 63 MB a day with six
+		// tabs open. Nothing temp-allocated outlives a cycle (paths are cloned to
+		// the heap, stamps are values).
+		free_all(context.temp_allocator)
+		intrinsics.atomic_store(&w.temp_held, watch_temp_used())
+		intrinsics.atomic_add(&w.cycles, 1)
+
 		// Wait out the poll interval, but wake instantly when watcher_stop posts.
 		//
 		// This used to be twenty 50 ms sleeps with a cancel check between them, so
@@ -200,7 +225,8 @@ watch_worker :: proc(data: rawptr) {
 		// median, 58 ms worst, purely waiting for a sleep to end. It also woke this
 		// thread 20 times a second forever to test one flag. One signalled wait is
 		// both faster to cancel and one wakeup per second instead of twenty.
-		sync.sema_wait_with_timeout(&w.wake, WATCH_INTERVAL_MS * time.Millisecond)
+		ms := WATCH_INTERVAL_MS if w.interval_ms <= 0 else w.interval_ms
+		sync.sema_wait_with_timeout(&w.wake, time.Duration(ms) * time.Millisecond)
 	}
 	for e in local {delete(e.path)}
 }

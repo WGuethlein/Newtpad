@@ -3068,7 +3068,9 @@ Document :: struct {
 	// field boundaries. Implies wrapping (doc_wraps); `wrap` keeps the user's
 	// word-wrap choice underneath so turning field wrap off returns to it.
 	field_wrap:  bool,
-	field_cache: [FIELD_CACHE_N]Field_Cache_Entry,
+	// (The split cache is g_field_cache in fields.odin, NOT a field here: 64
+	// inline entries made Document ~11 KB bigger, and every by-value Document
+	// copy grew with it -- 320 KB of release .text, §6eb.)
 	field_src:   Field_Source, // where the splits come from (fields.odin); lazy
 	// Read-only table view of a CSV/TSV (see table.odin), toggled per document.
 	table:       bool,
@@ -3585,9 +3587,12 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 		if head_n > 0 && !base.safe_copy(head[:head_n], fv.bytes[:head_n]) {
 			doc.recovered = true // faulted pages came back zeroed; say so
 		}
-		enc, bom = base.detect_encoding(head[:head_n])
-	} else {
-		enc, bom = base.detect_encoding(fv.bytes)
+	}
+	// The encoding is judged over more than the head (05-04), through src_read:
+	// guarded over a mapping, whole over private memory.
+	{
+		sniff := base.src_from_bytes(fv.bytes, guarded = doc_is_file_backed(&doc))
+		enc, bom, _ = base.detect_encoding_src(&sniff)
 	}
 	if fe, has := force_enc.?; has {
 		// The BOM belonged to the encoding it announced. Under a different
@@ -3676,7 +3681,9 @@ when NEWTPAD_TESTS {
 		}
 		head: [base.SNIFF + 3]u8
 		n := plat.file_source_read(fs, 0, head[:], false)
-		enc, bom := base.detect_encoding(head[:n])
+		// The sniff reads through the source (05-04: head, middle and tail).
+		sniff := plat.file_source_as_source(fs)
+		enc, bom, _ := base.detect_encoding_src(&sniff)
 		if fe, has := force_enc.?; has {
 			if fe != enc {bom = 0}
 			enc = fe

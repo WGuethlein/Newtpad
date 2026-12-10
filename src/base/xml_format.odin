@@ -38,6 +38,8 @@ Xml_Error :: enum {
 	Too_Deep,
 	Truncated, // ended with elements still open
 	Empty,
+	Stray_Text, // non-whitespace text outside the root element
+	Changes_Meaning, // the result would not re-parse to the same document (xml_same)
 }
 
 // One token of XML, as far as this formatter cares.
@@ -76,9 +78,35 @@ xml_token :: proc(src: []u8, i: int) -> (kind: Xml_Kind, end: int, name: string,
 		if j + 2 >= len(src) {return .Cdata, i, "", false}
 		return .Cdata, j + 3, "", true
 	}
-	if i + 1 < len(src) && (src[i + 1] == '?' || src[i + 1] == '!') {
+	// A processing instruction ends at `?>`, not at the first `>` (05-03):
+	// `<?php echo "a>b"; ?>` was cut at `a>` and the rest dropped as text.
+	if i + 1 < len(src) && src[i + 1] == '?' {
 		j := i + 2
-		for j < len(src) && src[j] != '>' {j += 1}
+		for j + 1 < len(src) && !(src[j] == '?' && src[j + 1] == '>') {j += 1}
+		if j + 1 >= len(src) {return .Decl, i, "", false}
+		return .Decl, j + 2, "", true
+	}
+	// `<!DOCTYPE ...>` and friends end at the first `>` OUTSIDE quotes and
+	// outside an internal subset `[...]` (05-03: an Illustrator SVG's
+	// `<!DOCTYPE svg ... [ <!ENTITY ...> ]>` lost its `]>`).
+	if i + 1 < len(src) && src[i + 1] == '!' {
+		j := i + 2
+		brk := 0
+		for j < len(src) {
+			c := src[j]
+			if c == '"' || c == '\'' {
+				j += 1
+				for j < len(src) && src[j] != c {j += 1}
+				if j >= len(src) {break}
+			} else if c == '[' {
+				brk += 1
+			} else if c == ']' && brk > 0 {
+				brk -= 1
+			} else if c == '>' && brk == 0 {
+				break
+			}
+			j += 1
+		}
 		if j >= len(src) {return .Decl, i, "", false}
 		return .Decl, j + 1, "", true
 	}
@@ -161,22 +189,30 @@ xml_elem_extent :: proc(src: []u8, i: int, html := false) -> (end: int, has_text
 	if html && html_is_inline(name) {has_text = true}
 	depth := 1
 	p := e
+	// Has the element any child MARKUP? One with none -- `<a></a>`, `<sep> </sep>`
+	// -- has nothing to lay out, and laying it out anyway put a newline and an
+	// indent into its value (05-07: an empty config value became "\n  ").
+	has_child := false
 	for p < len(src) {
 		k, ne, nm, k_ok := xml_token(src, p)
 		if !k_ok {return p, has_text, .Unterminated}
 		#partial switch k {
 		case .Open:
 			if html && depth == 1 && html_is_inline(nm) {has_text = true}
+			if depth == 1 {has_child = true}
 			depth += 1
 		case .Self:
 			// A self-closing inline child (`<br/>`, `<img/>`) is just as much a
 			// break site as a paired one; the .Open case above never sees it.
 			if html && depth == 1 && html_is_inline(nm) {has_text = true}
+			if depth == 1 {has_child = true}
+		case .Comment, .Decl:
+			if depth == 1 {has_child = true}
 		case .Close:
 			depth -= 1
 			if depth == 0 {
 				if nm != name {return ne, has_text, .Unbalanced}
-				return ne, has_text, .None
+				return ne, has_text || !has_child, .None
 			}
 		case .Text:
 			if depth == 1 && !is_ws_only(string(src[p:ne])) {has_text = true}
@@ -219,6 +255,13 @@ xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context
 			// construction -- an element with real text was copied whole by the
 			// .Open branch and never reaches here -- so it is dropped, which is
 			// exactly the indentation this procedure is replacing.
+			//
+			// EXCEPT outside the root, where nothing copied it whole: `hello
+			// <b>x</b>` lost "hello". Refuse rather than drop it.
+			if depth == 0 && !is_ws_only(string(src[i:e])) {
+				delete(buf)
+				return nil, .Stray_Text, i
+			}
 			i = e
 			continue
 		case .Decl, .Comment, .Cdata:
@@ -277,7 +320,139 @@ xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context
 		return nil, .Empty, 0
 	}
 	append(&buf, '\n')
+	// THE BACKSTOP: re-parse the output and the input independently and refuse
+	// unless they are the same document (xml_same). 05-03 shipped because nothing
+	// checked; every rule above can be wrong and this is what stops it reaching
+	// the user's file.
+	if !xml_same(src, buf[:]) {
+		delete(buf)
+		return nil, .Changes_Meaning, 0
+	}
 	return buf[:], .None, 0
+}
+
+// --- the round-trip check -------------------------------------------------
+//
+// xml_same parses both texts into events -- start tag, end tag, comment, PI or
+// declaration, CDATA, text -- with its own scanner (not xml_token), and compares
+// them. Markup is compared byte for byte: the formatter never edits inside a tag.
+// Text is compared byte for byte too, with ONE licence: a whitespace-only text
+// node may differ (or vanish) when its parent also holds markup, which is the
+// indentation the formatter exists to change. Whitespace that is an element's
+// whole value (`<a> </a>`, `<a></a>`) and any text outside the root are content.
+//
+// It does not know HTML: in HTML mode whitespace between two INLINE elements
+// renders, and this check would let it change. html_format's inline rule is
+// what stops that; this is the backstop for everything else.
+
+@(private = "file")
+Xml_Ev :: struct {
+	kind:   u8, // 'S' start, 'Z' self-closing, 'E' end, 'C' comment, 'P' PI/decl, 'D' CDATA, 'T' text
+	text:   string,
+	parent: int, // index of the enclosing 'S' event, -1 at document level
+}
+
+@(private = "file")
+xml_events :: proc(src: []u8, evs: ^[dynamic]Xml_Ev) -> bool {
+	stack := make([dynamic]int, context.temp_allocator)
+	find :: proc(src: []u8, from: int, s: string) -> int {
+		for j := from; j + len(s) <= len(src); j += 1 {
+			if string(src[j:j + len(s)]) == s {return j}
+		}
+		return -1
+	}
+	i := 0
+	for i < len(src) {
+		par := stack[len(stack) - 1] if len(stack) > 0 else -1
+		if src[i] != '<' {
+			j := i
+			for j < len(src) && src[j] != '<' {j += 1}
+			append(evs, Xml_Ev{'T', string(src[i:j]), par})
+			i = j
+			continue
+		}
+		rest := string(src[i:])
+		kind: u8
+		end := -1
+		switch {
+		case len(rest) >= 4 && rest[:4] == "<!--":
+			if k := find(src, i + 4, "-->"); k >= 0 {end, kind = k + 3, 'C'}
+		case len(rest) >= 9 && rest[:9] == "<![CDATA[":
+			if k := find(src, i + 9, "]]>"); k >= 0 {end, kind = k + 3, 'D'}
+		case len(rest) >= 2 && rest[:2] == "<?":
+			if k := find(src, i + 2, "?>"); k >= 0 {end, kind = k + 2, 'P'}
+		case:
+			// A tag, or `<!...>` with an internal subset: the first `>` outside
+			// quotes and brackets.
+			brk := 0
+			j := i + 1
+			for j < len(src) {
+				c := src[j]
+				if c == '"' || c == '\'' {
+					k := j + 1
+					for k < len(src) && src[k] != c {k += 1}
+					if k >= len(src) {return false}
+					j = k
+				} else if c == '[' && rest[1] == '!' {
+					brk += 1
+				} else if c == ']' && brk > 0 {
+					brk -= 1
+				} else if c == '>' && brk == 0 {
+					end = j + 1
+					break
+				}
+				j += 1
+			}
+			if end < 0 {return false}
+			switch {
+			case rest[1] == '!':
+				kind = 'P'
+			case rest[1] == '/':
+				kind = 'E'
+			case src[end - 2] == '/':
+				kind = 'Z'
+			case:
+				kind = 'S'
+			}
+		}
+		if end < 0 {return false}
+		// An end tag belongs to its element's parent, not to the element: it
+		// must not count as markup INSIDE `<a></a>`.
+		if kind == 'E' && len(stack) > 0 {
+			pop(&stack)
+			par = stack[len(stack) - 1] if len(stack) > 0 else -1
+		}
+		append(evs, Xml_Ev{kind, string(src[i:end]), par})
+		if kind == 'S' {append(&stack, len(evs) - 1)}
+		i = end
+	}
+	return true
+}
+
+@(private = "file")
+xml_canon :: proc(src: []u8, sb: ^[dynamic]u8) -> bool {
+	evs := make([dynamic]Xml_Ev, context.temp_allocator)
+	if !xml_events(src, &evs) {return false}
+	// Which parents hold markup (index len(evs) stands for the document).
+	marked := make([]bool, len(evs) + 1, context.temp_allocator)
+	for e in evs {
+		if e.kind != 'T' {marked[e.parent if e.parent >= 0 else len(evs)] = true}
+	}
+	for e in evs {
+		if e.kind == 'T' && is_ws_only(e.text) && marked[e.parent if e.parent >= 0 else len(evs)] {continue}
+		append(sb, e.kind)
+		append(sb, ..transmute([]u8)e.text)
+		append(sb, 0)
+	}
+	return true
+}
+
+// Are `a` and `b` the same XML document, up to indentation between markup?
+xml_same :: proc(a, b: []u8) -> bool {
+	ca := make([dynamic]u8, context.temp_allocator)
+	cb := make([dynamic]u8, context.temp_allocator)
+	if !xml_canon(a, &ca) || !xml_canon(b, &cb) {return false}
+	return string(ca[:]) == string(cb[:])
 }
 
 xml_error_text :: proc(e: Xml_Error) -> string {
@@ -294,6 +469,10 @@ xml_error_text :: proc(e: Xml_Error) -> string {
 		return "incomplete XML"
 	case .Empty:
 		return "nothing to format"
+	case .Stray_Text:
+		return "text outside the root element"
+	case .Changes_Meaning:
+		return "formatting would change the document"
 	}
 	return "invalid XML"
 }
