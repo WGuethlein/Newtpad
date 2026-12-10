@@ -6034,6 +6034,108 @@ when NEWTPAD_TESTS {
 		mode_done("filterctxtest", bad)
 	}
 
+	// X7: the cost of context lines, printed and not gated (spec test 7).
+	@(private = "file")
+	filter_ctx_perf_run :: proc() {
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 1700, "filterctxperf") {
+			mode_done("filterctxperf", 1)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		ms :: proc(d: time.Duration) -> f64 {return time.duration_milliseconds(d)}
+		frame :: proc(h: ^Headless_Gpu, d: ^Document) -> (time.Duration, int) {
+			free_all(context.temp_allocator)
+			t0 := time.tick_now()
+			fr := fs_frame(h, d, 1400, 1700, 1)
+			return time.tick_since(t0), len(fr.trace.rows)
+		}
+		// 1M lines, a match every 10th: 100k matches, ±3 leaves a 3-line gap.
+		fmt.println("-- 100k matches, 1M lines, ±3 --")
+		{
+			sb := strings.builder_make()
+			defer strings.builder_destroy(&sb)
+			for y in 0 ..< 1_000_000 {fmt.sbprintf(&sb, "%07d some log text here%s\n", y, " MATCH" if y % 10 == 0 else "")}
+			d := fs_open(sb.buf[:])
+			defer doc_close(&d)
+			fmt.printfln("  file %.1f MB, %d matches", f64(d.pt.length) / (1 << 20), len(d.filter_lines))
+			off, nrows := frame(&h, &d)
+			fmt.printfln("  context OFF: 60-row frame %.3f ms (%d rows)", ms(off), nrows)
+			d.find.show_context = true
+			t0 := time.tick_now()
+			n := filter_row_count(&d)
+			build := time.tick_since(t0)
+			fmt.printfln("  build (base[] over %d matches): %.3f ms -> %d rows", len(d.filter_lines), ms(build), n)
+			mem := len(d.filter_ctx.base) * size_of(int) + size_of(d.filter_ctx)
+			fmt.printfln("  memory: base[] %d KB + Filter_Ctx %d B (cache incl.) = %.1f KB", len(d.filter_ctx.base) * size_of(int) / 1024, size_of(d.filter_ctx), f64(mem) / 1024)
+			for top in ([]int{0, n / 2, n - 70}) {
+				d.filter_top, d.filter_top_off = top, 0
+				d.filter_ctx.lc_ri = {} // cold: no cached line start
+				cold, cr := frame(&h, &d)
+				warm, _ := frame(&h, &d)
+				fmt.printfln("  top %d: cold frame %.3f ms, warm %.3f ms (%d rows)", top, ms(cold), ms(warm), cr)
+			}
+			// What the draw no longer spends: the lex-state resync per context row.
+			d.filter_top = n / 2
+			lex_t: time.Duration
+			nctx := 0
+			for ri in d.filter_top ..< d.filter_top + 60 {
+				r, _ := filter_row_at(&d, ri)
+				if r.kind != .Context {continue}
+				t1 := time.tick_now()
+				_, _ = doc_lex_state_known(&d, r.line_start, LEX_FILTER_RESYNC_WINDOW)
+				lex_t += time.tick_since(t1)
+				nctx += 1
+			}
+			fmt.printfln("  lex resync skipped on %d context rows: %.3f ms a frame saved", nctx, ms(lex_t))
+		}
+		// The cap's worst case: every context line just under FILTER_CTX_SCAN_CAP.
+		fmt.printfln("-- worst case: context lines of %d KB (cap %d KB) --", (FILTER_CTX_SCAN_CAP - 2048) / 1024, FILTER_CTX_SCAN_CAP / 1024)
+		{
+			sb := strings.builder_make()
+			defer strings.builder_destroy(&sb)
+			for y in 0 ..< 280 {
+				if y % 7 == 3 {
+					strings.write_string(&sb, "MATCH\n")
+				} else {
+					for _ in 0 ..< FILTER_CTX_SCAN_CAP - 2048 {strings.write_byte(&sb, 'w')}
+					strings.write_byte(&sb, '\n')
+				}
+			}
+			d := fs_open(sb.buf[:])
+			defer doc_close(&d)
+			d.find.show_context = true
+			n := filter_row_count(&d)
+			d.filter_top = 0
+			d.filter_ctx.lc_ri = {}
+			cold, cr := frame(&h, &d)
+			warm, _ := frame(&h, &d)
+			fmt.printfln("  %.1f MB, %d matches, %d rows: cold frame %.3f ms, warm %.3f ms (%d rows)", f64(d.pt.length) / (1 << 20), len(d.filter_lines), n, ms(cold), ms(warm), cr)
+			t1 := time.tick_now()
+			for ri in 0 ..< cr {_, _ = filter_row_at(&d, ri)}
+			ra := time.tick_since(t1)
+			t2 := time.tick_now()
+			it := visible_begin(&d, &h.text, cr)
+			for {
+				_, _, _, _, _, _, ok := visible_next(&it)
+				if !ok {break}
+			}
+			vw := time.tick_since(t2)
+			t3 := time.tick_now()
+			_ = gutter_rows(&d, &h.text, cr)
+			gr := time.tick_since(t3)
+			fmt.printfln("  of which, warm: filter_row_at x%d %.3f ms, the visible walk %.3f ms, the gutter %.3f ms -- the rest is glyphs", cr, ms(ra), ms(vw), ms(gr))
+			d.find.show_context = false
+			off, _ := frame(&h, &d)
+			fmt.printfln("  context OFF, same file: frame %.3f ms (only the short MATCH lines are drawn)", ms(off))
+			find_set_filter(&d, false)
+			d.top = 0
+			ed, er := frame(&h, &d)
+			fmt.printfln("  the editor view of the same file: frame %.3f ms (%d rows of the same long lines)", ms(ed), er)
+		}
+		mode_done("filterctxperf", 0)
+	}
+
 	// Every row, as the model reports it (temp).
 	@(private = "file")
 	fctx_rows :: proc(d: ^Document) -> []Filter_Row {
@@ -53964,6 +54066,12 @@ if __name__ == "__main__":
 		// reload, and the pop-and-re-append the index must not be fooled by.
 		if os.args[1] == "filterctxgrowtest" {
 			filter_ctx_grow_test_run()
+			return true
+		}
+		// `newtpad filterctxperf` -- printed, not gated: the context rows' build,
+		// cold and warm frames, memory, at 100k matches and at the scan cap.
+		if os.args[1] == "filterctxperf" {
+			filter_ctx_perf_run()
 			return true
 		}
 
