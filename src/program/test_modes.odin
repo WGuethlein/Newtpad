@@ -6067,6 +6067,34 @@ when NEWTPAD_TESTS {
 			} else {li_chk(&bad, false, "open pipe.log")}
 			fsrc_drop(d)
 		}
+		{ // 6b. The split cache is ONE process-wide table (g_field_cache, §6eb):
+			// two documents asking about the same line start must each get their own
+			// split, through each other's evictions. Both are fresh, so both are at
+			// revision 0 -- only the source gen tells their entries apart.
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 40 {fmt.sbprintf(&sb, "2026-12-02 10:20:%02d | %s | auth | user %d signed in\n", i % 60, "info" if i % 3 > 0 else "warn", i)}
+			da := fsrc_open(dir, "pipe-a.log", strings.to_string(sb))
+			db := fsrc_open(dir, "vendor-b.log", fx.content)
+			if da != nil && db != nil {
+				g_field_cache = {}
+				sa, oka := field_line_split(da, 0)
+				na := sa.n if oka else 0
+				sb2, okb := field_line_split(db, 0)
+				nb := sb2.n if okb else 0
+				sa2, oka2 := field_line_split(da, 0)
+				na2 := sa2.n if oka2 else 0
+				li_chk(&bad, da.revision == db.revision && da.field_src.gen != db.field_src.gen, fmt.tprintf("precondition: same revision (%d, %d), different source gens", da.revision, db.revision))
+				li_chk(&bad, na == 3 && nb == 7 && na2 == 3, fmt.tprintf("two documents at line start 0 each get their own split through the shared cache (pipe %d, vendor %d, pipe again %d; want 3, 7, 3)", na, nb, na2))
+			} else {li_chk(&bad, false, "open the two cache-sharing documents")}
+			fsrc_drop(da)
+			fsrc_drop(db)
+			// And Document no longer carries a cache by value.
+			// A budget, not an exact size: 13,024 bytes when the cache moved out, 23,776 with
+			// the cache inline. Every by-value copy is compiled as a per-field copy,
+			// so this number is release .text -- raise it only with a measurement.
+			DOC_SIZE_BUDGET :: 16 * 1024
+			li_chk(&bad, size_of(Document) <= DOC_SIZE_BUDGET, fmt.tprintf("Document is %d bytes, within its %d-byte budget (the split cache, %d bytes, is not inline)", size_of(Document), DOC_SIZE_BUDGET, size_of(g_field_cache)))
+		}
 		{ // 7. Prose: None (the status label's "no fields found" is statusbartest's).
 			sb := strings.builder_make(context.temp_allocator)
 			for i in 0 ..< 40 {fmt.sbprintf(&sb, "We met on day %d, talked about the plan, and agreed, mostly, to ship it.\n", i)}
@@ -6141,7 +6169,7 @@ when NEWTPAD_TESTS {
 		cold60 :: proc(doc: ^Document, starts: []int) -> (best: f64, oks: int) {
 			best = max(f64)
 			for _ in 0 ..< 10 {
-				doc.field_cache = {}
+				g_field_cache = {}
 				oks = 0
 				t0 := time.tick_now()
 				for ls in starts[:60] {if _, ok := field_line_split(doc, ls); ok {oks += 1}}
@@ -6166,7 +6194,7 @@ when NEWTPAD_TESTS {
 			best, oks := cold60(&doc, starts[:])
 			li_chk(&bad, oks == 0 && best <= gate, fmt.tprintf("60 cold near-miss splits cost %.0f us, none split (gate %.0f us, %s build)", best, gate, build))
 			// A real frame: one fill per drawn logical line, none on a warm frame.
-			doc.field_cache = {}
+			g_field_cache = {}
 			doc.top = starts[10]
 			f0, b0 := field_split_fills, field_split_bytes
 			fr := fw_frame(&h, &doc, 200)

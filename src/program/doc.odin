@@ -3068,7 +3068,9 @@ Document :: struct {
 	// field boundaries. Implies wrapping (doc_wraps); `wrap` keeps the user's
 	// word-wrap choice underneath so turning field wrap off returns to it.
 	field_wrap:  bool,
-	field_cache: [FIELD_CACHE_N]Field_Cache_Entry,
+	// (The split cache is g_field_cache in fields.odin, NOT a field here: 64
+	// inline entries made Document ~11 KB bigger, and every by-value Document
+	// copy grew with it -- 320 KB of release .text, §6eb.)
 	field_src:   Field_Source, // where the splits come from (fields.odin); lazy
 	// Read-only table view of a CSV/TSV (see table.odin), toggled per document.
 	table:       bool,

@@ -43,6 +43,21 @@ Field_Cache_Entry :: struct {
 	split: base.Field_Split, // offsets relative to ls
 }
 
+// The split cache: ONE, process-wide, not one per Document (audit 2026-12-09
+// release-size note, HANDOFF §6eb). It used to be an inline
+// [FIELD_CACHE_N]Field_Cache_Entry in Document -- ~11 KB -- and every place that
+// copies a Document by value (doc_open's and doc_from_content's returns into
+// `d^`, session restore, the reload) is compiled by LLVM into a per-field copy
+// of it: main, app_open_path and session_restore each grew ~100 KB, and v0.111.0
+// shipped 320 KB bigger for a cache of 64 entries.
+//
+// Sharing it is safe because the key already says whose entry it is: `gen` is the
+// field source's gen, which is fresh on every resolve and never reused across
+// documents (field_source_gen), so another document's entry can only miss. Main
+// thread only, as before. Two documents drawn in one frame share 64 slots; the
+// cost is a refill, never a wrong answer.
+g_field_cache: [FIELD_CACHE_N]Field_Cache_Entry
+
 // How many splits were computed (cache misses that read the line): the perf test
 // proves the cost tracks the viewport, like hl_bytes_examined.
 field_split_fills: int
@@ -69,7 +84,7 @@ field_line_split :: proc(doc: ^Document, ls: int) -> (s: ^base.Field_Split, ok: 
 	if doc == nil || !doc.field_wrap || doc.kind != .Text {return nil, false}
 	if ls < 0 || ls >= doc.pt.length {return nil, false}
 	gen := field_source_gen(doc)
-	slot := &doc.field_cache[(ls >> 4) % FIELD_CACHE_N]
+	slot := &g_field_cache[(ls >> 4) % FIELD_CACHE_N]
 	if slot.valid && slot.ls == ls && slot.rev == doc.revision && slot.gen == gen {
 		return &slot.split, slot.ok
 	}
