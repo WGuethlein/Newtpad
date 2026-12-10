@@ -10331,6 +10331,170 @@ Text then Ctrl+T shows the notice; after a restart the file is still Plain Text.
   types by key, so a `user:<name>` key round-trips without a format change.
 - Session format 7 / handover 2 (untitled overrides across restart), deferred with `session.odin`.
 
+## 6dn. The piece tree reads through a Source, and the file source exists (2026-12-09, v0.99.0, branch `feat/block-read-source`)
+
+The block-read spec's **T4 and T5 only** (`docs/superpowers/specs/2026-12-09-block-read-source-design.md`,
+including **Amendment 1**). **No user-visible behaviour changed:** every document still maps a file of
+16 MB or more exactly as in v0.96.0, and nothing in the product calls the new file source yet.
+
+### T4 — `base.Source`, and why the piece tree reads through it
+
+The piece tree used to hold its original as `original: []u8` and copy out of it through `safe_copy`.
+That shape cannot express "a large file read in blocks on demand": the bytes are not in memory, a
+read can be refused, and a refusal must look like today's fault and nothing worse. So the original is
+now a **`base.Source`** (`src/base/source.odin`): either memory (`bytes`, with `guarded` set while it
+aliases a mapping — transitional, T4–T9) or a backend behind a `Source_Read_Proc` (`impl` is opaque to
+`base`; the platform's `File_Source` is the first). The contract: `src_read` copies up to `len(dst)`
+and returns FEWER only past the end or when the backend refuses; it never faults.
+
+- `Piece_Table.src` replaces `original`; `pt_init` is a wrapper over `pt_init_src`. **`read_rec`
+  makes one `src_read` per original piece** (the source walks its own blocks) and zero-fills a short
+  count and raises `pt.fault` — what a faulted `safe_copy` produced — so `pt_read` keeps its
+  full-count contract and its ~40 count-ignoring callers see no change.
+- `Piece_Table.stream`, `pt_read_ex(…, stream)`, and **`pt_view(…, stream := true)`**: a worker's
+  view never goes through a file source's main-thread cache.
+- **Private memory is now copied plainly**, not through the SEH shim (which `seh_install` had made the
+  global copy for every original read, private or mapped). Only a guarded source uses `safe_copy`.
+- `Line_Index.content` → `Line_Index.src` (by value); `idx.guard` is gone. The worker scans private
+  memory in place and copies anything else chunk by chunk with a stream read; a short copy is
+  `idx.fault`. `doc_line_no_at` bounds on `idx.total`. `#assert(base.SRC_BLOCK == LINE_CKPT_STRIDE)`.
+- **`doc_is_file_backed`** replaces the `doc.fv.mapped` predicates in `doc.odin`, `tail.odin` and
+  `lex_index.odin` (it is `doc.fv.mapped` until T8). v0.96.0's verify (`tail.odin`: head/tail/sample
+  witness for mapped documents, full compare for memory ones) is unchanged.
+- **The tests' fault injection moved to a refusing test `Source`** (`test_fault_source`): `lineidxtest`
+  (a faulted read refuses `exact`), `sortlinestest` (a faulted region is never written back),
+  `diskmergetest` (save abort; backup keep). They used to swap the global `base.safe_copy`, which no
+  longer runs for private memory. `diskmergetest`'s 06-09 case still swaps it: the mapped sniff in
+  `doc_open` still calls `safe_copy` directly, and is deleted in T8/T9.
+
+### T5 — `File_Source` (`src/platform/file_source.odin`), used by nothing yet
+
+Overlapped positioned reads; a 64 KB × 128-slot cache (8 MB, slots allocated as they fill), LRU by
+tick with a linear scan, a one-entry memo; owner-thread only, no lock, and a debug check of the thread
+on every cached read. Stream reads, and cached-path reads of at least `SRC_BULK` (256 KB), go straight
+to the file and never touch the cache. States `Ok`/`Grown` (soft) and `Changed`/`Io_Error`/`Frozen`
+(hard; `Frozen` is the owner's acknowledgement, `file_source_freeze`). `file_source_trim`, and stats
+(hits, misses, memo hits, backend reads, opens, closes).
+
+**Amendment 1's handle policy, as built.** No handle while idle: the file is opened (share R|W|D,
+`FILE_FLAG_OVERLAPPED`) on the first disk read of a burst and closed **250 ms** after the last
+(`FILE_SOURCE_IDLE_MS`). `file_source_hold`/`_release` keep it open across a background job.
+**Identity on every open:** the handle's volume + file ID and size are compared with what
+`file_source_open` recorded before any byte is served; a different ID, a size below `skip + len`, or a
+missing file is `Changed`. After every disk read a two-call stamp through the same handle: shorter than
+the source, a read error or a short read inside the length → hard, **and the bytes just read are
+discarded**. A hard source never asks the disk again (no open, no read) and closes its handle; blocks
+it cached before are still served, uncached ones come back short. A file system without IDs must also
+keep its mtime (stricter than needed; T8 uses file sources only on NTFS/ReFS).
+
+**The idle close is a threadpool timer, not a main-thread tick.** The frame loop sleeps in
+`GetMessage` while the editor is idle, so a tick would stop exactly when nobody is reading — the last
+read before the user walks away would keep the handle open until the next input, which is when a log
+rotator runs. The lock (an SRWLOCK) guards only the handle's lifetime and is never held across a read
+or an open; two threads racing to open keep one handle and close the other.
+
+**The measured matrix** (`lockprobe`, NTFS, 17 MB fixture, one child process per cell):
+
+| op | none | mapping | plain | src-idle | src-held |
+|---|---|---|---|---|---|
+| truncate, trunc_existing, create_always_*, copytruncate | 0 | 1224 | 0 | 0 | 0 |
+| overwrite_inplace, extend, append, delete, rename_away, replacefile_over, delete_recreate | 0 | 0 | 0 | 0 | 0 |
+| **move_over** (MoveFileExW REPLACE_EXISTING) | 0 | 0 | **5** | **0** | **5** |
+
+The idle source blocks nothing. The held source is the plain handle, by construction — the one window
+Amendment 1 accepts, bounded by the job.
+
+### Benchmark gate for T4 — NOISY
+
+`bigfileperf` on a 256 MB `mkfixture` log (mapped, so every read is a guarded memory read), `build.bat
+release tests` exes of `main` (1872739) and of T4, three interleaved warm runs each, medians.
+**NOISY: the owner was using the machine**; read the rows against each other, not as a baseline.
+
+| metric | before | after |
+|---|---|---|
+| open → first frame | 4.99 ms | 4.52 ms |
+| index build | 234.9 ms (1090 MB/s) | 228.3 ms (1121 MB/s) |
+| wheel p50 / p99 | 0.561 / 0.848 ms | 0.566 / 1.352 ms |
+| page p99 / jump-to-end p99 | 0.853 / 0.656 ms | 0.901 / 0.791 ms |
+| drag p50 / p99 | 0.510 / 0.790 ms | 0.518 / 0.750 ms |
+| rare / common literal | 558 / 457 MB/s | 564 / 536 MB/s |
+| regex | 32.4 MB/s | 34.3 MB/s |
+| save | 968 MB/s | 1053 MB/s |
+
+No measurable cost; the p99 spread (single runs of 2.7–18 ms on both sides) is the machine. The
+official baseline is still T8's job, on a quiet machine, before the swap.
+
+### Tests and sabotages
+
+`odin test src\base`: `source_test.odin` — a tiny-block (4 B) fake source: a read spanning three
+blocks and two pieces makes exactly one call per piece; a refusal mid-piece zero-fills, keeps the full
+count and raises `fault`; a view survives 3,000 edits and issues only stream reads; the memory backend's
+bounds and guarded refusal. `lineidxtest` gains the worker over a revoked guarded page and over a
+refusing source. **`srctest`** (one argument, ~7 s, spawns `fsmutate`) covers the rest — see §7.
+
+| Guard | Sabotage | FAIL lines |
+|---|---|---|
+| short read raises fault | drop `pt.fault = true` in `read_rec` | `…and refuses once that read faults (1957, exact=true)`; `a region read that faulted refuses: Unchanged (want Faulted)`; `the file on disk is untouched ("edit \x00…")` |
+| worker copies a guarded source | scan in place when guarded | `lineidxtest` dies with 0xC0000005 |
+| worker stops on a short copy | ignore the count | `a guarded scan over a faulting page stops with idx.fault` (+3) |
+| identity on open | drop the ID compare | `not one byte of the new file is served at an old offset (cached path 4096 bytes, stream 65536 bytes)`; `move_over: the next uncached read is refused (64 bytes, Grown)` |
+| idle close | the timer never closes | `move_over: … a second process's move_over exits 5 (want 0)` (+12) |
+| Frozen | a hard state stops refusing the disk | `six more reads ask the disk nothing (backend reads +0, opens +6)`; `…and still nothing is served (4096 / 65536 bytes)` |
+| post-read stamp | drop the size check | `a full read of new bytes is discarded: 65536 bytes, Grown` |
+| LRU | evict slot 0 | `the 129th block evicts one; blocks 0 and 2 still hit (misses +2, hits +2)` |
+| bulk bypass | only `stream` bypasses | `…and never touch the cache (hits +5, misses +0, backend reads +1)` |
+| memo | no memo | `a second read of the same block is the memo's (memo +0)` |
+| owner-thread check | removed | `a cached read from another thread trips the debug check (owner 0, stranger 0)` |
+| close releases | `file_source_close` keeps the handle | `after file_source_close a rename-over succeeds at once (exit 5)` |
+
+### What this batch got wrong
+
+- `srctest`'s concurrent case first freed its own fixture path (`free_all` of the frame arena inside
+  the loop), so the cleanup removed nothing and left 8 MB per run in `%TEMP%`. The check that replaced
+  it was a delete, which **cannot see a leaked handle** — a share-delete handle allows delete. It is a
+  rename-over now, and the leak sabotage above is what showed the difference.
+
+### Deviations from the spec
+
+- **`Document.original` stays** (the memory bytes the document owns or aliases); `doc.pt.src` is built
+  over it. No `doc_original_bytes`. `markdown.odin:3030` keeps its `doc.fv.mapped` predicate (outside
+  this branch's files); it is the same answer until T8.
+- A faulted **guarded** read now comes back as all zeros for its piece-range, where `safe_copy` kept
+  the bytes before the faulting page. Those bytes were already declared invalid by `pt.fault`.
+- Not built here (T6/T7): `file_source_live_stamp`, `publish_hash`/`hash`, the pin, `retired_h`.
+  `file_source_set_skip` and `file_source_as_source` exist for T8.
+- The owner thread is the thread that called `file_source_open`, not a process-wide main-thread id
+  recorded at `seh_install` (that file is outside this branch; per source is also the tighter rule).
+- A hold does not open the file; the job's first read does.
+- D5 (overlapped vs synchronous, a main-thread miss timed under a concurrent worker) is not measured:
+  `srctest` proves correctness of the two together, not latency.
+
+### Amendment 1 — what proved underspecified
+
+1. **"Clean document: reload" cannot apply to a delete or a rename-away.** Under the mapping a deleted
+   or renamed file stayed readable; a file source refuses (`Changed`, the path is gone) and only its
+   cached blocks survive. T8 must decide what a clean tab of a deleted large file shows.
+2. **Cached old blocks outlive the change.** "After a replace or delete the old bytes are gone" is true
+   of the disk, not of up to 8 MB of cache. That keeps the "never new bytes at old offsets" promise,
+   but a frozen document is a mix of real old text and zeroed ranges until it is reloaded or recovered.
+3. **The held window is real and can be long:** an index build or search over a 4 GB file holds the
+   handle for seconds, and every atomic save by another program fails with 5 meanwhile (measured above).
+4. **Every burst after an idle second pays an open plus an identity stamp**, and §6dj measured the first
+   data-access open after another program wrote the file at 36–44 ms (AV). Whether 250 ms is right is
+   T8's measurement (`bigfileperf` with scroll pauses); nothing here measured the reopen cost.
+5. **"Changed, then Frozen"** did not say who moves it; here `Frozen` is the owner's acknowledgement,
+   and every hard state refuses alike.
+
+### Owed
+
+**T6** stride hashes (the index worker publishes them; fill and stream reads verify; absorb samples by
+stride) — the one detector for a same-ID rewrite that keeps the file at least as large, which a file
+source today reports as `Grown` and then reads. **T7** the pin to a private spool. **T8** the swap,
+with the official `bigfileperf` baseline recorded on a quiet machine first, `file_source_trim` on
+deactivate, and the deleted-file decision above. **T9** delete the SEH shim, `Source.guarded` and
+`safe_copy`, and amend CLAUDE.md's Buffer row and the "never lock the user's file" rule to
+Amendment 1's text.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -10406,7 +10570,9 @@ Text then Ctrl+T shows the notice; after a restart the file is still Plain Text.
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
     `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a
-    second process through the merge: 06-01/06-03/06-06/06-09, §6dj)
+    second process through the merge: 06-01/06-03/06-06/06-09, §6dj), `srctest` (the block-read
+    file source, not yet used by documents: its cache, no handle while idle, identity on every
+    open, hard/Frozen, holds, a worker beside the main thread; spawns `fsmutate`; ~7 s, §6dn)
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
     `newtpad <mode>; echo $LASTEXITCODE` is a real check. **Run `modeguardtest` in every sweep** — it
@@ -10444,10 +10610,12 @@ Text then Ctrl+T shows the notice; after a restart the file is still Plain Text.
     `--purgeprobe` re-measures that claim. Both are bare-safe: no arguments prints usage.
   - **Lock matrix (block-read spec §8, T1, 2026-12-09).** `lockprobe [dir]` is a **measurement**
     (exits 0, exempt): for each holder {none, `file_open_readonly`'s mapping, a plain
-    share-all handle, a share-0 control} it spawns this exe's `fsmutate` per operation through
+    share-all handle, a share-0 control, a `File_Source` left idle past its idle close, a
+    `File_Source` held by a job (§6dn)} it spawns this exe's `fsmutate` per operation through
     `plat.process_run_wait` and prints the exit-code matrix, then harness self-checks that print
     `FAIL` when the harness itself is broken (control row must refuse everything, the mapping must
-    be real, a hung child must be killed). Dir defaults under `%TEMP%`; ~8 s.
+    be real, the idle source must hold no handle and the held one must, a hung child must be
+    killed). Dir defaults under `%TEMP%`; ~18 s.
     `fsmutate <op> <path> [arg]` is the **helper** it spawns: one raw-Win32 operation, exit 0 or
     the Win32 error, through `mode_done_code` (which `modeguardtest` accepts as the shared exit).
     Bare, it prints usage and the op list and exits 0. Two ops take a source file as `arg` and are

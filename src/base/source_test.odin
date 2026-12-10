@@ -1,0 +1,165 @@
+package base
+
+import "core:testing"
+
+// A file-backed-shaped source with TINY blocks, so a few bytes of text cross
+// several of them. It walks blocks exactly as the platform's File_Source does
+// (block = off / B, take = min(B - within, remaining)) and records what it was
+// asked for, so a test can see the piece tree's calls rather than just bytes.
+@(private = "file")
+Fake_Src :: struct {
+	bytes:   []u8,
+	block:   int,
+	limit:   int, // bytes at or past this offset are refused (a short read); max(int) = none
+	calls:   int, // src_read -> backend calls
+	blocks:  [dynamic]int, // every block touched, in order
+	streams: int, // calls made with stream = true
+}
+
+@(private = "file")
+fake_read :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int {
+	f := (^Fake_Src)(impl)
+	f.calls += 1
+	if stream {f.streams += 1}
+	done := 0
+	for done < len(dst) {
+		at := off + done
+		if at >= f.limit {break}
+		blk := at / f.block
+		within := at % f.block
+		take := min(f.block - within, len(dst) - done, f.limit - at)
+		append(&f.blocks, blk)
+		copy(dst[done:][:take], f.bytes[blk * f.block + within:][:take])
+		done += take
+	}
+	return done
+}
+
+@(private = "file")
+fake_source :: proc(f: ^Fake_Src) -> Source {
+	return Source{impl = f, read = fake_read, len = len(f.bytes)}
+}
+
+// A read that spans three blocks and two original pieces: one src_read per
+// piece, each at the piece's own offset, and the bytes in document order.
+@(test)
+test_src_cross_block_two_pieces :: proc(t: ^testing.T) {
+	text := "abcdefghijklmnop" // 16 bytes = four 4-byte blocks
+	f := Fake_Src{bytes = transmute([]u8)text, block = 4, limit = max(int)}
+	defer delete(f.blocks)
+	pt := pt_init_src(fake_source(&f))
+	defer pt_destroy(&pt)
+	pt_delete(&pt, 5, 2) // "abcde" ++ "hijklmnop": two original pieces
+	testing.expect_value(t, str_of(&pt), "abcdehijklmnop")
+
+	f.calls = 0
+	clear(&f.blocks)
+	dst: [9]u8
+	// "bcde" is original 1..4 (blocks 0,1); "hijkl" is original 7..11 (blocks 1,2).
+	n := pt_read(&pt, 1, dst[:])
+	testing.expect_value(t, n, 9)
+	testing.expect_value(t, string(dst[:]), "bcdehijkl")
+	testing.expect_value(t, f.calls, 2) // one per piece
+	testing.expect_value(t, len(f.blocks), 4) // 0,1 then 1,2
+	seen := map[int]bool{}
+	defer delete(seen)
+	for b in f.blocks {seen[b] = true}
+	testing.expect_value(t, len(seen), 3) // three distinct blocks
+	testing.expect(t, !pt.fault, "a complete read must not raise fault")
+}
+
+// A backend that refuses mid-piece: the rest of the range comes back as zeros,
+// the count is still the full count (pt_read's contract), and fault is raised.
+@(test)
+test_src_short_read_raises_fault :: proc(t: ^testing.T) {
+	text := "abcdefghijklmnop"
+	f := Fake_Src{bytes = transmute([]u8)text, block = 4, limit = 10}
+	defer delete(f.blocks)
+	pt := pt_init_src(fake_source(&f))
+	defer pt_destroy(&pt)
+	pt_insert(&pt, 2, transmute([]u8)string("XY")) // an add piece before the refusal
+	dst: [18]u8
+	for i in 0 ..< len(dst) {dst[i] = '?'}
+	n := pt_read(&pt, 0, dst[:])
+	testing.expect_value(t, n, 18)
+	testing.expect_value(t, string(dst[:12]), "abXYcdefghij") // original 0..9 + the add piece
+	for i in 12 ..< 18 {testing.expect_value(t, dst[i], 0)}
+	testing.expect(t, pt_faulted(&pt), "a short read must raise fault")
+	testing.expect(t, pt_take_fault(&pt), "...and pt_take_fault takes it")
+	testing.expect(t, !pt_faulted(&pt), "...once")
+
+	// A read wholly below the refusal is clean.
+	small: [4]u8
+	pt_read(&pt, 0, small[:])
+	testing.expect(t, !pt.fault, "a read below the refusal must not fault")
+}
+
+// A view over a file-backed-shaped source keeps reading the buffer as it was
+// across edits, and issues stream reads; the table itself issues cached ones.
+@(test)
+test_src_view_survives_edits :: proc(t: ^testing.T) {
+	text := "0123456789abcdefghijklmnopqrstuv" // 32 bytes, eight blocks
+	f := Fake_Src{bytes = transmute([]u8)text, block = 4, limit = max(int)}
+	defer delete(f.blocks)
+	pt := pt_init_src(fake_source(&f))
+	defer pt_destroy(&pt)
+	pt_insert(&pt, 10, transmute([]u8)string("<>"))
+	before := str_of(&pt)
+
+	v := pt_view(&pt)
+	defer pt_view_destroy(&v)
+	testing.expect(t, v.stream && !pt.stream, "a view streams; the table does not")
+	for i in 0 ..< 3000 {pt_insert(&pt, pt_len(&pt), transmute([]u8)string("tail-"))}
+	pt_delete(&pt, 0, 20)
+	pt_insert(&pt, 3, transmute([]u8)string("!!"))
+
+	f.streams = 0
+	f.calls = 0
+	got := make([]u8, v.length)
+	defer delete(got)
+	testing.expect_value(t, pt_read(&v, 0, got), len(before))
+	testing.expect_value(t, string(got), before)
+	testing.expect(t, f.calls > 0 && f.streams == f.calls, "every view read was a stream read")
+
+	f.streams = 0
+	head: [4]u8
+	pt_read(&pt, 0, head[:])
+	testing.expect_value(t, f.streams, 0)
+	// pt_read_ex overrides the table's mode.
+	pt_read_ex(&pt, 0, head[:], true)
+	testing.expect_value(t, f.streams, 1)
+}
+
+// The memory backend: bounds, and a guarded copy that faults comes back short.
+@(test)
+test_src_memory :: proc(t: ^testing.T) {
+	b := transmute([]u8)string("hello")
+	s := src_from_bytes(b)
+	testing.expect(t, src_is_memory(&s), "a slice source is memory")
+	dst: [8]u8
+	testing.expect_value(t, src_read(&s, 3, dst[:]), 2)
+	testing.expect_value(t, string(dst[:2]), "lo")
+	testing.expect_value(t, src_read(&s, 5, dst[:]), 0)
+	testing.expect_value(t, src_read(&s, -1, dst[:]), 0)
+
+	failing :: proc(dst, src: []u8) -> bool {
+		copy(dst, src)
+		return false
+	}
+	g := src_from_bytes(b, guarded = true)
+	testing.expect_value(t, src_read(&g, 0, dst[:]), 5)
+	safe_copy = failing
+	got := src_read(&g, 0, dst[:])
+	safe_copy = default_copy
+	testing.expect_value(t, got, 0)
+	// Unguarded memory never consults the hook.
+	safe_copy = failing
+	got = src_read(&s, 0, dst[:])
+	safe_copy = default_copy
+	testing.expect_value(t, got, 5)
+}
+
+@(private = "file")
+str_of :: proc(pt: ^Piece_Table) -> string {
+	return string(pt_collect(pt, context.temp_allocator))
+}

@@ -1221,6 +1221,7 @@ when NEWTPAD_TESTS {
 		li_part_restart(&bad)
 		li_part_eolconv(&bad)
 		li_part_fault(&bad)
+		li_part_worker_source(&bad)
 		li_part_reuse(&bad)
 		li_part_cost(&bad)
 		li_part_memory(&bad, path)
@@ -1844,7 +1845,7 @@ when NEWTPAD_TESTS {
 		// consulted and would stay green with the gate deleted.
 		above := mid + 9
 		_, past := doc_line_no_at(&d, above)
-		li_chk(bad, !past, fmt.tprintf("offset %d above it refuses, and is inside the content (%d bytes) (exact=%v)", above, len(d.idx.content), past))
+		li_chk(bad, !past, fmt.tprintf("offset %d above it refuses, and is inside the content (%d bytes) (exact=%v)", above, d.idx.total, past))
 
 		// A later edit, now that the worker HAS finished, must not promote: the
 		// array it would adopt was already invalidated by the edit above.
@@ -1933,7 +1934,7 @@ when NEWTPAD_TESTS {
 
 		body := base.pt_collect(&d.pt)
 		defer delete(body)
-		li_chk(bad, len(body) < len(d.idx.content), fmt.tprintf("the document really is shorter than what is indexed (%d vs %d)", len(body), len(d.idx.content)))
+		li_chk(bad, len(body) < d.idx.total, fmt.tprintf("the document really is shorter than what is indexed (%d vs %d)", len(body), d.idx.total))
 		wrong, exacts := 0, 0
 		for at := 0; at <= len(body); at += LINE_CKPT_STRIDE / 8 {
 			got, exact := doc_line_no_at(&d, at)
@@ -1993,6 +1994,18 @@ when NEWTPAD_TESTS {
 		li_chk(bad, entries > 500, fmt.tprintf("...measured over a genuinely large array (%d entries)", entries))
 	}
 
+	// A source that refuses every read: what a file source returns once the file
+	// changed underneath it, and what a faulted guarded copy of a mapping comes
+	// back as. Swapped into a document's table for the duration of one call, so a
+	// test drives the real fault path rather than a simulated flag. Returns the
+	// source to put back (`pt.src = saved`).
+	test_fault_source :: proc(pt: ^base.Piece_Table) -> (saved: base.Source) {
+		refuse :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int {return 0}
+		saved = pt.src
+		pt.src = base.Source{read = refuse, len = saved.len}
+		return
+	}
+
 	// A read that faulted must not come back as `exact`.
 	//
 	// The forward scan goes through pt_read -> safe_copy, which on a mapped
@@ -2002,10 +2015,11 @@ when NEWTPAD_TESTS {
 	// bounded scan reporting a confident wrong answer that this signature's second
 	// result exists to prevent.
 	//
-	// safe_copy is a mutable global (base/piecetable.odin) exactly so a test can be
-	// the failing mapping. The fixture leaves the BYTES correct and only reports
-	// the copy as failed, so what is under test is the guard rather than garbage
-	// input -- and the answer it suppresses is a plausible one, not an obvious one.
+	// The failing read is a faulting test SOURCE (test_fault_source): the backend
+	// refuses, read_rec zero-fills what it did not get and raises pt.fault --
+	// exactly what the SEH shim used to leave behind, and exactly what a file
+	// source's refusal produces. The program-level code under test sees the same
+	// event either way.
 	@(private = "file")
 	li_part_fault :: proc(bad: ^int) {
 		fmt.println("-- a faulted read refuses --")
@@ -2026,18 +2040,13 @@ when NEWTPAD_TESTS {
 		got, exact := doc_line_no_at(&d, probe)
 		li_chk(bad, exact && got == want, fmt.tprintf("clean read at %d is exact (%d, want %d)", probe, got, want))
 
-		faulting :: proc(dst, src: []u8) -> bool {
-			// Exactly what the SEH shim leaves behind for a page it could not read:
-			// the destination zeroed, and `false` returned. Zeros hold no newlines,
-			// so the count comes back genuinely too LOW rather than merely flagged --
-			// the assertion below is then about a confident WRONG ANSWER, which is
-			// the failure this guard exists to stop, not about a bookkeeping bit.
-			for i in 0 ..< len(dst) {dst[i] = 0}
-			return false
-		}
-		base.safe_copy = faulting
+		// The refused range comes back zeroed. Zeros hold no newlines, so the count
+		// comes back genuinely too LOW rather than merely flagged -- the assertion
+		// below is then about a confident WRONG ANSWER, which is the failure this
+		// guard exists to stop, not about a bookkeeping bit.
+		saved := test_fault_source(&d.pt)
 		fgot, fexact := doc_line_no_at(&d, probe)
-		base.safe_copy = base.default_copy
+		d.pt.src = saved
 		li_chk(bad, !fexact, fmt.tprintf("...and refuses once that read faults (%d, exact=%v)", fgot, fexact))
 		// PEEKED, not taken. doc_fault_pending is what arms the recovery, and a
 		// reader that consumed the flag would refuse correctly and then leave the
@@ -2055,6 +2064,47 @@ when NEWTPAD_TESTS {
 		// above pass for a procedure that has simply stopped answering.
 		rgot, rexact := doc_line_no_at(&d, probe)
 		li_chk(bad, rexact && rgot == want, fmt.tprintf("and it answers again once both flags clear (%d, want %d, exact=%v)", rgot, want, rexact))
+	}
+
+	// The index WORKER reads the document's source, not a slice: a guarded one
+	// (a mapping) is copied through the SEH shim chunk by chunk, and a refusing
+	// one (a file source after a change) stops the scan with idx.fault. Both are
+	// driven for real -- a page of test memory revoked under the guard, and a
+	// source that refuses -- because the worker scanning a guarded source in
+	// place would not fail an assertion, it would take the process down.
+	@(private = "file")
+	li_part_worker_source :: proc(bad: ^int) {
+		fmt.println("-- the index worker reads through the source --")
+		c := li_fixture(512 * 1024)
+		region := plat.seh_test_region(len(c))
+		li_chk(bad, region != nil, "a region to stand in for the mapping")
+		if region == nil {return}
+		defer plat.seh_test_region_free(region)
+		copy(region, c)
+		delete(c)
+		d := doc_from_content(region, "", .UTF8)
+		d.owned_orig = false // the region is freed above, not by doc_close
+		d.pt.src = base.src_from_bytes(region, guarded = true)
+		d.idx.src = d.pt.src
+		defer doc_close(&d)
+		li_chk(bad, plat.seh_test_region_revoke(region, 5 * LINE_CKPT_STRIDE + 100), "a page in stride 5 is made to fault")
+		doc_index_start(&d)
+		for !doc_index_done(&d) && !intrinsics.atomic_load(&d.idx.fault) {time.sleep(time.Millisecond)}
+		doc_index_stop(&d)
+		li_chk(bad, intrinsics.atomic_load(&d.idx.fault), "a guarded scan over a faulting page stops with idx.fault (and the process is alive)")
+		li_chk(bad, !doc_index_done(&d), "...and does not claim to be done")
+		li_chk(bad, intrinsics.atomic_load(&d.idx.ckpt_n) <= 6, fmt.tprintf("...having published no checkpoint past the fault (%d)", intrinsics.atomic_load(&d.idx.ckpt_n)))
+
+		// A file-source-shaped refusal: the worker gets a short count and stops.
+		e := doc_from_content(li_fixture(256 * 1024), "", .UTF8)
+		defer doc_close(&e)
+		_ = test_fault_source(&e.pt)
+		e.idx.src = e.pt.src
+		doc_index_start(&e)
+		for !doc_index_done(&e) && !intrinsics.atomic_load(&e.idx.fault) {time.sleep(time.Millisecond)}
+		doc_index_stop(&e)
+		li_chk(bad, intrinsics.atomic_load(&e.idx.fault) && !doc_index_done(&e), "a refusing source stops the scan with idx.fault")
+		e.pt.src = base.src_from_bytes(e.original) // doc_close frees e.original
 	}
 
 	// A Document whose indexed content is swapped underneath it -- the shape
@@ -2088,7 +2138,7 @@ when NEWTPAD_TESTS {
 		delete(d.original)
 		d.original = small
 		d.pt = base.pt_init(small)
-		d.idx.content = small
+		d.idx.src = d.pt.src
 		d.idx.total = len(small)
 		doc_index_start(&d)
 		// Probed WHILE the new scan runs, which is the only window in which a
@@ -6214,9 +6264,9 @@ when NEWTPAD_TESTS {
 		d, ok := doc_open(path)
 		defer doc_close(&d)
 		doc_insert_text(&d, transmute([]u8)string("edit "))
-		base.safe_copy = dm_faulting
+		saved := test_fault_source(&d.pt)
 		err := doc_save_err(&d, path)
-		base.safe_copy = base.default_copy
+		d.pt.src = saved
 		faulted := base.pt_take_fault(&d.pt)
 		dm_chk(bad, ok && faulted, "precondition: the stream's read of the original faulted")
 		dm_chk(bad, err == .Source_Changed, fmt.tprintf("the save reports Source_Changed (%v)", err))
@@ -6247,11 +6297,11 @@ when NEWTPAD_TESTS {
 			session_save(&a)
 			dm_chk(bad, ok && dm_bytes(b0) == "GOOD base\n", fmt.tprintf("precondition: the first autosave wrote the good backup (%q)", dm_bytes(b0)))
 			doc_insert_text(d, transmute([]u8)string("LATER "))
-			base.safe_copy = dm_faulting
+			saved := test_fault_source(&d.pt)
 			session_save(&a)
 			hp := handover_path()
 			handed := handover_write(d, hp)
-			base.safe_copy = base.default_copy
+			d.pt.src = saved
 			base.pt_take_fault(&d.pt)
 			plat.file_delete(hp)
 			dm_chk(bad, dm_bytes(b0) == "GOOD base\n", fmt.tprintf("the faulted autosave left the good backup alone (%q)", dm_bytes(b0)))
@@ -10479,6 +10529,8 @@ when NEWTPAD_TESTS {
 		d^ = doc_from_content(region, "", .UTF8)
 		d.owned_orig = false // the region is ours; recovery hands the doc a copy it owns
 		d.fv.mapped = true // no view or handle: file_close has nothing to unmap
+		d.pt.src = base.src_from_bytes(region, guarded = true) // read as doc_open reads a mapping
+		d.idx.src = d.pt.src
 		d.modified = false
 		d.table, d.table_delim = true, ','
 		table_compute_widths(d, t)
@@ -15781,6 +15833,13 @@ when NEWTPAD_TESTS {
 		Mapping, // plat.file_open_readonly itself: how doc_open holds a large file today
 		Plain, // one share-read|write|delete handle, no mapping: the spec's proposal
 		Exclusive, // share mode 0 -- the control, which every operation must fail against
+		// plat.File_Source (block-read spec T5, Amendment 1): opened, read through
+		// its cache and by a stream read, then left for longer than its idle time,
+		// so it should hold NO handle when the operation runs...
+		Source_Idle,
+		// ...and the same source while a background job holds it open: the one
+		// window in which a rename-over is expected to fail.
+		Source_Held,
 	}
 
 	@(private = "file")
@@ -15874,7 +15933,7 @@ when NEWTPAD_TESTS {
 		}
 		OPS :: len(plat.FSMUTATE_OPS)
 		cells: [Lock_Holder][OPS]Cell
-		not_mapped, not_held := 0, 0
+		not_mapped, not_held, src_wrong := 0, 0, 0
 		for holder in Lock_Holder {
 			for op, oi in plat.FSMUTATE_OPS {
 				free_all(context.temp_allocator)
@@ -15885,6 +15944,7 @@ when NEWTPAD_TESTS {
 				}
 				fv: plat.File_View
 				hf: plat.Held_File
+				fsrc: ^plat.File_Source
 				held := true
 				switch holder {
 				case .None:
@@ -15895,18 +15955,37 @@ when NEWTPAD_TESTS {
 					hf, held = plat.file_hold(path, false)
 				case .Exclusive:
 					hf, held = plat.file_hold(path, true)
+				case .Source_Idle, .Source_Held:
+					fsrc, _, held = plat.file_source_open(path)
+					if held {
+						b: [64]u8
+						plat.file_source_read(fsrc, 3 * base.SRC_BLOCK, b[:], false)
+						plat.file_source_read(fsrc, 9 * base.SRC_BLOCK, b[:], true)
+						if holder == .Source_Held {
+							plat.file_source_hold(fsrc)
+							plat.file_source_read(fsrc, 20 * base.SRC_BLOCK, b[:], true)
+							if !plat.file_source_handle_open(fsrc) {src_wrong += 1}
+						} else {
+							time.sleep(time.Duration(plat.FILE_SOURCE_IDLE_MS + 250) * time.Millisecond)
+							if plat.file_source_handle_open(fsrc) {src_wrong += 1}
+						}
+					}
 				}
 				if !held {not_held += 1}
 				code, ran := plat.process_run_wait(exe, []string{"fsmutate", op, path}, 60_000)
 				plat.file_close(&fv)
 				plat.file_hold_release(&hf)
+				if fsrc != nil {
+					if holder == .Source_Held {plat.file_source_release(fsrc)}
+					plat.file_source_close(fsrc)
+				}
 				cells[holder][oi] = {code, ran, ran && code == 0 && lockprobe_effect(op, path, LOCKPROBE_SIZE)}
 			}
 		}
 		lockprobe_clean(path)
 
 		fmt.printfln("--- lockprobe: %s (%s), %d-byte fixture, one child process per cell ---", dir, plat.volume_fs_name(dir), LOCKPROBE_SIZE)
-		fmt.printfln("%-24s %-9s %-9s %-9s %-9s", "op", "none", "mapping", "plain", "exclusive")
+		fmt.printfln("%-24s %-9s %-9s %-9s %-9s %-9s %-9s", "op", "none", "mapping", "plain", "exclusive", "src-idle", "src-held")
 		for op, oi in plat.FSMUTATE_OPS {
 			row := fmt.tprintf("%-24s", op)
 			for holder in Lock_Holder {
@@ -15930,6 +16009,7 @@ when NEWTPAD_TESTS {
 			}
 		}
 		lockprobe_check(&bad, not_held == 0, fmt.tprintf("every holder was established (%d refused)", not_held))
+		lockprobe_check(&bad, src_wrong == 0, fmt.tprintf("the idle file source held no handle, the held one did, when the op ran (%d wrong)", src_wrong))
 		lockprobe_check(&bad, not_mapped == 0, fmt.tprintf("the mapping holder was a real mapping on every run (%d were copies)", not_mapped))
 		lockprobe_check(&bad, refused == OPS, fmt.tprintf("control: a share-0 holder made every op fail (%d/%d)", refused, OPS))
 		lockprobe_check(&bad, ran_all == OPS * len(Lock_Holder), fmt.tprintf("every child ran to completion (%d/%d)", ran_all, OPS * len(Lock_Holder)))
@@ -15960,6 +16040,449 @@ when NEWTPAD_TESTS {
 		appeared = os.exists(marker)
 		lockprobe_check(&bad, nok && ncode == 0 && appeared, fmt.tprintf("an unkilled sleep exits 0 and leaves its marker (ok=%v, code=%d, marker=%v)", nok, ncode, appeared))
 		os.remove(marker)
+		return bad
+	}
+
+	// --- srctest: the file source (block-read spec T5, Amendment 1) --------------
+	//
+	// `newtpad srctest` drives plat.File_Source directly -- nothing in the product
+	// uses it yet -- against real files and a real second process (`fsmutate`).
+	// What each case guards:
+	//   - the block cache: LRU at 129 blocks, the one-entry memo, cross-block and
+	//     end-of-file reads, trim, stream and bulk reads bypassing it;
+	//   - NO HANDLE WHILE IDLE: after the idle time another process can rename
+	//     over, truncate, delete and rename away the file (exit 0) -- a held
+	//     share-all handle fails the rename-over with 5, measured by lockprobe;
+	//   - IDENTITY ON EVERY OPEN: a file renamed over the path between two reads
+	//     is a different file, and not one byte of it is served at an old offset;
+	//   - a shrink is hard, and a hard source never asks the disk again (Frozen),
+	//     even once the path holds same-ID, same-size bytes again;
+	//   - the post-read stamp: a smaller CREATE_ALWAYS rewrite while a job holds
+	//     the handle is refused, though the read itself came back full;
+	//   - growth stays soft; a hold keeps one handle across a job and lets go;
+	//   - a worker's stream reads beside main-thread cached reads, and the debug
+	//     check that the cache is read only by the thread that owns it.
+
+	@(private = "file")
+	ST_SIZE :: 130 * base.SRC_BLOCK + 1234 // 131 blocks, the last one short
+
+	@(private = "file")
+	st_chk :: proc(bad: ^int, ok: bool, what: string) {
+		if !ok {bad^ += 1}
+		fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", what)
+	}
+
+	// `A%08d\n` lines: no byte of this is ever 'B', which is all fsmutate writes.
+	@(private = "file")
+	st_fixture :: proc(path: string, n: int) -> []u8 {
+		data := make([]u8, n)
+		for i := 0; i < n; i += 1 {data[i] = '\n'}
+		for i := 0; i + 10 <= n; i += 10 {
+			data[i] = 'A'
+			v := i / 10
+			for d := 8; d >= 1; d -= 1 {
+				data[i + d] = u8('0' + v % 10)
+				v /= 10
+			}
+		}
+		_ = os.write_entire_file(path, data)
+		return data
+	}
+
+	@(private = "file")
+	st_clean :: proc(path: string) {
+		os.remove(path)
+		for s in plat.FSMUTATE_SUFFIXES {os.remove(strings.concatenate({path, s}, context.temp_allocator))}
+	}
+
+	@(private = "file")
+	st_mutate :: proc(op, path: string, arg := "") -> u32 {
+		code: u32
+		ran: bool
+		if arg == "" {
+			code, ran = plat.process_run_wait(plat.exe_path(), []string{"fsmutate", op, path}, 60_000)
+		} else {
+			code, ran = plat.process_run_wait(plat.exe_path(), []string{"fsmutate", op, path, arg}, 60_000)
+		}
+		return code if ran else 0xFFFF_FFFF
+	}
+
+	@(private = "file")
+	st_idle :: proc() {time.sleep(time.Duration(plat.FILE_SOURCE_IDLE_MS + 250) * time.Millisecond)}
+
+	@(private = "file")
+	st_read :: proc(fs: ^plat.File_Source, off, n: int, stream := false) -> []u8 {
+		buf := make([]u8, n, context.temp_allocator)
+		got := plat.file_source_read(fs, off, buf, stream)
+		return buf[:got]
+	}
+
+	@(private = "file")
+	st_has_b :: proc(b: []u8) -> bool {
+		for c in b {if c == 'B' {return true}}
+		return false
+	}
+
+	@(private = "file")
+	st_path :: proc(dir, name: string) -> string {return fmt.tprintf("%s\\%s", dir, name)}
+
+	@(private = "file")
+	st_cache_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- the block cache --")
+		path := st_path(dir, "cache.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		fs, st, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		st_chk(bad, st.ok && fs.len == ST_SIZE && st.size == ST_SIZE, fmt.tprintf("open: %d bytes, stamp taken through the handle", fs.len))
+		defer plat.file_source_close(fs)
+		B :: base.SRC_BLOCK
+
+		// LRU at 129 blocks.
+		s0 := plat.file_source_stats(fs)
+		wrong := 0
+		for k in 0 ..< plat.FILE_SOURCE_SLOTS {
+			b := st_read(fs, k * B + 3, 1)
+			if len(b) != 1 || b[0] != data[k * B + 3] {wrong += 1}
+		}
+		s1 := plat.file_source_stats(fs)
+		st_chk(bad, wrong == 0 && s1.misses - s0.misses == 128 && s1.hits == s0.hits, fmt.tprintf("128 blocks: 128 misses, no hits, bytes right (misses %d, hits %d, wrong %d)", s1.misses - s0.misses, s1.hits - s0.hits, wrong))
+		st_read(fs, 0, 1) // block 0 becomes the most recent
+		st_read(fs, 128 * B, 1) // the 129th block evicts the least recent: block 1
+		st_read(fs, 0, 1)
+		st_read(fs, 2 * B, 1)
+		s2 := plat.file_source_stats(fs)
+		st_chk(bad, s2.misses - s1.misses == 1 && s2.hits - s1.hits == 3, fmt.tprintf("the 129th block evicts one; blocks 0 and 2 still hit (misses +%d, hits +%d)", s2.misses - s1.misses, s2.hits - s1.hits))
+		b1 := st_read(fs, B + 5, 1)
+		s3 := plat.file_source_stats(fs)
+		st_chk(bad, s3.misses - s2.misses == 1 && len(b1) == 1 && b1[0] == data[B + 5], fmt.tprintf("...and it was block 1, the least recently used (miss +%d)", s3.misses - s2.misses))
+
+		// The memo: the second read of one block never scans.
+		st_read(fs, 5 * B + 1, 1)
+		m0 := plat.file_source_stats(fs)
+		st_read(fs, 5 * B + 2, 2)
+		m1 := plat.file_source_stats(fs)
+		st_chk(bad, m1.memo_hits - m0.memo_hits == 1 && m1.hits - m0.hits == 1, fmt.tprintf("a second read of the same block is the memo's (memo +%d)", m1.memo_hits - m0.memo_hits))
+
+		// Across blocks, and at the end.
+		x := st_read(fs, 4 * B - 50, 100)
+		st_chk(bad, string(x) == string(data[4 * B - 50:][:100]), "a read across a block boundary is the file's bytes")
+		e := st_read(fs, ST_SIZE - 10, 100)
+		st_chk(bad, len(e) == 10 && string(e) == string(data[ST_SIZE - 10:]), fmt.tprintf("a read past the end is short, not refused (%d bytes)", len(e)))
+		st_chk(bad, len(st_read(fs, ST_SIZE, 10)) == 0 && plat.file_source_state(fs) == .Ok, "a read at the end is empty, and the source is still Ok")
+
+		// Stream and bulk reads bypass the cache.
+		c0 := plat.file_source_stats(fs)
+		sb := st_read(fs, 7 * B, 4 * B, stream = true)
+		bulk := st_read(fs, 20 * B + 7, base.SRC_BULK) // cached path, but bulk
+		c1 := plat.file_source_stats(fs)
+		st_chk(bad, string(sb) == string(data[7 * B:][:4 * B]) && string(bulk) == string(data[20 * B + 7:][:base.SRC_BULK]), "stream and bulk reads return the file's bytes")
+		st_chk(bad, c1.hits == c0.hits && c1.misses == c0.misses && c1.backend_reads - c0.backend_reads == 2, fmt.tprintf("...and never touch the cache (hits +%d, misses +%d, backend reads +%d)", c1.hits - c0.hits, c1.misses - c0.misses, c1.backend_reads - c0.backend_reads))
+
+		plat.file_source_trim(fs)
+		t0 := plat.file_source_stats(fs)
+		st_read(fs, 0, 1)
+		t1 := plat.file_source_stats(fs)
+		st_chk(bad, t1.misses - t0.misses == 1, "trim drops the cache: block 0 misses again")
+	}
+
+	// No handle while idle: after the idle time, a second process can do each of
+	// the things a held handle (or the old mapping) refused, and the source then
+	// refuses to serve anything it has not already cached.
+	@(private = "file")
+	st_idle_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- no handle while idle --")
+		for op in ([]string{"move_over", "truncate", "delete", "rename_away"}) {
+			path := st_path(dir, fmt.tprintf("idle-%s.txt", op))
+			data := st_fixture(path, ST_SIZE)
+			fs, _, ok := plat.file_source_open(path)
+			if !ok {
+				st_chk(bad, false, fmt.tprintf("%s: open", op))
+				delete(data)
+				continue
+			}
+			B :: base.SRC_BLOCK
+			cached := st_read(fs, 7 * B, 16)
+			st_read(fs, 0, B, stream = true)
+			st_idle()
+			open := plat.file_source_handle_open(fs)
+			code := st_mutate(op, path)
+			st_chk(bad, !open && code == 0, fmt.tprintf("%s: no handle after the idle time, and a second process's %s exits %d (want 0)", op, op, code))
+			got := st_read(fs, 90 * B, 64)
+			again := st_read(fs, 7 * B, 16)
+			state := plat.file_source_state(fs)
+			st_chk(bad, len(got) == 0 && !st_has_b(got) && state == .Changed, fmt.tprintf("%s: the next uncached read is refused (%d bytes, %v)", op, len(got), state))
+			st_chk(bad, string(again) == string(cached) && string(cached) == string(data[7 * B:][:16]), fmt.tprintf("%s: a block cached before the change is still the old bytes", op))
+			plat.file_source_close(fs)
+			delete(data)
+			st_clean(path)
+		}
+	}
+
+	// Replace-by-rename between two reads: the path now names a DIFFERENT file of
+	// the same size. Only the identity check on open can tell; size cannot.
+	@(private = "file")
+	st_replace_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a file renamed over the path between two reads --")
+		path := st_path(dir, "replace.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		fs, _, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		defer plat.file_source_close(fs)
+		B :: base.SRC_BLOCK
+		st_read(fs, 0, 32)
+		st_idle()
+		code := st_mutate("move_over", path) // same size, 'B' bytes, a new file ID
+		st_chk(bad, code == 0 && plat.file_stamp(path).size == ST_SIZE, fmt.tprintf("precondition: the replacement is the same size (exit %d)", code))
+		got := st_read(fs, 40 * B, 4096)
+		sgot := st_read(fs, 60 * B, B, stream = true)
+		st_chk(bad, !st_has_b(got) && !st_has_b(sgot), fmt.tprintf("not one byte of the new file is served at an old offset (cached path %d bytes, stream %d bytes)", len(got), len(sgot)))
+		st_chk(bad, len(got) == 0 && len(sgot) == 0 && plat.file_source_state(fs) == .Changed, fmt.tprintf("...both reads are refused, and the source is Changed (%v)", plat.file_source_state(fs)))
+	}
+
+	// A shrink is hard, and hard is final: no later read touches the disk, even
+	// after the path holds the same file, at the same size, again.
+	@(private = "file")
+	st_frozen_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a shrink is hard, and a hard source never reads again --")
+		path := st_path(dir, "frozen.txt")
+		other := st_path(dir, "frozen-b.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		defer os.remove(other)
+		fs, _, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		defer plat.file_source_close(fs)
+		B :: base.SRC_BLOCK
+		st_read(fs, 0, 32)
+		st_idle()
+		code := st_mutate("truncate", path)
+		got := st_read(fs, 30 * B, 64)
+		st_chk(bad, code == 0 && len(got) == 0 && plat.file_source_state(fs) == .Changed, fmt.tprintf("truncated: the next read is refused (%d bytes, %v)", len(got), plat.file_source_state(fs)))
+		s0 := plat.file_source_stats(fs)
+		for k in 40 ..< 45 {st_read(fs, k * B, 16)}
+		st_read(fs, 0, 2 * B, stream = true)
+		s1 := plat.file_source_stats(fs)
+		st_chk(bad, s1.backend_reads == s0.backend_reads && s1.opens == s0.opens, fmt.tprintf("six more reads ask the disk nothing (backend reads +%d, opens +%d)", s1.backend_reads - s0.backend_reads, s1.opens - s0.opens))
+		st_chk(bad, !plat.file_source_handle_open(fs), "...and the hard source holds no handle")
+
+		// The same file ID at the same size again, holding 'B' bytes: a reopen
+		// would pass both the identity and the size check.
+		fill := make([]u8, ST_SIZE)
+		defer delete(fill)
+		for i in 0 ..< len(fill) {fill[i] = '\n' if i % 64 == 63 else 'B'}
+		_ = os.write_entire_file(other, fill)
+		rc := st_mutate("rewrite_from", path, other)
+		later := st_read(fs, 50 * B, 4096)
+		slater := st_read(fs, 70 * B, B, stream = true)
+		st_chk(bad, rc == 0 && plat.file_stamp(path).size == ST_SIZE, fmt.tprintf("precondition: the path holds %d bytes of the same file again (exit %d)", plat.file_stamp(path).size, rc))
+		st_chk(bad, len(later) == 0 && len(slater) == 0 && !st_has_b(later) && !st_has_b(slater), fmt.tprintf("...and still nothing is served (%d / %d bytes)", len(later), len(slater)))
+		plat.file_source_freeze(fs)
+		st_chk(bad, plat.file_source_state(fs) == .Frozen, "the owner's freeze moves Changed to Frozen")
+	}
+
+	// The post-read stamp. A job holds the handle; another program rewrites the
+	// same file SMALLER with CREATE_ALWAYS (allowed: a plain handle blocks no
+	// truncate). A read below the new end comes back full -- of new bytes -- and
+	// only the stamp after it says the file is shorter than the source.
+	@(private = "file")
+	st_postread_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- the stamp after every disk read --")
+		path := st_path(dir, "postread.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		fs, _, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		defer plat.file_source_close(fs)
+		B :: base.SRC_BLOCK
+		plat.file_source_hold(fs)
+		st_read(fs, 0, B, stream = true)
+		code := st_mutate("create_always_smaller", path)
+		got := st_read(fs, 10 * B, B, stream = true)
+		plat.file_source_release(fs)
+		st_chk(bad, code == 0 && plat.file_stamp(path).size < ST_SIZE, fmt.tprintf("precondition: rewritten smaller under a held handle (exit %d)", code))
+		st_chk(bad, len(got) == 0 && !st_has_b(got) && plat.file_source_state(fs) == .Changed, fmt.tprintf("a full read of new bytes is discarded: %d bytes, %v", len(got), plat.file_source_state(fs)))
+	}
+
+	@(private = "file")
+	st_grown_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- growth stays soft --")
+		path := st_path(dir, "grown.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		fs, _, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		defer plat.file_source_close(fs)
+		B :: base.SRC_BLOCK
+		st_read(fs, 0, 32)
+		st_idle()
+		code := st_mutate("append", path)
+		got := st_read(fs, 100 * B, 64)
+		st_chk(bad, code == 0 && string(got) == string(data[100 * B:][:64]), fmt.tprintf("after an append the old range still reads (%d bytes)", len(got)))
+		st_chk(bad, plat.file_source_state(fs) == .Grown && fs.len == ST_SIZE, fmt.tprintf("the source is Grown, its length unchanged (%v, %d)", plat.file_source_state(fs), fs.len))
+		st_chk(bad, len(st_read(fs, ST_SIZE - 4, 100)) == 4, "...and it still ends where it ended")
+	}
+
+	@(private = "file")
+	st_hold_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a hold keeps one handle across a job, then lets go --")
+		path := st_path(dir, "hold.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		fs, _, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		defer plat.file_source_close(fs)
+		B :: base.SRC_BLOCK
+		st_idle()
+		s0 := plat.file_source_stats(fs)
+		plat.file_source_hold(fs)
+		a := st_read(fs, 0, B, stream = true)
+		st_idle()
+		still := plat.file_source_handle_open(fs)
+		b := st_read(fs, 50 * B, B, stream = true)
+		s1 := plat.file_source_stats(fs)
+		st_chk(bad, still && s1.opens - s0.opens == 1 && string(a) == string(data[:B]) && string(b) == string(data[50 * B:][:B]), fmt.tprintf("two reads an idle time apart, one handle (opens +%d, open between them %v)", s1.opens - s0.opens, still))
+		held_code := st_mutate("move_over", path)
+		st_chk(bad, held_code == 5, fmt.tprintf("while held, a rename-over fails (exit %d, want 5): the job's window, bounded by the job", held_code))
+		plat.file_source_release(fs)
+		st_idle()
+		closed := !plat.file_source_handle_open(fs)
+		code := st_mutate("move_over", path)
+		st_chk(bad, closed && code == 0, fmt.tprintf("released: closed after the idle time (%v), and the rename-over succeeds (exit %d)", closed, code))
+	}
+
+	@(private = "file")
+	st_ioerror_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- an open that fails is an I/O error --")
+		path := st_path(dir, "ioerr.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		fs, _, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		defer plat.file_source_close(fs)
+		st_idle()
+		hf, held := plat.file_hold(path, true) // share mode 0: every other open fails
+		got := st_read(fs, 3 * base.SRC_BLOCK, 16)
+		plat.file_hold_release(&hf)
+		st_chk(bad, held && len(got) == 0 && plat.file_source_state(fs) == .Io_Error, fmt.tprintf("an exclusive holder makes the reopen fail: %d bytes, %v", len(got), plat.file_source_state(fs)))
+	}
+
+	@(private = "file")
+	St_Worker :: struct {
+		fs:     ^plat.File_Source,
+		data:   []u8,
+		passes: int,
+		wrong:  int,
+		reads:  int,
+		done:   bool, // atomic
+	}
+
+	@(private = "file")
+	st_wrong_thread: int // atomic
+
+	@(private = "file")
+	st_concurrent_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a worker's stream reads beside main-thread cached reads --")
+		path := st_path(dir, "concurrent.txt")
+		data := st_fixture(path, ST_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		fs, _, ok := plat.file_source_open(path)
+		if !ok {st_chk(bad, false, "open");return}
+		closed := false
+		defer if !closed {plat.file_source_close(fs)}
+		B :: base.SRC_BLOCK
+
+		w := St_Worker{fs = fs, data = data}
+		worker :: proc(p: rawptr) {
+			w := (^St_Worker)(p)
+			plat.file_source_hold(w.fs)
+			buf := make([]u8, 4 * base.SRC_BLOCK)
+			defer delete(buf)
+			for pass in 0 ..< 4 {
+				for off := 0; off < len(w.data); off += len(buf) {
+					n := plat.file_source_read(w.fs, off, buf, true)
+					w.reads += 1
+					if n != min(len(buf), len(w.data) - off) || string(buf[:n]) != string(w.data[off:][:n]) {w.wrong += 1}
+				}
+				w.passes = pass + 1
+			}
+			plat.file_source_release(w.fs)
+			intrinsics.atomic_store(&w.done, true)
+		}
+		th := thread.create_and_start_with_data(&w, worker)
+		main_reads, main_wrong := 0, 0
+		seed := u64(0x9E37_79B9_7F4A_7C15)
+		for !intrinsics.atomic_load(&w.done) || main_reads < 400 {
+			seed ~= seed << 13
+			seed ~= seed >> 7
+			seed ~= seed << 17
+			off := int(seed % u64(ST_SIZE - 200))
+			mb: [200]u8
+			got := plat.file_source_read(fs, off, mb[:], false)
+			main_reads += 1
+			if got != 200 || string(mb[:]) != string(data[off:][:200]) {main_wrong += 1}
+			if main_reads % 64 == 0 {plat.file_source_trim(fs)} // keep it missing
+		}
+		thread.join(th)
+		thread.destroy(th)
+		st_chk(bad, w.passes == 4 && w.wrong == 0, fmt.tprintf("the worker streamed the file 4 times, every read right (%d reads, %d wrong)", w.reads, w.wrong))
+		st_chk(bad, main_wrong == 0 && main_reads >= 400, fmt.tprintf("the main thread's cached reads meanwhile were right (%d reads, %d wrong)", main_reads, main_wrong))
+		st_chk(bad, plat.file_source_state(fs) == .Ok, "...and nobody's read was refused")
+
+		// The cache belongs to the thread that opened the source.
+		plat.file_source_thread_hook = proc() {intrinsics.atomic_add(&st_wrong_thread, 1)}
+		defer plat.file_source_thread_hook = nil
+		st_read(fs, 3 * B, 8)
+		mine := intrinsics.atomic_load(&st_wrong_thread)
+		stranger :: proc(p: rawptr) {
+			fs := (^plat.File_Source)(p)
+			b: [8]u8
+			plat.file_source_read(fs, 3 * base.SRC_BLOCK, b[:], false)
+		}
+		t2 := thread.create_and_start_with_data(fs, stranger)
+		thread.join(t2)
+		thread.destroy(t2)
+		theirs := intrinsics.atomic_load(&st_wrong_thread)
+		st_chk(bad, mine == 0 && theirs == 1, fmt.tprintf("a cached read from another thread trips the debug check (owner %d, stranger %d)", mine, theirs - mine))
+
+		// Closing leaves nothing open: another program can rename over the file at once.
+		// (A delete would not show a leak: a share-delete handle allows it.)
+		plat.file_source_close(fs)
+		closed = true
+		code := st_mutate("move_over", path)
+		st_chk(bad, code == 0, fmt.tprintf("after file_source_close a rename-over succeeds at once (exit %d)", code))
+	}
+
+	@(private = "file")
+	src_test_run :: proc() -> int {
+		bad := 0
+		dir := fmt.aprintf("%s\\newtpad-srctest-%d", os.get_env("TEMP", context.temp_allocator), os.get_pid())
+		defer delete(dir)
+		if !os.exists(dir) {
+			if err := os.make_directory(dir); err != nil {
+				fmt.printfln("srctest: could not create %q: %v", dir, err)
+				return 1
+			}
+		}
+		defer os.remove(dir)
+		st_cache_part(&bad, dir);free_all(context.temp_allocator)
+		st_idle_part(&bad, dir);free_all(context.temp_allocator)
+		st_replace_part(&bad, dir);free_all(context.temp_allocator)
+		st_frozen_part(&bad, dir);free_all(context.temp_allocator)
+		st_postread_part(&bad, dir);free_all(context.temp_allocator)
+		st_grown_part(&bad, dir);free_all(context.temp_allocator)
+		st_hold_part(&bad, dir);free_all(context.temp_allocator)
+		st_ioerror_part(&bad, dir);free_all(context.temp_allocator)
+		st_concurrent_part(&bad, dir);free_all(context.temp_allocator)
 		return bad
 	}
 
@@ -30152,6 +30675,13 @@ when NEWTPAD_TESTS {
 			bad := lock_probe_mode(os.args[2] if len(os.args) > 2 else "")
 			fmt.printfln("lockprobe: measurement, exit 0 -- %d harness self-check(s) did not hold", bad)
 			return true
+		}
+
+		// `newtpad srctest` -- the file source (block-read spec T5), see
+		// src_test_run. One argument; fixtures and the second process's targets
+		// live in a directory under %TEMP% that it removes. ~6 s.
+		if os.args[1] == "srctest" {
+			return mode_done("srctest", src_test_run())
 		}
 
 		// `newtpad stamplockprobe [n]` -- see stamp_lock_probe_run. A measurement
@@ -46030,21 +46560,18 @@ when NEWTPAD_TESTS {
 			// mapping. main.odin's doc_fault_pending recovery runs after the command
 			// and only detaches; it cannot un-write them.
 			//
-			// The fixture keeps the BYTES correct and only reports the copy as failed,
-			// so the region resolution above the read behaves exactly as it always
-			// does and this case is about the guard rather than about garbage input.
+			// The source refuses only for the command's own reads; the document is
+			// built normally, so this case is about the guard rather than about
+			// garbage input.
 			sl_fault :: proc(bad: ^int) {
 				fmt.println("--- a faulted region read refuses ---")
 				src := "d\nc\nb\na\n"
 				d := doc_from_content(transmute([]u8)strings.clone(src), "", .UTF8)
 				defer doc_close(&d)
-				faulting :: proc(dst, src: []u8) -> bool {
-					copy(dst, src)
-					return false // "the mapping went away mid-copy"
-				}
-				base.safe_copy = faulting
+				// "the file went away mid-read": the source refuses.
+				saved := test_fault_source(&d.pt)
 				r := doc_sort_lines(&d, .Ascending)
-				base.safe_copy = base.default_copy
+				d.pt.src = saved
 				got := doc_debug_string(&d)
 				sl_chk(bad, r == .Faulted, fmt.tprintf("a region read that faulted refuses: %v (want Faulted)", r))
 				sl_chk(bad, got == src && len(d.undo) == 0, fmt.tprintf("...and nothing is written back: %q (want %q) undo=%d (want 0)", got, src, len(d.undo)))

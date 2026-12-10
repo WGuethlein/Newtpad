@@ -305,8 +305,9 @@ when NEWTPAD_TESTS {
 
 // Everything a stamp needs, through an open handle. One FileBasicInfo, one
 // FileStandardInfo, one FileIdInfo (falling back to the 64-bit index on a file
-// system without FileIdInfo).
-@(private = "file")
+// system without FileIdInfo). Package-private: file_source.odin stamps its own
+// handles with it.
+@(private)
 handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 	when NEWTPAD_TESTS {if handle_stamp_fail {return {}}}
 	bi: win.FILE_BASIC_INFO

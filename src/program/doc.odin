@@ -2296,6 +2296,9 @@ visible_next :: proc(it: ^Visible_Iter) -> (row, start, end, vis_end: int, line_
 // Equal to the worker's scan chunk so a checkpoint costs no extra scanning: the
 // worker already knows its running line total at each chunk boundary.
 LINE_CKPT_STRIDE :: 64 * 1024
+// Block k of a file source is stride k (base/source.odin): what lets a stride
+// hash the index records verify a cache fill without extra bookkeeping.
+#assert(base.SRC_BLOCK == LINE_CKPT_STRIDE)
 
 // How far doc_line_no_at will scan forward from a checkpoint before refusing.
 //
@@ -2336,14 +2339,16 @@ Line_Ckpt :: struct {
 // race with edits, which only touch the add arena). The status bar shows this
 // plus nl_delta (net newlines from edits). Published via atomics.
 Line_Index :: struct {
-	content:    []u8,
+	// The original the worker scans: doc.pt.src, by value. Private memory is
+	// scanned in place; a guarded mapping or a file source is copied through
+	// src_read in stream mode (index_worker).
+	src:        base.Source,
 	line_count: int, // atomic
 	indexed:    int, // atomic (bytes scanned, for progress)
-	total:      int,
+	total:      int, // == src.len
 	done:       bool, // atomic
 	cancel:     bool, // atomic
-	fault:      bool, // atomic: a read faulted (mapped file changed underneath)
-	guard:      bool, // scan through the SEH guard (content is mapped, not private)
+	fault:      bool, // atomic: a read came back short (the original changed underneath)
 	th:         ^thread.Thread,
 
 	// Sparse offset->line checkpoints over `content`, for doc_line_no_at.
@@ -2935,6 +2940,15 @@ doc_new :: proc() -> (doc: Document) {
 	return
 }
 
+// Is this document's original read from the user's FILE rather than from
+// private memory? The one predicate for "large, and the bytes can change
+// underneath us": today a memory mapping (true even when a transcode made the
+// buffer private, exactly as every caller of the old `doc.fv.mapped` test
+// read it); after the block-read swap, a file source.
+doc_is_file_backed :: proc(doc: ^Document) -> bool {
+	return doc.fv.mapped
+}
+
 // `force_enc` overrides what detect_encoding decided -- the Reopen As commands.
 // The sniff still runs, because a BOM is also how many bytes to skip.
 doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: Document, ok: bool) {
@@ -2958,7 +2972,7 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	// bytes from this guarded copy as it would from the original.
 	head: [base.SNIFF + 3]u8
 	head_n := 0
-	if fv.mapped {
+	if doc_is_file_backed(&doc) {
 		head_n = min(len(fv.bytes), len(head))
 		if head_n > 0 && !base.safe_copy(head[:head_n], fv.bytes[:head_n]) {
 			doc.recovered = true // faulted pages came back zeroed; say so
@@ -2981,7 +2995,7 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	// UTF-8 hands back the same bytes without reading them, so the mapping can
 	// stay. Every other encoding transcodes, which reads every byte -- take a
 	// private guarded copy first and decode from that.
-	if fv.mapped && enc != .UTF8 {
+	if doc_is_file_backed(&doc) && enc != .UTF8 {
 		priv := make([]u8, len(fv.bytes))
 		if !base.safe_copy(priv, fv.bytes) {
 			doc.recovered = true
@@ -2997,17 +3011,19 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	} else {
 		doc.original, doc.owned_orig = base.decode_to_utf8(fv.bytes, enc, bom)
 	}
-	doc.pt = base.pt_init(doc.original)
+	// The original aliases the mapping only when nothing transcoded it; then every
+	// read of it is a guarded one (through the SEH shim).
+	doc.pt = base.pt_init_src(base.src_from_bytes(doc.original, guarded = doc_is_file_backed(&doc) && !doc.owned_orig))
 
-	doc.idx.content = doc.original
-	doc.idx.total = len(doc.original)
+	// The index scans the same source the table reads. A guarded one (content
+	// aliases the mapping: UTF-8, no transcode) is copied through the shim chunk
+	// by chunk; a transcoded or copied original is private memory and can't fault.
+	doc.idx.src = doc.pt.src
+	doc.idx.total = doc.idx.src.len
 	// Nothing has been edited yet, so every document offset is an original offset.
 	// Set at construction rather than at doc_index_start: see that procedure.
 	doc.idx.edit_floor = max(int)
-	// Guard the scan only when content aliases the mapping (UTF-8, no transcode);
-	// a transcoded or copied original is private memory and can't fault.
-	doc.idx.guard = doc.fv.mapped && !doc.owned_orig
-	if doc.idx.guard {
+	if doc.pt.src.guarded {
 		// The guarded copy, never the mapping (audit 06-09): this was the one
 		// unguarded read of a mapped original, one line after the guarded sniff
 		// of the same pages -- so a page the sniff had just seen fault was read
@@ -3042,7 +3058,7 @@ doc_from_content :: proc(content: []u8, path: string, enc: base.Encoding) -> (do
 		doc.path_owned = true
 	}
 	doc.modified = true
-	doc.idx.content = content
+	doc.idx.src = doc.pt.src
 	doc.idx.total = len(content)
 	// `modified` is about disk, not about this index: the restored bytes ARE the
 	// buffer, so line numbers over them are exact until the next edit.
@@ -3061,9 +3077,9 @@ doc_index_stop :: proc(doc: ^Document) {
 	doc.idx.th = nil
 }
 
-// Start, or restart, the background line index over whatever doc.idx.content
-// currently points at. The caller sets content/total/guard first; everything
-// else about the index's state is this procedure's job.
+// Start, or restart, the background line index over whatever doc.idx.src
+// currently names. The caller sets src/total first; everything else about the
+// index's state is this procedure's job.
 //
 // The reset used to be copy-pasted at each restart site, and doc_set_line_ending
 // simply didn't have it -- so a rewrite of the line endings restarted the worker
@@ -3077,7 +3093,7 @@ doc_index_start :: proc(doc: ^Document) {
 	delete(doc.idx.ckpts)
 	// Exactly the number of stride boundaries in `content`, so the worker never
 	// grows or moves this. +1 covers the boundary at offset 0 of an empty file.
-	doc.idx.ckpts = make([]Line_Ckpt, len(doc.idx.content) / LINE_CKPT_STRIDE + 1)
+	doc.idx.ckpts = make([]Line_Ckpt, doc.idx.src.len / LINE_CKPT_STRIDE + 1)
 	intrinsics.atomic_store(&doc.idx.ckpt_n, 0)
 	intrinsics.atomic_store(&doc.idx.line_count, 0)
 	intrinsics.atomic_store(&doc.idx.indexed, 0)
@@ -3192,11 +3208,18 @@ doc_close :: proc(doc: ^Document) {
 @(private = "file")
 index_worker :: proc(data: rawptr) {
 	idx := (^Line_Index)(data)
-	c := idx.content
+	s := idx.src // by value: a slice, or a backend pointer and a length
+	total := s.len
+	// Private memory is scanned in place. Anything else -- a guarded mapping, a
+	// file source -- is COPIED chunk by chunk into this thread's own buffer with
+	// a stream read (never through the main thread's block cache), and a short
+	// copy is the backend saying the bytes are gone: stop, and let the main
+	// thread see idx.fault.
+	direct := base.src_is_memory(&s) && !s.guarded
 	CHUNK :: LINE_CKPT_STRIDE
 	buf: [CHUNK]u8
 	line, i, k := 0, 0, 0
-	for i < len(c) {
+	for i < total {
 		if intrinsics.atomic_load(&idx.cancel) {return}
 		// Checkpoint the state at `i` BEFORE scanning the chunk that starts there:
 		// `line` is still the number of newlines strictly before `i`, which is what
@@ -3215,13 +3238,16 @@ index_worker :: proc(data: rawptr) {
 			intrinsics.atomic_store(&idx.ckpt_n, k + 1)
 			k += 1
 		}
-		end := min(i + CHUNK, len(c))
-		scan := c[i:end]
-		if idx.guard {
-			// c aliases a memory map: copy through the SEH guard first, so a
-			// truncated/decompression-broken page stops the scan instead of
-			// crashing. The main thread sees idx.fault and detaches the mapping.
-			if !base.safe_copy(buf[:end - i], scan) {
+		end := min(i + CHUNK, total)
+		scan: []u8
+		if direct {
+			scan = s.bytes[i:end]
+		} else {
+			// A mapping is copied through the SEH guard, so a truncated or
+			// decompression-broken page stops the scan instead of crashing; a file
+			// source refuses once the file changed. Either way the main thread sees
+			// idx.fault and recovers.
+			if base.src_read(&s, i, buf[:end - i], stream = true) != end - i {
 				intrinsics.atomic_store(&idx.fault, true)
 				return
 			}
@@ -3244,7 +3270,7 @@ index_worker :: proc(data: rawptr) {
 		intrinsics.atomic_store(&idx.ckpt_n, 1)
 	}
 	intrinsics.atomic_store(&idx.line_count, line + 1)
-	intrinsics.atomic_store(&idx.indexed, len(c))
+	intrinsics.atomic_store(&idx.indexed, total)
 	intrinsics.atomic_store(&idx.done, true)
 }
 
@@ -3253,7 +3279,7 @@ index_worker :: proc(data: rawptr) {
 // detach from the mapping, and mark the document recovered so the user knows the
 // content is no longer the file on disk. Main thread only; idempotent.
 doc_recover_from_fault :: proc(doc: ^Document) {
-	if doc.recovered || !doc.fv.mapped {return}
+	if doc.recovered || !doc_is_file_backed(doc) {return}
 	// Stop the index worker before touching/unmapping the shared mapped bytes.
 	if doc.idx.th != nil {
 		intrinsics.atomic_store(&doc.idx.cancel, true)
@@ -3269,16 +3295,15 @@ doc_recover_from_fault :: proc(doc: ^Document) {
 	base.safe_copy(priv, doc.original)
 	doc.original = priv
 	doc.owned_orig = true
-	doc.pt.original = priv // pieces index by offset, so this repoint is transparent
+	doc.pt.src = base.src_from_bytes(priv) // pieces index by offset, so this repoint is transparent
 	doc.revision += 1 // faulted pages came back as zeros: real content change
 	plat.file_close(&doc.fv) // unmaps and zeroes fv
 	doc.recovered = true
 	doc.modified = true // buffer differs from disk; don't let a save look clean
 
 	// Re-index over the now-private buffer for a correct final line count.
-	doc.idx.content = priv
+	doc.idx.src = doc.pt.src
 	doc.idx.total = len(priv)
-	doc.idx.guard = false
 	doc_index_start(doc) // resets every published field and resizes the checkpoints
 }
 
@@ -3505,7 +3530,7 @@ doc_line_no_at :: proc(doc: ^Document, at: int) -> (line_no: int, exact: bool) {
 	ck: Line_Ckpt
 	scan_cap: int
 	if idx.ckpt_doc {
-		// The document's own length, not len(idx.content): a buffer that has grown
+		// The document's own length, not idx.total: a buffer that has grown
 		// past the original it was opened from is exactly the case this mode
 		// exists for, and refusing on the original's length would blank every row
 		// a log or a paste added.
@@ -3519,7 +3544,7 @@ doc_line_no_at :: proc(doc: ^Document, at: int) -> (line_no: int, exact: bool) {
 		ck = idx.ckpts[j]
 		scan_cap = CKPT_SCAN_CAP
 	} else {
-		if at > len(idx.content) || at > idx.edit_floor {return 0, false}
+		if at > idx.total || at > idx.edit_floor {return 0, false}
 		k := at / LINE_CKPT_STRIDE
 		if k >= n {
 			// `at` is past the last published checkpoint. One case is legitimate: a
@@ -4349,8 +4374,8 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 	// doc_recover_from_fault/doc_detach_mapping there is nothing to unmap that the
 	// join has to be ordered against. Its own copy of the stop is what this
 	// procedure got wrong before -- see doc_index_start's comment.
-	doc.idx.content = doc.original
-	doc.idx.total = len(doc.original)
+	doc.idx.src = doc.pt.src // the UNCONVERTED original, as before; see edit_floor
+	doc.idx.total = doc.idx.src.len
 	doc_index_start(doc)
 }
 
@@ -4367,7 +4392,7 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 // bytes under a mapping with no size change and no fault, so every offset the
 // buffer derived from them would silently describe different content.
 doc_detach_mapping :: proc(doc: ^Document) {
-	if !doc.fv.mapped {return}
+	if !doc_is_file_backed(doc) {return}
 	// The search worker holds a view aliasing the mapping. A FINISHED search only
 	// needs that view released: its results are offsets into bytes this copies
 	// verbatim, and restarting it re-selected the first match and emptied the
@@ -4379,12 +4404,11 @@ doc_detach_mapping :: proc(doc: ^Document) {
 	base.safe_copy(priv, doc.original)
 	doc.original = priv
 	doc.owned_orig = true
-	doc.pt.original = priv // pieces index by offset, so the repoint is transparent
+	doc.pt.src = base.src_from_bytes(priv) // pieces index by offset, so the repoint is transparent
 	plat.file_close(&doc.fv)
 
-	doc.idx.content = priv
+	doc.idx.src = doc.pt.src
 	doc.idx.total = len(priv)
-	doc.idx.guard = false
 	doc_index_start(doc) // resets every published field and resizes the checkpoints
 }
 
