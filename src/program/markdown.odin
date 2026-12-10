@@ -716,9 +716,36 @@ Md_Table_Cache :: struct {
 	align:    [MD_TABLE_MAX_COLS]Md_Align,
 }
 
-// A markdown table row, by the same test the renderer already used.
+// A line that COULD be a table row: two or more unescaped pipes. Whether it IS one
+// is md_table_has_delim's question -- GFM needs a delimiter row under the header
+// (MD-07), and that is what keeps prose like `a || b`, or a code span holding
+// `ls | wc`, out of tables. Pipes inside a code span deliberately still count: GFM
+// splits table cells on them too (a cell keeps one only as `\|`).
 md_is_table_row :: proc(line: string) -> bool {
-	return strings.contains(line, "|") && strings.count(line, "|") >= 2
+	if strings.count(line, "|") < 2 {return false}
+	n, i := 0, 0
+	for i < len(line) {
+		if line[i] == '\\' {i += 2;continue}
+		if line[i] == '|' {n += 1}
+		i += 1
+	}
+	return n >= 2
+}
+
+// Does the table block holding `p` have a GFM delimiter row as its SECOND row,
+// with as many cells as its header? A run of piped prose has none and draws as
+// text, which is what Obsidian does. An oversize block (the bounds scan gave up)
+// is trusted: its head is out of reach and a 256 KB run of piped lines is a table.
+md_table_has_delim :: proc(doc: ^Document, p: int) -> bool {
+	start, end, oversize, ok := md_table_bounds(doc, p)
+	if !ok {return false}
+	if oversize {return true}
+	buf: [RENDER_LINE_CAP]u8
+	head, hend, _ := md_line_at(doc, start, buf[:])
+	hcells := len(md_split_cells(head))
+	if hend >= end || hend + 1 > doc.pt.length {return false}
+	sep, _, _ := md_line_at(doc, hend + 1, buf[:]) // the header is counted; reuse
+	return md_row_is_sep(sep) && len(md_split_cells(sep)) == hcells
 }
 
 // Split a row into cells, preserving empty ones. Strips at most one leading and
@@ -3337,6 +3364,10 @@ Md_Layout :: struct {
 	// line below it and is indistinguishable by kind from an ATX one, which does
 	// not.
 	multiline:   bool,
+	// A table-shaped line whose block has no GFM delimiter row, drawn as prose
+	// (MD-07). Its kind depends on the line below, so it is revision-keyed exactly
+	// as a real .Table is -- see md_layout_extern_dep.
+	tbl_demoted: bool,
 	store:       string, // OWNED; every span's text and url slices into this
 	shape:       []plat.Shape_Span,
 	spans:       []Md_Span,
@@ -3387,6 +3418,7 @@ md_layout_extern_dep :: #force_inline proc(e: ^Md_Layout) -> bool {
 		e.cls.kind == .Table ||
 		e.cls.kind == .Blank ||
 		e.cls.kind == .Front_Matter ||
+		e.tbl_demoted ||
 		e.multiline \
 	)
 }
@@ -3705,6 +3737,10 @@ md_layout_build :: proc(
 
 	trimmed := strings.trim_left(e.src, " \t")
 	e.cls = md_classify(e.src, trimmed, in_fence)
+	if e.cls.kind == .Table && !md_table_has_delim(doc, p) {
+		e.cls = Md_Class{kind = .Para, content = e.src}
+		e.tbl_demoted = true
+	}
 	// EVERY KIND WRAPS AT THE PANE IT WAS GIVEN, and that pane is already the
 	// reader's chosen column (md_content_span). There is no per-kind cap here any
 	// more.
