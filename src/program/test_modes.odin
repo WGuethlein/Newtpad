@@ -6615,12 +6615,18 @@ when NEWTPAD_TESTS {
 
 	// Really edit (r, col) to `new_val`, and assert the ONLY bytes that changed are
 	// that field's span, which now holds exactly `want_raw`.
+	//
+	// `old_raw` is the field's raw text as the FIXTURE says it is, and the span the
+	// producer returned must hold exactly that. Without it this check would be
+	// self-referential -- "only [fs,fe) changed" is true of any [fs,fe) the producer
+	// hands back, including the whole-line span T-01 handed back for `5" pipe`.
 	@(private = "file")
-	ce_edit :: proc(bad: ^int, d: ^Document, r, col: int, new_val, want_raw: string, tag: string) -> bool {
+	ce_edit :: proc(bad: ^int, d: ^Document, r, col: int, old_raw, new_val, want_raw: string, tag: string) -> bool {
 		before := ce_body(d)
 		ok, rr, cc, fs, fe, val := table_cell_at_index(d, r, col, 16)
 		li_chk(bad, ok, fmt.tprintf("%s: row %d col %d opens (val %q)", tag, r, col, val))
 		if !ok {return false}
+		li_chk(bad, before[fs:fe] == old_raw, fmt.tprintf("%s: its span [%d,%d) holds exactly %q (%q)", tag, fs, fe, old_raw, ce_q(before[fs:fe])))
 		table_edit_start(d, rr, cc, fs, fe, val)
 		clear(&d.table_edit_buf)
 		append(&d.table_edit_buf, ..transmute([]u8)new_val)
@@ -6647,12 +6653,12 @@ when NEWTPAD_TESTS {
 		ce_untouched(bad, d, 0, 1, "steel", "col 1")
 		ce_untouched(bad, d, 0, 2, "3", "col 2")
 		li_chk(bad, ce_body(d) == src, "after clicking through every cell the file is exactly the file")
-		ce_edit(bad, d, 0, 1, "iron", "iron", "real edit of the middle cell")
+		ce_edit(bad, d, 0, 1, "steel", "iron", "iron", "real edit of the middle cell")
 		li_chk(bad, ce_body(d) == "h0,h1,h2\n5\" pipe,iron,3\nx,y,z\n", fmt.tprintf("...and the line reads `5\" pipe,iron,3` (%q)", ce_body(d)))
 		li_chk(bad, d.modified, "...and a real edit does mark the tab modified")
 		// The stray-quote cell itself, edited: its new value contains a quote, so it is
 		// quoted and escaped, and the other two fields keep their bytes.
-		ce_edit(bad, d, 0, 0, `6" pipe`, `"6"" pipe"`, "edit of the stray-quote cell")
+		ce_edit(bad, d, 0, 0, `5" pipe`, `6" pipe`, `"6"" pipe"`, "edit of the stray-quote cell")
 	}
 
 	@(private = "file")
@@ -6711,14 +6717,14 @@ when NEWTPAD_TESTS {
 		defer ce_close(d)
 		row1 := [3]string{"d", "e", "f"}
 		for col in 0 ..< 3 {ce_untouched(bad, d, 1, col, row1[col], fmt.tprintf("quote-all col %d", col))}
-		ce_edit(bad, d, 1, 1, "E2", `"E2"`, "edit keeps the quotes")
+		ce_edit(bad, d, 1, 1, `"e"`, "E2", `"E2"`, "edit keeps the quotes")
 		li_chk(bad, ce_body(d) == "\"h0\",\"h1\",\"h2\"\n\"a\",\"b\",\"c\"\n\"d\",\"E2\",\"f\"\n", fmt.tprintf("...whole file (%q)", ce_body(d)))
 		// And an unquoted field stays unquoted: force_quote follows the field.
 		d2, ok2 := ce_open("ce_quotemix.csv", "h0,h1\nplain,\"q\"\n", t)
 		if !ok2 {li_chk(bad, false, "fixture opens");return}
 		defer ce_close(d2)
-		ce_edit(bad, d2, 0, 0, "bare", "bare", "an unquoted field is not quoted by the edit")
-		ce_edit(bad, d2, 0, 1, "r", `"r"`, "...while its quoted neighbour keeps its quotes")
+		ce_edit(bad, d2, 0, 0, "plain", "bare", "bare", "an unquoted field is not quoted by the edit")
+		ce_edit(bad, d2, 0, 1, `"q"`, "r", `"r"`, "...while its quoted neighbour keeps its quotes")
 	}
 
 	// T-13: a line longer than RENDER_LINE_CAP refuses on every row it is cut into;
@@ -6756,7 +6762,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, ce_body(d) == src && !d.modified, "...and nothing was written")
 		eok2, _, _, _, _, val2 := table_cell_at_index(d, 2, 0, 16, &why)
 		li_chk(bad, eok2 && val2 == "e" && why == .None, fmt.tprintf("a line of EXACTLY the cap is an ordinary row (ok %v, val %q, why %v)", eok2, val2, why))
-		ce_edit(bad, d, 3, 1, "R", "R", "the row after them edits where it should")
+		ce_edit(bad, d, 3, 1, "r", "R", "R", "the row after them edits where it should")
 	}
 
 	// T-03: a filter with no sort, then a length-changing edit. The rows below the
@@ -6770,18 +6776,18 @@ when NEWTPAD_TESTS {
 		if !ok {return}
 		defer ce_close(d)
 		li_chk(bad, table_filter_open(d, 0) && table_filtered(d) && !table_sorted(d), "precondition: filtered, not sorted")
-		ce_edit(bad, d, 0, 1, "11111", "11111", "row 0 grows by four bytes")
+		ce_edit(bad, d, 0, 1, "1", "11111", "11111", "row 0 grows by four bytes")
 		got := ce_drawn(d)
 		li_chk(bad, got == "a,11111|b,2|c,3|d,4", fmt.tprintf("the grid draws every row whole, none a fragment (%q)", got))
-		ce_edit(bad, d, 2, 1, "ZZ", "ZZ", "the next edit, on visible row 2")
+		ce_edit(bad, d, 2, 1, "3", "ZZ", "ZZ", "the next edit, on visible row 2")
 		li_chk(bad, ce_body(d) == "k,v\na,11111\nb,2\nc,ZZ\nd,4\n", fmt.tprintf("...lands on c, the row drawn there (%q)", ce_body(d)))
 		// With a row HIDDEN, so the visible index and the file index differ.
 		for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
 		table_filter_apply(d)
-		ce_edit(bad, d, 0, 1, "1", "1", "row 0 shrinks back")
+		ce_edit(bad, d, 0, 1, "11111", "1", "1", "row 0 shrinks back")
 		got2 := ce_drawn(d)
 		li_chk(bad, got2 == "a,1|c,ZZ|d,4", fmt.tprintf("with b hidden: a, c, d and no fragment (%q)", got2))
-		ce_edit(bad, d, 2, 1, "44", "44", "visible row 2 is d")
+		ce_edit(bad, d, 2, 1, "4", "44", "44", "visible row 2 is d")
 		li_chk(bad, ce_body(d) == "k,v\na,1\nb,2\nc,ZZ\nd,44\n", fmt.tprintf("...and the hidden row is untouched (%q)", ce_body(d)))
 	}
 
@@ -6798,7 +6804,7 @@ when NEWTPAD_TESTS {
 		for v, i in d.table_filter.values {if v == "c" {d.table_filter.on[i] = false}}
 		table_filter_apply(d)
 		li_chk(bad, ce_drawn(d) == "d,4|b,2|a,1", fmt.tprintf("precondition: d, b, a (%q)", ce_drawn(d)))
-		ce_edit(bad, d, 1, 1, "2222", "2222", "visible row 1 is b")
+		ce_edit(bad, d, 1, 1, "2", "2222", "2222", "visible row 1 is b")
 		li_chk(bad, ce_body(d) == "k,v\na,1\nb,2222\nc,3\nd,4\n", fmt.tprintf("...in the file (%q)", ce_body(d)))
 		// The view stays on the row that was at the top (table_edit_commit's "the view
 		// is deliberately not moved with the row"), so b has sorted ABOVE it...
@@ -6809,7 +6815,7 @@ when NEWTPAD_TESTS {
 		table_sort_scroll_top(d)
 		got = ce_drawn(d)
 		li_chk(bad, got == "b,2222|d,4|a,1", fmt.tprintf("...and scrolled to the top the filtered order is b, d, a (%q)", got))
-		ce_edit(bad, d, 2, 1, "0", "0", "visible row 2 is a")
+		ce_edit(bad, d, 2, 1, "1", "0", "0", "visible row 2 is a")
 		li_chk(bad, ce_body(d) == "k,v\na,0\nb,2222\nc,3\nd,4\n", fmt.tprintf("...in the file (%q)", ce_body(d)))
 	}
 
@@ -6832,7 +6838,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !table_sorted(d) && table_filtered(d), "the sort is gone and the filter is not")
 		got := ce_drawn(d)
 		li_chk(bad, got == "a,1|c,3|d,4", fmt.tprintf("...and the grid shows the filtered rows in file order (%q)", got))
-		ce_edit(bad, d, 1, 1, "33", "33", "an edit after the clear lands on c")
+		ce_edit(bad, d, 1, 1, "3", "33", "33", "an edit after the clear lands on c")
 	}
 
 	// T-08: Ctrl+Z in the grid undoes a cell edit and the grid re-derives itself from
@@ -6853,7 +6859,7 @@ when NEWTPAD_TESTS {
 		undo_row: Menu_Item
 		for m in menus {for it in m.items {if it.cmd == .Undo {undo_row = it}}}
 
-		ce_edit(bad, d, 1, 1, "22", "22", "edit b")
+		ce_edit(bad, d, 1, 1, "2", "22", "22", "edit b")
 		edited := ce_body(d)
 		li_chk(bad, item_enabled(&a, undo_row), "Edit > Undo is enabled in the grid with no cell open")
 		command_dispatch(.Undo, {}, &a, nil, t, 10)
@@ -6881,7 +6887,7 @@ when NEWTPAD_TESTS {
 		table_sort_set(d, 1, true) // v descending: c b a
 		table_filter_open(d, 0)
 		li_chk(bad, ce_drawn(d) == "c,3|b,2|a,1", fmt.tprintf("precondition: sorted and filtered, c on top (%q)", ce_drawn(d)))
-		ce_edit(bad, d, 1, 1, "2222", "2222", "edit b, which sits before c in the file")
+		ce_edit(bad, d, 1, 1, "2", "2222", "2222", "edit b, which sits before c in the file")
 		command_dispatch(.Undo, {}, &a, nil, t, 10)
 		li_chk(bad, ce_body(d) == src, fmt.tprintf("undo restores the file (%q)", ce_body(d)))
 		li_chk(bad, !table_sorted(d) && !table_filtered(d), "...drops the sort and the filter, whose offsets named the old bytes")
