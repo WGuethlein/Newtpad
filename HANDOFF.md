@@ -10016,6 +10016,117 @@ action of its own; a full verify runs on the UI thread (≈10 ms at 16 MB, optim
 the lever if a measurement ever asks; the pre-check does not see an arm whose arity check lives inside
 its body, nor a misspelling more than two edits away that does not end in `test`.
 
+## 6dl. The filter view becomes a read-only editor (2026-12-09, v0.97.0, branch `feat/filter-selection`)
+
+Spec: `docs/superpowers/specs/2026-12-09-filter-selection-design.md` (F1–F7; F8 not in this batch).
+Findings it answers: `docs/audits/2026-12-09/README.md`, chiefly 09-07, 09-09 and 09-10.
+
+### The model
+
+- **A row model** (`filter_row_count/at/of`, `Filter_Row{kind, line_start, line_no, fi}`) is the only
+  way anything reads the list. `visible_next`, the gutter, the scroll clamps, the copy, the return and
+  `filter_target_at` all go through it. Kinds `Match/Context/Gap` are **reserved**: this batch makes
+  only `.Match`; context lines later change `filter_row_*` and the draw's per-kind style, nothing else.
+- **`filter_gen`** is bumped by every `search_reset` and kept by a held re-run and an append extension.
+  A filter selection is live only while its `gen` matches — a query change drops it, growth does not.
+- **`Filter_Sel`** is the view's own caret and selection, in byte offsets, written by one proc
+  (`filter_sel_set`). `all` is Ctrl+A resolved at use time, so it covers rows appended after it. The
+  document caret is hidden in the filter view; drawing it was the hidden-caret leak.
+- **The hidden caret is guarded structurally, not command by command.** `filter_cmd_class`
+  (commands.odin) is an exhaustive switch over `Command_Id` with no default, so a new command does not
+  compile until it is classified: **List** (acts on the filter caret/selection: movement, paging,
+  Select All, Copy, Clear Selection, Bookmark Toggle/Cycle), **Writer** (refused with
+  `[READ-ONLY - press Enter to edit]` from every route, keys included),
+  **Bar** (the find bar's verbs; Replace Match is a writer from list focus), **Jump**, and **Pass**
+  (touches neither, or reads the caret only through the view accessors `doc_view_point`,
+  `doc_view_sel_text`, `doc_view_goto_line`). `filterkeytest` dispatches **every** command (138) with
+  list focus, under drive mode's dialog/shell/network stubs, and fails if the hidden caret, the hidden
+  selection, a byte or the revision moved. **The allow-list** is three, each on purpose:
+  `Filter_Jump` (Enter leaves at the filter caret), `Find_Open` (Ctrl+F leaves the same way, seeded
+  from the filter selection, Ctrl+L comes back) and `Find_Replace_All` (the bar's verb over the matches).
+- **Go To Line in the filter view** (`:N`): a listed line moves the filter caret there and the list
+  keeps the view; an unlisted one leaves the filter at that line the way Enter does, return remembered.
+  §12 "Filter keeps original line numbers" is why `:N` means document line N either way.
+- **Wrap (F7):** the scroll position is `(filter_top, filter_top_off)`; each listed line wraps
+  through `wrap_row_end` with its own start; `filter_scroll`, `filter_max_top`, `filter_next_row` /
+  `filter_back_rows` step visual rows. Callers with no `^plat.Text` bound the row index loosely
+  (`doc_filter_max_top` answers count-1 under wrap) and `filter_clamp_top` tightens it once per frame,
+  before the draw. Lines past `WRAP_START_CAP` stay capped rows.
+- **`filter_target_at` / `filter_target_caret`** are exposed for the context menu to come, built from
+  the same producers the draw and the press read.
+
+### What changes for the daily user
+
+- **A single click places the caret; a double-click or Enter jumps** (was: a single click jumped).
+  Drag and Shift+click select; there is no double-click word selection in the list.
+- **Down or Tab** in the query field gives the list the keys; arrows, Home/End, the word keys,
+  Ctrl+Home/End, PageUp/Down and Shift variants work as in the editor. **Esc** goes one level back
+  (list → field → closed). Typing, Backspace or Ctrl+V refocus the query.
+- **Ctrl+C** copies the visible filtered lines, partial first and last, each joined by its own line
+  ending, with no terminator after the last. **Over 32 MB the copy is refused whole** with an error and
+  the clipboard is untouched. A copy from a truncated or still-searching list says so; the banner
+  shows the count as a floor (`286+`) when the search stopped at the match limit (09-07).
+- **Ctrl+L after a jump returns to the same scroll position and selection.** An edit in between keeps
+  the place (shifted with the edit) and drops the selection; a different query starts at the top.
+  `.Filter_Open` no longer moves the caret to a match on a small file (09-10).
+- **The filter view is read-only**: every writer from the menu, palette or keys is refused, and says
+  so (`[READ-ONLY - press Enter to edit]`). **Replace All stays
+  allowed.** F2 cycles the bookmarks on listed lines; Ctrl+G, Open Link, Ctrl+F and Ctrl+H act on the
+  filter caret and selection; the status bar's Ln/Col and selection count are the list's.
+- Horizontal scroll works in the filter view (09-09, non-wrap half); wrap works with wrap on.
+- The editor's Copy now reports a clipboard that refuses the text instead of dropping the failure.
+
+### What this batch got wrong, and what is owed
+
+- **The copy dropped the last terminator** for a selection ending at a row start (Shift+Down from
+  column 0): the walk stopped *before* the row containing `hi`. Every headless test passed; the live
+  driver walk-through (2,000-line log, Ctrl+L → `ERROR` → Down → Shift+Down ×3 → Ctrl+C) caught it,
+  and `filtercopytest` now holds the case.
+- **`filter_return_apply` first restored to a half-published list** on a file over `SEARCH_SYNC_MAX`:
+  it read `search.done` after the merge had read the count. "Finished" now means merged to the end.
+- **Review round, fixed before merge:**
+  - **The stale-selection copy.** Select the last row of a file with no final newline; the log
+    appends to that line so it stops matching; the row leaves the list but the selection was still
+    current by `filter_gen`, and Ctrl+C copied the hidden line. Two halves now: `filter_sel_walk`
+    walks LISTED rows only (a stale end copies less, never a hidden line), and `filter_sel_recheck`
+    drops a selection whose end is unlisted once the extension has merged to the end (or the hold has
+    released). Deliberately *not* right after the trim: every append to an unterminated last line
+    trims it, and dropping there loses the selection even when the line is re-found. Held through
+    `doc_take_disk_change` for the literal and the regex (hold) paths, and for Ctrl+A.
+  - **The caret-reading commands.** F2 moved the hidden caret, Ctrl+G moved it, Open Link launched
+    the link under it, Ctrl+F/Ctrl+H seeded from the hidden selection. Fixed as a class (above).
+  - **The invisible banner.** It was drawn at `CHROME_TOP`, under the find bar, so the reserved inset
+    showed as an empty band and §12's banner was never on screen. `filter_banner_band` is now the one
+    producer of its rect, for the inset and the draw; `filterseamtest` reads it back off a real frame.
+  - From the walk-through: the query field drew its ring and caret with the list focused (two carets;
+    now one predicate, `find_list_has_keys`); the status bar's Ln/Col and §13 selection count came from
+    the hidden caret (now the filter caret and the copy's own measure, `filter_sel_measure`); the
+    driver gained a `state.filter` section. The redone walk then caught one more: the status bar's
+    centred `[NOTE]` was never clamped against the left cell group, and a selection widens that
+    group, so the read-only note overprinted `124 selected` and the size cell. The note is clamped
+    past the group's end now (pre-existing for every note), and the read-only wording is short.
+  - **Audit 07-06, fixed in its own commit:** the editor's `eff_next_row` called `next_visual_row`
+    without the line start, so Down and the wheel landed off the drawn rows in indented wrapped prose.
+    `wrapindenttest` holds Down and the wheel to `visible_next`'s rows, and `filterkeytest` now compares
+    the filter's Up/Down with the editor's under wrap too.
+- **Row kinds:** the accessors are the only readers of the list (`filter_lines` is read directly only
+  by its producers and the banner's match count), navigation skips `.Gap` (`filter_caret_row`), and
+  `filter_row_holds` answers "is this offset on this row's line". Context/Gap rows themselves are owed.
+- **Owed:** Context/Gap rows; the filter view's context menu (`filter_target_at` is ready for it);
+  `longpathtest`'s flaky `ReplaceFileW` probe — a real intermittent in save: no retry on a sharing
+  violation, it falls back to `MoveFileExW`, which loses ACLs and alternate streams but no data — owed
+  to the block-read branch, which is editing `file.odin`; `FILTER_COPY_MAX` is unmeasured against a
+  100k-line Ctrl+A; a live mouse pass (the driver has no mouse until T4); 09-01 (regex per block) is untouched and does not crash the filter;
+  `tail.odin`'s reload carry restores `filter_top` without `filter_top_off` (the frame clamp keeps it
+  safe; the sub-row is lost on reload).
+- **Deviations from the spec:** small necessary hunks in `app.odin` (drop the latches on tab switch)
+  and `palette.odin` (hide the three new list commands); `tail.odin`'s three pin procs migrated to
+  `filter_max_top`; `find_open` gained `no_jump`; the restore also accepts an unchanged buffer
+  revision, because re-opening the bar re-runs the search and bumps `gen` without changing a byte.
+
+New modes, all one-argument and in §7: `filterseamtest`, `filterseldragtest`, `filterkeytest`,
+`filtercopytest`, `filterreturntest`.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -10079,6 +10190,11 @@ its body, nor a misspelling more than two edits away that does not end in `test`
     `tablesorttest`, `csvedittest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
     `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`, `stalefocustest`, `mdseldragtest`,
     `teartest`, `surfacetest`, `jsontest`
+  - Filter view (§6dl): `filterseamtest` (drawn vs clickable vs gutter, wrap on and off, offscreen
+    device, and the banner band and one focus ring off a real `render_frame`), `filterseldragtest`
+    (the multi-frame drag, the 8th latch, releases on frames the list does not own), `filterkeytest`
+    (keys vs the editor, read-only rule, wrap scrolling, the status bar, and every `Command_Id` against
+    the hidden caret — needs `NEWTPAD_SESSION_DIR`), `filtercopytest`, `filterreturntest`
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
     `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a
