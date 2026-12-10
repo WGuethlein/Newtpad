@@ -95,8 +95,8 @@ Command_Id :: enum u8 {
 	Remove_Duplicate_Lines,
 	Format_Document,
 	// The table header's context menu (menu.odin's table_header_menu_items).
-	// Dispatched against app.menu.ctx_col -- the column the menu was opened on,
-	// which menu_close deliberately preserves past the row's pick -- because there is
+	// Dispatched against the menu's target column (menu_cmd_col over app.menu.target,
+	// which menu_close deliberately preserves past the row's pick) because there is
 	// no persistent "current column" in the table view outside an open cell
 	// edit (table_edit_col). Excluded from the palette below for exactly that
 	// reason: the palette has no column to name.
@@ -2348,7 +2348,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			app_note(app, fmt.tprintf("[NO TABLE FOR %s - set View > File Type… to CSV or TSV]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
 		}
 	// The header menu's six rows (menu.odin's table_header_menu_items), all
-	// aimed at app.menu.ctx_col -- the column the menu was opened on. Guarded
+	// aimed at the target's column (menu_cmd_col), the one the menu was opened on. Guarded
 	// on doc.table, not just doc != nil: none of the four operations below
 	// check it themselves (table.odin), and building a sort on a document that
 	// is not in the grid would leave it live for table_sort_shift to carry on
@@ -2377,9 +2377,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// split off: Ctrl+L has its own render path, scroll model and banner, so a
 		// column predicate riding inside it would mean one row set with two owners.
 		if doc.filter {doc.filter = false}
-		// BEFORE menu_filter_items, not after. menu_open_ctx clears the search box on
+		// BEFORE menu_filter_items, not after. menu_open_target clears the search box on
 		// every open, and the row set below is built as an argument to it -- so
-		// leaving the clear to menu_open_ctx would build the rows through the old
+		// leaving the clear to menu_open_target would build the rows through the old
 		// query and then hide the box that explains why half of them are missing.
 		app.menu.query_len = 0
 		col, cok := menu_cmd_col(app, doc)

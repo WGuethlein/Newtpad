@@ -107,7 +107,7 @@ Menu_Item :: struct {
 	// exact shape of every seam bug in this file. As an item it costs nothing --
 	// scrolling, clipping and hit-testing already handle it, correctly, today.
 	//
-	// The string must outlive the frame (menu_open_ctx's rule); the search row's
+	// The string must outlive the frame (menu_open_target's rule); the search row's
 	// points into App-owned Menu_State.query.
 	text:    string,
 }
@@ -282,7 +282,7 @@ has_live_filter :: proc(app: ^App) -> bool {return table_filtered(app_active(app
 // own hit-test and its own bugs.
 //
 // The rows are built into an App-owned buffer, NOT the frame's temp allocator:
-// menu_open_ctx stores the slice and a menu by definition survives into the next
+// menu_open_target stores the slice and a menu by definition survives into the next
 // frame's draw, so a temp-built slice would dangle at the first free_all. Its own
 // comment says exactly this and it is the trap this generator would have walked
 // straight into.
@@ -717,10 +717,10 @@ preview_menu_items := []Menu_Item {
 }
 
 // The table header's context menu: its contents only. Nothing here opens it --
-// the gesture that does must go through menu_open_ctx, which is the only writer
-// of ctx_col and therefore the only thing that can aim these rows at a column.
-// menu_open_ctx is the OTHER caller of the dropdown machinery `menus` above
-// feeds, and its own
+// the gesture that does must go through menu_open_target with a Header_Target
+// (menu_header_target), which is the only thing that can aim these rows at a
+// column. menu_open_target is the OTHER caller of the dropdown machinery `menus`
+// above feeds, and its own
 // comment explains why this has to be a package-level slice rather than
 // something built per-open: a menu survives into the frame after the one that
 // opened it, and main.odin's free_all(context.temp_allocator) runs once every
@@ -1204,7 +1204,7 @@ Menu_State :: struct {
 	// Where the search row's label is BUILT. Its own buffer because Menu_Item.text
 	// is a borrowed string that has to outlive the frame, and the obvious way to
 	// write it -- format into the temp allocator -- dangles at the next free_all,
-	// which is the trap menu_open_ctx's comment already describes for the slice.
+	// which is the trap menu_open_target's comment already describes for the slice.
 	//
 	// 224, not 160: the label now carries the distinct-value count as well as the
 	// query, and "Search: " + a full 128-byte query + "_ (99999 of 99999)" is 154
@@ -1736,7 +1736,7 @@ menu_items :: proc(app: ^App) -> []Menu_Item {
 // Unclamped anchor of the open dropdown. A bar dropdown's x comes from its
 // title's rect (menu_title_rect, hence `t` — title width is glyph metrics,
 // not something this proc can know on its own); its y is always the row
-// below the bar. A context menu's anchor is whatever menu_open_ctx was given.
+// below the bar. A context menu's anchor is whatever menu_open_target was given.
 // menu_dropdown_rect is what applies the window-edge clamp; this proc must
 // return the pre-clamp point, or a menu anchored near the edge would be
 // clamped once here and again there against a different reference width.

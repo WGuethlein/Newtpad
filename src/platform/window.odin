@@ -1109,9 +1109,14 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 	case win.WM_CONTEXTMENU:
 		// lParam -1 is a keyboard request from something other than our own two
 		// keys (they never reach DefWindowProc). A request WITH a point comes from
-		// a right-button release, and the menu already opened on the press.
-		if i32(uintptr(lparam)) == -1 {context_key(w)}
-		return 0
+		// a right-button release: it queues nothing (the menu already opened on the
+		// press) and goes on to DefWindowProc exactly as before -- which does
+		// nothing over the client area (this window has no menu) and opens the
+		// system menu over the caption, the one place a right-click should.
+		if i32(uintptr(lparam)) == -1 {
+			context_key(w)
+			return 0
+		}
 	case win.WM_CAPTURECHANGED:
 		// Capture lost to a dialog, the file picker, or another window. The
 		// matching WM_LBUTTONUP goes there, not here, so without this mouse_down
@@ -1218,11 +1223,10 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// does not stop WM_CONTEXTMENU, which Windows raises from the UP message
 		// (WM_RBUTTONUP, or WM_NCRBUTTONUP for a non-client click), not the down
 		// one. This file has no case for either UP message, so it falls through to
-		// DefWindowProcW unchanged and WM_CONTEXTMENU still fires. That is
-		// harmless to verify from here: this window is never given a menu (no
-		// SetMenu or CreateMenu call anywhere in this file), so DefWindowProc's
-		// default WM_CONTEXTMENU handling -- open the window's menu at the click
-		// point -- has no menu to open.
+		// DefWindowProcW unchanged and WM_CONTEXTMENU still fires -- and the
+		// WM_CONTEXTMENU case above queues nothing for one that carries a point
+		// (the menu already opened on this press) and hands it to DefWindowProc,
+		// which has no window menu to open over the client area.
 		lp := u32(uintptr(lparam))
 		xi := int(lp & 0xFFFF);if xi >= 0x8000 {xi -= 0x10000}
 		yi := int(lp >> 16);if yi >= 0x8000 {yi -= 0x10000}
