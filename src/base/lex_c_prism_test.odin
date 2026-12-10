@@ -18,6 +18,12 @@ Prism_Golden :: struct {
 prism_golden :: proc(t: ^testing.T, kw: ^Keyword_Set, line: string, want: []Prism_Golden, loc := #caller_location) {
 	toks: [256]Token
 	n, _ := lex_c(transmute([]u8)line, .Normal, kw, toks[:])
+	prism_check(t, line, toks[:n], want, loc)
+}
+
+// The check itself, for any lexer's tokens.
+prism_check :: proc(t: ^testing.T, line: string, toks: []Token, want: []Prism_Golden, loc := #caller_location) {
+	n := len(toks)
 	from := 0
 	for g in want {
 		rel := strings.index(line[from:], g.sub)
@@ -26,15 +32,18 @@ prism_golden :: proc(t: ^testing.T, kw: ^Keyword_Set, line: string, want: []Pris
 			continue
 		}
 		at := from + rel
+		// The tokens touching the range must tile it exactly, all of one kind
+		// (an overlay may cut one Prism span at an old token's edge).
 		got := Token_Kind.None
 		exact := g.kind == .None
+		pos := at
 		for tk in toks[:n] {
-			if tk.start < at + len(g.sub) && at < tk.start + tk.len {
-				got = tk.kind
-				exact = tk.start == at && tk.len == len(g.sub)
-				break
-			}
+			if !(tk.start < at + len(g.sub) && at < tk.start + tk.len) {continue}
+			if pos == at {got, exact = tk.kind, true}
+			exact = exact && tk.start == pos && tk.kind == got && tk.start + tk.len <= at + len(g.sub)
+			pos = tk.start + tk.len
 		}
+		if got != .None {exact = exact && pos == at + len(g.sub)}
 		testing.expectf(t, got == g.kind && exact, "%q: %q is %v (exact %v), want %v", line, g.sub, got, exact, g.kind, loc = loc)
 		from = at + len(g.sub)
 	}

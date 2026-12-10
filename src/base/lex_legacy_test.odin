@@ -41,6 +41,100 @@ lex_c_legacy :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []T
 	return n, st
 }
 
+// The same, for the other lexers whose pre-6du tests assert kinds.
+@(private = "file")
+legacy_into :: proc(buf: []Token, n: int, out: []Token) -> int {
+	m := min(legacy_view(buf[:n]), len(out))
+	copy(out, buf[:m])
+	return m
+}
+
+lex_json_legacy :: proc(line: []u8, out: []Token) -> int {
+	buf: [2048]Token
+	return legacy_into(buf[:], lex_json(line, buf[:]), out)
+}
+
+lex_yaml_legacy :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (int, Lex_State) {
+	buf: [2048]Token
+	n, st := lex_yaml(line, state_in, buf[:])
+	return legacy_into(buf[:], n, out), st
+}
+
+lex_xml_legacy :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (int, Lex_State) {
+	buf: [2048]Token
+	n, st := lex_xml(line, state_in, buf[:])
+	return legacy_into(buf[:], n, out), st
+}
+
+lex_markdown_legacy :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (int, Lex_State) {
+	buf: [2048]Token
+	n, st := lex_markdown(line, state_in, buf[:])
+	return legacy_into(buf[:], n, out), st
+}
+
+lex_shell_legacy :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token) -> (int, Lex_State) {
+	buf: [2048]Token
+	n, st := lex_shell(line, state_in, sh, buf[:])
+	return legacy_into(buf[:], n, out), st
+}
+
+// Every byte draws the same under a legacy theme: got's legacy kind at each
+// byte (none for .Unstyled) against ase's kind. Bytes, not tokens, because
+// that is the claim -- and two old tokens that touch, both split, join in
+// legacy_view's token list without changing a pixel.
+@(private = "file")
+same_legacy_bytes :: proc(got, base: []Token, n: int) -> bool {
+	a, b: [512]Token_Kind
+	for tk in got {
+		lk := token_legacy(tk)
+		if lk == .Unstyled {continue}
+		for k in tk.start ..< min(tk.start + tk.len, n) {a[k] = lk}
+	}
+	for tk in base {
+		lk := token_legacy(tk)
+		if lk == .Unstyled {continue}
+		for k in tk.start ..< min(tk.start + tk.len, n) {b[k] = lk}
+	}
+	return a == b
+}
+
+// An overlay lexer's legacy colours ARE its base lexer's, byte for byte:
+// lex_overlay's guarantee, checked over lines that exercise every branch.
+@(test)
+test_overlay_lexers_are_their_base_under_legacy :: proc(t: ^testing.T) {
+	lines := []string {
+		`# comment`, `[package]`, `[[bin]]`, `name = "newtpad"`, `debug = true`, `ratio = 1.5`,
+		`released = 2026-12-10T08:00:00Z`, `serde = { version = "1.0", features = ["derive"] }`,
+		`'quoted key' = 'literal \n'`, `name=Newtpad`, `theme = Obsidian Dark ; trailing`, `root = "C:\Program Files"`,
+		`  indented.key: value # c`, `*.log`, `!keep.log`, `KEY=http://x#y`, ``, `   `, `=`, `[unclosed`,
+	}
+	for s in lines {
+		line := transmute([]u8)s
+		want: [64]Token
+		wn := lex_config(line, want[:])
+		for which in 0 ..< 2 {
+			got: [256]Token
+			gn := lex_ini(line, got[:]) if which == 0 else lex_toml(line, got[:])
+			testing.expectf(t, same_legacy_bytes(got[:gn], want[:wn], len(line)), "%q (%s): legacy view %v, base %v", s, which == 0 ? "ini" : "toml", got[:gn], want[:wn])
+		}
+	}
+	css := []string {
+		`/* Layout */`, `@media (max-width: 600px) {`, `  .card > h2::before,`, `  #main a:hover {`,
+		`    color: #fa99cd;`, `    margin: 0 auto !important;`, `    font-family: "Segoe UI", sans-serif;`,
+		`    width: calc(100% - 2rem);`, `    background: url(https://example.com/bg.png);`, `:root { --accent: rgb(138, 92, 245); }`,
+	}
+	plain := CSS_KW
+	plain.css_prism = false
+	for s in css {
+		line := transmute([]u8)s
+		want: [64]Token
+		wn, _ := lex_c(line, .Normal, &plain, want[:])
+		got: [256]Token
+		gn, _ := lex_c(line, .Normal, &CSS_KW, got[:])
+		testing.expectf(t, same_legacy_bytes(got[:gn], want[:wn], len(line)), "css %q: legacy view %v, base %v", s, got[:gn], want[:wn])
+	}
+}
+
 @(test)
 test_legacy_view_joins_splits_and_drops_new_tokens :: proc(t: ^testing.T) {
 	toks := []Token {

@@ -43,7 +43,7 @@ test_lex_xml_tag_attr_value :: proc(t: ^testing.T) {
 	line := `<tag attr="value">text</tag>`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, state := lex_xml(bytes, .Normal, out[:])
+	n, state := lex_xml_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 6, "want 6 tokens, got %d", n)
 	testing.expectf(t, state == .Normal, "want state Normal after a one-line tag, got %v", state)
 	if n != 6 {return}
@@ -66,7 +66,7 @@ test_lex_xml_self_closing_tag :: proc(t: ^testing.T) {
 	line := `<br/>`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, state := lex_xml(bytes, .Normal, out[:])
+	n, state := lex_xml_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 2, "want 2 tokens, got %d", n)
 	testing.expectf(t, state == .Normal, "self-closing tag leaves state Normal, got %v", state)
 	if n != 2 {return}
@@ -82,7 +82,7 @@ test_lex_xml_entity_refs :: proc(t: ^testing.T) {
 	line := `A &amp; B &#169; C`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, state := lex_xml(bytes, .Normal, out[:])
+	n, state := lex_xml_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 2, "want 2 tokens, got %d", n)
 	testing.expectf(t, state == .Normal, "entity refs don't change state, got %v", state)
 	if n != 2 {return}
@@ -99,7 +99,7 @@ test_lex_xml_bare_ampersand_not_entity :: proc(t: ^testing.T) {
 	line := `Smith & Wesson`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_xml(bytes, .Normal, out[:])
+	n, _ := lex_xml_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens (no entity, no other construct), got %d", n)
 }
 
@@ -111,7 +111,7 @@ test_lex_xml_comment_single_line :: proc(t: ^testing.T) {
 	line := `before <!-- a comment --> after`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, state := lex_xml(bytes, .Normal, out[:])
+	n, state := lex_xml_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	testing.expectf(t, state == .Normal, "closed comment leaves state Normal, got %v", state)
 	if n != 1 {return}
@@ -133,7 +133,7 @@ test_lex_xml_comment_spans_three_lines :: proc(t: ^testing.T) {
 
 	out: [8]Token
 
-	n1, s1 := lex_xml(transmute([]u8)line1, .Normal, out[:])
+	n1, s1 := lex_xml_legacy(transmute([]u8)line1, .Normal, out[:])
 	testing.expectf(t, n1 == 1, "line1: want 1 token, got %d", n1)
 	testing.expectf(t, s1 == .In_Comment, "line1: want state In_Comment after an unclosed comment, got %v", s1)
 	if n1 == 1 {
@@ -141,14 +141,14 @@ test_lex_xml_comment_spans_three_lines :: proc(t: ^testing.T) {
 		xtok_eq(t, out[0], c_start, len(line1)-c_start, .Comment, "line1: comment runs to line end, still open")
 	}
 
-	n2, s2 := lex_xml(transmute([]u8)line2, s1, out[:])
+	n2, s2 := lex_xml_legacy(transmute([]u8)line2, s1, out[:])
 	testing.expectf(t, n2 == 1, "line2: want 1 token (the whole line is comment), got %d", n2)
 	testing.expectf(t, s2 == .In_Comment, "line2: still inside the comment, got %v", s2)
 	if n2 == 1 {
 		xtok_eq(t, out[0], 0, len(line2), .Comment, "line2: entirely inside the open comment")
 	}
 
-	n3, s3 := lex_xml(transmute([]u8)line3, s2, out[:])
+	n3, s3 := lex_xml_legacy(transmute([]u8)line3, s2, out[:])
 	testing.expectf(t, n3 == 1, "line3: want 1 token (the comment run through its close; trailing text has none), got %d", n3)
 	testing.expectf(t, s3 == .Normal, "line3: comment closes here, want state Normal, got %v", s3)
 	if n3 == 1 {
@@ -161,7 +161,7 @@ test_lex_xml_comment_spans_three_lines :: proc(t: ^testing.T) {
 @(test)
 test_lex_xml_empty :: proc(t: ^testing.T) {
 	out: [8]Token
-	n, state := lex_xml(nil, .Normal, out[:])
+	n, state := lex_xml_legacy(nil, .Normal, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens on empty line, got %d", n)
 	testing.expectf(t, state == .Normal, "empty line preserves state_in, got %v", state)
 }
@@ -172,7 +172,7 @@ test_lex_xml_empty :: proc(t: ^testing.T) {
 @(test)
 test_lex_xml_empty_line_inside_comment :: proc(t: ^testing.T) {
 	out: [8]Token
-	n, state := lex_xml(nil, .In_Comment, out[:])
+	n, state := lex_xml_legacy(nil, .In_Comment, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens, got %d", n)
 	testing.expectf(t, state == .In_Comment, "empty line inside an open comment stays In_Comment, got %v", state)
 }
@@ -190,7 +190,7 @@ test_lex_xml_stops_at_capacity :: proc(t: ^testing.T) {
 	line := `<a><b><c><!--`
 	bytes := transmute([]u8)line
 	out: [2]Token
-	n, state := lex_xml(bytes, .Normal, out[:])
+	n, state := lex_xml_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 2, "want exactly 2 tokens (out's capacity), got %d", n)
 	testing.expectf(t, state == .In_Comment, "want In_Comment (scan must continue past emit capacity), got %v", state)
 }

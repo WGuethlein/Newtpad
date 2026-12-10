@@ -235,3 +235,118 @@ lex_css_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
 	}
 	return n
 }
+
+// --- TOML -------------------------------------------------------------------
+// Prism's toml: a table header's name is a class name (--code-function) inside
+// punctuation brackets; a key (bare, dotted, quoted, or inside an inline table)
+// is a property; `.,=[]{}` are punctuation; true/false and dates are values.
+lex_toml_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
+	n := 0
+	lead := 0
+	for lead < len(line) && (line[lead] == ' ' || line[lead] == '\t') {lead += 1}
+	header := false
+	for t in old {
+		if t.start == lead && t.kind == .Type {header = true}
+	}
+	oi := 0
+	i := lead
+	for i < len(line) {
+		for oi < len(old) && old[oi].start + old[oi].len <= i {oi += 1}
+		if oi < len(old) && old[oi].start <= i && (old[oi].kind == .Comment || old[oi].kind == .String) {
+			t := old[oi]
+			kind := t.kind
+			if t.kind == .String && ps_key_follows(line, t.start + t.len) {kind = .Property}
+			ps_add(sp, &n, i, t.start + t.len - i, kind)
+			i = t.start + t.len
+			continue
+		}
+		b := line[i]
+		switch {
+		case b == ' ' || b == '\t':
+			i += 1
+		case b == '.' || b == ',' || b == '=' || b == '[' || b == ']' || b == '{' || b == '}':
+			ps_add(sp, &n, i, 1, .Punct)
+			i += 1
+		case ps_is_word(b) || b == '+':
+			// A word, or a value: a number, a date (2026-12-10T08:00:00Z), a float.
+			value := ps_is_digit(b) || ((b == '-' || b == '+') && i + 1 < len(line) && ps_is_digit(line[i + 1]))
+			j := i + 1
+			for j < len(line) && (ps_is_word(line[j]) || (value && (line[j] == ':' || line[j] == '+' || line[j] == '.'))) {j += 1}
+			w := string(line[i:j])
+			switch {
+			case header:
+				ps_add(sp, &n, i, j - i, .Type)
+			case !value && (ps_key_follows(line, j) || (j < len(line) && line[j] == '.')):
+				ps_add(sp, &n, i, j - i, .Property)
+			case value || w == "true" || w == "false":
+				ps_add(sp, &n, i, j - i, .Number)
+			}
+			i = j
+		case:
+			i += 1
+		}
+	}
+	return n
+}
+
+// Only whitespace, then `=`, from `j`: the run before it is a TOML key.
+@(private = "file")
+ps_key_follows :: proc(line: []u8, j: int) -> bool {
+	k := j
+	for k < len(line) && (line[k] == ' ' || line[k] == '\t') {k += 1}
+	return k < len(line) && line[k] == '='
+}
+
+// --- INI --------------------------------------------------------------------
+// Prism's ini: a section's name is a selector (--code-string) inside
+// punctuation brackets; a key is an attr-name (--code-string), the `=` is
+// punctuation, and the whole value to the line's end an attr-value
+// (--code-function), quotes included. Comments only at a line's start.
+lex_ini_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
+	n := 0
+	lead := 0
+	for lead < len(line) && (line[lead] == ' ' || line[lead] == '\t') {lead += 1}
+	if lead >= len(line) {return 0}
+	end := len(line)
+	for end > lead && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r') {end -= 1}
+	switch line[lead] {
+	case '#', ';':
+		ps_add(sp, &n, lead, end - lead, .Comment)
+	case '[':
+		close := lead
+		for close < end && line[close] != ']' {close += 1}
+		ps_add(sp, &n, lead, 1, .Punct)
+		ps_add(sp, &n, lead + 1, close - lead - 1, .String)
+		if close < end {ps_add(sp, &n, close, 1, .Punct)}
+	case:
+		eq := lead
+		for eq < end && line[eq] != '=' {eq += 1}
+		if eq >= end {return 0}
+		k := eq
+		for k > lead && (line[k - 1] == ' ' || line[k - 1] == '\t') {k -= 1}
+		ps_add(sp, &n, lead, k - lead, .String)
+		ps_add(sp, &n, eq, 1, .Punct)
+		v := eq + 1
+		for v < end && (line[v] == ' ' || line[v] == '\t') {v += 1}
+		ps_add(sp, &n, v, end - v, .Function)
+	}
+	return n
+}
+
+// The overlay lexers' entry points: the old lexer's tokens, then Prism's spans
+// over them. The same (line, out) shape as lex_config, which they wrap.
+lex_toml :: proc(line: []u8, out: []Token) -> int {
+	old: [PRISM_MAX_SPANS]Token
+	m := lex_config(line, old[:])
+	spans: [PRISM_MAX_SPANS]Prism_Span
+	k := lex_toml_prism(line, old[:m], spans[:])
+	return lex_overlay(old[:m], spans[:k], out)
+}
+
+lex_ini :: proc(line: []u8, out: []Token) -> int {
+	old: [PRISM_MAX_SPANS]Token
+	m := lex_config(line, old[:])
+	spans: [PRISM_MAX_SPANS]Prism_Span
+	k := lex_ini_prism(line, old[:m], spans[:])
+	return lex_overlay(old[:m], spans[:k], out)
+}

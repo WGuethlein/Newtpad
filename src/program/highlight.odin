@@ -168,6 +168,18 @@ lex_config_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token
 	return base.lex_config(line, out), .Normal
 }
 
+// 6du: INI and TOML are lex_config's tokens with Prism's classes laid over
+// them (base/lex_prism.odin), as the fences Obsidian colours are. .env and
+// .conf have no Prism grammar there, so they keep lex_config alone.
+@(private = "file")
+lex_ini_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
+	return base.lex_ini(line, out), .Normal
+}
+@(private = "file")
+lex_toml_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
+	return base.lex_toml(line, out), .Normal
+}
+
 // Task 5: the shell lexer (base.lex_shell) parameterized on a per-dialect
 // base.Shell_Set -- one adapter per extension, mirroring the C-family shape
 // exactly. Only PowerShell (.ps1) carries real state (its <# #> block
@@ -254,8 +266,8 @@ FILE_TYPES := [File_Type]Type_Info {
 	.Html          = {name = "HTML", key = "html", lexer = base.lex_xml, stateful = true, resync_anchor = "-->", formatter = .Html, sniffable = true},
 	.Markdown      = {name = "Markdown", key = "markdown", lexer = base.lex_markdown, stateful = true, resync_anchor = "```", resync_validate = base.lex_markdown_resync_valid, markdown = true},
 	.Yaml          = {name = "YAML", key = "yaml", lexer = base.lex_yaml, stateful = true, resync_anchor = "\n", resync_validate = base.lex_yaml_resync_valid, sniffable = true},
-	.Ini           = {name = "INI", key = "ini", lexer = lex_config_adapt, sniffable = true},
-	.Toml          = {name = "TOML", key = "toml", lexer = lex_config_adapt},
+	.Ini           = {name = "INI", key = "ini", lexer = lex_ini_adapt, sniffable = true},
+	.Toml          = {name = "TOML", key = "toml", lexer = lex_toml_adapt},
 	.Env           = {name = "Env", key = "env", lexer = lex_config_adapt},
 	.Config        = {name = "Config", key = "config", lexer = lex_config_adapt},
 	.Shell         = {name = "Shell", key = "shell", lexer = lex_shell_sh_adapt, sniffable = true},

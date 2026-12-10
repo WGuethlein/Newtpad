@@ -217,7 +217,13 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 	if state_in != .Normal {
 		parent_indent := int(state_in) - 1
 		if blank || lead > parent_indent {
-			return // still inside the scalar: no tokens, state unchanged
+			// Still inside the scalar, state unchanged. No tokens before 6du; Prism
+			// colours the scalar's text as a string (scalar.string).
+			if !blank && n < len(out) {
+				out[n] = Token{lead, len(line) - lead, .String, 0, .Unstyled}
+				n += 1
+			}
+			return
 		}
 		state_out = .Normal // scalar ends here; re-lex this line fresh below
 	}
@@ -248,7 +254,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 			for j < len(line) && ym_is_ws(line[j]) {j += 1}
 			if j < len(line) && line[j] == ':' && (j + 1 >= len(line) || ym_is_ws(line[j + 1])) {
 				if n < len(out) {
-					out[n] = Token{i, kl, .Json_Key, 0, .None}
+					out[n] = Token{i, kl, .Function, 0, .Json_Key} // Prism atrule.key: --code-function
 					n += 1
 				}
 				if n < len(out) {
@@ -300,7 +306,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 		}
 
 		if b == '~' {
-			out[n] = Token{i, 1, .Keyword, 0, .None}
+			out[n] = Token{i, 1, .Important, 0, .Keyword} // Prism: null.important
 			n += 1
 			i += 1
 			continue
@@ -310,10 +316,35 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 			j := i
 			for j < len(line) && (ym_is_alpha(line[j]) || ym_is_digit(line[j])) {j += 1}
 			word := string(line[i:j])
+			// A key inside a flow mapping ({ a: 1 }): Prism's key and punctuation.
+			// Plain before 6du (only a line's leading key was a key).
+			if j < len(line) && line[j] == ':' && (j + 1 >= len(line) || ym_is_ws(line[j + 1])) && !ym_word_in(word, YAML_KEYWORDS) {
+				out[n] = Token{i, j - i, .Function, 0, .Unstyled}
+				n += 1
+				if n < len(out) {
+					out[n] = Token{j, 1, .Punct, 0, .Unstyled}
+					n += 1
+				}
+				i = j + 1
+				continue
+			}
 			if ym_word_in(word, YAML_KEYWORDS) {
-				out[n] = Token{i, j - i, .Keyword, 0, .None}
+				// Prism: true/false/null are booleans and nulls, both aliased important;
+				// yes/no/on/off are plain words to it.
+				pk := Token_Kind.Important if ym_word_fold(word, "true") || ym_word_fold(word, "false") || ym_word_fold(word, "null") else .Unstyled
+				out[n] = Token{i, j - i, pk, 0, .Keyword}
 				n += 1
 			}
+			i = j
+			continue
+		}
+
+		// An anchor or alias (&name, *name): Prism's important. Plain before 6du.
+		if (b == '&' || b == '*') && i + 1 < len(line) && (ym_is_alpha(line[i + 1]) || ym_is_digit(line[i + 1])) {
+			j := i + 1
+			for j < len(line) && !ym_is_ws(line[j]) && line[j] != ',' && line[j] != ']' && line[j] != '}' {j += 1}
+			out[n] = Token{i, j - i, .Important, 0, .Unstyled}
+			n += 1
 			i = j
 			continue
 		}
@@ -344,4 +375,16 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 // cap-hits to .Normal — is the same one already precedented in this batch.
 lex_yaml_resync_valid :: proc(line: []u8, candidate_end: int) -> bool {
 	return false
+}
+
+// ASCII case-insensitive equality (YAML 1.1's True/FALSE spellings).
+@(private = "file")
+ym_word_fold :: proc(w, lower: string) -> bool {
+	if len(w) != len(lower) {return false}
+	for k in 0 ..< len(w) {
+		c := w[k]
+		if c >= 'A' && c <= 'Z' {c += 32}
+		if c != lower[k] {return false}
+	}
+	return true
 }

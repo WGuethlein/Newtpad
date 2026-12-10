@@ -162,7 +162,8 @@ lex_json :: proc(line: []u8, out: []Token) -> int {
 		}
 
 		if b == '{' || b == '}' || b == '[' || b == ']' || b == ',' || b == ':' {
-			out[n] = Token{i, 1, .Punct, 0, .None}
+			// Prism: the key's colon is an operator (6du); punctuation before.
+			out[n] = Token{i, 1, .Operator, 0, .Punct} if b == ':' else Token{i, 1, .Punct, 0, .None}
 			n += 1
 			i += 1
 			continue
@@ -179,7 +180,9 @@ lex_json :: proc(line: []u8, out: []Token) -> int {
 
 		if lj_is_lower_alpha(b) {
 			if l := lj_scan_keyword(line, i); l > 0 {
-				out[n] = Token{i, l, .Keyword, 0, .None}
+				// Prism: true/false are booleans (--code-value), null a keyword.
+				w := string(line[i:i + l])
+				out[n] = Token{i, l, .Number, 0, .Keyword} if w == "true" || w == "false" else Token{i, l, .Keyword, 0, .None}
 				n += 1
 				i += l
 				continue
