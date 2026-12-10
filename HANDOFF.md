@@ -12735,6 +12735,90 @@ also copied.
 - The ledger's panel height row (B) closes only if an "Add property" row is ever wanted.
 
 
+## 6ea. Large files open through the file source; the mapping and the SEH shim are gone (2026-12-10, v0.115.0, branch `feat/block-read-swap`)
+
+v0.113.0 is `fix/audit-highs` (§6eb) and v0.114.0 is `fix/split-preview-raw` (§6ec); this branch takes 0.115.0. It is T8 and T9 of
+`docs/superpowers/specs/2026-12-09-block-read-source-design.md`. §6dn and §6do built the
+file source and the pin behind a test switch; this branch switches every document to it.
+
+### What changed
+
+- **T8. Every UTF-8 file of 16 MB or more (`plat.FILE_SOURCE_THRESHOLD`) on a local fixed
+  NTFS/ReFS volume opens through `plat.File_Source`.** `doc_open_source` stats first (a small
+  file is opened once, not twice), opens the source, sniffs the encoding through it, and
+  hands back. Everything else (small, non-UTF-8, remote, removable, FAT, no file ID) is a
+  private copy. `file.odin` no longer maps anything; `File_View` is `{bytes, stamp}`.
+- **No handle and no mapping while idle.** The source closes its handle 250 ms after its last
+  read; workers hold it in slices of at most 50 ms. `app.odin` calls the new `doc_deactivate`
+  on the tab you leave, which trims the 8 MB block cache.
+- **The stride hashes moved out of the line count.** The index worker counts lines first and
+  publishes `done`, then `index_hash_pass` reads the file a second time and publishes the
+  hashes. Until it finishes, `doc_hashes_ready` is false: `doc_absorb_append` refuses (the
+  document reloads instead), and the merge in `tail.odin` waits on `doc_hashes_pending`.
+- **T9. Deleted:** `platform/seh.odin`, `platform/guarded_copy.c`, the `cl` step in
+  `build.bat`, `plat.seh_install`, `base.safe_copy` and `default_copy`, `Source.guarded`,
+  the mapped branches of `doc_open` and `doc_recover_from_fault`, `doc.fv.mapped`,
+  `sehtest`, and `dm_faulting`. A file that changes underneath a document now shows up as a
+  short read (`pt.fault`), never a page fault.
+- **Readers that changed.** `doc.odin` (open, the index worker, `index_hash_pass`,
+  `doc_deactivate`, `doc_hashes_ready/pending`, the absorb guard, fault recovery,
+  `doc_is_file_backed` = `fsrc != nil`); `tail.odin` (the merge waits for the hashes);
+  `find.odin` (the search job holds the source, `Search.fsrc`); `app.odin` (deactivate);
+  `lex_index.odin` and `markdown.odin` (`FILE_SOURCE_THRESHOLD` and `doc_is_file_backed`
+  instead of `fv.mapped`); `base/encoding.odin` (`detect_encoding_src` has no guarded case);
+  `base/source.odin`, `base/piecetable.odin`. `main.odin`: `seh_install` removed, four
+  comments rewritten; no logic change.
+- **CLAUDE.md**: the Buffer row and the "never lock the user's file" rule each got a dated
+  amendment that cites this section. The old text stays.
+
+### Tests
+
+- New: `extmutatetest` (14 `fsmutate` operations x clean / dirty-pinned / dirty-unpinned on a
+  17 MB tab at the real threshold, through the frame's merge, then a save; plus a growth
+  before the hashes are ready; 199 checks, ~30 s, needs `NEWTPAD_SESSION_DIR`) and
+  `srcidletest` (a second process renames over a file that an idle tab has open, and during
+  the hash pass; ~1 s).
+- Migrated: the `dm_*` parts of `diskmergetest`, `csvedittest`'s quote-fault case, `lockprobe`
+  (the Mapping row is gone), `lineidxtest`'s worker-source part.
+- Sabotages, each restored after:
+  - Idle close disabled: `srcidletest` FAIL "after 250 ms idle the source holds no handle
+    (false), and a second process renamed a new file over it (exit 5, want 0)".
+  - Damage flag skipped: `extmutatetest` FAIL "truncate/Unpinned: unpinned, hard ->
+    src_damaged false, no byte of the new file" (and trunc_existing, create_always_*).
+  - Hashes-ready guard removed: `extmutatetest` FAIL "nohash: refused as an append and
+    reloaded (exit 0, appended 100, reloads +0) ... the changed byte on screen is the new one".
+- Hidden driver smoke (ns `bread`, 17 MB log): open, an outside append absorbed (237,679 ->
+  237,680 lines, no reload), an in-place overwrite and a truncate both reloaded clean.
+
+### Numbers (bench/RESULTS.md, "Big-file after-run on the file source")
+
+- Index including the hashes: 0.71-0.89x the baseline on every fixture, warm and cold. The
+  line count alone is 2.1-2.4x faster (test1024 warm 862 -> 364 ms).
+- Search, save, page, jump and drag: all pass.
+- **Idle memory, 2 GB file: 100.8 MB private, no handle held** (82.3 MB before the open: the
+  document costs ~18.5 MB). The baseline's working set after a search was 1.1 GB per GB.
+- **Gate misses, not fixed:** open on log4608 (11.05 vs <= 7.59 ms warm) and oneline1024 warm
+  (10.40 vs <= 9.91); `file_source_open` costs 1.2-2.5 ms and `doc_type_resolve` 2.0-3.7 ms.
+  test1024 wheel p99 2.59 vs <= 1.85 ms (inside the baseline's own spread; p50 fell 0.47 ->
+  0.18). log4608 `status=9\d\d` 0.88x. Peak private on log4608 warm (202.8 vs <= 198.6 MB) and
+  test1024 (200.4 vs <= 160.1): it grows in ~14.5 MB steps inside `render_frame` while
+  wheeling, not in the source (bounded at 8 MB + 16 B per 64 KB). Unverified hypothesis: faster
+  frames, more of them in flight, more driver-renamed buffers.
+
+### Deviations from the spec
+
+- D10's window (a growth before the hashes is a reload, not an append) now lasts until the hash
+  pass reaches the stride, not until the index is done.
+- D13: after a save, a pinned source stays on its spool; an unpinned one goes hard at its next
+  miss and the clean document reloads (its undo history is lost).
+
+### Owed
+
+- The open cost (`file_source_open`'s volume checks; `doc_type_resolve` on a large log).
+- The peak-private growth while scrolling: confirm or kill the driver-buffer hypothesis.
+- log4608's regex rate, re-measured interleaved with the baseline exe.
+- Long paths (`\?\`) are still not used by the file source.
+
 ## 6eb. Audit HIGHs: regex lines, formatters, encoding, instance, watcher, installer, crash reports, tests (2026-12-10, v0.113.0, branch `fix/audit-highs`)
 
 This branch landed first and took 0.113.0; `feat/block-read-swap` takes 0.114.0. It fixes the 2026-12-09 audit
@@ -13023,7 +13107,7 @@ proc and one dispatch arm; the `defs` array is not touched), `version.odin`, thi
   - Grid: `gridlinktest` — what the grid *draws* as a link against what it treats as *clickable*,
     plus whether those links resolve. Written for the still-open "links do not open in table view"
     report; green, which is what eliminated the geometry hypothesis (see `reported-bugs.md`).
-  - Rendering / platform: `sehtest`, `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
+  - Rendering / platform: `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
     `celltest`, `blurtest`, `drawcount <file>`, `drivetest [--visible]` (the live driver's input
     filter, virtual modifiers, no-activate window, session guard and side-channel stubs; the pipe,
     screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`; its `t4`
@@ -13082,12 +13166,16 @@ proc and one dispatch arm; the `defs` array is not touched), `version.odin`, thi
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
     `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a
     second process through the merge: 06-01/06-03/06-06/06-09, §6dj), `srctest` (the block-read
-    file source, not yet used by documents: its cache, no handle while idle, identity on every
+    file source, which every large document has used since §6ea: its cache, no handle while idle, identity on every
     open, hard/Frozen, holds, a worker beside the main thread; spawns `fsmutate`; ~7 s, §6dn;
     since §6do also reopen by ID, sliced holds with a second process's rename-over landing during a
     job, transient refusals, stride hashes and the pin at the source; ~25 s), `pintest` (the pin
     through real documents under the test switch while a second process changes the original;
-    needs `NEWTPAD_SESSION_DIR`, the spool lives under it; ~4 s, §6do). `savestreamtest` also
+    needs `NEWTPAD_SESSION_DIR`, the spool lives under it; ~4 s, §6do), `extmutatetest` (every
+    `fsmutate` operation against a 17 MB tab at the real threshold, clean / dirty-pinned /
+    dirty-unpinned, plus a growth before the stride hashes are ready; needs `NEWTPAD_SESSION_DIR`;
+    ~30 s, §6ea), `srcidletest` (a second process's rename-over lands while a tab is open and
+    idle, and during the index's hash pass; ~1 s, §6ea). `savestreamtest` also
     fault-injects the save commit's retry (§6do).
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
