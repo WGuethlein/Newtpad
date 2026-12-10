@@ -10718,7 +10718,10 @@ deactivate, and the deleted-file decision above. **T9** delete the SEH shim, `So
 `safe_copy`, and amend CLAUDE.md's Buffer row and the "never lock the user's file" rule to
 Amendment 1's text.
 
-## 6do. Reopen by identity, sliced holds, stride hashes and the pin (2026-12-10, v0.105.0, branch `feat/block-read-pin`)
+## 6do. Reopen by identity, sliced holds, stride hashes and the pin (2026-12-10, v0.107.0, branch `feat/block-read-pin`)
+
+*Version: 0.107.0, not 0.105.0 — the Prism batch (§6du, 0.105.0) and Obsidian parity batch 2
+(0.106.0) merged while this branch was in review; rebased onto `main` 7a4f435.*
 
 The block-read spec's **T0, the T5 carry-overs (Amendment 2), T6 and T7**
 (`docs/superpowers/specs/2026-12-09-block-read-source-design.md`). **No user-visible behaviour
