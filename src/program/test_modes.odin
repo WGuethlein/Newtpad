@@ -18271,7 +18271,17 @@ if __name__ == "__main__":
 			name, q: string,
 			rx:      bool,
 		}
-		queries := [3]Query{{"search_rare_literal", "FATAL", false}, {"search_common_literal", "the", false}, {"search_regex", `\d{4}-\d\d`, true}}
+		// The common literal and the regex hit the 100 000-match cap within the
+		// first few MB, so they time the match path, not a scan of the file. The
+		// two `_whole` queries match nothing (status is only ever 200/404/500), so
+		// they scan every byte and their throughput is the real one.
+		queries := [5]Query {
+			{"search_rare_literal", "FATAL", false},
+			{"search_common_literal", "the", false},
+			{"search_regex", `\d{4}-\d\d`, true},
+			{"search_whole_literal", "status=999", false},
+			{"search_whole_regex", `status=9\d\d`, true},
+		}
 		find_open(doc, false)
 		for q in queries {
 			free_all(context.temp_allocator)
