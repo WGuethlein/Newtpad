@@ -486,6 +486,47 @@ def _with_shot(rep, out):
     return rep
 
 
+# --- mouse / layout ------------------------------------------------------------------
+
+def mouse_args(op, x=None, y=None, on=None, button="left", clicks=1, mods=(), to=None,
+               to_on=None, steps=8, dy=0, dx=0):
+    """The request fields for a `mouse` command, leaving out every default."""
+    kw = {"op": op}
+    if on is not None:
+        kw["on"] = on
+    elif x is not None or y is not None:
+        kw["x"], kw["y"] = x, y
+    if button != "left":
+        kw["button"] = button
+    if clicks != 1:
+        kw["clicks"] = clicks
+    if mods:
+        kw["mods"] = list(mods)
+    if to is not None:
+        kw["to"] = [int(v) for v in to.split(",")] if isinstance(to, str) else list(to)
+    if to_on is not None:
+        kw["to_on"] = to_on
+    if op == "drag":
+        kw["steps"] = steps
+    if dy:
+        kw["dy"] = dy
+    if dx:
+        kw["dx"] = dx
+    return kw
+
+
+def mouse(ns, op, **kw):
+    return send(ns, "mouse", **mouse_args(op, **kw))
+
+
+def layout(ns, name=None):
+    """{name: widget} for the current frame."""
+    rep = send(ns, "layout", **({"name": name} if name else {}))
+    if not rep.get("ok"):
+        raise DriveError("layout failed: %r" % rep.get("error"))
+    return {w["name"]: w for w in rep["widgets"]}
+
+
 # --- CLI ---------------------------------------------------------------------------
 
 def dialog_entry(s):
@@ -553,6 +594,24 @@ def main(argv=None):
     p.add_argument("--zoom", type=int, default=1, choices=[1, 2, 3, 4])
     p.add_argument("--scale", type=float, default=1.0, choices=[1.0, 0.5])
 
+    p = sub.add_parser("mouse", help="move / press / release / click / drag / wheel through the real frame loop")
+    p.add_argument("op", choices=["move", "press", "release", "click", "drag", "wheel"])
+    p.add_argument("--x", type=int, default=None)
+    p.add_argument("--y", type=int, default=None)
+    p.add_argument("--on", default=None, help="a widget name from `layout` (its rect's centre)")
+    p.add_argument("--button", default="left", choices=["left", "right", "middle"])
+    p.add_argument("--clicks", type=int, default=1, choices=[1, 2, 3])
+    p.add_argument("--mods", default="", help="comma list held for click/drag/wheel: ctrl,shift,alt")
+    p.add_argument("--to", default=None, help="drag destination X,Y")
+    p.add_argument("--to-on", default=None, help="drag destination widget name")
+    p.add_argument("--steps", type=int, default=8)
+    p.add_argument("--dy", type=int, default=0, help="wheel notches, + = up")
+    p.add_argument("--dx", type=int, default=0, help="wheel tilt notches, + = right")
+    p.add_argument("--shot", default=None, help="PNG of the frame that drew the last step")
+
+    p = sub.add_parser("layout", help="named widget rects from the real producers")
+    p.add_argument("--name", default=None)
+
     p = sub.add_parser("clipboard", help="the instance's VIRTUAL clipboard (the real one is never touched)")
     p.add_argument("op", choices=["get", "set"])
     p.add_argument("text", nargs="?", default="")
@@ -597,6 +656,13 @@ def main(argv=None):
             r = send(a.ns, "state", **kw)
         elif a.cmd == "shot":
             r = shot(a.ns, a.out, a.region, a.zoom, a.scale)
+        elif a.cmd == "mouse":
+            kw = mouse_args(a.op, x=a.x, y=a.y, on=a.on, button=a.button, clicks=a.clicks,
+                            mods=[m for m in a.mods.split(",") if m], to=a.to, to_on=a.to_on,
+                            steps=a.steps, dy=a.dy, dx=a.dx)
+            r = _with_shot(send(a.ns, "mouse", shot=bool(a.shot), **kw), a.shot)
+        elif a.cmd == "layout":
+            r = send(a.ns, "layout", **({"name": a.name} if a.name else {}))
         elif a.cmd == "clipboard":
             r = send(a.ns, "clipboard", op=a.op, **({"text": a.text} if a.op == "set" else {}))
         elif a.cmd == "dialog":

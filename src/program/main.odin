@@ -1617,7 +1617,7 @@ main :: proc() {
 			session_save(&app, session_can_sweep)
 			session_dirty = false
 		}
-		when NEWTPAD_TESTS {if g_driver.on {drive_frame_end(&g_driver, &rc, Drive_Frame{session_dirty = session_dirty})}}
+		when NEWTPAD_TESTS {if g_driver.on {drive_frame_end(&g_driver, &rc, Drive_Frame{session_dirty = session_dirty, drags = Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, app_active(&app).md_sel_drag, app_active(&app).fsel.drag}, sel_dragging = sel_dragging, block_alt = block_drag.alt, drawn = drawn, trows = trows})}}
 		free_all(context.temp_allocator)
 	}
 
@@ -1684,6 +1684,7 @@ frame_tab_strip :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> ^D
 // own document and returns nothing. Returns the active document afterwards.
 @(require_results)
 frame_command :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, window: ^plat.Window, text: ^plat.Text, rows: int) -> ^Document {
+	when NEWTPAD_TESTS {if g_driver.on {drive_note_command(&g_driver, app, cmd)}}
 	command_dispatch(cmd, ev, app, window, text, rows)
 	return app_active(app)
 }
@@ -2870,6 +2871,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// `rc.caret_on` is the blink phase the frame loop settled before calling here.
 	// A document that draws no caret at all short-circuits on `caret` first, so a
 	// hidden blink phase and a caret-less view are still two different things.
+	when NEWTPAD_TESTS {g_drive_caret = {cx, cy - px, sx(2), line_h, caret}}
 	if caret && rc.caret_on {
 		bars[nb] = {pos = {cx, cy - px}, size = {sx(2), line_h}, color = g_theme[.Caret]};nb += 1
 	}
