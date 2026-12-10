@@ -146,6 +146,7 @@ Lang_Def :: struct {
 	role_comment:      u8,
 	role_number:       u8,
 	role_punct:        u8,
+	role_operator:     u8, // syn_operator (6du); role_punct when the host has none
 
 	// [[keywords]]: two open-addressing tables over kw_words (index+1, 0 = empty).
 	kw_words:          []string,
@@ -1209,6 +1210,9 @@ lang_compile :: proc(p: ^Parser) {
 	d.role_comment, _ = lang_role_index(p.roles, "syn_comment")
 	d.role_number, _ = lang_role_index(p.roles, "syn_number")
 	d.role_punct, _ = lang_role_index(p.roles, "syn_punct")
+	// 6du: operators draw as Prism's operator where the host has that role, else
+	// as punctuation (the role they always had). A legacy theme maps it back.
+	if r, ok := lang_role_index(p.roles, "syn_operator"); ok {d.role_operator = r} else {d.role_operator = d.role_punct}
 
 	for k in 0 ..< d.n_lc {set_add(&d.lc_first, d.line_comments[k][0])}
 

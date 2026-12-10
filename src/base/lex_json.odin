@@ -146,7 +146,7 @@ lex_json :: proc(line: []u8, out: []Token) -> int {
 				// Unterminated: colour to the line's end rather than
 				// emitting nothing -- see header comment.
 				l = len(line) - i
-				out[n] = Token{i, l, .String, 0}
+				out[n] = Token{i, l, .String, 0, .None}
 				n += 1
 				i = len(line)
 				continue
@@ -155,14 +155,15 @@ lex_json :: proc(line: []u8, out: []Token) -> int {
 			j := i + l
 			for j < len(line) && (line[j] == ' ' || line[j] == '\t') {j += 1}
 			if j < len(line) && line[j] == ':' {kind = .Json_Key}
-			out[n] = Token{i, l, kind, 0}
+			out[n] = Token{i, l, kind, 0, .None}
 			n += 1
 			i += l
 			continue
 		}
 
 		if b == '{' || b == '}' || b == '[' || b == ']' || b == ',' || b == ':' {
-			out[n] = Token{i, 1, .Punct, 0}
+			// Prism: the key's colon is an operator (6du); punctuation before.
+			out[n] = Token{i, 1, .Operator, 0, .Punct} if b == ':' else Token{i, 1, .Punct, 0, .None}
 			n += 1
 			i += 1
 			continue
@@ -170,7 +171,7 @@ lex_json :: proc(line: []u8, out: []Token) -> int {
 
 		if b == '-' || lj_is_digit(b) || (b == '.' && i + 1 < len(line) && lj_is_digit(line[i + 1])) {
 			if l := lj_scan_number(line, i); l > 0 {
-				out[n] = Token{i, l, .Number, 0}
+				out[n] = Token{i, l, .Number, 0, .None}
 				n += 1
 				i += l
 				continue
@@ -179,7 +180,9 @@ lex_json :: proc(line: []u8, out: []Token) -> int {
 
 		if lj_is_lower_alpha(b) {
 			if l := lj_scan_keyword(line, i); l > 0 {
-				out[n] = Token{i, l, .Keyword, 0}
+				// Prism: true/false are booleans (--code-value), null a keyword.
+				w := string(line[i:i + l])
+				out[n] = Token{i, l, .Number, 0, .Keyword} if w == "true" || w == "false" else Token{i, l, .Keyword, 0, .None}
 				n += 1
 				i += l
 				continue

@@ -135,6 +135,64 @@ Keyword_Set :: struct {
 	// attributes ([Obsolete], [return: X]) at a line's start -> .Type, and a
 	// #region's label as a comment. Same-line only: see lc_scan_cs_string.
 	csharp:        bool,
+	// --- Prism's classes (HANDOFF 6du). Every token these produce carries the
+	// kind it drew as before (Token.legacy), so a theme without the extended
+	// roles draws this lexer exactly as v0.103.0 did. Each field is what PRISM
+	// does for the language, read off the reference dumps, not what is ideal.
+	//
+	// Prism `boolean` (--code-value): true/false/nil/NULL as the language spells
+	// them. Coloured Number; legacy Keyword where the word is in `keywords`.
+	booleans:      []string,
+	// Only these words are function names when a `(` follows (SQL's built-in
+	// aggregates). Empty: any identifier that is not a keyword.
+	functions:     []string,
+	fn_space:      bool, // whitespace may stand between the name and `(` (C, C++)
+	types_kw:      bool, // Prism colours the primitive `types` as keywords (C, C++, Java, C#, Rust)
+	suffix_t:      bool, // C: an identifier ending in `_t` is a class name
+	cap_class:     u8, // 1: every Capitalised identifier is a class name (Rust, Java)
+	// An ALL_CAPS identifier at least this long is a constant: 1 for JS/TS
+	// (Prism's /\b[A-Z](?:[A-Z_]|\dx?)*\b/, so a lone `T` too), 2 for Java; 0 off.
+	consts:        u8,
+	prop_access:   bool, // JS: the identifier after `.` is a property access (--code-function)
+	// `:` as an operator, not punctuation: 1 a lone `:` (C, C++, Java's ternary
+	// and labels, TS annotations; `::` stays punctuation), 2 only Go's `:=`.
+	colon_op:      u8,
+	extra_kw:      []string, // keywords in Prism that were plain before (JS `undefined`)
+	builtins:      []string, // Prism builtins (--code-function): TS `console`, `any`
+	no_class:      bool, // Prism leaves the name after `type`/`struct` plain (Go)
+	plain_ops:     bool, // no operator / `.` tokens: the grammar's pre-6du output (CSS's base)
+	css_prism:     bool, // CSS: Prism's classes come from lex_css_prism's overlay
+	arrow_punct:   bool, // Rust: `->` is punctuation
+	macro_bang:    bool, // Rust: `name!` is a macro (--code-property), bang included
+	annotation:    bool, // Java: `@Name` is one punctuation-coloured annotation
+	op_words:      []string, // words Prism colours as operators (SQL's AND, LIKE, IS, NOT)
+}
+
+// The operator bytes Prism's C-like grammars share. A run of them is one token
+// (`+=`, `===`, `->`): the colour is the same, and the row's token budget is not.
+@(private = "file")
+lc_is_op :: #force_inline proc(b: u8) -> bool {
+	switch b {
+	case '+', '-', '*', '/', '%', '=', '<', '>', '!', '&', '|', '^', '~', '?':
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+lc_all_caps :: proc(w: string, min_len: int) -> bool {
+	if len(w) < min_len {return false}
+	letters := 0
+	for c in transmute([]u8)w {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			letters += 1
+		case c == '_' || (c >= '0' && c <= '9'):
+		case:
+			return false
+		}
+	}
+	return letters >= 1 && w[0] >= 'A' && w[0] <= 'Z'
 }
 
 // Length of a C# string literal with a prefix or a raw quote run at line[i] --
@@ -614,6 +672,17 @@ lc_scan_ident :: proc(line: []u8, i: int) -> int {
 // capacity test in lex_c_test.odin for why that distinction matters (Task
 // 3 shipped exactly this bug once, for lex_xml).
 lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -> (n: int, state_out: Lex_State) {
+	if kw.css_prism {
+		// CSS's Prism classes are an overlay on this grammar's own tokens
+		// (lex_prism.odin): the same lex, then the selector/property/... spans.
+		inner := kw^
+		inner.css_prism = false
+		old: [PRISM_MAX_SPANS]Token
+		m, st := lex_c(line, state_in, &inner, old[:])
+		spans: [PRISM_MAX_SPANS]Prism_Span
+		k := lex_css_prism(line, old[:m], spans[:])
+		return lex_overlay(old[:m], spans[:k], out), st
+	}
 	state := state_in
 	i := 0
 	n = 0
@@ -627,13 +696,13 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		close, depth_out := lc_find_block_comment_close_depth(line, 0, int(state), kw.nest_comments)
 		if close < 0 {
 			if len(line) > 0 && n < len(out) {
-				out[n] = Token{0, len(line), .Comment, 0}
+				out[n] = Token{0, len(line), .Comment, 0, .None}
 				n += 1
 			}
 			return n, Lex_State(u8(depth_out))
 		}
 		if n < len(out) {
-			out[n] = Token{0, close, .Comment, 0}
+			out[n] = Token{0, close, .Comment, 0, .None}
 			n += 1
 		}
 		i = close
@@ -646,15 +715,46 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 	// mid-line is not a fresh line start. Colours just the directive word;
 	// the rest of the line falls through to ordinary scanning below, so
 	// `#include "foo.h"` still colours its string.
+	in_define := false // this line is a `#define`: its plain words take the macro's colour
 	if kw.preproc && i == 0 {
 		j := i
 		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {j += 1}
 		if j < len(line) && line[j] == '#' {
 			k := j + 1
 			for k < len(line) && lc_is_ident_char(line[k]) {k += 1}
-			if n < len(out) {
-				out[n] = Token{j, k - j, .Keyword, 0}
-				n += 1
+			if kw.csharp {
+				if n < len(out) {
+					out[n] = Token{j, k - j, .Keyword, 0, .None}
+					n += 1
+				}
+			} else {
+				// Prism: the `#` is the macro's property colour, the word a keyword.
+				// One Keyword token before 6du, so both halves keep that legacy.
+				if n < len(out) {
+					out[n] = Token{j, 1, .Property, 0, .Keyword}
+					n += 1
+				}
+				if k > j + 1 && n < len(out) {
+					out[n] = Token{j + 1, k - j - 1, .Keyword, TOKEN_PIECE, .Keyword}
+					n += 1
+				}
+				in_define = string(line[j + 1:k]) == "define"
+				// `#include <file.h>`: the angle-bracket path is a string.
+				if string(line[j + 1:k]) == "include" {
+					p := k
+					for p < len(line) && (line[p] == ' ' || line[p] == '\t') {p += 1}
+					if p < len(line) && line[p] == '<' {
+						q := p + 1
+						for q < len(line) && line[q] != '>' {q += 1}
+						if q < len(line) {
+							if n < len(out) {
+								out[n] = Token{p, q + 1 - p, .String, 0, .Unstyled}
+								n += 1
+							}
+							k = q + 1
+						}
+					}
+				}
 			}
 			i = k
 			// C#'s #region / #endregion carry a free-text label, not code.
@@ -664,7 +764,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 				end := len(line)
 				if end > i && line[end - 1] == '\r' {end -= 1}
 				if end > i && n < len(out) {
-					out[n] = Token{i, end - i, .Comment, 0}
+					out[n] = Token{i, end - i, .Comment, 0, .None}
 					n += 1
 				}
 				return n, state
@@ -698,6 +798,9 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 	// task-4-report.md. Starts false: nothing precedes the first byte of a
 	// line, which is itself a position a regex may legitimately start.
 	expr_complete := false
+	// The last significant byte was a `.`: the next identifier is a member
+	// (Keyword_Set.prop_access).
+	prev_dot := false
 
 	for i < len(line) {
 		b := line[i]
@@ -720,7 +823,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		// own comment and the capacity tests in lex_c_test.odin).
 		if lc_line_comment_at(line, i, kw.line_comment) {
 			if n < len(out) {
-				out[n] = Token{i, len(line) - i, .Comment, 0}
+				out[n] = Token{i, len(line) - i, .Comment, 0, .None}
 				n += 1
 			}
 			i = len(line)
@@ -737,13 +840,13 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			close, depth_out := lc_find_block_comment_close_depth(line, i + 2, 1, kw.nest_comments)
 			if close < 0 {
 				if n < len(out) {
-					out[n] = Token{i, len(line) - i, .Comment, 0}
+					out[n] = Token{i, len(line) - i, .Comment, 0, .None}
 					n += 1
 				}
 				return n, Lex_State(u8(depth_out)) // NOTE: unconditional -- see header
 			}
 			if n < len(out) {
-				out[n] = Token{i, close - i, .Comment, 0}
+				out[n] = Token{i, close - i, .Comment, 0, .None}
 				n += 1
 			}
 			i = close
@@ -755,7 +858,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.regex && b == '/' && !expr_complete {
 			if l := lc_scan_regex(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String, 0}
+					out[n] = Token{i, l, .Important, 0, .String} // Prism regex: --code-important
 					n += 1
 				}
 				i += l
@@ -772,7 +875,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.raw_string != .None && (b == 'r' || (kw.raw_string == .Cpp && b == 'R')) {
 			if l := lc_scan_raw_string(line, i, kw.raw_string); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String, 0}
+					out[n] = Token{i, l, .String, 0, .None}
 					n += 1
 				}
 				i += l
@@ -785,7 +888,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.backtick && b == '`' {
 			if l := lc_scan_backtick(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String, 0}
+					out[n] = Token{i, l, .String, 0, .None}
 					n += 1
 				}
 				i += l
@@ -811,7 +914,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.csharp && (b == '@' || b == '$' || b == '"') {
 			if l := lc_scan_cs_string(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String, 0}
+					out[n] = Token{i, l, .String, 0, .None}
 					n += 1
 				}
 				i += l
@@ -825,7 +928,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			l := lc_scan_quoted(line, i, '"')
 			if l == 0 {l = len(line) - i} // unterminated: colour to EOL, like lex_json
 			if n < len(out) {
-				out[n] = Token{i, l, .String, 0}
+				out[n] = Token{i, l, .String, 0, .None}
 				n += 1
 			}
 			i += l
@@ -837,7 +940,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if b == '\'' {
 			if l := lc_scan_quoted(line, i, '\''); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String, 0}
+					out[n] = Token{i, l, .String, 0, .None}
 					n += 1
 				}
 				i += l
@@ -853,7 +956,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if lc_is_digit(b) || (b == '.' && i + 1 < len(line) && lc_is_digit(line[i + 1])) {
 			if l := lc_scan_number(line, i, kw.digit_sep); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Number, 0}
+					out[n] = Token{i, l, .Number, 0, .None}
 					n += 1
 				}
 				i += l
@@ -878,6 +981,46 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			} else if pending_type {
 				kind = .Type
 			}
+			// Prism's finer classes (6du). `legacy` is what the token drew as
+			// before: .None (the same), or .Unstyled where it was plain text.
+			legacy := Token_Kind.None
+			after := i + l
+			for after < len(line) && (line[after] == ' ' || line[after] == '\t') && kw.fn_space {after += 1}
+			switch {
+			case lc_word_in(word, kw.booleans):
+				legacy = .Keyword if kind == .Keyword else .Unstyled
+				kind = .Number
+			case lc_word_in(word, kw.op_words):
+				legacy = .Keyword if kind == .Keyword else .Unstyled
+				kind = .Operator
+			case lc_word_in(word, kw.extra_kw):
+				legacy = kind if kind != .None else .Unstyled
+				kind = .Keyword
+			case lc_word_in(word, kw.builtins):
+				legacy = kind if kind != .None else .Unstyled
+				kind = .Function
+			case kind == .Type && kw.types_kw && !pending_type && lc_word_in(word, kw.types) && !(kw.suffix_t && strings_has_suffix_t(word)):
+				kind, legacy = .Keyword, .Type
+			case kind == .Type && kw.no_class && pending_type && !lc_word_in(word, kw.types):
+				kind, legacy = .Unstyled, .Type
+			case kind != .None:
+			case in_define && !(after < len(line) && line[after] == '('):
+				// Prism: a #define's body inherits the macro's property colour.
+				kind, legacy = .Property, .Unstyled
+			case kw.macro_bang && after < len(line) && line[after] == '!' && (after + 1 >= len(line) || line[after + 1] != '='):
+				kind, legacy = .Property, .Unstyled
+				l = after + 1 - i
+			case after < len(line) && line[after] == '(' && (len(kw.functions) == 0 || lc_word_in(word, kw.functions)):
+				kind, legacy = .Function, .Unstyled
+			case kw.suffix_t && strings_has_suffix_t(word):
+				kind, legacy = .Type, .Unstyled
+			case kw.consts > 0 && lc_all_caps(word, int(kw.consts)):
+				kind, legacy = .Constant, .Unstyled
+			case kw.cap_class != 0 && word[0] >= 'A' && word[0] <= 'Z':
+				kind, legacy = .Type, .Unstyled
+			case kw.prop_access && prev_dot:
+				kind, legacy = .Function, .Unstyled
+			}
 			if attr_name && attr_parens == 0 {
 				// `return:` / `assembly:` is the target; the NAME comes after it.
 				k := i + l
@@ -892,24 +1035,40 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 					kind = .Type
 					attr_name = false
 				}
+				legacy = .None
 			}
 			if kind != .None && n < len(out) {
-				out[n] = Token{i, l, kind, 0}
+				out[n] = Token{i, l, kind, 0, legacy}
 				n += 1
 			}
+			prev_dot = false
 			pending_type = next_pending
 			// A Keyword is usually followed by an operand (return/typeof/
 			// case/new/... in the languages that have kw.regex), so treat
 			// it like an operator for the regex heuristic; a plain
 			// identifier or a known Type name is a value.
-			expr_complete = kind != .Keyword
+			// (on the pre-6du kind, so a boolean still reads as the keyword it was)
+			expr_complete = (legacy if legacy != .None else kind) != .Keyword
 			i += l
 			continue
 		}
 
 		if lc_is_punct(b) {
 			if n < len(out) {
-				out[n] = Token{i, 1, .Punct, 0}
+				lone := b == ':' && (i + 1 >= len(line) || line[i + 1] != ':') && (i == 0 || line[i - 1] != ':')
+				if lone && kw.colon_op == 1 {
+					out[n] = Token{i, 1, .Operator, 0, .Punct}
+				} else if lone && kw.colon_op == 2 && i + 1 < len(line) && line[i + 1] == '=' {
+					// Go's `:=`. Two tokens, because the `=` was plain before.
+					out[n] = Token{i, 1, .Operator, 0, .Punct}
+					if n + 1 < len(out) {
+						n += 1
+						out[n] = Token{i + 1, 1, .Operator, 0, .Unstyled}
+					}
+					i += 1
+				} else {
+					out[n] = Token{i, 1, .Punct, 0, .None}
+				}
 				n += 1
 			}
 			if attr_open {
@@ -926,15 +1085,65 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			}
 			i += 1
 			pending_type = false
+			prev_dot = false
 			expr_complete = b == ')' || b == ']' // closes a call/subscript -> a value; every other punct (`{}(;,:`) opens an expression
 			continue
 		}
 
 		pending_type = false
-		expr_complete = false // an operator byte this lexer doesn't tokenize (+ - = < ...): an operand should follow
-		i += 1
+		expr_complete = false // an operator byte (+ - = < ...): an operand should follow
+		prev_dot = false
+		// 6du: the bytes this lexer used to step over, as Prism classes them.
+		// Every one was plain text before, so its legacy is .Unstyled.
+		switch {
+		case kw.plain_ops:
+			i += 1
+		case b == '.':
+			// Prism punctuation (a member access, `...`).
+			if n < len(out) {
+				out[n] = Token{i, 1, .Punct, 0, .Unstyled}
+				n += 1
+			}
+			prev_dot = true
+			i += 1
+		case b == '@' && kw.annotation && i + 1 < len(line) && lc_is_ident_start(line[i + 1]):
+			// Java: the whole annotation is punctuation-coloured.
+			l := 1 + lc_scan_ident(line, i + 1)
+			if n < len(out) {
+				out[n] = Token{i, l, .Punct, 0, .Unstyled}
+				n += 1
+			}
+			i += l
+		case b == '-' && kw.arrow_punct && i + 1 < len(line) && line[i + 1] == '>':
+			if n < len(out) {
+				out[n] = Token{i, 2, .Punct, 0, .Unstyled}
+				n += 1
+			}
+			i += 2
+		case lc_is_op(b) || b == '@':
+			// One token per run, stopping short of a comment opener.
+			j := i + 1
+			for j < len(line) && lc_is_op(line[j]) {
+				if line[j] == '/' && j + 1 < len(line) && (line[j + 1] == '/' || line[j + 1] == '*') {break}
+				if lc_line_comment_at(line, j, kw.line_comment) {break}
+				j += 1
+			}
+			if b == '@' {j = i + 1}
+			if n < len(out) {
+				out[n] = Token{i, j - i, .Operator, 0, .Unstyled}
+				n += 1
+			}
+			i = j
+		case:
+			i += 1
+		}
 	}
 	return n, state
+}
+
+@(private = "file")
+strings_has_suffix_t :: #force_inline proc(w: string) -> bool {
+	return len(w) > 2 && w[len(w) - 2] == '_' && w[len(w) - 1] == 't'
 }
 
 // Re-lexes the single physical `line` (the one containing a resync
@@ -1039,9 +1248,10 @@ lex_c_resync_valid :: proc(kw: ^Keyword_Set, line: []u8, candidate_end: int) -> 
 	if n == len(toks) {return false} // truncated: see "CORRECTNESS NOTE" point 1 above
 	for k in 0 ..< n {
 		tk := toks[k]
-		if tk.kind == .String {
+		lk := token_legacy(tk) // a string split for colour is still one string (6du)
+		if lk == .String {
 			if tk.start < candidate_end && candidate_end <= tk.start + tk.len {return false}
-		} else if tk.kind == .Comment {
+		} else if lk == .Comment {
 			if tk.start < candidate_end && candidate_end < tk.start + tk.len {return false}
 		}
 	}
@@ -1156,6 +1366,12 @@ C_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = false,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	colon_op = 1,
+	booleans = {"true", "false"},
+	fn_space = true,
+	types_kw = true,
+	suffix_t = true,
 }
 
 // --- C++ (.cpp, .hpp) ---------------------------------------------------
@@ -1252,6 +1468,11 @@ CPP_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = false,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	colon_op = 1,
+	booleans = {"true", "false"},
+	fn_space = true,
+	types_kw = true,
 }
 
 // --- C# (.cs) -------------------------------------------------------------
@@ -1377,6 +1598,9 @@ CS_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = false,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	booleans = {"true", "false"},
+	types_kw = true,
 }
 
 // --- Java (.java) ----------------------------------------------------------
@@ -1451,6 +1675,13 @@ JAVA_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = false,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	colon_op = 1,
+	booleans = {"true", "false"},
+	types_kw = true,
+	cap_class = 1,
+	consts = 2,
+	annotation = true,
 }
 
 // --- JavaScript (.js) -------------------------------------------------------
@@ -1527,6 +1758,11 @@ JS_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = true,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	booleans = {"true", "false"},
+	consts = 1,
+	prop_access = true,
+	extra_kw = {"undefined"},
 }
 
 // --- TypeScript (.ts) --------------------------------------------------
@@ -1607,6 +1843,12 @@ TS_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = true,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	booleans = {"true", "false"},
+	consts = 1,
+	colon_op = 1,
+	extra_kw = {"undefined"},
+	builtins = {"Array", "Function", "Promise", "any", "boolean", "console", "never", "number", "string", "symbol", "unknown"},
 }
 
 // --- Go (.go) --------------------------------------------------------------
@@ -1678,6 +1920,10 @@ GO_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = false,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	booleans = {"true", "false", "nil", "_", "iota"},
+	colon_op = 2,
+	no_class = true,
 }
 
 // --- Rust (.rs) ------------------------------------------------------------
@@ -1758,6 +2004,12 @@ RUST_KW := Keyword_Set {
 	nest_comments = true,
 	regex         = false,
 	line_comment  = "//",
+	// 6du: Prism's classes (Keyword_Set's comment)
+	booleans = {"true", "false"},
+	types_kw = true,
+	cap_class = 1,
+	arrow_punct = true,
+	macro_bang = true,
 }
 
 // --- Odin (.odin) -----------------------------------------------------------
@@ -1951,6 +2203,10 @@ CSS_KW := Keyword_Set {
 	// Keyword_Set.line_comment and lc_line_comment_at for why "" can never
 	// degenerate into "matches everywhere."
 	line_comment  = "",
+	// 6du: Prism's CSS classes are an overlay (lex_css_prism), on this
+	// grammar's pre-6du tokens.
+	plain_ops     = true,
+	css_prism     = true,
 }
 
 // --- SQL (.sql) — folded here, not given its own lexer ---------------------
@@ -2040,4 +2296,8 @@ SQL_KW := Keyword_Set {
 	nest_comments = false,
 	regex         = false,
 	line_comment  = "--", // NOT "//" -- see this table's comment above
+	// 6du: Prism's classes (Keyword_Set's comment)
+	booleans = {"TRUE", "FALSE", "NULL", "true", "false", "null"},
+	functions = {"AVG", "COUNT", "FIRST", "FORMAT", "LAST", "LCASE", "LEN", "MAX", "MID", "MIN", "MOD", "NOW", "ROUND", "SUM", "UCASE", "avg", "count", "max", "min", "sum", "round", "now", "len"},
+	op_words = {"AND", "BETWEEN", "DIV", "IN", "IS", "LIKE", "NOT", "OR", "XOR", "and", "between", "in", "is", "like", "not", "or", "xor"},
 }

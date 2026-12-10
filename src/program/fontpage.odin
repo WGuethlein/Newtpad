@@ -142,7 +142,9 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 			for k in 0 ..< nt {
 				tk := toks[k]
 				if tk.start + tk.len > len(line) {continue}
-				plat.text_draw(gfx, t, line[tk.start:tk.start + tk.len], x + f32(tk.start) * cwd, y, px, g_theme[token_kind_role(tk.kind)], .Doc)
+				role, ok := token_role(tk) // the editor's own mapping, legacy kinds included (6du)
+				if !ok {continue}
+				plat.text_draw(gfx, t, line[tk.start:tk.start + tk.len], x + f32(tk.start) * cwd, y, px, g_theme[role], .Doc)
 			}
 			y += px * 1.5
 		}

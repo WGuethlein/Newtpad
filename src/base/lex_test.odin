@@ -152,7 +152,7 @@ test_lex_json_key_vs_value :: proc(t: ^testing.T) {
 	line := `{"name": "Alice"}`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 5, "want 5 tokens, got %d", n)
 	if n != 5 {return}
 	tok_eq(t, out[0], 0, 1, .Punct, "{")
@@ -172,7 +172,7 @@ test_lex_json_key_with_whitespace_before_colon :: proc(t: ^testing.T) {
 	line := `{"name"   : "Alice"}`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 5, "want 5 tokens, got %d", n)
 	if n != 5 {return}
 	name_start := strings.index(line, `"name"`)
@@ -186,7 +186,7 @@ test_lex_json_string_value_containing_colon :: proc(t: ^testing.T) {
 	line := `{"a": "x:y"}`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 5, "want 5 tokens, got %d", n)
 	if n != 5 {return}
 	val_start := strings.index(line, `"x:y"`)
@@ -199,7 +199,7 @@ test_lex_json_number_negative :: proc(t: ^testing.T) {
 	line := `[-3]`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 3, "want 3 tokens, got %d", n)
 	if n != 3 {return}
 	tok_eq(t, out[1], 1, 2, .Number, "-3")
@@ -211,7 +211,7 @@ test_lex_json_number_fraction :: proc(t: ^testing.T) {
 	line := `[0.5]`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 3, "want 3 tokens, got %d", n)
 	if n != 3 {return}
 	tok_eq(t, out[1], 1, 3, .Number, "0.5")
@@ -223,7 +223,7 @@ test_lex_json_number_exponent_signed :: proc(t: ^testing.T) {
 	line := `[3.14e-2]`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 3, "want 3 tokens, got %d", n)
 	if n != 3 {return}
 	tok_eq(t, out[1], 1, 7, .Number, "3.14e-2")
@@ -235,7 +235,7 @@ test_lex_json_number_exponent_unsigned :: proc(t: ^testing.T) {
 	line := `[1e10]`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 3, "want 3 tokens, got %d", n)
 	if n != 3 {return}
 	tok_eq(t, out[1], 1, 4, .Number, "1e10")
@@ -248,7 +248,7 @@ test_lex_json_number_malformed_leading_dot :: proc(t: ^testing.T) {
 	line := `.5`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	tok_eq(t, out[0], 0, 2, .Number, ".5")
@@ -262,7 +262,7 @@ test_lex_json_number_malformed_dangling_exponent :: proc(t: ^testing.T) {
 	line := `1e`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	tok_eq(t, out[0], 0, 1, .Number, "1")
@@ -276,7 +276,7 @@ test_lex_json_number_malformed_double_dash :: proc(t: ^testing.T) {
 	line := `--3`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	tok_eq(t, out[0], 1, 2, .Number, "-3")
@@ -290,7 +290,7 @@ test_lex_json_number_malformed_hex_prefix :: proc(t: ^testing.T) {
 	line := `0x10`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 2, "want 2 tokens, got %d", n)
 	if n != 2 {return}
 	tok_eq(t, out[0], 0, 1, .Number, "0")
@@ -303,7 +303,7 @@ test_lex_json_keywords :: proc(t: ^testing.T) {
 	line := `[true, false, null]`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 7, "want 7 tokens, got %d", n)
 	if n != 7 {return}
 	true_start := strings.index(line, "true")
@@ -320,7 +320,7 @@ test_lex_json_structural_punct :: proc(t: ^testing.T) {
 	line := `{}[],:`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 6, "want 6 tokens, got %d", n)
 	if n != 6 {return}
 	for i in 0 ..< 6 {
@@ -334,7 +334,7 @@ test_lex_json_string_escaped_quote :: proc(t: ^testing.T) {
 	line := `"a\"b"`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	tok_eq(t, out[0], 0, len(line), .String, `"a\"b" as one token`)
@@ -349,7 +349,7 @@ test_lex_json_unterminated_string :: proc(t: ^testing.T) {
 	line := `"abc`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	tok_eq(t, out[0], 0, len(line), .String, "unterminated string runs to line end")
@@ -362,7 +362,7 @@ test_lex_json_unbalanced_brace :: proc(t: ^testing.T) {
 	line := `{"a": 1`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 4, "want 4 tokens, got %d", n)
 	if n != 4 {return}
 	tok_eq(t, out[0], 0, 1, .Punct, "{")
@@ -377,7 +377,7 @@ test_lex_json_unbalanced_brace :: proc(t: ^testing.T) {
 @(test)
 test_lex_json_empty :: proc(t: ^testing.T) {
 	out: [8]Token
-	n := lex_json(nil, out[:])
+	n := lex_json_legacy(nil, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens on empty line, got %d", n)
 }
 
@@ -387,7 +387,7 @@ test_lex_json_stops_at_capacity :: proc(t: ^testing.T) {
 	line := `[1,2,3,4,5]`
 	bytes := transmute([]u8)line
 	out: [2]Token
-	n := lex_json(bytes, out[:])
+	n := lex_json_legacy(bytes, out[:])
 	testing.expectf(t, n == 2, "want exactly 2 tokens (out's capacity), got %d", n)
 	if n != 2 {return}
 	tok_eq(t, out[0], 0, 1, .Punct, "[")

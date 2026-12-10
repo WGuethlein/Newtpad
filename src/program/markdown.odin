@@ -2310,8 +2310,16 @@ md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	// tried as one directly, which covers c, cs, cpp, json, xml, yaml, toml, ini,
 	// sh, bat, md and any lexer added later.
 	switch strings.to_lower(tag, context.temp_allocator) {
-	case "javascript", "js", "typescript", "ts":
-		tag = "c" // close enough for braces, strings and // comments
+	case "javascript":
+		tag = "js"
+	case "typescript":
+		tag = "ts"
+	case "rust":
+		tag = "rs"
+	case "golang":
+		tag = "go"
+	case "batch":
+		tag = "bat"
 	case "shell", "console", "bash", "zsh":
 		tag = "sh"
 	// POWERSHELL, and it is the one that mattered most in practice: EXT_LEXERS has
@@ -3987,7 +3995,7 @@ md_layout_build :: proc(
 			e.tcols[0] = {x = 0, w = max(1, measure)}
 		}
 	case .Fence_Body:
-		px, lead = m.code, line_height(m.code)
+		px, lead = m.code, m.body_lead // Obsidian's code line box is the body's 1.5 (24 px), not the code face's (6du)
 		base_col = g_theme[.Md_Code]
 		// THE MONO FACE, and its absence was a real bug rather than an omission.
 		// `fallback_set` defaults to .Body at the top of this proc and only .Table
@@ -4176,7 +4184,7 @@ md_layout_build :: proc(
 			tk := toks[i]
 			if tk.start > cut {emit(&sb, &draft, e.src[cut:tk.start], base_col, px, cset)}
 			hi := min(tk.start + tk.len, len(e.src))
-			if hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[token_role(tk)], px, cset)}
+			if r, ok := token_role(tk); hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[r] if ok else base_col, px, cset)}
 			cut = hi
 		}
 		if cut < len(e.src) {emit(&sb, &draft, e.src[cut:], base_col, px, cset)}
@@ -6985,7 +6993,7 @@ md_dump_base :: proc(text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout) -> (px, 
 		px, lead, col = m.head[lv], m.head_lead[lv], g_theme[.Md_Heading]
 		set = md_heading_set(text, lv)
 	case .Fence_Body, .Fence_Open, .Fence_Close:
-		px, lead, set, col = m.code, line_height(m.code), md_code_set(text), g_theme[.Md_Code]
+		px, lead, set, col = m.code, m.body_lead, md_code_set(text), g_theme[.Md_Code]
 	case .Table:
 		px, lead = m.table, md_table_lead(m)
 	case .Quote:

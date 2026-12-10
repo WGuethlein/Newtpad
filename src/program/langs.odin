@@ -93,6 +93,10 @@ LANG_FG_ROLES := [?]Color_Role {
 	.Md_Italic,
 	.Md_Quote,
 	.Bookmark,
+	// 6du: appended, so every earlier index (a token's `role`) is unchanged.
+	.Syn_Function,
+	.Syn_Operator,
+	.Syn_Important,
 }
 
 @(private = "file")

@@ -139,6 +139,7 @@ def main(argv=None):
     ap.add_argument("--from-dumps", default="", help="compare saved Newtpad dumps in DIR instead of driving")
     ap.add_argument("--dump-only", action="store_true")
     ap.add_argument("--summary", action="store_true", help="print the ledger's counts and exit")
+    ap.add_argument("--tokens", action="store_true", help="also print the code-token mismatches per fixture and class")
     a = ap.parse_args(argv)
     if a.summary:
         return summary()
@@ -237,6 +238,20 @@ def run_config(a, config):
     print("parity %s (%s): %d fixtures, %d differences %s, %d new, %d fixed-but-ledgered, %d errors"
           % (config, theme, len(names), len(all_diffs), json.dumps(by_kind, sort_keys=True), len(new), len(gone),
              len(errors)))
+    if a.tokens:
+        # Per fixture: the reference's code tokens Newtpad colours differently,
+        # grouped by Prism class (6du). A token is one range however long.
+        per = {}
+        for d in all_diffs:
+            if d["kind"] != "token":
+                continue
+            cnt = int(str(d["obs"]).split(":", 1)[0])
+            f = per.setdefault(d["fixture"], {})
+            f[d["field"]] = f.get(d["field"], 0) + cnt
+        print("tokens %s: %d mismatched ranges" % (config, sum(sum(v.values()) for v in per.values())))
+        for fx in sorted(per):
+            cl = sorted(per[fx].items(), key=lambda kv: -kv[1])
+            print("  %-18s %4d  %s" % (fx, sum(per[fx].values()), "  ".join("%s=%d" % kv for kv in cl)))
     for d in new:
         print("FAIL new: %s %s  obs=%s npad=%s" % (config, d["key"], d["obs"], d["npad"]))
     for r in gone:

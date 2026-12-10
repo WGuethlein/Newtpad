@@ -40,7 +40,7 @@ test_lex_markdown_heading :: proc(t: ^testing.T) {
 	line := `## Section Title`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, state := lex_markdown(bytes, .Normal, out[:])
+	n, state := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 2, "want 2 tokens (marks + text), got %d", n)
 	testing.expectf(t, state == .Normal, "heading doesn't change state, got %v", state)
 	if n != 2 {return}
@@ -54,7 +54,7 @@ test_lex_markdown_heading_marks_only :: proc(t: ^testing.T) {
 	line := `###`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 1, "want 1 token (marks only), got %d", n)
 	if n != 1 {return}
 	mtok_eq(t, out[0], 0, 3, .Punct, "'###' marks")
@@ -67,7 +67,7 @@ test_lex_markdown_hash_without_space_not_heading :: proc(t: ^testing.T) {
 	line := `#tag not a heading`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens (no heading, no other construct), got %d", n)
 }
 
@@ -78,7 +78,7 @@ test_lex_markdown_blockquote_with_inline_bold :: proc(t: ^testing.T) {
 	line := `> **important**`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 4, "want 4 tokens ('>' + open mark + text + close mark), got %d", n)
 	if n != 4 {return}
 	mtok_eq(t, out[0], 0, 1, .Comment, "'>' marker")
@@ -105,7 +105,7 @@ test_lex_markdown_nested_blockquote_markers_share_one_kind :: proc(t: ^testing.T
 	for line in ([]string{`> one`, `>> two`, `> > spaced`, `>>> three`}) {
 		bytes := transmute([]u8)line
 		out: [16]Token
-		n, _ := lex_markdown(bytes, .Normal, out[:])
+		n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 		// The prefix is the leading run of '>' and spaces; content starts after
 		// the last marker.
 		last := strings.last_index_byte(line, '>')
@@ -135,7 +135,7 @@ test_lex_markdown_nested_blockquote_keeps_inline_content :: proc(t: ^testing.T) 
 	line := `>> **important**`
 	bytes := transmute([]u8)line
 	out: [16]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 5, "want 5 tokens (two markers + open + text + close), got %d", n)
 	if n != 5 {return}
 	mtok_eq(t, out[0], 0, 1, .Comment, "first '>' marker")
@@ -152,7 +152,7 @@ test_lex_markdown_list_marker :: proc(t: ^testing.T) {
 	line := `- an item`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	mtok_eq(t, out[0], 0, 1, .Punct, "bullet")
@@ -164,7 +164,7 @@ test_lex_markdown_ordered_list_marker :: proc(t: ^testing.T) {
 	line := `12. an item`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	mtok_eq(t, out[0], 0, len("12."), .Punct, "ordered marker")
@@ -177,7 +177,7 @@ test_lex_markdown_horizontal_rule :: proc(t: ^testing.T) {
 	line := `---`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	mtok_eq(t, out[0], 0, len(line), .Punct, "whole hr line")
@@ -188,7 +188,7 @@ test_lex_markdown_horizontal_rule_asterisks_with_spaces :: proc(t: ^testing.T) {
 	line := `* * *`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	mtok_eq(t, out[0], 0, len(line), .Punct, "whole hr line")
@@ -200,7 +200,7 @@ test_lex_markdown_inline_code :: proc(t: ^testing.T) {
 	line := "see `code()` here"
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 1, "want 1 token, got %d", n)
 	if n != 1 {return}
 	c_start := strings.index(line, "`code()`")
@@ -214,7 +214,7 @@ test_lex_markdown_bold_vs_italic :: proc(t: ^testing.T) {
 	line := `**bold** and *italic*`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 6, "want 6 tokens (3 per span), got %d", n)
 	if n != 6 {return}
 	mtok_eq(t, out[0], 0, 2, .Punct, "bold opening '**'")
@@ -232,7 +232,7 @@ test_lex_markdown_underscore_emphasis :: proc(t: ^testing.T) {
 	line := `__bold__ and _italic_`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 6, "want 6 tokens (3 per span), got %d", n)
 	if n != 6 {return}
 	mtok_eq(t, out[0], 0, 2, .Punct, "bold opening '__'")
@@ -253,7 +253,7 @@ test_lex_markdown_unterminated_emphasis_left_plain :: proc(t: ^testing.T) {
 	line := `just a * lonely star`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens (no closing '*'), got %d", n)
 }
 
@@ -264,7 +264,7 @@ test_lex_markdown_link :: proc(t: ^testing.T) {
 	line := `see [docs](https://example.com) here`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 4, "want 4 tokens, got %d", n)
 	if n != 4 {return}
 	mtok_eq(t, out[0], strings.index(line, "["), 1, .Punct, "[")
@@ -280,7 +280,7 @@ test_lex_markdown_image :: proc(t: ^testing.T) {
 	line := `![alt](img.png)`
 	bytes := transmute([]u8)line
 	out: [8]Token
-	n, _ := lex_markdown(bytes, .Normal, out[:])
+	n, _ := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 5, "want 5 tokens, got %d", n)
 	if n != 5 {return}
 	mtok_eq(t, out[0], 0, 1, .Punct, "!")
@@ -297,16 +297,16 @@ test_lex_markdown_fence_spans_lines :: proc(t: ^testing.T) {
 
 	out: [8]Token
 
-	n1, s1 := lex_markdown(transmute([]u8)line1, .Normal, out[:])
+	n1, s1 := lex_markdown_legacy(transmute([]u8)line1, .Normal, out[:])
 	testing.expectf(t, n1 == 1, "line1: want 1 token (the fence marker), got %d", n1)
 	testing.expectf(t, s1 == .In_Comment, "line1: want In_Comment (fence open), got %v", s1)
 	if n1 == 1 {mtok_eq(t, out[0], 0, 3, .Punct, "opening fence")}
 
-	n2, s2 := lex_markdown(transmute([]u8)line2, s1, out[:])
+	n2, s2 := lex_markdown_legacy(transmute([]u8)line2, s1, out[:])
 	testing.expectf(t, n2 == 0, "line2: want 0 tokens (fence content is not parsed), got %d", n2)
 	testing.expectf(t, s2 == .In_Comment, "line2: still inside the fence, got %v", s2)
 
-	n3, s3 := lex_markdown(transmute([]u8)line3, s2, out[:])
+	n3, s3 := lex_markdown_legacy(transmute([]u8)line3, s2, out[:])
 	testing.expectf(t, n3 == 1, "line3: want 1 token (the closing fence marker), got %d", n3)
 	testing.expectf(t, s3 == .Normal, "line3: fence closes here, got %v", s3)
 	if n3 == 1 {mtok_eq(t, out[0], 0, 3, .Punct, "closing fence")}
@@ -326,21 +326,21 @@ test_lex_markdown_tilde_fence :: proc(t: ^testing.T) {
 	line_close := "~~~"
 	line_strike := "~~struck~~ and more prose"
 
-	n1, s1 := lex_markdown(transmute([]u8)line_open, .Normal, out[:])
+	n1, s1 := lex_markdown_legacy(transmute([]u8)line_open, .Normal, out[:])
 	testing.expectf(t, n1 == 1, "open: want 1 token (the fence marker), got %d", n1)
 	testing.expectf(t, s1 == .In_Comment, "open: want In_Comment (fence open), got %v", s1)
 	if n1 == 1 {mtok_eq(t, out[0], 0, 3, .Punct, "opening tilde fence")}
 
-	n2, s2 := lex_markdown(transmute([]u8)line_body, s1, out[:])
+	n2, s2 := lex_markdown_legacy(transmute([]u8)line_body, s1, out[:])
 	testing.expectf(t, n2 == 0, "body: want 0 tokens inside the fence, got %d", n2)
 	testing.expectf(t, s2 == .In_Comment, "body: still inside the fence, got %v", s2)
 
-	_, s3 := lex_markdown(transmute([]u8)line_close, s2, out[:])
+	_, s3 := lex_markdown_legacy(transmute([]u8)line_close, s2, out[:])
 	testing.expectf(t, s3 == .Normal, "close: fence closes here, got %v", s3)
 
 	// Two tildes is strikethrough, not a fence: this must NOT change state, or
 	// every `~~struck~~` line would grey out the rest of the document.
-	_, s4 := lex_markdown(transmute([]u8)line_strike, .Normal, out[:])
+	_, s4 := lex_markdown_legacy(transmute([]u8)line_strike, .Normal, out[:])
 	testing.expectf(t, s4 == .Normal, "`~~struck~~` is not a fence, got %v", s4)
 }
 
@@ -348,7 +348,7 @@ test_lex_markdown_tilde_fence :: proc(t: ^testing.T) {
 @(test)
 test_lex_markdown_empty :: proc(t: ^testing.T) {
 	out: [8]Token
-	n, state := lex_markdown(nil, .Normal, out[:])
+	n, state := lex_markdown_legacy(nil, .Normal, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens on empty line, got %d", n)
 	testing.expectf(t, state == .Normal, "empty line preserves state_in, got %v", state)
 }
@@ -358,7 +358,7 @@ test_lex_markdown_empty :: proc(t: ^testing.T) {
 @(test)
 test_lex_markdown_empty_line_inside_fence :: proc(t: ^testing.T) {
 	out: [8]Token
-	n, state := lex_markdown(nil, .In_Comment, out[:])
+	n, state := lex_markdown_legacy(nil, .In_Comment, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens, got %d", n)
 	testing.expectf(t, state == .In_Comment, "empty line inside an open fence stays In_Comment, got %v", state)
 }
@@ -375,7 +375,7 @@ test_lex_markdown_empty_line_inside_fence :: proc(t: ^testing.T) {
 test_lex_markdown_fence_state_survives_zero_capacity_out :: proc(t: ^testing.T) {
 	line := "```"
 	out: [0]Token
-	n, state := lex_markdown(transmute([]u8)line, .Normal, out[:])
+	n, state := lex_markdown_legacy(transmute([]u8)line, .Normal, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens written (capacity 0), got %d", n)
 	testing.expectf(t, state == .In_Comment, "want state In_Comment even though no token could be written, got %v", state)
 }
@@ -386,7 +386,7 @@ test_lex_markdown_fence_state_survives_zero_capacity_out :: proc(t: ^testing.T) 
 test_lex_markdown_fence_close_state_survives_zero_capacity_out :: proc(t: ^testing.T) {
 	line := "```"
 	out: [0]Token
-	n, state := lex_markdown(transmute([]u8)line, .In_Comment, out[:])
+	n, state := lex_markdown_legacy(transmute([]u8)line, .In_Comment, out[:])
 	testing.expectf(t, n == 0, "want 0 tokens written (capacity 0), got %d", n)
 	testing.expectf(t, state == .Normal, "want state Normal even though no token could be written, got %v", state)
 }
@@ -402,7 +402,7 @@ test_lex_markdown_stops_at_capacity :: proc(t: ^testing.T) {
 	line := `*a* *b* *c* *d* *e*`
 	bytes := transmute([]u8)line
 	out: [2]Token
-	n, state := lex_markdown(bytes, .Normal, out[:])
+	n, state := lex_markdown_legacy(bytes, .Normal, out[:])
 	testing.expectf(t, n == 2, "want exactly 2 tokens (out's capacity), got %d", n)
 	testing.expectf(t, state == .Normal, "want state Normal (no fence involved), got %v", state)
 }

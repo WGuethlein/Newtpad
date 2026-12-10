@@ -29,6 +29,9 @@ kind_at :: proc(toks: []Token, at, l: int) -> (Token_Kind, bool) {
 golden_line :: proc(t: ^testing.T, lex: proc(line: []u8, st: Lex_State, out: []Token) -> (int, Lex_State), line: string, want: []Golden, state_in := Lex_State.Normal) -> Lex_State {
 	toks: [256]Token
 	n, st := lex(transmute([]u8)line, state_in, toks[:])
+	// The goldens are the pre-6du kinds: asserted against what a legacy theme
+	// sees (lex_legacy_test.odin). The Prism kinds have their own tests.
+	n = legacy_view(toks[:n])
 	from := 0
 	for g in want {
 		rel := strings.index(line[from:], g.sub)

@@ -26138,7 +26138,8 @@ if __name__ == "__main__":
 			// A fenced block is THREE blocks -- an open pad, the body, a close pad --
 			// so its "height" for this test is the whole run, and its space-above and
 			// space-below are the open block's and the close block's.
-			fence_h := m.fence_pad * 2 + one_line(&h, "code", m.code, measure - m.fence_pad, line_height(m.code), .Doc)
+			// The body sits on the body's line box since 6du, as Obsidian's does.
+			fence_h := m.fence_pad * 2 + one_line(&h, "code", m.code, measure - m.fence_pad, m.body_lead, .Doc)
 
 			Row :: struct {
 				what:    string,
@@ -40112,9 +40113,29 @@ if __name__ == "__main__":
 			// default for a Theme entry nobody wrote a value for -- an invisible
 			// hole rather than an obvious error (see theme.odin's header comment).
 			for role in Color_Role {
+				// The extended syntax roles are unset ON PURPOSE (6du): it is
+				// the switch that keeps Dark drawing the pre-6du token classes.
+				if role in THEME_EXTENDED_ROLES {
+					if d[role].a != 0 {
+						fmt.printfln("  FAIL   %v is SET in Dark: every C-family file would start colouring it", role)
+						fail = true
+					}
+					continue
+				}
 				if d[role] == ([4]f32{0, 0, 0, 0}) {
 					fmt.printfln("  FAIL   %v is zero (unfilled Dark slot)", role)
 					fail = true
+				}
+			}
+			{
+				ext := [4]bool{}
+				dd, ll, od, ol := theme_dark(), theme_light(), theme_obsidian_dark(), theme_obsidian_light()
+				ext = {theme_extended(&dd), theme_extended(&ll), theme_extended(&od), theme_extended(&ol)}
+				if ext != {false, false, true, true} {
+					fmt.printfln("  FAIL   theme_extended is %v for Dark, Light, Obsidian Dark, Obsidian Light (want false false true true)", ext)
+					fail = true
+				} else {
+					fmt.println("  ok     only the Obsidian themes draw Prism's token classes (6du)")
 				}
 			}
 
@@ -40531,6 +40552,13 @@ if __name__ == "__main__":
 			}
 
 			for role in Color_Role {
+				if role in THEME_EXTENDED_ROLES {
+					if l[role].a != 0 {
+						fmt.printfln("  FAIL   %v is SET in Light (6du: it must stay unset)", role)
+						fail = true
+					}
+					continue
+				}
 				if l[role] == ([4]f32{0, 0, 0, 0}) {
 					fmt.printfln("  FAIL   %v is zero (unfilled Light slot)", role)
 					fail = true
@@ -40538,6 +40566,7 @@ if __name__ == "__main__":
 			}
 
 			for role in Color_Role {
+				if role in THEME_EXTENDED_ROLES {continue} // unset in both, by design (above)
 				is_shared, reason := is_shared_role(role)
 				same := l[role] == d[role]
 				ok := same == is_shared // shared roles MUST match; every other role MUST differ
@@ -45691,7 +45720,10 @@ if __name__ == "__main__":
 				hl_state := doc_lex_state_at(&wd, 0, LEX_RESYNC_WINDOW)
 				line_buf: [VISIBLE_COLS]u8
 				row_comment := [4]bool{false, false, false, false} // does this row carry ANY Comment span?
-				row_tag := [4]int{0, 0, 0, 0} // Xml_Tag span count per row
+				// Xml_Tag-coloured BYTES per row, not spans: since 6du a tag's `<` and its
+				// name are two tokens of one colour under the legacy themes (lex_xml's
+				// overlay), so a span count measures the lexer, not the state threading.
+				row_tag := [4]int{0, 0, 0, 0}
 				row := 0
 				it := visible_begin(&wd, &t, 4)
 				for {
@@ -45706,17 +45738,17 @@ if __name__ == "__main__":
 					for k in 0 ..< hn {
 						if row < 4 {
 							if hl_buf[k].color == g_theme[.Syn_Comment] {row_comment[row] = true}
-							if hl_buf[k].color == g_theme[.Syn_Xml_Tag] {row_tag[row] += 1}
+							if hl_buf[k].color == g_theme[.Syn_Xml_Tag] {row_tag[row] += hl_buf[k].len}
 						}
 					}
 					row += 1
 				}
 				ok :=
 					row == 4 &&
-					!row_comment[0] && row_tag[0] == 2 && // "<a>"
+					!row_comment[0] && row_tag[0] == 3 && // "<a>"
 					row_comment[1] && // "<!-- start" -- opens, unterminated
 					row_comment[2] && // "middle" -- no markers, still inside
-					row_comment[3] && row_tag[3] == 2 && // "end --> <b/>" -- closes, then a tag
+					row_comment[3] && row_tag[3] == 4 && // "end --> <b/>" -- closes, then a tag
 					hl_state == .Normal // closed by the last row; nothing left open
 				if !ok {fail = true}
 				fmt.printfln(

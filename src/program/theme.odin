@@ -252,6 +252,30 @@ Color_Role :: enum u8 {
 	Syn_Json_Key,
 	Syn_Xml_Tag,
 	Syn_Xml_Attr,
+	// --- the EXTENDED syntax roles (HANDOFF 6du) ---
+	// The three colours Obsidian's code palette has that no role above holds:
+	// --code-function (function names, Prism function/builtin/attr-value),
+	// --code-operator, and --code-important (regex, !important, a shebang).
+	// Everything else Prism draws already has a role (highlight.odin's table).
+	//
+	// UNSET (alpha 0) in Dark and Light, and that is the switch: a theme that
+	// leaves all three unset draws every token exactly as before 6du (the
+	// legacy kind table in highlight.odin), so neither built-in moved a pixel; a
+	// theme that sets any of them draws Prism's classes, and an unset one of the
+	// three then draws as plain text. A file theme may set them (`syn_function
+	// #rrggbb`); Dark and Light never will, because then function names and
+	// operators in every C-family file would start changing colour.
+	Syn_Function,
+	Syn_Operator,
+	Syn_Important,
+}
+
+THEME_EXTENDED_ROLES :: bit_set[Color_Role]{.Syn_Function, .Syn_Operator, .Syn_Important}
+
+// Does this theme draw Prism's token classes (6du)? Read per token on the row
+// path: three loads and compares.
+theme_extended :: #force_inline proc(t: ^Theme) -> bool {
+	return t[.Syn_Function].a > 0 || t[.Syn_Operator].a > 0 || t[.Syn_Important].a > 0
 }
 
 Theme :: [Color_Role][4]f32
@@ -395,6 +419,9 @@ theme_dark :: proc() -> Theme {
 		.Syn_Json_Key    = {0.937, 0.906, 0.859, 1}, // #EFE7DB  12.7 keys are the index you scan: brightest
 		.Syn_Xml_Tag     = {0.820, 0.576, 0.820, 1}, // #D193D1  tags are keywords
 		.Syn_Xml_Attr    = {0.894, 0.714, 0.490, 1}, // #E4B67D
+		.Syn_Function    = {}, // unset: Dark draws the pre-6du classes (theme_extended)
+		.Syn_Operator    = {},
+		.Syn_Important   = {},
 	}
 	theme_derive(&t, THEME_DERIVED)
 	return t
@@ -516,6 +543,9 @@ theme_light :: proc() -> Theme {
 		.Syn_Json_Key    = {0.173, 0.149, 0.125, 1}, // #2C2620  13.6 keys are the index you scan: darkest
 		.Syn_Xml_Tag     = {0.494, 0.306, 0.494, 1}, // #7E4E7E
 		.Syn_Xml_Attr    = {0.565, 0.416, 0.231, 1}, // #906A3B
+		.Syn_Function    = {}, // unset, as in Dark
+		.Syn_Operator    = {},
+		.Syn_Important   = {},
 	}
 	theme_derive(&t, THEME_DERIVED)
 	return t
@@ -599,6 +629,9 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Syn_Json_Key    = h(83, 223, 221), // --code-property
 		.Syn_Xml_Tag     = h(251, 70, 76), // --code-tag
 		.Syn_Xml_Attr    = h(68, 207, 110), // --code-string (Prism attr-name)
+		.Syn_Function    = h(224, 222, 113), // --code-function
+		.Syn_Operator    = h(251, 70, 76), // --code-operator
+		.Syn_Important   = h(233, 151, 63), // --code-important
 	}
 }
 
@@ -652,6 +685,9 @@ theme_obsidian_light :: proc() -> Theme {
 		.Syn_Json_Key    = h(0, 191, 188), // --code-property
 		.Syn_Xml_Tag     = h(233, 49, 71), // --code-tag
 		.Syn_Xml_Attr    = h(8, 185, 78), // --code-string
+		.Syn_Function    = h(224, 172, 0), // --code-function
+		.Syn_Operator    = h(233, 49, 71), // --code-operator
+		.Syn_Important   = h(236, 117, 0), // --code-important
 	}
 }
 
@@ -818,6 +854,9 @@ theme_role_keys := [Color_Role]string {
 	.Syn_Json_Key   = "syn_json_key",
 	.Syn_Xml_Tag    = "syn_xml_tag",
 	.Syn_Xml_Attr   = "syn_xml_attr",
+	.Syn_Function   = "syn_function",
+	.Syn_Operator   = "syn_operator",
+	.Syn_Important  = "syn_important",
 }
 
 // The file key for a role. Used by theme_export to write a file.
@@ -1061,6 +1100,13 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 			si += 1
 		}
 		c := t[role]
+		// An UNSET role (6du: the extended syntax roles in Dark and Light) is
+		// written commented out: as `#000000` it would load as SET, switch the
+		// exported theme to Prism's classes, and draw function names black.
+		if c.a == 0 {
+			fmt.sbprintf(&b, "# %s #rrggbb  (unset: set it to colour these tokens)\n", theme_key_from_role(role))
+			continue
+		}
 		fmt.sbprintf(
 			&b,
 			"%s #%02X%02X%02X\n",

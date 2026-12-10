@@ -174,7 +174,7 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 	// checked once, up front, exactly like markdown's block-level checks.
 	if i < len(line) && (line[i] == '#' || line[i] == ';') {
 		if n < len(out) {
-			out[n] = Token{i, len(line) - i, .Comment, 0}
+			out[n] = Token{i, len(line) - i, .Comment, 0, .None}
 			n += 1
 		}
 		return n
@@ -182,7 +182,7 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 	if i < len(line) && line[i] == '[' {
 		if l := cf_scan_section(line, i); l > 0 {
 			if n < len(out) {
-				out[n] = Token{i, l, .Type, 0}
+				out[n] = Token{i, l, .Type, 0, .None}
 				n += 1
 			}
 			i += l
@@ -197,11 +197,11 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 		for j < len(line) && cf_is_ws(line[j]) {j += 1}
 		if j < len(line) && (line[j] == '=' || line[j] == ':') {
 			if n < len(out) {
-				out[n] = Token{i, kl, .Json_Key, 0}
+				out[n] = Token{i, kl, .Json_Key, 0, .None}
 				n += 1
 			}
 			if n < len(out) {
-				out[n] = Token{j, 1, .Punct, 0}
+				out[n] = Token{j, 1, .Punct, 0, .None}
 				n += 1
 			}
 			i = j + 1
@@ -216,7 +216,7 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 		b := line[i]
 
 		if (b == '#' || b == ';') && (i == 0 || cf_is_ws(line[i - 1])) {
-			out[n] = Token{i, len(line) - i, .Comment, 0}
+			out[n] = Token{i, len(line) - i, .Comment, 0, .None}
 			n += 1
 			i = len(line)
 			continue
@@ -225,7 +225,7 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 		if b == '"' || b == '\'' {
 			l := cf_scan_quoted(line, i)
 			if l == 0 {l = len(line) - i} // unterminated: colour to EOL
-			out[n] = Token{i, l, .String, 0}
+			out[n] = Token{i, l, .String, 0, .None}
 			n += 1
 			i += l
 			continue
@@ -233,7 +233,7 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 
 		if b == '-' || cf_is_digit(b) {
 			if l := cf_scan_number(line, i); l > 0 {
-				out[n] = Token{i, l, .Number, 0}
+				out[n] = Token{i, l, .Number, 0, .None}
 				n += 1
 				i += l
 				continue
@@ -245,7 +245,7 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 			for j < len(line) && (cf_is_alpha(line[j]) || cf_is_digit(line[j])) {j += 1}
 			word := string(line[i:j])
 			if cf_word_in(word, CONFIG_BOOL_WORDS) {
-				out[n] = Token{i, j - i, .Keyword, 0}
+				out[n] = Token{i, j - i, .Keyword, 0, .None}
 				n += 1
 			}
 			i = j
@@ -253,14 +253,14 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 		}
 
 		if b == '!' && (i == 0 || cf_is_ws(line[i - 1])) {
-			out[n] = Token{i, 1, .Punct, 0}
+			out[n] = Token{i, 1, .Punct, 0, .None}
 			n += 1
 			i += 1
 			continue
 		}
 
 		if b == '*' || b == '?' {
-			out[n] = Token{i, 1, .Punct, 0}
+			out[n] = Token{i, 1, .Punct, 0, .None}
 			n += 1
 			i += 1
 			continue

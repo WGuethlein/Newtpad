@@ -168,6 +168,18 @@ lex_config_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token
 	return base.lex_config(line, out), .Normal
 }
 
+// 6du: INI and TOML are lex_config's tokens with Prism's classes laid over
+// them (base/lex_prism.odin), as the fences Obsidian colours are. .env and
+// .conf have no Prism grammar there, so they keep lex_config alone.
+@(private = "file")
+lex_ini_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
+	return base.lex_ini(line, out), .Normal
+}
+@(private = "file")
+lex_toml_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
+	return base.lex_toml(line, out), .Normal
+}
+
 // Task 5: the shell lexer (base.lex_shell) parameterized on a per-dialect
 // base.Shell_Set -- one adapter per extension, mirroring the C-family shape
 // exactly. Only PowerShell (.ps1) carries real state (its <# #> block
@@ -254,8 +266,8 @@ FILE_TYPES := [File_Type]Type_Info {
 	.Html          = {name = "HTML", key = "html", lexer = base.lex_xml, stateful = true, resync_anchor = "-->", formatter = .Html, sniffable = true},
 	.Markdown      = {name = "Markdown", key = "markdown", lexer = base.lex_markdown, stateful = true, resync_anchor = "```", resync_validate = base.lex_markdown_resync_valid, markdown = true},
 	.Yaml          = {name = "YAML", key = "yaml", lexer = base.lex_yaml, stateful = true, resync_anchor = "\n", resync_validate = base.lex_yaml_resync_valid, sniffable = true},
-	.Ini           = {name = "INI", key = "ini", lexer = lex_config_adapt, sniffable = true},
-	.Toml          = {name = "TOML", key = "toml", lexer = lex_config_adapt},
+	.Ini           = {name = "INI", key = "ini", lexer = lex_ini_adapt, sniffable = true},
+	.Toml          = {name = "TOML", key = "toml", lexer = lex_toml_adapt},
 	.Env           = {name = "Env", key = "env", lexer = lex_config_adapt},
 	.Config        = {name = "Config", key = "config", lexer = lex_config_adapt},
 	.Shell         = {name = "Shell", key = "shell", lexer = lex_shell_sh_adapt, sniffable = true},
@@ -346,27 +358,76 @@ file_types_check :: proc() {
 // second thing to forget when a Token_Kind is added.
 token_kind_role :: proc(k: base.Token_Kind) -> Color_Role {return TOKEN_KIND_ROLE[k]}
 
+// The EXTENDED table (6du): Prism's classes onto the theme's roles, for a theme
+// that sets the extended roles (theme_extended: the Obsidian themes). Several
+// Prism classes share a role wherever Obsidian gives them one colour -- the
+// full map is HANDOFF 6du's table.
 @(private = "file")
 TOKEN_KIND_ROLE := [base.Token_Kind]Color_Role {
-	.None     = .Syn_Punct, // unreachable -- see comment above
-	.Keyword  = .Syn_Keyword,
-	.String   = .Syn_String,
-	.Number   = .Syn_Number,
-	.Comment  = .Syn_Comment,
-	.Type     = .Syn_Type,
-	.Punct    = .Syn_Punct,
-	.Json_Key = .Syn_Json_Key,
-	.Xml_Tag  = .Syn_Xml_Tag,
-	.Xml_Attr = .Syn_Xml_Attr,
-	// No theme roles were added for these (user-colouring spec §1.6: SPEC 1 adds
-	// none; SPEC 2 batch 3 adds Syn_Function and Syn_Operator). Until then a
-	// command name borrows the warm attribute hue -- the nearest thing the theme
-	// has to every editor's "function" yellow -- and a named argument the
-	// punctuation grey, which is how parameters read in most PowerShell themes.
-	// Remap here, and only here, when the roles exist.
-	.Function = .Syn_Xml_Attr,
-	.Param    = .Syn_Punct,
-	.Lang     = .Text_Primary, // unreachable through token_role: a .Lang token carries its own role
+	.None      = .Syn_Punct, // unreachable -- see comment above
+	.Keyword   = .Syn_Keyword,
+	.String    = .Syn_String,
+	.Number    = .Syn_Number, // Prism number AND boolean: --code-value
+	.Comment   = .Syn_Comment,
+	.Type      = .Syn_Type, // Prism class-name: --code-function in Obsidian
+	.Punct     = .Syn_Punct,
+	.Json_Key  = .Syn_Json_Key,
+	.Xml_Tag   = .Syn_Xml_Tag,
+	.Xml_Attr  = .Syn_Xml_Attr,
+	.Function  = .Syn_Function, // was Syn_Xml_Attr, borrowed until 6du
+	.Param     = .Syn_Json_Key, // Prism parameter/variable: --code-property (was Syn_Punct, borrowed)
+	.Lang      = .Text_Primary, // unreachable through token_role: a .Lang token carries its own role
+	.Operator  = .Syn_Operator,
+	.Important = .Syn_Important,
+	.Property  = .Syn_Json_Key, // --code-property
+	.Constant  = .Syn_Xml_Tag, // --code-tag
+	.Unstyled  = .Text_Primary, // unreachable: token_role answers plain for it first
+}
+
+// The LEGACY table: every kind as Dark and Light drew it before 6du, for a
+// theme that leaves the extended roles unset. A token's legacy kind (its
+// `legacy`, else its kind) is looked up here; `false` = drawn as plain text.
+// Dark and Light are pixel-identical to v0.103.0 because of this table, which
+// is why it must never be "tidied" into TOKEN_KIND_ROLE.
+@(private = "file")
+TOKEN_KIND_LEGACY := [base.Token_Kind]struct {
+	role: Color_Role,
+	ok:   bool,
+} {
+	.None      = {.Syn_Punct, false},
+	.Keyword   = {.Syn_Keyword, true},
+	.String    = {.Syn_String, true},
+	.Number    = {.Syn_Number, true},
+	.Comment   = {.Syn_Comment, true},
+	.Type      = {.Syn_Type, true},
+	.Punct     = {.Syn_Punct, true},
+	.Json_Key  = {.Syn_Json_Key, true},
+	.Xml_Tag   = {.Syn_Xml_Tag, true},
+	.Xml_Attr  = {.Syn_Xml_Attr, true},
+	.Function  = {.Syn_Xml_Attr, true}, // the borrowed role a cmdlet drew in
+	.Param     = {.Syn_Punct, true},
+	.Lang      = {.Text_Primary, true}, // unreachable: .Lang resolves through its role
+	.Operator  = {.Syn_Punct, false}, // new in 6du: nothing drew these
+	.Important = {.Syn_String, true}, // a JS regex was a String
+	.Property  = {.Syn_Punct, false},
+	.Constant  = {.Syn_Punct, false},
+	.Unstyled  = {.Syn_Punct, false},
+}
+
+// A .lang token's role under a legacy theme, for the three roles a legacy theme
+// leaves unset: operators drew as punctuation (lex_lang ran them together),
+// regexes as strings, and nothing drew Syn_Function.
+@(private = "file")
+lang_role_legacy :: proc(r: Color_Role) -> (Color_Role, bool) {
+	#partial switch r {
+	case .Syn_Operator:
+		return .Syn_Punct, true
+	case .Syn_Important:
+		return .Syn_String, true
+	case .Syn_Function:
+		return .Text_Primary, false
+	}
+	return r, true
 }
 
 highlight_kind_role :: proc(k: base.Token_Kind) -> Color_Role {
@@ -375,14 +436,33 @@ highlight_kind_role :: proc(k: base.Token_Kind) -> Color_Role {
 
 // THE token -> role mapping for a drawn token: a definition's token carries its
 // role (an index into LANG_FG_ROLES, langs.odin); every other kind maps through
-// TOKEN_KIND_ROLE. The editor rows and the markdown fences both call this, so a
-// definition colours a ```python fence exactly as it colours a .py file.
-token_role :: proc(tok: base.Token) -> Color_Role {
-	if tok.kind == .Lang {
-		if int(tok.role) < len(LANG_FG_ROLES) {return LANG_FG_ROLES[tok.role]}
-		return .Text_Primary
+// TOKEN_KIND_ROLE under an extended theme and through its legacy kind's
+// TOKEN_KIND_LEGACY row under any other (6du). `ok` false = draw it as plain
+// text: an Unstyled legacy, or a role the theme leaves unset. The editor rows,
+// the markdown fences and the font page all call this, so a ```python fence is
+// coloured exactly as a .py file is.
+token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
+	ext := theme_extended(&g_theme)
+	if !ext && tok.legacy != .None {
+		// Includes a definition's `extended = true` rule (legacy .Unstyled).
+		l := TOKEN_KIND_LEGACY[tok.legacy]
+		return l.role, l.ok
 	}
-	return TOKEN_KIND_ROLE[tok.kind]
+	if tok.kind == .Lang {
+		if int(tok.role) >= len(LANG_FG_ROLES) {return .Text_Primary, false}
+		role = LANG_FG_ROLES[tok.role]
+		if !ext {return lang_role_legacy(role)}
+		return role, g_theme[role].a > 0
+	}
+	if !ext {
+		l := TOKEN_KIND_LEGACY[tok.kind]
+		return l.role, l.ok
+	}
+	// A token that is plain in Prism but was coloured before (Go's type names):
+	// kind .Unstyled carries only its legacy.
+	if tok.kind == .Unstyled {return .Text_Primary, false}
+	role = TOKEN_KIND_ROLE[tok.kind]
+	return role, g_theme[role].a > 0
 }
 
 // Tokens per row a pattern lexer can produce before highlight_row_spans stops
@@ -609,10 +689,12 @@ highlight_row_spans :: proc(doc: ^Document, row_bytes: []u8, state_in: base.Lex_
 		if w >= len(out) {break}
 		tok := toks[i]
 		if tok.kind == .None {continue}
+		role, ok := token_role(tok)
+		if !ok {continue} // plain text under this theme (6du)
 		out[w] = plat.Text_Span {
 			start = tok.start,
 			len   = tok.len,
-			color = g_theme[token_role(tok)],
+			color = g_theme[role],
 		}
 		w += 1
 	}
