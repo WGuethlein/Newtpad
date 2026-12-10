@@ -10947,9 +10947,11 @@ is set when any of these holds:
 - a region nests;
 - the multiline regions have more than one distinct end.
 
-The validator then refuses every candidate. *Round 2 changed what happens next:* a window that
-cannot be resolved (`cap_hit`) no longer guesses `.Normal` -- the rows are drawn uncoloured until
-the background index knows them, then repainted (see "Review round 2" below).
+The validator then refuses every candidate. *Round 2 changed what happens next, and round 3
+narrowed it:* for these definitions only, a window that cannot be resolved (`cap_hit`) does not
+guess `.Normal` while an index is building or owed -- the rows are drawn uncoloured until it lands,
+then repainted. Everywhere else a cap hit colours from `.Normal`, as on `main` (see "Round 3"
+below).
 
 ### The budget
 
@@ -11152,11 +11154,11 @@ Five findings, all real except half of one.
 2. **Huge-file resync guessed for toggle/nest definitions.** When the 64 KB lookback cannot
    resolve the state (`cap_hit`), the rows are now drawn **uncoloured** (`hl_rows_unknown`) until
    the background lex index covers them, then repainted (`lex_index_pending` keeps the frame loop
-   polling). The hand lexers keep their resync but stop guessing the same way: XML/HTML (`-->`),
-   Markdown, YAML, PowerShell (`#>`), C, C++, C#, Java, JS, TS, Go, Rust, Odin, CSS, SQL (`*/`).
-   **Consequence:** the index exists only for unedited files under 16 MB, so after an edit to a
-   file over 64 KB, or anywhere in a mapped file, rows with no trusted anchor in reach draw
-   uncoloured. Sabotage (lex anyway): `FAIL no index yet: 12 rows drawn, 28 syntax spans on them
+   polling). ~~The hand lexers keep their resync but stop guessing the same way: XML/HTML, Markdown,
+   YAML, PowerShell, C-family, CSS, SQL.~~ **Wrong, and reverted in round 3:** applied to the hand
+   lexers, with an index that was never rebuilt after an edit, one keystroke in a 150 KB C# or
+   PowerShell file greyed out every row past 64 KB with no block comment in reach, until the file
+   was reopened. Sabotage (lex anyway): `FAIL no index yet: 12 rows drawn, 28 syntax spans on them
    -- none, not a guess`. The markdown preview's fence check (`markdown.odin`) still treats unknown
    as Normal.
 3. **`diff.lang` claimed notes.** `[detect]` gained `confirm_line`, a second signal on another of
@@ -11198,6 +11200,53 @@ rebased (that would rewrite the reviewed commits). A trial merge conflicts in th
 
 **Release exe after round 2:** 1,835,520 bytes (+15 KB on round 1). **Sweep:** 136 modes, 0 red.
 
+### Round 3 (2026-12-10): the uncoloured-rows regression, and the index rebuild
+
+**What round 2 broke.** Finding 2's fix (24bf963) was applied, on an over-broad instruction, to
+every stateful lexer, while the lex index was never rebuilt after an edit. Open a 150 KB C# or
+PowerShell file, type one character, and every row past the first 64 KB with no `*/` / `#>` in
+reach drew with no syntax colour until the file was reopened. On `main` those rows coloured from
+`.Normal`, which is right for almost all code.
+
+**1. The hand lexers are back to `main`.** `doc_lex_state_known` (lex_index.odin) reports "unknown"
+in one case only: a cap hit, for a `.lang` definition with `resync_reject_all`
+(`lex_resync_untrusted`), while `lex_index_pending` -- an index building or owed. Every other cap
+hit colours from `.Normal`: the hand lexers, definitions with a validated anchor, and a toggle
+definition in a file no index will ever cover (mapped, or >= `FILE_MMAP_THRESHOLD`, 16 MB --
+there "uncoloured until the index lands" would mean forever, so it takes `main`'s guess and its
+documented failure mode).
+
+**2. The index is rebuilt after edits.** Not a structural problem: the piece tree's add arena is
+chunked precisely so a `pt_view` survives edits (§ Buffer), and the find worker already lives on
+one. `lex_index_frame(doc, now)` runs once per frame for the active document after `find_merge`:
+when `lex_index_rebuild_wanted` (stateful lexer, not mapped, under 16 MB, no index built or
+building for this revision and lexer), it waits until the revision has been unchanged for
+`LEX_REBUILD_DEBOUNCE_MS` (300) and then `lex_index_rebuild_start` takes a `pt_view`, and a worker
+copies it into private memory (peak extra = the document's size, freed when the scan ends) and
+runs the same line loop as the first build. A newer edit sets the old worker's cancel flag at
+once; the next start joins it. `lex_index_stop` destroys the view after the join, and `doc_close`
+already stops the index before `pt_destroy`. `lex_index_pending` now includes "owed", so main's
+loop polls at 200 ms until the rebuild lands. Two adjacent fixes: `lex_index_start` refuses an
+edited buffer (it would lex `original` and stamp the current revision -- reachable through
+`app_activate` on a restored tab with unsaved edits), and the rebuild covers that case instead.
+
+**Tests** (`lexstatetest`): a 240 KB C# and PowerShell file, indexed, edited once at byte 0, drawn
+at 160 KB with the resync asserted to cap: every row's spans equal a second, unedited, indexed
+document's at the same offset (12 rows, 132 and 60 spans). A 216 KB Python file with a 200 KB
+docstring: twenty keystrokes 10 ms apart above it and twenty inside it, a frame after each --
+every frame draws no syntax span past the window and none from the inverted state, no rebuild
+starts during the burst, none 100 ms after, exactly one at 350 ms, and the frame after it lands
+is coloured right with no unknown row. `langtest`'s round-2 case now asserts the unknown is owed.
+
+| Sabotage | FAIL lines |
+|---|---|
+| the blanket rule back (`if cap_hit {return state, false}`) | `FAIL big.cs: an edited file past 64 KB with no block comment in reach draws main's colours (12 rows differ of 12)`, same for `big.ps1`, and `...no row is unknown after the edit (12)` |
+| "owed" not pending | `FAIL edit outside, keystroke 1: no row is coloured from the inverted state (11)`; `...12 rows drawn, 28 syntax spans on them -- none, not a guess` |
+| no debounce (rebuild on first sight of a revision) | `FAIL edit outside: 20 keystrokes 10 ms apart started no rebuild (20)` |
+| no rebuild | `FAIL edit outside: 350 ms after it, exactly one rebuild started (0)`; `FAIL edit outside: no row is unknown after the rebuild (12)` |
+
+`scrollperftest 128`: +1 scroll 1.47 ms; `colperftest 128`: first call 1.83 ms -- unchanged.
+
 ### The Plugins amendment (to apply to CLAUDE.md; not applied here)
 
 Replace the Plugins row with:
@@ -11219,9 +11268,12 @@ Replace the Plugins row with:
   - Ruby heredocs;
   - PowerShell here-strings inside an expression.
 - **Resync for toggle and nest definitions:** needs a two-anchor or parity scheme.
-- **The lex index after an edit:** it is built once per unedited copied file and never rebuilt,
-  so since round 2 an edited file over 64 KB can show uncoloured rows that a rebuilt index would
-  colour. Rebuilding it (on idle, over a piece-tree view) is the fix.
+- **Rebuild granularity:** the round-3 rebuild re-lexes the whole document (< 16 MB) once per
+  pause in typing, and copies it once on the worker to do so. That is cheap at the sizes it runs
+  at; an incremental rebuild from the edit point is the next step if a measurement asks for one.
+- **Only the active document is ticked.** A toggle definition's rows in a document that is drawn
+  but not active would stay uncoloured until it becomes active -- moot while only the active
+  document's text is drawn, but a two-document split would need `lex_index_frame` per pane.
 - **Watcher reload:** happens only for `.lang` files open in a tab. An edit in another editor to a
   file that is not open applies at the next start.
 - **Picker search:** "Set File Type" searches extensions only for definitions. Hand-lexer rows
