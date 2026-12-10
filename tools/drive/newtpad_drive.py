@@ -545,7 +545,7 @@ def main(argv=None):
     p.add_argument("active", choices=["on", "off"])
 
     p = sub.add_parser("state", help="dump state as JSON")
-    p.add_argument("--sections", default=None, help="comma list: window,tabs,doc,overlay,status,notice,settings,jobs")
+    p.add_argument("--sections", default=None, help="comma list: window,tabs,doc,overlay,status,notice,settings,jobs,filter")
 
     p = sub.add_parser("shot", help="screenshot to PNG")
     p.add_argument("out")

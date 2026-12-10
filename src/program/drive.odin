@@ -175,6 +175,7 @@ when NEWTPAD_TESTS {
 		Notice,
 		Settings,
 		Jobs,
+		Filter,
 	}
 
 	Drive_Cmd :: struct {
@@ -1095,6 +1096,45 @@ when NEWTPAD_TESTS {
 				fmt.sbprintf(b, ",\"index_done\":%v,\"index_progress\":%v,\"lex_index_done\":%v,\"search_running\":%v", doc_index_done(doc), doc_index_progress(doc), lex_index_done(doc), search_running(doc))
 			}
 			strings.write_byte(b, '}')
+		}
+
+		// The filter view's own state (HANDOFF §6dl): the list, its caret and
+		// selection, and the Ctrl+L return. Every value is the product's -- the
+		// row model, filter_sel_range, filter_sel_text, filter_status_pos -- so a
+		// driven run asserts the selection directly instead of through the
+		// clipboard.
+		if .Filter in secs && doc != nil && doc.kind == .Text {
+			fs := &doc.fsel
+			fmt.sbprintf(b, ",\"filter\":{{\"owns\":%v,\"list_has_keys\":%v,\"rows\":%d,\"top_ri\":%d,\"top_off\":%d,\"gen\":%d", filter_list_owns(doc), find_list_has_keys(doc), filter_row_count(doc), doc.filter_top, doc.filter_top_off, doc.filter_gen)
+			jkv_s(b, "banner", filter_banner_text(doc) if doc.filter && doc.find.active else "")
+			by, bh := filter_banner_band(doc)
+			fmt.sbprintf(b, ",\"banner_y\":%v,\"banner_h\":%v", by, bh)
+			line_of :: proc(b: ^strings.Builder, doc: ^Document, k: string, off: int) {
+				fmt.sbprintf(b, ",\"%s\":", k)
+				if ri, ok := filter_row_of(doc, off); ok && filter_row_holds(doc, ri, off) {
+					r, _ := filter_row_at(doc, ri)
+					fmt.sbprintf(b, "%d", r.line_no)
+				} else {
+					strings.write_string(b, "null")
+				}
+			}
+			live := filter_sel_live(doc)
+			fmt.sbprintf(b, ",\"sel\":{{\"live\":%v,\"focus\":%v,\"all\":%v,\"anchor\":%d,\"caret\":%d", live, fs.focus, fs.all, fs.anchor, fs.caret)
+			line_of(b, doc, "anchor_line", fs.anchor)
+			line_of(b, doc, "caret_line", fs.caret)
+			_, ccol := filter_status_pos(doc, text)
+			strings.write_string(b, ",\"caret_col\":")
+			if live && ccol > 0 {fmt.sbprintf(b, "%d", ccol)} else {strings.write_string(b, "null")}
+			lo, hi, ok := filter_sel_range(doc)
+			if !ok {lo, hi = 0, 0}
+			fmt.sbprintf(b, ",\"lo\":%d,\"hi\":%d", lo, hi)
+			FILTER_TEXT_CAP :: 4096
+			st, res, nlines := filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator)
+			jkv_s(b, "text", st[:min(len(st), FILTER_TEXT_CAP)])
+			jkv_s(b, "copy", lower_v(res))
+			fmt.sbprintf(b, ",\"lines\":%d,\"truncated\":%v}}", nlines, len(st) > FILTER_TEXT_CAP || res == .Too_Large)
+			r := &doc.filter_return
+			fmt.sbprintf(b, ",\"return\":{{\"valid\":%v,\"pending\":%v,\"top_line\":%d}}}}", r.valid, r.pending, r.top_line)
 		}
 	}
 }

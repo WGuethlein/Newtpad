@@ -91,9 +91,11 @@ namespace holds one instance (a second `start` refuses while the first lives).
 
 ## Commands and replies
 
-Chords are `ctrl+`/`shift+`/`alt+` plus a key name (`a`..`z`, `0`..`9`, `f1`..`f12`,
-`enter`, `escape`, `tab`, `backspace`, `delete`, `home`, `end`, `pageup`,
-`pagedown`, `left`/`right`/`up`/`down`, `space`, ...). Bare `F10` and `alt+space`
+Chords are `ctrl+`/`shift+`/`alt+` plus a key name from keymap.odin's `key_names`
+(case-insensitive: `a`..`z`, `0`..`9`, `f1`..`f12`, `enter`, `esc`, `tab`,
+`backspace`, `del`, `home`, `end`, `pgup`, `pgdn`, `left`/`right`/`up`/`down`,
+`space`, ...). Note `del`, `esc`, `pgup` and `pgdn` -- `delete`, `escape`,
+`pageup` and `pagedown` are refused as `bad_chord`. Bare `F10` and `alt+space`
 are refused: they would open a modal system-menu loop.
 
 Every command prints one JSON reply. Errors are `{"ok":false,"error":{"code":...}}`
@@ -108,8 +110,16 @@ at all fails with `no driver on ...`.
 
 ### `state`
 
-Sections: `window, tabs, doc, overlay, status, notice, settings, jobs`. Values come
-from the producers the frame itself uses. Notes:
+Sections: `window, tabs, doc, overlay, status, notice, settings, jobs, filter`. Values
+come from the producers the frame itself uses. Notes:
+
+- `filter` is the filter view's own state: `owns` (the list owns the view),
+  `list_has_keys`, `rows`, `top_ri`/`top_off`, `gen`, the `banner` text and its band
+  (`banner_y`, `banner_h`); `sel` = `live, focus, all, anchor, caret, anchor_line,
+  caret_line, caret_col, lo, hi`, the `text` Ctrl+C would copy (first 4 KiB; `truncated`
+  says when there is more), its `copy` result and `lines`; and `return` = the Ctrl+L
+  place (`valid, pending, top_line`). The `doc` section's caret is the HIDDEN document
+  caret while the list owns the view.
 
 - `doc.caret.line` / `doc.anchor.line` are `null` past 4 MiB into the file (the
   status bar's cap); never 0.
