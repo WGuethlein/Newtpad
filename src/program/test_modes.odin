@@ -3669,6 +3669,47 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, !e && doc.fsel.caret == row_start(doc, 4) + 2 && doc.fsel.anchor == doc.fsel.caret, fmt.tprintf("...and back, the next press places afresh (caret %d, want %d)", doc.fsel.caret, row_start(doc, 4) + 2))
 		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
 
+		// frame_sel_settle is the ONLY thing that ends the latch on a frame the
+		// list does not own: frame_filter_select (which ends it on a release
+		// itself) is not even called then. Every release above happened on a
+		// frame the list owned, so none of them could tell whether the settle ran
+		// (review finding 4). These two release while the list is NOT drawn.
+		fmt.println("-- a release on a frame the list does not own --")
+		{
+			// (a) The rows emptied by a restart mid-drag: the query stops
+			// matching anything while the button is held.
+			press(&win, pt2(fr, 2, 1));_, _ = step2(&h, &win, doc, fr)
+			move(&win, pt2(fr, 4, 1));_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, doc.fsel.drag, "precondition (restart): a filter drag is under way")
+			for r in "#nomatch#" {find_input_rune(doc, r)}
+			find_wait(doc)
+			li_chk(&bad, !filter_list_owns(doc) && doc.fsel.drag, fmt.tprintf("precondition: the restart emptied the list (rows %d) with the latch still set", filter_row_count(doc)))
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, !doc.fsel.drag, "a release while the restart has the list empty ends the latch")
+			for _ in "#nomatch#" {find_backspace(doc)}
+			find_wait(doc)
+			doc.filter_top = 0
+			press(&win, pt2(fr, 3, 2))
+			e2, _ := step2(&h, &win, doc, fr)
+			li_chk(&bad, !e2 && doc.fsel.caret == row_start(doc, 3) + 2 && doc.fsel.anchor == doc.fsel.caret, fmt.tprintf("...and with the rows back, the next press places afresh (caret %d anchor %d, want %d)", doc.fsel.caret, doc.fsel.anchor, row_start(doc, 3) + 2))
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+
+			// (b) Preview (Ctrl+Shift+M) mid-drag: the rendered markdown owns the
+			// view, the list is not drawn.
+			press(&win, pt2(fr, 2, 1));_, _ = step2(&h, &win, doc, fr)
+			move(&win, pt2(fr, 4, 1));_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, doc.fsel.drag, "precondition (Preview): a filter drag is under way")
+			doc.md_mode = .Preview
+			li_chk(&bad, !filter_list_owns(doc), "precondition: in Preview the list does not own the view")
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+			li_chk(&bad, !doc.fsel.drag, "a release while Preview has the view ends the latch")
+			doc.md_mode = .Off
+			press(&win, pt2(fr, 5, 0))
+			e3, _ := step2(&h, &win, doc, fr)
+			li_chk(&bad, !e3 && doc.fsel.caret == row_start(doc, 5) && doc.fsel.anchor == doc.fsel.caret, fmt.tprintf("...and back from Preview, the next press places afresh (caret %d anchor %d, want %d)", doc.fsel.caret, doc.fsel.anchor, row_start(doc, 5)))
+			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+		}
+
 		fmt.println("-- a double click jumps --")
 		doc.cursor, doc.anchor = 0, 0
 		press(&win, pt2(fr, 6, 3));_, _ = step2(&h, &win, doc, fr)
