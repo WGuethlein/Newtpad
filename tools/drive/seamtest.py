@@ -565,9 +565,10 @@ def gestures(exe, check, fx):
         check(st["overlay"]["menu"]["ctx"], "a right click on a tab opens its context menu")
         S.key("esc")
         # The keyboard's context menu: Apps and Shift+F10 each open the editor's menu
-        # once, at the caret, with no menu-bar loop; and `layout` reports every
-        # clickable row inside menu.dropdown. The last row of an unscrolled menu that
-        # exactly fills its box was once left out (the box started 1 px above the rows).
+        # once, at the caret, with no menu-bar loop; and `layout` reports every row
+        # inside `ctxmenu` -- separators too, as `sep` (spec §6: k indexes the item
+        # slice). The last row of an unscrolled menu that exactly fills its box was
+        # once left out (the box started 1 px above the rows).
         for chord in ("apps", "shift+f10"):
             rep = S.key(chord)
             disp = [d.get("cmd") for d in rep.get("dispatched", [])]
@@ -575,18 +576,26 @@ def gestures(exe, check, fx):
             check(rep.get("ok") and disp.count("Context_Menu") == 1 and ov["ctx"] and not ov["mode"],
                   "%s opens the context menu exactly once, no menu-bar mode (%r, %r)" % (chord, disp, rep.get("error")))
             L = S.lmap()
-            box = L.get("menu.dropdown")
-            rows = sorted(int(n[len("menu.item["):-1]) for n in L if n.startswith("menu.item["))
-            check(box is not None and rows == [0, 1, 2, 3, 5, 6],
-                  "%s: layout reports every clickable row of the editor menu (%r)" % (chord, rows))
+            box = L.get("ctxmenu")
+            rows = sorted(int(n[len("ctxmenu.item["):-1]) for n in L if n.startswith("ctxmenu.item["))
+            seps = sorted(int(n[len("ctxmenu.item["):-1]) for n in L if n.startswith("ctxmenu.item[") and L[n].get("sep"))
+            check(box is not None and rows == [0, 1, 2, 3, 4, 5, 6] and seps == [4],
+                  "%s: layout reports every row of the editor menu, the rule as sep (%r, sep %r)" % (chord, rows, seps))
+            check(not any(n.startswith("menu.item[") or n == "menu.dropdown" for n in L),
+                  "%s: a context menu is reported under ctxmenu.*, not the bar's menu.* names" % chord)
             if box is not None:
                 inside = all(box["y"] <= L[n]["y"] and L[n]["y"] + L[n]["h"] <= box["y"] + box["h"] + 0.01
-                             for n in L if n.startswith("menu.item["))
-                check(inside, "%s: every row lies inside menu.dropdown" % chord)
+                             for n in L if n.startswith("ctxmenu.item["))
+                check(inside, "%s: every row lies inside ctxmenu" % chord)
                 c = L.get("caret")
                 check(c is not None and abs(box["x"] - c["x"]) < 1 and abs(box["y"] - (c["y"] + c["h"])) < 2,
                       "%s: the menu opens at the caret (box %r,%r; caret %r)" % (chord, box["x"], box["y"], c and (c["x"], c["y"], c["h"])))
             S.key("esc")
+        ctx_menus(S, check, fx, x0, y0)
+        S.stop()
+        S.start([fx["txt"]])
+        if S.state("doc")["doc"]["wrap"]:
+            S.key("alt+z")
         # Non-client refusals.
         rep = S.send("mouse", op="click", x=600, y=1)
         check(not rep.get("ok") and rep["error"]["code"] == "refused_nonclient", "a press on the resize border is refused (%r)" % rep.get("error"))
@@ -643,6 +652,93 @@ def gestures(exe, check, fx):
         S.stop()
     finally:
         S.stop()
+
+
+def _ctx_pick(S, check, what, k, want_cmd):
+    """The open context menu's row k: reported with the spec §6 shape, inside the
+    `ctxmenu` box, naming `want_cmd`, and CLICKED BY NAME -- the driver aims at the
+    centre of the rect the layout reports, so a report that is not the drawn row
+    misses and the effect check after this fails."""
+    L = S.lmap()
+    box, row = L.get("ctxmenu"), L.get("ctxmenu.item[%d]" % k)
+    tg = S.send("layout").get("ctxmenu.target")
+    if not check(box is not None and row is not None and tg is not None,
+                 "%s: the right press opened a context menu with ctxmenu.item[%d] and ctxmenu.target (%r)" % (what, k, tg)):
+        return False
+    keys = {"x", "y", "w", "h", "cmd", "enabled", "hover", "kbd"}
+    check(keys <= set(row) and row["cmd"] == want_cmd and row["enabled"],
+          "%s: ctxmenu.item[%d] is a live %s row with %s (%r)" % (what, k, want_cmd, sorted(keys), {n: row.get(n) for n in keys}))
+    rep = S.click("ctxmenu.item[%d]" % k)
+    check(rep.get("ok") and not S.state("overlay")["overlay"]["menu"]["ctx"],
+          "%s: clicking ctxmenu.item[%d] by name picks it and closes the menu (%r)" % (what, k, rep.get("error")))
+    return True
+
+
+def ctx_menus(S, check, fx, x0, y0):
+    """Spec §6's driver names, end to end: a real right press on each surface opens
+    its menu, and a click on `ctxmenu.item[1]` BY NAME does what the row says."""
+    # The editor: a word selected, a right press inside it, Copy (row 1).
+    # By text position (the gestures above scrolled sideways): "alpha" on line 3.
+    S.key("ctrl+home")
+    S.send("mouse", op="click", at={"line": 3, "col": 12}, clicks=2)
+    word = S.state("doc")["doc"]["selection"]["text"]
+    S.send("clipboard", op="set", text="sentinel")
+    S.send("mouse", op="click", at={"line": 3, "col": 13}, button="right")
+    tg = S.send("layout").get("ctxmenu.target") or {}
+    check(tg.get("surface") == "Editor", "editor: ctxmenu.target names the Editor surface (%r)" % tg)
+    if _ctx_pick(S, check, "editor", 1, "Copy"):
+        clip = S.send("clipboard", op="get").get("text")
+        check(word.strip() != "" and clip == word, "editor: ctxmenu.item[1] copied the selection (%r, want %r)" % (clip, word))
+    # A URL under the press adds Open Link, last (row 7, after a rule at 4).
+    S.key("ctrl+home")
+    rep = S.send("mouse", op="click", at={"line": 5, "col": 20}, button="right")
+    L = S.lmap()
+    last = max((int(n[len("ctxmenu.item["):-1]) for n in L if n.startswith("ctxmenu.item[")), default=-1)
+    check(rep.get("ok") and last >= 0 and L["ctxmenu.item[%d]" % last].get("cmd") == "Open_Link_At",
+          "editor: a press on a URL ends the menu with Open Link (%r)" % (L.get("ctxmenu.item[%d]" % last),))
+    S.key("esc")
+
+    # The filter view: rows matching "alpha", a selection, Copy.
+    S.key("ctrl+p")
+    S.send("type", text=">filter to matching lines", burst=True)
+    S.key("enter")
+    S.send("type", text="005", burst=True)
+    S.send("wait", until="idle", timeout_ms=10000)
+    ed = S.lmap().get("editor")
+    st = S.state("doc")["doc"]
+    if check(ed is not None and st.get("filter"), "filter: Filter Lines is on (%r)" % st.get("view")):
+        fy = int(ed["y"] + 10)
+        # A click gives the list the keys (a double click would jump out); Ctrl+A
+        # then selects every row, and the right press inside keeps it.
+        S.send("mouse", op="click", x=int(ed["x"] + 6), y=fy)
+        S.key("ctrl+a")
+        S.send("clipboard", op="set", text="sentinel")
+        S.send("mouse", op="click", x=int(ed["x"] + 30), y=fy, button="right")
+        tg = S.send("layout").get("ctxmenu.target") or {}
+        check(tg.get("surface") == "Filter", "filter: ctxmenu.target names the Filter surface (%r)" % tg)
+        if _ctx_pick(S, check, "filter", 0, "Copy"):
+            clip = S.send("clipboard", op="get").get("text") or ""
+            check(clip.startswith("line 005"), "filter: ctxmenu.item[0] copied the filter selection (%r)" % clip[:40])
+    S.stop()
+
+    # The grid: a right press on a cell, Copy Row (row 1), then Filter to This Value.
+    S.start([fx["csv"]])
+    if not S.state("doc")["doc"]["table"]:
+        S.key("ctrl+p")
+        S.send("type", text=">table view", burst=True)
+        S.key("enter")
+    cells = [n for n in S.lmap() if n.startswith("table.cell[")]
+    if check(len(cells) > 0, "grid: the grid exposes cells"):
+        cell = sorted(cells)[0]
+        S.send("clipboard", op="set", text="sentinel")
+        S.click(cell, button="right")
+        tg = S.send("layout").get("ctxmenu.target") or {}
+        check(tg.get("surface") == "Table_Cell", "grid: ctxmenu.target names the Table_Cell surface (%r on %s)" % (tg, cell))
+        if _ctx_pick(S, check, "grid", 1, "Copy_Row"):
+            clip = S.send("clipboard", op="get").get("text") or ""
+            check(clip in ("pear,3,Oslo", "apple,10,Lima", "fig,7,Rome", "kiwi,1,Nara"),
+                  "grid: ctxmenu.item[1] copied the cell's row (%r from %s)" % (clip, cell))
+    S.stop()
 
 
 def fixtures():
