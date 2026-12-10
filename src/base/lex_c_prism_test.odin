@@ -38,7 +38,8 @@ prism_check :: proc(t: ^testing.T, line: string, toks: []Token, want: []Prism_Go
 		exact := g.kind == .None
 		pos := at
 		for tk in toks[:n] {
-			if !(tk.start < at + len(g.sub) && at < tk.start + tk.len) {continue}
+			// .Unstyled is plain: as good as no token (want .None).
+			if tk.kind == .Unstyled || !(tk.start < at + len(g.sub) && at < tk.start + tk.len) {continue}
 			if pos == at {got, exact = tk.kind, true}
 			exact = exact && tk.start == pos && tk.kind == got && tk.start + tk.len <= at + len(g.sub)
 			pos = tk.start + tk.len
@@ -71,7 +72,7 @@ test_lex_c_prism_js_ts :: proc(t: ^testing.T) {
 @(test)
 test_lex_c_prism_other_languages :: proc(t: ^testing.T) {
 	g := GO_KW
-	prism_golden(t, &g, `type Shape struct { x, _ := iota, nil }`, {{"Shape", .Unstyled}, {":", .Operator}, {"=", .Operator}, {"iota", .Number}, {"nil", .Number}})
+	prism_golden(t, &g, `type Shape struct { x, _ := iota, nil }`, {{"Shape", .None}, {":", .Operator}, {"=", .Operator}, {"iota", .Number}, {"nil", .Number}})
 	r := RUST_KW
 	prism_golden(t, &r, `fn add(&mut self) -> usize { println!("x"); HashMap::new() }`, {{"add", .Function}, {"&", .Operator}, {"->", .Punct}, {"usize", .Keyword}, {"println!", .Property}, {"HashMap", .Type}})
 	j := JAVA_KW

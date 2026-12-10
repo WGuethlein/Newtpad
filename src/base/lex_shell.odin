@@ -296,7 +296,9 @@ sh_alpha_run :: proc(line: []u8, i: int) -> string {
 // SCANNING for the block-comment state past it — see the zero-capacity
 // tests in lex_shell_test.odin, the same lesson-1 proof every stateful
 // lexer in this batch carries.
-lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token) -> (n: int, state_out: Lex_State) {
+// The pre-6du lexer, unchanged: lex_shell (lex_prism.odin) lays each dialect's
+// Prism classes over its tokens.
+lex_shell_base :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token) -> (n: int, state_out: Lex_State) {
 	state := state_in
 	i := 0
 	n = 0
@@ -636,7 +638,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 // ever calls this for them.
 lex_shell_resync_valid :: proc(sh: ^Shell_Set, line: []u8, candidate_end: int) -> bool {
 	toks: [256]Token
-	n, _ := lex_shell(line, .Normal, sh, toks[:])
+	n, _ := lex_shell_base(line, .Normal, sh, toks[:])
 	if n == len(toks) {return false} // truncated: cannot know, see base.lex_c_resync_valid
 	for k in 0 ..< n {
 		tk := toks[k]

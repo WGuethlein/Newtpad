@@ -134,6 +134,29 @@ test_overlay_lexers_are_their_base_under_legacy :: proc(t: ^testing.T) {
 		gn, st_new = lex_xml(line, st_new, got[:])
 		testing.expectf(t, same_legacy_bytes(got[:gn], want[:wn], len(line)) && st_base == st_new, "xml %q: %v, base %v", s, got[:gn], want[:wn])
 	}
+	shells := [3]^Shell_Set{&BASH_SH, &POWERSHELL, &BATCH}
+	shell_lines := []string {
+		`#!/usr/bin/env bash`, `set -euo pipefail`, `NAME="world"`, `greet() {`, `  echo "Hello, ${who}! (\$HOME=$HOME)"`,
+		`for f in *.txt; do`, `  if [[ -f "$f" && $count -lt 10 ]]; then`, `    greet "$f" | tr 'a-z' 'A-Z' > /dev/null 2>&1`,
+		`    count=$((count + 1))`, `param(`, `    [string]$Target = "C:\deploy",`, `<# block`, `   comment #>`,
+		`    $files = Get-ChildItem -Path $Target -Filter *.exe`, `        if ($f.Length -gt 1MB -and $Force) {`,
+		"            Write-Host \"Copying $($f.Name)`n\" -ForegroundColor Green", `$env:PATH += ";$Target"`,
+		`@echo off`, `REM Build script`, `set "TARGET=%~dp0build"`, `:: another comment`, `for %%f in (*.txt) do (`,
+		`    echo Copying %%f to !TARGET!`, `    copy /Y "%%f" "%TARGET%\" > nul`, `:done`, `goto :eof`, `@"`, `"@`,
+	}
+	for sh in shells {
+		sb, sn: Lex_State
+		for s in shell_lines {
+			line := transmute([]u8)s
+			want: [64]Token
+			wn: int
+			wn, sb = lex_shell_base(line, sb, sh, want[:])
+			got: [256]Token
+			gn: int
+			gn, sn = lex_shell(line, sn, sh, got[:])
+			testing.expectf(t, same_legacy_bytes(got[:gn], want[:wn], len(line)) && sb == sn, "shell %q: %v, base %v", s, got[:gn], want[:wn])
+		}
+	}
 	plain := CSS_KW
 	plain.css_prism = false
 	for s in css {

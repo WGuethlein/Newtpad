@@ -467,3 +467,484 @@ lex_xml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, state
 	k := lex_xml_prism(line, old[:m], spans[:])
 	return lex_overlay(old[:m], spans[:k], out), st
 }
+
+// --- Shells -----------------------------------------------------------------
+// One base lexer (lex_shell_base) serves bash, PowerShell and batch; Prism has a
+// grammar per dialect, so each gets its own classifier. All three read the old
+// tokens only for comments and strings (which they keep), and the line itself
+// for everything else.
+
+@(private = "file")
+ps_fold_in :: proc(w: string, list: []string) -> bool {
+	for s in list {
+		if len(s) != len(w) {continue}
+		ok := true
+		for k in 0 ..< len(w) {
+			a, b := w[k], s[k]
+			if a >= 'A' && a <= 'Z' {a += 32}
+			if b >= 'A' && b <= 'Z' {b += 32}
+			if a != b {ok = false;break}
+		}
+		if ok {return true}
+	}
+	return false
+}
+
+@(private = "file")
+ps_is_alnum :: #force_inline proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// Prism's powershell keyword and dash-operator lists (case-insensitive).
+@(private = "file")
+PS_KEYWORDS := []string {
+	"begin", "break", "catch", "class", "continue", "data", "define", "do", "dynamicparam", "else", "elseif", "end",
+	"exit", "filter", "finally", "for", "foreach", "from", "function", "if", "inlinescript", "parallel", "param",
+	"process", "return", "sequence", "switch", "throw", "trap", "try", "until", "using", "var", "while", "workflow",
+}
+@(private = "file")
+PS_DASH_OPS := []string {
+	"and", "or", "xor", "band", "bor", "bxor", "as", "contains", "notcontains", "in", "notin", "like", "notlike",
+	"match", "notmatch", "eq", "ge", "gt", "is", "isnot", "join", "le", "lt", "ne", "not", "replace", "shl", "shr",
+}
+
+// Inside a double-quoted PowerShell string: `$name` is a variable and `$( )` a
+// subexpression (Prism: string>function, its punctuation and variables).
+@(private = "file")
+ps_ps_string :: proc(line: []u8, start, end: int, sp: []Prism_Span, n: ^int) {
+	i := start
+	run := start
+	for i < end {
+		b := line[i]
+		if b == '`' {
+			i += 2
+			continue
+		}
+		if b == '$' && i + 1 < end && line[i + 1] == '(' {
+			ps_add(sp, n, run, i - run, .String)
+			ps_add(sp, n, i, 1, .Function)
+			depth := 0
+			k := i + 1
+			for k < end {
+				c := line[k]
+				switch {
+				case c == '(':
+					depth += 1
+					ps_add(sp, n, k, 1, .Punct)
+					k += 1
+				case c == ')':
+					depth -= 1
+					ps_add(sp, n, k, 1, .Punct)
+					k += 1
+				case c == '.':
+					ps_add(sp, n, k, 1, .Punct)
+					k += 1
+				case c == '$' && k + 1 < end && ps_is_alnum(line[k + 1]):
+					e := k + 1
+					for e < end && ps_is_alnum(line[e]) {e += 1}
+					ps_add(sp, n, k, e - k, .Property)
+					k = e
+				case ps_is_alnum(c):
+					e := k
+					for e < end && ps_is_alnum(line[e]) {e += 1}
+					ps_add(sp, n, k, e - k, .Function)
+					k = e
+				case:
+					k += 1
+				}
+				if depth == 0 {break}
+			}
+			i = k
+			run = i
+			continue
+		}
+		if b == '$' && i + 1 < end && (ps_is_alnum(line[i + 1]) || line[i + 1] == '{') {
+			ps_add(sp, n, run, i - run, .String)
+			e := i + 1
+			if line[e] == '{' {
+				for e < end && line[e] != '}' {e += 1}
+				e = min(e + 1, end)
+			} else {
+				for e < end && (ps_is_alnum(line[e]) || line[e] == ':') {e += 1}
+			}
+			ps_add(sp, n, i, e - i, .Property)
+			i = e
+			run = i
+			continue
+		}
+		i += 1
+	}
+	ps_add(sp, n, run, end - run, .String)
+}
+
+lex_powershell_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
+	n := 0
+	oi := 0
+	i := 0
+	for i < len(line) {
+		for oi < len(old) && old[oi].start + old[oi].len <= i {oi += 1}
+		if oi < len(old) && old[oi].start <= i && (old[oi].kind == .Comment || old[oi].kind == .String) {
+			t := old[oi]
+			e := t.start + t.len
+			if t.kind == .String && line[t.start] == '"' {
+				ps_ps_string(line, i, e, sp, &n)
+			} else {
+				ps_add(sp, &n, i, e - i, t.kind)
+			}
+			i = e
+			continue
+		}
+		b := line[i]
+		switch {
+		case b == '$' && i + 1 < len(line) && (ps_is_alnum(line[i + 1]) || line[i + 1] == '{'):
+			e := i + 1
+			if line[e] == '{' {
+				for e < len(line) && line[e] != '}' {e += 1}
+				e = min(e + 1, len(line))
+			} else {
+				for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			}
+			w := string(line[i + 1:e])
+			ps_add(sp, &n, i, e - i, .Number if ps_fold_in(w, {"true", "false"}) else .Property)
+			i = e
+		case b == '[' && i + 1 < len(line) && ps_is_alnum(line[i + 1]):
+			// A type literal ([string]): Prism's namespace, plain.
+			e := i + 1
+			for e < len(line) && (ps_is_alnum(line[e]) || line[e] == '.') {e += 1}
+			if e < len(line) && line[e] == ']' {
+				i = e + 1
+			} else {
+				ps_add(sp, &n, i, 1, .Punct)
+				i += 1
+			}
+		case b == '-' && i + 1 < len(line) && ((line[i + 1] >= 'a' && line[i + 1] <= 'z') || (line[i + 1] >= 'A' && line[i + 1] <= 'Z')) && (i == 0 || !ps_is_alnum(line[i - 1])):
+			e := i + 1
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			w := string(line[i + 1:e])
+			if ps_fold_in(w, PS_DASH_OPS) {
+				ps_add(sp, &n, i, e - i, .Operator)
+			} else {
+				// A parameter: Prism has no class for it; the dash is an operator.
+				ps_add(sp, &n, i, 1, .Operator)
+				if ps_fold_in(w, PS_KEYWORDS) {ps_add(sp, &n, i + 1, e - i - 1, .Keyword)}
+			}
+			i = e
+		case ps_is_alnum(b) && !(b >= '0' && b <= '9'):
+			e := i
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			// Verb-Noun: a cmdlet or function name.
+			if e + 1 < len(line) && line[e] == '-' && ps_is_alnum(line[e + 1]) {
+				k := e + 1
+				for k < len(line) && (ps_is_alnum(line[k]) || line[k] == '-') {k += 1}
+				ps_add(sp, &n, i, k - i, .Function)
+				i = k
+				continue
+			}
+			if ps_fold_in(string(line[i:e]), PS_KEYWORDS) {ps_add(sp, &n, i, e - i, .Keyword)}
+			i = e
+		case b >= '0' && b <= '9':
+			// Prism's powershell has no number class: plain.
+			e := i
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			i = e
+		case b == '+' || b == '-' || b == '*' || b == '/' || b == '%' || b == '!':
+			e := i + 1
+			if e < len(line) && (line[e] == '=' || (line[e] == b && (b == '+' || b == '-'))) {e += 1}
+			ps_add(sp, &n, i, e - i, .Operator)
+			i = e
+		case b == '|' || b == '{' || b == '}' || b == '[' || b == ']' || b == ';' || b == '(' || b == ')' || b == ',' || b == '.':
+			ps_add(sp, &n, i, 1, .Punct)
+			i += 1
+		case:
+			i += 1
+		}
+	}
+	return n
+}
+
+// Prism's bash builtins (builtin.class-name) and the commands it marks as
+// functions -- the common ones; Prism's own list is longer.
+@(private = "file")
+BASH_BUILTINS := []string {
+	"alias", "bind", "break", "builtin", "caller", "cd", "command", "continue", "declare", "echo", "enable", "eval",
+	"exec", "exit", "export", "getopts", "hash", "help", "let", "local", "logout", "mapfile", "printf", "pwd", "read",
+	"readarray", "readonly", "return", "set", "shift", "shopt", "source", "test", "times", "trap", "type", "typeset",
+	"ulimit", "umask", "unalias", "unset",
+}
+@(private = "file")
+BASH_COMMANDS := []string {
+	"awk", "base64", "basename", "bash", "cat", "chmod", "chown", "clear", "cp", "curl", "cut", "date", "df", "diff",
+	"dirname", "du", "env", "find", "git", "grep", "gzip", "head", "kill", "less", "ln", "ls", "make", "mkdir", "more",
+	"mv", "nohup", "ping", "ps", "rm", "rmdir", "rsync", "scp", "sed", "seq", "sleep", "sort", "ssh", "sudo", "tail",
+	"tar", "tee", "time", "touch", "tr", "uname", "uniq", "unzip", "wc", "wget", "which", "whoami", "xargs", "yes", "zip",
+}
+@(private = "file")
+BASH_KEYWORDS := []string {
+	"if", "then", "else", "elif", "fi", "for", "while", "in", "case", "esac", "function", "select", "do", "done", "until",
+}
+// Prism's environment-variable list (constant.environment): the common ones.
+@(private = "file")
+BASH_ENV := []string {
+	"HOME", "PATH", "PWD", "OLDPWD", "USER", "SHELL", "LANG", "TERM", "EDITOR", "HOSTNAME", "UID", "EUID", "PPID",
+	"RANDOM", "SECONDS", "LINENO", "IFS", "TMPDIR", "LOGNAME", "MAIL", "DISPLAY", "BASH", "BASH_VERSION",
+}
+
+@(private = "file")
+ps_bash_var :: proc(line: []u8, i, end: int, sp: []Prism_Span, n: ^int) -> int {
+	e := i + 1
+	if e < end && line[e] == '{' {
+		for e < end && line[e] != '}' {e += 1}
+		e = min(e + 1, end)
+	} else if e < end && (ps_is_alnum(line[e])) {
+		if line[e] >= '0' && line[e] <= '9' {
+			e += 1
+		} else {
+			for e < end && ps_is_alnum(line[e]) {e += 1}
+		}
+	} else if e < end && (line[e] == '@' || line[e] == '*' || line[e] == '#' || line[e] == '?' || line[e] == '!') {
+		e += 1
+	} else {
+		return i
+	}
+	name := string(line[i + 1:e])
+	ps_add(sp, n, i, e - i, .Constant if ps_fold_in(name, BASH_ENV) && name[0] >= 'A' && name[0] <= 'Z' else .Property)
+	return e
+}
+
+lex_bash_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
+	n := 0
+	if len(line) >= 2 && line[0] == '#' && line[1] == '!' {
+		ps_add(sp, &n, 0, len(line), .Important) // the shebang
+		return n
+	}
+	oi := 0
+	i := 0
+	cmd := true // at a command's start
+	after_for := false
+	for i < len(line) {
+		for oi < len(old) && old[oi].start + old[oi].len <= i {oi += 1}
+		if oi < len(old) && old[oi].start <= i && (old[oi].kind == .Comment || old[oi].kind == .String) {
+			t := old[oi]
+			e := t.start + t.len
+			if t.kind == .String && line[t.start] == '"' {
+				run := i
+				k := i
+				for k < e {
+					if line[k] == '\\' && !(k + 1 < e && line[k + 1] == '$') {
+						// (Prism reads `\C:\Users\Wyatt` as the variable too)
+						k += 2
+						continue
+					}
+					if line[k] == '$' && k + 1 < e && (ps_is_alnum(line[k + 1]) || line[k + 1] == '{') {
+						ps_add(sp, &n, run, k - run, .String)
+						k = max(ps_bash_var(line, k, e, sp, &n), k + 1)
+						run = k
+						continue
+					}
+					k += 1
+				}
+				ps_add(sp, &n, run, e - run, .String)
+			} else {
+				ps_add(sp, &n, i, e - i, t.kind)
+			}
+			i = e
+			cmd = false
+			continue
+		}
+		b := line[i]
+		switch {
+		case b == ' ' || b == '\t':
+			i += 1
+		case b == '$' && i + 2 < len(line) && line[i + 1] == '(' && line[i + 2] == '(':
+			ps_add(sp, &n, i, 3, .Property)
+			k := i + 3
+			for k + 1 < len(line) && !(line[k] == ')' && line[k + 1] == ')') {
+				c := line[k]
+				switch {
+				case c >= '0' && c <= '9':
+					e := k
+					for e < len(line) && line[e] >= '0' && line[e] <= '9' {e += 1}
+					ps_add(sp, &n, k, e - k, .Number)
+					k = e
+				case ps_is_alnum(c):
+					e := k
+					for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+					ps_add(sp, &n, k, e - k, .Property)
+					k = e
+				case c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '<' || c == '>' || c == '=' || c == '!' || c == '&' || c == '|':
+					ps_add(sp, &n, k, 1, .Operator)
+					k += 1
+				case:
+					k += 1
+				}
+			}
+			if k + 1 < len(line) {ps_add(sp, &n, k, 2, .Property)}
+			i = min(k + 2, len(line))
+			cmd = false
+		case b == '$':
+			v := ps_bash_var(line, i, len(line), sp, &n)
+			i = max(v, i + 1)
+			cmd = false
+		case b >= '0' && b <= '9' && i + 1 < len(line) && (line[i + 1] == '>' || line[i + 1] == '<') && (i == 0 || line[i - 1] == ' '):
+			ps_add(sp, &n, i, 1, .Important) // a file descriptor
+			i += 1
+		case b == '&' && i + 1 < len(line) && line[i + 1] >= '0' && line[i + 1] <= '9' && i > 0 && line[i - 1] == '>':
+			ps_add(sp, &n, i, 2, .Important)
+			i += 2
+		case b == '-' && (i == 0 || line[i - 1] == ' ') && i + 1 < len(line) && (ps_is_alnum(line[i + 1]) || line[i + 1] == '-'):
+			e := i + 1
+			for e < len(line) && (ps_is_alnum(line[e]) || line[e] == '-' || line[e] == '.') {e += 1}
+			if e >= len(line) || line[e] == ' ' || line[e] == '=' || line[e] == '\t' {
+				ps_add(sp, &n, i, e - i, .Property) // parameter.variable
+			}
+			i = e
+			cmd = false
+		case ps_is_alnum(b) && !(b >= '0' && b <= '9'):
+			e := i
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			w := string(line[i:e])
+			switch {
+			case e < len(line) && line[e] == '=':
+				ps_add(sp, &n, i, e - i, .Property) // assign-left
+				ps_add(sp, &n, e, 1, .Operator)
+				e += 1
+			case e + 1 < len(line) && line[e] == '(' && line[e + 1] == ')':
+				ps_add(sp, &n, i, e - i, .Function) // a function definition
+			case after_for:
+				ps_add(sp, &n, i, e - i, .Property)
+			case ps_fold_in(w, BASH_KEYWORDS) && w[0] >= 'a':
+				ps_add(sp, &n, i, e - i, .Keyword)
+				cmd = w != "in"
+				after_for = w == "for" || w == "select"
+				i = e
+				continue
+			case cmd && ps_fold_in(w, BASH_BUILTINS) && w[0] >= 'a':
+				ps_add(sp, &n, i, e - i, .Function)
+			case cmd && ps_fold_in(w, BASH_COMMANDS) && w[0] >= 'a':
+				ps_add(sp, &n, i, e - i, .Function)
+			}
+			after_for = false
+			cmd = false
+			i = e
+		case b >= '0' && b <= '9':
+			e := i
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			if (i == 0 || !ps_is_alnum(line[i - 1]) && line[i - 1] != '.' && line[i - 1] != '/') && (e >= len(line) || !(line[e] == '.' || line[e] == '/')) {
+				ps_add(sp, &n, i, e - i, .Number)
+			}
+			i = e
+		case b == '&' || b == '|' || b == '>' || b == '<' || b == '=' || b == '!':
+			e := i + 1
+			for e < len(line) && (line[e] == '&' || line[e] == '|' || line[e] == '>' || line[e] == '=') && e - i < 2 {
+				if line[e] == '&' && e + 1 < len(line) && line[e + 1] >= '0' && line[e + 1] <= '9' {break} // >&1
+				e += 1
+			}
+			ps_add(sp, &n, i, e - i, .Operator)
+			if b == '&' || b == '|' {cmd = true}
+			i = e
+		case b == ';' || b == '(' || b == ')' || b == '{' || b == '}' || b == '[' || b == ']' || b == ',':
+			ps_add(sp, &n, i, 1, .Punct)
+			if b == ';' || b == '{' || b == '(' {cmd = true}
+			i += 1
+		case:
+			cmd = false
+			i += 1
+		}
+	}
+	return n
+}
+
+// Prism's batch: a statement's command word is a keyword (so is `if not
+// exist`, `for ... in ... do`), `%%f` / `!x!` / `%x%` are variables, a `/Y`
+// switch a parameter, a `:label` a property, `@` an operator.
+lex_batch_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
+	n := 0
+	oi := 0
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {i += 1}
+	if i < len(line) && line[i] == ':' && !(i + 1 < len(line) && line[i + 1] == ':') {
+		ps_add(sp, &n, i, len(line) - i, .Property) // a label
+		return n
+	}
+	cmd := true
+	cond := false // the word or string after `exist` / `defined`; a command follows it
+	for i < len(line) {
+		for oi < len(old) && old[oi].start + old[oi].len <= i {oi += 1}
+		if oi < len(old) && old[oi].start <= i && (old[oi].kind == .Comment || old[oi].kind == .String) {
+			t := old[oi]
+			ps_add(sp, &n, i, t.start + t.len - i, t.kind)
+			i = t.start + t.len
+			cmd, cond = cond, false
+			continue
+		}
+		b := line[i]
+		switch {
+		case b == ' ' || b == '\t':
+			i += 1
+		case b == '@':
+			ps_add(sp, &n, i, 1, .Operator)
+			i += 1
+		case b == '%' && i + 1 < len(line) && line[i + 1] == '%':
+			e := i + 2
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			ps_add(sp, &n, i, e - i, .Property)
+			i = e
+		case b == '%' || b == '!':
+			e := i + 1
+			for e < len(line) && line[e] != b && line[e] != ' ' {e += 1}
+			if e < len(line) && line[e] == b {
+				ps_add(sp, &n, i, e + 1 - i, .Property)
+				i = e + 1
+			} else {
+				i += 1
+			}
+		case b == '/' && i + 1 < len(line) && ps_is_alnum(line[i + 1]) && (i == 0 || line[i - 1] == ' '):
+			e := i + 1
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			ps_add(sp, &n, i, e - i, .Property)
+			i = e
+		case b == ':' && i > 0 && line[i - 1] == ' ':
+			e := i + 1
+			for e < len(line) && ps_is_alnum(line[e]) {e += 1}
+			ps_add(sp, &n, i, e - i, .Property)
+			i = e
+		case b == '(' || b == ')':
+			ps_add(sp, &n, i, 1, .Punct)
+			cmd = b == '('
+			i += 1
+		case ps_is_alnum(b):
+			e := i
+			for e < len(line) && (ps_is_alnum(line[e]) || line[e] == '.') {e += 1}
+			w := string(line[i:e])
+			if cmd || ps_fold_in(w, {"not", "exist", "in", "do", "defined", "errorlevel", "else"}) {
+				ps_add(sp, &n, i, e - i, .Keyword)
+			}
+			was_cond := cond
+			cmd = ps_fold_in(w, {"do", "else", "if", "not"}) || was_cond
+			cond = ps_fold_in(w, {"exist", "defined"})
+			i = e
+		case:
+			cmd = false
+			i += 1
+		}
+	}
+	return n
+}
+
+// Every shell dialect: lex_shell_base's tokens and state, with that dialect's
+// Prism spans laid over them.
+lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token) -> (n: int, state_out: Lex_State) {
+	old: [PRISM_MAX_SPANS]Token
+	m, st := lex_shell_base(line, state_in, sh, old[:])
+	spans: [PRISM_MAX_SPANS]Prism_Span
+	k: int
+	switch {
+	case sh.ps_extras:
+		k = lex_powershell_prism(line, old[:m], spans[:])
+	case sh.batch_extras:
+		k = lex_batch_prism(line, old[:m], spans[:])
+	case:
+		k = lex_bash_prism(line, old[:m], spans[:])
+	}
+	return lex_overlay(old[:m], spans[:k], out), st
+}
