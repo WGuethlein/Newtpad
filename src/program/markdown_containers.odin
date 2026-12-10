@@ -1449,6 +1449,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 	pal := md_palette()
 	trow := 0 // the row index within the open table, separator included (md_zebra_row's)
 	pending_blank := false
+	mermaid := -1 // the open mermaid fence's div node (P10), or -1
 	for b in d.blocks {
 		if b.kind == .Blank {
 			pending_blank = true
@@ -1553,11 +1554,26 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		switch b.kind {
 		case .Blank:
 		case .Fence_Open:
+			if b.label == "mermaid" {
+				// P10: Obsidian draws a diagram (div.mermaid > svg) where Newtpad shows
+				// the labelled source. Dumped as the div, one box over the whole fence,
+				// so what follows still pairs with Obsidian's next element.
+				n := Md_Dump_Node{tag = "div", cls = "mermaid"}
+				block_css(&n, b)
+				n.x, n.w = d.cx + content, d.column - content - outer_rpad
+				mermaid = leaf(&nodes, &stack, n)
+				continue
+			}
 			pre := push(&nodes, &stack, "pre", "", 5)
 			nodes[pre].x, nodes[pre].y, nodes[pre].w, nodes[pre].h = d.cx + content, b.y, d.column - content - outer_rpad, b.h
 			nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
 			push(&nodes, &stack, "code", "", 6)
 		case .Fence_Body, .Fence_Close:
+			if mermaid >= 0 {
+				nodes[mermaid].h = b.y + b.h - b.ctail - nodes[mermaid].y
+				if b.kind == .Fence_Close {mermaid = -1}
+				continue
+			}
 			if len(stack) == 0 || stack[len(stack) - 1].role != 6 {
 				pre := push(&nodes, &stack, "pre", "", 5)
 				nodes[pre].x, nodes[pre].y, nodes[pre].w = d.cx + content, b.y, d.column - content - outer_rpad
@@ -1637,6 +1653,14 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
 				runs_into(&nodes, &stack, b.runs)
 				pop_to(&stack, 1)
+				continue
+			}
+			if b.label == "math" {
+				// P10: a `$$` block is Obsidian's div.math-block (MathJax inside); here
+				// the labelled TeX source. One box, no runs.
+				n := Md_Dump_Node{tag = "div", cls = "math math-block"}
+				block_css(&n, b)
+				leaf(&nodes, &stack, n)
 				continue
 			}
 			tag := "p"
