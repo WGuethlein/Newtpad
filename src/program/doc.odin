@@ -6669,6 +6669,7 @@ Draw_Trace_Row :: struct {
 	row, start, vis_end: int,
 	ri, line_no:         int, // filter view: the row model's index and real line number
 	x0:                  f32, // where the row's first glyph was drawn
+	hl:                  []plat.Text_Span, // the row's syntax spans as drawn (temp-allocated)
 }
 Draw_Trace :: struct {
 	rows: [dynamic]Draw_Trace_Row, // temp-allocated by doc_draw
@@ -6725,6 +6726,14 @@ doc_draw :: proc(
 	// document byte range whose preceding state is otherwise unknown.
 	hl_state: base.Lex_State
 	hl_state_ready := false
+	// The state could not be known (the resync found no trustworthy anchor in
+	// its window and no index covers it yet): draw NO syntax colour rather than
+	// colour from a guess, which for a toggle like Python's """ is exactly
+	// inverted -- the docstring as code, the code between as string. In the
+	// contiguous viewport one unknown top row leaves every row below it unknown
+	// too (their state flows from it). main's loop keeps polling while an
+	// index is still building, so the frame after it lands repaints coloured.
+	hl_unknown := false
 	// The line-number gutter is NOT drawn here any more -- see doc_draw_gutter.
 	// It was, before the row's text, and that ordering is what let horizontally
 	// panned text paint over the numbers (audit 2026-12-09, 07-02).
@@ -6743,7 +6752,7 @@ doc_draw :: proc(
 		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
 		if trace != nil {
 			if trace.rows == nil {trace.rows = make([dynamic]Draw_Trace_Row, 0, rows, context.temp_allocator)}
-			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x})
+			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x, nil})
 		}
 
 		draw_len := min(vis_end - start, len(line_buf))
@@ -6791,7 +6800,9 @@ doc_draw :: proc(
 					// Non-contiguous row: can't inherit state from the row
 					// above (see hl_state's comment), so resolve it here,
 					// bounded by the smaller filter-view window.
-					hl_state = doc_lex_state_at(doc, start, LEX_FILTER_RESYNC_WINDOW)
+					known: bool
+					hl_state, known = doc_lex_state_known(doc, start, LEX_FILTER_RESYNC_WINDOW)
+					hl_unknown = !known
 				} else if !hl_state_ready {
 					// Contiguous viewport: only the very first row needs a
 					// real lookup, and it must be resolved at exactly the
@@ -6819,10 +6830,18 @@ doc_draw :: proc(
 					// wherever it finds the anchor, not dependent on `target`
 					// being a real line start (see its comment).
 					from, _, _ := doc_row_lex_extent(doc, start, end, wrapped)
-					hl_state = doc_lex_state_at(doc, from, LEX_RESYNC_WINDOW)
+					known: bool
+					hl_state, known = doc_lex_state_known(doc, from, LEX_RESYNC_WINDOW)
+					hl_unknown = !known
 					hl_state_ready = true
 				}
-				hl_n, hl_state = doc_row_lex_spans(doc, &hl_cache, start, end, wrapped, line_buf[:n], hl_state, hl_buf[:])
+				if !hl_unknown {
+					hl_n, hl_state = doc_row_lex_spans(doc, &hl_cache, start, end, wrapped, line_buf[:n], hl_state, hl_buf[:])
+				}
+				hl_rows_unknown += int(hl_unknown)
+				if trace != nil && len(trace.rows) > 0 && hl_n > 0 {
+					trace.rows[len(trace.rows) - 1].hl = slice.clone(hl_buf[:hl_n], context.temp_allocator)
+				}
 			}
 
 			// Colour rules (rules.odin) are the THIRD span producer and the

@@ -433,7 +433,7 @@ main :: proc() {
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
 			// idle by definition while the user waits for the answer.
-			polling := session_dirty || !doc_index_done(d0) || search_running(d0) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update)
+			polling := session_dirty || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update)
 			idle := 200 if polling else 1000
 			// The caret blink is the ONE timer in this app (UI spec §10), so it
 			// shortens this sleep to the next phase change and to nothing else --

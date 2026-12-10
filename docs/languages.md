@@ -219,16 +219,26 @@ These limits are deliberate, and each one names what it costs.
   or a C# raw string with an arbitrary number of quotes, cannot be expressed.
 - **One line of context.** Only "inside which multiline region, how deep" is
   carried from one line to the next.
-- **Large files and toggles.** In a file too big to colour from the top,
-  Newtpad starts colouring a few lines above what you are looking at, guessing
-  from a closing delimiter. Two kinds of region make that guess unsafe:
+- **Large files and toggles.** A file under 16 MB that you have not edited
+  since opening is coloured from the top by a background index. Until the
+  index is ready, and always in a file of 16 MB or more or one you have
+  edited, the view finds out whether it starts inside a string or comment by
+  looking back up to 64 KB for a closing delimiter it can trust. If there is
+  none within reach (and the top of the file is not either), Newtpad does not
+  guess: the rows on screen are drawn **without syntax colour** (links and
+  colour rules still show). Colour comes back as soon as the index covers
+  them, or when you scroll to where a trusted delimiter or the top is in
+  reach. Two kinds of region can never be trusted that way:
   - a region whose `begin` equals its `end`, such as Python's `"""`;
   - a region with `nest`.
 
-  For a definition with either kind, or with multiline regions that end
-  differently, Newtpad does not guess. A view that starts deep inside a huge
-  edited file may then show a long docstring uncoloured until you scroll from
-  above. Small files are always coloured from the top and are never affected.
+  The same goes for a definition whose multiline regions end differently. So
+  in such a language, a file of 16 MB or more, or an edited one, is drawn
+  uncoloured more than 64 KB below its top. The built-in lexers follow the
+  same rule with the delimiter they can check: `*/` for C, C++, C#, Java,
+  JavaScript, TypeScript, Go, Rust, Odin, CSS and SQL; `-->` for XML and
+  HTML; `#>` for PowerShell; a code fence for Markdown; a line start for
+  YAML.
 - **No embedded languages.** A definition colours one language. Vue, Svelte
   and Handlebars templates colour their own syntax, but not the HTML, script
   or style inside.

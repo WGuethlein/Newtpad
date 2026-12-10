@@ -353,14 +353,37 @@ hl_resync_bytes_examined: int
 // to resync in that case specifically. Flagging rather than leaving it
 // implicit, same as this file's other documented trade-offs.
 doc_lex_state_at :: proc(doc: ^Document, at: int, window: int) -> base.Lex_State {
-	lexer, stateful, anchor, validate := doc_lexer(doc)
-	if !stateful || lexer == nil {return .Normal}
-	if lex_index_valid(doc) && len(doc.lex_idx.line_starts) > 0 && at <= doc.lex_idx.total {
-		return lex_index_lookup(&doc.lex_idx, at)
-	}
-	state, _ := lex_resync_state(doc, at, window, lexer, anchor, validate)
+	state, _ := doc_lex_state_known(doc, at, window)
 	return state
 }
+
+// doc_lex_state_at, and whether the answer is KNOWN. It is not when the resync
+// hit its cap: no trusted anchor (none in the window, none that validated, or
+// a definition with a toggle or nesting region, which trusts none) and byte 0
+// out of reach. The state returned then is .Normal, which is a guess -- for a
+// toggle it is the inverted one -- so the editor's draw colours nothing until
+// an index covers `at` (doc_draw's hl_unknown). Every stateful lexer takes
+// this path: C-family's validated `*/`, XML/HTML's `-->`, the definitions'.
+doc_lex_state_known :: proc(doc: ^Document, at: int, window: int) -> (state: base.Lex_State, known: bool) {
+	lexer, stateful, anchor, validate := doc_lexer(doc)
+	if !stateful || lexer == nil {return .Normal, true}
+	if lex_index_valid(doc) && len(doc.lex_idx.line_starts) > 0 && at <= doc.lex_idx.total {
+		return lex_index_lookup(&doc.lex_idx, at), true
+	}
+	cap_hit: bool
+	state, cap_hit = lex_resync_state(doc, at, window, lexer, anchor, validate)
+	return state, !cap_hit
+}
+
+// An index is being built for `doc`: main's loop keeps polling so the frame
+// after it lands repaints the rows drawn uncoloured meanwhile.
+lex_index_pending :: proc(doc: ^Document) -> bool {
+	return doc != nil && doc.lex_idx.th != nil && !intrinsics.atomic_load(&doc.lex_idx.done)
+}
+
+// Rows doc_draw drew without syntax colour because their state was unknown,
+// accumulated across frames (main thread only), for highlighttest / langtest.
+hl_rows_unknown: int
 
 // Scan backward from `target` (any byte offset — need NOT be a logical
 // line's start; see doc_lex_state_at's comment) up to `window` bytes for the
@@ -376,11 +399,12 @@ doc_lex_state_at :: proc(doc: ^Document, at: int, window: int) -> base.Lex_State
 // safe to call with a synthetic RENDER_LINE_CAP split point as `target`.
 //
 // If the window is exhausted without finding the anchor and without
-// reaching byte 0, that is a CAP HIT: bail to .Normal rather than guess
-// further back or truncate the scan silently — the documented failure mode
-// (a comment/string longer than `window` mis-colours until scrolled to its
-// start). `cap_hit` is returned so a test can assert on it directly instead
-// of inferring it from a wrong colour.
+// reaching byte 0, that is a CAP HIT: return .Normal with cap_hit set rather
+// than guess further back or truncate the scan silently. .Normal is NOT an
+// answer then, and since 2026-12-10 (HANDOFF §6dq) the editor's draw treats it
+// as "unknown" (doc_lex_state_known) and colours nothing there, rather than
+// mis-colouring a comment/string longer than `window` until scrolled to its
+// start.
 //
 // The FORWARD-LEXING half of this proc is bounded to `window` bytes: the
 // anchor (or byte 0) is found at or after target-window, so lexing from

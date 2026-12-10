@@ -14954,11 +14954,94 @@ when NEWTPAD_TESTS {
 			}
 		}
 
+		fmt.println("-- a jump into a docstring the resync cannot see --")
+		lang_test_unknown_state(&bad)
+
 		if infos, err := os.read_all_directory_by_path(ldir, context.temp_allocator); err == nil {
 			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
 		}
 		langs_load_all(nil)
 		mode_done("langtest", bad)
+	}
+
+	// HANDOFF §6dq, review finding 2. Python's """ is a toggle, so the bounded
+	// resync trusts no anchor: deep in a large file it can only hit its cap, and
+	// the .Normal it returns then colours a docstring as code and the code between
+	// docstrings as string. The draw must colour NOTHING there until the index
+	// knows, then colour it right.
+	@(private = "file")
+	lang_test_unknown_state :: proc(bad: ^int) {
+		W, H :: 900, 400
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "langtest/unknown") {
+			fmt.println("  (skipped: offscreen device init failed)")
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale := g_theme, UI_SCALE
+		g_theme = theme_dark()
+		defer {g_theme, UI_SCALE = saved_theme, saved_scale}
+
+		b := strings.builder_make(context.temp_allocator)
+		for k in 0 ..< 200 {fmt.sbprintf(&b, "def head_%d(x):\n    return x\n", k)}
+		strings.write_string(&b, "\"\"\"A docstring far longer than the resync window.\n")
+		for k in 0 ..< 3000 {fmt.sbprintf(&b, "prose line %d with def and return in it\n", k)}
+		mid := strings.builder_len(b) // a row deep in the docstring: > 64 KB past its opener
+		for k in 0 ..< 8 {fmt.sbprintf(&b, "more prose %d def return\n", k)}
+		close_at := strings.builder_len(b)
+		strings.write_string(&b, "end of the docstring \"\"\"\n")
+		for k in 0 ..< 40 {fmt.sbprintf(&b, "def tail_%d(x):\n    return x\n", k)}
+		src := strings.to_string(b)
+		li_chk(bad, mid > LEX_RESYNC_WINDOW + 1024, fmt.tprintf("fixture: the jump target is %d bytes in, past the %d-byte window", mid, LEX_RESYNC_WINDOW))
+
+		content := make([]u8, len(src))
+		copy(content, src)
+		d := new(Document)
+		d^ = doc_from_content(content, "big.py", .UTF8)
+		defer {lex_index_stop(d);doc_close(d);free(d)}
+		d.path = strings.clone(fmt.tprintf("%s\\big.py", os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)))
+		doc_type_resolve(d, .Open)
+		li_chk(bad, d.file_type == .Python, fmt.tprintf("fixture: big.py is Python (%v)", d.file_type))
+		d.top = mid
+
+		check :: proc(bad: ^int, fr: ^Fs_Frame, label: string, want_coloured: bool, close_at: int) {
+			str, kw := g_theme[.Syn_String], g_theme[.Syn_Keyword]
+			doc_rows, doc_ok, code_rows, code_kw, any := 0, true, 0, 0, 0
+			for tr in fr.trace.rows {
+				any += len(tr.hl)
+				if tr.start < close_at {
+					doc_rows += 1
+					if len(tr.hl) != 1 || tr.hl[0].color != str || tr.hl[0].start != 0 {doc_ok = false}
+				} else if tr.start > close_at {
+					code_rows += 1
+					for s in tr.hl {if s.color == kw {code_kw += 1}}
+				}
+			}
+			if want_coloured {
+				li_chk(bad, doc_rows > 3 && doc_ok, fmt.tprintf("%s: every docstring row is one string span (%d rows)", label, doc_rows))
+				li_chk(bad, code_rows >= 2 && code_kw >= code_rows, fmt.tprintf("%s: ...and the %d code rows after it have their keywords (%d)", label, code_rows, code_kw))
+			} else {
+				li_chk(bad, len(fr.trace.rows) > 10 && any == 0, fmt.tprintf("%s: %d rows drawn, %d syntax spans on them -- none, not a guess", label, len(fr.trace.rows), any))
+			}
+		}
+
+		before := hl_rows_unknown
+		fr := fs_frame(&h, d, W, H, 1)
+		check(bad, &fr, "no index yet", false, close_at)
+		li_chk(bad, hl_rows_unknown - before == len(fr.trace.rows), fmt.tprintf("...and every one of them is counted as unknown (%d of %d)", hl_rows_unknown - before, len(fr.trace.rows)))
+		li_chk(bad, !lex_index_pending(d), "fixture: no index was running for that frame")
+
+		lex_index_start(d)
+		li_chk(bad, lex_index_pending(d), "an index building is pending, so main's loop polls for the repaint")
+		for _ in 0 ..< 4000 {
+			if lex_index_done(d) {break}
+			time.sleep(time.Millisecond)
+		}
+		li_chk(bad, lex_index_done(d) && !lex_index_pending(d), "fixture: the index finished")
+		before = hl_rows_unknown
+		fr = fs_frame(&h, d, W, H, 1)
+		check(bad, &fr, "index built", true, close_at)
+		li_chk(bad, hl_rows_unknown == before, fmt.tprintf("...and no row is unknown now (%d)", hl_rows_unknown - before))
 	}
 
 	// --- `newtpad langfuzztest` -- 10,000 random definitions x 20 lines ----------
