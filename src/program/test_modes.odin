@@ -2884,7 +2884,7 @@ when NEWTPAD_TESTS {
 	// end of a real frame does.
 	@(private = "file")
 	md_sel_frame :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px, split: f32) -> (editor_gets_press: bool) {
-		frame_md_sel_settle(win, doc)
+		frame_sel_settle(win, doc)
 		if doc.kind == .Text && win.mouse_y >= i32(CHROME_TOP) {
 			ed_right := doc_editor_right(doc, f32(win.width), split)
 			// The latch built the way the loop builds it (no other drag is live).
@@ -2995,7 +2995,9 @@ when NEWTPAD_TESTS {
 		//    before the latch is read into Drag_Latches.
 		fmt.println("-- main.odin settles the latch before the content gate --")
 		src_main := #load("main.odin", string)
-		call := "frame_md_sel_settle(window, doc)"
+		// Generalised to frame_sel_settle when the filter view's latch arrived:
+		// one settle for both selection drags, not a copy per latch.
+		call := "frame_sel_settle(window, doc)"
 		n := strings.count(src_main, call)
 		i_settle := strings.index(src_main, call)
 		i_gate := strings.index(src_main, "if doc.kind == .Text && window.mouse_y >= i32(CHROME_TOP) {")
@@ -3327,13 +3329,14 @@ when NEWTPAD_TESTS {
 			for y in ([]f32{row_rect_y(fr.px, tr.row), row_rect_y(fr.px, tr.row) + fr.lh - 1}) {
 				p := doc_pos_at(doc, &h.text, i32(x), i32(y), fr.px, fr.char_w, fr.drawn)
 				ls, lok := doc_filter_line_at(doc, &h.text, y, fr.px, fr.drawn)
-				if fs_line_start(fx.content, p) != tr.start || !lok || ls != tr.start {
+				tg := filter_target_at(doc, &h.text, x, y, fr.px, fr.char_w, fr.drawn)
+				if fs_line_start(fx.content, p) != tr.start || !lok || ls != tr.start || !tg.ok || tg.row.line_start != tr.start || tg.off != p || tg.row.line_no != tr.line_no {
 					if hit_ok {why = fmt.tprintf(" (row %d y %.0f: pos %d -> line %d, line_at %d/%v, drawn %d)", tr.row, y, p, fs_line_start(fx.content, p), ls, lok, tr.start)}
 					hit_ok = false
 				}
 			}
 		}
-		li_chk(bad, hit_ok, fmt.tprintf("%s: at every drawn row's top and bottom pixel, doc_pos_at and doc_filter_line_at name the row the draw drew%s", label, why))
+		li_chk(bad, hit_ok, fmt.tprintf("%s: at every drawn row's top and bottom pixel, doc_pos_at, doc_filter_line_at and filter_target_at name the row the draw drew%s", label, why))
 		if len(fr.trace.rows) > 0 {
 			last := fr.trace.rows[len(fr.trace.rows) - 1]
 			below := row_rect_y(fr.px, last.row + 1)
@@ -3342,7 +3345,8 @@ when NEWTPAD_TESTS {
 			li_chk(bad, !lok && fs_line_start(fx.content, p) == last.start, fmt.tprintf("%s: 1px below the last drawn row, the row-only hit-test refuses and doc_pos_at clamps to the last row (line_at %v, pos line %d, want %d)", label, lok, fs_line_start(fx.content, p), last.start))
 		}
 		_, bok := doc_filter_line_at(doc, &h.text, row_rect_y(fr.px, 0) - 1, fr.px, fr.drawn)
-		li_chk(bad, !bok, fmt.tprintf("%s: the banner's bottom pixel is refused, not clamped to row 0", label))
+		btg := filter_target_at(doc, &h.text, col_x(fr.char_w, 2), row_rect_y(fr.px, 0) - 1, fr.px, fr.char_w, fr.drawn)
+		li_chk(bad, !bok && !btg.ok, fmt.tprintf("%s: the banner's bottom pixel is refused, not clamped to row 0 (line_at %v, target %v)", label, bok, btg.ok))
 	}
 
 	// The F2 seam: the caret the draw drew, the selection the rects cover, and
@@ -3414,6 +3418,212 @@ when NEWTPAD_TESTS {
 		doc.filter_gen -= 1
 		doc.anchor, doc.cursor = 0, 0
 		filter_sel_clear(doc)
+	}
+
+	// --- `newtpad filterseldragtest` -- the filter selection, frame after frame ---
+	//
+	// Spec §9. One frame of the loop's filter-press handling, in the loop's
+	// order: frame_sel_settle unconditionally; under the content gate,
+	// frame_press_route with the latches built the way the loop builds them and
+	// frame_preview_select; then (outside the gate, as in main.odin)
+	// filter_press_route and frame_filter_select, a jump running .Filter_Jump's
+	// body; then the stray-press consume. Each frame starts from the previous
+	// frame's swallow, and the pointer moves only while the button is held.
+	//
+	// Returns whether the editor's branches would still see the event: a fresh
+	// press, or a held single-click button with no selection latch -- the
+	// editor's drag branch condition.
+	@(private = "file")
+	fsd_frame :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, px, cw, split: f32, drawn: int) -> (editor_gets: bool, jumped: bool) {
+		frame_sel_settle(win, doc)
+		ed_right := doc_editor_right(doc, f32(win.width), split)
+		if doc.kind == .Text && win.mouse_y >= i32(CHROME_TOP) {
+			route := frame_press_route(win, doc, ed_right, Drag_Latches{md_sel = doc.md_sel_drag, filter_sel = doc.fsel.drag})
+			frame_preview_select(&h.gfx, &h.text, win, doc, px, split, route)
+		}
+		if filter_list_owns(doc) {
+			fact := filter_press_route(true, f32(win.mouse_x) < ed_right, f32(win.mouse_y), row_rect_y(px, 0), win.mouse_pressed, win.mouse_down, win.mouse_shift, false, win.mouse_count, doc.fsel.drag)
+			if frame_filter_select(&h.text, win, doc, px, cw, drawn, fact) {jumped = filter_jump(doc)}
+		}
+		if win.mouse_pressed && doc_filtering(doc) {
+			win.mouse_pressed = false
+			win.mouse_down = false
+		}
+		editor_gets = win.mouse_pressed || (win.mouse_down && win.mouse_count == 1 && !doc.md_sel_drag && !doc.fsel.drag)
+		win.mouse_pressed = false
+		return
+	}
+
+	// main.odin with every `//` comment removed, so a guard cannot be satisfied
+	// by a comment that mentions the call.
+	@(private = "file")
+	fsd_strip_comments :: proc(src: string) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		rest := src
+		for line in strings.split_lines_iterator(&rest) {
+			l := line
+			if i := strings.index(l, "//"); i >= 0 {l = l[:i]}
+			strings.write_string(&sb, l)
+			strings.write_byte(&sb, '\n')
+		}
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	filter_sel_drag_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		W, H := f32(1280), f32(900)
+		if !headless_gpu_init(&h, i32(W), i32(H), "filterseldragtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("filterseldragtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		SPLIT :: f32(0.5)
+
+		a: App
+		defer app_destroy(&a)
+		a.settings = settings_default()
+		mk :: proc(a: ^App, s, name: string) -> ^Document {
+			c := make([]u8, len(s))
+			copy(c, transmute([]u8)s)
+			d := new(Document)
+			d^ = doc_from_content(c, name, .UTF8)
+			d.modified = false
+			app_activate(a, app_add(a, d))
+			for !doc_index_done(d) {time.sleep(time.Millisecond)}
+			return d
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 120 {
+			if i % 2 == 1 {fmt.sbprintf(&sb, "row %d has the NEEDLE in it\n", i)} else {fmt.sbprintf(&sb, "row %d is filler\n", i)}
+		}
+		src := strings.to_string(sb)
+		other := mk(&a, "plain text\n", "other.txt")
+		doc := mk(&a, src, "drag.md")
+		find_open(doc, false)
+		for r in "NEEDLE" {find_input_rune(doc, r)}
+		find_wait(doc)
+		find_set_filter(doc, true)
+		defer {
+			find_set_filter(doc, false)
+			doc_update_gutter(doc, plat.text_char_width(&h.text, 16, .Doc))
+			doc_update_top_inset(nil)
+			H_SCROLL = 0
+		}
+		li_chk(&bad, filter_list_owns(doc) && filter_row_count(doc) == 60, fmt.tprintf("fixture: the list owns the view, 60 rows (%d)", filter_row_count(doc)))
+
+		win: plat.Window
+		win.dpi = 96
+		win.width, win.height = i32(W), i32(H)
+		press :: proc(w: ^plat.Window, p: [2]f32, clicks := 1) {
+			w.mouse_pressed, w.mouse_down, w.mouse_count = true, true, clicks
+			w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)
+		}
+		move :: proc(w: ^plat.Window, p: [2]f32) {
+			if w.mouse_down {w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)} // WM_MOUSEMOVE's rule
+		}
+		row_start :: proc(doc: ^Document, ri: int) -> int {r, _ := filter_row_at(doc, ri);return r.line_start}
+
+		for mode in ([]Md_Mode{.Off, .Split}) {
+			fmt.printfln("-- a drag across rows, md_mode %v --", mode)
+			doc.md_mode = mode
+			doc.filter_top = 0
+			filter_sel_clear(doc)
+			md_sel_clear(doc)
+			doc.cursor, doc.anchor = 0, 0
+			ew := doc_editor_right(doc, W, SPLIT)
+			fr := fs_frame(&h, doc, ew, H, 1)
+			pt :: proc(fr: Fs_Frame, row, col: int) -> [2]f32 {return {col_x(fr.char_w, col) + 1, row_rect_y(fr.px, row) + fr.lh * 0.5}}
+			step :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, fr: Fs_Frame) -> bool {
+				e, _ := fsd_frame(h, win, doc, fr.px, fr.char_w, SPLIT, fr.drawn)
+				return e
+			}
+			editor := false
+			press(&win, pt(fr, 1, 2));editor |= step(&h, &win, doc, fr)
+			li_chk(&bad, doc.fsel.drag && filter_sel_live(doc) && doc.fsel.caret == row_start(doc, 1) + 2 && doc.fsel.focus, fmt.tprintf("the press places the filter caret on row 1 col 2 and latches the drag (caret %d, want %d, drag %v)", doc.fsel.caret, row_start(doc, 1) + 2, doc.fsel.drag))
+			move(&win, pt(fr, 2, 4));editor |= step(&h, &win, doc, fr)
+			if mode == .Split {
+				// Across the divider, over the preview half: `ro` is true there,
+				// and only the filter_sel latch keeps it from zeroing the button.
+				move(&win, {ew + 60, row_rect_y(fr.px, 3) + fr.lh * 0.5});editor |= step(&h, &win, doc, fr)
+				li_chk(&bad, win.mouse_down && doc.fsel.drag, fmt.tprintf("Split: the drag survives the frame it crosses the divider (down %v, latch %v)", win.mouse_down, doc.fsel.drag))
+			}
+			move(&win, pt(fr, 4, 5));editor |= step(&h, &win, doc, fr)
+			win.mouse_down = false;editor |= step(&h, &win, doc, fr)
+			lo, hi, ok := filter_sel_range(doc)
+			li_chk(&bad, ok && lo == row_start(doc, 1) + 2 && hi == row_start(doc, 4) + 5, fmt.tprintf("press, move over frames, release: [%d, %d) (want [%d, %d))", lo, hi, row_start(doc, 1) + 2, row_start(doc, 4) + 5))
+			li_chk(&bad, !editor && doc.cursor == 0 && doc.anchor == 0, fmt.tprintf("the editor branch never received the press or the drag (editor %v, doc caret %d)", editor, doc.cursor))
+			li_chk(&bad, !doc.fsel.drag, "the release ends the latch")
+		}
+		doc.md_mode = .Off
+		ew := doc_editor_right(doc, W, SPLIT)
+		fr := fs_frame(&h, doc, ew, H, 1)
+		pt2 :: proc(fr: Fs_Frame, row, col: int) -> [2]f32 {return {col_x(fr.char_w, col) + 1, row_rect_y(fr.px, row) + fr.lh * 0.5}}
+		step2 :: proc(h: ^Headless_Gpu, win: ^plat.Window, doc: ^Document, fr: Fs_Frame) -> (bool, bool) {
+			return fsd_frame(h, win, doc, fr.px, fr.char_w, SPLIT, fr.drawn)
+		}
+
+		fmt.println("-- a drag released ABOVE the content area --")
+		filter_sel_clear(doc)
+		press(&win, pt2(fr, 3, 1));_, _ = step2(&h, &win, doc, fr)
+		move(&win, pt2(fr, 5, 1));_, _ = step2(&h, &win, doc, fr)
+		move(&win, {pt2(fr, 5, 1).x, CHROME_TOP - 6});_, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, win.mouse_y < i32(CHROME_TOP) && doc.fsel.drag, "precondition: the pointer left the content upward, still held")
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, !doc.fsel.drag, "the release above the content area ends the latch")
+		doc.filter_top = 0
+		press(&win, pt2(fr, 2, 0))
+		e, _ := step2(&h, &win, doc, fr)
+		li_chk(&bad, !e && doc.fsel.caret == row_start(doc, 2) && doc.fsel.anchor == row_start(doc, 2), fmt.tprintf("...and the next press places afresh, the editor untouched (caret %d anchor %d, want %d)", doc.fsel.caret, doc.fsel.anchor, row_start(doc, 2)))
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+
+		fmt.println("-- a tab switch in the middle of a filter drag --")
+		press(&win, pt2(fr, 1, 0));_, _ = step2(&h, &win, doc, fr)
+		move(&win, pt2(fr, 3, 0));_, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, doc.fsel.drag, "precondition: a filter drag is under way")
+		for d, s in a.docs {if d == other {app_activate(&a, s)}} // Ctrl+Tab, button still held
+		li_chk(&bad, !doc.fsel.drag, "a tab that is not in front holds no filter drag latch")
+		_, _ = step2(&h, &win, other, fr)
+		win.mouse_down = false;_, _ = step2(&h, &win, other, fr)
+		for d, s in a.docs {if d == doc {app_activate(&a, s)}}
+		press(&win, pt2(fr, 4, 2))
+		e, _ = step2(&h, &win, doc, fr)
+		li_chk(&bad, !e && doc.fsel.caret == row_start(doc, 4) + 2 && doc.fsel.anchor == doc.fsel.caret, fmt.tprintf("...and back, the next press places afresh (caret %d, want %d)", doc.fsel.caret, row_start(doc, 4) + 2))
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+
+		fmt.println("-- a double click jumps --")
+		doc.cursor, doc.anchor = 0, 0
+		press(&win, pt2(fr, 6, 3));_, _ = step2(&h, &win, doc, fr)
+		win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
+		press(&win, pt2(fr, 6, 3), 2)
+		_, jumped := step2(&h, &win, doc, fr)
+		li_chk(&bad, jumped && !doc.filter && doc.cursor == row_start(doc, 6) + 3 && doc.cursor == doc.fsel.caret && doc.anchor == doc.cursor, fmt.tprintf("the second press jumps: filter off %v, cursor %d == fsel.caret %d (want %d)", !doc.filter, doc.cursor, doc.fsel.caret, row_start(doc, 6) + 3))
+		li_chk(&bad, !win.mouse_down, "...and drops the held button, so no drag follows into the full document")
+		win.mouse_down = false
+
+		fmt.println("-- main.odin wires it the way this test drives it --")
+		src_main := fsd_strip_comments(#load("main.odin", string))
+		call := "frame_sel_settle(window, doc)"
+		i_settle := strings.index(src_main, call)
+		i_gate := strings.index(src_main, "if doc.kind == .Text && window.mouse_y >= i32(CHROME_TOP) {")
+		i_drags := strings.index(src_main, "drags := Drag_Latches{")
+		li_chk(&bad, strings.count(src_main, call) == 1 && i_settle >= 0 && i_gate > i_settle && i_drags > i_settle, fmt.tprintf("%s exactly once, ahead of the content gate and Drag_Latches (n %d)", call, strings.count(src_main, call)))
+		lit := ""
+		if i_drags >= 0 {
+			rest := src_main[i_drags:]
+			lit = rest[:strings.index(rest, "\n")]
+		}
+		li_chk(&bad, strings.contains(lit, "doc.fsel.drag"), fmt.tprintf("the loop's Drag_Latches literal carries doc.fsel.drag (%q)", lit))
+		li_chk(&bad, strings.count(src_main, "doc = frame_command(.Filter_Jump") == 1, "the double click dispatches as doc = frame_command(.Filter_Jump, ...)")
+		li_chk(&bad, !strings.contains(src_main, "find_filter_click"), "find_filter_click is gone from main.odin")
+		li_chk(&bad, strings.count(src_main, "filter_press_route(") == 1 && strings.count(src_main, "frame_filter_select(") == 1, "the loop routes the filter press through filter_press_route and frame_filter_select, once each")
+		li_chk(&bad, strings.contains(src_main, "!doc.md_sel_drag && !doc.fsel.drag {"), "the editor's drag branch excludes the filter latch")
+		li_chk(&bad, strings.contains(#load("app.odin", string), "prev.fsel.drag"), "app_activate drops the filter latch on the tab it leaves")
+		mode_done("filterseldragtest", bad)
 	}
 
 	@(private = "file")
@@ -13661,17 +13871,31 @@ when NEWTPAD_TESTS {
 			return mode_done("regextest", bad)
 		}
 
-		// Clicking a row in the filter view jumps to that line in the unfiltered
-		// document (HANDOFF §6h item 2). Its own proc, with its own Document and
-		// its own plat.Text: test_mode_dispatch is one enormous procedure and
-		// another few hundred bytes of frame inside findtest's case is how it
-		// blows the stack.
+		// The filter view's press, through the loop's own route and action: a
+		// SINGLE press places the filter caret, a DOUBLE press jumps to the line
+		// in the full document (filter-selection spec §8, owner decisions
+		// 2026-12-09). Rewritten from the single-click-jumps assertions (HANDOFF
+		// §6h item 2) as a BEHAVIOUR CHANGE Wyatt chose, not a test fix: the old
+		// "a single press jumps" and "a press past the last row does nothing"
+		// would both be wrong now. Its own proc, with its own Document and its own
+		// plat.Text: test_mode_dispatch is one enormous procedure.
 		//
-		// The seam under test is drawn-row vs clicked-row. find_filter_click is
-		// the whole action -- hit-test, caret, leave filter mode -- so this is
-		// what main.odin calls, not a re-implementation of it beside the real one.
+		// The seam under test is drawn-row vs clicked-row. filter_press_route and
+		// frame_filter_select are exactly what main.odin calls, and a jump runs
+		// filter_jump, .Filter_Jump's whole body.
+		fc_press :: proc(doc: ^Document, t: ^plat.Text, x, y, px, cw: f32, rows, clicks: int, shift := false) -> (jumped: bool) {
+			win: plat.Window
+			win.dpi = 96
+			win.mouse_pressed, win.mouse_down, win.mouse_count, win.mouse_shift = true, true, clicks, shift
+			win.mouse_x, win.mouse_y = i32(x), i32(y)
+			act := filter_press_route(filter_list_owns(doc), true, y, row_rect_y(px, 0), true, true, shift, false, clicks, doc.fsel.drag)
+			if frame_filter_select(t, &win, doc, px, cw, rows, act) {jumped = filter_jump(doc)}
+			doc.fsel.drag, doc.fsel.dragging = false, false // the button comes up
+			return
+		}
+
 		findtest_filter_click :: proc() -> (bad: int) {
-			fmt.println("--- filter click-to-jump ---")
+			fmt.println("--- filter click: single places, double jumps ---")
 			fc_chk :: proc(bad: ^int, ok: bool, msg: string) {
 				fmt.printfln("  %-5s %s", "ok" if ok else "FAIL", msg)
 				if !ok {bad^ += 1}
@@ -13714,7 +13938,7 @@ when NEWTPAD_TESTS {
 			px := f32(16)
 			ROWS :: 10 // deliberately more rows than matches
 			row_y :: proc(px: f32, r: int) -> f32 {return row_rect_y(px, r) + line_height(px) * 0.5}
-			text_x := col_x(cw, 3) // well inside the text column
+			text_x := col_x(cw, 3) // well inside the text column: byte 3 of the row
 			gutter_x := GUTTER.x + GUTTER.w * 0.5 // inside the line-number gutter
 
 			fc_chk(
@@ -13725,58 +13949,63 @@ when NEWTPAD_TESTS {
 			fc_chk(&bad, GUTTER.w > 0, fmt.tprintf("the filter view really has a gutter to click in: %.0f px", GUTTER.w))
 			fc_chk(&bad, gutter_x < col_x(cw, 0), fmt.tprintf("...and the gutter x is left of column 0: %.0f < %.0f", gutter_x, col_x(cw, 0)))
 
-			// Each drawn row maps to its own line, and the whole action lands the
-			// caret on that line's START. Row 1 is the one an off-by-one gets
-			// wrong in a direction row 0 cannot show.
-			//
-			// Both x positions on every row: the gutter and the text column must
-			// give the same line, which is what fails if the x ever re-enters
-			// this path as a column.
+			// Each drawn row maps to its own line. Row 1 is the one an off-by-one
+			// gets wrong in a direction row 0 cannot show.
 			for want, r in ([]int{starts[1], starts[3]}) {
-				for x, xi in ([]f32{text_x, gutter_x}) {
-					place := "text" if xi == 0 else "gutter" // `where` is a keyword
-					find_set_filter(&doc, true)
-					doc.cursor, doc.anchor = 0, 0
-					j := find_filter_click(&doc, &t, x, row_y(px, r), px, ROWS)
-					find_merge(&doc) // main.odin runs one later in the SAME frame
-					fc_chk(
-						&bad,
-						j && doc.cursor == want && doc.anchor == want && !doc.filter,
-						fmt.tprintf("press in the %-6s of row %d -> cursor %d (want %d), anchor==cursor=%v, filter off=%v, jumped=%v", place, r, doc.cursor, want, doc.anchor == doc.cursor, !doc.filter, j),
-					)
-				}
+				// A single press in the text: the FILTER caret lands on the byte
+				// under the pointer, the list takes focus, the view stays
+				// filtered, and the hidden document caret does not move.
+				find_set_filter(&doc, true)
+				filter_sel_clear(&doc)
+				doc.cursor, doc.anchor = 0, 0
+				j := fc_press(&doc, &t, text_x, row_y(px, r), px, cw, ROWS, 1)
+				fc_chk(&bad, !j && doc.filter && doc.fsel.caret == want + 3 && doc.fsel.anchor == want + 3 && doc.fsel.focus && doc.cursor == 0 && doc.anchor == 0,
+					fmt.tprintf("single press, text of row %d -> filter caret %d (want %d), focus %v, still filtered %v, doc caret %d (want 0)", r, doc.fsel.caret, want + 3, doc.fsel.focus, doc.filter, doc.cursor))
+				// A single press in the gutter: the same row, column 0.
+				filter_sel_clear(&doc)
+				j = fc_press(&doc, &t, gutter_x, row_y(px, r), px, cw, ROWS, 1)
+				fc_chk(&bad, !j && doc.filter && doc.fsel.caret == want, fmt.tprintf("single press, gutter of row %d -> filter caret %d (want the line start %d)", r, doc.fsel.caret, want))
+				// The double press: the second press of the cluster jumps, and
+				// the document caret lands on the very byte (the column is kept).
+				filter_sel_clear(&doc)
+				_ = fc_press(&doc, &t, text_x, row_y(px, r), px, cw, ROWS, 1)
+				j = fc_press(&doc, &t, text_x, row_y(px, r), px, cw, ROWS, 2)
+				find_merge(&doc) // main.odin runs one later in the SAME frame
+				fc_chk(&bad, j && doc.cursor == want + 3 && doc.anchor == want + 3 && !doc.filter,
+					fmt.tprintf("double press, row %d -> jumped %v, cursor %d (want %d), anchor==cursor=%v, filter off=%v", r, j, doc.cursor, want + 3, doc.anchor == doc.cursor, !doc.filter))
 			}
 
-			// A press past the last matching row is a no-op: no jump, still
-			// filtered, caret untouched.
+			// A press past the last matching row clamps to the last row, the
+			// editor's convention for a click on empty space (spec §3) -- it used
+			// to mean "none of these". Still no jump, still filtered, caret hidden.
 			find_set_filter(&doc, true)
+			filter_sel_clear(&doc)
 			doc.cursor, doc.anchor = 0, 0
-			jumped := find_filter_click(&doc, &t, text_x, row_y(px, 3), px, ROWS)
-			fc_chk(&bad, !jumped && doc.filter && doc.cursor == 0, fmt.tprintf("a press past the last row does nothing: jumped=%v filter=%v cursor=%d", jumped, doc.filter, doc.cursor))
+			jumped := fc_press(&doc, &t, text_x, row_y(px, 3), px, cw, ROWS, 1)
+			fc_chk(&bad, !jumped && doc.filter && doc.cursor == 0 && doc.fsel.caret == starts[3] + 3, fmt.tprintf("a press past the last row places on the last row: jumped=%v filter=%v caret %d (want %d) doc cursor=%d", jumped, doc.filter, doc.fsel.caret, starts[3] + 3, doc.cursor))
 
 			// Scrolled: the hit-test must read filter_top, not assume 0.
 			find_set_filter(&doc, true)
 			doc.filter_top = 1
+			filter_sel_clear(&doc)
 			doc.cursor, doc.anchor = 0, 0
-			jumped = find_filter_click(&doc, &t, text_x, row_y(px, 0), px, ROWS)
-			fc_chk(
-				&bad,
-				jumped && doc.cursor == starts[3],
-				fmt.tprintf("scrolled by one, row 0 jumps to %d (want %d)", doc.cursor, starts[3]),
-			)
+			_ = fc_press(&doc, &t, text_x, row_y(px, 0), px, cw, ROWS, 1)
+			jumped = fc_press(&doc, &t, text_x, row_y(px, 0), px, cw, ROWS, 2)
+			fc_chk(&bad, jumped && doc.cursor == starts[3] + 3, fmt.tprintf("scrolled by one, a double press on row 0 jumps to %d (want %d)", doc.cursor, starts[3] + 3))
 
 			// A press on the banner strip above the first row is not a press on
-			// row 0.
+			// row 0: neither the row hit-test nor the press route takes it.
 			find_set_filter(&doc, true)
 			_, hit := doc_filter_line_at(&doc, &t, row_rect_y(px, 0) - 1, px, ROWS)
-			fc_chk(&bad, !hit, "a press above the first row is refused, not clamped to it")
+			act := filter_press_route(true, true, row_rect_y(px, 0) - 1, row_rect_y(px, 0), true, true, false, false, 1, false)
+			fc_chk(&bad, !hit && act == .None, fmt.tprintf("a press above the first row is refused, not clamped to it (line_at %v, route %v)", hit, act))
 
-			fmt.printfln("filter click-to-jump: %d failures", bad)
+			fmt.printfln("filter click: %d failures", bad)
 			return
 		}
 
 		// The same click, one level up: its post-condition has to survive the REST
-		// OF THE FRAME, not just the return from find_filter_click.
+		// OF THE FRAME, not just the return from the jump (formerly find_filter_click).
 		//
 		// main.odin runs the click at the top of the frame and find_merge near the
 		// bottom of it. With the filter armed BEFORE the query was typed (Ctrl+L,
@@ -13827,9 +14056,13 @@ when NEWTPAD_TESTS {
 			cf_chk(&bad, len(doc.filter_lines) >= 2 && doc.filter_lines[0] == rows_at[0], fmt.tprintf("the first frame has rows to click: %d, first at %d (want %d)", len(doc.filter_lines), doc.filter_lines[0] if len(doc.filter_lines) > 0 else -1, rows_at[0]))
 			cf_chk(&bad, filter_searching(&doc), "...and the search is still running, as it is in life")
 
-			want := rows_at[1]
-			jumped := find_filter_click(&doc, &t, col_x(cw, 3), row_rect_y(px, 1) + line_height(px) * 0.5, px, ROWS)
-			cf_chk(&bad, jumped && doc.cursor == want && doc.anchor == want, fmt.tprintf("the click itself lands the caret on the row's line start: cursor %d anchor %d (want %d)", doc.cursor, doc.anchor, want))
+			// The jump is now a DOUBLE press, landing on the byte under it (column
+			// 3 of the row), not the line start -- see findtest_filter_click.
+			want := rows_at[1] + 3
+			cy := row_rect_y(px, 1) + line_height(px) * 0.5
+			_ = fc_press(&doc, &t, col_x(cw, 3), cy, px, cw, ROWS, 1)
+			jumped := fc_press(&doc, &t, col_x(cw, 3), cy, px, cw, ROWS, 2)
+			cf_chk(&bad, jumped && doc.cursor == want && doc.anchor == want, fmt.tprintf("the double click itself lands the caret on the pressed byte: cursor %d anchor %d (want %d)", doc.cursor, doc.anchor, want))
 
 			// Everything the rest of the frame does, and every frame after it.
 			find_wait(&doc)
@@ -33200,8 +33433,9 @@ when NEWTPAD_TESTS {
 					{col_resize = true},
 					{menu_scroll = true},
 					{md_sel = true},
+					{filter_sel = true},
 				}
-				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll", "md_sel"}
+				names := []string{"vscroll", "hscroll", "preview", "divider", "col_resize", "menu_scroll", "md_sel", "filter_sel"}
 				// The list above is written by hand, so a latch added to the
 				// struct and not to it would go untested -- which is how `hscroll`
 				// went missing from the predicate itself. Every field is a bool, so
@@ -33220,7 +33454,12 @@ when NEWTPAD_TESTS {
 				// doc.md_sel_drag latched a preview selection from v0.62.0 without
 				// being a field, so the swallow killed every preview drag on frame 2
 				// (audit 2026-12-09, MD-01). `mdseldragtest` drives it across frames.
-				#assert(size_of(Drag_Latches) == 7)
+				//
+				// `filter_sel` is the eighth (filter-selection spec §8): a selection
+				// dragged in the filter view across Split's divider. It was added
+				// here in the same change as the latch, and `filterseldragtest`
+				// drives it across frames.
+				#assert(size_of(Drag_Latches) == 8)
 				for d, i in all {
 					// Grid: every latch must veto the swallow.
 					if ro_surface_swallows(true, .Off, false, d) {
@@ -45267,6 +45506,13 @@ when NEWTPAD_TESTS {
 			return true
 		}
 
+		// `newtpad filterseldragtest` -- one-argument, sweepable. The filter
+		// selection's press/drag/release across frames, and its latch.
+		if os.args[1] == "filterseldragtest" {
+			filter_sel_drag_test_run()
+			return true
+		}
+
 		// `newtpad gutterdrawtest` -- one-argument, sweepable. The line-number
 		// gutter rendered offscreen and compared, pixel for pixel, against
 		// brute-force line numbers (audit 2026-12-09, 07-01/02/03).
@@ -45586,6 +45832,41 @@ when NEWTPAD_TESTS {
 				fmt.println("-- the grid is read-only too, but has no preview --")
 				r = press(.Off, 300, 200, table = true)
 				pr_chk(&bad, r.ro && r.action == .None, "a table grid swallows its press and starts no selection")
+
+				// filter_press_route's whole truth table (filter-selection spec §8).
+				fmt.println("-- the filter view's press --")
+				RT :: f32(120) // the first filter row's top
+				fp :: proc(owns := true, in_ed := true, my := f32(300), pressed := true, down := true, shift := false, ctrl := false, clicks := 1, sel_drag := false) -> Filter_Press {
+					return filter_press_route(owns, in_ed, my, RT, pressed, down, shift, ctrl, clicks, sel_drag)
+				}
+				Fp_Row :: struct {
+					got, want: Filter_Press,
+					what:      string,
+				}
+				rows := []Fp_Row {
+					{fp(), .Place, "a single press places the filter caret"},
+					{fp(clicks = 2), .Jump, "a double press jumps to the line"},
+					{fp(clicks = 3), .Place, "a triple press places (no line select in the filter view)"},
+					{fp(shift = true), .Extend, "Shift+press extends"},
+					{fp(shift = true, clicks = 2), .Jump, "Shift+double press still jumps"},
+					{fp(ctrl = true), .Place, "Ctrl+press places (filter-row links are not wired yet)"},
+					{fp(owns = false), .None, "a list that does not own the view takes nothing"},
+					{fp(owns = false, pressed = false, sel_drag = true), .None, "...not even a live drag"},
+					{fp(in_ed = false), .None, "a press in Split's preview half is not the list's"},
+					{fp(my = RT - 1), .None, "a press above the first row (the banner) is not the list's"},
+					{fp(my = RT), .Place, "...the first row's top pixel is"},
+					{fp(pressed = false, sel_drag = true), .Drag, "a held drag extends with no fresh press"},
+					{fp(pressed = false, sel_drag = true, in_ed = false), .Drag, "...across Split's divider too"},
+					{fp(pressed = false, sel_drag = true, my = 10), .Drag, "...and above the rows (it auto-scrolls)"},
+					{fp(pressed = false, down = false, sel_drag = true), .None, "...but not once the button is up"},
+					{fp(pressed = false, sel_drag = false), .None, "a held button with no drag latched is nothing"},
+				}
+				for fr in rows {
+					pr_chk(&bad, fr.got == fr.want, fmt.tprintf("filter: %s (%v)", fr.what, fr.got))
+				}
+				// The filter latch stands the read-only surface down like the others.
+				r = press(.Split, ED + 40, 200, pressed = false, d = Drag_Latches{filter_sel = true})
+				pr_chk(&bad, !r.ro, "while a filter selection is dragging, Split's preview half stands down")
 				return bad
 			}
 			fmt.println("pressroutetest:")

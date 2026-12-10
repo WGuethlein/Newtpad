@@ -210,6 +210,11 @@ Command_Id :: enum u8 {
 	Find_Replace_All,
 	Find_Filter_Page_Up,
 	Find_Filter_Page_Down,
+	// The filter view's own verbs (filter-selection spec §5, §8). Targetless
+	// outside a live filter list, so none of them is offered in the palette.
+	// Filter_Jump: leave the filter for the full document at the filter caret --
+	// Enter with list focus and a double-click both dispatch it.
+	Filter_Jump,
 }
 
 // Palette metadata for a command. (Behavior is in command_dispatch; key chords
@@ -381,6 +386,7 @@ command_table := [Command_Id]Command {
 	.Find_Replace_All         = {"Replace All", "Search"},
 	.Find_Filter_Page_Up      = {"Find: Filter Page Up", "Search"},
 	.Find_Filter_Page_Down    = {"Find: Filter Page Down", "Search"},
+	.Filter_Jump              = {"Filter: Go to Line", "Search"},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -2566,6 +2572,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if doc.filter {doc.filter_top = max(0, doc.filter_top - (rows - 1))}
 	case .Find_Filter_Page_Down:
 		if doc.filter {doc.filter_top = min(doc_filter_max_top(doc, rows), doc.filter_top + (rows - 1))}
+	case .Filter_Jump:
+		_ = filter_jump(doc)
 
 	case .None:
 	// unbound: ignore

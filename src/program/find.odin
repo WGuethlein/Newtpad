@@ -2261,7 +2261,7 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 // Turn the filter view on or off.
 //
 // One path, so "leaving filter mode" means exactly one thing wherever it is
-// reached from -- the Ctrl+L command and find_filter_click below. A second
+// reached from -- the Ctrl+L command and filter_jump below. A second
 // teardown beside this one is how the two drift apart on what has to be reset.
 //
 // The block_clear is the half that is easy to leave out. A rectangle made before
@@ -2282,7 +2282,7 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 // that STARTED filtered (Ctrl+L, then type) has never fired it -- and the first
 // merge after doc.filter goes false fires it, replacing the caret with a
 // selection of a match somewhere else. main.odin runs that merge later in the
-// very frame the click ran in, so find_filter_click's post-condition did not
+// very frame the click ran in, so the jump's post-condition did not
 // survive its own frame: click a filtered row while the search is still
 // publishing, type one character, and it overwrites the matched word.
 // Leaving filter view is itself a caret placement -- by the click, or by the
@@ -2306,28 +2306,25 @@ find_set_filter :: proc(doc: ^Document, on: bool) {
 	}
 }
 
-// A press in the filter view jumps to the line it landed on, in the unfiltered
-// document (HANDOFF 6h item 2). Reports whether it did: false means the press
-// fell on the empty area past the last matching row, where there is no line to
-// jump to and the caller must not fall through to placing a caret in a view it
-// is about to leave.
+// .Filter_Jump's body: leave the filter view for the full document, with the
+// document caret on the filter caret's byte -- the same byte, so the column is
+// kept, not just the line (filter-selection spec §5). Enter with list focus and
+// a double-click both arrive here through command_dispatch.
 //
-// `mx` is taken and deliberately unused. A filter row is chosen by its ROW
-// alone, so a press in the line-number gutter selects the same line as a press
-// in the text -- which is the assertion (findtest) that goes red the moment
-// anyone reintroduces an x -> column step here, e.g. by reaching for doc_pos_at,
-// whose answer is an offset INTO the row rather than the line start this jumps
-// to. Taking the parameter is what lets the test press at both x positions and
-// demand the same answer.
-find_filter_click :: proc(doc: ^Document, t: ^plat.Text, mx, my, px: f32, rows: int) -> bool {
-	ls, hit := doc_filter_line_at(doc, t, my, px, rows)
-	if !hit {return false}
-	doc.cursor, doc.anchor = ls, ls
-	// Leaves filter mode through the one path (which also drops a live
-	// rectangle). The caret is brought on screen by the main loop's existing
-	// doc_ensure_cursor_visible, which fires because the cursor moved on this
-	// tab this frame and doc.filter is now false.
+// This REPLACES the single-click jump (HANDOFF 6h item 2, find_filter_click):
+// a single press now places the filter caret, and it is the double press that
+// jumps -- a behaviour change Wyatt chose (owner decisions, 2026-12-09), not a
+// fix. The find bar stays open. The main loop's ensure-visible brings the line
+// on screen: it fires on the caret moving OR on fsel.reveal, which is set here
+// because a jump to the byte the hidden caret already sat on moves nothing.
+filter_jump :: proc(doc: ^Document) -> bool {
+	if !filter_sel_live(doc) {return false}
+	at := doc.fsel.caret
+	doc.cursor, doc.anchor = at, at
+	// Through the one path out of the filter (it also drops a live rectangle
+	// and the list's focus and drag).
 	find_set_filter(doc, false)
+	doc.fsel.reveal = true
 	return true
 }
 

@@ -122,7 +122,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Insert_Newline, .Insert_Tab, .Clear_Selection,
 	     .Palette_Open, .Palette_Close, .Palette_Confirm, .Palette_Next, .Palette_Prev, .Palette_Backspace,
 	     .Find_Close, .Find_Backspace, .Find_Paste, .Find_Confirm, .Find_Field_Toggle,
-	     .Find_Filter_Page_Up, .Find_Filter_Page_Down,
+	     .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Jump,
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
 	     // Settings navigation likewise. Settings_Open stays — a real destination.

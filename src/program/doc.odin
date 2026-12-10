@@ -1799,6 +1799,55 @@ filter_ensure_caret_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: 
 	}
 }
 
+// What is under a point in the filter view, for a context menu to come (spec §7;
+// exposed now, consumed later). Built from the same producers the draw and the
+// press read -- doc_filter_line_at for the row, doc_pos_at for the byte,
+// links_hit over links_layout for a link -- so a menu can only ever name what
+// was drawn there. ok is false off the rows (banner, past the last row).
+Filter_Target :: struct {
+	ok:             bool,
+	row:            Filter_Row, // kind, line start, real line number
+	off:            int, // doc_pos_at's byte under the pointer
+	in_sel:         bool, // inside the live filter selection
+	sel_lo, sel_hi: int,
+	link:           Link_Hit,
+	has_link:       bool,
+}
+
+filter_target_at :: proc(doc: ^Document, t: ^plat.Text, mx, my, px, char_w: f32, rows: int) -> (tg: Filter_Target) {
+	if !filter_list_owns(doc) {return}
+	ls, ok := doc_filter_line_at(doc, t, my, px, rows)
+	if !ok {return}
+	ri, rok := filter_row_of(doc, ls)
+	if !rok {return}
+	tg.row, _ = filter_row_at(doc, ri)
+	tg.off = doc_pos_at(doc, t, i32(mx), i32(my), px, char_w, rows)
+	filter_target_sel(doc, &tg)
+	tg.link, tg.has_link = links_hit(links_layout(doc, t, rows), px, char_w, mx, my)
+	tg.ok = true
+	return
+}
+
+// The same target at the filter caret (the Menu key / Shift+F10 path).
+filter_target_caret :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int) -> (tg: Filter_Target) {
+	if !filter_sel_live(doc) {return}
+	ri, ok := filter_row_of(doc, doc.fsel.caret)
+	if !ok {return}
+	tg.row, _ = filter_row_at(doc, ri)
+	tg.off = doc.fsel.caret
+	filter_target_sel(doc, &tg)
+	tg.ok = true
+	return
+}
+
+@(private = "file")
+filter_target_sel :: proc(doc: ^Document, tg: ^Filter_Target) {
+	if lo, hi, ok := filter_sel_range(doc); ok && lo < hi {
+		tg.sel_lo, tg.sel_hi = lo, hi
+		tg.in_sel = tg.off >= lo && tg.off < hi
+	}
+}
+
 // Is `off` on a LISTED line? Bounded: an offset further than RENDER_LINE_CAP
 // into its line cannot be placed by any filter gesture, so it answers false.
 filter_off_listed :: proc(doc: ^Document, off: int) -> bool {
