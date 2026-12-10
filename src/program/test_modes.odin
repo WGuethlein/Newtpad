@@ -5583,6 +5583,168 @@ when NEWTPAD_TESTS {
 		mode_done("fieldsourcetest", bad)
 	}
 
+	// --- fieldperftest: what field wrap costs a frame (spec §5.7) -------------------
+
+	@(private = "file")
+	FP_ADVERSARY :: "format = 1\nid = \"fp-adversary\"\nname = \"FP Adversary\"\n[detect]\nsample_line = '^aaaa'\nmin_matches = 3\n[fields]\npattern = '^(%s)'\nnames = [\"x\"]\n"
+
+	@(private = "file")
+	field_perf_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldperftest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldperftest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		if !require_scratch_session("fieldperftest") {os.exit(1)}
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		ldir, _ := langs_dir_ensure()
+		if infos, err := os.read_all_directory_by_path(ldir, context.temp_allocator); err == nil {
+			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
+		}
+		langs_load_all(nil)
+		t := &h.text
+		// The same measured headroom as langperftest's 8 KB-row frames (§6dq).
+		DEBUG_MULT :: 12.0
+		gate := 1000.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+		build := "debug" if ODIN_DEBUG else "-o:speed"
+		LINE :: 8000
+
+		// The cold split of 60 logical lines, each 8 KB, best of 10 (noise only adds).
+		cold60 :: proc(doc: ^Document, starts: []int) -> (best: f64, oks: int) {
+			best = max(f64)
+			for _ in 0 ..< 10 {
+				doc.field_cache = {}
+				oks = 0
+				t0 := time.tick_now()
+				for ls in starts[:60] {if _, ok := field_line_split(doc, ls); ok {oks += 1}}
+				best = min(best, time.duration_microseconds(time.tick_since(t0)))
+			}
+			return
+		}
+		fmt.println("-- 60 cold 8 KB near-miss lines under the shipped definition --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			starts := make([dynamic]int, context.temp_allocator)
+			stamp := "<2026-12-02 10:20:02.574-05:00>,"
+			for _ in 0 ..< 200 {
+				append(&starts, strings.builder_len(sb))
+				strings.write_string(&sb, stamp)
+				for _ in 0 ..< LINE - len(stamp) {strings.write_byte(&sb, '<')}
+				strings.write_byte(&sb, '\n')
+			}
+			doc := fw_open(strings.to_string(sb))
+			defer doc_close(&doc)
+			li_chk(&bad, field_source_name(&doc) == "angle-field-log", fmt.tprintf("fixture: the near-miss lines borrow angle-field-log (%q)", field_source_name(&doc)))
+			best, oks := cold60(&doc, starts[:])
+			li_chk(&bad, oks == 0 && best <= gate, fmt.tprintf("60 cold near-miss splits cost %.0f us, none split (gate %.0f us, %s build)", best, gate, build))
+			// A real frame: one fill per drawn logical line, none on a warm frame.
+			doc.field_cache = {}
+			doc.top = starts[10]
+			f0, b0 := field_split_fills, field_split_bytes
+			fr := fw_frame(&h, &doc, 200)
+			lines := make(map[int]bool, 16, context.temp_allocator)
+			for r in fr.trace.rows {lines[fw_line_start(strings.to_string(sb), r.start)] = true}
+			fills, bytes := field_split_fills - f0, field_split_bytes - b0
+			li_chk(&bad, fills <= len(lines) && fills > 0, fmt.tprintf("a cold frame fills once per drawn logical line (%d fills, %d lines)", fills, len(lines)))
+			li_chk(&bad, bytes <= fills * (FIELD_LINE_CAP + 1) + len(fr.trace.rows), fmt.tprintf("...reading at most FIELD_LINE_CAP+1 bytes a fill (%d bytes, %d fills)", bytes, fills))
+			f1 := field_split_fills
+			_ = fw_frame(&h, &doc, 200)
+			li_chk(&bad, field_split_fills == f1, fmt.tprintf("a warm frame fills nothing: the cache holds (%d fills)", field_split_fills - f1))
+		}
+		fmt.println("-- 60 cold 8 KB lines under an adversarial [fields] (every alternative scans the line) --")
+		{
+			alts := make([dynamic]string, context.temp_allocator)
+			for _ in 0 ..< 16 {append(&alts, "[^z]*q")}
+			src := fmt.tprintf(FP_ADVERSARY, strings.join(alts[:], "|", context.temp_allocator))
+			{
+				pd, perrs, _, pok := base.lang_parse(src, lang_roles())
+				li_chk(&bad, pok, fmt.tprintf("fixture: the adversary parses (%v)", perrs))
+				if pok {base.lang_destroy(&pd)}
+			}
+			up := fmt.tprintf("%s\\fp-adversary.lang", ldir)
+			_ = os.write_entire_file(up, transmute([]u8)src)
+			langs_load_all(nil)
+			defer {os.remove(up);langs_load_all(nil)}
+			sb := strings.builder_make(context.temp_allocator)
+			starts := make([dynamic]int, context.temp_allocator)
+			for _ in 0 ..< 100 {
+				append(&starts, strings.builder_len(sb))
+				for _ in 0 ..< LINE {strings.write_byte(&sb, 'a')}
+				strings.write_byte(&sb, '\n')
+			}
+			doc := fw_open(strings.to_string(sb))
+			defer doc_close(&doc)
+			k := doc.field_src.slot if field_source_name(&doc) == "fp-adversary" else -1
+			li_chk(&bad, k >= 0, fmt.tprintf("fixture: the adversary claims the file (%q)", field_source_name(&doc)))
+			if k >= 0 {
+				hits := g_langs[k].def.budget_hits
+				best, oks := cold60(&doc, starts[:])
+				li_chk(&bad, best <= gate && oks == 0, fmt.tprintf("60 cold adversarial splits cost %.0f us: the step budget stops each (gate %.0f us, %s build)", best, gate, build))
+				li_chk(&bad, g_langs[k].def.budget_hits > hits && g_langs[k].def.hot_rule == base.LANG_HOT_FIELDS, "...counted on the definition, naming [fields] for the notice")
+			}
+		}
+		fmt.println("-- a 100 MB single line: open, field wrap, Ctrl+End, Ctrl+Home, 50 wheel frames --")
+		{
+			MB :: 100
+			n := MB * 1024 * 1024 / len(FW_UNIT)
+			c := make([]u8, n * len(FW_UNIT))
+			for i in 0 ..< n {copy(c[i * len(FW_UNIT):], FW_UNIT)}
+			k: Fk_Doc
+			fk_open(&k, string(c), "", false, 200, "huge.log")
+			delete(c)
+			defer app_destroy(&k.app)
+			d := k.doc
+			fk_key(&k, t, .Z, ctrl = true, alt = true)
+			li_chk(&bad, d.field_wrap, "Ctrl+Alt+Z turns field wrap on")
+			worst, worst_b, total := 0.0, 0, 0.0
+			why := ""
+			frame :: proc(h: ^Headless_Gpu, d: ^Document) -> (us: f64, bytes, fills, rows: int) {
+				free_all(context.temp_allocator)
+				b0, f0 := field_split_bytes, field_split_fills
+				t0 := time.tick_now()
+				fr := fw_frame(h, d, 200)
+				return time.duration_microseconds(time.tick_since(t0)), field_split_bytes - b0, field_split_fills - f0, len(fr.trace.rows)
+			}
+			step :: proc(name: string, us: f64, bytes, fills, rows: int, worst: ^f64, worst_b: ^int, total: ^f64, why: ^string, bad: ^int) {
+				worst^ = max(worst^, us)
+				worst_b^ = max(worst_b^, bytes)
+				total^ += us
+				// A split reads at most FIELD_LINE_CAP+1; anything else is the
+				// one-byte predicate, at most once per row.
+				if bytes > fills * (FIELD_LINE_CAP + 1) + rows && why^ == "" {why^ = fmt.tprintf(" (%s: %d bytes for %d fills, %d rows)", name, bytes, fills, rows)}
+			}
+			us, b, f, r := frame(&h, d)
+			step("open", us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+			fk_key(&k, t, .End, ctrl = true)
+			doc_ensure_cursor_visible(d, t, d.view_rows, d.view_rows) // the main loop's follow
+			us, b, f, r = frame(&h, d)
+			step("Ctrl+End", us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+			end_top := d.top
+			fk_key(&k, t, .Home, ctrl = true)
+			doc_ensure_cursor_visible(d, t, d.view_rows, d.view_rows)
+			us, b, f, r = frame(&h, d)
+			step("Ctrl+Home", us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+			d.top = d.pt.length / 2 // deep in the line: every row's start is fake
+			deep_bytes := 0
+			for i in 0 ..< 50 {
+				doc_scroll(d, t, 3, d.view_rows)
+				us, b, f, r = frame(&h, d)
+				step(fmt.tprintf("wheel %d", i), us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+				if i > 0 {deep_bytes = max(deep_bytes, b)}
+			}
+			FRAME_GATE := 250_000.0 if ODIN_DEBUG else 25_000.0
+			li_chk(&bad, end_top > d.pt.length - 64 * 1024, fmt.tprintf("Ctrl+End reached the end (top %d of %d)", end_top, d.pt.length))
+			li_chk(&bad, worst <= FRAME_GATE, fmt.tprintf("the worst of 53 frames is %.1f ms (gate %.0f ms, %s build; %.1f ms in all)", worst / 1000, FRAME_GATE / 1000, build, total / 1000))
+			li_chk(&bad, why == "", fmt.tprintf("no frame read more than FIELD_LINE_CAP+1 bytes a split plus a byte a row%s", why))
+			li_chk(&bad, deep_bytes <= 1024, fmt.tprintf("deep in the line a frame reads %d bytes (a fake start is one predicate byte, never a split)", deep_bytes))
+		}
+		mode_done("fieldperftest", bad)
+	}
+
 	// --- fieldmemtest: field wrap remembered per named type (spec §4.4-4.5) --------
 
 	@(private = "file")
@@ -55371,6 +55533,10 @@ if __name__ == "__main__":
 		}
 		if os.args[1] == "fieldnavtest" {
 			field_nav_test_run()
+			return true
+		}
+		if os.args[1] == "fieldperftest" {
+			field_perf_test_run()
 			return true
 		}
 		if os.args[1] == "fieldmemtest" {

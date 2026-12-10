@@ -46,12 +46,17 @@ Field_Cache_Entry :: struct {
 // How many splits were computed (cache misses that read the line): the perf test
 // proves the cost tracks the viewport, like hl_bytes_examined.
 field_split_fills: int
+// Every byte field_line_split read, the one-byte predicate included: the perf
+// test bounds it per frame (a fake start costs one byte, a split at most
+// FIELD_LINE_CAP + 1).
+field_split_bytes: int
 
 // The one-byte predicate: is `ls` a real logical line start?
 @(private = "file")
 field_is_line_start :: proc(doc: ^Document, ls: int) -> bool {
 	if ls == 0 {return true}
 	one: [1]u8
+	field_split_bytes += 1
 	if base.pt_read(&doc.pt, ls - 1, one[:]) != 1 {return false}
 	return one[0] == '\n'
 }
@@ -74,6 +79,7 @@ field_line_split :: proc(doc: ^Document, ls: int) -> (s: ^base.Field_Split, ok: 
 	buf: [FIELD_LINE_CAP + 1]u8
 	got := base.pt_read(&doc.pt, ls, buf[:min(len(buf), doc.pt.length - ls)])
 	field_split_fills += 1
+	field_split_bytes += got
 	end := -1
 	for i in 0 ..< got {
 		if buf[i] == '\n' {end = i;break}
