@@ -557,6 +557,233 @@ search_stop :: proc(doc: ^Document) {
 	}
 }
 
+// Reclaim a worker that has FINISHED: join it and drop its view, and nothing
+// else. search_stop also frees s.query, which is what a restart wants and what
+// an extension (find_extend) cannot have.
+@(private = "file")
+search_join :: proc(doc: ^Document) {
+	s := &doc.search
+	if s.th == nil {return}
+	thread.join(s.th)
+	thread.destroy(s.th)
+	s.th = nil
+	base.pt_view_destroy(&s.view)
+}
+
+// The buffer is about to stop aliasing a mapping (doc_detach_mapping). A worker
+// still scanning must be stopped and the search restarted; a finished one only
+// holds a view, and its results stay true of the copied bytes.
+//
+// `done` alone decides it. It used to also require a live thread, so a finished
+// search whose worker had already been joined -- or that never needed one --
+// was restarted for nothing, re-selecting its first match on the first growth.
+find_detach_view :: proc(doc: ^Document) {
+	if intrinsics.atomic_load(&doc.search.done) {
+		search_join(doc) // a no-op when there is no thread
+		return
+	}
+	find_invalidate(doc)
+}
+
+// Bytes were appended at the end of the buffer (doc_absorb_append). Every match
+// below the old end is still exactly where it was, so a live search is EXTENDED
+// over the new tail instead of restarted. A restart is what tail-following with
+// the find bar open used to cost: search_reset clears `jumped` and `current`, so
+// the next merge re-selected the caret-nearest match and scrolled to it, and it
+// emptied the filter list -- which, on a file over SEARCH_SYNC_MAX, put the
+// unfiltered document on screen until the worker caught up.
+find_absorb_append :: proc(doc: ^Document) {
+	f, s := &doc.find, &doc.search
+	// Nothing live to keep: closed, already owed a restart, or never run.
+	if !f.active || f.dirty || s.matches == nil || s.query == nil || len(f.query) == 0 {
+		find_invalidate(doc)
+		return
+	}
+	// Still scanning the old bytes (over a view, which the append does not
+	// disturb). Extend once it finishes; find_merge checks.
+	if !intrinsics.atomic_load(&s.done) {
+		f.tail_owed = true
+		return
+	}
+	find_extend(doc)
+}
+
+// Rescan from the start of the last line the finished scan had walked into, to
+// the new end. The matches already published at or past that line are dropped
+// first and re-found in the same order, so every index below them -- `current`
+// included -- keeps meaning the same match. The result is the result a fresh
+// search over the grown buffer gives (tailfollowtest asserts exactly that, list
+// and count, at the seam), and the argument is short only for the LITERAL scan:
+//
+//   - its matches do not depend on where blocks fall (it overlaps every block by
+//     the query's length), so resuming anywhere loses nothing;
+//   - a query with no '\n' cannot span one, so a match not found before the
+//     append lies wholly on the old last line, at or past `ls`;
+//   - whole-word judges the byte before a match (on the old last line, or the
+//     '\n' before it) and the byte after (on that line too, or in the new bytes),
+//     so every judgement the append can change is for a match at or past `ls`.
+//
+// The REGEX scan has none of those properties. A pattern can match across a '\n'
+// (`o\nb`), so a match can start lines before `ls`; and its matches depend on
+// where its blocks fall (findings 09-01), which a resumed scan cannot reproduce
+// -- a buffer that crosses SEARCH_SYNC_MAX by growing is even split differently
+// from its first byte. So regex mode, and a literal query that contains a '\n'
+// (find_open seeds the query from a selection), RE-RUN from the top instead,
+// behind a hold that keeps the current result set on screen until the new one is
+// complete (find_rerun_held). Slower on a big file, and equal by construction.
+@(private = "file")
+find_extend :: proc(doc: ^Document) {
+	f, s := &doc.find, &doc.search
+	f.tail_owed = false
+	search_join(doc)
+	// A faulted or invalid search has nothing to extend. Either way the published
+	// results are still true as far as they go.
+	if intrinsics.atomic_load(&s.fault) || intrinsics.atomic_load(&s.bad_pattern) {return}
+	resumable := !s.regex
+	for b in s.query {if b == '\n' {resumable = false}}
+	if !resumable {
+		find_rerun_held(doc)
+		return
+	}
+
+	ls := clamp(s.at.last_nl + 1, 0, doc.pt.length)
+	k := intrinsics.atomic_load(&s.count)
+	for k > 0 && s.matches[k - 1] >= ls {k -= 1}
+	// A current match that is about to be re-found is asked for again by offset:
+	// at the seam the re-found set can differ (a whole-word match the append
+	// extended into a longer word is gone), and an index past `k` could then name
+	// a different match.
+	if f.current >= k && f.current < len(f.matches) {
+		f.reselect = f.matches[f.current] + 1
+		f.current = -1
+	}
+	// A filter line at or past `ls` came only from matches at or past it (lines
+	// are disjoint and `ls` is a line start), so the list trims to exactly the
+	// lines of the surviving matches.
+	for len(doc.filter_lines) > 0 && doc.filter_lines[len(doc.filter_lines) - 1] >= ls {
+		pop(&doc.filter_lines)
+		pop(&doc.filter_line_nos)
+	}
+	f.merged = min(f.merged, k)
+	f.matches, f.match_len = s.matches[:f.merged], s.match_len[:f.merged]
+	// An append never auto-selects. The jump exists for a query being typed; here
+	// it would move the selection and the view on a file the user is watching.
+	f.jumped = true
+
+	// nlines counts every newline up to and including last_nl, which is exactly
+	// the newlines before `ls`.
+	s.at = {pos = ls, n = k, last_nl = ls - 1, nlines = s.at.nlines, prev = '\n' if ls > 0 else 0}
+	intrinsics.atomic_store(&s.count, k)
+	intrinsics.atomic_store(&s.scanned, ls)
+	intrinsics.atomic_store(&s.swept, ls) // so swept == length again once this is done
+	intrinsics.atomic_store(&s.done, false)
+	intrinsics.atomic_store(&s.cancel, false)
+	// A full array that is now holding fewer (the trim above) has room again; if
+	// the rescan reaches MAX_MATCHES, emit sets this back, so the flag says what
+	// a fresh search's would.
+	intrinsics.atomic_store(&s.truncated, false)
+	s.total = doc.pt.length
+	// The same split find_recompute makes, measured from `ls`: an ordinary tail is
+	// finished inline, in this frame; a big one gets a first paint and a worker.
+	scan_all(s, &doc.pt, max(int) if doc.pt.length - ls <= SEARCH_SYNC_MAX else ls + SEARCH_FIRST_PAINT)
+	if !intrinsics.atomic_load(&s.done) {
+		if intrinsics.atomic_load(&s.fault) {
+			intrinsics.atomic_store(&s.done, true)
+		} else {
+			s.view = base.pt_view(&doc.pt)
+			s.th = thread.create_and_start_with_data(s, search_worker)
+		}
+	}
+	find_merge(doc)
+}
+
+// What the find bar keeps showing while a re-run it does not trust yet scans
+// (find_rerun_held). Copies, because the re-run writes the result arrays from
+// index 0 and `matches` used to be a slice of them.
+Find_Hold :: struct {
+	on:         bool,
+	matches:    []int,
+	lens:       []int,
+	current_at: int, // offset of the match that was current, -1 = none
+	top_line:   int, // the filter view's top row, as that row's line start; -1 = none
+	truncated:  bool,
+}
+
+@(private = "file")
+find_hold_drop :: proc(f: ^Find) {
+	delete(f.hold.matches)
+	delete(f.hold.lens)
+	f.hold = {}
+}
+
+// Re-run the search from the top over the whole buffer -- so its answer is a
+// fresh search's, by construction -- WITHOUT anything on screen moving while it
+// runs: the published matches, the current one, the filter list and its top row
+// all stay as they are until the new result set is complete, and are then
+// replaced in one merge (find_hold_release) that keeps the current match and the
+// filter list's top row by OFFSET. No auto-jump, and the selection and doc.top
+// are never touched. The reload path's carry-over, without the reload.
+//
+// On a buffer at or below SEARCH_SYNC_MAX the re-run finishes inside this call,
+// so the hold is taken and released in the same merge and nothing is ever drawn
+// from it.
+@(private = "file")
+find_rerun_held :: proc(doc: ^Document) {
+	find_recompute_core(doc, true, true)
+}
+
+// A held re-run finished: publish it in place of the set the hold kept on
+// screen.
+@(private = "file")
+find_hold_release :: proc(doc: ^Document) {
+	f, s := &doc.find, &doc.search
+	want, top_line := f.hold.current_at, f.hold.top_line
+	find_hold_drop(f)
+	n := intrinsics.atomic_load(&s.count)
+	f.truncated = intrinsics.atomic_load(&s.truncated)
+	f.matches, f.match_len = s.matches[:n], s.match_len[:n]
+	clear(&doc.filter_lines)
+	clear(&doc.filter_line_nos)
+	for i in 0 ..< n {
+		ls := s.line_start[i]
+		if len(doc.filter_lines) == 0 || doc.filter_lines[len(doc.filter_lines) - 1] != ls {
+			append(&doc.filter_lines, ls)
+			append(&doc.filter_line_nos, s.line_no[i])
+		}
+	}
+	f.merged = n
+	f.current = -1
+	if want >= 0 {
+		for m, i in f.matches {
+			if m < want {continue}
+			if m == want {f.current = i}
+			break
+		}
+	}
+	if top_line >= 0 {
+		i := 0
+		for i < len(doc.filter_lines) && doc.filter_lines[i] < top_line {i += 1}
+		doc.filter_top = clamp(i, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
+	}
+	if n > 0 {
+		f.last_total = n
+		f.last_current = f.current
+	}
+}
+
+// Re-run the search on a document a reload just rebuilt, keeping what the user
+// was looking at: no auto-jump, and the match that was current made current
+// again if it is still there (by offset -- a new result set's indices mean
+// nothing).
+find_rerun_after_reload :: proc(doc: ^Document, current_at: int) {
+	if !doc.find.active || len(doc.find.query) == 0 {return}
+	find_recompute_core(doc, true)
+	if current_at >= 0 {
+		doc.find.reselect = current_at + 1
+		find_merge(doc)
+	}
+}
+
 // Stop the worker and free the result arrays. Only on find close / doc close —
 // an edit must not free arrays that f.matches still slices.
 search_release :: proc(doc: ^Document) {
@@ -567,6 +794,7 @@ search_release :: proc(doc: ^Document) {
 	delete(s.line_start)
 	delete(s.line_no)
 	s.matches, s.match_len, s.line_start, s.line_no = nil, nil, nil, nil
+	find_hold_drop(&doc.find)
 	doc.find.matches, doc.find.match_len = nil, nil
 	doc.find.merged = 0
 }
@@ -610,11 +838,14 @@ search_reset :: proc(doc: ^Document) {
 	s.whole_word = doc.find.whole_word
 
 	f := &doc.find
+	find_hold_drop(f) // a restart supersedes a held re-run (find_recompute_core re-takes one if asked)
 	f.matches, f.match_len = s.matches[:0], s.match_len[:0]
 	f.merged = 0
 	f.jumped = false
 	f.dirty = false
 	f.current = -1
+	f.tail_owed = false // a restart scans the tail anyway
+	f.reselect = 0
 	clear(&doc.filter_lines)
 	clear(&doc.filter_line_nos)
 	doc.filter_top = 0
@@ -631,9 +862,54 @@ find_query_changed :: proc(doc: ^Document) {
 }
 
 find_recompute :: proc(doc: ^Document) {
+	find_recompute_core(doc, false)
+}
+
+// `no_jump`: start the new search with the auto-select already spent, so its
+// first merge (below, in this very call) cannot move the selection. A reload's
+// re-run needs that; a query the user is typing must not have it.
+//
+// `hold`: keep what is published on screen until this run completes (Find_Hold,
+// find_rerun_held). Taken BEFORE search_reset, which frees and clears all of it.
+@(private = "file")
+find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
+	h: Find_Hold
+	cur := -1
+	lines, nos: [dynamic]int
+	top := doc.filter_top
+	if hold {
+		f0 := &doc.find
+		h.on = true
+		h.matches = make([]int, len(f0.matches))
+		copy(h.matches, f0.matches)
+		h.lens = make([]int, len(f0.match_len))
+		copy(h.lens, f0.match_len)
+		h.current_at = -1
+		if f0.current >= 0 && f0.current < len(f0.matches) {
+			cur = f0.current
+			h.current_at = f0.matches[cur]
+		}
+		h.top_line = doc.filter_lines[top] if top >= 0 && top < len(doc.filter_lines) else -1
+		h.truncated = f0.truncated
+		// The filter list itself moves aside untouched; search_reset clears the
+		// (now empty) fields and the release rebuilds them.
+		lines, nos = doc.filter_lines, doc.filter_line_nos
+		doc.filter_lines, doc.filter_line_nos = {}, {}
+	}
 	search_reset(doc)
 	f := &doc.find
 	s := &doc.search
+	if hold {
+		delete(doc.filter_lines)
+		delete(doc.filter_line_nos)
+		doc.filter_lines, doc.filter_line_nos = lines, nos
+		doc.filter_top = top
+		f.hold = h
+		f.matches, f.match_len = h.matches, h.lens
+		f.current = cur
+		f.truncated = h.truncated
+	}
+	if no_jump {f.jumped = true}
 	if len(f.query) == 0 {
 		intrinsics.atomic_store(&s.done, true)
 		return
@@ -682,6 +958,19 @@ find_merge :: proc(doc: ^Document) {
 		find_recompute(doc) // an edit landed; restart once, here
 		return
 	}
+	// A held re-run (find_rerun_held) has finished: its results replace the held
+	// ones in one step. Before the tail_owed check, so an append that arrived
+	// during the re-run is applied to the NEW set rather than restarting the
+	// re-run forever on a file that grows faster than it can be scanned.
+	if f.hold.on && !f.dirty && intrinsics.atomic_load(&s.done) {find_hold_release(doc)}
+	// An append arrived mid-scan and the scan has now finished: extend it
+	// (find_absorb_append). find_extend merges what it finds itself.
+	if f.tail_owed && !f.dirty && intrinsics.atomic_load(&s.done) {
+		find_extend(doc)
+		return
+	}
+	// Still re-running behind a hold: the held set is what is on screen.
+	if f.hold.on {return}
 	if s.matches == nil {return}
 
 	// `scanned` and `done` are read BEFORE `count`, and the order is load-bearing.
@@ -702,7 +991,7 @@ find_merge :: proc(doc: ^Document) {
 	// it eligible may carry no new matches at all — a single match above the
 	// caret is published once and never again — so "no progress" is not on its
 	// own a reason to return while the jump is still pending.
-	if n == f.merged && f.jumped {return}
+	if n == f.merged && f.jumped && f.reselect == 0 {return}
 
 	if n != f.merged {
 		f.matches = s.matches[:n]
@@ -775,6 +1064,20 @@ find_merge :: proc(doc: ^Document) {
 	// f.current is still -1. When the whole result set publishes in one merge —
 	// always true on the synchronous path — copying there froze last_current at
 	// -1 and the bar read "(0/N)" for the rest of the busy window.
+	// A reload asked for its current match back (find_rerun_after_reload).
+	// Matches are sorted, so once one at or past the offset is merged the answer
+	// is settled either way; a scan that ends without reaching it gives up.
+	if f.reselect > 0 && f.current < 0 {
+		want := f.reselect - 1
+		for m, i in f.matches {
+			if m < want {continue}
+			if m == want {f.current = i}
+			f.reselect = 0
+			break
+		}
+		if done && f.merged == n {f.reselect = 0}
+	}
+
 	if n > 0 {
 		f.last_total = n
 		f.last_current = f.current
@@ -816,7 +1119,15 @@ search_bad_pattern :: proc(doc: ^Document) -> bool {
 // A background search worker is alive (or a restart is pending), so the main loop
 // should keep polling for results rather than sleeping.
 search_running :: proc(doc: ^Document) -> bool {
-	return doc.search.th != nil || doc.find.dirty
+	return doc.search.th != nil || doc.find.dirty || doc.find.tail_owed
+}
+
+// Every result the search will produce has been merged. Not !search_running:
+// a finished worker's thread is only joined at the next restart, so `th` stays
+// set long after the last result is published.
+find_settled :: proc(doc: ^Document) -> bool {
+	f, s := &doc.find, &doc.search
+	return !f.active || (intrinsics.atomic_load(&s.done) && !f.dirty && !f.tail_owed && !f.hold.on && f.merged == intrinsics.atomic_load(&s.count))
 }
 
 // --- the scan itself (shared by the inline and worker paths) ---

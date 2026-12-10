@@ -9541,6 +9541,135 @@ made. So a sabotaged gate fails the test instead of opening the owner's clipboar
 - **Strays:** `--idle-exit` (900 s) and `--parent-pid` reap most; finish with
   `newtpad_drive.py kill-all` and an empty `list`.
 
+## 6dh. The gutter, Reflow on CRLF, and tail-follow by the view (2026-12-09, v0.94.0, branch `fix/known-bugs-2`)
+
+Batch 2 of the 2026-12-09 audit (`docs/audits/2026-12-09/README.md` is the merged report): the
+line-number gutter (07-01/02/03), Reflow and Unwrap on CRLF files (07-04), and known bug 5, a growing
+file that did not follow.
+
+### The three fixes and what was actually wrong
+
+**The gutter.** Three separate faults behind "the line numbers are broken".
+
+- *Every number was one low, and line 1 had none.* The walk was seeded from `doc_line_no_at`, which
+  answers **0-based** (newlines before the offset), and guarded on `ln >= 1` as if it were 1-based. So
+  the top row of a file was skipped and every row drawn was the line above's number.
+- *Panned text painted over the numbers.* The horizontal-scroll cover strip was `TEXT_MARGIN_X` wide —
+  a width older than the editing gutter that never grew by it — and the numbers were drawn before the
+  text, so a glyph panned left of column 0 landed on them. The strip now spans `[0, clip_x)` and the
+  numbers draw after it.
+- *Numbers vanished for good past 128 KB of new text.* An empty document's index published **no**
+  checkpoint, `doc_line_no_at` refuses with none, and `ckpt_adopt` promoted that empty array — so a new
+  tab never numbered anything. And `ckpt_repair` only moves and removes entries: an insert widens the
+  gap it lands in, and any gap past `CKPT_SCAN_CAP` (128 KB) is a refusal. Paste or tail-append past
+  that and every row in it went blank permanently. `ckpt_extend` now gives inserted text checkpoints
+  of its own, and measures the whole **gap**, not just the insert (see what this batch got wrong).
+
+`gutter_layout` exists because the gutter had no one producer: the draw, the cover strip, `col_x`'s
+family and `doc_view_cols` each derived "where text starts" as margin-plus-something, and the strip
+was the one that fell behind. `GUTTER` is the frame's answer, and every consumer reads `clip_x`;
+`GUTTER_W` is gone.
+
+**Reflow and Unwrap crashed on any CRLF paragraph with a line after it.** The paragraph walk stepped
+to `hi + 1`, which on a CRLF line is the `'\n'` of the pair; the next span then ended one byte before
+its own start and `make` was handed `-1`. It steps by the terminator's length now, lines carry their
+own terminator through the rewrite, and a caret on a blank or structural line is refused rather than
+grown into both neighbours. Reflow on an empty document says *not in a paragraph*, not *already like
+that*.
+
+**Tail-follow was gated on the caret.** `doc_absorb_append` moved a caret that sat at EOF and the frame
+scrolled to it. So a view scrolled to the bottom with the caret at the top — where opening a file
+leaves it — never followed, and a reader who scrolled up to read something was dragged back down on
+every append. **Wyatt's decision: follow when the view is scrolled to the bottom**, read from the same
+scroll model the scrollbar uses (`doc_max_top`, `doc_filter_max_top`), so it holds with wrap on and in
+the filter view. **And his second: a `Following` cell** in the status bar while that is happening, so a
+view that moves on its own has a visible reason. It shows only on a grown file taller than the view,
+in the ordinary cells' colour (§13 gives colour to the selection count and `Saved` only), and a click
+scrolls one page up — the same command Page Up runs in that view — which unpins and so is the "stop
+following" control without a mode of its own. Neither §13 nor §6da/§6db names a better verb.
+
+`doc_merge_disk_change` exists so the test drives what the loop runs: the watcher's
+modified/append/reload decision moved into it **verbatim**, with only the pin read before and applied
+after. `tailfollowtest` never calls `doc_tail_follow` directly, so a merge path that forgot it fails.
+
+### An append no longer restarts the search
+
+Restarting cleared `current` and `jumped`, so the next merge re-selected the caret-nearest match and
+scrolled to it, and it emptied the filter list — which on a file over `SEARCH_SYNC_MAX` showed the
+unfiltered document until the worker caught up. Now:
+
+- **Literal**, query without a `'\n'`: drop the matches on the old last line and resume from its start.
+  That equals a fresh search by argument — the literal scan does not depend on block boundaries, a
+  match that cannot span a newline and was not found before lies wholly on that line, and every
+  whole-word judgement the append can change is for a match on it — and `tailfollowtest` asserts the
+  equality, list, count and cap flag, at the seam.
+- **Regex, or a literal query holding a `'\n'`** (`find_open` seeds the query from a selection): the
+  argument fails — `o\nb` starts lines above the resume point, and regex results depend on where its
+  blocks fall (09-01), which a buffer that crosses `SEARCH_SYNC_MAX` by growing even splits differently
+  from byte 0. These **re-run from the top behind a hold** (`Find_Hold`): the published matches, the
+  current one, the selection, the filter list and its top row stay exactly as they are until the new
+  set is complete, then are replaced in one merge that keeps the current match and the top row by
+  offset. Equal to a fresh search because it is one. An append during a held re-run is applied after
+  the release, so a file that grows faster than it can be scanned still shows a complete answer
+  between re-runs rather than never finishing.
+
+### What a reload keeps, and what it drops on purpose
+
+A reload (BOM, UTF-16, CP1252, any rewrite) rebuilds the Document, and on a tailed log that is every
+second. It keeps the find bar's settings and re-runs the search without the auto-jump, making the old
+current match current again by offset; the filter view and its top row; horizontal scroll, the view's
+size, the tab's `gen` (the watcher matches reports by it), `tail_grown`, and the pin. **Bookmarks are
+kept all-or-nothing**: only when the new text is byte-identical to the old from offset 0 through the
+end of the last bookmarked line, compared directly and capped at 4 MB (`RELOAD_BOOKMARK_CAP`). Undo
+history is dropped: it describes a buffer that is gone.
+
+### What this batch got wrong
+
+**The seam test could not fail.** The first `tailfollowtest` had no match on or after the line the
+extension resumes from, so deleting the trim that drops and re-finds those matches left it green. It
+now asserts extension == fresh search for a match on the old last line, a match completed across the
+old EOF, whole-word at the seam, case-insensitive, blank-line appends, forty log lines arriving seven bytes at a time, the
+100,000 cap reached during an extension, regex across lines (plain and filtered), and a literal
+newline query — the last one only after the first fixture for it also passed under sabotage, because
+the scan's newline tracking lags `len(query) - 1` bytes and happened to cover it.
+
+**Bookmarks were kept by byte offset.** The first version kept any bookmark still preceded by a
+`'\n'`. After a rotation or a same-length rewrite that is a confident wrong answer — the offset is a
+line start of a *different* line. It is the all-or-nothing prefix rule now.
+
+**The regex extension returned a wrong match list**, and the argument above shows it could not have
+been fixed by resuming further back. **`ckpt_extend` measured to the end of the insert, not the gap**,
+so three 60 KB pastes at the top each passed the early-out and together blanked the numbers.
+**`find_detach_view` restarted a finished search whose worker was already joined.** **The `Following`
+cell took Accent**, which §13 gives to the selection count.
+
+| Sabotage | Result |
+|---|---|
+| Remove the trim at the resume line | 6 FAIL (`lastline`, `word`, `nocase`, `blank`, `trickle`, `cap`) |
+| Let regex resume like literal | 4 FAIL (`regexnl` `[11]` vs `[3, 11]`, `regexnlfilter`, both hold checks) |
+| Ignore a `'\n'` in a literal query | 1 FAIL (`literalnlword`: `[2]` vs `[]`) |
+| Re-run without the hold | 3 FAIL (no hold; rows/top/current moved; top row 0, current -1 after) |
+| Bookmark compare always true | 1 FAIL (the rewritten file keeps `[386]`) |
+| `find_detach_view` requires a live thread | 1 FAIL (current 3 → 0 after a restart) |
+| Gap early-out back to insert-only | 2 FAIL (`paste 2`: 33 blank; `paste 3`: 95 blank) |
+| `Following` in Accent / no taller-than-view gate / `.None` command | 1 FAIL each |
+| Reflow on empty back to `.Unchanged` | 2 FAIL |
+
+### Owed
+
+- **Regex on a big tailed file re-runs the whole search on every append.** Correct and still on
+  screen, but a scan per append; a resumable regex needs 09-01 (regex matching per block, not per
+  line) fixed first, and **09-01 is a separate open HIGH**.
+- **A scan still running on a mapped (≥ 16 MB) file restarts on the first growth**: the worker holds
+  a view of the mapping, so `doc_detach_mapping` has to stop it. Only a finished search survives.
+- **The `Following` cell's deviations:** §13 does not list it; there is no pointer cursor on any cell
+  (§6da); and lost bookmarks raise **no notice** — none exists, and `doc_merge_disk_change` has no App.
+- **`GUTTER` is a frame cache.** `col_x` reads it, so anything that changes `TEXT_MARGIN_X` (a DPI
+  change) is stale until the next `doc_update_gutter`; `render_frame` calls that first, which is why it
+  holds. It starts at the 96-DPI margin rather than zero for headless modes that never run a frame.
+- **The block-read branch will rewrite `doc_absorb_append`'s verification.** It must keep calling
+  `find_absorb_append` and must not move the caret — following is `doc_tail_follow`'s decision now.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -9564,7 +9693,8 @@ made. So a sabotaged gate fails the test instead of opening the owner's clipboar
     this list can fail at all.
   - Grid:  — what the grid draws as a link against what it treats as clickable.
   - Editor surface: `gutterseamtest` — the line-number gutter, tested where the draw and the
-    hit-test meet rather than at the width formula.
+    hit-test meet rather than at the width formula. `gutterdrawtest` — the gutter as *drawn*:
+    render_frame offscreen, compared pixel for pixel against brute-force line numbers.
   - Grid: `gridlinktest` — what the grid *draws* as a link against what it treats as *clickable*,
     plus whether those links resolve. Written for the still-open "links do not open in table view"
     report; green, which is what eliminated the geometry hypothesis (see `reported-bugs.md`).
@@ -9588,7 +9718,7 @@ made. So a sabotaged gate fails the test instead of opening the owner's clipboar
     `teartest`, `surfacetest`, `jsontest`
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
-    `bookmarktest`, `mruclosetest`
+    `bookmarktest`, `mruclosetest`, `tailfollowtest`
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
     `newtpad <mode>; echo $LASTEXITCODE` is a real check. **Run `modeguardtest` in every sweep** — it

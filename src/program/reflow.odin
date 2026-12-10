@@ -92,23 +92,66 @@ reflow_indent :: proc(line: string) -> string {
 	return line[:i]
 }
 
-// Split a region into lines without allocating per line: returns the [start, end)
-// byte offsets of the line containing `at`, walking `buf` only.
+// One line of the region: its content, and the terminator that followed it.
+//
+// The terminator is carried WITH the line, byte for byte, because reflow is the
+// one rewrite that both keeps lines (copy-through) and invents them (breaking at
+// the column), and the two need different answers about line endings (audit
+// 2026-12-09, 07-05: every rewritten paragraph in a CRLF file came back LF):
+//
+//   - a copied-through line gets its own terminator back;
+//   - a reflowed run ends with the terminator of its LAST line, so the seam with
+//     whatever follows is exactly what it was;
+//   - a break reflow invents takes the run's first terminator (reflow_break).
+//
+// The region's last line has term == "": the region ends at that line's content
+// end (line_span_cap), so its terminator is outside the edit and never touched.
 @(private = "file")
-reflow_line_at :: proc(buf: []u8, at: int) -> (start, end: int) {
-	start = at
-	for start > 0 && buf[start - 1] != '\n' {start -= 1}
-	end = at
-	for end < len(buf) && buf[end] != '\n' {end += 1}
-	return
+Reflow_Line :: struct {
+	text: string,
+	term: string,
 }
 
-// Trim a line's trailing CR (so CRLF files join without embedding carriage
-// returns) and any trailing spaces the join would otherwise double up.
+// Split `buf` at every '\n'. A '\r' directly before the '\n' is part of the
+// terminator, not the content; a '\r' anywhere else (a lone-CR file, which the
+// piece table does not treat as a line break) is content and is preserved.
+@(private = "file")
+reflow_split :: proc(buf: []u8, out: ^[dynamic]Reflow_Line) {
+	start := 0
+	for i := 0; i < len(buf); i += 1 {
+		if buf[i] != '\n' {continue}
+		end := i
+		term := "\n"
+		if end > start && buf[end - 1] == '\r' {
+			end -= 1
+			term = "\r\n"
+		}
+		append(out, Reflow_Line{text = string(buf[start:end]), term = term})
+		start = i + 1
+	}
+	append(out, Reflow_Line{text = string(buf[start:]), term = ""})
+}
+
+// The terminator for a break reflow invents inside a run: the run's own first
+// terminator, so a CRLF paragraph is broken with CRLF. A run that is the region's
+// single last line has none to copy and falls back to the document's style.
+@(private = "file")
+reflow_break :: proc(run: []Reflow_Line, eol: base.Line_Ending) -> string {
+	for ln in run {if ln.term != "" {return ln.term}}
+	return "\r\n" if eol == .CRLF else "\n"
+}
+
+// Trim the trailing spaces and tabs the join would otherwise double up.
+//
+// NOT '\r' any more. It used to strip it here, which was this file's whole CRLF
+// story: the '\r' was dropped and every line rejoined with a bare '\n'. A CRLF
+// terminator is now split off by reflow_split before anything sees the line, so
+// a '\r' that reaches this proc is a lone CR -- content, as far as the piece
+// table is concerned -- and is kept.
 @(private = "file")
 reflow_trim :: proc(s: string) -> string {
 	e := len(s)
-	for e > 0 && (s[e - 1] == '\r' || s[e - 1] == ' ' || s[e - 1] == '\t') {e -= 1}
+	for e > 0 && (s[e - 1] == ' ' || s[e - 1] == '\t') {e -= 1}
 	return s[:e]
 }
 
@@ -120,14 +163,14 @@ reflow_trim :: proc(s: string) -> string {
 // at roughly half the requested column. This is the only reason the operation
 // needs a ^plat.Text at all.
 @(private = "file")
-reflow_join :: proc(t: ^plat.Text, lines: []string, indent: string, cols: int, out: ^[dynamic]u8) {
+reflow_join :: proc(t: ^plat.Text, lines: []Reflow_Line, indent: string, cols: int, brk: string, out: ^[dynamic]u8) {
 	ind_cells := 0
 	if t != nil {ind_cells = plat.text_cells(t, transmute([]u8)indent, 0)}
 	append(out, ..transmute([]u8)indent)
 	line_cells := ind_cells
 	first := true
 	for ln in lines {
-		s := reflow_trim(ln)
+		s := reflow_trim(ln.text)
 		// Words, split on runs of spaces and tabs.
 		i := 0
 		for i < len(s) {
@@ -160,7 +203,7 @@ reflow_join :: proc(t: ^plat.Text, lines: []string, indent: string, cols: int, o
 			// reflow implementation does and what the user wants for a URL. There is
 			// no loop to guard against either way: `i` advances over the word.
 			if cols > 0 && line_cells + 1 + wc > cols {
-				append(out, '\n')
+				append(out, ..transmute([]u8)brk)
 				append(out, ..transmute([]u8)indent)
 				line_cells = ind_cells
 			} else {
@@ -180,7 +223,9 @@ reflow_join :: proc(t: ^plat.Text, lines: []string, indent: string, cols: int, o
 // however many paragraphs it rewrites -- the property doc_sort_lines' own comment
 // identifies as coming from the single write rather than from the batch pair.
 doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
-	if doc == nil || doc.kind != .Text || doc.pt.length == 0 {return .Unchanged}
+	if doc == nil || doc.kind != .Text {return .Unchanged}
+	// An empty document has no paragraph to be "already like that".
+	if doc.pt.length == 0 {return .No_Paragraph}
 
 	sel_lo, sel_hi := doc_sel_range(doc)
 	if !doc_has_sel(doc) {sel_lo, sel_hi = doc.cursor, doc.cursor}
@@ -199,8 +244,23 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	}
 	last_start, last_exact := base.pt_line_start_cap(&doc.pt, end_pos, REFLOW_MAX_BYTES)
 	if !last_exact {return .Unresolved}
-	hi, _, span_ok := line_span_cap(&doc.pt, last_start, REFLOW_MAX_BYTES)
+	// `hi` is the last line's CONTENT end: a CRLF line's '\r' is terminator, not
+	// content (line_span_cap), and `hi_term` is how many bytes that terminator is.
+	hi, hi_term, span_ok := line_span_cap(&doc.pt, last_start, REFLOW_MAX_BYTES)
 	if !span_ok {return .Unresolved}
+
+	// The caret's own line, when it is blank or structural, is not "in a
+	// paragraph" and must not grow into its neighbours: the walk below asks only
+	// whether the NEXT line starts a block, so from a blank line between two
+	// paragraphs it used to take in both and rewrite them.
+	// Answered as No_Paragraph rather than by acting on the line alone: a
+	// whitespace-only line would otherwise be "reflowed" into an empty one, an
+	// edit the user never asked for.
+	if !doc_has_sel(doc) {
+		own := make([]u8, hi - lo, context.temp_allocator)
+		if base.pt_read(&doc.pt, lo, own) != len(own) {return .Faulted}
+		if reflow_block_start(string(own)) {return .No_Paragraph}
+	}
 
 	// WITH NO SELECTION, GROW THE REGION TO THE WHOLE PARAGRAPH (Wyatt, 2026-08-06:
 	// "the paragraph at the caret"). Bounded by REFLOW_MAX_BYTES in both
@@ -218,15 +278,19 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 			lo = ps
 			if hi - lo > REFLOW_MAX_BYTES {return .Too_Big}
 		}
-		for hi < doc.pt.length {
-			ns := hi + 1 // past the terminator
-			if ns > doc.pt.length {break}
-			nl, _, nok := line_span_cap(&doc.pt, ns, REFLOW_MAX_BYTES)
+		// Past the terminator by ITS length. This was `hi + 1`, which for a CRLF
+		// line lands on the '\n' -- line_span_cap from there reports content end
+		// `ns - 1`, and `make` was handed a length of -1: Reflow and Unwrap crashed
+		// the editor on the first CRLF paragraph with a line after it (audit
+		// 2026-12-09, 07-04). hi_term == 0 is the document's last line.
+		for hi_term > 0 {
+			ns := hi + hi_term
+			nl, nterm, nok := line_span_cap(&doc.pt, ns, REFLOW_MAX_BYTES)
 			if !nok {return .Unresolved}
 			next := make([]u8, nl - ns, context.temp_allocator)
 			if base.pt_read(&doc.pt, ns, next) != len(next) {return .Faulted}
 			if reflow_block_start(string(next)) {break}
-			hi = nl
+			hi, hi_term = nl, nterm
 			if hi - lo > REFLOW_MAX_BYTES {return .Too_Big}
 		}
 	}
@@ -241,45 +305,36 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	// those NULs back as a real edit.
 	if base.pt_read(&doc.pt, lo, buf) != len(buf) || base.pt_faulted(&doc.pt) {return .Faulted}
 
-	// Split into lines, then into runs at every block start.
-	lines := make([dynamic]string, 0, 64, context.temp_allocator)
-	{
-		i := 0
-		for i <= len(buf) {
-			_, e := reflow_line_at(buf, i)
-			append(&lines, string(buf[i:e]))
-			if e >= len(buf) {break}
-			i = e + 1
-		}
-	}
-	if len(lines) == 0 {return .No_Paragraph}
+	// Split into lines, then into runs at every block start. Every line carries
+	// its terminator (Reflow_Line), and every line or run is emitted followed by
+	// the terminator it came with -- the region's last has "" -- so the output
+	// has exactly the input's line endings wherever a line survives.
+	lines := make([dynamic]Reflow_Line, 0, 64, context.temp_allocator)
+	reflow_split(buf, &lines)
 
 	out := make([dynamic]u8, 0, len(buf))
 	defer delete(out)
-	run := make([dynamic]string, 0, 32, context.temp_allocator)
-	emitted := false
-	flush :: proc(t: ^plat.Text, run: ^[dynamic]string, cols: int, out: ^[dynamic]u8, emitted: ^bool) {
+	run := make([dynamic]Reflow_Line, 0, 32, context.temp_allocator)
+	flush :: proc(t: ^plat.Text, run: ^[dynamic]Reflow_Line, cols: int, eol: base.Line_Ending, out: ^[dynamic]u8) {
 		if len(run) == 0 {return}
-		if emitted^ {append(out, '\n')}
-		reflow_join(t, run[:], reflow_indent(run[0]), cols, out)
-		emitted^ = true
+		reflow_join(t, run[:], reflow_indent(run[0].text), cols, reflow_break(run[:], eol), out)
+		append(out, ..transmute([]u8)run[len(run) - 1].term)
 		clear(run)
 	}
 	for ln in lines {
-		if reflow_block_start(ln) {
+		if reflow_block_start(ln.text) {
 			// A structural or blank line ends the run and is COPIED THROUGH
 			// UNCHANGED. That is what keeps a selection spanning a list, a heading
 			// and two paragraphs from being flattened into one block: only the prose
 			// runs between them are rewritten.
-			flush(t, &run, cols, &out, &emitted)
-			if emitted {append(&out, '\n')}
-			append(&out, ..transmute([]u8)reflow_trim(ln))
-			emitted = true
+			flush(t, &run, cols, doc.eol, &out)
+			append(&out, ..transmute([]u8)reflow_trim(ln.text))
+			append(&out, ..transmute([]u8)ln.term)
 			continue
 		}
 		append(&run, ln)
 	}
-	flush(t, &run, cols, &out, &emitted)
+	flush(t, &run, cols, doc.eol, &out)
 
 	// Checked BEFORE doc_batch_begin, whose push_undo would otherwise mark the
 	// document modified and push an entry restoring the state it is already in.

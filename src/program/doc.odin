@@ -226,11 +226,6 @@ line_height :: #force_inline proc(px: f32) -> f32 {return f32(int(px * LINE_SPAC
 row_baseline_y :: #force_inline proc(px: f32, r: int) -> f32 {return px + CONTENT_TOP + TOP_INSET + f32(r) * line_height(px)}
 // Top y of a line-height-tall highlight box for row r.
 row_rect_y :: #force_inline proc(px: f32, r: int) -> f32 {return CONTENT_TOP + TOP_INSET + f32(r) * line_height(px)}
-// Left x of column `col` (monospace).
-// Width of the line-number gutter, 0 when there isn't one. Set once per frame
-// (doc_update_gutter) and added by BOTH col_x and col_at_x, so the drawn column
-// and the hit-tested column cannot disagree about where text begins.
-GUTTER_W: f32 = 0
 
 // Horizontal scroll offset, in cells (non-wrap only). col_x subtracts it and
 // col_at_x/cell_at_x add it, so the caret, selection, find highlights, links,
@@ -285,7 +280,7 @@ gutter_digits :: proc(n: int) -> int {
 //   - Normal editing gets §8's gutter when `settings.gutter` is on. It is sized
 //     from doc_line_count, NOT from the largest number currently on screen: a
 //     width that tracked the viewport would change as you scrolled, and since
-//     col_x adds GUTTER_W, the whole text column would shift under the caret
+//     col_x starts at GUTTER.clip_x, the whole text column would shift under the caret
 //     while the wheel turned.
 //
 // It widens once while a huge file finishes indexing (doc_line_count grows until
@@ -293,12 +288,51 @@ gutter_digits :: proc(n: int) -> int {
 //
 // Call before doc_view_cols -- wrap breaks at a width this narrows.
 doc_update_gutter :: proc(doc: ^Document, char_w: f32, gutter_on := false) {
-	GUTTER_W = 0
+	GUTTER = gutter_layout(doc, char_w, gutter_on)
+}
+
+// The line-number gutter's geometry for one frame, from ONE producer
+// (CLAUDE.md, "one layout per widget"). Every consumer reads this and none
+// re-derives it:
+//
+//   - the number pass (doc_draw_gutter) right-aligns against x + box_w;
+//   - col_x / col_at_x / cell_at_x and doc_view_cols read `clip_x` itself -- not
+//     the margin plus a width, which would be a second derivation of it -- so the
+//     drawn text, the clicked text and the wrap width all start at the same edge;
+//   - render_frame's horizontal-scroll cover strip spans [0, clip_x), so a glyph,
+//     a selection or a find quad panned left of the text column is hidden under
+//     the margin AND the gutter rather than drawn over the numbers.
+//
+// The last one is the bug this struct exists for (audit 2026-12-09, 07-02): the
+// strip was TEXT_MARGIN_X wide, a width that predates the editing gutter and never
+// grew `+ GUTTER_W`, so panned text overlaid the numbers. A strip that reads
+// clip_x cannot fall behind the gutter again.
+Gutter_Layout :: struct {
+	on:     bool, // a gutter is reserved this frame
+	x:      f32, // left edge of the number box (the left margin's right edge)
+	box_w:  f32, // the number box; digits right-align against x + box_w
+	w:      f32, // box + gap: what the text column is pushed right by
+	clip_x: f32, // where the text column starts at H_SCROLL 0: x + w
+	filter: bool, // the filter view's gutter (real line numbers of filtered rows)
+}
+// Set once per frame by doc_update_gutter. Starts as "no gutter at the 96-DPI
+// margin" rather than zero, so a column computed before the first frame -- or by
+// a headless mode that never runs one -- is not shifted left onto the margin.
+GUTTER := Gutter_Layout{x = TEXT_MARGIN_X_96, clip_x = TEXT_MARGIN_X_96}
+
+gutter_layout :: proc(doc: ^Document, char_w: f32, gutter_on := false) -> (g: Gutter_Layout) {
+	g.x = TEXT_MARGIN_X
+	g.clip_x = TEXT_MARGIN_X
 	if doc == nil {return}
 	if doc_filtering(doc) {
 		if len(doc.filter_line_nos) == 0 {return}
 		biggest := doc.filter_line_nos[len(doc.filter_line_nos) - 1]
-		GUTTER_W = f32(gutter_digits(biggest) + 2) * char_w
+		// The filter view's own character-based width, unchanged: one cell of
+		// leading room and one of gap around the digits.
+		g.box_w = f32(gutter_digits(biggest) + 1) * char_w
+		g.w = g.box_w + char_w
+		g.on, g.filter = true, true
+		g.clip_x = g.x + g.w
 		return
 	}
 	// The two rendered views replace the text pass entirely and lay out to their
@@ -306,13 +340,17 @@ doc_update_gutter :: proc(doc: ^Document, char_w: f32, gutter_on := false) {
 	// gutter there would reserve width nothing draws into -- the same shape as the
 	// H_SCROLL bug doc_update_hscroll's comment records.
 	if !gutter_on || doc.kind != .Text || doc_read_only_view(doc) {return}
-	GUTTER_W = gutter_box_w(doc, char_w) + sx(GUTTER_GAP)
+	g.box_w = gutter_box_w(doc, char_w)
+	g.w = g.box_w + sx(GUTTER_GAP)
+	g.on = true
+	g.clip_x = g.x + g.w
+	return
 }
 
 // Width of the number box alone, without the gap -- where the right-aligned
 // digits end. The draw needs this and so does any hit-test that wants to know
 // whether a click landed on the gutter rather than the text, so it is derived
-// once here rather than recomputed from GUTTER_W minus a gap at each site.
+// once here rather than recomputed from GUTTER.w minus a gap at each site.
 gutter_box_w :: proc(doc: ^Document, char_w: f32) -> f32 {
 	return max(sx(GUTTER_MIN_W), f32(gutter_digits(doc_line_count(doc))) * char_w)
 }
@@ -345,9 +383,9 @@ WRAP_COL_CAP :: 100 // not applied; see above
 // document view_cols is the usable width, which the horizontal scroll and the
 // h-scroll extent read; clamping that to 100 would tell them the window is
 // narrower than it is.
-// Call after doc_update_gutter -- it reads GUTTER_W.
+// Call after doc_update_gutter -- it reads GUTTER.clip_x.
 doc_view_cols :: #force_inline proc(width, char_w: f32, wrapping := false) -> int {
-	n := max(1, int((width - TEXT_MARGIN_X - GUTTER_W - SCROLLBAR_W) / char_w))
+	n := max(1, int((width - GUTTER.clip_x - SCROLLBAR_W) / char_w))
 	// No cap: `wrapping` no longer changes the answer. Kept as a parameter because
 	// the non-wrapped path's callers (horizontal scroll, h-scroll extent) read this
 	// too, and a signature change would touch every one of them to say nothing.
@@ -611,10 +649,13 @@ doc_can_markdown :: proc(doc: ^Document) -> bool {
 HS_GLOBAL :: min(int)
 @(private = "file")
 eff_hs :: #force_inline proc(hs: int) -> int {return H_SCROLL if hs == HS_GLOBAL else hs}
-col_x :: #force_inline proc(char_w: f32, col: int, hs := HS_GLOBAL) -> f32 {return TEXT_MARGIN_X + GUTTER_W + f32(col - eff_hs(hs)) * char_w}
+// The text column's left edge is GUTTER.clip_x -- gutter_layout's answer, read,
+// never re-derived here as margin + width (a second derivation is how the cover
+// strip fell behind the gutter).
+col_x :: #force_inline proc(char_w: f32, col: int, hs := HS_GLOBAL) -> f32 {return GUTTER.clip_x + f32(col - eff_hs(hs)) * char_w}
 // Inverse mappings for hit-testing a client-space pixel.
 row_at_y :: #force_inline proc(px, my: f32) -> int {return int((my - CONTENT_TOP - TOP_INSET) / line_height(px))}
-col_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return eff_hs(hs) + max(0, int((mx - TEXT_MARGIN_X - GUTTER_W) / char_w + 0.5))}
+col_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return eff_hs(hs) + max(0, int((mx - GUTTER.clip_x) / char_w + 0.5))}
 // Which cell a point is INSIDE, as opposed to col_at_x, which rounds to the
 // nearest caret boundary because that is what click-to-place-caret wants.
 // Hit-testing a drawn span needs this one: with col_at_x the boundary sits half
@@ -622,7 +663,7 @@ col_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return 
 // its last cell was not clickable at all. Same function, wrong space — the
 // §6j bug class, caught here by asserting the drawn span against the clickable
 // span at both edges.
-cell_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return eff_hs(hs) + max(0, int((mx - TEXT_MARGIN_X - GUTTER_W) / char_w))}
+cell_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return eff_hs(hs) + max(0, int((mx - GUTTER.clip_x) / char_w))}
 
 // --- word wrap: break a logical line into visual rows at doc.view_cols cells ---
 
@@ -1061,14 +1102,15 @@ Status_Bar :: struct {
 	left_n:  int, // cells[:left_n] is the left group
 	accent:  int, // the selection cell, or -1
 	success: int, // the `Saved` cell, or -1
+	follow:  int, // the `Following` cell, or -1
 	msg:     string, // the trailing warning run: disk state, indexing, atlas
 	msg_x:   f32,
 	warn:    bool, // the left group's colour
 	err:     string, // non-empty: the bar IS this, in Danger, and `cells` is empty
 }
 
-// Every cell the bar can hold at once: three on the left, `Saved` plus four on
-// the right.
+// Every cell the bar can hold at once: three on the left, `Following` and `Saved`
+// plus four on the right.
 //
 // The buffer is a FIXED ARRAY POINTER in the signature rather than a slice, and
 // that is load-bearing. It used to take `out: []Status_Cell` and every call site
@@ -1079,14 +1121,14 @@ Status_Bar :: struct {
 // no evidence. `^[STATUS_CELL_MAX]ui.Button` makes an undersized buffer a
 // COMPILE error at every call site instead. That mattered again immediately:
 // this change took the count from 4 to 8.
-STATUS_CELL_MAX :: 8
+STATUS_CELL_MAX :: 9
 
 // ...and the buffer is EXACTLY saturated, so the compile error above only fires
-// for an undersized buffer at a CALL SITE -- a fourth left cell or a sixth right
+// for an undersized buffer at a CALL SITE -- a fourth left cell or a seventh right
 // one would be a runtime bounds panic instead. Stated as an assert so the count
 // is checked by the compiler rather than by this comment.
 STATUS_LEFT_MAX :: 3 // Ln/Col, the count, the size
-STATUS_RIGHT_MAX :: 5 // Saved, language, encoding, line endings, tab width
+STATUS_RIGHT_MAX :: 6 // Following, Saved, language, encoding, line endings, tab width
 #assert(STATUS_LEFT_MAX + STATUS_RIGHT_MAX <= STATUS_CELL_MAX)
 
 // `Saved` shows for 1.5s, per §13: "Saved for 1.5s in success, then gone. No
@@ -1176,7 +1218,7 @@ status_bar_layout :: proc(
 ) -> (
 	L: Status_Bar,
 ) {
-	L.accent, L.success = -1, -1
+	L.accent, L.success, L.follow = -1, -1, -1
 	L.cells = out[:0]
 
 	// An error takes the WHOLE bar and suppresses every cell -- §13: "Errors take
@@ -1346,17 +1388,39 @@ status_bar_layout :: proc(
 		cmd:     Command_Id,
 		drop:    int,
 		success: bool,
+		follow:  bool,
 	}
 	cands: [STATUS_CELL_MAX]Cand
 	rn := 0
-	if app != nil && app.notice_kind == .Success && app_saved_active(app) {
-		cands[rn] = {app.notice, .None, 0, true}
+	// `Following` (tail.odin): the view is pinned to the bottom of a file that has
+	// grown while open, so the next append will scroll it. Saying so is the point
+	// -- the alternative is a view that moves on its own with no visible reason.
+	//
+	// LEFTMOST and FIRST TO DROP, and both are what let it come and go without
+	// touching anything else: the group is placed flush right, so a cell added at
+	// its left end moves nothing to its right, and drop 5 is above every other
+	// cell's, so on a bar too narrow for it ui.pack drops it before any of them.
+	//
+	// Only on a view that can scroll at all: a three-line file that grew to five
+	// is "at its bottom" trivially, and there is nothing to follow.
+	//
+	// A click scrolls one page up (§13: "Every cell is clickable"). That is the one
+	// action that means "stop following" without inventing a mode: the view is no
+	// longer at its bottom, so it is no longer pinned and the cell goes away;
+	// scrolling back down re-pins it. The same command the Page Up key runs in
+	// that view, so the two cannot disagree about what a page is.
+	if doc.tail_grown && doc_tail_pinned(doc, text) && doc_tail_scrollable(doc, text) {
+		cands[rn] = {"Following", .Find_Filter_Page_Up if doc_filtering(doc) else .Page_Up, 5, false, true}
 		rn += 1
 	}
-	cands[rn] = {highlight_language_name(doc.path), .Settings_Open, 1, false}
-	cands[rn + 1] = {enc_name(doc.enc), .Enc_UTF8 if doc.enc != .UTF8 else .Enc_UTF16LE, 2, false}
-	cands[rn + 2] = {base.line_ending_name(doc.eol), .Eol_CRLF if doc.eol == .LF else .Eol_LF, 3, false}
-	cands[rn + 3] = {fmt.tprintf("Tab %d", plat.text_tab_width(text)), .Settings_Open, 4, false}
+	if app != nil && app.notice_kind == .Success && app_saved_active(app) {
+		cands[rn] = {app.notice, .None, 0, true, false}
+		rn += 1
+	}
+	cands[rn] = {highlight_language_name(doc.path), .Settings_Open, 1, false, false}
+	cands[rn + 1] = {enc_name(doc.enc), .Enc_UTF8 if doc.enc != .UTF8 else .Enc_UTF16LE, 2, false, false}
+	cands[rn + 2] = {base.line_ending_name(doc.eol), .Eol_CRLF if doc.eol == .LF else .Eol_LF, 3, false, false}
+	cands[rn + 3] = {fmt.tprintf("Tab %d", plat.text_tab_width(text)), .Settings_Open, 4, false, false}
 	rn += 4
 
 	// THE DROP LIVES HERE, not in the draw. Measured against what the left group
@@ -1403,6 +1467,7 @@ status_bar_layout :: proc(
 		rx -= items[i].w
 		out[n] = ui.button_layout(rx, y, cands[i].label, "", m, int(cands[i].cmd))
 		if cands[i].success {L.success = n}
+		if cands[i].follow {L.follow = n}
 		n += 1
 	}
 	// ...and reverse the right group back into left-to-right order, so `cells` is
@@ -1413,9 +1478,20 @@ status_bar_layout :: proc(
 	for i, j := L.left_n, n - 1; i < j; i, j = i + 1, j - 1 {
 		out[i], out[j] = out[j], out[i]
 		if L.success == i {L.success = j} else if L.success == j {L.success = i}
+		if L.follow == i {L.follow = j} else if L.follow == j {L.follow = i}
 	}
 	L.cells = out[:n]
 	return
+}
+
+// The colour role cell `i` is drawn in -- one answer for the draw and the test.
+// §13 gives exactly two cells a colour of their own: the selection count in
+// accent and `Saved` in success. Everything else, `Following` included, is an
+// ordinary fact about the file and takes the bar's own text colour.
+status_cell_role :: proc(L: Status_Bar, i: int) -> Color_Role {
+	if i == L.accent {return .Accent}
+	if i == L.success {return .Success}
+	return .Warning if L.warn else .Text_Muted
 }
 
 // A divider sits at every cell's LEFT edge except the bar's very first.
@@ -2053,6 +2129,7 @@ Document :: struct {
 	// explicitly by md_layout_reset, which doc_close calls.
 	md_layout: []Md_Layout,
 	view_cols:  int, // usable content width in cells (set per frame when wrapping)
+	snap_cols:  int, // the view_cols doc.top was last anchored on (doc_reanchor_view)
 	view_rows:  int, // visible row count (set per frame; filter scrolling clamps to it)
 	h_scroll:   int, // horizontal scroll offset in cells (non-wrap only; 0 otherwise)
 	// High-water mark for doc_update_max_hscroll: the widest line MEASURED
@@ -2116,6 +2193,12 @@ Document :: struct {
 	disk_gone:    bool, // it stopped existing
 	appended:     int, // bytes absorbed from the file's tail since it was opened
 	nl_delta:   int,
+	// Tail-follow (tail.odin). `tail_grown`: the file has grown on disk at least
+	// once while open, which is what makes the FOLLOWING cell mean something.
+	// `tail_follow`: a growth just re-pinned this view and the search is still
+	// publishing, so the filter list keeps following its bottom until it is done.
+	tail_grown:   bool,
+	tail_follow:  bool,
 	// Bookmarked lines, as the BYTE OFFSET of each line's first byte, kept
 	// sorted ascending and never holding a duplicate.
 	//
@@ -2195,6 +2278,16 @@ Find :: struct {
 	// the worker republishing. A rapid replace otherwise flickers to zero.
 	last_total:   int,
 	last_current: int, // -1 when nothing has been published for this query
+	// An append landed while the scan was still running over the old bytes;
+	// find_merge extends the results once it finishes (find_absorb_append).
+	tail_owed:    bool,
+	// The match to make current again after a reload re-ran the search, as its
+	// offset + 1 (0 = none): the old index means nothing in a new result set.
+	reselect:     int,
+	// A from-the-top re-run an append started (find_extend, regex mode) is still
+	// scanning; until it finishes, matches/match_len and the filter list keep
+	// showing the previous result set. See Find_Hold.
+	hold:         Find_Hold,
 }
 
 // A new empty scratch document (no file). This is what opens when Newtpad is
@@ -2472,6 +2565,17 @@ index_worker :: proc(data: rawptr) {
 		i = end
 		intrinsics.atomic_store(&idx.indexed, i)
 		intrinsics.atomic_store(&idx.line_count, line + 1)
+	}
+	// EMPTY content still has a line, and it has a number. The loop above writes
+	// its checkpoints only inside `for i < len(c)`, so an empty buffer -- every new
+	// tab, every empty file -- published ckpt_n = 0, and doc_line_no_at refuses
+	// everything when there is no checkpoint. ckpt_adopt then promoted that empty
+	// array on the first keystroke, so the refusal was permanent: a reserved,
+	// blank gutter on every untitled tab for its whole life (audit 2026-12-09,
+	// 07-03). doc_index_start sizes the array len/STRIDE + 1, so entry 0 exists.
+	if k == 0 && len(idx.ckpts) > 0 {
+		idx.ckpts[0] = Line_Ckpt{offset = 0, line_no = 0}
+		intrinsics.atomic_store(&idx.ckpt_n, 1)
 	}
 	intrinsics.atomic_store(&idx.line_count, line + 1)
 	intrinsics.atomic_store(&idx.indexed, len(c))
@@ -3020,6 +3124,99 @@ ckpt_repair :: proc(doc: ^Document, at, n: int, text: []u8) {
 	intrinsics.atomic_store(&idx.ckpt_n, keep)
 }
 
+// Give inserted text checkpoints of its own, once the array is in document
+// coordinates. Runs right after ckpt_repair, which has already moved every entry
+// past the edit to where it will be.
+//
+// ckpt_repair only ever moves and removes entries, so an insert WIDENS the gap it
+// lands in by its own length -- and a gap wider than CKPT_SCAN_CAP is a refusal.
+// That made the refusal the comment on CKPT_SCAN_CAP calls "narrow" total for a
+// small document: one checkpoint at 0, then a paste or 128 KB of typing, and every
+// row number past that point was blank for good (audit 2026-12-09, 07-03). The
+// same shape hit a tailed log: doc_absorb_append inserts at the end, so every
+// row more than 128 KB past the last checkpoint the opening scan wrote lost its
+// number -- exactly the rows a pinned tail view shows.
+//
+// New entries land at most one stride apart inside [at, at + len(text)), each
+// numbered by counting the inserted bytes themselves -- and, when the GAP the
+// insert sits in (checkpoint below `at` to the next surviving one, or the new
+// end) has grown past CKPT_SCAN_CAP, across the old bytes after the insert as
+// well, counted from the buffer at their pre-edit offsets (this runs before the
+// mutation: `n` removed, `text` not yet inserted). The first version measured
+// only to the end of the INSERT, so repeated inserts at one spot -- three 60 KB
+// pastes at the top of a file -- each passed the early-out while together
+// widening the gap past the cap, and every number in it went blank. The old-byte
+// walk is bounded by the cap too, so the cost is the insert's own length plus at
+// most two bounded counts, and only on an insert that needs it.
+//
+// Every new entry sits strictly between ckpts[j] and the next surviving entry
+// (which ckpt_repair placed at or past at + len(text)), so the array stays sorted
+// and unique without a re-sort.
+@(private = "file")
+ckpt_extend :: proc(doc: ^Document, at, n: int, text: []u8) {
+	idx := &doc.idx
+	if !idx.ckpt_doc || len(text) == 0 {return}
+	cnt := intrinsics.atomic_load(&idx.ckpt_n)
+	if cnt == 0 {return}
+	j := ckpt_at_or_below(idx.ckpts[:cnt], at)
+	if j < 0 {return}
+	below := idx.ckpts[j]
+	end := at + len(text)
+	// Post-edit coordinates: ckpt_repair has already moved the entries past the edit.
+	next := idx.ckpts[j + 1].offset if j + 1 < cnt else doc.pt.length - n + len(text)
+	// The everyday case, and why a keystroke pays nothing: no position inside the
+	// insert is a stride past the checkpoint below it, and the gap is still one
+	// the lookup can scan.
+	wide := next - below.offset > CKPT_SCAN_CAP
+	if end - below.offset <= LINE_CKPT_STRIDE && !wide {return}
+	// `at` itself is already unnumberable; adding entries above it would answer
+	// with a line number this procedure could not have counted.
+	if at - below.offset > CKPT_SCAN_CAP {return}
+	ln := below.line_no + count_newlines(doc, below.offset, at - below.offset)
+	adds := make([dynamic]Line_Ckpt, 0, 8, context.temp_allocator)
+	last := below.offset
+	for i := 0; i < len(text); {
+		p := at + i
+		if p - last >= LINE_CKPT_STRIDE {
+			append(&adds, Line_Ckpt{offset = p, line_no = ln}) // newlines strictly before p
+			last = p
+		}
+		step := min(len(text) - i, LINE_CKPT_STRIDE - (p - last))
+		for b in text[i:i + step] {if b == '\n' {ln += 1}}
+		i += step
+	}
+	// The old bytes after the insert, up to `next`, only once the gap is too wide
+	// to scan. A tail itself wider than the cap was already unnumberable before
+	// this edit, and counting it would make this insert pay for an arbitrarily
+	// large region.
+	if wide && next - end <= CKPT_SCAN_CAP {
+		shift := n - len(text) // post-edit offset + shift = where the byte is now
+		for p := end; p < next; {
+			if p - last >= LINE_CKPT_STRIDE {
+				append(&adds, Line_Ckpt{offset = p, line_no = ln})
+				last = p
+			}
+			step := min(next - p, LINE_CKPT_STRIDE - (p - last))
+			ln += count_newlines(doc, p + shift, step)
+			p += step
+		}
+	}
+	k := len(adds)
+	if k == 0 {return}
+	if cnt + k > len(idx.ckpts) {
+		// Main-thread-owned in this mode (the worker finished before ckpt_doc could
+		// be set), so the slice can move. Doubling keeps a long tail-follow session
+		// from reallocating on every append.
+		grown := make([]Line_Ckpt, max(2 * len(idx.ckpts), cnt + k))
+		copy(grown, idx.ckpts[:cnt])
+		delete(idx.ckpts)
+		idx.ckpts = grown
+	}
+	copy(idx.ckpts[j + 1 + k:cnt + k], idx.ckpts[j + 1:cnt])
+	copy(idx.ckpts[j + 1:j + 1 + k], adds[:])
+	intrinsics.atomic_store(&idx.ckpt_n, cnt + k)
+}
+
 // Take the checkpoint array over from the worker, if it is there to take.
 //
 // The three conditions are the whole promotion rule. `edit_floor == max(int)` is
@@ -3052,6 +3249,7 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 	if n > 0 || len(text) > 0 {
 		ckpt_adopt(doc)
 		ckpt_repair(doc, at, n, text) // before the mutation: it counts the removed bytes
+		ckpt_extend(doc, at, n, text) // after the repair: the entries past the edit have moved
 		// ...and the table view's sort, for exactly the same reason and with the
 		// same before-the-mutation constraint: its permutation is a table of line
 		// OFFSETS, and an edit that shifts bytes under them makes visible row r
@@ -3440,7 +3638,11 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 // buffer derived from them would silently describe different content.
 doc_detach_mapping :: proc(doc: ^Document) {
 	if !doc.fv.mapped {return}
-	find_invalidate(doc) // the search worker holds a view aliasing the mapping
+	// The search worker holds a view aliasing the mapping. A FINISHED search only
+	// needs that view released: its results are offsets into bytes this copies
+	// verbatim, and restarting it re-selected the first match and emptied the
+	// filter list on the first growth of every mapped (>= 16 MB) log.
+	find_detach_view(doc)
 	doc_index_stop(doc)
 
 	priv := make([]u8, len(doc.original))
@@ -3488,16 +3690,15 @@ doc_absorb_append :: proc(doc: ^Document, new_size: i64) -> bool {
 	// there -- correctly: that offset is still preceded by '\n', so it is still a
 	// line start, and it now names the first line that arrived from disk, which
 	// is the same line the mark was on, grown some content.
-	at_end := doc.cursor >= doc.pt.length
 	pt_edit_insert(doc, doc.pt.length, chunk)
 	for b in chunk {if b == '\n' {doc.nl_delta += 1}}
 	doc.appended += len(chunk)
 	doc.revision += 1 // content changed; this path deliberately skips push_undo
-	if at_end { // follow the tail, like tail -f
-		doc.cursor = doc.pt.length
-		doc.anchor = doc.cursor
-	}
-	find_invalidate(doc) // match offsets past the old end are now stale
+	// Following the tail is the caller's decision now (doc_tail_follow): it is a
+	// property of the VIEW -- is its last row on screen -- not of the caret.
+	// Offsets below the old end are unchanged, so live results are extended
+	// rather than thrown away (a restart re-selected the first match).
+	find_absorb_append(doc)
 	// This bypasses push_undo, so a live column run's token would otherwise
 	// survive an append. The next press would then coalesce onto a snapshot
 	// taken before the appended tail, and one Ctrl+Z would discard bytes that
@@ -3531,6 +3732,9 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// that had already advanced past 0 -- breaking the "monotonic" contract a
 	// cache relies on to tell reload apart from "nothing happened since I looked".
 	rev := doc.revision
+	// Everything else a reload can honestly keep (doc_reload_carry_take). Taken
+	// before doc_close, which would free the arrays it moves out.
+	carry := doc_reload_carry_take(doc)
 
 	doc_close(doc) // stops both workers, frees the trees and the old original
 	doc^ = fresh
@@ -3560,6 +3764,8 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// log-tailing path this feature exists for.
 	doc_index_start(doc)
 	lex_index_start(doc) // same reasoning: doc_close nil'd lex_idx.th too
+	// After the view and the index: the find re-run reads the new tree.
+	doc_reload_carry_put(doc, &carry)
 	// No block_clear needed: doc^ = fresh above already zeroed every
 	// block_* field (zero-is-initialization), so a live rectangle cannot
 	// survive a reload -- unlike apply_snapshot/doc_select_all/etc, which
@@ -4791,11 +4997,11 @@ doc_current_line_rect :: proc(doc: ^Document, t: ^plat.Text, px, width: f32, row
 
 // Bookmark mark geometry, in the LEFT MARGIN. Two numbers, used only here.
 //
-// The margin and not the gutter, deliberately: GUTTER_W is nonzero only in the
+// The margin and not the gutter, deliberately: GUTTER.w was nonzero only in the
 // filter view (doc_update_gutter), so there is no gutter to draw in while
 // editing, and turning one on for every document is Wyatt's toggle and belongs
 // to the batching work -- not a side effect of adding bookmarks. Nothing here
-// adds a second width: TEXT_MARGIN_X and GUTTER_W both keep their single
+// adds a second width: TEXT_MARGIN_X and GUTTER.w both keep their single
 // definitions, and the mark sits entirely to the LEFT of col_x(char_w, 0), so
 // it cannot overlap the filter view's line numbers when a gutter IS present.
 BOOKMARK_MARK_X_96 :: f32(3)
@@ -5045,6 +5251,47 @@ caret_blink_wait_ms :: proc(elapsed_ms: f64, blink: bool, idle: int) -> int {
 // still decides WHERE to land after an actual scroll (below): the caret is
 // parked on the last WHOLLY visible row, not the partial one, so the very
 // next move down doesn't have to scroll again immediately.
+// Re-anchor the view after the wrap width changed under it: the line-number
+// gutter toggled (it narrows the text by 56px at 96 DPI), the window or the
+// split resized, the zoom moved. Call once per frame from the update phase, after
+// view_cols is current.
+//
+// doc.top is a byte offset that was a ROW START on the old grid; on the new one it
+// is usually mid-row, and the screen is then laid out from a byte no row begins
+// at, so scrolling up and back down lands on different breaks (audit 2026-12-09,
+// 07-09). Snapping it to the row that contains it on the new grid keeps the same
+// text at the top -- the scroll anchor -- and nothing else moves. If the caret was
+// on screen before, it is kept on screen: a rewrap can push it below the last row,
+// and with wrap off a narrower column can push it past the right edge.
+//
+// `snap_cols` remembers the width the anchor was last laid out on. render_frame
+// writes view_cols too (a live resize repaints through it) but deliberately not
+// this, so the re-anchor -- which is scroll resolution -- happens here in the
+// update phase and never inside the draw.
+doc_reanchor_view :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: int) {
+	if doc == nil {return}
+	defer doc.snap_cols = doc.view_cols
+	old := doc.snap_cols
+	if old == 0 || old == doc.view_cols || doc.kind != .Text || doc.filter || doc_read_only_view(doc) {return}
+	// Was the caret on screen, on the grid the user was looking at?
+	caret_on := false
+	if cls := eff_row_start(doc, t, doc.cursor, old); cls >= doc.top {
+		p := doc.top
+		for _ in 0 ..< drawn {
+			if p >= cls {
+				caret_on = p == cls
+				break
+			}
+			np, more := eff_next_row(doc, t, p, old)
+			if !more {break}
+			p = np
+		}
+	}
+	doc.top = eff_row_start(doc, t, doc.top, doc.view_cols)
+	doc.top = min(doc.top, doc_max_top(doc, t, rows))
+	if caret_on {doc_ensure_cursor_visible(doc, t, rows, drawn)}
+}
+
 doc_ensure_cursor_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: int) {
 	// Horizontal follow first (plain view only; wrap/filter have no h-scroll):
 	// keep the caret's column inside [h_scroll, h_scroll+view_cols) so typing or
@@ -5364,47 +5611,13 @@ doc_draw :: proc(
 	// document byte range whose preceding state is otherwise unknown.
 	hl_state: base.Lex_State
 	hl_state_ready := false
-	// --- line-number gutter state (UI spec §8) ---
-	//
-	// ONE doc_line_no_at call for the whole screen, seeded on the first visible
-	// row and then walked. That is table_abs_rows' shape and it is copied for its
-	// measured reason, not for symmetry: that procedure's comment puts the call at
-	// 153.3 us in a debug build, so a per-row producer would spend 6.1 ms of a
-	// 40-row repaint re-counting the same bytes.
-	//
-	// `gut_head` is "this visible row begins a logical line" -- the whole of what
-	// makes a row get a number. It starts as a real test of the byte before the
-	// first row's start rather than as `true`, because doc.top lands mid-line
-	// whenever the view has scrolled into a row longer than RENDER_LINE_CAP.
-	gut_line := 0
-	gut_ok := false
-	gut_head := false
-	gut_box := f32(0)
-	// The caret's logical line start, so its number can be Text_Primary while the
-	// rest are Text_Muted (§8: "that alone shows position without a line
-	// highlight"). Resolved once, not per row.
-	gut_caret_start := -1
+	// The line-number gutter is NOT drawn here any more -- see doc_draw_gutter.
+	// It was, before the row's text, and that ordering is what let horizontally
+	// panned text paint over the numbers (audit 2026-12-09, 07-02).
 	it := visible_begin(doc, t, rows)
 	for {
 		row, start, end, vis_end, line_end, wrapped, ok := visible_next(&it)
 		if !ok {break}
-		if row == 0 && GUTTER_W > 0 && !doc_filtering(doc) {
-			gut_box = gutter_box_w(doc, char_w)
-			// Refusing is the honest answer while the background index is still
-			// climbing: a confident wrong number beside every row is worse than no
-			// number, and doc_line_no_at's own comment makes that call for the same
-			// reason. The gutter's WIDTH is already reserved, so nothing shifts when
-			// the numbers appear a moment later.
-			if ln, exact := doc_line_no_at(doc, start); exact && ln >= 1 {
-				gut_line, gut_ok = ln, true
-				gut_head = start == 0 || byte_at(doc, start - 1) == '\n'
-			}
-			if gut_ok {
-				if cs, cok := base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP); cok {
-					gut_caret_start = cs
-				}
-			}
-		}
 		bottom = end
 		row_y := row_baseline_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL // a wrapped row ignores the horizontal pan
@@ -5414,30 +5627,6 @@ doc_draw :: proc(
 		// (row_indent_cells), which is what keeps the glyph and the click in one
 		// column space.
 		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
-
-		// The line-number gutter (spec §8), drawn BEFORE the `if n > 0` block
-		// below, and that placement is the whole point: a blank line is still a
-		// line and still needs its number, while that block is skipped entirely
-		// for a row with no bytes. The filter view's own gutter draw sits inside
-		// it and has always had this gap -- invisible there only because a
-		// filtered row matched something and so had content.
-		if gut_ok && gut_head {
-			num := fmt.tprintf("%d", gut_line)
-			// Right-aligned against the number box's right edge, where the box ends
-			// and the 12px gap begins. col_x starts the text at
-			// TEXT_MARGIN_X + GUTTER_W, and GUTTER_W is box + gap, so the gap is
-			// exactly what separates the two.
-			nx := TEXT_MARGIN_X + gut_box - f32(len(num)) * char_w
-			nc := g_theme[.Text_Muted]
-			if gut_caret_start >= 0 && start == gut_caret_start {nc = g_theme[.Text_Primary]}
-			// .Doc, EXPLICITLY. text_draw defaults to the UI font, but `nx` above is
-			// computed from char_w -- the DOCUMENT's cell width -- so drawing these
-			// digits in the UI face right-aligns them against a measure they are not
-			// drawn in, and they creep as soon as the two families differ (which is
-			// the default: Cascadia Mono UI, Consolas doc). The numbers also want to
-			// sit on the same grid as the text rows they label.
-			plat.text_draw(gfx, t, num, nx, row_y, px, nc, .Doc)
-		}
 
 		draw_len := min(vis_end - start, len(line_buf))
 		n := base.pt_read(&doc.pt, start, line_buf[:draw_len])
@@ -5458,22 +5647,6 @@ doc_draw :: proc(
 		// say — breaks that agreement here rather than in itself, and would
 		// need this guard restructured so the lexer still sees the row.
 		if n > 0 {
-			// Line number, when the filter view is showing lines out of context.
-			if GUTTER_W > 0 {
-				fi := doc.filter_top + row
-				if fi < len(doc.filter_line_nos) {
-					num := fmt.tprintf("%d", doc.filter_line_nos[fi])
-					// Right-aligned against the gutter's text edge.
-					// .Doc for the same reason the editing gutter above passes it:
-					// `nx` is derived from char_w, the document's cell width, so the
-					// UI face text_draw otherwise defaults to right-aligns these
-					// against a measure they are not drawn in. Pre-existing and
-					// invisible only while both families happened to be the same
-					// width; a user-chosen document font is what exposes it.
-					nx := TEXT_MARGIN_X + GUTTER_W - f32(len(num) + 1) * char_w
-					plat.text_draw(gfx, t, num, nx, row_y, px, g_theme[.Text_Muted], .Doc)
-				}
-			}
 			// Links on this row, if Ctrl is held. Colour comes from the same
 			// Link_Hit list the hover and the click consume, so what is highlighted
 			// is exactly what is clickable. The underlines are drawn by
@@ -5578,17 +5751,99 @@ doc_draw :: proc(
 			cy = row_y
 			caret = true
 		}
-		// Advance the gutter's walk for the NEXT row. A new logical line begins
-		// only where this one ended, so a wrapped continuation gets no number --
-		// which is what stops a wrapped paragraph reading as N separate lines.
-		//
-		// An explicit tail rather than a `defer`: this loop body has no `continue`
-		// of its own (the only one belongs to the nested link scan), so the tail is
-		// reached every iteration and says plainly where the walk moves.
-		if gut_ok {
-			gut_head = line_end
-			if line_end {gut_line += 1}
-		}
 	}
 	return
+}
+
+// One visible row's line number, as the gutter will draw it.
+Gutter_Row :: struct {
+	row:     int,
+	line:    int, // 1-based line number of the row's logical line
+	current: bool, // the caret's line: Text_Primary rather than Text_Muted (§8)
+}
+
+// The numbers the gutter draws, one entry per visible row that begins a logical
+// line. The draw (doc_draw_gutter) consumes exactly this and nothing else, so a
+// test that asserts on it is asserting on what reaches the screen -- and the
+// pixel test in `gutterdrawtest` checks the other half, that the draw puts it
+// there.
+//
+// ONE doc_line_no_at call for the whole screen, seeded on the first visible row
+// and then walked. That is table_abs_rows' shape and it is copied for its
+// measured reason: that procedure's comment puts the call at 153.3 us in a debug
+// build, so a per-row lookup would spend 6.1 ms of a 40-row repaint re-counting
+// the same bytes.
+//
+// doc_line_no_at is 0-BASED ("newlines strictly before"), so the seed is +1. It
+// used to be guarded `exact && ln >= 1` -- a guard copied from table_abs_rows,
+// where line 0 is the header -- without that procedure's matching `- 1`. The
+// result was two bugs from one line (audit 2026-12-09, 07-01): no numbers at all
+// whenever line 1 was on screen, and every number it did draw one too low.
+//
+// A row is a HEAD (gets a number) when the byte before it is '\n' or it starts the
+// buffer. That is asked of the bytes, per row, rather than inferred from the
+// previous row's `line_end`: visible_next reports line_end = true for every capped
+// segment of a non-wrapped line longer than RENDER_LINE_CAP, so trusting it numbered
+// each segment as a new line and every number below such a line ran high. Rows are
+// contiguous, so each head after the first is exactly one more newline.
+//
+// REFUSES THE WHOLE SCREEN when the top row's number is not exact (the line index
+// is still climbing through a huge file, or an edit raced it). A confident wrong
+// number beside every row is development-loop.md §4's Shape A; a blank gutter for
+// the moment it takes the index to arrive is the honest answer, and the width is
+// already reserved, so nothing shifts when the numbers appear.
+//
+// The filter view's gutter shows each filtered row's REAL line number, counted by
+// the search worker in the same pass that found the match (filter_line_nos).
+gutter_rows :: proc(doc: ^Document, t: ^plat.Text, rows: int, allocator := context.temp_allocator) -> []Gutter_Row {
+	if doc == nil || !GUTTER.on || rows <= 0 {return nil}
+	out := make([dynamic]Gutter_Row, 0, rows, allocator)
+	it := visible_begin(doc, t, rows)
+	if GUTTER.filter {
+		for {
+			row, _, _, _, _, _, ok := visible_next(&it)
+			if !ok {break}
+			if fi := doc.filter_top + row; fi < len(doc.filter_line_nos) {
+				append(&out, Gutter_Row{row = row, line = doc.filter_line_nos[fi]})
+			}
+		}
+		return out[:]
+	}
+	line := 0
+	caret_start := -1
+	for {
+		row, start, _, _, _, _, ok := visible_next(&it)
+		if !ok {break}
+		head := start == 0 || byte_at(doc, start - 1) == '\n'
+		if row == 0 {
+			ln, exact := doc_line_no_at(doc, start)
+			if !exact {return nil}
+			line = ln + 1
+			if cs, cok := base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP); cok {caret_start = cs}
+		} else if head {
+			line += 1
+		}
+		if head {append(&out, Gutter_Row{row = row, line = line, current = start == caret_start})}
+	}
+	return out[:]
+}
+
+// Draw the gutter's numbers. Called by render_frame AFTER the horizontal-scroll
+// cover strip, so nothing the text pass drew -- panned glyphs, selection or find
+// quads -- can sit on top of them.
+//
+// .Doc, EXPLICITLY. text_draw defaults to the UI font, but `nx` is computed from
+// char_w -- the DOCUMENT's cell width -- so drawing these digits in the UI face
+// right-aligns them against a measure they are not drawn in, and they creep as
+// soon as the two families differ (which is the default: Cascadia Mono UI,
+// Consolas doc).
+doc_draw_gutter :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document, px, char_w: f32, rows: int) {
+	for r in gutter_rows(doc, t, rows) {
+		num := fmt.tprintf("%d", r.line)
+		// Right-aligned against the number box's right edge, where the box ends and
+		// the gap begins; the text column starts at GUTTER.clip_x, past the gap.
+		nx := GUTTER.x + GUTTER.box_w - f32(len(num)) * char_w
+		nc := g_theme[.Text_Primary] if r.current else g_theme[.Text_Muted]
+		plat.text_draw(gfx, t, num, nx, row_baseline_y(px, r.row), px, nc, .Doc)
+	}
 }

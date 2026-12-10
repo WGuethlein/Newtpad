@@ -1440,16 +1440,8 @@ main :: proc() {
 			// backup of every dirty buffer, once a second, on an idle app.
 			// disk_changed is the flag that remembers; disk_stamp only records what
 			// we have already been told.
-			if d.modified {
-				// Never discard the user's edits silently. Mark and let them choose.
-				d.disk_changed = true
-				d.disk_stamp = c.stamp
-			} else if doc_absorb_append(d, c.stamp.size) {
-				d.disk_stamp = c.stamp
-			} else if !doc_reload(d) {
-				d.disk_changed = true
-				d.disk_stamp = c.stamp
-			}
+			// Modified / append / reload, plus the tail-follow pin around them.
+			doc_merge_disk_change(d, c.stamp, &text)
 			// If what changed on disk was the active theme's file, re-apply it.
 			// Only on a branch that actually took the new bytes: when
 			// d.disk_changed is set the user's edits won.
@@ -1472,7 +1464,9 @@ main :: proc() {
 		// Take whatever the search worker published since the last frame (and
 		// restart it if an edit invalidated the results).
 		doc = app_active(&app)
+		tail_pin := doc.tail_follow && doc_tail_pinned(doc, &text)
 		find_merge(doc)
+		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 
 		// Keep the caret on screen only when it moved on this tab this frame.
 		if !doc.filter && app.active == active_before && doc.cursor != cursor_before {
@@ -1747,6 +1741,9 @@ frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^p
 		doc_update_gutter(doc, char_w, app.settings.gutter) // before view_cols: the gutter narrows the text
 		doc.view_cols = doc_view_cols(doc_editor_right(doc, f32(window.width), app.settings.split_frac), char_w, doc_wraps(doc))
 		doc.view_rows = fd.rows
+		// The width just changed under the anchor (gutter toggle, resize, zoom):
+		// keep the same text at the top and the caret on screen.
+		doc_reanchor_view(doc, text, fd.rows, fd.drawn)
 		// Horizontal scroll: clamp to real content, then mirror into H_SCROLL for
 		// this frame so the whole frame's column geometry agrees. This is the
 		// one call per frame to the MUTATING scan (doc_update_max_hscroll) --
@@ -2644,12 +2641,31 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	}
 
 	// Horizontal scroll draws each line shifted left, so glyphs left of the first
-	// visible cell bleed into the left margin. Cover that thin strip with the
-	// background (the caret sits at/after the margin, so it is never covered; the
-	// right-side overrun is already hidden by the scrollbar drawn below).
+	// visible cell bleed into the left margin AND the line-number gutter. Cover
+	// [0, GUTTER.clip_x) -- the text column's left edge, from the gutter's own
+	// producer -- with the background (the caret sits at/after that edge, so it is
+	// never covered; the right-side overrun is already hidden by the scrollbar
+	// drawn below). This was TEXT_MARGIN_X wide, a width that predates the gutter
+	// and never grew with it, so panned text drew over the numbers (07-02).
 	if H_SCROLL > 0 {
 		ctop, cbot := doc_content_box(doc, f32(window.height))
-		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, ctop}, size = {TEXT_MARGIN_X, cbot - ctop}, color = g_theme[.Bg_Base]}})
+		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, ctop}, size = {GUTTER.clip_x, cbot - ctop}, color = g_theme[.Bg_Base]}})
+		// The current-line tint runs from x = 0 under everything; the strip just
+		// erased its left end, so put that end back. Same producer, clipped to the
+		// strip -- the tint over Bg_Base is exactly what was there before.
+		if !doc.filter && rc.app.settings.current_line {
+			if q, ok := doc_current_line_rect(doc, text, px, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), drawn); ok {
+				q.size.x = min(q.size.x, GUTTER.clip_x)
+				plat.quads_draw(gfx, quad_pipe, []plat.Quad{q})
+			}
+		}
+	}
+
+	// The line-number gutter, AFTER the cover strip so nothing the text pass drew
+	// can sit on top of it. Only where the text pass ran: the grid and full Preview
+	// replace it (and gutter_layout reserves nothing there outside the filter).
+	if doc != nil && doc.kind == .Text && !doc.table && doc.md_mode != .Preview {
+		doc_draw_gutter(gfx, text, doc, px, char_w, drawn)
 	}
 
 	// Bookmark marks, in the left margin. AFTER the H_SCROLL cover strip above,
@@ -3049,9 +3065,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// defect the tab labels carried.
 			col := g_theme[.Warning] if L.warn else g_theme[.Text_Muted]
 			for c, i in L.cells {
-				cc := col
-				if i == L.accent {cc = g_theme[.Accent]} // the selection cell
-				if i == L.success {cc = g_theme[.Success]} // `Saved`
+				cc := g_theme[status_cell_role(L, i)]
 				plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX, cc)
 				// A 1px border_subtle at every cell's LEFT edge except the bar's
 				// very first -- read off §13's mockup DOM, where the right group's
