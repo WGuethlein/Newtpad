@@ -675,6 +675,14 @@ find_extend :: proc(doc: ^Document) {
 		pop(&doc.filter_lines)
 		pop(&doc.filter_line_nos)
 	}
+	// The trim keeps filter_gen, so a filter selection on a trimmed line would
+	// stay live -- and the rescan may not list that line again (the append grew
+	// `d ERROR` into `d ERRORX more`, which a whole-word ERROR no longer matches).
+	// Owed, not done here: the rescan may re-find the line, and dropping the
+	// selection now would lose it on every append to a file with no final
+	// newline. find_merge settles it once the extension is merged to the end
+	// (find_sel_recheck_owed).
+	f.sel_recheck = true
 	f.merged = min(f.merged, k)
 	f.matches, f.match_len = s.matches[:f.merged], s.match_len[:f.merged]
 	// An append never auto-selects. The jump exists for a query being typed; here
@@ -772,8 +780,13 @@ find_hold_release :: proc(doc: ^Document) {
 		}
 	}
 	if top_line >= 0 {
-		i := 0
-		for i < len(doc.filter_lines) && doc.filter_lines[i] < top_line {i += 1}
+		// The first row at or after the held top line, through the row model.
+		i, iok := filter_row_of(doc, top_line)
+		if !iok {
+			i = 0
+		} else if r, _ := filter_row_at(doc, i); r.line_start < top_line {
+			i += 1
+		}
 		doc.filter_top = clamp(i, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
 		doc.filter_top_off = 0
 	}
@@ -781,6 +794,23 @@ find_hold_release :: proc(doc: ^Document) {
 		f.last_total = n
 		f.last_current = f.current
 	}
+	// The released list is complete, and it replaced the old one under the SAME
+	// filter_gen (find_recompute_core puts it back), so a selection whose line the
+	// re-run no longer lists would otherwise stay live. Settle it now.
+	filter_sel_recheck(doc)
+}
+
+// An extension (find_extend) trimmed the list; once the rescan is merged to the
+// end, drop a filter selection whose ends are no longer on listed lines. Deferred
+// from find_merge, so it runs after whichever merge completes the scan -- inside
+// find_extend for an ordinary tail, frames later for a big one.
+@(private = "file")
+find_sel_recheck_owed :: proc(doc: ^Document) {
+	f, s := &doc.find, &doc.search
+	if !f.sel_recheck || f.hold.on || f.dirty {return}
+	if !intrinsics.atomic_load(&s.done) || f.merged != intrinsics.atomic_load(&s.count) {return}
+	f.sel_recheck = false
+	filter_sel_recheck(doc)
 }
 
 // Re-run the search on a document a reload just rebuilt, keeping what the user
@@ -905,7 +935,8 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 			cur = f0.current
 			h.current_at = f0.matches[cur]
 		}
-		h.top_line = doc.filter_lines[top] if top >= 0 && top < len(doc.filter_lines) else -1
+		h.top_line = -1
+		if tr, tok := filter_row_at(doc, top); tok {h.top_line = tr.line_start} // a ROW index, through the row model
 		h.truncated = f0.truncated
 		// The filter list itself moves aside untouched; search_reset clears the
 		// (now empty) fields and the release rebuilds them.
@@ -916,7 +947,8 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 	search_reset(doc)
 	// A held re-run is an append's, not a new query's: the rows it will publish
 	// are the same rows plus new ones, so the filter selection survives it.
-	// find_hold_release re-checks that the selection's ends are still listed.
+	// find_hold_release re-checks that the selection's ends are still listed
+	// (filter_sel_recheck), as find_merge does after an extension's trim.
 	if hold {doc.filter_gen = gen}
 	f := &doc.find
 	s := &doc.search
@@ -978,6 +1010,7 @@ find_merge :: proc(doc: ^Document) {
 	// A return to the filter view waiting for its top line to be published
 	// (filter_return_apply) retries after every merge, whichever way it exits.
 	defer if doc.filter_return.pending {filter_return_apply(doc)}
+	defer find_sel_recheck_owed(doc)
 	if f.dirty && s.th == nil {
 		find_recompute(doc) // an edit landed; restart once, here
 		return
@@ -2416,7 +2449,8 @@ filter_return_apply :: proc(doc: ^Document) {
 	n := filter_row_count(doc)
 	ri, ok := filter_row_of(doc, r.top_line)
 	tls, _ := base.pt_line_start_cap(&doc.pt, r.top_line, RENDER_LINE_CAP)
-	found := ok && doc.filter_lines[ri] == tls
+	trow, _ := filter_row_at(doc, ri)
+	found := ok && trow.line_start == tls
 	// "Finished" means MERGED to the end, not that the worker is done: `done` can
 	// turn true between a merge's read of the count and this call, with the last
 	// rows still unpublished -- which restored to whatever row happened to be

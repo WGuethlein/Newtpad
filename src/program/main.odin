@@ -2272,7 +2272,9 @@ frame_filter_select :: proc(text: ^plat.Text, window: ^plat.Window, doc: ^Docume
 	switch act {
 	case .None:
 	case .Place, .Extend, .Jump:
-		off := doc_pos_at(doc, text, mx, my, px, char_w, drawn)
+		// Through filter_target_at, the producer the context menu will read, so the
+		// press and the menu cannot name different bytes under one pointer.
+		off := filter_target_at(doc, text, f32(mx), f32(my), px, char_w, drawn).off
 		filter_sel_set(doc, off, act == .Extend)
 		doc.fsel.focus = true
 		doc.fsel.reveal = true

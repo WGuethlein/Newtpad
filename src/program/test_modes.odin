@@ -4433,6 +4433,116 @@ when NEWTPAD_TESTS {
 			s, _, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
 			li_chk(&bad, n == filter_row_count(d) && strings.has_suffix(s, "row 53 x after ctrl+a"), fmt.tprintf("Ctrl+A covers rows appended after it (%d lines of %d)", n, filter_row_count(d)))
 		}
+
+		// THE STALE COPY (review finding 1). A file with no final newline whose
+		// last line matches; the user selects that row; the log appends to the
+		// SAME line, so it stops matching. find_extend trims the line and
+		// rescans it, the row disappears -- and the selection, still current by
+		// filter_gen, used to copy the hidden line's bytes. Two halves, each
+		// sabotaged on its own: filter_sel_recheck drops the selection once the
+		// extension has merged; filter_sel_walk walks LISTED rows only, which is
+		// what keeps a copy honest in between.
+		fmt.println("-- an append that unlists the selected row drops the selection (finding 1) --")
+		stale_part :: proc(bad: ^int, path, label: string, regex: bool) {
+			plat.file_write_atomic(path, transmute([]u8)string("a ERROR\nb ERROR\nc ok\nd ERROR"))
+			k: Fk_Doc
+			k.app.settings = settings_default()
+			menu_init(&k.app.menu)
+			k.doc = new(Document)
+			ok: bool
+			k.doc^, ok = doc_open(path)
+			app_activate(&k.app, app_add(&k.app, k.doc))
+			for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+			defer app_destroy(&k.app)
+			d := k.doc
+			find_open(d, false)
+			// Literal whole-word: find_extend's resumable rescan. A regex goes
+			// through find_rerun_held and the hold's release instead.
+			if regex {
+				d.find.regex, d.find.whole_word = true, true
+				for r in "ERRO[R]" {find_input_rune(d, r)}
+			} else {
+				d.find.whole_word = true
+				for r in "ERROR" {find_input_rune(d, r)}
+			}
+			find_wait(d)
+			find_set_filter(d, true)
+			li_chk(bad, ok && filter_row_count(d) == 3, fmt.tprintf("%s: fixture lists the three ERROR lines (%d)", label, filter_row_count(d)))
+			last, _ := filter_row_at(d, 2)
+			filter_sel_set(d, last.line_start, false)
+			filter_sel_set(d, d.pt.length, true)
+			d.fsel.focus = true
+			s0, _, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(bad, s0 == "d ERROR", fmt.tprintf("%s: the last row is selected (%q)", label, s0))
+			gen := d.filter_gen
+			t: plat.Text
+			f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+			os.write(f, transmute([]u8)string("X more\n"))
+			os.close(f)
+			// The watcher's own entry point, not doc_absorb_append directly.
+			doc_take_disk_change(d, plat.file_stamp(path), &t)
+			find_wait(d)
+			li_chk(bad, strings.has_suffix(doc_text_for_test(d), "d ERRORX more\n") && filter_row_count(d) == 2, fmt.tprintf("%s: the append was taken and the row left the list (%d rows)", label, filter_row_count(d)))
+			s1, res, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(bad, !filter_sel_live(d), fmt.tprintf("%s: the selection on the unlisted row is dropped (live %v, gen %d -> %d)", label, filter_sel_live(d), gen, d.filter_gen))
+			li_chk(bad, !strings.contains(s1, "ERRORX") && res != .Ok, fmt.tprintf("%s: ...and Ctrl+C has nothing to copy (%v, %q)", label, res, s1))
+			li_chk(bad, d.fsel.focus, fmt.tprintf("%s: ...while the list keeps the keys", label))
+		}
+		stale_part(&bad, fmt.tprintf("%s\\stale.log", dir), "literal, whole word", false)
+		stale_part(&bad, fmt.tprintf("%s\\stale_re.log", dir), "regex (the hold)", true)
+
+		// The walk's half on its own: a live selection whose end sits on a line
+		// the list does not show copies only the listed rows -- never the hidden
+		// line's bytes. Set directly, past the recheck, which is the window
+		// between find_extend's trim and the merge that runs it.
+		{
+			src := "a ERROR\nb hidden\nc ERROR\nd hidden tail"
+			k: Fk_Doc
+			fk_open(&k, src, "ERROR", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			r0, _ := filter_row_at(d, 0)
+			filter_sel_set(d, r0.line_start + 2, false)
+			filter_sel_set(d, len(src) - 2, true) // inside "d hidden tail"
+			s, res, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, res == .Ok && s == "ERROR\nc ERROR" && n == 2, fmt.tprintf("a selection ending on a hidden line copies the listed rows only (%q, %d lines)", s, n))
+			filter_sel_set(d, strings.index(src, "b hidden") + 3, false) // the anchor on a hidden line too
+			filter_sel_set(d, len(src) - 2, true)
+			s, res, n = filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, s == "c ERROR" && n == 1, fmt.tprintf("...and one starting on a hidden line starts at the next listed row (%q)", s))
+		}
+
+		// Ctrl+A (fsel.all) through the same unlisting append: the selection
+		// stays (it means "every listed row"), and the copy is the listed rows.
+		{
+			path := fmt.tprintf("%s\\stale_all.log", dir)
+			plat.file_write_atomic(path, transmute([]u8)string("a ERROR\nb ERROR\nc ok\nd ERROR"))
+			k: Fk_Doc
+			k.app.settings = settings_default()
+			menu_init(&k.app.menu)
+			k.doc = new(Document)
+			ok: bool
+			k.doc^, ok = doc_open(path)
+			app_activate(&k.app, app_add(&k.app, k.doc))
+			for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+			defer app_destroy(&k.app)
+			d := k.doc
+			find_open(d, false)
+			d.find.whole_word = true
+			for r in "ERROR" {find_input_rune(d, r)}
+			find_wait(d)
+			find_set_filter(d, true)
+			filter_select_all(d)
+			t: plat.Text
+			f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+			os.write(f, transmute([]u8)string("X more\ne ERROR\n"))
+			os.close(f)
+			doc_take_disk_change(d, plat.file_stamp(path), &t)
+			find_wait(d)
+			s, res, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, ok && filter_sel_live(d) && d.fsel.all, "Ctrl+A survives an append that unlists its last row")
+			li_chk(&bad, res == .Ok && s == "a ERROR\nb ERROR\ne ERROR" && n == 3, fmt.tprintf("...and copies the listed rows, the unlisted one left out and the new one in (%q)", s))
+		}
 		mode_done("filtercopytest", bad)
 	}
 

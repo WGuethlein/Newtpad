@@ -1841,15 +1841,44 @@ filter_row_at :: proc(doc: ^Document, ri: int) -> (r: Filter_Row, ok: bool) {
 // before it, by binary search. ok is false only when `off` lies before the first
 // row. It does NOT prove `off` is on that row's line rather than on a hidden
 // line after it -- filter_off_listed answers that, at the cost of a bounded scan.
+//
+// Through filter_row_at, not filter_lines: once context rows exist the row index
+// and the filter_lines index differ, and this is the search every consumer leans
+// on. A Gap row shares its line start with the row after it, and the search
+// returns the LAST row at or before `off` -- so an offset never resolves to a
+// Gap, it resolves to the real row the gap precedes.
 filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
 	n := filter_row_count(doc)
-	if n == 0 || off < doc.filter_lines[0] {return 0, false}
-	lo, hi := 0, n // invariant: lines[lo] <= off, answer in [lo, hi)
+	if n == 0 {return 0, false}
+	if r0, _ := filter_row_at(doc, 0); off < r0.line_start {return 0, false}
+	lo, hi := 0, n // invariant: row(lo).line_start <= off, answer in [lo, hi)
 	for hi - lo > 1 {
 		mid := (lo + hi) / 2
-		if doc.filter_lines[mid] <= off {lo = mid} else {hi = mid}
+		if r, _ := filter_row_at(doc, mid); r.line_start <= off {lo = mid} else {hi = mid}
 	}
 	return lo, true
+}
+
+// Does row `ri`'s line hold byte `off` -- is there no line break in
+// [line_start, off)? Exact, not capped: the scan stops at the row's own line
+// end, so it costs at most that line (or the distance to `off`, if shorter).
+// `off` at the line's end (on its '\n') counts as on the line: that is where
+// End puts a caret.
+filter_row_holds :: proc(doc: ^Document, ri, off: int) -> bool {
+	r, ok := filter_row_at(doc, ri)
+	if !ok || off < r.line_start || r.kind == .Gap {return false}
+	return base.pt_line_end_cap(&doc.pt, r.line_start, off - r.line_start) >= off
+}
+
+// The next row at or after `ri` (dir = +1) or at or before it (dir = -1) that a
+// caret may sit on: every kind but .Gap, which has no bytes (spec §6). ok is
+// false past either end. Caret moves step through this, so a Gap row is crossed,
+// never landed on.
+filter_caret_row :: proc(doc: ^Document, ri, dir: int) -> (int, bool) {
+	for i := ri; i >= 0 && i < filter_row_count(doc); i += dir {
+		if r, _ := filter_row_at(doc, i); r.kind != .Gap {return i, true}
+	}
+	return ri, false
 }
 
 // --- the filter view's selection (spec §2) -------------------------------------
@@ -2016,14 +2045,20 @@ Filter_Target :: struct {
 	has_link:       bool,
 }
 
+//
+// THE PRESS READS THIS TOO (frame_filter_select), so the byte a click places the
+// caret on and the byte a context menu would act on are one producer's answer.
+// `off` is filled even when `ok` is false: a press below the last row still
+// places, at that row's end (doc_pos_at's clamp, the editor's convention), while
+// a menu asks `ok` and offers nothing there.
 filter_target_at :: proc(doc: ^Document, t: ^plat.Text, mx, my, px, char_w: f32, rows: int) -> (tg: Filter_Target) {
 	if !filter_list_owns(doc) {return}
+	tg.off = doc_pos_at(doc, t, i32(mx), i32(my), px, char_w, rows)
 	ls, ok := doc_filter_line_at(doc, t, my, px, rows)
 	if !ok {return}
 	ri, rok := filter_row_of(doc, ls)
 	if !rok {return}
 	tg.row, _ = filter_row_at(doc, ri)
-	tg.off = doc_pos_at(doc, t, i32(mx), i32(my), px, char_w, rows)
 	filter_target_sel(doc, &tg)
 	tg.link, tg.has_link = links_hit(links_layout(doc, t, rows), px, char_w, mx, my)
 	tg.ok = true
@@ -2050,14 +2085,26 @@ filter_target_sel :: proc(doc: ^Document, tg: ^Filter_Target) {
 	}
 }
 
-// Is `off` on a LISTED line? Bounded: an offset further than RENDER_LINE_CAP
-// into its line cannot be placed by any filter gesture, so it answers false.
+// Is `off` on a LISTED line? Through the row model (filter_row_of, then
+// filter_row_holds), so a Context row counts as listed the day one exists. Exact:
+// the scan is the candidate row's own line, up to `off`.
 filter_off_listed :: proc(doc: ^Document, off: int) -> bool {
 	if doc == nil || off < 0 || off > doc.pt.length {return false}
-	ls, exact := base.pt_line_start_cap(&doc.pt, off, RENDER_LINE_CAP)
-	if !exact {return false}
-	ri, ok := filter_row_of(doc, ls)
-	return ok && doc.filter_lines[ri] == ls
+	ri, ok := filter_row_of(doc, off)
+	return ok && filter_row_holds(doc, ri, off)
+}
+
+// After the list changed under a live selection without a restart (an append
+// trimmed and re-scanned the last line, or a held re-run replaced the list), the
+// selection survives only if both its ends are still on listed lines. `all`
+// resolves at use time and needs no check. Clears the selection, not the focus:
+// the list still has the keys, the next arrow shows a caret again at the top row.
+// Copy does not rely on this alone -- filter_sel_text walks listed rows only.
+filter_sel_recheck :: proc(doc: ^Document) {
+	if !doc.fsel.on || doc.fsel.all || doc.fsel.gen != doc.filter_gen {return}
+	if filter_off_listed(doc, doc.fsel.anchor) && filter_off_listed(doc, doc.fsel.caret) {return}
+	doc.fsel.on = false
+	doc.fsel.anchor, doc.fsel.caret = 0, 0
 }
 
 doc_filtering :: proc(doc: ^Document) -> bool {
@@ -2790,6 +2837,9 @@ Find :: struct {
 	// An append landed while the scan was still running over the old bytes;
 	// find_merge extends the results once it finishes (find_absorb_append).
 	tail_owed:    bool,
+	// An extension trimmed the filter list: once its rescan is merged, drop a
+	// filter selection whose line is no longer listed (find_sel_recheck_owed).
+	sel_recheck:  bool,
 	// The match to make current again after a reload re-ran the search, as its
 	// offset + 1 (0 = none): the old index means nothing in a new result set.
 	reselect:     int,
@@ -5412,17 +5462,22 @@ filter_row_span :: proc(doc: ^Document, ri: int) -> (ls, ve: int) {
 filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select: bool) {
 	n := filter_row_count(doc)
 	if n == 0 {return}
+	// The first and last rows a caret may sit on: Gap rows (reserved, spec §6) are
+	// crossed, never landed on -- filter_caret_row is every step's row source.
+	first, _ := filter_caret_row(doc, 0, 1)
+	last, _ := filter_caret_row(doc, n - 1, -1)
 	if !filter_sel_live(doc) {
 		// No caret yet: the first key shows one at the top visible row.
-		ls, _ := filter_row_span(doc, clamp(doc.filter_top, 0, n - 1))
+		tr, _ := filter_caret_row(doc, clamp(doc.filter_top, 0, n - 1), 1)
+		ls, _ := filter_row_span(doc, tr)
 		filter_sel_set(doc, ls, false)
 		return
 	}
 	if doc.fsel.all {
 		// Materialize Ctrl+A before a key moves from it: first row start to the
 		// last row's visible end, the caret at the end like doc_select_all's.
-		f, _ := filter_row_span(doc, 0)
-		_, l := filter_row_span(doc, n - 1)
+		f, _ := filter_row_span(doc, first)
+		_, l := filter_row_span(doc, last)
 		doc.fsel.anchor, doc.fsel.caret, doc.fsel.all = f, l, false
 	}
 	c := doc.fsel.caret
@@ -5437,31 +5492,31 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 			target = lo // collapse, as doc_cursor_left does
 		} else if c > ls {
 			target = prev_rune(doc, c)
-		} else if ri > 0 {
-			_, target = filter_row_span(doc, ri - 1)
+		} else if pr, pok := filter_caret_row(doc, ri - 1, -1); pok {
+			_, target = filter_row_span(doc, pr)
 		}
 	case .Cursor_Right:
 		if !select && lo != hi {
 			target = hi
 		} else if c < ve {
 			target = next_rune(doc, c)
-		} else if ri + 1 < n {
-			target, _ = filter_row_span(doc, ri + 1)
+		} else if nr, nok := filter_caret_row(doc, ri + 1, 1); nok {
+			target, _ = filter_row_span(doc, nr)
 		}
 	case .Cursor_Home:
 		target = ls
 	case .Cursor_End:
 		target = ve
 	case .Doc_Start:
-		target, _ = filter_row_span(doc, 0)
+		target, _ = filter_row_span(doc, first)
 	case .Doc_End:
-		_, target = filter_row_span(doc, n - 1)
+		_, target = filter_row_span(doc, last)
 	case .Word_Left:
 		w := word_left_of(doc, c)
 		if w >= ls {
 			target = w
-		} else if ri > 0 {
-			pls, pve := filter_row_span(doc, ri - 1)
+		} else if pr, pok := filter_caret_row(doc, ri - 1, -1); pok {
+			pls, pve := filter_row_span(doc, pr)
 			// Onto the previous LISTED row only when the word step lands on it;
 			// a step into a hidden line stops at that row's end instead.
 			target = w if w >= pls && w <= pve else (ls if c > ls else pve)
@@ -5472,8 +5527,8 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		w := word_right_of(doc, c)
 		if w <= ve {
 			target = w
-		} else if ri + 1 < n {
-			nls, nve := filter_row_span(doc, ri + 1)
+		} else if nr, nok := filter_caret_row(doc, ri + 1, 1); nok {
+			nls, nve := filter_row_span(doc, nr)
 			target = w if w >= nls && w <= nve else (ve if c < ve else nls)
 		} else {
 			target = ve
@@ -5495,18 +5550,19 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 			} else {
 				nv, more := filter_next_row(doc, t, vs)
 				if !more {
-					_, target = filter_row_span(doc, n - 1) // the last row: its visible end
+					_, target = filter_row_span(doc, last) // the last row: its visible end
 				} else {
 					target = line_offset_at_cell(doc, t, nv, filter_vrow_end(doc, t, nv), col)
 				}
 			}
-		} else if up && ri == 0 {
+		} else if up && ri <= first {
 			target = ls // already the first row: clamp to its start, mirroring the editor
-		} else if !up && ri + 1 >= n {
+		} else if !up && ri >= last {
 			target = ve // already the last row: clamp to its visible end
 		} else {
 			col := line_cell_col(doc, t, ls, c)
-			nls, nve := filter_row_span(doc, ri - 1 if up else ri + 1)
+			step, _ := filter_caret_row(doc, ri - 1 if up else ri + 1, -1 if up else 1)
+			nls, nve := filter_row_span(doc, step)
 			target = line_offset_at_cell(doc, t, nls, nve, col)
 		}
 	case:
@@ -5541,9 +5597,46 @@ Filter_Copy :: enum u8 {
 filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := context.allocator) -> (s: string, res: Filter_Copy, lines: int) {
 	lo, hi, ok := filter_sel_range(doc)
 	if !ok || lo >= hi {return "", .Empty, 0}
-	ri, rok := filter_row_of(doc, lo)
-	if !rok {ri = 0}
 	buf := make([dynamic]u8, 0, min(hi - lo, limit, 1 << 20), allocator)
+	_, res, lines = filter_sel_walk(doc, lo, hi, limit, &buf)
+	if res != .Ok {
+		delete(buf)
+		return "", res, 0
+	}
+	return string(buf[:]), .Ok, lines
+}
+
+// What filter_sel_text would produce, counted rather than copied: its byte length
+// and line count, for the status bar's `42 selected, 3 lines` (§13). The SAME
+// walk, so the count on screen is the size of what Ctrl+C puts on the clipboard.
+// `exact` is false past `limit` bytes -- the walk stops there rather than scan a
+// Ctrl+A over a huge list every frame -- and the bar then says `N+`.
+filter_sel_measure :: proc(doc: ^Document, limit := SEL_LINE_CAP) -> (bytes, lines: int, exact: bool) {
+	lo, hi, ok := filter_sel_range(doc)
+	if !ok || lo >= hi {return 0, 0, true}
+	n, res, l := filter_sel_walk(doc, lo, hi, limit, nil)
+	if res == .Too_Large {return limit, 0, false}
+	return n, l, res == .Ok
+}
+
+// The one walk behind the copy and the count. Appends to `out` when it is not
+// nil; either way returns the bytes produced, so far as `limit` allows.
+@(private = "file")
+filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -> (total: int, res: Filter_Copy, lines: int) {
+	// ONLY LISTED ROWS are ever emitted. The walk starts at the row whose line
+	// holds `lo` -- or, when `lo` is not on a listed line (a stale selection whose
+	// line left the list: an append that grew it past the match, a re-run that
+	// dropped it), at the NEXT listed row, from its start. filter_row_of alone is
+	// the row at or BEFORE `lo`, and starting there at max(lo, line_start) copied
+	// the unlisted line `lo` sat on (the 2026-12-09 review's repro: select the last
+	// row, the log grows it into a non-match, Ctrl+C still wrote it). So a stale
+	// selection can at worst copy less, never a line the view does not show.
+	ri, rok := filter_row_of(doc, lo)
+	if !rok {
+		ri = 0
+	} else if !filter_row_holds(doc, ri, lo) {
+		ri += 1
+	}
 	term: [2]u8
 	nterm := 0
 	first := true
@@ -5557,27 +5650,24 @@ filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := c
 		if r.line_start > hi {break}
 		if r.kind == .Gap {continue}
 		start := max(lo, r.line_start)
-		budget := limit - len(buf) - nterm
-		if budget < 0 {
-			delete(buf)
-			return "", .Too_Large, 0
-		}
+		budget := limit - total - nterm
+		if budget < 0 {return total, .Too_Large, 0}
 		le := base.pt_line_end_cap(&doc.pt, start, budget + 2)
 		ve := base.pt_row_vis_end(&doc.pt, start, le, true)
 		end := max(start, min(hi, ve))
-		if !first {append(&buf, ..term[:nterm])}
+		if !first {
+			if out != nil {append(out, ..term[:nterm])}
+			total += nterm
+		}
 		first = false
 		if n := end - start; n > 0 {
-			if len(buf) + n > limit {
-				delete(buf)
-				return "", .Too_Large, 0
+			if total + n > limit {return total, .Too_Large, 0}
+			if out != nil {
+				at := len(out)
+				resize(out, at + n)
+				if base.pt_read(&doc.pt, start, out[at:]) != n {return total, .Unreadable, 0}
 			}
-			at := len(buf)
-			resize(&buf, at + n)
-			if base.pt_read(&doc.pt, start, buf[at:]) != n {
-				delete(buf)
-				return "", .Unreadable, 0
-			}
+			total += n
 		}
 		// Lines counted for the notice: an empty final segment is a terminator,
 		// not a line.
@@ -5590,18 +5680,16 @@ filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := c
 			term[0], nterm = '\n', 1
 		}
 	}
-	if len(buf) > limit {
-		delete(buf)
-		return "", .Too_Large, 0
-	}
-	return string(buf[:]), .Ok, lines
+	if total > limit {return total, .Too_Large, 0}
+	return total, .Ok, lines
 }
 
 // Ctrl+A in the filter view: every listed row, resolved at use time so rows
 // appended afterwards are in it (spec owner decision 6).
 filter_select_all :: proc(doc: ^Document) {
 	if filter_row_count(doc) == 0 {return}
-	f, _ := filter_row_span(doc, 0)
+	r0, _ := filter_caret_row(doc, 0, 1)
+	f, _ := filter_row_span(doc, r0)
 	filter_sel_set(doc, f, false)
 	doc.fsel.all = true
 }
@@ -5611,7 +5699,8 @@ filter_select_all :: proc(doc: ^Document) {
 filter_focus_list :: proc(doc: ^Document) -> bool {
 	if !filter_list_owns(doc) {return false}
 	if !filter_sel_live(doc) {
-		ls, _ := filter_row_span(doc, clamp(doc.filter_top, 0, filter_row_count(doc) - 1))
+		tr, _ := filter_caret_row(doc, clamp(doc.filter_top, 0, filter_row_count(doc) - 1), 1)
+		ls, _ := filter_row_span(doc, tr)
 		filter_sel_set(doc, ls, false)
 	}
 	doc.fsel.focus = true
