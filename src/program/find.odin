@@ -2132,9 +2132,10 @@ find_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: i
 	for n < len(out) {
 		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
 		if !ok {break}
-		// Only a Match row is highlighted (HANDOFF §6dx): a Gap has no bytes, and a
-		// context row is shown for its neighbourhood, not for a hit.
-		if it.kind == .Gap || it.kind == .Context {continue}
+		// A Gap has no bytes. A context row holds no match START (it would be a
+		// Match row), but a multi-line match's tail can reach one, and that is
+		// highlighted by offset like anywhere else (spec §4).
+		if it.kind == .Gap {continue}
 		ry := row_rect_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL
 		for mi < len(f.matches) && f.matches[mi] <= end && n < len(out) {
@@ -2388,6 +2389,7 @@ Filter_Return :: struct {
 	key:           u64, // find_query_key at the jump
 	top_line:      int, // line start of the first visible row (shifted by edits)
 	top_off:       int, // wrap's sub-row within top_line (F7); filter_top_start snaps it
+	top_back:      int, // Gap rows above top_line's row that were on top (filter_top_ref)
 	anchor, caret: int, // the selection (shifted by edits)
 	all, focus:    bool,
 	gen:           u64, // doc.filter_gen at the jump
@@ -2438,7 +2440,10 @@ filter_return_apply :: proc(doc: ^Document) {
 		return
 	}
 	n := filter_row_count(doc)
-	ri, ok := filter_row_of(doc, r.top_line)
+	// Through filter_top_resolve, so a Gap that was on top (it shares the next
+	// row's line start) comes back on top rather than the row under it.
+	_, ok := filter_row_of(doc, r.top_line)
+	ri := filter_top_resolve(doc, r.top_line, r.top_back)
 	tls, _ := base.pt_line_start_cap(&doc.pt, r.top_line, RENDER_LINE_CAP)
 	trow, _ := filter_row_at(doc, ri)
 	found := ok && trow.line_start == tls
@@ -2494,12 +2499,14 @@ filter_jump :: proc(doc: ^Document) -> bool {
 filter_jump_to :: proc(doc: ^Document, at: int) {
 	live := filter_sel_live(doc)
 	// Remember the place for Ctrl+L to come back to (spec §5).
-	top, _ := filter_row_at(doc, doc.filter_top)
+	top_line, top_back, tok := filter_top_ref(doc)
+	if !tok {top_line = 0}
 	doc.filter_return = {
 		valid    = true,
 		key      = find_query_key(doc),
-		top_line = top.line_start,
+		top_line = top_line,
 		top_off  = doc.filter_top_off,
+		top_back = top_back,
 		anchor   = doc.fsel.anchor if live else -1,
 		caret    = doc.fsel.caret if live else -1,
 		all      = doc.fsel.all && live,

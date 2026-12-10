@@ -4493,6 +4493,31 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, d.filter && d.filter_top == 0, fmt.tprintf("a plain Ctrl+L, Ctrl+L with no jump starts at the top, as before (%d)", d.filter_top))
 		}
 
+		fmt.println("-- context lines on: Enter from a context row, then Ctrl+L, is the same place (HANDOFF §6dx) --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 400 {fmt.sbprintf(&sb, "row %d %s\n", i, "x hit" if i % 20 == 5 else "filler")}
+			k: Fk_Doc
+			fk_open(&k, strings.to_string(sb), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			fk_key(&k, &t, .X, alt = true) // Alt+X, through the real key route
+			li_chk(&bad, d.find.show_context && filter_row_count(d) > len(d.filter_lines), fmt.tprintf("Alt+X turned context on (%d rows over %d matches)", filter_row_count(d), len(d.filter_lines)))
+			// A selection from a context row across a gap, with a GAP on top.
+			g := -1
+			for ri in 3 ..< filter_row_count(d) {if r, _ := filter_row_at(d, ri); r.kind == .Gap {g = ri;break}}
+			lo, hi := fr_place(d, g, g + 2, g + 9)
+			ra, _ := filter_row_at(d, g + 2)
+			li_chk(&bad, g > 0 && ra.kind == .Context, fmt.tprintf("precondition: a Gap on top (row %d) and the selection starts on a context row (%v)", g, ra.kind))
+			fk_key(&k, &t, .Enter)
+			li_chk(&bad, !d.filter && d.cursor == hi, fmt.tprintf("Enter jumps to the caret's byte (%d, want %d)", d.cursor, hi))
+			fk_key(&k, &t, .L, ctrl = true)
+			s0, s1, live := filter_sel_range(d)
+			top, _ := filter_row_at(d, d.filter_top)
+			li_chk(&bad, d.filter && d.find.show_context && d.filter_top == g && top.kind == .Gap, fmt.tprintf("Ctrl+L comes back with context on and the Gap still on top (row %d %v, want %d)", d.filter_top, top.kind, g))
+			li_chk(&bad, live && s0 == lo && s1 == hi, fmt.tprintf("...and the selection over context rows is restored ([%d, %d) live %v; want [%d, %d))", s0, s1, live, lo, hi))
+		}
+
 		fmt.println("-- an edit above: the place moves with it, the selection is dropped --")
 		{
 			k: Fk_Doc
@@ -6007,6 +6032,218 @@ when NEWTPAD_TESTS {
 		fctx_toggle_part(&bad, &h, content)
 		fctx_draw_part(&bad, &h, content, &doc)
 		mode_done("filterctxtest", bad)
+	}
+
+	// Every row, as the model reports it (temp).
+	@(private = "file")
+	fctx_rows :: proc(d: ^Document) -> []Filter_Row {
+		out := make([]Filter_Row, filter_row_count(d), context.temp_allocator)
+		for &r, ri in out {r, _ = filter_row_at(d, ri)}
+		return out
+	}
+
+	@(private = "file")
+	fctx_rows_str :: proc(rows: []Filter_Row) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		for r in rows {
+			if r.kind == .Gap {fmt.sbprintf(&sb, "gap%d ", r.hidden)} else {fmt.sbprintf(&sb, "%s%d ", "*" if r.kind == .Match else "", r.line_no)}
+		}
+		return strings.to_string(sb)
+	}
+
+	// The rows the extension left, against a fresh search over the same bytes: the
+	// definition of right (tf_seam's rule, for the context rows).
+	@(private = "file")
+	fctx_vs_fresh :: proc(bad: ^int, d: ^Document, label: string) {
+		got := fctx_rows(d)
+		find_recompute(d)
+		find_wait(d)
+		want := fctx_rows(d)
+		li_chk(bad, len(got) > 0 && slice.equal(got, want), fmt.tprintf("%s: the rows equal a fresh build's (%d vs %d)\n         got  %s\n         want %s", label, len(got), len(want), fctx_rows_str(got) if len(got) < 60 else "...", fctx_rows_str(want) if len(want) < 60 else "..."))
+	}
+
+	@(private = "file")
+	filter_ctx_grow_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+		plat.text_load_faces(&t)
+		UI_SCALE = 1
+
+		fmt.println("-- an append adds after-lines: same filter_gen, the selection kept --")
+		{
+			path := tf_path("fctx-append.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)string("a\nb ERROR\nc\nd\ne\nf\ng\nh\ni ERROR\n"))
+			defer tf_close(d)
+			append(&d.find.query, ..transmute([]u8)string("ERROR"))
+			find_open(d, false)
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			d.find.show_context = true
+			n0, gen0 := filter_row_count(d), d.filter_gen
+			last, _ := filter_row_at(d, n0 - 1)
+			filter_sel_set(d, last.line_start, false)
+			filter_sel_set(d, last.line_start + 3, true)
+			d.fsel.focus = true
+			tf_append(path, transmute([]u8)string("j\nk\nl\nm\nn\n"))
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_frame(d, &t)
+			lo, hi, live := filter_sel_range(d)
+			li_chk(&bad, d.pt.length > 0 && filter_row_count(d) == n0 + 3 && d.filter_gen == gen0, fmt.tprintf("three after-lines appeared under the last match (%d -> %d rows), filter_gen kept (%d -> %d)", n0, filter_row_count(d), gen0, d.filter_gen))
+			li_chk(&bad, live && lo == last.line_start && hi == last.line_start + 3, fmt.tprintf("...and the selection survived ([%d, %d) live %v)", lo, hi, live))
+			fctx_vs_fresh(&bad, d, "append")
+		}
+
+		fmt.println("-- a new match inside the radius merges with no gap --")
+		{
+			path := tf_path("fctx-merge.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 41, 20))
+			defer tf_close(d)
+			append(&d.find.query, ..transmute([]u8)string("ERROR"))
+			find_open(d, false)
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			d.find.show_context = true
+			_ = filter_row_count(d)
+			// Lines 41..46 plain, 47 an ERROR: six lines after line 40's match, so
+			// its after-lines (41-43) and the new one's before-lines (44-46) touch.
+			body := strings.concatenate({tf_lines(41, 47, 0), "log line 47 ERROR\n", tf_lines(48, 52, 0)}, context.temp_allocator)
+			tf_append(path, transmute([]u8)body)
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_frame(d, &t)
+			rows := fctx_rows(d)
+			gaps_after_40 := 0
+			seen40 := false
+			for r in rows {
+				if r.kind == .Match && r.line_no == 41 {seen40 = true} // "log line 40" is the 41st line
+				if seen40 && r.kind == .Gap {gaps_after_40 += 1}
+			}
+			li_chk(&bad, seen40 && gaps_after_40 == 0, fmt.tprintf("no gap between line 41's match and line 48's (%s)", fctx_rows_str(rows[max(0, len(rows) - 14):])))
+			fctx_vs_fresh(&bad, d, "merge")
+		}
+
+		fmt.println("-- the pop-and-re-append: same match count, different last match --")
+		{
+			// Whole word: line 14's ERROR at end of file is a match until the
+			// append makes it ERRORX. find_extend trims it and re-scans, and the
+			// count is the same three again -- 10, 12 and now 30 -- with
+			// filter_gen unchanged. Match 12's after-lines go from 1 (line 13,
+			// clipped by 14) to 3, and a gap opens. An index keyed on filter_gen
+			// alone would keep the old base[].
+			sb := strings.builder_make(context.temp_allocator)
+			for y in 1 ..= 14 {fmt.sbprintf(&sb, "%s%s", "line ERROR" if y == 10 || y == 12 else (fmt.tprintf("line %d", y) if y < 14 else "ERROR"), "\n" if y < 14 else "")}
+			path := tf_path("fctx-pop.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)strings.to_string(sb))
+			defer tf_close(d)
+			d.find.whole_word = true
+			append(&d.find.query, ..transmute([]u8)string("ERROR"))
+			find_open(d, false)
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			d.find.show_context = true
+			before := fctx_rows_str(fctx_rows(d))
+			m0, gen0 := len(d.filter_lines), d.filter_gen
+			tail := strings.builder_make(context.temp_allocator)
+			strings.write_string(&tail, "X\n")
+			for y in 15 ..= 34 {fmt.sbprintf(&tail, "%s\n", "line ERROR" if y == 30 else fmt.tprintf("line %d", y))}
+			tf_append(path, transmute([]u8)strings.to_string(tail))
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_frame(d, &t)
+			li_chk(&bad, m0 == 3 && len(d.filter_lines) == 3 && d.filter_gen == gen0, fmt.tprintf("precondition: three matches before and after, filter_gen kept (%d -> %d, gen %d -> %d; rows before: %s)", m0, len(d.filter_lines), gen0, d.filter_gen, before))
+			fctx_vs_fresh(&bad, d, "pop-and-re-append")
+		}
+		{
+			// The same thing at the writers, with NO read of the rows between the
+			// trim and the push: in the frame loop above something happens to sync
+			// the index at two matches, which hides an index that only checks its
+			// length. The contract is the low-water mark, whatever the interleaving.
+			sb := strings.builder_make(context.temp_allocator)
+			for y in 1 ..= 40 {fmt.sbprintf(&sb, "line %d%s\n", y, " MATCH" if y == 10 || y == 12 || y == 30 else "")}
+			content := strings.to_string(sb)
+			d := fctx_open(content)
+			defer doc_close(&d)
+			ls :: proc(c: string, y: int) -> int {
+				p := 0
+				for _ in 1 ..< y {p += strings.index_byte(c[p:], '\n') + 1}
+				return p
+			}
+			filter_lines_reset(&d)
+			for y in ([]int{10, 12, 14}) {filter_lines_push(&d, ls(content, y), y)}
+			before := fctx_rows_str(fctx_rows(&d)) // syncs the index at {10, 12, 14}
+			filter_lines_trim(&d, 2)
+			filter_lines_push(&d, ls(content, 30), 30)
+			why := fctx_check_model(&d, transmute([]u8)content, "MATCH")
+			li_chk(&bad, why == "", fmt.tprintf("trim then push, unread between: the rows are the oracle's for {{10, 12, 30}} (was %s) %s", before, why))
+		}
+
+		fmt.println("-- a held regex re-run: rows equal a fresh build --")
+		{
+			path := tf_path("fctx-hold.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 4000, 25, 80))
+			defer tf_close(d)
+			d.find.regex = true
+			append(&d.find.query, ..transmute([]u8)string("ERR.R"))
+			find_open(d, false)
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			d.find.show_context = true
+			d.filter_top = 9
+			n0 := filter_row_count(d)
+			tf_append(path, transmute([]u8)tf_lines(4000, 9000, 25, 80))
+			tf_merge(d, &t)
+			held := d.find.hold.on
+			steady := true
+			deadline := time.tick_now()
+			for !find_settled(d) && time.tick_since(deadline) < 60 * time.Second {
+				if filter_row_count(d) != n0 || d.filter_top != 9 {steady = false}
+				tf_frame(d, &t)
+				time.sleep(time.Millisecond)
+			}
+			tf_frame(d, &t)
+			li_chk(&bad, held && steady, fmt.tprintf("the old rows held through the re-run (held %v, steady %v, %d rows)", held, steady, n0))
+			li_chk(&bad, d.filter_top == 9, fmt.tprintf("...and the top row is where it was after it (%d)", d.filter_top))
+			fctx_vs_fresh(&bad, d, "held regex re-run")
+		}
+
+		fmt.println("-- a reload carries the toggle and the top line --")
+		{
+			path := tf_path("fctx-reload.log")
+			defer delete(path)
+			a := tf_lines(0, 300, 20)
+			d := tf_open(path, transmute([]u8)a)
+			defer tf_close(d)
+			append(&d.find.query, ..transmute([]u8)string("ERROR"))
+			find_open(d, false)
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			d.find.show_context = true
+			// A context row on top.
+			ci := -1
+			for ri in 20 ..< filter_row_count(d) {if r, _ := filter_row_at(d, ri); r.kind == .Context {ci = ri;break}}
+			d.filter_top = ci
+			top0, _ := filter_row_at(d, ci)
+			b, _ := strings.replace_all(a, "log", "LOG", context.temp_allocator)
+			_ = os.write_entire_file(path, transmute([]u8)b)
+			rev := d.revision
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_frame(d, &t)
+			top1, _ := filter_row_at(d, d.filter_top)
+			li_chk(&bad, d.revision > rev && d.find.show_context && doc_filtering(d), fmt.tprintf("reloaded, still filtering, context still on (%v)", d.find.show_context))
+			li_chk(&bad, top1.kind == .Context && top1.line_no == top0.line_no, fmt.tprintf("...and the same line on top (line %d %v, want %d)", top1.line_no, top1.kind, top0.line_no))
+		}
+		mode_done("filterctxgrowtest", bad)
 	}
 
 	// The chrome around the list, through the REAL render_frame and read back
@@ -53720,6 +53957,13 @@ if __name__ == "__main__":
 		// filter view: the one writer, the row model, consumers, toggle, draw.
 		if os.args[1] == "filterctxtest" {
 			filter_ctx_test_run()
+			return true
+		}
+		// `newtpad filterctxgrowtest` -- one-argument, sweepable. Context rows
+		// across an append, a merge inside the radius, a held regex re-run, a
+		// reload, and the pop-and-re-append the index must not be fooled by.
+		if os.args[1] == "filterctxgrowtest" {
+			filter_ctx_grow_test_run()
 			return true
 		}
 
