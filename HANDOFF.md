@@ -9686,7 +9686,21 @@ cell took Accent**, which §13 gives to the selection count.
   resolved — `NEWTPAD_TESTS` gates the harness out of release — so the growth since is real product
   code (markdown, tables, sort/filter), not the harness coming back.
 - Tests: `odin test src\base -collection:src=src` (20 cases: encoding, line-nav, piece tree,
-  lossy-encoding detection).
+  lossy-encoding detection; since 2026-12-09 also `csv_test.odin`, the grid's one CSV grammar,
+  including a random-line property test that the raw field spans tile the line).
+- `csvedittest` (one argument, needs `NEWTPAD_SESSION_DIR`, 2026-12-09) is the grid cell editor
+  against the audit's data-loss findings, through documents opened from files: a click and a
+  click-away writes nothing, an edit changes no byte outside its field, quoting is kept, open
+  (multi-line) fields and over-`RENDER_LINE_CAP` rows refuse, edits under a filter with and without
+  a sort land on the drawn row, clearing a sort keeps a filter, and Undo/Redo work in the grid.
+  **It owns two guards no other mode checks:** the no-op commit (`ce_untouched`: an unedited cell
+  committed writes zero bytes and leaves the tab clean, revision unchanged) and T-03's full extent
+  (edits under a filter, sorted and unsorted, land on the drawn row and the filter survives them).
+  Since §6di it also owns multi-line records (continuation rows refuse; the quote-state cache
+  across an edit above, a text edit, undo, redo and an append; the step and cap), the
+  pending-edit rule (Ctrl+S, close, tab switch and exit commit an open cell), the zero-pass
+  `table_view_reset`, the Undo predicate's `!table_editing` through `key_route`, and prints the
+  quote scan's cost line.
 - **Headless test modes** (debug exe). **Set `NEWTPAD_SESSION_DIR` to a temp dir first** or the
   session modes write to, and reset, the real store under `%APPDATA%\Newtpad`:
   - The harness itself: `modeguardtest [path]` — run it first; it is the check that the rest of
@@ -9713,7 +9727,7 @@ cell took Accent**, which §13 gives to the selection count.
     `tablegridtest`,
     `mdtest`, `mdviewtest`, `splittest`, `replacetest`, `findtest`, `regextest <mb>`, `metricstest`,
     `quadsdftest`, `scrollgrabtest`, `tabseamtest`, `lineidxtest [file]`, `selalltest`,
-    `tablesorttest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
+    `tablesorttest`, `csvedittest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
     `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`, `stalefocustest`, `mdseldragtest`,
     `teartest`, `surfacetest`, `jsontest`
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
