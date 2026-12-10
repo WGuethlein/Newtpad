@@ -1,13 +1,15 @@
 """The preview parity suite: Newtpad against the checked-in Obsidian references.
 
-    python tools/obsidian-ref/run.py [--only a,b] [--config dark-r700] [--out DIR]
+    python tools/obsidian-ref/run.py [--only a,b] [--config dark-r700,light-r700] [--out DIR]
                                      [--write-ledger] [--dump-only] [--from-dumps DIR]
 
-For every reference in tools/obsidian-ref/ref/<config>/*.json: start a HIDDEN driven
-Newtpad (tools/drive, namespace `obsref`) on the fixture at the reference's
-viewport width, switch it to Preview with the readable column, ask the `preview`
-command for its box tree (the real md_pass placement), compare (compare.py), and
-check the result against the ledger, known-diffs.json:
+For every config (both by default) and every reference in
+tools/obsidian-ref/ref/<config>/*.json: start a HIDDEN driven Newtpad (tools/drive,
+namespace NEWTPAD_OBSREF_NS) on the fixture at the reference's viewport width, under
+the config's Obsidian theme (THEMES), switch it to Preview with the readable column,
+ask the `preview` command for its box tree (the real md_pass placement), compare
+(compare.py, colours as exact values), and check the result against the ledger,
+known-diffs.json:
 
   - a difference not in the ledger                 -> FAIL (new)
   - a ledger row that no longer reproduces         -> FAIL (fixed: delete the row)
