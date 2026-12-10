@@ -597,7 +597,9 @@ lx_colour :: proc(x: ^Lx, a, b: int) {
 
 		// 6. Operators and punctuation; a run of one role is one token.
 		if pat_in_set(&d.ops, c) || pat_in_set(&d.punct, c) {
-			role := d.role_punct
+			// A byte in both sets is punctuation (the stricter reading); an operator
+			// run and a punctuation run are separate tokens (6du).
+			role := d.role_operator if pat_in_set(&d.ops, c) && !pat_in_set(&d.punct, c) else d.role_punct
 			if x.op_end == i && x.n > 0 && x.op_role == role && !x.quiet && x.n <= len(x.out) && x.out[x.n - 1].start + x.out[x.n - 1].len == i {
 				x.out[x.n - 1].len += 1
 			} else {

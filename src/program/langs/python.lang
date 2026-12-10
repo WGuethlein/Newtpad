@@ -17,8 +17,8 @@ shebang = ["python", "python3", "python2", "pypy", "pypy3"]
 [syntax]
 line_comment = ["#"]
 number_separator = "_"
-operators = "+-*/%=<>!&|^~@:"
-punctuation = "()[]{},;."
+operators = "+-*/%=<>!&|^~@"
+punctuation = "()[]{},;.:"
 
 [[keywords]]
 role = "Syn_Keyword"
