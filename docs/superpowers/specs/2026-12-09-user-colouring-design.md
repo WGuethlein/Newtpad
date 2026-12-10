@@ -717,3 +717,15 @@ SPEC 2 batch 3 adds exactly **three** (`Syn_Function`, `Syn_Operator`, `Syn_Impo
 - **`feat/filter-selection`:** the filter view resolves state per row (`LEX_FILTER_RESYNC_WINDOW`); user definitions inherit the 4 KiB bound. Re-run its modes.
 - **`feat/block-read-source`:** `lex_index_start`'s gate is now `doc_is_file_backed` (branch `lex_index.odin:137`). Rebase over it.
 - **`feat/live-driver-mouse`:** none.
+
+---
+
+## Owner decisions (Wyatt, 2026-12-09)
+
+- D1 to D5 stand as recommended (the possessive mini-language, no regex; a user file may claim a built-in extension and may replace a built-in DATA definition; `rules.txt` stays; `languages\*.lang`, TOML subset).
+- D6, first built-in wave, widened by the owner to ALL four groups:
+  1. Scripts and config: Python, Dockerfile, Makefile, `.reg`, JSON Lines, JSONC, diff/patch.
+  2. Server logs: IIS, web access logs (nginx, Apache), syslog.
+  3. More programming languages: Lua, Ruby, PHP, Kotlin, Swift.
+  4. Web templates: Vue, Svelte, JSX, handlebars. The format's first version handles two languages in one file poorly; ship what it can express honestly and record the limit.
+- The owner uses **C# and PowerShell** often, and **Windows PowerShell / cmd command lines**. C# (`lex_c`) and PowerShell/Batch (`lex_shell`) already have hand lexers; the work here is their quality: PowerShell cmdlet names (Verb-Noun), parameters (`-Name`), variables, common aliases; cmd built-in commands and switches; C# contextual keywords, attributes, string interpolation and verbatim strings. Put these at the top of the wave and compare the result against a real sample of each.

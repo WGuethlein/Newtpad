@@ -363,3 +363,13 @@ Every batch ends with the ledger shrinking and a sabotage pass (development-loop
 - `E:\Code\Newtpad\.claude\worktrees\agent-aaf6d681dcb68d0f2\src\program\drive.odin`
 - `C:\Users\Wyatt\AppData\Local\Temp\newtpad-audit\obsidian\cdp.mjs`
 - `C:\Users\Wyatt\AppData\Local\Temp\newtpad-audit\obsidian\ref-structure.json`
+
+---
+
+## Owner decisions (Wyatt, 2026-12-09)
+
+- Parity is structural first (the owner's correction); the reference is a real, isolated Obsidian driven through CDP. The harness never moves, resizes, minimizes or activates the Obsidian window: the owner placed it (maximized, right monitor). Fix the viewport through CDP only.
+- P11: Obsidian colours only with the new `Obsidian Dark` / `Obsidian Light` themes; other themes keep their own colours. Structure, geometry and typography match under every theme.
+- P4 is changed: **local images are drawn** (Windows Imaging Component, no new library); remote images are a placeholder (no network use to draw a document).
+- P10: math and Mermaid show as labelled source blocks for now. The owner wants real rendering to be possible later, perhaps as a premium feature; the product/commerce model is an open discussion (not decided here). Keep the block kinds and the fixture rows so a renderer can be added without changing the model.
+- P1, P3, P5, P6, P7, P8, P9 stand as recommended (wikilinks resolve to a sibling note; a task checkbox click toggles the mark in the buffer; proportional tables with a bold header; no h6 caps; properties rows; the inline-HTML whitelist; no inline title).
