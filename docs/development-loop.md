@@ -317,6 +317,12 @@ Each of these cost real time at least once.
   comment convention — but it is still a ceiling, not an excuse to stop watching frame size.
 - **`Select-String "FAIL"` is case-insensitive** and happily matches "0 failures" in a passing
   summary. Use `-CaseSensitive`.
+- **The sweep is a script now: `.\tools\sweep.ps1`** (HANDOFF §6dk). It finds every one-argument
+  mode in `test_modes.odin` itself, runs the two-argument ones with their arity, greps `FAIL` with
+  the exit code, runs `python tools\drive\selftest.py` (hidden) last, and fails if the OS
+  clipboard's change counter moved — every headless mode runs on the virtual clipboard since
+  v0.97.0. **Never add `clipboardrealtest` to a sweep**: it writes the owner's real clipboard by
+  design and runs only when he asks. A hand-typed mode list is how §7's modes went unrun before.
 - **Sweep HANDOFF §7's list, not the shorter one your batch plan wrote down.** A plan naturally names
   the modes it expects to touch; the sweep has to cover the modes the *change* can reach, and those
   are not the same set. `hscrolltest` owns the `ro_surface_swallows` latch enumeration — the exact

@@ -10529,6 +10529,16 @@ Amendment 1's text.
   quote scan's cost line.
 - **Headless test modes** (debug exe). **Set `NEWTPAD_SESSION_DIR` to a temp dir first** or the
   session modes write to, and reset, the real store under `%APPDATA%\Newtpad`:
+  - **`.\tools\sweep.ps1` runs this whole list** (§6dk): every one-argument dispatch arm it finds
+    in `test_modes.odin`, the two-argument file modes with their arity, then
+    `python tools\drive\selftest.py` (hidden) last. Own process, timeout and session dir per mode;
+    it greps `FAIL` as well as the exit code, and reads `GetClipboardSequenceNumber` around every
+    step — **every headless mode now runs on the virtual clipboard**, so the counter must not
+    move across the sweep, and a step it moved across is reported `CLIP`. Exits non-zero on any
+    red row or a moved counter. Prefer it to a hand-assembled list.
+  - **`clipboardrealtest` touches the REAL clipboard; run it only when asked.** It is the one mode
+    left on the real path (a set/get round trip that must move the counter, with the old text put
+    back), and `sweep.ps1` skips it. `clipguardtest` is its in-process mirror for the virtual path.
   - The harness itself: `modeguardtest [path]` — run it first; it is the check that the rest of
     this list can fail at all. Since v0.96.0 it also guards the argv pre-check that stops a short or
     mistyped mode with exit 2 instead of opening the GUI (§6dj), running this exe as a child to prove
@@ -10543,9 +10553,11 @@ Amendment 1's text.
   - Rendering / platform: `sehtest`, `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
     `celltest`, `blurtest`, `drawcount <file>`, `drivetest [--visible]` (the live driver's input
     filter, virtual modifiers, no-activate window, session guard and side-channel stubs; the pipe,
-    screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`). **Both are
-    hidden by default** — nothing appears on screen; `--visible` adds the checks that need a shown
-    window, which sits at 2560,32 and is never activated. See §6dg.
+    screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`; its `t4`
+    group is `tools\drive\seamtest.py`, every `layout` widget clicked at three sizes, and its `mcp`
+    group is `tools\drive\mcp_smoke.py`). **Both are hidden by default** — nothing appears on
+    screen; `--visible` adds the checks that need a shown window, which sits at 2560,32 and is never
+    activated. See §6dg and §6dk.
   - Logging / crash: `logtest`, `crashtest <null|panic|assert|oob>` (triggers a real fault; set
     `NEWTPAD_SESSION_DIR` first — writes .dmp/.txt to its crashes dir, then exits with the fault)
   - UI surfaces: `menutest`, `menuseam`, `palettetest`, `settingstest`, `fonttest`, `historytest`,
@@ -10634,10 +10646,10 @@ Amendment 1's text.
   without the C++ desktop SDK; Odin needs the import libs, else "Windows SDK not found").
 - `src/{base,platform,renderer,ui,program}` — one Odin package per dir (Odin compiles a package
   at once → free "unity build"). `program` is `package main`. `renderer` and `ui` are still stubs.
-- **This environment cannot inject GUI keyboard or mouse input — now only partly true (§6dg, v0.93.0).**
-  The live driver drives *keyboard* input into a real, hidden debug Newtpad through its real frame
-  loop and screenshots the true frame, so keyboard claims can now be executed rather than inferred.
-  **Mouse** gestures (clicks by widget, drags, tear-off) are still not drivable (T4/T6 owed), real OS
+- **This environment cannot inject GUI keyboard or mouse input — now only partly true (§6dg, v0.93.0;
+  §6dk, v0.97.0).** The live driver drives keyboard *and mouse* input into a real, hidden debug
+  Newtpad through its real frame loop and screenshots the true frame, so keyboard and click claims
+  can now be executed rather than inferred. **Tear-off** is still not drivable (T6 owed), real OS
   input is still not injected (the driver posts to its own window; it never moves the pointer), and
   a driven instance stubs the clipboard, dialogs, shell and network — so anything *through* those is
   still unverified end to end. Otherwise interactive behaviour is verified by headless modes plus
