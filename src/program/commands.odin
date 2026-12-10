@@ -1397,8 +1397,8 @@ command_allowed_on :: proc(cmd: Command_Id, doc: ^Document) -> bool {
 // before whatever happens next, and table_edit_commit is the only thing that
 // closes it (it splices, drops the rectangle and refits); the widths go so the
 // next turn-on measures the content as it then is. Used by .Toggle_Preview,
-// which must turn the grid off because the two views are mutually exclusive.
-@(private = "file")
+// which must turn the grid off because the two views are mutually exclusive, and
+// by doc_type_set (filetype.odin) when a document stops being delimited text.
 leave_table_view :: proc(doc: ^Document) {
 	if !doc.table {return}
 	// No reorder: the sort is cleared a few lines below, and reordering a grid the

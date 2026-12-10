@@ -475,35 +475,10 @@ split_frac_at :: proc(mx, winw: f32) -> f32 {
 	return clamp(split_clamp_px(mx, winw) / max(1, winw), SPLIT_MIN, SPLIT_MAX)
 }
 
-// A new/untitled buffer (no path yet) is allowed into any view -- you don't know
-// what it will become. A saved file only gets the view its extension fits.
-@(private = "file")
-path_has_ext :: proc(path: string, exts: []string) -> bool {
-	if path == "" {return true} // untitled: don't limit
-	lp := strings.to_lower(path, context.temp_allocator)
-	for e in exts {
-		if strings.has_suffix(lp, e) {return true}
-	}
-	return false
-}
-
-// Table view fits delimited data; markdown views fit markdown. Toggling a mode
-// OFF is always allowed (see the command guards) so a file can never get stuck
-// in a view -- these only gate turning a mode ON.
-doc_is_tabular :: proc(doc: ^Document) -> bool {
-	return doc != nil && path_has_ext(doc.path, {".csv", ".tsv", ".tab", ".psv"})
-}
-// The extensions Ctrl+M preview will enter. EXT_LEXERS (highlight.odin) must
-// register base.lex_markdown for every one of these, or a file with one of
-// the six less-common extensions enters Preview with no lexer at all --
-// md_fence_seed's doc_lex_state_at then always reports .Normal, silently
-// undoing the fence-state seeding fix these two lists exist together to
-// support. highlight_markdown_exts_ok (highlight.odin) is the guard that
-// keeps the two lists from drifting apart again; lexcoveragetest asserts it.
-MARKDOWN_EXTS := []string{".md", ".markdown", ".mkd", ".mdown", ".mdwn", ".mdtext", ".mdx", ".mtext"}
-doc_is_markdownish :: proc(doc: ^Document) -> bool {
-	return doc != nil && path_has_ext(doc.path, MARKDOWN_EXTS)
-}
+// Table view fits delimited data; markdown views fit markdown: doc_is_tabular and
+// doc_is_markdownish (filetype.odin) read the document's TYPE, never its path.
+// Toggling a mode OFF is always allowed (see the command guards) so a file can
+// never get stuck in a view -- these only gate turning a mode ON.
 
 // May the active document enter (or leave) each view? Already being in the view
 // keeps it toggleable so you can always get back out.
@@ -554,66 +529,8 @@ Format_Kind :: enum {
 	Html,
 }
 
-// Pick the formatter for `doc`: the EXTENSION first, then the first non-space
-// byte of the buffer.
-//
-// The sniff is not a nicety, it is the original request. Wyatt asked for this with
-// **a `.log` file that is one enormous unreadable line** -- there is no extension
-// to go on, and a command that only worked on `.json` excluded the file it was
-// built for. It also covers a scratch buffer pasted from a terminal, which has no
-// path at all.
-//
-// Extension WINS over content, so a `.json` whose first byte is junk still gets
-// the JSON formatter and therefore the JSON error message, pointing at the byte
-// that is wrong. Sniffing it as "unknown" would answer a broken file with "I don't
-// know what this is", which is the less useful of the two true statements.
-//
-// CSS has no distinctive first character -- a stylesheet can begin with a letter,
-// a dot, a hash, an `@` or a comment, none of which are exclusive to it -- so it
-// is reached by extension only. Guessing CSS from content would mean claiming
-// every file that is not JSON or XML, which is how a formatter comes to rewrite
-// somebody's prose.
-format_kind_for :: proc(doc: ^Document) -> Format_Kind {
-	if doc == nil || doc.kind != .Text {return .None}
-	if path_has_ext_strict(doc.path, {".json"}) {return .Json}
-	if path_has_ext_strict(doc.path, {".css", ".scss", ".sass"}) {return .Css}
-	if path_has_ext_strict(doc.path, {".xml", ".svg", ".xaml", ".xsd", ".xsl", ".xslt", ".plist", ".csproj", ".props", ".targets", ".resx"}) {return .Xml}
-	// Before the content sniff, and by extension ONLY. HTML and XML both begin
-	// with '<', so the sniff below cannot tell them apart -- and guessing wrong
-	// toward .Xml is the dangerous direction, since xml_format will happily lay
-	// out a `<div>` full of `<span>`s and change what the page renders. An
-	// unextensioned blob of tags therefore gets the XML rules, which are correct
-	// for XML and merely conservative for anything else.
-	if path_has_ext_strict(doc.path, {".html", ".htm", ".xhtml", ".vue", ".svelte"}) {return .Html}
-
-	// Content, from the first non-space byte. A bounded read: the answer is one
-	// character and a multi-GB file must not be walked to find it.
-	buf: [64]u8
-	n := base.pt_read(&doc.pt, 0, buf[:min(len(buf), doc.pt.length)])
-	for i in 0 ..< n {
-		switch buf[i] {
-		case ' ', '\t', '\r', '\n':
-			continue
-		case '{', '[':
-			return .Json
-		case '<':
-			return .Xml
-		case:
-			return .None
-		}
-	}
-	return .None
-}
-
-// path_has_ext answers TRUE for an empty path -- "a new buffer is allowed into any
-// view, you don't know what it will become" -- which is right for a view gate and
-// wrong for picking a formatter: an untitled buffer would match the first list
-// asked and be formatted as JSON whatever it holds. This is the strict form, and
-// an untitled buffer falls through to the content sniff instead.
-@(private = "file")
-path_has_ext_strict :: proc(path: string, exts: []string) -> bool {
-	return path != "" && path_has_ext(path, exts)
-}
+// format_kind_for, which picks the formatter, lives in filetype.odin: it reads
+// the document's type, and falls back to the first non-space byte.
 
 // Documents Format JSON will act on: ANY text document, whatever its extension.
 //
@@ -1417,7 +1334,7 @@ status_bar_layout :: proc(
 		cands[rn] = {app.notice, .None, 0, true, false}
 		rn += 1
 	}
-	cands[rn] = {highlight_language_name(doc.path), .Settings_Open, 1, false, false}
+	cands[rn] = {FILE_TYPES[doc_file_type(doc)].name, .Settings_Open, 1, false, false}
 	cands[rn + 1] = {enc_name(doc.enc), .Enc_UTF8 if doc.enc != .UTF8 else .Enc_UTF16LE, 2, false, false}
 	cands[rn + 2] = {base.line_ending_name(doc.eol), .Eol_CRLF if doc.eol == .LF else .Eol_LF, 3, false, false}
 	cands[rn + 3] = {fmt.tprintf("Tab %d", plat.text_tab_width(text)), .Settings_Open, 4, false, false}
@@ -2268,6 +2185,13 @@ Document :: struct {
 	// indication of where in the file they came from.
 	filter_line_nos: [dynamic]int,
 	filter_top:   int, // index into filter_lines
+	// What this document IS (filetype.odin): resolved at open, reload, Save As and
+	// a few growth events, never on an edit. Read through doc_file_type, written
+	// only by doc_type_set. `type_sniff` is the last content verdict, kept for the
+	// picker's evidence row and for an untitled grid's delimiter.
+	file_type:  File_Type,
+	type_src:   Type_Source,
+	type_sniff: base.Sniff_Result,
 }
 
 // Incremental find/replace state (see find.odin).
@@ -2408,6 +2332,7 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	// bytes a writer appended meanwhile, which this buffer does not have, and the
 	// watcher would then see nothing new and never show them.
 	doc.disk_stamp = fv.stamp
+	doc_type_resolve(&doc, .Open)
 	return doc, true
 }
 
@@ -2429,6 +2354,7 @@ doc_from_content :: proc(content: []u8, path: string, enc: base.Encoding) -> (do
 	// `modified` is about disk, not about this index: the restored bytes ARE the
 	// buffer, so line numbers over them are exact until the next edit.
 	doc.idx.edit_floor = max(int)
+	doc_type_resolve(&doc, .Restored)
 	return
 }
 
@@ -2751,6 +2677,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 		return err
 	}
 	newpath := strings.clone(path) // clone first: path may alias doc.path (re-save)
+	path_changed := doc.path != path
 	if doc.path_owned {
 		delete(doc.path)
 	}
@@ -2778,6 +2705,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	// witness for the next growth: the open-time snapshot describes a file that
 	// is not there any more.
 	verify_snap_free(&doc.vsnap)
+	if path_changed {doc_type_resolve(doc, .Path_Changed)} // Save As: the name may say something new
 	return .None
 }
 
@@ -5738,12 +5666,11 @@ doc_draw :: proc(
 	hl_buf: [HL_MAX_ROW_TOKENS]plat.Text_Span
 	rules_buf: [RULES_MAX_ROW_SPANS]plat.Text_Span
 	bottom = doc.top
-	// Syntax highlighting: nil lexer for an extension with no grammar (.txt,
-	// or anything not yet wired in highlight.odin) skips the whole pass below
-	// at zero cost. hl_cache's zero value is an empty cache (see its comment),
-	// so the first wrapped row this pass sees always misses and lexes its
-	// logical line fresh.
-	hl_lexer, _, _, _ := highlight_lexer_for(doc.path)
+	// Syntax highlighting: nil lexer for a type with no grammar (Plain Text,
+	// Python) skips the whole pass below at zero cost. hl_cache's zero value is an
+	// empty cache (see its comment), so the first wrapped row this pass sees
+	// always misses and lexes its logical line fresh.
+	hl_lexer, _, _, _ := doc_lexer(doc)
 	hl_cache: Highlight_Row_Cache
 	// The Lex_State carried into the row about to be drawn. In the filter
 	// view every row is a non-contiguous logical line (row N+1 can be 10,000

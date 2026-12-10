@@ -3729,24 +3729,33 @@ table_is_date :: proc(s: string) -> bool {
 	return colons > 0
 }
 
-// Pick the delimiter when the table view is turned on: tab for .tsv, else
-// whichever of tab/comma the first non-empty line has more of.
+// Pick the delimiter when the table view is turned on: the document's TYPE says
+// (filetype.odin -- a `.TSV`, a sniffed `;` export and a `.psv` all get theirs);
+// else, for an untitled buffer, the last content sniff's; else whichever of the
+// four delimiters the first non-empty line has most of (tab, comma, semicolon,
+// pipe win ties in that order). No path is read: the case-sensitive `.tsv` suffix
+// test this used to start with gave a `.TSV` commas (audit 09-11, T-04).
 table_choose_delim :: proc(doc: ^Document) -> u8 {
-	if strings.has_suffix(doc.path, ".tsv") {return '\t'}
+	if d := doc_type_info(doc).delim; d != 0 {return d}
+	if doc.type_sniff.delim != 0 {return doc.type_sniff.delim}
 	buf: [RENDER_LINE_CAP]u8
 	n := base.pt_read(&doc.pt, 0, buf[:min(len(buf), doc.pt.length)])
-	tabs, commas := 0, 0
-	for b in buf[:n] {
-		switch b {
-		case '\t':
-			tabs += 1
-		case ',':
-			commas += 1
-		case '\n':
-			if tabs + commas > 0 {return '\t' if tabs > commas else ','}
-		}
+	DELIMS :: [4]u8{'\t', ',', ';', '|'}
+	counts: [4]int
+	pick :: proc(counts: [4]int) -> u8 {
+		delims := DELIMS
+		best := 0
+		for i in 1 ..< 4 {if counts[i] > counts[best] {best = i}}
+		return delims[best] if counts[best] > 0 else ','
 	}
-	return '\t' if tabs > commas else ','
+	for b in buf[:n] {
+		if b == '\n' {
+			if counts[0] + counts[1] + counts[2] + counts[3] > 0 {return pick(counts)}
+			continue
+		}
+		for d, i in DELIMS {if b == d {counts[i] += 1}}
+	}
+	return pick(counts)
 }
 
 // Split one line into fields on `delim`: the VALUES, through base.csv_next_field,

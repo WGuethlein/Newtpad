@@ -8773,11 +8773,12 @@ when NEWTPAD_TESTS {
 			// extension to go on.
 			d: Document
 			d.kind = .Text
-			d.path = "C:\\x.json";chk(&bad, format_kind_for(&d) == .Json, "a .json reads as JSON")
-			d.path = "C:\\x.css";chk(&bad, format_kind_for(&d) == .Css, "a .css reads as CSS")
-			d.path = "C:\\x.scss";chk(&bad, format_kind_for(&d) == .Css, "...and a .scss, which is the same formatter")
-			d.path = "C:\\x.xml";chk(&bad, format_kind_for(&d) == .Xml, "an .xml reads as XML")
-			d.path = "C:\\x.svg";chk(&bad, format_kind_for(&d) == .Xml, "...and an .svg, which is XML")
+			ft_set_path(&d, "C:\\x.json");chk(&bad, format_kind_for(&d) == .Json, "a .json reads as JSON")
+			ft_set_path(&d, "C:\\x.css");chk(&bad, format_kind_for(&d) == .Css, "a .css reads as CSS")
+			ft_set_path(&d, "C:\\x.scss");chk(&bad, format_kind_for(&d) == .Css, "...and a .scss, which is the same formatter")
+			ft_set_path(&d, "C:\\x.sass");chk(&bad, format_kind_for(&d) == .None, "...but NOT a .sass: its indented syntax is not CSS, and the CSS formatter flattened it (audit 05-02)")
+			ft_set_path(&d, "C:\\x.xml");chk(&bad, format_kind_for(&d) == .Xml, "an .xml reads as XML")
+			ft_set_path(&d, "C:\\x.svg");chk(&bad, format_kind_for(&d) == .Xml, "...and an .svg, which is XML")
 
 			// Content, where the extension says nothing. Untitled buffers, so the
 			// sniff is what answers -- built directly rather than through `run`,
@@ -8799,9 +8800,9 @@ when NEWTPAD_TESTS {
 			// HTML is by extension ONLY, and the .Xml fallback for an unextensioned
 			// '<' blob is the deliberate direction: xml_format is the conservative
 			// one of the pair for anything that is not really XML.
-			d.path = "C:\\x.html";chk(&bad, format_kind_for(&d) == .Html, "a .html reads as HTML")
-			d.path = "C:\\x.htm";chk(&bad, format_kind_for(&d) == .Html, "...and a .htm")
-			d.path = "C:\\x.xhtml";chk(&bad, format_kind_for(&d) == .Html, "...and .xhtml, where whitespace still renders")
+			ft_set_path(&d, "C:\\x.html");chk(&bad, format_kind_for(&d) == .Html, "a .html reads as HTML")
+			ft_set_path(&d, "C:\\x.htm");chk(&bad, format_kind_for(&d) == .Html, "...and a .htm")
+			ft_set_path(&d, "C:\\x.xhtml");chk(&bad, format_kind_for(&d) == .Html, "...and .xhtml, where whitespace still renders")
 			sniff(&bad, `<div><span>a</span></div>`, .Xml, "...an untitled tag blob stays XML: '<' cannot tell the two apart")
 		}
 
@@ -11948,6 +11949,321 @@ when NEWTPAD_TESTS {
 			return false
 		}
 		return true
+	}
+
+	// Point a zero-value fixture Document at a path and resolve its type the way a
+	// constructor would. Fixtures that assign `doc.path` by hand used to get their
+	// lexer, grid and formatter from the path on every call; those now come from
+	// the resolved type (filetype.odin), so a hand-built fixture has to resolve it.
+	@(private = "file")
+	ft_set_path :: proc(d: ^Document, path: string) {
+		d.path = path
+		d.file_type, d.type_src = .Plain, .Default
+		doc_type_resolve(d, .Open)
+	}
+
+	// --- `newtpad filetypeseamtest` -- every consumer agrees on the type ---------
+	//
+	// Spec 2026-12-09-file-type-design.md §8. The type has ONE producer
+	// (filetype.odin) and many consumers: the lexer the draw uses, the grid gate,
+	// the markdown gate, the palette's offered rows, Format Document, the grid's
+	// delimiter, the status bar's language cell and the background lex index. This
+	// is the seam test: for a matrix of (name x content x how it was built) it
+	// asserts each consumer's answer is the one the TYPE implies -- so a consumer
+	// that goes back to reading the path, or a producer that decides differently
+	// for doc_open than for doc_from_content, shows up as a disagreement here.
+	//
+	// The source half (ft_seam_source) is the other way a consumer goes wrong: it
+	// stops asking. Nothing outside filetype.odin may read an extension for type
+	// purposes, checked over the program's own text with comments stripped.
+	@(private = "file")
+	Ft_Seam_Ext :: struct {
+		label, file: string, // file "" = untitled (doc_from_content only)
+		known:       File_Type, // the type the name says; Plain = generic, the content decides
+		generic:     bool,
+	}
+
+	@(private = "file")
+	FT_SEAM_EXTS := [?]Ft_Seam_Ext {
+		{".csv", "x.csv", .Csv, false},
+		{".txt", "x.txt", .Plain, true},
+		{"no extension", "noext", .Plain, true},
+		{".log.1", "app.log.1", .Log, false},
+		{".json", "x.json", .Json, false},
+		{".md", "x.md", .Markdown, false},
+		{".xyz", "x.xyz", .Plain, true},
+		{".TSV", "X.TSV", .Tsv, false},
+		{"untitled", "", .Plain, true},
+	}
+
+	@(private = "file")
+	Ft_Seam_Content :: struct {
+		name, text: string,
+		sniffed:    File_Type, // what the content says on a generic name
+	}
+
+	@(private = "file")
+	FT_SEAM_CONTENTS := [?]Ft_Seam_Content {
+		{"comma csv", "id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n", .Csv},
+		{"semicolon csv", "id;name;price\n1;apple;1,5\n2;pear;2,25\n3;plum;0,75\n4;fig;3,5\n5;kiwi;1,1\n", .Csv_Semicolon},
+		{"log", "2026-12-09 10:00:01 INFO started\n2026-12-09 10:00:02 WARN slow\n2026-12-09 10:00:03 ERROR failed\n2026-12-09 10:00:04 INFO done\n", .Log},
+		{"json", "{\n  \"a\": [1, 2],\n  \"b\": \"x\"\n}\n", .Json},
+		{"prose", "It was late, and the rain kept on.\nShe said yes, then no.\nNobody, in the end, knew why.\n", .Plain},
+		{"markdown", "# Title\n\nSome *text* here.\n\n- a\n- b\n", .Plain}, // Markdown is never sniffed
+	}
+
+	// The type a case must resolve to: the name's when it is known, else the
+	// content's. Written out independently of doc_type_resolve, from the table.
+	@(private = "file")
+	ft_seam_expect :: proc(e: Ft_Seam_Ext, c: Ft_Seam_Content) -> File_Type {
+		if !e.generic {return e.known}
+		return .Plain
+	}
+
+	// The first-byte answer Format Document falls back to, derived the dumb way.
+	@(private = "file")
+	ft_seam_first_byte_kind :: proc(text: string) -> Format_Kind {
+		for i in 0 ..< len(text) {
+			switch text[i] {
+			case ' ', '\t', '\r', '\n':
+				continue
+			case '{', '[':
+				return .Json
+			case '<':
+				return .Xml
+			}
+			return .None
+		}
+		return .None
+	}
+
+	// Every consumer, asked about `d`, against what type `want` implies. `content`
+	// is the buffer's text, for the formatter's fallback and the lexer sample.
+	@(private = "file")
+	ft_seam_consumers :: proc(bad: ^int, a: ^App, d: ^Document, mt: ^plat.Text, want: File_Type, content, label: string) {
+		t := doc_file_type(d)
+		info := FILE_TYPES[want]
+		untitled := d.path == ""
+		why := make([dynamic]string, context.temp_allocator)
+		if t != want {append(&why, fmt.tprintf("type %v, want %v (src %v)", t, want, d.type_src))}
+		lx, _, _, _ := doc_lexer(d)
+		if lx != info.lexer {append(&why, "doc_lexer is not the type's lexer")}
+		// The draw's own call: highlight_row_spans over the first line colours
+		// something exactly when the type's lexer finds a token there.
+		row := content
+		if nl := strings.index_byte(row, '\n'); nl >= 0 {row = row[:nl]}
+		spans: [HL_MAX_ROW_TOKENS]plat.Text_Span
+		hn, _ := highlight_row_spans(d, transmute([]u8)row, .Normal, spans[:])
+		toks: [HL_MAX_ROW_TOKENS]base.Token
+		tn := 0
+		if info.lexer != nil {
+			n, _ := info.lexer(transmute([]u8)row, .Normal, toks[:])
+			for k in 0 ..< n {if toks[k].kind != .None {tn += 1}}
+		}
+		if (hn > 0) != (tn > 0) {append(&why, fmt.tprintf("highlight_row_spans coloured %d spans where the type's lexer finds %d tokens", hn, tn))}
+		if doc_can_table(d) != (info.delim != 0 || untitled) {append(&why, fmt.tprintf("doc_can_table %v", doc_can_table(d)))}
+		if doc_can_markdown(d) != (info.markdown || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
+		// The palette offers Table View exactly when the gate is open.
+		palette_open(a)
+		append(&a.palette.query, '>')
+		palette_recompute(a)
+		offered := false
+		for r in a.palette.results {if r.cmd == .Toggle_Table {offered = true}}
+		palette_close(a)
+		if offered != doc_can_table(d) {append(&why, fmt.tprintf("palette offers Table View %v, gate %v", offered, doc_can_table(d)))}
+		// Menu enablement reads the same gates.
+		for m in menus {
+			for it in m.items {
+				if it.cmd == .Toggle_Table && item_enabled(a, it) != doc_can_table(d) {append(&why, "View > Table View's enablement disagrees")}
+				if it.cmd == .Toggle_Preview && item_enabled(a, it) != doc_can_markdown(d) {append(&why, "View > Preview's enablement disagrees")}
+			}
+		}
+		want_fk := info.formatter if info.formatter != .None else ft_seam_first_byte_kind(content)
+		if fk := format_kind_for(d); fk != want_fk {append(&why, fmt.tprintf("format_kind_for %v, want %v", fk, want_fk))}
+		if info.delim != 0 {
+			if dl := table_choose_delim(d); dl != info.delim {append(&why, fmt.tprintf("table_choose_delim %q, want %q", rune(dl), rune(info.delim)))}
+		}
+		// The language cell: the type's name, and the command it runs.
+		buf: [STATUS_CELL_MAX]ui.Button
+		L := status_bar_layout(a, d, mt, 1600, 900, 7, &buf)
+		cell := -1
+		for c, i in L.cells {if c.label == info.name {cell = i}}
+		if cell < 0 {
+			append(&why, fmt.tprintf("no status cell reads %q", info.name))
+		} else if Command_Id(L.cells[cell].tag) != FT_CELL_COMMAND {
+			append(&why, fmt.tprintf("the %q cell runs %v", info.name, Command_Id(L.cells[cell].tag)))
+		}
+		// app_activate started the lex index: it runs exactly for a stateful lexer
+		// on an unmapped file.
+		spawned := d.lex_idx.th != nil
+		if spawned != (info.stateful && !d.fv.mapped) {append(&why, fmt.tprintf("lex index spawned %v, stateful %v", spawned, info.stateful))}
+		if spawned && d.lex_idx.lexer != info.lexer {append(&why, "the lex index was built for another lexer")}
+		ok := len(why) == 0
+		if !ok {bad^ += 1}
+		fmt.printfln("  %-4s %s -> %s%s", "ok" if ok else "FAIL", label, FILE_TYPES[t].name, "" if ok else fmt.tprintf("  [%s]", strings.join(why[:], "; ", context.temp_allocator)))
+	}
+
+	// The command the language cell runs. Settings until the File Type picker
+	// exists; the picker after.
+	@(private = "file")
+	FT_CELL_COMMAND :: Command_Id.Settings_Open
+
+	@(private = "file")
+	ft_seam_app :: proc(a: ^App, d: ^Document) {
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		app_activate(a, app_add(a, d))
+	}
+
+	// One case: build the document, put it in an App, ask every consumer.
+	@(private = "file")
+	ft_seam_case :: proc(bad: ^int, dir: string, mt: ^plat.Text, e: Ft_Seam_Ext, c: Ft_Seam_Content, via_open: bool) {
+		if via_open && e.file == "" {return} // an untitled buffer has no file to open
+		path := "" if e.file == "" else fmt.tprintf("%s\\%s", dir, e.file)
+		d := new(Document)
+		if via_open {
+			if werr := os.write_entire_file(path, transmute([]u8)c.text); werr != nil {
+				bad^ += 1
+				fmt.printfln("  FAIL could not write %s", path)
+				free(d)
+				return
+			}
+			doc, ok := doc_open(path)
+			if !ok {
+				bad^ += 1
+				fmt.printfln("  FAIL could not open %s", path)
+				free(d)
+				return
+			}
+			d^ = doc
+		} else {
+			d^ = doc_from_content(transmute([]u8)strings.clone(c.text), path, .UTF8)
+		}
+		a: App
+		defer app_destroy(&a)
+		ft_seam_app(&a, d)
+		label := fmt.tprintf("%-12s x %-13s via %s", e.label, c.name, "doc_open" if via_open else "doc_from_content")
+		ft_seam_consumers(bad, &a, d, mt, ft_seam_expect(e, c), c.text, label)
+	}
+
+	// The source half. EVERY program file on disk but the producer and this test
+	// file, with `//` comments stripped line by line (prose may name the old procs
+	// freely).
+	//
+	// Read from the DIRECTORY at test time, not from a hand-kept #load list: the
+	// first version listed 27 files and missed perf.odin and update.odin, and any
+	// file added later would have been outside the guard with nothing to say so.
+	// Like modeguardtest, this needs the repo root as the working directory, and it
+	// fails rather than passes when it cannot find src\program there.
+	@(private = "file")
+	FT_SOURCE_EXEMPT := [?]string {
+		"filetype.odin", // the producer: the one place an extension is read
+		"test_modes.odin", // names every forbidden token, in strings, on purpose
+	}
+
+	@(private = "file")
+	ft_seam_source :: proc(bad: ^int) {
+		fmt.println("-- no consumer reads an extension for type purposes --")
+		Src :: struct {
+			name, text: string,
+		}
+		files := make([dynamic]Src, context.temp_allocator)
+		{
+			infos, rerr := os.read_all_directory_by_path("src\\program", context.temp_allocator)
+			if rerr != nil {
+				li_chk(bad, false, fmt.tprintf("cannot list src\\program (%v): run from the repo root", rerr))
+				return
+			}
+			for fi in infos {
+				if !strings.has_suffix(fi.name, ".odin") {continue}
+				exempt := false
+				for x in FT_SOURCE_EXEMPT {if fi.name == x {exempt = true}}
+				if exempt {continue}
+				data, ferr := os.read_entire_file(fi.fullpath, context.temp_allocator)
+				if ferr != nil {
+					li_chk(bad, false, fmt.tprintf("read %s (%v)", fi.name, ferr))
+					continue
+				}
+				append(&files, Src{strings.clone(fi.name, context.temp_allocator), string(data)})
+			}
+			// Every exempt file exists: an exemption for a file that was renamed
+			// would quietly exempt nothing while reading as a rule.
+			for x in FT_SOURCE_EXEMPT {
+				li_chk(bad, os.exists(fmt.tprintf("src\\program\\%s", x)), fmt.tprintf("exempt file %s exists", x))
+			}
+			fmt.printfln("  scanning %d of src\\program's .odin files (all but %d exempt)", len(files), len(FT_SOURCE_EXEMPT))
+		}
+		// Gone, and must stay gone: the five tables and the procs that read them.
+		forbidden := [?]string{"path_has_ext(", "highlight_lexer_for(", "has_suffix(doc.path", "MARKDOWN_EXTS", "highlight_language_name(", "EXT_LEXERS", "LANG_NAMES", "file_type_for_path("}
+		// A line that names a path and does string surgery on it is a type decision
+		// in disguise unless it is one of these, each of which is about something
+		// other than what the document IS.
+		Allow :: struct {
+			file, text: string,
+			why:        string,
+		}
+		allow := [?]Allow {
+			{"links.odin", "strings.equal_fold(path[len(path) - len(ext):], ext)", "link_is_text_ext: a LINK's target, not the document"},
+			{"markdown.odin", "file_type_for_ext(", "a fence's info string, resolved through the type table"},
+		}
+		surgery := [?]string{"has_suffix(", "has_prefix(", "equal_fold(", "last_index_byte(", "to_lower(", "filepath.ext(", "file_type_for_ext("}
+		lines := 0
+		hits := 0
+		for f in files {
+			s := f.text
+			ln := 0
+			for line in strings.split_lines_iterator(&s) {
+				ln += 1
+				lines += 1
+				code := line
+				if i := strings.index(code, "//"); i >= 0 {code = code[:i]}
+				for tok in forbidden {
+					if strings.contains(code, tok) {
+						hits += 1
+						li_chk(bad, false, fmt.tprintf("%s:%d uses %s: %s", f.name, ln, tok, strings.trim_space(code)))
+					}
+				}
+				if !strings.contains(code, "path") && !strings.contains(code, "file_type_for_ext(") {continue}
+				for op in surgery {
+					if !strings.contains(code, op) {continue}
+					allowed := false
+					for al in allow {if al.file == f.name && strings.contains(code, al.text) {allowed = true}}
+					if allowed {continue}
+					hits += 1
+					li_chk(bad, false, fmt.tprintf("%s:%d reads a path's extension outside filetype.odin: %s", f.name, ln, strings.trim_space(code)))
+					break
+				}
+			}
+		}
+		// The scan has to have scanned something, or it passes by reading nothing.
+		li_chk(bad, lines > 20000, fmt.tprintf("scanned %d lines across %d files", lines, len(files)))
+		li_chk(bad, hits == 0, fmt.tprintf("%d type decisions outside the producer", hits))
+	}
+
+	@(private = "file")
+	ft_seam_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("filetypeseamtest") {os.exit(1)}
+		dir := fmt.tprintf("%s\\ftseam", os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator))
+		if !os.exists(dir) {
+			if derr := os.make_directory(dir); derr != nil {
+				fmt.printfln("filetypeseamtest: could not create %q: %v", dir, derr)
+				os.exit(1)
+			}
+		}
+		UI_SCALE = 1
+		mt: plat.Text
+		plat.text_load_faces(&mt)
+
+		fmt.println("-- every consumer agrees, for every (name x content x constructor) --")
+		for e in FT_SEAM_EXTS {
+			for c in FT_SEAM_CONTENTS {
+				ft_seam_case(&bad, dir, &mt, e, c, true)
+				ft_seam_case(&bad, dir, &mt, e, c, false)
+			}
+		}
+		ft_seam_source(&bad)
+		mode_done("filetypeseamtest", bad)
 	}
 
 	// A real D3D11 device with no OS window. An offscreen render target stands in
@@ -16930,6 +17246,7 @@ when NEWTPAD_TESTS {
 				d := app_active(&a)
 				d.kind = .Text
 				d.path = "notes.md"
+				doc_type_resolve(d, .Open)
 				found := false
 				for m in menus {
 					for it in m.items {
@@ -37798,7 +38115,7 @@ when NEWTPAD_TESTS {
 						last = len(right)
 						append(&seen, right[0].label if len(right) > 0 else "-")
 					}
-					lang := highlight_language_name(sd.path)
+					lang := FILE_TYPES[doc_file_type(&sd)].name
 					good := true
 					for s in seen {
 						if s != lang && s != "-" {good = false}
@@ -39728,7 +40045,7 @@ when NEWTPAD_TESTS {
 				for _ in 0 ..< repeats {strings.write_string(&sb, line)}
 				d: Document
 				d.pt = base.pt_init(transmute([]u8)strings.to_string(sb))
-				d.path = "test.log"
+				d.path = "test.log";doc_type_resolve(&d, .Open)
 				d.view_cols = 200
 				return d
 			}
@@ -39819,7 +40136,7 @@ when NEWTPAD_TESTS {
 				wd: Document
 				wd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&wd.pt)
-				wd.path = "test.log"
+				wd.path = "test.log";doc_type_resolve(&wd, .Open)
 				wd.wrap = true
 				wd.view_cols = 10
 
@@ -39917,7 +40234,7 @@ when NEWTPAD_TESTS {
 				cd: Document
 				cd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&cd.pt)
-				cd.path = "test.c"
+				cd.path = "test.c";doc_type_resolve(&cd, .Open)
 				cd.wrap = true
 				cd.view_cols = ROW_COLS
 
@@ -40032,7 +40349,7 @@ when NEWTPAD_TESTS {
 				{
 					row := `2026-07-25T10:23:45Z ERROR fetch "https://example.com/x" failed`
 					rdoc: Document
-					rdoc.path = "test.log"
+					rdoc.path = "test.log";doc_type_resolve(&rdoc, .Open)
 					hl_buf: [HL_MAX_ROW_TOKENS]plat.Text_Span
 					hl_n, _ := highlight_row_spans(&rdoc, transmute([]u8)row, .Normal, hl_buf[:])
 					lks := links_scan(row)
@@ -40166,7 +40483,7 @@ when NEWTPAD_TESTS {
 				wd: Document
 				wd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&wd.pt)
-				wd.path = "test.xml"
+				wd.path = "test.xml";doc_type_resolve(&wd, .Open)
 				wd.view_cols = 200
 
 				cache: Highlight_Row_Cache
@@ -40231,7 +40548,7 @@ when NEWTPAD_TESTS {
 				fdoc: Document
 				fdoc.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&fdoc.pt)
-				fdoc.path = "test.xml"
+				fdoc.path = "test.xml";doc_type_resolve(&fdoc, .Open)
 
 				before_at := 0
 				inside_at := strings.index(content, "still inside comment")
@@ -40516,7 +40833,7 @@ when NEWTPAD_TESTS {
 					bd: Document
 					bd.pt = base.pt_init(transmute([]u8)xml_content)
 					defer base.pt_destroy(&bd.pt)
-					bd.path = "test.xml"
+					bd.path = "test.xml";doc_type_resolve(&bd, .Open)
 
 					old_lls, _ := base.pt_line_start_cap(&bd.pt, 8192, WRAP_START_CAP)
 					old_state := doc_lex_state_at(&bd, old_lls, LEX_RESYNC_WINDOW)
@@ -40659,10 +40976,10 @@ when NEWTPAD_TESTS {
 				cd: Document
 				cd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&cd.pt)
-				cd.path = "test.c"
+				cd.path = "test.c";doc_type_resolve(&cd, .Open)
 
 				target := strings.index(content, "TARGET")
-				lexer, stateful, anchor, validate := highlight_lexer_for(cd.path)
+				lexer, stateful, anchor, validate := doc_lexer(&cd)
 
 				naive_state, naive_cap := lex_resync_state(&cd, target, LEX_RESYNC_WINDOW, lexer, anchor)
 				fixed_state, fixed_cap := lex_resync_state(&cd, target, LEX_RESYNC_WINDOW, lexer, anchor, validate)
@@ -40713,10 +41030,10 @@ when NEWTPAD_TESTS {
 				td: Document
 				td.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&td.pt)
-				td.path = "test.c"
+				td.path = "test.c";doc_type_resolve(&td, .Open)
 
 				target := strings.index(content, "TARGET")
-				lexer, _, anchor, validate := highlight_lexer_for(td.path)
+				lexer, _, anchor, validate := doc_lexer(&td)
 
 				// Window wide enough to reach byte 0 -- the point here isn't the
 				// window bound (checks 3/6 already cover that), it's whether the
@@ -40771,8 +41088,8 @@ when NEWTPAD_TESTS {
 				num_decoys :: 300
 				dd, target, decoy_line_len := build_decoy_doc(num_decoys)
 				defer base.pt_destroy(&dd.pt)
-				dd.path = "test.c"
-				lexer, _, anchor, validate := highlight_lexer_for(dd.path)
+				dd.path = "test.c";doc_type_resolve(&dd, .Open)
+				lexer, _, anchor, validate := doc_lexer(&dd)
 
 				hl_resync_bytes_examined = 0
 				// window = target-1: win_start ends up at 1 (> 0), so if the
@@ -40823,7 +41140,7 @@ when NEWTPAD_TESTS {
 		// text_exts.txt (via text_exts_list(), links.odin — the same embedded
 		// copy the app itself uses, not a hand-typed duplicate that could drift)
 		// that every extension resolves to either a real lexer or an entry in
-		// DELIBERATELY_PLAIN_EXTS (highlight.odin). This is the check that
+		// DELIBERATELY_PLAIN_EXTS (filetype.odin). This is the check that
 		// outlives this task: adding a 35th extension to text_exts.txt without
 		// giving it a lexer OR adding it to the plain list fails HERE, on the
 		// next run of this mode, rather than being noticed by Wyatt on screen
@@ -40845,7 +41162,11 @@ when NEWTPAD_TESTS {
 				ext := strings.trim_space(ln)
 				if len(ext) == 0 {continue}
 				seen += 1
-				lexer, _, _, _ := highlight_lexer_for(ext) // ext already starts with '.', a valid "path" for the extension-matching logic
+				// Through file_type_for_ext, the same lookup a document's path goes
+				// through: an extension the type table does not know is generic and
+				// gets no lexer from its name.
+				ft, ft_ok := file_type_for_ext(ext)
+				lexer := FILE_TYPES[ft].lexer if ft_ok else nil
 				has_lexer := lexer != nil
 				is_plain := false
 				for p in DELIBERATELY_PLAIN_EXTS {
@@ -40859,32 +41180,28 @@ when NEWTPAD_TESTS {
 				status := "lexer" if has_lexer else ("plain" if is_plain else "NEITHER")
 				fmt.printfln("  %-6s %-12s -> %s", "ok" if ok else "FAIL", ext, status)
 			}
-			// The other EXT_LEXERS invariant: a stateful entry with no
-			// resync_anchor bails to .Normal silently on every huge/mapped file of
-			// that extension. The app checks this at startup (diag_init ->
-			// highlight_check_ext_tables) where the only outcome available is a
-			// logged line and a panic; here it is an ordinary assertion, which is
-			// where a table edit should be caught.
-			anchors_ok, offender := highlight_ext_tables_ok()
+			// The FILE_TYPES invariant: a stateful row with no resync_anchor bails to
+			// .Normal silently on every huge/mapped file of that type. The app checks
+			// this at startup (diag_init -> file_types_check) where the only outcome
+			// available is a logged line and a panic; here it is an ordinary
+			// assertion, which is where a table edit should be caught.
+			anchors_ok, offender := file_types_ok()
 			if !anchors_ok {fail = true}
 			fmt.printfln(
-				"  %-6s every stateful EXT_LEXERS entry registers a resync_anchor%s",
+				"  %-6s every stateful FILE_TYPES row registers a resync_anchor%s",
 				"ok" if anchors_ok else "FAIL",
 				"" if anchors_ok else fmt.tprintf(" (%s does not)", offender),
 			)
-			// The other list this table must agree with: doc_is_markdownish's
-			// MARKDOWN_EXTS (doc.odin) admits eight extensions into Ctrl+M preview,
-			// and every one of them needs a base.lex_markdown row here or
-			// md_fence_seed's fence-state seeding is silently dead on it (see
-			// highlight_markdown_exts_ok's own comment). Six of the eight were
-			// missing until this task.
-			md_exts_ok, md_offender := highlight_markdown_exts_ok()
-			if !md_exts_ok {fail = true}
-			fmt.printfln(
-				"  %-6s every MARKDOWN_EXTS entry has an EXT_LEXERS lexer%s",
-				"ok" if md_exts_ok else "FAIL",
-				"" if md_exts_ok else fmt.tprintf(" (%s does not)", md_offender),
-			)
+			// The check EXT_LEXERS needed against MARKDOWN_EXTS -- every extension
+			// the preview accepts also has the markdown lexer, or md_fence_seed's
+			// fence-state seeding is dead on it -- is a property of one row now. It
+			// is still asserted, because it is still what the preview depends on.
+			md_ok := true
+			for info in FILE_TYPES {
+				if info.markdown && info.lexer != base.lex_markdown {md_ok = false}
+			}
+			if !md_ok {fail = true}
+			fmt.printfln("  %-6s every markdown FILE_TYPES row lexes with base.lex_markdown", "ok" if md_ok else "FAIL")
 			fmt.printfln("  examined %d extensions from text_exts.txt", seen)
 			return mode_done_flag("lexcoveragetest", fail)
 		}
@@ -43096,7 +43413,7 @@ when NEWTPAD_TESTS {
 			// product actually colours rather than with hand-written geometry.
 			ru_lex :: proc(path, row: string, out: []plat.Text_Span) -> int {
 				d: Document
-				d.path = path
+				d.path = path;doc_type_resolve(&d, .Open)
 				n, _ := highlight_row_spans(&d, transmute([]u8)row, .Normal, out)
 				return n
 			}
@@ -44909,6 +45226,14 @@ when NEWTPAD_TESTS {
 		// and a wheel tick in one frame must not scroll the freed Document (#1).
 		if os.args[1] == "stalefocustest" {
 			stale_focus_test_run()
+			return true
+		}
+
+		// `newtpad filetypeseamtest` -- one-argument, sweepable, needs
+		// NEWTPAD_SESSION_DIR. Every consumer of a document's file type agrees
+		// with the type, and nothing outside filetype.odin reads an extension.
+		if os.args[1] == "filetypeseamtest" {
+			ft_seam_test_run()
 			return true
 		}
 
