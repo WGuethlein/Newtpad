@@ -7304,6 +7304,11 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			r := m.fence_radius
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, r, r}}})
 		}
+		// An embed's notice sits on a card, as Obsidian's .mod-empty does.
+		if lay.embed_msg {
+			r := m.fence_radius
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, r, r}}})
+		}
 		// A note embed (P2): the accent bar down its left edge, its admitted height.
 		if lay.embed.kind == .Note && !lay.embed_msg {
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {sx(MD_EMBED_BORDER), md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = g_theme[.Accent]}})
