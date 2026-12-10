@@ -264,6 +264,31 @@ PS_OPERATORS :: []string{
 	"is", "isnot", "replace", "join", "split",
 }
 
+// PowerShell's approved verbs (Get-Verb), plus the verbs of the built-in
+// *-Object cmdlets that are not on that list. The verb half of a Verb-Noun in
+// command position must be one of these, or a -Parameter must follow it.
+PS_VERBS :: []string{
+	"Add", "Approve", "Assert", "Backup", "Block", "Build", "Checkpoint", "Clear", "Close", "Compare",
+	"Complete", "Compress", "Confirm", "Connect", "Convert", "ConvertFrom", "ConvertTo", "Copy",
+	"Debug", "Deny", "Deploy", "Disable", "Disconnect", "Dismount", "Edit", "Enable", "Enter", "Exit",
+	"Expand", "Export", "Find", "Format", "Get", "Grant", "Group", "Hide", "Import", "Initialize",
+	"Install", "Invoke", "Join", "Limit", "Lock", "Measure", "Merge", "Mount", "Move", "New", "Open",
+	"Optimize", "Out", "Ping", "Pop", "Protect", "Publish", "Push", "Read", "Receive", "Redo",
+	"Register", "Remove", "Rename", "Repair", "Request", "Reset", "Resize", "Resolve", "Restart",
+	"Restore", "Resume", "Revoke", "Save", "Search", "Select", "Send", "Set", "Show", "Skip", "Split",
+	"Start", "Step", "Stop", "Submit", "Suspend", "Switch", "Sync", "Test", "Trace", "Unblock", "Undo",
+	"Uninstall", "Unlock", "Unprotect", "Unpublish", "Unregister", "Update", "Use", "Wait", "Watch",
+	"Write", "ForEach", "Where", "Sort", "Tee",
+}
+
+// The run of ASCII letters at line[i:].
+@(private = "file")
+sh_alpha_run :: proc(line: []u8, i: int) -> string {
+	j := i
+	for j < len(line) && sh_is_alpha(line[j]) {j += 1}
+	return string(line[i:j])
+}
+
 // Lex one line of shell script per `sh`'s dialect. `state_in`/`state_out`
 // mean "inside an unterminated PowerShell <# ... #> block comment" — never
 // anything else, and never touched at all when `sh.block_comment` is false
@@ -349,7 +374,9 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 
 	// Command position: where a command NAME can stand. True at the line's
 	// start and after | ; & ( { (and a batch `do` / `else` / `@`).
-	cmd_pos := i == 0
+	// A block comment that closes on this line is whitespace to the parser:
+	// `#> Get-Date` runs Get-Date.
+	cmd_pos := i == 0 || state_in == .In_Comment
 	// Batch `echo` text: words after `echo` are text, not keywords, until a
 	// command separator.
 	echo_text := false
@@ -392,6 +419,7 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 				n += 1
 			}
 			i = close
+			cmd_pos = at_cmd
 			continue
 		}
 
@@ -441,6 +469,14 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		}
 
 		if echo_text && b != '&' && b != '|' && b != '>' && b != '<' && b != ')' {
+			// cmd honours quotes in echo text: `echo "a & b" > out.txt` echoes
+			// the quoted & and redirects after it. The quotes are text too.
+			if b == '"' {
+				j := i + 1
+				for j < len(line) && line[j] != '"' {j += 1}
+				i = min(j + 1, len(line))
+				continue
+			}
 			i += 1
 			continue
 		}
@@ -518,13 +554,25 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		if sh_is_alpha(b) || b == '_' {
 			j := i
 			for j < len(line) && sh_is_ident_char(line[j]) {j += 1}
-			// Verb-Noun: a PowerShell cmdlet or advanced function (Get-ChildItem,
-			// Invoke-WebRequest, ConvertTo-Json). The shape alone identifies it --
-			// no cmdlet table to fall out of date.
+			// A hyphenated bareword. It is a Verb-Noun cmdlet or advanced function
+			// (Get-ChildItem, ConvertTo-Json) only in COMMAND POSITION, and only when
+			// the verb is one of PowerShell's approved verbs or a -Parameter follows
+			// it (a function of the user's own). Anywhere else it is an argument:
+			// `npm run build-prod`, `-Format yyyy-MM-dd`. Either way it is consumed
+			// whole, so no piece of it reads as a parameter or an operator.
 			if sh.ps_extras && j + 1 < len(line) && line[j] == '-' && sh_is_alpha(line[j + 1]) && !sh_word_in(string(line[i:j]), PS_OPERATORS, true) {
 				k := j + 1
 				for k < len(line) && (sh_is_ident_char(line[k]) || (line[k] == '-' && k + 1 < len(line) && sh_is_alpha(line[k + 1]))) {k += 1}
-				if n < len(out) {
+				cmdlet := false
+				if at_cmd {
+					cmdlet = sh_word_in(string(line[i:j]), PS_VERBS, true)
+					if !cmdlet {
+						p := k
+						for p < len(line) && sh_is_ws(line[p]) {p += 1}
+						cmdlet = p > k && p + 1 < len(line) && line[p] == '-' && sh_is_alpha(line[p + 1]) && !sh_word_in(sh_alpha_run(line, p + 1), PS_OPERATORS, true)
+					}
+				}
+				if cmdlet && n < len(out) {
 					out[n] = Token{i, k - i, .Function, 0}
 					n += 1
 				}
@@ -566,6 +614,9 @@ lex_shell :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []Token)
 		case '@':
 			// cmd's `@echo off`: the @ only silences the echo.
 			if sh.batch_extras {cmd_pos = at_cmd}
+		case '=':
+			// `$d = Get-Date`: an assignment's right side is a pipeline.
+			if sh.ps_extras {cmd_pos = true}
 		}
 
 		i += 1

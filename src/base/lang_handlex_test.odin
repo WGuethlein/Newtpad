@@ -68,6 +68,17 @@ test_handlex_powershell_script :: proc(t: ^testing.T) {
 	golden_line(t, ps, `Select-Object -Property dir`, {{"Select-Object", .Function}, {"dir", .None}})
 	golden_line(t, ps, `$a = $b-$c  # arithmetic, not a parameter`, {{"$b", .Type}, {"-", .None}, {"$c", .Type}, {"# arithmetic, not a parameter", .Comment}})
 
+	// A hyphenated bareword is a cmdlet only in command position, and only with
+	// an approved verb or a -Parameter after it (review round 2).
+	golden_line(t, ps, `npm run build-prod`, {{"build-prod", .None}})
+	golden_line(t, ps, `$stamp = $(Get-Date -Format yyyy-MM-dd)`, {{"Get-Date", .Function}, {"-Format", .Param}, {"yyyy-MM-dd", .None}})
+	golden_line(t, ps, `$(yyyy-MM-dd)`, {{"yyyy-MM-dd", .None}})
+	golden_line(t, ps, `$d = Get-Date; Sync-Mailbox -Force`, {{"Get-Date", .Function}, {"Sync-Mailbox", .Function}, {"-Force", .Param}})
+	golden_line(t, ps, `Do-Thing -Name x`, {{"Do-Thing", .Function}, {"-Name", .Param}})
+	golden_line(t, ps, `Do-Thing x`, {{"Do-Thing", .None}})
+	golden_line(t, ps, `docker compose up my-service -d`, {{"my-service", .None}, {"-d", .Param}})
+	golden_line(t, ps, `<# note #> Write-Output ok`, {{"<# note #>", .Comment}, {"Write-Output", .Function}})
+
 	// A here-string: opens at the end of its line, closes only at column 0.
 	st := golden_line(t, ps, `$body = @"`, {{"$body", .Type}, {`@"`, .String}})
 	testing.expect(t, st == PS_HERE_DQ, "@\" at the end of a line opens a here-string")
@@ -108,7 +119,9 @@ test_handlex_batch_file :: proc(t: ^testing.T) {
 	golden_line(t, bat, `echo if you do this, %USERNAME% gets !count! & dir /b`, {
 		{"echo", .Function}, {"if", .None}, {"do", .None}, {"%USERNAME%", .Type}, {"!count!", .Type}, {"&", .Punct}, {"dir", .Function}, {"/b", .Param},
 	})
-	golden_line(t, bat, `    echo compiling %%~nxf for !TARGET!`, {{"echo", .Function}, {"%%~nxf", .Type}, {"for", .None}, {"!TARGET!", .Type}})
+	golden_line(t, bat, `echo "a & b" > out.txt`, {{"echo", .Function}, {`"a & b"`, .None}, {">", .Punct}, {"out.txt", .None}})
+	golden_line(t, bat, `echo "unclosed & b`, {{"echo", .Function}, {`"unclosed & b`, .None}})
+	golden_line(t, bat, `    echo compiling %%~nxf for !TARGET!`,{{"echo", .Function}, {"%%~nxf", .Type}, {"for", .None}, {"!TARGET!", .Type}})
 	golden_line(t, bat, `xcopy src dst /s /e /?`, {{"xcopy", .Function}, {"/s", .Param}, {"/e", .Param}, {"/?", .Param}})
 	golden_line(t, bat, `call :sub %1 %*`, {{"call", .Keyword}, {"%1", .Type}, {"%*", .Type}})
 }
