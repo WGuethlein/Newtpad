@@ -1047,6 +1047,13 @@ Visible_Iter :: struct {
 	// decision needs to know which it is -- `fresh` says whether the NEXT row
 	// starts a line, which is one row too late to answer it.
 	line_st:  int,
+	// Filter view only, for the row visible_next JUST returned: its index in the
+	// row model, its kind, and its real 1-based line number. The 7-value return
+	// is unchanged, so no other caller moves; the gutter, the copy and the
+	// context target read these instead of re-deriving filter_top + row.
+	ri:       int,
+	kind:     Filter_Row_Kind,
+	line_no:  int,
 }
 
 visible_begin :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> Visible_Iter {
@@ -1600,7 +1607,76 @@ doc_drawn_rows :: proc(doc: ^Document, height, line_h: f32) -> int {
 // scroll to a single line above a screen of empty rows while the wheel refused
 // to move at all.
 doc_filter_max_top :: proc(doc: ^Document, rows: int) -> int {
-	return max(0, len(doc.filter_lines) - max(1, rows))
+	return max(0, filter_row_count(doc) - max(1, rows))
+}
+
+// --- the filter view's row model ---------------------------------------------
+//
+// The filter view is a read-only editor over a SUBSET of the document's lines
+// (spec 2026-12-09-filter-selection, §6). Every consumer that needs "the rows the
+// filter view shows" asks these three procedures rather than indexing
+// filter_lines itself: the iterator (visible_next), the gutter, the scroll
+// clamps, the match auto-scroll, the copy, the context target and the return.
+//
+// Rows have a KIND so that inline context lines can be added later without a
+// change to selection, hit-test or copy, which all work in byte offsets and walk
+// rows. This batch produces only .Match. Reserved semantics:
+//   - a .Context row is a real line near a match; its line_no is derived (match
+//     plus or minus k, exact because the lines are contiguous);
+//   - a .Gap row has zero bytes (start = end = vis_end = the next row's line
+//     start), draws a dimmed `--`, and takes no caret: a press on it resolves to
+//     the next row.
+// Adding a radius later changes only filter_row_* and the draw's per-kind style.
+Filter_Row_Kind :: enum u8 {
+	Match,
+	Context,
+	Gap,
+}
+
+Filter_Row :: struct {
+	kind:       Filter_Row_Kind,
+	line_start: int, // byte offset of the row's line start
+	line_no:    int, // 1-based, the REAL line number in the document
+	fi:         int, // the owning match's filter_lines index
+}
+
+filter_row_count :: proc(doc: ^Document) -> int {
+	if doc == nil {return 0}
+	return len(doc.filter_lines)
+}
+
+filter_row_at :: proc(doc: ^Document, ri: int) -> (r: Filter_Row, ok: bool) {
+	if doc == nil || ri < 0 || ri >= len(doc.filter_lines) {return}
+	r.kind = .Match
+	r.line_start = doc.filter_lines[ri]
+	r.line_no = doc.filter_line_nos[ri] if ri < len(doc.filter_line_nos) else 0
+	r.fi = ri
+	return r, true
+}
+
+// The row whose line holds byte `off`: the last row whose line start is at or
+// before it, by binary search. ok is false only when `off` lies before the first
+// row. It does NOT prove `off` is on that row's line rather than on a hidden
+// line after it -- filter_off_listed answers that, at the cost of a bounded scan.
+filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
+	n := filter_row_count(doc)
+	if n == 0 || off < doc.filter_lines[0] {return 0, false}
+	lo, hi := 0, n // invariant: lines[lo] <= off, answer in [lo, hi)
+	for hi - lo > 1 {
+		mid := (lo + hi) / 2
+		if doc.filter_lines[mid] <= off {lo = mid} else {hi = mid}
+	}
+	return lo, true
+}
+
+// Is `off` on a LISTED line? Bounded: an offset further than RENDER_LINE_CAP
+// into its line cannot be placed by any filter gesture, so it answers false.
+filter_off_listed :: proc(doc: ^Document, off: int) -> bool {
+	if doc == nil || off < 0 || off > doc.pt.length {return false}
+	ls, exact := base.pt_line_start_cap(&doc.pt, off, RENDER_LINE_CAP)
+	if !exact {return false}
+	ri, ok := filter_row_of(doc, ls)
+	return ok && doc.filter_lines[ri] == ls
 }
 
 doc_filtering :: proc(doc: ^Document) -> bool {
@@ -1643,11 +1719,14 @@ visible_next :: proc(it: ^Visible_Iter) -> (row, start, end, vis_end: int, line_
 	if it.done || it.r >= it.rows {return}
 	d := it.doc
 	if doc_filtering(d) {
-		fi := d.filter_top + it.r
-		if fi >= len(d.filter_lines) {return}
-		start = d.filter_lines[fi]
+		// Through the row model, never filter_lines directly (§6 of the spec).
+		ri := d.filter_top + it.r
+		frow, fok := filter_row_at(d, ri)
+		if !fok {return}
+		start = frow.line_start
 		end = base.pt_line_end_cap(&d.pt, start, RENDER_LINE_CAP)
 		line_end = true // filter view is never force-wrapped
+		it.ri, it.kind, it.line_no, it.line_st = ri, frow.kind, frow.line_no, start
 	} else {
 		if it.pos > d.pt.length {return}
 		start = it.pos
@@ -2267,7 +2346,14 @@ Document :: struct {
 	// during its pass. Without it a filtered view shows matching lines with no
 	// indication of where in the file they came from.
 	filter_line_nos: [dynamic]int,
-	filter_top:   int, // index into filter_lines
+	filter_top:   int, // index into the row model (filter_row_at)
+	// Bumped by every search restart (search_reset): a query change, a toggle,
+	// an edit-driven re-run. The filter selection records the generation it was
+	// made in and is discarded lazily on a mismatch, because after a restart the
+	// rows mean something else. An APPEND that extends the list (find_extend) and
+	// a held re-run (find_rerun_held) must NOT bump it: the rows they keep are
+	// the same rows, and the selection survives growth by construction.
+	filter_gen:   u64,
 }
 
 // Incremental find/replace state (see find.odin).
@@ -5706,6 +5792,19 @@ doc_row_lex_spans :: proc(
 	}
 }
 
+// What doc_draw actually drew, row by row, for a seam test to hold the hit-test
+// against (CLAUDE.md, "test the seam, not the unit"). nil in every real frame;
+// a headless mode passes one to read the draw's own walk rather than a second
+// walk beside it that could agree with the hit-test and disagree with the pixels.
+Draw_Trace_Row :: struct {
+	row, start, vis_end: int,
+	ri, line_no:         int, // filter view: the row model's index and real line number
+	x0:                  f32, // where the row's first glyph was drawn
+}
+Draw_Trace :: struct {
+	rows: [dynamic]Draw_Trace_Row, // temp-allocated by doc_draw
+}
+
 // Draw visible lines; return the caret's screen rect (if visible) and the byte
 // offset just past the last visible line (for the scrollbar).
 doc_draw :: proc(
@@ -5715,6 +5814,7 @@ doc_draw :: proc(
 	px, char_w: f32,
 	rows: int,
 	links: []Link_Hit = nil,
+	trace: ^Draw_Trace = nil,
 ) -> (
 	cx, cy: f32,
 	caret: bool,
@@ -5773,6 +5873,10 @@ doc_draw :: proc(
 		// (row_indent_cells), which is what keeps the glyph and the click in one
 		// column space.
 		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
+		if trace != nil {
+			if trace.rows == nil {trace.rows = make([dynamic]Draw_Trace_Row, 0, rows, context.temp_allocator)}
+			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x})
+		}
 
 		draw_len := min(vis_end - start, len(line_buf))
 		n := base.pt_read(&doc.pt, start, line_buf[:draw_len])
@@ -5946,11 +6050,15 @@ gutter_rows :: proc(doc: ^Document, t: ^plat.Text, rows: int, allocator := conte
 	out := make([dynamic]Gutter_Row, 0, rows, allocator)
 	it := visible_begin(doc, t, rows)
 	if GUTTER.filter {
+		// The number comes from the row the iterator just returned (it.line_no),
+		// not from filter_top + row: under wrap and context rows a screen row is
+		// not a line index. Only a row that STARTS its line is numbered, like the
+		// editor's continuation rows.
 		for {
-			row, _, _, _, _, _, ok := visible_next(&it)
+			row, start, _, _, _, _, ok := visible_next(&it)
 			if !ok {break}
-			if fi := doc.filter_top + row; fi < len(doc.filter_line_nos) {
-				append(&out, Gutter_Row{row = row, line = doc.filter_line_nos[fi]})
+			if start == it.line_st && it.line_no > 0 && it.kind != .Gap {
+				append(&out, Gutter_Row{row = row, line = it.line_no})
 			}
 		}
 		return out[:]

@@ -3168,6 +3168,230 @@ when NEWTPAD_TESTS {
 		mode_done("mdseldragtest", bad)
 	}
 
+	// --- `newtpad filterseamtest` -- the filter view, drawn vs hit-tested ---
+	//
+	// Spec 2026-12-09-filter-selection §9. The filter view is a read-only editor
+	// over a subset of lines, and every one of its passes -- the draw, the gutter,
+	// the hit-test, the caret, the selection -- has to come out of ONE row walk.
+	// This renders doc_draw on an offscreen device with a Draw_Trace, so the rows
+	// it asserts on are the rows the DRAW walked, and holds each one against what
+	// the hit-test resolves at the row's boundary pixels and against line numbers
+	// counted the dumb way over the raw bytes.
+	Fs_Fix :: struct {
+		content: []u8, // a copy: the Document owns its own
+		matched: [dynamic]int, // line starts of every line containing MATCH, brute force
+		long_ls: int, // the 3000-column matching line
+		huge_ls: int, // the matching line longer than RENDER_LINE_CAP
+		tab_ls:  int, // a matching line with tabs in it
+	}
+
+	@(private = "file")
+	fs_fixture :: proc(eol := "\r\n") -> (f: Fs_Fix) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 400 {
+			switch {
+			case i == 100:
+				strings.write_string(&sb, "MATCH ")
+				for _ in 0 ..< 2994 {strings.write_byte(&sb, 'w')}
+			case i == 202:
+				strings.write_string(&sb, "MATCH ")
+				for _ in 0 ..< RENDER_LINE_CAP + 800 {strings.write_byte(&sb, 'z')}
+			case i % 3 == 1 && i % 9 == 4:
+				fmt.sbprintf(&sb, "\tMATCH\ttabbed %d\tvalue", i)
+			case i % 3 == 1:
+				fmt.sbprintf(&sb, "line %d has a MATCH in it", i)
+			case:
+				fmt.sbprintf(&sb, "line %d is plain filler text", i)
+			}
+			strings.write_string(&sb, eol)
+		}
+		s := strings.to_string(sb)
+		f.content = make([]u8, len(s), context.temp_allocator)
+		copy(f.content, s)
+		f.matched = make([dynamic]int, context.temp_allocator)
+		f.tab_ls = -1
+		ls := 0
+		for i := 0; i <= len(f.content); i += 1 {
+			if i == len(f.content) || f.content[i] == '\n' {
+				line := string(f.content[ls:i])
+				if strings.contains(line, "MATCH") {
+					append(&f.matched, ls)
+					if strings.has_prefix(line, "MATCH w") {f.long_ls = ls}
+					if strings.has_prefix(line, "MATCH z") {f.huge_ls = ls}
+					if f.tab_ls < 0 && strings.has_prefix(line, "\t") {f.tab_ls = ls}
+				}
+				ls = i + 1
+			}
+		}
+		return
+	}
+
+	// 1-based line number of `off`, counted byte by byte.
+	@(private = "file")
+	fs_line_no :: proc(content: []u8, off: int) -> int {
+		n := 1
+		for i in 0 ..< min(off, len(content)) {if content[i] == '\n' {n += 1}}
+		return n
+	}
+
+	// Line start of `off`, by walking back over the raw bytes.
+	@(private = "file")
+	fs_line_start :: proc(content: []u8, off: int) -> int {
+		p := min(off, len(content))
+		for p > 0 && content[p - 1] != '\n' {p -= 1}
+		return p
+	}
+
+	// The filter view on `content`, query MATCH, filter engaged.
+	@(private = "file")
+	fs_open :: proc(content: []u8, query := "MATCH") -> Document {
+		c := make([]u8, len(content))
+		copy(c, content)
+		doc := doc_from_content(c, "filter.log", .UTF8)
+		find_open(&doc, false)
+		for r in query {find_input_rune(&doc, r)}
+		find_wait(&doc)
+		find_set_filter(&doc, true)
+		return doc
+	}
+
+	// One configuration's frame: the per-frame updates the loop makes, then
+	// doc_draw with a trace. Returns the row budgets and the trace.
+	Fs_Frame :: struct {
+		px, char_w, lh: f32,
+		rows, drawn:    int,
+		trace:          Draw_Trace,
+		cx, cy:         f32,
+		caret:          bool,
+	}
+
+	@(private = "file")
+	fs_frame :: proc(h: ^Headless_Gpu, doc: ^Document, W, H, scale: f32) -> (fr: Fs_Frame) {
+		UI_SCALE = scale
+		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
+		fr.px = f32(int(BASE_PX_96 * scale + 0.5))
+		fr.char_w = plat.text_char_width(&h.text, fr.px, .Doc)
+		fr.lh = line_height(fr.px)
+		doc_update_top_inset(doc)
+		fr.rows = doc_visible_rows(doc, H, fr.lh)
+		fr.drawn = doc_drawn_rows(doc, H, fr.lh)
+		doc_update_gutter(doc, fr.char_w)
+		doc.view_cols = doc_view_cols(W, fr.char_w, doc_wraps(doc))
+		doc.view_rows = fr.rows
+		doc_update_hscroll(doc)
+		plat.text_frame_begin(&h.gfx, &h.text)
+		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+		fr.cx, fr.cy, fr.caret, _ = doc_draw(&h.gfx, &h.text, doc, fr.px, fr.char_w, fr.drawn, nil, &fr.trace)
+		plat.gfx_end_frame(&h.gfx, 0)
+		return
+	}
+
+	// The F1 seam: rows the draw walked == rows the hit-test resolves == the row
+	// model == the bytes; the gutter numbers == the real line numbers.
+	@(private = "file")
+	fs_rows_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fs_Fix, doc: ^Document, fr: ^Fs_Frame, label: string) {
+		top := doc.filter_top
+		want_n := min(fr.drawn, len(fx.matched) - top)
+		li_chk(bad, len(fr.trace.rows) == want_n, fmt.tprintf("%s: the draw walked %d rows (want %d)", label, len(fr.trace.rows), want_n))
+		rows_ok, ri_ok := true, true
+		for tr, k in fr.trace.rows {
+			if top + k >= len(fx.matched) || tr.start != fx.matched[top + k] {rows_ok = false}
+			if tr.ri != top + k {ri_ok = false}
+		}
+		li_chk(bad, rows_ok, fmt.tprintf("%s: every drawn row is the next matching line, from the bytes", label))
+		li_chk(bad, ri_ok, fmt.tprintf("%s: ...and the iterator names its row-model index", label))
+
+		// The gutter, as the draw consumes it.
+		g := gutter_rows(doc, &h.text, fr.drawn)
+		g_ok := len(g) == len(fr.trace.rows)
+		first_bad := ""
+		for gr in g {
+			if gr.row >= len(fr.trace.rows) {g_ok = false;continue}
+			tr := fr.trace.rows[gr.row]
+			want := fs_line_no(fx.content, tr.start)
+			mr, _ := filter_row_at(doc, tr.ri)
+			if gr.line != want || mr.line_no != want || tr.line_no != want {
+				if g_ok {first_bad = fmt.tprintf(" (row %d: gutter %d, model %d, iter %d, bytes %d)", gr.row, gr.line, mr.line_no, tr.line_no, want)}
+				g_ok = false
+			}
+		}
+		li_chk(bad, g_ok, fmt.tprintf("%s: the drawn gutter number == filter_row_at(ri).line_no == the real line number%s", label, first_bad))
+
+		// Boundary pixels: the first row's top pixel, each row's top and bottom
+		// pixel, the partial last drawn row, 1px below the last drawn row, and
+		// the banner's bottom pixel.
+		hit_ok := true
+		why := ""
+		x := col_x(fr.char_w, 2)
+		for tr in fr.trace.rows {
+			for y in ([]f32{row_rect_y(fr.px, tr.row), row_rect_y(fr.px, tr.row) + fr.lh - 1}) {
+				p := doc_pos_at(doc, &h.text, i32(x), i32(y), fr.px, fr.char_w, fr.drawn)
+				ls, lok := doc_filter_line_at(doc, &h.text, y, fr.px, fr.drawn)
+				if fs_line_start(fx.content, p) != tr.start || !lok || ls != tr.start {
+					if hit_ok {why = fmt.tprintf(" (row %d y %.0f: pos %d -> line %d, line_at %d/%v, drawn %d)", tr.row, y, p, fs_line_start(fx.content, p), ls, lok, tr.start)}
+					hit_ok = false
+				}
+			}
+		}
+		li_chk(bad, hit_ok, fmt.tprintf("%s: at every drawn row's top and bottom pixel, doc_pos_at and doc_filter_line_at name the row the draw drew%s", label, why))
+		if len(fr.trace.rows) > 0 {
+			last := fr.trace.rows[len(fr.trace.rows) - 1]
+			below := row_rect_y(fr.px, last.row + 1)
+			_, lok := doc_filter_line_at(doc, &h.text, below, fr.px, fr.drawn)
+			p := doc_pos_at(doc, &h.text, i32(x), i32(below), fr.px, fr.char_w, fr.drawn)
+			li_chk(bad, !lok && fs_line_start(fx.content, p) == last.start, fmt.tprintf("%s: 1px below the last drawn row, the row-only hit-test refuses and doc_pos_at clamps to the last row (line_at %v, pos line %d, want %d)", label, lok, fs_line_start(fx.content, p), last.start))
+		}
+		_, bok := doc_filter_line_at(doc, &h.text, row_rect_y(fr.px, 0) - 1, fr.px, fr.drawn)
+		li_chk(bad, !bok, fmt.tprintf("%s: the banner's bottom pixel is refused, not clamped to row 0", label))
+	}
+
+	@(private = "file")
+	filter_seam_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "filterseamtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("filterseamtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+
+		fx := fs_fixture()
+		li_chk(&bad, len(fx.matched) > 100 && fx.long_ls > 0 && fx.huge_ls > 0 && fx.tab_ls > 0, fmt.tprintf("fixture: %d matching lines, a long one, a huge one, a tabbed one", len(fx.matched)))
+		doc := fs_open(fx.content)
+		defer doc_close(&doc)
+		defer {
+			find_set_filter(&doc, false)
+			doc_update_gutter(&doc, plat.text_char_width(&h.text, 16, .Doc))
+			doc_update_top_inset(nil)
+			H_SCROLL = 0
+		}
+		li_chk(&bad, doc_filtering(&doc) && filter_row_count(&doc) == len(fx.matched), fmt.tprintf("the filter lists every matching line (%d, want %d)", filter_row_count(&doc), len(fx.matched)))
+		model_ok := true
+		for ls, i in fx.matched {
+			r, ok := filter_row_at(&doc, i)
+			ri, rok := filter_row_of(&doc, ls + 1)
+			if !ok || r.line_start != ls || r.kind != .Match || !rok || ri != i {model_ok = false}
+		}
+		li_chk(&bad, model_ok, "filter_row_at / filter_row_of agree with the bytes on every row")
+
+		Cfg :: struct {
+			W, H, scale: f32,
+			top:         int,
+		}
+		cfgs := [?]Cfg{{1400, 900, 1, 0}, {520, 437, 1, 0}, {1400, 900, 1.25, 30}, {700, 611, 1.5, 60}, {1400, 900, 1, len(fx.matched) - 5}}
+		for c in cfgs {
+			label := fmt.tprintf("%.0fx%.0f @%.0f%% top %d", c.W, c.H, c.scale * 100, c.top)
+			fmt.printfln("-- %s --", label)
+			doc.filter_top = c.top
+			fr := fs_frame(&h, &doc, c.W, c.H, c.scale)
+			fs_rows_part(&bad, &h, &fx, &doc, &fr, label)
+		}
+		mode_done("filterseamtest", bad)
+	}
+
 	// --- `newtpad gutterdrawtest` -- the line-number gutter, as DRAWN ---
 	//
 	// Audit 2026-12-09, known bug 1 (07-01/02/03). gutterseamtest checks the
@@ -44924,6 +45148,13 @@ when NEWTPAD_TESTS {
 		// across frames, copy-all past the layout cache, and the empty Ctrl+C.
 		if os.args[1] == "mdseldragtest" {
 			md_sel_drag_test_run()
+			return true
+		}
+
+		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
+		// draw, gutter, hit-test, caret and selection from one row walk.
+		if os.args[1] == "filterseamtest" {
+			filter_seam_test_run()
 			return true
 		}
 

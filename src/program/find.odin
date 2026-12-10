@@ -849,6 +849,10 @@ search_reset :: proc(doc: ^Document) {
 	clear(&doc.filter_lines)
 	clear(&doc.filter_line_nos)
 	doc.filter_top = 0
+	// Every restart makes the filter rows mean something new, so a filter
+	// selection taken over the old ones is stale (filter_sel_live). The held
+	// re-run puts the old generation back -- see find_recompute_core.
+	doc.filter_gen += 1
 }
 
 // A query change invalidates the previous count; a buffer change (replace) does
@@ -896,7 +900,12 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 		lines, nos = doc.filter_lines, doc.filter_line_nos
 		doc.filter_lines, doc.filter_line_nos = {}, {}
 	}
+	gen := doc.filter_gen
 	search_reset(doc)
+	// A held re-run is an append's, not a new query's: the rows it will publish
+	// are the same rows plus new ones, so the filter selection survives it.
+	// find_hold_release re-checks that the selection's ends are still listed.
+	if hold {doc.filter_gen = gen}
 	f := &doc.find
 	s := &doc.search
 	if hold {
@@ -1837,15 +1846,16 @@ find_select_current :: proc(doc: ^Document) {
 	// rectangle the same way a plain caret move does.
 	if block_active(doc) {block_clear(doc)}
 	if doc.filter { // keep the current match's line in the filtered view
-		mls := base.pt_line_start(&doc.pt, m)
-		for fl, i in doc.filter_lines {
-			if fl == mls {
-				// Clamp so the screen stays full. Scrolling to the match's index
-				// directly meant a match near the end left the view showing the
-				// last two or three lines with empty rows beneath.
-				doc.filter_top = clamp(i, 0, doc_filter_max_top(doc, doc.view_rows))
-				break
-			}
+		// By binary search over the row model (audit 09-13). This used to take an
+		// UNCAPPED pt_line_start of the match -- a backward scan of a whole
+		// multi-GB single line on the main thread -- and then walk filter_lines
+		// linearly to find it. The match's own line is listed by construction,
+		// so the floor row IS its row; no line start needs computing at all.
+		if ri, ok := filter_row_of(doc, m); ok {
+			// Clamp so the screen stays full. Scrolling to the match's index
+			// directly meant a match near the end left the view showing the
+			// last two or three lines with empty rows beneath.
+			doc.filter_top = clamp(ri, 0, doc_filter_max_top(doc, doc.view_rows))
 		}
 	}
 }
