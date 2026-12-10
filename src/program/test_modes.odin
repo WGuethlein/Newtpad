@@ -9792,6 +9792,247 @@ when NEWTPAD_TESTS {
 		return bad
 	}
 
+	// `newtpad mdconttest` -- the preview's CONTAINER PATH (Obsidian parity batch 2,
+	// markdown_containers.odin): the line classifier with lazy continuation, the
+	// look-back bound, decoration continuity in real pixels, and the task toggle.
+	// `newtpad mdcontdump <file.md>` prints the placed blocks with their paths.
+	@(private = "file")
+	mc_path_str :: proc(p: Md_Path) -> string {
+		if p.n == 0 {return "-"}
+		L := [Md_Cont_Kind]u8 {
+			.None    = '?',
+			.Quote   = 'Q',
+			.Bullet  = 'B',
+			.Ordered = 'O',
+			.Task    = 'T',
+			.Callout = 'C',
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for k in 0 ..< int(p.n) {
+			if k > 0 {strings.write_byte(&sb, '/')}
+			strings.write_byte(&sb, L[p.e[k].kind])
+			if p.e[k].first {strings.write_byte(&sb, '*')}
+		}
+		return strings.to_string(sb)
+	}
+
+	// The paths md_ctx_step gives each line of `src`, from an exact empty context.
+	@(private = "file")
+	mc_paths :: proc(src: string) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		c := Md_Ctx {
+			exact = true,
+		}
+		f := false
+		lines := strings.split(strings.trim_right(src, "\n"), "\n", context.temp_allocator)
+		for l, i in lines {
+			path, off, nx := md_ctx_step(c, l, f)
+			if md_is_fence_line(l) || md_is_fence_line(l[off:]) {f = !f}
+			if i > 0 {strings.write_string(&sb, " | ")}
+			strings.write_string(&sb, mc_path_str(path))
+			c = nx
+		}
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	mc_dump_print :: proc(d: ^Md_Dump) {
+		for b in d.blocks {
+			t := b.runs[0].text if len(b.runs) > 0 else ""
+			fmt.printfln("  %-12v y=%7.1f h=%6.1f gap=%5.1f x=%6.1f path=%-10s %s%q", b.kind, b.y - d.ytop, b.h, b.gap, b.x - d.cx, mc_path_str(b.path), "T " if b.ctitle else "", t)
+		}
+	}
+
+	@(private = "file")
+	mc_dump_run :: proc() -> int {
+		if len(os.args) < 3 {
+			fmt.println("usage: newtpad mdcontdump <file.md>")
+			return 1
+		}
+		data, err := os.read_entire_file_from_path(os.args[2], context.allocator)
+		if err != nil {
+			fmt.println("cannot read", os.args[2])
+			return 1
+		}
+		W, H :: 1000, 2000
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdcontdump") {return 1}
+		defer headless_gpu_destroy(&h)
+		g_theme, UI_SCALE = theme_dark(), 1
+		d := doc_from_content(data, "dump.md", .UTF8)
+		d.md_mode = .Preview
+		defer doc_close(&d)
+		dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 0, 700, 0, 1990)
+		mc_dump_print(&dm)
+		return 0
+	}
+
+	@(private = "file")
+	mc_test_run :: proc() -> int {
+		bad := 0
+		ck :: proc(bad: ^int, ok: bool, msg: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", msg)
+		}
+		fmt.println("-- the classifier: each line's container path (* = opened on that line) --")
+		{
+			Case :: struct {
+				src, want, what: string,
+			}
+			cases := []Case {
+				{"> a\n> b\n", "Q* | Q", "consecutive > lines share ONE quote"},
+				{"> a\nlazy\n", "Q* | Q", "a bare line lazily continues the quote's paragraph"},
+				{"> a\n>\n> b\n", "Q* | Q | Q", "an empty > line stays in the quote (a paragraph break inside it)"},
+				{"> a\n\nb\n", "Q* | - | -", "a blank line closes the quote"},
+				{"- a\n  - b\n    - c\n      - d\n", "B* | B/B* | B/B/B* | B/B/B/B*", "lists nest four deep by content column"},
+				{"> - a\n>   - b\n", "Q*/B* | Q/B/B*", "a list nests inside a quote"},
+				{"- a\n\n  > q\n- b\n", "B* | B | B/Q* | B*", "a quote inside a list item, across a blank line"},
+				{"> > inner\n> back\n", "Q*/Q* | Q/Q", "`> back` lazily continues the INNER quote's paragraph"},
+				{"> > inner\n>\n> back\n", "Q*/Q* | Q | Q", "...but after an empty > line it is the outer quote's"},
+				{"> [!note] T\n> body\n", "C* | C", "a callout header opens a callout"},
+				{"> [!tip]\n> > [!warning]\n> > x\n", "C* | C/C* | C/C", "callouts nest"},
+				{"> [!note]\n> - a\n> - b\n", "C* | C/B* | C/B*", "a callout holds a list"},
+				{"- a\nlazy\n", "B* | B", "a bare line lazily continues a list item"},
+				{"- a\n\nnot lazy\n", "B* | B | -", "after a blank, an unindented line leaves the list"},
+				{"1. a\n2. b\n", "O* | O*", "ordered items"},
+				{"- [ ] t\n- [x] u\n", "T* | T*", "task items"},
+				{"> - [x] done\n", "Q*/T*", "a task inside a quote"},
+				{"- a\n# H\n", "B* | -", "a heading is not a lazy continuation"},
+				{"- a\n\n      code\n", "B* | B | B", "an indented block inside an item stays in it"},
+				{"- a\n  ```\n  - not\n  ```\n", "B* | B | B | B", "nothing opens inside a fence in an item"},
+				{"> ```\n> x\n> ```\nafter\n", "Q* | Q | Q | -", "a fence in a quote closes with the quote's own closer"},
+				{"- a\n---\n", "B* | -", "a thematic break is not a list item"},
+			}
+			for c in cases {
+				got := mc_paths(c.src)
+				ck(&bad, got == c.want, fmt.tprintf("%s\n         got  %s\n         want %s", c.what, got, c.want))
+			}
+		}
+
+		fmt.println("-- the look-back bound: exact within it, local (never confidently wrong) beyond --")
+		{
+			// A callout whose body runs far past MD_CTX_LOOKBACK lines: no line in it
+			// is a reset (every one starts with `>`), so a seed deep inside cannot find
+			// where the callout began.
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "> [!note] Far\n")
+			for i in 0 ..< MD_CTX_LOOKBACK + 64 {fmt.sbprintf(&b, "> body %04d\n", i)}
+			strings.write_string(&b, "\nafter\n")
+			src := strings.to_string(b)
+			d := doc_from_content(transmute([]u8)strings.clone(src), "lb.md", .UTF8)
+			defer doc_close(&d)
+			at :: proc(src: string, line: int) -> int {
+				n := 0
+				for i in 0 ..< len(src) {
+					if n == line {return i}
+					if src[i] == '\n' {n += 1}
+				}
+				return len(src)
+			}
+			f := Md_Fence{}
+			near := md_ctx_seed(&d, at(src, 100), &f)
+			ck(&bad, near.exact && near.path.n == 1 && near.path.e[0].kind == .Callout, fmt.tprintf("100 lines in: exact, inside the callout (exact %v, path %s)", near.exact, mc_path_str(near.path)))
+			edge := md_ctx_seed(&d, at(src, MD_CTX_LOOKBACK), &f)
+			ck(&bad, edge.exact && edge.path.n == 1, fmt.tprintf("at the bound (%d lines): still exact (exact %v)", MD_CTX_LOOKBACK, edge.exact))
+			far := md_ctx_seed(&d, at(src, MD_CTX_LOOKBACK + 40), &f)
+			ck(&bad, !far.exact, fmt.tprintf("past the bound: the seed says it does not know (exact %v)", far.exact))
+			lp, _, _ := md_ctx_step(far, "> body 0300", false)
+			ck(&bad, lp.n == 1 && lp.e[0].kind == .Quote, fmt.tprintf("...and the line reads as a plain quote, not a guessed callout (%s)", mc_path_str(lp)))
+			after := md_ctx_seed(&d, at(src, MD_CTX_LOOKBACK + 66), &f)
+			ck(&bad, after.exact && after.path.n == 0, fmt.tprintf("the first line after a blank is a reset: exact again (exact %v, path %s)", after.exact, mc_path_str(after.path)))
+			// The byte budget binds before the line count on long lines.
+			b2 := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b2, "> [!note] Wide\n")
+			long := strings.repeat("x", 1000, context.temp_allocator)
+			for _ in 0 ..< 100 {fmt.sbprintf(&b2, "> %s\n", long)}
+			src2 := strings.to_string(b2)
+			d2 := doc_from_content(transmute([]u8)strings.clone(src2), "lb2.md", .UTF8)
+			defer doc_close(&d2)
+			w := md_ctx_seed(&d2, at(src2, 90), &f)
+			ck(&bad, !w.exact, fmt.tprintf("90 lines of 1 KB: past the %d KB budget, not exact (exact %v)", MD_CTX_BUDGET / 1024, w.exact))
+		}
+
+		W, H :: 1000, 900
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdconttest") {
+			ck(&bad, false, "offscreen device init")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+		cdoc :: proc(s: string) -> Document {
+			d := doc_from_content(transmute([]u8)strings.clone(s), "c.md", .UTF8)
+			d.md_mode = .Preview
+			return d
+		}
+
+		fmt.println("-- decorations are continuous: a quote's bar and a callout's box, in pixels --")
+		for px in ([2]f32{16, 23}) {
+			for src in ([3]string{"> one\n> two\n>\n> three\n> four\n\nafter\n", "> [!note] Title\n> body one\n>\n> body two\n\nafter\n", "- a\n  - b\n    - c\n\n      more c\n  - d\n\nafter\n"}) {
+				d := cdoc(src)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, px, 40, 740, 40, 860)
+				top, bot := f32(-1), f32(-1)
+				for b in dm.blocks {
+					if b.path.n == 0 {continue}
+					if top < 0 {top = b.y}
+					bot = b.y + b.h
+				}
+				bg := g_theme[.Bg_Base]
+				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+				markdown_draw(&h.gfx, &h.quads, &h.text, &d, px, 40, 740, 40, 860, Md_Anchor{})
+				buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+				// The column to probe: the quote bar's middle, the callout's left padding,
+				// or the outer item's guide.
+				xs, _, _ := md_cont_layout(&dm.m, Md_Path{e = {0 = {kind = .Bullet}, 1 = {kind = .Bullet}}, n = 2})
+				_ = xs
+				probe := int(dm.cx) + 1
+				if strings.has_prefix(src, "> [!") {probe = int(dm.cx) + 8}
+				guide := strings.has_prefix(src, "- ")
+				gaps := 0
+				first_gap := -1
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				lo, hi := int(top + 1), int(bot - 1)
+				if guide {
+					// The guide runs only beside the nested items: from the first nested
+					// item to the last line under the outer item.
+					lo2, hi2 := -1, -1
+					for b in dm.blocks {
+						if b.path.n >= 2 {
+							if lo2 < 0 {lo2 = int(b.y + 1)}
+							hi2 = int(b.y + b.h - 1)
+						}
+					}
+					lo, hi = lo2, hi2
+					// Find the guide's x: the first non-background column left of the
+					// nested item's bullet on its row.
+					probe = -1
+					if lo >= 0 && ok {
+						for x in int(dm.cx) + 2 ..< int(dm.cx) + 40 {
+							i := ((lo + 2) * W + x) * 4
+							if abs(int(buf[i]) - int(bb[0])) > 6 || abs(int(buf[i + 1]) - int(bb[1])) > 6 || abs(int(buf[i + 2]) - int(bb[2])) > 6 {probe = x;break}
+						}
+					}
+				}
+				if ok && probe >= 0 && lo >= 0 {
+					for y in lo ..= hi {
+						i := (y * W + probe) * 4
+						diff := abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2]))
+						if diff < 6 {
+							gaps += 1
+							if first_gap < 0 {first_gap = y}
+						}
+					}
+				}
+				name := "quote bar" if src[2] != '[' && !guide else "callout box" if !guide else "indent guide"
+				ck(&bad, ok && probe >= 0 && lo >= 0 && hi > lo + 20 && gaps == 0, fmt.tprintf("%s at %.0f px: painted on every row %d..%d at x=%d (%d unpainted, first at y=%d)", name, px, lo, hi, probe, gaps, first_gap))
+			}
+		}
+		return bad
+	}
+
 	// One-argument and non-zero on failure, per the keytest/resavetest incident: a
 	// mode nothing runs is worse than no mode.
 	@(private = "file")
@@ -25713,8 +25954,8 @@ if __name__ == "__main__":
 				xb, okb := first_x(h2, "http://ui.example")
 				kchk(&bad, oka && okb, fmt.tprintf("ui scale: the quote's link is placed at both scales (%d rects at 100%%, %d at 200%%)", len(h1), len(h2)))
 				if oka && okb {
-					kchk(&bad, abs(xa - (cx1 + m1.quote_inset)) <= 1, fmt.tprintf("ui scale: at 100%% the quote's prose starts at one quote inset (%.1f vs %.1f)", xa, cx1 + m1.quote_inset))
-					kchk(&bad, abs(xb - (cx2 + m2.quote_inset)) <= 1, fmt.tprintf("ui scale: at 200%% it starts at the SCALED inset, not the cached one (%.1f vs %.1f)", xb, cx2 + m2.quote_inset))
+					kchk(&bad, abs(xa - (cx1 + m1.quote_bar_w + m1.quote_inset)) <= 1, fmt.tprintf("ui scale: at 100%% the quote's prose starts at one bar + one quote inset (%.1f vs %.1f)", xa, cx1 + m1.quote_bar_w + m1.quote_inset))
+					kchk(&bad, abs(xb - (cx2 + m2.quote_bar_w + m2.quote_inset)) <= 1, fmt.tprintf("ui scale: at 200%% it starts at the SCALED inset, not the cached one (%.1f vs %.1f)", xb, cx2 + m2.quote_bar_w + m2.quote_inset))
 				}
 			}
 
@@ -26512,11 +26753,13 @@ if __name__ == "__main__":
 			// space-above is 0.8 S exactly as a paragraph's space-below is, so the two
 			// collapse to the identical gap the old fixture had and B's `vis` window
 			// and its builds-per-visible-block bounds stay calibrated where they were.
+			// BATCH 2: consecutive `>` lines are ONE quote paragraph now (Obsidian), so the
+			// fixture tiles with list items instead -- one block per line, same body face.
 			// (0.8 S is 19 px at this section's px_ = 24, not the 16 an earlier
 			// version of this comment named -- md_scale(24, 0.80) = 19. The numbers
 			// being EQUAL is what the calibration rests on, not what they are.)
-			QUOTE_LINE :: "> para %03d xx\n"
-			QUOTE_STRIDE :: len("> para 000 xx\n")
+			QUOTE_LINE :: "- para %03d xx\n"
+			QUOTE_STRIDE :: len("- para 000 xx\n")
 
 			render :: proc(h: ^Headless_Gpu, doc: ^Document, px_, x0, x1, ytop, ybot: f32, at: Md_Anchor) -> (buf: []u8, ok: bool) {
 				bg := g_theme[.Bg_Base]
@@ -51064,6 +51307,15 @@ if __name__ == "__main__":
 		// (HANDOFF 6dr). One-argument, sweepable.
 		if os.args[1] == "mdparitytest" {
 			return mode_done("mdparitytest", md_parity_test_run())
+		}
+
+		// `newtpad mdconttest` -- the container path (Obsidian parity batch 2).
+		if os.args[1] == "mdconttest" {
+			return mode_done("mdconttest", mc_test_run())
+		}
+		if os.args[1] == "mdcontdump" {
+			if mc_dump_run() != 0 {os.exit(1)}
+			return true
 		}
 
 		if os.args[1] == "mdzebratest" {

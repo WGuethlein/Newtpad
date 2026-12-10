@@ -183,6 +183,11 @@ def normalise(dump):
                 for t in k.kids:
                     if t.has("callout-title"):
                         inline_runs(leaf, t, set(), t.css, t.font, t.role)
+                        # Obsidian wraps the title's text in div.callout-title-inner,
+                        # which inline_runs skips as a block; its runs ARE the title.
+                        for ti in t.kids:
+                            if ti.has("callout-title-inner"):
+                                inline_runs(leaf, ti, set(), ti.css or t.css, ti.font or t.font, ti.role or t.role)
                 leaves.append(leaf)
                 for t in k.kids:
                     if t.has("callout-content"):

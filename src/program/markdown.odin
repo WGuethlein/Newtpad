@@ -780,7 +780,6 @@ md_cell_align :: proc(cell: string) -> Md_Align {
 // is a synthetic RENDER_LINE_CAP break rather than a real newline or EOF — a
 // single row longer than the cap, which the caller must treat as a truncation
 // of its own scan, not a real line boundary.
-@(private = "file")
 md_line_at :: proc(doc: ^Document, p: int, buf: []u8) -> (line: string, end: int, capped: bool) {
 	end = base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
 	capped = end < doc.pt.length && end - p >= RENDER_LINE_CAP
@@ -967,7 +966,6 @@ md_setext_level :: proc(line: string) -> int {
 // the wrong text. A `---` is already `.Rule` and already stops both scans. This
 // predicate makes the two characters behave the same way, which is what lets ONE
 // promotion step in md_para_bounds handle both.
-@(private = "file")
 md_is_run_line :: proc(line: string) -> bool {
 	return md_setext_level(line) == 0 && md_is_para_line(line)
 }
@@ -1148,15 +1146,22 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 	entry_is_line_start := entry_line_start_exact && entry_line_start == p
 
 	trunc_back, trunc_fwd := !entry_is_line_start, entry_capped
-	// 0 or 1: the owner line -- the list item or blockquote this run continues.
-	// Counted in `total_lines` and covered by `end - start` from BOTH entries, see
-	// "TWO ENTRIES, ONE ANSWER" above.
-	owner_lines := 0
 	back_lines, fwd_lines := 0, 0
 	q, r := p, lend
 	// The underline entry sets this false: an underline is the run's LAST line, so
 	// there is nothing below it to scan for.
 	scan_fwd := true
+	// THE JOIN RULE IS PAIRWISE (batch 2, markdown_containers.odin): a line joins
+	// the line above it when md_cont_joins says so, and nothing else decides it.
+	// That one predicate covers what this procedure used to spell as three things
+	// -- a prose run, the ONE list item or blockquote it lazily continues (the
+	// "owner"), and now consecutive `>` lines, which are one paragraph in ONE
+	// quote. Because it is a pure function of two adjacent lines, the maximal run
+	// containing a line is the same run from every entry, which is the property
+	// "THREE ENTRIES, ONE ANSWER" above is about. `head` is the signature of the
+	// line at `start`, `tail` of the line at `end`.
+	entry := md_line_sig(line)
+	head, tail := entry, entry
 
 	if under := md_setext_level(line); under > 0 {
 		// THE UNDERLINE ENTRY, the mirror of the owner entry below. An underline is
@@ -1179,23 +1184,12 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 		setext = under
 		back_lines = 1
 		start, q = ps, ps
+		head = md_line_sig(pl)
 		scan_fwd = false
-	} else if !md_is_para_line(line) {
-		// THE OWNER ENTRY. A marker line is a run only when an unmarked prose line
-		// hangs off it; a list item that wraps nothing is an ordinary one-line block
-		// and must stay one, so this returns `ok = false` and md_layout_build's
-		// `.List` case joins nothing.
-		if !md_is_continuable(line) {return 0, 0, 0, false, false}
-		ns := lend + 1
-		if ns > doc.pt.length {return 0, 0, 0, false, false}
-		nl, ne, ne_capped := md_line_at(doc, ns, buf[:])
-		if !md_is_run_line(nl) {return 0, 0, 0, false, false}
-		if ne_capped {trunc_fwd = true}
-		owner_lines = 1
-		end, r = ne, ne
-		// No backward scan from here: the marker line IS the block's start, and
-		// nothing above it can be part of this block.
-		q = 0
+	} else if !entry.para {
+		// Not paragraph text at all (a heading, a rule, a fence, a table row, a blank,
+		// an empty `>`): no run.
+		return 0, 0, 0, false, false
 	}
 
 	for q > 0 {
@@ -1203,11 +1197,13 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 		ps, exact := base.pt_line_start_cap(&doc.pt, q - 1, RENDER_LINE_CAP)
 		if !exact {trunc_back = true;break}
 		pl, _, pl_capped := md_line_at(doc, ps, buf[:])
-		if !md_is_run_line(pl) {break}
+		ps_sig := md_line_sig(pl)
+		if !md_cont_joins(ps_sig, head) {break}
 		if pl_capped {trunc_back = true}
 		back_lines += 1
 		start = ps
 		q = ps
+		head = ps_sig
 		if back_lines > md_para_max_lines {trunc_back = true;break}
 	}
 
@@ -1216,49 +1212,26 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 		ns := r + 1
 		if ns > doc.pt.length {break}
 		nl, ne, ne_capped := md_line_at(doc, ns, buf[:])
-		if !md_is_run_line(nl) {break}
+		ns_sig := md_line_sig(nl)
+		if !md_cont_joins(tail, ns_sig) {break}
 		if ne_capped {trunc_fwd = true}
 		fwd_lines += 1
 		end = ne
 		r = ne
+		tail = ns_sig
 		if fwd_lines > md_para_max_lines {trunc_fwd = true;break}
 	}
 
-	// THE OWNER LOOKUP, for the continuation entry. Reads the line above the
-	// SETTLED `start`, never above `p` -- the same discipline as trap 1, and the
-	// reason this sits after the scans rather than inside the backward loop's
-	// break: it is then a pure function of the run's start, which every entry into
-	// the run agrees on, so every entry finds the same owner (or none).
-	//
-	// `ol_capped` is NOT redundant with the backward loop's own `pl_capped`. That
-	// check sits BELOW the loop's `!md_is_para_line` break, so the one line the loop
-	// never applies it to is precisely the line that stopped it -- this one. Without
-	// it, an owner longer than RENDER_LINE_CAP would be absorbed here uncapped while
-	// the same block entered on that owner reads back `entry_capped` and reports
-	// capped: two answers for one block, which is the whole failure this procedure
-	// is built to make impossible.
-	if owner_lines == 0 && start > 0 {
-		owner_ls, exact := base.pt_line_start_cap(&doc.pt, start - 1, RENDER_LINE_CAP)
-		if !exact {
-			// No line start within the scan cap, so whether an owner is up there
-			// cannot be established at all. Refuse rather than guess.
-			trunc_back = true
-		} else {
-			ol, _, ol_capped := md_line_at(doc, owner_ls, buf[:])
-			if md_is_continuable(ol) {
-				if ol_capped {trunc_back = true}
-				owner_lines = 1
-				start = owner_ls
-			}
-		}
-	}
+	// THE OWNER: the run's first line is not plain prose -- a list item, a quote or
+	// a callout line -- and the rest hang off it. A marker line that continues
+	// nothing is an ordinary one-line block and must stay one, so it holds no run.
+	owner := !head.plain
+	if owner && back_lines + fwd_lines == 0 {return 0, 0, 0, false, false}
 
-	// THE SETEXT PROMOTION, the only place it is decided, and after the owner lookup
-	// because it depends on that lookup's answer. Same discipline as the lookup
-	// itself: it reads the line after the SETTLED `end`, never after `p`, so it is a
-	// pure function of the run's extent and every entry into the run finds the same
-	// underline (or none).
-	if owner_lines > 0 {
+	// THE SETEXT PROMOTION, the only place it is decided. It reads the line after the
+	// SETTLED `end`, never after `p`, so it is a pure function of the run's extent
+	// and every entry into the run finds the same underline (or none).
+	if owner {
 		// A `---` under a list item or a blockquote is a thematic break, not that
 		// block's underline. Entered on the underline (setext already set), this
 		// entry therefore holds no run at all.
@@ -1266,16 +1239,8 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 	} else if setext == 0 && !trunc_fwd {
 		// `!trunc_fwd`: with the forward scan truncated, `end` is not the run's edge
 		// and the line after it is not the run's terminator, so there is nothing here
-		// to read.
-		//
-		// NO TEST GUARDS THIS TERM, and none can: removing it leaves mdtest,
-		// mdjointest, mdviewtest, splittest and mdfencetest all at 0 failures
-		// (2026-08-01 review, verified by deletion). That is the comment's own
-		// reasoning holding -- the answer is refused for being capped either way --
-		// so this is honest defensive code rather than dead weight. Recorded so that
-		// whoever "simplifies" it later knows the green suite is not evidence.
-		// The answer is refused for being capped either way; this just keeps
-		// the promotion from being decided off a position that means nothing.
+		// to read. NO TEST GUARDS THIS TERM (2026-08-01 review, verified by deletion):
+		// the answer is refused for being capped either way.
 		ns := end + 1
 		if ns <= doc.pt.length {
 			ul, ue, ue_capped := md_line_at(doc, ns, buf[:])
@@ -1289,16 +1254,11 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 	}
 
 	// The line-count analogue of trap 3: if neither direction's cap tripped, both
-	// scans reached the run's true edges, so back+fwd+owner+1 IS the run's real line
-	// count and must be checked too. Without it a 6000-line run with a 4096 cap
-	// reports capped when entered near either edge and NOT when entered near the
-	// middle -- the identical flip, one level down.
-	//
-	// The underline is counted in exactly one of these terms from each entry -- in
-	// `fwd_lines` from a prose entry (the promotion increments it) and as the `+1`
-	// entry line from the underline entry, where `back_lines` carries the prose
-	// instead. `Title\ncont\n---` is three lines from all three of them.
-	total_lines := back_lines + fwd_lines + owner_lines + 1
+	// scans reached the run's true edges, so back+fwd+1 IS the run's real line count
+	// and must be checked too. The owner is one of those lines now (it is the run's
+	// head), and the underline is counted in `fwd_lines` from a prose entry and as
+	// the `+1` entry line from the underline entry.
+	total_lines := back_lines + fwd_lines + 1
 	capped = trunc_back || trunc_fwd || (end - start) > md_para_budget || total_lines > md_para_max_lines
 	return start, end, setext, capped, true
 }
@@ -1747,7 +1707,6 @@ md_table_cols :: proc(c: ^Md_Table_Cache, measure, char_w: f32, allocator := con
 // The pixel extent of a fitted row: its last column's right edge. Derived from the
 // stored geometry, so the separator row's rule cannot be a different width from
 // the columns it sits under.
-@(private = "file")
 md_table_extent :: proc(cols: []Md_Table_Col, char_w: f32 = 0) -> f32 {
 	if len(cols) == 0 {return 0}
 	last := cols[len(cols) - 1]
@@ -1991,7 +1950,6 @@ md_theme_gen :: proc() -> u64 {
 }
 
 // round(k * S), floored at 1 so a degenerate S cannot produce a 0 px face.
-@(private = "file")
 md_scale :: #force_inline proc(s, k: f32) -> f32 {return max(1, f32(int(s * k + 0.5)))}
 
 // The whole type scale for base size `s`. Built once per pass, never per block
@@ -2964,6 +2922,9 @@ Md_Class :: struct {
 	// where the two disagreed would draw a card with two tops or none.
 	tbl_first: bool,
 	tbl_last:  bool,
+	// The containers this line is inside, outermost first (markdown_containers.odin).
+	path:      Md_Path,
+	ctitle:    bool, // a callout's title line
 }
 
 md_classify :: proc(line, trimmed: string, fence: Md_Fence) -> (c: Md_Class) {
@@ -3465,6 +3426,14 @@ Md_Layout :: struct {
 	out_state:   base.Lex_State,
 	fm_inner:    int, // Front_Matter only: key/value lines between the fences
 	used:        u64, // the md_layout_pass that last read or built this entry
+	// --- containers (markdown_containers.odin) ---
+	in_ctx:      Md_Ctx, // KEY: the containers open above this block
+	out_ctx:     Md_Ctx, // the containers open after its last line
+	cbox:        f32, // the innermost container's content inset (a fence band starts here)
+	crpad:       f32, // the right inset the enclosing callouts' padding takes
+	cont_off:    int, // where the line's own text starts after its container prefix
+	ccloses:     u8, // callouts this block is the last block of
+	ctail:       f32, // the closing callouts' margin + padding included in h
 }
 
 // Does this block's layout depend on bytes outside its own `src`? Those take
@@ -3773,7 +3742,7 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 			// wrapped list item is conventionally written indented under its bullet,
 			// and CommonMark strips that indent when the line is folded into the
 			// block above. Without this, "- item\n  more" joins as "item   more".
-			text = strings.trim_left(text, " \t")
+			text = strings.trim_left(md_cont_strip(text), " \t") // `> more` contributes `more`
 		}
 		if strings.has_suffix(text, "\\") {text = text[:len(text) - 1]}
 		// EVERY line break is a break now, soft or hard (HANDOFF 6dr). This used to
@@ -3813,6 +3782,7 @@ md_layout_build :: proc(
 	fence_lex: Lexer_Proc,
 	fence_state: base.Lex_State,
 	pane: f32,
+	in_ctx: Md_Ctx = {},
 ) -> (
 	e: Md_Layout,
 ) {
@@ -3831,6 +3801,7 @@ md_layout_build :: proc(
 		e.cls = Md_Class{kind = .Para, content = e.src}
 		e.tbl_demoted = true
 	}
+	md_cont_apply(&e, in_ctx, in_fence) // the container path; re-classifies inside a container
 	// EVERY KIND WRAPS AT THE PANE IT WAS GIVEN, and that pane is already the
 	// reader's chosen column (md_content_span). There is no per-kind cap here any
 	// more.
@@ -4114,6 +4085,9 @@ md_layout_build :: proc(
 		md_join_run(doc, &e, p, line_end, buf[:])
 	case .Front_Matter:
 	}
+	// Containers: indent, marker and wrap width from the path (markdown_containers.odin).
+	measure -= md_cont_geometry(&e, m, &base_col, &lead)
+	e.wrap_w = measure
 
 	// --- spans ---------------------------------------------------------------
 	sb := strings.builder_make(context.temp_allocator)
@@ -4166,11 +4140,12 @@ md_layout_build :: proc(
 			}
 		}
 	} else if e.cls.kind == .Fence_Body && fence_lex != nil {
+		fsrc := e.src[e.cont_off:] // a fence inside a container starts after its prefix
 		// Syntax colours inside a fenced block: one span per token, all on the
 		// mono face at the code size. The lexer's outgoing state is carried to
 		// the next block, and is part of that block's cache key.
 		toks: [128]base.Token
-		nt, st := fence_lex(transmute([]u8)e.src, fence_state, toks[:])
+		nt, st := fence_lex(transmute([]u8)fsrc, fence_state, toks[:])
 		e.out_state = st
 		cut := 0
 		emit :: proc(sb: ^strings.Builder, draft: ^[dynamic]Md_Draft_Span, s: string, col: [4]f32, px: f32, set: plat.Font_Set) {
@@ -4182,13 +4157,14 @@ md_layout_build :: proc(
 		cset := md_code_set(t)
 		for i in 0 ..< nt {
 			tk := toks[i]
-			if tk.start > cut {emit(&sb, &draft, e.src[cut:tk.start], base_col, px, cset)}
-			hi := min(tk.start + tk.len, len(e.src))
-			if r, ok := token_role(tk); hi > tk.start {emit(&sb, &draft, e.src[tk.start:hi], g_theme[r] if ok else base_col, px, cset)}
+			if tk.start > cut {emit(&sb, &draft, fsrc[cut:tk.start], base_col, px, cset)}
+			hi := min(tk.start + tk.len, len(fsrc))
+			if r, ok := token_role(tk); hi > tk.start {emit(&sb, &draft, fsrc[tk.start:hi], g_theme[r] if ok else base_col, px, cset)}
 			cut = hi
 		}
-		if cut < len(e.src) {emit(&sb, &draft, e.src[cut:], base_col, px, cset)}
+		if cut < len(fsrc) {emit(&sb, &draft, fsrc[cut:], base_col, px, cset)}
 	} else if e.cls.kind == .Fence_Body {
+		fsrc := e.src[e.cont_off:]
 		// A FENCE BODY WITH NO LEXER: one raw span, on the mono face, with no
 		// inline parsing at all.
 		//
@@ -4212,11 +4188,11 @@ md_layout_build :: proc(
 		// makes code look like code. Reading the symptom off the source found the
 		// right block and the wrong line.
 		//
-		// e.src, not e.cls.content, matching the lexer branch above: both want the
+		// e.src (past any container prefix), not e.cls.content, matching the lexer branch above: both want the
 		// raw line exactly as written, including its leading whitespace.
 		off := strings.builder_len(sb)
-		strings.write_string(&sb, e.src)
-		append(&draft, Md_Draft_Span{off = off, len = len(e.src), color = base_col, px = px, set = md_code_set(t)})
+		strings.write_string(&sb, fsrc)
+		append(&draft, Md_Draft_Span{off = off, len = len(fsrc), color = base_col, px = px, set = md_code_set(t)})
 	} else {
 		content := e.cls.content
 		// No h6 CAPS (MD-05, 2026-12-09). §9.3 asked for it to tell h6 from h5, but
@@ -4228,7 +4204,7 @@ md_layout_build :: proc(
 		for run in md_inline(content) {
 			if len(run.text) == 0 {continue}
 			st := md_run_styles(run)
-			if e.cls.kind == .Heading {st += {.Bold}} // a heading is never regular weight
+			if e.cls.kind == .Heading || e.cls.ctitle {st += {.Bold}} // a heading (or callout title) is never regular weight
 			col := md_run_color(run, base_col, mute)
 			// A heading keeps its OWN colour through emphasis (2026-07-29 review,
 			// L7). md_run_color repaints a bold run Text_Bright and an italic run
@@ -4243,7 +4219,7 @@ md_layout_build :: proc(
 			// its weight. Code, links and strikethrough still override, because
 			// each of those is saying something a heading is not: a code face, an
 			// affordance, a deletion.
-			if e.cls.kind == .Heading && !run.code && !run.link && !run.strike {col = base_col}
+			if (e.cls.kind == .Heading || e.cls.ctitle) && !run.code && !run.link && !run.strike {col = base_col}
 			off := strings.builder_len(sb)
 			strings.write_string(&sb, run.text)
 			d := Md_Draft_Span {
@@ -4463,6 +4439,7 @@ md_layout_ensure :: proc(
 	fence_lex: Lexer_Proc,
 	fence_state: base.Lex_State,
 	measure: f32,
+	in_ctx: Md_Ctx = {},
 ) -> ^Md_Layout {
 	// Allocated on the first preview pass and never before: a document that is
 	// never previewed pays nothing, which is most of them.
@@ -4471,6 +4448,7 @@ md_layout_ensure :: proc(
 		if !e.valid || e.start != p {continue}
 		if e.measure != measure || e.px != m.s || e.ui_scale != m.ui_scale || e.theme != m.theme || e.faces != m.faces {continue}
 		if e.in_fence != in_fence || e.fence_lex != fence_lex || e.fence_state != fence_state {continue}
+		if e.in_ctx != in_ctx {continue} // the same line reads differently in other containers
 		if md_layout_extern_dep(&e) {
 			if e.revision != doc.revision {continue}
 		} else {
@@ -4496,7 +4474,8 @@ md_layout_ensure :: proc(
 	}
 	slot := md_layout_slot(doc)
 	md_layout_free(slot)
-	slot^ = md_layout_build(gfx, t, doc, m, p, line_end, line, in_fence, fence_lex, fence_state, measure)
+	slot^ = md_layout_build(gfx, t, doc, m, p, line_end, line, in_fence, fence_lex, fence_state, measure, in_ctx)
+	md_cont_finish(doc, m, slot, line_end, in_fence) // containers: out-context, callout padding
 	slot.used = md_layout_pass
 	return slot
 }
@@ -4935,6 +4914,11 @@ md_walk :: proc(
 	// Seeded from the document's own lexer state at `from`, NOT from `false`: the
 	// opening fence can be anywhere above. See md_fence_seed.
 	in_fence, fence_lex := md_fence_seed(doc, p)
+	// The containers open above `p`, from a bounded look-back (md_ctx_seed). It may
+	// also correct `in_fence` for a fence inside a container, which the lexer cannot see.
+	cf := in_fence
+	ctx := md_ctx_seed(doc, p, &cf)
+	if cf != in_fence {in_fence, fence_lex = cf, nil}
 	fence_state: base.Lex_State
 	// Adjacent margins collapse: the gap between two blocks is the larger of the
 	// upper one's space-below and the lower one's space-above, which is what
@@ -4951,6 +4935,8 @@ md_walk :: proc(
 	// bottom padding (m.list_pad) is air Obsidian draws there -- 1.2 px a level at
 	// 16 px (6dr). Padding, not margin, so it ADDS to the gap rather than collapsing.
 	list_level := -1
+	blank_acc := f32(0) // the gaps of the blanks since the last list item (see below)
+	blank_air := f32(0) // gap + height of the blank run just above this block
 	// The last CONTENT kind the walk passed, for the heading pair rule above.
 	// Blanks do not overwrite it, so `paragraph / blank line / heading` still reads
 	// as the pair Obsidian's `+` combinator matches -- a blank line is how markdown
@@ -4971,7 +4957,7 @@ md_walk :: proc(
 		end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
 		nb := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 		if nb > 0 && buf[nb - 1] == '\r' {nb -= 1}
-		lay := md_layout_ensure(gfx, text, doc, m, p, end, string(buf[:nb]), in_fence, fence_lex, fence_state, measure)
+		lay := md_layout_ensure(gfx, text, doc, m, p, end, string(buf[:nb]), in_fence, fence_lex, fence_state, measure, ctx)
 		gap := max(prev_below, lay.above)
 		// OBSIDIAN'S PAIR RULE: `:is(p,pre,table,ul,ol) + :is(h1..h6)` gets
 		// --heading-spacing (2.5 S) rather than the 1.0 S a heading carries alone.
@@ -5053,18 +5039,33 @@ md_walk :: proc(
 		// it was always trying to say. A paragraph's space-above is still 0, which
 		// is still exactly the reported case, which is still why the gap has to come
 		// from the list's side.
+		// BATCH 2: decided at the first block that is OUTSIDE the list, not at the
+		// first blank. A blank after an item is still inside the list (blank lines
+		// continue list items), and Obsidian stacks a LOOSE list's items exactly like
+		// a tight one's -- so the blank adds only its own collapsed gap, kept in
+		// `blank_acc`, and the paragraph after the list makes up the rest to one
+		// paragraph gap.
 		if after_list && lay.cls.kind != .List {
-			if lay.cls.kind == .Para || lay.cls.kind == .Blank {
-				gap = max(gap, m.para_below)
+			if lay.cls.kind == .Blank {
+				blank_acc += gap
+			} else if !md_cont_in_item(lay.cls.path) {
+				// Any block after the list, not only a paragraph: Obsidian's ul/ol
+				// carries the 16 px margin itself, so a quote or callout gets it too.
+				gap = max(gap, m.para_below - blank_acc)
+				after_list = false
 			}
-			after_list = false
 		}
-		if lay.cls.kind == .List {after_list = true}
+		// BATCH 2: a list's own top margin (md_cont_geometry sets it on a list's
+		// first item) collapses with the air the blank lines above already gave,
+		// as a paragraph's 0 does -- a blank line is not a second margin.
+		if lay.cls.kind == .List && blank_air > 0 {gap = max(prev_below, min(gap, max(0, lay.above - blank_air)))}
 		if lay.cls.kind != .Blank {
 			to := lay.cls.level if lay.cls.kind == .List else 0
 			if list_level > to {gap += f32(list_level - to) * m.list_pad}
 			list_level = lay.cls.level if lay.cls.kind == .List else -1
 		}
+		blank_air = blank_air + gap + lay.h if lay.cls.kind == .Blank else 0
+		if lay.cls.kind == .List {after_list, blank_acc = true, 0}
 		// Latched AFTER this block's own gap is decided, and skipping .Blank -- see
 		// the declaration. A heading updates it too, so heading-after-heading is
 		// correctly not a content pair.
@@ -5088,6 +5089,7 @@ md_walk :: proc(
 		empties = empties + 1 if lay.h <= 0 else empties
 		if lay.cls.kind != .Blank {prev_below = lay.below}
 		in_fence, fence_lex, fence_state = lay.out_fence, lay.out_lex, lay.out_state
+		ctx = lay.out_ctx
 		if lay.next > doc.pt.length {
 			reached = true
 			break
@@ -5302,6 +5304,9 @@ md_pass :: proc(
 		}
 		// cx + measure, NOT x1: everything md_block_draw stretches rightwards must
 		// stop at the reader's column, not at the pane. See its own comment.
+		// Container decorations first (quote bars, callout boxes, indent guides), under
+		// the block, bridging the gap above it when the block above shares the container.
+		if qp != nil {md_cont_draw(gfx, qp, text, &m, p.blk.lay, cx, cx + measure, p.y, p.blk.gap, p.admit.h)}
 		if qp != nil {md_block_draw(gfx, qp, text, doc, &m, p.blk.lay, cx, cx + measure, p.y, p.admit, p.blk.start, trow)}
 		if links != nil {md_block_links(doc, p.blk.lay, cx, p.y, p.admit, links)}
 		if dump != nil {
@@ -6482,7 +6487,6 @@ md_block_at_y :: proc(c: ^Md_Scroll_Ctx, a: Md_Anchor, y: f32) -> (start: int, o
 // places the shaped run at this x and the link rects are offset from this x, so
 // the underline, the hit-test and the ink are the same geometry by
 // construction rather than by two call sites agreeing.
-@(private = "file")
 md_block_origin :: #force_inline proc(lay: ^Md_Layout, cx: f32) -> f32 {return cx + lay.indent}
 
 @(private = "file")
@@ -6594,15 +6598,15 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		md_draw_front_matter(gfx, qp, text, doc, cx, x1, ytop, m.code, plat.text_char_width(text, m.code, .Doc), line_height(m.code), lay.end, lay.fm_inner)
 		return
 	case .Rule:
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = pal.rule}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, lay.h}, color = pal.rule}})
 		return
 	case .Fence_Open:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = pal.code_bg, radius = {r, r, 0, 0}}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, lay.h}, color = pal.code_bg, radius = {r, r, 0, 0}}})
 		return
 	case .Fence_Close:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, lay.h}, color = pal.code_bg, radius = {0, 0, r, r}}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, lay.h}, color = pal.code_bg, radius = {0, 0, r, r}}})
 		return
 	case .Table:
 		// Decoration only. The CELLS fall through to shaped_draw below, from
@@ -6678,24 +6682,13 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	case .Fence_Body:
 		// ad.h, not lay.h: a wrapped code line whose second half the pane refused
 		// must not have its background band painted below the glyphs that were.
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, ytop}, size = {x1 - cx, ad.h}, color = pal.code_bg}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, ad.h}, color = pal.code_bg}})
 	case .Quote:
-		// One bar per nesting level (9.2 item 7: "2px bar + 16px inset per
-		// level"), so a reply inside a reply is visibly deeper. The step comes
-		// out of the block's own indent rather than from m.quote_inset again --
-		// the layout set indent = level * quote_inset, so dividing it back is the
-		// same number by construction and cannot drift from it (L2).
-		step := lay.indent / f32(max(1, lay.cls.level))
-		for d in 0 ..< lay.cls.level {
-			// ad.h for the same reason the fence body's band uses it: the bar runs
-			// beside the quote's admitted lines, not past them.
-			// ACCENT, not Md_Quote. §9.4's mockup gives the bar `border-left: 2px
-			// solid #d99b62` -- the only border-left value in the whole section -- and
-			// it read as decoration in the muted quote colour, which is the TEXT's
-			// role. The text stays Md_Quote; only the bar moves, the same split the
-			// bullet glyph already uses (accent mark, ordinary body text).
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + f32(d) * step, ytop}, size = {max(m.quote_bar_w, 2), ad.h}, color = pal.quote_bar}})
-		}
+		// The bars are the CONTAINER's now, not the block's: md_cont_draw paints one
+		// per enclosing blockquote from the path, bridging the gap to the block above
+		// when it shares the quote, so consecutive quote paragraphs read as one quote
+		// with one continuous bar (batch 2). They were drawn here per block, with a
+		// gap in the bar at every block boundary.
 	case .List:
 		lx := cx + lay.marker // md_layout_build's own number, not a second copy
 		if lay.cls.task {
@@ -6822,7 +6815,6 @@ md_heading_level :: proc(s: string) -> int {
 	return 0
 }
 
-@(private = "file")
 md_is_rule :: proc(s: string) -> bool {
 	t := strings.trim_space(s)
 	if len(t) < 3 {return false}
@@ -6966,6 +6958,10 @@ Md_Dump_Block :: struct {
 	set:        plat.Font_Set,
 	family:     string,
 	color:      [4]f32,
+	// --- containers (batch 2): md_cont_dump_nodes groups by these ---
+	path:       Md_Path,
+	ctitle:     bool,
+	ctail:      f32, // h includes this much closing-callout margin + padding
 }
 
 Md_Dump :: struct {
@@ -7025,6 +7021,7 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 		gap       = blk.gap,
 	}
 	b.bullet = strings.clone(lay.cls.bullet, a)
+	b.path, b.ctitle, b.ctail = lay.cls.path, lay.cls.ctitle, lay.ctail
 	b.x = md_block_origin(lay, cx)
 	b.y = y
 	b.w = max(0, lay.wrap_w - lay.indent)
@@ -7180,233 +7177,9 @@ md_dump_role :: proc(c: [4]f32) -> string {
 // Group the captured blocks into containers and return the nodes, pre-order.
 // Pure: reads only `d`. Container rects are the union of their children.
 md_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_Dump_Node {
-	nodes := make([dynamic]Md_Dump_Node, 0, 64, allocator)
-	Open :: struct {
-		tag, key: string,
-		node:     int,
-	}
-	stack := make([dynamic]Open, 0, 16, context.temp_allocator)
-	push :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, tag, cls, key: string) -> int {
-		parent := stack[len(stack) - 1].node if len(stack) > 0 else -1
-		append(nodes, Md_Dump_Node{d = len(stack), parent = parent, tag = tag, cls = cls})
-		append(stack, Open{tag = tag, key = key, node = len(nodes) - 1})
-		return len(nodes) - 1
-	}
-	leaf :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, n: Md_Dump_Node) -> int {
-		v := n
-		v.d = len(stack)
-		v.parent = stack[len(stack) - 1].node if len(stack) > 0 else -1
-		append(nodes, v)
-		return len(nodes) - 1
-	}
-	// The inline runs of a block, as Obsidian's inline elements around #text.
-	// `weight` is the enclosing element's asked-for weight (a heading's), which a
-	// plain run inherits as #text does in the DOM.
-	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Open, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil, weight := 0) {
-		for r in runs {
-			boxes := r.boxes if keep == nil else keep(r, data)
-			if keep != nil && len(boxes) == 0 {continue}
-			depth := len(stack)
-			TAGS := [Md_Style]string {
-				.Link   = "a",
-				.Bold   = "strong",
-				.Italic = "em",
-				.Strike = "del",
-				.Code   = "code",
-			}
-			for st in ([5]Md_Style{.Link, .Bold, .Italic, .Strike, .Code}) {
-				if st not_in r.style {continue}
-				cls := "external-link" if st == .Link else ""
-				el := push(nodes, stack, TAGS[st], cls, "")
-				// md_block_draw's own condition for the chip: code, not inside a link.
-				if st == .Code && .Link not_in r.style {nodes[el].deco, nodes[el].bg = true, md_palette().code_bg}
-			}
-			w := weight if r.style & {.Bold, .Code} == {} else 0
-			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color, weight = w})
-			resize(stack, depth)
-		}
-	}
-	// Pop to `keep` entries.
-	pop_to :: proc(stack: ^[dynamic]Open, keep: int) {if len(stack) > keep {resize(stack, keep)}}
-	block_css :: proc(n: ^Md_Dump_Node, b: Md_Dump_Block) {
-		n.css, n.px, n.lead, n.set, n.family, n.color = true, b.px, b.lead, b.set, b.family, b.color
-		n.x, n.y, n.w, n.h = b.x, b.y, b.w, b.h
-	}
-
-	pre := -1 // the open pre node, while inside a fence
-	tbl := -1 // the open table node, while inside a table
-	trow := 0 // the row index within the open table, separator included (md_zebra_row's)
-	pal := md_palette()
-	for b, bi in d.blocks {
-		if b.kind != .Fence_Body && b.kind != .Fence_Close {pre = -1}
-		if b.kind != .Table {tbl = -1}
-		switch b.kind {
-		case .Blank:
-			continue
-		case .Fence_Open:
-			pop_to(&stack, 0)
-			pre = push(&nodes, &stack, "pre", "", "")
-			nodes[pre].x, nodes[pre].y, nodes[pre].w, nodes[pre].h = d.cx, b.y, d.column, b.h
-			nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
-			push(&nodes, &stack, "code", "", "")
-		case .Fence_Body, .Fence_Close:
-			if pre < 0 {
-				pop_to(&stack, 0)
-				pre = push(&nodes, &stack, "pre", "", "")
-				nodes[pre].x, nodes[pre].y, nodes[pre].w = d.cx, b.y, d.column
-				nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
-				push(&nodes, &stack, "code", "", "")
-			}
-			nodes[pre].h = b.y + b.h - nodes[pre].y
-			if b.kind == .Fence_Body {runs_into(&nodes, &stack, b.runs)}
-			if b.kind == .Fence_Close {pop_to(&stack, 0);pre = -1}
-		case .Table:
-			if tbl < 0 {
-				pop_to(&stack, 0)
-				tbl = push(&nodes, &stack, "table", "", "")
-				trow = 0
-			}
-			row := trow
-			trow += 1
-			if b.is_sep {continue}
-			pop_to(&stack, 1)
-			tr := push(&nodes, &stack, "tr", "", "")
-			nodes[tr].x, nodes[tr].y, nodes[tr].h = b.x, b.y, b.h
-			nodes[tr].w = md_table_extent(b.tcols)
-			Cell :: struct {
-				lo, hi: f32,
-			}
-			for c, ci in b.tcols {
-				cell := push(&nodes, &stack, "th" if b.tbl_first else "td", "", "")
-				block_css(&nodes[cell], b)
-				nodes[cell].x, nodes[cell].w = b.x + c.x, c.w
-				// md_block_draw's table quads: rules on every cell, the header fill on
-				// the first row, the band on md_zebra_row's rows, nothing elsewhere.
-				nodes[cell].deco, nodes[cell].border = true, pal.table_rule
-				if b.tbl_first {
-					nodes[cell].bg = pal.table_head
-				} else if md_zebra_row(row) {
-					nodes[cell].bg = pal.table_zebra
-				}
-				span := Cell{b.x + c.x, b.x + c.x + c.w}
-				in_cell :: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box {
-					s := (^Cell)(data)
-					out := make([dynamic]Md_Dump_Box, 0, 1, context.temp_allocator)
-					for bx in r.boxes {if bx.x >= s.lo - 0.5 && bx.x < s.hi {append(&out, bx)}}
-					return out[:]
-				}
-				runs_into(&nodes, &stack, b.runs, in_cell, &span)
-				pop_to(&stack, 2)
-				_ = ci
-			}
-		case .Rule:
-			pop_to(&stack, 0)
-			n := Md_Dump_Node{tag = "hr"}
-			block_css(&n, b)
-			n.x, n.w = d.cx, d.column
-			n.deco, n.border = true, pal.rule
-			leaf(&nodes, &stack, n)
-		case .Front_Matter:
-			pop_to(&stack, 0)
-			n := Md_Dump_Node{tag = "div", cls = "metadata-container"}
-			block_css(&n, b)
-			leaf(&nodes, &stack, n)
-		case .Heading, .Para:
-			pop_to(&stack, 0)
-			n := Md_Dump_Node{tag = fmt.aprintf("h%d", clamp(b.level, 1, 6), allocator = context.temp_allocator) if b.kind == .Heading else "p"}
-			block_css(&n, b)
-			if b.kind == .Heading {n.weight = md_heading_weight(b.level)}
-			idx := leaf(&nodes, &stack, n)
-			append(&stack, Open{tag = n.tag, node = idx})
-			runs_into(&nodes, &stack, b.runs, weight = n.weight)
-			pop_to(&stack, 0)
-		case .Quote:
-			// L blockquotes, kept open across consecutive quote lines.
-			keep := 0
-			for keep < len(stack) && keep < b.level && stack[keep].tag == "blockquote" {keep += 1}
-			pop_to(&stack, keep)
-			for len(stack) < b.level {
-				q := push(&nodes, &stack, "blockquote", "", "")
-				nodes[q].deco, nodes[q].border = true, pal.quote_bar
-			}
-			n := Md_Dump_Node{tag = "p"}
-			block_css(&n, b)
-			idx := leaf(&nodes, &stack, n)
-			append(&stack, Open{tag = "p", node = idx})
-			runs_into(&nodes, &stack, b.runs)
-			pop_to(&stack, b.level)
-		case .List:
-			// [list, li] per level above this one, then this item's list and a new li.
-			ordered := b.bullet != "•" && len(b.bullet) > 0
-			ltag := "ol" if ordered else "ul"
-			lkey := b.bullet[len(b.bullet) - 1:] if ordered else "-"
-			keep := 0
-			for keep < len(stack) && keep < 2 * b.level {
-				want := "li" if keep % 2 == 1 else ""
-				s := stack[keep]
-				if want == "li" && s.tag != "li" {break}
-				if want == "" && s.tag != "ul" && s.tag != "ol" {break}
-				keep += 1
-			}
-			if keep == 2 * b.level && keep < len(stack) && stack[keep].tag == ltag && stack[keep].key == lkey {keep += 1}
-			pop_to(&stack, keep)
-			for len(stack) < 2 * b.level + 1 {
-				if len(stack) % 2 == 1 {
-					push(&nodes, &stack, "li", "", "")
-				} else if len(stack) == 2 * b.level {
-					push(&nodes, &stack, ltag, "", lkey)
-				} else {
-					push(&nodes, &stack, "ul", "", "-")
-				}
-			}
-			cls := ""
-			if b.task {cls = "is-checked task-list-item" if b.done else "task-list-item"}
-			li := push(&nodes, &stack, "li", cls, "")
-			block_css(&nodes[li], b)
-			if b.marker[2] > 0 {
-				mk := Md_Dump_Node{tag = "input" if b.task else "span", cls = "task-list-item-checkbox" if b.task else "list-bullet"}
-				mk.x, mk.y, mk.w, mk.h = b.marker[0], b.marker[1], b.marker[2], b.marker[3]
-				// md_block_draw's marker colours: a done box filled with its tick
-				// knocked out, an open box outlined, a bullet or number as text.
-				mk.deco = true
-				if !b.task {
-					mk.fg = pal.marker
-				} else if b.done {
-					mk.border, mk.bg, mk.tick = pal.box_fill, pal.box_fill, pal.box_tick
-				} else {
-					mk.border = pal.box_border
-				}
-				leaf(&nodes, &stack, mk)
-			}
-			runs_into(&nodes, &stack, b.runs)
-		}
-		_ = bi
-	}
-	// Containers that were given no rect of their own take the union of their
-	// children's; walked backwards so a child is final before its parent reads it.
-	has := make([]bool, len(nodes), context.temp_allocator)
-	for n, i in nodes {has[i] = n.w > 0 || n.h > 0 || n.tag == "#text"}
-	for i := len(nodes) - 1; i >= 0; i -= 1 {
-		n := nodes[i]
-		r := [4]f32{n.x, n.y, n.x + n.w, n.y + n.h}
-		if n.tag == "#text" {
-			if len(n.lines) == 0 {continue}
-			r = {1e9, 1e9, -1e9, -1e9}
-			for l in n.lines {r = {min(r[0], l.x), min(r[1], l.y), max(r[2], l.x + l.w), max(r[3], l.y + l.h)}}
-		} else if !has[i] {continue}
-		p := n.parent
-		if p < 0 || has[p] && nodes[p].tag != "li" && nodes[p].tag != "ul" && nodes[p].tag != "ol" && nodes[p].tag != "blockquote" && nodes[p].tag != "table" {continue}
-		q := &nodes[p]
-		if q.w <= 0 && q.h <= 0 {
-			q.x, q.y, q.w, q.h = r[0], r[1], r[2] - r[0], r[3] - r[1]
-		} else {
-			x0, y0 := min(q.x, r[0]), min(q.y, r[1])
-			x1, y1 := max(q.x + q.w, r[2]), max(q.y + q.h, r[3])
-			q.x, q.y, q.w, q.h = x0, y0, x1 - x0, y1 - y0
-		}
-		has[p] = true
-	}
-	return nodes[:]
+	// Batch 2: the grouping follows each block's CONTAINER PATH (markdown_containers.odin)
+	// instead of inferring containers from a kind and a level.
+	return md_cont_dump_nodes(d, allocator)
 }
 
 @(private = "file")

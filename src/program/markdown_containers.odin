@@ -1,0 +1,1229 @@
+// Layer: program -- the preview's CONTAINER PATH (Obsidian parity batch 2, spec
+// docs/superpowers/specs/2026-12-09-obsidian-parity-design.md §2.0).
+//
+// The preview is still a flat list of per-line blocks; what this file adds is the
+// answer to "which containers is this block inside". A block carries
+// `cls.path` -- the blockquotes, list items and callouts that enclose it,
+// outermost first -- and every container decision downstream reads that one
+// answer: the block's indent and wrap width (md_cont_geometry), the quote bar,
+// callout box and list indent guides (md_cont_draw), and the parity dump's tree
+// (md_cont_dump_nodes). There is no whole-document tree.
+//
+// HOW THE PATH IS COMPUTED. CommonMark's container algorithm is a function of
+// (the containers open after the previous line, this line), so it is stepped
+// line by line exactly as the fence state is: md_ctx_step is pure, md_walk
+// carries the result block to block, and every layout is keyed on the context it
+// was built in (Md_Layout.in_ctx), so an edit above a block that changes its
+// containers changes its key.
+//
+// THE LOOK-BACK BOUND. A walk enters the document partway down, so its first
+// block needs the containers open above it. md_ctx_seed scans backwards for a
+// RESET line -- a line whose containers are a function of itself alone: byte 0,
+// or a non-blank line at column 0 that is not a `>` and cannot be a lazy
+// continuation (it follows a blank line, or it is a heading, rule, fence or list
+// marker). From the reset it steps forward to the entry. The scan is bounded by
+// MD_CTX_LOOKBACK lines and MD_CTX_BUDGET bytes. BEYOND THE BOUND the context is
+// UNKNOWN (exact = false) and the first block is read LOCALLY: quote markers from
+// its own prefix, and list ancestry synthesised from its own indentation (one
+// bullet per two columns -- the pre-batch-2 reading). It never inherits a
+// container it could not see, so a callout further than the bound above the
+// entry renders its body as a plain quote until the walk passes a reset line;
+// that is the documented cost, never a confident wrong nesting.
+package main
+
+import "core:fmt"
+import "core:strings"
+import base "src:base"
+import plat "src:platform"
+
+MD_MAX_NEST :: 8
+MD_CTX_LOOKBACK :: 256
+MD_CTX_BUDGET :: 64 * 1024
+
+Md_Cont_Kind :: enum u8 {
+	None,
+	Quote,
+	Bullet,
+	Ordered,
+	Task,
+	Callout,
+}
+
+Md_Container :: struct {
+	kind:  Md_Cont_Kind,
+	first: bool, // opened on THIS line (cleared in the context carried onward)
+	col:   u16, // the column this container's content starts at, in the source line
+	mark:  u8, // list: '-', '*', '+' or '.', ')'; callout: Md_Callout index
+	fold:  u8, // callout: 0, '+' or '-'
+}
+
+Md_Path :: struct {
+	e: [MD_MAX_NEST]Md_Container,
+	n: u8,
+}
+
+// The containers open after a line, carried to the next one.
+Md_Ctx :: struct {
+	path:  Md_Path,
+	para:  bool, // that line left a paragraph open, so a lazy continuation may follow
+	exact: bool, // derived from a reset line within the look-back bound (see header)
+}
+
+md_cont_is_item :: #force_inline proc(k: Md_Cont_Kind) -> bool {return k == .Bullet || k == .Ordered || k == .Task}
+md_cont_is_quote :: #force_inline proc(k: Md_Cont_Kind) -> bool {return k == .Quote || k == .Callout}
+
+// Is anything on the path a list item? A blank or a paragraph INSIDE a list item
+// is still inside the list, so md_walk's after-list gap must not fire on it
+// (Obsidian stacks a loose list's items exactly as a tight one's).
+md_cont_in_item :: proc(path: Md_Path) -> bool {
+	for k in 0 ..< int(path.n) {if md_cont_is_item(path.e[k].kind) {return true}}
+	return false
+}
+
+// --- callouts -------------------------------------------------------------------
+
+Md_Callout :: enum u8 {
+	Note,
+	Abstract,
+	Info,
+	Todo,
+	Tip,
+	Success,
+	Question,
+	Warning,
+	Failure,
+	Danger,
+	Bug,
+	Example,
+	Quote,
+}
+
+// The 13 Obsidian types and their aliases (Obsidian 1.12 docs, "Callouts").
+@(private = "file")
+MD_CALLOUT_NAMES := [?]struct {
+	name: string,
+	kind: Md_Callout,
+}{
+	{"note", .Note},
+	{"abstract", .Abstract},
+	{"summary", .Abstract},
+	{"tldr", .Abstract},
+	{"info", .Info},
+	{"todo", .Todo},
+	{"tip", .Tip},
+	{"hint", .Tip},
+	{"important", .Tip},
+	{"success", .Success},
+	{"check", .Success},
+	{"done", .Success},
+	{"question", .Question},
+	{"help", .Question},
+	{"faq", .Question},
+	{"warning", .Warning},
+	{"caution", .Warning},
+	{"attention", .Warning},
+	{"failure", .Failure},
+	{"fail", .Failure},
+	{"missing", .Failure},
+	{"danger", .Danger},
+	{"error", .Danger},
+	{"bug", .Bug},
+	{"example", .Example},
+	{"quote", .Quote},
+	{"cite", .Quote},
+}
+
+// Obsidian's --callout-* colours (app.css, default theme; the dark and light
+// values are the same RGB triples). These are the TYPE's identity, not a theme
+// role, which is why they are data here; the Obsidian themes (batch 4) may move
+// them into Color_Role later.
+MD_CALLOUT_RGB := [Md_Callout][3]u8 {
+	.Note     = {2, 122, 255},
+	.Abstract = {83, 223, 221},
+	.Info     = {2, 122, 255},
+	.Todo     = {2, 122, 255},
+	.Tip      = {83, 223, 221},
+	.Success  = {68, 207, 110},
+	.Question = {233, 151, 63},
+	.Warning  = {233, 151, 63},
+	.Failure  = {251, 70, 76},
+	.Danger   = {251, 70, 76},
+	.Bug      = {251, 70, 76},
+	.Example  = {168, 130, 255},
+	.Quote    = {158, 158, 158},
+}
+
+// THE ICON DECISION. Obsidian draws a Lucide SVG per type; Newtpad has no SVG
+// renderer and adds no dependency for one. Each type gets a symbol from Segoe UI
+// Symbol, which is already the first face of every Font_Set's fallback chain
+// (platform FALLBACK_FONTS), drawn at Obsidian's 18px icon box in the callout's
+// colour. Same box, same colour, same meaning; a different drawing (filled
+// symbol glyphs, not 2px stroked outlines). Recorded in the ledger as class B.
+MD_CALLOUT_ICON := [Md_Callout]string {
+	.Note     = "✎", // pencil
+	.Abstract = "☰", // clipboard-list
+	.Info     = "ℹ", // info
+	.Todo     = "☑", // check-circle
+	.Tip      = "✦", // flame (no flame in the symbol face)
+	.Success  = "✔", // check
+	.Question = "❓", // help-circle
+	.Warning  = "⚠", // alert-triangle
+	.Failure  = "✘", // x
+	.Danger   = "⚡", // zap
+	.Bug      = "✱", // bug (no bug in the symbol face)
+	.Example  = "≡", // list
+	.Quote    = "❝", // quote
+}
+
+md_callout_color :: proc(k: Md_Callout, a: f32 = 1) -> [4]f32 {
+	c := MD_CALLOUT_RGB[k]
+	return {f32(c[0]) / 255, f32(c[1]) / 255, f32(c[2]) / 255, a}
+}
+
+// `[!type]`, an optional fold marker, then the title. `s` is the text after the
+// `>` and its optional space.
+md_callout_head :: proc(s: string) -> (kind: Md_Callout, fold: u8, name, title: string, ok: bool) {
+	t := strings.trim_left(s, " ")
+	if !strings.has_prefix(t, "[!") {return}
+	close := strings.index_byte(t, ']')
+	if close < 3 {return}
+	name = t[2:close]
+	for i in 0 ..< len(name) {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {return}
+	}
+	kind = .Note // an unknown type draws as a note, as Obsidian does
+	for n in MD_CALLOUT_NAMES {
+		if strings.equal_fold(n.name, name) {kind = n.kind;break}
+	}
+	rest := t[close + 1:]
+	if len(rest) > 0 && (rest[0] == '+' || rest[0] == '-') {
+		fold = rest[0]
+		rest = rest[1:]
+	}
+	title = strings.trim_space(rest)
+	ok = true
+	return
+}
+
+// --- line prefixes ----------------------------------------------------------------
+
+// Advance over spaces (and tabs, to the next multiple of 4) from byte i at column
+// col, stopping before reaching column `limit` would be passed.
+@(private = "file")
+md_cont_spaces :: proc(line: string, i, col, limit: int) -> (j, c: int) {
+	j, c = i, col
+	for j < len(line) {
+		switch line[j] {
+		case ' ':
+			if c + 1 > limit {return}
+			c += 1
+		case '\t':
+			nc := (c / 4 + 1) * 4
+			if nc > limit {return}
+			c = nc
+		case:
+			return
+		}
+		j += 1
+	}
+	return
+}
+
+// A list marker at byte j (column cj): `-`, `*`, `+`, or 1-9 digits and `.`/`)`,
+// followed by a space or a tab. `mend` is the byte after the marker.
+@(private = "file")
+md_cont_marker_at :: proc(line: string, j, cj: int) -> (ok, ordered: bool, mark: u8, mend, mcol: int) {
+	if j >= len(line) {return}
+	c := line[j]
+	if c == '-' || c == '*' || c == '+' {
+		if j + 1 < len(line) && (line[j + 1] == ' ' || line[j + 1] == '\t') {
+			return true, false, c, j + 1, cj + 1
+		}
+		return
+	}
+	k := j
+	for k < len(line) && k - j < 9 && line[k] >= '0' && line[k] <= '9' {k += 1}
+	if k == j || k >= len(line) {return}
+	if (line[k] == '.' || line[k] == ')') && k + 1 < len(line) && (line[k + 1] == ' ' || line[k + 1] == '\t') {
+		return true, true, line[k], k + 1, cj + (k + 1 - j)
+	}
+	return
+}
+
+// The text of a continuation line with its quote markers removed. md_join_run's
+// hook: a quote paragraph's second line is `> more`, and only `more` is text.
+md_cont_strip :: proc(s: string) -> string {
+	rest := s
+	for {
+		j := 0
+		for j < len(rest) && j < 3 && rest[j] == ' ' {j += 1}
+		if j < len(rest) && rest[j] == '>' {
+			rest = rest[j + 1:]
+			if len(rest) > 0 && rest[0] == ' ' {rest = rest[1:]}
+			continue
+		}
+		break
+	}
+	return rest
+}
+
+// --- the join predicate -------------------------------------------------------------
+
+// What md_para_bounds needs to know about one raw line to decide whether it joins
+// the line above or below it into one paragraph block.
+Md_Line_Sig :: struct {
+	blank:  bool,
+	para:   bool, // the line's text (after its quote markers and any list marker) is paragraph text
+	marker: bool, // it opens a list item
+	chead:  bool, // it is a callout header `> [!type]`
+	plain:  bool, // no quote marker, no list marker, paragraph text: a plain prose line
+	qdepth: int,
+}
+
+md_line_sig :: proc(line: string) -> (s: Md_Line_Sig) {
+	if len(strings.trim_space(line)) == 0 {
+		s.blank = true
+		return
+	}
+	rest := line
+	for {
+		j := 0
+		for j < len(rest) && j < 3 && rest[j] == ' ' {j += 1}
+		if j < len(rest) && rest[j] == '>' {
+			rest = rest[j + 1:]
+			if len(rest) > 0 && rest[0] == ' ' {rest = rest[1:]}
+			s.qdepth += 1
+			continue
+		}
+		break
+	}
+	// ANY indent counts for the marker here, as it does in md_list: an indented
+	// bullet is a nested item, never a lazy continuation of the paragraph above.
+	lead := 0
+	for lead < len(rest) && (rest[lead] == ' ' || rest[lead] == '\t') {lead += 1}
+	if ok, _, _, mend, _ := md_cont_marker_at(rest, lead, lead); ok && !md_is_rule(rest) {
+		s.marker = true
+		rest = strings.trim_left(rest[mend:], " \t")
+	}
+	if s.qdepth > 0 && !s.marker {
+		if _, _, _, _, ok := md_callout_head(rest); ok {s.chead = true}
+	}
+	s.para = len(strings.trim_space(rest)) > 0 && md_is_run_line(rest)
+	s.plain = s.qdepth == 0 && !s.marker && s.para
+	return
+}
+
+// Does line `b` continue the paragraph that line `a` (directly above it) ends
+// with? THE pairwise rule md_para_bounds scans with, in both directions -- a pure
+// function of two adjacent lines, so the maximal run containing any line is the
+// same run from every entry (md_para_bounds' "one answer per paragraph").
+//
+// `b.qdepth <= a.qdepth` is CommonMark's lazy continuation and its ordinary
+// quote continuation at once: `> a` / `> b` join (one paragraph, one bar), `> a`
+// / `b` join lazily, and `> > a` / `> b` join lazily into the INNER quote. A
+// deeper `b` opens a new blockquote, which interrupts the paragraph. A list
+// marker on `b` always opens an item, and a callout header never continues --
+// its line is the title, not the start of a paragraph.
+md_cont_joins :: proc(a, b: Md_Line_Sig) -> bool {
+	return a.para && !a.chead && !b.blank && !b.marker && b.para && b.qdepth <= a.qdepth
+}
+
+// --- the step ---------------------------------------------------------------------
+
+// One RAW line against the containers open above it. Returns the line's path
+// (entries opened on this line marked `first`), the byte offset where the line's
+// own text starts after its container prefix, and the context for the next line.
+md_ctx_step :: proc(prev: Md_Ctx, line: string, in_fence: bool) -> (path: Md_Path, off: int, next: Md_Ctx) {
+	pv := prev
+	next.exact = prev.exact
+	i, col := 0, 0
+	blank := len(strings.trim_space(line)) == 0
+	// UNKNOWN context (beyond the look-back bound, or a test that built one block
+	// alone): read list ancestry from the line's own indentation, two columns per
+	// level -- the pre-container reading. See the header.
+	if !prev.exact && prev.path.n == 0 && !blank && !in_fence {
+		ind := 0
+		for k in 0 ..< len(line) {
+			if line[k] == ' ' {ind += 1} else if line[k] == '\t' {ind = (ind / 4 + 1) * 4} else {break}
+		}
+		for lvl := 1; lvl * 2 <= ind && int(pv.path.n) < MD_MAX_NEST - 1; lvl += 1 {
+			pv.path.e[pv.path.n] = {kind = .Bullet, col = u16(lvl * 2), mark = '-'}
+			pv.path.n += 1
+		}
+	}
+	matched := 0
+	for matched < int(pv.path.n) {
+		c := pv.path.e[matched]
+		if md_cont_is_quote(c.kind) {
+			j, cj := md_cont_spaces(line, i, col, col + 3)
+			if j < len(line) && line[j] == '>' {
+				i, col = j + 1, cj + 1
+				if i < len(line) && line[i] == ' ' {i += 1;col += 1}
+				matched += 1
+				continue
+			}
+			break
+		}
+		if blank {matched += 1;continue}
+		j, cj := md_cont_spaces(line, i, col, int(c.col))
+		if cj >= int(c.col) {
+			i, col = j, cj
+			matched += 1
+			continue
+		}
+		break
+	}
+	keep :: proc(p: Md_Path, n: int) -> (out: Md_Path) {
+		out.n = u8(n)
+		for k in 0 ..< n {
+			out.e[k] = p.e[k]
+			out.e[k].first = false
+		}
+		return
+	}
+	if in_fence {
+		// Inside a fence nothing opens and nothing closes: the fence's lines keep the
+		// containers it was opened in, so its band does not jump mid-block.
+		path = keep(pv.path, int(pv.path.n))
+		next.path = path
+		off = i
+		return
+	}
+	path = keep(pv.path, matched)
+	if blank {
+		next.path = path
+		off = len(line)
+		return
+	}
+	opened := 0
+	for int(path.n) < MD_MAX_NEST {
+		j, cj := md_cont_spaces(line, i, col, col + 3)
+		if j >= len(line) {break}
+		if line[j] == '>' {
+			ni, ncol := j + 1, cj + 1
+			if ni < len(line) && line[ni] == ' ' {ni += 1;ncol += 1}
+			e := Md_Container {
+				kind  = .Quote,
+				first = true,
+				col   = u16(ncol),
+			}
+			if k, fold, _, _, ok := md_callout_head(line[ni:]); ok {
+				e.kind, e.mark, e.fold = .Callout, u8(k), fold
+			}
+			path.e[path.n] = e
+			path.n += 1
+			i, col = ni, ncol
+			opened += 1
+			if e.kind == .Callout {break} // the rest of the line is the title
+			continue
+		}
+		ok, ordered, mark, mend, mcol := md_cont_marker_at(line, j, cj)
+		if !ok || md_is_rule(line[j:]) {break}
+		k, kc := md_cont_spaces(line, mend, mcol, mcol + 4)
+		ccol := kc
+		if k >= len(line) || kc - mcol > 4 || (k < len(line) && line[k] == ' ') {
+			// An empty item, or content indented 5+ (code inside the item): the
+			// content column is the marker's own end plus one.
+			ccol = mcol + 1
+			k = min(mend + 1, len(line))
+		}
+		kind := Md_Cont_Kind.Ordered if ordered else .Bullet
+		if !ordered {
+			if _, _, task := md_task(line[k:]); task {kind = .Task}
+		}
+		path.e[path.n] = {kind = kind, first = true, col = u16(ccol), mark = mark}
+		path.n += 1
+		i, col = k, ccol
+		opened += 1
+	}
+	rest := line[i:]
+	if opened == 0 && matched < int(pv.path.n) && prev.para && md_is_run_line(rest) {
+		// LAZY CONTINUATION: the paragraph above stays open, and so does every
+		// container it is in.
+		path = keep(pv.path, int(pv.path.n))
+		next.path = path
+		next.para = true
+		off = i
+		return
+	}
+	next.path = keep(path, int(path.n))
+	inner := path.e[path.n - 1].kind if path.n > 0 else .None
+	next.para = inner != .Callout && md_is_run_line(rest) || (opened > 0 && md_cont_is_item(inner) && len(strings.trim_space(rest)) > 0 && md_is_run_line(rest))
+	off = i
+	return
+}
+
+// Is the line at `ls` a RESET line -- one whose containers depend on nothing above
+// it? See the header. `above` is the line before it ("" when there is none).
+@(private = "file")
+md_ctx_is_reset :: proc(line, above: string, at_top: bool) -> bool {
+	if len(line) == 0 || line[0] == ' ' || line[0] == '\t' || line[0] == '>' {return false}
+	if len(strings.trim_space(line)) == 0 {return false}
+	if at_top || len(strings.trim_space(above)) == 0 {return true}
+	// Not a lazy continuation candidate: anything md_classify does not call a
+	// paragraph line, except a table row (a pipe line after a paragraph is that
+	// paragraph's text until a delimiter row says otherwise).
+	k := md_classify(line, line, {}).kind
+	return k != .Para && k != .Table
+}
+
+// The containers open above `p`, and the fence state they imply. See the header
+// for the bound and what happens beyond it. `in_fence` is overridden only when the
+// seed is exact: a fence inside a container (`> ````) is invisible to the lexer
+// md_fence_seed asks, and only this walk can see it.
+md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence) -> (ctx: Md_Ctx) {
+	if doc == nil || p <= 0 {
+		ctx.exact = true
+		return
+	}
+	buf, abuf: [RENDER_LINE_CAP]u8
+	// The scan starts at `p`'s OWN line (a reset there means nothing above matters)
+	// and walks up at most MD_CTX_LOOKBACK lines / MD_CTX_BUDGET bytes.
+	r := -1
+	ls := p
+	for k in 0 ..= MD_CTX_LOOKBACK {
+		if k > 0 {
+			if ls <= 0 {r = 0;break}
+			nls, exact := base.pt_line_start_cap(&doc.pt, ls - 1, RENDER_LINE_CAP)
+			if !exact {break}
+			ls = nls
+		}
+		if ls == 0 {r = 0;break} // byte 0 is always a reset
+		if p - ls > MD_CTX_BUDGET {break}
+		line, _, _ := md_line_at(doc, ls, buf[:])
+		above := ""
+		if ls > 0 {
+			as, aexact := base.pt_line_start_cap(&doc.pt, ls - 1, RENDER_LINE_CAP)
+			if !aexact {break}
+			above, _, _ = md_line_at(doc, as, abuf[:])
+		}
+		if md_ctx_is_reset(line, above, ls == 0) {r = ls;break}
+	}
+	if r < 0 {return} // unknown: exact = false, read locally
+	f := Md_Fence{}
+	if r > 0 {f, _ = md_fence_seed(doc, r)}
+	c := Md_Ctx {
+		exact = true,
+	}
+	x := r
+	for x < p && x <= doc.pt.length {
+		line, le, _ := md_line_at(doc, x, buf[:])
+		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
+		path, off, nx := md_ctx_step(c, line, f.n > 0)
+		_ = path
+		f = md_cont_fence_next(f, line, off)
+		c = nx
+		x = le + 1
+	}
+	ctx = c
+	if in_fence != nil {in_fence^ = f}
+	return
+}
+
+// --- classification -----------------------------------------------------------
+
+// THE HOOK after md_classify: give the line its container path and, inside a
+// container, re-classify what follows the container prefix. Kinds this produces:
+//   * a list item opened on this line            -> .List (bullet, task, content)
+//   * a callout header                            -> .Quote, `ctitle`, title text
+//   * an empty `>` line                           -> .Blank (a paragraph break)
+//   * paragraph text whose innermost box is a quote -> .Quote (level = quote depth)
+//   * anything else                               -> what the prefix-free text is
+md_cont_apply :: proc(e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_Fence) {
+	in_fence := fence.n > 0
+	path, off, next := md_ctx_step(in_ctx, e.src, in_fence)
+	e.in_ctx, e.out_ctx = in_ctx, next
+	e.cls.path = path
+	if path.n == 0 {return}
+	rest := e.src[off:]
+	if in_fence {
+		if md_is_fence_line(rest) {e.cls.kind = .Fence_Close}
+		e.cont_off = off
+		return
+	}
+	e.cont_off = off
+	inner := path.e[path.n - 1]
+	quotes, items := 0, 0
+	for k in 0 ..< int(path.n) {
+		if md_cont_is_quote(path.e[k].kind) {quotes += 1} else {items += 1}
+	}
+	if inner.first && md_cont_is_item(inner.kind) {
+		e.cls.kind = .List
+		e.cls.level = items - 1
+		e.cls.task, e.cls.task_done = false, false
+		// The marker is the bytes just before `off` (and its spaces).
+		mk := strings.trim_right(e.src[:off], " \t")
+		e.cls.bullet = "•"
+		if inner.kind == .Ordered {
+			j := len(mk)
+			for j > 0 && (mk[j - 1] >= '0' && mk[j - 1] <= '9' || mk[j - 1] == '.' || mk[j - 1] == ')') {j -= 1}
+			e.cls.bullet = mk[j:]
+		}
+		e.cls.content = rest
+		if r, done, task := md_task(rest); task {
+			e.cls.task, e.cls.task_done, e.cls.content = true, done, r
+		}
+		return
+	}
+	if inner.first && inner.kind == .Callout {
+		_, _, name, title, _ := md_callout_head(rest)
+		if title == "" {
+			b := strings.builder_make(context.temp_allocator)
+			for r, k in name {
+				strings.write_rune(&b, r - 32 if k == 0 && r >= 'a' && r <= 'z' else r)
+			}
+			title = strings.to_string(b)
+		}
+		e.cls.kind, e.cls.level = .Quote, quotes
+		e.cls.ctitle = true
+		delete(e.joined)
+		e.joined = strings.clone(title)
+		e.cls.content = e.joined
+		return
+	}
+	if len(strings.trim_space(rest)) == 0 {
+		e.cls.kind = .Blank
+		return
+	}
+	c := md_classify(rest, strings.trim_left(rest, " \t"), {})
+	#partial switch c.kind {
+	case .Para:
+		if md_cont_is_quote(inner.kind) {
+			e.cls = Md_Class {
+				kind    = .Quote,
+				level   = quotes,
+				content = strings.trim_left(rest, " \t"),
+				path    = path,
+			}
+		} else {
+			e.cls = Md_Class {
+				kind    = .Para,
+				content = rest,
+				path    = path,
+			}
+		}
+	case .Table, .List, .Quote:
+		// A table inside a container is not modelled (md_table_bounds reads raw
+		// lines); it renders as the container's paragraph text. Recorded in HANDOFF.
+		e.cls = Md_Class {
+			kind    = .Quote if md_cont_is_quote(inner.kind) else .Para,
+			level   = quotes,
+			content = strings.trim_left(rest, " \t"),
+			path    = path,
+		}
+	case:
+		c.path = path
+		e.cls = c
+	}
+}
+
+// Per-entry left edges (relative to the column), the content inset, and the right
+// inset, from Obsidian's CSS as the reference dumps measure it:
+//   blockquote: 2px border + 24px padding                     (p at +26)
+//   callout:    24px left / 12px right padding                (p at +24)
+//   list:       a top-level list, or any list inside a quote or
+//               callout, or an ordered list inside an item: 3ch (li at +25.9);
+//               a bullet list inside a list item: 2.25em      (li at +36)
+md_cont_layout :: proc(m: ^Md_Metrics, path: Md_Path) -> (xs: [MD_MAX_NEST]f32, content, rpad: f32) {
+	x := f32(0)
+	for k in 0 ..< int(path.n) {
+		e := path.e[k]
+		xs[k] = x
+		switch e.kind {
+		case .Quote:
+			x += max(m.quote_bar_w, 2) + m.quote_inset
+		case .Callout:
+			x += sx(24)
+			rpad += sx(12)
+		case .Bullet, .Task, .Ordered:
+			nested := k > 0 && md_cont_is_item(path.e[k - 1].kind)
+			x += m.list_step if nested && e.kind != .Ordered else m.list_indent
+		case .None:
+		}
+	}
+	content = x
+	return
+}
+
+MD_CALLOUT_PAD :: 12
+MD_CALLOUT_ICON_W :: 18
+MD_CALLOUT_ICON_GAP :: 4
+
+// THE HOOK after md_layout_build's kind switch: indent, marker and wrap width from
+// the path. Returns how much the right edge moves in (a callout's padding).
+md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead: ^f32) -> (rin: f32) {
+	if e.cls.path.n == 0 {return 0}
+	_, content, rpad := md_cont_layout(m, e.cls.path)
+	e.cbox = content
+	e.crpad = rpad
+	#partial switch e.cls.kind {
+	case .List:
+		e.indent = content
+		// The FIRST item of a list that is not nested in another item: the ul/ol's
+		// own 16 px top margin (a nested list has none). "First" is decided against
+		// the line above's context, so an item after a blank in the same list, or
+		// one more item of it, is not first; a new bullet character or delimiter is.
+		k := int(e.cls.path.n) - 1
+		in_item := k > 0 && md_cont_is_item(e.cls.path.e[k - 1].kind)
+		if !in_item {
+			pv := e.in_ctx.path
+			cont := int(pv.n) > k && md_cont_is_item(pv.e[k].kind) && (pv.e[k].kind == .Ordered) == (e.cls.path.e[k].kind == .Ordered) && pv.e[k].mark == e.cls.path.e[k].mark
+			if !cont {e.above = max(e.above, m.para_below)}
+		}
+		if e.cls.task {
+			e.marker = max(0, e.indent - m.task_box - m.list_hang * 0.5)
+		} else {
+			e.marker = max(0, e.indent - m.list_hang)
+		}
+	case .Quote:
+		e.indent = content
+		// A callout's body is ordinary text, not quote text: the innermost box
+		// decides.
+		if e.cls.path.e[e.cls.path.n - 1].kind == .Callout && !e.cls.ctitle {base_col^ = g_theme[.Text_Primary]}
+		// A paragraph further down a quote it did not open: the quote's own top
+		// margin was spent on its first block; the air above this one is the
+		// paragraph gap the block above already carries.
+		opened := false
+		for k in 0 ..< int(e.cls.path.n) {if e.cls.path.e[k].first {opened = true}}
+		if !opened {e.above = 0}
+		if e.cls.ctitle {
+			e.indent = content + sx(MD_CALLOUT_ICON_W + MD_CALLOUT_ICON_GAP)
+			lead^ = md_scale(m.s, 1.3) // --line-height-tight
+			if k, ok := md_cont_callout(e.cls.path); ok {base_col^ = md_callout_color(k)}
+			// The box's own top margin collapses with whatever is above it, exactly as
+			// a paragraph's does (para.above is 0, the block above supplies the air);
+			// below, the title row is followed by the content's first margin.
+			e.above = 0
+			e.below = m.para_below
+		}
+	case:
+		e.indent += content
+	}
+	return rpad
+}
+
+// The innermost callout on a path, if any.
+md_cont_callout :: proc(path: Md_Path) -> (k: Md_Callout, ok: bool) {
+	for i := int(path.n) - 1; i >= 0; i -= 1 {
+		if path.e[i].kind == .Callout {return Md_Callout(path.e[i].mark), true}
+	}
+	return
+}
+
+// Shift a shaped block's lines and glyphs down by dy (a callout title's top
+// padding lives INSIDE the title block, so the walk's gaps stay pure margins).
+@(private = "file")
+md_cont_shift :: proc(e: ^Md_Layout, dy: f32) {
+	for &g in e.sh.glyphs {g.y += dy}
+	for &l in e.sh.line_boxes {l.top += dy;l.y += dy}
+	for &b in e.boxes {b.y += dy;b.baseline += dy}
+	e.sh.height += dy
+	e.h += dy
+}
+
+// THE HOOK deferred from md_layout_build's top, so it also runs after the kinds
+// that return early: the context after the block's LAST line, and a callout's
+// paddings. A block that closes a callout learns that from the line after it, so
+// it reads one line past its own end and is keyed on the revision (multiline).
+md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: int, in_fence: Md_Fence) {
+	if !e.valid {return}
+	buf: [RENDER_LINE_CAP]u8
+	c := e.out_ctx
+	// Step the lines this block absorbed below its own.
+	f := e.out_fence
+	q := line_end + 1
+	for q <= e.end && q <= doc.pt.length {
+		line, le, _ := md_line_at(doc, q, buf[:])
+		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
+		_, _, nx := md_ctx_step(c, line, f.n > 0)
+		c = nx
+		if le <= q {break}
+		q = le + 1
+	}
+	e.out_ctx = c
+	path := e.cls.path
+	// The kinds md_layout_build returns from before its geometry hook: their band
+	// still starts at the container's content edge.
+	#partial switch e.cls.kind {
+	case .Fence_Open, .Fence_Close, .Rule:
+		if path.n > 0 {
+			_, content, rpad := md_cont_layout(m, path)
+			e.cbox, e.crpad = content, rpad
+		}
+		// A code block inside a list item sits directly under the item's text, with
+		// no margin either side (Obsidian: `li > pre` at the p's bottom, the next
+		// item 1.2 px of li padding below it).
+		if md_cont_in_item(path) {
+			if e.cls.kind == .Fence_Open {e.above = 0}
+			if e.cls.kind == .Fence_Close {e.below = 0}
+		}
+	}
+	has_callout := false
+	for k in 0 ..< int(path.n) {if path.e[k].kind == .Callout {has_callout = true}}
+	if !has_callout {return}
+	pad := sx(MD_CALLOUT_PAD)
+	if e.cls.ctitle && e.h > 0 {md_cont_shift(e, pad)}
+	// Which callouts close after this block: step the next line.
+	nl := ""
+	if e.next <= doc.pt.length {
+		l, _, _ := md_line_at(doc, e.next, buf[:])
+		nl = l
+		if len(nl) > 0 && nl[len(nl) - 1] == '\r' {nl = nl[:len(nl) - 1]}
+	}
+	np, _, _ := md_ctx_step(c, nl, e.out_fence.n > 0)
+	if e.next > doc.pt.length {np = {}}
+	closes := 0
+	for k in 0 ..< int(path.n) {
+		if path.e[k].kind != .Callout {continue}
+		if k >= int(np.n) || np.e[k].first || np.e[k].kind != .Callout {closes += 1}
+	}
+	e.ccloses = u8(closes)
+	// Each callout that closes here ends with its last child's bottom margin (or,
+	// for an outer one, the inner callout's) and then its bottom padding: Obsidian's
+	// p has margin 16 inside the box, and padding stops it collapsing outward. A
+	// title with no body has no child, so the innermost close is padding alone; an
+	// empty `>` line already sat one gap below the text, so it owes no margin.
+	if closes > 0 {
+		margins := closes
+		if e.cls.ctitle || e.cls.kind == .Blank {margins -= 1}
+		extra := pad * f32(closes) + m.para_below * f32(margins)
+		if e.cls.kind == .Blank {e.h = extra} else {e.h += extra}
+		e.ctail = extra
+	}
+	e.multiline = true
+}
+
+// --- decorations ----------------------------------------------------------------
+
+// Does the block whose in-context is `prev` share container k with `path`? Then
+// the decoration of container k bridges the gap above this block.
+@(private = "file")
+md_cont_shares :: proc(prev, path: Md_Path, k: int) -> bool {
+	if int(prev.n) <= k || path.e[k].first {return false}
+	for i in 0 ..= k {
+		a, b := prev.e[i], path.e[i]
+		if a.kind != b.kind || a.col != b.col || a.mark != b.mark {return false}
+	}
+	return true
+}
+
+// The quote bars, callout boxes and list indent guides of one placed block, drawn
+// UNDER its text over [y - gap, y + h] when the block above shares the container,
+// else [y, y + h] -- so a container's decoration is continuous from its first
+// block to its last, with no seam at a block boundary. `h` is the ADMITTED height.
+md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout, cx, x1, y, gap, h: f32) {
+	if qp == nil || lay == nil {return}
+	path := lay.cls.path
+	if path.n == 0 {return}
+	xs, _, _ := md_cont_layout(m, path)
+	prev := lay.in_ctx.path
+	rin := f32(0)
+	for k in 0 ..< int(path.n) {
+		e := path.e[k]
+		bridge := md_cont_shares(prev, path, k)
+		top := y - gap if bridge else y
+		bot := y + h
+		x := cx + xs[k]
+		switch e.kind {
+		case .Quote:
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {max(m.quote_bar_w, 2), bot - top}, color = g_theme[.Accent]}})
+		case .Callout:
+			kind := Md_Callout(e.mark)
+			r := sx(4)
+			rad := [4]f32{0, 0, 0, 0}
+			if !bridge {rad[0], rad[1] = r, r}
+			// The block that closes this callout carries its bottom corners.
+			if lay.ccloses > 0 && md_cont_closes_at(path, k, int(lay.ccloses)) {rad[2], rad[3] = r, r}
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {(x1 - rin) - x, bot - top}, color = md_callout_color(kind, 0.1), radius = rad}})
+			rin += sx(12)
+			if lay.cls.ctitle && k == int(path.n) - 1 && !bridge && h > 0 {
+				// The icon: an 18px box at the title's left, baseline-aligned with it.
+				if len(lay.sh.line_boxes) > 0 {
+					lb := lay.sh.line_boxes[0]
+					plat.text_draw(gfx, text, MD_CALLOUT_ICON[kind], x + sx(24), y + lb.y, m.body, md_callout_color(kind), .Body)
+				}
+			}
+		case .Bullet, .Task, .Ordered:
+			// An indent guide for every ANCESTOR item this block sits under (not for
+			// the innermost item on its own opener line, and not for an item whose
+			// own text this block is).
+			if k == int(path.n) - 1 {continue}
+			if !md_cont_is_item(path.e[k + 1].kind) {continue} // only a NESTED LIST has a guide
+			// At the ancestor's bullet: its content x less Obsidian's 0.8em hang, plus
+			// half a bullet dot.
+			gx := cx + md_cont_item_x(m, path, k) - m.list_hang + sx(3)
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {gx, top}, size = {max(hairline(), 1), bot - top}, color = g_theme[.Md_Rule]}})
+		case .None:
+		}
+	}
+}
+
+// The content x of item k (relative to the column): the left edge of whatever
+// follows it on the path, or its own content inset.
+@(private = "file")
+md_cont_item_x :: proc(m: ^Md_Metrics, path: Md_Path, k: int) -> f32 {
+	sub := path
+	sub.n = u8(k + 1)
+	_, c, _ := md_cont_layout(m, sub)
+	return c
+}
+
+// Is callout k among the `n` innermost callouts of `path` (the ones that close)?
+@(private = "file")
+md_cont_closes_at :: proc(path: Md_Path, k, n: int) -> bool {
+	seen := 0
+	for i := int(path.n) - 1; i >= 0; i -= 1 {
+		if path.e[i].kind != .Callout {continue}
+		if seen >= n {return false}
+		if i == k {return true}
+		seen += 1
+	}
+	return false
+}
+
+// --- the parity dump's tree ----------------------------------------------------------
+
+@(private = "file")
+Md_Dump_Frame :: struct {
+	tag:    string,
+	node:   int,
+	entry:  Md_Container,
+	role:   u8, // 0 list, 1 li, 2 blockquote, 3 callout, 4 callout-content, 5 pre, 6 code, 7 leaf, 8 title, 9 table
+	serial: int, // list frames: which list (for looseness)
+}
+
+// A block captured without a path (mdparitytest's synthetic blocks) gets the
+// path its kind and level imply -- the pre-batch-2 reading.
+@(private = "file")
+md_cont_dump_path :: proc(b: Md_Dump_Block) -> (p: Md_Path) {
+	if b.path.n > 0 {return b.path}
+	#partial switch b.kind {
+	case .List:
+		for k in 0 ..= b.level {
+			if k >= MD_MAX_NEST {break}
+			e := Md_Container {
+				kind = .Bullet,
+				col  = u16(2 * k + 2),
+				mark = '-',
+			}
+			if k == b.level {
+				e.first = true
+				if b.bullet != "•" && len(b.bullet) > 0 {e.kind, e.mark = .Ordered, b.bullet[len(b.bullet) - 1]}
+			}
+			p.e[p.n] = e
+			p.n += 1
+		}
+	case .Quote:
+		for k in 0 ..< min(b.level, MD_MAX_NEST) {
+			p.e[p.n] = {kind = .Quote, col = u16(2 * k + 2)}
+			p.n += 1
+		}
+	}
+	return
+}
+
+// Lists are the same list when their marker family is: a bullet list changes with
+// its bullet character, an ordered list with its delimiter (CommonMark 5.3).
+@(private = "file")
+md_cont_same_list :: proc(a, b: Md_Container) -> bool {
+	ao, bo := a.kind == .Ordered, b.kind == .Ordered
+	return ao == bo && a.mark == b.mark
+}
+
+// The flat captured blocks grouped into Obsidian's containers by their PATH.
+md_cont_dump_nodes :: proc(d: ^Md_Dump, allocator := context.temp_allocator) -> []Md_Dump_Node {
+	loose := make([dynamic]bool, 0, 8, context.temp_allocator)
+	// Twice: the first pass only learns which lists are LOOSE (a blank line between
+	// two of their items' direct children), which the second needs before it emits
+	// a list's first item. Looseness has no geometry in Obsidian's reading view
+	// (a loose item's `p` has no margins there), only the `li > p` structure, so it
+	// is a property the dump states and the draw does not need.
+	_ = md_cont_dump_build(d, &loose, false, context.temp_allocator)
+	return md_cont_dump_build(d, &loose, true, allocator)
+}
+
+@(private = "file")
+md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allocator := context.temp_allocator) -> []Md_Dump_Node {
+	nodes := make([dynamic]Md_Dump_Node, 0, 64, allocator)
+	stack := make([dynamic]Md_Dump_Frame, 0, 16, context.temp_allocator)
+	serials := 0
+	push :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Md_Dump_Frame, tag, cls: string, role: u8, entry: Md_Container = {}, serial := 0) -> int {
+		parent := stack[len(stack) - 1].node if len(stack) > 0 else -1
+		append(nodes, Md_Dump_Node{d = len(stack), parent = parent, tag = tag, cls = cls})
+		append(stack, Md_Dump_Frame{tag = tag, node = len(nodes) - 1, entry = entry, role = role, serial = serial})
+		return len(nodes) - 1
+	}
+	leaf :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Md_Dump_Frame, n: Md_Dump_Node) -> int {
+		v := n
+		v.d = len(stack)
+		v.parent = stack[len(stack) - 1].node if len(stack) > 0 else -1
+		append(nodes, v)
+		return len(nodes) - 1
+	}
+	pop_to :: proc(stack: ^[dynamic]Md_Dump_Frame, keep: int) {if len(stack) > keep {resize(stack, keep)}}
+	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Md_Dump_Frame, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil) {
+		for r in runs {
+			boxes := r.boxes if keep == nil else keep(r, data)
+			if keep != nil && len(boxes) == 0 {continue}
+			depth := len(stack)
+			for st in MD_DUMP_INLINE_ORDER {
+				if st not_in r.style {continue}
+				push(nodes, stack, MD_DUMP_INLINE_TAG[st], MD_DUMP_INLINE_CLS[st], 7)
+			}
+			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color})
+			resize(stack, depth)
+		}
+	}
+	block_css :: proc(n: ^Md_Dump_Node, b: Md_Dump_Block) {
+		n.css, n.px, n.lead, n.set, n.family, n.color = true, b.px, b.lead, b.set, b.family, b.color
+		n.x, n.y, n.w, n.h = b.x, b.y, b.w, b.h - b.ctail // the leaf, not the box's tail
+	}
+	same :: proc(f: Md_Dump_Frame, e: Md_Container, role: u8) -> bool {
+		return f.role == role && f.entry.kind == e.kind && f.entry.col == e.col && f.entry.mark == e.mark
+	}
+
+	pending_blank := false
+	for b in d.blocks {
+		if b.kind == .Blank {
+			pending_blank = true
+			continue
+		}
+		path := md_cont_dump_path(b)
+		xs, content, _ := md_cont_layout(&d.m, path)
+		// --- the containers -----------------------------------------------------
+		fi := 0
+		outer_rpad := f32(0)
+		reused_lists: [MD_MAX_NEST]int // path index -> list serial reused, or -1
+		for k in 0 ..< MD_MAX_NEST {reused_lists[k] = -1}
+		for k in 0 ..< int(path.n) {
+			e := path.e[k]
+			switch e.kind {
+			case .Quote:
+				if !e.first && fi < len(stack) && same(stack[fi], e, 2) {
+					fi += 1
+					continue
+				}
+				pop_to(&stack, fi)
+				push(&nodes, &stack, "blockquote", "", 2, e)
+				fi += 1
+			case .Callout:
+				if !e.first && fi + 1 < len(stack) && same(stack[fi], e, 3) && stack[fi + 1].role == 4 {
+					fi += 2
+					outer_rpad += sx(12)
+					continue
+				}
+				pop_to(&stack, fi)
+				cn := push(&nodes, &stack, "div", "callout", 3, e)
+				nodes[cn].x, nodes[cn].y = d.cx + xs[k], b.y
+				nodes[cn].w = d.column - xs[k] - outer_rpad
+				if b.ctitle && k == int(path.n) - 1 {
+					t := push(&nodes, &stack, "div", "callout-title", 8)
+					block_css(&nodes[t], b)
+					// The title's weight is its div's (600), not a <strong>.
+					truns := make([]Md_Dump_Run, len(b.runs), context.temp_allocator)
+					for r, i in b.runs {
+						truns[i] = r
+						truns[i].style -= {.Bold}
+					}
+					runs_into(&nodes, &stack, truns)
+					pop_to(&stack, fi + 1)
+				}
+				push(&nodes, &stack, "div", "callout-content", 4, e)
+				fi += 2
+				outer_rpad += sx(12)
+			case .Bullet, .Task, .Ordered:
+				// Same list: same marker family at the same place on the path. NOT the same
+			// content column -- `9.` and `10.` are one list.
+			lf := fi < len(stack) && stack[fi].role == 0 && md_cont_same_list(stack[fi].entry, e)
+				if lf && !e.first && fi + 1 < len(stack) && stack[fi + 1].role == 1 {
+					reused_lists[k] = stack[fi].serial
+					fi += 2
+					continue
+				}
+				if lf {
+					reused_lists[k] = stack[fi].serial
+					pop_to(&stack, fi + 1)
+				} else {
+					pop_to(&stack, fi)
+					serial := serials
+					serials += 1
+					for serial >= len(loose) {append(loose, false)}
+					push(&nodes, &stack, "ol" if e.kind == .Ordered else "ul", "", 0, e, serial)
+				}
+				push(&nodes, &stack, "li", "", 1, e, stack[fi].serial)
+				fi += 2
+			case .None:
+			}
+		}
+		// A fence's body and close stay inside the pre its open pushed.
+		keep := fi
+		if (b.kind == .Fence_Body || b.kind == .Fence_Close) && fi < len(stack) && stack[fi].role == 5 {keep = fi + 2}
+		if b.kind == .Table && fi < len(stack) && stack[fi].role == 9 {keep = fi + 1}
+		pop_to(&stack, keep)
+		// LOOSENESS: a blank line, then a direct child of an item of a list that
+		// continues past it.
+		if pending_blank && !final {
+			for k in 0 ..< int(path.n) {
+				if reused_lists[k] >= 0 && int(path.n) == k + 1 && reused_lists[k] < len(loose) {loose[reused_lists[k]] = true}
+			}
+		}
+		pending_blank = false
+		// Every open callout grows to cover this block.
+		for f in stack {
+			if f.role != 3 {continue}
+			n := &nodes[f.node]
+			n.h = max(n.h, b.y + b.h - n.y)
+		}
+		if b.ctitle {continue} // the title went into its callout above
+		in_loose := false
+		if len(stack) > 0 && stack[len(stack) - 1].role == 1 {
+			s := stack[len(stack) - 1].serial
+			in_loose = s < len(loose) && loose[s]
+		}
+		// --- the leaf -------------------------------------------------------------
+		switch b.kind {
+		case .Blank:
+		case .Fence_Open:
+			pre := push(&nodes, &stack, "pre", "", 5)
+			nodes[pre].x, nodes[pre].y, nodes[pre].w, nodes[pre].h = d.cx + content, b.y, d.column - content - outer_rpad, b.h
+			push(&nodes, &stack, "code", "", 6)
+		case .Fence_Body, .Fence_Close:
+			if len(stack) == 0 || stack[len(stack) - 1].role != 6 {
+				pre := push(&nodes, &stack, "pre", "", 5)
+				nodes[pre].x, nodes[pre].y, nodes[pre].w = d.cx + content, b.y, d.column - content - outer_rpad
+				push(&nodes, &stack, "code", "", 6)
+			}
+			pre := stack[len(stack) - 2].node
+			nodes[pre].h = b.y + b.h - nodes[pre].y
+			if b.kind == .Fence_Body {runs_into(&nodes, &stack, b.runs)}
+			if b.kind == .Fence_Close {pop_to(&stack, len(stack) - 2)}
+		case .Table:
+			if len(stack) == 0 || stack[len(stack) - 1].role != 9 {
+				push(&nodes, &stack, "table", "", 9)
+			}
+			if b.is_sep {continue}
+			tdepth := len(stack)
+			tr := push(&nodes, &stack, "tr", "", 10)
+			nodes[tr].x, nodes[tr].y, nodes[tr].h = b.x, b.y, b.h
+			nodes[tr].w = md_table_extent(b.tcols)
+			Cell :: struct {
+				lo, hi: f32,
+			}
+			for c in b.tcols {
+				cell := push(&nodes, &stack, "th" if b.tbl_first else "td", "", 10)
+				block_css(&nodes[cell], b)
+				nodes[cell].x, nodes[cell].w = b.x + c.x, c.w
+				span := Cell{b.x + c.x, b.x + c.x + c.w}
+				in_cell :: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box {
+					s := (^Cell)(data)
+					out := make([dynamic]Md_Dump_Box, 0, 1, context.temp_allocator)
+					for bx in r.boxes {if bx.x >= s.lo - 0.5 && bx.x < s.hi {append(&out, bx)}}
+					return out[:]
+				}
+				runs_into(&nodes, &stack, b.runs, in_cell, &span)
+				pop_to(&stack, tdepth + 1)
+			}
+			pop_to(&stack, tdepth)
+		case .Rule:
+			n := Md_Dump_Node{tag = "hr"}
+			block_css(&n, b)
+			n.x, n.w = d.cx + content, d.column - content - outer_rpad
+			leaf(&nodes, &stack, n)
+		case .Front_Matter:
+			n := Md_Dump_Node{tag = "div", cls = "metadata-container"}
+			block_css(&n, b)
+			leaf(&nodes, &stack, n)
+		case .Heading, .Para, .Quote:
+			tag := "p"
+			if b.kind == .Heading {tag = fmt.aprintf("h%d", clamp(b.level, 1, 6), allocator = context.temp_allocator)}
+			n := Md_Dump_Node{tag = tag}
+			block_css(&n, b)
+			idx := leaf(&nodes, &stack, n)
+			append(&stack, Md_Dump_Frame{tag = tag, node = idx, role = 7})
+			runs_into(&nodes, &stack, b.runs)
+			pop_to(&stack, len(stack) - 1)
+		case .List:
+			li := stack[len(stack) - 1].node if len(stack) > 0 && stack[len(stack) - 1].role == 1 else -1
+			if li < 0 {
+				li = push(&nodes, &stack, "li", "", 1)
+			}
+			cls := ""
+			if b.task {cls = "is-checked task-list-item" if b.done else "task-list-item"}
+			nodes[li].cls = cls
+			block_css(&nodes[li], b)
+			// A loose item's bullet is not dumped: its li then holds only the p, as
+			// Obsidian's does, and the li is not a leaf of its own (a task keeps its
+			// checkbox, which Obsidian's li holds too).
+			if b.marker[2] > 0 && (!in_loose || b.task) {
+				mk := Md_Dump_Node{tag = "input" if b.task else "span", cls = "task-list-item-checkbox" if b.task else "list-bullet"}
+				mk.x, mk.y, mk.w, mk.h = b.marker[0], b.marker[1], b.marker[2], b.marker[3]
+				leaf(&nodes, &stack, mk)
+			}
+			if in_loose {
+				n := Md_Dump_Node{tag = "p"}
+				block_css(&n, b)
+				idx := leaf(&nodes, &stack, n)
+				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
+				runs_into(&nodes, &stack, b.runs)
+				pop_to(&stack, len(stack) - 1)
+			} else {
+				runs_into(&nodes, &stack, b.runs)
+			}
+		}
+	}
+	// Containers that were given no rect of their own take the union of their
+	// children's; walked backwards so a child is final before its parent reads it.
+	has := make([]bool, len(nodes), context.temp_allocator)
+	for n, i in nodes {has[i] = n.w > 0 || n.h > 0 || n.tag == "#text"}
+	for i := len(nodes) - 1; i >= 0; i -= 1 {
+		n := nodes[i]
+		r := [4]f32{n.x, n.y, n.x + n.w, n.y + n.h}
+		if n.tag == "#text" {
+			if len(n.lines) == 0 {continue}
+			r = {1e9, 1e9, -1e9, -1e9}
+			for l in n.lines {r = {min(r[0], l.x), min(r[1], l.y), max(r[2], l.x + l.w), max(r[3], l.y + l.h)}}
+		} else if !has[i] {continue}
+		p := n.parent
+		if p < 0 {continue}
+		pt := nodes[p].tag
+		grows := pt == "li" || pt == "ul" || pt == "ol" || pt == "blockquote" || pt == "table" || (pt == "div" && nodes[p].cls == "callout-content")
+		if has[p] && !grows {continue}
+		q := &nodes[p]
+		if q.w <= 0 && q.h <= 0 {
+			q.x, q.y, q.w, q.h = r[0], r[1], r[2] - r[0], r[3] - r[1]
+		} else {
+			x0, y0 := min(q.x, r[0]), min(q.y, r[1])
+			x1, y1 := max(q.x + q.w, r[2]), max(q.y + q.h, r[3])
+			q.x, q.y, q.w, q.h = x0, y0, x1 - x0, y1 - y0
+		}
+		has[p] = true
+	}
+	return nodes[:]
+}
+
+// The inline element each run style is dumped as, outermost first.
+MD_DUMP_INLINE_ORDER := [?]Md_Style{.Link, .Bold, .Italic, .Strike, .Code}
+MD_DUMP_INLINE_TAG := [Md_Style]string {
+	.Link   = "a",
+	.Bold   = "strong",
+	.Italic = "em",
+	.Strike = "del",
+	.Code   = "code",
+}
+MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
+	.Link = "external-link",
+}
+
+// The fence state after a line, where the line's container markers end at `off`:
+// an open fence closes only on a run of its own character at least as long
+// (md_fence_closes); a closed one opens on any fence run.
+md_cont_fence_next :: proc(f: Md_Fence, line: string, off: int) -> Md_Fence {
+	rest := line[off:] if off <= len(line) else ""
+	if f.n > 0 {
+		if md_fence_closes(line, f) || md_fence_closes(rest, f) {return {}}
+		return f
+	}
+	if o := md_fence_of(rest); o.n > 0 {return o}
+	return md_fence_of(line)
+}
