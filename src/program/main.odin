@@ -1704,6 +1704,9 @@ frame_command :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, window: ^p
 // `doc = frame_menu_command(`.
 @(require_results)
 frame_menu_command :: proc(it: Menu_Item, app: ^App, window: ^plat.Window, text: ^plat.Text, rows: int) -> ^Document {
+	// Recorded like frame_command's: the driver's `dispatched` is every command the
+	// frame ran, and a menu pick used to reach it through frame_command.
+	when NEWTPAD_TESTS {if g_driver.on && it.cmd != .None {drive_note_command(&g_driver, app, it.cmd)}}
 	menu_run_pick(app, it, {}, window, text, rows)
 	return app_active(app)
 }
