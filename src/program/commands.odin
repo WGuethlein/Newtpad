@@ -639,6 +639,10 @@ report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Win
 // stops being true, have doc_save_err report the loss instead.
 @(private = "file")
 save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -> bool {
+	// An open grid cell is committed BEFORE anything reads the buffer: what is
+	// written is what the user sees (table_edit_settle). Here rather than in the
+	// .Save arm so Save As and the close prompt's Save get it too.
+	table_edit_settle(doc)
 	if doc.enc == .CP1252 {
 		body := base.pt_collect(&doc.pt, context.temp_allocator)
 		if lost := base.encode_lossy_count(body, doc.enc); lost > 0 {
@@ -767,6 +771,9 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 			return
 		}
 	}
+	// The reopen discards the buffer, and the confirm below is keyed on `modified`:
+	// an open cell's text has to be IN the buffer for the user to be asked about it.
+	table_edit_settle(doc)
 	if doc.modified {
 		if !plat.confirm_reopen(w.hwnd if w != nil else nil, doc_display_name(doc), enc_name(enc)) {
 			return
@@ -779,6 +786,16 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 	app_note(app, fmt.tprintf("[REOPENED AS %s]", enc_name(enc)))
 }
 
+// Does closing `d` need the save prompt? An open grid cell is committed FIRST: its
+// typed text is unsaved work, and on a clean tab it was the ONLY unsaved work -- so
+// the tab closed without a prompt and the text went with it (table_edit_settle).
+// Its own procedure so csvedittest can reach the decision: request_close_tab's
+// next step is a real MessageBox, which no headless mode can answer.
+close_needs_prompt :: proc(d: ^Document) -> bool {
+	table_edit_settle(d)
+	return d.modified
+}
+
 // Close a tab, prompting to save first if it has unsaved changes. Save-dialog
 // cancel or a failed save aborts the close (keeps the tab).
 request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
@@ -786,7 +803,7 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 		return
 	}
 	d := app.docs[slot]
-	if d.modified {
+	if close_needs_prompt(d) {
 		// `w.hwnd if w != nil` -- the pattern its neighbours in this file already
 		// use (the lossy-encoding confirm, the reopen confirm). This one dereferenced
 		// `w` directly, which every production caller satisfies and no test mode
@@ -1010,8 +1027,16 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 			// by a click elsewhere.
 			next_row, next_col := doc.table_edit_row, doc.table_edit_col + 1
 			table_edit_commit(doc, resort = false)
-			if ok, r, col, fs, fe, val := table_cell_at_index(doc, next_row, next_col, trows); ok {
+			// The same refusal, and the same NOTICE, as a click on that cell: Tab is
+			// the keyboard's only way into a cell (Enter commits, Left/Right/Home/End
+			// move inside the field, Up/Down are not cell navigation), and a Tab that
+			// silently closed the edit on a refusing cell read as the grid eating the
+			// key where a click would have said why.
+			why: Table_Cell_Refusal
+			if ok, r, col, fs, fe, val := table_cell_at_index(doc, next_row, next_col, trows, &why); ok {
 				table_edit_start(doc, r, col, fs, fe, val)
+			} else if why != .None {
+				app_note(app, table_cell_refusal_note(why))
 			}
 			return {consumed = true}
 		case:
@@ -1386,7 +1411,7 @@ leave_table_view :: proc(doc: ^Document) {
 	// invariant Table_Sort's block comment exists to hold), so the text view opens
 	// on whatever row was at the top of the sorted screen. Cleared AFTER the commit
 	// above, which needs the permutation to resolve its own row.
-	table_sort_clear(doc);table_filter_clear(doc)
+	table_view_reset(doc)
 }
 
 // Was this command invoked BY NAME -- a palette row, a menu row, a status-bar
@@ -1571,10 +1596,15 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		doc_start(doc, ev.shift)
 	case .Doc_End:
 		doc_end(doc, ev.shift)
-	case .Undo:
-		if table_undo_allowed(doc, cmd) {table_undo(doc, false)} else {doc_undo(doc)}
-	case .Redo:
-		if table_undo_allowed(doc, cmd) {table_undo(doc, true)} else {doc_redo(doc)}
+	case .Undo, .Redo:
+		if !table_undo_allowed(doc, cmd) {
+			if cmd == .Undo {doc_undo(doc)} else {doc_redo(doc)}
+		} else if !table_undo(doc, cmd == .Redo) {
+			// The restore happened; re-applying the sort or filter to it was refused
+			// (the restored file is past TABLE_SORT_MAX rows). Say so, rather than
+			// show the file's own order as though it were the view the user had.
+			app_note(app, "[UNDONE - the sort or filter could not be re-applied, the file is too large]")
+		}
 	case .Select_All:
 		// The preview owns Ctrl+A whenever it is the pane being read. Only one
 		// selection is ever live (doc.md_sel_on), so this is a check rather than a
@@ -1828,6 +1858,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// a mystery. JavaScript is deliberately not among them -- see
 		// requested-features.md; it needs a parser, not a token re-emitter.
 		if doc == nil {break}
+		// A whole-buffer rewrite: an open grid cell commits first, or its captured
+		// span would name bytes the formatter moved and table_edit_line_intact would
+		// then drop the typed text on the next commit (table_edit_settle).
+		table_edit_settle(doc)
 		// A CEILING, and it is the price of editing rather than viewing -- measured,
 		// see FORMAT_MAX. Refusing loudly is the house style: the sort refuses past
 		// 100,000 rows and says so, and a formatter that instead froze for a minute
@@ -2005,7 +2039,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				// having said it survived. It also left table_sort_shift running an
 				// O(rows) pass per keystroke in the plain text editor for any
 				// document that had been in the grid once.
-				table_sort_clear(doc);table_filter_clear(doc)
+				table_view_reset(doc)
 			}
 			// Learn the family default so the next tabular file opens the same way.
 			// Gated on remember_views: with it off the Settings value is a pin, not a
@@ -2229,6 +2263,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// still in the session backup at this point, which is what makes the
 		// choice recoverable rather than terminal.
 		if doc.path == "" {break}
+		// A user-asked reload: the confirm is keyed on `modified`, so an open grid
+		// cell's text goes into the buffer first or it would be discarded unasked.
+		table_edit_settle(doc)
 		if doc.modified {
 			if plat.confirm_discard(w.hwnd, doc_display_name(doc)) != .Discard {break}
 		}

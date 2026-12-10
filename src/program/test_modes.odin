@@ -6888,11 +6888,450 @@ when NEWTPAD_TESTS {
 		table_filter_open(d, 0)
 		li_chk(bad, ce_drawn(d) == "c,3|b,2|a,1", fmt.tprintf("precondition: sorted and filtered, c on top (%q)", ce_drawn(d)))
 		ce_edit(bad, d, 1, 1, "2", "2222", "2222", "edit b, which sits before c in the file")
+		// Hide `a`, so the re-derived filter has a selection to carry, not just a column.
+		for v, i in d.table_filter.values {if v == "a" {d.table_filter.on[i] = false}}
+		table_filter_apply(d)
+		table_sort_scroll_top(d)
+		li_chk(bad, ce_drawn(d) == "b,2222|c,3", fmt.tprintf("precondition: a hidden, b sorted to the top (%q)", ce_drawn(d)))
+		passes0 := table_filter_passes
 		command_dispatch(.Undo, {}, &a, nil, t, 10)
 		li_chk(bad, ce_body(d) == src, fmt.tprintf("undo restores the file (%q)", ce_body(d)))
-		li_chk(bad, !table_sorted(d) && !table_filtered(d), "...drops the sort and the filter, whose offsets named the old bytes")
+		// Re-derived over the restored bytes, not dropped: same keys, same unticked VALUE.
+		li_chk(bad, table_sorted(d) && table_filtered(d) && d.table_sort.nkeys == 1 && d.table_sort.keys[0].col == 1 && d.table_sort.keys[0].desc,
+			fmt.tprintf("...and KEEPS the sort (v descending) and the filter (sorted %v, filtered %v)", table_sorted(d), table_filtered(d)))
+		hidden_a := false
+		for v, i in d.table_filter.values {if v == "a" {hidden_a = !d.table_filter.on[i]}}
+		li_chk(bad, hidden_a, "...with `a` still unticked")
+		li_chk(bad, table_filter_passes - passes0 == 1, fmt.tprintf("...for exactly one filter pass, the re-derivation (%d)", table_filter_passes - passes0))
+		table_sort_scroll_top(d)
 		got := ce_drawn(d)
-		li_chk(bad, strings.has_prefix(got, "c,3") && !strings.contains(got, "<frag"), fmt.tprintf("...and the grid's top row is c, whole (%q)", got))
+		li_chk(bad, got == "c,3|b,2", fmt.tprintf("...and the grid draws the restored rows in that view: c, b, no a, no fragment (%q)", got))
+		ce_edit(bad, d, 1, 1, "2", "20", "20", "and an edit after the undo lands on the drawn row")
+		// Redo of an undo that never happened is a no-op: nothing dropped, nothing rebuilt.
+		command_dispatch(.Undo, {}, &a, nil, t, 10)
+		command_dispatch(.Redo, {}, &a, nil, t, 10)
+		li_chk(bad, table_sorted(d) && table_filtered(d), "redo keeps them too")
+	}
+
+	// THE KEY PATH for the Undo predicate's `!table_editing` (review item 5). Ctrl+Z
+	// with a cell open goes key_route -> command_dispatch exactly as the frame loop
+	// sends it, and must leave both the buffer and the open edit alone. table_undo
+	// has no guard of its own any more, so this is what fails when the predicate's
+	// term is deleted -- before, only the menu-row assertion above could see it.
+	@(private = "file")
+	ce_case_undo_key_path :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- Ctrl+Z through the key path with a cell open --")
+		src := "k,v\na,1\nb,2\n"
+		d, ok := ce_open("ce_undokey.csv", src, t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		a: App
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		app_activate(&a, app_add(&a, d))
+		defer app_destroy(&a)
+		ce_edit(bad, d, 0, 1, "1", "11", "11", "an edit, so there is something to undo")
+		edited := ce_body(d)
+		eok, rr, cc, fs, fe, val := table_cell_at_index(d, 1, 1, 16)
+		li_chk(bad, eok, "precondition: a cell opens")
+		table_edit_start(d, rr, cc, fs, fe, val)
+		r := key_route(&a, d, plat.Key_Event{key = .Z, ctrl = true}, 16)
+		li_chk(bad, !r.consumed && r.cmd == .Undo, fmt.tprintf("Ctrl+Z reaches dispatch as Undo (consumed %v, cmd %v)", r.consumed, r.cmd))
+		if !r.consumed {command_dispatch(r.cmd, plat.Key_Event{key = .Z, ctrl = true}, &a, nil, t, 10)}
+		li_chk(bad, ce_body(d) == edited && d.table_editing, fmt.tprintf("...and with a cell open it changes neither the buffer nor the edit (%q, editing %v)", ce_body(d), d.table_editing))
+		table_edit_cancel(d)
+	}
+
+	// --- multi-line records (review blocker) ---------------------------------
+	//
+	// A row that BEGINS inside a quote opened on an earlier line is the tail of one
+	// record, and the grid refuses to edit it. These check the refusal, the bytes,
+	// the notice, and that the cached carry is pulled back by every kind of write.
+
+	@(private = "file")
+	ce_refuses :: proc(bad: ^int, d: ^Document, r, col: int, want: Table_Cell_Refusal, tag: string, rows := 16) {
+		before := ce_body(d)
+		mod0, rev0 := d.modified, d.revision
+		why: Table_Cell_Refusal
+		ok, _, _, _, _, val := table_cell_at_index(d, r, col, rows, &why)
+		li_chk(bad, !ok && why == want, fmt.tprintf("%s: row %d col %d refuses as %v (ok %v, why %v, val %q)", tag, r, col, want, ok, why, val))
+		li_chk(bad, ce_body(d) == before && d.modified == mod0 && d.revision == rev0 && !d.table_editing, fmt.tprintf("%s: ...and nothing was opened or written", tag))
+	}
+
+	// Open (r, col), type `val` into the edit, and leave it OPEN.
+	@(private = "file")
+	ce_type :: proc(d: ^Document, r, col: int, val: string, rows := 16) -> bool {
+		ok, rr, cc, fs, fe, v := table_cell_at_index(d, r, col, rows)
+		if !ok {return false}
+		table_edit_start(d, rr, cc, fs, fe, v)
+		clear(&d.table_edit_buf)
+		append(&d.table_edit_buf, ..transmute([]u8)val)
+		d.table_edit_caret = len(d.table_edit_buf)
+		return true
+	}
+
+	// The reviewer's two repros, verbatim, and the notice on both paths in.
+	@(private = "file")
+	ce_case_continuation_repros :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- multi-line record: continuation rows refuse (review repros A and B) --")
+		{
+			src := "h0,h1,h2\na,\"line1\nline2\",c\n"
+			d, ok := ce_open("ce_contA.csv", src, t)
+			li_chk(bad, ok, "repro A opens")
+			if !ok {return}
+			a: App
+			a.settings = settings_default()
+			menu_init(&a.menu)
+			app_activate(&a, app_add(&a, d))
+			defer app_destroy(&a)
+			// Visible row 1 is `line2",c`: the second line of record `a,"line1\nline2",c`.
+			ce_refuses(bad, d, 1, 0, .Continuation, "A: `line2\"` (the cell the reviewer edited)")
+			ce_refuses(bad, d, 1, 1, .Continuation, "A: and the `c` beside it")
+			li_chk(bad, strings.contains(table_cell_refusal_note(.Continuation), "CONTINUES A MULTI-LINE RECORD"), fmt.tprintf("A: the click path's notice says why (%q)", table_cell_refusal_note(.Continuation)))
+			// The reviewer's keystrokes: with no edit open they reach no cell at all.
+			key_route(&a, d, plat.Key_Event{key = .Backspace}, 16)
+			li_chk(bad, ce_body(d) == src && !d.modified, fmt.tprintf("A: the file is byte-identical (%q)", ce_body(d)))
+			// The FIRST line's open field refuses as before, and the closed field beside
+			// it still opens -- the record's first line is a real row up to the quote.
+			ce_refuses(bad, d, 0, 1, .Open_Field, "A: the record's first line, its open field")
+			ce_untouched(bad, d, 0, 0, "a", "A: the closed field before the quote")
+			// Tab from `a` onto the open field: the same refusal AND the same notice a
+			// click gets. It used to close the edit and say nothing.
+			li_chk(bad, ce_type(d, 0, 0, "a"), "A: precondition: `a` opens")
+			delete(a.notice);a.notice = ""
+			r := key_route(&a, d, plat.Key_Event{key = .Tab}, 16)
+			li_chk(bad, r.consumed && !d.table_editing, "A: Tab onto the open field consumes the key and opens nothing")
+			li_chk(bad, a.notice == table_cell_refusal_note(.Open_Field), fmt.tprintf("A: ...and shows the click's notice (%q)", a.notice))
+			li_chk(bad, ce_body(d) == src, "A: ...and writes nothing")
+		}
+		{
+			src := "h0,h1\na,\"l1\nmid\nl3\"\nz,w\n"
+			d, ok := ce_open("ce_contB.csv", src, t)
+			li_chk(bad, ok, "repro B opens")
+			if !ok {return}
+			defer ce_close(d)
+			// A record spanning THREE physical lines: rows 1 and 2 both continue it.
+			ce_refuses(bad, d, 0, 1, .Open_Field, "B: the first line's open field")
+			ce_refuses(bad, d, 1, 0, .Continuation, "B: `mid` (the reviewer edited it to `mid,more`)")
+			ce_refuses(bad, d, 2, 0, .Continuation, "B: `l3\"`, the third line")
+			li_chk(bad, ce_body(d) == src && !d.modified, "B: the file is byte-identical")
+			// The row after the record is an ordinary row, and edits land exactly.
+			ce_edit(bad, d, 3, 1, "w", "W2", "W2", "B: the row after the record")
+		}
+	}
+
+	// A quoted field with an embedded newline, then normal rows: every normal row is
+	// editable and its edit lands on its own bytes -- including one whose fields have
+	// quotes of their own.
+	@(private = "file")
+	ce_case_rows_after_record :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- the rows after a multi-line record edit normally --")
+		src := "h0,h1,h2\np,\"x\ny\",q\nr,s,t\n\"u\",v,\"w\"\n"
+		d, ok := ce_open("ce_after.csv", src, t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		defer ce_close(d)
+		ce_refuses(bad, d, 1, 0, .Continuation, "`y\",q`")
+		ce_untouched(bad, d, 2, 1, "s", "row r,s,t")
+		ce_edit(bad, d, 2, 1, "s", "S", "S", "row r,s,t col 1")
+		ce_edit(bad, d, 3, 2, `"w"`, "W", `"W"`, "the quoted row after it, col 2")
+		li_chk(bad, ce_body(d) == "h0,h1,h2\np,\"x\ny\",q\nr,S,t\n\"u\",v,\"W\"\n", fmt.tprintf("...whole file (%q)", ce_body(d)))
+		// ...and the record's own rows still refuse after those edits moved bytes past them.
+		ce_refuses(bad, d, 1, 0, .Continuation, "`y\",q` again")
+	}
+
+	// THE CACHE IS PULLED BACK BY EVERY WRITE. Each step leaves the carry cached at
+	// a row, then writes BEFORE that row so that the cached (offset, state) pair, if
+	// it survived, would describe the wrong bytes -- and asks about a row past it.
+	@(private = "file")
+	ce_case_quote_invalidation :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- the multi-line-record cache across an edit above, a text edit, undo, redo and an append --")
+		// 1. A cell edit ABOVE the cached point, growing the line by exactly the
+		//    length of `a,"l1\n`: a stale front would then sit at the start of that
+		//    line holding "in quote", and the scan from there would come out NOT in
+		//    quote at `l2",c` -- the continuation row would open.
+		{
+			src := "h0,h1\nr0,v\na,\"l1\nl2\",c\nx,y\n"
+			d, ok := ce_open("ce_inv1.csv", src, t)
+			li_chk(bad, ok, "fixture 1 opens")
+			if !ok {return}
+			defer ce_close(d)
+			ce_refuses(bad, d, 2, 0, .Continuation, "1: `l2\",c` before the edit")
+			li_chk(bad, d.table_q.front > 0, fmt.tprintf("1: precondition: the carry is cached (front %d)", d.table_q.front))
+			ce_edit(bad, d, 0, 1, "v", "v123456", "v123456", "1: an edit on row 0, +6 bytes")
+			ce_refuses(bad, d, 2, 0, .Continuation, "1: `l2\",c` after the edit above it")
+			ce_untouched(bad, d, 3, 0, "x", "1: and `x,y` still opens")
+		}
+		// 2-4 each start from a FRESH document, so a stale cache in one cannot be
+		// cancelled out by a stale cache in the next. The fixture has no record until
+		// a `"` is typed before `v` (the text view writes through doc_replace_range,
+		// which is the Ctrl+T out, type, Ctrl+T back route); with it, every row below
+		// row 0 continues an open quote. Each scenario caches the carry at row 2 and
+		// then asks about a row whose start lies AT OR PAST the stale front, which is
+		// the only case a stale (offset, state) pair is actually consulted.
+		INV_SRC :: "h0,h1\nr0,v\nr1,w\nr2,z\nr3,y\n"
+		quote_at := strings.index(INV_SRC, "v\n")
+		// 2. TEXT EDIT, growing: cached at row 2 as ordinary, then a quote typed above.
+		//    A surviving front would sit on the '\n' before row 2 saying "not in a
+		//    quote", and row 2 would open.
+		{
+			d, ok := ce_open("ce_inv2.csv", INV_SRC, t)
+			li_chk(bad, ok, "fixture 2 opens")
+			if !ok {return}
+			defer ce_close(d)
+			ce_untouched(bad, d, 2, 0, "r2", "2: row 2 before the quote is typed")
+			doc_replace_range(d, quote_at, 0, transmute([]u8)string("\""))
+			ce_refuses(bad, d, 2, 0, .Continuation, "2: row 2 after a quote was typed above it")
+		}
+		// 3. UNDO, shrinking: the quote is in, the carry cached at row 2 as "in a
+		//    quote", then Ctrl+Z takes the quote out. A surviving front would sit one
+		//    byte into row 2 still saying "in a quote", and row 3 would refuse.
+		{
+			d, ok := ce_open("ce_inv3.csv", INV_SRC, t)
+			li_chk(bad, ok, "fixture 3 opens")
+			if !ok {return}
+			a: App
+			a.settings = settings_default()
+			menu_init(&a.menu)
+			app_activate(&a, app_add(&a, d))
+			defer app_destroy(&a)
+			doc_replace_range(d, quote_at, 0, transmute([]u8)string("\""))
+			ce_refuses(bad, d, 2, 0, .Continuation, "3: row 2 with the quote")
+			command_dispatch(.Undo, {}, &a, nil, t, 10)
+			li_chk(bad, ce_body(d) == INV_SRC, "3: precondition: undo took the quote out")
+			ce_untouched(bad, d, 3, 0, "r3", "3: after undo row 3 opens")
+		}
+		// 4. REDO, growing: undone, cached at row 2 as ordinary, then Ctrl+Y puts the
+		//    quote back. A surviving front would say row 3 is ordinary -- the
+		//    dangerous direction, an open edit inside a record.
+		{
+			d, ok := ce_open("ce_inv4.csv", INV_SRC, t)
+			li_chk(bad, ok, "fixture 4 opens")
+			if !ok {return}
+			a: App
+			a.settings = settings_default()
+			menu_init(&a.menu)
+			app_activate(&a, app_add(&a, d))
+			defer app_destroy(&a)
+			doc_replace_range(d, quote_at, 0, transmute([]u8)string("\""))
+			command_dispatch(.Undo, {}, &a, nil, t, 10)
+			ce_untouched(bad, d, 2, 0, "r2", "4: row 2, undone")
+			command_dispatch(.Redo, {}, &a, nil, t, 10)
+			li_chk(bad, ce_body(d) != INV_SRC, "4: precondition: redo put the quote back")
+			ce_refuses(bad, d, 3, 0, .Continuation, "4: after redo row 3 refuses")
+		}
+		// 5. An APPEND (the file grew on disk): a record that starts in the appended
+		//    tail refuses its continuation row; the old rows are unaffected.
+		{
+			dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+			path, _ := filepath.join({dir, "ce_inv5.csv"}, context.temp_allocator)
+			src := "h0,h1\nr0,v\n"
+			d, ok := ce_open("ce_inv5.csv", src, t)
+			li_chk(bad, ok, "fixture 5 opens")
+			if !ok {return}
+			defer ce_close(d)
+			ce_untouched(bad, d, 0, 0, "r0", "5: before the append")
+			grown := "h0,h1\nr0,v\nn,\"m1\nm2\",o\np,q\n"
+			li_chk(bad, os.write_entire_file(path, transmute([]u8)grown) == nil, "5: the file grows on disk")
+			li_chk(bad, doc_absorb_append(d, i64(len(grown))), "5: the append is absorbed")
+			ce_refuses(bad, d, 2, 0, .Continuation, "5: the appended record's second line")
+			ce_untouched(bad, d, 3, 1, "q", "5: the appended row after it")
+		}
+	}
+
+	// THE BOUND, and what happens at it. table_quote_step caps how far one question
+	// may extend the scan (Pending, ask again); table_quote_cap refuses outright.
+	// Both lowered for the test, so the paths run on a 4 KB fixture.
+	@(private = "file")
+	ce_case_quote_cap :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- the multi-line-record scan's step and cap --")
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "h0,h1\n")
+		for i in 0 ..< 400 {fmt.sbprintf(&sb, "r%03d,v\n", i)}
+		strings.write_string(&sb, "x,\"m1\nm2\",y\nz,w\n")
+		src := strings.to_string(sb)
+		d, ok := ce_open("ce_cap.csv", src, t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		defer ce_close(d)
+		step0, cap0 := table_quote_step, table_quote_cap
+		defer {table_quote_step, table_quote_cap = step0, cap0}
+		ROWS :: 1000
+		// Row 401 is `m2",y`, about 2.8 KB in.
+		table_quote_step = 512
+		asks := 0
+		for asks < 20 {
+			why: Table_Cell_Refusal
+			table_cell_at_index(d, 401, 0, ROWS, &why)
+			asks += 1
+			if why != .Quote_Pending {
+				li_chk(bad, why == .Continuation, fmt.tprintf("step: once reached, `m2\",y` is a continuation (%v after %d asks)", why, asks))
+				break
+			}
+			li_chk(bad, ce_body(d) == src && !d.table_editing, "step: a Pending ask writes and opens nothing")
+		}
+		li_chk(bad, asks >= 5 && asks <= 7, fmt.tprintf("step: it took ceil(2.8 KB / 512) asks, each extending the scan by one step (%d)", asks))
+		li_chk(bad, strings.contains(table_cell_refusal_note(.Quote_Pending), "STILL CHECKING"), "step: Pending has its own notice")
+		// The cap: a fresh carry, with the row past it. Refused, not guessed -- and the
+		// row IS a continuation, so a cap that answered "not in a quote" opens it.
+		table_quote_invalidate(d, 0)
+		table_quote_step = TABLE_QSCAN_STEP
+		table_quote_cap = 1024
+		ce_refuses(bad, d, 401, 0, .Quote_Unknown, "cap: `m2\",y` past the cap", ROWS)
+		ce_refuses(bad, d, 402, 0, .Quote_Unknown, "cap: and the ordinary row after it", ROWS)
+		ce_untouched(bad, d, 10, 0, "r010", "cap: a row inside the cap still opens")
+		li_chk(bad, strings.contains(table_cell_refusal_note(.Quote_Unknown), "CANNOT BE CHECKED"), "cap: Unknown has its own notice")
+	}
+
+	// The scan's cost, measured -- the number the step is chosen against (HANDOFF
+	// §6di). A ~32 MiB file, one cold ask for its last row with the step lifted.
+	@(private = "file")
+	ce_case_quote_cost :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- cost: the multi-line-record scan --")
+		line := "abcdefgh,12345678,\"quoted, value\",tail\n"
+		n := (32 * 1024 * 1024) / len(line)
+		buf := make([]u8, n * len(line) + len("z,w\n"))
+		defer delete(buf)
+		for i in 0 ..< n {copy(buf[i * len(line):], line)}
+		copy(buf[n * len(line):], "z,w\n")
+		dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		path, _ := filepath.join({dir, "ce_cost.csv"}, context.temp_allocator)
+		if os.write_entire_file(path, buf) != nil {li_chk(bad, false, "cost fixture written");return}
+		d := new(Document)
+		dok: bool
+		d^, dok = doc_open(path)
+		if !dok {free(d);li_chk(bad, false, "cost fixture opens");return}
+		defer ce_close(d)
+		d.table, d.table_delim = true, ','
+		step0 := table_quote_step
+		defer table_quote_step = step0
+		table_quote_step = max(int)
+		p := n * len(line)
+		t0 := time.tick_now()
+		inq, v := table_quote_at(d, p)
+		ms := time.duration_milliseconds(time.tick_since(t0))
+		li_chk(bad, v == .Known && !inq, fmt.tprintf("cost: the last row is reached and is not a continuation (%v %v)", v, inq))
+		mib := f64(p) / (1024 * 1024)
+		rate := mib / (ms / 1000)
+		fmt.printfln("  cost   quote scan, cold: %.1f MiB in %.1f ms = %.0f MiB/s; one step of %d MiB = %.1f ms; behind the front (<= 1 stride) = %.2f ms",
+			mib, ms, rate, TABLE_QSCAN_STEP / (1024 * 1024), f64(TABLE_QSCAN_STEP) / (1024 * 1024) / rate * 1000, f64(TABLE_QSCAN_STRIDE) / (1024 * 1024) / rate * 1000)
+		t1 := time.tick_now()
+		table_quote_at(d, p - 7 * len(line))
+		fmt.printfln("  cost   a warm ask behind the front: %.3f ms", time.duration_milliseconds(time.tick_since(t1)))
+	}
+
+	// THE PENDING-EDIT RULE (review item 2): Ctrl+S, a tab close, a tab switch and the
+	// exit path all commit an open cell first, so what is saved or asked about is
+	// what the user saw.
+	@(private = "file")
+	ce_case_pending_edit :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- an open cell is committed before save, close and tab switch --")
+		dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		src := "k,v\na,1\nb,2\n"
+		d, ok := ce_open("ce_pend.csv", src, t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		d2, ok2 := ce_open("ce_pend2.csv", src, t)
+		li_chk(bad, ok2, "second fixture opens")
+		if !ok2 {ce_close(d);return}
+		a: App
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		s1 := app_add(&a, d)
+		s2 := app_add(&a, d2)
+		app_activate(&a, s1)
+		defer app_destroy(&a)
+		path, _ := filepath.join({dir, "ce_pend.csv"}, context.temp_allocator)
+
+		// Ctrl+S, through the key path: the chord bypasses the cell editor.
+		li_chk(bad, ce_type(d, 0, 1, "SAVED"), "precondition: a cell is open with text typed")
+		ev := plat.Key_Event{key = .S, ctrl = true}
+		r := key_route(&a, d, ev, 16)
+		li_chk(bad, !r.consumed && r.cmd == .Save, fmt.tprintf("Ctrl+S reaches dispatch as Save (%v)", r.cmd))
+		command_dispatch(r.cmd, ev, &a, nil, t, 10)
+		disk, _ := os.read_entire_file(path, context.temp_allocator)
+		li_chk(bad, string(disk) == "k,v\na,SAVED\nb,2\n", fmt.tprintf("the file on disk holds the typed text (%q)", string(disk)))
+		li_chk(bad, !d.table_editing && !d.modified && ce_body(d) == string(disk), "...the cell is closed and the tab is clean")
+
+		// Close: a CLEAN tab with typed text must ask. request_close_tab's next step is
+		// a real MessageBox, so the decision it rests on is asserted.
+		li_chk(bad, ce_type(d, 1, 1, "KEPT"), "precondition: a cell open on a clean tab")
+		li_chk(bad, !d.modified, "precondition: ...which is unmodified")
+		li_chk(bad, close_needs_prompt(d), "closing it asks to save, because the text is now in the buffer")
+		li_chk(bad, ce_body(d) == "k,v\na,SAVED\nb,KEPT\n" && !d.table_editing, fmt.tprintf("...where it is (%q)", ce_body(d)))
+
+		// Tab switch: the cell on the tab being left is committed.
+		li_chk(bad, ce_type(d, 0, 0, "Z"), "precondition: a cell open on tab 1")
+		app_activate(&a, s2)
+		li_chk(bad, !d.table_editing && strings.has_prefix(ce_body(d), "k,v\nZ,SAVED"), fmt.tprintf("switching tabs commits it (%q)", ce_body(d)))
+
+		// The exit path's helper: every tab's open cell.
+		li_chk(bad, ce_type(d2, 0, 1, "EXIT"), "precondition: a cell open on tab 2")
+		app_settle_cell_edits(&a)
+		li_chk(bad, !d2.table_editing && ce_body(d2) == "k,v\na,EXIT\nb,2\n", fmt.tprintf("the exit path commits it before the session write (%q)", ce_body(d2)))
+	}
+
+	// REVIEW ITEM 3: the paths that drop a filter and a sort together run NO filter
+	// pass. Each used to call table_sort_clear (which re-applies a live filter over
+	// every row) and then table_filter_clear on the next line.
+	@(private = "file")
+	ce_case_reset_passes :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- leaving or replacing a filtered grid runs no filter pass --")
+		src := "k,v\na,1\nb,2\nc,3\n"
+		d, ok := ce_open("ce_reset.md", src, t) // .md, so Toggle_Preview's gate lets it in
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		a: App
+		a.settings = settings_default()
+		a.settings.remember_views = false // these toggles must not write settings.txt
+		menu_init(&a.menu)
+		app_activate(&a, app_add(&a, d))
+		defer app_destroy(&a)
+		arm :: proc(d: ^Document) {
+			d.table = true
+			table_sort_set(d, 1, true)
+			table_filter_open(d, 0)
+			for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
+			table_filter_apply(d)
+		}
+		check :: proc(bad: ^int, d: ^Document, p0: int, tag: string) {
+			li_chk(bad, table_filter_passes == p0 && !d.table_filter.active && d.table_sort.nkeys == 0,
+				fmt.tprintf("%s: drops both with %d filter passes (want 0)", tag, table_filter_passes - p0))
+		}
+		// Undo (apply_snapshot), from the text view: nothing re-derives there.
+		arm(d)
+		doc_replace_range(d, 0, 0, transmute([]u8)string("x")) // something to undo, no newline
+		d.table = false
+		p0 := table_filter_passes
+		doc_undo(d)
+		check(bad, d, p0, "apply_snapshot")
+		// A write that moves a newline (table_sort_shift).
+		arm(d)
+		p0 = table_filter_passes
+		doc_replace_range(d, len(src), 0, transmute([]u8)string("d,4\n"))
+		check(bad, d, p0, "table_sort_shift on a moved newline")
+		// Ctrl+T off (.Toggle_Table's off-branch).
+		arm(d)
+		p0 = table_filter_passes
+		command_dispatch(.Toggle_Table, {}, &a, nil, t, 10)
+		check(bad, d, p0, ".Toggle_Table off")
+		// Ctrl+M from the grid (leave_table_view).
+		arm(d)
+		d.md_mode = .Off
+		p0 = table_filter_passes
+		command_dispatch(.Toggle_Preview, {}, &a, nil, t, 10)
+		check(bad, d, p0, ".Toggle_Preview (leave_table_view)")
+		d.md_mode = .Off
+		// doc_view_apply.
+		arm(d)
+		p0 = table_filter_passes
+		doc_view_apply(d, Doc_View{table = true})
+		check(bad, d, p0, "doc_view_apply")
+		// doc_index_start (every wholesale replacement: reload, encoding, EOL, fault).
+		arm(d)
+		p0 = table_filter_passes
+		doc_index_start(d)
+		check(bad, d, p0, "doc_index_start")
 	}
 
 	@(private = "file")
@@ -6914,6 +7353,14 @@ when NEWTPAD_TESTS {
 			ce_case_filter_sorted(&bad, &t)
 			ce_case_sort_clear_under_filter(&bad, &t)
 			ce_case_undo_in_grid(&bad, &t)
+			ce_case_undo_key_path(&bad, &t)
+			ce_case_continuation_repros(&bad, &t)
+			ce_case_rows_after_record(&bad, &t)
+			ce_case_quote_invalidation(&bad, &t)
+			ce_case_quote_cap(&bad, &t)
+			ce_case_quote_cost(&bad, &t)
+			ce_case_pending_edit(&bad, &t)
+			ce_case_reset_passes(&bad, &t)
 		}
 		mode_done("csvedittest", bad)
 	}

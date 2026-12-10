@@ -1431,8 +1431,13 @@ main :: proc() {
 			d.disk_gone = false
 			// A pending in-cell edit holds byte offsets into the current buffer; an
 			// absorb/reload below rebuilds it, so drop the edit rather than splice at
-			// a stale offset when it commits.
-			if d.table_editing {table_edit_cancel(d)}
+			// a stale offset when it commits. The one deliberate CANCEL in the
+			// pending-edit rule (table_edit_settle): the user did not ask to leave,
+			// and the bytes the edit was opened on are being replaced. Only on the
+			// branches that touch the buffer -- a MODIFIED tab keeps its bytes below
+			// (disk_changed is set and the user chooses), so its open cell is still
+			// valid and cancelling it threw the typed text away for nothing.
+			if d.table_editing && !d.modified {table_edit_cancel(d)}
 			// Get off the mapping before anything else: while we hold it, the
 			// other writer cannot rotate or replace the file.
 			doc_detach_mapping(d)
@@ -1579,6 +1584,7 @@ main :: proc() {
 		// only during a GPU fault is a worse failure than a clean exit.
 		if plat.gfx_is_lost(&gfx) {
 			reason := plat.gfx_lost_reason(&gfx)
+			app_settle_cell_edits(&app) // an open cell's text is unsaved work too
 			saved := primary && session_save(&app, session_can_sweep)
 			tail :=
 				"Your open tabs and unsaved changes have been saved, and will be restored when you start Newtpad again." if saved else "Newtpad could not save your session, so unsaved changes may be lost."
@@ -1607,6 +1613,10 @@ main :: proc() {
 	perf_mark("exit: loop exited (WM_CLOSE)")
 	// Off screen first, then do the teardown. See window_hide.
 	plat.window_hide(window)
+	// The window is going: an open grid cell commits into its buffer so the hot-exit
+	// write below carries it (table_edit_settle). Unconditional -- a window that does
+	// not own the store has nothing to persist to, and the commit costs nothing.
+	app_settle_cell_edits(&app)
 	if owns_store {
 		session_save(&app, session_can_sweep) // hot-exit: persist tabs + unsaved buffers
 	}
