@@ -5307,9 +5307,15 @@ filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := c
 	buf := make([dynamic]u8, 0, min(hi - lo, limit, 1 << 20), allocator)
 	term: [2]u8
 	nterm := 0
+	first := true
+	// Through the row that CONTAINS hi, inclusive (spec §4: "to filter_row_of(hi)").
+	// A selection that ends at the start of a row -- Shift+Down from column 0 --
+	// takes that row's empty segment, so the join before it is copied: three
+	// whole lines come with their terminators, as they do in the editor. The
+	// live walk-through caught an earlier `>= hi` that dropped it.
 	for ; ri < filter_row_count(doc); ri += 1 {
 		r, _ := filter_row_at(doc, ri)
-		if r.line_start >= hi {break}
+		if r.line_start > hi {break}
 		if r.kind == .Gap {continue}
 		start := max(lo, r.line_start)
 		budget := limit - len(buf) - nterm
@@ -5319,8 +5325,9 @@ filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := c
 		}
 		le := base.pt_line_end_cap(&doc.pt, start, budget + 2)
 		ve := base.pt_row_vis_end(&doc.pt, start, le, true)
-		end := min(hi, ve)
-		if lines > 0 {append(&buf, ..term[:nterm])}
+		end := max(start, min(hi, ve))
+		if !first {append(&buf, ..term[:nterm])}
+		first = false
 		if n := end - start; n > 0 {
 			if len(buf) + n > limit {
 				delete(buf)
@@ -5333,7 +5340,9 @@ filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := c
 				return "", .Unreadable, 0
 			}
 		}
-		lines += 1
+		// Lines counted for the notice: an empty final segment is a terminator,
+		// not a line.
+		if end > start || r.line_start < hi {lines += 1}
 		// This line's own terminator, for the join before the NEXT row.
 		nterm = 0
 		if le < doc.pt.length && le > ve {

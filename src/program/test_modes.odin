@@ -4063,6 +4063,19 @@ when NEWTPAD_TESTS {
 		s, res, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
 		li_chk(bad, res == .Ok && n == 4 && s == strings.to_string(exp), fmt.tprintf("%s: a partial first and last row copy exactly, joined by each line's own terminator (%v, %d lines, %d bytes, want %d)", label, res, n, len(s), len(strings.to_string(exp))))
 
+		// Shift+Down x3 from column 0: rows 1-3 whole, ending at the START of row
+		// 4. Row 4's empty segment is in the selection, so row 3's terminator is
+		// copied -- three lines come with their line ends, as in the editor.
+		filter_sel_set(d, want[1].start, false)
+		filter_sel_set(d, want[4].start, true)
+		ex3 := strings.builder_make(context.temp_allocator)
+		for r in 1 ..= 3 {
+			strings.write_string(&ex3, src[want[r].start:want[r].vis_end])
+			strings.write_string(&ex3, want[r].term)
+		}
+		s, res, n = filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		li_chk(bad, res == .Ok && n == 3 && s == strings.to_string(ex3), fmt.tprintf("%s: a selection ending at a row start copies the lines above it WITH their terminators (%d lines, %q)", label, n, s))
+
 		// Ctrl+A: every listed line, whole -- the 8 KiB+ one included -- and no
 		// terminator after the last.
 		filter_select_all(d)
