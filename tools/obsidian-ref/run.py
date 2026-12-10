@@ -1,0 +1,205 @@
+"""The preview parity suite: Newtpad against the checked-in Obsidian references.
+
+    python tools/obsidian-ref/run.py [--only a,b] [--config dark-r700] [--out DIR]
+                                     [--write-ledger] [--dump-only] [--from-dumps DIR]
+
+For every reference in tools/obsidian-ref/ref/<config>/*.json: start a HIDDEN driven
+Newtpad (tools/drive, namespace `obsref`) on the fixture at the reference's
+viewport width, switch it to Preview with the readable column, ask the `preview`
+command for its box tree (the real md_pass placement), compare (compare.py), and
+check the result against the ledger, known-diffs.json:
+
+  - a difference not in the ledger                 -> FAIL (new)
+  - a ledger row that no longer reproduces         -> FAIL (fixed: delete the row)
+  - otherwise                                       -> ok
+
+So the ledger can only shrink honestly. No Obsidian is needed: the references are
+checked in. `--write-ledger` rewrites known-diffs.json from this run, KEEPING the
+class/task/note of rows that still match and marking new rows class "?" for a
+human to classify. Exit code: 0 clean, 1 on any FAIL.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools", "drive"))
+sys.path.insert(0, HERE)
+import compare  # noqa: E402
+
+NS = "obsref"
+LEDGER = os.path.join(HERE, "known-diffs.json")
+WIN_H = 1150
+
+
+def write_dump(path, dump):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write('{"head":' + json.dumps(dump["head"], sort_keys=True) + ",\n\"nodes\":[\n")
+        f.write(",\n".join(json.dumps(n, sort_keys=True, ensure_ascii=False) for n in dump["nodes"]))
+        f.write("\n]}\n")
+
+
+def newtpad_dump(fixture_path, width, column_cell):
+    # A stopped instance can still hold its scratch session directory for a moment,
+    # and `fresh=True` deletes it: WinError 32 on the next start. Retry that, only.
+    for attempt in range(4):
+        try:
+            return newtpad_dump_once(fixture_path, width, column_cell)
+        except OSError as e:
+            if getattr(e, "winerror", None) != 32 or attempt == 3:
+                raise
+            time.sleep(0.5 * (attempt + 1))
+
+
+def newtpad_dump_once(fixture_path, width, column_cell):
+    import newtpad_drive as nd
+    try:
+        nd.stop(NS, kill=True)
+    except Exception:
+        pass
+    nd.start(NS, [fixture_path], hidden=True, size="%d,%d" % (width, WIN_H), fresh=True, idle_exit=120)
+    try:
+        r = nd.send(NS, "key", chord="ctrl+m")
+        if not r.get("ok"):
+            raise RuntimeError("ctrl+m: %s" % r)
+        if column_cell is not None:
+            r = nd.send(NS, "mouse", op="click", on="md.column[%d]" % column_cell)
+            if not r.get("ok"):
+                raise RuntimeError("column click: %s" % r)
+        nd.send(NS, "wait", frames=2)
+        r = nd.send(NS, "preview")
+        if not r.get("ok"):
+            raise RuntimeError("preview: %s" % r.get("error"))
+        return {"head": r["head"], "nodes": r["nodes"]}
+    finally:
+        try:
+            nd.stop(NS)
+        except Exception:
+            nd.stop(NS, kill=True)
+
+
+def construct(block):
+    """The markdown construct a ledger row is about, from its block id."""
+    tag, _, rest = block.partition("@")
+    path = rest.split(":")[0]
+    if "callout" in tag or "callout" in path:
+        return "callout"
+    if "blockquote" in path and tag != "li":
+        return "quote"
+    if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+        return "heading"
+    if tag == "li" or "/li" in path or path.startswith("ul") or path.startswith("ol"):
+        return "list"
+    return {"pre": "code block", "table": "table", "hr": "rule", "p": "paragraph"}.get(tag, tag or "?")
+
+
+def summary():
+    rows = json.load(open(LEDGER, encoding="utf-8"))
+    for title, keyf in (("kind", lambda r: r["kind"]), ("construct", lambda r: construct(r["block"])),
+                        ("class", lambda r: r["class"]), ("task", lambda r: r["task"])):
+        c = {}
+        for r in rows:
+            c[keyf(r)] = c.get(keyf(r), 0) + 1
+        print("%-9s %s" % (title, "  ".join("%s=%d" % kv for kv in sorted(c.items(), key=lambda kv: -kv[1]))))
+    print("total     %d rows" % len(rows))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", default="")
+    ap.add_argument("--config", default="dark-r700")
+    ap.add_argument("--out", default=os.path.join(os.environ.get("TEMP", "."), "newtpad-obsref"))
+    ap.add_argument("--write-ledger", action="store_true")
+    ap.add_argument("--from-dumps", default="", help="compare saved Newtpad dumps in DIR instead of driving")
+    ap.add_argument("--dump-only", action="store_true")
+    ap.add_argument("--summary", action="store_true", help="print the ledger's counts and exit")
+    a = ap.parse_args(argv)
+    if a.summary:
+        return summary()
+    # The comparer's own sabotage suite first: a comparer that cannot fail would
+    # pass every fixture below.
+    if compare.selftest(os.path.join(HERE, "ref", a.config, "structure.json")):
+        print("FAIL compare.py selftest")
+        return 1
+
+    refdir = os.path.join(HERE, "ref", a.config)
+    fixdir = os.path.join(HERE, "fixtures")
+    names = sorted(f[:-5] for f in os.listdir(refdir) if f.endswith(".json"))
+    if a.only:
+        want = set(a.only.split(","))
+        names = [n for n in names if n in want]
+    os.makedirs(a.out, exist_ok=True)
+    ledger = json.load(open(LEDGER, encoding="utf-8")) if os.path.isfile(LEDGER) else []
+    lkeys = {(r["config"], r["key"]): r for r in ledger}
+
+    all_diffs = []
+    errors = []
+    for name in names:
+        ref = compare.load(os.path.join(refdir, name + ".json"))
+        dpath = os.path.join(a.from_dumps or a.out, "npad", a.config, name + ".json")
+        if a.from_dumps:
+            npd = compare.load(dpath)
+        else:
+            width = ref["head"]["viewport"][0]
+            column = 2 if a.config.endswith("r700") else 0
+            try:
+                npd = newtpad_dump(os.path.join(fixdir, name + ".md"), width, column)
+            except Exception as e:  # noqa: BLE001
+                errors.append("%s: %s" % (name, e))
+                print("ERROR %s: %s" % (name, e))
+                continue
+            write_dump(dpath, npd)
+        if a.dump_only:
+            continue
+        ds = compare.compare(ref, npd, fixture=name)
+        for d in ds:
+            d["config"] = a.config
+        all_diffs.extend(ds)
+        with open(os.path.join(a.out, "%s.%s.txt" % (a.config, name)), "w", encoding="utf-8") as f:
+            f.write(compare.report(ds) + "\n")
+
+    if a.dump_only:
+        return 1 if errors else 0
+    ran = set(names)
+    seen = {(d["config"], d["key"]) for d in all_diffs}
+    new = [d for d in all_diffs if (d["config"], d["key"]) not in lkeys]
+    gone = [r for k, r in lkeys.items() if k[0] == a.config and r["fixture"] in ran and k not in seen]
+
+    if a.write_ledger:
+        keep = [r for k, r in lkeys.items() if not (k[0] == a.config and r["fixture"] in ran)]
+        rows = []
+        for d in all_diffs:
+            old = lkeys.get((d["config"], d["key"]))
+            rows.append({"config": d["config"], "key": d["key"], "fixture": d["fixture"], "kind": d["kind"],
+                         "block": d["block"], "field": d["field"],
+                         "class": old["class"] if old else "?", "task": old["task"] if old else "?",
+                         "note": old["note"] if old else "",
+                         "obs": str(d["obs"])[:100], "npad": str(d["npad"])[:100]})
+        rows = keep + rows
+        rows.sort(key=lambda r: (r["config"], r["fixture"], r["kind"], r["key"]))
+        with open(LEDGER, "w", encoding="utf-8", newline="\n") as f:
+            f.write("[\n" + ",\n".join(json.dumps(r, sort_keys=True, ensure_ascii=False) for r in rows) + "\n]\n")
+        print("ledger: %d rows written (%d new, %d dropped as fixed)" % (len(rows), len(new), len(gone)))
+        new, gone = [], []
+
+    by_kind = {}
+    for d in all_diffs:
+        by_kind[d["kind"]] = by_kind.get(d["kind"], 0) + 1
+    print("parity %s: %d fixtures, %d differences %s, %d new, %d fixed-but-ledgered, %d errors"
+          % (a.config, len(names), len(all_diffs), json.dumps(by_kind, sort_keys=True), len(new), len(gone), len(errors)))
+    for d in new:
+        print("FAIL new: %s  obs=%s npad=%s" % (d["key"], d["obs"], d["npad"]))
+    for r in gone:
+        print("FAIL fixed, remove from ledger: %s" % r["key"])
+    for e in errors:
+        print("FAIL error: %s" % e)
+    return 1 if (new or gone or errors) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
