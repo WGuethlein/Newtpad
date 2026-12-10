@@ -142,6 +142,7 @@ key_names := [plat.Key]string {
 	.F10       = "F10",
 	.F11       = "F11",
 	.F12       = "F12",
+	.Apps      = "Apps",
 }
 
 // Display name for a key, "" for .None. Used by command_chord (commands.odin)
@@ -276,12 +277,12 @@ keymap_lookup :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> (Command_Id, 
 // (principle 3) and a name in the file that matches no row in the seeded list.
 //
 // command_needs_menu_target (commands.odin) is excluded for the same reason as
-// .None, one enum member at a time: those six commands read app.menu.ctx_col,
-// the column a context menu was opened on, and ctx_col deliberately survives
-// menu_close so the row a user picked dispatches against the right column
-// (menu.odin). A hand-written chord naming one of them would fire with no menu
-// behind it and no column of its own to aim at -- it would dispatch against
-// whatever column the last context menu happened to leave in ctx_col. Refused
+// .None, one enum member at a time: those commands act on a context menu's
+// captured target (app.menu.target), which deliberately survives menu_close so
+// the row a user picked dispatches against what was right-clicked (menu.odin). A
+// hand-written chord naming one of them would fire with no menu behind it and no
+// target of its own to aim at -- at best a refusal, at worst whatever the last
+// context menu happened to leave behind. Refused
 // here, the same as any other name this loop does not recognise, rather than
 // carved out by the caller: a name that matches no reachable command IS an
 // unknown command.

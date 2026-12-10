@@ -263,6 +263,12 @@ app_activate :: proc(a: ^App, slot: int) {
 	// the rule is enforced once rather than at each of them. Left open, the text sat
 	// in a buffer nothing draws, and a later close or quit of that tab lost it.
 	if prev := app_active(a); prev != nil && a.active != slot {table_edit_settle(prev)}
+	// ...and an open CONTEXT menu closes (owner's decision, context-menu spec §9.1):
+	// its rows describe the tab being left, and a menu left up over a different
+	// document is an invisible-target bug waiting for a pick. Every tab switch
+	// comes through here -- Ctrl+Tab, the strip, a file handed over by Explorer --
+	// so this is the one place that has to say it.
+	if a.active != slot && a.menu.ctx {menu_close(a)}
 	a.active = slot
 	// move slot to MRU front
 	for s, i in a.mru {
@@ -401,6 +407,10 @@ app_close :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
 	}
+	// A context menu on the document going away goes with it. Its target would be
+	// refused anyway (found by gen, and this gen is about to have no document), but
+	// a menu that can only refuse should not stay on screen.
+	if a.menu.ctx && a.docs[slot].gen == a.menu.target.doc_gen {menu_close(a)}
 	doc_close(a.docs[slot])
 	free(a.docs[slot])
 	a.docs[slot] = nil

@@ -448,10 +448,11 @@ tabs_hit_test :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) -> bool {
 	// tab is highlighted gives the reader nothing to bind those words to, and the
 	// most likely reading is the wrong one.
 	//
-	// The ctx_tab targeting stays exactly as it was and is NOT now redundant: it is
-	// what makes the rows correct even in the frame before the activation lands,
-	// and it keeps the four commands honest about which tab they act on rather than
-	// making them depend on a side effect of opening the menu.
+	// The menu's TARGET is NOT now redundant: it names the tab's document by gen
+	// (menu_target_tab), which keeps the four commands honest about which tab they
+	// act on rather than making them depend on a side effect of opening the menu --
+	// and, unlike the slot index it replaced (ctx_tab), stays right when that tab
+	// is closed and another lands in its slot before the pick.
 	if win.mouse_right_pressed {
 		win.mouse_right_pressed = false
 		if f32(win.mouse_y) < TAB_STRIP_H && mx >= MENU_W {

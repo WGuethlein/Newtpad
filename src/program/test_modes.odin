@@ -1015,6 +1015,51 @@ when NEWTPAD_TESTS {
 		}
 		kr_cases(&bad)
 
+		// THE CONTEXT MENU FROM THE KEYBOARD. Apps opens it (in the editor, the find
+		// bar and the filter list), and the menu keys walk ITS rows: the bar's Down
+		// arm used to read `open < 0` as "nothing open" and replace a context menu
+		// with File.
+		{
+			key_chk(&bad, resolve_key(.Apps, false, false, .Editor), .Context_Menu, "Apps (editor)")
+			key_chk(&bad, resolve_key(.Apps, false, false, .Find), .Context_Menu, "Apps (find bar)")
+			key_chk(&bad, resolve_key(.Apps, false, false, .Filter_List), .Context_Menu, "Apps (filter list)")
+			ca: App
+			menu_init(&ca.menu)
+			defer app_destroy(&ca)
+			cd := new(Document)
+			cd^ = doc_from_content(transmute([]u8)strings.clone("alpha beta\n"), "k.txt", .UTF8)
+			app_activate(&ca, app_add(&ca, cd))
+			cw: plat.Window
+			ct: plat.Text
+			cd.anchor, cd.cursor = 0, 5
+			menu_open_target(&ca, editor_ctx_items, 10, 10, menu_editor_target(cd, 2), true)
+			first := ca.menu.item
+			key_chk(&bad, editor_ctx_items[first].cmd if first >= 0 else .None, .Cut, "Apps-opened: first row")
+			// Down, Down: Cut -> Copy -> Paste.
+			for _ in 0 ..< 2 {command_dispatch(resolve_key(.Down, false, false, .Menu), {key = .Down}, &ca, &cw, &ct, 10)}
+			ok := ca.menu.ctx && ca.menu.open == -1
+			if !ok {bad += 1}
+			fmt.printfln("%-22s -> ctx=%v open=%d %s", "Down keeps the menu", ca.menu.ctx, ca.menu.open, "OK" if ok else "FAIL Down replaced the context menu with File")
+			key_chk(&bad, editor_ctx_items[ca.menu.item].cmd if ok && ca.menu.item >= 0 else .None, .Paste, "Down, Down")
+			// Up from the top wraps past the separator to the last row.
+			ca.menu.item = 0
+			command_dispatch(resolve_key(.Up, false, false, .Menu), {key = .Up}, &ca, &cw, &ct, 10)
+			key_chk(&bad, editor_ctx_items[ca.menu.item].cmd if ca.menu.ctx && ca.menu.item >= 0 else .None, .Filter_Open, "Up from the top wraps")
+			// Enter on Select All runs it on the target and closes.
+			for it, i in editor_ctx_items {if it.cmd == .Select_All {ca.menu.item = i}}
+			command_dispatch(resolve_key(.Enter, false, false, .Menu), {key = .Enter}, &ca, &cw, &ct, 10)
+			lo, hi := doc_sel_range(cd)
+			ok = !ca.menu.ctx && lo == 0 && hi == cd.pt.length
+			if !ok {bad += 1}
+			fmt.printfln("%-22s -> ctx=%v sel=%d..%d %s", "Enter runs the row", ca.menu.ctx, lo, hi, "OK" if ok else "FAIL")
+			// Esc closes without running anything.
+			menu_open_target(&ca, editor_ctx_items, 10, 10, menu_editor_target(cd, 2), true)
+			command_dispatch(resolve_key(.Escape, false, false, .Menu), {key = .Escape}, &ca, &cw, &ct, 10)
+			ok = !ca.menu.ctx
+			if !ok {bad += 1}
+			fmt.printfln("%-22s -> ctx=%v %s", "Esc closes", ca.menu.ctx, "OK" if ok else "FAIL")
+		}
+
 		// NOT the only mode that exits non-zero -- 18 `os.exit(1)` sites live in this
 		// file as of this count (`grep -c` on the literal), and this branch alone
 		// added three of them (menutest, settingstest, tablesorttest). This one earns
@@ -2536,8 +2581,14 @@ when NEWTPAD_TESTS {
 			{"tab_detach(", "frame_tab_strip"},
 			{"palette_execute(", ""},
 			{"history_activate(", ""},
+			// Context menus (spec §7 test 5): a menu pick runs only through
+			// frame_menu_command, and the right button is read below the tab strip
+			// only by frame_context_press -- one reader, so no second branch can
+			// re-derive "is something painted over this point" for itself.
+			{"menu_run_pick(", "frame_menu_command"},
+			{"mouse_right_pressed", "frame_context_press"},
 		}
-		phases := [?]string{"frame_command(", "frame_link_follow(", "frame_tab_strip("}
+		phases := [?]string{"frame_command(", "frame_link_follow(", "frame_tab_strip(", "frame_menu_command("}
 		phase_calls, phase_assigned: [len(phases)]int
 		proc_name := ""
 		s := src
@@ -2566,6 +2617,10 @@ when NEWTPAD_TESTS {
 			for r in rules {
 				if !calls(code, r.call) {continue}
 				if r.wrapper != "" && proc_name == r.wrapper {continue}
+				// The one non-routing mention: the loop's "did any input arrive"
+				// probe (session_dirty / last_input), which reads every press flag
+				// to keep the idle wait honest and acts on none of them.
+				if r.call == "mouse_right_pressed" && strings.contains(code, "window.char_count > 0 || window.key_count > 0 || window.mouse_pressed") {continue}
 				li_chk(bad, false, fmt.tprintf("main.odin:%d calls %s outside %s (in %s): %s", ln, r.call, r.wrapper if r.wrapper != "" else "<nowhere>", proc_name, strings.trim_space(code)))
 			}
 			for p, k in phases {
@@ -2581,6 +2636,30 @@ when NEWTPAD_TESTS {
 			li_chk(bad, phase_calls[k] > 0 && phase_assigned[k] == phase_calls[k], fmt.tprintf("every %s call is `doc = %s...)` (%d of %d)", p, p, phase_assigned[k], phase_calls[k]))
 		}
 		li_chk(bad, strings.count(src, "doc = frame_tab_strip(&app, window, &text)") == 1, "the loop takes its document back from the tab strip exactly once")
+		li_chk(bad, phase_calls[3] > 0, "the loop runs menu picks through frame_menu_command at all")
+
+		// The stored-index targets are GONE, not merely unused: ctx_tab named a slot
+		// that a close-then-open re-aimed, menu_open_ctx was the opener that took a
+		// bare column. Code only -- prose may still name them as history.
+		srcs := [?]string {
+			#load("main.odin", string),
+			#load("menu.odin", string),
+			#load("commands.odin", string),
+			#load("ui_tabs.odin", string),
+			#load("palette.odin", string),
+			#load("keymap.odin", string),
+			#load("app.odin", string),
+		}
+		for f in srcs {
+			rest := f
+			for line in strings.split_lines_iterator(&rest) {
+				code := line
+				if i := strings.index(code, "//"); i >= 0 {code = code[:i]}
+				for gone in ([]string{"menu_open_ctx(", "ctx_tab", "ctx_col", "menu_ctx_tab_doc"}) {
+					if strings.contains(code, gone) {li_chk(bad, false, fmt.tprintf("%s is gone, but code still names it: %s", gone, strings.trim_space(code)))}
+				}
+			}
+		}
 	}
 
 	// --- `newtpad drivetest` -- the live driver's platform core (spec T1) ---
@@ -11220,7 +11299,7 @@ when NEWTPAD_TESTS {
 		// grown a row at a time.
 		//
 		// THE TARGET IS THE POINT. Every row and every command resolves the tab
-		// through app.menu.ctx_tab, never through the active document, because a
+		// through app.menu.target (by gen), never through the active document, because a
 		// right-click deliberately does not activate the tab it opens on -- so a
 		// menu that read the active document would explain, grey out and act on the
 		// wrong file whenever the two differ. The fixture below makes them differ
@@ -11255,8 +11334,9 @@ when NEWTPAD_TESTS {
 			app_activate(&a, s_saved) // the SAVED tab is in front
 
 			menu_open_tab_ctx(&a, 10, s_untitled) // ...the menu opens on the other one
-			chk(&bad, a.menu.ctx && a.menu.ctx_tab == s_untitled, fmt.tprintf("the menu records the tab it was opened on (%d, want %d)", a.menu.ctx_tab, s_untitled))
-			chk(&bad, menu_ctx_tab_doc(&a) == untitled, "...and the target resolves to that tab's document, not the active one")
+			chk(&bad, a.menu.ctx && a.menu.target.surface == .Tab && a.menu.target.doc_gen == untitled.gen, fmt.tprintf("the menu records the tab it was opened on, by gen (%v %d, want %d)", a.menu.target.surface, a.menu.target.doc_gen, untitled.gen))
+			tdoc, tslot, tok := menu_target_tab(&a)
+			chk(&bad, tok && tdoc == untitled && tslot == s_untitled, "...and the target resolves to that tab's document and slot, not the active one")
 			// The right-click gesture ALSO activates the tab (tabs_hit_test, Wyatt's
 			// request), which this cannot drive -- no mouse input here. What it can
 			// pin is that the rows are correct with the two DISAGREEING, which is the
@@ -11317,6 +11397,528 @@ when NEWTPAD_TESTS {
 		}
 
 		mode_done("surfacetest", bad)
+	}
+
+	// --- context menus (docs/superpowers/specs/2026-12-09-context-menu-design.md) --
+	//
+	// One App with a delimited document in a real Render_Ctx at `scale`, the shape
+	// gutterdrawtest builds: metrics_recompute is the one writer of MENU_ITEM_H,
+	// UI_PX and the chrome heights, so a scale here is the scale the product uses.
+	@(private = "file")
+	Cm_Rig :: struct {
+		h:   ^Headless_Gpu,
+		rc:  Render_Ctx,
+		app: App,
+	}
+
+	@(private = "file")
+	cm_rig_scale :: proc(r: ^Cm_Rig, scale: f32) {
+		r.h.window.dpi = u32(96 * scale + 0.5)
+		metrics_recompute(&r.rc)
+	}
+
+	@(private = "file")
+	cm_add_doc :: proc(a: ^App, s, name: string) -> ^Document {
+		c := make([]u8, len(s))
+		copy(c, transmute([]u8)s)
+		d := new(Document)
+		d^ = doc_from_content(c, name, .UTF8)
+		d.modified = false
+		app_activate(a, app_add(a, d))
+		for !doc_index_done(d) {time.sleep(time.Millisecond)}
+		return d
+	}
+
+	// --- `newtpad ctxmenuseamtest` -- one menu_layout, drawn == clickable ----------
+	//
+	// Spec §7 test 1. Every surface's row list, at three window sizes, four scales
+	// and anchors at the corners, the window edges +-1px and the centre:
+	//   - the rows the DRAW painted (Menu_Draw_Trace) are menu_layout's rows;
+	//   - each row hit-tests to itself at its centre and not 1px outside it, and
+	//     the scrollbar's lane picks nothing;
+	//   - the box stays in the window, a context menu FLIPS LEFT at the right
+	//     edge with its right side on the anchor, and a list that fits is drawn
+	//     whole (the 0.4-row height sum once dropped the filter's last row).
+	// Then doc_caret_point against doc_draw's own caret, the keyboard menu's anchor.
+	@(private = "file")
+	ctx_menu_seam_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 3000, 2000, "ctxmenuseamtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("ctxmenuseamtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		r: Cm_Rig
+		r.h = &h
+		menu_init(&r.app.menu)
+		r.app.settings = settings_default()
+		defer app_destroy(&r.app)
+		r.rc = Render_Ctx{&h.gfx, &h.text, &h.quads, &r.app, &h.window, 0, 0, 0, false}
+		active_render_ctx = &r.rc
+		defer active_render_ctx = nil
+		saved_bar := MENU_BAR_SHOWN
+		defer MENU_BAR_SHOWN = saved_bar
+		defer {h.window.dpi = 96;metrics_recompute(&r.rc)}
+		a := &r.app
+		d := cm_add_doc(a, "k,v\nb,1\na,2\nc,3\n", "seam.csv")
+		d.table = true
+		table_filter_open(d, 0) // three values: the filter list fits on any window here
+
+		Surface_Case :: struct {
+			name:   string,
+			items:  []Menu_Item,
+			filter: bool, // the generated value list (rebuilt per open)
+		}
+		cases := [?]Surface_Case {
+			{"editor", editor_ctx_items, false},
+			{"gutter", gutter_ctx_items, false},
+			{"preview", preview_menu_items, false},
+			{"header", table_header_menu_items, false},
+			{"tab", tab_menu_items, false},
+			{"filter", nil, true},
+		}
+		Size :: struct {w, h: f32}
+		sizes := [?]Size{{360, 240}, {800, 600}, {3000, 2000}}
+		scales := [?]f32{1.0, 1.25, 1.5, 2.0}
+		trace: Menu_Draw_Trace
+		trace.rows = make([dynamic]Menu_Row_Rect)
+		defer delete(trace.rows)
+		checked, flips, lanes, fails := 0, 0, 0, 0
+		for scale in scales {
+			cm_rig_scale(&r, scale)
+			if abs(UI_SCALE - scale) > 0.01 || abs(MENU_ITEM_H - MENU_ITEM_H_96 * scale) > 1 {
+				li_chk(&bad, false, fmt.tprintf("scale %.2f took effect (UI_SCALE %.2f, MENU_ITEM_H %.1f)", scale, UI_SCALE, MENU_ITEM_H))
+			}
+			// The bar is not under test and its draw asks the OS for the pointer.
+			MENU_BAR_SHOWN = false
+			for sz in sizes {
+				W, H := sz.w, sz.h
+				for c in cases {
+					// The width, from a first open at the origin: the edge anchors are
+					// placed against it so the +-1 cases straddle the flip exactly.
+					open :: proc(a: ^App, c: Surface_Case, x, y: f32) {
+						items := menu_filter_items(a) if c.filter else c.items
+						surf := Menu_Surface.Table_Filter if c.filter else Menu_Surface.Table_Header
+						menu_open_target(a, items, x, y, menu_header_target(a, 0, surf))
+					}
+					open(a, c, 0, 0)
+					L0 := menu_layout(&h.text, a, W, H)
+					mw := L0.w
+					full := f32(0)
+					for it in menu_items(a) {full += MENU_ITEM_H if (it.cmd != .None || it.text != "") else MENU_ITEM_H * 0.4}
+					Anchor :: struct {x, y: f32}
+					anchors := [?]Anchor {
+						{0, 0}, {W - 1, 0}, {0, H - 1}, {W - 1, H - 1}, {W * 0.5, H * 0.5},
+						{W - mw - 1, H * 0.5}, {W - mw, H * 0.5}, {W - mw + 1, H * 0.5},
+						{W * 0.5, H - full - sx(4) - 1}, {W * 0.5, H - full - sx(4)}, {W * 0.5, H - full - sx(4) + 1},
+					}
+					for an in anchors {
+						ax, ay := max(0, an.x), max(0, an.y)
+						open(a, c, ax, ay)
+						L := menu_layout(&h.text, a, W, H)
+						plat.text_frame_begin(&h.gfx, &h.text)
+						plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+						menu_draw(&h.gfx, &h.quads, &h.text, a, &h.window, W, H, &trace)
+						plat.gfx_end_frame(&h.gfx, 0)
+						items := menu_items(a)
+						here := fmt.tprintf("%s %.0fx%.0f @%.2f anchor %.0f,%.0f", c.name, W, H, scale, ax, ay)
+						ok := true
+						fail :: proc(ok: ^bool, fails: ^int, msg: string) {
+							ok^ = false
+							fails^ += 1
+							if fails^ <= 40 {fmt.printfln("  FAIL %s", msg)}
+						}
+						// The draw's box and rows ARE the layout's.
+						if trace.x0 != L.x0 || trace.y0 != L.y0 || trace.w != L.w || trace.h != L.h {
+							fail(&ok, &fails, fmt.tprintf("%s: the draw painted the box at %.1f,%.1f %.1fx%.1f, the layout says %.1f,%.1f %.1fx%.1f", here, trace.x0, trace.y0, trace.w, trace.h, L.x0, L.y0, L.w, L.h))
+						}
+						if len(trace.rows) != len(L.rows) {
+							fail(&ok, &fails, fmt.tprintf("%s: the draw painted %d rows, the layout has %d", here, len(trace.rows), len(L.rows)))
+						} else {
+							for tr, k in trace.rows {
+								if tr != L.rows[k] {fail(&ok, &fails, fmt.tprintf("%s: row %d drawn at %v, laid out at %v", here, k, tr, L.rows[k]))}
+							}
+						}
+						// Every row is clickable exactly where it is drawn.
+						cx := L.x0 + (L.w - L.lane) * 0.5
+						for rr in L.rows {
+							want := rr.i if items[rr.i].cmd != .None else -1
+							if got := menu_item_at(&h.text, a, cx, rr.y + rr.h * 0.5, W, H); got != want {
+								fail(&ok, &fails, fmt.tprintf("%s: row %d's centre hit-tests to %d", here, rr.i, got))
+							}
+							if want >= 0 {
+								if got := menu_item_at(&h.text, a, cx, rr.y - 1, W, H); got == want {
+									fail(&ok, &fails, fmt.tprintf("%s: 1px above row %d still picks it", here, rr.i))
+								}
+								if got := menu_item_at(&h.text, a, cx, rr.y + rr.h, W, H); got == want {
+									fail(&ok, &fails, fmt.tprintf("%s: 1px below row %d still picks it", here, rr.i))
+								}
+								if L.lane > 0 {
+									lanes += 1
+									if got := menu_item_at(&h.text, a, L.x0 + L.w - L.lane * 0.5, rr.y + rr.h * 0.5, W, H); got != -1 {
+										fail(&ok, &fails, fmt.tprintf("%s: the scrollbar lane beside row %d picks row %d", here, rr.i, got))
+									}
+								}
+							}
+						}
+						// In the window; a context menu flips LEFT onto the anchor.
+						if mw <= W && L.x0 + L.w > W + 0.01 {fail(&ok, &fails, fmt.tprintf("%s: the box's right edge %.1f is past the window (%.0f)", here, L.x0 + L.w, W))}
+						if ax + L.w > W {
+							flips += 1
+							if want := max(0, ax - L.w); abs(L.x0 - want) > 0.01 {
+								fail(&ok, &fails, fmt.tprintf("%s: past the right edge the menu must flip left to x0 = anchor - w = %.1f (got %.1f)", here, want, L.x0))
+							}
+						}
+						if L.y0 + L.h > H + 0.01 && L.h > MENU_ITEM_H {fail(&ok, &fails, fmt.tprintf("%s: the box's bottom %.1f is past the window (%.0f)", here, L.y0 + L.h, H))}
+						// A list with room for every row draws every row.
+						room := max(H - ay - sx(4), ay - sx(4))
+						if full <= room && L.count != len(items) {
+							fail(&ok, &fails, fmt.tprintf("%s: %d of %d rows drawn though %.1f px of rows fit in %.1f -- the last row fell off", here, L.count, len(items), full, room))
+						}
+						checked += 1
+						menu_close(a)
+					}
+				}
+			}
+		}
+		li_chk(&bad, fails == 0, fmt.tprintf("%d menus (6 surfaces x 3 windows x 4 scales x 11 anchors): drawn == laid out == clickable, %d flips left, %d lane probes, %d failures", checked, flips, lanes, fails))
+		li_chk(&bad, flips > 0 && lanes > 0, fmt.tprintf("...and the matrix reached a flip (%d) and a scrollbar (%d) at all", flips, lanes))
+		bad += 0 if fails == 0 else fails - 1 // li_chk counted one already
+
+		// THE KEYBOARD MENU'S ANCHOR. doc_caret_point is the same walk and the same
+		// row_caret_point doc_draw uses; held against the caret doc_draw reports.
+		fmt.println("-- doc_caret_point == doc_draw's caret --")
+		{
+			cm_rig_scale(&r, 1)
+			src := "plain line\n\tTabbed\tline\twith\ttabs\n" + "a long line that wraps a long line that wraps a long line that wraps a long line that wraps\nend"
+			cd := cm_add_doc(a, src, "caret.txt")
+			cd.wrap = true
+			W, H := f32(400), f32(600)
+			Probe :: struct {name: string, off: int}
+			tab_at := strings.index(src, "line\twith")
+			wrap_at := strings.index(src, "wraps a long line that wraps a long line that wraps\n")
+			probes := [?]Probe{{"line start", 0}, {"mid tabbed line", tab_at}, {"on a wrapped continuation", wrap_at + 30}, {"end of file", len(src)}}
+			Fr :: struct {cx, cy: f32, caret: bool, drawn: int}
+			frame :: proc(h: ^Headless_Gpu, rc: ^Render_Ctx, d: ^Document, W, H: f32) -> Fr {
+				doc_update_top_inset(d)
+				doc_update_gutter(d, rc.char_w, false)
+				d.view_cols = doc_view_cols(W, rc.char_w, doc_wraps(d))
+				d.view_rows = doc_visible_rows(d, H, rc.line_h)
+				drawn := doc_drawn_rows(d, H, rc.line_h)
+				plat.text_frame_begin(&h.gfx, &h.text)
+				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+				cx, cy, caret, _ := doc_draw(&h.gfx, &h.text, d, rc.px, rc.char_w, drawn)
+				plat.gfx_end_frame(&h.gfx, 0)
+				return {cx, cy, caret, drawn}
+			}
+			for p in probes {
+				cd.cursor, cd.anchor = p.off, p.off
+				cd.top = 0
+				fr := frame(&h, &r.rc, cd, W, H)
+				x, y, ok := doc_caret_point(cd, &h.text, r.rc.px, r.rc.char_w, fr.drawn)
+				li_chk(&bad, ok == fr.caret && x == fr.cx && y == fr.cy, fmt.tprintf("%s: caret point %.1f,%.1f (%v), drawn at %.1f,%.1f (%v)", p.name, x, y, ok, fr.cx, fr.cy, fr.caret))
+			}
+			// Scrolled off: neither has a caret to show.
+			cd.cursor, cd.anchor = 0, 0
+			cd.top = len(src) - 3
+			fr := frame(&h, &r.rc, cd, W, H)
+			_, _, ok := doc_caret_point(cd, &h.text, r.rc.px, r.rc.char_w, fr.drawn)
+			li_chk(&bad, !ok && !fr.caret, fmt.tprintf("a caret scrolled off screen has no point (%v) and is not drawn (%v)", ok, fr.caret))
+		}
+		mode_done("ctxmenuseamtest", bad)
+	}
+
+	// The clipboard a test reads: drive mode's VIRTUAL one, so nothing here ever
+	// touches the owner's (the §6dg Owed). drive_enable is per process, and every
+	// mode is its own process.
+	@(private = "file")
+	cm_clip_on :: proc(label: string) -> bool {
+		return plat.drive_enable(fmt.tprintf("%s-%d", label, plat.drive_pid()), true)
+	}
+
+	@(private = "file")
+	cm_clip :: proc() -> string {
+		s, _ := plat.drive_clip_get(context.temp_allocator)
+		return s
+	}
+
+	@(private = "file")
+	cm_item :: proc(items: []Menu_Item, cmd: Command_Id) -> Menu_Item {
+		for it in items {if it.cmd == cmd {return it}}
+		panic("a context menu is missing a row this test names")
+	}
+
+	// --- `newtpad ctxmenutargettest` -- a menu acts on its TARGET, not the caret ---
+	//
+	// Spec §7 test 2. The target names its document by gen and the text by
+	// offset_epoch; a tab switch closes the menu; a pick re-imposes the captured
+	// selection; a stale target refuses aloud and acts on nothing.
+	@(private = "file")
+	ctx_menu_target_test_run :: proc() {
+		bad := 0
+		if !cm_clip_on("ctxmenutargettest") {
+			li_chk(&bad, false, "drive mode on, so the clipboard is the virtual one")
+			mode_done("ctxmenutargettest", bad)
+			return
+		}
+		t: plat.Text
+		w: plat.Window
+		sel :: proc(d: ^Document, a, c: int) {d.anchor, d.cursor = a, c}
+		copy_row := cm_item(editor_ctx_items, .Copy)
+
+		// (a) Ctrl+Tab, through key_route, closes the menu; Enter then runs nothing.
+		fmt.println("-- (a) a tab switch closes the menu --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			da := cm_add_doc(&a, "alpha beta gamma\n", "a.txt")
+			cm_add_doc(&a, "bravo charlie\n", "b.txt")
+			app_activate(&a, 0)
+			sel(da, 0, 5)
+			menu_open_target(&a, editor_ctx_items, 100, 200, menu_editor_target(da, 0), true)
+			plat.drive_clip_set("sentinel")
+			r := key_route(&a, da, {key = .Tab, ctrl = true}, 10)
+			command_dispatch(r.cmd, {key = .Tab, ctrl = true}, &a, &w, &t, 10)
+			li_chk(&bad, a.active == 1 && !a.menu.ctx, fmt.tprintf("Ctrl+Tab switched tabs (active %d) and closed the menu (ctx %v)", a.active, a.menu.ctx))
+			a.menu.item = 1
+			command_dispatch(.Menu_Activate, {}, &a, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "sentinel", fmt.tprintf("...so Enter afterwards copies nothing (clipboard %q)", cm_clip()))
+		}
+
+		// (b) A file handed over by another launch activates a new tab: the menu on
+		// the old one closes. Sabotage: drop app_activate's close.
+		fmt.println("-- (b) a tab opened from outside closes the menu --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			da := cm_add_doc(&a, "alpha beta gamma\n", "a.txt")
+			dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+			bpath, _ := filepath.join({dir, "ctxmenu-b.txt"}, context.temp_allocator)
+			_ = os.write_entire_file(bpath, transmute([]u8)string("bravo charlie\n"))
+			defer os.remove(bpath)
+			sel(da, 0, 5)
+			menu_open_target(&a, editor_ctx_items, 100, 200, menu_editor_target(da, 0), true)
+			plat.drive_clip_set("sentinel")
+			app_consume_open_requests(&a, []string{bpath})
+			li_chk(&bad, app_active(&a) != da, "precondition: the handed-over file is in front")
+			li_chk(&bad, !a.menu.ctx, "the menu on the tab that was left is closed")
+			a.menu.item = 1
+			command_dispatch(.Menu_Activate, {}, &a, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "sentinel", fmt.tprintf("...and Enter copies nothing from either tab (clipboard %q)", cm_clip()))
+		}
+
+		// (c) The tab menu's target is the DOCUMENT, by gen: the tab is closed and a
+		// new document lands in its slot before the pick -- Close Tab refuses and the
+		// newcomer survives. Sabotage: resolve the tab by slot.
+		fmt.println("-- (c) a tab target survives its slot being reused --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			cm_add_doc(&a, "one\n", "1.txt")
+			cm_add_doc(&a, "two\n", "2.txt")
+			cm_add_doc(&a, "three\n", "3.txt")
+			slot := 2
+			menu_open_tab_ctx(&a, 10, slot)
+			saved := a.menu
+			app_close(&a, slot) // the middle-click: the strip closes the targeted tab
+			li_chk(&bad, !a.menu.ctx, "closing the targeted tab closes its menu")
+			fresh := cm_add_doc(&a, "newcomer\n", "new.txt")
+			li_chk(&bad, len(a.docs) > slot && a.docs[slot] == fresh, fmt.tprintf("precondition: the newcomer took slot %d", slot))
+			// The menu as it was: a pick that arrives after all of that.
+			a.menu = saved
+			delete(a.notice);a.notice = ""
+			menu_run_pick(&a, cm_item(tab_menu_items, .Tab_Close_This), {}, &w, &t, 10)
+			live := 0
+			for x in a.docs {if x != nil {live += 1}}
+			li_chk(&bad, len(a.docs) > slot && a.docs[slot] == fresh && live == 3, fmt.tprintf("Close Tab refuses: the newcomer in the reused slot survives (%d tabs)", live))
+			li_chk(&bad, strings.contains(a.notice, "TARGET CHANGED"), fmt.tprintf("...and says so (%q)", a.notice))
+		}
+
+		// (d) The selection moves under an open menu (the find worker's first merge
+		// does exactly this): Copy still copies what was right-clicked. Sabotage:
+		// skip menu_target_apply.
+		fmt.println("-- (d) a pick re-imposes the captured selection --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			da := cm_add_doc(&a, "alpha beta gamma\n", "a.txt")
+			sel(da, 0, 5)
+			menu_open_target(&a, editor_ctx_items, 100, 200, menu_editor_target(da, 2))
+			sel(da, 6, 10) // "beta": moved by something that is not the user
+			menu_run_pick(&a, copy_row, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "alpha", fmt.tprintf("Copy copies the right-clicked selection, not where it moved (%q)", cm_clip()))
+		}
+
+		// (e) An append at the end moves no offset: the menu still works. Any other
+		// write does: the pick refuses with the notice. Sabotage: bump offset_epoch
+		// on an append too.
+		fmt.println("-- (e) offset_epoch: an append keeps the target, an edit does not --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			da := cm_add_doc(&a, "alpha beta gamma\n", "a.txt")
+			sel(da, 0, 5)
+			e0 := da.offset_epoch
+			menu_open_target(&a, editor_ctx_items, 100, 200, menu_editor_target(da, 2))
+			doc_replace_range(da, da.pt.length, 0, transmute([]u8)string("more\n"))
+			li_chk(&bad, da.offset_epoch == e0, fmt.tprintf("an append at the end leaves offset_epoch alone (%d -> %d)", e0, da.offset_epoch))
+			plat.drive_clip_set("sentinel")
+			menu_run_pick(&a, copy_row, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "alpha", fmt.tprintf("...so Copy after a tail append still copies the target (%q)", cm_clip()))
+
+			sel(da, 0, 5)
+			menu_open_target(&a, editor_ctx_items, 100, 200, menu_editor_target(da, 2))
+			doc_replace_range(da, 0, 0, transmute([]u8)string(">"))
+			li_chk(&bad, da.offset_epoch != e0, "an insert before the target moves offset_epoch")
+			plat.drive_clip_set("sentinel")
+			delete(a.notice);a.notice = ""
+			menu_run_pick(&a, copy_row, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "sentinel", fmt.tprintf("...and the pick refuses rather than copy shifted bytes (%q)", cm_clip()))
+			li_chk(&bad, a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("...saying so (%q)", a.notice))
+		}
+		mode_done("ctxmenutargettest", bad)
+	}
+
+	// --- `newtpad ctxmenusurfacetest` -- every row, from a real right press ---------
+	//
+	// Spec §7 test 3, for the surfaces built so far (the editor and the gutter).
+	// Each case presses the right button through frame_context_press at a point,
+	// clicks the row at the centre of its menu_layout rect through menu_hit_test,
+	// and runs it through frame_menu_command -- the main loop's own three calls.
+	// Before the click the live caret is moved somewhere else, so a row that read
+	// the caret instead of the target lands somewhere visibly wrong. A coverage
+	// check fails if a row of either list has no case.
+	@(private = "file")
+	ctx_menu_surface_test_run :: proc() {
+		bad := 0
+		if !cm_clip_on("ctxmenusurfacetest") {
+			li_chk(&bad, false, "drive mode on, so the clipboard is the virtual one")
+			mode_done("ctxmenusurfacetest", bad)
+			return
+		}
+		h: Headless_Gpu
+		W, H := f32(1000), f32(640)
+		if !headless_gpu_init(&h, i32(W), i32(H), "ctxmenusurfacetest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("ctxmenusurfacetest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		SRC :: "alpha beta gamma\nsecond line here\nthird\n"
+		Case :: struct {
+			name:      string,
+			gutter:    bool,
+			sel_a:     int, // the selection before the press
+			sel_c:     int,
+			row, col:  int, // the press, in rows and cells (col -1 = in the gutter)
+			cmd:       Command_Id,
+			clip_in:   string,
+			want_clip: string, // "" = do not check
+			want_text: string, // "" = do not check
+			want_sel:  [2]int, // {-1,-1} = do not check
+			want_mark: int, // a bookmarked line start, -1 = none expected
+			enabled:   bool,
+		}
+		cases := [?]Case {
+			// Inside the selection "beta": kept, and the rows act on it.
+			{"editor: Cut inside the selection", false, 6, 10, 0, 7, .Cut, "", "beta", "alpha  gamma\nsecond line here\nthird\n", {-1, -1}, -1, true},
+			{"editor: Copy inside the selection", false, 6, 10, 0, 7, .Copy, "", "beta", "", {6, 10}, -1, true},
+			{"editor: Paste over the selection", false, 6, 10, 0, 7, .Paste, "XY", "", "alpha XY gamma\nsecond line here\nthird\n", {-1, -1}, -1, true},
+			{"editor: Select All", false, 6, 10, 0, 7, .Select_All, "", "", "", {0, len(SRC)}, -1, true},
+			{"editor: Find seeds from the selection", false, 6, 10, 0, 7, .Find_Open, "", "", "", {-1, -1}, -1, true},
+			{"editor: Filter Lines seeds from the selection", false, 6, 10, 0, 7, .Filter_Open, "", "", "", {-1, -1}, -1, true},
+			// Outside it: the caret moves to the press, so Paste lands there and
+			// Cut/Copy have nothing to take.
+			{"editor: Paste at the press, outside", false, 0, 5, 1, 7, .Paste, "XY", "", "alpha beta gamma\nsecond XYline here\nthird\n", {-1, -1}, -1, true},
+			{"editor: Copy greys outside the selection", false, 0, 5, 1, 7, .Copy, "", "", "", {-1, -1}, -1, false},
+			// The gutter: the press selects the clicked line.
+			{"gutter: Copy takes the clicked line", true, 0, 0, 1, -1, .Copy, "", "second line here\n", "", {-1, -1}, -1, true},
+			{"gutter: Cut removes it", true, 0, 0, 1, -1, .Cut, "", "second line here\n", "alpha beta gamma\nthird\n", {-1, -1}, -1, true},
+			{"gutter: Toggle Bookmark marks the clicked line", true, 0, 0, 1, -1, .Bookmark_Toggle, "", "", "", {-1, -1}, 17, true},
+			// ...and a selection already covering it is kept, whole.
+			{"gutter: a multi-line selection is kept for Copy", true, 0, 34, 1, -1, .Copy, "", "alpha beta gamma\nsecond line here\n", "", {-1, -1}, -1, true},
+			{"gutter: Toggle Bookmark inside it still marks the clicked line", true, 0, 34, 1, -1, .Bookmark_Toggle, "", "", "", {-1, -1}, 17, true},
+		}
+		covered: map[Command_Id]bool
+		defer delete(covered)
+		gcovered: map[Command_Id]bool
+		defer delete(gcovered)
+		for c in cases {
+			if c.gutter {gcovered[c.cmd] = true} else {covered[c.cmd] = true}
+			a: App
+			menu_init(&a.menu)
+			a.settings = settings_default()
+			a.settings.gutter = c.gutter
+			rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &a, &h.window, 0, 0, 0, false}
+			active_render_ctx = &rc
+			metrics_recompute(&rc)
+			menu_bar_apply(&a, W)
+			d := cm_add_doc(&a, SRC, "surface.txt")
+			px, char_w, lh := rc.px, rc.char_w, rc.line_h
+			doc_update_top_inset(d)
+			doc_update_gutter(d, char_w, c.gutter)
+			d.view_cols = doc_view_cols(W, char_w, doc_wraps(d))
+			d.view_rows = doc_visible_rows(d, H, lh)
+			drawn := doc_drawn_rows(d, H, lh)
+			d.anchor, d.cursor = c.sel_a, c.sel_c
+			plat.drive_clip_set(c.clip_in if c.clip_in != "" else "sentinel")
+
+			win := &h.window
+			win.mouse_pressed, win.mouse_down, win.mouse_middle_pressed = false, false, false
+			top, _ := doc_content_box(d, H)
+			py := top + (f32(c.row) + 0.5) * lh
+			pxx := GUTTER.x + 2 if c.col < 0 else col_x(char_w, c.col) + char_w * 0.25
+			win.mouse_x, win.mouse_y = i32(pxx), i32(py)
+			win.mouse_right_pressed = true
+			frame_context_press(&a, &h.gfx, &h.text, win, d, px, char_w, drawn, drawn)
+			ok_open := a.menu.ctx && a.menu.target.surface == (.Gutter if c.gutter else .Editor)
+			li_chk(&bad, ok_open, fmt.tprintf("%s: the press opened the %s menu (ctx %v, surface %v)", c.name, "gutter" if c.gutter else "editor", a.menu.ctx, a.menu.target.surface))
+			if !ok_open {app_destroy(&a);continue}
+			// Somewhere else entirely: the row must act on the target, not on this.
+			d.anchor, d.cursor = len(SRC), len(SRC)
+			items := menu_items(&a)
+			L := menu_layout(&h.text, &a, W, H)
+			k := -1
+			for rr in L.rows {if items[rr.i].cmd == c.cmd {k = rr.i;win.mouse_y = i32(rr.y + rr.h * 0.5)}}
+			if k < 0 {li_chk(&bad, false, fmt.tprintf("%s: the menu shows a %v row", c.name, c.cmd));app_destroy(&a);continue}
+			li_chk(&bad, item_enabled(&a, items[k]) == c.enabled, fmt.tprintf("%s: the %v row is %s", c.name, c.cmd, "live" if c.enabled else "greyed"))
+			if !c.enabled {app_destroy(&a);continue}
+			win.mouse_x = i32(L.x0 + (L.w - L.lane) * 0.5)
+			win.mouse_pressed = true
+			mit, consumed := menu_hit_test(&a, &h.text, win, W, H)
+			li_chk(&bad, consumed && mit.cmd == c.cmd, fmt.tprintf("%s: the click at the row's centre picks %v (%v)", c.name, c.cmd, mit.cmd))
+			d = frame_menu_command(mit, &a, win, &h.text, drawn)
+			if c.want_clip != "" {li_chk(&bad, cm_clip() == c.want_clip, fmt.tprintf("%s: clipboard %q (want %q)", c.name, cm_clip(), c.want_clip))}
+			if c.want_text != "" {
+				body := doc_debug_string(d)
+				li_chk(&bad, body == c.want_text, fmt.tprintf("%s: text %q (want %q)", c.name, body, c.want_text))
+				delete(body)
+			}
+			if c.want_sel[0] >= 0 {
+				lo, hi := doc_sel_range(d)
+				li_chk(&bad, lo == c.want_sel[0] && hi == c.want_sel[1], fmt.tprintf("%s: selection %d..%d (want %d..%d)", c.name, lo, hi, c.want_sel[0], c.want_sel[1]))
+			}
+			if c.want_mark >= 0 {
+				li_chk(&bad, len(d.bookmarks) == 1 && d.bookmarks[0] == c.want_mark, fmt.tprintf("%s: bookmarks %v (want [%d])", c.name, d.bookmarks[:], c.want_mark))
+			}
+			if c.cmd == .Find_Open || c.cmd == .Filter_Open {
+				li_chk(&bad, d.find.active && string(d.find.query[:]) == "beta", fmt.tprintf("%s: the bar is open on the target's text (%q)", c.name, string(d.find.query[:])))
+			}
+			li_chk(&bad, !a.menu.ctx, fmt.tprintf("%s: the pick closed the menu", c.name))
+			app_destroy(&a)
+		}
+		active_render_ctx = nil
+		// Every row of both lists has a case.
+		for it in editor_ctx_items {if it.cmd != .None && !covered[it.cmd] {li_chk(&bad, false, fmt.tprintf("coverage: the editor menu's %v row has no case", it.cmd))}}
+		for it in gutter_ctx_items {if it.cmd != .None && !gcovered[it.cmd] {li_chk(&bad, false, fmt.tprintf("coverage: the gutter menu's %v row has no case", it.cmd))}}
+		mode_done("ctxmenusurfacetest", bad)
 	}
 
 	// --- `newtpad teartest` -- dragging a tab out into its own window ---------
@@ -12406,7 +13008,7 @@ when NEWTPAD_TESTS {
 		{
 			a := ts_menu_app(src, COLS)
 			defer app_destroy(&a)
-			a.menu.ctx_col = target
+			a.menu.target = menu_header_target(&a, target)
 			check(bad, "unsorted", &a, true, false, false, false)
 			// The other half of the reason rule, and the half that has teeth:
 			// "Then by" is disabled HERE too, but for a different reason -- there
@@ -12426,7 +13028,7 @@ when NEWTPAD_TESTS {
 			defer app_destroy(&a)
 			d := app_active(&a)
 			table_sort_set(d, target, false)
-			a.menu.ctx_col = target
+			a.menu.target = menu_header_target(&a, target)
 			check(bad, "sorted by this column", &a, true, true, true, true)
 		}
 
@@ -12439,7 +13041,7 @@ when NEWTPAD_TESTS {
 			d := app_active(&a)
 			other := (target + 1) % COLS
 			table_sort_set(d, other, false)
-			a.menu.ctx_col = target
+			a.menu.target = menu_header_target(&a, target)
 			check(bad, "sorted by another column", &a, true, true, false, true)
 		}
 
@@ -12457,7 +13059,7 @@ when NEWTPAD_TESTS {
 			for i in 0 ..< TABLE_SORT_KEYS_MAX {full[i] = {col = i, desc = false}}
 			ok := table_sort_build(d, full[:])
 			li_chk(bad, ok, "precondition: the cap-filling build succeeds")
-			a.menu.ctx_col = target
+			a.menu.target = menu_header_target(&a, target)
 			check(bad, "vector full, this column not in it", &a, true, false, false, true)
 			why := item_disabled_reason(&a, find(table_header_menu_items, .Table_Sort_Then_Asc))
 			li_chk(bad, why != "", fmt.tprintf("...and the disabled Then-by row carries a reason rather than a bare grey-out (%q)", why))
@@ -12474,7 +13076,7 @@ when NEWTPAD_TESTS {
 			defer app_destroy(&a)
 			d := app_active(&a)
 			d.table = false
-			a.menu.ctx_col = target
+			a.menu.target = menu_header_target(&a, target)
 			check(bad, "not in table view", &a, false, false, false, false)
 		}
 	}
@@ -12916,7 +13518,7 @@ when NEWTPAD_TESTS {
 		// an empty index, which is the state that found that dependency.
 		doc_index_start(d)
 		for !doc_index_done(d) {}
-		menu_open_ctx(&a, table_header_menu_items, 0, 0, 0) // the header menu, on column 0
+		menu_open_target(&a, table_header_menu_items, 0, 0, menu_header_target(&a, 0)) // the header menu, on column 0
 		menu_close(&a)
 		command_dispatch(.Table_Filter_Open, {}, &a, nil, &t, 10)
 		li_chk(bad, table_filtered(d), "the Filter row opens a filter on the column the menu was on")
@@ -12985,7 +13587,7 @@ when NEWTPAD_TESTS {
 				// menu_hit_test claims that band for the bar before it looks at any
 				// dropdown (the v0.43.0 tab-menu bug), so an anchor of 0,0 here would
 				// reproduce that instead of whatever is actually wrong.
-				menu_open_ctx(&a, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, 0)
+				menu_open_target(&a, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, menu_header_target(&a, 0))
 				menu_close(&a)
 				command_dispatch(.Table_Filter_Open, {}, &a, nil, &ht, 10)
 				W, H := f32(1200), f32(900)
@@ -13002,10 +13604,12 @@ when NEWTPAD_TESTS {
 				win.mouse_x, win.mouse_y = i32(x0 + w * 0.5), i32(ry)
 				idx := menu_item_at(&ht, &a, f32(win.mouse_x), f32(win.mouse_y), W, H)
 				li_chk(bad, idx == 3, fmt.tprintf("a click on the first value row hit-tests to it (%d, want 3)", idx))
-				cmd, consumed := menu_hit_test(&a, &ht, &win, W, H)
-				li_chk(bad, consumed && cmd == .Table_Filter_Toggle, fmt.tprintf("...and the click yields the toggle command (%v, consumed %v)", cmd, consumed))
-				li_chk(bad, a.menu.ctx_payload == 0, fmt.tprintf("...carrying that row's own value index (%d)", a.menu.ctx_payload))
-				command_dispatch(cmd, {}, &a, nil, &ht, 10)
+				mit, consumed := menu_hit_test(&a, &ht, &win, W, H)
+				li_chk(bad, consumed && mit.cmd == .Table_Filter_Toggle, fmt.tprintf("...and the click yields the toggle command (%v, consumed %v)", mit.cmd, consumed))
+				li_chk(bad, mit.payload == 0, fmt.tprintf("...carrying that row's own value index (%d)", mit.payload))
+				// Through menu_run_pick, the route main.odin's frame_menu_command takes.
+				menu_run_pick(&a, mit, {}, nil, &ht, 10)
+				li_chk(bad, a.menu.ctx_payload == 0, fmt.tprintf("...which leaves the payload for the command (%d)", a.menu.ctx_payload))
 				// Value index 0 is "a" under the ascending order, and "a" has ONE row.
 				// It was "b" (two rows) while the list came back first-seen.
 				li_chk(bad, table_sort_rows(d) == 3, fmt.tprintf("...and the grid really loses the row (%d of 4)", table_sort_rows(d)))
@@ -13028,7 +13632,7 @@ when NEWTPAD_TESTS {
 		{
 			st: plat.Text
 			command_dispatch(.Table_Filter_Clear, {}, &a, nil, &st, 10)
-			menu_open_ctx(&a, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, 0)
+			menu_open_target(&a, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, menu_header_target(&a, 0))
 			menu_close(&a)
 			command_dispatch(.Table_Filter_Open, {}, &a, nil, &st, 10)
 			li_chk(bad, menu_is_filter_dropdown(&a), "precondition: the value dropdown is open")
@@ -13083,7 +13687,7 @@ when NEWTPAD_TESTS {
 				bd := app_active(&b)
 				doc_index_start(bd)
 				for !doc_index_done(bd) {}
-				menu_open_ctx(&b, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, 0)
+				menu_open_target(&b, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, menu_header_target(&b, 0))
 				menu_close(&b)
 				command_dispatch(.Table_Filter_Open, {}, &b, nil, &ct, 10)
 				H := f32(2000) // a window with room for all sixty, so only the cap can shorten it
@@ -13212,7 +13816,7 @@ when NEWTPAD_TESTS {
 		d := app_active(&a)
 		doc_index_start(d)
 		for !doc_index_done(d) {}
-		menu_open_ctx(&a, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, 0)
+		menu_open_target(&a, table_header_menu_items, 20, TAB_STRIP_H + MENU_BAR_H + 40, menu_header_target(&a, 0))
 		menu_close(&a)
 		command_dispatch(.Table_Filter_Open, {}, &a, nil, &mt, 10)
 		W, H := f32(1200), f32(900)
@@ -13254,7 +13858,8 @@ when NEWTPAD_TESTS {
 		win: plat.Window
 		win.mouse_pressed = true
 		win.mouse_x, win.mouse_y = cx, i32(sepy)
-		cmd, consumed := menu_hit_test(&a, &mt, &win, W, H)
+		hit, consumed := menu_hit_test(&a, &mt, &win, W, H)
+		cmd := hit.cmd
 		li_chk(bad, consumed && cmd == .None, fmt.tprintf("a click on the separator runs nothing and is swallowed (%v, consumed %v)", cmd, consumed))
 		li_chk(bad, menu_is_filter_dropdown(&a), "...AND THE MENU STAYS OPEN, which is the bug")
 
@@ -13269,7 +13874,8 @@ when NEWTPAD_TESTS {
 		li_chk(bad, menu_item_at(&mt, &a, x_bar, row_y, W, H) == -1, "the scrollbar strip picks no row, though a value row spans that height")
 		win.mouse_pressed = true
 		win.mouse_x, win.mouse_y = i32(x_bar), i32(row_y)
-		cmd, consumed = menu_hit_test(&a, &mt, &win, W, H)
+		hit, consumed = menu_hit_test(&a, &mt, &win, W, H)
+		cmd = hit.cmd
 		li_chk(bad, consumed && cmd == .None, fmt.tprintf("...so clicking it toggles nothing (%v)", cmd))
 		li_chk(bad, menu_is_filter_dropdown(&a), "...and leaves the menu open, like any other dead space inside it")
 
@@ -13277,7 +13883,8 @@ when NEWTPAD_TESTS {
 		// field people will click at deliberately.
 		win.mouse_pressed = true
 		win.mouse_x, win.mouse_y = cx, i32(y0 + sx(1) + MENU_ITEM_H * 0.5)
-		cmd, consumed = menu_hit_test(&a, &mt, &win, W, H)
+		hit, consumed = menu_hit_test(&a, &mt, &win, W, H)
+		cmd = hit.cmd
 		li_chk(bad, consumed && cmd == .None && menu_is_filter_dropdown(&a), fmt.tprintf("a click on the search box likewise leaves it open (%v, open %v)", cmd, menu_is_filter_dropdown(&a)))
 
 		// -- DRAGGING THE SCROLLBAR ---------------------------------------------
@@ -13406,7 +14013,8 @@ when NEWTPAD_TESTS {
 		win.mouse_pressed = true
 		win.mouse_x, win.mouse_y = i32(x0 + w + 50), i32(sepy)
 		li_chk(bad, !menu_dropdown_hit(&mt, &a, f32(win.mouse_x), f32(win.mouse_y), W, H), "precondition: that point is outside the dropdown")
-		cmd, consumed = menu_hit_test(&a, &mt, &win, W, H)
+		hit, consumed = menu_hit_test(&a, &mt, &win, W, H)
+		cmd = hit.cmd
 		li_chk(bad, consumed && cmd == .None, "a click outside is still swallowed rather than reaching the document")
 		li_chk(bad, !menu_is_filter_dropdown(&a), "...and DOES close the menu")
 	}
@@ -13458,7 +14066,7 @@ when NEWTPAD_TESTS {
 		// .Menu_Close.
 		pick :: proc(a: ^App, cmd: Command_Id, col: int) {
 			t: plat.Text
-			menu_open_ctx(a, table_header_menu_items, 0, 0, col)
+			menu_open_target(a, table_header_menu_items, 0, 0, menu_header_target(a, col))
 			menu_close(a)
 			command_dispatch(cmd, {}, a, nil, &t, 10)
 		}
@@ -20890,7 +21498,7 @@ if __name__ == "__main__":
 				// and tall enough that the whole menu fits above.
 				SH := TAB_STRIP_H + MENU_BAR_H + full + MENU_ITEM_H * 2
 				anchor_y := SH - MENU_ITEM_H
-				menu_open_ctx(&a, items, 400, anchor_y, 0)
+				menu_open_target(&a, items, 400, anchor_y, menu_header_target(&a, 0))
 				fx, fy, fw, fh := menu_dropdown_rect(&t, &a, 1280, SH)
 
 				flipped := fy < anchor_y
@@ -20933,7 +21541,7 @@ if __name__ == "__main__":
 				// CONTROL: the same menu on a tall window does NOT flip. Without
 				// this, a rect that always flipped would pass everything above.
 				menu_close(&a)
-				menu_open_ctx(&a, items, 400, TAB_STRIP_H + MENU_BAR_H, 0)
+				menu_open_target(&a, items, 400, TAB_STRIP_H + MENU_BAR_H, menu_header_target(&a, 0))
 				_, ty, _, _ := menu_dropdown_rect(&t, &a, 1280, 720)
 				down := ty == TAB_STRIP_H + MENU_BAR_H
 				fmt.printfln("  ...and with room below it opens downward from the anchor: %v %s", down, "OK" if down else "FAIL")
@@ -21433,12 +22041,17 @@ if __name__ == "__main__":
 				if d != nil {
 					copy_row := preview_menu_items[0]
 					pm_chk(&bad, copy_row.cmd == .Copy, "the first row is Copy")
+					// The row reads the menu's TARGET (what was right-clicked), so each
+					// probe captures the selection the way the right press does.
+					cap :: proc(a: ^App, d: ^Document) {a.menu.target = {surface = .Preview, doc_gen = d.gen, epoch = d.offset_epoch, v = Preview_Target{d.md_sel_a, d.md_sel_b, d.md_sel_on}}}
 					d.md_sel_on = false
+					cap(&a, d)
 					off := copy_row.enabled != nil && copy_row.enabled(&a)
 					d.md_sel_on = true
 					// A range, not a bare flag: md_sel_range refuses a zero-width
 					// selection, and `on` alone is what a bare click leaves behind.
 					d.md_sel_a, d.md_sel_b = Md_Pos{block = 0, span = 0, off = 0}, Md_Pos{block = 0, span = 0, off = 4}
+					cap(&a, d)
 					on := copy_row.enabled != nil && copy_row.enabled(&a)
 					d.md_sel_on = false
 					// A BARE CLICK sets md_sel_on with both ends equal, and
@@ -21450,6 +22063,7 @@ if __name__ == "__main__":
 					// whole-branch review.
 					d.md_sel_on = true
 					d.md_sel_a, d.md_sel_b = Md_Pos{block = 0, span = 0, off = 3}, Md_Pos{block = 0, span = 0, off = 3}
+					cap(&a, d)
 					bare := copy_row.enabled != nil && copy_row.enabled(&a)
 					d.md_sel_on = false
 					pm_chk(&bad, on, "Copy is enabled while a PREVIEW selection is live")
@@ -39008,6 +39622,32 @@ if __name__ == "__main__":
 				os.remove(pb_path)
 			}
 
+			// U-04: A MENU-TARGET COMMAND IS NOT IN THE PALETTE, for EVERY command.
+			// The four tab rows and the four column-filter rows used to be listed
+			// here, acting on whatever the last context menu left behind; the
+			// exclusion was a hand list of six. Now it is command_table's `.Menu`
+			// column, and this walks the whole enum so a new menu command cannot
+			// reach Ctrl+P -- or keys.txt -- by someone forgetting it.
+			{
+				u04 := 0
+				for c in Command_Id {
+					if !command_needs_menu_target(c) {continue}
+					if command_in_palette(c) {
+						u04 += 1
+						fmt.printfln("  FAIL %v acts on a menu target and is in the palette", c)
+					}
+					if got, ok := command_from_name(fmt.tprintf("%v", c)); ok {
+						u04 += 1
+						fmt.printfln("  FAIL %v acts on a menu target and keys.txt binds it (%v)", c, got)
+					}
+				}
+				n_menu := 0
+				for c in Command_Id {if command_needs_menu_target(c) {n_menu += 1}}
+				fmt.printfln("menu-target commands out of the palette and keys.txt: %d commands, %d leaks %s", n_menu, u04, "OK" if u04 == 0 && n_menu >= 14 else "FAIL")
+				if n_menu < 14 {u04 += 1}
+				bad += u04
+			}
+
 			// Non-zero exit, for the reason keytest grew one: a mode that only ever
 			// prints its verdict is a mode whose verdict a sweep can miss.
 			mode_done("palettetest", bad)
@@ -50079,6 +50719,47 @@ if __name__ == "__main__":
 				// The filter latch stands the read-only surface down like the others.
 				r = press(.Split, ED + 40, 200, pressed = false, d = Drag_Latches{filter_sel = true})
 				pr_chk(&bad, !r.ro, "while a filter selection is dragging, Split's preview half stands down")
+
+				// ctx_press_route's truth table (context-menu spec §5). Every right
+				// press below the tab strip goes through it, so a surface it routes
+				// wrongly is a menu on the wrong thing.
+				fmt.println("-- the right press --")
+				RTOP :: f32(110) // the first text row (below a find bar)
+				BOT :: f32(700) // the status bar's top
+				GX :: f32(50) // the gutter's right edge
+				cp :: proc(md: Md_Mode = .Off, mx := f32(300), my := f32(300), table := false, is_text := true, filter := false, overlay := false, left := false, gutter := false, header := false) -> Ctx_Press {
+					return ctx_press_route(is_text, table, md, filter, overlay, left, gutter, mx, my, CT, RTOP, BOT, GX, ED, header)
+				}
+				Cp_Row :: struct {
+					got, want: Ctx_Press,
+					what:      string,
+				}
+				crows := []Cp_Row {
+					{cp(), .Editor, "a press on the text opens the editor menu"},
+					{cp(my = CT - 1), .None, "above CHROME_TOP: the tab strip's own reader"},
+					{cp(left = true), .Swallow, "with the left button held it is ignored"},
+					{cp(overlay = true), .Swallow, "over an overlay (history, an open menu) nothing opens"},
+					{cp(is_text = false), .Swallow, "a settings page has no menu"},
+					{cp(my = BOT), .Swallow, "the status bar has no menu (owner's decision)"},
+					{cp(my = BOT - 1), .Editor, "...its last pixel above does"},
+					{cp(my = RTOP - 1), .Swallow, "the find bar has no menu (owner's decision)"},
+					{cp(my = RTOP), .Editor, "...the first row's top pixel is the editor's"},
+					{cp(gutter = true, mx = GX - 1), .Gutter, "in the gutter: the gutter menu"},
+					{cp(gutter = true, mx = GX), .Editor, "...its clip edge is the text's"},
+					{cp(gutter = false, mx = GX - 1), .Editor, "with the gutter off, the margin is the text's"},
+					{cp(filter = true), .Filter, "a filter list that owns the view"},
+					{cp(filter = true, gutter = true, mx = GX - 1), .Filter, "...owns its gutter too"},
+					{cp(md = .Preview), .Preview, "Preview: the preview menu"},
+					{cp(md = .Split, mx = ED), .Preview, "Split, right of the divider: the preview"},
+					{cp(md = .Split, mx = ED - 1), .Editor, "Split, left of it: the editor"},
+					{cp(table = true, header = true, my = RTOP - 30), .Table_Header, "a table's header row"},
+					{cp(table = true), .Table_Cell, "a table cell"},
+					{cp(table = true, my = RTOP - 1), .Swallow, "between the header and the rows: nothing"},
+					{cp(table = true, left = true, header = true), .Swallow, "...and a held left button beats the header too"},
+				}
+				for cr in crows {
+					pr_chk(&bad, cr.got == cr.want, fmt.tprintf("right: %s (%v)", cr.what, cr.got))
+				}
 				return bad
 			}
 			fmt.println("pressroutetest:")
@@ -50108,6 +50789,22 @@ if __name__ == "__main__":
 		// editor surface: the caret blink and the current-line tint.
 		if os.args[1] == "surfacetest" {
 			surface_test_run()
+			return true
+		}
+
+		// `newtpad ctxmenuseamtest` / `ctxmenutargettest` / `ctxmenusurfacetest` --
+		// one-argument, no path, sweepable. The context menus' one layout, their
+		// target model, and every editor and gutter row from a real right press.
+		if os.args[1] == "ctxmenuseamtest" {
+			ctx_menu_seam_test_run()
+			return true
+		}
+		if os.args[1] == "ctxmenutargettest" {
+			ctx_menu_target_test_run()
+			return true
+		}
+		if os.args[1] == "ctxmenusurfacetest" {
+			ctx_menu_surface_test_run()
 			return true
 		}
 

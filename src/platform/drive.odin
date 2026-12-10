@@ -194,6 +194,8 @@ when NEWTPAD_TESTS {
 			return win.WPARAM('0') + win.WPARAM(u16(k) - u16(Key.Num0))
 		case .F1 ..= .F12:
 			return win.WPARAM(win.VK_F1) + win.WPARAM(u16(k) - u16(Key.F1))
+		case .Apps:
+			return win.VK_APPS
 		}
 		return 0
 	}
@@ -304,7 +306,7 @@ when NEWTPAD_TESTS {
 		case .Escape:
 			if alt {return 0, false}
 			return 27, false
-		case .None, .Left, .Right, .Up, .Down, .Home, .End, .Page_Up, .Page_Down, .Delete, .F1 ..= .F12:
+		case .None, .Left, .Right, .Up, .Down, .Home, .End, .Page_Up, .Page_Down, .Delete, .F1 ..= .F12, .Apps:
 		}
 		return 0, false
 	}

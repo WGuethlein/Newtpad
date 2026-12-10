@@ -229,9 +229,9 @@ is_eol_lf :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return 
 is_eol_crlf :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && d.eol == .CRLF}
 
 // The header context menu's predicates. All of them read the target column off
-// app.menu.ctx_col rather than taking a parameter -- Menu_Item.enabled takes
+// menu_target_col rather than taking a parameter -- Menu_Item.enabled takes
 // only the app -- which is why this menu's rows are checked against a context
-// column and the bar's never are.
+// column and the bar's never are. A stale target has no column, so its rows grey.
 //
 // Every one of them has to agree with command_dispatch's own `doc != nil &&
 // doc.table` guard on the six commands, or a row paints live and no-ops: the
@@ -250,7 +250,9 @@ has_live_sort :: proc(app: ^App) -> bool {return table_sorted(app_active(app))}
 @(private = "file")
 is_sort_key_col :: proc(app: ^App) -> bool {
 	if !in_table_view(app) {return false}
-	_, ok := table_sort_key(app_active(app), app.menu.ctx_col)
+	col, cok := menu_target_col(app)
+	if !cok {return false}
+	_, ok := table_sort_key(app_active(app), col)
 	return ok
 }
 
@@ -261,8 +263,10 @@ is_sort_key_col :: proc(app: ^App) -> bool {
 can_then_by :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	if !table_sorted(d) {return false}
-	if _, ok := table_sort_key(d, app.menu.ctx_col); ok {return true}
-	return table_sort_can_add(d, app.menu.ctx_col)
+	col, cok := menu_target_col(app)
+	if !cok {return false}
+	if _, ok := table_sort_key(d, col); ok {return true}
+	return table_sort_can_add(d, col)
 }
 
 @(private = "file")
@@ -385,7 +389,7 @@ menu_filter_requery :: proc(app: ^App) {
 	items := menu_filter_items(app)
 	app.menu.ctx_items = items
 	app.menu.top = 0
-	app.menu.item_scrolled = -2 // the row set changed under it: let the draw resolve once
+	app.menu.item_scrolled = -2 // the row set changed under it: let menu_settle resolve once
 	app.menu.item = -1
 	app.menu.hover = -1 // an index into the OLD row set points at a different row now
 	for it, i in items {
@@ -703,7 +707,7 @@ menus := []Menu {
 // reader of a rendered document actually does. Copy is the one that matters --
 // the whole complaint is that a selection could be made and not taken anywhere.
 preview_menu_items := []Menu_Item {
-	{cmd = .Copy, enabled = has_sel_any},
+	{cmd = .Copy, enabled = target_has_sel},
 	{cmd = .Select_All, enabled = has_doc},
 	sep,
 	// The way back to the source, from the surface you are looking at. Ctrl+M
@@ -785,8 +789,8 @@ first_row_is_data :: proc(app: ^App, _: Menu_Item) -> bool {
 // table's sort menu uses to explain a dead row).
 @(private = "file")
 tab_has_path :: proc(app: ^App) -> bool {
-	d := menu_ctx_tab_doc(app)
-	return d != nil && d.path != ""
+	d, _, ok := menu_target_tab(app)
+	return ok && d.path != ""
 }
 
 // More than one tab open? Close Others is dead on a single tab -- there are no
@@ -796,14 +800,53 @@ tab_has_others :: proc(app: ^App) -> bool {
 	return app != nil && app_live_count(app) > 1
 }
 
-// The document the tab menu targets, or nil. One producer, so the enabled
-// predicates, the disabled reasons and the four commands cannot disagree about
-// which tab is being acted on.
-menu_ctx_tab_doc :: proc(app: ^App) -> ^Document {
-	if app == nil {return nil}
-	s := app.menu.ctx_tab
-	if s < 0 || s >= len(app.docs) {return nil}
-	return app.docs[s]
+// The document the tab menu targets and its CURRENT slot, found by gen. One
+// producer, so the enabled predicates, the disabled reasons and the four commands
+// cannot disagree about which tab is being acted on. It replaced a stored slot
+// index (`ctx_tab`), which a close-then-open between the open and the pick
+// silently re-aimed at whatever document landed in that slot.
+menu_target_tab :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
+	if app == nil || app.menu.target.surface != .Tab {return nil, -1, false}
+	return menu_target_doc(app)
+}
+
+// The column a header or column-filter menu targets. ok=false when the target is
+// not a column, or is stale (menu_target_valid), so a .Menu command never acts on
+// a column of a document other than the one right-clicked.
+menu_target_col :: proc(app: ^App) -> (col: int, ok: bool) {
+	if app == nil {return 0, false}
+	s := app.menu.target.surface
+	if s != .Table_Header && s != .Table_Filter {return 0, false}
+	h, is_h := app.menu.target.v.(Header_Target)
+	if !is_h || !menu_target_valid(app) {return 0, false}
+	return h.col, true
+}
+
+// The column a .Menu table command acts on, for command_dispatch: nothing on a
+// document that is not a grid (the arms' old `doc.table` guard), and a refusal
+// WITH the notice when the target has gone stale -- a reload, an edit or a tab
+// switch since the menu opened -- rather than a sort of whatever column 0 is now.
+menu_cmd_col :: proc(app: ^App, doc: ^Document) -> (col: int, ok: bool) {
+	if doc == nil || !doc.table {return 0, false}
+	col, ok = menu_target_col(app)
+	if !ok {app_note(app, MENU_TARGET_STALE_NOTE)}
+	return
+}
+
+// menu_target_tab for command_dispatch: the same answer, with the notice when the
+// tab the menu was opened on has gone.
+menu_cmd_tab :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
+	doc, slot, ok = menu_target_tab(app)
+	if !ok {app_note(app, MENU_TARGET_STALE_NOTE)}
+	return
+}
+
+// A header (or its filter dropdown's) target on column `col` of the active
+// document. The chevron, the header right-press and the tests all build it here.
+menu_header_target :: proc(app: ^App, col: int, surface := Menu_Surface.Table_Header) -> Menu_Target {
+	d := app_active(app)
+	if d == nil {return {}}
+	return {surface = surface, doc_gen = d.gen, epoch = d.offset_epoch, v = Header_Target{col = col}}
 }
 
 tab_menu_items := []Menu_Item {
@@ -812,6 +855,255 @@ tab_menu_items := []Menu_Item {
 	sep,
 	{cmd = .Tab_Close_This},
 	{cmd = .Tab_Close_Others, enabled = tab_has_others},
+}
+
+// --- context menus: the target model (context-menu spec §2) -----------------
+//
+// A context menu acts on a Menu_Target CAPTURED WHEN IT OPENS -- never on "the
+// active document's caret, later". The caret is the wrong thing to act on: the
+// find worker's first merge can move the selection under an open menu, and a tab
+// switch, a reload or a close can replace the document outright. The target
+// names its document BY GEN (palette_pick_target's precedent), never by pointer:
+// a stored ^Document is the v0.92.0 use-after-free class, and a gen that no live
+// document carries is simply a stale target, which every reader refuses.
+Menu_Surface :: enum u8 {
+	None,
+	Tab,
+	Table_Header,
+	Table_Filter, // the column filter's dropdown, opened from the header menu
+	Editor,
+	Gutter,
+	Preview,
+	Table_Cell,
+	Filter,
+}
+
+// The editor's: the press offset and the selection the press left (kept when the
+// press landed inside it, collapsed to the press otherwise). `block`: a live
+// column rectangle was kept, and anchor/cursor are not the selection.
+Text_Target :: struct {
+	off:            int,
+	anchor, cursor: int,
+	block:          bool,
+}
+
+// The gutter's: the line the press selected.
+Gutter_Target :: struct {
+	line_start:     int,
+	anchor, cursor: int,
+}
+
+// The preview's selection as the press left it.
+Preview_Target :: struct {
+	a, b: Md_Pos,
+	on:   bool,
+}
+
+Header_Target :: struct {
+	col: int,
+}
+
+Tab_Target :: struct {
+	slot: int,
+}
+
+Menu_Target :: struct {
+	surface: Menu_Surface,
+	doc_gen: u64, // the target document, found BY GEN; never a stored pointer
+	epoch:   u64, // doc.offset_epoch at capture
+	v:       union {
+		Text_Target,
+		Gutter_Target,
+		Preview_Target,
+		Header_Target,
+		Tab_Target,
+	},
+}
+
+// What a pick says when its target has gone: a reload, an edit, a close or a
+// query change since the menu opened. Never a silent no-op, and never "act on
+// whatever is there now".
+MENU_TARGET_STALE_NOTE :: "[THE MENU'S TARGET CHANGED - right-click again]"
+
+// The editor text's menu (spec §4). Fixed skeleton: Cut and Copy grey without a
+// selection rather than disappearing. Cut from the list on purpose (principle 3):
+// Undo/Redo, Delete, the text operations, Word Wrap, bookmarks -- each has a chord
+// and a menu-bar home.
+editor_ctx_items := []Menu_Item {
+	{cmd = .Cut, enabled = target_has_sel},
+	{cmd = .Copy, enabled = target_has_sel},
+	{cmd = .Paste, enabled = has_doc},
+	{cmd = .Select_All, enabled = has_doc},
+	sep,
+	// Both seed their query from the selection the target carries (find_seed reads
+	// the selection menu_target_apply has just put back).
+	{cmd = .Find_Open, enabled = has_doc},
+	{cmd = .Filter_Open, enabled = has_doc},
+}
+
+// The gutter's menu (spec §4). The press selected the line, so these act on it.
+gutter_ctx_items := []Menu_Item {
+	{cmd = .Copy, enabled = target_has_sel},
+	{cmd = .Cut, enabled = target_has_sel},
+	sep,
+	{cmd = .Bookmark_Toggle, enabled = has_doc},
+}
+
+// Does the TARGET carry a selection? Not the active document's live one: the
+// rows describe what the pick will act on, and that is the captured selection
+// menu_target_apply re-imposes.
+@(private = "file")
+target_has_sel :: proc(app: ^App) -> bool {
+	switch v in app.menu.target.v {
+	case Text_Target:
+		return v.block || v.anchor != v.cursor
+	case Gutter_Target:
+		return v.anchor != v.cursor
+	case Preview_Target:
+		return v.on && !md_pos_eq(v.a, v.b)
+	case Header_Target, Tab_Target:
+	}
+	return false
+}
+
+// A target on a DOCUMENT surface must be the active document; a tab menu's need
+// not be (it names its tab, and the strip activates it anyway).
+@(private = "file")
+menu_surface_on_doc :: proc(s: Menu_Surface) -> bool {
+	#partial switch s {
+	case .None, .Tab:
+		return false
+	}
+	return true
+}
+
+// The target's document, by gen over app.docs, or ok=false when none carries it.
+menu_target_doc :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
+	if app == nil || app.menu.target.surface == .None {return nil, -1, false}
+	for d, i in app.docs {
+		if d != nil && d.gen == app.menu.target.doc_gen {return d, i, true}
+	}
+	return nil, -1, false
+}
+
+// Is the target still the thing that was right-clicked? Its document is live by
+// gen; on a document surface it is the ACTIVE document; and no write that can move
+// a byte offset has happened since (offset_epoch -- an append does not count).
+menu_target_valid :: proc(app: ^App) -> bool {
+	d, slot, ok := menu_target_doc(app)
+	if !ok {return false}
+	if menu_surface_on_doc(app.menu.target.surface) {
+		if slot != app.active {return false}
+		if d.offset_epoch != app.menu.target.epoch {return false}
+	}
+	return true
+}
+
+// Put the captured selection back on the target document before an .Active
+// command runs, so the existing command reads exactly what was right-clicked.
+// Refuses -- with the notice, and returns false -- when the target is stale.
+menu_target_apply :: proc(app: ^App) -> bool {
+	if !menu_target_valid(app) {
+		app_note(app, MENU_TARGET_STALE_NOTE)
+		return false
+	}
+	d, _, _ := menu_target_doc(app)
+	switch v in app.menu.target.v {
+	case Text_Target:
+		if v.block && block_active(d) {break} // the rectangle IS the selection
+		if block_active(d) {block_clear(d)}
+		md_sel_clear(d) // one live selection per window
+		d.anchor, d.cursor = v.anchor, v.cursor
+	case Gutter_Target:
+		if block_active(d) {block_clear(d)}
+		md_sel_clear(d)
+		d.anchor, d.cursor = v.anchor, v.cursor
+	case Preview_Target:
+		d.md_sel_a, d.md_sel_b, d.md_sel_on = v.a, v.b, v.on
+		if v.on {d.anchor = d.cursor} // the editor's goes, per the one-selection rule
+	case Header_Target, Tab_Target:
+	}
+	return true
+}
+
+// The ONE route from a picked row to its command, for the click and for Enter
+// alike: close (unless the row is a checkbox that stays open), re-impose the
+// target for an .Active command picked on a document surface, dispatch. A bar
+// dropdown's target is .None, so its rows dispatch exactly as they always did.
+menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Window, t: ^plat.Text, rows: int) {
+	// Asked BEFORE the close: `target` outlives menu_close on purpose (the .Menu
+	// commands read it after), so only `ctx` says whether THIS pick came off a
+	// context menu. A bar row's pick -- or the bar's Commands item, which arrives
+	// here with the menu already closed -- must never re-impose a stale target.
+	from_ctx := app.menu.ctx
+	if !command_keeps_menu_open(it.cmd) {menu_close(app)}
+	app.menu.ctx_payload = it.payload
+	if it.cmd == .None {return}
+	if from_ctx && command_table[it.cmd].target == .Active && menu_surface_on_doc(app.menu.target.surface) {
+		if !menu_target_apply(app) {return}
+		// The gutter's Toggle Bookmark acts on the LINE whose number was clicked,
+		// not on the caret's line: with a multi-line selection kept (the gutter
+		// press rule), the caret sits at one end of it, and the command's own
+		// caret-line rule would mark a line the user did not point at.
+		if g, is_g := app.menu.target.v.(Gutter_Target); is_g && it.cmd == .Bookmark_Toggle {
+			d, _, _ := menu_target_doc(app)
+			if _, ok := doc_bookmark_toggle_at(d, g.line_start); !ok {
+				app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
+			}
+			return
+		}
+	}
+	command_dispatch(it.cmd, ev, app, w, t, rows)
+}
+
+// A RIGHT press while a menu or the palette is up, before anything else reads it
+// (main.odin calls this ahead of menu_hit_test). Over the palette: it dismisses
+// the palette and is consumed -- no menu opens over a dismissed modal. Inside an
+// open dropdown: ignored. Anywhere else: the menu closes and the press is LEFT for
+// frame_context_press, so a right-click elsewhere reopens the menu at the new
+// point in one gesture (owner's decision), the way native context menus behave.
+menu_right_press_overlays :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) {
+	if !win.mouse_right_pressed {return}
+	if app.palette.active {
+		palette_close(app)
+		win.mouse_right_pressed = false
+		return
+	}
+	if !menu_is_active(app) {return}
+	if menu_dropdown_active(app) && menu_dropdown_hit(t, app, f32(win.mouse_x), f32(win.mouse_y), w, h) {
+		win.mouse_right_pressed = false
+		return
+	}
+	menu_close(app)
+}
+
+// Open a context menu on `tg` at (x, y), the point before menu_layout's edge
+// rules. Only a KEYBOARD open pre-arms a row (the `item` field's contract): a
+// mouse-opened menu has no accent row until an arrow key gives it one.
+//
+// `items` is not copied, so it must outlive the menu: a package-level slice or
+// one App owns, never a temp_allocator build -- free_all runs once per frame and
+// a menu by definition survives into the next frame's draw and hit-test.
+menu_open_target :: proc(app: ^App, items: []Menu_Item, x, y: f32, tg: Menu_Target, keyboard := false) {
+	app.menu.mode = false
+	app.menu.open = -1
+	app.menu.query_len = 0 // a search box starts empty on every open
+	app.menu.ctx = true
+	app.menu.ctx_items = items
+	app.menu.ctx_x = x
+	app.menu.ctx_y = y
+	app.menu.target = tg
+	app.menu.ctx_kbd = keyboard
+	app.menu.item = menu_step_items(app, items, -1, 1) if keyboard else -1
+	app.menu.hover = -1
+	app.menu.top = 0
+	app.menu.item_scrolled = -2
+	app.menu.rows = 0
+}
+
+// The target of an EDITOR press at `off`, as frame_context_press leaves it.
+menu_editor_target :: proc(d: ^Document, off: int) -> Menu_Target {
+	return {surface = .Editor, doc_gen = d.gen, epoch = d.offset_epoch, v = Text_Target{off = off, anchor = d.anchor, cursor = d.cursor, block = block_active(d)}}
 }
 
 // Menu bar / dropdown state. `mode` is menu-bar keyboard mode with nothing open
@@ -856,34 +1148,29 @@ Menu_State :: struct {
 	// no bar title to light.
 	ctx:       bool,
 	ctx_items: []Menu_Item,
-	ctx_x:     f32, // anchor, top-left, before menu_dropdown_rect's edge clamp
+	ctx_x:     f32, // anchor, top-left, before menu_layout's edge rules
 	ctx_y:     f32,
-	// The table column the context menu targets. Written by exactly two procs --
-	// menu_open_ctx sets it, menu_open_at clears it -- and read by the six
-	// Table_Sort commands in command_dispatch, which run AFTER the menu that
-	// picked them has been closed. That ordering is why menu_close must not
-	// clear it; see menu_close.
-	ctx_col:   int,
-	// The TAB SLOT a tab context menu targets, on exactly the same terms as
-	// ctx_col above and for the same reason: the four Tab_* commands run after the
-	// menu that picked them has closed, so the target has to outlive the menu.
-	//
-	// A slot, not a display index. Display order is the order of live entries in
-	// app.docs and a slot survives another tab being closed in between, which a
-	// display index does not -- and the commands on this menu include two that
-	// close tabs.
-	ctx_tab:   int,
-	// The picked row's Menu_Item.payload, left here by menu_hit_test for the same
-	// reason ctx_col is: the command runs after the menu has closed, so anything it
-	// needs from the row has to outlive the menu.
+	// What the context menu acts on (Menu_Target, above). Written by
+	// menu_open_target, zeroed by menu_open_at, and read by the .Menu commands in
+	// command_dispatch, which run AFTER the menu that picked them has closed --
+	// which is why menu_close must not clear it; see menu_close. It replaced
+	// ctx_col (a column) and ctx_tab (a slot index), both of which survived the
+	// document they described.
+	target:    Menu_Target,
+	// The picked row's Menu_Item.payload, left here by menu_run_pick for the same
+	// reason `target` is: the command runs after the menu has closed, so anything
+	// it needs from the row has to outlive the menu.
 	ctx_payload: int,
+	// The context menu was opened from the keyboard. Only that open pre-arms a
+	// row; kept so a reopen of the same menu (the filter's) can honour it.
+	ctx_kbd:   bool,
 
 	// The column filter dropdown's search box. A fixed buffer, not a [dynamic]u8:
 	// it lives on the App for the life of the process and this is a filter over a
 	// list of column values, where a query past a line's worth of text has already
 	// stopped narrowing anything.
 	//
-	// UNLIKE ctx_col and ctx_payload, this IS cleared on close -- it is read only
+	// UNLIKE target and ctx_payload, this IS cleared on close -- it is read only
 	// while the dropdown is open (menu_filter_items), so a stale query would
 	// silently pre-filter the next column's values.
 	query:       [128]u8,
@@ -939,26 +1226,23 @@ menu_init :: proc(m: ^Menu_State) {
 	m.ctx_items = nil
 	m.ctx_x = 0
 	m.ctx_y = 0
-	m.ctx_col = 0
+	m.target = {}
 }
 
-// Deliberately does NOT clear ctx_col, and this is the whole of why: both routes
-// from a picked row to its command close the menu FIRST and dispatch second --
-// menu_hit_test evaluates item_enabled, calls this, and returns the command for
-// main.odin to dispatch; .Menu_Activate does the same in commands.odin because
-// the item may open the palette. Clearing here therefore aimed every one of the
-// six Table_Sort commands at column 0 while item_enabled had already greyed the
-// row for column N, which is exactly the draw-disagrees-with-effect divergence
-// Menu_Item.enabled exists to prevent.
+// Deliberately does NOT clear `target`, and this is the whole of why: the one
+// route from a picked row to its command, menu_run_pick, closes the menu FIRST and
+// dispatches second (the item may open the palette, or reopen a menu). Clearing
+// here aimed every one of the six Table_Sort commands at column 0 when this was
+// ctx_col -- the draw-disagrees-with-effect divergence Menu_Item.enabled exists
+// to prevent.
 //
-// Leaving it set is safe because nothing can read a stale value: the predicates
-// and item_disabled_reason only run while a dropdown holding those rows is open,
-// menu_open_ctx overwrites it on every open, menu_open_at clears it, and the six
-// commands are reachable from no other route -- no bar row carries them, the
-// palette excludes them (palette.odin), and a hand-written keymap chord cannot
-// reach them either: command_from_name (keymap.odin) refuses any name for which
-// command_needs_menu_target (commands.odin) holds. That is true by construction,
-// not by the accident of nothing having bound one yet.
+// Leaving it set is safe because a stale value cannot be ACTED on: every accessor
+// (menu_target_col, menu_target_tab, menu_target_apply) re-finds the document by
+// gen and checks its offset_epoch, menu_open_target overwrites the target on every
+// open, menu_open_at zeroes it, and the .Menu commands are reachable from no other
+// route -- no bar row carries them, the palette excludes them (palette.odin), and
+// a hand-written keymap chord cannot reach them either: command_from_name
+// (keymap.odin) refuses any name for which command_needs_menu_target holds.
 // Does the menu bar occupy a row this frame, and what that makes CHROME_TOP.
 //
 // Applied ONCE per frame and BEFORE anything reads CHROME_TOP. The input pass
@@ -1070,18 +1354,31 @@ menu_hover_item :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window) {
 	}
 }
 
-// Returns the command a click selected (.None if it selected nothing) and
-// whether the click was consumed. The caller dispatches, so the menu never has
-// to know how commands run.
-menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) -> (cmd: Command_Id, consumed: bool) {
-	if !win.mouse_pressed {return .None, false}
+// Returns the ROW a click picked (cmd .None if it picked nothing) and whether the
+// click was consumed. The caller hands a picked row to frame_menu_command, which
+// runs menu_run_pick -- the one route from a row to its command, shared with
+// Enter -- so the menu never has to know how commands run, and a row's payload
+// and target travel with it rather than being left on the menu as side effects.
+//
+// A PICKED row leaves the menu open here: menu_run_pick closes it (or keeps it,
+// for a checkbox row), so the close-then-dispatch order has one owner.
+menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) -> (it: Menu_Item, consumed: bool) {
+	// A middle press while a dropdown is open is the menu's too: the tab strip
+	// reads it as "close this tab", and a click meant to dismiss a menu must not
+	// close a tab behind it (spec §6).
+	if !win.mouse_pressed && !(win.mouse_middle_pressed && menu_dropdown_active(app)) {return {}, false}
 	mx, my := f32(win.mouse_x), f32(win.mouse_y)
+	if !win.mouse_pressed {
+		if !menu_dropdown_hit(t, app, mx, my, w, h) {menu_close(app)}
+		consume_click(win)
+		return {}, true
+	}
 
 	if MENU_BAR_SHOWN && my >= TAB_STRIP_H && my < TAB_STRIP_H + MENU_BAR_H {
 		if cmd := menu_bar_command_at(t, w, mx); cmd != .None {
 			menu_close(app)
 			consume_click(win)
-			return cmd, true
+			return {cmd = cmd}, true
 		}
 		if i := menu_title_at(t, mx); i >= 0 {
 			if app.menu.open == i {menu_close(app)} else {menu_open_at(app, i)}
@@ -1089,15 +1386,15 @@ menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) ->
 			menu_close(app) // empty bar area: swallow, don't move the caret
 		}
 		consume_click(win)
-		return .None, true
+		return {}, true
 	}
 
 	if menu_dropdown_active(app) {
 		picked := Command_Id.None
 		inside := menu_dropdown_hit(t, app, mx, my, w, h)
 		if idx := menu_item_at(t, app, mx, my, w, h); idx >= 0 {
-			it := menu_items(app)[idx]
-			if item_enabled(app, it) {picked = it.cmd;app.menu.ctx_payload = it.payload}
+			row := menu_items(app)[idx]
+			if item_enabled(app, row) {picked = row.cmd;it = row}
 		}
 		// Any click while a dropdown is open is consumed, as native menus do —
 		// clicking away closes it rather than also moving the caret.
@@ -1118,17 +1415,13 @@ menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) ->
 		// `inside` has to come from menu_dropdown_hit rather than from
 		// `menu_item_at(...) < 0`, because that is precisely the conflation that
 		// caused the bug -- see menu_dropdown_hit's comment.
-		close := true
-		if command_keeps_menu_open(picked) {
-			close = false
-		} else if inside && picked == .None {
-			close = false
-		}
-		if close {menu_close(app)}
+		// A picked row is menu_run_pick's to close or keep; only a pick of
+		// NOTHING outside the box closes here.
+		if picked == .None && !inside {menu_close(app)}
 		consume_click(win)
-		return picked, true
+		return it, true
 	}
-	return .None, false
+	return {}, false
 }
 
 // Take the click entirely. Clearing mouse_down matters as much as mouse_pressed:
@@ -1201,7 +1494,7 @@ item_disabled_reason :: proc(app: ^App, it: Menu_Item) -> string {
 		// The TARGET tab, not the active one: the menu may be open on a tab that
 		// is not in front, and explaining the active tab's state there would be a
 		// reason for the wrong file.
-		if t := menu_ctx_tab_doc(app); t != nil && t.path == "" {return command_disabled_hint(it.cmd)}
+		if t, _, ok := menu_target_tab(app); ok && t.path == "" {return command_disabled_hint(it.cmd)}
 	case .Tab_Close_Others:
 		if app_live_count(app) <= 1 {return command_disabled_hint(it.cmd)}
 	case .Table_Sort_Then_Asc, .Table_Sort_Then_Desc:
@@ -1210,8 +1503,8 @@ item_disabled_reason :: proc(app: ^App, it: Menu_Item) -> string {
 		// being dead is its own explanation there. This is the one state that
 		// isn't, per the brief: two keys already live, neither of them this
 		// column, so the row reads as broken without saying why.
-		if table_sorted(d) {
-			if _, ok := table_sort_key(d, app.menu.ctx_col); !ok && !table_sort_can_add(d, app.menu.ctx_col) {
+		if col, cok := menu_target_col(app); cok && table_sorted(d) {
+			if _, ok := table_sort_key(d, col); !ok && !table_sort_can_add(d, col) {
 				return command_disabled_hint(it.cmd)
 			}
 		}
@@ -1238,7 +1531,24 @@ item_enabled :: proc(app: ^App, it: Menu_Item) -> bool {
 // First selectable item at or after `from`, walking `dir`. Skips separators and
 // disabled rows so keyboard navigation never parks on something inert.
 menu_step :: proc(app: ^App, mi, from, dir: int) -> int {
-	items := menus[mi].items
+	return menu_step_walk(app, menus[mi].items, from, dir)
+}
+
+// The same walk over ANY row set -- a context menu's included, which has no
+// index into `menus` and which menu_step therefore could not serve. That gap is
+// why Down on an open context menu used to replace it with the File menu.
+//
+// Starts at the row AFTER `from` in `dir` (from = -1 with dir = 1 is "the first
+// selectable row"), and wraps. -1 when nothing is selectable.
+menu_step_items :: proc(app: ^App, items: []Menu_Item, from, dir: int) -> int {
+	if len(items) == 0 {return -1}
+	start := from + dir
+	if from < 0 && dir < 0 {start = len(items) - 1}
+	return menu_step_walk(app, items, start, dir)
+}
+
+@(private = "file")
+menu_step_walk :: proc(app: ^App, items: []Menu_Item, from, dir: int) -> int {
 	i := from
 	for _ in 0 ..< len(items) {
 		if i < 0 {i = len(items) - 1}
@@ -1257,11 +1567,11 @@ menu_open_at :: proc(app: ^App, mi: int) {
 	// true for a context menu too (ctx never touches `open`), so a stray key
 	// while a context menu was up silently swapped it for File's dropdown
 	// while still reading ctx_items for the draw and hit-test. Clearing
-	// ctx_items and ctx_col alongside ctx matches menu_close, so no stale
-	// slice or column survives into the bar menu.
+	// ctx_items and the target alongside ctx matches menu_close, so no stale
+	// slice or target survives into the bar menu.
 	app.menu.ctx = false
 	app.menu.ctx_items = nil
-	app.menu.ctx_col = 0
+	app.menu.target = {}
 	app.menu.query_len = 0
 	app.menu.mode = true
 	app.menu.open = clamp(mi, 0, len(menus) - 1)
@@ -1272,59 +1582,11 @@ menu_open_at :: proc(app: ^App, mi: int) {
 	app.menu.rows = 0
 }
 
-// Open a context menu at (x, y), the point the caller measured before
-// clamping — menu_dropdown_rect applies the window clamp when it draws, not
-// here. Two input paths reach it, both in main.odin's table block and both
-// carrying table_header_menu_items: a left click on the header's chevron
-// (table_header_at) and a right click anywhere in a header cell
-// (table_header_cell_at) -- NOT table_header_col_at, an older procedure that
-// answers a similar-sounding question but does not clip to the grid's right
-// edge, so a press past it resolves to the last column instead of to
-// nothing. The right-click path was written against table_header_cell_at
-// specifically to avoid that; see its own comment in table.odin.
+// Open the TAB context menu on `slot`, at the point the caller measured. The
+// target names the tab's DOCUMENT by gen (menu_target_tab), not the slot: a
+// close-then-open between the open and the pick puts a different document in
+// that slot, and a slot-addressed Close Tab would close it.
 //
-// `items` is not copied, so the caller must pass a slice that outlives the
-// menu. main.odin's frame loop calls free_all(context.temp_allocator) once
-// per frame, and a menu by definition survives into the NEXT frame's draw
-// and hit-test -- so a slice built from context.temp_allocator and stored
-// here dangles the moment that free_all runs. The caller must pass a
-// package-level []Menu_Item (like `menus`) or one owned by App, never a
-// temp_allocator build. Menu_Item holds only a Command_Id and two procedure
-// pointers (no strings), so only the slice's backing store is at risk here,
-// not anything it points to.
-menu_open_ctx :: proc(app: ^App, items: []Menu_Item, x, y: f32, col: int) {
-	app.menu.mode = false
-	app.menu.open = -1
-	app.menu.query_len = 0 // a search box starts empty on every open, per column
-	app.menu.ctx = true
-	app.menu.ctx_items = items
-	app.menu.ctx_x = x
-	app.menu.ctx_y = y
-	app.menu.ctx_col = col
-	app.menu.ctx_tab = -1 // a header menu targets a column, never a tab
-	// menu_step walks menus[mi].items by menu INDEX, which a context menu has
-	// none of — first-enabled found directly instead, same rule (skip
-	// separators and disabled rows) menu_step applies for the bar.
-	app.menu.item = -1
-	app.menu.hover = -1
-	for it, i in items {
-		if item_enabled(app, it) {
-			app.menu.item = i
-			break
-		}
-	}
-	app.menu.top = 0
-	app.menu.item_scrolled = -2
-	app.menu.rows = 0
-}
-
-// Open the TAB context menu on `slot`, at the point the caller measured.
-//
-// Its own entry point rather than a `kind` parameter on menu_open_ctx, because
-// the two menus target different things and the targets must not be settable at
-// once: a stale ctx_col read by a Tab_ command, or a stale ctx_tab read by a
-// Table_Sort one, is the "captured index consumed in the wrong space" shape this
-// codebase keeps producing. Each opener sets its own target and clears the other.
 // THE Y IS THIS PROCEDURE'S, not the caller's, and that is where the bug was.
 //
 // menu_hit_test claims every click in the band [TAB_STRIP_H, TAB_STRIP_H +
@@ -1337,21 +1599,10 @@ menu_open_ctx :: proc(app: ^App, items: []Menu_Item, x, y: f32, col: int) {
 // The caller passed the y before. Now it cannot, so the rule cannot be got wrong
 // at a second call site, and menutest can assert it.
 menu_open_tab_ctx :: proc(app: ^App, x: f32, slot: int) {
-	menu_open_ctx(app, tab_menu_items, x, TAB_STRIP_H + MENU_BAR_H, 0)
-	app.menu.ctx_col = 0
-	app.menu.ctx_tab = slot
-	// The first-enabled highlight was chosen against ctx_tab == -1 above, when
-	// every path-dependent row read as disabled. Re-run it now the target is set,
-	// or a right-click on a saved tab would open with Close highlighted.
-	app.menu.item = -1
-	app.menu.hover = -1
-	app.menu.item_scrolled = -2 // the highlight is being re-picked; resolve against the new one
-	for it, i in tab_menu_items {
-		if item_enabled(app, it) {
-			app.menu.item = i
-			break
-		}
-	}
+	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return}
+	d := app.docs[slot]
+	tg := Menu_Target{surface = .Tab, doc_gen = d.gen, epoch = d.offset_epoch, v = Tab_Target{slot = slot}}
+	menu_open_target(app, tab_menu_items, x, TAB_STRIP_H + MENU_BAR_H, tg)
 }
 
 // --- layout ---
@@ -1473,12 +1724,12 @@ menu_origin :: proc(t: ^plat.Text, app: ^App) -> (x0, y0: f32) {
 
 // --- drawing ---
 
-menu_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, win: ^plat.Window, width, height: f32) {
+menu_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, win: ^plat.Window, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
 	// Hidden: no bar, no titles, no Commands item. A DROPDOWN can still be open
 	// over the document -- the rail's hamburger opens one without the bar coming
 	// back -- so that draw is below this return, not inside the branch.
 	if !MENU_BAR_SHOWN {
-		if menu_dropdown_active(app) {menu_draw_dropdown(gfx, qp, t, app, width, height)}
+		if menu_dropdown_active(app) {menu_draw_dropdown(gfx, qp, t, app, width, height, trace)}
 		return
 	}
 	cw := plat.text_char_width(t, UI_PX)
@@ -1517,47 +1768,44 @@ menu_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^
 	}
 
 	if !menu_dropdown_active(app) {return}
-	menu_draw_dropdown(gfx, qp, t, app, width, height)
+	menu_draw_dropdown(gfx, qp, t, app, width, height, trace)
+}
+
+// What the dropdown draw actually painted, row by row: ctxmenuseamtest holds it
+// against menu_layout().rows, so a draw that re-derives a coordinate instead of
+// reading the layout fails there (the Draw_Trace pattern, for the menu).
+Menu_Draw_Trace :: struct {
+	x0, y0, w, h: f32,
+	rows:         [dynamic]Menu_Row_Rect,
 }
 
 @(private = "file")
-menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, width, height: f32) {
+menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
 	items := menu_items(app)
 	cw := plat.text_char_width(t, UI_PX)
-	// Same geometry the hit-test uses, y included — see menu_dropdown_rect. This
-	// used to take y from menu_origin and only x/w/h from the rect, which is what
-	// made a flip-up impossible to add safely.
-	x0, y0, dw, h := menu_dropdown_rect(t, app, width, height)
+	// EVERY coordinate below comes out of menu_layout -- the box, the rows, the
+	// gutter, the bar -- and the hit-test, the hover, the wheel and the scrollbar
+	// read the same call. Nothing here computes a coordinate of its own, and
+	// nothing here resolves the scroll: that is menu_settle's, in the input phase.
+	L := menu_layout(t, app, width, height)
+	x0, y0, dw, h := L.x0, L.y0, L.w, L.h
+	if trace != nil {
+		trace.x0, trace.y0, trace.w, trace.h = x0, y0, dw, h
+		clear(&trace.rows)
+	}
 
 	plat.quads_draw(gfx, qp, []plat.Quad {
 			{pos = {x0 - sx(1), y0}, size = {dw + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
 			{pos = {x0, y0 + sx(1)}, size = {dw, h}, color = g_theme[.Bg_Panel]},
 		})
 
-	// Keep the highlighted item visible, then draw from the scroll offset.
-	menu_scroll_to_item(app, items, h)
-	app.menu.rows = rows_fitting(items, app.menu.top, h)
-
-	// Items begin one pixel down, inside the border. The bottom bound must be
-	// measured from THAT origin, not from y0: measuring from y0 gave the items
-	// h-1 of room while the hit-test gave them h, so a dropdown that fit exactly
-	// lost its last row on screen while still being clickable — which is how
-	// Edit > Font became an invisible-but-live strip at the bottom of the menu.
-	// Draw exactly the rows rows_fitting says fit — the same count the hit-test
-	// uses. Deciding independently here (a bound measured from the box origin
-	// rather than the items origin) dropped the last row on screen while it
-	// stayed clickable, which is how Edit > Font became an invisible live strip.
-	items_y0 := y0 + sx(1)
-	y := items_y0
-	// Read from the same producers dropdown_w read, not re-derived here. The
-	// label origin used to be a literal sx(28) while the width budgeted a
-	// character-cell approximation; that is two procedures owning one coordinate,
-	// which is the shape this file's comments say every seam bug here has taken.
-	gutter := menu_gutter(items)
-	pad := sx(MENU_CONTENT_PAD_96)
-	last := app.menu.top + app.menu.rows
-	for i := app.menu.top; i < min(last, len(items)); i += 1 {
+	gutter := L.gutter
+	pad := L.pad
+	for r in L.rows {
+		i := r.i
 		it := items[i]
+		y := r.y
+		if trace != nil {append(&trace.rows, r)}
 		if it.cmd == .None && it.text != "" { // a label row: the filter's search box
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + sx(4), y + sx(3)}, size = {dw - sx(8), MENU_ITEM_H - sx(6)}, color = g_theme[.Bg_Raised]}})
 			// Muted when it is showing the prompt, primary when it is showing what
@@ -1565,13 +1813,10 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 			// cannot be read as a query that matches nothing.
 			typed := app.menu.query_len > 0
 			plat.text_draw(gfx, t, it.text, x0 + sx(12), y + MENU_ITEM_H - sx(9), UI_PX, g_theme[.Text_Primary] if typed else g_theme[.Text_Muted])
-			y += MENU_ITEM_H
 			continue
 		}
-		if it.cmd == .None { // separator
-			sh := MENU_ITEM_H * 0.4
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + sx(8), y + sh * 0.5}, size = {dw - sx(16), sx(1)}, color = g_theme[.Border_Strong]}})
-			y += sh
+		if it.cmd == .None { // separator: its height is the layout's (item_h)
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + sx(8), y + r.h * 0.5}, size = {dw - sx(16), sx(1)}, color = g_theme[.Border_Strong]}})
 			continue
 		}
 		on := item_enabled(app, it)
@@ -1615,7 +1860,6 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 		if trailing != "" {
 			plat.text_draw(gfx, t, trailing, x0 + dw - pad - menu_text_w(t, trailing, UI_PX), ty, UI_PX, g_theme[.Text_Muted])
 		}
-		y += MENU_ITEM_H
 	}
 
 	// THE ▲/▼ ARROWS ARE GONE, and the scrollbar below is their replacement rather
@@ -1641,7 +1885,7 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 	// agree today. The thumb's position in particular used to be derived here off
 	// `total - app.menu.rows`, which is not the range a drag can reach -- rows are
 	// not all one height, so the two disagreed wherever a separator was in play.
-	if b, _ := menu_vbar(app, items, x0, y0, dw, h); b.shown {
+	if b := L.vbar; b.shown {
 		track := max(sx(MENU_SCROLLBAR_W_96), 2)
 		plat.quads_draw(
 			gfx,
@@ -1669,8 +1913,13 @@ menu_dropdown_rect :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (x0,
 	items := menu_items(app)
 	ox, oy := menu_origin(t, app)
 	w = dropdown_w(app, t, items)
+	// item_h, THE row-height rule the draw and the hit-test walk with. This sum
+	// used to be its own expression -- `MENU_ITEM_H if cmd != .None else 0.4` --
+	// which measured the filter dropdown's search row (a .None row WITH text, a
+	// full row to item_h) at 0.4 of one: the box came up 0.6 rows short of its
+	// own rows, and the last value row fell off the bottom of an unscrolled list.
 	full := f32(0)
-	for it in items {full += MENU_ITEM_H if it.cmd != .None else MENU_ITEM_H * 0.4}
+	for it in items {full += item_h(it)}
 
 	// Clamped to the window, and the two axes still are not the same kind of
 	// clamp. x0 REPOSITIONS: an anchor too close to the right edge slides the
@@ -1725,8 +1974,76 @@ menu_dropdown_rect :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (x0,
 		h = min(full, max(MENU_ITEM_H, below))
 		y0 = oy
 	}
-	x0 = min(ox, max(0, width - w))
+	// x: a CONTEXT menu FLIPS LEFT when its top-left at the pointer would leave
+	// the window -- UI spec §6, "flip left if it would leave the work area" -- so
+	// its right edge lands at the pointer rather than the menu sliding under it to
+	// wherever it happens to fit. A bar dropdown still slides: its anchor is a
+	// title, and a dropdown hanging off the title's LEFT edge would belong to the
+	// title beside it. Either way it never starts left of the window.
+	if app.menu.ctx && ox + w > width {
+		x0 = max(0, ox - w)
+	} else {
+		x0 = max(0, min(ox, width - w))
+	}
 	return
+}
+
+// The open dropdown's geometry, row by row, from ONE producer (CLAUDE.md, one
+// layout per widget): the draw, menu_item_at, menu_dropdown_hit, the hover, the
+// wheel and the scrollbar all read this and none re-derives a coordinate. The
+// rows are the ones the draw will emit, starting at `top`, each at the y the
+// draw paints it and the hit-test accepts it.
+//
+// Pure: reads `app.menu.top` and never writes it. Scroll resolution is
+// menu_settle's, in the input phase -- it used to run inside the draw, which
+// CLAUDE.md forbids, and which is how a drag could be undone by the next paint.
+Menu_Row_Rect :: struct {
+	i:    int, // index into menu_items(app), separators included
+	y, h: f32,
+}
+
+Menu_Layout :: struct {
+	x0, y0, w, h, items_y0: f32,
+	top, count:             int,
+	rows:                   []Menu_Row_Rect, // context.temp_allocator, rebuilt per call
+	vbar:                   Vbar,
+	lane:                   f32,
+	gutter, pad:            f32,
+}
+
+menu_layout :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (L: Menu_Layout) {
+	if !menu_dropdown_active(app) {return}
+	items := menu_items(app)
+	L.x0, L.y0, L.w, L.h = menu_dropdown_rect(t, app, width, height)
+	// Items begin one pixel down, inside the border, and the bottom bound is
+	// measured from THAT origin: measuring from y0 once dropped the last row on
+	// screen while it stayed clickable (Edit > Font, an invisible live strip).
+	L.items_y0 = L.y0 + sx(1)
+	L.top = app.menu.top
+	L.count = rows_fitting(items, L.top, L.h)
+	L.rows = make([]Menu_Row_Rect, L.count, context.temp_allocator)
+	y := L.items_y0
+	for k in 0 ..< L.count {
+		i := L.top + k
+		ih := item_h(items[i])
+		L.rows[k] = {i = i, y = y, h = ih}
+		y += ih
+	}
+	L.vbar, L.lane = menu_vbar(app, items, L.x0, L.y0, L.w, L.h)
+	L.gutter = menu_gutter(items)
+	L.pad = sx(MENU_CONTENT_PAD_96)
+	return
+}
+
+// The input phase's half of the dropdown: bring a MOVED keyboard highlight into
+// view (edge-triggered, see menu_scroll_to_item) and record the drawn row count.
+// main.odin calls it once per frame after the keys and before the draw, which is
+// where CLAUDE.md puts scroll resolution -- not inside the draw.
+menu_settle :: proc(t: ^plat.Text, app: ^App, width, height: f32) {
+	if !menu_dropdown_active(app) {return}
+	L := menu_layout(t, app, width, height)
+	menu_scroll_to_item(app, menu_items(app), L.h)
+	app.menu.rows = rows_fitting(menu_items(app), app.menu.top, L.h)
 }
 
 // Item height, separators included. A .None row carrying text is a label, not a
@@ -1744,9 +2061,7 @@ item_h :: proc(it: Menu_Item) -> f32 {
 // drawn against what is hit-testable — the pair disagreeing is the bug class
 // this codebase keeps producing.
 menu_visible_rows :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> int {
-	if !menu_dropdown_active(app) {return 0}
-	_, _, _, h := menu_dropdown_rect(t, app, width, height)
-	return rows_fitting(menu_items(app), app.menu.top, h)
+	return menu_layout(t, app, width, height).count
 }
 
 // The largest `top` the list can settle on -- the first row after which
@@ -1819,9 +2134,8 @@ menu_vbar :: proc(app: ^App, items: []Menu_Item, x0, oy, w, h: f32) -> (b: Vbar,
 // and a test cannot compare the two without being able to ask where the thumb is.
 // tablesorttest presses exactly on it.
 menu_vbar_at :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (b: Vbar, lane: f32) {
-	if !menu_dropdown_active(app) {return}
-	x0, oy, w, h := menu_dropdown_rect(t, app, width, height)
-	return menu_vbar(app, menu_items(app), x0, oy, w, h)
+	L := menu_layout(t, app, width, height)
+	return L.vbar, L.lane
 }
 
 @(private = "file")
@@ -1867,8 +2181,9 @@ menu_resolve_top :: proc(top, item: int, items: []Menu_Item, h: f32) -> int {
 menu_wheel :: proc(app: ^App, t: ^plat.Text, delta: int, w, h: f32) -> bool {
 	if !menu_dropdown_active(app) || delta == 0 {return false}
 	items := menu_items(app)
-	_, _, _, dh := menu_dropdown_rect(t, app, w, h)
-	vis := rows_fitting(items, app.menu.top, dh)
+	L := menu_layout(t, app, w, h)
+	dh := L.h
+	vis := L.count
 	if vis >= len(items) && app.menu.top == 0 {return true} // nothing to scroll, still ours
 	// Clamped so the last row can reach the bottom and no further: scrolling into
 	// empty space below a list is the thing that makes a list feel broken.
@@ -1961,10 +2276,9 @@ menu_scroll_to :: proc(app: ^App, b: Vbar, my: f32) {
 // no-op. Dragging holds the pointer on the scrollbar's lane, which menu_item_at
 // refuses by design, so `item` stayed on (Select All) and the pull was not.
 //
-// This still resolves scroll INSIDE THE DRAW, which CLAUDE.md forbids outright
-// ("scroll resolution must not happen inside the draw"). Making it edge-triggered
-// removes the bug, not the violation -- see HANDOFF §6bt's Owed for the move to
-// the keyboard handlers that would.
+// It no longer runs inside the draw (CLAUDE.md: "scroll resolution must not
+// happen inside the draw"): menu_settle calls it in the input phase, after the
+// keys and before the paint -- the move HANDOFF §6bt's Owed asked for.
 //
 // Not file-private: tablesorttest drives it directly, because the bug it pins is
 // precisely that the DRAW disagreed with the input phase about who owns `top`,
@@ -1984,7 +2298,7 @@ menu_scroll_to_item :: proc(app: ^App, items: []Menu_Item, h: f32) {
 // at that height — Save, Reload or Exit among them.
 menu_item_at :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> int {
 	if !menu_dropdown_active(app) {return -1}
-	x0, oy, w, h := menu_dropdown_rect(t, app, width, height)
+	L := menu_layout(t, app, width, height)
 	items := menu_items(app)
 	// The SCROLLBAR is not a row. It is drawn inside `w` rather than beside it, so
 	// its lane used to hit-test to whatever row sat at that height -- see
@@ -1993,23 +2307,14 @@ menu_item_at :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> in
 	// move the bar rather than make it inert. The LANE is excluded, not the drawn
 	// track, so the pixels that refuse a row and the pixels that start a drag are
 	// the same pixels.
-	_, lane := menu_vbar(app, items, x0, oy, w, h)
-	if mx < x0 || mx >= x0 + w - lane {return -1}
-	// The rect's own y, not menu_origin's: under a flip-up the two differ by the
-	// whole height of the menu, and this is the half that would still have been
-	// hit-testing the un-flipped box.
-	y0 := oy + sx(1)
-	if my < y0 || my >= y0 + h {return -1} // below a clipped dropdown is not a row
-	y := y0
-	// Starts at the scroll offset and stops at the same count the draw used, so
-	// a row is clickable exactly when it is visible.
-	last := app.menu.top + rows_fitting(items, app.menu.top, h)
-	for i := app.menu.top; i < min(last, len(items)); i += 1 {
-		ih := item_h(items[i])
-		if my >= y && my < y + ih {
-			return i if items[i].cmd != .None else -1
+	if mx < L.x0 || mx >= L.x0 + L.w - L.lane {return -1}
+	if my < L.items_y0 || my >= L.items_y0 + L.h {return -1} // below a clipped dropdown is not a row
+	// The draw's own rows, so a row is clickable exactly when -- and exactly
+	// where -- it is visible.
+	for r in L.rows {
+		if my >= r.y && my < r.y + r.h {
+			return r.i if items[r.i].cmd != .None else -1
 		}
-		y += ih
 	}
 	return -1
 }
@@ -2036,9 +2341,8 @@ menu_item_at :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> in
 // differs by the whole height of the menu under a flip-up.
 menu_dropdown_hit :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> bool {
 	if !menu_dropdown_active(app) {return false}
-	x0, oy, w, h := menu_dropdown_rect(t, app, width, height)
-	y0 := oy + sx(1)
-	return mx >= x0 && mx < x0 + w && my >= y0 && my < y0 + h
+	L := menu_layout(t, app, width, height)
+	return mx >= L.x0 && mx < L.x0 + L.w && my >= L.items_y0 && my < L.items_y0 + L.h
 }
 
 // Not file-private: menutest asserts that every dropdown is wide enough for its
