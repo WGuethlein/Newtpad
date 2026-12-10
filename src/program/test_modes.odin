@@ -4808,6 +4808,36 @@ when NEWTPAD_TESTS {
 		mode_done("instancetest", bad)
 	}
 
+	// --- `newtpad entereoltest` -- Enter writes the document's own terminator (TS-02) ---
+	//
+	// A bare '\n' in a CRLF file silently mixes line endings, and doc.eol is only
+	// detected at open, so the status bar keeps saying CRLF and nothing tells the
+	// user. These checks used to live in the two-argument `<file> edittest`, which
+	// has no verdict: with the CRLF branch sabotaged they printed FAIL and exited 0.
+	@(private = "file")
+	enter_eol_case :: proc(bad: ^int, label, text: string, eol: base.Line_Ending, anchor, cursor: int, want: string) {
+		d: Document
+		d.pt = base.pt_init(transmute([]u8)text)
+		defer base.pt_destroy(&d.pt)
+		d.eol = eol
+		d.anchor, d.cursor = anchor, cursor
+		doc_insert_newline(&d)
+		got := doc_debug_string(&d)
+		li_chk(bad, got == want, fmt.tprintf("%s -> %q (want %q)", label, got, want))
+	}
+
+	enter_eol_test_run :: proc() {
+		bad := 0
+		enter_eol_case(&bad, "Enter on CRLF", "hello\r\nworld\r\n", .CRLF, 5, 5, "hello\r\n\r\nworld\r\n")
+		// Mirror on LF: the fix must not be a hardcoded CRLF.
+		enter_eol_case(&bad, "Enter on LF", "hello\nworld\n", .LF, 5, 5, "hello\n\nworld\n")
+		// .Mixed (a file that already disagrees with itself) takes the LF path.
+		enter_eol_case(&bad, "Enter on Mixed", "hello\nworld\n", .Mixed, 5, 5, "hello\n\nworld\n")
+		// Enter replaces an active selection exactly as doc_insert_rune does.
+		enter_eol_case(&bad, "Enter replaces a selection (CRLF)", "hello\r\nworld\r\n", .CRLF, 7, 12, "hello\r\n\r\n\r\n")
+		mode_done("entereoltest", bad)
+	}
+
 	// --- `newtpad crashreporttest` -- what a real crash leaves behind (CRASH-02..07) ---
 	//
 	// Runs `crashtest null` as a CHILD process on a scratch session directory --
@@ -19413,8 +19443,11 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	require_scratch_session :: proc(mode: string) -> bool {
 		if os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
-			fmt.printfln("%s: refusing to run without NEWTPAD_SESSION_DIR", mode)
-			return false
+			// Exit 2, not a `return false` its caller turns into a normal return:
+			// that exited 0, so a sweep that forgot the variable got 20 green modes
+			// that had run nothing (audit TS-06).
+			fmt.printfln("%s: FAIL -- refusing to run without NEWTPAD_SESSION_DIR", mode)
+			os.exit(2)
 		}
 		return true
 	}
@@ -25516,14 +25549,17 @@ if __name__ == "__main__":
 			defer base.pt_destroy(&doc.pt)
 			defer find_close(&doc)
 
+			// COUNTED from the first line (audit TS-05): this prologue used to print
+			// FAIL before `bad` existed, so a broken gutter round-trip exited 0.
+			bad := 0
 			find_open(&doc, false)
 			for r in straddle {find_input_rune(&doc, r)}
 			find_wait(&doc)
 			fmt.printfln("buffer %d KB, block %d KB", doc.pt.length / 1024, SEARCH_BLOCK / 1024)
-			fmt.printfln("straddling match: %d found, want 2", len(doc.find.matches))
+			li_chk(&bad, len(doc.find.matches) == 2, fmt.tprintf("straddling match: %d found, want 2", len(doc.find.matches)))
 			for m, i in doc.find.matches {
 				want := at if i == 0 else later
-				fmt.printfln("  match %d at %d want %d  %s", i, m, want, "OK" if m == want else "FAIL")
+				li_chk(&bad, m == want, fmt.tprintf("match %d at %d want %d", i, m, want))
 			}
 			// Line numbers for the filter gutter, counted by the worker in the same
 			// pass. Every match here is on its own line, so number == index+1 within
@@ -25533,11 +25569,11 @@ if __name__ == "__main__":
 			for ln, i in doc.filter_line_nos {
 				want := doc.filter_lines[i] / len(line) + 1 // fixed-width lines
 				if ln != want {
-					fmt.printfln("  line %d: got %d want %d FAIL", i, ln, want)
+					fmt.printfln("    line %d: got %d want %d", i, ln, want)
 					nums_ok = false
 				}
 			}
-			fmt.printfln("line numbers correct: %v  %s", nums_ok, "OK" if nums_ok else "FAIL")
+			li_chk(&bad, nums_ok, "filter line numbers are correct")
 
 			// The gutter must widen with the largest number, and col_x/col_at_x must
 			// both shift by it or the caret lands in the wrong column.
@@ -25549,27 +25585,28 @@ if __name__ == "__main__":
 				doc_update_gutter(&doc, cw)
 				g := GUTTER.w
 				round := col_at_x(cw, col_x(cw, 7)) == 7
-				fmt.printfln("gutter %0.f px, col_x/col_at_x round-trip: %v  %s", g, round, "OK" if g > 0 && round else "FAIL")
+				li_chk(&bad, g > 0 && round, fmt.tprintf("gutter %0.f px, col_x/col_at_x round-trip: %v", g, round))
 				doc.filter = false
 				doc_update_gutter(&doc, cw)
 				off := GUTTER.w == 0
-				fmt.printfln("no gutter outside filter view: %v  %s", off, "OK" if off else "FAIL")
+				li_chk(&bad, off, "no gutter outside filter view")
 			}
 
 			// Line starts drive the filter view; each match is on its own line here.
-			fmt.printfln("filter lines: %d (want 2)", len(doc.filter_lines))
+			li_chk(&bad, len(doc.filter_lines) == 2 && len(doc.find.matches) == 2, fmt.tprintf("filter lines: %d (want 2)", len(doc.filter_lines)))
 			for fl, i in doc.filter_lines {
+				if i >= len(doc.find.matches) {break}
 				m := doc.find.matches[i]
 				want := (m / len(line)) * len(line)
-				fmt.printfln("  line %d start %d want %d  %s", i, fl, want, "OK" if fl == want else "FAIL")
+				li_chk(&bad, fl == want, fmt.tprintf("filter line %d starts at %d want %d", i, fl, want))
 			}
 			// Case-insensitive, matching the find bar's behaviour.
 			clear(&doc.find.query)
 			for r in "straddle" {find_input_rune(&doc, r)}
 			find_wait(&doc)
-			fmt.printfln("case-insensitive: %d found, want 2", len(doc.find.matches))
+			li_chk(&bad, len(doc.find.matches) == 2, fmt.tprintf("case-insensitive: %d found, want 2", len(doc.find.matches)))
 
-			bad := findtest_filter_click()
+			bad += findtest_filter_click()
 			bad += findtest_filter_click_frame()
 			bad += findtest_first_paint()
 			bad += findtest_autoselect()
@@ -56175,6 +56212,12 @@ if __name__ == "__main__":
 			return true
 		}
 
+		// `newtpad entereoltest` -- one-argument, counted (audit TS-02).
+		if os.args[1] == "entereoltest" {
+			enter_eol_test_run()
+			return true
+		}
+
 		// `newtpad gutterdrawtest` -- one-argument, sweepable. The line-number
 		// gutter rendered offscreen and compared, pixel for pixel, against
 		// brute-force line numbers (audit 2026-12-09, 07-01/02/03).
@@ -57602,60 +57645,9 @@ if __name__ == "__main__":
 			fmt.printfln("redo x1    : %q", pre(doc_debug_string(&doc)))
 			doc_close(&doc)
 
-			// Enter must write the document's own terminator. A bare '\n' in a CRLF
-			// file silently mixes line endings, and doc.eol is only detected at open,
-			// so the status bar keeps saying CRLF and nothing tells the user.
-			nl: Document
-			nl.pt = base.pt_init(transmute([]u8)string("hello\r\nworld\r\n"))
-			defer base.pt_destroy(&nl.pt)
-			nl.eol = .CRLF
-			nl.cursor, nl.anchor = 5, 5
-			doc_insert_newline(&nl)
-			got := doc_debug_string(&nl)
-			want := "hello\r\n\r\nworld\r\n"
-			ok := got == want
-			fmt.printfln("  %-6s Enter on CRLF -> %q (want %q)", "ok" if ok else "FAIL", got, want)
-
-			// Mirror on LF: the fix must not be a hardcoded CRLF.
-			nl2: Document
-			nl2.pt = base.pt_init(transmute([]u8)string("hello\nworld\n"))
-			defer base.pt_destroy(&nl2.pt)
-			nl2.eol = .LF
-			nl2.cursor, nl2.anchor = 5, 5
-			doc_insert_newline(&nl2)
-			got2 := doc_debug_string(&nl2)
-			want2 := "hello\n\nworld\n"
-			ok2 := got2 == want2
-			fmt.printfln("  %-6s Enter on LF   -> %q (want %q)", "ok" if ok2 else "FAIL", got2, want2)
-
-			// .Mixed (a file that already disagrees with itself) falls through to
-			// the same LF path as .LF -- this was verified by inspection only until
-			// now; same buffer as the LF case above, so a bare LF is the only
-			// possible right answer either way.
-			nl2m: Document
-			nl2m.pt = base.pt_init(transmute([]u8)string("hello\nworld\n"))
-			defer base.pt_destroy(&nl2m.pt)
-			nl2m.eol = .Mixed
-			nl2m.cursor, nl2m.anchor = 5, 5
-			doc_insert_newline(&nl2m)
-			got2m := doc_debug_string(&nl2m)
-			want2m := "hello\n\nworld\n"
-			ok2m := got2m == want2m
-			fmt.printfln("  %-6s Enter on Mixed -> %q (want %q)", "ok" if ok2m else "FAIL", got2m, want2m)
-
-			// Enter must replace an active selection exactly as doc_insert_rune does,
-			// not just splice in beside it -- otherwise Enter with a selection active
-			// behaves differently from typing any other character.
-			nl3: Document
-			nl3.pt = base.pt_init(transmute([]u8)string("hello\r\nworld\r\n"))
-			defer base.pt_destroy(&nl3.pt)
-			nl3.eol = .CRLF
-			nl3.anchor, nl3.cursor = 7, 12 // selects "world"
-			doc_insert_newline(&nl3)
-			got3 := doc_debug_string(&nl3)
-			want3 := "hello\r\n\r\n\r\n"
-			ok3 := got3 == want3
-			fmt.printfln("  %-6s Enter replaces selection -> %q (want %q)", "ok" if ok3 else "FAIL", got3, want3)
+			// The Enter/EOL checks that lived here moved to the counted one-argument
+			// mode `entereoltest` (audit TS-02): this arm has no verdict, so they
+			// printed FAIL and exited 0.
 
 		case mode == "savetest" && len(os.args) > 3:
 			outp := os.args[3]
