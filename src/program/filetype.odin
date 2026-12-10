@@ -267,14 +267,142 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 		t, strength := file_type_for_path(doc.path)
 		if strength != .Known || t == doc.file_type {return}
 	}
-	// 3. A known extension.
+	// 3. A known extension. Sniffing never overrules one.
 	t, strength := file_type_for_path(doc.path)
 	if doc.path != "" && strength == .Known {
 		doc_type_set(doc, t, .Extension)
 		return
 	}
-	// 6. Nothing.
+	// 4. A generic name: the content decides -- but only at the events that may
+	//    change the answer, and an append only while the last look had too little
+	//    to go on (doc_type_append_resniffs).
+	if why == .Appended && !doc_type_append_resniffs(doc) {return}
+	// Once: an untitled buffer still at its default whose last look saw nothing.
+	if why == .Pasted_Into_Empty && (doc.path != "" || doc.type_src != .Default || doc.type_sniff.lines > 0) {return}
+	prev_src := doc.type_src
+	r := doc_type_sniff(doc)
+	doc.type_sniff = r
+	st, decided := file_type_from_sniff(r)
+	unattended := why == .Reload || why == .Appended || why == .Path_Changed
+	if !decided {st = .Plain}
+	if unattended && prev_src == .Sniffed {
+		// 5. A look with too little to go on keeps the decision it would overturn.
+		//    "Too little" is the sniffer's own `undecided` (a long-lined sample),
+		//    AND a whole file shorter than base.SNIFF_MIN_RECORDS lines that says
+		//    nothing: a CSV caught half-rewritten, a log just truncated to empty by
+		//    rotation. Both are WHOLE, so the sniffer cannot call them undecided --
+		//    it saw everything there was -- but what it saw is a moment, not the
+		//    file, and the first version dropped a sniffed CSV to Plain Text there
+		//    and threw the grid away with it.
+		if !decided && (r.undecided || r.lines < base.SNIFF_MIN_RECORDS) {return}
+		// 6. A GUESS NEVER CHANGES THE VIEW. A re-sniff that would make the view
+		//    on screen impossible -- the grid on a type with no delimiter, a
+		//    markdown view on a type that is not markdown -- keeps the type the
+		//    view was opened on. The user chose the grid; a reload is not the user.
+		//    Only a type that the user or the file's name gives may take a view
+		//    away (doc_type_set, from doc_type_set_user and a Save As).
+		if doc_type_view_blocks(doc, st) {return}
+	}
+	if decided {
+		doc_type_set(doc, st, .Sniffed)
+		return
+	}
+	// 7. Nothing.
 	doc_type_set(doc, .Plain, .Default)
+}
+
+// Would the view `doc` is showing be impossible under type `t`? Untitled buffers
+// allow every view, so never.
+doc_type_view_blocks :: proc(doc: ^Document, t: File_Type) -> bool {
+	if doc.path == "" {return false}
+	info := &FILE_TYPES[t]
+	return (doc.table && info.delim == 0) || (doc.md_mode != .Off && !info.markdown)
+}
+
+// The user's answer: Set File Type. It outranks everything until they pick
+// "Detect from content" (doc_type_detect).
+doc_type_set_user :: proc(doc: ^Document, t: File_Type) {
+	if doc == nil || doc.kind != .Text {return}
+	doc_type_set(doc, t, .User)
+}
+
+// "Detect from content": forget the user's answer and resolve as if opening.
+doc_type_detect :: proc(doc: ^Document) {
+	if doc == nil || doc.kind != .Text {return}
+	doc.type_src = .Default
+	doc.type_sniff = {}
+	doc_type_resolve(doc, .Open)
+}
+
+// Did someone NAME this type -- the file's extension, the user, or the user's
+// remembered choice -- rather than the content suggest it? Views that act on
+// their own (the learned grid/preview defaults, and learning them) key on this.
+doc_type_is_named :: proc(doc: ^Document) -> bool {
+	return doc.type_src == .Extension || doc.type_src == .User || doc.type_src == .Remembered
+}
+
+// Should an append re-run the sniff? Only on a generic-named file whose last
+// verdict was "nothing" from a sample that was the WHOLE file and too short to
+// judge (fewer than base.SNIFF_MIN_RECORDS lines) -- an empty log that starts
+// filling. Once the sample is long enough, or the file outgrows the sniff window
+// (its head no longer changes on append), the decision has landed and stays.
+doc_type_append_resniffs :: proc(doc: ^Document) -> bool {
+	return doc.type_src == .Default && !doc.type_sniff.undecided && doc.type_sniff.lines < base.SNIFF_MIN_RECORDS
+}
+
+// The content verdict on the document's first base.SNIFF_TYPE_BYTES. Read through
+// pt_read, which goes through safe_copy on a mapped original, and over the
+// DECODED buffer: a BOM is already gone and UTF-16 already transcoded. A
+// multi-GB file costs exactly what a 64 KiB one does.
+doc_type_sniff :: proc(doc: ^Document) -> base.Sniff_Result {
+	n := min(base.SNIFF_TYPE_BYTES, doc.pt.length)
+	buf := make([]u8, n)
+	defer delete(buf)
+	got := base.pt_read(&doc.pt, 0, buf)
+	return base.sniff_type(buf[:got], doc.pt.length <= base.SNIFF_TYPE_BYTES)
+}
+
+// The type a content verdict names, or ok=false for Unknown.
+file_type_from_sniff :: proc(r: base.Sniff_Result) -> (t: File_Type, ok: bool) {
+	switch r.kind {
+	case .Unknown:
+		return .Plain, false
+	case .Delimited:
+		switch r.delim {
+		case ',':
+			return .Csv, true
+		case '\t':
+			return .Tsv, true
+		case ';':
+			return .Csv_Semicolon, true
+		case '|':
+			return .Psv, true
+		}
+		return .Plain, false
+	case .Log:
+		return .Log, true
+	case .Json:
+		return .Json, true
+	case .Xml:
+		return .Xml, true
+	case .Html:
+		return .Html, true
+	case .Yaml:
+		return .Yaml, true
+	case .Ini:
+		return .Ini, true
+	case .Shell:
+		return .Shell, true
+	case .PowerShell:
+		return .PowerShell, true
+	case .Python:
+		return .Python, true
+	case .Batch:
+		return .Batch, true
+	case .JavaScript:
+		return .JavaScript, true
+	}
+	return .Plain, false
 }
 
 // THE ONLY WRITER. Every consequence of a type changing lives here, because this
@@ -313,11 +441,19 @@ doc_type_set :: proc(doc: ^Document, t: File_Type, src: Type_Source) -> (changed
 }
 
 // Stop, clear and restart the background lex index for the document's current
-// lexer. Only when one is RUNNING: a document whose index was never started (every
-// document inside a constructor, before it is boxed) starts it lazily on
-// activation, against whatever lexer it has by then.
+// lexer. Only for a document that has been ACTIVATED (its line index started --
+// app_activate starts both): one inside a constructor, before it is boxed,
+// starts lazily on activation against whatever lexer it has by then. An
+// activated document whose old lexer was stateless has no index running, and
+// still needs one started for a stateful new lexer -- the seam test caught
+// exactly that (.txt -> Markdown left the index unbuilt).
+//
+// Only over an UNEDITED buffer. The worker scans `doc.original` and stamps the
+// current revision, so starting it after an edit would publish states for text
+// the buffer no longer holds as valid; an edited document resyncs, as it
+// already does after any edit.
 lex_index_restart :: proc(doc: ^Document) {
-	if doc.lex_idx.th == nil {return}
+	if doc.idx.th == nil && doc.lex_idx.th == nil {return}
 	lex_index_stop(doc)
 	clear(&doc.lex_idx.line_starts)
 	clear(&doc.lex_idx.states)
@@ -326,7 +462,7 @@ lex_index_restart :: proc(doc: ^Document) {
 	doc.lex_idx.cancel = false
 	doc.lex_idx.fault = false
 	doc.lex_idx.scanned = 0
-	lex_index_start(doc)
+	if base.pt_is_original(&doc.pt) {lex_index_start(doc)}
 }
 
 // Is the document delimited text the grid can show? An untitled buffer is allowed

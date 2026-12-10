@@ -3777,6 +3777,10 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	doc.disk_stamp = s0
 	doc.disk_stamp.size = old + i64(len(chunk))
 	verify_snap_absorbed(doc, chunk)
+	// An empty .txt log that has just started filling: the open saw too little
+	// to judge, so this append gets a look. Bounded by doc_type_append_resniffs
+	// to files the last look read WHOLE and found too short.
+	doc_type_resolve(doc, .Appended)
 	return true
 }
 
@@ -3808,6 +3812,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// Everything else a reload can honestly keep (doc_reload_carry_take). Taken
 	// before doc_close, which would free the arrays it moves out.
 	carry := doc_reload_carry_take(doc)
+	prev_type, prev_src := doc.file_type, doc.type_src
 
 	doc_close(doc) // stops both workers, frees the trees and the old original
 	doc^ = fresh
@@ -3815,6 +3820,14 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	doc.path = path
 	doc.path_owned = true
 	doc.revision = rev + 1
+	// The type: doc_open resolved `fresh` as a stranger. A choice the user made
+	// (or one remembered) survives a reload, and a sniffed verdict survives a
+	// reload with too little to judge. Handed back RAW, before doc_view_apply, so
+	// the view's gates read the carried type and the view comes back as it was;
+	// the re-resolution runs AFTER the view (below), so it can see the grid it
+	// must not take away -- a guess never changes the view (doc_type_resolve).
+	carried := prev_src == .User || prev_src == .Remembered || prev_src == .Sniffed
+	if carried {doc.file_type, doc.type_src = prev_type, prev_src}
 	// Preserve position by byte offset, clamped — the file may have shrunk.
 	L := doc.pt.length
 	doc.cursor = clamp(cursor, 0, L)
@@ -3827,6 +3840,10 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// clones the path into `fresh`, so doc.path is valid the instant doc^ = fresh
 	// runs. Sabotaging the order fails through `top`, not through the gates.)
 	doc_view_apply(doc, view)
+	// Now the content may speak: a sniffed type is re-sniffed against the new
+	// bytes, with the view on screen to protect. Before the indexes start, so a
+	// lexer change costs no restart (lex_index_restart finds nothing running).
+	if carried {doc_type_resolve(doc, .Reload)}
 	// doc.disk_stamp is fresh's: doc_open took it before reading (06-03). A stat
 	// here, after the read, is what used to lose an append that landed between.
 	doc.disk_changed = false

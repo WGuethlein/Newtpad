@@ -341,6 +341,11 @@ app_open_special :: proc(a: ^App, kind: Tab_Kind) {
 // never did -- a defaulted grid used to fall back to ',' with nothing recorded.
 app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 	if doc == nil || doc.kind != .Text {return}
+	// A guess never changes the view by itself: a type the CONTENT suggested
+	// colours the file and opens the Ctrl+T gate, but a learned "open CSVs as a
+	// grid" applies only to a type someone named -- the extension, the user, or
+	// the user's remembered choice. A .txt that sniffs as CSV opens as text.
+	if !doc_type_is_named(doc) {return}
 	// table_header_mode is the FAMILY default here, on the same terms as
 	// table_default beside it: a fresh open adopts what was learned, and
 	// table_headerless_resolve turns Auto into the file's own answer when nothing

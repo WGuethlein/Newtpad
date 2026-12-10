@@ -66,7 +66,13 @@ doc_view_apply :: proc(doc: ^Document, v: Doc_View) {
 		// but nothing ever RECORDS a choice, so a .tsv restored this way would
 		// draw one enormous column. Re-choosing costs one bounded line read and
 		// is why the delimiter is not persisted in session.txt.
-		doc.table_delim = v.table_delim if v.table_delim != 0 else table_choose_delim(doc)
+		//
+		// The TYPE's delimiter wins over the one the view carried (one producer,
+		// filetype.odin): a reload that re-resolved a sniffed `,` file as `;`, or a
+		// user who set CSV (semicolon) on a file the grid had split on commas, must
+		// not come back split the old way. The carried value is only for a document
+		// whose type names no delimiter -- an untitled buffer.
+		doc.table_delim = v.table_delim if v.table_delim != 0 && doc_type_info(doc).delim == 0 else table_choose_delim(doc)
 		// The grid's horizontal scroll is NOT persisted (session.odin writes
 		// doc.top and the caret, not this), so a restored grid always opens at the
 		// left edge. That is also the answer to the 2026-07-31 unit change: there

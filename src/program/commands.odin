@@ -1712,7 +1712,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// converted: what leaves the document is what the document holds, and
 			// rewriting on the way out would corrupt a paste into another editor.
 			norm := base.convert_line_endings(transmute([]u8)s, doc.eol, context.temp_allocator)
+			was_empty := doc.pt.length == 0
 			doc_insert_text(doc, norm)
+			// An untitled buffer gets one look at its content: the first paste
+			// into it while empty (doc_type_resolve bounds it). Typing never does.
+			if was_empty {doc_type_resolve(doc, .Pasted_Into_Empty)}
 		}
 	case .Save:
 		p := doc.path
@@ -2043,12 +2047,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			}
 			// Learn the family default so the next tabular file opens the same way.
 			// Gated on remember_views: with it off the Settings value is a pin, not a
-			// running average of what you last did. Also gated on doc.path != "":
-			// doc_is_tabular short-circuits true for an untitled buffer (same as
-			// doc_can_table -- see path_has_ext's "don't limit" comment), so without
-			// this an untitled Ctrl+T would teach the family a default from a buffer
-			// that was never actually tabular.
-			if app.settings.remember_views && doc.path != "" && doc_is_tabular(doc) {
+			// running average of what you last did. Also gated on the type coming
+			// from the EXTENSION: doc_is_tabular is true for an untitled buffer, and
+			// for a .txt whose content looked like CSV -- and the default this
+			// teaches is applied to files named .csv, so only a file named that way
+			// may teach it (spec 2026-12-09 §5).
+			if app.settings.remember_views && doc.type_src == .Extension && doc_is_tabular(doc) {
 				app.settings.table_default = doc.table
 				settings_save(app.settings)
 			}
@@ -2199,12 +2203,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			if block_active(doc) {block_clear(doc)}
 			// Learn the family default so the next file of this type opens the same
 			// way. Gated on remember_views: with it off the Settings value is a pin,
-			// not a running average of what you last did. Also gated on doc.path != "":
-			// doc_is_markdownish short-circuits true for an untitled buffer (same as
-			// doc_can_markdown -- see path_has_ext's "don't limit" comment), so without
-			// this an untitled Ctrl+M would teach the family a default from a buffer
-			// that was never actually markdown.
-			if app.settings.remember_views && doc.path != "" && doc_is_markdownish(doc) {
+			// not a running average of what you last did. Also gated on the type
+			// coming from the EXTENSION: doc_is_markdownish is true for an untitled
+			// buffer, so without this an untitled Ctrl+M would teach the family a
+			// default from a buffer that was never actually markdown.
+			if app.settings.remember_views && doc.type_src == .Extension && doc_is_markdownish(doc) {
 				app.settings.md_default = doc.md_mode
 				settings_save(app.settings)
 			}
