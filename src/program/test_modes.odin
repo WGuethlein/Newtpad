@@ -3345,7 +3345,7 @@ when NEWTPAD_TESTS {
 	//
 	// Known bug 5 (audit 2026-12-09). Every case drives the REAL growth path: bytes
 	// appended to a real file on disk, a real stamp, then the frame loop's own
-	// sequence -- doc_detach_mapping, doc_merge_disk_change, and around find_merge
+	// sequence -- doc_take_disk_change (settle, detach, merge), and around find_merge
 	// the pin read and doc_tail_after_merge (tf_frame). Nothing calls
 	// doc_tail_follow directly, so a merge path that forgot it fails here.
 	@(private = "file")
@@ -3384,8 +3384,7 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	tf_merge :: proc(d: ^Document, t: ^plat.Text) {
 		cursor_before := d.cursor
-		doc_detach_mapping(d)
-		doc_merge_disk_change(d, plat.file_stamp(d.path), t)
+		doc_take_disk_change(d, plat.file_stamp(d.path), t)
 		tf_frame(d, t)
 		// ...and the loop's next step: a caret that moved this frame is scrolled
 		// to. It is how a re-selected match used to drag the view away.
@@ -7334,6 +7333,256 @@ when NEWTPAD_TESTS {
 		check(bad, d, p0, "doc_index_start")
 	}
 
+	// THE FILE CHANGES ON DISK WITH A CELL OPEN (review round 2, blocker). Through
+	// doc_take_disk_change -- the frame loop's own sequence -- with a real change to
+	// the real file. Typed text used to be CANCELLED here on an unmodified tab, so an
+	// append threw it away with no notice and nothing to undo.
+	@(private = "file")
+	ce_case_disk_change :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- the file changes on disk while a cell is open --")
+		dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		src := "k,v\na,1\nb,2\n"
+		typed := "k,v\na,X\nb,2\n"
+		APPEND :: "c,3\n"
+		disk :: proc(path: string) -> string {
+			b, _ := os.read_entire_file(path, context.temp_allocator)
+			return string(b)
+		}
+		// 1. Typed text, then an APPEND.
+		{
+			d, ok := ce_open("ce_disk1.csv", src, t)
+			li_chk(bad, ok, "1: fixture opens")
+			if !ok {return}
+			defer ce_close(d)
+			path, _ := filepath.join({dir, "ce_disk1.csv"}, context.temp_allocator)
+			li_chk(bad, ce_type(d, 0, 1, "X") && !d.modified, "1: precondition: `X` typed into a cell on a clean tab, not committed")
+			tf_append(path, transmute([]u8)string(APPEND))
+			doc_take_disk_change(d, plat.file_stamp(path), t)
+			li_chk(bad, !d.table_editing && ce_body(d) == typed, fmt.tprintf("1: the typed text is committed, not thrown away (%q)", ce_body(d)))
+			li_chk(bad, d.modified && len(d.undo) > 0, fmt.tprintf("1: ...so the tab is modified and the edit can be undone (modified %v, undo %d)", d.modified, len(d.undo)))
+			// The MODIFIED branch: the buffer is not touched, the append is not merged
+			// into it, and the user is asked.
+			li_chk(bad, d.disk_changed, "1: the append is NOT merged into the now-modified buffer: disk_changed is set and the user chooses")
+			li_chk(bad, disk(path) == strings.concatenate({src, APPEND}, context.temp_allocator), fmt.tprintf("1: ...and the file on disk lost nothing either (%q)", disk(path)))
+		}
+		// 2. An UNTOUCHED open cell, then an append: absorbed as though no cell were open.
+		{
+			d, ok := ce_open("ce_disk2.csv", src, t)
+			li_chk(bad, ok, "2: fixture opens")
+			if !ok {return}
+			defer ce_close(d)
+			path, _ := filepath.join({dir, "ce_disk2.csv"}, context.temp_allocator)
+			li_chk(bad, ce_type(d, 0, 1, "1"), "2: precondition: a cell open, its value unchanged")
+			tf_append(path, transmute([]u8)string(APPEND))
+			doc_take_disk_change(d, plat.file_stamp(path), t)
+			li_chk(bad, !d.table_editing && !d.modified && !d.disk_changed, fmt.tprintf("2: the cell closes, the tab stays clean, nothing to ask (editing %v, modified %v, disk_changed %v)", d.table_editing, d.modified, d.disk_changed))
+			li_chk(bad, ce_body(d) == disk(path), fmt.tprintf("2: ...and the append is absorbed: the buffer IS the file (%q)", ce_body(d)))
+		}
+		// 3. Typed text, then a REWRITE (not an append): committed first, no reload.
+		{
+			d, ok := ce_open("ce_disk3.csv", src, t)
+			li_chk(bad, ok, "3: fixture opens")
+			if !ok {return}
+			defer ce_close(d)
+			path, _ := filepath.join({dir, "ce_disk3.csv"}, context.temp_allocator)
+			li_chk(bad, ce_type(d, 0, 1, "X"), "3: precondition: `X` typed")
+			REWRITE :: "k,v\nq,9\n"
+			li_chk(bad, os.write_entire_file(path, transmute([]u8)string(REWRITE)) == nil, "3: the file is rewritten on disk")
+			doc_take_disk_change(d, plat.file_stamp(path), t)
+			li_chk(bad, !d.table_editing && ce_body(d) == typed, fmt.tprintf("3: the typed text is committed and the buffer is NOT reloaded (%q)", ce_body(d)))
+			li_chk(bad, d.modified && d.disk_changed, fmt.tprintf("3: ...modified, and the user is asked (modified %v, disk_changed %v)", d.modified, d.disk_changed))
+		}
+		// 4. An untouched open cell, then a rewrite: the reload replaces the document
+		//    and the cell is gone with it, cleanly.
+		{
+			d, ok := ce_open("ce_disk4.csv", src, t)
+			li_chk(bad, ok, "4: fixture opens")
+			if !ok {return}
+			defer ce_close(d)
+			path, _ := filepath.join({dir, "ce_disk4.csv"}, context.temp_allocator)
+			li_chk(bad, ce_type(d, 0, 1, "1"), "4: precondition: a cell open, its value unchanged")
+			REWRITE :: "k,v\nq,9\n"
+			li_chk(bad, os.write_entire_file(path, transmute([]u8)string(REWRITE)) == nil, "4: the file is rewritten on disk")
+			doc_take_disk_change(d, plat.file_stamp(path), t)
+			li_chk(bad, !d.table_editing && !d.modified && !d.disk_changed && ce_body(d) == REWRITE,
+				fmt.tprintf("4: reloaded, clean, no cell open (%q, editing %v, modified %v)", ce_body(d), d.table_editing, d.modified))
+		}
+	}
+
+	// THE CHECKPOINTS (review round 2). Every other fixture is under one stride, so
+	// no Table_Quote_Scan checkpoint ever existed in a test and a stale one could not
+	// be seen. > 512 KiB here, so a click on the last row leaves checkpoints at 256K
+	// and 512K; then a quote is typed (in the text view) a little ABOVE the first one.
+	// A checkpoint kept past that write would say "not in a quote" and the last row
+	// -- now the tail of an unclosed record -- would open.
+	@(private = "file")
+	ce_case_quote_ckpts :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- the multi-line-record scan's checkpoints across a write above them --")
+		NR :: 60_000
+		ROWS :: NR + 1
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "h0,h1\n")
+		for i in 0 ..< NR {fmt.sbprintf(&sb, "r%06d,v\n", i)} // 10 bytes a row
+		src := strings.to_string(sb)
+		last_val := fmt.tprintf("r%06d", NR - 1)
+		// The `v` of the row that ends just below the first stride boundary.
+		row_below := (TABLE_QSCAN_STRIDE - 6) / 10 - 1
+		at := 6 + row_below * 10 + 8
+		ask :: proc(d: ^Document, r: int) -> (ok: bool, why: Table_Cell_Refusal, val: string) {
+			ok, _, _, _, _, val = table_cell_at_index(d, r, 0, NR + 1, &why)
+			return
+		}
+		// Quote IN: the last row must refuse.
+		{
+			d, ok := ce_open("ce_ckpt1.csv", src, t)
+			li_chk(bad, ok, "in: fixture opens")
+			if !ok {return}
+			defer ce_close(d)
+			li_chk(bad, len(src) > 2 * TABLE_QSCAN_STRIDE && src[at] == 'v' && at < TABLE_QSCAN_STRIDE, fmt.tprintf("in: precondition: %d bytes, the quote goes at %d, below the first stride", len(src), at))
+			cok, why, val := ask(d, NR - 1)
+			li_chk(bad, cok && val == last_val, fmt.tprintf("in: the last row opens before the quote (ok %v, why %v, %q)", cok, why, val))
+			li_chk(bad, len(d.table_q.ckpts) >= 2 && d.table_q.ckpts[0].off == TABLE_QSCAN_STRIDE, fmt.tprintf("in: precondition: the scan left checkpoints (%d)", len(d.table_q.ckpts)))
+			doc_replace_range(d, at, 0, transmute([]u8)string("\""))
+			cok, why, val = ask(d, NR - 1)
+			li_chk(bad, !cok && why == .Continuation, fmt.tprintf("in: after a quote typed above the checkpoint, the last row refuses as a continuation (ok %v, why %v, %q)", cok, why, val))
+			li_chk(bad, ce_body(d) != src && !d.table_editing, "in: ...and nothing was opened")
+		}
+		// Quote OUT: a file that starts with the quote, scanned past both
+		// checkpoints in that state; the quote deleted; the last row must open.
+		{
+			with_q := strings.concatenate({src[:at], "\"", src[at:]}, context.temp_allocator)
+			d, ok := ce_open("ce_ckpt2.csv", with_q, t)
+			li_chk(bad, ok, "out: fixture opens")
+			if !ok {return}
+			defer ce_close(d)
+			cok, why, _ := ask(d, NR - 1)
+			li_chk(bad, !cok && why == .Continuation, fmt.tprintf("out: precondition: with the quote the last row refuses (why %v)", why))
+			li_chk(bad, len(d.table_q.ckpts) >= 2, fmt.tprintf("out: precondition: the scan left checkpoints (%d)", len(d.table_q.ckpts)))
+			doc_replace_range(d, at, 1, nil)
+			li_chk(bad, ce_body(d) == src, "out: precondition: the quote is gone")
+			val: string
+			cok, why, val = ask(d, NR - 1)
+			li_chk(bad, cok && val == last_val, fmt.tprintf("out: after the quote is deleted the last row opens again (ok %v, why %v, %q)", cok, why, val))
+		}
+	}
+
+	// THE RESTART'S INVALIDATION (review round 2): doc_index_start drops the quote
+	// scan, and the one restart site that rewrites bytes WITHOUT going through
+	// pt_edit_replace's choke point is doc_recover_from_fault -- faulted pages come
+	// back as zeros. So this makes a page of a "mapped" original fault, through the
+	// SEH shim, after the scan has read past it. The page holds the CLOSING quote of a
+	// multi-line record: zeroed, the record never closes, and the row the scan last
+	// called ordinary is now the tail of it -- the dangerous direction, an open edit
+	// inside a record.
+	@(private = "file")
+	ce_case_quote_fault :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- the multi-line-record scan after fault recovery --")
+		PAGE :: 4096
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "h0,h1\n")
+		for i := 0; strings.builder_len(sb) < 4000; i += 1 {fmt.sbprintf(&sb, "r%04d,v\n", i)}
+		strings.write_string(&sb, "a,\"x\n") // the record opens on page 0...
+		for strings.builder_len(sb) < PAGE + 64 {strings.write_string(&sb, "m\n")}
+		close_at := strings.builder_len(sb) + 1
+		strings.write_string(&sb, "y\",c\n") // ...and closes on page 1
+		for i := 0; strings.builder_len(sb) < 2 * PAGE + 512; i += 1 {fmt.sbprintf(&sb, "s%04d,w\n", i)}
+		last := strings.builder_len(sb)
+		strings.write_string(&sb, "z,last\n")
+		src := strings.to_string(sb)
+		li_chk(bad, close_at / PAGE == 1 && src[close_at] == '"' && last / PAGE == 2, fmt.tprintf("precondition: the closing quote (%d) is on page 1 and the last row (%d) on page 2", close_at, last))
+
+		region := plat.seh_test_region(len(src))
+		li_chk(bad, region != nil, "a region to stand in for the mapping")
+		if region == nil {return}
+		defer plat.seh_test_region_free(region)
+		copy(region, src)
+		d := new(Document)
+		d^ = doc_from_content(region, "", .UTF8)
+		d.owned_orig = false // the region is ours; recovery hands the doc a copy it owns
+		d.fv.mapped = true // no view or handle: file_close has nothing to unmap
+		d.modified = false
+		d.table, d.table_delim = true, ','
+		table_compute_widths(d, t)
+		d.table_cols = len(d.table_widths)
+		defer ce_close(d)
+
+		row_of :: proc(d: ^Document, p: int) -> int {
+			for r in 0 ..< 4096 {
+				q, ok := table_row_start(d, r)
+				if !ok || q > p {break}
+				if q == p {return r}
+			}
+			return -1
+		}
+		r0 := row_of(d, last)
+		ok0, _, _, _, _, val0 := table_cell_at_index(d, r0, 0, 4096)
+		li_chk(bad, r0 >= 0 && ok0 && val0 == "z", fmt.tprintf("before: the last row (%d) is an ordinary row and opens (ok %v, %q)", r0, ok0, val0))
+		li_chk(bad, d.table_q.front == last, fmt.tprintf("before: precondition: the scan stopped at it (front %d)", d.table_q.front))
+
+		// The page faults, a read sees it, and the frame loop's recovery runs.
+		li_chk(bad, plat.seh_test_region_revoke(region, close_at), "page 1 is made to fault")
+		probe: [16]u8
+		base.pt_read(&d.pt, close_at, probe[:])
+		li_chk(bad, doc_fault_pending(d), "a read across it faults, through the SEH shim")
+		doc_recover_from_fault(d)
+		li_chk(bad, d.recovered && !d.fv.mapped && d.original[close_at] == 0, "recovered: a private copy, the faulted page zeroed")
+
+		inq, v := table_quote_at(d, last)
+		li_chk(bad, v == .Known && inq, fmt.tprintf("after: the last row is now inside the unclosed record (in_quote %v, %v)", inq, v))
+		r1 := row_of(d, last)
+		why: Table_Cell_Refusal
+		ok1, _, _, _, _, val1 := table_cell_at_index(d, r1, 0, 4096, &why)
+		li_chk(bad, r1 >= 0 && !ok1 && why == .Continuation, fmt.tprintf("after: ...and the click refuses it (row %d, ok %v, why %v, %q)", r1, ok1, why, val1))
+	}
+
+	// AN UNDO THAT REMOVES THE FILTER'S COLUMN (review round 2): the filter is
+	// dropped, the grid shows its rows, and the notice says why -- not "too large".
+	@(private = "file")
+	ce_case_undo_column_gone :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- undo that removes the filtered column --")
+		src := "k,v\na,1\nb,2\n"
+		d, ok := ce_open("ce_colgone.csv", src, t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		a: App
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		app_activate(&a, app_add(&a, d))
+		defer app_destroy(&a)
+		// A third column, added in one undoable write (the text view's route).
+		doc_replace_range(d, 0, d.pt.length, transmute([]u8)string("k,v,w\na,1,\nb,2,z\n"))
+		table_compute_widths(d, t)
+		d.table_cols = len(d.table_widths)
+		li_chk(bad, table_filter_open(d, 2), "precondition: a filter on the new column")
+		for v, i in d.table_filter.values {if v == "" {d.table_filter.on[i] = false}}
+		table_filter_apply(d)
+		li_chk(bad, ce_drawn(d) == "b,2,z", fmt.tprintf("precondition: the blank value hidden, one row shown (%q)", ce_drawn(d)))
+		delete(a.notice);a.notice = ""
+		command_dispatch(.Undo, {}, &a, nil, t, 10)
+		li_chk(bad, ce_body(d) == src, fmt.tprintf("undo restores the two-column file (%q)", ce_body(d)))
+		li_chk(bad, !table_filtered(d), "...and drops the filter on the column that is gone")
+		got := ce_drawn(d)
+		// Unfiltered, the walk draws the empty line after the final newline too.
+		li_chk(bad, got == "a,1|b,2|", fmt.tprintf("...so the grid shows every row, not none (%q)", got))
+		want := table_undo_note({filter = .Column_Gone})
+		li_chk(bad, a.notice == want && strings.contains(want, "COLUMN IS GONE"), fmt.tprintf("...and the notice says the column is gone (%q)", a.notice))
+		// Each reason has its own text.
+		notes := [?]string {
+			table_undo_note({sort = .Too_Large}),
+			table_undo_note({sort = .No_Rows}),
+			table_undo_note({filter = .Too_Large}),
+			table_undo_note({filter = .Column_Gone}),
+			table_undo_note({filter = .No_Rows}),
+			table_undo_note({sort = .Too_Large, filter = .Column_Gone}),
+		}
+		unique := true
+		for n, i in notes {
+			if n == "" {unique = false}
+			for m in notes[i + 1:] {if n == m {unique = false}}
+		}
+		li_chk(bad, unique && table_undo_note({}) == "", "every refusal reason has its own notice, and a clean undo has none")
+	}
+
 	@(private = "file")
 	csv_edit_test_run :: proc() {
 		bad := 0
@@ -7361,6 +7610,10 @@ when NEWTPAD_TESTS {
 			ce_case_quote_cost(&bad, &t)
 			ce_case_pending_edit(&bad, &t)
 			ce_case_reset_passes(&bad, &t)
+			ce_case_disk_change(&bad, &t)
+			ce_case_quote_ckpts(&bad, &t)
+			ce_case_quote_fault(&bad, &t)
+			ce_case_undo_column_gone(&bad, &t)
 		}
 		mode_done("csvedittest", bad)
 	}

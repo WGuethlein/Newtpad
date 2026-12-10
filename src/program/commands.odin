@@ -1599,11 +1599,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Undo, .Redo:
 		if !table_undo_allowed(doc, cmd) {
 			if cmd == .Undo {doc_undo(doc)} else {doc_redo(doc)}
-		} else if !table_undo(doc, cmd == .Redo) {
-			// The restore happened; re-applying the sort or filter to it was refused
-			// (the restored file is past TABLE_SORT_MAX rows). Say so, rather than
-			// show the file's own order as though it were the view the user had.
-			app_note(app, "[UNDONE - the sort or filter could not be re-applied, the file is too large]")
+		} else if r := table_undo(doc, cmd == .Redo); !table_undo_kept(r) {
+			// The restore happened; re-applying the sort or filter to it was refused.
+			// Say which and why, rather than show the file's own order as though it
+			// were the view the user had.
+			app_note(app, table_undo_note(r))
 		}
 	case .Select_All:
 		// The preview owns Ctrl+A whenever it is the pane being read. Only one

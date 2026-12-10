@@ -2461,7 +2461,10 @@ doc_index_start :: proc(doc: ^Document) {
 	// resolves visible rows to whatever now occupies those bytes. One reset, not a
 	// sort clear (which re-applies a live filter) followed by a filter clear.
 	table_view_reset(doc)
-	table_quote_invalidate(doc, 0) // same wholesale replacement, same reason
+	// Same wholesale replacement, same reason. NOT redundant with pt_edit_replace's
+	// invalidation: doc_recover_from_fault changes bytes (faulted pages come back as
+	// zeros) without any edit, and csvedittest's fault case fails without this line.
+	table_quote_invalidate(doc, 0)
 	doc.idx.th = thread.create_and_start_with_data(&doc.idx, index_worker)
 }
 

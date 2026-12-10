@@ -9702,7 +9702,9 @@ clearing the sort under a live filter cleared the filter's offsets too and blank
 commit that moved the edited row did not re-apply the filter. **T-08**: Undo/Redo work in the grid
 whenever no cell is open (`table_undo_allowed`, read by both the dispatch guard and Edit > Undo), and
 since this review they **re-derive** the sort keys and the filter's unticked values over the restored
-bytes instead of dropping them (one filter pass; a notice if the file is too large to re-sort).
+bytes instead of dropping them (one filter pass). When either cannot be re-applied the notice names
+which and why — over `TABLE_SORT_MAX` rows, no rows, or (filter only) **its column is gone**: an undo
+that removes the filtered column drops the filter instead of leaving a grid with every row hidden.
 **T-13**: any row of a line over `RENDER_LINE_CAP` refuses, with a notice.
 
 ### Multi-line records (the review's blocker)
@@ -9732,9 +9734,14 @@ An open cell is **committed** (`table_edit_settle`) before save and save-as (`sa
 (`close_needs_prompt` — so a clean tab with typed text now asks), tab switch (`app_activate`, every
 route), tear-off (`tab_detach`), window close and GPU loss (`app_settle_cell_edits` before the
 session write), reopen-with-encoding, the Reload command and Format Document. View switches and the
-wheel already committed. It is **cancelled** only when the file changes on disk under an unmodified
-tab. The idle session autosave deliberately does not settle: it would close a cell under the user's
-typing. Before, Ctrl+S saved without the edit and closing a clean tab dropped it.
+wheel already committed. **An external change to the file commits too** (`doc_take_disk_change`,
+before the detach and the merge): typed text makes the tab modified, so the merge takes its modified
+branch — the buffer is left alone, an append is *not* absorbed, `disk_changed` is set and the user
+chooses; an untouched cell just closes and the append is absorbed or the rewrite reloaded as before.
+(The first version of this batch *cancelled* here on an unmodified tab, which threw typed text away
+on every append to a growing CSV — the second review's blocker.) Escape is the only cancel. The idle
+session autosave deliberately does not settle: it would close a cell under the user's typing. Before,
+Ctrl+S saved without the edit and closing a clean tab dropped it.
 
 `table_view_reset` drops a filter then a sort with no filter pass; the old pair re-applied the filter
 over every row and then threw it away (counter `table_filter_passes`, asserted zero on six paths).
@@ -9760,6 +9767,16 @@ over every row and then threw it away (counter `table_filter_passes`, asserted z
 | `table_undo` does not re-derive | 5 FAIL |
 | Drop trailing bytes in `csv_field_value` | 2 FAIL (`tablecellstest` fixture) |
 | Base: `Quote_Seen` `"` → `Unquoted` | `test_csv_scan_property_carry` fails |
+| Disk change back to cancel-on-unmodified | 5 FAIL (typed + append; typed + rewrite) |
+| `table_quote_invalidate` keeps checkpoints within one stride of the write | 2 FAIL (quote typed above a checkpoint; quote deleted) |
+| No `table_quote_invalidate` in `doc_index_start` | 2 FAIL (fault recovery zeroes a record's closing quote) |
+| `table_filter_open` accepts a column no row has | 3 FAIL (undo drops the column: grid empty, no notice) |
+
+The second review also found **no fixture had ever crossed a 256 KiB stride**, so no checkpoint
+existed in any test and keeping a stale one passed everything; `csvedittest` now builds a 600 KB file.
+The `doc_index_start` invalidation looked redundant with `pt_edit_replace`'s and is not:
+`doc_recover_from_fault` changes bytes without an edit. It is reached through a real SEH-caught fault
+on test memory (`plat.seh_test_region*`, test-only), not a simulated one.
 
 `tablesorttest` is unchanged by it: 1 key 374 → 379 ms, 2 keys 559 → 561 ms (debug, 100k rows).
 
@@ -9771,6 +9788,11 @@ over every row and then threw it away (counter `table_filter_passes`, asserted z
   sort/filter treat each physical line as a row.
 - Records past 256 MiB cannot be edited in the grid at all; a background scan could lift that.
 - The idle autosave writes a session that lacks an open cell's text until the cell is committed.
+- **After an edit near the top of a very large file, reaching a far row costs several `STILL CHECKING`
+  clicks again**: the write drops every checkpoint past it, and only clicks extend the scan (16 MiB
+  each). A background scan would remove this.
+- A sort key on a column an undo removed is kept (it sorts every row as empty, i.e. file order);
+  only the filter is dropped with a notice.
 
 ## 7. Build environment (Windows, this machine)
 
@@ -9799,8 +9821,9 @@ over every row and then threw it away (counter `table_filter_passes`, asserted z
   committed writes zero bytes and leaves the tab clean, revision unchanged) and T-03's full extent
   (edits under a filter, sorted and unsorted, land on the drawn row and the filter survives them).
   Since §6di it also owns multi-line records (continuation rows refuse; the quote-state cache
-  across an edit above, a text edit, undo, redo and an append; the step and cap), the
-  pending-edit rule (Ctrl+S, close, tab switch and exit commit an open cell), the zero-pass
+  across an edit above, a text edit, undo, redo and an append; the step and cap; checkpoints on a
+  600 KB file; fault recovery), the pending-edit rule (Ctrl+S, close, tab switch and exit commit an
+  open cell; an on-disk append or rewrite through `doc_take_disk_change`), the zero-pass
   `table_view_reset`, the Undo predicate's `!table_editing` through `key_route`, and prints the
   quote scan's cost line.
 - **Headless test modes** (debug exe). **Set `NEWTPAD_SESSION_DIR` to a temp dir first** or the

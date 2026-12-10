@@ -1578,7 +1578,14 @@ table_filter_free :: proc(doc: ^Document) {
 // `hidden` re-applies a selection by VALUE -- table_undo's re-derivation over the
 // restored bytes. Unticked after filter_sort_values has fixed the order, so no
 // tick ever exists across that reorder, and before the one apply pass.
-table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil) -> bool {
+//
+// A COLUMN NO ROW HAS is refused, with `gone` set. Every row then reads "" there,
+// so the filter would offer one checkbox standing for nothing -- and if that value
+// was unticked when table_undo re-derives a filter over a restored file that lost
+// the column, every row is hidden and the grid comes up empty with no reason
+// given. A header click cannot ask for such a column; an undo can.
+table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil, gone: ^bool = nil) -> bool {
+	if gone != nil {gone^ = false}
 	if doc == nil || col < 0 {return false}
 	if doc.table_editing {table_edit_commit(doc, resort = false)}
 	table_filter_clear(doc)
@@ -1598,6 +1605,7 @@ table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil) -> b
 	clear(&doc.table_sort.offs)
 	buf: [RENDER_LINE_CAP]u8
 	key: [RENDER_LINE_CAP]u8
+	has_col := false
 	p := first
 	for {
 		if p >= doc.pt.length {break}
@@ -1610,7 +1618,9 @@ table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil) -> b
 		n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 		if n > 0 && buf[n - 1] == '\r' {n -= 1}
 		append(&doc.table_sort.offs, p)
-		t := strings.trim_space(csv_field_into(string(buf[:n]), delim, col, key[:]))
+		raw, has := csv_field_into_ok(string(buf[:n]), delim, col, key[:])
+		if has {has_col = true}
+		t := strings.trim_space(raw)
 		// One map probe, where this used to be a linear walk of the distinct set
 		// under a 512-value cap that existed to bound the resulting quadratic. Every
 		// distinct value in a filterable file now gets a checkbox -- see the batch
@@ -1631,6 +1641,11 @@ table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil) -> b
 	}
 	if base.pt_faulted(&doc.pt) || len(doc.table_sort.offs) == 0 {
 		table_filter_clear(doc)
+		return false
+	}
+	if !has_col {
+		table_filter_clear(doc)
+		if gone != nil {gone^ = true}
 		return false
 	}
 	// BEFORE `active`, and that ordering is load-bearing -- see filter_sort_values.
@@ -3772,11 +3787,19 @@ csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator)
 // a smaller one is not an option.
 @(private = "file")
 csv_field_into :: proc(line: string, delim: u8, n: int, out: []u8) -> string {
+	s, _ := csv_field_into_ok(line, delim, n, out)
+	return s
+}
+
+// csv_field_into, saying whether the line HAS field `n` at all -- an empty field
+// and a missing one both read as "", and only table_filter_open needs to tell them
+// apart (a filter on a column no row has).
+csv_field_into_ok :: proc(line: string, delim: u8, n: int, out: []u8) -> (string, bool) {
 	pos := 0
 	for k := 0; ; k += 1 {
 		f, ok := base.csv_next_field(line, delim, &pos)
-		if !ok {return ""} // no such field on this line
-		if k == n {return base.csv_field_value_into(line, f, out)}
+		if !ok {return "", false} // no such field on this line
+		if k == n {return base.csv_field_value_into(line, f, out), true}
 	}
 }
 
@@ -5155,11 +5178,14 @@ table_edit_cancel :: proc(doc: ^Document) {
 //     typed text lived only in table_edit_buf, `modified` was false, and
 //     request_close_tab had nothing to ask about.
 //
-// The one path that CANCELS instead is an external change (main.odin's disk-change
-// loop) that rebuilds the buffer: the captured span names bytes that are gone, and
-// the user did not ask to leave. The idle session autosave deliberately does
-// neither -- it fires two seconds after the last keystroke, and committing there
-// would close the cell under a user who had paused mid-word.
+// An external change to the file commits too (doc_take_disk_change, before the
+// merge). It used to CANCEL on an unmodified tab, and that was the third hole: the
+// tab is unmodified precisely because the typed text exists only here, so an
+// append -- routine on a growing CSV once tail-follow shipped -- threw the text
+// away with no notice. Committed, the text makes the tab modified, and the merge
+// then leaves the buffer alone and asks. The idle session autosave deliberately
+// does neither -- it fires two seconds after the last keystroke, and committing
+// there would close the cell under a user who had paused mid-word.
 //
 // A commit like a click-away, reorder included: Ctrl+S leaves the user on the grid,
 // and a sorted row left where its OLD value sorted would stay there until some
@@ -5212,8 +5238,8 @@ table_undo_allowed :: proc(doc: ^Document, cmd: Command_Id) -> bool {
 // restored column no longer has just has no checkbox; one it newly has starts
 // ticked, which is the filter's fail-open rule (table_filter_apply's keep()). It
 // costs what the user already paid to build them -- one bounded pass each, refused
-// past TABLE_SORT_MAX exactly as the original click would be -- and returns false
-// when either refused, so the caller can say so rather than show an unsorted grid
+// past TABLE_SORT_MAX exactly as the original click would be -- and reports which
+// one refused and why, so the caller can say so rather than show an unsorted grid
 // as though nothing had happened.
 //
 // Also drops the fitted widths and moves doc.top back onto a line start, since
@@ -5222,8 +5248,52 @@ table_undo_allowed :: proc(doc: ^Document, cmd: Command_Id) -> bool {
 // the cap is left on the scan floor, which only ever costs a fragment top row --
 // and a cell on a row that does not begin at a line start refuses to open
 // (table_field_at).
-table_undo :: proc(doc: ^Document, redo: bool) -> (kept: bool) {
-	if doc == nil {return true}
+//
+// What was dropped, and why, comes back per half so the notice can say which and
+// say it accurately (table_undo_note). It used to be one bool, and the one notice
+// blamed the file's size for every refusal -- including a filter whose column the
+// undo had just removed.
+Table_Undo_Drop :: enum u8 {
+	Kept, // re-applied, or there was nothing to re-apply
+	Too_Large, // past TABLE_SORT_MAX rows
+	Column_Gone, // the filter's column is in no row of the restored file
+	No_Rows, // no data rows to apply it to, or a read of them faulted
+}
+
+Table_Undo_Result :: struct {
+	sort, filter: Table_Undo_Drop,
+}
+
+table_undo_kept :: proc(r: Table_Undo_Result) -> bool {return r.sort == .Kept && r.filter == .Kept}
+
+// The notice for a table_undo that dropped something; "" when nothing was.
+table_undo_note :: proc(r: Table_Undo_Result) -> string {
+	why :: proc(d: Table_Undo_Drop) -> string {
+		switch d {
+		case .Kept:
+		case .Too_Large:
+			return fmt.tprintf("THE FILE IS OVER %d ROWS", TABLE_SORT_MAX)
+		case .Column_Gone:
+			return "ITS COLUMN IS GONE"
+		case .No_Rows:
+			return "NO ROWS TO APPLY IT TO"
+		}
+		return ""
+	}
+	switch {
+	case r.sort != .Kept && r.filter != .Kept:
+		if r.sort == r.filter {return fmt.tprintf("[UNDONE - SORT AND FILTER DROPPED: %s]", why(r.sort))}
+		return fmt.tprintf("[UNDONE - SORT DROPPED: %s; FILTER DROPPED: %s]", why(r.sort), why(r.filter))
+	case r.sort != .Kept:
+		return fmt.tprintf("[UNDONE - SORT DROPPED: %s]", why(r.sort))
+	case r.filter != .Kept:
+		return fmt.tprintf("[UNDONE - FILTER DROPPED: %s]", why(r.filter))
+	}
+	return ""
+}
+
+table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
+	if doc == nil {return}
 	keys, nk := doc.table_sort.keys, doc.table_sort.nkeys
 	fcol, factive := doc.table_filter.col, doc.table_filter.active
 	hidden := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -5233,13 +5303,24 @@ table_undo :: proc(doc: ^Document, redo: bool) -> (kept: bool) {
 	}
 	rev := doc.revision
 	if redo {doc_redo(doc)} else {doc_undo(doc)}
-	if doc.revision == rev {return true} // nothing to undo: nothing was dropped either
+	if doc.revision == rev {return} // nothing to undo: nothing was dropped either
 	clear(&doc.table_widths)
 	top := clamp(doc.top, 0, doc.pt.length)
 	doc.top, _ = base.pt_line_start_cap(&doc.pt, top, RENDER_LINE_CAP)
-	kept = true
-	if nk > 0 && !table_sort_build(doc, keys[:nk]) {kept = false}
-	if factive && !table_filter_open(doc, fcol, hidden[:]) {kept = false}
+	if nk > 0 && !table_sort_build(doc, keys[:nk]) {
+		res.sort = .Too_Large if doc.table_sort.refused else .No_Rows
+	}
+	gone: bool
+	if factive && !table_filter_open(doc, fcol, hidden[:], &gone) {
+		switch {
+		case gone:
+			res.filter = .Column_Gone
+		case doc.table_filter.refused:
+			res.filter = .Too_Large
+		case:
+			res.filter = .No_Rows
+		}
+	}
 	return
 }
 
