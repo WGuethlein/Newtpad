@@ -11638,6 +11638,152 @@ Recorded at land time, rebased onto `main` at v0.102.0 (`e998a56`):
   - With `theme_derive`'s Md_Strike set to Text_Primary, themetest exits 1 with
     `FAIL Dark Md_Strike is Text_Muted` and `FAIL ...and text_muted moves Md_Strike`.
 
+## 6du. Obsidian parity, batch 3: code fences coloured as Prism colours them (2026-12-10, v0.105.0, branch `feat/obsidian-code-tokens`)
+
+**Goal.** Fence bodies in the preview should colour exactly as Obsidian's reading view does
+(Prism, under Obsidian Dark and Obsidian Light), and they should do so without changing one
+pixel of the editor under Dark or Light. The 14 `b3-code` ledger rows per config were the
+starting point. All 14 were geometry or structure rows.
+
+**Measurement.** There are 23 new `code-*` fixtures, one per language plus aliases, with
+references captured from the isolated Obsidian 1.12.7. `compare.py` diffs tokens per byte
+range: Prism class against the drawn colour. Its `retoken` selftest is the sabotage. The
+baseline was **850 mismatched ranges** under dark-r700.
+
+### Kinds and roles (the minimum)
+
+Five new `Token_Kind`s: `Operator`, `Important`, `Property` (→ `Syn_Json_Key`), `Constant`
+(→ `Syn_Xml_Tag`) and `Unstyled`. There are three new roles: `Syn_Function`, `Syn_Operator` and
+`Syn_Important`. They are set only in the two Obsidian themes, and `theme_extended(t)` is what
+tells those themes apart.
+
+The other Prism colours already had a role. Prism needs ten colours in all: the three new roles
+plus the existing ones. Adding fewer would have merged two Prism colours into one; adding more
+would have created roles no theme sets.
+
+Every token also carries `legacy`, the kind the pre-6du lexer gave those bytes:
+- `token_role` uses `TOKEN_KIND_LEGACY[legacy]` under a legacy theme and `TOKEN_KIND_ROLE[kind]`
+  under an extended one.
+- An `Unstyled` token is plain under extended themes and keeps its old kind under legacy ones.
+
+When a pre-6du token is split for colour, its pieces carry `TOKEN_PIECE` in the role byte
+(`#include` becomes `#` + `include`; an overlay can also cut a string at an interpolation). Only
+`.Lang` tokens otherwise use that byte.
+
+**Dark and Light are unchanged by construction.** The pre-6du goldens assert `legacy_view`, and
+`same_legacy_bytes` checks every byte. As a further check, the editor was screenshotted under
+Dark and Light for 22 sample files: all **44 hashes are identical to main**.
+
+### Prism → role
+
+| Prism class | Role |
+|---|---|
+| keyword | Syn_Keyword |
+| string, attr-name, inserted | Syn_String |
+| number, boolean | Syn_Number |
+| function, builtin, class-name, atrule, attr-value | Syn_Function |
+| operator, tag, constant, env, deleted | Syn_Operator / Xml_Tag |
+| punctuation | Syn_Punct |
+| property, variable, parameter, url | Syn_Json_Key |
+| important, regex | Syn_Important |
+| comment | Syn_Comment |
+| everything else | plain |
+
+### How each language got there
+
+- **lex_c (C-family, CSS, SQL).**
+  - Table flags drive Prism's ident classes: booleans, functions, cap-class, consts,
+    `prop_access`, `colon_op`, macro bang and annotations.
+  - Operators and `.` became tokens.
+  - CSS goes through `lex_css_prism`.
+- **JSON, YAML.** Changed in place.
+- **TOML, INI, XML/HTML, bash, PowerShell, batch.** `lex_prism.odin` classifies the line and
+  `lex_overlay` splices the classification over the old lexer's tokens, which keeps the old
+  kind as `legacy`.
+- **Markdown lexer.** Now uses Prism's markdown classes.
+- **.lang operators.** Take the `role_operator` role.
+- **Fence aliases.** javascript/typescript/rust/golang/batch fences resolve to their own lexers.
+  Before this, js and ts both fell to the C lexer.
+
+### Per-language mismatched ranges, dark-r700 (light is identical)
+
+| Fixture | Before | After | Fixture | Before | After |
+|---|---|---|---|---|---|
+| aliases | 38 | 5 | json | 10 | 0 |
+| bash | 36 | 0 | markdown | 10 | 0 |
+| batch | 31 | 0 | powershell | 45 | 0 |
+| c | 49 | 0 | python | 24 | 14 |
+| cpp | 39 | 0 | rust | 109 | 1 |
+| csharp | 34 | 10 | sql | 24 | 0 |
+| css | 26 | 0 | toml | 21 | 0 |
+| diff | 2 | 2 | typescript | 75 | 14 |
+| go | 28 | 0 | xml | 38 | 0 |
+| html | 55 | 0 | yaml | 25 | 1 |
+| ini | 18 | 0 | fence-python, structure | 6 | 6 |
+| java | 45 | 2 | javascript | 62 | 9 |
+
+The total went from **850 to 64**.
+
+**Geometry.** Fence lines now sit on `m.body_lead`, 24 px, as Obsidian's do; they were on
+`line_height(m.code)`, 21 px. This fixed nine `b3-code` rows per config. Two lines of
+`markdown.odin` changed:
+- `md_layout_build`, the `.Fence_Body` lead;
+- `md_dump_base`, which mirrors it.
+
+The ledger moved from 14 `b3-code` rows per config to **47**. Five are old rows: indented code
+blocks. The other 42 are newly measured token and style rows. Those 42 had always been there;
+before this batch no fixture measured them.
+
+### What a line lexer cannot match (class C, ledgered)
+
+These need a parser:
+- the interiors of template literals, C# interpolations and f-strings, which Prism re-lexes as
+  code;
+- generic `<>` in TS, C# and Java, as opposed to the comparison operators;
+- class-name uses picked out by position (`new X`, `: X`);
+- JS parameters;
+- C# `?.`.
+
+### What this batch got wrong along the way
+
+- `legacy_view` first joined *any* two touching tokens that both had an explicit legacy. That
+  also joined `>>` and `<a`, which were always two tokens. `TOKEN_PIECE` replaced the guess.
+- lexstatetest counted Xml_Tag spans. The overlay legitimately splits spans, so it now counts
+  bytes.
+- The pitch commit left mdtest's fence-gap rows expecting the code face's leading (51 px for a
+  one-line fence); the sweep caught it, and ba28951 fixes the expectation separately, so the
+  pitch commit itself is red in mdtest.
+- One parity run measured a stale exe: an instance I had started held `build\newtpad.exe` open,
+  so the link failed. A link error must stop the run; it does not now.
+
+### Owed (class A/B rows carry the detail)
+
+- **Indented code blocks.** The block classifier is in the part of `markdown.odin` that
+  `feat/obsidian-parity-2` is editing.
+- **Bold for `important` and `bold` tokens in fences.** Prism draws them bold; the preview draws a
+  fence run in one weight.
+- **Rust `#[...]` attributes.** Prism colours the whole attribute as one attr-name.
+- **The YAML sequence `-`.**
+- **A nested fence inside ` ```md`**, coloured by its own language.
+- **A per-theme alternate role in `.lang`.** Python's `print`/`len`/`self`/decorator need it, and
+  so do diff's headers and coords.
+- **```ps1 and ```c++ (class B, a decision for Wyatt).** Prism has no such alias, so Obsidian
+  draws them plain. Newtpad colours them.
+
+**Performance.** Measured on the debug build, base → new:
+- langperftest Python 60-row: 28.3 → 29.0 µs.
+- Adversarial frame: 816 → 794 µs.
+- scrollperftest and colperftest do not lex; their numbers moved within noise.
+
+**Verification (rebased on `main` 7e1a48f, v0.104.0):** `odin test src\base` 293 green and
+`src\ui` 20 green at every commit (`odin check` too). The ledger was regenerated for both
+configs after the rebase: 224 rows, 0 new, 0 fixed-but-ledgered. Sweep `-Parity`: 141 modes.
+mdtest (fixed above) and tablesorttest were red. tablesorttest failed only its 1.80x gate,
+and main's own exe also crosses that gate when run alternately (1.63-1.90x against
+1.77-1.87x here). The editor under Dark and Light is unchanged: 44 of 44 screenshot hashes
+match. **Release exe:** 1,913,856 bytes.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
