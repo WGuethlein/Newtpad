@@ -2718,6 +2718,10 @@ Document :: struct {
 	// the same reason. See md_para_run for why a window rather than a byte.
 	md_para:      [MD_PARA_SLOTS]Md_Para_Cache,
 	md_para_next: int, // round-robin replacement cursor
+	// Remembered container-context seeds per walk entry (markdown_containers.odin,
+	// md_ctx_seed_cached). Same shape as md_para: fixed, keyed on doc.revision.
+	md_seed:      [MD_SEED_SLOTS]Md_Seed_Cache,
+	md_seed_next: int,
 	// Per-block laid-out glyph positions (UI spec 9.1's layout cache). Keyed on
 	// the block's start byte and its own source text -- see MD_LAYOUT_SLOTS.
 	//

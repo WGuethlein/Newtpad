@@ -4924,7 +4924,7 @@ md_walk :: proc(
 	// The containers open above `p`, from a bounded look-back (md_ctx_seed). It may
 	// also correct `in_fence` for a fence inside a container, which the lexer cannot see.
 	cf := in_fence
-	ctx := md_ctx_seed(doc, p, &cf)
+	ctx := md_ctx_seed_cached(doc, p, &cf)
 	if cf != in_fence {in_fence, fence_lex = cf, nil}
 	fence_state: base.Lex_State
 	// Adjacent margins collapse: the gap between two blocks is the larger of the

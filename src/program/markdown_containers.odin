@@ -489,8 +489,56 @@ md_ctx_is_reset :: proc(line, above: string, at_top: bool) -> bool {
 // seed is exact: a fence inside a container (`> ````) is invisible to the lexer
 // md_fence_seed asks, and only this walk can see it.
 md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence) -> (ctx: Md_Ctx) {
+	ctx, _ = md_ctx_seed_memo(doc, p, in_fence, nil)
+	return
+}
+
+// THE SEED CACHE. A frame walks from the same anchor several times (the draw, the
+// links, the scrollbar fraction, the probe), and md_ctx_seed's look-back reads up
+// to MD_CTX_LOOKBACK lines and steps forward again each time. On 20 hard-wrapped
+// 100-line paragraphs that was a third of a frame (mdperftest hardwrap 20x100,
+// debug: main 2.34 ms, uncached 3.87 ms). Two reuses, both EXACT -- the cached
+// answer is the one md_ctx_seed would compute, never a history-dependent guess:
+//
+//   * the same entry byte: the answer itself.
+//   * an entry BELOW a cached one (a scroll down): the look-back from `p` stops
+//     when it reaches the cached entry's line, and the cached scan says what lies
+//     above it -- the reset it found (and how many lines / bytes up), or that
+//     there was none within the bound. Combined, that is exactly the scan
+//     md_ctx_seed would have made from `p`; the forward step then starts from the
+//     cached context instead of from the reset.
+//
+// Keyed on doc.revision (bumped by every buffer change; md_para's key), the
+// length, and whether the lex index is live (md_fence_seed's answer at the reset
+// can sharpen when it lands). Fixed slots in the Document, round-robin, no
+// allocation -- md_para's shape. mdconttest checks the cached answer against the
+// uncached one at every line of a mixed fixture, in scroll order and out of it.
+MD_SEED_SLOTS :: 8
+
+// Lines md_ctx_seed has read (look-back and forward step), for mdperftest's work
+// gate. Main thread only, like every preview pass.
+g_md_seed_lines := 0
+
+Md_Seed_Cache :: struct {
+	valid:    bool,
+	p:        int,
+	revision: u64,
+	length:   int,
+	idx_live: bool,
+	k:        int, // exact: lines from p's own line up to the reset (0 = p's line is one)
+	bud:      int, // the topmost line start the byte budget was checked at
+	fence:    Md_Fence, // exact: the fence state at p
+	ctx:      Md_Ctx,
+}
+
+// The scan, optionally joined to a cached scan from `from.p` (< p). `rec` is what
+// a cache entry for `p` records.
+@(private = "file")
+md_ctx_seed_memo :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, from: ^Md_Seed_Cache) -> (ctx: Md_Ctx, rec: Md_Seed_Cache) {
+	rec.p = p
 	if doc == nil || p <= 0 {
 		ctx.exact = true
+		rec.ctx = ctx
 		return
 	}
 	buf, abuf: [RENDER_LINE_CAP]u8
@@ -498,15 +546,26 @@ md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence) -> (ctx: Md_Ctx
 	// and walks up at most MD_CTX_LOOKBACK lines / MD_CTX_BUDGET bytes.
 	r := -1
 	ls := p
+	bud := p
+	found_k := 0
+	joined := false
 	for k in 0 ..= MD_CTX_LOOKBACK {
 		if k > 0 {
-			if ls <= 0 {r = 0;break}
+			if ls <= 0 {r, found_k = 0, k;break}
 			nls, exact := base.pt_line_start_cap(&doc.pt, ls - 1, RENDER_LINE_CAP)
 			if !exact {break}
 			ls = nls
 		}
-		if ls == 0 {r = 0;break} // byte 0 is always a reset
+		if ls == 0 {r, found_k = 0, k;break} // byte 0 is always a reset
 		if p - ls > MD_CTX_BUDGET {break}
+		bud = ls
+		if from != nil && ls == from.p {
+			// The cached scan covered this line and everything above it.
+			joined = true
+			found_k = k
+			break
+		}
+		g_md_seed_lines += 1
 		line, _, _ := md_line_at(doc, ls, buf[:])
 		above := ""
 		if ls > 0 {
@@ -514,27 +573,67 @@ md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence) -> (ctx: Md_Ctx
 			if !aexact {break}
 			above, _, _ = md_line_at(doc, as, abuf[:])
 		}
-		if md_ctx_is_reset(line, above, ls == 0) {r = ls;break}
+		if md_ctx_is_reset(line, above, ls == 0) {r, found_k = ls, k;break}
 	}
-	if r < 0 {return} // unknown: exact = false, read locally
+	c := Md_Ctx{}
 	f := Md_Fence{}
-	if r > 0 {f, _ = md_fence_seed(doc, r)}
-	c := Md_Ctx {
-		exact = true,
+	x := 0
+	if joined {
+		// From `p` the reset is `from.k` lines further up than from `from.p`, and the
+		// topmost budget check moves up to the cached one. Out of either bound, the
+		// scan from `p` would have stopped short of the reset: unknown.
+		if !from.ctx.exact || from.k + found_k > MD_CTX_LOOKBACK || p - from.bud > MD_CTX_BUDGET {
+			rec.bud = bud
+			return
+		}
+		c, f, x = from.ctx, from.fence, from.p
+		rec.k, rec.bud = from.k + found_k, from.bud
+	} else {
+		if r < 0 {
+			rec.bud = bud
+			return // unknown: exact = false, read locally
+		}
+		if r > 0 {f, _ = md_fence_seed(doc, r)}
+		c = Md_Ctx {
+			exact = true,
+		}
+		x = r
+		rec.k, rec.bud = found_k, bud
 	}
-	x := r
 	for x < p && x <= doc.pt.length {
+		g_md_seed_lines += 1
 		line, le, _ := md_line_at(doc, x, buf[:])
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
-		path, off, nx := md_ctx_step(c, line, f.n > 0)
-		_ = path
+		_, off, nx := md_ctx_step(c, line, f.n > 0)
 		f = md_cont_fence_next(f, line, off)
 		c = nx
 		x = le + 1
 	}
 	ctx = c
+	rec.ctx, rec.fence = c, f
 	if in_fence != nil {in_fence^ = f}
 	return
+}
+
+// md_ctx_seed through the per-document cache. `fence` is in/out as in md_ctx_seed.
+md_ctx_seed_cached :: proc(doc: ^Document, p: int, fence: ^Md_Fence) -> Md_Ctx {
+	if doc == nil || p <= 0 {return md_ctx_seed(doc, p, fence)}
+	live := lex_index_live(doc)
+	best := -1
+	for &c, i in doc.md_seed {
+		if !c.valid || c.revision != doc.revision || c.length != doc.pt.length || c.idx_live != live {continue}
+		if c.p == p {
+			if c.ctx.exact && fence != nil {fence^ = c.fence}
+			return c.ctx
+		}
+		if c.p < p && p - c.p <= MD_CTX_BUDGET && (best < 0 || c.p > doc.md_seed[best].p) {best = i}
+	}
+	from := &doc.md_seed[best] if best >= 0 else nil
+	ctx, rec := md_ctx_seed_memo(doc, p, fence, from)
+	rec.valid, rec.revision, rec.length, rec.idx_live = true, doc.revision, doc.pt.length, live
+	doc.md_seed[doc.md_seed_next] = rec
+	doc.md_seed_next = (doc.md_seed_next + 1) % MD_SEED_SLOTS
+	return ctx
 }
 
 // --- classification -----------------------------------------------------------

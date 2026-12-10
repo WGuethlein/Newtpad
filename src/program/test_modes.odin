@@ -10077,6 +10077,37 @@ when NEWTPAD_TESTS {
 				ck(&bad, ok && probe >= 0 && lo >= 0 && hi > lo + 20 && gaps == 0, fmt.tprintf("%s at %.0f px: painted on every row %d..%d at x=%d (%d unpainted, first at y=%d)", name, px, lo, hi, probe, gaps, first_gap))
 			}
 		}
+		fmt.println("-- the seed cache answers what md_ctx_seed answers, at every line, in any order --")
+		{
+			b := strings.builder_make(context.temp_allocator)
+			for u in 0 ..< 40 {
+				fmt.sbprintf(&b, "> [!note] c%d\n> - item\n>   - nested\n", u)
+				// Up to 300 reset-free lines, past MD_CTX_LOOKBACK; every fifth unit's lines
+				// are 400 bytes, so 160 of them pass MD_CTX_BUDGET first.
+				pad := strings.repeat("w", 390 if u % 5 == 0 else 0, context.temp_allocator)
+				for q in 0 ..< (u % 7) * 50 {fmt.sbprintf(&b, "> body %d %s\n", q, pad)}
+				strings.write_string(&b, "> ```\n> - [ ] in fence\n> ```\n- [ ] task\n  lazy\n  - child\n\n```\n- fenced\n```\n\n")
+			}
+			src := strings.to_string(b)
+			d := cdoc(src)
+			defer doc_close(&d)
+			starts := make([dynamic]int, 0, 4096, context.temp_allocator)
+			append(&starts, 0)
+			for i in 0 ..< len(src) - 1 {if src[i] == '\n' {append(&starts, i + 1)}}
+			mismatch, first := 0, -1
+			check :: proc(d: ^Document, p: int) -> bool {
+				f0, f1 := md_fence_seed(d, p)
+				_ = f1
+				fa, fb := f0, f0
+				ca := md_ctx_seed(d, p, &fa)
+				cb := md_ctx_seed_cached(d, p, &fb)
+				return ca == cb && fa == fb
+			}
+			for p in starts {if !check(&d, p) {mismatch += 1;if first < 0 {first = p}}} // scroll order: the join path
+			for i := len(starts) - 1; i >= 0; i -= 1 {if !check(&d, starts[i]) {mismatch += 1;if first < 0 {first = starts[i]}}}
+			for i in 0 ..< len(starts) {k := (i * 7919) % len(starts);if !check(&d, starts[k]) {mismatch += 1;if first < 0 {first = starts[k]}}}
+			ck(&bad, mismatch == 0 && len(starts) > 1000, fmt.tprintf("cached == uncached at all %d line starts x3 orders (%d mismatches, first at byte %d)", len(starts), mismatch, first))
+		}
 		fmt.println("-- the task toggle: click -> one byte in the buffer, one undo step, refusals --")
 		{
 			bytes_of :: proc(d: ^Document) -> string {
@@ -38429,6 +38460,35 @@ if __name__ == "__main__":
 					fmt.sbprintf(&b, PROSE, i)
 				}
 				perf_bad += md_perf_measure(&h, one_para_names[k], strings.to_string(b), n, W, H)
+			}
+
+			// FIXTURE 5 -- CONTAINERS, ~50k blocks (batch 2 review, 2026-12-10). Every
+			// walk entry needs md_ctx_seed's look-back, and a '>' line is never a reset,
+			// so the 24-line quote in each unit makes the scan long. Uncached, the seed
+			// cost 2.34 -> 3.87 ms on hardwrap 20x100 and the absolute gates above did
+			// not notice; so this fixture also gates the seed's WORK, counted in lines
+			// (g_md_seed_lines), which a timing cannot flake on. Measured: cached
+			// 2.3 lines per frame; md_walk calling md_ctx_seed directly, 80.2. The
+			// gate sits between them with room either side.
+			{
+				b := strings.builder_make()
+				defer strings.builder_destroy(&b)
+				lines := 0
+				for u in 0 ..< 1600 { // 32 lines, ~32 blocks a unit: 51k
+					fmt.sbprintf(&b, "> [!note] Callout %d\n> - item one\n>   - nested two\n", u)
+					for q in 0 ..< 12 {fmt.sbprintf(&b, "> quote line %d of the long callout body\n>\n", q)}
+					fmt.sbprintf(&b, "- [ ] task %d\n  - child\n1. ordered\n   continuation text\n\n", u)
+					lines += 3 + 24 + 5
+				}
+				g_md_seed_lines = 0
+				perf_bad += md_perf_measure(&h, "containers 50k", strings.to_string(b), lines, W, H)
+				per := f64(g_md_seed_lines) / 208 // 8 warm-up frames + 200 measured
+				SEED_GATE :: 20.0
+				fmt.printfln("  md_ctx_seed lines/frame    %.1f (gate %.0f)", per, SEED_GATE)
+				if per > SEED_GATE {
+					fmt.printfln("  FAIL: the container seed read %.1f lines per frame (gate %.0f): is md_ctx_seed_cached bypassed?", per, SEED_GATE)
+					perf_bad += 1
+				}
 			}
 
 			mode_done("mdperftest", perf_bad)

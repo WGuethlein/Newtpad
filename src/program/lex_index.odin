@@ -262,6 +262,10 @@ lex_index_frame :: proc(doc: ^Document, now: time.Tick) {
 // against the document's CURRENT revision and CURRENT lexer. Any edit (which
 // bumps doc.revision) or a Save-As across extensions fails this — see the
 // struct's comment for why that means "don't use it," not "rebuild it."
+// Exported for caches keyed on "would doc_lex_state_at answer from the index"
+// (md_ctx_seed_cached): an answer computed before the index landed may sharpen after.
+lex_index_live :: proc(doc: ^Document) -> bool {return lex_index_valid(doc)}
+
 @(private = "file")
 lex_index_valid :: proc(doc: ^Document) -> bool {
 	idx := &doc.lex_idx
