@@ -608,4 +608,230 @@ when NEWTPAD_TESTS {
 		return path if err != nil else s
 	}
 
+	// --- waiting -------------------------------------------------------------------
+
+	@(private)
+	drive_wait_add :: proc(h: win.HANDLE) {
+		if h == nil || g_drive.wait_n >= DRIVE_WAIT_MAX {return}
+		g_drive.wait[g_drive.wait_n] = h
+		g_drive.wait_n += 1
+	}
+
+	// Self-close when the process that started us dies (the MCP server, T7). The
+	// handle joins the idle wait so its exit wakes the loop at once.
+	drive_watch_parent :: proc(pid: u32) -> bool {
+		SYNCHRONIZE :: 0x00100000
+		h := win.OpenProcess(SYNCHRONIZE, false, pid)
+		if h == nil {return false}
+		g_drive.parent = h
+		drive_wait_add(h)
+		return true
+	}
+
+	drive_parent_gone :: proc() -> bool {
+		if g_drive.parent == nil {return false}
+		return win.WaitForSingleObject(g_drive.parent, 0) == win.WAIT_OBJECT_0
+	}
+
+	// --- the pipe ----------------------------------------------------------------
+
+	Drive_Pipe_State :: enum u8 {
+		Closed,
+		Connecting, // ConnectNamedPipe pending
+		Connected, // a client is on; no read outstanding
+		Reading, // ReadFile pending
+		Awaiting_Reply, // a whole request line is out; no read until it is answered
+	}
+
+	// Opaque to the program: it holds one by value and passes its address.
+	Drive_Pipe :: struct {
+		h:     win.HANDLE,
+		ev:    win.HANDLE,
+		ov:    win.OVERLAPPED,
+		state: Drive_Pipe_State,
+		rbuf:  [8192]u8,
+		acc:   [dynamic]u8,
+	}
+
+	DRIVE_LINE_MAX :: 1 << 20
+	@(private)
+	ERROR_IO_INCOMPLETE :: 996
+	@(private)
+	ERROR_MORE_DATA :: 234
+
+	// Create the server end: one instance, local clients only, owner-only DACL
+	// (the default pipe DACL grants Everyone read), FIRST_PIPE_INSTANCE so a second
+	// driver in the same namespace cannot squat on it.
+	drive_pipe_open :: proc(p: ^Drive_Pipe, name: string) -> bool {
+		sd: rawptr
+		if !drive_ConvertSddl(win.utf8_to_wstring("D:P(A;;GA;;;OW)", context.temp_allocator), 1, &sd, nil) {return false}
+		defer win.LocalFree(sd)
+		sa := win.SECURITY_ATTRIBUTES {
+			nLength              = size_of(win.SECURITY_ATTRIBUTES),
+			lpSecurityDescriptor = sd,
+			bInheritHandle       = false,
+		}
+		h := win.CreateNamedPipeW(
+			win.utf8_to_wstring(name, context.temp_allocator),
+			win.PIPE_ACCESS_DUPLEX | win.FILE_FLAG_OVERLAPPED | win.FILE_FLAG_FIRST_PIPE_INSTANCE,
+			win.PIPE_TYPE_BYTE | win.PIPE_READMODE_BYTE | win.PIPE_WAIT | win.PIPE_REJECT_REMOTE_CLIENTS,
+			1,
+			65536,
+			65536,
+			0,
+			&sa,
+		)
+		if h == win.INVALID_HANDLE_VALUE || h == nil {return false}
+		p.h = h
+		p.ev = win.CreateEventW(nil, true, false, nil)
+		if p.ev == nil {
+			win.CloseHandle(h)
+			p.h = nil
+			return false
+		}
+		drive_wait_add(p.ev)
+		drive_pipe_listen(p)
+		return true
+	}
+
+	@(private)
+	drive_pipe_listen :: proc(p: ^Drive_Pipe) {
+		clear(&p.acc)
+		win.ResetEvent(p.ev)
+		p.ov = {}
+		p.ov.hEvent = p.ev
+		if win.ConnectNamedPipe(p.h, &p.ov) {
+			p.state = .Connected
+			return
+		}
+		switch win.GetLastError() {
+		case win.ERROR_IO_PENDING:
+			p.state = .Connecting
+		case win.ERROR_PIPE_CONNECTED:
+			p.state = .Connected
+		case:
+			// A client that connected and left before we listened leaves the pipe
+			// in a state ConnectNamedPipe refuses; disconnect and wait again.
+			win.DisconnectNamedPipe(p.h)
+			p.ov = {}
+			p.ov.hEvent = p.ev
+			if !win.ConnectNamedPipe(p.h, &p.ov) && win.GetLastError() == win.ERROR_IO_PENDING {
+				p.state = .Connecting
+			} else {
+				p.state = .Connected
+			}
+		}
+	}
+
+	@(private)
+	drive_pipe_drop :: proc(p: ^Drive_Pipe) {
+		win.DisconnectNamedPipe(p.h)
+		drive_pipe_listen(p)
+	}
+
+	// Advance the pipe without blocking. Complete request lines are appended to
+	// `lines` (allocated with context.allocator; the caller owns them). At most
+	// one line per connection is taken before a reply is required.
+	drive_pipe_poll :: proc(p: ^Drive_Pipe, lines: ^[dynamic]string) {
+		if p.h == nil {return}
+		for _ in 0 ..< 8 {
+			switch p.state {
+			case .Closed, .Awaiting_Reply:
+				return
+			case .Connecting:
+				n: u32
+				if !win.GetOverlappedResult(p.h, &p.ov, &n, false) {
+					e := win.GetLastError()
+					if e == ERROR_IO_INCOMPLETE {return}
+					if e != win.ERROR_PIPE_CONNECTED {
+						drive_pipe_drop(p)
+						return
+					}
+				}
+				p.state = .Connected
+			case .Connected:
+				win.ResetEvent(p.ev)
+				p.ov = {}
+				p.ov.hEvent = p.ev
+				if !win.ReadFile(p.h, &p.rbuf[0], u32(len(p.rbuf)), nil, &p.ov) {
+					if win.GetLastError() != win.ERROR_IO_PENDING {
+						drive_pipe_drop(p) // the client hung up: listen for the next one
+						return
+					}
+				}
+				p.state = .Reading
+			case .Reading:
+				n: u32
+				if !win.GetOverlappedResult(p.h, &p.ov, &n, false) {
+					e := win.GetLastError()
+					if e == ERROR_IO_INCOMPLETE {return}
+					if e != ERROR_MORE_DATA {
+						drive_pipe_drop(p)
+						return
+					}
+				}
+				append(&p.acc, ..p.rbuf[:n])
+				if nl := index_byte(p.acc[:], '\n'); nl >= 0 {
+					line := strings.clone(strings.trim_right(string(p.acc[:nl]), "\r"))
+					append(lines, line)
+					remove_range(&p.acc, 0, nl + 1)
+					p.state = .Awaiting_Reply
+					win.ResetEvent(p.ev) // nothing outstanding: do not keep waking the loop
+					return
+				}
+				if len(p.acc) > DRIVE_LINE_MAX {
+					drive_pipe_drop(p) // no newline in a megabyte: not a client of ours
+					return
+				}
+				p.state = .Connected
+			}
+		}
+	}
+
+	@(private)
+	index_byte :: proc(b: []u8, c: u8) -> int {
+		for v, i in b {if v == c {return i}}
+		return -1
+	}
+
+	// Write one reply line and go back to reading, which is where the client's
+	// disconnect is noticed. Bounded: a client that stopped reading costs at most
+	// five seconds, never a hung editor.
+	drive_pipe_reply :: proc(p: ^Drive_Pipe, line: string) -> bool {
+		if p.h == nil || p.state != .Awaiting_Reply {return false}
+		data := strings.concatenate({line, "\n"}, context.temp_allocator)
+		ok := false
+		win.ResetEvent(p.ev)
+		p.ov = {}
+		p.ov.hEvent = p.ev
+		n: u32
+		if win.WriteFile(p.h, raw_data(data), u32(len(data)), nil, &p.ov) {
+			ok = bool(win.GetOverlappedResult(p.h, &p.ov, &n, true))
+		} else if win.GetLastError() == win.ERROR_IO_PENDING {
+			if win.WaitForSingleObject(p.ev, 5000) == win.WAIT_OBJECT_0 {
+				ok = bool(win.GetOverlappedResult(p.h, &p.ov, &n, false))
+			} else {
+				win.CancelIo(p.h)
+				win.GetOverlappedResult(p.h, &p.ov, &n, true)
+			}
+		}
+		win.ResetEvent(p.ev)
+		p.state = .Connected
+		if !ok {drive_pipe_drop(p)}
+		return ok
+	}
+
+	drive_pipe_close :: proc(p: ^Drive_Pipe) {
+		if p.h != nil {
+			win.CloseHandle(p.h) // not Disconnect: a reply already written stays readable
+			p.h = nil
+		}
+		if p.ev != nil {
+			win.CloseHandle(p.ev)
+			p.ev = nil
+		}
+		delete(p.acc)
+		p.acc = nil
+		p.state = .Closed
+	}
 }

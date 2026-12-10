@@ -133,6 +133,13 @@ main :: proc() {
 
 	if test_mode_dispatch() {return} // headless argv modes (see test_modes.odin)
 
+	// `newtpad drive ...`, the live driver (drive.odin). A release exe has none, and
+	// must not fall through: parse_args would take "drive" as a file and hand it to
+	// the owner's running instance.
+	if len(os.args) > 1 && os.args[1] == "drive" {
+		when NEWTPAD_TESTS {drive_main_args()} else {os.exit(3)}
+	}
+
 	// Logging + crash handling, armed before the window so an init-time fault is
 	// still caught. The assertion proc is set on this context so it propagates to
 	// the whole frame loop (Odin context flows down the call tree).
@@ -155,6 +162,7 @@ main :: proc() {
 	// its tabs are outside hot-exit and crash recovery. The tear-off is allowed to
 	// produce one only because it refuses to tear off anything unsaved.
 	path, detach, dx, dy, dw, dh := parse_args(os.args)
+	when NEWTPAD_TESTS {if g_driver.on {dx, dy, dw, dh = g_driver.args.x, g_driver.args.y, g_driver.args.w, g_driver.args.h}}
 
 	// One instance per user: a second launch hands its file to the running window
 	// and exits, so only one process owns the session file and backups. If the
@@ -298,6 +306,7 @@ main :: proc() {
 			fmt.eprintfln("Newtpad: could not open %q", path)
 		}
 	}
+	when NEWTPAD_TESTS {if g_driver.on {app_consume_open_requests(&app, g_driver.args.files[:])}}
 	if app_live_count(&app) == 0 {
 		app_new_scratch(&app) // never fail to a closed window
 	}
@@ -410,7 +419,9 @@ main :: proc() {
 		// a short timeout while a worker is publishing (so indexing/search/autosave
 		// still tick), and a long one when there is nothing to poll (so a file changed
 		// on disk still surfaces within the watcher's own ~1 s cadence).
-		if !first_frame && !(window.mouse_down || app.tab_drag) {
+		drive_busy := false // a driven command in flight spins like a held drag
+		when NEWTPAD_TESTS {drive_busy = drive_wants_frame(&g_driver)}
+		if !first_frame && !(window.mouse_down || app.tab_drag) && !drive_busy {
 			d0 := app_active(&app)
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
@@ -429,6 +440,7 @@ main :: proc() {
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
 		plat.window_pump_events(window)
+		when NEWTPAD_TESTS {if g_driver.on {drive_frame_begin(&g_driver, window, &app, &text)}}
 
 		// Re-read the layout metrics every frame: a DPI change rewrites them via
 		// on_dpi, and the whole frame -- hit-testing included -- must use the new
@@ -1586,9 +1598,11 @@ main :: proc() {
 			session_save(&app, session_can_sweep)
 			session_dirty = false
 		}
+		when NEWTPAD_TESTS {if g_driver.on {drive_frame_end(&g_driver, &rc, Drive_Frame{session_dirty = session_dirty})}}
 		free_all(context.temp_allocator)
 	}
 
+	when NEWTPAD_TESTS {if g_driver.on {drive_end(&g_driver)}}
 	perf_mark("exit: loop exited (WM_CLOSE)")
 	// Off screen first, then do the teardown. See window_hide.
 	plat.window_hide(window)

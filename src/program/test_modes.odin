@@ -2286,9 +2286,40 @@ when NEWTPAD_TESTS {
 		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after minimize: GetActiveWindow() == nil and not foreground")
 	}
 
+	// The command line and the session-directory guard, pure (spec T2). The
+	// process-level halves -- exit code 2 with the reason, bare `drive` never
+	// reaching the GUI, a release exe exiting 3 -- are in tools/drive/selftest.py,
+	// because they need a process to watch.
+	@(private = "file")
+	drive_test_args_part :: proc(bad: ^int) {
+		fmt.println("-- program: drive arguments and the session guard --")
+		_, is_drive, _ := drive_parse_args([]string{"newtpad.exe", "notes.txt"})
+		li_chk(bad, !is_drive, "an ordinary launch is not a drive line")
+		_, is_drive, _ = drive_parse_args([]string{"newtpad.exe"})
+		li_chk(bad, !is_drive, "a bare launch is not a drive line")
+		_, is_drive2, err := drive_parse_args([]string{"newtpad.exe", "drive"})
+		li_chk(bad, is_drive2 && strings.contains(err, "usage"), "bare `drive` is a drive line that cannot run, and says the usage")
+		_, _, err = drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "Bad_NS"})
+		li_chk(bad, err != "", "a namespace outside [a-z0-9-] is refused")
+		_, _, err = drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "x", "--frobnicate"})
+		li_chk(bad, err != "", "an unknown option is refused rather than opened as a file")
+		a, _, aerr := drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "abc-1", "--hidden", "--pos", "10,-20", "--size", "800,600", "--idle-exit", "0", "a.txt", "b.txt"})
+		li_chk(bad, aerr == "" && a.ns == "abc-1" && a.hidden && a.x == 10 && a.y == -20 && a.w == 800 && a.h == 600 && a.idle_exit_s == 0 && len(a.files) == 2 && a.files[1] == "b.txt", fmt.tprintf("a full line parses (err %q, %v)", aerr, a))
+		d, _, _ := drive_parse_args([]string{"newtpad.exe", "drive", "--pipe", "p"})
+		li_chk(bad, d.x == 2560 && d.y == 32 && d.idle_exit_s == 900 && !d.hidden, "defaults: --pos 2560,32 (the right-hand monitor), --idle-exit 900, visible")
+
+		ad := "C:\\Users\\someone\\AppData\\Roaming"
+		li_chk(bad, drive_session_dir_is_real("C:\\Users\\someone\\AppData\\Roaming\\Newtpad", ad), "the real store is refused")
+		li_chk(bad, drive_session_dir_is_real("c:\\users\\SOMEONE\\appdata\\roaming\\newtpad\\", ad), "...case-folded, with a trailing slash")
+		li_chk(bad, drive_session_dir_is_real("C:\\Users\\someone\\AppData\\Roaming\\Newtpad\\sub\\..\\x", ad), "...and anything inside it, after GetFullPathNameW")
+		li_chk(bad, !drive_session_dir_is_real("C:\\Users\\someone\\AppData\\Roaming\\NewtpadScratch", ad), "a sibling that merely shares the prefix is allowed")
+		li_chk(bad, !drive_session_dir_is_real("C:\\Temp\\drive\\session", ad), "a scratch directory is allowed")
+	}
+
 	@(private = "file")
 	drive_test_run :: proc() {
 		bad := 0
+		drive_test_args_part(&bad)
 		drive_test_platform_part(&bad)
 		mode_done("drivetest", bad)
 	}

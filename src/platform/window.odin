@@ -26,6 +26,14 @@ QS_ALLINPUT :: 0x04FF
 // here, waking the instant an event lands. The caller spins (skips this) only
 // while it genuinely needs continuous frames (a drag auto-scrolling).
 window_wait_message :: proc(w: ^Window, timeout_ms: u32) {
+	// Driven: also wake for the driver's pipe and its parent process, so a
+	// command lands at once whatever the idle timeout is (drive.odin).
+	when NEWTPAD_TESTS {
+		if g_drive.on && g_drive.wait_n > 0 {
+			MsgWaitForMultipleObjectsEx(u32(g_drive.wait_n), &g_drive.wait[0], timeout_ms, QS_ALLINPUT, 0)
+			return
+		}
+	}
 	MsgWaitForMultipleObjectsEx(0, nil, timeout_ms, QS_ALLINPUT, 0)
 }
 @(default_calling_convention = "system")
