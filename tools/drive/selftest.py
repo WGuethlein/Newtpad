@@ -100,6 +100,16 @@ def t2(exe):
         nd.send(ns, "mods", up=["ctrl"])
         check("warning" not in rep, "no foreground_changed warning on any reply")
 
+        # Field wrap's label is in state, from the producer the status bar draws
+        # (HANDOFF 6dy owed): on an empty tab it says no fields were found.
+        st = nd.send(ns, "state", sections=["doc"])
+        check(st["doc"].get("field_wrap") is False and st["doc"].get("field_wrap_label") == "", "field wrap off: state's field_wrap_label is empty -- got %r" % st["doc"].get("field_wrap_label"))
+        nd.send(ns, "key", chord="ctrl+alt+z")
+        st = nd.send(ns, "state")
+        lbl = st["doc"].get("field_wrap_label")
+        check(st["doc"].get("field_wrap") is True and lbl == "Field Wrap - no fields found (Ctrl+Alt+Z)", "Ctrl+Alt+Z: state names the field-wrap label -- got %r" % lbl)
+        nd.send(ns, "key", chord="ctrl+alt+z")
+
         tr = os.path.join(hello["session_dir"], "drive", "transcript.jsonl")
         with open(tr, "r", encoding="utf-8") as f:
             lines = f.read().splitlines()

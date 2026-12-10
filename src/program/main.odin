@@ -1412,17 +1412,7 @@ main :: proc() {
 				// never imported the App type.
 				refusal, note := block_drag_update(&block_drag, doc, &text, mp, cell_at_x(char_w, f32(window.mouse_x)))
 				if note {
-					switch refusal {
-					case .Wrap_On:
-						app_note(&app, "[COLUMN SELECT NEEDS WRAP OFF - press Alt+Z]")
-					case .Split_On:
-						app_note(&app, "[COLUMN SELECT NEEDS SPLIT OFF - press Ctrl+M]")
-					case .Filter_On:
-						app_note(&app, "[COLUMN SELECT UNAVAILABLE - TURN OFF FILTER]")
-					case .Caret_Unresolved:
-						app_note(&app, "[COLUMN SELECT UNAVAILABLE HERE - the line is too far into a very large file]")
-					case .None:
-					}
+					if s := block_refusal_note(refusal); s != "" {app_note(&app, s)}
 				}
 				// Auto-scroll while the pointer is dragged above the first row or at/
 				// below the last one — the edges are the content area, so entering the

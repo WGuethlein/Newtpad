@@ -1233,17 +1233,30 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 // call sites.
 @(private = "file")
 block_extend_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, dline, dcell: int) {
-	switch block_extend(doc, t, dline, dcell) {
+	if note := block_refusal_note(block_extend(doc, t, dline, dcell)); note != "" {app_note(app, note)}
+}
+
+// The status note for a column-select refusal. ONE table, read by the keyboard
+// path above and the Alt-drag in main.odin, which used to carry a copy each --
+// and both copies told a field-wrapped view to "press Alt+Z", which switches to
+// word wrap and refuses again (§6dy owed).
+block_refusal_note :: proc(r: Block_Refusal) -> string {
+	switch r {
 	case .Wrap_On:
-		app_note(app, "[COLUMN SELECT NEEDS WRAP OFF - press Alt+Z]")
+		return "[COLUMN SELECT NEEDS WRAP OFF - press Alt+Z]"
+	case .Field_Wrap_On:
+		return "[COLUMN SELECT NEEDS FIELD WRAP OFF - press Ctrl+Alt+Z]"
+	case .Field_And_Word_Wrap_On:
+		return "[COLUMN SELECT NEEDS WRAP OFF - press Ctrl+Alt+Z, then Alt+Z]"
 	case .Split_On:
-		app_note(app, "[COLUMN SELECT NEEDS SPLIT OFF - press Ctrl+M]")
+		return "[COLUMN SELECT NEEDS SPLIT OFF - press Ctrl+M]"
 	case .Filter_On:
-		app_note(app, "[COLUMN SELECT UNAVAILABLE - TURN OFF FILTER]")
+		return "[COLUMN SELECT UNAVAILABLE - TURN OFF FILTER]"
 	case .Caret_Unresolved:
-		app_note(app, "[COLUMN SELECT UNAVAILABLE HERE - the line is too far into a very large file]")
+		return "[COLUMN SELECT UNAVAILABLE HERE - the line is too far into a very large file]"
 	case .None:
 	}
+	return ""
 }
 
 // The single path for both replace verbs, from every surface that can run them:

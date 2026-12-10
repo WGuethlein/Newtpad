@@ -1911,6 +1911,10 @@ when NEWTPAD_TESTS {
 			// a definition's id, "auto-tab"/"auto-pipe"/"auto-bracketed", or "".
 			fmt.sbprintf(b, ",\"field_wrap\":%v,\"fields\":", doc.field_wrap)
 			jstr(b, field_source_name(doc))
+			// ...and the status bar's own words for it, from the producer the status
+			// bar draws (field_wrap_label), so a driven test can read what the user
+			// reads -- including "no fields found" (§6dy owed).
+			jkv_s(b, "field_wrap_label", strings.trim_space(field_wrap_label(doc)))
 			view := "text"
 			if doc.kind != .Text {
 				view = lower_v(doc.kind)

@@ -6394,7 +6394,8 @@ when NEWTPAD_TESTS {
 			li_chk(bad, strings.contains(MAIN, "if doc.field_wrap {mode = field_wrap_label(doc)}"), "source: the status view name reads field_wrap (main.odin)")
 			li_chk(bad, strings.contains(MENU, "d.wrap && !d.field_wrap"), "source: View > Word Wrap's check excludes field wrap (menu.odin)")
 			li_chk(bad, strings.contains(DRIVE, "\\\"field_wrap\\\":%v,\\\"fields\\\":"), "source: the driver's state carries field_wrap and fields (drive.odin)")
-			li_chk(bad, strings.contains(BLOCK, "if doc.wrap || doc.field_wrap {"), "source: column select refuses under field wrap (block.odin)")
+			li_chk(bad, strings.contains(BLOCK, "return .Field_And_Word_Wrap_On if doc.wrap else .Field_Wrap_On"), "source: column select refuses under field wrap, with its own refusal (block.odin)")
+			li_chk(bad, strings.contains(DRIVE, "jkv_s(b, \"field_wrap_label\", strings.trim_space(field_wrap_label(doc)))"), "source: the driver's state carries the field-wrap label (drive.odin)")
 		}
 		a: App
 		menu_init(&a.menu)
@@ -6433,7 +6434,17 @@ when NEWTPAD_TESTS {
 		d.field_wrap = true
 		d.wrap = false
 		ref := block_extend(d, &t, 0, 1)
-		li_chk(bad, ref == .Wrap_On && !d.block, fmt.tprintf("column selection is refused under field wrap, word wrap off underneath (%v, block %v)", ref, d.block))
+		li_chk(bad, ref == .Field_Wrap_On && !d.block, fmt.tprintf("column selection is refused under field wrap, word wrap off underneath (%v, block %v)", ref, d.block))
+		// ...and the note names the key that leaves FIELD wrap (§6dy owed): Alt+Z
+		// from here switches to word wrap, which refuses again.
+		a.notice = ""
+		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
+		li_chk(bad, a.notice == "[COLUMN SELECT NEEDS FIELD WRAP OFF - press Ctrl+Alt+Z]", fmt.tprintf("the refusal note names Ctrl+Alt+Z (%q)", a.notice))
+		d.wrap = true
+		a.notice = ""
+		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
+		li_chk(bad, a.notice == "[COLUMN SELECT NEEDS WRAP OFF - press Ctrl+Alt+Z, then Alt+Z]" && !d.block, fmt.tprintf("with word wrap underneath, it names both keys (%q)", a.notice))
+		d.wrap = false
 		// The View menu: both rows, never both checked.
 		fwrow, wrow: Menu_Item
 		for m in menus {
