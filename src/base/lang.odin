@@ -28,6 +28,7 @@ package base
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
+import "core:unicode/utf8"
 
 LANG_FORMAT :: 1 // the newest `format` this build reads
 LANG_FILE_MAX :: 64 * 1024 // refused before parsing
@@ -702,6 +703,19 @@ p_apply :: proc(p: ^Parser, line: int, key: string, v: Val) -> bool {
 			if len(v.s) == 0 || len(v.s) > LANG_NAME_MAX {
 				p_err(p, line, "name must be 1 to %d bytes", LANG_NAME_MAX)
 				return false
+			}
+			// The name is drawn in the menu, the picker and the status bar: a NUL
+			// or a control byte would cut or garble it there, and invalid UTF-8
+			// cannot be drawn at all.
+			if !utf8.valid_string(v.s) {
+				p_err(p, line, "name is not valid UTF-8")
+				return false
+			}
+			for c in transmute([]u8)v.s {
+				if c < 0x20 || c == 0x7f {
+					p_err(p, line, "name may not contain a control character (0x%02x)", c)
+					return false
+				}
 			}
 			d.name = p_own(d, v.s)
 			p.has_name = true

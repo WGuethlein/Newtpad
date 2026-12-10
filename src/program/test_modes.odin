@@ -14879,6 +14879,30 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("the seeded example.lang loads clean (%d errors, %d warnings)", len(errs), len(warns)))
 		}
 		{
+			// Vue and Svelte: an apostrophe in template prose colours nothing past
+			// itself (review round 2: it opened a string to the end of the line),
+			// while a quoted script string still is one.
+			str_role, _ := base.lang_role_index(lang_roles(), "Syn_String")
+			tag_role, _ := base.lang_role_index(lang_roles(), "Syn_Xml_Tag")
+			for ty in ([?]File_Type{.Vue, .Svelte}) {
+				lx := FILE_TYPES[ty].lexer
+				toks: [64]base.Token
+				prose := "<p>Don't worry, it's fine</p>"
+				n, _ := lx(transmute([]u8)prose, .Normal, toks[:])
+				strs, tag_end := 0, false
+				for tk in toks[:n] {
+					if tk.role == str_role {strs += 1}
+					if tk.role == tag_role && prose[tk.start:][:tk.len] == "</p" {tag_end = true}
+				}
+				li_chk(&bad, strs == 0 && tag_end, fmt.tprintf("%v: an apostrophe in prose is not a string, and the closing tag still colours (%d strings)", ty, strs))
+				code := "import { ref } from 'vue'; const s = 'it\\'s'"
+				n, _ = lx(transmute([]u8)code, .Normal, toks[:])
+				got := make([dynamic]string, context.temp_allocator)
+				for tk in toks[:n] {if tk.role == str_role {append(&got, code[tk.start:][:tk.len])}}
+				li_chk(&bad, len(got) == 2 && got[0] == "'vue'" && got[1] == "'it\\'s'", fmt.tprintf("%v: a quoted script string is a string, escape included (%v)", ty, got))
+			}
+		}
+		{
 			// docs/languages.md's worked examples are definitions a user will copy:
 			// every ```toml block there must load clean, samples included.
 			doc := #load("../../docs/languages.md", string)
@@ -14928,6 +14952,11 @@ when NEWTPAD_TESTS {
 			rep = langs_load_all(nil)
 			li_chk(&bad, rep.failed == 1 && strings.has_prefix(rep.first_error, "mylog.lang:5:"), fmt.tprintf("a broken file is named with its line (%q)", rep.first_error))
 			li_chk(&bad, FILE_TYPES[.User_00].name == "My Log" && g_langs[LANG_BUILTIN_N].loaded, "...and its last good version stays loaded")
+			// Too big: refused by its size, before it is read, and the last good
+			// version still stays.
+			lang_write(ldir, "mylog.lang", strings.concatenate({LT_USER, strings.repeat("# padding\n", base.LANG_FILE_MAX / 10 + 1, context.temp_allocator)}, context.temp_allocator))
+			rep = langs_load_all(nil)
+			li_chk(&bad, rep.failed == 1 && strings.contains(rep.first_error, "larger than 64 KB") && FILE_TYPES[.User_00].name == "My Log", fmt.tprintf("a file over 64 KB is refused by its size (%q)", rep.first_error))
 
 			// A built-in replaced by id, then given back.
 			lang_write(ldir, "mylog.lang", LT_USER)

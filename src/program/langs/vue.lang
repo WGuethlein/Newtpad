@@ -5,9 +5,7 @@
 # markup -- tags, attributes, directives (v-if, :prop, @event, #slot), {{ }}
 # interpolation and comments -- and the strings and keywords that are common to
 # the script; it does NOT lex the <script> block as JavaScript or the <style>
-# block as CSS. Mixed-language files are owed work (HANDOFF §6dq). An
-# apostrophe in template prose (don't) opens a one-line string: the script needs
-# '...' strings and one definition cannot have them in one block only.
+# block as CSS. Mixed-language files are owed work (HANDOFF §6dq).
 format = 1
 id = "vue"
 name = "Vue"
@@ -35,11 +33,16 @@ role = "Syn_String"
 begin = '"'
 end = '"'
 
-[[region]]
+# A '...' string is a MATCH, not a region: an apostrophe inside a word
+# (don't, it's) is prose in the template, so a word that contains one is
+# taken whole first, and a quote with no partner on its line colours nothing.
+[[match]]
+pattern = "\\a+'\\a+"
+role = "Text_Primary"
+
+[[match]]
+pattern = "'([^'\\\\]|\\\\.)*'"
 role = "Syn_String"
-begin = "'"
-end = "'"
-escape = '\'
 
 [[match]]
 pattern = '\{\{[^}]*\}\}'

@@ -35,7 +35,7 @@ file may hold only these things:
 - `[table]` and `[[array-table]]` headers
 - `#` comments
 
-A value is one of four things:
+A value is one of five things:
 
 - a `"double-quoted"` string, which takes `\"`, `\\`, `\t` and `\n` escapes;
 - a `'single-quoted'` string, which is literal: write patterns this way;
@@ -148,10 +148,11 @@ string or a comment.
 Rules are tried in file order at every position, and the first one that
 matches wins. A match:
 
-- **never hides structure.** If a match would run over a comment marker or a
-  region's `begin`, it is cut short just before it. A rule therefore can never
-  stop a string or comment from opening, and a match never changes how the
-  next line is coloured.
+- **never hides structure.** Newtpad first finds where every string, comment
+  and other region starts and ends on the line, and only then runs the rules
+  in the plain text between them. A match is cut short where the next region
+  begins, so a rule can never stop a string or comment from opening, never
+  colours inside one, and never changes how the next line is coloured.
 - **comes before numbers and keywords.** A rule that matches `v1.2.3` takes it
   before the number scanner can.
 - **never starts at whitespace.** The scanner steps over spaces and tabs
@@ -159,8 +160,9 @@ matches wins. A match:
 
 ### `[levels]`: words for `@level`
 
-Each entry is `WORD = "Role"`, with up to 64 entries. Matching is exact and
-case-sensitive. A word that is not listed stays uncoloured.
+Each entry is `WORD = "Role"`, with up to 64 entries. Matching is
+**case-insensitive** (ASCII): `ERROR = "Danger"` also colours `error` and
+`Error`. A word that is not listed stays uncoloured.
 
 ### `[[sample]]`: a self-test (up to 16)
 
@@ -192,7 +194,7 @@ frame:
 |---|---|
 | `abc` | Literal bytes. `\` before any ASCII punctuation makes it literal (`\.`, `\[`, `\(`), and `\t` is a tab. |
 | `.` | Any one character (a whole UTF-8 sequence). |
-| `\d` `\w` `\s` `\h` | Digit; word character (`[A-Za-z0-9_]`); space or tab; hex digit. |
+| `\d` `\w` `\s` `\h` | Digit; word character (`[A-Za-z0-9_]` and every byte of a non-ASCII character, so `é` is one; `word_chars` does **not** change it); whitespace (space, tab, `\r`, vertical tab, form feed); hex digit. |
 | `\D` `\W` `\S` `\H` | The opposite of each, consuming one whole character. |
 | `\a` `\u` `\l` | ASCII letter; upper-case letter; lower-case letter. |
 | `[abc]` `[a-z]` `[^"]` | A set, which may contain `\d \w \s \h \a \u \l`. |
@@ -200,7 +202,7 @@ frame:
 | `a\|b` | Ordered choice. |
 | `?` `*` `+` `{n}` `{n,}` `{n,m}` | Repeats, all possessive, with `n` and `m` at most 255. |
 | `^` | Only at the very start of a pattern: the match must begin at column 0. |
-| `\b` | A word boundary. It cannot be repeated. |
+| `\b` | A word boundary, judged by the definition's own word characters (letters, digits, `_` and its `word_chars`), so with `word_chars = "-"` there is no boundary inside `max-width`. It cannot be repeated. |
 
 A pattern may be at most 200 bytes and 128 parts.
 
@@ -222,13 +224,15 @@ roles keep a definition working in every theme.
 
 These limits are deliberate, and each one names what it costs.
 
-- **A per-row budget.** All of a definition's `[[match]]` rules share 2048
-  pattern steps per line. Real definitions spend a few hundred on a typical
-  line. A pathological rule on a very long line hits the budget. The rest of
-  that line is then drawn without match colours (never coloured by a guess),
-  while strings and comments still open and close correctly. Newtpad says
-  once which rule ran out (`name.lang:LINE`). The worst case measured is
-  0.85 ms for a whole 60-row frame.
+- **A per-row budget.** Everything a definition does on one line shares 2048
+  steps: each `[[match]]` attempt costs its pattern steps, each keyword lookup
+  4 and each number 2. Real definitions spend a few hundred on a typical
+  line. A pathological definition on a very long line runs out, and then the
+  **whole rest of that line** is drawn uncoloured (never coloured by a guess),
+  while strings and comments are still tracked so the next line starts right.
+  Newtpad says once which rule ran out (`name.lang:LINE`). The worst case
+  measured, a 60-row frame of 8 KB lines built to defeat the engine, is
+  0.93 ms.
 - **Regions are found without patterns.** `begin` and `end` are literal
   strings. A construct whose end depends on its start, such as a Ruby heredoc
   or a C# raw string with an arbitrary number of quotes, cannot be expressed.

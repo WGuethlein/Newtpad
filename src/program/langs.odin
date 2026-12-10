@@ -333,6 +333,14 @@ langs_load_all :: proc(app: ^App) -> (rep: Langs_Report) {
 					continue
 				}
 				path := fmt.tprintf("%s%c%s", dir, '\\', name)
+				// Stat first: a 2 GB file renamed .lang is refused without being read
+				// into memory (lang_parse would refuse it too, after the read).
+				if st := plat.file_stamp(path); st.ok && st.size > base.LANG_FILE_MAX {
+					rep.failed += 1
+					append(&failed, name)
+					langs_fail(&rep, name, 0, fmt.tprintf("the file is larger than %d KB", base.LANG_FILE_MAX / 1024))
+					continue
+				}
 				data, rok := plat.file_read_all(path, context.temp_allocator)
 				if !rok {
 					rep.failed += 1

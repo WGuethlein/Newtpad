@@ -532,6 +532,26 @@ test_lang_budget :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_lang_budget_rest_uncoloured :: proc(t: ^testing.T) {
+	// Once the budget is out NOTHING further on the row is coloured -- not a
+	// string, not a keyword, not a comment -- yet the state still comes out right.
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, HEAD + "[syntax]\nline_comment = [\"#\"]\n[[keywords]]\nrole = \"Syn_Keyword\"\nwords = [\"if\"]\n[[region]]\nrole = \"Syn_String\"\nbegin = '\"'\nend = '\"'\n[[region]]\nrole = \"Syn_Comment\"\nbegin = \"/*\"\nend = \"*/\"\nmultiline = true\n")
+	for k in 0 ..< LANG_MATCHES_MAX {fmt.sbprintf(&b, "[[match]]\npattern = 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b%d'\nrole = \"Accent\"\n", k)}
+	d, ok := parse_ok(t, strings.to_string(b))
+	if !ok {return}
+	defer lang_destroy(&d)
+	line := strings.concatenate({"if ", strings.repeat("a", 2048, context.temp_allocator), " if \"s\" /* c"}, context.temp_allocator)
+	cut := 3 + 2048
+	toks: [64]Token
+	n, st := lex_lang(&d, transmute([]u8)line, .Normal, toks[:])
+	testing.expect(t, lang_last_budget_hit, "the row is flagged")
+	testing.expect(t, n >= 1 && toks[0].start == 0 && toks[0].role == role("Syn_Keyword"), "what came before the budget ran out keeps its colour")
+	for k in 0 ..< n {testing.expectf(t, toks[k].start + toks[k].len <= cut, "token %d (%d+%d) is past the budget's end", k, toks[k].start, toks[k].len)}
+	testing.expect(t, st != .Normal, "the comment still opens: the next line's state is right")
+}
+
+@(test)
 test_lang_detect_shebang_first_line :: proc(t: ^testing.T) {
 	d, ok := parse_ok(t, HEAD + "[detect]\nshebang = [\"python3\", \"python\"]\nfirst_line = '^<\\?php'\n")
 	if !ok {return}
@@ -560,6 +580,18 @@ test_lang_detect_confirm_line :: proc(t: ^testing.T) {
 	x, errs, _, xok := lang_parse(HEAD + "[detect]\nconfirm_line = 'x'\n", T_ROLES)
 	if xok {lang_destroy(&x)}
 	testing.expect(t, !xok && len(errs) == 1, "confirm_line alone is an error")
+}
+
+@(test)
+test_lang_name_refuses_unprintable :: proc(t: ^testing.T) {
+	for bad in ([?]string{"a\x00b", "a\xffb", "a\xc3", "a\x1bb", "a\x7fb"}) {
+		src := strings.concatenate({"format = 1\nid = \"t\"\nname = '", bad, "'\n"}, context.temp_allocator)
+		d, errs, _, ok := lang_parse(src, T_ROLES)
+		if ok {lang_destroy(&d)}
+		testing.expectf(t, !ok && len(errs) == 1 && errs[0].line == 3, "name %q is refused (%v)", bad, errs)
+	}
+	d, ok := parse_ok(t, "format = 1\nid = \"t\"\nname = 'Café Log'\n")
+	if ok {lang_destroy(&d)}
 }
 
 @(test)
