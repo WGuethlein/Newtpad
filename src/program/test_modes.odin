@@ -10497,6 +10497,55 @@ when NEWTPAD_TESTS {
 			ck(&bad, abs(ya - lb.y) < 0.01 && abs((lb.y - y1) - sp[1].rise) < 0.01, fmt.tprintf("a raised glyph sits its rise above the shared baseline (base %.2f, raised %.2f, line %.2f)", ya, y1, lb.y))
 			ck(&bad, len(one.line_boxes) > 0 && abs((lb.y - one.line_boxes[0].y) - (sh.height - one.height)) < 0.01 && sh.height > one.height, fmt.tprintf("the line grows at the TOP: its baseline moves down by exactly the growth (%.2f, %.2f)", lb.y - (one.line_boxes[0].y if len(one.line_boxes) > 0 else 0), sh.height - one.height))
 		}
+		fmt.println("-- tables: Obsidian's proportional grid, one geometry for text and rules --")
+		{
+			src := "| Left | Centre | Right |\n|:-----|:------:|------:|\n| a | b | c |\n| longer cell | mid | 1 |\n"
+			d := cdoc(src)
+			defer doc_close(&d)
+			x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
+			dm := Md_Dump {
+				blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+			}
+			md_pass(&h.gfx, nil, &h.text, &d, 16, x0, x1, ytop, ybot, {}, nil, nil, &dm)
+			m := dm.m
+			head, body: Md_Dump_Block
+			for b in dm.blocks {
+				if b.kind != .Table || b.is_sep || len(b.tcols) != 3 {continue}
+				if b.tbl_first {head = b} else if body.kind != .Table {body = b}
+			}
+			ok := len(head.tcols) == 3 && len(body.tcols) == 3
+			ck(&bad, ok, "precondition: the header and a body row, three columns each")
+			if ok {
+				// Widths: the widest cell's text in the drawn face, plus 8 px padding a side
+				// and one border; 212.3 px in all at 16 (table-align reference).
+				ext := md_table_extent(head.tcols)
+				ck(&bad, abs(ext - 212.3) < 0.6, fmt.tprintf("the table is its columns' natural widths, Obsidian's 212.3 px (%.2f)", ext))
+				nat := f32(0)
+				for r in "longer cell" {nat += plat.text_advance(&h.gfx, &h.text, r, m.body, .Body)}
+				ck(&bad, abs(head.tcols[0].w - nat) < 0.05, fmt.tprintf("column 0 is exactly its widest cell's text (%.2f vs %.2f)", head.tcols[0].w, nat))
+				bold := false
+				for r in head.runs {if r.set != .Body && r.px == m.body {bold = true}}
+				plain := true
+				for r in body.runs {if r.set != .Body {plain = false}}
+				ck(&bad, bold && plain, fmt.tprintf("the header row is set bold and the body in the body face (%v, %v)", bold, plain))
+				// THE SEAM: the column rule the draw paints is at the boundary the text
+				// was fitted against -- ink at col 1's left border, none inside its padding.
+				bg := g_theme[.Bg_Base]
+				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+				markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top)
+				buf, rok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				inked :: proc(buf: []u8, bb: [3]u8, x, y: int) -> bool {
+					i := (y * W + x) * 4
+					if i < 0 || i + 3 >= len(buf) {return false}
+					return abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2])) > 6
+				}
+				yy := int(body.y + body.h * 0.5)
+				// The pixel a 1 px quad at a fractional x mostly covers.
+				rx := int(dm.cx + head.tcols[1].x - md_table_cell_pad() - md_table_border() + 0.5)
+				ck(&bad, rok && inked(buf, bb, rx, yy) && !inked(buf, bb, rx + 3, yy) && !inked(buf, bb, rx - 3, yy), fmt.tprintf("the drawn column rule sits at the fitted boundary x=%d, alone (%v | %v %v)", rx, inked(buf, bb, rx, yy), inked(buf, bb, rx - 3, yy), inked(buf, bb, rx + 3, yy)))
+			}
+		}
 		return bad
 	}
 
@@ -24714,13 +24763,15 @@ if __name__ == "__main__":
 				doc.md_mode = .Preview
 				defer doc_close(&doc)
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, md_table_char_w(&h.gfx, &h.text, &m), context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				if !fchk(&bad, len(cols) == 2, fmt.tprintf("fit[%.0f]: the block fits to 2 columns at its natural widths (%d)", px_, len(cols))) {continue}
 
 				widest := f32(0)
 				for cell in ([]string{"h1", CELL0, CELL1}) {
-					one := []plat.Shape_Span{{text = cell, px = m.table, set = .Doc}}
-					sh := plat.shape_spans(&h.gfx, &h.text, one, 1e6, line_height(m.table), context.temp_allocator)
+					// In the faces the row drafts its cells in: the header row bold.
+					one := []plat.Shape_Span{{text = cell, px = m.body, set = md_table_cell_set(&h.text, &m, cell == "h1")}}
+					sh := plat.shape_spans(&h.gfx, &h.text, one, 1e6, line_height(m.body), context.temp_allocator)
 					widest = max(widest, sh.width)
 					// The unbounded shape must be ONE line, or `width` is not a natural
 					// width and the comparison below means nothing.
@@ -24792,7 +24843,9 @@ if __name__ == "__main__":
 				m := md_metrics(&h.text, px_)
 				b := strings.builder_make(context.temp_allocator)
 				strings.write_string(&b, "| id | long |\n|:---|:---|\n| [c1](https://e.test/c1) | ")
-				for i in 0 ..< 40 {fmt.sbprintf(&b, "word%02d ", i)}
+				// Long enough to wrap in a proportional face at any pane width the test
+				// runs (a pixel fit has no 40-cell clamp to force a wrap).
+				for i in 0 ..< 160 {fmt.sbprintf(&b, "word%02d ", i)}
 				strings.write_string(&b, "|\n| [c2](https://e.test/c2) | z |\n")
 				content := make([]u8, len(strings.to_string(b)))
 				copy(content, strings.to_string(b))
@@ -24946,15 +24999,14 @@ if __name__ == "__main__":
 						oversize = true,
 					}
 					for i in 0 ..< MD_TABLE_MAX_COLS {c.widths[i] = MD_TABLE_FIXED_CELLS}
-					cw := f32(10)
-					cols := md_table_cols(&c, 800, cw, context.temp_allocator)
-					ext := f32(0)
-					if len(cols) > 0 {ext = cols[len(cols) - 1].x + cols[len(cols) - 1].w}
+					om := Md_Metrics{body = 16} // md_table_cols reads only the body size here
+					cols := md_table_cols(&c, 800, &om, context.temp_allocator)
+					ext := md_table_extent(cols)
 					ok := len(cols) > 0 && len(cols) < MD_TABLE_MAX_COLS && ext <= 800
 					for col in cols {
-						if col.w != f32(MD_TABLE_FIXED_CELLS) * cw {ok = false}
+						if col.w != om.body * 8 {ok = false}
 					}
-					tchk(&bad, ok, fmt.tprintf("fit: an oversized block keeps 16-cell fixed columns and drops the count to %d, ending at %.0f of 800px", len(cols), ext))
+					tchk(&bad, ok, fmt.tprintf("fit: an oversized block keeps fixed columns and drops the count to %d, ending at %.0f of 800px", len(cols), ext))
 				}
 			}
 
@@ -25088,7 +25140,7 @@ if __name__ == "__main__":
 			{
 				sb := strings.builder_make(context.temp_allocator)
 				strings.write_string(&sb, "| id | links |\n|:---|:------|\n| [row2](https://e.test/row2) |")
-				for i in 0 ..< 30 {fmt.sbprintf(&sb, " [w%02d](https://e.test/w%02d)", i, i)}
+				for i in 0 ..< 90 {fmt.sbprintf(&sb, " [w%02d](https://e.test/w%02d)", i, i)}
 				strings.write_string(&sb, " |\n| [row3](https://e.test/row3) | z |\n")
 				doc := mkdoc(strings.to_string(sb), "wrap.md")
 				defer doc_close(&doc)
@@ -25102,7 +25154,8 @@ if __name__ == "__main__":
 				// a measured block into pixel columns, and this asks it the identical
 				// question the layout asked.
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, char_w, context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				tchk(&bad, len(cols) == 2, fmt.tprintf("wrap: the block fits to 2 columns (%d)", len(cols)))
 
 				// Row 2's cell links, row 2's id link, row 3's id link.
@@ -25138,7 +25191,8 @@ if __name__ == "__main__":
 				// from the shaper via md_block_links, so this compares the drawn
 				// geometry against the drawn line count.
 				if r2_y >= 0 && r3_y >= 0 && len(ys) > 0 {
-					want := f32(len(ys)) * trow
+					// One row's padding and border, then a 1.3 em line per wrapped line.
+					want := trow + f32(len(ys) - 1) * md_table_line(&m)
 					got := r3_y - r2_y
 					tchk(
 						&bad, abs(got - want) <= 1,
@@ -25183,7 +25237,7 @@ if __name__ == "__main__":
 				sb := strings.builder_make(context.temp_allocator)
 				strings.write_string(&sb, "| w | mmmmmmmm | id |\n|:---|---:|:---|\n")
 				strings.write_string(&sb, "| x | III | [ra](https://e.test/ra) |\n")
-				strings.write_string(&sb, "| wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww | III | [rb](https://e.test/rb) |\n")
+				strings.write_string(&sb, "| wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww | III | [rb](https://e.test/rb) |\n")
 				strings.write_string(&sb, "| y | III | [rc](https://e.test/rc) |\n")
 				doc := mkdoc(strings.to_string(sb), "align.md")
 				defer doc_close(&doc)
@@ -25192,7 +25246,8 @@ if __name__ == "__main__":
 				pix, pok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 				tchk(&bad, pok, "align: the readback resolves")
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, char_w, context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				tchk(&bad, len(cols) == 3, fmt.tprintf("align: the block fits to 3 columns (%d)", len(cols)))
 				// Each row's own link (column 2) locates that row's first line -- taken
 				// from the drawn output, so nothing here predicts a y. The three id
@@ -25226,8 +25281,8 @@ if __name__ == "__main__":
 					// Column 1's "III", each inside its own row's first line -- same
 					// check, one column closer to the wrapping cell.
 					clo, chi := int(cx + cols[1].x) - 2, int(cx + cols[1].x + cols[1].w) + 4
-					a_lo, a_hi, a_ok := ink(pix, bg, clo, chi, int(row1_y), int(row1_y + trow), W, H)
-					b_lo, b_hi, b_ok := ink(pix, bg, clo, chi, int(row2_y), int(row2_y + trow), W, H)
+					a_lo, a_hi, a_ok := ink(pix, bg, clo, chi, int(row1_y) + 2, int(row1_y + md_table_line(&m)) - 2, W, H)
+					b_lo, b_hi, b_ok := ink(pix, bg, clo, chi, int(row2_y) + 2, int(row2_y + md_table_line(&m)) - 2, W, H)
 					tchk(&bad, a_ok && b_ok, fmt.tprintf("align: both rows' column-1 cell is on screen (row1 %d..%d, row2 %d..%d)", a_lo, a_hi, b_lo, b_hi))
 					if a_ok && b_ok {
 						// Identical content in identical columns, one row of which has a
@@ -25249,8 +25304,8 @@ if __name__ == "__main__":
 					// wraps and row 1's does not, and both must start at the column's
 					// left edge.
 					l0, l1 := int(cx + cols[0].x) - 2, int(cx + cols[0].x + cols[0].w)
-					la, _, lok_a := ink(pix, bg, l0, l1, int(row1_y), int(row1_y + trow), W, H)
-					lb, _, lok_b := ink(pix, bg, l0, l1, int(row2_y), int(row2_y + trow), W, H)
+					la, _, lok_a := ink(pix, bg, l0, l1, int(row1_y) + 2, int(row1_y + md_table_line(&m)) - 2, W, H)
+					lb, _, lok_b := ink(pix, bg, l0, l1, int(row2_y) + 2, int(row2_y + md_table_line(&m)) - 2, W, H)
 					tchk(&bad, lok_a && lok_b && la == lb, fmt.tprintf("align: the left-aligned column starts at the SAME pixel in a wrapping row and a plain one (%d vs %d)", la, lb))
 					// --- 4b. the header/body boundary is the BAND, not a rule -------------
 					//
@@ -25351,7 +25406,8 @@ if __name__ == "__main__":
 				doc := mkdoc(strings.to_string(sb), "linkwidth.md")
 				defer doc_close(&doc)
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, char_w, context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				tchk(&bad, len(cols) == 3, fmt.tprintf("widths: the block fits to 3 columns (%d)", len(cols)))
 				if len(cols) == 3 {
 					// THE regression. Measuring the link's raw markdown makes it want
@@ -25360,16 +25416,14 @@ if __name__ == "__main__":
 					// for -- 37 of 40 under the bug (sabotage `md_table_measure` back
 					// to measuring `cell` raw to see it), 40 of 40 once the link
 					// column's want reflects what it actually draws.
-					prose_cells := int(cols[0].w / char_w + 0.5)
-					link_cells := int(cols[1].w / char_w + 0.5)
 					tchk(
-						&bad, prose_cells >= 39,
-						fmt.tprintf("widths: the prose column is NOT starved by the link's raw markdown (%d of 40 cells, link column %d cells)", prose_cells, link_cells),
+						&bad, cols[0].w > 3 * cols[1].w,
+						fmt.tprintf("widths: the prose column is NOT starved by the link's raw markdown (prose %.0f px, link column %.0f px)", cols[0].w, cols[1].w),
 					)
 					// Non-vacuity: the link column really is only a few cells, so the
 					// row above is the measurement fix and not three columns that all
 					// happened to fit.
-					tchk(&bad, link_cells <= 10, fmt.tprintf("widths: the link column measures its RENDERED text, not its raw markdown (%d cells, want <= 10)", link_cells))
+					tchk(&bad, cols[1].w <= max(tc.pxw[1], md_table_min_text(&m)) + 0.02 && tc.pxw[1] < 5 * m.body, fmt.tprintf("widths: the link column measures its RENDERED text, not its raw markdown (%.0f px natural, want < %.0f)", tc.pxw[1], 5 * m.body))
 				}
 			}
 			return
@@ -25386,6 +25440,11 @@ if __name__ == "__main__":
 		// assertions below are that rule stated in the two forms that can fail:
 		// every size is the rounded product, and every size survives the
 		// truncation the atlas key performs.
+		md_table_cell_set :: proc(t: ^plat.Text, m: ^Md_Metrics, header: bool) -> plat.Font_Set {
+			_, set := md_table_face(t, m, Md_Run{}, header)
+			return set
+		}
+
 		md_metrics_selftest :: proc() -> (bad: int) {
 			mchk :: proc(bad: ^int, ok: bool, msg: string) {
 				fmt.printfln("  %-70s %s", msg, "OK" if ok else "FAIL")

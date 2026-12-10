@@ -605,7 +605,71 @@ MD_TABLE_LEAD_96 :: f32(4)
 md_table_lead :: proc(m: ^Md_Metrics) -> f32 {
 	// Obsidian's row (reference: table-align): a 1.3 em line, 4 px of cell padding
 	// top and bottom, and the 1 px border between rows -- 29.8 px at 16 px.
-	return md_scale(m.s, 1.3) + sx(2 * MD_TABLE_LEAD_96 + 1)
+	return md_table_line(m) + sx(2 * MD_TABLE_LEAD_96 + 1)
+}
+
+// The pitch of a wrapped cell's lines: Obsidian's --line-height-tight, 1.3 em. A
+// row is one of these per line plus md_table_lead's padding and border ONCE.
+md_table_line :: proc(m: ^Md_Metrics) -> f32 {return m.s * 1.3}
+
+// Obsidian's cell: 8 px of padding each side of the text, inside a 1 px border
+// that collapses with its neighbour's (--table-cell-padding, --table-border-width).
+MD_TABLE_CELL_PAD_96 :: f32(8)
+md_table_cell_pad :: #force_inline proc() -> f32 {return sx(MD_TABLE_CELL_PAD_96)}
+md_table_border :: #force_inline proc() -> f32 {return sx(1)}
+
+// Obsidian's --table-column-min-width (6ch), as the text room it leaves inside a
+// cell's padding and border: the structure reference's narrow "Left" column is a
+// 53.3 px cell at 16 px around 27.9 px of text. Measured, in em, because the ch
+// Chrome resolves comes from the first family in Obsidian's stack, not the face
+// the text is drawn in.
+MD_TABLE_MIN_COL_EM :: f32(53.3 / 16)
+md_table_min_text :: proc(m: ^Md_Metrics) -> f32 {
+	return max(1, m.body * MD_TABLE_MIN_COL_EM - 2 * md_table_cell_pad() - md_table_border())
+}
+
+// THE face of one run in a table cell: what the row drafts its spans in AND what
+// md_table_px measures the columns in, so a column fitted to its natural width
+// holds its text exactly. Obsidian sets a table in the body face at the body size,
+// the header row at --table-header-weight (600) and inline code as it is in prose.
+md_table_face :: proc(t: ^plat.Text, m: ^Md_Metrics, run: Md_Run, header: bool) -> (px: f32, set: plat.Font_Set) {
+	st := md_run_styles(run)
+	if header {st += {.Bold}}
+	px = m.code if run.code else m.body
+	return px, md_run_set(t, st)
+}
+
+// Fill `c.pxw` -- each column's widest cell, in pixels, in md_table_face's faces --
+// once per type scale and face generation. One scan of the block, like
+// md_table_measure's: the rows are bounded by the same budget.
+md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metrics, c: ^Md_Table_Cache) {
+	if c == nil || c.oversize {return}
+	gen := plat.text_face_gen(t)
+	if c.px_s == m.s && c.px_gen == gen {return}
+	c.pxw = {}
+	c.px_s, c.px_gen = m.s, gen
+	buf: [RENDER_LINE_CAP]u8
+	row := 0
+	for p := c.start; p <= c.end && p < doc.pt.length; {
+		line, lend, _ := md_line_at(doc, p, buf[:])
+		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
+		if !md_is_table_row(line) {break}
+		if !md_row_is_sep(line) {
+			cells := md_split_cells(line, context.temp_allocator)
+			for cell, i in cells {
+				if i >= MD_TABLE_MAX_COLS {break}
+				w := f32(0)
+				for run in md_inline(cell) {
+					px, set := md_table_face(t, m, run, row == 0)
+					for r in run.text {w += plat.text_advance(gfx, t, r, px, set)}
+				}
+				c.pxw[i] = max(c.pxw[i], w)
+			}
+			row += 1
+		}
+		if lend >= doc.pt.length {break}
+		p = lend + 1
+	}
 }
 
 // The clamps md_table_fit_cells fits a table's natural columns to the measure
@@ -716,6 +780,13 @@ Md_Table_Cache :: struct {
 	ncols:    int,
 	widths:   [MD_TABLE_MAX_COLS]int, // cells, excluding padding
 	align:    [MD_TABLE_MAX_COLS]Md_Align,
+	// Natural column widths in PIXELS, in the faces the cells are drawn in
+	// (md_table_face), filled lazily by md_table_px for one type scale and face
+	// generation. What md_table_cols fits; `widths` above is the mono count the
+	// oversize fallback and the cell-arithmetic tests still read.
+	pxw:      [MD_TABLE_MAX_COLS]f32,
+	px_s:     f32,
+	px_gen:   u64,
 }
 
 // A line that COULD be a table row: two or more unescaped pipes. Whether it IS one
@@ -1673,51 +1744,84 @@ md_table_char_w :: proc(gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metrics) -> f32 {
 // file-private for the same reason md_table_measure is: mdtest asks it the
 // identical question the layout asked, so a pixel assertion about a column can be
 // written against the geometry the layout actually used instead of a copy of it.
-md_table_cols :: proc(c: ^Md_Table_Cache, measure, char_w: f32, allocator := context.allocator) -> []Md_Table_Col {
-	if c == nil || c.ncols <= 0 || char_w <= 0 {return nil}
-	cells: [MD_TABLE_MAX_COLS]int
-	// Both insets come out of the budget FIRST. Without that the fit spends the
-	// whole measure on columns and the inset pushes the last one past the card's
-	// right border -- which is where the fit was supposed to stop it.
-	avail := max(1, int(measure / char_w) - 2 * MD_TABLE_INSET)
-	n := 0
+md_table_cols :: proc(c: ^Md_Table_Cache, measure: f32, m: ^Md_Metrics, allocator := context.allocator) -> []Md_Table_Col {
+	if c == nil || c.ncols <= 0 {return nil}
+	pad, bw := md_table_cell_pad(), md_table_border()
+	cell := 2 * pad + bw // what a column costs beyond its text: padding and its left border
+	n := min(c.ncols, MD_TABLE_MAX_COLS)
+	w: [MD_TABLE_MAX_COLS]f32
 	if c.oversize {
-		// Past the budget the columns are FIXED and nothing was scanned, so
-		// md_table_measure's ncols is MD_TABLE_MAX_COLS -- a deliberate over-estimate
-		// (see its comment: a generous count costs nothing because the draw clips).
-		// Water-filling that fiction would spend the measure squeezing 32 imaginary
-		// columns into one character each, which is unreadable AND drops the real
-		// data that was in the first few. So the fixed width is kept -- that is the
-		// whole point of the fallback, and it is what makes it O(1) and
-		// entry-independent -- and only the COUNT is bounded by the measure.
-		for n < c.ncols && (n + 1) * MD_TABLE_FIXED_CELLS + n * MD_TABLE_PAD <= avail {n += 1}
-		n = max(1, n)
-		for i in 0 ..< n {cells[i] = MD_TABLE_FIXED_CELLS}
+		// Past the budget nothing was scanned (md_table_measure): fixed columns, as
+		// many as the measure holds.
+		fixed := m.body * 8
+		k := 0
+		for k < n && f32(k + 1) * (fixed + cell) + bw <= measure {k += 1}
+		n = max(1, k)
+		for i in 0 ..< n {w[i] = fixed}
 	} else {
-		n = md_table_fit_cells(c.widths[:min(c.ncols, MD_TABLE_MAX_COLS)], avail, cells[:])
+		// The text room once every column's padding and border are paid for. Under
+		// pressure the softest floor is one em of text; a column is dropped only when
+		// even that does not fit (there is no scissor here: a column past the
+		// measure would paint over the scrollbar).
+		floor := m.body
+		for n > 1 && f32(n) * (floor + cell) + bw > measure {n -= 1}
+		room := max(f32(n) * 1, measure - f32(n) * cell - bw)
+		// The natural widths, a hair over the measured advance sum so the shaper's
+		// own sum of the same advances can never break the cell's last glyph.
+		want: [MD_TABLE_MAX_COLS]f32
+		sum := f32(0)
+		for i in 0 ..< n {
+			want[i] = max(md_table_min_text(m), c.pxw[i] + 0.01)
+			sum += want[i]
+		}
+		if sum <= room {
+			for i in 0 ..< n {w[i] = want[i]}
+		} else {
+			// Water-fill (md_table_fit_cells' rule, in pixels): a column wanting no
+			// more than its share keeps its natural width; the rest split what is left
+			// in proportion to what each still wants beyond the floor.
+			fixed: [MD_TABLE_MAX_COLS]bool
+			remaining, free := room, n
+			for free > 0 {
+				share := remaining / f32(free)
+				changed := false
+				for i in 0 ..< n {
+					if fixed[i] || want[i] > share {continue}
+					fixed[i], w[i] = true, want[i]
+					remaining -= want[i]
+					free -= 1
+					changed = true
+				}
+				if !changed {break}
+			}
+			if free > 0 {
+				fl := min(floor, remaining / f32(free))
+				leftover := max(0, remaining - f32(free) * fl)
+				extra := f32(0)
+				for i in 0 ..< n {if !fixed[i] {extra += max(0, want[i] - fl)}}
+				for i in 0 ..< n {
+					if fixed[i] {continue}
+					w[i] = fl + (leftover * max(0, want[i] - fl) / extra if extra > 0 else leftover / f32(free))
+				}
+			}
+		}
 	}
-	if n <= 0 {return nil}
 	out := make([]Md_Table_Col, n, allocator)
-	at := MD_TABLE_INSET
+	left := f32(0)
 	for i in 0 ..< n {
-		out[i] = {x = f32(at) * char_w, w = f32(cells[i]) * char_w}
-		at += cells[i] + MD_TABLE_PAD
+		out[i] = {x = left + bw + pad, w = w[i]}
+		left += w[i] + cell
 	}
 	return out
 }
 
-// The pixel extent of a fitted row: its last column's right edge. Derived from the
-// stored geometry, so the separator row's rule cannot be a different width from
-// the columns it sits under.
-md_table_extent :: proc(cols: []Md_Table_Col, char_w: f32 = 0) -> f32 {
+// The pixel extent of a fitted row: its last column's right border. Derived from
+// the stored geometry, so the card, the zebra band and the dump cannot be a
+// different width from the columns they sit around.
+md_table_extent :: proc(cols: []Md_Table_Col) -> f32 {
 	if len(cols) == 0 {return 0}
 	last := cols[len(cols) - 1]
-	// `char_w` is optional so the callers that only want the columns' own span --
-	// the fit assertions -- keep asking the question they were asking. The CARD
-	// passes it, because its right border has to clear the last cell's text by the
-	// same inset the first cell gets on the left, or the table is visibly
-	// lopsided.
-	return last.x + last.w + f32(MD_TABLE_INSET) * char_w
+	return last.x + last.w + md_table_cell_pad() + md_table_border()
 }
 
 // One styled run of a line's inline content.
@@ -3971,15 +4075,18 @@ md_layout_build :: proc(
 		// shaper places the cells, the second producer is gone -- md_span_boxes reads
 		// the same Shaped the glyphs were drawn from, so a table cell's link rect
 		// comes from the identical seam every other block's does.
-		px, lead = m.table, md_table_lead(m)
-		fallback_set = .Doc
+		px, lead = m.body, md_table_lead(m)
 		tcache = md_table_ensure(doc, t, p)
-		e.tcols = md_table_cols(tcache, measure, md_table_char_w(gfx, t, m))
+		md_table_px(doc, gfx, t, m, tcache)
+		e.tcols = md_table_cols(tcache, measure, m)
 		if tcache != nil {
 			e.cls.tbl_first = p <= tcache.start
 			// `end` is the last row's newline (pt_line_end_cap semantics), so a row
 			// whose own line end reaches it is the last one.
 			e.cls.tbl_last = line_end >= tcache.end
+			// The table's 16 px bottom margin, kept inside its wrapper (md_walk sums it
+			// with the next block's rather than collapsing them).
+			if e.cls.tbl_last {e.below = m.para_below}
 		}
 		// md_table_bounds refuses an entry point that is not a real line start (a
 		// physical row longer than RENDER_LINE_CAP, drawn in segments), and a refusal
@@ -4142,16 +4249,10 @@ md_layout_build :: proc(
 						len   = len(run.text),
 						style = st,
 						color = md_run_color(run, base_col, mute),
-						// EVERY table span at m.table on the mono chain, inline code
-						// included -- which is the one place this deviates from what
-						// the same run would get in a paragraph. 9.3's "always mono:
-						// columns align" is a statement about the column grid, and a
-						// 0.92 S code run inside a 0.95 S row would advance on a
-						// different width from the cells around it, which is exactly
-						// the alignment the mono face is there to buy.
-						px    = m.table,
-						set   = .Doc,
 					}
+					// Obsidian's faces (md_table_face): the ONE producer the column fit
+					// measured in, so a cell at its natural width never wraps.
+					d.px, d.set = md_table_face(t, m, run, e.cls.tbl_first)
 					if .Link in st {
 						d.url_off = strings.builder_len(sb)
 						d.url_len = len(run.url)
@@ -4298,7 +4399,13 @@ md_layout_build :: proc(
 			cols[i] = {spans = e.shape[lo:hi], x = e.tcols[i].x, w = e.tcols[i].w, align = al}
 			lo = hi
 		}
-		e.sh = plat.shape_columns(gfx, t, cols, lead)
+		// Lines at Obsidian's 1.3 em pitch; the cell padding and the row border
+		// (md_table_lead's 9 px) once per ROW, half above and half below, so a
+		// wrapped cell's lines sit 20.8 px apart rather than a whole row apart.
+		line := md_table_line(m)
+		e.sh = plat.shape_columns(gfx, t, cols, line, css_leading = true)
+		rpad := (lead - line) * 0.5
+		md_shaped_pad(&e.sh, rpad, rpad)
 	} else {
 		e.sh = plat.shape_spans(gfx, t, e.shape, max(1, measure - e.indent), lead, css_leading = true)
 		// A list item's TOP padding, applied to the SHAPED result so every consumer --
@@ -5035,6 +5142,13 @@ md_walk :: proc(
 		// A heading after a HEADING is deliberately not in Obsidian's `:is(...)`
 		// set and so keeps 1.0 S: stacked headings are a title and its subtitle,
 		// and 2.5 S between them reads as two sections rather than one.
+		// A TABLE's bottom margin does not collapse with what follows it: Obsidian
+		// wraps a table in a scrolling container, a new formatting context, so the
+		// table's own 16 px stays inside it and the next block's margin adds to it
+		// (structure reference: 48 px between a table and the rule under it).
+		if lay.cls.kind != .Blank && lay.cls.kind != .Table && last_kind == .Table && lay.cls.path.n == 0 {
+			gap = max(gap, prev_below + lay.above)
+		}
 		if lay.cls.kind == .Heading && md_kind_is_content(last_kind) {
 			gap = max(gap, m.head_pair)
 		}
@@ -6682,43 +6796,39 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		// admitted -- a rule or a column rule painted to lay.h under a partial
 		// admit is the overhang the admit test exists to prevent (same reason as
 		// Fence_Body's band).
-		// §9.4's CARD: a 1px Md_Rule border at radius 6 around the whole table,
-		// with the header row on Bg_Raised. Built per row, because a table arrives
-		// as one block per row -- left and right edges on every row, the top edge
-		// and its corners only on the first, the bottom only on the last.
+		// OBSIDIAN'S GRID: every cell in a 1 px --table-border-color border that
+		// collapses with its neighbours' -- so a rule at the top of every row, one at
+		// each column boundary, the two outer edges, and the bottom only on the last
+		// row. Square corners, and the header row on --table-header-background.
+		// Built per row, because a table arrives as one block per row.
 		//
 		// ad.h, never lay.h, for every quad here. A partially admitted last row
 		// must not paint a bottom edge below the glyphs the pane accepted, which is
-		// the same overhang rule Fence_Body's band follows -- and on a card it is
-		// worse than an overhang, because a bottom edge drawn mid-table says "the
-		// table ends here" about a table that does not.
+		// the same overhang rule Fence_Body's band follows -- and a bottom edge drawn
+		// mid-table says "the table ends here" about a table that does not.
 		{
-			tw := min(md_table_extent(lay.tcols, md_table_char_w(gfx, text, m)), x1 - x)
-			if tw > 0 {
-				edge := hairline()
-				r := m.fence_radius
+			tw := min(md_table_extent(lay.tcols), x1 - x)
+			if tw > 0 && !lay.cls.is_sep {
+				edge := md_table_border()
 				rule := pal.table_rule
-				// The header is the row ABOVE the separator, which is the first row
-				// of any well-formed table -- and `tbl_first` is how the card knows
-				// its top anyway, so the fill needs no separate notion of "header".
 				if lay.cls.tbl_first {
-					plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {tw, ad.h}, color = pal.table_head, radius = {r, r, 0, 0}}})
+					plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {tw, ad.h}, color = pal.table_head}})
 				}
-				// Side edges, every row.
-				plat.quads_draw(
-					gfx,
-					qp,
-					[]plat.Quad {
-						{pos = {x, ytop}, size = {edge, ad.h}, color = rule},
-						{pos = {x + tw - edge, ytop}, size = {edge, ad.h}, color = rule},
-					},
-				)
-				if lay.cls.tbl_first {
-					plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {tw, edge}, color = rule, radius = {r, r, 0, 0}}})
+				qs := make([dynamic]plat.Quad, 0, len(lay.tcols) + 4, context.temp_allocator)
+				append(&qs, plat.Quad{pos = {x, ytop}, size = {tw, edge}, color = rule})
+				append(&qs, plat.Quad{pos = {x, ytop}, size = {edge, ad.h}, color = rule})
+				append(&qs, plat.Quad{pos = {x + tw - edge, ytop}, size = {edge, ad.h}, color = rule})
+				// Each column's LEFT border, from the one geometry the shaper placed the
+				// text against: its text edge less the padding and the border.
+				for col, i in lay.tcols {
+					if i == 0 {continue}
+					bx := col.x - md_table_cell_pad() - edge
+					if bx < tw {append(&qs, plat.Quad{pos = {x + bx, ytop}, size = {edge, ad.h}, color = rule})}
 				}
 				if lay.cls.tbl_last {
-					plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop + ad.h - edge}, size = {tw, edge}, color = rule, radius = {0, 0, r, r}}})
+					append(&qs, plat.Quad{pos = {x, ytop + ad.h - edge}, size = {tw, edge}, color = rule})
 				}
+				plat.quads_draw(gfx, qp, qs[:])
 			}
 		}
 		if lay.cls.is_sep {
@@ -6730,18 +6840,9 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			//
 			// The row is a hairline tall now (see md_layout_build), so there is also
 			// nowhere left to centre anything in.
-		} else {
-			// One rule per column boundary, down the middle of the gutter between
-			// two fitted columns, spanning the row's admitted height. A quad and not
-			// the "│" glyph the old row draw used: a glyph covers one line, and a row
-			// is now as many lines as its tallest wrapped cell.
-			for i in 1 ..< len(lay.tcols) {
-				prev, cur := lay.tcols[i - 1], lay.tcols[i]
-				mid := x + (prev.x + prev.w + cur.x) * 0.5
-				if mid >= x1 {break}
-				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {mid, ytop}, size = {hairline(), ad.h}, color = pal.table_rule}})
-			}
 		}
+		// The column rules are the grid's above (one producer: each column's left
+		// border from lay.tcols), not a second set down the middle of a gutter.
 	case .Fence_Body:
 		// ad.h, not lay.h: a wrapped code line whose second half the pane refused
 		// must not have its background band painted below the glyphs that were.
@@ -7057,7 +7158,7 @@ md_dump_base :: proc(text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout) -> (px, 
 	case .Fence_Body, .Fence_Open, .Fence_Close:
 		px, lead, set, col = m.code, m.body_lead, md_code_set(text), g_theme[.Md_Code]
 	case .Table:
-		px, lead = m.table, md_table_lead(m)
+		px, lead = m.body, md_table_lead(m)
 	case .Quote:
 		col = g_theme[.Md_Quote]
 	}

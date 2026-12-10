@@ -543,13 +543,14 @@ shape_columns :: proc(
 	cols: []Shape_Column,
 	line_height: f32,
 	allocator := context.allocator,
+	css_leading := false, // as shape_spans': the requested leading IS the line box
 ) -> (
 	s: Shaped,
 ) {
 	parts := make([]Shaped, len(cols), context.temp_allocator)
 	lines, total := 0, 0
 	for c, i in cols {
-		parts[i] = shape_spans(gfx, t, c.spans, c.w, line_height, context.temp_allocator)
+		parts[i] = shape_spans(gfx, t, c.spans, c.w, line_height, context.temp_allocator, css_leading)
 		lines = max(lines, len(parts[i].line_boxes))
 		total += len(parts[i].glyphs)
 		s.line_h = max(s.line_h, parts[i].line_h)
@@ -571,8 +572,8 @@ shape_columns :: proc(
 	for &b in boxes {
 		// A slot no column reached (impossible while `lines` is a max over the
 		// columns' own box counts, but free to state) still owes the nominal box.
-		if b.h <= 0 {b.h = line_box_h(line_height, s.ascent, s.descent, 0)}
-		b.h = max(b.h, b.ascent + b.descent)
+		if b.h <= 0 {b.h = line_box_h(line_height, s.ascent, s.descent, 0, css_leading)}
+		if !css_leading {b.h = max(b.h, b.ascent + b.descent)}
 		b.top = top
 		b.y = top + (b.h - (b.ascent + b.descent)) * 0.5 + b.ascent
 		top += b.h
