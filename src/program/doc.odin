@@ -2202,6 +2202,15 @@ Document :: struct {
 	disk_changed: bool, // changed underneath us and we have not reconciled
 	disk_gone:    bool, // it stopped existing
 	appended:     int, // bytes absorbed from the file's tail since it was opened
+	// Bytes of the file captured at open, for doc_absorb_append to verify a
+	// growth against when the buffer's own bytes cannot be the witness: a mapped
+	// original IS the file, so comparing it with the disk compares the file with
+	// itself (tail.odin, doc_verify_prefix). nil for every memory-backed document.
+	vsnap:        ^Verify_Snap,
+	// session_save's last good backup of this buffer, as backup index + 1 (0 =
+	// none). A save whose collect faulted keeps that one rather than writing
+	// zeros over it (06-06).
+	backup_slot:  int,
 	nl_delta:   int,
 	// Tail-follow (tail.odin). `tail_grown`: the file has grown on disk at least
 	// once while open, which is what makes the FOLLOWING cell mean something.
@@ -2328,13 +2337,16 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	// unsaved work with it. So read through the guard before touching the bytes.
 	enc: base.Encoding
 	bom: int
+	// One BOM past the sniff, so the line-ending guess below sees as many content
+	// bytes from this guarded copy as it would from the original.
+	head: [base.SNIFF + 3]u8
+	head_n := 0
 	if fv.mapped {
-		head: [base.SNIFF]u8
-		n := min(len(fv.bytes), len(head))
-		if n > 0 && !base.safe_copy(head[:n], fv.bytes[:n]) {
+		head_n = min(len(fv.bytes), len(head))
+		if head_n > 0 && !base.safe_copy(head[:head_n], fv.bytes[:head_n]) {
 			doc.recovered = true // faulted pages came back zeroed; say so
 		}
-		enc, bom = base.detect_encoding(head[:n])
+		enc, bom = base.detect_encoding(head[:head_n])
 	} else {
 		enc, bom = base.detect_encoding(fv.bytes)
 	}
@@ -2378,7 +2390,19 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	// Guard the scan only when content aliases the mapping (UTF-8, no transcode);
 	// a transcoded or copied original is private memory and can't fault.
 	doc.idx.guard = doc.fv.mapped && !doc.owned_orig
-	doc.eol = base.detect_line_ending(doc.original)
+	if doc.idx.guard {
+		// The guarded copy, never the mapping (audit 06-09): this was the one
+		// unguarded read of a mapped original, one line after the guarded sniff
+		// of the same pages -- so a page the sniff had just seen fault was read
+		// again here with nothing to catch it, and the process died.
+		doc.eol = base.detect_line_ending(head[min(bom, head_n):head_n])
+		// The witness doc_absorb_append verifies a growth against. UTF-8 with no
+		// BOM only: absorb refuses everything else, and only then are document
+		// offsets file offsets.
+		if bom == 0 && enc == .UTF8 {doc.vsnap = verify_snap_capture(doc.original)}
+	} else {
+		doc.eol = base.detect_line_ending(doc.original)
+	}
 	// The baseline for change detection is the stamp the read took BEFORE it read
 	// (audit 06-03), not a fresh stat now: a stat after the read can already count
 	// bytes a writer appended meanwhile, which this buffer does not have, and the
@@ -2534,6 +2558,7 @@ doc_close :: proc(doc: ^Document) {
 	// process because a session that opens and closes many markdown files would
 	// otherwise leak a screenful of shaped glyphs per file.
 	md_layout_reset(doc)
+	verify_snap_free(&doc.vsnap)
 	base.pt_destroy(&doc.pt)
 	if doc.owned_orig {
 		delete(doc.original)
@@ -2659,16 +2684,28 @@ doc_save :: proc(doc: ^Document, path: string) -> bool {
 // 2 GB doc, a real OOM). Now the peak is one chunk. UTF-8 writes the buffer bytes
 // directly; other encodings transcode a chunk at a time and free it immediately.
 SAVE_CHUNK :: 1 << 20
+
+when NEWTPAD_TESTS {
+	// Runs between the commit and the stamp in doc_save_err, so a test can make
+	// "another program appended in that gap" happen every time. nil outside the
+	// one test that sets it.
+	save_commit_hook: proc(path: string)
+}
+
 doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	aw, ok := plat.atomic_write_begin(path)
 	if !ok {return .Create_Temp}
 
+	// Every byte handed to the temp file: what the file at `path` holds the
+	// instant the commit lands, and so what its stamp must say (below).
+	written: i64
 	bom: [3]u8
 	if bn := base.encoding_bom(bom[:], doc.enc, doc.had_bom); bn > 0 {
 		if !plat.atomic_write(&aw, bom[:bn]) {
 			plat.atomic_write_abort(&aw)
 			return .Write
 		}
+		written += i64(bn)
 	}
 
 	raw := make([]u8, SAVE_CHUNK)
@@ -2682,9 +2719,11 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 		wrote := false
 		if doc.enc == .UTF8 {
 			wrote = plat.atomic_write(&aw, raw[:n]) // no transcode: write as-is
+			written += i64(n)
 		} else {
 			enc := base.encode_body_from_utf8(raw[:n], doc.enc)
 			wrote = plat.atomic_write(&aw, enc)
+			written += i64(len(enc))
 			delete(enc)
 		}
 		if !wrote {
@@ -2692,6 +2731,20 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 			return .Write
 		}
 		pos += n
+	}
+
+	// A read of the original failed somewhere in the stream (audit 06-06):
+	// read_rec zero-filled those bytes and pt_read still reported the full count,
+	// so the temp holds zeros where the text was. Abandon it BEFORE the commit --
+	// the target is untouched -- and say so. Peeked, not taken: doc_fault_pending
+	// is what recovers the document later this frame, and it needs the flag.
+	// (On today's mapping a fault is the only way the source can change under the
+	// stream that this can see; an in-place overwrite of the mapped file reads as
+	// new bytes, not as a fault, and is caught only once the block-read spec's
+	// stride hashes exist.)
+	if base.pt_faulted(&doc.pt) {
+		plat.atomic_write_abort(&aw)
+		return .Source_Changed
 	}
 
 	if err := plat.atomic_write_commit(&aw); err != .None {
@@ -2704,12 +2757,27 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	doc.path = newpath
 	doc.path_owned = true
 	doc.modified = false
+	when NEWTPAD_TESTS {if save_commit_hook != nil {save_commit_hook(path)}}
 	// Record the file as we just left it, or the watcher reports our own write
-	// as an external change on its next pass.
-	doc.disk_stamp = plat.file_stamp(path)
+	// as an external change on its next pass. The mtime and the ID are read
+	// back (the ID once per save, through a handle: plat.file_stamp_id), but the
+	// SIZE is the one we wrote. The read-back happens after the commit, and a
+	// line another program appends in between would otherwise be counted by the
+	// stamp and missing from the buffer: the watcher sees no difference, the
+	// line is never shown, and the next save erases it -- the 06-03 shape, on
+	// the save side. With the written size, the next poll sees a larger file and
+	// the merge absorbs exactly [written, now).
+	st := plat.file_stamp_id(path)
+	if st.ok {st.size = written}
+	doc.disk_stamp = st
 	doc.disk_changed = false
 	doc.disk_gone = false
 	doc.appended = 0
+	// The file at `path` is a new file object now (ReplaceFileW or the rename),
+	// so the buffer's original no longer aliases it and pt_read is a real
+	// witness for the next growth: the open-time snapshot describes a file that
+	// is not there any more.
+	verify_snap_free(&doc.vsnap)
 	return .None
 }
 
@@ -3692,13 +3760,41 @@ doc_detach_mapping :: proc(doc: ^Document) {
 }
 
 // Bytes appended to the file since we last looked, pulled in without remapping.
-// Returns false if the change was not a pure append (the file shrank, or the
-// read came up short because it is mid-write — retried on the next poll).
+// Returns false whenever the change cannot be PROVEN to be an append -- the
+// caller then reloads, which is always correct, only slower.
+//
+// A larger file is not an append (audit 06-01, the CRITICAL). This used to
+// check only that the file grew and the buffer was its old length, then read
+// [old, new) and append it. Another editor inserting "beta\n" into
+// "alpha\ngamma\n" grows it too, and the tab silently became
+// "alpha\ngamma\namma\n" -- not marked modified, so the next edit and save wrote
+// the splice over the other program's file. `git checkout`, `git pull`, and any
+// tool that rewrites and grows a status or JSON file all take this path. So:
+//
+//   1. IDENTITY. If both stamps carry a file ID and they differ, the path names a
+//      different file (an atomic-rename save, a checkout, rotate-by-rename then
+//      recreate): never an append, whatever its bytes look like. Checked again
+//      through the handle the bytes are read with.
+//   2. PREFIX. The disk's [0, old) must still be the buffer's, checked against a
+//      witness that is NOT the file itself (doc_verify_prefix): in full up to
+//      VERIFY_FULL_MAX (= FILE_MMAP_THRESHOLD, so every copied document),
+//      otherwise the head, the tail and VERIFY_SAMPLES sampled regions.
+//      HONEST LIMIT, for documents over VERIFY_FULL_MAX only (mapped, detached
+//      from a mapping, or copied off a non-fixed drive): a same-ID rewrite that
+//      grows the file and changes only bytes between the samples is still
+//      absorbed as an append. HANDOFF §6dj spells out what that costs per class;
+//      the block-read spec's work (T6-T8) is what closes it.
+//   3. One handle for the verify AND the read, stamped before and after, so the
+//      bytes absorbed come from the file that was verified.
 //
 // Appending through the add arena rather than remapping is what makes this safe
 // against the search worker: arena chunks never move, so a pt_view stays valid
 // by construction. No cancel, no join, no unmap window.
-doc_absorb_append :: proc(doc: ^Document, new_size: i64) -> bool {
+//
+// On success the document's disk_stamp is set HERE, to the stamp taken before
+// the read with the size of exactly what was taken: if more arrived meanwhile,
+// the next poll sees a larger file and absorbs again (the 06-03 shape).
+doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// Only for documents whose bytes correspond 1:1 with file bytes. A BOM
 	// shifts every offset by 3 and UTF-16 is transcoded, so "file grew by N"
 	// says nothing about how many document bytes to add.
@@ -3710,11 +3806,24 @@ doc_absorb_append :: proc(doc: ^Document, new_size: i64) -> bool {
 	// inserted them a second time — silently duplicating text in their file.
 	if i64(doc.pt.length) != doc.disk_stamp.size {return false}
 	old := doc.disk_stamp.size
-	if new_size <= old {return false}
+	if !now.ok || now.size <= old {return false}
 
-	chunk, ok := plat.file_read_range(doc.path, old, int(new_size - old))
+	r, s0, rok := plat.file_reader_open(doc.path)
+	if !rok {return false}
+	defer plat.file_reader_close(&r)
+	if !s0.ok || s0.size < now.size {return false}
+	// 1. Identity: the file the watcher saw, the file this handle has, and the
+	// file the buffer came from are one file (or say nothing about it).
+	same := plat.file_stamp_same_file(now, doc.disk_stamp) && plat.file_stamp_same_file(s0, doc.disk_stamp) && plat.file_stamp_same_file(s0, now)
+	if !same {return false}
+	// 2. Prefix.
+	if !doc_verify_prefix(doc, &r, int(old)) {return false}
+	// 3. The new bytes, from the same handle.
+	chunk := make([]u8, int(now.size - old))
 	defer delete(chunk)
-	if !ok || len(chunk) == 0 {return false}
+	if plat.file_reader_read(&r, old, chunk) != len(chunk) {return false}
+	s1 := plat.file_reader_stamp(&r)
+	if !s1.ok || s1.size < s0.size || !plat.file_stamp_same_file(s1, s0) {return false}
 
 	// Appending at the end never disturbs earlier offsets, so the caret,
 	// selection, search results and bookmarks all stay meaningful. A bookmark on
@@ -3737,6 +3846,9 @@ doc_absorb_append :: proc(doc: ^Document, new_size: i64) -> bool {
 	// taken before the appended tail, and one Ctrl+Z would discard bytes that
 	// came from disk, not from the user's edit.
 	doc.last_block_run = 0
+	doc.disk_stamp = s0
+	doc.disk_stamp.size = old + i64(len(chunk))
+	verify_snap_absorbed(doc, chunk)
 	return true
 }
 

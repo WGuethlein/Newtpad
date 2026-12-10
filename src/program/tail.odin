@@ -90,13 +90,186 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 		// Never discard the user's edits silently. Mark and let them choose.
 		d.disk_changed = true
 		d.disk_stamp = stamp
-	} else if doc_absorb_append(d, stamp.size) {
-		d.disk_stamp = stamp
+	} else if doc_absorb_append(d, stamp) {
+		// Absorbed, and only after proving it was an append (06-01). It set
+		// disk_stamp itself, to the bytes it actually took.
 	} else if !doc_reload(d) {
 		d.disk_changed = true
 		d.disk_stamp = stamp
 	}
 	if d.revision != rev {doc_tail_follow(d, t, pinned, old_len)}
+}
+
+// --- is a larger file really the old one, grown? ---------------------------
+//
+// doc_absorb_append may append [old, new) only if the disk's [0, old) is still
+// the buffer. The question is what to compare the disk against.
+//
+//   - A MEMORY-BACKED buffer (copied at open, or detached from a mapping BEFORE
+//     the change was made): pt_read. Its bytes are private and the document is
+//     unmodified, so they are the file as it was. IN FULL up to VERIFY_FULL_MAX,
+//     which is FILE_MMAP_THRESHOLD: every document the open copied rather than
+//     mapped is compared byte for byte, so a same-ID in-place rewrite (an
+//     ordinary CREATE_ALWAYS save, Python's 'w', .NET WriteAllText) that grows
+//     the file is refused wherever it changed a byte. It used to be 1 MB and
+//     sampled above that, and a 2.5 MB file whose one changed byte fell between
+//     two samples was absorbed as an append: the tab kept the old byte, was not
+//     marked modified, and the next edit and save wrote it back over the other
+//     program's change. Cost, measured (HANDOFF §6dj): a full verify of 16 MB
+//     from a warm cache is the figure recorded there, paid only when the file
+//     GREW and at most once per watcher poll (WATCH_INTERVAL_MS), however fast
+//     the file grows -- the poll coalesces growth. Above FILE_MMAP_THRESHOLD a
+//     memory-backed buffer is one the open copied off a non-fixed drive, or one
+//     detached from a mapping; it keeps the head, the tail and VERIFY_SAMPLES
+//     sampled regions (verify_regions), because reading a multi-GB file over SMB
+//     once a second is not a price to pay for a log. That is the mapped class's
+//     honest limit, below, not the copied class's.
+//   - A MAPPED original (doc.vsnap != nil): NEVER pt_read. The mapping is the
+//     file's own pages, coherent with every write another program makes, so it
+//     already holds the new bytes and comparing it with the disk compares the
+//     file with itself -- vacuously equal. (main.odin detaches the mapping just
+//     before the merge, and the private copy that makes is taken AFTER the
+//     change, so the same holds for it.) The witness is the bytes captured at
+//     open: verify_snap_capture copies the same regions into private memory
+//     while they still describe the file the buffer was built from.
+//
+// Memory for a mapped document: two VERIFY_EDGE edges plus VERIFY_SAMPLES
+// samples of VERIFY_SAMPLE bytes = 128 KB + 128 KB = 256 KB, one allocation,
+// only for files of FILE_MMAP_THRESHOLD (16 MB) or more -- at most 1.6% of the
+// file. Cost per growth: the same 256 KB read and compared, about 100 us warm.
+//
+// On TODAY's mapping a same-ID in-place rewrite shows up in the detached copy
+// too, so the vacuous compare would still have produced the file's bytes; what
+// it gets wrong is the decision -- absorbing, and keeping every offset derived
+// from the old bytes -- rather than reloading. The block-read spec's file
+// source (T8) reads cached old blocks beside fresh ones, and there the vacuous
+// compare is a splice. The witness is built now so that swap inherits it.
+VERIFY_FULL_MAX :: plat.FILE_MMAP_THRESHOLD
+// The full compare's chunk: two buffers of this, never two of the file.
+VERIFY_CHUNK :: 256 * 1024
+VERIFY_EDGE :: 64 * 1024
+VERIFY_SAMPLE :: 16 * 1024
+VERIFY_SAMPLES :: 8
+
+Verify_Region :: struct {
+	off, len: int,
+}
+
+// The regions checked in a document of `L` bytes: [0] the head, [1] the tail,
+// then VERIFY_SAMPLES samples at deterministic offsets (L - s) * i / 9. Spread
+// evenly, so a rewrite that moves or inserts anything shifts every sample after
+// it; deterministic, so a test can place a change inside one, or between two.
+verify_regions :: proc(L: int) -> (r: [2 + VERIFY_SAMPLES]Verify_Region) {
+	e := min(VERIFY_EDGE, L)
+	r[0] = {0, e}
+	r[1] = {L - e, e}
+	s := min(VERIFY_SAMPLE, L)
+	for i in 1 ..= VERIFY_SAMPLES {
+		r[1 + i] = {(L - s) * i / (VERIFY_SAMPLES + 1), s}
+	}
+	return
+}
+
+// What a mapped document's file looked like at open, region by region. `len`
+// is the document length the samples were placed against; the tail region is
+// moved to the new end after every absorb. len < 0: the capture itself faulted,
+// so nothing can be verified and every growth reloads.
+Verify_Snap :: struct {
+	len:  int,
+	regs: [2 + VERIFY_SAMPLES]Verify_Region,
+	data: []u8, // region i's bytes at verify_slot(i), capacity per verify_slot_cap
+}
+
+@(private = "file")
+verify_slot_cap :: proc(i: int) -> int {return VERIFY_EDGE if i < 2 else VERIFY_SAMPLE}
+
+@(private = "file")
+verify_slot :: proc(i: int) -> int {
+	if i < 2 {return i * VERIFY_EDGE}
+	return 2 * VERIFY_EDGE + (i - 2) * VERIFY_SAMPLE
+}
+
+verify_snap_capture :: proc(orig: []u8) -> ^Verify_Snap {
+	s := new(Verify_Snap)
+	s.len = len(orig)
+	s.regs = verify_regions(len(orig))
+	s.data = make([]u8, 2 * VERIFY_EDGE + VERIFY_SAMPLES * VERIFY_SAMPLE)
+	for g, i in s.regs {
+		dst := s.data[verify_slot(i):][:g.len]
+		// Through the guard: this reads the mapping on the main thread.
+		if !base.safe_copy(dst, orig[g.off:][:g.len]) {s.len = -1}
+	}
+	return s
+}
+
+verify_snap_free :: proc(s: ^^Verify_Snap) {
+	if s^ == nil {return}
+	delete(s^.data)
+	free(s^)
+	s^ = nil
+}
+
+// After an absorb of `chunk`. Once the original no longer aliases the mapping,
+// pt_read is a real witness again and the snapshot goes; while it still does,
+// the tail region moves to the new end, so the bytes just absorbed are checked
+// on the next growth too.
+verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
+	s := doc.vsnap
+	if s == nil {return}
+	if !doc.fv.mapped {
+		verify_snap_free(&doc.vsnap)
+		return
+	}
+	if s.len < 0 {return}
+	L := doc.pt.length
+	e := min(VERIFY_EDGE, L)
+	slot := s.data[verify_slot(1):][:VERIFY_EDGE]
+	old_tail := slot[:s.regs[1].len]
+	// The new tail is the last `e` bytes of (old tail ++ chunk).
+	tmp := make([]u8, len(old_tail) + len(chunk), context.temp_allocator)
+	copy(tmp, old_tail)
+	copy(tmp[len(old_tail):], chunk)
+	copy(slot, tmp[len(tmp) - e:])
+	s.regs[1] = {L - e, e}
+}
+
+// Is the disk's [0, old) still this document's? `r` is the handle the absorb
+// will read the new bytes through.
+doc_verify_prefix :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
+	if old == 0 {return true}
+	if s := doc.vsnap; s != nil {
+		if s.len < 0 {return false}
+		disk := make([]u8, VERIFY_EDGE, context.temp_allocator)
+		for g, i in s.regs {
+			if g.off + g.len > old {return false} // cannot happen while lengths only grow
+			if plat.file_reader_read(r, i64(g.off), disk[:g.len]) != g.len {return false}
+			if string(disk[:g.len]) != string(s.data[verify_slot(i):][:g.len]) {return false}
+		}
+		return true
+	}
+	if old <= VERIFY_FULL_MAX {
+		return verify_against_buffer(doc, r, {{0, old}})
+	}
+	regs := verify_regions(old)
+	return verify_against_buffer(doc, r, regs[:])
+}
+
+@(private = "file")
+verify_against_buffer :: proc(doc: ^Document, r: ^plat.File_Reader, regs: []Verify_Region) -> bool {
+	most := 0
+	for g in regs {most = max(most, g.len)}
+	most = min(most, VERIFY_CHUNK)
+	disk := make([]u8, most, context.temp_allocator)
+	mine := make([]u8, most, context.temp_allocator)
+	for g in regs {
+		for at := g.off; at < g.off + g.len; at += most {
+			n := min(most, g.off + g.len - at)
+			if plat.file_reader_read(r, i64(at), disk[:n]) != n {return false}
+			if base.pt_read(&doc.pt, at, mine[:n]) != n || base.pt_faulted(&doc.pt) {return false}
+			if string(disk[:n]) != string(mine[:n]) {return false}
+		}
+	}
+	return true
 }
 
 // The whole of what the frame loop does with one reported change to `d`, in its

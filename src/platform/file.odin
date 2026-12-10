@@ -880,6 +880,12 @@ Write_Error :: enum {
 	Create_Temp, // couldn't create the temp file (permissions, missing directory)
 	Write, // the write itself failed (disk full)
 	Replace, // couldn't replace the target — usually another process holds it open
+	// The document's own original could not be read back while the save
+	// streamed it (a mapped page faulted: the file was truncated, went offline,
+	// or failed to decompress), so what would have been written holds zeros.
+	// The temp is abandoned BEFORE the commit and the target is untouched
+	// (audit 06-06).
+	Source_Changed,
 }
 
 write_error_text :: proc(e: Write_Error, path: string) -> string {
@@ -890,6 +896,8 @@ write_error_text :: proc(e: Write_Error, path: string) -> string {
 		return strings.concatenate({"Could not write all data to\n", path, "\n\nThe disk may be full."}, context.temp_allocator)
 	case .Replace:
 		return strings.concatenate({"Could not replace\n", path, "\n\nAnother program may have the file open. Your changes have NOT been saved."}, context.temp_allocator)
+	case .Source_Changed:
+		return strings.concatenate({"The original file changed on disk while saving\n", path, "\n\nNothing was written; use Save As."}, context.temp_allocator)
 	case .None:
 		return ""
 	}
