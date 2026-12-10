@@ -10842,6 +10842,15 @@ Treat any parity statement older than this section as unverified.
 The 107 remaining rows by owner: b2-containers 39, b4-colour 27, b3-code 15, b3-substitutes 12,
 b2-syntax 6, b2-table 6, T6-code 2 (B, a Chromium platform-font artifact).
 
+### Verification
+
+`tools\sweep.ps1 -Parity` on the rebased HEAD: 135 modes, 0 red, 391 s; parity 107 differences,
+all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages that went red:
+- blank-run transparency removed: `FAIL new: headings-all ... gap-above obs=40.0 npad=56`
+- list padding removed: `FAIL new: tasks ... height obs=26.4 npad=24`
+- `md_probe_back` fix reverted: mdjointest `coming back lands on the same anchor (px 16.0, want 0.0)`
+- comparer self-test: 9 sabotages, one per rule; a ghost ledger row and a deleted one both FAIL
+
 ### What this batch got wrong
 
 - **The first reference capture failed its own viewport assertion** (dpr 0.913, from the
