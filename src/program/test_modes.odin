@@ -10244,10 +10244,18 @@ when NEWTPAD_TESTS {
 		defer headless_gpu_destroy(&h)
 		light := len(os.args) > 4 && os.args[4] == "light"
 		g_theme, UI_SCALE = theme_light() if light else theme_dark(), 1
-		d := doc_from_content(data, "shot.md", .UTF8)
+		// The file's own path, so its images resolve beside it as they do in the app.
+		abs, _ := filepath.abs(os.args[2], context.temp_allocator)
+		d := doc_from_content(data, abs, .UTF8)
 		d.md_mode = .Preview
 		defer doc_close(&d)
 		bg := g_theme[.Bg_Base]
+		// One frame to queue the image decodes, then wait for them to land.
+		plat.image_set_main_thread()
+		plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+		markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 20, 720, 10, H - 10, d.md_top)
+		for i := 0; md_images_pending() && i < 500; i += 1 {time.sleep(5 * time.Millisecond)}
+		md_images_merge(&h.gfx)
 		plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 		markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 20, 720, 10, H - 10, d.md_top)
 		buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
