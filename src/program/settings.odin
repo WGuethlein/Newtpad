@@ -92,6 +92,14 @@ Settings :: struct {
 	// When on, toggling a view updates the defaults above; off turns them into a
 	// pin instead of a running average of what you last did.
 	remember_views:  bool,
+	// Field wrap, remembered per TYPE (not per family like the two above): the
+	// FILE_TYPES store keys -- "log", "syslog", "lang:<id>" -- that open
+	// field-wrapped, comma-joined, most recently set first, at most
+	// FIELD_WRAP_TYPES_MAX. Learned and applied only for a type someone named
+	// (fields.odin, field_wrap_learn). Kept as written: an unknown key is a
+	// removed .lang that may come back, as filetypes.txt keeps them. No settings
+	// row (spec §4.4).
+	field_wrap_types: string,
 	// Does the caret blink? UI spec §8 asks for a 500ms blink and this ships it on,
 	// but it gets a setting rather than being unconditional: a steady caret is a
 	// real accessibility need, and §12's own Reduce-motion row already names the
@@ -442,6 +450,8 @@ settings_load :: proc() -> Settings {
 			s.preview_font = strings.clone(parts[1])
 		case "remember_views":
 			s.remember_views = parts[1] == "1"
+		case "field_wrap_types":
+			s.field_wrap_types = field_wrap_types_normalise(parts[1])
 		case "split_frac":
 			// Clamp here too, not just on save: a hand-edited or corrupted file could
 			// carry a value that never went through the drag's own clamp.
@@ -479,7 +489,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	if s.split_frac == 0 {s.split_frac = SPLIT_DEFAULT}
 	s.split_frac = clamp(s.split_frac, SPLIT_MIN, SPLIT_MAX)
 	body := fmt.tprintf(
-		"newtpad-settings 1\nrestore_session %d\nshow_menu_bar %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nui_font_family %s\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\n",
+		"newtpad-settings 1\nrestore_session %d\nshow_menu_bar %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nui_font_family %s\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\n",
 		1 if s.restore_session else 0,
 		1 if s.show_menu_bar else 0,
 		1 if s.wrap_default else 0,
@@ -502,6 +512,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 		1 if s.gutter else 0,
 		s.preview_font,
 		s.theme_name if s.theme_name != "" else "Dark",
+		s.field_wrap_types,
 	)
 	return strings.clone(body, allocator)
 }

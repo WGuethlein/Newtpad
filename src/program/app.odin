@@ -363,6 +363,9 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 			md_mode = a.settings.md_default,
 			table = a.settings.table_default,
 			table_header_mode = a.settings.table_header_mode,
+			// Per TYPE, learned by the toggle (fields.odin); doc_view_apply drops it
+			// if the grid or a markdown view won.
+			field_wrap = field_wrap_default(a, doc),
 		},
 	)
 }

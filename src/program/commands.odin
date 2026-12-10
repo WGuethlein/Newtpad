@@ -71,6 +71,7 @@ Command_Id :: enum u8 {
 	Block_Extend_Up,
 	Block_Extend_Down,
 	Toggle_Wrap,
+	Toggle_Field_Wrap, // log lines break at their fields (fields.odin, HANDOFF §6dy)
 	Toggle_Table,
 	Toggle_Preview,
 	// Opens the palette's type picker for the active document. The status bar's
@@ -310,7 +311,8 @@ command_table := [Command_Id]Command {
 	// says it is a toggle, and the word cost seven characters of menu width on
 	// three of the four longest rows (UI spec 6).
 	.Toggle_Wrap              = {"Word Wrap", "View", .Active},
-	.Toggle_Table             = {"Table View (CSV/TSV)", "View", .Active},
+	.Toggle_Field_Wrap        = {"Field Wrap", "View", .Active},
+	.Toggle_Table            = {"Table View (CSV/TSV)", "View", .Active},
 	.Toggle_Preview           = {"Markdown Preview / Split", "View", .Active},
 	.Set_File_Type            = {"File Type…", "View", .Active},
 	.Bookmark_Toggle          = {"Toggle Bookmark on This Line", "Cursor", .Active},
@@ -513,6 +515,10 @@ default_bindings := []Binding {
 	{.Left, false, true, .Editor, .Block_Extend_Left}, // Alt+Left / Alt+Shift+Left
 	{.Right, false, true, .Editor, .Block_Extend_Right}, // Alt+Right / Alt+Shift+Right
 	{.Z, false, true, .Editor, .Toggle_Wrap}, // Alt+Z
+	// Ctrl+Alt+Z, not Alt+Shift+Z: a Binding has no shift bit, and a shift read in
+	// the action could not show in the menu or the palette (spec D4). Ctrl+Alt is
+	// the existing "variant of" pattern (Ctrl+Alt+S Save As).
+	{.Z, true, true, .Editor, .Toggle_Field_Wrap}, // Ctrl+Alt+Z
 	{.T, true, false, .Editor, .Toggle_Table}, // Ctrl+T: CSV/TSV table view
 	{.M, true, false, .Editor, .Toggle_Preview}, // Ctrl+M: markdown preview -> split -> off
 	{.Plus, true, false, .Editor, .Zoom_In}, // Ctrl+= / Ctrl+numpad+
@@ -1662,7 +1668,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	case .Block_Extend_Left, .Block_Extend_Right, .Block_Extend_Up, .Block_Extend_Down:
 		return .Pass
 	// View toggles: they move doc.top or the mode, never the caret or a byte.
-	case .Toggle_Wrap, .Toggle_Table, .Toggle_Preview, .Set_File_Type:
+	case .Toggle_Wrap, .Toggle_Field_Wrap, .Toggle_Table, .Toggle_Preview, .Set_File_Type:
 		return .Pass
 	// File and encoding: what is saved or re-read, not where the caret is. A
 	// reload keeps the caret where it was (doc_reload_forced).
@@ -2347,13 +2353,49 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				return
 			}
 		}
-		doc.wrap = !doc.wrap
+		// Radio-like with field wrap (HANDOFF §6dy): from a field-wrapped view,
+		// Alt+Z gives word wrap, and Alt+Z again gives none.
+		if doc.field_wrap {
+			doc.field_wrap = false
+			doc.wrap = true
+			if doc_filtering(doc) {doc.filter_top_off = 0}
+		} else {
+			doc.wrap = !doc.wrap
+		}
 		doc.top = base.pt_line_start(&doc.pt, doc.top) // re-anchor top to a logical line start
 		// Wrap changes what a rectangle's (line, cell) pair even means -- a
 		// visual row stops being one logical line -- so a live block cannot
 		// survive the toggle, the same reason the gesture itself refuses
 		// while already wrapped (block_extend).
 		if block_active(doc) {block_clear(doc)}
+	case .Toggle_Field_Wrap:
+		// Field wrap (fields.odin, HANDOFF §6dy): the same three refusals as Word
+		// Wrap, for the same reason -- those views lay the document out
+		// themselves -- each naming the key that leaves.
+		if doc == nil || doc.kind != .Text {return}
+		if doc.table {
+			app_note(app, "[FIELD WRAP DOESN'T APPLY IN TABLE VIEW - press Ctrl+T]")
+			return
+		}
+		#partial switch doc.md_mode {
+		case .Preview:
+			app_note(app, "[FIELD WRAP DOESN'T APPLY IN MARKDOWN PREVIEW - press Ctrl+M]")
+			return
+		case .Split:
+			app_note(app, "[MARKDOWN SPLIT ALWAYS WRAPS - press Ctrl+M to leave it]")
+			return
+		}
+		// `doc.wrap` is left alone: it is the user's word-wrap choice underneath,
+		// which turning field wrap off returns to.
+		doc.field_wrap = !doc.field_wrap
+		doc.top = base.pt_line_start(&doc.pt, doc.top)
+		if block_active(doc) {block_clear(doc)}
+		// The filter view's row offset is in the old rows; filter_clamp_top settles
+		// the top on a real row next frame.
+		if doc_filtering(doc) {doc.filter_top_off = 0}
+		field_wrap_learn(app, doc) // per type, named types only (fields.odin)
+		// Resolve now, so the status label is right on the very next frame.
+		if doc.field_wrap {_ = doc_field_source(doc)}
 	case .Toggle_Table:
 		// Read-only grid view of a CSV/TSV. Re-anchor the top to a line start so a
 		// row lands where the caret was, and pick the delimiter on first turn-on.

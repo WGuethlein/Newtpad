@@ -12434,6 +12434,197 @@ search worker.
 - The driver's `layout` does not name gap rows; `state.filter.top_rows` gives the kinds instead.
 - `.Unread` labels every line past an unreadable one "too long", though only the first is.
 
+## 6dy. Field wrap: one field per row for structured logs (2026-12-10, v0.111.0, branch `feat/field-wrap`)
+
+Spec: `docs/superpowers/specs/2026-12-10-field-wrap-design.md`, tasks F1–F7 (F8 not done).
+
+### What the owner asked, and decided
+
+The request was to read a vendor log of `<stamp>,<ids>,<exe>,<source>,<function>,<module>,<level>, message`
+lines without scrolling sideways or getting a word-wrapped smear. The view mode is radio-like with
+word wrap: none / Word Wrap (Alt+Z) / Field Wrap (**Ctrl+Alt+Z**, D4). The owner's decisions:
+
+- **D1:** the header row holds stamp, ids and exe, and the level gets its own row.
+- **D5:** key=value colouring applies only when the type IS Angle-Field Log.
+- **D2, D3, D6, D7, D8** stand as the spec recommends:
+  - D2: a definition's split is borrowed while the type stays Log.
+  - D3: field roles beat `rules.txt` on the fields they colour; rules keep the message.
+  - D6: the status label goes in the existing view-name slot.
+  - D7: a sniffed type is never remembered.
+  - D8: indent is 4, plus 2 inside a field.
+
+### The row model
+
+Field breaks are mid-line breaks returned by `wrap_row_end`, the one row producer. Nothing else
+computes a field row, so the following all follow from that one function: the draw, hit-test,
+caret, Up/Down, selection rects, copy, the gutter, `doc_max_top`, the scrollbar, the filter view's
+`filter_line_rows`, and tail-follow.
+
+`row_hang_cells` is the one hang producer: the header row has none, field rows get `indent`, and
+continuations inside a field get `indent + 2`. Breaks are honoured only on a true line start
+("the byte before `ls` is a newline", Shape A). A row start deep inside a long line costs one
+predicate byte and never a split. The split reads at most `FIELD_LINE_CAP + 1` bytes
+(`FIELD_LINE_CAP == WRAP_START_CAP`, 8192). Longer lines word-wrap as before.
+
+Splits are cached in a 64-entry direct-mapped table, `doc.field_cache`, keyed by (line start,
+revision, source gen). `field_split_fills`/`field_split_bytes` count the misses and reads.
+
+### The `[fields]` grammar (`.lang`, docs/languages.md)
+
+```toml
+[fields]
+pattern = '^(<[^>]*>),(<[^>]*>),...\s*'   # must start with ^; case-sensitive; one flat group per field
+names   = ["time", "ids", ...]            # one per group; [a-z0-9_-], <= 16 bytes, unique
+roles   = ["Text_Muted", "", "@level"]    # optional; a role name, "" (uncoloured) or "@level" ([levels])
+header  = "exe"                           # last field on the first row; default the first field
+indent  = 4                               # 2..8
+```
+
+- A nested group is a load error ("fields are flat -- one group per field").
+- The match end is where the message starts; when the match reaches the line end there is no
+  message.
+- A split costs at most `FIELD_SPLIT_STEPS` (= `LANG_ROW_STEPS`) pattern steps. Running out means
+  no split at all, never a partial one. It also counts `budget_hits` and names `[fields]` in the
+  slow-definition notice.
+- `[[sample]]` can carry `fields = [...]` goldens.
+- Four built-ins ship `[fields]`: the new `angle-field-log.lang` (a sniffable type, fence
+  `angle-log`), `syslog`, `access-log` and `iis-log`.
+
+### Where the split comes from (D2), and the fallback's honesty rule
+
+`field_source_resolve` tries these in order:
+
+1. the type's own definition, if it has `[fields]`;
+2. for Plain/Log only, the first definition with `[fields]` whose `[detect]` claims the head,
+   user definitions first, under one shared step budget (**the type does not change**);
+3. the automatic fallback;
+4. nothing.
+
+It re-resolves on a type change, on a `g_lang_gen` bump (a `.lang` reload), and on an append while
+undecided.
+
+The **automatic fallback** (`fields_auto_detect`):
+- It samples up to 50 lines, skipping blank lines, indented lines and `at ` stack frames.
+- Candidates are:
+  - Bracketed: `<…>`, `[…]` or `"…"` tokens split by `,`, `;` or space;
+  - Tab;
+  - Pipe: ` | `.
+- A candidate qualifies only when ≥90% of at least 5 lines share one field count ≥2.
+- Bracketed beats Tab beats Pipe. **Two qualifying candidates that disagree give nothing.**
+- A line with fewer fields than the count is not split. Extra separators belong to the message.
+
+**The honesty rule:** the fallback may decline but never guess. When it declines (prose, a
+mixed file), the status reads `Field Wrap - no fields found (Ctrl+Alt+Z)` and the rows word-wrap,
+so the user learns the mode is on and why nothing broke.
+
+### Colour (D3, D5)
+
+`doc_row_field_spans` puts each field's role span into the lexer's slot of the merge. It drops
+lexer spans that intersect a coloured field, so the rules still colour the message and any
+uncoloured fields. Context rows in the filter view take no field spans, like everything else
+there. With field wrap off, no field spans are produced.
+
+### The toggle and its memory
+
+`Toggle_Field_Wrap` (View menu row with a check, the palette, Ctrl+Alt+Z) is `.Pass` in
+`filter_cmd_class` and targets `.Active`.
+
+- **Refused** in Preview and Split, and in table view. Column select is refused while it is on
+  (`block_wrap_refusal`).
+- **Toggling it re-anchors `top`** to its line start.
+- **Remembered per named type** in `settings.field_wrap_types`, a comma list of type keys, at most
+  64. `field_wrap_learn` writes it only when the type is User or Extension. Opening a file of a
+  remembered type turns it on (`app_apply_view_defaults`). A Sniffed or Plain type neither learns
+  nor applies (D7).
+- **Session:** the wrap column writes `2`, and a restore maps 2 to `field_wrap` with `wrap` also
+  set underneath. `Doc_View.field_wrap` carries it across tab moves.
+- **Driver state:** `doc.field_wrap` and `doc.fields` (the source: the definition id,
+  `auto-bracketed`/`-tab`/`-pipe`, or "").
+
+### Tests
+
+**New modes:**
+- `fieldseamtest`, `fieldnavtest` (F1): drawn == clickable == caret at boundary widths, and
+  Up/Down/Home/End/copy.
+- `fieldsourcetest`: resolution, the fallback corpus, re-resolve.
+- `fieldcolourtest`: spans, merge, D3/D5, real pixels.
+- `fieldfiltertest`: the filter view, context rows, the toggle, refusals, and a source guard over
+  the main/menu/drive/block hunks.
+- `fieldmemtest`: settings, session, `Doc_View`.
+- `fieldperftest`: 60 cold 8 KB near-miss splits under the shipped definition and under an
+  adversarial `[fields]`, gated at 1000 µs × 12 in debug (measured ~2.1 ms for both, debug). Also
+  a 100 MB single line: open, field wrap, Ctrl+End, Ctrl+Home and 50 wheel frames, worst frame
+  3.1 ms, and a deep-in-the-line frame reads 1 byte.
+
+**Extended modes:** `tailfollowtest` (pinned follows under field wrap, plain and in the filter
+view, where the bottom is `(filter_top, filter_top_off)`), `langtest`, `keytest`.
+
+**Base:** `fields_test.odin` (4 cases).
+
+**Sabotages, each run and each failing** (26 in all):
+- F1: the hang through the wrong producer, `eff_row_start` falling back to word wrap's, and
+  others.
+- F2: the nested-group check, a partial split on out-of-steps.
+- F3: a 50% threshold, ties regardless of count, built-ins skipped, no lgen re-resolve, a step 2
+  that changes the type.
+- F4: lexer spans kept inside fields, spans with field wrap off.
+- F5: `filter_line_rows` without field breaks, spans on Context rows, no block guard, no radio
+  behaviour.
+- F6: learning or applying on Sniffed, the session writing 1.
+- F7: `FIELD_SPLIT_STEPS` 1<<30 (`81266 us`), no cache (`130 fills, 1 lines`), no Shape A
+  predicate (`reads 8193 bytes`), no read cap (`65538 bytes, 1 fills`).
+
+**Live:** a hidden driver walk (namespace `fwrap`) over a 500-line invented-name vendor `.log`:
+- Ctrl+Alt+Z resolved `angle-field-log` (borrowed while the type stayed Log).
+- The Ctrl+L filter with Alt+X context showed field rows, with context rows plain.
+- A drag across five field rows copied exactly the selected 120 bytes, with no inserted breaks.
+- File Type set to Angle-Field Log.
+- View > Field Wrap by name turned it off.
+
+### What this batch got wrong (and fixed)
+
+- `fieldcolourtest`'s first colour checks compared zeros: the headless `g_theme` was unset, the
+  same trap as §6dx. It now sets `theme_dark()` and asserts the fixture's roles really differ.
+- An inline `Pat_Prog` grew every `Lang_Def` by ~8 KB. It is now a heap pointer allocated only
+  for `[fields]`. (The `[32]Lang_Def` stack warning predates the branch: 951,808 bytes on main,
+  953,600 here.)
+- `fmt.tprintf` read `{4}` in a test's `.lang` text as an argument index.
+- `fieldperftest`'s first 100 MB run left Ctrl+End's top at 0. The headless path does not run the
+  main loop's caret follow, so the test calls `doc_ensure_cursor_visible` as the loop does.
+- `tailfollowtest`'s first filter case compared against `doc_filter_max_top`, which under wrap is
+  only a row bound. The real bottom is `filter_max_top`'s (row, offset).
+
+### Deviations from the spec
+
+- **The menu order:** Word Wrap, Field Wrap, File Type…, then a separator. The original order
+  failed `menutest`'s 4-row-run rule, and File Type must stay in group 0.
+- **Files outside the list:**
+  - `block.odin`: the column-select refusal.
+  - `settings.odin`: `field_wrap_types`.
+  - `main.odin`, two hunks: Shift+wheel pans only when `!doc_wraps(doc)`, and the view-name slot
+    reads `field_wrap_label`.
+- **A vendor `.txt` sniffs as Angle-Field Log** through the existing built-in `langs_detect`, not
+  as Log (F8 not done). Under D7 a sniffed type never learns or applies, so a vendor `.txt`
+  does not remember field wrap. Setting File Type → Log or Angle-Field Log once fixes that file.
+- **Home/End are logical-line based** under field wrap, not row based.
+- **`Field_Split` gained `indent`.**
+- **The fallback's level check uses its own `FIELD_LEVEL_WORDS`:** `sniff_level_at` is
+  file-private.
+- **A restored `2` also sets `wrap`.**
+
+### Owed
+
+- **F8:** make a vendor `.txt` sniff as Log, which is D7's other half.
+- The column-select refusal note still says "press Alt+Z". From field wrap, that gives word wrap,
+  not none.
+- **The File Type picker disagrees with the open-time sniff.** On the vendor `.log`, the picker's
+  "Detect from content" row reads "CSV · 8 columns" (its `pick_sniff` is the delimited sniff), while
+  open-time sniffing of the same content as `.txt` resolves Angle-Field Log. Not checked against
+  main; likely pre-existing.
+- **The field-wrap view name is not in the driver state.** It rides in the mode slot, not a
+  `status.cells` entry; the walk verified it from screenshots.
+- **Not shipped:** key=value colouring on a borrowed split, and field-aware Home/End.
+
 
 ## 7. Build environment (Windows, this machine)
 
@@ -12527,6 +12718,11 @@ search worker.
     drawn == clickable with gaps, copy, keys, the toggle's anchor, the muted draw off real pixels),
     `filterctxgrowtest` (append, merge, pop-and-re-append, held re-run, reload), and `filterctxperf`
     (printed, not gated)
+  - Field wrap (§6dy): `fieldseamtest`, `fieldnavtest`, `fieldsourcetest`, `fieldcolourtest`,
+    `fieldfiltertest` (with a source guard over its main/menu/drive/block hunks), `fieldmemtest`
+    and `fieldperftest` (gated, debug ×12; makes a 100 MB single line in memory). All
+    one-argument; `fieldsourcetest`, `fieldmemtest` and `fieldperftest` need `NEWTPAD_SESSION_DIR`
+    (they write user `.lang` files and settings). `tailfollowtest` covers field wrap too.
   - File type (§6dm): `filetypeseamtest` — every consumer of a document's type agrees with it across
     (name × content × constructor × source), the sniff corpus, the resolve events, and a source guard
     that nothing outside `filetype.odin` reads an extension; `typememtest` — the remembered-choice

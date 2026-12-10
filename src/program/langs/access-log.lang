@@ -45,6 +45,16 @@ role = "Warning"
 pattern = '\b[23]\d\d\b'
 role = "Success"
 
+# Field wrap (HANDOFF §6dy): the client and the time share the first row. The
+# status and size stay one uncoloured field, so the 2xx/4xx/5xx colours above
+# show through.
+[fields]
+pattern = '^(\S+ \S+ \S+) (\[[^\]]*\]) ("[^"]*") (\d{3} \S+) ?("[^"]*")? ?("[^"]*")?\s*'
+names = ["client", "time", "request", "status", "referer", "agent"]
+roles = ["Syn_Type", "Text_Muted", "Syn_String", "", "Syn_String", "Text_Muted"]
+header = "time"
+
 [[sample]]
 line = '203.0.113.9 - - [09/Dec/2026:14:03:22 +0000] "GET /x HTTP/1.1" 502 157 "-" "curl/8.4"'
 expect = ["203.0.113.9=Syn_Type", "[09/Dec/2026:14:03:22 +0000]=Text_Muted", '"GET /x HTTP/1.1"=Syn_String', "502=Danger"]
+fields = ["203.0.113.9 - -", "[09/Dec/2026:14:03:22 +0000]", '"GET /x HTTP/1.1"', "502 157", '"-"', '"curl/8.4"']

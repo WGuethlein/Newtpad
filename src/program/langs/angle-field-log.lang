@@ -1,0 +1,72 @@
+# Angle-bracket field log: comma-separated <fields>, then free text -- a
+# built-in language definition. Common in vendor service logs:
+#   <stamp>,<session:pid:tid>,<exe>,<file(line)>,<function>,<module>,<level>, message
+format = 1
+id = "angle-field-log"
+name = "Angle-Field Log"
+
+[files]
+# No extension: a .log is the built-in Log type (HANDOFF §6dq). Set File Type
+# picks this; field wrap borrows its [fields] without re-typing (HANDOFF §6dy).
+fence = ["angle-log"]
+
+[detect]
+# An ISO stamp in angle brackets opens the line, and another <field> follows.
+sample_line = '^<\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d[.\d]*([+-]\d\d:?\d\d|Z)?>,<'
+min_matches = 3
+
+[syntax]
+numbers = false
+
+[levels]
+trace = "Text_Muted"
+debug = "Text_Muted"
+verbose = "Text_Muted"
+info = "Text_Secondary"
+notice = "Text_Secondary"
+warn = "Warning"
+warning = "Warning"
+error = "Danger"
+err = "Danger"
+critical = "Danger"
+fatal = "Danger"
+
+# Field wrap: the stamp, the ids and the exe share the first row; every later
+# field, and then the message, starts its own indented row.
+[fields]
+pattern = '^(<\d{4}-\d\d-\d\d[^>]*>),(<[^>]*>),(<[^>]*>),(<[^>]*>),(<[^>]*>),(<[^>]*>),(<[^>]*>),\s*'
+names = ["time", "ids", "exe", "source", "function", "module", "level"]
+roles = ["Text_Muted", "Syn_Number", "Syn_Xml_Tag", "Syn_String", "Syn_Type", "Syn_Keyword", "@level"]
+header = "exe"
+indent = 4
+
+# Colouring when this IS the file's type (field wrap off or on):
+[[match]]
+pattern = '^<[^>]*>'
+role = "Text_Muted"
+
+[[match]]
+pattern = '<(trace|debug|verbose)>'
+role = "Text_Muted"
+case = "insensitive"
+
+[[match]]
+pattern = '<(warn|warning)>'
+role = "Warning"
+case = "insensitive"
+
+[[match]]
+pattern = '<(error|err|critical|fatal)>'
+role = "Danger"
+case = "insensitive"
+
+# key=value in the message: the key muted, the value by kind. (A '...' value
+# colours as \S+ -- a literal string cannot hold its own quote.)
+[[match]]
+pattern = '\b([\w.]+)=("[^"]*"|\d+\b|\S+)'
+roles = ["", "Text_Muted", "Syn_String"]
+
+[[sample]]
+line = "<2026-12-02 10:20:02.574-05:00>,<0:51200:7312>,<LumenAgent.exe>,<TaskBroker.cpp(412)>,<acme::lumen::core::TaskBroker::OnTaskFinished>,<TASK_BROKER>,<debug>, Evaluating task completion: pid=2210 state=done"
+expect = ["<debug>=Text_Muted", "pid=Text_Muted", "2210=Syn_String"]
+fields = ["<2026-12-02 10:20:02.574-05:00>", "<0:51200:7312>", "<LumenAgent.exe>", "<TaskBroker.cpp(412)>", "<acme::lumen::core::TaskBroker::OnTaskFinished>", "<TASK_BROKER>", "<debug>"]

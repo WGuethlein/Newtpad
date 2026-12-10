@@ -688,7 +688,10 @@ line_wrap_decision :: proc(doc: ^Document, t: ^plat.Text, ls: int) -> bool {
 // the editor lives in the left half and must fold rather than run under the
 // preview.
 doc_wraps :: proc(doc: ^Document) -> bool {
-	return doc != nil && (doc.wrap || (doc.kind == .Text && doc.md_mode == .Split))
+	// Field wrap is a kind of wrap (fields.odin): every consumer that asks
+	// "is the view wrapping" -- H_SCROLL, the column count, column selection's
+	// refusal, the filter view's rows -- follows with no edit of its own.
+	return doc != nil && (doc.wrap || doc.field_wrap || (doc.kind == .Text && doc.md_mode == .Split))
 }
 
 // The views that RENDER the document instead of editing it: the CSV/TSV grid
@@ -778,7 +781,9 @@ row_indent_cells :: proc(doc: ^Document, t: ^plat.Text, row_start, cols: int) ->
 	// eff_prev_row's comment already records.
 	ls, exact := base.pt_line_start_cap(&doc.pt, row_start, RENDER_LINE_CAP)
 	if !exact || ls >= row_start {return 0} // a first row hangs at nothing
-	return wrap_indent_cells(doc, t, ls, cols)
+	// row_hang_cells, the producer wrap_row_end's budget also reads: under field
+	// wrap a row's hang depends on whether it starts at a field break.
+	return row_hang_cells(doc, t, ls, row_start, cols)
 }
 
 // `line_start` is the LOGICAL line's start, so this can tell a continuation row
@@ -791,8 +796,12 @@ wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := 
 	// cells to break in. Taken here rather than by the caller because the break
 	// decision and the indent must come from one number -- see wrap_indent_cells.
 	if line_start >= 0 && p > line_start {
-		c = max(1, c - wrap_indent_cells(doc, t, line_start, cols))
+		c = max(1, c - row_hang_cells(doc, t, line_start, p, cols))
 	}
+	// Field wrap: the row also ends at the line's next field break, returned as a
+	// mid-line break exactly like a wrap point (fields.odin). -1 when field wrap
+	// is off, the line has no split, or the caller does not know the line start.
+	brk := field_next_break(doc, line_start, p) if line_start >= 0 else -1
 	L := doc.pt.length
 	buf: [512]u8
 	pos := p
@@ -803,6 +812,9 @@ wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := 
 		if n == 0 {break}
 		i := 0
 		for i < n {
+			// A break is always before the line's '\n' (base.fields_breaks), so
+			// this never shadows the newline test below.
+			if brk >= 0 && pos + i >= brk {return brk, false}
 			if buf[i] == '\n' {return pos + i, true}
 			// A CRLF's CR costs zero wrap-budget cells by construction
 			// (plat.is_zero_width), so it falls straight through the ordinary path
@@ -3052,6 +3064,12 @@ Document :: struct {
 	block_cursor_line_start: int,
 	block_cursor_cell:       int,
 	wrap:       bool, // word-wrap this document at view_cols
+	// Field wrap (fields.odin, HANDOFF §6dy): rows also break at a log line's
+	// field boundaries. Implies wrapping (doc_wraps); `wrap` keeps the user's
+	// word-wrap choice underneath so turning field wrap off returns to it.
+	field_wrap:  bool,
+	field_cache: [FIELD_CACHE_N]Field_Cache_Entry,
+	field_src:   Field_Source, // where the splits come from (fields.odin); lazy
 	// Read-only table view of a CSV/TSV (see table.odin), toggled per document.
 	table:       bool,
 	table_delim: u8, // ',' or '\t'; chosen when the view is turned on
@@ -7721,6 +7739,21 @@ doc_draw :: proc(
 				hl_rows_unknown += int(hl_unknown)
 				if trace != nil && len(trace.rows) > 0 && hl_n > 0 {
 					trace.rows[len(trace.rows) - 1].hl = slice.clone(hl_buf[:hl_n], context.temp_allocator)
+				}
+			}
+			// Field wrap's field colours (fields.odin) go into the lexer's slot, so
+			// highlight_merge_row's three producers stay links > lexer > rules. Not
+			// on a Context row (`plain`: muted, no lexer -- C1); a Gap never gets
+			// here. Outside the hl_lexer block: a Plain document borrowing a
+			// definition's [fields] has no lexer and still gets the field roles.
+			if doc.field_wrap && !plain && it.line_st >= 0 {
+				if fsplit, fok := field_line_split(doc, it.line_st); fok {
+					merged: [HL_MAX_ROW_TOKENS]plat.Text_Span
+					hl_n = doc_row_field_spans(fsplit, it.line_st, start, start + n, hl_buf[:hl_n], merged[:])
+					copy(hl_buf[:], merged[:hl_n])
+					if trace != nil && len(trace.rows) > 0 {
+						trace.rows[len(trace.rows) - 1].hl = slice.clone(hl_buf[:hl_n], context.temp_allocator)
+					}
 				}
 			}
 

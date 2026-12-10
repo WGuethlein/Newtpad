@@ -170,10 +170,64 @@ Each entry is `WORD = "Role"`, with up to 64 entries. Matching is
 |---|---|
 | `line` | A line of the language. |
 | `expect` | Entries of the form `"text=Role"`. Each one says that the first occurrence of `text` in `line` is coloured with `Role` throughout. |
+| `fields` | Only with `[fields]`: the text of each field in order, `""` for one that is absent. Checked by splitting `line` with `[fields]`. |
 
 Samples are checked every time the file loads. A mismatch is a **warning**
 that names the sample's line, and the definition still loads. Every built-in
 ships with samples, and Newtpad's tests run them.
+
+### `[fields]`: where field wrap breaks a line
+
+**Field wrap** (View > Field Wrap, Ctrl+Alt+Z) breaks a long log line into
+rows at its fields: the first few fields stay on the first row, each later
+field starts its own indented row, and the message comes last. `[fields]` says
+where the fields are. It changes nothing else: the type, the detection and the
+colouring with field wrap off are exactly as if it were not there.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `pattern` | string | Must start with `^`. Each `(group)` is one field, numbered by its `(`. The **end of the whole match** is where the message begins, so end the pattern with the separator before the message (`,\s*`). Never capture the message: `(.*)` costs a step per byte. Groups may not nest. |
+| `names` | array | One name per group, in order: `a-z`, `0-9`, `_`, `-`, at most 16 characters, each different. |
+| `roles` | array | Optional. One per group: a text role, `""` (uncoloured, so the file's own colouring shows), or `"@level"` (look the field up in `[levels]`, ignoring one pair of `<>`, `[]`, `()` or quotes around it). Drawn only under field wrap. |
+| `header` | string | The name of the last field on the first row. Default: the first field. |
+| `indent` | number | The indent of a field row, 2 to 8 cells. Default 4. A field too long for the window wraps inside itself 2 cells further in. |
+
+A line the pattern does not match, or that it gives up on (the same per-line
+budget as colouring), is not split at all, never split partway: it wraps like
+any other line. Known limit: a pattern like `<[^>]*>` stops early on a field
+that itself holds `>` (a C++ name such as `Foo<int>::Bar`), so that line does
+not split; write a looser pattern if your logs have them.
+
+A `.log` file stays the Log type under field wrap. If one of your definitions
+(or a built-in log format) has `[fields]` and its `[detect]` matches the file,
+field wrap borrows its fields without changing the type, so the Log colouring
+and your `rules.txt` stay. With no definition, Newtpad looks for bracketed,
+tab-separated or ` | `-separated fields on its own, and when it is not sure it
+does not guess: the status bar says "no fields found" and the lines word-wrap.
+
+```toml
+format = 1
+id = "bracket-log"
+name = "Bracket Log"
+
+[detect]
+sample_line = '^\[\d{4}-\d\d-\d\d [^\]]*\] \[\a+\]'
+min_matches = 3
+
+[levels]
+error = "Danger"
+warn = "Warning"
+
+[fields]
+pattern = '^(\[[^\]]*\]) (\[\a+\]) (\[[^\]]*\])\s*'
+names = ["time", "level", "module"]
+roles = ["Text_Muted", "@level", "Syn_Keyword"]
+header = "level"
+
+[[sample]]
+line = '[2026-12-02 10:20:02] [error] [net] connection reset by peer'
+fields = ["[2026-12-02 10:20:02]", "[error]", "[net]"]
+```
 
 ## Patterns
 

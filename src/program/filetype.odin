@@ -72,6 +72,9 @@ File_Type :: enum u8 {
 	Iis_Log,
 	Access_Log,
 	Syslog,
+	// Field wrap's vendor format (langs/angle-field-log.lang, HANDOFF §6dy).
+	// Store keys are strings, so inserting a row moves no on-disk value.
+	Angle_Field_Log,
 	Lua,
 	Ruby,
 	Php,

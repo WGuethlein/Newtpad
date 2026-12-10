@@ -500,7 +500,9 @@ block_wrap_refusal :: proc(doc: ^Document) -> Block_Refusal {
 	if doc.kind == .Text && doc.md_mode == .Split {
 		return .Split_On
 	}
-	if doc.wrap {
+	// Field wrap breaks a line into rows too (HANDOFF §6dy), with `wrap` possibly
+	// off underneath.
+	if doc.wrap || doc.field_wrap {
 		return .Wrap_On
 	}
 	return .None

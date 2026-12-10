@@ -298,6 +298,7 @@ FILE_TYPES := [File_Type]Type_Info {
 	.Iis_Log       = {name = "IIS Log", key = "iis-log", sniffable = true},
 	.Access_Log    = {name = "Access Log", key = "access-log", sniffable = true},
 	.Syslog        = {name = "Syslog", key = "syslog", sniffable = true},
+	.Angle_Field_Log = {name = "Angle-Field Log", key = "angle-field-log", sniffable = true},
 	.Lua           = {name = "Lua", key = "lua"},
 	.Ruby          = {name = "Ruby", key = "ruby"},
 	.Php           = {name = "PHP", key = "php"},

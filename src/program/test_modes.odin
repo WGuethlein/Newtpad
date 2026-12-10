@@ -657,6 +657,8 @@ when NEWTPAD_TESTS {
 		key_chk(&bad, resolve_key(.Up, false, true, .Editor), .Move_Line_Up, "Alt+Up / Editor")
 		key_chk(&bad, resolve_key(.Down, false, true, .Editor), .Move_Line_Down, "Alt+Down / Editor")
 		key_chk(&bad, resolve_key(.Z, false, true, .Editor), .Toggle_Wrap, "Alt+Z / Editor")
+		key_chk(&bad, resolve_key(.Z, true, true, .Editor), .Toggle_Field_Wrap, "Ctrl+Alt+Z / Editor")
+		key_chk(&bad, resolve_key(.Z, true, false, .Editor), .Undo, "Ctrl+Z / Editor (not taken by Ctrl+Alt+Z)")
 		key_chk(&bad, resolve_key(.Enter, false, false, .Editor), .Insert_Newline, "Enter / Editor")
 		key_chk(&bad, resolve_key(.Enter, false, false, .Find), .Find_Confirm, "Enter / Find")
 		key_chk(&bad, resolve_key(.Escape, false, false, .Find), .Find_Close, "Esc / Find")
@@ -5337,6 +5339,1146 @@ when NEWTPAD_TESTS {
 		mode_done("filterseamtest", bad)
 	}
 
+	// --- field wrap (fields.odin, HANDOFF §6dy) ----------------------------------
+	//
+	// The fixture is synthesised from invented names (spec §5): ordinary vendor
+	// lines with mixed levels, three lines over 8 KiB (a 32-byte angle-field unit
+	// repeated, so a fake 8 KiB-back "line start" lands on a '<' and WOULD split
+	// if the real-line-start predicate were missing), two lines whose function
+	// field holds `Foo<int>` (no split), and a stack-trace continuation line.
+
+	FW_UNIT :: "<2026-12-02T10:20:02.574-05:00>,"
+	#assert(len(FW_UNIT) == 32)
+	FW_FUNC :: "<acme::lumen::core::TaskBroker::OnTaskFinished>"
+	FW_LONG_UNITS :: 288 // 9216 bytes: past FIELD_LINE_CAP, and 256 units after the fake start
+
+	Fw_Fix :: struct {
+		content:  string,
+		normal:   [dynamic]int, // line starts of ordinary fielded lines
+		long_ls:  [3]int,
+		long_le:  [3]int,
+		tmpl_ls:  [2]int,
+		stack_ls: int,
+	}
+
+	@(private = "file")
+	fw_fixture :: proc(n := 2000, allocator := context.temp_allocator) -> (fx: Fw_Fix) {
+		sb := strings.builder_make(allocator)
+		fx.normal = make([dynamic]int, context.temp_allocator)
+		levels := [?]string{"debug", "info", "warn", "error", "trace"}
+		li, ti := 0, 0
+		for i in 0 ..< n {
+			at := strings.builder_len(sb)
+			switch {
+			case i == 7:
+				fx.stack_ls = at
+				strings.write_string(&sb, "    at acme.lumen.Worker.run(Worker.java:88)\n")
+			case (i == 100 || i == 900 || i == 1500) && li < 3:
+				fx.long_ls[li] = at
+				for _ in 0 ..< FW_LONG_UNITS {strings.write_string(&sb, FW_UNIT)}
+				fx.long_le[li] = strings.builder_len(sb)
+				li += 1
+				strings.write_byte(&sb, '\n')
+			case (i == 300 || i == 1200) && ti < 2:
+				fx.tmpl_ls[ti] = at
+				ti += 1
+				fmt.sbprintf(&sb, "<2026-12-02 11:00:00.000-05:00>,<0:51200:1>,<LumenAgent.exe>,<Pool.h(12)>,<acme::Pool<int>::Take>,<POOL>,<warn>, pool exhausted: size=%d\n", i)
+			case:
+				append(&fx.normal, at)
+				fmt.sbprintf(&sb, "<2026-12-02 10:%02d:%02d.%03d-05:00>,<0:51200:%d>,<LumenAgent.exe>,<TaskBroker.cpp(%d)>,%s,<TASK_BROKER>,<%s>, Evaluating task completion: pid=%d path='\\device\\harddiskvolume2\\program files\\lumen\\worker.exe' state=done\n", (i / 60) % 60, i % 60, i % 1000, 7000 + i % 97, 400 + i % 50, FW_FUNC, levels[i % len(levels)], 2000 + i)
+			}
+		}
+		fx.content = strings.to_string(sb)
+		return
+	}
+
+	// The breaks of an ordinary fixture line, derived from its TEXT rather than by
+	// asking any producer: field starts are column 0 and every '<' after ">,";
+	// the first three fields share the first row; the message begins after the
+	// seventh field's ">," and its spaces.
+	@(private = "file")
+	fw_expect_breaks :: proc(line: string) -> []int {
+		starts := make([dynamic]int, context.temp_allocator)
+		for p in 0 ..< len(line) {
+			if line[p] == '<' && (p == 0 || (p >= 2 && line[p - 2] == '>' && line[p - 1] == ',')) {append(&starts, p)}
+			if len(starts) == 7 {break}
+		}
+		out := make([dynamic]int, context.temp_allocator)
+		for k in 3 ..< len(starts) {append(&out, starts[k])}
+		m := strings.index(line[starts[6]:], ">,") + starts[6] + 2
+		for m < len(line) && line[m] == ' ' {m += 1}
+		append(&out, m)
+		return out[:]
+	}
+
+	@(private = "file")
+	fw_line_start :: proc(content: string, off: int) -> int {
+		p := min(off, len(content))
+		for p > 0 && content[p - 1] != '\n' {p -= 1}
+		return p
+	}
+
+	@(private = "file")
+	fw_line_at :: proc(content: string, ls: int) -> string {
+		e := strings.index_byte(content[ls:], '\n')
+		return content[ls:] if e < 0 else content[ls:ls + e]
+	}
+
+	@(private = "file")
+	fw_open :: proc(content: string, name := "vendor.log") -> Document {
+		c := make([]u8, len(content))
+		copy(c, content)
+		doc := doc_from_content(c, name, .UTF8)
+		doc.field_wrap = true
+		return doc
+	}
+
+	// --- fieldsourcetest: which source a document's splits come from (spec §2.3) ---
+
+	@(private = "file")
+	FS_USER_FIELDS :: "format = 1\nid = \"my-vendor\"\nname = \"My Vendor\"\n[detect]\nsample_line = '^<\\d\\d\\d\\d-\\d\\d-\\d\\d[ T]'\nmin_matches = 3\n[fields]\npattern = '^(<[^>]*>),(<[^>]*>),(<[^>]*>),\\s*'\nnames = [\"time\", \"ids\", \"exe\"]\nheader = \"%s\"\n"
+
+	@(private = "file")
+	fsrc_open :: proc(dir, name, text: string) -> ^Document {
+		p := fmt.tprintf("%s\\%s", dir, name)
+		if werr := os.write_entire_file(p, transmute([]u8)text); werr != nil {fmt.printfln("  FAIL could not write %s: %v", p, werr);return nil}
+		doc, ok := doc_open(p)
+		if !ok {return nil}
+		d := new(Document)
+		d^ = doc
+		d.field_wrap = true
+		return d
+	}
+
+	@(private = "file")
+	fsrc_drop :: proc(d: ^Document) {if d != nil {doc_close(d);free(d)}}
+
+	@(private = "file")
+	field_source_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("fieldsourcetest") {os.exit(1)}
+		root := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		dir := fmt.tprintf("%s\\fieldsrc", root)
+		os.make_directory(dir)
+		ldir, _ := langs_dir_ensure()
+		if infos, err := os.read_all_directory_by_path(ldir, context.temp_allocator); err == nil {
+			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
+		}
+		type_memory_reset()
+		defer type_memory_reset()
+		langs_load_all(nil)
+		fx := fw_fixture(200)
+
+		{ // 1. vendor.log: the type stays Log, the split is borrowed from the built-in.
+			d := fsrc_open(dir, "vendor.log", fx.content)
+			if d != nil {
+				name := field_source_name(d)
+				li_chk(&bad, d.file_type == .Log && d.field_src.kind == .Definition && name == "angle-field-log", fmt.tprintf("vendor.log: type stays Log, source Definition(angle-field-log) (%v, %v %q)", d.file_type, d.field_src.kind, name))
+				s, ok := field_line_split(d, fx.normal[0])
+				li_chk(&bad, ok && s.n == 7 && s.header == 3, fmt.tprintf("...and its lines split into 7 fields, header through exe (%v n %d header %d)", ok, s.n if ok else 0, s.header if ok else 0))
+				// Not re-resolved per call: the key holds.
+				r := field_source_resolves
+				for _ in 0 ..< 50 {_ = doc_field_source(d)}
+				li_chk(&bad, field_source_resolves == r, fmt.tprintf("...and the source is resolved once, not per call (%d more)", field_source_resolves - r))
+				// 3. Set File Type -> Angle-Field Log: step 1, a fresh gen.
+				g := d.field_src.gen
+				doc_type_set(d, .Angle_Field_Log, .User)
+				_ = doc_field_source(d)
+				li_chk(&bad, d.field_src.kind == .Definition && d.field_src.slot == lang_slot_of(.Angle_Field_Log) && d.field_src.gen != g, fmt.tprintf("type set to Angle-Field Log: Definition by step 1, a new gen (%v slot %d gen %d -> %d)", d.field_src.kind, d.field_src.slot, g, d.field_src.gen))
+				// Field wrap off: nothing splits, and nothing is resolved for it.
+				d.field_wrap = false
+				_, off_ok := field_line_split(d, fx.normal[0])
+				li_chk(&bad, !off_ok && field_source_name(d) == "", "field wrap off: no split, no source name")
+			} else {li_chk(&bad, false, "open vendor.log")}
+			fsrc_drop(d)
+		}
+		{ // 2. The same as .txt. Spec §5 said Plain; the generic-name resolver asks
+			// every definition's [detect] (built-ins included, filetype.odin step 4),
+			// so it is Angle-Field Log, SNIFFED -- never remembered (D7) -- and the
+			// split comes from step 1. Recorded as a deviation in HANDOFF §6dy.
+			d := fsrc_open(dir, "vendor.txt", fx.content)
+			if d != nil {
+				li_chk(&bad, d.file_type == .Angle_Field_Log && d.type_src == .Sniffed && field_source_name(d) == "angle-field-log", fmt.tprintf("vendor.txt: Angle-Field Log (Sniffed), source Definition (%v/%v %q)", d.file_type, d.type_src, field_source_name(d)))
+			} else {li_chk(&bad, false, "open vendor.txt")}
+			fsrc_drop(d)
+		}
+		{ // 4-5. A user definition with [fields] and a matching [detect] wins, and a
+			// reload with changed [fields] re-splits.
+			up := fmt.tprintf("%s\\my-vendor.lang", ldir)
+			_ = os.write_entire_file(up, transmute([]u8)fmt.tprintf(FS_USER_FIELDS, "time"))
+			langs_load_all(nil)
+			{
+				pd, perrs, _, pok := base.lang_parse(fmt.tprintf(FS_USER_FIELDS, "time"), lang_roles())
+				for e in perrs {fmt.printfln("       my-vendor.lang:%d: %s", e.line, e.msg)}
+				li_chk(&bad, pok, "fixture: the user definition parses")
+				if pok {base.lang_destroy(&pd)}
+			}
+			d := fsrc_open(dir, "vendor2.log", fx.content)
+			if d != nil {
+				// A user definition's [detect] refines a .log's type already (the
+				// existing rule, filetype.odin step 3), so step 1 answers. Pin the type
+				// to Log as the user would, so step 2's user-first order is what's
+				// asked.
+				li_chk(&bad, d.file_type == lang_slot_type(LANG_BUILTIN_N) && field_source_name(d) == "my-vendor", fmt.tprintf("a user definition with [fields] claims vendor2.log (%v %q)", d.file_type, field_source_name(d)))
+				doc_type_set(d, .Log, .User)
+				s, ok := field_line_split(d, fx.normal[0])
+				li_chk(&bad, d.file_type == .Log && field_source_name(d) == "my-vendor" && ok && s.n == 3 && s.header == 1, fmt.tprintf("...and with the type set to Log, its [fields] still wins over the built-in's (step 2, user first) (%v %q n %d header %d)", d.file_type, field_source_name(d), s.n if ok else 0, s.header if ok else 0))
+				g := d.field_src.gen
+				_ = os.write_entire_file(up, transmute([]u8)fmt.tprintf(FS_USER_FIELDS, "exe"))
+				langs_load_all(nil)
+				s2, ok2 := field_line_split(d, fx.normal[0])
+				li_chk(&bad, d.field_src.gen != g && ok2 && s2.header == 3, fmt.tprintf(".lang reload with a changed [fields]: a new gen, the rows re-split (gen %d -> %d, header %d)", g, d.field_src.gen, s2.header if ok2 else 0))
+			} else {li_chk(&bad, false, "open vendor2.log")}
+			fsrc_drop(d)
+			os.remove(up)
+			langs_load_all(nil)
+		}
+		{ // 6. A pipe log no definition claims: Auto.
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 40 {fmt.sbprintf(&sb, "2026-12-02 10:20:%02d | %s | auth | user %d signed in\n", i % 60, "info" if i % 3 > 0 else "warn", i)}
+			d := fsrc_open(dir, "pipe.log", strings.to_string(sb))
+			if d != nil {
+				s, ok := field_line_split(d, 0)
+				li_chk(&bad, d.field_src.kind == .Auto && field_source_name(d) == "auto-pipe" && ok && s.n == 3 && s.header == 2, fmt.tprintf("pipe log: Auto (%v %q, n %d header %d)", d.field_src.kind, field_source_name(d), s.n if ok else 0, s.header if ok else 0))
+			} else {li_chk(&bad, false, "open pipe.log")}
+			fsrc_drop(d)
+		}
+		{ // 7. Prose: None (the status label's "no fields found" is statusbartest's).
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 40 {fmt.sbprintf(&sb, "We met on day %d, talked about the plan, and agreed, mostly, to ship it.\n", i)}
+			d := fsrc_open(dir, "notes.txt", strings.to_string(sb))
+			if d != nil {
+				_, ok := field_line_split(d, 0)
+				li_chk(&bad, d.file_type == .Plain && d.field_src.kind == .None && !d.field_src.undecided && !ok, fmt.tprintf("prose: None, nothing splits (%v %v)", d.file_type, d.field_src.kind))
+			} else {li_chk(&bad, false, "open notes.txt")}
+			fsrc_drop(d)
+		}
+		{ // 8. An empty log: undecided; after six appended lines, Auto.
+			p := fmt.tprintf("%s\\grow.log", dir)
+			d := fsrc_open(dir, "grow.log", "")
+			if d != nil {
+				_ = doc_field_source(d)
+				li_chk(&bad, d.field_src.kind == .None && d.field_src.undecided, fmt.tprintf("an empty log: undecided (%v %v)", d.field_src.kind, d.field_src.undecided))
+				f, err := os.open(p, os.O_WRONLY | os.O_APPEND)
+				if err == nil {
+					for i in 0 ..< 6 {fmt.fprintf(f, "[2026-12-02 10:20:%02d] [info] [net] connection %d reset\n", i, i)}
+					os.close(f)
+				}
+				t: plat.Text
+				now, _ := watch_poll(d.path, d.disk_stamp)
+				doc_take_disk_change(d, now, &t)
+				s, ok := field_line_split(d, 0)
+				li_chk(&bad, d.pt.length > 0 && d.field_src.kind == .Auto && field_source_name(d) == "auto-bracketed" && ok && s.n == 3, fmt.tprintf("...after 6 appended lines, Auto (%d bytes, %v %q)", d.pt.length, d.field_src.kind, field_source_name(d)))
+				// Decided: a further append does not re-resolve.
+				r := field_source_resolves
+				f2, err2 := os.open(p, os.O_WRONLY | os.O_APPEND)
+				if err2 == nil {fmt.fprintf(f2, "[2026-12-02 10:21:00] [info] [net] more\n");os.close(f2)}
+				now, _ = watch_poll(d.path, d.disk_stamp)
+				doc_take_disk_change(d, now, &t)
+				_ = doc_field_source(d)
+				li_chk(&bad, field_source_resolves == r, fmt.tprintf("...and once decided, an append does not re-resolve (%d more)", field_source_resolves - r))
+			} else {li_chk(&bad, false, "open grow.log")}
+			fsrc_drop(d)
+		}
+		mode_done("fieldsourcetest", bad)
+	}
+
+	// --- fieldperftest: what field wrap costs a frame (spec §5.7) -------------------
+
+	@(private = "file")
+	FP_ADVERSARY :: "format = 1\nid = \"fp-adversary\"\nname = \"FP Adversary\"\n[detect]\nsample_line = '^aaaa'\nmin_matches = 3\n[fields]\npattern = '^(%s)'\nnames = [\"x\"]\n"
+
+	@(private = "file")
+	field_perf_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldperftest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldperftest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		if !require_scratch_session("fieldperftest") {os.exit(1)}
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		ldir, _ := langs_dir_ensure()
+		if infos, err := os.read_all_directory_by_path(ldir, context.temp_allocator); err == nil {
+			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
+		}
+		langs_load_all(nil)
+		t := &h.text
+		// The same measured headroom as langperftest's 8 KB-row frames (§6dq).
+		DEBUG_MULT :: 12.0
+		gate := 1000.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+		build := "debug" if ODIN_DEBUG else "-o:speed"
+		LINE :: 8000
+
+		// The cold split of 60 logical lines, each 8 KB, best of 10 (noise only adds).
+		cold60 :: proc(doc: ^Document, starts: []int) -> (best: f64, oks: int) {
+			best = max(f64)
+			for _ in 0 ..< 10 {
+				doc.field_cache = {}
+				oks = 0
+				t0 := time.tick_now()
+				for ls in starts[:60] {if _, ok := field_line_split(doc, ls); ok {oks += 1}}
+				best = min(best, time.duration_microseconds(time.tick_since(t0)))
+			}
+			return
+		}
+		fmt.println("-- 60 cold 8 KB near-miss lines under the shipped definition --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			starts := make([dynamic]int, context.temp_allocator)
+			stamp := "<2026-12-02 10:20:02.574-05:00>,"
+			for _ in 0 ..< 200 {
+				append(&starts, strings.builder_len(sb))
+				strings.write_string(&sb, stamp)
+				for _ in 0 ..< LINE - len(stamp) {strings.write_byte(&sb, '<')}
+				strings.write_byte(&sb, '\n')
+			}
+			doc := fw_open(strings.to_string(sb))
+			defer doc_close(&doc)
+			li_chk(&bad, field_source_name(&doc) == "angle-field-log", fmt.tprintf("fixture: the near-miss lines borrow angle-field-log (%q)", field_source_name(&doc)))
+			best, oks := cold60(&doc, starts[:])
+			li_chk(&bad, oks == 0 && best <= gate, fmt.tprintf("60 cold near-miss splits cost %.0f us, none split (gate %.0f us, %s build)", best, gate, build))
+			// A real frame: one fill per drawn logical line, none on a warm frame.
+			doc.field_cache = {}
+			doc.top = starts[10]
+			f0, b0 := field_split_fills, field_split_bytes
+			fr := fw_frame(&h, &doc, 200)
+			lines := make(map[int]bool, 16, context.temp_allocator)
+			for r in fr.trace.rows {lines[fw_line_start(strings.to_string(sb), r.start)] = true}
+			fills, bytes := field_split_fills - f0, field_split_bytes - b0
+			li_chk(&bad, fills <= len(lines) && fills > 0, fmt.tprintf("a cold frame fills once per drawn logical line (%d fills, %d lines)", fills, len(lines)))
+			li_chk(&bad, bytes <= fills * (FIELD_LINE_CAP + 1) + len(fr.trace.rows), fmt.tprintf("...reading at most FIELD_LINE_CAP+1 bytes a fill (%d bytes, %d fills)", bytes, fills))
+			f1 := field_split_fills
+			_ = fw_frame(&h, &doc, 200)
+			li_chk(&bad, field_split_fills == f1, fmt.tprintf("a warm frame fills nothing: the cache holds (%d fills)", field_split_fills - f1))
+		}
+		fmt.println("-- 60 cold 8 KB lines under an adversarial [fields] (every alternative scans the line) --")
+		{
+			alts := make([dynamic]string, context.temp_allocator)
+			for _ in 0 ..< 16 {append(&alts, "[^z]*q")}
+			src := fmt.tprintf(FP_ADVERSARY, strings.join(alts[:], "|", context.temp_allocator))
+			{
+				pd, perrs, _, pok := base.lang_parse(src, lang_roles())
+				li_chk(&bad, pok, fmt.tprintf("fixture: the adversary parses (%v)", perrs))
+				if pok {base.lang_destroy(&pd)}
+			}
+			up := fmt.tprintf("%s\\fp-adversary.lang", ldir)
+			_ = os.write_entire_file(up, transmute([]u8)src)
+			langs_load_all(nil)
+			defer {os.remove(up);langs_load_all(nil)}
+			sb := strings.builder_make(context.temp_allocator)
+			starts := make([dynamic]int, context.temp_allocator)
+			for _ in 0 ..< 100 {
+				append(&starts, strings.builder_len(sb))
+				for _ in 0 ..< LINE {strings.write_byte(&sb, 'a')}
+				strings.write_byte(&sb, '\n')
+			}
+			doc := fw_open(strings.to_string(sb))
+			defer doc_close(&doc)
+			k := doc.field_src.slot if field_source_name(&doc) == "fp-adversary" else -1
+			li_chk(&bad, k >= 0, fmt.tprintf("fixture: the adversary claims the file (%q)", field_source_name(&doc)))
+			if k >= 0 {
+				hits := g_langs[k].def.budget_hits
+				best, oks := cold60(&doc, starts[:])
+				li_chk(&bad, best <= gate && oks == 0, fmt.tprintf("60 cold adversarial splits cost %.0f us: the step budget stops each (gate %.0f us, %s build)", best, gate, build))
+				li_chk(&bad, g_langs[k].def.budget_hits > hits && g_langs[k].def.hot_rule == base.LANG_HOT_FIELDS, "...counted on the definition, naming [fields] for the notice")
+			}
+		}
+		fmt.println("-- a 100 MB single line: open, field wrap, Ctrl+End, Ctrl+Home, 50 wheel frames --")
+		{
+			MB :: 100
+			n := MB * 1024 * 1024 / len(FW_UNIT)
+			c := make([]u8, n * len(FW_UNIT))
+			for i in 0 ..< n {copy(c[i * len(FW_UNIT):], FW_UNIT)}
+			k: Fk_Doc
+			fk_open(&k, string(c), "", false, 200, "huge.log")
+			delete(c)
+			defer app_destroy(&k.app)
+			d := k.doc
+			fk_key(&k, t, .Z, ctrl = true, alt = true)
+			li_chk(&bad, d.field_wrap, "Ctrl+Alt+Z turns field wrap on")
+			worst, worst_b, total := 0.0, 0, 0.0
+			why := ""
+			frame :: proc(h: ^Headless_Gpu, d: ^Document) -> (us: f64, bytes, fills, rows: int) {
+				free_all(context.temp_allocator)
+				b0, f0 := field_split_bytes, field_split_fills
+				t0 := time.tick_now()
+				fr := fw_frame(h, d, 200)
+				return time.duration_microseconds(time.tick_since(t0)), field_split_bytes - b0, field_split_fills - f0, len(fr.trace.rows)
+			}
+			step :: proc(name: string, us: f64, bytes, fills, rows: int, worst: ^f64, worst_b: ^int, total: ^f64, why: ^string, bad: ^int) {
+				worst^ = max(worst^, us)
+				worst_b^ = max(worst_b^, bytes)
+				total^ += us
+				// A split reads at most FIELD_LINE_CAP+1; anything else is the
+				// one-byte predicate, at most once per row.
+				if bytes > fills * (FIELD_LINE_CAP + 1) + rows && why^ == "" {why^ = fmt.aprintf(" (%s: %d bytes for %d fills, %d rows)", name, bytes, fills, rows)} // heap: frame() frees temp
+			}
+			us, b, f, r := frame(&h, d)
+			step("open", us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+			fk_key(&k, t, .End, ctrl = true)
+			doc_ensure_cursor_visible(d, t, d.view_rows, d.view_rows) // the main loop's follow
+			us, b, f, r = frame(&h, d)
+			step("Ctrl+End", us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+			end_top := d.top
+			fk_key(&k, t, .Home, ctrl = true)
+			doc_ensure_cursor_visible(d, t, d.view_rows, d.view_rows)
+			us, b, f, r = frame(&h, d)
+			step("Ctrl+Home", us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+			d.top = d.pt.length / 2 // deep in the line: every row's start is fake
+			deep_bytes := 0
+			for i in 0 ..< 50 {
+				doc_scroll(d, t, 3, d.view_rows)
+				us, b, f, r = frame(&h, d)
+				step(fmt.tprintf("wheel %d", i), us, b, f, r, &worst, &worst_b, &total, &why, &bad)
+				if i > 0 {deep_bytes = max(deep_bytes, b)}
+			}
+			FRAME_GATE := 250_000.0 if ODIN_DEBUG else 25_000.0
+			li_chk(&bad, end_top > d.pt.length - 64 * 1024, fmt.tprintf("Ctrl+End reached the end (top %d of %d)", end_top, d.pt.length))
+			li_chk(&bad, worst <= FRAME_GATE, fmt.tprintf("the worst of 53 frames is %.1f ms (gate %.0f ms, %s build; %.1f ms in all)", worst / 1000, FRAME_GATE / 1000, build, total / 1000))
+			li_chk(&bad, why == "", fmt.tprintf("no frame read more than FIELD_LINE_CAP+1 bytes a split plus a byte a row%s", why))
+			li_chk(&bad, deep_bytes <= 1024, fmt.tprintf("deep in the line a frame reads %d bytes (a fake start is one predicate byte, never a split)", deep_bytes))
+		}
+		mode_done("fieldperftest", bad)
+	}
+
+	// --- fieldmemtest: field wrap remembered per named type (spec §4.4-4.5) --------
+
+	@(private = "file")
+	field_mem_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("fieldmemtest") {os.exit(1)}
+		root := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		dir := fmt.tprintf("%s\\fieldmem", root)
+		os.make_directory(dir)
+		type_memory_reset()
+		defer type_memory_reset()
+		langs_load_all(nil)
+		fx := fw_fixture(60)
+		LOG6 :: "2026-12-09 10:00:01 INFO a\n2026-12-09 10:00:02 INFO b\n2026-12-09 10:00:03 WARN c\n2026-12-09 10:00:04 INFO d\n2026-12-09 10:00:05 INFO e\n2026-12-09 10:00:06 INFO f\n"
+		put :: proc(dir, name, text: string) -> string {
+			p := fmt.tprintf("%s\\%s", dir, name)
+			_ = os.write_entire_file(p, transmute([]u8)text)
+			return p
+		}
+		pa := put(dir, "a.log", fx.content)
+		pb := put(dir, "b.log", fx.content)
+		ps := put(dir, "sniffed.txt", LOG6)
+		ps2 := put(dir, "sniffed2.txt", LOG6)
+		pu := put(dir, "user.txt", LOG6)
+		dummy: plat.Window
+		t: plat.Text
+		a: App
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		defer app_destroy(&a)
+		toggle :: proc(a: ^App, w: ^plat.Window, t: ^plat.Text) {command_dispatch(.Toggle_Field_Wrap, {}, a, w, t, 10)}
+
+		li_chk(&bad, app_open_path(&a, pa), "open a.log")
+		da := app_active(&a)
+		li_chk(&bad, !da.field_wrap && da.type_src == .Extension, "fixture: a.log opens unwrapped, its type named by the extension")
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, da.field_wrap && a.settings.field_wrap_types == "log", fmt.tprintf("Field Wrap on a .log teaches \"log\" (%q)", a.settings.field_wrap_types))
+		{
+			sp, _ := session_dir()
+			disk, _ := plat.file_read_all(fmt.tprintf("%s\\settings.txt", sp), context.temp_allocator)
+			li_chk(&bad, strings.contains(string(disk), "\nfield_wrap_types log\n"), "...and settings.txt says so")
+			back := settings_load()
+			li_chk(&bad, back.field_wrap_types == "log", fmt.tprintf("...and reads back (%q)", back.field_wrap_types))
+		}
+		li_chk(&bad, app_open_path(&a, pb), "open b.log")
+		li_chk(&bad, app_active(&a).field_wrap, "a second .log opens field-wrapped")
+
+		// A sniffed .txt log: the toggle teaches nothing, and the learned "log" does not apply to it.
+		li_chk(&bad, app_open_path(&a, ps), "open sniffed.txt")
+		ds := app_active(&a)
+		li_chk(&bad, ds.file_type == .Log && ds.type_src == .Sniffed && !ds.field_wrap, fmt.tprintf("a sniffed .txt log opens unwrapped though \"log\" is learned (%v/%v, field %v)", ds.file_type, ds.type_src, ds.field_wrap))
+		before := a.settings.field_wrap_types
+		toggle(&a, &dummy, &t) // on
+		toggle(&a, &dummy, &t) // off: would remove "log" if a sniffed type taught
+		li_chk(&bad, a.settings.field_wrap_types == before, fmt.tprintf("...and toggling it teaches nothing (%q)", a.settings.field_wrap_types))
+		toggle(&a, &dummy, &t) // on again, sniffed
+		li_chk(&bad, app_open_path(&a, ps2), "open sniffed2.txt")
+		li_chk(&bad, !app_active(&a).field_wrap, "...a second sniffed .txt still opens unwrapped")
+
+		// A User-set type teaches.
+		li_chk(&bad, app_open_path(&a, pu), "open user.txt")
+		du := app_active(&a)
+		doc_type_set(du, .Syslog, .User)
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, du.field_wrap && field_wrap_types_has(a.settings.field_wrap_types, "syslog") && strings.has_prefix(a.settings.field_wrap_types, "syslog,"), fmt.tprintf("a User-set type teaches, most recent first (%q)", a.settings.field_wrap_types))
+
+		// Off removes the key.
+		app_activate(&a, 0)
+		li_chk(&bad, app_active(&a) == da && da.field_wrap, "back on a.log, field-wrapped")
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, !da.field_wrap && !field_wrap_types_has(a.settings.field_wrap_types, "log"), fmt.tprintf("off removes \"log\" (%q)", a.settings.field_wrap_types))
+		// remember_views off learns nothing.
+		a.settings.remember_views = false
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, da.field_wrap && !field_wrap_types_has(a.settings.field_wrap_types, "log"), fmt.tprintf("remember_views off: the toggle works and learns nothing (%q)", a.settings.field_wrap_types))
+		a.settings.remember_views = true
+
+		// Reload keeps it (Doc_View's carry).
+		_ = os.write_entire_file(pa, transmute([]u8)strings.concatenate({fx.content, fw_line_at(fx.content, fx.normal[0]), "\n"}, context.temp_allocator))
+		now, _ := watch_poll(da.path, da.disk_stamp)
+		doc_take_disk_change(da, now, &t)
+		li_chk(&bad, da.field_wrap && da.pt.length > len(fx.content), fmt.tprintf("an external change keeps field wrap (%v, %d bytes)", da.field_wrap, da.pt.length))
+
+		// The session writes 2 in the wrap column, and the restore gives field wrap.
+		li_chk(&bad, session_save(&a), "session_save")
+		{
+			sp, _ := session_dir()
+			disk, _ := plat.file_read_all(fmt.tprintf("%s\\session.txt", sp), context.temp_allocator)
+			want := fmt.tprintf("%d %d %d 2 ", da.cursor, da.anchor, da.top)
+			li_chk(&bad, strings.contains(string(disk), want), fmt.tprintf("session.txt writes 2 in a.log's wrap column (%q)", want))
+		}
+		r: App
+		r.settings = settings_default() // empty field_wrap_types: only the session can say so
+		defer app_destroy(&r)
+		li_chk(&bad, session_restore(&r), "session_restore")
+		got_a, got_ps := false, false
+		for d in r.docs {
+			if d == nil {continue}
+			// The column has one value, so word wrap underneath comes back ON (spec
+			// §4.5: 2 = field wrap AND wrap) whatever it was.
+			if d.path == pa {got_a = d.field_wrap && d.wrap}
+			if d.path == ps {got_ps = d.field_wrap}
+		}
+		li_chk(&bad, got_a && got_ps, fmt.tprintf("restore gives field wrap back, per tab, with no learned type (a.log %v, sniffed.txt %v)", got_a, got_ps))
+		mode_done("fieldmemtest", bad)
+	}
+
+	// --- fieldfiltertest: Ctrl+L under field wrap, and the toggle (spec §4, §5.4) ---
+
+	@(private = "file")
+	ff_toggle_part :: proc(bad: ^int) {
+		fmt.println("-- the toggle: radio with word wrap, refusals, the label --")
+		li_chk(bad, filter_cmd_class(.Toggle_Field_Wrap) == .Pass && command_table[.Toggle_Field_Wrap].title == "Field Wrap" && command_table[.Toggle_Field_Wrap].category == "View", "Toggle_Field_Wrap is a .Pass view command titled Field Wrap")
+		{
+			// Source guard (spec §4.5): the readers of `doc.wrap` that mean "is the
+			// view wrapping" read doc_wraps or field_wrap. A new one that reads
+			// `wrap` alone would leave field wrap behaving as unwrapped there.
+			MAIN :: #load("main.odin", string)
+			MENU :: #load("menu.odin", string)
+			DRIVE :: #load("drive.odin", string)
+			BLOCK :: #load("block.odin", string)
+			li_chk(bad, !strings.contains(MAIN, "key_shift_down() && !doc.wrap") && strings.contains(MAIN, "key_shift_down() && !doc_wraps(doc)"), "source: Shift+wheel pans only when !doc_wraps (main.odin)")
+			li_chk(bad, strings.contains(MAIN, "if doc.field_wrap {mode = field_wrap_label(doc)}"), "source: the status view name reads field_wrap (main.odin)")
+			li_chk(bad, strings.contains(MENU, "d.wrap && !d.field_wrap"), "source: View > Word Wrap's check excludes field wrap (menu.odin)")
+			li_chk(bad, strings.contains(DRIVE, "\\\"field_wrap\\\":%v,\\\"fields\\\":"), "source: the driver's state carries field_wrap and fields (drive.odin)")
+			li_chk(bad, strings.contains(BLOCK, "if doc.wrap || doc.field_wrap {"), "source: column select refuses under field wrap (block.odin)")
+		}
+		a: App
+		menu_init(&a.menu)
+		defer app_destroy(&a)
+		fx := fw_fixture(40)
+		c := make([]u8, len(fx.content));copy(c, fx.content)
+		d := new(Document);d^ = doc_from_content(c, "vendor.log", .UTF8)
+		app_activate(&a, app_add(&a, d))
+		dummy: plat.Window
+		t: plat.Text
+		d.top = fx.normal[3] + 5
+		command_dispatch(resolve_key(.Z, true, true, .Editor), {.Z, true, true, false}, &a, &dummy, &t, 10)
+		li_chk(bad, d.field_wrap && !d.wrap && d.top == fx.normal[3], fmt.tprintf("Ctrl+Alt+Z turns field wrap on, leaves word wrap alone, re-anchors top (field %v wrap %v top %d)", d.field_wrap, d.wrap, d.top))
+		li_chk(bad, field_wrap_label(d) == "    Field Wrap (Ctrl+Alt+Z)", fmt.tprintf("the status label names it (%q)", field_wrap_label(d)))
+		command_dispatch(.Toggle_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && d.wrap, fmt.tprintf("Alt+Z from field wrap gives word wrap (field %v wrap %v)", d.field_wrap, d.wrap))
+		command_dispatch(.Toggle_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && !d.wrap, "...and Alt+Z again gives none")
+		d.wrap = true
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && d.wrap, "field wrap off returns to the word wrap underneath")
+		// The refusals, each naming the way out, and nothing flipped.
+		d.table = true
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && a.notice == "[FIELD WRAP DOESN'T APPLY IN TABLE VIEW - press Ctrl+T]", fmt.tprintf("refused in table view (%q)", a.notice))
+		d.table = false
+		d.md_mode = .Preview
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && a.notice == "[FIELD WRAP DOESN'T APPLY IN MARKDOWN PREVIEW - press Ctrl+M]", fmt.tprintf("refused in Markdown Preview (%q)", a.notice))
+		d.md_mode = .Split
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, !d.field_wrap && a.notice == "[MARKDOWN SPLIT ALWAYS WRAPS - press Ctrl+M to leave it]", fmt.tprintf("refused in Markdown Split (%q)", a.notice))
+		d.md_mode = .Off
+		// Column selection refuses as under wrap (doc_wraps).
+		d.field_wrap = true
+		d.wrap = false
+		ref := block_extend(d, &t, 0, 1)
+		li_chk(bad, ref == .Wrap_On && !d.block, fmt.tprintf("column selection is refused under field wrap, word wrap off underneath (%v, block %v)", ref, d.block))
+		// The View menu: both rows, never both checked.
+		fwrow, wrow: Menu_Item
+		for m in menus {
+			if m.title != "View" {continue}
+			for it in m.items {
+				if it.cmd == .Toggle_Field_Wrap {fwrow = it}
+				if it.cmd == .Toggle_Wrap {wrow = it}
+			}
+		}
+		d.wrap = true
+		li_chk(bad, fwrow.cmd == .Toggle_Field_Wrap && fwrow.checked(&a, fwrow) && !wrow.checked(&a, wrow), "View > Field Wrap is checked and Word Wrap is not, while field wrap rides on word wrap")
+		lbl := menu_item_label(&a, fwrow)
+		if lbl == "" {lbl = command_table[.Toggle_Field_Wrap].title} // "" = the static title
+		li_chk(bad, lbl == "Field Wrap" && command_chord(.Toggle_Field_Wrap) == "Ctrl+Alt+Z", fmt.tprintf("...labelled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
+		// Prose: the label says why nothing broke.
+		p := new(Document)
+		pc := make([]u8, 200)
+		for k in 0 ..< 200 {pc[k] = '\n' if k % 40 == 39 else 'w'}
+		p^ = doc_from_content(pc, "notes.txt", .UTF8)
+		app_activate(&a, app_add(&a, p))
+		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
+		li_chk(bad, p.field_wrap && field_wrap_label(p) == "    Field Wrap - no fields found (Ctrl+Alt+Z)", fmt.tprintf("prose: \"no fields found\" (%q)", field_wrap_label(p)))
+	}
+
+	@(private = "file")
+	field_filter_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldfiltertest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldfiltertest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		langs_load_all(nil)
+		ff_toggle_part(&bad)
+		fmt.println("-- Ctrl+L debug under field wrap --")
+		fx := fw_fixture(400)
+		doc := fs_open(transmute([]u8)fx.content, "debug")
+		defer doc_close(&doc)
+		defer find_set_filter(&doc, false)
+		doc.field_wrap = true
+		li_chk(&bad, field_source_name(&doc) == "angle-field-log" && len(doc.filter_lines) > 20, fmt.tprintf("fixture: a .log filtered on debug, borrowing angle-field-log (%q, %d lines)", field_source_name(&doc), len(doc.filter_lines)))
+		t := &h.text
+		for pass in 0 ..< 2 {
+			doc.find.show_context = pass == 1
+			label := "context ON" if pass == 1 else "context off"
+			doc.filter_top, doc.filter_top_off = 0, 0
+			fr := fs_frame(&h, &doc, 900, 900, 1)
+			rows := fr.trace.rows[:]
+			// The drawn rows are filter_next_row's chain.
+			chain_ok := len(rows) > 2
+			why := ""
+			for k in 0 ..< len(rows) - 1 {
+				nx, ok := filter_next_row(&doc, t, rows[k].start)
+				if !ok || nx != rows[k + 1].start {
+					if chain_ok {why = fmt.tprintf(" (after row %d at %d: next %d/%v, drawn %d)", k, rows[k].start, nx, ok, rows[k + 1].start)}
+					chain_ok = false
+				}
+			}
+			li_chk(&bad, chain_ok, fmt.tprintf("%s: the drawn rows are filter_next_row's chain%s", label, why))
+			// Every listed (or context) ordinary line on screen has its field breaks as row starts.
+			starts := make(map[int]bool, len(rows), context.temp_allocator)
+			for r in rows {starts[r.start] = true}
+			brk_ok, lines_seen := true, 0
+			for r in rows[:len(rows) - 1] {
+				if r.kind == .Gap || fw_line_start(fx.content, r.start) != r.start {continue}
+				if _, normal := slice.binary_search(fx.normal[:], r.start); !normal {continue}
+				line := fw_line_at(fx.content, r.start)
+				bs := fw_expect_breaks(line)
+				if !starts[r.start + bs[len(bs) - 1]] {continue} // runs off the bottom
+				lines_seen += 1
+				for b in bs {if !starts[r.start + b] {brk_ok = false}}
+			}
+			li_chk(&bad, brk_ok && lines_seen > 1, fmt.tprintf("%s: every whole line on screen breaks at its fields (%d lines)", label, lines_seen))
+			// filter_target_at per row: that row's line.
+			hit_ok := true
+			for r in rows {
+				if r.kind == .Gap {continue}
+				y := row_rect_y(fr.px, r.row) + fr.lh / 2
+				tg := filter_target_at(&doc, t, col_x(fr.char_w, 12), y, fr.px, fr.char_w, fr.drawn)
+				if !tg.ok || tg.row.line_start != fw_line_start(fx.content, r.start) {
+					if hit_ok {why = fmt.tprintf(" (row %d at %d: target %v line %d)", r.row, r.start, tg.ok, tg.row.line_start)}
+					hit_ok = false
+				}
+			}
+			li_chk(&bad, hit_ok, fmt.tprintf("%s: filter_target_at on every field row is that row's line%s", label, why if !hit_ok else ""))
+			// Context rows keep the field LAYOUT but no field colour (C1); a Gap is one row.
+			if pass == 1 {
+				nctx, ctx_split, ctx_plain, gaps_ok := 0, 0, true, true
+				for r, k in rows {
+					switch r.kind {
+					case .Context:
+						nctx += 1
+						if len(r.hl) > 0 {ctx_plain = false}
+						if fw_line_start(fx.content, r.start) != r.start {ctx_split += 1}
+					case .Gap:
+						if k + 1 < len(rows) && rows[k + 1].kind == .Gap {gaps_ok = false}
+					case .Match:
+					}
+				}
+				li_chk(&bad, nctx > 0 && ctx_split > 0 && ctx_plain, fmt.tprintf("context rows are field-split (%d continuation rows of %d) and carry no field spans", ctx_split, nctx))
+				li_chk(&bad, gaps_ok, "a Gap draws one row")
+			}
+			// A filter selection over the first listed line: one rect per row, at its y and x0.
+			r0, _ := filter_row_at(&doc, 0)
+			lrows := make([dynamic]Draw_Trace_Row, context.temp_allocator)
+			for r in rows {if r.kind == .Match && fw_line_start(fx.content, r.start) == r0.line_start {append(&lrows, r)}}
+			le := r0.line_start + len(fw_line_at(fx.content, r0.line_start))
+			filter_sel_set(&doc, r0.line_start, false)
+			filter_sel_set(&doc, le, true)
+			q := make([]plat.Quad, len(lrows) + 4, context.temp_allocator)
+			nq := doc_selection_rects(&doc, t, fr.px, fr.char_w, fr.drawn, q)
+			sel_ok := nq == len(lrows) && len(lrows) > 1
+			for k in 0 ..< min(nq, len(lrows)) {
+				if abs(q[k].pos.y - row_rect_y(fr.px, lrows[k].row)) > 0.5 || abs(q[k].pos.x - lrows[k].x0) > 0.5 {sel_ok = false}
+			}
+			li_chk(&bad, sel_ok, fmt.tprintf("%s: a selection over a listed line draws one rect per field row at its x0 (%d rects, %d rows)", label, nq, len(lrows)))
+			filter_sel_clear(&doc)
+		}
+		mode_done("fieldfiltertest", bad)
+	}
+
+	// --- fieldcolourtest: field roles in the lexer slot (spec §3) ------------------
+
+	@(private = "file")
+	fc_role_colour :: proc(name: string) -> [4]f32 {
+		r, ok := base.lang_role_index(lang_roles(), name)
+		assert(ok, name)
+		role, rok := token_role(base.Token{kind = .Lang, role = r})
+		return g_theme[role] if rok else {}
+	}
+
+	@(private = "file")
+	fc_span_at :: proc(spans: []plat.Text_Span, start, length: int) -> (plat.Text_Span, bool) {
+		for s in spans {if s.start == start && s.len == length {return s, true}}
+		return {}, false
+	}
+
+	@(private = "file")
+	fc_sorted_disjoint :: proc(spans: []plat.Text_Span) -> bool {
+		for k in 1 ..< max(1, len(spans)) {
+			if spans[k].start < spans[k - 1].start + spans[k - 1].len {return false}
+		}
+		return true
+	}
+
+	@(private = "file")
+	field_colour_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldcolourtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldcolourtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		old_theme := g_theme
+		g_theme = theme_dark()
+		defer g_theme = old_theme
+		// Every role this test tells apart must be a distinct, visible colour, or a
+		// colour comparison proves nothing.
+		{
+			names := [?]string{"Text_Muted", "Syn_Number", "Danger", "Syn_Keyword"}
+			apart := g_theme[.Accent].a > 0
+			for a, i in names {
+				ca := fc_role_colour(a)
+				if ca.a == 0 || ca == g_theme[.Accent] {apart = false}
+				for b in names[i + 1:] {if ca == fc_role_colour(b) {apart = false}}
+			}
+			li_chk(&bad, apart, "fixture: the theme's field colours are visible and distinct")
+		}
+		langs_load_all(nil)
+		rules_install(rules_parse("pid= = Syn_Keyword\nTASK_BROKER = Accent\n"))
+		defer rules_reset()
+		fx := fw_fixture(60)
+		doc := fw_open(fx.content)
+		defer doc_close(&doc)
+		li_chk(&bad, doc.file_type == .Log && field_source_name(&doc) == "angle-field-log", fmt.tprintf("fixture: a .log borrowing angle-field-log's [fields] (%v %q)", doc.file_type, field_source_name(&doc)))
+		// An <error> line (levels rotate debug/info/warn/error/trace).
+		ls := -1
+		for l in fx.normal {if strings.contains(fw_line_at(fx.content, l), "<error>") {ls = l;break}}
+		line := fw_line_at(fx.content, ls)
+		brk := fw_expect_breaks(line)
+		doc.top = ls
+		fr := fw_frame(&h, &doc, 200)
+		row_of :: proc(rows: []Draw_Trace_Row, start: int) -> (Draw_Trace_Row, bool) {
+			for r in rows {if r.start == start {return r, true}}
+			return {}, false
+		}
+		rows := fr.trace.rows[:]
+		all_ok := true
+		for r in rows {if !fc_sorted_disjoint(r.hl) {all_ok = false}}
+		li_chk(&bad, all_ok, "every row's lexer-slot spans are sorted and disjoint (the merge's precondition)")
+		// Row 0: the stamp, muted.
+		r0, ok0 := row_of(rows, ls)
+		stamp := strings.index_byte(line, '>') + 1
+		s0, sok0 := fc_span_at(r0.hl, 0, stamp)
+		li_chk(&bad, ok0 && sok0 && s0.color == fc_role_colour("Text_Muted"), fmt.tprintf("the stamp field is one Text_Muted span (%v)", r0.hl))
+		// The ids field `<0:51200:N>` is Syn_Number whole: lex_log's number spans inside it are dropped.
+		ids_lo := stamp + 1
+		ids_len := strings.index_byte(line[ids_lo:], '>') + 1
+		si, soki := fc_span_at(r0.hl, ids_lo, ids_len)
+		inside := 0
+		for s in r0.hl {if s.start > ids_lo && s.start < ids_lo + ids_len {inside += 1}}
+		li_chk(&bad, soki && si.color == fc_role_colour("Syn_Number") && inside == 0, fmt.tprintf("the ids field is one Syn_Number span, no lexer span inside it (%d inside)", inside))
+		// The level row: `<error>` in [levels]' error colour.
+		rl, okl := row_of(rows, ls + brk[3])
+		sl, sokl := fc_span_at(rl.hl, 0, len("<error>"))
+		li_chk(&bad, okl && sokl && sl.color == fc_role_colour("Danger"), fmt.tprintf("<error> takes [levels]' Danger colour (%v)", rl.hl))
+		// The message row keeps the document's lexer: exactly lex_log's spans.
+		msg := ls + brk[len(brk) - 1]
+		rm, okm := row_of(rows, msg)
+		{
+			cache: Highlight_Row_Cache
+			buf: [HL_MAX_ROW_TOKENS]plat.Text_Span
+			bytes := transmute([]u8)fx.content[rm.start:rm.vis_end]
+			want_n, _ := doc_row_lex_spans(&doc, &cache, rm.start, rm.vis_end, true, bytes, .Normal, buf[:])
+			same := okm && len(rm.hl) == want_n && want_n > 0
+			if same {for k in 0 ..< want_n {if rm.hl[k] != buf[k] {same = false}}}
+			li_chk(&bad, same, fmt.tprintf("the message row's spans are lex_log's own (%d drawn, %d lexed)", len(rm.hl), want_n))
+			// rules.txt colours inside the message...
+			rbuf: [RULES_MAX_ROW_SPANS]plat.Text_Span
+			rn := rules_row_spans(bytes, rbuf[:])
+			merged := make([]plat.Text_Span, len(rm.hl) + rn, context.temp_allocator)
+			mn := highlight_merge_row(nil, rm.hl, rbuf[:rn], merged)
+			pid := strings.index(string(bytes), "pid=")
+			_, has_pid := fc_span_at(merged[:mn], pid, 4)
+			li_chk(&bad, has_pid, "a rules.txt rule (pid=) colours inside the message")
+		}
+		{ // ...and loses to a coloured field whole: <TASK_BROKER> is Syn_Keyword.
+			rmod, okmod := row_of(rows, ls + brk[2])
+			bytes := transmute([]u8)fx.content[rmod.start:rmod.vis_end]
+			rbuf: [RULES_MAX_ROW_SPANS]plat.Text_Span
+			rn := rules_row_spans(bytes, rbuf[:])
+			merged := make([]plat.Text_Span, len(rmod.hl) + rn, context.temp_allocator)
+			mn := highlight_merge_row(nil, rmod.hl, rbuf[:rn], merged)
+			accent := false
+			for s in merged[:mn] {if s.color == g_theme[.Accent] {accent = true}}
+			sm, sokm := fc_span_at(merged[:mn], 0, len("<TASK_BROKER>"))
+			li_chk(&bad, okmod && rn > 0 && !accent && sokm && sm.color == fc_role_colour("Syn_Keyword"), fmt.tprintf("a rule matching inside the coloured <TASK_BROKER> field is dropped whole (rules %d, accent %v)", rn, accent))
+		}
+		{ // Field wrap off: every row's spans are exactly the lexer's, as before.
+			doc.field_wrap = false
+			doc.wrap = true
+			doc.top = ls
+			fo := fw_frame(&h, &doc, 200)
+			same := true
+			why := ""
+			for r in fo.trace.rows {
+				cache: Highlight_Row_Cache
+				buf: [HL_MAX_ROW_TOKENS]plat.Text_Span
+				bytes := transmute([]u8)fx.content[r.start:r.vis_end]
+				n, _ := doc_row_lex_spans(&doc, &cache, r.start, r.vis_end, true, bytes, .Normal, buf[:])
+				ok := len(r.hl) == n
+				if ok {for k in 0 ..< n {if r.hl[k] != buf[k] {ok = false}}}
+				if !ok && same {same, why = false, fmt.tprintf("row at %d: %d drawn, %d lexed", r.start, len(r.hl), n)}
+			}
+			li_chk(&bad, same && len(fo.trace.rows) > 0, fmt.tprintf("field wrap off: every row's spans are the lexer's alone %s", why))
+			_, sok := fc_span_at(fo.trace.rows[0].hl, 0, stamp)
+			li_chk(&bad, !sok, "...and the stamp is not one muted field span")
+			doc.field_wrap = true
+		}
+		mode_done("fieldcolourtest", bad)
+	}
+
+	// fs_frame with the measure set in CELLS, so a boundary width is exact.
+	@(private = "file")
+	fw_frame :: proc(h: ^Headless_Gpu, doc: ^Document, cols: int, gutter := false, H := f32(900)) -> (fr: Fs_Frame) {
+		UI_SCALE = 1
+		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
+		fr.px = f32(int(BASE_PX_96 * UI_SCALE + 0.5))
+		fr.char_w = plat.text_char_width(&h.text, fr.px, .Doc)
+		fr.lh = line_height(fr.px)
+		doc_update_top_inset(doc)
+		fr.rows = doc_visible_rows(doc, H, fr.lh)
+		fr.drawn = doc_drawn_rows(doc, H, fr.lh)
+		doc_update_gutter(doc, fr.char_w, gutter)
+		doc.view_cols = cols
+		doc.view_rows = fr.rows
+		doc_update_hscroll(doc)
+		plat.text_frame_begin(&h.gfx, &h.text)
+		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+		fr.cx, fr.cy, fr.caret, _ = doc_draw(&h.gfx, &h.text, doc, fr.px, fr.char_w, fr.drawn, nil, &fr.trace)
+		plat.gfx_end_frame(&h.gfx, 0)
+		return
+	}
+
+	// The hang a row SHOULD have, from the fixture's text: 0 on a first row; on an
+	// ordinary line FIELD_INDENT at a field break and FIELD_INDENT + 2 inside a
+	// field; on any other line what word wrap gives it (the field-wrap-off twin).
+	@(private = "file")
+	fw_want_hang :: proc(doc: ^Document, t: ^plat.Text, fx: ^Fw_Fix, start, cols: int) -> (want: int, in_field: bool) {
+		ls := fw_line_start(fx.content, start)
+		if ls == start {return 0, false}
+		if _, found := slice.binary_search(fx.normal[:], ls); found {
+			rel := start - ls
+			for b in fw_expect_breaks(fw_line_at(fx.content, ls)) {
+				if b == rel {return min(FIELD_INDENT, cols / WRAP_INDENT_MAX_FRAC), false}
+			}
+			return min(FIELD_INDENT + WRAP_INDENT_EXTRA, cols / WRAP_INDENT_MAX_FRAC), true
+		}
+		doc.field_wrap = false
+		was := doc.wrap
+		doc.wrap = true
+		w := row_indent_cells(doc, t, start, cols)
+		doc.wrap = was
+		doc.field_wrap = true
+		return w, false
+	}
+
+	// One measure: every drawn row's origin, click, selection rect, gutter number
+	// and eff_* step, against the draw's own walk (Draw_Trace).
+	@(private = "file")
+	fw_seam_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fw_Fix, doc: ^Document, cols, top: int, label: string) -> (in_field: int) {
+		doc.top = top
+		doc.anchor, doc.cursor = top, top
+		fr := fw_frame(h, doc, cols, gutter = true)
+		t := &h.text
+		rows := fr.trace.rows[:]
+		cw := fr.char_w
+		li_chk(bad, len(rows) == fr.drawn, fmt.tprintf("%s: the draw walked %d rows (drawn %d)", label, len(rows), fr.drawn))
+		x_ok, click_ok, width_ok := true, true, true
+		why_x, why_c, why_w := "", "", ""
+		for tr in rows {
+			want, inf := fw_want_hang(doc, t, fx, tr.start, cols)
+			if inf {in_field += 1}
+			wx := col_x(cw, 0) + f32(want) * cw
+			if abs(tr.x0 - wx) > 0.5 {
+				if x_ok {why_x = fmt.tprintf(" (row %d at %d: x0 %.1f, want %.1f = hang %d)", tr.row, tr.start, tr.x0, wx, want)}
+				x_ok = false
+			}
+			my := i32(row_baseline_y(fr.px, tr.row) - fr.px / 2)
+			for c in ([]int{0, 1, 3, 7}) {
+				if tr.vis_end - tr.start <= c {continue}
+				p := doc_pos_at(doc, t, i32(col_x(cw, want + c) + cw * 0.25), my, fr.px, cw, fr.drawn)
+				if p != tr.start + c {
+					if click_ok {why_c = fmt.tprintf(" (row %d col %d: pos %d, want %d)", tr.row, c, p, tr.start + c)}
+					click_ok = false
+				}
+			}
+			cells := plat.text_cells(t, transmute([]u8)fx.content[tr.start:tr.vis_end], 0, .Doc)
+			if cells + want > cols {
+				if width_ok {why_w = fmt.tprintf(" (row %d: %d cells + hang %d > %d)", tr.row, cells, want, cols)}
+				width_ok = false
+			}
+		}
+		li_chk(bad, x_ok, fmt.tprintf("%s: every drawn row's x0 is col_x(0) + its hang (FIELD_INDENT at a break, +2 inside a field)%s", label, why_x))
+		li_chk(bad, click_ok, fmt.tprintf("%s: doc_pos_at at each row's hang + 0/1/3/7 cells is start + 0/1/3/7%s", label, why_c))
+		li_chk(bad, width_ok, fmt.tprintf("%s: no row plus its hang overruns the measure%s", label, why_w))
+
+		// A selection over every drawn row: one rect per row, at its y and x0.
+		doc.anchor, doc.cursor = rows[0].start, rows[len(rows) - 1].vis_end
+		q := make([]plat.Quad, len(rows) + 4, context.temp_allocator)
+		nq := doc_selection_rects(doc, t, fr.px, cw, fr.drawn, q)
+		sel_ok := nq == len(rows)
+		for k in 0 ..< min(nq, len(rows)) {
+			if abs(q[k].pos.y - row_rect_y(fr.px, rows[k].row)) > 0.5 || abs(q[k].pos.x - rows[k].x0) > 0.5 {sel_ok = false}
+		}
+		li_chk(bad, sel_ok, fmt.tprintf("%s: a selection over the screen draws one rect per drawn row at its y and x0 (%d rects, %d rows)", label, nq, len(rows)))
+		doc.anchor, doc.cursor = top, top
+
+		// The gutter numbers a logical line's first row only.
+		g := gutter_rows(doc, t, fr.drawn)
+		heads := 0
+		for tr in rows {if fw_line_start(fx.content, tr.start) == tr.start {heads += 1}}
+		g_ok := len(g) == heads
+		for gr in g {
+			if gr.row >= len(rows) || fw_line_start(fx.content, rows[gr.row].start) != rows[gr.row].start {g_ok = false}
+		}
+		li_chk(bad, g_ok && heads > 0, fmt.tprintf("%s: the gutter numbers each line's first row and no field row (%d numbers, %d heads)", label, len(g), heads))
+
+		// eff_next_row from the top equals the drawn starts; eff_prev_row back
+		// equals them reversed.
+		next_ok, prev_ok := true, true
+		s := rows[0].start
+		for k in 1 ..< len(rows) {
+			ns, _ := eff_next_row(doc, t, s, cols)
+			if ns != rows[k].start {next_ok = false;break}
+			s = ns
+		}
+		s = rows[len(rows) - 1].start
+		for k := len(rows) - 2; k >= 0; k -= 1 {
+			ps := eff_prev_row(doc, t, s, cols)
+			if ps != rows[k].start {prev_ok = false;break}
+			s = ps
+		}
+		li_chk(bad, next_ok, fmt.tprintf("%s: eff_next_row chained from the top row is the drawn rows", label))
+		li_chk(bad, prev_ok, fmt.tprintf("%s: eff_prev_row chained back from the last row is the drawn rows, reversed", label))
+
+		// Each break of an ordinary line wholly on screen is a row start; at a
+		// measure the header fits, fields 0-2 share the line's first row.
+		starts := make(map[int]bool, len(rows), context.temp_allocator)
+		for tr in rows {starts[tr.start] = true}
+		brk_ok, head_ok, lines := true, true, 0
+		for tr, k in rows {
+			ls := tr.start
+			if fw_line_start(fx.content, ls) != ls {continue}
+			if _, found := slice.binary_search(fx.normal[:], ls); !found {continue}
+			line := fw_line_at(fx.content, ls)
+			if ls + len(line) + 1 > rows[len(rows) - 1].start {continue} // not wholly on screen
+			lines += 1
+			b := fw_expect_breaks(line)
+			for x in b {if !starts[ls + x] {brk_ok = false}}
+			if cols >= 80 && (k + 1 >= len(rows) || rows[k + 1].start != ls + b[0]) {head_ok = false}
+		}
+		// A screen that is all one over-cap line has no whole ordinary line on it.
+		li_chk(bad, brk_ok && (lines > 0 || fw_line_start(fx.content, top) == fx.long_ls[0]), fmt.tprintf("%s: every field and message start of %d whole lines on screen is a drawn row start", label, lines))
+		if cols >= 80 {li_chk(bad, head_ok, fmt.tprintf("%s: the stamp, the ids and the exe share each line's first row, and the source field starts the second", label))}
+		return
+	}
+
+	@(private = "file")
+	field_seam_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldseamtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldseamtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		defer H_SCROLL = 0
+		fx := fw_fixture()
+		doc := fw_open(fx.content)
+		defer doc_close(&doc)
+		doc_index_start(&doc) // the gutter numbers only from an exact line index
+		for !doc_index_done(&doc) {time.sleep(time.Millisecond)}
+		t := &h.text
+		li_chk(&bad, doc_wraps(&doc), "field wrap is a kind of wrap (doc_wraps)")
+
+		// The function field's row is its bytes plus the ',' after it: the measure
+		// at which it exactly fits is that plus the field hang.
+		fcols := FIELD_INDENT + len(FW_FUNC) + 1
+		mid := fx.normal[len(fx.normal) / 2]
+		in_field_narrow := 0
+		for c in ([]struct {
+				cols: int,
+				name: string,
+			}{{200, "wide"}, {fcols, "the function field exactly"}, {fcols - 1, "one cell short"}, {fcols + 1, "one cell spare"}, {30, "narrow 30"}}) {
+			for top in ([]int{0, mid, fx.long_ls[0], fx.tmpl_ls[0]}) {
+				label := fmt.tprintf("%s (%d cols), top %d", c.name, c.cols, top)
+				fmt.printfln("-- %s --", label)
+				n := fw_seam_part(&bad, &h, &fx, &doc, c.cols, top, label)
+				if c.cols <= fcols - 1 {in_field_narrow += n}
+			}
+		}
+		li_chk(&bad, in_field_narrow > 0, fmt.tprintf("narrow measures really drew continuation rows INSIDE a field, at the +2 hang (%d)", in_field_narrow))
+
+		fmt.println("-- a field break is a row start the scroll range counts --")
+		{
+			fr := fw_frame(&h, &doc, 120)
+			doc.top = doc_max_top(&doc, t, fr.rows)
+			it := visible_begin(&doc, t, 1 << 20)
+			n := 0
+			for {
+				_, _, _, _, _, _, ok := visible_next(&it)
+				if !ok {break}
+				n += 1
+			}
+			li_chk(&bad, n == fr.rows, fmt.tprintf("doc_max_top's walk leaves exactly a screen of drawn rows below it (%d, want %d)", n, fr.rows))
+			doc.top = 0
+		}
+
+		fmt.println("-- lines over FIELD_LINE_CAP are word-wrapped, exactly as without field wrap --")
+		for k in 0 ..< 3 {
+			ls, le := fx.long_ls[k], fx.long_le[k]
+			// The caret at the long line's end: eff_wrap_at hands back a FAKE start
+			// 8 KiB earlier, which lands on a '<' of the repeated unit.
+			fake, exact := base.pt_line_start_cap(&doc.pt, le, WRAP_START_CAP)
+			got := eff_row_start(&doc, t, le, 30)
+			doc.field_wrap, doc.wrap = false, true
+			want := eff_row_start(&doc, t, le, 30)
+			doc.field_wrap, doc.wrap = true, false
+			li_chk(&bad, !exact && fx.content[fake] == '<', fmt.tprintf("long line %d: the fixture's fake start (%d) is not exact and sits on a '<'", k, fake))
+			li_chk(&bad, got == want, fmt.tprintf("long line %d: eff_row_start at its end is word wrap's (%d, want %d) -- the fake 8 KiB-back start is not split", k, got, want))
+			_, sok := field_line_split(&doc, ls)
+			li_chk(&bad, !sok, fmt.tprintf("long line %d: its real start has no split (over the cap)", k))
+		}
+
+		fmt.println("-- find rects on a field row --")
+		{
+			doc.top = 0
+			fr := fw_frame(&h, &doc, 120)
+			find_open(&doc, false)
+			for r in "TASK_BROKER" {find_input_rune(&doc, r)}
+			find_wait(&doc)
+			marks: [256]plat.Quad
+			nm := find_match_rects(&doc, t, fr.px, fr.char_w, fr.drawn, marks[:])
+			ok := nm > 0
+			for i in 0 ..< nm {
+				hit := false
+				for tr in fr.trace.rows {
+					if abs(marks[i].pos.y - row_rect_y(fr.px, tr.row)) > 0.5 {continue}
+					// The match is on its own (module) row, one cell after the '<'.
+					hit = abs(marks[i].pos.x - (tr.x0 + fr.char_w)) < 0.5 && fx.content[tr.start:tr.start + 13] == "<TASK_BROKER>"
+				}
+				if !hit {ok = false}
+			}
+			li_chk(&bad, ok, fmt.tprintf("every TASK_BROKER highlight sits on its module row at x0 + 1 cell (%d rects)", nm))
+			find_close(&doc)
+		}
+		mode_done("fieldseamtest", bad)
+	}
+
+	@(private = "file")
+	field_nav_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+		plat.text_load_faces(&t)
+		saved_hs := H_SCROLL
+		defer H_SCROLL = saved_hs
+		H_SCROLL = 0
+		fx := fw_fixture(60)
+		k: Fk_Doc
+		fk_open(&k, fx.content, "", false, 80, "vendor.log")
+		defer app_destroy(&k.app)
+		k.doc.field_wrap = true
+		d := k.doc
+		starts := make([dynamic]int, context.temp_allocator)
+		it := visible_begin(d, &t, 400)
+		for {
+			_, s, _, _, _, _, ok := visible_next(&it)
+			if !ok {break}
+			append(&starts, s)
+		}
+		breaks := 0
+		for s in starts {if fw_line_start(fx.content, s) != s {breaks += 1}}
+		li_chk(&bad, len(starts) > 200 && breaks > 150, fmt.tprintf("fixture: %d drawn rows, %d of them field rows", len(starts), breaks))
+		N :: 40
+		d.cursor, d.anchor, d.top = 0, 0, 0
+		down_ok, first := 0, -1
+		for i in 1 ..= N {
+			fk_key(&k, &t, .Down)
+			if d.cursor == starts[i] {down_ok += 1} else if first < 0 {first = i}
+		}
+		li_chk(&bad, down_ok == N, fmt.tprintf("Down x%d from column 0 lands on each drawn row's start (%d of %d, first miss at %d)", N, down_ok, N, first))
+		up_ok := 0
+		for i := N - 1; i >= 0; i -= 1 {
+			fk_key(&k, &t, .Up)
+			if d.cursor == starts[i] {up_ok += 1}
+		}
+		li_chk(&bad, up_ok == N, fmt.tprintf("Up x%d walks them back (%d of %d)", N, up_ok, N))
+		d.top = 0
+		fk_key(&k, &t, .Page_Down)
+		li_chk(&bad, d.top == starts[19], fmt.tprintf("PageDown moves the view by the screen's rows less one, counted in field rows (top %d, want %d)", d.top, starts[19]))
+		d.top = 0
+
+		// Shift+Down x3 from a field start, then Ctrl+C: the source bytes.
+		a_idx := 2 // line 0's third row: a field break
+		d.cursor, d.anchor = starts[a_idx], starts[a_idx]
+		for _ in 0 ..< 3 {fk_key(&k, &t, .Down, shift = true)}
+		fk_key(&k, &t, .C, ctrl = true)
+		clip, _ := plat.clipboard_get_text(nil, context.temp_allocator)
+		want := fx.content[starts[a_idx]:starts[a_idx + 3]]
+		li_chk(&bad, d.cursor == starts[a_idx + 3] && clip == want, fmt.tprintf("Shift+Down x3 from a field row then Ctrl+C copies the source bytes, no newline or indent added (%q, want %q)", clip, want))
+		fk_key(&k, &t, .A, ctrl = true)
+		fk_key(&k, &t, .C, ctrl = true)
+		all, _ := plat.clipboard_get_text(nil, context.temp_allocator)
+		li_chk(&bad, all == fx.content || all == strings.trim_right(fx.content, "\n"), fmt.tprintf("Ctrl+A, Ctrl+C copies the file (%d bytes, file %d)", len(all), len(fx.content)))
+		mode_done("fieldnavtest", bad)
+	}
+
 	// --- `newtpad filterctxtest` -- context lines in the filter view (§6dx) ---
 	//
 	// Spec 2026-12-09-filter-context-lines §7. The source guard (X1), the
@@ -8304,6 +9446,67 @@ when NEWTPAD_TESTS {
 			tf_append(path, transmute([]u8)tf_lines(60, 64, 0, 150))
 			tf_merge(d, &t)
 			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows), "the wrapped view followed to its new last row")
+		}
+
+		fmt.println("-- field wrap on: the bottom is the last FIELD row (HANDOFF §6dy) --")
+		{
+			langs_load_all(nil)
+			fx := fw_fixture(140)
+			// Records of the vendor format, 3-5 field rows each at 60 cols and more.
+			rec :: proc(fx: ^Fw_Fix, from, to: int) -> string {
+				b := strings.builder_make(context.temp_allocator)
+				for k in from ..< to {
+					strings.write_string(&b, fw_line_at(fx.content, fx.normal[k % len(fx.normal)]))
+					strings.write_byte(&b, '\n')
+				}
+				return strings.to_string(b)
+			}
+			path := tf_path("fields.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)rec(&fx, 0, 80))
+			defer tf_close(d)
+			d.field_wrap = true
+			li := field_source_name(d)
+			d.field_wrap, d.wrap = false, true
+			word_top := doc_max_top(d, &t, d.view_rows)
+			d.field_wrap, d.wrap = true, false
+			d.top = doc_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, li == "angle-field-log" && doc_tail_pinned(d, &t) && d.top != word_top, fmt.tprintf("precondition: field-wrapped from angle-field-log, pinned, at a bottom the fields moved (%q, %d vs %d word-wrapped)", li, d.top, word_top))
+			for k in 0 ..< 4 {
+				tf_append(path, transmute([]u8)rec(&fx, 80 + k, 81 + k))
+				tf_merge(d, &t)
+				tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows) && doc_tail_pinned(d, &t), fmt.tprintf("append %d: the field-wrapped view followed to its new last row (top %d)", k, d.top))
+			}
+			a: App
+			menu_init(&a.menu)
+			b: [STATUS_CELL_MAX]ui.Button
+			L := status_bar_layout(&a, d, &t, 1280, 900, 7, &b)
+			has := false
+			for c in L.cells {if c.label == "Following" {has = true}}
+			tf_chk(&bad, has, "the Following cell shows")
+			d.top = 0
+			tf_chk(&bad, !doc_tail_pinned(d, &t), "scrolled up: unpinned")
+			top0 := d.top
+			tf_append(path, transmute([]u8)rec(&fx, 90, 93))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.top == top0, "...and an append does not move it")
+			// The filter view, pinned, field-wrapped.
+			find_open(d, false)
+			for r in "debug" {find_input_rune(d, r)}
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			// Wrapped, the list's bottom is a (row, sub-row) pair: filter_max_top.
+			d.filter_top, d.filter_top_off = filter_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, doc_filtering(d) && doc_tail_pinned(d, &t) && d.filter_top_off > 0, fmt.tprintf("precondition: the field-wrapped filter list is at its bottom, mid-line (off %d)", d.filter_top_off))
+			n0 := len(d.filter_lines)
+			tf_append(path, transmute([]u8)rec(&fx, 100, 110))
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_frame(d, &t)
+			mri, moff := filter_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, len(d.filter_lines) > n0 && d.filter_top == mri && d.filter_top_off == moff && doc_tail_pinned(d, &t), fmt.tprintf("pinned in the filter view: it follows (%d -> %d rows, top %d+%d of %d+%d)", n0, len(d.filter_lines), d.filter_top, d.filter_top_off, mri, moff))
+			find_set_filter(d, false)
 		}
 
 		fmt.println("-- the Following cell --")
@@ -18535,7 +19738,8 @@ when NEWTPAD_TESTS {
 				for w in warns {fmt.printfln("       docs example %d:%d: %s", blocks, w.line, w.msg)}
 				li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("docs/languages.md example %d loads clean, its samples included", blocks))
 			}
-			li_chk(&bad, blocks == 2, fmt.tprintf("docs/languages.md has its two worked examples (%d)", blocks))
+			// Two worked examples plus [fields]' own (field wrap, HANDOFF §6dy).
+			li_chk(&bad, blocks == 3, fmt.tprintf("docs/languages.md has its three worked examples (%d)", blocks))
 		}
 		{
 			blank := 0
@@ -18683,6 +19887,26 @@ when NEWTPAD_TESTS {
 			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
 		}
 		langs_load_all(nil)
+		{
+			// Field wrap's vendor definition (HANDOFF §6dy): its [detect] is
+			// conservative -- an ISO stamp in angle brackets, three lines of it --
+			// and angle text that is not that (HTML-ish notes, a 2-line sample)
+			// is not claimed. Every built-in with [fields] split its own sample
+			// above (a mismatch is a warning, and warnings fail this mode).
+			k := lang_slot_of(.Angle_Field_Log)
+			d := &g_langs[k].def
+			vendor := strings.repeat("<2026-12-02 10:20:02.574-05:00>,<0:1:2>,<A.exe>,<a.cpp(1)>,<f>,<M>,<info>, hi\n", 3, context.temp_allocator)
+			steps := 0
+			li_chk(&bad, base.lang_detect(d, transmute([]u8)vendor, &steps), "angle-field-log's [detect] claims three vendor lines")
+			notes := "<b>bold</b>, <i>then</i>\n<b>2026</b>,<i>x</i>\n<p>para</p>,<p>two</p>\n<b>again</b>\n"
+			steps = 0
+			li_chk(&bad, !base.lang_detect(d, transmute([]u8)notes, &steps), "...and not a note full of <b>-like angle text")
+			steps = 0
+			li_chk(&bad, !base.lang_detect(d, transmute([]u8)vendor[:strings.index(vendor, "\n") * 2 + 2], &steps), "...nor two vendor lines (min_matches 3)")
+			n := 0
+			for b, j in LANG_BUILTINS {if g_langs[j].def.has_fields {n += 1;_ = b}}
+			li_chk(&bad, n == 4 && g_langs[lang_slot_of(.Syslog)].def.has_fields && g_langs[lang_slot_of(.Access_Log)].def.has_fields && g_langs[lang_slot_of(.Iis_Log)].def.has_fields, fmt.tprintf("[fields] ships in angle-field-log, syslog, access-log and iis-log (%d built-ins have it)", n))
+		}
 		mode_done("langtest", bad)
 	}
 
@@ -54358,6 +55582,38 @@ if __name__ == "__main__":
 		// draw, gutter, hit-test, caret and selection from one row walk.
 		if os.args[1] == "filterseamtest" {
 			filter_seam_test_run()
+			return true
+		}
+
+		// Field wrap (HANDOFF §6dy). `fieldseamtest` -- one-argument, sweepable:
+		// drawn rows == hit-tested rows == selection rects == gutter numbers ==
+		// eff_* steps at boundary measures. `fieldnavtest` -- the keys and the copy.
+		if os.args[1] == "fieldseamtest" {
+			field_seam_test_run()
+			return true
+		}
+		if os.args[1] == "fieldnavtest" {
+			field_nav_test_run()
+			return true
+		}
+		if os.args[1] == "fieldperftest" {
+			field_perf_test_run()
+			return true
+		}
+		if os.args[1] == "fieldmemtest" {
+			field_mem_test_run()
+			return true
+		}
+		if os.args[1] == "fieldfiltertest" {
+			field_filter_test_run()
+			return true
+		}
+		if os.args[1] == "fieldcolourtest" {
+			field_colour_test_run()
+			return true
+		}
+		if os.args[1] == "fieldsourcetest" {
+			field_source_test_run()
 			return true
 		}
 

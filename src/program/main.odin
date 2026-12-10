@@ -2136,7 +2136,7 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 			// Stop at the point the list underfills the screen, rather than
 			// letting the last line scroll to the top over empty rows.
 			filter_scroll(doc, text, window.scroll_delta, rows) // visual rows (F7)
-		} else if plat.key_shift_down() && !doc.wrap {
+		} else if plat.key_shift_down() && !doc_wraps(doc) {
 			// Shift+wheel pans horizontally (no-op when wrapping — nothing runs
 			// off the edge then). A few cells per notch, clamped to real content.
 			doc.h_scroll = clamp(doc.h_scroll + window.scroll_delta * 4, 0, doc_max_hscroll(doc))
@@ -3513,6 +3513,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// cell: the menus own the view and there is no single obvious action for
 			// a click on it. It drops when the two groups would meet.
 			mode := "    Wrap" if doc.wrap else ""
+			if doc.field_wrap {mode = field_wrap_label(doc)}
 			if doc.table {mode = "    Table (Ctrl+T)"}
 			switch doc.md_mode {
 			case .Off:

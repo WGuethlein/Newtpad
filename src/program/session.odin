@@ -498,7 +498,9 @@ session_save :: proc(a: ^App, sweep_backups := true) -> bool {
 			d.cursor,
 			d.anchor,
 			d.top,
-			1 if d.wrap else 0,
+			// 2 = field wrap (HANDOFF §6dy). No format bump: an older build reads
+			// `!= 0` and gets word wrap, a safe degradation.
+			2 if d.field_wrap else (1 if d.wrap else 0),
 			int(d.enc),
 			backup_idx,
 			d.disk_stamp.mtime,
@@ -717,6 +719,7 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 		anchor := pint(parts[1])
 		top := pint(parts[2])
 		wrap := pint(parts[3]) != 0
+		field_wrap := pint(parts[3]) == 2 // field wrap; word wrap underneath
 		enc := base.Encoding(pint(parts[4]))
 		bidx := pint(parts[5])
 		stamp: plat.File_Stamp
@@ -812,7 +815,7 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 			d.top = clamp(top, 0, L)
 			// After the position clamps, not before: doc_view_apply re-anchors
 			// doc.top to a line start when a line-scrolled view is on.
-			doc_view_apply(d, Doc_View{wrap = wrap, md_mode = md_mode, table = table, table_header_mode = header_mode})
+			doc_view_apply(d, Doc_View{wrap = wrap, md_mode = md_mode, table = table, table_header_mode = header_mode, field_wrap = field_wrap})
 			// A buffer rebuilt from a backup has never been stat'd (doc_from_content
 			// sets no stamp), while doc_open already stamped the clean-tab case. Adopt
 			// what the session recorded so an unchanged file stays quiet -- and a file

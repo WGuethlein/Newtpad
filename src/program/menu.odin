@@ -178,7 +178,14 @@ can_redo :: proc(app: ^App) -> bool {
 @(private = "file")
 is_wrapped :: proc(app: ^App, _: Menu_Item) -> bool {
 	d := app_active(app)
-	return d != nil && d.wrap
+	// Field wrap keeps `wrap` underneath; the two checks never both show.
+	return d != nil && d.wrap && !d.field_wrap
+}
+
+@(private = "file")
+is_field_wrapped :: proc(app: ^App, _: Menu_Item) -> bool {
+	d := app_active(app)
+	return d != nil && d.field_wrap
 }
 
 @(private = "file")
@@ -627,9 +634,15 @@ menus := []Menu {
 		'v',
 		[]Menu_Item {
 			{cmd = .Toggle_Wrap, checked = is_wrapped, enabled = has_doc},
+			{cmd = .Toggle_Field_Wrap, checked = is_field_wrapped, enabled = has_doc},
+			// File Type stays in the first group (spec 2026-12-09 §5) and the two
+			// type-gated views move under a divider: five rows in one run broke the
+			// four-row rule (menutest). Field wrap's split follows the type, so the
+			// type sits beside it.
+			{cmd = .Set_File_Type, enabled = has_text_doc},
+			sep,
 			{cmd = .Toggle_Table, checked = is_table, enabled = can_table},
 			{cmd = .Toggle_Preview, checked = is_md_view, enabled = can_md_view},
-			{cmd = .Set_File_Type, enabled = has_text_doc},
 			sep,
 			{cmd = .Filter_Open, checked = is_filtered, enabled = has_doc},
 			{cmd = .Find_Toggle_Regex, checked = is_regex, enabled = has_doc},
