@@ -10769,19 +10769,24 @@ dropped by a save).
 - **File source:** every cache fill and every whole stride of a stream read is compared with its
   published hash; a mismatch is `Changed`. This is the one detector for a same-ID rewrite that keeps
   the file at least as large, which size and mtime report as `Grown`.
-- **Mapped documents, today:** `doc_verify_prefix` checks every published stride (up to
-  `VERIFY_HASH_FULL_MAX`, 64 MB; 64 rotating samples above it) plus the absorbed bytes
-  `[L, old)` against `pt_read`, on top of the old head/tail/sample witness. **The T5 reviewer's
-  repro is closed:** an 18 MB mapped log rewritten in place with one byte changed between samples 4
-  and 5, plus an append, is now refused and reloaded (it was absorbed). The old byte never reached
-  the save even before, because the mapping is coherent with the writer — the wrong *decision* was
-  the bug; T8's cache would have made it a splice.
+- **Mapped documents, today:** `doc_verify_prefix` checks a rotating **sweep** of the published
+  strides — 32 of them plus the first and the last, a different share on each growth, so every
+  stride is checked once in `ceil(n / 32)` growths — plus the absorbed bytes `[L, old)` against
+  `pt_read` (in full up to 256 KB, two edges and 8 moving samples above), on top of the old
+  head/tail/sample witness. *(Review round 1 changed this: as first landed it checked EVERY
+  published stride up to 64 MB and every absorbed byte up to 16 MB, on every growth — see below.)*
+  **The T5 reviewer's repro is closed** for a change in the growth's sweep: an 18 MB mapped log
+  rewritten in place with one byte changed between samples 4 and 5, plus an append, is refused and
+  reloaded; a change outside it is reached by a later growth's sweep (`diskmergetest`'s tail loop).
+  The old byte never reached the save even before, because the mapping is coherent with the writer
+  — the wrong *decision* was the bug; T8's cache would have made it a splice.
 - **Cost** (`bench/RESULTS.md`, "Index cost of the stride hashes"): index build medians −0.6 % to
   +5.7 % warm, +1.8 % to +5.5 % cold on the three T0 fixtures; the one-line fixture's cold row
   read +15.5 % against the T0 median but **+3.6 %** re-measured interleaved with the baseline exe
   (cold disk reads moved between the two hours, not the hashing). Inside the 15 % budget, so the
-  hashes stay in the index scan. Verify at 17.2 MB (samples + 275 hashes + absorb): 47.8 ms best of
-  3 in a **debug** build (the hash is unoptimised there).
+  hashes stay in the index scan. **Re-measured on a quiet disk in review round 1: +11.1 %, which
+  puts that row AT its recomputed T8 gate** (`bench/RESULTS.md`, "The oneline1024 cold index row,
+  re-measured"). The per-growth cost of the verify is the review-round table below.
 - **Window left (spec D10):** a stride not yet hashed, changed in place, read before the index
   reaches it.
 
@@ -10860,8 +10865,93 @@ the verify-cost line. `tablesorttest`'s cost gate is now a **byte count** (see b
   tries (our own 10/20/40/80 ms commit retry, most editors' none) almost never does. The spec's
   "short retry budget" holds only for the tight retrier.
 - The pin starts while the index may still be running; a stride it copies before it is hashed is
-  window D10, same as any read.
+  window D10, same as any read. *(Review round 1 narrowed this: see "the pin copied a mix".)*
 - `fsmutate` (outside the listed files) gained `move_over_retry <path> <ms>`.
+
+### Review round 1 (four commits on top)
+
+**A growth cost the main thread 12-14 ms at 63 MB.** `VERIFY_HASH_FULL_MAX = 64 MB` re-read and
+re-hashed the whole prefix on every growth of a tailed log, and up to 16 MB of absorbed bytes were
+compared too — against ~0.1 ms for v0.104.0's witness. Now a growth checks a rotating sweep (above)
+and samples absorbed bytes past 256 KB. Measured in release (`build.bat release tests`,
+`NEWTPAD_GROWTH_MB=20,63,1024 newtpad diskmergetest`, load 12 %), steady state (detached), 16
+growths each, a one-line append per growth:
+
+| size | strides | merge p50 | merge max | first open after the write, alone (p50) |
+|---|---|---|---|---|
+| 20 MB | 320 | 0.54 ms | 0.59 ms | 37.8 ms |
+| 63 MB | 1008 | 0.58 ms | 0.85 ms | 114.5 ms |
+| 1 GB | 16384 | 0.57 ms | 1.23 ms | 1769 ms |
+
+The sweep was 64 strides first: 0.89 / 1.02 ms p50 at 20 / 63 MB, at the 1 ms budget, so it is 32.
+(Replaces the debug-only "47.8 ms at 17.2 MB", which was mostly the open in the last column.)
+
+**The last column is a finding, not ours to fix here, and it dwarfs everything else.** The first
+open of the file after another process wrote it costs ~1.8 ms per MB on this machine, in every
+absorb, since v0.104.0 and before (`doc_absorb_append` opens a reader per growth). It is real-time
+AV, and it depends on WHO wrote and opened: with the unsigned test exe writing and opening, 37.8 ms
+at 20 MB; with PowerShell appending to and opening the same 200 MB text file, 0.1-0.8 ms. So what a
+real logger plus the signed release exe pay is **unmeasured — owed before anyone tails a 1 GB log
+on this build**: 1.8 s of main thread per growth would be a frozen window once a second.
+
+`diskmergetest` gained the reviewer's tail loop, permanent and bounded (~11 s debug, most of it
+the AV open at 200 MB): a writer thread appending CRLF lines the whole time, the watcher's poll,
+`doc_take_disk_change`; 20 MB and 200 MB (`NEWTPAD_GROWTH_MB` overrides, and makes the measured
+growths 16 instead of 8) must be 0 reloads (`doc_reload_count`) with the buffer equal to the file
+at the end, then the measured growths, also 0 reloads; and one byte changed in place at 1 MB
+partway through must be **exactly one** reload, with the buffer equal to the file.
+
+**The pin copied a mix.** Reproduced as the reviewer wrote it: 20 MB, no index run, the block at
+5 MB read (cached), one byte there rewritten in place (same ID, same size), an edit: the pin copied
+the new byte, pinned, `src_damaged = false`, state `Grown`; the cache showed 'A', the spool held
+the new byte, and eviction would have changed the buffer silently. `File_Source.seen` now records
+the hash of the FIRST read of each stride by anyone (a cache fill, the index, the pin; one CAS'd
+`u64` per stride); a refill, the pin's copy and the index's scan must agree with it or the source
+goes hard. The pin also **publishes** its hashes (`stride_hash_offer`), so later fills and absorbs
+are held to the spool, and the index compares every stride it scans rather than skipping published
+ones. `stride_hash_publish` now serialises its writers (the index and the pin can reach the same k
+together). Result: the repro is `src_damaged`, never pinned, the cached old byte on screen, no byte
+of the new file. **The window that is left, stated plainly:** an in-place, same-size change to a
+stride that nothing has read or hashed yet, made before the first edit's pin reaches it, is
+undetectable without a full hash — there is no earlier read to disagree with, so the pin's copy is
+the first truth there is, and the buffer shows it consistently (pintest's no-cache row asserts
+exactly that). The index closes the window as it advances.
+
+**NITs.** A pin refused for no space is retried each minute (the space check writes nothing); one
+refused for a spool error, after the next edit and at most once a minute; the status bar says
+which (`pin_retry_ms`, test-overridable). `spool_path_new` adds the wall clock and skips existing
+names (a same-pid leftover from a dead run failed every pin with `Spool`); **not separately tested**
+— a same-pid previous run cannot be staged in-process. `save_checked`: `save_same_path` (case and
+separator insensitive) and No now opens Save As — the dialog half is untestable headless; the
+compare has a pintest row. pintest's waits are clock-bounded (`pnt_within`, 20 s): under the
+retry sabotage it finished in 15 s, where a stuck loop used to cost ~5 min each. **The "undo to
+clean" case the review asked to drop does not exist** on the branch (no pintest or srctest row
+undoes anything); nothing was removed.
+
+| Guard | Sabotage | FAIL lines |
+|---|---|---|
+| no false mismatch | `verify_against_hashes` always refuses | `FAIL 10 growths, every one absorbed: no reload (10)`; 200 MB `(2)`; `...16 of 16, 16 reloads`; poke `exactly one reload (11)` (8 failures) |
+| the sweep rotates | `first := 0` | `the growth is refused ... (appended 100, ...)`; `exactly one reload (0)`; `the buffer is the file ... (first difference at 1048576)` |
+| the pin checks its copy | skip `file_source_note_hash` in the pin | `cached, then changed in place: ... src_damaged false, pinned true (state Grown)`; `no byte of the new file in the buffer ...` |
+| a cache fill is a witness | fill records nothing | `precondition: stride 80 cached and its first read recorded (false)` + the two above |
+| the pin is retried | `doc_pin_retry` never runs | `space back: retried once ... (pinned false, retries 0)`; `after an edit: retried once ... (pinned false, retries 0)` |
+| path compare | `==` | `case and separators do not make a different file; a different name does` |
+
+**Third-party savers during a held job (Amendment 3, measured by the reviewer, decided):**
+
+| Saver, while a job holds the source (50 ms slices) | Lands |
+|---|---|
+| Newtpad's own save (`ReplaceFileW`, 10/20/40/80 ms retry) | 12/12, first try |
+| a `MoveFileExW` saver with sleeping backoff | 0/12 |
+| the same, with the handle closed ~10 ms in every 50 ms slice | 12/12, at +22 % warm index cost |
+
+**Decision for T8: keep 50 ms slices with NO forced gap.** Newtpad's own saves are unaffected; a
+third-party `MoveFileExW` saver with backoff may fail while a multi-GB index runs. The 10 ms gap is
+the known remedy if a user reports it — not implemented.
+
+`srctest` once failed `replacefile_over: ... exits 1175 (want 0)` (a second process's
+`ReplaceFileW` refused, `ERROR_UNABLE_TO_REMOVE_REPLACED`) and passed on every rerun; the case
+touches no code this round changed. Logged as a flake to watch, likely AV holding the file.
 
 ### Owed
 
@@ -10871,7 +10961,12 @@ a commit (today a save over a not-yet-pinned source makes the next read reload t
 search worker's hold, and `file_source_trim` on deactivate. **T9** delete the SEH shim,
 `Source.guarded` and `safe_copy`, and amend CLAUDE.md's Buffer row and the never-lock rule. The
 **"file is gone, N MB not available"** state for a clean tab whose file was deleted (today:
-recovered copy with gaps). **Hot exit over 128 MB** via a persisted spool.
+recovered copy with gaps). **Hot exit over 128 MB** via a persisted spool. From review round 1:
+**the first-open-after-a-write cost** measured with a real logger and the signed release exe
+(1.8 s per growth at 1 GB with the unsigned test exe; a frozen window if it holds); **the T8 cold
+index gate for oneline1024** has no room once the hashes are in (+11.1 % against a 1.10x gate):
+judge it against a with-hashes baseline or make the hash cheaper, and say which; the 10 ms slice
+gap if a user reports a failed save during an index (Amendment 3).
 
 ## 6dp. Context menus act on a target, and the editor has one (2026-12-09, v0.104.0, branch `feat/context-menu`)
 
