@@ -8,6 +8,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:math"
 import "core:math/rand"
 import "core:mem"
@@ -18270,6 +18271,150 @@ if __name__ == "__main__":
 	//
 	// ~17 KB of Window buffers, so own it from a proc of your own rather than
 	// from test_mode_dispatch's already-large frame (§6, stack overflow).
+	// `newtpad mdimagetest` -- local images in the preview (HANDOFF 6dv, batch 4
+	// item 1): the decode refuses the UI thread, a corrupt file and an image over
+	// the decoded-size cap become notices, the layout waits for the decode through
+	// md_layout_ensure's generation key, the size rules, eviction at the byte cap,
+	// and a closed tab taking its images with it.
+	md_image_test_run :: proc() -> int {
+		bad := 0
+		ck :: proc(bad: ^int, ok: bool, msg: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", msg)
+		}
+		PNG := #load("../../tools/obsidian-ref/fixtures/img-small.png", []u8)
+		JPG := #load("../../tools/obsidian-ref/fixtures/img-photo.jpg", []u8)
+		W, H :: 900, 600
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdimagetest") {return 1}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+
+		dir := fmt.tprintf("%s\\newtpad-mdimagetest-%d", os.get_env("TEMP", context.temp_allocator), time.tick_now()._nsec % 1000000007)
+		os.make_directory(dir)
+		path :: proc(dir, name: string) -> string {return fmt.tprintf("%s\\%s", dir, name)}
+		// A PNG whose header claims 5120 x 5120 RGBA -- 100 MiB decoded -- in 70 bytes
+		// of file (an empty IDAT): the cap must refuse it from the header, before any
+		// pixel is allocated or inflated.
+		huge := make([dynamic]u8, context.temp_allocator)
+		be32 :: proc(b: ^[dynamic]u8, v: u32) {append(b, u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v))}
+		chunk :: proc(b: ^[dynamic]u8, tag: string, data: []u8) {
+			be32(b, u32(len(data)))
+			at := len(b)
+			append(b, ..transmute([]u8)tag)
+			append(b, ..data)
+			be32(b, hash.crc32(b[at:]))
+		}
+		append(&huge, 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A)
+		ihdr := [13]u8{0, 0, 0x14, 0, 0, 0, 0x14, 0, 8, 6, 0, 0, 0} // 5120 x 5120, 8-bit RGBA
+		chunk(&huge, "IHDR", ihdr[:])
+		idat := [11]u8{0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01}
+		chunk(&huge, "IDAT", idat[:])
+		chunk(&huge, "IEND", nil)
+		corrupt := make([]u8, len(PNG), context.temp_allocator)
+		copy(corrupt, PNG[:16]) // a PNG signature and the start of IHDR, then zeros
+		_ = os.write_entire_file(path(dir, "ok.png"), PNG)
+		_ = os.write_entire_file(path(dir, "photo.jpg"), JPG)
+		_ = os.write_entire_file(path(dir, "bad.png"), corrupt)
+		_ = os.write_entire_file(path(dir, "huge.png"), huge[:])
+		defer {
+			for n in ([]string{"ok.png", "photo.jpg", "bad.png", "huge.png"}) {os.remove(path(dir, n))}
+			os.remove(dir)
+		}
+
+		// Merge until every decode has landed (or 5 s).
+		settle :: proc(gfx: ^plat.Gfx) -> bool {
+			start := time.tick_now()
+			for md_images_pending() {
+				md_images_merge(gfx)
+				if time.duration_seconds(time.tick_since(start)) > 5 {return false}
+				time.sleep(2 * time.Millisecond)
+			}
+			md_images_merge(gfx)
+			return true
+		}
+
+		fmt.println("-- the decode never runs on the UI thread --")
+		{
+			plat.image_set_main_thread()
+			img, e := plat.image_decode(PNG, MD_IMG_DECODE_CAP)
+			ck(&bad, e == .Main_Thread && img.pixels == nil, fmt.tprintf("a decode asked on the UI thread is refused (%v)", e))
+		}
+
+		fmt.println("-- the worker: a good PNG, a corrupt one, one over the cap, a missing one --")
+		m := md_metrics(&h.text, 16)
+		mk :: proc(dir, src: string) -> Document {
+			d := doc_from_content(transmute([]u8)strings.clone(src), fmt.tprintf("%s\\note.md", dir), .UTF8)
+			d.md_mode = .Preview
+			return d
+		}
+		{
+			d := mk(dir, "![s](ok.png)\n")
+			defer doc_close(&d)
+			first := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, first.img_wait && first.img_key == "", fmt.tprintf("before the decode lands the block waits (wait %v key %q)", first.img_wait, first.img_key))
+			ck(&bad, settle(&h.gfx), "the decode lands within 5 s")
+			e := md_img_peek(path(dir, "ok.png"))
+			ck(&bad, e != nil && e.state == .Ready && e.tex.srv != nil, fmt.tprintf("the PNG is a texture (%v)", e.state if e != nil else Md_Img_State.Missing))
+			// THE GENERATION KEY: the same block, asked again, must relayout now.
+			again := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, again.img_key != "" && again.img_w == 120 && again.img_h == 80, fmt.tprintf("the cached block relayouts at the natural size once it lands (%v x %v)", again.img_w, again.img_h))
+			ck(&bad, again.h == again.img_h + 6, fmt.tprintf("...and is the image's height plus Obsidian's 6 px baseline gap (h %v)", again.h))
+		}
+		{
+			d := mk(dir, "![[ok.png|60]]\n")
+			defer doc_close(&d)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			settle(&h.gfx) // the last tab took ok.png with it when it closed
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, l.img_w == 60 && l.img_h == 40, fmt.tprintf("|60 keeps the aspect (%v x %v)", l.img_w, l.img_h))
+			l2 := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 50)
+			ck(&bad, l2.img_w == 50, fmt.tprintf("never wider than the column (%v at 50)", l2.img_w))
+		}
+		for c in ([]struct {
+				src, want: string,
+				st:        Md_Img_State,
+			}{{"![b](bad.png)\n", "could not be loaded", .Failed}, {"![h](huge.png)\n", "too large", .Too_Large}, {"![n](nope.png)\n", "could not be found", .Missing}}) {
+			d := mk(dir, c.src)
+			defer doc_close(&d)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			settle(&h.gfx)
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			txt := l.store if l.embed_msg else ""
+			ck(&bad, l.embed_msg && strings.contains(txt, c.want) && l.img_key == "", fmt.tprintf("%s: a notice, %q (%q)", strings.trim_space(c.src), c.want, txt))
+		}
+		{
+			d := mk(dir, "![r](https://example.com/x.png)\n")
+			defer doc_close(&d)
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, l.embed_msg && !md_images_pending() && md_img_peek("https://example.com/x.png") == nil, "a remote image is a notice and nothing is queued (never fetched)")
+		}
+
+		fmt.println("-- the byte cap evicts the least recently drawn; a closed tab takes its images --")
+		{
+			saved_cap := g_md_img_cache_cap
+			defer g_md_img_cache_cap = saved_cap
+			d := mk(dir, "![s](ok.png)\n\n![p](photo.jpg)\n")
+			defer doc_close(&d)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			settle(&h.gfx)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, len("![s](ok.png)\n\n"), 700)
+			settle(&h.gfx)
+			both := md_images_bytes()
+			ck(&bad, md_img_peek(path(dir, "ok.png")) != nil && md_img_peek(path(dir, "photo.jpg")) != nil, fmt.tprintf("under the default cap both stay (%d bytes)", both))
+			// Room for the photo alone: the next merge must make room.
+			g_md_img_cache_cap = md_img_peek(path(dir, "photo.jpg")).bytes
+			md_images_merge(&h.gfx)
+			ck(&bad, md_images_bytes() <= g_md_img_cache_cap, fmt.tprintf("the cache is within its cap (%d <= %d)", md_images_bytes(), g_md_img_cache_cap))
+			ck(&bad, md_img_peek(path(dir, "ok.png")) == nil && md_img_peek(path(dir, "photo.jpg")) != nil, "the older image went, the newer stayed")
+			md_layout_reset(&d)
+			ck(&bad, md_img_peek(path(dir, "photo.jpg")) == nil, "closing the tab forgets its images")
+		}
+		return bad
+	}
+
 	@(private = "file")
 	Headless_Gpu :: struct {
 		gfx:    plat.Gfx,
@@ -53674,6 +53819,10 @@ if __name__ == "__main__":
 		// `newtpad mdconttest` -- the container path (Obsidian parity batch 2).
 		if os.args[1] == "mdconttest" {
 			return mode_done("mdconttest", mc_test_run())
+		}
+		// `newtpad mdimagetest` -- local images in the preview (batch 4 item 1).
+		if os.args[1] == "mdimagetest" {
+			return mode_done("mdimagetest", md_image_test_run())
 		}
 		if os.args[1] == "mdcontdump" {
 			if mc_dump_run() != 0 {os.exit(1)}

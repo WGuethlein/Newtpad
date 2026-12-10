@@ -3837,6 +3837,15 @@ Md_Layout :: struct {
 	// P10: a block shown as labelled SOURCE ("math" for a `$$` paragraph, "mermaid"
 	// for its fence's opener), so a renderer can take the kind over later. Static.
 	label:       string,
+	// A standalone embed (markdown_images.odin): what it is, whether the block shows
+	// a centred notice instead, and for a decoded image its OWNED cache key and the
+	// size it is drawn at. `img_wait` keys the block on g_md_img_gen until it lands.
+	embed:       Md_Embed,
+	embed_msg:   bool,
+	img_key:     string,
+	img_w, img_h: f32,
+	img_wait:    bool,
+	img_gen:     u64,
 }
 
 // Does this block's layout depend on bytes outside its own `src`? Those take
@@ -3901,6 +3910,7 @@ md_layout_free :: proc(e: ^Md_Layout) {
 	delete(e.spans)
 	delete(e.boxes)
 	delete(e.tcols)
+	delete(e.img_key)
 	plat.shaped_free(&e.sh)
 	e^ = {}
 }
@@ -3911,6 +3921,7 @@ md_layout_reset :: proc(doc: ^Document) {
 	if doc == nil {return}
 	for &e in doc.md_layout {md_layout_free(&e)}
 	delete(doc.md_layout)
+	md_images_forget(doc) // the tab is closing: its images go with it
 	doc.md_layout = nil
 }
 
@@ -4694,6 +4705,12 @@ md_layout_build :: proc(
 		off := strings.builder_len(sb)
 		strings.write_string(&sb, fsrc)
 		append(&draft, Md_Draft_Span{off = off, len = len(fsrc), color = base_col, px = px, set = md_code_set(t)})
+	} else if emb, is_emb := md_embed_of(e.cls.content); is_emb && e.cls.kind == .Para {
+		// A standalone embed (P2 notes, item 1 images): md_embed_layout drafts what
+		// the block shows -- nothing for an image (the texture is drawn), a centred
+		// muted notice for a missing/remote/undecodable one, the note's name for a
+		// note -- and sets the geometry fields md_block_draw and the height read.
+		md_embed_layout(&e, doc, m, emb, &sb, &draft, measure)
 	} else if inner, is_math := md_math_block(e.cls.content); is_math && e.cls.kind == .Para {
 		// A `$$ ... $$` display-math block (P10): its SOURCE, in the code face on the
 		// code background, under a small muted "math" label -- the block kind kept
@@ -4801,8 +4818,15 @@ md_layout_build :: proc(
 		e.sh = plat.shape_columns(gfx, t, cols, line, css_leading = true)
 		rpad := (lead - line) * 0.5
 		md_shaped_pad(&e.sh, rpad, rpad)
+	} else if e.embed_msg {
+		// A notice is CENTRED in the column (Obsidian's .file-embed.mod-empty*), at
+		// 1.5 of its own size, inside 8 px of padding above and below: 37 px at 14.
+		cols := [1]plat.Shape_Column{{spans = e.shape, x = 0, w = max(1, measure - e.indent), align = .Center}}
+		e.sh = plat.shape_columns(gfx, t, cols[:], md_embed_px(m) * 1.5, css_leading = true)
+		md_shaped_pad(&e.sh, md_embed_pad(m), md_embed_pad(m))
 	} else {
 		e.sh = plat.shape_spans(gfx, t, e.shape, max(1, measure - e.indent), lead, css_leading = true)
+		if e.embed.kind == .Note {md_shaped_pad(&e.sh, md_embed_pad(m), md_embed_pad(m))} // the note box's padding
 		// A list item's TOP padding, applied to the SHAPED result so every consumer --
 		// draw, hit-test, span boxes, the marker, the dump -- reads one geometry. The
 		// BOTTOM padding is not the block's: Obsidian pads an <li> once, below
@@ -4816,6 +4840,12 @@ md_layout_build :: proc(
 	// descent (Georgia's is 1.136 em), so the leading asked for above is a floor
 	// and not an answer. An empty block still owes one line.
 	e.h = e.sh.height
+	// An image is its own height plus the 6 px the inline <img> leaves under it on
+	// the paragraph's baseline (Obsidian: a 120x80 image's <p> is 86 high). A
+	// decode still in flight holds a notice-sized box until it lands.
+	if e.embed.kind == .Image && !e.embed_msg {
+		e.h = e.img_h + 6 if e.img_h > 0 else md_embed_px(m) * 1.5 + 2 * md_embed_pad(m)
+	}
 	// FOOTGUN, not a bug today: shape_run's last argument is its PERSISTENT
 	// allocator (shape.odin:184), and this call passes context.temp_allocator for
 	// it -- so the returned Shaped's glyphs and line_boxes land on whatever temp
@@ -4977,6 +5007,9 @@ md_layout_ensure :: proc(
 		if e.measure != measure || e.px != m.s || e.ui_scale != m.ui_scale || e.theme != m.theme || e.faces != m.faces {continue}
 		if e.in_fence != in_fence || e.fence_lex != fence_lex || e.fence_state != fence_state {continue}
 		if e.in_ctx != in_ctx {continue} // the same line reads differently in other containers
+		// An image block waits on its decode, and a decoded one on its texture staying cached.
+		if e.img_wait && e.img_gen != g_md_img_gen {continue}
+		if e.img_key != "" && md_img_peek(e.img_key) == nil {continue}
 		if md_layout_extern_dep(&e) {
 			if e.revision != doc.revision {continue}
 		} else {
@@ -7271,6 +7304,17 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			r := m.fence_radius
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, r, r}}})
 		}
+		// A note embed (P2): the accent bar down its left edge, its admitted height.
+		if lay.embed.kind == .Note && !lay.embed_msg {
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {sx(MD_EMBED_BORDER), md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = g_theme[.Accent]}})
+		}
+		// A decoded image (item 1), cropped to what the pane admitted.
+		if lay.img_key != "" && lay.img_h > 0 {
+			if img := md_img_peek(lay.img_key); img != nil {
+				v1 := clamp(ad.h / lay.img_h, 0, 1)
+				md_img_draw(gfx, img, md_cont_px(cx + lay.cbox), md_cont_px(ytop), lay.img_w, lay.img_h, v1)
+			}
+		}
 	case .Fence_Body:
 		// ad.h, not lay.h: a wrapped code line whose second half the pane refused
 		// must not have its background band painted below the glyphs that were.
@@ -7566,6 +7610,7 @@ Md_Dump_Block :: struct {
 	ctail:      f32, // h includes this much closing-callout margin + padding
 	folded:     bool, // a collapsed callout's title (its body is not in the walk)
 	lpad:       f32, // a list item's padding on each edge (m.list_pad), inside h
+	label:      string, // lay.label: a math or mermaid block (P10)
 }
 
 Md_Dump :: struct {
@@ -7627,6 +7672,7 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 	b.bullet = strings.clone(lay.cls.bullet, a)
 	b.path, b.ctitle, b.ctail, b.fnote = lay.cls.path, lay.cls.ctitle, blk.ctail, lay.cls.fnote
 	b.folded = blk.folded
+	b.label = lay.label // "math" / "mermaid": dumped as Obsidian's div, not a p or pre
 	if lay.cls.kind == .List {b.lpad = lay.px * 0.075} // = md_metrics' list_pad at this S
 	b.x = md_block_origin(lay, cx)
 	b.y = y
@@ -7964,6 +8010,8 @@ md_preview_dump :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, wi
 	// dump whose page is not the reference's --background-primary, 6dt).
 	strings.write_string(sb, ",\"page\":")
 	md_dump_str(sb, md_dump_rgb(doc_canvas_clear()))
+	// Image decodes still in flight: a caller re-asks rather than compare placeholders.
+	fmt.sbprintf(sb, ",\"images_pending\":%v", md_images_pending())
 	strings.write_byte(sb, '}')
 	strings.write_string(sb, ",\"nodes\":")
 	md_dump_tree(&d, sb)
