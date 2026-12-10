@@ -9468,7 +9468,8 @@ New modes, all one-argument and in §7: `mruclosetest`, `stalefocustest`, `mdsel
     plus whether those links resolve. Written for the still-open "links do not open in table view"
     report; green, which is what eliminated the geometry hypothesis (see `reported-bugs.md`).
   - Rendering / platform: `sehtest`, `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
-    `celltest`, `blurtest`, `drawcount <file>`
+    `celltest`, `blurtest`, `drawcount <file>`, `drivetest` (the live driver's input filter,
+    virtual modifiers and no-activate window; the pipe and screenshots are `tools/drive/selftest.py`)
   - Logging / crash: `logtest`, `crashtest <null|panic|assert|oob>` (triggers a real fault; set
     `NEWTPAD_SESSION_DIR` first — writes .dmp/.txt to its crashes dir, then exits with the fault)
   - UI surfaces: `menutest`, `menuseam`, `palettetest`, `settingstest`, `fonttest`, `historytest`,

@@ -472,6 +472,14 @@ def shot(ns, out, region=None, zoom=1, scale=1.0):
     return rep
 
 
+def _with_shot(rep, out):
+    if out and rep.get("ok") and "raw" in rep:
+        w, h, px = read_raw(rep["raw"])
+        write_png(out, bgra_to_rgb_rows(w, h, px))
+        rep["png"] = os.path.abspath(out)
+    return rep
+
+
 # --- CLI ---------------------------------------------------------------------------
 
 def _quad(s):
@@ -507,11 +515,13 @@ def main(argv=None):
     p.add_argument("chord")
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--burst", action="store_true", help="all repeats in one frame")
+    p.add_argument("--shot", default=None, help="PNG of the frame that drew the last step")
 
     p = sub.add_parser("type", help="type text (US layout; others go as WM_CHAR)")
     p.add_argument("text", nargs="?")
     p.add_argument("--file", default=None)
     p.add_argument("--burst", action="store_true")
+    p.add_argument("--shot", default=None, help="PNG of the frame that drew the last step")
 
     p = sub.add_parser("mods", help="hold or release modifiers across commands")
     p.add_argument("--down", default="")
@@ -541,12 +551,13 @@ def main(argv=None):
         elif a.cmd == "send":
             r = request(a.ns, json.loads(a.json))
         elif a.cmd == "key":
-            r = send(a.ns, "key", chord=a.chord, repeat=a.repeat, burst=a.burst)
+            r = _with_shot(send(a.ns, "key", chord=a.chord, repeat=a.repeat, burst=a.burst, shot=bool(a.shot)), a.shot)
         elif a.cmd == "type":
             if a.file:
-                r = send(a.ns, "type", file=os.path.abspath(a.file), burst=a.burst)
+                r = send(a.ns, "type", file=os.path.abspath(a.file), burst=a.burst, shot=bool(a.shot))
             else:
-                r = send(a.ns, "type", text=a.text or "", burst=a.burst)
+                r = send(a.ns, "type", text=a.text or "", burst=a.burst, shot=bool(a.shot))
+            r = _with_shot(r, a.shot)
         elif a.cmd == "mods":
             sp = lambda s: [x for x in s.split(",") if x]
             r = send(a.ns, "mods", down=sp(a.down), up=sp(a.up))
