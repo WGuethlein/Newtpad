@@ -1822,9 +1822,24 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		// captured after, so a commit that moved bytes or reordered rows is already
 		// in it. A refused cell (continuation row, capped row, open quote) still gets
 		// the menu: Copy Cell and Copy Row act on what it shows.
-		table_edit_settle(doc)
+		//
+		// WHICH cell is read BEFORE the settle: a commit clears table_widths (the
+		// columns re-fit next frame), so after it there is no column layout to
+		// hit-test -- the frame the user pressed on is the geometry. Then the slot
+		// must still hold the same row: a commit that shifted bytes moves its start
+		// by the splice's delta, and one that re-sorted the row elsewhere leaves a
+		// DIFFERENT record in the slot -- no menu, rather than a menu on a row the
+		// user did not press.
 		r, col, under := table_cell_under(doc, mx, my, px, char_w, trows, W)
 		if !under {break}
+		p0, _ := table_row_start(doc, r)
+		at, len0 := doc.table_edit_s, doc.pt.length
+		was_editing := doc.table_editing
+		table_edit_settle(doc)
+		if was_editing {
+			want := p0 if p0 <= at else p0 + (doc.pt.length - len0)
+			if p, ok := table_row_start(doc, r); !ok || p != want {break}
+		}
 		tg, ok := menu_cell_target(doc, r, col)
 		if !ok {break}
 		menu_open_target(app, table_cell_ctx_items, mx, my, tg)
@@ -1923,14 +1938,16 @@ context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
 	if doc.table {
 		if !doc.table_editing {return}
 		r, col, line := doc.table_edit_row, doc.table_edit_col, doc.table_edit_line
+		// The column's x BEFORE the settle: a commit clears table_widths.
+		x := table_gutter_w()
+		for c in table_cols_layout(doc, rc.char_w, W) {if c.c == col {x = max(x, c.x)}}
 		table_edit_settle(doc)
 		// A commit that re-sorted moved the line out of that visible row: there is
-		// no honest cell to point at, so no menu rather than the row now there.
+		// no honest cell to point at, so no menu rather than the row now there. (The
+		// row's own start never moves: the splice is inside it.)
 		if p, ok := table_row_start(doc, r); !ok || p != line {return}
 		tg, ok := menu_cell_target(doc, r, col)
 		if !ok {return}
-		x := table_gutter_w()
-		for c in table_cols_layout(doc, rc.char_w, W) {if c.c == col {x = c.x}}
 		menu_open_target(app, table_cell_ctx_items, x, table_row_rect_y(rc.px, r) + table_row_h(rc.px), tg, true)
 		return
 	}
