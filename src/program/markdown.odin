@@ -146,15 +146,51 @@ md_selftest :: proc() -> (bad: int) {
 		// One-sided intraword: `_leading` is left-flanking-only (can open,
 		// can't close) and `trailing_` is right-flanking-only (can close,
 		// can't open). Neither has a partner in its own string, which is
-		// exactly the case the single-pass toggle (no delimiter stack) does
-		// not resolve correctly -- `_leading` still opens italics with
-		// nothing to close it, so the run past the word is left italicised.
-		// That is the documented limitation, not a second bug: a real
-		// CommonMark parser would leave an unmatched delimiter literal.
+		// exactly the case the single-pass toggle used to get wrong: `_leading`
+		// opened italics with nothing to close it. MD-10 (2026-12-09) gave every
+		// opener a closer lookahead, so an unmatched delimiter is literal, as
+		// CommonMark and Obsidian leave it.
 		{
 			runs := md_inline("_leading")
-			chk(&bad, len(runs) == 1 && runs[0].text == "leading" && runs[0].ital,
-				"_leading (unmatched opener) opens italics per the flanking rule -- known single-pass limitation")
+			chk(&bad, len(runs) == 1 && runs[0].text == "_leading" && !runs[0].ital,
+				"_leading (unmatched opener) stays literal (MD-10)")
+		}
+		// MD-10's other delimiters. Each was a toggle that styled the rest of the line.
+		flat :: proc(runs: []Md_Run) -> (s: string, code, ital, strike, bold: int) {
+			for r in runs {
+				s = strings.concatenate({s, r.text}, context.temp_allocator)
+				if r.code {code += 1}
+				if r.ital {ital += 1}
+				if r.strike {strike += 1}
+				if r.bold {bold += 1}
+			}
+			return
+		}
+		{
+			s, code, _, _, _ := flat(md_inline("Unclosed `backtick here"))
+			chk(&bad, s == "Unclosed `backtick here" && code == 0, "an unclosed ` is a literal backtick (MD-10)")
+		}
+		{
+			// Obsidian italicises " 3 = 6 and 4 " here (no flanking for `*`), and
+			// the preview matches Obsidian, not CommonMark. One `*` alone stays.
+			s, _, ital, _, _ := flat(md_inline("2 * 3 = 6 and 4 * 5 = 20"))
+			chk(&bad, s == "2  3 = 6 and 4  5 = 20" && ital == 1, "2 * 3 ... 4 * 5 italicises the middle, as Obsidian does")
+			s2, _, ital2, _, _ := flat(md_inline("a lone * star"))
+			chk(&bad, s2 == "a lone * star" && ital2 == 0, "an unclosed * is literal (MD-10)")
+		}
+		{
+			runs := md_inline("x ``a`b`` y")
+			hit := false
+			for r in runs {if r.code && r.text == "a`b" {hit = true}}
+			chk(&bad, hit, "``a`b`` is ONE code span holding a`b (MD-10)")
+		}
+		{
+			s, _, _, strike, _ := flat(md_inline("a ~~ never closed"))
+			chk(&bad, s == "a ~~ never closed" && strike == 0, "an unclosed ~~ is literal (MD-10)")
+		}
+		{
+			_, _, ital, _, bold := flat(md_inline("**b** and *i* and a*b*c"))
+			chk(&bad, bold == 1 && ital == 2, "**b**, *i* and intraword a*b*c still style (MD-10 kept them)")
 		}
 		{
 			// `trailing_` alone: right-flanking only, and we are not already
@@ -2068,27 +2104,25 @@ md_delim_flanks :: proc(s: string, start, end: int) -> (can_open, can_close: boo
 @(private = "file")
 md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 	out := make([dynamic]Md_Run, 0, 8, allocator)
-	bold, ital, code, strike := false, false, false, false
+	bold, ital, strike := false, false, false
 	sb := strings.builder_make(allocator)
 	flush := proc(out: ^[dynamic]Md_Run, sb: ^strings.Builder, bold, ital, code, strike: bool) {
 		if strings.builder_len(sb^) == 0 {return}
 		append(out, Md_Run{text = strings.clone(strings.to_string(sb^), context.temp_allocator), bold = bold, ital = ital, code = code, strike = strike})
 		strings.builder_reset(sb)
 	}
+	// MD-10 (audit 2026-12-09): every delimiter OPENS only when a closer exists
+	// later on the line, so an unclosed ` or ~~ or * is a literal character rather
+	// than a style for the rest of the line. Still not the full delimiter stack --
+	// a lookahead per opener, line-local and cheap.
+	//
+	// `*` deliberately has NO flanking test, and that is Obsidian, not CommonMark:
+	// the audit asked for one (`2 * 3 = 6 and 4 * 5` italicises), but Obsidian's
+	// reading view italicises exactly that span (tools/obsidian-ref inline-mix), and
+	// parity is the bar. `_` keeps its intraword rule, which Obsidian also keeps.
 	i, n := 0, len(s)
 	for i < n {
 		c := s[i]
-		if code { // inside inline code: only ` ends it
-			if c == '`' {
-				flush(&out, &sb, false, false, true, strike)
-				code = false
-				i += 1
-			} else {
-				strings.write_byte(&sb, c)
-				i += 1
-			}
-			continue
-		}
 		switch {
 		// A backslash escape takes the NEXT byte literally. Without this, a
 		// path like C:\*.txt or a literal asterisk toggled italics and the rest
@@ -2098,16 +2132,40 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			strings.write_byte(&sb, s[i + 1])
 			i += 2
 		case c == '`':
+			// A run of k backticks opens a code span only if a run of EXACTLY k
+			// closes it (CommonMark 6.1), so ``a`b`` is one span holding a`b.
+			k := 0
+			for i + k < n && s[i + k] == '`' {k += 1}
+			close := md_tick_close(s, i + k, k)
+			if close < 0 {
+				for _ in 0 ..< k {strings.write_byte(&sb, '`')}
+				i += k
+				continue
+			}
 			flush(&out, &sb, bold, ital, false, strike)
-			code = true
-			i += 1
+			body := s[i + k:close]
+			if len(body) >= 2 && body[0] == ' ' && body[len(body) - 1] == ' ' && strings.trim_space(body) != "" {
+				body = body[1:len(body) - 1]
+			}
+			if len(body) > 0 {
+				append(&out, Md_Run{text = strings.clone(body, context.temp_allocator), bold = bold, ital = ital, code = true, strike = strike})
+			}
+			i = close + k
 		case c == '~' && i + 1 < n && s[i + 1] == '~':
-			flush(&out, &sb, bold, ital, false, strike)
-			strike = !strike
+			if strike || strings.contains(s[i + 2:], "~~") {
+				flush(&out, &sb, bold, ital, false, strike)
+				strike = !strike
+			} else {
+				strings.write_string(&sb, "~~")
+			}
 			i += 2
 		case c == '*' && i + 1 < n && s[i + 1] == '*':
-			flush(&out, &sb, bold, ital, false, strike)
-			bold = !bold
+			if bold || strings.contains(s[i + 2:], "**") {
+				flush(&out, &sb, bold, ital, false, strike)
+				bold = !bold
+			} else {
+				strings.write_string(&sb, "**")
+			}
 			i += 2
 		case c == '_' && i + 1 < n && s[i + 1] == '_':
 			// `*` may toggle emphasis mid-word; `_` may not (CommonMark's
@@ -2115,7 +2173,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			// any `_` in a snake_case identifier eats a character and flips
 			// every later `_` on the line into an emphasis toggle.
 			can_open, can_close := md_delim_flanks(s, i, i + 2)
-			if (bold && can_close) || (!bold && can_open) {
+			if (bold && can_close) || (!bold && can_open && md_has_closer(s, i + 2, "__")) {
 				flush(&out, &sb, bold, ital, false, strike)
 				bold = !bold
 				i += 2
@@ -2125,12 +2183,16 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 				i += 2
 			}
 		case c == '*':
-			flush(&out, &sb, bold, ital, false, strike)
-			ital = !ital
+			if ital || strings.contains(s[i + 1:], "*") {
+				flush(&out, &sb, bold, ital, false, strike)
+				ital = !ital
+			} else {
+				strings.write_byte(&sb, c)
+			}
 			i += 1
 		case c == '_':
 			can_open, can_close := md_delim_flanks(s, i, i + 1)
-			if (ital && can_close) || (!ital && can_open) {
+			if (ital && can_close) || (!ital && can_open && md_has_closer(s, i + 1, "_")) {
 				flush(&out, &sb, bold, ital, false, strike)
 				ital = !ital
 				i += 1
@@ -2159,8 +2221,36 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			i += 1
 		}
 	}
-	flush(&out, &sb, bold, ital, code, strike)
+	flush(&out, &sb, bold, ital, false, strike)
 	return out[:]
+}
+
+// The start of the next run of EXACTLY k backticks at or after `from`, or -1.
+@(private = "file")
+md_tick_close :: proc(s: string, from, k: int) -> int {
+	j := from
+	for j < len(s) {
+		if s[j] != '`' {j += 1;continue}
+		r := 0
+		for j + r < len(s) && s[j + r] == '`' {r += 1}
+		if r == k {return j}
+		j += r
+	}
+	return -1
+}
+
+// Is there a later `delim` that could close (not preceded by whitespace)?
+@(private = "file")
+md_has_closer :: proc(s: string, from: int, delim: string) -> bool {
+	j := from
+	for j < len(s) {
+		k := strings.index(s[j:], delim)
+		if k < 0 {return false}
+		at := j + k
+		if at > 0 && !is_space(s[at - 1]) {return true}
+		j = at + len(delim)
+	}
+	return false
 }
 
 // The punctuation CommonMark lets a backslash escape. Restricted to that set on
