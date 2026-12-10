@@ -4309,7 +4309,10 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 	// Any write that is not a pure append at the end can move an offset a context
 	// menu captured -- see offset_epoch. Measured against the length BEFORE this
 	// write, so an append (at == length, nothing removed) leaves it alone.
+	fold_valid := doc.md_fold_epoch == doc.offset_epoch
 	if n > 0 || (len(text) > 0 && at < doc.pt.length) {doc.offset_epoch += 1}
+	// The preview's folded-callout flips are offsets too: shifted, not dropped.
+	md_fold_shift(doc, fold_valid, at, n, text)
 	if n > 0 || len(text) > 0 {
 		ckpt_adopt(doc)
 		ckpt_repair(doc, at, n, text) // before the mutation: it counts the removed bytes

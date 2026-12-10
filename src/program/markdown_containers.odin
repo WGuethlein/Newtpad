@@ -1028,10 +1028,54 @@ md_cont_tail :: proc(m: ^Md_Metrics, path: Md_Path, closes: int, no_margin: bool
 //
 // `> [!type]-` starts collapsed and `> [!type]+` expanded; a click on the title
 // flips it (md_fold_toggle). VIEW state, per document: the flips are keyed on the
-// title line's offset and dropped whenever an offset may have moved (offset_epoch)
-// -- an edit or a reload starts every callout over from what its source says.
+// title line's offset. An EDIT shifts them (md_fold_shift, from pt_edit_replace, as
+// the table view's sort is shifted); a whole-buffer swap (undo restore, reload)
+// drops them, through offset_epoch, and starts every callout over from its source.
+//
+// They used to be dropped on every offset_epoch bump, edits included (2026-12-10
+// review, finding 2): ticking a task inside an expanded `[!todo]-` re-collapsed it
+// at once -- the toggle's own write bumped the epoch -- and in Split every
+// keystroke re-collapsed every callout the reader had opened.
 
 MD_FOLD_FLIPS :: 16
+
+// Carry the flips through one edit: [at, at+n) replaced by `text`. Called by
+// pt_edit_replace with `valid` = whether the flips were current BEFORE the edit
+// bumped offset_epoch; re-stamps them current after it.
+//
+//   - before the edit: unmoved;
+//   - after the removed range: moved by the length change;
+//   - inside a removed range: the title line's start is gone -- the flip goes too
+//     (deleting a callout forgets it);
+//   - exactly at a pure insertion: the title line starts after the inserted text's
+//     last newline (Enter at the start of a title pushes it down), else unmoved.
+md_fold_shift :: proc(doc: ^Document, valid: bool, at, n: int, text: []u8) {
+	if doc == nil {return}
+	if !valid {
+		doc.md_fold_flips = {}
+		doc.md_fold_epoch = doc.offset_epoch
+		return
+	}
+	delta := len(text) - n
+	for &f in doc.md_fold_flips {
+		if f == 0 {continue}
+		o := f - 1
+		switch {
+		case o < at:
+		case n == 0 && o == at:
+			for i := len(text) - 1; i >= 0; i -= 1 {
+				if text[i] == '\n' {o += i + 1;break}
+			}
+		case o < at + n:
+			f = 0
+			continue
+		case:
+			o += delta
+		}
+		f = o + 1
+	}
+	doc.md_fold_epoch = doc.offset_epoch
+}
 
 // Is this path entry a callout that is collapsed right now?
 md_cont_folded :: proc(doc: ^Document, e: Md_Container) -> bool {

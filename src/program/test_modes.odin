@@ -10809,6 +10809,42 @@ when NEWTPAD_TESTS {
 			tb5, _ := title(&dm5)
 			ck(&bad, tb5.folded, "a flip is dropped once offsets may have moved: the source's state again")
 
+			// ...but an EDIT shifts the flips rather than dropping them (2026-12-10
+			// review, finding 2): through the real write path (doc_replace_range ->
+			// pt_edit_replace), the one the task toggle and typing both take.
+			{
+				ftext :: proc(d: ^Document) -> string {
+					b := make([]u8, d.pt.length, context.temp_allocator)
+					return string(b[:base.pt_read(&d.pt, 0, b)])
+				}
+				dt := cdoc("intro\n\n> [!todo]- Tasks\n> - [ ] one\n\nafter\n")
+				defer doc_close(&dt)
+				tat := strings.index(ftext(&dt), "> [!todo]")
+				md_fold_toggle(&dt, tat)
+				dx := fdump(&h, &dt)
+				ck(&bad, has(&dx, "one"), "fold/edit: the [!todo]- callout is expanded by a click")
+				box := strings.index(ftext(&dt), "[ ] one") + 1
+				doc_replace_range(&dt, box, 1, transmute([]u8)string("x")) // the toggle's own write
+				dy := fdump(&h, &dt)
+				ck(&bad, has(&dy, "one"), "fold/edit: ticking a task inside it leaves it expanded")
+				doc_replace_range(&dt, 0, 0, transmute([]u8)string("more ")) // typing ABOVE it: every offset below moves
+				dz := fdump(&h, &dt)
+				ck(&bad, has(&dz, "one"), "fold/edit: typing above it moves the flip with the title, still expanded")
+				doc_replace_range(&dt, len("more intro\n\n"), 0, transmute([]u8)string("\n")) // Enter at the title's start
+				dw := fdump(&h, &dt)
+				ck(&bad, has(&dw, "one"), "fold/edit: Enter at the start of its title pushes the flip down with it")
+				t2 := ftext(&dt)
+				ts := strings.index(t2, "> [!todo]")
+				te := strings.index(t2, "after")
+				doc_replace_range(&dt, ts, te - ts, nil) // delete the callout
+				live := 0
+				for f in dt.md_fold_flips {if f != 0 {live += 1}}
+				ck(&bad, live == 0, fmt.tprintf("fold/edit: deleting the callout forgets its flip (%d left)", live))
+				doc_replace_range(&dt, ts, 0, transmute([]u8)string("> [!todo]- Tasks\n> - [ ] one\n\n"))
+				dv := fdump(&h, &dt)
+				ck(&bad, !has(&dv, "one"), "fold/edit: ...so a callout typed back in starts from its source, collapsed")
+			}
+
 			d2 := cdoc("> [!tip]+ Open\n> inner\n\n> [!note] Plain\n> text\n\nafter\n")
 			defer doc_close(&d2)
 			dm6 := fdump(&h, &d2)
