@@ -564,6 +564,29 @@ def gestures(exe, check, fx):
         st = S.state("overlay")
         check(st["overlay"]["menu"]["ctx"], "a right click on a tab opens its context menu")
         S.key("esc")
+        # The keyboard's context menu: Apps and Shift+F10 each open the editor's menu
+        # once, at the caret, with no menu-bar loop; and `layout` reports every
+        # clickable row inside menu.dropdown. The last row of an unscrolled menu that
+        # exactly fills its box was once left out (the box started 1 px above the rows).
+        for chord in ("apps", "shift+f10"):
+            rep = S.key(chord)
+            disp = [d.get("cmd") for d in rep.get("dispatched", [])]
+            ov = S.state("overlay")["overlay"]["menu"]
+            check(rep.get("ok") and disp.count("Context_Menu") == 1 and ov["ctx"] and not ov["mode"],
+                  "%s opens the context menu exactly once, no menu-bar mode (%r, %r)" % (chord, disp, rep.get("error")))
+            L = S.lmap()
+            box = L.get("menu.dropdown")
+            rows = sorted(int(n[len("menu.item["):-1]) for n in L if n.startswith("menu.item["))
+            check(box is not None and rows == [0, 1, 2, 3, 5, 6],
+                  "%s: layout reports every clickable row of the editor menu (%r)" % (chord, rows))
+            if box is not None:
+                inside = all(box["y"] <= L[n]["y"] and L[n]["y"] + L[n]["h"] <= box["y"] + box["h"] + 0.01
+                             for n in L if n.startswith("menu.item["))
+                check(inside, "%s: every row lies inside menu.dropdown" % chord)
+                c = L.get("caret")
+                check(c is not None and abs(box["x"] - c["x"]) < 1 and abs(box["y"] - (c["y"] + c["h"])) < 2,
+                      "%s: the menu opens at the caret (box %r,%r; caret %r)" % (chord, box["x"], box["y"], c and (c["x"], c["y"], c["h"])))
+            S.key("esc")
         # Non-client refusals.
         rep = S.send("mouse", op="click", x=600, y=1)
         check(not rep.get("ok") and rep["error"]["code"] == "refused_nonclient", "a press on the resize border is refused (%r)" % rep.get("error"))

@@ -453,6 +453,10 @@ main :: proc() {
 		// on_dpi, and the whole frame -- hit-testing included -- must use the new
 		// values, not ones captured before the loop.
 		px, char_w, line_h := rc.px, rc.char_w, rc.line_h
+		// An open menu was laid out at the old scale and anchored in the old
+		// pixel space: close it rather than rescale an anchor that no longer
+		// names the point that was clicked (context-menu spec §5).
+		if window.dpi_changed {menu_close(&app)}
 		window.dpi_changed = false
 
 		if window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed {
@@ -512,6 +516,12 @@ main :: proc() {
 			// ahead of every other consumer because the dropdown is on top of all of
 			// them and, unlike a bar menu, it has a field to type into.
 			if menu_filter_query_rune(&app, window.chars[i]) {
+				continue
+			}
+			// ...and any other CONTEXT menu swallows typing. It is on top of the
+			// document, and a character typed at a menu must not edit the text (or
+			// the find query) behind it -- which is what this loop did before.
+			if app.menu.ctx {
 				continue
 			}
 			if doc.kind != .Text {
@@ -653,6 +663,9 @@ main :: proc() {
 		menu_hover_update(&app, &text, window)
 		menu_hover_item(&app, &text, window)
 		history_hover_update(&app, window, f32(window.width))
+		// The dropdown's scroll resolution, here in the input phase -- after the
+		// keys moved the highlight, before anything hit-tests or draws the rows.
+		menu_settle(&text, &app, f32(window.width), f32(window.height))
 
 		// The dropdown's OWN scrollbar, ahead of its rows: a press in the bar's lane
 		// has to start a drag rather than be swallowed as dead space inside the
@@ -661,10 +674,15 @@ main :: proc() {
 		// why it is a latch and not a per-frame hit-test.
 		// The menu claims clicks first: its bar sits above the scrollbar gutter's
 		// top edge, and an open dropdown overlaps the content.
+		// A RIGHT press over an open menu or the palette is theirs first: inside a
+		// menu it is ignored, outside it closes the menu and goes on to open a new
+		// one at the new point (frame_context_press); over the palette it dismisses
+		// it and opens nothing.
+		menu_right_press_overlays(&app, &text, window, f32(window.width), f32(window.height))
 		if !menu_scroll_mouse(&app, &text, window, f32(window.width), f32(window.height)) {
-			if mcmd, consumed := menu_hit_test(&app, &text, window, f32(window.width), f32(window.height)); consumed {
-				if mcmd != .None {
-					doc = frame_command(mcmd, {}, &app, window, &text, srows)
+			if mit, consumed := menu_hit_test(&app, &text, window, f32(window.width), f32(window.height)); consumed {
+				if mit.cmd != .None {
+					doc = frame_menu_command(mit, &app, window, &text, srows)
 				}
 			}
 		}
@@ -880,10 +898,10 @@ main :: proc() {
 					// one REWRITES the buffer, so command_mutates_doc names it
 					// correctly and the read-only guard needs no loosening for this.
 					// The menu's six rows ARE commands, and they reach their column
-					// through menu_open_ctx alone -- see menu.odin's ctx_col.
+					// through the menu's target alone -- see menu.odin's Menu_Target.
 					switch hit {
 					case .Chevron:
-						menu_open_ctx(&app, table_header_menu_items, f32(window.mouse_x), f32(window.mouse_y), c)
+						menu_open_target(&app, table_header_menu_items, f32(window.mouse_x), f32(window.mouse_y), menu_header_target(&app, c))
 					case .Body:
 						table_sort_cycle(doc, c)
 					case .None:
@@ -912,35 +930,7 @@ main :: proc() {
 					window.mouse_pressed = false
 				}
 			}
-			// Right-click anywhere in a header cell opens that column's menu. THE
-			// second route to it, and the one that is always available: the chevron
-			// above is suppressed on a column too narrow to hold it or scrolled under
-			// the sticky gutter, and this is why that suppression never makes the six
-			// sort commands unreachable.
-			//
-			// Through table_header_cell_at, NOT table_header_at, and the difference is
-			// the ±4px resize zone. That zone exists to protect a LEFT-button drag on
-			// a divider; the right button starts no drag, so refusing here would carve
-			// a dead strip out of "anywhere in the cell" to defend a gesture the button
-			// cannot make. has_chev is not consulted either, for the same reason -- a
-			// suppressed chevron is a mark that will not fit, not a column with no menu.
-			// Both still read table_header_layout, so "the cell" means the same
-			// rectangle to the right button, the left button and the draw.
-			//
-			// Not while a menu, the palette or the history panel is up: each is
-			// painted OVER the content, so hit-testing this point against the header
-			// would read a coordinate in the wrong space -- resolving a column from
-			// pixels the user was looking at a menu row, a palette row or a history
-			// row in. menu_hit_test, the palette block above (:509) and the history
-			// block above (:540) each already give the LEFT button this same
-			// treatment; app_content_overlay_active is that same three-flag check
-			// read from one place instead of copied here, so this gate and those
-			// three blocks cannot drift apart from each other.
-			if window.mouse_right_pressed && !app_content_overlay_active(&app) {
-				if c, on_head := table_header_cell_at(doc, char_w, f32(window.width), f32(window.mouse_x), f32(window.mouse_y), px); on_head {
-					menu_open_ctx(&app, table_header_menu_items, f32(window.mouse_x), f32(window.mouse_y), c)
-				}
-			}
+			// (The header's RIGHT-click menu is frame_context_press's, below.)
 			if table_resize_col >= 0 {
 				if window.mouse_down {
 					table_col_resize(doc, table_resize_col, f32(window.mouse_x) - table_resize_grab, char_w, f32(window.width))
@@ -949,31 +939,17 @@ main :: proc() {
 				}
 			}
 		}
-		// THE PREVIEW'S CONTEXT MENU, and it has to be HERE -- above the clear below,
-		// beside the table header's -- because that clear takes the right press
-		// whether or not anything read it. Wyatt, live use 2026-08-06: *"i can't
-		// drag, right-click, etc, copy, anything on the preview"*. The right-click
-		// third of that was never built rather than broken: the header branch above
-		// was the only reader of mouse_right_pressed in the whole frame, and the
-		// preview's press handling sits fifty lines BELOW the clear.
-		//
-		// Gated on the PANE, through md_pane_box, so a right click in the editor half
-		// of a Split still belongs to the editor. The overlay check is the same one
-		// the header branch uses and for the same reason: a menu, the palette or the
-		// history panel is painted over the content, so hit-testing this point
-		// against the preview would read a coordinate in the wrong space.
-		if window.mouse_right_pressed && doc.kind == .Text && doc.md_mode != .Off && !app_content_overlay_active(&app) {
-			if px0, px1, pytop, pybot, pok := md_pane_box(doc, f32(window.width), f32(window.height), app.settings.split_frac); pok {
-				mx, my := f32(window.mouse_x), f32(window.mouse_y)
-				if mx >= px0 && mx < px1 && my >= pytop && my < pybot {
-					menu_open_ctx(&app, preview_menu_items, mx, my, -1)
-				}
-			}
-		}
+		// EVERY RIGHT PRESS BELOW THE TAB STRIP, in one place: the editor, the
+		// gutter, the preview and the table header each get their context menu
+		// here, routed by ctx_press_route. It has to be HERE -- above the clear
+		// below -- because that clear takes the right press whether or not anything
+		// read it. It replaced two readers (the header's and the preview's) that
+		// each re-derived "is something painted over this point" for themselves.
+		frame_context_press(&app, &gfx, &text, window, doc, px, char_w, drawn, trows)
 
-		// The right press is read at exactly TWO points per frame -- the table
-		// header's branch and the preview's, both above -- and cleared here whether
-		// or not either read it. mouse_pressed can rely
+		// The right press is read at exactly ONE point per frame below the strip --
+		// frame_context_press, above -- and cleared here whether or not it opened
+		// anything. mouse_pressed can rely
 		// on its consumers to clear it because the caret path below claims every press
 		// that reaches it; a right press has no such terminal consumer, so one that
 		// landed on the canvas, or in a document that is not a grid at all, would still
@@ -1718,6 +1694,181 @@ frame_command :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, window: ^p
 	when NEWTPAD_TESTS {if g_driver.on {drive_note_command(&g_driver, app, cmd)}}
 	command_dispatch(cmd, ev, app, window, text, rows)
 	return app_active(app)
+}
+
+// A row picked off a menu with the mouse, for the same reason as frame_command
+// (Close Tab is a menu row): through menu_run_pick -- the one route from a row to
+// its command, shared with Enter -- which closes the menu and re-imposes a context
+// menu's captured target before an .Active command runs. Returns the active
+// document afterwards. stalefocustest holds every menu pick in this file to
+// `doc = frame_menu_command(`.
+@(require_results)
+frame_menu_command :: proc(it: Menu_Item, app: ^App, window: ^plat.Window, text: ^plat.Text, rows: int) -> ^Document {
+	// Recorded like frame_command's: the driver's `dispatched` is every command the
+	// frame ran, and a menu pick used to reach it through frame_command.
+	when NEWTPAD_TESTS {if g_driver.on && it.cmd != .None {drive_note_command(&g_driver, app, it.cmd)}}
+	menu_run_pick(app, it, {}, window, text, rows)
+	return app_active(app)
+}
+
+// Where a right press below the tab strip goes. PURE, so pressroutetest can hold
+// the whole truth table without a window; frame_context_press is its one caller.
+// The left button's decision is press_route's and is not shared: a right press
+// starts no drag and touches no latch, so the two answer different questions.
+Ctx_Press :: enum u8 {
+	None, // not ours (the tab strip and the menu bar read their own)
+	Swallow, // consumed, no menu: the status bar, the find fields, an overlay, a held left button
+	Editor,
+	Gutter,
+	Filter, // the filter list's menu (owed, C6): consumed until it exists
+	Preview,
+	Table_Cell, // the grid cell's menu (owed, C7): consumed until it exists
+	Table_Header,
+}
+
+ctx_press_route :: proc(
+	is_text, table: bool,
+	md_mode: Md_Mode,
+	filter_owns, overlay, left_down, gutter_on: bool,
+	mx, my, chrome_top, rows_top, content_bottom, gutter_clip_x, ed_right: f32,
+	on_header: bool,
+) -> Ctx_Press {
+	if my < chrome_top {return .None}
+	// A right press while the left button is held is ignored: a drag is a gesture
+	// in progress, and a menu dropped over it would strand the drag's latch.
+	if left_down {return .Swallow}
+	// Painted over the content (the history panel; a menu still up): hit-testing
+	// this point against the document would read a coordinate in the wrong space.
+	if overlay || !is_text {return .Swallow}
+	// The status bar: no menus on status cells (owner's decision).
+	if my >= content_bottom {return .Swallow}
+	if table {
+		if on_header {return .Table_Header}
+		if my < rows_top {return .Swallow}
+		return .Table_Cell
+	}
+	// The find bar and the filter banner sit between the chrome and the rows: no
+	// menus on find fields (owner's decision).
+	if my < rows_top {return .Swallow}
+	switch md_mode {
+	case .Preview:
+		return .Preview
+	case .Split:
+		if mx >= ed_right {return .Preview}
+	case .Off:
+	}
+	if filter_owns {return .Filter}
+	if gutter_on && mx < gutter_clip_x {return .Gutter}
+	return .Editor
+}
+
+// THE ONE READER of mouse_right_pressed below the tab strip (stalefocustest holds
+// main.odin to it). Routes the press, applies the surface's press rule to the
+// selection, captures the Menu_Target, opens the menu at the pointer.
+//
+// It never touches mouse_down or a Drag_Latches latch: a right press starts no
+// drag, and clearing persistent button state here is how the grid's scrollbar
+// once froze mid-drag.
+frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, char_w: f32, drawn, trows: int) {
+	if !window.mouse_right_pressed {return}
+	window.mouse_right_pressed = false
+	if doc == nil {return}
+	mx, my := f32(window.mouse_x), f32(window.mouse_y)
+	W, H := f32(window.width), f32(window.height)
+	is_text := doc.kind == .Text
+	hcol, on_header := 0, false
+	if is_text && doc.table {hcol, on_header = table_header_cell_at(doc, char_w, W, mx, my, px)}
+	top, bot := doc_content_box(doc, H)
+	overlay := menu_is_active(app) || app.palette.active || (app.history.open && mx >= W - HISTORY_W - SCROLLBAR_W)
+	route := ctx_press_route(
+		is_text, doc.table, doc.md_mode,
+		filter_list_owns(doc), overlay, window.mouse_down, GUTTER.on && !GUTTER.filter,
+		mx, my, CHROME_TOP, top, bot, GUTTER.clip_x, doc_editor_right(doc, W, app.settings.split_frac),
+		on_header,
+	)
+	switch route {
+	case .None, .Swallow, .Filter, .Table_Cell:
+	// C6 (the filter list) and C7 (the grid cell) are owed: consumed, no menu.
+	case .Table_Header:
+		menu_open_target(app, table_header_menu_items, mx, my, menu_header_target(app, hcol))
+	case .Preview:
+		// Inside the preview's selection: keep it. Outside: collapse to the press.
+		pos, pok := md_preview_pos_at(gfx, text, doc, px, W, H, app.settings.split_frac, mx, my)
+		if !pok {break}
+		inside := false
+		if lo, hi, sok := md_sel_range(doc); sok {inside = !md_pos_less(pos, lo) && !md_pos_less(hi, pos)}
+		if !inside {
+			md_sel_clear(doc)
+			doc.md_sel_a, doc.md_sel_b, doc.md_sel_on = pos, pos, true
+		}
+		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = doc.md_sel_a, b = doc.md_sel_b, on = doc.md_sel_on}}
+		menu_open_target(app, preview_menu_items, mx, my, tg)
+	case .Editor:
+		off := doc_pos_at(doc, text, i32(mx), i32(my), px, char_w, drawn)
+		// Inside the selection -- a live column rectangle counts -- keeps it, so
+		// Copy copies what was selected. Outside moves the caret to the press, the
+		// way every editor's right-click does, so Paste lands where it was asked.
+		inside := false
+		if block_active(doc) {
+			ls := base.pt_line_start(&doc.pt, off)
+			cell := line_cell_col(doc, text, ls, off)
+			olo, ohi, clo, chi := block_bounds(doc)
+			inside = ls >= olo && ls <= ohi && cell >= clo && cell <= chi
+		} else {
+			lo, hi := doc_sel_range(doc)
+			inside = lo < hi && off >= lo && off <= hi
+		}
+		if !inside {
+			if block_active(doc) {block_clear(doc)}
+			md_sel_clear(doc)
+			doc.cursor, doc.anchor = off, off
+		}
+		menu_open_target(app, editor_ctx_items, mx, my, menu_editor_target(doc, off))
+	case .Gutter:
+		off := doc_pos_at(doc, text, i32(mx), i32(my), px, char_w, drawn)
+		ls := base.pt_line_start(&doc.pt, off)
+		// The line's number was clicked: select the line (owner's decision) -- unless
+		// a selection already covers it, which is kept so Copy takes all of it.
+		lo, hi := doc_sel_range(doc)
+		if block_active(doc) || !(lo < hi && lo <= ls && ls < hi) {
+			doc_select_line_at(doc, off)
+			md_sel_clear(doc)
+			// Caret at the clicked line's START, the selection running to the next
+			// line: the same range doc_select_line_at chose, ending where a reader
+			// would say the line is.
+			doc.anchor, doc.cursor = doc.cursor, doc.anchor
+		}
+		tg := Menu_Target{surface = .Gutter, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Gutter_Target{line_start = ls, anchor = doc.anchor, cursor = doc.cursor}}
+		menu_open_target(app, gutter_ctx_items, mx, my, tg)
+	}
+}
+
+// The keyboard's context menu (Apps): the active surface's menu, opened from the
+// keyboard -- its first row pre-armed -- at where the caret is DRAWN
+// (doc_caret_point, doc_draw's own producer), on the selection as it stands.
+// The grid and the filter list get none until their menus exist (C7, C6).
+context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
+	doc := app_active(app)
+	rc := active_render_ctx
+	if doc == nil || doc.kind != .Text || w == nil || rc == nil {return}
+	W, H := f32(w.width), f32(w.height)
+	if doc.md_mode == .Preview {
+		x0, _, ytop, _, ok := md_pane_box(doc, W, H, app.settings.split_frac)
+		if !ok {return}
+		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = doc.md_sel_a, b = doc.md_sel_b, on = doc.md_sel_on}}
+		menu_open_target(app, preview_menu_items, x0 + sx(8), ytop + sx(8), tg, true)
+		return
+	}
+	if doc.table || filter_list_owns(doc) {return}
+	x, y, ok := doc_caret_point(doc, t, rc.px, rc.char_w, doc_drawn_rows(doc, H, rc.line_h))
+	if !ok {
+		// The caret is scrolled off: the top-left of the text, not off screen.
+		top, _ := doc_content_box(doc, H)
+		x, y = GUTTER.clip_x, top + rc.px
+	}
+	// Below the caret's row: row_baseline_y is the baseline, `px` above it is the
+	// row's top, and the row is line_height tall.
+	menu_open_target(app, editor_ctx_items, x, y - rc.px + line_height(rc.px), menu_editor_target(doc, doc.cursor), true)
 }
 
 // A Ctrl+click on a link. Not a use-after-free risk -- link_follow never closes

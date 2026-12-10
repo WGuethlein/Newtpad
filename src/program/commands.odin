@@ -95,8 +95,8 @@ Command_Id :: enum u8 {
 	Remove_Duplicate_Lines,
 	Format_Document,
 	// The table header's context menu (menu.odin's table_header_menu_items).
-	// Dispatched against app.menu.ctx_col -- the column the menu was opened on,
-	// which menu_close deliberately preserves past the row's pick -- because there is
+	// Dispatched against the menu's target column (menu_cmd_col over app.menu.target,
+	// which menu_close deliberately preserves past the row's pick) because there is
 	// no persistent "current column" in the table view outside an open cell
 	// edit (table_edit_col). Excluded from the palette below for exactly that
 	// reason: the palette has no column to name.
@@ -227,6 +227,19 @@ Command_Id :: enum u8 {
 	// field gives the list the keys, Esc or Tab in the list gives them back.
 	Filter_Focus_List,
 	Filter_Focus_Field,
+	// The keyboard's way to a context menu (Apps): opens the active surface's
+	// menu at the caret. Plumbing, like the Menu_* commands -- not in the palette.
+	Context_Menu,
+}
+
+// What a command acts on. `.Active` (the zero value) acts on the active document
+// as it stands -- every chord and palette entry. `.Menu` acts on a context menu's
+// captured Menu_Target (menu.odin) and is reachable ONLY from that menu: it has no
+// meaning without one, so it is out of the palette (command_in_palette) and out
+// of keys.txt (command_from_name), by this one column rather than by a list.
+Command_Target :: enum u8 {
+	Active,
+	Menu,
 }
 
 // Palette metadata for a command. (Behavior is in command_dispatch; key chords
@@ -234,58 +247,59 @@ Command_Id :: enum u8 {
 Command :: struct {
 	title:    string,
 	category: string,
+	target:   Command_Target,
 }
 
 // One row per Command_Id — the array is total over the enum, so a new command
 // can't be forgotten here. `.None` is the unbound sentinel.
 command_table := [Command_Id]Command {
 	.None                     = {},
-	.Cursor_Left              = {"Move Left", "Cursor"},
-	.Cursor_Right             = {"Move Right", "Cursor"},
-	.Cursor_Up                = {"Move Up", "Cursor"},
-	.Cursor_Down              = {"Move Down", "Cursor"},
-	.Cursor_Home              = {"Move to Line Start", "Cursor"},
-	.Cursor_End               = {"Move to Line End", "Cursor"},
-	.Doc_Start                = {"Go to Start of File", "Cursor"},
-	.Doc_End                  = {"Go to End of File", "Cursor"},
-	.Word_Left                = {"Move Word Left", "Cursor"},
-	.Word_Right               = {"Move Word Right", "Cursor"},
-	.Page_Up                  = {"Page Up", "Cursor"},
-	.Page_Down                = {"Page Down", "Cursor"},
-	.Backspace                = {"Delete Backward", "Edit"},
-	.Delete_Fwd               = {"Delete Forward", "Edit"},
-	.Delete_Word_Back         = {"Delete Word Backward", "Edit"},
-	.Insert_Newline           = {"Insert Newline", "Edit"},
-	.Insert_Tab               = {"Insert Tab", "Edit"},
-	.Undo                     = {"Undo", "Edit"},
-	.Redo                     = {"Redo", "Edit"},
-	.Select_All               = {"Select All", "Edit"},
-	.Copy                     = {"Copy", "Edit"},
-	.Cut                      = {"Cut", "Edit"},
-	.Paste                    = {"Paste", "Edit"},
-	.Save                     = {"Save", "File"},
-	.Save_As                  = {"Save As…", "File"},
-	.Find_Open                = {"Find", "Search"},
-	.Replace_Open             = {"Replace", "Search"},
-	.Filter_Open              = {"Filter to Matching Lines", "Search"},
-	.Goto_Line                = {"Go to Line…", "Cursor"},
-	.Open_Link                = {"Open Link Under Cursor", "File"},
-	.Clear_Selection          = {"Clear Selection", "Cursor"},
-	.Move_Line_Up             = {"Move Line Up", "Edit"},
-	.Move_Line_Down           = {"Move Line Down", "Edit"},
-	.Block_Extend_Left        = {"Extend Column Selection Left", "Edit"},
-	.Block_Extend_Right       = {"Extend Column Selection Right", "Edit"},
-	.Block_Extend_Up          = {"Extend Column Selection Up", "Edit"},
-	.Block_Extend_Down        = {"Extend Column Selection Down", "Edit"},
+	.Cursor_Left              = {"Move Left", "Cursor", .Active},
+	.Cursor_Right             = {"Move Right", "Cursor", .Active},
+	.Cursor_Up                = {"Move Up", "Cursor", .Active},
+	.Cursor_Down              = {"Move Down", "Cursor", .Active},
+	.Cursor_Home              = {"Move to Line Start", "Cursor", .Active},
+	.Cursor_End               = {"Move to Line End", "Cursor", .Active},
+	.Doc_Start                = {"Go to Start of File", "Cursor", .Active},
+	.Doc_End                  = {"Go to End of File", "Cursor", .Active},
+	.Word_Left                = {"Move Word Left", "Cursor", .Active},
+	.Word_Right               = {"Move Word Right", "Cursor", .Active},
+	.Page_Up                  = {"Page Up", "Cursor", .Active},
+	.Page_Down                = {"Page Down", "Cursor", .Active},
+	.Backspace                = {"Delete Backward", "Edit", .Active},
+	.Delete_Fwd               = {"Delete Forward", "Edit", .Active},
+	.Delete_Word_Back         = {"Delete Word Backward", "Edit", .Active},
+	.Insert_Newline           = {"Insert Newline", "Edit", .Active},
+	.Insert_Tab               = {"Insert Tab", "Edit", .Active},
+	.Undo                     = {"Undo", "Edit", .Active},
+	.Redo                     = {"Redo", "Edit", .Active},
+	.Select_All               = {"Select All", "Edit", .Active},
+	.Copy                     = {"Copy", "Edit", .Active},
+	.Cut                      = {"Cut", "Edit", .Active},
+	.Paste                    = {"Paste", "Edit", .Active},
+	.Save                     = {"Save", "File", .Active},
+	.Save_As                  = {"Save As…", "File", .Active},
+	.Find_Open                = {"Find", "Search", .Active},
+	.Replace_Open             = {"Replace", "Search", .Active},
+	.Filter_Open              = {"Filter to Matching Lines", "Search", .Active},
+	.Goto_Line                = {"Go to Line…", "Cursor", .Active},
+	.Open_Link                = {"Open Link Under Cursor", "File", .Active},
+	.Clear_Selection          = {"Clear Selection", "Cursor", .Active},
+	.Move_Line_Up             = {"Move Line Up", "Edit", .Active},
+	.Move_Line_Down           = {"Move Line Down", "Edit", .Active},
+	.Block_Extend_Left        = {"Extend Column Selection Left", "Edit", .Active},
+	.Block_Extend_Right       = {"Extend Column Selection Right", "Edit", .Active},
+	.Block_Extend_Up          = {"Extend Column Selection Up", "Edit", .Active},
+	.Block_Extend_Down        = {"Extend Column Selection Down", "Edit", .Active},
 	// No "Toggle" verb: every one of these carries a check mark, which already
 	// says it is a toggle, and the word cost seven characters of menu width on
 	// three of the four longest rows (UI spec 6).
-	.Toggle_Wrap              = {"Word Wrap", "View"},
-	.Toggle_Table             = {"Table View (CSV/TSV)", "View"},
-	.Toggle_Preview           = {"Markdown Preview / Split", "View"},
-	.Set_File_Type            = {"File Type…", "View"},
-	.Bookmark_Toggle          = {"Toggle Bookmark on This Line", "Cursor"},
-	.Bookmark_Cycle           = {"Go to Next Bookmark (Shift: Previous)", "Cursor"},
+	.Toggle_Wrap              = {"Word Wrap", "View", .Active},
+	.Toggle_Table             = {"Table View (CSV/TSV)", "View", .Active},
+	.Toggle_Preview           = {"Markdown Preview / Split", "View", .Active},
+	.Set_File_Type            = {"File Type…", "View", .Active},
+	.Bookmark_Toggle          = {"Toggle Bookmark on This Line", "Cursor", .Active},
+	.Bookmark_Cycle           = {"Go to Next Bookmark (Shift: Previous)", "Cursor", .Active},
 	// The titles carry the two things a user would otherwise have to discover by
 	// running the command on real data: the scope (selection, else the whole
 	// file) and, for dedupe, that the match is exact -- `Foo` and `foo` are two
@@ -302,107 +316,108 @@ command_table := [Command_Id]Command {
 	// The behaviour they described is not lost: it is in features.md, and the case
 	// that actually needs saying at the moment of choosing -- the 16 MB / 1,000,000
 	// line refusal -- is what command_disabled_hint puts in the accelerator column.
-	.Unwrap_Lines             = {"Unwrap Selected Lines", "Edit"},
-	.Reflow_Paragraph         = {"Reflow Paragraph at Wrap Column", "Edit"},
-	.Sort_Lines               = {"Sort Lines", "Edit"},
-	.Sort_Lines_Desc          = {"Sort Lines Descending", "Edit"},
-	.Remove_Duplicate_Lines   = {"Remove Duplicate Lines", "Edit"},
-	.Format_Document          = {"Format Document", "Edit"},
-	.Table_Sort_Asc           = {"Sort Ascending", "Table"},
-	.Table_Sort_Desc          = {"Sort Descending", "Table"},
-	.Table_Sort_Then_Asc      = {"Then by Ascending", "Table"},
-	.Table_Sort_Then_Desc     = {"Then by Descending", "Table"},
-	.Table_Sort_Remove        = {"Remove from Sort", "Table"},
-	.Table_Sort_Clear         = {"Clear Sort", "Table"},
-	.Table_First_Row_Is_Data  = {"First Row Is Data", "Table"},
-	.Table_Filter_Open        = {"Filter…", "Table"},
-	.Table_Filter_Toggle      = {"Filter: Toggle Value", "Table"},
-	.Table_Filter_All         = {"(Select All)", "Table"},
-	.Table_Filter_Clear       = {"Clear Filter", "Table"},
-	.Tab_Reveal               = {"Reveal in Explorer", "Tab"},
-	.Tab_Copy_Path            = {"Copy Full Path", "Tab"},
-	.Tab_Close_This           = {"Close Tab", "Tab"},
-	.Tab_Close_Others         = {"Close Other Tabs", "Tab"},
-	.Palette_Open             = {"Command Palette", "View"},
-	.Palette_Close            = {"Palette: Close", "View"},
-	.Palette_Confirm          = {"Palette: Confirm", "View"},
-	.Palette_Next             = {"Palette: Next", "View"},
-	.Palette_Prev             = {"Palette: Previous", "View"},
-	.Palette_Backspace        = {"Palette: Delete Backward", "View"},
-	.Tab_New                  = {"New Tab", "Tabs"},
-	.Tab_Open                 = {"Open File…", "Tabs"},
-	.Tab_Close                = {"Close Tab", "Tabs"},
-	.Tab_Next                 = {"Next Tab", "Tabs"},
-	.Tab_Prev                 = {"Previous Tab", "Tabs"},
-	.Exit                     = {"Exit", "File"},
-	.Reload                   = {"Reload from Disk", "File"},
-	.Enc_UTF8                 = {"Save as UTF-8", "Encoding"},
-	.Enc_UTF16LE              = {"Save as UTF-16 LE", "Encoding"},
-	.Enc_CP1252               = {"Save as Windows-1252", "Encoding"},
-	.Reopen_UTF8              = {"Reopen as UTF-8", "Encoding"},
-	.Reopen_UTF16LE           = {"Reopen as UTF-16 LE", "Encoding"},
-	.Reopen_CP1252            = {"Reopen as Windows-1252", "Encoding"},
-	.Eol_LF                   = {"Line Endings: LF (Unix)", "Encoding"},
-	.Eol_CRLF                 = {"Line Endings: CRLF (Windows)", "Encoding"},
-	.Menu_Close               = {"Menu: Close", "View"},
-	.Menu_Next                = {"Menu: Next", "View"},
-	.Menu_Prev                = {"Menu: Previous", "View"},
-	.Menu_Item_Next           = {"Menu: Next Item", "View"},
-	.Menu_Item_Prev           = {"Menu: Previous Item", "View"},
-	.Menu_Activate            = {"Menu: Activate Item", "View"},
-	.Menu_Search_Back         = {"Menu: Search Delete Backward", "View"},
-	.Settings_Open            = {"Settings", "View"},
-	.Settings_Close           = {"Settings: Close", "View"},
-	.Settings_Next            = {"Settings: Next", "View"},
-	.Settings_Prev            = {"Settings: Previous", "View"},
-	.Settings_Toggle          = {"Settings: Toggle", "View"},
-	.Settings_Inc             = {"Settings: Increase", "View"},
-	.Settings_Dec             = {"Settings: Decrease", "View"},
-	.Theme_Edit               = {"Edit Current Theme…", "View"},
-	.Keys_Edit                = {"Edit Keybindings…", "View"},
-	.Rules_Edit               = {"Edit Colour Rules…", "View"},
-	.Open_Logs_Folder         = {"Open Logs Folder", "View"},
-	.Open_Themes_Folder       = {"Open Themes Folder", "View"},
-	.Open_Languages_Folder    = {"Open Languages Folder", "View"},
+	.Unwrap_Lines             = {"Unwrap Selected Lines", "Edit", .Active},
+	.Reflow_Paragraph         = {"Reflow Paragraph at Wrap Column", "Edit", .Active},
+	.Sort_Lines               = {"Sort Lines", "Edit", .Active},
+	.Sort_Lines_Desc          = {"Sort Lines Descending", "Edit", .Active},
+	.Remove_Duplicate_Lines   = {"Remove Duplicate Lines", "Edit", .Active},
+	.Format_Document          = {"Format Document", "Edit", .Active},
+	.Table_Sort_Asc           = {title = "Sort Ascending", category = "Table", target = .Menu},
+	.Table_Sort_Desc          = {title = "Sort Descending", category = "Table", target = .Menu},
+	.Table_Sort_Then_Asc      = {title = "Then by Ascending", category = "Table", target = .Menu},
+	.Table_Sort_Then_Desc     = {title = "Then by Descending", category = "Table", target = .Menu},
+	.Table_Sort_Remove        = {title = "Remove from Sort", category = "Table", target = .Menu},
+	.Table_Sort_Clear         = {title = "Clear Sort", category = "Table", target = .Menu},
+	.Table_First_Row_Is_Data  = {"First Row Is Data", "Table", .Active},
+	.Table_Filter_Open        = {title = "Filter…", category = "Table", target = .Menu},
+	.Table_Filter_Toggle      = {title = "Filter: Toggle Value", category = "Table", target = .Menu},
+	.Table_Filter_All         = {title = "(Select All)", category = "Table", target = .Menu},
+	.Table_Filter_Clear       = {title = "Clear Filter", category = "Table", target = .Menu},
+	.Tab_Reveal               = {title = "Reveal in Explorer", category = "Tab", target = .Menu},
+	.Tab_Copy_Path            = {title = "Copy Full Path", category = "Tab", target = .Menu},
+	.Tab_Close_This           = {title = "Close Tab", category = "Tab", target = .Menu},
+	.Tab_Close_Others         = {title = "Close Other Tabs", category = "Tab", target = .Menu},
+	.Palette_Open             = {"Command Palette", "View", .Active},
+	.Palette_Close            = {"Palette: Close", "View", .Active},
+	.Palette_Confirm          = {"Palette: Confirm", "View", .Active},
+	.Palette_Next             = {"Palette: Next", "View", .Active},
+	.Palette_Prev             = {"Palette: Previous", "View", .Active},
+	.Palette_Backspace        = {"Palette: Delete Backward", "View", .Active},
+	.Tab_New                  = {"New Tab", "Tabs", .Active},
+	.Tab_Open                 = {"Open File…", "Tabs", .Active},
+	.Tab_Close                = {"Close Tab", "Tabs", .Active},
+	.Tab_Next                 = {"Next Tab", "Tabs", .Active},
+	.Tab_Prev                 = {"Previous Tab", "Tabs", .Active},
+	.Exit                     = {"Exit", "File", .Active},
+	.Reload                   = {"Reload from Disk", "File", .Active},
+	.Enc_UTF8                 = {"Save as UTF-8", "Encoding", .Active},
+	.Enc_UTF16LE              = {"Save as UTF-16 LE", "Encoding", .Active},
+	.Enc_CP1252               = {"Save as Windows-1252", "Encoding", .Active},
+	.Reopen_UTF8              = {"Reopen as UTF-8", "Encoding", .Active},
+	.Reopen_UTF16LE           = {"Reopen as UTF-16 LE", "Encoding", .Active},
+	.Reopen_CP1252            = {"Reopen as Windows-1252", "Encoding", .Active},
+	.Eol_LF                   = {"Line Endings: LF (Unix)", "Encoding", .Active},
+	.Eol_CRLF                 = {"Line Endings: CRLF (Windows)", "Encoding", .Active},
+	.Menu_Close               = {"Menu: Close", "View", .Active},
+	.Menu_Next                = {"Menu: Next", "View", .Active},
+	.Menu_Prev                = {"Menu: Previous", "View", .Active},
+	.Menu_Item_Next           = {"Menu: Next Item", "View", .Active},
+	.Menu_Item_Prev           = {"Menu: Previous Item", "View", .Active},
+	.Menu_Activate            = {"Menu: Activate Item", "View", .Active},
+	.Menu_Search_Back         = {"Menu: Search Delete Backward", "View", .Active},
+	.Settings_Open            = {"Settings", "View", .Active},
+	.Settings_Close           = {"Settings: Close", "View", .Active},
+	.Settings_Next            = {"Settings: Next", "View", .Active},
+	.Settings_Prev            = {"Settings: Previous", "View", .Active},
+	.Settings_Toggle          = {"Settings: Toggle", "View", .Active},
+	.Settings_Inc             = {"Settings: Increase", "View", .Active},
+	.Settings_Dec             = {"Settings: Decrease", "View", .Active},
+	.Theme_Edit               = {"Edit Current Theme…", "View", .Active},
+	.Keys_Edit                = {"Edit Keybindings…", "View", .Active},
+	.Rules_Edit               = {"Edit Colour Rules…", "View", .Active},
+	.Open_Logs_Folder         = {"Open Logs Folder", "View", .Active},
+	.Open_Themes_Folder       = {"Open Themes Folder", "View", .Active},
+	.Open_Languages_Folder    = {"Open Languages Folder", "View", .Active},
 	// The only command in the product that touches the network, and the title
 	// says so. The user should not have to guess which row leaves the machine,
 	// and the menu row and the palette entry both read from this one string.
-	.Check_For_Updates        = {"Check for Updates (contacts GitHub)", "Help"},
-	.Font_Open                = {"Font...", "Edit"},
-	.Font_Close               = {"Font: Close", "Edit"},
-	.Font_Next                = {"Font: Next", "Edit"},
-	.Font_Prev                = {"Font: Previous", "Edit"},
-	.Font_Inc                 = {"Font: Next Value", "Edit"},
-	.Font_Dec                 = {"Font: Previous Value", "Edit"},
-	.Zoom_In                  = {"Zoom In", "View"},
-	.Zoom_Out                 = {"Zoom Out", "View"},
-	.Zoom_Reset               = {"Reset Zoom", "View"},
-	.History_Open             = {"Undo History", "Edit"},
-	.History_Close            = {"History: Close", "Edit"},
-	.History_Next             = {"History: Next", "Edit"},
-	.History_Prev             = {"History: Previous", "Edit"},
-	.History_Jump             = {"History: Jump to State", "Edit"},
-	.Find_Close               = {"Close Find", "Search"},
-	.Find_Backspace           = {"Find: Delete Backward", "Search"},
-	.Find_Paste               = {"Find: Paste", "Search"},
-	.Find_Confirm             = {"Find: Confirm", "Search"},
-	.Find_Step_Next           = {"Find: Next Match", "Search"},
-	.Find_Step_Prev           = {"Find: Previous Match", "Search"},
-	.Find_Field_Toggle        = {"Find: Toggle Field", "Search"},
-	.Find_Toggle_Regex        = {"Find: Regex", "Search"},
-	.Find_Toggle_Case         = {"Find: Match Case", "Search"},
-	.Find_Toggle_Word         = {"Find: Whole Word", "Search"},
-	.Find_Toggle_Filter       = {"Find: Toggle Filter View", "Search"},
-	.Find_Toggle_Replace_Mode = {"Find: Toggle Replace", "Search"},
+	.Check_For_Updates        = {"Check for Updates (contacts GitHub)", "Help", .Active},
+	.Font_Open                = {"Font...", "Edit", .Active},
+	.Font_Close               = {"Font: Close", "Edit", .Active},
+	.Font_Next                = {"Font: Next", "Edit", .Active},
+	.Font_Prev                = {"Font: Previous", "Edit", .Active},
+	.Font_Inc                 = {"Font: Next Value", "Edit", .Active},
+	.Font_Dec                 = {"Font: Previous Value", "Edit", .Active},
+	.Zoom_In                  = {"Zoom In", "View", .Active},
+	.Zoom_Out                 = {"Zoom Out", "View", .Active},
+	.Zoom_Reset               = {"Reset Zoom", "View", .Active},
+	.History_Open             = {"Undo History", "Edit", .Active},
+	.History_Close            = {"History: Close", "Edit", .Active},
+	.History_Next             = {"History: Next", "Edit", .Active},
+	.History_Prev             = {"History: Previous", "Edit", .Active},
+	.History_Jump             = {"History: Jump to State", "Edit", .Active},
+	.Find_Close               = {"Close Find", "Search", .Active},
+	.Find_Backspace           = {"Find: Delete Backward", "Search", .Active},
+	.Find_Paste               = {"Find: Paste", "Search", .Active},
+	.Find_Confirm             = {"Find: Confirm", "Search", .Active},
+	.Find_Step_Next           = {"Find: Next Match", "Search", .Active},
+	.Find_Step_Prev           = {"Find: Previous Match", "Search", .Active},
+	.Find_Field_Toggle        = {"Find: Toggle Field", "Search", .Active},
+	.Find_Toggle_Regex        = {"Find: Regex", "Search", .Active},
+	.Find_Toggle_Case         = {"Find: Match Case", "Search", .Active},
+	.Find_Toggle_Word         = {"Find: Whole Word", "Search", .Active},
+	.Find_Toggle_Filter       = {"Find: Toggle Filter View", "Search", .Active},
+	.Find_Toggle_Replace_Mode = {"Find: Toggle Replace", "Search", .Active},
 	// Plain names, not "Find: ..." -- these are the two things a user came to
 	// the replace row to do, and they are what gets typed into the palette.
-	.Find_Replace_One         = {"Replace Match", "Search"},
-	.Find_Replace_All         = {"Replace All", "Search"},
-	.Find_Filter_Page_Up      = {"Find: Filter Page Up", "Search"},
-	.Find_Filter_Page_Down    = {"Find: Filter Page Down", "Search"},
-	.Filter_Jump              = {"Filter: Go to Line", "Search"},
-	.Filter_Focus_List        = {"Filter: Focus the List", "Search"},
-	.Filter_Focus_Field       = {"Filter: Focus the Query", "Search"},
+	.Find_Replace_One         = {"Replace Match", "Search", .Active},
+	.Find_Replace_All         = {"Replace All", "Search", .Active},
+	.Find_Filter_Page_Up      = {"Find: Filter Page Up", "Search", .Active},
+	.Find_Filter_Page_Down    = {"Find: Filter Page Down", "Search", .Active},
+	.Filter_Jump              = {"Filter: Go to Line", "Search", .Active},
+	.Filter_Focus_List        = {"Filter: Focus the List", "Search", .Active},
+	.Filter_Focus_Field       = {"Filter: Focus the Query", "Search", .Active},
+	.Context_Menu             = {"Context Menu", "View", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -444,6 +459,8 @@ default_bindings := []Binding {
 	{.V, true, false, .Editor, .Paste},
 	{.S, true, false, .Editor, .Save},
 	{.F, true, false, .Editor, .Find_Open},
+	// The keyboard's way to the context menu a right-click opens (spec §6).
+	{.Apps, false, false, .Editor, .Context_Menu},
 	{.H, true, false, .Editor, .Replace_Open},
 	{.L, true, false, .Editor, .Filter_Open}, // Ctrl+L opens find with the filter armed
 	{.G, true, false, .Editor, .Goto_Line}, // Ctrl+G
@@ -528,6 +545,10 @@ default_bindings := []Binding {
 	// system exists to prevent.
 	{.Backspace, false, false, .Menu, .Menu_Search_Back},
 	// --- find context ---
+	// The Apps key opens the surface's context menu with the find bar up too.
+	// Declared here rather than left to the Editor fallback, which .Find grants
+	// only to MODIFIED chords; .Filter_List reaches it through .Find.
+	{.Apps, false, false, .Find, .Context_Menu},
 	{.Escape, false, false, .Find, .Find_Close},
 	{.F, true, false, .Find, .Find_Open}, // switch to search view (leaves filter); Escape closes
 	{.Backspace, false, false, .Find, .Find_Backspace},
@@ -1371,18 +1392,6 @@ command_mutates_doc :: proc(cmd: Command_Id) -> bool {
 	return false
 }
 
-// The header menu's six sort rows (menu.odin's table_header_menu_items): do
-// they take their target from the menu that opened them rather than from any
-// state of their own? All six read app.menu.ctx_col, the column the menu was
-// opened on, and there is no persistent "current column" in the table view to
-// fall back on -- table_edit_col exists, but only while a cell is being
-// edited, and none of the six consult it. A binding that fires outside that
-// menu therefore has no column to name.
-//
-// command_from_name (keymap.odin) consults this to refuse a hand-written
-// keymap line naming one of these six -- see its comment. A seventh command
-// with the same shape gets the same refusal by being added to this switch,
-// not by a second list somewhere else.
 // Rows whose click does NOT dismiss the dropdown they were clicked in.
 //
 // A menu closing on every click is right for a command and wrong for a
@@ -1403,21 +1412,15 @@ command_keeps_menu_open :: proc(cmd: Command_Id) -> bool {
 	return false
 }
 
+// Does `cmd` act on a context menu's captured target rather than on the active
+// document? Read off command_table's `target` column -- one place, so a new menu
+// command is out of the palette and keys.txt by being declared `.Menu`, not by
+// being added to a second list. The six sort rows act on the column the menu was
+// opened on (menu_target_col), the four tab rows on the tab's document by gen
+// (menu_target_tab), the filter rows on the column and a row payload: none of
+// which a chord or the palette can supply.
 command_needs_menu_target :: proc(cmd: Command_Id) -> bool {
-	#partial switch cmd {
-	case .Table_Sort_Asc, .Table_Sort_Desc, .Table_Sort_Then_Asc, .Table_Sort_Then_Desc,
-	     .Table_Sort_Remove, .Table_Sort_Clear:
-		return true
-	// The tab menu's four act on app.menu.ctx_tab, which only a menu sets, so a
-	// keymap line naming one of them has no target and must be refused the same way.
-	case .Tab_Reveal, .Tab_Copy_Path, .Tab_Close_This, .Tab_Close_Others:
-		return true
-	// The filter's rows act on app.menu.ctx_col and on a row payload, neither of
-	// which a keymap chord can supply.
-	case .Table_Filter_Open, .Table_Filter_Toggle, .Table_Filter_All, .Table_Filter_Clear:
-		return true
-	}
-	return false
+	return command_table[cmd].target == .Menu
 }
 
 // May `cmd` run against `doc`? The single answer to that question, and both
@@ -1619,6 +1622,10 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	     .Settings_Next, .Settings_Prev, .Settings_Toggle, .Settings_Inc, .Settings_Dec, .Theme_Edit, .Keys_Edit, .Rules_Edit,
 	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Font_Open, .Font_Close, .Font_Next, .Font_Prev, .Font_Inc,
 	     .Font_Dec, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
+		return .Pass
+	// Opens a menu and moves nothing: the editor menu's anchor is read through
+	// doc_view_caret, and the filter list gets no menu until its own (owed, C6).
+	case .Context_Menu:
 		return .Pass
 	}
 	return .Pass
@@ -2341,22 +2348,22 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			app_note(app, fmt.tprintf("[NO TABLE FOR %s - set View > File Type… to CSV or TSV]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
 		}
 	// The header menu's six rows (menu.odin's table_header_menu_items), all
-	// aimed at app.menu.ctx_col -- the column the menu was opened on. Guarded
+	// aimed at the target's column (menu_cmd_col), the one the menu was opened on. Guarded
 	// on doc.table, not just doc != nil: none of the four operations below
 	// check it themselves (table.odin), and building a sort on a document that
 	// is not in the grid would leave it live for table_sort_shift to carry on
 	// every future edit -- the same O(rows)-per-keystroke cost .Toggle_Table's
 	// own off-branch clears the sort to avoid, a few cases above.
 	case .Table_Sort_Asc:
-		if doc != nil && doc.table {table_sort_set(doc, app.menu.ctx_col, false)}
+		if col, ok := menu_cmd_col(app, doc); ok {table_sort_set(doc, col, false)}
 	case .Table_Sort_Desc:
-		if doc != nil && doc.table {table_sort_set(doc, app.menu.ctx_col, true)}
+		if col, ok := menu_cmd_col(app, doc); ok {table_sort_set(doc, col, true)}
 	case .Table_Sort_Then_Asc:
-		if doc != nil && doc.table {table_sort_add(doc, app.menu.ctx_col, false)}
+		if col, ok := menu_cmd_col(app, doc); ok {table_sort_add(doc, col, false)}
 	case .Table_Sort_Then_Desc:
-		if doc != nil && doc.table {table_sort_add(doc, app.menu.ctx_col, true)}
+		if col, ok := menu_cmd_col(app, doc); ok {table_sort_add(doc, col, true)}
 	case .Table_Sort_Remove:
-		if doc != nil && doc.table {table_sort_drop(doc, app.menu.ctx_col)}
+		if col, ok := menu_cmd_col(app, doc); ok {table_sort_drop(doc, col)}
 	case .Table_Sort_Clear:
 		// Clears and lands on the file's first row, like the third header click and
 		// like the summary row's own clear (main.odin). Unlike the three paths that
@@ -2370,22 +2377,26 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// split off: Ctrl+L has its own render path, scroll model and banner, so a
 		// column predicate riding inside it would mean one row set with two owners.
 		if doc.filter {doc.filter = false}
-		// BEFORE menu_filter_items, not after. menu_open_ctx clears the search box on
+		// BEFORE menu_filter_items, not after. menu_open_target clears the search box on
 		// every open, and the row set below is built as an argument to it -- so
-		// leaving the clear to menu_open_ctx would build the rows through the old
+		// leaving the clear to menu_open_target would build the rows through the old
 		// query and then hide the box that explains why half of them are missing.
 		app.menu.query_len = 0
+		col, cok := menu_cmd_col(app, doc)
+		if !cok {break}
+		// The dropdown's target: the same column, as the FILTER's surface.
+		ftg := menu_header_target(app, col, .Table_Filter)
 		// REOPENING THE SAME COLUMN KEEPS THE SELECTION. table_filter_open rescans
 		// and re-ticks everything, so without this every reopen silently undid the
 		// filtering that was just done -- and since the dropdown closes on a click,
 		// reopening is exactly what you do to untick a second value. That is what
 		// "it doesn't look like it actually filters anything" was (Wyatt, v0.49.0):
 		// the filter worked and was thrown away a moment later.
-		if table_filtered(doc) && doc.table_filter.col == app.menu.ctx_col {
-			menu_open_ctx(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, app.menu.ctx_col)
+		if table_filtered(doc) && doc.table_filter.col == col {
+			menu_open_target(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, ftg, app.menu.ctx_kbd)
 			break
 		}
-		if !table_filter_open(doc, app.menu.ctx_col) {
+		if !table_filter_open(doc, col) {
 			if doc.table_filter.refused {
 				app_note(app, fmt.tprintf("[TOO LARGE TO FILTER -- OVER %d ROWS]", TABLE_SORT_MAX))
 			}
@@ -2393,13 +2404,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 		// Reopened as a dropdown of values, anchored where the header menu was, so
 		// the two read as one gesture rather than as a menu that vanished.
-		menu_open_ctx(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, app.menu.ctx_col)
+		menu_open_target(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, ftg, app.menu.ctx_kbd)
 	case .Table_Filter_Toggle:
 		if doc == nil || !doc.table {break}
 		f := &doc.table_filter
-		// The row's payload, left on the menu by the pick -- the same shape ctx_col
-		// and ctx_tab use, and for the same reason: the command runs after the menu
-		// that chose it has closed.
+		// The row's payload, left on the menu by the pick -- the same shape the
+		// target uses, and for the same reason: the command runs after the menu that
+		// chose it has closed.
 		i := app.menu.ctx_payload
 		if i >= 0 && i < len(f.on) {
 			f.on[i] = !f.on[i]
@@ -2578,6 +2589,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			menu_close(app)
 		}
 	case .Menu_Next, .Menu_Prev:
+		// A context menu has no neighbours on a bar: Left/Right do nothing on one
+		// rather than swapping it for File (there are no submenus in V1).
+		if app.menu.ctx {break}
 		d := 1 if cmd == .Menu_Next else -1
 		if app.menu.open >= 0 {
 			menu_open_at(app, (app.menu.open + d + len(menus)) % len(menus))
@@ -2590,7 +2604,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		menu_filter_query_back(app)
 	case .Menu_Item_Next, .Menu_Item_Prev:
 		d := 1 if cmd == .Menu_Item_Next else -1
-		if app.menu.open < 0 {
+		if app.menu.ctx {
+			// The context menu's OWN rows. This arm was missing, so the `open < 0`
+			// test below took a context menu for the bare bar and Down replaced it
+			// with the File menu.
+			app.menu.item = menu_step_items(app, app.menu.ctx_items, app.menu.item, d)
+		} else if app.menu.open < 0 {
 			menu_open_at(app, 0) // Down on the bar opens the first menu
 		} else {
 			app.menu.item = menu_step(app, app.menu.open, app.menu.item + d, d)
@@ -2657,11 +2676,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 	// --- the tab strip's context menu ---
 	//
-	// All four resolve the tab through menu_ctx_tab_doc, the same producer the
-	// menu's own enabled predicates read, so a row cannot paint live and then act
-	// on a different tab -- or on none.
+	// All four resolve the tab through menu_target_tab -- its DOCUMENT, by gen --
+	// the same producer the menu's own enabled predicates read, so a row cannot
+	// paint live and then act on a different tab, or on a tab that has since been
+	// closed and had its slot reused. A target that has gone is refused, aloud.
 	case .Tab_Reveal:
-		if d := menu_ctx_tab_doc(app); d != nil && d.path != "" {
+		if d, _, ok := menu_cmd_tab(app); ok && d.path != "" {
 			// Reveal, not open: the user asked to see where the file is, and
 			// nothing we did executed it. Same call a non-text link resolves to.
 			if !plat.shell_reveal(d.path) {
@@ -2669,7 +2689,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			}
 		}
 	case .Tab_Copy_Path:
-		if d := menu_ctx_tab_doc(app); d != nil && d.path != "" {
+		if d, _, ok := menu_cmd_tab(app); ok && d.path != "" {
 			plat.clipboard_set_text(w.hwnd if w != nil else nil, d.path)
 			app_note(app, "[PATH COPIED]")
 		}
@@ -2680,7 +2700,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		//
 		// Through request_close_tab, so an unsaved tab still asks. The menu is a
 		// second route to closing, not a second policy about unsaved work.
-		if app.menu.ctx_tab >= 0 {request_close_tab(app, app.menu.ctx_tab, w)}
+		if _, slot, ok := menu_cmd_tab(app); ok {request_close_tab(app, slot, w)}
 	case .Tab_Close_Others:
 		// Backwards over the slots, and that is load-bearing: request_close_tab may
 		// remove a slot, and walking forward while the array shrinks under the index
@@ -2695,8 +2715,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// failure when several tabs had refused to close. Counted here and stated as
 		// a count; the individual reason is still whatever the last one gave, which
 		// is the honest thing a one-slot notice can say.
-		if app.menu.ctx_tab >= 0 && app.menu.ctx_tab < len(app.docs) {
-			keep := app.docs[app.menu.ctx_tab]
+		if keep, _, ok := menu_cmd_tab(app); ok {
 			failed, last := 0, ""
 			for i := len(app.docs) - 1; i >= 0; i -= 1 {
 				if app.docs[i] == nil || app.docs[i] == keep {continue}
@@ -2766,14 +2785,18 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			settings_toggle_row(rc, app.settings_row, d)
 		}
 
+	case .Context_Menu:
+		context_menu_key(app, t, w)
 	case .Menu_Activate:
-		if app.menu.open >= 0 && app.menu.item >= 0 {
+		// A context menu too: `open` is -1 on one, and gating on it alone is why
+		// Enter on a context menu used to do nothing at all.
+		if (app.menu.open >= 0 || app.menu.ctx) && app.menu.item >= 0 && app.menu.item < len(menu_items(app)) {
 			// Through menu_items(app), not menus[app.menu.open].items directly --
-			// one item source for the whole menu package, so a future context-menu
-			// row can never be read through the bar-menu index or vice versa.
+			// one item source for the whole menu package -- and through
+			// menu_run_pick, the SAME route a click takes: it closes first (the item
+			// may open the palette) and re-imposes a context menu's target.
 			it := menu_items(app)[app.menu.item]
-			menu_close(app) // close first: the item may open the palette
-			command_dispatch(it.cmd, ev, app, w, t, rows)
+			if item_enabled(app, it) {menu_run_pick(app, it, ev, w, t, rows)}
 		}
 
 	// --- find mode ---

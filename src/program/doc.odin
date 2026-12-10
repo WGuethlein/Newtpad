@@ -2789,6 +2789,15 @@ Document :: struct {
 	// markdown table column measure). Bumped in push_undo, which every edit path
 	// routes through.
 	revision:   u64,
+	// Bumped by every write that can make a byte offset name a DIFFERENT byte: an
+	// edit at or before the end of existing text, an undo/redo snapshot, a reload,
+	// a fault recovery. NOT by a pure append at the end (a tailed log growing),
+	// which moves no existing offset. A context menu captures it with its target
+	// (Menu_Target.epoch) and refuses a pick once it has moved, so a menu opened on
+	// one text never acts on offsets into another. Carried across doc_reload_forced's
+	// `doc^ = fresh`, like `revision`, so a reload cannot reset it to a value an
+	// old target still holds.
+	offset_epoch: u64,
 	recovered:  bool, // a mapped read faulted; buffer is now a private copy, not the file
 	// External-change detection (watch.odin). `gen` distinguishes this document
 	// from a later one reusing the same tab slot, so a stat result that arrives
@@ -3280,6 +3289,9 @@ index_worker :: proc(data: rawptr) {
 // content is no longer the file on disk. Main thread only; idempotent.
 doc_recover_from_fault :: proc(doc: ^Document) {
 	if doc.recovered || !doc_is_file_backed(doc) {return}
+	// The offsets survive the repoint but the bytes under them may not (bad pages
+	// read back as zeros): a context menu's captured text is no longer what is there.
+	doc.offset_epoch += 1
 	// Stop the index worker before touching/unmapping the shared mapped bytes.
 	if doc.idx.th != nil {
 		intrinsics.atomic_store(&doc.idx.cancel, true)
@@ -3982,6 +3994,10 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 	//
 	// The promotion first, and it reads edit_floor BEFORE the line below lowers
 	// it -- see ckpt_adopt.
+	// Any write that is not a pure append at the end can move an offset a context
+	// menu captured -- see offset_epoch. Measured against the length BEFORE this
+	// write, so an append (at == length, nothing removed) leaves it alone.
+	if n > 0 || (len(text) > 0 && at < doc.pt.length) {doc.offset_epoch += 1}
 	if n > 0 || len(text) > 0 {
 		ckpt_adopt(doc)
 		ckpt_repair(doc, at, n, text) // before the mutation: it counts the removed bytes
@@ -4124,6 +4140,7 @@ snapshot_free :: proc(s: Snapshot) {
 apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 	find_invalidate(doc) // undo/redo don't go through push_undo
 	doc.revision += 1 // ...so neither does its bump; the buffer content still moved
+	doc.offset_epoch += 1 // pt_restore swaps the whole buffer: every offset may move
 	// The table view's sort, for the same reason the checkpoints are handled below
 	// and with the same "no edit path ran" cause: pt_restore replaces the whole
 	// buffer, so table_sort_shift never saw the transition and every line offset in
@@ -4534,6 +4551,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// that had already advanced past 0 -- breaking the "monotonic" contract a
 	// cache relies on to tell reload apart from "nothing happened since I looked".
 	rev := doc.revision
+	epoch := doc.offset_epoch // carried and bumped for the same reason as rev
 	// Everything else a reload can honestly keep (doc_reload_carry_take). Taken
 	// before doc_close, which would free the arrays it moves out.
 	carry := doc_reload_carry_take(doc)
@@ -4545,6 +4563,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	doc.path = path
 	doc.path_owned = true
 	doc.revision = rev + 1
+	doc.offset_epoch = epoch + 1
 	// The type: doc_open resolved `fresh` as a stranger. A choice the user made
 	// (or one remembered) survives a reload, and a sniffed verdict survives a
 	// reload with too little to judge. Handed back RAW, before doc_view_apply, so
@@ -6876,19 +6895,47 @@ doc_draw :: proc(
 		// vis_end) belongs to the next visual row's start, so exclude it here.
 		// doc_view_caret, not doc.cursor: in the filter view the caret drawn is the
 		// filter caret (list focus only), and the hidden document caret never is.
-		if vc, vshow := doc_view_caret(doc); vshow && vc >= start && vc <= vis_end && (line_end || vc < vis_end) {
-			cprefix := min(vc - start, n) // cells before caret, clipped to drawn text
-			// col0 = 0: line_buf was read from `start`, the visual row start,
-			// and the glyphs above were drawn from col_x(char_w, 0, rhs) with
-			// the same buffer -- so the caret is measured in exactly the space
-			// the text was drawn in. This is the draw/caret seam; the two must
-			// keep the same origin or the caret drifts along a tabbed line.
-			// + ind_x for the same reason the glyphs take it: the caret is measured
-			// in exactly the space the text was drawn in, and on a continuation row
-			// that space now begins at the hanging indent.
-			cx = col_x(char_w, plat.text_cells(t, line_buf[:cprefix], 0, .Doc), rhs) + ind_x
-			cy = row_y
-			caret = true
+		// Through row_caret_point, the one producer doc_caret_point also walks with.
+		if x, y, on := row_caret_point(doc, t, line_buf[:n], start, vis_end, line_end, char_w, rhs, ind_x, row_y); on {
+			cx, cy, caret = x, y, true
+		}
+	}
+	return
+}
+
+// The caret's point on ONE visual row, or ok=false when it is not on that row.
+// Shared by doc_draw's caret and doc_caret_point (the keyboard context menu's
+// anchor), so the menu opens where the caret is DRAWN, not where a second
+// derivation thinks it is.
+//
+// `row_bytes` is the row read from `start`, the visual row start, clipped to the
+// drawn extent. col0 = 0: the glyphs were drawn from col_x(char_w, 0, rhs) with
+// the same bytes, so the caret is measured in exactly the space the text was
+// drawn in -- the draw/caret seam; a different origin drifts along a tabbed line.
+// + ind_x for the same reason the glyphs take it: on a continuation row that space
+// begins at the hanging indent. A wrap point (a non-line-end vis_end) belongs to
+// the next visual row's start, so it is excluded here.
+row_caret_point :: proc(doc: ^Document, t: ^plat.Text, row_bytes: []u8, start, vis_end: int, line_end: bool, char_w: f32, rhs: int, ind_x, row_y: f32) -> (x, y: f32, ok: bool) {
+	vc, vshow := doc_view_caret(doc)
+	if !vshow || vc < start || vc > vis_end || (!line_end && vc >= vis_end) {return}
+	cprefix := min(vc - start, len(row_bytes)) // cells before caret, clipped to drawn text
+	return col_x(char_w, plat.text_cells(t, row_bytes[:cprefix], 0, .Doc), rhs) + ind_x, row_y, true
+}
+
+// Where doc_draw would draw the caret this frame: the same visible_begin walk and
+// the same row_caret_point per row. ok=false when the caret is off screen. The
+// keyboard context menu anchors here; ctxmenuseamtest holds it against doc_draw.
+doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: int) -> (x, y: f32, ok: bool) {
+	line_buf: [VISIBLE_COLS]u8
+	it := visible_begin(doc, t, drawn)
+	for {
+		row, start, _, vis_end, line_end, wrapped, more := visible_next(&it)
+		if !more {break}
+		rhs := 0 if wrapped else H_SCROLL
+		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
+		n := base.pt_read(&doc.pt, start, line_buf[:min(vis_end - start, len(line_buf))])
+		if cx, cy, on := row_caret_point(doc, t, line_buf[:n], start, vis_end, line_end, char_w, rhs, ind_x, row_baseline_y(px, row)); on {
+			return cx, cy, true
 		}
 	}
 	return

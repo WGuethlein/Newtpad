@@ -20,9 +20,9 @@ App :: struct {
 	tab_scroll: f32, // horizontal scroll of the tab strip (overflow)
 	menu:       Menu_State,
 	// The column filter's generated dropdown rows (menu_filter_items). App-owned
-	// because menu_open_ctx keeps the slice and a menu survives into the NEXT
+	// because menu_open_target keeps the slice and a menu survives into the NEXT
 	// frame's draw and hit-test -- a slice built on the frame's temp allocator
-	// would dangle at that frame's free_all, which menu_open_ctx's own comment
+	// would dangle at that frame's free_all, which menu_open_target's own comment
 	// spells out as the trap for exactly this shape of caller.
 	filter_items: [dynamic]Menu_Item,
 	settings:      Settings,
@@ -263,6 +263,12 @@ app_activate :: proc(a: ^App, slot: int) {
 	// the rule is enforced once rather than at each of them. Left open, the text sat
 	// in a buffer nothing draws, and a later close or quit of that tab lost it.
 	if prev := app_active(a); prev != nil && a.active != slot {table_edit_settle(prev)}
+	// ...and an open CONTEXT menu closes (owner's decision, context-menu spec §9.1):
+	// its rows describe the tab being left, and a menu left up over a different
+	// document is an invisible-target bug waiting for a pick. Every tab switch
+	// comes through here -- Ctrl+Tab, the strip, a file handed over by Explorer --
+	// so this is the one place that has to say it.
+	if a.active != slot && a.menu.ctx {menu_close(a)}
 	a.active = slot
 	// move slot to MRU front
 	for s, i in a.mru {
@@ -401,6 +407,10 @@ app_close :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
 	}
+	// A context menu on the document going away goes with it. Its target would be
+	// refused anyway (found by gen, and this gen is about to have no document), but
+	// a menu that can only refuse should not stay on screen.
+	if a.menu.ctx && a.docs[slot].gen == a.menu.target.doc_gen {menu_close(a)}
 	doc_close(a.docs[slot])
 	free(a.docs[slot])
 	a.docs[slot] = nil

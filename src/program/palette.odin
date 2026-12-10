@@ -138,6 +138,14 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	// *toggles* are deliberately NOT excluded any more: hiding them meant regex
 	// and filter-view appeared in no menu, no palette and no hint anywhere, so
 	// the only way to learn Ctrl+L existed was to be told.
+	//
+	// U-04: a command that acts on a context menu's TARGET (command_table's
+	// `.Menu` column) has nothing to act on from here -- the palette names no
+	// column, no tab, no row. Refused by the column, ahead of any list, so a new
+	// menu command cannot reach Ctrl+P by someone forgetting to add it below. This
+	// used to be the six sort rows listed by name, and the four tab rows and four
+	// filter rows were in the palette, acting on whatever the last menu left.
+	if command_needs_menu_target(cmd) {return false}
 	#partial switch cmd {
 	case .None,
 	     .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End,
@@ -148,6 +156,9 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Jump, .Filter_Focus_List, .Filter_Focus_Field,
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
+	     // The Apps key's verb: opens a menu at the caret, which from the palette
+	     // would be a menu opened where the user is not looking.
+	     .Context_Menu,
 	     // Settings navigation likewise. Settings_Open stays — a real destination.
 	     .Settings_Close, .Settings_Next, .Settings_Prev, .Settings_Toggle, .Settings_Inc, .Settings_Dec,
 	     // Font page navigation; Font_Open stays listed.
@@ -156,23 +167,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .History_Close, .History_Next, .History_Prev, .History_Jump,
 	     // Filter_Open supersedes it here: same key, but it opens find first
 	     // instead of silently toggling a mode with no visible UI.
-	     .Find_Toggle_Filter,
-	     // The header menu's six sort rows act on app.menu.ctx_col, the column
-	     // the menu was opened on -- the palette has no column to name, so
-	     // none of these can mean anything run from here. A real cost, taken
-	     // knowingly: multi-sort is not reachable from Ctrl+P.
-	     //
-	     // The same exclusion drops them from keys.txt's "commands with no
-	     // default editor key" listing, which loops over command_in_palette
-	     // (keymap.odin). That is the outcome we want, not a side effect worth
-	     // undoing: a user-bound chord would have no menu behind it, so it
-	     // would dispatch against whatever column the last context menu
-	     // happened to leave in ctx_col -- which is why command_from_name
-	     // (keymap.odin) separately refuses to bind one of these six at all,
-	     // via command_needs_menu_target (commands.odin). Excluding them here
-	     // only keeps them off the listing; closing the route is that check's job.
-	     .Table_Sort_Asc, .Table_Sort_Desc, .Table_Sort_Then_Asc, .Table_Sort_Then_Desc,
-	     .Table_Sort_Remove, .Table_Sort_Clear:
+	     .Find_Toggle_Filter:
 		return false
 	}
 	return true
