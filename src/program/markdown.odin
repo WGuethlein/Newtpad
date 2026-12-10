@@ -5919,18 +5919,31 @@ md_pass :: proc(
 			dump.cx, dump.ytop, dump.column, dump.m = cx, ytop, measure, m
 			md_dump_capture(text, dump, p.blk, cx, p.y)
 		}
-		if sel_at != nil && !sel_at.ok {
-			// First block whose admitted band contains the point wins. `>= p.y` and
-			// the admitted height, not the layout height, so a point over the part of
-			// a block the pane refused resolves in the NEXT block instead of one the
-			// reader cannot see -- the same bound md_block_links applies.
-			if sel_at.y >= p.y && sel_at.y < p.y + p.admit.h {
+		if sel_at != nil && !sel_at.ok && md_block_has_text(p.blk.lay) && p.admit.h > 0 {
+			// The first block WITH TEXT whose admitted band reaches down past the
+			// point wins. `p.y + admit.h`, not the layout height, so a point over the
+			// part of a block the pane refused resolves in the NEXT block instead of
+			// one the reader cannot see -- the same bound md_block_links applies.
+			//
+			// Blocks with no glyphs are passed over, and so is the air between
+			// blocks: a fence's opening and closing padding, a blank line inside a
+			// fence, a rule, a drawn image, the gap above a paragraph. Each of those
+			// used to resolve to NOTHING, so the probe fell through to the
+			// below-every-block clamp and anchored the press at the END OF THE
+			// DOCUMENT -- a drag that began a hair above a code block selected from
+			// the last line of the file back to the pointer (owner, 2026-12-10: "I
+			// couldn't copy from blocks in the preview"). A point there now means
+			// "the start of the next block that has text", which is where a text
+			// view puts a press in the margin between paragraphs.
+			if sel_at.y < p.y {
+				sel_at.pos, sel_at.ok = Md_Pos{block = p.blk.start}, true
+			} else if sel_at.y < p.y + p.admit.h {
 				sel_at.pos, sel_at.ok = md_block_pos_at(p.blk, cx, p.y, p.admit, sel_at.x, sel_at.y)
 			}
-			// Remember the last block the walk admitted, so a point BELOW every block
-			// (the empty pane under a short document) can still clamp to the end of
-			// the text rather than selecting nothing.
-			if p.admit.h > 0 {sel_at.last, sel_at.last_y, sel_at.last_ad, sel_at.cx = p.blk, p.y, p.admit, cx}
+			// Remember the last text block the walk admitted, so a point BELOW every
+			// block (the empty pane under a short document) can still clamp to the
+			// end of the text rather than selecting nothing.
+			sel_at.last, sel_at.last_y, sel_at.last_ad, sel_at.cx = p.blk, p.y, p.admit, cx
 		}
 		// `bottom` advances only past a block that is FINISHED. A partially drawn
 		// block reports its own start (i.e. leaves `bottom` where the previous block
@@ -6153,7 +6166,7 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 	blocks := make([]Md_Walk_Block, MD_WALK_BLOCKS, context.temp_allocator)
 	from := md_runup_start(doc, lo.block, MD_RUNUP_LINES)
 	sb := strings.builder_make(allocator)
-	first := true
+	nl := 0 // block boundaries since the last text written (md_sel_emit)
 	for from <= doc.pt.length {
 		// A FRESH PASS PER WALK. blk.lay is a pointer into the layout cache, safe
 		// only while no walk can evict an entry it still holds -- and that rests on
@@ -6173,7 +6186,7 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 			blk := blocks[bi]
 			if blk.start < lo.block {continue} // still in the run-up
 			if blk.start > hi.block {done = true;break}
-			md_sel_block_text(&sb, blk.lay, blk.start, lo, hi, &first)
+			md_sel_block_text(&sb, blk.lay, blk.start, lo, hi, &nl)
 		}
 		if done {break}
 		nxt := blocks[n - 1].next
@@ -6221,21 +6234,44 @@ md_preview_select_all :: proc(doc: ^Document) {
 
 // One block's contribution to a copy. Split out so the walk above reads as a
 // walk and the Obsidian-shaped formatting decisions live in one place.
+//
+// THE SEPARATORS. Every block is one line of the copy, and a blank line renders
+// nothing but DOES end a paragraph, so each block boundary counts one newline
+// (`nl`) and md_sel_emit writes the count only in front of the next TEXT. So:
+//   - two paragraphs copy as "a\n\nb" (the blank between them is a boundary);
+//   - list items, table rows, code lines, a callout's title and body copy one
+//     newline apart, as Chrome's plain-text copy of Obsidian's reading view does;
+//   - a copy never starts or ends with a newline -- Ctrl+A used to end in one;
+//   - outside a code block a run of boundaries is at most one blank line, so a
+//     rule or a drawn image between two paragraphs is not three newlines.
+// Lines that are STRUCTURE, not text -- a fence's ``` lines and a table's
+// separator row -- are not boundaries at all. They used to be: a fenced block
+// copied with a blank line above and below its code, and a table with an empty
+// line under its header row.
 @(private = "file")
-md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi: Md_Pos, first: ^bool) {
+md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi: Md_Pos, nl: ^int) {
 	if lay == nil {return}
-	// A blank line renders nothing and contributes no text, but it DOES end a
-	// paragraph -- the newline BETWEEN blocks is what carries that, which is why it
-	// is written before the block rather than after (no trailing newline on a copy).
-	if !first^ {strings.write_byte(sb, '\n')}
-	first^ = false
+	#partial switch lay.cls.kind {
+	case .Fence_Open, .Fence_Close:
+		return
+	case .Table:
+		if lay.cls.is_sep {return}
+	}
+	// A selection that ends exactly at this block's start -- a drag released in
+	// the air above it -- takes nothing of it, its bullet included.
+	if p == hi.block && hi.span == 0 && hi.off == 0 {return}
+	nl^ += 1
+	// Inside a code block the newlines ARE the text: two blank code lines copy as
+	// two. Everywhere else a run collapses to one blank line.
+	cap_nl := lay.cls.kind != .Fence_Body
 	// The list marker is drawn from cls.bullet at an offset rather than being one
 	// of the shaped spans, so a copy that only walked spans would lose it. Obsidian
 	// keeps it, and a bulleted list pasted without its bullets reads as a paragraph
-	// of fragments.
-	if lay.cls.kind == .List && len(lay.cls.bullet) > 0 {
-		strings.write_string(sb, lay.cls.bullet)
-		strings.write_byte(sb, ' ')
+	// of fragments. Only when the selection takes the item from its start: a drag
+	// that begins mid-item copies from there, not with a bullet in front.
+	if lay.cls.kind == .List && len(lay.cls.bullet) > 0 && (p > lo.block || (lo.span == 0 && lo.off == 0)) {
+		md_sel_emit(sb, nl, cap_nl, lay.cls.bullet)
+		md_sel_emit(sb, nl, cap_nl, " ")
 	}
 	for sp, i in lay.shape {
 		// Trim the two END blocks to the selection; every block between them
@@ -6248,14 +6284,28 @@ md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi:
 		b := hi.off if (p == hi.block && i == hi.span) else len(s)
 		a = clamp(a, 0, len(s))
 		b = clamp(b, a, len(s))
-		strings.write_string(sb, s[a:b])
+		md_sel_emit(sb, nl, cap_nl, s[a:b])
 		// A table row's cells are separate spans, and a TAB between them is what
 		// makes the paste land in a spreadsheet's columns -- which is exactly what
 		// copying a table out of Obsidian's reading view does.
-		if lay.cls.kind == .Table && !lay.cls.is_sep && i + 1 < len(lay.shape) {
-			strings.write_byte(sb, '\t')
+		if lay.cls.kind == .Table && !lay.cls.is_sep && i + 1 < len(lay.shape) && !(p == hi.block && i >= hi.span) {
+			md_sel_emit(sb, nl, cap_nl, "\t")
 		}
 	}
+}
+
+// Write `s`, preceded by the block boundaries counted since the last text (see
+// md_sel_block_text). Nothing is written for an empty `s`, which is what keeps a
+// copy from starting or ending on a newline.
+@(private = "file")
+md_sel_emit :: proc(sb: ^strings.Builder, nl: ^int, cap_nl: bool, s: string) {
+	if len(s) == 0 {return}
+	if strings.builder_len(sb^) > 0 {
+		n := min(nl^, 2) if cap_nl else nl^
+		for _ in 0 ..< n {strings.write_byte(sb, '\n')}
+	}
+	nl^ = 0
+	strings.write_string(sb, s)
 }
 
 
@@ -6373,7 +6423,7 @@ md_zebra_row_for_test :: proc(trow: int) -> bool {return md_zebra_row(trow)}
 @(private = "file")
 md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my: f32) -> (Md_Pos, bool) {
 	lay := blk.lay
-	if lay == nil || len(lay.sh.glyphs) == 0 {return {}, false}
+	if lay == nil || len(lay.sh.glyphs) == 0 || len(lay.sh.line_boxes) == 0 {return {}, false}
 	// Which visual line the point is on, bounded to the lines this block was
 	// ADMITTED -- a line the pane refused was never drawn, so a point cannot be
 	// on it even though the layout has geometry for it.
@@ -6384,10 +6434,19 @@ md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my:
 		if my >= top && my < top + lb.h {line = i;break}
 	}
 	if line < 0 {
-		// Above the first admitted line or below the last: clamp to the block's
-		// nearer end so a drag that runs off the block still resolves inside it.
-		last := max(0, min(len(lay.sh.line_boxes), ad.lines if ad.lines > 0 else len(lay.sh.line_boxes)) - 1)
-		line = 0 if my < ytop else last
+		// Between lines, or above the first admitted line or below the last: the
+		// NEAREST admitted line. It used to be "line 0 if above the block's top,
+		// else the last line", so a point in a block's own top padding (a callout's
+		// title row, a list item's 1.2 px, a table row's cell padding) -- below
+		// ytop but above the first line box -- resolved to the block's LAST line.
+		best_d := f32(1e30)
+		for lb, i in lay.sh.line_boxes {
+			if ad.lines > 0 && i >= ad.lines {break}
+			top := ytop + lb.top
+			dist := top - my if my < top else my - (top + lb.h)
+			if dist < best_d {best_d, line = dist, i}
+		}
+		if line < 0 {line = 0}
 	}
 	best := -1
 	best_after := false
@@ -6427,6 +6486,11 @@ md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my:
 	}
 	return Md_Pos{block = blk.start, span = int(g.span), off = off}, true
 }
+
+// Does a press have anything in this block to land on? md_pass's selection probe
+// passes over a block that drew no glyphs (see its comment there).
+@(private = "file")
+md_block_has_text :: #force_inline proc(lay: ^Md_Layout) -> bool {return lay != nil && len(lay.sh.glyphs) > 0}
 
 // The rendered position under a client-space point in the preview pane, or
 // ok=false when the point is not in the pane at all.

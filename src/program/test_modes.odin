@@ -3306,6 +3306,136 @@ when NEWTPAD_TESTS {
 		li_chk(bad, i_settle >= 0 && i_gate > i_settle && i_drags > i_settle, fmt.tprintf("...ahead of the content gate and of Drag_Latches (at %d; gate %d, drags %d)", i_settle, i_gate, i_drags))
 	}
 
+	// The owner's "I couldn't copy from blocks in the preview" (2026-12-10). A
+	// press that landed on no glyph -- the air between two blocks, a fence's
+	// padding or a blank line inside it, a rule, a drawn image -- resolved to
+	// nothing, the probe fell through to its below-every-block clamp, and the
+	// selection was anchored at the END OF THE DOCUMENT. v0.62.0's and v0.92.0's
+	// drags all started and ended on a paragraph's glyphs, so none of them ever
+	// pressed anywhere else.
+	//
+	// Two checks, both over every block kind in one fixture:
+	//   1. the hit-test is MONOTONE down the pane: a lower point never resolves to
+	//      an earlier position (the old clamp was a jump to the end and back);
+	//   2. per construct, a drag from the air above it to the air above the next
+	//      one, through the loop's own frame calls, copies exactly its text.
+	// A table cell long enough to wrap: its row has cell padding ABOVE the first
+	// line box, inside the block's band -- the case md_block_pos_at's line pick
+	// got wrong (a point there resolved to the row's LAST line).
+	MD_SEL_LONG :: "a cell long enough to wrap onto a second and a third line inside the preview column, so that its row is several line boxes tall and has padding above the first of them"
+	MD_SEL_BLOCKS_SRC ::
+		"# Blocks\n\n" +
+		"Intro paragraph with `inline code` here and a note[^1].\n\n" +
+		"```python\ndef f(x):\n    return x + 1\n```\n\n" +
+		"    indented code line one\n    indented code line two\n\n" +
+		"> [!note] Callout title\n> Callout body text.\n\n" +
+		"> Quote line one\n> quote line two\n\n" +
+		"- outer item\n  - inner item\n- second item\n\n" +
+		"| Name | Qty |\n| --- | --- |\n| apple | 3 |\n| pear | 5 |\n\n" +
+		"| Wide |\n| --- |\n| " + MD_SEL_LONG + " |\n\n" +
+		"- [ ] open task\n- [x] done task\n\n" +
+		"$$\ne = mc^2\n$$\n\n" +
+		"![[other note]]\n\n" +
+		"![missing](no-such.png)\n\n" +
+		"```js\nlet a = 1\n\nlet b = 2\n```\n\n" +
+		"> [!tip] Code inside\n> ```c\n> int x;\n> ```\n\n" +
+		"Closing paragraph.\n\n" +
+		"[^1]: The footnote text.\n"
+
+	@(private = "file")
+	md_sel_blocks_part :: proc(bad: ^int, h: ^Headless_Gpu, px: f32) {
+		src := MD_SEL_BLOCKS_SRC
+		content := make([]u8, len(src))
+		copy(content, transmute([]u8)src)
+		doc := doc_from_content(content, "blocks.md", .UTF8)
+		defer doc_close(&doc)
+		W, H := f32(1280), f32(2400) // tall enough that the whole fixture is placed
+		SPLIT :: f32(0.5)
+		// [marker in the source, the construct's copy]. Each construct runs from its
+		// marker to the next one's.
+		Case :: struct {
+			name, at, want: string,
+		}
+		cases := [?]Case {
+			{"paragraph", "Intro paragraph", "Intro paragraph with inline code here and a note[1]."},
+			{"fence", "```python", "def f(x):\n    return x + 1"},
+			{"indented code", "    indented", "indented code line one\nindented code line two"},
+			{"callout", "> [!note]", "Callout title\nCallout body text."},
+			{"quote", "> Quote", "Quote line one\nquote line two"},
+			{"nested list", "- outer", "• outer item\n• inner item\n• second item"},
+			{"table", "| Name", "Name\tQty\napple\t3\npear\t5"},
+			{"table with a wrapped cell", "| Wide", "Wide\n" + MD_SEL_LONG},
+			{"task list", "- [ ]", "• open task\n• done task"},
+			{"math", "$$", "e = mc^2"},
+			{"embed", "![[other", "“other note” is not created yet."},
+			{"image", "![missing", "“no-such.png” could not be found."},
+			{"fence with a blank line", "```js", "let a = 1\n\nlet b = 2"},
+			{"fence in a callout", "> [!tip]", "Code inside\nint x;"},
+			{"closing paragraph", "Closing paragraph", "Closing paragraph."},
+		}
+		for mode in ([]Md_Mode{.Preview, .Split}) {
+			fmt.printfln("-- presses on no glyph, every block kind, in %v --", mode)
+			doc.md_mode = mode
+			doc.md_top = {}
+			md_sel_clear(&doc)
+			x0, x1, ytop, ybot, box_ok := md_pane_box(&doc, W, H, SPLIT)
+			li_chk(bad, box_ok, "the preview pane has a box")
+			if !box_ok {continue}
+			d := md_dump_for_test(&h.gfx, &h.text, &doc, px, x0, x1, ytop, ybot)
+			li_chk(bad, len(d.blocks) > 20 && d.blocks[len(d.blocks) - 1].start >= strings.index(src, "[^1]:"), fmt.tprintf("fixture: the whole document is placed (%d blocks)", len(d.blocks)))
+
+			// 1. Monotone down the pane, at three x's (the column's left edge, its
+			// middle, past the right of every line).
+			for fx in ([]f32{0.01, 0.5, 0.99}) {
+				mx := d.cx + d.column * fx
+				prev := Md_Pos{}
+				have := false
+				worst := ""
+				for y := ytop; y < ybot; y += 1 {
+					pos, ok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, mx, y)
+					if !ok {continue}
+					if have && md_pos_less(pos, prev) && worst == "" {
+						worst = fmt.tprintf("y %.0f -> %v after %v", y, pos, prev)
+					}
+					prev, have = pos, true
+				}
+				li_chk(bad, have && worst == "", fmt.tprintf("x at %.0f%% of the column: a lower point never resolves earlier in the text (%s)", fx * 100, worst if worst != "" else "monotone"))
+			}
+
+			// 2. Each construct, dragged from the air above it to the air above the
+			// next, copies exactly its own text.
+			top_of :: proc(d: ^Md_Dump, at: int) -> (y: f32, ok: bool) {
+				for b in d.blocks {if b.start >= at {return b.y, true}}
+				return 0, false
+			}
+			for c, i in cases {
+				at := strings.index(src, c.at)
+				nxt := strings.index(src, cases[i + 1].at) if i + 1 < len(cases) else strings.index(src, "[^1]:")
+				ya, aok := top_of(&d, at)
+				yb, bok := top_of(&d, nxt)
+				if !aok || !bok {
+					li_chk(bad, false, fmt.tprintf("fixture: %s is placed", c.name))
+					continue
+				}
+				start := [2]f32{d.cx + 3, ya - 2}
+				end := [2]f32{d.cx + d.column * 0.9, yb - 2}
+				win: plat.Window
+				win.dpi = 96
+				win.width, win.height = i32(W), i32(H)
+				md_sel_clear(&doc)
+				win.mouse_pressed, win.mouse_down, win.mouse_count = true, true, 1
+				win.mouse_x, win.mouse_y = i32(start.x), i32(start.y)
+				_ = md_sel_frame(h, &win, &doc, px, SPLIT)
+				win.mouse_x, win.mouse_y = i32(end.x), i32(end.y)
+				_ = md_sel_frame(h, &win, &doc, px, SPLIT)
+				win.mouse_down = false
+				_ = md_sel_frame(h, &win, &doc, px, SPLIT)
+				got, gok := md_preview_sel_text(&h.gfx, &h.text, &doc, px, W, H, SPLIT)
+				li_chk(bad, gok && got == c.want, fmt.tprintf("%s: a drag from the air above it to the air above the next copies %q (got %q; a %v, b %v)", c.name, c.want, got, doc.md_sel_a, doc.md_sel_b))
+			}
+		}
+	}
+
 	@(private = "file")
 	md_sel_drag_test_run :: proc() {
 		bad := 0
@@ -3347,8 +3477,12 @@ when NEWTPAD_TESTS {
 				// Find each paragraph's first row by asking the hit-test, so the
 				// fixture follows the layout rather than guessing pixel offsets.
 				y1, y2 := f32(-1), f32(-1)
+				// Probed a third of the way in and required to land past the block's
+				// first byte: since 2026-12-10 a point in the AIR above a block also
+				// resolves to that block (its start), and the drag below must start
+				// and end on a line of text, not in the gap above one.
 				for y := ytop; y < ybot && (y1 < 0 || y2 < 0); y += 1 {
-					if pos, ok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, x0 + 4, y); ok {
+					if pos, ok := md_preview_pos_at(&h.gfx, &h.text, &doc, px, W, H, SPLIT, x0 + (x1 - x0) * 0.3, y); ok && pos.off > 0 {
 						if y1 < 0 && pos.block == p1_start {y1 = y + 3}
 						if y2 < 0 && pos.block == p2_start {y2 = y + 3}
 					}
@@ -3411,6 +3545,9 @@ when NEWTPAD_TESTS {
 
 		// -- the latch never outlives the held button (whole-branch review) -------
 		md_sel_latch_part(&bad, &h, px, W, H)
+
+		// -- every block kind: presses on no glyph, and each construct's copy -------
+		md_sel_blocks_part(&bad, &h, px)
 
 		// -- MD-02: select all, copy, over a document of > 300 blocks ------------
 		fmt.println("-- MD-02: Ctrl+A, Ctrl+C over 320 paragraphs (640 blocks with the blanks) --")
@@ -56626,6 +56763,11 @@ if __name__ == "__main__":
 			ms(&bad, bullet_kept, "...with their bullet, not as bare fragments")
 			// The tab is what makes a pasted table land in a spreadsheet's columns.
 			ms(&bad, strings.contains(got, "\t"), "table cells are TAB-separated")
+			// One newline between rows: the separator row is structure, not a line
+			// of the copy (it used to leave an empty line under the header).
+			ms(&bad, strings.contains(got, "a\tb\n1\t2"), fmt.tprintf("...and rows are one newline apart, the separator row contributing no line (%q)", got[max(0, len(got) - 12):]))
+			ms(&bad, !strings.has_suffix(got, "\n") && !strings.has_prefix(got, "\n"), "a copy neither starts nor ends on a newline")
+			ms(&bad, strings.contains(got, "here.\n\nSecond one."), "two paragraphs copy one blank line apart")
 
 			fmt.println("-- a partial selection is trimmed at BOTH ends --")
 			// Two positions inside the same paragraph: the copy must be a strict
