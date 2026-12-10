@@ -539,7 +539,15 @@ when NEWTPAD_TESTS {
 		}
 		k, ok := key_from_name(rest)
 		if !ok {return a, "bad_chord", fmt.tprintf("unknown key %q in %q", rest, s)}
-		if k == .F10 && !a.ctrl {return a, "refused_modal_chord", fmt.tprintf("%q enters the menu-bar modal loop, which takes the keyboard", s)}
+		// Shift+F10 (no Alt, no Ctrl) is allowed: wnd_proc takes it as the
+		// context-menu key and never hands it to DefWindowProc. Bare F10 and any
+		// Alt+F10 still go to DefWindowProc and are refused. An Alt already held by
+		// a `mod` command would make Shift+F10 a SYS chord, so that is refused too.
+		if k == .F10 {
+			_, _, held_alt := plat.drive_mods_held()
+			shift_f10 := a.shift && !a.alt && !a.ctrl && !held_alt
+			if !a.ctrl && !shift_f10 {return a, "refused_modal_chord", fmt.tprintf("%q enters the menu-bar modal loop, which takes the keyboard", s)}
+		}
 		a.key = k
 		return a, "", ""
 	}

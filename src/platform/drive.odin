@@ -115,7 +115,7 @@ when NEWTPAD_TESTS {
 		     win.WM_NCMBUTTONDOWN, win.WM_NCMBUTTONUP, win.WM_NCMBUTTONDBLCLK,
 		     win.WM_NCMOUSEMOVE,
 		     win.WM_ACTIVATE, win.WM_MOUSEACTIVATE, win.WM_CAPTURECHANGED, win.WM_DROPFILES,
-		     win.WM_NCHITTEST, win.WM_SETCURSOR:
+		     win.WM_NCHITTEST, win.WM_SETCURSOR, win.WM_CONTEXTMENU:
 			return true
 		}
 		return false

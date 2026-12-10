@@ -289,6 +289,29 @@ key_chord_belongs_to_windows :: proc "contextless" (key: Key, alt: bool) -> bool
 	return key_belongs_to_windows(key, alt || key == .F10)
 }
 
+// Is this key-down the keyboard's context-menu request in its Shift+F10 form?
+// Shift alone: Ctrl+Shift+F10 is an ordinary chord, and with Alt held F10 is the
+// OS's (key_belongs_to_windows).
+is_shift_f10 :: proc "contextless" (key: Key, ctrl, shift, alt: bool) -> bool {
+	return key == .F10 && shift && !ctrl && !alt
+}
+
+// THE ONE PATH for a keyboard context-menu request, whatever produced it: the
+// Apps key's release, Shift+F10's press, or a WM_CONTEXTMENU with no point
+// (lParam -1) from anything else. It queues the same bare .Apps event, so the
+// program has one binding and one handler. Each gesture reaches this exactly
+// once because wnd_proc never lets DefWindowProc see an Apps up or a Shift+F10
+// down -- which are what make DefWindowProc raise WM_CONTEXTMENU(-1) itself,
+// and (for F10) arm the SC_KEYMENU menu-bar loop on the up.
+@(private)
+context_key :: proc "contextless" (w: ^Window) {
+	if w.key_count < len(w.key_events) {
+		w.kbd_nav = true
+		w.key_events[w.key_count] = {.Apps, false, false, false}
+		w.key_count += 1
+	}
+}
+
 // A raw key press, drained once per frame. The program maps (key, modifiers) to
 // a command via its keymap — the platform assigns no meaning.
 Key_Event :: struct {
@@ -412,6 +435,9 @@ Window :: struct {
 	alt_down:       bool,
 	alt_used:       bool, // another key was pressed while Alt was held
 	alt_tapped:     bool,
+	// A Shift+F10 down was taken as the context-menu key; its F10 up is ours too,
+	// so DefWindowProc never sees half of an F10 press (see context_key).
+	f10_ctx:        bool,
 	focus_lost:     bool, // activation lost this frame; close transient UI
 	// mouse (client coords)
 	mouse_x:       i32,
@@ -1064,6 +1090,28 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 			w.alt_down = false
 			return 0
 		}
+		if wparam == win.WPARAM(win.VK_F10) && w.f10_ctx {
+			w.f10_ctx = false
+			return 0 // the up of a Shift+F10 we took: never SC_KEYMENU
+		}
+	case win.WM_KEYUP:
+		if wparam == win.WPARAM(win.VK_F10) && w.f10_ctx {
+			w.f10_ctx = false
+			return 0
+		}
+		// The Apps key opens on RELEASE, as Windows' own WM_CONTEXTMENU does; the
+		// down is swallowed below. Not passed on, so DefWindowProc does not raise
+		// a second request as WM_CONTEXTMENU(-1).
+		if wparam == win.WPARAM(win.VK_APPS) {
+			context_key(w)
+			return 0
+		}
+	case win.WM_CONTEXTMENU:
+		// lParam -1 is a keyboard request from something other than our own two
+		// keys (they never reach DefWindowProc). A request WITH a point comes from
+		// a right-button release, and the menu already opened on the press.
+		if i32(uintptr(lparam)) == -1 {context_key(w)}
+		return 0
 	case win.WM_CAPTURECHANGED:
 		// Capture lost to a dialog, the file picker, or another window. The
 		// matching WM_LBUTTONUP goes there, not here, so without this mouse_down
@@ -1092,12 +1140,24 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		}
 		if w.alt_down {w.alt_used = true} // Alt is a modifier here, not a tap
 		key := vk_to_key(wparam)
-		if key == .None || key_belongs_to_windows(key, msg == win.WM_SYSKEYDOWN) {
-			break
-		}
 		ctrl := mod_down(win.VK_CONTROL)
 		shift := mod_down(win.VK_SHIFT)
 		alt := mod_down(win.VK_MENU)
+		// Shift+F10 is the context-menu key's other form. Asked BEFORE the
+		// Windows-owned check (F10 arrives as WM_SYSKEYDOWN even without Alt), and
+		// never passed on: DefWindowProc would raise WM_CONTEXTMENU(-1) -- a second
+		// request -- and arm the menu-bar loop for the F10 up. Auto-repeat does not
+		// reopen: only the first down (bit 30 clear) asks.
+		if is_shift_f10(key, ctrl, shift, alt) {
+			if (u32(uintptr(lparam)) >> 30) & 1 == 0 {context_key(w)}
+			w.f10_ctx = true
+			return 0
+		}
+		// The Apps key acts on its up (WM_KEYUP above); its down is only swallowed.
+		if key == .Apps {return 0}
+		if key == .None || key_belongs_to_windows(key, msg == win.WM_SYSKEYDOWN) {
+			break
+		}
 		if w.key_count < len(w.key_events) {
 			w.kbd_nav = true
 			w.key_events[w.key_count] = {key, ctrl, shift, alt}
