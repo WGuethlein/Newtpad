@@ -20491,7 +20491,9 @@ when NEWTPAD_TESTS {
 			// built-in, over a 64 KB head of near misses, all sharing ONE budget as
 			// langs_detect does. Without the sharing this is 32 x LANG_DETECT_STEPS.
 			N :: 32
-			defs: [N]base.Lang_Def
+			// Heap, not stack: 32 Lang_Defs are ~950 KB, which warned on every build.
+			defs := make([]base.Lang_Def, N)
+			defer delete(defs)
 			n := 0
 			for k in 0 ..< N {
 				src := strings.concatenate({fmt.tprintf("format = 1\nid = \"d%d\"\nname = \"D%d\"\n[detect]\n", k, k), "sample_line = 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b'\nmin_matches = 8\nconfirm_line = 'a{1,255}a*c'\n"}, context.temp_allocator)
