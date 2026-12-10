@@ -3548,6 +3548,34 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 //     (CommonMark: 4+ columns is an indented code block instead) and
 //     md_is_fence_line now agrees (see its own comment, Finding 2) -- so the
 //     seed correctly stays out, matching what a walk from byte 0 would do.
+// Is md_fence_seed's answer at `top_byte` KNOWN, or a guess? A guess in exactly the
+// cases it seeds "not in a fence" without having seen byte 0: a mapped document
+// past the resync window, and a cap hit -- which for Markdown is EVERY resync past
+// the window, since base.lex_markdown_resync_valid rejects every anchor -- while
+// no lex index is live (just opened, or the post-edit debounce). A document with
+// no Markdown lexer (an unsaved buffer) is answered by a Markdown resync of its
+// own, which is exact within the window and a guess past it.
+//
+// Fine for DRAWING (the seed's contract above); not for WRITING: md_task_box_at
+// refuses a toggle whose fence state is a guess, because "not in a fence" guessed
+// wrong puts the write inside a code block (2026-12-10 review, finding 1).
+// Costs one resync, so it is asked only where a decision depends on it -- the
+// cached container seed (once per revision) and a click -- never per frame.
+md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
+	if doc == nil || top_byte <= 0 {return true}
+	lexer, stateful, anchor, validate := doc_lexer(doc)
+	if lexer != base.lex_markdown || !stateful {
+		// The Markdown row's own anchor and validator (EXT_LEXERS): with an empty
+		// anchor lex_resync_state answers .Normal without reading anything.
+		lexer, anchor, validate = base.lex_markdown, "```", base.lex_markdown_resync_valid
+	} else if lex_index_live(doc) && top_byte <= doc.lex_idx.total {
+		return true
+	}
+	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return false}
+	_, cap_hit := lex_resync_state(doc, top_byte, LEX_RESYNC_WINDOW, lexer, anchor, validate)
+	return !cap_hit
+}
+
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
 	if doc == nil || top_byte <= 0 {return {}, nil}
 	// Finding 4 (2026-07 review): in .Preview mode markdown_draw REPLACES the

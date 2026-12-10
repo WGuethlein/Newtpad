@@ -10310,6 +10310,53 @@ when NEWTPAD_TESTS {
 			}
 		}
 
+		fmt.println("-- a task toggle never writes on a guessed fence state (review 2026-12-10, finding 1) --")
+		{
+			// A fence opened 90 KB above the task line, no lex index (a document just
+			// opened, or in the post-edit debounce): the resync cannot reach byte 0, so
+			// "not in a fence" is a guess. Blank lines in the filler give the container
+			// seed resets, so the CONTAINER seed is exact -- the fence state is the only
+			// thing unknown, which is the exact shape that wrote into a code block.
+			filler :: proc(b: ^strings.Builder, n: int) {
+				for b.buf != nil && strings.builder_len(b^) < n {strings.write_string(b, "filler text for the window\n\n")}
+			}
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "```\n")
+			filler(&b, 90 * 1024)
+			task_at := strings.builder_len(b)
+			strings.write_string(&b, "- [ ] in fence\n```\n")
+			d := doc_from_content(transmute([]u8)strings.clone(strings.to_string(b)), "probe.md", .UTF8)
+			defer doc_close(&d)
+			ck(&bad, !lex_index_live(&d), "the probe has no live lex index (the case under test)")
+			ck(&bad, !md_fence_known(&d, task_at), "md_fence_known: 90 KB past an opener with no index is a guess")
+			_, _, ok := md_task_box_at(&d, task_at)
+			ck(&bad, !ok, fmt.tprintf("a task line inside a fence 90 KB down is REFUSED (ok %v)", ok))
+
+			// The same task line with no fence and the same distance: refused too -- the
+			// seed cannot tell, and that is the safe direction. Within the window it is
+			// accepted, so the refusal is the guess and not tasks in general.
+			b2 := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b2, "intro\n\n")
+			filler(&b2, 8 * 1024)
+			near_at := strings.builder_len(b2)
+			strings.write_string(&b2, "- [ ] near\n")
+			d2 := doc_from_content(transmute([]u8)strings.clone(strings.to_string(b2)), "near.md", .UTF8)
+			defer doc_close(&d2)
+			ck(&bad, md_fence_known(&d2, near_at), "8 KB down the resync reaches byte 0: known")
+			nat, ndone, nok := md_task_box_at(&d2, near_at)
+			ck(&bad, nok && !ndone && nat == near_at + 2, fmt.tprintf("a task 8 KB down is accepted (ok %v at %d)", nok, nat - near_at))
+			// ...and a fenced one within the window is refused for the right reason.
+			b3 := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b3, "```\n")
+			filler(&b3, 8 * 1024)
+			f_at := strings.builder_len(b3)
+			strings.write_string(&b3, "- [ ] in fence\n```\n")
+			d3 := doc_from_content(transmute([]u8)strings.clone(strings.to_string(b3)), "near-fence.md", .UTF8)
+			defer doc_close(&d3)
+			_, _, fok := md_task_box_at(&d3, f_at)
+			ck(&bad, md_fence_known(&d3, f_at) && !fok, fmt.tprintf("a task in a fence 8 KB down: state known, still refused (ok %v)", fok))
+		}
+
 		fmt.println("-- the look-back bound: exact within it, local (never confidently wrong) beyond --")
 		{
 			// A callout whose body runs far past MD_CTX_LOOKBACK lines: no line in it

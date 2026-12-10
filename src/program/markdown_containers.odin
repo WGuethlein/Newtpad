@@ -511,8 +511,14 @@ md_ctx_is_reset :: proc(line, above: string, at_top: bool) -> bool {
 // for the bound and what happens beyond it. `in_fence` is overridden only when the
 // seed is exact: a fence inside a container (`> ````) is invisible to the lexer
 // md_fence_seed asks, and only this walk can see it.
-md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence) -> (ctx: Md_Ctx) {
-	ctx, _ = md_ctx_seed_memo(doc, p, in_fence, nil)
+//
+// `fence_known` (optional) says whether the fence state handed back is KNOWN or
+// md_fence_seed's guess at the reset (md_fence_known): a writer must refuse on a
+// guess even when the container seed itself is exact.
+md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, fence_known: ^bool = nil) -> (ctx: Md_Ctx) {
+	rec: Md_Seed_Cache
+	ctx, rec = md_ctx_seed_memo(doc, p, in_fence, nil)
+	if fence_known != nil {fence_known^ = rec.fence_known}
 	return
 }
 
@@ -551,6 +557,10 @@ Md_Seed_Cache :: struct {
 	k:        int, // exact: lines from p's own line up to the reset (0 = p's line is one)
 	bud:      int, // the topmost line start the byte budget was checked at
 	fence:    Md_Fence, // exact: the fence state at p
+	// Whether `fence` is known or rests on md_fence_seed's guess at the reset
+	// (md_fence_known). Sticky through the forward walk: a fence line after an
+	// unknown state cannot be told an opener from a closer.
+	fence_known: bool,
 	ctx:      Md_Ctx,
 }
 
@@ -561,7 +571,7 @@ md_ctx_seed_memo :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, from: ^Md_
 	rec.p = p
 	if doc == nil || p <= 0 {
 		ctx.exact = true
-		rec.ctx = ctx
+		rec.ctx, rec.fence_known = ctx, true
 		return
 	}
 	buf, abuf: [RENDER_LINE_CAP]u8
@@ -611,12 +621,17 @@ md_ctx_seed_memo :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, from: ^Md_
 		}
 		c, f, x = from.ctx, from.fence, from.p
 		rec.k, rec.bud = from.k + found_k, from.bud
+		rec.fence_known = from.fence_known
 	} else {
 		if r < 0 {
 			rec.bud = bud
 			return // unknown: exact = false, read locally
 		}
-		if r > 0 {f, _ = md_fence_seed(doc, r)}
+		rec.fence_known = true
+		if r > 0 {
+			f, _ = md_fence_seed(doc, r)
+			rec.fence_known = md_fence_known(doc, r)
+		}
 		c = Md_Ctx {
 			exact = true,
 		}
@@ -1961,6 +1976,11 @@ md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px,
 		if b.kind != .List || !b.task || b.marker[2] <= 0 {continue}
 		r := b.marker
 		if mx >= r[0] - slack && mx < r[0] + r[2] + slack && my >= r[1] - slack && my < r[1] + r[3] + slack {
+			// Clickable only where a toggle would be accepted: no hand cursor and no
+			// click on a box whose line md_task_box_at refuses (a guessed fence state,
+			// an inexact seed). The box still draws -- the preview's reading is a
+			// best guess -- but it never promises a write it will not make.
+			if _, _, ok := md_task_box_at(doc, b.start); !ok {return}
 			return b.start, b.done, true
 		}
 	}
@@ -2006,8 +2026,13 @@ md_task_box_at :: proc(doc: ^Document, ls: int) -> (at: int, done, ok: bool) {
 	// The draw's own fence answer first (md_walk seeds the same way); the container
 	// seed overrides it only when exact.
 	f, _ := md_fence_seed(doc, ls)
-	ctx := md_ctx_seed(doc, ls, &f)
+	known := false
+	ctx := md_ctx_seed(doc, ls, &f, &known)
 	if !ctx.exact {return}
+	// The fence state is a GUESS (md_fence_known: a mapped file, or no lex index yet
+	// past the resync window): "not in a fence" guessed wrong would write the tick
+	// into a code block. Refused, as an inexact container seed is.
+	if !known {return}
 	if f.n > 0 {return} // inside a fence: not a task
 	buf: [RENDER_LINE_CAP]u8
 	line, _, capped := md_line_at(doc, ls, buf[:])
