@@ -34,6 +34,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -369,12 +370,22 @@ spool_dir :: proc() -> (dir: string, ok: bool) {
 	return dir, true
 }
 
-// A fresh spool path for one pin: never reused, so CREATE_NEW never collides.
+// A fresh spool path for one pin, so the pin's CREATE_NEW does not collide. The
+// pid and a per-process sequence are not enough on their own: a run that died
+// without its handle closing (power loss -- DELETE_ON_CLOSE covers a crash) can
+// leave spool-<pid>-1.tmp behind, the next run with the same pid then failed
+// every pin with Pin_Fail.Spool until the startup sweep ran. So the name also
+// carries the wall clock, and a name that exists is skipped.
 spool_path_new :: proc() -> (path: string, ok: bool) {
 	@(static) seq: int
 	dir := spool_dir() or_return
-	seq += 1
-	return fmt.tprintf("%s%cspool-%d-%d.tmp", dir, filepath.SEPARATOR, os.get_pid(), seq), true
+	stamp := u64(time.time_to_unix_nano(time.now()))
+	for _ in 0 ..< 16 {
+		seq += 1
+		path = fmt.tprintf("%s%cspool-%d-%d-%x.tmp", dir, filepath.SEPARATOR, os.get_pid(), seq, stamp)
+		if exists, _ := plat.path_exists(path); !exists {return path, true}
+	}
+	return "", false
 }
 
 spool_sweep :: proc() {

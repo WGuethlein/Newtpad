@@ -19978,6 +19978,65 @@ if __name__ == "__main__":
 			doc_close(&d)
 		}
 
+		// 8. A pin refused for a reason that can go away is tried again: no space,
+		// every interval (here 150 ms, really a minute) until the check passes; a
+		// spool that could not be made, only after another edit.
+		fmt.println("-- a refused pin is retried: no space once space is back, a spool error after the next edit --")
+		pin_retry_ms = 150
+		defer pin_retry_ms = PIN_RETRY_MS
+		{
+			path := st_path(dir, "retry-space.txt")
+			data := st_fixture(path, ST_SIZE)
+			defer delete(data)
+			defer st_clean(path)
+			if d, ok := pnt_open_edit(&bad, path); ok {
+				plat.file_source_free_space_override = 0
+				pnt_settle(&d, 2)
+				for _ in 0 ..< 3 {pnt_frame(&d)}
+				refused, why := doc_pin_refused(&d)
+				txt := strings.trim_space(status_pin_text(&d))
+				st_chk(&bad, refused && why == .No_Space && strings.contains(txt, "retrying") && d.pin_retries == 0, fmt.tprintf("no space: refused (%v %v), status %q, not retried within the interval (%d)", refused, why, txt, d.pin_retries))
+				plat.file_source_free_space_override = -1 // space is back
+				for t0 := time.tick_now(); !plat.file_source_pinned(d.fsrc) && pnt_within(t0, 5); {
+					pnt_frame(&d)
+					time.sleep(time.Millisecond)
+				}
+				st_chk(&bad, plat.file_source_pinned(d.fsrc) && d.pin_retries == 1, fmt.tprintf("space back: retried once after the interval and pinned (pinned %v, retries %d)", plat.file_source_pinned(d.fsrc), d.pin_retries))
+				doc_close(&d)
+			}
+			plat.file_source_free_space_override = -1
+		}
+		{
+			path := st_path(dir, "retry-spool.txt")
+			data := st_fixture(path, ST_SIZE)
+			defer delete(data)
+			defer st_clean(path)
+			if d, ok := pnt_open_edit(&bad, path); ok {
+				plat.file_source_spool_fail = true
+				pnt_settle(&d, 2)
+				plat.file_source_spool_fail = false
+				pnt_frame(&d)
+				time.sleep(time.Duration(pin_retry_ms * 3) * time.Millisecond)
+				for _ in 0 ..< 3 {pnt_frame(&d)}
+				refused, why := doc_pin_refused(&d)
+				txt := strings.trim_space(status_pin_text(&d))
+				st_chk(&bad, refused && why == .Spool && strings.contains(txt, "next edit") && d.pin_retries == 0, fmt.tprintf("spool error: refused (%v %v), status %q, and with no edit not retried even past the interval (%d)", refused, why, txt, d.pin_retries))
+				doc_insert_text(&d, transmute([]u8)string("x"))
+				for t0 := time.tick_now(); !plat.file_source_pinned(d.fsrc) && pnt_within(t0, 5); {
+					pnt_frame(&d)
+					time.sleep(time.Millisecond)
+				}
+				st_chk(&bad, plat.file_source_pinned(d.fsrc) && d.pin_retries == 1, fmt.tprintf("after an edit: retried once and pinned (pinned %v, retries %d)", plat.file_source_pinned(d.fsrc), d.pin_retries))
+				doc_close(&d)
+			}
+			plat.file_source_spool_fail = false
+		}
+
+		// 9. Save over a damaged document asks when the path is the same FILE,
+		// however it is spelled (commands.odin, save_checked).
+		fmt.println("-- the damaged-save question compares paths as Windows does --")
+		st_chk(&bad, save_same_path(`C:\Logs\App.log`, `c:/logs/app.LOG`) && !save_same_path(`C:\Logs\App.log`, `C:\Logs\App.log.1`), "case and separators do not make a different file; a different name does")
+
 		// 6. Leftovers from a crashed run are swept; nothing else in the directory.
 		fmt.println("-- leftover spools are swept --")
 		{

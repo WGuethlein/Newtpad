@@ -12,6 +12,7 @@ import "core:math"
 import "core:slice"
 import "core:strings"
 import "core:thread"
+import "core:time"
 import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
@@ -1158,8 +1159,11 @@ status_pin_text :: proc(doc: ^Document) -> string {
 		return fmt.tprintf("  Securing original… %d%%", done * 100 / max(total, 1))
 	}
 	if refused, why := doc_pin_refused(doc); refused {
-		if why == .No_Space {return "  [NOT SECURED - no free space for a private copy of the original; Save to keep your edits]"}
-		return "  [NOT SECURED - could not make a private copy of the original; Save to keep your edits]"
+		// When it will try again (doc_pin_poll): the space check is cheap and
+		// writes nothing, so it is retried every interval; a spool that could not be
+		// made or written is retried only after another edit.
+		if why == .No_Space {return "  [NOT SECURED - no free space for a private copy of the original (retrying each minute); Save to keep your edits]"}
+		return "  [NOT SECURED - could not make a private copy of the original (retried after your next edit, at most once a minute); Save to keep your edits]"
 	}
 	return ""
 }
@@ -2869,6 +2873,11 @@ Document :: struct {
 	// (or with the pin unavailable): the source is frozen, uncached ranges read
 	// as gaps, and a save to the same path asks first. Spec section 4.
 	src_damaged:  bool,
+	// A pin refused for no space or a spool error is retried (doc_pin_retry):
+	// when it was first seen to fail, the revision then, and how many retries ran.
+	pin_failed_at:  time.Tick,
+	pin_failed_rev: u64,
+	pin_retries:    int,
 	// session_save's last good backup of this buffer, as backup index + 1 (0 =
 	// none). A save whose collect faulted keeps that one rather than writing
 	// zeros over it (06-06).
@@ -3564,13 +3573,50 @@ doc_pin_poll :: proc(d: ^Document) {
 		if !ok {return}
 		plat.file_source_pin_start(fs, spool)
 	case .Failed:
-		if why == .Source_Changed && d.modified && !d.src_damaged {
-			d.src_damaged = true
-			find_invalidate(d)
-			plat.file_source_freeze(fs)
+		switch why {
+		case .Source_Changed:
+			if d.modified && !d.src_damaged {
+				d.src_damaged = true
+				find_invalidate(d)
+				plat.file_source_freeze(fs)
+			}
+		case .No_Space, .Spool, .Write:
+			doc_pin_retry(d, why)
+		case .None, .Cancelled:
 		}
 	case .Running, .Done:
 	}
+}
+
+// A pin refused for a reason that can go away -- the volume was full, the spool
+// could not be made or written -- is tried again rather than left unprotected
+// for the rest of the session. Bounded: at most once per PIN_RETRY_MS. A full
+// volume is retried every interval (pin_start's free-space check is one call
+// and writes nothing, so "space was freed" is exactly that check passing); a
+// spool failure only after another edit, since each try may write gigabytes
+// before failing the same way again.
+PIN_RETRY_MS :: 60_000
+when NEWTPAD_TESTS {
+	// pintest shortens the interval instead of waiting a minute.
+	pin_retry_ms := PIN_RETRY_MS
+} else {
+	pin_retry_ms :: PIN_RETRY_MS
+}
+
+@(private = "file")
+doc_pin_retry :: proc(d: ^Document, why: plat.Pin_Fail) {
+	if !d.modified || d.src_damaged {return}
+	if d.pin_failed_at == {} {
+		// First sight of this failure: the interval starts now.
+		d.pin_failed_at = time.tick_now()
+		d.pin_failed_rev = d.revision
+		return
+	}
+	if time.duration_milliseconds(time.tick_since(d.pin_failed_at)) < f64(pin_retry_ms) {return}
+	if why != .No_Space && d.revision == d.pin_failed_rev {return}
+	d.pin_failed_at = {}
+	d.pin_retries += 1
+	if plat.file_source_pin_reset(fs = d.fsrc) {doc_pin_poll(d)}
 }
 
 // Is the pin copying? (done, total) for the status bar's progress.

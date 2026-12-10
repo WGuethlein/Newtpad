@@ -245,6 +245,8 @@ when NEWTPAD_TESTS {
 	file_source_pin_hook: proc(fs: ^File_Source, off: int)
 	// Free bytes the pin's space check sees; negative = ask the volume.
 	file_source_free_space_override: i64 = -1
+	// Makes the pin's spool creation fail (Pin_Fail.Spool): pintest's retry row.
+	file_source_spool_fail: bool
 
 	// Can the lock be taken right now? srctest asks while a read is stalled
 	// inside the I/O: the lock must be free then.
@@ -1006,6 +1008,7 @@ file_source_pin_start :: proc(fs: ^File_Source, spool_path: string) -> bool {
 		}
 	}
 	if !have || u64(avail) < u64(fs.len) + FILE_SOURCE_PIN_MARGIN {return fail(fs, .No_Space)}
+	when NEWTPAD_TESTS {if file_source_spool_fail {return fail(fs, .Spool)}}
 	h := win.CreateFileW(
 		wide_path(spool_path),
 		win.GENERIC_READ | win.GENERIC_WRITE,
@@ -1031,6 +1034,27 @@ file_source_pin_poll :: proc(fs: ^File_Source) -> (st: Pin_State, done, total: i
 }
 
 file_source_pinned :: proc(fs: ^File_Source) -> bool {return intrinsics.atomic_load(&fs.pinned)}
+
+// Back to None after a failure that can go away (No_Space, Spool, Write), so the
+// owner may start the pin again. False -- and nothing changes -- for any other
+// state: a source that changed stays failed, and a running or finished pin is
+// left alone. The failed worker (a Write failure had one) is joined first; it
+// already closed its spool.
+file_source_pin_reset :: proc(fs: ^File_Source) -> bool {
+	if Pin_State(intrinsics.atomic_load(&fs.pin_state)) != .Failed {return false}
+	switch Pin_Fail(intrinsics.atomic_load(&fs.pin_fail)) {
+	case .No_Space, .Spool, .Write:
+	case .None, .Source_Changed, .Cancelled:
+		return false
+	}
+	if file_source_state(fs) >= .Changed {return false}
+	file_source_pin_join(fs)
+	intrinsics.atomic_store(&fs.pin_cancel, false)
+	intrinsics.atomic_store(&fs.pin_done, 0)
+	intrinsics.atomic_store(&fs.pin_fail, u8(Pin_Fail.None))
+	intrinsics.atomic_store(&fs.pin_state, u8(Pin_State.None))
+	return true
+}
 
 // Cancel a running pin and wait for its worker. Idempotent.
 file_source_pin_join :: proc(fs: ^File_Source) {

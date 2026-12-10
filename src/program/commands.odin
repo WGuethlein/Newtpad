@@ -700,6 +700,15 @@ report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Win
 // The lossy check collects the buffer, and so does the save, so a CP1252 file is
 // collected twice. Acceptable while CP1252 means "small legacy file"; if that
 // stops being true, have doc_save_err report the loss instead.
+// Do two paths name the same file, as far as their spelling can tell? Case and
+// separator insensitive (NTFS and ReFS are case-insensitive by default). Not
+// a resolution of links or 8.3 names.
+save_same_path :: proc(a, b: string) -> bool {
+	na, _ := strings.replace_all(a, "/", "\\", context.temp_allocator)
+	nb, _ := strings.replace_all(b, "/", "\\", context.temp_allocator)
+	return strings.equal_fold(na, nb)
+}
+
 @(private = "file")
 save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -> bool {
 	// An open grid cell is committed BEFORE anything reads the buffer: what is
@@ -709,9 +718,19 @@ save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -
 	// The original changed on disk under unsaved edits before it was secured
 	// (block-read spec section 4, src_damaged): writing back over it is asked, not
 	// assumed. Save As to another path is not -- it overwrites nothing of theirs.
-	if doc.src_damaged && path == doc.path {
-		q := "The file this document was opened from changed on disk before Newtpad could secure a private copy of it, so parts of this document may be missing.\n\nSave over the changed file anyway? (Save will refuse if a missing part is needed. Choose No and use Save As to keep both.)"
-		if !plat.confirm_question(w.hwnd if w != nil else nil, q) {return false}
+	// The same file, however the path is spelled: Windows paths are
+	// case-insensitive, and a Save As dialog hands back its own spelling. An
+	// exact compare let "Save As" onto the same file under a different case skip
+	// the question. No goes straight to Save As (another path keeps both).
+	if doc.src_damaged && save_same_path(path, doc.path) {
+		q := "The file this document was opened from changed on disk before Newtpad could secure a private copy of it, so parts of this document may be missing.\n\nSave over the changed file anyway? (Save will refuse if a missing part is needed.)\n\nChoose No to save to a different file instead."
+		if !plat.confirm_question(w.hwnd if w != nil else nil, q) {
+			if w == nil {return false}
+			np, ok := plat.file_save_dialog(w.hwnd)
+			if !ok {return false}
+			// Asks again only if the user picked the same file after all.
+			return save_checked(app, doc, np, w)
+		}
 	}
 	if doc.enc == .CP1252 {
 		body := base.pt_collect(&doc.pt, context.temp_allocator)
