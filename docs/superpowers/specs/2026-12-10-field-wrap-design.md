@@ -773,3 +773,12 @@ Each task is reviewable alone.
 - E:\Code\Newtpad\src\program\langs.odin, plus a new src\program\langs\angle-field-log.lang and src\program\fields.odin: built-ins, `langs_detect_fields`, `Field_Source`, the cache.
 - E:\Code\Newtpad\src\program\commands.odin: `Toggle_Field_Wrap`, the Ctrl+Alt+Z row, `filter_cmd_class` 1649, `Toggle_Wrap` 2299.
 - E:\Code\Newtpad\src\program\view.odin, app.odin 348, settings.odin, session.odin 501/719/815, menu.odin 179/622, main.odin 2130/3506: the view value, memory and label.
+
+---
+
+## Owner decisions (Wyatt, 2026-12-10)
+
+- D1: the header row holds the timestamp, the ids and the exe; the level gets its own row.
+- D4: the chord is Ctrl+Alt+Z.
+- D5: `key=value` colouring in the message only when the file type IS the vendor format; a borrowed split keeps the `Log` type's message colouring.
+- D2, D3, D6, D7, D8 stand as recommended.
