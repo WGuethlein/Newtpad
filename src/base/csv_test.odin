@@ -139,6 +139,96 @@ test_csv_cr_at_end :: proc(t: ^testing.T) {
 	csv_expect(t, {strings.trim_suffix("a,\"b\"\r", "\r"), ',', {"a", "b"}, nil}, "after the caller's strip")
 }
 
+// A line that begins inside a quote opened on an earlier line: the first field's
+// body starts at byte 0 with no opening quote, and the rest of the line parses as
+// usual once it closes.
+@(test)
+test_csv_in_quote_start :: proc(t: ^testing.T) {
+	line := `line2",c`
+	pos := 0
+	f, ok := csv_next_field(line, ',', &pos, true)
+	testing.expect(t, ok && f.cont && !f.quoted && !f.open && f.s == 0 && f.e == 6, "continued field closes at its quote")
+	testing.expect_value(t, csv_field_value(line, f), "line2")
+	g, gok := csv_next_field(line, ',', &pos)
+	testing.expect(t, gok && !g.cont && line[g.s:g.e] == "c", "the field after it is ordinary")
+	// Still open at the end: the record runs on to a third line.
+	pos = 0
+	m, _ := csv_next_field("mid,dle", ',', &pos, true)
+	testing.expect(t, m.open && m.cont && m.e == 7, "a continued field that never closes swallows the delimiter")
+	// "" inside the continued body is an escape, not a close.
+	pos = 0
+	e, _ := csv_next_field(`a""b",x`, ',', &pos, true)
+	testing.expect(t, !e.open && e.e == 5, "an escaped quote does not close a continued body")
+	testing.expect_value(t, csv_field_value(`a""b",x`, e), `a"b`)
+
+	testing.expect(t, csv_line_ends_in_quote(`a,"line1`, ',', false), "opens")
+	testing.expect(t, !csv_line_ends_in_quote(`line2",c`, ',', true), "closes")
+	testing.expect(t, csv_line_ends_in_quote(`mid`, ',', true), "stays open")
+	testing.expect(t, csv_line_ends_in_quote(``, ',', true), "a blank line inside a record stays open")
+	testing.expect(t, !csv_line_ends_in_quote(`5" pipe,steel`, ',', false), "a mid-field quote opens nothing")
+	testing.expect(t, !csv_line_ends_in_quote(`"x"`, ',', true), "a continued line's first quote closes it, and the rest is trailing data")
+	testing.expect(t, csv_line_ends_in_quote(`",x,"y`, ',', true), "...closed, then a new quoted field opens and runs on")
+}
+
+// The streaming scan on hand-written input, state checked at each line start.
+@(test)
+test_csv_scan_line_starts :: proc(t: ^testing.T) {
+	src := "h0,h1\na,\"line1\nmid\nl3\",c\nx,y\n"
+	// line starts: 0 h0, 6 a, 15 mid, 19 l3, 25 x
+	Want :: struct {
+		off: int,
+		inq: bool,
+	}
+	wants := []Want{{0, false}, {6, false}, {15, true}, {19, true}, {25, false}}
+	for w in wants {
+		st := csv_scan(.Field_Start, transmute([]u8)src[:w.off], ',')
+		testing.expectf(t, csv_scan_in_quote(st) == w.inq, "offset %d (%q): in quote %v, want %v", w.off, src[w.off:], csv_scan_in_quote(st), w.inq)
+	}
+	// A quote is not special under a delimiter that is not the field boundary.
+	st := csv_scan(.Field_Start, transmute([]u8)string("a;\"x\n"), ',')
+	testing.expect(t, !csv_scan_in_quote(st), "under ',' the quote after ';' is mid-field")
+	st = csv_scan(.Field_Start, transmute([]u8)string("a;\"x\n"), ';')
+	testing.expect(t, csv_scan_in_quote(st), "under ';' it opens a field")
+}
+
+// THE CARRY PROPERTY. On random multi-line input:
+//   1. csv_scan's state at every line start equals csv_line_ends_in_quote carried
+//      line by line from the file's start -- the streaming form agrees with the
+//      grammar the grid parses with;
+//   2. a scan stopped at a random offset and resumed equals one from scratch -- the
+//      checkpoints table.odin caches are as good as a re-read from byte 0.
+@(test)
+test_csv_scan_property_carry :: proc(t: ^testing.T) {
+	rand.reset(0xc0ffee_51)
+	for delim in ([]u8{',', ';', '\t'}) {
+		alphabet := [6]u8{'a', '"', delim, '\n', ' ', '\r'}
+		buf: [64]u8
+		for iter in 0 ..< 20000 {
+			n := int(rand.uint32() % u32(len(buf) + 1))
+			for k in 0 ..< n {buf[k] = alphabet[rand.uint32() % len(alphabet)]}
+			data := buf[:n]
+			// 1. every line start, against the reference carry
+			inq := false
+			ls := 0
+			for {
+				st := csv_scan(.Field_Start, data[:ls], delim)
+				if !testing.expectf(t, csv_scan_in_quote(st) == inq, "iter %d delim %q %q: line start %d scan says %v, reference %v", iter, delim, string(data), ls, csv_scan_in_quote(st), inq) {return}
+				e := ls
+				for e < n && data[e] != '\n' {e += 1}
+				if e >= n {break}
+				inq = csv_line_ends_in_quote(string(data[ls:e]), delim, inq)
+				ls = e + 1
+			}
+			// 2. resumed at a random cut, against from scratch, at a random offset
+			o := int(rand.uint32() % u32(n + 1))
+			cut := int(rand.uint32() % u32(o + 1))
+			whole := csv_scan(.Field_Start, data[:o], delim)
+			resumed := csv_scan(csv_scan(.Field_Start, data[:cut], delim), data[cut:o], delim)
+			if !testing.expectf(t, whole == resumed, "iter %d %q: state at %d is %v from scratch, %v resumed at %d", iter, string(data), o, whole, resumed, cut) {return}
+		}
+	}
+}
+
 // THE PROPERTY the cell editor's splice depends on: the raw spans tile the line
 // (concatenated with the delimiter they reproduce it byte for byte), every field
 // has a value, and the value never exceeds its span.
