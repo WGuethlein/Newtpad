@@ -5804,6 +5804,77 @@ when NEWTPAD_TESTS {
 		doc.filter_top, doc.filter_top_off = 0, 0
 	}
 
+	// X4: the toggle -- the chord, the banner, and the anchor (spec test 5): the
+	// row that was clicked stays on the same screen row while its neighbours
+	// open around it, both ways, with wrap off and on.
+	@(private = "file")
+	fctx_toggle_part :: proc(bad: ^int, h: ^Headless_Gpu, content: string) {
+		fmt.println("-- X4: the toggle --")
+		li_chk(bad, resolve_key(.X, false, true, .Find) == .Filter_Context_Toggle && resolve_key(.X, false, true, .Filter_List) == .Filter_Context_Toggle, fmt.tprintf("Alt+X is Show Context Lines from the query field and from the list (%v, %v)", resolve_key(.X, false, true, .Find), resolve_key(.X, false, true, .Filter_List)))
+		li_chk(bad, resolve_key(.X, false, true, .Editor) != .Filter_Context_Toggle, "...and nothing outside the find bar")
+		li_chk(bad, filter_cmd_class(.Filter_Context_Toggle) == .Pass && command_table[.Filter_Context_Toggle].title == "Show Context Lines", "it is a .Pass command named Show Context Lines")
+		for wrap in ([]bool{false, true}) {
+			doc := fctx_open(content, on = false)
+			defer doc_close(&doc)
+			doc.wrap = wrap
+			label := "wrap on" if wrap else "wrap off"
+			fr := fs_frame(h, &doc, 1400, 611, 1)
+			doc.filter_top = 10 // 30 matches: row 20 sits on screen row 10
+			r, _ := filter_row_at(&doc, 20)
+			filter_sel_set(&doc, r.line_start + 3, false)
+			doc.fsel.focus = true
+			li_chk(bad, filter_screen_row_of(&doc, &h.text, doc.fsel.caret, fr.rows) == 10, fmt.tprintf("%s: precondition, the caret's row is on screen row 10", label))
+			filter_context_toggle(&doc, &h.text, fr.rows)
+			fr = fs_frame(h, &doc, 1400, 611, 1)
+			at := fr.trace.rows[10].start if len(fr.trace.rows) > 10 else -1
+			li_chk(bad, doc.find.show_context && at == r.line_start && filter_sel_live(&doc), fmt.tprintf("%s: Show Context keeps the caret's row on screen row 10 (drawn there: %d, want %d)", label, at, r.line_start))
+			above, _ := filter_row_at(&doc, fr.trace.rows[9].ri)
+			li_chk(bad, above.kind == .Context && above.line_no == r.line_no - 1, fmt.tprintf("%s: ...with its neighbours opened around it (row 9 is %v line %d)", label, above.kind, above.line_no))
+			banner := filter_banner_text(&doc)
+			li_chk(bad, strings.contains(banner, "· context ±3"), fmt.tprintf("%s: the banner says so (%q)", label, banner))
+			// The context menu's anchor: a different row than the caret's.
+			// (A Match row: a context row is not there once context is off.)
+			sk := -1
+			for tr, k in fr.trace.rows {if k >= 2 && k != 10 && tr.kind == .Match {sk = k;break}}
+			other, _ := filter_row_at(&doc, fr.trace.rows[max(sk, 0)].ri)
+			filter_context_toggle(&doc, &h.text, fr.rows, other.line_start)
+			fr = fs_frame(h, &doc, 1400, 611, 1)
+			// Off, the list is 30 rows: the pressed row stays on its screen row
+			// unless that would scroll past the bottom, where the clamp wins.
+			mt, _ := filter_max_top(&doc, &h.text, fr.rows)
+			want := other.fi - clamp(other.fi - sk, 0, mt)
+			at = fr.trace.rows[want].start if sk >= 0 && want >= 0 && len(fr.trace.rows) > want else -1
+			li_chk(bad, sk >= 0 && !doc.find.show_context && at == other.line_start, fmt.tprintf("%s: off again from the menu, the pressed row stays on its screen row %d, clamped to %d (drawn %d, want %d)", label, sk, want, at, other.line_start))
+			// No caret: the top row is the anchor.
+			filter_sel_clear(&doc)
+			doc.filter_top, doc.filter_top_off = 15, 0
+			top, _ := filter_row_at(&doc, 15)
+			filter_context_toggle(&doc, &h.text, fr.rows)
+			fr = fs_frame(h, &doc, 1400, 611, 1)
+			li_chk(bad, doc.find.show_context && len(fr.trace.rows) > 0 && fr.trace.rows[0].start == top.line_start, fmt.tprintf("%s: with no caret the top row stays on top (%d, want %d)", label, fr.trace.rows[0].start if len(fr.trace.rows) > 0 else -1, top.line_start))
+			// Off with the selection ending on a context row: the selection goes.
+			ci := fctx_find_row(&doc, doc.filter_top, .Context)
+			cr, _ := filter_row_at(&doc, ci)
+			mr, _ := filter_row_at(&doc, fctx_find_row(&doc, doc.filter_top, .Match))
+			filter_sel_set(&doc, mr.line_start, false)
+			filter_sel_set(&doc, cr.line_start + 2, true)
+			live := filter_sel_live(&doc)
+			filter_context_toggle(&doc, &h.text, fr.rows)
+			li_chk(bad, live && !filter_sel_live(&doc) && !doc.fsel.on, fmt.tprintf("%s: Show Context off drops a selection whose end sat on a context row (on %v)", label, doc.fsel.on))
+			doc.wrap = false
+		}
+		// The flag outlives a query change and a jump-and-return.
+		{
+			doc := fctx_open(content)
+			defer doc_close(&doc)
+			find_input_rune(&doc, ' ')
+			find_wait(&doc)
+			ctx_rows := 0
+			for ri in 0 ..< filter_row_count(&doc) {if r, _ := filter_row_at(&doc, ri); r.kind == .Context {ctx_rows += 1}}
+			li_chk(bad, doc.find.show_context && ctx_rows > 0, fmt.tprintf("a query change keeps context on and rebuilds the rows (%d context rows)", ctx_rows))
+		}
+	}
+
 	@(private = "file")
 	filter_ctx_test_run :: proc() {
 		bad := 0
@@ -5831,6 +5902,7 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, why == "", fmt.tprintf("the seam fixture's rows agree with the oracle %s", why))
 		fctx_seam_part(&bad, &h, content, &doc)
 		fctx_key_part(&bad, &h, &doc)
+		fctx_toggle_part(&bad, &h, content)
 		mode_done("filterctxtest", bad)
 	}
 

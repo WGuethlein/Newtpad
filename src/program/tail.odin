@@ -478,6 +478,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		regex        = f.regex,
 		case_sens    = f.case_sens,
 		whole_word   = f.whole_word,
+		show_context = f.show_context,
 		query        = f.query,
 		replace      = f.replace,
 		current      = -1,

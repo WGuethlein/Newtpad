@@ -2310,6 +2310,8 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 	case:
 		state = "no matching lines"
 	}
+	// Context lines say so in words (HANDOFF §6dx) -- no chip widget of their own.
+	if doc.find.show_context {state = fmt.tprintf("%s · context ±%d", state, FILTER_CONTEXT_LINES)}
 	return fmt.tprintf("FILTER  %s   —   Ctrl+L shows the whole file", state)
 }
 

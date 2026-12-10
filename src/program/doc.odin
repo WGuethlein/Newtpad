@@ -1820,6 +1820,60 @@ filter_scroll :: proc(doc: ^Document, t: ^plat.Text, delta, rows: int) {
 	filter_set_top_vpos(doc, p)
 }
 
+// The screen row (0 = top) the real row holding `off` is drawn on, counting Gap
+// rows and wrapped sub-rows, or -1 when it is not within the first `rows`.
+filter_screen_row_of :: proc(doc: ^Document, t: ^plat.Text, off, rows: int) -> int {
+	ri, ok := filter_row_of(doc, off)
+	if !ok {return -1}
+	cv := Filter_VPos{ri, filter_vrow_start(doc, t, off)}
+	p := filter_top_vpos(doc, t)
+	for k in 0 ..< max(1, rows) {
+		if p == cv {return k}
+		np, more := filter_vpos_next(doc, t, p)
+		if !more {break}
+		p = np
+	}
+	return -1
+}
+
+// Context lines on or off (HANDOFF §6dx), keeping `anchor_off`'s row at screen
+// row `anchor_screen_row`: the owner's "right-click and inspect the surrounding
+// lines" is met by the clicked row staying put while its neighbours open around
+// it. Turning context off re-checks the filter selection, which drops one whose
+// end sat on a context row (the line is no longer listed).
+filter_context_set :: proc(doc: ^Document, t: ^plat.Text, on: bool, anchor_off, anchor_screen_row: int) {
+	if doc.find.show_context == on {return}
+	doc.find.show_context = on
+	if !doc_filtering(doc) {return}
+	if !on {filter_sel_recheck(doc)}
+	ri, ok := filter_row_of(doc, anchor_off)
+	if !ok {
+		doc.filter_top, doc.filter_top_off = 0, 0
+	} else {
+		p := filter_vpos_back(doc, t, {ri, filter_vrow_start(doc, t, anchor_off)}, max(0, anchor_screen_row))
+		filter_set_top_vpos(doc, p)
+	}
+	filter_clamp_top(doc, t, max(1, doc.view_rows))
+}
+
+// The toggle's anchor: the filter caret when it is live and on screen (a
+// right-click or a key has just put it there), else the top row. `anchor` >= 0
+// names a row instead (the context menu's pressed row).
+filter_context_toggle :: proc(doc: ^Document, t: ^plat.Text, rows: int, anchor := -1) {
+	if doc == nil {return}
+	off, srow := -1, -1
+	if anchor >= 0 {
+		off = anchor
+	} else if filter_sel_live(doc) {
+		off = doc.fsel.caret
+	}
+	if off >= 0 && doc_filtering(doc) {srow = filter_screen_row_of(doc, t, off, rows)}
+	if srow < 0 && doc_filtering(doc) {
+		off, srow = filter_top_start(doc, t), 0
+	}
+	filter_context_set(doc, t, !doc.find.show_context, off, srow)
+}
+
 // Once per frame, before anything is drawn: pull a top that a t-less writer left
 // past the bottom (doc_filter_max_top's loose bound under wrap) back to
 // filter_max_top, and drop a sub-row offset the layout no longer has.

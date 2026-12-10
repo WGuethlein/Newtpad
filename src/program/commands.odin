@@ -242,6 +242,9 @@ Command_Id :: enum u8 {
 	Copy_Cell,
 	Copy_Row,
 	Table_Filter_To_Value,
+	// The filter view's context lines, on or off (HANDOFF §6dx): Alt+X in the find
+	// bar, the palette, and the checkable row in the filter view's menu.
+	Filter_Context_Toggle,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -437,6 +440,7 @@ command_table := [Command_Id]Command {
 	.Copy_Cell                = {title = "Copy Cell", category = "Table", target = .Menu},
 	.Copy_Row                 = {title = "Copy Row", category = "Table", target = .Menu},
 	.Table_Filter_To_Value    = {title = "Filter to This Value", category = "Table", target = .Menu},
+	.Filter_Context_Toggle    = {"Show Context Lines", "Search", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -588,6 +592,9 @@ default_bindings := []Binding {
 	{.R, false, true, .Find, .Find_Toggle_Regex},
 	{.C, false, true, .Find, .Find_Toggle_Case},
 	{.W, false, true, .Find, .Find_Toggle_Word},
+	// The filter view's context lines (HANDOFF §6dx). X for conteXt: C, R and W are
+	// taken, and Alt+X is no menu mnemonic (F/E/V/N/H).
+	{.X, false, true, .Find, .Filter_Context_Toggle},
 	{.L, true, false, .Find, .Find_Toggle_Filter},
 	{.H, true, false, .Find, .Find_Toggle_Replace_Mode},
 	{.Page_Up, false, false, .Find, .Find_Filter_Page_Up},
@@ -1688,6 +1695,11 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// writes a byte, so the ordinary arm runs. filterkeytest dispatches each of
 	// them by name and as a filter-menu pick with the list focused.
 	case .Open_Link_At, .Copy_Cell, .Copy_Row, .Table_Filter_To_Value:
+		return .Pass
+	// A view setting, like the regex toggle: it rebuilds the rows and moves the
+	// filter's own top, never the document caret or a byte. Turning it off
+	// re-checks the FILTER selection (filter_context_set).
+	case .Filter_Context_Toggle:
 		return .Pass
 	}
 	return .Pass
@@ -2982,6 +2994,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		find_toggle_case(doc)
 	case .Find_Toggle_Word:
 		find_toggle_word(doc)
+	case .Filter_Context_Toggle:
+		// Anchored on the filter caret's row (a right-click has just placed it),
+		// else the top row: that row stays where it is on screen and its
+		// neighbours open around it. The menu's pick anchors on the pressed row
+		// instead (menu_run_pick).
+		filter_context_toggle(doc, t, rows)
+		if !doc_filtering(doc) {app_note(app, "[CONTEXT LINES ON - shown in the filter view]" if doc.find.show_context else "[CONTEXT LINES OFF]")}
 	case .Find_Toggle_Regex:
 		// Reachable from the palette with find closed, where it would otherwise
 		// flip an invisible mode and start a search worker for a UI that isn't on
