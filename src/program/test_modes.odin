@@ -38474,7 +38474,11 @@ if __name__ == "__main__":
 				command_dispatch(.Set_File_Type, {}, &pk, &pkw, &pkt, 10)
 				pp := &pk.palette
 				pk_chk(&bad, pp.active && pp.mode == .Pick && pp.pick == .File_Type, fmt.tprintf("File Type… opens the palette as a pick list (%v %v)", pp.mode, pp.pick))
-				pk_chk(&bad, len(pp.results) == len(File_Type) + 1 && pp.results[0].item == PICK_DETECT, fmt.tprintf("it lists Detect then every type (%d rows, want %d)", len(pp.results), len(File_Type) + 1))
+				// Every NAMED type: the 32 user-definition slots are rows only while
+				// a languages\*.lang file fills them (§6dq), and an empty one is never listed.
+				named := 0
+				for t in File_Type {if FILE_TYPES[t].name != "" {named += 1}}
+				pk_chk(&bad, len(pp.results) == named + 1 && pp.results[0].item == PICK_DETECT, fmt.tprintf("it lists Detect then every named type (%d rows, want %d)", len(pp.results), named + 1))
 				pk_chk(&bad, pp.selected < len(pp.results) && pp.results[pp.selected].item == int(File_Type.Csv), "the cursor starts on the type the file has")
 				pk_chk(&bad, palette_pick_evidence(pp.pick_sniff) == "CSV · 3 columns, 6 of 6 lines", fmt.tprintf("the Detect row states the evidence (%q)", palette_pick_evidence(pp.pick_sniff)))
 				for r in ">semi" {palette_input_rune(&pk, r)}
