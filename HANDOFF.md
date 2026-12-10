@@ -11192,11 +11192,18 @@ Five findings, all real except half of one.
    never `word_chars`), `\s` (space, tab, CR, VT, FF) and `\b` (the definition's word set).
 
 **Version and merge.** Local `main` moved during the round: it is at `9f80f05` (Obsidian parity
-batch 1, **v0.101.0**), so `0.102.0` here is already the next free number and the branch was not
-rebased (that would rewrite the reviewed commits). A trial merge conflicts in three files:
-`version.odin` (take 0.102.0), `HANDOFF.md` (keep both §6dq and §6dr), and `md_layout_build` in
-`markdown.odin`, where main added a `cset` argument and this branch replaced
-`highlight_kind_role(tk.kind)`. The resolution is `g_theme[token_role(tk)], px, cset`.
+batch 1, **v0.101.0**), so `0.102.0` here is already the next free number. *Round 3 rebased the
+branch onto `9f80f05`* and resolved the three conflicts there: `version.odin` (0.102.0),
+`HANDOFF.md` (§6dr, then §6dq), and `md_layout_build` in `markdown.odin`, where main added a
+`cset` argument and this branch replaced `highlight_kind_role(tk.kind)` -- the resolution is
+`g_theme[token_role(tk)], px, cset`. Every commit passes `odin check` after the rebase. The
+Obsidian parity suite (namespace `obslang`) passes on the rebased branch: 31 fixtures, 107 ledger
+rows before and after, 0 new, 0 fixed-but-ledgered -- the Python fence colouring moved no
+`b3-code` row, so the ledger was not rewritten. **Round-3 sweep** (`-Parity`, rebased HEAD): 138
+modes, 1 red -- `tablesorttest`, whose sweep row read 42 failures while the log beside it showed
+only the 1.80x timing gate (the default `%TEMP%\newtpad-sweep` is shared with any other worktree
+sweeping at the time). Alone it ran green, green, then red on that gate alone (1.79x, 1.65x,
+1.95x). **Release exe:** 1,846,784 bytes (+11 KB on round 2).
 
 **Release exe after round 2:** 1,835,520 bytes (+15 KB on round 1). **Sweep:** 136 modes, 0 red.
 
