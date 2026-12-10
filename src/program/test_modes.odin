@@ -26075,6 +26075,35 @@ if __name__ == "__main__":
 			watch_publish_part(&bad, dir, WATCH_MAX + 8, WATCH_MAX + 7)
 			watch_publish_part(&bad, dir, 5, 2)
 
+			// Audit 04-01: the worker's OWN temp arena, over many polls. Each stat
+			// puts a wide path on the worker thread's temp allocator, which the frame
+			// loop's free_all never reaches. Three ~200-byte paths, 60 cycles at 5 ms:
+			// unfreed, that is 180 stats and well over 30 KB held at the end; freed per
+			// cycle, it is nothing.
+			watch_temp_part :: proc(bad: ^int, dir: string) {
+				a: App
+				defer app_destroy(&a)
+				for i in 0 ..< 3 {
+					d := new(Document)
+					d^ = doc_from_content(transmute([]u8)strings.clone("x\n"), fmt.tprintf("%s\\%s-%d.txt", dir, strings.repeat("long-path-segment", 10, context.temp_allocator), i), .UTF8)
+					app_add(&a, d)
+				}
+				a.active = 0
+				w: Watcher
+				w.interval_ms = 5
+				watcher_start(&w)
+				defer watcher_stop(&w)
+				watcher_publish(&w, &a)
+				CYCLES :: 60
+				for i := 0; i < 2000 && intrinsics.atomic_load(&w.cycles) < CYCLES; i += 1 {time.sleep(5 * time.Millisecond)}
+				n := intrinsics.atomic_load(&w.cycles)
+				held := intrinsics.atomic_load(&w.temp_held)
+				ok := n >= CYCLES && held < 1024
+				fmt.printfln("  %-6s the watcher's temp arena holds %d bytes after %d polls of 3 paths (want < 1024)", "ok" if ok else "FAIL", held, n)
+				if !ok {bad^ += 1}
+			}
+			watch_temp_part(&bad, dir)
+
 			// watcher_stop must not wait out the poll interval.
 			//
 			// This is the shutdown half of the "no longer snappy" report. The worker
