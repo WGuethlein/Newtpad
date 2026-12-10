@@ -43967,6 +43967,24 @@ if __name__ == "__main__":
 			fmt.printfln("  %-6s default open detects UTF-8: enc=%v text=%q", "ok" if ok1 else "FAIL", de, dt)
 			if !ok1 {bad += 1}
 
+			// Audit 05-04: the first non-ASCII byte at 100 KB, past every head-only
+			// sniff. A Windows-1252 "é" there makes the file Windows-1252 through the
+			// real doc_open, and the text decodes to a real "é".
+			{
+				late := fmt.tprintf("%s%cnewtpad_enc_late1252.txt", tmp, '\\')
+				body := make([]u8, 100 * 1024 + 5, context.temp_allocator)
+				for i in 0 ..< len(body) {body[i] = 'a' if i % 64 != 63 else '\n'}
+				copy(body[100 * 1024:], transmute([]u8)string("caf\xE9\n"))
+				plat.file_write_atomic(late, body)
+				d, ok := doc_open(late)
+				txt := doc_debug_string(&d) if ok else ""
+				good := ok && d.enc == .CP1252 && strings.has_suffix(txt, "café\n")
+				fmt.printfln("  %-6s a Windows-1252 byte at 100 KB is Windows-1252: enc=%v tail=%q", "ok" if good else "FAIL", d.enc, txt[max(0, len(txt) - 6):])
+				if !good {bad += 1}
+				if ok {doc_close(&d)}
+				os.remove(late)
+			}
+
 			enc_forced :: proc(path: string, force: base.Encoding) -> (enc: base.Encoding, text: string) {
 				d, ok := doc_open(path, force)
 				if !ok {return .UTF8, ""}

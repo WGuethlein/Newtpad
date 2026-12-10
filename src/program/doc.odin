@@ -3585,9 +3585,12 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 		if head_n > 0 && !base.safe_copy(head[:head_n], fv.bytes[:head_n]) {
 			doc.recovered = true // faulted pages came back zeroed; say so
 		}
-		enc, bom = base.detect_encoding(head[:head_n])
-	} else {
-		enc, bom = base.detect_encoding(fv.bytes)
+	}
+	// The encoding is judged over more than the head (05-04), through src_read:
+	// guarded over a mapping, whole over private memory.
+	{
+		sniff := base.src_from_bytes(fv.bytes, guarded = doc_is_file_backed(&doc))
+		enc, bom, _ = base.detect_encoding_src(&sniff)
 	}
 	if fe, has := force_enc.?; has {
 		// The BOM belonged to the encoding it announced. Under a different
@@ -3676,7 +3679,9 @@ when NEWTPAD_TESTS {
 		}
 		head: [base.SNIFF + 3]u8
 		n := plat.file_source_read(fs, 0, head[:], false)
-		enc, bom := base.detect_encoding(head[:n])
+		// The sniff reads through the source (05-04: head, middle and tail).
+		sniff := plat.file_source_as_source(fs)
+		enc, bom, _ := base.detect_encoding_src(&sniff)
 		if fe, has := force_enc.?; has {
 			if fe != enc {bom = 0}
 			enc = fe

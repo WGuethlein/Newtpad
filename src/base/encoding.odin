@@ -116,6 +116,100 @@ detect_encoding :: proc(data: []u8) -> (enc: Encoding, bom_len: int) {
 	return .CP1252, 0
 }
 
+// How far detect_encoding_src looks for UTF-8 vs Windows-1252 (audit 05-04).
+//
+// detect_encoding alone is Shape A: it judges by the first 4 KB and answers
+// "UTF-8" with no hint that it looked at nothing else, so an Excel CSV export
+// whose first accented name sits past row 60 opened as UTF-8 -- replacement
+// glyphs, Copy and Cut refused, and a save that mixed two encodings. So:
+//
+//   - a memory source up to ENC_FULL_MAX is validated WHOLE (it is already in
+//     private memory, and validating 16 MB is milliseconds);
+//   - anything larger, or file-backed, is judged by ENC_SAMPLE bytes at the head,
+//     the middle and the tail -- bounded, and it says so (`exact = false`).
+ENC_SAMPLE :: 64 * 1024
+ENC_FULL_MAX :: 16 * 1024 * 1024
+
+// How many leading bytes of `data` are valid UTF-8, stopping BEFORE a sequence
+// that the end of `data` cuts short (the caller re-reads from there). ok=false at
+// the first invalid byte.
+@(private = "file")
+utf8_valid_prefix :: proc(data: []u8) -> (ok: bool, done: int) {
+	i := 0
+	for i < len(data) {
+		c := data[i]
+		if c < 0x80 {
+			i += 1
+			continue
+		}
+		n := 0
+		switch {
+		case c >= 0xC2 && c <= 0xDF:
+			n = 1
+		case c >= 0xE0 && c <= 0xEF:
+			n = 2
+		case c >= 0xF0 && c <= 0xF4:
+			n = 3
+		case:
+			return false, i
+		}
+		// Judge every continuation byte that IS here, even when the end of
+		// `data` cuts the sequence short: "\xE9\n" is invalid whatever follows.
+		for k in 1 ..= n {
+			if i + k >= len(data) {return true, i} // cut short: the rest decides
+			if data[i + k] < 0x80 || data[i + k] > 0xBF {return false, i}
+		}
+		i += n + 1
+	}
+	return true, i
+}
+
+// detect_encoding over a whole Source, read only through src_read (so it works
+// the same over memory, a guarded mapping, or a file source). `exact` is true
+// when every byte was looked at.
+detect_encoding_src :: proc(s: ^Source) -> (enc: Encoding, bom_len: int, exact: bool) {
+	head: [ENC_SAMPLE]u8
+	hn := src_read(s, 0, head[:], stream = true)
+	enc, bom_len = detect_encoding(head[:hn])
+	// A BOM is the file's own word for it; UTF-16 parity or CP1252 bytes in the
+	// first 4 KB are already decided. Only a BOM-less "looks like UTF-8" is a
+	// guess from a sample, and that is what the rest of this checks.
+	if enc != .UTF8 || bom_len > 0 {return enc, bom_len, hn >= s.len}
+	if src_is_memory(s) && !s.guarded && s.len <= ENC_FULL_MAX {
+		// The whole buffer, a window at a time, resuming at any sequence a
+		// window boundary cut.
+		off := 0
+		buf: [ENC_SAMPLE]u8
+		for off < s.len {
+			n := src_read(s, off, buf[:], stream = true)
+			if n == 0 {break}
+			ok, done := utf8_valid_prefix(buf[:n])
+			if !ok {return .CP1252, 0, true}
+			if done == 0 {
+				// A sequence cut by the END OF THE FILE (no more bytes can
+				// complete it) is not evidence either way, as before.
+				break
+			}
+			off += done
+		}
+		return .UTF8, bom_len, true
+	}
+	// Bounded: the whole head sample (detect_encoding judged its first 4 KB),
+	// then the middle and the tail, each started past any continuation bytes a
+	// sample boundary landed inside.
+	if ok, _ := utf8_valid_prefix(head[:hn]); !ok {return .CP1252, 0, hn >= s.len}
+	for at in ([2]int{s.len / 2 - ENC_SAMPLE / 2, s.len - ENC_SAMPLE}) {
+		from := max(at, hn) // never re-judge what the head covered; never skip past it
+		if from >= s.len {continue}
+		buf: [ENC_SAMPLE]u8
+		n := src_read(s, from, buf[:], stream = true)
+		k := 0
+		for k < min(n, 3) && buf[k] >= 0x80 && buf[k] <= 0xBF {k += 1}
+		if ok, _ := utf8_valid_prefix(buf[k:n]); !ok {return .CP1252, 0, false}
+	}
+	return .UTF8, bom_len, s.len <= hn
+}
+
 // Line ending style. Newtpad stores text with whatever the file had; this is
 // what it reports and what a conversion targets.
 Line_Ending :: enum {

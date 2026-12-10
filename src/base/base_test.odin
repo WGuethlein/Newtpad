@@ -25,6 +25,57 @@ test_detect_encoding :: proc(t: ^testing.T) {
 	testing.expect_value(t, n, 0)
 }
 
+// Audit 05-04: a file that is ASCII for its first 4 KB -- here, for its first
+// 100 KB -- with one Windows-1252 byte after that is Windows-1252, not UTF-8.
+@(test)
+test_detect_encoding_past_the_head :: proc(t: ^testing.T) {
+	AT :: 100 * 1024
+	data := make([]u8, AT + 64)
+	defer delete(data)
+	for i in 0 ..< len(data) {data[i] = 'a' if i % 80 != 79 else '\n'}
+	data[AT] = 0xE9 // "é" in Windows-1252; an invalid lead byte in UTF-8
+	mem := src_from_bytes(data)
+	e, bom, exact := detect_encoding_src(&mem)
+	testing.expectf(t, e == .CP1252 && bom == 0 && exact, "private memory, 0xE9 at 100 KB: %v (bom %d, exact %v), want CP1252", e, bom, exact)
+	// The bounded path (a guarded mapping, or a file source): head, middle,
+	// tail. 0xE9 at 100 KB of a 100 KB file is in the tail sample.
+	g := src_from_bytes(data, guarded = true)
+	e, _, exact = detect_encoding_src(&g)
+	testing.expectf(t, e == .CP1252 && !exact, "guarded, 0xE9 at 100 KB: %v (exact %v), want CP1252 from a sample", e, exact)
+	// Control: the same file with a valid UTF-8 "é" there is UTF-8.
+	data2 := make([]u8, AT + 64)
+	defer delete(data2)
+	copy(data2, data)
+	data2[AT], data2[AT + 1] = 0xC3, 0xA9
+	m2 := src_from_bytes(data2)
+	e, _, _ = detect_encoding_src(&m2)
+	testing.expectf(t, e == .UTF8, "control: a UTF-8 é at 100 KB stays UTF-8 (%v)", e)
+	// A multi-byte sequence split across the 64 KB window boundary is not a
+	// false CP1252.
+	data3 := make([]u8, 3 * ENC_SAMPLE)
+	defer delete(data3)
+	for i in 0 ..< len(data3) {data3[i] = 'b'}
+	data3[ENC_SAMPLE - 1], data3[ENC_SAMPLE] = 0xC3, 0xA9
+	m3 := src_from_bytes(data3)
+	e, _, _ = detect_encoding_src(&m3)
+	testing.expectf(t, e == .UTF8, "a sequence across a window edge stays UTF-8 (%v)", e)
+	// The last bytes of the file: a lead byte whose "continuation" is a newline
+	// is invalid even though the file ends two bytes later (the enctest probe
+	// that found this: "caf\xE9\n" at the very end read as UTF-8).
+	tail := make([]u8, 100 * 1024 + 5)
+	defer delete(tail)
+	for i in 0 ..< len(tail) {tail[i] = 'a'}
+	copy(tail[100 * 1024:], "caf\xE9\n")
+	mt := src_from_bytes(tail)
+	e, _, _ = detect_encoding_src(&mt)
+	testing.expectf(t, e == .CP1252, "\\xE9\\n as the file's last two bytes is Windows-1252 (%v)", e)
+	// A BOM is still the file's own word.
+	bomd := []u8{0xEF, 0xBB, 0xBF, 'h', 0xE9}
+	mb := src_from_bytes(bomd)
+	e, bom, _ = detect_encoding_src(&mb)
+	testing.expectf(t, e == .UTF8 && bom == 3, "a UTF-8 BOM wins (%v, %d)", e, bom)
+}
+
 @(test)
 test_decode_utf16le :: proc(t: ^testing.T) {
 	// "Aß" in UTF-16LE with BOM: A=0x0041, ß=0x00DF, plus an emoji surrogate pair
