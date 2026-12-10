@@ -1121,6 +1121,11 @@ Md_Fold_Skip :: struct {
 	out_fence:        Md_Fence,
 }
 MD_FOLD_SKIP_SLOTS :: 4
+// md_fold_skip's budget: a collapsed body longer than this is not skipped (it
+// shows expanded). 2048 lines measured ~0.8 ms debug per revision (4096 was 1.6).
+MD_FOLD_SKIP_LINES :: 2048
+MD_FOLD_SKIP_BYTES :: 1024 * 1024
+g_md_fold_skip_lines := 0 // lines md_fold_skip has stepped, for mdconttest's cost gate
 
 // Step the raw lines from `from` while they stay inside container `k` of `hold`
 // (a collapsed callout): where the first line outside it starts, and the context
@@ -1135,7 +1140,21 @@ md_fold_skip :: proc(doc: ^Document, from: int, ctx: Md_Ctx, fence: Md_Fence, ho
 	}
 	buf: [RENDER_LINE_CAP]u8
 	c, f, x := ctx, fence, from
+	lines := 0
 	for x <= doc.pt.length {
+		// BOUNDED (2026-12-10 review, finding 3): the memo is keyed on the revision,
+		// so every edit ANYWHERE re-ran this over the whole body -- ~190 ms debug per
+		// keystroke for a collapsed callout of 400k lines. Past the budget the skip
+		// is refused (to == from), which both callers read as "not skipped": the body
+		// is walked like any other, viewport-first, and the callout shows expanded.
+		// The refusal is memoised like an answer, so it costs the budget once per
+		// revision, not per frame.
+		if lines >= MD_FOLD_SKIP_LINES || x - from > MD_FOLD_SKIP_BYTES {
+			x, c, f = from, ctx, fence
+			break
+		}
+		lines += 1
+		g_md_fold_skip_lines += 1
 		line, le, _ := md_line_at(doc, x, buf[:])
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
 		path, off, nx := md_ctx_step(c, line, f.n > 0, x)

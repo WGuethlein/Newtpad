@@ -10845,6 +10845,31 @@ when NEWTPAD_TESTS {
 				ck(&bad, !has(&dv, "one"), "fold/edit: ...so a callout typed back in starts from its source, collapsed")
 			}
 
+			// md_fold_skip is BOUNDED (finding 3): a 16 MB collapsed body, an edit after
+			// it, and the skip that edit costs.
+			{
+				bb := strings.builder_make(0, 17 * 1024 * 1024, context.temp_allocator)
+				strings.write_string(&bb, "> [!info]- Big\n")
+				for strings.builder_len(bb) < 16 * 1024 * 1024 {strings.write_string(&bb, "> body line\n")}
+				strings.write_string(&bb, "\nafter\n")
+				dg := cdoc(strings.to_string(bb))
+				defer doc_close(&dg)
+				from := len("> [!info]- Big\n")
+				fg := Md_Fence{}
+				cg := md_ctx_seed(&dg, from, &fg)
+				doc_replace_range(&dg, dg.pt.length, 0, transmute([]u8)string("x")) // an edit anywhere: a new revision
+				before := g_md_fold_skip_lines
+				t0 := time.tick_now()
+				to, _, _ := md_fold_skip(&dg, from, cg, fg, cg.path, 0)
+				el := time.duration_milliseconds(time.tick_since(t0))
+				stepped := g_md_fold_skip_lines - before
+				ck(&bad, cg.path.n == 1 && to == from, fmt.tprintf("fold/budget: a 16 MB collapsed body is not skipped (to %d, from %d)", to, from))
+				ck(&bad, stepped <= MD_FOLD_SKIP_LINES, fmt.tprintf("fold/budget: the refusal stepped %d lines (budget %d)", stepped, MD_FOLD_SKIP_LINES))
+				ck(&bad, el < 2, fmt.tprintf("fold/budget: one edit's skip costs %.3f ms (< 2)", el))
+				dmg := fdump(&h, &dg)
+				ck(&bad, has(&dmg, "body line"), "fold/budget: past the budget the body is walked like any other (shows expanded)")
+			}
+
 			d2 := cdoc("> [!tip]+ Open\n> inner\n\n> [!note] Plain\n> text\n\nafter\n")
 			defer doc_close(&d2)
 			dm6 := fdump(&h, &d2)
