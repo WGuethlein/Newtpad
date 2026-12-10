@@ -383,6 +383,32 @@ Both of these cost several failed builds in one session (2026-09-03) and neither
   when it is not — read the bytes in Python if it matters. Detect per file
   (`NL = '\r\n' if '\r\n' in s else '\n'`) or, better, use the Edit tool, which handles it.
 
+**The live driver (`tools/drive`, HANDOFF §6dg)**
+
+The owner is often using this machine — a game on the main monitor, his installed Newtpad as his
+editor — while an agent drives a debug build. Each of these put, or nearly put, something on his
+screen.
+
+- **Never drive or "test" a release exe, and never run a mode against an exe you have not just
+  built.** A mode name the exe does not know falls through to `case:` and the real, visible GUI.
+  On 2026-12-09 a sabotage run launched `build\newtpad.exe` by a *relative* path from a .NET
+  `ProcessStartInfo`; .NET resolves relative paths against `[Environment]::CurrentDirectory`, which
+  was the **main checkout**, not the worktree PowerShell was sitting in. That exe was v0.92.0 with
+  no `drivetest`, so a visible Newtpad window sat on the desktop for 60 s until the harness killed
+  it. **Pass absolute exe paths to anything that starts a process, and to `[IO.File]`** — the same
+  resolution wrote an empty `drive.odin` into the main checkout in the same session.
+- **Both test runners are hidden by default:** `newtpad drivetest` and
+  `python tools\drive\selftest.py`. Only `--visible` shows a window (at 2560,32, never activated).
+  Do not pass it while the owner is gaming.
+- **Strays:** a driven instance exits on `--idle-exit` (900 s) or when `--parent-pid` dies, but a
+  killed harness can still leave one. Finish every session with
+  `python tools\drive\newtpad_drive.py kill-all` (it only touches `newtpad.exe` processes whose
+  image is under `%TEMP%\newtpad-drive`) and check `list` is empty.
+- **A sabotage script must refuse to sabotage twice.** Applying the same sabotage twice saved the
+  already-sabotaged file as the "original", and the restore then put the sabotage back. Keep the
+  saved originals until restore, refuse an apply over an existing save, and grep for the sabotage
+  marker after every restore.
+
 **Signing**
 
 - **Never handle a code-signing certificate password.** Signing is blocked on Wyatt purchasing a

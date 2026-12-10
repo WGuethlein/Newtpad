@@ -9440,6 +9440,107 @@ reads.*
 
 New modes, all one-argument and in §7: `mruclosetest`, `stalefocustest`, `mdseldragtest`.
 
+## 6dg. The live driver: keyboard-driving a real, hidden Newtpad (2026-12-09, v0.93.0, branch `feat/live-driver`)
+
+Spec: `docs/superpowers/specs/2026-12-09-live-driver-design.md`. Usage: `tools/drive/README.md`.
+Every "this environment cannot inject GUI input" in this file was the reason a class of bug —
+the tear-off path, the editor drag guard, every keyboard claim — shipped on reasoning alone. The
+driver is the first way to run the *real* frame loop under scripted input and look at the frame it
+drew. It is debug-only: everything is behind `when NEWTPAD_TESTS`, and a release exe given `drive`
+exits 3.
+
+### How it is built, and why each piece
+
+- **`newtpad drive --pipe <ns> …` + `tools/drive/newtpad_drive.py`.** One JSON line per request over
+  `\\.\pipe\newtpad-drive-<ns>`, polled (overlapped) once per frame on the main thread, so a command
+  runs *inside* a frame, exactly where real input would be handled.
+- **Input is `SendMessageW` to our own window under `g_drive.injecting`.** Same thread, synchronous,
+  through the real `wnd_proc` — so keys take exactly the path a keystroke does (`WM_KEYDOWN` →
+  key_events, `WM_CHAR` → runes, surrogate pairing, control-character dropping). `SendInput` was
+  rejected: it goes to whatever has focus, which is the owner's game.
+- **Real input is dropped.** With drive mode on and the flag clear, `wnd_proc` discards keyboard,
+  mouse, wheel, activation and drop messages, and `WM_NCHITTEST` answers `HTCLIENT`, so a stray real
+  click cannot close, move or resize the window. Modifiers are virtual (`key_ctrl_down` reads the
+  driver's state, not `GetKeyState`), and so is the pointer.
+- **No activation, ever.** `WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`, `SWP_NOACTIVATE`; maximize and
+  caption drags are refused (risk R1: DefWindowProc's loops may activate or track the real pointer);
+  minimize is `SW_SHOWMINNOACTIVE`, or nothing when hidden. Every reply carries a
+  `foreground_changed` warning if the foreground window is ever ours.
+- **Namespaced class and mutex** (`NewtpadWindowClass.drive.<ns>`): a driven instance cannot find,
+  or be found by, the owner's running Newtpad — otherwise `newtpad drive x.txt` would hand `x.txt`
+  to his instance and exit.
+- **Screenshots are captured before Present**, from the back buffer, so a screenshot is the frame
+  as drawn even when hidden or occluded, and `type … shot:true` captures the frame that drew the key.
+- **The client runs a copy of the exe** from `%TEMP%\newtpad-drive\<ns>\bin`, so `build.bat` is never
+  blocked by a locked `build\newtpad.exe`, and copies opened files into the scratch dir first.
+- **A virtual clock.** `app_now` reads `vclock_ms` in drive mode, which moves only on `clock` and
+  `wait ms`. Two screenshots with no input between them are byte-identical; caret blink, notice
+  expiry and the autosave debounce happen only when a script says time passed.
+
+### Safety properties, each with its test and its sabotage
+
+Every sabotage here was run, and judged on its `FAIL` lines; none put anything on screen.
+
+| Property | Test | Sabotage → result |
+|---|---|---|
+| Real input dropped; no activation; namespaced class | `drivetest` platform part | (first round, T2) |
+| Session guard: refuses the known-folder `RoamingAppData\Newtpad` even with `%APPDATA%` faked, `%LOCALAPPDATA%\Newtpad`, the env `%APPDATA%\Newtpad`, case/`..`/8.3 variants | `drivetest` guard part; `selftest.py` refuse (with a FAKE `%APPDATA%`, so a broken guard harms nothing) | drop the known-folder root → 2 FAIL ("the real store (known folder) is refused even with %APPDATA% pointed elsewhere") |
+| Clipboard is virtual | `drivetest` sinks; `selftest.py sinks`: `GetClipboardSequenceNumber` unchanged across driven Ctrl+A/C/X/V | bypass the gate → the tripwire fires before `OpenClipboard` instead; 13 FAIL across sinks incl. "pasted 'abc' twice from the virtual clipboard (bytes 3)", `tripped 12` |
+| Every modal answered by the oracle or its default, promptly | Ctrl+W on a dirty tab replies in 0.2 s with `events.dialogs[0].answered == "default-cancel"`; queued `discard`/`save_file`/`open_file` | bypass → "events.dialogs[0] = confirm_discard, answered default-cancel -- got []" |
+| Shell / process / network stubbed | Open Logs Folder → `events.shell` open_folder; Check for Updates → `events.network` canned; `process_spawn` refused | bypass → "events.shell records open_folder … []", "events.network … []" |
+| A bypassed gate is caught without the real call | `tripped == 0` on every run | bypass → `tripped 12`/`17` |
+| A second launch in a live namespace exits 2, never `instance_send_open` | `selftest.py second` | remove the refusal → "the second launch exits 2 … (got 0: could not create the pipe)" |
+| The virtual clock gates autosave | `selftest.py clock`: 2.5 s real time does not autosave; `clock 2100` does | remove the advance → "clock advance 2100 moves the virtual clock (300)", "…the autosave fires" FAIL |
+| A stalled client is dropped at 5 s | `selftest.py stall` | disable the check → the next client gives up at 10 s with "pipe busy"; 3 FAIL |
+
+**How the tripwire works:** each stubbed sink has, right before its real OS call, `if drive_trip(...)
+{return <failure>}` — in drive mode a call that got past the stub is counted and *refused*, not
+made. So a sabotaged gate fails the test instead of opening the owner's clipboard or a dialog.
+
+### What the first review found, and how it was closed
+
+1. **BLOCKER — side channels were live.** The clipboard, every `MessageBoxW` and common dialog,
+   `ShellExecuteW`, the tear-off's `CreateProcessW` and WinHTTP all acted for real; `events` was an
+   always-empty placeholder. Closed by the gates above. Routed modals: `message_error`,
+   `confirm_question` (the update prompt), `confirm_discard`, `confirm_reopen`,
+   `confirm_lossy_encoding`, `file_open_dialog`, `file_save_dialog`; the crash box is forced silent.
+   There is no TaskDialog, ChooseFont or IFileDialog in `src`.
+2. **UNSAFE — a second same-namespace launch** called `instance_send_open`, which restores and
+   foregrounds the first window. Now exit 2 in `main.odin`, plus a tripwire in `instance_send_open`.
+   Foreground audit: `instance.odin`'s `AllowSetForegroundWindow`/`SW_RESTORE`/`SetForegroundWindow`
+   — unreachable when driven; `window_show`'s `SW_SHOW`+`SetForegroundWindow` — `SW_SHOWNOACTIVATE`
+   or nothing when hidden; `wnd_proc`'s `SW_MAXIMIZE`/`SW_RESTORE` — no-op; `SW_MINIMIZE` —
+   `SW_SHOWMINNOACTIVE` or nothing; `SetCapture` — skipped; `SetWindowPos` — already
+   `SWP_NOACTIVATE`. No `BringWindowToTop`, `SetFocus` or `SetActiveWindow` anywhere.
+3. Session guard trusted `%APPDATA%`; now `SHGetKnownFolderPath` + `GetLongPathNameW`, case-folded,
+   and refuses `%LOCALAPPDATA%\Newtpad`. A silent client held the one pipe instance forever; now
+   dropped at 5 s, and the client says `pipe busy`. `clock`/`wait {frames|ms|idle}` added
+   (`wait idle` has its own blockers: `doc_workers_quiet` never goes quiet after an edit with the
+   find bar closed, because only an open bar clears `find.dirty`). `drive_count_newlines` replaced
+   by `doc_line_at`. Both runners hidden by default.
+
+### Owed
+
+- **T4 — mouse and layout:** `mouse`/`layout` commands and clicking by widget name. Until then a
+  Ctrl+click on a link, any drag, and the tab strip's gestures are not drivable.
+- **T6 — driven tear-off / multi-window:** tear-off is a recorded no-op; a same-namespace second
+  launch is refused, not handed off. The tear-off path (§6df Owed) is still untested.
+- **T7 — MCP server and replay/promote** of a transcript into a regression mode.
+- Maximize stays refused until R1 is measured.
+- The existing sweep modes that test the clipboard (`selalltest` and friends) still write and
+  restore the **real** clipboard. Pre-existing; not driven instances, so not gated.
+
+### Traps
+
+- **Never drive a release exe**, and never run a mode against an exe you did not just build: an
+  unknown mode falls through to the real GUI. This happened during this round (development-loop §6):
+  a relative exe path resolved by .NET into the main checkout ran v0.92.0's GUI for 60 s.
+- **A mistyped mode falls through to the real GUI** — the same `case:` trap as §7's arity note. The
+  release `drive` arm exists so that `newtpad drive` never does; its cost is that a release Newtpad
+  cannot open a file literally named `drive` as its first argument (`.\drive` works).
+- **Strays:** `--idle-exit` (900 s) and `--parent-pid` reap most; finish with
+  `newtpad_drive.py kill-all` and an empty `list`.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -9468,8 +9569,11 @@ New modes, all one-argument and in §7: `mruclosetest`, `stalefocustest`, `mdsel
     plus whether those links resolve. Written for the still-open "links do not open in table view"
     report; green, which is what eliminated the geometry hypothesis (see `reported-bugs.md`).
   - Rendering / platform: `sehtest`, `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
-    `celltest`, `blurtest`, `drawcount <file>`, `drivetest` (the live driver's input filter,
-    virtual modifiers and no-activate window; the pipe and screenshots are `tools/drive/selftest.py`)
+    `celltest`, `blurtest`, `drawcount <file>`, `drivetest [--visible]` (the live driver's input
+    filter, virtual modifiers, no-activate window, session guard and side-channel stubs; the pipe,
+    screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`). **Both are
+    hidden by default** — nothing appears on screen; `--visible` adds the checks that need a shown
+    window, which sits at 2560,32 and is never activated. See §6dg.
   - Logging / crash: `logtest`, `crashtest <null|panic|assert|oob>` (triggers a real fault; set
     `NEWTPAD_SESSION_DIR` first — writes .dmp/.txt to its crashes dir, then exits with the fault)
   - UI surfaces: `menutest`, `menuseam`, `palettetest`, `settingstest`, `fonttest`, `historytest`,
@@ -9537,9 +9641,15 @@ New modes, all one-argument and in §7: `mruclosetest`, `stalefocustest`, `mdsel
   without the C++ desktop SDK; Odin needs the import libs, else "Windows SDK not found").
 - `src/{base,platform,renderer,ui,program}` — one Odin package per dir (Odin compiles a package
   at once → free "unity build"). `program` is `package main`. `renderer` and `ui` are still stubs.
-- **This environment cannot inject GUI keyboard or mouse input.** Interactive behaviour is verified
-  by headless modes plus screenshots, and every claim about what happens when you click something
-  is an inference from source. A live pass by Wyatt is still worth it per feature. Two fixes
+- **This environment cannot inject GUI keyboard or mouse input — now only partly true (§6dg, v0.93.0).**
+  The live driver drives *keyboard* input into a real, hidden debug Newtpad through its real frame
+  loop and screenshots the true frame, so keyboard claims can now be executed rather than inferred.
+  **Mouse** gestures (clicks by widget, drags, tear-off) are still not drivable (T4/T6 owed), real OS
+  input is still not injected (the driver posts to its own window; it never moves the pointer), and
+  a driven instance stubs the clipboard, dialogs, shell and network — so anything *through* those is
+  still unverified end to end. Otherwise interactive behaviour is verified by headless modes plus
+  screenshots, and every claim about what happens when you click something is an inference from
+  source. A live pass by Wyatt is still worth it per feature. Two fixes
   currently rest on reasoning rather than an executed test: non-BMP input (`WM_CHAR` surrogate
   pairing) and the 4 GB `SetFilePointerEx` boundary.
 
