@@ -210,6 +210,18 @@ Color_Role :: enum u8 {
 	// the CSV grid's banding is the only thing separating its rows (Table_Zebra's
 	// note) and must survive a theme whose preview has none. Derived: Table_Zebra.
 	Md_Table_Zebra,
+	// The preview's CALLOUT colours, one per Obsidian colour family (13 callout
+	// types share 7: Md_Callout_Of maps them). Obsidian: --callout-* = the
+	// --color-*-rgb of its theme, so they differ between Obsidian Dark and Light.
+	// Derived for Dark and Light as the fixed values batch 2 drew (Obsidian
+	// Dark's), so neither theme's look moves.
+	Md_Callout_Blue,
+	Md_Callout_Cyan,
+	Md_Callout_Green,
+	Md_Callout_Orange,
+	Md_Callout_Red,
+	Md_Callout_Purple,
+	Md_Callout_Grey,
 	// Filter_Bg and Filter_Text are GONE. They existed for one band, and UI spec
 	// 12 folds that band into the same Accent_Wash a selected settings row uses:
 	// "a mode must be obvious; it does not have to be the loudest thing on
@@ -386,6 +398,13 @@ theme_dark :: proc() -> Theme {
 		.Md_Strike       = {}, // derived
 		.Md_Table_Head   = {}, // derived
 		.Md_Table_Zebra  = {}, // derived
+		.Md_Callout_Blue   = {}, // derived
+		.Md_Callout_Cyan   = {}, // derived
+		.Md_Callout_Green  = {}, // derived
+		.Md_Callout_Orange = {}, // derived
+		.Md_Callout_Red    = {}, // derived
+		.Md_Callout_Purple = {}, // derived
+		.Md_Callout_Grey   = {}, // derived
 		.Bookmark        = {0.592, 0.765, 0.847, 1}, // #97C3D8
 		// 6.2:1 against Bg_Raised (#2B2724), the scrollbar track it is drawn
 		// on -- judged there, not against Bg_Base, because that is the surface
@@ -516,6 +535,13 @@ theme_light :: proc() -> Theme {
 		.Md_Strike       = {}, // derived
 		.Md_Table_Head   = {}, // derived
 		.Md_Table_Zebra  = {}, // derived
+		.Md_Callout_Blue   = {}, // derived
+		.Md_Callout_Cyan   = {}, // derived
+		.Md_Callout_Green  = {}, // derived
+		.Md_Callout_Orange = {}, // derived
+		.Md_Callout_Red    = {}, // derived
+		.Md_Callout_Purple = {}, // derived
+		.Md_Callout_Grey   = {}, // derived
 		.Bookmark        = {0.122, 0.373, 0.471, 1}, // #1F5F78
 		// Judged against Bg_Raised (#FFFFFF here), not Bg_Base: this is the
 		// one accent drawn on the scrollbar track. 4.9:1 there -- above the
@@ -556,7 +582,10 @@ theme_light :: proc() -> Theme {
 // retunes Text_Primary or Bg_Raised on a Dark/Light base moves them too, exactly
 // as it did when they were computed at the draw. The Obsidian themes state all
 // four, because Obsidian's values are not functions of anything Newtpad has.
-THEME_DERIVED :: bit_set[Color_Role]{.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra}
+THEME_DERIVED :: bit_set[Color_Role] {
+	.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra,
+	.Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey,
+}
 
 // Fill in the roles in `follow` from the ones they derive from. The Md_Done
 // expression is md_mute's, term for term, so Dark and Light draw a done item's
@@ -569,6 +598,15 @@ theme_derive :: proc(t: ^Theme, follow: bit_set[Color_Role]) {
 	if .Md_Strike in follow {t[.Md_Strike] = t[.Text_Muted]}
 	if .Md_Table_Head in follow {t[.Md_Table_Head] = t[.Bg_Raised]}
 	if .Md_Table_Zebra in follow {t[.Md_Table_Zebra] = t[.Table_Zebra]}
+	// The callout colours are constants, not functions of another role: the values
+	// batch 2 drew under every theme (Obsidian Dark's), so Dark and Light are unchanged.
+	if .Md_Callout_Blue in follow {t[.Md_Callout_Blue] = theme_rgb(2, 122, 255)}
+	if .Md_Callout_Cyan in follow {t[.Md_Callout_Cyan] = theme_rgb(83, 223, 221)}
+	if .Md_Callout_Green in follow {t[.Md_Callout_Green] = theme_rgb(68, 207, 110)}
+	if .Md_Callout_Orange in follow {t[.Md_Callout_Orange] = theme_rgb(233, 151, 63)}
+	if .Md_Callout_Red in follow {t[.Md_Callout_Red] = theme_rgb(251, 70, 76)}
+	if .Md_Callout_Purple in follow {t[.Md_Callout_Purple] = theme_rgb(168, 130, 255)}
+	if .Md_Callout_Grey in follow {t[.Md_Callout_Grey] = theme_rgb(158, 158, 158)}
 }
 
 // Obsidian's default dark theme (1.12.7), for the preview's colour parity
@@ -618,6 +656,13 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Md_Strike       = h(218, 218, 218), // del keeps --text-normal (ref dump)
 		.Md_Table_Head   = h(30, 30, 30), // --table-header-background: transparent, i.e. the page
 		.Md_Table_Zebra  = h(30, 30, 30), // --table-row-alt-background: transparent, i.e. the page
+		.Md_Callout_Blue   = h(2, 122, 255), // --callout-info/note/todo
+		.Md_Callout_Cyan   = h(83, 223, 221), // --callout-summary/tip
+		.Md_Callout_Green  = h(68, 207, 110), // --callout-success
+		.Md_Callout_Orange = h(233, 151, 63), // --callout-question/warning
+		.Md_Callout_Red    = h(251, 70, 76), // --callout-fail/error/bug
+		.Md_Callout_Purple = h(168, 130, 255), // --callout-example
+		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
 		.Bookmark        = h(166, 138, 249), // --text-accent
 		.Match_Mark      = h(233, 151, 63), // --color-orange
 		.Syn_Keyword     = h(250, 153, 205), // --code-keyword
@@ -674,6 +719,13 @@ theme_obsidian_light :: proc() -> Theme {
 		.Md_Strike       = h(34, 34, 34), // --text-normal
 		.Md_Table_Head   = h(255, 255, 255), // transparent: the page
 		.Md_Table_Zebra  = h(255, 255, 255), // transparent: the page
+		.Md_Callout_Blue   = h(8, 109, 221), // --callout-info/note/todo
+		.Md_Callout_Cyan   = h(0, 191, 188), // --callout-summary/tip
+		.Md_Callout_Green  = h(8, 185, 78), // --callout-success
+		.Md_Callout_Orange = h(236, 117, 0), // --callout-question/warning
+		.Md_Callout_Red    = h(233, 49, 71), // --callout-fail/error/bug
+		.Md_Callout_Purple = h(120, 82, 238), // --callout-example
+		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
 		.Bookmark        = h(138, 92, 245), // --text-accent
 		.Match_Mark      = h(236, 117, 0), // --color-orange
 		.Syn_Keyword     = h(213, 57, 132), // --code-keyword
@@ -843,6 +895,13 @@ theme_role_keys := [Color_Role]string {
 	.Md_Strike      = "md_strike",
 	.Md_Table_Head  = "md_table_head",
 	.Md_Table_Zebra = "md_table_zebra",
+	.Md_Callout_Blue = "md_callout_blue",
+	.Md_Callout_Cyan = "md_callout_cyan",
+	.Md_Callout_Green = "md_callout_green",
+	.Md_Callout_Orange = "md_callout_orange",
+	.Md_Callout_Red = "md_callout_red",
+	.Md_Callout_Purple = "md_callout_purple",
+	.Md_Callout_Grey = "md_callout_grey",
 	.Bookmark       = "bookmark",
 	.Match_Mark     = "match_mark",
 	.Syn_Keyword    = "syn_keyword",

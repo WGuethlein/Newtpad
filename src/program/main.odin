@@ -1211,6 +1211,10 @@ main :: proc() {
 				// button that looks pressable, fills on hover and does not change
 				// the pointer is three quarters of a control.
 				want = .Hand
+			} else if _, _, over := md_preview_task_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
+				want = .Hand // a preview task checkbox: a click toggles it
+			} else if _, over := md_preview_fold_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
+				want = .Hand // a foldable callout's title: a click folds or unfolds it
 			} else if plat.key_ctrl_down() && !doc.filter {
 				if doc.table && doc.kind == .Text {
 					if _, over := table_link_hit(table_links(doc, &text, px, char_w, trows, f32(window.width)), f32(cx), f32(cy), px, table_row_h(px)); over {
@@ -1239,6 +1243,24 @@ main :: proc() {
 				}
 			}
 			plat.window_set_cursor(window, want)
+		}
+
+		// A plain click on a preview task checkbox toggles it in the buffer, through
+		// the command (one undo step; the read-only, table and filter refusals are
+		// the command's). Resolved by the same pass the draw runs.
+		if window.mouse_pressed && !plat.key_ctrl_down() && !doc.filter && !doc.table {
+			if ls, done, hit := md_preview_task_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); hit {
+				g_md_task_click, g_md_task_done = ls, done
+				doc = frame_command(.Md_Toggle_Task, {}, &app, window, &text, rows)
+				window.mouse_pressed = false
+				window.mouse_down = false
+				rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+			} else if at, fhit := md_preview_fold_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); fhit {
+				// A foldable callout's title: view state only, no write and no undo step.
+				md_fold_toggle(doc, at)
+				window.mouse_pressed = false
+				window.mouse_down = false
+			}
 		}
 
 		// Ctrl+click a link. Checked before the caret handling below so it does not

@@ -117,6 +117,9 @@ when NEWTPAD_TESTS {
 		{"lockprobe", "measurement -- the lock matrix; on today's code the mapping row refuses by design"},
 		{"stamplockprobe", "measurement -- how often the change poll fails a rename-over; no pass/fail"},
 		{"mdperftest", "perf gate with its own measured DEBUG_MULT headroom and exit"},
+		// Tools: they take a file argument and print or write for a human.
+		{"mdcontdump", "tool -- prints a file's placed preview blocks; no assertion"},
+		{"mdcontshot", "tool -- renders a file's preview to a BMP for a side-by-side; no assertion"},
 		// Modes that end the process by other means, or have no assertion at all.
 		{"crashtest", "triggers a real fault on purpose; the fault IS the result"},
 		{"celltest", "prints a cell/byte round trip that it never asserts on -- OWED a real check, not exempt on merit"},
@@ -9446,16 +9449,24 @@ when NEWTPAD_TESTS {
 		li_chk(bad, g[2].kind == .List && g[3].kind == .List, fmt.tprintf("precondition: two list items (%v, %v)", g[2].kind, g[3].kind))
 		li_chk(bad, g[5].kind == .Para && g[5].content == "after the list", fmt.tprintf("precondition: the prose after the list is its OWN paragraph block, not swallowed into the item (%v %q)", g[5].kind, g[5].content))
 
-		// A tight list's items TOUCH (6dr): their air is their own padding.
-		li_chk(bad, abs(g[3].gap) < 0.01, fmt.tprintf("two adjacent items touch, their air is padding (gap %.2f)", g[3].gap))
+		// A tight list's items TOUCH (6dr): their air is their padding -- since batch 2's
+		// review the closing item's BOTTOM padding is a gap (it sits below everything
+		// the item holds, md_cont_items_closed), and the next item's top padding is in
+		// its own block. So the gap is exactly one item padding.
+		li_chk(bad, abs(g[3].gap - m.list_pad) < 0.01, fmt.tprintf("two adjacent items touch, their air is padding (gap %.2f, want %.2f)", g[3].gap, m.list_pad))
+		// ...and an item's block carries its TOP padding only: one line of body text
+		// (the one-line paragraph above it) plus one padding, never two.
+		li_chk(bad, abs(g[2].h - g[0].h - m.list_pad) < 0.01, fmt.tprintf("an item's block is its line plus ONE padding (%.2f vs paragraph %.2f)", g[2].h, g[0].h))
 
 		// The distance from the last bullet to the prose under it: every gap and
 		// height strictly between them, which over a zero-height blank is just the
 		// blank's gap plus the paragraph's.
 		exit := g[4].gap + g[4].h + g[5].gap
 		para_break := g[6].gap + g[6].h + g[7].gap
-		li_chk(bad, abs(exit - m.para_below) < 0.01, fmt.tprintf("a list ends with a paragraph's gap under it (%.2f, want %.2f)", exit, m.para_below))
-		li_chk(bad, abs(exit - para_break) < 0.01, fmt.tprintf("...which is the SAME air as between two paragraphs (%.2f vs %.2f)", exit, para_break))
+		// Plus the last item's bottom padding, which is inside the ul in Obsidian (the
+		// paragraph's 16 px margin is outside it): 17.2 px at 16, as measured.
+		li_chk(bad, abs(exit - (m.para_below + m.list_pad)) < 0.01, fmt.tprintf("a list ends with a paragraph's gap and the item's padding under it (%.2f, want %.2f)", exit, m.para_below + m.list_pad))
+		li_chk(bad, abs(exit - m.list_pad - para_break) < 0.01, fmt.tprintf("...which is the SAME air as between two paragraphs, plus that padding (%.2f vs %.2f)", exit, para_break))
 		// ...and that is bigger than an item gap, or the two checks above would be
 		// satisfied by a metric that made everything 0.25 S.
 		li_chk(bad, exit > g[3].gap + 0.01, fmt.tprintf("...and genuinely larger than the gap between two items (%.2f vs %.2f)", exit, g[3].gap))
@@ -9788,6 +9799,752 @@ when NEWTPAD_TESTS {
 			pc(&bad, txt == "see docs and Code", fmt.tprintf("h6 text as written (%q)", txt))
 			links := markdown_links(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860, Md_Anchor{}, context.temp_allocator)
 			pc(&bad, len(links) == 1 && links[0].url == "http://Example.com/Path", fmt.tprintf("its link URL is unchanged (%v)", links[0].url if len(links) > 0 else "none"))
+		}
+		return bad
+	}
+
+	// `newtpad mdconttest` -- the preview's CONTAINER PATH (Obsidian parity batch 2,
+	// markdown_containers.odin): the line classifier with lazy continuation, the
+	// look-back bound, decoration continuity in real pixels, and the task toggle.
+	// `newtpad mdcontdump <file.md>` prints the placed blocks with their paths.
+	@(private = "file")
+	mc_path_str :: proc(p: Md_Path) -> string {
+		if p.n == 0 {return "-"}
+		L := [Md_Cont_Kind]u8 {
+			.None    = '?',
+			.Quote   = 'Q',
+			.Bullet  = 'B',
+			.Ordered = 'O',
+			.Task    = 'T',
+			.Callout = 'C',
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		for k in 0 ..< int(p.n) {
+			if k > 0 {strings.write_byte(&sb, '/')}
+			strings.write_byte(&sb, L[p.e[k].kind])
+			if p.e[k].first {strings.write_byte(&sb, '*')}
+		}
+		return strings.to_string(sb)
+	}
+
+	// The paths md_ctx_step gives each line of `src`, from an exact empty context.
+	@(private = "file")
+	mc_paths :: proc(src: string) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		c := Md_Ctx {
+			exact = true,
+		}
+		f := false
+		lines := strings.split(strings.trim_right(src, "\n"), "\n", context.temp_allocator)
+		for l, i in lines {
+			path, off, nx := md_ctx_step(c, l, f)
+			if md_is_fence_line(l) || md_is_fence_line(l[off:]) {f = !f}
+			if i > 0 {strings.write_string(&sb, " | ")}
+			strings.write_string(&sb, mc_path_str(path))
+			c = nx
+		}
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	mc_dump_print :: proc(d: ^Md_Dump) {
+		for b in d.blocks {
+			t := b.runs[0].text if len(b.runs) > 0 else ""
+			fmt.printfln("  %-12v y=%7.1f h=%6.1f gap=%5.1f x=%6.1f path=%-10s %s%q", b.kind, b.y - d.ytop, b.h, b.gap, b.x - d.cx, mc_path_str(b.path), "T " if b.ctitle else "", t)
+		}
+	}
+
+	@(private = "file")
+	mc_dump_run :: proc() -> int {
+		if len(os.args) < 3 {
+			fmt.println("usage: newtpad mdcontdump <file.md>")
+			return 0 // a tool run bare (the sweep) is not a failure
+		}
+		data, err := os.read_entire_file_from_path(os.args[2], context.allocator)
+		if err != nil {
+			fmt.println("cannot read", os.args[2])
+			return 1
+		}
+		W, H :: 1000, 2000
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdcontdump") {return 1}
+		defer headless_gpu_destroy(&h)
+		g_theme, UI_SCALE = theme_dark(), 1
+		d := doc_from_content(data, "dump.md", .UTF8)
+		d.md_mode = .Preview
+		defer doc_close(&d)
+		dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 0, 700, 0, 1990)
+		mc_dump_print(&dm)
+		return 0
+	}
+
+	// `mdcontshot <file.md> <out.bmp> [light]`: the preview of a file, drawn
+	// headlessly at 16 px in a 700 px column, as a BMP -- the Newtpad half of a
+	// side-by-side against refresh.mjs's Obsidian PNGs.
+	mc_shot_run :: proc() -> int {
+		if len(os.args) < 4 {
+			fmt.println("usage: newtpad mdcontshot <file.md> <out.bmp> [light]")
+			return 0 // a tool run bare (the sweep) is not a failure
+		}
+		data, err := os.read_entire_file_from_path(os.args[2], context.allocator)
+		if err != nil {
+			fmt.println("cannot read", os.args[2])
+			return 1
+		}
+		W, H :: 740, 1400
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdcontshot") {return 1}
+		defer headless_gpu_destroy(&h)
+		light := len(os.args) > 4 && os.args[4] == "light"
+		g_theme, UI_SCALE = theme_light() if light else theme_dark(), 1
+		d := doc_from_content(data, "shot.md", .UTF8)
+		d.md_mode = .Preview
+		defer doc_close(&d)
+		bg := g_theme[.Bg_Base]
+		plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+		markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 20, 720, 10, H - 10, d.md_top)
+		buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+		if !ok {return 1}
+		hdr: [54]u8
+		put :: proc(b: []u8, at: int, v: u32) {b[at], b[at + 1], b[at + 2], b[at + 3] = u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24)}
+		hdr[0], hdr[1] = 'B', 'M'
+		put(hdr[:], 2, u32(54 + len(buf)))
+		put(hdr[:], 10, 54)
+		put(hdr[:], 14, 40)
+		put(hdr[:], 18, u32(W))
+		put(hdr[:], 22, transmute(u32)i32(-H)) // top-down
+		hdr[26], hdr[28] = 1, 32
+		put(hdr[:], 34, u32(len(buf)))
+		out := make([dynamic]u8, 0, 54 + len(buf), context.temp_allocator)
+		append(&out, ..hdr[:])
+		append(&out, ..buf)
+		if werr := os.write_entire_file(os.args[3], out[:]); werr != nil {return 1}
+		return 0
+	}
+
+	@(private = "file")
+	mc_test_run :: proc() -> int {
+		bad := 0
+		ck :: proc(bad: ^int, ok: bool, msg: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", msg)
+		}
+		fmt.println("-- the classifier: each line's container path (* = opened on that line) --")
+		{
+			Case :: struct {
+				src, want, what: string,
+			}
+			cases := []Case {
+				{"> a\n> b\n", "Q* | Q", "consecutive > lines share ONE quote"},
+				{"> a\nlazy\n", "Q* | Q", "a bare line lazily continues the quote's paragraph"},
+				{"> a\n>\n> b\n", "Q* | Q | Q", "an empty > line stays in the quote (a paragraph break inside it)"},
+				{"> a\n\nb\n", "Q* | - | -", "a blank line closes the quote"},
+				{"- a\n  - b\n    - c\n      - d\n", "B* | B/B* | B/B/B* | B/B/B/B*", "lists nest four deep by content column"},
+				{"> - a\n>   - b\n", "Q*/B* | Q/B/B*", "a list nests inside a quote"},
+				{"- a\n\n  > q\n- b\n", "B* | B | B/Q* | B*", "a quote inside a list item, across a blank line"},
+				{"> > inner\n> back\n", "Q*/Q* | Q/Q", "`> back` lazily continues the INNER quote's paragraph"},
+				{"> > inner\n>\n> back\n", "Q*/Q* | Q | Q", "...but after an empty > line it is the outer quote's"},
+				{"> [!note] T\n> body\n", "C* | C", "a callout header opens a callout"},
+				{"> [!tip]\n> > [!warning]\n> > x\n", "C* | C/C* | C/C", "callouts nest"},
+				{"> [!note]\n> - a\n> - b\n", "C* | C/B* | C/B*", "a callout holds a list"},
+				{"- a\nlazy\n", "B* | B", "a bare line lazily continues a list item"},
+				{"- a\n\nnot lazy\n", "B* | B | -", "after a blank, an unindented line leaves the list"},
+				{"1. a\n2. b\n", "O* | O*", "ordered items"},
+				{"- [ ] t\n- [x] u\n", "T* | T*", "task items"},
+				{"> - [x] done\n", "Q*/T*", "a task inside a quote"},
+				{"- a\n# H\n", "B* | -", "a heading is not a lazy continuation"},
+				{"- a\n\n      code\n", "B* | B | B", "an indented block inside an item stays in it"},
+				{"- a\n  ```\n  - not\n  ```\n", "B* | B | B | B", "nothing opens inside a fence in an item"},
+				{"> ```\n> x\n> ```\nafter\n", "Q* | Q | Q | -", "a fence in a quote closes with the quote's own closer"},
+				{"- a\n---\n", "B* | -", "a thematic break is not a list item"},
+			}
+			for c in cases {
+				got := mc_paths(c.src)
+				ck(&bad, got == c.want, fmt.tprintf("%s\n         got  %s\n         want %s", c.what, got, c.want))
+			}
+		}
+
+		fmt.println("-- the look-back bound: exact within it, local (never confidently wrong) beyond --")
+		{
+			// A callout whose body runs far past MD_CTX_LOOKBACK lines: no line in it
+			// is a reset (every one starts with `>`), so a seed deep inside cannot find
+			// where the callout began.
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "> [!note] Far\n")
+			for i in 0 ..< MD_CTX_LOOKBACK + 64 {fmt.sbprintf(&b, "> body %04d\n", i)}
+			strings.write_string(&b, "\nafter\n")
+			src := strings.to_string(b)
+			d := doc_from_content(transmute([]u8)strings.clone(src), "lb.md", .UTF8)
+			defer doc_close(&d)
+			at :: proc(src: string, line: int) -> int {
+				n := 0
+				for i in 0 ..< len(src) {
+					if n == line {return i}
+					if src[i] == '\n' {n += 1}
+				}
+				return len(src)
+			}
+			f := Md_Fence{}
+			near := md_ctx_seed(&d, at(src, 100), &f)
+			ck(&bad, near.exact && near.path.n == 1 && near.path.e[0].kind == .Callout, fmt.tprintf("100 lines in: exact, inside the callout (exact %v, path %s)", near.exact, mc_path_str(near.path)))
+			edge := md_ctx_seed(&d, at(src, MD_CTX_LOOKBACK), &f)
+			ck(&bad, edge.exact && edge.path.n == 1, fmt.tprintf("at the bound (%d lines): still exact (exact %v)", MD_CTX_LOOKBACK, edge.exact))
+			far := md_ctx_seed(&d, at(src, MD_CTX_LOOKBACK + 40), &f)
+			ck(&bad, !far.exact, fmt.tprintf("past the bound: the seed says it does not know (exact %v)", far.exact))
+			lp, _, _ := md_ctx_step(far, "> body 0300", false)
+			ck(&bad, lp.n == 1 && lp.e[0].kind == .Quote, fmt.tprintf("...and the line reads as a plain quote, not a guessed callout (%s)", mc_path_str(lp)))
+			after := md_ctx_seed(&d, at(src, MD_CTX_LOOKBACK + 66), &f)
+			ck(&bad, after.exact && after.path.n == 0, fmt.tprintf("the first line after a blank is a reset: exact again (exact %v, path %s)", after.exact, mc_path_str(after.path)))
+			// The byte budget binds before the line count on long lines.
+			b2 := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b2, "> [!note] Wide\n")
+			long := strings.repeat("x", 1000, context.temp_allocator)
+			for _ in 0 ..< 100 {fmt.sbprintf(&b2, "> %s\n", long)}
+			src2 := strings.to_string(b2)
+			d2 := doc_from_content(transmute([]u8)strings.clone(src2), "lb2.md", .UTF8)
+			defer doc_close(&d2)
+			w := md_ctx_seed(&d2, at(src2, 90), &f)
+			ck(&bad, !w.exact, fmt.tprintf("90 lines of 1 KB: past the %d KB budget, not exact (exact %v)", MD_CTX_BUDGET / 1024, w.exact))
+		}
+
+		W, H :: 1000, 900
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdconttest") {
+			ck(&bad, false, "offscreen device init")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+		cdoc :: proc(s: string) -> Document {
+			d := doc_from_content(transmute([]u8)strings.clone(s), "c.md", .UTF8)
+			d.md_mode = .Preview
+			return d
+		}
+
+		fmt.println("-- decorations are continuous: a quote's bar and a callout's box, in pixels --")
+		for px in ([2]f32{16, 23}) {
+			for src in ([3]string{"> one\n> two\n>\n> three\n> four\n\nafter\n", "> [!note] Title\n> body one\n>\n> body two\n\nafter\n", "- a\n  - b\n    - c\n\n      more c\n  - d\n\nafter\n"}) {
+				d := cdoc(src)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, px, 40, 740, 40, 860)
+				top, bot := f32(-1), f32(-1)
+				for b in dm.blocks {
+					if b.path.n == 0 {continue}
+					if top < 0 {top = b.y}
+					bot = b.y + b.h
+				}
+				bg := g_theme[.Bg_Base]
+				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+				markdown_draw(&h.gfx, &h.quads, &h.text, &d, px, 40, 740, 40, 860, Md_Anchor{})
+				buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+				// The column to probe: the quote bar's middle, the callout's left padding,
+				// or the outer item's guide.
+				xs, _, _ := md_cont_layout(&dm.m, Md_Path{e = {0 = {kind = .Bullet}, 1 = {kind = .Bullet}}, n = 2})
+				_ = xs
+				probe := int(dm.cx) + 1
+				if strings.has_prefix(src, "> [!") {probe = int(dm.cx) + 8}
+				guide := strings.has_prefix(src, "- ")
+				gaps := 0
+				first_gap := -1
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				lo, hi := int(top + 1), int(bot - 1)
+				if guide {
+					// The guide runs only beside the nested items: from the first nested
+					// item to the last line under the outer item.
+					lo2, hi2 := -1, -1
+					for b in dm.blocks {
+						if b.path.n >= 2 {
+							if lo2 < 0 {lo2 = int(b.y + 1)}
+							hi2 = int(b.y + b.h - 1)
+						}
+					}
+					lo, hi = lo2, hi2
+					// Find the guide's x: the first non-background column left of the
+					// nested item's bullet on its row.
+					probe = -1
+					if lo >= 0 && ok {
+						for x in int(dm.cx) + 2 ..< int(dm.cx) + 40 {
+							i := ((lo + 2) * W + x) * 4
+							if abs(int(buf[i]) - int(bb[0])) > 6 || abs(int(buf[i + 1]) - int(bb[1])) > 6 || abs(int(buf[i + 2]) - int(bb[2])) > 6 {probe = x;break}
+						}
+					}
+				}
+				if ok && probe >= 0 && lo >= 0 {
+					for y in lo ..= hi {
+						i := (y * W + probe) * 4
+						diff := abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2]))
+						if diff < 6 {
+							gaps += 1
+							if first_gap < 0 {first_gap = y}
+						}
+					}
+				}
+				name := "quote bar" if src[2] != '[' && !guide else "callout box" if !guide else "indent guide"
+				ck(&bad, ok && probe >= 0 && lo >= 0 && hi > lo + 20 && gaps == 0, fmt.tprintf("%s at %.0f px: painted on every row %d..%d at x=%d (%d unpainted, first at y=%d)", name, px, lo, hi, probe, gaps, first_gap))
+			}
+		}
+		fmt.println("-- the seed cache answers what md_ctx_seed answers, at every line, in any order --")
+		{
+			b := strings.builder_make(context.temp_allocator)
+			for u in 0 ..< 40 {
+				fmt.sbprintf(&b, "> [!note] c%d\n> - item\n>   - nested\n", u)
+				// Up to 300 reset-free lines, past MD_CTX_LOOKBACK; every fifth unit's lines
+				// are 400 bytes, so 160 of them pass MD_CTX_BUDGET first.
+				pad := strings.repeat("w", 390 if u % 5 == 0 else 0, context.temp_allocator)
+				for q in 0 ..< (u % 7) * 50 {fmt.sbprintf(&b, "> body %d %s\n", q, pad)}
+				strings.write_string(&b, "> ```\n> - [ ] in fence\n> ```\n- [ ] task\n  lazy\n  - child\n\n```\n- fenced\n```\n\n")
+			}
+			src := strings.to_string(b)
+			d := cdoc(src)
+			defer doc_close(&d)
+			starts := make([dynamic]int, 0, 4096, context.temp_allocator)
+			append(&starts, 0)
+			for i in 0 ..< len(src) - 1 {if src[i] == '\n' {append(&starts, i + 1)}}
+			mismatch, first := 0, -1
+			check :: proc(d: ^Document, p: int) -> bool {
+				f0, f1 := md_fence_seed(d, p)
+				_ = f1
+				fa, fb := f0, f0
+				ca := md_ctx_seed(d, p, &fa)
+				cb := md_ctx_seed_cached(d, p, &fb)
+				return ca == cb && fa == fb
+			}
+			for p in starts {if !check(&d, p) {mismatch += 1;if first < 0 {first = p}}} // scroll order: the join path
+			for i := len(starts) - 1; i >= 0; i -= 1 {if !check(&d, starts[i]) {mismatch += 1;if first < 0 {first = starts[i]}}}
+			for i in 0 ..< len(starts) {k := (i * 7919) % len(starts);if !check(&d, starts[k]) {mismatch += 1;if first < 0 {first = starts[k]}}}
+			ck(&bad, mismatch == 0 && len(starts) > 1000, fmt.tprintf("cached == uncached at all %d line starts x3 orders (%d mismatches, first at byte %d)", len(starts), mismatch, first))
+		}
+		fmt.println("-- the task toggle: click -> one byte in the buffer, one undo step, refusals --")
+		{
+			bytes_of :: proc(d: ^Document) -> string {
+				buf := make([]u8, d.pt.length, context.temp_allocator)
+				n := base.pt_read(&d.pt, 0, buf)
+				return string(buf[:n])
+			}
+			mk :: proc(src: string, mode: type_of(Document{}.md_mode)) -> App {
+				a: App
+				menu_init(&a.menu)
+				d := new(Document)
+				d^ = doc_from_content(transmute([]u8)strings.clone(src), "t.md", .UTF8)
+				d.md_mode = mode
+				app_activate(&a, app_add(&a, d))
+				return a
+			}
+			t: plat.Text
+			// Where the first task's box is, through the real resolver at its centre.
+			box_of :: proc(h: ^Headless_Gpu, d: ^Document, k: int) -> (cx, cy: f32, ok: bool) {
+				x0, x1, ytop, ybot, pok := md_pane_box(d, W, H, 0.5)
+				if !pok {return}
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, d, 16, x0, x1, ytop, ybot, d.md_top, nil, nil, &dm)
+				n := 0
+				for b in dm.blocks {
+					if b.kind != .List || !b.task {continue}
+					if n == k {return b.marker[0] + b.marker[2] * 0.5, b.marker[1] + b.marker[3] * 0.5, true}
+					n += 1
+				}
+				return
+			}
+			click :: proc(h: ^Headless_Gpu, a: ^App, t: ^plat.Text, k: int) -> bool {
+				d := app_active(a)
+				x, y, ok := box_of(h, d, k)
+				if !ok {return false}
+				ls, done, hit := md_preview_task_at(&h.gfx, &h.text, d, 16, W, H, 0.5, x, y)
+				if !hit {return false}
+				g_md_task_click, g_md_task_done = ls, done
+				command_dispatch(.Md_Toggle_Task, {}, a, nil, t, 10)
+				return true
+			}
+			{
+				a := mk("- [ ] a\n- [x] b\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				hit := click(&h, &a, &t, 0)
+				got := bytes_of(d)
+				ck(&bad, hit && got == "- [x] a\n- [x] b\n", fmt.tprintf("a click on the first box ticks it, one byte (hit %v, %q)", hit, got))
+				click(&h, &a, &t, 1)
+				got = bytes_of(d)
+				ck(&bad, got == "- [x] a\n- [ ] b\n", fmt.tprintf("...a click on the second clears it (%q)", got))
+				// Undo is refused in the Preview (a read-only view); in Split it runs.
+				d.md_mode = .Split
+				command_dispatch(.Undo, {}, &a, nil, &t, 10)
+				got = bytes_of(d)
+				ck(&bad, got == "- [x] a\n- [x] b\n", fmt.tprintf("one Undo takes back exactly one toggle (%q)", got))
+				command_dispatch(.Undo, {}, &a, nil, &t, 10)
+				got = bytes_of(d)
+				ck(&bad, got == "- [ ] a\n- [x] b\n", fmt.tprintf("...and the next the other (%q)", got))
+			}
+			{
+				a := mk("> - [ ] quoted\r\n> - [x] two\r\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				hit := click(&h, &a, &t, 0)
+				got := bytes_of(d)
+				ck(&bad, hit && got == "> - [x] quoted\r\n> - [x] two\r\n", fmt.tprintf("a task inside a quote, CRLF: the box's own byte (hit %v, %q)", hit, got))
+			}
+			{
+				// STALE: the click saw the box open, the buffer has it ticked by the time
+				// the command runs. Nothing is written.
+				a := mk("- [x] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = 0, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				got := bytes_of(d)
+				ck(&bad, got == "- [x] a\n", fmt.tprintf("a click resolved against a stale layout (state differs) writes nothing (%q)", got))
+				// STALE: the line under the click is no longer a task at all.
+				g_md_task_click, g_md_task_done = 0, true
+				doc_replace_range(d, 2, 3, transmute([]u8)string("(x)"))
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				got = bytes_of(d)
+				ck(&bad, got == "- (x) a\n", fmt.tprintf("...nor where the bytes are no longer a box (%q)", got))
+			}
+			{
+				a := mk("```\n- [ ] in a fence\n```\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = 4, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "```\n- [ ] in a fence\n```\n", "a task-shaped line inside a code fence is not a task")
+			}
+			{
+				a := mk("- [ ] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.table = true
+				g_md_task_click, g_md_task_done = 0, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "- [ ] a\n", "refused in table view (command_mutates_doc)")
+				d.table = false
+			}
+			{
+				// From the palette in the full Preview: there is no drawn caret, so the
+				// caret's line is one the user may not see. Refused, nothing written.
+				a := mk("text\n- [ ] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.cursor, d.anchor = 7, 7
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "text\n- [ ] a\n", fmt.tprintf("the palette command in the Preview (no drawn caret) writes nothing (%q)", bytes_of(d)))
+			}
+			{
+				// From the palette in Split: the caret's line, with a SELECTION in the
+				// source pane. Selection and caret survive; one Undo restores the one
+				// byte and the selection exactly.
+				a := mk("text\n- [ ] a\nmore\n", .Split)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.anchor, d.cursor = 2, 9 // "xt\n- [ " .. inside the task line
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "text\n- [x] a\nmore\n" && d.anchor == 2 && d.cursor == 9, fmt.tprintf("Split palette: the caret's line toggles, selection kept (%q, anchor %d caret %d)", bytes_of(d), d.anchor, d.cursor))
+				command_dispatch(.Undo, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "text\n- [ ] a\nmore\n" && d.anchor == 2 && d.cursor == 9, fmt.tprintf("...one Undo restores the byte and the selection (%q, anchor %d caret %d)", bytes_of(d), d.anchor, d.cursor))
+			}
+			{
+				// The filter view refuses (its own writers are refused too).
+				a := mk("- [ ] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.filter = true
+				g_md_task_click, g_md_task_done = 0, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "- [ ] a\n", fmt.tprintf("refused in the filter view (%q)", bytes_of(d)))
+				d.filter = false
+				// A REFUSED click is consumed: the next palette run in Split acts on the
+				// caret's line (here: a non-task line), never on the old click.
+				d.md_mode = .Split
+				g_md_task_click, g_md_task_done = 0, false
+				d.table = true
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				d.table = false
+				d.cursor, d.anchor = d.pt.length, d.pt.length // the blank last line
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "- [ ] a\n", fmt.tprintf("a click refused by a guard does not linger for the next dispatch (%q)", bytes_of(d)))
+			}
+			{
+				// A line start that no longer is one (an edit moved the line under an
+				// offset captured before it): refused, even though the bytes there read
+				// like a task.
+				a := mk("ab - [ ] x\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = 3, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "ab - [ ] x\n", fmt.tprintf("an offset that is not a line start writes nothing (%q)", bytes_of(d)))
+			}
+			{
+				// A nested task deep inside a list with no reset line within
+				// MD_CTX_LOOKBACK: the seed is a local guess, so the write is refused.
+				b := strings.builder_make(context.temp_allocator)
+				strings.write_string(&b, "- top\n")
+				for _ in 0 ..< MD_CTX_LOOKBACK + 8 {strings.write_string(&b, "  - item\n")}
+				at := strings.builder_len(b)
+				strings.write_string(&b, "  - [ ] deep\n")
+				src := strings.to_string(b)
+				a := mk(src, .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = at, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == src, "a task whose context seed hit the look-back bound writes nothing")
+			}
+			{
+				// Bytes that LOOK like a box but are not one: in inline code, in a link,
+				// as the second of two identical tasks (keyed by line, not text), a task
+				// on the last line with no newline, a task in a callout and a nested item.
+				a := mk("- `[ ]` code\n- [link](x) [ ] y\n- [ ] same\n- [ ] same\n> [!todo]\n> - [ ] in callout\n- a\n  - [ ] nested\n- [ ] last", .Split)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				try :: proc(a: ^App, t: ^plat.Text, d: ^Document, ls: int) {
+					d.cursor, d.anchor = ls, ls
+					command_dispatch(.Md_Toggle_Task, {}, a, nil, t, 10)
+				}
+				src := bytes_of(d)
+				try(&a, &t, d, 0)
+				try(&a, &t, d, strings.index(src, "- [link]"))
+				ck(&bad, bytes_of(d) == src, fmt.tprintf("a box-shaped `[ ]` in inline code or after a link is not a task (%q)", bytes_of(d)))
+				two := strings.index(src, "- [ ] same\n- [ ] same") + len("- [ ] same\n")
+				try(&a, &t, d, two)
+				ck(&bad, strings.contains(bytes_of(d), "- [ ] same\n- [x] same"), fmt.tprintf("two identical tasks: the second toggles, not the first (%q)", bytes_of(d)))
+				try(&a, &t, d, strings.index(src, "> - [ ] in callout"))
+				try(&a, &t, d, strings.index(src, "  - [ ] nested"))
+				try(&a, &t, d, strings.index(src, "- [ ] last"))
+				got := bytes_of(d)
+				ck(&bad, strings.contains(got, "> - [x] in callout") && strings.contains(got, "  - [x] nested") && strings.has_suffix(got, "- [x] last") && len(got) == len(src), fmt.tprintf("a task in a callout, a nested one and one on an unterminated last line each toggle one byte (%q)", got))
+			}
+			{
+				// SPLIT: the preview is the right half; its boxes resolve there and a
+				// click at the same height in the editor half resolves nothing.
+				a := mk("- [ ] a\n", .Split)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				x, y, ok := box_of(&h, d, 0)
+				_, _, hit := md_preview_task_at(&h.gfx, &h.text, d, 16, W, H, 0.5, x, y)
+				_, _, miss := md_preview_task_at(&h.gfx, &h.text, d, 16, W, H, 0.5, 30, y)
+				ck(&bad, ok && x > W * 0.5 && hit && !miss, fmt.tprintf("Split: the box is in the right pane (x %.0f) and hits; the editor half at x 30 does not (%v, %v)", x, hit, miss))
+			}
+			{
+				// THE SEAM: the rectangle the click resolves against is where the box is
+				// DRAWN. Render, find the inked pixels around the dump's rectangle, and
+				// require every inked pixel of the box to fall inside it.
+				d := cdoc("- [x] done\n")
+				defer doc_close(&d)
+				x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top, nil, nil, &dm)
+				r := [4]f32{}
+				for b in dm.blocks {if b.task {r = b.marker}}
+				bg := g_theme[.Bg_Base]
+				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+				markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top)
+				buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				lo := [2]int{1 << 30, 1 << 30}
+				hi := [2]int{-1, -1}
+				// Search a generous window around the rectangle, left of the text.
+				for yy in int(r[1]) - 12 ..< int(r[1] + r[3]) + 12 {
+					for xx in int(x0) ..< int(r[0] + r[2]) + 2 {
+						i := (yy * W + xx) * 4
+						if i < 0 || i + 3 >= len(buf) {continue}
+						if abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2])) > 30 {
+							lo = {min(lo[0], xx), min(lo[1], yy)}
+							hi = {max(hi[0], xx), max(hi[1], yy)}
+						}
+					}
+				}
+				inside := ok && hi[0] >= 0 && f32(lo[0]) >= r[0] - 1 && f32(hi[0]) <= r[0] + r[2] + 1 && f32(lo[1]) >= r[1] - 1 && f32(hi[1]) <= r[1] + r[3] + 1
+				ck(&bad, inside, fmt.tprintf("the drawn checkbox (ink %v..%v) lies inside the clickable rectangle %v", lo, hi, r))
+			}
+		}
+		fmt.println("-- folded callouts: [!x]- starts collapsed, a title click flips it, view state only --")
+		{
+			fdump :: proc(h: ^Headless_Gpu, d: ^Document, at: Md_Anchor = {}) -> Md_Dump {
+				x0, x1, ytop, ybot, _ := md_pane_box(d, W, H, 0.5)
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 32, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, d, 16, x0, x1, ytop, ybot, at, nil, nil, &dm)
+				return dm
+			}
+			has :: proc(dm: ^Md_Dump, s: string) -> bool {
+				for b in dm.blocks {for r in b.runs {if strings.contains(r.text, s) {return true}}}
+				return false
+			}
+			title :: proc(dm: ^Md_Dump) -> (Md_Dump_Block, bool) {
+				for b in dm.blocks {if b.ctitle {return b, true}}
+				return {}, false
+			}
+			src := "> [!info]- Folded\n> body one\n>\n> body two\n\nafter\n"
+			d := cdoc(src)
+			defer doc_close(&d)
+			dm := fdump(&h, &d)
+			tb, tok := title(&dm)
+			ck(&bad, tok && tb.folded && !has(&dm, "body") && has(&dm, "after"), "a [!x]- callout starts collapsed: its title and what follows are placed, its body is not")
+			pad := sx(MD_CALLOUT_PAD)
+			ck(&bad, abs(tb.ctail - pad) < 0.01, fmt.tprintf("the collapsed title closes its box with the bottom padding alone (%.2f, want %.2f)", tb.ctail, pad))
+			md_fold_toggle(&d, 0)
+			dm2 := fdump(&h, &d)
+			tb2, _ := title(&dm2)
+			ck(&bad, !tb2.folded && has(&dm2, "body one") && has(&dm2, "body two"), "a title click expands it: the whole body is placed")
+			ck(&bad, abs((tb.h - tb.ctail) - tb2.h) < 0.01, fmt.tprintf("the title row is the same either way (collapsed %.2f less its tail, open %.2f)", tb.h, tb2.h))
+			md_fold_toggle(&d, 0)
+			dm3 := fdump(&h, &d)
+			tb3, _ := title(&dm3)
+			ck(&bad, tb3.folded && !has(&dm3, "body"), "a second click collapses it again")
+			{
+				// Longer than the run-up (MD_RUNUP_LINES), so the walk really starts
+				// INSIDE the body rather than at the title above it.
+				lb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&lb, "> [!info]- Long\n")
+				for i in 0 ..< 60 {fmt.sbprintf(&lb, "> body %d\n>\n", i)}
+				strings.write_string(&lb, "\nafter\n")
+				ls := strings.to_string(lb)
+				dl := cdoc(ls)
+				defer doc_close(&dl)
+				dm4 := fdump(&h, &dl, Md_Anchor{block = strings.index(ls, "> body 50")})
+				ck(&bad, !has(&dm4, "body") && has(&dm4, "after"), "a walk that enters INSIDE a collapsed body (past the run-up) shows none of it")
+			}
+			md_fold_toggle(&d, 0)
+			d.offset_epoch += 1 // what any offset-moving edit or a reload does
+			dm5 := fdump(&h, &d)
+			tb5, _ := title(&dm5)
+			ck(&bad, tb5.folded, "a flip is dropped once offsets may have moved: the source's state again")
+
+			d2 := cdoc("> [!tip]+ Open\n> inner\n\n> [!note] Plain\n> text\n\nafter\n")
+			defer doc_close(&d2)
+			dm6 := fdump(&h, &d2)
+			ck(&bad, has(&dm6, "inner"), "a [!x]+ callout starts expanded")
+			md_fold_toggle(&d2, 0)
+			dm7 := fdump(&h, &d2)
+			ck(&bad, !has(&dm7, "inner") && has(&dm7, "text"), "...and a click collapses it, and only it")
+
+			// Nested: a collapsed callout whose body ends its OUTER callout too carries
+			// the outer box's padding and margin as well as its own padding.
+			d3 := cdoc("> [!note] Outer\n> > [!info]- Inner\n> > hidden\n\nafter\n")
+			defer doc_close(&d3)
+			dm8 := fdump(&h, &d3)
+			ib := Md_Dump_Block{}
+			for b in dm8.blocks {if b.ctitle && b.path.n == 2 {ib = b}}
+			ck(&bad, ib.folded && !has(&dm8, "hidden") && abs(ib.ctail - (2 * pad + dm8.m.para_below)) < 0.01, fmt.tprintf("a collapsed inner callout closing its outer one carries both paddings and the outer's margin (%.2f)", ib.ctail))
+
+			// THE SEAM: what resolves a click is where the title is drawn, and the
+			// pixels below the collapsed box are the page, not the box.
+			x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
+			dmz := fdump(&h, &d)
+			tz, _ := title(&dmz)
+			xs, _, _ := md_cont_layout(&dmz.m, tz.path)
+			bx := dmz.cx + xs[0]
+			at, hit := md_preview_fold_at(&h.gfx, &h.text, &d, 16, W, H, 0.5, bx + 40, tz.y + (tz.h - tz.ctail) * 0.5)
+			_, below := md_preview_fold_at(&h.gfx, &h.text, &d, 16, W, H, 0.5, bx + 40, tz.y + tz.h + 2)
+			ck(&bad, hit && at == 0 && !below, fmt.tprintf("a click on the title row folds callout 0 (%v at %d); one below the box does not (%v)", hit, at, below))
+			bg := g_theme[.Bg_Base]
+			plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+			markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top)
+			buf, rok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+			bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+			last := -1
+			xx := int(bx) + 8
+			for yy in int(tz.y) ..< int(tz.y + tz.h) + 20 {
+				i := (yy * W + xx) * 4
+				if i < 0 || i + 3 >= len(buf) {continue}
+				if abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2])) > 3 {last = yy}
+			}
+			ck(&bad, rok && abs(f32(last + 1) - (tz.y + tz.h)) <= 1, fmt.tprintf("the drawn collapsed box ends where its block does (ink to row %d, block bottom %.1f)", last, tz.y + tz.h))
+			// The fill is the BROWSER's composite of the 10% wash (sRGB), not the linear-
+			// light blend the render target would give a translucent quad (~25%).
+			want := md_over(md_callout_color(.Info, 0.1), bg)
+			wi := ((int(tz.y) + 3) * W + xx) * 4
+			got := [3]int{int(buf[wi + 2]), int(buf[wi + 1]), int(buf[wi])}
+			wb := [3]int{int(want[0] * 255 + 0.5), int(want[1] * 255 + 0.5), int(want[2] * 255 + 0.5)}
+			ck(&bad, rok && abs(got[0] - wb[0]) <= 2 && abs(got[1] - wb[1]) <= 2 && abs(got[2] - wb[2]) <= 2, fmt.tprintf("a callout's fill is its wash composited in sRGB, as a browser does (%v, want %v)", got, wb))
+		}
+		fmt.println("-- a footnote reference is a raised span: smaller, lifted, and its line grows --")
+		{
+			sdump :: proc(h: ^Headless_Gpu, d: ^Document) -> Md_Dump {
+				x0, x1, ytop, ybot, _ := md_pane_box(d, W, H, 0.5)
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, d, 16, x0, x1, ytop, ybot, {}, nil, nil, &dm)
+				return dm
+			}
+			d := cdoc("A note[^1] here.\n\n[^1]: the note.\n")
+			defer doc_close(&d)
+			plain := cdoc("A note here.\n")
+			defer doc_close(&plain)
+			dm, dp := sdump(&h, &d), sdump(&h, &plain)
+			ok := len(dm.blocks) > 0 && len(dp.blocks) > 0
+			hb, hp := dm.blocks[0].h if ok else 0, dp.blocks[0].h if ok else 0
+			ck(&bad, ok && hb > hp + 2.5 && hb < hp + 4, fmt.tprintf("the reference's line is taller than a plain one by its raised box (%.2f vs %.2f; Obsidian 27.3 vs 24)", hb, hp))
+			// THE SHAPER: the raised glyphs sit `rise` above the baseline every other
+			// glyph on the line shares, and that baseline moved down by the growth.
+			m := dm.m
+			sp := [2]plat.Shape_Span{{text = "A note", px = m.body, set = .Body}, {text = "[1]", px = m.s / 1.2, set = .Body, rise = m.s / 3 + m.s / 16, box = m.s / 1.2 * 1.5}}
+			sh := plat.shape_spans(&h.gfx, &h.text, sp[:], 1000, m.body_lead, context.temp_allocator, true)
+			one := plat.shape_spans(&h.gfx, &h.text, sp[:1], 1000, m.body_lead, context.temp_allocator, true)
+			ya, y1 := f32(-1), f32(-1)
+			for g in sh.glyphs {
+				if g.span == 0 && ya < 0 {ya = g.y}
+				if g.span == 1 && y1 < 0 {y1 = g.y}
+			}
+			lb := sh.line_boxes[0] if len(sh.line_boxes) > 0 else {}
+			ck(&bad, abs(ya - lb.y) < 0.01 && abs((lb.y - y1) - sp[1].rise) < 0.01, fmt.tprintf("a raised glyph sits its rise above the shared baseline (base %.2f, raised %.2f, line %.2f)", ya, y1, lb.y))
+			ck(&bad, len(one.line_boxes) > 0 && abs((lb.y - one.line_boxes[0].y) - (sh.height - one.height)) < 0.01 && sh.height > one.height, fmt.tprintf("the line grows at the TOP: its baseline moves down by exactly the growth (%.2f, %.2f)", lb.y - (one.line_boxes[0].y if len(one.line_boxes) > 0 else 0), sh.height - one.height))
+		}
+		fmt.println("-- tables: Obsidian's proportional grid, one geometry for text and rules --")
+		{
+			src := "| Left | Centre | Right |\n|:-----|:------:|------:|\n| a | b | c |\n| longer cell | mid | 1 |\n"
+			d := cdoc(src)
+			defer doc_close(&d)
+			x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
+			dm := Md_Dump {
+				blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+			}
+			md_pass(&h.gfx, nil, &h.text, &d, 16, x0, x1, ytop, ybot, {}, nil, nil, &dm)
+			m := dm.m
+			head, body: Md_Dump_Block
+			for b in dm.blocks {
+				if b.kind != .Table || b.is_sep || len(b.tcols) != 3 {continue}
+				if b.tbl_first {head = b} else if body.kind != .Table {body = b}
+			}
+			ok := len(head.tcols) == 3 && len(body.tcols) == 3
+			ck(&bad, ok, "precondition: the header and a body row, three columns each")
+			if ok {
+				// Widths: the widest cell's text in the drawn face, plus 8 px padding a side
+				// and one border; 212.3 px in all at 16 (table-align reference).
+				ext := md_table_extent(head.tcols)
+				ck(&bad, abs(ext - 212.3) < 0.6, fmt.tprintf("the table is its columns' natural widths, Obsidian's 212.3 px (%.2f)", ext))
+				nat := f32(0)
+				for r in "longer cell" {nat += plat.text_advance(&h.gfx, &h.text, r, m.body, .Body)}
+				ck(&bad, abs(head.tcols[0].w - nat) < 0.05, fmt.tprintf("column 0 is exactly its widest cell's text (%.2f vs %.2f)", head.tcols[0].w, nat))
+				bold := false
+				for r in head.runs {if r.set != .Body && r.px == m.body {bold = true}}
+				plain := true
+				for r in body.runs {if r.set != .Body {plain = false}}
+				ck(&bad, bold && plain, fmt.tprintf("the header row is set bold and the body in the body face (%v, %v)", bold, plain))
+				// THE SEAM: the column rule the draw paints is at the boundary the text
+				// was fitted against -- ink at col 1's left border, none inside its padding.
+				bg := g_theme[.Bg_Base]
+				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+				markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top)
+				buf, rok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				inked :: proc(buf: []u8, bb: [3]u8, x, y: int) -> bool {
+					i := (y * W + x) * 4
+					if i < 0 || i + 3 >= len(buf) {return false}
+					return abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2])) > 6
+				}
+				yy := int(body.y + body.h * 0.5)
+				// The pixel a 1 px quad at a fractional x mostly covers.
+				rx := int(dm.cx + head.tcols[1].x - md_table_cell_pad() - md_table_border() + 0.5)
+				ck(&bad, rok && inked(buf, bb, rx, yy) && !inked(buf, bb, rx + 3, yy) && !inked(buf, bb, rx - 3, yy), fmt.tprintf("the drawn column rule sits at the fitted boundary x=%d, alone (%v | %v %v)", rx, inked(buf, bb, rx, yy), inked(buf, bb, rx - 3, yy), inked(buf, bb, rx + 3, yy)))
+			}
 		}
 		return bad
 	}
@@ -24006,13 +24763,15 @@ if __name__ == "__main__":
 				doc.md_mode = .Preview
 				defer doc_close(&doc)
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, md_table_char_w(&h.gfx, &h.text, &m), context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				if !fchk(&bad, len(cols) == 2, fmt.tprintf("fit[%.0f]: the block fits to 2 columns at its natural widths (%d)", px_, len(cols))) {continue}
 
 				widest := f32(0)
 				for cell in ([]string{"h1", CELL0, CELL1}) {
-					one := []plat.Shape_Span{{text = cell, px = m.table, set = .Doc}}
-					sh := plat.shape_spans(&h.gfx, &h.text, one, 1e6, line_height(m.table), context.temp_allocator)
+					// In the faces the row drafts its cells in: the header row bold.
+					one := []plat.Shape_Span{{text = cell, px = m.body, set = md_table_cell_set(&h.text, &m, cell == "h1")}}
+					sh := plat.shape_spans(&h.gfx, &h.text, one, 1e6, line_height(m.body), context.temp_allocator)
 					widest = max(widest, sh.width)
 					// The unbounded shape must be ONE line, or `width` is not a natural
 					// width and the comparison below means nothing.
@@ -24084,7 +24843,9 @@ if __name__ == "__main__":
 				m := md_metrics(&h.text, px_)
 				b := strings.builder_make(context.temp_allocator)
 				strings.write_string(&b, "| id | long |\n|:---|:---|\n| [c1](https://e.test/c1) | ")
-				for i in 0 ..< 40 {fmt.sbprintf(&b, "word%02d ", i)}
+				// Long enough to wrap in a proportional face at any pane width the test
+				// runs (a pixel fit has no 40-cell clamp to force a wrap).
+				for i in 0 ..< 160 {fmt.sbprintf(&b, "word%02d ", i)}
 				strings.write_string(&b, "|\n| [c2](https://e.test/c2) | z |\n")
 				content := make([]u8, len(strings.to_string(b)))
 				copy(content, strings.to_string(b))
@@ -24238,15 +24999,14 @@ if __name__ == "__main__":
 						oversize = true,
 					}
 					for i in 0 ..< MD_TABLE_MAX_COLS {c.widths[i] = MD_TABLE_FIXED_CELLS}
-					cw := f32(10)
-					cols := md_table_cols(&c, 800, cw, context.temp_allocator)
-					ext := f32(0)
-					if len(cols) > 0 {ext = cols[len(cols) - 1].x + cols[len(cols) - 1].w}
+					om := Md_Metrics{body = 16} // md_table_cols reads only the body size here
+					cols := md_table_cols(&c, 800, &om, context.temp_allocator)
+					ext := md_table_extent(cols)
 					ok := len(cols) > 0 && len(cols) < MD_TABLE_MAX_COLS && ext <= 800
 					for col in cols {
-						if col.w != f32(MD_TABLE_FIXED_CELLS) * cw {ok = false}
+						if col.w != om.body * 8 {ok = false}
 					}
-					tchk(&bad, ok, fmt.tprintf("fit: an oversized block keeps 16-cell fixed columns and drops the count to %d, ending at %.0f of 800px", len(cols), ext))
+					tchk(&bad, ok, fmt.tprintf("fit: an oversized block keeps fixed columns and drops the count to %d, ending at %.0f of 800px", len(cols), ext))
 				}
 			}
 
@@ -24380,7 +25140,7 @@ if __name__ == "__main__":
 			{
 				sb := strings.builder_make(context.temp_allocator)
 				strings.write_string(&sb, "| id | links |\n|:---|:------|\n| [row2](https://e.test/row2) |")
-				for i in 0 ..< 30 {fmt.sbprintf(&sb, " [w%02d](https://e.test/w%02d)", i, i)}
+				for i in 0 ..< 90 {fmt.sbprintf(&sb, " [w%02d](https://e.test/w%02d)", i, i)}
 				strings.write_string(&sb, " |\n| [row3](https://e.test/row3) | z |\n")
 				doc := mkdoc(strings.to_string(sb), "wrap.md")
 				defer doc_close(&doc)
@@ -24394,7 +25154,8 @@ if __name__ == "__main__":
 				// a measured block into pixel columns, and this asks it the identical
 				// question the layout asked.
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, char_w, context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				tchk(&bad, len(cols) == 2, fmt.tprintf("wrap: the block fits to 2 columns (%d)", len(cols)))
 
 				// Row 2's cell links, row 2's id link, row 3's id link.
@@ -24430,7 +25191,8 @@ if __name__ == "__main__":
 				// from the shaper via md_block_links, so this compares the drawn
 				// geometry against the drawn line count.
 				if r2_y >= 0 && r3_y >= 0 && len(ys) > 0 {
-					want := f32(len(ys)) * trow
+					// One row's padding and border, then a 1.3 em line per wrapped line.
+					want := trow + f32(len(ys) - 1) * md_table_line(&m)
 					got := r3_y - r2_y
 					tchk(
 						&bad, abs(got - want) <= 1,
@@ -24475,7 +25237,7 @@ if __name__ == "__main__":
 				sb := strings.builder_make(context.temp_allocator)
 				strings.write_string(&sb, "| w | mmmmmmmm | id |\n|:---|---:|:---|\n")
 				strings.write_string(&sb, "| x | III | [ra](https://e.test/ra) |\n")
-				strings.write_string(&sb, "| wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww | III | [rb](https://e.test/rb) |\n")
+				strings.write_string(&sb, "| wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww wwww | III | [rb](https://e.test/rb) |\n")
 				strings.write_string(&sb, "| y | III | [rc](https://e.test/rc) |\n")
 				doc := mkdoc(strings.to_string(sb), "align.md")
 				defer doc_close(&doc)
@@ -24484,7 +25246,8 @@ if __name__ == "__main__":
 				pix, pok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 				tchk(&bad, pok, "align: the readback resolves")
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, char_w, context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				tchk(&bad, len(cols) == 3, fmt.tprintf("align: the block fits to 3 columns (%d)", len(cols)))
 				// Each row's own link (column 2) locates that row's first line -- taken
 				// from the drawn output, so nothing here predicts a y. The three id
@@ -24518,8 +25281,8 @@ if __name__ == "__main__":
 					// Column 1's "III", each inside its own row's first line -- same
 					// check, one column closer to the wrapping cell.
 					clo, chi := int(cx + cols[1].x) - 2, int(cx + cols[1].x + cols[1].w) + 4
-					a_lo, a_hi, a_ok := ink(pix, bg, clo, chi, int(row1_y), int(row1_y + trow), W, H)
-					b_lo, b_hi, b_ok := ink(pix, bg, clo, chi, int(row2_y), int(row2_y + trow), W, H)
+					a_lo, a_hi, a_ok := ink(pix, bg, clo, chi, int(row1_y) + 2, int(row1_y + md_table_line(&m)) - 2, W, H)
+					b_lo, b_hi, b_ok := ink(pix, bg, clo, chi, int(row2_y) + 2, int(row2_y + md_table_line(&m)) - 2, W, H)
 					tchk(&bad, a_ok && b_ok, fmt.tprintf("align: both rows' column-1 cell is on screen (row1 %d..%d, row2 %d..%d)", a_lo, a_hi, b_lo, b_hi))
 					if a_ok && b_ok {
 						// Identical content in identical columns, one row of which has a
@@ -24541,8 +25304,8 @@ if __name__ == "__main__":
 					// wraps and row 1's does not, and both must start at the column's
 					// left edge.
 					l0, l1 := int(cx + cols[0].x) - 2, int(cx + cols[0].x + cols[0].w)
-					la, _, lok_a := ink(pix, bg, l0, l1, int(row1_y), int(row1_y + trow), W, H)
-					lb, _, lok_b := ink(pix, bg, l0, l1, int(row2_y), int(row2_y + trow), W, H)
+					la, _, lok_a := ink(pix, bg, l0, l1, int(row1_y) + 2, int(row1_y + md_table_line(&m)) - 2, W, H)
+					lb, _, lok_b := ink(pix, bg, l0, l1, int(row2_y) + 2, int(row2_y + md_table_line(&m)) - 2, W, H)
 					tchk(&bad, lok_a && lok_b && la == lb, fmt.tprintf("align: the left-aligned column starts at the SAME pixel in a wrapping row and a plain one (%d vs %d)", la, lb))
 					// --- 4b. the header/body boundary is the BAND, not a rule -------------
 					//
@@ -24643,7 +25406,8 @@ if __name__ == "__main__":
 				doc := mkdoc(strings.to_string(sb), "linkwidth.md")
 				defer doc_close(&doc)
 				tc := md_table_ensure(&doc, &h.text, 0)
-				cols := md_table_cols(tc, measure, char_w, context.temp_allocator)
+				md_table_px(&doc, &h.gfx, &h.text, &m, tc)
+				cols := md_table_cols(tc, measure, &m, context.temp_allocator)
 				tchk(&bad, len(cols) == 3, fmt.tprintf("widths: the block fits to 3 columns (%d)", len(cols)))
 				if len(cols) == 3 {
 					// THE regression. Measuring the link's raw markdown makes it want
@@ -24652,16 +25416,14 @@ if __name__ == "__main__":
 					// for -- 37 of 40 under the bug (sabotage `md_table_measure` back
 					// to measuring `cell` raw to see it), 40 of 40 once the link
 					// column's want reflects what it actually draws.
-					prose_cells := int(cols[0].w / char_w + 0.5)
-					link_cells := int(cols[1].w / char_w + 0.5)
 					tchk(
-						&bad, prose_cells >= 39,
-						fmt.tprintf("widths: the prose column is NOT starved by the link's raw markdown (%d of 40 cells, link column %d cells)", prose_cells, link_cells),
+						&bad, cols[0].w > 3 * cols[1].w,
+						fmt.tprintf("widths: the prose column is NOT starved by the link's raw markdown (prose %.0f px, link column %.0f px)", cols[0].w, cols[1].w),
 					)
 					// Non-vacuity: the link column really is only a few cells, so the
 					// row above is the measurement fix and not three columns that all
 					// happened to fit.
-					tchk(&bad, link_cells <= 10, fmt.tprintf("widths: the link column measures its RENDERED text, not its raw markdown (%d cells, want <= 10)", link_cells))
+					tchk(&bad, cols[1].w <= max(tc.pxw[1], md_table_min_text(&m)) + 0.02 && tc.pxw[1] < 5 * m.body, fmt.tprintf("widths: the link column measures its RENDERED text, not its raw markdown (%.0f px natural, want < %.0f)", tc.pxw[1], 5 * m.body))
 				}
 			}
 			return
@@ -24678,6 +25440,11 @@ if __name__ == "__main__":
 		// assertions below are that rule stated in the two forms that can fail:
 		// every size is the rounded product, and every size survives the
 		// truncation the atlas key performs.
+		md_table_cell_set :: proc(t: ^plat.Text, m: ^Md_Metrics, header: bool) -> plat.Font_Set {
+			_, set := md_table_face(t, m, Md_Run{}, header)
+			return set
+		}
+
 		md_metrics_selftest :: proc() -> (bad: int) {
 			mchk :: proc(bad: ^int, ok: bool, msg: string) {
 				fmt.printfln("  %-70s %s", msg, "OK" if ok else "FAIL")
@@ -25713,8 +26480,8 @@ if __name__ == "__main__":
 				xb, okb := first_x(h2, "http://ui.example")
 				kchk(&bad, oka && okb, fmt.tprintf("ui scale: the quote's link is placed at both scales (%d rects at 100%%, %d at 200%%)", len(h1), len(h2)))
 				if oka && okb {
-					kchk(&bad, abs(xa - (cx1 + m1.quote_inset)) <= 1, fmt.tprintf("ui scale: at 100%% the quote's prose starts at one quote inset (%.1f vs %.1f)", xa, cx1 + m1.quote_inset))
-					kchk(&bad, abs(xb - (cx2 + m2.quote_inset)) <= 1, fmt.tprintf("ui scale: at 200%% it starts at the SCALED inset, not the cached one (%.1f vs %.1f)", xb, cx2 + m2.quote_inset))
+					kchk(&bad, abs(xa - (cx1 + m1.quote_bar_w + m1.quote_inset)) <= 1, fmt.tprintf("ui scale: at 100%% the quote's prose starts at one bar + one quote inset (%.1f vs %.1f)", xa, cx1 + m1.quote_bar_w + m1.quote_inset))
+					kchk(&bad, abs(xb - (cx2 + m2.quote_bar_w + m2.quote_inset)) <= 1, fmt.tprintf("ui scale: at 200%% it starts at the SCALED inset, not the cached one (%.1f vs %.1f)", xb, cx2 + m2.quote_bar_w + m2.quote_inset))
 				}
 			}
 
@@ -26512,11 +27279,13 @@ if __name__ == "__main__":
 			// space-above is 0.8 S exactly as a paragraph's space-below is, so the two
 			// collapse to the identical gap the old fixture had and B's `vis` window
 			// and its builds-per-visible-block bounds stay calibrated where they were.
+			// BATCH 2: consecutive `>` lines are ONE quote paragraph now (Obsidian), so the
+			// fixture tiles with list items instead -- one block per line, same body face.
 			// (0.8 S is 19 px at this section's px_ = 24, not the 16 an earlier
 			// version of this comment named -- md_scale(24, 0.80) = 19. The numbers
 			// being EQUAL is what the calibration rests on, not what they are.)
-			QUOTE_LINE :: "> para %03d xx\n"
-			QUOTE_STRIDE :: len("> para 000 xx\n")
+			QUOTE_LINE :: "- para %03d xx\n"
+			QUOTE_STRIDE :: len("- para 000 xx\n")
 
 			render :: proc(h: ^Headless_Gpu, doc: ^Document, px_, x0, x1, ytop, ybot: f32, at: Md_Anchor) -> (buf: []u8, ok: bool) {
 				bg := g_theme[.Bg_Base]
@@ -33130,7 +33899,7 @@ if __name__ == "__main__":
 				// has never seen that glyph array.
 				fmt.println("--- shape_spans: a word straddling a span boundary ---")
 				JOIN := "an alphabe"
-				two := [2]plat.Shape_Span{{"an alpha", S, .Body}, {"be", S, .Body}}
+				two := [2]plat.Shape_Span{{"an alpha", S, .Body, 0, 0}, {"be", S, .Body, 0, 0}}
 				// The measure has to sit in a window with three walls, all of them
 				// MEASURED rather than guessed:
 				//   lower: >= width("an alpha"), so span 0 alone would NOT break
@@ -33209,9 +33978,9 @@ if __name__ == "__main__":
 				for order in 0 ..< 2 {
 					mix: [2]plat.Shape_Span
 					if order == 0 {
-						mix = {{"Head", S_H1, .Body_Bold}, {"code", S_CODE, .Doc}}
+						mix = {{"Head", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
 					} else {
-						mix = {{"code", S_CODE, .Doc}, {"Head", S_H1, .Body_Bold}}
+						mix = {{"code", S_CODE, .Doc, 0, 0}, {"Head", S_H1, .Body_Bold, 0, 0}}
 					}
 					what := "big first" if order == 0 else "small first"
 					m := plat.shape_spans(nil, &t, mix[:], WIDE, 0, context.temp_allocator)
@@ -33246,7 +34015,7 @@ if __name__ == "__main__":
 				// must differ. A shaper that gave every line the run's nominal box
 				// passes every check above and fails here.
 				fmt.println("--- shape_spans: different lines get different boxes ---")
-				stack := [2]plat.Shape_Span{{"Head\n", S_H1, .Body_Bold}, {"code", S_CODE, .Doc}}
+				stack := [2]plat.Shape_Span{{"Head\n", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
 				st := plat.shape_spans(nil, &t, stack[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, st.lines == 2 && len(st.line_boxes) == 2, "a hard break inside span 0 gives two lines")
 				if st.lines == 2 {
@@ -33274,7 +34043,7 @@ if __name__ == "__main__":
 				sh_chk(bad, reads, "every glyph's y IS its line's line_boxes[].y")
 
 				// --- an empty line still owes a height ------------------------
-				blank := [2]plat.Shape_Span{{"Head\n\n", S_H1, .Body_Bold}, {"code", S_CODE, .Doc}}
+				blank := [2]plat.Shape_Span{{"Head\n\n", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
 				bl := plat.shape_spans(nil, &t, blank[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, bl.lines == 3, "two hard breaks leave an empty line in the middle")
 				if bl.lines == 3 {
@@ -33297,13 +34066,13 @@ if __name__ == "__main__":
 				fmt.println("--- shape_spans: degenerate input ---")
 				empty := plat.shape_spans(nil, &t, nil, WIDE, 0, context.temp_allocator)
 				sh_chk(bad, empty.lines == 0 && len(empty.glyphs) == 0 && empty.height == 0, "no spans at all: nothing, and no crash")
-				only := [1]plat.Shape_Span{{"", S, .Body}}
+				only := [1]plat.Shape_Span{{"", S, .Body, 0, 0}}
 				eo := plat.shape_spans(nil, &t, only[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, eo.lines == 0 && eo.line_h > 0 && eo.ascent > 0, "one empty span: no glyphs, but the line box is still reported")
 				// An empty span BETWEEN two others must not renumber anything or
 				// break the carry — the block model will produce them (an empty
 				// `` `` code span, a zero-length emphasis run).
-				gap3 := [3]plat.Shape_Span{{"an alpha", S, .Body}, {"", S_CODE, .Doc}, {"be", S, .Body}}
+				gap3 := [3]plat.Shape_Span{{"an alpha", S, .Body, 0, 0}, {"", S_CODE, .Doc, 0, 0}, {"be", S, .Body, 0, 0}}
 				g3 := plat.shape_spans(nil, &t, gap3[:], mw, 0, context.temp_allocator)
 				g3ok := len(g3.glyphs) == len(ref.glyphs)
 				if g3ok {
@@ -33331,7 +34100,7 @@ if __name__ == "__main__":
 				defer headless_gpu_destroy(&h)
 				px := f32(20)
 				one_w := plat.shape_run(&h.gfx, &h.text, "aa", px, 100000, 0, .Body, context.temp_allocator).width
-				spans := [1]plat.Shape_Span{{"aa bb cc", px, .Body}}
+				spans := [1]plat.Shape_Span{{"aa bb cc", px, .Body, 0, 0}}
 				// Narrow enough to force one word per line.
 				s := plat.shape_spans(&h.gfx, &h.text, spans[:], one_w + 1, 0, context.temp_allocator)
 				sh_chk(bad, s.lines >= 3, fmt.tprintf("shaped_draw: (precondition) the fixture wraps to several lines (%d)", s.lines))
@@ -33437,7 +34206,7 @@ if __name__ == "__main__":
 				px := f32(20)
 				white := [4]f32{1, 1, 1, 1}
 
-				spans := [1]plat.Shape_Span{{"\t\t\t", px, .Body}}
+				spans := [1]plat.Shape_Span{{"\t\t\t", px, .Body, 0, 0}}
 				s := plat.shape_spans(&h.gfx, &h.text, spans[:], 100000, 0, context.temp_allocator)
 				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
 				plat.shaped_draw(&h.gfx, &h.text, &s, spans[:], 10, 30, white)
@@ -33448,7 +34217,7 @@ if __name__ == "__main__":
 				// The control, and it is the one that makes the check above mean
 				// something: the identical path with a visible rune DOES ink. Without
 				// it, a readback that silently returned an empty surface would pass.
-				cspans := [1]plat.Shape_Span{{"X", px, .Body}}
+				cspans := [1]plat.Shape_Span{{"X", px, .Body, 0, 0}}
 				cs := plat.shape_spans(&h.gfx, &h.text, cspans[:], 100000, 0, context.temp_allocator)
 				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
 				plat.shaped_draw(&h.gfx, &h.text, &cs, cspans[:], 10, 30, white)
@@ -37895,6 +38664,35 @@ if __name__ == "__main__":
 				perf_bad += md_perf_measure(&h, one_para_names[k], strings.to_string(b), n, W, H)
 			}
 
+			// FIXTURE 5 -- CONTAINERS, ~50k blocks (batch 2 review, 2026-12-10). Every
+			// walk entry needs md_ctx_seed's look-back, and a '>' line is never a reset,
+			// so the 24-line quote in each unit makes the scan long. Uncached, the seed
+			// cost 2.34 -> 3.87 ms on hardwrap 20x100 and the absolute gates above did
+			// not notice; so this fixture also gates the seed's WORK, counted in lines
+			// (g_md_seed_lines), which a timing cannot flake on. Measured: cached
+			// 2.3 lines per frame; md_walk calling md_ctx_seed directly, 80.2. The
+			// gate sits between them with room either side.
+			{
+				b := strings.builder_make()
+				defer strings.builder_destroy(&b)
+				lines := 0
+				for u in 0 ..< 1600 { // 32 lines, ~32 blocks a unit: 51k
+					fmt.sbprintf(&b, "> [!note] Callout %d\n> - item one\n>   - nested two\n", u)
+					for q in 0 ..< 12 {fmt.sbprintf(&b, "> quote line %d of the long callout body\n>\n", q)}
+					fmt.sbprintf(&b, "- [ ] task %d\n  - child\n1. ordered\n   continuation text\n\n", u)
+					lines += 3 + 24 + 5
+				}
+				g_md_seed_lines = 0
+				perf_bad += md_perf_measure(&h, "containers 50k", strings.to_string(b), lines, W, H)
+				per := f64(g_md_seed_lines) / 208 // 8 warm-up frames + 200 measured
+				SEED_GATE :: 20.0
+				fmt.printfln("  md_ctx_seed lines/frame    %.1f (gate %.0f)", per, SEED_GATE)
+				if per > SEED_GATE {
+					fmt.printfln("  FAIL: the container seed read %.1f lines per frame (gate %.0f): is md_ctx_seed_cached bypassed?", per, SEED_GATE)
+					perf_bad += 1
+				}
+			}
+
 			mode_done("mdperftest", perf_bad)
 			return true
 		}
@@ -40548,6 +41346,14 @@ if __name__ == "__main__":
 			// is the seam the "every role differs" rule below is expressed through,
 			// and a future deliberately-shared role needs somewhere to say so.
 			is_shared_role :: proc(role: Color_Role) -> (shared: bool, reason: string) {
+				// The callout families (batch 2): a callout type's colour is its
+				// IDENTITY (a warning is orange), drawn on a 10% wash of itself, so
+				// Dark and Light keep the one value batch 2 drew under both. Only the
+				// Obsidian themes, which match Obsidian's per-theme palettes, differ.
+				#partial switch role {
+				case .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey:
+					return true, "a callout type's identity colour, drawn on its own wash"
+				}
 				return false, ""
 			}
 
@@ -51064,6 +51870,19 @@ if __name__ == "__main__":
 		// (HANDOFF 6dr). One-argument, sweepable.
 		if os.args[1] == "mdparitytest" {
 			return mode_done("mdparitytest", md_parity_test_run())
+		}
+
+		// `newtpad mdconttest` -- the container path (Obsidian parity batch 2).
+		if os.args[1] == "mdconttest" {
+			return mode_done("mdconttest", mc_test_run())
+		}
+		if os.args[1] == "mdcontdump" {
+			if mc_dump_run() != 0 {os.exit(1)}
+			return true
+		}
+		if os.args[1] == "mdcontshot" {
+			if mc_shot_run() != 0 {os.exit(1)}
+			return true
 		}
 
 		if os.args[1] == "mdzebratest" {
