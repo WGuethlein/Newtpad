@@ -39183,14 +39183,15 @@ when NEWTPAD_TESTS {
 					// so rather than silently doing nothing.
 					d.cursor, d.anchor = 6, 6
 					r := doc_reflow(&d, &txt, 0)
-					// EXACTLY .Unchanged, not "one of two". The blank line IS the
-					// region, it survives reflow_block_start's copy-through byte for
-					// byte, and the output equals the input -- so the no-op guard fires
-					// before doc_batch_begin and no undo entry is pushed. Accepting
-					// `.No_Paragraph || .Unchanged` was slack of exactly the kind
-					// HANDOFF §7 names: it would have admitted a future change that
-					// started editing here.
-					rf_chk(&bad, r == .Unchanged, fmt.tprintf("a caret on a blank line changes nothing (%v)", r))
+					// EXACTLY .No_Paragraph, not "one of two". This was .Unchanged,
+					// and for the wrong reason: the region GREW from the blank line
+					// into both neighbouring paragraphs (the walk only asks whether
+					// the next line starts a block), and came out equal only because
+					// both were one line long. With two-line paragraphs either side,
+					// the same keystroke rewrote both (audit 2026-12-09, 07-04 sweep).
+					// A blank or structural caret line is now refused before the walk
+					// -- which is what the enum always said No_Paragraph meant.
+					rf_chk(&bad, r == .No_Paragraph, fmt.tprintf("a caret on a blank line is not in a paragraph (%v)", r))
 					// An already-unwrapped paragraph is Unchanged, and crucially pushes
 					// NO undo entry -- an undo step that does nothing evicts a real one.
 					d.cursor, d.anchor = 0, 0
@@ -39206,6 +39207,84 @@ when NEWTPAD_TESTS {
 				rf_chk(&bad, reflow_col_normalise(5) == REFLOW_COL_MIN, "below the floor clamps up")
 				rf_chk(&bad, reflow_col_normalise(9999) == REFLOW_COL_MAX, "above the ceiling clamps down")
 				rf_chk(&bad, reflow_col_normalise(72) == 72, "a sane value survives")
+
+				// -- 10. line endings: CRLF, lone CR, mixed, no final newline, empty ----
+				//
+				// Audit 2026-12-09, 07-04 (CRITICAL): the paragraph walk stepped ONE
+				// byte past a CRLF line's content end, onto its '\n', and handed
+				// `make` a length of -1 -- Reflow and Unwrap crashed the editor on
+				// any CRLF paragraph with a line after it. 07-05: every rewritten
+				// line came back with a bare '\n'. Each case asserts the EXACT bytes,
+				// with and without a selection, and that undo restores the original
+				// bytes exactly -- a length or a line count cannot see a swallowed
+				// '\r'.
+				{
+					Rf_Case :: struct {
+						name:           string,
+						src:            string,
+						sel:            bool,
+						anchor, cursor: int, // cursor -1 = the end of the document
+						cols:           int,
+						res:            Reflow_Result,
+						want:           string,
+					}
+					CRLF_SRC :: "one two\r\nthree four\r\n\r\nsecond para\r\n"
+					CRLF_UNW :: "one two three four\r\n\r\nsecond para\r\n"
+					RF_SRC :: "aa bb cc dd ee\r\nff gg\r\n\r\nzz\r\n"
+					RF_WANT :: "aa bb cc\r\ndd ee ff\r\ngg\r\n\r\nzz\r\n"
+					MIX_SRC :: "one\r\ntwo\nthree\r\n\nfour\n"
+					MIX_UNW :: "one two three\r\n\nfour\n"
+					BLANK_SRC :: "alpha\r\nbeta\r\n\r\ngamma\r\ndelta\r\n"
+					cases := [?]Rf_Case {
+						{"CRLF unwrap, caret", CRLF_SRC, false, 3, 3, 0, .Ok, CRLF_UNW},
+						{"CRLF unwrap, selection", CRLF_SRC, true, 0, -1, 0, .Ok, CRLF_UNW},
+						{"CRLF reflow, caret", RF_SRC, false, 1, 1, 8, .Ok, RF_WANT},
+						{"CRLF reflow, selection", RF_SRC, true, 0, -1, 8, .Ok, RF_WANT},
+						// A lone CR is not a line break to the piece table, so it is
+						// content: kept exactly where it was while the spaces collapse.
+						{"lone CR unwrap, caret", "aa  bb\rcc   dd", false, 0, 0, 0, .Ok, "aa bb\rcc dd"},
+						{"lone CR unwrap, selection", "aa  bb\rcc   dd", true, 0, -1, 0, .Ok, "aa bb\rcc dd"},
+						// Mixed: the run ends with the terminator its last line had.
+						{"mixed unwrap, caret", MIX_SRC, false, 0, 0, 0, .Ok, MIX_UNW},
+						{"mixed unwrap, selection", MIX_SRC, true, 0, -1, 0, .Ok, MIX_UNW},
+						// ...and a break reflow invents copies the run's FIRST one.
+						{"mixed reflow, caret", "aa bb cc\ndd ee\r\nff\n", false, 0, 0, 5, .Ok, "aa bb\ncc dd\nee ff\n"},
+						{"mixed reflow, selection", "aa bb cc\ndd ee\r\nff\n", true, 0, -1, 5, .Ok, "aa bb\ncc dd\nee ff\n"},
+						{"no final newline, caret", "one two\nthree", false, 0, 0, 0, .Ok, "one two three"},
+						{"no final newline, selection", "one two\nthree", true, 0, -1, 0, .Ok, "one two three"},
+						{"CRLF no final newline reflow, caret", "aa bb cc\r\ndd", false, 0, 0, 5, .Ok, "aa bb\r\ncc dd"},
+						{"CRLF no final newline reflow, selection", "aa bb cc\r\ndd", true, 0, -1, 5, .Ok, "aa bb\r\ncc dd"},
+						// Not .Unchanged, whose note reads "already like that" -- an
+						// empty document has no paragraph to be like anything.
+						{"empty document, caret", "", false, 0, 0, 0, .No_Paragraph, ""},
+						{"empty document, selection", "", true, 0, -1, 40, .No_Paragraph, ""},
+						// A blank CRLF line used to read as content ("\r" is not
+						// blank to reflow_block_start), so it did not even END a
+						// paragraph. It is the caret's line here.
+						{"caret on a blank CRLF line", BLANK_SRC, false, 13, 13, 0, .No_Paragraph, BLANK_SRC},
+						{"selection from a blank CRLF line", BLANK_SRC, true, 13, -1, 0, .Ok, "alpha\r\nbeta\r\n\r\ngamma delta\r\n"},
+						{"caret above a blank CRLF line", BLANK_SRC, false, 0, 0, 0, .Ok, "alpha beta\r\n\r\ngamma\r\ndelta\r\n"},
+					}
+					for c in cases {
+						d := rf_doc(c.src)
+						defer doc_close(&d)
+						d.anchor = c.anchor
+						d.cursor = d.pt.length if c.cursor < 0 else c.cursor
+						undo_before := len(d.undo)
+						r := doc_reflow(&d, &txt, c.cols)
+						got := rf_text(&d)
+						defer delete(got)
+						rf_chk(&bad, r == c.res && got == c.want, fmt.tprintf("%s: %v, %q (want %v, %q)", c.name, r, got, c.res, c.want))
+						if r == .Ok {
+							doc_undo(&d)
+							back := rf_text(&d)
+							defer delete(back)
+							rf_chk(&bad, back == c.src, fmt.tprintf("%s: undo restores the original bytes (%q)", c.name, back))
+						} else {
+							rf_chk(&bad, len(d.undo) == undo_before && !d.modified, fmt.tprintf("%s: no undo entry, not modified", c.name))
+						}
+					}
+				}
 				return bad
 			}
 			fmt.println("reflowtest:")
