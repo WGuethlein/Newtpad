@@ -1719,12 +1719,12 @@ md_table_extent :: proc(cols: []Md_Table_Col, char_w: f32 = 0) -> f32 {
 }
 
 // One styled run of a line's inline content.
-@(private = "file")
 Md_Run :: struct {
 	text:                    string,
 	bold, ital, code, link:  bool,
 	strike:                  bool, // ~~text~~ (GFM)
 	url:                     string,
+	mark, tag, sup, wiki:    bool, // Obsidian ==x==, #tag, [^n], [[x]] (md_cont_inline)
 }
 
 // --- UI spec 9.3, the preview type scale ------------------------------------
@@ -2839,8 +2839,12 @@ Md_Style :: enum u8 {
 	Code,
 	Link,
 	Strike,
+	Highlight, // Obsidian ==x== (markdown_containers.odin)
+	Tag, // Obsidian #tag
+	Sup, // a footnote reference
+	Wiki, // an Obsidian [[wikilink]] (drawn as its label; not followed)
 }
-Md_Styles :: bit_set[Md_Style;u8]
+Md_Styles :: bit_set[Md_Style;u16]
 
 // What KIND of block one source line is. The switch in md_block_draw has
 // exactly these branches and Odin's exhaustiveness check keeps the two lists
@@ -2925,6 +2929,7 @@ Md_Class :: struct {
 	// The containers this line is inside, outermost first (markdown_containers.odin).
 	path:      Md_Path,
 	ctitle:    bool, // a callout's title line
+	fnote:     int, // a footnote definition: its number (0: not one)
 }
 
 md_classify :: proc(line, trimmed: string, fence: Md_Fence) -> (c: Md_Class) {
@@ -3515,7 +3520,6 @@ md_layout_reset :: proc(doc: ^Document) {
 // because the block's text is copied into ONE owned allocation at the end and
 // slices taken from that -- a builder reallocs, so a slice taken during the
 // build would dangle.
-@(private = "file")
 Md_Draft_Span :: struct {
 	off, len: int,
 	url_off:  int,
@@ -3801,7 +3805,7 @@ md_layout_build :: proc(
 		e.cls = Md_Class{kind = .Para, content = e.src}
 		e.tbl_demoted = true
 	}
-	md_cont_apply(&e, in_ctx, in_fence) // the container path; re-classifies inside a container
+	md_cont_apply(doc, &e, in_ctx, in_fence) // the container path; re-classifies inside a container
 	// EVERY KIND WRAPS AT THE PANE IT WAS GIVEN, and that pane is already the
 	// reader's chosen column (md_content_span). There is no per-kind cap here any
 	// more.
@@ -4086,7 +4090,7 @@ md_layout_build :: proc(
 	case .Front_Matter:
 	}
 	// Containers: indent, marker and wrap width from the path (markdown_containers.odin).
-	measure -= md_cont_geometry(&e, m, &base_col, &lead)
+	measure -= md_cont_geometry(&e, m, &base_col, &lead, &px)
 	e.wrap_w = measure
 
 	// --- spans ---------------------------------------------------------------
@@ -4201,7 +4205,7 @@ md_layout_build :: proc(
 		// page. And Obsidian, which the preview now matches (HANDOFF 6dr), keeps an
 		// h6's case: it is told from h5 by size and weight (620 vs 600), which T6's
 		// type scale carries.
-		for run in md_inline(content) {
+		for run in md_cont_inline(md_inline(content), doc) {
 			if len(run.text) == 0 {continue}
 			st := md_run_styles(run)
 			if e.cls.kind == .Heading || e.cls.ctitle {st += {.Bold}} // a heading (or callout title) is never regular weight
@@ -4230,6 +4234,7 @@ md_layout_build :: proc(
 				px    = m.code if .Code in st else px,
 				set   = md_heading_set(t, e.cls.level) if e.cls.kind == .Heading && .Code not_in st && .Italic not_in st else md_run_set(t, st),
 			}
+			md_cont_span(&d, run, m) // Obsidian highlight / tag / footnote ref
 			if .Link in st {
 				d.url_off = strings.builder_len(sb)
 				d.url_len = len(run.url)
@@ -4959,6 +4964,11 @@ md_walk :: proc(
 		if nb > 0 && buf[nb - 1] == '\r' {nb -= 1}
 		lay := md_layout_ensure(gfx, text, doc, m, p, end, string(buf[:nb]), in_fence, fence_lex, fence_state, measure, ctx)
 		gap := max(prev_below, lay.above)
+		// BATCH 2: inside a container, a block's own top margin collapses with the
+		// air the blank lines above already gave -- a blank line is not a second
+		// margin (a list's first item, a loose item's later paragraph, a nested
+		// callout). Before the pair and after-list rules, which only raise it.
+		if (lay.cls.path.n > 0 || lay.cls.fnote > 0) && blank_air > 0 {gap = max(prev_below, max(0, lay.above - blank_air))}
 		// OBSIDIAN'S PAIR RULE: `:is(p,pre,table,ul,ol) + :is(h1..h6)` gets
 		// --heading-spacing (2.5 S) rather than the 1.0 S a heading carries alone.
 		//
@@ -5055,10 +5065,8 @@ md_walk :: proc(
 				after_list = false
 			}
 		}
-		// BATCH 2: a list's own top margin (md_cont_geometry sets it on a list's
-		// first item) collapses with the air the blank lines above already gave,
-		// as a paragraph's 0 does -- a blank line is not a second margin.
-		if lay.cls.kind == .List && blank_air > 0 {gap = max(prev_below, min(gap, max(0, lay.above - blank_air)))}
+		// BATCH 2: the air a blank run above already gave is kept in blank_air; the
+		// collapse that reads it is applied where the gap is first taken, above.
 		if lay.cls.kind != .Blank {
 			to := lay.cls.level if lay.cls.kind == .List else 0
 			if list_level > to {gap += f32(list_level - to) * m.list_pad}
@@ -5209,7 +5217,6 @@ md_place_next :: proc(p: ^Md_Placer) -> (out: Md_Placed, ok: bool) {
 // on the scroll-up path, where it is the thing being asked for rather than work
 // repeated three times a frame; see that procedure. Nothing is ever laid out
 // for the document.
-@(private = "file")
 md_pass :: proc(
 	gfx: ^plat.Gfx,
 	qp: ^plat.Quad_Pipeline,
@@ -6961,6 +6968,7 @@ Md_Dump_Block :: struct {
 	// --- containers (batch 2): md_cont_dump_nodes groups by these ---
 	path:       Md_Path,
 	ctitle:     bool,
+	fnote:      int,
 	ctail:      f32, // h includes this much closing-callout margin + padding
 }
 
@@ -7021,7 +7029,7 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 		gap       = blk.gap,
 	}
 	b.bullet = strings.clone(lay.cls.bullet, a)
-	b.path, b.ctitle, b.ctail = lay.cls.path, lay.cls.ctitle, lay.ctail
+	b.path, b.ctitle, b.ctail, b.fnote = lay.cls.path, lay.cls.ctitle, lay.ctail, lay.cls.fnote
 	b.x = md_block_origin(lay, cx)
 	b.y = y
 	b.w = max(0, lay.wrap_w - lay.indent)

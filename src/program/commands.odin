@@ -230,6 +230,10 @@ Command_Id :: enum u8 {
 	// The keyboard's way to a context menu (Apps): opens the active surface's
 	// menu at the caret. Plumbing, like the Menu_* commands -- not in the palette.
 	Context_Menu,
+	// Flip the `[ ]`/`[x]` of the task at the caret's line -- or, from a click on a
+	// preview checkbox, of the task that was clicked (md_task_toggle_dispatch,
+	// markdown_containers.odin). One byte, one undo step.
+	Md_Toggle_Task,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -418,6 +422,7 @@ command_table := [Command_Id]Command {
 	.Filter_Focus_List        = {"Filter: Focus the List", "Search", .Active},
 	.Filter_Focus_Field       = {"Filter: Focus the Query", "Search", .Active},
 	.Context_Menu             = {"Context Menu", "View", .Active},
+	.Md_Toggle_Task           = {"Toggle Task Checkbox", "Edit", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -1585,7 +1590,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	     .Move_Line_Up, .Move_Line_Down, .Sort_Lines, .Sort_Lines_Desc, .Unwrap_Lines, .Reflow_Paragraph, .Remove_Duplicate_Lines,
 	     // Not on command_mutates_doc (its own path rewrites the whole buffer).
 	     .Format_Document,
-	     .Eol_LF, .Eol_CRLF, .History_Jump:
+	     .Eol_LF, .Eol_CRLF, .History_Jump, .Md_Toggle_Task:
 		return .Writer
 	case .Find_Confirm, .Find_Step_Next, .Find_Step_Prev, .Find_Replace_One, .Find_Replace_All:
 		return .Bar
@@ -2901,6 +2906,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		_ = filter_focus_list(doc)
 	case .Filter_Focus_Field:
 		if doc != nil {doc.fsel.focus = false}
+	case .Md_Toggle_Task:
+		md_task_toggle_dispatch(app, doc)
 
 	case .None:
 	// unbound: ignore

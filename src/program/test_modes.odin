@@ -10030,6 +10030,166 @@ when NEWTPAD_TESTS {
 				ck(&bad, ok && probe >= 0 && lo >= 0 && hi > lo + 20 && gaps == 0, fmt.tprintf("%s at %.0f px: painted on every row %d..%d at x=%d (%d unpainted, first at y=%d)", name, px, lo, hi, probe, gaps, first_gap))
 			}
 		}
+		fmt.println("-- the task toggle: click -> one byte in the buffer, one undo step, refusals --")
+		{
+			bytes_of :: proc(d: ^Document) -> string {
+				buf := make([]u8, d.pt.length, context.temp_allocator)
+				n := base.pt_read(&d.pt, 0, buf)
+				return string(buf[:n])
+			}
+			mk :: proc(src: string, mode: type_of(Document{}.md_mode)) -> App {
+				a: App
+				menu_init(&a.menu)
+				d := new(Document)
+				d^ = doc_from_content(transmute([]u8)strings.clone(src), "t.md", .UTF8)
+				d.md_mode = mode
+				app_activate(&a, app_add(&a, d))
+				return a
+			}
+			t: plat.Text
+			// Where the first task's box is, through the real resolver at its centre.
+			box_of :: proc(h: ^Headless_Gpu, d: ^Document, k: int) -> (cx, cy: f32, ok: bool) {
+				x0, x1, ytop, ybot, pok := md_pane_box(d, W, H, 0.5)
+				if !pok {return}
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, d, 16, x0, x1, ytop, ybot, d.md_top, nil, nil, &dm)
+				n := 0
+				for b in dm.blocks {
+					if b.kind != .List || !b.task {continue}
+					if n == k {return b.marker[0] + b.marker[2] * 0.5, b.marker[1] + b.marker[3] * 0.5, true}
+					n += 1
+				}
+				return
+			}
+			click :: proc(h: ^Headless_Gpu, a: ^App, t: ^plat.Text, k: int) -> bool {
+				d := app_active(a)
+				x, y, ok := box_of(h, d, k)
+				if !ok {return false}
+				ls, done, hit := md_preview_task_at(&h.gfx, &h.text, d, 16, W, H, 0.5, x, y)
+				if !hit {return false}
+				g_md_task_click, g_md_task_done = ls, done
+				command_dispatch(.Md_Toggle_Task, {}, a, nil, t, 10)
+				return true
+			}
+			{
+				a := mk("- [ ] a\n- [x] b\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				hit := click(&h, &a, &t, 0)
+				got := bytes_of(d)
+				ck(&bad, hit && got == "- [x] a\n- [x] b\n", fmt.tprintf("a click on the first box ticks it, one byte (hit %v, %q)", hit, got))
+				click(&h, &a, &t, 1)
+				got = bytes_of(d)
+				ck(&bad, got == "- [x] a\n- [ ] b\n", fmt.tprintf("...a click on the second clears it (%q)", got))
+				// Undo is refused in the Preview (a read-only view); in Split it runs.
+				d.md_mode = .Split
+				command_dispatch(.Undo, {}, &a, nil, &t, 10)
+				got = bytes_of(d)
+				ck(&bad, got == "- [x] a\n- [x] b\n", fmt.tprintf("one Undo takes back exactly one toggle (%q)", got))
+				command_dispatch(.Undo, {}, &a, nil, &t, 10)
+				got = bytes_of(d)
+				ck(&bad, got == "- [ ] a\n- [x] b\n", fmt.tprintf("...and the next the other (%q)", got))
+			}
+			{
+				a := mk("> - [ ] quoted\r\n> - [x] two\r\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				hit := click(&h, &a, &t, 0)
+				got := bytes_of(d)
+				ck(&bad, hit && got == "> - [x] quoted\r\n> - [x] two\r\n", fmt.tprintf("a task inside a quote, CRLF: the box's own byte (hit %v, %q)", hit, got))
+			}
+			{
+				// STALE: the click saw the box open, the buffer has it ticked by the time
+				// the command runs. Nothing is written.
+				a := mk("- [x] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = 0, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				got := bytes_of(d)
+				ck(&bad, got == "- [x] a\n", fmt.tprintf("a click resolved against a stale layout (state differs) writes nothing (%q)", got))
+				// STALE: the line under the click is no longer a task at all.
+				g_md_task_click, g_md_task_done = 0, true
+				doc_replace_range(d, 2, 3, transmute([]u8)string("(x)"))
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				got = bytes_of(d)
+				ck(&bad, got == "- (x) a\n", fmt.tprintf("...nor where the bytes are no longer a box (%q)", got))
+			}
+			{
+				a := mk("```\n- [ ] in a fence\n```\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				g_md_task_click, g_md_task_done = 4, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "```\n- [ ] in a fence\n```\n", "a task-shaped line inside a code fence is not a task")
+			}
+			{
+				a := mk("- [ ] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.table = true
+				g_md_task_click, g_md_task_done = 0, false
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "- [ ] a\n", "refused in table view (command_mutates_doc)")
+				d.table = false
+			}
+			{
+				// From the palette: the caret's line.
+				a := mk("text\n- [ ] a\n", .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				d.cursor, d.anchor = 7, 7
+				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+				ck(&bad, bytes_of(d) == "text\n- [x] a\n" && d.cursor == 7, fmt.tprintf("the palette command toggles the caret's line and leaves the caret (%q, caret %d)", bytes_of(d), d.cursor))
+			}
+			{
+				// SPLIT: the preview is the right half; its boxes resolve there and a
+				// click at the same height in the editor half resolves nothing.
+				a := mk("- [ ] a\n", .Split)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				x, y, ok := box_of(&h, d, 0)
+				_, _, hit := md_preview_task_at(&h.gfx, &h.text, d, 16, W, H, 0.5, x, y)
+				_, _, miss := md_preview_task_at(&h.gfx, &h.text, d, 16, W, H, 0.5, 30, y)
+				ck(&bad, ok && x > W * 0.5 && hit && !miss, fmt.tprintf("Split: the box is in the right pane (x %.0f) and hits; the editor half at x 30 does not (%v, %v)", x, hit, miss))
+			}
+			{
+				// THE SEAM: the rectangle the click resolves against is where the box is
+				// DRAWN. Render, find the inked pixels around the dump's rectangle, and
+				// require every inked pixel of the box to fall inside it.
+				d := cdoc("- [x] done\n")
+				defer doc_close(&d)
+				x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top, nil, nil, &dm)
+				r := [4]f32{}
+				for b in dm.blocks {if b.task {r = b.marker}}
+				bg := g_theme[.Bg_Base]
+				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+				markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, x0, x1, ytop, ybot, d.md_top)
+				buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				lo := [2]int{1 << 30, 1 << 30}
+				hi := [2]int{-1, -1}
+				// Search a generous window around the rectangle, left of the text.
+				for yy in int(r[1]) - 12 ..< int(r[1] + r[3]) + 12 {
+					for xx in int(x0) ..< int(r[0] + r[2]) + 2 {
+						i := (yy * W + xx) * 4
+						if i < 0 || i + 3 >= len(buf) {continue}
+						if abs(int(buf[i]) - int(bb[0])) + abs(int(buf[i + 1]) - int(bb[1])) + abs(int(buf[i + 2]) - int(bb[2])) > 30 {
+							lo = {min(lo[0], xx), min(lo[1], yy)}
+							hi = {max(hi[0], xx), max(hi[1], yy)}
+						}
+					}
+				}
+				inside := ok && hi[0] >= 0 && f32(lo[0]) >= r[0] - 1 && f32(hi[0]) <= r[0] + r[2] + 1 && f32(lo[1]) >= r[1] - 1 && f32(hi[1]) <= r[1] + r[3] + 1
+				ck(&bad, inside, fmt.tprintf("the drawn checkbox (ink %v..%v) lies inside the clickable rectangle %v", lo, hi, r))
+			}
+		}
 		return bad
 	}
 

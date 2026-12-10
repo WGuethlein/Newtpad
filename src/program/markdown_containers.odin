@@ -67,6 +67,7 @@ Md_Ctx :: struct {
 	path:  Md_Path,
 	para:  bool, // that line left a paragraph open, so a lazy continuation may follow
 	exact: bool, // derived from a reset line within the look-back bound (see header)
+	fndef: bool, // the last non-blank line was a footnote definition (no rule above the next)
 }
 
 md_cont_is_item :: #force_inline proc(k: Md_Cont_Kind) -> bool {return k == .Bullet || k == .Ordered || k == .Task}
@@ -309,6 +310,11 @@ md_line_sig :: proc(line: string) -> (s: Md_Line_Sig) {
 	if s.qdepth > 0 && !s.marker {
 		if _, _, _, _, ok := md_callout_head(rest); ok {s.chead = true}
 	}
+	// A footnote definition starts its own block, like a list item: it is never
+	// the lazy continuation of the line above.
+	if s.qdepth == 0 && !s.marker {
+		if _, _, ok := md_cont_fn_def(rest); ok {s.marker = true}
+	}
 	s.para = len(strings.trim_space(rest)) > 0 && md_is_run_line(rest)
 	s.plain = s.qdepth == 0 && !s.marker && s.para
 	return
@@ -335,6 +341,16 @@ md_cont_joins :: proc(a, b: Md_Line_Sig) -> bool {
 // (entries opened on this line marked `first`), the byte offset where the line's
 // own text starts after its container prefix, and the context for the next line.
 md_ctx_step :: proc(prev: Md_Ctx, line: string, in_fence: bool) -> (path: Md_Path, off: int, next: Md_Ctx) {
+	path, off, next = md_ctx_step_raw(prev, line, in_fence)
+	// Footnote definitions form one section; its rule goes above the first.
+	blank := len(strings.trim_space(line)) == 0
+	_, _, def := md_cont_fn_def(line)
+	next.fndef = !in_fence && ((blank && prev.fndef) || (def && path.n == 0) || (prev.fndef && prev.para && !blank && path.n == 0))
+	return
+}
+
+@(private = "file")
+md_ctx_step_raw :: proc(prev: Md_Ctx, line: string, in_fence: bool) -> (path: Md_Path, off: int, next: Md_Ctx) {
 	pv := prev
 	next.exact = prev.exact
 	i, col := 0, 0
@@ -530,12 +546,30 @@ md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence) -> (ctx: Md_Ctx
 //   * an empty `>` line                           -> .Blank (a paragraph break)
 //   * paragraph text whose innermost box is a quote -> .Quote (level = quote depth)
 //   * anything else                               -> what the prefix-free text is
-md_cont_apply :: proc(e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_Fence) {
+md_cont_apply :: proc(doc: ^Document, e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_Fence) {
 	in_fence := fence.n > 0
 	path, off, next := md_ctx_step(in_ctx, e.src, in_fence)
 	e.in_ctx, e.out_ctx = in_ctx, next
 	e.cls.path = path
-	if path.n == 0 {return}
+	if path.n == 0 {
+		// A footnote definition draws where it is written, numbered, in the
+		// footnote section's face (Obsidian moves the section to the end of the
+		// note; a definition written mid-note is drawn mid-note here: ledgered). A
+		// definition nothing references has no number and Obsidian drops it; it
+		// stays a plain paragraph here.
+		if !in_fence && e.cls.kind == .Para {
+			if label, text, ok := md_cont_fn_def(e.src); ok {
+				if n, nok := md_cont_fn_number(doc, label); nok {
+					// With Obsidian's back-reference arrow (text presentation).
+					delete(e.joined)
+					e.joined = strings.concatenate({text, "↩︎"})
+					e.cls.content = e.joined
+					e.cls.fnote = n
+				}
+			}
+		}
+		return
+	}
 	rest := e.src[off:]
 	if in_fence {
 		if md_is_fence_line(rest) {e.cls.kind = .Fence_Close}
@@ -652,7 +686,19 @@ MD_CALLOUT_ICON_GAP :: 4
 
 // THE HOOK after md_layout_build's kind switch: indent, marker and wrap width from
 // the path. Returns how much the right edge moves in (a callout's padding).
-md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead: ^f32) -> (rin: f32) {
+md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead, px: ^f32) -> (rin: f32) {
+	if e.cls.fnote > 0 {
+		// The footnotes section (reference: footnotes): 14 px text on a 21 px line
+		// in an ol whose items start 22.6 px in, 1.05 px of li padding each side;
+		// the first definition has the section's rule above it, 32 px either side
+		// of a 2 px line.
+		px^ = md_scale(m.s, 0.875)
+		lead^ = md_scale(m.s, 1.3125)
+		e.indent = m.s * 1.4125
+		e.above = 0 if e.in_ctx.fndef else md_scale(m.s, 4.125)
+		e.below = m.s * 0.13
+		return 0
+	}
 	if e.cls.path.n == 0 {return 0}
 	_, content, rpad := md_cont_layout(m, e.cls.path)
 	e.cbox = content
@@ -672,7 +718,9 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead:
 			if !cont {e.above = max(e.above, m.para_below)}
 		}
 		if e.cls.task {
-			e.marker = max(0, e.indent - m.task_box - m.list_hang * 0.5)
+			// Obsidian's checkbox sits 24 px (1.5 em) left of the item text at every
+			// depth (tasks, task-in-quote: input x = li text x - 24).
+			e.marker = max(0, e.indent - md_scale(m.s, 1.5))
 		} else {
 			e.marker = max(0, e.indent - m.list_hang)
 		}
@@ -696,6 +744,21 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead:
 			// below, the title row is followed by the content's first margin.
 			e.above = 0
 			e.below = m.para_below
+			// A callout inside a callout: measured 20 px above it in Obsidian
+			// (callout-nested fixture), against the 16 of a top-level one.
+			for k in 0 ..< int(e.cls.path.n) - 1 {
+				if e.cls.path.e[k].kind == .Callout {e.above = md_scale(m.s, 1.25)}
+			}
+		}
+	case .Para:
+		e.indent += content
+		// A paragraph of a list item that is not its first (it follows a blank line
+		// inside the item -- a lazy line would have joined the block above): a
+		// loose item's later p keeps its 16 px top margin, and as the item's last
+		// child its bottom margin is cancelled, so the next item follows at li padding.
+		if md_cont_in_item(e.cls.path) {
+			e.above = m.para_below
+			e.below = 0
 		}
 	case:
 		e.indent += content
@@ -743,6 +806,14 @@ md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: 
 	}
 	e.out_ctx = c
 	path := e.cls.path
+	// Obsidian syntax that reaches outside the block: a footnote reference's
+	// number depends on every reference above it, so the block is revision-keyed;
+	// a paragraph that is only %%comments%% is not drawn at all.
+	if strings.contains(e.src, "[^") {e.multiline = true}
+	if e.cls.kind == .Para && md_cont_all_comment(e.cls.content) {
+		e.cls.kind = .Blank
+		e.h, e.above, e.below = 0, 0, 0
+	}
 	// The kinds md_layout_build returns from before its geometry hook: their band
 	// still starts at the container's content edge.
 	#partial switch e.cls.kind {
@@ -814,6 +885,33 @@ md_cont_shares :: proc(prev, path: Md_Path, k: int) -> bool {
 // block to its last, with no seam at a block boundary. `h` is the ADMITTED height.
 md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout, cx, x1, y, gap, h: f32) {
 	if qp == nil || lay == nil {return}
+	// Inline backgrounds: a highlight's band and a tag's pill, from the same span
+	// boxes the draw and the link hit-test read. A box below the admitted height
+	// is on a line the pane refused, so it gets no background either.
+	ox := md_block_origin(lay, cx)
+	for b in lay.boxes {
+		if b.span < 0 || b.span >= len(lay.spans) || b.y + b.h > h + 0.5 {continue}
+		st := lay.spans[b.span].style
+		if .Highlight in st {
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x, y + b.y}, size = {b.w, b.h}, color = {1, 208.0 / 255, 0, 0.4}}})
+		}
+		if .Tag in st {
+			a := g_theme[.Accent]
+			padx := md_scale(m.s, 0.57) // 9.1 px at 16
+			r := b.h * 0.5
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x - padx, y + b.y}, size = {b.w + 2 * padx, b.h}, color = {a[0], a[1], a[2], 0.1}, radius = {r, r, r, r}}})
+		}
+	}
+	if lay.cls.fnote > 0 {
+		if !lay.in_ctx.fndef {
+			// The section's rule, in the middle of the 66 px above the first item.
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, y - md_scale(m.s, 2.125)}, size = {x1 - cx, sx(2)}, color = g_theme[.Md_Rule]}})
+		}
+		if len(lay.sh.line_boxes) > 0 {
+			lb := lay.sh.line_boxes[0]
+			plat.text_draw(gfx, text, fmt.tprintf("%d.", lay.cls.fnote), cx + sx(4), y + lb.y, md_scale(m.s, 0.875), g_theme[.Text_Muted], .Body)
+		}
+	}
 	path := lay.cls.path
 	if path.n == 0 {return}
 	xs, _, _ := md_cont_layout(m, path)
@@ -970,6 +1068,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			for st in MD_DUMP_INLINE_ORDER {
 				if st not_in r.style {continue}
 				push(nodes, stack, MD_DUMP_INLINE_TAG[st], MD_DUMP_INLINE_CLS[st], 7)
+				if st == .Sup {push(nodes, stack, "a", "footnote-link", 7)} // <sup><a>[n]</a></sup>
 			}
 			leaf(nodes, stack, Md_Dump_Node{tag = "#text", text = r.text, lines = boxes, css = true, px = r.px, set = r.set, family = r.family, color = r.color})
 			resize(stack, depth)
@@ -1060,6 +1159,8 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		keep := fi
 		if (b.kind == .Fence_Body || b.kind == .Fence_Close) && fi < len(stack) && stack[fi].role == 5 {keep = fi + 2}
 		if b.kind == .Table && fi < len(stack) && stack[fi].role == 9 {keep = fi + 1}
+		fn_open := b.fnote > 0 && fi == 0 && len(stack) > 0 && stack[0].tag == "ol" && stack[0].entry.mark == 'f'
+		if fn_open {keep = 1}
 		pop_to(&stack, keep)
 		// LOOSENESS: a blank line, then a direct child of an item of a list that
 		// continues past it.
@@ -1095,7 +1196,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				push(&nodes, &stack, "code", "", 6)
 			}
 			pre := stack[len(stack) - 2].node
-			nodes[pre].h = b.y + b.h - nodes[pre].y
+			nodes[pre].h = b.y + b.h - b.ctail - nodes[pre].y
 			if b.kind == .Fence_Body {runs_into(&nodes, &stack, b.runs)}
 			if b.kind == .Fence_Close {pop_to(&stack, len(stack) - 2)}
 		case .Table:
@@ -1135,6 +1236,24 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			block_css(&n, b)
 			leaf(&nodes, &stack, n)
 		case .Heading, .Para, .Quote:
+			if b.fnote > 0 {
+				// section.footnotes > hr + ol > li > p (the section is transparent to
+				// the comparer, so it is not emitted).
+				if !fn_open {
+					hr := Md_Dump_Node{tag = "hr"}
+					hr.x, hr.y, hr.w, hr.h = d.cx, b.y - md_scale(d.m.s, 2.125), d.column, sx(2)
+					leaf(&nodes, &stack, hr)
+					push(&nodes, &stack, "ol", "", 0, Md_Container{kind = .Ordered, mark = 'f'})
+				}
+				push(&nodes, &stack, "li", "", 1)
+				n := Md_Dump_Node{tag = "p"}
+				block_css(&n, b)
+				idx := leaf(&nodes, &stack, n)
+				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
+				runs_into(&nodes, &stack, b.runs)
+				pop_to(&stack, 1)
+				continue
+			}
 			tag := "p"
 			if b.kind == .Heading {tag = fmt.aprintf("h%d", clamp(b.level, 1, 6), allocator = context.temp_allocator)}
 			n := Md_Dump_Node{tag = tag}
@@ -1203,16 +1322,338 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 }
 
 // The inline element each run style is dumped as, outermost first.
-MD_DUMP_INLINE_ORDER := [?]Md_Style{.Link, .Bold, .Italic, .Strike, .Code}
+MD_DUMP_INLINE_ORDER := [?]Md_Style{.Sup, .Tag, .Wiki, .Link, .Highlight, .Bold, .Italic, .Strike, .Code}
 MD_DUMP_INLINE_TAG := [Md_Style]string {
-	.Link   = "a",
-	.Bold   = "strong",
-	.Italic = "em",
-	.Strike = "del",
-	.Code   = "code",
+	.Link      = "a",
+	.Bold      = "strong",
+	.Italic    = "em",
+	.Strike    = "del",
+	.Code      = "code",
+	.Highlight = "mark",
+	.Tag       = "a",
+	.Sup       = "sup",
+	.Wiki      = "a",
 }
 MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 	.Link = "external-link",
+	.Tag  = "tag",
+	.Sup  = "footnote-ref",
+	.Wiki = "internal-link",
+}
+
+// --- Obsidian's inline syntax (look only) --------------------------------------------
+//
+// Post-processes md_inline's runs; code and link runs pass through untouched, so
+// none of this reaches inside `code` or a link label. What Obsidian's reading view
+// does, from the obsidian-syntax, tags, comments and footnotes references:
+//   %%comment%%    removed (a paragraph that is nothing but a comment is not drawn)
+//   ==highlight==  <mark>: same face, a yellow band behind it
+//   #tag           <a class="tag">: 0.875 em, accent, a pill behind it. A tag starts
+//                  at the start or after whitespace and runs over letters, digits,
+//                  `_`, `-` and `/`; all-digit `#123` and a bare `#` are not tags.
+//   [^label]       <sup><a>[n]</a></sup>: n is the label's order of FIRST REFERENCE
+//                  in the document (md_cont_fn_number).
+// The pill's 9.1 px side padding is not reserved in the line (the shaper has no
+// per-span padding), so text after a tag sits 18 px left of Obsidian's: ledgered.
+
+md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
+	out := make([dynamic]Md_Run, 0, len(runs) + 4, context.temp_allocator)
+	in_comment, in_mark := false, false
+	for r in runs {
+		if r.code || r.link {
+			if !in_comment {append(&out, r)}
+			continue
+		}
+		s := r.text
+		start := 0
+		flush :: proc(out: ^[dynamic]Md_Run, base: Md_Run, text: string, mark: bool) {
+			if len(text) == 0 {return}
+			v := base
+			v.text = text
+			v.mark = mark || base.mark
+			append(out, v)
+		}
+		i := 0
+		for i < len(s) {
+			if i + 1 < len(s) && s[i] == '%' && s[i + 1] == '%' {
+				if !in_comment {flush(&out, r, s[start:i], in_mark)}
+				in_comment = !in_comment
+				i += 2
+				start = i
+				continue
+			}
+			if in_comment {
+				i += 1
+				start = i
+				continue
+			}
+			if i + 1 < len(s) && s[i] == '=' && s[i + 1] == '=' {
+				// Opens only if a closer follows in this run (Obsidian needs a pair).
+				if in_mark || strings.contains(s[i + 2:], "==") {
+					flush(&out, r, s[start:i], in_mark)
+					in_mark = !in_mark
+					i += 2
+					start = i
+					continue
+				}
+			}
+			if s[i] == '#' && (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t') {
+				j := i + 1
+				digits := true
+				for j < len(s) {
+					c := s[j]
+					ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '/' || c >= 0x80
+					if !ok {break}
+					if !(c >= '0' && c <= '9') {digits = false}
+					j += 1
+				}
+				if j > i + 1 && !digits {
+					flush(&out, r, s[start:i], in_mark)
+					t := r
+					t.text = s[i:j]
+					t.tag = true
+					append(&out, t)
+					i = j
+					start = i
+					continue
+				}
+			}
+			if i + 3 < len(s) && s[i] == '[' && s[i + 1] == '[' {
+				// [[target|alias]] draws as the alias, else the target.
+				k := strings.index(s[i + 2:], "]]")
+				if k > 0 && strings.index_byte(s[i + 2:i + 2 + k], '\n') < 0 {
+					inner := s[i + 2:i + 2 + k]
+					if bar := strings.index_byte(inner, '|'); bar >= 0 {inner = inner[bar + 1:]}
+					flush(&out, r, s[start:i], in_mark)
+					t := r
+					t.text = inner
+					t.wiki = true
+					append(&out, t)
+					i += 2 + k + 2
+					start = i
+					continue
+				}
+			}
+			if i + 2 < len(s) && s[i] == '[' && s[i + 1] == '^' {
+				k := strings.index_byte(s[i + 2:], ']')
+				if k > 0 {
+					label := s[i + 2:i + 2 + k]
+					if n, ok := md_cont_fn_number(doc, label); ok {
+						flush(&out, r, s[start:i], in_mark)
+						t := r
+						t.text = fmt.tprintf("[%d]", n)
+						t.sup = true
+						append(&out, t)
+						i += 2 + k + 1
+						start = i
+						continue
+					}
+				}
+			}
+			i += 1
+		}
+		if !in_comment {flush(&out, r, s[start:], in_mark)}
+	}
+	// A block's leading white space collapses (a comment removed from the front of
+	// a paragraph leaves none behind).
+	for len(out) > 0 && !out[0].code {
+		out[0].text = strings.trim_left(out[0].text, " \t")
+		if len(out[0].text) > 0 {break}
+		ordered_remove(&out, 0)
+	}
+	return out[:]
+}
+
+// The styles and face the Obsidian syntax adds to one draft span (the hook in
+// md_layout_build's run loop).
+md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
+	if run.mark {d.style += {.Highlight}}
+	if run.tag {
+		d.style += {.Tag}
+		d.px = md_scale(m.s, 0.875)
+		d.color = g_theme[.Accent]
+	}
+	if run.wiki {
+		d.style += {.Wiki}
+		d.color = g_theme[.Accent]
+	}
+	if run.sup {
+		d.style += {.Sup}
+		d.px = md_scale(m.s, 0.8333)
+		d.color = g_theme[.Accent]
+	}
+}
+
+// Is this paragraph text nothing but %%comments%% (and space)? Obsidian draws no
+// block for it.
+md_cont_all_comment :: proc(s: string) -> bool {
+	t := strings.trim_space(s)
+	if !strings.has_prefix(t, "%%") {return false}
+	in_c := false
+	i := 0
+	for i < len(t) {
+		if i + 1 < len(t) && t[i] == '%' && t[i + 1] == '%' {
+			in_c = !in_c
+			i += 2
+			continue
+		}
+		if !in_c && t[i] != ' ' && t[i] != '\t' && t[i] != '\n' {return false}
+		i += 1
+	}
+	return true
+}
+
+// --- footnotes ----------------------------------------------------------------------
+
+MD_FN_SCAN_MAX :: 4 * 1024 * 1024 // a document larger than this shows labels, not numbers
+
+@(private = "file")
+Md_Fn_Cache :: struct {
+	doc:    ^Document,
+	rev:    u64,
+	length: int,
+	labels: map[string]int,
+}
+@(private = "file")
+g_md_fn: Md_Fn_Cache
+
+// A `[^label]` reference's number: its order of first reference in the document,
+// definitions (`[^label]:` at a line start) not counting as references. Rebuilt
+// once per document revision; `ok` is false for a document over MD_FN_SCAN_MAX or
+// a label nothing references.
+md_cont_fn_number :: proc(doc: ^Document, label: string) -> (n: int, ok: bool) {
+	if doc == nil || len(label) == 0 {return}
+	if g_md_fn.doc != doc || g_md_fn.rev != doc.revision || g_md_fn.length != doc.pt.length {
+		for k in g_md_fn.labels {delete(k)}
+		clear(&g_md_fn.labels)
+		g_md_fn.doc, g_md_fn.rev, g_md_fn.length = doc, doc.revision, doc.pt.length
+		if doc.pt.length <= MD_FN_SCAN_MAX {
+			buf := make([]u8, doc.pt.length, context.temp_allocator)
+			got := base.pt_read(&doc.pt, 0, buf)
+			s := string(buf[:got])
+			next := 1
+			for i := 0; i + 2 < len(s); i += 1 {
+				if s[i] != '[' || s[i + 1] != '^' {continue}
+				k := strings.index_byte(s[i + 2:min(len(s), i + 2 + 128)], ']')
+				if k <= 0 {continue}
+				lab := s[i + 2:i + 2 + k]
+				if strings.index_any(lab, " \t\n") >= 0 {continue}
+				line_start := i == 0 || s[i - 1] == '\n'
+				def := line_start && i + 2 + k + 1 < len(s) && s[i + 2 + k + 1] == ':'
+				if def {continue}
+				if lab in g_md_fn.labels {continue}
+				g_md_fn.labels[strings.clone(lab)] = next
+				next += 1
+			}
+		}
+	}
+	n, ok = g_md_fn.labels[label]
+	return
+}
+
+// A footnote definition line, `[^label]: text`: its label and text.
+md_cont_fn_def :: proc(line: string) -> (label, text: string, ok: bool) {
+	if !strings.has_prefix(line, "[^") {return}
+	k := strings.index(line, "]:")
+	if k <= 2 {return}
+	return line[2:k], strings.trim_left(line[k + 2:], " \t"), true
+}
+
+// --- the task toggle (P3) -------------------------------------------------------------
+//
+// A click on a preview checkbox, or Md_Toggle_Task from the palette at the caret's
+// line, flips the item's `[ ]`/`[x]` IN THE BUFFER: one byte through
+// doc_replace_range, so one undo step. The click resolves through md_preview_task_at,
+// which runs the same md_pass the draw runs and reads the checkbox rectangle the
+// parity dump captures (the seam mdconttest checks against drawn pixels).
+//
+// SAFETY: the layout a click was resolved against may be stale (an edit, a reload
+// from disk, a background change between the frame that was drawn and the click),
+// so the write re-derives the box from the BUFFER: the line's container path from
+// md_ctx_seed + md_ctx_step, the item must be a task opened on that very line, and
+// the three bytes there must be `[`, the state the click saw, `]`. Anything else is
+// refused with a note and nothing is written. Table view, the filter view and a
+// read-only view refuse through command_mutates_doc / filter_cmd_class.
+
+// The pending click: the line start of the clicked task and the state drawn. -1
+// when the command comes from the palette (the caret's line, either state).
+g_md_task_click := -1
+g_md_task_done := false
+
+// The task checkbox under (mx, my) in the preview pane, if any. A few pixels of
+// slack around the box, never beyond half the gap to the text.
+md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (line_start: int, done, ok: bool) {
+	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
+	if !pok || my < ytop || my >= ybot || mx < x0 || mx >= x1 {return}
+	d := Md_Dump {
+		blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+	}
+	md_pass(gfx, nil, text, doc, px, x0, x1, ytop, ybot, doc.md_top, nil, nil, &d)
+	slack := sx(3)
+	for b in d.blocks {
+		if b.kind != .List || !b.task || b.marker[2] <= 0 {continue}
+		r := b.marker
+		if mx >= r[0] - slack && mx < r[0] + r[2] + slack && my >= r[1] - slack && my < r[1] + r[3] + slack {
+			return b.start, b.done, true
+		}
+	}
+	return
+}
+
+// Where the `[` of the task opened on the line at `ls` is, from the buffer alone.
+md_task_box_at :: proc(doc: ^Document, ls: int) -> (at: int, done, ok: bool) {
+	f := Md_Fence{}
+	ctx := md_ctx_seed(doc, ls, &f)
+	if f.n > 0 {return} // inside a fence: not a task
+	buf: [RENDER_LINE_CAP]u8
+	line, _, capped := md_line_at(doc, ls, buf[:])
+	if capped {return}
+	if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
+	path, off, _ := md_ctx_step(ctx, line, false)
+	if path.n == 0 {return}
+	inner := path.e[path.n - 1]
+	if inner.kind != .Task || !inner.first {return}
+	rest := line[off:]
+	if len(rest) < 3 || rest[0] != '[' || rest[2] != ']' {return}
+	switch rest[1] {
+	case ' ':
+		return ls + off, false, true
+	case 'x', 'X':
+		return ls + off, true, true
+	}
+	return
+}
+
+md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document) {
+	click, want := g_md_task_click, g_md_task_done
+	g_md_task_click = -1
+	// NOT on command_mutates_doc: that list is refused in every read-only VIEW, and
+	// the Preview is one -- the very view a checkbox is clicked in. So the guards
+	// are here: a non-text document (hex, binary) has no tasks; the grid and the
+	// filter view are refused, as their own writers are.
+	if doc == nil || doc.kind != .Text {return}
+	if doc.table || doc.filter {
+		app_note(app, "[TASK NOT TOGGLED - not from the table or filter view]")
+		return
+	}
+	ls := click
+	if ls < 0 {
+		ls, _ = base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP)
+	}
+	at, done, ok := md_task_box_at(doc, ls)
+	if !ok {
+		app_note(app, "[NO TASK HERE - the line is not a task item]" if click < 0 else "[TASK NOT TOGGLED - the preview was out of date]")
+		return
+	}
+	if click >= 0 && done != want {
+		app_note(app, "[TASK NOT TOGGLED - the preview was out of date]")
+		return
+	}
+	cur, anc := doc.cursor, doc.anchor
+	nb := [1]u8{' ' if done else 'x'}
+	doc_replace_range(doc, at + 1, 1, nb[:])
+	// Same length, so the caret and selection the user had are still valid bytes.
+	doc.cursor, doc.anchor = min(cur, doc.pt.length), min(anc, doc.pt.length)
 }
 
 // The fence state after a line, where the line's container markers end at `off`:
