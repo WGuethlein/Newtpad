@@ -2407,7 +2407,7 @@ when NEWTPAD_TESTS {
 			for p in pairs {
 				r := ratio(th[p.fg], th[p.bg])
 				if p.exception {
-					chk(&fail, r < p.min, fmt.tprintf("%s %v on %v: %.2f:1 -- documented exception (%s); FAILS if it starts passing, so the list cannot go stale", want, p.fg, p.bg, r, p.why))
+					chk(&fail, r < p.min, fmt.tprintf("%s %v on %v: %.2f:1 -- documented exception (%s); it must keep failing, so the list cannot go stale", want, p.fg, p.bg, r, p.why))
 				} else {
 					chk(&fail, r >= p.min, fmt.tprintf("%s %v on %v: %.2f:1 (need %.1f) -- %s", want, p.fg, p.bg, r, p.min, p.why))
 				}
