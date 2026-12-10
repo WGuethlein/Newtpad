@@ -9794,6 +9794,228 @@ on test memory (`plat.seh_test_region*`, test-only), not a simulated one.
 - A sort key on a column an undo removed is kept (it sorts every row as empty, i.e. file order);
   only the filter is dropped with a notice.
 
+## 6dj. A larger file is not an append: stamps by identity, verified absorbs, save-abort (2026-12-09, v0.96.0, branch `fix/disk-change-verify`)
+
+The block-read spec's **T2 and T3 only** (`docs/superpowers/specs/2026-12-09-block-read-source-design.md`),
+which fix audit findings on *today's* storage — the mapping stays. Findings: 06-01, 06-03, 06-05
+(detection half), 06-06, 06-07, 06-09 of `docs/audits/2026-12-09/06-platform.md`; the merged report
+is `docs/audits/2026-12-09/README.md`.
+
+### What was wrong
+
+**06-01 (rated CRITICAL by the verification pass, `14-verification.md`): size growth alone was treated
+as an append.** `doc_absorb_append` checked UTF-8/no-BOM, `pt.length == disk_stamp.size` and
+`new > old`, then read `[old, new)` and appended it. Another editor inserting `beta\n` into
+`alpha\ngamma\n` grows the file too, and the tab silently became `alpha\ngamma\namma\n` — not marked
+modified, so the next edit and save wrote the splice over the other program's file. Any in-place
+save, `git checkout`/`git pull`, or a tool that rewrites and grows a status file took this path.
+Nothing in the tree compared a single byte of the old prefix, and the stamp could not tell "the same
+file, grown" from "a different file renamed over it".
+
+**06-03: the stamp was taken after the read**, so an append landing in between was counted by the
+stamp and missing from the buffer: the watcher saw no change and the lines never showed (measured
+2 opens in 300). **06-07:** the small-file read went through `core:os`, whose share mode has no
+`FILE_SHARE_DELETE`. **06-05:** `GetFileAttributesExW` stats a symlink, not its target (size 0, never
+changes). **06-06:** a mapped-read fault during save was zero-filled, written and reported as success.
+**06-09:** `detect_line_ending(doc.original)` was the one unguarded read of a mapping.
+
+### What changed
+
+- **`File_Stamp` can carry the file's identity** — volume serial and the 128-bit `FILE_ID_INFO` id
+  (64-bit index fallback). **`file_stamp_same`** compares IDs only when both sides have one; the
+  watcher asks it through `watch_stamp_changed`, never `==`.
+- **The poll stays a cheap stat; the ID is taken through a handle only where it is needed.**
+  `file_stamp` is `GetFileAttributesExW` again (size + mtime, no handle of ours, no ID).
+  `file_stamp_id` opens a `FILE_READ_ATTRIBUTES`, share-all, `FILE_FLAG_BACKUP_SEMANTICS` handle and
+  is called (a) at open/reload — `File_View.stamp`, through the read's own handle; (b) inside
+  `doc_absorb_append`, on the handle it reads with anyway; (c) once after a save; (d) once per restored
+  dirty tab; (e) by the watcher's `watch_poll` **only after the cheap stat has already seen a
+  change**. The exception is a **reparse point**: `GetFileAttributesExW` reports a symlink's own size
+  (0) and mtime, which never change when the target grows, so a path whose attributes say
+  `REPARSE_POINT` is stamped through the handle on every poll (06-05's detection half).
+  The first version of this branch put the ID on every poll, and the review measured what that cost:
+  see the lock-window table below.
+- **Stamp before the read.** `File_Reader` (open share-all, stamp, positioned reads, stamp, close) and
+  `file_read_snapshot`: S0, read exactly `S0.size`, S1; accept if same ID, no shrink, full read;
+  retry three times, then keep what arrived with `size = n` so the next poll must differ. The mapped
+  path stamps before `CreateFileMappingW` and re-checks after (truncation is impossible from then on).
+  `File_View.stamp` is what `doc_open` adopts; the post-read stats in `doc_open` and
+  `doc_reload_forced` are gone. `file_reader_open` closes a handle whose stamp failed itself rather
+  than handing it back for every caller to remember — `file_open_readonly` used to return on
+  `!s0.ok` with the `GENERIC_READ` handle open, and a leaked handle fails every rename-over of that
+  file (error 5) for the life of the process.
+- **No session format bump.** The store is format 6, byte for byte what v0.94.0 writes and reads.
+  The first version of this branch added the volume and ID as format 7 *ahead of the path*, and an
+  older build reading that takes `<vol> <id> <path>` as the path: clean tabs silently vanish, dirty
+  ones restore under a bogus name, and the old build then rewrites the store without them. Instead
+  `session_restore_stamp` reads the live identity once per restored dirty tab and adopts it **only
+  when the file's size and mtime still equal the recorded stamp**; a file that changed while Newtpad
+  was closed keeps the recorded, ID-less stamp (adopting the new file's ID would vouch for bytes the
+  buffer never saw), the watcher reports the size/mtime difference, and the identity gate answers
+  "cannot tell" exactly as it did before IDs existed.
+- **`doc_absorb_append(doc, now: File_Stamp)`** — the identity + prefix rule:
+  1. *identity*: the watcher's stamp, the read handle's S0 and `disk_stamp` must be one file when IDs
+     are known (catches atomic-rename saves, checkouts, rotate-by-rename);
+  2. *prefix*: the disk's `[0, old)` must still be the buffer — **in full up to
+     `VERIFY_FULL_MAX` = `FILE_MMAP_THRESHOLD` (16 MB), i.e. every document the open copied**, in
+     256 KB chunks; above it the 64 KB head, 64 KB tail and eight 16 KB samples at
+     `(L - 16K) * i / 9`; all through the handle the new bytes are then read from;
+  3. read `[old, now.size)`, S1 must be the same file and no smaller; `disk_stamp = S0` with
+     `size = old + taken`, set inside absorb (the merge no longer overwrites it).
+  It still calls `find_absorb_append`, still does not move the caret, and the pin/follow logic stays
+  in `doc_merge_disk_change`; v0.95.0's `doc_take_disk_change` (settle → detach → merge) is the
+  frame loop's entry and the tests' (`dm_merge` calls it with `watch_poll`'s stamp).
+- **A mapped original is never its own witness.** It is the file's pages, coherent with every write,
+  so `pt_read` vs disk compares the file with itself; and `doc_take_disk_change` detaches *before* the
+  merge, after the change, so the private copy is no better. `Verify_Snap` captures the same regions
+  at open (through `safe_copy`): **256 KB per mapped (≥ 16 MB) document**, one allocation, at most
+  1.6% of the file; the tail region moves with each absorb; it is freed once the original no longer
+  aliases the file (detached, or after a save, which puts a new file object at the path).
+- **The save's stamp records the size Newtpad WROTE**, with the mtime and ID read back. It used to
+  read the whole stamp back after the commit, so a line another program appended in that gap was
+  counted by the stamp and missing from the buffer: never shown, and erased by the next save (the
+  06-03 shape on the save side). Now the next poll sees a larger file and the merge absorbs it.
+- **Save aborts** with `Write_Error.Source_Changed` ("The original file changed on disk while saving …
+  Nothing was written; use Save As.") when the piece tree faulted during the stream — after the loop,
+  **before** `atomic_write_commit`, flag peeked not taken. **The autosave keeps the last good
+  backup** (`Document.backup_slot`, see `session_keep_backup` for the position cases) and the
+  hand-over refuses.
+- **06-09:** the mapped branch's line ending comes from the guarded head copy.
+- **A short or mistyped test mode no longer opens the GUI** (debug builds; `mode_precheck`). Before
+  any arm runs, the argv is checked against the dispatch arms, read from `test_modes.odin`'s own text
+  (`#load`): a known mode below its arm's `len(os.args) > N` guard prints its `MODE_USAGE` line and
+  exits 2; a name that is not an existing path and looks like a mode (ends in `test`, or within two
+  edits of one) but matches no arm prints "unknown test mode" and exits 2. `modeguardtest` fails on a
+  guarded arm with no usage line, on a guard the scan cannot read, and runs this exe as a child to
+  prove `sessionlosstest` (no file), a misspelling and `<file> findtest` (no query) exit 2 within 2 s.
+  Three GUI fall-throughs on 2026-12-09, two with a window on the owner's screen.
+
+### Measured
+
+**The poll's lock window** (`newtpad stamplockprobe`, measurement, exempt from `mode_done`). A second
+process (`fsmutate move_loop`) renames a copy of the file over it 3000 times — `MoveFileExW
+REPLACE_EXISTING`, which fails with error 5 whenever someone has the file open — while this process
+stats the path in a tight loop. `move_loop`'s copy keeps size and mtime, so the poll's baseline still
+matches: the steady state of a watched file that has not changed. Four runs (debug ×3, `release tests`
+×1), failures out of 3000:
+
+| Stat in the loop | Failed rename-overs |
+|---|---|
+| old stat — `GetFileAttributesExW`, no handle (the pre-branch poll) | 81 – 198 |
+| before — `file_stamp_id`, a handle per call (this branch's first poll) | 229 – 468 |
+| after — `watch_poll` (cheap stat; handle only after a change) | 60 – 185, 0 handles opened |
+
+The review measured 136–137 / 409–500 on its machine; the ratio (about 3×) reproduces. A tight loop
+is the worst case — the real poll runs once a second — so read the rows against each other. The
+"after" row is the old stat's window: the poll opens nothing until a file has changed, and then once.
+
+**The cost of a full verify at 16 MB** (`diskmergetest`'s `dm_verify_cost_part`, printed, not gated):
+**about 10 ms** (10.2–11.3 ms, `release tests` build; ~50 ms debug) for a plain append to a
+16,770,000-byte copied document, warm cache — identity, the full chunked compare, and the read.
+Separately, **the first open of the file after another program wrote it costs 36–44 ms** on this
+machine, which is real-time AV scanning a modified file; any absorb pays that, before and after this
+branch (the old absorb opened the file to read the appended bytes). The verify runs only when the file
+GREW and at most once per watcher poll (`WATCH_INTERVAL_MS` = 1 s), however often the file grows,
+because the poll coalesces growth. So a busy log just under 16 MB costs ≤ ~1% of the main thread in an
+optimized build, and the hitch is under one 60 Hz frame. **The incremental verify was therefore not
+built.** It would not have been much cheaper anyway: soundness needs every disk byte of `[0, old)` read
+again each time (a same-ID rewrite can change any of them), so a running hash of the buffer saves only
+the `pt_read` and compare half. Off-thread verification is the real lever if this ever matters.
+
+### The honest limit, by storage class
+
+- **Copied (< 16 MB, local fixed drive): no gap.** Every byte of the old prefix is compared on every
+  growth. The review's repro — 2.5 MB, one byte changed between samples 4 and 5 by a same-ID in-place
+  rewrite that also appends ten lines — is now refused and reloaded, and the edit + save that follows
+  keeps the other program's byte (`dm_stale_middle_part`, at 2.5 MB and at 16,770,000 bytes).
+- **Mapped (≥ 16 MB, local fixed drive): sampled, against the open-time witness.** A same-ID in-place
+  rewrite that changes only bytes between the samples and grows the file passes the verify. The
+  FIRST growth after it is still handled correctly *for the visible text*: `doc_take_disk_change`
+  detaches (a private copy of the file as it now is, change included) and the absorb appends the new
+  tail, so the buffer matches the file and the index is rebuilt. But **undo history recorded before
+  it still references the old bytes' offsets and now sits on changed ones** — an undo past that point
+  can put text back that matches neither version. **After that the document is private**, and a
+  second such change between samples is absorbed against private, stale bytes: the tab shows the old
+  middle, is not marked modified, and the next edit + save writes the stale region over the other
+  program's change — the outcome the copied class just lost.
+- **Copied off a non-fixed drive above 16 MB (network, removable): sampled, and private from the
+  start**, so it has that stale-region-then-save outcome on the first such change. (A full compare
+  there would re-read the whole file over SMB once a second.)
+- Both sampled classes need an in-place, length-preserving edit in an unsampled gap *plus* growth:
+  inserting or deleting anything shifts every later sample and is caught. The block-read spec's work
+  (T6's stride hashes over a held-while-reading source, T7's pin, T8's swap) is what closes it;
+  nothing on today's storage does.
+
+On today's mapping the vacuous compare would still have produced the file's bytes for a same-ID
+rewrite (coherence + detach); what it gets wrong is the *decision* — absorbing and keeping derived
+offsets instead of reloading. `dm_mapped_rewrite_part` asserts the decision (`appended == 0`). Under
+T8's file source cached old blocks sit beside fresh ones and the same compare is a splice; the witness
+is built now so that swap inherits it.
+
+### Tests and sabotages
+
+`diskmergetest` (one argument, exits non-zero, needs `NEWTPAD_SESSION_DIR`, ~6 s) drives every
+external change through a **second process** (`fsmutate`, via `plat.process_run_wait`; ops outside
+`FSMUTATE_OPS`: `move_from <path> <src>` — rename-over, new ID — `rewrite_from <path> <src>` — in
+place, same ID — and `move_loop <path> <n>`, whose exit code is a count, for `stamplockprobe`) and
+then the frame loop's own `doc_take_disk_change` with `watch_poll`'s stamp. `diskstamptest` covers
+restore's identity adoption (unchanged → the live ID; changed while closed → unknown, and the poll
+reports it), the poll opening no handle on an unchanged file and exactly one after a change, a golden
+line read by v0.94.0's grammar (header `newtpad-session 6`, `split_n(…, 15)`, path = `parts[14]`), and
+a symlink (Developer Mode allows unprivileged symlinks here; elsewhere it prints `SKIP … NOT RUN`).
+`watchtest`, `blocktest` and `csvedittest` moved to the new absorb signature. Every sabotage below was
+applied, built (exe timestamp checked), run, read, and restored:
+
+| Guard | Sabotage | FAIL lines |
+|---|---|---|
+| Full compare to 16 MB | `VERIFY_FULL_MAX :: 1 << 20` | `the growth is refused … (appended 100)` and `after an edit and a save the file is the other program's bytes plus the edit (byte 1241807 on disk: "8", theirs "Z")`, at 2.5 MB and just under 16 MB |
+| Cheap poll | `watch_poll` stats through `file_stamp_id` | `ten polls of the unchanged file: no change, 10 handle opens (want 0)` |
+| Reparse → handle | drop the `REPARSE_POINT` branch | `the link's stamp is the target's size (0, want 4)`, `an append to the target changes the link's stamp (0 -> 0)` |
+| Handle leak | the pre-fix reader + `if !rok \|\| !s0.ok {return}` | `fsmutate move_over … code=5`, `a second process renamed a file over it afterwards (no handle was leaked)` |
+| Restore adopts | skip the adoption | `unchanged since the session was written: the live ID is adopted` (+2) |
+| …only when unchanged | adopt whenever the file exists | `changed while closed: the recorded stamp is kept, identity unknown` |
+| No format bump | write `newtpad-session 7` | `header: "newtpad-session 7"` |
+| Save stamp = written | keep the read-back size | `the stamp records the 13 bytes Newtpad wrote (says 40)`, `the merge absorbed the line (appended 0)` |
+| Witness tail copy | skip the copy only | `the witness's tail is byte-for-byte the file's last bytes`, `the second plain append … (appended 21)` |
+| Identity gate | `if !same` never returns | `the buffer is the new file, by a reload (appended 100)` (now on a mapped 18 MB file: a copied one is caught by the full compare too) |
+| Pre-check usage table | drop `colperftest`'s line | `colperftest: arm guards on 3 arguments but MODE_USAGE has no line for it` |
+| Pre-check name rule | treat everything as mode-like | `a file name that does not exist yet passes (the GUI creates it)` |
+| 06-03 | return S1 (stamp after the read) | 3 FAIL (`8 bytes, stamp says 25`; merge reloads, appended 0) — first round |
+| Prefix check | drop `doc_verify_prefix` | 5 FAIL incl. `"alpha\ngamma\namma\n"` — first round |
+| Vacuous compare | mapped doc uses `pt_read` | 1 FAIL (mapped rewrite absorbed) — first round |
+| Save abort | skip the check | 3 FAIL (file became `edit \0\0…`) — first round |
+| Backup keep | write regardless | 2 FAIL (backup and restore `GOOD LATER \0…`) — first round |
+| Hand-over | no refusal | 1 FAIL — first round |
+| 06-09 | `detect_line_ending(doc.original)` | 1 FAIL (CRLF read from the mapping) — first round |
+
+**Not sabotaged in the loosening direction: the pre-check's end-to-end child cases.** A pre-check that
+lets `sessionlosstest` through makes the child fall through to the real window, which would sit on the
+owner's screen for the 2 s timeout. The stricter-direction sabotage above and the pure-decision checks
+are what was run.
+
+### Deviations from the spec
+
+- No `doc_disk_change` extraction: v0.94.0's `doc_merge_disk_change`, now wrapped by v0.95.0's
+  `doc_take_disk_change`, is that seam.
+- **No session format 7** (spec §4 asked for it); see above for why, and for what restore does instead.
+- **The poll is not the spec's handle stat** (§4 "The stamp"): measured to widen the rename-over
+  window about 3×, so the handle is taken only where the ID is needed.
+- Samples are 16 KB, not 64 KB strides, and the full compare reaches 16 MB rather than 1 MB. Save
+  offers Save As in its message only — `report_save` is in `commands.odin`.
+- "Source changed during the stream" means a fault on today's storage; an in-place overwrite of a
+  mapped file mid-save is undetectable until T6.
+
+### Owed
+
+T4–T9 of the block-read spec: `base.Source` over the mapping (T4), `File_Source` — **open only while
+reading, per Amendment 1** (T5) — stride hashes and sampled-stride verification (T6), the pin to a
+private spool (T7), the swap (T8), and deleting the SEH shim (T9). Those close the sampled classes
+above; until then a mapped or non-fixed-drive document over 16 MB has the stated limit. Also: saving
+*through* a symlink still replaces the link (06-05's other half); `Source_Changed` has no Save As
+action of its own; a full verify runs on the UI thread (≈10 ms at 16 MB, optimized) — off-thread is
+the lever if a measurement ever asks; the pre-check does not see an arm whose arity check lives inside
+its body, nor a misspelling more than two edits away that does not end in `test`.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -9829,7 +10051,9 @@ on test memory (`plat.seh_test_region*`, test-only), not a simulated one.
 - **Headless test modes** (debug exe). **Set `NEWTPAD_SESSION_DIR` to a temp dir first** or the
   session modes write to, and reset, the real store under `%APPDATA%\Newtpad`:
   - The harness itself: `modeguardtest [path]` — run it first; it is the check that the rest of
-    this list can fail at all.
+    this list can fail at all. Since v0.96.0 it also guards the argv pre-check that stops a short or
+    mistyped mode with exit 2 instead of opening the GUI (§6dj), running this exe as a child to prove
+    it.
   - Grid:  — what the grid draws as a link against what it treats as clickable.
   - Editor surface: `gutterseamtest` — the line-number gutter, tested where the draw and the
     hit-test meet rather than at the width formula. `gutterdrawtest` — the gutter as *drawn*:
@@ -9857,7 +10081,8 @@ on test memory (`plat.seh_test_region*`, test-only), not a simulated one.
     `teartest`, `surfacetest`, `jsontest`
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
-    `bookmarktest`, `mruclosetest`, `tailfollowtest`
+    `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a
+    second process through the merge: 06-01/06-03/06-06/06-09, §6dj)
   - **Exit codes are now load-bearing (2026-08-02, §6bv).** Every mode that reports a verdict ends at
     `mode_done` / `mode_done_flag`, which prints the summary and exits 1 on any failure, so
     `newtpad <mode>; echo $LASTEXITCODE` is a real check. **Run `modeguardtest` in every sweep** — it
@@ -9872,9 +10097,10 @@ on test memory (`plat.seh_test_region*`, test-only), not a simulated one.
     people stop reading. `mdperftest` and `rulestest` keep their gates in the exit code: both carry
     a *measured* debug multiplier rather than a bare number, and both exist to be that gate.
   - File-argument modes: `<file> count|keytest|findtest|filtertest|repltest|edittest|seltest|savetest`
-  - **Four of those eight need a THIRD argument and open the GUI without it** — their `case` arms
-    carry `&& len(os.args) > 3` (`> 4` for `repltest`), so a short invocation misses the arm, hits
-    `case:` and falls through to the real window, where it hangs until something kills it.
+  - **Four of those eight need a THIRD argument** — their `case` arms carry `&& len(os.args) > 3`
+    (`> 4` for `repltest`). A short invocation used to miss the arm, hit `case:` and fall through to
+    the real window, where it hung until something killed it; a debug exe from v0.96.0 on prints the
+    usage line and exits 2 instead (§6dj). An older exe still opens the window.
     `findtest <file> <query> [rx]`, `filtertest <file> <query>`, `repltest <file> <query> <repl>`,
     `savetest <file> <outpath>`. Cost three separate timeouts in one sweep on 2026-08-05 — the trap
     development-loop.md §6 already names, from a list that named the modes and not their arity.
@@ -9900,7 +10126,13 @@ on test memory (`plat.seh_test_region*`, test-only), not a simulated one.
     be real, a hung child must be killed). Dir defaults under `%TEMP%`; ~8 s.
     `fsmutate <op> <path> [arg]` is the **helper** it spawns: one raw-Win32 operation, exit 0 or
     the Win32 error, through `mode_done_code` (which `modeguardtest` accepts as the shared exit).
-    Bare, it prints usage and the op list and exits 0.
+    Bare, it prints usage and the op list and exits 0. Two ops take a source file as `arg` and are
+    deliberately NOT in `FSMUTATE_OPS` (lockprobe passes no arg): `move_from` (rename-over, new
+    file ID) and `rewrite_from` (in place, same ID) — `diskmergetest`'s other editor (§6dj).
+    A third, `move_loop <path> <n>`, renames a copy of the file over itself n times and exits with
+    **how many failed** (a count, not a Win32 error) for `stamplockprobe [n]`, the **measurement**
+    (exits 0, exempt) of how often the change poll fails another program's rename-over: old stat,
+    a handle per stat, and the shipped `watch_poll`, 3000 renames each, ~10 s (§6dj's table).
   - Two are **falsifiers**, not regression tests — they measure a claim rather than guard a
     behaviour: `menuseam` (does resolving scroll twice in one frame diverge? yes, in every case
     where the dropdown does not fit) and `drawcount` (what does a frame actually cost? 26 rows,
