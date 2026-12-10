@@ -82,6 +82,20 @@ App :: struct {
 // start), so a never-set notice_started reads as already-expired for free.
 NOTICE_SECONDS :: 4.0
 
+// The clock every frame-loop timer reads: the caret blink, the autosave debounce,
+// the notices. Real time in a real launch. In a driven one (drive.odin) it is a
+// virtual clock that moves only when the driver advances it, so two screenshots
+// with no input between them are byte-identical and a notice stays up until a
+// script lets it expire.
+app_now :: proc() -> time.Tick {
+	when NEWTPAD_TESTS {
+		if g_driver.on {return drive_now(&g_driver)}
+	}
+	return time.tick_now()
+}
+
+app_since :: proc(t: time.Tick) -> time.Duration {return time.tick_diff(t, app_now())}
+
 // What a notice IS, which decides where it is drawn and how long it lives. One
 // severity on the existing transient rather than three parallel mechanisms --
 // there is one message slot and this says what is in it.
@@ -104,7 +118,7 @@ Notice_Kind :: enum u8 {
 app_note :: proc(a: ^App, msg: string, kind := Notice_Kind.Info) {
 	delete(a.notice)
 	a.notice = strings.clone(msg) // caller's msg is often temp-allocated
-	a.notice_started = time.tick_now()
+	a.notice_started = app_now()
 	a.notice_kind = kind
 }
 
@@ -123,12 +137,12 @@ app_error :: proc(a: ^App, msg: string) {app_note(a, msg, .Error)}
 // give it NOTICE_SECONDS instead of §13's 1.5, and asking it about an .Error
 // would expire something the spec says stays until dismissed.
 app_notice_active :: proc(a: ^App) -> bool {
-	return a.notice != "" && a.notice_kind == .Info && time.duration_seconds(time.tick_since(a.notice_started)) < NOTICE_SECONDS
+	return a.notice != "" && a.notice_kind == .Info && time.duration_seconds(app_since(a.notice_started)) < NOTICE_SECONDS
 }
 
 // Whether the `Saved` cell is still showing. §13's 1.5s, not NOTICE_SECONDS.
 app_saved_active :: proc(a: ^App) -> bool {
-	return a.notice != "" && a.notice_kind == .Success && time.duration_seconds(time.tick_since(a.notice_started)) < SAVED_SECONDS
+	return a.notice != "" && a.notice_kind == .Success && time.duration_seconds(app_since(a.notice_started)) < SAVED_SECONDS
 }
 
 // Whether an error is holding the bar. No timeout by design.

@@ -378,7 +378,7 @@ main :: proc() {
 
 	// Debounced session autosave: save ~2s after input settles (crash safety).
 	session_dirty := false
-	last_input := time.tick_now()
+	last_input := app_now()
 	scrollbar_drag := false
 	hscrollbar_drag := false
 	md_preview_drag := false
@@ -435,7 +435,7 @@ main :: proc() {
 			// draws a solid one, and the setting turns it off. Each of those means
 			// this wait is exactly what it was before the blink existed.
 			if caret_blinking(&app, window) {
-				idle = caret_blink_wait_ms(time.duration_milliseconds(time.tick_since(last_input)), true, idle)
+				idle = caret_blink_wait_ms(time.duration_milliseconds(app_since(last_input)), true, idle)
 			}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
@@ -450,7 +450,7 @@ main :: proc() {
 
 		if window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed {
 			session_dirty = true
-			last_input = time.tick_now()
+			last_input = app_now()
 		}
 
 		// Files handed over by other launches (Explorer double-click) or dropped
@@ -1547,7 +1547,7 @@ main :: proc() {
 		// The blink phase for this frame, settled BEFORE the draw and from the same
 		// clock reading the sleep above used, so the two cannot disagree about
 		// which phase the frame is in.
-		rc.caret_on = caret_blink_visible(time.duration_milliseconds(time.tick_since(last_input)), caret_blinking(&app, window))
+		rc.caret_on = caret_blink_visible(time.duration_milliseconds(app_since(last_input)), caret_blinking(&app, window))
 
 		if doc.kind == .Text && doc.md_mode != .Off && doc.top != doc.md_sync_top {
 			if c, ok := md_scroll_ctx(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
@@ -1594,7 +1594,7 @@ main :: proc() {
 		}
 
 		// Autosave the session once input has settled (primary instance only).
-		if owns_store && session_dirty && time.duration_seconds(time.tick_since(last_input)) > 2 {
+		if owns_store && session_dirty && time.duration_seconds(app_since(last_input)) > 2 {
 			session_save(&app, session_can_sweep)
 			session_dirty = false
 		}

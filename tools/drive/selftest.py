@@ -110,6 +110,109 @@ def t2(exe):
             nd._terminate(pid)
 
 
+# --- T3: screenshots -----------------------------------------------------------------
+
+BG_BASE = (0x22, 0x1F, 0x1C)  # theme.odin Bg_Base, the editor background (dark theme)
+
+
+def _px(w, px, x, y):
+    i = (y * w + x) * 4
+    return (px[i + 2], px[i + 1], px[i])  # BGRA -> RGB
+
+
+def _diff_rows(w, h, a, b):
+    """The y range (first, last) of rows that differ, or None."""
+    first = last = None
+    for y in range(h):
+        if a[y * w * 4:(y + 1) * w * 4] != b[y * w * 4:(y + 1) * w * 4]:
+            first = y if first is None else first
+            last = y
+    return None if first is None else (first, last)
+
+
+def t3(exe):
+    print("-- T3: screenshots of the true frame --")
+    ns = "selftest-t3-%d" % os.getpid()
+    # 1100 wide: NOT a multiple of 64 px, so a staging RowPitch is padded and a
+    # copy that ignores it shears the image (spec T3 sabotage 2).
+    hello = nd.start(ns, hidden=True, fresh=True, exe=exe, size="1100,600")
+    pid = hello["pid"]
+    vis_ns = None
+    try:
+        # Pre-dirty the doc so typing X changes no tab-strip pixels (the dirty dot
+        # is already drawn), and park the caret blink: the virtual clock does not
+        # move between commands, so the caret is in the same phase every shot.
+        nd.send(ns, "type", text="ab")
+        st = nd.send(ns, "state", sections=["window", "tabs"])
+        r1 = nd.send(ns, "screenshot")
+        check(r1.get("ok") and r1["w"] == 1100 and r1["h"] == 600, "screenshot returns the client size 1100x600 -- got %r" % ({k: r1.get(k) for k in ("ok", "w", "h", "error")},))
+        w, h, a = nd.read_raw(r1["raw"])
+        check(_is_under_session(r1["raw"], hello["session_dir"]), "the raw file is under <session>\\drive\\shots")
+        got = _px(w, a, 5, h - 60)
+        check(all(abs(g - e) <= 1 for g, e in zip(got, BG_BASE)), "an editor pixel is Bg_Base #221F1C +-1 -- got #%02X%02X%02X" % got)
+        # The tab strip's own background differs from the editor's: proof the
+        # image is not one flat colour, and that rows are where they belong.
+        check(_px(w, a, 100, 12) != got, "the active tab at the top is not the editor colour (rows are where they belong)")
+
+        r2 = nd.send(ns, "screenshot")
+        _, _, b = nd.read_raw(r2["raw"])
+        check(a == b, "two screenshots with no input between them are byte-identical (virtual clock)")
+
+        nd.send(ns, "type", text="X")
+        r3 = nd.send(ns, "screenshot")
+        _, _, c = nd.read_raw(r3["raw"])
+        rows = _diff_rows(w, h, a, c)
+        strip_h = int(st.get("window", {}).get("scale", 1) * 40)
+        check(rows is not None, "typing X changes the frame")
+        check(rows is not None and rows[0] >= strip_h and rows[0] < h - 24, "...in the editor, and not in the tab strip (changed rows %r; strip ends at %d; the status bar repaints too)" % (rows, strip_h))
+
+        # The frame that DREW a step, captured in the same frame: the only shot
+        # whose previous frame differs, so the only one a capture taken after
+        # Present (FLIP_DISCARD: the buffer then holds an older frame) gets wrong.
+        rz = nd.send(ns, "type", text="Z", shot=True)
+        _, _, z = nd.read_raw(rz["raw"])
+        rz2 = nd.send(ns, "screenshot")
+        _, _, z2 = nd.read_raw(rz2["raw"])
+        check(rz.get("ok") and z != c, "type Z with shot:true captures a frame that already shows the Z")
+        check(z == z2, "...the same pixels a later plain screenshot sees")
+        nd.send(ns, "key", chord="backspace")
+        c = nd.read_raw(nd.send(ns, "screenshot")["raw"])[2]
+
+        png = os.path.join(nd._inst_dir(ns), "t3.png")
+        rep = nd.shot(ns, png)
+        pw, ph, prow = nd.read_png(png)
+        check(pw == 1100 and ph == 600 and tuple(prow[h - 60][15:18]) == _px(w, c, 5, h - 60), "the PNG decodes, is 1100x600 and matches the raw pixels")
+        rep = nd.shot(ns, png, region=(0, 0, 100, 50), zoom=2)
+        pw, ph, _ = nd.read_png(png)
+        check((pw, ph) == (200, 100), "region 100x50 at zoom 2 is a 200x100 PNG -- got %dx%d" % (pw, ph))
+        rep = nd.shot(ns, png, scale=0.5)
+        pw, ph, _ = nd.read_png(png)
+        check((pw, ph) == (550, 300), "scale 0.5 is a 550x300 PNG -- got %dx%d" % (pw, ph))
+
+        # The same document, shown: at the right-hand monitor, never activated.
+        vis_ns = ns + "-vis"
+        hv = nd.start(vis_ns, hidden=False, fresh=True, exe=exe, size="1100,600")
+        check(hv["window"]["visible"] is True and (hv["window"]["x"], hv["window"]["y"]) == (2560, 32), "a visible instance is at (2560,32)")
+        nd.send(vis_ns, "type", text="abX")
+        rv = nd.send(vis_ns, "screenshot")
+        check("warning" not in rv, "the visible instance never took the foreground (no warning)")
+        _, _, v = nd.read_raw(rv["raw"])
+        check(v == c, "hidden and visible frames are pixel-identical")
+        nd.stop(vis_ns)
+        vis_ns = None
+        nd.stop(ns)
+    finally:
+        for n in (ns, vis_ns):
+            if n:
+                st = nd._load_state(n)
+                if st and nd._pid_alive(st["pid"]):
+                    nd._terminate(st["pid"])
+
+
+def _is_under_session(path, session):
+    return nd._is_under(path, os.path.join(session, "drive", "shots"))
+
+
 # --- refusals ------------------------------------------------------------------------
 
 def _run_copy(exe_copy, args, env, timeout=15.0):

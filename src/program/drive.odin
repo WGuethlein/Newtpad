@@ -199,6 +199,10 @@ when NEWTPAD_TESTS {
 		last_cmd:    time.Tick, // real time, for --idle-exit
 		closing:     bool,
 		window:      ^plat.Window,
+		gfx:         ^plat.Gfx, // for the screenshot capture; set at the first frame_end
+		shot_path:   string, // the last screenshot's raw file (owned)
+		shot_w:      i32,
+		shot_h:      i32,
 		// The virtual clock (app_now): the real tick at drive start plus vclock_ms,
 		// which moves only when a command advances it (spec §5).
 		epoch:       time.Tick,
@@ -296,6 +300,7 @@ when NEWTPAD_TESTS {
 			drive_exec(w, a)
 		}
 		c.next += 1
+		if c.shot && c.next == c.n_frames {plat.gfx_capture_arm(d.gfx)}
 	}
 
 	@(private = "file")
@@ -468,6 +473,8 @@ when NEWTPAD_TESTS {
 					if !found {drive_fail(c, "bad_args", fmt.tprintf("unknown section %v", e));break}
 				}
 			}
+		case "screenshot":
+			c.shot = true
 		case "key":
 			chord, ok := jstring(obj, "chord")
 			if !ok {drive_fail(c, "bad_args", "key needs \"chord\"");break}
@@ -530,7 +537,21 @@ when NEWTPAD_TESTS {
 			drive_fail(c, "unknown_cmd", fmt.tprintf("unknown cmd %q", name))
 		}
 		if c.err_code == "" {
+			// `shot: true` on an input command captures the frame that drew its LAST
+			// step -- the only way to see a frame that differs from the one before it,
+			// which is also what makes a capture taken after Present detectable.
+			switch name {
+			case "key", "type", "mods", "focus":
+				s, sok := jbool(obj, "shot", false)
+				if !sok {drive_fail(c, "bad_args", "shot must be a bool")}
+				c.shot = s
+			}
+		}
+		if c.err_code == "" {
 			for a in c.acts {c.n_frames = max(c.n_frames, a.frame + 1)}
+			// No steps: armed now, captured by THIS frame's gfx_end_frame just
+			// before Present. With steps: armed in frame_begin with the last one.
+			if c.shot && c.n_frames == 0 {plat.gfx_capture_arm(d.gfx)}
 		}
 		return c
 	}
@@ -552,6 +573,7 @@ when NEWTPAD_TESTS {
 	// answer the command in flight once its last step has been drawn.
 	drive_frame_end :: proc(d: ^Driver, rc: ^Render_Ctx, f: Drive_Frame) {
 		d.frame += 1
+		d.gfx = rc.gfx
 		if !d.pipe_open {
 			d.pipe_open = plat.drive_pipe_open(&d.pipe, d.pipe_name)
 			if d.pipe_open {
@@ -566,6 +588,7 @@ when NEWTPAD_TESTS {
 
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, "{{\"id\":%s,", c.id)
+		if c.err_code == "" && c.shot {drive_take_shot(d, c, rc)}
 		if c.err_code != "" {
 			strings.write_string(&b, "\"ok\":false,\"error\":{\"code\":")
 			jstr(&b, c.err_code)
@@ -579,6 +602,11 @@ when NEWTPAD_TESTS {
 				drive_hello_json(&b, d, rc)
 			case "state":
 				drive_state_json(&b, rc, f, c.sections)
+			}
+			if c.shot {
+				strings.write_string(&b, ",\"raw\":")
+				jstr(&b, d.shot_path)
+				fmt.sbprintf(&b, ",\"w\":%d,\"h\":%d", d.shot_w, d.shot_h)
 			}
 			fg := plat.drive_foreground_snapshot(rc.window)
 			if (fg.foreground_is_us && !c.fg_before.foreground_is_us) || (fg.active_is_us && !c.fg_before.active_is_us) {
@@ -599,6 +627,34 @@ when NEWTPAD_TESTS {
 			os.exit(0)
 		}
 		if quit {drive_close_window(d, rc.window)}
+	}
+
+	// The frame just presented, to <session>\drive\shots\shot-<frame>.bgra: the
+	// magic NPDRAW01, u32 width, u32 height, then BGRA rows top-down. The pipe never
+	// carries pixels; the client turns this into a PNG (tools/drive).
+	@(private = "file")
+	drive_take_shot :: proc(d: ^Driver, c: ^Drive_Cmd, rc: ^Render_Ctx) {
+		px, w, h, ok := plat.gfx_capture_take(rc.gfx, context.temp_allocator)
+		if !ok {
+			drive_fail(c, "capture_failed", "no frame was captured (device lost, or a zero-size window)")
+			return
+		}
+		path := fmt.tprintf("%s\\shot-%d.bgra", d.shots_dir, d.frame)
+		head: [16]u8
+		copy(head[:8], "NPDRAW01")
+		(^u32le)(&head[8])^ = u32le(w)
+		(^u32le)(&head[12])^ = u32le(h)
+		fh, err := os.open(path, os.File_Flags{.Write, .Create, .Trunc})
+		if err != nil {
+			drive_fail(c, "capture_failed", fmt.tprintf("cannot write %s", path))
+			return
+		}
+		os.write(fh, head[:])
+		os.write(fh, px)
+		os.close(fh)
+		delete(d.shot_path)
+		d.shot_path = strings.clone(path)
+		d.shot_w, d.shot_h = w, h
 	}
 
 	@(private = "file")
