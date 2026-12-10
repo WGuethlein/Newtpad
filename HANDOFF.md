@@ -10718,6 +10718,168 @@ deactivate, and the deleted-file decision above. **T9** delete the SEH shim, `So
 `safe_copy`, and amend CLAUDE.md's Buffer row and the "never lock the user's file" rule to
 Amendment 1's text.
 
+## 6dr. Obsidian parity, batch 1: a measured reference, a ledger, and the typography (2026-12-10, v0.101.0, branch `feat/obsidian-parity-1`)
+
+Wyatt: "I want the markdown previewer to look the exact same as obsidian's in every situation". This
+batch makes "exact" a test rather than an adjective, fixes the audit's parser bugs (MD-04/05/06/07/10),
+and does the typography and spacing. Batches 2–4 below own the rest.
+
+### What "exact" means now
+
+`tools/obsidian-ref/` (README there is the manual):
+
+- **References.** `refresh.mjs` drives an isolated Obsidian 1.12.7 over CDP. For each fixture it
+  records the reading view's box tree: rects, text-line boxes, computed styles and Chromium's
+  resolved platform font per node. It pins a 1280×4000 viewport at dpr 1 and webFrame zoom 1.
+  Configs are `dark-r700` and `light-r700`, and only dark is compared until batch 4 brings the
+  themes. Fixtures (31, `fixtures/*.md`) and refs (~360 KB, deduplicated and delta-encoded styles)
+  are checked in `-text`, so they stay byte-exact.
+- **The Newtpad side.** The debug driver's `preview` command dumps the same tree from the real
+  layout pass (`md_pass(..., dump)`, grouped into Obsidian-like containers by `md_dump_nodes`).
+- **The comparer.** `compare.py` works in order: structure, then geometry (±1.5 px), then style.
+  Colours compare as sets of theme roles, and markers compare as kinds.
+- **The ledger.** `known-diffs.json` holds one row per known difference, each with a class and an
+  owning task:
+  - **A**: we are wrong and a batch owns the fix.
+  - **B**: an accepted approximation or a capture artifact, with the reason stated.
+  - **C**: out of scope for now (math, Mermaid, images).
+
+  `run.py` fails on a NEW difference AND on a ledgered one that has gone. A fix therefore has to
+  delete its rows (`--write-ledger`), and a regression cannot hide.
+- **Self-tests.** `run.py` gates on the comparer's own selftest: 9 sabotages, one per rule.
+- **Sweep.** `sweep.ps1 -Parity` runs the suite as an extra step.
+- **One namespace per worktree.** Set `NEWTPAD_OBSREF_NS`. During this batch a batch-2 worktree
+  shared `obsref`, and its pre-fix build answered my runs. The symptom was a `tasks` dump showing
+  an uppercased h6.
+- **Rebuild before trusting a run.** The suite and the side-by-side script drive whatever
+  `build\newtpad.exe` is. One set of PNGs here was taken from a still-sabotaged binary.
+
+**Obsidian rules (owner, 2026-12-09):**
+- Only the isolated test instance may be launched, closed or placed. Identify it by port 9333 or
+  its scratch `--user-data-dir`, never by process name.
+- Use CDP, never synthetic input.
+- A placed window goes on the right monitor (2560,32, 1920×1200), not activated.
+- **The real vault "Main" and `%APPDATA%\obsidian` are never deleted, modified, moved or written
+  to, and Main is never opened in the test instance.**
+
+### The architectural finding
+
+The preview is a **flat list of per-line blocks**. Obsidian is a **container tree**: a `<li>` encloses
+its nested list, a blockquote encloses its paragraphs, a callout is a box. Most of what is left in the
+ledger is that one fact:
+- per-line quote blocks with gaps between them, where Obsidian has one `<p>`
+- a nested item's parent box
+- indentation guides
+- callouts
+- a table's wrapper margin
+
+Batch 2 adds a container path; patching the flat list further would be the sixteen-bug shape again.
+
+### What changed in behaviour
+
+- **Every source line break renders as a break.** This is Obsidian's default (strictLineBreaks
+  off). It was CommonMark's space-join. mdjointest changed deliberately:
+  - joined content is now `"alpha\nbeta\ngamma"` and similar
+  - its three former "not a hard break" controls (no marker, one trailing space, a trailing tab)
+    now expect 2 line boxes
+  - mdtest's "a paragraph JOINS into it" now expects the probe to move exactly one line rather
+    than 0
+- **Headings.**
+  - Exact sizes (25.888 px …) and line heights, with CSS leading: the box may be shorter than
+    the ink (`shape_spans(css_leading)`), and the admit test reads the ink bottom.
+  - h1–h3 draw Segoe UI Bold (a new `.Heading` font set); h4–h6 and `**bold**` draw Semibold
+    (Obsidian's 600; Segoe UI's bold file is now `seguisb.ttf`).
+- **Code** draws on a new `.Code` set (Cascadia Mono, then Consolas) at 0.875 S. It no longer
+  follows Settings > Font.
+- **Blank lines** no longer spend the gap: paragraph, blank, heading is 40 px, not 56.
+- **Lists.**
+  - Items carry 0.075 em padding instead of a gap below, so they are 26.4 px and touch.
+  - Leaving a nested item adds each closed level's padding.
+  - Markers sit on the text baseline in the muted tier (Obsidian's `--text-faint`; was Accent).
+  - Ordered markers are "1. " flush to the text.
+  - Nested ordered items step 3ch.
+  - The task box is 1 em, 1.5 em left of the text.
+  - Done tasks are struck through.
+- **Rules** have 32 px margins.
+- **Links** are always underlined in the preview.
+- **`md_column` defaults to Centre**, Obsidian's readable width (`settings.odin:312`). It is
+  persisted, so an existing settings.txt keeps its value.
+- **`Glyph_Key.px` is 1/64 px**, not a truncated u16, so fractional sizes no longer share atlas
+  entries.
+- **Two latent bugs found by the new geometry.**
+  - `md_probe_back` counted the walk's unusable first block toward its height, so an up-scroll
+    lost its remainder.
+  - A `faces:` fixture and a `band[fence]` fixture had gone vacuous. Both are re-sized, with the
+    sweep that sized them recorded.
+- **T5 (audit):**
+  - MD-04: hit-test at the drawn origin.
+  - MD-05: no h6 caps.
+  - MD-06: a fence closes only on its own marker.
+  - MD-07: a table needs a delimiter row.
+  - MD-10: delimiters open only when a closer follows. `*` has no flanking test, as in Obsidian.
+
+### §6de's parity claims were never measured
+
+§6de said the preview was rebuilt "against Obsidian". It was rebuilt against Obsidian's **app.css
+read as text**, never against a running Obsidian. The capture showed that several of its readings
+were wrong:
+- code is 14 px, not `--font-smallest` 0.8 em
+- heading weights are 700/680/660/640/620/600, not "700 everywhere"
+- bold is 600
+- rules are 32 px
+- list spacing is padding, not a gap
+
+Treat any parity statement older than this section as unverified.
+
+### Ledger
+
+| | rows | by kind | by construct |
+|---|---|---|---|
+| T4, first honest ledger | 264 (A 252, C 12) | geometry 142, style 77, text 17, structure 15, lines 13 | list 85, heading 73, paragraph 36, quote 36, code 24, table 5, rule 4, callout 1 |
+| after T5 | 261 | | |
+| after T6 | **107** (A 90, B 5, C 12) | geometry 43, style 32, structure 13, text 12, lines 7 | quote 33, paragraph 22, heading 18, list 15, code 12, table 5, callout 1, rule 1 |
+
+The 107 remaining rows by owner: b2-containers 39, b4-colour 27, b3-code 15, b3-substitutes 12,
+b2-syntax 6, b2-table 6, T6-code 2 (B, a Chromium platform-font artifact).
+
+### Verification
+
+`tools\sweep.ps1 -Parity` on the rebased HEAD: 135 modes, 0 red, 391 s; parity 107 differences,
+all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages that went red:
+- blank-run transparency removed: `FAIL new: headings-all ... gap-above obs=40.0 npad=56`
+- list padding removed: `FAIL new: tasks ... height obs=26.4 npad=24`
+- `md_probe_back` fix reverted: mdjointest `coming back lands on the same anchor (px 16.0, want 0.0)`
+- comparer self-test: 9 sabotages, one per rule; a ghost ledger row and a deleted one both FAIL
+
+### What this batch got wrong
+
+- **The first reference capture failed its own viewport assertion** (dpr 0.913, from the
+  instance's zoom level).
+- **The ledger compared markers as booleans and colours as single roles.** Both were wrong for
+  Chromium (`::marker` has no element; `--code-normal` equals `--text-normal`).
+- **A -U0 patch split misplaced hunks.** -U3 per-hunk splitting replaced it.
+- **One build ran before the coordinator's gate.** It was disclosed at the time.
+- **The namespace collision and the stale-binary PNGs above.**
+- **Spec errors the measurements exposed:**
+  - heading weights
+  - bold weight
+  - `*` flanking (Obsidian italicises `2 * 3 = 6 and 4 * 5`)
+  - pipes inside code spans still split GFM table cells
+
+### Owed
+
+- **Batch 2: containers.** Blockquote paragraphs, nested `<li>` boxes, indentation guides,
+  callouts, table wrapper and font. Also Obsidian syntax: highlight, tags, wikilinks, footnotes,
+  comments, closing `##` hashes.
+- **Batch 3: code and substitutes.** Fence syntax colours, indented code, labelled source for
+  math and Mermaid, local images.
+- **Batch 4: Obsidian Dark/Light themes.** Heading, link, marker and done-task colours, then turn
+  on the light config.
+- **Not caught by the comparer** (no box to compare; seen in the side-by-sides):
+  - inline-code padding should advance the text (Obsidian shifts the following text 8.4 px)
+  - the external-link icon
+  - `1)` markers render as `1.` in Obsidian
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the

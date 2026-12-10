@@ -1,0 +1,23 @@
+{"head":{"chrome":"142.0.7444.265","config":"light-r700","dpr":1,"electron":"39.8.3","fixture":"lists-nested","mode":"preview","obsidian":"1.12.7","readable":true,"sections":3,"sizer":[306,111.6,700,2187.1],"sizerCss":{"background-color":"rgba(0, 0, 0, 0)","border-left-color":"rgb(34, 34, 34)","border-left-style":"none","border-left-width":"0px","border-radius":"0px","color":"rgb(34, 34, 34)","display":"block","font-family":"\"??\", \"??\", ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, \"Segoe UI\", \"Google Sans Flex\", Roboto, \"Inter Variable\", Inter, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", sans-serif","font-size":"16px","font-style":"normal","font-weight":"400","line-height":"24px","list-style-type":"disc","margin-bottom":"0px","margin-top":"0px","opacity":"1","padding-bottom":"1960px","padding-left":"0px","padding-right":"0px","padding-top":"0px","text-align":"start","text-decoration-line":"none","width":"700px"},"styleBase":"sizerCss","styles":[{"list-style-type":"\"​\"","margin-bottom":"16px","padding-bottom":"0px"},{"display":"list-item","list-style-type":"\"​\"","padding-bottom":"1.2px","padding-top":"1.2px","width":"674.125px"},{"list-style-type":"\"​\"","padding-bottom":"0px","width":"674.125px"},{"display":"list-item","list-style-type":"\"​\"","padding-bottom":"1.2px","padding-top":"1.2px","width":"638.125px"},{"list-style-type":"\"​\"","padding-bottom":"0px","width":"638.125px"},{"display":"list-item","list-style-type":"\"​\"","padding-bottom":"1.2px","padding-top":"1.2px","width":"602.125px"},{"list-style-type":"decimal","padding-bottom":"0px","width":"602.125px"},{"display":"list-item","list-style-type":"decimal","padding-bottom":"1.2px","padding-top":"1.2px","width":"576.25px"}],"theme":"light","vars":{"--background-primary":"rgb(255, 255, 255)","--background-primary-alt":"rgb(250, 250, 250)","--background-secondary":"rgb(246, 246, 246)","--blockquote-border-color":"rgb(152, 115, 247)","--bold-color":"","--checkbox-color":"rgb(152, 115, 247)","--checklist-done-color":"rgb(92, 92, 92)","--code-background":"rgb(250, 250, 250)","--code-normal":"rgb(34, 34, 34)","--h1-color":"","--h2-color":"","--hr-color":"rgb(224, 224, 224)","--interactive-accent":"rgb(152, 115, 247)","--italic-color":"","--link-color":"rgb(138, 92, 245)","--link-external-color":"rgb(138, 92, 245)","--list-marker-color":"rgb(171, 171, 171)","--tag-color":"rgb(138, 92, 245)","--text-accent":"rgb(138, 92, 245)","--text-accent-hover":"rgb(166, 138, 249)","--text-faint":"rgb(171, 171, 171)","--text-highlight-bg":"rgba(255, 208, 0, 0.4)","--text-muted":"rgb(92, 92, 92)","--text-normal":"rgb(34, 34, 34)"},"version":"Obsidian 1.12.7","viewport":[1280,4000]},
+"nodes":[
+{"cls":"has-list-bullet","d":0,"line":[null,null],"r":[0,0.1,700,211],"s":0,"tag":"ul"},
+{"cls":"","d":1,"font":"Segoe UI","r":[25.9,0.1,674.1,184.6],"s":1,"tag":"li"},
+{"d":2,"lines":[[25.9,2.3,63.3,21,"l"]],"tag":"#text","text":"level one\n"},
+{"cls":"has-list-bullet","d":2,"r":[25.9,25.3,674.1,158.3],"s":2,"tag":"ul"},
+{"cls":"","d":3,"font":"Segoe UI","r":[61.9,25.3,638.1,131.9],"s":3,"tag":"li"},
+{"d":4,"lines":[[61.9,27.5,62.9,21,"l"]],"tag":"#text","text":"level two\n"},
+{"cls":"has-list-bullet","d":4,"r":[61.9,50.5,638.1,105.5],"s":4,"tag":"ul"},
+{"cls":"","d":5,"font":"Segoe UI","r":[97.9,50.5,602.1,79.1],"s":5,"tag":"li"},
+{"d":6,"lines":[[97.9,52.7,73.3,21,"l"]],"tag":"#text","text":"level three\n"},
+{"cls":"","d":6,"r":[97.9,75.7,602.1,52.8],"s":6,"tag":"ol"},
+{"cls":"","d":7,"font":"Segoe UI","r":[123.8,75.7,576.3,26.4],"s":7,"tag":"li"},
+{"d":8,"lines":[[123.8,77.8,89.5,21,"o"]],"tag":"#text","text":"ordered four"},
+{"cls":"","d":7,"font":"Segoe UI","r":[123.8,102,576.3,26.4],"s":7,"tag":"li"},
+{"d":8,"lines":[[123.8,104.2,103.3,21,"o"]],"tag":"#text","text":"ordered four b"},
+{"cls":"","d":5,"font":"Segoe UI","r":[97.9,129.6,602.1,26.4],"s":5,"tag":"li"},
+{"d":6,"lines":[[97.9,131.8,87.1,21,"l"]],"tag":"#text","text":"level three b"},
+{"cls":"","d":3,"font":"Segoe UI","r":[61.9,157.2,638.1,26.4],"s":3,"tag":"li"},
+{"d":4,"lines":[[61.9,159.3,76.7,21,"l"]],"tag":"#text","text":"level two b"},
+{"cls":"","d":1,"font":"Segoe UI","r":[25.9,184.7,674.1,26.4],"s":1,"tag":"li"},
+{"d":2,"lines":[[25.9,186.9,77.1,21,"l"]],"tag":"#text","text":"level one b"}
+]}

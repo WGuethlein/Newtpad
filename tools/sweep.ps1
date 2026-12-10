@@ -25,7 +25,10 @@ param(
 	[string]$Out = "",
 	[int]$TimeoutSec = 180,
 	[switch]$NoSelftest,
-	[switch]$StrictClip
+	[switch]$StrictClip,
+	# Opt-in: the markdown preview against the checked-in Obsidian references
+	# (tools\obsidian-ref\run.py, HANDOFF 6dr). Needs no Obsidian; drives hidden instances.
+	[switch]$Parity
 )
 $ErrorActionPreference = 'Continue'
 if ($Root -eq "") { $Root = Split-Path -Parent $PSScriptRoot }
@@ -96,6 +99,11 @@ if (-not $NoSelftest) {
 	$runs += [pscustomobject]@{ Name = "drive:selftest"; File = $py; Args = @((Join-Path $Root "tools\drive\selftest.py")) }
 }
 
+if ($Parity) {
+	$py = (Get-Command python -ErrorAction SilentlyContinue).Source
+	$runs += [pscustomobject]@{ Name = "parity:obsidian"; File = $py; Args = @((Join-Path $Root "tools\obsidian-ref\run.py")) }
+}
+
 if ($Only.Count -gt 0) { $runs = $runs | Where-Object { $Only -contains $_.Name } }
 
 function Quote-Arg([string]$s) { if ($s -match '[\s"]') { '"' + ($s -replace '"', '\"') + '"' } else { $s } }
@@ -128,6 +136,7 @@ foreach ($r in $runs) {
 	$se = $p.StandardError.ReadToEndAsync()
 	$limit = $TimeoutSec
 	if ($r.Name -eq "drive:selftest") { $limit = [Math]::Max($TimeoutSec, 1800) }
+	if ($r.Name -eq "parity:obsidian") { $limit = [Math]::Max($TimeoutSec, 900) }
 	$timedOut = -not $p.WaitForExit($limit * 1000)
 	if ($timedOut) { try { $p.Kill() } catch {}; $p.WaitForExit(5000) | Out-Null }
 	$sw.Stop()

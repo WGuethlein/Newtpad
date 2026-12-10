@@ -1,0 +1,19 @@
+{"head":{"chrome":"142.0.7444.265","config":"light-r700","dpr":1,"electron":"39.8.3","fixture":"breaks-soft-hard","mode":"preview","obsidian":"1.12.7","readable":true,"sections":6,"sizer":[306,111.6,700,2216.1],"sizerCss":{"background-color":"rgba(0, 0, 0, 0)","border-left-color":"rgb(34, 34, 34)","border-left-style":"none","border-left-width":"0px","border-radius":"0px","color":"rgb(34, 34, 34)","display":"block","font-family":"\"??\", \"??\", ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, \"Segoe UI\", \"Google Sans Flex\", Roboto, \"Inter Variable\", Inter, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", sans-serif","font-size":"16px","font-style":"normal","font-weight":"400","line-height":"24px","list-style-type":"disc","margin-bottom":"0px","margin-top":"0px","opacity":"1","padding-bottom":"1960px","padding-left":"0px","padding-right":"0px","padding-top":"0px","text-align":"start","text-decoration-line":"none","width":"700px"},"styleBase":"sizerCss","styles":[{"margin-bottom":"16px","padding-bottom":"0px"},{"display":"inline","padding-bottom":"0px","width":"auto"},{"margin-bottom":"16px","margin-top":"16px","padding-bottom":"0px"}],"theme":"light","vars":{"--background-primary":"rgb(255, 255, 255)","--background-primary-alt":"rgb(250, 250, 250)","--background-secondary":"rgb(246, 246, 246)","--blockquote-border-color":"rgb(152, 115, 247)","--bold-color":"","--checkbox-color":"rgb(152, 115, 247)","--checklist-done-color":"rgb(92, 92, 92)","--code-background":"rgb(250, 250, 250)","--code-normal":"rgb(34, 34, 34)","--h1-color":"","--h2-color":"","--hr-color":"rgb(224, 224, 224)","--interactive-accent":"rgb(152, 115, 247)","--italic-color":"","--link-color":"rgb(138, 92, 245)","--link-external-color":"rgb(138, 92, 245)","--list-marker-color":"rgb(171, 171, 171)","--tag-color":"rgb(138, 92, 245)","--text-accent":"rgb(138, 92, 245)","--text-accent-hover":"rgb(166, 138, 249)","--text-faint":"rgb(171, 171, 171)","--text-highlight-bg":"rgba(255, 208, 0, 0.4)","--text-muted":"rgb(92, 92, 92)","--text-normal":"rgb(34, 34, 34)"},"version":"Obsidian 1.12.7","viewport":[1280,4000]},
+"nodes":[
+{"cls":"","d":0,"font":"Segoe UI","line":[null,null],"r":[0,0.1,700,72],"s":0,"tag":"p"},
+{"d":1,"lines":[[0,1.1,167.5,21,"F"]],"tag":"#text","text":"First line of a paragraph"},
+{"cls":"","d":1,"r":[167.5,1.1,0,21],"s":1,"tag":"br"},
+{"d":1,"lines":[[0,25.1,158.2,21,"s"]],"tag":"#text","text":"\nsecond line, soft break"},
+{"cls":"","d":1,"r":[158.2,25.1,0,21],"s":1,"tag":"br"},
+{"d":1,"lines":[[0,49.1,66.4,21,"t"]],"tag":"#text","text":"\nthird line."},
+{"cls":"","d":0,"font":"Segoe UI","line":[null,null],"r":[0,88.1,700,48],"s":2,"tag":"p"},
+{"d":1,"lines":[[0,89.1,168.5,21,"T"]],"tag":"#text","text":"Trailing two spaces here"},
+{"cls":"","d":1,"r":[168.5,89.1,0,21],"s":1,"tag":"br"},
+{"d":1,"lines":[[0,113.1,193,21,"n"]],"tag":"#text","text":"\nnext line after a hard break."},
+{"cls":"","d":0,"font":"Segoe UI","line":[null,null],"r":[0,152.1,700,48],"s":2,"tag":"p"},
+{"d":1,"lines":[[0,153.1,146.9,21,"B"]],"tag":"#text","text":"Backslash break here"},
+{"cls":"","d":1,"r":[146.9,153.1,0,21],"s":1,"tag":"br"},
+{"d":1,"lines":[[0,177.1,184.5,21,"n"]],"tag":"#text","text":"\nnext line after a backslash."},
+{"cls":"","d":0,"font":"Segoe UI","line":[null,null],"r":[0,216.1,700,24],"s":2,"tag":"p"},
+{"d":1,"lines":[[0,217.1,105.7,21,"O"]],"tag":"#text","text":"One line alone."}
+]}

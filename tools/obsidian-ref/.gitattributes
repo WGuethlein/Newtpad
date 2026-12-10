@@ -1,0 +1,5 @@
+# Byte-exact: a fixture checked out with CRLF is a different document from the
+# one the references were captured from, and the dumps are compared as written.
+fixtures/** -text
+ref/** -text
+known-diffs.json -text

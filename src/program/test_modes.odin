@@ -6,6 +6,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:mem"
@@ -7924,8 +7925,8 @@ when NEWTPAD_TESTS {
 		free_all(context.temp_allocator)
 		li_chk(
 			bad,
-			lay.cls.content == "alpha beta gamma",
-			fmt.tprintf("content is %q (want \"alpha beta gamma\"), read after the temp arena that built it was freed", lay.cls.content),
+			lay.cls.content == "alpha\nbeta\ngamma",
+			fmt.tprintf("content is %q (want \"alpha\\nbeta\\ngamma\"), read after the temp arena that built it was freed", lay.cls.content),
 		)
 		li_chk(bad, lay.multiline, "the block is marked multiline")
 		// "alpha\nbeta\ngamma\n" is 17 bytes; gamma's newline sits at offset 16, so
@@ -8004,45 +8005,36 @@ when NEWTPAD_TESTS {
 		defer headless_gpu_destroy(&h)
 		m := md_metrics(&h.text, 16)
 
-		// Control: no marker anywhere. This is what makes "2" meaningful below --
-		// without it, 2 line boxes on a joined 2-line fixture could just as well
-		// be the ordinary space-join wrapping at the measure.
+		// No marker anywhere. Until 6dr this was the CONTROL (a soft break joined
+		// with a space, 1 line box); Obsidian renders every source line break, so
+		// it is now a break like the hard ones below. Changed deliberately.
 		{
 			d := pj_doc("alpha\nbeta\n")
 			defer doc_close(&d)
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
-			li_chk(bad, len(lay.sh.line_boxes) == 1, fmt.tprintf("no marker: %d line boxes (want 1)", len(lay.sh.line_boxes)))
+			li_chk(bad, len(lay.sh.line_boxes) == 2, fmt.tprintf("no marker: a SOFT break is a line break too, as in Obsidian: %d line boxes (want 2)", len(lay.sh.line_boxes)))
 		}
 
-		// THE NEAR MISS, and the reason it is here: a 2026-08-01 review found the
-		// shipped hard-break code correct but untested against the adjacent wrong
-		// rule. Relaxing the marker from `has_suffix(l, "  ")` to
-		// `has_suffix(l, " ")` -- ONE trailing space, a real CommonMark violation
-		// and an easy thing to write -- left mdjointest at 0 failures. Every case
-		// in this proc was satisfied by it: the control has no trailing space at
-		// all, and both positive cases carry markers a one-space rule still
-		// matches. A single trailing space is ordinary insignificant whitespace
-		// and must join as a space, so this fixture is the discriminator, and it
-		// is the ONLY row here that changes under that edit.
+		// One trailing space. Before 6dr this was the near miss that told a
+		// two-space hard break from ordinary whitespace; since every break renders
+		// now, it breaks too, and what it still pins is that the stray space is
+		// stripped rather than drawn.
 		{
 			d := pj_doc("alpha \nbeta\n")
 			defer doc_close(&d)
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
-			li_chk(bad, len(lay.sh.line_boxes) == 1, fmt.tprintf("ONE trailing space is not a hard break: %d line boxes (want 1)", len(lay.sh.line_boxes)))
+			li_chk(bad, len(lay.sh.line_boxes) == 2, fmt.tprintf("ONE trailing space: still a break (every break is, since 6dr): %d line boxes (want 2)", len(lay.sh.line_boxes)))
 		}
 
-		// The same gap for the other whitespace character. CommonMark says spaces;
-		// a trailing tab is not a hard break. `trim_right(l, " \t")` strips a tab
-		// from the emitted text, which is what makes "did the marker check also
-		// accept it" invisible in the joined string and visible only here.
+		// The same for a trailing tab: a break (6dr), and the tab stripped.
 		{
 			d := pj_doc("alpha\t\nbeta\n")
 			defer doc_close(&d)
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
-			li_chk(bad, len(lay.sh.line_boxes) == 1, fmt.tprintf("a trailing tab is not a hard break: %d line boxes (want 1)", len(lay.sh.line_boxes)))
+			li_chk(bad, len(lay.sh.line_boxes) == 2, fmt.tprintf("a trailing tab: still a break (every break is, since 6dr): %d line boxes (want 2)", len(lay.sh.line_boxes)))
 		}
 
 		// Two trailing spaces on the first line.
@@ -8336,7 +8328,7 @@ when NEWTPAD_TESTS {
 			defer md_layout_free(&lay)
 			free_all(context.temp_allocator)
 			li_chk(
-				bad, lay.cls.content == "item text continues here",
+				bad, lay.cls.content == "item text\ncontinues here",
 				fmt.tprintf("a forward walk into the marker line joins the wrapped line, its indent folded away (%q)", lay.cls.content),
 			)
 			li_chk(bad, lay.multiline, "...and the continued item is marked multiline")
@@ -8361,7 +8353,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, lay.indent == solo_indent, fmt.tprintf("...at the item's own indent (%v, want %v)", lay.indent, solo_indent))
 			li_chk(bad, lay.marker == solo_marker, fmt.tprintf("...and the item's own marker inset (%v, want %v)", lay.marker, solo_marker))
 			li_chk(
-				bad, lay.cls.content == "item text continues here",
+				bad, lay.cls.content == "item text\ncontinues here",
 				fmt.tprintf("...and both lines' text (%q)", lay.cls.content),
 			)
 		}
@@ -8397,7 +8389,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, lay.cls.kind == .Quote, fmt.tprintf("the continued quote is a QUOTE block (%v, want .Quote)", lay.cls.kind))
 			li_chk(bad, lay.cls.level == 1, fmt.tprintf("...at the `>` line's own depth (%d, want 1)", lay.cls.level))
 			li_chk(bad, lay.indent > 0, fmt.tprintf("...and inset by it (indent %v)", lay.indent))
-			li_chk(bad, lay.cls.content == "quoted text continues here", fmt.tprintf("...holding both lines' text (%q)", lay.cls.content))
+			li_chk(bad, lay.cls.content == "quoted text\ncontinues here", fmt.tprintf("...holding both lines' text (%q)", lay.cls.content))
 			li_chk(bad, lay.multiline, "the continued quote is marked multiline")
 		}
 		{
@@ -8409,7 +8401,7 @@ when NEWTPAD_TESTS {
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
 			li_chk(bad, lay.cls.task && !lay.cls.task_done, fmt.tprintf("the item is still an unticked task (task=%v done=%v)", lay.cls.task, lay.cls.task_done))
-			li_chk(bad, lay.cls.content == "todo [x] not a checkbox", fmt.tprintf("...and the continuation is plain text (%q)", lay.cls.content))
+			li_chk(bad, lay.cls.content == "todo\n[x] not a checkbox", fmt.tprintf("...and the continuation is plain text (%q)", lay.cls.content))
 		}
 	}
 
@@ -8611,9 +8603,9 @@ when NEWTPAD_TESTS {
 			li_chk(bad, l2.cls.content == want, fmt.tprintf("%s: content is %q (want %q)", label, l2.cls.content, want))
 		}
 
-		grow(bad, &h, &m, "alpha\n", "beta\n", "alpha beta", "para")
-		grow(bad, &h, &m, "- item\n", "cont\n", "item cont", "list")
-		grow(bad, &h, &m, "> q\n", "cont\n", "q cont", "quote")
+		grow(bad, &h, &m, "alpha\n", "beta\n", "alpha\nbeta", "para")
+		grow(bad, &h, &m, "- item\n", "cont\n", "item\ncont", "list")
+		grow(bad, &h, &m, "> q\n", "cont\n", "q\ncont", "quote")
 	}
 
 	// Scrolling down into a joined paragraph and back up lands on the same anchor.
@@ -8734,7 +8726,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, mid == before + 1, fmt.tprintf("the first call built exactly one block (builds went %d -> %d)", before, mid))
 		l2 := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 		after := md_layout_builds
-		li_chk(bad, l2.cls.content == "alpha beta gamma", fmt.tprintf("the second call still returns the joined content (%q)", l2.cls.content))
+		li_chk(bad, l2.cls.content == "alpha\nbeta\ngamma", fmt.tprintf("the second call still returns the joined content (%q)", l2.cls.content))
 		li_chk(bad, after == mid, fmt.tprintf("the second call was a cache HIT (builds stayed at %d, got %d)", mid, after))
 	}
 
@@ -9264,8 +9256,8 @@ when NEWTPAD_TESTS {
 		li_chk(bad, g[2].kind == .List && g[3].kind == .List, fmt.tprintf("precondition: two list items (%v, %v)", g[2].kind, g[3].kind))
 		li_chk(bad, g[5].kind == .Para && g[5].content == "after the list", fmt.tprintf("precondition: the prose after the list is its OWN paragraph block, not swallowed into the item (%v %q)", g[5].kind, g[5].content))
 
-		// A tight list keeps its 0.25 S between items.
-		li_chk(bad, abs(g[3].gap - m.list_gap) < 0.01, fmt.tprintf("two adjacent items are still %0.f apart, the item gap (%.2f)", m.list_gap, g[3].gap))
+		// A tight list's items TOUCH (6dr): their air is their own padding.
+		li_chk(bad, abs(g[3].gap) < 0.01, fmt.tprintf("two adjacent items touch, their air is padding (gap %.2f)", g[3].gap))
 
 		// The distance from the last bullet to the prose under it: every gap and
 		// height strictly between them, which over a zero-height blank is just the
@@ -9276,7 +9268,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, abs(exit - para_break) < 0.01, fmt.tprintf("...which is the SAME air as between two paragraphs (%.2f vs %.2f)", exit, para_break))
 		// ...and that is bigger than an item gap, or the two checks above would be
 		// satisfied by a metric that made everything 0.25 S.
-		li_chk(bad, exit > m.list_gap + 0.01, fmt.tprintf("...and genuinely larger than the gap between two items (%.2f vs %.2f)", exit, m.list_gap))
+		li_chk(bad, exit > g[3].gap + 0.01, fmt.tprintf("...and genuinely larger than the gap between two items (%.2f vs %.2f)", exit, g[3].gap))
 
 		// Entering the list is unchanged, which is the end Wyatt was comparing
 		// against: it was already a paragraph gap and must stay one.
@@ -9354,7 +9346,7 @@ when NEWTPAD_TESTS {
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
 			free_all(context.temp_allocator)
-			li_chk(bad, lay.cls.content == "one two", fmt.tprintf("a multi-line setext heading joins its prose (%q, want \"one two\")", lay.cls.content))
+			li_chk(bad, lay.cls.content == "one\ntwo", fmt.tprintf("a multi-line setext heading keeps its line break (%q, want \"one\\ntwo\")", lay.cls.content))
 			li_chk(bad, lay.next == d.pt.length, fmt.tprintf("...and still clears the underline (next %d, want %d)", lay.next, d.pt.length))
 		}
 		{
@@ -9430,6 +9422,184 @@ when NEWTPAD_TESTS {
 				fmt.tprintf("front matter is still a card followed by its body (%v, want [Front_Matter Para Blank])", kinds),
 			)
 		}
+	}
+
+	// `newtpad mdparitytest` -- the preview parity dump (HANDOFF 6dr) and the seams
+	// the comparison against Obsidian leans on. One-argument, sweepable.
+	@(private = "file")
+	md_parity_test_run :: proc() -> int {
+		bad := 0
+		pc :: proc(bad: ^int, ok: bool, msg: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", msg)
+		}
+		fmt.println("-- md_dump_nodes groups the flat blocks into Obsidian's containers --")
+		{
+			d := Md_Dump {
+				blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator),
+				column = 700,
+			}
+			add :: proc(d: ^Md_Dump, k: Md_Kind, level: int, bullet: string, y: f32, first := false) {
+				cols := make([]Md_Table_Col, 2, context.temp_allocator)
+				cols[0], cols[1] = {x = 0, w = 50}, {x = 60, w = 50}
+				append(&d.blocks, Md_Dump_Block{kind = k, level = level, bullet = bullet, x = 10 + f32(level) * 36, y = y, w = 100, h = 24, tcols = cols if k == .Table else nil, tbl_first = first})
+			}
+			add(&d, .List, 0, "•", 0);add(&d, .List, 1, "•", 24);add(&d, .List, 1, "1.", 48);add(&d, .List, 0, "•", 72)
+			add(&d, .Blank, 0, "", 96);add(&d, .Quote, 1, "", 96);add(&d, .Quote, 1, "", 120);add(&d, .Para, 0, "", 150)
+			add(&d, .Fence_Open, 0, "", 180);add(&d, .Fence_Body, 0, "", 192);add(&d, .Fence_Close, 0, "", 216)
+			add(&d, .Table, 0, "", 250, true)
+			append(&d.blocks, Md_Dump_Block{kind = .Table, is_sep = true, y = 274, h = 1})
+			add(&d, .Table, 0, "", 275)
+			nodes := md_dump_nodes(&d)
+			sb := strings.builder_make(context.temp_allocator)
+			for n, i in nodes {
+				if i > 0 {strings.write_byte(&sb, ' ')}
+				fmt.sbprintf(&sb, "%s%d", n.tag, n.d)
+			}
+			got := strings.to_string(sb)
+			want := "ul0 li1 ul2 li3 ol2 li3 li1 blockquote0 p1 p1 p0 pre0 code1 table0 tr1 th2 th2 tr1 td2 td2"
+			pc(&bad, got == want, fmt.tprintf("tags and depths\n         got  %s\n         want %s", got, want))
+			// A container's rect is the union of its children: the outer list runs
+			// from the first item's top to the last item's bottom.
+			pc(&bad, len(nodes) > 0 && nodes[0].y == 0 && nodes[0].h == 96, fmt.tprintf("ul's rect is the union of its items (y %v h %v, want 0 96)", nodes[0].y if len(nodes) > 0 else -1, nodes[0].h if len(nodes) > 0 else -1))
+			pre := -1
+			for n, i in nodes {if n.tag == "pre" {pre = i}}
+			pc(&bad, pre >= 0 && nodes[pre].y == 180 && nodes[pre].h == 60, "pre spans its open cap to its close cap (180 + 60)")
+			js := strings.builder_make(context.temp_allocator)
+			md_dump_tree(&d, &js)
+			_, jerr := json.parse(transmute([]u8)strings.to_string(js), json.DEFAULT_SPECIFICATION, true, context.temp_allocator)
+			pc(&bad, jerr == .None, fmt.tprintf("md_dump_tree emits valid JSON (%v)", jerr))
+			pc(&bad, !strings.contains(strings.to_string(js), "\n"), "...on ONE line (a driver reply is one line on the pipe)")
+		}
+
+		W, H :: 1000, 900
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdparitytest") {
+			pc(&bad, false, "offscreen device init")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+		pdoc :: proc(s: string) -> Document {
+			d := doc_from_content(transmute([]u8)strings.clone(s), "p.md", .UTF8)
+			d.md_mode = .Preview
+			return d
+		}
+
+		fmt.println("-- the dump is what the DRAW painted: first ink right of a list bullet --")
+		{
+			// The seam is dump-vs-pixels, not dump-vs-producer: render, find the first
+			// inked column right of the bullet in the item's band, and compare it with
+			// the dump's first text x. A glyph's left side bearing is a pixel or two.
+			d := pdoc("- item\n")
+			defer doc_close(&d)
+			dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860, true)
+			gx, gy, mk_r := f32(-1), f32(-1), f32(0)
+			for b in dm.blocks {
+				if b.kind == .List && len(b.glyphs) > 0 {gx, gy, mk_r = b.glyphs[0].x, b.glyphs[0].y, b.marker[0] + b.marker[2]}
+			}
+			bg := g_theme[.Bg_Base]
+			plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+			markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 40, 960, 60, 860, Md_Anchor{})
+			buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+			ink := -1
+			if ok && gx > 0 {
+				bb := [3]u8{u8(bg[2] * 255 + 0.5), u8(bg[1] * 255 + 0.5), u8(bg[0] * 255 + 0.5)}
+				for x in int(mk_r) + 1 ..< W {
+					hit := false
+					for y in int(gy) - 6 ..< int(gy) + 6 {
+						i := (y * W + x) * 4
+						if i >= 0 && i + 3 < len(buf) && (abs(int(buf[i]) - int(bb[0])) > 40 || abs(int(buf[i + 1]) - int(bb[1])) > 40 || abs(int(buf[i + 2]) - int(bb[2])) > 40) {hit = true;break}
+					}
+					if hit {ink = x;break}
+				}
+			}
+			// One-sided: ink starts at the pen position plus the glyph's left side
+			// bearing ('i' is ~1px at 16px), never left of it.
+			pc(&bad, ink >= 0 && f32(ink) - gx >= -0.5 && f32(ink) - gx <= 2.5, fmt.tprintf("first ink at x=%d, dump says the pen starts at %.1f (ink - pen in [-0.5, 2.5])", ink, gx))
+		}
+
+		fmt.println("-- MD-04: every DRAWN glyph hit-tests to itself, per block kind --")
+		{
+			// The seam: the glyph positions come from the dump (the draw's own
+			// md_block_origin + g.x), the answer from md_pass's selection probe.
+			// Every kind with an inset is here -- the bug was exactly lay.indent.
+			cases := [][2]string {
+				{"paragraph", "plain paragraph text\n"},
+				{"heading", "## A heading\n"},
+				{"list", "- a list item\n"},
+				{"nested list", "- outer\n  - nested item\n    1. deeper\n"},
+				{"task", "- [x] done task\n"},
+				{"quote", "> quoted text\n"},
+				{"nested quote", "> > twice quoted\n"},
+				{"fence", "```\ncode line\n```\n"},
+				{"table", "| a | b |\n| --- | --- |\n| cell | two |\n"},
+			}
+			for c in cases {
+				d := pdoc(c[1])
+				probes, miss, first := md_hit_roundtrip_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+				doc_close(&d)
+				pc(&bad, probes > 0 && miss == 0, fmt.tprintf("%s: %d of %d glyphs resolve elsewhere %s", c[0], miss, probes, first))
+			}
+		}
+
+		fmt.println("-- MD-07: a table needs its delimiter row --")
+		{
+			kinds :: proc(h: ^Headless_Gpu, s: string) -> string {
+				d := pdoc(s)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+				sb := strings.builder_make(context.temp_allocator)
+				for b in dm.blocks {fmt.sbprintf(&sb, "%v ", b.kind)}
+				// The document's final newline is a trailing Blank block; not the point here.
+				return strings.trim_suffix(strings.trim_space(strings.to_string(sb)), " Blank")
+			}
+			k1 := kinds(&h, "if a || b then c\n")
+			pc(&bad, k1 == "Para", fmt.tprintf("prose with two pipes is a paragraph (%s)", k1))
+			k2 := kinds(&h, "run `ls | grep x | wc` to count\n")
+			pc(&bad, k2 == "Para", fmt.tprintf("pipes inside a code span do not make a row (%s)", k2))
+			k3 := kinds(&h, "| a | b |\n| c | d |\n")
+			pc(&bad, !strings.contains(k3, "Table"), fmt.tprintf("two piped rows with no delimiter row are not a table (%s)", k3))
+			k4 := kinds(&h, "| a | b |\n| --- | --- |\n| c | d |\n")
+			pc(&bad, k4 == "Table Table Table", fmt.tprintf("a real GFM table still is one (%s)", k4))
+		}
+
+		fmt.println("-- MD-06: a fence closes only on its own marker --")
+		{
+			kinds :: proc(h: ^Headless_Gpu, s: string) -> string {
+				d := pdoc(s)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+				sb := strings.builder_make(context.temp_allocator)
+				for b in dm.blocks {fmt.sbprintf(&sb, "%v ", b.kind)}
+				// The document's final newline is a trailing Blank block; not the point here.
+				return strings.trim_suffix(strings.trim_space(strings.to_string(sb)), " Blank")
+			}
+			k := kinds(&h, "````md\n```js\nx = 1\n```\n````\nAfter.\n")
+			want := "Fence_Open Fence_Body Fence_Body Fence_Body Fence_Close Para"
+			pc(&bad, k == want, fmt.tprintf("```` quoting ``` keeps the inner fence as code\n         got  %s\n         want %s", k, want))
+			k2 := kinds(&h, "```\n~~~\nstill code\n```\nAfter.\n")
+			want2 := "Fence_Open Fence_Body Fence_Body Fence_Close Para"
+			pc(&bad, k2 == want2, fmt.tprintf("~~~ does not close a ``` fence (%s)", k2))
+			k3 := kinds(&h, "```\ncode\n``` not a closer\n```\n")
+			want3 := "Fence_Open Fence_Body Fence_Body Fence_Close"
+			pc(&bad, k3 == want3, fmt.tprintf("a closer carries no info string (%s)", k3))
+		}
+
+		fmt.println("-- MD-05: an h6 keeps its case, its URL and its code --")
+		{
+			d := pdoc("###### see [docs](http://Example.com/Path) and `Code`\n")
+			defer doc_close(&d)
+			dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860)
+			txt := ""
+			for b in dm.blocks {for r in b.runs {txt = strings.concatenate({txt, r.text}, context.temp_allocator)}}
+			pc(&bad, txt == "see docs and Code", fmt.tprintf("h6 text as written (%q)", txt))
+			links := markdown_links(&h.gfx, &h.text, &d, 16, 40, 960, 60, 860, Md_Anchor{}, context.temp_allocator)
+			pc(&bad, len(links) == 1 && links[0].url == "http://Example.com/Path", fmt.tprintf("its link URL is unchanged (%v)", links[0].url if len(links) > 0 else "none"))
+		}
+		return bad
 	}
 
 	// One-argument and non-zero on failure, per the keytest/resavetest incident: a
@@ -20784,9 +20954,9 @@ when NEWTPAD_TESTS {
 				task_ind := m.list_indent
 				probe_spans := []plat.Shape_Span{
 					{text = "IIII ", px = m.body, set = .Body},
-					{text = "II", px = m.code, set = .Doc},
+					{text = "II", px = m.code, set = md_code_set(&h.text)},
 				}
-				probe := plat.shape_spans(&h.gfx, &h.text, probe_spans, measure - task_ind, m.body_lead, context.temp_allocator)
+				probe := plat.shape_spans(&h.gfx, &h.text, probe_spans, measure - task_ind, m.body_lead, context.temp_allocator, true)
 				span_x :: proc(s: ^plat.Shaped, span: int) -> (lo, hi: f32, found: bool) {
 					for g in s.glyphs {
 						if int(g.span) != span {continue}
@@ -20803,9 +20973,11 @@ when NEWTPAD_TESTS {
 				// peak scan wander onto the neighbouring run and pass while sampling
 				// something else entirely.
 				gx0, gx1 := int(bx + plo), int(bx + plo + (phi - plo) / 3 + 2)
-				cx0, cx1 := int(bx + clo), int(bx + chi + 2)
+				// +1: the done item's strike (6dr) runs across the prose box right up to the
+				// code glyph, so its antialiased end can share the window's first column.
+				cx0, cx1 := int(bx + clo) + 1, int(bx + chi + 2)
 				gy0 := int(ytop)
-				gy1 := int(ytop + probe.height)
+				gy1 := int(ytop + probe.height + m.list_pad * 2) // + the item padding (6dr)
 				render :: proc(h: ^Headless_Gpu, doc: ^Document, x0, x1, ytop, ybot, px_: f32) -> (buf: []u8, ok: bool) {
 					bg := g_theme[.Bg_Base]
 					plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
@@ -21349,8 +21521,8 @@ when NEWTPAD_TESTS {
 				// stopped using line_height() for headings with C7.
 				cx, measure := md_content_span(&m, x0, x1)
 				_ = cx
-				hh := plat.shape_run(&h.gfx, &h.text, "Hgjpqy", m.head[lvl], measure, m.head_lead[lvl], .Body, context.temp_allocator).height
-				bh := plat.shape_run(&h.gfx, &h.text, "body", m.body, measure, m.body_lead, .Body, context.temp_allocator).height
+				hh := plat.shape_run(&h.gfx, &h.text, "Hgjpqy", m.head[lvl], measure, m.head_lead[lvl], .Body, context.temp_allocator, true).height
+				bh := plat.shape_run(&h.gfx, &h.text, "body", m.body, measure, m.body_lead, .Body, context.temp_allocator, true).height
 				if hh > bh {taller += 1}
 				if lvl == 6 {
 					hchk(
@@ -22141,7 +22313,7 @@ when NEWTPAD_TESTS {
 
 				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 				full_bottom := markdown_draw(&h.gfx, &h.quads, &h.text, &doc, px_, x0, x1, ytop, ybot_full, Md_Anchor{})
-				pchk(bad, full_bottom > 0, fmt.tprintf("band[%s]: the fixture fits and draws whole at full pane height", name))
+				pchk(bad, full_bottom >= len(src) - 1, fmt.tprintf("band[%s]: the fixture fits and draws whole at full pane height (bottom %d of %d)", name, full_bottom, len(src)))
 				pix_full, pok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 				pchk(bad, pok, fmt.tprintf("band[%s]: the full-pane readback resolves", name))
 				if !pok {return}
@@ -22174,8 +22346,11 @@ when NEWTPAD_TESTS {
 				pchk(bad, over == 0, fmt.tprintf("band[%s]: the band never paints below ybot while partial (%d of %d, first at ybot=%d)", name, over, partial_seen, worst_yb))
 			}
 
+			// 12 tokens, not 20: at the preview's code face since 6dr (Cascadia Mono at
+			// 0.875 S, wider than Consolas at 0.80 S) twenty no longer fit the full
+			// pane, so the "full" draw was itself partial and the sweep saw nothing.
 			fence_src := "lead line\n\n```\n"
-			for i in 0 ..< 20 {fence_src = fmt.tprintf("%slet token_%02d = some_long_identifier_value_%02d; ", fence_src, i, i)}
+			for i in 0 ..< 12 {fence_src = fmt.tprintf("%slet token_%02d = some_long_identifier_value_%02d; ", fence_src, i, i)}
 			fence_src = fmt.tprintf("%s\n```\n", fence_src)
 			run(&bad, &h, bg, px_, "fence.md", fence_src, .Md_Code_Bg, W, H)
 
@@ -22968,14 +23143,14 @@ when NEWTPAD_TESTS {
 						// ratios the application we are measured against uses, not a
 						// house scale. §9.3's 1.85/1.50/1.25/1.10 was far more
 						// contrasty and is the rejected one.
-						{m.head[1], r(s, 1.618), "h1 1.618 S"},
-						{m.head[2], r(s, 1.462), "h2 1.462 S"},
-						{m.head[3], r(s, 1.318), "h3 1.318 S"},
-						{m.head[4], r(s, 1.188), "h4 1.188 S"},
-						{m.head[5], r(s, 1.076), "h5 1.076 S"},
-						{m.head[6], r(s, 1.000), "h6 1.000 S"},
+						{m.head[1], max(1, s * 1.618), "h1 1.618 S, exact (6dr)"},
+						{m.head[2], max(1, s * 1.462), "h2 1.462 S, exact (6dr)"},
+						{m.head[3], max(1, s * 1.318), "h3 1.318 S, exact (6dr)"},
+						{m.head[4], max(1, s * 1.188), "h4 1.188 S, exact (6dr)"},
+						{m.head[5], max(1, s * 1.076), "h5 1.076 S, exact (6dr)"},
+						{m.head[6], max(1, s * 1.000), "h6 1.000 S, exact (6dr)"},
 						{m.body, r(s, 1.00), "paragraph 1.00 S"},
-						{m.code, r(s, 0.80), "code 0.80 S (--font-smallest)"},
+						{m.code, r(s, 0.875), "code 0.875 S (Obsidian computes 14px at 16)"},
 						{m.table, r(s, 1.00), "table 1.00 S (--table-text-size)"},
 						{m.caption, r(s, 0.88), "caption 0.88 S"},
 						{m.body_lead, r(s, 1.50), "body leading 1.50 S (--line-height-normal)"},
@@ -22983,12 +23158,12 @@ when NEWTPAD_TESTS {
 						// every heading used line_height(), the editor grid's flat 1.5.
 						// Derived from m.head, not from S, because Obsidian's
 						// --hN-line-height is a multiple of the HEADING's size.
-						{m.head_lead[1], f32(int(m.head[1] * 1.2 + 0.5)), "h1 leading 1.2"},
-						{m.head_lead[2], f32(int(m.head[2] * 1.2 + 0.5)), "h2 leading 1.2"},
-						{m.head_lead[3], f32(int(m.head[3] * 1.3 + 0.5)), "h3 leading 1.3"},
-						{m.head_lead[4], f32(int(m.head[4] * 1.4 + 0.5)), "h4 leading 1.4"},
-						{m.head_lead[5], f32(int(m.head[5] * 1.5 + 0.5)), "h5 leading 1.5"},
-						{m.head_lead[6], f32(int(m.head[6] * 1.5 + 0.5)), "h6 leading 1.5"},
+						{m.head_lead[1], m.head[1] * 1.2, "h1 leading 1.2"},
+						{m.head_lead[2], m.head[2] * 1.2, "h2 leading 1.2"},
+						{m.head_lead[3], m.head[3] * 1.3, "h3 leading 1.3"},
+						{m.head_lead[4], m.head[4] * 1.4, "h4 leading 1.4"},
+						{m.head_lead[5], m.head[5] * 1.5, "h5 leading 1.5"},
+						{m.head_lead[6], m.head[6] * 1.5, "h6 leading 1.5"},
 						// THE RHYTHM IS FLAT. Obsidian's `h1..h6 { margin-block: 1rem }`
 						// does not vary by level, and the graduated 1.6/1.4/1.2 and
 						// 0.6/0.5/0.4 ladders are gone with §9.3's scale. Every level
@@ -23008,7 +23183,7 @@ when NEWTPAD_TESTS {
 						{m.head_below[6], r(s, 1.00), "h6 space below 1.0 S"},
 						{m.head_pair, r(s, 2.50), "heading-after-content 2.50 S (--heading-spacing)"},
 						{m.para_below, r(s, 1.00), "paragraph space below 1.0 S (--p-spacing)"},
-						{m.list_gap, r(s, 0.15), "list gap 0.15 S (--list-spacing, both edges)"},
+						{m.list_pad, s * 0.075, "list item padding 0.075 S (--list-spacing, both edges)"},
 						{m.quote_above, r(s, 1.00), "blockquote space above 1.0 S"},
 						{m.quote_below, r(s, 1.00), "blockquote space below 1.0 S"},
 						{m.fence_above, r(s, 1.00), "fenced code space above 1.0 S"},
@@ -23021,7 +23196,7 @@ when NEWTPAD_TESTS {
 							if first == "" {first = fmt.tprintf("%s: got %.3f want %.3f", row.what, row.got, row.want)}
 						}
 					}
-					mchk(&bad, wrong == 0, fmt.tprintf("scale %.1f S=%.0f: every row of C7's Obsidian table is round(k*S) (%d wrong; %s)", scale, s, wrong, first))
+					mchk(&bad, wrong == 0, fmt.tprintf("scale %.1f S=%.0f: every row of C7's Obsidian table is as specified (%d wrong; %s)", scale, s, wrong, first))
 					// THE RHYTHM IS FLAT, asserted as a PROPERTY rather than as six
 					// more equalities -- the rows above already pin each value, and
 					// this says the thing those values are FOR. §9.3's graduated
@@ -23039,22 +23214,19 @@ when NEWTPAD_TESTS {
 					}
 					mchk(&bad, flat, fmt.tprintf("scale %.1f S=%.0f: every heading level has the SAME space above and below", scale, s))
 
-					// THE hazard. Every size must survive u16 truncation unchanged,
-					// or it shares an atlas entry with the integer below it.
+					// THE hazard, restated for the 1/64 px key (6dr). Every DISTINCT size
+					// of the scale must get a distinct atlas key, and a fractional one
+					// must not share the integer's below it -- which the old u16 key
+					// failed for every exact heading size.
 					sizes := []f32{m.head[1], m.head[2], m.head[3], m.head[4], m.head[5], m.head[6], m.body, m.code, m.table, m.caption}
 					lossy := 0
-					for v in sizes {
-						if f32(u16(v)) != v {lossy += 1}
+					for v, i in sizes {
+						for w in sizes[i + 1:] {
+							if v != w && plat.glyph_key_px(v) == plat.glyph_key_px(w) {lossy += 1}
+						}
+						if f32(int(v)) != v && plat.glyph_key_px(v) == plat.glyph_key_px(f32(int(v))) {lossy += 1}
 					}
-					mchk(&bad, lossy == 0, fmt.tprintf("scale %.1f S=%.0f: every size survives Glyph_Key.px's u16 truncation (%d lossy)", scale, s, lossy))
-					// ...and the check above is NOT vacuous: the unrounded product
-					// really would have been lossy at these sizes. If this ever goes
-					// false for every S in the sweep, the rounding rule stopped
-					// being testable here and the sweep needs a size that exercises
-					// it, not a weaker assertion.
-					if s == 16 {
-						mchk(&bad, m.code == 13 && int(0.80 * s) == 12, fmt.tprintf("S=16: 0.80*S rounds to %.0f, where TRUNCATING it would key %d instead", m.code, int(0.80 * s)))
-					}
+					mchk(&bad, lossy == 0, fmt.tprintf("scale %.1f S=%.0f: every distinct size keys a distinct atlas entry (%d aliased)", scale, s, lossy))
 				}
 			}
 			// The fixed-pixel decorations DO scale with the UI, and the S-derived
@@ -23311,14 +23483,16 @@ when NEWTPAD_TESTS {
 				}
 				schk(&bad, pfound, "seam/v: the no-descender probe link is placed")
 				if pfound {
+					// A row inked across the WHOLE link is its underline (drawn always
+					// since 6dr), not a glyph: glyph rows have gaps between letters.
 					first, last := -1, -1
 					for yy in max(0, int(probe.rect.pos.y) - 12) ..< min(H, int(probe.rect.pos.y + probe.rect.size.y) + 12) {
-						for xx in max(0, int(probe.rect.pos.x)) ..< min(W, int(probe.rect.pos.x + probe.rect.size.x)) {
-							if !link_ink(pix, W, xx, yy) {continue}
-							if first < 0 {first = yy}
-							last = yy
-							break
-						}
+						xa, xb := max(0, int(probe.rect.pos.x) + 1), min(W, int(probe.rect.pos.x + probe.rect.size.x) - 1)
+						inked := 0
+						for xx in xa ..< xb {if link_ink(pix, W, xx, yy) {inked += 1}}
+						if inked == 0 || inked >= xb - xa {continue}
+						if first < 0 {first = yy}
+						last = yy
 					}
 					schk(&bad, first >= 0, fmt.tprintf("seam/v: the probe's glyphs are on screen (rows %d..%d)", first, last))
 					// Two rows of tolerance and no more: the whole point is that a
@@ -24140,7 +24314,10 @@ when NEWTPAD_TESTS {
 			// positions, soft-wrap points, the block's own height -- out of the
 			// shaper at whatever advances the loaded families have, and Settings >
 			// Font (settings_apply_font) reloads the .Doc chain, which is what
-			// inline code, fenced blocks and tables draw on. text_reset_atlas drops
+			// inline code, fenced blocks and tables draw on. (Since 6dr code draws
+			// on the preview's own .Code chain and Settings > Font no longer moves
+			// it, so this section reloads .Code instead: the key term is face_gen,
+			// which ANY chain reload bumps, .Body's Preview-font change included.) text_reset_atlas drops
 			// the rasterized glyphs and nothing else, so without a key term the
 			// atlas fills with the new family while every cached entry keeps the old
 			// family's spacing: wrong advances, wrong wrap points, inline-code
@@ -24184,19 +24361,19 @@ when NEWTPAD_TESTS {
 						}
 						return 0, false
 					}
-					kchk(&bad, plat.text_load_family(&h.text, fams[0], .Regular, .Doc), fmt.tprintf("faces: %s loads for the .Doc chain", fams[0]))
+					kchk(&bad, plat.text_load_family(&h.text, fams[0], .Regular, .Code), fmt.tprintf("faces: %s loads for the .Code chain", fams[0]))
 					md_layout_reset(&doc)
 					g1 := plat.text_face_gen(&h.text)
-					w1 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Doc)
+					w1 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Code)
 					hits1 := markdown_links(&h.gfx, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{}, context.temp_allocator)
 					xa, oka := link_x(hits1)
 
 					// The switch, exactly as Settings > Font makes it: load the family,
 					// then draw the SAME document again with every block's entry still
 					// resident. No md_layout_reset here -- that is the whole point.
-					kchk(&bad, plat.text_load_family(&h.text, fams[1], .Regular, .Doc), fmt.tprintf("faces: %s loads for the .Doc chain", fams[1]))
+					kchk(&bad, plat.text_load_family(&h.text, fams[1], .Regular, .Code), fmt.tprintf("faces: %s loads for the .Code chain", fams[1]))
 					g2 := plat.text_face_gen(&h.text)
-					w2 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Doc)
+					w2 := plat.text_char_width(&h.text, md_metrics(&h.text, px_).code, .Code)
 					hits2 := markdown_links(&h.gfx, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{}, context.temp_allocator)
 					xb, okb := link_x(hits2)
 
@@ -24208,7 +24385,7 @@ when NEWTPAD_TESTS {
 					// Put the harness back on what headless_gpu_init loaded, through
 					// the same loader -- assigning the chain directly would leak the
 					// faces this section created and skip the counter's only bump.
-					plat.text_load_family(&h.text, "Consolas", .Regular, .Doc)
+					plat.text_load_family(&h.text, "Cascadia Mono", .Regular, .Code)
 
 					// Non-vacuity, both halves. The counter moved, and the .Doc cell
 					// width really differs -- without the second the whole section
@@ -24271,19 +24448,24 @@ when NEWTPAD_TESTS {
 						defer g_md_column = .Full
 						for i in 0 ..< 60 {
 							fmt.sbprintf(&fb, "line %02d of prose with ", i)
-							for k in 0 ..< 31 {fmt.sbprintf(&fb, "`code_%02d_span` and ", k)}
+							// 150 spans (6dr; was 31). The third time this went quiet: with the preview's
+							// own code face at 0.875 S the two families differ by ~0.9 px a glyph, and
+							// only a span count whose accumulated difference exceeds a whole column
+							// width differs in wrap count reliably -- swept: 8..60 spans gave equal
+							// ceilings at all but one count; 120, 150 and 200 all differ.
+							for k in 0 ..< 150 {fmt.sbprintf(&fb, "`code_%02d_span` and ", k)}
 							strings.write_string(&fb, "a tail.\n\n")
 						}
 						fsrc := strings.to_string(fb)
 						fdoc := mk(fsrc, "facemax.md")
 						defer doc_close(&fdoc)
 						fdoc.md_mode = .Preview
-						plat.text_load_family(&h.text, fams[0], .Regular, .Doc)
+						plat.text_load_family(&h.text, fams[0], .Regular, .Code)
 						fc, fok := md_scroll_ctx(&h.gfx, &h.text, &fdoc, px_, f32(W), f32(H), 0.5)
 						kchk(&bad, fok, "faces: the inline-code fixture has a preview pane")
 						if fok {
 							m_a := md_max_anchor(&fc)
-							plat.text_load_family(&h.text, fams[1], .Regular, .Doc)
+							plat.text_load_family(&h.text, fams[1], .Regular, .Code)
 							fc2, _ := md_scroll_ctx(&h.gfx, &h.text, &fdoc, px_, f32(W), f32(H), 0.5)
 							warm := md_max_anchor(&fc2) // the entry from before the change
 							fdoc.md_max_key = {} // ...against a recomputation of it
@@ -24291,7 +24473,7 @@ when NEWTPAD_TESTS {
 							kchk(&bad, m_a != cold, fmt.tprintf("faces: the two families really do give the fixture different ceilings (%d/%.1f vs %d/%.1f)", m_a.block, m_a.px, cold.block, cold.px))
 							kchk(&bad, warm == cold, fmt.tprintf("faces: ...and Md_Max_Key notices the change rather than serving the old ceiling (%d/%.1f vs %d/%.1f)", warm.block, warm.px, cold.block, cold.px))
 						}
-						plat.text_load_family(&h.text, "Consolas", .Regular, .Doc)
+						plat.text_load_family(&h.text, "Cascadia Mono", .Regular, .Code)
 					}
 				}
 			}
@@ -24379,7 +24561,7 @@ when NEWTPAD_TESTS {
 
 			// A one-line block's height, through the shaper the layout uses.
 			one_line :: proc(h: ^Headless_Gpu, s: string, px, measure, lead: f32, set: plat.Font_Set) -> f32 {
-				return plat.shape_run(&h.gfx, &h.text, s, px, measure, lead, set, context.temp_allocator).height
+				return plat.shape_run(&h.gfx, &h.text, s, px, measure, lead, set, context.temp_allocator, true).height
 			}
 			body_h := one_line(&h, "block text", m.body, measure, m.body_lead, .Body)
 			bold := plat.text_styled_set(&h.text, .Body, .Bold)
@@ -24406,7 +24588,7 @@ when NEWTPAD_TESTS {
 				{"paragraph", "block text", body_h, 0, m.para_below, true, false},
 				// A list item and a quote lay out at the body face and do not wrap
 				// at this measure, so their block height is a paragraph's.
-				{"list item", "- block text", body_h, 0, m.list_gap, false, false},
+				{"list item", "- block text", body_h + m.list_pad * 2, 0, 0, false, false},
 				{"blockquote", "> block text", body_h, m.quote_above, m.quote_below, false, false},
 				// h1 and h2 carry their rule INSIDE their own height (9.2 item 1).
 				// Leading is m.head_lead[n], not line_height(): C7 gave headings a
@@ -24441,7 +24623,7 @@ when NEWTPAD_TESTS {
 				content: bool,
 			} {
 				{"a paragraph", "lead text", m.para_below, true, true},
-				{"a list item", "- lead text", m.list_gap, true, true},
+				{"a list item", "- lead text", 0, true, true},
 				// A heading absorbs nothing -- the prose line under it is its own
 				// block -- so `absorbs` is false and every row is measured.
 				{"a heading", "## lead text", m.head_below[2], false, false},
@@ -24477,12 +24659,14 @@ when NEWTPAD_TESTS {
 						// -- a paragraph run under a paragraph, a lazy continuation
 						// under a list item -- so there is no gap here to measure and
 						// the row below would be asking the wrong question. What it asks
-						// instead is the join, from the spacing side: "lead text" and
-						// "block text" reflow onto one visual line at this measure, so
-						// the probe below them must not move at all.
+						// instead is the join, from the spacing side. Since 6dr every
+						// source line break is a rendered one (Obsidian's), so the
+						// joined block grows by exactly ONE line of its own leading --
+						// no gap of any kind, which is what tells a join from a new
+						// block. (It used to be 0: the two lines reflowed onto one.)
 						gchk(
-							&bad, abs(got) <= 1,
-							fmt.tprintf("gap: [%s] a %s JOINS into it -- one block, so the probe does not move (got %.1f, want 0.0)", ld.what, r.what, got),
+							&bad, abs(got - r.height) <= 1,
+							fmt.tprintf("gap: [%s] a %s JOINS into it -- one block, the probe moves one line (got %.1f, want %.1f)", ld.what, r.what, got, r.height),
 						)
 						continue
 					}
@@ -24537,7 +24721,7 @@ when NEWTPAD_TESTS {
 					want: f32,
 					what: string,
 				} {
-					{m.rule_gap, sx(24), "thematic break gap 24px"},
+					{m.rule_gap, sx(32), "thematic break gap 32px (Obsidian, 6dr)"},
 					{m.rule_h, sx(2), "thematic break 2px thick (--hr-thickness)"},
 					{m.fence_pad, sx(12), "fence vertical pad 12px (--size-4-3)"},
 					{m.fence_pad_x, sx(16), "fence horizontal pad 16px (--size-4-4)"},
@@ -24545,7 +24729,7 @@ when NEWTPAD_TESTS {
 					{m.fence_radius, sx(4), "fence radius 4px (the SAME --radius-s)"},
 					{m.quote_inset, sx(24), "blockquote inset 24px (--size-4-6)"},
 					{m.quote_bar_w, sx(2), "blockquote bar 2px (--blockquote-border-thickness)"},
-					{m.task_box, sx(14), "checkbox 14px"},
+					{m.task_box, f32(int(px_ + 0.5)), "checkbox 1 em (Obsidian, 6dr), S-derived"},
 				}
 				wrongd, firstd := 0, ""
 				for d in dec {
@@ -26029,11 +26213,16 @@ when NEWTPAD_TESTS {
 					n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 					if n > 0 && buf[n - 1] == '\r' {n -= 1}
 					line := string(buf[:n])
-					if md_is_fence_line(line) {
-						in_fence = !in_fence
+					// md_classify's own fence rule (MD-06): a closer must match
+					// the opener's character and be at least as long.
+					if in_fence.n > 0 && md_fence_closes(line, in_fence) {
+						in_fence = {}
 						out[i] = false // the fence line draws no body of its own
+					} else if in_fence.n == 0 && md_is_fence_line(line) {
+						in_fence = md_fence_of(line)
+						out[i] = false
 					} else {
-						out[i] = in_fence
+						out[i] = in_fence.n > 0
 					}
 					p = end + 1
 				}
@@ -26096,7 +26285,7 @@ when NEWTPAD_TESTS {
 				mf_chk(bad, found && open == mf_line_offset(&doc, OPEN_LINE), "the fence-open line is findable from inside the block")
 
 				seed_in, seed_lex := md_fence_seed(&doc, inside)
-				mf_chk(bad, seed_in, "seeding at a scrolled top says: inside a fence")
+				mf_chk(bad, seed_in.n > 0, "seeding at a scrolled top says: inside a fence")
 				mf_chk(bad, seed_lex != nil, "the recovered fence line still yields its tag's lexer")
 
 				// The symptom Wyatt reported, both halves: with the bit lost, lines
@@ -26115,7 +26304,7 @@ when NEWTPAD_TESTS {
 				// that answered "true" unconditionally would pass everything above.
 				after := mf_line_offset(&doc, AFTER_LINE)
 				after_in, _ := md_fence_seed(&doc, after)
-				mf_chk(bad, !after_in, "a top below the closing fence is not in a fence")
+				mf_chk(bad, after_in.n == 0, "a top below the closing fence is not in a fence")
 				got2: [TOTAL_LINES - AFTER_LINE]bool
 				mf_walk(&doc, AFTER_LINE, got2[:])
 				same2 := true
@@ -26165,8 +26354,8 @@ when NEWTPAD_TESTS {
 
 				body_off := mf_line_offset(&doc, 2)
 				seed_in, _ := md_fence_seed(&doc, body_off)
-				mf_chk(&bad, seed_in, "indent fixture: seed at body text also says inside a fence")
-				mf_chk(&bad, seed_in == truth[2], "indent fixture: seed agrees with the walk from byte 0")
+				mf_chk(&bad, seed_in.n > 0, "indent fixture: seed at body text also says inside a fence")
+				mf_chk(&bad, (seed_in.n > 0) == truth[2], "indent fixture: seed agrees with the walk from byte 0")
 			}
 
 			// --- C7: the fence's FACE and its language aliases -------------------
@@ -26233,9 +26422,9 @@ when NEWTPAD_TESTS {
 						return lay.shape[0].set, true
 					}
 					unk, uok := fence_set(&h, &m, "notalanguage")
-					mf_chk(&bad, uok && unk == .Doc, fmt.tprintf("a fence with NO lexer is still mono (.Doc), not the proportional body face (got %v)", unk))
+					mf_chk(&bad, uok && unk == .Code, fmt.tprintf("a fence with NO lexer is still mono (.Code, the preview code face), not the proportional body face (got %v)", unk))
 					bare, bok := fence_set(&h, &m, "")
-					mf_chk(&bad, bok && bare == .Doc, fmt.tprintf("...and so is a fence naming no language at all (got %v)", bare))
+					mf_chk(&bad, bok && bare == .Code, fmt.tprintf("...and so is a fence naming no language at all (got %v)", bare))
 					// The control, and it has to prove the LEXER path specifically,
 					// not just that the result is mono. Both paths emit .Doc now, so
 					// "is it .Doc" cannot tell them apart -- the first version of this
@@ -49150,6 +49339,12 @@ when NEWTPAD_TESTS {
 		}
 
 		// `newtpad mdzebratest` -- zebra rows in the preview's tables (§9.2 item 6).
+		// `newtpad mdparitytest` -- the parity dump and the seams it exposes
+		// (HANDOFF 6dr). One-argument, sweepable.
+		if os.args[1] == "mdparitytest" {
+			return mode_done("mdparitytest", md_parity_test_run())
+		}
+
 		if os.args[1] == "mdzebratest" {
 			bad := 0
 			zc :: proc(bad: ^int, cond: bool, label: string) {

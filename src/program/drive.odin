@@ -739,6 +739,8 @@ when NEWTPAD_TESTS {
 			c.wait_v0 = d.vclock_ms
 		case "mouse":
 			drive_mouse_accept(d, c, obj, w)
+		case "preview":
+			// The preview's block tree; computed at frame_end like `layout`.
 		case "layout":
 			// Computed at frame_end, from the frame the reply is sent after.
 			if _, has := jget(obj, "name"); has {
@@ -1160,7 +1162,7 @@ when NEWTPAD_TESTS {
 
 	DRIVE_NOT_EXPOSED := [?][2]string {
 		{"settings.*", "the PRODUCT takes no mouse on the Settings and Font pages: main.odin zeroes every press, the wheel included, while doc.kind != .Text, so a real user cannot click a row either (the line-number row included). Drive them with keys (Up/Down, Enter, Left/Right); exposing rows needs the product to grow a settings hit-test first"},
-		{"preview text", "the preview's glyph rects come from the shaper per frame (md_preview_pos_at answers pixel->position only); there is no position->rect producer. Drag across md.pane instead"},
+		{"preview text", "not clickable widgets: the preview's glyph rects are listed by the `preview` command (md_preview_dump, from md_pass's own placement), not here. Drag across md.pane"},
 		{"preview links", "md_preview_link_at is pixel->link only; no list of link rects is produced"},
 		{"table.edge[c]", "the resize grab zone is a predicate (table_edge_at, +-4px around a boundary) with no rect; drag from a header boundary by coordinates"},
 		{"vscroll.*.track", "only the thumb is exposed: a track press jumps by vbar_grab_at, whose landing depends on the thumb, so the track has no single effect"},
@@ -1536,6 +1538,20 @@ when NEWTPAD_TESTS {
 		}
 		if c == nil || (c.err_code == "" && (c.next < c.n_frames || c.waiting)) {return}
 
+		if c.err_code == "" && c.name == "preview" {
+			// The preview's box tree from the REAL pass (md_preview_dump rides md_pass);
+			// nothing here computes a coordinate. HANDOFF 6dr.
+			pb := strings.builder_make(context.temp_allocator)
+			doc := app_active(rc.app)
+			if doc == nil {
+				drive_fail(c, "no_doc", "no active document")
+			} else if ok, why := md_preview_dump(rc.gfx, rc.text, doc, rc.px, f32(rc.window.width), f32(rc.window.height), rc.app.settings.split_frac, &pb); !ok {
+				drive_fail(c, "not_exposed", why)
+			} else {
+				delete(c.extra)
+				c.extra = strings.clone(strings.to_string(pb))
+			}
+		}
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, "{{\"id\":%s,", c.id)
 		if c.err_code == "" && c.shot {drive_take_shot(d, c, rc)}
