@@ -6609,15 +6609,15 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		md_draw_front_matter(gfx, qp, text, doc, cx, x1, ytop, m.code, plat.text_char_width(text, m.code, .Doc), line_height(m.code), lay.end, lay.fm_inner)
 		return
 	case .Rule:
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, lay.h}, color = pal.rule}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h) - md_cont_px(ytop)}, color = pal.rule}})
 		return
 	case .Fence_Open:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, lay.h}, color = pal.code_bg, radius = {r, r, 0, 0}}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, 0, 0}}})
 		return
 	case .Fence_Close:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, lay.h}, color = pal.code_bg, radius = {0, 0, r, r}}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h - lay.ctail) - md_cont_px(ytop)}, color = pal.code_bg, radius = {0, 0, r, r}}}) // not the closing callouts' tail
 		return
 	case .Table:
 		// Decoration only. The CELLS fall through to shaped_draw below, from
@@ -6693,7 +6693,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	case .Fence_Body:
 		// ad.h, not lay.h: a wrapped code line whose second half the pane refused
 		// must not have its background band painted below the glyphs that were.
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, ytop}, size = {x1 - lay.crpad - cx - lay.cbox, ad.h}, color = pal.code_bg}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = pal.code_bg}})
 	case .Quote:
 		// The bars are the CONTAINER's now, not the block's: md_cont_draw paints one
 		// per enclosing blockquote from the path, bridging the gap to the block above

@@ -926,8 +926,10 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 	for k in 0 ..< int(path.n) {
 		e := path.e[k]
 		bridge := md_cont_shares(prev, path, k)
-		top := y - gap if bridge else y
-		bot := y + h
+		// Whole pixels: two segments meeting at a fractional y would each
+		// antialias the shared row, and a translucent box paints it twice (a seam).
+		top := md_cont_px(y - gap if bridge else y)
+		bot := md_cont_px(y + h)
 		x := cx + xs[k]
 		switch e.kind {
 		case .Quote:
@@ -1683,4 +1685,8 @@ md_cont_fence_next :: proc(f: Md_Fence, line: string, off: int) -> Md_Fence {
 	}
 	if o := md_fence_of(rest); o.n > 0 {return o}
 	return md_fence_of(line)
+}
+
+md_cont_px :: #force_inline proc(v: f32) -> f32 {
+	return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))
 }

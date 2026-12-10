@@ -9867,6 +9867,50 @@ when NEWTPAD_TESTS {
 		return 0
 	}
 
+	// `mdcontshot <file.md> <out.bmp> [light]`: the preview of a file, drawn
+	// headlessly at 16 px in a 700 px column, as a BMP -- the Newtpad half of a
+	// side-by-side against refresh.mjs's Obsidian PNGs.
+	mc_shot_run :: proc() -> int {
+		if len(os.args) < 4 {
+			fmt.println("usage: newtpad mdcontshot <file.md> <out.bmp> [light]")
+			return 1
+		}
+		data, err := os.read_entire_file_from_path(os.args[2], context.allocator)
+		if err != nil {
+			fmt.println("cannot read", os.args[2])
+			return 1
+		}
+		W, H :: 740, 1400
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdcontshot") {return 1}
+		defer headless_gpu_destroy(&h)
+		light := len(os.args) > 4 && os.args[4] == "light"
+		g_theme, UI_SCALE = theme_light() if light else theme_dark(), 1
+		d := doc_from_content(data, "shot.md", .UTF8)
+		d.md_mode = .Preview
+		defer doc_close(&d)
+		bg := g_theme[.Bg_Base]
+		plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+		markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 20, 720, 10, H - 10, d.md_top)
+		buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+		if !ok {return 1}
+		hdr: [54]u8
+		put :: proc(b: []u8, at: int, v: u32) {b[at], b[at + 1], b[at + 2], b[at + 3] = u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24)}
+		hdr[0], hdr[1] = 'B', 'M'
+		put(hdr[:], 2, u32(54 + len(buf)))
+		put(hdr[:], 10, 54)
+		put(hdr[:], 14, 40)
+		put(hdr[:], 18, u32(W))
+		put(hdr[:], 22, transmute(u32)i32(-H)) // top-down
+		hdr[26], hdr[28] = 1, 32
+		put(hdr[:], 34, u32(len(buf)))
+		out := make([dynamic]u8, 0, 54 + len(buf), context.temp_allocator)
+		append(&out, ..hdr[:])
+		append(&out, ..buf)
+		if werr := os.write_entire_file(os.args[3], out[:]); werr != nil {return 1}
+		return 0
+	}
+
 	@(private = "file")
 	mc_test_run :: proc() -> int {
 		bad := 0
@@ -51475,6 +51519,10 @@ if __name__ == "__main__":
 		}
 		if os.args[1] == "mdcontdump" {
 			if mc_dump_run() != 0 {os.exit(1)}
+			return true
+		}
+		if os.args[1] == "mdcontshot" {
+			if mc_shot_run() != 0 {os.exit(1)}
 			return true
 		}
 
