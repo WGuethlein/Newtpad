@@ -1,0 +1,44 @@
+# Handlebars / Mustache templates -- a built-in language definition.
+#
+# The {{ }} expressions, block helpers and comments are coloured, and the HTML
+# tags around them; the HTML's attributes and text are not lexed as HTML.
+format = 1
+id = "handlebars"
+name = "Handlebars"
+
+[files]
+extensions = [".hbs", ".handlebars", ".mustache"]
+fence = ["handlebars", "hbs", "mustache"]
+
+[syntax]
+numbers = false
+
+[[region]]
+role = "Syn_Comment"
+begin = "{{!--"
+end = "--}}"
+multiline = true
+
+[[region]]
+role = "Syn_Comment"
+begin = "<!--"
+end = "-->"
+multiline = true
+
+[[region]]
+role = "Syn_Comment"
+begin = "{{!"
+end = "}}"
+
+# {{#each x}}, {{/each}}, {{else}}, {{> partial}}, {{{raw}}}, {{name}}
+[[match]]
+pattern = '(\{\{\{?~?)([#/^>&]?\s*)(else|if|unless|each|with|let|lookup|log)?([^}]*)(~?\}\}\}?)'
+roles = ["", "Syn_Punct", "Syn_Keyword", "Syn_Keyword", "Syn_Type", "Syn_Punct"]
+
+[[match]]
+pattern = '</?[\w-]+|/?>'
+role = "Syn_Xml_Tag"
+
+[[sample]]
+line = '<ul>{{#each people}}<li>{{name}}</li>{{/each}}</ul> {{! note }}'
+expect = ["<ul=Syn_Xml_Tag", "{{=Syn_Punct", "each=Syn_Keyword", "name=Syn_Type", "{{! note }}=Syn_Comment"]

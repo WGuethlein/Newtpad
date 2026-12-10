@@ -272,8 +272,29 @@ FILE_TYPES := [File_Type]Type_Info {
 	.Odin          = {name = "Odin", key = "odin", lexer = lex_c_odin_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_odin_valid},
 	.Css           = {name = "CSS", key = "css", lexer = lex_c_css_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_css_valid, formatter = .Css},
 	.Sql           = {name = "SQL", key = "sql", lexer = lex_c_sql_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_sql_valid},
-	.Python        = {name = "Python", key = "python", sniffable = true},
 	.Sass          = {name = "Sass", key = "sass"},
+	// Language DEFINITIONS (langs.odin). Name and key here so the rows read right
+	// before langs_ensure runs; the lexer, state and resync columns are written
+	// from the definition at install (langs_write_row), and the key is asserted
+	// to be the definition's id.
+	.Python        = {name = "Python", key = "python", sniffable = true},
+	.Dockerfile    = {name = "Dockerfile", key = "dockerfile"},
+	.Makefile      = {name = "Makefile", key = "makefile"},
+	.Registry      = {name = "Registry", key = "reg"},
+	.Jsonc         = {name = "JSON with Comments", key = "jsonc"},
+	.Diff          = {name = "Diff", key = "diff"},
+	.Iis_Log       = {name = "IIS Log", key = "iis-log", sniffable = true},
+	.Access_Log    = {name = "Access Log", key = "access-log", sniffable = true},
+	.Syslog        = {name = "Syslog", key = "syslog", sniffable = true},
+	.Lua           = {name = "Lua", key = "lua"},
+	.Ruby          = {name = "Ruby", key = "ruby"},
+	.Php           = {name = "PHP", key = "php"},
+	.Kotlin        = {name = "Kotlin", key = "kotlin"},
+	.Swift         = {name = "Swift", key = "swift"},
+	.Vue           = {name = "Vue", key = "vue"},
+	.Svelte        = {name = "Svelte", key = "svelte"},
+	.Handlebars    = {name = "Handlebars", key = "handlebars"},
+	.User_00 ..= .User_31 = {},
 }
 
 // A stateful row with no resync_anchor is an undetectable bail: doc_draw's
@@ -337,10 +358,31 @@ TOKEN_KIND_ROLE := [base.Token_Kind]Color_Role {
 	.Json_Key = .Syn_Json_Key,
 	.Xml_Tag  = .Syn_Xml_Tag,
 	.Xml_Attr = .Syn_Xml_Attr,
+	// No theme roles were added for these (user-colouring spec §1.6: SPEC 1 adds
+	// none; SPEC 2 batch 3 adds Syn_Function and Syn_Operator). Until then a
+	// command name borrows the warm attribute hue -- the nearest thing the theme
+	// has to every editor's "function" yellow -- and a named argument the
+	// punctuation grey, which is how parameters read in most PowerShell themes.
+	// Remap here, and only here, when the roles exist.
+	.Function = .Syn_Xml_Attr,
+	.Param    = .Syn_Punct,
+	.Lang     = .Text_Primary, // unreachable through token_role: a .Lang token carries its own role
 }
 
 highlight_kind_role :: proc(k: base.Token_Kind) -> Color_Role {
 	return TOKEN_KIND_ROLE[k]
+}
+
+// THE token -> role mapping for a drawn token: a definition's token carries its
+// role (an index into LANG_FG_ROLES, langs.odin); every other kind maps through
+// TOKEN_KIND_ROLE. The editor rows and the markdown fences both call this, so a
+// definition colours a ```python fence exactly as it colours a .py file.
+token_role :: proc(tok: base.Token) -> Color_Role {
+	if tok.kind == .Lang {
+		if int(tok.role) < len(LANG_FG_ROLES) {return LANG_FG_ROLES[tok.role]}
+		return .Text_Primary
+	}
+	return TOKEN_KIND_ROLE[tok.kind]
 }
 
 // Tokens per row a pattern lexer can produce before highlight_row_spans stops
@@ -570,7 +612,7 @@ highlight_row_spans :: proc(doc: ^Document, row_bytes: []u8, state_in: base.Lex_
 		out[w] = plat.Text_Span {
 			start = tok.start,
 			len   = tok.len,
-			color = g_theme[highlight_kind_role(tok.kind)],
+			color = g_theme[token_role(tok)],
 		}
 		w += 1
 	}

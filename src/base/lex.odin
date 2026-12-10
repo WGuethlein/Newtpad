@@ -28,6 +28,17 @@ Token_Kind :: enum u8 {
 	Json_Key,
 	Xml_Tag,
 	Xml_Attr,
+	// A command or function NAME the hand lexers can recognise by shape alone:
+	// a PowerShell cmdlet (Verb-Noun), a cmd built-in. Its own kind so the
+	// program can give it the Syn_Function role when SPEC 2 batch 3 adds one;
+	// until then the program maps it onto an existing role (highlight.odin).
+	Function,
+	// A named argument: PowerShell's `-Name`, cmd's `/Q`. Same reasoning.
+	Param,
+	// A token from a language DEFINITION (lex_lang.odin): its colour is
+	// `Token.role`, an index into the role list the definition was parsed
+	// against (Lang_Roles.fg), not a fixed mapping from the kind.
+	Lang,
 }
 
 // Lexer state carried from the end of one line to the start of the next, for
@@ -67,4 +78,8 @@ Token :: struct {
 	start: int,
 	len:   int,
 	kind:  Token_Kind,
+	role:  u8, // .Lang only: index into the definition's Lang_Roles.fg; 0 otherwise
 }
+// The role byte lives in what was padding: every fixed token array on the row
+// path (HL_MAX_ROW_TOKENS of them per frame) stays the size it was.
+#assert(size_of(Token) == 24)

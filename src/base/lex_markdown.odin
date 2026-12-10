@@ -224,7 +224,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		lead := mk_leading_spaces(line)
 		if l := mk_match_fence(line, lead); l > 0 {
 			if n < len(out) {
-				out[n] = Token{lead, l, .Punct}
+				out[n] = Token{lead, l, .Punct, 0}
 				n += 1
 			}
 			state_out = .Normal
@@ -238,7 +238,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 
 	if l := mk_match_fence(line, lead); l > 0 {
 		if n < len(out) {
-			out[n] = Token{lead, l, .Punct}
+			out[n] = Token{lead, l, .Punct, 0}
 			n += 1
 		}
 		state_out = .In_Comment
@@ -247,7 +247,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 
 	if mk_match_hr(line, lead) {
 		if n < len(out) {
-			out[n] = Token{0, len(line), .Punct}
+			out[n] = Token{0, len(line), .Punct, 0}
 			n += 1
 		}
 		return
@@ -264,13 +264,13 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 	// nothing because a space has no glyph to colour.
 	if l := mk_match_heading(line, lead); l > 0 {
 		if n < len(out) {
-			out[n] = Token{lead, l, .Punct}
+			out[n] = Token{lead, l, .Punct, 0}
 			n += 1
 		}
 		// A bare `###` with no text has nothing left to emit, and a zero-length
 		// token would be a span the draw has to skip rather than never see.
 		if lead + l < len(line) && n < len(out) {
-			out[n] = Token{lead + l, len(line) - lead - l, .Keyword}
+			out[n] = Token{lead + l, len(line) - lead - l, .Keyword, 0}
 			n += 1
 		}
 		return
@@ -290,7 +290,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		// single-marker version applied and not something this changes.
 		for i < len(line) && line[i] == '>' {
 			if n < len(out) {
-				out[n] = Token{i, 1, .Comment}
+				out[n] = Token{i, 1, .Comment, 0}
 				n += 1
 			}
 			i += 1
@@ -298,13 +298,13 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		}
 	} else if l := mk_match_bullet(line, i); l > 0 {
 		if n < len(out) {
-			out[n] = Token{i, l, .Punct}
+			out[n] = Token{i, l, .Punct, 0}
 			n += 1
 		}
 		i += l
 	} else if l := mk_match_ordered(line, i); l > 0 {
 		if n < len(out) {
-			out[n] = Token{i, l, .Punct}
+			out[n] = Token{i, l, .Punct, 0}
 			n += 1
 		}
 		i += l
@@ -321,7 +321,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		if b == '`' {
 			if l := mk_scan_code_span(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -338,15 +338,15 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 			// no middle, rather than a zero-length span.
 			if l := mk_scan_bold(line, i, b); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, 2, .Punct}
+					out[n] = Token{i, 2, .Punct, 0}
 					n += 1
 				}
 				if l > 4 && n < len(out) {
-					out[n] = Token{i + 2, l - 4, .Keyword}
+					out[n] = Token{i + 2, l - 4, .Keyword, 0}
 					n += 1
 				}
 				if n < len(out) {
-					out[n] = Token{i + l - 2, 2, .Punct}
+					out[n] = Token{i + l - 2, 2, .Punct, 0}
 					n += 1
 				}
 				i += l
@@ -360,15 +360,15 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 			// One-byte delimiters, otherwise identical to the bold case above.
 			if l := mk_scan_italic(line, i, b); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, 1, .Punct}
+					out[n] = Token{i, 1, .Punct, 0}
 					n += 1
 				}
 				if l > 2 && n < len(out) {
-					out[n] = Token{i + 1, l - 2, .Type}
+					out[n] = Token{i + 1, l - 2, .Type, 0}
 					n += 1
 				}
 				if n < len(out) {
-					out[n] = Token{i + l - 1, 1, .Punct}
+					out[n] = Token{i + l - 1, 1, .Punct, 0}
 					n += 1
 				}
 				i += l
@@ -413,26 +413,26 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 			}
 			if bang {
 				if n < len(out) {
-					out[n] = Token{bracket_start, 1, .Punct}
+					out[n] = Token{bracket_start, 1, .Punct, 0}
 					n += 1
 				}
 			}
 			if n < len(out) {
-				out[n] = Token{link_start, 1, .Punct}
+				out[n] = Token{link_start, 1, .Punct, 0}
 				n += 1
 			}
 			if n < len(out) {
-				out[n] = Token{close_bracket, 1, .Punct}
+				out[n] = Token{close_bracket, 1, .Punct, 0}
 				n += 1
 			}
 			url_start := close_bracket + 2
 			url_len := close_paren - url_start
 			if url_len > 0 && n < len(out) {
-				out[n] = Token{url_start, url_len, .String}
+				out[n] = Token{url_start, url_len, .String, 0}
 				n += 1
 			}
 			if n < len(out) {
-				out[n] = Token{close_paren, 1, .Punct}
+				out[n] = Token{close_paren, 1, .Punct, 0}
 				n += 1
 			}
 			i = close_paren + 1

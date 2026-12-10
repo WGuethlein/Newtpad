@@ -9,6 +9,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:math/rand"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
@@ -14663,6 +14664,7 @@ when NEWTPAD_TESTS {
 		allow := [?]Allow {
 			{"links.odin", "strings.equal_fold(path[len(path) - len(ext):], ext)", "link_is_text_ext: a LINK's target, not the document"},
 			{"markdown.odin", "file_type_for_ext(", "a fence's info string, resolved through the type table"},
+			{"langs.odin", "\".lang\"", "a saved file that IS a language definition: which definitions to reload, as rules.txt does -- not what the document is"},
 		}
 		surgery := [?]string{"has_suffix(", "has_prefix(", "equal_fold(", "last_index_byte(", "to_lower(", "filepath.ext(", "file_type_for_ext("}
 		lines := 0
@@ -14729,6 +14731,307 @@ when NEWTPAD_TESTS {
 		ft_seam_forget()
 		mode_done("filetypeseamtest", bad)
 	}
+
+	// --- `newtpad langtest` -- language definitions in the product ---------------
+	//
+	// HANDOFF §6dq. The built-ins load and pass their own samples (the golden
+	// spans); each claims its extensions, names and fences through the SAME
+	// resolver a file open uses; the user's folder loads, claims, replaces a
+	// built-in by id, keeps the last good version of a file that stops parsing,
+	// caps at 32, and drops a deleted file; filetypes.txt keeps a lang: key no
+	// definition answers to; a reload restarts a running index against the new
+	// definition; and the markdown layout cache sees a reload.
+	@(private = "file")
+	lang_write :: proc(dir, name, text: string) {
+		p := fmt.tprintf("%s\\%s", dir, name)
+		if werr := os.write_entire_file(p, transmute([]u8)text); werr != nil {fmt.printfln("  FAIL could not write %s: %v", p, werr)}
+	}
+
+	@(private = "file")
+	LT_USER :: "format = 1\nid = \"mylog\"\nname = \"My Log\"\n[files]\nextensions = [\".log\", \".mylog\"]\n[syntax]\nnumbers = false\n[[region]]\nrole = \"Syn_Comment\"\nbegin = \"/*\"\nend = \"*/\"\nmultiline = true\n[[match]]\npattern = '\\bERROR\\b'\nrole = \"Danger\"\n"
+	@(private = "file")
+	LT_USER_FLAT :: "format = 1\nid = \"mylog\"\nname = \"My Log v2\"\n[files]\nextensions = [\".log\", \".mylog\"]\n[syntax]\nnumbers = false\n[[region]]\nrole = \"Syn_String\"\nbegin = \"<<\"\nend = \">>\"\nmultiline = true\n"
+
+	@(private = "file")
+	lang_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("langtest") {os.exit(1)}
+		root := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		ldir, _ := langs_dir_ensure()
+		// A clean folder: earlier runs leave files behind.
+		if infos, err := os.read_all_directory_by_path(ldir, context.temp_allocator); err == nil {
+			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
+		}
+		type_memory_reset()
+		defer type_memory_reset()
+		langs_load_all(nil)
+
+		fmt.println("-- the built-ins: load, rows, samples (golden spans), claims --")
+		for b, k in LANG_BUILTINS {
+			s := &g_langs[k]
+			row := &FILE_TYPES[b.type]
+			li_chk(&bad, s.loaded && !s.user && s.def.id == b.id, fmt.tprintf("%s loads into slot %d", b.id, k))
+			li_chk(&bad, row.key == b.id && row.name != "" && row.lexer == LANG_LEXERS[k], fmt.tprintf("%s: its row is keyed %q, named %q, lexed by its own trampoline", b.id, row.key, row.name))
+			li_chk(&bad, !row.stateful || (row.resync_anchor != "" && row.resync_validate != nil), fmt.tprintf("%s: a stateful row has an anchor and a validator", b.id))
+			_, errs, warns, ok := base.lang_parse(b.src, lang_roles())
+			for e in errs {fmt.printfln("       %s.lang:%d: error: %s", b.id, e.line, e.msg)}
+			for w in warns {fmt.printfln("       %s.lang:%d: %s", b.id, w.line, w.msg)}
+			li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("%s: no error, no warning, every [[sample]] colours as written (%d samples)", b.id, len(s.def.samples)))
+			li_chk(&bad, len(s.def.samples) > 0, fmt.tprintf("%s: has golden samples", b.id))
+			for e in s.def.extensions {
+				t, st := file_type_for_path(fmt.tprintf("C:\\x\\file%s", e))
+				li_chk(&bad, t == b.type && st == .Known, fmt.tprintf("%s: %s opens as %v (%v)", b.id, e, t, st))
+			}
+			for f in s.def.filenames {
+				t, _ := file_type_for_path(fmt.tprintf("C:\\x\\%s", f))
+				li_chk(&bad, t == b.type, fmt.tprintf("%s: the file name %s opens as %v", b.id, f, t))
+			}
+			for f in s.def.fences {
+				li_chk(&bad, langs_fence_lexer(f) == LANG_LEXERS[k], fmt.tprintf("%s: ```%s fences use it", b.id, f))
+			}
+			ps, pok := pick_type_score("", b.type)
+			li_chk(&bad, pok, fmt.tprintf("%s: Set File Type lists it (%d)", b.id, ps))
+		}
+		{
+			_, errs, warns, ok := base.lang_parse(LANG_EXAMPLE, lang_roles())
+			li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("the seeded example.lang loads clean (%d errors, %d warnings)", len(errs), len(warns)))
+		}
+		{
+			blank := 0
+			for t in File_Type {if _, ok := pick_type_score("", t); ok && FILE_TYPES[t].name == "" {blank += 1}}
+			li_chk(&bad, blank == 0, fmt.tprintf("the picker lists no empty user slot (%d)", blank))
+			t, _ := file_type_for_path("C:\\x\\a.log")
+			li_chk(&bad, t == .Log, "with no user file, .log is still the built-in Log")
+			jl, _ := file_type_for_path("C:\\x\\a.jsonl")
+			li_chk(&bad, jl == .Json, "JSON Lines uses the JSON lexer")
+		}
+
+		fmt.println("-- the user's folder --")
+		{
+			lang_write(ldir, "mylog.lang", LT_USER)
+			rep := langs_load_all(nil)
+			t, _ := file_type_for_path("C:\\x\\a.log")
+			li_chk(&bad, rep.loaded == 1 && rep.failed == 0, fmt.tprintf("a user file loads (%v)", rep))
+			li_chk(&bad, t == .User_00 && FILE_TYPES[.User_00].key == "lang:mylog" && FILE_TYPES[.User_00].name == "My Log", fmt.tprintf("...claims .log over the built-in, as lang:mylog (%v %q)", t, FILE_TYPES[.User_00].key))
+			ft, fok := file_type_from_key("lang:mylog")
+			li_chk(&bad, fok && ft == .User_00, "...and the key resolves back to its row")
+
+			// Broken: line 5 is not a valid entry. The notice names file:line, the
+			// previous version stays.
+			lang_write(ldir, "mylog.lang", "format = 1\nid = \"mylog\"\nname = \"My Log\"\n[files]\nextensions = [\".log\"\n")
+			rep = langs_load_all(nil)
+			li_chk(&bad, rep.failed == 1 && strings.has_prefix(rep.first_error, "mylog.lang:5:"), fmt.tprintf("a broken file is named with its line (%q)", rep.first_error))
+			li_chk(&bad, FILE_TYPES[.User_00].name == "My Log" && g_langs[LANG_BUILTIN_N].loaded, "...and its last good version stays loaded")
+
+			// A built-in replaced by id, then given back.
+			lang_write(ldir, "mylog.lang", LT_USER)
+			lang_write(ldir, "py.lang", "format = 1\nid = \"python\"\nname = \"My Python\"\n[files]\nextensions = [\".py\"]\n")
+			rep = langs_load_all(nil)
+			li_chk(&bad, FILE_TYPES[.Python].name == "My Python" && g_langs[0].user, "a user file with a built-in's id replaces it")
+			pt, _ := file_type_for_path("C:\\x\\a.py")
+			li_chk(&bad, pt == .Python, "...in the same row, so a remembered choice still applies")
+			os.remove(fmt.tprintf("%s\\py.lang", ldir))
+			langs_load_all(nil)
+			li_chk(&bad, FILE_TYPES[.Python].name == "Python" && !g_langs[0].user, "...and deleting the file gives the built-in back")
+
+			// The cap: 33 files, one skipped.
+			for k in 0 ..< LANG_USER_MAX {
+				lang_write(ldir, fmt.tprintf("z%02d.lang", k), fmt.tprintf("format = 1\nid = \"z%02d\"\nname = \"Z%02d\"\n", k, k))
+			}
+			rep = langs_load_all(nil)
+			li_chk(&bad, rep.loaded == LANG_USER_MAX && rep.skipped == 1, fmt.tprintf("at most %d files load, the rest are skipped and counted (%v)", LANG_USER_MAX, rep))
+			for k in 0 ..< LANG_USER_MAX {os.remove(fmt.tprintf("%s\\z%02d.lang", ldir, k))}
+			rep = langs_load_all(nil)
+			li_chk(&bad, rep.loaded == 1 && FILE_TYPES[.User_01].name == "", "removing them empties their rows")
+		}
+
+		fmt.println("-- filetypes.txt keeps a lang: key nothing answers to --")
+		{
+			store, _ := type_memory_file()
+			ghost := fmt.tprintf("%s\\ghost.txt", root)
+			other := fmt.tprintf("%s\\other.txt", root)
+			_ = os.write_entire_file(store, transmute([]u8)fmt.tprintf("newtpad-filetypes 1\nlang:ghost %s\n", ghost))
+			type_memory_reset()
+			type_memory_set(other, .Csv)
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			li_chk(&bad, strings.contains(string(raw), "lang:ghost "), fmt.tprintf("an unknown lang: entry survives another write (%q)", string(raw)))
+			_, gok := type_memory_lookup(ghost)
+			li_chk(&bad, !gok, "...and resolves to nothing while no definition has that id")
+			os.remove(store)
+			type_memory_reset()
+		}
+
+		fmt.println("-- a reload restarts a running index against the new definition --")
+		{
+			app: App
+			src := "a /* open\nstill\n*/ b\nc\n"
+			content := make([]u8, len(src))
+			copy(content, src)
+			d := new(Document)
+			d^ = doc_from_content(content, "x.mylog", .UTF8)
+			d.path = strings.clone(fmt.tprintf("%s\\x.mylog", root))
+			doc_type_resolve(d, .Open)
+			append(&app.docs, d)
+			doc_index_start(d)
+			lex_index_start(d)
+			wait :: proc(d: ^Document) -> bool {
+				for _ in 0 ..< 2000 {
+					if d.lex_idx.th != nil && lex_index_done(d) {return true}
+					time.sleep(time.Millisecond)
+				}
+				return false
+			}
+			li_chk(&bad, d.file_type == .User_00 && wait(d), fmt.tprintf("fixture: a .mylog document is the user type with its index built (%v)", d.file_type))
+			if len(d.lex_idx.states) >= 3 {
+				li_chk(&bad, d.lex_idx.states[1] != .Normal, "the index sees the /* comment open on line 2")
+			}
+			lang_write(ldir, "mylog.lang", LT_USER_FLAT)
+			rep := langs_load_all(&app)
+			li_chk(&bad, rep.loaded == 1 && FILE_TYPES[.User_00].name == "My Log v2", "the edited definition loads")
+			li_chk(&bad, wait(d), "the index was restarted and finished")
+			if len(d.lex_idx.states) >= 3 {
+				li_chk(&bad, d.lex_idx.states[1] == .Normal, "...against the NEW definition: no comment on line 2 now")
+			}
+			lex_index_stop(d)
+			doc_close(d)
+			free(d)
+			delete(app.docs)
+		}
+
+		fmt.println("-- the markdown layout cache sees a reload --")
+		{
+			W, H :: 700, 400
+			h: Headless_Gpu
+			if headless_gpu_init(&h, W, H, "langtest/md") {
+				defer headless_gpu_destroy(&h)
+				saved_theme, saved_scale := g_theme, UI_SCALE
+				g_theme, UI_SCALE = theme_dark(), 1
+				defer {g_theme, UI_SCALE = saved_theme, saved_scale}
+				src := "# T\n```mylog\nan ERROR here\n```\nend"
+				content := make([]u8, len(src))
+				copy(content, src)
+				doc := doc_from_content(content, "f.md", .UTF8)
+				defer doc_close(&doc)
+				pass :: proc(h: ^Headless_Gpu, doc: ^Document) -> int {
+					before := md_layout_builds
+					bg := g_theme[.Bg_Base]
+					plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+					markdown_draw(&h.gfx, &h.quads, &h.text, doc, 18, 40, 600, 20, 380, Md_Anchor{})
+					return md_layout_builds - before
+				}
+				pass(&h, &doc)
+				b2 := pass(&h, &doc)
+				li_chk(&bad, b2 == 0, fmt.tprintf("a second pass builds nothing (%d)", b2))
+				langs_load_all(nil)
+				b3 := pass(&h, &doc)
+				li_chk(&bad, b3 >= 1, fmt.tprintf("a reload rebuilds the fence's block (%d)", b3))
+			} else {
+				fmt.println("  (skipped: offscreen device init failed)")
+			}
+		}
+
+		if infos, err := os.read_all_directory_by_path(ldir, context.temp_allocator); err == nil {
+			for info in infos {os.remove(fmt.tprintf("%s\\%s", ldir, info.name))}
+		}
+		langs_load_all(nil)
+		mode_done("langtest", bad)
+	}
+
+	// --- `newtpad langfuzztest` -- 10,000 random definitions x 20 lines ----------
+	@(private = "file")
+	lang_fuzz_test_run :: proc() {
+		bad := 0
+		seed := u64(0x6c616e67)
+		r := rand.create(seed)
+		context.random_generator = rand.default_random_generator(&r)
+		report :: proc(msg: string) {fmt.printfln("  FAIL %s", msg)}
+		t0 := time.tick_now()
+		fails := base.lang_fuzz(10_000, 20, lang_roles(), report)
+		ms := time.duration_milliseconds(time.tick_since(t0))
+		li_chk(&bad, fails == 0, fmt.tprintf("10,000 definitions x 20 lines: no crash, no bad token, no budget overrun, state independent of out and budget (%d failures, %.0f ms, seed %x)", fails, ms, seed))
+		mode_done("langfuzztest", bad)
+	}
+
+	// --- `newtpad langperftest` -- the per-line budget, measured --------------------
+	@(private = "file")
+	lang_perf_test_run :: proc() {
+		bad := 0
+		langs_ensure()
+		toks: [HL_MAX_ROW_TOKENS]base.Token
+		// A realistic 60-row frame of Python.
+		py := &g_langs[0].def
+		rows := strings.split_lines(LT_PY_FRAME, context.temp_allocator)
+		best := max(f64)
+		for _ in 0 ..< 200 {
+			t0 := time.tick_now()
+			st := base.Lex_State.Normal
+			for _ in 0 ..< 4 {for r in rows {_, st = base.lex_lang(py, transmute([]u8)r, st, toks[:])}}
+			us := time.duration_microseconds(time.tick_since(t0)) * 60 / f64(4 * len(rows))
+			best = min(best, us)
+		}
+		li_chk(&bad, best <= 200, fmt.tprintf("Python: a 60-row frame lexes in %.1f us (gate 200 us)", best))
+
+		// The worst a definition can be: 32 rules that agree to the last node.
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, "format = 1\nid = \"worst\"\nname = \"Worst\"\n")
+		for k in 0 ..< base.LANG_MATCHES_MAX {fmt.sbprintf(&b, "[[match]]\npattern = '(a*b?)*a*a*a*a*a*a*a*a*a*a*c%d'\nrole = \"Accent\"\n", k)}
+		wd, errs, _, ok := base.lang_parse(strings.to_string(b), lang_roles())
+		li_chk(&bad, ok, fmt.tprintf("fixture: the adversarial definition parses (%v)", errs))
+		if ok {
+			defer base.lang_destroy(&wd)
+			line := strings.repeat("a", 200, context.temp_allocator)
+			worst := max(f64) // the best of 20 frames: noise only ever adds
+			steps := 0
+			for _ in 0 ..< 20 {
+				t0 := time.tick_now()
+				for _ in 0 ..< 60 {base.lex_lang(&wd, transmute([]u8)line, .Normal, toks[:])}
+				worst = min(worst, time.duration_microseconds(time.tick_since(t0)))
+				steps = base.lang_last_steps
+			}
+			li_chk(&bad, steps <= base.LANG_ROW_STEPS + 1 && base.lang_last_budget_hit, fmt.tprintf("the adversarial line stops at the budget (%d steps of %d)", steps, base.LANG_ROW_STEPS))
+			li_chk(&bad, worst <= 1000, fmt.tprintf("...and a 60-row frame of it costs %.0f us (gate 1000 us)", worst))
+			li_chk(&bad, wd.budget_hits > 0, fmt.tprintf("...and the hits are counted for the notice (%d)", wd.budget_hits))
+		}
+		mode_done("langperftest", bad)
+	}
+
+	@(private = "file")
+	LT_PY_FRAME :: `import os
+import sys
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Job:
+    """A unit of work.
+
+    Carries its own retry budget.
+    """
+    name: str
+    tries: int = 3
+    tags: list[str] = field(default_factory=list)
+
+    def run(self, env: dict[str, str] | None = None) -> bool:
+        # Retry until the budget is spent.
+        for attempt in range(self.tries):
+            try:
+                rc = os.system(f"run {self.name} --attempt {attempt}")
+                if rc == 0:
+                    return True
+            except OSError as e:
+                print(f"failed: {e!r}", file=sys.stderr)
+        return False
+
+
+def main(argv: list[str]) -> int:
+    jobs = [Job(n) for n in argv[1:] if not n.startswith("-")]
+    ok = all(j.run() for j in jobs)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
+`
 
 	// --- `newtpad typememtest` -- the remembered-choice store ---------------------
 	//
@@ -44764,7 +45067,12 @@ when NEWTPAD_TESTS {
 				// Through file_type_for_ext, the same lookup a document's path goes
 				// through: an extension the type table does not know is generic and
 				// gets no lexer from its name.
-				ft, ft_ok := file_type_for_ext(ext)
+				// 2026-12-09: through file_type_for_PATH, because a language
+				// definition's `extensions` (python.lang claims .py) are consulted
+				// there, ahead of the built-in table -- file_type_for_ext alone
+				// would call .py uncovered while every .py file opens coloured.
+				ft, ft_how := file_type_for_path(fmt.tprintf("C:\\x\\file%s", ext))
+				ft_ok := ft_how == .Known
 				lexer := FILE_TYPES[ft].lexer if ft_ok else nil
 				has_lexer := lexer != nil
 				is_plain := false
@@ -48837,6 +49145,20 @@ when NEWTPAD_TESTS {
 		// with the type, and nothing outside filetype.odin reads an extension.
 		if os.args[1] == "filetypeseamtest" {
 			ft_seam_test_run()
+			return true
+		}
+
+		// Language definitions (HANDOFF §6dq).
+		if os.args[1] == "langtest" {
+			lang_test_run()
+			return true
+		}
+		if os.args[1] == "langfuzztest" {
+			lang_fuzz_test_run()
+			return true
+		}
+		if os.args[1] == "langperftest" {
+			lang_perf_test_run()
 			return true
 		}
 

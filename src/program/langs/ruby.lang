@@ -1,0 +1,78 @@
+# Ruby -- a built-in language definition.
+#
+# Not recognised: heredocs (<<~EOS ... EOS: the end is chosen per use), %w[] /
+# %q{} literals, regex literals /.../ (a slash is division as often as not), and
+# #{...} inside a string, which is coloured as string.
+format = 1
+id = "ruby"
+name = "Ruby"
+
+[files]
+extensions = [".rb", ".rake", ".gemspec", ".ru", ".erb"]
+filenames = ["Rakefile", "Gemfile", "Guardfile", "Vagrantfile", "Podfile", "Brewfile"]
+fence = ["ruby", "rb"]
+
+[detect]
+shebang = ["ruby", "jruby"]
+
+[syntax]
+line_comment = ["#"]
+word_chars = "_?!"
+number_separator = "_"
+operators = "+-*/%=<>!&|^~:"
+punctuation = "()[]{},;."
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["alias", "and", "begin", "break", "case", "class", "def", "defined?", "do", "else", "elsif", "end", "ensure", "for", "if", "in", "module", "next", "not", "or", "redo", "rescue", "retry", "return", "super", "then", "undef", "unless", "until", "when", "while", "yield", "require", "require_relative", "include", "extend", "attr_reader", "attr_writer", "attr_accessor", "private", "protected", "public", "raise", "lambda", "proc"]
+
+[[keywords]]
+role = "Syn_Number"
+words = ["true", "false", "nil", "self", "__FILE__", "__LINE__", "__method__"]
+
+[[region]]
+role = "Syn_Comment"
+begin = "=begin"
+end = "=end"
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = "'"
+end = "'"
+escape = '\'
+multiline = true
+
+# :symbols and key: arguments
+[[match]]
+pattern = ':\a[\w?!]*'
+role = "Syn_Json_Key"
+
+[[match]]
+pattern = '\b\a\w*:\s'
+role = "Syn_Json_Key"
+
+# @ivars, @@cvars, $globals
+[[match]]
+pattern = '(@@?|\$)\w+'
+role = "Syn_Type"
+
+# Constants and class names.
+[[match]]
+pattern = '\b\u\w*'
+role = "Syn_Type"
+
+[[sample]]
+line = 'def to_s; "#{@name}: #{count}" end # print'
+expect = ["def=Syn_Keyword", '"#{@name}: #{count}"=Syn_String', "end=Syn_Keyword", "# print=Syn_Comment"]
+
+[[sample]]
+line = 'User.where(active: true).map(&:id)'
+expect = ["User=Syn_Type", "active:=Syn_Json_Key", "true=Syn_Number", ":id=Syn_Json_Key"]

@@ -240,6 +240,9 @@ main :: proc() {
 	// rules.txt leaves no rules active (rules.odin).
 	rules_load()
 	defer rules_reset()
+	// Language definitions, before any document resolves its type (langs.odin).
+	langs_startup(&app)
+	defer langs_destroy()
 	defer perf_mark("exit: app_destroy done")
 	perf_mark("start: keymap+rules_load")
 	had_session := primary && session_exists()
@@ -1463,6 +1466,8 @@ main :: proc() {
 				keymap_reload_if_active(&app, d.path)
 				// And the colour rules, same reason again.
 				rules_reload_if_active(&app, d.path)
+				// And a language definition edited elsewhere while open here.
+				langs_reload_if_active(&app, d.path)
 			}
 			session_dirty = true
 		}
@@ -1471,6 +1476,8 @@ main :: proc() {
 		// every decision about what to tell the user is made here, once per
 		// frame, on the thread that owns the App.
 		update_poll(&app, window)
+		// A definition's rules that ran out of steps on a drawn line: say so once.
+		langs_frame(&app)
 
 		// Take whatever the search worker published since the last frame (and
 		// restart it if an edit invalidated the results).

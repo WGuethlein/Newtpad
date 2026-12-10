@@ -1,0 +1,66 @@
+# An example language definition. Newtpad wrote this file because the folder
+# had none; edit it, save, and every open tab of this type recolours at once.
+# The full reference is docs/languages.md (Help > Languages in a later build).
+#
+# A definition says WHICH files it is for and HOW to colour them, using the
+# theme's roles (Syn_Keyword, Syn_String, Warning, ...) -- never colours: the
+# theme decides what a role looks like, so this file works in Dark and Light.
+#
+# This one colours a typical application log:
+#   2026-12-09 14:03:22,481 ERROR [worker-3] connect timed out after 30.0s
+#
+# If something is wrong, Newtpad names the file and the line in a notice and
+# keeps using the previous version until you fix it.
+
+format = 1                 # always 1 -- the first setting in every file
+id = "example-log"         # stored as lang:example-log; lower-case, digits, '-'
+name = "Example Log"       # what the Set File Type picker shows
+
+[files]
+extensions = [".examplelog"]   # claim an extension -- even a built-in one, like ".log"
+
+[detect]
+# Or recognise the content: at least 3 of the first 8 lines look like this.
+sample_line = '^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d'
+min_matches = 3
+
+[syntax]
+numbers = false
+
+# One pattern colours the whole line head. Each ( ) is a group; roles[0] is the
+# whole match ("" = leave it), roles[1] the first group, and so on.
+[[match]]
+pattern = '^(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d([.,]\d+)?)\s+(\w+)\s+\[([^\]]+)\]'
+roles = ["", "Text_Muted", "", "@level", "Accent"]
+
+# "@level" looks the word up here.
+[levels]
+ERROR = "Danger"
+FATAL = "Danger"
+WARN = "Warning"
+WARNING = "Warning"
+INFO = "Success"
+DEBUG = "Text_Muted"
+
+# Durations: 30ms, 1.5s
+[[match]]
+pattern = '\b\d+(\.\d+)?(ms|us|s)\b'
+role = "Syn_Number"
+
+# Everything after "Exception:" in red.
+[[match]]
+pattern = 'Exception:'
+role = "Danger"
+to_eol = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+# A self-test: Newtpad checks these on load and warns (with this line number)
+# if the colours come out different.
+[[sample]]
+line = '2026-12-09 14:03:22,481 ERROR [worker-3] connect timed out after 30.0s'
+expect = ["ERROR=Danger", "worker-3=Accent", "30.0s=Syn_Number"]

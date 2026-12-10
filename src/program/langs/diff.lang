@@ -1,0 +1,50 @@
+# Unified diff / patch -- a built-in language definition.
+format = 1
+id = "diff"
+name = "Diff"
+
+[files]
+extensions = [".diff", ".patch", ".rej"]
+fence = ["diff", "patch"]
+
+[detect]
+first_line = '^(diff --git |--- |Index: |From \h{40} )'
+
+[syntax]
+numbers = false
+
+[[match]]
+pattern = '^(diff |index |Index: |similarity |rename |new file|deleted file|old mode|new mode|From \h|Subject:|Date:|From:).*'
+role = "Syn_Keyword"
+
+[[match]]
+pattern = '^(\+\+\+|---)\s.*'
+role = "Text_Bright"
+
+[[match]]
+pattern = '^(@@[^@]*@@)(.*)'
+roles = ["", "Syn_Type", "Text_Muted"]
+
+[[match]]
+pattern = '^\+.*'
+role = "Success"
+
+[[match]]
+pattern = '^-.*'
+role = "Danger"
+
+[[match]]
+pattern = '^\\.*'
+role = "Text_Muted"
+
+[[sample]]
+line = '@@ -12,7 +12,9 @@ proc main() {'
+expect = ["@@ -12,7 +12,9 @@=Syn_Type", "proc main() {=Text_Muted"]
+
+[[sample]]
+line = '+	x := 1'
+expect = ["+	x := 1=Success"]
+
+[[sample]]
+line = '-	x := 0'
+expect = ["-	x := 0=Danger"]

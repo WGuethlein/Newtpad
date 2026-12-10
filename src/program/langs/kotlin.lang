@@ -1,0 +1,72 @@
+# Kotlin -- a built-in language definition.
+#
+# String templates ($name, ${expr}) are coloured as string.
+format = 1
+id = "kotlin"
+name = "Kotlin"
+
+[files]
+extensions = [".kt", ".kts", ".ktm"]
+fence = ["kotlin", "kt", "kts"]
+
+[detect]
+shebang = ["kotlin", "kotlinc"]
+
+[syntax]
+line_comment = ["//"]
+number_separator = "_"
+operators = "+-*/%=<>!&|?:"
+punctuation = "()[]{},;."
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["as", "break", "class", "continue", "do", "else", "for", "fun", "if", "in", "interface", "is", "object", "package", "return", "super", "this", "throw", "try", "typealias", "typeof", "val", "var", "when", "while", "by", "catch", "constructor", "delegate", "dynamic", "field", "file", "finally", "get", "import", "init", "param", "property", "receiver", "set", "setparam", "where", "actual", "abstract", "annotation", "companion", "const", "crossinline", "data", "enum", "expect", "external", "final", "infix", "inline", "inner", "internal", "lateinit", "noinline", "open", "operator", "out", "override", "private", "protected", "public", "reified", "sealed", "suspend", "tailrec", "vararg", "value"]
+
+[[keywords]]
+role = "Syn_Number"
+words = ["true", "false", "null"]
+
+[[region]]
+role = "Syn_Comment"
+begin = "/*"
+end = "*/"
+multiline = true
+nest = true
+
+[[region]]
+role = "Syn_String"
+begin = '"""'
+end = '"""'
+multiline = true
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[region]]
+role = "Syn_String"
+begin = "'"
+end = "'"
+escape = '\'
+
+[[match]]
+pattern = '@[\w:.]+'
+role = "Syn_Xml_Attr"
+
+[[match]]
+pattern = '(fun)\s+(<[^>]*>\s*)?([\w.]+)'
+roles = ["", "Syn_Keyword", "", "Syn_Xml_Attr"]
+
+[[match]]
+pattern = '\b\u\w*'
+role = "Syn_Type"
+
+[[sample]]
+line = '@JvmStatic fun main(args: Array<String>) { // entry'
+expect = ["@JvmStatic=Syn_Xml_Attr", "fun=Syn_Keyword", "main=Syn_Xml_Attr", "Array=Syn_Type", "// entry=Syn_Comment"]
+
+[[sample]]
+line = 'val x = when (y) { is Int -> 1_000L else -> null }'
+expect = ["val=Syn_Keyword", "when=Syn_Keyword", "Int=Syn_Type", "1_000L=Syn_Number", "null=Syn_Number"]

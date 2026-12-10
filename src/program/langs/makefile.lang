@@ -1,0 +1,61 @@
+# Makefile -- a built-in language definition (docs/languages.md).
+#
+# Recipe lines (tab-indented) are coloured by the same rules as the rest: their
+# shell is not lexed as shell. Targets are coloured at the start of a line.
+format = 1
+id = "makefile"
+name = "Makefile"
+
+[files]
+extensions = [".mk", ".mak", ".make"]
+filenames = ["Makefile", "makefile", "GNUmakefile", "BSDmakefile"]
+fence = ["make", "makefile", "mk"]
+
+[syntax]
+line_comment = ["#"]
+word_chars = "_-."
+numbers = false
+operators = "=:?+!"
+
+[[keywords]]
+role = "Syn_Keyword"
+words = ["ifeq", "ifneq", "ifdef", "ifndef", "else", "endif", "include", "-include", "sinclude", "define", "endef", "export", "unexport", "override", "private", "vpath"]
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[region]]
+role = "Syn_String"
+begin = "'"
+end = "'"
+
+# $(VAR), ${VAR}, $(func args), $@ $< $^ $*
+[[match]]
+pattern = '\$[({][\w.-]+'
+role = "Syn_Type"
+
+[[match]]
+pattern = '\$[@<^*?%+|]'
+role = "Syn_Type"
+
+# A variable assignment: NAME = / := / ?= / +=  (before targets: `x := y`
+# would otherwise read as the target x)
+[[match]]
+pattern = '^\s*(\w[\w.-]*)\s*([:?+!]?=)'
+roles = ["", "Syn_Xml_Attr", "Syn_Punct"]
+
+# A rule's targets: `name other: deps`
+[[match]]
+pattern = '^([\w./%-][\w./% -]*)(::?)'
+roles = ["", "Syn_Json_Key", "Syn_Punct"]
+
+[[sample]]
+line = 'all: build test # default'
+expect = ["all=Syn_Json_Key", "# default=Syn_Comment"]
+
+[[sample]]
+line = 'CFLAGS ?= -O2 $(EXTRA)'
+expect = ["CFLAGS=Syn_Xml_Attr", "$(EXTRA=Syn_Type"]

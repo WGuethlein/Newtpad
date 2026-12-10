@@ -1,0 +1,54 @@
+# Windows Registry export (.reg) -- a built-in language definition.
+format = 1
+id = "reg"
+name = "Registry"
+
+[files]
+extensions = [".reg"]
+fence = ["reg", "registry"]
+
+[detect]
+first_line = '^(Windows Registry Editor Version|REGEDIT4)'
+
+[syntax]
+line_comment = [";"]
+line_comment_at_start = true
+numbers = false
+operators = "=-"
+punctuation = ','
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[match]]
+pattern = '^(Windows Registry Editor Version [\d.]+|REGEDIT4)'
+role = "Syn_Comment"
+
+# [HKEY_...\path] and [-HKEY_...] (a deletion)
+[[match]]
+pattern = '^\[-?(HKEY_\w+|HK\w\w)[^\]]*\]'
+role = "Syn_Keyword"
+
+# The value's type: dword:, hex(b):, hex:
+[[match]]
+pattern = '\b(dword|qword|hex(\([0-9a-fA-F]+\))?):'
+role = "Syn_Type"
+
+[[match]]
+pattern = '\b\h\h\b'
+role = "Syn_Number"
+
+[[match]]
+pattern = '^@'
+role = "Syn_Json_Key"
+
+[[sample]]
+line = '[HKEY_CURRENT_USER\Software\Newtpad]'
+expect = ['[HKEY_CURRENT_USER\Software\Newtpad]=Syn_Keyword']
+
+[[sample]]
+line = '"Size"=dword:0000000c'
+expect = ['"Size"=Syn_String', "dword:=Syn_Type"]

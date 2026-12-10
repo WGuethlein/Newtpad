@@ -1,0 +1,58 @@
+# Dockerfile -- a built-in language definition (docs/languages.md).
+#
+# Instructions are only keywords at the start of a line (the match is anchored);
+# a line continued with \ is coloured as plain words, which is what it is.
+format = 1
+id = "dockerfile"
+name = "Dockerfile"
+
+[files]
+extensions = [".dockerfile"]
+filenames = ["Dockerfile", "Containerfile", "dockerfile"]
+fence = ["dockerfile", "docker", "containerfile"]
+
+[detect]
+first_line = '^(FROM|ARG|#\s*syntax=)'
+
+[syntax]
+line_comment = ["#"]
+line_comment_at_start = true
+numbers = false
+operators = "=&|"
+punctuation = "[],"
+
+[[region]]
+role = "Syn_String"
+begin = '"'
+end = '"'
+escape = '\'
+
+[[region]]
+role = "Syn_String"
+begin = "'"
+end = "'"
+
+[[match]]
+pattern = '^\s*(FROM|RUN|CMD|LABEL|MAINTAINER|EXPOSE|ENV|ADD|COPY|ENTRYPOINT|VOLUME|USER|WORKDIR|ARG|ONBUILD|STOPSIGNAL|HEALTHCHECK|SHELL)\b'
+roles = ["", "Syn_Keyword"]
+case = "insensitive"
+
+[[match]]
+pattern = '\b(AS|as)\s+(\w[\w.-]*)'
+roles = ["", "Syn_Keyword", "Syn_Type"]
+
+[[match]]
+pattern = '\$\{?\w+\}?'
+role = "Syn_Type"
+
+[[match]]
+pattern = '--[\w-]+'
+role = "Syn_Punct"
+
+[[sample]]
+line = 'FROM node:20-alpine AS build'
+expect = ["FROM=Syn_Keyword", "AS=Syn_Keyword", "build=Syn_Type"]
+
+[[sample]]
+line = 'RUN --mount=type=cache apt-get install -y $PKG'
+expect = ["RUN=Syn_Keyword", "--mount=Syn_Punct", "$PKG=Syn_Type"]

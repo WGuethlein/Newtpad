@@ -537,13 +537,13 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		close, depth_out := lc_find_block_comment_close_depth(line, 0, int(state), kw.nest_comments)
 		if close < 0 {
 			if len(line) > 0 && n < len(out) {
-				out[n] = Token{0, len(line), .Comment}
+				out[n] = Token{0, len(line), .Comment, 0}
 				n += 1
 			}
 			return n, Lex_State(u8(depth_out))
 		}
 		if n < len(out) {
-			out[n] = Token{0, close, .Comment}
+			out[n] = Token{0, close, .Comment, 0}
 			n += 1
 		}
 		i = close
@@ -563,7 +563,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			k := j + 1
 			for k < len(line) && lc_is_ident_char(line[k]) {k += 1}
 			if n < len(out) {
-				out[n] = Token{j, k - j, .Keyword}
+				out[n] = Token{j, k - j, .Keyword, 0}
 				n += 1
 			}
 			i = k
@@ -604,7 +604,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		// own comment and the capacity tests in lex_c_test.odin).
 		if lc_line_comment_at(line, i, kw.line_comment) {
 			if n < len(out) {
-				out[n] = Token{i, len(line) - i, .Comment}
+				out[n] = Token{i, len(line) - i, .Comment, 0}
 				n += 1
 			}
 			i = len(line)
@@ -621,13 +621,13 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			close, depth_out := lc_find_block_comment_close_depth(line, i + 2, 1, kw.nest_comments)
 			if close < 0 {
 				if n < len(out) {
-					out[n] = Token{i, len(line) - i, .Comment}
+					out[n] = Token{i, len(line) - i, .Comment, 0}
 					n += 1
 				}
 				return n, Lex_State(u8(depth_out)) // NOTE: unconditional -- see header
 			}
 			if n < len(out) {
-				out[n] = Token{i, close - i, .Comment}
+				out[n] = Token{i, close - i, .Comment, 0}
 				n += 1
 			}
 			i = close
@@ -639,7 +639,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.regex && b == '/' && !expr_complete {
 			if l := lc_scan_regex(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -656,7 +656,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.raw_string != .None && (b == 'r' || (kw.raw_string == .Cpp && b == 'R')) {
 			if l := lc_scan_raw_string(line, i, kw.raw_string); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -669,7 +669,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if kw.backtick && b == '`' {
 			if l := lc_scan_backtick(line, i); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -687,7 +687,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			l := lc_scan_quoted(line, i, '"')
 			if l == 0 {l = len(line) - i} // unterminated: colour to EOL, like lex_json
 			if n < len(out) {
-				out[n] = Token{i, l, .String}
+				out[n] = Token{i, l, .String, 0}
 				n += 1
 			}
 			i += l
@@ -699,7 +699,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if b == '\'' {
 			if l := lc_scan_quoted(line, i, '\''); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .String}
+					out[n] = Token{i, l, .String, 0}
 					n += 1
 				}
 				i += l
@@ -715,7 +715,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		if lc_is_digit(b) || (b == '.' && i + 1 < len(line) && lc_is_digit(line[i + 1])) {
 			if l := lc_scan_number(line, i, kw.digit_sep); l > 0 {
 				if n < len(out) {
-					out[n] = Token{i, l, .Number}
+					out[n] = Token{i, l, .Number, 0}
 					n += 1
 				}
 				i += l
@@ -741,7 +741,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 				kind = .Type
 			}
 			if kind != .None && n < len(out) {
-				out[n] = Token{i, l, kind}
+				out[n] = Token{i, l, kind, 0}
 				n += 1
 			}
 			pending_type = next_pending
@@ -756,7 +756,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 
 		if lc_is_punct(b) {
 			if n < len(out) {
-				out[n] = Token{i, 1, .Punct}
+				out[n] = Token{i, 1, .Punct, 0}
 				n += 1
 			}
 			i += 1
