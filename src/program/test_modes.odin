@@ -4986,6 +4986,51 @@ when NEWTPAD_TESTS {
 		li_chk(bad, wrote == 0, fmt.tprintf("no command outside the allow-list changes a byte or the revision (%d did)%s", wrote, first_w))
 		li_chk(bad, unnoted == 0, fmt.tprintf("every refused writer says [READ-ONLY - press Enter to edit] (%d did not)%s", unnoted, first_n))
 
+		// THE FILTER MENU'S HALF: every row of the filter view's context menu
+		// (both lists), PICKED through menu_run_pick from a target captured on a
+		// row with list focus -- the path a right-click takes, which runs
+		// menu_target_apply before the command. Same rule, same allow-list.
+		mmoved, mwrote, mran := 0, 0, 0
+		first_mm, first_mw := "", ""
+		for list in ([?][]Menu_Item{filter_ctx_items, filter_link_ctx_items}) {
+			for it in list {
+				if it.cmd == .None {continue}
+				k: Fk_Doc
+				fk_open(&k, src, "x", true, 200, fpath)
+				d := k.doc
+				d.modified = true
+				d.cursor, d.anchor = hidden_at, hidden_at - 4
+				r2, _ := filter_row_at(d, 2)
+				r3, _ := filter_row_at(d, 3) // "row 6 x see https://host.invalid/listed"
+				filter_sel_set(d, r2.line_start + 1, false)
+				filter_sel_set(d, r3.line_start + 3, true)
+				d.fsel.focus = true
+				ft := Filter_Target{ok = true, row = r3, off = r3.line_start + 2, in_sel = true}
+				tg := menu_filter_target(d, ft)
+				lat := strings.index(src, "https://host.invalid/listed")
+				menu_target_link(&k.app, &tg, src, Link{start = lat, len = len("https://host.invalid/listed"), kind = .URL, target_len = len("https://host.invalid/listed")})
+				menu_open_target(&k.app, list, 10, 10, tg, true)
+				before := strings.clone(doc_text_for_test(d), context.temp_allocator)
+				rev, cur, anc := d.revision, d.cursor, d.anchor
+				menu_run_pick(&k.app, it, {}, &win, t, 20)
+				mran += 1
+				if !allowed(it.cmd) {
+					if d.cursor != cur || d.anchor != anc {
+						if mmoved == 0 {first_mm = fmt.tprintf(" (first: %v moved %d/%d to %d/%d)", it.cmd, cur, anc, d.cursor, d.anchor)}
+						mmoved += 1
+					}
+					if doc_text_for_test(d) != before || d.revision != rev {
+						if mwrote == 0 {first_mw = fmt.tprintf(" (first: %v)", it.cmd)}
+						mwrote += 1
+					}
+				}
+				app_destroy(&k.app)
+			}
+		}
+		li_chk(bad, mran >= 6, fmt.tprintf("every filter-menu row was picked (%d)", mran))
+		li_chk(bad, mmoved == 0, fmt.tprintf("no filter-menu pick outside the allow-list moves the hidden caret or selection (%d did)%s", mmoved, first_mm))
+		li_chk(bad, mwrote == 0, fmt.tprintf("no filter-menu pick outside the allow-list changes a byte or the revision (%d did)%s", mwrote, first_mw))
+
 		// The KEY route's half: Delete with list focus never reaches dispatch
 		// (resolve_key refuses it), and says so all the same.
 		{
@@ -12996,7 +13041,483 @@ when NEWTPAD_TESTS {
 			menu_run_pick(&a, copy_row, {}, &w, &t, 10)
 			li_chk(&bad, cm_clip() == "sentinel" && a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("after an edit the rectangle cannot be restored: the pick refuses (%q, %q)", cm_clip(), a.notice))
 		}
+
+		// (g) The FILTER menu's rows are rows of one search: a query change while the
+		// menu is open restarts it (filter_gen), and Copy refuses rather than copy
+		// what the new rows put under the captured selection. Sabotage: drop the
+		// filter_gen check in menu_target_valid.
+		fmt.println("-- (g) a filter target refuses once the query changes --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			da := cm_add_doc(&a, "row 0 has x\nrow 1 plain\nrow 2 has x\n", "f.txt")
+			find_open(da, false)
+			find_input_rune(da, 'h')
+			find_wait(da)
+			find_set_filter(da, true)
+			da.fsel.focus = true
+			open :: proc(a: ^App, d: ^Document) {
+				r0, _ := filter_row_at(d, 0)
+				filter_sel_set(d, r0.line_start, false)
+				filter_sel_set(d, r0.line_start + 5, true)
+				menu_open_target(a, filter_ctx_items, 100, 200, menu_filter_target(d, Filter_Target{ok = true, row = r0, off = r0.line_start, in_sel = true}), true)
+			}
+			copy_f := cm_item(filter_ctx_items, .Copy)
+			open(&a, da)
+			da.fsel.anchor, da.fsel.caret = 0, 0 // moved by something that is not the user
+			plat.drive_clip_set("sentinel")
+			menu_run_pick(&a, copy_f, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "row 0", fmt.tprintf("control: with the query unchanged Copy copies the captured filter selection (%q)", cm_clip()))
+			open(&a, da)
+			g0 := da.filter_gen
+			find_input_rune(da, 'a') // "ha": the same rows match, but it is a new search
+			find_wait(da)
+			da.fsel.focus = true
+			li_chk(&bad, da.filter_gen != g0 && filter_list_owns(da), fmt.tprintf("precondition: the query change restarted the search (gen %d -> %d) and the list still owns the view", g0, da.filter_gen))
+			plat.drive_clip_set("sentinel")
+			delete(a.notice);a.notice = ""
+			menu_run_pick(&a, copy_f, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "sentinel" && a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("after a query change the filter menu's Copy refuses (%q, %q)", cm_clip(), a.notice))
+		}
+
+		// (h) The GRID cell menu names a visible row: a sort (no byte moves, so
+		// offset_epoch is blind to it) or an edit (it moves) puts another line or
+		// other bytes there, and Copy Cell / Filter to This Value refuse. Sabotage:
+		// drop the Cell_Target line check in menu_target_valid.
+		fmt.println("-- (h) a grid-cell target refuses once its row moves --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			da := cm_add_doc(&a, "k,v\nb,1\na,2\nc,3\n", "g.csv")
+			da.table, da.table_delim = true, ','
+			copy_c := cm_item(table_cell_ctx_items, .Copy_Cell)
+			to_val := cm_item(table_cell_ctx_items, .Table_Filter_To_Value)
+			open :: proc(a: ^App, d: ^Document) {
+				tg, _ := menu_cell_target(d, 0, 0)
+				menu_open_target(a, table_cell_ctx_items, 100, 200, tg, true)
+			}
+			open(&a, da)
+			plat.drive_clip_set("sentinel")
+			menu_run_pick(&a, copy_c, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "b", fmt.tprintf("control: Copy Cell copies row 0's cell (%q)", cm_clip()))
+			open(&a, da)
+			table_sort_set(da, 0, false) // row 0 is now "a,2": the same slot, another line
+			plat.drive_clip_set("sentinel")
+			delete(a.notice);a.notice = ""
+			menu_run_pick(&a, copy_c, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "sentinel" && a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("after a sort moved the row, Copy Cell refuses (%q, %q)", cm_clip(), a.notice))
+			open(&a, da)
+			table_sort_set(da, 0, true)
+			delete(a.notice);a.notice = ""
+			menu_run_pick(&a, to_val, {}, &w, &t, 10)
+			li_chk(&bad, !table_filtered(da) && a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("...and Filter to This Value filters nothing (filtered %v, %q)", table_filtered(da), a.notice))
+			table_sort_clear(da)
+			open(&a, da)
+			doc_replace_range(da, 4, 0, transmute([]u8)string("z")) // an edit inside the row
+			plat.drive_clip_set("sentinel")
+			delete(a.notice);a.notice = ""
+			menu_run_pick(&a, copy_c, {}, &w, &t, 10)
+			li_chk(&bad, cm_clip() == "sentinel" && a.notice == MENU_TARGET_STALE_NOTE, fmt.tprintf("after an edit, Copy Cell refuses (%q, %q)", cm_clip(), a.notice))
+		}
+
+		// (i) Open Link opens the link the press captured, wherever the caret goes
+		// in between -- even onto ANOTHER link. Sabotage: resolve the link from the
+		// caret at pick time.
+		fmt.println("-- (i) a link target survives a caret move --")
+		{
+			a: App
+			menu_init(&a.menu)
+			defer app_destroy(&a)
+			src := "see https://example.com/one and https://example.com/two\n"
+			da := cm_add_doc(&a, src, "l.txt")
+			at := strings.index(src, "https://example.com/one")
+			tg := menu_editor_target(da, at + 3)
+			menu_target_link(&a, &tg, src, Link{start = at, len = len("https://example.com/one"), kind = .URL, target_len = len("https://example.com/one")})
+			menu_open_target(&a, editor_link_ctx_items, 100, 200, tg, true)
+			two := strings.index(src, "https://example.com/two")
+			da.cursor, da.anchor = two + 4, two + 4
+			_ = cm_shell_urls()
+			menu_run_pick(&a, cm_item(editor_link_ctx_items, .Open_Link_At), {}, &w, &t, 10)
+			u := cm_shell_urls()
+			li_chk(&bad, u == "https://example.com/one;", fmt.tprintf("Open Link opens the captured link after the caret moved onto another (%q)", u))
+		}
 		mode_done("ctxmenutargettest", bad)
+	}
+
+	// One surface under test: an App in a real Render_Ctx over the headless device,
+	// one document, and the numbers the frame computes for it. `s` must not move
+	// while in use (rc points at s.a).
+	@(private = "file")
+	Cm_Surf :: struct {
+		a:          App,
+		rc:         Render_Ctx,
+		d:          ^Document,
+		px, char_w: f32,
+		lh:         f32,
+		drawn:      int,
+		trows:      int,
+	}
+
+	@(private = "file")
+	cm_surf_open :: proc(s: ^Cm_Surf, h: ^Headless_Gpu, src, name: string, W, H: f32) {
+		menu_init(&s.a.menu)
+		s.a.settings = settings_default()
+		s.a.settings.gutter = false
+		s.rc = Render_Ctx{&h.gfx, &h.text, &h.quads, &s.a, &h.window, 0, 0, 0, false}
+		active_render_ctx = &s.rc
+		metrics_recompute(&s.rc)
+		menu_bar_apply(&s.a, W)
+		s.d = cm_add_doc(&s.a, src, name)
+		s.px, s.char_w, s.lh = s.rc.px, s.rc.char_w, s.rc.line_h
+	}
+
+	// The frame's per-document numbers, after whatever view the case set up.
+	@(private = "file")
+	cm_surf_frame :: proc(s: ^Cm_Surf, h: ^Headless_Gpu, W, H: f32) {
+		d := s.d
+		doc_update_top_inset(d)
+		doc_update_gutter(d, s.char_w, false)
+		d.view_cols = doc_view_cols(W, s.char_w, doc_wraps(d))
+		d.view_rows = doc_visible_rows(d, H, s.lh)
+		s.drawn = doc_drawn_rows(d, H, s.lh)
+		s.trows = table_visible_rows(d, H, s.px) if d.table else s.drawn
+		if d.table {
+			// The grid's column widths are the draw's to measure: one real frame.
+			plat.text_frame_begin(&h.gfx, &h.text)
+			plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+			table_draw(&h.gfx, &h.quads, &h.text, d, s.px, s.char_w, s.trows, W, H)
+			plat.gfx_end_frame(&h.gfx, 0)
+		}
+	}
+
+	// A right press at (x, y) through the main loop's own reader.
+	@(private = "file")
+	cm_surf_press :: proc(s: ^Cm_Surf, h: ^Headless_Gpu, x, y: f32) {
+		win := &h.window
+		win.mouse_pressed, win.mouse_down, win.mouse_middle_pressed = false, false, false
+		win.mouse_x, win.mouse_y = i32(x), i32(y)
+		win.mouse_right_pressed = true
+		frame_context_press(&s.a, &h.gfx, &h.text, win, s.d, s.px, s.char_w, s.drawn, s.trows)
+	}
+
+	// Find `cmd`'s row in the open menu, check it is live (or greyed), and -- when
+	// live -- click its centre through menu_hit_test and run it through
+	// frame_menu_command, the main loop's two calls. false when it did not run.
+	@(private = "file")
+	cm_surf_pick :: proc(bad: ^int, s: ^Cm_Surf, h: ^Headless_Gpu, name: string, cmd: Command_Id, enabled: bool, W, H: f32) -> bool {
+		a := &s.a
+		win := &h.window
+		if !a.menu.ctx {li_chk(bad, false, fmt.tprintf("%s: a context menu is open", name));return false}
+		items := menu_items(a)
+		L := menu_layout(&h.text, a, W, H)
+		k := -1
+		for rr in L.rows {if items[rr.i].cmd == cmd {k = rr.i;win.mouse_y = i32(rr.y + rr.h * 0.5)}}
+		if k < 0 {li_chk(bad, false, fmt.tprintf("%s: the menu shows a %v row", name, cmd));return false}
+		li_chk(bad, item_enabled(a, items[k]) == enabled, fmt.tprintf("%s: the %v row is %s", name, cmd, "live" if enabled else "greyed"))
+		if !enabled || !item_enabled(a, items[k]) {return false}
+		win.mouse_x = i32(L.x0 + (L.w - L.lane) * 0.5)
+		win.mouse_pressed = true
+		mit, consumed := menu_hit_test(a, &h.text, win, W, H)
+		li_chk(bad, consumed && mit.cmd == cmd, fmt.tprintf("%s: the click at the row's centre picks %v (%v)", name, cmd, mit.cmd))
+		s.d = frame_menu_command(mit, a, win, &h.text, s.drawn)
+		return true
+	}
+
+	// The URLs the shell was asked to open since the last call (drive mode records
+	// them instead of launching anything).
+	@(private = "file")
+	cm_shell_urls :: proc() -> string {
+		evs := plat.drive_events_take()
+		defer plat.drive_events_free(evs)
+		sb := strings.builder_make(context.temp_allocator)
+		for e in evs {if e.kind == .Shell {fmt.sbprintf(&sb, "%s;", e.text)}}
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	Cm_Cover :: struct {
+		filter, filter_link, cell, editor_link, preview_link: map[Command_Id]bool,
+	}
+
+	// C6: the filter view's menu, every row, from a real right press in the list.
+	// The hidden DOCUMENT caret sits on a hidden line throughout and must not move,
+	// except for Go to Line in Document, which leaves the filter on purpose.
+	@(private = "file")
+	cm_surface_filter :: proc(bad: ^int, h: ^Headless_Gpu, cov: ^Cm_Cover, W, H: f32) {
+		SRC :: "row 0 has x\nrow 1 plain\nrow 2 has x\nrow 3 plain\nrow 4 has x see https://host.invalid/listed now\nrow 5 plain\nrow 6 has x\nrow 7 plain\n"
+		hidden_at := strings.index(SRC, "row 3 plain") + 2
+		Fc :: struct {
+			name:      string,
+			cmd:       Command_Id,
+			sel:       [2]int, // filter rows {from, to} to select before the press (-1 = none)
+			press_row: int,
+			press_col: int,
+			enabled:   bool,
+		}
+		cases := [?]Fc {
+			{"filter: Copy inside the filter selection", .Copy, {0, 2}, 1, 3, true},
+			{"filter: Copy greys outside it", .Copy, {-1, -1}, 2, 3, false},
+			{"filter: Select All", .Select_All, {-1, -1}, 1, 3, true},
+			{"filter: Go to Line in Document at the press", .Filter_Jump, {-1, -1}, 2, 4, true},
+			{"filter: Toggle Bookmark marks the pressed row inside a kept selection", .Bookmark_Toggle, {0, 2}, 1, 3, true},
+			{"filter: Open Link opens the link under the press", .Open_Link_At, {-1, -1}, 2, -1, true},
+		}
+		for c in cases {
+			s: Cm_Surf
+			cm_surf_open(&s, h, SRC, "filter.txt", W, H)
+			d := s.d
+			find_open(d, false)
+			find_input_rune(d, 'x')
+			find_wait(d)
+			find_set_filter(d, true)
+			d.fsel.focus = true
+			d.cursor, d.anchor = hidden_at, hidden_at - 2
+			cm_surf_frame(&s, h, W, H)
+			li_chk(bad, filter_list_owns(d) && filter_row_count(d) == 4, fmt.tprintf("%s: precondition: the list owns the view with 4 rows (%d)", c.name, filter_row_count(d)))
+			want_copy := ""
+			if c.sel[0] >= 0 {
+				r0, _ := filter_row_at(d, c.sel[0])
+				r1, _ := filter_row_at(d, c.sel[1])
+				filter_sel_set(d, r0.line_start, false)
+				filter_sel_set(d, r1.line_start + 5, true)
+				t, _, _ := filter_sel_text(d, 1 << 20)
+				want_copy = strings.clone(t, context.temp_allocator)
+			}
+			row_y := row_rect_y(s.px, c.press_row) + s.lh * 0.5
+			col := c.press_col
+			if col < 0 {
+				r, _ := filter_row_at(d, c.press_row)
+				src := SRC
+				col = strings.index(src[r.line_start:], "https") + 4
+			}
+			x := col_x(s.char_w, col) + s.char_w * 0.25
+			want_off := filter_target_at(d, &h.text, x, row_y, s.px, s.char_w, s.drawn).off
+			pressed, _ := filter_row_at(d, c.press_row)
+			cm_surf_press(&s, h, x, row_y)
+			surf_ok := s.a.menu.ctx && s.a.menu.target.surface == .Filter
+			li_chk(bad, surf_ok, fmt.tprintf("%s: the press opened the filter menu (ctx %v, surface %v)", c.name, s.a.menu.ctx, s.a.menu.target.surface))
+			if !surf_ok {app_destroy(&s.a);continue}
+			is_link := c.cmd == .Open_Link_At
+			li_chk(bad, raw_data(menu_items(&s.a)) == raw_data(filter_link_ctx_items if is_link else filter_ctx_items), fmt.tprintf("%s: the menu is the %s list", c.name, "link" if is_link else "plain"))
+			if is_link {cov.filter_link[c.cmd] = true} else {cov.filter[c.cmd] = true}
+			li_chk(bad, d.cursor == hidden_at && d.anchor == hidden_at - 2, fmt.tprintf("%s: the press left the hidden caret alone (%d/%d)", c.name, d.cursor, d.anchor))
+			// Somewhere else entirely: the row must act on the target.
+			r3, _ := filter_row_at(d, 3)
+			filter_sel_set(d, r3.line_start + 1, false)
+			_ = cm_shell_urls()
+			plat.drive_clip_set("sentinel")
+			if !cm_surf_pick(bad, &s, h, c.name, c.cmd, c.enabled, W, H) {app_destroy(&s.a);continue}
+			d = s.d
+			#partial switch c.cmd {
+			case .Copy:
+				li_chk(bad, cm_clip() == want_copy && want_copy != "", fmt.tprintf("%s: clipboard %q (want %q)", c.name, cm_clip(), want_copy))
+			case .Select_All:
+				li_chk(bad, d.fsel.all && filter_sel_live(d), fmt.tprintf("%s: the filter selection is all (%v)", c.name, d.fsel.all))
+			case .Filter_Jump:
+				li_chk(bad, !filter_list_owns(d) && d.cursor == want_off, fmt.tprintf("%s: left the filter with the caret at the press (%d, want %d)", c.name, d.cursor, want_off))
+			case .Bookmark_Toggle:
+				li_chk(bad, len(d.bookmarks) == 1 && d.bookmarks[0] == pressed.line_start, fmt.tprintf("%s: bookmarks %v (want [%d])", c.name, d.bookmarks[:], pressed.line_start))
+			case .Open_Link_At:
+				u := cm_shell_urls()
+				li_chk(bad, strings.contains(u, "host.invalid/listed"), fmt.tprintf("%s: the shell was asked for the pressed link (%q)", c.name, u))
+			}
+			if c.cmd != .Filter_Jump {
+				li_chk(bad, d.cursor == hidden_at && d.anchor == hidden_at - 2, fmt.tprintf("%s: the hidden document caret never moved (%d/%d)", c.name, d.cursor, d.anchor))
+			}
+			app_destroy(&s.a)
+		}
+	}
+
+	// C7: the grid cell's menu, every row, from a real right press on a cell.
+	@(private = "file")
+	cm_surface_cell :: proc(bad: ^int, h: ^Headless_Gpu, cov: ^Cm_Cover, W, H: f32) {
+		SRC :: "name,qty,city\npear,3,Oslo\napple,10,Lima\nfig,7,Rome\nkiwi,1,Oslo\n\"multi\nline\",2,Bern\n"
+		open :: proc(s: ^Cm_Surf, h: ^Headless_Gpu, W, H: f32) {
+			cm_surf_open(s, h, SRC, "cells.csv", W, H)
+			s.d.table, s.d.table_delim = true, ','
+			cm_surf_frame(s, h, W, H)
+		}
+		cell_xy :: proc(s: ^Cm_Surf, W: f32, r, col: int) -> (x, y: f32) {
+			for c in table_cols_layout(s.d, s.char_w, W) {if c.c == col {x = c.x + c.w * 0.5}}
+			return x, table_row_rect_y(s.px, r) + table_row_h(s.px) * 0.5
+		}
+		press :: proc(bad: ^int, s: ^Cm_Surf, h: ^Headless_Gpu, W: f32, r, col: int, name: string, reframe := true) -> bool {
+			// A frame first, as the product draws one between any two presses (a
+			// commit clears the column widths until the next draw re-fits them).
+			if reframe {cm_surf_frame(s, h, W, f32(h.window.height))}
+			x, y := cell_xy(s, W, r, col)
+			cm_surf_press(s, h, x, y)
+			c, is_c := s.a.menu.target.v.(Cell_Target)
+			ok := s.a.menu.ctx && s.a.menu.target.surface == .Table_Cell && is_c && c.row == r && c.col == col
+			li_chk(bad, ok, fmt.tprintf("%s: the press on cell %d,%d opened the cell menu on it (%v, %v)", name, r, col, s.a.menu.target.surface, s.a.menu.target.v))
+			if !ok {return false}
+			li_chk(bad, raw_data(menu_items(&s.a)) == raw_data(table_cell_ctx_items), fmt.tprintf("%s: the menu is table_cell_ctx_items", name))
+			return true
+		}
+		visible :: proc(d: ^Document) -> int {
+			if table_filtered(d) {return len(d.table_filter.view)}
+			n, _ := table_row_count(d)
+			return n
+		}
+		pick :: proc(bad: ^int, s: ^Cm_Surf, h: ^Headless_Gpu, cov: ^Cm_Cover, name: string, cmd: Command_Id, W, H: f32, enabled := true) -> bool {
+			cov.cell[cmd] = true
+			plat.drive_clip_set("sentinel")
+			return cm_surf_pick(bad, s, h, name, cmd, enabled, W, H)
+		}
+		// Copy Cell / Copy Row, and the settle: a cell open for editing with typed
+		// text is committed by the right press, and the copy is of the committed cell.
+		{
+			s: Cm_Surf
+			open(&s, h, W, H)
+			d := s.d
+			ok, r, col, fs, fe, val := table_cell_at(d, cell_xy(&s, W, 1, 2), s.px, s.char_w, s.trows, W)
+			li_chk(bad, ok && val == "Lima", fmt.tprintf("cell: precondition: cell 1,2 is Lima (%v %q)", ok, val))
+			table_edit_start(d, r, col, fs, fe, val)
+			clear(&d.table_edit_buf)
+			append(&d.table_edit_buf, ..transmute([]u8)string("Lim"))
+			if press(bad, &s, h, W, 1, 2, "cell: Copy Cell after a right press on an open edit", false) {
+				li_chk(bad, !d.table_editing, "cell: the right press settled the open edit")
+				if pick(bad, &s, h, cov, "cell: Copy Cell", .Copy_Cell, W, H) {
+					li_chk(bad, cm_clip() == "Lim", fmt.tprintf("cell: Copy Cell copies the committed value (%q)", cm_clip()))
+				}
+			}
+			if press(bad, &s, h, W, 2, 0, "cell: Copy Row") && pick(bad, &s, h, cov, "cell: Copy Row", .Copy_Row, W, H) {
+				li_chk(bad, cm_clip() == "fig,7,Rome", fmt.tprintf("cell: Copy Row copies the row's raw line (%q)", cm_clip()))
+			}
+			// A REFUSED cell still copies what it shows: row 5 continues the quoted
+			// record that opens on row 4, which the editor will not open.
+			if press(bad, &s, h, W, 5, 2, "cell: a continuation row") {
+				c, _ := s.a.menu.target.v.(Cell_Target)
+				li_chk(bad, c.fs == -1, fmt.tprintf("cell: precondition: the editor refuses the continuation cell (fs %d)", c.fs))
+				if pick(bad, &s, h, cov, "cell: Copy Cell on a refused cell", .Copy_Cell, W, H) {
+					li_chk(bad, cm_clip() == "Bern", fmt.tprintf("cell: Copy Cell on a refused cell copies what it shows (%q)", cm_clip()))
+				}
+			}
+			if press(bad, &s, h, W, 5, 0, "cell: a continuation row's Copy Row") && pick(bad, &s, h, cov, "cell: Copy Row on a refused cell", .Copy_Row, W, H) {
+				li_chk(bad, cm_clip() == "line\",2,Bern", fmt.tprintf("cell: Copy Row on a refused cell copies the shown line (%q)", cm_clip()))
+			}
+			app_destroy(&s.a)
+		}
+		// The sorts, aimed at the CELL's column.
+		{
+			s: Cm_Surf
+			open(&s, h, W, H)
+			if press(bad, &s, h, W, 0, 1, "cell: Sort Ascending") && pick(bad, &s, h, cov, "cell: Sort Ascending", .Table_Sort_Asc, W, H) {
+				k := s.d.table_sort.keys[0]
+				li_chk(bad, s.d.table_sort.nkeys == 1 && k.col == 1 && !k.desc, fmt.tprintf("cell: Sort Ascending sorts by the cell's column (nkeys %d, key %v)", s.d.table_sort.nkeys, k))
+			}
+			if press(bad, &s, h, W, 0, 2, "cell: Sort Descending") && pick(bad, &s, h, cov, "cell: Sort Descending", .Table_Sort_Desc, W, H) {
+				k := s.d.table_sort.keys[0]
+				li_chk(bad, s.d.table_sort.nkeys == 1 && k.col == 2 && k.desc, fmt.tprintf("cell: Sort Descending sorts by the cell's column (nkeys %d, key %v)", s.d.table_sort.nkeys, k))
+			}
+			app_destroy(&s.a)
+		}
+		// Filter Column…, Filter to This Value (twice, on two columns), Clear Filter.
+		{
+			s: Cm_Surf
+			open(&s, h, W, H)
+			d := s.d
+			if press(bad, &s, h, W, 1, 2, "cell: Filter Column") {
+				L := menu_layout(&h.text, &s.a, W, H)
+				lab := ""
+				for rr in L.rows {if menu_items(&s.a)[rr.i].cmd == .Table_Filter_Open {lab = menu_item_label(&s.a, menu_items(&s.a)[rr.i])}}
+				li_chk(bad, lab == "Filter Column…", fmt.tprintf("cell: the row reads Filter Column… on a cell (%q)", lab))
+				if pick(bad, &s, h, cov, "cell: Filter Column…", .Table_Filter_Open, W, H) {
+					hd, is_h := s.a.menu.target.v.(Header_Target)
+					li_chk(bad, s.a.menu.ctx && s.a.menu.target.surface == .Table_Filter && is_h && hd.col == 2, fmt.tprintf("cell: Filter Column… opens the value list of the cell's column (%v %v)", s.a.menu.target.surface, s.a.menu.target.v))
+					menu_close(&s.a)
+				}
+			}
+			table_filter_clear(d)
+			cm_surf_frame(&s, h, W, H)
+			if press(bad, &s, h, W, 0, 2, "cell: Filter to This Value") && pick(bad, &s, h, cov, "cell: Filter to This Value", .Table_Filter_To_Value, W, H) {
+				on := 0
+				for b in d.table_filter.on {if b {on += 1}}
+				li_chk(bad, table_filtered(d) && d.table_filter.col == 2 && on == 1 && visible(d) == 2, fmt.tprintf("cell: Filter to This Value ticks only Oslo on the city column (col %d, %d ticked, %d rows shown)", d.table_filter.col, on, visible(d)))
+			}
+			cm_surf_frame(&s, h, W, H)
+			// Shown now: pear (row 0) and kiwi (row 1). kiwi's qty is 1.
+			if press(bad, &s, h, W, 1, 1, "cell: Filter to This Value on a second column") && pick(bad, &s, h, cov, "cell: Filter to This Value, second column", .Table_Filter_To_Value, W, H) {
+				li_chk(bad, d.table_filter.col == 2 && len(d.table_filter.pins) == 1 && d.table_filter.pins[0].col == 1 && d.table_filter.pins[0].val == "1" && visible(d) == 1, fmt.tprintf("cell: a second column ADDS its value (pins %v, %d rows shown)", d.table_filter.pins[:], visible(d)))
+				p, _ := table_row_start(d, 0)
+				li_chk(bad, table_row_shown_line(d, p) == "kiwi,1,Oslo", fmt.tprintf("cell: ...leaving kiwi (%q)", table_row_shown_line(d, p)))
+			}
+			cm_surf_frame(&s, h, W, H)
+			if press(bad, &s, h, W, 0, 0, "cell: Clear Filter") && pick(bad, &s, h, cov, "cell: Clear Filter", .Table_Filter_Clear, W, H) {
+				li_chk(bad, !table_filtered(d) && len(d.table_filter.pins) == 0 && visible(d) == 6, fmt.tprintf("cell: Clear Filter removes both (filtered %v, pins %d, %d rows)", table_filtered(d), len(d.table_filter.pins), visible(d)))
+			}
+			app_destroy(&s.a)
+		}
+	}
+
+	// C8: the link rows. A right press on a URL in the editor and in the preview
+	// adds Open Link; the caret is moved before the pick, and the shell is asked
+	// for THE pressed link.
+	@(private = "file")
+	cm_surface_links :: proc(bad: ^int, h: ^Headless_Gpu, cov: ^Cm_Cover, W, H: f32) {
+		{
+			SRC :: "first line\nsee https://example.com/ctx-edit for it\nhttps://example.com/other line\n"
+			s: Cm_Surf
+			cm_surf_open(&s, h, SRC, "links.txt", W, H)
+			cm_surf_frame(&s, h, W, H)
+			top, _ := doc_content_box(s.d, H)
+			x := col_x(s.char_w, 8) + s.char_w * 0.25
+			y := top + 1.5 * s.lh
+			cm_surf_press(&s, h, x, y)
+			li_chk(bad, s.a.menu.ctx && s.a.menu.target.has_link && raw_data(menu_items(&s.a)) == raw_data(editor_link_ctx_items), fmt.tprintf("editor: a press on a URL opens the menu with Open Link (has_link %v)", s.a.menu.target.has_link))
+			for it in editor_link_ctx_items {if it.cmd != .Open_Link_At && it.cmd != .None {cov.editor_link[it.cmd] = true}} // the shared rows are editor_ctx_items' cases
+			cov.editor_link[.Open_Link_At] = true
+			s.d.cursor, s.d.anchor = len(SRC) - 3, len(SRC) - 3 // on the OTHER link's line
+			_ = cm_shell_urls()
+			if cm_surf_pick(bad, &s, h, "editor: Open Link", .Open_Link_At, true, W, H) {
+				u := cm_shell_urls()
+				li_chk(bad, u == "https://example.com/ctx-edit;", fmt.tprintf("editor: Open Link opens the pressed link, not the caret's (%q)", u))
+			}
+			// Off the link: the plain list, no Open Link row.
+			cm_surf_press(&s, h, col_x(s.char_w, 2), top + 0.5 * s.lh)
+			li_chk(bad, s.a.menu.ctx && !s.a.menu.target.has_link && raw_data(menu_items(&s.a)) == raw_data(editor_ctx_items), "editor: off a link the menu has no Open Link row")
+			app_destroy(&s.a)
+		}
+		{
+			SRC :: "# Title\n\nRead [the docs](https://example.com/ctx-preview) first.\n"
+			s: Cm_Surf
+			cm_surf_open(&s, h, SRC, "links.md", W, H)
+			s.d.md_mode = .Preview
+			cm_surf_frame(&s, h, W, H)
+			x0, x1, ytop, ybot, ok := md_pane_box(s.d, W, H, s.a.settings.split_frac)
+			hits := markdown_links(&h.gfx, &h.text, s.d, s.px, x0, x1, ytop, ybot, s.d.md_top) if ok else nil
+			li_chk(bad, len(hits) == 1, fmt.tprintf("preview: precondition: one link is placed (%d)", len(hits)))
+			if len(hits) == 1 {
+				r := hits[0].rect
+				cm_surf_press(&s, h, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
+				li_chk(bad, s.a.menu.ctx && s.a.menu.target.surface == .Preview && s.a.menu.target.has_link && raw_data(menu_items(&s.a)) == raw_data(preview_link_menu_items), fmt.tprintf("preview: a press on a link opens the menu with Open Link (%v, has_link %v)", s.a.menu.target.surface, s.a.menu.target.has_link))
+				cov.preview_link[.Open_Link_At] = true
+				_ = cm_shell_urls()
+				if cm_surf_pick(bad, &s, h, "preview: Open Link", .Open_Link_At, true, W, H) {
+					u := cm_shell_urls()
+					li_chk(bad, u == "https://example.com/ctx-preview;", fmt.tprintf("preview: Open Link opens the pressed link (%q)", u))
+				}
+				// The preview's other rows: Copy greys on a bare press, Select All
+				// selects the preview, the view toggle leaves it.
+				cm_surf_press(&s, h, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
+				cov.preview_link[.Copy] = true
+				_ = cm_surf_pick(bad, &s, h, "preview: Copy greys on a bare press", .Copy, false, W, H)
+				menu_close(&s.a)
+				cm_surf_press(&s, h, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
+				if cm_surf_pick(bad, &s, h, "preview: Select All", .Select_All, true, W, H) {
+					cov.preview_link[.Select_All] = true
+					li_chk(bad, md_sel_ok(s.d), "preview: Select All selects the preview")
+				}
+				cm_surf_press(&s, h, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
+				if cm_surf_pick(bad, &s, h, "preview: Markdown Preview / Split", .Toggle_Preview, true, W, H) {
+					cov.preview_link[.Toggle_Preview] = true
+					li_chk(bad, s.d.md_mode != .Preview, fmt.tprintf("preview: the view toggle leaves full Preview (%v)", s.d.md_mode))
+				}
+			}
+			app_destroy(&s.a)
+		}
 	}
 
 	// --- `newtpad ctxmenusurfacetest` -- every row, from a real right press ---------
@@ -13131,6 +13652,38 @@ when NEWTPAD_TESTS {
 		// Every row of both lists has a case.
 		for it in editor_ctx_items {if it.cmd != .None && !covered[it.cmd] {li_chk(&bad, false, fmt.tprintf("coverage: the editor menu's %v row has no case", it.cmd))}}
 		for it in gutter_ctx_items {if it.cmd != .None && !gcovered[it.cmd] {li_chk(&bad, false, fmt.tprintf("coverage: the gutter menu's %v row has no case", it.cmd))}}
+
+		// C6, C7, C8: the filter view, the grid cell, the link rows.
+		cov: Cm_Cover
+		defer {delete(cov.filter);delete(cov.filter_link);delete(cov.cell);delete(cov.editor_link);delete(cov.preview_link)}
+		fmt.println("-- the filter view's menu --")
+		cm_surface_filter(&bad, &h, &cov, W, H)
+		fmt.println("-- the grid cell's menu --")
+		cm_surface_cell(&bad, &h, &cov, W, H)
+		fmt.println("-- the link rows --")
+		cm_surface_links(&bad, &h, &cov, W, H)
+		active_render_ctx = nil
+		Cov_List :: struct {
+			name:  string,
+			items: []Menu_Item,
+			seen:  ^map[Command_Id]bool,
+		}
+		lists := [?]Cov_List {
+			{"filter", filter_ctx_items, &cov.filter},
+			{"filter (link)", filter_link_ctx_items, &cov.filter_link},
+			{"grid cell", table_cell_ctx_items, &cov.cell},
+			{"editor (link)", editor_link_ctx_items, &cov.editor_link},
+			{"preview (link)", preview_link_menu_items, &cov.preview_link},
+		}
+		for l in lists {
+			for it in l.items {
+				if it.cmd == .None {continue}
+				// The link lists share every other row with their plain list, whose
+				// cases cover it; the link list's own case is the Open Link row.
+				shared := l.name == "filter (link)" && it.cmd != .Open_Link_At && cov.filter[it.cmd]
+				if !shared && !(it.cmd in l.seen^) {li_chk(&bad, false, fmt.tprintf("coverage: the %s menu's %v row has no case", l.name, it.cmd))}
+			}
+		}
 		mode_done("ctxmenusurfacetest", bad)
 	}
 
@@ -41730,8 +42283,8 @@ if __name__ == "__main__":
 				}
 				n_menu := 0
 				for c in Command_Id {if command_needs_menu_target(c) {n_menu += 1}}
-				fmt.printfln("menu-target commands out of the palette and keys.txt: %d commands, %d leaks %s", n_menu, u04, "OK" if u04 == 0 && n_menu >= 14 else "FAIL")
-				if n_menu < 14 {u04 += 1}
+				fmt.printfln("menu-target commands out of the palette and keys.txt: %d commands, %d leaks %s", n_menu, u04, "OK" if u04 == 0 && n_menu >= 18 else "FAIL")
+				if n_menu < 18 {u04 += 1} // 14, plus Open Link, Copy Cell, Copy Row, Filter to This Value
 				bad += u04
 			}
 

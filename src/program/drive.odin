@@ -1166,6 +1166,12 @@ when NEWTPAD_TESTS {
 		// which also dispatches Palette_Confirm, is told apart by what it picked.
 		pick_cmd:   Command_Id,
 		pick_slot:  int,
+		// A context-menu row (`ctxmenu.item[k]`): reported with its enabled, hover
+		// (the pointer's row) and kbd (the keyboard cursor's) states always, and
+		// `sep` for a rule -- spec §6's row shape.
+		menu_row:   bool,
+		sep:        bool,
+		hover, kbd: bool,
 	}
 
 	DRIVE_NOT_EXPOSED := [?][2]string {
@@ -1174,7 +1180,7 @@ when NEWTPAD_TESTS {
 		{"preview links", "md_preview_link_at is pixel->link only; no list of link rects is produced"},
 		{"table.edge[c]", "the resize grab zone is a predicate (table_edge_at, +-4px around a boundary) with no rect; drag from a header boundary by coordinates"},
 		{"vscroll.*.track", "only the thumb is exposed: a track press jumps by vbar_grab_at, whose landing depends on the thumb, so the track has no single effect"},
-		{"menu.vbar", "menu_vbar_at exists but the dropdown overflows only past ~20 rows (the column filter); not wired until a test needs it"},
+		{"menu.vbar", "a BAR dropdown never overflows a usable window; a context menu's bar (the column filter's, past MENU_MAX_ROWS values) is `ctxmenu.vbar`, menu_layout's thumb"},
 		{"filter rows", "filter_press_route / frame_filter_select resolve a press in the filter list; it is exposed as `editor` with effect filter_caret (a click places the filter view's caret, a double click jumps), with no per-row rect"},
 	}
 
@@ -1286,14 +1292,37 @@ when NEWTPAD_TESTS {
 		if app.menu.open >= 0 || app.menu.ctx {
 			L := menu_layout(text, app, W, H)
 			items := menu_items(app)
+			// A CONTEXT menu has its own names (spec §6): `ctxmenu.item[k]` with k the
+			// index into the item slice, separators INCLUDED and reported `sep`, so an
+			// index means the same row of a surface's menu every time it opens. A bar
+			// dropdown keeps `menu.item[k]` (command rows only). One loop over the one
+			// producer either way -- a second producer is what this table exists to
+			// rule out.
+			ctx := app.menu.ctx
 			for r in L.rows {
 				it := items[r.i]
+				// The lane is not the row (menu_item_at excludes it), so neither is the rect.
+				if ctx {
+					if it.cmd == .None {
+						// A rule, or the column filter's search label: both pick nothing
+						// and leave the menu open.
+						append(&out, Drive_Rect{name = fmt.tprintf("ctxmenu.item[%d]", r.i), x = L.x0, y = r.y, w = L.w - L.lane, h = r.h, effect = "menu_stays_open", slot = r.i, label = it.text, enabled = false, menu_row = true, sep = it.text == "", pick_slot = -1})
+						continue
+					}
+					en := item_enabled(app, it)
+					append(&out, Drive_Rect{name = fmt.tprintf("ctxmenu.item[%d]", r.i), x = L.x0, y = r.y, w = L.w - L.lane, h = r.h, effect = "command" if en else "disabled", cmd = it.cmd, slot = r.i, label = menu_item_label(app, it) if menu_item_label(app, it) != "" else command_table[it.cmd].title, enabled = en, menu_row = true, hover = r.i == app.menu.hover, kbd = r.i == app.menu.item, pick_slot = -1})
+					continue
+				}
 				if it.cmd == .None {continue} // separators and the search row pick nothing
 				en := item_enabled(app, it)
-				// The lane is not the row (menu_item_at excludes it), so neither is the rect.
 				add(&out, fmt.tprintf("menu.item[%d]", r.i), L.x0, r.y, L.w - L.lane, r.h, "command" if en else "disabled", it.cmd, r.i, menu_item_label(app, it), en)
 			}
-			add(&out, "menu.dropdown", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
+			if ctx {
+				if L.vbar.shown {add(&out, "ctxmenu.vbar", L.vbar.x, L.vbar.thumb_y, L.lane, L.vbar.thumb_h, "menu_stays_open")}
+				add(&out, "ctxmenu", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
+			} else {
+				add(&out, "menu.dropdown", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
+			}
 		}
 
 		// The history panel, rows probed through history_row_at.
@@ -1488,7 +1517,10 @@ when NEWTPAD_TESTS {
 			if r.cmd != .None {jkv_s(b, "cmd", fmt.tprintf("%v", r.cmd))}
 			if r.slot >= 0 {fmt.sbprintf(b, ",\"slot\":%d", r.slot)}
 			if r.label != "" {jkv_s(b, "label", r.label)}
-			if !r.enabled {strings.write_string(b, ",\"enabled\":false")}
+			if r.menu_row {
+				fmt.sbprintf(b, ",\"enabled\":%v,\"hover\":%v,\"kbd\":%v", r.enabled, r.hover, r.kbd)
+				if r.sep {strings.write_string(b, ",\"sep\":true")}
+			} else if !r.enabled {strings.write_string(b, ",\"enabled\":false")}
 			if r.pick_cmd != .None {jkv_s(b, "pick_cmd", fmt.tprintf("%v", r.pick_cmd))}
 			if r.pick_slot >= 0 {fmt.sbprintf(b, ",\"pick_slot\":%d", r.pick_slot)}
 			strings.write_byte(b, '}')
@@ -1504,6 +1536,13 @@ when NEWTPAD_TESTS {
 				strings.write_byte(b, '}')
 			}
 			strings.write_byte(b, ']')
+		}
+		// `ctxmenu.target`: what an open context menu acts on (spec §6) -- not a
+		// rect, so a key of the reply rather than a widget.
+		if rc.app.menu.ctx && (only == "" || only == "ctxmenu.target") {
+			tg := rc.app.menu.target
+			fmt.sbprintf(b, ",\"ctxmenu.target\":{{\"surface\":\"%v\",\"doc_gen\":%d,\"has_link\":%v}}", tg.surface, tg.doc_gen, tg.has_link)
+			if only == "ctxmenu.target" {n += 1}
 		}
 		if only != "" && n == 0 {
 			strings.write_string(b, ",\"missing\":")

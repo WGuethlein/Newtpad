@@ -234,6 +234,14 @@ Command_Id :: enum u8 {
 	// preview checkbox, of the task that was clicked (md_task_toggle_dispatch,
 	// markdown_containers.odin). One byte, one undo step.
 	Md_Toggle_Task,
+	// Context-menu rows with no meaning outside the menu that captured their
+	// target (command_table's `.Menu` column): the link that was under the
+	// pointer, the grid cell that was right-clicked. Added at the END so no
+	// existing Command_Id changes value.
+	Open_Link_At,
+	Copy_Cell,
+	Copy_Row,
+	Table_Filter_To_Value,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -418,11 +426,17 @@ command_table := [Command_Id]Command {
 	.Find_Replace_All         = {"Replace All", "Search", .Active},
 	.Find_Filter_Page_Up      = {"Find: Filter Page Up", "Search", .Active},
 	.Find_Filter_Page_Down    = {"Find: Filter Page Down", "Search", .Active},
-	.Filter_Jump              = {"Filter: Go to Line", "Search", .Active},
+	// The filter view's context menu shows this title (filter_ctx_items); it is
+	// in no palette (command_in_palette) and Enter is its only chord.
+	.Filter_Jump              = {"Go to Line in Document", "Search", .Active},
 	.Filter_Focus_List        = {"Filter: Focus the List", "Search", .Active},
 	.Filter_Focus_Field       = {"Filter: Focus the Query", "Search", .Active},
 	.Context_Menu             = {"Context Menu", "View", .Active},
 	.Md_Toggle_Task           = {"Toggle Task Checkbox", "Edit", .Active},
+	.Open_Link_At             = {title = "Open Link", category = "File", target = .Menu},
+	.Copy_Cell                = {title = "Copy Cell", category = "Table", target = .Menu},
+	.Copy_Row                 = {title = "Copy Row", category = "Table", target = .Menu},
+	.Table_Filter_To_Value    = {title = "Filter to This Value", category = "Table", target = .Menu},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -1658,6 +1672,14 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// doc_view_caret, and the filter list gets no menu until its own (owed, C6).
 	case .Context_Menu:
 		return .Pass
+	// The context menus' own rows. Each reads ONLY its captured Menu_Target:
+	// Open Link At the link the press found (never a caret's line), the grid's
+	// three the right-clicked cell (and are inert while the filter list owns a
+	// text view, which is not a grid). None reads or moves the document caret or
+	// writes a byte, so the ordinary arm runs. filterkeytest dispatches each of
+	// them by name and as a filter-menu pick with the list focused.
+	case .Open_Link_At, .Copy_Cell, .Copy_Row, .Table_Filter_To_Value:
+		return .Pass
 	}
 	return .Pass
 }
@@ -2470,6 +2492,50 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if doc == nil || !doc.table {break}
 		table_filter_clear(doc)
 		table_sort_scroll_top(doc)
+	// --- the grid cell's menu (table_cell_ctx_items): the right-clicked CELL ---
+	case .Copy_Cell, .Copy_Row:
+		// What the row SHOWS (table_row_shown_line, the draw's own read): a cell
+		// the editor refuses -- a continuation row, a capped row, an open quote --
+		// still copies what is on screen there. Copy Row is the row's raw source
+		// bytes; Copy Cell its unquoted value, split the way the draw splits it.
+		if doc == nil || !doc.table {break}
+		d, c, ok := menu_cmd_cell(app)
+		if !ok {break}
+		s := table_shown_cell(d, c.line, c.col) if cmd == .Copy_Cell else table_row_shown_line(d, c.line)
+		if !plat.clipboard_set_text(w.hwnd if w != nil else nil, s) {
+			app_error(app, "Could not copy: the clipboard did not accept the text")
+		}
+	case .Table_Filter_To_Value:
+		// The cell's column, filtered to exactly the cell's value, through the
+		// column filter's own machinery (table_filter_to_value): on a column with no
+		// filter it opens one ticking only this value; on the filtered column it
+		// re-ticks to only this value; on ANOTHER column it adds this column's value
+		// to the live filter. Clear Filter removes all of it.
+		if doc == nil || !doc.table {break}
+		d, c, ok := menu_cmd_cell(app)
+		if !ok {break}
+		// Exclusive with Ctrl+L, as .Table_Filter_Open is: one row set, one owner.
+		if d.filter {d.filter = false}
+		if !table_filter_to_value(d, c.col, c.line) {
+			if d.table_filter.refused {
+				app_note(app, fmt.tprintf("[TOO LARGE TO FILTER -- OVER %d ROWS]", TABLE_SORT_MAX))
+			}
+			break
+		}
+		table_sort_scroll_top(d)
+	case .Open_Link_At:
+		// THE link the press found, from the target's own copy -- never the caret's
+		// line (.Open_Link's rule), so a pick after the caret, the selection or the
+		// scroll moved still opens what was right-clicked. A stale target refuses
+		// like every other .Menu row. link_follow is the one route every link takes
+		// (Ctrl+click, .Open_Link); in drive mode the shell launch is recorded by the
+		// platform's gate, not executed.
+		d, _, ok := menu_target_doc(app)
+		if !ok || !app.menu.target.has_link || !menu_target_valid(app) {
+			app_note(app, MENU_TARGET_STALE_NOTE)
+			break
+		}
+		link_follow(app, t, w, d, menu_target_link_text(app), app.menu.target.link)
 	case .Table_First_Row_Is_Data:
 		// Unlike the six rows above it this names no column, so it is NOT in
 		// command_needs_menu_target and can be run from the palette as well as from

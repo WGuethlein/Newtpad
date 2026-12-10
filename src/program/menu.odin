@@ -461,6 +461,11 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 		d := app_active(app)
 		if d == nil || d.kind != .Text {return ""}
 		return fmt.tprintf("File Type: %s…", FILE_TYPES[doc_file_type(d)].name)
+	case .Table_Filter_Open:
+		// On a CELL's menu it sits beside "Filter to This Value", and a bare
+		// "Filter…" there does not say which of the cell's two things it filters
+		// by. The header's menu IS the column, so it keeps the short title.
+		if app.menu.ctx && app.menu.target.surface == .Table_Cell {return "Filter Column…"}
 	}
 	#partial switch it.cmd {
 	case .Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines:
@@ -816,10 +821,64 @@ menu_target_tab :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
 menu_target_col :: proc(app: ^App) -> (col: int, ok: bool) {
 	if app == nil {return 0, false}
 	s := app.menu.target.surface
+	// A grid CELL's menu aims its sort and filter rows at the cell's column.
+	if s == .Table_Cell {
+		c, is_c := app.menu.target.v.(Cell_Target)
+		if !is_c || !menu_target_valid(app) {return 0, false}
+		return c.col, true
+	}
 	if s != .Table_Header && s != .Table_Filter {return 0, false}
 	h, is_h := app.menu.target.v.(Header_Target)
 	if !is_h || !menu_target_valid(app) {return 0, false}
 	return h.col, true
+}
+
+// The cell a grid cell's menu targets, and its document; ok=false when the target
+// is not a cell or is stale (menu_target_valid: the row moved, the bytes moved,
+// the tab is not in front).
+menu_target_cell :: proc(app: ^App) -> (doc: ^Document, c: Cell_Target, ok: bool) {
+	if app == nil || app.menu.target.surface != .Table_Cell {return}
+	cc, is_c := app.menu.target.v.(Cell_Target)
+	if !is_c || !menu_target_valid(app) {return}
+	d, _, _ := menu_target_doc(app)
+	return d, cc, true
+}
+
+// menu_target_cell for command_dispatch: with the notice when stale.
+menu_cmd_cell :: proc(app: ^App) -> (doc: ^Document, c: Cell_Target, ok: bool) {
+	doc, c, ok = menu_target_cell(app)
+	if !ok {app_note(app, MENU_TARGET_STALE_NOTE)}
+	return
+}
+
+// The target of a press on grid cell (r, col) of the active document, as
+// frame_context_press and the keyboard opener capture it. ok=false when row r
+// does not exist. The cell's editing span comes from table_field_at's own
+// answer (-1 when it refuses the cell); the row's line from table_row_start, the
+// producer the draw and the hit-test step through.
+menu_cell_target :: proc(d: ^Document, r, col: int) -> (tg: Menu_Target, ok: bool) {
+	if d == nil || !d.table || r < 0 || col < 0 {return}
+	p, pok := table_row_start(d, r)
+	if !pok {return}
+	c := Cell_Target{row = r, col = col, fs = -1, fe = -1, line = p, line_start = table_row_is_line_start(d, p)}
+	if fok, fs, fe, _ := table_cell_span(d, r, col); fok {c.fs, c.fe = fs, fe}
+	return {surface = .Table_Cell, doc_gen = d.gen, epoch = d.offset_epoch, v = c}, true
+}
+
+// The filter view's target from filter_target_at / filter_target_caret's answer,
+// after the press rule has run (the live filter selection is what is captured).
+menu_filter_target :: proc(d: ^Document, ft: Filter_Target) -> Menu_Target {
+	f := Filter_Row_Target {
+		off        = ft.off,
+		line_start = ft.row.line_start,
+		anchor     = d.fsel.anchor,
+		caret      = d.fsel.caret,
+		on         = filter_sel_live(d),
+		all        = d.fsel.all,
+		focus      = d.fsel.focus,
+		filter_gen = d.filter_gen,
+	}
+	return {surface = .Filter, doc_gen = d.gen, epoch = d.offset_epoch, v = f}
 }
 
 // The column a .Menu table command acts on, for command_dispatch: nothing on a
@@ -911,17 +970,55 @@ Tab_Target :: struct {
 	slot: int,
 }
 
+// A grid cell (table_cell_under's row and column). `line` is the row's start as
+// table_row_start answered at capture: a sort, a filter change or an edit that
+// moves a different line into that visible row refuses the pick
+// (menu_target_valid) instead of copying or filtering by the row now there.
+// fs/fe are table_field_at's span, -1 when the cell is refused for editing (a
+// continuation row, a capped row, an open quote) -- Copy Cell and Copy Row still
+// act on what the row SHOWS there. `line_start`: the row begins a real line
+// rather than a capped line's continuation segment, which the column filter's
+// row model (real line starts only) can name.
+Cell_Target :: struct {
+	row, col:   int,
+	fs, fe:     int,
+	line:       int,
+	line_start: bool,
+}
+
+// The filter view's: the row under the press (or the filter caret's, from the
+// keyboard), and the filter selection as the press left it -- kept when the press
+// landed inside it, collapsed to the press otherwise. filter_gen at capture: a
+// query change restarts the search and refuses the pick. The hidden DOCUMENT
+// caret is nowhere in here, by design: nothing this menu runs may move it.
+Filter_Row_Target :: struct {
+	off, line_start:  int,
+	anchor, caret:    int,
+	on, all, focus:   bool,
+	filter_gen:       u64,
+}
+
 Menu_Target :: struct {
-	surface: Menu_Surface,
-	doc_gen: u64, // the target document, found BY GEN; never a stored pointer
-	epoch:   u64, // doc.offset_epoch at capture
-	v:       union {
+	surface:  Menu_Surface,
+	doc_gen:  u64, // the target document, found BY GEN; never a stored pointer
+	epoch:    u64, // doc.offset_epoch at capture
+	v:        union {
 		Text_Target,
 		Gutter_Target,
 		Preview_Target,
 		Header_Target,
 		Tab_Target,
+		Cell_Target,
+		Filter_Row_Target,
 	},
+	// The link under the pointer when the menu opened (links_hit over
+	// links_layout, or md_preview_link_at -- the producers the underline and the
+	// Ctrl+click read; never a second detection). `link` is rebased onto the copy
+	// of its own text in Menu_State.link_buf (link_len bytes, start 0), so Open
+	// Link opens THAT link however the caret or the view moves after the open.
+	has_link: bool,
+	link:     Link,
+	link_len: int,
 }
 
 // What a pick says when its target has gone: a reload, an edit, a close or a
@@ -945,12 +1042,82 @@ editor_ctx_items := []Menu_Item {
 	{cmd = .Filter_Open, enabled = has_doc},
 }
 
+// The same menu when the press landed on a link or a file path (spec §4: only
+// rows about what is under the pointer appear or disappear). A second slice
+// rather than a row hidden by a predicate, so every row index of a shown menu is
+// a row on screen -- the driver's `ctxmenu.item[k]` and the keyboard walk both
+// index the slice.
+editor_link_ctx_items := []Menu_Item {
+	{cmd = .Cut, enabled = target_has_sel},
+	{cmd = .Copy, enabled = target_has_sel},
+	{cmd = .Paste, enabled = has_doc},
+	{cmd = .Select_All, enabled = has_doc},
+	sep,
+	{cmd = .Find_Open, enabled = has_doc},
+	{cmd = .Filter_Open, enabled = has_doc},
+	sep,
+	{cmd = .Open_Link_At, enabled = target_has_link},
+}
+
 // The gutter's menu (spec §4). The press selected the line, so these act on it.
 gutter_ctx_items := []Menu_Item {
 	{cmd = .Copy, enabled = target_has_sel},
 	{cmd = .Cut, enabled = target_has_sel},
 	sep,
 	{cmd = .Bookmark_Toggle, enabled = has_doc},
+}
+
+// The filter view's menu (spec §4, C6). Every row acts on the FILTER caret and
+// selection the target carries, or leaves the filter on purpose (Go to Line in
+// Document is Enter's .Filter_Jump): the hidden document caret never moves --
+// filter_cmd_class holds each command to that and filterkeytest runs every row
+// from list focus. "Show Context" is ABSENT, not greyed, until the context-lines
+// feature lands (its spec reserves the row between the two separators).
+filter_ctx_items := []Menu_Item {
+	{cmd = .Copy, enabled = target_has_sel},
+	{cmd = .Select_All, enabled = has_doc},
+	sep,
+	{cmd = .Filter_Jump, enabled = has_doc},
+	sep,
+	{cmd = .Bookmark_Toggle, enabled = has_doc},
+}
+
+filter_link_ctx_items := []Menu_Item {
+	{cmd = .Copy, enabled = target_has_sel},
+	{cmd = .Select_All, enabled = has_doc},
+	sep,
+	{cmd = .Filter_Jump, enabled = has_doc},
+	sep,
+	{cmd = .Bookmark_Toggle, enabled = has_doc},
+	{cmd = .Open_Link_At, enabled = target_has_link},
+}
+
+// The grid cell's menu (spec §4, C7, with the owner's 2026-12-09 change: Filter
+// to This Value is in). Every row is aimed at the CELL the press landed on
+// through its Cell_Target -- the sorts at its column (menu_target_col), the
+// copies at its row and field, the value filter at both -- never at a cell that
+// is open for editing (the press settled it) or at a live caret, which the grid
+// does not have.
+table_cell_ctx_items := []Menu_Item {
+	{cmd = .Copy_Cell, enabled = target_is_cell},
+	{cmd = .Copy_Row, enabled = target_is_cell},
+	sep,
+	{cmd = .Table_Sort_Asc, enabled = in_table_view},
+	{cmd = .Table_Sort_Desc, enabled = in_table_view},
+	sep,
+	{cmd = .Table_Filter_Open, enabled = in_table_view},
+	{cmd = .Table_Filter_To_Value, enabled = can_filter_to_value},
+	{cmd = .Table_Filter_Clear, enabled = has_live_filter},
+}
+
+// The preview's menu with the press on a link.
+preview_link_menu_items := []Menu_Item {
+	{cmd = .Copy, enabled = target_has_sel},
+	{cmd = .Select_All, enabled = has_doc},
+	sep,
+	{cmd = .Toggle_Preview, enabled = can_md_view},
+	sep,
+	{cmd = .Open_Link_At, enabled = target_has_link},
 }
 
 // Does the TARGET carry a selection? Not the active document's live one: the
@@ -965,9 +1132,46 @@ target_has_sel :: proc(app: ^App) -> bool {
 		return v.anchor != v.cursor
 	case Preview_Target:
 		return v.on && !md_pos_eq(v.a, v.b)
-	case Header_Target, Tab_Target:
+	case Filter_Row_Target:
+		return v.on && (v.all || v.anchor != v.caret)
+	case Header_Target, Tab_Target, Cell_Target:
 	}
 	return false
+}
+
+@(private = "file")
+target_has_link :: proc(app: ^App) -> bool {return app.menu.target.has_link}
+
+@(private = "file")
+target_is_cell :: proc(app: ^App) -> bool {
+	_, is_c := app.menu.target.v.(Cell_Target)
+	return is_c && in_table_view(app)
+}
+
+// Filter to This Value names the value through the column filter's own row
+// model, whose rows are REAL line starts: a capped line's continuation segment
+// is not one of its rows and has no value it could tick.
+@(private = "file")
+can_filter_to_value :: proc(app: ^App) -> bool {
+	c, is_c := app.menu.target.v.(Cell_Target)
+	return is_c && c.line_start && in_table_view(app)
+}
+
+// Copy `text` (the link text a press found) into the menu's own buffer and point
+// the target at it, rebased to start 0. The hit's text is temp-allocated and the
+// menu outlives the frame.
+menu_target_link :: proc(app: ^App, tg: ^Menu_Target, text: string, l: Link) {
+	if l.start < 0 || l.len <= 0 || l.start + l.len > len(text) || l.len > len(app.menu.link_buf) {return}
+	copy(app.menu.link_buf[:], text[l.start:l.start + l.len])
+	tg.has_link = true
+	tg.link = l
+	tg.link.start = 0
+	tg.link_len = l.len
+}
+
+// The captured link's text, for Open_Link_At.
+menu_target_link_text :: proc(app: ^App) -> string {
+	return string(app.menu.link_buf[:clamp(app.menu.target.link_len, 0, len(app.menu.link_buf))])
 }
 
 // A target on a DOCUMENT surface must be the active document; a tab menu's need
@@ -999,6 +1203,19 @@ menu_target_valid :: proc(app: ^App) -> bool {
 	if menu_surface_on_doc(app.menu.target.surface) {
 		if slot != app.active {return false}
 		if d.offset_epoch != app.menu.target.epoch {return false}
+	}
+	#partial switch v in app.menu.target.v {
+	case Filter_Row_Target:
+		// A query change restarts the search (filter_gen): the rows the press
+		// named are not the rows on screen any more. An append keeps gen.
+		if !filter_list_owns(d) || d.filter_gen != v.filter_gen {return false}
+	case Cell_Target:
+		// The visible row still holds the line that was right-clicked. A sort, a
+		// filter change or a commit that reorders puts another line there without
+		// moving any byte, so offset_epoch alone cannot see it.
+		if !d.table {return false}
+		p, ok := table_row_start(d, v.row)
+		if !ok || p != v.line {return false}
 	}
 	return true
 }
@@ -1042,7 +1259,16 @@ menu_target_apply :: proc(app: ^App) -> bool {
 	case Preview_Target:
 		d.md_sel_a, d.md_sel_b, d.md_sel_on = v.a, v.b, v.on
 		if v.on {d.anchor = d.cursor} // the editor's goes, per the one-selection rule
-	case Header_Target, Tab_Target:
+	case Filter_Row_Target:
+		// The FILTER caret and selection go back, exactly as captured (the
+		// filter_return_apply shape: a direct restore, valid because the gen check
+		// above says the list is the one they were written against). The document
+		// caret is not touched -- it is hidden, and nothing here may move it.
+		d.fsel.on, d.fsel.all, d.fsel.focus = v.on, v.all, v.focus
+		d.fsel.anchor, d.fsel.caret = v.anchor, v.caret
+		d.fsel.gen = d.filter_gen
+		md_sel_clear(d)
+	case Header_Target, Tab_Target, Cell_Target:
 	}
 	return true
 }
@@ -1069,6 +1295,16 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 		if g, is_g := app.menu.target.v.(Gutter_Target); is_g && it.cmd == .Bookmark_Toggle {
 			d, _, _ := menu_target_doc(app)
 			if _, ok := doc_bookmark_toggle_at(d, g.line_start); !ok {
+				app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
+			}
+			return
+		}
+		// The filter view's the same way: a press inside a kept multi-row selection
+		// leaves the filter caret at one END of it, and the mark belongs on the row
+		// that was pointed at. Still the filter's row, never the hidden caret's.
+		if f, is_f := app.menu.target.v.(Filter_Row_Target); is_f && it.cmd == .Bookmark_Toggle {
+			d, _, _ := menu_target_doc(app)
+			if _, ok := doc_bookmark_toggle_at(d, f.line_start); !ok {
 				app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
 			}
 			return
@@ -1187,6 +1423,10 @@ Menu_State :: struct {
 	// reason `target` is: the command runs after the menu has closed, so anything
 	// it needs from the row has to outlive the menu.
 	ctx_payload: int,
+	// The captured link's text (Menu_Target.link_len bytes; menu_target_link).
+	// Here rather than in the target so a Menu_Target stays small to pass by
+	// value; it outlives the menu's close for the same reason `target` does.
+	link_buf:    [LINK_SCAN_CAP]u8,
 	// The context menu was opened from the keyboard. Only that open pre-arms a
 	// row; kept so a reopen of the same menu (the filter's) can honour it.
 	ctx_kbd:   bool,
