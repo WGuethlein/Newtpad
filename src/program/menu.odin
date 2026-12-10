@@ -1789,15 +1789,16 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 	// nothing here resolves the scroll: that is menu_settle's, in the input phase.
 	L := menu_layout(t, app, width, height)
 	x0, y0, dw, h := L.x0, L.y0, L.w, L.h
-	if trace != nil {
-		trace.x0, trace.y0, trace.w, trace.h = x0, y0, dw, h
-		clear(&trace.rows)
-	}
+	if trace != nil {clear(&trace.rows)}
 
-	plat.quads_draw(gfx, qp, []plat.Quad {
-			{pos = {x0 - sx(1), y0}, size = {dw + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
-			{pos = {x0, y0 + sx(1)}, size = {dw, h}, color = g_theme[.Bg_Panel]},
-		})
+	// The trace records the panel quad AS HANDED to the GPU, not the layout it
+	// came from: a trace that copies the producer can never see the draw drift.
+	box := []plat.Quad {
+		{pos = {x0 - sx(1), y0}, size = {dw + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
+		{pos = {x0, y0 + sx(1)}, size = {dw, h}, color = g_theme[.Bg_Panel]},
+	}
+	plat.quads_draw(gfx, qp, box)
+	if trace != nil {trace.x0, trace.y0, trace.w, trace.h = box[1].pos.x, box[1].pos.y, box[1].size.x, box[1].size.y}
 
 	gutter := L.gutter
 	pad := L.pad
@@ -1805,7 +1806,6 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 		i := r.i
 		it := items[i]
 		y := r.y
-		if trace != nil {append(&trace.rows, r)}
 		if it.cmd == .None && it.text != "" { // a label row: the filter's search box
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + sx(4), y + sx(3)}, size = {dw - sx(8), MENU_ITEM_H - sx(6)}, color = g_theme[.Bg_Raised]}})
 			// Muted when it is showing the prompt, primary when it is showing what
@@ -1813,12 +1813,18 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 			// cannot be read as a query that matches nothing.
 			typed := app.menu.query_len > 0
 			plat.text_draw(gfx, t, it.text, x0 + sx(12), y + MENU_ITEM_H - sx(9), UI_PX, g_theme[.Text_Primary] if typed else g_theme[.Text_Muted])
+			// The y and height the quad and text above were handed.
+			if trace != nil {append(&trace.rows, Menu_Row_Rect{i, y, MENU_ITEM_H})}
 			continue
 		}
 		if it.cmd == .None { // separator: its height is the layout's (item_h)
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + sx(8), y + r.h * 0.5}, size = {dw - sx(16), sx(1)}, color = g_theme[.Border_Strong]}})
+			if trace != nil {append(&trace.rows, Menu_Row_Rect{i, y, r.h})}
 			continue
 		}
+		// Recorded here, from the y every quad and text call below is handed (the
+		// highlight at y, MENU_ITEM_H tall; the label at y + MENU_ITEM_H - sx(7)).
+		if trace != nil {append(&trace.rows, Menu_Row_Rect{i, y, MENU_ITEM_H})}
 		on := item_enabled(app, it)
 		// Two states, two weights (UI spec 6): the keyboard cursor takes the accent
 		// fill because it is what Enter will run; the pointer takes bg_hover because

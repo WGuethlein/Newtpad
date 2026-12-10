@@ -11530,9 +11530,12 @@ when NEWTPAD_TESTS {
 							fails^ += 1
 							if fails^ <= 40 {fmt.printfln("  FAIL %s", msg)}
 						}
-						// The draw's box and rows ARE the layout's.
-						if trace.x0 != L.x0 || trace.y0 != L.y0 || trace.w != L.w || trace.h != L.h {
-							fail(&ok, &fails, fmt.tprintf("%s: the draw painted the box at %.1f,%.1f %.1fx%.1f, the layout says %.1f,%.1f %.1fx%.1f", here, trace.x0, trace.y0, trace.w, trace.h, L.x0, L.y0, L.w, L.h))
+						// The draw's box and rows ARE the layout's. The trace holds the panel
+						// quad and each row's y/h as handed to the quad and text calls, so a
+						// draw that re-derives a coordinate shows up here (it once recorded
+						// the layout's own row, and a y-from-origin draw passed).
+						if trace.x0 != L.x0 || trace.y0 != L.items_y0 || trace.w != L.w || trace.h != L.h {
+							fail(&ok, &fails, fmt.tprintf("%s: the draw painted the panel at %.1f,%.1f %.1fx%.1f, the layout says %.1f,%.1f %.1fx%.1f", here, trace.x0, trace.y0, trace.w, trace.h, L.x0, L.items_y0, L.w, L.h))
 						}
 						if len(trace.rows) != len(L.rows) {
 							fail(&ok, &fails, fmt.tprintf("%s: the draw painted %d rows, the layout has %d", here, len(trace.rows), len(L.rows)))
