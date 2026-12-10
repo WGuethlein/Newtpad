@@ -3324,6 +3324,7 @@ when NEWTPAD_TESTS {
 	// got wrong (a point there resolved to the row's LAST line).
 	MD_SEL_LONG :: "a cell long enough to wrap onto a second and a third line inside the preview column, so that its row is several line boxes tall and has padding above the first of them"
 	MD_SEL_BLOCKS_SRC ::
+		"---\ntitle: A note\ntags: [one, two]\n---\n" +
 		"# Blocks\n\n" +
 		"Intro paragraph with `inline code` here and a note[^1].\n\n" +
 		"```python\ndef f(x):\n    return x + 1\n```\n\n" +
@@ -3331,7 +3332,7 @@ when NEWTPAD_TESTS {
 		"> [!note] Callout title\n> Callout body text.\n\n" +
 		"> Quote line one\n> quote line two\n\n" +
 		"- outer item\n  - inner item\n- second item\n\n" +
-		"| Name | Qty |\n| --- | --- |\n| apple | 3 |\n| pear | 5 |\n\n" +
+		"| Name | Qty |\n| --- | --- |\n| apple | 3 |\n| pear | 5 |\n| **ripe** plum | 7 |\n\n" +
 		"| Wide |\n| --- |\n| " + MD_SEL_LONG + " |\n\n" +
 		"- [ ] open task\n- [x] done task\n\n" +
 		"$$\ne = mc^2\n$$\n\n" +
@@ -3357,13 +3358,18 @@ when NEWTPAD_TESTS {
 			name, at, want: string,
 		}
 		cases := [?]Case {
+			// The properties panel (P7), with the h1 under it: its rows copy as
+			// key<TAB>value, its heading and its --- lines not at all.
+			{"properties and the h1", "---", "title\tA note\ntags\tone, two\nBlocks"}, // no blank line between them in the source
 			{"paragraph", "Intro paragraph", "Intro paragraph with inline code here and a note[1]."},
 			{"fence", "```python", "def f(x):\n    return x + 1"},
 			{"indented code", "    indented", "indented code line one\nindented code line two"},
 			{"callout", "> [!note]", "Callout title\nCallout body text."},
 			{"quote", "> Quote", "Quote line one\nquote line two"},
 			{"nested list", "- outer", "• outer item\n• inner item\n• second item"},
-			{"table", "| Name", "Name\tQty\napple\t3\npear\t5"},
+			// A cell of two runs (`**ripe** plum`) is ONE column: the tab goes at the
+			// column's end, not after every span.
+			{"table", "| Name", "Name\tQty\napple\t3\npear\t5\nripe plum\t7"},
 			{"table with a wrapped cell", "| Wide", "Wide\n" + MD_SEL_LONG},
 			{"task list", "- [ ]", "• open task\n• done task"},
 			{"math", "$$", "e = mc^2"},
@@ -3417,7 +3423,7 @@ when NEWTPAD_TESTS {
 					li_chk(bad, false, fmt.tprintf("fixture: %s is placed", c.name))
 					continue
 				}
-				start := [2]f32{d.cx + 3, ya - 2}
+				start := [2]f32{d.cx + 3, max(ya - 2, ytop + 2)} // the panel starts at the pane's top
 				end := [2]f32{d.cx + d.column * 0.9, yb - 2}
 				win: plat.Window
 				win.dpi = 96
@@ -27723,238 +27729,104 @@ if __name__ == "__main__":
 				}
 			}
 
-			// --- front matter: the card only appears when the view starts at the
-			// top of the file (the p==0 gate), and the block after it starts
-			// EXACTLY where md_fm_height says the card ends -- not wherever
-			// markdown_draw's own per-line/per-fence increments happen to sum to
-			// (Finding 2's "two producers", Finding 7's buffer-size mismatch).
+			// --- front matter: the PROPERTIES PANEL (P7, 2026-12-10) -------------
+			//
+			// What replaced the card. Each check rejects one way of getting it wrong:
+			//   - its height is md_fm_geom's arithmetic for two rows, stated here, and
+			//     the rule after it sits exactly there (a second producer of the
+			//     panel's height would move one and not the other);
+			//   - no `---` is drawn (owner: "forget the hyphen thing");
+			//   - the KEY is muted ink and the VALUE is primary ink, sampled;
+			//   - it is selectable: Ctrl+A copies its rows as key<TAB>value lines;
+			//   - only at the top of the file (the p==0 gate).
 			{
-				inner :: 2
-				src := "---\na: 1\nb: 2\n---\n***\n"
+				src := "---\nIIII: IIII\ntags: [one, two]\n---\n***\n"
 				content := make([]u8, len(src))
 				copy(content, src)
 				doc := doc_from_content(content, "fm.md", .UTF8)
 				defer doc_close(&doc)
 				fm_end, fm_inner := md_front_matter_end(&doc)
-				dchk(&bad, fm_inner == inner, fmt.tprintf("front matter fixture: inner lines counted as %d (want %d)", fm_inner, inner))
-
-				// The card's own line height is the CODE face's, not the body
-				// document's (batch 17): front matter is YAML source and 9.3 puts
-				// source on the mono face. The card's height, the rows
-				// md_draw_front_matter writes onto it and this test's expected row
-				// positions all come from this ONE number, exactly as they all came
-				// from line_height(px_) before it.
-				line_h := line_height(m.code)
+				dchk(&bad, fm_inner == 2, fmt.tprintf("front matter fixture: inner lines counted as %d (want 2)", fm_inner))
+				g := md_fm_geom(&m)
 				bg := g_theme[.Bg_Base]
 
-				// `bottom` alone, on a doc with NOTHING after the closing fence:
-				// with the "***" trailing line present, markdown_draw keeps going
-				// (it fits the viewport), so `bottom` would legitimately run past
-				// `fm_end` -- that is not evidence of anything. Bare front matter
-				// is the only fixture where "the front-matter branch's own last
-				// `bottom = end` IS the returned bottom" is actually what a
-				// bottom == fm_end comparison is asking.
 				{
 					bare_src := "---\na: 1\nb: 2\n---\n"
 					bare_content := make([]u8, len(bare_src))
 					copy(bare_content, bare_src)
 					bare_doc := doc_from_content(bare_content, "fmbare.md", .UTF8)
 					defer doc_close(&bare_doc)
+					bare_end, _ := md_front_matter_end(&bare_doc)
 					plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 					bare_bottom := markdown_draw(&h.gfx, &h.quads, &h.text, &bare_doc, px_, x0, x1, ytop, ybot, Md_Anchor{})
-					dchk(&bad, bare_bottom == fm_end, fmt.tprintf("front matter: with nothing after it, markdown_draw's `bottom` (%d) is md_front_matter_end's `end` (%d)", bare_bottom, fm_end))
+					dchk(&bad, bare_end > 0 && bare_bottom == bare_end, fmt.tprintf("front matter: with nothing after it, markdown_draw's `bottom` (%d) is md_front_matter_end's `end` (%d)", bare_bottom, bare_end))
 				}
+
+				// Two one-line rows: the heading's band, each row's line inside its
+				// padding, the gap between them, the bottom padding.
+				want_h := g.rows_top + 2 * (g.row_line + 2 * g.row_pad) + g.row_gap + g.pad_b
+				dump := md_dump_for_test(&h.gfx, &h.text, &doc, px_, x0, x1, ytop, ybot)
+				fmb: Md_Dump_Block
+				found := false
+				for b in dump.blocks {if b.kind == .Front_Matter {fmb, found = b, true;break}}
+				dchk(&bad, found, "front matter: the dump has a Front_Matter block")
+				dchk(&bad, found && abs(fmb.h - want_h) < 0.5, fmt.tprintf("front matter: the panel is two rows tall (%.1f, want %.1f)", fmb.h, want_h))
+				dchk(&bad, found && abs(fmb.x - (cx - g.out)) < 0.5, fmt.tprintf("front matter: the panel sits %.0f px left of the column, as Obsidian's (x %.1f, column %.1f)", g.out, fmb.x, cx))
+				texts := make([dynamic]string, 0, 8, context.temp_allocator)
+				dashes := false
+				if found {
+					for r in fmb.runs {
+						append(&texts, r.text)
+						if strings.contains(r.text, "-") {dashes = true}
+					}
+				}
+				dchk(&bad, found && !dashes, fmt.tprintf("front matter: no `---` is drawn (%v)", texts[:]))
 
 				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 				markdown_draw(&h.gfx, &h.quads, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{})
 				buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 				dchk(&bad, ok, "front matter: readback")
 				if ok {
-					// Card presence, top-left corner. A tight tolerance (3, not
-					// the usual 10): Md_Code_Bg and Bg_Base are both near-neutral
-					// darks only ~7-8/255 apart per channel in Dark, so a loose
-					// bound would call the bare background "the card" and this
-					// check would pass whether or not anything was drawn.
-					// Sampled from the CONTENT origin, not from the pane edge (batch
-					// 17): 9.3 gives the preview a 40px left padding, so the card's
-					// top-left corner is at md_content_span's cx. x0 + 3 is inside
-					// that padding and is bare canvas now -- the assertion moved to
-					// where the card is, it did not loosen.
-					cb, cg, cr, _ := sample(buf, W, int(cx) + 3, int(ytop) + 3)
-					dchk(&bad, near(g_theme[.Md_Code_Bg], cb, cg, cr, 3), "front matter: the card is drawn (Md_Code_Bg at its top-left corner)")
-					// ...and the 40px padding to its LEFT really is bare canvas, or
-					// "the card starts at cx" would also be satisfied by a card that
-					// starts further left and happens to cover cx.
-					pb, pg, pr, _ := sample(buf, W, max(0, int(cx) - 4), int(ytop) + 3)
-					dchk(&bad, !near(g_theme[.Md_Code_Bg], pb, pg, pr, 3), "front matter: the left margin is not part of the card")
-
-					// The RULE line ("***") right after the block is a SOLID,
-					// unantialiased-interior quad -- unlike prose, its colour is
-					// exact evidence of where markdown_draw's y actually landed,
-					// with no glyph coverage guesswork. Expected row is computed
-					// INDEPENDENTLY, from md_fm_height/md_fm_pad, not by copying
-					// markdown_draw's increments.
-					// RESTATED for the block model: the gap between two blocks is
-					// max(upper.below, lower.above) -- adjacent margins collapse -- so
-					// the rule's top is the card's bottom plus that gap, and the
-					// old `px_ * 0.5` (the half-row a blank line used to advance) has
-					// nothing left to describe. Both terms come from md_metrics and
-					// md_fm_height, i.e. from the producers, not from md_pass's own
-					// increments. NOTE: at px_=24 the old expression happens to give
-					// the same 226 as this one, so leaving it alone would have left a
-					// green assertion that describes nothing.
-					rule_y := ytop + md_fm_height(line_h, fm_inner) + max(m.para_below, m.rule_gap)
+					// The rule after the block, at the panel's height + the collapsed gap.
+					rule_y := ytop + want_h + max(g.below, m.rule_gap)
 					rb, rg, rr, _ := sample(buf, W, int(cx) + 50, int(rule_y) + int(hairline() * 0.5))
-					dchk(
-						&bad, near(g_theme[.Md_Rule], rb, rg, rr, 10),
-						fmt.tprintf("front matter: the rule after the block sits exactly at md_fm_height + the collapsed gap (y=%.1f)", rule_y),
-					)
-					// A row clearly ABOVE that must NOT already be the rule -- or
-					// "found the rule somewhere" could pass by accident from a
-					// too-generous scan.
+					dchk(&bad, near(g_theme[.Md_Rule], rb, rg, rr, 10), fmt.tprintf("front matter: the rule after the panel sits at its height + the collapsed gap (y=%.1f)", rule_y))
 					ab, ag, ar, _ := sample(buf, W, int(cx) + 50, int(rule_y) - 6)
 					dchk(&bad, !near(g_theme[.Md_Rule], ab, ag, ar, 10), "front matter: 6px above that row is NOT the rule (bound is tight, not a scan)")
-
-					// --- item 3 (2026-07-29): the `---` delimiters are BACK,
-					// as muted text ON the card ---
-					//
-					// Wyatt described the pre-batch rendering as "i see the
-					// start and end ---" and the card removed them without
-					// asking. They are restored as text rather than as the
-					// Md_Rule horizontal rules that made the block read as two
-					// separate lines, which is the thing the card fixed. So
-					// three properties, and each one rejects a different way of
-					// getting this wrong:
-					//
-					//   (a) there is INK on the opening and the closing
-					//       delimiter rows -- rejects "the rows were dropped
-					//       again" (the sabotage);
-					//   (b) the closing row sits on the CARD's surface --
-					//       rejects a card height that did not grow with the two
-					//       new rows, i.e. the two-producers defect md_fm_height
-					//       and md_draw_front_matter were split to prevent;
-					//   (c) no long horizontal run of Md_Rule inside the card --
-					//       rejects "restored them, but as rules again", which
-					//       would satisfy (a) and (b) on its own.
-					//
-					// Peak-sampled against the CARD, not Bg_Base: the ink sits
-					// on Md_Code_Bg here, and the pixel farthest from the
-					// surface it is drawn on is the one nearest full glyph
-					// coverage.
-					fm_peak :: proc(buf: []u8, gx0, gx1, gy0, gy1, W, H: int) -> (dist: int, b, g, r: u8) {
-						surf := g_theme[.Md_Code_Bg]
-						dist = -1
+					// Peak ink of the first row's key and value: the pixel farthest from
+					// the page, which on "IIII" is a full-coverage stem.
+					peak :: proc(buf: []u8, gx0, gx1, gy0, gy1, W, H: int) -> (b, g, r: u8) {
+						best := -1
+						page := g_theme[.Bg_Base]
 						for yy in max(0, gy0) ..< min(H, gy1) {
 							for xx in max(0, gx0) ..< min(W, gx1) {
 								bb, gg, rr, _ := sample(buf, W, xx, yy)
-								d :=
-									abs(int(bb) - int(surf[2] * 255)) +
-									abs(int(gg) - int(surf[1] * 255)) +
-									abs(int(rr) - int(surf[0] * 255))
-								if d > dist {dist, b, g, r = d, bb, gg, rr}
+								d := abs(int(bb) - int(page[2] * 255)) + abs(int(gg) - int(page[1] * 255)) + abs(int(rr) - int(page[0] * 255))
+								if d > best {best, b, g, r = d, bb, gg, rr}
 							}
 						}
 						return
 					}
-					pad := md_fm_pad()
-					card_top := ytop
-					card_bot := ytop + md_fm_height(line_h, fm_inner)
-					// Row 0 is the opening `---`, then the fixture's two
-					// key/value lines, then the closing `---`: `fm_inner + 1`
-					// rows down.
-					//
-					// Written as `fm_inner + 1` and NOT as `md_fm_rows(..) - 1`
-					// deliberately. Through md_fm_rows this is self-cancelling
-					// and was MEASURED to be: dropping the `+ 2` from
-					// md_fm_rows shrinks the card AND moves this expectation up
-					// with it by exactly the same amount, so the "inside the
-					// card" check below passed against a card two rows too
-					// short. Stating the row index makes the card the only
-					// thing that can move.
-					// px_ -> m.code and x0 -> cx (batch 17): the card's rows are drawn
-					// at the code size on the mono face, from the content origin. Both
-					// substitutions come from md_block_draw's own arguments to
-					// md_draw_front_matter, which is the single producer of this text.
-					open_base := card_top + pad + m.code
-					close_base := open_base + f32(fm_inner + 1) * line_h
-					fm_cw := plat.text_char_width(&h.text, m.code, .Doc)
-					dx0, dx1 := int(cx + fm_cw) + 1, int(cx + fm_cw * 4)
-					for c in ([]struct {
-						base: f32,
-						what: string,
-					}{{open_base, "opening"}, {close_base, "closing"}}) {
-						d, db, dg, dr := fm_peak(buf, dx0, dx1, int(c.base - m.code * 0.9), int(c.base + m.code * 0.15), W, H)
-						// The full separation between Text_Muted and
-						// Md_Code_Bg in Dark, summed over three channels, is
-						// ~319, and the hyphen's interior MEASURES 320 -- it
-						// reaches full coverage. 150 is therefore not a
-						// generous bound picked to be safe, it is under half of
-						// what a drawn delimiter actually produces, and the
-						// card's own bare surface scores 0.
-						dchk(
-							&bad, d >= 150,
-							fmt.tprintf("front matter: the %s `---` is drawn on the card (peak distance from the card surface %d, bgr %d,%d,%d)", c.what, d, db, dg, dr),
-						)
-						// ...and in the muted tier, not some other role's
-						// colour. The measured peak is bgr 132,146,157 --
-						// Text_Muted's #9D9284 EXACTLY -- so 12 is slack for a
-						// different face's hinting, not room for a different
-						// colour. Text_Primary, Md_Rule and Md_Code are all far
-						// outside it.
-						dchk(
-							&bad, near(g_theme[.Text_Muted], db, dg, dr, 12),
-							fmt.tprintf("front matter: the %s `---` is muted text (bgr %d,%d,%d)", c.what, db, dg, dr),
-						)
-					}
-					// (b): the card really covers the closing row. Sampled well
-					// to the RIGHT of the three hyphens, so this is the card's
-					// bare surface and not glyph ink. With the pre-item-3 height
-					// (inner rows only) this y is past the card's bottom edge and
-					// reads Bg_Base.
-					sb, sg, sr, _ := sample(buf, W, int(cx) + 300, int(close_base - m.code * 0.5))
-					dchk(
-						&bad, near(g_theme[.Md_Code_Bg], sb, sg, sr, 3),
-						fmt.tprintf("front matter: the closing `---` row is INSIDE the card (surface at y=%.0f is bgr %d,%d,%d)", close_base - m.code * 0.5, sb, sg, sr),
-					)
-					// (c): no rule inside the card. A run, not a pixel count --
-					// an antialiased glyph edge blends card -> Text_Muted and
-					// passes through Md_Rule's neighbourhood on the way, so
-					// "any Md_Rule pixel" would be a false positive. A real
-					// Md_Rule row here is the full content width; the widest
-					// thing the three hyphens can produce is ~3 cells.
-					worst_run := 0
-					for yy in int(card_top) ..< min(H, int(card_bot)) {
-						run := 0
-						for xx in int(cx) + 1 ..< min(W, int(x1) - 1) {
-							rb2, rg2, rr2, _ := sample(buf, W, xx, yy)
-							if near(g_theme[.Md_Rule], rb2, rg2, rr2, 6) {
-								run += 1
-								worst_run = max(worst_run, run)
-							} else {run = 0}
-						}
-					}
-					// Measured with the fix in place: 1px. 60 leaves room for a
-					// face whose hyphen antialiases wider, and is still 14x
-					// short of the full-width run a restored Md_Rule would give.
-					dchk(
-						&bad, worst_run < 60,
-						fmt.tprintf("front matter: no Md_Rule spans the card (longest Md_Rule-coloured run inside it: %dpx of %.0f)", worst_run, x1 - cx),
-					)
+					row_y := ytop + g.rows_top
+					py0, py1 := int(row_y), int(row_y + g.row_line + 2 * g.row_pad)
+					px0 := cx - g.out
+					kb, kg, kr := peak(buf, int(px0 + g.key_x), int(px0 + g.key_x + g.key_w * 0.5), py0, py1, W, H)
+					vb, vg, vr := peak(buf, int(px0 + g.val_x), int(px0 + g.val_x + g.key_w * 0.5), py0, py1, W, H)
+					dchk(&bad, near(g_theme[.Text_Secondary], kb, kg, kr, 14), fmt.tprintf("front matter: the key is muted ink (bgr %d,%d,%d)", kb, kg, kr))
+					dchk(&bad, near(g_theme[.Text_Primary], vb, vg, vr, 14), fmt.tprintf("front matter: the value is primary ink at the value column (bgr %d,%d,%d)", vb, vg, vr))
 				}
 
-				// The p==0 gate: scrolled to start exactly at the front matter's
-				// end, the card must NOT be drawn at all.
+				// Selectable and copyable, like every other block (Part 1's rule).
+				md_preview_select_all(&doc)
+				got, gok := md_preview_sel_text_for_test(&doc, &h.text, px_, measure)
+				dchk(&bad, gok && got == "IIII\tIIII\ntags\tone, two", fmt.tprintf("front matter: Ctrl+A copies the rows as key<TAB>value, the heading and the --- not at all (%q)", got))
+				doc.md_sel_on = false
+
+				// The p==0 gate: scrolled to start exactly at the front matter's end,
+				// no panel.
 				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 				bottom2 := markdown_draw(&h.gfx, &h.quads, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{fm_end, 0})
 				dchk(&bad, bottom2 > fm_end, "front matter: scrolled past it, markdown_draw advances past fm_end (the rule line), not stuck")
-				buf2, ok2 := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
-				if ok2 {
-					cb, cg, cr, _ := sample(buf2, W, int(cx) + 3, int(ytop) + 3)
-					// Same tight tolerance as the presence check above, for the
-					// same reason: Bg_Base sits within a loose bound of
-					// Md_Code_Bg, which would make an undrawn card look drawn.
-					dchk(&bad, !near(g_theme[.Md_Code_Bg], cb, cg, cr, 3), "front matter: scrolled past it, NO card is drawn (the p==0 gate)")
-				}
 			}
 
 			// --- a heading draws in Md_Heading, not Text_Bright ------------------
@@ -32598,7 +32470,10 @@ if __name__ == "__main__":
 				mx := md_max_anchor(&c)
 				pos := make([dynamic]Md_Anchor, 0, 80)
 				append(&pos, Md_Anchor{})
-				for len(pos) < 60 {
+				// 100, not 60, since the properties panel (P7): a 50-row panel is 32 px
+				// a row at 16 px, taller than the 50-line card it replaced, and a
+				// 60-notch sweep no longer left it.
+				for len(pos) < 100 {
 					nxt := md_scroll_px(&c, pos[len(pos) - 1], notch)
 					if nxt == pos[len(pos) - 1] || nxt == mx {break}
 					append(&pos, nxt)

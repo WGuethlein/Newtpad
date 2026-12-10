@@ -1252,9 +1252,26 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x, y + b.y}, size = {b.w, b.h}, color = pal.mark_bg}})
 		}
 		if .Tag in st {
-			padx := md_tag_pad(m) // the shaper advanced by the same number (md_cont_span)
+			// The span's OWN left padding, which the shaper advanced by: md_tag_pad for
+			// an inline tag (md_cont_span), the same for a tags property (md_fm_layout),
+			// whose right padding also carries the gap to the next pill.
+			padx := lay.shape[b.span].pad_l
 			r := b.h * 0.5
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x - padx, y + b.y}, size = {b.w + 2 * padx, b.h}, color = pal.tag_bg, radius = {r, r, r, r}}})
+		}
+		if .Pill in st {
+			// A list property's item (P7): Obsidian's multi-select pill, a 1 px
+			// --background-modifier-border outline on nothing. Two quads, the outline
+			// and the page inside it -- this runs BEFORE md_block_draw's selection, so
+			// a selected pill still reads as selected.
+			padx := lay.shape[b.span].pad_l
+			ph := md_fm_pill_h(m)
+			py := y + b.y + (b.h - ph) * 0.5
+			r, e := ph * 0.5, hairline()
+			plat.quads_draw(gfx, qp, []plat.Quad{
+				{pos = {ox + b.x - padx, py}, size = {b.w + 2 * padx, ph}, color = g_theme[.Border_Subtle], radius = {r, r, r, r}},
+				{pos = {ox + b.x - padx + e, py + e}, size = {b.w + 2 * padx - 2 * e, ph - 2 * e}, color = g_theme[.Bg_Base], radius = {r - e, r - e, r - e, r - e}},
+			})
 		}
 	}
 	if lay.cls.fnote > 0 {
@@ -1775,6 +1792,7 @@ MD_DUMP_INLINE_TAG := [Md_Style]string {
 	.Ext       = "a",
 	.HSup      = "sup",
 	.Label     = "",
+	.Pill      = "", // inside the properties panel, which the comparer treats as one leaf
 }
 MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 	.Link = "external-link",
