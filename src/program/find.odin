@@ -2260,6 +2260,13 @@ filter_searching :: proc(doc: ^Document) -> bool {
 filter_banner_text :: proc(doc: ^Document) -> string {
 	state: string
 	switch {
+	case doc_filtering(doc) && doc.find.truncated:
+		// 09-07: the count is a floor, not the total -- the search stopped at
+		// MAX_MATCHES. A "+" and the reason, the same story filter_copy_notice
+		// tells about a copy taken from this list.
+		state = fmt.tprintf("%d+ matching lines (stopped at the match limit)", len(doc.filter_lines))
+	case doc_filtering(doc) && filter_searching(doc):
+		state = fmt.tprintf("%d+ matching lines (still searching)", len(doc.filter_lines))
 	case doc_filtering(doc):
 		state = fmt.tprintf("%d matching lines", len(doc.filter_lines))
 	case len(doc.find.query) == 0:

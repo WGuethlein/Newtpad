@@ -3865,6 +3865,196 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
 	}
 
+	// --- `newtpad filtercopytest` -- Ctrl+C in the filter view (spec §4) ---
+
+	// The listed lines of `src` (containing "x"), each with its own terminator,
+	// computed the dumb way over the bytes.
+	Fc_Line :: struct {
+		start, vis_end: int, // [start, vis_end): the line's content
+		term:           string, // "\n", "\r\n" or "" at EOF
+	}
+
+	@(private = "file")
+	fc_lines :: proc(src: string) -> []Fc_Line {
+		out := make([dynamic]Fc_Line, context.temp_allocator)
+		ls := 0
+		for ls <= len(src) {
+			nl := strings.index_byte(src[ls:], '\n')
+			le := len(src) if nl < 0 else ls + nl
+			ve, term := le, ""
+			if nl >= 0 {
+				term = "\n"
+				if le > ls && src[le - 1] == '\r' {ve, term = le - 1, "\r\n"}
+			}
+			if strings.contains(src[ls:ve], "x") {append(&out, Fc_Line{ls, ve, term})}
+			if nl < 0 {break}
+			ls = le + 1
+		}
+		return out[:]
+	}
+
+	@(private = "file")
+	fc_part :: proc(bad: ^int, label, eol_a, eol_b: string) {
+		// Alternating terminators when eol_a != eol_b: a Mixed document.
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 24 {
+			switch {
+			case i == 10:
+				strings.write_string(&sb, "x huge ")
+				for _ in 0 ..< RENDER_LINE_CAP + 3000 {strings.write_byte(&sb, 'h')}
+			case i % 2 == 0:
+				fmt.sbprintf(&sb, "line %d has x here", i)
+			case:
+				fmt.sbprintf(&sb, "line %d plain", i)
+			}
+			if i < 23 {strings.write_string(&sb, eol_a if i % 4 < 2 else eol_b)}
+		}
+		src := strings.to_string(sb)
+		want := fc_lines(src)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		li_chk(bad, filter_row_count(d) == len(want), fmt.tprintf("%s: the filter lists the %d lines with x (%d)", label, len(want), filter_row_count(d)))
+
+		// Partial first and last: row 1 from byte 3, to row 4 at byte 5.
+		filter_sel_set(d, want[1].start + 3, false)
+		filter_sel_set(d, want[4].start + 5, true)
+		exp := strings.builder_make(context.temp_allocator)
+		strings.write_string(&exp, src[want[1].start + 3:want[1].vis_end])
+		for r in 2 ..= 4 {
+			strings.write_string(&exp, want[r - 1].term)
+			strings.write_string(&exp, src[want[r].start:want[r].vis_end] if r < 4 else src[want[r].start:want[r].start + 5])
+		}
+		s, res, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		li_chk(bad, res == .Ok && n == 4 && s == strings.to_string(exp), fmt.tprintf("%s: a partial first and last row copy exactly, joined by each line's own terminator (%v, %d lines, %d bytes, want %d)", label, res, n, len(s), len(strings.to_string(exp))))
+
+		// Ctrl+A: every listed line, whole -- the 8 KiB+ one included -- and no
+		// terminator after the last.
+		filter_select_all(d)
+		all := strings.builder_make(context.temp_allocator)
+		for l, i in want {
+			if i > 0 {strings.write_string(&all, want[i - 1].term)}
+			strings.write_string(&all, src[l.start:l.vis_end])
+		}
+		s, res, n = filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		li_chk(bad, res == .Ok && n == len(want) && s == strings.to_string(all), fmt.tprintf("%s: Ctrl+A then copy == the join of every listed line (%d bytes, want %d)", label, len(s), len(strings.to_string(all))))
+		huge := want[5]
+		li_chk(bad, strings.contains(s, src[huge.start:huge.vis_end]) && huge.vis_end - huge.start > RENDER_LINE_CAP, fmt.tprintf("%s: the line longer than RENDER_LINE_CAP (%d bytes) is copied whole", label, huge.vis_end - huge.start))
+		li_chk(bad, !strings.has_suffix(s, "\n"), fmt.tprintf("%s: no terminator after the last row", label))
+	}
+
+	@(private = "file")
+	filter_copy_test_run :: proc() {
+		bad := 0
+		fmt.println("-- the bytes: partial rows, terminators, long lines --")
+		fc_part(&bad, "LF", "\n", "\n")
+		fc_part(&bad, "CRLF", "\r\n", "\r\n")
+		fc_part(&bad, "Mixed", "\n", "\r\n")
+
+		fmt.println("-- the limits and the honest failures --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 200 {fmt.sbprintf(&sb, "row %d %s\n", i, "x match" if i % 2 == 0 else "filler")}
+			k: Fk_Doc
+			fk_open(&k, strings.to_string(sb), "x", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			filter_select_all(d)
+			full, fres, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			_, res, _ := filter_sel_text(d, len(full) - 1, context.temp_allocator)
+			_, res2, _ := filter_sel_text(d, len(full), context.temp_allocator)
+			li_chk(&bad, fres == .Ok && res == .Too_Large && res2 == .Ok, fmt.tprintf("one byte over the limit is Too_Large, exactly at it is Ok (%v, %v)", res, res2))
+			win: plat.Window
+			cb0, cok0 := plat.clipboard_get_text(nil, context.temp_allocator)
+			k.app.notice = ""
+			filter_copy(&k.app, d, &win, len(full) - 1)
+			cb1, cok1 := plat.clipboard_get_text(nil, context.temp_allocator)
+			li_chk(&bad, cb0 == cb1 && cok0 == cok1, "over the limit, the clipboard is untouched")
+			li_chk(&bad, k.app.notice_kind == .Error && strings.contains(k.app.notice, "Could not copy"), fmt.tprintf("...and an error says so (%q)", k.app.notice))
+			// An empty selection: no copy, no error.
+			k.app.notice, k.app.notice_kind = "", .Info
+			r0, _ := filter_row_at(d, 0)
+			filter_sel_set(d, r0.line_start + 2, false)
+			_, eres, _ := filter_sel_text(d)
+			filter_copy(&k.app, d, &win)
+			li_chk(&bad, eres == .Empty && k.app.notice == "", fmt.tprintf("an empty selection is a silent no-op (%v, notice %q)", eres, k.app.notice))
+			// A truncated list: the copy and the banner tell the same story.
+			d.find.truncated = true
+			note := filter_copy_notice(d, 7)
+			banner := filter_banner_text(d)
+			li_chk(&bad, strings.contains(note, "match limit") && strings.contains(note, "7 LINES"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
+			li_chk(&bad, strings.contains(banner, "+ matching") && strings.contains(banner, "match limit"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
+			d.find.truncated = false
+			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+ matching"), fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
+
+			// A query change discards the selection.
+			filter_sel_set(d, r0.line_start, false)
+			r3, _ := filter_row_at(d, 3)
+			filter_sel_set(d, r3.line_start + 2, true)
+			_, okr, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			find_input_rune(d, ' ')
+			find_wait(d)
+			_, after, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, okr == .Ok && after == .Empty && !filter_sel_live(d), fmt.tprintf("a query change discards the selection through filter_gen (%v -> %v)", okr, after))
+		}
+
+		fmt.println("-- an append keeps the selection, and Ctrl+A grows with it --")
+		// Through a real file and doc_absorb_append -- the tail-follow path, which
+		// extends the search (find_absorb_append) rather than restarting it.
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		dir, _ := filepath.join({tmp, "newtpad-filtercopytest"}, context.temp_allocator)
+		if !os.exists(dir) {_ = os.make_directory(dir)}
+		path := fmt.tprintf("%s\\grow.log", dir)
+		append_file :: proc(path, s: string) -> plat.File_Stamp {
+			f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+			os.write(f, transmute([]u8)s)
+			os.close(f)
+			return plat.file_stamp(path)
+		}
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 50 {fmt.sbprintf(&sb, "row %d %s\n", i, "x match" if i % 2 == 0 else "filler")}
+			plat.file_write_atomic(path, transmute([]u8)strings.to_string(sb))
+			k: Fk_Doc
+			k.app.settings = settings_default()
+			menu_init(&k.app.menu)
+			k.doc = new(Document)
+			ok: bool
+			k.doc^, ok = doc_open(path)
+			app_activate(&k.app, app_add(&k.app, k.doc))
+			for !doc_index_done(k.doc) {time.sleep(time.Millisecond)}
+			defer app_destroy(&k.app)
+			d := k.doc
+			find_open(d, false)
+			find_input_rune(d, 'x')
+			find_wait(d)
+			find_set_filter(d, true)
+			li_chk(&bad, ok && filter_list_owns(d), "fixture: a real file, filtered")
+			r1, _ := filter_row_at(d, 1)
+			r2, _ := filter_row_at(d, 2)
+			filter_sel_set(d, r1.line_start + 1, false)
+			filter_sel_set(d, r2.line_start + 4, true)
+			before, _, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			gen := d.filter_gen
+			n0 := filter_row_count(d)
+			absorbed := doc_absorb_append(d, append_file(path, "row 50 x appended\nrow 51 filler\nrow 52 x appended too\n"))
+			find_wait(d)
+			li_chk(&bad, absorbed, "the append was absorbed, not reloaded")
+			kept, kres, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, filter_row_count(d) == n0 + 2 && d.filter_gen == gen, fmt.tprintf("the append extends the list without a restart (%d -> %d rows, gen %d -> %d)", n0, filter_row_count(d), gen, d.filter_gen))
+			li_chk(&bad, kres == .Ok && kept == before, fmt.tprintf("...and the selection survives it, byte for byte (%q)", kept))
+			filter_select_all(d)
+			d.disk_stamp = plat.file_stamp(path) // the watcher's half of an absorb
+			a2 := doc_absorb_append(d, append_file(path, "row 53 x after ctrl+a\n"))
+			find_wait(d)
+			li_chk(&bad, a2, "the second append was absorbed too")
+			s, _, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, n == filter_row_count(d) && strings.has_suffix(s, "row 53 x after ctrl+a"), fmt.tprintf("Ctrl+A covers rows appended after it (%d lines of %d)", n, filter_row_count(d)))
+		}
+		mode_done("filtercopytest", bad)
+	}
+
 	@(private = "file")
 	filter_key_test_run :: proc() {
 		bad := 0
@@ -45786,6 +45976,13 @@ when NEWTPAD_TESTS {
 		// keyboard: editor parity, sparse steps, routing, read-only.
 		if os.args[1] == "filterkeytest" {
 			filter_key_test_run()
+			return true
+		}
+
+		// `newtpad filtercopytest` -- one-argument, sweepable. Ctrl+C in the
+		// filter view: the bytes, the terminators, the limits.
+		if os.args[1] == "filtercopytest" {
+			filter_copy_test_run()
 			return true
 		}
 

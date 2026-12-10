@@ -5272,6 +5272,79 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 	filter_sel_set(doc, target, select)
 }
 
+// --- copying the filter selection (spec §4) -------------------------------------
+
+// Refuse, whole, a copy bigger than this: a partial clipboard reported as a
+// copy is the dangerous case (§6db). Not yet measured against a 100k-line
+// Ctrl+A -- owed, see HANDOFF §6dl.
+FILTER_COPY_MAX :: 32 * 1024 * 1024
+
+Filter_Copy :: enum u8 {
+	Ok,
+	Empty, // nothing selected: a silent no-op (the MD-03 precedent)
+	Too_Large, // over `limit`: refused whole, nothing returned
+	Unreadable, // a mapped read came back short
+}
+
+// The visible filtered lines in the selection, partial first and last, each
+// pair joined by the FIRST line's own terminator bytes (\n or \r\n -- "the
+// document's line ending" for LF and CRLF files, and the honest answer for a
+// Mixed one), with no terminator after the last.
+//
+// Line ends are the REAL ones, scanned from the segment's start with the copy's
+// remaining budget as the cap -- never the display row's RENDER_LINE_CAP, which
+// would silently truncate a long line (Shape A). A line longer than the budget
+// is over the limit by definition and refuses the copy.
+filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := context.allocator) -> (s: string, res: Filter_Copy, lines: int) {
+	lo, hi, ok := filter_sel_range(doc)
+	if !ok || lo >= hi {return "", .Empty, 0}
+	ri, rok := filter_row_of(doc, lo)
+	if !rok {ri = 0}
+	buf := make([dynamic]u8, 0, min(hi - lo, limit, 1 << 20), allocator)
+	term: [2]u8
+	nterm := 0
+	for ; ri < filter_row_count(doc); ri += 1 {
+		r, _ := filter_row_at(doc, ri)
+		if r.line_start >= hi {break}
+		if r.kind == .Gap {continue}
+		start := max(lo, r.line_start)
+		budget := limit - len(buf) - nterm
+		if budget < 0 {
+			delete(buf)
+			return "", .Too_Large, 0
+		}
+		le := base.pt_line_end_cap(&doc.pt, start, budget + 2)
+		ve := base.pt_row_vis_end(&doc.pt, start, le, true)
+		end := min(hi, ve)
+		if lines > 0 {append(&buf, ..term[:nterm])}
+		if n := end - start; n > 0 {
+			if len(buf) + n > limit {
+				delete(buf)
+				return "", .Too_Large, 0
+			}
+			at := len(buf)
+			resize(&buf, at + n)
+			if base.pt_read(&doc.pt, start, buf[at:]) != n {
+				delete(buf)
+				return "", .Unreadable, 0
+			}
+		}
+		lines += 1
+		// This line's own terminator, for the join before the NEXT row.
+		nterm = 0
+		if le < doc.pt.length && le > ve {
+			term[0], term[1], nterm = '\r', '\n', 2
+		} else if le < doc.pt.length {
+			term[0], nterm = '\n', 1
+		}
+	}
+	if len(buf) > limit {
+		delete(buf)
+		return "", .Too_Large, 0
+	}
+	return string(buf[:]), .Ok, lines
+}
+
 // Ctrl+A in the filter view: every listed row, resolved at use time so rows
 // appended afterwards are in it (spec owner decision 6).
 filter_select_all :: proc(doc: ^Document) {

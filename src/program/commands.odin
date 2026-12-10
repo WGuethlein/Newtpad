@@ -1490,6 +1490,42 @@ leave_table_view :: proc(doc: ^Document) {
 // .Block_Extend_Right and nothing else.
 command_named :: proc(ev: plat.Key_Event) -> bool {return ev.key == .None}
 
+// Ctrl+C in the filter view (spec §4): the visible filtered lines, or an honest
+// refusal. Over the limit the clipboard is left untouched and an error says so;
+// an empty selection is silent; a clipboard that refuses is an error rather
+// than the silent no-op the editor's Copy has always been. `limit` is a
+// parameter so filtercopytest can reach the refusal without 32 MB of fixture.
+filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_COPY_MAX) {
+	s, res, lines := filter_sel_text(doc, limit)
+	defer delete(s)
+	switch res {
+	case .Empty:
+	case .Too_Large:
+		app_error(app, fmt.tprintf("Could not copy: the selection is over %d MB", limit / (1024 * 1024)) if limit >= 1024 * 1024 else fmt.tprintf("Could not copy: the selection is over %d bytes", limit))
+	case .Unreadable:
+		app_error(app, "Could not copy: part of the file could not be read")
+	case .Ok:
+		if !plat.clipboard_set_text(w.hwnd if w != nil else nil, s) {
+			app_error(app, "Could not copy: the clipboard did not accept the text")
+			return
+		}
+		if note := filter_copy_notice(doc, lines); note != "" {app_note(app, note)}
+	}
+}
+
+// A copy that succeeded but is not the whole story says so, in the same words
+// the banner uses for the same condition (filter_banner_text): the list stopped
+// at the match limit, or the search has not finished.
+filter_copy_notice :: proc(doc: ^Document, lines: int) -> string {
+	if doc.find.truncated {
+		return fmt.tprintf("[COPIED %d LINES - the filter stopped at the match limit]", lines)
+	}
+	if filter_searching(doc) {
+		return fmt.tprintf("[COPIED %d LINES - the filter is still searching]", lines)
+	}
+	return ""
+}
+
 // command_dispatch's filter-view interception. Returns true when it handled (or
 // refused) the command; false lets the ordinary arm run.
 //
@@ -1517,6 +1553,9 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 		return true
 	case .Select_All:
 		filter_select_all(doc)
+		return true
+	case .Copy:
+		filter_copy(app, doc, w)
 		return true
 	case .Bookmark_Toggle:
 		// On the FILTER caret's line, through the editor's own toggle: the hidden
@@ -1774,7 +1813,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				app_note(app, fmt.tprintf("[COLUMN COPY REFUSED - a row could not be read, or the rectangle spans more than %d rows]", BLOCK_EDIT_MAX_LINES))
 			}
 		} else if s := doc_selected_text(doc, context.temp_allocator); s != "" {
-			plat.clipboard_set_text(w.hwnd, s)
+			// The return value used to be dropped, so a clipboard that refused
+			// the text (05-04's invalid UTF-8 makes that reachable) was a Ctrl+C
+			// that silently did nothing. Filter-selection spec §4.
+			if !plat.clipboard_set_text(w.hwnd, s) {app_error(app, "Could not copy: the clipboard did not accept the text")}
 		}
 	case .Cut:
 		if block_active(doc) {
