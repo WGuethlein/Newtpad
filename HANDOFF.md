@@ -10021,7 +10021,11 @@ its body, nor a misspelling more than two edits away that does not end in `test`
 §6dg drove the keyboard. This drives the mouse, names every clickable thing from the producers the
 frame hit-tests against, takes every headless mode off the owner's real clipboard, and puts the
 driver behind an MCP server. Usage: `tools/drive/README.md`. All of it is `when NEWTPAD_TESTS`;
-the release exe is byte-for-byte the same size before and after (1,540,608 bytes).
+the release exe is the same size before and after: 1,540,608 bytes at the old merge-base, and
+**1,561,600 bytes on `main` (4466cdf) and on this branch rebased onto it**, both built from a
+same-length scratch path (Odin embeds source paths for its panic locations, so a build from a
+longer directory name is 512 bytes bigger and looks like a product change when it is not).
+`drawcount`'s 22 lines are identical between the two.
 
 ### Mouse: the virtual pointer, and what is refused
 
@@ -10036,8 +10040,14 @@ the release exe is byte-for-byte the same size before and after (1,540,608 bytes
   no handler, and `DefWindowProc` turns a right-up on the caption into the system menu.
 - **Every press is classified by the window's own `window_nc_hit`** before it is sent. Caption and
   border presses are refused (`refused_nonclient`): `DefWindowProc` would enter the OS move/size
-  loop, which tracks the *real* pointer. Maximize is refused (R1, as §6dg). Min and close go in as
-  the real `WM_NCLBUTTONDOWN`, so a close click runs the real close path, dialogs included.
+  loop, which tracks the *real* pointer. Maximize is refused (R1, as §6dg). **Minimize is refused
+  too** (review fix): it used to go in as `SW_SHOWMINNOACTIVE` on a visible driven window, and a
+  window with no taskbar button is parked by the shell wherever its minimized arrangement says —
+  possibly as a small title bar at the bottom-left of the *primary* monitor, the one the owner
+  games on — which was never measured, and nothing but the driver could restore it.
+  `drive_press_allowed` refuses it and wnd_proc's `HT_MINBUTTON` case is a driven no-op as the
+  second line. Close goes in as the real `WM_NCLBUTTONDOWN`, so a close click runs the real close
+  path, dialogs included.
 - `tab_detach` stays a no-op (refused and recorded): a tab dragged off the strip is T6.
 - **Two product facts the driver surfaced.** `WM_MOUSEHWHEEL` is unhandled — a tilt does nothing,
   and the reply says so; **Shift+wheel** is the product's horizontal scroll. And `frame_wheel` scrolls
@@ -10058,10 +10068,17 @@ floor of its centre. The palette is modal: while it is up the table is the palet
 Each reply also carries `dispatched` — every command `frame_command` ran while it was in flight,
 with the palette's pick — so a click's effect is named by the product, not guessed by the test.
 
+**Text positions are exposed** (review fix): `mouse at:{offset}` / `at:{line,col}`, and a drag's
+`to_at`, find their point by *probing `doc_pos_at`* — the predicate the editor's own press asks —
+per drawn row: the row's two ends bracket the target, then a binary search along x finds the first
+pixel that resolves to it. There is still no offset→pixel formula anywhere, so nothing can drift
+from the click; a position no drawn pixel reaches is `not_visible` (scroll first), and a view the
+editor press does not serve (overlay, grid, filter, full Preview) is `not_exposed`.
+
 **Not exposed** (listed by `layout` under `not_exposed`, each with its reason): `settings.*` — the
 Settings and Font pages have no mouse targets at all (`main` zeroes every press while
-`doc.kind != .Text`); text positions — `mouse at:{line,col}` is declined, because `doc_draw` turns
-only the caret's offset into a pixel, inline (spec R8); preview text and preview links —
+`doc.kind != .Text`), so this is blocked by the *product*: a real user cannot click a settings row
+either, and the driver can only expose one once a settings hit-test exists; preview text and preview links —
 `md_preview_pos_at` / `md_preview_link_at` answer pixel→thing only, with no rect side (a drag across
 `md.pane` covers selection); `table.edge[c]` — the resize grab is a ±4 px predicate
 (`table_edge_at`) with no rect; scrollbar *tracks* — a track press lands relative to the thumb, so
@@ -10076,7 +10093,10 @@ effect `filter_jump`. Each is the next producer to extract when a test needs it.
 selection drag and the Alt block flag). `select`/`block_alt` are `main`'s locals, which the
 product re-arms at the next press rather than clearing at release (harmless — every reader also
 needs `mouse_down`), so the dump reports them only while the button is held. `state.doc` gains
-`block`, `table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`, `table_sorted`.
+`block`, `table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`, `table_sorted`,
+`table_sort_cols`. The frame-end hook builds `Drag_Latches` with **named** fields and an `#assert`
+on its size beside the list (review fix: it was positional, so a new latch would have taken a
+neighbour's slot and still compiled).
 
 ### The seam test (`tools/drive/seamtest.py`, selftest group `t4`)
 
@@ -10087,7 +10107,7 @@ and asserts each widget's named effect against the state change and `dispatched`
 Shift+wheel, a 10-frame preview drag that selects text, a drag released at y=-30 that leaves no
 latch, a drag released over the close button that does not close, and every refusal.
 **Green: 49 / 127 / 127 widget clicks at the three sizes, plus 20 gesture checks** (~11 min on a
-debug build; it is the bulk of `selftest.py`'s 686 s).
+debug build; it was the bulk of `selftest.py`'s 686 s — see *Runtime* below for the default now).
 
 **The seam test found two things in this branch before it shipped.** The off-window release (above)
 and **producers that lay out past the window**: at 318×240 `palette_layout` places rows 4–11 below
@@ -10103,9 +10123,30 @@ the dump only (`drive_layout`'s `add`), so `on:` resolves to the wrong spot — 
 plus). The same offset on *every* rect pressed `caption.max`'s shifted centre onto close and killed
 the instance — a louder version of the same miss. The offset on `status.cell[*]` did **not** fail at
 318×240: the cells are wider than 37 px and two of them have effect `none`, which a miss cannot
-violate. That is a real limit of an effect-`none` assertion. (2) `window_nc_hit` answers
-`HT_MAXBUTTON` for the close strip: `FAIL 318x240 caption.close is in the layout`. Both restored and
-re-run green.
+violate. (2) `window_nc_hit` answers `HT_MAXBUTTON` for the close strip: `FAIL 318x240
+caption.close is in the layout`. Both restored and re-run green.
+
+**Review fixes to the seam test.** The effect-`none` hole above is closed: each `none` status cell
+is now clicked just inside and just outside both of its edges, and each of those points must
+dispatch exactly what the layout says is there (the neighbour's command, or nothing). The same
++37 px status sabotage now fails at both sizes: `FAIL 1280x720 status.cell[1] (301 lines) column
+left of it, x=188: dispatches ['Goto_Line'] as the layout says (status.cell[0]) -- got []`. Palette
+rows carry `pick_cmd`/`pick_slot` and the click must pick *that* (sabotage: rows shifted one row
+down → `FAIL 1280x720 palette.row[0] (Go to Start of File): Palette_Confirm picks {'pick_cmd':
+'Doc_Start'} -- [... 'Doc_End']`, eleven more); a header click must sort *that* column (sabotage:
+headers shifted one column → `FAIL 1280x720 table.header[0]: sorts the grid by column 0 (sort
+columns [1])`); `link[k]` rects are kept only where `links_hit` resolves their centre to the same
+link. `at` was sabotaged by one column (`FAIL mouse at:{line 5, col 10} puts the caret there (got
+line 5 col 11, None)`, seven FAILs). **Still weakly checked:** `palette`/`palette.query` and
+`menu.dropdown` (stays open), `md.pane` (a click leaves the caret alone), disabled `menu.item`s
+(dispatch nothing), `editor`/`gutter` (the caret moved — `at` covers *where*), `caret`,
+`table.header[c].chevron` (a menu opened, not whose), `status.error` and `history.row[k]` (no
+fixture raises them), `tabs.overflow`; menu rows run only under `--full`.
+
+**Runtime.** The default (selftest `t4`, so `tools\sweep.ps1`) is now **one size, every part but
+the menus**: 75 widget clicks plus the gestures in ~2.5 min (text 58 s, status edges 5 s, find 20 s,
+palette 27 s, grid 35 s, markdown 13 s, close 2 s, gestures 20 s). `seamtest.py --full` keeps the
+three sizes and the menus (~12 min); run it when a producer or the window's edges change.
 
 ### Every headless mode runs on a virtual clipboard
 
@@ -10147,6 +10188,19 @@ it; `screenshot` returns an MCP `image` block. `mcp_smoke.py` (selftest group `m
 end: initialize, the tool list, an unknown method, type → state → layout → click → screenshot (PNG
 magic) → clipboard → a refused press as `isError` → stop, and no instance left.
 
+**Review fixes.** A queued `save_file` answer is where a driven Save As *writes*, and an `open_file`
+answer is a file a driven Ctrl+S then writes in place; both used to pass through unchecked, so an
+MCP client could write anywhere the owner can. `newtpad_dialog` and the CLI's `dialog` now resolve
+every path (`realpath`) and refuse one outside the instance's scratch directory; a relative path
+lands in its `files` dir. `newtpad_start`'s `files` must be regular files. On stdin close the
+server now kills every instance it started, rather than relying on `--parent-pid` alone. No tool
+takes an exe path (it always runs a copy of `build\newtpad.exe`), the screenshot goes through a
+temp file the server deletes, and `.mcp.json`'s command is `python tools\drive\newtpad_mcp.py`,
+relative to the repo. `mcp_smoke.py` now checks the refusals and the stdin-close cleanup; with the
+path check and both cleanups removed it printed five FAILs, among them `FAIL newtpad_dialog: a
+save_file path outside the instance's scratch is refused` and `FAIL stdin closed: the server exited
+(code 0) and its instance is gone (alive True)`.
+
 ### `main.odin` hunks (three, all gated)
 
 `frame_command` records each dispatch (`drive_note_command`); `render_frame` stores the drawn caret
@@ -10158,10 +10212,18 @@ quad into `g_drive_caret`; the frame-end hook passes the drag latches, `sel_drag
 - **T6 tear-off / multi-window**: a drag off the strip is still refused.
 - **Replay/promote** (T7's other half): transcripts are written but cannot be replayed or promoted
   into a headless mode; **seed regressions** — none of the reported-bugs list is yet a driven script.
-- The not-exposed producers above, in the order tests need them; the text-position producer (R8)
-  unblocks the most.
-- The seam test is slow (~5 min per size on a debug build) because it restarts the instance to
-  return to a known state; a cheaper reset would let it run on every commit.
+- The not-exposed producers above, in the order tests need them. `settings.*` needs a **product**
+  settings hit-test first (the page takes no mouse today).
+- **Product bug, not fixed — the grid's sort summary is cut off at narrow widths.** Repro: a CSV in
+  table view at `--size 318,240` (hidden), click `table.header[0]`, then `layout`:
+  `table.summary.clear` is at x=235 with w=77 — clipped to the window — while at 1280×720 the same
+  label is 333 px wide; the screenshot shows the status line ending in `sorted b`, so the "click to
+  clear" text, and two thirds of the button, are past the right edge. `table_summary_layout` places
+  it after the row/column counts with no regard for the width.
+- **Measure where a minimized, taskbar-less driven window is parked**, on a spare desktop, before
+  letting the driver minimize.
+- The full seam test is slow (~12 min) because it restarts the instance to return to a known
+  state; a cheaper reset would let all of it run on every sweep.
 - `WM_MOUSEHWHEEL` is unhandled in the product — a tilt wheel does nothing. Product decision, not
   driver work.
 
