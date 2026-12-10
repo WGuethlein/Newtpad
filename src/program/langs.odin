@@ -499,7 +499,10 @@ langs_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	rep := langs_load_all(app)
 	if app != nil {
 		if rep.failed > 0 {
-			app_note(app, fmt.tprintf("[%s -- this language was not loaded]", rep.first_error), .Error)
+			// "not loaded" was wrong on a reload: a file that stops parsing keeps
+			// its last good version (seen live on 2026-12-09, the first time the
+			// driver saved a broken definition).
+			app_note(app, fmt.tprintf("[%s -- not applied; its last good version stays in use]", rep.first_error), .Error)
 		} else if rep.warnings > 0 {
 			app_note(app, fmt.tprintf("[LANGUAGES RELOADED - %d warning%s, see the log]", rep.warnings, "" if rep.warnings == 1 else "s"))
 		} else {
