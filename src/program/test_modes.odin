@@ -7925,8 +7925,8 @@ when NEWTPAD_TESTS {
 		free_all(context.temp_allocator)
 		li_chk(
 			bad,
-			lay.cls.content == "alpha beta gamma",
-			fmt.tprintf("content is %q (want \"alpha beta gamma\"), read after the temp arena that built it was freed", lay.cls.content),
+			lay.cls.content == "alpha\nbeta\ngamma",
+			fmt.tprintf("content is %q (want \"alpha\\nbeta\\ngamma\"), read after the temp arena that built it was freed", lay.cls.content),
 		)
 		li_chk(bad, lay.multiline, "the block is marked multiline")
 		// "alpha\nbeta\ngamma\n" is 17 bytes; gamma's newline sits at offset 16, so
@@ -8005,45 +8005,36 @@ when NEWTPAD_TESTS {
 		defer headless_gpu_destroy(&h)
 		m := md_metrics(&h.text, 16)
 
-		// Control: no marker anywhere. This is what makes "2" meaningful below --
-		// without it, 2 line boxes on a joined 2-line fixture could just as well
-		// be the ordinary space-join wrapping at the measure.
+		// No marker anywhere. Until 6dr this was the CONTROL (a soft break joined
+		// with a space, 1 line box); Obsidian renders every source line break, so
+		// it is now a break like the hard ones below. Changed deliberately.
 		{
 			d := pj_doc("alpha\nbeta\n")
 			defer doc_close(&d)
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
-			li_chk(bad, len(lay.sh.line_boxes) == 1, fmt.tprintf("no marker: %d line boxes (want 1)", len(lay.sh.line_boxes)))
+			li_chk(bad, len(lay.sh.line_boxes) == 2, fmt.tprintf("no marker: a SOFT break is a line break too, as in Obsidian: %d line boxes (want 2)", len(lay.sh.line_boxes)))
 		}
 
-		// THE NEAR MISS, and the reason it is here: a 2026-08-01 review found the
-		// shipped hard-break code correct but untested against the adjacent wrong
-		// rule. Relaxing the marker from `has_suffix(l, "  ")` to
-		// `has_suffix(l, " ")` -- ONE trailing space, a real CommonMark violation
-		// and an easy thing to write -- left mdjointest at 0 failures. Every case
-		// in this proc was satisfied by it: the control has no trailing space at
-		// all, and both positive cases carry markers a one-space rule still
-		// matches. A single trailing space is ordinary insignificant whitespace
-		// and must join as a space, so this fixture is the discriminator, and it
-		// is the ONLY row here that changes under that edit.
+		// One trailing space. Before 6dr this was the near miss that told a
+		// two-space hard break from ordinary whitespace; since every break renders
+		// now, it breaks too, and what it still pins is that the stray space is
+		// stripped rather than drawn.
 		{
 			d := pj_doc("alpha \nbeta\n")
 			defer doc_close(&d)
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
-			li_chk(bad, len(lay.sh.line_boxes) == 1, fmt.tprintf("ONE trailing space is not a hard break: %d line boxes (want 1)", len(lay.sh.line_boxes)))
+			li_chk(bad, len(lay.sh.line_boxes) == 2, fmt.tprintf("ONE trailing space: still a break (every break is, since 6dr): %d line boxes (want 2)", len(lay.sh.line_boxes)))
 		}
 
-		// The same gap for the other whitespace character. CommonMark says spaces;
-		// a trailing tab is not a hard break. `trim_right(l, " \t")` strips a tab
-		// from the emitted text, which is what makes "did the marker check also
-		// accept it" invisible in the joined string and visible only here.
+		// The same for a trailing tab: a break (6dr), and the tab stripped.
 		{
 			d := pj_doc("alpha\t\nbeta\n")
 			defer doc_close(&d)
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
-			li_chk(bad, len(lay.sh.line_boxes) == 1, fmt.tprintf("a trailing tab is not a hard break: %d line boxes (want 1)", len(lay.sh.line_boxes)))
+			li_chk(bad, len(lay.sh.line_boxes) == 2, fmt.tprintf("a trailing tab: still a break (every break is, since 6dr): %d line boxes (want 2)", len(lay.sh.line_boxes)))
 		}
 
 		// Two trailing spaces on the first line.
@@ -8337,7 +8328,7 @@ when NEWTPAD_TESTS {
 			defer md_layout_free(&lay)
 			free_all(context.temp_allocator)
 			li_chk(
-				bad, lay.cls.content == "item text continues here",
+				bad, lay.cls.content == "item text\ncontinues here",
 				fmt.tprintf("a forward walk into the marker line joins the wrapped line, its indent folded away (%q)", lay.cls.content),
 			)
 			li_chk(bad, lay.multiline, "...and the continued item is marked multiline")
@@ -8362,7 +8353,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, lay.indent == solo_indent, fmt.tprintf("...at the item's own indent (%v, want %v)", lay.indent, solo_indent))
 			li_chk(bad, lay.marker == solo_marker, fmt.tprintf("...and the item's own marker inset (%v, want %v)", lay.marker, solo_marker))
 			li_chk(
-				bad, lay.cls.content == "item text continues here",
+				bad, lay.cls.content == "item text\ncontinues here",
 				fmt.tprintf("...and both lines' text (%q)", lay.cls.content),
 			)
 		}
@@ -8398,7 +8389,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, lay.cls.kind == .Quote, fmt.tprintf("the continued quote is a QUOTE block (%v, want .Quote)", lay.cls.kind))
 			li_chk(bad, lay.cls.level == 1, fmt.tprintf("...at the `>` line's own depth (%d, want 1)", lay.cls.level))
 			li_chk(bad, lay.indent > 0, fmt.tprintf("...and inset by it (indent %v)", lay.indent))
-			li_chk(bad, lay.cls.content == "quoted text continues here", fmt.tprintf("...holding both lines' text (%q)", lay.cls.content))
+			li_chk(bad, lay.cls.content == "quoted text\ncontinues here", fmt.tprintf("...holding both lines' text (%q)", lay.cls.content))
 			li_chk(bad, lay.multiline, "the continued quote is marked multiline")
 		}
 		{
@@ -8410,7 +8401,7 @@ when NEWTPAD_TESTS {
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
 			li_chk(bad, lay.cls.task && !lay.cls.task_done, fmt.tprintf("the item is still an unticked task (task=%v done=%v)", lay.cls.task, lay.cls.task_done))
-			li_chk(bad, lay.cls.content == "todo [x] not a checkbox", fmt.tprintf("...and the continuation is plain text (%q)", lay.cls.content))
+			li_chk(bad, lay.cls.content == "todo\n[x] not a checkbox", fmt.tprintf("...and the continuation is plain text (%q)", lay.cls.content))
 		}
 	}
 
@@ -8612,9 +8603,9 @@ when NEWTPAD_TESTS {
 			li_chk(bad, l2.cls.content == want, fmt.tprintf("%s: content is %q (want %q)", label, l2.cls.content, want))
 		}
 
-		grow(bad, &h, &m, "alpha\n", "beta\n", "alpha beta", "para")
-		grow(bad, &h, &m, "- item\n", "cont\n", "item cont", "list")
-		grow(bad, &h, &m, "> q\n", "cont\n", "q cont", "quote")
+		grow(bad, &h, &m, "alpha\n", "beta\n", "alpha\nbeta", "para")
+		grow(bad, &h, &m, "- item\n", "cont\n", "item\ncont", "list")
+		grow(bad, &h, &m, "> q\n", "cont\n", "q\ncont", "quote")
 	}
 
 	// Scrolling down into a joined paragraph and back up lands on the same anchor.
@@ -8735,7 +8726,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, mid == before + 1, fmt.tprintf("the first call built exactly one block (builds went %d -> %d)", before, mid))
 		l2 := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 		after := md_layout_builds
-		li_chk(bad, l2.cls.content == "alpha beta gamma", fmt.tprintf("the second call still returns the joined content (%q)", l2.cls.content))
+		li_chk(bad, l2.cls.content == "alpha\nbeta\ngamma", fmt.tprintf("the second call still returns the joined content (%q)", l2.cls.content))
 		li_chk(bad, after == mid, fmt.tprintf("the second call was a cache HIT (builds stayed at %d, got %d)", mid, after))
 	}
 
@@ -9355,7 +9346,7 @@ when NEWTPAD_TESTS {
 			lay := md_layout_build_for_test(&h.gfx, &h.text, &d, &m, 0, 600)
 			defer md_layout_free(&lay)
 			free_all(context.temp_allocator)
-			li_chk(bad, lay.cls.content == "one two", fmt.tprintf("a multi-line setext heading joins its prose (%q, want \"one two\")", lay.cls.content))
+			li_chk(bad, lay.cls.content == "one\ntwo", fmt.tprintf("a multi-line setext heading keeps its line break (%q, want \"one\\ntwo\")", lay.cls.content))
 			li_chk(bad, lay.next == d.pt.length, fmt.tprintf("...and still clears the underline (next %d, want %d)", lay.next, d.pt.length))
 		}
 		{
@@ -24656,12 +24647,14 @@ when NEWTPAD_TESTS {
 						// -- a paragraph run under a paragraph, a lazy continuation
 						// under a list item -- so there is no gap here to measure and
 						// the row below would be asking the wrong question. What it asks
-						// instead is the join, from the spacing side: "lead text" and
-						// "block text" reflow onto one visual line at this measure, so
-						// the probe below them must not move at all.
+						// instead is the join, from the spacing side. Since 6dr every
+						// source line break is a rendered one (Obsidian's), so the
+						// joined block grows by exactly ONE line of its own leading --
+						// no gap of any kind, which is what tells a join from a new
+						// block. (It used to be 0: the two lines reflowed onto one.)
 						gchk(
-							&bad, abs(got) <= 1,
-							fmt.tprintf("gap: [%s] a %s JOINS into it -- one block, so the probe does not move (got %.1f, want 0.0)", ld.what, r.what, got),
+							&bad, abs(got - r.height) <= 1,
+							fmt.tprintf("gap: [%s] a %s JOINS into it -- one block, the probe moves one line (got %.1f, want %.1f)", ld.what, r.what, got, r.height),
 						)
 						continue
 					}

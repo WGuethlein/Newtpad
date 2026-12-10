@@ -3649,13 +3649,6 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 	sb := strings.builder_make(context.temp_allocator)
 	q := ps
 	head := true
-	// prev_hard: whether the line just written into sb ended with a hard-break
-	// marker. CommonMark: a line ending in two or more spaces, or in a backslash,
-	// ends with a hard break. The break belongs to the line that carries the
-	// marker, so it is written before the NEXT line's text -- never after the
-	// current line -- or the run's last line would gain a stray trailing break it
-	// never asked for.
-	prev_hard := false
 	for q <= pe {
 		l, le, _ := md_line_at(doc, q, buf)
 		// THE SETEXT UNDERLINE is the run's last line, and it is MARKUP: it decided the
@@ -3665,20 +3658,9 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 		// still reach past it (`e.end` below), which is what stops the walk continuing
 		// onto the underline and drawing a rule under the heading.
 		if setext > 0 && le >= pe {break}
-		// A hard break becomes a real newline instead of a space. The shaper already
-		// breaks on '\n' (platform/shape.odin:287) and handles two in a row
-		// (shape.odin:404-409), so this is the whole implementation. The marker is
-		// read off the RAW line even on the first iteration, where the TEXT comes
-		// from `first` instead: a list item's content has already had its bullet
-		// stripped, but the trailing spaces that make the break are still on the line
-		// as read.
-		//
-		// `has_suffix(l, "  ")` is TWO spaces, not one, and that is CommonMark, not a
-		// rounding of it: one trailing space is ordinary insignificant whitespace and
-		// must join as a space like any other line break. A tab does not count either
-		// -- the spec says spaces.
+		// A hard-break marker (trailing spaces, a backslash) is markup and is
+		// stripped; the break itself is written below, for every line alike.
 		raw := strings.trim_right(l, " \t")
-		hard := strings.has_suffix(l, "  ") || strings.has_suffix(raw, "\\")
 		text := raw
 		if head {
 			text = strings.trim_right(e.cls.content, " \t")
@@ -3690,11 +3672,15 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 			text = strings.trim_left(text, " \t")
 		}
 		if strings.has_suffix(text, "\\") {text = text[:len(text) - 1]}
+		// EVERY line break is a break now, soft or hard (HANDOFF 6dr). This used to
+		// join soft breaks with a space, which is CommonMark; Obsidian's default
+		// (strictLineBreaks off) renders each source line break as a <br>, and the
+		// preview matches Obsidian -- the reference dumps show soft, two-space and
+		// backslash breaks rendering identically. The shaper breaks on '\n'.
 		if strings.builder_len(sb) > 0 {
-			strings.write_byte(&sb, '\n' if prev_hard else ' ')
+			strings.write_byte(&sb, '\n')
 		}
 		strings.write_string(&sb, text)
-		prev_hard = hard
 		head = false
 		q = le + 1
 	}
@@ -5922,7 +5908,16 @@ md_probe_back :: proc(c: ^Md_Scroll_Ctx, at, stop_at: int, want_h: f32, out: []M
 			break
 		}
 		n, s, total = tn, try, tt
-		if total >= want_h || try <= 0 {break}
+		// Enough height means enough USABLE height. Both callers refuse to resolve
+		// onto the walk's first block unless it is the document's (it has no
+		// predecessor here, so its gap is not the document's), so that block's slot
+		// does not count. Counting it stopped the probe one block short whenever
+		// that block alone covered the request -- a 40-line paragraph, once soft
+		// breaks render (6dr) -- and an up-step then clamped onto the second block
+		// and lost its remainder: mdjointest's round trip came back 16 px short.
+		usable := total
+		if try > 0 && tn > 0 {usable -= out[0].gap + out[0].h}
+		if usable >= want_h || try <= 0 {break}
 		lines *= 4
 	}
 	return

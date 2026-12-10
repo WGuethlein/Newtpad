@@ -32,7 +32,7 @@ import compare  # noqa: E402
 
 NS = "obsref"
 LEDGER = os.path.join(HERE, "known-diffs.json")
-WIN_H = 1150
+WIN_H = 2400  # a hidden window may exceed the monitor; the longest fixture needs ~1.4k px
 
 
 def write_dump(path, dump):
