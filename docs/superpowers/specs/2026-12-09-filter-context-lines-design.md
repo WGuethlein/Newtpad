@@ -222,3 +222,10 @@ Not yet Gap-aware on [FS]:
 - **[FT]** is `feat/file-type`: worktree `…\agent-ac270dfd606f74e85`, HEAD `4093f91`.
 - **[main]** is `E:\Code\Newtpad` at v0.96.0.
 - Paths are under `src/program/` unless they say otherwise.
+
+---
+
+## Owner decisions (Wyatt, 2026-12-09)
+
+- §9.1: one global switch at 3 lines each side. No step control, no per-row context.
+- §9.2 to §9.4 stand as recommended (muted context rows, `--` on a copy across a gap, Alt+X).

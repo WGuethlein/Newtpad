@@ -390,3 +390,12 @@ doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: i
 - **[FT]** is `feat/file-type`: worktree `…\agent-ac270dfd606f74e85`, HEAD `4093f91`.
 - **[main]** is `E:\Code\Newtpad` at v0.96.0.
 - Paths are under `src/program/` unless they say otherwise.
+
+---
+
+## Owner decisions (Wyatt, 2026-12-09)
+
+- §9.1: a tab switch while a menu is open closes the menu.
+- Menu size: the short lists in §4 stand.
+- §9.4 is changed: the table cell menu ALSO gets "Filter to This Value" (a new `.Menu` command that filters the cell's column to the cell's value). Copy Cell and Copy Row stay.
+- All other §9 items stand as recommended.
