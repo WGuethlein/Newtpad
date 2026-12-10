@@ -196,15 +196,17 @@ verify_slot :: proc(i: int) -> int {
 	return 2 * VERIFY_EDGE + (i - 2) * VERIFY_SAMPLE
 }
 
-verify_snap_capture :: proc(orig: []u8) -> ^Verify_Snap {
+// Captured through the source's own read: a mapping's goes through the SEH guard
+// (a guarded source), a file source's is a stream read checked like any other.
+// A short read means the capture itself failed.
+verify_snap_capture :: proc(src: ^base.Source) -> ^Verify_Snap {
 	s := new(Verify_Snap)
-	s.len = len(orig)
-	s.regs = verify_regions(len(orig))
+	s.len = src.len
+	s.regs = verify_regions(src.len)
 	s.data = make([]u8, 2 * VERIFY_EDGE + VERIFY_SAMPLES * VERIFY_SAMPLE)
 	for g, i in s.regs {
 		dst := s.data[verify_slot(i):][:g.len]
-		// Through the guard: this reads the mapping on the main thread.
-		if !base.safe_copy(dst, orig[g.off:][:g.len]) {s.len = -1}
+		if base.src_read(src, g.off, dst, stream = true) != g.len {s.len = -1}
 	}
 	return s
 }
@@ -240,10 +242,46 @@ verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	s.regs[1] = {L - e, e}
 }
 
+// THE STRIDE HASHES (block-read spec T6) narrow the mapped class's honest limit.
+// The index worker hashes every 64 KB stride of the original on its first scan
+// (doc.shash), from the bytes the buffer was built from, so they are a witness
+// that is not the file. A growth checks VERIFY_HASH_SAMPLES of the published
+// strides plus the first and the last -- ALL of them when there are no more than
+// that -- and the set ROTATES: growth g checks strides first + i * step with
+// first = g mod step, step = ceil(published / VERIFY_HASH_SAMPLES), so every
+// published stride is checked once in every `step` growths (10 at 20 MB, 32 at
+// 63 MB, 512 at 1 GB). A log that keeps growing is therefore checked everywhere,
+// a sweep at a time.
+//
+// It used to check EVERY published stride up to 64 MB, and that cost the main
+// thread 12-14 ms per growth of a 63 MB tailed log in a release build (the whole
+// prefix re-read and re-hashed, once a second for as long as the log grows),
+// against ~0.1 ms for the witness before the hashes existed. A sweep is ~2 MB
+// of reads and hashes per growth at any size: a merge measured ~0.5 ms in
+// release at 20 MB, 63 MB and 1 GB (HANDOFF §6do has the numbers; 64 samples
+// measured 0.9-1.0 ms, at the budget, so it is 32).
+//
+// HONEST LIMIT, above VERIFY_HASH_SAMPLES strides (2 MB): a same-ID rewrite
+// that changes bytes only in strides this growth did not sample, and appends,
+// is absorbed as an append; a later growth's sweep reaches the stride and
+// reloads. What that costs per class: a MAPPED document not yet detached loses
+// nothing (the detach copies the file as it is now, so the buffer already holds
+// the new bytes -- the wrong part is the decision, not the text); a DETACHED or
+// copied one keeps the old bytes until the sweep reaches them, unmarked, and an
+// edit + save in that window writes them back (the pre-T6 limit, narrowed from 8
+// fixed samples to a rotating sweep); a FILE SOURCE (T8) re-verifies every block
+// it fills against the same hashes, so a cached read of the changed stride goes
+// hard and a clean document reloads. And a stride the index has not reached yet
+// is unknown, never a mismatch: the hashes are published in order and only
+// those are checked.
+VERIFY_HASH_SAMPLES :: 32
+
 // Is the disk's [0, old) still this document's? `r` is the handle the absorb
 // will read the new bytes through.
 doc_verify_prefix :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
 	if old == 0 {return true}
+	// This growth's number: what the rotating checks below are offset by.
+	doc.verify_sweep += 1
 	if s := doc.vsnap; s != nil {
 		if s.len < 0 {return false}
 		disk := make([]u8, VERIFY_EDGE, context.temp_allocator)
@@ -252,12 +290,83 @@ doc_verify_prefix :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> boo
 			if plat.file_reader_read(r, i64(g.off), disk[:g.len]) != g.len {return false}
 			if string(disk[:g.len]) != string(s.data[verify_slot(i):][:g.len]) {return false}
 		}
-		return true
+		return verify_against_hashes(doc, r, old) && verify_absorbed(doc, r, old)
 	}
 	if old <= VERIFY_FULL_MAX {
 		return verify_against_buffer(doc, r, {{0, old}})
 	}
 	regs := verify_regions(old)
+	return verify_against_buffer(doc, r, regs[:]) && verify_against_hashes(doc, r, old) && verify_absorbed(doc, r, old)
+}
+
+// The original's strides against the hashes taken on the index's first scan.
+// True when there is nothing to check (no witness, nothing published yet): the
+// other checks are the floor, and refusing here would reload a large log on
+// every growth until its index finished.
+@(private = "file")
+verify_against_hashes :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
+	hs := doc.shash
+	if hs == nil {return true}
+	B :: base.SRC_BLOCK
+	L := doc.pt.src.len // the original's length: what the hashes were sized for
+	if base.stride_count(L) != len(hs.h) {return true}
+	n := base.stride_hash_published(hs)
+	if n == 0 {return true}
+	buf := make([]u8, B, context.temp_allocator)
+	one :: proc(r: ^plat.File_Reader, hs: ^base.Stride_Hashes, buf: []u8, k, L, old: int) -> bool {
+		s := k * B
+		e := min(s + B, L)
+		if e > old {return false} // the prefix is shorter than the original: not a growth of it
+		if plat.file_reader_read(r, i64(s), buf[:e - s]) != e - s {return false}
+		want, _ := base.stride_hash_get(hs, k)
+		return base.stride_hash(buf[:e - s]) == want
+	}
+	if n <= VERIFY_HASH_SAMPLES {
+		for k in 0 ..< n {if !one(r, hs, buf, k, L, old) {return false}}
+		return true
+	}
+	// The sweep: this growth's share of what is published, the first and the
+	// last stride always, and the next growth the next share.
+	step := (n + VERIFY_HASH_SAMPLES - 1) / VERIFY_HASH_SAMPLES
+	first := doc.verify_sweep % step
+	if !one(r, hs, buf, 0, L, old) || !one(r, hs, buf, n - 1, L, old) {return false}
+	for k := first; k < n; k += step {
+		if !one(r, hs, buf, k, L, old) {return false}
+	}
+	return true
+}
+
+// Which strides growth number `sweep` checks, for a test that must place a
+// change inside (or outside) one growth's share. The same arithmetic as above.
+verify_sweep_hits :: proc(n, sweep, k: int) -> bool {
+	if n <= VERIFY_HASH_SAMPLES || k == 0 || k == n - 1 {return true}
+	step := (n + VERIFY_HASH_SAMPLES - 1) / VERIFY_HASH_SAMPLES
+	return k % step == sweep % step
+}
+
+// The bytes absorbed since open, [L, old): they live in the add arena -- private,
+// what was read from the disk when they arrived -- so pt_read is a true witness
+// for them even while the original is the file itself. In full up to
+// VERIFY_ABSORBED_FULL_MAX; above it the two edges and VERIFY_SAMPLES samples
+// that move with every growth (shifted by the growth count within their
+// spacing), so a log tailed for days does not re-compare everything it ever
+// absorbed on every growth -- it used to, up to 16 MB of it, which was the other
+// half of the 12-14 ms.
+VERIFY_ABSORBED_FULL_MAX :: 256 * 1024
+
+@(private = "file")
+verify_absorbed :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
+	L := doc.pt.src.len
+	if old <= L {return true}
+	span := old - L
+	if span <= VERIFY_ABSORBED_FULL_MAX {return verify_against_buffer(doc, r, {{L, span}})}
+	regs := verify_regions(span)
+	gap := (span - regs[2].len) / (VERIFY_SAMPLES + 1)
+	shift := doc.verify_sweep % max(gap, 1)
+	for &g, i in regs {
+		if i >= 2 {g.off -= shift}
+		g.off += L
+	}
 	return verify_against_buffer(doc, r, regs[:])
 }
 

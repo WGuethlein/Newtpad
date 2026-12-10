@@ -1619,6 +1619,10 @@ main :: proc() {
 			doc_recover_from_fault(doc)
 			fmt.eprintln("Newtpad: file changed on disk mid-read; showing a recovered copy")
 		}
+		// The pin (block-read spec T7): every tab with unsaved edits over a file
+		// source gets its original copied to a private spool -- background tabs
+		// too. A no-op for memory and mapped documents. Never changes the tab.
+		for d in app.docs {if d != nil {doc_pin_poll(d)}}
 
 		// Autosave the session once input has settled (primary instance only).
 		if owns_store && session_dirty && time.duration_seconds(app_since(last_input)) > 2 {

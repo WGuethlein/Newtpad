@@ -34,6 +34,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -340,6 +341,59 @@ session_sweep_tmp :: proc() {
 	plat.file_delete(fmt.tprintf("%s%csession.txt.newtpad~", dir, filepath.SEPARATOR))
 	for i in 0 ..< MAX_SESSION_TABS {
 		plat.file_delete(fmt.tprintf("%s.newtpad~", backup_path(backups, i)))
+	}
+	spool_sweep()
+}
+
+// --- the pin's spool directory (block-read spec D2) ---------------------------
+//
+// %LOCALAPPDATA%\Newtpad\spool, NOT the session store: that is %APPDATA%
+// (Roaming), and a multi-GB copy of a log has no business in a roaming profile.
+// NEWTPAD_SESSION_DIR moves it under the override, so a test never writes to the
+// real one. Spools are DELETE_ON_CLOSE, so a crash or a kill removes them when
+// the OS closes the handle; spool_sweep is for the one case that cannot --
+// power loss -- and deletes whatever is left at startup. A spool another running
+// Newtpad still has open refuses the delete (it is opened without share-delete),
+// so the sweep cannot take a live one.
+spool_dir :: proc() -> (dir: string, ok: bool) {
+	if over := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator); over != "" {
+		plat.dir_create(over)
+		dir = pjoin({over, "spool"})
+	} else {
+		local := os.get_env("LOCALAPPDATA", context.temp_allocator)
+		if local == "" {return "", false}
+		root := pjoin({local, "Newtpad"})
+		plat.dir_create(root)
+		dir = pjoin({root, "spool"})
+	}
+	plat.dir_create(dir)
+	return dir, true
+}
+
+// A fresh spool path for one pin, so the pin's CREATE_NEW does not collide. The
+// pid and a per-process sequence are not enough on their own: a run that died
+// without its handle closing (power loss -- DELETE_ON_CLOSE covers a crash) can
+// leave spool-<pid>-1.tmp behind, the next run with the same pid then failed
+// every pin with Pin_Fail.Spool until the startup sweep ran. So the name also
+// carries the wall clock, and a name that exists is skipped.
+spool_path_new :: proc() -> (path: string, ok: bool) {
+	@(static) seq: int
+	dir := spool_dir() or_return
+	stamp := u64(time.time_to_unix_nano(time.now()))
+	for _ in 0 ..< 16 {
+		seq += 1
+		path = fmt.tprintf("%s%cspool-%d-%d-%x.tmp", dir, filepath.SEPARATOR, os.get_pid(), seq, stamp)
+		if exists, _ := plat.path_exists(path); !exists {return path, true}
+	}
+	return "", false
+}
+
+spool_sweep :: proc() {
+	dir, ok := spool_dir()
+	if !ok {return}
+	names, _ := plat.dir_entries(dir, context.temp_allocator)
+	for n in names {
+		if strings.has_prefix(n, "spool-") {plat.file_delete(pjoin({dir, n}))}
 	}
 }
 

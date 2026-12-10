@@ -12,6 +12,7 @@ import "core:math"
 import "core:slice"
 import "core:strings"
 import "core:thread"
+import "core:time"
 import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
@@ -1146,12 +1147,31 @@ status_message_run :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	// A dirty buffer too large to auto-back-up: unsaved edits are not
 	// crash-protected until saved (backing it up would freeze/OOM the app).
 	nobackup := "  [LARGE FILE - unsaved edits are NOT auto-backed up; Save to keep them]" if doc_backup_skipped(doc) else ""
-	return fmt.tprintf("%s%s%s%s%s", recovered, disk, indexing, atlas, nobackup)
+	return fmt.tprintf("%s%s%s%s%s%s", recovered, disk, status_pin_text(doc), indexing, atlas, nobackup)
+}
+
+// The pin's part of that run (doc_pin_poll): its progress while it copies, and
+// the two ways a dirty large document can be unprotected. (Not file-private:
+// pintest asserts it.)
+status_pin_text :: proc(doc: ^Document) -> string {
+	if doc.src_damaged {return "  [ORIGINAL CHANGED ON DISK - parts of this document may be lost]"}
+	if running, done, total := doc_pin_progress(doc); running {
+		return fmt.tprintf("  Securing original… %d%%", done * 100 / max(total, 1))
+	}
+	if refused, why := doc_pin_refused(doc); refused {
+		// When it will try again (doc_pin_poll): the space check is cheap and
+		// writes nothing, so it is retried every interval; a spool that could not be
+		// made or written is retried only after another edit.
+		if why == .No_Space {return "  [NOT SECURED - no free space for a private copy of the original (retrying each minute); Save to keep your edits]"}
+		return "  [NOT SECURED - could not make a private copy of the original (retried after your next edit, at most once a minute); Save to keep your edits]"
+	}
+	return ""
 }
 
 // Whether anything in that run is a warning rather than progress.
 status_warn :: proc(doc: ^Document, text: ^plat.Text) -> bool {
-	return doc.recovered || doc.disk_changed || doc.disk_gone || plat.text_atlas_full(text) || doc_backup_skipped(doc)
+	refused, _ := doc_pin_refused(doc)
+	return doc.recovered || doc.disk_changed || doc.disk_gone || plat.text_atlas_full(text) || doc_backup_skipped(doc) || doc.src_damaged || refused
 }
 
 // The whole bar. Fills `out` and returns what is drawn.
@@ -2350,6 +2370,14 @@ Line_Index :: struct {
 	cancel:     bool, // atomic
 	fault:      bool, // atomic: a read came back short (the original changed underneath)
 	th:         ^thread.Thread,
+	// Where the worker publishes one stride_hash per LINE_CKPT_STRIDE of `src`,
+	// in stride order (T6), or nil. Set only while `src` IS the original those
+	// hashes describe: doc_open points it at the witness, and every restart over
+	// a different source (detach, recover) clears it first.
+	hashes:     ^base.Stride_Hashes,
+	// The file source the worker reads, so it can register as a job (a sliced
+	// hold); nil for memory and mapped originals.
+	fsrc:       ^plat.File_Source,
 
 	// Sparse offset->line checkpoints over `content`, for doc_line_no_at.
 	//
@@ -2823,6 +2851,33 @@ Document :: struct {
 	// original IS the file, so comparing it with the disk compares the file with
 	// itself (tail.odin, doc_verify_prefix). nil for every memory-backed document.
 	vsnap:        ^Verify_Snap,
+	// The stride hashes of the original as the FIRST index scanned it (T6), the
+	// other half of that witness: doc_verify_prefix hashes the disk's strides and
+	// compares. For a mapped document they are this allocation, kept across
+	// doc_detach_mapping (whose private copy is taken AFTER the change); for a
+	// file source they are the source's own (plat.file_source_hashes), which its
+	// reads verify against too. nil for every memory-backed document, and once a
+	// save has put the buffer at the path (the file is no longer the original).
+	shash:        ^base.Stride_Hashes,
+	// The allocation behind a mapped document's shash, freed only in doc_close
+	// (after the index worker that publishes into it is joined) -- a save drops
+	// the witness, never the memory a running worker writes.
+	shash_mem:    ^base.Stride_Hashes,
+	// Growths verified so far: which share of the strides (and of the absorbed
+	// bytes) the next growth checks (tail.odin, the sweep).
+	verify_sweep: int,
+	// The original as a file source rather than a mapping (block-read spec T5-T7).
+	// Only under the test switch doc_source_threshold until T8; nil otherwise.
+	fsrc:         ^plat.File_Source,
+	// The original changed on disk under unsaved edits before the pin finished
+	// (or with the pin unavailable): the source is frozen, uncached ranges read
+	// as gaps, and a save to the same path asks first. Spec section 4.
+	src_damaged:  bool,
+	// A pin refused for no space or a spool error is retried (doc_pin_retry):
+	// when it was first seen to fail, the revision then, and how many retries ran.
+	pin_failed_at:  time.Tick,
+	pin_failed_rev: u64,
+	pin_retries:    int,
 	// session_save's last good backup of this buffer, as backup index + 1 (0 =
 	// none). A save whose collect faulted keeps that one rather than writing
 	// zeros over it (06-06).
@@ -2966,12 +3021,33 @@ doc_new :: proc() -> (doc: Document) {
 // buffer private, exactly as every caller of the old `doc.fv.mapped` test
 // read it); after the block-read swap, a file source.
 doc_is_file_backed :: proc(doc: ^Document) -> bool {
-	return doc.fv.mapped
+	return doc.fv.mapped || doc.fsrc != nil
+}
+
+when NEWTPAD_TESTS {
+	// THE TEST SWITCH for the file source (block-read spec T6/T7, before T8's
+	// swap): a UTF-8 file of at least this many bytes opens through
+	// plat.File_Source instead of a mapping. max(int) = never, which is every
+	// real document; srctest's document cases lower it, in the style of
+	// reopen_transcode_max_bytes, so the stride hashes and the pin run end to end
+	// on small fixtures while the product still maps.
+	doc_source_threshold := max(int)
+	// Makes doc_pin_poll never start a pin: the "pin unavailable" row, which
+	// must end in src_damaged and never serve a byte of the new file.
+	doc_pin_disabled: bool
+	// Every doc_reload_forced, counted: a tail loop's "0 reloads" is read here,
+	// not inferred from a length.
+	doc_reload_count: int
 }
 
 // `force_enc` overrides what detect_encoding decided -- the Reopen As commands.
 // The sniff still runs, because a BOM is also how many bytes to skip.
 doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: Document, ok: bool) {
+	when NEWTPAD_TESTS {
+		if doc_source_threshold != max(int) {
+			if d, dok, took := doc_open_source(path, force_enc); took {return d, dok}
+		}
+	}
 	fv, fok := plat.file_open_readonly(path)
 	if !fok {
 		return
@@ -3051,8 +3127,15 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 		doc.eol = base.detect_line_ending(head[min(bom, head_n):head_n])
 		// The witness doc_absorb_append verifies a growth against. UTF-8 with no
 		// BOM only: absorb refuses everything else, and only then are document
-		// offsets file offsets.
-		if bom == 0 && enc == .UTF8 {doc.vsnap = verify_snap_capture(doc.original)}
+		// offsets file offsets. The stride hashes are the rest of that witness: the
+		// index worker fills them on its first scan of the mapping (T6).
+		if bom == 0 && enc == .UTF8 {
+			doc.vsnap = verify_snap_capture(&doc.pt.src)
+			doc.shash_mem = new(base.Stride_Hashes)
+			doc.shash_mem^ = base.stride_hashes_make(len(doc.original))
+			doc.shash = doc.shash_mem
+			doc.idx.hashes = doc.shash_mem
+		}
 	} else {
 		doc.eol = base.detect_line_ending(doc.original)
 	}
@@ -3063,6 +3146,53 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	doc.disk_stamp = fv.stamp
 	doc_type_resolve(&doc, .Open)
 	return doc, true
+}
+
+when NEWTPAD_TESTS {
+	// doc_open through a file source (the test switch above). `took` is false when
+	// the file is below the threshold, cannot be opened as a source, or is not
+	// UTF-8 -- a transcode reads every byte into private memory anyway (spec T8),
+	// so those take the ordinary path. The sniff, the line ending and the verify
+	// witness all come from the source's own reads: there is no mapping to alias.
+	@(private = "file")
+	doc_open_source :: proc(path: string, force_enc: Maybe(base.Encoding)) -> (doc: Document, ok, took: bool) {
+		fs, st, fok := plat.file_source_open(path)
+		if !fok {return}
+		if st.size < i64(doc_source_threshold) {
+			plat.file_source_close(fs)
+			return
+		}
+		head: [base.SNIFF + 3]u8
+		n := plat.file_source_read(fs, 0, head[:], false)
+		enc, bom := base.detect_encoding(head[:n])
+		if fe, has := force_enc.?; has {
+			if fe != enc {bom = 0}
+			enc = fe
+		}
+		if enc != .UTF8 {
+			plat.file_source_close(fs)
+			return
+		}
+		took, ok = true, true
+		plat.file_source_set_skip(fs, bom)
+		doc.fsrc = fs
+		doc.path = strings.clone(path)
+		doc.path_owned = true
+		doc.enc = .UTF8
+		doc.had_bom = bom > 0
+		doc.pt = base.pt_init_src(plat.file_source_as_source(fs))
+		doc.idx.src = doc.pt.src
+		doc.idx.total = doc.idx.src.len
+		doc.idx.edit_floor = max(int)
+		doc.idx.fsrc = fs
+		doc.shash = plat.file_source_hashes(fs) // the source owns them
+		doc.idx.hashes = doc.shash
+		doc.eol = base.detect_line_ending(head[min(bom, n):n])
+		if bom == 0 {doc.vsnap = verify_snap_capture(&doc.pt.src)}
+		doc.disk_stamp = st
+		doc_type_resolve(&doc, .Open)
+		return
+	}
 }
 
 // Build an in-memory document from `content` (internal UTF-8, ownership taken)
@@ -3214,6 +3344,7 @@ doc_close :: proc(doc: ^Document) {
 	// otherwise leak a screenful of shaped glyphs per file.
 	md_layout_reset(doc)
 	verify_snap_free(&doc.vsnap)
+	doc_shash_free(doc)
 	base.pt_destroy(&doc.pt)
 	if doc.owned_orig {
 		delete(doc.original)
@@ -3222,6 +3353,12 @@ doc_close :: proc(doc: ^Document) {
 		delete(doc.path)
 	}
 	plat.file_close(&doc.fv)
+	// Last: every worker that reads it is joined above (index, search), and
+	// file_source_close cancels and joins the pin itself before it lets go.
+	if doc.fsrc != nil {
+		plat.file_source_close(doc.fsrc)
+		doc.fsrc = nil
+	}
 	perf_mark("  doc_close: done")
 }
 
@@ -3239,6 +3376,12 @@ index_worker :: proc(data: rawptr) {
 	CHUNK :: LINE_CKPT_STRIDE
 	buf: [CHUNK]u8
 	line, i, k := 0, 0, 0
+	// Stride hashes, published in stride order: chunk k IS stride k (CHUNK ==
+	// LINE_CKPT_STRIDE == SRC_BLOCK, asserted below). Only strides past what an
+	// earlier run over the same original already published are computed.
+	hs := idx.hashes
+	if idx.fsrc != nil {plat.file_source_hold(idx.fsrc)}
+	defer if idx.fsrc != nil {plat.file_source_release(idx.fsrc)}
 	for i < total {
 		if intrinsics.atomic_load(&idx.cancel) {return}
 		// Checkpoint the state at `i` BEFORE scanning the chunk that starts there:
@@ -3273,6 +3416,18 @@ index_worker :: proc(data: rawptr) {
 			}
 			scan = buf[:end - i]
 		}
+		if idx.fsrc != nil {
+			// A file source: every stride, against the first read anyone made of
+			// it (a block the main thread cached ahead of this scan, or the pin's
+			// copy) as well as the published hash -- a stride published by the pin
+			// after this read's own check ran is compared here, not skipped.
+			if !plat.file_source_note_hash(idx.fsrc, i / CHUNK, base.stride_hash(scan)) {
+				intrinsics.atomic_store(&idx.fault, true)
+				return
+			}
+		} else if hs != nil && i / CHUNK >= base.stride_hash_published(hs) {
+			base.stride_hash_publish(hs, i / CHUNK, base.stride_hash(scan))
+		}
 		for b in scan {if b == '\n' {line += 1}}
 		i = end
 		intrinsics.atomic_store(&idx.indexed, i)
@@ -3294,11 +3449,56 @@ index_worker :: proc(data: rawptr) {
 	intrinsics.atomic_store(&idx.done, true)
 }
 
+// The stride-hash witness's memory, when the document owns it (a mapped
+// original's; a file source owns its own and frees it in file_source_close).
+// doc_close only: the index worker that publishes into it is joined first.
+doc_shash_free :: proc(doc: ^Document) {
+	if doc.shash_mem != nil {
+		base.stride_hashes_free(doc.shash_mem)
+		free(doc.shash_mem)
+	}
+	doc.shash_mem = nil
+	doc.shash = nil
+	doc.idx.hashes = nil
+}
+
+// A file-source document's reaction to a hard source (Amendment 2b), once:
+//   - clean: reload -- the buffer is the file again;
+//   - dirty and pinned: nothing; the source no longer reads the original (and
+//     cannot go hard from it);
+//   - dirty and not pinned: src_damaged. The source is frozen: what it cached
+//     is still served (the old bytes), everything else reads as a gap, and no
+//     byte of the new file is ever served. A save to the same path asks first.
+// A refusal that left the source NOT hard was a transient sharing violation:
+// nothing to do, the next read asks again.
+@(private = "file")
+doc_source_fault :: proc(doc: ^Document) {
+	fs := doc.fsrc
+	st := plat.file_source_state(fs)
+	if st < .Changed || st == .Frozen || plat.file_source_pinned(fs) {return}
+	if !doc.modified {
+		if doc_reload(doc) {return}
+		// Gone from the path (deleted, renamed and replaced): nothing to reload.
+		// Owed (HANDOFF): the "file is gone, N MB not available" state. Until then
+		// it is a recovered copy -- the cached text, with gaps.
+		doc.recovered = true
+		doc.disk_gone = !plat.file_stamp(doc.path).ok
+	} else {
+		doc.src_damaged = true
+	}
+	find_invalidate(doc)
+	plat.file_source_freeze(fs)
+}
+
 // A mapped read faulted (the file was truncated or its NTFS decompression failed
 // underneath us). Copy whatever pages are still readable into private memory,
 // detach from the mapping, and mark the document recovered so the user knows the
 // content is no longer the file on disk. Main thread only; idempotent.
 doc_recover_from_fault :: proc(doc: ^Document) {
+	if doc.fsrc != nil {
+		doc_source_fault(doc)
+		return
+	}
 	if doc.recovered || !doc_is_file_backed(doc) {return}
 	// The offsets survive the repoint but the bytes under them may not (bad pages
 	// read back as zeros): a context menu's captured text is no longer what is there.
@@ -3324,7 +3524,9 @@ doc_recover_from_fault :: proc(doc: ^Document) {
 	doc.recovered = true
 	doc.modified = true // buffer differs from disk; don't let a save look clean
 
-	// Re-index over the now-private buffer for a correct final line count.
+	// Re-index over the now-private buffer for a correct final line count. Not
+	// into the stride hashes: they describe the original as first scanned.
+	doc.idx.hashes = nil
 	doc.idx.src = doc.pt.src
 	doc.idx.total = len(priv)
 	doc_index_start(doc) // resets every published field and resizes the checkpoints
@@ -3334,7 +3536,103 @@ doc_recover_from_fault :: proc(doc: ^Document) {
 // The buffer flag is this document's own, so a fault on a background tab no
 // longer recovers whichever document happens to be active.
 doc_fault_pending :: proc(doc: ^Document) -> bool {
+	// A file source that went hard and has not been reacted to (frozen) counts
+	// even when no read faulted yet: a pin that saw the change, or a check after
+	// a read whose bytes were then discarded (Amendment 2e).
+	if doc.fsrc != nil {
+		st := plat.file_source_state(doc.fsrc)
+		if (st == .Changed || st == .Io_Error) && !plat.file_source_pinned(doc.fsrc) {return true}
+	}
 	return base.pt_take_fault(&doc.pt) || intrinsics.atomic_load(&doc.idx.fault) || search_faulted(doc)
+}
+
+// --- the pin (block-read spec section 5, T7) ----------------------------------
+//
+// THE RULE: a document with unsaved edits never depends on bytes another
+// program can change. A file-source document that becomes modified starts
+// copying its original into a private spool (plat.file_source_pin_start); when
+// the copy completes the source reads only the spool. Driven from the frame
+// loop, once per frame for every tab, not from push_undo: every path that sets
+// `modified` is then caught, and nothing about an edit waits on disk.
+//
+// Until the copy completes the document is protected by detection only: a
+// change the source sees makes it src_damaged (doc_source_fault), never a mix.
+// A pin that could not start for want of space leaves the document unprotected
+// and says so in the status bar; one that saw the source change is src_damaged.
+// A no-op for every document that is not a file source -- which, until T8, is
+// every real one.
+doc_pin_poll :: proc(d: ^Document) {
+	fs := d.fsrc
+	if fs == nil {return}
+	st, _, _, why := plat.file_source_pin_poll(fs)
+	switch st {
+	case .None:
+		if !d.modified || d.src_damaged {return}
+		when NEWTPAD_TESTS {if doc_pin_disabled {return}}
+		spool, ok := spool_path_new()
+		if !ok {return}
+		plat.file_source_pin_start(fs, spool)
+	case .Failed:
+		switch why {
+		case .Source_Changed:
+			if d.modified && !d.src_damaged {
+				d.src_damaged = true
+				find_invalidate(d)
+				plat.file_source_freeze(fs)
+			}
+		case .No_Space, .Spool, .Write:
+			doc_pin_retry(d, why)
+		case .None, .Cancelled:
+		}
+	case .Running, .Done:
+	}
+}
+
+// A pin refused for a reason that can go away -- the volume was full, the spool
+// could not be made or written -- is tried again rather than left unprotected
+// for the rest of the session. Bounded: at most once per PIN_RETRY_MS. A full
+// volume is retried every interval (pin_start's free-space check is one call
+// and writes nothing, so "space was freed" is exactly that check passing); a
+// spool failure only after another edit, since each try may write gigabytes
+// before failing the same way again.
+PIN_RETRY_MS :: 60_000
+when NEWTPAD_TESTS {
+	// pintest shortens the interval instead of waiting a minute.
+	pin_retry_ms := PIN_RETRY_MS
+} else {
+	pin_retry_ms :: PIN_RETRY_MS
+}
+
+@(private = "file")
+doc_pin_retry :: proc(d: ^Document, why: plat.Pin_Fail) {
+	if !d.modified || d.src_damaged {return}
+	if d.pin_failed_at == {} {
+		// First sight of this failure: the interval starts now.
+		d.pin_failed_at = time.tick_now()
+		d.pin_failed_rev = d.revision
+		return
+	}
+	if time.duration_milliseconds(time.tick_since(d.pin_failed_at)) < f64(pin_retry_ms) {return}
+	if why != .No_Space && d.revision == d.pin_failed_rev {return}
+	d.pin_failed_at = {}
+	d.pin_retries += 1
+	if plat.file_source_pin_reset(fs = d.fsrc) {doc_pin_poll(d)}
+}
+
+// Is the pin copying? (done, total) for the status bar's progress.
+doc_pin_progress :: proc(d: ^Document) -> (running: bool, done, total: i64) {
+	if d.fsrc == nil {return}
+	st, dn, tot, _ := plat.file_source_pin_poll(d.fsrc)
+	return st == .Running, dn, tot
+}
+
+// A dirty file-source document that could not be secured for a reason other
+// than the source changing: no space, or the spool could not be made. Not
+// damaged -- the original is intact -- but not protected either.
+doc_pin_refused :: proc(d: ^Document) -> (refused: bool, why: plat.Pin_Fail) {
+	if d.fsrc == nil || !d.modified || d.src_damaged {return}
+	st, _, _, w := plat.file_source_pin_poll(d.fsrc)
+	return st == .Failed && w != .Source_Changed && w != .Cancelled, w
 }
 
 // Save the buffer to `path`, re-encoded to the file's original encoding
@@ -3444,8 +3742,11 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	// The file at `path` is a new file object now (ReplaceFileW or the rename),
 	// so the buffer's original no longer aliases it and pt_read is a real
 	// witness for the next growth: the open-time snapshot describes a file that
-	// is not there any more.
+	// is not there any more. The stride hashes describe that file too: the
+	// witness goes (the memory stays until doc_close -- a worker may still be
+	// publishing into it).
 	verify_snap_free(&doc.vsnap)
+	doc.shash = nil
 	if path_changed {doc_type_resolve(doc, .Path_Changed)} // Save As: the name may say something new
 	return .None
 }
@@ -4420,7 +4721,9 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 // bytes under a mapping with no size change and no fault, so every offset the
 // buffer derived from them would silently describe different content.
 doc_detach_mapping :: proc(doc: ^Document) {
-	if !doc_is_file_backed(doc) {return}
+	// A mapping only: a file source holds nothing to detach from (no mapping, no
+	// handle while idle), and doc.original is nil for it.
+	if !doc.fv.mapped {return}
 	// The search worker holds a view aliasing the mapping. A FINISHED search only
 	// needs that view released: its results are offsets into bytes this copies
 	// verbatim, and restarting it re-selected the first match and emptied the
@@ -4435,6 +4738,10 @@ doc_detach_mapping :: proc(doc: ^Document) {
 	doc.pt.src = base.src_from_bytes(priv) // pieces index by offset, so the repoint is transparent
 	plat.file_close(&doc.fv)
 
+	// The private copy was taken AFTER the change that brought us here, so it is
+	// not what the stride hashes describe: the re-index must not publish into
+	// them. They stay as doc_verify_prefix's witness (doc.shash).
+	doc.idx.hashes = nil
 	doc.idx.src = doc.pt.src
 	doc.idx.total = len(priv)
 	doc_index_start(doc) // resets every published field and resizes the checkpoints
@@ -4459,12 +4766,13 @@ doc_detach_mapping :: proc(doc: ^Document) {
 //   2. PREFIX. The disk's [0, old) must still be the buffer's, checked against a
 //      witness that is NOT the file itself (doc_verify_prefix): in full up to
 //      VERIFY_FULL_MAX (= FILE_MMAP_THRESHOLD, so every copied document),
-//      otherwise the head, the tail and VERIFY_SAMPLES sampled regions.
+//      otherwise the head, the tail, VERIFY_SAMPLES sampled regions and a
+//      rotating sweep of the stride hashes (tail.odin).
 //      HONEST LIMIT, for documents over VERIFY_FULL_MAX only (mapped, detached
 //      from a mapping, or copied off a non-fixed drive): a same-ID rewrite that
-//      grows the file and changes only bytes between the samples is still
-//      absorbed as an append. HANDOFF §6dj spells out what that costs per class;
-//      the block-read spec's work (T6-T8) is what closes it.
+//      grows the file and changes only bytes this growth's sweep did not reach is
+//      absorbed as an append, until a later growth's sweep reaches them and
+//      reloads. tail.odin spells out what that costs per class.
 //   3. One handle for the verify AND the read, stamped before and after, so the
 //      bytes absorbed come from the file that was verified.
 //
@@ -4553,6 +4861,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	if doc.path == "" {return false}
 	fresh, ok := doc_open(doc.path, force_enc)
 	if !ok {return false}
+	when NEWTPAD_TESTS {doc_reload_count += 1}
 
 	cursor, anchor, top := doc.cursor, doc.anchor, doc.top
 	view := doc_view_capture(doc)

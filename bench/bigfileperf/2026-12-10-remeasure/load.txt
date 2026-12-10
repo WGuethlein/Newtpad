@@ -1,0 +1,3 @@
+oneline1024 cold 1 load=4.4% waited=0s exit=0
+oneline1024 cold 2 load=3.3% waited=0s exit=0
+oneline1024 cold 3 load=9% waited=0s exit=0

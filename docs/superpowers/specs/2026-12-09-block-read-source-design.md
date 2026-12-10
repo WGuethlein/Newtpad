@@ -695,3 +695,20 @@ for a file source; the `doc_open` sniff, transcode and verify snapshot read `fv.
 source must be rebased after the commit. `atomic_write_commit` gets a short retry (about
 10/20/40/80 ms) on errors 32/5/1175/1176 around `ReplaceFileW` and around the `MoveFileExW`
 fallback (the cause of `longpathtest`'s flake, and a real intermittent in save).
+
+## Amendment 3 (2026-12-10, measured): third-party savers during a held job
+
+A long job (the index, the pin) holds the source's handle for 50 ms slices. The branch's review
+measured what that does to a save from another process landing while a multi-GB index runs, 12
+attempts each:
+
+| Saver, while a job holds the source (50 ms slices) | Lands |
+|---|---|
+| Newtpad's own save (`ReplaceFileW`, 10/20/40/80 ms retry) | 12/12, first try |
+| a `MoveFileExW` saver with sleeping backoff | 0/12 |
+| the same, with the handle closed ~10 ms in every 50 ms slice | 12/12, at +22 % warm index cost |
+
+**Decision for T8: keep 50 ms slices with NO forced gap by default.** Newtpad's own saves are
+unaffected; the cost falls on third-party savers that rename over the file while a multi-GB job
+runs. The forced ~10 ms gap per 50 ms slice is the known remedy, at +22 % warm index cost: adopt
+it if a user reports a failed save during an index or pin. Not implemented.
