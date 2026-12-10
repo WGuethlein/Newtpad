@@ -596,7 +596,12 @@ def main():
         except Exception as e:  # a crash in a group is a failure, not a stack trace and a green exit
             check(False, "%s raised %s: %s" % (name, type(e).__name__, e))
     left = nd.driven_processes()
-    check(not [p for p, x in left if "selftest" in x], "no selftest instance is left running")
+    # THIS run's instances only: a namespace directory with "selftest" in it that
+    # ends in -<our pid>. Matching any "selftest" path failed a run whenever another
+    # selftest was running at the same time -- each saw the other's live instances.
+    mine = "-%d" % os.getpid()
+    ours = [p for p, x in left if any("selftest" in c and c.endswith(mine) for c in x.replace("/", "\\").split("\\"))]
+    check(not ours, "no selftest instance of this run is left running")
     print("selftest: %s" % ("all ok" if BAD[0] == 0 else "FAIL -- %d failure(s)" % BAD[0]))
     return 1 if BAD[0] else 0
 
