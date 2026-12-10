@@ -154,6 +154,10 @@ when NEWTPAD_TESTS {
 		Mod_Down,
 		Mod_Up,
 		Activate,
+		Pointer, // move the virtual pointer to x, y
+		Button, // button down/up at x, y
+		Wheel, // `notches` of the wheel at x, y
+		Clock_Tick, // 1 ms of the click clock, between the presses of one multi-click
 	}
 
 	Drive_Act :: struct {
@@ -164,6 +168,11 @@ when NEWTPAD_TESTS {
 		r:                rune,
 		mod:              plat.Drive_Mod,
 		active:           bool,
+		x, y:             i32, // client px, for the mouse kinds
+		button:           plat.Drive_Button,
+		down:             bool,
+		notches:          i32,
+		horizontal:       bool,
 	}
 
 	Drive_Section :: enum u8 {
@@ -192,6 +201,7 @@ when NEWTPAD_TESTS {
 		fg_before: plat.Drive_Fg,
 		shot:      bool,
 		extra:     string, // owned: command-specific reply fields, ",\"k\":v..."
+		layout_name: string, // owned: `layout`'s optional single-widget filter
 		// `wait`: real time (ms) or idle, after any frames. Pending while set.
 		wait_ms:   i64,
 		wait_idle: bool,
@@ -205,7 +215,34 @@ when NEWTPAD_TESTS {
 	// main(). Built at the hook.
 	Drive_Frame :: struct {
 		session_dirty: bool,
+		// The gesture latches main() holds as locals, as of the end of the frame.
+		drags:         Drag_Latches,
+		sel_dragging:  bool, // a text-selection drag has begun (moved past DRAG_SLOP)
+		block_alt:     bool, // the gesture latched Alt at its press (block_drag.alt)
+		// The frame's row budgets for the active document (frame_doc_resync):
+		// `drawn` is what the draw and the editor hit-test use, `trows` the grid's.
+		drawn, trows:  int,
 	}
+
+	// A command the frame loop dispatched while a driven command was in flight,
+	// recorded at frame_command -- the one route every dispatch in the loop takes
+	// (stalefocustest checks the source for that). A palette pick also records
+	// what it picked, read before the dispatch closes the palette.
+	Drive_Dispatch :: struct {
+		cmd:       Command_Id,
+		pick_cmd:  Command_Id,
+		pick_slot: int,
+		picked:    bool,
+	}
+
+	// The caret quad render_frame drew last (or would have, in the blink's off
+	// phase): the only place a text position becomes a pixel, so the only honest
+	// source for `layout caret`. Written from main.odin's render_frame.
+	Drive_Caret :: struct {
+		x, y, w, h: f32,
+		on:         bool, // the view draws a caret at all
+	}
+	g_drive_caret: Drive_Caret
 
 	Driver :: struct {
 		on:          bool,
@@ -229,9 +266,28 @@ when NEWTPAD_TESTS {
 		// which moves only when a command advances it (spec §5).
 		epoch:       time.Tick,
 		vclock_ms:   i64,
+		// The last presented frame's context, for resolving `on:` names at accept
+		// time against what the agent last saw. rc is main()'s Render_Ctx, which
+		// lives for the whole loop.
+		rc:          ^Render_Ctx,
+		last_f:      Drive_Frame,
+		dispatched:  [dynamic]Drive_Dispatch,
 	}
 
 	g_driver: Driver
+
+	// main.odin's frame_command hook. Only while a driven command is in flight.
+	drive_note_command :: proc(d: ^Driver, app: ^App, cmd: Command_Id) {
+		if d.cur == nil || cmd == .None {return}
+		e := Drive_Dispatch{cmd = cmd, pick_slot = -1}
+		p := &app.palette
+		if cmd == .Palette_Confirm && p.active && p.selected >= 0 && p.selected < len(p.results) {
+			e.picked = true
+			r := p.results[p.selected]
+			if p.mode == .Tabs {e.pick_slot = r.slot} else {e.pick_cmd = r.cmd}
+		}
+		append(&d.dispatched, e)
+	}
 
 	// main()'s hook, before anything else reads the command line or the session
 	// store. Exits the process on a bad line rather than returning: a drive line
@@ -404,6 +460,17 @@ when NEWTPAD_TESTS {
 			plat.drive_mod(w, a.mod, false)
 		case .Activate:
 			plat.drive_activate(w, a.active)
+		case .Pointer:
+			plat.drive_pointer(w, a.x, a.y)
+		case .Button:
+			// Refusals are decided at accept time (drive_mouse_accept), so a step
+			// that is not delivered here is a release of a button nobody held --
+			// which is nothing to deliver.
+			_, _ = plat.drive_button(w, a.button, a.down, a.x, a.y)
+		case .Wheel:
+			plat.drive_wheel(w, a.notches, a.horizontal, a.x, a.y)
+		case .Clock_Tick:
+			plat.drive_clock_tick(1)
 		}
 	}
 
@@ -670,6 +737,15 @@ when NEWTPAD_TESTS {
 			}
 			c.wait_t0 = time.tick_now()
 			c.wait_v0 = d.vclock_ms
+		case "mouse":
+			drive_mouse_accept(d, c, obj, w)
+		case "layout":
+			// Computed at frame_end, from the frame the reply is sent after.
+			if _, has := jget(obj, "name"); has {
+				n, ok := jstring(obj, "name")
+				if !ok {drive_fail(c, "bad_args", "name must be a string");break}
+				c.layout_name = strings.clone(n)
+			}
 		case "quit":
 			mode, _ := jstring(obj, "mode")
 			switch mode {
@@ -689,7 +765,7 @@ when NEWTPAD_TESTS {
 			// step -- the only way to see a frame that differs from the one before it,
 			// which is also what makes a capture taken after Present detectable.
 			switch name {
-			case "key", "type", "mods", "focus":
+			case "key", "type", "mods", "focus", "mouse":
 				s, sok := jbool(obj, "shot", false)
 				if !sok {drive_fail(c, "bad_args", "shot must be a bool")}
 				c.shot = s
@@ -711,8 +787,723 @@ when NEWTPAD_TESTS {
 		delete(c.name)
 		delete(c.err_msg)
 		delete(c.extra)
+		delete(c.layout_name)
 		delete(c.acts)
 		free(c)
+	}
+
+	// --- the mouse (T4) ---------------------------------------------------------------
+
+	// {"cmd":"mouse","op":..., point, ...}. The point is "x"/"y" (client px), or
+	// "on":"<layout name>" (the centre of that widget's rect, from the same table
+	// `layout` returns), or neither (the virtual pointer where it is). "at":{line,
+	// col} is declined: see below.
+	//
+	//   move                         the pointer only
+	//   press / release              one button edge; modifiers are NOT touched
+	//                                (hold them with `mods` across commands)
+	//   click  [clicks 1-3] [mods]   press/release pairs a frame apart, the click
+	//                                clock 1 ms between them; mods held throughout
+	//   drag   to:[x,y] | to_on      press, `steps` interpolated moves (one per
+	//          [steps] [mods]        frame), release at the destination
+	//   wheel  dy | dx [mods]        one notch per frame; dy > 0 is away from the
+	//                                user (scroll up), dx > 0 is a tilt right
+	//
+	// "button" is left (default), right or middle. A press the non-client
+	// hit-test puts on the caption, a border, minimize or maximize is refused
+	// before anything is sent (platform drive_press_allowed); close goes in as the
+	// real WM_NCLBUTTONDOWN.
+	@(private = "file")
+	drive_mouse_accept :: proc(d: ^Driver, c: ^Drive_Cmd, obj: json.Object, w: ^plat.Window) {
+		op, _ := jstring(obj, "op")
+		if op == "" {op = "click"}
+		switch op {
+		case "move", "press", "release", "click", "drag", "wheel":
+		case:
+			drive_fail(c, "bad_args", fmt.tprintf("mouse op %q is not move, press, release, click, drag or wheel", op))
+			return
+		}
+		x, y, target, ok := drive_mouse_point(d, c, obj, "x", "y", "on", "at")
+		if !ok {return}
+
+		button := plat.Drive_Button.Left
+		bn, _ := jstring(obj, "button")
+		switch bn {
+		case "", "left":
+		case "right":
+			button = .Right
+		case "middle":
+			button = .Middle
+		case:
+			drive_fail(c, "bad_args", fmt.tprintf("button %q is not left, right or middle", bn))
+			return
+		}
+		clicks, cok := jint(obj, "clicks", 1)
+		steps, sok := jint(obj, "steps", 8)
+		dy, dyok := jint(obj, "dy", 0)
+		dx, dxok := jint(obj, "dx", 0)
+		if !cok || clicks < 1 || clicks > 3 {drive_fail(c, "bad_args", "clicks must be 1..3");return}
+		if !sok || steps < 1 || steps > 200 {drive_fail(c, "bad_args", "steps must be 1..200");return}
+		if !dyok || !dxok || abs(dy) > 100 || abs(dx) > 100 {drive_fail(c, "bad_args", "dy and dx must be -100..100 notches");return}
+		if op == "wheel" && dy == 0 && dx == 0 {drive_fail(c, "bad_args", "wheel needs dy or dx");return}
+
+		mods: [dynamic]plat.Drive_Mod
+		mods.allocator = context.temp_allocator
+		if mv, has := jget(obj, "mods"); has {
+			arr, aok := mv.(json.Array)
+			if !aok {drive_fail(c, "bad_args", "mods must be an array");return}
+			if op != "click" && op != "drag" && op != "wheel" {drive_fail(c, "bad_args", "mods apply to click, drag and wheel; hold them with the mods command for press/release");return}
+			for e in arr {
+				s, sk := e.(json.String)
+				m, mk := mod_from_name(string(s))
+				if !sk || !mk {drive_fail(c, "bad_args", fmt.tprintf("unknown modifier %v (ctrl, shift, alt)", e));return}
+				append(&mods, m)
+			}
+		}
+
+		// The refusals, decided here so no step is ever half-delivered.
+		hit := plat.drive_nc_hit(w, x, y)
+		if op == "press" || op == "click" || op == "drag" {
+			if !plat.drive_press_allowed(button, hit) {
+				drive_fail(c, "refused_nonclient", fmt.tprintf("a %v press at (%d,%d) lands on the window's %s; caption and border presses enter the OS move/size loop (which tracks the real pointer); maximize waits on risk R1, and minimize on measuring where a window with no taskbar button is parked", button, x, y, plat.drive_hit_name(hit)))
+				return
+			}
+			if op == "drag" && hit != plat.HT_CLIENT {
+				drive_fail(c, "refused_nonclient", fmt.tprintf("a drag must start in the client area, not the %s", plat.drive_hit_name(hit)))
+				return
+			}
+		}
+		x1, y1 := x, y
+		to_target := ""
+		if op == "drag" {
+			_, hto := jget(obj, "to")
+			_, hton := jget(obj, "to_on")
+			tav, htat := jget(obj, "to_at")
+			if int(hto) + int(hton) + int(htat) != 1 {drive_fail(c, "bad_args", "drag needs exactly one of to:[x,y], to_on:\"name\" or to_at:{offset} / {line,col}");return}
+			if htat {
+				tx, ty, tdesc, tok := drive_text_point(d, c, tav, "to_at")
+				if !tok {return}
+				x1, y1 = tx, ty
+				to_target = tdesc
+			} else if hto {
+				arr, aok := obj["to"].(json.Array)
+				if !aok || len(arr) != 2 {drive_fail(c, "bad_args", "to must be [x, y]");return}
+				pt: [2]i32
+				for e, i in arr {
+					#partial switch n in e {
+					case json.Integer:
+						pt[i] = i32(n)
+					case json.Float:
+						pt[i] = i32(n)
+					case:
+						drive_fail(c, "bad_args", "to must be [x, y] numbers")
+						return
+					}
+				}
+				x1, y1 = pt[0], pt[1]
+			} else {
+				name, _ := jstring(obj, "to_on")
+				r, found := drive_layout_find(d, name)
+				if !found {drive_fail(c, "unknown_widget", fmt.tprintf("no widget %q in the current layout (see the layout command)", name));return}
+				x1, y1 = drive_rect_centre(r)
+				to_target = name
+			}
+		}
+
+		// A new mouse COMMAND can never be the second half of a double-click.
+		plat.drive_mouse_command_begin()
+		f := 0
+		for m in mods {append(&c.acts, Drive_Act{kind = .Mod_Down, mod = m, frame = 0})}
+		switch op {
+		case "move":
+			append(&c.acts, Drive_Act{kind = .Pointer, x = x, y = y, frame = 0})
+		case "press", "release":
+			append(&c.acts, Drive_Act{kind = .Pointer, x = x, y = y, frame = 0})
+			append(&c.acts, Drive_Act{kind = .Button, button = button, down = op == "press", x = x, y = y, frame = 0})
+		case "click":
+			append(&c.acts, Drive_Act{kind = .Pointer, x = x, y = y, frame = 0})
+			for k in 0 ..< int(clicks) {
+				if k > 0 {append(&c.acts, Drive_Act{kind = .Clock_Tick, frame = f})}
+				append(&c.acts, Drive_Act{kind = .Button, button = button, down = true, x = x, y = y, frame = f})
+				append(&c.acts, Drive_Act{kind = .Button, button = button, down = false, x = x, y = y, frame = f + 1})
+				f += 2
+			}
+			f -= 1
+		case "drag":
+			append(&c.acts, Drive_Act{kind = .Pointer, x = x, y = y, frame = 0})
+			append(&c.acts, Drive_Act{kind = .Button, button = button, down = true, x = x, y = y, frame = 0})
+			for i in 1 ..= int(steps) {
+				t := f32(i) / f32(steps)
+				ix := x + i32(f32(x1 - x) * t)
+				iy := y + i32(f32(y1 - y) * t)
+				append(&c.acts, Drive_Act{kind = .Pointer, x = ix, y = iy, frame = i})
+			}
+			f = int(steps) + 1
+			append(&c.acts, Drive_Act{kind = .Button, button = button, down = false, x = x1, y = y1, frame = f})
+		case "wheel":
+			append(&c.acts, Drive_Act{kind = .Pointer, x = x, y = y, frame = 0})
+			for i in 0 ..< int(abs(dy)) {
+				append(&c.acts, Drive_Act{kind = .Wheel, notches = 1 if dy > 0 else -1, x = x, y = y, frame = f})
+				f += 1
+			}
+			for i in 0 ..< int(abs(dx)) {
+				append(&c.acts, Drive_Act{kind = .Wheel, notches = 1 if dx > 0 else -1, horizontal = true, x = x, y = y, frame = f})
+				f += 1
+			}
+			f -= 1
+		}
+		for m in mods {append(&c.acts, Drive_Act{kind = .Mod_Up, mod = m, frame = f + 1})}
+
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, ",\"op\":")
+		jstr(&b, op)
+		fmt.sbprintf(&b, ",\"at\":[%d,%d]", x, y)
+		jkv_s(&b, "hit", plat.drive_hit_name(hit))
+		strings.write_string(&b, ",\"target\":")
+		if target != "" {jstr(&b, target)} else {strings.write_string(&b, "null")}
+		if op == "drag" {
+			fmt.sbprintf(&b, ",\"to\":[%d,%d]", x1, y1)
+			if to_target != "" {jkv_s(&b, "to_target", to_target)}
+		}
+		if op == "wheel" && dx != 0 {
+			// Reported, not papered over: the product has no WM_MOUSEHWHEEL case, so
+			// a tilt reaches DefWindowProc and nothing scrolls. Shift+wheel is the
+			// product's horizontal scroll.
+			jkv_s(&b, "note", "WM_MOUSEHWHEEL was delivered; the product has no handler for it (Shift+wheel is its horizontal scroll)")
+		}
+		c.extra = strings.clone(strings.to_string(b))
+	}
+
+	// The command's point: x/y, or the centre of `on`'s widget, or the text
+	// position `at` names, or the virtual pointer as it stands.
+	@(private = "file")
+	drive_mouse_point :: proc(d: ^Driver, c: ^Drive_Cmd, obj: json.Object, kx, ky, kon, kat: string) -> (x, y: i32, target: string, ok: bool) {
+		_, hx := jget(obj, kx)
+		_, hy := jget(obj, ky)
+		_, hon := jget(obj, kon)
+		atv, hat := jget(obj, kat)
+		if int(hon) + int(hat) + int(hx || hy) > 1 {drive_fail(c, "bad_args", "give one of x/y, on or at");return}
+		if hat {
+			return drive_text_point(d, c, atv, kat)
+		}
+		if hon {
+			name, _ := jstring(obj, kon)
+			r, found := drive_layout_find(d, name)
+			if !found {drive_fail(c, "unknown_widget", fmt.tprintf("no widget %q in the current layout (see the layout command)", name));return}
+			x, y = drive_rect_centre(r)
+			return x, y, name, true
+		}
+		if hx != hy {drive_fail(c, "bad_args", "x and y go together");return}
+		if hx {
+			xv, xok := jint(obj, kx, 0)
+			yv, yok := jint(obj, ky, 0)
+			if !xok || !yok || abs(xv) > 100_000 || abs(yv) > 100_000 {drive_fail(c, "bad_args", "x and y must be integers");return}
+			return i32(xv), i32(yv), "", true
+		}
+		px, py := plat.window_cursor_client(d.window)
+		if px == -1 && py == -1 {drive_fail(c, "bad_args", "no point given and the pointer has not been placed yet");return}
+		return px, py, "", true
+	}
+
+	drive_rect_centre :: proc(r: Drive_Rect) -> (x, y: i32) {
+		return i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
+	}
+
+	// `at:{"offset":N}` or `at:{"line":L,"col":C}` (both as state.doc.caret states
+	// them): a client point whose press puts the caret exactly there.
+	//
+	// NOT a second layout. The editor's press resolves a pixel through
+	// doc_pos_at (main.odin), and that is the only producer asked here: each drawn
+	// row's ends are probed, and inside the row that brackets the target a binary
+	// search over x finds the first pixel doc_pos_at answers with it -- so the
+	// point returned is one the click itself was shown to reach, never a pixel
+	// derived from a formula that could drift from it (spec R8, Shape B). The
+	// offset->pixel direction stays where it was: doc_draw, inline, for the caret.
+	//
+	// Line and column are compared the way the state dump computes them
+	// (doc_line_at, and the column doc_cursor_col caches), so `at` a position and
+	// then `state` reads that same position back -- the seam test checks it.
+	//
+	// Declined when something other than the editor would take the press (an
+	// overlay, the grid, the filter view, a full Preview), when the target is on
+	// no drawn row (scroll there first), and when no pixel reaches it (a column
+	// inside a tab, past the panned edge).
+	drive_text_point :: proc(d: ^Driver, c: ^Drive_Cmd, v: json.Value, key: string) -> (x, y: i32, desc: string, ok: bool) {
+		obj, isobj := v.(json.Object)
+		if !isobj {drive_fail(c, "bad_args", fmt.tprintf("%s must be {\"offset\":N} or {\"line\":L,\"col\":C}", key));return}
+		want_off, want_line, want_col := -1, -1, -1
+		if _, has := obj["offset"]; has {
+			n, nok := jint(obj, "offset", -1)
+			if !nok || n < 0 {drive_fail(c, "bad_args", fmt.tprintf("%s.offset must be an integer >= 0", key));return}
+			want_off = int(n)
+			desc = fmt.tprintf("offset %d", want_off)
+		} else {
+			l, lok := jint(obj, "line", -1)
+			cc, cok := jint(obj, "col", -1)
+			if !lok || !cok || l < 1 || cc < 1 {drive_fail(c, "bad_args", fmt.tprintf("%s needs offset, or line and col (both 1-based)", key));return}
+			want_line, want_col = int(l), int(cc)
+			desc = fmt.tprintf("line %d col %d", want_line, want_col)
+		}
+		rc := d.rc
+		if rc == nil {drive_fail(c, "not_ready", "no frame has been presented yet");return}
+		app, text := rc.app, rc.text
+		doc := app_active(app)
+		why := ""
+		switch {
+		case doc == nil || doc.kind != .Text:
+			why = "the active tab is not a text document"
+		case app.palette.active || app.menu.open >= 0 || app.menu.ctx || app.history.open:
+			why = "an overlay (palette, menu or history) would take the press"
+		case doc.table:
+			why = "the grid takes no caret (use table.cell[r][c])"
+		case doc.filter:
+			why = "the filter view's caret is a row position in the filtered list, not a document offset doc_pos_at resolves (frame_filter_select owns the press)"
+		case doc.md_mode == .Preview:
+			why = "a full Preview has no editor pane"
+		}
+		if why != "" {drive_fail(c, "not_exposed", fmt.tprintf("%s: %s", key, why));return}
+
+		W, H := f32(rc.window.width), f32(rc.window.height)
+		px, char_w := rc.px, rc.char_w
+		drawn := d.last_f.drawn
+		ed_right := doc_editor_right(doc, W, app.settings.split_frac)
+		ctop, cbot := doc_content_box(doc, H)
+		xr := ed_right
+		if doc.pt.length > 0 {xr, _ = editor_scrollbar_hit_x(doc, ed_right)}
+		xl_i, xr_i := i32(GUTTER.clip_x + 0.999), i32(xr) - 1
+		if xr_i < xl_i {drive_fail(c, "not_exposed", fmt.tprintf("%s: the editor has no width", key));return}
+		lh := line_height(px)
+
+		// The comparison key along one row: the offset itself, or its column.
+		key_of :: proc(doc: ^Document, t: ^plat.Text, off: int, by_col: bool) -> int {
+			if !by_col {return off}
+			ls, exact := base.pt_line_start_cap(&doc.pt, off, STATUS_COL_CAP)
+			return line_cell_col(doc, t, ls, off) + 1 if exact else -1
+		}
+		by_col := want_off < 0
+		target := want_col if by_col else want_off
+		line, prev := 0, -1
+		for r in 0 ..< drawn {
+			yc := row_rect_y(px, r) + lh * 0.5
+			if yc < ctop || yc >= cbot || row_at_y(px, yc) != r {continue}
+			yi := i32(yc)
+			lo := doc_pos_at(doc, text, xl_i, yi, px, char_w, drawn)
+			hi := doc_pos_at(doc, text, xr_i, yi, px, char_w, drawn)
+			if by_col {
+				// The row's line, carried forward from the first row rather than
+				// recounted from byte 0 on every row.
+				// Every row is either a line's first row (the byte before it is a
+				// newline) or a wrapped continuation of the row above.
+				if prev < 0 {
+					line = doc_line_at(doc, lo)
+				} else if line > 0 && lo > prev {
+					nl: [1]u8
+					if base.pt_read(&doc.pt, lo - 1, nl[:]) == 1 && nl[0] == '\n' {line += 1}
+				}
+				prev = lo
+				if line == 0 {drive_fail(c, "not_exposed", fmt.tprintf("%s: the view is past the status bar's line cap, where a line number cannot be stated; use offset", key));return}
+				if line != want_line {continue}
+			}
+			klo, khi := key_of(doc, text, lo, by_col), key_of(doc, text, hi, by_col)
+			if target < klo || target > khi {continue}
+			// The first x whose answer reaches the target; doc_pos_at is
+			// non-decreasing along a row.
+			a, b := xl_i, xr_i
+			for a < b {
+				m := a + (b - a) / 2
+				if key_of(doc, text, doc_pos_at(doc, text, m, yi, px, char_w, drawn), by_col) >= target {b = m} else {a = m + 1}
+			}
+			if key_of(doc, text, doc_pos_at(doc, text, a, yi, px, char_w, drawn), by_col) == target {
+				return a, yi, desc, true
+			}
+		}
+		drive_fail(c, "not_visible", fmt.tprintf("%s: no drawn pixel puts the caret at %s -- scroll it into view first (it may also sit inside a tab, or past the panned edge)", key, desc))
+		return
+	}
+
+	@(private = "file")
+	drive_layout_find :: proc(d: ^Driver, name: string) -> (Drive_Rect, bool) {
+		if d.rc == nil {return {}, false}
+		for r in drive_layout(d.rc, d.last_f) {
+			if r.name == name {return r, true}
+		}
+		return {}, false
+	}
+
+	// --- the layout table (T4) ---------------------------------------------------------
+	//
+	// Every named widget a click can land on, each rect FROM THE PRODUCER the frame
+	// itself hit-tests against -- tabs_layout, menu_title_rect, palette_layout,
+	// find_controls, status_bar_layout and so on. Nothing here computes a rect of
+	// its own; where the product has no rect producer but does have a hit-test
+	// predicate (a dropdown's rows, the history panel, the caption buttons), the
+	// predicate is PROBED along a line and its runs become the rects, so the table
+	// can only ever say what a click would actually reach. Where neither exists the
+	// widget is listed in DRIVE_NOT_EXPOSED with the reason instead of being
+	// invented. Order is hit precedence: overlays, then more specific rects before
+	// the ones that contain them, so `hover` is the first match.
+
+	Drive_Rect :: struct {
+		name:       string, // temp
+		x, y, w, h: f32,
+		effect:     string, // what a plain left click does, in the seam test's words
+		cmd:        Command_Id, // the command that click dispatches, when it is one
+		slot:       int, // the tab slot, column, row or index the click names; -1 if none
+		label:      string, // temp; the visible text, where there is one
+		enabled:    bool,
+		// A palette row: what Palette_Confirm picks from it -- the command, or (the
+		// tab switcher) the tab slot. So a click that lands on the NEIGHBOURING row,
+		// which also dispatches Palette_Confirm, is told apart by what it picked.
+		pick_cmd:   Command_Id,
+		pick_slot:  int,
+	}
+
+	DRIVE_NOT_EXPOSED := [?][2]string {
+		{"settings.*", "the PRODUCT takes no mouse on the Settings and Font pages: main.odin zeroes every press, the wheel included, while doc.kind != .Text, so a real user cannot click a row either (the line-number row included). Drive them with keys (Up/Down, Enter, Left/Right); exposing rows needs the product to grow a settings hit-test first"},
+		{"preview text", "the preview's glyph rects come from the shaper per frame (md_preview_pos_at answers pixel->position only); there is no position->rect producer. Drag across md.pane instead"},
+		{"preview links", "md_preview_link_at is pixel->link only; no list of link rects is produced"},
+		{"table.edge[c]", "the resize grab zone is a predicate (table_edge_at, +-4px around a boundary) with no rect; drag from a header boundary by coordinates"},
+		{"vscroll.*.track", "only the thumb is exposed: a track press jumps by vbar_grab_at, whose landing depends on the thumb, so the track has no single effect"},
+		{"menu.vbar", "menu_vbar_at exists but the dropdown overflows only past ~20 rows (the column filter); not wired until a test needs it"},
+		{"filter rows", "filter_press_route / frame_filter_select resolve a press in the filter list; it is exposed as `editor` with effect filter_caret (a click places the filter view's caret, a double click jumps), with no per-row rect"},
+	}
+
+	// What a click can reach: every producer's rect clipped to the part of the
+	// window the window's own hit-test calls client. The producers lay out what
+	// they would draw, and at small sizes that runs past the window (palette rows
+	// below the bottom edge, the sort summary's clear past the right one); a rect
+	// clipped to nothing is not clickable and is not listed. The caption buttons
+	// are probed from that hit-test already and are left alone.
+	drive_layout :: proc(rc: ^Render_Ctx, f: Drive_Frame) -> [dynamic]Drive_Rect {
+		raw := drive_layout_unclipped(rc, f)
+		out := make([dynamic]Drive_Rect, 0, len(raw), context.temp_allocator)
+		w := rc.window
+		W, H := f32(w.width), f32(w.height)
+		rb := f32(0)
+		if plat.drive_hit_name(plat.drive_nc_hit(w, 0, w.height / 2)) != "client" {rb = f32(plat.window_resize_border(w))}
+		for r in raw {
+			if strings.has_prefix(r.name, "caption.") {append(&out, r); continue}
+			x0, y0 := max(r.x, rb), max(r.y, rb)
+			x1, y1 := min(r.x + r.w, W - rb), min(r.y + r.h, H - rb)
+			if x1 - x0 < 1 || y1 - y0 < 1 {continue}
+			c := r
+			c.x, c.y, c.w, c.h = x0, y0, x1 - x0, y1 - y0
+			append(&out, c)
+		}
+		return out
+	}
+
+	drive_layout_unclipped :: proc(rc: ^Render_Ctx, f: Drive_Frame) -> [dynamic]Drive_Rect {
+		out := make([dynamic]Drive_Rect, context.temp_allocator)
+		app, w, text := rc.app, rc.window, rc.text
+		doc := app_active(app)
+		if doc == nil {return out}
+		W, H := f32(w.width), f32(w.height)
+		px, char_w := rc.px, rc.char_w
+
+		add :: proc(out: ^[dynamic]Drive_Rect, name: string, x, y, ww, hh: f32, effect: string, cmd := Command_Id.None, slot := -1, label := "", enabled := true, pick_cmd := Command_Id.None, pick_slot := -1) {
+			if ww <= 0 || hh <= 0 {return}
+			append(out, Drive_Rect{name = name, x = x, y = y, w = ww, h = hh, effect = effect, cmd = cmd, slot = slot, label = label, enabled = enabled, pick_cmd = pick_cmd, pick_slot = pick_slot})
+		}
+		// Runs of one probe answer along a vertical line, as rects [x0, x1).
+		Probe :: proc(data: rawptr, x, y: f32) -> int
+		probe_rows :: proc(out: ^[dynamic]Drive_Rect, data: rawptr, p: Probe, x0, x1, ytop, ybot: f32) -> (runs: [dynamic][3]f32) {
+			runs = make([dynamic][3]f32, context.temp_allocator) // y0, y1, idx
+			cx := (x0 + x1) * 0.5
+			cur, start := -1, ytop
+			for y := ytop; y <= ybot; y += 1 {
+				v := p(data, cx, y) if y < ybot else -1
+				if v != cur {
+					if cur >= 0 {append(&runs, [3]f32{start, y, f32(cur)})}
+					cur, start = v, y
+				}
+			}
+			return
+		}
+
+		// The caption buttons, probed from the window's own WM_NCHITTEST answer.
+		bw := f32(plat.window_caption_btn_w(w))
+		{
+			hits := [3]string{"close", "max", "min"}
+			for k in 0 ..< 3 {
+				cx := i32(W - bw * (f32(k) + 0.5))
+				y0, y1 := f32(-1), f32(-1)
+				for y := f32(0); y < TAB_STRIP_H * 2; y += 1 {
+					if plat.drive_hit_name(plat.drive_nc_hit(w, cx, i32(y))) != hits[k] {
+						if y0 >= 0 {break}
+						continue
+					}
+					if y0 < 0 {y0 = y}
+					y1 = y + 1
+				}
+				if y0 < 0 {continue}
+				// Only close is delivered; min and max are refused (platform
+				// drive_press_allowed says why), so naming them is still useful --
+				// the reply says so instead of the agent finding a blank spot.
+				eff := "close_window" if k == 0 else "refused"
+				add(&out, fmt.tprintf("caption.%s", hits[k]), W - bw * f32(k + 1), y0, bw, y1 - y0, eff)
+			}
+		}
+
+		// The palette is modal: a click anywhere else only dismisses it, so while it
+		// is up it is the whole table.
+		if app.palette.active {
+			l := palette_layout(app, W, H)
+			if app.palette.mode == .Tabs || app.palette.mode == .Commands {
+				for k in 0 ..< l.nres {
+					y := l.y0 + l.qh + f32(k) * l.rowh
+					idx := palette_row_at(app, l.x0 + l.w * 0.5, y + l.rowh * 0.5, W, H)
+					if idx < 0 {continue}
+					r := app.palette.results[idx]
+					tabs_mode := app.palette.mode == .Tabs
+					label := tab_label(app, app.docs[r.slot]) if tabs_mode else command_table[r.cmd].title
+					add(&out, fmt.tprintf("palette.row[%d]", k), l.x0, y, l.w, l.rowh, "palette_pick", .Palette_Confirm, idx, label, pick_cmd = .None if tabs_mode else r.cmd, pick_slot = r.slot if tabs_mode else -1)
+				}
+			}
+			add(&out, "palette.query", l.x0, l.y0, l.w, l.qh, "palette_stays_open")
+			add(&out, "palette", l.x0, l.y0, l.w, l.h, "palette_stays_open")
+			return out
+		}
+
+		// An open dropdown (a bar menu or a context menu), rows probed through
+		// menu_item_at -- the predicate the click itself asks.
+		// menu.odin's file-private menu_dropdown_active, restated: a dropdown is
+		// open (bar or context), not just Alt-tap keyboard mode.
+		if app.menu.open >= 0 || app.menu.ctx {
+			mx0, my0, mw, mh := menu_dropdown_rect(text, app, W, H)
+			Menu_Probe :: struct {
+				app:  ^App,
+				t:    ^plat.Text,
+				W, H: f32,
+			}
+			mp := Menu_Probe{app, text, W, H}
+			mprobe :: proc(data: rawptr, x, y: f32) -> int {
+				m := (^Menu_Probe)(data)
+				return menu_item_at(m.t, m.app, x, y, m.W, m.H)
+			}
+			items := menu_items(app)
+			for run in probe_rows(&out, &mp, mprobe, mx0, mx0 + mw, my0, my0 + mh) {
+				idx := int(run[2])
+				it := items[idx]
+				en := item_enabled(app, it)
+				add(&out, fmt.tprintf("menu.item[%d]", idx), mx0, run[0], mw, run[1] - run[0], "command" if en else "disabled", it.cmd, idx, menu_item_label(app, it), en)
+			}
+			add(&out, "menu.dropdown", mx0, my0, mw, mh, "menu_stays_open")
+		}
+
+		// The history panel, rows probed through history_row_at.
+		if app.history.open {
+			History_Probe :: struct {
+				app: ^App,
+				W:   f32,
+			}
+			hp := History_Probe{app, W}
+			hprobe :: proc(data: rawptr, x, y: f32) -> int {
+				h := (^History_Probe)(data)
+				return history_row_at(h.app, x, y, h.W)
+			}
+			hx0 := W - HISTORY_W - SCROLLBAR_W
+			for run in probe_rows(&out, &hp, hprobe, hx0, W - SCROLLBAR_W, CONTENT_TOP, H) {
+				add(&out, fmt.tprintf("history.row[%d]", int(run[2])), hx0, run[0], HISTORY_W, run[1] - run[0], "command", .History_Jump, int(run[2]))
+			}
+		}
+
+		// The tab rail: tabs_layout, which tabs_hit_test and tabs_draw both read.
+		{
+			L := tabs_layout(app, w, text, W)
+			i := 0
+			for r in L.tabs {
+				if !r.drawn {continue}
+				label := tab_label(app, app.docs[r.slot])
+				add(&out, fmt.tprintf("tab[%d].close", i), r.close_x, 0, r.x + r.w - r.close_x, TAB_STRIP_H, "close_tab", .None, r.slot, label)
+				add(&out, fmt.tprintf("tab[%d]", i), r.x, 0, r.close_x - r.x, TAB_STRIP_H, "activate_tab", .None, r.slot, label)
+				i += 1
+			}
+			if L.plus_on {add(&out, "tabs.plus", L.plus_x, 0, PLUS_W, TAB_STRIP_H, "new_tab")}
+			if L.over_on {add(&out, "tabs.overflow", L.over_x, 0, L.over_w, TAB_STRIP_H, "palette_open", .None, L.hidden, fmt.tprintf("+%d", L.hidden))}
+			add(&out, "menu_button", 0, 0, MENU_W, TAB_STRIP_H, "palette_commands" if MENU_BAR_SHOWN else "menu_toggle")
+		}
+
+		// The menu bar: menu_title_rect and menu_bar_command, menu_hit_test's own.
+		if MENU_BAR_SHOWN {
+			if mc, ok := menu_bar_command(text, W); ok {
+				add(&out, "menubar.commands", mc.x, mc.y, mc.w, mc.h, "command", .Palette_Open, -1, "Commands")
+			}
+			for m, i in menus {
+				x0, x1 := menu_title_rect(text, i)
+				if x0 >= W {continue}
+				add(&out, fmt.tprintf("menubar.%s", strings.to_lower(m.title, context.temp_allocator)), x0, TAB_STRIP_H, min(x1, W) - x0, MENU_BAR_H, "menu_open", .None, i, m.title)
+			}
+		}
+
+		if doc.kind != .Text {return out}
+
+		// The find bar: its replace-row buttons and its control row.
+		if doc.find.active {
+			abuf: [8]Find_Action
+			for a, k in find_actions(doc, text, W, abuf[:]) {
+				add(&out, fmt.tprintf("find.action[%d]", k), a.x, a.y, a.w, a.h, "command", a.cmd, k, a.label)
+			}
+			cbuf: [FIND_CTL_MAX]Find_Ctl
+			for ctl, k in find_controls(doc, text, W, &cbuf) {
+				add(&out, fmt.tprintf("find.ctl[%d]", k), ctl.x, ctl.y, ctl.w, ctl.h, "command", ctl.cmd, k, ctl.label if ctl.label != "" else fmt.tprintf("%v", ctl.cmd))
+			}
+		}
+
+		// The status bar: status_bar_layout with the cell width the draw uses.
+		{
+			cbuf: [STATUS_CELL_MAX]ui.Button
+			L := status_bar_layout(app, doc, text, W, H, plat.text_char_width(text, UI_SMALL_PX), &cbuf)
+			if L.err != "" {
+				add(&out, "status.error", 0, H - doc_bottom_bar_h(doc), W, doc_bottom_bar_h(doc), "dismiss_error", .None, -1, L.err)
+			}
+			for cell, k in L.cells {
+				cmd := Command_Id(cell.tag)
+				add(&out, fmt.tprintf("status.cell[%d]", k), cell.x, cell.y, cell.w, cell.h, "command" if cmd != .None else "none", cmd, k, strings.trim_space(cell.label))
+			}
+		}
+
+		ed_right := doc_editor_right(doc, W, app.settings.split_frac)
+		scrollbar_shown := doc.pt.length > 0 && !doc.filter
+		ctop, cbot := doc_content_box(doc, H)
+
+		// Markdown: the column control, the divider, the preview's scrollbar.
+		if doc.md_mode != .Off {
+			if cx0, cx1, cytop, _, cok := md_pane_box(doc, W, H, app.settings.split_frac); cok {
+				cm := md_metrics(text, px)
+				ccells: [4]ui.Button
+				seg := md_column_control(&cm, text, cx0, cx1, cytop, ccells[:])
+				for i in 0 ..< seg.n {
+					cb := ccells[i]
+					add(&out, fmt.tprintf("md.column[%d]", i), cb.x, cb.y, cb.w, cb.h, "md_column", .None, i, fmt.tprintf("%v", Md_Column(i)))
+				}
+			}
+			if scrollbar_shown && g_vbar_preview.shown {
+				vb := g_vbar_preview
+				add(&out, "vscroll.preview", W - SCROLLBAR_W, vb.thumb_y, SCROLLBAR_W, vb.thumb_h, "drag:preview")
+			}
+			dvr := md_divider_rect(doc, W, H, app.settings.split_frac)
+			if dvr.size.x > 0 {add(&out, "md.divider", dvr.pos.x, dvr.pos.y, dvr.size.x, dvr.size.y, "drag:divider")}
+		}
+
+		// The editor's scrollbars: the thumb from the bar the draw latched, the
+		// hit band from editor_scrollbar_hit_x; the h-bar from hscrollbar_geo.
+		if scrollbar_shown && doc.md_mode != .Preview && g_vbar_editor.shown {
+			lo, hi := editor_scrollbar_hit_x(doc, ed_right)
+			add(&out, "vscroll.editor", lo, g_vbar_editor.thumb_y, hi - lo, g_vbar_editor.thumb_h, "drag:vscroll")
+		}
+		{
+			hb := hscrollbar_geo(doc, ed_right, H, hscroll_model(doc, text, ed_right, char_w))
+			if hb.shown {add(&out, "hscroll", hb.thumb_x, hb.y, hb.thumb_w, hb.h, "drag:hscroll")}
+		}
+
+		// The grid: the summary's clear run, the header cells (and each one's
+		// chevron as table_header_at sees it, with that column hovered), and the
+		// cells table_cell_at resolves.
+		if doc.table {
+			sm := table_summary_layout(doc, text, H, px, char_w)
+			if sm.clearable {add(&out, "table.summary.clear", sm.clear_x, sm.y, sm.clear_w, sm.h, "sort_clear", .None, -1, sm.clear_text)}
+			heads := table_header_layout(doc, char_w, W, px, -1)
+			for hc in heads {
+				for hh in table_header_layout(doc, char_w, W, px, hc.c) {
+					if hh.c == hc.c && hh.has_chev {
+						add(&out, fmt.tprintf("table.header[%d].chevron", hc.c), hh.chevron.x, hh.chevron.y, hh.chevron.w, hh.chevron.h, "menu_ctx", .None, hc.c)
+					}
+				}
+				add(&out, fmt.tprintf("table.header[%d]", hc.c), hc.body.x, hc.body.y, hc.body.w, hc.body.h, "sort", .None, hc.c)
+			}
+			rh := table_row_h(px)
+			for r in 0 ..< f.trows {
+				y := table_row_rect_y(px, r)
+				row_ok := false
+				for hc in heads {
+					ok, rr, cc, _, _, _ := table_cell_at(doc, hc.body.x + hc.body.w * 0.5, y + rh * 0.5, px, char_w, f.trows, W)
+					if !ok || rr != r || cc != hc.c {continue}
+					row_ok = true
+					add(&out, fmt.tprintf("table.cell[%d][%d]", r, hc.c), hc.body.x, y, hc.body.w, rh, "edit_cell", .None, r * 1000 + hc.c)
+				}
+				if !row_ok {break}
+			}
+			return out
+		}
+
+		// Links the editor draws (Ctrl+click follows one): links_layout's hits,
+		// placed the way links_hit reads them back.
+		if doc.md_mode != .Preview && !doc.filter {
+			lh := line_height(px)
+			hits := links_layout(doc, text, f.drawn)
+			for h, k in hits {
+				x := col_x(char_w, h.col, 0 if h.wrapped else H_SCROLL) + f32(h.indent) * char_w
+				if doc.md_mode == .Split && x >= ed_right {continue}
+				y := row_rect_y(px, h.row)
+				ww := f32(h.cells) * char_w
+				// The x above is the cell->pixel inverse of links_hit's cell_at_x, so it
+				// is checked against links_hit itself -- the predicate the Ctrl+click
+				// asks -- and a rect whose centre that predicate does not resolve to
+				// this very link is not listed.
+				got, gok := links_hit(hits[:], px, char_w, x + ww * 0.5, y + lh * 0.5)
+				if !gok || got.row != h.row || got.col != h.col {continue}
+				add(&out, fmt.tprintf("link[%d]", k), x, y, ww, lh, "link_ctrl_click", .None, k)
+			}
+		}
+
+		// The caret, as render_frame drew it.
+		if g_drive_caret.on {
+			add(&out, "caret", g_drive_caret.x, g_drive_caret.y, max(g_drive_caret.w, 1), g_drive_caret.h, "caret")
+		}
+
+		if doc.md_mode != .Off {
+			if x0, x1, ytop, ybot, ok := md_pane_box(doc, W, H, app.settings.split_frac); ok {
+				add(&out, "md.pane", x0, ytop, x1 - x0, ybot - ytop, "preview")
+			}
+		}
+		if doc.md_mode != .Preview {
+			g := GUTTER
+			lo, _ := editor_scrollbar_hit_x(doc, ed_right)
+			if g.on {add(&out, "gutter", g.x, ctop, g.box_w, cbot - ctop, "filter_caret" if doc.filter else "caret")}
+			add(&out, "editor", g.clip_x, ctop, (lo if scrollbar_shown else ed_right) - g.clip_x, cbot - ctop, "filter_caret" if doc.filter else "caret")
+		}
+		return out
+	}
+
+	@(private = "file")
+	drive_layout_json :: proc(b: ^strings.Builder, rc: ^Render_Ctx, f: Drive_Frame, only: string) {
+		L := drive_layout(rc, f)
+		strings.write_string(b, ",\"widgets\":[")
+		n := 0
+		for r in L {
+			if only != "" && r.name != only {continue}
+			if n > 0 {strings.write_byte(b, ',')}
+			n += 1
+			strings.write_string(b, "{\"name\":")
+			jstr(b, r.name)
+			cx, cy := drive_rect_centre(r)
+			fmt.sbprintf(b, ",\"x\":%v,\"y\":%v,\"w\":%v,\"h\":%v,\"centre\":[%d,%d]", r.x, r.y, r.w, r.h, cx, cy)
+			jkv_s(b, "effect", r.effect)
+			if r.cmd != .None {jkv_s(b, "cmd", fmt.tprintf("%v", r.cmd))}
+			if r.slot >= 0 {fmt.sbprintf(b, ",\"slot\":%d", r.slot)}
+			if r.label != "" {jkv_s(b, "label", r.label)}
+			if !r.enabled {strings.write_string(b, ",\"enabled\":false")}
+			if r.pick_cmd != .None {jkv_s(b, "pick_cmd", fmt.tprintf("%v", r.pick_cmd))}
+			if r.pick_slot >= 0 {fmt.sbprintf(b, ",\"pick_slot\":%d", r.pick_slot)}
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
+		if only == "" {
+			strings.write_string(b, ",\"not_exposed\":[")
+			for ne, i in DRIVE_NOT_EXPOSED {
+				if i > 0 {strings.write_byte(b, ',')}
+				strings.write_string(b, "{\"name\":")
+				jstr(b, ne[0])
+				jkv_s(b, "why", ne[1])
+				strings.write_byte(b, '}')
+			}
+			strings.write_byte(b, ']')
+		}
+		if only != "" && n == 0 {
+			strings.write_string(b, ",\"missing\":")
+			jstr(b, only)
+		}
 	}
 
 	// --- replies -------------------------------------------------------------------
@@ -723,6 +1514,8 @@ when NEWTPAD_TESTS {
 	drive_frame_end :: proc(d: ^Driver, rc: ^Render_Ctx, f: Drive_Frame) {
 		d.frame += 1
 		d.gfx = rc.gfx
+		d.rc = rc
+		d.last_f = f
 		if !d.pipe_open {
 			d.pipe_open = plat.drive_pipe_open(&d.pipe, d.pipe_name)
 			if d.pipe_open {
@@ -761,6 +1554,26 @@ when NEWTPAD_TESTS {
 				drive_hello_json(&b, d, rc)
 			case "state":
 				drive_state_json(&b, rc, f, c.sections)
+			case "layout":
+				drive_layout_json(&b, rc, f, c.layout_name)
+			case "key", "type", "mouse", "mods", "focus":
+				// What the frame loop dispatched while this command ran.
+				strings.write_string(&b, ",\"dispatched\":[")
+				for e, i in d.dispatched {
+					if i > 0 {strings.write_byte(&b, ',')}
+					strings.write_string(&b, "{\"cmd\":")
+					jstr(&b, fmt.tprintf("%v", e.cmd))
+					if e.picked {
+						if e.pick_slot >= 0 {
+							fmt.sbprintf(&b, ",\"pick_slot\":%d", e.pick_slot)
+						} else {
+							strings.write_string(&b, ",\"pick_cmd\":")
+							jstr(&b, fmt.tprintf("%v", e.pick_cmd))
+						}
+					}
+					strings.write_byte(&b, '}')
+				}
+				strings.write_byte(&b, ']')
 			}
 			strings.write_string(&b, c.extra)
 			if c.shot {
@@ -783,6 +1596,7 @@ when NEWTPAD_TESTS {
 		kill := quit && c.quit_kill
 		drive_free(c)
 		d.cur = nil
+		clear(&d.dispatched)
 		if kill {
 			drive_end(d)
 			os.exit(0)
@@ -970,6 +1784,23 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"visible\":%v,\"maximized\":%v,\"active\":%v,\"kbd_nav\":%v", plat.window_is_visible(w), w.maximized, w.active, w.kbd_nav)
 			jkv_s(b, "cursor", fmt.tprintf("%v", w.cursor))
 			fmt.sbprintf(b, ",\"pointer\":[%d,%d],\"mods\":{{\"ctrl\":%v,\"shift\":%v,\"alt\":%v}},\"mouse_down\":%v", px, py, mc, ms, ma, w.mouse_down)
+			// T4: what the pointer is over (the first `layout` widget containing it,
+			// overlays first), the buttons the driver holds, and every gesture latch.
+			strings.write_string(b, ",\"hover\":")
+			hover := ""
+			for r in drive_layout(rc, f) {
+				if f32(px) >= r.x && f32(px) < r.x + r.w && f32(py) >= r.y && f32(py) < r.y + r.h {hover = r.name;break}
+			}
+			if hover != "" {jstr(b, hover)} else {strings.write_string(b, "null")}
+			bl, br, bm := plat.drive_buttons_held()
+			fmt.sbprintf(b, ",\"buttons\":{{\"left\":%v,\"right\":%v,\"middle\":%v}}", bl, br, bm)
+			dr := f.drags
+			#assert(size_of(Drag_Latches) == 8, "a new Drag_Latches field must be reported in state.window.drags")
+			// sel_dragging and block_drag.alt are re-armed at the NEXT press, not
+			// cleared at the release -- harmless, because every reader also needs
+			// mouse_down -- so they are reported live only while the button is held.
+			fmt.sbprintf(b, ",\"drags\":{{\"vscroll\":%v,\"hscroll\":%v,\"preview\":%v,\"divider\":%v,\"col_resize\":%v,\"menu_scroll\":%v,\"md_sel\":%v,\"filter_sel\":%v,\"tab\":%v,\"select\":%v,\"block_alt\":%v}}", dr.vscroll, dr.hscroll, dr.preview, dr.divider, dr.col_resize, dr.menu_scroll, dr.md_sel, dr.filter_sel, app.tab_drag, f.sel_dragging && w.mouse_down, f.block_alt && w.mouse_down)
+			fmt.sbprintf(b, ",\"click_count\":%d", w.mouse_count)
 			jkv_s(b, "title", plat.window_get_title(w))
 			strings.write_byte(b, '}')
 		}
@@ -1031,6 +1862,29 @@ when NEWTPAD_TESTS {
 			jkv_s(b, "view", view)
 			jkv_s(b, "md_mode", lower_v(doc.md_mode))
 			fmt.sbprintf(b, ",\"table\":%v,\"table_editing\":%v,\"filter\":%v,\"read_only_view\":%v", doc.table, doc.table_editing, doc.filter, doc_read_only_view(doc))
+			if doc.table_editing {fmt.sbprintf(b, ",\"table_edit\":[%d,%d]", doc.table_edit_row, doc.table_edit_col)}
+			fmt.sbprintf(b, ",\"block\":%v", doc.block)
+			if doc.block {fmt.sbprintf(b, ",\"block_cells\":[%d,%d]", doc.block_anchor_cell, doc.block_cursor_cell)}
+			fmt.sbprintf(b, ",\"md_sel\":{{\"on\":%v,\"drag\":%v", doc.md_sel_on, doc.md_sel_drag)
+			jkv_s(b, "a", fmt.tprintf("%v", doc.md_sel_a))
+			jkv_s(b, "b", fmt.tprintf("%v", doc.md_sel_b))
+			// What Ctrl+C would copy: the clipboard's own call.
+			if st, sok := md_preview_sel_text(rc.gfx, text, doc, rc.px, W, H, rc.app.settings.split_frac); sok {
+				jkv_s(b, "text", st[:min(len(st), 4096)])
+			}
+			strings.write_byte(b, '}')
+			fmt.sbprintf(b, ",\"md_column\":%d,\"split_frac\":%v", int(rc.app.settings.md_column), rc.app.settings.split_frac)
+			fmt.sbprintf(b, ",\"table_sorted\":%v", table_sorted(doc))
+			// The live sort's key columns, primary first -- so a header click is
+			// checked for WHICH column it sorted, not just that something sorted.
+			strings.write_string(b, ",\"table_sort_cols\":[")
+			if table_sorted(doc) {
+				for i in 0 ..< doc.table_sort.nkeys {
+					if i > 0 {strings.write_byte(b, ',')}
+					fmt.sbprintf(b, "%d", doc.table_sort.keys[i].col)
+				}
+			}
+			strings.write_byte(b, ']')
 			fmt.sbprintf(b, ",\"modified\":%v,\"disk_changed\":%v,\"disk_gone\":%v,\"recovered\":%v}}", doc.modified, doc.disk_changed, doc.disk_gone, doc.recovered)
 		}
 

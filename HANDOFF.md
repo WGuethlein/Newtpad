@@ -10016,6 +10016,229 @@ action of its own; a full verify runs on the UI thread (≈10 ms at 16 MB, optim
 the lever if a measurement ever asks; the pre-check does not see an arm whose arity check lives inside
 its body, nor a misspelling more than two edits away that does not end in `test`.
 
+## 6dk. The live driver, T4: mouse, `layout`, a virtual clipboard everywhere, and MCP (2026-12-09, v0.100.0, branch `feat/live-driver-mouse`)
+
+§6dg drove the keyboard. This drives the mouse, names every clickable thing from the producers the
+frame hit-tests against, takes every headless mode off the owner's real clipboard, and puts the
+driver behind an MCP server. Usage: `tools/drive/README.md`. All of it is `when NEWTPAD_TESTS`;
+the release exe is the same size before and after: 1,540,608 bytes at the old merge-base, and
+**1,640,960 bytes on `main` (7321932) and on this branch rebased onto it**, both built from a
+same-length scratch path (Odin embeds source paths for its panic locations, so a build from a
+longer directory name is 512 bytes bigger and looks like a product change when it is not).
+`drawcount`'s 22 lines are identical between the two.
+
+### Mouse: the virtual pointer, and what is refused
+
+- `mouse move|press|release|click|drag|wheel` injects `WM_MOUSEMOVE` / button messages /
+  `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` with `SendMessageW` under `g_drive.injecting`, exactly as §6dg
+  does keys. The pointer is `g_drive.px/py`; the real pointer never moves and **`SetCapture` is
+  never called**. A drag is one interpolated move per frame, so a multi-frame drag exercises the
+  per-frame drag code the way a hand does.
+- **A release is always delivered**, in client coordinates, wherever the pointer is — the thing
+  capture does for a real drag. Without it a drag released above the window left `mouse_down` set
+  (found by the seam test before it was fixed). Right and middle UPs are not sent: the product has
+  no handler, and `DefWindowProc` turns a right-up on the caption into the system menu.
+- **Every press is classified by the window's own `window_nc_hit`** before it is sent. Caption and
+  border presses are refused (`refused_nonclient`): `DefWindowProc` would enter the OS move/size
+  loop, which tracks the *real* pointer. Maximize is refused (R1, as §6dg). **Minimize is refused
+  too** (review fix): it used to go in as `SW_SHOWMINNOACTIVE` on a visible driven window, and a
+  window with no taskbar button is parked by the shell wherever its minimized arrangement says —
+  possibly as a small title bar at the bottom-left of the *primary* monitor, the one the owner
+  games on — which was never measured, and nothing but the driver could restore it.
+  `drive_press_allowed` refuses it and wnd_proc's `HT_MINBUTTON` case is a driven no-op as the
+  second line. Close goes in as the real `WM_NCLBUTTONDOWN`, so a close click runs the real close
+  path, dialogs included.
+- `tab_detach` stays a no-op (refused and recorded): a tab dragged off the strip is T6.
+- **Two product facts the driver surfaced.** `WM_MOUSEHWHEEL` is unhandled — a tilt does nothing,
+  and the reply says so; **Shift+wheel** is the product's horizontal scroll. And `frame_wheel` scrolls
+  whatever is under `window.mouse_x/y`, so a wheel is aimed by moving the pointer first (the driver
+  does this).
+
+### `layout`: names that resolve through producers, never through the dump
+
+Each widget's rect comes from the producer its hit-test reads — `tabs_layout`, `menu_title_rect`,
+`menu_bar_command`, `palette_layout`, `find_controls`/`find_actions`, `status_bar_layout`,
+`md_column_control`, `table_header_layout`, `links_layout`, the scrollbar thumbs. Where the product
+has only a predicate (dropdown rows: `menu_item_at`; history rows: `history_row_at`; table cells:
+`table_cell_at`; palette rows: `palette_row_at`; the caption buttons: `WM_NCHITTEST`), the predicate
+is probed and its runs become the rects, so the table cannot name a spot the click would not reach.
+`caret` is the quad `render_frame` drew that frame (one gated assignment in the draw). `mouse
+on:"<name>"` resolves the name against the table built at the *previous* frame end and clicks the
+floor of its centre. The palette is modal: while it is up the table is the palette plus the caption.
+Each reply also carries `dispatched` — every command `frame_command` ran while it was in flight,
+with the palette's pick — so a click's effect is named by the product, not guessed by the test.
+
+**Text positions are exposed** (review fix): `mouse at:{offset}` / `at:{line,col}`, and a drag's
+`to_at`, find their point by *probing `doc_pos_at`* — the predicate the editor's own press asks —
+per drawn row: the row's two ends bracket the target, then a binary search along x finds the first
+pixel that resolves to it. There is still no offset→pixel formula anywhere, so nothing can drift
+from the click; a position no drawn pixel reaches is `not_visible` (scroll first), and a view the
+editor press does not serve (overlay, grid, filter, full Preview) is `not_exposed`.
+
+**Not exposed** (listed by `layout` under `not_exposed`, each with its reason): `settings.*` — the
+Settings and Font pages have no mouse targets at all (`main` zeroes every press while
+`doc.kind != .Text`), so this is blocked by the *product*: a real user cannot click a settings row
+either, and the driver can only expose one once a settings hit-test exists; preview text and preview links —
+`md_preview_pos_at` / `md_preview_link_at` answer pixel→thing only, with no rect side (a drag across
+`md.pane` covers selection); `table.edge[c]` — the resize grab is a ±4 px predicate
+(`table_edge_at`) with no rect; scrollbar *tracks* — a track press lands relative to the thumb, so
+it has no single effect (thumbs are exposed); `menu.vbar` — `menu_vbar_at` exists but only the
+column filter's dropdown overflows, so it waits for a test; filter rows — exposed as `editor` with
+effect `filter_caret` (a click places the filter view's caret, a double click jumps — §6dl). Each is the next producer to extract when a test needs it.
+
+### State
+
+`state.window` gains `hover` (the first `layout` widget under the pointer), `buttons`,
+`click_count`, and `drags` for every cross-frame latch (`Drag_Latches` plus the tab drag, the text
+selection drag and the Alt block flag). `select`/`block_alt` are `main`'s locals, which the
+product re-arms at the next press rather than clearing at release (harmless — every reader also
+needs `mouse_down`), so the dump reports them only while the button is held. `state.doc` gains
+`block`, `table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`, `table_sorted`,
+`table_sort_cols`. The frame-end hook builds `Drag_Latches` with **named** fields and an `#assert`
+on its size beside the list (review fix: every latch is a bool, so the positional literal mapped by
+order alone — a latch inserted mid-struct but appended there would have read its neighbour's value;
+a named literal zeroes an omitted field silently, hence the assert). §6dl's `filter_sel` is the
+eighth latch and is reported as `drags.filter_sel`. The rebase onto §6dl is what showed the
+positional form's one saving grace: Odin rejects a positional literal with too *few* values, so
+the old hook stopped building rather than misreporting.
+
+### The seam test (`tools/drive/seamtest.py`, selftest group `t4`)
+
+At **318×240, 1280×720 and 1920×1150** it clicks the centre of every `layout` widget across five
+surfaces (text + second tab, every menu row, the find bar, the palette, a CSV grid, a Split .md)
+and asserts each widget's named effect against the state change and `dispatched` — then, at
+1280×720, Shift+click, double/triple click, an Alt+drag column block, wheel ±3 round trip,
+Shift+wheel, a 10-frame preview drag that selects text, a drag released at y=-30 that leaves no
+latch, a drag released over the close button that does not close, and every refusal.
+**Green: 49 / 127 / 127 widget clicks at the three sizes, plus 20 gesture checks** (~11 min on a
+debug build; it was the bulk of `selftest.py`'s 686 s — see *Runtime* below for the default now).
+
+**The seam test found two things in this branch before it shipped.** The off-window release (above)
+and **producers that lay out past the window**: at 318×240 `palette_layout` places rows 4–11 below
+the bottom edge and the sort summary's *clear* sits at x≈400 in a 318-px window, and the first run
+dutifully "clicked" them into the resize border. `layout` now clips every producer rect to the part
+the window's own hit-test calls client and drops what clips to nothing. Whether the summary's clear
+should stay reachable at that width is a product question, recorded here, not changed.
+
+**Sabotages, both run for real and judged on FAIL lines:** (1) offset `tab[i].close` by +37 px in
+the dump only (`drive_layout`'s `add`), so `on:` resolves to the wrong spot — at 800×600:
+`FAIL 800x600 tab[0].close: closes slot 0 (2 -> 2 tabs)` and
+`FAIL 800x600 tab[1].close: closes slot 1 (2 -> 3 tabs)` (the click landed on the next tab and the
+plus). The same offset on *every* rect pressed `caption.max`'s shifted centre onto close and killed
+the instance — a louder version of the same miss. The offset on `status.cell[*]` did **not** fail at
+318×240: the cells are wider than 37 px and two of them have effect `none`, which a miss cannot
+violate. (2) `window_nc_hit` answers `HT_MAXBUTTON` for the close strip: `FAIL 318x240
+caption.close is in the layout`. Both restored and re-run green.
+
+**Review fixes to the seam test.** The effect-`none` hole above is closed: each `none` status cell
+is now clicked just inside and just outside both of its edges, and each of those points must
+dispatch exactly what the layout says is there (the neighbour's command, or nothing). The same
++37 px status sabotage now fails at both sizes: `FAIL 1280x720 status.cell[1] (301 lines) column
+left of it, x=188: dispatches ['Goto_Line'] as the layout says (status.cell[0]) -- got []`. Palette
+rows carry `pick_cmd`/`pick_slot` and the click must pick *that* (sabotage: rows shifted one row
+down → `FAIL 1280x720 palette.row[0] (Go to Start of File): Palette_Confirm picks {'pick_cmd':
+'Doc_Start'} -- [... 'Doc_End']`, eleven more); a header click must sort *that* column (sabotage:
+headers shifted one column → `FAIL 1280x720 table.header[0]: sorts the grid by column 0 (sort
+columns [1])`); `link[k]` rects are kept only where `links_hit` resolves their centre to the same
+link. `at` was sabotaged by one column (`FAIL mouse at:{line 5, col 10} puts the caret there (got
+line 5 col 11, None)`, seven FAILs). **Still weakly checked:** `palette`/`palette.query` and
+`menu.dropdown` (stays open), `md.pane` (a click leaves the caret alone), disabled `menu.item`s
+(dispatch nothing), `editor`/`gutter` (the caret moved — `at` covers *where*), `caret`,
+`table.header[c].chevron` (a menu opened, not whose), `status.error` and `history.row[k]` (no
+fixture raises them), `tabs.overflow`; menu rows run only under `--full`.
+
+**Runtime.** The default (selftest `t4`, so `tools\sweep.ps1`) is now **one size, every part but
+the menus**: 75 widget clicks plus the gestures in ~2.5 min (text 58 s, status edges 5 s, find 20 s,
+palette 27 s, grid 35 s, markdown 13 s, close 2 s, gestures 20 s). `seamtest.py --full` keeps the
+three sizes and the menus (~12 min); run it when a producer or the window's edges change.
+
+### Every headless mode runs on a virtual clipboard
+
+`test_mode_dispatch` now turns `clipboard_set_virtual(true)` on at entry for every mode except
+`clipboardrealtest`, and off again if no mode matched (so the GUI fall-through keeps the real one).
+The sweep used to write the owner's clipboard from a dozen modes. `clipboardrealtest` is the one
+mode on the real clipboard — it saves the current text, round-trips, asserts the counter moved and
+restores — and **runs only when the owner asks** (not run in this batch). `tools\sweep.ps1` (now in
+the repo, ASCII) runs every mode it finds plus `selftest.py` and skips `clipboardrealtest`.
+
+**The planned proof did not work, and the one that replaced it is in process.** The brief was to
+show `GetClipboardSequenceNumber` unchanged across the sweep. The first full sweep moved it
+7225 → 7695, and an idle sample with **no Newtpad running** moved it 20 in 30 s: something on this
+machine changes the clipboard about once a second. So the counter cannot prove anything here, and
+a sweep that failed on it would cry wolf on every run. Instead the platform counts every
+`OpenClipboard` the process reaches (`clipboard_real_opens`), and `mode_done` / `mode_done_flag`
+fail any mode that was switched to virtual and reached it — the switch's decision is kept in
+`test_modes.odin`, so a broken `clipboard_is_virtual` cannot excuse itself. Sabotaged for real
+(the virtual branch counting an open): `FAIL blocktest opened the REAL clipboard 9 time(s) while it
+was meant to be virtual`, and `clipguardtest` failed both its own count check and the guard; green
+again after restoring. The counter is still logged per step (`ClipSeq`) as a cross-check, and
+`-StrictClip` makes it fatal on a quiet machine. Not covered: the exempt modes that skip
+`mode_done`, and driven instances (the driver selftest's own sequence-number check across
+Ctrl+C/X/V spans milliseconds, so it has not flaked, but it rests on the same counter; what
+actually stops a driven instance is the §6dg tripwire in front of each `OpenClipboard`).
+
+**Final sweep on HEAD:** 122 rows — 105 ok, 17 no-verdict (the exempt measurements and the
+two-argument modes), **0 red, 0 FAIL lines**. The counter moved 0 across every one of the 121
+headless-mode steps and 120 across the 686 s selftest step; each selftest group run alone (t2,
+refuse, t3, sinks, clock, second, mcp) moved it 0, and a 45 s idle sample straight afterwards moved
+it 20 — so the selftest figure is the machine, not the driver.
+
+**Sweep after the review fixes, rebased onto 7321932:** 133 rows in **345 s** (was ~800 s, almost
+all of it the seam test) — 115 ok, 17 no-verdict, **1 red: `tablesorttest`**, on its timing ratio
+`2 keys cost under 1.80x one key (2.12x)`. That check is flaky on `main` too: three runs each gave
+1.81 / 1.64 / 1.87 on this branch and 1.84 / 1.65 / 1.71 on 7321932 (one FAIL on main). It is a
+wall-clock ratio on a debug build and wants headroom or a release-build gate, not this branch. The
+selftest step (fast seam subset + MCP smoke) took 216 s, all ok; the clipboard counter moved 0
+across every step.
+
+### MCP server
+
+`tools/drive/newtpad_mcp.py`, JSON-RPC 2.0 over stdio, stdlib only, registered in `.mcp.json`:
+eleven tools (`newtpad_start/stop/key/type/mouse/state/layout/screenshot/wait/clipboard/dialog`).
+`start` is hidden by default and passes the server's pid as `--parent-pid`, so instances die with
+it; `screenshot` returns an MCP `image` block. `mcp_smoke.py` (selftest group `mcp`) drives it end to
+end: initialize, the tool list, an unknown method, type → state → layout → click → screenshot (PNG
+magic) → clipboard → a refused press as `isError` → stop, and no instance left.
+
+**Review fixes.** A queued `save_file` answer is where a driven Save As *writes*, and an `open_file`
+answer is a file a driven Ctrl+S then writes in place; both used to pass through unchecked, so an
+MCP client could write anywhere the owner can. `newtpad_dialog` and the CLI's `dialog` now resolve
+every path (`realpath`) and refuse one outside the instance's scratch directory; a relative path
+lands in its `files` dir. `newtpad_start`'s `files` must be regular files. On stdin close the
+server now kills every instance it started, rather than relying on `--parent-pid` alone. No tool
+takes an exe path (it always runs a copy of `build\newtpad.exe`), the screenshot goes through a
+temp file the server deletes, and `.mcp.json`'s command is `python tools\drive\newtpad_mcp.py`,
+relative to the repo. `mcp_smoke.py` now checks the refusals and the stdin-close cleanup; with the
+path check and both cleanups removed it printed five FAILs, among them `FAIL newtpad_dialog: a
+save_file path outside the instance's scratch is refused` and `FAIL stdin closed: the server exited
+(code 0) and its instance is gone (alive True)`.
+
+### `main.odin` hunks (three, all gated)
+
+`frame_command` records each dispatch (`drive_note_command`); `render_frame` stores the drawn caret
+quad into `g_drive_caret`; the frame-end hook passes the drag latches, `sel_dragging`,
+`block_drag.alt`, `drawn` and `trows` into `Drive_Frame`.
+
+### Owed
+
+- **T6 tear-off / multi-window**: a drag off the strip is still refused.
+- **Replay/promote** (T7's other half): transcripts are written but cannot be replayed or promoted
+  into a headless mode; **seed regressions** — none of the reported-bugs list is yet a driven script.
+- The not-exposed producers above, in the order tests need them. `settings.*` needs a **product**
+  settings hit-test first (the page takes no mouse today).
+- **Product bug, not fixed — the grid's sort summary is cut off at narrow widths.** Repro: a CSV in
+  table view at `--size 318,240` (hidden), click `table.header[0]`, then `layout`:
+  `table.summary.clear` is at x=235 with w=77 — clipped to the window — while at 1280×720 the same
+  label is 333 px wide; the screenshot shows the status line ending in `sorted b`, so the "click to
+  clear" text, and two thirds of the button, are past the right edge. `table_summary_layout` places
+  it after the row/column counts with no regard for the width.
+- **Measure where a minimized, taskbar-less driven window is parked**, on a spare desktop, before
+  letting the driver minimize.
+- The full seam test is slow (~12 min) because it restarts the instance to return to a known
+  state; a cheaper reset would let all of it run on every sweep.
+- `WM_MOUSEHWHEEL` is unhandled in the product — a tilt wheel does nothing. Product decision, not
+  driver work.
+
 ## 6dl. The filter view becomes a read-only editor (2026-12-09, v0.97.0, branch `feat/filter-selection`)
 
 Spec: `docs/superpowers/specs/2026-12-09-filter-selection-design.md` (F1–F7; F8 not in this batch).
@@ -10529,6 +10752,18 @@ Amendment 1's text.
   quote scan's cost line.
 - **Headless test modes** (debug exe). **Set `NEWTPAD_SESSION_DIR` to a temp dir first** or the
   session modes write to, and reset, the real store under `%APPDATA%\Newtpad`:
+  - **`.\tools\sweep.ps1` runs this whole list** (§6dk): every one-argument dispatch arm it finds
+    in `test_modes.odin`, the two-argument file modes with their arity, then
+    `python tools\drive\selftest.py` (hidden) last. Own process, timeout and session dir per mode;
+    it greps `FAIL` as well as the exit code. **Every headless mode now runs on the virtual
+    clipboard**, and `mode_done` fails any mode whose process reached `OpenClipboard`. The sweep
+    also logs `GetClipboardSequenceNumber` per step (`ClipSeq`) against an idle sample, as a
+    cross-check only — on this machine something else moves it ~0.7×/s with no Newtpad running.
+    `-StrictClip` fails on any movement, for a quiet machine. Exits non-zero on any red row.
+    Prefer it to a hand-assembled list.
+  - **`clipboardrealtest` touches the REAL clipboard; run it only when asked.** It is the one mode
+    left on the real path (a set/get round trip that must move the counter, with the old text put
+    back), and `sweep.ps1` skips it. `clipguardtest` is its in-process mirror for the virtual path.
   - The harness itself: `modeguardtest [path]` — run it first; it is the check that the rest of
     this list can fail at all. Since v0.96.0 it also guards the argv pre-check that stops a short or
     mistyped mode with exit 2 instead of opening the GUI (§6dj), running this exe as a child to prove
@@ -10543,9 +10778,11 @@ Amendment 1's text.
   - Rendering / platform: `sehtest`, `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
     `celltest`, `blurtest`, `drawcount <file>`, `drivetest [--visible]` (the live driver's input
     filter, virtual modifiers, no-activate window, session guard and side-channel stubs; the pipe,
-    screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`). **Both are
-    hidden by default** — nothing appears on screen; `--visible` adds the checks that need a shown
-    window, which sits at 2560,32 and is never activated. See §6dg.
+    screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`; its `t4`
+    group is `tools\drive\seamtest.py`, every `layout` widget clicked at three sizes, and its `mcp`
+    group is `tools\drive\mcp_smoke.py`). **Both are hidden by default** — nothing appears on
+    screen; `--visible` adds the checks that need a shown window, which sits at 2560,32 and is never
+    activated. See §6dg and §6dk.
   - Logging / crash: `logtest`, `crashtest <null|panic|assert|oob>` (triggers a real fault; set
     `NEWTPAD_SESSION_DIR` first — writes .dmp/.txt to its crashes dir, then exits with the fault)
   - UI surfaces: `menutest`, `menuseam`, `palettetest`, `settingstest`, `fonttest`, `historytest`,
@@ -10634,10 +10871,10 @@ Amendment 1's text.
   without the C++ desktop SDK; Odin needs the import libs, else "Windows SDK not found").
 - `src/{base,platform,renderer,ui,program}` — one Odin package per dir (Odin compiles a package
   at once → free "unity build"). `program` is `package main`. `renderer` and `ui` are still stubs.
-- **This environment cannot inject GUI keyboard or mouse input — now only partly true (§6dg, v0.93.0).**
-  The live driver drives *keyboard* input into a real, hidden debug Newtpad through its real frame
-  loop and screenshots the true frame, so keyboard claims can now be executed rather than inferred.
-  **Mouse** gestures (clicks by widget, drags, tear-off) are still not drivable (T4/T6 owed), real OS
+- **This environment cannot inject GUI keyboard or mouse input — now only partly true (§6dg, v0.93.0;
+  §6dk, v0.100.0).** The live driver drives keyboard *and mouse* input into a real, hidden debug
+  Newtpad through its real frame loop and screenshots the true frame, so keyboard and click claims
+  can now be executed rather than inferred. **Tear-off** is still not drivable (T6 owed), real OS
   input is still not injected (the driver posts to its own window; it never moves the pointer), and
   a driven instance stubs the clipboard, dialogs, shell and network — so anything *through* those is
   still unverified end to end. Otherwise interactive behaviour is verified by headless modes plus

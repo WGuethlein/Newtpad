@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "newtpad-drive": {
+      "command": "python",
+      "args": ["tools\\drive\\newtpad_mcp.py"]
+    }
+  }
+}

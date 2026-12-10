@@ -967,16 +967,15 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 	case win.WM_NCLBUTTONDOWN:
 		switch wparam {
 		case HT_MINBUTTON:
-			minimize := win.SW_MINIMIZE
+			// Driven: a no-op, visible or hidden. Any ShowWindow would SHOW a
+			// --hidden window, and where a minimized window with no taskbar button
+			// lands (possibly the primary monitor's bottom-left) was never
+			// measured; drive_press_allowed refuses the press, and this is the
+			// second line.
 			when NEWTPAD_TESTS {
-				if g_drive.on {
-					// Any ShowWindow would SHOW a --hidden window (minimized, but
-					// on the desktop); a hidden one stays hidden.
-					if g_drive.hidden {return 0}
-					minimize = win.SW_SHOWMINNOACTIVE // SW_MINIMIZE activates the next window
-				}
+				if g_drive.on {return 0}
 			}
-			win.ShowWindow(hwnd, minimize)
+			win.ShowWindow(hwnd, win.SW_MINIMIZE)
 			return 0
 		case HT_MAXBUTTON:
 			// Driven: a no-op. SW_MAXIMIZE is documented to activate and would show

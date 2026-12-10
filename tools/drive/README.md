@@ -57,7 +57,7 @@ python $D clipboard set "pasted text"           # what a driven Ctrl+V pastes
 python $D key ctrl+v
 python $D clipboard get                         # what a driven Ctrl+C / Ctrl+X left
 python $D dialog confirm_discard=discard        # answer the NEXT save/discard question
-python $D dialog save_file=C:\temp\out.txt      # answer the next Save As with a path
+python $D dialog save_file=out.txt              # answer the next Save As (inside the instance's scratch only)
 python $D dialog --clear
 python $D clock 2100                            # advance the virtual clock (autosave fires)
 python $D wait frames 3
@@ -180,6 +180,121 @@ otherwise (empty queue, or a head for another dialog, which stays queued) it get
 its default immediately and is recorded `answered: "default-<answer>"`. A dialog
 never blocks a driven instance.
 
+**Paths are confined to the instance's scratch directory** (`%TEMP%\newtpad-drive\<ns>`)
+by the CLI's `dialog` and by the MCP server's `newtpad_dialog`; a relative path is
+taken relative to its `files` directory, where `start` copies fixtures. A queued
+`save_file` path is where a driven Save As *writes*, and an `open_file` path is a
+file a driven Ctrl+S then writes in place, so anywhere else would be a write to the
+owner's disk. (A raw `send` of the JSON is not checked: that is the escape hatch for
+the harness's own tests, never something an MCP client can reach.)
+
+### Mouse and `layout` (T4)
+
+`layout` lists every named widget a click can land on, from the **producers the
+frame itself hit-tests against** (`tabs_layout`, `menu_title_rect`,
+`menu_bar_command`, `palette_layout`, `find_controls` / `find_actions`,
+`status_bar_layout`, `md_column_control`, `table_header_layout`, `links_layout`,
+the scrollbar geometry, the caret quad render_frame drew). Where the product has
+only a hit-test predicate (a dropdown's rows: `menu_item_at`; the history panel:
+`history_row_at`; the caption buttons: `WM_NCHITTEST`), the predicate is probed
+along a line and its runs become the rects — so the table can only say what a
+click would reach. Every rect is clipped to the part of the window the window's own
+hit-test calls client, and one that clips to nothing is not listed (at small sizes
+the producers lay out past the edges). Each widget has `name`, `x/y/w/h`, `centre`, `effect` (what a
+plain click does), and `cmd` / `slot` / `label` where they apply (a palette row also
+has `pick_cmd` or `pick_slot`: what Palette_Confirm picks from it). `not_exposed`
+lists what has no producer and why (Settings rows — the product itself takes no
+mouse there — preview text and links, table column edges, scrollbar tracks, the
+dropdown scrollbar). Names:
+`tab[i]`, `tab[i].close`, `tabs.plus`, `tabs.overflow`, `menu_button`,
+`caption.min|max|close`, `menubar.<title>`, `menubar.commands`, `menu.item[k]`,
+`menu.dropdown`, `palette.row[k]`, `palette.query`, `history.row[k]`,
+`find.action[k]`, `find.ctl[k]`, `status.cell[k]`, `status.error`,
+`md.column[i]`, `md.divider`, `md.pane`, `vscroll.editor`, `vscroll.preview`,
+`hscroll`, `table.header[c]`, `table.header[c].chevron`, `table.cell[r][c]`,
+`table.summary.clear`, `link[k]`, `caret`, `gutter`, `editor`. While the palette is
+up it is modal and the table is the palette (plus the caption).
+
+```
+python tools/drive/newtpad_drive.py layout                     # or --name tab[0].close
+python tools/drive/newtpad_drive.py mouse click --on "tab[1].close"
+python tools/drive/newtpad_drive.py mouse click --on "status.cell[0]"
+python tools/drive/newtpad_drive.py mouse drag --x 120 --y 200 --to 400,320 [--mods alt] [--steps 8]
+python tools/drive/newtpad_drive.py mouse wheel --x 400 --y 300 --dy -3     # 3 notches down
+python tools/drive/newtpad_drive.py mouse click --on editor --clicks 2      # word
+python tools/drive/newtpad_drive.py mouse click --on "link[0]" --mods ctrl
+python tools/drive/newtpad_drive.py send "{\"cmd\":\"mouse\",\"op\":\"click\",\"at\":{\"line\":5,\"col\":10}}"
+python tools/drive/newtpad_drive.py send "{\"cmd\":\"mouse\",\"op\":\"drag\",\"at\":{\"offset\":40},\"to_at\":{\"line\":4,\"col\":15}}"
+```
+
+`mouse` ops: `move`, `press`, `release`, `click` (`clicks` 1–3, press/release a frame
+apart, the click clock 1 ms between), `drag` (`to:[x,y]`, `to_on` or `to_at`, `steps`
+interpolated moves one per frame), `wheel` (`dy` > 0 is up; `dx` is a tilt). The
+point is `x,y` (client px), `on:"<name>"` (the rect's centre), `at:{"offset":N}` or
+`at:{"line":L,"col":C}` (a text position, as `state.doc.caret` states it), or nothing
+(where the virtual pointer is). **`at` is found by probing `doc_pos_at`** — the
+predicate the editor's press itself asks — row by row and then by binary search
+along x, so the point it clicks is one the press was shown to resolve to that exact
+position; there is no second offset→pixel formula to drift. It fails with
+`not_visible` when no drawn pixel reaches the position (scroll there first; a column
+inside a tab or past the panned edge has none) and `not_exposed` when the editor
+would not take the press (an overlay, the grid, the filter view, a full Preview).
+`mods` are held for the whole of a click/drag/wheel; for
+press/release hold them with `mods`. Replies carry `at`, `hit` (the window's own
+hit-test: `client`, `min`, `close`, ...), `target`, and `dispatched` — every
+command the frame loop ran through `frame_command` while this command was in
+flight (a palette pick adds `pick_cmd` / `pick_slot`). `key`, `type`, `mods` and
+`focus` replies carry `dispatched` too.
+
+- A press on the caption, a border, **minimize** or **maximize** is refused
+  (`refused_nonclient`) before anything is sent; close goes in as the real
+  `WM_NCLBUTTONDOWN` and runs the real close path. Minimize is refused because a
+  driven window has no taskbar button and where Windows parks such a window when it
+  is minimized (possibly a small title bar at the bottom-left of the *primary*
+  monitor) was never measured.
+- A **release is always delivered**, in client coordinates, wherever it is — what
+  capture does for a real drag — so a drag released above the window ends cleanly.
+  The driver never calls `SetCapture` and never moves the real pointer.
+- Right and middle UPs are not sent (the product has no handler; `DefWindowProc`
+  would turn a right-up over the caption into the system menu).
+- `dx` (a tilt) reaches `WM_MOUSEHWHEEL`, which the product does not handle; the
+  reply says so. **Shift+wheel** is the product's horizontal scroll.
+
+`state.window` gains `hover` (the first `layout` widget under the pointer, overlays
+first), `buttons`, `click_count`, and `drags` (`vscroll hscroll preview divider
+col_resize menu_scroll md_sel filter_sel tab select block_alt`; `select` and `block_alt` are
+main()'s `sel_dragging` / `block_drag.alt`, which the product re-arms at the next
+press rather than clearing at the release, so they read true only while the button
+is held); `state.doc` gains `block`,
+`table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`,
+`table_sorted`, `table_sort_cols` (the live sort's key columns, primary first).
+
+`seamtest.py` clicks the centre of every widget and asserts each effect, plus
+Shift+click, multi-click, Alt+drag column blocks, the wheel, a preview drag, a
+release above the window, the refusals and `at`. A status cell whose own click does
+nothing is checked at its **edges** instead (the columns just inside and just outside
+each edge must dispatch what the layout says is there), because a click that misses
+onto another dead spot also does nothing. **By default** (selftest group `t4`, and so
+`tools\sweep.ps1`) it runs every part but the menus at 1280×720, about 3 minutes on a
+debug build; **`python tools\drive\seamtest.py --full`** runs every part at 318×240,
+1280×720 and 1920×1150 (~12 minutes) — run it when a change touches a producer or
+the window's edges. `--parts` and `--sizes` pick pieces.
+
+### MCP server (T7)
+
+`newtpad_mcp.py` is a stdio MCP server (JSON-RPC 2.0, stdlib only) registered in the
+repo's `.mcp.json`. Tools: `newtpad_start` (hidden by default; the instance dies
+with the server), `newtpad_stop`, `newtpad_key`, `newtpad_type`, `newtpad_mouse`,
+`newtpad_state`, `newtpad_layout`, `newtpad_screenshot` (an MCP image block,
+`image/png`), `newtpad_wait`, `newtpad_clipboard`, `newtpad_dialog`. A failed tool
+is a result with `isError`, never a dropped connection. No tool takes an exe path
+(only `build\newtpad.exe`, a debug build, is ever run, from a copy); `files` must be
+regular files and are copied into scratch; dialog paths stay inside the instance's
+scratch (above); screenshots go through a temp file the server deletes. When the
+server's stdin closes it kills every instance it started (and each one also exits on
+its own through `--parent-pid`). `mcp_smoke.py` (selftest group `mcp`) drives it end
+to end, the refusals and the stdin-close cleanup included.
+
 ### Time
 
 The frame loop's clock is **virtual**: it moves only on `clock <ms>` and during
@@ -195,11 +310,9 @@ the frame loop (the file watcher's 1 s poll) need `wait ms`.
 
 ## What is still unsafe or unsupported
 
-- **Mouse** (`mouse`, `layout`, clicking by widget name) is T4: not implemented. A
-  Ctrl+click on a link therefore cannot be driven yet (its shell stub is in place).
-- **Tear-off / multi-window** is T6: a driven tear-off is refused and recorded; a
-  same-namespace second launch is refused, not handed off.
-- **MCP server and replay/promote** are T7: not implemented.
+- **Tear-off / multi-window** is T6: a driven tear-off (a tab dragged off the strip)
+  is refused and recorded; a same-namespace second launch is refused, not handed off.
+- **Replay/promote and seed regressions** (the rest of T7) are not implemented.
 - **Maximize** is refused (it may activate the window; spec risk R1 unmeasured).
 - `newtpad drive` in a **release** build exits 3 and does nothing — which also means a
   release Newtpad cannot open a file literally named `drive` as its first argument

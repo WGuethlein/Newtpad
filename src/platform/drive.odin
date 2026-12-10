@@ -15,7 +15,8 @@
 //     wnd_proc (drive_is_input_msg / drive_swallow). The owner's pointer passing
 //     over a visible driven window, his wheel, a stray click: none of it lands.
 //   * The window never activates: WS_EX_NOACTIVATE at create, SW_SHOWNOACTIVATE
-//     at show (or nothing at all with --hidden), SW_SHOWMINNOACTIVE on minimize.
+//     at show (or nothing at all with --hidden); minimize and maximize are
+//     refused (drive_press_allowed) and no-ops in wnd_proc.
 //   * Every live-OS read the frame makes (modifier keys, the cursor position, the
 //     click clock) answers from the virtual state below instead.
 //   * The window class and the single-instance mutex are namespaced, so a driven
@@ -492,24 +493,73 @@ when NEWTPAD_TESTS {
 		drive_send(w, win.WM_MOUSEMOVE, mk_flags(), client_lparam(x, y))
 	}
 
-	// A button press or release at a client point. The non-client hit-test is
-	// asked first: min and close go in as WM_NCLBUTTONDOWN (handled entirely in
-	// wnd_proc); a caption or border press is REFUSED, because DefWindowProc would
-	// enter the modal move/size loop, which tracks the real pointer. Maximize is
-	// refused too until risk R1 (does SW_MAXIMIZE activate?) has been measured.
+	// The non-client hit-test at a client point, exactly as WM_NCHITTEST answers
+	// it. For the program layer, which refuses a press before it injects anything.
+	drive_nc_hit :: proc(w: ^Window, x, y: i32) -> int {
+		return window_nc_hit(w, x, y, bool(win.IsZoomed(w.hwnd)))
+	}
+
+	// Whether the window is minimized (drivetest: a refused minimize stays refused).
+	drive_window_iconic :: proc(w: ^Window) -> bool {return bool(win.IsIconic(w.hwnd))}
+
+	drive_hit_name :: proc(hit: int) -> string {
+		switch hit {
+		case HT_CLIENT:
+			return "client"
+		case HT_CAPTION:
+			return "caption"
+		case HT_MINBUTTON:
+			return "min"
+		case HT_MAXBUTTON:
+			return "max"
+		case HT_CLOSE:
+			return "close"
+		}
+		return "border"
+	}
+
+	// Whether a PRESS at this hit code is one the driver will deliver: the client
+	// area, or a left press on close. Caption and border presses would enter
+	// DefWindowProc's modal move/size loop, which tracks the real pointer;
+	// maximize waits on risk R1 (does SW_MAXIMIZE activate?).
+	//
+	// MINIMIZE IS REFUSED TOO, and for the owner's screen rather than ours. A
+	// driven window has no taskbar button (WS_EX_NOACTIVATE), and where Windows
+	// parks a minimized window that has none -- off-screen, or as a small iconic
+	// title bar at the bottom-left of the PRIMARY monitor, which is the one the
+	// owner games on -- depends on the shell's minimized-window arrangement. It
+	// was never measured, and measuring it means showing a window there. Once
+	// minimized, nothing short of the driver could restore it either. So a
+	// minimize is refused like a maximize until someone measures it on a spare
+	// desktop; wnd_proc's HT_MINBUTTON case is the second line.
+	drive_press_allowed :: proc(b: Drive_Button, hit: int) -> bool {
+		if hit == HT_CLIENT {return true}
+		return b == .Left && hit == HT_CLOSE
+	}
+
+	// The MK_* bits of the buttons the driver holds, as names.
+	drive_buttons_held :: proc() -> (left, right, middle: bool) {
+		return g_drive.buttons & MK_LBUTTON != 0, g_drive.buttons & MK_RBUTTON != 0, g_drive.buttons & MK_MBUTTON != 0
+	}
+
+	// A button press or release at a client point. A press asks the non-client
+	// hit-test first: min and close go in as WM_NCLBUTTONDOWN (handled entirely
+	// in wnd_proc), and anything else drive_press_allowed refuses is not sent.
+	//
+	// A RELEASE is delivered as a client message whatever the point. That is what
+	// capture does for a real drag -- the up arrives at the window that took the
+	// press even off its edge, in client coordinates -- and refusing it here left
+	// mouse_down latched after a drag released above the client area.
+	//
+	// The right and middle UPs are not sent at all. The product has no handler
+	// for either, so the only thing they would reach is DefWindowProc, which
+	// turns WM_RBUTTONUP into WM_CONTEXTMENU and, over the caption, opens the
+	// SYSTEM menu -- a modal loop on the owner's screen. Releasing the bit is
+	// the whole of their effect.
 	// Returns the hit code and whether anything was sent.
 	drive_button :: proc(w: ^Window, b: Drive_Button, down: bool, x, y: i32) -> (hit: int, ok: bool) {
 		g_drive.px, g_drive.py = x, y
-		hit = window_nc_hit(w, x, y, bool(win.IsZoomed(w.hwnd)))
-		if hit != HT_CLIENT {
-			if !down {return hit, false}
-			if b == .Left && (hit == HT_MINBUTTON || hit == HT_CLOSE) {
-				sx, sy := drive_client_to_screen(w, x, y)
-				drive_send(w, win.WM_NCLBUTTONDOWN, win.WPARAM(uintptr(hit)), client_lparam(sx, sy))
-				return hit, true
-			}
-			return hit, false
-		}
+		hit = drive_nc_hit(w, x, y)
 		bit: u32
 		msg: win.UINT
 		switch b {
@@ -520,9 +570,33 @@ when NEWTPAD_TESTS {
 		case .Middle:
 			bit, msg = MK_MBUTTON, win.WM_MBUTTONDOWN if down else win.WM_MBUTTONUP
 		}
-		if down {g_drive.buttons |= bit} else {g_drive.buttons &~= bit}
+		if down {
+			if !drive_press_allowed(b, hit) {return hit, false}
+			if hit != HT_CLIENT {
+				sx, sy := drive_client_to_screen(w, x, y)
+				drive_send(w, win.WM_NCLBUTTONDOWN, win.WPARAM(uintptr(hit)), client_lparam(sx, sy))
+				return hit, true
+			}
+			g_drive.buttons |= bit
+			drive_send(w, msg, mk_flags(), client_lparam(x, y))
+			return hit, true
+		}
+		held := g_drive.buttons & bit != 0
+		g_drive.buttons &~= bit
+		if !held || b != .Left {return hit, held}
 		drive_send(w, msg, mk_flags(), client_lparam(x, y))
 		return hit, true
+	}
+
+	// One wheel notch (or several) at a client point. WM_MOUSEWHEEL and
+	// WM_MOUSEHWHEEL carry SCREEN coordinates and the signed delta in the high
+	// word; positive is away from the user (scroll up) and, horizontally, right.
+	drive_wheel :: proc(w: ^Window, notches: i32, horizontal: bool, x, y: i32) {
+		g_drive.px, g_drive.py = x, y
+		sx, sy := drive_client_to_screen(w, x, y)
+		delta := u32(u16(i16(notches * 120)))
+		wp := win.WPARAM(uintptr(u32(mk_flags()) | delta << 16))
+		drive_send(w, win.WM_MOUSEHWHEEL if horizontal else win.WM_MOUSEWHEEL, wp, client_lparam(sx, sy))
 	}
 
 	// Simulated activation change. Real WM_ACTIVATE never reaches a driven window.

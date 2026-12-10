@@ -3,6 +3,35 @@ package platform
 
 import win "core:sys/windows"
 
+// Headless test modes (test_modes.odin) use the driver's VIRTUAL clipboard too.
+// Every mode that copies, cuts or pastes used to round-trip the owner's REAL
+// clipboard -- saving and restoring it, which is still a write: a clipboard
+// manager records every one, an RDP session mirrors it, and anything he had
+// copied that was not plain text came back as nothing. One switch, thrown at
+// test-mode entry for every mode but `clipboardrealtest`, the one mode that
+// exists to prove the real path still works.
+when NEWTPAD_TESTS {
+	@(private = "file")
+	g_clip_virtual: bool
+
+	clipboard_set_virtual :: proc(on: bool) {g_clip_virtual = on}
+	clipboard_is_virtual :: proc() -> bool {return g_clip_virtual || g_drive.on}
+
+	// How many times this process reached OpenClipboard. A headless mode on the
+	// virtual clipboard must end at 0 (mode_done checks). The OS's own change
+	// counter (GetClipboardSequenceNumber) cannot prove that on the owner's
+	// machine: something there changes the clipboard about once a second whether
+	// or not a test is running, so this count is the proof and the counter is a
+	// cross-check.
+	@(private = "file")
+	g_clip_real_opens: int
+
+	clipboard_real_opens :: proc() -> int {return g_clip_real_opens}
+
+	@(private = "file")
+	clip_note_open :: proc() {g_clip_real_opens += 1}
+}
+
 // Returns false when the text did not reach the clipboard, so a CUT can refuse to
 // delete what it failed to copy. Every early return here used to be silent, and one
 // of them was not a return at all -- see the nil check below.
@@ -33,9 +62,9 @@ clipboard_set_text :: proc(owner: win.HWND, s: string) -> (ok: bool) {
 	// refuses to delete what it could not copy); the owner's clipboard is never
 	// opened.
 	when NEWTPAD_TESTS {
-		if g_drive.on {
+		if clipboard_is_virtual() {
 			drive_clip_set(s)
-			drive_event(.Clipboard, "set", "", "virtual", "", len(s))
+			if g_drive.on {drive_event(.Clipboard, "set", "", "virtual", "", len(s))}
 			return true
 		}
 	}
@@ -57,6 +86,7 @@ clipboard_set_text :: proc(owner: win.HWND, s: string) -> (ok: bool) {
 			win.GlobalFree(win.HGLOBAL(h))
 			return false
 		}
+		clip_note_open()
 	}
 	if !win.OpenClipboard(owner) {
 		// Routine, not exotic: any clipboard manager, an RDP session, or another
@@ -76,9 +106,9 @@ clipboard_set_text :: proc(owner: win.HWND, s: string) -> (ok: bool) {
 clipboard_get_text :: proc(owner: win.HWND, allocator := context.allocator) -> (text: string, ok: bool) {
 	// Driven: paste from the virtual clipboard; an empty one is an empty clipboard.
 	when NEWTPAD_TESTS {
-		if g_drive.on {
+		if clipboard_is_virtual() {
 			text, ok = drive_clip_get(allocator)
-			drive_event(.Clipboard, "get", "", "virtual", "", len(text))
+			if g_drive.on {drive_event(.Clipboard, "get", "", "virtual", "", len(text))}
 			if !ok {
 				delete(text, allocator)
 				return "", false
@@ -86,6 +116,7 @@ clipboard_get_text :: proc(owner: win.HWND, allocator := context.allocator) -> (
 			return
 		}
 		if drive_trip("clipboard_get_text") {return "", false}
+		clip_note_open()
 	}
 	if !win.OpenClipboard(owner) {
 		return "", false

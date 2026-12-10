@@ -52,7 +52,7 @@ when NEWTPAD_TESTS {
 	// replace one. `modeguardtest` enforces that every mode ends here.
 	@(private = "file")
 	mode_done :: proc(name: string, bad: int) -> bool {
-		bad := bad + mode_store_leaks(name)
+		bad := bad + mode_store_leaks(name) + mode_clip_guard(name)
 		if bad > 0 {
 			fmt.printfln("%s: FAIL -- %d failure(s)", name, bad)
 			os.exit(1)
@@ -67,7 +67,7 @@ when NEWTPAD_TESTS {
 	// the kind of comment-claiming-evidence-it-lacks that §6bc caught eleven of.
 	@(private = "file")
 	mode_done_flag :: proc(name: string, fail: bool) -> bool {
-		fail := fail || mode_store_leaks(name) > 0
+		fail := fail || mode_store_leaks(name) + mode_clip_guard(name) > 0
 		if fail {
 			fmt.printfln("%s: FAIL", name)
 			os.exit(1)
@@ -2688,12 +2688,17 @@ when NEWTPAD_TESTS {
 		}
 		fg = plat.drive_foreground_snapshot(w)
 		li_chk(bad, fg.active_nil && !fg.foreground_is_us, fmt.tprintf("after show: GetActiveWindow() == nil and not foreground (active_is_us %v)", fg.active_is_us))
+		// Minimize is refused like maximize: where Windows parks a minimized window
+		// with no taskbar button (perhaps the PRIMARY monitor's bottom-left) was
+		// never measured. The press is not sent at all.
 		hit, min_ok := plat.drive_button(w, .Left, true, w.width - 3 * plat.window_caption_btn_w(w) + 4, 16)
-		li_chk(bad, min_ok && hit == plat.HT_MINBUTTON, fmt.tprintf("minimize goes in as an NC press (hit %d)", hit))
+		li_chk(bad, hit == plat.HT_MINBUTTON && !min_ok, fmt.tprintf("a press on minimize is refused (hit %d, sent %v)", hit, min_ok))
+		li_chk(bad, !plat.drive_press_allowed(.Left, plat.HT_MINBUTTON) && !plat.drive_press_allowed(.Left, plat.HT_MAXBUTTON) && plat.drive_press_allowed(.Left, plat.HT_CLOSE), "drive_press_allowed: close only, among the caption buttons")
 		fg = plat.drive_foreground_snapshot(w)
-		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after minimize: GetActiveWindow() == nil and not foreground")
+		li_chk(bad, fg.active_nil && !fg.foreground_is_us, "after the refused minimize: GetActiveWindow() == nil and not foreground")
+		li_chk(bad, !plat.drive_window_iconic(w), "...and the window is not minimized")
 		if !visible {
-			li_chk(bad, !plat.window_is_visible(w), "hidden: a minimize press does not show it (ShowWindow would put it on the desktop)")
+			li_chk(bad, !plat.window_is_visible(w), "hidden: still not shown")
 		}
 	}
 
@@ -16488,11 +16493,106 @@ when NEWTPAD_TESTS {
 
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
 	// caller should then exit). `seh_install` has already run in main.
+	//
+	// THE CLIPBOARD SWITCH. Every mode runs on the virtual clipboard
+	// (platform/clipboard.odin) except `clipboardrealtest`; a command line that
+	// is not a mode turns it back off before falling through to the GUI. Here,
+	// at the one entry, rather than in the forty modes that touch the clipboard,
+	// so the next mode somebody writes cannot forget it.
 	test_mode_dispatch :: proc() -> (handled: bool) {
 		if len(os.args) < 2 {return false}
 		// Before any arm: a mode with too few arguments, or a name no arm answers
-		// to, exits 2 here instead of falling through to the real window.
+		// to, exits 2 here instead of falling through to the real window. It reads
+		// argv and the file's own text only -- no clipboard -- so the switch below
+		// still precedes everything that could touch one.
 		mode_precheck_run()
+		g_mode_clip_virtual = os.args[1] != "clipboardrealtest"
+		plat.clipboard_set_virtual(g_mode_clip_virtual)
+		handled = test_mode_dispatch_modes()
+		if !handled {
+			g_mode_clip_virtual = false
+			plat.clipboard_set_virtual(false)
+		}
+		return
+	}
+
+	// What the switch above decided, kept HERE rather than read back from the
+	// platform: a broken `clipboard_is_virtual` must not be able to excuse itself.
+	@(private = "file")
+	g_mode_clip_virtual: bool
+
+	// The proof that the switch held, at every mode's shared exit: a mode run on
+	// the virtual clipboard must never have reached OpenClipboard. In-process,
+	// because GetClipboardSequenceNumber moves on the owner's machine without
+	// us (measured: ~20 changes in 30 s with no Newtpad running).
+	@(private = "file")
+	mode_clip_guard :: proc(name: string) -> int {
+		n := plat.clipboard_real_opens()
+		if !g_mode_clip_virtual || n == 0 {return 0}
+		fmt.printfln("  FAIL %s opened the REAL clipboard %d time(s) while it was meant to be virtual", name, n)
+		return 1
+	}
+
+	// `newtpad clipboardrealtest` -- TOUCHES THE REAL CLIPBOARD; run only when
+	// asked. The one mode the switch above leaves on the real path, so that path
+	// keeps a test: a set/get round trip through CF_UNICODETEXT that must move
+	// GetClipboardSequenceNumber, with whatever text was there put back after.
+	// Excluded from tools\sweep.ps1.
+	@(private = "file")
+	clipboard_real_run :: proc() -> int {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, what: string) {
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", what)
+			if !ok {bad^ += 1}
+		}
+		chk(&bad, !plat.clipboard_is_virtual(), "clipboardrealtest runs on the REAL clipboard (the switch left it off)")
+		saved, had := plat.clipboard_get_text(nil, context.allocator)
+		defer if had {
+			plat.clipboard_set_text(nil, saved)
+			delete(saved)
+		}
+		seq0 := plat.drive_clipboard_sequence()
+		set_ok := plat.clipboard_set_text(nil, "clipboardrealtest ✓")
+		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		chk(&bad, set_ok && got_ok && got == "clipboardrealtest ✓", fmt.tprintf("real set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
+		chk(&bad, plat.drive_clipboard_sequence() != seq0, "GetClipboardSequenceNumber moved: the write really reached the OS clipboard")
+		chk(&bad, plat.clipboard_real_opens() >= 2, fmt.tprintf("the real path counts its OpenClipboard calls (%d), so the guard can see one", plat.clipboard_real_opens()))
+		return bad
+	}
+
+	// `newtpad clipguardtest` -- the switch, from inside a mode: the clipboard is
+	// virtual, a set/get still round-trips, and the OS clipboard's change counter
+	// does not move. tools\sweep.ps1 makes the same check across the WHOLE sweep.
+	@(private = "file")
+	clipboard_guard_run :: proc() -> int {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, what: string) {
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", what)
+			if !ok {bad^ += 1}
+		}
+		seq0 := plat.drive_clipboard_sequence()
+		chk(&bad, plat.clipboard_is_virtual(), "a headless mode runs on the VIRTUAL clipboard")
+		set_ok := plat.clipboard_set_text(nil, "clipguardtest ✓")
+		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		chk(&bad, set_ok && got_ok && got == "clipguardtest ✓", fmt.tprintf("virtual set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
+		raw := [3]u8{'a', 0xFF, 'b'}
+		chk(&bad, !plat.clipboard_set_text(nil, string(raw[:])), "invalid UTF-8 still fails before the virtual write")
+		_, paste_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		chk(&bad, paste_ok, "a paste after the refused copy still reads the virtual clipboard")
+		chk(&bad, plat.clipboard_real_opens() == 0, fmt.tprintf("OpenClipboard was never reached (%d)", plat.clipboard_real_opens()))
+		seq1 := plat.drive_clipboard_sequence()
+		chk(&bad, seq1 == seq0, fmt.tprintf("GetClipboardSequenceNumber unchanged across the mode (%d -> %d)", seq0, seq1))
+		return bad
+	}
+
+	@(private = "file")
+	test_mode_dispatch_modes :: proc() -> (handled: bool) {
+		if os.args[1] == "clipboardrealtest" {
+			return mode_done("clipboardrealtest", clipboard_real_run())
+		}
+		if os.args[1] == "clipguardtest" {
+			return mode_done("clipguardtest", clipboard_guard_run())
+		}
 
 		// `newtpad sehtest` proves the SEH guard catches a real page fault.
 		if os.args[1] == "sehtest" {
