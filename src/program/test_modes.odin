@@ -21479,6 +21479,27 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			ck(bad, w_head > 0 && w_head_bad == 0, fmt.tprintf("wheel: the heading is an h2 in all %d frames that place it (%d were not)", w_head, w_head_bad))
 			ck(bad, w_code_bad == 0, fmt.tprintf("wheel: nothing below the closing fence draws as code (%d of %d notches did)", w_code_bad, steps))
+			// H3 of the report: the math section as Obsidian reads it. From the heading,
+			// the `$$` blocks are labelled source blocks and their TeX is shown as
+			// written -- `\\` at a line end is a row break, not a hard-break marker.
+			{
+				dm := Md_Dump {
+					blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+				}
+				md_pass(&h.gfx, nil, &h.text, &d, 16, x0, x1, ytop, ybot, md_anchor_from_top(&c, head_off), nil, nil, &dm)
+				aligned, int_ok, escapes := false, false, false
+				for b in dm.blocks {
+					tb := strings.builder_make(context.temp_allocator)
+					for r in b.runs {strings.write_string(&tb, r.text)}
+					t := strings.to_string(tb)
+					if strings.contains(t, "begin{aligned}") {aligned = strings.contains(t, "f(x) &= (x + 1)^2 \\\\\n")}
+					if strings.contains(t, "\\int_") {int_ok = !strings.contains(t, "$$")}
+					if strings.contains(t, "it costs") {escapes = strings.contains(t, "$5 and $10")}
+				}
+				ck(bad, aligned, "the aligned block keeps its line-final \\\\ (a TeX row break, shown as written)")
+				ck(bad, int_ok, "the \\int block draws its source without the $$ delimiters")
+				ck(bad, escapes, "\\$5 and \\$10 are escaped dollars: \"$5 and $10\", no math")
+			}
 			// The type the status cell shows did not move under any of it.
 			ck(bad, doc_file_type(&d) == type0, fmt.tprintf("the type is unchanged by the scrolling (%v -> %v)", type0, doc_file_type(&d)))
 		}

@@ -4421,6 +4421,11 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 	if pe == line_end {return}
 	ps := p
 	sb := strings.builder_make(context.temp_allocator)
+	// The same lines with their trailing backslash KEPT. A `$$` math block shows
+	// its source as written (md_math_block), and in TeX a line-final `\\` is a row
+	// break: stripping one `\` as a hard-break marker showed the owner's
+	// `f(x) &= (x + 1)^2 \\` as `... \` (HANDOFF §6ec).
+	raw_sb := strings.builder_make(context.temp_allocator)
 	q := ps
 	head := true
 	for q <= pe {
@@ -4445,6 +4450,8 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 			// block above. Without this, "- item\n  more" joins as "item   more".
 			text = strings.trim_left(md_cont_strip(text), " \t") // `> more` contributes `more`
 		}
+		if strings.builder_len(raw_sb) > 0 {strings.write_byte(&raw_sb, '\n')}
+		strings.write_string(&raw_sb, text)
 		if strings.has_suffix(text, "\\") {text = text[:len(text) - 1]}
 		// EVERY line break is a break now, soft or hard (HANDOFF 6dr). This used to
 		// join soft breaks with a space, which is CommonMark; Obsidian's default
@@ -4458,7 +4465,9 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 		head = false
 		q = le + 1
 	}
-	e.joined = strings.clone(strings.to_string(sb))
+	joined := strings.to_string(sb)
+	if _, is_math := md_math_block(strings.to_string(raw_sb)); is_math {joined = strings.to_string(raw_sb)}
+	e.joined = strings.clone(joined)
 	e.cls.content = e.joined
 	e.end, e.next = pe, pe + 1
 	e.multiline = true
