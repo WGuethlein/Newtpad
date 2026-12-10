@@ -3061,6 +3061,595 @@ when NEWTPAD_TESTS {
 		mode_done("gutterdrawtest", bad)
 	}
 
+	// --- `newtpad tailfollowtest` -- a view at the bottom of a growing file ---
+	//
+	// Known bug 5 (audit 2026-12-09). Every case drives the REAL growth path: bytes
+	// appended to a real file on disk, a real stamp, then the frame loop's own
+	// sequence -- doc_detach_mapping, doc_merge_disk_change, and around find_merge
+	// the pin read and doc_tail_after_merge (tf_frame). Nothing calls
+	// doc_tail_follow directly, so a merge path that forgot it fails here.
+	@(private = "file")
+	tf_chk :: proc(bad: ^int, cond: bool, label: string) {
+		if !cond {bad^ += 1}
+		fmt.printfln("  %-4s %s", "ok" if cond else "FAIL", label)
+	}
+
+	@(private = "file")
+	tf_path :: proc(name: string) -> string {
+		dir, _ := filepath.join({os.get_env("TEMP", context.temp_allocator), "newtpad-tailfollow"}, context.temp_allocator)
+		if !os.exists(dir) {_ = os.make_directory(dir)}
+		return fmt.aprintf("%s\\%s", dir, name)
+	}
+
+	@(private = "file")
+	tf_lines :: proc(from, to: int, mark_every := 10, pad := 0) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		for i in from ..< to {
+			fmt.sbprintf(&b, "log line %d", i)
+			if mark_every > 0 && i % mark_every == 0 {strings.write_string(&b, " ERROR")}
+			for _ in 0 ..< pad {strings.write_byte(&b, '.')}
+			strings.write_byte(&b, '\n')
+		}
+		return strings.to_string(b)
+	}
+
+	@(private = "file")
+	tf_append :: proc(path: string, bytes: []u8) {
+		f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
+		os.write(f, bytes)
+		os.close(f)
+	}
+
+	// What the frame loop does with one reported change to `d`, in its order.
+	@(private = "file")
+	tf_merge :: proc(d: ^Document, t: ^plat.Text) {
+		cursor_before := d.cursor
+		doc_detach_mapping(d)
+		doc_merge_disk_change(d, plat.file_stamp(d.path), t)
+		tf_frame(d, t)
+		// ...and the loop's next step: a caret that moved this frame is scrolled
+		// to. It is how a re-selected match used to drag the view away.
+		if !d.filter && d.cursor != cursor_before {
+			doc_ensure_cursor_visible(d, t, d.view_rows, d.view_rows)
+		}
+	}
+
+	// The frame loop's find_merge, with the tail-follow pin around it.
+	@(private = "file")
+	tf_frame :: proc(d: ^Document, t: ^plat.Text) {
+		pin := d.tail_follow && doc_tail_pinned(d, t)
+		find_merge(d)
+		doc_tail_after_merge(d, t, pin)
+	}
+
+	@(private = "file")
+	tf_open :: proc(path: string, bytes: []u8) -> ^Document {
+		_ = os.write_entire_file(path, bytes)
+		d := new(Document)
+		ok: bool
+		d^, ok = doc_open(path)
+		if !ok {fmt.printfln("  (could not open %q)", path)}
+		d.view_rows, d.view_cols = 20, 60 // what frame_doc_resync would have set
+		return d
+	}
+
+	@(private = "file")
+	tf_close :: proc(d: ^Document) {
+		p := strings.clone(d.path, context.temp_allocator)
+		doc_close(d)
+		free(d)
+		_ = os.remove(p)
+	}
+
+	@(private = "file")
+	tf_utf16 :: proc(s: string, bom: bool) -> []u8 {
+		out := make([dynamic]u8, context.temp_allocator)
+		if bom {append(&out, 0xFF, 0xFE)}
+		for c in transmute([]u8)s {append(&out, c, 0)}
+		return out[:]
+	}
+
+	// One seam case: open `initial`, search for `query`, apply `appends` one at a
+	// time through the real growth path, then assert the result set the
+	// extension produced is EQUAL to a fresh find_recompute over the grown buffer
+	// -- the matches, their lengths, the count, the truncation flag and the filter
+	// rows. A fresh search is the definition of the right answer; anything the
+	// extension does differently is a wrong match list on screen.
+	Tf_Seam :: struct {
+		name, initial, query:          string,
+		appends:                       []string,
+		regex, case_sens, whole_word:  bool,
+		filter:                        bool,
+		cur:                           int, // match index made current before the appends, -1 = none
+		want_n:                        int, // the fresh count, so a case cannot pass vacuously; -1 = skip
+		want_trunc:                    bool,
+	}
+
+	@(private = "file")
+	tf_seam :: proc(bad: ^int, t: ^plat.Text, c: Tf_Seam) {
+		path := tf_path(fmt.tprintf("seam-%s.log", c.name))
+		defer delete(path)
+		d := tf_open(path, transmute([]u8)c.initial)
+		defer tf_close(d)
+		d.cursor, d.anchor = 0, 0
+		d.find.regex, d.find.case_sens, d.find.whole_word = c.regex, c.case_sens, c.whole_word
+		append(&d.find.query, ..transmute([]u8)c.query)
+		find_open(d, false)
+		find_wait(d)
+		if c.filter {
+			find_set_filter(d, true)
+			find_wait(d)
+		}
+		if c.cur >= 0 && c.cur < len(d.find.matches) {d.find.current = c.cur}
+		total := 0
+		for a in c.appends {
+			tf_append(path, transmute([]u8)a)
+			tf_merge(d, t)
+			find_wait(d)
+			total += len(a)
+		}
+		absorbed := d.appended == total
+		got := slice.clone(d.find.matches, context.temp_allocator)
+		got_len := slice.clone(d.find.match_len, context.temp_allocator)
+		got_lines := slice.clone(d.filter_lines[:], context.temp_allocator)
+		got_trunc := d.find.truncated
+		find_recompute(d)
+		find_wait(d)
+		same := slice.equal(got, d.find.matches) && slice.equal(got_len, d.find.match_len) && got_trunc == d.find.truncated
+		same_lines := !c.filter || slice.equal(got_lines, d.filter_lines[:])
+		count_ok := c.want_n < 0 || (len(d.find.matches) == c.want_n && d.find.truncated == c.want_trunc)
+		tf_chk(
+			bad,
+			absorbed && same && same_lines && count_ok,
+			fmt.tprintf(
+				"%s: extended == fresh (%d vs %d matches, trunc %v vs %v, rows %d vs %d; want %d; absorbed %v)%s",
+				c.name, len(got), len(d.find.matches), got_trunc, d.find.truncated, len(got_lines), len(d.filter_lines), c.want_n, absorbed,
+				"" if len(got) > 8 else fmt.tprintf(" %v vs %v", got, d.find.matches),
+			),
+		)
+	}
+
+	@(private = "file")
+	tf_seam_cases :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- the seam: an extended search equals a fresh one --")
+		// A match on the old last line: scanned before the append, dropped by the
+		// trim, re-found after it. Without the trim it is counted twice.
+		tf_seam(bad, t, {name = "lastline", initial = "x ERROR\ny ERROR\n", query = "ERROR", appends = {"z ERROR\n"}, cur = 1, want_n = 3})
+		// The old last line had no newline, and the append completes a match that
+		// spans the old end of file.
+		tf_seam(bad, t, {name = "span", initial = "x ERROR\ny ERR", query = "ERROR", appends = {"OR z\n"}, cur = -1, want_n = 2})
+		// Whole word at the seam: `cat` at the old end of file was a whole word,
+		// and the append makes it `cats`. A fresh search does not have it.
+		tf_seam(bad, t, {name = "word", initial = "a cat\nthe cat", query = "cat", whole_word = true, appends = {"s and cat\n"}, cur = 1, want_n = 2})
+		// Case-insensitive, with a match on the old last line.
+		tf_seam(bad, t, {name = "nocase", initial = "x Error\ny eRROR", query = "error", appends = {"\nz ERROR\n"}, cur = -1, want_n = 3})
+		// Blank-line appends, and then a match after them.
+		tf_seam(bad, t, {name = "blank", initial = "x ERROR\ny ERROR\n", query = "ERROR", appends = {"\n", "\n\n", "w ERROR\n"}, cur = -1, want_n = 3})
+		// Many small appends: forty log lines arriving seven bytes at a time, so
+		// most appends end mid-word and many end mid-match.
+		{
+			body := tf_lines(0, 40, 3)
+			parts := make([dynamic]string, context.temp_allocator)
+			for i := 0; i < len(body); i += 7 {append(&parts, body[i:min(i + 7, len(body))])}
+			tf_seam(bad, t, {name = "trickle", initial = "start ERROR\n", query = "ERROR", appends = parts[:], filter = true, cur = 0, want_n = 15})
+		}
+		// The cap reached DURING an extension: three matches short of MAX_MATCHES,
+		// then thirty more arrive. The flag must say what a fresh search's says.
+		{
+			b := strings.builder_make(context.temp_allocator)
+			for _ in 0 ..< (MAX_MATCHES - 3) / 10 {strings.write_string(&b, "eeeeeeeeee\n")}
+			for _ in 0 ..< (MAX_MATCHES - 3) % 10 {strings.write_byte(&b, 'e')}
+			tf_seam(bad, t, {name = "cap", initial = strings.to_string(b), query = "e", appends = {"\neeeeeeeeee\neeeeeeeeee\neeeeeeeeee\n"}, cur = -1, want_n = MAX_MATCHES, want_trunc = true})
+		}
+		// Regex across lines (`o\nb`): the match at 3 starts on the old last line
+		// and ends in the appended bytes. Resuming from the old last line's start
+		// gave [12] where a fresh search gives [3, 12]; regex mode re-runs now.
+		tf_seam(bad, t, {name = "regexnl", initial = "halo\n", query = "o\\nb", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
+		// ...and in the filter view, where the row list has to match too.
+		tf_seam(bad, t, {name = "regexnlfilter", initial = "halo\n", query = "o\\nb", regex = true, filter = true, appends = {"bar\nzoo\nbee\n", "go\nbe\n"}, cur = -1, want_n = 3})
+		// A LITERAL query can hold a '\n' too: find_open seeds it from a selection.
+		tf_seam(bad, t, {name = "literalnl", initial = "halo\n", query = "o\nb", appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
+		// ...and that one CAN start before the old last line and end exactly at the
+		// old end of file, where whole-word took end-of-file as a boundary. The
+		// append makes it `cats`; resuming at the last line would keep it.
+		tf_seam(bad, t, {name = "literalnlword", initial = "a \ncat", query = "\ncat", whole_word = true, appends = {"s and more\n"}, cur = -1, want_n = 0})
+	}
+
+	// Regex on a file over SEARCH_SYNC_MAX, in the filter view: the re-run has to
+	// go to a worker, so the hold is visible for several frames. Through all of
+	// them the user sees the old list where it was -- filtering, every old row,
+	// the same top row, the same current match and selection -- and then the
+	// fresh result in one step.
+	@(private = "file")
+	tf_regex_hold :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- regex over SEARCH_SYNC_MAX: the old list holds until the re-run is done --")
+		path := tf_path("regexhold.log")
+		defer delete(path)
+		d := tf_open(path, transmute([]u8)tf_lines(0, 4000, 25, 80))
+		defer tf_close(d)
+		d.cursor, d.anchor = 0, 0
+		d.find.regex = true
+		append(&d.find.query, ..transmute([]u8)string("ERR.R"))
+		find_open(d, false)
+		find_wait(d)
+		find_set_filter(d, true)
+		find_wait(d)
+		n0 := len(d.filter_lines)
+		d.filter_top = 5
+		d.find.current = 7
+		cur_at := d.find.matches[7]
+		d.anchor, d.cursor = 3, 9
+		tf_chk(bad, d.pt.length > SEARCH_SYNC_MAX && n0 == 160 && !doc_tail_pinned(d, t), fmt.tprintf("precondition: %d KB, %d rows, not pinned", d.pt.length / 1024, n0))
+		tf_append(path, transmute([]u8)tf_lines(4000, 9000, 25, 80))
+		tf_merge(d, t)
+		held := d.find.hold.on
+		steady := true
+		// Frames paced like real ones (the regex scan is slow, and a spin of a
+		// million empty merges can finish before it), with a 60 s ceiling.
+		frames := 0
+		deadline := time.tick_now()
+		for !find_settled(d) && time.tick_since(deadline) < 60 * time.Second {
+			if !doc_filtering(d) || len(d.filter_lines) != n0 || d.filter_top != 5 || d.find.current != 7 || d.anchor != 3 || d.cursor != 9 {steady = false}
+			tf_frame(d, t)
+			frames += 1
+			time.sleep(time.Millisecond)
+		}
+		tf_frame(d, t)
+		tf_chk(bad, held, "the re-run went to a worker behind a hold")
+		tf_chk(bad, steady, fmt.tprintf("while it ran (%d frames): still filtering, same %d rows, top row, current match and selection", frames, n0))
+		ok_after := d.find.current >= 0 && d.find.matches[d.find.current] == cur_at && d.filter_top == 5 && d.anchor == 3 && d.cursor == 9
+		tf_chk(bad, ok_after, fmt.tprintf("after it: the current match by offset, the top row and the selection are where they were (cur %d, top %d)", d.find.current, d.filter_top))
+		got := slice.clone(d.find.matches, context.temp_allocator)
+		rows := len(d.filter_lines)
+		find_recompute(d)
+		find_wait(d)
+		tf_chk(bad, slice.equal(got, d.find.matches) && rows == len(d.filter_lines) && rows == 360, fmt.tprintf("...and the list is a fresh search's (%d rows, fresh %d)", rows, len(d.filter_lines)))
+	}
+
+	// find_detach_view on a mapped file whose search finished and whose worker has
+	// already been joined: nothing to stop, nothing to restart.
+	@(private = "file")
+	tf_detach_joined :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- a mapped file's first growth, with a finished and joined search --")
+		path := tf_path("mapped.log")
+		defer delete(path)
+		d := tf_open(path, transmute([]u8)tf_lines(0, 180_000, 25, 80))
+		defer tf_close(d)
+		tf_chk(bad, d.fv.mapped, fmt.tprintf("precondition: %d MB, mapped", d.pt.length >> 20))
+		d.cursor, d.anchor = 0, 0
+		append(&d.find.query, ..transmute([]u8)string("ERROR"))
+		find_open(d, false)
+		find_wait(d)
+		find_detach_view(d) // joins the finished worker; the mapping is still there
+		tf_chk(bad, d.search.th == nil && !d.find.dirty, "precondition: the worker is joined and nothing is owed")
+		d.find.current = 3
+		n0 := len(d.find.matches)
+		tf_append(path, transmute([]u8)tf_lines(180_000, 180_050, 25, 80))
+		tf_merge(d, t)
+		find_wait(d)
+		tf_chk(bad, !d.fv.mapped && d.find.current == 3 && len(d.find.matches) == n0 + 2, fmt.tprintf("detached without a restart: current match kept (%d), the count grew (%d -> %d)", d.find.current, n0, len(d.find.matches)))
+	}
+
+	// Bookmarks across a reload that is NOT the same text: a same-length rewrite
+	// keeps every offset a line start, and every one of them now names a
+	// different line.
+	@(private = "file")
+	tf_bookmark_rewrite :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- a reload over different text drops the bookmarks --")
+		path := tf_path("rewrite.log")
+		defer delete(path)
+		a := tf_lines(0, 200)
+		d := tf_open(path, transmute([]u8)a)
+		defer tf_close(d)
+		l31 := strings.index(a, "log line 31\n")
+		d.cursor, d.anchor = l31, l31
+		doc_bookmark_toggle(d)
+		d.cursor, d.anchor = 0, 0
+		// Same length, same line starts, different lines: a rotated log.
+		b, _ := strings.replace_all(a, "log", "LOG", context.temp_allocator)
+		_ = os.write_entire_file(path, transmute([]u8)b)
+		rev := d.revision
+		tf_merge(d, t)
+		tf_chk(bad, d.revision > rev && strings.has_prefix(doc_debug_string(d), "LOG line 0"), "precondition: reloaded with the rewritten text")
+		one: [1]u8
+		still_start := base.pt_read(&d.pt, l31 - 1, one[:]) == 1 && one[0] == '\n'
+		tf_chk(bad, still_start && len(d.bookmarks) == 0, fmt.tprintf("the offset is still a line start (%v), and the bookmark is gone (%v)", still_start, d.bookmarks[:]))
+	}
+
+	@(private = "file")
+	tail_follow_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+		plat.text_load_faces(&t)
+		UI_SCALE = 1
+
+		fmt.println("-- pinned at the bottom: follows, with the caret at the TOP --")
+		{
+			path := tf_path("pinned.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 100))
+			defer tf_close(d)
+			d.cursor, d.anchor = 0, 0
+			d.top = doc_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, doc_tail_pinned(d, &t), "precondition: the view is at the bottom")
+			old_top := d.top
+			tf_append(path, transmute([]u8)tf_lines(100, 105))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.pt.length == len(tf_lines(0, 105)), "...the append was absorbed")
+			tf_chk(&bad, d.top > old_top && d.top == doc_max_top(d, &t, d.view_rows), fmt.tprintf("the view followed to the new bottom (top %d -> %d)", old_top, d.top))
+			tf_chk(&bad, d.cursor == 0 && d.anchor == 0, "...and the caret stayed at the top")
+			tf_chk(&bad, doc_tail_pinned(d, &t) && d.tail_grown, "...and it is still pinned, on a file that has grown")
+
+			fmt.println("-- scrolled up: the view does not move, even with the caret at EOF --")
+			d.top = base.pt_line_start(&d.pt, strings.index(doc_debug_string(d), "log line 40"))
+			d.cursor, d.anchor = d.pt.length, d.pt.length
+			top0, caret0 := d.top, d.cursor
+			tf_chk(&bad, !doc_tail_pinned(d, &t), "precondition: not pinned")
+			tf_append(path, transmute([]u8)tf_lines(105, 110))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.top == top0, fmt.tprintf("top unchanged (%d -> %d)", top0, d.top))
+			tf_chk(&bad, d.cursor == caret0, fmt.tprintf("the caret did not ride the tail, so nothing scrolls to it (%d -> %d)", caret0, d.cursor))
+
+			fmt.println("-- scrolled back down: following resumes --")
+			d.top = doc_max_top(d, &t, d.view_rows)
+			d.cursor, d.anchor = d.pt.length, d.pt.length
+			old_len := d.pt.length
+			tf_append(path, transmute([]u8)tf_lines(110, 120))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows) && d.top > 0, "the view is at the new bottom again")
+			tf_chk(&bad, d.cursor == d.pt.length && d.cursor > old_len, "...and a caret that sat at the old end rides to the new one")
+		}
+
+		fmt.println("-- wrap on: the bottom is the last WRAPPED row --")
+		{
+			path := tf_path("wrapped.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 60, 0, 150))
+			defer tf_close(d)
+			m_off := doc_max_top(d, &t, d.view_rows)
+			d.wrap = true
+			d.top = doc_max_top(d, &t, d.view_rows)
+			tf_chk(&bad, doc_tail_pinned(d, &t) && d.top != m_off, fmt.tprintf("precondition: pinned, at a bottom wrapping really moved (%d vs %d unwrapped)", d.top, m_off))
+			tf_append(path, transmute([]u8)tf_lines(60, 64, 0, 150))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows), "the wrapped view followed to its new last row")
+		}
+
+		fmt.println("-- the Following cell --")
+		{
+			path := tf_path("cell.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 100))
+			defer tf_close(d)
+			a: App
+			menu_init(&a.menu)
+			W, H, cw := f32(1280), f32(900), f32(7)
+			d.top = doc_max_top(d, &t, d.view_rows)
+			find_cell :: proc(L: Status_Bar) -> int {
+				for c, i in L.cells {if c.label == "Following" {return i}}
+				return -1
+			}
+			b0: [STATUS_CELL_MAX]ui.Button
+			L0 := status_bar_layout(&a, d, &t, W, H, cw, &b0)
+			tf_chk(&bad, find_cell(L0) < 0, "pinned on a file that has never grown: no cell")
+			tf_append(path, transmute([]u8)tf_lines(100, 103))
+			tf_merge(d, &t)
+			b1: [STATUS_CELL_MAX]ui.Button
+			L1 := status_bar_layout(&a, d, &t, W, H, cw, &b1)
+			fi := find_cell(L1)
+			tf_chk(&bad, fi >= 0 && L1.follow == fi && fi == L1.left_n, fmt.tprintf("grown and pinned: the cell shows, leftmost in the right group (at %d, follow %d)", fi, L1.follow))
+			d.top = 0
+			b2: [STATUS_CELL_MAX]ui.Button
+			L2 := status_bar_layout(&a, d, &t, W, H, cw, &b2)
+			tf_chk(&bad, find_cell(L2) < 0 && L2.follow < 0, "scrolled up: the cell is gone")
+			// Every other cell, in the same place, with and without it.
+			same := len(L1.cells) == len(L2.cells) + 1
+			if same {
+				j := 0
+				for c, i in L1.cells {
+					if i == fi {continue}
+					o := L2.cells[j]
+					j += 1
+					// Ln/Col reads the caret, not the view, so its LABEL is stable here too.
+					if c.x != o.x || c.y != o.y || c.w != o.w || c.h != o.h || c.label != o.label {same = false}
+				}
+			}
+			tf_chk(&bad, same, "...and no other cell's rectangle changed between the two")
+
+			// §13 gives a colour of its own to the selection count and `Saved` only.
+			fl := find_cell(L1)
+			role_ok := fl >= 0
+			for _, i in L1.cells {if i != L1.accent && i != L1.success && status_cell_role(L1, i) != status_cell_role(L1, fl) {role_ok = false}}
+			tf_chk(&bad, role_ok && status_cell_role(L1, fl) == .Text_Muted, fmt.tprintf("the cell is drawn in the ordinary cells' role (%v)", status_cell_role(L1, fl) if fl >= 0 else Color_Role.Text_Muted))
+
+			// A click on it is "stop following": one page up, which unpins, and
+			// the cell goes away. Driven through status_cell_at and
+			// command_dispatch, the frame loop's own route.
+			d.top = doc_max_top(d, &t, d.view_rows)
+			b3: [STATUS_CELL_MAX]ui.Button
+			L3 := status_bar_layout(&a, d, &t, W, H, cw, &b3)
+			ci := find_cell(L3)
+			if ci >= 0 {
+				c := L3.cells[ci]
+				cmd := status_cell_at(&a, d, &t, W, H, cw, c.x + c.w * 0.5, c.y + c.h * 0.5)
+				append(&a.docs, d)
+				a.active = 0
+				dummy: plat.Window
+				top0 := d.top
+				command_dispatch(cmd, {}, &a, &dummy, &t, d.view_rows)
+				clear(&a.docs)
+				b4: [STATUS_CELL_MAX]ui.Button
+				L4 := status_bar_layout(&a, d, &t, W, H, cw, &b4)
+				tf_chk(&bad, cmd == .Page_Up && d.top < top0 && !doc_tail_pinned(d, &t) && find_cell(L4) < 0, fmt.tprintf("a click runs %v: the view moved up a page (%d -> %d), unpinned, and the cell is gone", cmd, top0, d.top))
+			} else {
+				tf_chk(&bad, false, "precondition: the cell is there to click")
+			}
+			delete(a.docs)
+		}
+
+		fmt.println("-- the Following cell on a file shorter than the view --")
+		{
+			path := tf_path("short.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 3))
+			defer tf_close(d)
+			a: App
+			menu_init(&a.menu)
+			tf_append(path, transmute([]u8)tf_lines(3, 5))
+			tf_merge(d, &t)
+			b: [STATUS_CELL_MAX]ui.Button
+			L := status_bar_layout(&a, d, &t, 1280, 900, 7, &b)
+			has := false
+			for c in L.cells {if c.label == "Following" {has = true}}
+			tf_chk(&bad, d.tail_grown && doc_tail_pinned(d, &t) && !has, "grown and trivially at its bottom, but it fits the view: no cell")
+		}
+
+		fmt.println("-- find open: the current match and the view stay put, the count grows --")
+		{
+			path := tf_path("find.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 100))
+			defer tf_close(d)
+			d.cursor, d.anchor = 0, 0
+			find_open(d, false)
+			for r in "ERROR" {find_input_rune(d, r)}
+			find_wait(d)
+			// Match 3 made current and selected, as stepping to it does.
+			d.find.current = 3
+			d.anchor, d.cursor = d.find.matches[3], d.find.matches[3] + d.find.match_len[3]
+			// ...then the caret clicked back to the top of the file, which keeps the
+			// find's current index. A restart's auto-select picks the first match
+			// at or after the caret -- match 0 -- and the frame scrolls to it.
+			d.cursor, d.anchor = 0, 0
+			cur0, sel_lo0, sel_hi0, n0 := d.find.current, d.anchor, d.cursor, len(d.find.matches)
+			d.top = base.pt_line_start(&d.pt, strings.index(doc_debug_string(d), "log line 20"))
+			top0 := d.top
+			tf_chk(&bad, n0 == 10 && !doc_tail_pinned(d, &t), fmt.tprintf("precondition: 10 matches, scrolled up (%d)", n0))
+			tf_append(path, transmute([]u8)tf_lines(100, 130))
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_chk(&bad, d.find.current == cur0 && d.anchor == sel_lo0 && d.cursor == sel_hi0, fmt.tprintf("current match and selection unchanged (%d, %d..%d)", d.find.current, d.anchor, d.cursor))
+			tf_chk(&bad, d.top == top0, "the view did not move")
+			want_n := 13
+			ok_offsets := len(d.find.matches) == want_n
+			body := doc_debug_string(d)
+			for m in d.find.matches {if !strings.has_prefix(body[m:], "ERROR") {ok_offsets = false}}
+			tf_chk(&bad, ok_offsets, fmt.tprintf("the match count grew to %d (%d), and every match is an ERROR", want_n, len(d.find.matches)))
+			// A view pinned with find open still follows, and still keeps its match.
+			d.top = doc_max_top(d, &t, d.view_rows)
+			tf_append(path, transmute([]u8)tf_lines(130, 141))
+			tf_merge(d, &t)
+			find_wait(d)
+			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows) && d.find.current == cur0 && len(d.find.matches) == 15, "pinned with find open: follows, keeps the match, counts the new ones")
+		}
+
+		fmt.println("-- the filter view, on a file over SEARCH_SYNC_MAX --")
+		{
+			path := tf_path("filter.log")
+			defer delete(path)
+			d := tf_open(path, transmute([]u8)tf_lines(0, 4000, 25, 80))
+			defer tf_close(d)
+			tf_chk(&bad, d.pt.length > SEARCH_SYNC_MAX, fmt.tprintf("precondition: %d KB, over the inline-search limit", d.pt.length / 1024))
+			find_open(d, false)
+			for r in "ERROR" {find_input_rune(d, r)}
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			n0 := len(d.filter_lines)
+			tf_chk(&bad, doc_filtering(d) && n0 == 160, fmt.tprintf("precondition: filtering, %d rows", n0))
+			d.filter_top = 5
+			tf_append(path, transmute([]u8)tf_lines(4000, 4100, 25, 80))
+			tf_merge(d, &t)
+			// The very next frame is the one that used to show the unfiltered
+			// document and reset the list to row 0.
+			tf_chk(&bad, doc_filtering(d) && len(d.filter_lines) >= n0, fmt.tprintf("the frame after the append still filters, with every old row (%d of %d)", len(d.filter_lines), n0))
+			tf_chk(&bad, d.filter_top == 5, fmt.tprintf("not pinned: the list keeps its top row (%d)", d.filter_top))
+			find_wait(d)
+			tf_chk(&bad, len(d.filter_lines) == 164 && d.filter_top == 5, fmt.tprintf("...and the new matches land at the end (%d rows)", len(d.filter_lines)))
+			// Pinned: follows its bottom while the new rows arrive.
+			d.filter_top = doc_filter_max_top(d, d.view_rows)
+			tf_chk(&bad, doc_tail_pinned(d, &t), "precondition: the filter list is at its bottom")
+			tf_append(path, transmute([]u8)tf_lines(4100, 9000, 25, 80)) // > SEARCH_SYNC_MAX: a worker finishes it
+			tf_merge(d, &t)
+			flicker := !doc_filtering(d)
+			frames := 0
+			for !find_settled(d) && frames < 1_000_000 {
+				tf_frame(d, &t)
+				if !doc_filtering(d) {flicker = true}
+				frames += 1
+			}
+			tf_frame(d, &t)
+			tf_chk(&bad, find_settled(d) && !d.tail_follow, fmt.tprintf("the search settled and the follow ended (%d frames)", frames))
+			tf_chk(&bad, !flicker, "the unfiltered document never showed while the worker ran")
+			tf_chk(&bad, len(d.filter_lines) == 360 && d.filter_top == doc_filter_max_top(d, d.view_rows), fmt.tprintf("pinned: the list followed to its new bottom (%d rows, top %d of %d)", len(d.filter_lines), d.filter_top, doc_filter_max_top(d, d.view_rows)))
+		}
+
+		fmt.println("-- a full reload keeps the pin, the find, the filter and the bookmarks --")
+		for kind in ([]string{"bom", "utf16"}) {
+			path := tf_path(fmt.tprintf("reload-%s.log", kind))
+			defer delete(path)
+			enc_of :: proc(kind, s: string, first: bool) -> []u8 {
+				if kind == "utf16" {return tf_utf16(s, first)}
+				if !first {return transmute([]u8)s}
+				return transmute([]u8)fmt.tprintf("\xEF\xBB\xBF%s", s)
+			}
+			d := tf_open(path, enc_of(kind, tf_lines(0, 300), true))
+			defer tf_close(d)
+			tf_chk(&bad, d.had_bom || d.enc != .UTF8, fmt.tprintf("%s: precondition: absorb cannot take this file (enc %v, bom %v)", kind, d.enc, d.had_bom))
+			d.cursor, d.anchor = 0, 0
+			d.top = doc_max_top(d, &t, d.view_rows)
+			find_open(d, false)
+			for r in "ERROR" {find_input_rune(d, r)}
+			find_wait(d)
+			find_set_filter(d, true)
+			find_wait(d)
+			d.filter_top = doc_filter_max_top(d, d.view_rows)
+			// A bookmark on line 31, and the find's current match on line 50.
+			l31 := strings.index(doc_debug_string(d), "log line 31\n")
+			d.cursor, d.anchor = l31, l31
+			doc_bookmark_toggle(d)
+			d.cursor, d.anchor = 0, 0
+			d.find.current = 5
+			cur_at := d.find.matches[5]
+			gen0 := d.gen
+			d.gen = 77
+			tf_append(path, enc_of(kind, tf_lines(300, 320), false))
+			rev0 := d.revision
+			tf_merge(d, &t)
+			// Guarded: a reload that dropped the find leaves a search that never ran,
+			// and find_wait would spin on it forever instead of failing.
+			if d.find.active {find_wait(d)}
+			tf_frame(d, &t)
+			tf_chk(&bad, d.revision > rev0 && d.pt.length > 0 && strings.contains(doc_debug_string(d), "log line 319"), fmt.tprintf("%s: reloaded with the new lines", kind))
+			tf_chk(&bad, d.find.active && string(d.find.query[:]) == "ERROR" && d.filter && doc_filtering(d), fmt.tprintf("%s: find and the filter view survived and re-ran", kind))
+			tf_chk(&bad, len(d.filter_lines) == 32, fmt.tprintf("%s: ...over the new bytes (%d rows)", kind, len(d.filter_lines)))
+			tf_chk(&bad, d.filter_top == doc_filter_max_top(d, d.view_rows) && doc_tail_pinned(d, &t), fmt.tprintf("%s: the pinned filter list is re-pinned at its new bottom (top %d)", kind, d.filter_top))
+			tf_chk(&bad, d.filter_top > 10, fmt.tprintf("%s: ...which really is below where it was (%d > 10)", kind, d.filter_top))
+			tf_chk(&bad, d.find.current == 5 && d.find.matches[5] == cur_at, fmt.tprintf("%s: the current match is current again (%d)", kind, d.find.current))
+			tf_chk(&bad, len(d.bookmarks) == 1 && d.bookmarks[0] == l31, fmt.tprintf("%s: the bookmark survived (%v)", kind, d.bookmarks[:]))
+			tf_chk(&bad, d.gen == 77 && d.tail_grown, fmt.tprintf("%s: the tab's gen and the grown flag survived", kind))
+			d.gen = gen0
+			// Unfiltered: the plain view re-pins too, and a scrolled-up one stays.
+			find_set_filter(d, false)
+			d.top = doc_max_top(d, &t, d.view_rows)
+			tf_append(path, enc_of(kind, tf_lines(320, 330), false))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows) && d.top > 0 && d.cursor == 0, fmt.tprintf("%s: the plain view is re-pinned after the reload, caret left at the top", kind))
+			d.top = base.pt_line_start(&d.pt, strings.index(doc_debug_string(d), "log line 10\n"))
+			top0 := d.top
+			tf_append(path, enc_of(kind, tf_lines(330, 340), false))
+			tf_merge(d, &t)
+			tf_chk(&bad, d.top == top0, fmt.tprintf("%s: a scrolled-up view keeps its place across the reload", kind))
+		}
+
+		tf_bookmark_rewrite(&bad, &t)
+		tf_seam_cases(&bad, &t)
+		tf_regex_hold(&bad, &t)
+		tf_detach_joined(&bad, &t)
+
+		mode_done("tailfollowtest", bad)
+	}
+
 	// A Document over `s`. doc_from_content takes ownership of what it is given
 	// and doc_close frees it, so the bytes have to be an allocation of their own
 	// rather than a slice of a string literal.
@@ -12352,13 +12941,19 @@ when NEWTPAD_TESTS {
 			fmt.printfln("after append: detected=%v size %d -> %d", changed, s0.size, s1.size)
 			if !changed {bad += 1}
 
-			doc.cursor = doc.pt.length // pretend the caret was at EOF, as when tailing
+			// The caret at EOF used to be the tail-follow rule, applied in here. It
+			// is the VIEW's rule now and lives in doc_tail_follow (tailfollowtest),
+			// so the absorb itself must leave the caret exactly where it was: a
+			// caret that moves makes the frame loop scroll to it, which is what
+			// yanked a scrolled-up reader back to the bottom on every append.
+			doc.cursor = doc.pt.length
 			doc.anchor = doc.cursor
+			caret0 := doc.cursor
 			rev0 := doc.revision
 			absorbed := doc_absorb_append(&doc, s1.size)
 			txt := doc_debug_string(&doc)
-			tail_ok := absorbed && doc.pt.length == int(s1.size) && doc.cursor == doc.pt.length
-			fmt.printfln("absorbed=%v len=%d (want %d) caret follows=%v  %s", absorbed, doc.pt.length, s1.size, doc.cursor == doc.pt.length, "OK" if tail_ok else "FAIL")
+			tail_ok := absorbed && doc.pt.length == int(s1.size) && doc.cursor == caret0
+			fmt.printfln("absorbed=%v len=%d (want %d) caret left alone=%v  %s", absorbed, doc.pt.length, s1.size, doc.cursor == caret0, "OK" if tail_ok else "FAIL")
 			if !tail_ok {bad += 1}
 			fmt.printfln("  content: %q", txt)
 			// doc_absorb_append bypasses push_undo by design, so it must bump
@@ -41836,6 +42431,14 @@ when NEWTPAD_TESTS {
 		// brute-force line numbers (audit 2026-12-09, 07-01/02/03).
 		if os.args[1] == "gutterdrawtest" {
 			gutter_draw_test_run()
+			return true
+		}
+
+		// `newtpad tailfollowtest` -- one-argument, sweepable. A view at the bottom
+		// of a growing file follows it, driven through the real append and reload
+		// paths (known bug 5).
+		if os.args[1] == "tailfollowtest" {
+			tail_follow_test_run()
 			return true
 		}
 

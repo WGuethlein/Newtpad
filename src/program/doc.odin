@@ -1102,14 +1102,15 @@ Status_Bar :: struct {
 	left_n:  int, // cells[:left_n] is the left group
 	accent:  int, // the selection cell, or -1
 	success: int, // the `Saved` cell, or -1
+	follow:  int, // the `Following` cell, or -1
 	msg:     string, // the trailing warning run: disk state, indexing, atlas
 	msg_x:   f32,
 	warn:    bool, // the left group's colour
 	err:     string, // non-empty: the bar IS this, in Danger, and `cells` is empty
 }
 
-// Every cell the bar can hold at once: three on the left, `Saved` plus four on
-// the right.
+// Every cell the bar can hold at once: three on the left, `Following` and `Saved`
+// plus four on the right.
 //
 // The buffer is a FIXED ARRAY POINTER in the signature rather than a slice, and
 // that is load-bearing. It used to take `out: []Status_Cell` and every call site
@@ -1120,14 +1121,14 @@ Status_Bar :: struct {
 // no evidence. `^[STATUS_CELL_MAX]ui.Button` makes an undersized buffer a
 // COMPILE error at every call site instead. That mattered again immediately:
 // this change took the count from 4 to 8.
-STATUS_CELL_MAX :: 8
+STATUS_CELL_MAX :: 9
 
 // ...and the buffer is EXACTLY saturated, so the compile error above only fires
-// for an undersized buffer at a CALL SITE -- a fourth left cell or a sixth right
+// for an undersized buffer at a CALL SITE -- a fourth left cell or a seventh right
 // one would be a runtime bounds panic instead. Stated as an assert so the count
 // is checked by the compiler rather than by this comment.
 STATUS_LEFT_MAX :: 3 // Ln/Col, the count, the size
-STATUS_RIGHT_MAX :: 5 // Saved, language, encoding, line endings, tab width
+STATUS_RIGHT_MAX :: 6 // Following, Saved, language, encoding, line endings, tab width
 #assert(STATUS_LEFT_MAX + STATUS_RIGHT_MAX <= STATUS_CELL_MAX)
 
 // `Saved` shows for 1.5s, per §13: "Saved for 1.5s in success, then gone. No
@@ -1217,7 +1218,7 @@ status_bar_layout :: proc(
 ) -> (
 	L: Status_Bar,
 ) {
-	L.accent, L.success = -1, -1
+	L.accent, L.success, L.follow = -1, -1, -1
 	L.cells = out[:0]
 
 	// An error takes the WHOLE bar and suppresses every cell -- §13: "Errors take
@@ -1387,17 +1388,39 @@ status_bar_layout :: proc(
 		cmd:     Command_Id,
 		drop:    int,
 		success: bool,
+		follow:  bool,
 	}
 	cands: [STATUS_CELL_MAX]Cand
 	rn := 0
-	if app != nil && app.notice_kind == .Success && app_saved_active(app) {
-		cands[rn] = {app.notice, .None, 0, true}
+	// `Following` (tail.odin): the view is pinned to the bottom of a file that has
+	// grown while open, so the next append will scroll it. Saying so is the point
+	// -- the alternative is a view that moves on its own with no visible reason.
+	//
+	// LEFTMOST and FIRST TO DROP, and both are what let it come and go without
+	// touching anything else: the group is placed flush right, so a cell added at
+	// its left end moves nothing to its right, and drop 5 is above every other
+	// cell's, so on a bar too narrow for it ui.pack drops it before any of them.
+	//
+	// Only on a view that can scroll at all: a three-line file that grew to five
+	// is "at its bottom" trivially, and there is nothing to follow.
+	//
+	// A click scrolls one page up (§13: "Every cell is clickable"). That is the one
+	// action that means "stop following" without inventing a mode: the view is no
+	// longer at its bottom, so it is no longer pinned and the cell goes away;
+	// scrolling back down re-pins it. The same command the Page Up key runs in
+	// that view, so the two cannot disagree about what a page is.
+	if doc.tail_grown && doc_tail_pinned(doc, text) && doc_tail_scrollable(doc, text) {
+		cands[rn] = {"Following", .Find_Filter_Page_Up if doc_filtering(doc) else .Page_Up, 5, false, true}
 		rn += 1
 	}
-	cands[rn] = {highlight_language_name(doc.path), .Settings_Open, 1, false}
-	cands[rn + 1] = {enc_name(doc.enc), .Enc_UTF8 if doc.enc != .UTF8 else .Enc_UTF16LE, 2, false}
-	cands[rn + 2] = {base.line_ending_name(doc.eol), .Eol_CRLF if doc.eol == .LF else .Eol_LF, 3, false}
-	cands[rn + 3] = {fmt.tprintf("Tab %d", plat.text_tab_width(text)), .Settings_Open, 4, false}
+	if app != nil && app.notice_kind == .Success && app_saved_active(app) {
+		cands[rn] = {app.notice, .None, 0, true, false}
+		rn += 1
+	}
+	cands[rn] = {highlight_language_name(doc.path), .Settings_Open, 1, false, false}
+	cands[rn + 1] = {enc_name(doc.enc), .Enc_UTF8 if doc.enc != .UTF8 else .Enc_UTF16LE, 2, false, false}
+	cands[rn + 2] = {base.line_ending_name(doc.eol), .Eol_CRLF if doc.eol == .LF else .Eol_LF, 3, false, false}
+	cands[rn + 3] = {fmt.tprintf("Tab %d", plat.text_tab_width(text)), .Settings_Open, 4, false, false}
 	rn += 4
 
 	// THE DROP LIVES HERE, not in the draw. Measured against what the left group
@@ -1444,6 +1467,7 @@ status_bar_layout :: proc(
 		rx -= items[i].w
 		out[n] = ui.button_layout(rx, y, cands[i].label, "", m, int(cands[i].cmd))
 		if cands[i].success {L.success = n}
+		if cands[i].follow {L.follow = n}
 		n += 1
 	}
 	// ...and reverse the right group back into left-to-right order, so `cells` is
@@ -1454,9 +1478,20 @@ status_bar_layout :: proc(
 	for i, j := L.left_n, n - 1; i < j; i, j = i + 1, j - 1 {
 		out[i], out[j] = out[j], out[i]
 		if L.success == i {L.success = j} else if L.success == j {L.success = i}
+		if L.follow == i {L.follow = j} else if L.follow == j {L.follow = i}
 	}
 	L.cells = out[:n]
 	return
+}
+
+// The colour role cell `i` is drawn in -- one answer for the draw and the test.
+// §13 gives exactly two cells a colour of their own: the selection count in
+// accent and `Saved` in success. Everything else, `Following` included, is an
+// ordinary fact about the file and takes the bar's own text colour.
+status_cell_role :: proc(L: Status_Bar, i: int) -> Color_Role {
+	if i == L.accent {return .Accent}
+	if i == L.success {return .Success}
+	return .Warning if L.warn else .Text_Muted
 }
 
 // A divider sits at every cell's LEFT edge except the bar's very first.
@@ -2158,6 +2193,12 @@ Document :: struct {
 	disk_gone:    bool, // it stopped existing
 	appended:     int, // bytes absorbed from the file's tail since it was opened
 	nl_delta:   int,
+	// Tail-follow (tail.odin). `tail_grown`: the file has grown on disk at least
+	// once while open, which is what makes the FOLLOWING cell mean something.
+	// `tail_follow`: a growth just re-pinned this view and the search is still
+	// publishing, so the filter list keeps following its bottom until it is done.
+	tail_grown:   bool,
+	tail_follow:  bool,
 	// Bookmarked lines, as the BYTE OFFSET of each line's first byte, kept
 	// sorted ascending and never holding a duplicate.
 	//
@@ -2237,6 +2278,16 @@ Find :: struct {
 	// the worker republishing. A rapid replace otherwise flickers to zero.
 	last_total:   int,
 	last_current: int, // -1 when nothing has been published for this query
+	// An append landed while the scan was still running over the old bytes;
+	// find_merge extends the results once it finishes (find_absorb_append).
+	tail_owed:    bool,
+	// The match to make current again after a reload re-ran the search, as its
+	// offset + 1 (0 = none): the old index means nothing in a new result set.
+	reselect:     int,
+	// A from-the-top re-run an append started (find_extend, regex mode) is still
+	// scanning; until it finishes, matches/match_len and the filter list keep
+	// showing the previous result set. See Find_Hold.
+	hold:         Find_Hold,
 }
 
 // A new empty scratch document (no file). This is what opens when Newtpad is
@@ -3587,7 +3638,11 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 // buffer derived from them would silently describe different content.
 doc_detach_mapping :: proc(doc: ^Document) {
 	if !doc.fv.mapped {return}
-	find_invalidate(doc) // the search worker holds a view aliasing the mapping
+	// The search worker holds a view aliasing the mapping. A FINISHED search only
+	// needs that view released: its results are offsets into bytes this copies
+	// verbatim, and restarting it re-selected the first match and emptied the
+	// filter list on the first growth of every mapped (>= 16 MB) log.
+	find_detach_view(doc)
 	doc_index_stop(doc)
 
 	priv := make([]u8, len(doc.original))
@@ -3635,16 +3690,15 @@ doc_absorb_append :: proc(doc: ^Document, new_size: i64) -> bool {
 	// there -- correctly: that offset is still preceded by '\n', so it is still a
 	// line start, and it now names the first line that arrived from disk, which
 	// is the same line the mark was on, grown some content.
-	at_end := doc.cursor >= doc.pt.length
 	pt_edit_insert(doc, doc.pt.length, chunk)
 	for b in chunk {if b == '\n' {doc.nl_delta += 1}}
 	doc.appended += len(chunk)
 	doc.revision += 1 // content changed; this path deliberately skips push_undo
-	if at_end { // follow the tail, like tail -f
-		doc.cursor = doc.pt.length
-		doc.anchor = doc.cursor
-	}
-	find_invalidate(doc) // match offsets past the old end are now stale
+	// Following the tail is the caller's decision now (doc_tail_follow): it is a
+	// property of the VIEW -- is its last row on screen -- not of the caret.
+	// Offsets below the old end are unchanged, so live results are extended
+	// rather than thrown away (a restart re-selected the first match).
+	find_absorb_append(doc)
 	// This bypasses push_undo, so a live column run's token would otherwise
 	// survive an append. The next press would then coalesce onto a snapshot
 	// taken before the appended tail, and one Ctrl+Z would discard bytes that
@@ -3678,6 +3732,9 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// that had already advanced past 0 -- breaking the "monotonic" contract a
 	// cache relies on to tell reload apart from "nothing happened since I looked".
 	rev := doc.revision
+	// Everything else a reload can honestly keep (doc_reload_carry_take). Taken
+	// before doc_close, which would free the arrays it moves out.
+	carry := doc_reload_carry_take(doc)
 
 	doc_close(doc) // stops both workers, frees the trees and the old original
 	doc^ = fresh
@@ -3707,6 +3764,8 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// log-tailing path this feature exists for.
 	doc_index_start(doc)
 	lex_index_start(doc) // same reasoning: doc_close nil'd lex_idx.th too
+	// After the view and the index: the find re-run reads the new tree.
+	doc_reload_carry_put(doc, &carry)
 	// No block_clear needed: doc^ = fresh above already zeroed every
 	// block_* field (zero-is-initialization), so a live rectangle cannot
 	// survive a reload -- unlike apply_snapshot/doc_select_all/etc, which

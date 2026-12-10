@@ -1424,16 +1424,8 @@ main :: proc() {
 			// backup of every dirty buffer, once a second, on an idle app.
 			// disk_changed is the flag that remembers; disk_stamp only records what
 			// we have already been told.
-			if d.modified {
-				// Never discard the user's edits silently. Mark and let them choose.
-				d.disk_changed = true
-				d.disk_stamp = c.stamp
-			} else if doc_absorb_append(d, c.stamp.size) {
-				d.disk_stamp = c.stamp
-			} else if !doc_reload(d) {
-				d.disk_changed = true
-				d.disk_stamp = c.stamp
-			}
+			// Modified / append / reload, plus the tail-follow pin around them.
+			doc_merge_disk_change(d, c.stamp, &text)
 			// If what changed on disk was the active theme's file, re-apply it.
 			// Only on a branch that actually took the new bytes: when
 			// d.disk_changed is set the user's edits won.
@@ -1456,7 +1448,9 @@ main :: proc() {
 		// Take whatever the search worker published since the last frame (and
 		// restart it if an edit invalidated the results).
 		doc = app_active(&app)
+		tail_pin := doc.tail_follow && doc_tail_pinned(doc, &text)
 		find_merge(doc)
+		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 
 		// Keep the caret on screen only when it moved on this tab this frame.
 		if !doc.filter && app.active == active_before && doc.cursor != cursor_before {
@@ -3053,9 +3047,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// defect the tab labels carried.
 			col := g_theme[.Warning] if L.warn else g_theme[.Text_Muted]
 			for c, i in L.cells {
-				cc := col
-				if i == L.accent {cc = g_theme[.Accent]} // the selection cell
-				if i == L.success {cc = g_theme[.Success]} // `Saved`
+				cc := g_theme[status_cell_role(L, i)]
 				plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX, cc)
 				// A 1px border_subtle at every cell's LEFT edge except the bar's
 				// very first -- read off §13's mockup DOM, where the right group's
