@@ -9,19 +9,23 @@
 # Emits <Out>\sweep.csv and <Out>\logs\<mode>.log, and prints a table.
 #
 # THE CLIPBOARD GUARD. Every headless mode runs on the virtual clipboard (the switch in
-# test_mode_dispatch), so the OS clipboard's change counter -- GetClipboardSequenceNumber
-# -- must read the same before and after the whole sweep. It is read around every step,
-# and a step it moved across is reported as CLIP. Anything else on the machine that
-# copies while the sweep runs moves it too, so a CLIP names a step to re-run, not
-# proof by itself. `clipboardrealtest` is the one mode that writes the real clipboard,
-# by design, and is SKIPPED here: run it only when asked.
+# test_mode_dispatch). The proof is IN-PROCESS: each mode's shared exit (mode_done)
+# fails with a FAIL line if the process ever reached OpenClipboard, so a leak is a red
+# row here like any other failure. The OS change counter, GetClipboardSequenceNumber,
+# is read around every step too (column ClipSeq) and against an idle sample taken
+# first, but it is only a cross-check: on the owner's machine something else changes
+# the clipboard about once a second (measured 2026-12-09: 20 in 30 s with no Newtpad
+# running), so it cannot be required to stand still. Pass -StrictClip on a quiet
+# machine to fail on any movement. `clipboardrealtest` is the one mode that writes
+# the real clipboard, by design, and is SKIPPED here: run it only when asked.
 param(
 	[string]$Root = "",
 	[string]$Exe = "",
 	[string[]]$Only = @(),
 	[string]$Out = "",
 	[int]$TimeoutSec = 180,
-	[switch]$NoSelftest
+	[switch]$NoSelftest,
+	[switch]$StrictClip
 )
 $ErrorActionPreference = 'Continue'
 if ($Root -eq "") { $Root = Split-Path -Parent $PSScriptRoot }
@@ -96,7 +100,12 @@ if ($Only.Count -gt 0) { $runs = $runs | Where-Object { $Only -contains $_.Name 
 
 function Quote-Arg([string]$s) { if ($s -match '[\s"]') { '"' + ($s -replace '"', '\"') + '"' } else { $s } }
 
+$idle0 = Clip-Seq
+Start-Sleep -Seconds 5
+$idle1 = Clip-Seq
+$idleRate = ($idle1 - $idle0) / 5.0
 $seqStart = Clip-Seq
+$sweepClock = [Diagnostics.Stopwatch]::StartNew()
 $rows = @()
 foreach ($r in $runs) {
 	$safe = $r.Name -replace '[^A-Za-z0-9]', '_'
@@ -143,17 +152,21 @@ foreach ($r in $runs) {
 	elseif ($noVerdict -contains $r.Name -or $r.Name.StartsWith("2:")) { $verdict = if ($fail -gt 0) { "FAIL-LINE" } else { "no-verdict" } }
 	elseif ($p.ExitCode -ne 0) { $verdict = "RED" }
 	elseif ($fail -gt 0) { $verdict = "FAIL-LINE-EXIT0" }
-	if ($seq1 -ne $seq0) { $verdict = "CLIP" }
+	if ($StrictClip -and $seq1 -ne $seq0) { $verdict = "CLIP" }
 	$rows += [pscustomobject]@{
 		Mode = $r.Name; Exit = $code; Secs = [math]::Round($sw.Elapsed.TotalSeconds, 2)
-		Lines = $nonEmpty.Count; FAIL = $fail; WARN = $warn; Verdict = $verdict; Summary = $summary.Trim()
+		Lines = $nonEmpty.Count; FAIL = $fail; WARN = $warn; ClipSeq = ($seq1 - $seq0); Verdict = $verdict; Summary = $summary.Trim()
 	}
 }
 $seqEnd = Clip-Seq
+$sweepClock.Stop()
 $rows | Export-Csv -NoTypeInformation -Encoding UTF8 (Join-Path $Out "sweep.csv")
-$rows | Format-Table -AutoSize -Wrap Mode, Exit, Secs, Lines, FAIL, WARN, Verdict, Summary | Out-String -Width 220
+$rows | Format-Table -AutoSize -Wrap Mode, Exit, Secs, Lines, FAIL, WARN, ClipSeq, Verdict, Summary | Out-String -Width 230
 $red = @($rows | Where-Object { $_.Verdict -ne 'ok' -and $_.Verdict -ne 'no-verdict' }).Count
-"CLIPBOARD sequence $seqStart -> $seqEnd ($(if ($seqStart -eq $seqEnd) { 'unchanged' } else { 'CHANGED' }))"
+$expect = [math]::Round($idleRate * $sweepClock.Elapsed.TotalSeconds, 0)
+"CLIPBOARD in-process guard: every mode_done checks OpenClipboard was never reached (a leak is a FAIL row above)"
+"CLIPBOARD sequence $seqStart -> $seqEnd (moved $($seqEnd - $seqStart); the machine moved it $($idle1 - $idle0) in a 5 s idle sample, ~$expect expected over $([math]::Round($sweepClock.Elapsed.TotalSeconds,0)) s)"
 "TOTAL modes=$($rows.Count) red=$red secs=$([math]::Round(($rows | Measure-Object Secs -Sum).Sum,1))"
-if ($red -gt 0 -or $seqStart -ne $seqEnd) { exit 1 }
+if ($red -gt 0) { exit 1 }
+if ($StrictClip -and $seqStart -ne $seqEnd) { exit 1 }
 exit 0

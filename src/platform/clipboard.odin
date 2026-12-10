@@ -16,6 +16,20 @@ when NEWTPAD_TESTS {
 
 	clipboard_set_virtual :: proc(on: bool) {g_clip_virtual = on}
 	clipboard_is_virtual :: proc() -> bool {return g_clip_virtual || g_drive.on}
+
+	// How many times this process reached OpenClipboard. A headless mode on the
+	// virtual clipboard must end at 0 (mode_done checks). The OS's own change
+	// counter (GetClipboardSequenceNumber) cannot prove that on the owner's
+	// machine: something there changes the clipboard about once a second whether
+	// or not a test is running, so this count is the proof and the counter is a
+	// cross-check.
+	@(private = "file")
+	g_clip_real_opens: int
+
+	clipboard_real_opens :: proc() -> int {return g_clip_real_opens}
+
+	@(private = "file")
+	clip_note_open :: proc() {g_clip_real_opens += 1}
 }
 
 // Returns false when the text did not reach the clipboard, so a CUT can refuse to
@@ -72,6 +86,7 @@ clipboard_set_text :: proc(owner: win.HWND, s: string) -> (ok: bool) {
 			win.GlobalFree(win.HGLOBAL(h))
 			return false
 		}
+		clip_note_open()
 	}
 	if !win.OpenClipboard(owner) {
 		// Routine, not exotic: any clipboard manager, an RDP session, or another
@@ -101,6 +116,7 @@ clipboard_get_text :: proc(owner: win.HWND, allocator := context.allocator) -> (
 			return
 		}
 		if drive_trip("clipboard_get_text") {return "", false}
+		clip_note_open()
 	}
 	if !win.OpenClipboard(owner) {
 		return "", false

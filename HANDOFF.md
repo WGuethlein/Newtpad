@@ -10532,10 +10532,12 @@ Amendment 1's text.
   - **`.\tools\sweep.ps1` runs this whole list** (§6dk): every one-argument dispatch arm it finds
     in `test_modes.odin`, the two-argument file modes with their arity, then
     `python tools\drive\selftest.py` (hidden) last. Own process, timeout and session dir per mode;
-    it greps `FAIL` as well as the exit code, and reads `GetClipboardSequenceNumber` around every
-    step — **every headless mode now runs on the virtual clipboard**, so the counter must not
-    move across the sweep, and a step it moved across is reported `CLIP`. Exits non-zero on any
-    red row or a moved counter. Prefer it to a hand-assembled list.
+    it greps `FAIL` as well as the exit code. **Every headless mode now runs on the virtual
+    clipboard**, and `mode_done` fails any mode whose process reached `OpenClipboard`. The sweep
+    also logs `GetClipboardSequenceNumber` per step (`ClipSeq`) against an idle sample, as a
+    cross-check only — on this machine something else moves it ~0.7×/s with no Newtpad running.
+    `-StrictClip` fails on any movement, for a quiet machine. Exits non-zero on any red row.
+    Prefer it to a hand-assembled list.
   - **`clipboardrealtest` touches the REAL clipboard; run it only when asked.** It is the one mode
     left on the real path (a set/get round trip that must move the counter, with the old text put
     back), and `sweep.ps1` skips it. `clipguardtest` is its in-process mirror for the virtual path.

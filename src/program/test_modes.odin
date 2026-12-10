@@ -52,7 +52,7 @@ when NEWTPAD_TESTS {
 	// replace one. `modeguardtest` enforces that every mode ends here.
 	@(private = "file")
 	mode_done :: proc(name: string, bad: int) -> bool {
-		bad := bad + mode_store_leaks(name)
+		bad := bad + mode_store_leaks(name) + mode_clip_guard(name)
 		if bad > 0 {
 			fmt.printfln("%s: FAIL -- %d failure(s)", name, bad)
 			os.exit(1)
@@ -67,7 +67,7 @@ when NEWTPAD_TESTS {
 	// the kind of comment-claiming-evidence-it-lacks that §6bc caught eleven of.
 	@(private = "file")
 	mode_done_flag :: proc(name: string, fail: bool) -> bool {
-		fail := fail || mode_store_leaks(name) > 0
+		fail := fail || mode_store_leaks(name) + mode_clip_guard(name) > 0
 		if fail {
 			fmt.printfln("%s: FAIL", name)
 			os.exit(1)
@@ -16501,10 +16501,31 @@ when NEWTPAD_TESTS {
 		// argv and the file's own text only -- no clipboard -- so the switch below
 		// still precedes everything that could touch one.
 		mode_precheck_run()
-		plat.clipboard_set_virtual(os.args[1] != "clipboardrealtest")
+		g_mode_clip_virtual = os.args[1] != "clipboardrealtest"
+		plat.clipboard_set_virtual(g_mode_clip_virtual)
 		handled = test_mode_dispatch_modes()
-		if !handled {plat.clipboard_set_virtual(false)}
+		if !handled {
+			g_mode_clip_virtual = false
+			plat.clipboard_set_virtual(false)
+		}
 		return
+	}
+
+	// What the switch above decided, kept HERE rather than read back from the
+	// platform: a broken `clipboard_is_virtual` must not be able to excuse itself.
+	@(private = "file")
+	g_mode_clip_virtual: bool
+
+	// The proof that the switch held, at every mode's shared exit: a mode run on
+	// the virtual clipboard must never have reached OpenClipboard. In-process,
+	// because GetClipboardSequenceNumber moves on the owner's machine without
+	// us (measured: ~20 changes in 30 s with no Newtpad running).
+	@(private = "file")
+	mode_clip_guard :: proc(name: string) -> int {
+		n := plat.clipboard_real_opens()
+		if !g_mode_clip_virtual || n == 0 {return 0}
+		fmt.printfln("  FAIL %s opened the REAL clipboard %d time(s) while it was meant to be virtual", name, n)
+		return 1
 	}
 
 	// `newtpad clipboardrealtest` -- TOUCHES THE REAL CLIPBOARD; run only when
@@ -16530,6 +16551,7 @@ when NEWTPAD_TESTS {
 		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
 		chk(&bad, set_ok && got_ok && got == "clipboardrealtest ✓", fmt.tprintf("real set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
 		chk(&bad, plat.drive_clipboard_sequence() != seq0, "GetClipboardSequenceNumber moved: the write really reached the OS clipboard")
+		chk(&bad, plat.clipboard_real_opens() >= 2, fmt.tprintf("the real path counts its OpenClipboard calls (%d), so the guard can see one", plat.clipboard_real_opens()))
 		return bad
 	}
 
@@ -16550,8 +16572,11 @@ when NEWTPAD_TESTS {
 		chk(&bad, set_ok && got_ok && got == "clipguardtest ✓", fmt.tprintf("virtual set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
 		raw := [3]u8{'a', 0xFF, 'b'}
 		chk(&bad, !plat.clipboard_set_text(nil, string(raw[:])), "invalid UTF-8 still fails before the virtual write")
+		_, paste_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		chk(&bad, paste_ok, "a paste after the refused copy still reads the virtual clipboard")
+		chk(&bad, plat.clipboard_real_opens() == 0, fmt.tprintf("OpenClipboard was never reached (%d)", plat.clipboard_real_opens()))
 		seq1 := plat.drive_clipboard_sequence()
-		chk(&bad, seq1 == seq0, fmt.tprintf("GetClipboardSequenceNumber unchanged (%d -> %d)", seq0, seq1))
+		chk(&bad, seq1 == seq0, fmt.tprintf("GetClipboardSequenceNumber unchanged across the mode (%d -> %d)", seq0, seq1))
 		return bad
 	}
 

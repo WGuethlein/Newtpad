@@ -319,10 +319,13 @@ Each of these cost real time at least once.
   summary. Use `-CaseSensitive`.
 - **The sweep is a script now: `.\tools\sweep.ps1`** (HANDOFF §6dk). It finds every one-argument
   mode in `test_modes.odin` itself, runs the two-argument ones with their arity, greps `FAIL` with
-  the exit code, runs `python tools\drive\selftest.py` (hidden) last, and fails if the OS
-  clipboard's change counter moved — every headless mode runs on the virtual clipboard since
-  v0.97.0. **Never add `clipboardrealtest` to a sweep**: it writes the owner's real clipboard by
-  design and runs only when he asks. A hand-typed mode list is how §7's modes went unrun before.
+  the exit code, and runs `python tools\drive\selftest.py` (hidden) last. Every headless mode runs
+  on the virtual clipboard since v0.97.0, and `mode_done` fails a mode that reached
+  `OpenClipboard`. **Do not use `GetClipboardSequenceNumber` as the proof on Wyatt's machine** —
+  something there moves it about once a second with nothing of ours running; the sweep logs it as
+  a cross-check only. **Never add `clipboardrealtest` to a sweep**: it writes the owner's real
+  clipboard by design and runs only when he asks. A hand-typed mode list is how §7's modes went
+  unrun before.
 - **Sweep HANDOFF §7's list, not the shorter one your batch plan wrote down.** A plan naturally names
   the modes it expects to touch; the sweep has to cover the modes the *change* can reach, and those
   are not the same set. `hscrolltest` owns the `ro_surface_swallows` latch enumeration — the exact
