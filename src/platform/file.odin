@@ -668,18 +668,71 @@ file_replace :: proc(dst, src: string) -> bool {
 	)
 }
 
+// The commit is RETRIED on the errors another process's brief open produces:
+// a sharing violation (32), access denied (5 -- what a rename-over gets while
+// anyone has the target open, including an AV scanner that just saw the temp
+// file, a search indexer, or Newtpad's own file source inside its idle window),
+// and ReplaceFileW's 1175 / 1176 (it could not remove the replaced file, or
+// could not move the replacement into place -- the replacement still has its
+// own name, so trying again is safe). Waits 10, 20, 40, 80 ms: 150 ms at worst
+// per step, which a save can afford and a scanner's open nearly always fits.
+// This is what `longpathtest` used to flake on, one run in a few.
+COMMIT_RETRY_MS := [4]u32{10, 20, 40, 80}
+
+when NEWTPAD_TESTS {
+	// Fault injection for the commit: called before each ReplaceFileW ("replace")
+	// and MoveFileExW ("move") attempt, `attempt` counting from 0. A non-zero
+	// return is taken as that call failing with that Win32 error, and the real
+	// call is not made. nil outside the test that sets it.
+	atomic_commit_fault: proc(step: string, attempt: int) -> u32
+	// How many attempts the last commit made at each step, for the same test.
+	atomic_commit_attempts: [2]int
+}
+
+@(private = "file")
+commit_retryable :: proc(e: u32) -> bool {
+	return e == u32(win.ERROR_SHARING_VIOLATION) || e == u32(win.ERROR_ACCESS_DENIED) || e == 1175 || e == 1176
+}
+
 atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
 	win.FlushFileBuffers(aw.h)
 	win.CloseHandle(aw.h)
 	wtmp := wide_path(aw.tmp)
 	wdst := wide_path(aw.dst)
 	defer atomic_write_free(aw)
+	when NEWTPAD_TESTS {atomic_commit_attempts = {}}
+	// One step, retried: true on success, else the last error.
+	attempt :: proc(step: string, wdst, wtmp: win.wstring, dst, tmp: string) -> (ok: bool) {
+		for i := 0;; i += 1 {
+			e: u32
+			injected := false
+			when NEWTPAD_TESTS {
+				atomic_commit_attempts[0 if step == "replace" else 1] += 1
+				if atomic_commit_fault != nil {
+					if f := atomic_commit_fault(step, i); f != 0 {
+						e = f
+						injected = true
+					}
+				}
+			}
+			if !injected {
+				if step == "replace" {
+					if file_replace(dst, tmp) {return true}
+				} else if win.MoveFileExW(wtmp, wdst, win.MOVEFILE_REPLACE_EXISTING | win.MOVEFILE_WRITE_THROUGH) {
+					return true
+				}
+				e = u32(win.GetLastError())
+			}
+			if i >= len(COMMIT_RETRY_MS) || !commit_retryable(e) {return false}
+			win.Sleep(COMMIT_RETRY_MS[i])
+		}
+	}
 	if win.GetFileAttributesW(wdst) != win.INVALID_FILE_ATTRIBUTES {
-		if file_replace(aw.dst, aw.tmp) {
+		if attempt("replace", wdst, wtmp, aw.dst, aw.tmp) {
 			return .None
 		}
 	}
-	if !win.MoveFileExW(wtmp, wdst, win.MOVEFILE_REPLACE_EXISTING | win.MOVEFILE_WRITE_THROUGH) {
+	if !attempt("move", wdst, wtmp, aw.dst, aw.tmp) {
 		win.DeleteFileW(wtmp)
 		return .Replace
 	}
