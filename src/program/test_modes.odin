@@ -4580,6 +4580,124 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
 	}
 
+	// --- `newtpad regexlinetest` -- regex is line-scoped (audit 09-01) ---
+
+	// A regex search over `src`, the way the find bar runs one. `filter` puts the
+	// result in the filter view too, so the list and the matches can be compared.
+	@(private = "file")
+	rl_open :: proc(src, pattern: string, filter := false) -> ^Document {
+		c := make([]u8, len(src))
+		copy(c, transmute([]u8)src)
+		d := new(Document)
+		d^ = doc_from_content(c, "rl.txt", .UTF8)
+		d.find.regex = true
+		d.find.case_sens = true
+		find_open(d, false, no_jump = true)
+		for r in pattern {find_input_rune(d, r)}
+		find_wait(d)
+		if filter {find_set_filter(d, true)}
+		return d
+	}
+
+	@(private = "file")
+	rl_close :: proc(d: ^Document) {
+		doc_close(d)
+		free(d)
+	}
+
+	@(private = "file")
+	rl_offsets :: proc(d: ^Document) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		for m, i in d.find.matches {fmt.sbprintf(&sb, "%s%d+%d", "" if i == 0 else " ", m, d.find.match_len[i])}
+		return strings.to_string(sb)
+	}
+
+	regex_line_test_run :: proc() {
+		bad := 0
+		ANCH :: "ERROR a\nINFO b\nERROR c\nx ERROR\n" // lines at 0, 8, 15, 23; the last ERROR is at 25
+
+		fmt.println("-- find: ^, $ and . stop at the line --")
+		{
+			d := rl_open(ANCH, "^ERROR")
+			li_chk(&bad, rl_offsets(d) == "0+5 15+5", fmt.tprintf("^ERROR matches the two lines that start with it (%s; want 0+5 15+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open(ANCH, "ERROR$")
+			li_chk(&bad, rl_offsets(d) == "25+5", fmt.tprintf("ERROR$ matches the line that ends with it (%s; want 25+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open(ANCH, "ERROR.*")
+			li_chk(&bad, rl_offsets(d) == "0+7 15+7 25+5", fmt.tprintf("ERROR.* is one match per line, none past its newline (%s; want 0+7 15+7 25+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open(ANCH, "a.INFO")
+			li_chk(&bad, len(d.find.matches) == 0, fmt.tprintf("`.` does not match the newline: a.INFO finds nothing (%s)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open("a\n\nb\n", "^$")
+			li_chk(&bad, len(d.find.matches) >= 1 && d.find.matches[0] == 2, fmt.tprintf("^$ finds the empty line at 2 (%s)", rl_offsets(d)))
+			rl_close(d)
+		}
+
+		fmt.println("-- CRLF: $ holds before the CR, and .* does not take it --")
+		{
+			d := rl_open("ERROR a\r\nx ERROR\r\n", "ERROR$")
+			li_chk(&bad, rl_offsets(d) == "11+5", fmt.tprintf("ERROR$ on CRLF (%s; want 11+5)", rl_offsets(d)))
+			rl_close(d)
+			d = rl_open("ERROR a\r\nx ERROR\r\n", "ERROR.*")
+			li_chk(&bad, rl_offsets(d) == "0+7 11+5", fmt.tprintf("ERROR.* on CRLF stops before the CR (%s; want 0+7 11+5)", rl_offsets(d)))
+			rl_close(d)
+		}
+
+		fmt.println("-- the filter view lists the lines find matched --")
+		{
+			d := rl_open(ANCH, "^ERROR", filter = true)
+			li_chk(&bad, doc_filtering(d) && len(d.filter_lines) == 2, fmt.tprintf("filter on ^ERROR lists 2 lines (%d)", len(d.filter_lines)))
+			rl_close(d)
+		}
+
+		fmt.println("-- Replace All rewrites lines, not blocks --")
+		{
+			d := rl_open(ANCH, "ERROR.*")
+			append(&d.find.replace, ..transmute([]u8)string("X"))
+			n, _ := find_replace_all(d)
+			got := doc_text_for_test(d)
+			li_chk(&bad, n == 3 && got == "X\nINFO b\nX\nx X\n", fmt.tprintf("ERROR.* -> X replaces 3 line tails (%d, %q)", n, got))
+			rl_close(d)
+			d = rl_open("ERROR a\r\nx ERROR\r\n", "ERROR.*")
+			append(&d.find.replace, ..transmute([]u8)string("X"))
+			n, _ = find_replace_all(d)
+			got = doc_text_for_test(d)
+			li_chk(&bad, n == 2 && got == "X\r\nx X\r\n", fmt.tprintf("...and keeps every CRLF (%d, %q)", n, got))
+			rl_close(d)
+			// Captures re-matched in find_subst_one's window: `^` and `$` must
+			// hold there exactly where the scan had them, or the groups come out
+			// empty.
+			d = rl_open("ERROR a\nINFO b\n", "^(\\w+) (\\w)$")
+			append(&d.find.replace, ..transmute([]u8)string("$2-$1"))
+			n, _ = find_replace_all(d)
+			got = doc_text_for_test(d)
+			li_chk(&bad, n == 2 && got == "a-ERROR\nb-INFO\n", fmt.tprintf("^(\\w+) (\\w)$ -> $2-$1 keeps its groups on every line (%d, %q)", n, got))
+			rl_close(d)
+		}
+
+		fmt.println("-- over SEARCH_SYNC_MAX: the worker's blocks are line-scoped too --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			want := 0
+			for i := 0; strings.builder_len(sb) <= SEARCH_SYNC_MAX * 3; i += 1 {
+				if i % 7 == 0 {fmt.sbprintf(&sb, "ERROR line %d tail\n", i);want += 1} else {fmt.sbprintf(&sb, "info line %d ERROR inside\n", i)}
+			}
+			src := strings.to_string(sb)
+			d := rl_open(src, "^ERROR.*")
+			crossing := 0
+			for m, i in d.find.matches {
+				if strings.contains_rune(src[m:m + d.find.match_len[i]], '\n') {crossing += 1}
+			}
+			li_chk(&bad, len(src) > SEARCH_SYNC_MAX, fmt.tprintf("fixture: %d bytes, over SEARCH_SYNC_MAX (%d)", len(src), SEARCH_SYNC_MAX))
+			li_chk(&bad, len(d.find.matches) == want && crossing == 0, fmt.tprintf("^ERROR.* finds every ERROR line and nothing else (%d, want %d; %d span a newline)", len(d.find.matches), want, crossing))
+			rl_close(d)
+		}
+
+		mode_done("regexlinetest", bad)
+	}
+
 	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back (spec §5) ---
 
 	// `n` lines, every third one matching "x"; `pad` widens each line so a big
@@ -9466,12 +9584,14 @@ when NEWTPAD_TESTS {
 			for _ in 0 ..< (MAX_MATCHES - 3) % 10 {strings.write_byte(&b, 'e')}
 			tf_seam(bad, t, {name = "cap", initial = strings.to_string(b), query = "e", appends = {"\neeeeeeeeee\neeeeeeeeee\neeeeeeeeee\n"}, cur = -1, want_n = MAX_MATCHES, want_trunc = true})
 		}
-		// Regex across lines (`o\nb`): the match at 3 starts on the old last line
-		// and ends in the appended bytes. Resuming from the old last line's start
-		// gave [12] where a fresh search gives [3, 12]; regex mode re-runs now.
-		tf_seam(bad, t, {name = "regexnl", initial = "halo\n", query = "o\\nb", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
+		// Regex is line-scoped since 09-01, so a pattern can no longer span the
+		// old last line and the appended bytes (`o\nb` matches nothing at all).
+		// What is left to guard is an ANCHOR at the seam: `o$` on the old last
+		// line ("halo") and on appended lines, extended == fresh.
+		tf_seam(bad, t, {name = "regexnl", initial = "halo\n", query = "o$", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
 		// ...and in the filter view, where the row list has to match too.
-		tf_seam(bad, t, {name = "regexnlfilter", initial = "halo\n", query = "o\\nb", regex = true, filter = true, appends = {"bar\nzoo\nbee\n", "go\nbe\n"}, cur = -1, want_n = 3})
+		tf_seam(bad, t, {name = "regexnlfilter", initial = "halo\n", query = "o$", regex = true, filter = true, appends = {"bar\nzoo\nbee\n", "go\nbe\n"}, cur = -1, want_n = 3})
+		tf_seam(bad, t, {name = "regexnlnone", initial = "halo\n", query = "o\\nb", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 0})
 		// A LITERAL query can hold a '\n' too: find_open seeds it from a selection.
 		tf_seam(bad, t, {name = "literalnl", initial = "halo\n", query = "o\nb", appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
 		// ...and that one CAN start before the old last line and end exactly at the
@@ -24586,12 +24706,15 @@ if __name__ == "__main__":
 			//     and EVERY group falls back to empty -- the captured `a` is gone
 			//     from the document.
 			//
-			// Fixed by extending the window one byte past the line's text (see
-			// find_subst_one (3)), so `$` is false at a line end exactly as it was
-			// in the block. Sabotage by dropping `w1 += 1`: both fail with the
-			// outputs named above.
-			e2e(&bad, "pa\npa\npa\n", "(a)$|(a)", "<$1/$2>", "p</a>\np</a>\np</a>\n", "`$` is false at an ordinary line end, so the scan's branch is the one re-matched")
-			e2e(&bad, "xab\n", "(ab)$|(a)", "[$1|$2]", "x[|a]b\n", "...and a longer `$` branch cannot steal the span and take the captures with it")
+			// The point of both cases is still that the scan and the re-match
+			// AGREE. Since 09-01 the scan is line-scoped, so `$` is TRUE at an
+			// ordinary line end in the scan -- and the window now ends at the
+			// line's text so it is true there too. The expected outputs moved
+			// with the scan's answer: `(a)$` wins both, and `(ab)$` takes both
+			// bytes. A window that ran one byte past the line (the old fix)
+			// would now disagree with the scan: "p</a>" and empty groups.
+			e2e(&bad, "pa\npa\npa\n", "(a)$|(a)", "<$1/$2>", "p<a/>\np<a/>\np<a/>\n", "`$` is true at an ordinary line end in the scan AND the re-match, so the same branch wins")
+			e2e(&bad, "xab\n", "(ab)$|(a)", "[$1|$2]", "x[ab|]\n", "...and the longer `$` branch is the scan's match, so its capture survives")
 			// The same anchor, at END OF BUFFER, where `$` genuinely IS true and
 			// the window has nothing to add: the fix must not turn it off. Same
 			// pattern, no trailing newline, so the first branch is the right one.
@@ -55725,6 +55848,13 @@ if __name__ == "__main__":
 		// of the filter view; Ctrl+L comes back to the same place.
 		if os.args[1] == "filterreturntest" {
 			filter_return_test_run()
+			return true
+		}
+
+		// `newtpad regexlinetest` -- one-argument, sweepable. Regex `^`, `$` and
+		// `.` are line-scoped in find, the filter view and Replace All (09-01).
+		if os.args[1] == "regexlinetest" {
+			regex_line_test_run()
 			return true
 		}
 
