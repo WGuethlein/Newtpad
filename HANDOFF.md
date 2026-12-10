@@ -12103,6 +12103,92 @@ and main's own exe also crosses that gate when run alternately (1.63-1.90x again
 match. **Release exe:** 1,913,856 bytes.
 
 
+## 6dw. The filter-view, grid-cell and link menus, and the driver's ctxmenu names (2026-12-10, v0.108.0, branch `feat/context-menu-2`)
+
+Spec: `docs/superpowers/specs/2026-12-09-context-menu-design.md`, tasks C6–C9 (C1–C5 are §6dp).
+
+### Three new menus, each on its own target
+
+- **Filter view** (`filter_ctx_items`): Copy, Select All | Go to Line in Document (`.Filter_Jump`,
+  retitled from "Filter: Go to Line") | Toggle Bookmark on This Line. The press goes through
+  `filter_target_at`, the producer the left Place reads. Inside the live filter selection it keeps
+  the selection; outside it places the FILTER caret and gives the list the keys. The target is a
+  `Filter_Row_Target`: the pressed row and offset, the filter selection, and `filter_gen`. A query
+  change while the menu is open restarts the search, and the pick refuses with the stale notice.
+  `menu_target_apply` restores the filter selection and never touches the hidden document caret.
+  Toggle Bookmark marks the pressed row. The Apps key opens the same menu at the filter caret.
+- **Grid cell** (`table_cell_ctx_items`): Copy Cell, Copy Row | Sort Ascending, Sort Descending
+  (aimed at the cell's column) | Filter Column…, Filter to This Value, Clear Filter. The target is a
+  `Cell_Target`: the visible row, column, editing span and the row's line. It is valid only while
+  that visible row still starts at that line, because a sort or a filter change moves no byte and
+  `offset_epoch` cannot see it. A cell the editor refuses (a continuation row, a capped row, an open
+  quote) still gets the menu: Copy Cell and Copy Row copy what the cell shows, through
+  `table_row_shown_line`. The draw now reads through that same proc. With no cell open the Apps key
+  opens nothing in the grid. With a cell open it settles the edit and opens at that cell.
+- **Header** keeps its own menu on `Header_Target`.
+
+### Filter to This Value
+
+`table_filter_to_value` (`.Table_Filter_To_Value`, `.Menu`) works through the column filter's own
+machinery and its one key expression (`table_filter_key`). With no filter it opens one on the cell's
+column and ticks only the value. On the same column it re-ticks. On ANOTHER column it adds a
+`Table_Pin{col, val}`, an exact-value condition ANDed into `table_filter_apply`'s per-row check,
+which is the owner's "a second use adds that filter". Clear Filter drops the pins with everything
+else. `table_undo` re-derives the pins by value, and the summary names every filtered column. The
+dropdown still edits one column: **Filter Column… on a column other than the live filter's still
+replaces the whole filter, pins included.**
+
+### Link rows (C8)
+
+The editor, filter-view and preview menus gain an Open Link row (`.Open_Link_At`, `.Menu`) when the
+press lands on a URL or path. They use `links_hit` over `links_layout` and `md_preview_link_at`, so
+there is no second detection. The target copies the link's text into `Menu_State.link_buf`. The pick
+opens that link wherever the caret has gone since, even onto another link (`ctxmenutargettest` (i)).
+In drive mode the shell call is recorded, not executed. `filter_cmd_class` puts all four new commands
+in `.Pass`, not `.List`: each reads only its captured target, and `filterkeytest`'s every-command run
+plus its new menu-pick half hold that.
+
+### Driver names (C9)
+
+A context menu is now `ctxmenu.item[k]`, with k the index into the item slice. Separators are
+listed with `sep:true`. Every row carries `enabled`, `hover` and `kbd`. The rest of the menu is
+`ctxmenu` (the box), `ctxmenu.vbar` and `ctxmenu.target` (`{surface, doc_gen, has_link}`). All of it
+comes from the same loop over `menu_layout`. Bar dropdowns keep `menu.item[k]` / `menu.dropdown`.
+`seamtest.py`'s fast gestures right-click the editor, the filter view and a grid cell, click a row by
+name and check the virtual clipboard. Moving the rows one row down in the dump only produces 5 FAILs
+("editor: ctxmenu.item[1] copied the selection ('sentinel', want 'alpha')").
+
+### What the batch got wrong
+
+- **The cell menu's press settled first, then hit-tested.** A commit clears `table_widths` until
+  the next draw, so a right-click on a cell being edited found no column and opened nothing. Now it
+  resolves the cell from the frame that was pressed, settles, and requires the slot to still hold
+  that row (shifted by the splice). `ctxmenusurfacetest` prints `FAIL cell: Copy Cell after a right
+  press on an open edit: ... (None, nil)` with the old order. The Apps key reads the column x before
+  it settles, for the same reason.
+- The spec says Open Link is `.List`/`.Jump` class in the filter view. It is `.Pass`, because it
+  moves nothing.
+- The spec's filter seam step clicks `ctxmenu.item[1]`. In the filter menu that row is Select All,
+  so the seam test clicks item 0 (Copy) instead.
+
+### Sabotage (each restored)
+
+`filter_gen` check dropped → `FAIL after a query change the filter menu's Copy refuses ("row 0", "")`.
+Cell line check dropped → `FAIL after a sort moved the row, Copy Cell refuses ("b", "")` and Filter
+to This Value filtered. `menu_target_apply` moving the document caret → `FAIL no filter-menu pick
+outside the allow-list moves the hidden caret (6 did)`. A cell case removed → `FAIL coverage: the
+grid cell menu's Copy_Row row has no case`.
+
+### Owed
+
+- **Show Context** (the filter menu's "show the hidden lines around this one") is absent, as the
+  brief required. There is no command for it yet.
+- Apps in the grid with no cell open opens nothing. The grid has no keyboard cell position.
+- Pins have no UI of their own. The only way to remove one is Clear Filter, or replacing the filter
+  from a header.
+- The link row in the preview was verified headless (`ctxmenusurfacetest`), not live.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
