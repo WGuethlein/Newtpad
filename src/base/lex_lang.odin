@@ -19,15 +19,24 @@
 // the nesting depth minus one (saturating at 16). The small-file index and the
 // bounded resync (program/lex_index.odin) work unchanged on it.
 //
+// Two passes in one walk: a SKELETON (lx_run) that sees only comment markers and
+// region begins and steps over numbers and words whole, and lx_colour, which
+// colours each Normal gap between two structural events with steps 3-6 and can
+// never colour past the gap's end.
+//
 // THREE GUARANTEES the tests hold this to:
-//   - MATCHES NEVER CHANGE STATE. A match that would swallow a region's begin or
-//     a comment marker is cut short just before it, so the structural scan sees
-//     every byte that can change state whatever the rules say -- and therefore
-//     whatever the step budget let them do.
-//   - THE BUDGET. Every pattern step on one call draws on LANG_ROW_STEPS. When it
-//     runs out, no more match spans are emitted for the rest of the line (it is
-//     drawn uncoloured there, never coloured by a guess), the structural scan
-//     goes on, and `budget_hits` is bumped so the program can say so once.
+//   - MATCHES NEVER CHANGE STATE -- by construction: the skeleton's walk does not
+//     consult them, so state is the same with every rule, none, or no budget.
+//   - THE BUDGET BOUNDS THE ROW. Every match attempt's pattern steps, every
+//     number and every keyword lookup draw on LANG_ROW_STEPS. When it runs out
+//     nothing more on the line is coloured (it is drawn uncoloured, never
+//     coloured by a guess), and `budget_hits` is bumped so the program can say
+//     so once. What is not charged is linear in the line with no per-definition
+//     factor: the skeleton's region and comment tests are one shift-and step
+//     (three word operations) per byte however many begins share a prefix, a
+//     run of bytes where nothing can open is stepped over by one bit scan, and
+//     a region body's end test is one word compare. langperftest holds the
+//     whole 60-row frame of the worst 8 KB rows found to 1000 us at -o:speed.
 //   - SCANNING PAST `out`. Emission stops at out's capacity; the scan for state
 //     does not (§6w's lesson, shipped wrong twice by hand lexers).
 package base
@@ -35,13 +44,17 @@ package base
 import "base:intrinsics"
 import "core:strings"
 
-// Pattern steps per lexer call, shared by every [[match]] rule. Sized from a
-// measurement, not a guess (langperftest): a step costs ~6.6 ns, so the worst a
-// definition can do is ~14 us a row, ~0.8 ms for a 60-row frame. 8192 measured
-// 2.8 ms there. Real definitions spend a few hundred steps on a typical line;
+// Steps per lexer call, shared by every [[match]] rule, number and keyword.
+// Sized from a measurement, not a guess (langperftest): 2048 steps of the worst
+// rule set cost ~14 us a row in a debug build, ~2.5 us at -o:speed. Real
+// definitions spend a few hundred steps on a typical line;
 // only a long line meets the budget, and then it is drawn partly uncoloured and
 // the definition is named in a notice -- never a slow frame.
 LANG_ROW_STEPS :: 2048
+// What a keyword lookup and a number scan are charged, in pattern steps: their
+// measured cost relative to one (langperftest's keyword shape).
+LANG_KEYWORD_STEPS :: 4
+LANG_NUMBER_STEPS :: 2
 LANG_DETECT_STEPS :: 65536 // pattern steps per file for [detect]
 LANG_MAX_DEPTH :: 16
 
@@ -69,6 +82,77 @@ Lx :: struct {
 	spans:    ^[64][3]int,
 	n_spans:  int,
 	spans_overflow: bool,
+	// The begin/marker matcher's answers for positions [blk, blk_end):
+	// starts[p - blk] = the patterns (bits, see Lang_Def.ac_next) that start at p.
+	blk:      int,
+	blk_end:  int,
+	starts:   [LX_BLOCK]u32,
+	nz:       u64, // bit j: something starts at blk+j, +1 or +2
+	nz0:      u64, // bit j: something starts at blk+j
+	wm:       u64, // bit j: blk+j is a word byte
+}
+
+@(private = "file")
+LX_BLOCK :: 64
+
+// Make the block hold i, i+1 and i+2 (a visit and its two prefix bytes). A
+// refill restarts the matcher at `i` -- only patterns starting at or after
+// the visit matter -- and feeds it 7 bytes past the block, so a pattern that
+// starts inside has ended. Every byte is fed about once: a skeleton visit moves
+// forward, and a region body it jumps over is never fed at all.
+@(private = "file")
+lx_block :: #force_inline proc(x: ^Lx, i: int) {
+	if i >= x.blk && (i + 2 < x.blk_end || x.blk_end == len(x.line)) {return}
+	lx_block_fill(x, i)
+}
+
+@(private = "file")
+lx_block_fill :: proc(x: ^Lx, i: int) #no_bounds_check {
+	d, line := x.d, x.line
+	x.blk = i
+	x.blk_end = min(len(line), i + LX_BLOCK)
+	x.nz = 0 // starts[j] is meaningful only where nz0 says so: no clearing
+	hi := min(len(line), x.blk_end + LANG_DELIM_MAX - 1)
+	// Shift-and, three words in lock step: no table chain, so bytes pipeline.
+	b := &d.bp_b
+	i0, i1, i2 := d.bp_init[0], d.bp_init[1], d.bp_init[2]
+	f0, f1, f2 := d.bp_fin[0], d.bp_fin[1], d.bp_fin[2]
+	s0, s1, s2: u64
+	for p in i ..< hi {
+		c := line[p]
+		s0 = (s0 << 1 | i0) & b[0][c]
+		s1 = (s1 << 1 | i1) & b[1][c]
+		s2 = (s2 << 1 | i2) & b[2][c]
+		if (s0 & f0) | (s1 & f1) | (s2 & f2) == 0 {continue}
+		hits := [3]u64{s0 & f0, s1 & f1, s2 & f2}
+		for w in 0 ..< 3 {
+			for o := hits[w]; o != 0; o &= o - 1 {
+				k := d.bp_pat[w][intrinsics.count_trailing_zeros(o)]
+				st := p - int(d.bp_plen[k]) + 1 - i
+				if st >= 0 && st < LX_BLOCK {
+					bit := u64(1) << uint(st)
+					if x.nz & bit == 0 {x.starts[st] = 0}
+					x.starts[st] |= u32(1) << k
+					x.nz |= bit
+				}
+			}
+		}
+	}
+	// A visit at j can open something only if a pattern starts at j, j+1 or
+	// j+2 (a prefix): everywhere else the skeleton just steps.
+	x.nz0 = x.nz
+	x.nz |= x.nz >> 1 | x.nz >> 2
+	wm: u64
+	for p in i ..< x.blk_end {wm |= u64((d.kind[line[p]] >> 1) & 1) << uint(p - i)}
+	#assert(LANG_K_WORD == 2)
+	x.wm = wm
+}
+
+// What starts at p; lx_block must already cover it.
+@(private = "file")
+lx_at :: #force_inline proc(x: ^Lx, p: int) -> u32 {
+	if p >= x.blk_end || (x.nz0 >> uint(p - x.blk)) & 1 == 0 {return 0}
+	return x.starts[p - x.blk]
 }
 
 @(private = "file")
@@ -91,25 +175,39 @@ lx_has :: #force_inline proc(line: []u8, at: int, s: string) -> bool {
 
 // Where region `r` opens at `i` (with up to two prefix bytes), as the offset just
 // past its begin; -1 when it does not. A prefix only counts at a word start.
+// Asked once per skeleton visit: the begins at i, i+1 and i+2 come from three
+// block reads, then each region (longest first) is a bit test.
 @(private = "file")
-lx_region_at :: proc(d: ^Lang_Def, r: ^Lang_Region, line: []u8, i: int) -> int {
-	if lx_has(line, i, r.begin) {return i + len(r.begin)}
-	if !r.has_prefix || (i > 0 && lx_word(d, line[i - 1])) {return -1}
-	j := i
-	for k := 0; k < 2 && j < len(line) && pat_in_set(&r.prefix, line[j]); k += 1 {
-		j += 1
-		if lx_has(line, j, r.begin) {return j + len(r.begin)}
+lx_region_open :: #force_inline proc(x: ^Lx, i: int) -> (ri: int, p: int) {
+	d, line := x.d, x.line
+	m0 := lx_at(x, i)
+	m1, m2: u32
+	if d.has_prefixed && pat_in_set(&d.prefix_any, line[i]) && (i == 0 || !lx_word(d, line[i - 1])) {
+		m1 = lx_at(x, i + 1)
+		m2 = lx_at(x, i + 2)
 	}
-	return -1
+	if (m0 | m1 | m2) & LANG_REGION_BITS == 0 {return -1, -1}
+	for o in 0 ..< d.n_regions {
+		k := int(d.region_order[o])
+		r := &d.regions[k]
+		bit := u32(1) << u32(k)
+		if m0 & bit != 0 {return k, i + len(r.begin)}
+		if !r.has_prefix || !pat_in_set(&r.prefix, line[i]) {continue}
+		if m1 & bit != 0 {return k, i + 1 + len(r.begin)}
+		if i + 1 < len(line) && pat_in_set(&r.prefix, line[i + 1]) && m2 & bit != 0 {return k, i + 2 + len(r.begin)}
+	}
+	return -1, -1
 }
 
 // Does a line comment marker start at `i`? A marker that begins or ends with a
 // word character needs a word boundary on that side (`REM` is not in `REMOVE`).
 @(private = "file")
-lx_comment_at :: proc(d: ^Lang_Def, line: []u8, i: int) -> bool {
-	for k in 0 ..< d.n_lc {
-		m := d.line_comments[k]
-		if !lx_has(line, i, m) {continue}
+lx_comment_at :: proc(x: ^Lx, i: int) -> bool {
+	d, line := x.d, x.line
+	set := lx_at(x, i) >> LANG_REGIONS_MAX
+	if set == 0 {return false}
+	for ; set != 0; set &= set - 1 {
+		m := d.line_comments[intrinsics.count_trailing_zeros(set)]
 		if lx_word(d, m[0]) && i > 0 && lx_word(d, line[i - 1]) {continue}
 		e := i + len(m)
 		if lx_word(d, m[len(m) - 1]) && e < len(line) && lx_word(d, line[e]) {continue}
@@ -118,40 +216,49 @@ lx_comment_at :: proc(d: ^Lang_Def, line: []u8, i: int) -> bool {
 	return false
 }
 
-// Does anything that changes state (a region begin, a comment marker) start at
-// `i`? Used to cut matches short.
+// Does `s` (as `w` under mask `m`, at most 8 bytes) occur at `at`? One compare.
 @(private = "file")
-lx_structural_at :: proc(d: ^Lang_Def, line: []u8, i: int, at_start_ok: bool) -> bool {
-	b := line[i]
-	if d.n_lc > 0 && pat_in_set(&d.lc_first, b) && at_start_ok && lx_comment_at(d, line, i) {return true}
-	if pat_in_set(&d.region_first, b) {
-		for k in 0 ..< d.n_regions {
-			if lx_region_at(d, &d.regions[k], line, i) >= 0 {return true}
-		}
+lx_has8 :: #force_inline proc(line: []u8, at: int, n: int, w, m: u64) -> bool {
+	if at + n > len(line) {return false}
+	v: u64
+	if at + 8 <= len(line) {
+		v = intrinsics.unaligned_load((^u64)(&line[at]))
+	} else {
+		for k in 0 ..< n {v |= u64(line[at + k]) << (8 * u64(k))}
 	}
-	return false
+	return v & m == w
 }
 
 // Scan region `r`'s body from `from` with `depth` open: the offset just past its
-// close, or len(line) and closed=false.
+// close, or len(line) and closed=false. Bytes that start nothing are stepped over
+// by a set test; the rest cost one word compare each.
 @(private = "file")
 lx_region_scan :: proc(r: ^Lang_Region, line: []u8, from: int, depth_in: int) -> (end: int, depth: int, closed: bool) {
 	depth = depth_in
 	if r.end == "" {return len(line), 0, true}
 	doubled := r.escape != 0 && r.escape == r.end[0] // '' inside '...': an escape that is the end's first byte
+	e0 := r.end[0]
+	b0 := r.begin[0] if r.nest else e0
+	esc := r.escape if r.escape != 0 && !doubled else e0
+	nb, ne := len(r.begin), len(r.end)
 	j := from
 	for j < len(line) {
-		if r.escape != 0 && !doubled && line[j] == r.escape {
+		c := line[j]
+		if c != e0 && c != b0 && c != esc {
+			j += 1
+			continue
+		}
+		if r.escape != 0 && !doubled && c == r.escape {
 			j += 2
 			continue
 		}
-		if r.nest && lx_has(line, j, r.begin) {
+		if r.nest && c == b0 && lx_has8(line, j, nb, r.begin_w, r.begin_m) {
 			if depth < LANG_MAX_DEPTH {depth += 1}
-			j += len(r.begin)
+			j += nb
 			continue
 		}
-		if lx_has(line, j, r.end) {
-			if doubled && lx_has(line, j + len(r.end), r.end) {
+		if c == e0 && lx_has8(line, j, ne, r.end_w, r.end_m) {
+			if doubled && lx_has8(line, j + ne, ne, r.end_w, r.end_m) {
 				j += 2 * len(r.end)
 				continue
 			}
@@ -311,44 +418,119 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 	}
 	carried := i > 0
 
-	for i < len(line) {
-		b := line[i]
-		if b == ' ' || b == '\t' {
+	// THE SKELETON: the walk that decides state. It sees only comment markers and
+	// region begins, and steps over numbers and words exactly as it would with no
+	// rules at all -- so state is a function of the bytes and the definition's
+	// structure, never of the rules or the budget. The Normal text between two
+	// structural events (a "gap") is coloured by lx_colour, which cannot see past
+	// the gap's end.
+	gap := i
+	n := len(line)
+	for i < n {
+		k := d.kind[line[i]]
+		if k & (LANG_K_COMMENT | LANG_K_REGION | LANG_K_WORD) == 0 {
+			// Space, an operator, anything else: nothing starts here.
 			i += 1
 			continue
 		}
-		at_start_ok := !d.lc_at_start || (i == lead && !carried)
+		if k & (LANG_K_COMMENT | LANG_K_REGION) != 0 {
+			lx_block(x, i)
+			if (x.nz >> uint(i - x.blk)) & 1 == 0 {
+				// Nothing can open here: drop to the word step, or step over this
+				// and every following non-word byte that nothing opens at.
+				k &~= LANG_K_COMMENT | LANG_K_REGION
+				if k & LANG_K_WORD == 0 {
+					i += 1
+					lim := x.blk_end if x.blk_end == n else x.blk_end - 2
+					if i < lim {
+						m := (x.nz | x.wm) >> uint(i - x.blk)
+						adv := int(intrinsics.count_trailing_zeros(m)) if m != 0 else LX_BLOCK
+						i = min(i + adv, lim)
+					}
+					continue
+				}
+			}
+		}
 
 		// 1. Line comment.
-		if d.n_lc > 0 && pat_in_set(&d.lc_first, b) && at_start_ok && lx_comment_at(d, line, i) {
+		if k & LANG_K_COMMENT != 0 && (!d.lc_at_start || (i == lead && !carried)) && lx_comment_at(x, i) {
+			lx_colour(x, gap, i)
 			lx_emit(x, i, len(line) - i, d.role_comment)
 			lx_span(x, i, len(line), -1)
 			return .Normal
 		}
 
 		// 2. Region begin, longest first.
-		if pat_in_set(&d.region_first, b) {
-			opened := false
-			for o in 0 ..< d.n_regions {
-				ri := int(d.region_order[o])
+		if k & LANG_K_REGION != 0 {
+			if ri, p := lx_region_open(x, i); ri >= 0 {
 				r := &d.regions[ri]
-				p := lx_region_at(d, r, line, i)
-				if p < 0 {continue}
+				lx_colour(x, gap, i)
 				end, depth, closed := lx_region_scan(r, line, p, 1)
 				lx_emit(x, i, end - i, r.role)
 				lx_span(x, i, end, ri)
 				if !closed && r.multiline {return lang_state_encode(int(r.ml), depth)}
 				i = end
-				opened = true
-				break
+				gap = i
+				continue
 			}
-			if opened {continue}
 		}
 
-		// 3. [[match]] rules.
-		if !x.budget && len(d.matches) > 0 {
-			mask := d.match_first[b]
-			if i == 0 {mask |= d.match_anchored[b]}
+		// 3. Step over a word -- or a number, which can hold `.`, `+`, `-` and a
+		// separator -- whole, so a begin inside one is never seen.
+		if k & LANG_K_WORD != 0 {
+			s := i
+			for i < n && d.kind[line[i]] & LANG_K_WORD != 0 {i += 1}
+			if k & LANG_K_DIGIT != 0 && d.numbers && i < n && (s == 0 || d.kind[line[s - 1]] & LANG_K_WORD == 0) {
+				// Only these can carry a number past its word run (lx_number).
+				c := line[i]
+				if c == '.' || c == '+' || c == '-' || (d.num_sep != 0 && c == d.num_sep) {
+					if l := lx_number(d, line, s); l > 0 {i = max(i, s + l)}
+				}
+			}
+			continue
+		}
+		i += 1
+	}
+	lx_colour(x, gap, len(line))
+	return .Normal
+}
+
+// The budget ran out at the current position: nothing more is coloured on this
+// line -- no match, keyword, number, operator, string or comment span -- so the
+// row never shows a colour that stops making sense partway.
+@(private = "file")
+lx_out_of_budget :: proc(x: ^Lx) {
+	x.budget = true
+	x.quiet = true
+}
+
+// Colour the Normal gap [a, b): rules in file order, then a number, a keyword,
+// an operator. Every iteration is charged to the budget before it does any work
+// (a match attempt by its pattern steps, a number or keyword lookup one step),
+// so a row's colouring costs at most LANG_ROW_STEPS of them; the byte walk
+// between them is linear in the gap with no per-definition factor.
+@(private = "file")
+lx_colour :: proc(x: ^Lx, a, b: int) {
+	if x.quiet || a >= b {return}
+	d := x.d
+	line := x.line
+	i := a
+	for i < b {
+		if x.steps >= x.limit {
+			lx_out_of_budget(x)
+			return
+		}
+		c := line[i]
+		if c == ' ' || c == '\t' {
+			i += 1
+			continue
+		}
+
+		// 3. [[match]] rules. A match may look past `b` (\b, a class) but never
+		// colours past it.
+		if len(d.matches) > 0 {
+			mask := d.match_first[c]
+			if i == 0 {mask |= d.match_anchored[c]}
 			matched := false
 			for mask != 0 {
 				k := int(intrinsics.count_trailing_zeros(mask))
@@ -359,50 +541,62 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 				end, ok, oos := pat_match(&m.prog, line, i, &d.word, &x.steps, x.limit, &caps)
 				x.rule_steps[k] += x.steps - before
 				if oos {
-					x.budget = true
-					break
+					lx_out_of_budget(x)
+					return
 				}
 				if !ok || end <= i {continue}
-				// Never let a match hide a byte that changes state.
-				for q := i + 1; q < end; q += 1 {
-					if lx_structural_at(d, line, q, !d.lc_at_start) {
-						end = q
-						break
-					}
-				}
+				end = min(end, b)
 				if m.to_eol {
 					lx_emit(x, i, len(line) - i, m.roles[0])
 					x.quiet = true
-				} else {
-					lx_emit_match(x, m, &caps, int(m.prog.groups), end)
+					return
 				}
+				lx_emit_match(x, m, &caps, int(m.prog.groups), end)
 				i = end
 				matched = true
 				break
 			}
 			if matched {continue}
+			if x.steps >= x.limit {
+				lx_out_of_budget(x)
+				return
+			}
 		}
 
 		// 4. Number (at a word start only).
-		if d.numbers && b >= '0' && b <= '9' && (i == 0 || !lx_word(d, line[i - 1])) {
+		if d.numbers && c >= '0' && c <= '9' && (i == 0 || !lx_word(d, line[i - 1])) {
+			if x.steps + LANG_NUMBER_STEPS > x.limit {
+				lx_out_of_budget(x)
+				return
+			}
+			x.steps += LANG_NUMBER_STEPS
 			if l := lx_number(d, line, i); l > 0 {
+				l = min(l, b - i)
 				lx_emit(x, i, l, d.role_number)
 				i += l
 				continue
 			}
 		}
 
-		// 5. Word.
-		if lx_word(d, b) {
+		// 5. Word: looked up only when it lies wholly in the gap and could be a
+		// keyword at all.
+		if lx_word(d, c) {
 			j := i
 			for j < len(line) && lx_word(d, line[j]) {j += 1}
-			if r := lang_keyword(d, line[i:j]); r != LANG_ROLE_NONE {lx_emit(x, i, j - i, r)}
-			i = j
+			if j <= b && j - i <= LANG_WORD_LEN_MAX {
+				if x.steps + LANG_KEYWORD_STEPS > x.limit {
+					lx_out_of_budget(x)
+					return
+				}
+				x.steps += LANG_KEYWORD_STEPS
+				if r := lang_keyword(d, line[i:j]); r != LANG_ROLE_NONE {lx_emit(x, i, j - i, r)}
+			}
+			i = min(j, b)
 			continue
 		}
 
 		// 6. Operators and punctuation; a run of one role is one token.
-		if pat_in_set(&d.ops, b) || pat_in_set(&d.punct, b) {
+		if pat_in_set(&d.ops, c) || pat_in_set(&d.punct, c) {
 			role := d.role_punct
 			if x.op_end == i && x.n > 0 && x.op_role == role && !x.quiet && x.n <= len(x.out) && x.out[x.n - 1].start + x.out[x.n - 1].len == i {
 				x.out[x.n - 1].len += 1
@@ -415,7 +609,6 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 		}
 		i += 1
 	}
-	return .Normal
 }
 
 // Lex one line through definition `d`. See the file header for the contract.
@@ -439,8 +632,9 @@ lex_lang_limit :: proc(d: ^Lang_Def, line_in: []u8, state_in: Lex_State, out: []
 	}
 	state_out = lx_run(&x, state_in)
 	lang_last_steps = x.steps
-	lang_last_budget_hit = x.budget
-	if x.budget {
+	// limit 0 is the tests' "no colouring at all", not a hit.
+	lang_last_budget_hit = x.budget && limit > 0
+	if lang_last_budget_hit {
 		intrinsics.atomic_add(&d.budget_hits, 1)
 		hot, best := 0, -1
 		for s, k in x.rule_steps {if s > best {hot, best = k, s}}

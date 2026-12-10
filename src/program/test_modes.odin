@@ -15016,6 +15016,67 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, worst <= 1000, fmt.tprintf("...and a 60-row frame of it costs %.0f us (gate 1000 us)", worst))
 			li_chk(&bad, wd.budget_hits > 0, fmt.tprintf("...and the hits are counted for the notice (%d)", wd.budget_hits))
 		}
+
+		// THE FRAME, not the rule: every shape below is an 8 KB row (RENDER_LINE_CAP,
+		// the longest a frame ever lexes) built to make one uncharged loop expensive.
+		// The gate is the whole 60-row frame. DEBUG_MULT is measured, not guessed:
+		// these are tight byte loops under Odin's bounds checks, and the same shapes
+		// ran 8-10x slower in this debug build than at -o:speed (HANDOFF §6dq).
+		DEBUG_MULT :: 12.0
+		gate := 1000.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+		frame_shape :: proc(bad: ^int, name, src: string, line: string, gate: f64) {
+			d, errs, _, ok := base.lang_parse(src, lang_roles())
+			li_chk(bad, ok, fmt.tprintf("fixture: %s parses (%v)", name, errs))
+			if !ok {return}
+			defer base.lang_destroy(&d)
+			toks: [HL_MAX_ROW_TOKENS]base.Token
+			best := max(f64)
+			steps := 0
+			for _ in 0 ..< 10 {
+				t0 := time.tick_now()
+				for _ in 0 ..< 60 {
+					base.lex_lang(&d, transmute([]u8)line, .Normal, toks[:])
+					steps = max(steps, base.lang_last_steps)
+				}
+				best = min(best, time.duration_microseconds(time.tick_since(t0)))
+			}
+			li_chk(bad, steps <= base.LANG_ROW_STEPS + 1, fmt.tprintf("%s: %d charged steps a row, within %d", name, steps, base.LANG_ROW_STEPS))
+			li_chk(bad, best <= gate, fmt.tprintf("%s: a 60-row frame of 8 KB rows costs %.0f us (gate %.0f us, %s build)", name, best, gate, "debug" if ODIN_DEBUG else "-o:speed"))
+		}
+		{
+			// The reviewer's: 16 begins that agree with the line for seven bytes, a
+			// prefix, and a rule whose every match re-reads 255 of them.
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "format = 1\nid = \"w1\"\nname = \"W1\"\n")
+			for k in 0 ..< base.LANG_REGIONS_MAX {fmt.sbprintf(&b, "[[region]]\nrole = \"Syn_String\"\nbegin = \"aaaaaaa%c\"\nend = \"z\"\nprefix = \"a\"\n", 'A' + k)}
+			strings.write_string(&b, "[[match]]\npattern = 'a{1,255}'\nrole = \"Accent\"\n")
+			frame_shape(&bad, "near-miss begins + a{1,255}", strings.to_string(b), strings.repeat("a", RENDER_LINE_CAP, context.temp_allocator), gate)
+		}
+		{
+			// Mine (1): the same near misses on operator bytes, so the skeleton
+			// visits every byte (a word is stepped over whole; an operator is not),
+			// four comment markers on the same prefix, and a rule that fails late at
+			// every position.
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "format = 1\nid = \"w2\"\nname = \"W2\"\n[syntax]\noperators = \"<\"\nline_comment = [\"<<<<<<<1\", \"<<<<<<<2\", \"<<<<<<<3\", \"<<<<<<<4\"]\n")
+			for k in 0 ..< base.LANG_REGIONS_MAX {fmt.sbprintf(&b, "[[region]]\nrole = \"Syn_String\"\nbegin = \"<<<<<<<%c\"\nend = \"z\"\nprefix = \"<\"\n", 'A' + k)}
+			strings.write_string(&b, "[[match]]\npattern = '<{1,255}x'\nrole = \"Accent\"\n")
+			frame_shape(&bad, "operator near misses + late-failing rule", strings.to_string(b), strings.repeat("<", RENDER_LINE_CAP, context.temp_allocator), gate)
+		}
+		{
+			// Mine (2): a nesting region whose begin and end both agree with the
+			// body for seven bytes, so every body byte is an end-and-begin test.
+			src := "format = 1\nid = \"w3\"\nname = \"W3\"\n[[region]]\nrole = \"Syn_Comment\"\nbegin = \"aaaaaaab\"\nend = \"aaaaaaac\"\nmultiline = true\nnest = true\n"
+			line := strings.concatenate({"aaaaaaab", strings.repeat("a", RENDER_LINE_CAP - 8, context.temp_allocator)}, context.temp_allocator)
+			frame_shape(&bad, "nesting body of near misses", src, line, gate)
+		}
+		{
+			// Mine (3): 4096 one-letter keywords and digits, so every word is a
+			// lookup and every other byte a number.
+			src := "format = 1\nid = \"w4\"\nname = \"W4\"\n[syntax]\nnumbers = true\n[[keywords]]\nrole = \"Syn_Keyword\"\nwords = [\"a\", \"b\"]\n[[keywords]]\nrole = \"Syn_Keyword\"\ncase = \"insensitive\"\nwords = [\"c\"]\n"
+			line := strings.repeat("a 1 ", RENDER_LINE_CAP / 4, context.temp_allocator)
+			frame_shape(&bad, "a keyword and a number every two bytes", src, line, gate)
+		}
 		mode_done("langperftest", bad)
 	}
 

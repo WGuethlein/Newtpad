@@ -14,6 +14,7 @@ package base
 import "core:fmt"
 import "core:math/rand"
 import "core:strings"
+import "core:time"
 
 @(private = "file")
 FUZZ_ATOMS := []string{"a", "b", `\d`, `\w`, `\s`, ".", "[a-c]", "[^x]", `\b`, "(a|b)", "(", ")", "|", "*", "+", "?", "{2,3}", "^", `\]`, "x", "é", "(a*)*", "(\\w+\\s?)+"}
@@ -33,20 +34,52 @@ lang_tokens_valid :: proc(toks: []Token, line_len: int) -> bool {
 lang_fuzz :: proc(defs, lines_per: int, roles: Lang_Roles, report: proc(msg: string)) -> (bad: int) {
 	toks: [512]Token
 	parsed := 0
-	for _ in 0 ..< defs {
-		src := lang_fuzz_def()
-		d, _, _, ok := lang_parse(src, roles)
-		if !ok {continue}
+	for di in 0 ..< defs {
+		// One in eight is built to escape the budget: near-miss begins and markers
+		// on one byte, and lines of that byte (lang_fuzz_adversarial).
+		adv := di % 8 == 7
+		src: string
+		adv_bytes: string
+		if adv {src, adv_bytes = lang_fuzz_adversarial()} else {src = lang_fuzz_def()}
+		d, perrs, _, ok := lang_parse(src, roles)
+		if !ok {
+			// An adversarial definition is written to parse: if it does not, the
+			// fuzzer has stopped testing what it says it tests.
+			if adv {
+				bad += 1
+				if report != nil {report(fmt.tprintf("an adversarial definition did not parse: %v\n%s", perrs, src))}
+			}
+			continue
+		}
 		parsed += 1
 		state := Lex_State.Normal
-		for _ in 0 ..< lines_per {
-			line := lang_fuzz_line()
+		for li in 0 ..< lines_per {
+			line := lang_fuzz_adv_line(adv_bytes) if adv && li % 4 == 0 else lang_fuzz_line()
 			ln := line
 			if len(ln) > 0 && ln[len(ln) - 1] == '\r' {ln = ln[:len(ln) - 1]}
 			n, s := lex_lang(&d, line, state, toks[:])
 			if lang_last_steps > LANG_ROW_STEPS + 1 {
 				bad += 1
 				if report != nil {report(fmt.tprintf("steps %d over the budget on %q", lang_last_steps, line))}
+			}
+			if len(line) >= 2048 {
+				// The work must be the charged steps plus something linear with a
+				// small constant: the best of three runs within 100 us + 60 ns a
+				// byte + 150 ns a step (a step that emits a token costs most) in an
+				// unoptimised build. The worst uncharged shape measured ~12 ns a
+				// byte; the budget escape this exists for (a match re-checked byte by
+				// byte against 16 begins) was ~170 ns a byte, ~1.4 ms an 8 KB row.
+				best := max(i64)
+				for _ in 0 ..< 3 {
+					t0 := time.tick_now()
+					lex_lang(&d, line, state, toks[:])
+					best = min(best, i64(time.tick_since(t0)))
+				}
+				bound := i64(100_000 + 60 * len(line) + 150 * lang_last_steps)
+				if best > bound {
+					bad += 1
+					if report != nil {report(fmt.tprintf("a %d-byte row took %d ns (bound %d ns, %d steps)\n%s", len(line), best, bound, lang_last_steps, src))}
+				}
 			}
 			if !lang_tokens_valid(toks[:n], len(ln)) {
 				bad += 1
@@ -149,6 +182,57 @@ fuzz_seq :: proc(b: ^strings.Builder, depth: int) {
 		}
 		strings.write_string(b, FUZZ_QUANTS[rand.int_max(len(FUZZ_QUANTS))])
 	}
+}
+
+// A definition shaped to make uncharged work expensive: up to 16 regions and 4
+// comment markers that all agree for several bytes on one or two bytes, maybe a
+// prefix of them, nesting, and a rule that matches or fails long. Returns the
+// bytes its lines should be made of.
+lang_fuzz_adversarial :: proc() -> (src: string, alphabet: string) {
+	ABS := [6]string{"a", "<", "-", "a<", "/*", "\"a"}
+	ab := ABS[rand.int_max(6)]
+	c := ab[0]
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "format = 1\nid = \"adv\"\nname = \"Adv\"\n[syntax]\noperators = \"<-/*\"\n")
+	// Half of them at the extreme: 16 begins agreeing for all but their last byte.
+	agree := 7 if rand.int_max(2) == 0 else 1 + rand.int_max(7)
+	nreg := LANG_REGIONS_MAX if rand.int_max(2) == 0 else 1 + rand.int_max(LANG_REGIONS_MAX)
+	if rand.int_max(2) == 0 {
+		strings.write_string(&b, "line_comment = [")
+		for k in 0 ..< 1 + rand.int_max(4) {
+			if k > 0 {strings.write_string(&b, ", ")}
+			fmt.sbprintf(&b, "'%s%c'", strings.repeat(ab[:1], agree, context.temp_allocator), '1' + k)
+		}
+		strings.write_string(&b, "]\n")
+	}
+	for k in 0 ..< nreg {
+		begin := fmt.tprintf("%s%c", strings.repeat(ab[:1], agree, context.temp_allocator), 'A' + k)
+		ml := rand.int_max(2) == 0
+		fmt.sbprintf(&b, "[[region]]\nrole = \"Syn_String\"\nbegin = '%s'\nend = '%s%c'\nmultiline = %v\n", begin, strings.repeat(ab[:1], agree, context.temp_allocator), 'a' + k, ml)
+		if rand.int_max(2) == 0 {fmt.sbprintf(&b, "prefix = '%c'\n", c)}
+		if ml && rand.int_max(2) == 0 {strings.write_string(&b, "nest = true\n")}
+	}
+	switch rand.int_max(3) {
+	// Written without fmt: its verbs read `{` (the pattern came out mangled).
+	case 0: strings.write_string(&b, strings.concatenate({"[[match]]\npattern = '", ab[:1], "{1,255}'\nrole = \"Accent\"\n"}, context.temp_allocator))
+	case 1: strings.write_string(&b, strings.concatenate({"[[match]]\npattern = '", ab[:1], "{1,255}x'\nrole = \"Accent\"\n"}, context.temp_allocator))
+	case:
+	}
+	strings.write_string(&b, "[[keywords]]\nrole = \"Syn_Keyword\"\nwords = [\"a\"]\n")
+	return strings.to_string(b), ab
+}
+
+// 8 KB (the longest row a frame lexes) of the adversarial alphabet, sometimes
+// with a sprinkle of spaces and closers.
+lang_fuzz_adv_line :: proc(alphabet: string) -> []u8 {
+	out := make([]u8, 8192, context.temp_allocator)
+	noisy := rand.int_max(2) == 0
+	noise := " xA1"
+	for k in 0 ..< len(out) {
+		out[k] = alphabet[rand.int_max(len(alphabet))] if len(alphabet) > 1 else alphabet[0]
+		if noisy && rand.int_max(64) == 0 {out[k] = noise[rand.int_max(4)]}
+	}
+	return out
 }
 
 lang_fuzz_line :: proc() -> []u8 {

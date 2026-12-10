@@ -51,6 +51,16 @@ LANG_MATCHES_MAX :: 32
 LANG_LEVELS_MAX :: 64
 LANG_SAMPLES_MAX :: 16
 LANG_MIN_MATCHES_MAX :: 8
+LANG_AC_PATS :: LANG_REGIONS_MAX + LANG_LC_MAX
+LANG_REGION_BITS :: u32(1) << LANG_REGIONS_MAX - 1
+LANG_K_SPACE :: 1
+LANG_K_WORD :: 2
+LANG_K_DIGIT :: 4
+LANG_K_COMMENT :: 8
+LANG_K_REGION :: 16
+#assert(LANG_AC_PATS <= 32 && LANG_DELIM_MAX == LANG_LC_LEN_MAX && LANG_DELIM_MAX <= 8)
+// lang_bp_build packs them into three words, wasting under 8 bits in each.
+#assert(LANG_AC_PATS * LANG_DELIM_MAX <= 3 * (64 - (LANG_DELIM_MAX - 1)))
 
 LANG_ROLE_NONE :: 0xFF // roles = ["", ...]: leave that capture uncoloured
 LANG_ROLE_LEVEL :: 0xFE // roles = ["@level", ...]: look the capture up in [levels]
@@ -75,6 +85,9 @@ Lang_Region :: struct {
 	role:       u8,
 	ml:         u8, // 1..15 when multiline: the state number
 	line:       int,
+	// begin / end as little-endian words with their masks, so the body scan
+	// tests each in one compare (lex_lang's lx_region_scan).
+	begin_w, begin_m, end_w, end_m: u64,
 }
 
 Lang_Match :: struct {
@@ -140,6 +153,21 @@ Lang_Def :: struct {
 	region_first:      [4]u64,
 	n_ml:              int,
 	ml_region:         [LANG_MULTILINE_MAX + 1]u8, // state number -> region index
+
+	// Every region begin and line comment marker (at most 20 of at most 8 bytes)
+	// as one shift-and matcher over three 64-bit words (lang_bp_build): the
+	// engine asks "which of them start here?" for a fixed handful of word
+	// operations per byte, whatever the definition -- 16 begins that all share
+	// their first seven bytes cost what one does. Pattern k < LANG_REGIONS_MAX is
+	// region k; LANG_REGIONS_MAX + k is line comment k.
+	bp_b:              [3][256]u64, // bit set where that pattern position accepts the byte
+	bp_init:           [3]u64, // each pattern's first bit
+	bp_fin:            [3]u64, // each pattern's last bit
+	bp_pat:            [3][64]u8, // last bit -> pattern number
+	bp_plen:           [LANG_AC_PATS]u8,
+	has_prefixed:      bool, // some region has a prefix
+	prefix_any:        [4]u64, // the union of the prefix sets
+	kind:              [256]u8, // LANG_K_*: what the skeleton does at a byte
 
 	matches:           []Lang_Match,
 	match_first:       [256]u32, // rule bits that can start at a byte (unanchored)
@@ -1107,6 +1135,42 @@ lang_keyword :: proc(d: ^Lang_Def, w: []u8) -> u8 {
 @(private = "file")
 set_add :: #force_inline proc(s: ^[4]u64, b: u8) {s[b >> 6] |= u64(1) << (b & 63)}
 
+// `s` (at most 8 bytes) as a little-endian word and the mask of its bytes.
+lang_word8 :: proc(s: string) -> (w: u64, m: u64) {
+	for k in 0 ..< min(len(s), 8) {
+		w |= u64(s[k]) << (8 * u64(k))
+		m |= u64(0xFF) << (8 * u64(k))
+	}
+	return
+}
+
+// The shift-and matcher over every region begin and line comment marker (see
+// Lang_Def). Patterns are packed into the three words in pattern order, none
+// straddling two; 20 patterns of at most 8 bytes always fit.
+@(private = "file")
+lang_bp_build :: proc(d: ^Lang_Def) {
+	pats: [LANG_AC_PATS]string
+	for k in 0 ..< d.n_regions {pats[k] = d.regions[k].begin}
+	for k in 0 ..< d.n_lc {pats[LANG_REGIONS_MAX + k] = d.line_comments[k]}
+	d.bp_b, d.bp_init, d.bp_fin, d.bp_pat = {}, {}, {}, {}
+	w, bit := 0, 0
+	for p, k in pats {
+		if p == "" {continue}
+		if bit + len(p) > 64 {
+			w += 1
+			bit = 0
+		}
+		assert(w < 3)
+		d.bp_plen[k] = u8(len(p))
+		d.bp_init[w] |= u64(1) << uint(bit)
+		for c, j in transmute([]u8)p {d.bp_b[w][c] |= u64(1) << uint(bit + j)}
+		last := bit + len(p) - 1
+		d.bp_fin[w] |= u64(1) << uint(last)
+		d.bp_pat[w][last] = u8(k)
+		bit += len(p)
+	}
+}
+
 @(private = "file")
 lang_compile :: proc(p: ^Parser) {
 	d := p.d
@@ -1218,6 +1282,24 @@ lang_compile :: proc(p: ^Parser) {
 			j -= 1
 		}
 		d.region_order[j + 1] = x
+	}
+	for k in 0 ..< d.n_regions {
+		r := &d.regions[k]
+		r.begin_w, r.begin_m = lang_word8(r.begin)
+		r.end_w, r.end_m = lang_word8(r.end)
+		if r.has_prefix {d.has_prefixed = true}
+		for w in 0 ..< 4 {d.prefix_any[w] |= r.prefix[w]}
+	}
+	lang_bp_build(d)
+	for c in 0 ..< 256 {
+		b := u8(c)
+		k: u8
+		if b == ' ' || b == '\t' {k |= LANG_K_SPACE}
+		if pat_in_set(&d.word, b) {k |= LANG_K_WORD}
+		if b >= '0' && b <= '9' {k |= LANG_K_DIGIT}
+		if pat_in_set(&d.lc_first, b) {k |= LANG_K_COMMENT}
+		if pat_in_set(&d.region_first, b) {k |= LANG_K_REGION}
+		d.kind[c] = k
 	}
 
 	// [levels] before [[match]], which validates @level against it.
