@@ -115,6 +115,25 @@ def main():
         check(not res["isError"], "newtpad_clipboard get: ok")
         res = c.call("newtpad_mouse", ns=ns, op="click", on="caption.max")
         check(res["isError"] and "refused_nonclient" in res["content"][0]["text"], "a refused press is a tool result with isError")
+
+        # The file boundary. A queued save_file answer is where a driven Save As
+        # WRITES, and an open_file answer is a file a driven Ctrl+S then writes in
+        # place -- so neither may leave the instance's scratch directory. Queuing
+        # is refused; no dialog is raised and nothing is written either way.
+        outside = os.path.join(os.path.dirname(os.path.dirname(HERE)), "mcp-smoke-must-not-exist.txt")
+        for kind in ("save_file", "open_file"):
+            res = c.call("newtpad_dialog", ns=ns, queue=[{"kind": kind, "path": outside}])
+            check(res["isError"] and "refusing dialog path" in res["content"][0]["text"],
+                  "newtpad_dialog: a %s path outside the instance's scratch is refused (%s)" % (kind, res["content"][0]["text"][:90]))
+            res = c.call("newtpad_dialog", ns=ns, queue=[{"kind": kind, "path": "..\\..\\..\\escape.txt"}])
+            check(res["isError"], "newtpad_dialog: a relative %s path that climbs out is refused too" % kind)
+        res = c.call("newtpad_dialog", ns=ns, queue=[{"kind": "save_file", "path": "copy.txt"}])
+        check(not res["isError"], "newtpad_dialog: a relative save_file path lands in the instance's files dir")
+        res = c.call("newtpad_dialog", ns=ns, clear=True)
+        check(not os.path.exists(outside), "...and nothing was written outside scratch")
+        res = c.call("newtpad_start", ns=ns + "-x", files=[HERE])
+        check(res["isError"] and "not a file" in res["content"][0]["text"], "newtpad_start: files must be regular files (a directory is refused)")
+
         res = c.call("newtpad_stop", ns=ns)
         stp = text_json(res)
         check(stp.get("exited") is True, "newtpad_stop: the instance exited")
@@ -126,6 +145,29 @@ def main():
         for p in left:
             nd._terminate(p)
         check(not left, "no smoke-test instance left running")
+
+    # Closing the server's stdin WITHOUT newtpad_stop: the server exits and takes
+    # its instance with it (it kills what it started; --parent-pid is the second
+    # line), so a client that crashes leaves nothing behind.
+    c = Client()
+    ns2 = ns + "-eof"
+    pid = None
+    try:
+        c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mcp_smoke", "version": "1"}})
+        res = c.call("newtpad_start", ns=ns2)
+        pid = text_json(res).get("pid")
+        check(not res["isError"] and pid, "a second server started an instance (pid %r)" % pid)
+    finally:
+        c.close()
+    import time
+    deadline = time.monotonic() + 10
+    while pid and nd._pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    alive = bool(pid) and nd._pid_alive(pid)
+    check(c.p.returncode is not None and not alive,
+          "stdin closed: the server exited (code %r) and its instance is gone (alive %r)" % (c.p.returncode, alive))
+    if alive:
+        nd._terminate(pid)
     print("mcp_smoke: %s" % ("all ok" if BAD[0] == 0 else "FAIL -- %d failure(s)" % BAD[0]))
     return 1 if BAD[0] else 0
 

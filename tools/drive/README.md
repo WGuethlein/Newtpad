@@ -57,7 +57,7 @@ python $D clipboard set "pasted text"           # what a driven Ctrl+V pastes
 python $D key ctrl+v
 python $D clipboard get                         # what a driven Ctrl+C / Ctrl+X left
 python $D dialog confirm_discard=discard        # answer the NEXT save/discard question
-python $D dialog save_file=C:\temp\out.txt      # answer the next Save As with a path
+python $D dialog save_file=out.txt              # answer the next Save As (inside the instance's scratch only)
 python $D dialog --clear
 python $D clock 2100                            # advance the virtual clock (autosave fires)
 python $D wait frames 3
@@ -180,6 +180,14 @@ otherwise (empty queue, or a head for another dialog, which stays queued) it get
 its default immediately and is recorded `answered: "default-<answer>"`. A dialog
 never blocks a driven instance.
 
+**Paths are confined to the instance's scratch directory** (`%TEMP%\newtpad-drive\<ns>`)
+by the CLI's `dialog` and by the MCP server's `newtpad_dialog`; a relative path is
+taken relative to its `files` directory, where `start` copies fixtures. A queued
+`save_file` path is where a driven Save As *writes*, and an `open_file` path is a
+file a driven Ctrl+S then writes in place, so anywhere else would be a write to the
+owner's disk. (A raw `send` of the JSON is not checked: that is the escape hatch for
+the harness's own tests, never something an MCP client can reach.)
+
 ### Mouse and `layout` (T4)
 
 `layout` lists every named widget a click can land on, from the **producers the
@@ -279,8 +287,13 @@ repo's `.mcp.json`. Tools: `newtpad_start` (hidden by default; the instance dies
 with the server), `newtpad_stop`, `newtpad_key`, `newtpad_type`, `newtpad_mouse`,
 `newtpad_state`, `newtpad_layout`, `newtpad_screenshot` (an MCP image block,
 `image/png`), `newtpad_wait`, `newtpad_clipboard`, `newtpad_dialog`. A failed tool
-is a result with `isError`, never a dropped connection. `mcp_smoke.py` (selftest
-group `mcp`) drives it end to end.
+is a result with `isError`, never a dropped connection. No tool takes an exe path
+(only `build\newtpad.exe`, a debug build, is ever run, from a copy); `files` must be
+regular files and are copied into scratch; dialog paths stay inside the instance's
+scratch (above); screenshots go through a temp file the server deletes. When the
+server's stdin closes it kills every instance it started (and each one also exits on
+its own through `--parent-pid`). `mcp_smoke.py` (selftest group `mcp`) drives it end
+to end, the refusals and the stdin-close cleanup included.
 
 ### Time
 

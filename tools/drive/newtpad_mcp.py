@@ -119,10 +119,41 @@ def _text(obj):
             "isError": not obj.get("ok", True)}
 
 
+# Every namespace this server started, so they can be killed when it exits (stdin
+# closed). Belt and braces: each instance also gets --parent-pid, and exits by
+# itself when this process is gone.
+STARTED = set()
+
+
+def _files(args):
+    """`files` for newtpad_start: existing regular files, which start() COPIES into
+    the instance's scratch directory -- the driven instance never sees the original
+    path, so nothing it saves can land on it."""
+    files = args.get("files", [])
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        raise ToolError("files must be a list of paths")
+    for f in files:
+        if not os.path.isfile(f):
+            raise ToolError("not a file: %r" % f)
+    return files
+
+
+def cleanup():
+    """Kill every instance this server started (the server is going away)."""
+    for ns in sorted(STARTED):
+        try:
+            nd.stop(ns, kill=True)
+        except Exception:  # best effort: --parent-pid is the second line
+            traceback.print_exc(file=sys.stderr)
+    STARTED.clear()
+
+
 def call_tool(name, args):
     if name == "newtpad_start":
         ns = _ns(args)
-        hello = nd.start(ns, files=args.get("files", []), hidden=args.get("hidden", True),
+        files = _files(args)
+        STARTED.add(ns)
+        hello = nd.start(ns, files=files, hidden=args.get("hidden", True),
                          size=args.get("size"), fresh=args.get("fresh", True), parent_pid=os.getpid())
         return _text(hello)
     if name == "newtpad_stop":
@@ -165,13 +196,16 @@ def call_tool(name, args):
     if name == "newtpad_clipboard":
         return _text(nd.send(_ns(args), "clipboard", **_pick(args, "op", "text")))
     if name == "newtpad_dialog":
+        ns = _ns(args)
         q = []
         for e in args.get("queue", []):
             e = dict(e)
             if "path" in e:
-                e["path"] = os.path.abspath(e["path"])
+                # Only inside this instance's scratch directory: a driven Save As
+                # writes wherever this says (nd.dialog_path has the reasoning).
+                e["path"] = nd.dialog_path(ns, str(e["path"]))
             q.append(e)
-        return _text(nd.send(_ns(args), "dialog", clear=bool(args.get("clear", False)), queue=q))
+        return _text(nd.send(ns, "dialog", clear=bool(args.get("clear", False)), queue=q))
     raise ToolError("unknown tool %r" % name)
 
 
@@ -241,4 +275,7 @@ def serve(inp=None, out=None):
 
 
 if __name__ == "__main__":
-    serve()
+    try:
+        serve()
+    finally:
+        cleanup()

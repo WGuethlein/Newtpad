@@ -529,11 +529,28 @@ def layout(ns, name=None):
 
 # --- CLI ---------------------------------------------------------------------------
 
-def dialog_entry(s):
+def dialog_path(ns, path):
+    """The path a queued open_file / save_file answer may name: inside this
+    instance's scratch directory, and nowhere else. A relative path is taken
+    relative to its `files` directory (where `start` copies fixtures).
+
+    The reason is the owner's files. A driven Save As writes wherever the queued
+    answer says, and a driven Open of a real file followed by Ctrl+S writes that
+    file in place -- so an unchecked path here is a write anywhere on the disk,
+    and through the MCP server the path comes from a model."""
+    inst = os.path.realpath(_inst_dir(ns))
+    p = path if os.path.isabs(path) else os.path.join(inst, "files", path)
+    p = os.path.realpath(p)
+    if not _is_under(p, inst):
+        raise DriveError("refusing dialog path %s: a driven open/save answers only inside %s" % (p, inst))
+    return p
+
+
+def dialog_entry(s, ns=DEFAULT_NS):
     """`kind=answer` (confirm_discard=discard) or, for open_file/save_file, `kind=path`."""
     kind, _, val = s.partition("=")
     if kind in ("open_file", "save_file") and val not in ("cancel", "ok", ""):
-        return {"kind": kind, "path": os.path.abspath(val)}
+        return {"kind": kind, "path": dialog_path(ns, val)}
     return {"kind": kind, "answer": val}
 
 
@@ -666,7 +683,7 @@ def main(argv=None):
         elif a.cmd == "clipboard":
             r = send(a.ns, "clipboard", op=a.op, **({"text": a.text} if a.op == "set" else {}))
         elif a.cmd == "dialog":
-            r = send(a.ns, "dialog", clear=a.clear, queue=[dialog_entry(e) for e in a.entries])
+            r = send(a.ns, "dialog", clear=a.clear, queue=[dialog_entry(e, a.ns) for e in a.entries])
         elif a.cmd == "clock":
             r = send(a.ns, "clock", advance_ms=a.advance_ms)
         elif a.cmd == "wait":
