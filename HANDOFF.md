@@ -10947,9 +10947,9 @@ is set when any of these holds:
 - a region nests;
 - the multiline regions have more than one distinct end.
 
-The validator then refuses every candidate. A large edited file whose window starts past byte 0
-then falls back to `.Normal` at the cap. This is documented as a limit, and small files lex from
-the top.
+The validator then refuses every candidate. *Round 2 changed what happens next:* a window that
+cannot be resolved (`cap_hit`) no longer guesses `.Normal` -- the rows are drawn uncoloured until
+the background index knows them, then repainted (see "Review round 2" below).
 
 ### The budget
 
@@ -10963,7 +10963,8 @@ runs out:
 The value was measured rather than guessed. A step costs ~6.6 ns. The first value, 8192, cost
 2.8 ms per 60-row frame on an adversarial line without ever hitting the budget, and `langperftest`
 failed on it. 2048 measures **849 µs** worst-case for a 60-row frame (gate 1000). A realistic
-Python frame is **24 µs** (gate 200).
+Python frame is **24 µs** (gate 200). *Round 2:* that number bounded the rules, not the frame --
+see below; every loop is now charged and the worst frame is **925 µs**.
 
 ### Built-ins: data vs hand lexers
 
@@ -11130,6 +11131,73 @@ inside the 2–3 MB target. The 17 embedded sources plus the engine account for 
   sabotage build ran beside it. Alone it measured 1.63× and then 1.79×. That gate is at the noise
   floor and is not this branch's code.
 
+### Review round 2 (2026-12-10)
+
+Five findings, all real except half of one.
+
+1. **The budget did not bound the frame.** It charged `[[match]]` attempts only; the region-begin
+   re-checks, the comment scan, keyword lookups and numbers were free. The reviewer's 8 KB row
+   (16 near-miss begins + `a{1,255}`) cost **9.3 ms** a frame. `lex_lang` is now two passes: a
+   skeleton walk (shift-and over all region begins and comment markers, 64 positions per block,
+   bit-scan run skipping) decides structure, and `lx_colour` colours each gap between structural
+   events, charging matches, keywords (4) and numbers (2). Worst 60-row frame of four adversarial
+   8 KB shapes, `-o:speed`: **925 µs** (operator near misses); the reviewer's is 306 µs. Gate
+   1000 µs, debug gate 12 ms (measured debug multiplier 8-10x). The fuzzer makes every 8th
+   definition adversarial on 8 KB lines and bounds each row's time. Budget out now leaves the
+   *whole rest* of the row uncoloured and sets `lang_last_budget_hit`.
+   Sabotage (an uncharged re-check of every begin after each match): `FAIL near-miss begins +
+   a{1,255}: a 60-row frame of 8 KB rows costs 80759 us (gate 12000 us, debug build)` and the fuzzer
+   `FAIL a 8192-byte row took 1306200 ns (bound 898720 ns, 2048 steps)`. Removing the keyword and
+   number charges: `FAIL a keyword and a number every two bytes: ... 13983 us (gate 12000 us)`.
+2. **Huge-file resync guessed for toggle/nest definitions.** When the 64 KB lookback cannot
+   resolve the state (`cap_hit`), the rows are now drawn **uncoloured** (`hl_rows_unknown`) until
+   the background lex index covers them, then repainted (`lex_index_pending` keeps the frame loop
+   polling). The hand lexers keep their resync but stop guessing the same way: XML/HTML (`-->`),
+   Markdown, YAML, PowerShell (`#>`), C, C++, C#, Java, JS, TS, Go, Rust, Odin, CSS, SQL (`*/`).
+   **Consequence:** the index exists only for unedited files under 16 MB, so after an edit to a
+   file over 64 KB, or anywhere in a mapped file, rows with no trusted anchor in reach draw
+   uncoloured. Sabotage (lex anyway): `FAIL no index yet: 12 rows drawn, 28 syntax spans on them
+   -- none, not a guess`. The markdown preview's fence check (`markdown.odin`) still treats unknown
+   as Normal.
+3. **`diff.lang` claimed notes.** `[detect]` gained `confirm_line`, a second signal on another of
+   the first 32 non-blank lines: Diff needs `+++ ` or `@@ -N`; IIS a second `#Directive:`; Registry
+   a `[HK...` key; Dockerfile a second instruction. Syslog and access-log now require a month
+   name, and access-log an IP address. `filetypeseamtest` has the three diffs (unified, `diff
+   --git`, svn `Index:`) plus one negative per built-in rule; the old rules fail six of them
+   (`FAIL dashes.txt -> Diff (must not be Diff)`, `diary.txt -> Syslog`, `chat.txt -> Access Log`,
+   `changelog.txt -> IIS Log`, `regnote.txt -> Registry`, `letter.txt -> Dockerfile`).
+4. **Detection cost and log re-typing.** (a) One `LANG_DETECT_STEPS` budget shared by every
+   definition per resolve: 32 pathological definitions ahead of the built-ins over a 64 KB head
+   cost **79 µs** (`-o:speed`), 503 µs debug; per-definition budgets cost 18.4 ms debug
+   (`FAIL detect: the worst resolve costs 18447 us`). (b) Was already true, half the finding:
+   an append re-sniffs nothing decided. Now proved: `tail.log`/`tail.txt` -- 1 detect pass on
+   open, 0 over 20 appends; letting `.log` re-detect on append gives `FAIL tail.log: ... 20 appends
+   ran it 20 times`. (c) Screenshots of syslog, access and IIS samples under v0.100.0's `Log` and
+   under the definitions: Syslog lost INFO/DEBUG level colours, numbers and strings; all three
+   outranked `rules.txt` (POST, favicon, sshd went to the definition's colour). **Decision: the
+   built-in log formats never re-type a `.log` or a log-shaped `.txt`;** only the user's own
+   definitions may. They are a Set File Type choice (rules.txt still applies on top -- checked
+   live with Syslog picked). `auth.log`/`kern.log`/`daemon.log`/`access.log` are no longer claimed
+   by name, and the seeded `example.lang`'s `[detect]` ships commented out (it matched every
+   ISO-timestamped log). Sabotage: `FAIL w3c.log -> IIS Log want Log` and the same for syslog and
+   access.
+5. **NITs.** `.lang` files are stat'ed before reading; `name` refuses control bytes and invalid
+   UTF-8; PowerShell colours a hyphenated bareword as a cmdlet only in command position (now also
+   after `=` and a closing `#>`) with an approved verb or a following `-Parameter` (`npm run
+   build-prod`, `yyyy-MM-dd` in `$()` stay plain); cmd echo text honours quotes; Vue/Svelte take
+   `'...'` as a match, so prose apostrophes colour nothing; the docs list five value kinds, say
+   `[levels]` is case-insensitive, and define `\w` (ASCII word bytes plus every non-ASCII byte,
+   never `word_chars`), `\s` (space, tab, CR, VT, FF) and `\b` (the definition's word set).
+
+**Version and merge.** Local `main` moved during the round: it is at `9f80f05` (Obsidian parity
+batch 1, **v0.101.0**), so `0.102.0` here is already the next free number and the branch was not
+rebased (that would rewrite the reviewed commits). A trial merge conflicts in three files:
+`version.odin` (take 0.102.0), `HANDOFF.md` (keep both §6dq and §6dr), and `md_layout_build` in
+`markdown.odin`, where main added a `cset` argument and this branch replaced
+`highlight_kind_role(tk.kind)`. The resolution is `g_theme[token_role(tk)], px, cset`.
+
+**Release exe after round 2:** 1,835,520 bytes (+15 KB on round 1). **Sweep:** 136 modes, 0 red.
+
 ### The Plugins amendment (to apply to CLAUDE.md; not applied here)
 
 Replace the Plugins row with:
@@ -11151,6 +11219,9 @@ Replace the Plugins row with:
   - Ruby heredocs;
   - PowerShell here-strings inside an expression.
 - **Resync for toggle and nest definitions:** needs a two-anchor or parity scheme.
+- **The lex index after an edit:** it is built once per unedited copied file and never rebuilt,
+  so since round 2 an edited file over 64 KB can show uncoloured rows that a rebuilt index would
+  colour. Rebuilding it (on idle, over a piece-tree view) is the fix.
 - **Watcher reload:** happens only for `.lang` files open in a tab. An edit in another editor to a
   file that is not open applies at the next start.
 - **Picker search:** "Set File Type" searches extensions only for definitions. Hand-lexer rows
