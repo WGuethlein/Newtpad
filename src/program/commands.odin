@@ -242,6 +242,9 @@ Command_Id :: enum u8 {
 	Copy_Cell,
 	Copy_Row,
 	Table_Filter_To_Value,
+	// The filter view's context lines, on or off (HANDOFF §6dx): Alt+X in the find
+	// bar, the palette, and the checkable row in the filter view's menu.
+	Filter_Context_Toggle,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -437,6 +440,7 @@ command_table := [Command_Id]Command {
 	.Copy_Cell                = {title = "Copy Cell", category = "Table", target = .Menu},
 	.Copy_Row                 = {title = "Copy Row", category = "Table", target = .Menu},
 	.Table_Filter_To_Value    = {title = "Filter to This Value", category = "Table", target = .Menu},
+	.Filter_Context_Toggle    = {"Show Context Lines", "Search", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -588,6 +592,9 @@ default_bindings := []Binding {
 	{.R, false, true, .Find, .Find_Toggle_Regex},
 	{.C, false, true, .Find, .Find_Toggle_Case},
 	{.W, false, true, .Find, .Find_Toggle_Word},
+	// The filter view's context lines (HANDOFF §6dx). X for conteXt: C, R and W are
+	// taken, and Alt+X is no menu mnemonic (F/E/V/N/H).
+	{.X, false, true, .Find, .Filter_Context_Toggle},
 	{.L, true, false, .Find, .Find_Toggle_Filter},
 	{.H, true, false, .Find, .Find_Toggle_Replace_Mode},
 	{.Page_Up, false, false, .Find, .Find_Filter_Page_Up},
@@ -1560,7 +1567,8 @@ command_named :: proc(ev: plat.Key_Event) -> bool {return ev.key == .None}
 // than the silent no-op the editor's Copy has always been. `limit` is a
 // parameter so filtercopytest can reach the refusal without 32 MB of fixture.
 filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_COPY_MAX) {
-	s, res, lines := filter_sel_text(doc, limit)
+	unread := 0
+	s, res, lines := filter_sel_text(doc, limit, context.allocator, &unread)
 	defer delete(s)
 	switch res {
 	case .Empty:
@@ -1573,19 +1581,27 @@ filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_
 			app_error(app, "Could not copy: the clipboard did not accept the text")
 			return
 		}
-		if note := filter_copy_notice(doc, lines); note != "" {app_note(app, note)}
+		if note := filter_copy_notice(doc, lines, unread); note != "" {app_note(app, note)}
 	}
 }
 
 // A copy that succeeded but is not the whole story says so, in the same words
 // the banner uses for the same condition (filter_banner_text): the list stopped
-// at the match limit, or the search has not finished.
-filter_copy_notice :: proc(doc: ^Document, lines: int) -> string {
+// at the match limit, or the search has not finished. Or -- context lines -- it
+// crossed `unread` lines too long to show, which the copy left out (`--` in
+// their place).
+filter_copy_notice :: proc(doc: ^Document, lines: int, unread := 0) -> string {
 	if doc.find.truncated {
 		return fmt.tprintf("[COPIED %d LINES - the filter stopped at the match limit]", lines)
 	}
 	if filter_searching(doc) {
 		return fmt.tprintf("[COPIED %d LINES - the filter is still searching]", lines)
+	}
+	if unread == 1 {
+		return fmt.tprintf("[COPIED %d LINES - 1 line too long to show was left out]", lines)
+	}
+	if unread > 1 {
+		return fmt.tprintf("[COPIED %d LINES - %d lines too long to show were left out]", lines, unread)
 	}
 	return ""
 }
@@ -1679,6 +1695,11 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// writes a byte, so the ordinary arm runs. filterkeytest dispatches each of
 	// them by name and as a filter-menu pick with the list focused.
 	case .Open_Link_At, .Copy_Cell, .Copy_Row, .Table_Filter_To_Value:
+		return .Pass
+	// A view setting, like the regex toggle: it rebuilds the rows and moves the
+	// filter's own top, never the document caret or a byte. Turning it off
+	// re-checks the FILTER selection (filter_context_set).
+	case .Filter_Context_Toggle:
 		return .Pass
 	}
 	return .Pass
@@ -2973,6 +2994,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		find_toggle_case(doc)
 	case .Find_Toggle_Word:
 		find_toggle_word(doc)
+	case .Filter_Context_Toggle:
+		// Anchored on the filter caret's row (a right-click has just placed it),
+		// else the top row: that row stays where it is on screen and its
+		// neighbours open around it. The menu's pick anchors on the pressed row
+		// instead (menu_run_pick).
+		filter_context_toggle(doc, t, rows)
+		if !doc_filtering(doc) {app_note(app, "[CONTEXT LINES ON - shown in the filter view]" if doc.find.show_context else "[CONTEXT LINES OFF]")}
 	case .Find_Toggle_Regex:
 		// Reachable from the palette with find closed, where it would otherwise
 		// flip an invisible mode and start a search worker for a UI that isn't on

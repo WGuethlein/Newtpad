@@ -682,10 +682,7 @@ find_extend :: proc(doc: ^Document) {
 	// A filter line at or past `ls` came only from matches at or past it (lines
 	// are disjoint and `ls` is a line start), so the list trims to exactly the
 	// lines of the surviving matches.
-	for len(doc.filter_lines) > 0 && doc.filter_lines[len(doc.filter_lines) - 1] >= ls {
-		pop(&doc.filter_lines)
-		pop(&doc.filter_line_nos)
-	}
+	filter_lines_trim_at(doc, ls)
 	// The trim keeps filter_gen, so a filter selection on a trimmed line would
 	// stay live -- and the rescan may not list that line again (the append grew
 	// `d ERROR` into `d ERRORX more`, which a whole-word ERROR no longer matches).
@@ -736,6 +733,7 @@ Find_Hold :: struct {
 	lens:       []int,
 	current_at: int, // offset of the match that was current, -1 = none
 	top_line:   int, // the filter view's top row, as that row's line start; -1 = none
+	top_back:   int, // ...and the Gap rows above the real row there (filter_top_ref)
 	truncated:  bool,
 }
 
@@ -767,20 +765,13 @@ find_rerun_held :: proc(doc: ^Document) {
 @(private = "file")
 find_hold_release :: proc(doc: ^Document) {
 	f, s := &doc.find, &doc.search
-	want, top_line := f.hold.current_at, f.hold.top_line
+	want, top_line, top_back := f.hold.current_at, f.hold.top_line, f.hold.top_back
 	find_hold_drop(f)
 	n := intrinsics.atomic_load(&s.count)
 	f.truncated = intrinsics.atomic_load(&s.truncated)
 	f.matches, f.match_len = s.matches[:n], s.match_len[:n]
-	clear(&doc.filter_lines)
-	clear(&doc.filter_line_nos)
-	for i in 0 ..< n {
-		ls := s.line_start[i]
-		if len(doc.filter_lines) == 0 || doc.filter_lines[len(doc.filter_lines) - 1] != ls {
-			append(&doc.filter_lines, ls)
-			append(&doc.filter_line_nos, s.line_no[i])
-		}
-	}
+	filter_lines_reset(doc)
+	for i in 0 ..< n {filter_lines_push(doc, s.line_start[i], s.line_no[i])}
 	f.merged = n
 	f.current = -1
 	if want >= 0 {
@@ -792,12 +783,7 @@ find_hold_release :: proc(doc: ^Document) {
 	}
 	if top_line >= 0 {
 		// The first row at or after the held top line, through the row model.
-		i, iok := filter_row_of(doc, top_line)
-		if !iok {
-			i = 0
-		} else if r, _ := filter_row_at(doc, i); r.line_start < top_line {
-			i += 1
-		}
+		i := filter_top_resolve(doc, top_line, top_back)
 		doc.filter_top = clamp(i, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
 		doc.filter_top_off = 0
 	}
@@ -899,8 +885,7 @@ search_reset :: proc(doc: ^Document) {
 	f.current = -1
 	f.tail_owed = false // a restart scans the tail anyway
 	f.reselect = 0
-	clear(&doc.filter_lines)
-	clear(&doc.filter_line_nos)
+	filter_lines_reset(doc)
 	doc.filter_top, doc.filter_top_off = 0, 0
 	// Every restart makes the filter rows mean something new, so a filter
 	// selection taken over the old ones is stale (filter_sel_live). The held
@@ -946,13 +931,11 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 			cur = f0.current
 			h.current_at = f0.matches[cur]
 		}
-		h.top_line = -1
-		if tr, tok := filter_row_at(doc, top); tok {h.top_line = tr.line_start} // a ROW index, through the row model
+		h.top_line, h.top_back, _ = filter_top_ref(doc) // a ROW index, through the row model (-1 = none)
 		h.truncated = f0.truncated
 		// The filter list itself moves aside untouched; search_reset clears the
 		// (now empty) fields and the release rebuilds them.
-		lines, nos = doc.filter_lines, doc.filter_line_nos
-		doc.filter_lines, doc.filter_line_nos = {}, {}
+		lines, nos = filter_lines_take(doc)
 	}
 	gen := doc.filter_gen
 	search_reset(doc)
@@ -964,9 +947,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 	f := &doc.find
 	s := &doc.search
 	if hold {
-		delete(doc.filter_lines)
-		delete(doc.filter_line_nos)
-		doc.filter_lines, doc.filter_line_nos = lines, nos
+		filter_lines_put(doc, lines, nos)
 		doc.filter_top, doc.filter_top_off = top, top_off
 		f.hold = h
 		f.matches, f.match_len = h.matches, h.lens
@@ -1070,13 +1051,7 @@ find_merge :: proc(doc: ^Document) {
 		// pt_line_start per match, an uncapped backward scan on the main thread.
 		// Matches are sorted, so same-line matches are adjacent and dedupe is a
 		// comparison against the last line appended.
-		for i in f.merged ..< n {
-			ls := s.line_start[i]
-			if len(doc.filter_lines) == 0 || doc.filter_lines[len(doc.filter_lines) - 1] != ls {
-				append(&doc.filter_lines, ls)
-				append(&doc.filter_line_nos, s.line_no[i]) // for the filter gutter
-			}
-		}
+		for i in f.merged ..< n {filter_lines_push(doc, s.line_start[i], s.line_no[i])} // line_no: for the filter gutter
 		f.merged = n
 	}
 
@@ -2157,6 +2132,10 @@ find_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: i
 	for n < len(out) {
 		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
 		if !ok {break}
+		// A Gap has no bytes. A context row holds no match START (it would be a
+		// Match row), but a multi-line match's tail can reach one, and that is
+		// highlighted by offset like anywhere else (spec §4).
+		if it.kind == .Gap {continue}
 		ry := row_rect_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL
 		for mi < len(f.matches) && f.matches[mi] <= end && n < len(out) {
@@ -2334,6 +2313,8 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 	case:
 		state = "no matching lines"
 	}
+	// Context lines say so in words (HANDOFF §6dx) -- no chip widget of their own.
+	if doc.find.show_context {state = fmt.tprintf("%s · context ±%d", state, FILTER_CONTEXT_LINES)}
 	return fmt.tprintf("FILTER  %s   —   Ctrl+L shows the whole file", state)
 }
 
@@ -2408,6 +2389,7 @@ Filter_Return :: struct {
 	key:           u64, // find_query_key at the jump
 	top_line:      int, // line start of the first visible row (shifted by edits)
 	top_off:       int, // wrap's sub-row within top_line (F7); filter_top_start snaps it
+	top_back:      int, // Gap rows above top_line's row that were on top (filter_top_ref)
 	anchor, caret: int, // the selection (shifted by edits)
 	all, focus:    bool,
 	gen:           u64, // doc.filter_gen at the jump
@@ -2458,7 +2440,10 @@ filter_return_apply :: proc(doc: ^Document) {
 		return
 	}
 	n := filter_row_count(doc)
-	ri, ok := filter_row_of(doc, r.top_line)
+	// Through filter_top_resolve, so a Gap that was on top (it shares the next
+	// row's line start) comes back on top rather than the row under it.
+	_, ok := filter_row_of(doc, r.top_line)
+	ri := filter_top_resolve(doc, r.top_line, r.top_back)
 	tls, _ := base.pt_line_start_cap(&doc.pt, r.top_line, RENDER_LINE_CAP)
 	trow, _ := filter_row_at(doc, ri)
 	found := ok && trow.line_start == tls
@@ -2514,12 +2499,14 @@ filter_jump :: proc(doc: ^Document) -> bool {
 filter_jump_to :: proc(doc: ^Document, at: int) {
 	live := filter_sel_live(doc)
 	// Remember the place for Ctrl+L to come back to (spec §5).
-	top, _ := filter_row_at(doc, doc.filter_top)
+	top_line, top_back, tok := filter_top_ref(doc)
+	if !tok {top_line = 0}
 	doc.filter_return = {
 		valid    = true,
 		key      = find_query_key(doc),
-		top_line = top.line_start,
+		top_line = top_line,
 		top_off  = doc.filter_top_off,
+		top_back = top_back,
 		anchor   = doc.fsel.anchor if live else -1,
 		caret    = doc.fsel.caret if live else -1,
 		all      = doc.fsel.all && live,

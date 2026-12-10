@@ -445,7 +445,11 @@ doc_take_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text
 Reload_Carry :: struct {
 	find:       Find,
 	filter:     bool,
-	filter_top: int,
+	// The top row as a LINE START (and the Gap rows above it), not a row index:
+	// the re-run rebuilds the rows, and under context lines an index into the old
+	// ones names a different line in the new (filter_top_ref / filter_top_resolve).
+	filter_top_line: int,
+	filter_top_back: int,
 	bookmarks:  [dynamic]int,
 	// The old text from 0 through the end of the last bookmarked line, which the
 	// new text must reproduce exactly for the bookmarks to survive. nil = drop.
@@ -474,13 +478,15 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		regex        = f.regex,
 		case_sens    = f.case_sens,
 		whole_word   = f.whole_word,
+		show_context = f.show_context,
 		query        = f.query,
 		replace      = f.replace,
 		current      = -1,
 		last_current = -1,
 	}
 	f.query, f.replace = {}, {}
-	c.filter, c.filter_top = doc.filter, doc.filter_top
+	c.filter = doc.filter
+	c.filter_top_line, c.filter_top_back, _ = filter_top_ref(doc)
 	c.bookmarks, doc.bookmarks = doc.bookmarks, nil
 	if len(c.bookmarks) > 0 {
 		last := c.bookmarks[len(c.bookmarks) - 1]
@@ -525,7 +531,8 @@ doc_reload_carry_put :: proc(doc: ^Document, c: ^Reload_Carry) {
 	doc.filter = c.filter && doc.find.active
 	find_rerun_after_reload(doc, c.current_at)
 	if doc.filter {
-		doc.filter_top = clamp(c.filter_top, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
+		top := filter_top_resolve(doc, c.filter_top_line, c.filter_top_back) if c.filter_top_line >= 0 else 0
+		doc.filter_top = clamp(top, 0, doc_filter_max_top(doc, max(1, doc.view_rows)))
 	}
 }
 

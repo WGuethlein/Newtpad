@@ -340,8 +340,11 @@ gutter_layout :: proc(doc: ^Document, char_w: f32, gutter_on := false) -> (g: Gu
 	g.clip_x = TEXT_MARGIN_X
 	if doc == nil {return}
 	if doc_filtering(doc) {
-		if len(doc.filter_line_nos) == 0 {return}
-		biggest := doc.filter_line_nos[len(doc.filter_line_nos) - 1]
+		// The LAST ROW's number, not the last match's: under context lines the
+		// last match's after-lines can add a digit (HANDOFF §6dx).
+		last, lok := filter_row_at(doc, filter_row_count(doc) - 1)
+		if !lok {return}
+		biggest := last.line_no
 		// The filter view's own character-based width, unchanged: one cell of
 		// leading room and one of gap around the digits.
 		g.box_w = f32(gutter_digits(biggest) + 1) * char_w
@@ -994,6 +997,8 @@ Visible_Iter :: struct {
 	ri:       int,
 	kind:     Filter_Row_Kind,
 	line_no:  int,
+	gap:      Filter_Gap, // .Gap rows: why, and how many lines it stands for
+	hidden:   int,
 }
 
 visible_begin :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> Visible_Iter {
@@ -1621,13 +1626,15 @@ filter_line_wraps :: proc(doc: ^Document, ls: int) -> bool {
 
 // Every visual-row start of filter row `ri`, in order (one element when it does
 // not wrap). Temp-allocated; one forward pass, so walking back over a long line
-// costs its rows once rather than once per step.
+// costs its rows once rather than once per step. A Gap is one row with no bytes:
+// its line start is the NEXT row's, so asking whether that wraps would read
+// another row's line.
 filter_line_rows :: proc(doc: ^Document, t: ^plat.Text, ri: int) -> []int {
 	r, ok := filter_row_at(doc, ri)
 	if !ok {return nil}
 	out := make([dynamic]int, 0, 4, context.temp_allocator)
 	append(&out, r.line_start)
-	if !filter_line_wraps(doc, r.line_start) {return out[:]}
+	if r.kind == .Gap || !filter_line_wraps(doc, r.line_start) {return out[:]}
 	s := r.line_start
 	for {
 		e, le := wrap_row_end(doc, t, s, doc.view_cols, r.line_start)
@@ -1644,7 +1651,7 @@ filter_line_rows :: proc(doc: ^Document, t: ^plat.Text, ri: int) -> []int {
 filter_vrow_of :: proc(doc: ^Document, t: ^plat.Text, off: int) -> (ri, idx: int, starts: []int) {
 	ri, _ = filter_row_of(doc, off)
 	starts = filter_line_rows(doc, t, ri)
-	for idx + 1 < len(starts) && starts[idx + 1] <= off {idx += 1}
+	idx = filter_vpos_idx(starts, off)
 	return
 }
 
@@ -1665,39 +1672,94 @@ filter_vrow_end :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {
 	return base.pt_row_vis_end(&doc.pt, r.line_start, e, true)
 }
 
-// The visual row after the one starting at `vs`: the next sub-row of its line,
-// else the next listed line. ok is false on the last row.
-filter_next_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> (int, bool) {
-	ri, idx, starts := filter_vrow_of(doc, t, vs)
-	if idx + 1 < len(starts) {return starts[idx + 1], true}
-	nr, ok := filter_row_at(doc, ri + 1)
-	if !ok {return vs, false}
-	return nr.line_start, true
+// A SCREEN position in the filter view: a row index and a visual-row start within
+// that row. Scrolling steps these, not bare offsets: a Gap row (context lines,
+// HANDOFF §6dx) has the same line start as the row after it, so an offset alone
+// cannot say whether the gap or that row is on top -- stepping by offsets skipped
+// the gap going down and stuck on it going up.
+Filter_VPos :: struct {
+	ri, vs: int,
 }
 
-// `n` visual rows before the one starting at `vs`, stopping at the first row.
-filter_back_rows :: proc(doc: ^Document, t: ^plat.Text, vs, n: int) -> int {
-	ri, idx, starts := filter_vrow_of(doc, t, vs)
-	if len(starts) == 0 {return vs}
+@(private = "file")
+filter_vpos_idx :: proc(starts: []int, vs: int) -> int {
+	idx := 0
+	for idx + 1 < len(starts) && starts[idx + 1] <= vs {idx += 1}
+	return idx
+}
+
+filter_vpos_less :: proc(a, b: Filter_VPos) -> bool {return a.ri < b.ri || (a.ri == b.ri && a.vs < b.vs)}
+
+// The visual row after `p`: the next sub-row of its line, else the next row.
+filter_vpos_next :: proc(doc: ^Document, t: ^plat.Text, p: Filter_VPos) -> (Filter_VPos, bool) {
+	starts := filter_line_rows(doc, t, p.ri)
+	if idx := filter_vpos_idx(starts, p.vs); idx + 1 < len(starts) {return {p.ri, starts[idx + 1]}, true}
+	nr, ok := filter_row_at(doc, p.ri + 1)
+	if !ok {return p, false}
+	return {p.ri + 1, nr.line_start}, true
+}
+
+// `n` visual rows before `p`, stopping at the first row. `skip_gaps`: a Gap row is
+// crossed without counting -- the caret's step (it never lands on one); a scroll
+// counts it, because it takes a screen row.
+filter_vpos_back :: proc(doc: ^Document, t: ^plat.Text, p: Filter_VPos, n: int, skip_gaps := false) -> Filter_VPos {
+	starts := filter_line_rows(doc, t, p.ri)
+	if len(starts) == 0 {return p}
+	ri, idx := p.ri, filter_vpos_idx(starts, p.vs)
 	left := n
 	for left > 0 {
 		if idx > 0 {
 			step := min(left, idx)
 			idx -= step
 			left -= step
-		} else if ri > 0 {
-			ri -= 1
-			starts = filter_line_rows(doc, t, ri)
-			idx = len(starts) - 1
-			left -= 1
-		} else {
-			break
+			continue
 		}
+		pri := ri - 1
+		if skip_gaps {
+			for pri >= 0 {
+				if r, _ := filter_row_at(doc, pri); r.kind != .Gap {break}
+				pri -= 1
+			}
+		}
+		if pri < 0 {break}
+		ri = pri
+		starts = filter_line_rows(doc, t, ri)
+		idx = len(starts) - 1
+		left -= 1
 	}
-	return starts[idx]
+	return {ri, starts[idx]}
 }
 
-filter_prev_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {return filter_back_rows(doc, t, vs, 1)}
+// The screen position on top.
+filter_top_vpos :: proc(doc: ^Document, t: ^plat.Text) -> Filter_VPos {return {doc.filter_top, filter_top_start(doc, t)}}
+
+filter_set_top_vpos :: proc(doc: ^Document, p: Filter_VPos) {
+	r, _ := filter_row_at(doc, p.ri)
+	doc.filter_top = p.ri
+	doc.filter_top_off = 0 if r.kind == .Gap else max(0, p.vs - r.line_start)
+}
+
+// The visual row after the one starting at `vs`: the next sub-row of its line,
+// else the next row's start (for a Gap, the row after it -- the same offset).
+// ok is false on the last row. A caret step; scrolling uses filter_vpos_next.
+filter_next_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> (int, bool) {
+	ri, _ := filter_row_of(doc, vs)
+	p, ok := filter_vpos_next(doc, t, {ri, vs})
+	return p.vs, ok
+}
+
+// `n` visual rows before the one starting at `vs`, stopping at the first row.
+// Gap rows count (they take a screen row); filter_prev_row is the caret's step.
+filter_back_rows :: proc(doc: ^Document, t: ^plat.Text, vs, n: int) -> int {
+	ri, _ := filter_row_of(doc, vs)
+	return filter_vpos_back(doc, t, {ri, vs}, n).vs
+}
+
+// The caret's step up: crosses a Gap, never lands on one.
+filter_prev_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {
+	ri, _ := filter_row_of(doc, vs)
+	return filter_vpos_back(doc, t, {ri, vs}, 1, true).vs
+}
 
 // The first visual row on screen, snapped onto a real row start of filter_top's
 // line -- so a filter_top_off left stale by a writer that moved only filter_top
@@ -1705,7 +1767,7 @@ filter_prev_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {return f
 filter_top_start :: proc(doc: ^Document, t: ^plat.Text) -> int {
 	r, ok := filter_row_at(doc, doc.filter_top)
 	if !ok {return 0}
-	if doc.filter_top_off <= 0 || !filter_line_wraps(doc, r.line_start) {return r.line_start}
+	if r.kind == .Gap || doc.filter_top_off <= 0 || !filter_line_wraps(doc, r.line_start) {return r.line_start}
 	return filter_vrow_start(doc, t, r.line_start + doc.filter_top_off)
 }
 
@@ -1715,24 +1777,22 @@ filter_set_top :: proc(doc: ^Document, vs: int) {
 	doc.filter_top, doc.filter_top_off = ri, max(0, vs - r.line_start)
 }
 
+@(private = "file")
+filter_max_vpos :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> Filter_VPos {
+	n := filter_row_count(doc)
+	last := filter_line_rows(doc, t, n - 1)
+	return filter_vpos_back(doc, t, {n - 1, last[len(last) - 1]}, max(1, rows) - 1)
+}
+
 // The highest scroll position that still fills `rows` screen rows. Replaces
 // doc_filter_max_top for every caller that can measure.
 filter_max_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> (ri, off: int) {
 	n := filter_row_count(doc)
 	if n == 0 {return 0, 0}
 	if !doc_wraps(doc) {return max(0, n - max(1, rows)), 0}
-	last := filter_line_rows(doc, t, n - 1)
-	vs := filter_back_rows(doc, t, last[len(last) - 1], max(1, rows) - 1)
-	ri, _ = filter_row_of(doc, vs)
-	r, _ := filter_row_at(doc, ri)
-	return ri, vs - r.line_start
-}
-
-@(private = "file")
-filter_max_start :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> int {
-	mri, moff := filter_max_top(doc, t, rows)
-	r, _ := filter_row_at(doc, mri)
-	return r.line_start + moff
+	p := filter_max_vpos(doc, t, rows)
+	r, _ := filter_row_at(doc, p.ri)
+	return p.ri, 0 if r.kind == .Gap else p.vs - r.line_start
 }
 
 // Scroll the filter view by `delta` visual rows, clamped to [first row,
@@ -1744,20 +1804,74 @@ filter_scroll :: proc(doc: ^Document, t: ^plat.Text, delta, rows: int) {
 		doc.filter_top_off = 0
 		return
 	}
-	vs := filter_top_start(doc, t)
-	maxvs := filter_max_start(doc, t, rows)
+	p := filter_top_vpos(doc, t)
+	maxp := filter_max_vpos(doc, t, rows)
 	if delta > 0 {
 		for _ in 0 ..< delta {
-			if vs >= maxvs {break}
-			nv, ok := filter_next_row(doc, t, vs)
+			if !filter_vpos_less(p, maxp) {break}
+			np, ok := filter_vpos_next(doc, t, p)
 			if !ok {break}
-			vs = nv
+			p = np
 		}
-		vs = min(vs, maxvs)
+		if filter_vpos_less(maxp, p) {p = maxp}
 	} else if delta < 0 {
-		vs = filter_back_rows(doc, t, vs, -delta)
+		p = filter_vpos_back(doc, t, p, -delta)
 	}
-	filter_set_top(doc, vs)
+	filter_set_top_vpos(doc, p)
+}
+
+// The screen row (0 = top) the real row holding `off` is drawn on, counting Gap
+// rows and wrapped sub-rows, or -1 when it is not within the first `rows`.
+filter_screen_row_of :: proc(doc: ^Document, t: ^plat.Text, off, rows: int) -> int {
+	ri, ok := filter_row_of(doc, off)
+	if !ok {return -1}
+	cv := Filter_VPos{ri, filter_vrow_start(doc, t, off)}
+	p := filter_top_vpos(doc, t)
+	for k in 0 ..< max(1, rows) {
+		if p == cv {return k}
+		np, more := filter_vpos_next(doc, t, p)
+		if !more {break}
+		p = np
+	}
+	return -1
+}
+
+// Context lines on or off (HANDOFF §6dx), keeping `anchor_off`'s row at screen
+// row `anchor_screen_row`: the owner's "right-click and inspect the surrounding
+// lines" is met by the clicked row staying put while its neighbours open around
+// it. Turning context off re-checks the filter selection, which drops one whose
+// end sat on a context row (the line is no longer listed).
+filter_context_set :: proc(doc: ^Document, t: ^plat.Text, on: bool, anchor_off, anchor_screen_row: int) {
+	if doc.find.show_context == on {return}
+	doc.find.show_context = on
+	if !doc_filtering(doc) {return}
+	if !on {filter_sel_recheck(doc)}
+	ri, ok := filter_row_of(doc, anchor_off)
+	if !ok {
+		doc.filter_top, doc.filter_top_off = 0, 0
+	} else {
+		p := filter_vpos_back(doc, t, {ri, filter_vrow_start(doc, t, anchor_off)}, max(0, anchor_screen_row))
+		filter_set_top_vpos(doc, p)
+	}
+	filter_clamp_top(doc, t, max(1, doc.view_rows))
+}
+
+// The toggle's anchor: the filter caret when it is live and on screen (a
+// right-click or a key has just put it there), else the top row. `anchor` >= 0
+// names a row instead (the context menu's pressed row).
+filter_context_toggle :: proc(doc: ^Document, t: ^plat.Text, rows: int, anchor := -1) {
+	if doc == nil {return}
+	off, srow := -1, -1
+	if anchor >= 0 {
+		off = anchor
+	} else if filter_sel_live(doc) {
+		off = doc.fsel.caret
+	}
+	if off >= 0 && doc_filtering(doc) {srow = filter_screen_row_of(doc, t, off, rows)}
+	if srow < 0 && doc_filtering(doc) {
+		off, srow = filter_top_start(doc, t), 0
+	}
+	filter_context_set(doc, t, !doc.find.show_context, off, srow)
 }
 
 // Once per frame, before anything is drawn: pull a top that a t-less writer left
@@ -1772,9 +1886,9 @@ filter_clamp_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) {
 		doc.filter_top_off = 0
 		return
 	}
-	vs := filter_top_start(doc, t)
-	vs = min(vs, filter_max_start(doc, t, rows))
-	filter_set_top(doc, vs)
+	p := filter_top_vpos(doc, t)
+	if maxp := filter_max_vpos(doc, t, rows); filter_vpos_less(maxp, p) {p = maxp}
+	filter_set_top_vpos(doc, p)
 }
 
 // --- the filter view's row model ---------------------------------------------
@@ -1800,47 +1914,409 @@ Filter_Row_Kind :: enum u8 {
 	Gap,
 }
 
+// Why a Gap row is there: lines between two groups the radius does not reach
+// (`hidden` of them), or ONE context line whose start a bounded walk could not
+// find (development-loop §4's Shape A, answered honestly: "line too long to
+// show", never a guessed offset).
+Filter_Gap :: enum u8 {
+	Hidden,
+	Unread,
+}
+
 Filter_Row :: struct {
 	kind:       Filter_Row_Kind,
-	line_start: int, // byte offset of the row's line start
-	line_no:    int, // 1-based, the REAL line number in the document
+	line_start: int, // byte offset of the row's line start (a Gap: the next real row's)
+	line_no:    int, // 1-based, the REAL line number in the document (a Hidden gap: its first hidden line)
 	fi:         int, // the owning match's filter_lines index
+	gap:        Filter_Gap, // .Gap only
+	hidden:     int, // .Gap only: the lines it stands for (1 for .Unread)
+}
+
+// --- context lines (spec 2026-12-09-filter-context-lines, HANDOFF §6dx) --------
+//
+// ONE global switch (Find.show_context) at a fixed radius, like `grep -C3`. The
+// rows are ARITHMETIC over the matches' line numbers, which the search worker
+// counted exactly: for match i at line L_i,
+//   prev_hi = L_{i-1} + after_{i-1}   (0 for the first match)
+//   lo_i    = max(L_i - N, prev_hi + 1, 1);  before_i = L_i - lo_i
+//   gap_i   = 1 when i > 0 and lo_i > prev_hi + 1 (hiding lo_i - prev_hi - 1 lines)
+//   after_i = min(N, L_{i+1} - 1 - L_i), or for the last match the lines that
+//             exist past it (tail_after, one bounded walk per buffer length)
+// A line inside two radii belongs to the earlier match's after-context; a line
+// that is itself a match is always a Match row; no leading or trailing gap. So
+// counting needs no byte: base[i] (match i's first row) is a prefix sum, and a
+// row index maps to (match, offset) by binary search. Only the line STARTS of
+// drawn context rows are read, by bounded walks from the match, cached by row.
+FILTER_CONTEXT_LINES :: 3
+// Per context line, each direction: a walk that finds no line break within this
+// many bytes stops, and that line and every line beyond it in that direction are
+// .Unread gaps. Measured in filterctxperf (HANDOFF §6dx).
+FILTER_CTX_SCAN_CAP :: 64 * 1024
+FILTER_CTX_LC :: 256 // line-start cache slots, direct-mapped by row index
+
+Filter_Ctx :: struct {
+	n:          int, // the radius in effect; 0 = the rows ARE the matches, nothing built
+	gen:        u64, // the doc.filter_gen it describes
+	// filter_lines[:valid] are folded into `base`. LOWERED BY EVERY WRITER
+	// (filter_lines_*): the index keys on this AND gen, never on gen alone --
+	// find_extend pops and re-appends without bumping gen.
+	valid:      int,
+	base:       [dynamic]int, // base[i] = row index of match i's first row
+	count:      int, // rows in all
+	tail_after: int, // after-lines that exist past the last match...
+	tail_len:   int, // ...measured at this pt.length (-1 = not yet)
+	tail_ls:    int, // ...from this last match line start
+	lc_epoch:   u64, // the doc.offset_epoch the cache was filled at
+	lc_ri:      [FILTER_CTX_LC]int, // row index + 1 (0 = empty)
+	lc_off:     [FILTER_CTX_LC]int, // its line start, or -1 = not found within the cap
+}
+
+// The radius the user asked for.
+filter_ctx_radius :: proc(doc: ^Document) -> int {
+	return FILTER_CONTEXT_LINES if doc.find.show_context else 0
+}
+
+// Bring the index up to date with filter_lines: O(matches added since `valid`),
+// or O(matches) after a restart, a radius change or a writer's trim. Called at
+// the entry of filter_row_count/at/of, so no consumer can read a stale index.
+filter_ctx_sync :: proc(doc: ^Document) {
+	c := &doc.filter_ctx
+	n := filter_ctx_radius(doc)
+	m := len(doc.filter_lines)
+	if n != c.n || c.gen != doc.filter_gen {
+		c.n, c.gen, c.valid = n, doc.filter_gen, 0
+		c.tail_len = -1
+		c.lc_ri = {}
+	}
+	if c.lc_epoch != doc.offset_epoch {
+		// A write that moved existing offsets: every cached line start is suspect.
+		c.lc_epoch = doc.offset_epoch
+		c.lc_ri = {}
+		c.tail_len = -1
+	}
+	if n == 0 {
+		c.valid, c.count = m, m
+		return
+	}
+	if c.valid > m {c.valid = m}
+	if c.valid < m || len(c.base) != m {
+		// Adding match j+1 changes match j's after-count, so rebuild from valid-1.
+		j0 := max(0, c.valid - 1)
+		resize(&c.base, m)
+		if m > 0 && j0 == 0 {c.base[0] = 0}
+		for j in j0 ..< m - 1 {c.base[j + 1] = c.base[j] + filter_ctx_rows_of(doc, j)}
+		// Cached starts at or past match j0's rows may describe the old rows.
+		if m > 0 {
+			floor := c.base[j0]
+			for k in 0 ..< FILTER_CTX_LC {if c.lc_ri[k] - 1 >= floor {c.lc_ri[k] = 0}}
+		}
+		c.valid = m
+		c.tail_len = -1
+	}
+	if m == 0 {
+		c.count = 0
+		return
+	}
+	if c.tail_len != doc.pt.length || c.tail_ls != doc.filter_lines[m - 1] {
+		c.tail_after = filter_ctx_tail_walk(doc, doc.filter_lines[m - 1], n)
+		c.tail_len, c.tail_ls = doc.pt.length, doc.filter_lines[m - 1]
+	}
+	c.count = c.base[m - 1] + filter_ctx_rows_of(doc, m - 1)
+}
+
+// How many of the `n` lines after the one starting at `ls` exist. Bounded: a
+// line with no break within FILTER_CTX_SCAN_CAP stops the count there (we cannot
+// tell whether a line follows it, so none is claimed). The empty "line" after a
+// final newline is not counted -- grep's convention, and nothing to read.
+@(private = "file")
+filter_ctx_tail_walk :: proc(doc: ^Document, ls, n: int) -> int {
+	p, cnt := ls, 0
+	for cnt < n {
+		nx, ok := filter_ctx_step_fwd(doc, p)
+		if !ok || nx >= doc.pt.length {break}
+		cnt += 1
+		p = nx
+	}
+	return cnt
+}
+
+// The line start after the line starting at `s`, or ok=false when no '\n' is
+// found within FILTER_CTX_SCAN_CAP (or the buffer ends first). The byte AT the
+// cap is checked, so a line of exactly the cap is found, not refused.
+@(private = "file")
+filter_ctx_step_fwd :: proc(doc: ^Document, s: int) -> (int, bool) {
+	e := base.pt_line_end_cap(&doc.pt, s, FILTER_CTX_SCAN_CAP)
+	if e >= doc.pt.length || byte_at(doc, e) != '\n' {return -1, false}
+	return e + 1, true
+}
+
+// The start of the line before the one starting at `s`, bounded the same way;
+// pt_line_start_cap's `exact` is the honesty bit.
+@(private = "file")
+filter_ctx_step_back :: proc(doc: ^Document, s: int) -> (int, bool) {
+	if s <= 0 {return -1, false}
+	ls, exact := base.pt_line_start_cap(&doc.pt, s - 1, FILTER_CTX_SCAN_CAP)
+	if !exact {return -1, false}
+	return ls, true
+}
+
+// Match i's row counts, by arithmetic on line numbers (the block comment above).
+// Defensive against a non-increasing line list (a test fixture's, never the
+// worker's): every count clamps at 0.
+filter_ctx_counts :: proc(doc: ^Document, i: int) -> (gap, hidden, before, after: int) {
+	N := doc.filter_ctx.n
+	m := len(doc.filter_lines)
+	L := doc.filter_line_nos[i]
+	prev_hi := 0
+	if i > 0 {
+		lp := doc.filter_line_nos[i - 1]
+		prev_hi = lp + clamp(L - 1 - lp, 0, N)
+	}
+	lo := min(max(L - N, prev_hi + 1, 1), L)
+	before = max(0, L - lo)
+	if i > 0 && lo > prev_hi + 1 {
+		gap, hidden = 1, lo - prev_hi - 1
+	}
+	if i + 1 < m {
+		after = clamp(doc.filter_line_nos[i + 1] - 1 - L, 0, N)
+	} else {
+		after = doc.filter_ctx.tail_after
+	}
+	return
+}
+
+@(private = "file")
+filter_ctx_rows_of :: proc(doc: ^Document, i: int) -> int {
+	gap, _, before, after := filter_ctx_counts(doc, i)
+	return gap + before + 1 + after
+}
+
+// The line start of match i's context line at distance `d` (d < 0 before, d > 0
+// after), whose row index is `ri`: one bounded step from its neighbour toward
+// the match, which is itself cached, so a drawn group costs each line once.
+// ok=false = .Unread: that line, or one between it and the match, has no break
+// within the cap.
+filter_ctx_line_start :: proc(doc: ^Document, i, d, ri: int) -> (ls: int, ok: bool) {
+	if d == 0 {return doc.filter_lines[i], true}
+	c := &doc.filter_ctx
+	slot := ri % FILTER_CTX_LC
+	if c.lc_ri[slot] == ri + 1 {
+		v := c.lc_off[slot]
+		return v, v >= 0
+	}
+	from: int
+	fok: bool
+	if d < 0 {
+		from, fok = filter_ctx_line_start(doc, i, d + 1, ri + 1)
+		if fok {ls, ok = filter_ctx_step_back(doc, from)}
+	} else {
+		from, fok = filter_ctx_line_start(doc, i, d - 1, ri - 1)
+		if fok {ls, ok = filter_ctx_step_fwd(doc, from)}
+	}
+	c.lc_ri[slot], c.lc_off[slot] = ri + 1, ls if ok else -1
+	return ls if ok else -1, ok
+}
+
+// The start of match i's first READABLE row: its deepest readable before-line,
+// else the match itself. What a Gap in front of that row (or an Unread
+// after-line of match i-1) uses as its line start.
+@(private = "file")
+filter_ctx_group_start :: proc(doc: ^Document, i: int) -> int {
+	gap, _, before, _ := filter_ctx_counts(doc, i)
+	mri := doc.filter_ctx.base[i] + gap + before
+	for d := -before; d < 0; d += 1 {
+		if ls, ok := filter_ctx_line_start(doc, i, d, mri + d); ok {return ls}
+	}
+	return doc.filter_lines[i]
 }
 
 filter_row_count :: proc(doc: ^Document) -> int {
 	if doc == nil {return 0}
-	return len(doc.filter_lines)
+	filter_ctx_sync(doc)
+	return doc.filter_ctx.count
+}
+
+// --- THE writers of filter_lines / filter_line_nos ------------------------------
+//
+// Nothing else appends, pops, clears or swaps the two arrays, and nothing outside
+// these and the row model indexes them (filterctxtest's source guard holds both).
+// One writer is what lets the context-row index (Filter_Ctx) key on a low-water
+// mark: every write that can remove or change an entry lowers `valid`, so an index
+// built over the old entries cannot outlive them -- find_extend's pop-and-re-append
+// keeps filter_gen, and an index keyed on filter_gen alone would keep stale rows.
+
+// Append a matching line, deduped against the last one (matches are sorted, so
+// same-line matches are adjacent).
+filter_lines_push :: proc(doc: ^Document, ls, line_no: int) {
+	if n := len(doc.filter_lines); n > 0 && doc.filter_lines[n - 1] == ls {return}
+	append(&doc.filter_lines, ls)
+	append(&doc.filter_line_nos, line_no)
+}
+
+// Keep the first `n` entries.
+filter_lines_trim :: proc(doc: ^Document, n: int) {
+	n := clamp(n, 0, len(doc.filter_lines))
+	resize(&doc.filter_lines, n)
+	resize(&doc.filter_line_nos, min(n, len(doc.filter_line_nos)))
+	doc.filter_ctx.valid = min(doc.filter_ctx.valid, n)
+}
+
+// Drop every entry whose line starts at or past `ls` (an append's re-scan point).
+filter_lines_trim_at :: proc(doc: ^Document, ls: int) {
+	n := len(doc.filter_lines)
+	for n > 0 && doc.filter_lines[n - 1] >= ls {n -= 1}
+	filter_lines_trim(doc, n)
+}
+
+filter_lines_reset :: proc(doc: ^Document) {filter_lines_trim(doc, 0)}
+
+// The held re-run's swap: move the list aside (the document is left empty) and
+// later put it back, or free it. The index is rebuilt from scratch after either.
+filter_lines_take :: proc(doc: ^Document) -> (lines, nos: [dynamic]int) {
+	lines, nos = doc.filter_lines, doc.filter_line_nos
+	doc.filter_lines, doc.filter_line_nos = {}, {}
+	doc.filter_ctx.valid = 0
+	return
+}
+
+filter_lines_put :: proc(doc: ^Document, lines, nos: [dynamic]int) {
+	delete(doc.filter_lines)
+	delete(doc.filter_line_nos)
+	doc.filter_lines, doc.filter_line_nos = lines, nos
+	doc.filter_ctx.valid = 0
 }
 
 filter_row_at :: proc(doc: ^Document, ri: int) -> (r: Filter_Row, ok: bool) {
-	if doc == nil || ri < 0 || ri >= len(doc.filter_lines) {return}
-	r.kind = .Match
-	r.line_start = doc.filter_lines[ri]
-	r.line_no = doc.filter_line_nos[ri] if ri < len(doc.filter_line_nos) else 0
-	r.fi = ri
+	if doc == nil || ri < 0 || ri >= filter_row_count(doc) {return} // count syncs the index
+	c := &doc.filter_ctx
+	if c.n == 0 {
+		r.kind = .Match
+		r.line_start = doc.filter_lines[ri]
+		r.line_no = doc.filter_line_nos[ri] if ri < len(doc.filter_line_nos) else 0
+		r.fi = ri
+		return r, true
+	}
+	// The match whose group holds ri: the last i with base[i] <= ri.
+	lo, hi := 0, len(c.base)
+	for hi - lo > 1 {
+		mid := (lo + hi) / 2
+		if c.base[mid] <= ri {lo = mid} else {hi = mid}
+	}
+	i := lo
+	k := ri - c.base[i]
+	gap, hidden, before, _ := filter_ctx_counts(doc, i)
+	L := doc.filter_line_nos[i]
+	r.fi = i
+	if gap == 1 && k == 0 {
+		r.kind, r.gap, r.hidden = .Gap, .Hidden, hidden
+		r.line_no = L - before - hidden
+		r.line_start = filter_ctx_group_start(doc, i)
+		return r, true
+	}
+	d := k - gap - before // -before..-1 before-lines, 0 the match, 1.. after-lines
+	r.line_no = L + d
+	if d == 0 {
+		r.kind, r.line_start = .Match, doc.filter_lines[i]
+		return r, true
+	}
+	if ls, lok := filter_ctx_line_start(doc, i, d, ri); lok {
+		r.kind, r.line_start = .Context, ls
+		return r, true
+	}
+	// Unread: a Gap whose line start is the next REAL row's, as every Gap's is.
+	r.kind, r.gap, r.hidden = .Gap, .Unread, 1
+	if d < 0 {
+		r.line_start = doc.filter_lines[i]
+		for dd := d + 1; dd < 0; dd += 1 {
+			if ls, lok := filter_ctx_line_start(doc, i, dd, ri + (dd - d)); lok {
+				r.line_start = ls
+				break
+			}
+		}
+	} else if i + 1 < len(doc.filter_lines) {
+		r.line_start = filter_ctx_group_start(doc, i + 1)
+	} else {
+		r.line_start = doc.pt.length // unreachable: the tail walk never counts an unread line
+	}
 	return r, true
 }
 
 // The row whose line holds byte `off`: the last row whose line start is at or
-// before it, by binary search. ok is false only when `off` lies before the first
-// row. It does NOT prove `off` is on that row's line rather than on a hidden
-// line after it -- filter_off_listed answers that, at the cost of a bounded scan.
+// before it. ok is false only when `off` lies before the first row. It does NOT
+// prove `off` is on that row's line rather than on a hidden line after it --
+// filter_off_listed answers that, at the cost of a bounded scan.
 //
-// Through filter_row_at, not filter_lines: once context rows exist the row index
-// and the filter_lines index differ, and this is the search every consumer leans
-// on. A Gap row shares its line start with the row after it, and the search
-// returns the LAST row at or before `off` -- so an offset never resolves to a
-// Gap, it resolves to the real row the gap precedes.
+// A Gap row shares its line start with the row after it, and this returns the
+// LAST real row at or before `off` -- so an offset never resolves to a Gap, it
+// resolves to the real row the gap precedes.
+//
+// By MATCH, not by row: a binary search over filter_lines for the last match at
+// or before `off`, then at most N cached walks over that match's after-lines and
+// the next match's before-lines. Searching rows by filter_row_at would make every
+// probe a walk under context.
 filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
 	n := filter_row_count(doc)
 	if n == 0 {return 0, false}
-	if r0, _ := filter_row_at(doc, 0); off < r0.line_start {return 0, false}
-	lo, hi := 0, n // invariant: row(lo).line_start <= off, answer in [lo, hi)
+	c := &doc.filter_ctx
+	m := len(doc.filter_lines)
+	// i = the last match whose line starts at or before off, -1 if none.
+	lo, hi := -1, m // invariant: filter_lines[lo] <= off (lo = -1: none), answer in [lo, hi)
 	for hi - lo > 1 {
 		mid := (lo + hi) / 2
-		if r, _ := filter_row_at(doc, mid); r.line_start <= off {lo = mid} else {hi = mid}
+		if doc.filter_lines[mid] <= off {lo = mid} else {hi = mid}
 	}
-	return lo, true
+	i := lo
+	if c.n == 0 {
+		if i < 0 {return 0, false}
+		return i, true
+	}
+	// The next match's before-lines come after everything of match i's: the
+	// deepest-numbered (closest to the match) one at or before off wins.
+	if j := i + 1; j < m {
+		gap, _, before, _ := filter_ctx_counts(doc, j)
+		mri := c.base[j] + gap + before
+		for d := -1; d >= -before; d -= 1 {
+			ls, lok := filter_ctx_line_start(doc, j, d, mri + d)
+			if !lok {break}
+			if ls <= off {return mri + d, true}
+		}
+	}
+	if i < 0 {return 0, false}
+	gap, _, before, after := filter_ctx_counts(doc, i)
+	mri := c.base[i] + gap + before
+	best := 0
+	for d in 1 ..= after {
+		ls, lok := filter_ctx_line_start(doc, i, d, mri + d)
+		if !lok || ls > off {break}
+		best = d
+	}
+	return mri + best, true
+}
+
+// The top row as something that survives a rebuild of the rows (a reload's
+// re-run, a held re-run, jump-and-return): its line start, and how many Gap rows
+// above the real row it is -- a Gap shares its line start with the row after it,
+// so the line start alone would land one row low. ok is false with no rows.
+filter_top_ref :: proc(doc: ^Document) -> (line, back: int, ok: bool) {
+	r, rok := filter_row_at(doc, doc.filter_top)
+	if !rok {return -1, 0, false}
+	ri, _ := filter_row_of(doc, r.line_start)
+	return r.line_start, max(0, ri - doc.filter_top), true
+}
+
+// The first row at or after line start `line`, stepped back over up to `back`
+// Gap rows that share it (filter_top_ref's pair). 0 when the list is empty or
+// `line` precedes it. The caller clamps against the bottom.
+filter_top_resolve :: proc(doc: ^Document, line, back: int) -> int {
+	i, ok := filter_row_of(doc, line)
+	if !ok {return 0}
+	if r, _ := filter_row_at(doc, i); r.line_start < line {return i + 1}
+	for _ in 0 ..< back {
+		p, pok := filter_row_at(doc, i - 1)
+		if !pok || p.kind != .Gap || p.line_start != line {break}
+		i -= 1
+	}
+	return i
 }
 
 // Does row `ri`'s line hold byte `off` -- is there no line break in
@@ -2077,19 +2553,21 @@ filter_ensure_caret_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: 
 	if doc_wraps(doc) {
 		// By VISUAL rows (F7): the caret's sub-row within [top, top + drawn),
 		// landing below the view on the last wholly visible row.
-		cv := filter_vrow_start(doc, t, off)
-		tv := filter_top_start(doc, t)
-		if cv < tv {
-			filter_set_top(doc, cv)
+		// Screen positions (Filter_VPos), so a Gap row on screen counts as the
+		// row it takes.
+		cv := Filter_VPos{ri, filter_vrow_start(doc, t, off)}
+		tv := filter_top_vpos(doc, t)
+		if filter_vpos_less(cv, tv) {
+			filter_set_top_vpos(doc, cv)
 		} else {
-			vs, seen := tv, false
+			p, seen := tv, false
 			for _ in 0 ..< max(1, drawn) {
-				if vs == cv {seen = true;break}
-				nv, more := filter_next_row(doc, t, vs)
+				if p == cv {seen = true;break}
+				np, more := filter_vpos_next(doc, t, p)
 				if !more {break}
-				vs = nv
+				p = np
 			}
-			if !seen {filter_set_top(doc, filter_back_rows(doc, t, cv, max(1, rows) - 1))}
+			if !seen {filter_set_top_vpos(doc, filter_vpos_back(doc, t, cv, max(1, rows) - 1))}
 		}
 		filter_clamp_top(doc, t, rows)
 		return
@@ -2241,11 +2719,19 @@ visible_next :: proc(it: ^Visible_Iter) -> (row, start, end, vis_end: int, line_
 			frow, fok := filter_row_at(d, ri)
 			if !fok {return}
 			it.ri, it.kind, it.line_no, it.line_st = ri, frow.kind, frow.line_no, frow.line_start
-			it.cur_wrap = filter_line_wraps(d, frow.line_start)
+			it.gap, it.hidden = frow.gap, frow.hidden
+			// A Gap has no bytes: one row, never wrapped -- and its line start is the
+			// NEXT row's, so asking whether that line wraps would read the next row.
+			it.cur_wrap = frow.kind != .Gap && filter_line_wraps(d, frow.line_start)
 			it.pos = filter_top_start(d, it.t) if it.r == 0 else frow.line_start
 		}
 		start = it.pos
-		if it.cur_wrap {
+		if it.kind == .Gap {
+			// start = end = vis_end = the next row's line start, no byte read
+			// (spec §2): a press on it resolves to the next row by construction.
+			end, line_end = start, true
+			it.fresh = true
+		} else if it.cur_wrap {
 			wrapped = true
 			end, line_end = wrap_row_end(d, it.t, start, d.view_cols, it.line_st)
 			it.fresh = line_end || end <= start
@@ -2938,6 +3424,9 @@ Document :: struct {
 	// during its pass. Without it a filtered view shows matching lines with no
 	// indication of where in the file they came from.
 	filter_line_nos: [dynamic]int,
+	// The context-row index over the two arrays above (Filter_Ctx, HANDOFF §6dx).
+	// Written by filter_ctx_sync and lowered by the filter_lines_* writers.
+	filter_ctx:   Filter_Ctx,
 	filter_top:   int, // index into the row model (filter_row_at)
 	// Bumped by every search restart (search_reset): a query change, a toggle,
 	// an edit-driven re-run. The filter selection records the generation it was
@@ -2975,6 +3464,11 @@ Find :: struct {
 	// labelled toggles, which only means anything once all three exist.
 	case_sens:    bool, // match case exactly
 	whole_word:   bool, // the match must not be flanked by word characters
+	// The filter view shows FILTER_CONTEXT_LINES around each match (HANDOFF §6dx).
+	// A view setting with the toggles' lifetime: it survives a query change,
+	// growth, jump-and-return and a reload (doc_reload_carry_take copies it).
+	// `context` is an Odin keyword, hence the name.
+	show_context: bool,
 	query:        [dynamic]u8, // UTF-8
 	replace:      [dynamic]u8,
 	// Slices into the Search arrays, re-sliced once per frame to whatever the
@@ -3323,6 +3817,7 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.find.replace)
 	delete(doc.filter_lines)
 	delete(doc.filter_line_nos)
+	delete(doc.filter_ctx.base)
 	delete(doc.table_widths)
 	delete(doc.table_align)
 	delete(doc.table_user_w)
@@ -6082,11 +6577,17 @@ Filter_Copy :: enum u8 {
 // remaining budget as the cap -- never the display row's RENDER_LINE_CAP, which
 // would silently truncate a long line (Shape A). A line longer than the budget
 // is over the limit by definition and refuses the copy.
-filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := context.allocator) -> (s: string, res: Filter_Copy, lines: int) {
+//
+// Across a Gap (context lines, HANDOFF §6dx) it emits `--` and the terminator,
+// grep's separator, when the selection has bytes on both sides of it -- a
+// silently joined excerpt reads as contiguous text. `unread`, when given, counts
+// the .Unread gaps crossed: lines the copy could not include, which the notice
+// names.
+filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := context.allocator, unread: ^int = nil) -> (s: string, res: Filter_Copy, lines: int) {
 	lo, hi, ok := filter_sel_range(doc)
 	if !ok || lo >= hi {return "", .Empty, 0}
 	buf := make([dynamic]u8, 0, min(hi - lo, limit, 1 << 20), allocator)
-	_, res, lines = filter_sel_walk(doc, lo, hi, limit, &buf)
+	_, res, lines = filter_sel_walk(doc, lo, hi, limit, &buf, unread)
 	if res != .Ok {
 		delete(buf)
 		return "", res, 0
@@ -6110,7 +6611,7 @@ filter_sel_measure :: proc(doc: ^Document, limit := SEL_LINE_CAP) -> (bytes, lin
 // The one walk behind the copy and the count. Appends to `out` when it is not
 // nil; either way returns the bytes produced, so far as `limit` allows.
 @(private = "file")
-filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -> (total: int, res: Filter_Copy, lines: int) {
+filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, unread: ^int = nil) -> (total: int, res: Filter_Copy, lines: int) {
 	// ONLY LISTED ROWS are ever emitted. The walk starts at the row whose line
 	// holds `lo` -- or, when `lo` is not on a listed line (a stale selection whose
 	// line left the list: an append that grew it past the match, a re-run that
@@ -6128,6 +6629,8 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -
 	term: [2]u8
 	nterm := 0
 	first := true
+	gap_pending, unread_pending := false, 0
+	if unread != nil {unread^ = 0}
 	// Through the row that CONTAINS hi, inclusive (spec §4: "to filter_row_of(hi)").
 	// A selection that ends at the start of a row -- Shift+Down from column 0 --
 	// takes that row's empty segment, so the join before it is copied: three
@@ -6136,7 +6639,14 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -
 	for ; ri < filter_row_count(doc); ri += 1 {
 		r, _ := filter_row_at(doc, ri)
 		if r.line_start > hi {break}
-		if r.kind == .Gap {continue}
+		if r.kind == .Gap {
+			// Owed to the next row: a separator if the selection carries bytes past it.
+			if !first {
+				gap_pending = true
+				if r.gap == .Unread {unread_pending += 1}
+			}
+			continue
+		}
 		start := max(lo, r.line_start)
 		budget := limit - total - nterm
 		if budget < 0 {return total, .Too_Large, 0}
@@ -6146,7 +6656,18 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8) -
 		if !first {
 			if out != nil {append(out, ..term[:nterm])}
 			total += nterm
+			// Bytes on both sides: everything before (the walk has emitted a row)
+			// and this row is inside the selection, not merely touched at its
+			// start (a selection ending at column 0 after a gap copies no `--`).
+			if gap_pending && r.line_start < hi {
+				sep := "--\n" if nterm < 2 else "--\r\n"
+				if total + len(sep) > limit {return total, .Too_Large, 0}
+				if out != nil {append(out, sep)}
+				total += len(sep)
+				if unread != nil {unread^ += unread_pending}
+			}
 		}
+		gap_pending, unread_pending = false, 0
 		first = false
 		if n := end - start; n > 0 {
 			if total + n > limit {return total, .Too_Large, 0}
@@ -6380,6 +6901,9 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 	for n < len(out) {
 		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
 		if !ok {break}
+		// A Gap is never selectable: it shares its offset with the next row, so the
+		// overlap test alone would paint it (spec §3).
+		if it.kind == .Gap {continue}
 		if lo <= end && hi > start { // selection overlaps [start, end]
 			rhs := 0 if wrapped else H_SCROLL
 			startcol := min(line_cell_col(doc, t, start, max(start, lo)), VISIBLE_COLS)
@@ -6469,6 +6993,7 @@ doc_bookmark_rects :: proc(doc: ^Document, t: ^plat.Text, px: f32, rows: int, ou
 	for n < len(out) {
 		row, start, _, _, _, _, ok := visible_next(&it)
 		if !ok {break}
+		if it.kind == .Gap {continue} // shares the next row's start, not its mark
 		if _, found := bookmark_find(doc, start); !found {continue}
 		out[n] = {pos = {x, row_rect_y(px, row)}, size = {w, lh}, color = col}
 		n += 1
@@ -7012,6 +7537,7 @@ Draw_Trace_Row :: struct {
 	ri, line_no:         int, // filter view: the row model's index and real line number
 	x0:                  f32, // where the row's first glyph was drawn
 	hl:                  []plat.Text_Span, // the row's syntax spans as drawn (temp-allocated)
+	kind:                Filter_Row_Kind, // filter view: the row's kind as drawn
 }
 Draw_Trace :: struct {
 	rows: [dynamic]Draw_Trace_Row, // temp-allocated by doc_draw
@@ -7094,8 +7620,20 @@ doc_draw :: proc(
 		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
 		if trace != nil {
 			if trace.rows == nil {trace.rows = make([dynamic]Draw_Trace_Row, 0, rows, context.temp_allocator)}
-			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x, nil})
+			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x, nil, it.kind})
 		}
+
+		// The filter view's context lines (HANDOFF §6dx): a Gap is a label and no
+		// bytes, drawn at the text's left edge and NOT panned -- it says what is
+		// missing, which does not move with the columns -- and a context row is
+		// muted text with no lexer, no rules and no lex-state resync (it is there
+		// for its neighbourhood; colouring it would make it compete with the hit).
+		if it.kind == .Gap {
+			plat.text_draw(gfx, t, filter_gap_label(it.gap, it.hidden), col_x(char_w, 0, 0), row_y, px, g_theme[.Text_Muted], .Doc)
+			continue
+		}
+		row_fg := g_theme[.Text_Muted] if it.kind == .Context else fg
+		plain := it.kind == .Context
 
 		draw_len := min(vis_end - start, len(line_buf))
 		n := base.pt_read(&doc.pt, start, line_buf[:draw_len])
@@ -7137,7 +7675,7 @@ doc_draw :: proc(
 			// the exact proc this draws with rather than a duplicate that could
 			// quietly diverge from it.
 			hl_n := 0 // hl_buf is hoisted above the loop -- see its comment there
-			if hl_lexer != nil {
+			if hl_lexer != nil && !plain {
 				if doc_filtering(doc) {
 					// Non-contiguous row: can't inherit state from the row
 					// above (see hl_state's comment), so resolve it here,
@@ -7194,7 +7732,7 @@ doc_draw :: proc(
 			// above. rules_active() is a length check, so a machine with no
 			// rules.txt pays one compare per row for the feature.
 			rules_n := 0
-			if rules_active() {
+			if rules_active() && !plain {
 				rules_n = rules_row_spans(line_buf[:n], rules_buf[:])
 			}
 
@@ -7204,13 +7742,13 @@ doc_draw :: proc(
 				spans = merged[:highlight_merge_row(link_spans[:], hl_buf[:hl_n], rules_buf[:rules_n], merged)]
 			}
 			if spans != nil {
-				plat.text_draw_spans(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, fg, spans, .Doc)
+				plat.text_draw_spans(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, row_fg, spans, .Doc)
 			} else {
 				// + ind_x, exactly as the spans branch above. A row with no syntax,
 				// link or rule spans takes this path, so missing it here meant plain
 				// prose -- the common case -- drew at the wrong origin on a
 				// continuation row while highlighted text drew at the right one.
-				plat.text_draw(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, fg, .Doc)
+				plat.text_draw(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, row_fg, .Doc)
 			}
 		}
 
@@ -7224,6 +7762,22 @@ doc_draw :: proc(
 		}
 	}
 	return
+}
+
+// A Gap row's text (spec §Drawing): the exact hidden count with thousands
+// grouped, or the Unread wording. Temp-allocated.
+filter_gap_label :: proc(gap: Filter_Gap, hidden: int) -> string {
+	if gap == .Unread {return "-- line too long to show --"}
+	if hidden == 1 {return "-- 1 line --"}
+	digits := fmt.tprintf("%d", hidden)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "-- ")
+	for c, i in digits {
+		if i > 0 && (len(digits) - i) % 3 == 0 {strings.write_byte(&sb, ',')}
+		strings.write_rune(&sb, c)
+	}
+	strings.write_string(&sb, " lines --")
+	return strings.to_string(sb)
 }
 
 // The caret's point on ONE visual row, or ok=false when it is not on that row.
@@ -7254,6 +7808,7 @@ doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: i
 	for {
 		row, start, _, vis_end, line_end, wrapped, more := visible_next(&it)
 		if !more {break}
+		if it.kind == .Gap {continue} // doc_draw draws no caret on a Gap (it shares the next row's start)
 		rhs := 0 if wrapped else H_SCROLL
 		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
 		n := base.pt_read(&doc.pt, start, line_buf[:min(vis_end - start, len(line_buf))])
@@ -7312,12 +7867,19 @@ gutter_rows :: proc(doc: ^Document, t: ^plat.Text, rows: int, allocator := conte
 		// The number comes from the row the iterator just returned (it.line_no),
 		// not from filter_top + row: under wrap and context rows a screen row is
 		// not a line index. Only a row that STARTS its line is numbered, like the
-		// editor's continuation rows.
+		// editor's continuation rows; a Gap is never numbered. The filter caret's
+		// line is `current` (§8), as the editor's is.
+		cur_ls := -1
+		if vc, show := doc_view_caret(doc); show {
+			if ri, rok := filter_row_of(doc, vc); rok {
+				if r, _ := filter_row_at(doc, ri); r.kind != .Gap {cur_ls = r.line_start}
+			}
+		}
 		for {
 			row, start, _, _, _, _, ok := visible_next(&it)
 			if !ok {break}
 			if start == it.line_st && it.line_no > 0 && it.kind != .Gap {
-				append(&out, Gutter_Row{row = row, line = it.line_no})
+				append(&out, Gutter_Row{row = row, line = it.line_no, current = start == cur_ls})
 			}
 		}
 		return out[:]
