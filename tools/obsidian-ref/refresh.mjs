@@ -66,6 +66,22 @@ const evalJs = async (expr) => {
 	return r.result.value;
 };
 
+// --- the open vault must BE the scratch vault, before any write -----------------------
+// Whatever answers on the port is trusted for nothing: it could be another Obsidian
+// started with a debug port on a real vault. Every write below -- the fixture copies,
+// setConfig, changeTheme -- happens only after the vault it has open is proven to be
+// VAULT (2026-12-10 review, finding 4). Read-only: one property read.
+{
+	const norm = p => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+	let open = '';
+	try { open = await evalJs(`app && app.vault && app.vault.adapter ? app.vault.adapter.basePath : ''`); }
+	catch (e) { open = ''; }
+	if (!open || norm(open) !== norm(VAULT)) {
+		console.error(`refusing: the Obsidian on 127.0.0.1:${PORT} has ${JSON.stringify(open || '(no vault)')} open, not the scratch vault ${JSON.stringify(VAULT)}; nothing was written`);
+		ws.close(); process.exit(4);
+	}
+}
+
 // --- deterministic JSON: sorted keys, one node per line --------------------------
 const sortKeys = v => Array.isArray(v) ? v.map(sortKeys) : (v && typeof v === 'object') ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])])) : v;
 export function writeDump(file, dump) {
