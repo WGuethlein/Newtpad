@@ -12189,6 +12189,97 @@ grid cell menu's Copy_Row row has no case`.
 - The link row in the preview was verified headless (`ctxmenusurfacetest`), not live.
 
 
+## 6dx. Context lines in the filter view (2026-12-10, v0.110.0, branch `feat/filter-context`)
+
+Spec: `docs/superpowers/specs/2026-12-09-filter-context-lines-design.md`, tasks X1–X8.
+
+### What the owner asked, and decided
+
+*"I want to be able to right-click and inspect the surrounding lines without losing the ctrl+L
+page."* Decided: ONE global switch at ±3 (no radius stepping, no per-row expand); Alt+X in the find
+bar and list, "Show Context Lines" in the palette, and a checkable row in the filter view's menu;
+context rows in `Text_Muted` with no syntax or rule colour; a copy across a gap puts `--` on its own
+line; a gap is never selectable; the toggle keeps the clicked (or caret, or top) row on the same
+screen row; the switch survives a query change, growth, Enter-and-Ctrl+L and a reload.
+
+### The model
+
+Rows are arithmetic over the match list, never materialised. `Filter_Ctx` holds `base[i]`, the
+first row of match i's group (a prefix sum), plus the last match's `tail_after` and a 256-entry
+cache of context line starts. Match i's group is `[Gap] before… Match after…`; `before`/`after`
+are clipped by the neighbours (`after = min(N, L[i+1]-1-L[i])`), and a gap exists iff the groups do
+not touch. `filter_row_at` is a binary search on `base`; `filter_row_of` is a binary search on the
+matches, then a short walk. Line starts come from bounded walks (`FILTER_CTX_SCAN_CAP`, 64 KB):
+a line the walk cannot cross is an honest `.Unread` gap row ("-- line too long to show --"), never a
+guessed offset (Shape A). A Gap row has no bytes and starts where the next row does; under wrap the
+scroll position is a `Filter_VPos{ri, vs}`, so a gap is one screen row both ways.
+
+The list has ONE writer: `filter_lines_push/trim/trim_at/reset/take/put`, and `filterctxtest`'s
+source guard fails any other `filter_lines[` or `filter_line_nos[` outside the writers and the row
+model. Every writer lowers the low-water mark `valid`.
+
+### Tail-follow and the hold
+
+An append goes through `find_extend`'s trim-and-rescan, which keeps `filter_gen`, so rows grow
+under a live selection and the selection survives. The index rebuilds from `valid - 1` (adding a
+match changes its predecessor's after-count), and the tail is re-walked whenever the length or the
+last match changes. A held regex re-run keeps the old list and index on screen; the release resets
+the list, so the index rebuilds once. `filterctxgrowtest` holds every one of these against a fresh
+build. Live: the appended match merged into the bottom group and the selection stayed (driver walk).
+
+### The two bugs the earlier reviews warned about
+
+- **An index keyed on `filter_gen` alone** keeps stale `base` after a pop-and-re-append, which
+  keeps the gen. Keyed on gen AND `valid`. The frame loop happens to read the rows between the trim
+  and the re-push, which hid the sabotage from the end-to-end case; the writer-level case (trim,
+  push, no read between) is the one that fails: `FAIL trim then push, unread between: ... row count
+  15, want 17`.
+- **The top stored as a row index** (or as a line start alone) lands on the wrong row when a Gap is
+  on top, because a Gap shares the next row's start. The reload carry, the hold and the Enter/Ctrl+L
+  return all store `(line, gaps back)` through `filter_top_ref`/`filter_top_resolve`. Sabotaged in
+  the return: `FAIL Ctrl+L comes back with context on and the Gap still on top (row 8 Context, want 7)`.
+
+### Sabotages (each restored)
+
+`>`→`>=` in the gap test (221 random cases differ), no neighbour clip (duplicate lines), the Unread
+step without its `'\n'` check, `doc_selection_rects` without the Gap skip (3 rects, one at the gap),
+`visible_next` reading a Gap's bytes (8 FAILs: the next line drawn twice), the caret-row Gap skip
+(the caret sticks), the anchor not set (8 FAILs), the label panned with `H_SCROLL`, context rows in
+the primary colour, the lexer run on context rows, and `menu_run_pick` without its pressed-row hunk.
+
+### What the batch got wrong
+
+- `filterctxtest`'s first pixel check compared two black images: the mode never set `g_theme`, so
+  every colour was zero and the panned-label sabotage passed. It now sets the theme and asserts both
+  images have ink.
+- The X5 commit skipped match highlights on Context rows; spec §4 keeps a multi-line match's tail
+  highlighted there. Reverted in the X6 commit.
+- The spec's `filterseamtest`/`filterctxkeytest` extensions live in `filterctxtest` instead.
+- The menu row reads "Show Context Lines" (the command's title), not "Show Context".
+- The first ctxmenusurfacetest anchor case could not fail (after `menu_target_apply` the caret IS the
+  pressed row); it now presses inside a kept selection.
+
+### Measured (`filterctxperf`, debug, printed not gated)
+
+100k matches over 1M lines: the index builds in ~1.6 ms, holds ~785 KB; 60-row frames are ~0.4–3 ms
+cold and under 1 ms warm. At the cap (62 KB context lines) a cold frame costs ~5 ms more than a warm
+one; the rest is drawing long lines, which the editor view pays the same. Skipping the lex resync on
+context rows saves ~0.002 ms a frame on an indexed file. The cap stays 64 KB. Nothing touches the
+search worker.
+
+### Owed
+
+- **Field wrap must keep:** a Gap is one row and never wraps (`filter_line_rows` returns it alone;
+  do not ask `filter_line_wraps` about a Gap's line start — it is the next row's); `filter_top_off`
+  is 0 on a Gap; Context rows take no spans (no lexer, no rules — and no field spans, per its own
+  sabotage list); the scroll position is `Filter_VPos`, and `filter_next_row`/`filter_back_rows` are
+  wrappers over `filter_vpos_*` now, not the line numbers its spec cites.
+- Wheel-to-bottom, Enter, Ctrl+L came back one row higher (top 383, was 384) in the driver walk:
+  the wheel and the return clamp with different row counts. Not checked against main.
+- The driver's `layout` does not name gap rows; `state.filter.top_rows` gives the kinds instead.
+- `.Unread` labels every line past an unreadable one "too long", though only the first is.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -12276,7 +12367,11 @@ grid cell menu's Copy_Row row has no case`.
     device, and the banner band and one focus ring off a real `render_frame`), `filterseldragtest`
     (the multi-frame drag, the 8th latch, releases on frames the list does not own), `filterkeytest`
     (keys vs the editor, read-only rule, wrap scrolling, the status bar, and every `Command_Id` against
-    the hidden caret — needs `NEWTPAD_SESSION_DIR`), `filtercopytest`, `filterreturntest`
+    the hidden caret — needs `NEWTPAD_SESSION_DIR`), `filtercopytest`, `filterreturntest`;
+    context lines (§6dx): `filterctxtest` (the source guard, the row model against an oracle,
+    drawn == clickable with gaps, copy, keys, the toggle's anchor, the muted draw off real pixels),
+    `filterctxgrowtest` (append, merge, pop-and-re-append, held re-run, reload), and `filterctxperf`
+    (printed, not gated)
   - File type (§6dm): `filetypeseamtest` — every consumer of a document's type agrees with it across
     (name × content × constructor × source), the sniff corpus, the resolve events, and a source guard
     that nothing outside `filetype.odin` reads an extension; `typememtest` — the remembered-choice
