@@ -10718,6 +10718,69 @@ deactivate, and the deleted-file decision above. **T9** delete the SEH shim, `So
 `safe_copy`, and amend CLAUDE.md's Buffer row and the "never lock the user's file" rule to
 Amendment 1's text.
 
+## 6dp. Context menus act on a target, and the editor has one (2026-12-09, v0.103.0, branch `feat/context-menu`)
+
+Spec: `docs/superpowers/specs/2026-12-09-context-menu-design.md`. Tasks C1–C5 of it; C6–C9 are owed.
+
+### The target model, and why
+
+A context menu now carries a `Menu_Target` (menu.odin): the surface, the document **by gen**, the
+document's `offset_epoch` at capture, and the surface's payload (`Text_Target`, `Gutter_Target`,
+`Preview_Target`, `Header_Target`, `Tab_Target`). `command_table` grew a `target` column; a `.Menu`
+command resolves through `menu_cmd_col` / `menu_cmd_tab` and refuses with
+`MENU_TARGET_STALE_NOTE` when the target is gone. A context pick of an `.Active` command on a document
+surface goes through `menu_target_apply` first, which puts the captured selection back, so Copy
+copies what was right-clicked even if a find merge moved the selection under the open menu.
+`Document.offset_epoch` bumps on every write that can move a byte offset: `pt_edit_replace` (except
+a pure append at the end — a tailed log keeps its menu), `apply_snapshot`, recovery and a forced
+reload. U-04: a `.Menu` command is never in the palette or `keys.txt` — `command_in_palette` reads
+the column, and `palettetest` walks every `Command_Id`.
+
+### What was wrong with the old menus
+
+- `ctx_col` and `ctx_tab` were **slots and columns read at pick time**: close the tab, let a new one
+  land in its slot, and Close Tab closed the newcomer (`ctxmenutargettest` (c) reproduces it).
+- Down on a context menu took `open < 0` for the bare bar and **replaced it with File**.
+- The dropdown's draw **resolved scroll itself**; the height sum measured the filter's search row at
+  0.4 of a row, so the last value fell off an unscrolled list; a context menu at the right edge slid
+  under the pointer instead of flipping. A tab switch or DPI change left the menu up over the wrong
+  document; the palette's exclusion of menu commands was a hand list of six.
+
+### One producer
+
+`menu_layout` is the dropdown's only geometry: box, rows (`Menu_Row_Rect`), lane, bar. The draw, the
+hit-test, the wheel and the scrollbar read it; `menu_settle` resolves scroll in the input phase.
+`ctxmenuseamtest` holds the drawn rows (`Menu_Draw_Trace`) against it over 792 menus and checks
+`doc_caret_point` (the Apps-key anchor) against `doc_draw`'s caret — both go through
+`row_caret_point`. Right presses below the tab strip have one reader, `frame_context_press`, routed
+by the pure `ctx_press_route` (truth table in `pressroutetest`); picks run only as
+`doc = frame_menu_command(` (`stalefocustest`'s source guard).
+
+### Owner's decisions, as built
+
+Short menus exactly as spec §4 (editor: Cut, Copy, Paste, Select All | Find, Filter Lines; gutter:
+Copy, Cut | Toggle Bookmark). A tab switch closes the menu. A gutter right-click selects the line
+unless a selection already covers it. No menus on status cells or find fields (consumed). A right
+press outside an open menu closes it and reopens at the new point. Typed characters are swallowed
+while a context menu is open; a right press while the left button is held is ignored.
+
+### What went wrong
+
+- Adding the `target` field broke 125 positional `{title, category}` rows; they now carry `.Active`.
+- `menutest`'s preview Copy probe read live state; the row now reads the target, so the probe
+  captures one the way the right press does.
+- `menuseam`'s before line was not captured before editing; it was taken from a detached worktree at
+  `7321932`. Identical before and after (16/16 diverge; idempotent true).
+- `tablesorttest`'s 1.80× timing gate failed under load — on the base build too (1.88×). Not this
+  branch.
+
+### Owed
+
+**C6** (the filter-list menu; its right press is consumed today), **C7** (the grid cell menu, with
+Filter to This Value; consumed today), **C8**, **C9**. **Shift+F10**: the driver refuses bare F10
+(`refused_modal_chord`) and sends non-SYS `WM_KEYDOWN`, so it could not be verified; only the Apps key
+is bound. The Apps key does nothing in the table grid or the filter list yet.
+
 ## 6dr. Obsidian parity, batch 1: a measured reference, a ledger, and the typography (2026-12-10, v0.101.0, branch `feat/obsidian-parity-1`)
 
 Wyatt: "I want the markdown previewer to look the exact same as obsidian's in every situation". This
