@@ -52,6 +52,7 @@ when NEWTPAD_TESTS {
 	// replace one. `modeguardtest` enforces that every mode ends here.
 	@(private = "file")
 	mode_done :: proc(name: string, bad: int) -> bool {
+		bad := bad + mode_store_leaks(name)
 		if bad > 0 {
 			fmt.printfln("%s: FAIL -- %d failure(s)", name, bad)
 			os.exit(1)
@@ -66,6 +67,7 @@ when NEWTPAD_TESTS {
 	// the kind of comment-claiming-evidence-it-lacks that §6bc caught eleven of.
 	@(private = "file")
 	mode_done_flag :: proc(name: string, fail: bool) -> bool {
+		fail := fail || mode_store_leaks(name) > 0
 		if fail {
 			fmt.printfln("%s: FAIL", name)
 			os.exit(1)
@@ -432,6 +434,52 @@ when NEWTPAD_TESTS {
 			fmt.println(msg)
 			os.exit(code)
 		}
+		for arm in arms {
+			at := 1 if arm.form == .First else 2
+			if len(os.args) > at && os.args[at] == arm.name {g_headless_mode = true}
+		}
+		if g_headless_mode {
+			// What the per-file type store held as this mode began: mode_done
+			// compares against it, so an entry is blamed on the mode that wrote it.
+			if f, ok := type_memory_file(); ok {
+				data, _ := os.read_entire_file(f, context.temp_allocator)
+				g_store_at_start = strings.clone(string(data))
+			}
+		}
+	}
+
+	// A headless test mode is running (argv named one of this file's arms). The
+	// per-file type store refuses to exist in one unless NEWTPAD_SESSION_DIR names
+	// a scratch root -- see type_memory_file.
+	g_headless_mode: bool
+	@(private = "file")
+	g_store_at_start: string
+
+	headless_store_refused :: proc() -> bool {
+		return g_headless_mode && os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == ""
+	}
+
+	// Entries a mode added to the type store and left there. The only mode allowed
+	// to leave any is none: typememtest's own scratch lives under `<root>\typemem`
+	// and it deletes the store on the way out regardless; the exemption is for the
+	// files it works on mid-run if it exits early. Returns the count, printing each.
+	@(private = "file")
+	mode_store_leaks :: proc(name: string) -> int {
+		if !g_headless_mode {return 0}
+		f, ok := type_memory_file()
+		if !ok {return 0}
+		data, _ := os.read_entire_file(f, context.temp_allocator)
+		leaks := 0
+		text := string(data)
+		for line in strings.split_lines_iterator(&text) {
+			l := strings.trim_right(line, "\r")
+			if l == "" || strings.has_prefix(l, "newtpad-filetypes") {continue}
+			if strings.contains(g_store_at_start, l) {continue}
+			if name == "typememtest" && strings.contains(l, "\\typemem\\") {continue}
+			leaks += 1
+			fmt.printfln("  FAIL %s left an entry in the type store: %q", name, l)
+		}
+		return leaks
 	}
 
 	// modeguardtest's half: the pre-check knows every arm's guard, has a usage
@@ -10493,8 +10541,9 @@ when NEWTPAD_TESTS {
 		li_chk(bad, ce_body(d) == src, fmt.tprintf("undo restores the two-column file (%q)", ce_body(d)))
 		li_chk(bad, !table_filtered(d), "...and drops the filter on the column that is gone")
 		got := ce_drawn(d)
-		// Unfiltered, the walk draws the empty line after the final newline too.
-		li_chk(bad, got == "a,1|b,2|", fmt.tprintf("...so the grid shows every row, not none (%q)", got))
+		// Every data row and nothing else: the empty line after the final newline
+		// is the file's terminator, not a row (table_is_row_start).
+		li_chk(bad, got == "a,1|b,2",fmt.tprintf("...so the grid shows every row, not none (%q)", got))
 		want := table_undo_note({filter = .Column_Gone})
 		li_chk(bad, a.notice == want && strings.contains(want, "COLUMN IS GONE"), fmt.tprintf("...and the notice says the column is gone (%q)", a.notice))
 		// Each reason has its own text.
@@ -10654,11 +10703,12 @@ when NEWTPAD_TESTS {
 			// extension to go on.
 			d: Document
 			d.kind = .Text
-			d.path = "C:\\x.json";chk(&bad, format_kind_for(&d) == .Json, "a .json reads as JSON")
-			d.path = "C:\\x.css";chk(&bad, format_kind_for(&d) == .Css, "a .css reads as CSS")
-			d.path = "C:\\x.scss";chk(&bad, format_kind_for(&d) == .Css, "...and a .scss, which is the same formatter")
-			d.path = "C:\\x.xml";chk(&bad, format_kind_for(&d) == .Xml, "an .xml reads as XML")
-			d.path = "C:\\x.svg";chk(&bad, format_kind_for(&d) == .Xml, "...and an .svg, which is XML")
+			ft_set_path(&d, "C:\\x.json");chk(&bad, format_kind_for(&d) == .Json, "a .json reads as JSON")
+			ft_set_path(&d, "C:\\x.css");chk(&bad, format_kind_for(&d) == .Css, "a .css reads as CSS")
+			ft_set_path(&d, "C:\\x.scss");chk(&bad, format_kind_for(&d) == .Css, "...and a .scss, which is the same formatter")
+			ft_set_path(&d, "C:\\x.sass");chk(&bad, format_kind_for(&d) == .None, "...but NOT a .sass: its indented syntax is not CSS, and the CSS formatter flattened it (audit 05-02)")
+			ft_set_path(&d, "C:\\x.xml");chk(&bad, format_kind_for(&d) == .Xml, "an .xml reads as XML")
+			ft_set_path(&d, "C:\\x.svg");chk(&bad, format_kind_for(&d) == .Xml, "...and an .svg, which is XML")
 
 			// Content, where the extension says nothing. Untitled buffers, so the
 			// sniff is what answers -- built directly rather than through `run`,
@@ -10680,9 +10730,9 @@ when NEWTPAD_TESTS {
 			// HTML is by extension ONLY, and the .Xml fallback for an unextensioned
 			// '<' blob is the deliberate direction: xml_format is the conservative
 			// one of the pair for anything that is not really XML.
-			d.path = "C:\\x.html";chk(&bad, format_kind_for(&d) == .Html, "a .html reads as HTML")
-			d.path = "C:\\x.htm";chk(&bad, format_kind_for(&d) == .Html, "...and a .htm")
-			d.path = "C:\\x.xhtml";chk(&bad, format_kind_for(&d) == .Html, "...and .xhtml, where whitespace still renders")
+			ft_set_path(&d, "C:\\x.html");chk(&bad, format_kind_for(&d) == .Html, "a .html reads as HTML")
+			ft_set_path(&d, "C:\\x.htm");chk(&bad, format_kind_for(&d) == .Html, "...and a .htm")
+			ft_set_path(&d, "C:\\x.xhtml");chk(&bad, format_kind_for(&d) == .Html, "...and .xhtml, where whitespace still renders")
 			sniff(&bad, `<div><span>a</span></div>`, .Xml, "...an untitled tag blob stays XML: '<' cannot tell the two apart")
 		}
 
@@ -13831,6 +13881,822 @@ when NEWTPAD_TESTS {
 		return true
 	}
 
+	// Point a zero-value fixture Document at a path and resolve its type the way a
+	// constructor would. Fixtures that assign `doc.path` by hand used to get their
+	// lexer, grid and formatter from the path on every call; those now come from
+	// the resolved type (filetype.odin), so a hand-built fixture has to resolve it.
+	@(private = "file")
+	ft_set_path :: proc(d: ^Document, path: string) {
+		d.path = path
+		d.file_type, d.type_src = .Plain, .Default
+		doc_type_resolve(d, .Open)
+	}
+
+	// --- `newtpad filetypeseamtest` -- every consumer agrees on the type ---------
+	//
+	// Spec 2026-12-09-file-type-design.md §8. The type has ONE producer
+	// (filetype.odin) and many consumers: the lexer the draw uses, the grid gate,
+	// the markdown gate, the palette's offered rows, Format Document, the grid's
+	// delimiter, the status bar's language cell and the background lex index. This
+	// is the seam test: for a matrix of (name x content x how it was built) it
+	// asserts each consumer's answer is the one the TYPE implies -- so a consumer
+	// that goes back to reading the path, or a producer that decides differently
+	// for doc_open than for doc_from_content, shows up as a disagreement here.
+	//
+	// The source half (ft_seam_source) is the other way a consumer goes wrong: it
+	// stops asking. Nothing outside filetype.odin may read an extension for type
+	// purposes, checked over the program's own text with comments stripped.
+	@(private = "file")
+	Ft_Seam_Ext :: struct {
+		label, file: string, // file "" = untitled (doc_from_content only)
+		known:       File_Type, // the type the name says; Plain = generic, the content decides
+		generic:     bool,
+	}
+
+	@(private = "file")
+	FT_SEAM_EXTS := [?]Ft_Seam_Ext {
+		{".csv", "x.csv", .Csv, false},
+		{".txt", "x.txt", .Plain, true},
+		{"no extension", "noext", .Plain, true},
+		{".log.1", "app.log.1", .Log, false},
+		{".json", "x.json", .Json, false},
+		{".md", "x.md", .Markdown, false},
+		{".xyz", "x.xyz", .Plain, true},
+		{".TSV", "X.TSV", .Tsv, false},
+		{"untitled", "", .Plain, true},
+	}
+
+	@(private = "file")
+	Ft_Seam_Content :: struct {
+		name, text: string,
+		sniffed:    File_Type, // what the content says on a generic name
+	}
+
+	@(private = "file")
+	FT_SEAM_CONTENTS := [?]Ft_Seam_Content {
+		{"comma csv", "id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n", .Csv},
+		{"semicolon csv", "id;name;price\n1;apple;1,5\n2;pear;2,25\n3;plum;0,75\n4;fig;3,5\n5;kiwi;1,1\n", .Csv_Semicolon},
+		{"log", "2026-12-09 10:00:01 INFO started\n2026-12-09 10:00:02 WARN slow\n2026-12-09 10:00:03 ERROR failed\n2026-12-09 10:00:04 INFO done\n", .Log},
+		{"json", "{\n  \"a\": [1, 2],\n  \"b\": \"x\"\n}\n", .Json},
+		{"prose", "It was late, and the rain kept on.\nShe said yes, then no.\nNobody, in the end, knew why.\n", .Plain},
+		{"markdown", "# Title\n\nSome *text* here.\n\n- a\n- b\n", .Plain}, // Markdown is never sniffed
+	}
+
+	// The type a case must resolve to: the name's when it is known, else the
+	// content's. Written out independently of doc_type_resolve, from the table.
+	@(private = "file")
+	ft_seam_expect :: proc(e: Ft_Seam_Ext, c: Ft_Seam_Content) -> File_Type {
+		if !e.generic {return e.known}
+		return c.sniffed
+	}
+
+	// The first-byte answer Format Document falls back to, derived the dumb way.
+	@(private = "file")
+	ft_seam_first_byte_kind :: proc(text: string) -> Format_Kind {
+		for i in 0 ..< len(text) {
+			switch text[i] {
+			case ' ', '\t', '\r', '\n':
+				continue
+			case '{', '[':
+				return .Json
+			case '<':
+				return .Xml
+			}
+			return .None
+		}
+		return .None
+	}
+
+	// Every consumer, asked about `d`, against what type `want` implies. `content`
+	// is the buffer's text, for the formatter's fallback and the lexer sample.
+	@(private = "file")
+	ft_seam_consumers :: proc(bad: ^int, a: ^App, d: ^Document, mt: ^plat.Text, want: File_Type, content, label: string) {
+		t := doc_file_type(d)
+		info := FILE_TYPES[want]
+		untitled := d.path == ""
+		why := make([dynamic]string, context.temp_allocator)
+		if t != want {append(&why, fmt.tprintf("type %v, want %v (src %v)", t, want, d.type_src))}
+		lx, _, _, _ := doc_lexer(d)
+		if lx != info.lexer {append(&why, "doc_lexer is not the type's lexer")}
+		// The draw's own call: highlight_row_spans over the first line colours
+		// something exactly when the type's lexer finds a token there.
+		row := content
+		if nl := strings.index_byte(row, '\n'); nl >= 0 {row = row[:nl]}
+		spans: [HL_MAX_ROW_TOKENS]plat.Text_Span
+		hn, _ := highlight_row_spans(d, transmute([]u8)row, .Normal, spans[:])
+		toks: [HL_MAX_ROW_TOKENS]base.Token
+		tn := 0
+		if info.lexer != nil {
+			n, _ := info.lexer(transmute([]u8)row, .Normal, toks[:])
+			for k in 0 ..< n {if toks[k].kind != .None {tn += 1}}
+		}
+		if (hn > 0) != (tn > 0) {append(&why, fmt.tprintf("highlight_row_spans coloured %d spans where the type's lexer finds %d tokens", hn, tn))}
+		if doc_can_table(d) != (info.delim != 0 || untitled) {append(&why, fmt.tprintf("doc_can_table %v", doc_can_table(d)))}
+		if doc_can_markdown(d) != (info.markdown || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
+		// The palette offers Table View exactly when the gate is open.
+		palette_open(a)
+		append(&a.palette.query, '>')
+		palette_recompute(a)
+		offered := false
+		for r in a.palette.results {if r.cmd == .Toggle_Table {offered = true}}
+		palette_close(a)
+		if offered != doc_can_table(d) {append(&why, fmt.tprintf("palette offers Table View %v, gate %v", offered, doc_can_table(d)))}
+		// Menu enablement reads the same gates.
+		for m in menus {
+			for it in m.items {
+				if it.cmd == .Toggle_Table && item_enabled(a, it) != doc_can_table(d) {append(&why, "View > Table View's enablement disagrees")}
+				if it.cmd == .Toggle_Preview && item_enabled(a, it) != doc_can_markdown(d) {append(&why, "View > Preview's enablement disagrees")}
+			}
+		}
+		want_fk := info.formatter if info.formatter != .None else ft_seam_first_byte_kind(content)
+		if fk := format_kind_for(d); fk != want_fk {append(&why, fmt.tprintf("format_kind_for %v, want %v", fk, want_fk))}
+		if info.delim != 0 {
+			if dl := table_choose_delim(d); dl != info.delim {append(&why, fmt.tprintf("table_choose_delim %q, want %q", rune(dl), rune(info.delim)))}
+		}
+		// The language cell: the type's name, and the command it runs.
+		buf: [STATUS_CELL_MAX]ui.Button
+		L := status_bar_layout(a, d, mt, 1600, 900, 7, &buf)
+		cell := -1
+		for c, i in L.cells {if c.label == info.name {cell = i}}
+		if cell < 0 {
+			append(&why, fmt.tprintf("no status cell reads %q", info.name))
+		} else if Command_Id(L.cells[cell].tag) != FT_CELL_COMMAND {
+			append(&why, fmt.tprintf("the %q cell runs %v", info.name, Command_Id(L.cells[cell].tag)))
+		}
+		// app_activate started the lex index: it runs exactly for a stateful lexer
+		// on an unmapped file.
+		spawned := d.lex_idx.th != nil
+		if spawned != (info.stateful && !d.fv.mapped) {append(&why, fmt.tprintf("lex index spawned %v, stateful %v", spawned, info.stateful))}
+		if spawned && d.lex_idx.lexer != info.lexer {append(&why, "the lex index was built for another lexer")}
+		ok := len(why) == 0
+		if !ok {bad^ += 1}
+		fmt.printfln("  %-4s %s -> %s%s", "ok" if ok else "FAIL", label, FILE_TYPES[t].name, "" if ok else fmt.tprintf("  [%s]", strings.join(why[:], "; ", context.temp_allocator)))
+	}
+
+	// The command the language cell runs: the File Type picker.
+	@(private = "file")
+	FT_CELL_COMMAND :: Command_Id.Set_File_Type
+
+	@(private = "file")
+	ft_seam_app :: proc(a: ^App, d: ^Document) {
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		app_activate(a, app_add(a, d))
+	}
+
+	// One case: build the document, put it in an App, ask every consumer.
+	@(private = "file")
+	ft_seam_case :: proc(bad: ^int, dir: string, mt: ^plat.Text, e: Ft_Seam_Ext, c: Ft_Seam_Content, via_open, user: bool) {
+		if via_open && e.file == "" {return} // an untitled buffer has no file to open
+		// Each case starts with nothing remembered: the user rows below write the
+		// store for these same paths, and a remembered type outranks the extension.
+		ft_seam_forget()
+		path := "" if e.file == "" else fmt.tprintf("%s\\%s", dir, e.file)
+		d := new(Document)
+		if via_open {
+			if werr := os.write_entire_file(path, transmute([]u8)c.text); werr != nil {
+				bad^ += 1
+				fmt.printfln("  FAIL could not write %s", path)
+				free(d)
+				return
+			}
+			doc, ok := doc_open(path)
+			if !ok {
+				bad^ += 1
+				fmt.printfln("  FAIL could not open %s", path)
+				free(d)
+				return
+			}
+			d^ = doc
+		} else {
+			d^ = doc_from_content(transmute([]u8)strings.clone(c.text), path, .UTF8)
+		}
+		a: App
+		defer app_destroy(&a)
+		ft_seam_app(&a, d)
+		want := ft_seam_expect(e, c)
+		how := "doc_open" if via_open else "doc_from_content"
+		if user {
+			// The user's answer, set AFTER activation so the running lex index has
+			// to be rebuilt for the new lexer, and the gates have to flip.
+			want = .Markdown if want != .Markdown else .Csv
+			doc_type_set_user(d, want)
+			how = fmt.tprintf("%s, user %v", how, want)
+		}
+		label := fmt.tprintf("%-12s x %-13s via %s", e.label, c.name, how)
+		ft_seam_consumers(bad, &a, d, mt, want, c.text, label)
+	}
+
+	@(private = "file")
+	ft_seam_forget :: proc() {
+		if store, ok := type_memory_file(); ok {os.remove(store)}
+		type_memory_reset()
+	}
+
+	// --- the corpus: what the sniffer makes of real-shaped files named .txt ---
+	@(private = "file")
+	Ft_Corpus :: struct {
+		file, text: string,
+		want:       File_Type,
+		note:       string, // non-empty: a known confusion, reported but not failed
+	}
+
+	@(private = "file")
+	ft_corpus_build :: proc() -> []Ft_Corpus {
+		pre := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 20 {fmt.sbprintf(&pre, "Report line %d of the preamble that describes the export\n", i)}
+		strings.write_string(&pre, "id,name,value\n")
+		for i in 0 ..< 30 {fmt.sbprintf(&pre, "%d,name%d,%d\n", i, i, i * 7)}
+		out := make([dynamic]Ft_Corpus, context.temp_allocator)
+		append(
+			&out,
+			Ft_Corpus{"prose-commas.txt", "Well, I went to the shop, then home.\nThe weather, as ever, was grim.\nShe said, quietly, that it would pass.\nWe waited, and waited, and waited.\nIn the end, nobody came, and we left.\nIt was, all told, a long day.\n", .Plain, ""},
+			Ft_Corpus{"one-column.txt", "apples\npears\nplums\nfigs\nkiwis\ngrapes\nlemons\n", .Plain, ""},
+			Ft_Corpus{"app-log.txt", "2026-12-09 10:00:01 INFO server started on :8080\n2026-12-09 10:00:02 DEBUG loading config\n2026-12-09 10:00:03 WARN cache cold\n2026-12-09 10:00:04 ERROR upstream timeout\n2026-12-09 10:00:05 INFO retry ok\n", .Log, ""},
+			Ft_Corpus{"log-commas.txt", "2026-12-09T10:00:01Z INFO user=alice, action=login, ok\n2026-12-09T10:00:02Z INFO user=bob, action=view, ok\n2026-12-09T10:00:03Z WARN user=carol, action=login, retry\n2026-12-09T10:00:04Z INFO user=dave, action=logout, ok\n2026-12-09T10:00:05Z ERROR user=erin, action=pay, failed\n", .Log, ""},
+			Ft_Corpus{"tsv.txt", "id\tname\tqty\n1\tapple\t3\n2\tpear\t4\n3\tplum\t5\n4\tfig\t6\n5\tkiwi\t7\n", .Tsv, ""},
+			Ft_Corpus{"semicolon.txt", "id;name;price\n1;apple;1,5\n2;pear;2,25\n3;plum;0,75\n4;fig;3,5\n5;kiwi;1,1\n", .Csv_Semicolon, ""},
+			Ft_Corpus{"json.txt", "{\n  \"name\": \"newtpad\",\n  \"tags\": [\"a\", \"b\"],\n  \"n\": 3\n}\n", .Json, ""},
+			Ft_Corpus{"xml.txt", "<?xml version=\"1.0\"?>\n<root>\n  <item id=\"1\"/>\n</root>\n", .Xml, ""},
+			Ft_Corpus{"README", "Newtpad\n=======\n\nA fast notepad. Build it with build.bat, then run it.\nIt opens txt, json, csv, and logs.\n", .Plain, ""},
+			Ft_Corpus{"source.txt", "#include <stdio.h>\n\nint main(void) {\n    printf(\"hi, there\\n\");\n    return 0;\n}\n", .Plain, ""},
+			Ft_Corpus{"empty.txt", "", .Plain, ""},
+			Ft_Corpus{"blank.txt", "\n\n\n\n", .Plain, ""},
+			Ft_Corpus{"binaryish.txt", "abc\x00def\x01\x02\x03\n", .Plain, ""},
+			Ft_Corpus{"one-line.txt", "a,b,c\n", .Plain, ""},
+			// Ordinary notes the first version mis-called (review round 1).
+			Ft_Corpus{"amounts.txt", "1,234\n5,678\n12,345\n987,654\n1,000\n2,500\n", .Plain, ""},
+			Ft_Corpus{"md-table.txt", "a | b\n---|---\n1 | 2\n3 | 4\n5 | 6\n", .Plain, ""},
+			Ft_Corpus{"memo.txt", "<b>Note</b>: the office is closed on Friday.\nPlease send the reports by Thursday.\nThanks, and see you <i>Monday</i>.\n", .Plain, ""},
+			Ft_Corpus{"day.txt", "Monday\n09:15:00 standup ran long\n10:30:00 dentist\n12:00:00 lunch with Sam\n15:45:00 pick up parcel\n", .Plain, ""},
+			Ft_Corpus{"todo.txt", "Todo\n- check the ERROR in the tax form\n- WARNING: rent due Friday\n- INFO desk closes at 5\n- ask Sam about the DEBUG build\n- DEBUG the printer again\n", .Plain, ""},
+			Ft_Corpus{"preamble.txt", strings.to_string(pre), .Plain, "CSV under a 20-line preamble: the first 50 lines are mostly prose, so it stays Plain Text; Set File Type is the answer"},
+		)
+		return out[:]
+	}
+
+	@(private = "file")
+	ft_seam_corpus :: proc(bad: ^int, dir: string) {
+		fmt.println("-- the corpus, as files named .txt (or nothing) --")
+		cdir := fmt.tprintf("%s\\corpus", dir)
+		if !os.exists(cdir) {os.make_directory(cdir)}
+		for c in ft_corpus_build() {
+			p := fmt.tprintf("%s\\%s", cdir, c.file)
+			if werr := os.write_entire_file(p, transmute([]u8)c.text); werr != nil {
+				li_chk(bad, false, fmt.tprintf("write %s", p))
+				continue
+			}
+			d, ok := doc_open(p)
+			if !ok {
+				li_chk(bad, false, fmt.tprintf("open %s", p))
+				continue
+			}
+			got := d.file_type
+			doc_close(&d)
+			if c.note != "" {
+				fmt.printfln("  note %-18s -> %-16s (known confusion: %s)", c.file, FILE_TYPES[got].name, c.note)
+				continue
+			}
+			li_chk(bad, got == c.want, fmt.tprintf("%-18s -> %-16s want %s", c.file, FILE_TYPES[got].name, FILE_TYPES[c.want].name))
+		}
+	}
+
+	// --- the events: when the type may change, and when it must not ---
+	@(private = "file")
+	ft_seam_open :: proc(path, text: string) -> ^Document {
+		ft_seam_write(path, text)
+		d := new(Document)
+		doc, ok := doc_open(path)
+		if !ok {free(d);return nil}
+		d^ = doc
+		return d
+	}
+
+	@(private = "file")
+	ft_seam_write :: proc(path, text: string) {
+		if werr := os.write_entire_file(path, transmute([]u8)text); werr != nil {fmt.printfln("  FAIL could not write %s: %v", path, werr)}
+	}
+
+	@(private = "file")
+	ft_seam_drop :: proc(d: ^Document) {
+		if d != nil {doc_close(d);free(d)}
+	}
+
+	// The product's own path for an external change: the watcher's poll, then
+	// doc_take_disk_change (settle an edit, detach, then absorb-or-reload) -- the
+	// same procedure main.odin's merge calls, so these events run what ships.
+	@(private = "file")
+	ft_take :: proc(d: ^Document) {
+		t: plat.Text
+		now, _ := watch_poll(d.path, d.disk_stamp)
+		doc_take_disk_change(d, now, &t)
+	}
+
+	// Append to a file in place (the shape a log writer has), so the take below is
+	// a provable append rather than a rewrite.
+	@(private = "file")
+	ft_append :: proc(path, text: string) {
+		f, err := os.open(path, os.O_WRONLY | os.O_APPEND)
+		if err != nil {fmt.printfln("  FAIL could not append to %s: %v", path, err);return}
+		os.write(f, transmute([]u8)text)
+		os.close(f)
+	}
+
+	@(private = "file")
+	ft_seam_events :: proc(bad: ^int, dir: string, mt: ^plat.Text) {
+		fmt.println("-- events: resolve on open, reload, Save As, append, first paste -- never on an edit --")
+		LOG6 :: "2026-12-09 10:00:01 INFO a\n2026-12-09 10:00:02 INFO b\n2026-12-09 10:00:03 WARN c\n2026-12-09 10:00:04 INFO d\n2026-12-09 10:00:05 INFO e\n2026-12-09 10:00:06 INFO f\n"
+		CSV6 :: "id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n"
+		PROSE6 :: "one line of words\nanother line\nand a third\nand a fourth\nand a fifth\nand a sixth\n"
+		{ // an empty .txt that starts filling as a log
+			p := fmt.tprintf("%s\\grow.txt", dir)
+			d := ft_seam_open(p, "")
+			if d != nil {
+				before := d.file_type
+				ft_append(p, LOG6)
+				ft_take(d)
+				li_chk(bad, before == .Plain && d.pt.length == len(LOG6) && d.file_type == .Log && d.type_src == .Sniffed, fmt.tprintf("an empty .txt that fills with a log becomes Log on the append (%v -> %v)", before, d.file_type))
+			} else {li_chk(bad, false, "open grow.txt")}
+			ft_seam_drop(d)
+		}
+		{ // a decided .txt is not re-sniffed by an append -- one a re-sniff WOULD flip
+			// A CSV, decided; then twenty log lines appended. Twenty of twenty-six
+			// records are log lines (77%), so a fresh look calls it Log: only the
+			// rule that an append re-sniffs nothing already decided keeps it CSV.
+			p := fmt.tprintf("%s\\decided.txt", dir)
+			d := ft_seam_open(p, CSV6)
+			if d != nil {
+				was := d.file_type
+				logs := strings.builder_make(context.temp_allocator)
+				for i in 0 ..< 20 {fmt.sbprintf(&logs, "2026-12-09 10:%02d:00 INFO appended line %d\n", i, i)}
+				ft_append(p, strings.to_string(logs))
+				ft_take(d)
+				fresh := base.sniff_type(transmute([]u8)strings.concatenate({CSV6, strings.to_string(logs)}, context.temp_allocator), true)
+				li_chk(bad, fresh.kind == .Log, fmt.tprintf("precondition: the grown file, looked at afresh, is a Log (%v)", fresh.kind))
+				li_chk(bad, was == .Csv && d.pt.length == len(CSV6) + strings.builder_len(logs) && d.file_type == .Csv && d.type_src == .Sniffed, fmt.tprintf("a .txt already judged CSV stays CSV across an append that looks like a log (%v -> %v/%v)", was, d.file_type, d.type_src))
+			} else {li_chk(bad, false, "open decided.txt")}
+			ft_seam_drop(d)
+		}
+		{ // a sniffed CSV in the GRID survives a rewrite caught mid-write
+			// Reproduced live (review round 1): sales.txt in the grid; an editor
+			// rewrites it and the watcher catches the file half-written -- two
+			// lines -- then whole again. The half-written look is a whole file that
+			// says nothing; it must neither drop the type nor take the grid away.
+			p := fmt.tprintf("%s\\rewrite.txt", dir)
+			d := ft_seam_open(p, CSV6)
+			if d != nil {
+				a: App
+				defer app_destroy(&a)
+				ft_seam_app(&a, d)
+				command_dispatch(.Toggle_Table, {}, &a, nil, mt, 10)
+				li_chk(bad, d.table && d.file_type == .Csv && d.type_src == .Sniffed, fmt.tprintf("precondition: a sniffed CSV in the grid (table %v, %v/%v)", d.table, d.file_type, d.type_src))
+				ft_seam_write(p, "id,name,qty\n1,app")
+				ft_take(d)
+				li_chk(bad, d.table && d.file_type == .Csv, fmt.tprintf("a partial rewrite keeps CSV and the grid (table %v, %v/%v, %d lines seen)", d.table, d.file_type, d.type_src, d.type_sniff.lines))
+				ft_seam_write(p, CSV6 + "6,lime,8\n")
+				ft_take(d)
+				li_chk(bad, d.table && d.file_type == .Csv && d.table_delim == ',', fmt.tprintf("...and the full rewrite finds it still in the grid (table %v, %v, delim %q)", d.table, d.file_type, rune(d.table_delim)))
+				// A rewrite to something decidedly NOT delimited -- a guess -- still
+				// may not take the grid away: the type the view was opened on stays.
+				ft_seam_write(p, PROSE6)
+				ft_take(d)
+				li_chk(bad, d.table && d.file_type == .Csv, fmt.tprintf("a rewrite to prose does not throw the grid away on a guess (table %v, %v/%v)", d.table, d.file_type, d.type_src))
+				// A rewrite that re-sniffs to ANOTHER delimiter re-delimits the grid:
+				// the grid's delimiter comes from the type (doc_view_apply).
+				ft_seam_write(p, "id;name;qty\n1;apple;3\n2;pear;4\n3;plum;5\n4;fig;6\n5;kiwi;7\n")
+				ft_take(d)
+				li_chk(bad, d.table && d.file_type == .Csv_Semicolon && d.table_delim == ';', fmt.tprintf("a rewrite as `;` re-delimits the grid from the type (table %v, %v, delim %q)", d.table, d.file_type, rune(d.table_delim)))
+				// The USER may take it away: their type outranks the view.
+				doc_type_set(d, .Plain, .User)
+				li_chk(bad, !d.table, fmt.tprintf("...while the user's Plain Text leaves the grid (table %v)", d.table))
+				// The App owns `d` now; app_destroy (deferred above) frees it.
+			} else {li_chk(bad, false, "open rewrite.txt")}
+		}
+		{ // the grid's delimiter comes from the TYPE, never from a view carried across
+			// A view captured as `,` landing on a document whose type is now `;` --
+			// another window set CSV (semicolon) and this one reloaded, say.
+			u := doc_from_content(transmute([]u8)strings.clone("id;name;qty\n1;apple;3\n2;pear;4\n3;plum;5\n4;fig;6\n5;kiwi;7\n"), "semi.txt", .UTF8)
+			doc_view_apply(&u, Doc_View{table = true, table_delim = ','})
+			li_chk(bad, u.file_type == .Csv_Semicolon && u.table && u.table_delim == ';', fmt.tprintf("doc_view_apply takes the type's delimiter over the view's (%v, table %v, delim %q)", u.file_type, u.table, rune(u.table_delim)))
+			doc_close(&u)
+		}
+		{ // a rotated log, truncated to empty, stays a Log until it refills
+			p := fmt.tprintf("%s\\rotate.txt", dir)
+			d := ft_seam_open(p, LOG6)
+			if d != nil {
+				was := d.file_type
+				ft_seam_write(p, "")
+				ft_take(d)
+				li_chk(bad, was == .Log && d.pt.length == 0 && d.file_type == .Log && d.type_src == .Sniffed, fmt.tprintf("rotation to empty keeps \"Log\" (%v -> %v/%v, %d bytes)", was, d.file_type, d.type_src, d.pt.length))
+				ft_append(p, "2026-12-09 11:00:00 INFO reopened\n")
+				ft_take(d)
+				li_chk(bad, d.file_type == .Log, fmt.tprintf("...and the first line after rotation leaves it a Log (%v)", d.file_type))
+			} else {li_chk(bad, false, "open rotate.txt")}
+			ft_seam_drop(d)
+		}
+		{ // edits never resolve
+			p := fmt.tprintf("%s\\edit.txt", dir)
+			d := ft_seam_open(p, PROSE6)
+			if d != nil {
+				d.cursor, d.anchor = 0, 0
+				doc_insert_text(d, transmute([]u8)string(CSV6 + CSV6))
+				li_chk(bad, d.file_type == .Plain, fmt.tprintf("typing CSV into a Plain .txt leaves it Plain (%v)", d.file_type))
+				e := ft_seam_open(fmt.tprintf("%s\\edit2.txt", dir), LOG6)
+				if e != nil {
+					e.cursor, e.anchor = 0, e.pt.length
+					doc_insert_text(e, transmute([]u8)string(PROSE6))
+					li_chk(bad, e.file_type == .Log, fmt.tprintf("replacing a sniffed log's text leaves it Log (%v)", e.file_type))
+				}
+				ft_seam_drop(e)
+			} else {li_chk(bad, false, "open edit.txt")}
+			ft_seam_drop(d)
+		}
+		{ // reload keeps the user's answer, and re-sniffs a guess
+			p := fmt.tprintf("%s\\reload.txt", dir)
+			d := ft_seam_open(p, CSV6)
+			if d != nil {
+				doc_type_set_user(d, .Plain)
+				doc_reload(d)
+				li_chk(bad, d.file_type == .Plain && d.type_src == .User, fmt.tprintf("reload keeps the user's Plain Text on a CSV-shaped .txt (%v/%v)", d.file_type, d.type_src))
+				doc_type_detect(d)
+				li_chk(bad, d.file_type == .Csv && d.type_src == .Sniffed, fmt.tprintf("Detect from content forgets it (%v/%v)", d.file_type, d.type_src))
+				ft_seam_write(p, LOG6)
+				doc_reload(d)
+				li_chk(bad, d.file_type == .Log, fmt.tprintf("a reload of new content re-sniffs a guess (%v)", d.file_type))
+				// Rewritten as four very long lines: the 64 KiB head cannot judge it.
+				long := strings.repeat("x", 20000, context.temp_allocator)
+				big := fmt.tprintf("%s\n%s\n%s\n%s\n", long, long, long, long)
+				ft_seam_write(p, big)
+				doc_reload(d)
+				li_chk(bad, d.file_type == .Log && d.type_sniff.undecided, fmt.tprintf("a reload too short to judge keeps the last verdict (%v, undecided %v)", d.file_type, d.type_sniff.undecided))
+			} else {li_chk(bad, false, "open reload.txt")}
+			ft_seam_drop(d)
+		}
+		{ // a type change after an edit must not start an index over `original`
+			p := fmt.tprintf("%s\\edited.txt", dir)
+			d := ft_seam_open(p, PROSE6)
+			if d != nil {
+				a: App
+				ft_seam_app(&a, d)
+				d.cursor, d.anchor = 0, 0
+				doc_insert_text(d, transmute([]u8)string("```\n"))
+				doc_type_set_user(d, .Markdown)
+				li_chk(bad, d.lex_idx.th == nil, "Markdown chosen for an EDITED .txt starts no lex index over the stale original (it resyncs)")
+				doc_type_set_user(d, .Plain)
+				app_destroy(&a)
+			} else {li_chk(bad, false, "open edited.txt")}
+		}
+		{ // Save As
+			p := fmt.tprintf("%s\\saveas.txt", dir)
+			d := ft_seam_open(p, CSV6)
+			if d != nil {
+				doc_save_err(d, fmt.tprintf("%s\\saveas.json", dir))
+				li_chk(bad, d.file_type == .Json && d.type_src == .Extension, fmt.tprintf("Save As .json makes a sniffed CSV JSON (%v/%v)", d.file_type, d.type_src))
+				doc_type_set_user(d, .Csv)
+				doc_save_err(d, fmt.tprintf("%s\\saveas.dat", dir))
+				li_chk(bad, d.file_type == .Csv && d.type_src == .User, fmt.tprintf("Save As a generic name keeps the user's CSV (%v/%v)", d.file_type, d.type_src))
+				doc_save_err(d, fmt.tprintf("%s\\saveas.log", dir))
+				li_chk(bad, d.file_type == .Log && d.type_src == .Extension, fmt.tprintf("Save As .log overrules it (%v/%v)", d.file_type, d.type_src))
+			} else {li_chk(bad, false, "open saveas.txt")}
+			ft_seam_drop(d)
+		}
+		{ // the first paste into an empty untitled buffer, and only the first
+			u := doc_from_content(make([]u8, 0), "", .UTF8)
+			doc_insert_text(&u, transmute([]u8)string(CSV6))
+			doc_type_resolve(&u, .Pasted_Into_Empty)
+			li_chk(bad, u.file_type == .Csv && u.type_src == .Sniffed, fmt.tprintf("pasting CSV into an empty untitled buffer makes it CSV (%v/%v)", u.file_type, u.type_src))
+			doc_close(&u)
+			v := doc_from_content(make([]u8, 0), "", .UTF8)
+			doc_insert_text(&v, transmute([]u8)string(PROSE6))
+			doc_type_resolve(&v, .Pasted_Into_Empty)
+			doc_select_all(&v)
+			doc_insert_text(&v, transmute([]u8)string(CSV6))
+			doc_type_resolve(&v, .Pasted_Into_Empty)
+			li_chk(bad, v.file_type == .Plain, fmt.tprintf("...a second paste does not look again (%v)", v.file_type))
+			doc_close(&v)
+		}
+	}
+
+	// The source half. EVERY program file on disk but the producer and this test
+	// file, with `//` comments stripped line by line (prose may name the old procs
+	// freely).
+	//
+	// Read from the DIRECTORY at test time, not from a hand-kept #load list: the
+	// first version listed 27 files and missed perf.odin and update.odin, and any
+	// file added later would have been outside the guard with nothing to say so.
+	// Like modeguardtest, this needs the repo root as the working directory, and it
+	// fails rather than passes when it cannot find src\program there.
+	@(private = "file")
+	FT_SOURCE_EXEMPT := [?]string {
+		"filetype.odin", // the producer: the one place an extension is read
+		"test_modes.odin", // names every forbidden token, in strings, on purpose
+	}
+
+	@(private = "file")
+	ft_seam_source :: proc(bad: ^int) {
+		fmt.println("-- no consumer reads an extension for type purposes --")
+		Src :: struct {
+			name, text: string,
+		}
+		files := make([dynamic]Src, context.temp_allocator)
+		{
+			infos, rerr := os.read_all_directory_by_path("src\\program", context.temp_allocator)
+			if rerr != nil {
+				li_chk(bad, false, fmt.tprintf("cannot list src\\program (%v): run from the repo root", rerr))
+				return
+			}
+			for fi in infos {
+				if !strings.has_suffix(fi.name, ".odin") {continue}
+				exempt := false
+				for x in FT_SOURCE_EXEMPT {if fi.name == x {exempt = true}}
+				if exempt {continue}
+				data, ferr := os.read_entire_file(fi.fullpath, context.temp_allocator)
+				if ferr != nil {
+					li_chk(bad, false, fmt.tprintf("read %s (%v)", fi.name, ferr))
+					continue
+				}
+				append(&files, Src{strings.clone(fi.name, context.temp_allocator), string(data)})
+			}
+			// Every exempt file exists: an exemption for a file that was renamed
+			// would quietly exempt nothing while reading as a rule.
+			for x in FT_SOURCE_EXEMPT {
+				li_chk(bad, os.exists(fmt.tprintf("src\\program\\%s", x)), fmt.tprintf("exempt file %s exists", x))
+			}
+			fmt.printfln("  scanning %d of src\\program's .odin files (all but %d exempt)", len(files), len(FT_SOURCE_EXEMPT))
+		}
+		// Gone, and must stay gone: the five tables and the procs that read them.
+		forbidden := [?]string{"path_has_ext(", "highlight_lexer_for(", "has_suffix(doc.path", "MARKDOWN_EXTS", "highlight_language_name(", "EXT_LEXERS", "LANG_NAMES", "file_type_for_path("}
+		// A line that names a path and does string surgery on it is a type decision
+		// in disguise unless it is one of these, each of which is about something
+		// other than what the document IS.
+		Allow :: struct {
+			file, text: string,
+			why:        string,
+		}
+		allow := [?]Allow {
+			{"links.odin", "strings.equal_fold(path[len(path) - len(ext):], ext)", "link_is_text_ext: a LINK's target, not the document"},
+			{"markdown.odin", "file_type_for_ext(", "a fence's info string, resolved through the type table"},
+		}
+		surgery := [?]string{"has_suffix(", "has_prefix(", "equal_fold(", "last_index_byte(", "to_lower(", "filepath.ext(", "file_type_for_ext("}
+		lines := 0
+		hits := 0
+		for f in files {
+			s := f.text
+			ln := 0
+			for line in strings.split_lines_iterator(&s) {
+				ln += 1
+				lines += 1
+				code := line
+				if i := strings.index(code, "//"); i >= 0 {code = code[:i]}
+				for tok in forbidden {
+					if strings.contains(code, tok) {
+						hits += 1
+						li_chk(bad, false, fmt.tprintf("%s:%d uses %s: %s", f.name, ln, tok, strings.trim_space(code)))
+					}
+				}
+				if !strings.contains(code, "path") && !strings.contains(code, "file_type_for_ext(") {continue}
+				for op in surgery {
+					if !strings.contains(code, op) {continue}
+					allowed := false
+					for al in allow {if al.file == f.name && strings.contains(code, al.text) {allowed = true}}
+					if allowed {continue}
+					hits += 1
+					li_chk(bad, false, fmt.tprintf("%s:%d reads a path's extension outside filetype.odin: %s", f.name, ln, strings.trim_space(code)))
+					break
+				}
+			}
+		}
+		// The scan has to have scanned something, or it passes by reading nothing.
+		li_chk(bad, lines > 20000, fmt.tprintf("scanned %d lines across %d files", lines, len(files)))
+		li_chk(bad, hits == 0, fmt.tprintf("%d type decisions outside the producer", hits))
+	}
+
+	@(private = "file")
+	ft_seam_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("filetypeseamtest") {os.exit(1)}
+		dir := fmt.tprintf("%s\\ftseam", os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator))
+		if !os.exists(dir) {
+			if derr := os.make_directory(dir); derr != nil {
+				fmt.printfln("filetypeseamtest: could not create %q: %v", dir, derr)
+				os.exit(1)
+			}
+		}
+		UI_SCALE = 1
+		mt: plat.Text
+		plat.text_load_faces(&mt)
+
+		fmt.println("-- every consumer agrees, for every (name x content x constructor) --")
+		for e in FT_SEAM_EXTS {
+			for c in FT_SEAM_CONTENTS {
+				for user in ([?]bool{false, true}) {
+					ft_seam_case(&bad, dir, &mt, e, c, true, user)
+					ft_seam_case(&bad, dir, &mt, e, c, false, user)
+				}
+			}
+		}
+		ft_seam_forget()
+		ft_seam_corpus(&bad, dir)
+		ft_seam_events(&bad, dir, &mt)
+		ft_seam_source(&bad)
+		ft_seam_forget()
+		mode_done("filetypeseamtest", bad)
+	}
+
+	// --- `newtpad typememtest` -- the remembered-choice store ---------------------
+	//
+	// Spec 2026-12-09 §6: filetypes.txt under the session root. Set, forget,
+	// evict, merge with another writer, follow a Save As, lose a moved file, and
+	// survive a corrupt or newer file.
+	@(private = "file")
+	tm_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("typememtest") {os.exit(1)}
+		root := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		dir := fmt.tprintf("%s\\typemem", root)
+		if !os.exists(dir) {os.make_directory(dir)}
+		store, _ := type_memory_file()
+		os.remove(store)
+		type_memory_reset()
+		defer type_memory_reset()
+		CSV6 :: "id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n"
+		p := fmt.tprintf("%s\\data.txt", dir)
+		ft_seam_write(p, CSV6)
+
+		fmt.println("-- set, restart, reopen --")
+		{
+			d := ft_seam_open(p, CSV6)
+			li_chk(&bad, d != nil && d.file_type == .Csv && d.type_src == .Sniffed, "fixture: a CSV-shaped .txt sniffs as CSV")
+			if d != nil {li_chk(&bad, doc_type_set_user(d, .Plain), "Set File Type -> Plain Text writes the store")}
+			ft_seam_drop(d)
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			li_chk(&bad, strings.has_prefix(string(raw), "newtpad-filetypes 1\nplain "), fmt.tprintf("the store names the type by key, path last (%q)", string(raw)))
+			type_memory_reset() // a new process
+			e := ft_seam_open(p, CSV6)
+			li_chk(&bad, e != nil && e.file_type == .Plain && e.type_src == .Remembered, fmt.tprintf("reopening it after a restart is Plain Text, Remembered (%v/%v)", e.file_type if e != nil else File_Type.Plain, e.type_src if e != nil else Type_Source.Default))
+			ft_seam_drop(e)
+			upper := strings.to_upper(p, context.temp_allocator)
+			ut, uok := type_memory_lookup(upper)
+			li_chk(&bad, uok && ut == .Plain, "the path matches case-insensitively")
+			slash, _ := strings.replace_all(p, "\\", "/", context.temp_allocator)
+			_, sok := type_memory_lookup(slash)
+			li_chk(&bad, sok, "...and with forward slashes")
+		}
+		fmt.println("-- Detect forgets; Save As carries; a moved file is sniffed again --")
+		{
+			d := ft_seam_open(p, CSV6)
+			if d != nil {
+				doc_type_detect(d)
+				_, still := type_memory_lookup(p)
+				li_chk(&bad, !still && d.file_type == .Csv, fmt.tprintf("Detect from content deletes the entry and looks again (%v, entry %v)", d.file_type, still))
+				doc_type_set_user(d, .Tsv)
+				q := fmt.tprintf("%s\\moved.dat", dir)
+				doc_save_err(d, q)
+				qt, qok := type_memory_lookup(q)
+				li_chk(&bad, d.file_type == .Tsv && qok && qt == .Tsv, fmt.tprintf("Save As a generic name keeps the choice and remembers it for the new path (%v, %v)", d.file_type, qt))
+				r := fmt.tprintf("%s\\renamed.txt", dir)
+				_ = os.rename(q, r)
+				e := ft_seam_open(r, CSV6)
+				li_chk(&bad, e != nil && e.type_src == .Sniffed && e.file_type == .Csv, "a file moved outside Newtpad has no entry and is sniffed again")
+				ft_seam_drop(e)
+			}
+			ft_seam_drop(d)
+		}
+		fmt.println("-- eviction: most recently SET first, 512 kept --")
+		{
+			os.remove(store)
+			type_memory_reset()
+			for i in 0 ..< TYPE_MEMORY_MAX + 1 {
+				type_memory_set(fmt.tprintf("%s\\f%03d.txt", dir, i), File_Type.Log)
+			}
+			_, first := type_memory_lookup(fmt.tprintf("%s\\f000.txt", dir))
+			_, second := type_memory_lookup(fmt.tprintf("%s\\f001.txt", dir))
+			_, last := type_memory_lookup(fmt.tprintf("%s\\f%03d.txt", dir, TYPE_MEMORY_MAX))
+			type_memory_reset()
+			_, disk_first := type_memory_lookup(fmt.tprintf("%s\\f000.txt", dir))
+			_, disk_second := type_memory_lookup(fmt.tprintf("%s\\f001.txt", dir))
+			li_chk(&bad, !first && second && last, "the 513th entry evicts the oldest, and only it")
+			li_chk(&bad, !disk_first && disk_second, "...on disk too")
+		}
+		fmt.println("-- two writers --")
+		{
+			os.remove(store)
+			type_memory_reset()
+			a := fmt.tprintf("%s\\a.txt", dir)
+			b := fmt.tprintf("%s\\b.txt", dir)
+			c := fmt.tprintf("%s\\c.txt", dir)
+			type_memory_set(a, File_Type.Csv)
+			// Another window writes B behind this process's back.
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			ft_seam_write(store, fmt.tprintf("newtpad-filetypes 1\nlog %s\n%s", b, string(raw)[len("newtpad-filetypes 1\n"):]))
+			type_memory_set(c, File_Type.Json)
+			type_memory_reset()
+			at, aok := type_memory_lookup(a)
+			bt, bok := type_memory_lookup(b)
+			ct, cok := type_memory_lookup(c)
+			li_chk(&bad, aok && at == .Csv && bok && bt == .Log && cok && ct == .Json, "a set re-reads the file first, so the other window's entry survives")
+		}
+		fmt.println("-- two stores over one file: a change is seen at the next lookup --")
+		{
+			os.remove(store)
+			type_memory_reset()
+			// Two windows' processes, played by two stores in this one.
+			w1 := Type_Memory{file = store}
+			w2 := Type_Memory{file = store}
+			defer {type_memory_drop(&w1);type_memory_drop(&w2)}
+			a := fmt.tprintf("%s\\w-a.txt", dir)
+			b := fmt.tprintf("%s\\w-b.txt", dir)
+			_, none := type_memory_lookup_in(&w2, a)
+			li_chk(&bad, !none, "precondition: window 2 has read the empty store")
+			type_memory_set_in(&w1, a, File_Type.Csv)
+			at, aok := type_memory_lookup_in(&w2, a)
+			li_chk(&bad, aok && at == .Csv, fmt.tprintf("window 1's choice is seen by window 2's NEXT lookup, not its next restart (%v %v)", aok, at))
+			// Alternating writes, each from a store whose copy is stale by one.
+			torn := 0
+			for i in 0 ..< 40 {
+				m := &w1 if i % 2 == 0 else &w2
+				type_memory_set_in(m, fmt.tprintf("%s\\alt%02d.txt", dir, i), File_Type.Log if i % 3 == 0 else File_Type.Json)
+				raw, _ := os.read_entire_file(store, context.temp_allocator)
+				if !strings.has_prefix(string(raw), TYPE_MEMORY_HEADER + "\n") || !strings.has_suffix(string(raw), "\n") {torn += 1}
+			}
+			missing := 0
+			for i in 0 ..< 40 {
+				want := File_Type.Log if i % 3 == 0 else File_Type.Json
+				t1, ok1 := type_memory_lookup_in(&w1, fmt.tprintf("%s\\alt%02d.txt", dir, i))
+				t2, ok2 := type_memory_lookup_in(&w2, fmt.tprintf("%s\\alt%02d.txt", dir, i))
+				if !ok1 || !ok2 || t1 != want || t2 != want {missing += 1}
+			}
+			li_chk(&bad, torn == 0 && missing == 0, fmt.tprintf("40 alternating writes: the file is whole after each (%d torn) and both stores hold all 40 (%d missing)", torn, missing))
+			// A store whose copy is stale (window 2 last synced before window 1's
+			// write) still merges: its set re-reads, so window 1's entry survives.
+			// The one window this cannot reach is between a set's read and its
+			// rename -- not enterable from one thread; there the loser's one entry
+			// is lost and the rename still leaves a whole file.
+			type_memory_set_in(&w1, b, File_Type.Tsv)
+			type_memory_set_in(&w2, a, File_Type.Xml)
+			bt, bok := type_memory_lookup_in(&w1, b)
+			at2, _ := type_memory_lookup_in(&w1, a)
+			li_chk(&bad, bok && bt == .Tsv && at2 == .Xml, fmt.tprintf("a stale store's write keeps the other store's newer entry (%v %v, %v)", bok, bt, at2))
+		}
+		fmt.println("-- one file, however it is spelled --")
+		{
+			p2 := fmt.tprintf("%s\\Long Name Directory", dir)
+			if !os.exists(p2) {os.make_directory(p2)}
+			f := fmt.tprintf("%s\\spelled.txt", p2)
+			ft_seam_write(f, "x\n")
+			type_memory_set(fmt.tprintf("\\\\?\\%s", f), File_Type.Ini)
+			st, sok := type_memory_lookup(f)
+			li_chk(&bad, sok && st == .Ini, fmt.tprintf("set through `\\\\?\\`, found without it (%v %v)", sok, st))
+			type_memory_set(f, File_Type.Toml)
+			pt, pok := type_memory_lookup(fmt.tprintf("\\\\?\\%s", f))
+			li_chk(&bad, pok && pt == .Toml, fmt.tprintf("...and set without it, found through it (%v %v)", pok, pt))
+			type_memory_set(f, File_Type.Ini)
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			li_chk(&bad, !strings.contains(string(raw), "\\\\?\\"), "...and stored without the prefix")
+			short := plat.path_short_form_for_test(f)
+			if short == f || !strings.contains(short, "~") {
+				fmt.printfln("  skip   8.3 names: this volume makes none (%q)", short)
+			} else {
+				kt, kok := type_memory_lookup(short)
+				li_chk(&bad, kok && kt == .Ini, fmt.tprintf("an 8.3 spelling finds it (%q -> %v %v)", short, kok, kt))
+			}
+			nf := fmt.tprintf("%s\\not-yet-created.txt", plat.path_short_form_for_test(p2))
+			type_memory_set(nf, File_Type.Log)
+			nt, nok := type_memory_lookup(fmt.tprintf("%s\\not-yet-created.txt", p2))
+			li_chk(&bad, nok && nt == .Log, fmt.tprintf("a file not yet created has its directories expanded (%v %v)", nok, nt))
+			os.remove(f)
+		}
+		fmt.println("-- a headless mode without a scratch root has no store --")
+		{
+			saved := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+			os.unset_env("NEWTPAD_SESSION_DIR")
+			_, has := type_memory_file()
+			refused := !type_memory_set(fmt.tprintf("%s\\refused.txt", dir), File_Type.Csv)
+			os.set_env("NEWTPAD_SESSION_DIR", saved)
+			li_chk(&bad, !has && refused, fmt.tprintf("type_memory_file refuses (%v) and a set writes nothing (%v)", !has, refused))
+		}
+		fmt.println("-- a damaged or newer store --")
+		{
+			x := fmt.tprintf("%s\\x.txt", dir)
+			ft_seam_write(store, fmt.tprintf("newtpad-filetypes 1\nno-such-type %s\nlog\ncsv %s\n", x, x))
+			type_memory_reset()
+			xt, xok := type_memory_lookup(x)
+			li_chk(&bad, xok && xt == .Csv, "an unknown key or a short line drops only that line")
+			ft_seam_write(store, "\x00\x01garbage\n")
+			type_memory_reset()
+			_, gok := type_memory_lookup(x)
+			li_chk(&bad, !gok && type_memory_set(x, File_Type.Csv), "a corrupt file is an empty store, and is rewritten")
+			NEWER :: "newtpad-filetypes 2\ncsv C:\\future.txt\n"
+			ft_seam_write(store, NEWER)
+			type_memory_reset()
+			_, fok := type_memory_lookup("C:\\future.txt")
+			wrote := type_memory_set(x, File_Type.Log)
+			raw, _ := os.read_entire_file(store, context.temp_allocator)
+			li_chk(&bad, !fok && !wrote && string(raw) == NEWER, "a newer format is ignored on read and never overwritten")
+		}
+		os.remove(store)
+		mode_done("typememtest", bad)
+	}
 	// A real D3D11 device with no OS window. An offscreen render target stands in
 	// for the swapchain, so a mode can drive the product's actual draw path,
 	// print numbers, and exit.
@@ -18834,6 +19700,7 @@ when NEWTPAD_TESTS {
 				d := app_active(&a)
 				d.kind = .Text
 				d.path = "notes.md"
+				doc_type_resolve(d, .Open)
 				found := false
 				for m in menus {
 					for it in m.items {
@@ -18997,6 +19864,72 @@ when NEWTPAD_TESTS {
 				} else {
 					pm_chk(&bad, false, "menutest has an active document to hang a selection on")
 				}
+			}
+
+			// --- View > File Type… (spec 2026-12-09 §5) --------------------------
+			// A row in View's first group, enabled for a text document, whose label
+			// carries the live type, and the Table View hint points at it.
+			{
+				ft_chk :: proc(bad: ^int, ok: bool, label: string) {
+					if !ok {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+				}
+				fa: App
+				menu_init(&fa.menu)
+				defer app_destroy(&fa)
+				fb := make([]u8, 4);copy(fb, transmute([]u8)string("a,b\n"))
+				fd := new(Document);fd^ = doc_from_content(fb, "data.csv", .UTF8)
+				app_activate(&fa, app_add(&fa, fd))
+				row: Menu_Item
+				found := false
+				group := 0
+				for m in menus {
+					if m.title != "View" {continue}
+					for it in m.items {
+						if it.cmd == .None {group += 1;continue}
+						if it.cmd == .Set_File_Type {row, found = it, true;break}
+					}
+				}
+				ft_chk(&bad, found && group == 0, fmt.tprintf("View's first group has a File Type… row (found %v, group %d)", found, group))
+				ft_chk(&bad, found && item_enabled(&fa, row), "...enabled with a text document in front")
+				lbl := menu_item_label(&fa, row)
+				ft_chk(&bad, lbl == "File Type: CSV…", fmt.tprintf("...labelled with the live type (%q)", lbl))
+				// THE SEAM: the longest name lengthens the row, and the box the draw
+				// fills, the rect the hit-test accepts, and the row's own last label
+				// pixel must all move together. Asked at the row's far end, where a
+				// width computed from the bare command title would stop short.
+				doc_type_set(fd, .Csv_Semicolon, .User)
+				long := menu_item_label(&fa, row)
+				ft_chk(&bad, long == "File Type: CSV (semicolon)…", fmt.tprintf("a type name with its own parentheses reads cleanly (%q)", long))
+				vi := -1
+				for m, i in menus {if m.title == "View" {vi = i}}
+				menu_open_at(&fa, vi)
+				W, H := f32(1600), f32(1200)
+				dx, dy, dw, _ := menu_dropdown_rect(&t, &fa, W, H)
+				items := menu_items(&fa)
+				pad, gutter := sx(MENU_CONTENT_PAD_96), menu_gutter(items)
+				cw := plat.text_char_width(&t, UI_PX)
+				lw := f32(plat.text_cells(&t, transmute([]u8)long, 0)) * cw
+				ri := -1
+				ry := dy + sx(1)
+				for it, i in items {
+					if it.cmd == .Set_File_Type {ri = i;break}
+					ry += MENU_ITEM_H if it.cmd != .None || it.text != "" else MENU_ITEM_H * 0.4
+				}
+				ft_chk(&bad, dw >= 2 * pad + gutter + lw, fmt.tprintf("View's dropdown (%.0f) holds the long label (%.0f + %.0f of padding)", dw, lw, 2 * pad + gutter))
+				// View's other rows are wider today, so the box above would hold the
+				// label even if the sizing ignored it. Asked of the row alone, the
+				// width producer must have read the LIVE label, not the table's title.
+				if ri >= 0 {
+					solo := dropdown_w(&fa, &t, items[ri:ri + 1])
+					ft_chk(&bad, solo >= 2 * pad + menu_gutter(items[ri:ri + 1]) + lw, fmt.tprintf("dropdown_w sizes the row from its live label (%.0f for a %.0f label)", solo, lw))
+				}
+				last_px := dx + pad + gutter + lw - 1
+				got := menu_item_at(&t, &fa, last_px, ry + MENU_ITEM_H * 0.5, W, H)
+				ft_chk(&bad, ri >= 0 && got == ri, fmt.tprintf("the label's last pixel (x %.0f) hit-tests to its own row (%d, want %d)", last_px, got, ri))
+				ft_chk(&bad, menu_dropdown_hit(&t, &fa, last_px, ry + 2, W, H), "...and is inside the dropdown's box")
+				menu_close(&fa)
+				ft_chk(&bad, strings.contains(command_disabled_hint(.Toggle_Table), "File Type"), fmt.tprintf("Table View's disabled hint names the way out (%q)", command_disabled_hint(.Toggle_Table)))
 			}
 
 			// Non-zero exit, for the reason keytest grew one: a mode that only ever
@@ -26314,10 +27247,12 @@ when NEWTPAD_TESTS {
 
 				// Visible row 1 is the TAIL of data row 0, so it draws no number at
 				// all; rows 2 and 3 are data rows 1 and 2 and must say so. Row 4 is
-				// the trailing empty line the grid already shows after a final
-				// newline -- pinned here only so a change to that is not silent.
+				// past the end: the empty line after the final newline is the file's
+				// terminator and not a row (table_is_row_start), so it has no number.
+				// This pinned the old artefact -- a numbered blank row -- so that a
+				// change to it would not be silent; this is that change.
 				absn := table_abs_rows(&d, 5)
-				want := [5]int{0, TABLE_ABS_NONE, 1, 2, 3}
+				want := [5]int{0, TABLE_ABS_NONE, 1, 2, TABLE_ABS_NONE}
 				for r in 0 ..< 5 {
 					chk(&bad, absn[r] == want[r], fmt.tprintf("visible row %d numbers as %d (want %d)", r, absn[r], want[r]))
 				}
@@ -28266,7 +29201,93 @@ when NEWTPAD_TESTS {
 				return
 			}
 
+			// Two defects seen in the file-type branch's walk (review round 1), both
+			// older than it: a header cut short ("price" drawn "pric") and a 6-row
+			// CSV drawing a 7th, numbered row of dashes for its final newline.
+			tg_header_fit :: proc() -> (bad: int) {
+				chk :: proc(bad: ^int, ok: bool, msg: string) {
+					if !ok {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", msg)
+				}
+				fmt.println("--- every header name fits its label box; the rows drawn are the rows counted ---")
+				SALES :: "id,name,qty,price\n1,apple,3,0.50\n2,pear,4,0.75\n3,plum,5,1.10\n4,fig,6,2.00\n5,kiwi,7,0.30\n6,lime,8,0.25\n"
+				t: plat.Text
+				plat.text_load_faces(&t)
+				saved_scale := UI_SCALE
+				defer UI_SCALE = saved_scale
+				for s in ([]f32{1, 1.25, 1.5, 2}) {
+					UI_SCALE = s
+					px := BASE_PX_96 * s
+					cw := plat.text_char_width(&t, px, .Doc)
+					doc := doc_from_content(transmute([]u8)strings.clone(SALES), "sales.txt", .UTF8)
+					doc.table, doc.table_delim = true, ','
+					table_compute_widths(&doc, &t, cw, px)
+					cols := table_cols_layout(&doc, cw, 4000)
+					head := table_header_fields(&doc)
+					cut := make([dynamic]string, context.temp_allocator)
+					for col in cols {
+						if col.c >= len(head) {continue}
+						lab := table_header_label_col(col, cw, px, false)
+						shown, _ := table_header_label_text(&t, head[col.c], lab)
+						if shown != head[col.c] {append(&cut, fmt.tprintf("%q drawn %q", head[col.c], shown))}
+					}
+					chk(&bad, len(cols) == 4 && len(cut) == 0, fmt.tprintf("scale %.2f: all %d header names drawn whole [%s]", s, len(cols), strings.join(cut[:], ", ", context.temp_allocator)))
+					doc_close(&doc)
+				}
+				UI_SCALE = 1
+				// The rows: the step the draw takes, counted, against the footer's count.
+				for body, i in ([]string{SALES, strings.trim_right(SALES, "\n"), "a,b\n", "a,b\n\n1,2\n"}) {
+					doc := doc_from_content(transmute([]u8)strings.clone(body), "rows.csv", .UTF8)
+					doc.table, doc.table_delim = true, ','
+					doc_index_start(&doc)
+					for !doc_index_done(&doc) {time.sleep(time.Millisecond)}
+					want, _ := table_row_count(&doc)
+					drawn := 0
+					if p, ok := table_row_start(&doc, 0); ok {
+						for {
+							drawn += 1
+							np, more, _ := table_row_next(&doc, p, drawn)
+							if !more {break}
+							p = np
+						}
+					}
+					_, past := table_row_start(&doc, want)
+					chk(&bad, drawn == want && !past, fmt.tprintf("fixture %d: the draw's walk yields %d rows, the footer counts %d, and row %d does not exist (%v)", i, drawn, want, want, past))
+					doc_close(&doc)
+				}
+				// Through the real draw: widths fitted WITHOUT metrics (as Ctrl+T and
+				// the scroll model do) are refitted by table_draw at its own.
+				{
+					W, H :: 1200, 500
+					h: Headless_Gpu
+					if !headless_gpu_init(&h, W, H, "tablegridtest/header-fit") {
+						fmt.println("  (skipped: offscreen device init failed)")
+						return
+					}
+					defer headless_gpu_destroy(&h)
+					px := BASE_PX_96
+					cw := plat.text_char_width(&h.text, px, .Doc)
+					doc := doc_from_content(transmute([]u8)strings.clone(SALES), "sales.txt", .UTF8)
+					defer doc_close(&doc)
+					doc.table, doc.table_delim = true, ','
+					table_compute_widths(&doc, &h.text)
+					plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+					table_draw(&h.gfx, &h.quads, &h.text, &doc, px, cw, table_visible_rows(&doc, f32(H), px), f32(W), f32(H))
+					cols := table_cols_layout(&doc, cw, f32(W))
+					head := table_header_fields(&doc)
+					whole := 0
+					for col in cols {
+						if col.c >= len(head) {continue}
+						shown, _ := table_header_label_text(&h.text, head[col.c], table_header_label_col(col, cw, px, false))
+						if shown == head[col.c] {whole += 1}
+					}
+					chk(&bad, doc.table_widths_at == {cw, px} && whole == len(head), fmt.tprintf("table_draw refits widths fitted without metrics (%v) and every header is whole (%d of %d)", doc.table_widths_at, whole, len(head)))
+				}
+				return
+			}
+
 			bad := tg_abs_cost()
+			bad += tg_header_fit()
 			bad += tg_live_pass()
 			bad += tg_abs_overcap()
 			bad += tg_sort_leaves()
@@ -36272,6 +37293,97 @@ when NEWTPAD_TESTS {
 				pf_chk(&bad, strings.contains(PALETTE_LEGEND, "go to line"), fmt.tprintf("the resting legend still lists the prefixes (%q)", PALETTE_LEGEND))
 			}
 
+			// --- the File Type picker (spec 2026-12-09 §5) ---------------------
+			//
+			// Pick mode: every type plus Detect; name AND extension matching; Enter
+			// sets the user's type on the document the picker was opened FOR; Esc
+			// changes nothing. The pinning is U-04's lesson: the palette's command
+			// path runs against whatever is active at Enter, and a pick list that
+			// inherited it would retype a tab nobody chose.
+			fmt.println("-- the File Type picker --")
+			if !require_scratch_session("palettetest") {
+				bad += 1 // Enter writes the per-file store; never into the real one
+			} else {
+				pk_chk :: proc(bad: ^int, cond: bool, msg: string) {
+					if !cond {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if cond else "FAIL", msg)
+				}
+				pk: App
+				pkw: plat.Window
+				pkt: plat.Text
+				menu_init(&pk.menu)
+				defer app_destroy(&pk)
+				pdir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+				pa_path := fmt.tprintf("%s\\pick-a.txt", pdir)
+				pb_path := fmt.tprintf("%s\\pick-b.txt", pdir)
+				csv := "id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n"
+				_ = os.write_entire_file(pa_path, transmute([]u8)csv)
+				_ = os.write_entire_file(pb_path, transmute([]u8)string("just words\n"))
+				app_open_path(&pk, pa_path)
+				da := app_active(&pk)
+				app_open_path(&pk, pb_path)
+				db := app_active(&pk)
+				app_activate(&pk, 0)
+				pk_chk(&bad, da != nil && db != nil && da.file_type == .Csv && db.file_type == .Plain, fmt.tprintf("fixtures: a sniffed CSV .txt and a plain one (%v, %v)", da.file_type if da != nil else File_Type.Plain, db.file_type if db != nil else File_Type.Plain))
+				command_dispatch(.Set_File_Type, {}, &pk, &pkw, &pkt, 10)
+				pp := &pk.palette
+				pk_chk(&bad, pp.active && pp.mode == .Pick && pp.pick == .File_Type, fmt.tprintf("File Type… opens the palette as a pick list (%v %v)", pp.mode, pp.pick))
+				pk_chk(&bad, len(pp.results) == len(File_Type) + 1 && pp.results[0].item == PICK_DETECT, fmt.tprintf("it lists Detect then every type (%d rows, want %d)", len(pp.results), len(File_Type) + 1))
+				pk_chk(&bad, pp.selected < len(pp.results) && pp.results[pp.selected].item == int(File_Type.Csv), "the cursor starts on the type the file has")
+				pk_chk(&bad, palette_pick_evidence(pp.pick_sniff) == "CSV · 3 columns, 6 of 6 lines", fmt.tprintf("the Detect row states the evidence (%q)", palette_pick_evidence(pp.pick_sniff)))
+				for r in ">semi" {palette_input_rune(&pk, r)}
+				pk_chk(&bad, pp.mode == .Pick, "a typed '>' is text to match, not a way into Commands")
+				clear(&pp.query);palette_recompute(&pk)
+				for r in "semi" {palette_input_rune(&pk, r)}
+				pk_chk(&bad, len(pp.results) > 0 && pp.results[0].item == int(File_Type.Csv_Semicolon), fmt.tprintf("'semi' puts CSV (semicolon) first (%v)", File_Type(pp.results[0].item) if len(pp.results) > 0 && pp.results[0].item >= 0 else File_Type.Plain))
+				clear(&pp.query);palette_recompute(&pk)
+				for r in "yml" {palette_input_rune(&pk, r)}
+				pk_chk(&bad, len(pp.results) > 0 && pp.results[0].item == int(File_Type.Yaml), "'yml' finds YAML through its extension")
+				// The input row: no `>` (that is the Commands prefix, and typing it here
+				// matches text), and a dimmed placeholder only while nothing is typed.
+				{
+					g, ph := palette_prompt(pp)
+					pk_chk(&bad, g == "" && ph == "", fmt.tprintf("with a query typed, the pick row shows neither prompt nor placeholder (%q, %q)", g, ph))
+					clear(&pp.query);palette_recompute(&pk)
+					g, ph = palette_prompt(pp)
+					pk_chk(&bad, g == "" && strings.contains(ph, "file type"), fmt.tprintf("empty, it shows no `>` and a placeholder naming what typing does (%q, %q)", g, ph))
+					saved := pp.mode
+					pp.mode = .Commands
+					g, _ = palette_prompt(pp)
+					pp.mode = saved
+					pk_chk(&bad, g == ">", fmt.tprintf("...while the ordinary palette keeps its `>` (%q)", g))
+				}
+				// Esc: nothing changes.
+				command_dispatch(.Palette_Close, {}, &pk, &pkw, &pkt, 10)
+				pk_chk(&bad, !pp.active && pp.pick == .None && da.file_type == .Csv && da.type_src == .Sniffed, fmt.tprintf("Esc closes it and changes nothing (%v/%v)", da.file_type, da.type_src))
+				// Enter on Plain Text, with ANOTHER tab brought to the front while the
+				// picker was open: the pick lands on the file it was opened for.
+				command_dispatch(.Set_File_Type, {}, &pk, &pkw, &pkt, 10)
+				for r in "plain" {palette_input_rune(&pk, r)}
+				app_activate(&pk, 1)
+				palette_execute(&pk, &pkw, &pkt, 10)
+				pk_chk(&bad, da.file_type == .Plain && da.type_src == .User, fmt.tprintf("Enter sets the user's type on the picker's file (%v/%v)", da.file_type, da.type_src))
+				pk_chk(&bad, db.type_src != .User, fmt.tprintf("...and not on the tab in front at Enter (%v)", db.type_src))
+				pk_chk(&bad, !command_needs_menu_target(.Set_File_Type) && command_in_palette(.Set_File_Type), "File Type… is a palette command with no menu target")
+				// Detect forgets it.
+				app_activate(&pk, 0)
+				command_dispatch(.Set_File_Type, {}, &pk, &pkw, &pkt, 10)
+				pp.selected = 0
+				palette_execute(&pk, &pkw, &pkt, 10)
+				pk_chk(&bad, da.file_type == .Csv && da.type_src == .Sniffed, fmt.tprintf("Detect from content looks again (%v/%v)", da.file_type, da.type_src))
+				// Ctrl+T and Ctrl+M on a type that closes their gate SAY so, and name
+				// the way out; they used to do nothing.
+				app_activate(&pk, 1)
+				delete(pk.notice);pk.notice = ""
+				command_dispatch(.Toggle_Table, {}, &pk, &pkw, &pkt, 10)
+				pk_chk(&bad, !db.table && strings.contains(pk.notice, "NO TABLE FOR PLAIN TEXT") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+T on Plain Text explains itself (%q)", pk.notice))
+				delete(pk.notice);pk.notice = ""
+				command_dispatch(.Toggle_Preview, {}, &pk, &pkw, &pkt, 10)
+				pk_chk(&bad, db.md_mode == .Off && strings.contains(pk.notice, "NO PREVIEW FOR PLAIN TEXT") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+M on Plain Text explains itself (%q)", pk.notice))
+				os.remove(pa_path)
+				os.remove(pb_path)
+			}
+
 			// Non-zero exit, for the reason keytest grew one: a mode that only ever
 			// prints its verdict is a mode whose verdict a sweep can miss.
 			mode_done("palettetest", bad)
@@ -38258,6 +39370,38 @@ when NEWTPAD_TESTS {
 				app_destroy(&a)
 			}
 
+			// Spec 2026-12-09 §5: a guess never changes the view by itself. A .txt
+			// whose content is CSV is typed CSV (colour, the Ctrl+T gate) but opens
+			// as text under table_default, and toggling its grid teaches nothing --
+			// the default it would teach is applied to files NAMED .csv.
+			fmt.println("--- a sniffed type takes no family default and teaches none ---")
+			{
+				sniffed := fmt.tprintf("%s%cnewtpad_viewmem_sniffed.txt", tmp, '\\')
+				plat.file_write_atomic(sniffed, transmute([]u8)string("id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n"))
+				defer os.remove(sniffed)
+				a: App
+				a.settings = settings_default()
+				a.settings.table_default = true
+				app_open_path(&a, sniffed)
+				sd := app_active(&a)
+				ok1 := sd != nil && sd.file_type == .Csv && sd.type_src == .Sniffed && !sd.table
+				fmt.printfln("  sniffed .txt CSV opens as text: type=%v src=%v table=%v (want Csv/Sniffed/false) %s", sd.file_type, sd.type_src, sd.table, "OK" if ok1 else "FAIL")
+				if !ok1 {bad += 1}
+				app_destroy(&a)
+
+				b: App
+				dummy: plat.Window
+				b.settings = settings_default()
+				b.settings.remember_views = true
+				app_open_path(&b, sniffed)
+				command_dispatch(.Toggle_Table, {}, &b, &dummy, &t, 10) // Off -> On
+				d := app_active(&b)
+				ok2 := d != nil && d.table && b.settings.table_default == false
+				fmt.printfln("  Ctrl+T on it enters the grid (%v) and teaches nothing: table_default=%v %s", d.table, b.settings.table_default, "OK" if ok2 else "FAIL")
+				if !ok2 {bad += 1}
+				app_destroy(&b)
+			}
+
 			fmt.println("--- session restore wins over the family default ---")
 			{
 				// A tab left in Preview, saved and restored, must not come back forced
@@ -39708,7 +40852,7 @@ when NEWTPAD_TESTS {
 						last = len(right)
 						append(&seen, right[0].label if len(right) > 0 else "-")
 					}
-					lang := highlight_language_name(sd.path)
+					lang := FILE_TYPES[doc_file_type(&sd)].name
 					good := true
 					for s in seen {
 						if s != lang && s != "-" {good = false}
@@ -39753,6 +40897,49 @@ when NEWTPAD_TESTS {
 						}
 					}
 					sb_chk(&bad, leaked == .None, fmt.tprintf("a dropped cell is not clickable where it used to be (x=%.0f dispatched %v)", leak_x, leaked))
+				}
+
+				// -- the language cell names the file TYPE (spec 2026-12-09 §5) -----
+				//
+				// It opens the type picker, and a longer name moves only itself and
+				// what sits left of it: Encoding, the line ending and Tab keep their
+				// boxes EXACTLY (an equality, as §6db asserted for the caret cells).
+				{
+					find_cell :: proc(L: Status_Bar, label: string) -> int {
+						for c, i in L.cells {if c.label == label {return i}}
+						return -1
+					}
+					p0 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					li := find_cell(p0, "Plain Text")
+					sb_chk(&bad, li >= 0 && Command_Id(p0.cells[li].tag) == .Set_File_Type, fmt.tprintf("a .txt of prose reads \"Plain Text\" and the cell opens File Type… (%d)", li))
+					before := make([dynamic]ui.Button, context.temp_allocator)
+					if li >= 0 {for c in p0.cells[li + 1:] {append(&before, c)}}
+					prev_t, prev_src := sd.file_type, sd.type_src
+					// The non-persisting setter: this is a layout check, and the user
+					// setter writes the per-file store -- which this mode once did, for
+					// a "fixture.txt" in the working directory, into the real one.
+					doc_type_set(&sd, .Csv_Semicolon, .User)
+					p1 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					l1 := find_cell(p1, "CSV (semicolon)")
+					same := l1 >= 0 && len(p1.cells) - l1 - 1 == len(before) && len(before) >= 3
+					if same {
+						for c, k in p1.cells[l1 + 1:] {
+							b := before[k]
+							if c.x != b.x || c.w != b.w || c.tx != b.tx || c.label != b.label {same = false}
+						}
+					}
+					sb_chk(&bad, same, fmt.tprintf("\"Plain Text\" -> \"CSV (semicolon)\" leaves the %d cells right of it exactly where they were", len(before)))
+					doc_type_set(&sd, prev_t, prev_src)
+
+					// Typing never re-resolves: a sniffed CSV stays "CSV" while its text
+					// stops looking like one.
+					csvb := transmute([]u8)strings.clone("id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n")
+					cd := doc_from_content(csvb, "sniffed.txt", .UTF8)
+					defer doc_close(&cd)
+					cd.cursor, cd.anchor = 0, cd.pt.length
+					doc_insert_text(&cd, transmute([]u8)string("Dear diary, today was long.\n"))
+					p2 := status_bar_layout(&a, &cd, &mt, W, H, cw, &buf)
+					sb_chk(&bad, find_cell(p2, "CSV") >= 0, "typing prose over a sniffed CSV leaves the cell reading \"CSV\"")
 				}
 				return bad
 			}
@@ -41638,7 +42825,7 @@ when NEWTPAD_TESTS {
 				for _ in 0 ..< repeats {strings.write_string(&sb, line)}
 				d: Document
 				d.pt = base.pt_init(transmute([]u8)strings.to_string(sb))
-				d.path = "test.log"
+				d.path = "test.log";doc_type_resolve(&d, .Open)
 				d.view_cols = 200
 				return d
 			}
@@ -41729,7 +42916,7 @@ when NEWTPAD_TESTS {
 				wd: Document
 				wd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&wd.pt)
-				wd.path = "test.log"
+				wd.path = "test.log";doc_type_resolve(&wd, .Open)
 				wd.wrap = true
 				wd.view_cols = 10
 
@@ -41827,7 +43014,7 @@ when NEWTPAD_TESTS {
 				cd: Document
 				cd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&cd.pt)
-				cd.path = "test.c"
+				cd.path = "test.c";doc_type_resolve(&cd, .Open)
 				cd.wrap = true
 				cd.view_cols = ROW_COLS
 
@@ -41942,7 +43129,7 @@ when NEWTPAD_TESTS {
 				{
 					row := `2026-07-25T10:23:45Z ERROR fetch "https://example.com/x" failed`
 					rdoc: Document
-					rdoc.path = "test.log"
+					rdoc.path = "test.log";doc_type_resolve(&rdoc, .Open)
 					hl_buf: [HL_MAX_ROW_TOKENS]plat.Text_Span
 					hl_n, _ := highlight_row_spans(&rdoc, transmute([]u8)row, .Normal, hl_buf[:])
 					lks := links_scan(row)
@@ -42076,7 +43263,7 @@ when NEWTPAD_TESTS {
 				wd: Document
 				wd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&wd.pt)
-				wd.path = "test.xml"
+				wd.path = "test.xml";doc_type_resolve(&wd, .Open)
 				wd.view_cols = 200
 
 				cache: Highlight_Row_Cache
@@ -42141,7 +43328,7 @@ when NEWTPAD_TESTS {
 				fdoc: Document
 				fdoc.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&fdoc.pt)
-				fdoc.path = "test.xml"
+				fdoc.path = "test.xml";doc_type_resolve(&fdoc, .Open)
 
 				before_at := 0
 				inside_at := strings.index(content, "still inside comment")
@@ -42426,7 +43613,7 @@ when NEWTPAD_TESTS {
 					bd: Document
 					bd.pt = base.pt_init(transmute([]u8)xml_content)
 					defer base.pt_destroy(&bd.pt)
-					bd.path = "test.xml"
+					bd.path = "test.xml";doc_type_resolve(&bd, .Open)
 
 					old_lls, _ := base.pt_line_start_cap(&bd.pt, 8192, WRAP_START_CAP)
 					old_state := doc_lex_state_at(&bd, old_lls, LEX_RESYNC_WINDOW)
@@ -42569,10 +43756,10 @@ when NEWTPAD_TESTS {
 				cd: Document
 				cd.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&cd.pt)
-				cd.path = "test.c"
+				cd.path = "test.c";doc_type_resolve(&cd, .Open)
 
 				target := strings.index(content, "TARGET")
-				lexer, stateful, anchor, validate := highlight_lexer_for(cd.path)
+				lexer, stateful, anchor, validate := doc_lexer(&cd)
 
 				naive_state, naive_cap := lex_resync_state(&cd, target, LEX_RESYNC_WINDOW, lexer, anchor)
 				fixed_state, fixed_cap := lex_resync_state(&cd, target, LEX_RESYNC_WINDOW, lexer, anchor, validate)
@@ -42623,10 +43810,10 @@ when NEWTPAD_TESTS {
 				td: Document
 				td.pt = base.pt_init(transmute([]u8)content)
 				defer base.pt_destroy(&td.pt)
-				td.path = "test.c"
+				td.path = "test.c";doc_type_resolve(&td, .Open)
 
 				target := strings.index(content, "TARGET")
-				lexer, _, anchor, validate := highlight_lexer_for(td.path)
+				lexer, _, anchor, validate := doc_lexer(&td)
 
 				// Window wide enough to reach byte 0 -- the point here isn't the
 				// window bound (checks 3/6 already cover that), it's whether the
@@ -42681,8 +43868,8 @@ when NEWTPAD_TESTS {
 				num_decoys :: 300
 				dd, target, decoy_line_len := build_decoy_doc(num_decoys)
 				defer base.pt_destroy(&dd.pt)
-				dd.path = "test.c"
-				lexer, _, anchor, validate := highlight_lexer_for(dd.path)
+				dd.path = "test.c";doc_type_resolve(&dd, .Open)
+				lexer, _, anchor, validate := doc_lexer(&dd)
 
 				hl_resync_bytes_examined = 0
 				// window = target-1: win_start ends up at 1 (> 0), so if the
@@ -42733,7 +43920,7 @@ when NEWTPAD_TESTS {
 		// text_exts.txt (via text_exts_list(), links.odin — the same embedded
 		// copy the app itself uses, not a hand-typed duplicate that could drift)
 		// that every extension resolves to either a real lexer or an entry in
-		// DELIBERATELY_PLAIN_EXTS (highlight.odin). This is the check that
+		// DELIBERATELY_PLAIN_EXTS (filetype.odin). This is the check that
 		// outlives this task: adding a 35th extension to text_exts.txt without
 		// giving it a lexer OR adding it to the plain list fails HERE, on the
 		// next run of this mode, rather than being noticed by Wyatt on screen
@@ -42755,7 +43942,11 @@ when NEWTPAD_TESTS {
 				ext := strings.trim_space(ln)
 				if len(ext) == 0 {continue}
 				seen += 1
-				lexer, _, _, _ := highlight_lexer_for(ext) // ext already starts with '.', a valid "path" for the extension-matching logic
+				// Through file_type_for_ext, the same lookup a document's path goes
+				// through: an extension the type table does not know is generic and
+				// gets no lexer from its name.
+				ft, ft_ok := file_type_for_ext(ext)
+				lexer := FILE_TYPES[ft].lexer if ft_ok else nil
 				has_lexer := lexer != nil
 				is_plain := false
 				for p in DELIBERATELY_PLAIN_EXTS {
@@ -42769,32 +43960,28 @@ when NEWTPAD_TESTS {
 				status := "lexer" if has_lexer else ("plain" if is_plain else "NEITHER")
 				fmt.printfln("  %-6s %-12s -> %s", "ok" if ok else "FAIL", ext, status)
 			}
-			// The other EXT_LEXERS invariant: a stateful entry with no
-			// resync_anchor bails to .Normal silently on every huge/mapped file of
-			// that extension. The app checks this at startup (diag_init ->
-			// highlight_check_ext_tables) where the only outcome available is a
-			// logged line and a panic; here it is an ordinary assertion, which is
-			// where a table edit should be caught.
-			anchors_ok, offender := highlight_ext_tables_ok()
+			// The FILE_TYPES invariant: a stateful row with no resync_anchor bails to
+			// .Normal silently on every huge/mapped file of that type. The app checks
+			// this at startup (diag_init -> file_types_check) where the only outcome
+			// available is a logged line and a panic; here it is an ordinary
+			// assertion, which is where a table edit should be caught.
+			anchors_ok, offender := file_types_ok()
 			if !anchors_ok {fail = true}
 			fmt.printfln(
-				"  %-6s every stateful EXT_LEXERS entry registers a resync_anchor%s",
+				"  %-6s every stateful FILE_TYPES row registers a resync_anchor%s",
 				"ok" if anchors_ok else "FAIL",
 				"" if anchors_ok else fmt.tprintf(" (%s does not)", offender),
 			)
-			// The other list this table must agree with: doc_is_markdownish's
-			// MARKDOWN_EXTS (doc.odin) admits eight extensions into Ctrl+M preview,
-			// and every one of them needs a base.lex_markdown row here or
-			// md_fence_seed's fence-state seeding is silently dead on it (see
-			// highlight_markdown_exts_ok's own comment). Six of the eight were
-			// missing until this task.
-			md_exts_ok, md_offender := highlight_markdown_exts_ok()
-			if !md_exts_ok {fail = true}
-			fmt.printfln(
-				"  %-6s every MARKDOWN_EXTS entry has an EXT_LEXERS lexer%s",
-				"ok" if md_exts_ok else "FAIL",
-				"" if md_exts_ok else fmt.tprintf(" (%s does not)", md_offender),
-			)
+			// The check EXT_LEXERS needed against MARKDOWN_EXTS -- every extension
+			// the preview accepts also has the markdown lexer, or md_fence_seed's
+			// fence-state seeding is dead on it -- is a property of one row now. It
+			// is still asserted, because it is still what the preview depends on.
+			md_ok := true
+			for info in FILE_TYPES {
+				if info.markdown && info.lexer != base.lex_markdown {md_ok = false}
+			}
+			if !md_ok {fail = true}
+			fmt.printfln("  %-6s every markdown FILE_TYPES row lexes with base.lex_markdown", "ok" if md_ok else "FAIL")
 			fmt.printfln("  examined %d extensions from text_exts.txt", seen)
 			return mode_done_flag("lexcoveragetest", fail)
 		}
@@ -45006,7 +46193,7 @@ when NEWTPAD_TESTS {
 			// product actually colours rather than with hand-written geometry.
 			ru_lex :: proc(path, row: string, out: []plat.Text_Span) -> int {
 				d: Document
-				d.path = path
+				d.path = path;doc_type_resolve(&d, .Open)
 				n, _ := highlight_row_spans(&d, transmute([]u8)row, .Normal, out)
 				return n
 			}
@@ -46819,6 +48006,21 @@ when NEWTPAD_TESTS {
 		// and a wheel tick in one frame must not scroll the freed Document (#1).
 		if os.args[1] == "stalefocustest" {
 			stale_focus_test_run()
+			return true
+		}
+
+		// `newtpad typememtest` -- one-argument, sweepable, needs
+		// NEWTPAD_SESSION_DIR. The per-file remembered type store.
+		if os.args[1] == "typememtest" {
+			tm_test_run()
+			return true
+		}
+
+		// `newtpad filetypeseamtest` -- one-argument, sweepable, needs
+		// NEWTPAD_SESSION_DIR. Every consumer of a document's file type agrees
+		// with the type, and nothing outside filetype.odin reads an extension.
+		if os.args[1] == "filetypeseamtest" {
+			ft_seam_test_run()
 			return true
 		}
 

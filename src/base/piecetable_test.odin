@@ -24,6 +24,26 @@ test_pt_init_read :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(dst), "ell")
 }
 
+// pt_is_original gates starting a background lex index that scans `original`:
+// a false "yes" after an edit would publish states for text the buffer lost.
+@(test)
+test_pt_is_original :: proc(t: ^testing.T) {
+	pt := pt_init(transmute([]u8)string("hello"))
+	defer pt_destroy(&pt)
+	testing.expect(t, pt_is_original(&pt), "fresh table is the original")
+	ins(&pt, 5, "!")
+	testing.expect(t, !pt_is_original(&pt), "an append is not")
+	pt_delete(&pt, 5, 1)
+	testing.expect(t, !pt_is_original(&pt) || str(&pt) == "hello", "a delete back never claims a different text")
+	pt_delete(&pt, 0, 1)
+	testing.expect(t, !pt_is_original(&pt), "a delete at the front is not")
+	e := pt_init(nil)
+	defer pt_destroy(&e)
+	testing.expect(t, pt_is_original(&e), "empty over empty is")
+	ins(&e, 0, "x")
+	testing.expect(t, !pt_is_original(&e), "typing into empty is not")
+}
+
 @(test)
 test_pt_insert :: proc(t: ^testing.T) {
 	pt := pt_init(transmute([]u8)string("hello"))

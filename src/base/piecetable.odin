@@ -203,6 +203,16 @@ add_reserve :: proc(pt: ^Piece_Table, n: int) -> (chunk: i32, start: int) {
 
 pt_len :: proc(pt: ^Piece_Table) -> int {return pt.length}
 
+// Is the text exactly `original`, as pt_init left it? Structural and O(1): one
+// piece spanning all of it (or nothing over an empty original). Conservative --
+// an edit that happens to restore the bytes in different pieces answers false.
+pt_is_original :: proc(pt: ^Piece_Table) -> bool {
+	if pt.length != len(pt.original) {return false}
+	if pt.root == nil {return pt.length == 0}
+	r := pt.root
+	return r.left == nil && r.right == nil && !r.piece.from_add && r.piece.start == 0 && r.piece.len == len(pt.original)
+}
+
 pt_insert :: proc(pt: ^Piece_Table, pos: int, text: []u8) {
 	if len(text) == 0 {return}
 	p := clamp(pos, 0, pt.length)

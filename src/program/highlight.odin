@@ -1,5 +1,6 @@
-// Layer: program — dispatch from a document's file extension to a base-layer
-// lexer, and the map from a lexer's Token_Kind to this layer's Color_Role.
+// Layer: program — dispatch from a document's file TYPE (filetype.odin) to a
+// base-layer lexer through FILE_TYPES below, and the map from a lexer's
+// Token_Kind to this layer's Color_Role.
 //
 // Both tables are DATA — an extension list, an indexed switch that is really
 // just a lookup table — never a decision tree that grows a branch per lexer.
@@ -13,7 +14,6 @@
 // that rule exists to protect actually lives.
 package main
 
-import "core:strings"
 import base "src:base"
 import plat "src:platform"
 
@@ -146,6 +146,17 @@ lex_delimited_csv_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []bas
 lex_delimited_tsv_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
 	return base.lex_delimited(line, '\t', out), .Normal
 }
+// The other two delimiters the sniffer and the grid know (2026-12-09 file types):
+// a `;` export, and `.psv`, which had a grid and no colouring until FILE_TYPES
+// put both on one row.
+@(private = "file")
+lex_delimited_ssv_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
+	return base.lex_delimited(line, ';', out), .Normal
+}
+@(private = "file")
+lex_delimited_psv_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
+	return base.lex_delimited(line, '|', out), .Normal
+}
 
 // Task 5: base.lex_config is already line-local with the (line, out) -> n
 // shape lex_log/lex_json use -- one shared adapter for all five extensions
@@ -180,266 +191,122 @@ lex_shell_ps1_valid :: proc(line: []u8, candidate_end: int) -> bool {
 	return base.lex_shell_resync_valid(&base.POWERSHELL, line, candidate_end)
 }
 
-// Extension (with leading dot, case-insensitive) -> lexer, whether that
-// lexer's state can differ line to line, the byte marker whose end position
-// is unambiguously .Normal (used to seed the bounded resync,
-// program/lex_index.odin, before it starts lexing forward), and — when a
-// bare textual match on that marker is NOT enough on its own — the validator
-// that confirms a candidate occurrence before trusting it.
+// THE ONE TYPE TABLE (2026-12-09, docs/superpowers/specs/2026-12-09-file-type-design.md).
+// One row per File_Type (filetype.odin): its name, its lexer and resync
+// registration, whether it is delimited (and by what), whether the markdown views
+// fit it, and which formatter Format Document runs. Before this table those were
+// five lists keyed on the extension -- EXT_LEXERS here, LANG_NAMES for the status
+// cell, doc_is_tabular's four extensions, MARKDOWN_EXTS, and format_kind_for's
+// formatter lists -- and they disagreed (audit 09-12): `.tab` had a grid and no
+// colouring, `.svg` a formatter and no colouring, six markdown extensions a
+// preview and no lexer until a guard was added to make two of the lists agree.
+// A column on one row cannot disagree with another column on the same row.
+//
+// An enumerated array, so a File_Type with no row is a compile error, and every
+// consumer reads `FILE_TYPES[doc_file_type(doc)]` -- never the path.
+//
+// The lexer columns keep EXT_LEXERS's rules, unchanged:
+//
+// `resync_anchor` is the byte marker whose end position is unambiguously .Normal
+// (used to seed the bounded resync, program/lex_index.odin, before it starts
+// lexing forward), and `resync_validate`, when a bare textual match on that marker
+// is NOT enough on its own, confirms a candidate occurrence before trusting it.
 //
 // "-->" is safe for XML/HTML with resync_validate left nil (trust the last
 // occurrence unconditionally) because comments don't nest AND Lex_State has
 // no In_Tag/In_Attr_String: `<a href="x-->y">` really is .Normal wherever
 // "-->" lands, so there is nothing for a validator to catch.
 //
-// `*/` is NOT unambiguously .Normal for the C-family entries below —
-// `char *s = "*/";` and `// */` both put it at a position that is inside a
-// string or a line comment — so every one of them registers
-// base.lex_c_resync_valid (via its own tiny per-language wrapper above) as
-// resync_validate. lex_resync_state (lex_index.odin) walks candidate
-// occurrences from the last backward and uses the first one the validator
-// accepts, rather than blindly trusting the last textual match the way the
-// nil-validator path does. See base.lex_c_resync_valid's own comment for why
-// that check is sound given this grammar's Lex_State shape.
+// `*/` is NOT unambiguously .Normal for the C-family rows -- `char *s = "*/";`
+// and `// */` both put it at a position that is inside a string or a line
+// comment -- so every one of them registers base.lex_c_resync_valid (via its own
+// tiny per-language wrapper above) as resync_validate. lex_resync_state
+// (lex_index.odin) walks candidate occurrences from the last backward and uses
+// the first one the validator accepts.
 //
-// `.log` is Task 1's entry; `.json` is Task 2's; `.xml`/`.html` are Task 3's;
-// the eleven C-family extensions are Task 4's. Task 5 (this one) adds
-// markdown, delimited, config, YAML, shell, and folds .css/.sql into the
-// C-family grammar above — see task-5-report.md for the full account,
-// including two entries below whose resync_validate ALWAYS rejects rather
-// than approximating an anchor that doesn't exist for their grammar:
+// Two rows whose resync_validate ALWAYS rejects rather than approximating an
+// anchor that doesn't exist for their grammar:
 //
 //   - Markdown's "```" fence marker TOGGLES state (the SAME bytes open and
-//     close it), unlike XML's "-->" or C's validated "*/" — see
-//     base.lex_markdown_resync_valid's comment.
+//     close it) -- see base.lex_markdown_resync_valid's comment.
 //   - YAML's block scalar ends based on the FOLLOWING line's indentation
 //     relative to an arbitrarily-distant key, which Resync_Validate_Proc's
-//     one-line signature cannot express at all — see
+//     one-line signature cannot express at all -- see
 //     base.lex_yaml_resync_valid's comment.
 //
-// Both are still registered stateful=true (so the small-file background
-// index, which never consults resync_anchor, stays exactly correct); only
-// a huge/mapped file of either kind always cap-hits to .Normal on resync,
-// rather than merely when a construct outgrows the window the way every
-// other stateful entry's documented failure mode works. `.txt`, `.py`, and
-// every other extension not listed below correctly map to no lexer at all
-// — `.py` is a genuine gap this task's own coverage test (highlighttest's
-// sibling, see the extension-coverage check) caught: the design doc's
-// "34 extensions" count already included it, but no lexer was ever
-// assigned to it. Left deliberately plain rather than force-fit into an
-// existing grammar that doesn't actually match Python — see
-// task-5-report.md.
-@(private = "file")
-EXT_LEXERS := [?]struct {
-	ext:             string,
-	lexer:           Lexer_Proc,
-	stateful:        bool, // false: state_in is never consulted, don't bother indexing
-	resync_anchor:   string, // "" when stateful is false (never consulted)
-	resync_validate: Resync_Validate_Proc, // nil: trust resync_anchor's last occurrence unconditionally (sound only for XML's "-->" — see comment above)
-}{
-	{".log", lex_log_adapt, false, "", nil},
-	{".json", lex_json_adapt, false, "", nil},
-	{".xml", base.lex_xml, true, "-->", nil},
-	{".html", base.lex_xml, true, "-->", nil},
-	{".c", lex_c_c_adapt, true, "*/", lex_c_c_valid},
-	{".h", lex_c_c_adapt, true, "*/", lex_c_c_valid},
-	{".cpp", lex_c_cpp_adapt, true, "*/", lex_c_cpp_valid},
-	{".hpp", lex_c_cpp_adapt, true, "*/", lex_c_cpp_valid},
-	{".cs", lex_c_cs_adapt, true, "*/", lex_c_cs_valid},
-	{".java", lex_c_java_adapt, true, "*/", lex_c_java_valid},
-	{".js", lex_c_js_adapt, true, "*/", lex_c_js_valid},
-	{".ts", lex_c_ts_adapt, true, "*/", lex_c_ts_valid},
-	{".go", lex_c_go_adapt, true, "*/", lex_c_go_valid},
-	{".rs", lex_c_rust_adapt, true, "*/", lex_c_rust_valid},
-	{".odin", lex_c_odin_adapt, true, "*/", lex_c_odin_valid},
-	{".css", lex_c_css_adapt, true, "*/", lex_c_css_valid},
-	{".sql", lex_c_sql_adapt, true, "*/", lex_c_sql_valid},
-	{".md", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".markdown", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".mkd", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".mdown", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".mdwn", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".mdtext", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".mdx", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".mtext", base.lex_markdown, true, "```", base.lex_markdown_resync_valid},
-	{".csv", lex_delimited_csv_adapt, false, "", nil},
-	{".tsv", lex_delimited_tsv_adapt, false, "", nil},
-	{".ini", lex_config_adapt, false, "", nil},
-	{".cfg", lex_config_adapt, false, "", nil},
-	{".conf", lex_config_adapt, false, "", nil},
-	{".env", lex_config_adapt, false, "", nil},
-	{".gitignore", lex_config_adapt, false, "", nil},
-	{".toml", lex_config_adapt, false, "", nil},
-	{".yaml", base.lex_yaml, true, "\n", base.lex_yaml_resync_valid},
-	{".yml", base.lex_yaml, true, "\n", base.lex_yaml_resync_valid},
-	{".sh", lex_shell_sh_adapt, false, "", nil},
-	{".bat", lex_shell_bat_adapt, false, "", nil},
-	{".ps1", lex_shell_ps1_adapt, true, "#>", lex_shell_ps1_valid},
+// Both are still stateful=true (so the small-file background index, which never
+// consults resync_anchor, stays exactly correct); only a huge/mapped file of
+// either kind always cap-hits to .Normal on resync.
+//
+// Python and Sass are rows with a NAME and nothing else: Python has no lexer that
+// honestly fits its grammar (significant indentation, triple-quoted strings), and
+// Sass's indented syntax is not CSS -- sending a `.sass` to the CSS formatter
+// flattened the file (audit 05-02), which is why its formatter is .None.
+FILE_TYPES := [File_Type]Type_Info {
+	.Plain         = {name = "Plain Text", key = "plain"},
+	.Log           = {name = "Log", key = "log", lexer = lex_log_adapt, sniffable = true},
+	.Csv           = {name = "CSV", key = "csv", lexer = lex_delimited_csv_adapt, delim = ',', sniffable = true},
+	.Tsv           = {name = "TSV", key = "tsv", lexer = lex_delimited_tsv_adapt, delim = '\t', sniffable = true},
+	.Csv_Semicolon = {name = "CSV (semicolon)", key = "csv-semicolon", lexer = lex_delimited_ssv_adapt, delim = ';', sniffable = true},
+	.Psv           = {name = "PSV", key = "psv", lexer = lex_delimited_psv_adapt, delim = '|', sniffable = true},
+	.Json          = {name = "JSON", key = "json", lexer = lex_json_adapt, formatter = .Json, sniffable = true},
+	.Xml           = {name = "XML", key = "xml", lexer = base.lex_xml, stateful = true, resync_anchor = "-->", formatter = .Xml, sniffable = true},
+	.Html          = {name = "HTML", key = "html", lexer = base.lex_xml, stateful = true, resync_anchor = "-->", formatter = .Html, sniffable = true},
+	.Markdown      = {name = "Markdown", key = "markdown", lexer = base.lex_markdown, stateful = true, resync_anchor = "```", resync_validate = base.lex_markdown_resync_valid, markdown = true},
+	.Yaml          = {name = "YAML", key = "yaml", lexer = base.lex_yaml, stateful = true, resync_anchor = "\n", resync_validate = base.lex_yaml_resync_valid, sniffable = true},
+	.Ini           = {name = "INI", key = "ini", lexer = lex_config_adapt, sniffable = true},
+	.Toml          = {name = "TOML", key = "toml", lexer = lex_config_adapt},
+	.Env           = {name = "Env", key = "env", lexer = lex_config_adapt},
+	.Config        = {name = "Config", key = "config", lexer = lex_config_adapt},
+	.Shell         = {name = "Shell", key = "shell", lexer = lex_shell_sh_adapt, sniffable = true},
+	.Batch         = {name = "Batch", key = "batch", lexer = lex_shell_bat_adapt, sniffable = true},
+	.PowerShell    = {name = "PowerShell", key = "powershell", lexer = lex_shell_ps1_adapt, stateful = true, resync_anchor = "#>", resync_validate = lex_shell_ps1_valid, sniffable = true},
+	.C             = {name = "C", key = "c", lexer = lex_c_c_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_c_valid},
+	.Cpp           = {name = "C++", key = "cpp", lexer = lex_c_cpp_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_cpp_valid},
+	.CSharp        = {name = "C#", key = "csharp", lexer = lex_c_cs_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_cs_valid},
+	.Java          = {name = "Java", key = "java", lexer = lex_c_java_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_java_valid},
+	.JavaScript    = {name = "JavaScript", key = "javascript", lexer = lex_c_js_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_js_valid, sniffable = true},
+	.TypeScript    = {name = "TypeScript", key = "typescript", lexer = lex_c_ts_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_ts_valid},
+	.Go            = {name = "Go", key = "go", lexer = lex_c_go_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_go_valid},
+	.Rust          = {name = "Rust", key = "rust", lexer = lex_c_rust_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_rust_valid},
+	.Odin          = {name = "Odin", key = "odin", lexer = lex_c_odin_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_odin_valid},
+	.Css           = {name = "CSS", key = "css", lexer = lex_c_css_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_css_valid, formatter = .Css},
+	.Sql           = {name = "SQL", key = "sql", lexer = lex_c_sql_adapt, stateful = true, resync_anchor = "*/", resync_validate = lex_c_sql_valid},
+	.Python        = {name = "Python", key = "python", sniffable = true},
+	.Sass          = {name = "Sass", key = "sass"},
 }
 
-// A stateful entry with no resync_anchor is an undetectable bail: doc_draw's
-// bootstrap and the filter view both call lex_resync_state with whatever
-// anchor highlight_lexer_for hands back, and lex_resync_state's own
-// `len(anchor) == 0` guard returns `.Normal, false` silently -- not a crash,
-// just every row of that extension mis-colouring the moment state matters,
-// with nothing to point at why. EXT_LEXERS is a fixed table maintained by
-// hand, not generated, so nothing else catches a new stateful entry added
-// without its anchor -- this is that catch.
+// A stateful row with no resync_anchor is an undetectable bail: doc_draw's
+// bootstrap and the filter view both call lex_resync_state with whatever anchor
+// doc_lexer hands back, and lex_resync_state's own `len(anchor) == 0` guard
+// returns `.Normal, false` silently -- not a crash, just every row of that type
+// mis-colouring the moment state matters, with nothing to point at why.
 //
-// The predicate is separate from the reporting so lexcoveragetest can assert
-// it as an ordinary check line (nothing in the table is expressible as a
-// compile-time #assert: EXT_LEXERS is a runtime array of composite literals,
-// and Odin has no compile-time loop to fold it with).
-highlight_ext_tables_ok :: proc() -> (ok: bool, offender: string) {
-	for e in EXT_LEXERS {
-		if e.stateful && e.resync_anchor == "" {return false, e.ext}
+// The other check EXT_LEXERS needed -- that every markdown extension also had the
+// markdown lexer -- is gone: preview availability is now a column on the same row
+// as the lexer, so the two cannot drift.
+//
+// The predicate is separate from the reporting so lexcoveragetest can assert it
+// as an ordinary check line (FILE_TYPES is a runtime array of composite
+// literals, and Odin has no compile-time loop to fold it with).
+file_types_ok :: proc() -> (ok: bool, offender: string) {
+	for info in FILE_TYPES {
+		if info.stateful && info.resync_anchor == "" {return false, info.name}
+		if info.stateful && info.lexer == nil {return false, info.name}
 	}
 	return true, ""
 }
 
-// Run the check and make its failure VISIBLE. It used to be an @(init) that
-// called panic_contextless: correct, but in the shipped GUI-subsystem build
-// there is no console for a panic message to land in, and an @(init) runs
-// before diag_init has armed the logger, so nothing reached the log file
-// either. Called from diag_init instead, once the sink is live, so the line
-// lands in %APPDATA%\Newtpad\logs\newtpad.log. The panic stays: a mis-built
-// table is a programming error, the debug build should still stop loudly on
-// it, and the crash handler now folds the logged line into the report.
-highlight_check_ext_tables :: proc() {
-	if ok, offender := highlight_ext_tables_ok(); !ok {
-		base.log_error("EXT_LEXERS: stateful entry %q has no resync_anchor -- its rows will silently mis-colour", offender)
-		panic("EXT_LEXERS: a stateful lexer must register a resync_anchor")
+// Run the check and make its failure VISIBLE: called from diag_init once the log
+// sink is live, so the line lands in %APPDATA%\Newtpad\logs\newtpad.log. The
+// panic stays: a mis-built table is a programming error, the debug build should
+// still stop loudly on it, and the crash handler folds the logged line into the
+// report.
+file_types_check :: proc() {
+	if ok, offender := file_types_ok(); !ok {
+		base.log_error("FILE_TYPES: stateful row %q has no resync_anchor or no lexer -- its rows will silently mis-colour", offender)
+		panic("FILE_TYPES: a stateful lexer must register a resync_anchor")
 	}
-	if ok, offender := highlight_markdown_exts_ok(); !ok {
-		base.log_error("EXT_LEXERS: %q is in doc_is_markdownish (doc.odin's MARKDOWN_EXTS) but has no base.lex_markdown entry here -- Ctrl+M preview on that extension gets no fence-state seeding", offender)
-		panic("EXT_LEXERS: every MARKDOWN_EXTS entry must register base.lex_markdown")
-	}
-}
-
-// The guard that keeps doc.odin's MARKDOWN_EXTS (what Ctrl+M preview will
-// enter) and this file's EXT_LEXERS (what actually gets a lexer) from
-// drifting apart the way they did when six of MARKDOWN_EXTS's eight
-// extensions were only ever wired into the doc.odin list: highlight_lexer_for
-// returned nil for those, so doc_lex_state_at reported .Normal unconditionally
-// and md_fence_seed's fence-state seeding was silently dead on everything but
-// .md/.markdown. Not expressible as a compile-time #assert for the same
-// reason highlight_ext_tables_ok above isn't (EXT_LEXERS is a runtime array
-// of composite literals; Odin has no compile-time loop to fold it with) --
-// so this is a runtime predicate, checked at startup (highlight_check_ext_tables)
-// and asserted directly by lexcoveragetest.
-highlight_markdown_exts_ok :: proc() -> (ok: bool, offender: string) {
-	for ext in MARKDOWN_EXTS {
-		lexer, _, _, _ := highlight_lexer_for(ext) // ext already starts with '.', a valid "path" for the extension-matching logic
-		if lexer == nil {return false, ext}
-	}
-	return true, ""
-}
-
-// The complete, EXPLICIT list of extensions in text_exts.txt that
-// deliberately have no lexer at all — Task 5's Step 4, made a hand-maintained
-// list rather than "whatever EXT_LEXERS doesn't happen to mention":
-//
-//   - .txt has no grammar to find (design doc: "`.txt` stays plain,
-//     correctly"). Never expected to gain a lexer.
-//   - .py is a REAL GAP this task's own coverage test (lexcoveragetest,
-//     test_modes.odin) caught rather than shipped silently: the design doc's
-//     "34 extensions" count already included .py, but no lexer was ever
-//     assigned to it in any of this batch's four tasks. None of this
-//     batch's seven lexers are an honest fit for Python's actual grammar
-//     (significant indentation, `#` comments, triple-quoted multi-line
-//     strings) — forcing it through, say, the shell lexer's `#`-comment
-//     handling would get comments right and nothing else, which is exactly
-//     the "half-works" outcome CLAUDE.md and this batch's own briefs warn
-//     against. Left plain rather than guessed at; a real Python lexer is a
-//     follow-up task's to build deliberately, not this one's to improvise.
-//
-// lexcoveragetest asserts every extension in the ACTUAL text_exts.txt
-// resolves to either a real lexer (highlight_lexer_for returns non-nil) or
-// an entry in this exact list — so adding a ninth extension to
-// text_exts.txt without either giving it a lexer or adding it here fails a
-// test instead of being noticed on screen.
-DELIBERATELY_PLAIN_EXTS := []string{".txt", ".py"}
-
-// The lexer for a document's path (nil when the extension has none yet, or
-// never will, like .txt), whether it carries state across lines, and — when
-// it does — the resync anchor marker and (maybe) its validator. See
-// EXT_LEXERS's comment for what all four mean.
-highlight_lexer_for :: proc(path: string) -> (lexer: Lexer_Proc, stateful: bool, resync_anchor: string, resync_validate: Resync_Validate_Proc) {
-	if path == "" {return}
-	dot := strings.last_index_byte(path, '.')
-	if dot < 0 {return}
-	ext := path[dot:]
-	for e in EXT_LEXERS {
-		if strings.equal_fold(ext, e.ext) {return e.lexer, e.stateful, e.resync_anchor, e.resync_validate}
-	}
-	return
-}
-
-// The language name for the status bar's cell (UI spec 13: the right group reads
-// `Markdown · UTF-8 · LF · Tab 4`).
-//
-// DERIVED from the extension with a small override table, rather than a `name`
-// column on EXT_LEXERS. Two reasons. The obvious one is that a column would be
-// ~40 more strings, most of which are just the extension in capitals. The one
-// that decided it is that the cell has to answer for extensions EXT_LEXERS does
-// not carry at all -- .txt, .env, .toml, a file with no extension -- and a column
-// on a table keyed by "has a lexer" cannot. This is a property of the FILE, not
-// of whether Newtpad happens to colour it, and those two sets are deliberately
-// different (see EXT_LEXERS's .py comment: listed, no lexer).
-//
-// The fallback is the extension uppercased, which is right far more often than it
-// is wrong -- TOML, YAML, INI, CSS, SQL, XML all land correctly with no entry.
-@(private = "file")
-LANG_NAMES := [?]struct {
-	ext, name: string,
-}{
-	{".md", "Markdown"},
-	{".markdown", "Markdown"},
-	{".mkd", "Markdown"},
-	{".mdown", "Markdown"},
-	{".mdwn", "Markdown"},
-	{".mdtext", "Markdown"},
-	{".mdx", "Markdown"},
-	{".mtext", "Markdown"},
-	{".txt", "Plain Text"},
-	{".text", "Plain Text"},
-	{".log", "Log"},
-	{".h", "C"},
-	{".hpp", "C++"},
-	{".cpp", "C++"},
-	{".cc", "C++"},
-	{".cs", "C#"},
-	{".js", "JavaScript"},
-	{".ts", "TypeScript"},
-	{".py", "Python"},
-	{".rs", "Rust"},
-	{".go", "Go"},
-	{".odin", "Odin"},
-	{".java", "Java"},
-	{".html", "HTML"},
-	{".htm", "HTML"},
-	{".yml", "YAML"},
-	{".ps1", "PowerShell"},
-	{".sh", "Shell"},
-	{".bat", "Batch"},
-	{".cmd", "Batch"},
-	{".env", "Env"},
-	{".theme", "Theme"},
-}
-
-highlight_language_name :: proc(path: string, allocator := context.temp_allocator) -> string {
-	if path == "" {return "Plain Text"}
-	name := path
-	if s := strings.last_index_any(path, "\\/"); s >= 0 {name = path[s + 1:]}
-	dot := strings.last_index_byte(name, '.')
-	// A dotfile (".gitignore") is a NAME, not an extension -- `dot == 0` would
-	// otherwise slice to ".gitignore" and print "GITIGNORE" as if it were one.
-	if dot <= 0 || dot == len(name) - 1 {return "Plain Text"}
-	ext := name[dot:]
-	for l in LANG_NAMES {
-		if strings.equal_fold(ext, l.ext) {return l.name}
-	}
-	return strings.to_upper(ext[1:], allocator)
 }
 
 // Token_Kind -> Color_Role. Data, not branching logic: every kind a lexer can
@@ -689,7 +556,7 @@ highlight_merge_spans :: proc(lex_spans, link_spans: []plat.Text_Span, out: []pl
 highlight_row_spans :: proc(doc: ^Document, row_bytes: []u8, state_in: base.Lex_State, out: []plat.Text_Span) -> (n: int, state_out: base.Lex_State) {
 	state_out = state_in
 	if doc == nil || len(row_bytes) == 0 || len(out) == 0 {return}
-	lexer, _, _, _ := highlight_lexer_for(doc.path)
+	lexer, _, _, _ := doc_lexer(doc)
 	if lexer == nil {return}
 	toks: [HL_MAX_ROW_TOKENS]base.Token
 	tn: int

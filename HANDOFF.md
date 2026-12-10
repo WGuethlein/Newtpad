@@ -10127,6 +10127,210 @@ Findings it answers: `docs/audits/2026-12-09/README.md`, chiefly 09-07, 09-09 an
 New modes, all one-argument and in §7: `filterseamtest`, `filterseldragtest`, `filterkeytest`,
 `filtercopytest`, `filterreturntest`.
 
+## 6dm. One file type per document, detected for generic files (2026-12-09, v0.98.0, branch `feat/file-type`)
+
+Tasks S2–S7 of `docs/superpowers/specs/2026-12-09-file-type-design.md` (S1 is §6di): known bug 6, "Ctrl+T
+only works on .csv/.tsv", and the colouring half of the same problem — a `.txt` log was never coloured
+because an extension was the only input anything had. Audit context: `docs/audits/2026-12-09/README.md`
+(09-12, T-04, U-04).
+
+### One producer, and what it replaced
+
+A document's type is a field, `doc.file_type` (with `type_src` and the last `type_sniff`), resolved at a
+handful of events and then read. `doc_file_type` is the only reader, `doc_type_set` the only writer,
+`doc_type_resolve` the only place the precedence lives (`src/program/filetype.odin`). It replaced **five
+extension lists**, each consulted by its own consumer on every call: `EXT_LEXERS` (colouring),
+`LANG_NAMES` (the status cell, which uppercased unknown extensions), the grid's four tabular extensions,
+`MARKDOWN_EXTS`, and the formatter's lists. They disagreed (09-12): `.svg` coloured as nothing but
+formatted as XML, `.sass` was sent to the CSS formatter (05-02), `.psv`/`;` files opened as one column
+(T-04). Now `FILE_TYPES: [File_Type]Type_Info` (highlight.odin, beside the lexer adapters) is the one
+table — name, store key, lexer, stateful/resync, delimiter, markdown, formatter, sniffable — and every
+consumer reads a row: the draw and the lex index (`doc_lexer`), the grid and preview gates, the
+palette's offered rows, menu enablement, Format Document, the grid's delimiter, and the status cell.
+`EXT_TYPES` maps extensions to types and is read only by the producer.
+
+**Precedence:** user choice > remembered choice > known extension > content sniff (generic extensions
+only: none, `.txt .text .dat .out .tmp .bak .old .orig`) > Plain Text. **When it resolves:** open,
+reload, Save As, session restore, an append to a file whose last look was too short to judge, the first
+paste into an empty untitled buffer, and "Detect from content". **Never on an edit.** A guess never
+changes the view by itself: the learned grid/preview defaults apply only to a type the extension or the
+user named, and only an extension-typed file teaches them.
+
+### The sniffers (`src/base/sniff.odin`, `sniff_type(head, whole)`)
+
+Shape A: one bounded look at the first 64 KiB / 50 logical lines; every verdict needs a minimum count;
+unsure → Unknown (Plain Text); a non-whole sample with fewer than 5 non-blank lines says `undecided`.
+
+| Sniffer | Rule and threshold | Declines |
+|---|---|---|
+| binary | NUL, or >10% control bytes | everything after it |
+| shebang / `@echo off` | first line: sh/bash/zsh, pwsh, python, node; `@echo off` any case | |
+| JSON | a real structural tokenizer (depth 256), object/array or NDJSON (needs a newline); truncated JSON only when the sample is not whole | `[INFO] started`, `[date] msg` — first-byte JSON was the sabotage that proved this |
+| XML / HTML | `<?xml` or `<!doctype` (→ XML; `<!doctype html` → HTML), or a **root element**: an opening, non-self-closing tag at the document's start (comments skipped), whose first non-space content is another `<`, and — when the sample is whole — whose matching `</name>` is the last thing in the file. Root `html` → HTML | prose opening with an inline tag (`<b>Note</b>: the office…`), an HTML fragment with text after its first tag |
+| Log | **at the line start**: an ISO stamp (bare or after `[`), a syslog stamp, a bracketed stamp holding a time or date, or a level word (bare, `[LEVEL]`, `<LEVEL>`); a bare `HH:MM:SS` only when a level follows it. On **≥70%** of records and ≥3 (a whole file of ≥2 needs all); indented / `at ` continuation lines don't count | notes with times of day (`09:15:00 standup`), a to-do list naming WARNING/ERROR mid-line, a numbered list in brackets (`[1] milk`) |
+| Delimited (`\t , ; \|`) | via `csv_next_field`, multi-line records allowed: ≥2 columns, ≥5 records (3 if whole), ≥90% with the first record's count. Ties: consistency, then columns, then that order | **prose** on `,` and `;` (2 columns need 100%; >25% fields starting with a space, median field >40, or >30% records ending `.!?` reject); **terminator** (2 columns, ≥50% empty last field); **pipe tables** (≥50% framed `\|…\|`, or any Markdown delimiter row `---\|---`); **decimal commas** (`;` wins when every comma sits between digits); **thousands separators** (`,` refused when any comma has a digit before it and exactly three digits then a non-digit after it, unquoted — `1,234`; a quoted `"1,234"` field is still CSV) |
+| Log vs Delimited | delimited wins only at ≥98%, ≥3 columns, and the stamp is the whole first field (`ts,host,value` CSV) | `ts \| INFO \| msg` stays a log |
+| YAML | `%YAML`, `---`, or k8s `apiVersion:`+`kind:`, plus ≥2 YAML-shaped lines of the next 10 | markdown front matter (prose after the second `---`) |
+| INI / TOML | first content line `[section]`, then ≥3 and ≥60% key=value / section lines | |
+
+Markdown, CSS, SQL and the C family are never sniffed (no first-line signature). The corpus in
+`filetypeseamtest` — prose with commas, a one-column list, a log, a log with commas in messages, TSV,
+semicolon CSV, JSON, XML, a README, C source as `.txt`, empty, blank-only, binary-ish, one line — all
+resolve as expected. **One known confusion**, reported rather than failed: CSV under a 20-line prose
+preamble stays Plain Text (the first 50 lines are mostly prose); Set File Type is the answer.
+
+### Remembered choices
+
+`filetypes.txt` under the session **root** (honours `NEWTPAD_SESSION_DIR`; shared by a torn-off
+window rather than split per window): `newtpad-filetypes 1`, then `<key> <path>` most recently set
+first, 512 kept. Types are stored by key, never by enum integer. A lookup re-reads the file whenever
+its stamp has moved since the last read (so another window's choice counts at the next open, not the
+next restart); every set re-reads, applies its one change, evicts, and writes atomically, so two
+windows do not erase each other — at worst a set racing another between its read and its rename loses
+that one entry, never the file. Paths are keyed by identity (`plat.path_identity`: `\\?\` stripped,
+8.3 components expanded through `GetLongPathNameW`, the parent expanded for a file not yet created),
+then compared case-insensitively with `/` = `\`. **In a headless test mode with no
+`NEWTPAD_SESSION_DIR` there is no store** (reads and writes refuse), and `mode_done` fails any mode
+that leaves an entry the store did not hold when it started. A corrupt file is an empty store; an unknown
+key drops its line; a **newer** format is ignored and never overwritten. Detect forgets the entry;
+Save As carries it; a file moved outside Newtpad is sniffed again. A failed write keeps the type for
+the session and says so (`app_error`). **The session format was not bumped** (a parallel branch owns
+`session.odin`): an untitled tab's chosen type lasts only for the session.
+
+### What the user sees
+
+- The language cell names the type — "Plain Text" for an unknown extension, not `XYZ` — and a click
+  opens the picker. View > **File Type: CSV…** and the palette's **File Type…** open it too: Detect
+  from content (with the evidence, e.g. `CSV · 4 columns, 7 of 7 lines`), then every type, matched by
+  name or extension (`yml` finds YAML). The pick lands on the document it was opened for, pinned by
+  generation — U-04's targetless-command shape does not apply to it. The pick list draws no `>`
+  (that is the Commands prefix, and typed there it is matched as text) and shows "Type to filter
+  file types" while the query is empty.
+- A `.txt` log is coloured as a log; a `.txt` CSV is coloured and Ctrl+T opens the grid; `.psv` and
+  semicolon CSVs open with the right delimiter. Table View's disabled hint reads "delimited text only —
+  File Type…"; Ctrl+T on a type without a delimiter says `[NO TABLE FOR PLAIN TEXT - set View > File
+  Type… to CSV or TSV]`, and Ctrl+M on a non-markdown type `[NO PREVIEW FOR … - … to Markdown]`.
+
+**What a SNIFFED type enables, and what it does not.** Colouring, the status cell's name, and the
+gates — Ctrl+T on a sniffed CSV, Ctrl+M on nothing (Markdown is never sniffed). It **never changes the
+view by itself**: no sniffed file opens in the grid, a re-sniff on reload or append can never take an
+open grid or preview away (resolve step 6, below), and the learned grid/preview defaults are neither
+applied to nor taught by a sniffed type. Format Document runs only for JSON / XML / HTML, as before.
+
+**Behaviour changes for files with KNOWN extensions** (everything here was decided by one of the five
+old lists, which disagreed):
+
+| Files | Now |
+|---|---|
+| `.svg .xaml .xsd .xsl .xslt .plist .csproj .props .targets .resx` | XML lexer and status `XML` (`.svg` was formatted as XML but coloured as nothing) |
+| `.htm .xhtml .vue .svelte` | HTML lexer, status `HTML` |
+| `.scss` / `.cc` / `.cmd` | CSS / C++ / Batch |
+| `.tab` / `.psv` | TSV / PSV, the grid's delimiter fixed (`\t` / `\|`; `.psv` used to open as one column, T-04) |
+| `.env.local`, `.env.production` … | Env |
+| `app.log.1` (rotated names) | Log |
+| `.sass` | no longer sent to the CSS formatter (05-02) |
+| the status cell | the type's name: `Config` for `.cfg`/`.conf` (was `CFG`/`CONF`), `XML` for `.svg` (was `SVG`) |
+| unknown extensions (`.rb .lua` …) | sniffed like `.txt`; `Plain Text` when nothing fits (was the uppercased extension) |
+
+### What this batch got wrong
+
+- **A type change on an activated document left a stateful lexer without its index**: the restart only
+  restarted a *running* index, so `.txt` → Markdown never built one. The seam test's user rows caught it.
+  The fix then nearly shipped a worse bug — starting the worker after an edit, when it scans
+  `doc.original` and stamps the current revision, publishes states for text the buffer no longer holds.
+  It now starts only over an unedited buffer (`base.pt_is_original`).
+- **The spec's append rule could not fire**: "re-sniff while `.Sniffed && undecided`" never holds for an
+  empty log (it is whole, so decided-Unknown, so `.Default`). It is now: `.Default`, the last look was
+  whole, and it saw fewer than 5 lines.
+- After the store landed, the seam test's user rows remembered types for its own fixture paths and
+  later cases opened them as Remembered; each case now starts with an empty store.
+
+| Sabotage | Result |
+|---|---|
+| prose guard off | `prose with regular commas: kind Delimited, want Unknown` (LF+CRLF) |
+| first-byte JSON | 3 logs and truncated JSON misread (`bracketed log: kind Json, want Log`) |
+| no decimal-comma rule / no CR strip | `delim ',', want ';'` / 3 CRLF cases |
+| `has_suffix(doc.path, ".tsv")` in `table_choose_delim` | 12+ seam FAIL (`.TSV … want '\t'`) |
+| draw reads the path's lexer | source guard: `highlight.odin uses file_type_for_path(` |
+| `table_default` applied to a sniff | viewmemtest: `sniffed .txt CSV opens as text … table=true` |
+| re-resolve on edit | seam 2 FAIL, statusbartest 1 |
+| no reload carry | `reload keeps the user's Plain Text…` + undecided-reload FAIL |
+| old restart guard / no pristine check | 90 seam FAIL / 1 FAIL |
+| pick targets the active tab | palettetest 2 FAIL |
+| cell back to Settings | statusbartest 1, a seam FAIL on every case |
+| store: no case fold / no re-read / overwrite newer / evict off by one | 1 / 2 / 1 / 1 typememtest FAIL |
+
+### Review round 1: what it found, and what changed
+
+- **A reload could throw a sniffed CSV out of the grid.** An editor rewriting `sales.txt` was caught
+  half-written (two lines): a *whole* file, so not `undecided`, so it re-sniffed to Plain Text — and
+  `doc_view_apply` then dropped the grid. Resolve step 5 now treats "whole, Unknown, fewer than
+  `SNIFF_MIN_RECORDS` lines" on a Reload/Append as too little to judge (a log rotated to empty stays
+  "Log"), and **step 6: a guess never changes the view** — on Reload/Append/Save As a re-sniff that would
+  make the open grid or preview impossible keeps the type the view was opened on. Only a type from the
+  user or the file's name may take a view away. `doc_reload_forced` re-resolves *after*
+  `doc_view_apply`, so step 6 can see the grid. The grid's delimiter now comes from the type, not the
+  view carried across the reload (a CSV rewritten as `;` re-delimits). Tested through
+  `doc_take_disk_change`, the path the watcher takes.
+- **`statusbartest` wrote "fixture.txt" into the real `filetypes.txt`** through `doc_type_set_user`. It
+  uses the non-persisting setter now, the store refuses to exist in a headless mode without a scratch
+  root, and `mode_done` fails any mode that leaves an entry.
+- **The source guard scanned a hand-kept `#load` list** that had already missed `perf.odin` and
+  `update.odin`. It lists `src\program` at test time (repo root as cwd, like `modeguardtest`), fails if
+  it cannot, and exempts exactly `filetype.odin` and `test_modes.odin`.
+- **"A decided .txt is not re-sniffed by an append" could not fail** (prose plus CSV never re-sniffs to
+  anything else). It appends twenty log lines to a decided CSV — 77% log, so a fresh look says Log.
+- Ctrl+T / Ctrl+M on a closed gate were silent (notices above). The pick list drew the Commands `>`.
+  The View row read "File Type (CSV (semicolon))…". The store read once per process, keyed on the
+  spelling of a path, and nothing tested two writers.
+- **Sniffer mis-calls**, each now a corpus row expected Plain Text (base and `filetypeseamtest`): a
+  list of thousands-separated numbers (was CSV), a bare Markdown table (was PSV), prose opening with
+  `<b>` (was XML), notes with times of day and a to-do list naming WARNING/INFO (were Log). Rules in
+  the table above; every earlier true positive still passes, and new ones pin the boundary (a
+  time-of-day log with levels, Python logging, IRC-style `[12:01]` logs, a CSV with a quoted `"1,234"`,
+  an XML root with children, an HTML root without a doctype). **Given up:** a log whose level sits
+  mid-line after a free-form prefix (`myhost app: ERROR x`) with no stamp is now Plain Text.
+- **Two older grid defects seen in the walk.** The header clipped `price` to `pric`: a column sized by
+  its header measured the name without the cells `table_header_label_col` takes for the sort arrow and
+  chevron (a 5-cell name in an 8-cell column kept 4). Widths now include that reserve at the draw's
+  metrics (`table_widths_at`; `table_draw` refits on zoom/DPI). And a 6-row CSV drew a 7th numbered row
+  of dashes: `table_row_next` stepped onto the zero-length line after the final newline, which
+  `table_row_count` had always excluded. `table_is_row_start` is now the one rule for the draw, the
+  link layout, the gutter, the sort and the count. `tablegridtest` asserts the header fits at four UI
+  scales and that the draw's walk equals the footer's count.
+
+| Sabotage (round 1) | Result |
+|---|---|
+| step 5 without the short-whole rule | `rotation to empty keeps "Log" (Log -> Plain/Default)` |
+| step 6 off | `a rewrite to prose does not throw the grid away (table false, Plain/Default)` |
+| append always re-sniffs | `a .txt already judged CSV stays CSV … (Csv -> Log/Sniffed)` |
+| view's delimiter wins | `doc_view_apply takes the type's delimiter … delim ','` |
+| a new unlisted file reads `.tsv` | `zz_sabotage.odin:5 reads a path's extension outside filetype.odin` |
+| statusbartest back on the user setter | `statusbartest left an entry in the type store: "csv-semicolon fixture.txt"` |
+| no headless refusal / no stamp re-read / no identity key | typememtest 1 / 3 / 2 FAIL |
+| `>` in the pick list / width from the bare title / silent Ctrl+T | palettetest 2 / menutest 1 / palettetest 1 |
+| each new sniffer rule removed (7 rules) | the matching corpus row FAILs, LF and CRLF |
+| header without its marks / no refit / terminator is a row | tablegridtest 3 / 1 / 4 FAIL |
+
+Walk (hidden, `scratchpad\ft\walk2`): a `.txt` log reads "Log"; a `.txt` CSV in the grid shows
+`price` whole and "6 rows" over six rows; rewritten mid-write it stays CSV in the grid (one row,
+malformed bar) and rewritten whole it shows seven; the picker has no `>` and a placeholder; Plain
+Text then Ctrl+T shows the notice; after a restart the file is still Plain Text.
+
+### Owed
+
+- **T-05**: the grid's column count is still sampled from the first 500 lines.
+- A user's manual column width is not refitted when zoom changes the header reserve (it is the
+  user's width).
+- **`lex_delimited` keeps its own quote handling** — a third encoding of the CSV grammar, for colour.
+- **User-definable colouring rules** are a separate feature, and this table is where their types
+  register: `File_Type` is a compile-time enum, so a user grammar needs a runtime tail on `FILE_TYPES`
+  (types past a `User_First` sentinel indexing a loaded slice of `Type_Info`, name and key from the
+  rules file, the lexer an interpreter over the grammar, the resync anchor derived from its comment
+  and string rules), and a runtime overlay checked before `EXT_TYPES`. `filetypes.txt` already stores
+  types by key, so a `user:<name>` key round-trips without a format change.
+- Session format 7 / handover 2 (untitled overrides across restart), deferred with `session.odin`.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -10195,6 +10399,10 @@ New modes, all one-argument and in §7: `filterseamtest`, `filterseldragtest`, `
     (the multi-frame drag, the 8th latch, releases on frames the list does not own), `filterkeytest`
     (keys vs the editor, read-only rule, wrap scrolling, the status bar, and every `Command_Id` against
     the hidden caret — needs `NEWTPAD_SESSION_DIR`), `filtercopytest`, `filterreturntest`
+  - File type (§6dm): `filetypeseamtest` — every consumer of a document's type agrees with it across
+    (name × content × constructor × source), the sniff corpus, the resolve events, and a source guard
+    that nothing outside `filetype.odin` reads an extension; `typememtest` — the remembered-choice
+    store. Both one-argument and need `NEWTPAD_SESSION_DIR`.
   - Files / session: `savepathtest <dir>`, `savestreamtest`, `savefailtest <dir>`, `resavetest [file]`,
     `diskstamptest`, `sessiontest`, `sessionlosstest <file> [old]`, `watchtest [dir]`,
     `bookmarktest`, `mruclosetest`, `tailfollowtest`, `diskmergetest` (external changes by a

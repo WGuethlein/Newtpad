@@ -73,6 +73,9 @@ Command_Id :: enum u8 {
 	Toggle_Wrap,
 	Toggle_Table,
 	Toggle_Preview,
+	// Opens the palette's type picker for the active document. The status bar's
+	// language cell runs it too.
+	Set_File_Type,
 	Bookmark_Toggle,
 	// ONE cycle command, not a next/prev pair: Binding is (key, ctrl, alt, ctx)
 	// and shift is not part of a chord (see Binding's own comment and the
@@ -279,6 +282,7 @@ command_table := [Command_Id]Command {
 	.Toggle_Wrap              = {"Word Wrap", "View"},
 	.Toggle_Table             = {"Table View (CSV/TSV)", "View"},
 	.Toggle_Preview           = {"Markdown Preview / Split", "View"},
+	.Set_File_Type            = {"File Type…", "View"},
 	.Bookmark_Toggle          = {"Toggle Bookmark on This Line", "Cursor"},
 	.Bookmark_Cycle           = {"Go to Next Bookmark (Shift: Previous)", "Cursor"},
 	// The titles carry the two things a user would otherwise have to discover by
@@ -1452,8 +1456,8 @@ command_allowed_on :: proc(cmd: Command_Id, doc: ^Document) -> bool {
 // before whatever happens next, and table_edit_commit is the only thing that
 // closes it (it splices, drops the rectangle and refits); the widths go so the
 // next turn-on measures the content as it then is. Used by .Toggle_Preview,
-// which must turn the grid off because the two views are mutually exclusive.
-@(private = "file")
+// which must turn the grid off because the two views are mutually exclusive, and
+// by doc_type_set (filetype.odin) when a document stops being delimited text.
 leave_table_view :: proc(doc: ^Document) {
 	if !doc.table {return}
 	// No reorder: the sort is cleared a few lines below, and reordering a grid the
@@ -1589,7 +1593,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	case .Block_Extend_Left, .Block_Extend_Right, .Block_Extend_Up, .Block_Extend_Down:
 		return .Pass
 	// View toggles: they move doc.top or the mode, never the caret or a byte.
-	case .Toggle_Wrap, .Toggle_Table, .Toggle_Preview:
+	case .Toggle_Wrap, .Toggle_Table, .Toggle_Preview, .Set_File_Type:
 		return .Pass
 	// File and encoding: what is saved or re-read, not where the caret is. A
 	// reload keeps the caret where it was (doc_reload_forced).
@@ -1971,7 +1975,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// converted: what leaves the document is what the document holds, and
 			// rewriting on the way out would corrupt a paste into another editor.
 			norm := base.convert_line_endings(transmute([]u8)s, doc.eol, context.temp_allocator)
+			was_empty := doc.pt.length == 0
 			doc_insert_text(doc, norm)
+			// An untitled buffer gets one look at its content: the first paste
+			// into it while empty (doc_type_resolve bounds it). Typing never does.
+			if was_empty {doc_type_resolve(doc, .Pasted_Into_Empty)}
 		}
 	case .Save:
 		p := doc.path
@@ -2026,6 +2034,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// and reopens itself in that mode.
 		palette_open(app)
 		palette_input_rune(app, ':')
+	case .Set_File_Type:
+		// The type picker, for THE ACTIVE DOCUMENT -- pinned by generation when
+		// it opens, so the pick cannot land on another tab (audit U-04's shape).
+		palette_open_pick(app, .File_Type)
 	case .Open_Link:
 		// The keyboard route to what Ctrl+click does, so links are not a mouse-only
 		// feature and the action shows up in the palette by name. Scans only the
@@ -2308,15 +2320,20 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			}
 			// Learn the family default so the next tabular file opens the same way.
 			// Gated on remember_views: with it off the Settings value is a pin, not a
-			// running average of what you last did. Also gated on doc.path != "":
-			// doc_is_tabular short-circuits true for an untitled buffer (same as
-			// doc_can_table -- see path_has_ext's "don't limit" comment), so without
-			// this an untitled Ctrl+T would teach the family a default from a buffer
-			// that was never actually tabular.
-			if app.settings.remember_views && doc.path != "" && doc_is_tabular(doc) {
+			// running average of what you last did. Also gated on the type coming
+			// from the EXTENSION: doc_is_tabular is true for an untitled buffer, and
+			// for a .txt whose content looked like CSV -- and the default this
+			// teaches is applied to files named .csv, so only a file named that way
+			// may teach it (spec 2026-12-09 §5).
+			if app.settings.remember_views && doc.type_src == .Extension && doc_is_tabular(doc) {
 				app.settings.table_default = doc.table
 				settings_save(app.settings)
 			}
+		} else if doc.kind == .Text {
+			// Ctrl+T on a file whose type has no delimiter used to do nothing at
+			// all: the menu row says why it is disabled, but a chord has no row.
+			// The type is the gate, so the notice names it and the way to change it.
+			app_note(app, fmt.tprintf("[NO TABLE FOR %s - set View > File Type… to CSV or TSV]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
 		}
 	// The header menu's six rows (menu.odin's table_header_menu_items), all
 	// aimed at app.menu.ctx_col -- the column the menu was opened on. Guarded
@@ -2464,15 +2481,17 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			if block_active(doc) {block_clear(doc)}
 			// Learn the family default so the next file of this type opens the same
 			// way. Gated on remember_views: with it off the Settings value is a pin,
-			// not a running average of what you last did. Also gated on doc.path != "":
-			// doc_is_markdownish short-circuits true for an untitled buffer (same as
-			// doc_can_markdown -- see path_has_ext's "don't limit" comment), so without
-			// this an untitled Ctrl+M would teach the family a default from a buffer
-			// that was never actually markdown.
-			if app.settings.remember_views && doc.path != "" && doc_is_markdownish(doc) {
+			// not a running average of what you last did. Also gated on the type
+			// coming from the EXTENSION: doc_is_markdownish is true for an untitled
+			// buffer, so without this an untitled Ctrl+M would teach the family a
+			// default from a buffer that was never actually markdown.
+			if app.settings.remember_views && doc.type_src == .Extension && doc_is_markdownish(doc) {
 				app.settings.md_default = doc.md_mode
 				settings_save(app.settings)
 			}
+		} else if doc.kind == .Text {
+			// The same silence as Ctrl+T's, on Ctrl+M: say which type closed the gate.
+			app_note(app, fmt.tprintf("[NO PREVIEW FOR %s - set View > File Type… to Markdown]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
 		}
 
 	// --- command palette ---

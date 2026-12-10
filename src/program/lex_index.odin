@@ -132,7 +132,7 @@ lex_index_worker :: proc(data: rawptr) {
 // small/huge split the design doc calls for).
 lex_index_start :: proc(doc: ^Document) {
 	if doc.lex_idx.th != nil {return}
-	lexer, stateful, _, _ := highlight_lexer_for(doc.path)
+	lexer, stateful, _, _ := doc_lexer(doc)
 	if !stateful || lexer == nil {return}
 	if doc.fv.mapped {return}
 	doc.lex_idx.content = doc.original
@@ -165,7 +165,7 @@ lex_index_valid :: proc(doc: ^Document) -> bool {
 	if !intrinsics.atomic_load(&idx.done) {return false}
 	if intrinsics.atomic_load(&idx.fault) {return false}
 	if idx.built_for_revision != doc.revision {return false}
-	cur_lexer, _, _, _ := highlight_lexer_for(doc.path)
+	cur_lexer, _, _, _ := doc_lexer(doc)
 	if cur_lexer != idx.lexer {return false}
 	return true
 }
@@ -353,7 +353,7 @@ hl_resync_bytes_examined: int
 // to resync in that case specifically. Flagging rather than leaving it
 // implicit, same as this file's other documented trade-offs.
 doc_lex_state_at :: proc(doc: ^Document, at: int, window: int) -> base.Lex_State {
-	lexer, stateful, anchor, validate := highlight_lexer_for(doc.path)
+	lexer, stateful, anchor, validate := doc_lexer(doc)
 	if !stateful || lexer == nil {return .Normal}
 	if lex_index_valid(doc) && len(doc.lex_idx.line_starts) > 0 && at <= doc.lex_idx.total {
 		return lex_index_lookup(&doc.lex_idx, at)

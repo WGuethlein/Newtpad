@@ -189,6 +189,75 @@ wide_path :: proc(path: string, allocator := context.temp_allocator) -> win.wstr
 	return win.utf8_to_wstring(long_path_form(path, context.temp_allocator), allocator)
 }
 
+// The ordinary spelling of `path` with the two disguises a path can wear removed,
+// for a caller that KEYS on paths (the per-file type store): the same file must
+// produce the same string however it was named.
+//
+//   - The `\\?\` prefix comes off (`\\?\UNC\h\s` becomes `\\h\s`). The prefix is
+//     an instruction to the object manager, not part of the name.
+//   - Short (8.3) components are expanded through GetLongPathNameW, so
+//     `C:\PROGRA~1\x.txt` and `C:\Program Files\x.txt` agree. GetLongPathNameW
+//     fails outright when the file does not exist, so on failure the parent is
+//     expanded and the missing tail re-attached: a path to a file not yet created
+//     still has its directories spelled out.
+//
+// Case is left as given -- folding it is the caller's comparison, not identity.
+// Temp-allocated. Falls back to the stripped input when nothing resolves.
+path_identity :: proc(path: string) -> string {
+	p := path
+	if len(p) >= 8 && path_is_extended(p) && strings.equal_fold(p[4:8], `UNC\`) {
+		p = strings.concatenate({`\\`, p[8:]}, context.temp_allocator)
+	} else if path_is_extended(p) {
+		p = p[4:]
+	}
+	if p == "" {return p}
+	tail := ""
+	cur := p
+	for _ in 0 ..< 64 {
+		if long, ok := path_long_name(cur); ok {
+			return long if tail == "" else strings.concatenate({long, tail}, context.temp_allocator)
+		}
+		cut := strings.last_index_any(cur, `\/`)
+		if cut <= 0 {break}
+		tail = strings.concatenate({cur[cut:], tail}, context.temp_allocator)
+		cur = cur[:cut]
+		if len(cur) <= 2 {break} // `C:` or `\\`: nothing left to expand
+	}
+	return p
+}
+
+@(private = "file")
+path_long_name :: proc(path: string) -> (string, bool) {
+	wp := wide_path(path)
+	n := win.GetLongPathNameW(wp, nil, 0)
+	if n == 0 {return "", false}
+	buf := make([]u16, n + 1, context.temp_allocator)
+	got := win.GetLongPathNameW(wp, win.LPCWSTR(raw_data(buf)), n + 1)
+	if got == 0 || got > n {return "", false}
+	s, err := win.wstring_to_utf8(win.wstring(raw_data(buf)), int(got), context.temp_allocator)
+	if err != nil {return "", false}
+	// wide_path may have added `\\?\` for a long path; GetLongPathNameW echoes it.
+	if path_is_extended(s) {
+		if len(s) >= 8 && strings.equal_fold(s[4:8], `UNC\`) {return strings.concatenate({`\\`, s[8:]}, context.temp_allocator), true}
+		return s[4:], true
+	}
+	return s, true
+}
+
+when NEWTPAD_TESTS {
+	// The 8.3 spelling of an existing path, for typememtest to prove path_identity
+	// expands it. Returns the input when the volume makes no short names (8.3
+	// generation can be off per volume), which the test reports as a skip.
+	path_short_form_for_test :: proc(path: string) -> string {
+		wp := win.utf8_to_wstring(path)
+		buf: [1024]u16
+		n := win.GetShortPathNameW(wp, win.LPCWSTR(&buf[0]), u32(len(buf)))
+		if n == 0 || int(n) >= len(buf) {return path}
+		s, err := win.wstring_to_utf8(win.wstring(&buf[0]), int(n), context.temp_allocator)
+		return path if err != nil else s
+	}
+}
+
 // --- directory primitives, long-path aware ---------------------------------
 //
 // core:os goes through its own _fix_long_path, which returns the path unchanged

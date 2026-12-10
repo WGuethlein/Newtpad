@@ -63,8 +63,8 @@ diag_init :: proc() {
 
 	// Hand-maintained table whose failure mode is silent mis-colouring. Checked
 	// here, not in an @(init), so its complaint reaches the log file -- see
-	// highlight_check_ext_tables (highlight.odin).
-	highlight_check_ext_tables()
+	// file_types_check (highlight.odin).
+	file_types_check()
 }
 
 // Give the crash handler what it needs to save the user's work. Called from main

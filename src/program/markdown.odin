@@ -33,7 +33,7 @@ md_selftest :: proc() -> (bad: int) {
 	}
 	// --- fenced code picks a lexer from its tag (batch 16) ---
 	//
-	// The mapping goes through highlight_lexer_for, so this also asserts the
+	// The mapping goes through file_type_for_ext, so this also asserts the
 	// fence and the file extension share one table rather than drifting.
 	{
 		chk(&bad, md_fence_lexer("```json") != nil, "```json -> a lexer")
@@ -2177,8 +2177,8 @@ md_escapable :: proc(c: u8) -> bool {
 
 // The lexer for a fence's info string, or nil when the tag names nothing known.
 //
-// Resolved through highlight_lexer_for by building a pseudo-path, so the fence
-// and the file extension share ONE table: adding a lexer for `.rs` makes
+// Resolved through file_type_for_ext and FILE_TYPES, so the fence and the file
+// extension share ONE table: adding a lexer for `.rs` makes
 // ```rust work for free, and the two can never disagree.
 md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	tag := strings.trim_space(strings.trim_left(strings.trim_left(fence_line, "`"), "~"))
@@ -2209,8 +2209,9 @@ md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	case "c++":
 		tag = "cpp"
 	}
-	lexer, _, _, _ := highlight_lexer_for(strings.concatenate({"x.", tag}, context.temp_allocator))
-	return lexer
+	t, ok := file_type_for_ext(strings.concatenate({".", tag}, context.temp_allocator))
+	if !ok {return nil}
+	return FILE_TYPES[t].lexer
 }
 
 // A task list item: `- [ ] thing` or `- [x] thing`. Returns the text after the

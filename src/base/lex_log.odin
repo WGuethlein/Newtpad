@@ -8,10 +8,14 @@
 // without needing the multi-line state index later lexers require.
 package base
 
-@(private = "file")
+// The scanners below are package-private, not file-private: sniff.odin's log
+// verdict asks the same questions of a line ("does it start with a timestamp,
+// is there a level word"), and two definitions of "a timestamp" would drift --
+// the sniffer would call a file a log that the lexer then would not colour.
+@(private)
 lg_is_digit :: #force_inline proc(b: u8) -> bool {return b >= '0' && b <= '9'}
 
-@(private = "file")
+@(private)
 lg_is_word :: #force_inline proc(b: u8) -> bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
@@ -22,7 +26,7 @@ lg_is_word :: #force_inline proc(b: u8) -> bool {
 // offset. Deliberately not a full ISO-8601 parser — a pattern lexer only
 // needs to recognize the shapes that actually show up in logs, not validate
 // them against the spec.
-@(private = "file")
+@(private)
 lg_scan_iso :: proc(line: []u8) -> int {
 	if len(line) < 10 {return 0}
 	d := lg_is_digit
@@ -60,7 +64,7 @@ lg_scan_iso :: proc(line: []u8) -> int {
 // line[0], or 0 if none. Bounded scan for the closing ']' (at most 64 bytes)
 // so a line missing it can't run the match past the line — the same shape
 // as the unterminated-quote guard below.
-@(private = "file")
+@(private)
 lg_scan_bracketed :: proc(line: []u8) -> int {
 	if len(line) == 0 || line[0] != '[' {return 0}
 	cap := min(len(line), 64)
@@ -86,7 +90,7 @@ LEVEL_WORDS :: []string{"ERROR", "WARNING", "WARN", "INFO", "DEBUG", "TRACE"}
 // substrings. "WARNING" is listed before "WARN" — it is a superstring of
 // "WARN", so checking it first lets a genuine "WARNING" consume all 7 bytes
 // instead of matching "WARN" and leaving "ING" an orphaned non-token.
-@(private = "file")
+@(private)
 lg_scan_level :: proc(line: []u8, i: int) -> int {
 	if i > 0 && lg_is_word(line[i - 1]) {return 0}
 	for w in LEVEL_WORDS {
