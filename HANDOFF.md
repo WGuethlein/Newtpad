@@ -11417,14 +11417,17 @@ do not move, and an explicit value in both Obsidian themes. Then paint and dump 
 |---|---|---|
 | before (role comparison, dark only) | 107 rows, 27 `b4-colour` | not run |
 | after (exact values, Obsidian themes) | 81 rows, **0 `b4-colour`** | 81 rows, **0 `b4-colour`** |
+| after rebase onto v0.102.0 (`.lang` Python) | 79 rows, **0 `b4-colour`** | 79 rows, **0 `b4-colour`** |
 
 The 29 rows that went (27 `b4-colour`, plus a fence and an image row whose colour-role reading had
-gone stale) were all colour rows. The exact comparison then found two colour rows per config that
-the role mapping could not express, now ledgered:
-- the Python fence's first token: Prism `keyword`, but there is no Python lexer on main (`b3-code`)
-- the missing-image notice in `--text-muted` (`b3-substitutes`, C)
+gone stale) were all colour rows. The exact comparison then found colour rows the role mapping
+could not express:
+- the Python fence's first token (`fence-python` and `structure`): Prism `keyword`, but main had no
+  Python lexer. **Closed by the rebase:** `python.lang` classes `def` as Keyword, and `Syn_Keyword`
+  already held `--code-keyword`, so all four rows dropped as fixed with no change here.
+- the missing-image notice in `--text-muted` (`b3-substitutes`, C), one per config, still ledgered.
 
-The light config's other 79 rows are the dark config's, key for key. That is the theme independence
+The light config's rows are the dark config's, key for key, apart from that notice. That is the theme independence
 of structure, geometry and typography, measured. `--write-ledger` now inherits a row's
 class/task/note from the same key in another config.
 
@@ -11441,7 +11444,8 @@ differently):
 - `property`/`variable`/`parameter` (`--code-property`): only JSON keys reach it.
 - `regex`/`important` (`--code-important`): none.
 - `interpolation`: none.
-- Python: no lexer at all on main.
+- Python: `python.lang` (v0.102.0) now colours keywords exactly; its other classes go through the
+  same `Token_Kind`s and so share the gaps above.
 
 `highlight_kind_role(tk.kind)` was not touched, for `feat/lang-definitions`.
 
@@ -11457,7 +11461,7 @@ What still differs is not colour:
 - inline-code padding
 - the quote and callout containers, highlight, tags and wikilinks (batch 2)
 - table row rules: Obsidian rules every cell edge, Newtpad draws a card and column rules (batch 2)
-- Python tokens (no lexer)
+- Python tokens (no lexer when the PNGs were taken, before the rebase)
 - a ~10px vertical offset between the two crops. Unverified, but probably the crop origins (the
   sizer's top against the pane's column top); the comparer's gap and height rows are the
   measurement, not these PNGs
@@ -11507,7 +11511,31 @@ The design when it is built:
 
 ### Verification
 
-Recorded at land time, below.
+Recorded at land time, rebased onto `main` at v0.102.0 (`e998a56`):
+- `.\tools\sweep.ps1 -Parity` covered 138 modes with 1 red: `tablesorttest`'s timing gate "2 keys
+  under 1.80x one key" (1.82-1.83x). It is just as red on the pre-branch baseline exe (1.87x), and
+  §6dq/§6dr record the same flake. All of themetest, mdparitytest and the 12 `md*` modes are ok,
+  and both parity configs are 31 fixtures, 79 differences, 0 new, 0 errors.
+  - The sweep before the rebase also showed `tablereadonlytest`, `taborder` and `longpathtest` red.
+    Run alone they passed on both this branch's exe and the baseline, and they were green in the
+    sweep after the rebase. Read them as contention with other worktrees' runs.
+- `odin test src\base`: 282/282. `src\ui`: 20/20. Every commit `odin check`s from a clean
+  `git archive`.
+- `.\build.bat release` succeeded (1,844,736 bytes), and debug was rebuilt after it.
+- Pixel identity: 8 fixtures under Dark and Light, before and after, are byte-identical PNGs.
+- Sabotages, each restored afterwards:
+  - Obsidian Dark `Md_Code_Bg` set to 36,36,39 gives
+    `FAIL new: dark-r700 fence-plain|style|pre@:plain code line indented|bg obs=rgb(36, 36, 36) npad=rgb(36, 36, 39)`,
+    plus the `inline-mix` `code-bg` and `structure` `bg` rows.
+  - Obsidian Light `Md_Heading` set to 34,34,40 gives
+    `FAIL new: light-r700 headings-all|style|h1@:Heading 1|color obs=rgb(34, 34, 34) npad=rgb(34, 34, 40)`,
+    and the same for every heading.
+  - With `md_palette().quote_bar` set to Link, the run gives
+    `FAIL new: light-r700 quote-nested|style|p@blockquote:outer|quote-bar obs=rgb(152, 115, 247) npad=rgb(138, 92, 245)`.
+  - When the light config is run under "Light", the result is
+    `FAIL error: tasks: page rgb(250, 248, 243) is not light-r700's --background-primary (255, 255, 255)`.
+  - With `theme_derive`'s Md_Strike set to Text_Primary, themetest exits 1 with
+    `FAIL Dark Md_Strike is Text_Muted` and `FAIL ...and text_muted moves Md_Strike`.
 
 ## 7. Build environment (Windows, this machine)
 
