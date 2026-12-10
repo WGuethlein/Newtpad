@@ -134,7 +134,7 @@ lex_index_start :: proc(doc: ^Document) {
 	if doc.lex_idx.th != nil {return}
 	lexer, stateful, _, _ := highlight_lexer_for(doc.path)
 	if !stateful || lexer == nil {return}
-	if doc.fv.mapped {return}
+	if doc_is_file_backed(doc) {return}
 	doc.lex_idx.content = doc.original
 	doc.lex_idx.total = len(doc.original)
 	doc.lex_idx.lexer = lexer

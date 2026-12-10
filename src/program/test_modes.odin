@@ -1173,6 +1173,7 @@ when NEWTPAD_TESTS {
 		li_part_restart(&bad)
 		li_part_eolconv(&bad)
 		li_part_fault(&bad)
+		li_part_worker_source(&bad)
 		li_part_reuse(&bad)
 		li_part_cost(&bad)
 		li_part_memory(&bad, path)
@@ -1796,7 +1797,7 @@ when NEWTPAD_TESTS {
 		// consulted and would stay green with the gate deleted.
 		above := mid + 9
 		_, past := doc_line_no_at(&d, above)
-		li_chk(bad, !past, fmt.tprintf("offset %d above it refuses, and is inside the content (%d bytes) (exact=%v)", above, len(d.idx.content), past))
+		li_chk(bad, !past, fmt.tprintf("offset %d above it refuses, and is inside the content (%d bytes) (exact=%v)", above, d.idx.total, past))
 
 		// A later edit, now that the worker HAS finished, must not promote: the
 		// array it would adopt was already invalidated by the edit above.
@@ -1885,7 +1886,7 @@ when NEWTPAD_TESTS {
 
 		body := base.pt_collect(&d.pt)
 		defer delete(body)
-		li_chk(bad, len(body) < len(d.idx.content), fmt.tprintf("the document really is shorter than what is indexed (%d vs %d)", len(body), len(d.idx.content)))
+		li_chk(bad, len(body) < d.idx.total, fmt.tprintf("the document really is shorter than what is indexed (%d vs %d)", len(body), d.idx.total))
 		wrong, exacts := 0, 0
 		for at := 0; at <= len(body); at += LINE_CKPT_STRIDE / 8 {
 			got, exact := doc_line_no_at(&d, at)
@@ -2017,6 +2018,47 @@ when NEWTPAD_TESTS {
 		li_chk(bad, rexact && rgot == want, fmt.tprintf("and it answers again once both flags clear (%d, want %d, exact=%v)", rgot, want, rexact))
 	}
 
+	// The index WORKER reads the document's source, not a slice: a guarded one
+	// (a mapping) is copied through the SEH shim chunk by chunk, and a refusing
+	// one (a file source after a change) stops the scan with idx.fault. Both are
+	// driven for real -- a page of test memory revoked under the guard, and a
+	// source that refuses -- because the worker scanning a guarded source in
+	// place would not fail an assertion, it would take the process down.
+	@(private = "file")
+	li_part_worker_source :: proc(bad: ^int) {
+		fmt.println("-- the index worker reads through the source --")
+		c := li_fixture(512 * 1024)
+		region := plat.seh_test_region(len(c))
+		li_chk(bad, region != nil, "a region to stand in for the mapping")
+		if region == nil {return}
+		defer plat.seh_test_region_free(region)
+		copy(region, c)
+		delete(c)
+		d := doc_from_content(region, "", .UTF8)
+		d.owned_orig = false // the region is freed above, not by doc_close
+		d.pt.src = base.src_from_bytes(region, guarded = true)
+		d.idx.src = d.pt.src
+		defer doc_close(&d)
+		li_chk(bad, plat.seh_test_region_revoke(region, 5 * LINE_CKPT_STRIDE + 100), "a page in stride 5 is made to fault")
+		doc_index_start(&d)
+		for !doc_index_done(&d) && !intrinsics.atomic_load(&d.idx.fault) {time.sleep(time.Millisecond)}
+		doc_index_stop(&d)
+		li_chk(bad, intrinsics.atomic_load(&d.idx.fault), "a guarded scan over a faulting page stops with idx.fault (and the process is alive)")
+		li_chk(bad, !doc_index_done(&d), "...and does not claim to be done")
+		li_chk(bad, intrinsics.atomic_load(&d.idx.ckpt_n) <= 6, fmt.tprintf("...having published no checkpoint past the fault (%d)", intrinsics.atomic_load(&d.idx.ckpt_n)))
+
+		// A file-source-shaped refusal: the worker gets a short count and stops.
+		e := doc_from_content(li_fixture(256 * 1024), "", .UTF8)
+		defer doc_close(&e)
+		_ = test_fault_source(&e.pt)
+		e.idx.src = e.pt.src
+		doc_index_start(&e)
+		for !doc_index_done(&e) && !intrinsics.atomic_load(&e.idx.fault) {time.sleep(time.Millisecond)}
+		doc_index_stop(&e)
+		li_chk(bad, intrinsics.atomic_load(&e.idx.fault) && !doc_index_done(&e), "a refusing source stops the scan with idx.fault")
+		e.pt.src = base.src_from_bytes(e.original) // doc_close frees e.original
+	}
+
 	// A Document whose indexed content is swapped underneath it -- the shape
 	// doc_detach_mapping and doc_recover_from_fault both have. Without a reset in
 	// doc_index_start the published count outlives the file it described, and the
@@ -2048,7 +2090,7 @@ when NEWTPAD_TESTS {
 		delete(d.original)
 		d.original = small
 		d.pt = base.pt_init(small)
-		d.idx.content = small
+		d.idx.src = d.pt.src
 		d.idx.total = len(small)
 		doc_index_start(&d)
 		// Probed WHILE the new scan runs, which is the only window in which a
@@ -8559,6 +8601,7 @@ when NEWTPAD_TESTS {
 		d.owned_orig = false // the region is ours; recovery hands the doc a copy it owns
 		d.fv.mapped = true // no view or handle: file_close has nothing to unmap
 		d.pt.src = base.src_from_bytes(region, guarded = true) // read as doc_open reads a mapping
+		d.idx.src = d.pt.src
 		d.modified = false
 		d.table, d.table_delim = true, ','
 		table_compute_widths(d, t)

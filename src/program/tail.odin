@@ -216,7 +216,7 @@ verify_snap_free :: proc(s: ^^Verify_Snap) {
 verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	s := doc.vsnap
 	if s == nil {return}
-	if !doc.fv.mapped {
+	if !doc_is_file_backed(doc) {
 		verify_snap_free(&doc.vsnap)
 		return
 	}
