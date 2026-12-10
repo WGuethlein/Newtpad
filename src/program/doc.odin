@@ -7620,6 +7620,18 @@ doc_draw :: proc(
 			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x, nil, it.kind})
 		}
 
+		// The filter view's context lines (HANDOFF §6dx): a Gap is a label and no
+		// bytes, drawn at the text's left edge and NOT panned -- it says what is
+		// missing, which does not move with the columns -- and a context row is
+		// muted text with no lexer, no rules and no lex-state resync (it is there
+		// for its neighbourhood; colouring it would make it compete with the hit).
+		if it.kind == .Gap {
+			plat.text_draw(gfx, t, filter_gap_label(it.gap, it.hidden), col_x(char_w, 0, 0), row_y, px, g_theme[.Text_Muted], .Doc)
+			continue
+		}
+		row_fg := g_theme[.Text_Muted] if it.kind == .Context else fg
+		plain := it.kind == .Context
+
 		draw_len := min(vis_end - start, len(line_buf))
 		n := base.pt_read(&doc.pt, start, line_buf[:draw_len])
 		// An EMPTY row skips this whole block, syntax highlighting included, so
@@ -7660,7 +7672,7 @@ doc_draw :: proc(
 			// the exact proc this draws with rather than a duplicate that could
 			// quietly diverge from it.
 			hl_n := 0 // hl_buf is hoisted above the loop -- see its comment there
-			if hl_lexer != nil {
+			if hl_lexer != nil && !plain {
 				if doc_filtering(doc) {
 					// Non-contiguous row: can't inherit state from the row
 					// above (see hl_state's comment), so resolve it here,
@@ -7717,7 +7729,7 @@ doc_draw :: proc(
 			// above. rules_active() is a length check, so a machine with no
 			// rules.txt pays one compare per row for the feature.
 			rules_n := 0
-			if rules_active() {
+			if rules_active() && !plain {
 				rules_n = rules_row_spans(line_buf[:n], rules_buf[:])
 			}
 
@@ -7727,13 +7739,13 @@ doc_draw :: proc(
 				spans = merged[:highlight_merge_row(link_spans[:], hl_buf[:hl_n], rules_buf[:rules_n], merged)]
 			}
 			if spans != nil {
-				plat.text_draw_spans(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, fg, spans, .Doc)
+				plat.text_draw_spans(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, row_fg, spans, .Doc)
 			} else {
 				// + ind_x, exactly as the spans branch above. A row with no syntax,
 				// link or rule spans takes this path, so missing it here meant plain
 				// prose -- the common case -- drew at the wrong origin on a
 				// continuation row while highlighted text drew at the right one.
-				plat.text_draw(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, fg, .Doc)
+				plat.text_draw(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, row_fg, .Doc)
 			}
 		}
 
@@ -7747,6 +7759,22 @@ doc_draw :: proc(
 		}
 	}
 	return
+}
+
+// A Gap row's text (spec §Drawing): the exact hidden count with thousands
+// grouped, or the Unread wording. Temp-allocated.
+filter_gap_label :: proc(gap: Filter_Gap, hidden: int) -> string {
+	if gap == .Unread {return "-- line too long to show --"}
+	if hidden == 1 {return "-- 1 line --"}
+	digits := fmt.tprintf("%d", hidden)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "-- ")
+	for c, i in digits {
+		if i > 0 && (len(digits) - i) % 3 == 0 {strings.write_byte(&sb, ',')}
+		strings.write_rune(&sb, c)
+	}
+	strings.write_string(&sb, " lines --")
+	return strings.to_string(sb)
 }
 
 // The caret's point on ONE visual row, or ok=false when it is not on that row.
@@ -7777,6 +7805,7 @@ doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: i
 	for {
 		row, start, _, vis_end, line_end, wrapped, more := visible_next(&it)
 		if !more {break}
+		if it.kind == .Gap {continue} // doc_draw draws no caret on a Gap (it shares the next row's start)
 		rhs := 0 if wrapped else H_SCROLL
 		ind_x := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
 		n := base.pt_read(&doc.pt, start, line_buf[:min(vis_end - start, len(line_buf))])
@@ -7835,12 +7864,19 @@ gutter_rows :: proc(doc: ^Document, t: ^plat.Text, rows: int, allocator := conte
 		// The number comes from the row the iterator just returned (it.line_no),
 		// not from filter_top + row: under wrap and context rows a screen row is
 		// not a line index. Only a row that STARTS its line is numbered, like the
-		// editor's continuation rows.
+		// editor's continuation rows; a Gap is never numbered. The filter caret's
+		// line is `current` (§8), as the editor's is.
+		cur_ls := -1
+		if vc, show := doc_view_caret(doc); show {
+			if ri, rok := filter_row_of(doc, vc); rok {
+				if r, _ := filter_row_at(doc, ri); r.kind != .Gap {cur_ls = r.line_start}
+			}
+		}
 		for {
 			row, start, _, _, _, _, ok := visible_next(&it)
 			if !ok {break}
 			if start == it.line_st && it.line_no > 0 && it.kind != .Gap {
-				append(&out, Gutter_Row{row = row, line = it.line_no})
+				append(&out, Gutter_Row{row = row, line = it.line_no, current = start == cur_ls})
 			}
 		}
 		return out[:]

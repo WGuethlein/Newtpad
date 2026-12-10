@@ -5804,6 +5804,108 @@ when NEWTPAD_TESTS {
 		doc.filter_top, doc.filter_top_off = 0, 0
 	}
 
+	// X5: what reaches the screen (spec test 6). The product's frame against a
+	// reference drawn on a bare canvas from the trace alone: every Context row is
+	// its bytes in Text_Muted and nothing else (no lexer, no rules), every Gap is
+	// its label in Text_Muted at the text column's left edge whatever the pan.
+	// Match rows are not compared (they keep the lexer's colours).
+	@(private = "file")
+	fctx_draw_part :: proc(bad: ^int, h: ^Headless_Gpu, content: string, doc: ^Document) {
+		fmt.println("-- X5: context rows muted, gaps labelled, from the pixels --")
+		// The mode never ran main's theme setup: without this every colour is
+		// zero and black ink on a black canvas agrees with anything.
+		old_theme := g_theme
+		g_theme = theme_dark()
+		defer g_theme = old_theme
+		lb := [?]string{filter_gap_label(.Hidden, 1), filter_gap_label(.Hidden, 13), filter_gap_label(.Hidden, 1203), filter_gap_label(.Hidden, 1234567), filter_gap_label(.Unread, 9)}
+		li_chk(bad, lb == [?]string{"-- 1 line --", "-- 13 lines --", "-- 1,203 lines --", "-- 1,234,567 lines --", "-- line too long to show --"}, fmt.tprintf("the gap labels: %v", lb))
+		u0 := fctx_find_row(doc, 0, .Gap, .Unread)
+		// Unread gaps unpanned; then panned, over the 3000-column line 128 (the
+		// pan clamps to the widest line on screen, so it must be there).
+		l128 := 0
+		for _ in 1 ..< 128 {l128 += strings.index_byte(content[l128:], '\n') + 1}
+		r128, _ := filter_row_of(doc, l128)
+		for hs in ([]int{0, 6}) {
+			doc.filter_top, doc.filter_top_off, doc.h_scroll = (u0 - 4 if hs == 0 else r128 - 6), 0, hs
+			fr := fs_frame(h, doc, 1400, 611, 1)
+			li_chk(bad, H_SCROLL == hs, fmt.tprintf("h_scroll %d: the view is panned as asked (H_SCROLL %d)", hs, H_SCROLL))
+			frame, _ := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+			muted := g_theme[.Text_Muted]
+			plat.text_frame_begin(&h.gfx, &h.text)
+			plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+			labels := make([dynamic]string, context.temp_allocator)
+			nctx, ngap := 0, 0
+			for tr in fr.trace.rows {
+				r, _ := filter_row_at(doc, tr.ri)
+				y := row_baseline_y(fr.px, tr.row)
+				switch tr.kind {
+				case .Context:
+					nctx += 1
+					e := min(tr.vis_end, tr.start + VISIBLE_COLS)
+					plat.text_draw(&h.gfx, &h.text, content[tr.start:e], tr.x0, y, fr.px, muted, .Doc)
+				case .Gap:
+					ngap += 1
+					label := filter_gap_label(r.gap, r.hidden)
+					append(&labels, label)
+					plat.text_draw(&h.gfx, &h.text, label, GUTTER.clip_x, y, fr.px, muted, .Doc)
+				case .Match:
+				}
+			}
+			plat.gfx_end_frame(&h.gfx, 0)
+			ref, _ := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+			W := int(h.gfx.width)
+			ink_f, ink_r := 0, 0
+			for i := 0; i + 3 < len(frame); i += 4 {
+				if frame[i] > 40 {ink_f += 1}
+				if ref[i] > 40 {ink_r += 1}
+			}
+			li_chk(bad, ink_f > 500 && ink_r > 500, fmt.tprintf("h_scroll %d: both images have ink (%d, %d px) -- a blank pair would agree vacuously", hs, ink_f, ink_r))
+			nbad, first := 0, -1
+			for tr in fr.trace.rows {
+				if tr.kind == .Match {continue}
+				y0, y1 := int(row_rect_y(fr.px, tr.row)), int(row_rect_y(fr.px, tr.row + 1))
+				hit := false
+				for yy in max(0, y0) ..< min(y1, int(h.gfx.height)) {
+					for x in int(GUTTER.clip_x) + 1 ..< W - 1 {
+						i := (yy * W + x) * 4
+						for c in 0 ..< 3 {if abs(int(frame[i + c]) - int(ref[i + c])) > 24 {hit = true}}
+						if hit {break}
+					}
+					if hit {break}
+				}
+				if hit {
+					nbad += 1
+					if first < 0 {first = tr.row}
+				}
+			}
+			li_chk(bad, nctx > 0 && ngap > 1 && nbad == 0, fmt.tprintf("h_scroll %d: %d context rows and %d gaps (%v) draw exactly as muted text and an unpanned label (%d rows differ, first %d)", hs, nctx, ngap, labels[:], nbad, first))
+			// The lexer: it runs on Match rows (so the file has one) and on no Context row.
+			m_hl, c_hl := 0, 0
+			for tr in fr.trace.rows {
+				if tr.hl == nil {continue}
+				if tr.kind == .Match {m_hl += 1} else {c_hl += 1}
+			}
+			li_chk(bad, m_hl > 0 && c_hl == 0, fmt.tprintf("h_scroll %d: syntax spans on %d match rows and on no context row (%d)", hs, m_hl, c_hl))
+		}
+		doc.h_scroll, doc.filter_top = 0, 0
+		// The gutter: contiguous real numbers and the filter caret's line current.
+		fr := fs_frame(h, doc, 1400, 611, 1)
+		r5, _ := filter_row_at(doc, 5)
+		filter_sel_set(doc, r5.line_start + 1, false)
+		doc.fsel.focus = true
+		g := gutter_rows(doc, &h.text, fr.drawn)
+		cur := 0
+		cur_ok := true
+		for gr in g {
+			if gr.current {
+				cur += 1
+				if gr.line != r5.line_no {cur_ok = false}
+			}
+		}
+		li_chk(bad, cur == 1 && cur_ok, fmt.tprintf("the gutter marks the filter caret's line (line %d) current, and no other (%d current)", r5.line_no, cur))
+		filter_sel_clear(doc)
+	}
+
 	// X4: the toggle -- the chord, the banner, and the anchor (spec test 5): the
 	// row that was clicked stays on the same screen row while its neighbours
 	// open around it, both ways, with wrap off and on.
@@ -5903,6 +6005,7 @@ when NEWTPAD_TESTS {
 		fctx_seam_part(&bad, &h, content, &doc)
 		fctx_key_part(&bad, &h, &doc)
 		fctx_toggle_part(&bad, &h, content)
+		fctx_draw_part(&bad, &h, content, &doc)
 		mode_done("filterctxtest", bad)
 	}
 
