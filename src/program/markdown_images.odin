@@ -1,0 +1,433 @@
+// Local images in the markdown preview (HANDOFF 6dv, batch 4 item 1): the cache,
+// the decode worker, and the once-per-frame merge.
+//
+// THE DESIGN, in the order a frame meets it:
+//
+//   1. md_layout_build finds a standalone `![alt](path)` / `![[x.png]]` line
+//      (md_embed_of), resolves the path beside the document, and asks
+//      md_img_request for it. A hit that is Ready gives the natural size the block
+//      is laid out at; anything else lays out as a placeholder, and the block is
+//      keyed on g_md_img_gen so it relayouts when the decode lands.
+//   2. A miss queues a JOB and returns Pending. Nothing is read or decoded here:
+//      the main thread never touches the file or WIC (viewport-first; a frame
+//      never waits). plat.image_decode refuses to run on the main thread at all.
+//   3. ONE worker thread reads the file (share-everything, through
+//      plat.file_read_all -- never a held handle), decodes it with a decoded-size
+//      cap (MD_IMG_DECODE_CAP, checked from the header before any pixels), and
+//      posts the pixels.
+//   4. md_images_merge, called once per frame by main before the draw, takes the
+//      posted results, creates one immutable texture each, frees the pixels, bumps
+//      g_md_img_gen, and evicts least-recently-drawn textures while the cache is
+//      over MD_IMG_CACHE_CAP. A closed document's images go with it
+//      (md_images_forget, from md_layout_reset).
+//
+// Remote images (`http(s)://`) are never fetched: a placeholder says so.
+package main
+
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import plat "src:platform"
+
+MD_IMG_DECODE_CAP :: 64 * 1024 * 1024 // one image, decoded: 4096 x 4096 RGBA
+MD_IMG_FILE_CAP :: 64 * 1024 * 1024 // one image file, read
+MD_IMG_CACHE_CAP_DEFAULT :: 256 * 1024 * 1024 // all textures together
+MD_IMG_MAX_ENTRIES :: 128
+
+// The cache's byte budget. A variable so mdimagetest can drive eviction with two
+// small images instead of hundreds of megabytes.
+g_md_img_cache_cap := MD_IMG_CACHE_CAP_DEFAULT
+
+Md_Img_State :: enum u8 {
+	Pending,
+	Ready,
+	Missing, // no such file (or it vanished before the worker read it)
+	Failed, // not an image WIC can decode
+	Too_Large, // refused by MD_IMG_DECODE_CAP / MD_IMG_FILE_CAP
+}
+
+Md_Img :: struct {
+	key:   string, // OWNED: the absolute path
+	owner: rawptr, // the document that asked first (identity only): md_images_forget
+	state: Md_Img_State,
+	w, h:  int,
+	tex:   plat.Image_Tex,
+	bytes: int, // texture bytes, for the cap
+	used:  u64, // g_md_img_tick when last drawn or laid out
+}
+
+@(private = "file")
+Md_Img_Job :: struct {
+	key: string, // OWNED by the job until posted back
+}
+
+@(private = "file")
+Md_Img_Result :: struct {
+	key:   string, // OWNED; handed back to the main thread
+	img:   plat.Image,
+	state: Md_Img_State,
+}
+
+g_md_imgs: [dynamic]Md_Img
+g_md_img_gen: u64 // bumped whenever an entry's state changes: the layout key for image blocks
+g_md_img_tick: u64
+g_md_img_pipe: plat.Image_Pipeline
+@(private = "file")
+g_md_img_pipe_tried: bool
+
+@(private = "file")
+g_md_img_q: struct {
+	mu:      sync.Mutex,
+	sema:    sync.Sema,
+	jobs:    [dynamic]Md_Img_Job,
+	results: [dynamic]Md_Img_Result,
+	th:      ^thread.Thread,
+	inflight: int,
+}
+
+@(private = "file")
+md_img_worker :: proc(_: ^thread.Thread) {
+	for {
+		sync.sema_wait(&g_md_img_q.sema)
+		sync.mutex_lock(&g_md_img_q.mu)
+		if len(g_md_img_q.jobs) == 0 {
+			sync.mutex_unlock(&g_md_img_q.mu)
+			continue
+		}
+		job := pop_front(&g_md_img_q.jobs)
+		sync.mutex_unlock(&g_md_img_q.mu)
+
+		res := Md_Img_Result{key = job.key, state = .Failed}
+		st := plat.file_stamp(job.key)
+		switch {
+		case !st.ok:
+			res.state = .Missing
+		case st.size > MD_IMG_FILE_CAP:
+			res.state = .Too_Large
+		case:
+			data, ok := plat.file_read_all(job.key)
+			if !ok {
+				res.state = .Missing
+				break
+			}
+			img, err := plat.image_decode(data, MD_IMG_DECODE_CAP)
+			delete(data)
+			#partial switch err {
+			case .None:
+				res.img, res.state = img, .Ready
+			case .Too_Large:
+				res.state = .Too_Large
+			case:
+				res.state = .Failed
+			}
+		}
+		sync.mutex_lock(&g_md_img_q.mu)
+		append(&g_md_img_q.results, res)
+		sync.mutex_unlock(&g_md_img_q.mu)
+		free_all(context.temp_allocator) // wide paths from the stat and the read
+	}
+}
+
+@(private = "file")
+md_img_find :: proc(key: string) -> int {
+	for &e, i in g_md_imgs {if e.key == key {return i}}
+	return -1
+}
+
+// The cache entry for `abs`, queueing a decode on a miss. Never blocks, never
+// reads the file.
+md_img_request :: proc(doc: ^Document, abs: string) -> ^Md_Img {
+	if i := md_img_find(abs); i >= 0 {
+		g_md_imgs[i].used = g_md_img_tick
+		return &g_md_imgs[i]
+	}
+	if len(g_md_imgs) >= MD_IMG_MAX_ENTRIES {md_img_evict_one(-1)}
+	append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = rawptr(doc), state = .Pending, used = g_md_img_tick})
+	if g_md_img_q.th == nil {
+		g_md_img_q.th = thread.create(md_img_worker)
+		thread.start(g_md_img_q.th)
+	}
+	sync.mutex_lock(&g_md_img_q.mu)
+	append(&g_md_img_q.jobs, Md_Img_Job{key = strings.clone(abs)})
+	g_md_img_q.inflight += 1
+	sync.mutex_unlock(&g_md_img_q.mu)
+	sync.sema_post(&g_md_img_q.sema)
+	return &g_md_imgs[len(g_md_imgs) - 1]
+}
+
+// Look up without queueing (the draw: a block laid out Ready whose texture was
+// since evicted re-requests through md_img_request, from the layout path only).
+md_img_peek :: proc(abs: string) -> ^Md_Img {
+	if i := md_img_find(abs); i >= 0 {return &g_md_imgs[i]}
+	return nil
+}
+
+// Decodes queued or posted and not yet merged: main keeps its short poll while
+// this holds, so a decode that lands while the user is idle still shows.
+md_images_pending :: proc() -> bool {
+	sync.mutex_lock(&g_md_img_q.mu)
+	defer sync.mutex_unlock(&g_md_img_q.mu)
+	return g_md_img_q.inflight > 0
+}
+
+// THE MERGE POINT: once per frame, main thread, before the draw.
+md_images_merge :: proc(gfx: ^plat.Gfx) {
+	g_md_img_tick += 1
+	sync.mutex_lock(&g_md_img_q.mu)
+	results := g_md_img_q.results
+	g_md_img_q.results = {}
+	g_md_img_q.inflight -= len(results)
+	sync.mutex_unlock(&g_md_img_q.mu)
+	defer delete(results)
+	for &r in results {
+		defer delete(r.key)
+		defer if r.img.pixels != nil {delete(r.img.pixels)}
+		i := md_img_find(r.key)
+		if i < 0 {continue} // forgotten (its document closed) while decoding
+		e := &g_md_imgs[i]
+		// Dropped and asked again while decoding: two jobs, one entry. The first
+		// result wins; the second must not overwrite (and leak) its texture.
+		if e.state != .Pending {continue}
+		e.state, e.w, e.h = r.state, r.img.w, r.img.h
+		e.used = g_md_img_tick // just landed: not the first thing this frame's cap evicts
+		if r.state == .Ready {
+			tex, ok := plat.image_tex_create(gfx, r.img)
+			if ok {
+				e.tex, e.bytes = tex, r.img.w * r.img.h * 4
+			} else {
+				e.state = .Failed
+			}
+		}
+		g_md_img_gen += 1
+	}
+	total := 0
+	for e in g_md_imgs {total += e.bytes}
+	for total > g_md_img_cache_cap {
+		freed := md_img_evict_one(i64(g_md_img_tick))
+		if freed <= 0 {break}
+		total -= freed
+	}
+}
+
+// Drop the least recently used READY entry not used at tick `keep` (an image drawn
+// this frame is never evicted under it). Returns the bytes freed, or 0.
+@(private = "file")
+md_img_evict_one :: proc(keep: i64) -> int {
+	best := -1
+	for e, i in g_md_imgs {
+		if e.state == .Pending {continue} // a job holds its key: it must find its entry
+		if keep >= 0 && e.used == u64(keep) {continue}
+		if best < 0 || e.used < g_md_imgs[best].used {best = i}
+	}
+	if best < 0 {return 0}
+	n := g_md_imgs[best].bytes
+	md_img_drop(best)
+	g_md_img_gen += 1
+	return n
+}
+
+@(private = "file")
+md_img_drop :: proc(i: int) {
+	e := &g_md_imgs[i]
+	plat.image_tex_free(&e.tex)
+	delete(e.key)
+	unordered_remove(&g_md_imgs, i)
+}
+
+// A document closed: its images go (they are re-decoded if another tab shows them).
+md_images_forget :: proc(doc: ^Document) {
+	for i := len(g_md_imgs) - 1; i >= 0; i -= 1 {
+		// A pending one too: its job holds its own key, and the merge skips a result
+		// whose entry is gone.
+		if g_md_imgs[i].owner == rawptr(doc) {md_img_drop(i)}
+	}
+}
+
+// The texture bytes the cache holds, for mdimagetest.
+md_images_bytes :: proc() -> int {
+	n := 0
+	for e in g_md_imgs {n += e.bytes}
+	return n
+}
+
+// Draw a Ready image; lazily builds the pipeline on the first image ever drawn.
+md_img_draw :: proc(gfx: ^plat.Gfx, e: ^Md_Img, x, y, w, h: f32, v1: f32 = 1) {
+	if e == nil || e.state != .Ready {return}
+	if !g_md_img_pipe.ok && !g_md_img_pipe_tried {
+		g_md_img_pipe_tried = true
+		g_md_img_pipe, _ = plat.image_pipeline_init(gfx)
+	}
+	e.used = g_md_img_tick
+	plat.image_draw(gfx, &g_md_img_pipe, &e.tex, x, y, w, h * v1, 0, v1)
+}
+
+// --- the embed syntax ------------------------------------------------------------------
+
+Md_Embed_Kind :: enum u8 {
+	None,
+	Image,
+	Note,
+}
+
+Md_Embed :: struct {
+	kind:   Md_Embed_Kind,
+	target: string, // the path / note name as written (slices the block's source)
+	wiki:   bool, // ![[...]] rather than ![alt](...)
+	remote: bool, // a URL with a scheme: never fetched
+	sw, sh: int, // a `|300` / `|300x200` size, 0 when absent
+}
+
+MD_IMAGE_EXTS :: [?]string{".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg"}
+
+md_is_image_name :: proc(s: string) -> bool {
+	l := strings.to_lower(s, context.temp_allocator)
+	for x in MD_IMAGE_EXTS {if strings.has_suffix(l, x) {return true}}
+	return false
+}
+
+// `|300` or `|300x200`: the size suffix of an embed or an image's alt text.
+@(private = "file")
+md_embed_size :: proc(s: string) -> (w, h: int, ok: bool) {
+	if len(s) == 0 {return}
+	x := strings.index_byte(s, 'x')
+	num :: proc(t: string) -> (int, bool) {
+		if len(t) == 0 || len(t) > 6 {return 0, false}
+		v := 0
+		for c in t {
+			if c < '0' || c > '9' {return 0, false}
+			v = v * 10 + int(c - '0')
+		}
+		return v, true
+	}
+	if x < 0 {
+		w, ok = num(s)
+		return
+	}
+	a, aok := num(s[:x])
+	b, bok := num(s[x + 1:])
+	return a, b, aok && bok
+}
+
+// A paragraph that is exactly one embed: `![[x]]`, `![[x|300]]`, `![alt](path)`.
+// Anything else -- text around it, two of them -- is not a block embed.
+md_embed_of :: proc(content: string) -> (e: Md_Embed, ok: bool) {
+	t := strings.trim_space(content)
+	if strings.contains_any(t, "\n") {return}
+	if strings.has_prefix(t, "![[") && strings.has_suffix(t, "]]") && len(t) > 5 {
+		inner := t[3:len(t) - 2]
+		if strings.contains(inner, "]]") {return}
+		e.wiki = true
+		e.target = inner
+		if bar := strings.index_byte(inner, '|'); bar >= 0 {
+			e.target = inner[:bar]
+			e.sw, e.sh, _ = md_embed_size(inner[bar + 1:])
+		}
+		e.kind = .Image if md_is_image_name(e.target) else .Note
+		return e, len(e.target) > 0
+	}
+	if strings.has_prefix(t, "![") && strings.has_suffix(t, ")") {
+		rb := strings.index(t, "](")
+		if rb < 0 {return}
+		alt := t[2:rb]
+		url := t[rb + 2:len(t) - 1]
+		if strings.contains_any(url, " ()") || len(url) == 0 {return}
+		if bar := strings.last_index_byte(alt, '|'); bar >= 0 {e.sw, e.sh, _ = md_embed_size(alt[bar + 1:])}
+		e.target = url
+		e.kind = .Image
+		e.remote = md_url_external(url)
+		return e, true
+	}
+	return
+}
+
+// The size an image is shown at (Obsidian): its natural size, a `|w` suffix
+// keeping the aspect, a `|wxh` suffix exactly, and never wider than the column
+// (scaled, aspect kept).
+md_image_size :: proc(nw, nh, sw, sh: int, col: f32) -> (w, h: f32) {
+	w, h = f32(nw), f32(nh)
+	if sw > 0 && sh > 0 {
+		w, h = f32(sw), f32(sh)
+	} else if sw > 0 && nw > 0 {
+		w, h = f32(sw), f32(sw) * f32(nh) / f32(nw)
+	}
+	if w > col && w > 0 {
+		h = h * col / w
+		w = col
+	}
+	return
+}
+
+// --- the embed block's layout -------------------------------------------------------------
+
+md_embed_px :: proc(m: ^Md_Metrics) -> f32 {return md_scale(m.s, 0.875)} // the notice's 14 px at 16
+md_embed_pad :: proc(m: ^Md_Metrics) -> f32 {return md_scale(m.s, 0.5)} // 8 px at 16
+MD_EMBED_BORDER :: 2 // a note embed's accent left border, px at 100%
+MD_EMBED_INSET :: 24 // ...and its content's inset past it
+
+// Draft one embed block. Called from md_layout_build's span stage; sets e.embed,
+// e.embed_msg, e.indent and the image fields, and appends at most one span.
+md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_Embed, sb: ^strings.Builder, draft: ^[dynamic]Md_Draft_Span, measure: f32) {
+	e.embed = emb
+	abs, exists, aok := "", false, false
+	if !emb.remote {
+		if emb.wiki {
+			abs, exists, aok = md_wiki_abs(doc, emb.target)
+		} else if a, ok := link_target_path(doc, emb.target); ok {
+			// No stat on this thread: the worker's read reports a missing file.
+			abs, aok, exists = a, true, true
+		}
+	}
+	name := emb.target
+	if emb.wiki && emb.kind == .Note {if k := strings.index_any(name, "#^"); k > 0 {name = name[:k]}}
+	msg := ""
+	switch {
+	case emb.kind == .Note && aok && exists:
+		// P2: a box with an accent left border showing the target's name; Ctrl+click
+		// opens it (the span is .Wiki, so the link producer gives it md_wiki_hit). No
+		// transclusion.
+		e.indent += sx(MD_EMBED_BORDER + MD_EMBED_INSET)
+		off := strings.builder_len(sb^)
+		lbl := md_wiki_label(emb.target)
+		strings.write_string(sb, lbl)
+		uoff := strings.builder_len(sb^)
+		strings.write_string(sb, emb.target)
+		append(draft, Md_Draft_Span{off = off, len = len(lbl), style = {.Wiki, .Bold}, color = g_theme[.Text_Primary], px = m.body, set = .Body_Bold, url_off = uoff, url_len = len(emb.target)})
+		return
+	case emb.kind == .Note:
+		// Obsidian adds "Click to create"; Newtpad creates nothing (ledgered).
+		msg = strings.concatenate({"“", name, "” is not created yet."}, context.temp_allocator)
+	case emb.remote:
+		msg = strings.concatenate({"Remote image not loaded: ", name}, context.temp_allocator)
+	case !aok || !exists:
+		msg = strings.concatenate({"“", name, "” could not be found."}, context.temp_allocator)
+	case:
+		img := md_img_request(doc, abs)
+		e.img_gen = g_md_img_gen
+		switch img.state {
+		case .Pending:
+			e.img_wait = true
+		case .Ready:
+			e.img_key = strings.clone(abs)
+			e.img_w, e.img_h = md_image_size(img.w, img.h, emb.sw, emb.sh, max(1, measure - e.indent))
+		case .Missing:
+			msg = strings.concatenate({"“", name, "” could not be found."}, context.temp_allocator)
+		case .Failed:
+			msg = strings.concatenate({"“", name, "” could not be loaded."}, context.temp_allocator)
+		case .Too_Large:
+			msg = strings.concatenate({"“", name, "” is too large to show."}, context.temp_allocator)
+		}
+		if msg == "" {return}
+	}
+	e.embed_msg = true
+	off := strings.builder_len(sb^)
+	strings.write_string(sb, msg)
+	d := Md_Draft_Span{off = off, len = len(msg), color = g_theme[.Text_Secondary], px = md_embed_px(m), set = .Body}
+	if emb.kind == .Note {
+		// A missing note is still Ctrl+clickable: it says there is no such note.
+		d.style = {.Wiki}
+		d.url_off = strings.builder_len(sb^)
+		d.url_len = len(emb.target)
+		strings.write_string(sb, emb.target)
+	}
+	append(draft, d)
+}

@@ -113,6 +113,7 @@ class Leaf:
     def __init__(self, tag, path, node):
         self.tag, self.path, self.node = tag, tuple(path), node
         self.runs = []      # [styles, text, css, font, role]
+        self.rx = []        # per run: the x of its first line box (None: no box)
         self.lines = []     # [x, y, w, h, first]
         self.marker = None  # [x, y, w, h]
         self.extra = {}
@@ -147,9 +148,11 @@ def normalise(dump):
             if k.tag == "#text":
                 kcss = k.css or css
                 leaf.runs.append(["".join(sorted(styles)), k.text or "", kcss, k.font or font, k.role or role])
+                leaf.rx.append(k.lines[0][0] if k.lines else None)
                 leaf.lines.extend(k.lines)
             elif k.tag == "br":
                 leaf.runs.append(["".join(sorted(styles)), "\n", css, font, role])
+                leaf.rx.append(None)
             elif k.tag in ("span",) and k.has("list-bullet"):
                 leaf.marker = k.r
             elif k.tag == "input":
@@ -551,6 +554,19 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
             om, nm = o.marker[0] - ol[0][0], n.marker[0] - nl[0][0]
             if abs(om - nm) > TOL_PX:
                 add("geometry", bid, "marker-dx", round(om, 1), round(nm, 1), abs(om - nm))
+        # Inline run positions (batch 4): where each run of a line STARTS. This is
+        # what an inline box's padding moves -- an inline code span's 0.3 em each
+        # side, the external-link icon's 0.9 em after a link -- and no other rule
+        # sees it: the leaf's own x and the line count stay the same. Only where both
+        # sides cut the text into the same runs; +-(1px + 0.5%) (spec 2.3).
+        if o.tag not in ("pre", "table"):
+            ox = [(r[0], x) for r, x in zip(o.runs, o.rx) if r[1].strip() and x is not None]
+            nx = [(r[0], x) for r, x in zip(n.runs, n.rx) if r[1].strip() and x is not None]
+            if len(ox) == len(nx) and [s for s, _ in ox] == [s for s, _ in nx]:
+                for k, ((_, a), (_, b)) in enumerate(zip(ox, nx)):
+                    if k and abs(a - b) > TOL_PX + 0.005 * abs(a):
+                        add("geometry", bid, "run%d-x" % k, a, b, abs(a - b))
+                        break  # the first run that moved; every later one moves with it
         prev = (i, j)
         # --- style ---
         ost, ocss, ofont, _ = first_style(o)
@@ -735,6 +751,20 @@ def selftest(ref_path):
     print("compare.py selftest on %s" % ref_path)
     check("identical", None, None, None)
     check("p text indent +2px", lambda d: shift_text(d, "p", 2), "geometry", "text-x")
+    def shift_run(d, dx):
+        # The second text run of the first block that has two, moved right with all
+        # its line boxes: an inline box's padding the other side did not lay out.
+        for i, n in enumerate(nodes(d)):
+            if n["tag"] not in ("p", "li", "h1", "h2", "h3"):
+                continue
+            ts = [k for k in nodes(d)[i + 1:subtree_end(d, i)] if k["tag"] == "#text" and (k.get("text") or "").strip()]
+            if len(ts) >= 2:
+                for k in ts[1:]:
+                    for ln in k.get("lines") or []:
+                        ln[0] += dx
+                return
+        raise RuntimeError("no block with two text runs")
+    check("a p's second run +3px", lambda d: shift_run(d, 3), "geometry", "run1-x")
     check("drop the first table", lambda d: drop(d, "table"), "structure", None)
     check("swap the first p's colour", lambda d: recolour(d, "p"), "style", "color-role")
     check("h2 font-size 17px", lambda d: resize(d, "h2"), "style", "font-size")

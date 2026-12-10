@@ -662,6 +662,10 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 				for run in md_inline(cell) {
 					px, set := md_table_face(t, m, run, row == 0)
 					for r in run.text {w += plat.text_advance(gfx, t, r, px, set)}
+					if len(run.text) > 0 {
+						pl, pr := md_inline_pads(md_run_styles(run), px, m)
+						w += pl + pr
+					}
 				}
 				c.pxw[i] = max(c.pxw[i], w)
 			}
@@ -1831,6 +1835,13 @@ Md_Run :: struct {
 	strike:                  bool, // ~~text~~ (GFM)
 	url:                     string,
 	mark, tag, sup, wiki:    bool, // Obsidian ==x==, #tag, [^n], [[x]] (md_cont_inline)
+	// Batch 4 (P1, P8, P10): an [[x]] with no x.md beside the file; the inline-HTML
+	// whitelist's <u> <kbd> <sub>; a tag outside the whitelist, drawn as muted
+	// source; an inline $math$ chip (labelled source, P10: a renderer may replace
+	// it later, so it stays a kind of its own rather than becoming code).
+	unresolved, under, kbd:  bool,
+	sub, html_src, math:     bool,
+	hsup:                    bool, // <sup> (raised, in the text's own colour; `sup` is a footnote ref)
 }
 
 // --- UI spec 9.3, the preview type scale ------------------------------------
@@ -2197,10 +2208,16 @@ md_delim_flanks :: proc(s: string, start, end: int) -> (can_open, can_close: boo
 md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 	out := make([dynamic]Md_Run, 0, 8, allocator)
 	bold, ital, strike := false, false, false
+	// The inline-HTML whitelist's own toggles (P8): <u>, <mark>, <kbd>, <sub>, <sup>.
+	// Bold, italic and strike are shared with the markdown delimiters, as in HTML.
+	hs: Md_Run
 	sb := strings.builder_make(allocator)
-	flush := proc(out: ^[dynamic]Md_Run, sb: ^strings.Builder, bold, ital, code, strike: bool) {
+	flush := proc(out: ^[dynamic]Md_Run, sb: ^strings.Builder, bold, ital, code, strike: bool, hs: Md_Run = {}) {
 		if strings.builder_len(sb^) == 0 {return}
-		append(out, Md_Run{text = strings.clone(strings.to_string(sb^), context.temp_allocator), bold = bold, ital = ital, code = code, strike = strike})
+		r := hs
+		r.text = strings.clone(strings.to_string(sb^), context.temp_allocator)
+		r.bold, r.ital, r.code, r.strike = bold, ital, code, strike
+		append(out, r)
 		strings.builder_reset(sb)
 	}
 	// MD-10 (audit 2026-12-09): every delimiter OPENS only when a closer exists
@@ -2234,7 +2251,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 				i += k
 				continue
 			}
-			flush(&out, &sb, bold, ital, false, strike)
+			flush(&out, &sb, bold, ital, false, strike, hs)
 			body := s[i + k:close]
 			if len(body) >= 2 && body[0] == ' ' && body[len(body) - 1] == ' ' && strings.trim_space(body) != "" {
 				body = body[1:len(body) - 1]
@@ -2245,7 +2262,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			i = close + k
 		case c == '~' && i + 1 < n && s[i + 1] == '~':
 			if strike || strings.contains(s[i + 2:], "~~") {
-				flush(&out, &sb, bold, ital, false, strike)
+				flush(&out, &sb, bold, ital, false, strike, hs)
 				strike = !strike
 			} else {
 				strings.write_string(&sb, "~~")
@@ -2253,7 +2270,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			i += 2
 		case c == '*' && i + 1 < n && s[i + 1] == '*':
 			if bold || strings.contains(s[i + 2:], "**") {
-				flush(&out, &sb, bold, ital, false, strike)
+				flush(&out, &sb, bold, ital, false, strike, hs)
 				bold = !bold
 			} else {
 				strings.write_string(&sb, "**")
@@ -2266,7 +2283,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			// every later `_` on the line into an emphasis toggle.
 			can_open, can_close := md_delim_flanks(s, i, i + 2)
 			if (bold && can_close) || (!bold && can_open && md_has_closer(s, i + 2, "__")) {
-				flush(&out, &sb, bold, ital, false, strike)
+				flush(&out, &sb, bold, ital, false, strike, hs)
 				bold = !bold
 				i += 2
 			} else {
@@ -2276,7 +2293,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			}
 		case c == '*':
 			if ital || strings.contains(s[i + 1:], "*") {
-				flush(&out, &sb, bold, ital, false, strike)
+				flush(&out, &sb, bold, ital, false, strike, hs)
 				ital = !ital
 			} else {
 				strings.write_byte(&sb, c)
@@ -2285,13 +2302,66 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 		case c == '_':
 			can_open, can_close := md_delim_flanks(s, i, i + 1)
 			if (ital && can_close) || (!ital && can_open && md_has_closer(s, i + 1, "_")) {
-				flush(&out, &sb, bold, ital, false, strike)
+				flush(&out, &sb, bold, ital, false, strike, hs)
 				ital = !ital
 				i += 1
 			} else {
 				strings.write_byte(&sb, c)
 				i += 1
 			}
+		case c == '<':
+			// Autolinks, HTML comments and the inline-HTML whitelist (batch 4).
+			if k, ok := md_html_comment_end(s, i); ok {
+				i = k // <!-- ... --> is hidden, as Obsidian hides it
+				continue
+			}
+			if url, k, ok := md_autolink(s, i); ok {
+				flush(&out, &sb, bold, ital, false, strike, hs)
+				append(&out, Md_Run{text = url, bold = bold, ital = ital, strike = strike, link = true, url = url})
+				i = k
+				continue
+			}
+			if name, closing, k, ok := md_html_tag(s, i); ok {
+				if name == "code" && !closing {
+					// <code>: everything up to </code> is code, as a backtick span is.
+					if ce := strings.index(s[k:], "</code>"); ce >= 0 {
+						flush(&out, &sb, bold, ital, false, strike, hs)
+						if ce > 0 {append(&out, Md_Run{text = s[k:k + ce], bold = bold, ital = ital, code = true, strike = strike})}
+						i = k + ce + len("</code>")
+						continue
+					}
+				}
+				if md_html_toggle(name, closing, &bold, &ital, &strike, &hs, &sb, &out) {
+					i = k
+					continue
+				}
+				// Outside the whitelist (P8): the tag itself is drawn as muted SOURCE,
+				// and whatever it encloses is ordinary text.
+				flush(&out, &sb, bold, ital, false, strike, hs)
+				src := hs
+				src.text, src.bold, src.ital, src.strike, src.html_src = s[i:k], bold, ital, strike, true
+				append(&out, src)
+				i = k
+				continue
+			}
+			strings.write_byte(&sb, c)
+			i += 1
+		case c == '$' && i + 1 < n && s[i + 1] != '$' && s[i + 1] != ' ':
+			// Inline math (P10): `$x$` -- Obsidian's rule: no space just inside either
+			// dollar, and the closer is not followed by a digit. Shown as a mono chip
+			// of its source; the kind is kept (Md_Style.Math) so a renderer can take it.
+			if k := md_math_close(s, i + 1); k > 0 {
+				flush(&out, &sb, bold, ital, false, strike, hs)
+				append(&out, Md_Run{text = s[i + 1:k], bold = bold, ital = ital, strike = strike, math = true})
+				i = k + 1
+				continue
+			}
+			strings.write_byte(&sb, c)
+			i += 1
+		case c == '!' && i + 1 < n && s[i + 1] == '[' && !(i + 2 < n && s[i + 2] == '['):
+			// ![alt](src) INSIDE a line of text: the image is drawn only as a block of
+			// its own (md_embed_of); here it is its alt text as a link to its source.
+			i += 1
 		case c == '[':
 			// [label](url)
 			rb := strings.index_byte(s[i:], ']')
@@ -2300,7 +2370,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 				j := us
 				for j < n && s[j] != ')' {j += 1}
 				if j < n {
-					flush(&out, &sb, bold, ital, false, strike)
+					flush(&out, &sb, bold, ital, false, strike, hs)
 					append(&out, Md_Run{text = s[i + 1:i + rb], bold = bold, ital = ital, strike = strike, link = true, url = s[us:j]})
 					i = j + 1
 					continue
@@ -2313,7 +2383,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			i += 1
 		}
 	}
-	flush(&out, &sb, bold, ital, false, strike)
+	flush(&out, &sb, bold, ital, false, strike, hs)
 	return out[:]
 }
 
@@ -2343,6 +2413,160 @@ md_has_closer :: proc(s: string, from: int, delim: string) -> bool {
 		j = at + len(delim)
 	}
 	return false
+}
+
+// An ATX heading's optional closing sequence (CommonMark 4.2): trailing `#`s
+// preceded by a space (or making up the whole content), and the spaces around
+// them, are not part of the heading. `# C#` keeps its `#`; `# a ##` reads "a".
+md_heading_strip_closing :: proc(s: string) -> string {
+	t := strings.trim_right(s, " \t")
+	k := len(t)
+	for k > 0 && t[k - 1] == '#' {k -= 1}
+	if k == len(t) {return t}
+	if k == 0 {return ""}
+	if t[k - 1] != ' ' && t[k - 1] != '\t' {return t} // `C#`: not a closing sequence
+	return strings.trim_right(t[:k], " \t")
+}
+
+// A paragraph that is a `$$ ... $$` display-math block: its source between the
+// delimiters. `$$x$$` on one line counts, as it does in Obsidian.
+md_math_block :: proc(content: string) -> (inner: string, ok: bool) {
+	t := strings.trim_space(content)
+	if len(t) < 4 || !strings.has_prefix(t, "$$") || !strings.has_suffix(t, "$$") {return}
+	return strings.trim(t[2:len(t) - 2], " \t\r\n"), true
+}
+
+// The label a source-shown block carries above its source (P10: "math",
+// "mermaid"): small, muted, on its own line. A SHAPED span so it takes part in the
+// block's one layout (its height is in lay.h, the hit-test and the draw read the
+// same boxes), but styled .Label so selection and copy skip it -- it is not
+// document text.
+MD_LABEL_PX :: f32(12)
+
+md_label_px :: proc(m: ^Md_Metrics) -> f32 {return md_scale(m.s, MD_LABEL_PX / 16)}
+md_label_line_h :: proc(m: ^Md_Metrics) -> f32 {return md_label_px(m) * m.body_lead / m.body}
+
+// The first word of a fence opener's info string, lowercased (```mermaid -> "mermaid").
+md_fence_info_word :: proc(fence_line: string) -> string {
+	tag := strings.trim_space(strings.trim_left(strings.trim_left(strings.trim_space(fence_line), "`"), "~"))
+	if sp := strings.index_any(tag, " \t"); sp > 0 {tag = tag[:sp]}
+	return strings.to_lower(tag, context.temp_allocator)
+}
+
+md_block_label_span :: proc(sb: ^strings.Builder, label: string, m: ^Md_Metrics) -> Md_Draft_Span {
+	off := strings.builder_len(sb^)
+	strings.write_string(sb, label)
+	strings.write_byte(sb, '\n')
+	return {off = off, len = len(label) + 1, style = {.Label}, color = g_theme[.Text_Muted], px = md_label_px(m), set = .Body}
+}
+
+// --- inline HTML, autolinks and math (batch 4: P8, P10) -----------------------------
+
+// `<!-- ... -->` starting at s[i]: the byte after it, when it closes on this line.
+@(private = "file")
+md_html_comment_end :: proc(s: string, i: int) -> (end: int, ok: bool) {
+	if !strings.has_prefix(s[i:], "<!--") {return}
+	k := strings.index(s[i + 4:], "-->")
+	if k < 0 {return}
+	return i + 4 + k + 3, true
+}
+
+// `<scheme:...>` starting at s[i] (CommonMark's autolink): the URL and the byte
+// after the `>`. Obsidian draws it as the bare URL, linked.
+@(private = "file")
+md_autolink :: proc(s: string, i: int) -> (url: string, end: int, ok: bool) {
+	k := strings.index_byte(s[i + 1:], '>')
+	if k <= 0 {return}
+	u := s[i + 1:i + 1 + k]
+	if strings.index_any(u, " <\t\n") >= 0 {return}
+	c := strings.index_byte(u, ':')
+	if c < 2 {return}
+	for ch in u[:c] {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '+' || ch == '.' || ch == '-') {return}
+	}
+	return u, i + 1 + k + 1, true
+}
+
+// An HTML tag starting at s[i]: `<name ...>`, `</name>` or `<name/>`. The name is
+// lowercased into the temp allocator. Anything that is not tag-shaped (`a < b`) is
+// not a tag.
+md_html_tag :: proc(s: string, i: int) -> (name: string, closing: bool, end: int, ok: bool) {
+	j := i + 1
+	if j < len(s) && s[j] == '/' {closing = true;j += 1}
+	ns := j
+	for j < len(s) && (s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || (j > ns && s[j] >= '0' && s[j] <= '9')) {j += 1}
+	if j == ns {return}
+	if j < len(s) && !(s[j] == '>' || s[j] == ' ' || s[j] == '/' || s[j] == '\t') {return}
+	k := strings.index_byte(s[j:], '>')
+	if k < 0 || strings.index_byte(s[j:j + k], '\n') >= 0 {return}
+	return strings.to_lower(s[ns:j], context.temp_allocator), closing, j + k + 1, true
+}
+
+// The whitelist (P8): `b i em strong code br kbd sub sup mark u s del`. Applies the
+// tag to the inline state and answers true; anything else is false (muted source).
+@(private = "file")
+md_html_toggle :: proc(name: string, closing: bool, bold, ital, strike: ^bool, hs: ^Md_Run, sb: ^strings.Builder, out: ^[dynamic]Md_Run) -> bool {
+	on := !closing
+	flush_now :: proc(out: ^[dynamic]Md_Run, sb: ^strings.Builder, bold, ital, strike: bool, hs: Md_Run) {
+		if strings.builder_len(sb^) == 0 {return}
+		r := hs
+		r.text = strings.clone(strings.to_string(sb^), context.temp_allocator)
+		r.bold, r.ital, r.strike = bold, ital, strike
+		append(out, r)
+		strings.builder_reset(sb)
+	}
+	switch name {
+	case "br":
+		strings.write_byte(sb, '\n')
+		return true
+	case "b", "strong", "i", "em", "s", "del", "u", "mark", "kbd", "sub", "sup":
+	case:
+		return false
+	}
+	flush_now(out, sb, bold^, ital^, strike^, hs^)
+	switch name {
+	case "b", "strong":
+		bold^ = on
+	case "i", "em":
+		ital^ = on
+	case "s", "del":
+		strike^ = on
+	case "u":
+		hs.under = on
+	case "mark":
+		hs.mark = on
+	case "kbd":
+		hs.kbd = on
+	case "sub":
+		hs.sub = on
+	case "sup":
+		hs.hsup = on
+	}
+	return true
+}
+
+// The closing `$` of inline math opened just before s[from], or -1. Obsidian's
+// rule: the closer has no space before it and no digit after it.
+@(private = "file")
+md_math_close :: proc(s: string, from: int) -> int {
+	j := from
+	for j < len(s) {
+		k := strings.index_byte(s[j:], '$')
+		if k < 0 {return -1}
+		at := j + k
+		if s[at - 1] == '\\' {j = at + 1;continue}
+		if s[at - 1] != ' ' && at > from && !(at + 1 < len(s) && s[at + 1] >= '0' && s[at + 1] <= '9') {return at}
+		j = at + 1
+	}
+	return -1
+}
+
+// A URL with a scheme -- Obsidian's `.external-link`, the links that carry its
+// external-link icon. A path or a relative link is not one.
+md_url_external :: proc(url: string) -> bool {
+	c := strings.index(url, "://")
+	if c > 1 {return true}
+	return strings.has_prefix(url, "mailto:")
 }
 
 // The punctuation CommonMark lets a backslash escape. Restricted to that set on
@@ -2728,6 +2952,10 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	// reader who cannot see the tone still gets it, and the tone stops struck
 	// text competing with live text for attention.
 	if run.strike {col = g_theme[.Md_Strike]}
+	// <kbd> and an inline $math$ chip draw in the code colour; a tag outside the
+	// inline-HTML whitelist is muted source (P8).
+	if run.kbd || run.math {col = g_theme[.Md_Code]}
+	if run.html_src {col = g_theme[.Text_Muted]}
 	// Only a run that took a role of its own is muted: the base is already the
 	// done colour (md_task_prose_style returns Md_Done), and muting it again is
 	// Finding 1's double mute.
@@ -2763,6 +2991,7 @@ Md_Palette :: struct {
 	mark_bg:     [4]f32, // --text-highlight-bg (==highlight==)
 	tag_bg:      [4]f32, // --tag-background (#tag pill)
 	callout:     [Color_Role][4]f32, // --callout-* by family: index with MD_CALLOUT_ROLE
+	link_icon:   [4]f32, // the external-link icon (batch 4)
 }
 
 md_palette :: proc() -> Md_Palette {
@@ -2781,6 +3010,7 @@ md_palette :: proc() -> Md_Palette {
 		mark_bg     = g_theme[.Find_Match_Bg],
 		tag_bg      = g_theme[.Accent_Wash],
 		callout     = g_theme,
+		link_icon   = g_theme[.Md_Link_Icon],
 	}
 }
 
@@ -2962,7 +3192,14 @@ Md_Style :: enum u8 {
 	Highlight, // Obsidian ==x== (markdown_containers.odin)
 	Tag, // Obsidian #tag
 	Sup, // a footnote reference
-	Wiki, // an Obsidian [[wikilink]] (drawn as its label; not followed)
+	Wiki, // an Obsidian [[wikilink]] (drawn as its label; Ctrl+click opens the sibling note, P1)
+	Under, // <u> (the inline-HTML whitelist, P8)
+	Kbd, // <kbd>: a code chip with kbd's own padding
+	Sub, // <sub>: lowered as Sup is raised
+	Math, // inline $math$, shown as a mono chip of its source (P10)
+	Ext, // a link to a URL with a scheme: Obsidian's .external-link, with its icon
+	HSup, // <sup>: raised as a footnote reference is, in the text's own colour
+	Label, // a source block's "math"/"mermaid" label (P10): drawn, never selected or copied
 }
 Md_Styles :: bit_set[Md_Style;u16]
 
@@ -3067,7 +3304,7 @@ md_classify :: proc(line, trimmed: string, fence: Md_Fence) -> (c: Md_Class) {
 	case:
 		if lvl := md_heading_level(trimmed); lvl > 0 {
 			c.kind, c.level = .Heading, lvl
-			c.content = strings.trim_left(trimmed[lvl:], " ")
+			c.content = md_heading_strip_closing(strings.trim_left(trimmed[lvl:], " "))
 			return
 		}
 		if q, qcontent, qdepth := md_quote_depth(trimmed); q {
@@ -3164,6 +3401,13 @@ Md_Link_Hit :: struct {
 	url:    string, // the raw target text, as written in the document
 	text:   string, // the text `link`'s offsets index into
 	link:   Link, // for link_resolve / link_follow
+	// A wikilink or embed whose x.md is not beside the file (P1): following it notes
+	// "no note named x" instead of opening anything. Empty for everything else.
+	missing: string,
+	// The TEXT's width, when the rect is wider than it: an external link's rect
+	// reaches over its icon (clickable, as the <a>'s padding is), but the underline
+	// is the text's only, as CSS text-decoration is. 0 means the rect's width.
+	text_w:  f32,
 }
 
 // Underline every placed link. The affordance, drawn from the SAME rectangles
@@ -3171,9 +3415,11 @@ Md_Link_Hit :: struct {
 // (row_baseline_y + 2). Nothing here recomputes a position.
 md_draw_links :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, hits: []Md_Link_Hit) {
 	for h in hits {
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {h.rect.pos.x, h.base_y + sx(2)}, size = {h.rect.size.x, hairline()}, color = g_theme[.Link]}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {h.rect.pos.x, h.base_y + sx(2)}, size = {md_link_text_w(h), hairline()}, color = g_theme[.Link]}})
 	}
 }
+
+md_link_text_w :: proc(h: Md_Link_Hit) -> f32 {return h.text_w if h.text_w > 0 else h.rect.size.x}
 
 // The link under a client-space point, or nil. Point-in-rect against the SAME
 // rectangles the underline is drawn from, produced by md_span_boxes and by
@@ -3302,6 +3548,34 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 //     (CommonMark: 4+ columns is an indented code block instead) and
 //     md_is_fence_line now agrees (see its own comment, Finding 2) -- so the
 //     seed correctly stays out, matching what a walk from byte 0 would do.
+// Is md_fence_seed's answer at `top_byte` KNOWN, or a guess? A guess in exactly the
+// cases it seeds "not in a fence" without having seen byte 0: a mapped document
+// past the resync window, and a cap hit -- which for Markdown is EVERY resync past
+// the window, since base.lex_markdown_resync_valid rejects every anchor -- while
+// no lex index is live (just opened, or the post-edit debounce). A document with
+// no Markdown lexer (an unsaved buffer) is answered by a Markdown resync of its
+// own, which is exact within the window and a guess past it.
+//
+// Fine for DRAWING (the seed's contract above); not for WRITING: md_task_box_at
+// refuses a toggle whose fence state is a guess, because "not in a fence" guessed
+// wrong puts the write inside a code block (2026-12-10 review, finding 1).
+// Costs one resync, so it is asked only where a decision depends on it -- the
+// cached container seed (once per revision) and a click -- never per frame.
+md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
+	if doc == nil || top_byte <= 0 {return true}
+	lexer, stateful, anchor, validate := doc_lexer(doc)
+	if lexer != base.lex_markdown || !stateful {
+		// The Markdown row's own anchor and validator (EXT_LEXERS): with an empty
+		// anchor lex_resync_state answers .Normal without reading anything.
+		lexer, anchor, validate = base.lex_markdown, "```", base.lex_markdown_resync_valid
+	} else if lex_index_live(doc) && top_byte <= doc.lex_idx.total {
+		return true
+	}
+	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return false}
+	_, cap_hit := lex_resync_state(doc, top_byte, LEX_RESYNC_WINDOW, lexer, anchor, validate)
+	return !cap_hit
+}
+
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
 	if doc == nil || top_byte <= 0 {return {}, nil}
 	// Finding 4 (2026-07 review): in .Preview mode markdown_draw REPLACES the
@@ -3560,6 +3834,18 @@ Md_Layout :: struct {
 	cont_off:    int, // where the line's own text starts after its container prefix
 	ccloses:     u8, // callouts this block is the last block of
 	ctail:       f32, // the closing callouts' margin + padding included in h
+	// P10: a block shown as labelled SOURCE ("math" for a `$$` paragraph, "mermaid"
+	// for its fence's opener), so a renderer can take the kind over later. Static.
+	label:       string,
+	// A standalone embed (markdown_images.odin): what it is, whether the block shows
+	// a centred notice instead, and for a decoded image its OWNED cache key and the
+	// size it is drawn at. `img_wait` keys the block on g_md_img_gen until it lands.
+	embed:       Md_Embed,
+	embed_msg:   bool,
+	img_key:     string,
+	img_w, img_h: f32,
+	img_wait:    bool,
+	img_gen:     u64,
 }
 
 // Does this block's layout depend on bytes outside its own `src`? Those take
@@ -3624,6 +3910,7 @@ md_layout_free :: proc(e: ^Md_Layout) {
 	delete(e.spans)
 	delete(e.boxes)
 	delete(e.tcols)
+	delete(e.img_key)
 	plat.shaped_free(&e.sh)
 	e^ = {}
 }
@@ -3634,6 +3921,7 @@ md_layout_reset :: proc(doc: ^Document) {
 	if doc == nil {return}
 	for &e in doc.md_layout {md_layout_free(&e)}
 	delete(doc.md_layout)
+	md_images_forget(doc) // the tab is closing: its images go with it
 	doc.md_layout = nil
 }
 
@@ -3651,6 +3939,9 @@ Md_Draft_Span :: struct {
 	set:      plat.Font_Set,
 	rise:     f32, // raised (a footnote reference's superscript): see plat.Shape_Span
 	box:      f32,
+	pad_l:    f32, // the inline box's padding (md_inline_box): see plat.Shape_Span
+	pad_r:    f32,
+	raw:      bool, // muted HTML source (P8): never split into bare links
 }
 
 // The face for an inline run: real bold/italic faces when the body chain has
@@ -3706,9 +3997,86 @@ md_task_box_dy :: #force_inline proc(ltop, lh, bs: f32) -> f32 {return ltop + ma
 // The size the list bullet glyph is drawn at -- md_block_draw and the dump.
 md_bullet_px :: proc(m: ^Md_Metrics) -> f32 {return m.body}
 
+// An inline box's horizontal padding, from its styles (batch 4). Obsidian lays
+// these out and the text around them moves: inline code `padding: 0.15em 0.3em`
+// (4.2 px at 14), kbd 0.25 em (3.5 px), and an external link's `padding-right:
+// 0.9em` that holds its icon (md_link_icon_rect). THE producer: the shaper
+// advances by it and the draw paints its backgrounds and the icon from the same
+// numbers, read back through md_code_pad / md_link_icon_rect.
+md_inline_box :: proc(d: ^Md_Draft_Span, m: ^Md_Metrics) {
+	d.pad_l, d.pad_r = md_inline_pads(d.style, d.px, m)
+	if .Sub in d.style {
+		// <sub>: font-size `smaller`, lowered by Chromium's parent size / 5 + 1 px.
+		d.px = m.s / 1.2
+		d.rise = -(m.s / 5 + m.s / 16)
+		d.box = d.px * (m.body_lead / m.body)
+	}
+	if .HSup in d.style {
+		// <sup>: as a footnote reference is raised (md_cont_span), in the text's colour.
+		d.px = m.s / 1.2
+		d.rise = m.s / 3 + m.s / 16
+		d.box = d.px * (m.body_lead / m.body)
+	}
+}
+
+// The padding numbers themselves, from the styles and the face size: md_inline_box
+// and md_table_px's column measure both ask here, so a padded cell's natural width
+// is the width it is shaped at and never wraps.
+md_inline_pads :: proc(style: Md_Styles, px: f32, m: ^Md_Metrics) -> (l, r: f32) {
+	switch {
+	case .Kbd in style:
+		return md_kbd_pad(m), md_kbd_pad(m)
+	case style & {.Code, .Math} != {} && .Link not_in style:
+		return m.code_pad_x, m.code_pad_x
+	case .Ext in style:
+		return 0, md_link_icon_pad(px)
+	}
+	return 0, 0
+}
+
+md_kbd_pad :: proc(m: ^Md_Metrics) -> f32 {return m.code * 0.25} // 3.5 px at 14
+md_link_icon_pad :: proc(px: f32) -> f32 {return px * 0.9} // 14.4 px at 16
+
+// The external-link icon's square, in the coordinate space of the link's LAST span
+// box (b): inside the 0.9 em of padding after the text, 0.75 em square, its bottom
+// on the baseline -- where Obsidian's 12 px icon sits at 16 px (measured in the
+// links reference capture: x text+1.4 .. +13.4, y baseline-12.5 .. baseline-0.5).
+// The draw, the hit-test and the dump all ask here.
+md_link_icon_rect :: proc(b: Md_Span_Box, px: f32) -> (x, y, s: f32) {
+	s = px * 0.75
+	x = b.x + b.w + (md_link_icon_pad(px) - s) * 0.5
+	y = b.baseline - s - px * 0.03
+	return
+}
+
+// The icon's strokes as quads: an open box (left, bottom, the top up to the arrow,
+// the right side below it) and an arrow from its middle to the top-right corner
+// (a staircase of squares, md_tick_quads' method) with a two-stroke head. Pixel-
+// close to Obsidian's SVG at 100%, not path-exact (HANDOFF 6dt's design).
+md_link_icon_quads :: proc(x, y, s: f32, col: [4]f32, out: []plat.Quad) -> (n: int) {
+	w := max(1, s / 8) // 1.5 px at a 12 px icon
+	put :: proc(out: []plat.Quad, n: ^int, x, y, w, h: f32, col: [4]f32) {
+		if n^ < len(out) {out[n^] = {pos = {x, y}, size = {w, h}, color = col};n^ += 1}
+	}
+	bx, by, bs := x, y + s * 0.17, s * 0.83 // the box: lower-left 10 of the 12 px
+	put(out, &n, bx, by, w, bs, col) // left
+	put(out, &n, bx, by + bs - w, bs, w, col) // bottom
+	put(out, &n, bx, by, bs * 0.5, w, col) // top, stopping short of the arrow
+	put(out, &n, bx + bs - w, by + bs * 0.5, w, bs * 0.5, col) // right, below the arrow
+	hx := x + s - w // the arrow's head: the top-right corner
+	put(out, &n, x + s * 0.5, y, s * 0.5, w, col) // head, horizontal
+	put(out, &n, hx, y, w, s * 0.5, col) // head, vertical
+	steps := 6
+	for k in 0 ..< steps {
+		f := f32(k) / f32(steps)
+		put(out, &n, x + s * 0.35 + f * (s * 0.6), y + s * 0.6 - f * (s * 0.6), w, w, col)
+	}
+	return
+}
+
 @(private = "file")
 md_run_set :: proc(t: ^plat.Text, style: Md_Styles) -> plat.Font_Set {
-	if .Code in style {return md_code_set(t)}
+	if style & {.Code, .Kbd, .Math} != {} {return md_code_set(t)}
 	switch {
 	case .Bold in style && .Italic in style:
 		return plat.text_styled_set(t, .Body, .Bold_Italic)
@@ -3727,6 +4095,12 @@ md_run_styles :: proc(r: Md_Run) -> (s: Md_Styles) {
 	if r.code {s += {.Code}}
 	if r.link {s += {.Link}}
 	if r.strike {s += {.Strike}}
+	if r.under {s += {.Under}}
+	if r.kbd {s += {.Kbd}}
+	if r.sub {s += {.Sub}}
+	if r.hsup {s += {.HSup}}
+	if r.math {s += {.Math}}
+	if r.link && md_url_external(r.url) {s += {.Ext}}
 	return
 }
 
@@ -3739,7 +4113,7 @@ md_run_styles :: proc(r: Md_Run) -> (s: Md_Styles) {
 // cannot end up inside a detected token.
 @(private = "file")
 md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text: string) {
-	if .Code in d.style || .Link in d.style || d.len <= 0 {
+	if d.style & {.Code, .Link, .Kbd, .Math} != {} || d.raw || d.len <= 0 {
 		append(out, d)
 		return
 	}
@@ -3760,6 +4134,12 @@ md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text
 		lk.url_off, lk.url_len = d.off + l.start, l.target_len
 		lk.style += {.Link}
 		lk.color = g_theme[.Link]
+		// A bare URL is an .external-link in Obsidian too, icon and all; a bare PATH
+		// is not linked there at all, and gets no icon here.
+		if md_url_external(text[l.start:l.start + l.target_len]) {
+			lk.style += {.Ext}
+			lk.pad_r = md_link_icon_pad(lk.px)
+		}
 		append(out, lk)
 		cut = l.start + l.len
 	}
@@ -4041,6 +4421,12 @@ md_layout_build :: proc(
 		e.out_fence = md_fence_of(e.src[e.cont_off:]) // past a container prefix
 		e.out_lex, e.out_state = md_fence_lexer(trimmed), .Normal
 		e.h = m.fence_pad
+		// P10: a mermaid diagram is shown as its labelled source; the band grows by the
+		// label's line, and md_block_draw writes the label into it.
+		if md_fence_info_word(trimmed) == "mermaid" {
+			e.label = "mermaid"
+			e.h += md_label_line_h(m)
+		}
 		e.above = m.fence_above
 		return
 	case .Fence_Close:
@@ -4253,6 +4639,8 @@ md_layout_build :: proc(
 					// Obsidian's faces (md_table_face): the ONE producer the column fit
 					// measured in, so a cell at its natural width never wraps.
 					d.px, d.set = md_table_face(t, m, run, e.cls.tbl_first)
+					d.raw = run.html_src
+					md_inline_box(&d, m) // the same padding md_table_px measured the column with
 					if .Link in st {
 						d.url_off = strings.builder_len(sb)
 						d.url_len = len(run.url)
@@ -4317,6 +4705,28 @@ md_layout_build :: proc(
 		off := strings.builder_len(sb)
 		strings.write_string(&sb, fsrc)
 		append(&draft, Md_Draft_Span{off = off, len = len(fsrc), color = base_col, px = px, set = md_code_set(t)})
+	} else if emb, is_emb := md_embed_of(e.cls.content); is_emb && e.cls.kind == .Para {
+		// A standalone embed (P2 notes, item 1 images): md_embed_layout drafts what
+		// the block shows -- nothing for an image (the texture is drawn), a centred
+		// muted notice for a missing/remote/undecodable one, the note's name for a
+		// note -- and sets the geometry fields md_block_draw and the height read.
+		md_embed_layout(&e, doc, m, emb, &sb, &draft, measure)
+	} else if inner, is_math := md_math_block(e.cls.content); is_math && e.cls.kind == .Para {
+		// A `$$ ... $$` display-math block (P10): its SOURCE, in the code face on the
+		// code background, under a small muted "math" label -- the block kind kept
+		// (e.label) so a renderer can take it over later. A paragraph, not a fence:
+		// md_fence_seed reads the lexer's fence state, which knows nothing of `$$`, so
+		// a `$$` fence scrolled into from below would have its CLOSER open a fence
+		// that ran to the end of the file -- the bug md_fence_seed exists for.
+		e.label = "math"
+		e.indent = m.fence_pad_x
+		e.above, e.below = m.fence_above, m.fence_below
+		lead = m.body_lead
+		lab := md_block_label_span(&sb, e.label, m)
+		append(&draft, lab)
+		off := strings.builder_len(sb)
+		strings.write_string(&sb, inner)
+		append(&draft, Md_Draft_Span{off = off, len = len(inner), color = g_theme[.Md_Code], px = m.code, set = md_code_set(t)})
 	} else {
 		content := e.cls.content
 		// No h6 CAPS (MD-05, 2026-12-09). §9.3 asked for it to tell h6 from h5, but
@@ -4351,9 +4761,11 @@ md_layout_build :: proc(
 				len   = len(run.text),
 				style = st,
 				color = col,
-				px    = m.code if .Code in st else px,
-				set   = md_heading_set(t, e.cls.level) if e.cls.kind == .Heading && .Code not_in st && .Italic not_in st else md_run_set(t, st),
+				px    = m.code if st & {.Code, .Kbd, .Math} != {} else px,
+				set   = md_heading_set(t, e.cls.level) if e.cls.kind == .Heading && st & {.Code, .Kbd, .Math} == {} && .Italic not_in st else md_run_set(t, st),
 			}
+			d.raw = run.html_src
+			md_inline_box(&d, m) // inline padding: code, kbd, math chips, the external-link icon
 			md_cont_span(&d, run, m) // Obsidian highlight / tag / footnote ref
 			if .Link in st {
 				d.url_off = strings.builder_len(sb)
@@ -4370,7 +4782,7 @@ md_layout_build :: proc(
 	e.shape = make([]plat.Shape_Span, len(draft))
 	e.spans = make([]Md_Span, len(draft))
 	for d, i in draft {
-		e.shape[i] = {text = e.store[d.off:d.off + d.len], px = d.px, set = d.set, rise = d.rise, box = d.box}
+		e.shape[i] = {text = e.store[d.off:d.off + d.len], px = d.px, set = d.set, rise = d.rise, box = d.box, pad_l = d.pad_l, pad_r = d.pad_r}
 		e.spans[i] = {style = d.style, color = d.color}
 		if d.url_len > 0 {e.spans[i].url = e.store[d.url_off:d.url_off + d.url_len]}
 	}
@@ -4406,8 +4818,15 @@ md_layout_build :: proc(
 		e.sh = plat.shape_columns(gfx, t, cols, line, css_leading = true)
 		rpad := (lead - line) * 0.5
 		md_shaped_pad(&e.sh, rpad, rpad)
+	} else if e.embed_msg {
+		// A notice is CENTRED in the column (Obsidian's .file-embed.mod-empty*), at
+		// 1.5 of its own size, inside 8 px of padding above and below: 37 px at 14.
+		cols := [1]plat.Shape_Column{{spans = e.shape, x = 0, w = max(1, measure - e.indent), align = .Center}}
+		e.sh = plat.shape_columns(gfx, t, cols[:], md_embed_px(m) * 1.5, css_leading = true)
+		md_shaped_pad(&e.sh, md_embed_pad(m), md_embed_pad(m))
 	} else {
 		e.sh = plat.shape_spans(gfx, t, e.shape, max(1, measure - e.indent), lead, css_leading = true)
+		if e.embed.kind == .Note {md_shaped_pad(&e.sh, md_embed_pad(m), md_embed_pad(m))} // the note box's padding
 		// A list item's TOP padding, applied to the SHAPED result so every consumer --
 		// draw, hit-test, span boxes, the marker, the dump -- reads one geometry. The
 		// BOTTOM padding is not the block's: Obsidian pads an <li> once, below
@@ -4421,6 +4840,12 @@ md_layout_build :: proc(
 	// descent (Georgia's is 1.136 em), so the leading asked for above is a floor
 	// and not an answer. An empty block still owes one line.
 	e.h = e.sh.height
+	// An image is its own height plus the 6 px the inline <img> leaves under it on
+	// the paragraph's baseline (Obsidian: a 120x80 image's <p> is 86 high). A
+	// decode still in flight holds a notice-sized box until it lands.
+	if e.embed.kind == .Image && !e.embed_msg {
+		e.h = e.img_h + 6 if e.img_h > 0 else md_embed_px(m) * 1.5 + 2 * md_embed_pad(m)
+	}
 	// FOOTGUN, not a bug today: shape_run's last argument is its PERSISTENT
 	// allocator (shape.odin:184), and this call passes context.temp_allocator for
 	// it -- so the returned Shaped's glyphs and line_boxes land on whatever temp
@@ -4582,6 +5007,9 @@ md_layout_ensure :: proc(
 		if e.measure != measure || e.px != m.s || e.ui_scale != m.ui_scale || e.theme != m.theme || e.faces != m.faces {continue}
 		if e.in_fence != in_fence || e.fence_lex != fence_lex || e.fence_state != fence_state {continue}
 		if e.in_ctx != in_ctx {continue} // the same line reads differently in other containers
+		// An image block waits on its decode, and a decoded one on its texture staying cached.
+		if e.img_wait && e.img_gen != g_md_img_gen {continue}
+		if e.img_key != "" && md_img_peek(e.img_key) == nil {continue}
 		if md_layout_extern_dep(&e) {
 			if e.revision != doc.revision {continue}
 		} else {
@@ -5813,6 +6241,7 @@ md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi:
 		// Trim the two END blocks to the selection; every block between them
 		// contributes whole.
 		s := sp.text
+		if i < len(lay.spans) && .Label in lay.spans[i].style {continue} // P10's label is not document text
 		if p == lo.block && i < lo.span {continue}
 		if p == hi.block && i > hi.span {break}
 		a := lo.off if (p == lo.block && i == lo.span) else 0
@@ -6676,17 +7105,38 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 		if b.line >= ad.lines {continue}
 		if b.span < 0 || b.span >= len(lay.spans) {continue}
 		sp := lay.spans[b.span]
+		if .Wiki in sp.style && len(sp.url) > 0 {
+			// P1: Ctrl+click opens x.md beside this file, or says there is none.
+			append(out, md_wiki_hit(doc, sp.url, {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}}, ytop + b.baseline))
+			continue
+		}
 		if .Link not_in sp.style || len(sp.url) == 0 {continue}
 		l, lok := link_whole(sp.url)
 		if !lok || !link_gate_visible(doc, sp.url, l) {continue}
+		w := b.w
+		// The external-link icon is part of the link (it sits in the <a>'s padding):
+		// the span's LAST box reaches over it, from the icon's own rectangle.
+		if .Ext in sp.style && md_span_last_box(lay, b) {
+			ix, _, is := md_link_icon_rect(b, lay.shape[b.span].px)
+			w = max(w, ix + is - b.x)
+		}
 		append(out, Md_Link_Hit {
-			rect   = {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}},
+			text_w = b.w,
+			rect   = {pos = {x + b.x, ytop + b.y}, size = {w, b.h}},
 			base_y = ytop + b.baseline,
 			url    = sp.url,
 			text   = sp.url,
 			link   = l,
 		})
 	}
+}
+
+// Is `b` the last box of its span (the fragment a wrapped span ENDS on)?
+md_span_last_box :: proc(lay: ^Md_Layout, b: Md_Span_Box) -> bool {
+	for o in lay.boxes {
+		if o.span == b.span && o.line > b.line {return false}
+	}
+	return true
 }
 
 // Paint one laid-out block at (cx, ytop), as much of it as `ad` admitted.
@@ -6780,6 +7230,11 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	case .Fence_Open:
 		r := m.fence_radius
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, 0, 0}}})
+		if lay.label != "" {
+			lpx := md_label_px(m)
+			asc, _, _ := plat.text_vmetrics(text, lpx, .Body)
+			plat.text_draw(gfx, text, lay.label, cx + lay.cbox + m.fence_pad_x, ytop + m.fence_pad + asc, lpx, g_theme[.Text_Muted], .Body)
+		}
 		return
 	case .Fence_Close:
 		r := m.fence_radius
@@ -6843,6 +7298,28 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		}
 		// The column rules are the grid's above (one producer: each column's left
 		// border from lay.tcols), not a second set down the middle of a gutter.
+	case .Para:
+		// A `$$` math block (P10) sits on the code background, as a fence body does.
+		if lay.label != "" {
+			r := m.fence_radius
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, r, r}}})
+		}
+		// An embed's notice sits on a card, as Obsidian's .mod-empty does.
+		if lay.embed_msg {
+			r := m.fence_radius
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, r, r}}})
+		}
+		// A note embed (P2): the accent bar down its left edge, its admitted height.
+		if lay.embed.kind == .Note && !lay.embed_msg {
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {sx(MD_EMBED_BORDER), md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = g_theme[.Accent]}})
+		}
+		// A decoded image (item 1), cropped to what the pane admitted.
+		if lay.img_key != "" && lay.img_h > 0 {
+			if img := md_img_peek(lay.img_key); img != nil {
+				v1 := clamp(ad.h / lay.img_h, 0, 1)
+				md_img_draw(gfx, img, md_cont_px(cx + lay.cbox), md_cont_px(ytop), lay.img_w, lay.img_h, v1)
+			}
+		}
 	case .Fence_Body:
 		// ad.h, not lay.h: a wrapped code line whose second half the pane refused
 		// must not have its background band painted below the glyphs that were.
@@ -6887,7 +7364,6 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			plat.text_draw(gfx, text, lay.cls.bullet, lx, ytop + base_y, md_bullet_px(m), pal.marker, .Body) // --list-marker-color is --text-faint, the dimmest text tier (6dr; was Accent)
 		}
 	case .Heading:
-	case .Para:
 	}
 
 	// --- span decorations, then the glyphs -----------------------------------
@@ -6906,13 +7382,15 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		if b.span < 0 || b.span >= len(lay.spans) {continue}
 		sp := lay.spans[b.span]
 		bx, by := x + b.x, ytop + b.y
-		if .Code in sp.style && .Link not_in sp.style {
+		if sp.style & {.Code, .Kbd, .Math} != {} && .Link not_in sp.style {
 			r := m.code_radius
 			// 0.3 em of the CODE size -- Obsidian's `code { padding: 0.15em 0.3em }`.
 			// It used to be half the corner radius, which is a coincidence rather than
 			// a reason: the two moved together whenever the radius was tuned, and at
 			// radius 3 that left 1.5px, so a code span touched the words either side.
-			pad := max(1, m.code_pad_x)
+			// THE SHAPER'S padding since batch 4 (lay.shape[i].pad_l, md_inline_box):
+			// the chip paints exactly the room the text around it was moved by.
+			pad := lay.shape[b.span].pad_l
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {bx - pad, by}, size = {b.w + pad * 2, b.h}, color = pal.code_bg, radius = {r, r, r, r}}})
 		}
 	}
@@ -6945,8 +7423,16 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		// A link is ALWAYS underlined, as Obsidian draws `.external-link` (6dr): the
 		// preview has no Ctrl affordance to reveal it, so the line is the cue that
 		// the run is clickable. Just under the baseline, where Chromium puts it.
-		if .Link in sp.style {
+		if .Link in sp.style || .Under in sp.style {
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x + b.x, ytop + b.baseline + max(1, spx * 0.1)}, size = {b.w, hairline()}, color = sp.color}})
+		}
+		// The external-link icon, in the padding after the link's last fragment
+		// (md_link_icon_rect: the same square the hit-test reaches over).
+		if .Ext in sp.style && md_span_last_box(lay, b) {
+			ix, iy, is := md_link_icon_rect(b, spx)
+			iq: [16]plat.Quad
+			n := md_link_icon_quads(x + ix, ytop + iy, is, pal.link_icon, iq[:])
+			plat.quads_draw(gfx, qp, iq[:n])
 		}
 		// A DONE task is struck through as well as muted, as Obsidian does (6dr).
 		// (Not through a code span: its own background already sets it apart, and a
@@ -7129,6 +7615,7 @@ Md_Dump_Block :: struct {
 	ctail:      f32, // h includes this much closing-callout margin + padding
 	folded:     bool, // a collapsed callout's title (its body is not in the walk)
 	lpad:       f32, // a list item's padding on each edge (m.list_pad), inside h
+	label:      string, // lay.label: a math or mermaid block (P10)
 }
 
 Md_Dump :: struct {
@@ -7190,6 +7677,7 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 	b.bullet = strings.clone(lay.cls.bullet, a)
 	b.path, b.ctitle, b.ctail, b.fnote = lay.cls.path, lay.cls.ctitle, blk.ctail, lay.cls.fnote
 	b.folded = blk.folded
+	b.label = lay.label // "math" / "mermaid": dumped as Obsidian's div, not a p or pre
 	if lay.cls.kind == .List {b.lpad = lay.px * 0.075} // = md_metrics' list_pad at this S
 	b.x = md_block_origin(lay, cx)
 	b.y = y
@@ -7231,6 +7719,18 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 			first: rune
 			for g in lay.sh.glyphs {
 				if int(g.span) == i && int(g.line) == bb.line {first = g.r;break}
+			}
+			if sp.rise != 0 {
+				// A raised or lowered span (a footnote ref, <sup>, <sub>) reports its OWN
+				// text box, as Chromium's getClientRects does: the face's ascent+descent
+				// (Segoe UI: 1.079 + 0.251 em) about the shifted baseline. The line box
+				// would put it on the line's centre, which is not where its ink is.
+				// Reported in the SAME convention as the line's plain text, whose box top
+				// stands for its text top: offset by the difference of the two text tops
+				// (the raised face is 1/1.2 of the line's, md_inline_box).
+				top := y + bb.y + (sp.px * 1.2 - sp.px) * 1.079 - sp.rise
+				append(&bx, Md_Dump_Box{line = bb.line, x = b.x + bb.x, y = top, w = bb.w, h = sp.px * 1.33, first = first})
+				continue
 			}
 			append(&bx, Md_Dump_Box{line = bb.line, x = b.x + bb.x, y = y + bb.y, w = bb.w, h = bb.h, first = first})
 		}
@@ -7515,6 +8015,8 @@ md_preview_dump :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, wi
 	// dump whose page is not the reference's --background-primary, 6dt).
 	strings.write_string(sb, ",\"page\":")
 	md_dump_str(sb, md_dump_rgb(doc_canvas_clear()))
+	// Image decodes still in flight: a caller re-asks rather than compare placeholders.
+	fmt.sbprintf(sb, ",\"images_pending\":%v", md_images_pending())
 	strings.write_byte(sb, '}')
 	strings.write_string(sb, ",\"nodes\":")
 	md_dump_tree(&d, sb)

@@ -11658,7 +11658,7 @@ Spec: `docs/superpowers/specs/2026-12-09-obsidian-parity-design.md`, batch 2. Re
 - hidden `%%comments%%`, including whole comment-only paragraphs
 - footnote references, numbered by first reference, with the definitions section below its rule
 
-Obsidian **does not strike through done tasks**; it only mutes them. The brief assumed otherwise. Newtpad keeps its strike, and the mute colour is batch 4's.
+Obsidian **strikes through done tasks and mutes them**: the reference dump shows `line-through` and `--text-muted` on a checked item. *(Corrected 2026-12-10: this line used to say Obsidian does not strike them, which the dump contradicts.)* Newtpad strikes and mutes them too; the mute colour is batch 4's.
 
 **The task toggle.** There are two routes, and both go through the `Md_Toggle_Task` command, so the write is one byte and one undo step:
 - **A click** on a preview checkbox. `md_preview_task_at` hit-tests with the same `md_pass` the draw runs; the dump's marker rectangle is the draw's expression, and a seam test compares the drawn ink against it.
@@ -12102,6 +12102,161 @@ and main's own exe also crosses that gate when run alternately (1.63-1.90x again
 1.77-1.87x here). The editor under Dark and Light is unchanged: 44 of 44 screenshot hashes
 match. **Release exe:** 1,913,856 bytes.
 
+
+## 6dv. Obsidian parity, batch 4: images, embeds, inline HTML, math and mermaid (2026-12-10, v0.109.0, branch `feat/obsidian-parity-4`)
+
+**Goal.** Close the non-code ledger rows (b3-substitutes, b2-syntax, b2-containers, T6) and
+add the Obsidian constructs the preview did not draw at all: local images, note embeds,
+inline HTML, autolinks, `$math$`/`$$math$$` and mermaid. Every row ends either fixed or
+classed B/C with a one-line reason. 19 new fixtures carry the measurement
+(`tools/obsidian-ref/fixtures`, refs captured from the isolated Obsidian).
+
+### What was built
+
+- **Local images** (`markdown_images.odin`, `platform/image.odin`). `![alt](path)` and
+  `![[x.png]]`, `|300` and `|300x200`, are a block at the image's natural size, capped to the
+  column, with Obsidian's 6 px baseline gap under it (a 120x80 image's p is 86 high). Paths
+  resolve beside the document. `![[x]]` is a sibling lookup. Missing, undecodable, oversized
+  and remote images show a centred muted notice (37 px at 14 px, as Obsidian's
+  `mod-empty`). **Nothing is ever fetched**: a remote URL is never queued.
+- **Note embeds (P2).** `![[note]]` is a box with a 2 px accent bar and the note's name, which
+  Ctrl+click opens through the same `md_wiki_hit` a `[[link]]` uses. There is no
+  transclusion. A missing note says so and creates nothing.
+- **Inline HTML (P8).** Whitelisted tags render: `u`, `kbd`, `sub`, `sup`, `mark`, `b`,
+  `strong`, `i`, `em`, `s`, `del`, `br` and `<!-- -->`. Anything else shows its source muted.
+- **Autolinks and the external-link icon.** The icon is measured into the run (the span's
+  `pad_r`), so it wraps with the link and is part of its hit rect.
+- **Inline box padding.** `Shape_Span.pad_l`/`pad_r` replace drawing code and kbd chips
+  over their neighbours. The shaper's wrap test includes the trailing pad.
+- **Math and mermaid (P10)** are labelled source blocks on the code surface. The dump emits
+  them as Obsidian's `div.math-block` / `div.mermaid`, so what follows still pairs.
+- The four SHOULD-FIX items from the v0.106 whole-Obsidian review, as their own commits:
+  - A task toggle refuses a guessed fence state.
+  - Fold flips shift through edits.
+  - `md_fold_skip` is budgeted at 2048 lines / 1 MB.
+  - `refresh.mjs` refuses a vault that is not the scratch one.
+
+### The WIC design
+
+1. The layout asks `md_img_request(abs)`. A miss appends a `Pending` entry and queues a
+   job. The UI thread never stats, reads or decodes a file.
+2. One worker thread does the work for each job:
+   - stat and read the file (share-everything, no held handle);
+   - check the file cap (64 MB);
+   - run `plat.image_decode`, i.e. WIC from memory through an `IWICStream`;
+   - check the decoded-size cap (64 MB, read from the header before any pixel is
+     allocated);
+   - convert to 32bpp RGBA and post the pixels.
+3. `image_decode` returns `.Main_Thread` on the UI thread (`image_set_main_thread` in
+   `main`). A frame never waits on a decode.
+4. `md_images_merge` runs once per frame in `main`, before any draw:
+   - one immutable `R8G8B8A8_UNORM_SRGB` texture per result;
+   - the pixels are freed;
+   - `g_md_img_gen` is bumped. A block laid out while pending is keyed on it, so it
+     relayouts when the decode lands.
+5. An LRU byte cap (256 MB) evicts the least recently drawn entry. An image drawn this frame
+   is never evicted. Closing a tab (`md_layout_reset`) drops its images.
+
+Images are drawn through their own small instanced pipeline (`image_draw`), cropped to the
+admitted height.
+
+### Ledger (per config; dark-r700 and light-r700 identical)
+
+The rows on `main` before this batch, 72 per config:
+
+| task | rows |
+|---|---|
+| b3-substitutes | 12 |
+| b2-syntax | 6 |
+| b2-containers | 4 |
+| T6-code | 2 |
+| T6-lists | 1 |
+| b3-code | 47 (class C, not this batch's) |
+
+After this batch there are 89 rows per config (178 in all). The parity run shows 0 new
+differences and 0 fixed-but-ledgered.
+
+| task | before | after |
+|---|---|---|
+| b3-substitutes | 12 | 2 C (the math/image `out-of-scope` rows Obsidian renders) |
+| b2-syntax | 6 | 2 B (the footnote back-reference is text, not a link) |
+| b2-containers | 4 | 4 B: list-quote's li height is reclassed A to B, the same cause as quote-list-quote (the li's rect holds the nested quote's 16 px margin; every drawn position matches) |
+| T6-code | 2 | 2 B (Chromium's font report, a capture artifact) |
+| T6-lists | 1 | **0**: fixed, the first footnote's 1.05 px li padding below the rule |
+| b4-embeds (new) | | 14 C (no transclusion) |
+| b4-math (new) | | 2 C (no renderer) |
+| b4-html (new) | | 1 B (comparer line grouping), 1 C (span/abbr are not whitelisted) |
+| b4-table-wide (new) | | 3 B (wrap, by choice) |
+| b4-nested-table (new) | | 4 A, owed |
+| b4-properties (new) | | 3 A, blocked on a decision |
+| b4-kerning (new) | | 4 A, owed |
+
+The new A rows are not hidden: each is named in "What remains" below.
+
+Not ledgered:
+
+- **Images.** `images` compares with **0 differences** (natural size, `|w`, `|wxh`, the
+  column cap and the missing-image notice).
+- **The external-link icon.** It is measured into the run and produces no difference: the
+  comparer sees the run's width, which matches.
+
+### What remains (owed)
+
+- **Properties (`b4-properties`, A).** Not built. This is blocked on a decision: Obsidian's
+  Properties panel (a heading, key column 144 px, pills, an Add-property row) would replace
+  the visible `---` delimiters Wyatt asked for on the 2026-07-29 live pass. Which wins?
+- **A table inside a quote, list or callout (`b4-nested-table`, A).** It reads as
+  paragraphs because `md_table_ensure` scans raw lines that still carry the container
+  prefix.
+- **Pair kerning (`b4-kerning`, A).** Runs drift 1.6–4.4 px after "Te"/"Ta" and italic
+  faces.
+- **Wide tables are B.** They wrap by Wyatt's 2026-07-29 choice; Obsidian scrolls them.
+- **Embeds are C** (no transclusion), and so is math/mermaid (no renderer).
+
+### What this batch got wrong
+
+- **`if ok {defer CoUninitialize()}`.** A defer runs at the end of *its* block, so COM was
+  torn down before the first call and every decode failed. mdimagetest caught it on its
+  first run.
+- **The driver's fixture copy.** The driver copies only the `.md` into its scratch dir, so
+  the first image parity run measured "could not be found" for every image. `run.py` now
+  copies the fixture images beside it, and re-asks while `images_pending` is set in the
+  dump head.
+- **Fold flips.** Batch 2 dropped them on every `offset_epoch`. Fixed here (fix 2).
+
+### Tests and sabotages
+
+`mdimagetest` is new. Each sabotage below FAILs, and each was restored after:
+
+| Sabotage | What failed |
+|---|---|
+| main-thread refusal removed | "a decode asked on the UI thread is refused (None)" |
+| decoded-size cap removed | the 100 MiB PNG's "too large" notice |
+| corrupt-image notice removed | "could not be loaded" |
+| eviction removed | "cache within its cap (96000 <= 57600)" |
+| generation key removed | "relayouts at the natural size once it lands (0 x 0)" |
+| forget-on-close removed | "closing the tab forgets its images" |
+
+### main.odin hunks
+
+1. `plat.image_set_main_thread()` after `gfx_init`.
+2. `md_images_pending()` in the idle-poll condition.
+3. `md_images_merge(&gfx)` after `window_pump_events`.
+4. The Ctrl+click wiki branch: an `[[x]]` with no such sibling notes "No note named x
+   beside this file" instead of following.
+
+### Other hunks outside the batch's files
+
+- `doc.odin` `pt_edit_replace` calls `md_fold_shift` (fix 2). This one may conflict with
+  `feat/block-read-pin`.
+- `platform/shape.odin` adds the span pads.
+
+### Owed
+
+- The properties decision above.
+- Nested tables.
+- Kerning.
+- A live pass on the image notice wording and on the embed box.
 
 ## 6dw. The filter-view, grid-cell and link menus, and the driver's ctxmenu names (2026-12-10, v0.108.0, branch `feat/context-menu-2`)
 

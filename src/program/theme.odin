@@ -222,6 +222,10 @@ Color_Role :: enum u8 {
 	Md_Callout_Red,
 	Md_Callout_Purple,
 	Md_Callout_Grey,
+	// The external-link icon after a web link (batch 4). Obsidian draws it as a
+	// fixed #888 SVG in BOTH of its themes (measured: peak 136 on 30 and on 255),
+	// a colour no other role holds. Derived in Dark and Light: Text_Muted.
+	Md_Link_Icon,
 	// Filter_Bg and Filter_Text are GONE. They existed for one band, and UI spec
 	// 12 folds that band into the same Accent_Wash a selected settings row uses:
 	// "a mode must be obvious; it does not have to be the loudest thing on
@@ -405,6 +409,7 @@ theme_dark :: proc() -> Theme {
 		.Md_Callout_Red    = {}, // derived
 		.Md_Callout_Purple = {}, // derived
 		.Md_Callout_Grey   = {}, // derived
+		.Md_Link_Icon      = {}, // derived
 		.Bookmark        = {0.592, 0.765, 0.847, 1}, // #97C3D8
 		// 6.2:1 against Bg_Raised (#2B2724), the scrollbar track it is drawn
 		// on -- judged there, not against Bg_Base, because that is the surface
@@ -542,6 +547,7 @@ theme_light :: proc() -> Theme {
 		.Md_Callout_Red    = {}, // derived
 		.Md_Callout_Purple = {}, // derived
 		.Md_Callout_Grey   = {}, // derived
+		.Md_Link_Icon      = {}, // derived
 		.Bookmark        = {0.122, 0.373, 0.471, 1}, // #1F5F78
 		// Judged against Bg_Raised (#FFFFFF here), not Bg_Base: this is the
 		// one accent drawn on the scrollbar track. 4.9:1 there -- above the
@@ -585,6 +591,7 @@ theme_light :: proc() -> Theme {
 THEME_DERIVED :: bit_set[Color_Role] {
 	.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra,
 	.Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey,
+	.Md_Link_Icon,
 }
 
 // Fill in the roles in `follow` from the ones they derive from. The Md_Done
@@ -607,6 +614,7 @@ theme_derive :: proc(t: ^Theme, follow: bit_set[Color_Role]) {
 	if .Md_Callout_Red in follow {t[.Md_Callout_Red] = theme_rgb(251, 70, 76)}
 	if .Md_Callout_Purple in follow {t[.Md_Callout_Purple] = theme_rgb(168, 130, 255)}
 	if .Md_Callout_Grey in follow {t[.Md_Callout_Grey] = theme_rgb(158, 158, 158)}
+	if .Md_Link_Icon in follow {t[.Md_Link_Icon] = t[.Text_Muted]}
 }
 
 // Obsidian's default dark theme (1.12.7), for the preview's colour parity
@@ -663,6 +671,7 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Md_Callout_Red    = h(251, 70, 76), // --callout-fail/error/bug
 		.Md_Callout_Purple = h(168, 130, 255), // --callout-example
 		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
+		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
 		.Bookmark        = h(166, 138, 249), // --text-accent
 		.Match_Mark      = h(233, 151, 63), // --color-orange
 		.Syn_Keyword     = h(250, 153, 205), // --code-keyword
@@ -726,6 +735,7 @@ theme_obsidian_light :: proc() -> Theme {
 		.Md_Callout_Red    = h(233, 49, 71), // --callout-fail/error/bug
 		.Md_Callout_Purple = h(120, 82, 238), // --callout-example
 		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
+		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
 		.Bookmark        = h(138, 92, 245), // --text-accent
 		.Match_Mark      = h(236, 117, 0), // --color-orange
 		.Syn_Keyword     = h(213, 57, 132), // --code-keyword
@@ -902,6 +912,7 @@ theme_role_keys := [Color_Role]string {
 	.Md_Callout_Red = "md_callout_red",
 	.Md_Callout_Purple = "md_callout_purple",
 	.Md_Callout_Grey = "md_callout_grey",
+	.Md_Link_Icon    = "md_link_icon",
 	.Bookmark       = "bookmark",
 	.Match_Mark     = "match_mark",
 	.Syn_Keyword    = "syn_keyword",

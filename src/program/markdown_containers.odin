@@ -511,8 +511,14 @@ md_ctx_is_reset :: proc(line, above: string, at_top: bool) -> bool {
 // for the bound and what happens beyond it. `in_fence` is overridden only when the
 // seed is exact: a fence inside a container (`> ````) is invisible to the lexer
 // md_fence_seed asks, and only this walk can see it.
-md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence) -> (ctx: Md_Ctx) {
-	ctx, _ = md_ctx_seed_memo(doc, p, in_fence, nil)
+//
+// `fence_known` (optional) says whether the fence state handed back is KNOWN or
+// md_fence_seed's guess at the reset (md_fence_known): a writer must refuse on a
+// guess even when the container seed itself is exact.
+md_ctx_seed :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, fence_known: ^bool = nil) -> (ctx: Md_Ctx) {
+	rec: Md_Seed_Cache
+	ctx, rec = md_ctx_seed_memo(doc, p, in_fence, nil)
+	if fence_known != nil {fence_known^ = rec.fence_known}
 	return
 }
 
@@ -551,6 +557,10 @@ Md_Seed_Cache :: struct {
 	k:        int, // exact: lines from p's own line up to the reset (0 = p's line is one)
 	bud:      int, // the topmost line start the byte budget was checked at
 	fence:    Md_Fence, // exact: the fence state at p
+	// Whether `fence` is known or rests on md_fence_seed's guess at the reset
+	// (md_fence_known). Sticky through the forward walk: a fence line after an
+	// unknown state cannot be told an opener from a closer.
+	fence_known: bool,
 	ctx:      Md_Ctx,
 }
 
@@ -561,7 +571,7 @@ md_ctx_seed_memo :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, from: ^Md_
 	rec.p = p
 	if doc == nil || p <= 0 {
 		ctx.exact = true
-		rec.ctx = ctx
+		rec.ctx, rec.fence_known = ctx, true
 		return
 	}
 	buf, abuf: [RENDER_LINE_CAP]u8
@@ -611,12 +621,17 @@ md_ctx_seed_memo :: proc(doc: ^Document, p: int, in_fence: ^Md_Fence, from: ^Md_
 		}
 		c, f, x = from.ctx, from.fence, from.p
 		rec.k, rec.bud = from.k + found_k, from.bud
+		rec.fence_known = from.fence_known
 	} else {
 		if r < 0 {
 			rec.bud = bud
 			return // unknown: exact = false, read locally
 		}
-		if r > 0 {f, _ = md_fence_seed(doc, r)}
+		rec.fence_known = true
+		if r > 0 {
+			f, _ = md_fence_seed(doc, r)
+			rec.fence_known = md_fence_known(doc, r)
+		}
 		c = Md_Ctx {
 			exact = true,
 		}
@@ -806,6 +821,14 @@ MD_CALLOUT_PAD :: 12
 MD_CALLOUT_ICON_W :: 18
 MD_CALLOUT_ICON_GAP :: 4
 
+// The first footnote li's top padding (0.075 em of its 14 px: 1.05 px at 16), which
+// sits between the section's rule and the first definition's text.
+md_fn_lpad :: proc(m: ^Md_Metrics) -> f32 {return m.s * 0.065625}
+
+// How far above the first definition's top the section's rule is drawn: the 32 px
+// below the rule plus that padding. One producer for the draw and the dump.
+md_fn_rule_dy :: proc(m: ^Md_Metrics) -> f32 {return md_scale(m.s, 2.125) + md_fn_lpad(m)}
+
 // THE HOOK after md_layout_build's kind switch: indent, marker and wrap width from
 // the path. Returns how much the right edge moves in (a callout's padding).
 md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead, px: ^f32) -> (rin: f32) {
@@ -817,7 +840,7 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead,
 		px^ = md_scale(m.s, 0.875)
 		lead^ = md_scale(m.s, 1.3125)
 		e.indent = m.s * 1.4125
-		e.above = 0 if e.in_ctx.fndef else md_scale(m.s, 4.125)
+		e.above = 0 if e.in_ctx.fndef else md_scale(m.s, 4.125) + md_fn_lpad(m)
 		e.below = m.s * 0.13
 		return 0
 	}
@@ -1013,10 +1036,54 @@ md_cont_tail :: proc(m: ^Md_Metrics, path: Md_Path, closes: int, no_margin: bool
 //
 // `> [!type]-` starts collapsed and `> [!type]+` expanded; a click on the title
 // flips it (md_fold_toggle). VIEW state, per document: the flips are keyed on the
-// title line's offset and dropped whenever an offset may have moved (offset_epoch)
-// -- an edit or a reload starts every callout over from what its source says.
+// title line's offset. An EDIT shifts them (md_fold_shift, from pt_edit_replace, as
+// the table view's sort is shifted); a whole-buffer swap (undo restore, reload)
+// drops them, through offset_epoch, and starts every callout over from its source.
+//
+// They used to be dropped on every offset_epoch bump, edits included (2026-12-10
+// review, finding 2): ticking a task inside an expanded `[!todo]-` re-collapsed it
+// at once -- the toggle's own write bumped the epoch -- and in Split every
+// keystroke re-collapsed every callout the reader had opened.
 
 MD_FOLD_FLIPS :: 16
+
+// Carry the flips through one edit: [at, at+n) replaced by `text`. Called by
+// pt_edit_replace with `valid` = whether the flips were current BEFORE the edit
+// bumped offset_epoch; re-stamps them current after it.
+//
+//   - before the edit: unmoved;
+//   - after the removed range: moved by the length change;
+//   - inside a removed range: the title line's start is gone -- the flip goes too
+//     (deleting a callout forgets it);
+//   - exactly at a pure insertion: the title line starts after the inserted text's
+//     last newline (Enter at the start of a title pushes it down), else unmoved.
+md_fold_shift :: proc(doc: ^Document, valid: bool, at, n: int, text: []u8) {
+	if doc == nil {return}
+	if !valid {
+		doc.md_fold_flips = {}
+		doc.md_fold_epoch = doc.offset_epoch
+		return
+	}
+	delta := len(text) - n
+	for &f in doc.md_fold_flips {
+		if f == 0 {continue}
+		o := f - 1
+		switch {
+		case o < at:
+		case n == 0 && o == at:
+			for i := len(text) - 1; i >= 0; i -= 1 {
+				if text[i] == '\n' {o += i + 1;break}
+			}
+		case o < at + n:
+			f = 0
+			continue
+		case:
+			o += delta
+		}
+		f = o + 1
+	}
+	doc.md_fold_epoch = doc.offset_epoch
+}
 
 // Is this path entry a callout that is collapsed right now?
 md_cont_folded :: proc(doc: ^Document, e: Md_Container) -> bool {
@@ -1062,6 +1129,11 @@ Md_Fold_Skip :: struct {
 	out_fence:        Md_Fence,
 }
 MD_FOLD_SKIP_SLOTS :: 4
+// md_fold_skip's budget: a collapsed body longer than this is not skipped (it
+// shows expanded). 2048 lines measured ~0.8 ms debug per revision (4096 was 1.6).
+MD_FOLD_SKIP_LINES :: 2048
+MD_FOLD_SKIP_BYTES :: 1024 * 1024
+g_md_fold_skip_lines := 0 // lines md_fold_skip has stepped, for mdconttest's cost gate
 
 // Step the raw lines from `from` while they stay inside container `k` of `hold`
 // (a collapsed callout): where the first line outside it starts, and the context
@@ -1076,7 +1148,21 @@ md_fold_skip :: proc(doc: ^Document, from: int, ctx: Md_Ctx, fence: Md_Fence, ho
 	}
 	buf: [RENDER_LINE_CAP]u8
 	c, f, x := ctx, fence, from
+	lines := 0
 	for x <= doc.pt.length {
+		// BOUNDED (2026-12-10 review, finding 3): the memo is keyed on the revision,
+		// so every edit ANYWHERE re-ran this over the whole body -- ~190 ms debug per
+		// keystroke for a collapsed callout of 400k lines. Past the budget the skip
+		// is refused (to == from), which both callers read as "not skipped": the body
+		// is walked like any other, viewport-first, and the callout shows expanded.
+		// The refusal is memoised like an answer, so it costs the budget once per
+		// revision, not per frame.
+		if lines >= MD_FOLD_SKIP_LINES || x - from > MD_FOLD_SKIP_BYTES {
+			x, c, f = from, ctx, fence
+			break
+		}
+		lines += 1
+		g_md_fold_skip_lines += 1
 		line, le, _ := md_line_at(doc, x, buf[:])
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
 		path, off, nx := md_ctx_step(c, line, f.n > 0, x)
@@ -1166,7 +1252,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x, y + b.y}, size = {b.w, b.h}, color = pal.mark_bg}})
 		}
 		if .Tag in st {
-			padx := md_scale(m.s, 0.57) // 9.1 px at 16
+			padx := md_tag_pad(m) // the shaper advanced by the same number (md_cont_span)
 			r := b.h * 0.5
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {ox + b.x - padx, y + b.y}, size = {b.w + 2 * padx, b.h}, color = pal.tag_bg, radius = {r, r, r, r}}})
 		}
@@ -1174,7 +1260,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 	if lay.cls.fnote > 0 {
 		if !lay.in_ctx.fndef {
 			// The section's rule, in the middle of the 66 px above the first item.
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, y - md_scale(m.s, 2.125)}, size = {x1 - cx, sx(2)}, color = pal.rule}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx, y - md_fn_rule_dy(m)}, size = {x1 - cx, sx(2)}, color = pal.rule}})
 		}
 		if len(lay.sh.line_boxes) > 0 {
 			lb := lay.sh.line_boxes[0]
@@ -1342,6 +1428,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 	pop_to :: proc(stack: ^[dynamic]Md_Dump_Frame, keep: int) {if len(stack) > keep {resize(stack, keep)}}
 	runs_into :: proc(nodes: ^[dynamic]Md_Dump_Node, stack: ^[dynamic]Md_Dump_Frame, runs: []Md_Dump_Run, keep: proc(r: Md_Dump_Run, data: rawptr) -> []Md_Dump_Box = nil, data: rawptr = nil, weight := 0) {
 		for r in runs {
+			if .Label in r.style {continue} // P10's label: drawn, not document text
 			boxes := r.boxes if keep == nil else keep(r, data)
 			if keep != nil && len(boxes) == 0 {continue}
 			depth := len(stack)
@@ -1349,7 +1436,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				if st not_in r.style {continue}
 				el := push(nodes, stack, MD_DUMP_INLINE_TAG[st], MD_DUMP_INLINE_CLS[st], 7)
 				// md_block_draw's own condition for the chip: code, not inside a link.
-				if st == .Code && .Link not_in r.style {nodes[el].deco, nodes[el].bg = true, md_palette().code_bg}
+				if (st == .Code || st == .Kbd || st == .Math) && .Link not_in r.style {nodes[el].deco, nodes[el].bg = true, md_palette().code_bg}
 				if st == .Sup {push(nodes, stack, "a", "footnote-link", 7)} // <sup><a>[n]</a></sup>
 			}
 			// A plain run inherits the enclosing element's asked-for weight (a heading's),
@@ -1370,6 +1457,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 	pal := md_palette()
 	trow := 0 // the row index within the open table, separator included (md_zebra_row's)
 	pending_blank := false
+	mermaid := -1 // the open mermaid fence's div node (P10), or -1
 	for b in d.blocks {
 		if b.kind == .Blank {
 			pending_blank = true
@@ -1474,11 +1562,26 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		switch b.kind {
 		case .Blank:
 		case .Fence_Open:
+			if b.label == "mermaid" {
+				// P10: Obsidian draws a diagram (div.mermaid > svg) where Newtpad shows
+				// the labelled source. Dumped as the div, one box over the whole fence,
+				// so what follows still pairs with Obsidian's next element.
+				n := Md_Dump_Node{tag = "div", cls = "mermaid"}
+				block_css(&n, b)
+				n.x, n.w = d.cx + content, d.column - content - outer_rpad
+				mermaid = leaf(&nodes, &stack, n)
+				continue
+			}
 			pre := push(&nodes, &stack, "pre", "", 5)
 			nodes[pre].x, nodes[pre].y, nodes[pre].w, nodes[pre].h = d.cx + content, b.y, d.column - content - outer_rpad, b.h
 			nodes[pre].deco, nodes[pre].bg = true, pal.code_bg
 			push(&nodes, &stack, "code", "", 6)
 		case .Fence_Body, .Fence_Close:
+			if mermaid >= 0 {
+				nodes[mermaid].h = b.y + b.h - b.ctail - nodes[mermaid].y
+				if b.kind == .Fence_Close {mermaid = -1}
+				continue
+			}
 			if len(stack) == 0 || stack[len(stack) - 1].role != 6 {
 				pre := push(&nodes, &stack, "pre", "", 5)
 				nodes[pre].x, nodes[pre].y, nodes[pre].w = d.cx + content, b.y, d.column - content - outer_rpad
@@ -1543,7 +1646,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				// the comparer, so it is not emitted).
 				if !fn_open {
 					hr := Md_Dump_Node{tag = "hr"}
-					hr.x, hr.y, hr.w, hr.h = d.cx, b.y - md_scale(d.m.s, 2.125), d.column, sx(2)
+					hr.x, hr.y, hr.w, hr.h = d.cx, b.y - md_fn_rule_dy(&d.m), d.column, sx(2)
 					hr.deco, hr.border = true, pal.rule
 					leaf(&nodes, &stack, hr)
 					push(&nodes, &stack, "ol", "", 0, Md_Container{kind = .Ordered, mark = 'f'})
@@ -1558,6 +1661,14 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 				append(&stack, Md_Dump_Frame{tag = "p", node = idx, role = 7})
 				runs_into(&nodes, &stack, b.runs)
 				pop_to(&stack, 1)
+				continue
+			}
+			if b.label == "math" {
+				// P10: a `$$` block is Obsidian's div.math-block (MathJax inside); here
+				// the labelled TeX source. One box, no runs.
+				n := Md_Dump_Node{tag = "div", cls = "math math-block"}
+				block_css(&n, b)
+				leaf(&nodes, &stack, n)
 				continue
 			}
 			tag := "p"
@@ -1646,7 +1757,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 }
 
 // The inline element each run style is dumped as, outermost first.
-MD_DUMP_INLINE_ORDER := [?]Md_Style{.Sup, .Tag, .Wiki, .Link, .Highlight, .Bold, .Italic, .Strike, .Code}
+MD_DUMP_INLINE_ORDER := [?]Md_Style{.Sup, .HSup, .Sub, .Tag, .Wiki, .Link, .Highlight, .Bold, .Italic, .Under, .Strike, .Kbd, .Math, .Code}
 MD_DUMP_INLINE_TAG := [Md_Style]string {
 	.Link      = "a",
 	.Bold      = "strong",
@@ -1657,12 +1768,20 @@ MD_DUMP_INLINE_TAG := [Md_Style]string {
 	.Tag       = "a",
 	.Sup       = "sup",
 	.Wiki      = "a",
+	.Under     = "u",
+	.Kbd       = "kbd",
+	.Sub       = "sub",
+	.Math      = "span",
+	.Ext       = "a",
+	.HSup      = "sup",
+	.Label     = "",
 }
 MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 	.Link = "external-link",
 	.Tag  = "tag",
 	.Sup  = "footnote-ref",
 	.Wiki = "internal-link",
+	.Math = "math math-inline",
 }
 
 // --- Obsidian's inline syntax (look only) --------------------------------------------
@@ -1677,8 +1796,11 @@ MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 //                  `_`, `-` and `/`; all-digit `#123` and a bare `#` are not tags.
 //   [^label]       <sup><a>[n]</a></sup>: n is the label's order of FIRST REFERENCE
 //                  in the document (md_cont_fn_number).
-// The pill's 9.1 px side padding is not reserved in the line (the shaper has no
-// per-span padding), so text after a tag sits 18 px left of Obsidian's: ledgered.
+// The pill's 9.1 px side padding is reserved in the line (Shape_Span.pad_l/pad_r,
+// batch 4), so the text after a tag sits where Obsidian's does.
+
+md_tag_pad :: proc(m: ^Md_Metrics) -> f32 {return md_scale(m.s, 0.57)} // 0.65 em of the tag's 14 px: 9.1 at 16
+MD_WIKI_UNRESOLVED_ALPHA :: f32(0.7) // `.is-unresolved { opacity: 0.7 }`
 
 md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 	out := make([dynamic]Md_Run, 0, len(runs) + 4, context.temp_allocator)
@@ -1747,11 +1869,18 @@ md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 				k := strings.index(s[i + 2:], "]]")
 				if k > 0 && strings.index_byte(s[i + 2:i + 2 + k], '\n') < 0 {
 					inner := s[i + 2:i + 2 + k]
-					if bar := strings.index_byte(inner, '|'); bar >= 0 {inner = inner[bar + 1:]}
+					target := inner
+					if bar := strings.index_byte(inner, '|'); bar >= 0 {
+						target, inner = inner[:bar], inner[bar + 1:]
+					} else {
+						inner = md_wiki_label(inner) // [[x#h]] reads "x > h", as Obsidian shows it
+					}
 					flush(&out, r, s[start:i], in_mark)
 					t := r
 					t.text = inner
 					t.wiki = true
+					t.url = target // what Ctrl+click opens (P1)
+					t.unresolved = !md_sibling_resolves(doc, target)
 					append(&out, t)
 					i += 2 + k + 2
 					start = i
@@ -1796,10 +1925,15 @@ md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
 		d.style += {.Tag}
 		d.px = md_scale(m.s, 0.875)
 		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
+		// The pill's side padding is the TAG's (`.tag { padding: 0.25em 0.65em }`): the
+		// text after a tag moves by it, and md_cont_draw paints the pill from it.
+		d.pad_l, d.pad_r = md_tag_pad(m), md_tag_pad(m)
 	}
 	if run.wiki {
 		d.style += {.Wiki}
 		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
+		// P1: an [[x]] with no x.md beside the file is `.is-unresolved`, opacity 0.7.
+		if run.unresolved {d.color.a *= MD_WIKI_UNRESOLVED_ALPHA}
 	}
 	if run.sup {
 		// <sup>: font-size `smaller` (1/1.2), raised by CSS's `super` -- Chrome's
@@ -1818,6 +1952,15 @@ md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
 // block for it.
 md_cont_all_comment :: proc(s: string) -> bool {
 	t := strings.trim_space(s)
+	// An HTML comment block (`<!-- ... -->`, batch 4) is hidden the same way.
+	if strings.has_prefix(t, "<!--") {
+		for strings.has_prefix(t, "<!--") {
+			k := strings.index(t, "-->")
+			if k < 0 {return false}
+			t = strings.trim_space(t[k + 3:])
+		}
+		return len(t) == 0
+	}
 	if !strings.has_prefix(t, "%%") {return false}
 	in_c := false
 	i := 0
@@ -1928,6 +2071,11 @@ md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px,
 		if b.kind != .List || !b.task || b.marker[2] <= 0 {continue}
 		r := b.marker
 		if mx >= r[0] - slack && mx < r[0] + r[2] + slack && my >= r[1] - slack && my < r[1] + r[3] + slack {
+			// Clickable only where a toggle would be accepted: no hand cursor and no
+			// click on a box whose line md_task_box_at refuses (a guessed fence state,
+			// an inexact seed). The box still draws -- the preview's reading is a
+			// best guess -- but it never promises a write it will not make.
+			if _, _, ok := md_task_box_at(doc, b.start); !ok {return}
 			return b.start, b.done, true
 		}
 	}
@@ -1973,8 +2121,13 @@ md_task_box_at :: proc(doc: ^Document, ls: int) -> (at: int, done, ok: bool) {
 	// The draw's own fence answer first (md_walk seeds the same way); the container
 	// seed overrides it only when exact.
 	f, _ := md_fence_seed(doc, ls)
-	ctx := md_ctx_seed(doc, ls, &f)
+	known := false
+	ctx := md_ctx_seed(doc, ls, &f, &known)
 	if !ctx.exact {return}
+	// The fence state is a GUESS (md_fence_known: a mapped file, or no lex index yet
+	// past the resync window): "not in a fence" guessed wrong would write the tick
+	// into a code block. Refused, as an inexact container seed is.
+	if !known {return}
 	if f.n > 0 {return} // inside a fence: not a task
 	buf: [RENDER_LINE_CAP]u8
 	line, _, capped := md_line_at(doc, ls, buf[:])
@@ -2054,4 +2207,97 @@ md_cont_fence_next :: proc(f: Md_Fence, line: string, off: int) -> Md_Fence {
 
 md_cont_px :: #force_inline proc(v: f32) -> f32 {
 	return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))
+}
+
+// --- wikilinks and embeds: sibling resolution (batch 4, P1/P2) --------------------
+
+// `[[x#h]]` reads "x > h" in Obsidian's preview; `[[#h]]` reads "h".
+md_wiki_label :: proc(target: string) -> string {
+	h := strings.index_byte(target, '#')
+	if h < 0 {return target}
+	if h == 0 {return target[1:]}
+	return strings.concatenate({target[:h], " > ", target[h + 1:]}, context.temp_allocator)
+}
+
+// The file a wikilink or embed target names beside the document: `x` -> `x.md`,
+// `x.png` stays itself, `x#h` and `x|alias` drop their suffix. "" for a
+// same-note link (`[[#h]]`), which always resolves.
+md_wiki_file :: proc(target: string) -> string {
+	t := target
+	if k := strings.index_any(t, "#|^"); k >= 0 {t = t[:k]}
+	t = strings.trim_space(t)
+	if len(t) == 0 {return ""}
+	dot := strings.last_index_byte(t, '.')
+	sep := strings.last_index_any(t, "\\/")
+	if dot > sep && dot > 0 {return t}
+	return strings.concatenate({t, ".md"}, context.temp_allocator)
+}
+
+// Is the target's file beside this document? (P1: Obsidian searches the whole
+// vault; Newtpad has no vault, so "beside the file" is the honest subset.)
+//
+// A stat, so it goes through link_stat (the single door, which refuses a
+// non-local volume WITHOUT a syscall) and a bounded cache, dropped whole when the
+// document, its path or its revision changes -- a note created beside the file
+// shows as resolved on the next edit. Layout is cached per block, so this runs
+// when a block is (re)built, not per frame.
+@(private = "file")
+Md_Wiki_Cache :: struct {
+	doc:      rawptr,
+	revision: u64,
+	anchor:   string, // OWNED copy of doc.path
+	entries:  map[string]bool, // owned keys: the absolute path -> exists
+}
+@(private = "file")
+md_wiki_cache: Md_Wiki_Cache
+MD_WIKI_CACHE_CAP :: 256
+
+md_wiki_cache_reset :: proc() {
+	for k in md_wiki_cache.entries {delete(k)}
+	delete(md_wiki_cache.entries)
+	delete(md_wiki_cache.anchor)
+	md_wiki_cache = {}
+}
+
+// The absolute path of the target's file and whether it exists, or ok=false when
+// there is no anchor (an unsaved document) or the target is not a sibling name.
+md_wiki_abs :: proc(doc: ^Document, target: string) -> (abs: string, exists: bool, ok: bool) {
+	f := md_wiki_file(target)
+	if f == "" || doc == nil {return}
+	abs, ok = link_target_path(doc, f)
+	if !ok {return}
+	c := &md_wiki_cache
+	if c.doc != rawptr(doc) || c.revision != doc.revision || c.anchor != doc.path {
+		md_wiki_cache_reset()
+		c.doc, c.revision, c.anchor = rawptr(doc), doc.revision, strings.clone(doc.path)
+	}
+	if v, hit := c.entries[abs]; hit {return abs, v, true}
+	// link_resolve's own door: link_stat, which refuses a non-local path without a syscall.
+	_, exists = link_resolve(doc, abs, Link{len = len(abs), kind = .Path, target_len = len(abs)})
+	if len(c.entries) < MD_WIKI_CACHE_CAP {c.entries[strings.clone(abs)] = exists}
+	return abs, exists, true
+}
+
+md_sibling_resolves :: proc(doc: ^Document, target: string) -> bool {
+	if md_wiki_file(target) == "" {return true} // [[#heading]]: this note
+	_, exists, _ := md_wiki_abs(doc, target)
+	return exists
+}
+
+// The preview's link hit for a wikilink or embed: a .Path link over the sibling's
+// absolute path when it exists (link_follow opens it as a tab), else `missing`
+// set to the name -- main.odin notes "No note named x beside this file" rather
+// than opening anything.
+md_wiki_hit :: proc(doc: ^Document, target: string, rect: plat.Quad, base_y: f32) -> Md_Link_Hit {
+	h := Md_Link_Hit{rect = rect, base_y = base_y, url = target}
+	abs, exists, ok := md_wiki_abs(doc, target)
+	if ok && exists {
+		h.text = abs
+		h.link = Link{start = 0, len = len(abs), kind = .Path, target_len = len(abs)}
+		return h
+	}
+	name := target
+	if k := strings.index_any(name, "#|^"); k >= 0 {name = name[:k]}
+	h.missing = name if len(name) > 0 else target
+	return h
 }

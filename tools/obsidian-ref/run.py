@@ -81,6 +81,15 @@ def newtpad_dump_once(fixture_path, width, column_cell, theme):
     os.makedirs(session)
     with open(os.path.join(session, "settings.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("newtpad-settings 1\ntheme_name %s\n" % theme)
+    # The driver copies only the fixture into its scratch `files` dir; the images
+    # the image fixtures embed must sit beside that copy, as they do in the vault.
+    # Copied BEFORE the start, so the first layout already finds them.
+    files = os.path.join(nd._inst_dir(NS), "files")
+    os.makedirs(files, exist_ok=True)
+    fixdir = os.path.dirname(fixture_path)
+    for f in os.listdir(fixdir):
+        if f.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")):
+            shutil.copy2(os.path.join(fixdir, f), os.path.join(files, f))
     nd.start(NS, [fixture_path], hidden=True, size="%d,%d" % (width, WIN_H), session=session, idle_exit=120)
     try:
         r = nd.send(NS, "key", chord="ctrl+m")
@@ -92,6 +101,16 @@ def newtpad_dump_once(fixture_path, width, column_cell, theme):
                 raise RuntimeError("column click: %s" % r)
         nd.send(NS, "wait", frames=2)
         r = nd.send(NS, "preview")
+        # Images decode on a worker: re-ask until none is in flight (and one frame
+        # more, so the relayout the landing triggered is what is dumped).
+        for _ in range(50):
+            if not r.get("ok") or not r.get("head", {}).get("images_pending"):
+                break
+            nd.send(NS, "wait", frames=2)
+            r = nd.send(NS, "preview")
+        if r.get("ok") and r.get("head", {}).get("images_pending") is False:
+            nd.send(NS, "wait", frames=2)
+            r = nd.send(NS, "preview")
         if not r.get("ok"):
             raise RuntimeError("preview: %s" % r.get("error"))
         return {"head": r["head"], "nodes": r["nodes"]}

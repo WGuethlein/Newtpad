@@ -66,6 +66,22 @@ const evalJs = async (expr) => {
 	return r.result.value;
 };
 
+// --- the open vault must BE the scratch vault, before any write -----------------------
+// Whatever answers on the port is trusted for nothing: it could be another Obsidian
+// started with a debug port on a real vault. Every write below -- the fixture copies,
+// setConfig, changeTheme -- happens only after the vault it has open is proven to be
+// VAULT (2026-12-10 review, finding 4). Read-only: one property read.
+{
+	const norm = p => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+	let open = '';
+	try { open = await evalJs(`app && app.vault && app.vault.adapter ? app.vault.adapter.basePath : ''`); }
+	catch (e) { open = ''; }
+	if (!open || norm(open) !== norm(VAULT)) {
+		console.error(`refusing: the Obsidian on 127.0.0.1:${PORT} has ${JSON.stringify(open || '(no vault)')} open, not the scratch vault ${JSON.stringify(VAULT)}; nothing was written`);
+		ws.close(); process.exit(4);
+	}
+}
+
 // --- deterministic JSON: sorted keys, one node per line --------------------------
 const sortKeys = v => Array.isArray(v) ? v.map(sortKeys) : (v && typeof v === 'object') ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])])) : v;
 export function writeDump(file, dump) {
@@ -108,7 +124,10 @@ const DUMPER = String.raw`(async (rel) => {
 	for (let i = 0; i < 40; i++) {
 		await settle(); await new Promise(r => setTimeout(r, 50));
 		const pending = view.containerEl.querySelectorAll('pre code[class*=language-]:not(.is-loaded)').length;
-		if (i > 6 && pending === 0) break;
+		// Images decode and embeds transclude asynchronously: a dump taken before an
+		// <img> completes measures it at 0x0 (batch 4).
+		const imgs = [...view.containerEl.querySelectorAll('img')].filter(im => !im.complete).length;
+		if (i > 6 && pending === 0 && imgs === 0) break;
 	}
 	const root = view.containerEl.querySelector('.markdown-reading-view .markdown-preview-view') || view.containerEl.querySelector('.markdown-preview-view');
 	const sizer = root.querySelector('.markdown-preview-sizer');
@@ -143,6 +162,13 @@ const DUMPER = String.raw`(async (rel) => {
 			return [R(l.x - sr.x), R(l.y - sr.y), R(l.w), R(l.h), ch];
 		});
 	};
+	const walkOne = (c, d) => {
+		const cls = typeof c.className === 'string' ? c.className.split(/\s+/).filter(Boolean).sort().join(' ') : '';
+		const node = { d, tag: c.tagName.toLowerCase(), cls, r: rect(c.getBoundingClientRect()), css: css(c), npid: ++npid };
+		c.setAttribute('data-npid', String(npid));
+		out.push(node);
+		walk(c, d + 1);
+	};
 	const walk = (el, d) => {
 		for (const c of el.childNodes) {
 			if (c.nodeType === 3) {
@@ -154,6 +180,15 @@ const DUMPER = String.raw`(async (rel) => {
 			}
 			if (c.nodeType !== 1) continue;
 			const cls = typeof c.className === 'string' ? c.className.split(/\s+/).filter(Boolean).sort().join(' ') : '';
+			// The properties panel (front matter) lives INSIDE the ignored mod-header
+			// (batch 4, P7): keep a non-empty .metadata-container, drop the rest.
+			if (/(^|\s)mod-header(\s|$)/.test(cls)) {
+				for (const mc of c.querySelectorAll(':scope > .metadata-container')) {
+					const mr = mc.getBoundingClientRect();
+					if (mr.height > 0 && getComputedStyle(mc).display !== 'none') walkOne(mc, d);
+				}
+				continue;
+			}
 			if (IGNORE.test(' ' + cls + ' ')) continue;
 			const s = getComputedStyle(c);
 			if (s.display === 'none') continue;
@@ -225,6 +260,9 @@ async function platformFonts(dump) {
 const fixtures = fs.readdirSync(FIX).filter(f => f.endsWith('.md')).sort().filter(f => !ONLY || ONLY.includes(f.replace(/\.md$/, '')));
 fs.mkdirSync(path.join(VAULT, 'parity'), { recursive: true });
 for (const f of fixtures) fs.copyFileSync(path.join(FIX, f), path.join(VAULT, 'parity', f));
+// The images the image fixtures embed (batch 4) go beside them: always, so a run
+// with --only still finds them.
+for (const f of fs.readdirSync(FIX).filter(f => /\.(png|jpe?g|gif|bmp|webp)$/i.test(f))) fs.copyFileSync(path.join(FIX, f), path.join(VAULT, 'parity', f));
 
 const state0 = await evalJs(`({ theme: app.getTheme ? app.getTheme() : (app.vault.getConfig('theme') || 'obsidian'),
 	readable: app.vault.getConfig('readableLineLength'), inline: app.vault.getConfig('showInlineTitle'),

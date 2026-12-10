@@ -8,6 +8,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:math"
 import "core:math/rand"
 import "core:mem"
@@ -10243,10 +10244,18 @@ when NEWTPAD_TESTS {
 		defer headless_gpu_destroy(&h)
 		light := len(os.args) > 4 && os.args[4] == "light"
 		g_theme, UI_SCALE = theme_light() if light else theme_dark(), 1
-		d := doc_from_content(data, "shot.md", .UTF8)
+		// The file's own path, so its images resolve beside it as they do in the app.
+		abs, _ := filepath.abs(os.args[2], context.temp_allocator)
+		d := doc_from_content(data, abs, .UTF8)
 		d.md_mode = .Preview
 		defer doc_close(&d)
 		bg := g_theme[.Bg_Base]
+		// One frame to queue the image decodes, then wait for them to land.
+		plat.image_set_main_thread()
+		plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+		markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 20, 720, 10, H - 10, d.md_top)
+		for i := 0; md_images_pending() && i < 500; i += 1 {time.sleep(5 * time.Millisecond)}
+		md_images_merge(&h.gfx)
 		plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 		markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 20, 720, 10, H - 10, d.md_top)
 		buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
@@ -10308,6 +10317,53 @@ when NEWTPAD_TESTS {
 				got := mc_paths(c.src)
 				ck(&bad, got == c.want, fmt.tprintf("%s\n         got  %s\n         want %s", c.what, got, c.want))
 			}
+		}
+
+		fmt.println("-- a task toggle never writes on a guessed fence state (review 2026-12-10, finding 1) --")
+		{
+			// A fence opened 90 KB above the task line, no lex index (a document just
+			// opened, or in the post-edit debounce): the resync cannot reach byte 0, so
+			// "not in a fence" is a guess. Blank lines in the filler give the container
+			// seed resets, so the CONTAINER seed is exact -- the fence state is the only
+			// thing unknown, which is the exact shape that wrote into a code block.
+			filler :: proc(b: ^strings.Builder, n: int) {
+				for b.buf != nil && strings.builder_len(b^) < n {strings.write_string(b, "filler text for the window\n\n")}
+			}
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "```\n")
+			filler(&b, 90 * 1024)
+			task_at := strings.builder_len(b)
+			strings.write_string(&b, "- [ ] in fence\n```\n")
+			d := doc_from_content(transmute([]u8)strings.clone(strings.to_string(b)), "probe.md", .UTF8)
+			defer doc_close(&d)
+			ck(&bad, !lex_index_live(&d), "the probe has no live lex index (the case under test)")
+			ck(&bad, !md_fence_known(&d, task_at), "md_fence_known: 90 KB past an opener with no index is a guess")
+			_, _, ok := md_task_box_at(&d, task_at)
+			ck(&bad, !ok, fmt.tprintf("a task line inside a fence 90 KB down is REFUSED (ok %v)", ok))
+
+			// The same task line with no fence and the same distance: refused too -- the
+			// seed cannot tell, and that is the safe direction. Within the window it is
+			// accepted, so the refusal is the guess and not tasks in general.
+			b2 := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b2, "intro\n\n")
+			filler(&b2, 8 * 1024)
+			near_at := strings.builder_len(b2)
+			strings.write_string(&b2, "- [ ] near\n")
+			d2 := doc_from_content(transmute([]u8)strings.clone(strings.to_string(b2)), "near.md", .UTF8)
+			defer doc_close(&d2)
+			ck(&bad, md_fence_known(&d2, near_at), "8 KB down the resync reaches byte 0: known")
+			nat, ndone, nok := md_task_box_at(&d2, near_at)
+			ck(&bad, nok && !ndone && nat == near_at + 2, fmt.tprintf("a task 8 KB down is accepted (ok %v at %d)", nok, nat - near_at))
+			// ...and a fenced one within the window is refused for the right reason.
+			b3 := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b3, "```\n")
+			filler(&b3, 8 * 1024)
+			f_at := strings.builder_len(b3)
+			strings.write_string(&b3, "- [ ] in fence\n```\n")
+			d3 := doc_from_content(transmute([]u8)strings.clone(strings.to_string(b3)), "near-fence.md", .UTF8)
+			defer doc_close(&d3)
+			_, _, fok := md_task_box_at(&d3, f_at)
+			ck(&bad, md_fence_known(&d3, f_at) && !fok, fmt.tprintf("a task in a fence 8 KB down: state known, still refused (ok %v)", fok))
 		}
 
 		fmt.println("-- the look-back bound: exact within it, local (never confidently wrong) beyond --")
@@ -10564,7 +10620,7 @@ when NEWTPAD_TESTS {
 				d.table = true
 				g_md_task_click, g_md_task_done = 0, false
 				command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
-				ck(&bad, bytes_of(d) == "- [ ] a\n", "refused in table view (command_mutates_doc)")
+				ck(&bad, bytes_of(d) == "- [ ] a\n", "refused in table view (md_task_toggle_dispatch's own guard; the command is not on command_mutates_doc)")
 				d.table = false
 			}
 			{
@@ -10761,6 +10817,67 @@ when NEWTPAD_TESTS {
 			dm5 := fdump(&h, &d)
 			tb5, _ := title(&dm5)
 			ck(&bad, tb5.folded, "a flip is dropped once offsets may have moved: the source's state again")
+
+			// ...but an EDIT shifts the flips rather than dropping them (2026-12-10
+			// review, finding 2): through the real write path (doc_replace_range ->
+			// pt_edit_replace), the one the task toggle and typing both take.
+			{
+				ftext :: proc(d: ^Document) -> string {
+					b := make([]u8, d.pt.length, context.temp_allocator)
+					return string(b[:base.pt_read(&d.pt, 0, b)])
+				}
+				dt := cdoc("intro\n\n> [!todo]- Tasks\n> - [ ] one\n\nafter\n")
+				defer doc_close(&dt)
+				tat := strings.index(ftext(&dt), "> [!todo]")
+				md_fold_toggle(&dt, tat)
+				dx := fdump(&h, &dt)
+				ck(&bad, has(&dx, "one"), "fold/edit: the [!todo]- callout is expanded by a click")
+				box := strings.index(ftext(&dt), "[ ] one") + 1
+				doc_replace_range(&dt, box, 1, transmute([]u8)string("x")) // the toggle's own write
+				dy := fdump(&h, &dt)
+				ck(&bad, has(&dy, "one"), "fold/edit: ticking a task inside it leaves it expanded")
+				doc_replace_range(&dt, 0, 0, transmute([]u8)string("more ")) // typing ABOVE it: every offset below moves
+				dz := fdump(&h, &dt)
+				ck(&bad, has(&dz, "one"), "fold/edit: typing above it moves the flip with the title, still expanded")
+				doc_replace_range(&dt, len("more intro\n\n"), 0, transmute([]u8)string("\n")) // Enter at the title's start
+				dw := fdump(&h, &dt)
+				ck(&bad, has(&dw, "one"), "fold/edit: Enter at the start of its title pushes the flip down with it")
+				t2 := ftext(&dt)
+				ts := strings.index(t2, "> [!todo]")
+				te := strings.index(t2, "after")
+				doc_replace_range(&dt, ts, te - ts, nil) // delete the callout
+				live := 0
+				for f in dt.md_fold_flips {if f != 0 {live += 1}}
+				ck(&bad, live == 0, fmt.tprintf("fold/edit: deleting the callout forgets its flip (%d left)", live))
+				doc_replace_range(&dt, ts, 0, transmute([]u8)string("> [!todo]- Tasks\n> - [ ] one\n\n"))
+				dv := fdump(&h, &dt)
+				ck(&bad, !has(&dv, "one"), "fold/edit: ...so a callout typed back in starts from its source, collapsed")
+			}
+
+			// md_fold_skip is BOUNDED (finding 3): a 16 MB collapsed body, an edit after
+			// it, and the skip that edit costs.
+			{
+				bb := strings.builder_make(0, 17 * 1024 * 1024, context.temp_allocator)
+				strings.write_string(&bb, "> [!info]- Big\n")
+				for strings.builder_len(bb) < 16 * 1024 * 1024 {strings.write_string(&bb, "> body line\n")}
+				strings.write_string(&bb, "\nafter\n")
+				dg := cdoc(strings.to_string(bb))
+				defer doc_close(&dg)
+				from := len("> [!info]- Big\n")
+				fg := Md_Fence{}
+				cg := md_ctx_seed(&dg, from, &fg)
+				doc_replace_range(&dg, dg.pt.length, 0, transmute([]u8)string("x")) // an edit anywhere: a new revision
+				before := g_md_fold_skip_lines
+				t0 := time.tick_now()
+				to, _, _ := md_fold_skip(&dg, from, cg, fg, cg.path, 0)
+				el := time.duration_milliseconds(time.tick_since(t0))
+				stepped := g_md_fold_skip_lines - before
+				ck(&bad, cg.path.n == 1 && to == from, fmt.tprintf("fold/budget: a 16 MB collapsed body is not skipped (to %d, from %d)", to, from))
+				ck(&bad, stepped <= MD_FOLD_SKIP_LINES, fmt.tprintf("fold/budget: the refusal stepped %d lines (budget %d)", stepped, MD_FOLD_SKIP_LINES))
+				ck(&bad, el < 2, fmt.tprintf("fold/budget: one edit's skip costs %.3f ms (< 2)", el))
+				dmg := fdump(&h, &dg)
+				ck(&bad, has(&dmg, "body line"), "fold/budget: past the budget the body is walked like any other (shows expanded)")
+			}
 
 			d2 := cdoc("> [!tip]+ Open\n> inner\n\n> [!note] Plain\n> text\n\nafter\n")
 			defer doc_close(&d2)
@@ -18162,6 +18279,150 @@ if __name__ == "__main__":
 	//
 	// ~17 KB of Window buffers, so own it from a proc of your own rather than
 	// from test_mode_dispatch's already-large frame (§6, stack overflow).
+	// `newtpad mdimagetest` -- local images in the preview (HANDOFF 6dv, batch 4
+	// item 1): the decode refuses the UI thread, a corrupt file and an image over
+	// the decoded-size cap become notices, the layout waits for the decode through
+	// md_layout_ensure's generation key, the size rules, eviction at the byte cap,
+	// and a closed tab taking its images with it.
+	md_image_test_run :: proc() -> int {
+		bad := 0
+		ck :: proc(bad: ^int, ok: bool, msg: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", msg)
+		}
+		PNG := #load("../../tools/obsidian-ref/fixtures/img-small.png", []u8)
+		JPG := #load("../../tools/obsidian-ref/fixtures/img-photo.jpg", []u8)
+		W, H :: 900, 600
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdimagetest") {return 1}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+
+		dir := fmt.tprintf("%s\\newtpad-mdimagetest-%d", os.get_env("TEMP", context.temp_allocator), time.tick_now()._nsec % 1000000007)
+		os.make_directory(dir)
+		path :: proc(dir, name: string) -> string {return fmt.tprintf("%s\\%s", dir, name)}
+		// A PNG whose header claims 5120 x 5120 RGBA -- 100 MiB decoded -- in 70 bytes
+		// of file (an empty IDAT): the cap must refuse it from the header, before any
+		// pixel is allocated or inflated.
+		huge := make([dynamic]u8, context.temp_allocator)
+		be32 :: proc(b: ^[dynamic]u8, v: u32) {append(b, u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v))}
+		chunk :: proc(b: ^[dynamic]u8, tag: string, data: []u8) {
+			be32(b, u32(len(data)))
+			at := len(b)
+			append(b, ..transmute([]u8)tag)
+			append(b, ..data)
+			be32(b, hash.crc32(b[at:]))
+		}
+		append(&huge, 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A)
+		ihdr := [13]u8{0, 0, 0x14, 0, 0, 0, 0x14, 0, 8, 6, 0, 0, 0} // 5120 x 5120, 8-bit RGBA
+		chunk(&huge, "IHDR", ihdr[:])
+		idat := [11]u8{0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01}
+		chunk(&huge, "IDAT", idat[:])
+		chunk(&huge, "IEND", nil)
+		corrupt := make([]u8, len(PNG), context.temp_allocator)
+		copy(corrupt, PNG[:16]) // a PNG signature and the start of IHDR, then zeros
+		_ = os.write_entire_file(path(dir, "ok.png"), PNG)
+		_ = os.write_entire_file(path(dir, "photo.jpg"), JPG)
+		_ = os.write_entire_file(path(dir, "bad.png"), corrupt)
+		_ = os.write_entire_file(path(dir, "huge.png"), huge[:])
+		defer {
+			for n in ([]string{"ok.png", "photo.jpg", "bad.png", "huge.png"}) {os.remove(path(dir, n))}
+			os.remove(dir)
+		}
+
+		// Merge until every decode has landed (or 5 s).
+		settle :: proc(gfx: ^plat.Gfx) -> bool {
+			start := time.tick_now()
+			for md_images_pending() {
+				md_images_merge(gfx)
+				if time.duration_seconds(time.tick_since(start)) > 5 {return false}
+				time.sleep(2 * time.Millisecond)
+			}
+			md_images_merge(gfx)
+			return true
+		}
+
+		fmt.println("-- the decode never runs on the UI thread --")
+		{
+			plat.image_set_main_thread()
+			img, e := plat.image_decode(PNG, MD_IMG_DECODE_CAP)
+			ck(&bad, e == .Main_Thread && img.pixels == nil, fmt.tprintf("a decode asked on the UI thread is refused (%v)", e))
+		}
+
+		fmt.println("-- the worker: a good PNG, a corrupt one, one over the cap, a missing one --")
+		m := md_metrics(&h.text, 16)
+		mk :: proc(dir, src: string) -> Document {
+			d := doc_from_content(transmute([]u8)strings.clone(src), fmt.tprintf("%s\\note.md", dir), .UTF8)
+			d.md_mode = .Preview
+			return d
+		}
+		{
+			d := mk(dir, "![s](ok.png)\n")
+			defer doc_close(&d)
+			first := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, first.img_wait && first.img_key == "", fmt.tprintf("before the decode lands the block waits (wait %v key %q)", first.img_wait, first.img_key))
+			ck(&bad, settle(&h.gfx), "the decode lands within 5 s")
+			e := md_img_peek(path(dir, "ok.png"))
+			ck(&bad, e != nil && e.state == .Ready && e.tex.srv != nil, fmt.tprintf("the PNG is a texture (%v)", e.state if e != nil else Md_Img_State.Missing))
+			// THE GENERATION KEY: the same block, asked again, must relayout now.
+			again := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, again.img_key != "" && again.img_w == 120 && again.img_h == 80, fmt.tprintf("the cached block relayouts at the natural size once it lands (%v x %v)", again.img_w, again.img_h))
+			ck(&bad, again.h == again.img_h + 6, fmt.tprintf("...and is the image's height plus Obsidian's 6 px baseline gap (h %v)", again.h))
+		}
+		{
+			d := mk(dir, "![[ok.png|60]]\n")
+			defer doc_close(&d)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			settle(&h.gfx) // the last tab took ok.png with it when it closed
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, l.img_w == 60 && l.img_h == 40, fmt.tprintf("|60 keeps the aspect (%v x %v)", l.img_w, l.img_h))
+			l2 := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 50)
+			ck(&bad, l2.img_w == 50, fmt.tprintf("never wider than the column (%v at 50)", l2.img_w))
+		}
+		for c in ([]struct {
+				src, want: string,
+				st:        Md_Img_State,
+			}{{"![b](bad.png)\n", "could not be loaded", .Failed}, {"![h](huge.png)\n", "too large", .Too_Large}, {"![n](nope.png)\n", "could not be found", .Missing}}) {
+			d := mk(dir, c.src)
+			defer doc_close(&d)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			settle(&h.gfx)
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			txt := l.store if l.embed_msg else ""
+			ck(&bad, l.embed_msg && strings.contains(txt, c.want) && l.img_key == "", fmt.tprintf("%s: a notice, %q (%q)", strings.trim_space(c.src), c.want, txt))
+		}
+		{
+			d := mk(dir, "![r](https://example.com/x.png)\n")
+			defer doc_close(&d)
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			ck(&bad, l.embed_msg && !md_images_pending() && md_img_peek("https://example.com/x.png") == nil, "a remote image is a notice and nothing is queued (never fetched)")
+		}
+
+		fmt.println("-- the byte cap evicts the least recently drawn; a closed tab takes its images --")
+		{
+			saved_cap := g_md_img_cache_cap
+			defer g_md_img_cache_cap = saved_cap
+			d := mk(dir, "![s](ok.png)\n\n![p](photo.jpg)\n")
+			defer doc_close(&d)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+			settle(&h.gfx)
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, len("![s](ok.png)\n\n"), 700)
+			settle(&h.gfx)
+			both := md_images_bytes()
+			ck(&bad, md_img_peek(path(dir, "ok.png")) != nil && md_img_peek(path(dir, "photo.jpg")) != nil, fmt.tprintf("under the default cap both stay (%d bytes)", both))
+			// Room for the photo alone: the next merge must make room.
+			g_md_img_cache_cap = md_img_peek(path(dir, "photo.jpg")).bytes
+			md_images_merge(&h.gfx)
+			ck(&bad, md_images_bytes() <= g_md_img_cache_cap, fmt.tprintf("the cache is within its cap (%d <= %d)", md_images_bytes(), g_md_img_cache_cap))
+			ck(&bad, md_img_peek(path(dir, "ok.png")) == nil && md_img_peek(path(dir, "photo.jpg")) != nil, "the older image went, the newer stayed")
+			md_layout_reset(&d)
+			ck(&bad, md_img_peek(path(dir, "photo.jpg")) == nil, "closing the tab forgets its images")
+		}
+		return bad
+	}
+
 	@(private = "file")
 	Headless_Gpu :: struct {
 		gfx:    plat.Gfx,
@@ -26810,7 +27071,10 @@ if __name__ == "__main__":
 						if !seen {append(&ys, hit.rect.pos.y)}
 						if len(cols) == 2 {
 							l, r := cx + cols[1].x, cx + cols[1].x + cols[1].w
-							if hit.rect.pos.x < l - 1 || hit.rect.pos.x + hit.rect.size.x > r + 1 {esc += 1}
+							if hit.rect.pos.x < l - 1 || hit.rect.pos.x + hit.rect.size.x > r + 1 {
+								esc += 1
+								fmt.printfln("  escape: %s x %.1f..%.1f (text to %.1f), column %.1f..%.1f", hit.url, hit.rect.pos.x, hit.rect.pos.x + hit.rect.size.x, hit.rect.pos.x + md_link_text_w(hit), l, r)
+							}
 						}
 					}
 				}
@@ -27460,7 +27724,9 @@ if __name__ == "__main__":
 					// since 6dr), not a glyph: glyph rows have gaps between letters.
 					first, last := -1, -1
 					for yy in max(0, int(probe.rect.pos.y) - 12) ..< min(H, int(probe.rect.pos.y + probe.rect.size.y) + 12) {
-						xa, xb := max(0, int(probe.rect.pos.x) + 1), min(W, int(probe.rect.pos.x + probe.rect.size.x) - 1)
+						// The TEXT's columns (md_link_text_w): the rect also reaches over the
+						// external-link icon (batch 4), which the underline does not span.
+						xa, xb := max(0, int(probe.rect.pos.x) + 1), min(W, int(probe.rect.pos.x + md_link_text_w(probe)) - 1)
 						inked := 0
 						for xx in xa ..< xb {if link_ink(pix, W, xx, yy) {inked += 1}}
 						if inked == 0 || inked >= xb - xa {continue}
@@ -35585,7 +35851,7 @@ if __name__ == "__main__":
 				// has never seen that glyph array.
 				fmt.println("--- shape_spans: a word straddling a span boundary ---")
 				JOIN := "an alphabe"
-				two := [2]plat.Shape_Span{{"an alpha", S, .Body, 0, 0}, {"be", S, .Body, 0, 0}}
+				two := [2]plat.Shape_Span{{"an alpha", S, .Body, 0, 0, 0, 0}, {"be", S, .Body, 0, 0, 0, 0}}
 				// The measure has to sit in a window with three walls, all of them
 				// MEASURED rather than guessed:
 				//   lower: >= width("an alpha"), so span 0 alone would NOT break
@@ -35664,9 +35930,9 @@ if __name__ == "__main__":
 				for order in 0 ..< 2 {
 					mix: [2]plat.Shape_Span
 					if order == 0 {
-						mix = {{"Head", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
+						mix = {{"Head", S_H1, .Body_Bold, 0, 0, 0, 0}, {"code", S_CODE, .Doc, 0, 0, 0, 0}}
 					} else {
-						mix = {{"code", S_CODE, .Doc, 0, 0}, {"Head", S_H1, .Body_Bold, 0, 0}}
+						mix = {{"code", S_CODE, .Doc, 0, 0, 0, 0}, {"Head", S_H1, .Body_Bold, 0, 0, 0, 0}}
 					}
 					what := "big first" if order == 0 else "small first"
 					m := plat.shape_spans(nil, &t, mix[:], WIDE, 0, context.temp_allocator)
@@ -35701,7 +35967,7 @@ if __name__ == "__main__":
 				// must differ. A shaper that gave every line the run's nominal box
 				// passes every check above and fails here.
 				fmt.println("--- shape_spans: different lines get different boxes ---")
-				stack := [2]plat.Shape_Span{{"Head\n", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
+				stack := [2]plat.Shape_Span{{"Head\n", S_H1, .Body_Bold, 0, 0, 0, 0}, {"code", S_CODE, .Doc, 0, 0, 0, 0}}
 				st := plat.shape_spans(nil, &t, stack[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, st.lines == 2 && len(st.line_boxes) == 2, "a hard break inside span 0 gives two lines")
 				if st.lines == 2 {
@@ -35729,7 +35995,7 @@ if __name__ == "__main__":
 				sh_chk(bad, reads, "every glyph's y IS its line's line_boxes[].y")
 
 				// --- an empty line still owes a height ------------------------
-				blank := [2]plat.Shape_Span{{"Head\n\n", S_H1, .Body_Bold, 0, 0}, {"code", S_CODE, .Doc, 0, 0}}
+				blank := [2]plat.Shape_Span{{"Head\n\n", S_H1, .Body_Bold, 0, 0, 0, 0}, {"code", S_CODE, .Doc, 0, 0, 0, 0}}
 				bl := plat.shape_spans(nil, &t, blank[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, bl.lines == 3, "two hard breaks leave an empty line in the middle")
 				if bl.lines == 3 {
@@ -35752,13 +36018,13 @@ if __name__ == "__main__":
 				fmt.println("--- shape_spans: degenerate input ---")
 				empty := plat.shape_spans(nil, &t, nil, WIDE, 0, context.temp_allocator)
 				sh_chk(bad, empty.lines == 0 && len(empty.glyphs) == 0 && empty.height == 0, "no spans at all: nothing, and no crash")
-				only := [1]plat.Shape_Span{{"", S, .Body, 0, 0}}
+				only := [1]plat.Shape_Span{{"", S, .Body, 0, 0, 0, 0}}
 				eo := plat.shape_spans(nil, &t, only[:], WIDE, 0, context.temp_allocator)
 				sh_chk(bad, eo.lines == 0 && eo.line_h > 0 && eo.ascent > 0, "one empty span: no glyphs, but the line box is still reported")
 				// An empty span BETWEEN two others must not renumber anything or
 				// break the carry — the block model will produce them (an empty
 				// `` `` code span, a zero-length emphasis run).
-				gap3 := [3]plat.Shape_Span{{"an alpha", S, .Body, 0, 0}, {"", S_CODE, .Doc, 0, 0}, {"be", S, .Body, 0, 0}}
+				gap3 := [3]plat.Shape_Span{{"an alpha", S, .Body, 0, 0, 0, 0}, {"", S_CODE, .Doc, 0, 0, 0, 0}, {"be", S, .Body, 0, 0, 0, 0}}
 				g3 := plat.shape_spans(nil, &t, gap3[:], mw, 0, context.temp_allocator)
 				g3ok := len(g3.glyphs) == len(ref.glyphs)
 				if g3ok {
@@ -35786,7 +36052,7 @@ if __name__ == "__main__":
 				defer headless_gpu_destroy(&h)
 				px := f32(20)
 				one_w := plat.shape_run(&h.gfx, &h.text, "aa", px, 100000, 0, .Body, context.temp_allocator).width
-				spans := [1]plat.Shape_Span{{"aa bb cc", px, .Body, 0, 0}}
+				spans := [1]plat.Shape_Span{{"aa bb cc", px, .Body, 0, 0, 0, 0}}
 				// Narrow enough to force one word per line.
 				s := plat.shape_spans(&h.gfx, &h.text, spans[:], one_w + 1, 0, context.temp_allocator)
 				sh_chk(bad, s.lines >= 3, fmt.tprintf("shaped_draw: (precondition) the fixture wraps to several lines (%d)", s.lines))
@@ -35892,7 +36158,7 @@ if __name__ == "__main__":
 				px := f32(20)
 				white := [4]f32{1, 1, 1, 1}
 
-				spans := [1]plat.Shape_Span{{"\t\t\t", px, .Body, 0, 0}}
+				spans := [1]plat.Shape_Span{{"\t\t\t", px, .Body, 0, 0, 0, 0}}
 				s := plat.shape_spans(&h.gfx, &h.text, spans[:], 100000, 0, context.temp_allocator)
 				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
 				plat.shaped_draw(&h.gfx, &h.text, &s, spans[:], 10, 30, white)
@@ -35903,7 +36169,7 @@ if __name__ == "__main__":
 				// The control, and it is the one that makes the check above mean
 				// something: the identical path with a visible rune DOES ink. Without
 				// it, a readback that silently returned an empty surface would pass.
-				cspans := [1]plat.Shape_Span{{"X", px, .Body, 0, 0}}
+				cspans := [1]plat.Shape_Span{{"X", px, .Body, 0, 0, 0, 0}}
 				cs := plat.shape_spans(&h.gfx, &h.text, cspans[:], 100000, 0, context.temp_allocator)
 				plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
 				plat.shaped_draw(&h.gfx, &h.text, &cs, cspans[:], 10, 30, white)
@@ -53561,6 +53827,10 @@ if __name__ == "__main__":
 		// `newtpad mdconttest` -- the container path (Obsidian parity batch 2).
 		if os.args[1] == "mdconttest" {
 			return mode_done("mdconttest", mc_test_run())
+		}
+		// `newtpad mdimagetest` -- local images in the preview (batch 4 item 1).
+		if os.args[1] == "mdimagetest" {
+			return mode_done("mdimagetest", md_image_test_run())
 		}
 		if os.args[1] == "mdcontdump" {
 			if mc_dump_run() != 0 {os.exit(1)}

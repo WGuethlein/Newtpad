@@ -198,6 +198,8 @@ main :: proc() {
 		return
 	}
 	perf_mark("start: gfx_init")
+	// The preview's image decoder refuses this thread (markdown_images.odin).
+	plat.image_set_main_thread()
 
 	text, tok := plat.text_init(&gfx)
 	if !tok {
@@ -433,7 +435,7 @@ main :: proc() {
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
 			// idle by definition while the user waits for the answer.
-			polling := session_dirty || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update)
+			polling := session_dirty || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
 			idle := 200 if polling else 1000
 			// The caret blink is the ONE timer in this app (UI spec §10), so it
 			// shortens this sleep to the next phase change and to nothing else --
@@ -447,6 +449,8 @@ main :: proc() {
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
 		plat.window_pump_events(window)
+		// Decoded preview images become textures here, once per frame, before any draw.
+		md_images_merge(&gfx)
 		when NEWTPAD_TESTS {if g_driver.on {drive_frame_begin(&g_driver, window, &app, &text)}}
 
 		// Re-read the layout metrics every frame: a DPI change rewrites them via
@@ -1272,7 +1276,12 @@ main :: proc() {
 			// above: the preview pane's shaped rectangles first, the editor's
 			// grid only where the editor actually is.
 			if h, found := md_preview_link_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
-				doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
+				if h.missing != "" {
+					// A wikilink or embed with no note beside the file (P1): say so.
+					app_note(&app, fmt.tprintf("[No note named %s beside this file]", h.missing))
+				} else {
+					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
+				}
 				window.mouse_pressed = false
 				window.mouse_down = false
 			} else if !md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, mmx) {
