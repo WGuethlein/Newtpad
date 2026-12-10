@@ -578,6 +578,17 @@ people actually type, ordered by how often the absence is noticed.
 
 ### 9.3 Preview type scale
 
+> **Amended 2026-12-10 (Obsidian parity, decisions P5/P6; HANDOFF §6dr, §6de).** Where
+> the table below and this note disagree, this note wins. Measured from Obsidian's
+> reading view, which the preview now matches:
+>
+> - **Body face:** Segoe UI, not a serif (§6de, C7's named exception). The serif
+>   paragraph below is superseded.
+> - **Heading weights:** h1–h6 are 700 / 680 / 660 / 640 / 620 / 600, not 700 for all.
+> - **h6:** no caps and no tracking (P6). It is told from h5 by size and weight.
+> - **Tables:** proportional body face with a bold header (P5), not "always mono".
+>   Columns are Obsidian's shrink-to-fit grid.
+
 The single biggest "this is a real application" lever. A proportional body face for prose
 and Monaspace Neon for code is exactly the split Obsidian and VS Code use. Sizes are
 multiples of the base document size `S`, so the whole preview scales with Ctrl+= for free.
