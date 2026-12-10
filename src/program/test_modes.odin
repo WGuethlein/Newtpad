@@ -230,7 +230,275 @@ when NEWTPAD_TESTS {
 			}
 		}
 
+		bad += mode_precheck_guard(text)
+
 		return mode_done("modeguardtest", bad)
+	}
+
+	// --- the argv pre-check: a short or mistyped mode never opens the GUI ------
+	//
+	// A dispatch arm that does not match falls through to `case:` and then to the
+	// normal startup -- the real, visible editor window, which then sits there
+	// until something kills it. It happened three times on 2026-12-09 alone, twice
+	// with a window on the owner's screen: a mode run with one argument too few,
+	// and a mode name the exe did not know. So before ANY arm runs, the argv is
+	// checked against the arms themselves:
+	//
+	//   - os.args[1] names a `newtpad <mode>` arm (or os.args[2] a
+	//     `newtpad <file> <mode>` arm) but the argument count is below that arm's
+	//     guard: print the arm's usage line, exit 2;
+	//   - os.args[1] is not an existing path and LOOKS like a mode (lowercase,
+	//     no dot or separator, and ending in "test" or within two edits of a real
+	//     mode's name) but no arm answers to it: "unknown test mode", exit 2.
+	//
+	// The arms are read from this file's own text (#load), with the same scan
+	// modeguardtest makes, so the table is the dispatch itself and cannot go
+	// stale. The one hand-kept part is MODE_USAGE, and modeguardtest fails when an
+	// arm has a guard it has no usage line for, or a guard the scan cannot read.
+	// Release builds have no modes and none of this.
+	@(private = "file")
+	Mode_Form :: enum {
+		First, // `newtpad <mode> ...`: an `if` arm on os.args[1]
+		Second, // `newtpad <file> <mode> ...`: a `case` arm on os.args[2]
+	}
+
+	@(private = "file")
+	Mode_Arm :: struct {
+		name:     string,
+		form:     Mode_Form,
+		min_args: int, // len(os.args) the arm needs before it matches
+		guard:    bool, // the arm line carries a length guard
+		unread:   bool, // ...mentions the argument count in a form the scan does not read
+	}
+
+	// This file, as compiled. Debug and `release tests` only (the harness gate).
+	@(private = "file")
+	MODE_SRC_TEXT :: #load("test_modes.odin", string)
+
+	@(private = "file")
+	Mode_Usage :: struct {
+		name, usage: string,
+	}
+
+	// One line per arm that has a length guard. modeguardtest fails on a guarded
+	// arm with no line here and on a line whose arm has no guard (stale).
+	@(private = "file")
+	MODE_USAGE := []Mode_Usage {
+		{"savefailtest", "usage: newtpad savefailtest <dir>"},
+		{"savepathtest", "usage: newtpad savepathtest <dir>"},
+		{"colperftest", "usage: newtpad colperftest <mb>"},
+		{"scrollperftest", "usage: newtpad scrollperftest <mb>"},
+		{"sessionlosstest", "usage: newtpad sessionlosstest <file> [old]"},
+		{"savetest", "usage: newtpad <file> savetest <outpath>"},
+		{"repltest", "usage: newtpad <file> repltest <query> <repl>"},
+		{"filtertest", "usage: newtpad <file> filtertest <query>"},
+		{"findtest", "usage: newtpad <file> findtest <query> [rx]"},
+	}
+
+	// Every dispatch arm in `text`, with what its line demands of the argument
+	// count. The needles are assembled at runtime for the reason mode_guard_run's
+	// are: written as literals they would be found in this procedure.
+	@(private = "file")
+	mode_arms_scan :: proc(text: string) -> [dynamic]Mode_Arm {
+		out := make([dynamic]Mode_Arm, context.temp_allocator)
+		needles := [2]string {
+			strings.concatenate({"os.args[1] ", "== \""}, context.temp_allocator),
+			strings.concatenate({"case mode ", "== \""}, context.temp_allocator),
+		}
+		count_key := strings.concatenate({"len(os.", "args)"}, context.temp_allocator)
+		gt_key := strings.concatenate({count_key, " > "}, context.temp_allocator)
+		for needle, fi in needles {
+			form := Mode_Form(fi)
+			i := 0
+			for {
+				j := strings.index(text[i:], needle)
+				if j < 0 {break}
+				start := i + j + len(needle)
+				end := strings.index(text[start:], "\"")
+				if end < 0 {break}
+				name := text[start:][:end]
+				i = start + end
+				clean := len(name) > 0
+				for c in name {
+					if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {clean = false}
+				}
+				if !clean {continue}
+				// The rest of the arm's own line, up to its `{` (an if) or `:` (a case).
+				rest := text[i + 1:]
+				if nl := strings.index_byte(rest, '\n'); nl >= 0 {rest = rest[:nl]}
+				if stop := strings.index_byte(rest, '{' if form == .First else ':'); stop >= 0 {rest = rest[:stop]}
+				arm := Mode_Arm {
+					name     = name,
+					form     = form,
+					min_args = 2 if form == .First else 3,
+				}
+				if k := strings.index(rest, gt_key); k >= 0 {
+					digits := rest[k + len(gt_key):]
+					n := 0
+					for n < len(digits) && digits[n] >= '0' && digits[n] <= '9' {n += 1}
+					if v, ok := strconv.parse_int(digits[:n]); ok && n > 0 {
+						arm.guard = true
+						arm.min_args = v + 1
+					} else {
+						arm.unread = true
+					}
+				} else if strings.contains(rest, count_key) {
+					arm.unread = true
+				}
+				append(&out, arm)
+			}
+		}
+		return out
+	}
+
+	@(private = "file")
+	mode_usage_line :: proc(name: string) -> string {
+		for u in MODE_USAGE {if u.name == name {return u.usage}}
+		return fmt.tprintf("usage: newtpad %s needs more arguments (see its arm in test_modes.odin)", name)
+	}
+
+	// Levenshtein distance, capped: only "is it at most 2" is ever asked.
+	@(private = "file")
+	mode_edit_distance :: proc(a, b: string) -> int {
+		if abs(len(a) - len(b)) > 2 || len(b) > 63 {return 3}
+		prev, cur: [64]int
+		for j in 0 ..= len(b) {prev[j] = j}
+		for i in 1 ..= len(a) {
+			cur[0] = i
+			for j in 1 ..= len(b) {
+				cost := 0 if a[i - 1] == b[j - 1] else 1
+				cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+			}
+			prev = cur
+		}
+		return prev[len(b)]
+	}
+
+	@(private = "file")
+	mode_name_like :: proc(s: string, arms: []Mode_Arm) -> bool {
+		if len(s) < 3 {return false}
+		for c in s {
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {return false}
+		}
+		if strings.has_suffix(s, "test") {return true}
+		for arm in arms {
+			if len(arm.name) >= 4 && mode_edit_distance(s, arm.name) <= 2 {return true}
+		}
+		return false
+	}
+
+	// The decision, as a pure function of the argv, the arms and whether
+	// os.args[1] exists on disk -- so modeguardtest can ask it about a real file
+	// named like a mode without starting a window to find out. code 0 = carry on.
+	@(private = "file")
+	mode_precheck :: proc(args: []string, arms: []Mode_Arm, a1_exists: bool) -> (code: int, msg: string) {
+		if len(args) < 2 {return}
+		a1 := args[1]
+		// Flags (`--version`, `--detach ...`), and the two words main.odin answers
+		// itself, are not modes.
+		if a1 == "" || a1[0] == '-' || a1 == "version" || a1 == "drive" {return}
+		found, satisfied := false, false
+		for arm in arms {
+			if arm.form != .First || arm.name != a1 {continue}
+			found = true
+			if len(args) >= arm.min_args {satisfied = true}
+		}
+		if found {
+			if !satisfied {return 2, mode_usage_line(a1)}
+			return
+		}
+		if len(args) >= 3 {
+			found, satisfied = false, false
+			for arm in arms {
+				if arm.form != .Second || arm.name != args[2] {continue}
+				found = true
+				if len(args) >= arm.min_args {satisfied = true}
+			}
+			if found && !satisfied {return 2, mode_usage_line(args[2])}
+		}
+		if !a1_exists && mode_name_like(a1, arms) {
+			return 2, fmt.tprintf("unknown test mode %q -- not a dispatch arm in test_modes.odin, and not an existing file", a1)
+		}
+		return
+	}
+
+	// Runs first in test_mode_dispatch. Exits 2 with a line saying why, or returns.
+	@(private = "file")
+	mode_precheck_run :: proc() {
+		if len(os.args) < 2 {return}
+		arms := mode_arms_scan(MODE_SRC_TEXT)
+		code, msg := mode_precheck(os.args, arms[:], os.exists(os.args[1]))
+		if code != 0 {
+			fmt.println(msg)
+			os.exit(code)
+		}
+	}
+
+	// modeguardtest's half: the pre-check knows every arm's guard, has a usage
+	// line for each, and actually keeps a short or mistyped mode out of the GUI --
+	// asserted on this exe run as a CHILD, by exit code and by its exiting at all.
+	@(private = "file")
+	mode_precheck_guard :: proc(text: string) -> int {
+		bad := 0
+		chk :: proc(bad: ^int, cond: bool, label: string) {
+			if !cond {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if cond else "FAIL", label)
+		}
+		fmt.println("--- the argv pre-check ---")
+		arms := mode_arms_scan(text)
+		guarded := 0
+		for arm in arms {
+			if arm.unread {
+				chk(&bad, false, fmt.tprintf("%s: its arm tests the argument count in a form the pre-check cannot read -- write it `&& len(os.args) > N`", arm.name))
+			}
+			if !arm.guard {continue}
+			guarded += 1
+			has_usage := false
+			for u in MODE_USAGE {if u.name == arm.name {has_usage = true}}
+			if !has_usage {chk(&bad, false, fmt.tprintf("%s: arm guards on %d arguments but MODE_USAGE has no line for it", arm.name, arm.min_args))}
+		}
+		for u in MODE_USAGE {
+			live := false
+			for arm in arms {if arm.name == u.name && arm.guard {live = true}}
+			if !live {chk(&bad, false, fmt.tprintf("MODE_USAGE names %q, which has no guarded arm -- stale entry", u.name))}
+		}
+		chk(&bad, guarded == len(MODE_USAGE), fmt.tprintf("%d guarded arms, %d usage lines", guarded, len(MODE_USAGE)))
+		// The scan of the COMPILED text agrees with the scan of the file on disk,
+		// so the pre-check in this exe is checking the arms this exe has.
+		chk(&bad, len(mode_arms_scan(MODE_SRC_TEXT)) == len(arms), "the exe's embedded arm table matches the source on disk (rebuild if not)")
+
+		// The decision itself, on argvs that must and must not be stopped.
+		exe := "newtpad"
+		dec :: proc(args: []string, exists: bool, arms: []Mode_Arm) -> int {
+			c, _ := mode_precheck(args, arms, exists)
+			return c
+		}
+		chk(&bad, dec({exe, "sessionlosstest"}, false, arms[:]) == 2, "bare `sessionlosstest` is stopped (it needs <file>)")
+		chk(&bad, dec({exe, "sessionlosstest", "x.txt"}, false, arms[:]) == 0, "`sessionlosstest <file>` passes")
+		chk(&bad, dec({exe, "x.txt", "savetest"}, true, arms[:]) == 2, "`<file> savetest` without <outpath> is stopped")
+		chk(&bad, dec({exe, "x.txt", "count"}, true, arms[:]) == 0, "`<file> count` passes")
+		chk(&bad, dec({exe, "sesionlosstest"}, false, arms[:]) == 2, "a mistyped name is stopped")
+		chk(&bad, dec({exe, "diskmergetset"}, false, arms[:]) == 2, "a transposed name is stopped")
+		chk(&bad, dec({exe, "selalltest"}, false, arms[:]) == 0, "a real one-argument mode passes")
+		chk(&bad, dec({exe, "notes.txt"}, false, arms[:]) == 0, "a file name that does not exist yet passes (the GUI creates it)")
+		chk(&bad, dec({exe, "--version"}, false, arms[:]) == 0 && dec({exe, "drive", "x"}, false, arms[:]) == 0, "flags and `drive` pass")
+		// A REAL file named like a mode is opened, not refused -- only when it exists.
+		look := fmt.tprintf("%s\\lookalikezztest", os.get_env("TEMP", context.temp_allocator))
+		plat.file_write_atomic(look, transmute([]u8)string("x\n"))
+		chk(&bad, dec({exe, "lookalikezztest"}, true, arms[:]) == 0, "an existing file named like a mode passes (it is opened, not refused)")
+		chk(&bad, dec({exe, "lookalikezztest"}, false, arms[:]) == 2, "...and the same name with no such file is stopped")
+		chk(&bad, os.exists(look), "precondition: the lookalike file exists for the child case below")
+
+		// End to end: THIS exe as a child, with no console and nothing to click.
+		// A child that falls through to the GUI does not exit, so the 2 s timeout
+		// kills it and process_run_wait says not-ok: "exited, with 2" is the claim.
+		self := plat.exe_path()
+		for argv in ([][]string{{"sessionlosstest"}, {"sesionlosstest"}, {look, "findtest"}}) {
+			code, ok := plat.process_run_wait(self, argv, 2000)
+			chk(&bad, ok && code == 2, fmt.tprintf("child `newtpad %s` exited within 2 s with 2 (ok=%v code=%d)", strings.join(argv, " ", context.temp_allocator), ok, code))
+		}
+		_ = os.remove(look)
+		return bad
 	}
 
 	// Counts, as well as prints. It printed only for a year, which made every
@@ -12952,6 +13220,9 @@ when NEWTPAD_TESTS {
 	// caller should then exit). `seh_install` has already run in main.
 	test_mode_dispatch :: proc() -> (handled: bool) {
 		if len(os.args) < 2 {return false}
+		// Before any arm: a mode with too few arguments, or a name no arm answers
+		// to, exits 2 here instead of falling through to the real window.
+		mode_precheck_run()
 
 		// `newtpad sehtest` proves the SEH guard catches a real page fault.
 		if os.args[1] == "sehtest" {
