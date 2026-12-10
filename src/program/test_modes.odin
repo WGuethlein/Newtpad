@@ -5583,6 +5583,113 @@ when NEWTPAD_TESTS {
 		mode_done("fieldsourcetest", bad)
 	}
 
+	// --- fieldmemtest: field wrap remembered per named type (spec §4.4-4.5) --------
+
+	@(private = "file")
+	field_mem_test_run :: proc() {
+		bad := 0
+		if !require_scratch_session("fieldmemtest") {os.exit(1)}
+		root := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		dir := fmt.tprintf("%s\\fieldmem", root)
+		os.make_directory(dir)
+		type_memory_reset()
+		defer type_memory_reset()
+		langs_load_all(nil)
+		fx := fw_fixture(60)
+		LOG6 :: "2026-12-09 10:00:01 INFO a\n2026-12-09 10:00:02 INFO b\n2026-12-09 10:00:03 WARN c\n2026-12-09 10:00:04 INFO d\n2026-12-09 10:00:05 INFO e\n2026-12-09 10:00:06 INFO f\n"
+		put :: proc(dir, name, text: string) -> string {
+			p := fmt.tprintf("%s\\%s", dir, name)
+			_ = os.write_entire_file(p, transmute([]u8)text)
+			return p
+		}
+		pa := put(dir, "a.log", fx.content)
+		pb := put(dir, "b.log", fx.content)
+		ps := put(dir, "sniffed.txt", LOG6)
+		ps2 := put(dir, "sniffed2.txt", LOG6)
+		pu := put(dir, "user.txt", LOG6)
+		dummy: plat.Window
+		t: plat.Text
+		a: App
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		defer app_destroy(&a)
+		toggle :: proc(a: ^App, w: ^plat.Window, t: ^plat.Text) {command_dispatch(.Toggle_Field_Wrap, {}, a, w, t, 10)}
+
+		li_chk(&bad, app_open_path(&a, pa), "open a.log")
+		da := app_active(&a)
+		li_chk(&bad, !da.field_wrap && da.type_src == .Extension, "fixture: a.log opens unwrapped, its type named by the extension")
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, da.field_wrap && a.settings.field_wrap_types == "log", fmt.tprintf("Field Wrap on a .log teaches \"log\" (%q)", a.settings.field_wrap_types))
+		{
+			sp, _ := session_dir()
+			disk, _ := plat.file_read_all(fmt.tprintf("%s\\settings.txt", sp), context.temp_allocator)
+			li_chk(&bad, strings.contains(string(disk), "\nfield_wrap_types log\n"), "...and settings.txt says so")
+			back := settings_load()
+			li_chk(&bad, back.field_wrap_types == "log", fmt.tprintf("...and reads back (%q)", back.field_wrap_types))
+		}
+		li_chk(&bad, app_open_path(&a, pb), "open b.log")
+		li_chk(&bad, app_active(&a).field_wrap, "a second .log opens field-wrapped")
+
+		// A sniffed .txt log: the toggle teaches nothing, and the learned "log" does not apply to it.
+		li_chk(&bad, app_open_path(&a, ps), "open sniffed.txt")
+		ds := app_active(&a)
+		li_chk(&bad, ds.file_type == .Log && ds.type_src == .Sniffed && !ds.field_wrap, fmt.tprintf("a sniffed .txt log opens unwrapped though \"log\" is learned (%v/%v, field %v)", ds.file_type, ds.type_src, ds.field_wrap))
+		before := a.settings.field_wrap_types
+		toggle(&a, &dummy, &t) // on
+		toggle(&a, &dummy, &t) // off: would remove "log" if a sniffed type taught
+		li_chk(&bad, a.settings.field_wrap_types == before, fmt.tprintf("...and toggling it teaches nothing (%q)", a.settings.field_wrap_types))
+		toggle(&a, &dummy, &t) // on again, sniffed
+		li_chk(&bad, app_open_path(&a, ps2), "open sniffed2.txt")
+		li_chk(&bad, !app_active(&a).field_wrap, "...a second sniffed .txt still opens unwrapped")
+
+		// A User-set type teaches.
+		li_chk(&bad, app_open_path(&a, pu), "open user.txt")
+		du := app_active(&a)
+		doc_type_set(du, .Syslog, .User)
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, du.field_wrap && field_wrap_types_has(a.settings.field_wrap_types, "syslog") && strings.has_prefix(a.settings.field_wrap_types, "syslog,"), fmt.tprintf("a User-set type teaches, most recent first (%q)", a.settings.field_wrap_types))
+
+		// Off removes the key.
+		app_activate(&a, 0)
+		li_chk(&bad, app_active(&a) == da && da.field_wrap, "back on a.log, field-wrapped")
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, !da.field_wrap && !field_wrap_types_has(a.settings.field_wrap_types, "log"), fmt.tprintf("off removes \"log\" (%q)", a.settings.field_wrap_types))
+		// remember_views off learns nothing.
+		a.settings.remember_views = false
+		toggle(&a, &dummy, &t)
+		li_chk(&bad, da.field_wrap && !field_wrap_types_has(a.settings.field_wrap_types, "log"), fmt.tprintf("remember_views off: the toggle works and learns nothing (%q)", a.settings.field_wrap_types))
+		a.settings.remember_views = true
+
+		// Reload keeps it (Doc_View's carry).
+		_ = os.write_entire_file(pa, transmute([]u8)strings.concatenate({fx.content, fw_line_at(fx.content, fx.normal[0]), "\n"}, context.temp_allocator))
+		now, _ := watch_poll(da.path, da.disk_stamp)
+		doc_take_disk_change(da, now, &t)
+		li_chk(&bad, da.field_wrap && da.pt.length > len(fx.content), fmt.tprintf("an external change keeps field wrap (%v, %d bytes)", da.field_wrap, da.pt.length))
+
+		// The session writes 2 in the wrap column, and the restore gives field wrap.
+		li_chk(&bad, session_save(&a), "session_save")
+		{
+			sp, _ := session_dir()
+			disk, _ := plat.file_read_all(fmt.tprintf("%s\\session.txt", sp), context.temp_allocator)
+			want := fmt.tprintf("%d %d %d 2 ", da.cursor, da.anchor, da.top)
+			li_chk(&bad, strings.contains(string(disk), want), fmt.tprintf("session.txt writes 2 in a.log's wrap column (%q)", want))
+		}
+		r: App
+		r.settings = settings_default() // empty field_wrap_types: only the session can say so
+		defer app_destroy(&r)
+		li_chk(&bad, session_restore(&r), "session_restore")
+		got_a, got_ps := false, false
+		for d in r.docs {
+			if d == nil {continue}
+			// The column has one value, so word wrap underneath comes back ON (spec
+			// §4.5: 2 = field wrap AND wrap) whatever it was.
+			if d.path == pa {got_a = d.field_wrap && d.wrap}
+			if d.path == ps {got_ps = d.field_wrap}
+		}
+		li_chk(&bad, got_a && got_ps, fmt.tprintf("restore gives field wrap back, per tab, with no learned type (a.log %v, sniffed.txt %v)", got_a, got_ps))
+		mode_done("fieldmemtest", bad)
+	}
+
 	// --- fieldfiltertest: Ctrl+L under field wrap, and the toggle (spec §4, §5.4) ---
 
 	@(private = "file")
@@ -55264,6 +55371,10 @@ if __name__ == "__main__":
 		}
 		if os.args[1] == "fieldnavtest" {
 			field_nav_test_run()
+			return true
+		}
+		if os.args[1] == "fieldmemtest" {
+			field_mem_test_run()
 			return true
 		}
 		if os.args[1] == "fieldfiltertest" {

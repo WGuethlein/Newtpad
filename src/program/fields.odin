@@ -23,6 +23,7 @@ package main
 
 import base "src:base"
 import plat "src:platform"
+import "core:strings"
 
 FIELD_INDENT :: 4 // cells; a definition may say 2..8 ([fields] indent)
 FIELD_CACHE_N :: 64 // direct-mapped by line start
@@ -296,6 +297,61 @@ field_wrap_label :: proc(doc: ^Document) -> string {
 	if doc == nil || !doc.field_wrap || doc.kind != .Text {return ""}
 	if doc_field_source(doc).kind == .None {return "    Field Wrap - no fields found (Ctrl+Alt+Z)"}
 	return "    Field Wrap (Ctrl+Alt+Z)"
+}
+
+// --- per-type memory (spec §4.4) ----------------------------------------------------
+
+FIELD_WRAP_TYPES_MAX :: 64
+
+// A list as read from settings.txt: trimmed, empty entries and duplicates
+// dropped, capped. Unknown keys are KEPT (a removed .lang may come back).
+field_wrap_types_normalise :: proc(s: string) -> string {
+	out := make([dynamic]string, context.temp_allocator)
+	for k in strings.split(s, ",", context.temp_allocator) {
+		key := strings.trim_space(k)
+		if key == "" || strings.contains_any(key, " \t") || len(out) >= FIELD_WRAP_TYPES_MAX {continue}
+		dup := false
+		for e in out {if e == key {dup = true}}
+		if !dup {append(&out, key)}
+	}
+	return strings.join(out[:], ",")
+}
+
+field_wrap_types_has :: proc(list, key: string) -> bool {
+	if key == "" {return false}
+	for k in strings.split(list, ",", context.temp_allocator) {if k == key {return true}}
+	return false
+}
+
+// `list` with `key` added at the front (on) or removed (off). Temp-allocated.
+field_wrap_types_set :: proc(list, key: string, on: bool) -> string {
+	out := make([dynamic]string, context.temp_allocator)
+	if on {append(&out, key)}
+	for k in strings.split(list, ",", context.temp_allocator) {
+		if k == "" || k == key || len(out) >= FIELD_WRAP_TYPES_MAX {continue}
+		append(&out, k)
+	}
+	return strings.join(out[:], ",", context.temp_allocator)
+}
+
+// Learn the toggle for the document's type -- only a type someone NAMED (the
+// extension, the user, the user's remembered choice): a type the content
+// suggested never teaches, as it never applies (v0.98.0's rule). Per type, so a
+// User/Remembered type teaches too: unlike the family table default, which is
+// applied to every file of a family, this is exactly the type the user chose.
+field_wrap_learn :: proc(app: ^App, doc: ^Document) {
+	if !app.settings.remember_views || !doc_type_is_named(doc) {return}
+	key := FILE_TYPES[doc_file_type(doc)].key
+	if key == "" || field_wrap_types_has(app.settings.field_wrap_types, key) == doc.field_wrap {return}
+	app.settings.field_wrap_types = strings.clone(field_wrap_types_set(app.settings.field_wrap_types, key, doc.field_wrap))
+	_ = settings_save(app.settings)
+}
+
+// A fresh open: field wrap if the named type was learned (app_apply_view_defaults,
+// which has already returned for an unnamed type).
+field_wrap_default :: proc(app: ^App, doc: ^Document) -> bool {
+	if doc == nil || doc.kind != .Text || !doc_type_is_named(doc) {return false}
+	return field_wrap_types_has(app.settings.field_wrap_types, FILE_TYPES[doc_file_type(doc)].key)
 }
 
 // The source's name for the driver's state and the tests: "" (none),

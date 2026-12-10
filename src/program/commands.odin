@@ -2393,6 +2393,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// The filter view's row offset is in the old rows; filter_clamp_top settles
 		// the top on a real row next frame.
 		if doc_filtering(doc) {doc.filter_top_off = 0}
+		field_wrap_learn(app, doc) // per type, named types only (fields.odin)
 		// Resolve now, so the status label is right on the very next frame.
 		if doc.field_wrap {_ = doc_field_source(doc)}
 	case .Toggle_Table:
