@@ -183,6 +183,10 @@ test_pat_semantics :: proc(t: ^testing.T) {
 	// An unset group keeps its number: (a)|(b) on "b" -> group 1 empty, group 2 = b.
 	e, ok, caps = pm(`(a)|(b)`, "b")
 	testing.expectf(t, ok && caps[1][0] == -1 && caps[2][0] == 0 && caps[2][1] == 1, "unset group 1, set group 2 (%v)", caps)
+	// A group that matched inside a branch that then FAILED is cleared, not left
+	// holding the abandoned span: ((a)b|ac) on "ac" -> group 2 unset.
+	_, ok, caps = pm(`((a)b|ac)`, "ac")
+	testing.expectf(t, ok && caps[1] == {0, 2} && caps[2][0] == -1, "an abandoned branch's group is unset (%v)", caps)
 	// Nested groups are numbered by '('.
 	_, ok, caps = pm(`((\d+)-(\d+))`, "12-345")
 	testing.expect(t, ok && caps[1] == {0, 6} && caps[2] == {0, 2} && caps[3] == {3, 6})

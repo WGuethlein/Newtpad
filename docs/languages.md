@@ -168,9 +168,10 @@ frame:
   and never gives one back. As a result, `\w+x` can never match, because the
   `\w+` already ate the `x`. Say what *stops* a run instead, as in `[^x]+x`.
 - **`|` is ordered choice.** The first alternative that matches is kept, so
-  put longer alternatives first. `(ms|s)` matches `30ms`, but `(s|ms)` only
-  ever sees the `s` branch. The same goes for a word boundary: `(m|ms)\b`
-  fails on `30ms`.
+  put longer alternatives first. `\d+(m|ms)\b` fails on `30ms`: `m` matches
+  and is committed, then `\b` fails, and `ms` is never tried. Write
+  `(ms|m)`. (An alternative that fails by itself, as `s` does at the `m` of
+  `30ms`, still lets the next one be tried.)
 
 | Syntax | Meaning |
 |---|---|

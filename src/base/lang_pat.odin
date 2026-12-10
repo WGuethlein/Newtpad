@@ -14,7 +14,7 @@
 // makes every attempt linear in the line and what lets one step counter bound a
 // whole row's work (LANG_ROW_STEPS, lex_lang.odin). The cost for authors, stated
 // in docs/languages.md: `\w+x` never matches (the `\w+` eats the x), and longer
-// alternatives go first -- `(ms|s)`, not `(s|ms)`.
+// alternatives go first -- `(ms|m)\b`, not `(m|ms)\b`.
 //
 // Grammar (complete):
 //
