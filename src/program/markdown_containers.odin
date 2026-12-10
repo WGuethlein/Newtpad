@@ -1802,8 +1802,14 @@ md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
 		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
 	}
 	if run.sup {
+		// <sup>: font-size `smaller` (1/1.2), raised by CSS's `super` -- Chrome's
+		// parent font size / 3 + 1px (6.33 px at 16) -- in an inline box of the
+		// paragraph's own line-height ratio, which grows the line 3.3 px at 16 as
+		// Obsidian's does.
 		d.style += {.Sup}
-		d.px = md_scale(m.s, 0.8333)
+		d.px = m.s / 1.2
+		d.rise = m.s / 3 + m.s / 16
+		d.box = d.px * (m.body_lead / m.body)
 		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
 	}
 }

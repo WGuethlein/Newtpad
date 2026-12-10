@@ -3040,7 +3040,8 @@ md_span_boxes :: proc(gfx: ^plat.Gfx, t: ^plat.Text, sh: ^plat.Shaped, shape: []
 			continue
 		}
 		lb := sh.line_boxes[li]
-		append(&out, Md_Span_Box{span = si, line = li, x = g.x, y = lb.top, w = adv, h = lb.h, baseline = lb.y})
+		// The GLYPH's baseline, not the line's: a raised span sits above it.
+		append(&out, Md_Span_Box{span = si, line = li, x = g.x, y = lb.top, w = adv, h = lb.h, baseline = g.y})
 	}
 	return out[:]
 }
@@ -3544,6 +3545,8 @@ Md_Draft_Span :: struct {
 	color:    [4]f32,
 	px:       f32,
 	set:      plat.Font_Set,
+	rise:     f32, // raised (a footnote reference's superscript): see plat.Shape_Span
+	box:      f32,
 }
 
 // The face for an inline run: real bold/italic faces when the body chain has
@@ -4266,7 +4269,7 @@ md_layout_build :: proc(
 	e.shape = make([]plat.Shape_Span, len(draft))
 	e.spans = make([]Md_Span, len(draft))
 	for d, i in draft {
-		e.shape[i] = {text = e.store[d.off:d.off + d.len], px = d.px, set = d.set}
+		e.shape[i] = {text = e.store[d.off:d.off + d.len], px = d.px, set = d.set, rise = d.rise, box = d.box}
 		e.spans[i] = {style = d.style, color = d.color}
 		if d.url_len > 0 {e.spans[i].url = e.store[d.url_off:d.url_off + d.url_len]}
 	}

@@ -62,6 +62,12 @@ Shape_Span :: struct {
 	text: string,
 	px:   f32,
 	set:  Font_Set,
+	// A RAISED span (CSS `vertical-align: super`): its glyphs sit `rise` px above
+	// the line's baseline, and its own inline box -- `box` px of line height, split
+	// half above and half below its ink, as CSS does -- may grow the line it is on.
+	// Zero for everything else.
+	rise: f32,
+	box:  f32,
 }
 
 // One visual line's box, in the run's own coordinate space.
@@ -419,8 +425,18 @@ shape_spans :: proc(
 	}
 	boxes := make([]Shaped_Line, lines, allocator)
 	gaps := make([]f32, lines, context.temp_allocator)
+	// A raised span's inline box, above and below the line's baseline.
+	r_above := make([]f32, lines, context.temp_allocator)
+	r_below := make([]f32, lines, context.temp_allocator)
 	for g in ga {
 		b, m := &boxes[g.line], sm[g.span]
+		if sp := spans[g.span]; sp.rise != 0 {
+			half := max(0, sp.box - (m.asc + m.desc)) * 0.5
+			r_above[g.line] = max(r_above[g.line], sp.rise + m.asc + half)
+			r_below[g.line] = max(r_below[g.line], m.desc - sp.rise + half)
+			if b.ascent == 0 && b.descent == 0 {gaps[g.line] = max(gaps[g.line], m.gap)}
+			continue
+		}
 		b.ascent = max(b.ascent, m.asc)
 		b.descent = max(b.descent, m.desc)
 		gaps[g.line] = max(gaps[g.line], m.gap)
@@ -441,11 +457,20 @@ shape_spans :: proc(
 		// of a baseline: every glyph on this line reads this y, so a 0.92 S span
 		// and a 1.00 S span on one line cannot end up on two baselines.
 		b.y = top + (b.h - (b.ascent + b.descent)) * 0.5 + b.ascent
+		// A raised span that reaches past the line's own box grows it, at the top or
+		// the bottom, and the baseline moves down with a top growth -- the line is
+		// the union of its inline boxes, as in CSS.
+		above, below := b.y - top, top + b.h - b.y
+		if r_above[l] > above || r_below[l] > below {
+			above, below = max(above, r_above[l]), max(below, r_below[l])
+			b.h = above + below
+			b.y = top + above
+		}
 		if l < len(lw) {b.width = lw[l]}
 		top += b.h
 		s.width = max(s.width, b.width)
 	}
-	for &g in ga {g.y = boxes[g.line].y}
+	for &g in ga {g.y = boxes[g.line].y - spans[g.span].rise}
 
 	// cap was the total byte length (one glyph per byte, the worst case); the
 	// actual glyph count is smaller whenever the run has multi-byte runes or
