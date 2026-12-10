@@ -1446,7 +1446,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// Enter, Tab, Paste, Cut, Undo and the whole-buffer line-ending rewrite all
 	// ran against an invisible caret in the rendered view. Wyatt, live use,
 	// 2026-07-28.
-	if doc_read_only_view(doc) && command_mutates_doc(cmd) {return}
+	//
+	// Except Undo and Redo in the grid with no cell open (2026-12-09 audit T-08):
+	// table_undo_allowed carries why that is safe.
+	if doc_read_only_view(doc) && command_mutates_doc(cmd) && !table_undo_allowed(doc, cmd) {return}
 	// A live rectangle is only meaningful to the handful of commands that know
 	// about it. Every OTHER document-mutating command edits at doc.cursor
 	// through a path that writes doc.cursor directly rather than via set_cursor
@@ -1569,9 +1572,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Doc_End:
 		doc_end(doc, ev.shift)
 	case .Undo:
-		doc_undo(doc)
+		if table_undo_allowed(doc, cmd) {table_undo(doc, false)} else {doc_undo(doc)}
 	case .Redo:
-		doc_redo(doc)
+		if table_undo_allowed(doc, cmd) {table_undo(doc, true)} else {doc_redo(doc)}
 	case .Select_All:
 		// The preview owns Ctrl+A whenever it is the pane being read. Only one
 		// selection is ever live (doc.md_sel_on), so this is a check rather than a

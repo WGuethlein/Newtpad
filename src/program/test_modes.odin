@@ -6835,6 +6835,60 @@ when NEWTPAD_TESTS {
 		ce_edit(bad, d, 1, 1, "33", "33", "an edit after the clear lands on c")
 	}
 
+	// T-08: Ctrl+Z in the grid undoes a cell edit and the grid re-derives itself from
+	// the restored buffer; Ctrl+Y redoes it; an OPEN edit still refuses; Edit > Undo
+	// agrees with the chord. Through command_dispatch, the route the key takes.
+	@(private = "file")
+	ce_case_undo_in_grid :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("-- T-08: undo and redo a cell edit without leaving the grid --")
+		src := "k,v\na,1\nb,2\nc,3\n"
+		d, ok := ce_open("ce_undo.csv", src, t)
+		li_chk(bad, ok, "fixture opens")
+		if !ok {return}
+		a: App
+		a.settings = settings_default()
+		menu_init(&a.menu)
+		app_activate(&a, app_add(&a, d))
+		defer app_destroy(&a) // frees d
+		undo_row: Menu_Item
+		for m in menus {for it in m.items {if it.cmd == .Undo {undo_row = it}}}
+
+		ce_edit(bad, d, 1, 1, "22", "22", "edit b")
+		edited := ce_body(d)
+		li_chk(bad, item_enabled(&a, undo_row), "Edit > Undo is enabled in the grid with no cell open")
+		command_dispatch(.Undo, {}, &a, nil, t, 10)
+		li_chk(bad, ce_body(d) == src, fmt.tprintf("Ctrl+Z in the grid restores the file (%q)", ce_body(d)))
+		li_chk(bad, len(d.table_widths) == 0, "...and drops the fitted widths so the columns re-fit")
+		table_compute_widths(d, t)
+		d.table_cols = len(d.table_widths)
+		ce_untouched(bad, d, 1, 1, "2", "...and the cell reads back from the restored buffer")
+		command_dispatch(.Redo, {}, &a, nil, t, 10)
+		li_chk(bad, ce_body(d) == edited, fmt.tprintf("Ctrl+Y redoes it (%q)", ce_body(d)))
+
+		// An OPEN edit still refuses: the restore would land under its captured span.
+		eok, rr, cc, fs, fe, val := table_cell_at_index(d, 0, 1, 16)
+		li_chk(bad, eok, "precondition: a cell opens")
+		table_edit_start(d, rr, cc, fs, fe, val)
+		li_chk(bad, !item_enabled(&a, undo_row), "Edit > Undo is disabled while a cell is open")
+		command_dispatch(.Undo, {}, &a, nil, t, 10)
+		li_chk(bad, ce_body(d) == edited && d.table_editing, "...and Ctrl+Z does nothing to the buffer or the open edit")
+		table_edit_cancel(d)
+
+		// Under a sort, an edit to a row ABOVE the top row in file order moves doc.top
+		// by the delta. Undo restores the bytes but not doc.top, which then sits
+		// mid-line; table_undo puts it back on a line start so the top row is whole.
+		command_dispatch(.Undo, {}, &a, nil, t, 10) // back to src
+		table_sort_set(d, 1, true) // v descending: c b a
+		table_filter_open(d, 0)
+		li_chk(bad, ce_drawn(d) == "c,3|b,2|a,1", fmt.tprintf("precondition: sorted and filtered, c on top (%q)", ce_drawn(d)))
+		ce_edit(bad, d, 1, 1, "2222", "2222", "edit b, which sits before c in the file")
+		command_dispatch(.Undo, {}, &a, nil, t, 10)
+		li_chk(bad, ce_body(d) == src, fmt.tprintf("undo restores the file (%q)", ce_body(d)))
+		li_chk(bad, !table_sorted(d) && !table_filtered(d), "...drops the sort and the filter, whose offsets named the old bytes")
+		got := ce_drawn(d)
+		li_chk(bad, strings.has_prefix(got, "c,3") && !strings.contains(got, "<frag"), fmt.tprintf("...and the grid's top row is c, whole (%q)", got))
+	}
+
 	@(private = "file")
 	csv_edit_test_run :: proc() {
 		bad := 0
@@ -6853,6 +6907,7 @@ when NEWTPAD_TESTS {
 			ce_case_filter_no_sort(&bad, &t)
 			ce_case_filter_sorted(&bad, &t)
 			ce_case_sort_clear_under_filter(&bad, &t)
+			ce_case_undo_in_grid(&bad, &t)
 		}
 		mode_done("csvedittest", bad)
 	}
@@ -15152,6 +15207,9 @@ when NEWTPAD_TESTS {
 					for it in m.items {
 						if it.cmd == .None {continue}
 						if !command_mutates_doc(it.cmd) {continue}
+						// Undo/Redo in the grid are the deliberate exception (T-08,
+						// table_undo_allowed); csvedittest pins them ENABLED there.
+						if table_undo_allowed(d, it.cmd) {continue}
 						n_checked += 1
 						if item_enabled(&a, it) {
 							fmt.printfln("  FAIL %s: %v reports enabled", label, it.cmd)

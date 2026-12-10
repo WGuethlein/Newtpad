@@ -4927,6 +4927,48 @@ table_edit_cancel :: proc(doc: ^Document) {
 	doc.table_editing = false
 }
 
+// Is this Undo or Redo allowed IN THE GRID? (2026-12-09 audit T-08.)
+//
+// The grid is a read-only view and command_dispatch refuses every mutating
+// command there, Undo and Redo included -- so a cell edit, the grid's one write,
+// could only be undone by leaving the grid, pressing Ctrl+Z, and coming back
+// without the sort, the filter or the column widths. These two are let through
+// because they are not what the refusal guards against:
+//
+//   - The refusal keeps an INVISIBLE CARET from editing at an offset nobody can
+//     see. Undo and Redo do not edit at the caret; they restore a whole snapshot.
+//   - It also keeps a buffer rewrite from landing under an OPEN cell edit's
+//     captured span, which is why an open edit still refuses (`!table_editing`).
+//     The user commits or cancels first; an undo of the cell being typed into
+//     is Backspace.
+//   - The grid holds nothing derived from the bytes that survives the restore
+//     wrongly: apply_snapshot drops the sort and the filter (their offsets name
+//     bytes of a document that no longer exists), and table_undo below drops the
+//     column widths and puts doc.top back on a line start. Everything else the
+//     grid draws -- rows, fields, the column count -- is re-derived from the
+//     buffer every frame.
+//
+// One predicate, read by the dispatch guard and by menu.odin's item_enabled, so
+// Ctrl+Z and Edit > Undo cannot disagree about whether the grid allows it.
+table_undo_allowed :: proc(doc: ^Document, cmd: Command_Id) -> bool {
+	return doc != nil && doc.kind == .Text && doc.table && !doc.table_editing && (cmd == .Undo || cmd == .Redo)
+}
+
+// Undo or Redo in the grid, and re-derive what the grid caches from the bytes.
+// The sort and the filter are already gone (apply_snapshot); this drops the
+// fitted widths and moves doc.top back onto a line start, since the restored
+// buffer may be shorter, or differ before the top row, and the unsorted grid
+// walks its rows from doc.top. A top it cannot place exactly within the cap is
+// left on the scan floor, which only ever costs a fragment top row -- and a cell
+// on a row that does not begin at a line start refuses to open (table_field_at).
+table_undo :: proc(doc: ^Document, redo: bool) {
+	if doc == nil || doc.table_editing {return}
+	if redo {doc_redo(doc)} else {doc_undo(doc)}
+	clear(&doc.table_widths)
+	top := clamp(doc.top, 0, doc.pt.length)
+	doc.top, _ = base.pt_line_start_cap(&doc.pt, top, RENDER_LINE_CAP)
+}
+
 // Exercises the byte-range parser and the serializer, and the edit as a whole:
 // take a field's raw span, drop in a new (serialized) value, and check the
 // resulting line. This is the exact splice table_edit_commit does through the
