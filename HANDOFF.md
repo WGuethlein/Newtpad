@@ -11363,6 +11363,12 @@ Replace the Plugins row with:
     `tablesorttest`, `csvedittest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
     `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`, `stalefocustest`, `mdseldragtest`,
     `teartest`, `surfacetest`, `jsontest`
+  - Context menus (§6dp): `ctxmenuseamtest` (one `menu_layout`, drawn == laid out == clickable over
+    6 surfaces × 3 windows × 4 scales × 11 anchors, the flip-left, the lane; and `doc_caret_point`
+    against `doc_draw`'s caret), `ctxmenutargettest` (target by gen and `offset_epoch`; tab switch and
+    a handed-over file close the menu; a pick re-imposes the captured selection),
+    `ctxmenusurfacetest` (every editor and gutter row from a real right press). All one-argument;
+    the last two need `NEWTPAD_SESSION_DIR` and use the driver's virtual clipboard.
   - Filter view (§6dl): `filterseamtest` (drawn vs clickable vs gutter, wrap on and off, offscreen
     device, and the banner band and one focus ring off a real `render_frame`), `filterseldragtest`
     (the multi-frame drag, the 8th latch, releases on frames the list does not own), `filterkeytest`
