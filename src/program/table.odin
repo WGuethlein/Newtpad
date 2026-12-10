@@ -465,10 +465,15 @@ table_summary_parts :: proc(doc: ^Document, allocator := context.temp_allocator)
 		fmt.sbprintf(&sb, "  ·  too large to filter (over %s rows)", group_int(TABLE_SORT_MAX, allocator))
 	} else if table_filtered(doc) {
 		hidden := len(doc.table_sort.offs) - len(doc.table_filter.view)
+		// Every column a condition is on, the dropdown's first, then the pins Filter
+		// to This Value added -- a grid narrowed by two columns that named one would
+		// misreport which columns hide rows.
+		by := table_col_label(doc, doc.table_filter.col, allocator)
+		for p in doc.table_filter.pins {by = fmt.aprintf("%s, %s", by, table_col_label(doc, p.col, allocator), allocator = allocator)}
 		if hidden > 0 {
-			fmt.sbprintf(&sb, "  ·  filtered by %s (%s hidden)", table_col_label(doc, doc.table_filter.col, allocator), group_int(hidden, allocator))
+			fmt.sbprintf(&sb, "  ·  filtered by %s (%s hidden)", by, group_int(hidden, allocator))
 		} else {
-			fmt.sbprintf(&sb, "  ·  filtered by %s", table_col_label(doc, doc.table_filter.col, allocator))
+			fmt.sbprintf(&sb, "  ·  filtered by %s", by)
 		}
 	}
 	return strings.to_string(sb), clear_s, clear_e
@@ -1519,6 +1524,29 @@ Table_Filter :: struct {
 	// Table_Sort.refused exists, and the same limit, because a partial list of
 	// distinct values reads as complete once you are scrolling it.
 	refused: bool,
+	// EXACT-VALUE CONDITIONS ON OTHER COLUMNS, ANDed with the checkbox set above.
+	// Filter to This Value (the grid cell's menu) on a column OTHER than `col`
+	// adds one here rather than replacing the filter -- the owner's rule for that
+	// row: "a second use on another column adds that filter". `col`, `values` and
+	// `on` stay the one column the dropdown edits; a pin is not editable there, so
+	// it has no checkbox list of its own to fall out of step with. Cleared by
+	// table_filter_clear with everything else (Clear Filter removes it), and
+	// re-applied by table_undo after its re-derive. `val` is owned.
+	pins:    [dynamic]Table_Pin,
+}
+
+Table_Pin :: struct {
+	col: int,
+	val: string,
+}
+
+// One field of one line as the filter reads it: the unquoted value, trimmed.
+// THE one key expression, shared by the distinct-value scan, the per-row keep and
+// Filter to This Value -- so the value a cell's menu names is, by construction, a
+// value the checkbox list holds.
+@(private = "file")
+table_filter_key :: proc(line: string, delim: u8, col: int, key: []u8) -> string {
+	return strings.trim_space(csv_field_into(line, delim, col, key))
 }
 
 // Is a filter live on this document? Same shape as table_sorted, including the
@@ -1544,6 +1572,8 @@ table_filter_clear :: proc(doc: ^Document) {
 	if doc == nil {return}
 	f := &doc.table_filter
 	f.active, f.col, f.refused = false, TABLE_SORT_NONE, false
+	for p in f.pins {delete(p.val)}
+	clear(&f.pins)
 	// The map FIRST: its keys point into the clones the next line frees, so any
 	// order that leaves entries alive past the delete leaves the map holding
 	// dangling keys. Nothing reads it in between today; the ordering is written
@@ -1580,6 +1610,8 @@ table_filter_free :: proc(doc: ^Document) {
 	delete(f.view)
 	delete(f.vrank)
 	delete(f.index)
+	for p in f.pins {delete(p.val)}
+	delete(f.pins)
 }
 
 // Collect the DISTINCT values of `col`, in first-seen order, and start with all of
@@ -1639,6 +1671,8 @@ table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil, gone
 		n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
 		if n > 0 && buf[n - 1] == '\r' {n -= 1}
 		append(&doc.table_sort.offs, p)
+		// table_filter_key's expression, with the has-the-field answer kept: the
+		// same csv_field_into_ok walk, trimmed the same way, in one pass.
 		raw, has := csv_field_into_ok(string(buf[:n]), delim, col, key[:])
 		if has {has_col = true}
 		t := strings.trim_space(raw)
@@ -1740,8 +1774,13 @@ table_filter_apply :: proc(doc: ^Document) {
 		end := base.pt_line_end_cap(&doc.pt, off, RENDER_LINE_CAP)
 		n := base.pt_read(&doc.pt, off, buf[:min(end - off, len(buf))])
 		if n > 0 && buf[n - 1] == '\r' {n -= 1}
-		t := strings.trim_space(csv_field_into(string(buf[:n]), delim, f.col, key))
+		t := table_filter_key(string(buf[:n]), delim, f.col, key)
 		if !keep(f, t) {return}
+		// Each pin is one more exact-value condition, ANDed. `key` is reused: `t`
+		// is not read past the keep above.
+		for p in f.pins {
+			if table_filter_key(string(buf[:n]), delim, p.col, key) != p.val {return}
+		}
 		f.vrank[row] = i32(len(f.view))
 		append(&f.view, i32(row))
 	}
@@ -1750,6 +1789,51 @@ table_filter_apply :: proc(doc: ^Document) {
 	} else {
 		for r in 0 ..< len(s.offs) {add(doc, f, r, delim, buf[:], key[:])}
 	}
+}
+
+// Filter column `col` to exactly the value the row starting at `line` has there
+// -- the grid cell menu's Filter to This Value. Through the column filter's own
+// machinery and its one key expression (table_filter_key), so the value is one
+// the checkbox list holds and the dropdown shows the result as ticks:
+//
+//   - no filter live: open one on `col` (table_filter_open, the header's path)
+//     and tick only this value;
+//   - the live filter IS on `col`: re-tick to only this value;
+//   - the live filter is on ANOTHER column: ADD this value as a pin (an exact
+//     condition ANDed in), replacing an earlier pin on the same column.
+//
+// false when nothing was applied: the file is past TABLE_SORT_MAX (refused, as
+// the header's Filter… is), the column is in no row, or the row's value is not
+// one the scan saw (the bytes changed since the menu opened -- the caller's
+// target check makes that unreachable from the menu).
+table_filter_to_value :: proc(doc: ^Document, col, line: int) -> bool {
+	if doc == nil || !doc.table || col < 0 || line < 0 || line >= doc.pt.length {return false}
+	delim := doc.table_delim if doc.table_delim != 0 else ','
+	buf: [RENDER_LINE_CAP]u8
+	key: [RENDER_LINE_CAP]u8
+	end := base.pt_line_end_cap(&doc.pt, line, RENDER_LINE_CAP)
+	n := base.pt_read(&doc.pt, line, buf[:min(end - line, len(buf))])
+	if n > 0 && buf[n - 1] == '\r' {n -= 1}
+	val := strings.clone(table_filter_key(string(buf[:n]), delim, col, key[:]), context.temp_allocator)
+	f := &doc.table_filter
+	if table_filtered(doc) && f.col != col {
+		for &p in f.pins {
+			if p.col != col {continue}
+			delete(p.val)
+			p.val = strings.clone(val)
+			table_filter_apply(doc)
+			return true
+		}
+		append(&f.pins, Table_Pin{col = col, val = strings.clone(val)})
+		table_filter_apply(doc)
+		return true
+	}
+	if !table_filtered(doc) && !table_filter_open(doc, col) {return false}
+	i, ok := f.index[val]
+	if !ok {return false}
+	for k in 0 ..< len(f.on) {f.on[k] = k == i}
+	table_filter_apply(doc)
+	return true
 }
 
 // Put the distinct values in ASCENDING order, and rebuild `index` and `on` over
@@ -4015,16 +4099,14 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// by construction, so every row the passes below draw has an entry.
 	absn := table_abs_rows(doc, rows)
 	vis := make([dynamic]Row, 0, rows, context.temp_allocator)
-	buf: [RENDER_LINE_CAP]u8
 	if p, pok := table_row_start(doc, 0); pok {
 		bottom = p
 		for r in 0 ..< rows {
 			if !table_is_row_start(doc, p) {break}
 			end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
-			n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
-			vb := n
-			if vb > 0 && buf[vb - 1] == '\r' {vb -= 1}
-			line := strings.clone(string(buf[:vb]), context.temp_allocator)
+			// table_row_shown_line: the read the cell menu's Copy Cell and Copy Row
+			// make too, so what they copy is what this paints.
+			line := table_row_shown_line(doc, p)
 			append(&vis, Row{csv_fields(line, delim)})
 			bottom = max(bottom, end)
 			// Through table_row_next, which is table_row_start's own step. This
@@ -4861,6 +4943,20 @@ table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, v
 // the thirty-odd test call sites that only want the cell keep reading as they do.
 table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width: f32, why: ^Table_Cell_Refusal = nil) -> (ok: bool, r, col, fs, fe: int, val: string) {
 	if why != nil {why^ = .None}
+	rr, cc, under := table_cell_under(doc, mx, my, px, char_w, rows, width)
+	if !under {return}
+	r, col = rr, cc
+	w: Table_Cell_Refusal
+	ok, fs, fe, val, w = table_field_at(doc, r, col)
+	if why != nil {why^ = w}
+	return
+}
+
+// WHICH cell is under a client-space point -- the visible row and the column,
+// before any question of whether that cell can be edited. table_cell_at's first
+// half, split out so the cell's context menu (which acts on refused cells too:
+// Copy Cell of what is shown) and the editor's click ask one producer.
+table_cell_under :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width: f32) -> (r, col: int, ok: bool) {
 	if len(doc.table_widths) == 0 {return}
 	rr, rok := table_row_at_y(px, my)
 	if !rok || rr >= rows {return}
@@ -4870,16 +4966,43 @@ table_cell_at :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, width:
 	// cannot see. Explicit rather than implied by where the layout starts, for the
 	// reason table_header_col_at's comment gives.
 	if mx < table_gutter_w() {return}
-	r = rr
-	col = -1
 	for c in table_cols_layout(doc, char_w, width) {
-		if mx >= c.x && mx < c.x + c.w {col = c.c;break}
+		if mx >= c.x && mx < c.x + c.w {return rr, c.c, true}
 	}
-	if col < 0 {return}
-	w: Table_Cell_Refusal
-	ok, fs, fe, val, w = table_field_at(doc, r, col)
-	if why != nil {why^ = w}
 	return
+}
+
+// table_field_at for the context menu: the editing span of (visible row r, col),
+// ok=false when the editor would refuse the cell.
+table_cell_span :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, why: Table_Cell_Refusal) {
+	ok, fs, fe, _, why = table_field_at(doc, r, col)
+	return
+}
+
+// Does a row starting at `p` begin a real line, rather than a capped line's
+// continuation segment (table_row_next's synthetic break)? One byte read.
+table_row_is_line_start :: proc(doc: ^Document, p: int) -> bool {
+	return p == 0 || (p > 0 && p <= doc.pt.length && table_byte_at(doc, p - 1) == '\n')
+}
+
+// What the grid SHOWS for the row starting at `p`: the bytes up to the line's end
+// or the render cap, without a CR. The draw's own read (table_draw's pass 1 calls
+// this), so a copy of the row and the drawn row are one read. Temp-allocated.
+table_row_shown_line :: proc(doc: ^Document, p: int, allocator := context.temp_allocator) -> string {
+	if doc == nil || p < 0 || p >= doc.pt.length {return ""}
+	end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
+	buf := make([]u8, end - p, allocator)
+	n := base.pt_read(&doc.pt, p, buf)
+	if n > 0 && buf[n - 1] == '\r' {n -= 1}
+	return string(buf[:n])
+}
+
+// Field `col` of the row starting at `p`, as the draw shows it: csv_fields over
+// table_row_shown_line, the split the draw paints, "" past the last field.
+table_shown_cell :: proc(doc: ^Document, p, col: int, allocator := context.temp_allocator) -> string {
+	delim := doc.table_delim if doc.table_delim != 0 else ','
+	fields := csv_fields(table_row_shown_line(doc, p, allocator), delim, allocator)
+	return fields[col] if col >= 0 && col < len(fields) else ""
 }
 
 // A cell by (visible row, column) rather than by point — for Tab stepping to
@@ -5340,9 +5463,13 @@ table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
 	keys, nk := doc.table_sort.keys, doc.table_sort.nkeys
 	fcol, factive := doc.table_filter.col, doc.table_filter.active
 	hidden := make([dynamic]string, 0, 8, context.temp_allocator)
+	// The pins (Filter to This Value on other columns) are values too, and come
+	// back the same way: by value, over the restored bytes.
+	pins := make([dynamic]Table_Pin, 0, 4, context.temp_allocator)
 	if factive {
 		f := &doc.table_filter
 		for v, i in f.values {if !f.on[i] {append(&hidden, strings.clone(v, context.temp_allocator))}}
+		for p in f.pins {append(&pins, Table_Pin{col = p.col, val = strings.clone(p.val, context.temp_allocator)})}
 	}
 	rev := doc.revision
 	if redo {doc_redo(doc)} else {doc_undo(doc)}
@@ -5363,6 +5490,10 @@ table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
 		case:
 			res.filter = .No_Rows
 		}
+	} else if factive && len(pins) > 0 {
+		f := &doc.table_filter
+		for p in pins {append(&f.pins, Table_Pin{col = p.col, val = strings.clone(p.val)})}
+		table_filter_apply(doc)
 	}
 	return
 }
