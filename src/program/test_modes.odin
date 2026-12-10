@@ -4753,6 +4753,62 @@ when NEWTPAD_TESTS {
 		}
 	}
 
+	// The status bar while the list owns the view (review finding 3b): Ln/Col are
+	// the FILTER caret's, and §13's selection count is the filter selection's
+	// visible size -- what Ctrl+C would copy. It reported the hidden document
+	// caret (Ln 3 with the list's caret on line 11) and the hidden selection.
+	@(private = "file")
+	fk_status_part :: proc(bad: ^int, t: ^plat.Text) {
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 40 {fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")}
+		src := strings.to_string(sb)
+		k: Fk_Doc
+		fk_open(&k, src, "x", true, 200)
+		defer app_destroy(&k.app)
+		d := k.doc
+		cells :: proc(k: ^Fk_Doc, t: ^plat.Text) -> (lncol, count: string, accent: bool) {
+			b: [STATUS_CELL_MAX]ui.Button
+			L := status_bar_layout(&k.app, k.doc, t, 1280, 900, 8, &b)
+			for c, i in L.cells {
+				if strings.has_prefix(c.label, "Ln") || strings.has_prefix(c.label, "Col") {lncol = c.label}
+				if strings.contains(c.label, "selected") || strings.has_suffix(c.label, "lines") {count = c.label}
+				if i == L.accent {accent = true}
+			}
+			return
+		}
+		// The hidden caret and a hidden selection on line 3 ("row 2 has x").
+		l3 := strings.index(src, "row 2 ")
+		d.cursor, d.anchor = l3 + 4, l3
+		r5, _ := filter_row_at(d, 5) // "row 10 has x": line 11
+		filter_sel_set(d, r5.line_start + 4, false)
+		d.fsel.focus = true
+		ln, cnt, acc := cells(&k, t)
+		f := strings.fields(ln, context.temp_allocator)
+		li_chk(bad, len(f) == 4 && f[1] == "11," && f[3] == "5", fmt.tprintf("Ln/Col are the FILTER caret's: line 11, col 5 (%q)", ln))
+		li_chk(bad, !acc && strings.has_suffix(cnt, "lines") && !strings.contains(cnt, "selected"), fmt.tprintf("...and the hidden selection is not counted (%q)", cnt))
+		r7, _ := filter_row_at(d, 7)
+		filter_sel_set(d, r7.line_start + 3, true)
+		s, _, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+		_, cnt, acc = cells(&k, t)
+		cf := strings.fields(cnt, context.temp_allocator)
+		li_chk(bad, acc && len(cf) == 4 && cf[0] == fmt.tprintf("%d", len(s)) && cf[2] == fmt.tprintf("%d", n), fmt.tprintf("the count is the filter selection's VISIBLE size, what Ctrl+C copies: %d bytes, %d lines (%q)", len(s), n, cnt))
+		li_chk(bad, len(s) < r7.line_start + 3 - (r5.line_start + 4), "...which is smaller than the raw byte span (the hidden lines are not in it)")
+		filter_sel_clear(d)
+		ln, cnt, acc = cells(&k, t)
+		li_chk(bad, ln == "Ln -, Col -" && !acc, fmt.tprintf("no filter caret yet: `Ln -, Col -`, never the hidden caret (%q)", ln))
+		// Field focus: the list still owns the VIEW, so it is still the list's.
+		filter_sel_set(d, r5.line_start + 4, false)
+		d.fsel.focus = false
+		ln, _, _ = cells(&k, t)
+		f = strings.fields(ln, context.temp_allocator)
+		li_chk(bad, len(f) == 4 && f[1] == "11,", fmt.tprintf("...with the query field focused too (%q)", ln))
+		// Out of the filter: the document caret again.
+		find_set_filter(d, false)
+		ln, _, _ = cells(&k, t)
+		f = strings.fields(ln, context.temp_allocator)
+		li_chk(bad, len(f) == 4 && f[1] == "3,", fmt.tprintf("leaving the filter, the bar is the document caret's again (%q)", ln))
+	}
+
 	@(private = "file")
 	filter_key_test_run :: proc() {
 		bad := 0
@@ -4784,6 +4840,8 @@ when NEWTPAD_TESTS {
 			command_dispatch(.Format_Document, {}, &k.app, &win, &t, 20)
 			li_chk(&bad, doc_text_for_test(k.doc) == before, "...and from field focus too: the filter view is read-only whichever part has the keys")
 		}
+		fmt.println("-- the status bar reads the filter caret and selection --")
+		fk_status_part(&bad, &t)
 		fmt.println("-- every command, list focused: the hidden caret, selection and bytes stay put --")
 		fk_every_command_part(&bad, &t) // LAST: it turns drive mode on for good
 		mode_done("filterkeytest", bad)
@@ -4869,7 +4927,81 @@ when NEWTPAD_TESTS {
 			doc.h_scroll = 0
 			filter_sel_clear(&doc)
 		}
+		fs_chrome_part(&bad, &h)
 		mode_done("filterseamtest", bad)
+	}
+
+	// The chrome around the list, through the REAL render_frame and read back
+	// (review finding 3a/3c):
+	//   - the banner sits in the band filter_banner_band names, BELOW the find bar:
+	//     the draw put it at CHROME_TOP, under the bar, and the inset reserved for
+	//     it showed as an empty strip, so §12's banner was never on screen;
+	//   - one focus at a time: with the list holding the keys, the query field
+	//     draws neither its accent ring nor its caret.
+	@(private = "file")
+	fs_chrome_part :: proc(bad: ^int, h: ^Headless_Gpu) {
+		fmt.println("-- the chrome: the banner below the bar, one focus ring --")
+		UI_SCALE = 1
+		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
+		app: App
+		menu_init(&app.menu)
+		app.settings = settings_default()
+		g_theme = theme_resolve(app.settings.theme_name)
+		defer app_destroy(&app)
+		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, false}
+		active_render_ctx = &rc
+		defer active_render_ctx = nil
+		BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+		metrics_recompute(&rc)
+		g := Gd{h, &rc, &app}
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 200 {fmt.sbprintf(&sb, "row %d %s\n", i, "has x" if i % 2 == 0 else "plain")}
+		d := gd_add(g, strings.to_string(sb), "C:\\fs_chrome.txt")
+		find_open(d, false)
+		find_input_rune(d, 'x')
+		find_wait(d)
+		find_set_filter(d, true)
+		W := int(h.gfx.width)
+		near :: proc(buf: []u8, W, x, y: int, c: [4]f32) -> bool {
+			i := (y * W + x) * 4
+			want := [3]int{int(c[2] * 255 + 0.5), int(c[1] * 255 + 0.5), int(c[0] * 255 + 0.5)} // BGRA
+			for k in 0 ..< 3 {if abs(int(buf[i + k]) - want[k]) > 40 {return false}}
+			return true
+		}
+		// The banner band.
+		d.fsel.focus = false
+		frame := gd_frame(g)
+		by, bh := filter_banner_band(d)
+		bar_h := doc_top_bar_h(d)
+		li_chk(bad, bh > 0 && by == CHROME_TOP + bar_h, fmt.tprintf("the band is directly below the find bar (y %.0f, want %.0f; h %.0f)", by, CHROME_TOP + bar_h, bh))
+		li_chk(bad, TOP_INSET == bar_h + bh, fmt.tprintf("...and TOP_INSET reserves exactly it (%.0f, want %.0f + %.0f)", TOP_INSET, bar_h, bh))
+		mid := int(by + bh * 0.5)
+		li_chk(bad, near(frame, W, 0, mid, g_theme[.Accent]), fmt.tprintf("the banner's 2px accent edge is ON SCREEN in that band (x 0, y %d)", mid))
+		// Its text: pixels in the band that are neither the wash nor the edge.
+		inked := 0
+		for x in 12 ..< 400 {
+			for y in int(by) + 1 ..< int(by + bh) - 1 {
+				if !near(frame, W, x, y, g_theme[.Accent_Wash]) {inked += 1}
+			}
+		}
+		li_chk(bad, inked > 20, fmt.tprintf("...with its wording drawn there (%d inked pixels in the band)", inked))
+		// The query field, field focus: ring and caret.
+		ix, iy, iw, ih := find_input_box(d, &h.text, f32(W), 0)
+		caret_px :: proc(buf: []u8, W: int, ix, iy, iw, ih: f32) -> (n: int) {
+			for x in int(ix) + 3 ..< int(ix + iw) - 3 {
+				if near(buf, W, x, int(iy + ih * 0.5), g_theme[.Caret]) {n += 1}
+			}
+			return
+		}
+		ring_y, ring_x := int(iy), int(ix + iw * 0.5)
+		li_chk(bad, near(frame, W, ring_x, ring_y, g_theme[.Accent]) && caret_px(frame, W, ix, iy, iw, ih) > 0, fmt.tprintf("field focus: the field draws its accent ring and its caret (%d caret px)", caret_px(frame, W, ix, iy, iw, ih)))
+		// List focus.
+		r3, _ := filter_row_at(d, 3)
+		filter_sel_set(d, r3.line_start + 2, false)
+		d.fsel.focus = true
+		frame = gd_frame(g)
+		li_chk(bad, !near(frame, W, ring_x, ring_y, g_theme[.Accent]), "list focus: the field's accent ring is gone")
+		li_chk(bad, caret_px(frame, W, ix, iy, iw, ih) == 0, fmt.tprintf("...and so is its caret: one caret on screen, the list's (%d px)", caret_px(frame, W, ix, iy, iw, ih)))
 	}
 
 	// --- `newtpad gutterdrawtest` -- the line-number gutter, as DRAWN ---

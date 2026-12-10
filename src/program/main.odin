@@ -2992,9 +2992,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// exactly where menus and the palette drop down, and drawing it afterwards
 	// painted it over them.
 	if doc.filter && doc.find.active {
-		// Sits in the reserved inset below the menu bar (see FILTER_BANNER_H), so
-		// it no longer draws half under the menu or over the first matching line.
-		by := CHROME_TOP
+		// Sits in the inset doc_update_top_inset reserved for it, BELOW the find
+		// bar: filter_banner_band is the one producer of that rect.
+		by, bh := filter_banner_band(doc)
 		// Accent_Wash, the same fill a selected settings row uses. UI spec 12: "a
 		// mode must be obvious; it does not have to be the loudest thing on
 		// screen. Same fill as a selected settings row, so 'something is active'
@@ -3004,13 +3004,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			gfx,
 			quad_pipe,
 			[]plat.Quad {
-				{pos = {0, by}, size = {w, FILTER_BANNER_H}, color = g_theme[.Accent_Wash]},
-				{pos = {0, by}, size = {max(2, sx(2)), FILTER_BANNER_H}, color = g_theme[.Accent]},
+				{pos = {0, by}, size = {w, bh}, color = g_theme[.Accent_Wash]},
+				{pos = {0, by}, size = {max(2, sx(2)), bh}, color = g_theme[.Accent]},
 			},
 		)
 		// filter_banner_text (find.odin) owns the wording, so "searching" and
 		// "no matching lines" cannot collapse into one string again.
-		plat.text_draw(gfx, text, filter_banner_text(doc), sx(12), by + FILTER_BANNER_H - sx(7), UI_SMALL_PX, g_theme[.Text_Primary])
+		plat.text_draw(gfx, text, filter_banner_text(doc), sx(12), by + bh - sx(7), UI_SMALL_PX, g_theme[.Text_Primary])
 	}
 
 	// Keep the active tab on screen before the rail is drawn -- and before the
@@ -3069,18 +3069,23 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// happens to have a cursor in it.
 		plat.text_draw(gfx, text, "Filter" if doc.filter else "Find", sx(12), fbase, UI_SMALL_PX, g_theme[.Text_Muted])
 		ix, iy, iw, ih := find_input_box(doc, text, w, 0)
-		ring := max(1, sx(2))
+		// ONE focus at a time. With the filter LIST holding the keys (Down/Tab or a
+		// click in it), the list draws the caret and the field must not: two carets
+		// is two answers to "where does my typing go". The field keeps its box, at
+		// a 1px border_subtle edge, and drops the accent ring and its caret.
+		field_keys := !find_list_has_keys(doc)
+		ring := max(1, sx(2)) if field_keys else hairline()
 		plat.quads_draw(
 			gfx,
 			quad_pipe,
 			[]plat.Quad {
-				{pos = {ix, iy}, size = {iw, ih}, color = g_theme[.Accent], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
+				{pos = {ix, iy}, size = {iw, ih}, color = g_theme[.Accent] if field_keys else g_theme[.Border_Subtle], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
 				{pos = {ix + ring, iy + ring}, size = {max(0, iw - ring * 2), max(0, ih - ring * 2)}, color = g_theme[.Bg_Base], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
 			},
 		)
 		qx := ix + sx(10)
 		plat.text_draw(gfx, text, string(f.query[:]), qx, fbase, UI_PX, g_theme[.Text_Bright])
-		if f.field == 0 {
+		if f.field == 0 && field_keys {
 			// A real caret, 2x15 in accent (spec 12), not an underscore glyph --
 			// an underscore is a character in the field as far as the eye is
 			// concerned, and it moved with the font rather than with the metrics.
@@ -3119,7 +3124,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			}
 		}
 		if f.replace_mode {
-			rcaret := "_" if f.field == 1 else ""
+			rcaret := "_" if f.field == 1 && field_keys else ""
 			rline := fmt.tprintf("Replace: %s%s", string(f.replace[:]), rcaret)
 			plat.text_draw(gfx, text, rline, sx(12), fbase + row_h, UI_PX, g_theme[.Text_Bright])
 
@@ -3236,7 +3241,11 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// Error have their own homes above, so this is only ever a warning now.
 			if notice_live {
 				nt := rc.app.notice
-				plat.text_draw(gfx, text, nt, snap((w - f32(len(nt)) * cw) * 0.5), base_y, UI_SMALL_PX, g_theme[.Warning])
+				// Centred, but never over the left group: a selection widens those
+				// cells (`124 selected, 3 lines`), and the centred note overprinted
+				// them in the filter walk. L.msg_x is where the left group ends.
+				nx := max((w - f32(len(nt)) * cw) * 0.5, L.msg_x + f32(len(L.msg)) * cw + sx(12))
+				plat.text_draw(gfx, text, nt, snap(nx), base_y, UI_SMALL_PX, g_theme[.Warning])
 			}
 		}
 	}

@@ -152,8 +152,20 @@ FILTER_BANNER_H_96 :: f32(22)
 
 // The banner shows exactly when the filter view is engaged (see render_frame).
 doc_update_top_inset :: proc(doc: ^Document) {
-	FILTER_BANNER_H = sx(FILTER_BANNER_H_96) if (doc != nil && doc.filter && doc.find.active) else 0
+	_, FILTER_BANNER_H = filter_banner_band(doc)
 	TOP_INSET = FILTER_BANNER_H + doc_top_bar_h(doc)
+}
+
+// The filter banner's band, as (y, height): directly BELOW the find bar, above the
+// first row. ONE producer -- doc_update_top_inset reserves this height in
+// TOP_INSET and render_frame paints the band at this y. The draw used to place it
+// at CHROME_TOP, which is where the find bar has sat since it moved to the top:
+// the bar painted over it, the reserved inset showed as an empty band above the
+// first row, and the banner's wording (`286+ matching lines (stopped at the match
+// limit)`, ui-spec §12/§14) was never on screen.
+filter_banner_band :: proc(doc: ^Document) -> (y, h: f32) {
+	if doc == nil || !doc.filter || !doc.find.active {return CHROME_TOP, 0}
+	return CHROME_TOP + doc_top_bar_h(doc), sx(FILTER_BANNER_H_96)
 }
 
 // Scale a 96-DPI offset. Sign-preserving, and never rounds a non-zero value away
@@ -1260,9 +1272,18 @@ status_bar_layout :: proc(
 	// verb for this one, and the other two have no honest action. Inventing one
 	// would be the hidden cycle the language and tab-width cells already refused.
 	lncol: string
+	// While the filter list owns the view, BOTH numbers come from the filter caret
+	// and the filter selection -- the document caret is hidden and the bar used to
+	// report it (Ln 15 while the list's caret sat on line 400).
+	in_filter := filter_list_owns(doc)
 	{
-		ln := doc_cursor_line(doc)
-		cl := doc_cursor_col(doc, text)
+		ln, cl: int
+		if in_filter {
+			ln, cl = filter_status_pos(doc, text)
+		} else {
+			ln = doc_cursor_line(doc)
+			cl = doc_cursor_col(doc, text)
+		}
 		// RIGHT-ALIGNED IN A SLOT, so moving the caret does not resize the cell.
 		//
 		// §13: "Mono digits stop `Ln 9 → Ln 10` from shifting the whole row" -- a
@@ -1301,7 +1322,23 @@ status_bar_layout :: proc(
 	// numbers, because "42 selected" alone cannot answer "how many lines is that".
 	count := fmt.tprintf("%d lines", doc_line_count(doc))
 	sel := false
-	if lo, hi := doc_sel_range(doc); hi > lo {
+	if in_filter {
+		// The filter selection's VISIBLE size: what Ctrl+C would put on the
+		// clipboard (filter_sel_measure walks the copy's own rows), not hi - lo,
+		// which counts the hidden lines between the selected rows. Past the walk's
+		// cap the byte count is a floor (`N+`) and the line count is omitted.
+		if nb, nl, exact := filter_sel_measure(doc); nb > 0 {
+			switch {
+			case !exact:
+				count = fmt.tprintf("%s+ selected", rpad(nb, 4))
+			case nl > 0:
+				count = fmt.tprintf("%s selected, %s lines", rpad(nb, 4), rpad(nl, 2))
+			case:
+				count = fmt.tprintf("%s selected", rpad(nb, 4))
+			}
+			sel = true
+		}
+	} else if lo, hi := doc_sel_range(doc); hi > lo {
 		// The line count is dropped, not guessed, when the selection is past
 		// STATUS_LINE_CAP -- doc_sel_line_count returns 0 for "cannot state it" and
 		// the bar omits what it cannot state, exactly as it does for Ln/Col.
@@ -5425,6 +5462,23 @@ doc_sel_line_count :: proc(doc: ^Document) -> int {
 // pinned at ~35 fps for as long as the file is open. Cached on the caret
 // position and the buffer length, so a still caret costs nothing.
 STATUS_COL_CAP :: 1 * 1024 * 1024
+
+// The status bar's `Ln, Col` while the filter list owns the view: the FILTER
+// caret's document line and cell column. The line is the row model's own number
+// (the scan counted it -- exact, and the same number the gutter draws beside the
+// row), not a newline count from byte 0; the column is measured from the row's
+// line start, which the row model knows exactly. 0, 0 -- `Ln -, Col -` -- when the
+// list has no caret yet: the hidden document caret's position is not an answer.
+filter_status_pos :: proc(doc: ^Document, t: ^plat.Text) -> (ln, col: int) {
+	at, ok := doc_view_point(doc)
+	if !ok {return 0, 0}
+	ri, rok := filter_row_of(doc, at)
+	if !rok || !filter_row_holds(doc, ri, at) {return 0, 0}
+	r, _ := filter_row_at(doc, ri)
+	if at - r.line_start > STATUS_COL_CAP {return r.line_no, 0}
+	return r.line_no, line_cell_col(doc, t, r.line_start, at) + 1
+}
+
 doc_cursor_col :: proc(doc: ^Document, t: ^plat.Text) -> int {
 	// The valid flag matters: a fresh Document is all zeroes, and so is a caret at
 	// offset 0 in an empty buffer, which would otherwise return a cached 0.
