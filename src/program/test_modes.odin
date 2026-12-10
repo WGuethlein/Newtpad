@@ -5337,6 +5337,399 @@ when NEWTPAD_TESTS {
 		mode_done("filterseamtest", bad)
 	}
 
+	// --- field wrap (fields.odin, HANDOFF §6dy) ----------------------------------
+	//
+	// The fixture is synthesised from invented names (spec §5): ordinary vendor
+	// lines with mixed levels, three lines over 8 KiB (a 32-byte angle-field unit
+	// repeated, so a fake 8 KiB-back "line start" lands on a '<' and WOULD split
+	// if the real-line-start predicate were missing), two lines whose function
+	// field holds `Foo<int>` (no split), and a stack-trace continuation line.
+
+	FW_UNIT :: "<2026-12-02T10:20:02.574-05:00>,"
+	#assert(len(FW_UNIT) == 32)
+	FW_FUNC :: "<acme::lumen::core::TaskBroker::OnTaskFinished>"
+	FW_LONG_UNITS :: 288 // 9216 bytes: past FIELD_LINE_CAP, and 256 units after the fake start
+
+	Fw_Fix :: struct {
+		content:  string,
+		normal:   [dynamic]int, // line starts of ordinary fielded lines
+		long_ls:  [3]int,
+		long_le:  [3]int,
+		tmpl_ls:  [2]int,
+		stack_ls: int,
+	}
+
+	@(private = "file")
+	fw_fixture :: proc(n := 2000, allocator := context.temp_allocator) -> (fx: Fw_Fix) {
+		sb := strings.builder_make(allocator)
+		fx.normal = make([dynamic]int, context.temp_allocator)
+		levels := [?]string{"debug", "info", "warn", "error", "trace"}
+		li, ti := 0, 0
+		for i in 0 ..< n {
+			at := strings.builder_len(sb)
+			switch {
+			case i == 7:
+				fx.stack_ls = at
+				strings.write_string(&sb, "    at acme.lumen.Worker.run(Worker.java:88)\n")
+			case (i == 100 || i == 900 || i == 1500) && li < 3:
+				fx.long_ls[li] = at
+				for _ in 0 ..< FW_LONG_UNITS {strings.write_string(&sb, FW_UNIT)}
+				fx.long_le[li] = strings.builder_len(sb)
+				li += 1
+				strings.write_byte(&sb, '\n')
+			case (i == 300 || i == 1200) && ti < 2:
+				fx.tmpl_ls[ti] = at
+				ti += 1
+				fmt.sbprintf(&sb, "<2026-12-02 11:00:00.000-05:00>,<0:51200:1>,<LumenAgent.exe>,<Pool.h(12)>,<acme::Pool<int>::Take>,<POOL>,<warn>, pool exhausted: size=%d\n", i)
+			case:
+				append(&fx.normal, at)
+				fmt.sbprintf(&sb, "<2026-12-02 10:%02d:%02d.%03d-05:00>,<0:51200:%d>,<LumenAgent.exe>,<TaskBroker.cpp(%d)>,%s,<TASK_BROKER>,<%s>, Evaluating task completion: pid=%d path='\\device\\harddiskvolume2\\program files\\lumen\\worker.exe' state=done\n", (i / 60) % 60, i % 60, i % 1000, 7000 + i % 97, 400 + i % 50, FW_FUNC, levels[i % len(levels)], 2000 + i)
+			}
+		}
+		fx.content = strings.to_string(sb)
+		return
+	}
+
+	// The breaks of an ordinary fixture line, derived from its TEXT rather than by
+	// asking any producer: field starts are column 0 and every '<' after ">,";
+	// the first three fields share the first row; the message begins after the
+	// seventh field's ">," and its spaces.
+	@(private = "file")
+	fw_expect_breaks :: proc(line: string) -> []int {
+		starts := make([dynamic]int, context.temp_allocator)
+		for p in 0 ..< len(line) {
+			if line[p] == '<' && (p == 0 || (p >= 2 && line[p - 2] == '>' && line[p - 1] == ',')) {append(&starts, p)}
+			if len(starts) == 7 {break}
+		}
+		out := make([dynamic]int, context.temp_allocator)
+		for k in 3 ..< len(starts) {append(&out, starts[k])}
+		m := strings.index(line[starts[6]:], ">,") + starts[6] + 2
+		for m < len(line) && line[m] == ' ' {m += 1}
+		append(&out, m)
+		return out[:]
+	}
+
+	@(private = "file")
+	fw_line_start :: proc(content: string, off: int) -> int {
+		p := min(off, len(content))
+		for p > 0 && content[p - 1] != '\n' {p -= 1}
+		return p
+	}
+
+	@(private = "file")
+	fw_line_at :: proc(content: string, ls: int) -> string {
+		e := strings.index_byte(content[ls:], '\n')
+		return content[ls:] if e < 0 else content[ls:ls + e]
+	}
+
+	@(private = "file")
+	fw_open :: proc(content: string, name := "vendor.log") -> Document {
+		c := make([]u8, len(content))
+		copy(c, content)
+		doc := doc_from_content(c, name, .UTF8)
+		doc.field_wrap = true
+		return doc
+	}
+
+	// fs_frame with the measure set in CELLS, so a boundary width is exact.
+	@(private = "file")
+	fw_frame :: proc(h: ^Headless_Gpu, doc: ^Document, cols: int, gutter := false, H := f32(900)) -> (fr: Fs_Frame) {
+		UI_SCALE = 1
+		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
+		fr.px = f32(int(BASE_PX_96 * UI_SCALE + 0.5))
+		fr.char_w = plat.text_char_width(&h.text, fr.px, .Doc)
+		fr.lh = line_height(fr.px)
+		doc_update_top_inset(doc)
+		fr.rows = doc_visible_rows(doc, H, fr.lh)
+		fr.drawn = doc_drawn_rows(doc, H, fr.lh)
+		doc_update_gutter(doc, fr.char_w, gutter)
+		doc.view_cols = cols
+		doc.view_rows = fr.rows
+		doc_update_hscroll(doc)
+		plat.text_frame_begin(&h.gfx, &h.text)
+		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+		fr.cx, fr.cy, fr.caret, _ = doc_draw(&h.gfx, &h.text, doc, fr.px, fr.char_w, fr.drawn, nil, &fr.trace)
+		plat.gfx_end_frame(&h.gfx, 0)
+		return
+	}
+
+	// The hang a row SHOULD have, from the fixture's text: 0 on a first row; on an
+	// ordinary line FIELD_INDENT at a field break and FIELD_INDENT + 2 inside a
+	// field; on any other line what word wrap gives it (the field-wrap-off twin).
+	@(private = "file")
+	fw_want_hang :: proc(doc: ^Document, t: ^plat.Text, fx: ^Fw_Fix, start, cols: int) -> (want: int, in_field: bool) {
+		ls := fw_line_start(fx.content, start)
+		if ls == start {return 0, false}
+		if _, found := slice.binary_search(fx.normal[:], ls); found {
+			rel := start - ls
+			for b in fw_expect_breaks(fw_line_at(fx.content, ls)) {
+				if b == rel {return min(FIELD_INDENT, cols / WRAP_INDENT_MAX_FRAC), false}
+			}
+			return min(FIELD_INDENT + WRAP_INDENT_EXTRA, cols / WRAP_INDENT_MAX_FRAC), true
+		}
+		doc.field_wrap = false
+		was := doc.wrap
+		doc.wrap = true
+		w := row_indent_cells(doc, t, start, cols)
+		doc.wrap = was
+		doc.field_wrap = true
+		return w, false
+	}
+
+	// One measure: every drawn row's origin, click, selection rect, gutter number
+	// and eff_* step, against the draw's own walk (Draw_Trace).
+	@(private = "file")
+	fw_seam_part :: proc(bad: ^int, h: ^Headless_Gpu, fx: ^Fw_Fix, doc: ^Document, cols, top: int, label: string) -> (in_field: int) {
+		doc.top = top
+		doc.anchor, doc.cursor = top, top
+		fr := fw_frame(h, doc, cols, gutter = true)
+		t := &h.text
+		rows := fr.trace.rows[:]
+		cw := fr.char_w
+		li_chk(bad, len(rows) == fr.drawn, fmt.tprintf("%s: the draw walked %d rows (drawn %d)", label, len(rows), fr.drawn))
+		x_ok, click_ok, width_ok := true, true, true
+		why_x, why_c, why_w := "", "", ""
+		for tr in rows {
+			want, inf := fw_want_hang(doc, t, fx, tr.start, cols)
+			if inf {in_field += 1}
+			wx := col_x(cw, 0) + f32(want) * cw
+			if abs(tr.x0 - wx) > 0.5 {
+				if x_ok {why_x = fmt.tprintf(" (row %d at %d: x0 %.1f, want %.1f = hang %d)", tr.row, tr.start, tr.x0, wx, want)}
+				x_ok = false
+			}
+			my := i32(row_baseline_y(fr.px, tr.row) - fr.px / 2)
+			for c in ([]int{0, 1, 3, 7}) {
+				if tr.vis_end - tr.start <= c {continue}
+				p := doc_pos_at(doc, t, i32(col_x(cw, want + c) + cw * 0.25), my, fr.px, cw, fr.drawn)
+				if p != tr.start + c {
+					if click_ok {why_c = fmt.tprintf(" (row %d col %d: pos %d, want %d)", tr.row, c, p, tr.start + c)}
+					click_ok = false
+				}
+			}
+			cells := plat.text_cells(t, transmute([]u8)fx.content[tr.start:tr.vis_end], 0, .Doc)
+			if cells + want > cols {
+				if width_ok {why_w = fmt.tprintf(" (row %d: %d cells + hang %d > %d)", tr.row, cells, want, cols)}
+				width_ok = false
+			}
+		}
+		li_chk(bad, x_ok, fmt.tprintf("%s: every drawn row's x0 is col_x(0) + its hang (FIELD_INDENT at a break, +2 inside a field)%s", label, why_x))
+		li_chk(bad, click_ok, fmt.tprintf("%s: doc_pos_at at each row's hang + 0/1/3/7 cells is start + 0/1/3/7%s", label, why_c))
+		li_chk(bad, width_ok, fmt.tprintf("%s: no row plus its hang overruns the measure%s", label, why_w))
+
+		// A selection over every drawn row: one rect per row, at its y and x0.
+		doc.anchor, doc.cursor = rows[0].start, rows[len(rows) - 1].vis_end
+		q := make([]plat.Quad, len(rows) + 4, context.temp_allocator)
+		nq := doc_selection_rects(doc, t, fr.px, cw, fr.drawn, q)
+		sel_ok := nq == len(rows)
+		for k in 0 ..< min(nq, len(rows)) {
+			if abs(q[k].pos.y - row_rect_y(fr.px, rows[k].row)) > 0.5 || abs(q[k].pos.x - rows[k].x0) > 0.5 {sel_ok = false}
+		}
+		li_chk(bad, sel_ok, fmt.tprintf("%s: a selection over the screen draws one rect per drawn row at its y and x0 (%d rects, %d rows)", label, nq, len(rows)))
+		doc.anchor, doc.cursor = top, top
+
+		// The gutter numbers a logical line's first row only.
+		g := gutter_rows(doc, t, fr.drawn)
+		heads := 0
+		for tr in rows {if fw_line_start(fx.content, tr.start) == tr.start {heads += 1}}
+		g_ok := len(g) == heads
+		for gr in g {
+			if gr.row >= len(rows) || fw_line_start(fx.content, rows[gr.row].start) != rows[gr.row].start {g_ok = false}
+		}
+		li_chk(bad, g_ok && heads > 0, fmt.tprintf("%s: the gutter numbers each line's first row and no field row (%d numbers, %d heads)", label, len(g), heads))
+
+		// eff_next_row from the top equals the drawn starts; eff_prev_row back
+		// equals them reversed.
+		next_ok, prev_ok := true, true
+		s := rows[0].start
+		for k in 1 ..< len(rows) {
+			ns, _ := eff_next_row(doc, t, s, cols)
+			if ns != rows[k].start {next_ok = false;break}
+			s = ns
+		}
+		s = rows[len(rows) - 1].start
+		for k := len(rows) - 2; k >= 0; k -= 1 {
+			ps := eff_prev_row(doc, t, s, cols)
+			if ps != rows[k].start {prev_ok = false;break}
+			s = ps
+		}
+		li_chk(bad, next_ok, fmt.tprintf("%s: eff_next_row chained from the top row is the drawn rows", label))
+		li_chk(bad, prev_ok, fmt.tprintf("%s: eff_prev_row chained back from the last row is the drawn rows, reversed", label))
+
+		// Each break of an ordinary line wholly on screen is a row start; at a
+		// measure the header fits, fields 0-2 share the line's first row.
+		starts := make(map[int]bool, len(rows), context.temp_allocator)
+		for tr in rows {starts[tr.start] = true}
+		brk_ok, head_ok, lines := true, true, 0
+		for tr, k in rows {
+			ls := tr.start
+			if fw_line_start(fx.content, ls) != ls {continue}
+			if _, found := slice.binary_search(fx.normal[:], ls); !found {continue}
+			line := fw_line_at(fx.content, ls)
+			if ls + len(line) + 1 > rows[len(rows) - 1].start {continue} // not wholly on screen
+			lines += 1
+			b := fw_expect_breaks(line)
+			for x in b {if !starts[ls + x] {brk_ok = false}}
+			if cols >= 80 && (k + 1 >= len(rows) || rows[k + 1].start != ls + b[0]) {head_ok = false}
+		}
+		// A screen that is all one over-cap line has no whole ordinary line on it.
+		li_chk(bad, brk_ok && (lines > 0 || fw_line_start(fx.content, top) == fx.long_ls[0]), fmt.tprintf("%s: every field and message start of %d whole lines on screen is a drawn row start", label, lines))
+		if cols >= 80 {li_chk(bad, head_ok, fmt.tprintf("%s: the stamp, the ids and the exe share each line's first row, and the source field starts the second", label))}
+		return
+	}
+
+	@(private = "file")
+	field_seam_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1400, 900, "fieldseamtest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("fieldseamtest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		saved_scale, saved_margin := UI_SCALE, TEXT_MARGIN_X
+		defer {UI_SCALE, TEXT_MARGIN_X = saved_scale, saved_margin}
+		defer H_SCROLL = 0
+		fx := fw_fixture()
+		doc := fw_open(fx.content)
+		defer doc_close(&doc)
+		doc_index_start(&doc) // the gutter numbers only from an exact line index
+		for !doc_index_done(&doc) {time.sleep(time.Millisecond)}
+		t := &h.text
+		li_chk(&bad, doc_wraps(&doc), "field wrap is a kind of wrap (doc_wraps)")
+
+		// The function field's row is its bytes plus the ',' after it: the measure
+		// at which it exactly fits is that plus the field hang.
+		fcols := FIELD_INDENT + len(FW_FUNC) + 1
+		mid := fx.normal[len(fx.normal) / 2]
+		in_field_narrow := 0
+		for c in ([]struct {
+				cols: int,
+				name: string,
+			}{{200, "wide"}, {fcols, "the function field exactly"}, {fcols - 1, "one cell short"}, {fcols + 1, "one cell spare"}, {30, "narrow 30"}}) {
+			for top in ([]int{0, mid, fx.long_ls[0], fx.tmpl_ls[0]}) {
+				label := fmt.tprintf("%s (%d cols), top %d", c.name, c.cols, top)
+				fmt.printfln("-- %s --", label)
+				n := fw_seam_part(&bad, &h, &fx, &doc, c.cols, top, label)
+				if c.cols <= fcols - 1 {in_field_narrow += n}
+			}
+		}
+		li_chk(&bad, in_field_narrow > 0, fmt.tprintf("narrow measures really drew continuation rows INSIDE a field, at the +2 hang (%d)", in_field_narrow))
+
+		fmt.println("-- a field break is a row start the scroll range counts --")
+		{
+			fr := fw_frame(&h, &doc, 120)
+			doc.top = doc_max_top(&doc, t, fr.rows)
+			it := visible_begin(&doc, t, 1 << 20)
+			n := 0
+			for {
+				_, _, _, _, _, _, ok := visible_next(&it)
+				if !ok {break}
+				n += 1
+			}
+			li_chk(&bad, n == fr.rows, fmt.tprintf("doc_max_top's walk leaves exactly a screen of drawn rows below it (%d, want %d)", n, fr.rows))
+			doc.top = 0
+		}
+
+		fmt.println("-- lines over FIELD_LINE_CAP are word-wrapped, exactly as without field wrap --")
+		for k in 0 ..< 3 {
+			ls, le := fx.long_ls[k], fx.long_le[k]
+			// The caret at the long line's end: eff_wrap_at hands back a FAKE start
+			// 8 KiB earlier, which lands on a '<' of the repeated unit.
+			fake, exact := base.pt_line_start_cap(&doc.pt, le, WRAP_START_CAP)
+			got := eff_row_start(&doc, t, le, 30)
+			doc.field_wrap, doc.wrap = false, true
+			want := eff_row_start(&doc, t, le, 30)
+			doc.field_wrap, doc.wrap = true, false
+			li_chk(&bad, !exact && fx.content[fake] == '<', fmt.tprintf("long line %d: the fixture's fake start (%d) is not exact and sits on a '<'", k, fake))
+			li_chk(&bad, got == want, fmt.tprintf("long line %d: eff_row_start at its end is word wrap's (%d, want %d) -- the fake 8 KiB-back start is not split", k, got, want))
+			_, sok := field_line_split(&doc, ls)
+			li_chk(&bad, !sok, fmt.tprintf("long line %d: its real start has no split (over the cap)", k))
+		}
+
+		fmt.println("-- find rects on a field row --")
+		{
+			doc.top = 0
+			fr := fw_frame(&h, &doc, 120)
+			find_open(&doc, false)
+			for r in "TASK_BROKER" {find_input_rune(&doc, r)}
+			find_wait(&doc)
+			marks: [256]plat.Quad
+			nm := find_match_rects(&doc, t, fr.px, fr.char_w, fr.drawn, marks[:])
+			ok := nm > 0
+			for i in 0 ..< nm {
+				hit := false
+				for tr in fr.trace.rows {
+					if abs(marks[i].pos.y - row_rect_y(fr.px, tr.row)) > 0.5 {continue}
+					// The match is on its own (module) row, one cell after the '<'.
+					hit = abs(marks[i].pos.x - (tr.x0 + fr.char_w)) < 0.5 && fx.content[tr.start:tr.start + 13] == "<TASK_BROKER>"
+				}
+				if !hit {ok = false}
+			}
+			li_chk(&bad, ok, fmt.tprintf("every TASK_BROKER highlight sits on its module row at x0 + 1 cell (%d rects)", nm))
+			find_close(&doc)
+		}
+		mode_done("fieldseamtest", bad)
+	}
+
+	@(private = "file")
+	field_nav_test_run :: proc() {
+		bad := 0
+		t: plat.Text
+		plat.text_load_faces(&t)
+		saved_hs := H_SCROLL
+		defer H_SCROLL = saved_hs
+		H_SCROLL = 0
+		fx := fw_fixture(60)
+		k: Fk_Doc
+		fk_open(&k, fx.content, "", false, 80, "vendor.log")
+		defer app_destroy(&k.app)
+		k.doc.field_wrap = true
+		d := k.doc
+		starts := make([dynamic]int, context.temp_allocator)
+		it := visible_begin(d, &t, 400)
+		for {
+			_, s, _, _, _, _, ok := visible_next(&it)
+			if !ok {break}
+			append(&starts, s)
+		}
+		breaks := 0
+		for s in starts {if fw_line_start(fx.content, s) != s {breaks += 1}}
+		li_chk(&bad, len(starts) > 200 && breaks > 150, fmt.tprintf("fixture: %d drawn rows, %d of them field rows", len(starts), breaks))
+		N :: 40
+		d.cursor, d.anchor, d.top = 0, 0, 0
+		down_ok, first := 0, -1
+		for i in 1 ..= N {
+			fk_key(&k, &t, .Down)
+			if d.cursor == starts[i] {down_ok += 1} else if first < 0 {first = i}
+		}
+		li_chk(&bad, down_ok == N, fmt.tprintf("Down x%d from column 0 lands on each drawn row's start (%d of %d, first miss at %d)", N, down_ok, N, first))
+		up_ok := 0
+		for i := N - 1; i >= 0; i -= 1 {
+			fk_key(&k, &t, .Up)
+			if d.cursor == starts[i] {up_ok += 1}
+		}
+		li_chk(&bad, up_ok == N, fmt.tprintf("Up x%d walks them back (%d of %d)", N, up_ok, N))
+		d.top = 0
+		fk_key(&k, &t, .Page_Down)
+		li_chk(&bad, d.top == starts[19], fmt.tprintf("PageDown moves the view by the screen's rows less one, counted in field rows (top %d, want %d)", d.top, starts[19]))
+		d.top = 0
+
+		// Shift+Down x3 from a field start, then Ctrl+C: the source bytes.
+		a_idx := 2 // line 0's third row: a field break
+		d.cursor, d.anchor = starts[a_idx], starts[a_idx]
+		for _ in 0 ..< 3 {fk_key(&k, &t, .Down, shift = true)}
+		fk_key(&k, &t, .C, ctrl = true)
+		clip, _ := plat.clipboard_get_text(nil, context.temp_allocator)
+		want := fx.content[starts[a_idx]:starts[a_idx + 3]]
+		li_chk(&bad, d.cursor == starts[a_idx + 3] && clip == want, fmt.tprintf("Shift+Down x3 from a field row then Ctrl+C copies the source bytes, no newline or indent added (%q, want %q)", clip, want))
+		fk_key(&k, &t, .A, ctrl = true)
+		fk_key(&k, &t, .C, ctrl = true)
+		all, _ := plat.clipboard_get_text(nil, context.temp_allocator)
+		li_chk(&bad, all == fx.content || all == strings.trim_right(fx.content, "\n"), fmt.tprintf("Ctrl+A, Ctrl+C copies the file (%d bytes, file %d)", len(all), len(fx.content)))
+		mode_done("fieldnavtest", bad)
+	}
+
 	// --- `newtpad filterctxtest` -- context lines in the filter view (§6dx) ---
 	//
 	// Spec 2026-12-09-filter-context-lines §7. The source guard (X1), the
@@ -54358,6 +54751,18 @@ if __name__ == "__main__":
 		// draw, gutter, hit-test, caret and selection from one row walk.
 		if os.args[1] == "filterseamtest" {
 			filter_seam_test_run()
+			return true
+		}
+
+		// Field wrap (HANDOFF §6dy). `fieldseamtest` -- one-argument, sweepable:
+		// drawn rows == hit-tested rows == selection rects == gutter numbers ==
+		// eff_* steps at boundary measures. `fieldnavtest` -- the keys and the copy.
+		if os.args[1] == "fieldseamtest" {
+			field_seam_test_run()
+			return true
+		}
+		if os.args[1] == "fieldnavtest" {
+			field_nav_test_run()
 			return true
 		}
 
