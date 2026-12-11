@@ -64,6 +64,12 @@ PICK_DETECT :: -1
 
 Palette :: struct {
 	active:   bool,
+	// The file-type list opened from the footer (Hearth batch 5): hung above its
+	// cell as a 290 px flyout instead of centred, with no scrim. The cell is kept
+	// as its right edge's distance from the window's right edge and its width.
+	fly:      bool,
+	fly_rx:   f32,
+	fly_w:    f32,
 	mode:     Palette_Mode,
 	query:    [dynamic]u8,
 	results:  [dynamic]Palette_Result,
@@ -192,6 +198,8 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
 	     .Menu_First, .Menu_Last,
+	     // The footer's keyboard verbs, likewise; Footer_Focus stays listed.
+	     .Footer_Prev, .Footer_Next, .Footer_Activate, .Footer_Leave,
 	     // The Apps key's verb: opens a menu at the caret, which from the palette
 	     // would be a menu opened where the user is not looking.
 	     .Context_Menu,
@@ -211,6 +219,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 
 palette_open :: proc(app: ^App) {
 	app.palette.active = true
+	app.palette.fly = false
 	app.palette.pick = .None
 	clear(&app.palette.query)
 	palette_recompute(app)
@@ -223,6 +232,7 @@ palette_open_pick :: proc(app: ^App, kind: Pick_Kind) {
 	if d == nil || d.kind != .Text || kind == .None {return}
 	p := &app.palette
 	p.active = true
+	p.fly = false // footer_open_flyout sets it after this returns
 	p.pick = kind
 	p.pick_gen = d.gen
 	// The evidence for the Detect row: a fresh look, whatever the type's source.
@@ -273,6 +283,7 @@ palette_recent_free :: proc(p: ^Palette) {
 
 palette_close :: proc(app: ^App) {
 	app.palette.active = false
+	app.palette.fly = false
 	app.palette.ptr_ok, app.palette.ptr_moved = false, false
 	app.palette.pick = .None
 	clear(&app.palette.query)
@@ -567,8 +578,19 @@ palette_resolve_top :: proc(top, sel, n, max_rows: int) -> int {
 	return clamp(t, 0, n - max_rows)
 }
 
-palette_metrics :: proc() -> ui.Palette_Metrics {
+palette_metrics :: proc(app: ^App = nil, width: f32 = 0, height: f32 = 0) -> ui.Palette_Metrics {
 	mm := menu_metrics()
+	if app != nil && app.palette.fly {
+		// The footer's file-type flyout (spec §13.2): 290 wide, a 34 query field,
+		// menu-height rows, the list at most 330, the note row, 8 from the edges.
+		return {
+			w = sx(FOOTER_FLYOUT_W_96), input_h = sx(34) + 2 * sx(6), row_h = sx(MENU_ITEM_H_96), head_h = sx(28), msg_h = sx(40),
+			pad = sx(6), list_max = sx(330), hint_h = sx(44), border = hairline(), edge = sx(8),
+			lane = mm.lane, bar_w = mm.bar_w, bar_in = mm.bar_in, thumb_min = mm.thumb_min,
+			anchor = footer_fly_anchor(app.palette.fly_rx, app.palette.fly_w, width, height),
+			gap = sx(FOOTER_FLYOUT_GAP_96),
+		}
+	}
 	return {
 		w = sx(620), top = sx(64), input_h = sx(48), row_h = sx(34), head_h = sx(28), msg_h = sx(64),
 		pad = sx(6), list_max = sx(400), hint_h = sx(32), border = hairline(), edge = sx(16),
@@ -584,7 +606,7 @@ palette_kinds :: proc(p: ^Palette) -> []ui.Palette_Row_Kind {
 
 palette_layout :: proc(app: ^App, width, height: f32) -> Palette_Layout {
 	p := &app.palette
-	m := palette_metrics()
+	m := palette_metrics(app, width, height)
 	kinds := palette_kinds(p)
 	out := make([]ui.Palette_Row_Out, len(kinds), context.temp_allocator)
 	// READ, not resolved: p.top is settled in the input phase (palette_settle).
@@ -605,8 +627,9 @@ palette_settle :: proc(app: ^App) {
 	for d, i in p.disp {if d.kind == .Item && d.res == p.selected && d.res >= 0 {row = i;break}}
 	kinds := palette_kinds(p)
 	wh := p.work_h if p.work_h > 0 else 2000
-	vh := ui.palette_view_h(kinds, wh, true, palette_metrics())
-	p.top = ui.palette_resolve_top(p.top, row, kinds, vh, palette_metrics())
+	pm := palette_metrics(app, 2000, wh)
+	vh := ui.palette_view_h(kinds, wh, true, pm)
+	p.top = ui.palette_resolve_top(p.top, row, kinds, vh, pm)
 }
 
 // Result row at client (x, y), or -1. Only result rows are clickable: the input,
@@ -821,6 +844,8 @@ palette_hint_text :: proc(app: ^App) -> string {
 		return "Esc closes"
 	case .Pick:
 		if p.pick == .Recent_Files {return "Enter opens  ·  a dimmed file is gone and leaves the list"}
+		// Two lines: 290 px holds neither sentence beside the other (palette_draw).
+		if p.fly {return "Changes how this tab is coloured.\nThe file is not changed."}
 		name := "this file"
 		if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
 		return fmt.tprintf("File type for %s  ·  Enter sets it", name)
@@ -861,15 +886,16 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	l := palette_layout(app, width, height)
 	P := l.P
 	b := P.box
-	m := palette_metrics()
+	m := palette_metrics(app, width, height)
 	rad := sx(MENU_RADIUS_96)
 	R4 := [4]f32{rad, rad, rad, rad}
 	q := string(p.query[:])
 
 	// Spec §7.1: the Scrim over the whole window (the palette is modal), a flat
 	// Lift under the panel (no blur), the panel Bg_Raised with a Border_Strong
-	// ring, radius 12. The input row is the panel; a hairline under it.
-	rd.rect(dl, {pos = {0, 0}, size = {width, height}, color = g_theme[.Scrim]})
+	// ring, radius 12. The input row is the panel; a hairline under it. A footer
+	// flyout (§13.2) is a floating surface with no scrim.
+	if !p.fly {rd.rect(dl, {pos = {0, 0}, size = {width, height}, color = g_theme[.Scrim]})}
 	rd.rect(dl, {pos = {b.x, b.y + lift_px()}, size = {b.w, b.h}, color = g_theme[.Lift], radius = R4})
 	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Bg_Raised], radius = R4})
 	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Border_Strong], radius = R4, stroke = m.border})
@@ -897,8 +923,18 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 
 	// THE HINT ROW: 12 px Text_Muted, padding 8 16.
 	if P.hint.h > 0 {
-		ht := chrome_text_fit(text, palette_hint_text(app), P.hint.w - sx(32), UI_SMALL_PX)
-		chrome_text(dl, ht, P.hint.x + sx(16), chrome_baseline(text, P.hint.y, P.hint.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
+		hs := palette_hint_text(app)
+		if nl := strings.index_byte(hs, '\n'); nl >= 0 {
+			// The flyout's two-line note: each line in half the row.
+			hh := P.hint.h * 0.5
+			for line, k in ([2]string{hs[:nl], hs[nl + 1:]}) {
+				lt := chrome_text_fit(text, line, P.hint.w - sx(20), UI_SMALL_PX)
+				chrome_text(dl, lt, P.hint.x + sx(10), chrome_baseline(text, P.hint.y + f32(k) * hh + sx(2) * f32(1 - 2 * k), hh, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
+			}
+		} else {
+			ht := chrome_text_fit(text, hs, P.hint.w - sx(32), UI_SMALL_PX)
+			chrome_text(dl, ht, P.hint.x + sx(16), chrome_baseline(text, P.hint.y, P.hint.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
+		}
 	}
 
 	// THE LIST. Columns: [10 | icon 16 | 10 | label (flex) | sub 12 px, max 260 |

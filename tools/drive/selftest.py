@@ -75,7 +75,10 @@ def t2(exe):
         check(doc["caret"]["col"] == 8 and doc["caret"]["line"] == 1, "caret at line 1, cell column 8 -- got %r" % doc["caret"])
         check(doc["modified"], "the document is modified")
         cells = [norm(c) for c in st["status"]["cells"]]
-        check(len(cells) > 0 and cells[0] == "Ln 1, Col 8", "the status bar's first cell reads 'Ln 1, Col 8' -- got %r" % cells[:1])
+        # The footer lists its cells left to right; position is the rightmost
+        # (Hearth batch 5), so find it by its text rather than by its place.
+        pos = [c for c in cells if c.startswith("Ln ")]
+        check(pos == ["Ln 1, Col 8"], "the footer's position cell reads 'Ln 1, Col 8' -- got %r" % pos)
         check(st["window"]["title"].startswith("*"), "the window title carries the dirty star -- got %r" % st["window"]["title"])
 
         rep = nd.send(ns, "key", chord="ctrl+z")

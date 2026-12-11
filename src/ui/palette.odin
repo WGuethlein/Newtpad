@@ -27,7 +27,16 @@ Palette_Metrics :: struct {
 	bar_w:    f32,
 	bar_in:   f32,
 	thumb_min: f32,
+	// A FOOTER FLYOUT (spec §13.2; the file-type list): a non-zero anchor is the
+	// footer cell's hit rect, and the panel hangs above it through picker_layout
+	// instead of sitting centred at `top`. `w` is then the flyout's 290 and
+	// `list_max` its 330.
+	anchor:   Rect,
+	gap:      f32, // 6: the flyout's bottom edge above the footer
 }
+
+// Is this the anchored (flyout) form?
+palette_anchored :: proc(m: Palette_Metrics) -> bool {return m.anchor.w > 0}
 
 Palette_Row_Kind :: enum u8 {
 	Item, // a result
@@ -113,6 +122,9 @@ palette_view_h :: proc(rows: []Palette_Row_Kind, work_h: f32, has_hint: bool, m:
 	full := f32(0)
 	for k in rows {full += palette_row_h(k, m)}
 	room := work_h - m.edge - m.top - 2 * m.border - m.input_h - (m.hint_h if has_hint else 0) - 2 * m.pad
+	if palette_anchored(m) {
+		room = m.anchor.y - m.gap - m.edge - 2 * m.border - m.input_h - (m.hint_h if has_hint else 0) - 2 * m.pad
+	}
 	return max(0, min(full, m.list_max - 2 * m.pad, room))
 }
 
@@ -124,10 +136,20 @@ palette_panel_layout :: proc(rows: []Palette_Row_Kind, top: int, work_w, work_h:
 	w := pal_whole(min(m.w, max(0, work_w - 2 * m.edge)))
 	x := pal_whole((work_w - w) * 0.5)
 	y := m.top
+	// A flyout in a window too short for its note row gives the note up first:
+	// the list and the query are the control, the note is commentary.
+	has_hint := has_hint
+	if palette_anchored(m) && has_hint && 2 * m.border + m.input_h + m.hint_h > m.anchor.y - m.gap - m.edge {
+		has_hint = false
+	}
 	view_h := palette_view_h(rows, work_h, has_hint, m)
 	list_h := view_h + 2 * m.pad if len(rows) > 0 else 0
 	hint_h := m.hint_h if has_hint else 0
 	h := 2 * m.border + m.input_h + list_h + hint_h
+	if palette_anchored(m) {
+		PB := picker_layout(m.anchor, m.w, h, {0, 0, work_w, work_h}, m.gap, m.edge)
+		x, y, w = PB.box.x, PB.box.y, PB.box.w
+	}
 	P.box = {x, y, w, h}
 	ix := x + m.border
 	iw := w - 2 * m.border

@@ -87,6 +87,31 @@ menu_bar_dropdown_placement :: proc(t: ^testing.T) {
 	}
 }
 
+// A footer flyout (spec §13.2): 290 wide, right edge on its cell's, bottom 6
+// above the footer, inside the window at every size down to 360x240, and its
+// rows still hit-test as themselves.
+@(test)
+menu_footer_flyout :: proc(t: ^testing.T) {
+	rows := rows_of(7, 3)
+	out := make([]Menu_Row_Out, len(rows), context.temp_allocator)
+	for W in ([]f32{1280, 640, 360}) {
+		for H in ([]f32{800, 400, 240}) {
+			for cx in ([]f32{W - 120, 30, W * 0.5}) {
+				cell := Rect{cx, H - 28, 70, 28}
+				in_ := Menu_Panel_In{rows = rows, anchor = cell, kind = .Above, work = {0, 0, W, H}, fixed_w = 290, gap = 6}
+				P := menu_panel_layout(in_, MMX, out)
+				where_ := fmt.tprintf("flyout %vx%v cell@%v", W, H, cx)
+				check_panel(t, P, in_, where_)
+				testing.expectf(t, P.box.y + P.box.h == H - 28 - 6, "%s: bottom %v, want %v", where_, P.box.y + P.box.h, H - 34)
+				testing.expectf(t, P.box.w == min(290, W - 16), "%s: width %v", where_, P.box.w)
+				if cx + 70 - 290 >= 8 {
+					testing.expectf(t, P.box.x + P.box.w == cx + 70, "%s: right %v, want the cell's %v", where_, P.box.x + P.box.w, cx + 70)
+				}
+			}
+		}
+	}
+}
+
 @(test)
 menu_context_flips :: proc(t: ^testing.T) {
 	rows := rows_of(6, 3)

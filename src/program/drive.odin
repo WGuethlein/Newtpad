@@ -1428,16 +1428,25 @@ when NEWTPAD_TESTS {
 			}
 		}
 
-		// The status bar: status_bar_layout with the cell width the draw uses.
+		// The footer: doc_footer_layout, the producer the draw and the click read.
+		// Cells in screen order, left to right; a cell's rect is its HIT rect (the
+		// footer's full height). A switch reports each segment as its own entry.
 		{
-			cbuf: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(app, doc, text, W, H, &cbuf)
-			if L.err != "" {
-				add(&out, "status.error", 0, H - doc_bottom_bar_h(doc), W, doc_bottom_bar_h(doc), "dismiss_error", .None, -1, L.err)
+			F := doc_footer_layout(app, doc, text, W, H)
+			if F.err != "" {
+				add(&out, "status.error", 0, H - doc_bottom_bar_h(doc), W, doc_bottom_bar_h(doc), "dismiss_error", .None, -1, F.err)
 			}
-			for cell, k in L.cells {
-				cmd := Command_Id(cell.tag)
-				add(&out, fmt.tprintf("status.cell[%d]", k), cell.x, cell.y, cell.w, cell.h, "command" if cmd != .None else "none", cmd, k, strings.trim(cell.label, "  "))
+			for c, k in footer_cells_by_x(&F) {
+				r := c.o.hit
+				if c.nseg > 0 {
+					for s in 0 ..< c.o.nseg {
+						sr := c.o.segs[s]
+						add(&out, fmt.tprintf("status.cell[%d].seg[%d]", k, s), sr.x, r.y, sr.w, r.h, "switch", .None, s, c.segs[s])
+					}
+					continue
+				}
+				kind := "flyout" if c.flyout else ("command" if c.cmd != .None else "none")
+				add(&out, fmt.tprintf("status.cell[%d]", k), r.x, r.y, r.w, r.h, kind, c.cmd, k, strings.trim(c.label, "  "))
 			}
 		}
 
@@ -2026,19 +2035,19 @@ when NEWTPAD_TESTS {
 			// The bar's one producer, with the same inputs the draw hands it
 			// (render_frame's status block; the cell width it took is gone since
 			// Hearth batch 2 measured the cells).
-			cbuf: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(app, doc, text, W, H, &cbuf)
+			F := doc_footer_layout(app, doc, text, W, H)
 			strings.write_string(b, ",\"status\":{\"error\":")
-			if L.err != "" {jstr(b, L.err)} else {strings.write_string(b, "null")}
+			if F.err != "" {jstr(b, F.err)} else {strings.write_string(b, "null")}
 			strings.write_string(b, ",\"cells\":[")
-			for cell, i in L.cells {
+			for c, i in footer_cells_by_x(&F) {
 				if i > 0 {strings.write_byte(b, ',')}
-				// The slots pad with FIGURE SPACE now; the driver reports the text.
-				jstr(b, strings.trim(cell.label, "  "))
+				// The slots pad with FIGURE SPACE; the driver reports the text. A
+				// switch reports its current segment.
+				jstr(b, strings.trim(c.segs[c.seg_on] if c.nseg > 0 else c.label, "  "))
 			}
 			strings.write_byte(b, ']')
-			jkv_s(b, "msg", strings.trim_space(L.msg))
-			fmt.sbprintf(b, ",\"warn\":%v}}", L.warn)
+			jkv_s(b, "msg", strings.trim_space(F.msg))
+			fmt.sbprintf(b, ",\"warn\":%v,\"revealed\":%v,\"focus\":%v}}", F.warn, F.revealed, app.footer.focus)
 		}
 
 		if .Notice in secs {

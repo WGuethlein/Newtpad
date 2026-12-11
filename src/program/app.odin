@@ -37,6 +37,7 @@ App :: struct {
 	font_row:      int,
 	history:       History_State,
 	palette:    Palette, // command palette overlay (Ctrl+P)
+	footer:     Footer_State, // the footer's hover, keyboard focus and flyout (footer.odin)
 	// Find in All Tabs (find_all.odin): the find bar's scope chip. Per window,
 	// off at launch, never saved -- find_scope is the only reader.
 	find_all:   bool,

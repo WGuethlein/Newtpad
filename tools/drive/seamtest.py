@@ -193,6 +193,20 @@ def assert_click(S, w, label):
         check(len(disp) >= 1 and disp[0]["cmd"] == w["cmd"],
               "%s %s (%s): dispatches %s -- got %r" % (label, name, w.get("label", ""), w["cmd"], [d["cmd"] for d in disp]))
         return False
+    if eff == "flyout":
+        # A footer cell with a flyout (Hearth batch 5): the type list (the palette)
+        # or a menu panel opens over the cell; Esc closes it again.
+        opened = ov["palette"]["active"] or ov["menu"]["ctx"]
+        S.send("key", chord="Esc")
+        ov2 = S.state("overlay")["overlay"]
+        check(opened and not ov2["palette"]["active"] and not ov2["menu"]["ctx"],
+              "%s %s (%s): opens its flyout, and Esc closes it (opened %r)" % (label, name, w.get("label", ""), opened))
+        return True
+    if eff == "switch":
+        # A segment of the footer's Write / Split / Read or Text / Table switch.
+        check(all(d["cmd"] in ("Md_View_Set", "Toggle_Table") for d in disp),
+              "%s %s: a switch segment runs the view command (%r)" % (label, name, [d["cmd"] for d in disp]))
+        return False
     if eff == "disabled":
         check(disp == [] and (ov["menu"]["open"] >= 0 or ov["menu"]["ctx"]),
               "%s %s (%s, disabled): dispatches nothing, the menu stays open (%r)" % (label, name, w.get("label", ""), disp))

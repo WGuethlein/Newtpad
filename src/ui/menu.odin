@@ -56,6 +56,10 @@ Menu_Anchor :: enum u8 {
 	Below, // under a menu title or ☰: `anchor` is the title's rect
 	Point, // a context menu: `anchor.x, anchor.y` is the pointer (or the caret)
 	Side, // a submenu: `anchor` is the parent row's rect
+	// A footer flyout (spec §13.2): `anchor` is the footer cell's hit rect, and the
+	// box comes from picker_layout -- bottom `gap` above the footer, right edge on
+	// the cell's, slid to stay inside, cut to the room above.
+	Above,
 }
 
 Menu_Panel_In :: struct {
@@ -70,6 +74,10 @@ Menu_Panel_In :: struct {
 	// When kind == .Below and there is more room above the anchor than below,
 	// may the panel open upward? A bar menu may not (its title is at the top).
 	no_flip_up: bool,
+	// .Above only: the flyout's width (spec §13.2's 290), and its gap above the
+	// footer (6). 0 width = the rows' natural width.
+	fixed_w:  f32,
+	gap:      f32,
 }
 
 Menu_Row_Out :: struct {
@@ -189,6 +197,7 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 	lo_y, hi_y := wk.y + m.edge, wk.y + wk.h - m.edge
 
 	w := menu_panel_width(rows, m, wk.w)
+	if in_.kind == .Above && in_.fixed_w > 0 {w = max(w, in_.fixed_w)}
 	chrome := 2 * (m.border + m.pad)
 	full := f32(0)
 	for r in rows {full += menu_row_h(r.kind, m)}
@@ -228,9 +237,17 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 		y = a.y - m.pad - m.border
 		h = min(h, hi_y - lo_y)
 		if y + h > hi_y {y = hi_y - h}
+	case .Above:
+		// Not floored at one row: a flyout taller than the room above the footer is
+		// cut, and one row's minimum would push it down over its own cell.
+		PB := picker_layout(a, w, h, wk, in_.gap, m.edge)
+		x, y, w, h = PB.box.x, PB.box.y, PB.box.w, PB.box.h
+		P.flip_x = PB.slid
 	}
-	if y < lo_y && in_.kind != .Below {y = lo_y}
-	h = max(h, min(menu_row_h(.Item, m) + chrome, hi_y - lo_y))
+	if y < lo_y && in_.kind != .Below && in_.kind != .Above {y = lo_y}
+	if in_.kind != .Above {
+		h = max(h, min(menu_row_h(.Item, m) + chrome, hi_y - lo_y))
+	}
 
 	// ---- horizontal ----
 	switch in_.kind {
@@ -257,6 +274,7 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 				P.flip_x = false
 			}
 		}
+	case .Above: // placed with its height, above
 	}
 	if x + w > hi_x {x = hi_x - w}
 	if x < lo_x {x = lo_x}
