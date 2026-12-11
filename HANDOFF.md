@@ -13946,6 +13946,152 @@ filter view, the current hit's fill and ring, `filter_band_draw`, `find_card_dra
 `menu_draw`, the old banner and find-bar draw and `hint_find` removed; (8) `metrics_recompute` drops
 FIND_LABEL_W / FIND_COUNT_W. `stalefocustest` green.
 
+## 6el. Hearth batch 7: the question dialog and notices (2026-12-11, v0.124.0, branch `ui/hearth-7`)
+
+Scope as the Hearth plan gives batch 7 ("question dialog and notices (L, full review loop)"),
+against spec §11.5 / §11.6. **Written before the code (design), then completed at land.**
+
+### The call-site inventory (every modal path at v0.123.0)
+
+Found by grepping `MessageBox`, `confirm_*`, `message_error` and the oracle's ids. There were four
+question wrappers and one error wrapper in `platform/file.odin`, and **nine** call sites, not the
+plan's ~21 (the plan counted `app_note` callers too).
+
+| # | Site | Old box (buttons, default, Esc / ×) | Old answers did | Now |
+|---|---|---|---|---|
+| 1 | `request_close_tab` (Ctrl+W, close glyph, middle click, tab menu Close, Close Others per tab) — `confirm_discard` | "Save changes to {name}?" Yes / No / Cancel, default Yes, Esc / × = Cancel | Yes: save (untitled: Save As dialog first), then close; a cancelled dialog or a failed save keeps the tab. No: close (path pushed to the closed stack, text gone). Cancel: nothing | `Close_Tab` question |
+| 2 | `.Reload` on a dirty tab — `confirm_discard` | same box, "Save changes to {name}?" | **only No reloaded; Yes did nothing at all** (it did not save) | `Reload` question: Reload / Cancel, Cancel focused |
+| 3 | `reopen_with_encoding` on a dirty tab — `confirm_reopen` | "Reopen X as ENC? … unsaved changes will be lost." Yes / No, default No, Esc = No | Yes: re-read under ENC. No: nothing | `Reopen_Encoding`: Reopen / Cancel, Cancel focused |
+| 4 | `save_checked` CP1252 with unencodable characters — `confirm_lossy_encoding` | Yes (save as UTF-8) / No (save as CP1252 anyway) / Cancel, default Yes | as named | `Lossy_Encoding`: Save as UTF-8 / Save as Windows-1252 / Cancel, primary focused |
+| 5 | `save_checked` on a `src_damaged` document saved over its own path — `confirm_question` | long text, Yes / No, **default Yes; no Cancel, Esc and × do nothing** | Yes: save over the changed file. No: Save As dialog (a same-path pick asks again) | `Save_Damaged`: **Save as…** (primary, focused) / Save over it / Cancel. *Changed default:* Enter was "save over the changed file"; it is now Save as, which overwrites nothing |
+| 6 | `replace_dispatch` with Find in All Tabs — `confirm_question` | "Replace N matches in K tabs?" Yes / No, default Yes, Esc / × do nothing | Yes: replace in every tab, one undo step each | `Replace_Tabs`: Replace all / Cancel |
+| 7 | `update_poll` on a newer release — `confirm_question` | "Newtpad X is available … Open the releases page?" Yes / No | Yes: open the URL | `Update`: Open releases page / Not now |
+| 8 | errors: `report_save` with no App (unreachable in practice), `replace_dispatch` incomplete Replace All, `.Reload` read failure, `link_follow` ×3 — `message_error` | OK | — | Error notices (save failed: [Save as…] [Try again]; incomplete replace: [Replace all again]) |
+| 9 | the GPU-lost exit (`main.odin`) — `message_error` | OK | — | **stays a message box**: the renderer that would draw the dialog is dead (crash.odin's reason) |
+
+Left native on purpose: the file open / save pickers (`file_open_dialog`, `file_save_dialog`), the
+crash reporter (`crash.odin`), the GPU-lost exit (#9).
+
+**No question exists today** for: closing the window with dirty tabs (hot exit, no prompt — kept),
+WM_QUERYENDSESSION / WM_ENDSESSION (no handler: Windows' default; the autosave is what survives a
+logoff — unchanged), external change / delete / rename (handled without asking: reload if clean,
+`disk_changed` / `src_damaged` if dirty), save-as overwrite (the OS picker's own), format refusal,
+revert. So the brief's "close window with several dirty files" and "external delete" pictures have no
+question to show; the boards say so.
+
+### The mechanism (question.odin)
+
+A FIFO `Question` queue on the App; the head is shown. A caller that used to block now **queues** a
+`Question{kind, payload}` and returns. The payload is POD: the target document **by gen** (never a
+pointer), what the user was shown (`revision`, `offset_epoch`, `pt.length` at the ask), and per kind
+the encoding, the lost-character count, the save path (a fixed buffer), `after` (a save that should
+close its tab), the replace totals, the release tag. Input taken by the dialog only RECORDS an answer;
+`question_pump`, called once per frame after every input path that can ask and before the draw,
+re-resolves the document by gen (gone → dropped as Cancel), runs the kind's continuation
+(`question_run`), and shows the next. **A destructive answer re-checks the capture**: if the document
+moved since the ask (a worker merged an append, the file reloaded), it re-asks at the front of the
+queue instead of discarding text the user never saw. A request for a question already queued (same
+kind, same document) queues nothing. Saves are stages: `save_request(..., skip_damaged, skip_lossy)`
+returns Saved / Failed / **Asked**, and a question's answer re-enters with the answered stage skipped.
+
+**While a question shows** the window is modal to it: `question_take_input` takes every key,
+character, Alt+letter and press the frame collected and zeroes them, so no command runs and nothing is
+typed or clicked behind the scrim; keys the question does not use are swallowed (a second Ctrl+W
+queues nothing). The title bar's drag area and caption buttons are non-client and still work. Workers,
+the watcher, find merges, the pin, the autosave and the session snapshot keep running. A second
+instance's file hand-off and a drag-drop **wait** in the window's open queue until the last question is
+answered (they waited in the message box's modal loop before). **WM_CLOSE (caption ×, Alt+F4, the
+installer's posted close) while a question shows closes the window by hot exit**: every queued
+question takes its safe answer without running, and the session store keeps every dirty buffer —
+exactly what happens with no question up. Keys: Enter = the focused button, Esc = Cancel (never a
+data-losing answer), Tab / Shift+Tab / ← → move focus, each button's underlined letter answers it
+without Alt, Space activates.
+
+**The oracle** (`tools/drive`): `dialog confirm_discard=discard` etc. still answers, now at
+`question_pump` when the question shows, through `plat.drive_dialog_consult` with the kind's old name;
+each kind maps the old answers to its buttons so every old script means what it meant (Reload:
+`discard` → Reload, `save`/`cancel` → Cancel; Save_Damaged: `yes` → Save over it, `no` → Save as).
+New: answer `hold` leaves the question up; `answer {role|button}` answers it; `state` has a `question`
+section (id, oracle, title, body, buttons, default, focus, esc, queued) and `questions` counters;
+`layout` lists only `question.card` / `question.button[k]` while one shows.
+
+### Notices (notice.odin)
+
+The status line's message moved to a card above the footer (`ui.notice_layout`): Info and Success hide
+after 7 s with the timer paused under the pointer; an Error stays until its × or an action; one at a
+time — a new notice replaces an Info / Success one and **waits behind an Error** (`notice_wait`). A
+plain save shows no card (the footer's `Saved`, now its own timer). `Notice_Id` gives tests a stable
+id. *Changed:* an Error is no longer dismissed by the next keystroke (§6cz's rule for an error that
+held the whole status bar); the card covers nothing typed, and spec §11.6 says it stays.
+
+**Ctrl+A in a chrome field** (carry-over): `key_route` gives Select All to the focused find-card
+field or the palette query (`field_select_all`); the palette's table binds no Ctrl+A, so the chord is
+matched by what the Editor table binds it to (a remap follows). `chromefieldtest` holds it through
+the real router; `keytest`'s "by decision" line now names the table half only.
+
+### The proof
+
+- **Old vs new** (`tools\drive\questionparity.py --old build\old\newtpad.exe`, a debug build of
+  `00af0fd`): every oracle answer of Close Tab (file and untitled), Reload, Reopen as, the lossy
+  save and Replace in All Tabs gives the **same tabs (name, edited) and the same bytes on disk**
+  through the old message box and the new dialog — 21 rows, all equal. Enter and Esc on the new
+  dialog equal the box's default and its Esc, except the two deliberate changes: Reload's Enter
+  keeps the edits (Cancel focused; the box's default reloaded) and Save_Damaged's Enter is Save as
+  (the box's default saved over). Save_Damaged cannot be produced through the driver (it needs a
+  ≥16 MB file changed before its pin); `questiontest` covers every answer of it in-process.
+- **New-only, same script**: WM_CLOSE with a question up exits cleanly and the restart restores the
+  edited tab with no question; `quit mode=kill` with a question up (after 3 s of virtual clock) —
+  the restart restores the edited tab, so the autosave ran under the question; typing behind the
+  question changes nothing; a second instance's hand-over (`open`, a new driver command that queues
+  exactly where WM_COPYDATA does) waits while the question shows and opens after Esc.
+- `questiontest`: 60-odd checks (see §7). Sabotages, each restored, each producing FAIL lines:
+  Esc answering button 1 → `FAIL Esc: open, still edited (never discards)` (+3); `question_doc`
+  resolving the ACTIVE tab instead of the gen → `FAIL a question whose tab closed is dropped: the
+  other edited tab stays (slot -1 …)` (+2); Close_Tab's default swapped to Close without saving →
+  `FAIL Enter (default = Save): written, then closed … disk "line one\nline two\n"`; the window
+  close running the discard instead of dropping → `FAIL the window closed under it: open, still
+  edited (hot exit keeps it)`; the autosave skipped while a question shows →
+  `FAIL killed with the question up; the restart restores kill.txt edited ([('untitled', False)])`
+  (questionparity). Ctrl+A: before the `key_route` change `chromefieldtest` printed `FAIL palette:
+  Ctrl+A selects the query [1,1) of 18, not the document`.
+
+### Invariants (attack these)
+
+1. No answer acts on a pointer captured at ask time: the doc is re-resolved by gen in
+   `question_pump`/`question_run`; gone → dropped as Cancel.
+2. A destructive answer (Close without saving, Reload, Reopen, Save as Windows-1252) re-checks
+   `revision`/`offset_epoch`/`pt.length`; moved → re-asked at the front, nothing lost.
+3. Esc is Cancel for every kind; the focused default never loses data (Reload/Reopen focus Cancel).
+4. While a question shows no key, character or press reaches anything else (`question_take_input`
+   zeroes them, and the per-event checks in the key and char loops catch a question queued earlier
+   in the same frame); the open queue waits; the autosave, workers, watcher and pin run.
+5. WM_CLOSE / kill during a question = hot exit; the session store has the text.
+
+### Owed / not done
+
+- **WM_QUERYENDSESSION / WM_ENDSESSION**: still no handler (unchanged; HANDOFF ~3226). A logoff with
+  a question up loses at most the last 2 s of typing, exactly as without one.
+- **Notice strings**: only the ones this batch touched are sentences; ~120 `app_note` callers still
+  post `[BRACKET CAPS]` text into the card (visible in `board-batch-7b`'s "waiting" case). Tests
+  still match those strings; moving them to `Notice_Id` is owed with the rewording.
+- **One notice at a time** (spec §11.6), so the brief's "two stacked notices" picture shows an Error
+  with one waiting (`state.notice.waiting`), not two cards.
+- The spec's semibold first sentence: drawn in Text_Primary colour only — the layout wraps with the
+  regular face and semibold overran the line (§ notice.odin comment).
+- No question exists for closing the window with dirty tabs (hot exit) or for an external delete, so
+  those two pictures from the brief do not exist; the "12 dirty files list scrolls" seam does not
+  apply.
+- The Update question is checked for wording and Esc only (no network in tests).
+- Light theme: the Scrim is faint on Bg_Base; the card reads by its border and lift. Untouched.
+
+**`main.odin` hunks:** (1) the open-request block waits while `question_active`; (2) the
+error-dismiss-on-keystroke line replaced by `question_take_input`; (3)/(4) per-event question
+routing in the char and key loops; (5) `question_mouse` after the key loop; (6) `notice_press`
+ahead of the history panel; (7) the footer's error-bar click branch removed; (8) the cursor:
+`question_pointer` first, `notice_hovered` arrow; (9) `question_pump` + resync and `notice_tick`
+after `langs_frame`; (10) `frame_context_press` treats the notice card as an overlay; (11)
+`render_frame`: `notice_draw` before `menu_draw`, `question_draw` last. `stalefocustest` green.
+
 
 ## 7. Build environment (Windows, this machine)
 
@@ -14044,6 +14190,15 @@ FIND_LABEL_W / FIND_COUNT_W. `stalefocustest` green.
     its return); presses one pixel either side of the card's edge; a chip per option; the Options
     menu's rows and chords; the count's words; Esc levels; the gap band's pixels; the footer's
     position text (~2 min, real D3D frames).
+  - The question dialog and notices (§6el): `questiontest` (`test_question.odin`; needs
+    `NEWTPAD_SESSION_DIR`) — every question kind × its buttons, Enter, Esc, a letter, Tab+Enter and
+    the window closing, checked against the file on disk and the tab; races (the target closed, the
+    text moved, two queued, one asked twice); the modal input take; the dialog drawn == clickable
+    at 4 DPIs × the minimum window / 640×480 DIP / 1280×800; notices' timing, Error waiting and the
+    card's seam (~10 s). `python tools\drive\questionparity.py --old <v0.123.0 debug exe>` — the
+    same end state through the old message boxes and the new dialog, plus WM_CLOSE, kill and a
+    second instance's open while a question shows (hidden, `hearth7-*`). `chromefieldtest` now also
+    holds Ctrl+A in the palette and the find card's two fields.
   - Context menus (§6dp): `ctxmenuseamtest` (one `menu_layout`, drawn == laid out == clickable over
     6 surfaces × 3 windows × 4 scales × 11 anchors, the flip-left, the lane; and `doc_caret_point`
     against `doc_draw`'s caret), `ctxmenutargettest` (target by gen and `offset_epoch`; tab switch and
