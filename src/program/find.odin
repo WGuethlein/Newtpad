@@ -544,6 +544,14 @@ find_card_clear :: proc(doc: ^Document, t: ^plat.Text, card: ui.Rect, px, char_w
 	lh := line_height(px)
 	bottom := card.y + card.h + sx(4) // a little air below the card
 	moved := false
+	// Headroom is sized for the hit being shown NOW: start from none, and the
+	// loop gives back exactly what this hit needs. Kept instead, it only ever
+	// grew -- an early hit under the card while typing left the whole view
+	// pushed down for a later hit far from it.
+	if doc.find.headroom > 0 {
+		doc.find.headroom = 0
+		moved = true
+	}
 	// At most two passes: scroll up, then (at the first row) headroom.
 	for pass in 0 ..< 3 {
 		doc_update_top_inset(doc)

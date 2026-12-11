@@ -7249,6 +7249,10 @@ doc_draw :: proc(
 	bottom: int,
 ) {
 	fg := g_theme[.Text_Primary]
+	// The current find hit's byte range, when the selection draw paints it with
+	// Find_Match_Current (see the row loop's On_Match_Current span).
+	cur_hit_lo, cur_hit_hi := 0, 0
+	if find_sel_is_current(doc) {cur_hit_lo, cur_hit_hi = doc_sel_range(doc)}
 	// A line longer than the cap renders as successive capped rows and columns
 	// past VISIBLE_COLS aren't drawn (crude long-line handling; proper horizontal
 	// scroll is a follow-up).
@@ -7358,6 +7362,22 @@ doc_draw :: proc(
 				link_spans = link_spans if link_spans != nil else make([dynamic]plat.Text_Span, 0, 4, context.temp_allocator)
 				// The row-relative segment (a wrapped link only colours its part here).
 				append(&link_spans, plat.Text_Span{start = h.span_start, len = h.span_len, color = g_theme[.Link]})
+			}
+			// The current hit's text (Hearth batch 6): On_Match_Current over the
+			// Find_Match_Current fill the selection draw paints, on exactly the
+			// rows find_sel_is_current says that fill is on. It rides the first
+			// producer, so it wins over syntax and rules; a Ctrl-held link over
+			// the same bytes keeps its own colour (the first producer's spans
+			// must not overlap).
+			if cur_hit_hi > cur_hit_lo && cur_hit_lo < start + n && cur_hit_hi > start {
+				s0, s1 := max(cur_hit_lo, start) - start, min(cur_hit_hi, start + n) - start
+				clash := false
+				for l in link_spans {if l.start < s1 && l.start + l.len > s0 {clash = true}}
+				if !clash {
+					link_spans = link_spans if link_spans != nil else make([dynamic]plat.Text_Span, 0, 1, context.temp_allocator)
+					append(&link_spans, plat.Text_Span{start = s0, len = s1 - s0, color = g_theme[.On_Match_Current]})
+					slice.sort_by(link_spans[:], proc(a, b: plat.Text_Span) -> bool {return a.start < b.start})
+				}
 			}
 
 			// Syntax spans on this row (nil hl_lexer -> zero cost). A URL inside a

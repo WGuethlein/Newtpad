@@ -100,7 +100,9 @@ when NEWTPAD_TESTS {
 						find_wait(d)
 						// The frame under the card first -- the same caret, the card shut: what
 						// the card covers (a gutter number turned current, say) is not its ink.
-						base_g := make(map[plat.Text_Instance]int, 256, context.temp_allocator)
+						// Keyed WITHOUT the colour: the current hit's glyphs change colour when the card opens.
+						Gk :: struct {pos, size, uv_min, uv_max: [2]f32}
+						base_g := make(map[Gk]int, 256, context.temp_allocator)
 						{
 							d.find.active = false
 							bg := make([dynamic]plat.Text_Instance, context.temp_allocator)
@@ -108,7 +110,7 @@ when NEWTPAD_TESTS {
 							plat.draw_capture(&bg)
 							render_frame(&rc, false)
 							plat.draw_capture(nil)
-							for g in bg {base_g[g] += 1}
+							for g in bg {base_g[Gk{g.pos, g.size, g.uv_min, g.uv_max}] += 1}
 							d.find.active = true
 						}
 						glyphs := make([dynamic]plat.Text_Instance, context.temp_allocator)
@@ -118,6 +120,13 @@ when NEWTPAD_TESTS {
 						plat.draw_capture(nil)
 						W := f32(width)
 						V := find_card(d, &h.text, W, find_env(&app, d))
+						if width == 1280 && dpi == 96 && chips == 0 && !replace {
+							// The current hit's text is On_Match_Current, on its five
+							// letters only (the fill alone left dark-theme text unreadable).
+							oncur := 0
+							for g in glyphs {if g.color == g_theme[.On_Match_Current] && g.size.x > 0 {oncur += 1}}
+							fc_chk(&bad, find_sel_is_current(d) && oncur == 5, fmt.tprintf("the current hit \"alpha\" draws its 5 letters in On_Match_Current (%d glyphs; on the hit %v)", oncur, find_sel_is_current(d)))
+						}
 						Box :: struct {
 							r:     ui.Rect,
 							what:  string,
@@ -142,7 +151,7 @@ when NEWTPAD_TESTS {
 						c := V.card
 						for g in glyphs {
 							if g.size.x <= 0 || g.size.y <= 0 {continue}
-							if n, under := base_g[g]; under && n > 0 {base_g[g] = n - 1;continue}
+							if n, under := base_g[Gk{g.pos, g.size, g.uv_min, g.uv_max}]; under && n > 0 {base_g[Gk{g.pos, g.size, g.uv_min, g.uv_max}] = n - 1;continue}
 							gx0, gy0, gx1, gy1 := g.pos.x, g.pos.y, g.pos.x + g.size.x, g.pos.y + g.size.y
 							// Only the card's glyphs: anything drawn over the card's box.
 							if !(gx0 < c.x + c.w && gx1 > c.x && gy0 < c.y + c.h && gy1 > c.y) {continue}
@@ -339,6 +348,12 @@ when NEWTPAD_TESTS {
 		fc_chk(&bad, !after && top_ok, fmt.tprintf("%s: after the clear the match is on screen and clear of the card (covered %v, %d rects, first y %.0f, card bottom %.0f, headroom %.0f)", label, after, n, q[0].pos.y if n > 0 else -1, V.card.y + V.card.h, find_headroom(d)))
 		if view == .Line_One {
 			fc_chk(&bad, find_headroom(d) > 0 && TOP_INSET >= find_headroom(d), fmt.tprintf("%s: line 1 cannot scroll, so the card asks for headroom (%.0f, inset %.0f)", label, find_headroom(d), TOP_INSET))
+			// The next hit is far from the card (line 3, column 0): the headroom
+			// the first one asked for goes, rather than pushing the view down for good.
+			l3 := doc_line_offset(d, 2)
+			d.anchor, d.cursor = l3, l3 + 4
+			_ = find_card_clear(d, t, V.card, px, char_w, H)
+			fc_chk(&bad, find_headroom(d) == 0, fmt.tprintf("%s: a later hit clear of the card gives the headroom back (%.0f)", label, find_headroom(d)))
 			find_close(d)
 			fc_chk(&bad, find_headroom(d) == 0 && d.find.headroom == 0, "...and closing the card gives it back")
 		}
