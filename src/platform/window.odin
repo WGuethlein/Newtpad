@@ -251,6 +251,11 @@ Key :: enum u16 {
 	// queued, and keys.txt refuses to bind it for that reason.
 	F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
 	Apps, // VK_APPS, the context-menu key
+	// The /? key (VK_OEM_2) and numpad /, for Ctrl+/ (Toggle Line Comment). Last,
+	// so no existing Key changes value. It is the US layout's slash; on a layout
+	// where VK_OEM_2 is another character the chord follows the key, not the
+	// character, as VS Code's does.
+	Slash,
 }
 
 // Chords the OS owns, which must reach DefWindowProc instead of the key queue.
@@ -356,6 +361,8 @@ vk_to_key :: proc "contextless" (vk: win.WPARAM) -> Key {
 		return .Minus
 	case win.VK_APPS:
 		return .Apps
+	case win.VK_OEM_2, win.VK_DIVIDE:
+		return .Slash
 	}
 	if vk >= win.WPARAM('A') && vk <= win.WPARAM('Z') {
 		return Key(u16(Key.A) + u16(vk - win.WPARAM('A')))
