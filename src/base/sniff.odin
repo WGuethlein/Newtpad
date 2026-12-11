@@ -1000,3 +1000,172 @@ sniff_ini :: proc(L: []string) -> (hits: int, ok: bool) {
 	}
 	return good + 1, good >= 3 && good * 100 >= 60 * den
 }
+
+// ---------------------------------------------------------------------------
+// 8. Markdown -- NOT part of sniff_type, and asked at one event only.
+//
+// sniff_type never says Markdown (the header says why: a wrong verdict costs far
+// more than a wrong CSV). The ONE caller is the program's paste into an empty,
+// untitled, never-typed tab (HANDOFF §6ee), and only after sniff_type said
+// Unknown. Even there one mark is not enough: `# note` is a shell comment, a
+// `- ` line is a note, `[x](y)` is a regex. It takes SNIFF_MD_MIN_MARKS DISTINCT
+// kinds of strong mark -- a heading AND a list, a fence AND a link -- because
+// prose that is not Markdown seldom carries two of them by accident.
+//
+// What each kind needs, conservative throughout (a miss is Plain Text, which is
+// what it was before; a false hit re-types someone's paste):
+//   - Heading: `#`..`######`, a blank, then text, at most 3 spaces in.
+//   - Fence: a ``` or ~~~ run of 3+ that a later run of the same char, at least
+//     as long, CLOSES. Lines inside a fence give no other mark (a `#` in a code
+//     block is a comment), and an unclosed fence gives none.
+//   - List: two or more CONSECUTIVE items (`- `, `* `, `+ `, `1. `, `1) `), at
+//     most 3 spaces in. An item whose text is `key: value` is not counted: that
+//     is YAML (`- name: install`), not a list.
+//   - Link: `[text](target)`, on a line not starting with `#` (so `# see
+//     [docs](url)` in a script is not two marks on one line), the target without
+//     blanks and shaped like an address: a `/`, `.`, `#` or `:` in it and no `|`.
+//     The corpus caught `[a-z](foo|bar)` (a regex) and `# see [x](y)` (a
+//     trailing shell comment) counting without that.
+//   - Table: a line with a `|` over a delimiter row (sniff_md_rule).
+//   - Front matter: `---` on line 1, closed by `---`/`...` within 40 lines, with
+//     a `key: value` line between.
+// And one veto: text where `key: value` lines at column 0 outside front matter
+// are 3 or more and at least 30% of the lines is a YAML or config snippet with
+// comments, whatever marks it carries.
+Md_Mark :: enum u8 {
+	Heading,
+	Fence,
+	List,
+	Link,
+	Table,
+	Front_Matter,
+}
+Md_Marks :: bit_set[Md_Mark]
+
+SNIFF_MD_MIN_MARKS :: 2 // distinct strong marks a paste needs to be called Markdown
+@(private = "file")
+SNIFF_MD_FM_LINES :: 40 // front matter closes within this many lines
+@(private = "file")
+SNIFF_MD_KV_VETO_PCT :: 30
+
+sniff_markdown :: proc(head: []u8, whole: bool) -> (marks: Md_Marks) {
+	if sniff_binaryish(head) {return}
+	lines_buf: [SNIFF_PHYS_MAX]string
+	L := lines_buf[:sniff_split(head, whole, lines_buf[:])]
+
+	start := 0
+	if len(L) > 0 && sniff_trim(L[0]) == "---" {
+		for j in 1 ..< min(len(L), SNIFF_MD_FM_LINES + 1) {
+			t := sniff_trim(L[j])
+			if t != "---" && t != "..." {continue}
+			for k in 1 ..< j {
+				if sniff_yaml_like(L[k]) {
+					marks += {.Front_Matter}
+					start = j + 1
+					break
+				}
+			}
+			break
+		}
+	}
+
+	content, kv := 0, 0
+	run := 0 // consecutive list items so far
+	fence_ch: u8
+	fence_n := 0 // open fence run length; 0 = not in a fence
+	for i := start; i < len(L); i += 1 {
+		l := L[i]
+		if sniff_blank(l) {
+			run = 0
+			continue
+		}
+		content += 1
+		ind := 0
+		for ind < len(l) && l[ind] == ' ' {ind += 1}
+		t := l[ind:]
+		// Fences first: inside one nothing else counts.
+		if ind <= 3 && len(t) >= 3 && (t[0] == '`' || t[0] == '~') {
+			c := t[0]
+			n := 0
+			for n < len(t) && t[n] == c {n += 1}
+			if n >= 3 {
+				if fence_n == 0 {
+					fence_ch, fence_n = c, n
+					run = 0
+					continue
+				}
+				if c == fence_ch && n >= fence_n && sniff_blank(t[n:]) {
+					marks += {.Fence}
+					fence_n = 0
+					continue
+				}
+			}
+		}
+		if fence_n > 0 {continue}
+		if ind == 0 && sniff_yaml_like(l) && !sniff_has_prefix(l, "- ") {kv += 1}
+		if ind <= 3 && sniff_md_heading(t) {marks += {.Heading}}
+		if ind <= 3 && sniff_md_item(t) {
+			run += 1
+			if run >= 2 {marks += {.List}}
+		} else {
+			run = 0
+		}
+		if len(t) > 0 && t[0] != '#' && sniff_md_link(t) {marks += {.Link}}
+		if i + 1 < len(L) && !sniff_md_rule(sniff_trim(l)) && sniff_index(l, "|") >= 0 && sniff_md_rule(sniff_trim(L[i + 1])) {
+			marks += {.Table}
+		}
+	}
+	if kv >= 3 && kv * 100 >= SNIFF_MD_KV_VETO_PCT * content {return {}}
+	return
+}
+
+// `## Title`: 1-6 `#`, a blank, then something that is not blank.
+@(private = "file")
+sniff_md_heading :: proc(t: string) -> bool {
+	n := 0
+	for n < len(t) && t[n] == '#' {n += 1}
+	if n < 1 || n > 6 || n >= len(t) || (t[n] != ' ' && t[n] != '\t') {return false}
+	return !sniff_blank(t[n:])
+}
+
+// `- x`, `* x`, `+ x`, `12. x`, `3) x` -- with text, and not `key: value`.
+@(private = "file")
+sniff_md_item :: proc(t: string) -> bool {
+	rest: string
+	switch {
+	case len(t) >= 2 && (t[0] == '-' || t[0] == '*' || t[0] == '+') && t[1] == ' ':
+		rest = t[2:]
+	case:
+		n := 0
+		for n < len(t) && n < 9 && lg_is_digit(t[n]) {n += 1}
+		if n == 0 || n + 1 >= len(t) || (t[n] != '.' && t[n] != ')') || t[n + 1] != ' ' {return false}
+		rest = t[n + 2:]
+	}
+	return !sniff_blank(rest) && !sniff_yaml_like(rest)
+}
+
+// `[text](target)` anywhere on the line: text not empty, target an address (see
+// the section header).
+@(private = "file")
+sniff_md_link :: proc(t: string) -> bool {
+	for i := 0; i < len(t); i += 1 {
+		if t[i] != '[' {continue}
+		j := i + 1
+		for j < len(t) && t[j] != ']' && t[j] != '[' {j += 1}
+		if j >= len(t) || t[j] != ']' || j == i + 1 {continue}
+		if j + 1 >= len(t) || t[j + 1] != '(' {continue}
+		k := j + 2
+		addr, alt := false, false
+		for k < len(t) && t[k] != ')' && t[k] != ' ' && t[k] != '\t' {
+			switch t[k] {
+			case '/', '.', '#', ':':
+				addr = true
+			case '|':
+				alt = true
+			}
+			k += 1
+		}
+		if k < len(t) && t[k] == ')' && k > j + 2 && addr && !alt {return true}
+	}
+	return false
+}

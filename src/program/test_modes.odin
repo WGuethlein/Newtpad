@@ -24818,6 +24818,86 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		mode_done("findalltest", bad)
 	}
 
+	// --- `newtpad pastemdtest` -- a paste into an empty, untitled, never-typed
+	// tab is typed Markdown on two distinct strong marks (HANDOFF §6ee) ---
+	//
+	// Through the real .Paste dispatch, on drive mode's VIRTUAL clipboard (the
+	// owner's is never opened). The corpus itself is base's unit test; this is
+	// the event: which tabs get the look, what it records, what it says.
+	@(private = "file")
+	pm_has_cell :: proc(a: ^App, d: ^Document, mt: ^plat.Text, label: string) -> bool {
+		buf: [STATUS_CELL_MAX]ui.Button
+		L := status_bar_layout(a, d, mt, 1280, 900, 7, &buf)
+		for c in L.cells {if strings.trim_space(c.label) == label {return true}}
+		return false
+	}
+
+	paste_md_test_run :: proc() {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		require_scratch_session("pastemdtest")
+		if !plat.drive_enable(fmt.tprintf("pastemdtest-%d", plat.drive_pid()), true) {
+			chk(&bad, false, "drive mode on, so the clipboard is the virtual one")
+			mode_done("pastemdtest", bad)
+			return
+		}
+		mt: plat.Text
+		plat.text_load_faces(&mt)
+		w: plat.Window
+		NOTE :: "Detected Markdown — File Type… to change"
+		README :: "# Project\n\nWhat it does.\n\n## Use\n\n- open it\n- type\n\nMore in [the guide](docs/guide.md).\n"
+
+		Case :: struct {
+			name:  string,
+			path:  string, // "" = untitled
+			typed: bool, // type a character and delete it before the paste
+			first: string, // a paste before the one under test ("" = none)
+			clip:  string,
+			want:  File_Type,
+			md:    bool, // the notice, the Sniffed source and the Markdown cell
+		}
+		cases := [?]Case {
+			{"README into a fresh untitled tab", "", false, "", README, .Markdown, true},
+			{"one heading-like line stays Plain", "", false, "", "# shopping\neggs\nmilk\n", .Plain, false},
+			{"one dash line stays Plain", "", false, "", "call Sam\n- maybe tomorrow\nthen bank\n", .Plain, false},
+			{"shell with # comments stays Plain", "", false, "", "# build\nset -e\n# clean\nrm -rf out\nmake # see [x](y)\n", .Plain, false},
+			{"CSV is decided by the CSV sniffer", "", false, "", "a,b,c\n1,2,3\n4,5,6\n7,8,9\n", .Csv, false},
+			{"typed first, then emptied: never re-typed", "", true, "", README, .Plain, false},
+			{"a second paste into a non-empty tab: never re-typed", "", false, "hello\n", README, .Plain, false},
+			{"an empty file with a name: its name decides", "notes.txt", false, "", README, .Plain, false},
+		}
+		for c in cases {
+			a: App
+			a.settings = settings_default()
+			d := new(Document)
+			d^ = doc_from_content(nil, c.path, .UTF8)
+			d.modified = false
+			app_activate(&a, app_add(&a, d))
+			if c.typed {
+				doc_insert_text(d, transmute([]u8)string("x"))
+				doc_backspace(d)
+			}
+			if c.first != "" {
+				plat.drive_clip_set(c.first)
+				command_dispatch(.Paste, {}, &a, &w, &mt, 10)
+				delete(a.notice)
+				a.notice = ""
+			}
+			plat.drive_clip_set(c.clip)
+			command_dispatch(.Paste, {}, &a, &w, &mt, 10)
+			pasted := d.pt.length > 0
+			noted := a.notice == NOTE
+			cell := pm_has_cell(&a, d, &mt, "Markdown")
+			ok := pasted && d.file_type == c.want && noted == c.md && cell == c.md && (!c.md || d.type_src == .Sniffed) && d.md_mode == .Off
+			chk(&bad, ok, fmt.tprintf("%s: type %v (want %v), source %v, notice %v, Markdown cell %v, view %v", c.name, d.file_type, c.want, d.type_src, noted, cell, d.md_mode))
+			app_destroy(&a)
+		}
+		mode_done("pastemdtest", bad)
+	}
+
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
 	// caller should then exit).
 	//
@@ -58733,6 +58813,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// Find in All Tabs (HANDOFF §6ee).
 		if os.args[1] == "findalltest" {
 			find_all_test_run()
+			return true
+		}
+
+		// `newtpad pastemdtest` -- one-argument, sweepable (drive mode's virtual
+		// clipboard; needs NEWTPAD_SESSION_DIR). Markdown on paste (HANDOFF §6ee).
+		if os.args[1] == "pastemdtest" {
+			paste_md_test_run()
 			return true
 		}
 

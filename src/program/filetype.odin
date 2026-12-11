@@ -335,7 +335,11 @@ Resolve_Why :: enum u8 {
 // THE ONLY RESOLVER: decide the type from the precedence rule and hand it to
 // doc_type_set. Called inside the constructors (doc_open, doc_from_content) and at
 // the events the file header lists -- never on an edit.
-doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
+//
+// `fresh` (Pasted_Into_Empty only): the tab was never typed in. Only then may the
+// content be called Markdown, and `md` reports that it was, so the caller can say
+// so (HANDOFF §6ee).
+doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (md: bool) {
 	if doc == nil || doc.kind != .Text {return}
 	// 1. The user's answer (or a remembered one) stands, across a reload and an
 	//    append. A Save As to an extension that names a DIFFERENT type drops it:
@@ -391,6 +395,14 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 	// that is already a Log is refined only by the user's definitions, as `.log`
 	// is above.
 	if lt, lok := langs_detect(doc, user_only = decided && st == .Log); lok {st, decided = lt, true}
+	// Markdown, the one type sniff_type never names: only at the first paste into
+	// an untitled tab nobody has typed in, only when nothing above decided, and
+	// only on two distinct strong marks (base.sniff_markdown). Recorded as
+	// Sniffed like any content verdict: it is not learned, enters no view, and
+	// File Type... overrides it.
+	if !decided && why == .Pasted_Into_Empty && fresh && doc_type_markdown_sniff(doc) {
+		st, decided, md = .Markdown, true, true
+	}
 	unattended := why == .Reload || why == .Appended || why == .Path_Changed || why == .Langs_Changed
 	if !decided {st = .Plain}
 	if unattended && prev_src == .Sniffed {
@@ -417,6 +429,7 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why) {
 	}
 	// 7. Nothing.
 	doc_type_set(doc, .Plain, .Default)
+	return
 }
 
 // Would the view `doc` is showing be impossible under type `t`? Untitled buffers
@@ -476,6 +489,16 @@ doc_type_sniff :: proc(doc: ^Document) -> base.Sniff_Result {
 	defer delete(buf)
 	got := base.pt_read(&doc.pt, 0, buf)
 	return base.sniff_type(buf[:got], doc.pt.length <= base.SNIFF_TYPE_BYTES)
+}
+
+// Does the head read as Markdown (base.sniff_markdown's two-mark rule)? The same
+// bounded, decoded read as doc_type_sniff.
+doc_type_markdown_sniff :: proc(doc: ^Document) -> bool {
+	n := min(base.SNIFF_TYPE_BYTES, doc.pt.length)
+	buf := make([]u8, n)
+	defer delete(buf)
+	got := base.pt_read(&doc.pt, 0, buf)
+	return card(base.sniff_markdown(buf[:got], doc.pt.length <= base.SNIFF_TYPE_BYTES)) >= base.SNIFF_MD_MIN_MARKS
 }
 
 // The type a content verdict names, or ok=false for Unknown.

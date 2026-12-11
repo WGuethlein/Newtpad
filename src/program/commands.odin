@@ -2118,10 +2118,16 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// rewriting on the way out would corrupt a paste into another editor.
 			norm := base.convert_line_endings(transmute([]u8)s, doc.eol, context.temp_allocator)
 			was_empty := doc.pt.length == 0
+			// Never typed in: no edit of any kind yet (every edit bumps revision,
+			// so typing and deleting it again does not count as fresh).
+			fresh := was_empty && doc.revision == 0
 			doc_insert_text(doc, norm)
 			// An untitled buffer gets one look at its content: the first paste
 			// into it while empty (doc_type_resolve bounds it). Typing never does.
-			if was_empty {doc_type_resolve(doc, .Pasted_Into_Empty)}
+			// Markdown is called only on a never-typed tab, and said quietly.
+			if was_empty && doc_type_resolve(doc, .Pasted_Into_Empty, fresh) {
+				app_note(app, "Detected Markdown — File Type… to change")
+			}
 		}
 	case .Save:
 		p := doc.path
