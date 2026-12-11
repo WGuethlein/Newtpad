@@ -13081,6 +13081,109 @@ Screenshots (scratchpad, not in the tree): before `splitraw\wheel\s04.png`, afte
 proc and one dispatch arm; the `defs` array is not touched), `version.odin`, this file.
 
 
+## 6ed. Line commands, word highlight + Select Next, Reopen Closed Tab, Recent Files (2026-12-11, v0.116.0, branch `feat/edit-commands`)
+
+Three of the five gaps in `docs/research/competitors-2026-12.md` §3.4 (gaps 1, 2 and 4; gaps 3 and 5
+are `feat/find-all-tabs`). New files: `linecmd.odin`, `wordhi.odin`, `recent.odin`,
+`test_editcmd.odin` (the bodies of the three new modes; their arms stay in `test_modes.odin` so
+`modeguardtest` reads them).
+
+### Gap 1 -- line editing commands (`linecmd.odin`)
+
+- **Duplicate Line** (Ctrl+Alt+D), **Delete Line** (Ctrl+Alt+K), **Join Lines** (Ctrl+J), **Toggle
+  Line Comment** (Ctrl+/), **Upper / Lower / Title Case**, **Trim Trailing Whitespace** (palette).
+- **One shape, `doc_sort_lines`':** resolve a whole-line region, read it once, build the
+  replacement, ONE `doc_replace_range` in a batch. So each is one undo step, a refusal changes
+  nothing, and a no-op pushes no undo entry. Every read is capped at `LINE_CMD_MAX_BYTES`
+  (= `SORT_MAX_BYTES`, 16 MB); a 100 MB single line costs one capped scan and a notice.
+- **Region rule:** the caret's line, or every line the selection touches, **except a selection
+  ending at column 0 of a line does not take that line** (VS Code). `doc_move_lines` now follows the
+  same rule -- a behaviour change for Alt+Up/Down.
+- Terminators are positional: Duplicate copies the region's own break (or the doc's EOL on an
+  unterminated last line); Delete on the last line takes the break *before* it. A file without a
+  final newline keeps none; CRLF stays CRLF.
+- **Toggle Line Comment** is VS Code's rule: off only when every non-blank line is commented; on
+  inserts `token + " "` at the common indent; blank lines untouched. The token is the new
+  `Type_Info.line_comment`: hand-lexed rows in `FILE_TYPES`, and a `.lang` definition's FIRST
+  `line_comment` marker (`langs_write_row`; documented in `docs/languages.md`). No token -> notice
+  `[NO LINE COMMENT FOR JSON]`.
+- **Case** uses `core:unicode` simple mappings; invalid UTF-8 bytes are copied. Its title table
+  holds only digraphs, so Title falls back to upper. A bare caret converts the word under it.
+- **Read-only views** (table, Preview) and a **live column rectangle** refuse *with a notice*
+  (`command_is_line_edit`); before, the read-only guard was silent for every command.
+- **Chords.** `Binding` has no shift bit (keys.txt rejects shift), so Sublime's Ctrl+Shift+D/K/T
+  cannot be expressed; Ctrl+Alt is the house "variant" pattern. Ctrl+/ needed a new platform
+  `Key.Slash` (VK_OEM_2 and keypad divide). Ctrl+R stays unbound.
+- **Menus.** The Edit dropdown had room for ONE more row at 720 px before running under the status
+  bar (the driver walk caught it; `menutest` did not). Toggle Line Comment joins the Format group;
+  the rest are chord-and-palette only. There is no submenu widget, so no "Convert Case" submenu.
+
+### Gap 2 -- selected-word highlight and Select Next (`wordhi.odin`)
+
+- A single-line word selection of 1..200 bytes lights its other **whole-word, case-sensitive** uses
+  on **visible rows only**, read under a per-frame budget (64 x `RENDER_LINE_CAP`, 256 hits). A bare
+  caret lights nothing. Off in table, Preview, a filter view the list does not own, a rectangle.
+- **One producer:** `find_match_rects`' body moved to `range_rects`, and the highlight draws through
+  it -- so wrap, field wrap, hanging indent and h-scroll agree with the find highlight by
+  construction. Theme role `Bg_Hover` (no new role); drawn below find matches and the selection.
+- **Ctrl+D (Select Next Occurrence):** no selection -> the caret's word; a selection -> its next
+  use (whole-word when the selection is a bounded word, substring otherwise), wrapping with
+  `[SELECT NEXT WRAPPED TO THE TOP]`. Scans at most 64 MB on the input thread, then says to use
+  Find. In the filter list it answers with a notice.
+- **Owed: multi-cursor.** Ctrl+D moves the one selection; there is no multi-caret model (the
+  column rectangle is the only multi-range selection). Ctrl+D adding a caret is the real feature.
+
+### Gap 4 -- Reopen Closed Tab and Recent Files (`recent.odin`)
+
+- **Reopen (Ctrl+Alt+T):** `request_close_tab` pushes a file-backed text tab (caret, selection,
+  top, wrap, field wrap, md mode, table) on a 20-entry stack; a torn-off tab is not closed and is
+  not pushed. Reopen reads the file **from disk** -- discarded edits stay discarded, untitled tabs
+  are not kept. A gone file -> notice, entry dropped.
+- **Persisted as `closed.txt` beside `session.txt`, not as a section of it.** Every session reader
+  takes each line after `active` with six or more fields as a TAB, so a section would come back as
+  phantom tabs in an older build (the §6dn rule). `session.txt` stays byte-for-byte format 6;
+  `reopentest` restores a previous-format store with no `closed.txt`. Loaded only for the window's
+  own store, not for adopted orphans.
+- **Recent Files:** `app_open_path` records the path in `recent.txt` beside `filetypes.txt`
+  (`session_root`), 30 entries, most recent first, case-folded dedupe. Same store discipline as
+  `filetypes.txt`: stamp-checked cache, re-read before every write, atomic write, a newer format
+  never overwritten, no store at all in a headless run without `NEWTPAD_SESSION_DIR`.
+- **File > Open Recent…** opens a palette pick mode (`Pick_Kind.Recent_Files`): name, folder
+  right-aligned and tail-clipped, a file missing when the list opened dimmed. Picking a gone file
+  removes it with `[X IS GONE - removed from Recent Files]`. Empty -> `[NO RECENT FILES]`.
+
+### Tests
+
+`linecmdtest`, `wordhitest`, `reopentest` (one argument; `reopentest` needs `NEWTPAD_SESSION_DIR`).
+Boundaries: first/last line, no final newline, CRLF, col-0 end, multi-byte, empty doc, undo/redo per
+case, read-only and rectangle refusal through `command_dispatch`, a 100 MB single line (every
+command under 2 s, refused), the shipped chords. `wordhitest`'s seam half compares the highlight's
+rects with `find_match_rects`' at a word-wrap boundary and across a `RENDER_LINE_CAP` row split.
+
+| Sabotage | Result |
+|---|---|
+| `line_cmd_region` without the column-0 rule | `FAIL selection ending at column 0 does not take that line: Ok "a\nb\na\nb\nc" (want "a\na\nb\nc")` (+8 more) |
+| `word_hi_ranges` without the read past the row end | `FAIL capped row split: 2 highlight rects == 4 find rects, position and size` |
+| `closed_reopen` without restoring cursor/anchor | `FAIL selection, scroll and wrap restored: [0,0] top 6 wrap true` |
+
+`filetypeseamtest` flagged `strings.equal_fold` on paths as type decisions; path identity goes
+through `same_file_name` instead.
+
+### Owed
+
+- Multi-cursor (above).
+- Delete Line, Join Lines, the case changes and Trim are palette/chord only; the Edit menu is full
+  at 720 px. A menu redesign (the UI direction work) is where they get rows.
+- The status bar's `*` stays after undoing back to the saved text (seen in the walk; pre-existing).
+
+**`main.odin`: one hunk**, in `render_frame` before the find-match draw: the word-highlight quads
+(`word_hi_rects`). Files touched besides the new ones: `window.odin`, `drive.odin` (Key.Slash),
+`keymap.odin`, `filetype.odin`, `highlight.odin`, `langs.odin`, `app.odin`, `commands.odin`,
+`doc.odin` (`doc_move_lines` col-0), `find.odin` (body moved to `range_rects`), `menu.odin`,
+`palette.odin`, `session.odin` (`closed_load`), `test_modes.odin` (three arms), `version.odin`,
+`docs/languages.md`, this file. Release exe 2,311,680 bytes.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -13157,7 +13260,7 @@ proc and one dispatch arm; the `defs` array is not touched), `version.odin`, thi
     `quadsdftest`, `scrollgrabtest`, `tabseamtest`, `lineidxtest [file]`, `selalltest`,
     `tablesorttest`, `csvedittest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
     `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`, `stalefocustest`, `mdseldragtest`,
-    `teartest`, `surfacetest`, `jsontest`
+    `teartest`, `surfacetest`, `jsontest`, `linecmdtest`, `wordhitest`, `reopentest` (§6ed)
   - Context menus (§6dp): `ctxmenuseamtest` (one `menu_layout`, drawn == laid out == clickable over
     6 surfaces × 3 windows × 4 scales × 11 anchors, the flip-left, the lane; and `doc_caret_point`
     against `doc_draw`'s caret), `ctxmenutargettest` (target by gen and `offset_epoch`; tab switch and
