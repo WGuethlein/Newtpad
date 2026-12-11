@@ -139,8 +139,10 @@ find_card_layout :: proc(in_: Find_Card_In, m: Find_Card_Metrics) -> (C: Find_Ca
 	// never takes more than about half the text area (an error message ellipsises).
 	cw := f32(0)
 	if in_.count_w > 0 {
-		cap_w := max(m.count_min, (fend - tl) * 0.55)
-		cw = clamp(in_.count_w, m.count_min, cap_w)
+		// 0.65: a pattern's reason ("Pattern: a ( or [ is not closed") fits at
+		// the card's full width. The width rounds UP, as the link's does.
+		cap_w := max(m.count_min, (fend - tl) * 0.65)
+		cw = clamp(f32(int(in_.count_w)) + 1, m.count_min, cap_w)
 		room := fend - tl - m.count_gap - m.text_min
 		if cw > room {cw = max(0, room)}
 		if cw < m.btn {cw = 0} // too narrow to say anything
@@ -199,7 +201,9 @@ find_card_layout :: proc(in_: Find_Card_In, m: Find_Card_Metrics) -> (C: Find_Ca
 	// --- the filter link ---
 	C.row_y[3] = ry
 	C.link_tx = fw(inner_l + m.field_pad)
-	lw := min(in_.link_w, iw - m.field_pad)
+	// Rounded UP to a whole pixel: fr rounds to nearest, and a box that rounds
+	// below the label's width makes the draw ellipsise a label that fits.
+	lw := min(f32(int(in_.link_w)) + 1, iw - m.field_pad)
 	C.link = fr(C.link_tx - m.link_pad, ry + 2, lw + 2 * m.link_pad, m.link_h - 4)
 	ry += m.link_h
 
