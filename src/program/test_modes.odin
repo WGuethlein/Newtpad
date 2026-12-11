@@ -2375,6 +2375,255 @@ when NEWTPAD_TESTS {
 		li_chk(bad, app_live_count(&b) == 1 && d != nil && d.path == "", "...and closing the last leaves one untitled tab")
 	}
 
+	// `newtpad followwindowstest` -- UI spec 1.6, Hearth batch 1. The registry
+	// rule (1 or missing = light, 0 = dark) on every case without touching the
+	// registry; the reserved name resolves by the cached answer; a NEW settings
+	// file follows Windows while an existing one keeps its theme (and a pre-1.6
+	// file with no theme line keeps Dark); a real window turns WM_SETTINGCHANGE
+	// "ImmersiveColorSet" -- and only that -- into theme_changed; the main loop's
+	// own procedure re-themes a Follow Windows instance at once and leaves an
+	// explicit choice alone; and the DWM dark-frame attribute follows the theme.
+	// g_system_light is SET here, never read from the machine.
+	@(private = "file")
+	follow_windows_test_run :: proc() {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, what: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", what)
+		}
+		if !require_scratch_session("followwindowstest") {
+			chk(&bad, false, "NEWTPAD_SESSION_DIR is set (settings.txt is written below)")
+			mode_done("followwindowstest", bad)
+			return
+		}
+		old_theme, old_light := g_theme, g_system_light
+		defer g_theme, g_system_light = old_theme, old_light
+		fmt.println("followwindowstest:")
+
+		// 1. The registry rule, as a pure function.
+		chk(&bad, plat.system_light_from_reg(1, true), "AppsUseLightTheme = 1 -> light")
+		chk(&bad, !plat.system_light_from_reg(0, true), "AppsUseLightTheme = 0 -> dark")
+		chk(&bad, plat.system_light_from_reg(0, false), "AppsUseLightTheme missing -> light")
+
+		// 2. Resolution by the cached answer; Obsidian and files are not paired.
+		g_system_light = false
+		chk(&bad, theme_resolve(THEME_FOLLOW_WINDOWS) == theme_dark(), "Follow Windows with the system dark resolves Dark")
+		g_system_light = true
+		chk(&bad, theme_resolve(THEME_FOLLOW_WINDOWS) == theme_light(), "Follow Windows with the system light resolves Light")
+		chk(&bad, theme_resolve("Dark") == theme_dark() && theme_resolve("Obsidian Dark") == theme_obsidian_dark(), "...while Dark and Obsidian Dark ignore it")
+		_, has_file := theme_active_file_path(THEME_FOLLOW_WINDOWS)
+		chk(&bad, !has_file && theme_export_target(THEME_FOLLOW_WINDOWS) == "Light Custom", "Follow Windows has no file and exports as the theme on screen (Light Custom)")
+		names := theme_available_names()
+		chk(&bad, len(names) > 0 && names[0] == THEME_FOLLOW_WINDOWS, "Follow Windows is first in the Settings list")
+
+		// 3. Settings: new file -> Follow Windows; existing file keeps its theme.
+		dir, _ := session_dir()
+		spath := fmt.tprintf("%s%csettings.txt", dir, '\\')
+		os.remove(spath)
+		chk(&bad, settings_load().theme_name == THEME_FOLLOW_WINDOWS, "no settings.txt: the theme is Follow Windows")
+		plat.file_write_atomic(spath, transmute([]u8)string("newtpad-settings 1\ntheme_name Dark\n"))
+		chk(&bad, settings_load().theme_name == "Dark", "a settings.txt naming Dark stays Dark")
+		plat.file_write_atomic(spath, transmute([]u8)string("newtpad-settings 1\nfont_size 15\n"))
+		chk(&bad, settings_load().theme_name == "Dark", "a settings.txt from before Follow Windows (no theme line) stays Dark")
+		plat.file_write_atomic(spath, transmute([]u8)string("newtpad-settings 1\ntheme_name Follow Windows\n"))
+		chk(&bad, settings_load().theme_name == THEME_FOLLOW_WINDOWS, "a settings.txt naming Follow Windows round-trips (the name has a space)")
+		os.remove(spath)
+
+		// 4. A real (hidden) window: only "ImmersiveColorSet" sets theme_changed.
+		w := plat.window_create("Newtpad followwindowstest", 320, 200, 2560, 32)
+		if w == nil || w.hwnd == nil {
+			chk(&bad, false, "window_create made a window")
+			mode_done("followwindowstest", bad)
+			return
+		}
+		defer plat.window_hide(w)
+		plat.window_send_setting_change(w, "Policy")
+		chk(&bad, !w.theme_changed, "WM_SETTINGCHANGE \"Policy\" does not flag a theme change")
+		plat.window_send_setting_change(w, "ImmersiveColorSetX")
+		chk(&bad, !w.theme_changed, "...nor does \"ImmersiveColorSetX\" (whole-string compare)")
+		plat.window_send_setting_change(w, "")
+		chk(&bad, !w.theme_changed, "...nor a null lParam")
+		plat.window_send_setting_change(w, "ImmersiveColorSet")
+		chk(&bad, w.theme_changed, "WM_SETTINGCHANGE \"ImmersiveColorSet\" flags it")
+
+		// 5. The main loop's procedure: dark -> light at runtime, no restart.
+		app: App
+		app.settings = settings_default() // Follow Windows
+		g_system_light = false
+		g_theme = theme_resolve(app.settings.theme_name)
+		dark_frame := false
+		theme_frame_sync(w, &dark_frame)
+		chk(&bad, g_theme == theme_dark() && dark_frame, "start: system dark, Follow Windows draws Dark and the frame is dark")
+		if v, ok := plat.window_get_dark_frame(w); ok {
+			chk(&bad, v, "...and the DWM reports attribute 20 on")
+		} else {
+			fmt.println("  note   the DWM does not report attribute 20 on this Windows (pre-20H1): read-back skipped")
+		}
+		g_system_light = true // what the registry now says; this mode never reads it
+		w.theme_changed = false
+		re0 := theme_follow_system(&app, w, false)
+		chk(&bad, !re0 && g_theme == theme_dark(), "no WM_SETTINGCHANGE: nothing re-themes even though the answer moved")
+		plat.window_send_setting_change(w, "ImmersiveColorSet")
+		re1 := theme_follow_system(&app, w, false)
+		theme_frame_sync(w, &dark_frame)
+		chk(&bad, re1 && g_theme == theme_light() && !w.theme_changed, "system flips to light: the same frame re-themes to Light, and the flag is consumed")
+		chk(&bad, !dark_frame, "...and the frame goes light")
+		if v, ok := plat.window_get_dark_frame(w); ok {chk(&bad, !v, "...and the DWM reports attribute 20 off")}
+
+		// 6. An explicit choice ignores the system.
+		for name in ([]string{"Dark", "Light"}) {
+			app.settings.theme_name = name
+			g_theme = theme_resolve(name)
+			want := g_theme
+			g_system_light = name == "Dark" // the opposite of the choice
+			w.theme_changed = true
+			re := theme_follow_system(&app, w, false)
+			chk(&bad, !re && g_theme == want, fmt.tprintf("explicit %s: a system flip leaves it %s", name, name))
+		}
+		mode_done("followwindowstest", bad)
+	}
+
+	// themetest's Hearth part (HANDOFF 6ef, UI spec 1.1-1.5): D's values are the
+	// spec's, every new role resolves in all four built-ins, the Md_* twins hold
+	// v0.117.0's values exactly, a v0.117.0 theme file loads and derives every new
+	// role from its own colours, `base dark` + one accent derives the accent family
+	// and nothing else, and #rrggbbaa parses and survives an export.
+	@(private = "file")
+	theme_hearth_test :: proc() -> (fail: bool) {
+		chk :: proc(fail: ^bool, ok: bool, what: string) {
+			if !ok {fail^ = true}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", what)
+		}
+		near8 :: proc(a, b: [4]f32) -> bool {
+			for i in 0 ..< 4 {if abs(a[i] - b[i]) > 0.5 / 255 + 0.0001 {return false}}
+			return true
+		}
+		d, l := theme_dark(), theme_light()
+		fmt.println("themetest (Hearth):")
+
+		// 1. The spec's values, both themes, for the roles batch 1 added (1.2).
+		spec := []struct {
+			role:        Color_Role,
+			light, dark: u32,
+		} {
+			{.Bg_Sunk, 0xF1EDE6, 0x242322}, {.Bg_Press, 0xE3DDD1, 0x393735}, {.Segment_On, 0xFFFFFF, 0x43413D},
+			{.Control_Border, 0x8F877B, 0x807B74}, {.Accent_Hover, 0x97451F, 0xEDA883}, {.Accent_Pressed, 0x823F1C, 0xD8865C},
+			{.On_Accent, 0xFFFFFF, 0x1C1B1A}, {.Accent_Text, 0x97451F, 0xE5946A}, {.Find_Match_Current, 0xE5A245, 0xC08A2E},
+			{.On_Match_Current, 0x1C1B1A, 0x1C1B1A}, {.Log_Error_Row, 0xFBEDE9, 0x2B201D},
+			{.Bg_Panel, 0xF3F0EA, 0x201F1E}, {.Bg_Base, 0xFCFBF8, 0x1C1B1A}, {.Bg_Raised, 0xFFFFFF, 0x2A2927},
+			{.Text_Muted, 0x6F675B, 0xA09B93}, {.Accent, 0xB0542A, 0xE5946A}, {.Find_Match_Bg, 0xF6E3B4, 0x54431F},
+		}
+		for s in spec {
+			chk(&fail, l[s.role] == hx(s.light) && d[s.role] == hx(s.dark), fmt.tprintf("%v is the spec's #%06X / #%06X", s.role, s.light, s.dark))
+		}
+		chk(&fail, l[.Lift] == hxa(0x3C2C1C12) && d[.Lift] == hxa(0x00000047) && l[.Scrim] == hxa(0x261E1657) && d[.Scrim] == hxa(0x00000080), "Lift and Scrim are the spec's, alpha included")
+		chk(&fail, l[.Text_Muted] == hx(HEARTH_QUIET_LIGHT) && d[.Text_Muted] == hx(HEARTH_QUIET_DARK), "the quiet grey is the one HEARTH_QUIET_* token (S1)")
+
+		// 2. Every Hearth role resolves in every built-in: set, and opaque unless
+		// it is one of the two alpha roles.
+		for b in THEME_BUILTINS {
+			t := b.make()
+			bad := 0
+			for r in THEME_HEARTH_ROLES {
+				if t[r].a == 0 {bad += 1}
+				if r not_in THEME_ALPHA_ROLES && t[r].a != 1 {bad += 1}
+			}
+			chk(&fail, bad == 0, fmt.tprintf("%s: all %d Hearth roles are set (%d not)", b.name, card(THEME_HEARTH_ROLES), bad))
+		}
+
+		// 3. The Obsidian themes derive D's roles from their own neutrals, and
+		// their twins ARE their chrome roles -- so their preview is unchanged.
+		for t, i in ([]Theme{theme_obsidian_dark(), theme_obsidian_light()}) {
+			name := "Obsidian Dark" if i == 0 else "Obsidian Light"
+			twins := t[.Md_Text] == t[.Text_Primary] && t[.Md_Bold] == t[.Text_Bright] && t[.Md_Secondary] == t[.Text_Secondary] && t[.Md_Muted] == t[.Text_Muted] && t[.Md_Accent] == t[.Accent] && t[.Md_Accent_Wash] == t[.Accent_Wash] && t[.Md_Mark] == t[.Find_Match_Bg] && t[.Md_Border] == t[.Border_Subtle]
+			chk(&fail, twins, fmt.tprintf("%s: every Md_* twin is its own chrome role", name))
+			chk(&fail, t[.Bg_Sunk] == t[.Bg_Panel] && t[.Accent_Text] == (t[.Accent_Hover] if i == 1 else t[.Accent]), fmt.tprintf("%s: D's roles derive from its own neutrals and accent", name))
+		}
+
+		// 4. The twins in Dark and Light hold v0.117.0's chrome values, read from
+		// the v0.117.0 export files in tools/theme-fixtures (8-bit, so within half
+		// a step). These are the files a user on v0.117.0 has on disk.
+		dir, dok := themes_dir_ensure()
+		chk(&fail, dok, "the scratch themes directory exists")
+		if !dok {return}
+		write :: proc(dir, name, body: string) -> string {
+			path := fmt.tprintf("%s%c%s.theme", dir, '\\', name)
+			plat.file_write_atomic(path, transmute([]u8)body)
+			return path
+		}
+		FIX_DARK :: #load("../../tools/theme-fixtures/dark-v0117.theme", string)
+		FIX_LIGHT :: #load("../../tools/theme-fixtures/light-v0117.theme", string)
+		TWIN :: [?][2]Color_Role {
+			{.Md_Text, .Text_Primary}, {.Md_Bold, .Text_Bright}, {.Md_Secondary, .Text_Secondary}, {.Md_Muted, .Text_Muted},
+			{.Md_Accent, .Accent}, {.Md_Accent_Wash, .Accent_Wash}, {.Md_Mark, .Find_Match_Bg}, {.Md_Border, .Border_Subtle},
+		}
+		for body, i in ([]string{FIX_DARK, FIX_LIGHT}) {
+			name := "Dark" if i == 0 else "Light"
+			builtin := d if i == 0 else l
+			p := write(dir, "hearth-v0117", body)
+			old := theme_load_file(p, theme_dark())
+			os.remove(p)
+			for tw in TWIN {
+				chk(&fail, near8(builtin[tw[0]], old[tw[1]]), fmt.tprintf("%s %v holds v0.117.0's %v (%v vs %v)", name, tw[0], tw[1], builtin[tw[0]], old[tw[1]]))
+			}
+			for r in ([]Color_Role{.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra, .Md_Link_Icon}) {
+				chk(&fail, near8(builtin[r], old[r]), fmt.tprintf("%s %v is still v0.117.0's", name, r))
+			}
+			// The v0.117.0 FILE: every Hearth role derived from its own colours
+			// (never D's), and its preview reads exactly the colours it set.
+			chk(&fail, old[.Bg_Sunk] == old[.Bg_Panel] && old[.Bg_Sunk] != builtin[.Bg_Sunk], fmt.tprintf("%s v0.117.0 file: Bg_Sunk derives from its own Bg_Panel, not D's", name))
+			chk(&fail, old[.Accent_Hover] != builtin[.Accent_Hover] && old[.Control_Border] != builtin[.Control_Border], fmt.tprintf("%s v0.117.0 file: the accent family and control border are its own", name))
+			tw_ok := true
+			for tw in TWIN {if old[tw[0]] != old[tw[1]] {tw_ok = false}}
+			chk(&fail, tw_ok, fmt.tprintf("%s v0.117.0 file: every twin equals the chrome role the file set -- its preview is v0.117.0's", name))
+			chk(&fail, old[.Lift] == hxa(0x00000018) && old[.Scrim] == hxa(0x00000066), fmt.tprintf("%s v0.117.0 file: Lift and Scrim take the spec's file defaults", name))
+		}
+
+		// 5. `base dark` + one accent line: the accent family follows, nothing
+		// else moves (UI spec 1.5's "D's chrome with its own accent").
+		{
+			p := write(dir, "hearth-accent", "base dark\naccent #00ff00\n")
+			t := theme_load_file(p, theme_light())
+			os.remove(p)
+			green := [4]f32{0, 1, 0, 1}
+			want := d
+			want[.Accent] = green
+			theme_derive_follow(&want, {.Accent})
+			chk(&fail, t == want, "base dark + accent #00ff00 is Dark with only the accent's dependants re-derived")
+			chk(&fail, t[.Accent_Hover] != d[.Accent_Hover] && t[.Accent_Pressed] != d[.Accent_Pressed] && t[.Find_Match_Current] != d[.Find_Match_Current] && t[.Md_Accent] == green && t[.Accent_Text] == green, "...the hover, pressed, current-hit, preview accent and accent text follow the green")
+			chk(&fail, t[.On_Accent] == d[.Bg_Base], "...and text on a light green accent is the page colour (luminance >= 0.4)")
+			chk(&fail, t[.Bg_Sunk] == d[.Bg_Sunk] && t[.Md_Text] == d[.Md_Text] && t[.Lift] == d[.Lift] && t[.Focus_Ring] == d[.Focus_Ring] && t[.Caret] == d[.Caret], "...while the surfaces, the preview text, Lift and the separately-named caret and ring keep Dark's")
+		}
+
+		// 6. #rrggbbaa: parsed, applied to any role, and the 7-digit form stays opaque.
+		{
+			p := write(dir, "hearth-alpha", "scrim #11223344\nlift #abcdef\ntext_muted #10203040\nbg_sunk #112233zz\n")
+			t := theme_load_file(p, theme_dark())
+			os.remove(p)
+			chk(&fail, t[.Scrim] == [4]f32{f32(0x11) / 255, f32(0x22) / 255, f32(0x33) / 255, f32(0x44) / 255}, fmt.tprintf("scrim #11223344 parses with its alpha (%v)", t[.Scrim]))
+			chk(&fail, t[.Lift] == [4]f32{f32(0xab) / 255, f32(0xcd) / 255, f32(0xef) / 255, 1}, "lift #abcdef (7 digits) is opaque")
+			chk(&fail, t[.Text_Muted].a == f32(0x40) / 255, "an alpha on a non-alpha role is applied, not clamped (spec 1.0)")
+			chk(&fail, t[.Bg_Sunk] == d[.Bg_Sunk], "bg_sunk #112233zz is malformed: the role keeps its base value")
+		}
+		// 7. A 7- and a 9-digit value round-trip through export.
+		{
+			t := d
+			t[.Scrim] = hxa(0x12345678)
+			t[.Bg_Sunk] = hx(0x9ABCDE)
+			if stale, sok := theme_active_file_path("Hearth Alpha Probe"); sok {os.remove(stale)}
+			target, path, ok := theme_export("Hearth Alpha Probe", t)
+			_ = target
+			if !ok {chk(&fail, false, "export for the alpha round-trip");return}
+			body, rerr := os.read_entire_file(path, context.temp_allocator)
+			back := theme_load_file(path, theme_light())
+			os.remove(path)
+			s := string(body) if rerr == nil else ""
+			chk(&fail, strings.contains(s, "\nscrim #12345678\n") && strings.contains(s, "\nbg_sunk #9ABCDE\n"), "export writes scrim as #12345678 and bg_sunk as #9ABCDE")
+			chk(&fail, back[.Scrim] == t[.Scrim] && back[.Bg_Sunk] == t[.Bg_Sunk], "...and both read back exactly")
+		}
+		return
+	}
+
 	// themetest's Obsidian part (HANDOFF 6dt): both themes resolve by name and are
 	// listed, every role is filled, the contrast rules the model holds Dark and
 	// Light to either pass or are one of Obsidian's documented exceptions (and an
@@ -2409,7 +2658,7 @@ when NEWTPAD_TESTS {
 			_, has_file := theme_active_file_path(want)
 			chk(&fail, !has_file && theme_export_target(want) == fmt.tprintf("%s Custom", want), fmt.tprintf("%s is a built-in: no file, exports as \"%s Custom\"", want, want))
 			unset := 0
-			for role in Color_Role {if th[role].a != 1 {unset += 1}}
+			for role in Color_Role {if th[role].a != 1 && role not_in THEME_ALPHA_ROLES {unset += 1}}
 			chk(&fail, unset == 0, fmt.tprintf("%s: every role is set and opaque (%d not)", want, unset))
 
 			// The model's contrast pairs. Obsidian's own palette fails four; they are
@@ -2450,10 +2699,11 @@ when NEWTPAD_TESTS {
 		for th, ti in ([]Theme{theme_dark(), theme_light()}) {
 			name := "Dark" if ti == 0 else "Light"
 			g_theme = th
-			chk(&fail, th[.Md_Done] == md_mute(th[.Text_Primary], MD_DONE_MUTE), fmt.tprintf("%s Md_Done is md_mute(Text_Primary, MD_DONE_MUTE), bit for bit", name))
-			chk(&fail, th[.Md_Strike] == th[.Text_Muted], fmt.tprintf("%s Md_Strike is Text_Muted", name))
-			chk(&fail, th[.Md_Table_Head] == th[.Bg_Raised], fmt.tprintf("%s Md_Table_Head is Bg_Raised", name))
-			chk(&fail, th[.Md_Table_Zebra] == th[.Table_Zebra], fmt.tprintf("%s Md_Table_Zebra is Table_Zebra", name))
+			// Hearth froze these at v0.117.0's values (the Md_* twins and the page
+			// they were muted toward), so they are no longer the chrome roles they
+			// were derived from: tools/theme-fixtures/*-v0117.theme hold the values.
+			chk(&fail, th[.Md_Strike] == th[.Md_Muted], fmt.tprintf("%s Md_Strike is Md_Muted", name))
+			chk(&fail, th[.Md_Link_Icon] == th[.Md_Muted], fmt.tprintf("%s Md_Link_Icon is Md_Muted", name))
 		}
 
 		// Through a file: on a Dark base an unnamed derived role follows its input;
@@ -2470,7 +2720,7 @@ when NEWTPAD_TESTS {
 		t1 := theme_load_file(p1, theme_dark())
 		want1 := theme_dark()
 		want1[.Text_Primary], want1[.Text_Muted] = theme_rgb(0, 0, 0), theme_rgb(0x10, 0x20, 0x30)
-		theme_derive(&want1, THEME_DERIVED)
+		theme_derive_follow(&want1, {.Text_Primary, .Text_Muted})
 		chk(&fail, t1[.Md_Done] == want1[.Md_Done] && t1[.Md_Done] != theme_dark()[.Md_Done], "a Dark-based file that retunes text_primary moves Md_Done with it")
 		chk(&fail, t1[.Md_Strike] == theme_rgb(0x10, 0x20, 0x30), "...and text_muted moves Md_Strike")
 		p2 := write(dir, "obsth-pin", "base dark\ntext_primary #000000\nmd_done #112233\n")
@@ -2478,7 +2728,7 @@ when NEWTPAD_TESTS {
 		chk(&fail, t2[.Md_Done] == theme_rgb(0x11, 0x22, 0x33), "a file that names md_done pins it")
 		p3 := write(dir, "obsth-obs", "base obsidian-dark\ntext_primary #000000\n")
 		t3 := theme_load_file(p3, theme_dark())
-		chk(&fail, t3[.Md_Done] == theme_obsidian_dark()[.Md_Done] && t3[.Bg_Base] == theme_obsidian_dark()[.Bg_Base], "base obsidian-dark overlays Obsidian Dark and re-derives nothing")
+		chk(&fail, t3[.Md_Done] == theme_obsidian_dark()[.Md_Done] && t3[.Bg_Base] == theme_obsidian_dark()[.Bg_Base], "base obsidian-dark overlays Obsidian Dark and re-derives none of its pinned preview roles")
 		p4 := write(dir, "obsth-obsl", "base obsidian-light\n")
 		chk(&fail, theme_load_file(p4, theme_dark()) == theme_obsidian_light(), "base obsidian-light is Obsidian Light")
 		for p in ([]string{p1, p2, p3, p4}) {os.remove(p)}
@@ -12823,6 +13073,74 @@ when NEWTPAD_TESTS {
 			d := doc_from_content(transmute([]u8)strings.clone(s), "p.md", .UTF8)
 			d.md_mode = .Preview
 			return d
+		}
+
+		fmt.println("-- the preview reads NO chrome role (UI spec 1.4, Hearth batch 1) --")
+		{
+			// The proof of 1.4 that does not depend on before/after pixels: render a
+			// document carrying every construct the preview colours, then render it
+			// again with every role the preview must NOT read set to a garbage
+			// colour -- the chrome's text, accent, wash, borders, surfaces, states.
+			// Only the page (Bg_Base), the selection (Selection_Doc), Link and the
+			// preview's own Md_* / Syn_* roles keep their values. A single byte of
+			// difference is a preview read of a chrome role; the twins exist so D can
+			// retune the chrome without moving the document.
+			FIX :: "---\ntitle: Hearth\ntags: [a, b]\n---\n# Heading one\n\n## Heading two\n\nPlain **bold** *ital* `code` ~~struck~~ ==marked== #tag [link](http://x) <span>html</span> <b>b</b>.[^1]\n\n- bullet\n  - nested\n1. numbered\n- [ ] open task with `code`\n- [x] done task with **bold** and [link](http://y)\n\n> a quote\n> > nested quote\n\n> [!note] A callout\n> body text\n\n| h1 | h2 |\n| --- | --- |\n| a | b |\n| c | d |\n\n---\n\n```odin\nx := 1 // c\n```\n\n![[missing.png]]\n\n$$x^2$$\n\n[^1]: the note\n"
+			keep :: proc(r: Color_Role) -> bool {
+				#partial switch r {
+				case .Bg_Base, .Selection_Doc, .Link:
+					return true
+				}
+				name := fmt.tprintf("%v", r)
+				return strings.has_prefix(name, "Md_") || strings.has_prefix(name, "Syn_")
+			}
+			shot :: proc(h: ^Headless_Gpu) -> []u8 {
+				d := doc_from_content(transmute([]u8)strings.clone(FIX), "hearth.md", .UTF8)
+				d.md_mode = .Preview
+				defer doc_close(&d)
+				bg := g_theme[.Bg_Base]
+				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
+				markdown_draw(&h.gfx, &h.quads, &h.text, &d, 16, 40, 960, 0, 900, Md_Anchor{})
+				buf, ok := plat.gfx_readback_bgra(&h.gfx, context.allocator)
+				return buf if ok else nil
+			}
+			for base, bi in ([]Theme{theme_dark(), theme_light()}) {
+				name := "Dark" if bi == 0 else "Light"
+				g_theme = base
+				a := shot(&h)
+				defer delete(a)
+				scr := base
+				n := 0
+				for r in Color_Role {
+					if keep(r) || scr[r].a == 0 {continue}
+					// A distinct loud colour per role, so two roles cannot swap
+					// unnoticed.
+					k := f32(int(r) % 7) / 7
+					scr[r] = {1 - k, k, 0.5 + k * 0.5, 1}
+					n += 1
+				}
+				g_theme = scr
+				b := shot(&h)
+				defer delete(b)
+				diff, first := 0, -1
+				if a != nil && b != nil && len(a) == len(b) {
+					for i in 0 ..< len(a) {
+						if a[i] != b[i] {
+							diff += 1
+							if first < 0 {first = i / 4}
+						}
+					}
+				}
+				// Non-blank, or "identical" would be two empty frames.
+				ink := 0
+				if a != nil {
+					bb := [3]u8{u8(base[.Bg_Base][2] * 255 + 0.5), u8(base[.Bg_Base][1] * 255 + 0.5), u8(base[.Bg_Base][0] * 255 + 0.5)}
+					for i := 0; i + 3 < len(a); i += 4 {if a[i] != bb[0] || a[i + 1] != bb[1] || a[i + 2] != bb[2] {ink += 1}}
+				}
+				pc(&bad, a != nil && b != nil && ink > 20000, fmt.tprintf("%s: the fixture rendered (%d inked px)", name, ink))
+				pc(&bad, a != nil && b != nil && diff == 0, fmt.tprintf("%s: %d chrome roles scrambled, preview pixels identical (%d bytes differ, first at px %d,%d)", name, n, diff, first % W if first >= 0 else -1, first / W if first >= 0 else -1))
+			}
+			g_theme = theme_dark()
 		}
 
 		fmt.println("-- the dump is what the DRAW painted: first ink right of a list bullet --")
@@ -29306,8 +29624,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					fnd, b, g, r := peak(buf_d, gx0, gx1, gy0, gy1, W, H)
 					dchk(&bad, fnd, "done task item: the plain-prose glyph is found on screen at all")
 					if fnd {
-						want := md_mute(g_theme[.Text_Primary], MD_DONE_MUTE)
-						bad_want := md_mute(g_theme[.Text_Muted], MD_DONE_MUTE) // the double-mute this test must reject
+						want := g_theme[.Md_Done] // the preview's own role since Hearth (Dark/Light freeze it at v0.117.0's single mute)
+						bad_want := md_mute(g_theme[.Md_Muted], MD_DONE_MUTE) // the double-mute this test must reject
 						dchk(
 							&bad, near(want, b, g, r, 24) && !near(bad_want, b, g, r, 10),
 							fmt.tprintf(
@@ -29439,8 +29757,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					px0 := cx - g.out
 					kb, kg, kr := peak(buf, int(px0 + g.key_x), int(px0 + g.key_x + g.key_w * 0.5), py0, py1, W, H)
 					vb, vg, vr := peak(buf, int(px0 + g.val_x), int(px0 + g.val_x + g.key_w * 0.5), py0, py1, W, H)
-					dchk(&bad, near(g_theme[.Text_Secondary], kb, kg, kr, 14), fmt.tprintf("front matter: the key is muted ink (bgr %d,%d,%d)", kb, kg, kr))
-					dchk(&bad, near(g_theme[.Text_Primary], vb, vg, vr, 14), fmt.tprintf("front matter: the value is primary ink at the value column (bgr %d,%d,%d)", vb, vg, vr))
+					dchk(&bad, near(g_theme[.Md_Secondary], kb, kg, kr, 14), fmt.tprintf("front matter: the key is muted ink (bgr %d,%d,%d)", kb, kg, kr))
+					dchk(&bad, near(g_theme[.Md_Text], vb, vg, vr, 14), fmt.tprintf("front matter: the value is primary ink at the value column (bgr %d,%d,%d)", vb, vg, vr))
 				}
 
 				// Selectable and copyable, like every other block (Part 1's rule).
@@ -47156,6 +47474,32 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// are not on Bg_Base.
 					{.Text_Primary, .Table_Zebra, 4.5, "body on a table zebra band"},
 					{.Scrollbar_Thumb, .Bg_Base, 3.0, "scrollbar thumb (non-text, 1.4.11)"},
+					// Hearth (UI spec 1.1, 1.2, 17): every pair the spec measures, on
+					// the surface it really sits on. The quiet grey is held on all
+					// four surfaces it appears on -- that is the S1 lock, and the row
+					// the prototype's #8F877B fails.
+					{.Text_Muted, .Bg_Panel, 4.5, "quiet grey on the frame (menu row, settings nav)"},
+					{.Text_Muted, .Bg_Raised, 4.5, "quiet grey on a raised surface (shortcuts in a menu)"},
+					{.Text_Muted, .Bg_Hover, 4.5, "quiet grey on a hovered row"},
+					{.Text_Muted, .Bg_Sunk, 4.5, "a field's placeholder"},
+					{.Text_Secondary, .Bg_Base, 4.5, "secondary text on the editor"},
+					{.Text_Secondary, .Bg_Raised, 4.5, "an inactive label on a card"},
+					{.Text_Primary, .Bg_Raised, 4.5, "text on a menu or the palette"},
+					{.Text_Primary, .Bg_Hover, 4.5, "text on a hovered or keyboard row"},
+					{.Text_Primary, .Bg_Press, 4.5, "text on a pressed row"},
+					{.Text_Primary, .Bg_Sunk, 4.5, "text in a field"},
+					{.Text_Primary, .Segment_On, 4.5, "the selected segment's label"},
+					{.Text_Primary, .Log_Error_Row, 4.5, "an ERROR line on its tint"},
+					{.On_Accent, .Accent, 4.5, "a lit chip or primary button"},
+					{.On_Accent, .Accent_Hover, 4.5, "a primary button under the pointer"},
+					{.Accent_Text, .Bg_Raised, 4.5, "matched letters in the palette"},
+					{.Accent_Text, .Bg_Hover, 4.5, "matched letters on the keyboard row"},
+					{.Accent_Text, .Accent_Wash, 4.5, "accent text on the wash"},
+					{.On_Match_Current, .Find_Match_Current, 4.5, "text on the current find hit"},
+					{.Danger, .Bg_Base, 4.5, "an error notice in the footer"},
+					{.Control_Border, .Bg_Raised, 3.0, "switch track / checkbox outline (non-text, 1.4.11)"},
+					{.Caret, .Bg_Base, 3.0, "the caret (non-text, 1.4.11)"},
+					{.Focus_Ring, .Bg_Raised, 3.0, "the focus ring on a card (non-text, 2.4.11)"},
 				}
 				cl := theme_light()
 				for th, ti in ([]Theme{d, cl}) {
@@ -47355,6 +47699,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				#partial switch role {
 				case .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey:
 					return true, "a callout type's identity colour, drawn on its own wash"
+				case .On_Match_Current:
+					return true, "text on the current find hit, a light amber fill in both themes (UI spec 1.2: #1C1B1A in both)"
 				}
 				return false, ""
 			}
@@ -47942,6 +48288,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			if theme_obsidian_test() {fail = true}
+			if theme_hearth_test() {fail = true}
 
 			return mode_done_flag("themetest", fail)
 		}
@@ -58058,6 +58405,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if mc_shot_run() != 0 {os.exit(1)}
 			return true
 		}
+		if os.args[1] == "followwindowstest" {
+			follow_windows_test_run()
+			return true
+		}
 
 		if os.args[1] == "mdzebratest" {
 			bad := 0
@@ -58138,9 +58489,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 				if !ok {return -1}
 				want := [3]u8 {
-					u8(g_theme[.Table_Zebra][2] * 255 + 0.5),
-					u8(g_theme[.Table_Zebra][1] * 255 + 0.5),
-					u8(g_theme[.Table_Zebra][0] * 255 + 0.5),
+					u8(g_theme[.Md_Table_Zebra][2] * 255 + 0.5),
+					u8(g_theme[.Md_Table_Zebra][1] * 255 + 0.5),
+					u8(g_theme[.Md_Table_Zebra][0] * 255 + 0.5),
 				}
 				n := 0
 				for i := 0; i + 3 < len(buf); i += 4 {
@@ -58165,9 +58516,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sbuf, sok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 				if sok {
 					wz := [3]u8 {
-						u8(g_theme[.Table_Zebra][2] * 255 + 0.5),
-						u8(g_theme[.Table_Zebra][1] * 255 + 0.5),
-						u8(g_theme[.Table_Zebra][0] * 255 + 0.5),
+						u8(g_theme[.Md_Table_Zebra][2] * 255 + 0.5),
+						u8(g_theme[.Md_Table_Zebra][1] * 255 + 0.5),
+						u8(g_theme[.Md_Table_Zebra][0] * 255 + 0.5),
 					}
 					// A short column of pixels just inside the pane's top, at an x
 					// inside the table's extent. Several rows of it so an exact
@@ -58186,7 +58537,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if many < 0 || one < 0 {
 				fmt.println("  (skipped: offscreen draw unavailable)")
 			} else {
-				zc(&bad, many > 0, fmt.tprintf("an 8-row table paints Table_Zebra pixels (%d)", many))
+				zc(&bad, many > 0, fmt.tprintf("an 8-row table paints Md_Table_Zebra pixels (%d)", many))
 				zc(&bad, one == 0, fmt.tprintf("...and a ONE-row table paints none (%d), so this is not a stray colour match", one))
 			}
 

@@ -40,6 +40,7 @@ window_wait_message :: proc(w: ^Window, timeout_ms: u32) {
 foreign dwmapi {
 	DwmExtendFrameIntoClientArea :: proc(hwnd: win.HWND, margins: ^MARGINS) -> win.HRESULT ---
 	DwmSetWindowAttribute :: proc(hwnd: win.HWND, attr: u32, value: rawptr, size: u32) -> win.HRESULT ---
+	DwmGetWindowAttribute :: proc(hwnd: win.HWND, attr: u32, value: rawptr, size: u32) -> win.HRESULT ---
 }
 
 // --- custom (borderless) window frame: we keep the OS resize/min/max behaviour
@@ -411,6 +412,11 @@ Window :: struct {
 	// Set when the DPI changed this frame; the program recomputes its layout
 	// metrics and re-rasterizes glyphs, then clears it.
 	dpi_changed:  bool,
+	// Set by WM_SETTINGCHANGE whose lParam names "ImmersiveColorSet": the user
+	// switched Windows between light and dark apps. The program re-reads the
+	// answer (system_apps_use_light) and re-resolves a Follow Windows theme, then
+	// clears it (UI spec 1.6).
+	theme_changed: bool,
 	// Invoked from WM_DPICHANGED *before* the window is resized, so the nested
 	// WM_SIZE repaint already uses the new scale. A poll-only flag would repaint
 	// a whole cross-monitor drag at the old scale, since the OS runs a modal loop.
@@ -970,6 +976,12 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		mmi := (^win.MINMAXINFO)(uintptr(lparam))
 		mmi.ptMinTrackSize.x, mmi.ptMinTrackSize.y = window_min_size(w.dpi)
 		return 0
+	case win.WM_SETTINGCHANGE:
+		// Only the light/dark switch is ours. lParam is a wide string naming the
+		// area that changed; compared by hand because this proc is contextless.
+		if lparam != 0 && wide_equals((^u16)(uintptr(lparam)), "ImmersiveColorSet") {
+			w.theme_changed = true
+		}
 	case win.WM_DPICHANGED:
 		// Order matters. The SetWindowPos below sends WM_NCCALCSIZE and WM_SIZE
 		// nested, and WM_SIZE runs the program's repaint callback — so the DPI and
@@ -1246,4 +1258,68 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		return 0
 	}
 	return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+// UI spec 1.6, Follow Windows: does Windows want LIGHT apps? Reads
+// HKCU\...\Themes\Personalize\AppsUseLightTheme. 1 or missing -> light; 0 ->
+// dark (system_light_from_reg holds the rule). One registry read; the program
+// caches it and calls this again only when WM_SETTINGCHANGE names
+// "ImmersiveColorSet" (Window.theme_changed). Never called by a headless or
+// driven instance: their answer is set, so a test cannot depend on the machine.
+system_apps_use_light :: proc() -> bool {
+	val: u32
+	size := u32(size_of(val))
+	st := win.RegGetValueW(
+		win.HKEY_CURRENT_USER,
+		win.L(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`),
+		win.L("AppsUseLightTheme"),
+		win.RRF_RT_REG_DWORD,
+		nil,
+		&val,
+		&size,
+	)
+	return system_light_from_reg(val, st == 0)
+}
+
+// The rule on its own, so a test can drive every case without a registry.
+system_light_from_reg :: proc(value: u32, present: bool) -> bool {
+	return !present || value != 0
+}
+
+// DWMWA_USE_IMMERSIVE_DARK_MODE (20): the DWM border, the snap preview and the
+// system menu follow the theme's base, not Windows' (UI spec 1.6). A no-op before
+// Windows 10 20H1, which is harmless.
+DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
+window_set_dark_frame :: proc(w: ^Window, dark: bool) {
+	if w == nil || w.hwnd == nil {return}
+	v := win.BOOL(dark)
+	DwmSetWindowAttribute(w.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &v, size_of(v))
+}
+
+// What the DWM holds for attribute 20, read back (follow_windows_test). ok=false
+// where the DWM does not answer for it (before Windows 10 20H1).
+window_get_dark_frame :: proc(w: ^Window) -> (dark: bool, ok: bool) {
+	v: win.BOOL
+	hr := DwmGetWindowAttribute(w.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &v, size_of(v))
+	return bool(v), win.SUCCEEDED(hr)
+}
+
+// Deliver WM_SETTINGCHANGE to the window as Windows does, naming rea (empty
+// = a null lParam). For followwindowstest: the real message through the real
+// window procedure.
+window_send_setting_change :: proc(w: ^Window, area: string) {
+	lp: win.LPARAM
+	if area != "" {lp = win.LPARAM(uintptr(rawptr(win.utf8_to_wstring(area, context.temp_allocator))))}
+	win.SendMessageW(w.hwnd, win.WM_SETTINGCHANGE, 0, lp)
+}
+
+// A NUL-terminated wide string against an ASCII literal, without the context
+// (the window procedure has none).
+@(private = "file")
+wide_equals :: proc "contextless" (p: ^u16, s: string) -> bool {
+	q := ([^]u16)(p)
+	for i in 0 ..< len(s) {
+		if q[i] != u16(s[i]) {return false}
+	}
+	return q[len(s)] == 0
 }

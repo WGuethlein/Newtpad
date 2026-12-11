@@ -205,7 +205,7 @@ def send(ns, cmd, **args):
 # --- start / stop ------------------------------------------------------------------
 
 def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAULT_EXE,
-          session=None, fresh=False, idle_exit=900, parent_pid=None, timeout=30.0):
+          session=None, fresh=False, idle_exit=900, parent_pid=None, timeout=30.0, system_theme=None):
     """Copy the exe into scratch, launch it driven, wait for its pipe, return hello."""
     exe = _check_exe(exe)
     st = _load_state(ns)
@@ -244,6 +244,10 @@ def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAUL
         argv += ["--size", size]
     if parent_pid:
         argv += ["--parent-pid", str(int(parent_pid))]
+    if system_theme:
+        # Follow Windows' answer ("light" / "dark"); a driven instance never reads
+        # the real registry, and the default is dark.
+        argv += ["--system-theme", system_theme]
     argv += opened
 
     env = dict(os.environ)
@@ -576,6 +580,7 @@ def main(argv=None):
     p.add_argument("--fresh", action="store_true", help="wipe the scratch session first")
     p.add_argument("--idle-exit", type=int, default=900)
     p.add_argument("--parent-pid", type=int, default=None)
+    p.add_argument("--system-theme", default=None, choices=["light", "dark"], help="Windows' app mode as Follow Windows sees it (default dark)")
 
     p = sub.add_parser("stop", help="quit the instance (hot-exit into scratch); kill it if it hangs")
     p.add_argument("--kill", action="store_true")
@@ -639,6 +644,9 @@ def main(argv=None):
     p.add_argument("entries", nargs="*", help="kind=answer or kind=path, e.g. confirm_discard=discard save_file=C:\\x.txt")
     p.add_argument("--clear", action="store_true")
 
+    p = sub.add_parser("system-theme", help="flip Windows' light/dark app mode as the instance sees it (WM_SETTINGCHANGE)")
+    p.add_argument("mode", choices=["light", "dark"])
+
     p = sub.add_parser("clock", help="advance the virtual clock (autosave, notices, caret)")
     p.add_argument("advance_ms", type=int)
 
@@ -652,7 +660,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "start":
-            r = start(a.ns, a.files, a.hidden, a.pos, a.size, a.exe, a.session, a.fresh, a.idle_exit, a.parent_pid)
+            r = start(a.ns, a.files, a.hidden, a.pos, a.size, a.exe, a.session, a.fresh, a.idle_exit, a.parent_pid, system_theme=a.system_theme)
         elif a.cmd == "stop":
             r = stop(a.ns, a.kill)
         elif a.cmd == "send":
@@ -688,6 +696,8 @@ def main(argv=None):
             r = send(a.ns, "clipboard", op=a.op, **({"text": a.text} if a.op == "set" else {}))
         elif a.cmd == "dialog":
             r = send(a.ns, "dialog", clear=a.clear, queue=[dialog_entry(e, a.ns) for e in a.entries])
+        elif a.cmd == "system-theme":
+            r = send(a.ns, "system_theme", light=(a.mode == "light"))
         elif a.cmd == "clock":
             r = send(a.ns, "clock", advance_ms=a.advance_ms)
         elif a.cmd == "wait":

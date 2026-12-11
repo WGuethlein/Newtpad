@@ -324,7 +324,10 @@ settings_default :: proc() -> Settings {
 		current_line = false, // spec §8: "off by default"
 		gutter = false, // spec §8: "off by default"
 		preview_font = "", // no preference: BODY_FAMILIES' order decides (Segoe UI, then the serifs)
-		theme_name = "Dark",
+		// A NEW settings file follows Windows (UI spec 1.6). An existing one
+		// keeps the theme it names, and one written before this default existed
+		// (no theme_name line) keeps the Dark it always meant: settings_load.
+		theme_name = THEME_FOLLOW_WINDOWS,
 	}
 }
 
@@ -371,6 +374,10 @@ settings_load :: proc() -> Settings {
 	if !err {
 		return s
 	}
+	// The file exists, so this is not a new install: Follow Windows is the
+	// default for a NEW settings file only (UI spec 1.6), and a file with no
+	// theme_name line was written when the default was Dark.
+	s.theme_name = "Dark"
 	for line in strings.split_lines(string(data), context.temp_allocator) {
 		parts := strings.split_n(strings.trim_space(line), " ", 2, context.temp_allocator)
 		if len(parts) < 2 {continue}
@@ -512,7 +519,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 		1 if s.current_line else 0,
 		1 if s.gutter else 0,
 		s.preview_font,
-		s.theme_name if s.theme_name != "" else "Dark",
+		s.theme_name if s.theme_name != "" else THEME_FOLLOW_WINDOWS,
 		s.field_wrap_types,
 	)
 	return strings.clone(body, allocator)

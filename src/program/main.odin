@@ -344,7 +344,17 @@ main :: proc() {
 	// theme_dark() for "Dark", an empty/corrupt settings.txt, or any name
 	// settings_load already rejected as unrecognized (see its "theme_name"
 	// case), so this can never leave g_theme at the zero value.
+	//
+	// Follow Windows (UI spec 1.6) reads Windows' app mode once, here, and again
+	// only when WM_SETTINGCHANGE names "ImmersiveColorSet" (the loop below). A
+	// driven instance never reads it: the driver says what it is.
+	system_theme_live := true
+	when NEWTPAD_TESTS {if g_driver.on {system_theme_live, g_system_light = false, g_driver.args.system_light}}
+	if system_theme_live {g_system_light = plat.system_apps_use_light()}
 	g_theme = theme_resolve(app.settings.theme_name)
+	// The DWM frame (border, snap preview, system menu) follows the theme's base.
+	dark_frame := !theme_is_light(&g_theme)
+	plat.window_set_dark_frame(window, dark_frame)
 
 	// The renderer is reusable so the WM_SIZE handler can repaint live during a
 	// window resize (the OS runs a modal loop that otherwise freezes this one).
@@ -477,6 +487,12 @@ main :: proc() {
 		// names the point that was clicked (context-menu spec §5).
 		if window.dpi_changed {menu_close(&app)}
 		window.dpi_changed = false
+		// Windows switched between light and dark apps: re-read it, and re-theme
+		// at once if the theme follows it (no restart, no animation -- spec 1.6).
+		theme_follow_system(&app, window, system_theme_live)
+		// Whatever changed the theme this frame (the line above, the Settings row,
+		// a theme file saved), the DWM frame follows its base.
+		theme_frame_sync(window, &dark_frame)
 
 		if window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed {
 			session_dirty = true

@@ -879,7 +879,7 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead,
 		e.indent = content
 		// A callout's body is ordinary text, not quote text: the innermost box
 		// decides.
-		if e.cls.path.e[e.cls.path.n - 1].kind == .Callout && !e.cls.ctitle {base_col^ = g_theme[.Text_Primary]}
+		if e.cls.path.e[e.cls.path.n - 1].kind == .Callout && !e.cls.ctitle {base_col^ = g_theme[.Md_Text]}
 		// A paragraph further down a quote it did not open: the quote's own top
 		// margin was spent on its first block; the air above this one is the
 		// paragraph gap the block above already carries.
@@ -1269,7 +1269,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 			py := y + b.y + (b.h - ph) * 0.5
 			r, e := ph * 0.5, hairline()
 			plat.quads_draw(gfx, qp, []plat.Quad{
-				{pos = {ox + b.x - padx, py}, size = {b.w + 2 * padx, ph}, color = g_theme[.Border_Subtle], radius = {r, r, r, r}},
+				{pos = {ox + b.x - padx, py}, size = {b.w + 2 * padx, ph}, color = g_theme[.Md_Border], radius = {r, r, r, r}},
 				{pos = {ox + b.x - padx + e, py + e}, size = {b.w + 2 * padx - 2 * e, ph - 2 * e}, color = g_theme[.Bg_Base], radius = {r - e, r - e, r - e, r - e}},
 			})
 		}
@@ -1281,7 +1281,7 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 		}
 		if len(lay.sh.line_boxes) > 0 {
 			lb := lay.sh.line_boxes[0]
-			plat.text_draw(gfx, text, fmt.tprintf("%d.", lay.cls.fnote), cx + sx(4), y + lb.y, md_scale(m.s, 0.875), g_theme[.Text_Muted], .Body)
+			plat.text_draw(gfx, text, fmt.tprintf("%d.", lay.cls.fnote), cx + sx(4), y + lb.y, md_scale(m.s, 0.875), g_theme[.Md_Muted], .Body)
 		}
 	}
 	path := lay.cls.path

@@ -1,0 +1,65 @@
+# Newtpad theme -- Dark v0117
+#
+# The v0.117.0 built-in, as theme_export wrote it (Hearth batch 1 fixture).
+#
+base dark
+
+# --- neutrals ---
+bg_base #221F1C
+bg_panel #1C1917
+bg_raised #2B2724
+bg_hover #302B27
+border_subtle #322D28
+border_strong #4A4339
+text_muted #9D9284
+text_dim #6F665C
+text_secondary #B3A897
+text_primary #CDC3B4
+text_bright #F2EBE0
+# --- accents ---
+selection_doc #33424A
+selection_list #3A352F
+caret #D99B62
+accent #D99B62
+accent_wash #302823
+focus_ring #D99B62
+scrollbar_thumb #746B61
+table_zebra #262320
+find_match_bg #4A3826
+link #97C3D8
+warning #E0A458
+danger #C0453B
+success #9DC9A0
+md_heading #E5B57F
+md_code #97C3D8
+md_code_bg #2A2723
+md_italic #C4B79F
+md_quote #A69B8B
+md_rule #3A342E
+md_done #A1988D
+md_strike #9D9284
+md_table_head #2B2724
+md_table_zebra #262320
+md_callout_blue #027AFF
+md_callout_cyan #53DFDD
+md_callout_green #44CF6E
+md_callout_orange #E9973F
+md_callout_red #FB464C
+md_callout_purple #A882FF
+md_callout_grey #9E9E9E
+md_link_icon #9D9284
+bookmark #97C3D8
+match_mark #D99B62
+# --- syntax ---
+syn_keyword #D193D1
+syn_string #67A2A2
+syn_number #E4B67D
+syn_comment #5E8F56
+syn_type #6887E8
+syn_punct #888176
+syn_json_key #EFE7DB
+syn_xml_tag #D193D1
+syn_xml_attr #E4B67D
+# syn_function #rrggbb  (unset: set it to colour these tokens)
+# syn_operator #rrggbb  (unset: set it to colour these tokens)
+# syn_important #rrggbb  (unset: set it to colour these tokens)

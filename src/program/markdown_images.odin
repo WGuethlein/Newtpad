@@ -391,7 +391,7 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 		strings.write_string(sb, lbl)
 		uoff := strings.builder_len(sb^)
 		strings.write_string(sb, emb.target)
-		append(draft, Md_Draft_Span{off = off, len = len(lbl), style = {.Wiki, .Bold}, color = g_theme[.Text_Primary], px = m.body, set = .Body_Bold, url_off = uoff, url_len = len(emb.target)})
+		append(draft, Md_Draft_Span{off = off, len = len(lbl), style = {.Wiki, .Bold}, color = g_theme[.Md_Text], px = m.body, set = .Body_Bold, url_off = uoff, url_len = len(emb.target)})
 		return
 	case emb.kind == .Note:
 		// Obsidian adds "Click to create"; Newtpad creates nothing (ledgered).
@@ -421,7 +421,7 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	e.embed_msg = true
 	off := strings.builder_len(sb^)
 	strings.write_string(sb, msg)
-	d := Md_Draft_Span{off = off, len = len(msg), color = g_theme[.Text_Secondary], px = md_embed_px(m), set = .Body}
+	d := Md_Draft_Span{off = off, len = len(msg), color = g_theme[.Md_Secondary], px = md_embed_px(m), set = .Body}
 	if emb.kind == .Note {
 		// A missing note is still Ctrl+clickable: it says there is no such note.
 		d.style = {.Wiki}
