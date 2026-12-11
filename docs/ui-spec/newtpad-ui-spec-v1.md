@@ -1,409 +1,649 @@
-# Newtpad UI specification v1
+# Newtpad UI specification v2 — direction D, "Hearth"
 
-Companion to `Newtpad Spec.dc.html` (visual reference, same content plus rendered
-examples). This file is the handoff copy.
+The target look of Newtpad from v0.118 on. It replaces the 2026-07 v1 text section by section and
+keeps v1's numbering, so a citation such as "ui-spec §4.1" or "§9.3" still lands on the section
+that now answers it. The companion `newtpad-ui-spec-v1.html` shows the tokens, type, radii and
+icons, and the pictures. The build order is
+[`docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`](../superpowers/specs/2026-12-11-ui-hearth-plan.md).
+
+Every section starts with a three-line note: what was **kept**, what was **changed**, what was
+**dropped**, and why. Read that note before you quote a section that existed in v1.
+
+Sources, in order of authority: the owner's decisions (§0), the D prototype
+(`docs/ui-redesign/direction-d/index.html`, its README and `shots/`), this text, the code at
+v0.117.0. The prototype is HTML and draws with a browser; where it does something the quad
+renderer cannot, this text says what is drawn instead, and this text wins.
 
 ---
 
 ## 0. How to use this document
 
-**This is a target state, not an audit of the codebase.** It was written from
-screenshots, `Light Custom.theme`, and the colour-rules file — nothing else. It does
-not know what is already implemented.
+> **Changed from the 2026-07 spec:** kept "target state, not an audit", "values not code shape",
+> and every lock except one. Changed: the menu-bar lock (merged row by default), the shell, and the
+> accessibility lock now names the grey it forces. Dropped: Monaspace Argon/Neon and the 2a shell.
+> Why: the owner chose direction D on 2026-12-11 and answered four questions (below).
 
-- Every item is a **value to verify against the code**, changed only where the code
-  disagrees.
-- Read **NEW** as *"if not already present."* The badge marks something not visible in
-  the screenshots. If it exists, the badge is wrong; the surrounding spec still applies.
-- Where the text says *"in the screenshots"*, that is the entire evidence. Confirm
-  before treating it as a defect.
-- **Do not refactor working code to match the structure implied here.** Struct names,
-  file layout and function boundaries in §9/§14/§19 are illustrative — including the
-  `Rect_Instance` struct and the HLSL in §19, which is the section most likely to be
-  copied verbatim. The numbers, colours, role names and behaviours are the deliverable;
-  the code shape is not.
-- Effort estimates in §20 assume building from nothing. Subtract what exists. The
-  *ordering* still holds — it is dependency-driven: theme → metrics struct → DPI → rest.
-- **If the code and this document conflict on a fact, the code wins.** If they conflict
-  on a value — a size, colour, or ratio — this document is the intended value, and the
-  reason is stated next to it.
+**This is a target state.** Unlike v1 it was written against the code at v0.117.0, so most
+sections name the procedure that draws a thing today and the producer that will own it. Where it
+says "today", that is a fact about v0.117.0; where it says "target", it is the deliverable.
 
-**Shell:** direction 2a — 40px tab rail with pill tabs, visible 30px menu bar that can
-be hidden, 26px status bar.
+- **Values are the deliverable, code shape is advice.** Struct and procedure names in §4–§19 that
+  do not exist yet are proposals. Sizes, colours, role names, wording and behaviour are binding.
+- **If the code and this document conflict on what exists, the code wins. On what should exist,
+  this document wins** unless the owner says otherwise (the rule from `README.md`).
+- **One layout per widget** (CLAUDE.md, HANDOFF §6j) is part of every widget section: each names
+  its single `*_layout` producer and which layer it lives in. **`ui` decides where things are and
+  `program` decides what they look like**: geometry in `src/ui` (pure arithmetic over `f32`,
+  `odin test`-able), paint and state in `src/program`.
+- Sizes are logical pixels at 96 DPI (100 %). §3 says how they scale.
 
-**Decisions locked from the client's answers:**
+**Shell (target):** one 40 px title-bar row — app mark · File Edit View · raised-card tabs · `+` ·
+drag area · search · caption buttons — over the editor, and a 28 px quiet footer with no border
+and no fill. Floating surfaces (menus, palette, find card, flyouts, notices, the Settings sheet,
+the question dialog) are raised cards with a 1 px border, a 12 px corner and a flat 3 px "lift".
 
-| | |
-|---|---|
-| It will be sold | Conventions beat cleverness; nothing invented where a standard exists |
-| Menu bar ships visible | Client lives in menus; buyers may live in the palette. Both first-class |
-| App owns the title bar | §4.1 lists what that obliges |
-| 1440p + 1080p, unknown future | DPI rounding is a hard rule — §3 |
-| Markdown is the priority | Redesigned inside the fixed cell grid — §9 |
-| Filter must stay smooth to 10 GB | Streaming pass, no modal — §14 |
-| Themes may use any colour | Warn once, never clamp — §17 |
-| Icon needed | Three directions in §16 |
-| Motion budget | 50ms |
-| Accessibility target | WCAG AA for all body text; respect reduced motion |
+### 0.1 Locks
+
+| | Lock | Source |
+|---|---|---|
+| Look | **Direction D "Hearth"**: C's structure (tabs on top, File / Edit / View visible, footer facts are buttons) with A's character (warm neutrals, one accent, calm spacing, Settings as a sheet). Not Windows-native looking. **Nothing from direction B.** | Owner, "D is the base" |
+| Accent | **Clay** `#B0542A` light / `#E5946A` dark. One accent, state only. No accent setting (§11.4). | Owner, Q1 = A |
+| Menu bar | **Ships visible. By default File / Edit / View share the title-bar row with the tabs.** A setting moves them to their own 30 px row. *Amends v1's "menu bar ships visible": the menu stays visible; its row is merged by default.* The v1 "Show menu bar: off" mode is removed (§11.4). | Owner, Q2 = A + "setting toggle? I personally like the same row" |
+| Tabs | **Raised card**: a small rounded card, detached from the bar. | Owner, Q3 = A |
+| Footer | **Quiet**: position and file type always; tab size, line endings, encoding on hover or when unusual; every cell is a button with a flyout. | Owner, Q4 = A |
+| Theme | **Default Follow Windows**; Light and Dark as choices. Dark is C's near-neutral dark, warmed (§1). | Owner: theme "should follow windows" |
+| Serif | **No serif by default.** "Reading font: Sans / Serif", default Sans. | Owner: "I DO NOT want serif on markdown by default, you can make it a setting" |
+| Preview | **The rendered Markdown document is not redesigned.** It stays matched to Obsidian (ui-spec-gaps C7, HANDOFF §6dr–§6dv). Only the chrome around it changes. The Obsidian Dark / Light themes stay. | Owner |
+| Settings | **A centred sheet over the dimmed editor**, mouse-first real controls. | Owner (from A) |
+| Audience | General Windows users who replace Notepad. Conventions beat cleverness. | Owner, v1 |
+| Title bar | The app owns it (§4.1's checklist). | v1, kept |
+| DPI | 1440p + 1080p side by side; rounding rules are hard rules (§3). | v1, kept |
+| Big files | The filter stays smooth to 10 GB; no modal, ever (§14). | v1, kept |
+| Themes | May use any colour. Warn once, never clamp (§17). | v1, kept |
+| Motion | 50 ms, five places (§18). | v1, kept |
+| Accessibility | **WCAG AA (4.5:1) for all text that is not disabled**, 3:1 for non-text controls. This lock is why the quiet grey is darker than the prototype's (§1.1, picture `s1-quiet-grey.png`). | v1, kept |
+| Questions | No Win32 message box for a question the app asks. One in-app dialog (§11.5). The crash reporter is the one exception. | D |
+
+### 0.2 Open questions (the work proceeds on the default)
+
+Each has a picture in `docs/ui-redesign/direction-d/shots/`. The prototype does not decide these,
+and each changes what gets built.
+
+| # | Question | Picture | Default |
+|---|---|---|---|
+| S1 | The quiet grey (footer, shortcuts, hints, descriptions): AA-adjusted, or the prototype's lighter grey that fails AA in light? | `s1-quiet-grey.png` | **A**, AA grey `#6F675B` / `#A09B93` |
+| S2 | Find options: an Options menu plus a chip for each option that is on, or four chips always visible? | `s2-find-options.png` | **A**, menu + active chips |
+| S3 | Obsidian Dark / Light and `.theme` files: a "More themes" list beside the three segments, or one list for everything? | `s3-theme-list.png` | **A**, segments + list |
+| S4 | In a narrow window, do the tabs or File / Edit / View give way first? | `s4-narrow-window.png` | **A**, tabs first, menus last |
 
 ---
 
 ## 1. Theme files
 
-Nine roles are added to the existing format. Everything in this document resolves
-through a role name — no hard-coded colour anywhere — so a themer can restyle the whole
-app and colour rules keep working across themes.
+> **Changed from the 2026-07 spec:** kept the role system, `base dark|light` inheritance, the
+> five palette rules and "warn, never clamp". Changed: every neutral and the accent of the built-in
+> Dark and Light themes, 14 new roles, `#rrggbbaa` in theme files, Follow Windows. Dropped: the
+> paste-ready v1 files (they described the old look). Why: D's surfaces (frame, sunk, press, lift,
+> scrim) have no role today, and a themer cannot change what has no name.
 
-### 1.0 New roles
+### 1.0 What a role is, today and after
 
-| Role | Purpose |
-|---|---|
-| `bg_hover` | Hover fill for any tab, menu item, settings row, palette row. If currently implicit, it needs a key: a themer cannot change what has no name. |
-| `accent_wash` | Fill behind a selected settings row / the filter band. Deriving it from `accent` by alpha breaks on a light custom theme. |
-| `focus_ring` | Defaults to `accent`; separable because a themer may want accent quiet and focus loud. |
-| `scrollbar_thumb` | If the thumb colour is not already a role, make it one. Sits on `bg_base`, needs 3:1. |
-| `table_zebra` | Alternating row fill in table view, replacing column rules (§10). |
-| `md_bold` | The role list has `md_italic` but no bold. If that is still true, bold has nowhere to go. |
-| `md_code_bg` | Code spans and fenced blocks need a fill, not just a foreground (§9). |
-| `md_rule` | Thematic breaks, table borders, h1/h2 underline in preview. |
-| `md_list_mark` | Bullets and ordinals. Quieter than `md_heading`, louder than body. |
+Today (`src/program/theme.odin`) a theme is `[Color_Role][4]f32`, 56 roles, four built-ins
+(`THEME_BUILTINS`: Dark, Light, Obsidian Dark, Obsidian Light), files in `%APPDATA%\Newtpad\themes\`
+parsed by `theme_load_file`: a `base <name>` line picks the built-in to inherit, then
+`role #rrggbb` lines overlay it; roles in `THEME_DERIVED` the file did not set are recomputed by
+`theme_derive`. **All of that stays.** The changes:
 
-### 1.1 Dark.theme (paste-ready)
+1. **New roles** (table 1.2). Each has a derivation, so a nine-line theme file still works and a
+   file written for v0.117.0 still loads (it gets D's shapes in its own colours).
+2. **`theme_parse_hex` accepts `#rrggbbaa`** as well as `#rrggbb`. Only `Lift` and `Scrim` are
+   meant to be translucent; an alpha on any other role is applied and named once in the contrast
+   notice (§17), never clamped.
+3. **Store alphas, not resolved hex** (v1 §1.3) is now literal: `Lift` and `Scrim` are stored with
+   their alpha and composited by the GPU.
+4. **The Markdown preview stops reading chrome roles** (1.4), so D can change the chrome without
+   changing a preview pixel.
 
-```
-# Newtpad theme -- Dark
-# Ratios in comments are against bg_base unless marked. All clear WCAG AA
-# for body text except text_dim, which is disabled-only (see §18).
+### 1.1 Neutrals and text — existing roles, new values
 
-base dark
+D's token names (the prototype's CSS variables) are kept in the first column so the prototype,
+the README and this text can be read side by side. Ratios are WCAG contrast, computed.
 
-# --- neutrals ---
-bg_base         #221F1C   # document surface, menu bar, settings page
-bg_panel        #1C1917   # tab rail, status bar -- the frame
-bg_raised       #2B2724   # active tab, menus, palette, table header
-bg_hover        #302B27   # NEW  any hoverable row or pill
-border_subtle   #322D28   # the only separator in the app, 1px
-border_strong   #4A4339   # table header rule, input underline
-text_muted      #9D9284   # 4.9  accelerators, help lines, hints
-text_dim        #6F665C   # 2.6  DISABLED ONLY -- never live text
-text_secondary  #B3A897   # 6.6  inactive tabs, status bar, chrome
-text_primary    #CDC3B4   # 9.2  document body -- the default
-text_bright     #F2EBE0   # 13.4 active tab label, titles
+| D token | Role (existing) | Light | Dark | Used for |
+|---|---|---|---|---|
+| `frame` | `Bg_Panel` | `#F3F0EA` | `#201F1E` | Title bar, own menu row, settings nav column. *Not the footer any more.* |
+| `editor` | `Bg_Base` | `#FCFBF8` | `#1C1B1A` | Document, footer, preview page, filter list. |
+| `raised` | `Bg_Raised` | `#FFFFFF` | `#2A2927` | Active tab, menus, palette, find card, flyouts, sheet, dialog, notice, select and stepper fills. |
+| `hover` | `Bg_Hover` | `#ECE7DE` | `#302F2D` | Hover on any row, button, tab, menu title; the open menu's title; keyboard row in a list. |
+| `line` | `Border_Subtle` | `#E5E0D6` | `#33312F` | The one frame hairline (under the title bar), separators, active tab border, gap rows. |
+| `line-2` | `Border_Strong` | `#D5CEC1` | `#43413E` | Border of every floating surface and of selects, steppers, secondary buttons. |
+| `text` | `Text_Primary` | `#2A2621` | `#F1EEE9` | Document text, labels. 14.5 : 1 / 14.9 : 1 on `editor`. |
+| `text` | `Text_Bright` | `#2A2621` | `#F1EEE9` | Same value as `Text_Primary`: D has one strong text colour. The role stays for themes and the table header. |
+| `text-2` | `Text_Secondary` | `#5F584E` | `#C3BEB6` | Menu titles, inactive tabs, secondary labels, quiet buttons. 6.8 / 9.3. |
+| `text-3` | `Text_Muted` | **`#6F675B`** | **`#A09B93`** | Footer, shortcuts, hints, descriptions, line numbers, gap rows. 5.4 / 6.2 on `editor`, ≥ 4.5 on `frame`, `raised`, `hover`. **The prototype's `#8F877B` / `#959088` measure 3.4 / 5.4 on `editor` and 2.9 / 4.2 on a hovered row; light fails the AA lock.** Open question S1. |
+| — | `Text_Dim` | `#A9A194` | `#6A6660` | Disabled labels and disabled icons only (WCAG exempts them). |
+| `sel` | `Selection_Doc` | `#E8DECF` | `#3D372F` | Text selection in the editor and preview. `text` on it 11.3 / 10.2. |
+| — | `Selection_List` | `#ECE7DE` | `#302F2D` | Keyboard row in a list = `hover`. D uses one fill for mouse and keyboard (§6.3). |
+| — | `Scrollbar_Thumb` | `#948D80` | `#746B61` | Unchanged values; 3.1 : 1 against the new `editor` in both (§8). |
+| — | `Table_Zebra` | `#F6F3EE` | `#211F1E` | Table view's alternate row (§10). |
 
-# --- accents ---
-selection_doc   #33424A   # text_primary on it: 8.9 -- test this, not bg_base
-selection_list  #3A352F   # keyboard cursor in settings/palette/table
-caret           #D99B62   # 7.3, drawn 2px wide
-accent          #D99B62   # 7.3  one accent, state only, never decoration
-accent_wash     #302823   # NEW  selected settings row, filter band
-focus_ring      #D99B62   # NEW  2px, 1px offset, every focusable thing
-scrollbar_thumb #3E3833   # NEW  3.0 against bg_base
-table_zebra     #262320   # NEW  every other table row
-find_match_bg   #4A3826   # non-current hits; current hit uses accent fill
-match_mark      #D99B62   # scrollbar tick marks
-link            #97C3D8   # 8.2, plus a 1px 35%-alpha underline
-warning         #E0A458   # 7.6
-danger          #C0453B   # white on it: 4.7 -- close hover, unsaved-close
-success         #9DC9A0   # 8.6
-filter_bg       #2E2823   # filter mode band -- a mode must be obvious
-filter_text     #E5B57F   # 8.4 on filter_bg
-bookmark        #97C3D8
+### 1.2 New roles
 
-# --- markdown ---
-md_heading      #E5B57F   # 8.4  all levels; size carries the level, not hue
-md_bold         #EFE7DB   # NEW  12.7 -- weight does the work, colour assists
-md_italic       #C4B79F   # 8.0  slanted face, very slightly cooler
-md_code         #97C3D8   # 8.2  same hue as link: both point elsewhere
-md_code_bg      #2A2723   # NEW  code span and fence fill
-md_quote        #A69B8B   # 5.6  quieter than body, plus a 2px accent bar
-md_rule         #3A342E   # NEW  --- breaks, table borders, h1/h2 underline
-md_list_mark    #D99B62   # NEW  bullets and ordinals only
+| D token | NEW role | Light | Dark | Derived, when a file does not set it | Used for |
+|---|---|---|---|---|---|
+| `sunk` | `Bg_Sunk` | `#F1EDE6` | `#242322` | `Bg_Panel` | Text fields, segmented tracks, inline code in the editor. |
+| `press` | `Bg_Press` | `#E3DDD1` | `#393735` | `Bg_Hover` moved 6 % toward `Text_Primary` | Pressed fill of rows, buttons, tabs, footer cells; the tab close glyph's hover. |
+| `seg-on` | `Segment_On` | `#FFFFFF` | `#43413D` | `Bg_Raised` (light base) / `Border_Strong` (dark base) | The selected segment of a segmented control. |
+| — | `Control_Border` | `#8F877B` | `#807B74` | `Text_Muted` mixed 50 % toward `Border_Strong` | The off-track of a switch and a checkbox outline: the controls whose shape is the only cue. 3.5 : 1 on `raised` (WCAG 1.4.11). |
+| `accent-2` | `Accent_Hover` | `#97451F` | `#EDA883` | `Accent` 15 % toward `Text_Primary` | Hover of a primary button. |
+| — | `Accent_Pressed` | `#823F1C` | `#D8865C` | `Accent` 25 % toward `Text_Primary` (light) / 10 % toward `Bg_Base` (dark) | Pressed primary button. |
+| `on-accent` | `On_Accent` | `#FFFFFF` | `#1C1B1A` | white if `Accent` luminance < 0.4, else `Bg_Base` | Text and icons on an accent fill. 5.1 / 7.2. |
+| — | `Accent_Text` | `#97451F` | `#E5946A` | `Accent_Hover` (light base) / `Accent` (dark base) | The accent as 12–13 px TEXT: link buttons ("Show all lines"), chips, matched letters in the palette. Light `Accent` is 4.1 : 1 on `hover` and 4.2 on `wash`, below AA; `#97451F` is 5.4 / 5.5. |
+| `mark-cur` | `Find_Match_Current` | `#E5A245` | `#C08A2E` | `Find_Match_Bg` 40 % toward `Accent` | The current find hit's fill, plus a 1 px `Accent` ring. |
+| — | `On_Match_Current` | `#1C1B1A` | `#1C1B1A` | `#1C1B1A` | Text on the current hit (7.9 / 5.7). Dark `text` on `#C08A2E` would be 2.6. |
+| `log-row` | `Log_Error_Row` | `#FBEDE9` | `#2B201D` | `Danger` at 8 % over `Bg_Base` | Full-width tint behind a log line whose level token is ERROR, FATAL or CRITICAL (Log types only; §8). |
+| `lift` | `Lift` | `#3C2C1C12` | `#00000047` | `#00000018` | The flat 3 px offset rect under a floating surface (§19). |
+| `scrim` | `Scrim` | `#261E1657` | `#00000080` | `#00000066` | Full-window dim behind the Settings sheet, the question dialog and the palette. |
 
-# --- syntax: five hues, one job each ---
-syn_keyword     #D3A9CD   # 7.4  mauve -- language words
-syn_string      #9DC9A0   # 8.6  green -- literal content
-syn_number      #E5B57F   # 8.4  amber -- numbers, true/false/null
-syn_comment     #9D9284   # 4.9  grey -- AA, so comments stay readable
-syn_type        #97C3D8   # 8.2  blue -- types, tags, references
-syn_punct       #A69B8B   # 5.6  braces, pipes, commas
-syn_json_key    #EFE7DB   # 12.7 keys are the index you scan: brightest
-syn_xml_tag     #D3A9CD   # tags are keywords
-syn_xml_attr    #E5B57F
-```
+Existing state roles, new values:
 
-### 1.2 Light.theme (paste-ready)
+| D token | Role | Light | Dark |
+|---|---|---|---|
+| `accent` | `Accent`, `Caret`, `Focus_Ring`, `Match_Mark` | `#B0542A` | `#E5946A` |
+| `wash` | `Accent_Wash` | `#F6E8DE` | `#3A2A21` |
+| `danger` | `Danger` | `#B3261E` | `#F08A7E` |
+| `warn` | `Warning` | `#8A5D00` | `#E3B65E` |
+| `ok` | `Success` | `#2F6B47` | `#9DC9A0` |
+| `mark` | `Find_Match_Bg` | `#F6E3B4` | `#54431F` |
 
-Not a second design — the same file with different values. Two deliberate departures
-from the current light theme: the page is `#FAF8F3` rather than pure white so it does
-not glare beside a dark desktop, and the neutrals are warm rather than blue-grey, which
-is most of what makes the current light theme feel like a dev tool.
+`Link` and `Bookmark` keep their v0.117.0 values; batch 1 re-measures them on the new `editor`
+(both moved by under 3 %).
 
-```
-# Newtpad theme -- Light
+**The caption close button's red is not a role.** `#C42B1C` on hover, `#A3251A` pressed, white
+glyph (5.7 : 1): it is the Windows convention, it must look the same in every theme, and a themer
+recolouring it is the bug, not the feature.
 
-base light
+**Count:** 14 new roles here, 56 → 70, plus up to five `Md_*` twins (§1.4). All 14 derive, so none is required in a file. This is above the
+"66 became 25" bar of HANDOFF §6v deliberately: each is a surface or state D draws and a themer
+could reasonably want; none is a per-widget role.
 
-# --- neutrals ---
-bg_base         #FAF8F3   # warm paper, not white
-bg_panel        #EEEAE2
-bg_raised       #FFFFFF   # raised is lighter than base in light themes
-bg_hover        #E8E3D9
-border_subtle   #DED8CC
-border_strong   #B9B0A2
-text_muted      #6B6156   # 5.4
-text_dim        #9A9186   # 2.6  disabled only
-text_secondary  #5F574D   # 7.1
-text_primary    #3D372F   # 10.4
-text_bright     #2C2620   # 13.9
+### 1.3 Rules the palette obeys (kept from v1, two amended)
 
-# --- accents ---
-selection_doc   #CFDBE2   # text_primary on it: 9.6
-selection_list  #DCD6CA
-caret           #A05A1E   # 4.8
-accent          #A05A1E   # 4.8
-accent_wash     #F2E6D8
-focus_ring      #A05A1E
-scrollbar_thumb #C9C2B5   # 3.0 against bg_base
-table_zebra     #F4F1EA
-find_match_bg   #F0DFBE
-match_mark      #A05A1E
-link            #1F5F78   # 6.4
-warning         #9A5A12   # 5.1
-danger          #B23A30   # white on it: 5.4
-success         #2F6B47   # 5.9
-filter_bg       #F3E8D9
-filter_text     #7A4A12   # 6.2 on filter_bg
-bookmark        #1F5F78
+- **One accent, state only.** Caret, focus ring, the dirty dot, checkmarks, a switch that is on,
+  the primary button, matched letters, the selected nav row's bar, the matching-lines wash, a
+  current find hit's ring. Nothing decorative is clay. *(Kept.)*
+- **Warm neutrals.** D's are warmer than C's grey and cooler than v1's paper; chroma stays under
+  0.02. *(Kept.)*
+- **Five syntax hues, no more.** *(Kept.)*
+- **Type does hierarchy, colour does state.** *(Kept.)*
+- **Measure text on what it sits on** — every pair above is measured on its real surface. *(Kept.)*
+- **Amended: shadows are flat.** No blur anywhere; the one "shadow" is `Lift` (§19).
+- **Amended: chrome and preview are separate palettes.** §1.4.
 
-# --- markdown ---
-md_heading      #8A5416   # 6.1
-md_bold         #2C2620   # 13.9
-md_italic       #5C5240   # 7.4
-md_code         #1F5F78   # 6.4
-md_code_bg      #F0EDE4
-md_quote        #6B6156   # 5.4
-md_rule         #DED8CC
-md_list_mark    #A05A1E
+### 1.4 The preview keeps its colours
 
-# --- syntax ---
-syn_keyword     #7A3F77   # 6.8
-syn_string      #2F6B47   # 5.9
-syn_number      #8A5416   # 6.1
-syn_comment     #6B6156   # 5.4
-syn_type        #1F5F78   # 6.4
-syn_punct       #5F574D   # 7.1
-syn_json_key    #2C2620   # 13.9
-syn_xml_tag     #7A3F77
-syn_xml_attr    #8A5416
-```
+The preview reads eight chrome roles today: `Text_Primary`, `Text_Bright`, `Text_Secondary`,
+`Text_Muted`, `Accent`, `Accent_Wash`, `Bg_Raised`, `Border_Subtle` (and `Link`,
+`Selection_Doc`, `Bg_Base`), across `markdown*.odin`. D changes six of them. **Target: every
+preview read of a chrome role goes through an `Md_*` role whose built-in value in Dark and Light
+is exactly what that chrome role held at v0.117.0.** Reuse an existing `Md_*` role where its value
+is already identical; otherwise add one (expected: `Md_Text`, `Md_Muted`, `Md_Secondary`,
+`Md_Accent`, `Md_Accent_Wash`; each derives from the chrome role it replaces, so file themes do
+not change). The Obsidian themes state the same values they state today.
 
-### 1.3 Rules the palette obeys
+Two things in the preview do change, on purpose: the page colour (`Bg_Base`, so the preview and the
+editor pane of a Split stay one surface: `#FAF8F3` → `#FCFBF8`, `#221F1C` → `#1C1B1A`) and the
+selection colour (`Selection_Doc`, which is chrome state). The plan's batch 1 proves the rest with
+a pixel comparison (`mdparitytest` / `mdcontshot` before and after, masked to the page colour).
 
-- **One accent, state only.** If a colour is not saying *selected / dirty / focused /
-  found / dangerous*, it is a neutral. This single rule is what separates the design
-  from the accent-on-everything look.
-- **Warm neutrals, chroma under 0.02.** Every grey carries a trace of the accent's hue.
-  Cold greys read as tooling; warm greys read as paper. This is most of the "cosy".
-- **Five syntax hues, no more.** A sixth always looks arbitrary. Distinguish further
-  token types by lightness within a hue — that is why `syn_json_key` is bright neutral
-  rather than a new colour.
-- **Type does hierarchy, colour does state.** Heading level is size and weight, never
-  hue; that is why all six markdown heading levels share `md_heading`.
-- **Measure text on what it sits on.** Selection, find matches and the filter band all
-  change the background under text; each pair is listed with its own ratio.
-- **Store alphas, not resolved hex.** Where a value is "12% accent", keep it as an alpha
-  over the surface so it stays correct when a user replaces `accent`. The files above
-  resolve them only for readability.
+### 1.5 Syntax colours and the built-in themes
+
+- **`Syn_*` roles keep their v0.117.0 values in Dark and Light.** They were tuned in HANDOFF
+  §6x and re-measure above their old ratios on D's backgrounds (light page is 1 % lighter, dark
+  page 3 % darker). The prototype's three small differences (JSON string green, number amber, bold
+  keys) are a later tuning pass, not part of D.
+- **Built-in names do not change.** "Dark" and "Light" now mean D's dark and light. The v0.117.0
+  values are not kept as a "Classic" theme (principle 3); a user who wants them back writes a
+  theme file, and the v0.117.0 files in git are that file.
+- **Obsidian Dark and Obsidian Light stay**, full themes, as today. Their new roles derive from
+  their neutrals, so the chrome is Obsidian-coloured with D's shapes, and their preview is
+  unchanged by construction.
+- **A user's existing `.theme` files keep working.** `base dark` / `base light` now inherit D's
+  values for every role the file does not set. A file that set only `accent` gets D's chrome with
+  its own accent — which is the point of `base` inheritance (v1 §17).
+
+### 1.6 Follow Windows
+
+`Settings.theme_name` gains the reserved value **`"Follow Windows"`**, the default for a new
+settings file. An existing `settings.txt` keeps the name it has (the owner's current "Dark" stays
+Dark). Resolution, in `theme_resolve`:
+
+- Read `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`
+  (DWORD). 1 or missing → **Light**; 0 → **Dark**. One registry read, cached; re-read only on
+  `WM_SETTINGCHANGE` whose `lParam` string is `"ImmersiveColorSet"`.
+- A change applies at once, in the next frame, with no animation (§18).
+- Follow Windows pairs the two built-ins. It does not pair Obsidian Dark / Light or file themes.
+- Every resolved theme also sets `DWMWA_USE_IMMERSIVE_DARK_MODE` (attribute 20) on the window, so
+  the DWM border, the snap preview and the system menu match the theme's `base`.
+- High contrast overrides all of this (§17.2).
 
 ---
 
-## 2. Metrics & type
+## 2. Metrics, type, icons
 
-Logical pixels at 100%. 4px base unit; every row height is a multiple of 2. Scale by DPI
-then round per §3 — never emit a fractional rect.
+> **Changed from the 2026-07 spec:** kept the 4 px grid, "measure once, round once", the editor
+> metrics, "nothing below 11.5 px". Changed: every chrome height and radius (title bar with menus,
+> 30 px menu rows, 12 px floating corners), the chrome face (Segoe UI Variable, proportional), an
+> icon set. Dropped: Monaspace Argon and Neon, the tab rail metrics, the 26 px status bar, the
+> mono accelerator column. Why: D's look; Argon was "the single most coder-y thing" (README).
 
 ### 2.1 Chrome
 
 ```
-tab rail height          40      bg_panel
-tab height / radius      30 / 6  bg_raised when active, bg_hover on hover, else none
-tab min / max width      132 / 220
-tab padding              0 9 0 12    (0 9 0 4 when the dirty slot is present)
-dirty slot               8       reserved on EVERY tab so nothing shifts
-tab gap                  3
-close button             16 box inside a 24 hit area
-new-tab button           30 x 30, radius 6
-caption button           46 x 40, 1px geometry inside a 10 x 10 box
-menu bar height          30      bg_base
-menu item                22 tall, radius 4, padding 0 10
-status bar height        26      bg_panel, 1px border_subtle on top
-status cell padding      0 12, 1px border_subtle between cells
+title bar row            40      Bg_Panel, 1 px Border_Subtle at the bottom (the one frame hairline)
+  left padding           12
+  app mark               16 x 16, then 6 gap
+  menu title (File...)   26 tall, padding 0 8, radius 6, Text_Secondary 13 px
+  menu/tab divider       1 x 16 Border_Strong, margin 0 10 0 6
+tab                      30 tall (5 above, 5 below in the row), radius 8 all corners
+  padding                0 4 0 12 (label, then the 22 px close slot)
+  width                  natural = label + 12 + 4 + 22 + 6; clamped to [96, 200]
+  gap between tabs       4
+  close slot             22 x 22, radius 6; hit area 24 x 30 (full tab height)
+  dirty dot              7 px circle, Accent, centred in the close slot
+new-tab button           28 x 28, radius 6, 2 left margin
+drag area                the remaining width, min 40 (24 at the 360 floor)
+search button            32 x 28, radius 6, 4 right margin
+caption button           46 x 40, glyph box 10 x 10
+own menu row (option)    30 tall, Bg_Panel, padding 0 8, 1 px Border_Subtle at the bottom
+footer                   28 tall, Bg_Base, no border, padding 0 8 0 10
+  footer cell            22 tall, padding 0 8, radius 6, gap 2; hit area = full footer height
+icon button (ib)         28 x 28, radius 6, icon 16
 ```
 
 ### 2.2 Surfaces
 
 ```
-menu panel               5 padding, radius 7, 1px border_subtle ring
-menu row                 28 tall, radius 5, padding 0 10
-menu divider             1px, 5 margin, 10 inset each side
-palette panel            560 wide, radius 8
-palette input row        42 tall
-palette result row       30 tall, radius 5
-tooltip                  24 tall, radius 5, padding 0 8, 11.5px
+floating surface         Bg_Raised, 1 px Border_Strong, radius 12, Lift 3 px
+menu panel               padding 6; width measured (§6.2); min 220
+menu row                 30 tall, radius 6, padding 0 10 0 8; icon column 16 + 10 gap
+  key hint               12 px Text_Muted, 28 left margin
+  separator              1 px Border_Subtle, margin 5 vertical, 6 horizontal
+  group heading          12 px Text_Muted, padding 8 10 4 (palette and pickers only)
+palette                  620 wide (min(620, W - 32)), top 64 below the window top, padding 0
+  input row              48 tall, padding 0 16, 1 px Border_Subtle below
+  result row             34 tall
+  list                   max 400 tall, padding 6
+  hint row               padding 8 16, 12 px, 1 px Border_Subtle above
+picker (flyout)          290 wide; query field 34 tall in a 6 margin; list max 330; note row
+find card                452 wide, padding 6, 12 from the editor's top and 24 from its right
+  row                    36 tall; field 30 tall, radius 6, Bg_Sunk, padding 0 10
+matching-lines band      40 tall, Accent_Wash, padding 0 10 0 20, 1 px Border_Subtle below
+settings sheet           800 x 560 (min(800, W - 48) x min(560, H - 48)), centred
+  nav column             200 wide, Bg_Panel, 1 px Border_Subtle right, padding 16 8
+  body                   padding 24 32
+  setting row            padding 14 0, 1 px Border_Subtle between rows
+question dialog          440 wide, padding 22 22 18, centred, top at 40 % of the window
+notice                   min(420, W - 32) wide, 16 above the footer, centred, padding 12 8 12 14
+button                   30 tall, padding 0 14, radius 6
+switch                   32 x 18 track (radius 9), 12 px knob, 3 inset
+segmented                track padding 2, gap 2, radius 8; segment radius 6;
+                         segment 20 tall in the footer, 26 in Settings; padding 0 10 / 0 12
+stepper                  30 tall, buttons 30 wide, value 48 wide, radius 6
+select                   30 tall, min 160 wide, padding 0 10 0 12, radius 6
+checkbox                 16 x 16, radius 4
+chip                     24 tall, padding 0 4 0 8, radius 4
+tooltip                  24 tall, padding 0 8, radius 6, 12 px, Bg_Raised + Border_Strong
 ```
 
 ### 2.3 Editor
 
 ```
-top padding              16      never 0 -- the first line needs air
+top padding              20      (v1: 16; D draws 20, the text no longer meets a menu bar)
 side padding             24
-line height              1.6 x font size, rounded to an even integer
+line height              1.6 x font size, rounded to an even integer (unchanged)
 caret width              2
-gutter width             44 right-aligned + 12 gap, optional, off by default
-scrollbar                8 wide, 4 radius, 6 inset from the right edge
-tick marks               3 wide, 2 tall, in the scrollbar track
+gutter                   unchanged: off by default, right-aligned + 12 gap
+prose measure            76 columns, centred, for Markdown and Plain text WITH word wrap on (§8)
+scrollbar                8 wide thumb, radius 4, inset 3 from the right edge (§8)
 ```
 
-### 2.4 Radii — the whole list
+### 2.4 Radii and spacing — the whole list
 
 ```
-0    editor, menu bar, status bar, table rows
-4    menu bar items
-5    menu rows, palette rows, close button, tooltips
-6    tabs, find bar, commands control
-7    menu and palette panels
-8    settings cards, the window itself
+4    checkbox, chips
+6    rows, buttons, fields, footer cells, menu titles, icon buttons, segments, tab close slot
+8    tabs, segmented tracks
+12   menus, palette, find card, pickers, Settings sheet, question dialog, notice
+0    editor, title bar, footer, table rows, the window (DWM rounds the window, §4.1)
 ```
 
-Nothing larger than 8. No gradients. No blur. No glow. Shadows on menus and the palette
-only — those are the only things that float.
+Nothing larger than 12 (v1 capped at 8; D rounds floating surfaces more to read as cards, and
+§21 still forbids the 16 px "slop" radius). Spacing scale: 4, 8, 12, 16, 24, 32.
 
 ### 2.5 Type
 
-Two families by one designer, so they never clash. **Monaspace Neon** for the document
-(the existing setting; the Font screen already explains why proportional families are
-not offered). **Monaspace Argon** for chrome — the single change that most removes the
-developer-tool feel. Ship both as static regular + bold (~1.1 MB for four faces) and
-keep Consolas as the fallback so a missing font is never fatal.
+**Chrome face: Segoe UI Variable Text**, fallback **Segoe UI** (Windows 10 has no Segoe UI
+Variable). Both ship with Windows; nothing is embedded. **Editor face: unchanged** — the user's
+`font_family` (Cascadia Mono by default, Consolas fallback), on the cell grid. **Preview face:
+unchanged** — Segoe UI (`BODY_FAMILIES`), or Georgia when Reading font = Serif (§9.3).
 
-```
-document        Neon    user-set, default 11pt / 1.6 line     text_primary
-tab label       Argon   12.5px / 400                          text_secondary
-menu item       Argon   12.5px / 400                          text_primary
-status bar      Argon   11.5px / 400  -- the floor, nothing smaller
-settings title  Argon   13.5px / 400                          text_primary
-settings desc   Argon   12px / 400                            text_muted
-settings value  Argon   13px / 400                            text_secondary
-screen title    Argon   19px / 500                            text_bright
-group header    Argon   11.5px / 500, 0.1em tracking, caps     text_muted
-palette query   Neon    13.5px                                text_bright
-palette row     Argon   12.5px                                text_primary
-accelerator     Neon    11.5px  -- mono so Ctrl+ columns align text_muted
-tabular data    Neon    12.5px, tnum always on
-```
+| Role | Size / line (px at 96 DPI) | Weight | Colour |
+|---|---|---|---|
+| Settings section title, sheet heading | 18 / 24 | 600 | `Text_Primary` |
+| Sheet nav title, dialog title | 16 / 22 | 600 | `Text_Primary` |
+| Palette query, find field text | 15 / 20 (palette), 13 / 18 (find) | 400 | `Text_Primary` |
+| Settings row label | 14 / 20 | 400 | `Text_Primary` |
+| Chrome body: menu titles, tabs, menu rows, buttons, band, notices | 13 / 18 | 400 (600 for emphasis: counts in the band, primary button, selected segment, notice title) | per widget |
+| Caption: footer, key hints, descriptions, group headings, gap rows | 12 / 16 | 400 | `Text_Muted` |
+| Editor | user setting, default 14 / 22.4 at 100 % zoom | 400 | `Text_Primary` |
 
-Chrome sets `calt` off (no ligatures); the document leaves it user-controlled. Nothing
-below 11.5px anywhere, at any zoom, in any screen.
+- **Nothing below 12 px** in chrome (v1's floor was 11.5 for a mono face; 12 is Segoe's smallest
+  comfortable size).
+- **Digits:** Segoe UI's default figures are tabular, so `Ln 9` → `Ln 10` does not shift the row.
+  Verify on both faces in batch 1; if a face is proportional, request `tnum`.
+- **Key hints are in the chrome face**, right-aligned. v1's mono accelerator column is dropped:
+  right alignment already lines the `Ctrl+` hints up at their end, and a mono run in a sans menu is
+  the coder-y look D removes.
+- **Font sets.** `plat.Font_Set` gains `UI_Semibold`. `.UI` loads "Segoe UI Variable Text" at 400,
+  `.UI_Semibold` at 600 (DirectWrite returns the variable font's named instance through
+  `GetFirstMatchingFont`; on Windows 10 it returns Segoe UI / Segoe UI Semibold). Confirm both on
+  a Windows 10 VM or by forcing the fallback; this is unverified.
+- **The `Interface font` setting goes** (§11.4). `settings.ui_font_family` is ignored on load.
+
+**Chrome text becomes proportional.** Today chrome is drawn by `text_draw` (text.odin) on a
+monospace grid: the pen advances `cells * text_char_width`, and every chrome width is
+`len * label_cw`. D needs per-glyph advances. **The preview already draws proportional text**:
+`shape_run` / `shape_spans` (shape.odin) lay it out and `shaped_draw` draws it. Target:
+
+- `chrome_text(gfx, t, s, x, baseline, px, set, color)` and `chrome_text_w(t, s, px, set) -> f32`
+  in `program`, both over `shape_run` in single-line, no-wrap mode (`max_width` = +inf). The pen x
+  of each run starts on a whole pixel; glyphs inside a run keep fractional advances (as the
+  preview does).
+- **`chrome_text_fit(s, max_w, mode)`** returns the string to draw with an ellipsis: `.Middle`
+  for tab names (keeps the extension, v1 §4.2), `.End` everywhere else.
+- **Glyph x-stops** (`shape_run`'s positions) are the one source for a caret, a selection and a
+  click inside a chrome text field (find, replace, palette, picker query) and for the Alt
+  access-key underline (§6.1). One producer per field: `field_layout`.
+- **`ui.Metrics` stops carrying `label_cw` / `chord_cw`.** It carries `measure: proc(s: string,
+  size: ui.Text_Size) -> f32` — a function value, so no platform type crosses into `ui`, and
+  `odin test` passes a fake with a fixed advance. `ui.Button` keeps its fields; `button_width`
+  calls `measure`.
+- Vertical centring: `baseline = row_y + round((row_h - (ascent + descent)) / 2 + ascent)`, with
+  ascent and descent from `text_vmetrics` at the scaled pixel size.
+- Cost: a measure is a sum of cached advances; no string cache is needed until `drawcount` says so.
+
+### 2.6 Icons
+
+Twenty line icons on a **16 × 16 grid, 1.5 px stroke, round caps and joins**, drawn in the
+colour of the text beside them. They are Newtpad's own (not Segoe Fluent Icons, which is
+Windows 11 only). Geometry, in grid units (the prototype's SVG, binding):
+
+| Id | Geometry |
+|---|---|
+| `plus` | line (8,3.5)–(8,12.5); line (3.5,8)–(12.5,8) |
+| `close` | lines (4.5,4.5)–(11.5,11.5), (11.5,4.5)–(4.5,11.5); drawn 14 px in tabs and cards |
+| `search` | circle c(7,7) r4.5; line (10.5,10.5)–(14,14) |
+| `open` | folder: rounded path M2 4.5 c0-.6 .4-1 1-1 h3 l1.5 1.5 H13 c.6 0 1 .4 1 1 V12 c0 .6-.4 1-1 1 H3 c-.6 0-1-.4-1-1 z |
+| `save` | path M3.5 2.5 h7 l2 2 v8 a1 1 0 0 1-1 1 h-8 a1 1 0 0 1-1-1 v-9 a1 1 0 0 1 1-1 z; path M5.5 13.5 v-4 h5 v4 |
+| `undo` | path M5.5 3.5 L2.5 6.5 l3 3; path M2.5 6.5 H10 a3.5 3.5 0 0 1 0 7 H7.5 |
+| `redo` | mirror of `undo`: M10.5 3.5 l3 3-3 3; M13.5 6.5 H6 a3.5 3.5 0 0 0 0 7 h2.5 |
+| `cut` | circles c(4.5,11.5) r2, c(11.5,11.5) r2; lines (6,10)–(12,2.5), (10,10)–(4,2.5) |
+| `copy` | rect (5.5,5.5) 8×8 rx1.5; path M10.5 5.5 V4 a1.5 1.5 0 0 0-1.5-1.5 H4 A1.5 1.5 0 0 0 2.5 4 v5 A1.5 1.5 0 0 0 4 10.5 h1.5 |
+| `paste` | path M5.5 3 H4 a1 1 0 0 0-1 1 v9 a1 1 0 0 0 1 1 h8 a1 1 0 0 0 1-1 V4 a1 1 0 0 0-1-1 h-1.5; rect (5.5,1.75) 5×2.5 rx1 |
+| `replace` | M2.5 5.5 h9 M9 3 l2.5 2.5 L9 8 M13.5 10.5 h-9 M7 8 l-2.5 2.5 L7 13 |
+| `lines` | M2.5 4 h11 M5.5 8 h8 M5.5 12 h8; dots (2.5,8), (2.5,12) |
+| `goto_line` | M2.5 8 h8 M8 5 l3 3-3 3 M13.5 3 v10 |
+| `wrap` | M2.5 4 h11 M2.5 8 h9 a2 2 0 0 1 0 4 H8.5 M10 10.5 L8.5 12 l1.5 1.5 M2.5 12 h3 |
+| `options` | M2.5 5 h6 M11.5 5 h2 M2.5 11 h2 M7.5 11 h6; circles c(10,5) r1.5, c(6,11) r1.5 |
+| `settings` | circle c(8,8) r2; eight 1.5-long spokes at 0°, 45°, … from r 5.0 to 6.25 |
+| `theme` | circle c(8,8) r5.5; left half filled |
+| `document` | path M4 1.75 h5 l3 3 v8.5 a1 1 0 0 1-1 1 H4 a1 1 0 0 1-1-1 v-10.5 a1 1 0 0 1 1-1 z; M9 1.75 v3 h3 |
+| `check` | M3.5 8.5 l3 3 6-7 |
+| `chevron` | M4 6 l4 4 4-4 (down); up, right and left are rotations; drawn 12 px in menus |
+
+Plus the caption glyphs (§4.3), which are drawn with a 1 px stroke in a 10 px box, and the app mark
+(§16), which is rects.
+
+**Where icons appear** (and nowhere else): new tab, tab close, title-bar search, the find card
+(search, up, down, options, close, replace), the band's close, about 14 menu rows (New tab, Open,
+Save, Undo, Redo, Cut, Copy, Paste, Find, Replace, Show only matching lines, Go to line, Word wrap,
+Search commands, Theme, Settings), context-menu rows for the same commands, palette rows whose
+command has one, and `document` for tabs and recent files in the palette. Every other menu row
+keeps an empty icon column so labels align.
+
+**How they are drawn: rasterised on the CPU from the table above into the glyph atlas.** An
+`Icon_Id` enum, an `ICON_PATHS` table of primitives (line, arc, circle, filled half-disc,
+rounded rect) in grid units, and `icon_raster(id, px) -> alpha` which computes, per pixel, the
+distance to the nearest primitive and writes `clamp(0.5 + stroke/2 - d, 0, 1)` (analytic AA, the
+same edge function as §19). Arcs and the path `a` commands are flattened to short segments at
+table-build time. Rasters are cached in the existing atlas under a reserved `Font_Set.Icon` key,
+`(icon, px in 1/64)`, and drawn by the glyph pass, so an icon costs one glyph quad and takes its
+colour from the draw call. Rebuilt on DPI change with the rest of the atlas.
+
+Why not the alternatives: the SDF rect pipeline cannot draw diagonals or arcs (it is axis-aligned
+rounded boxes), and a pre-rasterised bitmap atlas looks soft at 125 % and 175 % unless it carries
+every size (20 icons × 7 sizes ≈ 90 KB of alpha). **Size budget: ≤ 8 KB** of exe (table ≈ 3 KB,
+rasteriser ≈ 3 KB of code) against the 3 MB limit; the release exe is 2.31 MB at v0.117.0.
 
 ---
 
 ## 3. DPI
 
-A checklist to verify against the existing code, **not** an assumption that any of it is
-missing. A 1440p and a 1080p monitor side by side is the worst case: dragging the window
-between them changes DPI mid-session and Windows hands back a suggested rect at the new
-scale.
+> **Changed from the 2026-07 spec:** kept every rule. Changed: the test matrix names D's widgets;
+> there is no metrics struct (globals written by `metrics_recompute`), and this text says so.
+> Dropped: "one atlas per (family, size, weight, DPI)" — the atlas is shared and keyed by pixel
+> size; it resets on a DPI change. Why: matches the code; the rules are what matter.
 
-1. **Per-monitor v2 awareness declared in the manifest** (`dpiAwareness = PerMonitorV2`),
-   not via a runtime `SetProcessDpiAwareness` call. Manifest-declared awareness applies
-   before the first window exists, so the first frame is correct. v2 also gets correctly
-   scaled non-client area and dialogs.
-2. **Confirm the `WM_DPICHANGED` order:** take the suggested rect from `lParam`,
-   `SetWindowPos` to it exactly → rebuild the metrics struct → re-bake the glyph atlas
-   at the new pixel size → invalidate. In that order; rebuilding the atlas before
-   resizing wastes a bake.
-3. **Round every metric once, at the point of scaling, into a struct.** Compute
-   `m.tab_h = round(30 * s)` once per DPI change and read `m.tab_h` everywhere. Never
-   scale at the call site — that is how two things that should align end up one pixel
-   apart at 125%.
-4. **Hairlines: `max(1, floor(s))`, never `round`.** At 125% a rounded hairline becomes
-   1px at an offset straddling two device pixels and renders as two half-alpha lines.
-   Floor it and snap its position to an integer.
-5. **Caption geometry is drawn, so scale the stroke too.** The 10×10 box becomes
-   `round(10*s)`; the 1px stroke becomes `max(1, round(s))`. At 150% that is a 15px box
-   with a 2px stroke, which is right — a 1px stroke in a 15px box looks broken.
-6. **Round the font pixel size to even, then derive.** Cell width and line height derive
-   from it, and an odd line height makes vertical centring inside a 30px row land on a
-   half pixel.
-7. **One atlas per (family, size, weight, DPI).** Keep the previous DPI's atlas alive for
-   a few seconds when dragging between monitors — users drag back and forth, and
-   re-baking twice a second is the one place this design could stutter.
-8. **Test matrix, whatever the current state:** 100 / 125 / 150 / 175 / 200%, plus the
-   drag between the two real monitors. At each, check the menu-bar hairline, the caption
-   stroke, the status-bar cell dividers, and the active tab's left edge against the
-   editor's left padding. Those four catch nearly everything.
+Already built (HANDOFF §6g): per-monitor v2 in the manifest, `WM_DPICHANGED` → `on_dpi` →
+`metrics_recompute` + `text_reset_atlas` → the suggested rect, `window_min_size` scaled.
+
+1. **One writer.** Every chrome metric in §2 is a `*_96` constant and a same-named variable written
+   only by `metrics_recompute` via `dp()`. Never scale at a call site (the "scale squared" bug of
+   §6j). D's new metrics join the same pattern.
+2. **Round once:** `v = round(v96 * s)`. Hairlines and strokes: `max(1, floor(s))`, snapped to an
+   integer position. Radii: `round(r * s)`. The lift offset: `max(1, round(3 * s))`.
+3. **Fonts:** chrome pixel size = `round(size * s)` (13 px → 16 at 125 %, 20 at 150 %, 23 at 175 %,
+   26 at 200 %). The editor keeps its even-rounding rule (cell grid, line height).
+4. **Icons** are rasterised at `round(16 * s)` (or 14 / 12 / 10 for their smaller uses) with a
+   stroke of `1.5 * s` — not scaled bitmaps.
+5. **Caption glyph:** box `round(10 * s)`, stroke `max(1, round(s))`.
+6. **Test matrix:** 100 / 125 / 150 / 175 / 200 %, and a drag between a 1440p and a 1080p monitor.
+   At each: the title-bar hairline, a tab card's border and corner, the caption glyphs, a menu
+   panel's border and lift, the footer's cell hover, and that the active tab's left edge does not
+   shift between hover and rest.
 
 ---
 
 ## 4. Window shell
 
+> **Changed from the 2026-07 spec:** kept the caption-area checklist, middle-click close,
+> middle-ellipsis, tear-off (which exists today). Changed: one row holds the app mark, the menus
+> and the tabs; tabs are raised cards; the dirty marker is a dot that becomes × on hover; closing a
+> dirty tab asks in an in-app dialog. Dropped: the `>_` button, the pill rail, the inline
+> Save · Discard · Cancel in the rail. Why: D; the owner's Q2 and Q3.
+
 ### 4.1 Owning the caption area — checklist
 
+Built today in `window.odin` (`window_nc_hit`, `WM_NCCALCSIZE`, `DWMWCP_ROUND`). What D changes:
+
 ```
-WM_NCHITTEST     HTCAPTION for empty rail space          -> drag the window
-                 HTCLIENT over tabs, buttons, the >_     -> they stay clickable
-                 HTMINBUTTON/HTMAXBUTTON/HTCLOSE for the three caption buttons
-                 HTMAXBUTTON is what makes Win11 snap layouts appear on hover.
-                 Without it, hovering maximise shows nothing and users think it
-                 is broken.
-WM_NCCALCSIZE    extend the client area over the caption; keep the 8px resize
-                 border or the window cannot be resized from the top edge
-double-click     on empty rail space = maximise / restore
-right-click      on empty rail space = the system menu (Move, Size, Close)
-                 Cheap to forget, and its absence feels non-native immediately.
-Win+arrow, snap  work for free once NCCALCSIZE and NCHITTEST are right
-DWM corners      Win11 rounds the window; do not draw your own 8px radius on
-                 top of it -- set DWMWCP_ROUND and let the compositor do it
-inactive window  dim text_secondary -> text_muted on deactivate. One value,
-                 and it is how a user tells which window has focus
-maximised state  drop the window radius to 0 and remove the outer ring
+WM_NCHITTEST   HTCLIENT over every CONTROL in the row: the menu titles (or the ☰), each tab,
+               the overflow button, +, the search button.
+               HTCAPTION over everything else in the row: the 12 px left pad, the app mark,
+               the gaps between menu titles and between tabs, the divider, the drag area.
+               HTMINBUTTON / HTMAXBUTTON / HTCLOSE over the three caption buttons.
+               HTMAXBUTTON is what makes Windows 11 snap layouts appear on hover.
+               The app mark is HTCAPTION, NOT HTSYSMENU: Windows closes a window on a
+               double-click of HTSYSMENU, and the mark sits 6 px from File.
+               Resize borders (6 px) as today, not when maximised.
+WM_NCCALCSIZE  unchanged (caption removed; maximised inset by SM_CXFRAME + padded border)
+double-click   on HTCAPTION = maximise / restore (Windows does it)
+right-click    on HTCAPTION = the system menu (Windows does it via WM_CONTEXTMENU)
+DWM corners    DWMWCP_ROUND; do not draw a window radius
+inactive       menu titles and inactive tab labels Text_Secondary -> Text_Muted; caption glyphs
+               -> Text_Muted; the active tab keeps its card. One value, on WM_ACTIVATE.
+maximised      no change to the row; DWM drops the corner radius
 ```
 
-### 4.2 Tabs
+**The hit test reads the layout, it does not recompute it.** `window_nc_hit` is in `platform`
+and cannot call `program`. Target: `title_bar_layout` (§4.2) runs whenever its inputs change
+(resize, DPI, a tab opened or closed, the setting) — including inside `on_resize` — and
+publishes `win.caption_controls: [MAX_CAPTION_CONTROLS]Rect` and `win.caption_buttons` to the
+platform window, which `window_nc_hit` tests. There is no second geometry. A seam test asserts
+that every rect the draw paints as a control is `HTCLIENT` and every other pixel of the row is
+`HTCAPTION` or a caption button (§4.7).
 
-- **Dirty marker:** accent asterisk in a reserved 8px slot on every tab, so the label's
-  truncation point never moves when a file becomes dirty. Not prepended to the filename
-  string.
-- **Truncation:** shrink from 220 toward the 132 floor first; then ellipsise the middle,
-  not the end — `2026-07-27…-sync.md` keeps the extension, which identifies the file.
-- **Ambiguous names:** when two open tabs share a filename, append the parent folder to
-  both in `text_muted`. Full path in a tooltip after 500ms, always.
-- **Close:** 16px geometry in a 24px hit area; visible only on the active tab and on
-  hover, so a row of idle tabs is quiet. Middle-click closes any tab.
-- **Reorder:** drag with a 4px threshold; the dragged pill lifts to `bg_raised` with the
-  panel shadow and others slide 50ms. Drop outside the rail does nothing (no tear-off).
-- **Closing a dirty tab:** not a modal — the tab turns `danger`-tinted and shows
-  *Save · Discard · Cancel* inline in the rail for 4 seconds. Enter saves, Esc cancels.
+### 4.2 The title-bar row
+
+**Producer: `title_bar_layout` (NEW, `src/ui/titlebar.odin`).** Inputs: the window width,
+the row mode (merged / own row), the measured widths of File / Edit / View, each tab's natural
+width (label measured by `program`), the active tab index, and the metrics. Output: rects for the
+app mark, each menu title or the ☰, the divider, each visible tab and its close slot, the
+overflow button and its count, `+`, the drag area, search, the three caption buttons, and which
+items were dropped. Consumers: the draw (`program/ui_tabs.odin`'s successor), the client
+hit-test and hover, `window_nc_hit` (published rects), keyboard focus (§18), and the driver's
+`layout` dump. It replaces `tabs_layout`'s geometry and `menu_title_rect` / `menu_bar_command`.
+Drop and fit decisions use `ui.pack`, which already exists for this kind of priority rule.
+
+Left to right, merged mode:
+
+```
+12 pad · mark 16 · 6 · [File][Edit][View] · divider · [tab][tab]…[+N ▾] · + · drag · search · [–][□][×]
+```
+
+- **Menu titles:** 13 px `Text_Secondary`, 26 tall, radius 6. Hover: `Bg_Hover`, `Text_Primary`.
+  Open: the same fill while its menu is up. Access-key underline after a lone Alt (§6.1).
+- **Divider:** 1 × 16 `Border_Strong`, only in merged mode.
+- **Search button:** `search` icon, `Text_Secondary`; opens the palette. Tooltip
+  "Search commands and tabs (Ctrl+P)".
+
+### 4.3 Caption buttons
+
+46 × 40 each, glyph in a 10 × 10 box at stroke `max(1, round(s))`, `Text_Secondary`.
+
+| Button | Glyph | Rest | Hover | Pressed |
+|---|---|---|---|---|
+| Minimise | line (0,5.5)–(10,5.5) | none | `Bg_Hover` | `Bg_Press` |
+| Maximise | rounded square (0.5,0.5) 9 × 9, r 1.5 | none | `Bg_Hover` | `Bg_Press` |
+| Restore | two offset rounded squares, as Windows | none | `Bg_Hover` | `Bg_Press` |
+| Close | `close` geometry in 10 × 10 | none | `#C42B1C`, white glyph | `#A3251A`, white glyph |
+
+Drawn through the icon rasteriser (§2.6), not as stepped 1 px squares (today's `caption_btn`).
+Hover comes from `WM_NCMOUSEMOVE` / `WM_NCMOUSELEAVE` for the three HT codes, as today.
+
+### 4.4 Tabs — the raised card
+
+**Producer:** the tab rects come from `title_bar_layout`; the per-tab inner layout (label box,
+close slot, dirty dot) from `tab_layout(tab_rect, has_close) -> Tab_Parts` (NEW, `src/ui`), used
+by the draw, the hover, the close hit and the drag.
+
+| State | Fill | Border | Label | Close slot |
+|---|---|---|---|---|
+| Inactive, rest | none | none | `Text_Secondary` | empty (or the dot) |
+| Inactive, hover | `Bg_Hover` | none | `Text_Secondary` | × in `Text_Muted` |
+| Active | `Bg_Raised` | 1 px `Border_Subtle` | `Text_Primary` | × in `Text_Muted` |
+| Active, window inactive | `Bg_Raised` | 1 px `Border_Subtle` | `Text_Secondary` | × in `Text_Dim` |
+| Dragged | `Bg_Raised` | 1 px `Border_Strong` | `Text_Primary` | as active, plus `Lift` |
+
+The active card also has a 1 px flat lift (`Lift` at the same radius, offset 1 px down) — the
+prototype's `0 1px 0` shadow. Corners 8 on all four sides; the card does not touch the bar's
+hairline (5 px above and below).
+
+- **Dirty:** a 7 px `Accent` dot in the close slot on every dirty tab, active or not. Hovering the
+  close slot of a dirty tab shows × instead (Notepad's convention). Tooltip on that ×: "Not saved.
+  Close tab". The label does not move when a tab becomes dirty: the slot is always reserved.
+- **Close:** click the slot; middle-click anywhere on a tab; Ctrl+W. Close glyph hover: `Bg_Press`
+  fill in the 22 px slot, glyph `Text_Primary`.
+- **Name:** file name, middle-ellipsised to fit (`chrome_text_fit(.Middle)`); "Untitled" for a new
+  tab. Two open tabs with the same name both append their parent folder in `Text_Muted`. The full
+  path is the tooltip after 500 ms.
+- **Width:** natural (label + padding + slot), clamped to 96..200. When the row is short, all tabs
+  shrink together toward 96, then overflow (§5).
+- **Overflow:** a `+N ▾` button (26 tall, radius 6, `Bg_Hover` fill, 13 px `Text_Secondary`)
+  right after the last visible tab. Click opens the palette filtered to open tabs (today's
+  `tabs.overflow` behaviour, restyled). **The active tab is always visible**: if it would fall
+  into the overflow, the last visible slot shows it instead.
+- **Reorder:** drag with a 4 px threshold; the card lifts (Dragged row above); the others slide in
+  50 ms (§18). **Tear-off stays** (`tab_detach`, today): dropping a tab more than 24 px below the
+  row opens it in a new window. Dropping it back on the row reorders.
+- **Context menu:** today's `tab_menu_items`, restyled (§6.5).
+
+### 4.5 The app mark
+
+16 × 16, drawn from rects (§16a, the same drawing as the app icon at 16 px): paper
+`#F2EBE0` rounded 2 with a 1 px `#B9B0A2` border, two text lines `#8A8076` (7 × 1.2 and 5 × 1.2),
+and a 1.6 × 3 caret in the live `Accent`. The paper, border and lines are constants in every theme
+(it is the product's mark); only the caret follows the accent. Not clickable (HTCAPTION). It
+replaces today's `>_` button.
+
+### 4.6 Menu bar position — the "Own row" option
+
+Setting **Menu bar: In title bar / Own row** (§11.4), default In title bar. In Own row:
+
+- the title-bar row loses the menu titles and the divider (the mark is followed by the tabs);
+- a 30 px row below it holds File / Edit / View at the left (same buttons, padding 0 8), with a
+  1 px `Border_Subtle` below; the title bar's own hairline is not drawn (one line, not two);
+- the menu row is `HTCLIENT` everywhere except its empty right part, which is `HTCAPTION` too
+  (it is part of the title area, and a user will try to drag it);
+- the same `title_bar_layout` produces both rows (`mode` is an input), so the menus have one
+  producer in either mode.
+
+### 4.7 Tests this section owes
+
+- **Caption seam:** at 13 widths × 4 scales × both modes × {1, 4, 12 tabs}, every pixel of the row
+  is classified by `window_nc_hit` the same way the draw classifies it (control → HTCLIENT,
+  caption buttons → their HT code, everything else → HTCAPTION). Sabotage: drop the gaps from the
+  published rects; the test must fail.
+- **Drawn == clickable** for every tab, close slot, overflow and `+`, at the same matrix.
+- **Snap layouts:** the driver's `layout` names `caption.max`; a headless check that
+  `window_nc_hit` returns `HTMAXBUTTON` across its whole rect.
 
 ---
 
-## 5. Narrow windows — drop order
+## 5. Narrow windows — what gives way
 
-Things leave in reverse order of need; the survivors are the ones the OS requires.
-Widths are client width at 100%. Breakpoints compare against the metrics struct, so they
-scale with DPI for free.
+> **Changed from the 2026-07 spec:** kept the idea (things leave in reverse order of need, a real
+> enforced floor). Changed: the order and the floor, because menus and tabs now share one row.
+> Dropped: the status-cell drop order (the footer is quiet by default, §13.1). Why: one row of
+> chrome; open question S4 (picture `s4-narrow-window.png`).
 
-| Width | Behaviour |
+**The rule (default, S4 = A): tabs give way first, File / Edit / View last.** `title_bar_layout`
+fits the row in this order, each step only when the previous one is not enough:
+
+1. Tabs shrink together from natural width toward **96 px**.
+2. Tabs past the space go behind **`+N ▾`** (the active tab stays visible).
+3. The **search button** drops (Ctrl+P and View ▸ Search commands stay).
+4. **File / Edit / View fold into one ☰ button** (28 × 28, `menu` icon, tooltip "Menu (Alt)").
+   ☰ opens File; ← → move to Edit and View as on the bar. Alt still works.
+5. **`+`** drops (Ctrl+N, File ▸ New tab).
+6. The **app mark** drops, and the drag area's minimum falls from 40 to 24.
+7. **Floor: 360 × 240 logical**, enforced by `WM_GETMINMAXINFO` (`window_min_size`, today
+   318 × 240). At 360 the row holds ☰, one tab at 96, `+N`, a drag area and the captions.
+
+Breakpoints at 100 % with seven tabs, from the nominal widths in §2.1 (File 38, Edit 39, View 44
+measured in Segoe UI Variable 13 px; the test asserts the rule, not these numbers, because the
+measured widths move with the font):
+
+| Client width | Row |
 |---|---|
-| ≥ 900 | Everything |
-| 700 | **Status cells drop** right-to-left: Tab width → LF → UTF-8 → language. Ln/Col and line count always stay |
-| 560 | **Tabs hit the 132px floor and the rail scrolls.** Chevron at each end when there is more; Ctrl+Tab lists all tabs in the palette. Do not shrink below 132 — a tab with two visible characters is worse than a scroll |
-| 460 | **`>_` and the new-tab button drop.** Both keep keyboard routes (Ctrl+P, Ctrl+N) and the menu bar still has *Commands*, so nothing becomes unreachable |
-| 360 | **Menu bar collapses to ☰** regardless of the setting; one tab remains |
-| 318 | **Enforced minimum:** ☰ + one tab + three caption buttons. Set `WM_GETMINMAXINFO` to 318 × 240 logical, scaled |
+| ≥ 1240 | everything at natural width |
+| ~ 900 | tabs at 96, three behind `+3` |
+| < 544 | search gone |
+| < 508 | ☰ instead of File / Edit / View |
+| < 406 | `+` gone |
+| < 382 | app mark gone, drag min 24 |
+| 360 | floor |
 
-Enforcing a real minimum is the actual fix — a drop order with no floor still eventually
-overlaps.
+**In Own-row mode** the menu row never folds (File / Edit / View need 121 px), and the title bar
+runs the same order without steps 4: tabs, overflow, search, `+`, mark.
+
+**Height:** below 300 px the footer's hover-only cells stay hidden even on hover; the find card
+and the band keep their sizes (they scroll the editor under them).
+
+The footer at narrow widths: the always cells (position, type) and the Markdown
+Write · Split · Read switch never drop; hover cells that do not fit are not shown; the left
+slot ("Not saved", "18 of 340 lines shown") ellipsises first.
 
 ---
 
