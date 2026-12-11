@@ -1191,7 +1191,7 @@ Key_Route :: struct {
 //
 // So this performs the menu_close calls rather than returning "the caller should
 // close the menu": a decision here and its effect back in main.odin would rebuild
-// the exact seam §6ct came from. A test asserting app.menu.revealed after this
+// the exact seam §6ct came from. A test asserting app.menu.mode after this
 // returns proves the chain; a test asserting a returned bool proves the decision
 // and nothing about the wiring.
 //
@@ -1294,20 +1294,22 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	if ctx == .Menu && cmd != .None && !is_menu_cmd(cmd) {
 		menu_close(app)
 	}
-	// ...and a key that routed SOMEWHERE ELSE ENTIRELY ends an Alt reveal.
+	// ...and a key that routed SOMEWHERE ELSE ENTIRELY ends Alt's keyboard mode.
 	//
-	// The reveal is cleared by menu_close, and every dismissal used to reach it
+	// The mode is cleared by menu_close, and every dismissal used to reach it
 	// -- but .Font and .Settings outrank .Menu in the priority above, so on
-	// those pages an Alt tap revealed the bar and then NO later key was ever
-	// routed to .Menu to close it. The bar stayed down for the rest of the
-	// session, holding the content 30px lower, on a page where Alt has nothing
-	// to reach. Focus loss was the only way out.
+	// those pages an Alt tap entered the mode and then NO later key was ever
+	// routed to .Menu to close it. Until Hearth batch 3 the tap also REVEALED a
+	// hidden menu bar, which then stayed down for the rest of the session,
+	// holding the content 30px lower. The reveal is gone (the menus are always
+	// in the title bar or their own row); the stuck mode -- underlined access
+	// keys that nothing would clear -- is the same bug with less to show.
 	//
 	// Written as "any key not going to the menus" rather than "not on the
 	// settings page": the bug was one instance of a class, and naming the two
 	// contexts that outrank .Menu today would go stale the moment a third
 	// full-page surface is added.
-	if ctx != .Menu && app.menu.revealed {
+	if ctx != .Menu && app.menu.mode {
 		menu_close(app)
 	}
 	return {cmd = cmd, ctx = ctx}

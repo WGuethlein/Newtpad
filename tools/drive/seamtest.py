@@ -229,9 +229,6 @@ def assert_click(S, w, label):
     if eff == "palette_open":
         check(ov["palette"]["active"], "%s %s: opens the palette" % (label, name))
         return False
-    if eff == "palette_commands":
-        check(ov["palette"]["active"] and ov["palette"]["query"].startswith(">"), "%s %s: opens the palette in Commands mode (%r)" % (label, name, ov["palette"]["query"]))
-        return False
     if eff == "menu_toggle":
         check(ov["menu"]["open"] == 0, "%s %s: opens the first menu (%d)" % (label, name, ov["menu"]["open"]))
         return False

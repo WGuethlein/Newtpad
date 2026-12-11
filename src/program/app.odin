@@ -17,7 +17,8 @@ App :: struct {
 	docs:       [dynamic]^Document, // slot array; nil = empty slot (never shifts)
 	active:     int, // slot index of the active document
 	mru:        [dynamic]int, // live slots, most-recently-active first
-	tab_scroll: f32, // horizontal scroll of the tab strip (overflow)
+	// (tab_scroll, the rail's horizontal scroll, went with Hearth batch 3: the row
+	// overflows into "+N" with the active tab in the last shown slot, UI spec §4.4.)
 	menu:       Menu_State,
 	// The column filter's generated dropdown rows (menu_filter_items). App-owned
 	// because menu_open_target keeps the slice and a menu survives into the NEXT
@@ -66,6 +67,13 @@ App :: struct {
 	kbd_tab_focus: bool,
 	tab_drag:      bool,
 	tab_drag_slot: int,
+	// Where the press that began the drag landed, and whether the pointer has since
+	// gone 4 px from it (UI spec §4.4: reorder with a 4 px threshold). Until it has,
+	// a held tab neither moves nor draws as dragged -- a click that wobbles a pixel
+	// is a click.
+	tab_drag_x0:    i32,
+	tab_drag_y0:    i32,
+	tab_drag_moved: bool,
 	// Transient status-bar message (dropped folder, etc). Live from
 	// notice_started until NOTICE_SECONDS later; see app_notice_active.
 	notice:         string,

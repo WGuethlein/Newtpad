@@ -877,24 +877,24 @@ when NEWTPAD_TESTS {
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Editor, "and the editor is the floor")
 
 			// §6ct, through the routing rather than beside it. On a full-page surface
-			// an Alt reveal used to survive every later key, because .Settings and
+			// Alt's menu mode (once, an Alt reveal) used to survive every later key, because .Settings and
 			// .Font outrank .Menu and nothing else reached menu_close.
 			kd.kind = .Settings
-			ka.menu.revealed = true
+			ka.menu.mode = true
 			r_pg := key_route(&ka, kd, ev(.Down), 0)
-			cleared := !ka.menu.revealed
+			cleared := !ka.menu.mode
 			if !cleared {bad^ += 1}
-			fmt.printfln("  %-6s %-46s -> ctx=%v revealed=%v", "ok" if cleared else "FAIL", "a key on the Settings page ends the reveal", r_pg.ctx, ka.menu.revealed)
+			fmt.printfln("  %-6s %-46s -> ctx=%v mode=%v", "ok" if cleared else "FAIL", "a key on the Settings page ends Alt's menu mode", r_pg.ctx, ka.menu.mode)
 			// The NEGATIVE, without which "always call menu_close" would pass the line
 			// above: while the keys really are going to the menu, the reveal is what is
 			// holding the bar up and must survive.
 			kd.kind = .Text
 			ka.menu.mode = true
-			ka.menu.revealed = true
+			ka.menu.mode = true
 			r_mn := key_route(&ka, kd, ev(.Down), 0)
-			kept := ka.menu.revealed && r_mn.ctx == .Menu && ka.menu.mode
+			kept := ka.menu.mode && r_mn.ctx == .Menu && ka.menu.mode
 			if !kept {bad^ += 1}
-			fmt.printfln("  %-6s %-46s -> ctx=%v revealed=%v", "ok" if kept else "FAIL", "...but a key going TO the menu keeps it", r_mn.ctx, ka.menu.revealed)
+			fmt.printfln("  %-6s %-46s -> ctx=%v mode=%v", "ok" if kept else "FAIL", "...but a key going TO the menu keeps it", r_mn.ctx, ka.menu.mode)
 			// THE RULE IS A CLASS, AND THIS IS THE LINE THAT SAYS SO. Narrowing the
 			// guard to `(ctx == .Settings || ctx == .Font)` -- the exact form its own
 			// comment argues against -- passes every other assertion here. It is not
@@ -904,11 +904,11 @@ when NEWTPAD_TESTS {
 			kd.kind = .Text
 			ka.history.open = true
 			ka.menu.mode = true
-			ka.menu.revealed = true
+			ka.menu.mode = true
 			r_hi := key_route(&ka, kd, ev(.Down), 0)
-			hist_ok := r_hi.ctx == .History && !ka.menu.revealed
+			hist_ok := r_hi.ctx == .History && !ka.menu.mode
 			if !hist_ok {bad^ += 1}
-			fmt.printfln("  %-6s %-46s -> ctx=%v revealed=%v", "ok" if hist_ok else "FAIL", "...and the history panel ends it too, not just pages", r_hi.ctx, ka.menu.revealed)
+			fmt.printfln("  %-6s %-46s -> ctx=%v mode=%v", "ok" if hist_ok else "FAIL", "...and the history panel ends it too, not just pages", r_hi.ctx, ka.menu.mode)
 			ka.history.open = false
 			// A global chord taken with the menu open closes it first, and still
 			// resolves -- the close must not eat the command.
@@ -3031,7 +3031,10 @@ when NEWTPAD_TESTS {
 		}
 		defer plat.window_hide(w)
 		// The NC hit-test needs a title bar to have caption buttons at all.
-		w.titlebar_h, w.tabs_right = 32, 200
+		// One published control, x 0..200: left of it client, right of it caption.
+		w.titlebar_h, w.caption_row_h = 32, 32
+		w.caption_controls[0] = {0, 0, 200, 32}
+		w.caption_count = 1
 		reset :: proc(w: ^plat.Window) {
 			w.key_count, w.char_count = 0, 0
 			w.mouse_pressed, w.mouse_down, w.mouse_count = false, false, 0
@@ -3328,17 +3331,17 @@ when NEWTPAD_TESTS {
 			win: plat.Window
 			win.dpi = 96
 			win.width, win.height = 1280, 800
-			L := tabs_layout(&a, &win, &txt, f32(win.width))
+			B := title_bar(&a, &win, &txt, f32(win.width))
 			hit := false
-			for r in L.tabs {
-				if r.slot != 1 || !r.drawn {continue}
+			for v in B.views {
+				if v.slot != 1 {continue}
 				hit = true
 				switch g {
 				case .Middle_Click:
-					win.mouse_x = i32(r.x + r.w * 0.3)
+					win.mouse_x = i32(v.card.x + v.card.w * 0.3)
 					win.mouse_middle_pressed = true
 				case .Close_Glyph:
-					win.mouse_x = i32(r.close_x + 2)
+					win.mouse_x = i32(v.parts.close_hit.x + 2)
 					win.mouse_pressed, win.mouse_down = true, true
 				}
 			}
@@ -15914,8 +15917,8 @@ when NEWTPAD_TESTS {
 		r.rc = Render_Ctx{&h.gfx, &h.text, &h.quads, &r.app, &h.window, 0, 0, 0, false}
 		active_render_ctx = &r.rc
 		defer active_render_ctx = nil
-		saved_bar := MENU_BAR_SHOWN
-		defer MENU_BAR_SHOWN = saved_bar
+		saved_bar := MENU_ROW_SHOWN
+		defer MENU_ROW_SHOWN = saved_bar
 		defer {h.window.dpi = 96;metrics_recompute(&r.rc)}
 		a := &r.app
 		d := cm_add_doc(a, "k,v\nb,1\na,2\nc,3\n", "seam.csv")
@@ -15948,7 +15951,7 @@ when NEWTPAD_TESTS {
 				li_chk(&bad, false, fmt.tprintf("scale %.2f took effect (UI_SCALE %.2f, MENU_ITEM_H %.1f)", scale, UI_SCALE, MENU_ITEM_H))
 			}
 			// The bar is not under test and its draw asks the OS for the pointer.
-			MENU_BAR_SHOWN = false
+			MENU_ROW_SHOWN = false
 			for sz in sizes {
 				W, H := sz.w, sz.h
 				for c in cases {
@@ -22182,31 +22185,36 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					tight_bad := 0
 					switch scene {
 					case .Editor:
-						TL := tabs_layout(&app, &h.window, &h.text, Wf)
-						for r in TL.tabs {
-							if !r.drawn {continue}
+						TB := title_bar(&app, &h.window, &h.text, Wf)
+						for v in TB.views {
+							// The label box from tab_layout, and the close slot: the label
+							// must stay inside the first and out of the second.
+							lb, sl := v.parts.label, v.parts.slot
 							append(&label_boxes, len(boxes))
-							append(&boxes, Seam_Box{r.x, 0, r.close_x - r.x, TAB_STRIP_H, fmt.tprintf("tab %d label", r.slot), false})
-							append(&boxes, Seam_Box{r.close_x, 0, r.x + r.w - r.close_x, TAB_STRIP_H, fmt.tprintf("tab %d close", r.slot), false})
+							append(&boxes, Seam_Box{lb.x, lb.y, lb.w, lb.h, fmt.tprintf("tab %d label", v.slot), true})
+							append(&boxes, Seam_Box{sl.x, sl.y, sl.w, sl.h, fmt.tprintf("tab %d close", v.slot), false})
 							// Elision tightness: a fitted label keeps every rune that fits.
-							full := tab_label(&app, app.docs[r.slot])
-							if r.title != full {
-								budget := tab_label_budget(r.w)
+							full := tab_label(&app, app.docs[v.slot])
+							if v.title != full {
+								budget := lb.w
 								widest := f32(0)
 								for ru in full {
 									rb, rn := utf8.encode_rune(ru)
 									widest = max(widest, chrome_text_w(&h.text, string(rb[:rn]), UI_PX))
 								}
-								if budget - chrome_text_w(&h.text, r.title, UI_PX) >= widest {tight_bad += 1}
+								if budget - chrome_text_w(&h.text, v.title, UI_PX) >= widest {tight_bad += 1}
 							}
 						}
-						if MENU_BAR_SHOWN {
-							for _, i in menus {
-								x0, x1 := menu_title_rect(&h.text, i)
-								if x1 > Wf {continue}
+						if TB.titles_on {
+							for i in 0 ..< TB.n_titles {
+								r := TB.titles[i]
 								append(&label_boxes, len(boxes))
-								append(&boxes, Seam_Box{x0, TAB_STRIP_H, x1 - x0, MENU_BAR_H, fmt.tprintf("menu title %d", i), false})
+								append(&boxes, Seam_Box{r.x, r.y, r.w, r.h, fmt.tprintf("menu title %d", i), false})
 							}
+						}
+						if TB.over_on {
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{TB.over.x, TB.over.y, TB.over.w, TB.over.h, "+N", false})
 						}
 						cbuf: [STATUS_CELL_MAX]ui.Button
 						L := status_bar_layout(&app, doc, &h.text, Wf, Hf, &cbuf)
@@ -22286,6 +22294,428 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					free_all(context.temp_allocator)
 				}
 			}
+		}
+		return bad
+	}
+
+	// --- Hearth batch 3: the title-bar row ------------------------------------------
+	//
+	// Three modes over the one producer (ui.title_bar_layout, through title_bar):
+	//
+	//   captionseamtest  what the row DRAWS as a control against what WM_NCHITTEST
+	//                    answers, pixel column by pixel column, at 100/125/150/200%,
+	//                    13 widths, both menu-bar modes, 1/4/12/40 tabs.
+	//   narrowtest       1600 -> 360 in 8 px steps: no overlap, the active tab on
+	//                    screen, the steps taken only in TITLE_GIVE_WAY's order, the
+	//                    drag area never below its minimum.
+	//   tabseamtest      the tabs themselves: cards, close areas, the reorder index,
+	//                    the label against the close slot, the dirty slot, elision.
+
+	@(private = "file")
+	tb_add_tabs :: proc(app: ^App, n: int) {
+		NAMES := [?]string{"notes.md", "server.log", "config.json", "README.md", "2026-07-27-batch-11-sync.md", "data.csv", "日本語のメモ.txt", "a.txt"}
+		for i in 0 ..< n {
+			c := make([]u8, 5);copy(c, transmute([]u8)string("data\n"))
+			d := new(Document)
+			d^ = doc_from_content(c, fmt.tprintf("C:\\w\\%d\\%s", i, NAMES[i % len(NAMES)]), .UTF8)
+			app_add(app, d)
+		}
+	}
+
+	// The HT code the row's layout says a point should get, for comparison with
+	// what the platform answers from the rects the draw published.
+	@(private = "file")
+	tb_expect_ht :: proc(k: ui.Title_Hit_Kind) -> int {
+		#partial switch k {
+		case .Cap_Min:
+			return plat.HT_MINBUTTON
+		case .Cap_Max:
+			return plat.HT_MAXBUTTON
+		case .Cap_Close:
+			return plat.HT_CLOSE
+		case .Caption:
+			return plat.HT_CAPTION
+		}
+		return plat.HT_CLIENT
+	}
+
+	@(private = "file")
+	caption_seam_test :: proc() -> int {
+		bad := 0
+		cs_chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		fmt.println("captionseamtest:")
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1920, 480, "captionseamtest") {return 1}
+		defer headless_gpu_destroy(&h)
+		old_theme := g_theme
+		defer g_theme = old_theme
+		g_theme = theme_dark()
+		saved_row := MENU_ROW_SHOWN
+		defer {MENU_ROW_SHOWN = saved_row;chrome_apply()}
+		defer g_title_pointer_test = nil
+		defer active_render_ctx = nil
+
+		WIDTHS := [?]f32{360, 400, 480, 560, 640, 720, 800, 900, 1024, 1280, 1440, 1600, 1920}
+		total_cols := 0
+		for dpi in ([]u32{96, 120, 144, 192}) {
+			for mode in ui.Title_Mode {
+				for ntabs in ([]int{1, 4, 12, 40}) {
+					app: App
+					menu_init(&app.menu)
+					app.settings = settings_default()
+					app.settings.menu_own_row = mode == .Own_Row
+					tb_add_tabs(&app, ntabs)
+					if ntabs > 1 {app.docs[1].modified = true} // a dot in a slot
+					app_activate(&app, ntabs - 1) // the last: stands in the last shown slot
+					h.window.dpi = dpi
+					h.window.maximized = false
+					rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
+					active_render_ctx = &rc
+					BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+					metrics_recompute(&rc)
+					menu_bar_apply(&app, 0)
+					R_TAB := sx(TAB_RADIUS_96)
+					fails, cols := 0, 0
+					first := ""
+					note :: proc(fails: ^int, first: ^string, s: string) {
+						fails^ += 1
+						if first^ == "" {first^ = strings.clone(s)} // outlives the per-width free_all
+					}
+					for wl in WIDTHS {
+						W := f32(int(wl * f32(dpi) / 96))
+						h.window.width = i32(W)
+						dl: rd.Draw_List
+						// The rest frame: publishes the row (title_publish) and shows
+						// what is painted with no pointer over anything.
+						g_title_pointer_test = [2]i32{-1, -1}
+						rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+						tabs_draw(&dl, &h.text, &app, &h.window, W)
+						B := title_bar(&app, &h.window, &h.text, W)
+						rest := make([dynamic]plat.Quad, context.temp_allocator)
+						append(&rest, ..dl.rects[:])
+						glyphs := make([dynamic]plat.Text_Instance, context.temp_allocator)
+						append(&glyphs, ..dl.glyphs[:])
+						// What is painted as a control at rest: the active card (its 1 px
+						// Border_Subtle at the tab radius) and the "+N" button's fill.
+						drawn := make([dynamic]ui.Rect, context.temp_allocator)
+						for q in rest {
+							if q.pos.y >= B.height {continue}
+							card := q.color == g_theme[.Border_Subtle] && q.radius[0] == R_TAB
+							over := q.color == g_theme[.Bg_Hover]
+							if card || over {append(&drawn, ui.Rect{q.pos.x, q.pos.y, q.size.x, q.size.y})}
+						}
+						// Each control hovered in turn, at its centre: what the draw ADDS
+						// is the control as the user sees it under the pointer.
+						ctl: [ui.TITLE_CONTROLS_MAX]ui.Rect
+						nctl := ui.title_controls(B.lay, ctl[:])
+						targets := make([dynamic]ui.Rect, context.temp_allocator)
+						append(&targets, ..ctl[:nctl])
+						append(&targets, ..B.caps[:])
+						// The own menu row publishes ONE strip; its titles are hovered
+						// one by one, as a pointer would cross them.
+						if B.titles_on {append(&targets, ..B.titles[:B.n_titles])}
+						for r in targets {
+							g_title_pointer_test = [2]i32{i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)}
+							rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+							tabs_draw(&dl, &h.text, &app, &h.window, W)
+							left := make(map[plat.Quad]int, 64, context.temp_allocator)
+							for q in rest {left[q] += 1}
+							for q in dl.rects {
+								if n, ok := left[q]; ok && n > 0 {left[q] = n - 1;continue}
+								if q.pos.y < B.height {append(&drawn, ui.Rect{q.pos.x, q.pos.y, q.size.x, q.size.y})}
+							}
+						}
+						g_title_pointer_test = [2]i32{-1, -1}
+						rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+						tabs_draw(&dl, &h.text, &app, &h.window, W) // publish the rest row again
+
+						// THE SEAM, per pixel column, at the rows' sample heights.
+						ys := make([dynamic]f32, context.temp_allocator)
+						append(&ys, 1, f32(int(B.row.h * 0.5)), B.row.h - 1)
+						if mode == .Own_Row {append(&ys, B.row.h + 1, B.row.h + f32(int(B.menu_row.h * 0.5)), B.height - 1)}
+						for y in ys {
+							for xi in 0 ..< int(W) {
+								x := f32(xi)
+								cols += 1
+								nc := plat.window_nc_hit(&h.window, i32(xi), i32(y), true)
+								th := ui.title_hit(B.lay, x, y)
+								if nc != tb_expect_ht(th.kind) {
+									note(&fails, &first, fmt.tprintf("%.0f px: (%d,%.0f) WM_NCHITTEST %d, layout %v", W, xi, y, nc, th.kind))
+									continue
+								}
+								// Inside the menu row's client strip but off a title: client
+								// with nothing painted, by design (spec §4.6).
+								if th.kind == .Menu_Row {continue}
+								painted := false
+								for r in drawn {if ui.rect_hit(r, x + 0.5, y + 0.5) {painted = true;break}}
+								clientish := nc != plat.HT_CAPTION
+								if painted != clientish {
+									note(&fails, &first, fmt.tprintf("%.0f px: (%d,%.0f) %s but WM_NCHITTEST %d (%v)", W, xi, y, "painted as a control" if painted else "nothing painted", nc, th.kind))
+								}
+							}
+						}
+						// The top resize edge holds above the tabs while restored.
+						for xi := 0; xi < int(W); xi += 7 {
+							nc := plat.window_nc_hit(&h.window, i32(xi), 1, false)
+							if nc != plat.HT_TOP && nc != plat.HT_TOPLEFT && nc != plat.HT_TOPRIGHT {
+								note(&fails, &first, fmt.tprintf("%.0f px restored: (%d,1) is %d, not the top resize edge", W, xi, nc))
+							}
+						}
+						// The draw's ink: every glyph in the title area is inside a
+						// control or a caption button, and every control holds ink.
+						inked := make([]int, nctl, context.temp_allocator)
+						for g in glyphs {
+							if g.size.x <= 0 || g.pos.y >= B.height {continue}
+							gx, gy := g.pos.x + g.size.x * 0.5, g.pos.y + g.size.y * 0.5
+							home := false
+							for i in 0 ..< nctl {
+								r := ctl[i]
+								if g.pos.x >= r.x - 1 && g.pos.x + g.size.x <= r.x + r.w + 1 && ui.rect_hit(r, gx, gy) {home = true;inked[i] += 1}
+							}
+							for c in B.caps {if ui.rect_hit(c, gx, gy) {home = true}}
+							if !home {note(&fails, &first, fmt.tprintf("%.0f px: a glyph at x %.0f..%.0f y %.0f is on drag area", W, g.pos.x, g.pos.x + g.size.x, g.pos.y))}
+						}
+						for i in 0 ..< nctl {
+							r := ctl[i]
+							strip := mode == .Own_Row && r.y >= B.row.h && r.x == 0
+							if inked[i] == 0 && !strip {note(&fails, &first, fmt.tprintf("%.0f px: control %d (%.0f,%.0f %.0fx%.0f) holds no ink", W, i, r.x, r.y, r.w, r.h))}
+						}
+						// There is always somewhere to grab the window.
+						dmin := sx(DRAG_MIN_FLOOR_96) if !B.mark_on else sx(DRAG_MIN_96)
+						if B.drag.w < dmin {note(&fails, &first, fmt.tprintf("%.0f px: the drag area is %.0f, under its %.0f minimum", W, B.drag.w, dmin))}
+						free_all(context.temp_allocator)
+					}
+					total_cols += cols
+					cs_chk(&bad, fails == 0, fmt.tprintf("@%3d%% %-7v %2d tabs: %d widths, %7d pixel columns, %d mismatches%s%s", dpi * 100 / 96, mode, ntabs, len(WIDTHS), cols, fails, " -- first: " if first != "" else "", first))
+					active_render_ctx = nil
+					app_destroy(&app)
+				}
+			}
+		}
+		fmt.printfln("  %d pixel columns compared", total_cols)
+		return bad
+	}
+
+	@(private = "file")
+	narrow_test :: proc() -> int {
+		bad := 0
+		nt_chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		fmt.println("narrowtest:")
+		t: plat.Text
+		plat.text_load_faces(&t)
+		saved_row := MENU_ROW_SHOWN
+		saved_scale := UI_SCALE
+		defer {MENU_ROW_SHOWN = saved_row;UI_SCALE = saved_scale;chrome_apply()}
+		fmt.printfln("  give-way order (TITLE_GIVE_WAY): %v", ui.TITLE_GIVE_WAY)
+		for dpi in ([]u32{96, 144}) {
+			for mode in ui.Title_Mode {
+				for ntabs in ([]int{4, 12}) {
+					app: App
+					menu_init(&app.menu)
+					app.settings = settings_default()
+					tb_add_tabs(&app, ntabs)
+					app_activate(&app, ntabs - 1)
+					win: plat.Window
+					win.dpi = dpi
+					rc := Render_Ctx{window = &win, text = &t}
+					metrics_recompute(&rc)
+					MENU_ROW_SHOWN = mode == .Own_Row
+					chrome_apply()
+					fails := 0
+					first := ""
+					prev: bit_set[ui.Title_Step]
+					at: [ui.Title_Step]f32
+					for wl := f32(1600); wl >= 360; wl -= 8 {
+						W := f32(int(wl * f32(dpi) / 96))
+						win.width = i32(W)
+						B := title_bar(&app, &win, &t, W)
+						why := ""
+						// Nothing overlaps: the controls, the mark, the divider, the
+						// drag area and the caption buttons, pairwise.
+						rs := make([dynamic]ui.Rect, context.temp_allocator)
+						ctl: [ui.TITLE_CONTROLS_MAX]ui.Rect
+						n := ui.title_controls(B.lay, ctl[:])
+						for i in 0 ..< n {if !(mode == .Own_Row && ctl[i].y >= B.row.h) {append(&rs, ctl[i])}}
+						if B.mark_on {append(&rs, B.mark)}
+						if B.divider_on {append(&rs, B.divider)}
+						append(&rs, B.drag, B.caps[0], B.caps[1], B.caps[2])
+						for i in 0 ..< len(rs) {
+							for j in i + 1 ..< len(rs) {
+								a, b := rs[i], rs[j]
+								if a.w > 0 && b.w > 0 && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h {why = fmt.tprintf("overlap %v / %v", a, b)}
+							}
+						}
+						seen := false
+						for v in B.views {
+							if v.slot == app.active {seen = true}
+							if v.card.w < sx(TAB_MIN_W_96) {why = fmt.tprintf("a tab is %.0f, below %.0f", v.card.w, sx(TAB_MIN_W_96))}
+						}
+						if !seen {why = "the active tab is not shown"}
+						dmin := sx(DRAG_MIN_FLOOR_96) if .Mark in B.taken else sx(DRAG_MIN_96)
+						if B.drag.w < dmin {why = fmt.tprintf("drag %.0f < %.0f", B.drag.w, dmin)}
+						if !(prev <= B.taken) {why = fmt.tprintf("a narrower row gave a step back (%v -> %v)", prev, B.taken)}
+						gap := false
+						for s in ui.TITLE_GIVE_WAY {
+							if mode == .Own_Row && (s == .Menus || s == .Divider) {
+								if s in B.taken {why = fmt.tprintf("own row took %v", s)}
+								continue
+							}
+							if s not_in B.taken {gap = true} else if gap {why = fmt.tprintf("%v taken out of order (%v)", s, B.taken)}
+						}
+						for s in ui.Title_Step {if s in B.taken && s not_in prev {at[s] = wl}}
+						prev = B.taken
+						if !B.fits {why = "the row does not fit"}
+						if why != "" {
+							fails += 1
+							if first == "" {first = strings.clone(fmt.tprintf("%.0f: %s", wl, why))}
+						}
+						free_all(context.temp_allocator)
+					}
+					// The widths each step was first taken at, logical px: the breakpoints
+					// AS BUILT (the spec's are nominal; this asserts the rule, not them).
+					sb := strings.builder_make(context.temp_allocator)
+					for s in ui.TITLE_GIVE_WAY {if at[s] > 0 {fmt.sbprintf(&sb, " %v<=%.0f", s, at[s])}}
+					nt_chk(&bad, fails == 0, fmt.tprintf("@%3d%% %-7v %2d tabs: 1600->360 by 8 -- %d bad widths%s%s | steps:%s", dpi * 100 / 96, mode, ntabs, fails, " -- first " if first != "" else "", first, strings.to_string(sb)))
+					app_destroy(&app)
+				}
+			}
+		}
+		// The floor that makes the last step reachable: WM_GETMINMAXINFO.
+		for dpi in ([]u32{96, 120, 144, 192}) {
+			mw, mh := plat.window_min_size(dpi)
+			sc := f32(dpi) / 96
+			nt_chk(&bad, f32(mw) >= 360 * sc - 1 && f32(mh) >= 240 * sc - 1, fmt.tprintf("dpi %d: the window floor is 360 x 240 scaled (%d x %d)", dpi, mw, mh))
+		}
+		return bad
+	}
+
+	@(private = "file")
+	tab_seam_test :: proc() -> int {
+		bad := 0
+		ts_chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		fmt.println("tabseamtest:")
+		t: plat.Text
+		plat.text_load_faces(&t)
+		saved_row := MENU_ROW_SHOWN
+		defer {MENU_ROW_SHOWN = saved_row;chrome_apply()}
+		MENU_ROW_SHOWN = false
+		for dpi in ([]u32{96, 120, 144, 192}) {
+			win: plat.Window
+			win.dpi = dpi
+			a: App
+			menu_init(&a.menu)
+			a.settings = settings_default()
+			rc := Render_Ctx{window = &win, text = &t, app = &a}
+			for ntabs in ([]int{1, 3, 8, 30}) {
+				for app_live_count(&a) < ntabs {tb_add_tabs(&a, 1)}
+				app_activate(&a, ntabs - 1)
+				for wl in ([]f32{360, 700, 1280, 2560}) {
+					W := f32(int(wl * f32(dpi) / 96))
+					win.width = i32(W)
+					metrics_recompute(&rc)
+					B := title_bar(&a, &win, &t, W)
+					where_ := fmt.tprintf("@%d%% %d tabs %.0f", dpi * 100 / 96, ntabs, wl)
+					why := ""
+					prev_end := f32(-1e9)
+					for v, i in B.views {
+						c := v.card
+						// 1. No overlap; none reaches the caption buttons or the drag minimum.
+						if c.x < prev_end {why = fmt.tprintf("tab %d overlaps the one before", i)}
+						if c.x + c.w > B.drag.x + 0.5 {why = fmt.tprintf("tab %d runs into the drag area", i)}
+						prev_end = c.x + c.w
+						// 2. THE SEAM: every pixel column of a card hit-tests to it, and
+						// the reorder index agrees.
+						for x := c.x; x < c.x + c.w; x += 1 {
+							hh := ui.title_hit(B.lay, x, c.y + c.h * 0.5)
+							if (hh.kind != .Tab && hh.kind != .Tab_Close) || hh.index != i {why = fmt.tprintf("x %.0f in tab %d hit-tests as %v %d", x, i, hh.kind, hh.index)}
+							if title_tab_index_at(B, x) != i {why = fmt.tprintf("x %.0f in tab %d reorders to %d", x, i, title_tab_index_at(B, x))}
+						}
+						// The 5 px above and below a card are the window's, not the tab's.
+						if ui.title_hit(B.lay, c.x + 2, c.y - 1).kind != .Caption || ui.title_hit(B.lay, c.x + 2, c.y + c.h).kind != .Caption {why = fmt.tprintf("tab %d: the strip above or below the card is not drag area", i)}
+						// 3. The close slot inside the close area inside the card.
+						s, ch, lb := v.parts.slot, v.parts.close_hit, v.parts.label
+						if !(ch.x >= c.x && ch.x + ch.w <= c.x + c.w && s.x >= ch.x && s.x + s.w <= ch.x + ch.w) {why = fmt.tprintf("tab %d: slot %v / close %v / card %v nest wrongly", i, s, ch, c)}
+						if ch.w < sx(24) - 0.5 || ch.h < sx(24) - 0.5 {why = fmt.tprintf("tab %d: the close target is %.0fx%.0f, under 24x24", i, ch.w, ch.h)}
+						// 4. The label AS DRAWN clears the slot by the spec's gap.
+						if v.tx < lb.x - 0.5 || v.tx + v.tw > lb.x + lb.w + 0.5 || lb.x + lb.w > s.x - sx(TAB_SLOT_GAP_96) + 0.5 {why = fmt.tprintf("tab %d: label %.1f..%.1f against box %.0f..%.0f and slot %.0f", i, v.tx, v.tx + v.tw, lb.x, lb.x + lb.w, s.x)}
+						// The card sits inside the row with room for the focus ring.
+						ring := max(1, sx(2)) + hairline()
+						if c.y - ring < 0 || c.y + c.h + ring > B.row.h {why = fmt.tprintf("tab %d: card %.0f..%.0f + ring leaves the %.0f row", i, c.y, c.y + c.h, B.row.h)}
+					}
+					// 5. + and "+N" clear the tabs and each other.
+					if B.plus_on && len(B.views) > 0 && B.plus.x < prev_end {why = "+ overlaps a tab"}
+					if B.over_on && B.plus_on && B.plus.x < B.over.x + B.over.w {why = "+ overlaps +N"}
+					// 6. The active tab is on screen.
+					seen := false
+					for v in B.views {if v.slot == a.active {seen = true}}
+					if !seen {why = "the active tab is not shown"}
+					ts_chk(&bad, why == "", fmt.tprintf("%s: %d shown, %d behind +N%s%s", where_, len(B.views), B.hidden, " -- " if why != "" else "", why))
+					free_all(context.temp_allocator)
+				}
+			}
+			// The dirty dot does not move the label (the slot is reserved on every tab).
+			win.width = i32(1280 * f32(dpi) / 96)
+			metrics_recompute(&rc)
+			slot0 := -1
+			for d, s in a.docs {if d != nil {slot0 = s;break}}
+			a.docs[slot0].modified = false
+			B0 := title_bar(&a, &win, &t, f32(win.width))
+			a.docs[slot0].modified = true
+			B1 := title_bar(&a, &win, &t, f32(win.width))
+			a.docs[slot0].modified = false
+			ts_chk(&bad, len(B0.views) > 0 && B0.views[0].tx == B1.views[0].tx && B0.views[0].title == B1.views[0].title, fmt.tprintf("@%d%%: a tab going dirty leaves its label where it was", dpi * 100 / 96))
+			app_destroy(&a)
+		}
+		win: plat.Window
+		win.dpi = 96
+		rc := Render_Ctx{window = &win, text = &t}
+		metrics_recompute(&rc)
+
+		// The 4 px reorder threshold (UI spec §4.4): a held tab that wobbles is a click.
+		{
+			a: App
+			menu_init(&a.menu)
+			a.settings = settings_default()
+			defer app_destroy(&a)
+			tb_add_tabs(&a, 3)
+			app_activate(&a, 0)
+			win.width = 1280
+			B := title_bar(&a, &win, &t, 1280)
+			c0 := B.views[0].card
+			win.mouse_x, win.mouse_y = i32(c0.x + 10), i32(c0.y + c0.h * 0.5)
+			win.mouse_pressed, win.mouse_down = true, true
+			tabs_hit_test(&a, &win, &t)
+			first := a.docs[0]
+			ts_chk(&bad, a.tab_drag && !a.tab_drag_moved, "a press on a tab holds it, not yet moved")
+			// 3 px onto... the same tab: nothing. Then far over the third tab.
+			win.mouse_x += 3
+			tabs_drag_update(&a, &win, &t)
+			ts_chk(&bad, !a.tab_drag_moved && a.docs[0] == first, "3 px is still a click: no reorder")
+			c2 := B.views[2].card
+			win.mouse_x = i32(c2.x + c2.w * 0.5)
+			tabs_drag_update(&a, &win, &t)
+			ts_chk(&bad, a.tab_drag_moved && a.docs[2] == first, "past 4 px it is a drag, and the tab follows the pointer to the third place")
+			a.tab_drag = false
+		}
+
+		// Middle elision keeps both ends (chrome_text_fit .Middle, the tab's fit).
+		{
+			long := "2026-07-27-batch-11-sync.md"
+			budget := chrome_text_w(&t, long, UI_PX) - 40
+			got := chrome_text_fit(&t, long, budget, UI_PX, .UI, .Middle)
+			ts_chk(&bad, chrome_text_w(&t, got, UI_PX) <= budget + 0.01 && strings.has_suffix(got, ".md") && strings.has_prefix(got, "2026") && strings.contains(got, "…"), fmt.tprintf("elide keeps both ends and fits: %q", got))
+			a1 := chrome_text_fit(&t, "2026-07-27-batch-11-sync.md", 110, UI_PX, .UI, .Middle)
+			a2 := chrome_text_fit(&t, "2026-07-27-batch-12-plan.md", 110, UI_PX, .UI, .Middle)
+			ts_chk(&bad, a1 != a2, fmt.tprintf("two names sharing a prefix stay distinct: %q vs %q", a1, a2))
 		}
 		return bad
 	}
@@ -28807,8 +29237,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						return "current_line"
 					case .Preview_Font:
 						return "preview_font"
-					case .Show_Menu_Bar:
-						return "show_menu_bar"
+					case .Menu_Bar:
+						return "menu_bar_row"
 					}
 					return ""
 				}
@@ -29744,53 +30174,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad += ro_menu_case(true, .Off, "table view")
 			bad += ro_menu_case(false, .Preview, "Preview")
 
-			// --- the bar's Commands item: drawn box == clickable box ------------
-			// THE SEAM, not the unit. menu_bar_command is the only producer of this
-			// box; the draw fills it, menu_bar_command_at answers the click, and
-			// this compares the two at boundary widths. The gear it replaced could
-			// hold its box in two places safely because GEAR_W_96 was a constant --
-			// this item is measured, so the moment the draw or the hit-test grows
-			// its own arithmetic they diverge and a click lands on nothing.
-			//
-			// The narrow widths matter more than the wide ones: the item must be
-			// DROPPED whole rather than clipped or slid under the Help menu.
-			{
-				fmt.println("--- the bar's Commands item: one geometry ---")
-				bar_chk :: proc(bad: ^int, cond: bool, msg: string) {
-					fmt.printfln("  %-4s %s", "OK" if cond else "FAIL", msg)
-					if !cond {bad^ += 1}
-				}
-				_, last_title := menu_title_rect(&t, len(menus) - 1)
-				for W in ([]f32{1920, 1280, 900, 700, 560, 460, 360, 318}) {
-					c, ok := menu_bar_command(&t, W)
-					if !ok {
-						// Dropped: nothing anywhere on the row may answer for it.
-						hits := 0
-						for x := f32(0); x < W; x += 4 {
-							if menu_bar_command_at(&t, W, x) != .None {hits += 1}
-						}
-						bar_chk(&bad, hits == 0, fmt.tprintf("w=%4.0f dropped, and no x on the row is clickable (got %d)", W, hits))
-						continue
-					}
-					// Every edge of the drawn box, against the hit-test.
-					inside_l := menu_bar_command_at(&t, W, c.x) == .Palette_Open
-					inside_r := menu_bar_command_at(&t, W, c.x + c.w - 1) == .Palette_Open
-					outside_l := menu_bar_command_at(&t, W, c.x - 1) == .None
-					outside_r := menu_bar_command_at(&t, W, c.x + c.w) == .None
-					bar_chk(&bad, inside_l && inside_r, fmt.tprintf("w=%4.0f both drawn edges are clickable (l=%v r=%v)", W, inside_l, inside_r))
-					bar_chk(&bad, outside_l && outside_r, fmt.tprintf("w=%4.0f neither pixel outside it is (l=%v r=%v)", W, outside_l, outside_r))
-					// The label and chord must sit inside the box that was filled,
-					// or the hover highlights one thing and the text is another.
-					bar_chk(&bad, c.tx >= c.x && c.cx + f32(len(c.chord)) * plat.text_char_width(&t, UI_SMALL_PX) <= c.x + c.w, fmt.tprintf("w=%4.0f label and chord are inside the box", W))
-					// Clear of the titles, separator lane included.
-					bar_chk(&bad, c.sep_x > last_title, fmt.tprintf("w=%4.0f clear of the last title (sep=%.0f > %.0f)", W, c.sep_x, last_title))
-				}
-				// It must actually drop somewhere in that range, or the loop above
-				// proved nothing about the narrow case.
-				_, wide_ok := menu_bar_command(&t, 1920)
-				_, narrow_ok := menu_bar_command(&t, 318)
-				bar_chk(&bad, wide_ok && !narrow_ok, fmt.tprintf("present at 1920 and dropped at 318 (%v / %v) -- else the drop case is untested", wide_ok, narrow_ok))
-			}
+			// (The bar's Commands item and its one-geometry check went with Hearth
+			// batch 3: the item is the title row's search button now, and
+			// captionseamtest holds every control of that row, drawn against clickable.)
 
 			// THE PREVIEW'S CONTEXT MENU (C7 / W6). Wyatt could not right-click the
 			// preview, and the reason was that nothing had been built to receive it.
@@ -29920,6 +30306,77 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				ft_chk(&bad, menu_dropdown_hit(&t, &fa, last_px, ry + 2, W, H), "...and is inside the dropdown's box")
 				menu_close(&fa)
 				ft_chk(&bad, strings.contains(command_disabled_hint(.Toggle_Table), "File Type"), fmt.tprintf("Table View's disabled hint names the way out (%q)", command_disabled_hint(.Toggle_Table)))
+			}
+
+			// BOTH MENU-BAR MODES (Hearth batch 3, UI spec §4.6): every menu is
+			// reachable by keyboard and by mouse in the title bar AND in its own row,
+			// and with the titles folded into ☰ at a narrow width. The keyboard path
+			// (Alt+letter -> menu_open_at, then ←/→) does not depend on the row; the
+			// mouse path and the dropdown's anchor do, so both are walked per mode.
+			{
+				fmt.println("--- both menu-bar modes ---")
+				bm_chk :: proc(bad: ^int, ok: bool, msg: string) {
+					fmt.printfln("  %-4s %s", "OK" if ok else "FAIL", msg)
+					if !ok {bad^ += 1}
+				}
+				was := MENU_ROW_SHOWN
+				defer {MENU_ROW_SHOWN = was;chrome_apply()}
+				bw: plat.Window
+				bw.dpi = 96
+				bw.height = 720
+				for own in ([]bool{false, true}) {
+					for width in ([]i32{1280, 400}) {
+						MENU_ROW_SHOWN = own
+						chrome_apply()
+						bw.width = width
+						W := f32(width)
+						B := title_bar(&a, &bw, &t, W)
+						tag := fmt.tprintf("%s @%d", "own row" if own else "title bar", width)
+						// Keyboard: each mnemonic opens its menu, and → walks them all.
+						kb_ok := true
+						for m, mi in menus {
+							menu_open_at(&a, mi)
+							if a.menu.open != mi || !a.menu.mode {kb_ok = false}
+							_, oy := menu_origin(&t, &a, W)
+							if oy < B.height {kb_ok = false} // never over the title area
+						}
+						menu_open_at(&a, 0)
+						for _ in 0 ..< len(menus) {command_dispatch(.Menu_Next, {}, &a, nil, &t, 10)}
+						wrap_ok := a.menu.open == 0
+						menu_close(&a)
+						bm_chk(&bad, kb_ok && wrap_ok, fmt.tprintf("%s: Alt+letter opens each of the %d menus below the title area, and → walks them round (%v)", tag, len(menus), wrap_ok))
+						// Mouse: each title (or ☰) opens its menu, anchored under it.
+						mouse_ok := true
+						if B.titles_on {
+							for i in 0 ..< B.n_titles {
+								r := B.titles[i]
+								bw.mouse_pressed = true
+								bw.mouse_x, bw.mouse_y = i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
+								_, consumed := menu_hit_test(&a, &t, &bw, W, 720)
+								ox, _ := menu_origin(&t, &a, W)
+								if !consumed || a.menu.open != i || ox != r.x {mouse_ok = false}
+								menu_close(&a)
+							}
+							bm_chk(&bad, mouse_ok, fmt.tprintf("%s: a click on each title opens its menu under it", tag))
+						} else {
+							r := B.menu_btn
+							bw.mouse_pressed = true
+							bw.mouse_x, bw.mouse_y = i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
+							_, consumed := menu_hit_test(&a, &t, &bw, W, 720)
+							opened := consumed && a.menu.open == 0
+							command_dispatch(.Menu_Next, {}, &a, nil, &t, 10)
+							ox, _ := menu_origin(&t, &a, W)
+							bm_chk(&bad, B.menu_btn_on && opened && a.menu.open == 1 && ox == r.x, fmt.tprintf("%s: folded -- ☰ opens File, → moves to Edit, both anchored at ☰ (open %d, x %.0f)", tag, a.menu.open, ox))
+							menu_close(&a)
+						}
+						bw.mouse_pressed = false
+					}
+				}
+				// Own row never folds: the titles are there at the narrow width too.
+				MENU_ROW_SHOWN = true
+				chrome_apply()
+				bw.width = 400
+				bm_chk(&bad, title_bar(&a, &bw, &t, 400).titles_on, "own row @400: the titles stay (the own row never folds)")
 			}
 
 			// Non-zero exit, for the reason keytest grew one: a mode that only ever
@@ -40249,8 +40706,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				w: plat.Window
 				w.dpi = plat.clamp_dpi_for_test(dpi)
 				rc := Render_Ctx{window = &w, text = &t}
-				// TAB_GAP is the thinnest design value in the app at 1px.
-				gap := dp(&rc, TAB_GAP)
+				// A 1px design value (a hairline, a divider) is the thinnest in the app.
+				// (It read TAB_GAP, the old 1px tab gap, until Hearth batch 3.)
+				gap := dp(&rc, 1)
 				caret := dp(&rc, 2)
 				pxv := dp(&rc, BASE_PX)
 				ok := gap >= 1 && caret >= 1 && pxv >= 1 && w.dpi >= 96 && w.dpi <= 960
@@ -50541,117 +50999,129 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					mt_chk(&bad, !chip_first, "a chip is never dropped before a button")
 				}
 
-				// 1b. Show Menu Bar: the 30px the whole window hangs off.
+				// 1b. Menu bar: In title bar / Own row (Hearth batch 3, UI spec §4.6).
 				//
-				// This is the one change in the batch that can move EVERY y in the
-				// program at once, so what is pinned here is not "the flag works"
-				// but that exactly one formula produces the coordinate and that
-				// nothing keeps claiming the row after it is gone. A bar that
-				// vanished from the draw while menu_hit_test still owned its 30px
-				// would swallow the first row of clicks in the document -- HANDOFF
-				// §6j with the window as its subject.
+				// The own row is the one setting that can move EVERY y in the program
+				// at once, so what is pinned here is not "the flag works" but that
+				// exactly one formula produces the coordinate and that nothing keeps
+				// claiming the row after it is gone. A row that vanished from the draw
+				// while menu_hit_test still owned its 30px would swallow the first row
+				// of clicks in the document -- HANDOFF §6j with the window as its subject.
 				{
-					fmt.println("--- show menu bar ---")
-					was := MENU_BAR_SHOWN
-					defer {MENU_BAR_SHOWN = was;chrome_apply()}
+					fmt.println("--- menu bar: in title bar / own row ---")
+					was := MENU_ROW_SHOWN
+					defer {MENU_ROW_SHOWN = was;chrome_apply()}
 
-					MENU_BAR_SHOWN = true
+					MENU_ROW_SHOWN = true
 					chrome_apply()
 					shown_top := CHROME_TOP
 					shown_content := CONTENT_TOP
-					MENU_BAR_SHOWN = false
+					MENU_ROW_SHOWN = false
 					chrome_apply()
-					mt_chk(&bad, CHROME_TOP == TAB_STRIP_H, fmt.tprintf("hidden: chrome top is the rail alone (%.0f == %.0f)", CHROME_TOP, TAB_STRIP_H))
-					mt_chk(&bad, shown_top - CHROME_TOP == MENU_BAR_H, fmt.tprintf("hiding it reclaims exactly the bar's height (%.0f)", shown_top - CHROME_TOP))
+					mt_chk(&bad, CHROME_TOP == TAB_STRIP_H, fmt.tprintf("in the title bar: chrome top is the title row alone (%.0f == %.0f)", CHROME_TOP, TAB_STRIP_H))
+					mt_chk(&bad, shown_top - CHROME_TOP == MENU_BAR_H, fmt.tprintf("the own row costs exactly its height (%.0f)", shown_top - CHROME_TOP))
 					mt_chk(&bad, shown_content - CONTENT_TOP == MENU_BAR_H, "and the content top moves with it, not independently")
 					mt_chk(&bad, CONTENT_TOP == CHROME_TOP + TEXT_MARGIN_Y, "content top stays derived from chrome top")
 
-					// Nothing may still own the bar's row once it is gone. The
-					// window is wide so the Commands item exists when shown, which
-					// is the other thing that must stop answering.
-					W2 := f32(1280)
-					mid := TAB_STRIP_H + MENU_BAR_H * 0.5
 					mt2: plat.Text
 					plat.text_load_faces(&mt2)
 					a2: App
 					menu_init(&a2.menu)
+					a2.settings = settings_default()
 					app_new_scratch(&a2)
 					defer app_destroy(&a2)
 					w2: plat.Window
-					w2.mouse_pressed = true
-					w2.mouse_x, w2.mouse_y = i32(sx(20)), i32(mid)
+					w2.dpi = 96
+					w2.width, w2.height = 1280, 900
+					W2 := f32(w2.width)
+					press :: proc(a: ^App, t: ^plat.Text, w: ^plat.Window, x, y: f32) -> bool {
+						w.mouse_pressed = true
+						w.mouse_x, w.mouse_y = i32(x), i32(y)
+						_, consumed := menu_hit_test(a, t, w, f32(w.width), f32(w.height))
+						w.mouse_pressed = false
+						return consumed
+					}
 
-					MENU_BAR_SHOWN = true
+					// Own row: File sits in the 30 px row under the title row, and a
+					// click there opens it.
+					MENU_ROW_SHOWN = true
 					chrome_apply()
-					_, consumed_shown := menu_hit_test(&a2, &mt2, &w2, W2, 900)
+					Bo := title_bar(&a2, &w2, &mt2, W2)
+					fo := Bo.titles[0]
+					mt_chk(&bad, Bo.mode == .Own_Row && fo.y >= TAB_STRIP_H && fo.y + fo.h <= TAB_STRIP_H + MENU_BAR_H, fmt.tprintf("own row: File is inside the menu row (y %.0f..%.0f)", fo.y, fo.y + fo.h))
+					own_open := press(&a2, &mt2, &w2, fo.x + 2, fo.y + fo.h * 0.5) && a2.menu.open == 0
 					menu_close(&a2)
-					w2.mouse_pressed = true
-					MENU_BAR_SHOWN = false
+					// In the title bar: the SAME point is the document's now.
+					MENU_ROW_SHOWN = false
 					chrome_apply()
-					_, consumed_hidden := menu_hit_test(&a2, &mt2, &w2, W2, 900)
-					mt_chk(&bad, consumed_shown, "shown: a click on a title is consumed by the bar")
-					mt_chk(&bad, !consumed_hidden, "hidden: the same click is NOT consumed -- the document owns that row now")
-					mt_chk(&bad, menu_bar_command_at(&mt2, W2, W2 - sx(60)) == .Palette_Open, "the Commands item is still produced (the bar's own geometry is unconditional)")
+					merged_free := !press(&a2, &mt2, &w2, fo.x + 2, fo.y + fo.h * 0.5)
+					mt_chk(&bad, own_open, "own row: a click on File opens it")
+					mt_chk(&bad, merged_free, "in the title bar: the same point is NOT consumed -- the document owns that row now")
+					Bm := title_bar(&a2, &w2, &mt2, W2)
+					fm := Bm.titles[0]
+					mt_chk(&bad, Bm.mode == .Merged && Bm.titles_on && fm.y + fm.h <= TAB_STRIP_H, fmt.tprintf("in the title bar: File is in the title row (y %.0f..%.0f)", fm.y, fm.y + fm.h))
+					merged_open := press(&a2, &mt2, &w2, fm.x + 2, fm.y + fm.h * 0.5) && a2.menu.open == 0
+					mt_chk(&bad, merged_open, "in the title bar: a click on File opens it")
+					// The dropdown hangs below the WHOLE title area, under its title.
+					ox, oy := menu_origin(&mt2, &a2, W2)
+					mt_chk(&bad, ox == fm.x && oy >= Bm.height, fmt.tprintf("its dropdown anchors at File's x and below the title area (%.0f,%.0f; row %.0f)", ox, oy, Bm.height))
+					menu_close(&a2)
 
-					// UI spec 5's 360px floor. The setting and the width are two
-					// independent reasons the bar can be absent, and the width one
-					// WINS: Alt must not force a row up at a width whose own titles
-					// would be clipped, which is the state §5 collapses to avoid.
-					a2.settings.show_menu_bar = true
-					a2.menu.revealed = false
-					menu_bar_apply(&a2, 900)
-					wide_shows := MENU_BAR_SHOWN
-					menu_bar_apply(&a2, sx(MENU_BAR_MIN_W_96) - 1)
-					narrow_hides := !MENU_BAR_SHOWN
-					a2.menu.revealed = true
-					menu_bar_apply(&a2, sx(MENU_BAR_MIN_W_96) - 1)
-					alt_cannot_force := !MENU_BAR_SHOWN
-					menu_bar_apply(&a2, sx(MENU_BAR_MIN_W_96))
-					at_floor_shows := MENU_BAR_SHOWN
-					a2.menu.revealed = false
-					mt_chk(&bad, wide_shows && narrow_hides, fmt.tprintf("the bar collapses below %.0fpx (%v / %v)", sx(MENU_BAR_MIN_W_96), wide_shows, narrow_hides))
-					mt_chk(&bad, at_floor_shows, "...and is back exactly AT the floor, not one pixel above it")
-					mt_chk(&bad, alt_cannot_force, "Alt cannot force the bar up below the floor")
-					// The setting still hides it above the floor, or the width
-					// check would be masking the preference rather than adding to it.
-					a2.settings.show_menu_bar = false
-					menu_bar_apply(&a2, 900)
-					mt_chk(&bad, !MENU_BAR_SHOWN, "a wide window still honours the setting")
-					
-					// An Alt reveal must not survive a key that went somewhere else.
-					//
-					// .Font and .Settings outrank .Menu in main.odin's context
-					// priority, so on those pages an Alt tap revealed the bar and no
-					// later key was ever routed to .Menu to clear it -- the bar stayed
-					// down for the rest of the session, holding content 30px lower, on
-					// a page where Alt reaches nothing. Only focus loss recovered it.
-					//
-					// WHAT THIS COVERS, updated 2026-08-05. It used to drive menu_close
-					// directly and said so: that pinned what the exit DOES and could not
-					// pin that the frame loop REACHES it, which was the entire bug. The
-					// context selection was inline in main.odin and no mode could call it,
-					// so deleting the frame-loop guard left this green.
-					//
-					// key_route (commands.odin) is that selection, extracted. This now goes
-					// through it with a real key event on a real Settings page -- the
-					// context that outranks .Menu and so never reached menu_close -- and
-					// deleting the guard fails these three lines. The remaining uncovered
-					// step is one call in the loop body, down from the whole decision.
-					a2.menu.revealed = true
+					// The setting alone decides -- not the width, and not Alt.
+					a2.settings.menu_own_row = true
+					menu_bar_apply(&a2, 359)
+					narrow_own := MENU_ROW_SHOWN
+					a2.settings.menu_own_row = false
 					a2.menu.mode = true
-					menu_bar_apply(&a2, 900)
-					mt_chk(&bad, MENU_BAR_SHOWN, "precondition: Alt reveals the bar while the setting hides it")
+					menu_bar_apply(&a2, 1600)
+					alt_no_row := !MENU_ROW_SHOWN
+					a2.menu.mode = false
+					mt_chk(&bad, narrow_own, "own row: kept at any width (it never folds; UI spec §5)")
+					mt_chk(&bad, alt_no_row, "in the title bar: Alt never adds a row (the v1 reveal is gone)")
+
+					// Migration (UI spec §11.3): the v1 `show_menu_bar` -- either value --
+					// lands on In title bar; `menu_bar_row 1` is Own row; a save writes the
+					// new key and not the old one.
+					{
+						dir, dok := session_dir()
+						if !dok || os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
+							mt_chk(&bad, false, "the migration check needs NEWTPAD_SESSION_DIR set (it writes settings.txt)")
+						} else {
+							spath := fmt.tprintf("%s%csettings.txt", dir, '\\')
+							plat.file_write_atomic(spath, transmute([]u8)string("newtpad-settings 1\nshow_menu_bar 0\n"))
+							off_migrates := !settings_load().menu_own_row
+							plat.file_write_atomic(spath, transmute([]u8)string("newtpad-settings 1\nshow_menu_bar 1\n"))
+							on_migrates := !settings_load().menu_own_row
+							plat.file_write_atomic(spath, transmute([]u8)string("newtpad-settings 1\nmenu_bar_row 1\n"))
+							own_reads := settings_load().menu_own_row
+							s := settings_default()
+							mt_chk(&bad, !s.menu_own_row, "default: In title bar")
+							s.menu_own_row = true
+							body := settings_serialize(s)
+							mt_chk(&bad, off_migrates && on_migrates, fmt.tprintf("show_menu_bar 0 and 1 both read as In title bar (%v / %v)", off_migrates, on_migrates))
+							mt_chk(&bad, own_reads, "menu_bar_row 1 reads as Own row")
+							mt_chk(&bad, strings.contains(body, "\nmenu_bar_row 1\n") && !strings.contains(body, "show_menu_bar"), "a save writes menu_bar_row and drops show_menu_bar")
+							os.remove(spath)
+						}
+					}
+
+					// Alt's keyboard mode must not survive a key that went somewhere else.
+					//
+					// .Font and .Settings outrank .Menu in main.odin's context priority,
+					// so on those pages an Alt tap entered the mode and no later key was
+					// ever routed to .Menu to clear it. Until batch 3 that tap also
+					// revealed a hidden bar, which stayed down for the session; the
+					// reveal is gone and the stuck mode (underlined access keys) is what
+					// is left of the bug. Through key_route with a real key event on a
+					// real Settings page -- deleting the guard fails these lines.
+					a2.menu.mode = true
 					sd2 := app_active(&a2)
 					kind_was := sd2.kind
 					sd2.kind = .Settings
 					kr := key_route(&a2, sd2, plat.Key_Event{key = .Down}, 0)
 					sd2.kind = kind_was
-					menu_bar_apply(&a2, 900)
-					mt_chk(&bad, kr.ctx == .Settings, "the Settings page outranks .Menu even with menu mode on -- the condition that stuck the reveal")
-					mt_chk(&bad, !a2.menu.revealed, "a key routed outside the menus ends the reveal")
-					mt_chk(&bad, !MENU_BAR_SHOWN, "...and the bar goes back down with it")
-					mt_chk(&bad, !a2.menu.mode, "...and keyboard menu mode ends too, so mnemonics stop being underlined")
-					a2.settings.show_menu_bar = true
+					mt_chk(&bad, kr.ctx == .Settings, "the Settings page outranks .Menu even with menu mode on -- the condition that stuck the mode")
+					mt_chk(&bad, !a2.menu.mode, "a key routed outside the menus ends keyboard menu mode, so mnemonics stop being underlined")
 				}
 
 				// 2. Regex honours case and whole word. Both were ignored: the
@@ -51236,433 +51706,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("statusbartest", sb_run())
 		}
 
-		// `newtpad tabseamtest` compares the tab rail as DRAWN against the tab rail
-		// as HIT-TESTED, which is the one thing that was never checked while five
-		// separate walkers each computed their own x from MENU_W and stepped by
-		// TAB_W. They agreed because the width was a constant; the seam only exists
-		// once it is not.
-		//
-		// CLAUDE.md: "test the seam, not the unit -- compare what is DRAWN against
-		// what is CLICKABLE, at boundary sizes."
+		// `newtpad tabseamtest` -- the tabs as drawn against the tabs as hit-tested,
+		// rewritten on title_bar / tab_layout in Hearth batch 3 (tab_seam_test).
 		if os.args[1] == "tabseamtest" {
-			ts_run :: proc() -> int {
-				bad := 0
-				ts_chk :: proc(bad: ^int, ok: bool, label: string) {
-					if !ok {bad^ += 1}
-					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
-				}
-				a: App
-				win: plat.Window
-				txt: plat.Text
-				plat.text_load_faces(&txt)
-				win.dpi = 96
-				a.settings = settings_default()
-				app_new_scratch(&a)
-				defer app_destroy(&a)
-				fmt.println("tabseamtest:")
+			return mode_done("tabseamtest", tab_seam_test())
+		}
 
-				// Boundary widths: one tab, a rail that exactly fits, one that
-				// overflows, and the narrow floor. A uniform-width bug hides at the
-				// comfortable size and shows at the edges.
-				for ntabs in ([]int{1, 3, 8}) {
-					for len(a.docs) < ntabs {app_new_scratch(&a)}
-					for width in ([]f32{320, 700, 1280, 2560}) {
-						win.width = i32(width)
-						L := tabs_layout(&a, &win, &txt, width)
+		// `newtpad captionseamtest` -- the title row's drawn controls against
+		// WM_NCHITTEST, every pixel column (caption_seam_test). ~1 min.
+		if os.args[1] == "captionseamtest" {
+			return mode_done("captionseamtest", caption_seam_test())
+		}
 
-						// 1. No two drawn tabs overlap, and none crosses the limit --
-						// a tab drawn past it sits under the caption buttons, where a
-						// click sends HT_CLOSE and exits the app.
-						prev_end := f32(-1e9)
-						overlap, past := false, false
-						for r in L.tabs {
-							if !r.drawn {continue}
-							if r.x < prev_end {overlap = true}
-							if r.x + r.w > L.limit {past = true}
-							prev_end = r.x + r.w
-						}
-						ts_chk(&bad, !overlap, fmt.tprintf("%d tabs @ %.0f: drawn tabs do not overlap", ntabs, width))
-						ts_chk(&bad, !past, fmt.tprintf("%d tabs @ %.0f: no drawn tab crosses the caption limit", ntabs, width))
-
-						// 2. THE SEAM. Every pixel of a drawn tab must hit-test to that
-						// tab and no other -- sampled at both edges and the middle,
-						// because an off-by-one lives at an edge and nowhere else.
-						for r in L.tabs {
-							if !r.drawn {continue}
-							for px in ([]f32{r.x, r.x + r.w * 0.5, r.x + r.w - 1}) {
-								hit := -1
-								for q in L.tabs {
-									if q.drawn && px >= q.x && px < q.x + q.w {hit = q.slot}
-								}
-								if hit != r.slot {
-									ts_chk(&bad, false, fmt.tprintf("%d tabs @ %.0f: x=%.1f drawn as slot %d, hit-tests as %d", ntabs, width, px, r.slot, hit))
-								}
-							}
-						}
-
-						// 3. The close zone is inside its own tab. It used to be
-						// recomputed at the hit-test as `x + TAB_W - TAB_CLOSE_W`; if it
-						// ever drifts, clicking a tab's right edge closes its NEIGHBOUR.
-						for r in L.tabs {
-							if !r.drawn {continue}
-							ts_chk(&bad, r.close_x >= r.x && r.close_x + TAB_CLOSE_W <= r.x + r.w + 0.5, fmt.tprintf("%d tabs @ %.0f: slot %d close zone is inside its tab", ntabs, width, r.slot))
-						}
-
-						// 4. The reorder's index agrees with the hit-test. This is the
-						// walker that divided by a uniform width.
-						for r, i in L.tabs {
-							if !r.drawn {continue}
-							got := tabs_index_at(L, r.x + r.w * 0.5)
-							if got != i {
-								ts_chk(&bad, false, fmt.tprintf("%d tabs @ %.0f: centre of display index %d reorders to %d", ntabs, width, i, got))
-							}
-						}
-
-						// 5. The + button never overlaps a tab or the overflow count.
-						if L.plus_on {
-							clash := false
-							for r in L.tabs {
-								if r.drawn && L.plus_x < r.x + r.w && L.plus_x + PLUS_W > r.x {clash = true}
-							}
-							if L.over_on && L.plus_x + PLUS_W > L.over_x {clash = true}
-							ts_chk(&bad, !clash, fmt.tprintf("%d tabs @ %.0f: the + button clears the tabs and the overflow count", ntabs, width))
-						}
-
-						// 5b. THERE IS ALWAYS SOMEWHERE TO GRAB THE WINDOW.
-					//
-					// Wyatt, live use 2026-08-06: at one width nothing on the top row
-					// could move the window. That was v0.87.0's own doing -- it
-					// stretched the client region to cover the "+N", which sits flush
-					// at `limit - over_w`, so the region reached `limit` exactly and
-					// the caption area went to zero. The reserve is in the LIMIT now,
-					// so this asserts the property the user actually needs (a strip
-					// exists) rather than the mechanism.
-					{
-						tr := tabs_right(&a, &win, &txt, width)
-						cap_x := width - 3 * f32(plat.window_caption_btn_w(&win))
-						ts_chk(&bad, tr <= cap_x - sx(TAB_DRAG_RESERVE_96) + 0.5, fmt.tprintf("%d tabs @ %.0f: a %0.f px drag strip survives (rail ends %.0f, buttons start %.0f)", ntabs, width, sx(TAB_DRAG_RESERVE_96), tr, cap_x))
-					}
-
-					// 5c. NO HOLE ON THE LEFT once the rail scrolls.
-					//
-					// Same report: `>_`, then empty rail, then the first tab. A tab
-					// straddling MENU_W is not drawn (a clipped tab shows a truncated
-					// name), so an unsnapped scroll leaves its whole width blank.
-					// Asserted as the DERIVABLE VALUE -- the first drawn tab starts AT
-					// the lane, not merely near it.
-					if L.hidden > 0 && a.tab_scroll > 0 {
-						firstx := f32(-1)
-						for r in L.tabs {
-							if r.drawn && (firstx < 0 || r.x < firstx) {firstx = r.x}
-						}
-						ts_chk(&bad, firstx < 0 || abs(firstx - MENU_W) < 0.5, fmt.tprintf("%d tabs @ %.0f: the first drawn tab is flush at the menu lane (%.1f, want %.1f)", ntabs, width, firstx, MENU_W))
-					}
-
-					// 6. THE OTHER SEAM, and the one that shipped broken: the rail's
-						// hit-test is only ever REACHED for x < win.tabs_right. Past it,
-						// WM_NCHITTEST returns HT_CAPTION and the press becomes an OS
-						// window drag that the program never sees (window.odin's
-						// `case x < w.tabs_right: return HT_CLIENT`).
-						//
-						// So every control tabs_hit_test consumes must lie inside that
-						// bound -- and the "+N" overflow count did not. tabs_right walked
-						// the drawn tabs and the + button only, and when tabs overflow
-						// BOTH of those are placed inside `limit - over_w`, i.e. entirely
-						// to the LEFT of the indicator. The count exists only when tabs
-						// overflow, which is exactly when this is wrong, so clicking it
-						// dragged the window for as long as it has existed.
-						//
-						// Asserted as the derivable VALUE where there is one (the client
-						// region ends exactly at the indicator's right edge), not as a
-						// bound -- HANDOFF §7. Wyatt, live use, 2026-08-05: "+N but
-						// currently it doesn't work".
-						{
-							tr := tabs_right(&a, &win, &txt, width)
-							for r in L.tabs {
-								if !r.drawn {continue}
-								ts_chk(&bad, r.x + r.w <= tr + 0.5, fmt.tprintf("%d tabs @ %.0f: slot %d is inside the OS client region (%.0f <= %.0f)", ntabs, width, r.slot, r.x + r.w, tr))
-							}
-							if L.plus_on {
-								ts_chk(&bad, L.plus_x + PLUS_W <= tr + 0.5, fmt.tprintf("%d tabs @ %.0f: the + button is inside it (%.0f <= %.0f)", ntabs, width, L.plus_x + PLUS_W, tr))
-							}
-							if L.over_on {
-								ts_chk(&bad, tr == L.over_x + L.over_w, fmt.tprintf("%d tabs @ %.0f: the client region ends at the +N's right edge (%.0f, want %.0f)", ntabs, width, tr, L.over_x + L.over_w))
-							}
-						}
-					}
-				}
-				// Middle elision keeps both ends. End-elision is what this
-				// replaces, and the failure it caused is that a run of tabs whose
-				// names share a prefix all truncate to the SAME visible string.
-				{
-					// In PIXELS since Hearth batch 2 (the budget was a cell count).
-					long := "2026-07-27-batch-11-sync.md"
-					full := chrome_text_w(&txt, long, UI_PX)
-					budget := full - 40
-					got := tab_elide(&txt, long, budget)
-					gw := chrome_text_w(&txt, got, UI_PX)
-					ts_chk(&bad, gw <= budget + 0.01, fmt.tprintf("elide fits the budget: %q is %.1f px (max %.1f)", got, gw, budget))
-					ts_chk(&bad, strings.has_suffix(got, ".md"), fmt.tprintf("elide keeps the extension: %q", got))
-					ts_chk(&bad, strings.has_prefix(got, "2026"), fmt.tprintf("elide keeps the start: %q", got))
-					ts_chk(&bad, strings.contains(got, "…"), fmt.tprintf("elide marks the cut: %q", got))
-					// Two names sharing a long prefix must stay distinguishable --
-					// the property end-elision loses and the reason for the change.
-					a1 := tab_elide(&txt, "2026-07-27-batch-11-sync.md", 110)
-					a2 := tab_elide(&txt, "2026-07-27-batch-12-plan.md", 110)
-					ts_chk(&bad, a1 != a2, fmt.tprintf("two names sharing a prefix stay distinct: %q vs %q", a1, a2))
-					// A label that already fits is returned untouched.
-					ts_chk(&bad, tab_elide(&txt, "a.md", 200) == "a.md", "a label that fits is not elided")
-					// MEASURED, NOT COUNTED (Hearth batch 2's sabotage target): two
-					// labels of one rune count, one of narrow glyphs and one of wide,
-					// fitted to one budget. A cell-count elider keeps the same number
-					// of runes of each; a measuring one keeps far more 'i' than 'W'.
-					wi := tab_elide(&txt, "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii.md", 120)
-					ww := tab_elide(&txt, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.md", 120)
-					ts_chk(&bad, chrome_text_w(&txt, wi, UI_PX) <= 120.01 && chrome_text_w(&txt, ww, UI_PX) <= 120.01, fmt.tprintf("i-run %.1f px and W-run %.1f px both fit 120", chrome_text_w(&txt, wi, UI_PX), chrome_text_w(&txt, ww, UI_PX)))
-					ts_chk(&bad, len(wi) > len(ww) + 8, fmt.tprintf("the i-run keeps more runes than the W-run (%d vs %d bytes): the elision measures", len(wi), len(ww)))
-				}
-
-				// The window floor. UI spec 5 ends "enforcing a real minimum is the
-				// actual fix -- a drop order with no floor still eventually
-				// overlaps", and there was no WM_GETMINMAXINFO handler at all.
-				{
-					for dpi in ([]u32{96, 120, 144, 168, 192}) {
-						mw, mh := plat.window_min_size(dpi)
-						sc := f32(dpi) / 96
-						ts_chk(&bad, mw > 0 && mh > 0, fmt.tprintf("dpi %d: minimum is positive (%dx%d)", dpi, mw, mh))
-						ts_chk(&bad, f32(mw) >= 318 * sc - 1, fmt.tprintf("dpi %d: minimum width %d scales with DPI (>= %.0f)", dpi, mw, 318 * sc - 1))
-						// The floor has to actually clear the chrome it exists for:
-						// the hamburger, one tab at its own minimum, and three
-						// caption buttons. If TAB_MIN_W is ever raised past this,
-						// the window can be sized to overlap them again.
-						saved := UI_SCALE
-						UI_SCALE = sc
-						need := sx(MENU_W_96) + sx(TAB_MIN_W_96) + 3 * sx(46)
-						UI_SCALE = saved
-						ts_chk(&bad, f32(mw) >= need - 1, fmt.tprintf("dpi %d: minimum %d fits menu + one tab + caption buttons (%.0f)", dpi, mw, need))
-					}
-				}
-
-				// The rail reveals the active tab. app.tab_scroll was declared,
-				// read in four places and never written, so switching to a tab
-				// that did not fit left it undrawn -- the count said "+3" and the
-				// palette was the only way to reach one.
-				{
-					UI_SCALE = 1
-					for len(a.docs) < 12 {app_new_scratch(&a)}
-					win.width = 700 // narrow enough that most tabs cannot fit
-					vis :: proc(a: ^App, win: ^plat.Window, t: ^plat.Text, w: f32, slot: int) -> bool {
-						L := tabs_layout(a, win, t, w)
-						for r in L.tabs {
-							if r.slot == slot {return r.drawn && r.x >= MENU_W - 0.5 && r.x + r.w <= L.limit + 0.5}
-						}
-						return false
-					}
-					// The last tab, which is the one furthest off the right edge.
-					last := len(a.docs) - 1
-					a.active = last
-					a.tab_scroll = 0
-					before := vis(&a, &win, &txt, 700, last)
-					tabs_reveal_active(&a, &win, &txt, 700)
-					after := vis(&a, &win, &txt, 700, last)
-					ts_chk(&bad, !before, "precondition: the last tab is off screen unscrolled")
-					ts_chk(&bad, after, fmt.tprintf("revealing brings the active tab on screen (scroll %.0f)", a.tab_scroll))
-
-					// And back to the first, which is off the LEFT once scrolled.
-					a.active = 0
-					tabs_reveal_active(&a, &win, &txt, 700)
-					ts_chk(&bad, vis(&a, &win, &txt, 700, 0), fmt.tprintf("...and back again, the other direction (scroll %.0f)", a.tab_scroll))
-					ts_chk(&bad, a.tab_scroll >= 0, fmt.tprintf("scroll never goes negative (%.0f)", a.tab_scroll))
-
-					// A wide window fits everything, so the offset must reset --
-					// a stale one would push the strip off its own left edge.
-					win.width = 4000
-					tabs_reveal_active(&a, &win, &txt, 4000)
-					ts_chk(&bad, a.tab_scroll == 0, fmt.tprintf("a rail with room resets its scroll (%.0f)", a.tab_scroll))
-					win.width = 1280
-					a.active = 0
-					a.tab_scroll = 0
-				}
-
-				// The pill fits its rail, and the focus ring fits with it.
-				//
-				// v0.22.0 shipped a tab 36 tall starting 4px down a 40px rail, so
-				// the ring drawn outside it landed at y=43 and painted a bar over
-				// the menu bar below. Nothing checked that a tab, or anything
-				// decorating one, stays inside the strip it belongs to.
-				{
-					saved := UI_SCALE
-					for sc in ([]f32{1.0, 1.25, 1.5, 2.0}) {
-						UI_SCALE = sc
-						strip := sx(TAB_STRIP_H_96)
-						h := sx(TAB_H_96)
-						ty := (strip - h) * 0.5
-						ts_chk(&bad, h < strip, fmt.tprintf("scale %.2f: pill %.0f is shorter than the %.0f rail", sc, h, strip))
-						ts_chk(&bad, ty > 0 && ty + h <= strip, fmt.tprintf("scale %.2f: pill sits inside the rail (%.0f..%.0f in 0..%.0f)", sc, ty, ty + h, strip))
-						// The ring's own extent, computed the way focus_ring_draw
-						// computes it, must also fit -- that is the part that got out.
-						t := max(1, sx(2))
-						o := hairline()
-						ts_chk(&bad, ty - o - t >= 0 && ty + h + o + t <= strip, fmt.tprintf("scale %.2f: the focus ring fits the rail too (%.0f..%.0f)", sc, ty - o - t, ty + h + o + t))
-					}
-					UI_SCALE = saved
-				}
-
-				// tabs_index_at, on the case it exists for.
-				//
-				// Every check above runs against the real layout, where every tab
-				// is still TAB_W wide -- so the old `int(rel / (TAB_W + TAB_GAP))`
-				// division agrees with it and sabotaging check 4 does NOT fail.
-				// That is not the test being weak, it is the bug not being
-				// reachable yet: variable width arrives in the next task. Proving
-				// the procedure now, on a hand-built non-uniform layout, is what
-				// stops this landing untested and then being assumed covered.
-				{
-					synth := Tabs_Layout {
-						tabs = []Tab_Rect {
-							{slot = 0, x = 100, w = 132, drawn = true},
-							{slot = 1, x = 233, w = 220, drawn = true},
-							{slot = 2, x = 454, w = 150, drawn = true},
-						},
-					}
-					// A point inside each tab must recover that tab's index. The
-					// uniform division cannot do this: at x=560 it computes an
-					// index from a width no tab here has.
-					for r, i in synth.tabs {
-						got := tabs_index_at(synth, r.x + r.w * 0.5)
-						ts_chk(&bad, got == i, fmt.tprintf("non-uniform: centre of index %d (x=%.0f..%.0f) recovers %d", i, r.x, r.x + r.w, got))
-					}
-					// And the boundary between two differently-sized tabs lands on
-					// the right side of it.
-					ts_chk(&bad, tabs_index_at(synth, 231) == 0, "non-uniform: the last pixel of tab 0 (x=231, the tab spans 100..232) is tab 0")
-					ts_chk(&bad, tabs_index_at(synth, 233) == 1, "non-uniform: the first pixel of tab 1 is tab 1")
-				}
-				return bad
-			}
-
-			// Task 7: a long label must clear the close zone by TAB_LABEL_GAP, not
-			// run straight into it. The budget the draw elides to
-			// (tab_label_cells) has to agree with where the draw actually PLACES
-			// the label (TAB_PAD_L + TAB_DIRTY_W in), or the two disagree exactly
-			// the way the old hand-copied `- sx(8)` did.
-			tg_gap :: proc(bad: ^int) {
-				tg_chk :: proc(bad: ^int, ok: bool, label: string) {
-					if !ok {bad^ += 1}
-					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
-				}
-				app: App
-				defer app_destroy(&app)
-				d := new(Document)
-				d^ = doc_new()
-				// The real fixture Wyatt has on disk, and long enough to elide at every width.
-				d.path = strings.clone("test1\\thisisatestofareallylongnameinnewtpad.txt")
-				app_add(&app, d)
-				t: plat.Text
-				plat.text_load_faces(&t)
-				win: plat.Window
-				rc := Render_Ctx{window = &win, text = &t, app = &app}
-				// TAB_LABEL_GAP and TAB_DIRTY_W are `_96` constants scaled by
-				// metrics_recompute -- checking only 96 DPI cannot tell "wired into
-				// dp()" apart from "hardcoded and coincidentally right at 1x". Proven
-				// by sabotage: commenting out either scaling assignment in
-				// metrics_recompute and rerunning tabseamtest must fail one of these.
-				for dpi in ([]u32{96, 144, 192}) {
-					win.dpi = dpi
-					metrics_recompute(&rc)
-					// The geometry check below re-derives its own bound from
-					// TAB_LABEL_GAP, the same global tab_label_cells subtracts to
-					// build the elision budget -- so a TAB_LABEL_GAP that is wrong
-					// in the SAME way on both sides cancels out and the geometry
-					// check passes no matter what the global holds (proven: this
-					// self-cancellation is why commenting out `TAB_LABEL_GAP =
-					// dp(rc, TAB_LABEL_GAP_96)` in metrics_recompute left the
-					// geometry check at 0 failures even with this DPI loop in
-					// place). Assert the global against an independently computed
-					// dp() call so a stuck-at-_96 value has something to disagree
-					// with.
-					tg_chk(bad, abs(TAB_LABEL_GAP - dp(&rc, TAB_LABEL_GAP_96)) < 0.01, fmt.tprintf("dpi=%d: TAB_LABEL_GAP is the DPI-scaled value (%.1f)", dpi, TAB_LABEL_GAP))
-					// ...and that pins only "the global is DPI-scaled", which
-					// `0 == dp(0)` satisfies perfectly. Set TAB_LABEL_GAP_96 back
-					// to 0 -- literally Wyatt's "there's no pixel gap between the X
-					// and the end of the file name, they blend together" -- and
-					// every check in this proc still passed (2026-07 whole-branch
-					// review). The MAGNITUDE needs a literal bound of its own, the
-					// way tm_marker's `>= sx(4)` already gives one to TAB_DIRTY_W.
-					// 3px is the floor at which a gap reads as a gap; the shipped
-					// value is 4.
-					tg_chk(bad, TAB_LABEL_GAP >= sx(3), fmt.tprintf("dpi=%d: TAB_LABEL_GAP is a real gap, not zero (%.1f >= %.1f)", dpi, TAB_LABEL_GAP, sx(3)))
-					for width in ([]f32{600, 1200, 1920}) {
-						win.width = i32(width)
-						L := tabs_layout(&app, &win, &t, width)
-						for r in L.tabs {
-							if !r.drawn {continue}
-							// The label's right edge as DRAWN: the origin the layout
-							// chose plus the label MEASURED here, independently of the
-							// width the layout recorded.
-							right := r.tx + chrome_text_w(&t, r.title, UI_PX)
-							tg_chk(bad, right <= r.close_x - TAB_LABEL_GAP + 0.5, fmt.tprintf("dpi=%d w=%.0f: label clears the close zone (%.1f <= %.1f)", dpi, width, right, r.close_x - TAB_LABEL_GAP))
-						}
-					}
-				}
-				win.dpi = 96
-				metrics_recompute(&rc) // leave globals alone for later modes
-			}
-
-			// Task 8: the dirty-marker slot must be wide enough that the '*' clears
-			// the label -- and widening the slot must not itself move the label,
-			// which is the property the slot exists for in the first place. Two
-			// assertions that catch different things: the first already passes
-			// before the fix (the slot already stabilises the label); only the
-			// second is expected to fail.
-			tm_marker :: proc(bad: ^int) {
-				tm_chk :: proc(bad: ^int, ok: bool, label: string) {
-					if !ok {bad^ += 1}
-					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
-				}
-				app: App
-				defer app_destroy(&app)
-				d := new(Document)
-				d^ = doc_new()
-				d.path = strings.clone("test\\test.txt")
-				app_add(&app, d)
-				t: plat.Text
-				plat.text_load_faces(&t)
-				win: plat.Window
-				win.width = 1200
-				rc := Render_Ctx{window = &win, text = &t, app = &app}
-				// Same reasoning as tg_gap: TAB_DIRTY_W only proves it is wired into
-				// dp() if it is checked somewhere other than 96 DPI, where the raw
-				// `_96` value and the scaled value are numerically identical.
-				for dpi in ([]u32{96, 144, 192}) {
-					win.dpi = dpi
-					metrics_recompute(&rc)
-					// Direct check, same reasoning as tg_gap's: assert the live
-					// global against an independently computed dp() call so a
-					// TAB_DIRTY_W stuck at its _96 value has something to disagree
-					// with, rather than relying only on the geometry checks below
-					// noticing via char-width growth.
-					tm_chk(bad, abs(TAB_DIRTY_W - dp(&rc, TAB_DIRTY_W_96)) < 0.01, fmt.tprintf("dpi=%d: TAB_DIRTY_W is the DPI-scaled value (%.1f)", dpi, TAB_DIRTY_W))
-					cw := plat.text_char_width(&t, UI_SMALL_PX)
-					app.docs[0].modified = false
-					L := tabs_layout(&app, &win, &t, 1200)
-					clean_x := L.tabs[0].x + TAB_PAD_L + TAB_DIRTY_W
-					app.docs[L.tabs[0].slot].modified = true
-					L2 := tabs_layout(&app, &win, &t, 1200)
-					dirty_x := L2.tabs[0].x + TAB_PAD_L + TAB_DIRTY_W
-					// 1. The slot exists so the label does not move when a file becomes dirty.
-					tm_chk(bad, clean_x == dirty_x, fmt.tprintf("dpi=%d: the label start is identical clean and dirty", dpi))
-					// 2. And the marker no longer touches it.
-					star_right := L2.tabs[0].x + TAB_PAD_L + cw
-					tm_chk(bad, dirty_x - star_right >= sx(4) - 0.5, fmt.tprintf("dpi=%d: at least 4px between the marker and the label", dpi))
-				}
-				win.dpi = 96
-				metrics_recompute(&rc) // leave globals alone for later modes
-			}
-
-			bad := ts_run()
-			tg_gap(&bad)
-			tm_marker(&bad)
-			return mode_done("tabseamtest", bad)
+		// `newtpad narrowtest` -- the narrow rule, 1600 -> 360 by 8 (narrow_test).
+		if os.args[1] == "narrowtest" {
+			return mode_done("narrowtest", narrow_test())
 		}
 
 		// `newtpad resizetemptest` -- the shipped v0.31.0 crash: drag the right edge

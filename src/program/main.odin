@@ -604,13 +604,10 @@ main :: proc() {
 				menu_close(&app)
 			} else {
 				app.menu.mode = true
-				// UI spec 11: "When off, Alt reveals it." Only meaningful while the
-				// setting hides it -- with the bar already up this is just keyboard mode.
-				if !app.settings.show_menu_bar {app.menu.revealed = true}
 			}
 		}
-		// The tap above can have just revealed the bar, and every hit-test below
-		// this point reads CHROME_TOP. Apply before them, not after.
+		// Every hit-test below this point reads CHROME_TOP, and the menu row's
+		// setting can have changed since the last frame. Apply before them.
 		menu_bar_apply(&app, f32(window.width))
 		// Alt+<char> mnemonics, matched on the layout-translated character.
 		// Explicit Alt bindings (Alt+Z) already consumed their press via the key
@@ -1777,8 +1774,9 @@ frame_tab_strip :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> ^D
 			// tabs_drag_update -- the drag itself must keep reordering right up
 			// to the moment the button comes up, so that dropping the tab back
 			// inside is an ordinary reorder and the way to change your mind.
-			if tabs_drag_outside(window) {tab_detach(app, window)}
+			if app.tab_drag_moved && tabs_drag_outside(window) {tab_detach(app, window)}
 			app.tab_drag = false
+			app.tab_drag_moved = false
 		}
 	}
 	return app_active(app)
@@ -3404,9 +3402,6 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		chrome_text(dl, filter_banner_text(doc), sx(12), chrome_baseline(text, by, bh, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Primary])
 	}
 
-	// Keep the active tab on screen before the rail is drawn -- and before the
-	// hit-test next frame reads the same layout.
-	tabs_reveal_active(rc.app, window, text, w)
 	tabs_draw(dl, text, rc.app, window, w)
 	if doc.kind == .Font {
 		font_page_draw(dl, text, rc.app, w, h)
@@ -3719,18 +3714,6 @@ metrics_recompute :: proc(rc: ^Render_Ctx) {
 	MENU_ITEM_H = dp(rc, MENU_ITEM_H_96)
 	MENU_PAD = dp(rc, MENU_PAD_96)
 	chrome_apply()
-	TAB_W = dp(rc, TAB_W_96)
-	TAB_H = dp(rc, TAB_H_96)
-	TAB_MIN_W = dp(rc, TAB_MIN_W_96)
-	TAB_MAX_W = dp(rc, TAB_MAX_W_96)
-	TAB_DIRTY_W = dp(rc, TAB_DIRTY_W_96)
-	TAB_PAD_L = dp(rc, TAB_PAD_L_96)
-	TAB_PAD_R = dp(rc, TAB_PAD_R_96)
-	TAB_GAP = dp(rc, TAB_GAP_96)
-	TAB_CLOSE_W = dp(rc, TAB_CLOSE_W_96)
-	TAB_LABEL_GAP = dp(rc, TAB_LABEL_GAP_96)
-	MENU_W = dp(rc, MENU_W_96)
-	PLUS_W = dp(rc, PLUS_W_96)
 	SCROLLBAR_W = dp(rc, SCROLLBAR_W_96)
 	SCROLLBAR_TRACK_W = dp(rc, SCROLLBAR_TRACK_W_96)
 	STATUS_BAR_H = dp(rc, STATUS_BAR_H_96)
@@ -3748,10 +3731,22 @@ metrics_recompute :: proc(rc: ^Render_Ctx) {
 	TABLE_CELL_PAD_X = dp(rc, TABLE_CELL_PAD_X_96)
 	TABLE_GUTTER_W = dp(rc, TABLE_GUTTER_W_96)
 
-	// The non-client hit-test boundary is derived from the tab strip, so it is
-	// set here rather than at each call site — it was being scaled a second time
-	// by one of them, squaring it and pushing the OS drag region into the content.
-	rc.window.titlebar_h = i32(TAB_STRIP_H)
+	// The non-client hit-test reads the title row's published rects, and the old
+	// ones are at the old DPI: publish the row again now, rather than leave the
+	// window answering WM_NCHITTEST from them until the next frame draws.
+	// (titlebar_h used to be set here alone -- it was once scaled a second time
+	// at a call site, squaring it and pushing the OS drag region into the content.
+	// Both writers derive it from the same CHROME_TOP now.) Without an App (a
+	// metrics-only caller) the heights are still set and no control is
+	// published: the whole title area answers as caption until a frame draws.
+	if rc.window != nil {
+		rc.window.titlebar_h = i32(CHROME_TOP)
+		rc.window.caption_row_h = i32(TAB_STRIP_H)
+		rc.window.caption_count = 0
+	}
+	if rc.app != nil && rc.text != nil && rc.window != nil {
+		title_publish(rc.window, title_bar(rc.app, rc.window, rc.text, f32(rc.window.width)))
+	}
 }
 
 // WM_DPICHANGED calls this, before the window is resized. Glyphs cached at the

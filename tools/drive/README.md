@@ -206,8 +206,9 @@ has `pick_cmd` or `pick_slot`: what Palette_Confirm picks from it). `not_exposed
 lists what has no producer and why (Settings rows — the product itself takes no
 mouse there — preview text and links, table column edges, scrollbar tracks, the
 dropdown scrollbar). Names:
-`tab[i]`, `tab[i].close`, `tabs.plus`, `tabs.overflow`, `menu_button`,
-`caption.min|max|close`, `menubar.<title>`, `menubar.commands`, `menu.item[k]`,
+`tab[i]`, `tab[i].close`, `tabs.plus`, `tabs.overflow`, `titlebar.search`,
+`titlebar.menu` (the ☰ when the titles fold), `titlebar.drag` (refused: the
+window's), `caption.min|max|close`, `menubar.<title>`, `menu.item[k]`,
 `menu.dropdown`, `palette.row[k]`, `palette.query`, `history.row[k]`,
 `find.action[k]`, `find.ctl[k]`, `status.cell[k]`, `status.error`,
 `md.column[i]`, `md.divider`, `md.pane`, `vscroll.editor`, `vscroll.preview`,
