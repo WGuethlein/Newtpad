@@ -224,6 +224,7 @@ g_icon_rasters: int
 Fit_Mode :: enum u8 {
 	End, // "a very long na…"
 	Middle, // "2026-07-27-b…sync.md" -- file names keep their extension (spec §4.4)
+	Start, // "…\Code\Newtpad" -- a folder keeps the end that tells two apart
 }
 
 // `s`, or an ellipsised version of it, whose measured width is at most `max_w`.
@@ -260,6 +261,14 @@ chrome_text_fit :: proc(t: ^plat.Text, s: string, max_w, px: f32, set := plat.Fo
 			k += 1
 		}
 		return strings.concatenate({s[:offs[k]], ELL}, allocator)
+	case .Start:
+		w := f32(0)
+		k := 0
+		for k < n && w + adv[n - 1 - k] <= budget {
+			w += adv[n - 1 - k]
+			k += 1
+		}
+		return strings.concatenate({ELL, s[offs[n - k]:]}, allocator)
 	case .Middle:
 		// The larger half at the front: the front names the file, the back keeps
 		// its type. Alternate head and tail while both still fit.

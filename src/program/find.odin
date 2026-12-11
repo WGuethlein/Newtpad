@@ -294,15 +294,53 @@ find_input_box :: proc(doc: ^Document, text: ^plat.Text, winw: f32, row: int, sc
 	y = CHROME_TOP + f32(row) * row_h + (row_h - h) * 0.5
 	x = sx(12) + FIND_LABEL_W + sx(14)
 	right := winw - sx(12)
-	if row == 0 {
-		// Row 0 shares its width with the count and the controls.
-		cbuf: [FIND_CTL_MAX]Find_Ctl
-		ctls := find_controls(doc, text, winw, scope, &cbuf)
-		if len(ctls) > 0 {right = ctls[0].x - sx(14)}
-		right -= find_count_w(text, scope) + sx(14)
-	}
+	// Row 0 shares its width with the count and the controls. Row 1 (the replace
+	// field, a bordered field of its own since Hearth batch 2 -- it was a line of
+	// text, `Replace: ..._`) takes the SAME span, so the two fields line up and
+	// the replace row keeps the rest for its mode hints and its two buttons.
+	cbuf: [FIND_CTL_MAX]Find_Ctl
+	ctls := find_controls(doc, text, winw, scope, &cbuf)
+	if len(ctls) > 0 {right = ctls[0].x - sx(14)}
+	right -= find_count_w(text, scope) + sx(14)
 	w = max(sx(60), right - x)
 	return
+}
+
+// A find bar field -- row 0 the query, row 1 the replace field -- as one
+// geometry: its box, its text's glyph stops, the caret and the selection. The
+// draw, the click, the drag and the I-beam all read this (chrome_field.odin).
+// Text at the find field's size, chrome body 13 (spec §2.5: "13 / 18 (find)").
+find_field :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, row: int) -> Chrome_Field {
+	ix, iy, iw, ih := find_input_box(doc, text, winw, row, scope)
+	buf := doc.find.query[:] if row == 0 else doc.find.replace[:]
+	st := doc.find.fstate[0 if row == 0 else 1]
+	field_sync(&st, buf) // on a copy: a layout does not write state
+	return chrome_field_layout(text, buf, st, ix, iy, iw, ih, sx(10), UI_PX)
+}
+
+// The find field row (0 or 1) under a point, or -1. Row 1 only exists in
+// replace mode.
+find_field_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, mx, my: f32) -> int {
+	if doc == nil || !doc.find.active {return -1}
+	for row in 0 ..= (1 if doc.find.replace_mode else 0) {
+		ix, iy, iw, ih := find_input_box(doc, text, winw, row, scope)
+		if mx >= ix && mx < ix + iw && my >= iy && my < iy + ih {return row}
+	}
+	return -1
+}
+
+// A press (or, while dragging, a move) at mx in find field `row`: focus that
+// field and put the caret at the nearest glyph stop. `extend` keeps the anchor
+// (Shift+click, and every frame of a drag after the press).
+find_field_press :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, row: int, mx: f32, extend: bool) {
+	if doc == nil || !doc.find.active || row < 0 || row > 1 {return}
+	doc.find.field = row
+	doc.fsel.focus = false // a click in the field gives it the keyboard back
+	cf := find_field(doc, text, winw, scope, row)
+	st := &doc.find.fstate[row]
+	field_sync(st, (doc.find.query[:] if row == 0 else doc.find.replace[:]))
+	st.caret = chrome_field_offset_at(cf, mx)
+	if !extend {st.anchor = st.caret}
 }
 
 FIND_LABEL_W_96 :: f32(46) // the fixed `Find` / `Replace` caption column

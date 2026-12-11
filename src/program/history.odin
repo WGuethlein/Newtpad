@@ -115,9 +115,11 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 			{pos = {x0 - sx(1), y0}, size = {HISTORY_W + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
 			{pos = {x0, y0 + sx(1)}, size = {HISTORY_W, h}, color = g_theme[.Bg_Raised]},
 		})
-	rd.text(dl, "History", x0 + sx(12), y0 + sx(19), UI_PX, g_theme[.Text_Primary])
+	chrome_text(dl, "History", x0 + sx(12), y0 + sx(19), UI_PX, g_theme[.Text_Primary], .UI_Semibold)
 	if n > max_rows {
-		rd.text(dl, fmt.tprintf("%d of %d", app.history.sel + 1, n), x0 + HISTORY_W - sx(80), y0 + sx(19), UI_SMALL_PX, g_theme[.Text_Muted])
+		// Right-aligned on its measured width.
+		cnt := fmt.tprintf("%d of %d", app.history.sel + 1, n)
+		chrome_text(dl, cnt, f32(int(x0 + HISTORY_W - sx(12) - chrome_text_w(t, cnt, UI_SMALL_PX))), y0 + sx(19), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
 	y := y0 + sx(28)
@@ -130,11 +132,14 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 		col := g_theme[.Text_Primary]
 		if i > cur {col = g_theme[.Text_Muted]}
 		if i == cur {col = g_theme[.Accent_Text]} // where the document is: state, so the accent
-		mark := "▸ " if i == cur else "  "
-		rd.text(dl, fmt.tprintf("%s%s", mark, doc_history_label(d, i)), x0 + sx(10), y + HISTORY_ROW - sx(6), UI_SMALL_PX, col)
+		// The marker in its own column (it was two monospace cells of "▸ " or
+		// "  "), so the labels line up whether or not a row carries it.
+		by := chrome_baseline(t, y, HISTORY_ROW, UI_SMALL_PX)
+		if i == cur {chrome_text(dl, "▸", x0 + sx(10), by, UI_SMALL_PX, col)}
+		chrome_text(dl, chrome_text_fit(t, doc_history_label(d, i), HISTORY_W - sx(34), UI_SMALL_PX), x0 + sx(24), by, UI_SMALL_PX, col)
 		y += HISTORY_ROW
 	}
 	// Inside the panel: y is now the bottom of the last row, and the box was
 	// sized with hint_h to spare.
-	rd.text(dl, "Up/Down + Enter to jump    Esc closes", x0 + sx(10), y0 + sx(1) + h - sx(7), UI_SMALL_PX, g_theme[.Text_Muted])
+	chrome_text(dl, "Up/Down + Enter to jump    Esc closes", x0 + sx(10), y0 + sx(1) + h - sx(7), UI_SMALL_PX, g_theme[.Text_Muted])
 }

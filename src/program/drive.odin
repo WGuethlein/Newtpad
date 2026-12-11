@@ -1416,7 +1416,7 @@ when NEWTPAD_TESTS {
 			}
 			for cell, k in L.cells {
 				cmd := Command_Id(cell.tag)
-				add(&out, fmt.tprintf("status.cell[%d]", k), cell.x, cell.y, cell.w, cell.h, "command" if cmd != .None else "none", cmd, k, strings.trim_space(cell.label))
+				add(&out, fmt.tprintf("status.cell[%d]", k), cell.x, cell.y, cell.w, cell.h, "command" if cmd != .None else "none", cmd, k, strings.trim(cell.label, "  "))
 			}
 		}
 
@@ -1998,11 +1998,9 @@ when NEWTPAD_TESTS {
 		}
 
 		if .Status in secs && doc != nil {
-			// The bar's one producer, with the cell width the draw computes
-			// (render_frame's status block). A shared helper that both call is owed
-			// to T4 (`status_bar_layout_frame`); until then this mirrors the draw's
-			// two inputs, and the T2 selftest checks a label against them.
-			cw := plat.text_char_width(text, UI_SMALL_PX)
+			// The bar's one producer, with the same inputs the draw hands it
+			// (render_frame's status block; the cell width it took is gone since
+			// Hearth batch 2 measured the cells).
 			cbuf: [STATUS_CELL_MAX]ui.Button
 			L := status_bar_layout(app, doc, text, W, H, &cbuf)
 			strings.write_string(b, ",\"status\":{\"error\":")
@@ -2010,7 +2008,8 @@ when NEWTPAD_TESTS {
 			strings.write_string(b, ",\"cells\":[")
 			for cell, i in L.cells {
 				if i > 0 {strings.write_byte(b, ',')}
-				jstr(b, strings.trim_space(cell.label))
+				// The slots pad with FIGURE SPACE now; the driver reports the text.
+				jstr(b, strings.trim(cell.label, "  "))
 			}
 			strings.write_byte(b, ']')
 			jkv_s(b, "msg", strings.trim_space(L.msg))

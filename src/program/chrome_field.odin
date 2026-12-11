@@ -27,6 +27,18 @@ import plat "src:platform"
 import rd "src:renderer"
 import "src:ui"
 
+// Which chrome field a held button is drag-selecting in. A latch like the ones
+// in Drag_Latches, kept beside them rather than in that struct because it is
+// not a read-only surface's (ro_surface_swallows never sees a field press: the
+// field consumes it first). main.odin's editor drag-select excludes it.
+Field_Drag :: enum u8 {
+	None,
+	Find_Query,
+	Find_Replace,
+	Palette,
+}
+g_field_drag: Field_Drag
+
 Field_State :: struct {
 	caret, anchor: int,
 	known:         int, // len(buf) as the field ops last left it
