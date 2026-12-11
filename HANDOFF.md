@@ -13710,6 +13710,77 @@ draw and the menu-bar setting; not broken down further).
 `caption_row_h` and publishing `title_bar`. `stalefocustest` green.
 
 
+## 6ei. Hearth batch 4: menus, submenus, context menus, palette (2026-12-11, v0.121.0, branch `ui/hearth-4`)
+
+Scope as the Hearth plan (`docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`) gives batch 4.
+
+**Menus (spec §6.2–§6.5).** Three bar menus, File / Edit / View, in sentence case with icons in a
+leading column on every row. Encoding (two headings), Line endings, Zoom, File type, Theme
+(generated from the theme files), Markdown view, Lines and Change case are submenus. Help's rows
+and the editor-config rows left the menus for the palette (`menutest` names each). Panels: radius
+12, 6 padding, 30 px rows, radius-6 row fill, a flat Lift, Border_Strong ring, right-aligned muted
+key hints, a disabled reason in the hint column. A bar menu hangs 4 px under its title and 2 px left
+of it, in the title row as in the own row; the open panels are published to `WM_NCHITTEST` as client
+boxes (`Window.popup_controls`) because the top rows lie over the caption.
+
+- **One producer for the chain.** `ui.menu_panel_layout` (new, `src/ui/menu.odin`, unit-tested)
+  places one panel: Below (a title), Point (a context menu, flips left/up), Side (a submenu: content
+  4 px from the parent row, first row level with it, flips left; with room on neither side it hangs
+  from the window's right edge). `menu_chain` lays out every open level; draw, hit-test, hover,
+  wheel, keyboard scroll and the driver read it.
+- **Submenus.** A submenu row is `cmd = .Menu_Sub` plus a `Menu_Sub_Id`. It opens after a 120 ms
+  rest (`menu_pointer`, driver clock aware; `main.odin` wakes the idle wait for it) or on Right /
+  Enter; Left and Esc close one level. **Diagonal moves:** when the pointer leaves the parent row
+  for an open submenu, the rows inside the triangle from that point to the submenu's near edge take
+  no hover, and every move inside it restarts the 120 ms timer, so crossing other rows does not swap
+  the submenu out. A click on a submenu row opens it at once.
+- **☰** (folded titles) opens a root list (File / Edit / View); each row opens that whole menu as a
+  submenu.
+- **Keyboard:** Home / End (`Menu_First` / `Menu_Last`), type-ahead to the next row starting with
+  the letter, Esc one level at a time.
+- **Title highlight bug:** a title the menu closed under no longer stays lit under a still pointer
+  (`menu_title_quiet`; lit again once the pointer moves).
+- Context menus share the producer; the editor's carries `Find "word"` / `Show only lines with
+  "word"` and, on Markdown, a Markdown view submenu. Value rows run payload commands
+  (`Md_View_Set`, `File_Type_Set`, `Theme_Set`).
+
+**Palette (spec §7).** 620 wide at 64, radius 12, a 48 px input row (search icon, 15 px query,
+count or "Lines 1 to N" on the right), 34 px rows `[icon | label | sub text | key hint]`, section
+headings, a hint row, list max 400 then scroll. Empty query: Recently used (the last three commands
+run from the palette, session only) then the other tabs, most recent first. A typed query: Open tabs
+then Commands. Empty and no-result states are message rows. Only one row is highlighted: the
+pointer's while it moves, else the keyboard's. Geometry in `ui.palette_panel_layout`. The `>`
+glyph is gone; `>`, `:` and `?` still work.
+
+**Deviations from the spec, on purpose:** Format document stays live on every text file (spec:
+JSON only); Field wrap is not greyed to "Log files only"; the app mark's radius is 3 units, not 2
+(at 16 px 2 read as square). `gen_icon` is batch 2's (§16) and is untouched.
+
+**Tests.** New `submenutest`: rest timer, the diagonal path (crosses Change case for several 40 ms
+steps and Lines stays open), rest on another row closes, keys, placement and flip, ☰ → Edit → Lines
+at 480 px, the quiet title, and drawn == laid out == clickable for every menu and each of its
+submenus at 3 windows × 100/125/150/200 %. `menutest` now walks every `Command_Id`: each is a menu
+row or a palette entry (chord-only verbs named), every row of every table (`menu_tables`) names a
+command, every row spec §6.4 lists is in a bar menu, and every bar menu and submenu opens whole at
+1280×720. `palettetest` gains sections / empty / no-result / recent and a row seam at 1280×800 and
+360×240. Sabotages, each restored: drop View's Word wrap row → `FAIL every row spec §6.4 lists is
+in File, Edit or View (missing: ["Toggle_Wrap"])`; no safe triangle → `FAIL Lines stayed open the
+whole way`; delay 0 → `FAIL resting on Lines: closed at 100 ms (depth 1)`; chain hit-test ignores
+separators → `FAIL File 360x240 @1.00: panel 0 row 4 hit-tests as 4`; palette layout ignores
+`top` → `FAIL walking Down ... (first stray at step 10)`; no headings → `FAIL empty query: Recently
+used (2), then the OTHER tabs (2)`.
+
+**Pictures:** `docs/ui-redesign/progress/batch-4/` (41 shots, `board-batch-4a/b/c.png`,
+`q-batch4-scrim.png`). **Still wrong / open:** the light Scrim (spec `#261E1657`) reads grey —
+`q-batch4-scrim.png` proposes `#3B2A1A33`, Wyatt to choose; the Lift is barely visible in both
+themes; at 480 px a third level covers its parent's label (the second stays readable); the
+palette list keeps its full 400 px when a pick list ends mid-row.
+
+**`main.odin` hunks:** (1) the character loop gives a typed letter to the menu's type-ahead while a
+menu is open; (2) the idle wait wakes for a pending submenu (`menu_sub_wait_ms`). `stalefocustest`
+green.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -13796,6 +13867,7 @@ draw and the menu-bar setting; not broken down further).
     in All Tabs, with a 20 MB file under `%TEMP%` it deletes, and the chip's drawn == clickable
     seam, ~2 s), `pastemdtest` (Markdown on paste, virtual clipboard). The Markdown corpus is
     `odin test src\base` (`MD_CASES` in `sniff_test.odin`).
+  - Menus and submenus (§6ei): `submenutest` (the 120 ms rest, the diagonal triangle, the keys, flip, the hamburger root, and the whole chain drawn == laid out == clickable at four scales); `menutest` also walks every command for reach.
   - Context menus (§6dp): `ctxmenuseamtest` (one `menu_layout`, drawn == laid out == clickable over
     6 surfaces × 3 windows × 4 scales × 11 anchors, the flip-left, the lane; and `doc_caret_point`
     against `doc_draw`'s caret), `ctxmenutargettest` (target by gen and `offset_epoch`; tab switch and
