@@ -9,6 +9,7 @@ package main
 
 import "core:fmt"
 import plat "src:platform"
+import rd "src:renderer"
 
 HISTORY_ROW_96 :: f32(22)
 HISTORY_W_96 :: f32(300)
@@ -84,7 +85,7 @@ history_row_at :: proc(app: ^App, mx, my, width: f32) -> int {
 	return i
 }
 
-history_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, width, height: f32) {
+history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height: f32) {
 	d := app_active(app)
 	if d == nil {return}
 	n := doc_history_len(d)
@@ -108,19 +109,19 @@ history_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app
 	hint_h := sx(22)
 	h := sx(28) + f32(shown) * HISTORY_ROW + hint_h
 
-	plat.quads_draw(gfx, qp, []plat.Quad {
+	rd.rects(dl, []plat.Quad {
 			{pos = {x0 - sx(1), y0}, size = {HISTORY_W + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
 			{pos = {x0, y0 + sx(1)}, size = {HISTORY_W, h}, color = g_theme[.Bg_Panel]},
 		})
-	plat.text_draw(gfx, t, "History", x0 + sx(12), y0 + sx(19), UI_PX, g_theme[.Text_Primary])
+	rd.text(dl, "History", x0 + sx(12), y0 + sx(19), UI_PX, g_theme[.Text_Primary])
 	if n > max_rows {
-		plat.text_draw(gfx, t, fmt.tprintf("%d of %d", app.history.sel + 1, n), x0 + HISTORY_W - sx(80), y0 + sx(19), UI_SMALL_PX, g_theme[.Text_Muted])
+		rd.text(dl, fmt.tprintf("%d of %d", app.history.sel + 1, n), x0 + HISTORY_W - sx(80), y0 + sx(19), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
 	y := y0 + sx(28)
 	for i in first ..< first + shown {
 		if i == app.history.sel {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0, y}, size = {HISTORY_W, HISTORY_ROW}, color = g_theme[.Selection_List]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0, y}, size = {HISTORY_W, HISTORY_ROW}, color = g_theme[.Selection_List]}})
 		}
 		// States after the current one are the redo stack: reachable, but not
 		// where the document is. Dim them so the present is obvious.
@@ -128,10 +129,10 @@ history_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app
 		if i > cur {col = g_theme[.Text_Muted]}
 		if i == cur {col = g_theme[.Success]}
 		mark := "▸ " if i == cur else "  "
-		plat.text_draw(gfx, t, fmt.tprintf("%s%s", mark, doc_history_label(d, i)), x0 + sx(10), y + HISTORY_ROW - sx(6), UI_SMALL_PX, col)
+		rd.text(dl, fmt.tprintf("%s%s", mark, doc_history_label(d, i)), x0 + sx(10), y + HISTORY_ROW - sx(6), UI_SMALL_PX, col)
 		y += HISTORY_ROW
 	}
 	// Inside the panel: y is now the bottom of the last row, and the box was
 	// sized with hint_h to spare.
-	plat.text_draw(gfx, t, "Up/Down + Enter to jump    Esc closes", x0 + sx(10), y0 + sx(1) + h - sx(7), UI_SMALL_PX, g_theme[.Text_Muted])
+	rd.text(dl, "Up/Down + Enter to jump    Esc closes", x0 + sx(10), y0 + sx(1) + h - sx(7), UI_SMALL_PX, g_theme[.Text_Muted])
 }

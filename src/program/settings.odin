@@ -16,6 +16,7 @@ import "core:strings"
 import "base:intrinsics"
 import "core:thread"
 import plat "src:platform"
+import rd "src:renderer"
 
 FONT_SIZE_MIN :: 8
 FONT_SIZE_MAX :: 72
@@ -874,17 +875,17 @@ settings_apply_font :: proc(rc: ^Render_Ctx) {
 	metrics_recompute(rc)
 }
 
-settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, width, height: f32) {
+settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height: f32) {
 	// Full-window page: cover the content area entirely so no document shows
 	// through and it reads as a distinct place, not an overlay.
-	plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, CHROME_TOP}, size = {width, height - CHROME_TOP}, color = g_theme[.Bg_Base]}})
+	rd.rects(dl, []plat.Quad{{pos = {0, CHROME_TOP}, size = {width, height - CHROME_TOP}, color = g_theme[.Bg_Base]}})
 
 	// 28, matching the value column's right inset -- UI spec 11 asks for the same
 	// margin on both sides, and the page indenting at 32 while the chrome pads at
 	// 8-14 is what made the two halves look unrelated.
 	x := sx(28)
 	y := CHROME_TOP + sx(40)
-	plat.text_draw(gfx, t, "Settings", x, y, UI_PX * 1.4, g_theme[.Text_Primary])
+	rd.text(dl, "Settings", x, y, UI_PX * 1.4, g_theme[.Text_Primary])
 	// "Left/Right adjust" is the fourth hint the 11 mockup carries and this line
 	// was missing: Theme, Zoom, Tab width and every other stepped row respond to
 	// Left/Right, and nothing on the page said so. Spelled out rather than drawn
@@ -892,7 +893,7 @@ settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, ap
 	// screen away ("Esc goes back  Up/Down choose  Left/Right change") -- two
 	// screens disagreeing about how to name the same keys is worse than either
 	// spelling.
-	plat.text_draw(gfx, t, "Esc closes    Up/Down choose    Enter toggles    Left/Right adjust", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
+	rd.text(dl, "Esc closes    Up/Down choose    Enter toggles    Left/Right adjust", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
 
 	rowh := sx(46)
 	y0, avail_h := settings_list_bounds(height)
@@ -912,7 +913,7 @@ settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, ap
 		// header that vanished mid-scroll would leave the rows below it looking
 		// like they belonged to whatever group happened to be off-screen.
 		if r.group != "" {
-			plat.text_draw(gfx, t, strings.to_upper(r.group, context.temp_allocator), x, y + sx(4), UI_SMALL_PX, g_theme[.Text_Muted])
+			rd.text(dl, strings.to_upper(r.group, context.temp_allocator), x, y + sx(4), UI_SMALL_PX, g_theme[.Text_Muted])
 			y += sx(SETTINGS_GROUP_H_96)
 		}
 		sel := i == app.settings_row
@@ -924,17 +925,14 @@ settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, ap
 			// subtle for -- never colour alone (spec 18, 1.4.1).
 			rx, ry := x - sx(12), y - sx(16)
 			rw, rh := width - sx(52), rowh - sx(6)
-			plat.quads_draw(
-				gfx,
-				qp,
-				[]plat.Quad {
+			rd.rects(dl, []plat.Quad {
 					{pos = {rx, ry}, size = {rw, rh}, color = g_theme[.Accent_Wash], radius = {RADIUS_ROW, RADIUS_ROW, RADIUS_ROW, RADIUS_ROW}},
 					{pos = {rx, ry}, size = {max(2, sx(2)), rh}, color = g_theme[.Accent]},
 				},
 			)
 		}
-		plat.text_draw(gfx, t, r.label, x, y, UI_PX, g_theme[.Text_Primary])
-		plat.text_draw(gfx, t, r.help, x, y + sx(16), UI_SMALL_PX, g_theme[.Text_Muted])
+		rd.text(dl, r.label, x, y, UI_PX, g_theme[.Text_Primary])
+		rd.text(dl, r.help, x, y + sx(16), UI_SMALL_PX, g_theme[.Text_Muted])
 
 		val: string
 		switch r.id {
@@ -976,7 +974,7 @@ settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, ap
 		// about to change should say which value you are about to change.
 		if sel && val != "Off" {vc = g_theme[.Md_Heading]}
 		vx := width - sx(220)
-		plat.text_draw(gfx, t, val, vx, y, UI_PX, vc)
+		rd.text(dl, val, vx, y, UI_PX, vc)
 		// Show the affordance ON the row: a cycling value gets guillemets, so a
 		// row you can step through looks different from one you cannot. Dimmed
 		// on the rows that only toggle, which have nowhere to step to.
@@ -984,8 +982,8 @@ settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, ap
 			cw := plat.text_char_width(t, UI_SMALL_PX)
 			cyc := i == 2 || i == 4 || i == 5 || i == 7 || i == 8 || i == 9
 			ac := g_theme[.Text_Muted] if cyc else g_theme[.Text_Dim]
-			plat.text_draw(gfx, t, "<", vx - sx(18), y, UI_SMALL_PX, ac)
-			plat.text_draw(gfx, t, ">", width - sx(40) - cw, y, UI_SMALL_PX, ac)
+			rd.text(dl, "<", vx - sx(18), y, UI_SMALL_PX, ac)
+			rd.text(dl, ">", width - sx(40) - cw, y, UI_SMALL_PX, ac)
 		}
 		y += rowh
 	}
@@ -995,15 +993,15 @@ settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, ap
 	// Edit > Font there, and a short window with the Theme row selected is
 	// exactly the case that would otherwise recur here.
 	if app.settings_top > 0 {
-		plat.text_draw(gfx, t, "▲ more above", x, y0 - sx(14), UI_SMALL_PX, g_theme[.Text_Muted])
+		rd.text(dl, "▲ more above", x, y0 - sx(14), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 	if last < settings_row_count() {
-		plat.text_draw(gfx, t, "▼ more below", x, y0 + avail_h + sx(2), UI_SMALL_PX, g_theme[.Text_Muted])
+		rd.text(dl, "▼ more below", x, y0 + avail_h + sx(2), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
 	// Version, bottom-left — the one always-visible surface for it in the GUI
 	// build (there is no console for --version once -subsystem:windows).
-	plat.text_draw(gfx, t, fmt.tprintf("Newtpad v%s", NEWTPAD_VERSION), x, height - sx(24), UI_SMALL_PX, g_theme[.Text_Muted])
+	rd.text(dl, fmt.tprintf("Newtpad v%s", NEWTPAD_VERSION), x, height - sx(24), UI_SMALL_PX, g_theme[.Text_Muted])
 
 	// The one setting with a consequence worth stating outright. Anchored off
 	// the version string, not off `y` (the last VISIBLE row's bottom) --
@@ -1011,10 +1009,7 @@ settings_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, ap
 	// while off-screen, and this note is about that setting, not about
 	// whichever row happens to be on screen right now.
 	if !app.settings.restore_session {
-		plat.text_draw(
-			gfx,
-			t,
-			"With restore off, unsaved buffers are still kept on disk — they just aren't reopened.",
+		rd.text(dl, "With restore off, unsaved buffers are still kept on disk — they just aren't reopened.",
 			x,
 			height - sx(44),
 			UI_SMALL_PX,

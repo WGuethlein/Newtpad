@@ -21,6 +21,7 @@ FONT_PREVIEW_SAMPLE := []string{`"sqlReaderQuery": "SELECT TOP (1000)",`, `"retr
 
 import "core:fmt"
 import plat "src:platform"
+import rd "src:renderer"
 
 FONT_ROWS :: 3 // family, style, size
 
@@ -52,8 +53,8 @@ font_page_adjust :: proc(rc: ^Render_Ctx, row, dir: int) {
 	settings_save(s^)
 }
 
-font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, width, height: f32) {
-	plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, CHROME_TOP}, size = {width, height - CHROME_TOP}, color = g_theme[.Bg_Base]}})
+font_page_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height: f32) {
+	rd.rects(dl, []plat.Quad{{pos = {0, CHROME_TOP}, size = {width, height - CHROME_TOP}, color = g_theme[.Bg_Base]}})
 
 	x := sx(32)
 	y := CHROME_TOP + sx(40)
@@ -62,12 +63,12 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 	// should say where from -- this page is reached through Settings and Esc goes
 	// back there, so a lone "Font" left the trail unstated.
 	cw := plat.text_char_width(t, UI_PX * 1.4)
-	plat.text_draw(gfx, t, "Settings", x, y, UI_PX * 1.4, g_theme[.Text_Muted])
-	plat.text_draw(gfx, t, "›", x + 9 * cw, y, UI_PX * 1.4, g_theme[.Text_Muted])
-	plat.text_draw(gfx, t, "Editor font", x + 11 * cw, y, UI_PX * 1.4, g_theme[.Text_Primary])
+	rd.text(dl, "Settings", x, y, UI_PX * 1.4, g_theme[.Text_Muted])
+	rd.text(dl, "›", x + 9 * cw, y, UI_PX * 1.4, g_theme[.Text_Muted])
+	rd.text(dl, "Editor font", x + 11 * cw, y, UI_PX * 1.4, g_theme[.Text_Primary])
 	// "Esc goes back", not "Esc closes" -- it returns to Settings, and the
 	// breadcrumb above now promises exactly that.
-	plat.text_draw(gfx, t, "Esc goes back    Up/Down choose    Left/Right change", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
+	rd.text(dl, "Esc goes back    Up/Down choose    Left/Right change", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
 	y += sx(60)
 
 	labels := [FONT_ROWS]string{"Family", "Style", "Size"}
@@ -87,17 +88,17 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 	for i in 0 ..< FONT_ROWS {
 		sel := i == app.font_row
 		if sel {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x - sx(12), y - sx(16)}, size = {width - sx(64), rowh - sx(4)}, color = g_theme[.Accent_Wash]}})
+			rd.rects(dl, []plat.Quad{{pos = {x - sx(12), y - sx(16)}, size = {width - sx(64), rowh - sx(4)}, color = g_theme[.Accent_Wash]}})
 		}
-		plat.text_draw(gfx, t, labels[i], x, y, UI_PX, g_theme[.Text_Primary])
+		rd.text(dl, labels[i], x, y, UI_PX, g_theme[.Text_Primary])
 		vwidth := f32(len(vals[i])) * vw
 		vx := right - vwidth
-		plat.text_draw(gfx, t, vals[i], vx, y, UI_PX, g_theme[.Success])
+		rd.text(dl, vals[i], vx, y, UI_PX, g_theme[.Success])
 		// The chevrons only on the selected row -- they say "this is the one the
 		// arrow keys will change", which is not true of the others.
 		if sel {
-			plat.text_draw(gfx, t, "‹", vx - sx(20), y, UI_PX, g_theme[.Text_Muted])
-			plat.text_draw(gfx, t, "›", right + sx(8), y, UI_PX, g_theme[.Text_Muted])
+			rd.text(dl, "‹", vx - sx(20), y, UI_PX, g_theme[.Text_Muted])
+			rd.text(dl, "›", right + sx(8), y, UI_PX, g_theme[.Text_Muted])
 		}
 		y += rowh
 	}
@@ -105,7 +106,7 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 	// Live preview at the real size, in the real face — the point of a font page
 	// is seeing the thing before committing to it.
 	y += sx(24)
-	plat.text_draw(gfx, t, "PREVIEW", x, y, UI_SMALL_PX, g_theme[.Text_Muted])
+	rd.text(dl, "PREVIEW", x, y, UI_SMALL_PX, g_theme[.Text_Muted])
 	y += sx(28)
 	// The real size the document renders at, DPI and zoom included — a preview
 	// drawn at the raw 96-DPI number would show 16px text on a 200% display
@@ -113,9 +114,9 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 	px := active_render_ctx.px if active_render_ctx != nil else sx(f32(app.settings.font_size))
 	// .Doc: the preview must show the face the document will actually use, not
 	// the chrome face this page is otherwise drawn in.
-	plat.text_draw(gfx, t, "The quick brown fox jumps over the lazy dog", x, y, px, g_theme[.Text_Primary], .Doc)
+	rd.text(dl, "The quick brown fox jumps over the lazy dog", x, y, px, g_theme[.Text_Primary], .Doc)
 	y += px * 1.6
-	plat.text_draw(gfx, t, "0123456789  {}[]()<>  il1| oO0  ->  ==  !=", x, y, px, g_theme[.Text_Secondary], .Doc)
+	rd.text(dl, "0123456789  {}[]()<>  il1| oO0  ->  ==  !=", x, y, px, g_theme[.Text_Secondary], .Doc)
 
 	// A REAL CODE SAMPLE, syntax-coloured, in a panel -- the mockup's
 	// `"sqlReaderQuery": "SELECT TOP (1000)"`. A pangram tells you what the letters
@@ -129,7 +130,7 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 	{
 		SAMPLE := FONT_PREVIEW_SAMPLE
 		panh := px * 1.5 * f32(len(SAMPLE)) + px
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x - sx(12), y - px}, size = {min(width - sx(64) + sx(12), sx(560)), panh}, color = g_theme[.Bg_Raised]}})
+		rd.rects(dl, []plat.Quad{{pos = {x - sx(12), y - px}, size = {min(width - sx(64) + sx(12), sx(560)), panh}, color = g_theme[.Bg_Raised]}})
 		cwd := plat.text_char_width(t, px, .Doc)
 		for line in SAMPLE {
 			toks: [64]base.Token
@@ -138,13 +139,13 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 			// does not claim (the colon, the spaces) still has to appear, or the
 			// sample would be a few coloured islands in a blank strip. The tokens
 			// then overdraw their own spans.
-			plat.text_draw(gfx, t, line, x, y, px, g_theme[.Text_Secondary], .Doc)
+			rd.text(dl, line, x, y, px, g_theme[.Text_Secondary], .Doc)
 			for k in 0 ..< nt {
 				tk := toks[k]
 				if tk.start + tk.len > len(line) {continue}
 				role, ok := token_role(tk) // the editor's own mapping, legacy kinds included (6du)
 				if !ok {continue}
-				plat.text_draw(gfx, t, line[tk.start:tk.start + tk.len], x + f32(tk.start) * cwd, y, px, g_theme[role], .Doc)
+				rd.text(dl, line[tk.start:tk.start + tk.len], x + f32(tk.start) * cwd, y, px, g_theme[role], .Doc)
 			}
 			y += px * 1.5
 		}
@@ -154,10 +155,7 @@ font_page_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, a
 	// Families are filtered to monospaced ones on purpose; say so, or the short
 	// list looks like a bug.
 	y += px * 0.6
-	plat.text_draw(
-		gfx,
-		t,
-		fmt.tprintf("%d monospaced families found. Proportional fonts are not offered: the editor lays text out on a fixed cell grid.", len(font_choices)),
+	rd.text(dl, fmt.tprintf("%d monospaced families found. Proportional fonts are not offered: the editor lays text out on a fixed cell grid.", len(font_choices)),
 		x,
 		y,
 		UI_SMALL_PX,

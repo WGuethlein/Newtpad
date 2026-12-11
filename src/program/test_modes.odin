@@ -24,6 +24,7 @@ import "core:unicode/utf8"
 import "core:unicode/utf16"
 import base "src:base"
 import plat "src:platform"
+import rd "src:renderer"
 import ui "src:ui"
 
 // The headless harness is `package main`, so without a gate every test mode
@@ -15652,7 +15653,10 @@ when NEWTPAD_TESTS {
 						L := menu_layout(&h.text, a, W, H)
 						plat.text_frame_begin(&h.gfx, &h.text)
 						plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
-						menu_draw(&h.gfx, &h.quads, &h.text, a, &h.window, W, H, &trace)
+						mdl: rd.Draw_List
+							rd.begin(&mdl, &h.gfx, &h.quads, &h.text)
+							menu_draw(&mdl, &h.text, a, &h.window, W, H, &trace)
+							rd.flush(&mdl)
 						plat.gfx_end_frame(&h.gfx, 0)
 						items := menu_items(a)
 						here := fmt.tprintf("%s %.0fx%.0f @%.2f anchor %.0f,%.0f", c.name, W, H, scale, ax, ay)
@@ -21817,7 +21821,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// the same, or the loop burns all 400 iterations and blames nondeterminism for
 	// a reap that nothing in this mode performs.
 	@(private = "file")
-	draw_count_mode :: proc(path: string, query := "") {
+	draw_count_mode :: proc(path: string, query := "", menu := false, palette := false) {
 		h: Headless_Gpu
 		if !headless_gpu_init(&h, 1280, 720, "drawcount") {return}
 		defer headless_gpu_destroy(&h)
@@ -21882,6 +21886,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				find_wait(d)
 			}
 		}
+
+		// --menu opens the File menu, --palette the command palette: the chrome-heavy
+		// frames the Hearth draw list exists for (UI spec §19.3's budget is stated
+		// for a frame with a menu open).
+		if menu {menu_open_at(&app, 0)}
+		if palette {palette_open(&app)}
 
 		plat.draw_digest_enable(true)
 
@@ -21948,7 +21958,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		rows := doc_visible_rows(doc, f32(h.window.height), rc.line_h)
 		tc, qc := cur.text_calls, cur.quad_calls
 
-		fmt.println("--- drawcount: headless offscreen frame, 1280x720 @96dpi, no menu open ---")
+		fmt.printfln("--- drawcount: headless offscreen frame, 1280x720 @96dpi, %s ---", "File menu open" if menu else ("palette open" if palette else "no menu open"))
 		fmt.printfln("  file                   : %s", path)
 		if query != "" {
 			fmt.printfln("  find bar               : open, query %q, %d matches%s", query, len(doc.find.matches), "+" if doc.find.truncated else "")
@@ -21987,6 +21997,23 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		fmt.printfln("  projected total        : %d  (x%.2f)", tc + qc + rows, f32(tc + qc + rows) / max(f32(tc + qc), 1))
 		fmt.printfln("  per-row share of today's text_draw: %.0f%%", 100 * f32(rows) / max(f32(tc), 1))
 		fmt.println("  (text_draw also heap-allocates a [dynamic]Text_Instance per call — text.odin)")
+		fmt.println("--- chrome draw list (renderer.Draw_List) ---")
+		fmt.printfln("  chrome draws issued    : %d", g_chrome_runs)
+		// CPU cost of a whole render_frame, median of N, warm atlas. Includes the
+		// GPU submit but not presentation (headless, no vsync).
+		{
+			N :: 200
+			ts := make([]f64, N) // heap: the loop frees the temp allocator every frame
+			defer delete(ts)
+			for i in 0 ..< N {
+				free_all(context.temp_allocator)
+				t0 := time.tick_now()
+				render_frame(&rc, false)
+				ts[i] = time.duration_microseconds(time.tick_since(t0))
+			}
+			slice.sort(ts)
+			fmt.printfln("  render_frame CPU       : median %.1f us, p10 %.1f us, p90 %.1f us (%d frames)", ts[N / 2], ts[N / 10], ts[N * 9 / 10], N)
+		}
 	}
 
 	// `newtpad atlasgrowtest` proves the atlas actually grows. atlastest checks
@@ -39163,7 +39190,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// this one now refuses instead.
 		if os.args[1] == "drawcount" {
 			if len(os.args) < 3 {
-				fmt.eprintln("usage: newtpad drawcount <file> [--find <query>]")
+				fmt.eprintln("usage: newtpad drawcount <file> [--find <query>] [--menu] [--palette]")
 				return true
 			}
 			if !require_scratch_session("drawcount") {return true}
@@ -39172,8 +39199,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// the only way to measure the scrollbar's match marks, which exist
 			// only while the bar is open.
 			query := ""
-			if len(os.args) > 4 && os.args[3] == "--find" {query = os.args[4]}
-			draw_count_mode(os.args[2], query)
+			menu, palette := false, false
+			for a, i in os.args[3:] {
+				if a == "--find" && 3 + i + 1 < len(os.args) {query = os.args[3 + i + 1]}
+				if a == "--menu" {menu = true}
+				if a == "--palette" {palette = true}
+			}
+			draw_count_mode(os.args[2], query, menu, palette)
 			return true
 		}
 
@@ -50048,8 +50080,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// STATUS draw left it green on the strength of the FIND BAR's.
 					// A weak assertion found by sabotaging the thing it names, which is
 					// the only way that class ever gets found.
-					good := strings.count(msrc, "plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX,")
-					uses_x := strings.contains(msrc, "plat.text_draw(gfx, text, c.label, c.x,")
+					good := strings.count(msrc, "rd.text(dl, c.label, c.tx, c.ty, UI_SMALL_PX,")
+					uses_x := strings.contains(msrc, "rd.text(dl, c.label, c.x,")
 					sb_chk(&bad, good == 2 && !uses_x, fmt.tprintf("both ui.Button draws use the LABEL origin and the producer's baseline (%d of 2, box-origin=%v)", good, uses_x))
 					// ...and the two are genuinely different, or the check above is
 					// satisfied by a metric where pad happens to be zero.
@@ -51131,7 +51163,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					g_theme, UI_SCALE = theme_dark(), 1
 					defer {g_theme, UI_SCALE = saved_theme, saved_scale}
 					plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
-					focus_ring_draw(&h.gfx, &h.quads, 20, 20, 24, 24, 6)
+					fdl: rd.Draw_List
+						rd.begin(&fdl, &h.gfx, &h.quads, &h.text)
+						focus_ring_draw(&fdl, 20, 20, 24, 24, 6)
+						rd.flush(&fdl)
 					buf, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 					qs_chk(&bad, ok, "focus ring: readback")
 					if ok {
