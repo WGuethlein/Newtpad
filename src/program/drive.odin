@@ -29,13 +29,16 @@ when NEWTPAD_TESTS {
 	DRIVE_PROTOCOL :: 1
 
 	DRIVE_USAGE :: `usage: newtpad drive --pipe <ns> [--hidden] [--pos X,Y] [--size W,H]
-                     [--idle-exit SECONDS] [--parent-pid PID] [FILE...]
+                     [--idle-exit SECONDS] [--parent-pid PID]
+                    [--system-theme light|dark] [FILE...]
 
   A DEBUG-build instance driven over \\.\pipe\newtpad-drive-<ns>. <ns> is
   [a-z0-9-]{1,32}. NEWTPAD_SESSION_DIR must be set, and must not be (or be
   inside) %APPDATA%\Newtpad. --pos defaults to 2560,32; --idle-exit to 900
   (0 = never). Use tools\drive\newtpad_drive.py rather than starting this by
-  hand: it copies the exe, hides the console and cleans up.`
+  hand: it copies the exe, hides the console and cleans up. --system-theme is
+  Windows' app mode as Follow Windows sees it (default dark); a driven instance
+  never reads the real one, and {"cmd":"system_theme","light":B} flips it live.`
 
 	Drive_Args :: struct {
 		ns:          string,
@@ -43,6 +46,9 @@ when NEWTPAD_TESTS {
 		x, y, w, h:  i32,
 		idle_exit_s: int,
 		parent_pid:  u32,
+		// Follow Windows' answer for this instance (UI spec 1.6). Never read from
+		// the registry in a driven instance, so a run does not depend on the machine.
+		system_light: bool,
 		files:       [dynamic]string,
 	}
 
@@ -86,6 +92,13 @@ when NEWTPAD_TESTS {
 				n, ok := parse_i64(val)
 				if !ok || n < 0 {return a, true, fmt.tprintf("drive: bad --idle-exit %q\n%s", val, DRIVE_USAGE)}
 				a.idle_exit_s = int(n)
+				i += 2
+			case "--system-theme":
+				switch val {
+				case "light": a.system_light = true
+				case "dark": a.system_light = false
+				case: return a, true, fmt.tprintf("drive: bad --system-theme %q\n%s", val, DRIVE_USAGE)
+				}
 				i += 2
 			case "--parent-pid":
 				n, ok := parse_i64(val)
@@ -747,6 +760,15 @@ when NEWTPAD_TESTS {
 			c.wait_v0 = d.vclock_ms
 		case "mouse":
 			drive_mouse_accept(d, c, obj, w)
+		case "system_theme":
+			// Windows' light/dark app mode changed (UI spec 1.6): what
+			// WM_SETTINGCHANGE "ImmersiveColorSet" does in a real instance, with the
+			// answer given instead of read from the registry.
+			_, has := jget(obj, "light")
+			light, ok := jbool(obj, "light", false)
+			if !has || !ok {drive_fail(c, "bad_args", "system_theme needs \"light\": true|false");break}
+			g_system_light = light
+			w.theme_changed = true
 		case "preview":
 			// The preview's block tree; computed at frame_end like `layout`.
 		case "layout":

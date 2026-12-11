@@ -1338,6 +1338,33 @@ text_draw_spans :: proc(
 	text_submit_instances(gfx, t, instances[:])
 }
 
+// The glyph walk text_draw_spans runs, appending to `out` instead of drawing:
+// renderer.Draw_List collects the chrome's strings this way and submits them in
+// runs (text_submit). Counted as a text call, like text_draw_spans, so drawcount's
+// "strings drawn" figure means the same thing either way.
+text_glyphs :: proc(
+	gfx: ^Gfx,
+	t: ^Text,
+	str: string,
+	x, y, px: f32,
+	base: [4]f32,
+	spans: []Text_Span,
+	set: Font_Set,
+	out: ^[dynamic]Text_Instance,
+) {
+	g_draw.text_calls += 1
+	t.drawing = true
+	defer t.drawing = false
+	text_walk_glyphs(gfx, t, str, x, y, px, base, spans, set, out)
+}
+
+// text_submit_instances for a caller outside platform (renderer.flush). The
+// caller keeps the slice within MAX_TEXT_INSTANCES; anything past it is clamped
+// and counted, as for every other submit.
+text_submit :: proc(gfx: ^Gfx, t: ^Text, instances: []Text_Instance) {
+	text_submit_instances(gfx, t, instances)
+}
+
 // Upload a batch of placed glyph quads and issue the instanced draw.
 //
 // Split out of text_draw_spans so the SHAPER's draw (shaped_draw, shape.odin)

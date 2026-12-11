@@ -21,6 +21,7 @@ package main
 import "core:fmt"
 import "core:unicode/utf8"
 import plat "src:platform"
+import rd "src:renderer"
 import ui "src:ui"
 
 MENU_BAR_H_96 :: f32(30) // UI spec 2.1 (was 26)
@@ -2036,17 +2037,17 @@ menu_origin :: proc(t: ^plat.Text, app: ^App) -> (x0, y0: f32) {
 
 // --- drawing ---
 
-menu_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, win: ^plat.Window, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
+menu_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, win: ^plat.Window, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
 	// Hidden: no bar, no titles, no Commands item. A DROPDOWN can still be open
 	// over the document -- the rail's hamburger opens one without the bar coming
 	// back -- so that draw is below this return, not inside the branch.
 	if !MENU_BAR_SHOWN {
-		if menu_dropdown_active(app) {menu_draw_dropdown(gfx, qp, t, app, width, height, trace)}
+		if menu_dropdown_active(app) {menu_draw_dropdown(dl, t, app, width, height, trace)}
 		return
 	}
 	cw := plat.text_char_width(t, UI_PX)
 	base_y := TAB_STRIP_H + MENU_BAR_H - sx(8)
-	plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, TAB_STRIP_H}, size = {width, MENU_BAR_H}, color = g_theme[.Bg_Panel]}})
+	rd.rects(dl, []plat.Quad{{pos = {0, TAB_STRIP_H}, size = {width, MENU_BAR_H}, color = g_theme[.Bg_Panel]}})
 
 	cx, cy := plat.window_cursor_client(win)
 	in_bar := f32(cy) >= TAB_STRIP_H && f32(cy) < TAB_STRIP_H + MENU_BAR_H
@@ -2056,13 +2057,13 @@ menu_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^
 		x0, x1 := menu_title_rect(t, i)
 		lit := i == app.menu.open || (app.menu.open < 0 && i == hover)
 		if lit {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0, TAB_STRIP_H}, size = {x1 - x0, MENU_BAR_H}, color = g_theme[.Bg_Hover]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0, TAB_STRIP_H}, size = {x1 - x0, MENU_BAR_H}, color = g_theme[.Bg_Hover]}})
 		}
-		plat.text_draw(gfx, t, m.title, x0 + MENU_PAD, base_y, UI_PX, g_theme[.Text_Primary])
+		rd.text(dl, m.title, x0 + MENU_PAD, base_y, UI_PX, g_theme[.Text_Secondary]) // menu titles are text-2 (spec 1.1)
 		// Underline the mnemonic while in keyboard menu mode, the way Windows
 		// reveals access keys only once Alt has been pressed.
 		if app.menu.mode {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + MENU_PAD, base_y + sx(2)}, size = {cw, sx(1)}, color = g_theme[.Text_Primary]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0 + MENU_PAD, base_y + sx(2)}, size = {cw, sx(1)}, color = g_theme[.Text_Primary]}})
 		}
 	}
 
@@ -2072,15 +2073,15 @@ menu_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^
 	// same call. Nothing here computes a coordinate of its own.
 	if c, ok := menu_bar_command(t, width); ok {
 		if in_bar && f32(cx) >= c.x && f32(cx) < c.x + c.w {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Hover], radius = {RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM}}})
+			rd.rects(dl, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Hover], radius = {RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM}}})
 		}
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {c.sep_x, TAB_STRIP_H + (MENU_BAR_H - sx(16)) * 0.5}, size = {hairline(), sx(16)}, color = g_theme[.Border_Subtle]}})
-		plat.text_draw(gfx, t, c.label, c.tx, c.ty, UI_PX, g_theme[.Text_Secondary])
-		plat.text_draw(gfx, t, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.Text_Muted])
+		rd.rects(dl, []plat.Quad{{pos = {c.sep_x, TAB_STRIP_H + (MENU_BAR_H - sx(16)) * 0.5}, size = {hairline(), sx(16)}, color = g_theme[.Border_Subtle]}})
+		rd.text(dl, c.label, c.tx, c.ty, UI_PX, g_theme[.Text_Secondary])
+		rd.text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
 	if !menu_dropdown_active(app) {return}
-	menu_draw_dropdown(gfx, qp, t, app, width, height, trace)
+	menu_draw_dropdown(dl, t, app, width, height, trace)
 }
 
 // What the dropdown draw actually painted, row by row: ctxmenuseamtest holds it
@@ -2092,7 +2093,7 @@ Menu_Draw_Trace :: struct {
 }
 
 @(private = "file")
-menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Text, app: ^App, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
+menu_draw_dropdown :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
 	items := menu_items(app)
 	cw := plat.text_char_width(t, UI_PX)
 	// EVERY coordinate below comes out of menu_layout -- the box, the rows, the
@@ -2105,11 +2106,15 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 
 	// The trace records the panel quad AS HANDED to the GPU, not the layout it
 	// came from: a trace that copies the producer can never see the draw drift.
+	// Hearth batch 1 (UI spec 6.2, 19.1): the panel is a raised surface with a
+	// flat Lift under it, drawn first. The shape (square, today's size) waits for
+	// batch 4.
+	rd.rect(dl, {pos = {x0 - sx(1), y0 + lift_px()}, size = {dw + sx(2), h + sx(2)}, color = g_theme[.Lift]})
 	box := []plat.Quad {
 		{pos = {x0 - sx(1), y0}, size = {dw + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
-		{pos = {x0, y0 + sx(1)}, size = {dw, h}, color = g_theme[.Bg_Panel]},
+		{pos = {x0, y0 + sx(1)}, size = {dw, h}, color = g_theme[.Bg_Raised]},
 	}
-	plat.quads_draw(gfx, qp, box)
+	rd.rects(dl, box)
 	if trace != nil {trace.x0, trace.y0, trace.w, trace.h = box[1].pos.x, box[1].pos.y, box[1].size.x, box[1].size.y}
 
 	gutter := L.gutter
@@ -2119,18 +2124,18 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 		it := items[i]
 		y := r.y
 		if it.cmd == .None && it.text != "" { // a label row: the filter's search box
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + sx(4), y + sx(3)}, size = {dw - sx(8), MENU_ITEM_H - sx(6)}, color = g_theme[.Bg_Raised]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0 + sx(4), y + sx(3)}, size = {dw - sx(8), MENU_ITEM_H - sx(6)}, color = g_theme[.Bg_Sunk]}}) // a text field (spec 1.2)
 			// Muted when it is showing the prompt, primary when it is showing what
 			// was typed -- the same distinction the find bar draws, so an empty box
 			// cannot be read as a query that matches nothing.
 			typed := app.menu.query_len > 0
-			plat.text_draw(gfx, t, it.text, x0 + sx(12), y + MENU_ITEM_H - sx(9), UI_PX, g_theme[.Text_Primary] if typed else g_theme[.Text_Muted])
+			rd.text(dl, it.text, x0 + sx(12), y + MENU_ITEM_H - sx(9), UI_PX, g_theme[.Text_Primary] if typed else g_theme[.Text_Muted])
 			// The y and height the quad and text above were handed.
 			if trace != nil {append(&trace.rows, Menu_Row_Rect{i, y, MENU_ITEM_H})}
 			continue
 		}
 		if it.cmd == .None { // separator: its height is the layout's (item_h)
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + sx(8), y + r.h * 0.5}, size = {dw - sx(16), sx(1)}, color = g_theme[.Border_Strong]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0 + sx(8), y + r.h * 0.5}, size = {dw - sx(16), sx(1)}, color = g_theme[.Border_Subtle]}})
 			if trace != nil {append(&trace.rows, Menu_Row_Rect{i, y, r.h})}
 			continue
 		}
@@ -2138,10 +2143,10 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 		// highlight at y, MENU_ITEM_H tall; the label at y + MENU_ITEM_H - sx(7)).
 		if trace != nil {append(&trace.rows, Menu_Row_Rect{i, y, MENU_ITEM_H})}
 		on := item_enabled(app, it)
-		// Two states, two weights (UI spec 6): the keyboard cursor takes the accent
-		// fill because it is what Enter will run; the pointer takes bg_hover because
-		// it only promises what a click WOULD do. Hover is skipped on the keyboard
-		// row so the weaker fill never paints over the stronger one.
+		// ONE fill for mouse and keyboard since Hearth (UI spec 6.2): only one row
+		// is highlighted at a time, so the two never need telling apart, and v0.117.0's
+		// accent slab was louder than the text on it. The keyboard row takes
+		// Selection_List (= Bg_Hover in D) so a theme can still split them.
 		//
 		// Inset from the panel edge on both sides. UI spec 6 names a highlight that
 		// runs edge to edge as "the single biggest reason the menus read as
@@ -2149,26 +2154,26 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 		// always inset itself and the item highlight never did.
 		if on && (i == app.menu.item || i == app.menu.hover) {
 			hp := sx(MENU_PANEL_PAD_96)
-			fill := g_theme[.Accent] if i == app.menu.item else g_theme[.Bg_Hover]
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0 + hp, y}, size = {dw - 2 * hp, MENU_ITEM_H}, color = fill}})
+			fill := g_theme[.Selection_List] if i == app.menu.item else g_theme[.Bg_Hover]
+			rd.rects(dl, []plat.Quad{{pos = {x0 + hp, y}, size = {dw - 2 * hp, MENU_ITEM_H}, color = fill}})
 		}
 		ty := y + MENU_ITEM_H - sx(7)
 		if it.checked != nil && it.checked(app, it) {
 			// Centred in the gutter menu_gutter reserved -- the same producer the
 			// width budget read, so a menu with no checkable row reserves nothing
 			// and this branch cannot run on one.
-			plat.text_draw(gfx, t, "✓", x0 + pad + (gutter - plat.text_char_width(t, UI_PX)) * 0.5, ty, UI_PX, g_theme[.Success])
+			rd.text(dl, "✓", x0 + pad + (gutter - plat.text_char_width(t, UI_PX)) * 0.5, ty, UI_PX, g_theme[.Accent]) // a check is state: the accent (spec 1.3, 6.2)
 		}
 		// A generated row shows its VALUE; every other row shows its command's
 		// title. One lookup, so the width budget below and the draw cannot disagree
 		// about how long a row is.
 		label := menu_item_label(app, it)
 		if label == "" {label = command_table[it.cmd].title}
-		// bg_base ON the accent fill, per UI spec 6 -- text_primary over the accent
-		// is the pair with no contrast guarantee anywhere in the theme model.
-		lab_col := g_theme[.Text_Primary] if on else g_theme[.Text_Muted]
-		if on && i == app.menu.item {lab_col = g_theme[.Bg_Base]}
-		plat.text_draw(gfx, t, label, x0 + pad + gutter, ty, UI_PX, lab_col)
+		// Text_Primary on every enabled row, highlighted or not (spec 6.2); a
+		// disabled label is Text_Dim, the one place WCAG exempts (its reason, in
+		// the hint column, stays Text_Muted and readable).
+		lab_col := g_theme[.Text_Primary] if on else g_theme[.Text_Dim]
+		rd.text(dl, label, x0 + pad + gutter, ty, UI_PX, lab_col)
 		// The accelerator, or -- when the row is greyed out for a reason worth
 		// giving -- that reason in its place.
 		trailing := command_chord(it.cmd)
@@ -2176,7 +2181,7 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 			if why := item_disabled_reason(app, it); why != "" {trailing = why}
 		}
 		if trailing != "" {
-			plat.text_draw(gfx, t, trailing, x0 + dw - pad - menu_text_w(t, trailing, UI_PX), ty, UI_PX, g_theme[.Text_Muted])
+			rd.text(dl, trailing, x0 + dw - pad - menu_text_w(t, trailing, UI_PX), ty, UI_PX, g_theme[.Text_Muted])
 		}
 	}
 
@@ -2205,10 +2210,7 @@ menu_draw_dropdown :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, t: ^plat.Tex
 	// not all one height, so the two disagreed wherever a separator was in play.
 	if b := L.vbar; b.shown {
 		track := max(sx(MENU_SCROLLBAR_W_96), 2)
-		plat.quads_draw(
-			gfx,
-			qp,
-			[]plat.Quad {
+		rd.rects(dl, []plat.Quad {
 				{pos = {b.x, b.track_y}, size = {track, b.track_h}, color = g_theme[.Bg_Raised]},
 				{pos = {b.x, b.thumb_y}, size = {track, b.thumb_h}, color = g_theme[.Scrollbar_Thumb]},
 			},

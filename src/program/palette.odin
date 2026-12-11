@@ -16,6 +16,7 @@ import "core:strings"
 import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
+import rd "src:renderer"
 
 Palette_Mode :: enum {
 	Tabs,
@@ -618,9 +619,9 @@ palette_widest_chord :: proc() -> int {
 // would make Palette_Result variable-sized for a purely visual concern. Same
 // left-to-right subsequence walk the filter uses, so what lights up is exactly
 // what matched.
-palette_draw_match :: proc(gfx: ^plat.Gfx, text: ^plat.Text, label, query: string, x, y: f32, fg: [4]f32) {
+palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: string, x, y: f32, fg: [4]f32) {
 	if query == "" {
-		plat.text_draw(gfx, text, label, x, y, UI_PX, fg)
+		rd.text(dl, label, x, y, UI_PX, fg)
 		return
 	}
 	// RUNES, not bytes. This walked `0 ..< len(label)` and drew `label[i:i+1]`,
@@ -643,7 +644,7 @@ palette_draw_match :: proc(gfx: ^plat.Gfx, text: ^plat.Text, label, query: strin
 			qi += 1
 		}
 		n := utf8.rune_size(r)
-		plat.text_draw(gfx, text, label[bi:bi + n], x + f32(col) * cw, y, UI_PX, g_theme[.Accent] if hit else fg)
+		rd.text(dl, label[bi:bi + n], x + f32(col) * cw, y, UI_PX, g_theme[.Accent_Text] if hit else fg)
 		// Cells, not runes: a full-width codepoint occupies two. Chrome labels are
 		// Latin today, but the advance has to come from the same place the editor's
 		// does or a CJK command name would overlap its own next glyph.
@@ -676,16 +677,23 @@ palette_prompt :: proc(p: ^Palette) -> (glyph, placeholder: string) {
 	return "", ""
 }
 
-palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Text, app: ^App, width, height: f32) {
+palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, height: f32) {
 	p := &app.palette
 	l := palette_layout(app, width, height)
 	PW, x0, y0, qh, rowh, nres := l.w, l.x0, l.y0, l.qh, l.rowh, l.nres
 	boxh := l.h
 
-	plat.quads_draw(gfx, quad_pipe, []plat.Quad {
+	// Hearth batch 1 (UI spec 7.1, 19.1): the palette is modal, so the Scrim dims
+	// the whole window under it, and it floats, so a flat Lift sits under the
+	// panel. The panel is a raised surface; the input row is the panel itself,
+	// with a hairline under it where the old field fill ended. The shape (620
+	// wide, radius 12, rows 34) waits for batch 4.
+	rd.rects(dl, []plat.Quad {
+			{pos = {0, 0}, size = {width, height}, color = g_theme[.Scrim]},
+			{pos = {x0 - sx(1), y0 - sx(1) + lift_px()}, size = {PW + sx(2), boxh + sx(2)}, color = g_theme[.Lift]},
 			{pos = {x0 - sx(1), y0 - sx(1)}, size = {PW + sx(2), boxh + sx(2)}, color = g_theme[.Border_Strong]}, // border
-			{pos = {x0, y0}, size = {PW, boxh}, color = g_theme[.Bg_Base]}, // body
-			{pos = {x0, y0}, size = {PW, qh}, color = g_theme[.Bg_Panel]}, // query field
+			{pos = {x0, y0}, size = {PW, boxh}, color = g_theme[.Bg_Raised]}, // body, input row included
+			{pos = {x0, y0 + qh - hairline()}, size = {PW, hairline()}, color = g_theme[.Border_Subtle]},
 		})
 
 	// THE PROMPT, then the query. The 7 mockup's input row is `> wrap |` -- a
@@ -697,13 +705,13 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 	glyph, placeholder := palette_prompt(p)
 	qx := x0 + sx(12)
 	if glyph != "" {
-		plat.text_draw(gfx, text, glyph, qx, y0 + sx(22), UI_PX, g_theme[.Accent])
+		rd.text(dl, glyph, qx, y0 + sx(22), UI_PX, g_theme[.Accent_Text]) // accent as TEXT (spec 1.2)
 		qx += 2 * cwq
 	}
 	if placeholder != "" {
-		plat.text_draw(gfx, text, placeholder, qx, y0 + sx(22), UI_PX, g_theme[.Text_Muted])
+		rd.text(dl, placeholder, qx, y0 + sx(22), UI_PX, g_theme[.Text_Muted])
 	}
-	plat.text_draw(gfx, text, string(p.query[:]), qx, y0 + sx(22), UI_PX, g_theme[.Text_Primary])
+	rd.text(dl, string(p.query[:]), qx, y0 + sx(22), UI_PX, g_theme[.Text_Primary])
 	// The result count, in the input row. UI spec 7: "it is feedback on what was
 	// just typed and belongs next to the caret", not 700 pixels away in the
 	// status bar.
@@ -715,7 +723,7 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 		n := fmt.tprintf("%d of %d", len(p.results), palette_total(app))
 		cw := plat.text_char_width(text, UI_SMALL_PX)
 		col := g_theme[.Text_Muted] if len(p.results) > 0 else g_theme[.Danger]
-		plat.text_draw(gfx, text, n, x0 + PW - sx(16) - f32(len(n)) * cw, y0 + sx(22), UI_SMALL_PX, col)
+		rd.text(dl, n, x0 + PW - sx(16) - f32(len(n)) * cw, y0 + sx(22), UI_SMALL_PX, col)
 	}
 	// The footer. A LIVE FORM once a prefix is typed, not a static legend.
 	//
@@ -730,12 +738,12 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 		cwf := plat.text_char_width(text, UI_SMALL_PX)
 		q := string(p.query[:])
 		if p.mode == .Pick && p.pick == .Recent_Files {
-			plat.text_draw(gfx, text, "recent files · Enter opens · dimmed = gone, removed on Enter", fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			rd.text(dl, "recent files · Enter opens · dimmed = gone, removed on Enter", fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode == .Pick {
 			// No prefix grammar here: say what Enter does, and to which file.
 			name := "this file"
 			if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
-			plat.text_draw(gfx, text, fmt.tprintf("file type for %s · Enter sets it · Esc leaves it", name), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			rd.text(dl, fmt.tprintf("file type for %s · Enter sets it · Esc leaves it", name), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode != .Tabs && len(q) > 0 {
 			// The prefix in the accent, the argument in primary text, the hint
 			// dimmed -- the mockup's three colours, in its order.
@@ -751,25 +759,25 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 				hint = "help"
 			case .Tabs, .Pick:
 			}
-			plat.text_draw(gfx, text, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent])
+			rd.text(dl, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent_Text])
 			fx += f32(len(pre) + 1) * cwf
 			if arg != "" {
-				plat.text_draw(gfx, text, arg, fx, fy, UI_SMALL_PX, g_theme[.Text_Primary])
+				rd.text(dl, arg, fx, fy, UI_SMALL_PX, g_theme[.Text_Primary])
 				fx += f32(len(arg) + 2) * cwf
 			}
-			plat.text_draw(gfx, text, hint, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			rd.text(dl, hint, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else {
-			plat.text_draw(gfx, text, PALETTE_LEGEND, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			rd.text(dl, PALETTE_LEGEND, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		}
 	}
 
 	if p.mode == .Goto {
-		plat.text_draw(gfx, text, "type a line number, then Enter", x0 + sx(16), y0 + qh + sx(17), UI_PX, g_theme[.Text_Muted])
+		rd.text(dl, "type a line number, then Enter", x0 + sx(16), y0 + qh + sx(17), UI_PX, g_theme[.Text_Muted])
 		return
 	}
 	if p.mode == .Help {
 		for h, i in PALETTE_HELP {
-			plat.text_draw(gfx, text, h, x0 + sx(16), y0 + qh + f32(i) * rowh + sx(17), UI_PX, g_theme[.Text_Secondary])
+			rd.text(dl, h, x0 + sx(16), y0 + qh + f32(i) * rowh + sx(17), UI_PX, g_theme[.Text_Secondary])
 		}
 		return
 	}
@@ -790,19 +798,22 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 		// The palette is a list you are reading while typing, and a full-strength
 		// accent bar sweeping down it on every keystroke is a different thing from a
 		// menu's one deliberate highlight.
+		// Hearth (UI spec 7.1: "row states as menu rows"): the keyboard row takes
+		// Selection_List, the pointer Bg_Hover -- one fill in D -- and every label
+		// is Text_Primary.
 		if i == p.selected {
-			plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Bg_Raised]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Selection_List]}})
 		} else if i == p.hover {
-			plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Bg_Hover]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Bg_Hover]}})
 		}
 		r := p.results[i]
-		fg := g_theme[.Text_Primary] if i == p.selected else g_theme[.Text_Secondary]
+		fg := g_theme[.Text_Primary]
 		if p.mode == .Commands {
 			// The label, with the matched characters in the accent. UI spec 7:
 			// "Matched characters carry the accent -- that is the whole ranking
 			// display. No second colour, no bold, no score bar."
 			title := command_table[r.cmd].title
-			palette_draw_match(gfx, text, title, string(p.query[:]), x0 + sx(16), ry + sx(17), fg)
+			palette_draw_match(dl, text, title, string(p.query[:]), x0 + sx(16), ry + sx(17), fg)
 
 			// Category and accelerator, both RIGHT-aligned into fixed columns.
 			//
@@ -823,9 +834,9 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 			chord_x := x0 + PW - sx(16) - chord_col
 			cat_x := chord_x - sx(16) - cat_col
 			cat := command_table[r.cmd].category
-			plat.text_draw(gfx, text, cat, cat_x + (cat_col - f32(len(cat)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+			rd.text(dl, cat, cat_x + (cat_col - f32(len(cat)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
 			if chord := command_chord(r.cmd); chord != "" {
-				plat.text_draw(gfx, text, chord, chord_x + (chord_col - f32(len(chord)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+				rd.text(dl, chord, chord_x + (chord_col - f32(len(chord)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
 			}
 		} else if p.mode == .Pick && p.pick == .Recent_Files {
 			// The file name, and its folder right-aligned and muted (clipped from the
@@ -835,7 +846,7 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 			path := p.recent[r.item]
 			missing := p.recent_missing[r.item]
 			rfg := g_theme[.Text_Muted] if missing else fg
-			palette_draw_match(gfx, text, filepath.base(path), string(p.query[:]), x0 + sx(16), ry + sx(17), rfg)
+			palette_draw_match(dl, text, filepath.base(path), string(p.query[:]), x0 + sx(16), ry + sx(17), rfg)
 			cw := plat.text_char_width(text, UI_SMALL_PX)
 			dir, _ := filepath.split(path)
 			dir = strings.trim_right(dir, "\\/")
@@ -853,14 +864,14 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 				dir = fmt.tprintf("…%s", dir[bi:])
 			}
 			w := f32(utf8.rune_count_in_string(dir)) * cw
-			plat.text_draw(gfx, text, dir, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+			rd.text(dl, dir, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode == .Pick {
 			// The label, and one right-aligned muted column that marks the row:
 			// the Detect row carries the content's verdict and its evidence, the
 			// type the file has now says "current", and the type the content
 			// suggests says "detected". UI spec 7: no second colour.
 			label := "Detect from content" if r.item == PICK_DETECT else FILE_TYPES[File_Type(r.item)].name
-			palette_draw_match(gfx, text, label, string(p.query[:]), x0 + sx(16), ry + sx(17), fg)
+			palette_draw_match(dl, text, label, string(p.query[:]), x0 + sx(16), ry + sx(17), fg)
 			mark := ""
 			target := palette_pick_target(app)
 			st, sok := file_type_from_sniff(p.pick_sniff)
@@ -874,10 +885,10 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 			if mark != "" {
 				cw := plat.text_char_width(text, UI_SMALL_PX)
 				w := f32(utf8.rune_count_in_string(mark)) * cw
-				plat.text_draw(gfx, text, mark, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+				rd.text(dl, mark, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
 			}
 		} else if r.slot >= 0 && r.slot < len(app.docs) && app.docs[r.slot] != nil {
-			plat.text_draw(gfx, text, doc_display_name(app.docs[r.slot]), x0 + sx(16), ry + sx(17), UI_PX, fg)
+			rd.text(dl, doc_display_name(app.docs[r.slot]), x0 + sx(16), ry + sx(17), UI_PX, fg)
 		}
 	}
 }

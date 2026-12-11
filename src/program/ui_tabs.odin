@@ -8,6 +8,7 @@ package main
 import "core:fmt"
 import "core:strings"
 import plat "src:platform"
+import rd "src:renderer"
 
 // 96-DPI design values; the live ones below are scaled per window DPI.
 TAB_W_96 :: f32(160) // the width a tab wants before its label is measured
@@ -94,11 +95,8 @@ tabs_limit :: proc(win: ^plat.Window, width: f32) -> f32 {
 
 // The keyboard focus ring: 2px in Focus_Ring, 1px outside the element, matching
 // its radius. UI spec 18 asks for "one implementation, everywhere… drawn as one
-// SDF instance with an annular parameter" -- this is four instances rather than
-// one, because the pipeline batch 12 built resolves a filled rounded box and has
-// no annular term, and adding one would change every quad's shader for a shape
-// used by a handful of widgets. Four edge quads is the cheaper honest version;
-// swap it for an annulus if the ring ever needs a radius that reads.
+// SDF instance with an annular parameter". It was four edge quads until Hearth
+// batch 1 added Quad.stroke; it is that one instance now.
 //
 // Drawn OUTSIDE the element (spec's 1px offset), so it never eats into the
 // element's own content box and cannot shift what is inside it.
@@ -110,7 +108,7 @@ tabs_limit :: proc(win: ^plat.Window, width: f32) -> f32 {
 // landed at y=43 and drew a bar across the menu bar below. Wyatt saw it and
 // took it for a highlighting bug, which is a fair reading of an accent line
 // appearing where nothing was focused.
-focus_ring_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, x, y, w, h, radius: f32, bound_lo: f32 = 0, bound_hi: f32 = 1e9) {
+focus_ring_draw :: proc(dl: ^rd.Draw_List, x, y, w, h, radius: f32, bound_lo: f32 = 0, bound_hi: f32 = 1e9) {
 	t := max(1, sx(2)) // 2px, and never scaled away
 	o := hairline() // the 1px offset
 	col := g_theme[.Focus_Ring]
@@ -122,16 +120,9 @@ focus_ring_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, x, y, w, h, rad
 	}
 	if ry + rh > bound_hi {rh = bound_hi - ry}
 	if rh <= 2 * t {return} // nothing left to ring
-	plat.quads_draw(
-		gfx,
-		qp,
-		[]plat.Quad {
-			{pos = {rx, ry}, size = {rw, t}, color = col, radius = {radius, radius, 0, 0}},
-			{pos = {rx, ry + rh - t}, size = {rw, t}, color = col, radius = {0, 0, radius, radius}},
-			{pos = {rx, ry + t}, size = {t, rh - 2 * t}, color = col},
-			{pos = {rx + rw - t, ry + t}, size = {t, rh - 2 * t}, color = col},
-		},
-	)
+	// ONE instance since Hearth batch 1: the rect pipeline's stroke term draws
+	// the ring (UI spec §18.2, §19.1), where it used to take four edge quads.
+	rd.rect(dl, {pos = {rx, ry}, size = {rw, rh}, color = col, radius = {radius, radius, radius, radius}, stroke = t})
 }
 
 // --- one layout for the tab rail ---
@@ -713,12 +704,17 @@ Caption_Kind :: enum {
 	Close,
 }
 
-caption_btn :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, x, w: f32, kind: Caption_Kind, hovered, is_close: bool, restored := false) {
+caption_btn :: proc(dl: ^rd.Draw_List, text: ^plat.Text, x, w: f32, kind: Caption_Kind, hovered, is_close: bool, restored := false) {
+	// The close button's red is NOT a role (UI spec 1.2): Windows' own #C42B1C
+	// with a white glyph (5.7:1), the same in every theme -- a themer recolouring
+	// it is the bug. Hearth's Danger (#F08A7E dark) under the old bright text
+	// measured 2:1, which is why this stopped reading the theme.
+	CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
 	if hovered {
-		col := g_theme[.Danger] if is_close else g_theme[.Border_Strong]
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, 0}, size = {w, TAB_STRIP_H}, color = col}})
+		col := CAPTION_CLOSE_HOVER if is_close else g_theme[.Bg_Hover]
+		rd.rects(dl, []plat.Quad{{pos = {x, 0}, size = {w, TAB_STRIP_H}, color = col}})
 	}
-	fg := g_theme[.Text_Bright] if (hovered && is_close) else g_theme[.Text_Secondary]
+	fg := [4]f32{1, 1, 1, 1} if (hovered && is_close) else g_theme[.Text_Secondary]
 	// Drawn as geometry, not as a glyph.
 	//
 	// These were text -- "–", "❐", "▢" -- which made them depend on the chrome
@@ -732,7 +728,7 @@ caption_btn :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, x
 	cy0 := TAB_STRIP_H * 0.5 - box * 0.5
 	switch kind {
 	case .Minimise:
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx0, cy0 + box * 0.5 - st * 0.5}, size = {box, st}, color = fg}})
+		rd.rects(dl, []plat.Quad{{pos = {cx0, cy0 + box * 0.5 - st * 0.5}, size = {box, st}, color = fg}})
 	case .Maximise:
 		// Four edges, so the middle stays the window behind it rather than a
 		// filled block. Restore draws the same square offset, with a second
@@ -744,13 +740,10 @@ caption_btn :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, x
 			{pos = {cx0, cy0}, size = {st, box}, color = fg},
 			{pos = {cx0 + box - st, cy0}, size = {st, box}, color = fg},
 		}
-		plat.quads_draw(gfx, qp, e)
+		rd.rects(dl, e)
 		if restored {
 			o := box * 0.28
-			plat.quads_draw(
-				gfx,
-				qp,
-				[]plat.Quad {
+			rd.rects(dl, []plat.Quad {
 					{pos = {cx0 + o, cy0 - o}, size = {box - o, st}, color = fg},
 					{pos = {cx0 + box, cy0 - o}, size = {st, box - o}, color = fg},
 				},
@@ -764,10 +757,7 @@ caption_btn :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, x
 		steps := int(box)
 		for i in 0 ..< steps {
 			f := f32(i)
-			plat.quads_draw(
-				gfx,
-				qp,
-				[]plat.Quad {
+			rd.rects(dl, []plat.Quad {
 					{pos = {cx0 + f, cy0 + f}, size = {st, st}, color = fg},
 					{pos = {cx0 + box - st - f, cy0 + f}, size = {st, st}, color = fg},
 				},
@@ -776,7 +766,7 @@ caption_btn :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, x
 	}
 }
 
-tabs_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Text, app: ^App, win: ^plat.Window, width: f32) {
+tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Window, width: f32) {
 	win.titlebar_h = i32(TAB_STRIP_H)
 	char_w := plat.text_char_width(text, UI_SMALL_PX)
 	win.tabs_right = i32(tabs_right(app, win, text, width))
@@ -785,11 +775,11 @@ tabs_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Te
 	in_bar := f32(cy) >= 0 && f32(cy) < TAB_STRIP_H
 	base_y := TAB_STRIP_H - sx(12)
 
-	plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, 0}, size = {width, TAB_STRIP_H}, color = g_theme[.Bg_Base]}})
+	rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {width, TAB_STRIP_H}, color = g_theme[.Bg_Panel]}}) // D's frame (spec 1.1)
 
 	// menu button
 	if in_bar && f32(cx) < MENU_W {
-		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, 0}, size = {MENU_W, TAB_STRIP_H}, color = g_theme[.Border_Strong]}})
+		rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {MENU_W, TAB_STRIP_H}, color = g_theme[.Border_Strong]}})
 	}
 	// ">_", not a magnifier. UI spec 7.1: the magnifier-in-a-rounded-fill shape
 	// reads as "search your files", which is the wrong promise -- this opens the
@@ -802,7 +792,7 @@ tabs_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Te
 	// has. The glyph names whichever route is currently NOT otherwise reachable.
 	glyph := ">_" if MENU_BAR_SHOWN else "☰"
 	gw := plat.text_char_width(text, UI_PX) * f32(1 if !MENU_BAR_SHOWN else 2)
-	plat.text_draw(gfx, text, glyph, MENU_W / 2 - gw * 0.5, base_y, UI_PX, g_theme[.Text_Secondary])
+	rd.text(dl, glyph, MENU_W / 2 - gw * 0.5, base_y, UI_PX, g_theme[.Text_Secondary])
 
 	// tabs
 	// Nothing past `limit` may be drawn: the caption buttons are non-client and
@@ -825,9 +815,9 @@ tabs_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Te
 		// would sit the label low in the pill by exactly the inset.
 		ty := (TAB_STRIP_H - TAB_H) * 0.5
 		tab_base_y := ty + TAB_H * 0.5 + UI_SMALL_PX * 0.35
-		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {x, ty}, size = {r.w, TAB_H}, color = fill, radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}}})
+		rd.rects(dl, []plat.Quad{{pos = {x, ty}, size = {r.w, TAB_H}, color = fill, radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}}})
 		if active && app.kbd_tab_focus {
-			focus_ring_draw(gfx, quad_pipe, x, ty, r.w, TAB_H, RADIUS_TAB, 0, TAB_STRIP_H)
+			focus_ring_draw(dl, x, ty, r.w, TAB_H, RADIUS_TAB, 0, TAB_STRIP_H)
 		}
 
 		title := tab_label(app, d, context.temp_allocator)
@@ -847,15 +837,15 @@ tabs_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Te
 		// The dirty marker, in the slot the layout reserved on every tab. Accent
 		// AND a glyph, not colour alone -- UI spec 18, 1.4.1.
 		if d.modified {
-			plat.text_draw(gfx, text, "*", x + TAB_PAD_L, tab_base_y, UI_SMALL_PX, g_theme[.Accent])
+			rd.text(dl, "*", x + TAB_PAD_L, tab_base_y, UI_SMALL_PX, g_theme[.Accent])
 		}
-		plat.text_draw(gfx, text, title, x + TAB_PAD_L + TAB_DIRTY_W, tab_base_y, UI_SMALL_PX, fg)
+		rd.text(dl, title, x + TAB_PAD_L + TAB_DIRTY_W, tab_base_y, UI_SMALL_PX, fg)
 		// The close button shows on the ACTIVE tab and on hover only, so a row of
 		// idle tabs is quiet (UI spec 4.2). Middle-click still closes any tab --
 		// that path is in the hit-test and does not depend on the glyph.
 		hot_tab := in_bar && f32(cx) >= r.x && f32(cx) < r.x + r.w
 		if active || hot_tab {
-			plat.text_draw(gfx, text, "×", r.close_x + (TAB_CLOSE_W - plat.text_char_width(text, UI_SMALL_PX)) * 0.5, tab_base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
+			rd.text(dl, "×", r.close_x + (TAB_CLOSE_W - plat.text_char_width(text, UI_SMALL_PX)) * 0.5, tab_base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
 		}
 	}
 
@@ -864,26 +854,26 @@ tabs_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat.Te
 		hx := L.over_x
 		hot := in_bar && f32(cx) >= hx && f32(cx) < hx + L.over_w
 		if hot {
-			plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {hx, sx(4)}, size = {L.over_w, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
+			rd.rects(dl, []plat.Quad{{pos = {hx, sx(4)}, size = {L.over_w, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
 		}
-		plat.text_draw(gfx, text, fmt.tprintf("+%d ▸", L.hidden), hx + sx(6), base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
+		rd.text(dl, fmt.tprintf("+%d ▸", L.hidden), hx + sx(6), base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
 	}
 
 	// new-tab button, only if it fits clear of the caption buttons
 	if L.plus_on {
 		px := L.plus_x
 		if in_bar && f32(cx) >= px && f32(cx) < px + PLUS_W {
-			plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {px, sx(4)}, size = {PLUS_W, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
+			rd.rects(dl, []plat.Quad{{pos = {px, sx(4)}, size = {PLUS_W, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
 		}
-		plat.text_draw(gfx, text, "+", px + PLUS_W / 2 - sx(4), base_y, UI_PX, g_theme[.Text_Secondary])
+		rd.text(dl, "+", px + PLUS_W / 2 - sx(4), base_y, UI_PX, g_theme[.Text_Secondary])
 	}
 
 	// window buttons (non-client; drawn here, clicks handled by the platform)
 	bw := f32(plat.window_caption_btn_w(win))
 	cxf, cyf := f32(cx), f32(cy)
 	hov := in_bar && cxf >= width - 3 * bw
-	caption_btn(gfx, quad_pipe, text, width - 3 * bw, bw, .Minimise, hov && cxf < width - 2 * bw, false)
-	caption_btn(gfx, quad_pipe, text, width - 2 * bw, bw, .Maximise, hov && cxf >= width - 2 * bw && cxf < width - bw, false, win.maximized)
-	caption_btn(gfx, quad_pipe, text, width - bw, bw, .Close, hov && cxf >= width - bw, true)
+	caption_btn(dl, text, width - 3 * bw, bw, .Minimise, hov && cxf < width - 2 * bw, false)
+	caption_btn(dl, text, width - 2 * bw, bw, .Maximise, hov && cxf >= width - 2 * bw && cxf < width - bw, false, win.maximized)
+	caption_btn(dl, text, width - bw, bw, .Close, hov && cxf >= width - bw, true)
 	_ = cyf
 }

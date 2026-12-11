@@ -13289,6 +13289,154 @@ hover and `find_input_box`; (5) the count text and its colour come from `find_ba
 (6) `find_controls` gets `scope`. `stalefocustest` green.
 
 
+## 6ef. Hearth batch 1: palette, roles, Follow Windows, rect stroke, draw list (2026-12-11, v0.118.0, branch `ui/hearth-1`)
+
+Batch 1 of `docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`, against `docs/ui-spec/` §1, §19.
+Colours only: no layout, no proportional chrome text, no title-row merge. Pictures:
+`docs/ui-redesign/progress/batch-1/` (`board-batch-1.png` is v0.117.0 against this build).
+
+### 1. The draw list (`src/renderer/renderer.odin`)
+
+`renderer.Draw_List` holds rects (`plat.Quad`) and glyph instances in paint order, as commands
+merged when the kind repeats; `flush` submits one `quads_draw` / `text_submit` per run (chunked at
+`MAX_QUADS` / `MAX_TEXT_INSTANCES`). Temp allocator, no new arena. `platform/text.odin` gains
+`text_glyphs` (shape a run into instances without drawing) and `text_submit`. Glyph instances can be
+deferred to a frame-end flush because the atlas only grows or recycles in `text_frame_begin`.
+
+Only the CHROME uses it (`render_frame` from the filter banner on: tabs, Font / Settings / history
+pages, menus, palette, find bar, status bar). The editor and preview still draw directly: batch 10.
+
+`drawcount <file> [--find q] [--menu] [--palette]` (the two new flags, plus `chrome draws issued` and
+a `render_frame CPU` median over 200 frames). `server.log`, 1280x720, debug build, this machine:
+
+| View | v0.117.0 draws | v0.117.0 CPU | batch 1 draws (chrome runs) | batch 1 CPU |
+|---|---|---|---|---|
+| plain | 68 | 1162 µs | 47 (19) | 1145 µs |
+| `--menu` | 94 | 1214 µs | 61 (33) | 1192 µs |
+| `--palette` | 74 | 1186 µs | 50 (22) | 1160 µs |
+| `--find ERROR` | 85 | 1459 µs | 56 (25) | 1478 µs |
+
+With the draw list alone (before any colour moved) the frame digests were IDENTICAL to v0.117.0's
+on all four: the stream did not change, only its submission. CPU is inside run-to-run noise.
+**These are the numbers later batches
+assert ≤ against.** The spec's §19.3 budget (≤ 24 draws with a menu open) is NOT met: about 28 of
+the draws are the document passes, which stay direct until batch 10, and strict paint order limits
+merging where rects and text alternate (a menu row is fill, label, hint). The next lever is per-layer
+ordering inside a surface (all of its rects, then all of its text).
+
+### 2. `Quad.stroke`
+
+`stroke: f32` taken from the padding (`_pad: [2]f32`, still 64 bytes; `draw_trace.odin` asserts the
+size and `offset_of(stroke) == 52`, the `ISTROKE` input offset). A stroked instance always takes the
+SDF path. **Deviation from §19.1's HLSL:** the ring uses a LINEAR one-pixel ramp on both edges
+(`saturate(0.5 - d/aa) * saturate(0.5 + (d + stroke)/aa)`), not the fill's `smoothstep`: smoothstep's
+ramp is two pixels wide, so a 1 px border on whole pixels lands as 0.71 + 0.16 over two columns,
+which reads as blurred. The fill path is unchanged (pixel-identical). The focus ring is one
+instance (was four quads). Cost: none measurable (one more float per instance, the branch is
+uniform per instance).
+
+`quadsdftest` adds, on the headless GPU at 100/125/150/200 % and stroke 1 and round(2s): every
+straight edge exactly k full pixels then empty, the middle empty, the square corner cut away, and
+the coverage summed over the corner = the quarter annulus's area within 2 %.
+
+### 3. Roles
+
+Every existing role in Dark and Light takes §1.1/§1.2's value; `Link`, `Bookmark`, every `Syn_*`
+and every preview role keep v0.117.0's. **13 new roles**, not the 14 the spec counts (its table
+lists 13): `Bg_Sunk Bg_Press Segment_On Control_Border Accent_Hover Accent_Pressed On_Accent
+Accent_Text Find_Match_Current On_Match_Current Log_Error_Row Lift Scrim`, plus **8 `Md_*` twins**
+(the spec expected five): `Md_Text Md_Bold Md_Secondary Md_Muted Md_Accent Md_Accent_Wash Md_Mark
+Md_Border` — `Text_Bright` (bold), `Find_Match_Bg` (==mark==) and `Border_Subtle` (the property
+pill) were the three reads it did not list. 56 → 77 roles. The quiet grey (S1) is ONE constant per
+theme, `HEARTH_QUIET_LIGHT` / `HEARTH_QUIET_DARK` (`#6F675B` / `#A09B93`).
+
+`theme_parse_hex` accepts `#rrggbbaa`; export writes the alpha when it is below 1. `Lift` and
+`Scrim` are stored with alpha (`THEME_ALPHA_ROLES`); an alpha on any other role is applied, not
+clamped.
+
+**The derive rule** (`THEME_DERIVATIONS`, replacing `THEME_DERIVED` / `theme_derive`): a role a file
+did not set is re-derived ONLY when the file changed one of its sources (in dependency order, so a
+derived role counts as changed for the rows below it); otherwise it keeps the base's value. So a
+v0.117.0 export (it names all 56 old roles) derives every new role from its own colours and every
+twin equals the chrome role it set — its preview is v0.117.0's — while `base dark` + `accent
+#00ff00` re-derives only the accent family and `Md_Accent`. The three constant roles
+(`On_Match_Current`, `Lift`, `Scrim`) re-derive when the file sets `bg_base`. On an Obsidian base
+the five preview roles Obsidian states (`Md_Done Md_Strike Md_Table_Head Md_Table_Zebra
+Md_Link_Icon`) are pinned (`Theme_Builtin.pinned`), as before; the twins are not. The Obsidian
+built-ins derive D's roles from their own neutrals (`theme_derive_all`).
+
+Chrome wiring (commit "Draw the chrome in the Hearth roles"): menus, palette and history are
+`Bg_Raised` with a flat `Lift` (offset `sx(3)`) drawn first; the palette draws LAST in the chrome,
+over a full-window `Scrim`; the menu keyboard row is `Selection_List` (= hover) with `Text_Primary`,
+not the accent slab; checks are `Accent`; disabled menu labels `Text_Dim` (the Text_Dim guard now
+allows menu.odin one use); separators `Border_Subtle`; menu titles `Text_Secondary`; the filter
+search row and the find field interior `Bg_Sunk`; text on accent chips `On_Accent`; small accent
+text (palette matches, prefixes, lit find hints, Settings "On", the history's current row)
+`Accent_Text`; the tab strip is `Bg_Panel` (frame); the caption close hover is Windows' `#C42B1C`
+with a white glyph, a constant, not `Danger`. No literal colours remain in chrome draw code except
+that one, which the spec requires.
+
+### 4. Follow Windows
+
+`THEME_FOLLOW_WINDOWS :: "Follow Windows"` resolves through `theme_builtin` (so resolve, file path,
+export target and the Settings list all answer for the theme on screen) by `g_system_light`, which
+is ZERO (dark) unless `main()` reads `plat.system_apps_use_light()` (`AppsUseLightTheme`: 1 or missing
+light, 0 dark). Re-read only when `WM_SETTINGCHANGE`'s lParam is exactly `"ImmersiveColorSet"`
+(`Window.theme_changed`), handled by `theme_follow_system`; `theme_frame_sync` sets
+`DWMWA_USE_IMMERSIVE_DARK_MODE` whenever the theme's base (page luminance) changes. `settings_default`
+is Follow Windows; `settings_load` sets Dark before parsing an EXISTING file, so a file with no
+theme line stays Dark. A driven instance never reads the registry: `--system-theme light|dark` and
+`{"cmd":"system_theme","light":B}` (python: `start(system_theme=)`, `system-theme light|dark`).
+
+### 5. The preview freeze, proved
+
+`mdparitytest` renders a fixture with every coloured construct under Dark and Light, then again
+with all 36 roles the preview must not read scrambled to loud colours (only `Bg_Base`,
+`Selection_Doc`, `Link`, `Md_*`, `Syn_*` kept): 0 bytes differ. `themetest` holds each twin and
+`Md_Done/Strike/Table_*/Link_Icon` against `tools/theme-fixtures/{dark,light}-v0117.theme` within
+half an 8-bit step. The parity harness (`NEWTPAD_OBSREF_NS=hearth1`): 0 new, 0 fixed, both configs.
+The page colour and selection change on purpose (§1.4).
+
+### 6. Tests and sabotages
+
+`themetest` (Hearth part, `theme_hearth_test`): spec values, all four built-ins, Obsidian twins,
+v0.117.0 fixtures, the accent-only file, `#rrggbbaa`, the 7/9-digit export round trip; 22 new
+contrast pairs (4.5 text, 3.0 for `Control_Border`, caret, focus ring). NEW `followwindowstest`
+(one-argument). `mdtest`, `mdzebratest` and the front-matter checks now read the twins.
+
+| Sabotage | Result |
+|---|---|
+| drop the stroke term | `FAIL focus ring: the middle is left alone (r=217)`, `FAIL stroke 1 @100%: each straight edge is exactly 1 full pixel(s) then empty (no smear)` |
+| stroke with the fill's smoothstep | `FAIL stroke 1 @100%: corner coverage 11.51 px^2 = quarter annulus 11.78 (within 2%)` |
+| `quote_bar = g_theme[.Accent]` | `FAIL Dark: 36 chrome roles scrambled, preview pixels identical (528 bytes differ, first at px 40,459)` (and Light) |
+| `base_col := g_theme[.Text_Primary]` | `FAIL Dark: ... (8238 bytes differ, first at px 50,245)` |
+| light quiet grey `#8F877B` | `FAIL Light Text_Muted on Bg_Base: 3.43:1 (need 4.5)` (+4 more) |
+| the derive rule never derives | `FAIL Dark v0.117.0 file: Bg_Sunk derives from its own Bg_Panel, not D's` (and the other new roles) |
+| Follow Windows re-themes an explicit choice | `FAIL explicit Dark: a system flip leaves it Dark` (and Light) |
+
+### 7. What this batch got wrong, and what is owed
+
+- The spec's 14 / five-twin counts were wrong (13 / eight); the draw budget is not met (above).
+- `statusbartest` and the Text_Dim guard are source-text checks; the draw list broke the first
+  (fixed by updating the needle). Source greps keep costing a round.
+- `tools/drive/selftest.py` pinned v0.117.0's Dark `Bg_Base` (`#221F1C`) as a literal; the final sweep caught it (`FAIL an editor pixel is Bg_Base #221F1C +-1 -- got #1C1B1A`). Now `#1C1B1A`. Batch 1's own runs missed it because the selftest only runs in the sweep.
+- `md_task_prose_style(false)` is dead code (only ever called with `true`); a sabotage there
+  proved nothing and was replaced.
+- One parity run reported 2 "new" rows in `dark-r700 embeds` (an image not yet decoded); a rerun of
+  that fixture was clean. The harness races image decode.
+- Owed: the spec's contrast NOTICE for an alpha on a non-alpha role (§17); `Bg_Press`,
+  `Segment_On`, `Control_Border`, `Find_Match_Current`, `Log_Error_Row` have no consumer yet
+  (batches 4–9); per-layer draw ordering; the Settings page's footer note overlaps "More settings"
+  at 800 px (v0.117.0 does the same).
+
+**`main.odin` hunks:** (1) `import rd`; (2) startup: read the system answer (not when driven),
+resolve, set the DWM frame; (3) per frame: `theme_follow_system` + `theme_frame_sync`; (4)
+`render_frame` begins a draw list before the filter banner and every chrome draw goes through
+`rd.rects` / `rd.text`; (5) find field `Bg_Sunk`, chip text `On_Accent`, lit hints `Accent_Text`;
+(6) the palette draws after the status bar; (7) `rd.flush` + `g_chrome_runs` before present.
+`stalefocustest` green.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -13347,7 +13495,7 @@ hover and `find_input_box`; (5) the count text and its colour come from `find_ba
     plus whether those links resolve. Written for the still-open "links do not open in table view"
     report; green, which is what eliminated the geometry hypothesis (see `reported-bugs.md`).
   - Rendering / platform: `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
-    `celltest`, `blurtest`, `drawcount <file>`, `drivetest [--visible]` (the live driver's input
+    `celltest`, `blurtest`, `followwindowstest` (Follow Windows: the system flip, an explicit choice held, the DWM frame attribute read back; §6ef), `drawcount <file> [--find q] [--menu] [--palette]`, `drivetest [--visible]` (the live driver's input
     filter, virtual modifiers, no-activate window, session guard and side-channel stubs; the pipe,
     screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`; its `t4`
     group is `tools\drive\seamtest.py`, every `layout` widget clicked at three sizes, and its `mcp`

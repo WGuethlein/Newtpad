@@ -334,14 +334,14 @@ md_selftest :: proc() -> (bad: int) {
 			g_theme = th
 			name := "dark" if ti == 0 else "light"
 			bg := g_theme[.Bg_Base]
-			primary := g_theme[.Text_Primary]
+			primary := g_theme[.Md_Text]
 			got := md_mute(primary, MD_DONE_MUTE)
 			toward := true
 			for i in 0 ..< 3 {
 				if abs(got[i] - bg[i]) >= abs(primary[i] - bg[i]) {toward = false}
 			}
 			chk(&bad, toward, fmt.tprintf("%s: mute(Text_Primary, MD_DONE_MUTE) moves strictly toward Bg_Base", name))
-			want := g_theme[.Text_Muted]
+			want := g_theme[.Md_Muted]
 			worst := f32(0)
 			for i in 0 ..< 3 {worst = max(worst, abs(got[i] - want[i]))}
 			chk(
@@ -353,7 +353,7 @@ md_selftest :: proc() -> (bad: int) {
 				),
 			)
 			// Alpha is a compositing decision, not a tone: it must survive.
-			chk(&bad, got.a == g_theme[.Text_Primary].a, fmt.tprintf("%s: muting leaves alpha alone", name))
+			chk(&bad, got.a == g_theme[.Md_Text].a, fmt.tprintf("%s: muting leaves alpha alone", name))
 		}
 		g_theme = theme_dark()
 		bg := g_theme[.Bg_Base]
@@ -362,8 +362,8 @@ md_selftest :: proc() -> (bad: int) {
 		runs := md_inline("plain **bold** `code` [label](http://u) *ital*")
 		styled := 0
 		for run in runs {
-			lit := md_run_color(run, g_theme[.Text_Muted], 0)
-			dim := md_run_color(run, g_theme[.Text_Muted], MD_DONE_MUTE)
+			lit := md_run_color(run, g_theme[.Md_Muted], 0)
+			dim := md_run_color(run, g_theme[.Md_Muted], MD_DONE_MUTE)
 			if !(run.bold || run.code || run.link || run.ital) {continue}
 			styled += 1
 			// It moved at all -- this is the assertion the old code fails: it
@@ -388,7 +388,7 @@ md_selftest :: proc() -> (bad: int) {
 		for run in runs {
 			if run.bold || run.code || run.link || run.ital || run.strike {continue}
 			got := md_run_color(run, plain_col, plain_mute)
-			want := g_theme[.Text_Muted]
+			want := g_theme[.Md_Muted]
 			worst := f32(0)
 			for i in 0 ..< 3 {worst = max(worst, abs(got[i] - want[i]))}
 			chk(&bad, worst <= 0.10, fmt.tprintf("done item's plain run %q mutes to Text_Muted's own tier, not past it (worst %.3f)", run.text, worst))
@@ -2442,7 +2442,7 @@ md_block_label_span :: proc(sb: ^strings.Builder, label: string, m: ^Md_Metrics)
 	off := strings.builder_len(sb^)
 	strings.write_string(sb, label)
 	strings.write_byte(sb, '\n')
-	return {off = off, len = len(label) + 1, style = {.Label}, color = g_theme[.Text_Muted], px = md_label_px(m), set = .Body}
+	return {off = off, len = len(label) + 1, style = {.Label}, color = g_theme[.Md_Muted], px = md_label_px(m), set = .Body}
 }
 
 // --- inline HTML, autolinks and math (batch 4: P8, P10) -----------------------------
@@ -2923,7 +2923,7 @@ md_fm_layout :: proc(e: ^Md_Layout, gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Documen
 	}
 	after := make([dynamic]string, 0, 16, context.temp_allocator) // Md_Span.after, by span
 	// The heading: drawn, not document text (.Label, as P10's labels are).
-	add(&sb, &draft, "Properties", {style = {.Label}, color = g_theme[.Text_Secondary], px = m.s, set = plat.text_styled_set(t, .Body, .Bold)})
+	add(&sb, &draft, "Properties", {style = {.Label}, color = g_theme[.Md_Secondary], px = m.s, set = plat.text_styled_set(t, .Body, .Bold)})
 	append(&after, "")
 	Row :: struct {
 		lo, hi: int, // its spans: the key at lo, the value's after it
@@ -2931,11 +2931,11 @@ md_fm_layout :: proc(e: ^Md_Layout, gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Documen
 	rows := make([dynamic]Row, 0, len(props), context.temp_allocator)
 	for p in props {
 		r := Row{lo = len(draft)}
-		add(&sb, &draft, p.key, {color = g_theme[.Text_Secondary], px = px, set = .Body})
+		add(&sb, &draft, p.key, {color = g_theme[.Md_Secondary], px = px, set = .Body})
 		append(&after, "\t")
 		for v, i in p.vals {
 			if !p.list {
-				add(&sb, &draft, v, {color = g_theme[.Text_Primary], px = px, set = .Body})
+				add(&sb, &draft, v, {color = g_theme[.Md_Text], px = px, set = .Body})
 				append(&after, "")
 				continue
 			}
@@ -2949,7 +2949,7 @@ md_fm_layout :: proc(e: ^Md_Layout, gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Documen
 			if p.tags {
 				d.style, d.color = {.Tag}, g_theme[.Link] // the #tag pill (md_cont_span)
 			} else {
-				d.style, d.color = {.Pill}, g_theme[.Text_Primary]
+				d.style, d.color = {.Pill}, g_theme[.Md_Text]
 			}
 			add(&sb, &draft, v, d)
 			append(&after, ", " if i + 1 < len(p.vals) else "")
@@ -3088,7 +3088,7 @@ MD_DONE_MUTE :: f32(0.26)
 // which is Text_Muted's OWN contrast, restored rather than halved again.
 @(private = "file")
 md_task_prose_style :: proc(done: bool) -> (col: [4]f32, mute: f32) {
-	if !done {return g_theme[.Text_Primary], 0}
+	if !done {return g_theme[.Md_Text], 0}
 	// Md_Done is the base now (6dt): Dark and Light derive it as exactly
 	// md_mute(Text_Primary, MD_DONE_MUTE), and md_run_color mutes only a run
 	// that took a role of its own, so the plain prose is muted ONCE, as before.
@@ -3108,7 +3108,7 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	if run.code {col = g_theme[.Md_Code]}
 	if run.ital {col = g_theme[.Md_Italic]}
 	if run.link {col = g_theme[.Link]}
-	if run.bold && !run.code && !run.link {col = g_theme[.Text_Bright]}
+	if run.bold && !run.code && !run.link {col = g_theme[.Md_Bold]}
 	// Struck text drops to muted as well as getting its line. UI spec 18's
 	// "never colour alone" runs both ways: the LINE is the primary cue, so a
 	// reader who cannot see the tone still gets it, and the tone stops struck
@@ -3117,7 +3117,7 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	// <kbd> and an inline $math$ chip draw in the code colour; a tag outside the
 	// inline-HTML whitelist is muted source (P8).
 	if run.kbd || run.math {col = g_theme[.Md_Code]}
-	if run.html_src {col = g_theme[.Text_Muted]}
+	if run.html_src {col = g_theme[.Md_Muted]}
 	// Only a run that took a role of its own is muted: the base is already the
 	// done colour (md_task_prose_style returns Md_Done), and muting it again is
 	// Finding 1's double mute.
@@ -3163,14 +3163,14 @@ md_palette :: proc() -> Md_Palette {
 		table_rule  = g_theme[.Md_Rule],
 		table_head  = g_theme[.Md_Table_Head],
 		table_zebra = g_theme[.Md_Table_Zebra],
-		quote_bar   = g_theme[.Accent],
-		marker      = g_theme[.Text_Muted],
-		box_border  = g_theme[.Text_Muted],
-		box_fill    = g_theme[.Accent],
+		quote_bar   = g_theme[.Md_Accent],
+		marker      = g_theme[.Md_Muted],
+		box_border  = g_theme[.Md_Muted],
+		box_fill    = g_theme[.Md_Accent],
 		box_tick    = g_theme[.Bg_Base],
 		guide       = g_theme[.Md_Rule],
-		mark_bg     = g_theme[.Find_Match_Bg],
-		tag_bg      = g_theme[.Accent_Wash],
+		mark_bg     = g_theme[.Md_Mark],
+		tag_bg      = g_theme[.Md_Accent_Wash],
 		callout     = g_theme,
 		link_icon   = g_theme[.Md_Link_Icon],
 	}
@@ -4572,7 +4572,7 @@ md_layout_build :: proc(
 		}
 	}
 
-	base_col := g_theme[.Text_Primary]
+	base_col := g_theme[.Md_Text]
 	mute := f32(0)
 	px := m.body
 	lead := m.body_lead
@@ -7521,7 +7521,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		if lay.label != "" {
 			lpx := md_label_px(m)
 			asc, _, _ := plat.text_vmetrics(text, lpx, .Body)
-			plat.text_draw(gfx, text, lay.label, cx + lay.cbox + m.fence_pad_x, ytop + m.fence_pad + asc, lpx, g_theme[.Text_Muted], .Body)
+			plat.text_draw(gfx, text, lay.label, cx + lay.cbox + m.fence_pad_x, ytop + m.fence_pad + asc, lpx, g_theme[.Md_Muted], .Body)
 		}
 		return
 	case .Fence_Close:
@@ -7599,7 +7599,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		}
 		// A note embed (P2): the accent bar down its left edge, its admitted height.
 		if lay.embed.kind == .Note && !lay.embed_msg {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {sx(MD_EMBED_BORDER), md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = g_theme[.Accent]}})
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {sx(MD_EMBED_BORDER), md_cont_px(ytop + ad.h) - md_cont_px(ytop)}, color = g_theme[.Md_Accent]}})
 		}
 		// A decoded image (item 1), cropped to what the pane admitted.
 		if lay.img_key != "" && lay.img_h > 0 {
@@ -7685,7 +7685,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	colors := make([][4]f32, len(lay.spans), context.temp_allocator)
 	for s, i in lay.spans {colors[i] = s.color}
 	reached_shaped = true // the pairing guard's flag -- see the defer above
-	plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x, ytop, g_theme[.Text_Primary], colors, ad.lines)
+	plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x, ytop, g_theme[.Md_Text], colors, ad.lines)
 	// Synthetic emphasis, only where a real face is missing. With Georgia loaded
 	// this never runs; on a machine whose body family ships no bold it is what
 	// keeps a heading from rendering at weight 400. The second pass draws ONLY
@@ -7701,7 +7701,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 				colors[i] = {0, 0, 0, 0}
 			}
 		}
-		if any {plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x + hairline(), ytop, g_theme[.Text_Primary], colors, ad.lines)}
+		if any {plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x + hairline(), ytop, g_theme[.Md_Text], colors, ad.lines)}
 	}
 	for b in lay.boxes {
 		if b.line >= ad.lines {continue}
@@ -7924,7 +7924,7 @@ Md_Dump_Glyph :: struct {
 // The base face a block's leaf is set in -- the same choices md_layout_build makes.
 @(private = "file")
 md_dump_base :: proc(text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout) -> (px, lead: f32, set: plat.Font_Set, col: [4]f32) {
-	px, lead, set, col = m.body, m.body_lead, .Body, g_theme[.Text_Primary]
+	px, lead, set, col = m.body, m.body_lead, .Body, g_theme[.Md_Text]
 	#partial switch lay.cls.kind {
 	case .Heading:
 		lv := clamp(lay.cls.level, 1, 6)

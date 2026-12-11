@@ -22,6 +22,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import plat "src:platform"
 import "core:strconv"
@@ -103,6 +104,21 @@ Color_Role :: enum u8 {
 	// #FFFFFF (2: table.odin:249,252) + #D1E6FA (1: main.odin:1052 replace
 	// text). Winner: #FFFFFF (2 sites).
 	Text_Bright,
+
+	// --- Hearth (UI spec §1.2, batch 1): D's surfaces and states that had no
+	// name. Every one DERIVES (THEME_DERIVATIONS) when a theme file changes the
+	// roles it is made from, so a file written for v0.117.0 still loads and gets
+	// D's surfaces in its own colours.
+	//
+	// Text fields, segmented tracks, inline code in the editor. `sunk` in D.
+	Bg_Sunk,
+	// The pressed fill of rows, buttons, tabs and footer cells.
+	Bg_Press,
+	// The selected segment of a segmented control.
+	Segment_On,
+	// The outline of a switch's off-track and a checkbox: the controls whose
+	// shape is the only cue, held to WCAG 1.4.11's 3:1, which a hairline is not.
+	Control_Border,
 
 	// --- accents: 15 roles, each carrying real meaning ---
 
@@ -226,6 +242,25 @@ Color_Role :: enum u8 {
 	// fixed #888 SVG in BOTH of its themes (measured: peak 136 on 30 and on 255),
 	// a colour no other role holds. Derived in Dark and Light: Text_Muted.
 	Md_Link_Icon,
+	// --- the preview's own copies of the chrome roles it used to read (UI spec
+	// §1.4, Hearth batch 1). D changes the chrome's text, accent, wash, border
+	// and match colours; the rendered document must not move by one pixel. So
+	// every markdown*.odin read of a chrome role reads its twin instead, and
+	// Dark and Light STATE each twin at exactly the value its chrome role held at
+	// v0.117.0. A theme FILE that sets the chrome role (every v0.117.0 export
+	// does) gets the twin derived from it, so a file theme's preview does not
+	// move either. The Obsidian themes derive them from their own chrome roles,
+	// which they state unchanged. The spec expected five; the preview's reads
+	// needed eight (bold text, ==highlight== and the property pill's border are
+	// the three it did not list).
+	Md_Text, // was Text_Primary: prose, headings' base, properties' values
+	Md_Bold, // was Text_Bright: **bold**
+	Md_Secondary, // was Text_Secondary: property keys, embed notes
+	Md_Muted, // was Text_Muted: list markers, checkbox border, labels, html source
+	Md_Accent, // was Accent: the quote bar, a checked box, the embed bar
+	Md_Accent_Wash, // was Accent_Wash: the #tag pill
+	Md_Mark, // was Find_Match_Bg: ==highlight==
+	Md_Border, // was Border_Subtle: the property pill's outline
 	// Filter_Bg and Filter_Text are GONE. They existed for one band, and UI spec
 	// 12 folds that band into the same Accent_Wash a selected settings row uses:
 	// "a mode must be obvious; it does not have to be the loudest thing on
@@ -250,6 +285,22 @@ Color_Role :: enum u8 {
 	// the tick and the in-document highlight are one feature; the value differs
 	// because the job does.
 	Match_Mark,
+
+	// --- Hearth's accent and state roles (UI spec §1.2) ---
+	Accent_Hover, // a primary button under the pointer
+	Accent_Pressed, // a primary button held down
+	On_Accent, // text and icons ON an accent fill (a lit find chip, a primary button)
+	// The accent as 12-13 px TEXT (matched letters, chips, link buttons): light's
+	// Accent is 4.1:1 on a hovered row, below AA, so text takes this darker one.
+	Accent_Text,
+	Find_Match_Current, // the current find hit's fill (with a 1px Accent ring)
+	On_Match_Current, // text on the current hit
+	Log_Error_Row, // the full-width tint behind an ERROR line in a log (batch 9 draws it)
+	// The flat 3px offset rect under a floating surface (§19.1). Stored WITH its
+	// alpha (#rrggbbaa) and composited by the GPU.
+	Lift,
+	// The full-window dim behind a modal surface. Alpha, like Lift.
+	Scrim,
 
 	// --- syntax highlighting ---
 	// Declared in batch 3 so batch 4's lexers could emit role names from their
@@ -329,292 +380,386 @@ doc_canvas_clear :: proc() -> [4]f32 {
 	return g_theme[.Bg_Base]
 }
 
-// The theme in use today. Each role's value is the winner (most call sites)
-// of the merged set documented on the enum above -- see the spec's role
-// table for the full absorbed-value lists. No call site has been migrated
-// onto g_theme yet (that is Tasks 2 and 3), so populating this changes
-// nothing on screen today; the ~50 sites whose literal isn't the winner will
-// shift slightly once they're migrated, which is the intended, measured cost
-// of consolidating 66 roles down to 25.
+// An sRGB hex colour as a role value: 0xRRGGBB, opaque. The Hearth values are
+// written in the spec's own hex (UI spec §1.1, §1.2) so the two read side by side.
+hx :: proc(v: u32) -> [4]f32 {
+	return {f32((v >> 16) & 0xFF) / 255, f32((v >> 8) & 0xFF) / 255, f32(v & 0xFF) / 255, 1}
+}
+
+// 0xRRGGBBAA, for the two roles stored with alpha (Lift, Scrim).
+hxa :: proc(v: u32) -> [4]f32 {
+	return {f32((v >> 24) & 0xFF) / 255, f32((v >> 16) & 0xFF) / 255, f32((v >> 8) & 0xFF) / 255, f32(v & 0xFF) / 255}
+}
+
+// THE QUIET GREY -- UI spec §0.2's open question S1, kept as ONE constant per
+// theme so the answer is a one-line change. Text_Muted (footer, shortcuts, hints,
+// descriptions, line numbers) is this and nothing else. The default is the spec's
+// AA grey: 5.4:1 / 6.2:1 on `editor` and >= 4.5 on frame, raised and hover. The
+// prototype's #8F877B / #959088 measure 3.4:1 on light `editor` and fail the AA
+// lock (§0.1); the contrast check in themetest fails if this goes back to them.
+HEARTH_QUIET_LIGHT :: 0x6F675B
+HEARTH_QUIET_DARK :: 0xA09B93
+
+// v0.117.0's preview values, which the Md_* twins freeze (UI spec §1.4). The
+// literals are the v0.117.0 Dark / Light role values, unchanged to the last
+// digit; themetest holds each twin against tools/theme-fixtures/*-v0117.theme.
+@(private = "file")
+V117_DARK_TEXT :: [4]f32{0.804, 0.765, 0.706, 1}
+@(private = "file")
+V117_DARK_PAGE :: [4]f32{0.133, 0.122, 0.110, 1}
+@(private = "file")
+V117_LIGHT_TEXT :: [4]f32{0.239, 0.216, 0.184, 1}
+@(private = "file")
+V117_LIGHT_PAGE :: [4]f32{0.980, 0.973, 0.953, 1}
+
+// A done task's prose: md_mute's lerp, toward the page.
+theme_mute :: proc(c, bg: [4]f32, k: f32) -> [4]f32 {
+	return {c.r + k * (bg.r - c.r), c.g + k * (bg.g - c.g), c.b + k * (bg.b - c.b), c.a}
+}
+
+// Direction D "Hearth", dark (UI spec §1.1, §1.2; HANDOFF §6ef). C's
+// near-neutral dark, warmed: chroma stays under 0.02. Every text pair is
+// computed and asserted by themetest's contrast check (WCAG AA 4.5:1 for text,
+// 3:1 for Control_Border, the thumb and the caret).
+//
+// What did NOT change, on purpose (§1.5): every Syn_* role, Link and Bookmark,
+// and the preview's own roles (Md_*), which keep their v0.117.0 values so the
+// rendered Markdown document does not move.
 theme_dark :: proc() -> Theme {
-	t := Theme {
-		// Warm neutrals, chroma under 0.02: every grey carries a trace of the
-		// accent's hue. Cold greys read as tooling, warm greys read as paper,
-		// and that is most of what the UI spec means by "cosy" (spec §1.3).
-		// Ratios in the comments are WCAG relative luminance against Bg_Base,
-		// computed rather than eyeballed -- this environment cannot render a
-		// frame, and computation is the standard both built-ins already used.
-		.Bg_Base         = {0.133, 0.122, 0.110, 1}, // #221F1C
-		.Bg_Panel        = {0.110, 0.098, 0.090, 1}, // #1C1917
-		.Bg_Raised       = {0.169, 0.153, 0.141, 1}, // #2B2724
-		.Bg_Hover        = {0.188, 0.169, 0.153, 1}, // #302B27
-		.Border_Subtle   = {0.196, 0.176, 0.157, 1}, // #322D28
-		.Border_Strong   = {0.290, 0.263, 0.224, 1}, // #4A4339
-		.Text_Muted      = {0.616, 0.573, 0.518, 1}, // #9D9284  5.4
-		.Text_Dim        = {0.435, 0.400, 0.361, 1}, // #6F665C  2.9 DISABLED ONLY
-		.Text_Secondary  = {0.702, 0.659, 0.592, 1}, // #B3A897  7.1
-		.Text_Primary    = {0.804, 0.765, 0.706, 1}, // #CDC3B4  9.4
-		.Text_Bright     = {0.949, 0.922, 0.878, 1}, // #F2EBE0  13.6
-
-		.Selection_Doc   = {0.200, 0.259, 0.290, 1}, // #33424A -- Text_Primary on it: 8.9
-		.Selection_List  = {0.227, 0.208, 0.184, 1}, // #3A352F
-		.Caret           = {0.851, 0.608, 0.384, 1}, // #D99B62  7.3, drawn 2px wide
-		// One accent, state only. If a colour is not saying selected / dirty /
-		// focused / found / dangerous, it is a neutral (spec §1.3) -- that
-		// single rule is what separates this palette from the accent-on-
-		// everything look, and it is why Caret, Focus_Ring, Match_Mark and
-		// Md_List_Mark's job all resolve to this one value.
-		.Accent          = {0.851, 0.608, 0.384, 1}, // #D99B62  7.3
-		.Accent_Wash     = {0.188, 0.157, 0.137, 1}, // #302823
-		.Focus_Ring      = {0.851, 0.608, 0.384, 1}, // #D99B62
-		// #746B61, 3.14:1 against Bg_Base -- NOT the UI spec's #3E3833.
-		//
-		// That value is annotated "3.0 against bg_base" in the spec and does
-		// not measure it: #3E3833 computes to 1.42:1, less than half the
-		// stated figure. It matters because spec §18 lists "scrollbar thumb
-		// 3.0:1" as a WCAG 1.4.11 non-text-contrast compliance point, so
-		// shipping the literal value would have made an accessibility claim
-		// the palette does not meet. This is the lightest warm neutral that
-		// actually clears 3:1; themetest asserts it so the next retune cannot
-		// quietly drop back under.
-		.Scrollbar_Thumb = {0.455, 0.420, 0.380, 1}, // #746B61  3.14
-		// #262320, the spec's §1.1 value, kept because it measures what §10 needs
-		// where scrollbar_thumb's did not: 1.05:1 against Bg_Base -- present as a
-		// band, nowhere near a second surface -- while still carrying Text_Primary
-		// at 9.0:1, above the AA floor the unbanded rows clear at 9.4:1. Both
-		// figures are computed (themetest asserts them); the derivation is one
-		// step up the warm neutral ramp from Bg_Base (#221F1C -> #262320, +4 on
-		// each channel), which is the smallest move the 8-bit file format can
-		// express as more than dithering noise.
-		.Table_Zebra     = {0.149, 0.137, 0.125, 1}, // #262320  1.05 vs Bg_Base -- Text_Primary on it: 9.0
-		.Find_Match_Bg   = {0.290, 0.220, 0.149, 1}, // #4A3826 -- Text_Primary on it: 7.3
-		.Link            = {0.592, 0.765, 0.847, 1}, // #97C3D8  8.2
-		.Warning         = {0.878, 0.643, 0.345, 1}, // #E0A458  7.6
-		.Danger          = {0.753, 0.271, 0.231, 1}, // #C0453B -- white on it: 4.7
-		.Success         = {0.616, 0.788, 0.627, 1}, // #9DC9A0  8.6
-		.Md_Heading      = {0.898, 0.710, 0.498, 1}, // #E5B57F  8.4 -- all six levels
-		.Md_Code         = {0.592, 0.765, 0.847, 1}, // #97C3D8  8.2 -- same hue as Link: both point elsewhere
+	return Theme {
+		.Bg_Base         = hx(0x1C1B1A), // editor: document, footer, preview page
+		.Bg_Panel        = hx(0x201F1E), // frame: title bar, menu row, settings nav
+		.Bg_Raised       = hx(0x2A2927), // raised: tabs, menus, palette, cards
+		.Bg_Hover        = hx(0x302F2D),
+		.Border_Subtle   = hx(0x33312F), // line: the one frame hairline, separators
+		.Border_Strong   = hx(0x43413E), // line-2: floating surfaces, controls
+		.Text_Muted      = hx(HEARTH_QUIET_DARK), // text-3, 6.2 on editor
+		.Text_Dim        = hx(0x6A6660), // DISABLED ONLY (WCAG-exempt)
+		.Text_Secondary  = hx(0xC3BEB6), // text-2, 9.3
+		.Text_Primary    = hx(0xF1EEE9), // text, 14.9
+		.Text_Bright     = hx(0xF1EEE9), // D has one strong text colour
+		.Bg_Sunk         = hx(0x242322),
+		.Bg_Press        = hx(0x393735),
+		.Segment_On      = hx(0x43413D),
+		.Control_Border  = hx(0x807B74), // 3.5 on raised
+		.Selection_Doc   = hx(0x3D372F), // text on it 10.2
+		.Selection_List  = hx(0x302F2D), // = hover: one fill for mouse and keyboard (§6.3)
+		.Caret           = hx(0xE5946A),
+		.Accent          = hx(0xE5946A), // Clay, dark
+		.Accent_Wash     = hx(0x3A2A21),
+		.Focus_Ring      = hx(0xE5946A),
+		.Scrollbar_Thumb = hx(0x746B61), // unchanged; 3.1 on the new editor
+		.Table_Zebra     = hx(0x211F1E),
+		.Find_Match_Bg   = hx(0x54431F),
+		.Link            = {0.592, 0.765, 0.847, 1}, // #97C3D8, v0.117.0's
+		.Warning         = hx(0xE3B65E),
+		.Danger          = hx(0xF08A7E),
+		.Success         = hx(0x9DC9A0),
+		.Md_Heading      = {0.898, 0.710, 0.498, 1}, // #E5B57F  -- the preview's roles keep v0.117.0's values
+		.Md_Code         = {0.592, 0.765, 0.847, 1}, // #97C3D8
 		.Md_Code_Bg      = {0.165, 0.153, 0.137, 1}, // #2A2723
-		.Md_Italic       = {0.769, 0.718, 0.624, 1}, // #C4B79F  8.0
-		.Md_Quote        = {0.651, 0.608, 0.545, 1}, // #A69B8B  5.6
+		.Md_Italic       = {0.769, 0.718, 0.624, 1}, // #C4B79F
+		.Md_Quote        = {0.651, 0.608, 0.545, 1}, // #A69B8B
 		.Md_Rule         = {0.227, 0.204, 0.180, 1}, // #3A342E
-		.Md_Done         = {}, // derived: theme_derive
-		.Md_Strike       = {}, // derived
-		.Md_Table_Head   = {}, // derived
-		.Md_Table_Zebra  = {}, // derived
-		.Md_Callout_Blue   = {}, // derived
-		.Md_Callout_Cyan   = {}, // derived
-		.Md_Callout_Green  = {}, // derived
-		.Md_Callout_Orange = {}, // derived
-		.Md_Callout_Red    = {}, // derived
-		.Md_Callout_Purple = {}, // derived
-		.Md_Callout_Grey   = {}, // derived
-		.Md_Link_Icon      = {}, // derived
-		.Bookmark        = {0.592, 0.765, 0.847, 1}, // #97C3D8
-		// 6.2:1 against Bg_Raised (#2B2724), the scrollbar track it is drawn
-		// on -- judged there, not against Bg_Base, because that is the surface
-		// under it. Find_Match_Bg measures 1.3:1 there and would be an
-		// invisible tick, which is why these two stay separate roles even
-		// though they are one feature.
-		.Match_Mark      = {0.851, 0.608, 0.384, 1}, // #D99B62  6.2 on Bg_Raised
-
-		// Five hues, one job each (spec §1.3). A sixth always looks arbitrary;
-		// further token types are distinguished by LIGHTNESS within a hue,
-		// which is why Syn_Json_Key is a bright neutral rather than a new
-		// colour.
-		//
-		// Syn_Comment is pulled away from Text_Muted deliberately -- the
-		// gutter line numbers are Text_Muted and sit immediately beside
-		// comment text, and themetest asserts the separation. The UI spec sets
-		// both to #9D9284, the SAME value, which would have failed that
-		// assertion: it was written from screenshots and could not know the
-		// gutter shares the role. Green instead -- comments are green nearly
-		// everywhere and the convention is worth more than palette tidiness --
-		// but muted rather than vivid (Wyatt: "maybe not such a vibrant bright
-		// green in the dark mode"), at 4.7:1, still above the AA floor so
-		// comments stay readable rather than merely present.
-		// Syn_Punct is likewise kept clear of Text_Primary.
-		.Syn_Keyword     = {0.820, 0.576, 0.820, 1}, // #D193D1  6.9  violet -- language words
-		.Syn_String      = {0.404, 0.635, 0.635, 1}, // #67A2A2  5.7  teal -- literal content
-		.Syn_Number      = {0.894, 0.714, 0.490, 1}, // #E4B67D  8.8  amber -- numbers, true/false/null
-		.Syn_Comment     = {0.369, 0.561, 0.337, 1}, // #5E8F56  4.3  green, dim -- see the note above
-		.Syn_Type        = {0.408, 0.529, 0.910, 1}, // #6887E8  4.9  blue -- types, tags, references
-		.Syn_Punct       = {0.533, 0.506, 0.463, 1}, // #888176  4.2  braces, pipes, commas
-		.Syn_Json_Key    = {0.937, 0.906, 0.859, 1}, // #EFE7DB  12.7 keys are the index you scan: brightest
-		.Syn_Xml_Tag     = {0.820, 0.576, 0.820, 1}, // #D193D1  tags are keywords
+		.Md_Done         = theme_mute(V117_DARK_TEXT, V117_DARK_PAGE, MD_DONE_MUTE),
+		.Md_Strike       = {0.616, 0.573, 0.518, 1}, // = Md_Muted
+		.Md_Table_Head   = {0.169, 0.153, 0.141, 1}, // v0.117.0's Bg_Raised
+		.Md_Table_Zebra  = {0.149, 0.137, 0.125, 1}, // v0.117.0's Table_Zebra
+		.Md_Callout_Blue   = theme_rgb(2, 122, 255), // Obsidian Dark's, as batch 2 drew them
+		.Md_Callout_Cyan   = theme_rgb(83, 223, 221),
+		.Md_Callout_Green  = theme_rgb(68, 207, 110),
+		.Md_Callout_Orange = theme_rgb(233, 151, 63),
+		.Md_Callout_Red    = theme_rgb(251, 70, 76),
+		.Md_Callout_Purple = theme_rgb(168, 130, 255),
+		.Md_Callout_Grey   = theme_rgb(158, 158, 158),
+		.Md_Link_Icon      = {0.616, 0.573, 0.518, 1}, // = Md_Muted
+		.Md_Text         = V117_DARK_TEXT, // #CDC3B4
+		.Md_Bold         = {0.949, 0.922, 0.878, 1}, // #F2EBE0
+		.Md_Secondary    = {0.702, 0.659, 0.592, 1}, // #B3A897
+		.Md_Muted        = {0.616, 0.573, 0.518, 1}, // #9D9284
+		.Md_Accent       = {0.851, 0.608, 0.384, 1}, // #D99B62
+		.Md_Accent_Wash  = {0.188, 0.157, 0.137, 1}, // #302823
+		.Md_Mark         = {0.290, 0.220, 0.149, 1}, // #4A3826
+		.Md_Border       = {0.196, 0.176, 0.157, 1}, // #322D28
+		.Bookmark        = {0.592, 0.765, 0.847, 1}, // #97C3D8, v0.117.0's
+		.Match_Mark      = hx(0xE5946A), // the accent, on the scrollbar track
+		.Accent_Hover    = hx(0xEDA883),
+		.Accent_Pressed  = hx(0xD8865C),
+		.On_Accent       = hx(0x1C1B1A), // 7.2 on Accent
+		.Accent_Text     = hx(0xE5946A),
+		.Find_Match_Current = hx(0xC08A2E),
+		.On_Match_Current = hx(0x1C1B1A), // 5.7
+		.Log_Error_Row   = hx(0x2B201D),
+		.Lift            = hxa(0x00000047),
+		.Scrim           = hxa(0x00000080),
+		// Five hues, one job each (spec §1.3), v0.117.0's values (§1.5): tuned in
+		// HANDOFF §6x, and they measure at or above their old ratios on D's darker
+		// page. Syn_Comment stays clear of Text_Muted (the gutter numbers sit
+		// beside comments; themetest asserts the separation).
+		.Syn_Keyword     = {0.820, 0.576, 0.820, 1}, // #D193D1  violet
+		.Syn_String      = {0.404, 0.635, 0.635, 1}, // #67A2A2  teal
+		.Syn_Number      = {0.894, 0.714, 0.490, 1}, // #E4B67D  amber
+		.Syn_Comment     = {0.369, 0.561, 0.337, 1}, // #5E8F56  green, dim
+		.Syn_Type        = {0.408, 0.529, 0.910, 1}, // #6887E8  blue
+		.Syn_Punct       = {0.533, 0.506, 0.463, 1}, // #888176
+		.Syn_Json_Key    = {0.937, 0.906, 0.859, 1}, // #EFE7DB  brightest
+		.Syn_Xml_Tag     = {0.820, 0.576, 0.820, 1}, // #D193D1
 		.Syn_Xml_Attr    = {0.894, 0.714, 0.490, 1}, // #E4B67D
 		.Syn_Function    = {}, // unset: Dark draws the pre-6du classes (theme_extended)
 		.Syn_Operator    = {},
 		.Syn_Important   = {},
 	}
-	theme_derive(&t, THEME_DERIVED)
-	return t
 }
 
-// A genuinely designed light theme, not theme_dark inverted. Every one of the
-// 107 pre-migration literals was chosen by eye against a dark background, so
-// carrying a role's dark value (or its naive per-channel inversion) onto a
-// light background is not a shortcut here -- it is the specific failure this
-// theme exists to avoid. See task-4-report.md for the full contrast-ratio
-// workings (WCAG relative-luminance ratios, computed, not eyeballed -- this
-// environment cannot render a frame) and the roles that did not survive a
-// straight lightening pass:
-//
-//   - Caret: dark's #F2D959 (pale gold) is a 1.42:1 smudge on white -- a caret
-//     that cannot be found, exactly the failure mode the task brief named.
-//     Light instead deepens the same gold hue to a saturated amber (#946200,
-//     ~5.3:1) so the identity survives, not just the label.
-//   - Border_Subtle does double duty as a hairline (table column separator)
-//     and as the active-tab/overflow/plus-hover fill. On dark the fill value
-//     is *lighter* than its surroundings, which pops on a dark strip; on
-//     white nothing can be lighter than the base, so both jobs are forced to
-//     want "darker" and one value cannot serve them. That geometric argument
-//     is the reason to split, not the ratios: light measures 1.90:1 for the
-//     hairline and 1.69:1 for the active-tab pop, which are actually *better*
-//     than dark's own 1.47:1 and 1.39:1 for the same pairings. Reported, not
-//     fixed, because fixing it means splitting the role.
-//   - Text_Bright/Danger: the tab-close hover icon pairs whatever Text_Bright
-//     is with a fixed red fill. Dark pairs white-on-red (5.89:1); light's
-//     darkest text (needed elsewhere for body-text emphasis) pairs
-//     near-black-on-red (3.18:1) -- still clears the 3:1 non-text UI
-//     threshold, but by less margin than dark had.
-//
-// Danger is the one role deliberately unchanged from Dark: it is a solid,
-// fully-opaque hover fill never blended with either theme's chrome, used only
-// for the close-tab affordance, and Windows itself renders that hover in the
-// same red regardless of system theme. Every other role's value had to move
-// because the surface it sits against moved; Danger's surface (its own
-// opaque quad) didn't.
+// Direction D "Hearth", light. Same rules as theme_dark. Bg_Raised is LIGHTER
+// than Bg_Base: "raised" means nearer the light in a light theme.
 theme_light :: proc() -> Theme {
-	t := Theme {
-		// Two deliberate departures from the previous light theme, both from
-		// spec §1.2: the page is #FAF8F3 rather than pure white so it does not
-		// glare beside a dark desktop, and the neutrals are warm rather than
-		// blue-grey -- which is most of what made the old light theme feel
-		// like a dev tool. Bg_Raised is LIGHTER than Bg_Base here; "raised"
-		// means nearer the light in a light theme, which is the one rule that
-		// does not survive inverting a dark palette.
-		.Bg_Base         = {0.980, 0.973, 0.953, 1}, // #FAF8F3 -- warm paper, not white
-		.Bg_Panel        = {0.933, 0.918, 0.886, 1}, // #EEEAE2
-		.Bg_Raised       = {1.000, 1.000, 1.000, 1}, // #FFFFFF
-		.Bg_Hover        = {0.910, 0.890, 0.851, 1}, // #E8E3D9
-		.Border_Subtle   = {0.871, 0.847, 0.800, 1}, // #DED8CC
-		.Border_Strong   = {0.725, 0.690, 0.635, 1}, // #B9B0A2
-		.Text_Muted      = {0.420, 0.380, 0.337, 1}, // #6B6156  6.0
-		.Text_Dim        = {0.604, 0.569, 0.525, 1}, // #9A9186  2.8 DISABLED ONLY
-		.Text_Secondary  = {0.373, 0.341, 0.302, 1}, // #5F574D  7.2
-		.Text_Primary    = {0.239, 0.216, 0.184, 1}, // #3D372F  10.6
-		.Text_Bright     = {0.173, 0.149, 0.125, 1}, // #2C2620  13.6
-
-		.Selection_Doc   = {0.812, 0.859, 0.886, 1}, // #CFDBE2 -- Text_Primary on it: 9.6
-		.Selection_List  = {0.863, 0.839, 0.792, 1}, // #DCD6CA
-		.Caret           = {0.627, 0.353, 0.118, 1}, // #A05A1E  4.8, drawn 2px wide
-		.Accent          = {0.627, 0.353, 0.118, 1}, // #A05A1E  4.8
-		.Accent_Wash     = {0.949, 0.902, 0.847, 1}, // #F2E6D8
-		.Focus_Ring      = {0.627, 0.353, 0.118, 1}, // #A05A1E
-		// #948D80, 3.10:1 against Bg_Base -- NOT the UI spec's #C9C2B5, which
-		// is annotated "3.0 against bg_base" and measures 1.67:1. The same
-		// error appears in the Dark file (#3E3833, annotated 3.0, measures
-		// 1.42) -- two themes, one mistake, so it is systematic rather than a
-		// typo. See the Dark note for why it matters: spec §18 cites this
-		// 3.0 as a WCAG 1.4.11 compliance point.
-		.Scrollbar_Thumb = {0.580, 0.553, 0.502, 1}, // #948D80  3.10
-		// #F4F1EA, the spec's §1.2 value. DARKER than Bg_Base here, not lighter:
-		// nothing can be lighter than warm paper, so the band moves the only
-		// direction available -- the same inversion Bg_Raised documents above and
-		// the reason Accent_Wash is a stored value rather than an alpha over the
-		// surface. 1.06:1 against Bg_Base, Text_Primary on it at 10.4:1.
-		.Table_Zebra     = {0.957, 0.945, 0.918, 1}, // #F4F1EA  1.06 vs Bg_Base -- Text_Primary on it: 10.4
-		.Find_Match_Bg   = {0.941, 0.875, 0.745, 1}, // #F0DFBE -- Text_Primary on it: 9.3
-		.Link            = {0.122, 0.373, 0.471, 1}, // #1F5F78  6.4
-		.Warning         = {0.604, 0.353, 0.071, 1}, // #9A5A12  5.1
-		.Danger          = {0.698, 0.227, 0.188, 1}, // #B23A30 -- white on it: 5.4
-		.Success         = {0.184, 0.420, 0.278, 1}, // #2F6B47  5.9
-		.Md_Heading      = {0.541, 0.329, 0.086, 1}, // #8A5416  6.1
-		.Md_Code         = {0.122, 0.373, 0.471, 1}, // #1F5F78  6.4
+	return Theme {
+		.Bg_Base         = hx(0xFCFBF8), // editor
+		.Bg_Panel        = hx(0xF3F0EA), // frame
+		.Bg_Raised       = hx(0xFFFFFF), // raised
+		.Bg_Hover        = hx(0xECE7DE),
+		.Border_Subtle   = hx(0xE5E0D6),
+		.Border_Strong   = hx(0xD5CEC1),
+		.Text_Muted      = hx(HEARTH_QUIET_LIGHT), // text-3, 5.4 on editor
+		.Text_Dim        = hx(0xA9A194), // DISABLED ONLY
+		.Text_Secondary  = hx(0x5F584E), // 6.8
+		.Text_Primary    = hx(0x2A2621), // 14.5
+		.Text_Bright     = hx(0x2A2621),
+		.Bg_Sunk         = hx(0xF1EDE6),
+		.Bg_Press        = hx(0xE3DDD1),
+		.Segment_On      = hx(0xFFFFFF),
+		.Control_Border  = hx(0x8F877B), // 3.5 on raised
+		.Selection_Doc   = hx(0xE8DECF), // text on it 11.3
+		.Selection_List  = hx(0xECE7DE), // = hover
+		.Caret           = hx(0xB0542A),
+		.Accent          = hx(0xB0542A), // Clay, light
+		.Accent_Wash     = hx(0xF6E8DE),
+		.Focus_Ring      = hx(0xB0542A),
+		.Scrollbar_Thumb = hx(0x948D80), // unchanged; 3.1 on the new editor
+		.Table_Zebra     = hx(0xF6F3EE),
+		.Find_Match_Bg   = hx(0xF6E3B4),
+		.Link            = {0.122, 0.373, 0.471, 1}, // #1F5F78, v0.117.0's
+		.Warning         = hx(0x8A5D00),
+		.Danger          = hx(0xB3261E),
+		.Success         = hx(0x2F6B47),
+		.Md_Heading      = {0.541, 0.329, 0.086, 1}, // #8A5416 -- the preview keeps v0.117.0's values
+		.Md_Code         = {0.122, 0.373, 0.471, 1}, // #1F5F78
 		.Md_Code_Bg      = {0.941, 0.929, 0.894, 1}, // #F0EDE4
-		.Md_Italic       = {0.361, 0.322, 0.251, 1}, // #5C5240  7.4
-		.Md_Quote        = {0.420, 0.380, 0.337, 1}, // #6B6156  6.0
+		.Md_Italic       = {0.361, 0.322, 0.251, 1}, // #5C5240
+		.Md_Quote        = {0.420, 0.380, 0.337, 1}, // #6B6156
 		.Md_Rule         = {0.871, 0.847, 0.800, 1}, // #DED8CC
-		.Md_Done         = {}, // derived: theme_derive
-		.Md_Strike       = {}, // derived
-		.Md_Table_Head   = {}, // derived
-		.Md_Table_Zebra  = {}, // derived
-		.Md_Callout_Blue   = {}, // derived
-		.Md_Callout_Cyan   = {}, // derived
-		.Md_Callout_Green  = {}, // derived
-		.Md_Callout_Orange = {}, // derived
-		.Md_Callout_Red    = {}, // derived
-		.Md_Callout_Purple = {}, // derived
-		.Md_Callout_Grey   = {}, // derived
-		.Md_Link_Icon      = {}, // derived
-		.Bookmark        = {0.122, 0.373, 0.471, 1}, // #1F5F78
-		// Judged against Bg_Raised (#FFFFFF here), not Bg_Base: this is the
-		// one accent drawn on the scrollbar track. 4.9:1 there -- above the
-		// 3:1 non-text floor with margin, because a 2px tick has less area to
-		// carry its contrast than a glyph does.
-		.Match_Mark      = {0.627, 0.353, 0.118, 1}, // #A05A1E  4.9 on Bg_Raised
-
-		// Five hues, matched to Dark's assignments so a file looks like the
-		// same file in either theme: mauve keywords, green strings, amber
-		// numbers, blue types, bright-neutral JSON keys. These are no longer
-		// the "provisional placeholders" the previous note described -- they
-		// are the spec's §1.2 values, chosen against this Bg_Base.
-		//
-		// Syn_Comment stays clear of Text_Muted for the reason recorded in
-		// Dark: the gutter numbers are Text_Muted and sit beside comment text,
-		// and themetest asserts the separation. The old note here said Light
-		// "deliberately placed those two close together"; that is no longer
-		// true, and the assertion now applies to both themes equally.
-		.Syn_Keyword     = {0.494, 0.306, 0.494, 1}, // #7E4E7E  6.0  violet
-		.Syn_String      = {0.231, 0.408, 0.408, 1}, // #3B6868  5.9  teal
-		.Syn_Number      = {0.565, 0.416, 0.231, 1}, // #906A3B  4.6  amber
-		.Syn_Comment     = {0.227, 0.325, 0.212, 1}, // #3A5336  8.0  green, dim
-		.Syn_Type        = {0.275, 0.353, 0.600, 1}, // #465A99  6.2  blue
-		.Syn_Punct       = {0.416, 0.388, 0.349, 1}, // #6A6359  5.6
-		.Syn_Json_Key    = {0.173, 0.149, 0.125, 1}, // #2C2620  13.6 keys are the index you scan: darkest
+		.Md_Done         = theme_mute(V117_LIGHT_TEXT, V117_LIGHT_PAGE, MD_DONE_MUTE),
+		.Md_Strike       = {0.420, 0.380, 0.337, 1}, // = Md_Muted
+		.Md_Table_Head   = {1, 1, 1, 1}, // v0.117.0's Bg_Raised
+		.Md_Table_Zebra  = {0.957, 0.945, 0.918, 1}, // v0.117.0's Table_Zebra
+		.Md_Callout_Blue   = theme_rgb(2, 122, 255),
+		.Md_Callout_Cyan   = theme_rgb(83, 223, 221),
+		.Md_Callout_Green  = theme_rgb(68, 207, 110),
+		.Md_Callout_Orange = theme_rgb(233, 151, 63),
+		.Md_Callout_Red    = theme_rgb(251, 70, 76),
+		.Md_Callout_Purple = theme_rgb(168, 130, 255),
+		.Md_Callout_Grey   = theme_rgb(158, 158, 158),
+		.Md_Link_Icon      = {0.420, 0.380, 0.337, 1}, // = Md_Muted
+		.Md_Text         = V117_LIGHT_TEXT, // #3D372F
+		.Md_Bold         = {0.173, 0.149, 0.125, 1}, // #2C2620
+		.Md_Secondary    = {0.373, 0.341, 0.302, 1}, // #5F574D
+		.Md_Muted        = {0.420, 0.380, 0.337, 1}, // #6B6156
+		.Md_Accent       = {0.627, 0.353, 0.118, 1}, // #A05A1E
+		.Md_Accent_Wash  = {0.949, 0.902, 0.847, 1}, // #F2E6D8
+		.Md_Mark         = {0.941, 0.875, 0.745, 1}, // #F0DFBE
+		.Md_Border       = {0.871, 0.847, 0.800, 1}, // #DED8CC
+		.Bookmark        = {0.122, 0.373, 0.471, 1}, // #1F5F78, v0.117.0's
+		.Match_Mark      = hx(0xB0542A),
+		.Accent_Hover    = hx(0x97451F),
+		.Accent_Pressed  = hx(0x823F1C),
+		.On_Accent       = hx(0xFFFFFF), // 5.1 on Accent
+		.Accent_Text     = hx(0x97451F), // 5.4 on hover, 5.5 on wash
+		.Find_Match_Current = hx(0xE5A245),
+		.On_Match_Current = hx(0x1C1B1A), // 7.9
+		.Log_Error_Row   = hx(0xFBEDE9),
+		.Lift            = hxa(0x3C2C1C12),
+		.Scrim           = hxa(0x261E1657),
+		.Syn_Keyword     = {0.494, 0.306, 0.494, 1}, // #7E4E7E  violet
+		.Syn_String      = {0.231, 0.408, 0.408, 1}, // #3B6868  teal
+		.Syn_Number      = {0.565, 0.416, 0.231, 1}, // #906A3B  amber
+		.Syn_Comment     = {0.227, 0.325, 0.212, 1}, // #3A5336  green, dim
+		.Syn_Type        = {0.275, 0.353, 0.600, 1}, // #465A99  blue
+		.Syn_Punct       = {0.416, 0.388, 0.349, 1}, // #6A6359
+		.Syn_Json_Key    = {0.173, 0.149, 0.125, 1}, // #2C2620  darkest
 		.Syn_Xml_Tag     = {0.494, 0.306, 0.494, 1}, // #7E4E7E
 		.Syn_Xml_Attr    = {0.565, 0.416, 0.231, 1}, // #906A3B
 		.Syn_Function    = {}, // unset, as in Dark
 		.Syn_Operator    = {},
 		.Syn_Important   = {},
 	}
-	theme_derive(&t, THEME_DERIVED)
-	return t
 }
 
-// The roles Dark and Light DERIVE rather than state (the four preview roles
-// above Bookmark): each is a function of other roles, so a file theme that
-// retunes Text_Primary or Bg_Raised on a Dark/Light base moves them too, exactly
-// as it did when they were computed at the draw. The Obsidian themes state all
-// four, because Obsidian's values are not functions of anything Newtpad has.
-THEME_DERIVED :: bit_set[Color_Role] {
-	.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra,
-	.Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey,
-	.Md_Link_Icon,
+// Is this theme light? Decides the derivations that differ by base (§1.2) and
+// DWMWA_USE_IMMERSIVE_DARK_MODE (§1.6). The page's luminance, not a name: a file
+// theme on `base dark` that paints a white page is a light theme to the eye.
+theme_is_light :: proc(t: ^Theme) -> bool {
+	return theme_luminance(t[.Bg_Base]) > 0.5
 }
 
-// Fill in the roles in `follow` from the ones they derive from. The Md_Done
-// expression is md_mute's, term for term, so Dark and Light draw a done item's
-// prose in the bit-identical colour they drew before the role existed.
-theme_derive :: proc(t: ^Theme, follow: bit_set[Color_Role]) {
-	if .Md_Done in follow {
-		c, bg, k := t[.Text_Primary], t[.Bg_Base], MD_DONE_MUTE
-		t[.Md_Done] = {c.r + k * (bg.r - c.r), c.g + k * (bg.g - c.g), c.b + k * (bg.b - c.b), c.a}
+// WCAG relative luminance of an sRGB colour (alpha ignored).
+theme_luminance :: proc(c: [4]f32) -> f32 {
+	lin :: proc(v: f32) -> f32 {
+		return v / 12.92 if v <= 0.04045 else math.pow((v + 0.055) / 1.055, 2.4)
 	}
-	if .Md_Strike in follow {t[.Md_Strike] = t[.Text_Muted]}
-	if .Md_Table_Head in follow {t[.Md_Table_Head] = t[.Bg_Raised]}
-	if .Md_Table_Zebra in follow {t[.Md_Table_Zebra] = t[.Table_Zebra]}
-	// The callout colours are constants, not functions of another role: the values
-	// batch 2 drew under every theme (Obsidian Dark's), so Dark and Light are unchanged.
-	if .Md_Callout_Blue in follow {t[.Md_Callout_Blue] = theme_rgb(2, 122, 255)}
-	if .Md_Callout_Cyan in follow {t[.Md_Callout_Cyan] = theme_rgb(83, 223, 221)}
-	if .Md_Callout_Green in follow {t[.Md_Callout_Green] = theme_rgb(68, 207, 110)}
-	if .Md_Callout_Orange in follow {t[.Md_Callout_Orange] = theme_rgb(233, 151, 63)}
-	if .Md_Callout_Red in follow {t[.Md_Callout_Red] = theme_rgb(251, 70, 76)}
-	if .Md_Callout_Purple in follow {t[.Md_Callout_Purple] = theme_rgb(168, 130, 255)}
-	if .Md_Callout_Grey in follow {t[.Md_Callout_Grey] = theme_rgb(158, 158, 158)}
-	if .Md_Link_Icon in follow {t[.Md_Link_Icon] = t[.Text_Muted]}
+	return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+// WCAG contrast ratio of two opaque colours.
+theme_contrast :: proc(a, b: [4]f32) -> f32 {
+	la, lb := theme_luminance(a), theme_luminance(b)
+	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+}
+
+@(private = "file")
+theme_mix :: proc(a, b: [4]f32, k: f32) -> [4]f32 {
+	return {a.r + k * (b.r - a.r), a.g + k * (b.g - a.g), a.b + k * (b.b - a.b), 1}
+}
+
+// THE DERIVE RULE (UI spec §1.2's "derived" column, §1.4, §1.5). A role in this
+// table is computed from the roles in `from` WHEN A THEME FILE CHANGES ANY OF
+// THEM and does not set the role itself; otherwise it keeps its base's value,
+// which is what `base dark` inheritance means. So:
+//   * a v0.117.0 file (every v0.117.0 export names all 56 old roles) gets every
+//     new role derived from its own neutrals and accent -- D's surfaces in its
+//     colours -- and every Md_* twin equal to its own text and accent, so its
+//     preview draws exactly what v0.117.0 drew;
+//   * `base dark` + `accent #00ff00` gets the accent family (hover, pressed,
+//     on-accent, accent text, current hit) and the preview's accent in green,
+//     and keeps D's dark everything else.
+// The Obsidian themes run the whole table (theme_derive_all), because their
+// values for D's new roles are functions of the neutrals they state.
+//
+// ORDER IS DEPENDENCY ORDER: a role derived here counts as changed for the rows
+// below it (Accent_Text reads Accent_Hover, Md_Done reads Md_Text).
+Theme_Derivation :: struct {
+	role: Color_Role,
+	from: bit_set[Color_Role],
+}
+
+THEME_DERIVATIONS := [?]Theme_Derivation {
+	{.Bg_Sunk, {.Bg_Panel}},
+	{.Bg_Press, {.Bg_Hover, .Text_Primary}},
+	{.Segment_On, {.Bg_Raised, .Border_Strong, .Bg_Base}},
+	{.Control_Border, {.Text_Muted, .Border_Strong}},
+	{.Accent_Hover, {.Accent, .Text_Primary}},
+	{.Accent_Pressed, {.Accent, .Text_Primary, .Bg_Base}},
+	{.On_Accent, {.Accent, .Bg_Base}},
+	{.Accent_Text, {.Accent, .Accent_Hover, .Bg_Base}},
+	{.Find_Match_Current, {.Find_Match_Bg, .Accent}},
+	// The three constants re-derive when a file repaints the page: a file
+	// that changes only the accent keeps its base's lift and scrim.
+	{.On_Match_Current, {.Bg_Base}},
+	{.Log_Error_Row, {.Danger, .Bg_Base}},
+	{.Lift, {.Bg_Base}},
+	{.Scrim, {.Bg_Base}},
+	{.Md_Text, {.Text_Primary}},
+	{.Md_Bold, {.Text_Bright}},
+	{.Md_Secondary, {.Text_Secondary}},
+	{.Md_Muted, {.Text_Muted}},
+	{.Md_Accent, {.Accent}},
+	{.Md_Accent_Wash, {.Accent_Wash}},
+	{.Md_Mark, {.Find_Match_Bg}},
+	{.Md_Border, {.Border_Subtle}},
+	{.Md_Done, {.Md_Text, .Bg_Base}},
+	{.Md_Strike, {.Md_Muted}},
+	{.Md_Link_Icon, {.Md_Muted}},
+	{.Md_Table_Head, {.Bg_Raised}},
+	{.Md_Table_Zebra, {.Table_Zebra}},
+}
+
+// The roles stored WITH an alpha below 1: composited over what they cover.
+// Every other role is opaque; themetest holds both sides of that.
+THEME_ALPHA_ROLES :: bit_set[Color_Role]{.Lift, .Scrim}
+
+// The roles this file adds for Hearth (13 chrome + 8 preview twins).
+THEME_HEARTH_ROLES :: bit_set[Color_Role] {
+	.Bg_Sunk, .Bg_Press, .Segment_On, .Control_Border, .Accent_Hover, .Accent_Pressed, .On_Accent,
+	.Accent_Text, .Find_Match_Current, .On_Match_Current, .Log_Error_Row, .Lift, .Scrim,
+	.Md_Text, .Md_Bold, .Md_Secondary, .Md_Muted, .Md_Accent, .Md_Accent_Wash, .Md_Mark, .Md_Border,
+}
+
+// One derived role's value from the roles it reads.
+theme_derive_role :: proc(t: ^Theme, r: Color_Role) {
+	light := theme_is_light(t)
+	#partial switch r {
+	case .Bg_Sunk:
+		t[r] = t[.Bg_Panel]
+	case .Bg_Press:
+		t[r] = theme_mix(t[.Bg_Hover], t[.Text_Primary], 0.06)
+	case .Segment_On:
+		t[r] = t[.Bg_Raised] if light else t[.Border_Strong]
+	case .Control_Border:
+		t[r] = theme_mix(t[.Text_Muted], t[.Border_Strong], 0.5)
+	case .Accent_Hover:
+		t[r] = theme_mix(t[.Accent], t[.Text_Primary], 0.15)
+	case .Accent_Pressed:
+		t[r] = theme_mix(t[.Accent], t[.Text_Primary], 0.25) if light else theme_mix(t[.Accent], t[.Bg_Base], 0.10)
+	case .On_Accent:
+		t[r] = {1, 1, 1, 1} if theme_luminance(t[.Accent]) < 0.4 else t[.Bg_Base]
+	case .Accent_Text:
+		t[r] = t[.Accent_Hover] if light else t[.Accent]
+	case .Find_Match_Current:
+		t[r] = theme_mix(t[.Find_Match_Bg], t[.Accent], 0.4)
+	case .On_Match_Current:
+		t[r] = hx(0x1C1B1A)
+	case .Log_Error_Row:
+		t[r] = theme_mix(t[.Bg_Base], t[.Danger], 0.08)
+	case .Lift:
+		t[r] = hxa(0x00000018)
+	case .Scrim:
+		t[r] = hxa(0x00000066)
+	case .Md_Text:
+		t[r] = t[.Text_Primary]
+	case .Md_Bold:
+		t[r] = t[.Text_Bright]
+	case .Md_Secondary:
+		t[r] = t[.Text_Secondary]
+	case .Md_Muted:
+		t[r] = t[.Text_Muted]
+	case .Md_Accent:
+		t[r] = t[.Accent]
+	case .Md_Accent_Wash:
+		t[r] = t[.Accent_Wash]
+	case .Md_Mark:
+		t[r] = t[.Find_Match_Bg]
+	case .Md_Border:
+		t[r] = t[.Border_Subtle]
+	case .Md_Done:
+		t[r] = theme_mute(t[.Md_Text], t[.Bg_Base], MD_DONE_MUTE)
+	case .Md_Strike, .Md_Link_Icon:
+		t[r] = t[.Md_Muted]
+	case .Md_Table_Head:
+		t[r] = t[.Bg_Raised]
+	case .Md_Table_Zebra:
+		t[r] = t[.Table_Zebra]
+	}
+}
+
+// Derive, in table order, every role in `roles` -- unconditionally. For a
+// built-in that states its neutrals and leaves D's roles to them (Obsidian).
+theme_derive_all :: proc(t: ^Theme, roles: bit_set[Color_Role]) {
+	for d in THEME_DERIVATIONS {
+		if d.role in roles {theme_derive_role(t, d.role)}
+	}
+}
+
+// The file rule: `set` is what the file named (plus any roles the base pins,
+// which are then never re-derived). Returns what was derived.
+theme_derive_follow :: proc(t: ^Theme, set: bit_set[Color_Role]) -> (derived: bit_set[Color_Role]) {
+	changed := set
+	for d in THEME_DERIVATIONS {
+		if d.role in set || d.from & changed == {} {continue}
+		theme_derive_role(t, d.role)
+		changed += {d.role}
+		derived += {d.role}
+	}
+	return
 }
 
 // Obsidian's default dark theme (1.12.7), for the preview's colour parity
@@ -629,7 +774,7 @@ theme_derive :: proc(t: ^Theme, follow: bit_set[Color_Role]) {
 // are kept, not "fixed", because the point of this theme is to match.
 theme_obsidian_dark :: proc() -> Theme {
 	h :: theme_rgb
-	return Theme {
+	t := Theme {
 		.Bg_Base         = h(30, 30, 30), // --background-primary
 		.Bg_Panel        = h(38, 38, 38), // --background-secondary (titlebar, tab container)
 		.Bg_Raised       = h(42, 42, 42), // --background-modifier-form-field
@@ -686,14 +831,40 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Syn_Function    = h(224, 222, 113), // --code-function
 		.Syn_Operator    = h(251, 70, 76), // --code-operator
 		.Syn_Important   = h(233, 151, 63), // --code-important
+		.Bg_Sunk = {}, // derived: theme_derive_all
+		.Bg_Press = {}, // derived: theme_derive_all
+		.Segment_On = {}, // derived: theme_derive_all
+		.Control_Border = {}, // derived: theme_derive_all
+		.Accent_Hover = {}, // derived: theme_derive_all
+		.Accent_Pressed = {}, // derived: theme_derive_all
+		.On_Accent = {}, // derived: theme_derive_all
+		.Accent_Text = {}, // derived: theme_derive_all
+		.Find_Match_Current = {}, // derived: theme_derive_all
+		.On_Match_Current = {}, // derived: theme_derive_all
+		.Log_Error_Row = {}, // derived: theme_derive_all
+		.Lift = {}, // derived: theme_derive_all
+		.Scrim = {}, // derived: theme_derive_all
+		.Md_Text = {}, // derived: theme_derive_all
+		.Md_Bold = {}, // derived: theme_derive_all
+		.Md_Secondary = {}, // derived: theme_derive_all
+		.Md_Muted = {}, // derived: theme_derive_all
+		.Md_Accent = {}, // derived: theme_derive_all
+		.Md_Accent_Wash = {}, // derived: theme_derive_all
+		.Md_Mark = {}, // derived: theme_derive_all
+		.Md_Border = {}, // derived: theme_derive_all
 	}
+	// D's new roles from Obsidian's own neutrals and accent; the Md_* twins equal
+	// the chrome roles this theme states unchanged, so its preview is unchanged
+	// by construction (UI spec §1.5).
+	theme_derive_all(&t, THEME_HEARTH_ROLES)
+	return t
 }
 
 // Obsidian's default light theme (1.12.7). Same sources and rules as
 // theme_obsidian_dark, from ref/light-r700 and the theme-light variables.
 theme_obsidian_light :: proc() -> Theme {
 	h :: theme_rgb
-	return Theme {
+	t := Theme {
 		.Bg_Base         = h(255, 255, 255), // --background-primary
 		.Bg_Panel        = h(246, 246, 246), // --background-secondary
 		.Bg_Raised       = h(255, 255, 255), // --background-modifier-form-field
@@ -750,7 +921,33 @@ theme_obsidian_light :: proc() -> Theme {
 		.Syn_Function    = h(224, 172, 0), // --code-function
 		.Syn_Operator    = h(233, 49, 71), // --code-operator
 		.Syn_Important   = h(236, 117, 0), // --code-important
+		.Bg_Sunk = {}, // derived: theme_derive_all
+		.Bg_Press = {}, // derived: theme_derive_all
+		.Segment_On = {}, // derived: theme_derive_all
+		.Control_Border = {}, // derived: theme_derive_all
+		.Accent_Hover = {}, // derived: theme_derive_all
+		.Accent_Pressed = {}, // derived: theme_derive_all
+		.On_Accent = {}, // derived: theme_derive_all
+		.Accent_Text = {}, // derived: theme_derive_all
+		.Find_Match_Current = {}, // derived: theme_derive_all
+		.On_Match_Current = {}, // derived: theme_derive_all
+		.Log_Error_Row = {}, // derived: theme_derive_all
+		.Lift = {}, // derived: theme_derive_all
+		.Scrim = {}, // derived: theme_derive_all
+		.Md_Text = {}, // derived: theme_derive_all
+		.Md_Bold = {}, // derived: theme_derive_all
+		.Md_Secondary = {}, // derived: theme_derive_all
+		.Md_Muted = {}, // derived: theme_derive_all
+		.Md_Accent = {}, // derived: theme_derive_all
+		.Md_Accent_Wash = {}, // derived: theme_derive_all
+		.Md_Mark = {}, // derived: theme_derive_all
+		.Md_Border = {}, // derived: theme_derive_all
 	}
+	// D's new roles from Obsidian's own neutrals and accent; the Md_* twins equal
+	// the chrome roles this theme states unchanged, so its preview is unchanged
+	// by construction (UI spec §1.5).
+	theme_derive_all(&t, THEME_HEARTH_ROLES)
+	return t
 }
 
 // An 8-bit colour as a role value. The Obsidian themes are written in Obsidian's
@@ -760,25 +957,53 @@ theme_rgb :: proc(r, g, b: int) -> [4]f32 {
 	return {f32(r) / 255, f32(g) / 255, f32(b) / 255, 1}
 }
 
-// The compiled-in themes, by name, with the roles each DERIVES (see
-// THEME_DERIVED): one table, so theme_resolve, theme_available_names,
-// theme_active_file_path and theme_export_target cannot disagree about which
-// names are built in -- they used to spell "Dark"/"Light" out four times.
+// The compiled-in themes, by name: one table, so theme_resolve,
+// theme_available_names, theme_active_file_path and theme_export_target cannot
+// disagree about which names are built in -- they used to spell "Dark"/"Light"
+// out four times. (Each used to carry the set of roles it derived; since Hearth
+// every built-in states or derives its own roles inside its proc, and a FILE's
+// derivations follow THEME_DERIVATIONS' rule whatever its base.)
 Theme_Builtin :: struct {
 	name, base_key: string,
 	make:           proc() -> Theme,
-	derived:        bit_set[Color_Role],
+	// Derived roles a file on this base never re-derives. Obsidian's preview
+	// roles are Obsidian's own values, not functions of its text colours, so a
+	// file that retunes text_primary on `base obsidian-dark` keeps them (as it
+	// did before Hearth). The twins are NOT pinned: the preview read the chrome
+	// roles directly until batch 1, so a retuned text_primary always moved it.
+	pinned:         bit_set[Color_Role],
 }
+THEME_OBSIDIAN_PINNED :: bit_set[Color_Role]{.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra, .Md_Link_Icon}
 THEME_BUILTINS := [4]Theme_Builtin {
-	{"Dark", "dark", theme_dark, THEME_DERIVED},
-	{"Light", "light", theme_light, THEME_DERIVED},
-	{"Obsidian Dark", "obsidian-dark", theme_obsidian_dark, {}},
-	{"Obsidian Light", "obsidian-light", theme_obsidian_light, {}},
+	{"Dark", "dark", theme_dark, {}},
+	{"Light", "light", theme_light, {}},
+	{"Obsidian Dark", "obsidian-dark", theme_obsidian_dark, THEME_OBSIDIAN_PINNED},
+	{"Obsidian Light", "obsidian-light", theme_obsidian_light, THEME_OBSIDIAN_PINNED},
+}
+
+// UI spec 1.6: a reserved theme name that pairs the two built-ins with Windows'
+// "app mode". Not Obsidian, not file themes. It resolves through theme_builtin, so
+// every place that asks "is this a built-in, and which?" -- resolve, the file
+// path, the export target and base, the Settings list's file filter -- answers
+// for the theme on screen without a case of its own.
+THEME_FOLLOW_WINDOWS :: "Follow Windows"
+
+// Does Windows want light apps? The cached answer Follow Windows resolves with.
+// ZERO (dark) unless main() read the registry (plat.system_apps_use_light) or the
+// driver set it: a headless or driven instance never reads the machine's setting,
+// so no test depends on it. Re-read only on WM_SETTINGCHANGE "ImmersiveColorSet".
+g_system_light: bool
+
+// The built-in a name stands for: Follow Windows is Light or Dark by g_system_light.
+theme_follow_name :: proc(name: string) -> string {
+	if name != THEME_FOLLOW_WINDOWS {return name}
+	return "Light" if g_system_light else "Dark"
 }
 
 theme_builtin :: proc(name: string) -> (b: Theme_Builtin, ok: bool) {
+	n := theme_follow_name(name)
 	for x in THEME_BUILTINS {
-		if x.name == name {return x, true}
+		if x.name == n {return x, true}
 	}
 	return {}, false
 }
@@ -843,16 +1068,21 @@ themes_dir_ensure :: proc() -> (string, bool) {
 // a typo'd digit can never produce transparent black.
 @(private = "file")
 theme_parse_hex :: proc(s: string) -> (col: [4]f32, ok: bool) {
-	if len(s) != 7 || s[0] != '#' {
+	// "#rrggbbaa" too since Hearth batch 1 (UI spec §1.2): Lift and Scrim are
+	// stored with their alpha. Any role may carry one; the seven-digit form is
+	// opaque, exactly as before.
+	if (len(s) != 7 && len(s) != 9) || s[0] != '#' {
 		return {}, false
 	}
 	r, rok := strconv.parse_int(s[1:3], 16)
 	g, gok := strconv.parse_int(s[3:5], 16)
 	b, bok := strconv.parse_int(s[5:7], 16)
-	if !rok || !gok || !bok {
+	a, aok := 255, true
+	if len(s) == 9 {a, aok = strconv.parse_int(s[7:9], 16)}
+	if !rok || !gok || !bok || !aok {
 		return {}, false
 	}
-	return {f32(r) / 255, f32(g) / 255, f32(b) / 255, 1}, true
+	return {f32(r) / 255, f32(g) / 255, f32(b) / 255, f32(a) / 255}, true
 }
 
 // The file key for every role, as a TOTAL array over Color_Role: Odin rejects
@@ -882,6 +1112,10 @@ theme_role_keys := [Color_Role]string {
 	.Text_Secondary = "text_secondary",
 	.Text_Primary   = "text_primary",
 	.Text_Bright    = "text_bright",
+	.Bg_Sunk        = "bg_sunk",
+	.Bg_Press       = "bg_press",
+	.Segment_On     = "segment_on",
+	.Control_Border = "control_border",
 	.Selection_Doc  = "selection_doc",
 	.Selection_List = "selection_list",
 	.Caret          = "caret",
@@ -913,8 +1147,25 @@ theme_role_keys := [Color_Role]string {
 	.Md_Callout_Purple = "md_callout_purple",
 	.Md_Callout_Grey = "md_callout_grey",
 	.Md_Link_Icon    = "md_link_icon",
+	.Md_Text        = "md_text",
+	.Md_Bold        = "md_bold",
+	.Md_Secondary   = "md_secondary",
+	.Md_Muted       = "md_muted",
+	.Md_Accent      = "md_accent",
+	.Md_Accent_Wash = "md_accent_wash",
+	.Md_Mark        = "md_mark",
+	.Md_Border      = "md_border",
 	.Bookmark       = "bookmark",
 	.Match_Mark     = "match_mark",
+	.Accent_Hover   = "accent_hover",
+	.Accent_Pressed = "accent_pressed",
+	.On_Accent      = "on_accent",
+	.Accent_Text    = "accent_text",
+	.Find_Match_Current = "find_match_current",
+	.On_Match_Current = "on_match_current",
+	.Log_Error_Row  = "log_error_row",
+	.Lift           = "lift",
+	.Scrim          = "scrim",
 	.Syn_Keyword    = "syn_keyword",
 	.Syn_String     = "syn_string",
 	.Syn_Number     = "syn_number",
@@ -990,7 +1241,7 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 	// falls. Starts at Dark so an absent or unrecognized value already
 	// lands on the required fallback without a separate branch.
 	t := theme_dark()
-	derived := THEME_DERIVED
+	pinned: bit_set[Color_Role]
 	for line in lines {
 		parts := strings.split_n(strings.trim_space(line), " ", 2, context.temp_allocator)
 		if len(parts) < 2 {continue}
@@ -1001,7 +1252,7 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 		// every other malformed value here has.
 		key := strings.trim_space(parts[1])
 		for b in THEME_BUILTINS {
-			if b.base_key == key {t, derived = b.make(), b.derived}
+			if b.base_key == key {t, pinned = b.make(), b.pinned}
 		}
 	}
 	set: bit_set[Color_Role]
@@ -1023,10 +1274,14 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 		t[role] = col
 		set += {role}
 	}
-	// A derived role the file did not name follows the roles it derives from,
-	// so retuning Text_Primary on a Dark base moves a done item's prose with it,
-	// as it did when the draw computed it.
-	theme_derive(&t, derived - set)
+	// A derived role the file did not name follows the roles it derives from --
+	// but only when the file changed one of them (THEME_DERIVATIONS' rule), so a
+	// role the file never touched keeps its base's value. Retuning Text_Primary on
+	// a Dark base still moves a done item's prose with it (Text_Primary ->
+	// Md_Text -> Md_Done); a v0.117.0 export gets every Hearth role from its own
+	// colours; `base dark` + one accent line keeps D's dark and recolours the
+	// accent family.
+	theme_derive_follow(&t, set + pinned)
 	return t
 }
 
@@ -1038,6 +1293,7 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 // allocator if the result must outlive the current frame/call.
 theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 	names := make([dynamic]string, allocator)
+	append(&names, THEME_FOLLOW_WINDOWS) // the default for a new install comes first
 	for b in THEME_BUILTINS {append(&names, b.name)}
 	dir, ok := themes_dir()
 	if !ok {
@@ -1106,7 +1362,8 @@ theme_active_file_path :: proc(name: string) -> (path: string, ok: bool) {
 // "export" on an already-exported theme is just "open it".
 theme_export_target :: proc(name: string) -> string {
 	if _, builtin := theme_builtin(name); builtin {
-		return fmt.tprintf("%s Custom", name)
+		// Follow Windows exports the theme on screen: "Light Custom" or "Dark Custom".
+		return fmt.tprintf("%s Custom", theme_follow_name(name))
 	}
 	return name
 }
@@ -1153,7 +1410,7 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 	fmt.sbprintf(&b, "# Newtpad theme -- %s\n", target)
 	fmt.sbprint(&b, "#\n")
 	fmt.sbprint(&b, "# Edit a colour and save (Ctrl+S). The window updates immediately.\n")
-	fmt.sbprint(&b, "# Each line is `role #rrggbb`. Lines starting with # are comments.\n")
+	fmt.sbprint(&b, "# Each line is `role #rrggbb` (or #rrggbbaa). Lines starting with # are comments.\n")
 	fmt.sbprint(&b, "# Delete a line to fall back to the base theme's value for that role.\n")
 	fmt.sbprint(&b, "# An unknown role or a malformed colour is skipped, never fatal.\n")
 	fmt.sbprint(&b, "#\n")
@@ -1179,12 +1436,15 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 		}
 		fmt.sbprintf(
 			&b,
-			"%s #%02X%02X%02X\n",
+			"%s #%02X%02X%02X",
 			theme_key_from_role(role),
 			theme_chan_hex(c.r),
 			theme_chan_hex(c.g),
 			theme_chan_hex(c.b),
 		)
+		// A translucent role (Lift, Scrim) keeps its alpha: #rrggbbaa.
+		if c.a < 1 {fmt.sbprintf(&b, "%02X", theme_chan_hex(c.a))}
+		fmt.sbprint(&b, "\n")
 	}
 
 	if !plat.file_write_atomic(path, transmute([]u8)strings.to_string(b)) {
@@ -1253,4 +1513,27 @@ theme_reapply_if_active :: proc(app: ^App, path: string) -> bool {
 	}
 	g_theme = theme_resolve(app.settings.theme_name)
 	return true
+}
+
+// The frame's half of Follow Windows (UI spec 1.6), out of the main loop so
+// follow_windows_test runs the exact code. On WM_SETTINGCHANGE "ImmersiveColorSet"
+// (Window.theme_changed): re-read Windows' answer when `live` (never in a driven or
+// headless instance), and re-resolve the theme if it follows Windows -- at once,
+// with no restart. An explicit Dark, Light or file theme ignores the system.
+theme_follow_system :: proc(app: ^App, w: ^plat.Window, live: bool) -> (rethemed: bool) {
+	if !w.theme_changed {return false}
+	w.theme_changed = false
+	if live {g_system_light = plat.system_apps_use_light()}
+	if app.settings.theme_name != THEME_FOLLOW_WINDOWS {return false}
+	g_theme = theme_resolve(app.settings.theme_name)
+	return true
+}
+
+// DWMWA_USE_IMMERSIVE_DARK_MODE follows the theme on screen: set when its base
+// (the page's luminance) differs from what the frame was last given.
+theme_frame_sync :: proc(w: ^plat.Window, dark_frame: ^bool) {
+	if dk := !theme_is_light(&g_theme); dk != dark_frame^ {
+		dark_frame^ = dk
+		plat.window_set_dark_frame(w, dk)
+	}
 }

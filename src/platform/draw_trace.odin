@@ -39,7 +39,10 @@ package platform
 // The padding is DECLARED rather than left to the compiler precisely because of
 // the note above -- these bytes are hashed, and implicit padding would be
 // uninitialised and differ between two runs that drew the same frame.
+// Hearth batch 1 took `stroke` out of that padding ([2]f32 left): still 64 bytes,
+// which UI spec §19.1 requires and this asserts.
 #assert(size_of(Quad) == 16 * size_of(f32))
+#assert(offset_of(Quad, stroke) == 13 * size_of(f32)) // ISTROKE's byte offset, 52, in quads_init
 
 Draw_Stats :: struct {
 	// Calls into text_draw_spans, including those whose string produced no

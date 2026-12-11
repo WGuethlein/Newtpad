@@ -11,6 +11,7 @@ import "core:strconv"
 import "core:time"
 import base "src:base"
 import plat "src:platform"
+import rd "src:renderer"
 import ui "src:ui"
 
 // The command line, resolved: which file to open, whether this is a torn-off
@@ -343,7 +344,17 @@ main :: proc() {
 	// theme_dark() for "Dark", an empty/corrupt settings.txt, or any name
 	// settings_load already rejected as unrecognized (see its "theme_name"
 	// case), so this can never leave g_theme at the zero value.
+	//
+	// Follow Windows (UI spec 1.6) reads Windows' app mode once, here, and again
+	// only when WM_SETTINGCHANGE names "ImmersiveColorSet" (the loop below). A
+	// driven instance never reads it: the driver says what it is.
+	system_theme_live := true
+	when NEWTPAD_TESTS {if g_driver.on {system_theme_live, g_system_light = false, g_driver.args.system_light}}
+	if system_theme_live {g_system_light = plat.system_apps_use_light()}
 	g_theme = theme_resolve(app.settings.theme_name)
+	// The DWM frame (border, snap preview, system menu) follows the theme's base.
+	dark_frame := !theme_is_light(&g_theme)
+	plat.window_set_dark_frame(window, dark_frame)
 
 	// The renderer is reusable so the WM_SIZE handler can repaint live during a
 	// window resize (the OS runs a modal loop that otherwise freezes this one).
@@ -476,6 +487,12 @@ main :: proc() {
 		// names the point that was clicked (context-menu spec §5).
 		if window.dpi_changed {menu_close(&app)}
 		window.dpi_changed = false
+		// Windows switched between light and dark apps: re-read it, and re-theme
+		// at once if the theme follows it (no restart, no animation -- spec 1.6).
+		theme_follow_system(&app, window, system_theme_live)
+		// Whatever changed the theme this frame (the line above, the Settings row,
+		// a theme file saved), the DWM frame follows its base.
+		theme_frame_sync(window, &dark_frame)
 
 		if window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed {
 			session_dirty = true
@@ -3306,6 +3323,14 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		)
 	}
 
+	// Everything from here to the present is CHROME, and it draws through one
+	// renderer.Draw_List (UI spec §19.3, Hearth plan batch 1): appended in paint
+	// order, merged into one draw per run of a kind, submitted by the flush just
+	// before gfx_end_frame. The document passes above still draw directly.
+	dl_store: rd.Draw_List
+	dl := &dl_store
+	rd.begin(dl, gfx, quad_pipe, text)
+
 	// Filter view replaces the document with just the matching lines, which is
 	// disorienting if you don't know why. Say so, and say how to leave.
 	//
@@ -3321,35 +3346,28 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// screen. Same fill as a selected settings row, so 'something is active'
 		// reads consistently across the app." The 2px accent bar is what keeps it
 		// from being colour alone.
-		plat.quads_draw(
-			gfx,
-			quad_pipe,
-			[]plat.Quad {
+		rd.rects(dl, []plat.Quad {
 				{pos = {0, by}, size = {w, bh}, color = g_theme[.Accent_Wash]},
 				{pos = {0, by}, size = {max(2, sx(2)), bh}, color = g_theme[.Accent]},
 			},
 		)
 		// filter_banner_text (find.odin) owns the wording, so "searching" and
 		// "no matching lines" cannot collapse into one string again.
-		plat.text_draw(gfx, text, filter_banner_text(doc), sx(12), by + bh - sx(7), UI_SMALL_PX, g_theme[.Text_Primary])
+		rd.text(dl, filter_banner_text(doc), sx(12), by + bh - sx(7), UI_SMALL_PX, g_theme[.Text_Primary])
 	}
 
 	// Keep the active tab on screen before the rail is drawn -- and before the
 	// hit-test next frame reads the same layout.
 	tabs_reveal_active(rc.app, window, text, w)
-	tabs_draw(gfx, quad_pipe, text, rc.app, window, w)
+	tabs_draw(dl, text, rc.app, window, w)
 	if doc.kind == .Font {
-		font_page_draw(gfx, quad_pipe, text, rc.app, w, h)
+		font_page_draw(dl, text, rc.app, w, h)
 	} else if doc.kind == .Settings {
-		settings_draw(gfx, quad_pipe, text, rc.app, w, h)
+		settings_draw(dl, text, rc.app, w, h)
 	} else if rc.app.history.open {
-		history_draw(gfx, quad_pipe, text, rc.app, w, h)
+		history_draw(dl, text, rc.app, w, h)
 	}
-	menu_draw(gfx, quad_pipe, text, rc.app, window, w, h)
-
-	if rc.app.palette.active {
-		palette_draw(gfx, quad_pipe, text, rc.app, w, h)
-	}
+	menu_draw(dl, text, rc.app, window, w, h)
 
 	// Whether the transient notice (e.g. "2 items skipped" from a drop) is
 	// still live -- checked once per frame regardless of which branch below
@@ -3368,10 +3386,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		f := &doc.find
 		bar_h := doc_top_bar_h(doc)
 		by := CHROME_TOP
-		plat.quads_draw(
-			gfx,
-			quad_pipe,
-			[]plat.Quad {
+		rd.rects(dl, []plat.Quad {
 				{pos = {0, by}, size = {w, bar_h}, color = g_theme[.Bg_Panel]},
 				{pos = {0, by + bar_h - hairline()}, size = {w, hairline()}, color = g_theme[.Border_Subtle]},
 			},
@@ -3389,7 +3404,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// then bg_base at radius 6 with a 2px accent ring -- the ring is what makes
 		// it read as a field you are typing into rather than a line of text that
 		// happens to have a cursor in it.
-		plat.text_draw(gfx, text, "Filter" if doc.filter else "Find", sx(12), fbase, UI_SMALL_PX, g_theme[.Text_Muted])
+		rd.text(dl, "Filter" if doc.filter else "Find", sx(12), fbase, UI_SMALL_PX, g_theme[.Text_Muted])
 		ix, iy, iw, ih := find_input_box(doc, text, w, 0, scope)
 		// ONE focus at a time. With the filter LIST holding the keys (Down/Tab or a
 		// click in it), the list draws the caret and the field must not: two carets
@@ -3397,21 +3412,18 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// a 1px border_subtle edge, and drops the accent ring and its caret.
 		field_keys := !find_list_has_keys(doc)
 		ring := max(1, sx(2)) if field_keys else hairline()
-		plat.quads_draw(
-			gfx,
-			quad_pipe,
-			[]plat.Quad {
+		rd.rects(dl, []plat.Quad {
 				{pos = {ix, iy}, size = {iw, ih}, color = g_theme[.Accent] if field_keys else g_theme[.Border_Subtle], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
-				{pos = {ix + ring, iy + ring}, size = {max(0, iw - ring * 2), max(0, ih - ring * 2)}, color = g_theme[.Bg_Base], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
+				{pos = {ix + ring, iy + ring}, size = {max(0, iw - ring * 2), max(0, ih - ring * 2)}, color = g_theme[.Bg_Sunk], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
 			},
 		)
 		qx := ix + sx(10)
-		plat.text_draw(gfx, text, string(f.query[:]), qx, fbase, UI_PX, g_theme[.Text_Bright])
+		rd.text(dl, string(f.query[:]), qx, fbase, UI_PX, g_theme[.Text_Bright])
 		if f.field == 0 && field_keys {
 			// A real caret, 2x15 in accent (spec 12), not an underscore glyph --
 			// an underscore is a character in the field as far as the eye is
 			// concerned, and it moved with the font rather than with the metrics.
-			plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {snap(qx + f32(len(f.query)) * cw), iy + (ih - sx(15)) * 0.5}, size = {max(1, sx(2)), sx(15)}, color = g_theme[.Caret]}})
+			rd.rects(dl, []plat.Quad{{pos = {snap(qx + f32(len(f.query)) * cw), iy + (ih - sx(15)) * 0.5}, size = {max(1, sx(2)), sx(15)}, color = g_theme[.Caret]}})
 		}
 
 		// The count, right-aligned in its own 62px column so it stops moving as
@@ -3421,7 +3433,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		if info != "" {
 			cr := find_count_right(doc, text, w, scope)
 			ic := g_theme[.Danger] if none else g_theme[.Text_Secondary]
-			plat.text_draw(gfx, text, info, cr - f32(len(info)) * scw, fbase, UI_SMALL_PX, ic)
+			rd.text(dl, info, cr - f32(len(info)) * scw, fbase, UI_SMALL_PX, ic)
 		}
 
 		// Every control on the row, from the one geometry find_control_at reads.
@@ -3437,18 +3449,18 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				fill = g_theme[.Bg_Hover]
 			}
 			if fill.a > 0 {
-				plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = fill, radius = {RADIUS_ROW, RADIUS_ROW, RADIUS_ROW, RADIUS_ROW}}})
+				rd.rects(dl, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = fill, radius = {RADIUS_ROW, RADIUS_ROW, RADIUS_ROW, RADIUS_ROW}}})
 			}
-			lc := g_theme[.Bg_Base] if c.on else g_theme[.Text_Secondary]
-			plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX, lc)
+			lc := g_theme[.On_Accent] if c.on else g_theme[.Text_Secondary] // text on an accent fill (spec 1.2)
+			rd.text(dl, c.label, c.tx, c.ty, UI_SMALL_PX, lc)
 			if c.chord != "" {
-				plat.text_draw(gfx, text, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.Bg_Base] if c.on else g_theme[.Text_Muted])
+				rd.text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.On_Accent] if c.on else g_theme[.Text_Muted])
 			}
 		}
 		if f.replace_mode {
 			rcaret := "_" if f.field == 1 && field_keys else ""
 			rline := fmt.tprintf("Replace: %s%s", string(f.replace[:]), rcaret)
-			plat.text_draw(gfx, text, rline, sx(12), fbase + row_h, UI_PX, g_theme[.Text_Bright])
+			rd.text(dl, rline, sx(12), fbase + row_h, UI_PX, g_theme[.Text_Bright])
 
 			// The two action buttons. Every coordinate here comes out of
 			// find_actions -- the box, the label origin, the chord origin -- and
@@ -3464,10 +3476,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				hovered = find_action_at(doc, text, w, f32(cx), f32(cy))
 			}
 			for a in acts {
-				plat.quads_draw(
-					gfx,
-					quad_pipe,
-					[]plat.Quad {
+				rd.rects(dl, []plat.Quad {
 						{
 							pos = {a.x, a.y},
 							size = {a.w, a.h},
@@ -3476,13 +3485,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 						},
 					},
 				)
-				plat.text_draw(gfx, text, a.label, a.tx, a.ty, UI_SMALL_PX, g_theme[.Text_Primary])
+				rd.text(dl, a.label, a.tx, a.ty, UI_SMALL_PX, g_theme[.Text_Primary])
 				// The chord in the muted tier beside the verb, which is exactly how
 				// the menus draw their shortcut column (menu.odin) -- one visual
 				// convention for "this is the key that does this", so the row
 				// teaches without needing a sentence.
 				if a.chord != "" {
-					plat.text_draw(gfx, text, a.chord, a.cx, a.ty, UI_SMALL_PX, g_theme[.Text_Muted])
+					rd.text(dl, a.chord, a.cx, a.ty, UI_SMALL_PX, g_theme[.Text_Muted])
 				}
 			}
 			// The mode hints keep the rest of the row, up to the buttons' left
@@ -3491,7 +3500,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// loses the hints rather than overlapping three runs of text.
 			hint_right := w - sx(12)
 			if len(acts) > 0 {hint_right = acts[0].x - sx(12)}
-			hint_find(gfx, text, f, doc, hint_right, sx(12) + f32(len(rline) + 2) * cw, fbase + row_h)
+			hint_find(dl, text, f, doc, hint_right, sx(12) + f32(len(rline) + 2) * cw, fbase + row_h)
 		}
 	}
 	{
@@ -3509,8 +3518,8 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// status_bar_layout returns no cells in that state, so there is nothing to
 		// draw underneath it and nothing clickable to disagree with.
 		if L.err != "" {
-			plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, h - doc_bottom_bar_h(doc)}, size = {w, doc_bottom_bar_h(doc)}, color = g_theme[.Danger]}})
-			plat.text_draw(gfx, text, L.err, sx(12), base_y, UI_SMALL_PX, g_theme[.Bg_Base])
+			rd.rects(dl, []plat.Quad{{pos = {0, h - doc_bottom_bar_h(doc)}, size = {w, doc_bottom_bar_h(doc)}, color = g_theme[.Danger]}})
+			rd.text(dl, L.err, sx(12), base_y, UI_SMALL_PX, g_theme[.Bg_Base])
 		} else {
 			// Text_Muted, not Text_Dim. Text_Dim is the disabled-only tier at 2.9:1
 			// -- below the AA floor by design and labelled "never live text" in
@@ -3519,13 +3528,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			col := g_theme[.Warning] if L.warn else g_theme[.Text_Muted]
 			for c, i in L.cells {
 				cc := g_theme[status_cell_role(L, i)]
-				plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX, cc)
+				rd.text(dl, c.label, c.tx, c.ty, UI_SMALL_PX, cc)
 				// A 1px border_subtle at every cell's LEFT edge except the bar's
 				// very first -- read off §13's mockup DOM, where the right group's
 				// leading cell carries one too. status_divider states the rule once
 				// so the draw cannot answer it differently from a test.
 				if status_divider(L, i) {
-					plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {snap(c.x), h - doc_bottom_bar_h(doc) + sx(6)}, size = {hairline(), doc_bottom_bar_h(doc) - sx(12)}, color = g_theme[.Border_Subtle]}})
+					rd.rects(dl, []plat.Quad{{pos = {snap(c.x), h - doc_bottom_bar_h(doc) + sx(6)}, size = {hairline(), doc_bottom_bar_h(doc) - sx(12)}, color = g_theme[.Border_Subtle]}})
 				}
 			}
 			// The variable-length run after the left group: disk state, indexing
@@ -3533,7 +3542,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// several are data-safety warnings with no fixed home for the eye to
 			// learn, which is the argument §13 makes FOR cells.
 			if L.msg != "" {
-				plat.text_draw(gfx, text, L.msg, L.msg_x, base_y, UI_SMALL_PX, col)
+				rd.text(dl, L.msg, L.msg_x, base_y, UI_SMALL_PX, col)
 			}
 			// The view name still rides between the groups, and it is still not a
 			// cell: the menus own the view and there is no single obvious action for
@@ -3557,7 +3566,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				rx := w - sx(12) - f32(len(mode)) * cw
 				if len(L.cells) > L.left_n {rx = L.cells[L.left_n].x - sx(12) - f32(len(mode)) * cw}
 				if rx > L.msg_x + f32(len(L.msg)) * cw + sx(12) {
-					plat.text_draw(gfx, text, mode, rx, base_y, UI_SMALL_PX, col)
+					rd.text(dl, mode, rx, base_y, UI_SMALL_PX, col)
 				}
 			}
 			// The centred transient (.Info): every [BRACKETED CAPS] note. Success and
@@ -3568,13 +3577,25 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				// cells (`124 selected, 3 lines`), and the centred note overprinted
 				// them in the filter walk. L.msg_x is where the left group ends.
 				nx := max((w - f32(len(nt)) * cw) * 0.5, L.msg_x + f32(len(L.msg)) * cw + sx(12))
-				plat.text_draw(gfx, text, nt, snap(nx), base_y, UI_SMALL_PX, g_theme[.Warning])
+				rd.text(dl, nt, snap(nx), base_y, UI_SMALL_PX, g_theme[.Warning])
 			}
 		}
 	}
 
+	// The palette is modal (UI spec 7.1): last, so its Scrim dims everything
+	// under it -- the find bar and the status bar included, which drew after it
+	// until Hearth batch 1.
+	if rc.app.palette.active {
+		palette_draw(dl, text, rc.app, w, h)
+	}
+
+	rd.flush(dl)
+	when NEWTPAD_TESTS {g_chrome_runs = dl.runs}
 	plat.gfx_end_frame(gfx, 1 if vsync else 0)
 }
+
+// Draws the last frame's chrome draw list issued (drawcount reads it).
+g_chrome_runs: int
 
 // The find bar's own toggles, right-aligned, active ones lit. These commands
 // exist only inside find mode, so without this the only way to learn Alt+R and
@@ -3584,8 +3605,8 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 // "Replace: ..." field. Purely decorative text, so the answer to not fitting is
 // to draw nothing: three overlapping runs are less readable than two.
 @(private = "file")
-hint_find :: proc(gfx: ^plat.Gfx, text: ^plat.Text, f: ^Find, doc: ^Document, right, min_x, y: f32) {
-	on := g_theme[.Accent]
+hint_find :: proc(dl: ^rd.Draw_List, text: ^plat.Text, f: ^Find, doc: ^Document, right, min_x, y: f32) {
+	on := g_theme[.Accent_Text] // the accent as small text (spec 1.2)
 	off := g_theme[.Text_Muted]
 	cw := plat.text_char_width(text, UI_SMALL_PX)
 	hints := [3]struct {
@@ -3601,7 +3622,7 @@ hint_find :: proc(gfx: ^plat.Gfx, text: ^plat.Text, f: ^Find, doc: ^Document, ri
 	x := right - f32(total) * cw
 	if x < min_x {return}
 	for h in hints {
-		plat.text_draw(gfx, text, h.label, x, y, UI_SMALL_PX, on if h.lit else off)
+		rd.text(dl, h.label, x, y, UI_SMALL_PX, on if h.lit else off)
 		x += f32(len(h.label) + 3) * cw
 	}
 }
