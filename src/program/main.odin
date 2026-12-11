@@ -2981,7 +2981,15 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				plat.quads_draw(gfx, quad_pipe, []plat.Quad{q})
 			}
 		}
-		// Behind the text: find-match highlights (dim), then the selection (bright).
+		// Behind the text: other uses of the selected word (quietest; wordhi.odin,
+		// through the same range_rects producer as the find matches), then
+		// find-match highlights (dim), then the selection (bright).
+		{
+			wordq: [WORD_HI_MAX_HITS]plat.Quad
+			if nw := word_hi_rects(doc, text, px, char_w, drawn, wordq[:]); nw > 0 {
+				plat.quads_draw(gfx, quad_pipe, wordq[:nw])
+			}
+		}
 		if !doc.filter {
 			findq: [80]plat.Quad
 			if nfq := find_match_rects(doc, text, px, char_w, drawn, findq[:]); nfq > 0 {

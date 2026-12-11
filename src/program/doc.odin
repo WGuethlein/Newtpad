@@ -5741,7 +5741,13 @@ doc_move_lines :: proc(doc: ^Document, delta: int) {
 	// budget away -- bail rather than guess.
 	lo, lo_exact := base.pt_line_start_cap(&doc.pt, min(orig_anchor, orig_cursor), MOVE_LINE_BUDGET)
 	if !lo_exact {return}
-	last_start, last_exact := base.pt_line_start_cap(&doc.pt, max(orig_anchor, orig_cursor), MOVE_LINE_BUDGET)
+	// A selection ending at column 0 of a line does not take that line along --
+	// the line commands' rule (line_cmd_region, linecmd.odin), and VS Code's. The
+	// selection is restored by a shift of A's displacement either way, and an end
+	// just past A's terminator moves with A, so it stays just past it.
+	sel_end := max(orig_anchor, orig_cursor)
+	if sel_end > min(orig_anchor, orig_cursor) && sel_end > lo && byte_at(doc, sel_end - 1) == '\n' {sel_end -= 1}
+	last_start, last_exact := base.pt_line_start_cap(&doc.pt, sel_end, MOVE_LINE_BUDGET)
 	if !last_exact {return}
 	end_a, term_a, a_ok := line_span_cap(&doc.pt, last_start, MOVE_LINE_BUDGET)
 	if !a_ok {return}

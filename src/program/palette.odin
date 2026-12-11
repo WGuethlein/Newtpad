@@ -9,8 +9,10 @@
 package main
 
 import "core:fmt"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
+import "core:strings"
 import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
@@ -27,6 +29,9 @@ Palette_Mode :: enum {
 Pick_Kind :: enum u8 {
 	None,
 	File_Type,
+	// File > Open Recent (recent.odin): the Recent Files list. Its rows index
+	// Palette.recent, a snapshot taken when the list opened.
+	Recent_Files,
 }
 
 // `?` lists the prefixes. One reserved character is the cheapest way for a modal
@@ -81,6 +86,11 @@ Palette :: struct {
 	pick:       Pick_Kind,
 	pick_gen:   u64,
 	pick_sniff: base.Sniff_Result,
+	// Recent Files: the list as it stood when the palette opened (heap copies, so
+	// another window rewriting recent.txt cannot move a row under the cursor), and
+	// whether each path existed then. A missing one is drawn dimmed.
+	recent:         [dynamic]string,
+	recent_missing: [dynamic]bool,
 }
 
 // Case-insensitive subsequence match with fzf-style bonuses (consecutive run,
@@ -205,11 +215,41 @@ palette_open_pick :: proc(app: ^App, kind: Pick_Kind) {
 	}
 }
 
+// Open the palette as the Recent Files list. With nothing recorded it says so
+// instead of opening an empty list. One existence check per entry (at most
+// RECENT_MAX) per opening, never per frame.
+palette_open_recent :: proc(app: ^App) -> bool {
+	list := recent_list()
+	if len(list) == 0 {return false}
+	p := &app.palette
+	palette_recent_free(p)
+	for path in list {
+		append(&p.recent, strings.clone(path))
+		ex, _ := plat.path_exists(path)
+		append(&p.recent_missing, !ex)
+	}
+	p.active = true
+	p.pick = .Recent_Files
+	p.pick_gen = 0
+	clear(&p.query)
+	palette_recompute(app)
+	return true
+}
+
+palette_recent_free :: proc(p: ^Palette) {
+	for s in p.recent {delete(s)}
+	delete(p.recent)
+	delete(p.recent_missing)
+	p.recent = nil
+	p.recent_missing = nil
+}
+
 palette_close :: proc(app: ^App) {
 	app.palette.active = false
 	app.palette.pick = .None
 	clear(&app.palette.query)
 	clear(&app.palette.results)
+	palette_recent_free(&app.palette)
 }
 
 // The document a Pick palette was opened for, or nil if it has gone.
@@ -369,6 +409,16 @@ palette_recompute :: proc(app: ^App) {
 				if s, ok := pick_type_score(pat, t); ok {
 					append(&p.results, Palette_Result{score = s, item = int(t)})
 				}
+			}
+			if pat != "" {slice.stable_sort_by(p.results[:], by_score)}
+		case .Recent_Files:
+			// The file name first, then the whole path, so `cfg` finds config.json
+			// and a folder name finds what is in it. Most recent first until
+			// something is typed.
+			for path, i in p.recent {
+				s, ok := fuzzy_score(pat, filepath.base(path))
+				if ps, pok := fuzzy_score(pat, path); pok && (!ok || ps > s) {s, ok = ps, true}
+				if ok {append(&p.results, Palette_Result{score = s, item = i})}
 			}
 			if pat != "" {slice.stable_sort_by(p.results[:], by_score)}
 		}
@@ -537,7 +587,7 @@ palette_total :: proc(app: ^App) -> int {
 	case .Tabs:
 		n = app_live_count(app)
 	case .Pick:
-		n = len(File_Type) + 1 // every type, plus Detect
+		n = len(app.palette.recent) if app.palette.pick == .Recent_Files else len(File_Type) + 1 // every type, plus Detect
 	case .Goto, .Help:
 	}
 	return n
@@ -619,6 +669,8 @@ palette_prompt :: proc(p: ^Palette) -> (glyph, placeholder: string) {
 	switch p.pick {
 	case .File_Type:
 		return "", "Type to filter file types"
+	case .Recent_Files:
+		return "", "Type to filter recent files"
 	case .None:
 	}
 	return "", ""
@@ -677,7 +729,9 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 		fy := y0 + boxh - sx(9)
 		cwf := plat.text_char_width(text, UI_SMALL_PX)
 		q := string(p.query[:])
-		if p.mode == .Pick {
+		if p.mode == .Pick && p.pick == .Recent_Files {
+			plat.text_draw(gfx, text, "recent files · Enter opens · a dimmed file is gone and leaves the list", fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+		} else if p.mode == .Pick {
 			// No prefix grammar here: say what Enter does, and to which file.
 			name := "this file"
 			if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
@@ -773,6 +827,33 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 			if chord := command_chord(r.cmd); chord != "" {
 				plat.text_draw(gfx, text, chord, chord_x + (chord_col - f32(len(chord)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
 			}
+		} else if p.mode == .Pick && p.pick == .Recent_Files {
+			// The file name, and its folder right-aligned and muted (clipped from the
+			// left, so the end of the path -- the part that tells two folders apart --
+			// is what shows). A file that was gone when the list opened is dimmed.
+			if r.item < 0 || r.item >= len(p.recent) {continue}
+			path := p.recent[r.item]
+			missing := p.recent_missing[r.item]
+			rfg := g_theme[.Text_Muted] if missing else fg
+			palette_draw_match(gfx, text, filepath.base(path), string(p.query[:]), x0 + sx(16), ry + sx(17), rfg)
+			cw := plat.text_char_width(text, UI_SMALL_PX)
+			dir, _ := filepath.split(path)
+			dir = strings.trim_right(dir, "\\/")
+			if missing {dir = "missing"}
+			room := int((PW * 0.55) / cw)
+			if room > 3 && utf8.rune_count_in_string(dir) > room {
+				// Keep the tail: drop runes from the front, then mark the cut.
+				rs := utf8.rune_count_in_string(dir)
+				skip := rs - (room - 1)
+				bi := 0
+				for _, i in dir {
+					if skip == 0 {bi = i;break}
+					skip -= 1
+				}
+				dir = fmt.tprintf("…%s", dir[bi:])
+			}
+			w := f32(utf8.rune_count_in_string(dir)) * cw
+			plat.text_draw(gfx, text, dir, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode == .Pick {
 			// The label, and one right-aligned muted column that marks the row:
 			// the Detect row carries the content's verdict and its evidence, the
@@ -828,6 +909,18 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	case .Help:
 	// Enter just dismisses the help list.
 	case .Pick:
+		if p.pick == .Recent_Files {
+			if p.selected < len(p.results) {
+				item := p.results[p.selected].item
+				if item < 0 || item >= len(p.recent) {break}
+				path := strings.clone(p.recent[item], context.temp_allocator)
+				missing := p.recent_missing[item]
+				palette_close(app)
+				recent_open(app, path, missing)
+				return
+			}
+			break
+		}
 		if p.selected < len(p.results) {
 			item := p.results[p.selected].item
 			// The document it was opened FOR, never "whatever is active now".
@@ -836,7 +929,7 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 			palette_close(app)
 			if d == nil {return}
 			switch kind {
-			case .None:
+			case .None, .Recent_Files:
 			case .File_Type:
 				remembered := doc_type_detect(d) if item == PICK_DETECT else doc_type_set_user(d, File_Type(item))
 				// §6db's .Error class: the user asked for something and part of it

@@ -246,6 +246,20 @@ Command_Id :: enum u8 {
 	// The filter view's context lines, on or off (HANDOFF §6dx): Alt+X in the find
 	// bar, the palette, and the checkable row in the filter view's menu.
 	Filter_Context_Toggle,
+	// Line editing, case, select-next, reopen and recent files (HANDOFF §6ed). One
+	// block at the END, so no existing Command_Id changes value. Line commands
+	// live in linecmd.odin, select-next in wordhi.odin, the last two in recent.odin.
+	Duplicate_Line,
+	Delete_Line,
+	Join_Lines,
+	Toggle_Line_Comment,
+	Upper_Case,
+	Lower_Case,
+	Title_Case,
+	Trim_Trailing_Whitespace,
+	Select_Next_Occurrence,
+	Reopen_Closed_Tab,
+	Open_Recent,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -443,6 +457,17 @@ command_table := [Command_Id]Command {
 	.Copy_Row                 = {title = "Copy Row", category = "Table", target = .Menu},
 	.Table_Filter_To_Value    = {title = "Filter to This Value", category = "Table", target = .Menu},
 	.Filter_Context_Toggle    = {"Show Context Lines", "Search", .Active},
+	.Duplicate_Line           = {"Duplicate Line", "Edit", .Active},
+	.Delete_Line              = {"Delete Line", "Edit", .Active},
+	.Join_Lines               = {"Join Lines", "Edit", .Active},
+	.Toggle_Line_Comment      = {"Toggle Line Comment", "Edit", .Active},
+	.Upper_Case               = {"Upper Case", "Edit", .Active},
+	.Lower_Case               = {"Lower Case", "Edit", .Active},
+	.Title_Case               = {"Title Case", "Edit", .Active},
+	.Trim_Trailing_Whitespace = {"Trim Trailing Whitespace", "Edit", .Active},
+	.Select_Next_Occurrence   = {"Select Next Occurrence", "Search", .Active},
+	.Reopen_Closed_Tab        = {"Reopen Closed Tab", "Tabs", .Active},
+	.Open_Recent              = {"Open Recent…", "File", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -620,6 +645,17 @@ default_bindings := []Binding {
 	// do not win the lookup first: the list routes what the editor routes.
 	{.Page_Up, false, false, .Filter_List, .Page_Up},
 	{.Page_Down, false, false, .Filter_List, .Page_Down},
+	// --- HANDOFF §6ed: line editing, select next, reopen (one block, last) ---
+	// Sublime's Ctrl+Shift+D / Ctrl+Shift+K / Ctrl+Shift+T cannot be expressed: a
+	// Binding has no shift bit (see Binding). Ctrl+Alt is the house "variant of"
+	// pattern (Ctrl+Alt+S Save As, Ctrl+Alt+F Format), and it keeps each letter.
+	// Ctrl+D (Duplicate in Notepad++) goes to Select Next, as in Sublime and VS Code.
+	{.D, true, true, .Editor, .Duplicate_Line}, // Ctrl+Alt+D
+	{.K, true, true, .Editor, .Delete_Line}, // Ctrl+Alt+K
+	{.J, true, false, .Editor, .Join_Lines}, // Ctrl+J
+	{.Slash, true, false, .Editor, .Toggle_Line_Comment}, // Ctrl+/
+	{.D, true, false, .Editor, .Select_Next_Occurrence}, // Ctrl+D
+	{.T, true, true, .Editor, .Reopen_Closed_Tab}, // Ctrl+Alt+T
 }
 
 // Human-readable chord for a command, e.g. "Ctrl+S", or "" if unbound. The first
@@ -946,6 +982,9 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 		case .Discard:
 		}
 	}
+	// Ctrl+Alt+T can bring it back (recent.odin): a file-backed tab only, and
+	// reopened from disk -- discarded edits stay discarded.
+	closed_push(app, d)
 	app_close(app, slot)
 }
 
@@ -1459,8 +1498,56 @@ command_mutates_doc :: proc(cmd: Command_Id) -> bool {
 	// worth its braces), so the guard here is additive, not a substitute.
 	case .Find_Replace_One, .Find_Replace_All:
 		return true
+	// The line commands (linecmd.odin): each one region replace, like a sort.
+	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
+		return true
 	}
 	return false
+}
+
+// The line commands of HANDOFF §6ed, plus the older Move Line pair: the set that
+// says so when a read-only view or a live rectangle refuses it, rather than
+// doing nothing in silence.
+command_is_line_edit :: proc(cmd: Command_Id) -> bool {
+	#partial switch cmd {
+	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace,
+	     .Move_Line_Up, .Move_Line_Down:
+		return true
+	}
+	return false
+}
+
+// Run one of the line commands and post its note. A live column rectangle is
+// refused, not collapsed: these read the selection as their scope, so collapsing
+// it would silently change WHICH lines they act on (sort_lines_dispatch's reason).
+@(private = "file")
+line_cmd_dispatch :: proc(app: ^App, doc: ^Document, cmd: Command_Id) {
+	if doc == nil || doc.kind != .Text {return}
+	what := strings.to_upper(command_table[cmd].title, context.temp_allocator)
+	if block_active(doc) {
+		app_note(app, fmt.tprintf("[%s UNAVAILABLE - column selection is live; press Escape first]", what))
+		return
+	}
+	r: Line_Result
+	#partial switch cmd {
+	case .Duplicate_Line:
+		r = doc_duplicate_lines(doc)
+	case .Delete_Line:
+		r = doc_delete_lines(doc)
+	case .Join_Lines:
+		r = doc_join_lines(doc)
+	case .Toggle_Line_Comment:
+		r = doc_toggle_line_comment(doc)
+	case .Upper_Case:
+		r = doc_change_case(doc, .Upper)
+	case .Lower_Case:
+		r = doc_change_case(doc, .Lower)
+	case .Title_Case:
+		r = doc_change_case(doc, .Title)
+	case .Trim_Trailing_Whitespace:
+		r = doc_trim_trailing(doc)
+	}
+	if note := line_result_note(doc, r, what); note != "" {app_note(app, note)}
 }
 
 // Rows whose click does NOT dismiss the dropdown they were clicked in.
@@ -1720,6 +1807,15 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// re-checks the FILTER selection (filter_context_set).
 	case .Filter_Context_Toggle:
 		return .Pass
+	// §6ed. The line commands write the buffer. Select Next would move the hidden
+	// caret, so it is the list's -- which answers it with a notice (filter_command).
+	// Reopen and Open Recent are tab and palette state.
+	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
+		return .Writer
+	case .Select_Next_Occurrence:
+		return .List
+	case .Reopen_Closed_Tab, .Open_Recent:
+		return .Pass
 	}
 	return .Pass
 }
@@ -1796,6 +1892,10 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 		if !filter_bookmark_cycle(doc, ev.shift) {
 			app_note(app, "[NO BOOKMARKS ON LISTED LINES]")
 		}
+	case .Select_Next_Occurrence:
+		// The list is matches from all over the file; "the next occurrence" would
+		// move the hidden caret. Say so (Enter leaves the filter first).
+		app_note(app, "[SELECT NEXT UNAVAILABLE IN THE FILTER VIEW - press Enter first]")
 	}
 	return true
 }
@@ -1839,7 +1939,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	//
 	// Except Undo and Redo in the grid with no cell open (2026-12-09 audit T-08):
 	// table_undo_allowed carries why that is safe.
-	if doc_read_only_view(doc) && command_mutates_doc(cmd) && !table_undo_allowed(doc, cmd) {return}
+	if doc_read_only_view(doc) && command_mutates_doc(cmd) && !table_undo_allowed(doc, cmd) {
+		// The line commands are run BY NAME (Ctrl+/, Ctrl+J, the palette, the Edit
+		// menu), so a silent refusal reads as a dead command. The rest stay silent,
+		// as before: Backspace in a grid is not a request anyone is waiting on.
+		if command_is_line_edit(cmd) {app_note(app, "[READ-ONLY VIEW - leave the table or preview to edit]")}
+		return
+	}
 	// The filter view is a read-only editor over the filtered lines (filter-
 	// selection spec §8): while its list owns the view, movement, Select All,
 	// Copy and the bookmark toggle act on the FILTER caret, and the writers are
@@ -1885,7 +1991,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	if doc != nil && block_active(doc) && command_mutates_doc(cmd) {
 		#partial switch cmd {
 		case .Backspace, .Delete_Fwd, .Cut, .Undo, .Redo, .Insert_Tab,
-		     .Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Unwrap_Lines, .Reflow_Paragraph:
+		     .Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Unwrap_Lines, .Reflow_Paragraph,
+		     // Refuse in line_cmd_dispatch, with the rectangle intact (§6ed).
+		     .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
 		case:
 			block_clear(doc)
 			// Belt and braces for the invariant block_collapse_linear
@@ -2225,6 +2333,27 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if !doc_bookmark_cycle(doc, ev.shift) && doc != nil && doc.kind == .Text {
 			app_note(app, "[NO BOOKMARKS - press Ctrl+F2 to set one]")
 		}
+	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
+		line_cmd_dispatch(app, doc, cmd)
+	case .Select_Next_Occurrence:
+		if doc == nil || doc.kind != .Text {break}
+		if doc.table || doc.md_mode == .Preview {
+			app_note(app, "[SELECT NEXT UNAVAILABLE IN THIS VIEW]")
+			break
+		}
+		if block_active(doc) {block_clear(doc)}
+		if note := select_next_note(doc_select_next(doc)); note != "" {app_note(app, note)}
+	case .Reopen_Closed_Tab:
+		r, name := closed_reopen(app)
+		switch r {
+		case .Reopened:
+		case .Empty:
+			app_note(app, "[NO CLOSED TABS TO REOPEN]")
+		case .Gone:
+			app_note(app, fmt.tprintf("[COULD NOT REOPEN %s - the file is gone]", name))
+		}
+	case .Open_Recent:
+		if !palette_open_recent(app) {app_note(app, "[NO RECENT FILES]")}
 	case .Sort_Lines:
 		sort_lines_dispatch(app, doc, .Ascending)
 	case .Sort_Lines_Desc:
