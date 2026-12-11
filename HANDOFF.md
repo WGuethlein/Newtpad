@@ -12797,27 +12797,58 @@ file source and the pin behind a test switch; this branch switches every documen
 - Search, save, page, jump and drag: all pass.
 - **Idle memory, 2 GB file: 100.8 MB private, no handle held** (82.3 MB before the open: the
   document costs ~18.5 MB). The baseline's working set after a search was 1.1 GB per GB.
-- **Gate misses, not fixed:** open on log4608 (11.05 vs <= 7.59 ms warm) and oneline1024 warm
-  (10.40 vs <= 9.91); `file_source_open` costs 1.2-2.5 ms and `doc_type_resolve` 2.0-3.7 ms.
-  test1024 wheel p99 2.59 vs <= 1.85 ms (inside the baseline's own spread; p50 fell 0.47 ->
-  0.18). log4608 `status=9\d\d` 0.88x. Peak private on log4608 warm (202.8 vs <= 198.6 MB) and
-  test1024 (200.4 vs <= 160.1): it grows in ~14.5 MB steps inside `render_frame` while
-  wheeling, not in the source (bounded at 8 MB + 16 B per 64 KB). Unverified hypothesis: faster
-  frames, more of them in flight, more driver-renamed buffers.
+- The first after-run missed four rows (open, test1024 wheel p99, log4608 regex, peak
+  private). Round 2 below fixed or explained each one.
+
+### Round 2 (the review's fix round; bench/RESULTS.md "Round 2")
+
+- **Open.** A trace put ~0.85 ms in `GetVolumePathNameW` (the volume root a reopen by ID
+  needs) and ~0.8 ms in `langs_ensure`. `volume_root` now uses the drive letter's root
+  when its volume serial is the file's, and asks Windows only on a mismatch (a folder
+  mount). The `langs_ensure` cost was a harness defect: main.odin loads the languages at
+  startup, `bigfileperf` did not, so it now calls `langs_startup` too. After: log4608 warm
+  7.47 ms (gate 7.59), cold 8.87; oneline1024 8.55 / 11.42; test1024 4.95 / 8.52. All pass,
+  log4608 warm by 0.12 ms.
+- **Peak private and wheel p99: the GPU queue.** "The driver" meant the GPU driver.
+  `bigfileperf` renders offscreen and never presents, so the GPU driver queues frames
+  without bound. `--gpusync` drains the GPU after each frame, outside the clock
+  (`plat.gfx_wait_idle`, test builds). With the queue drained, interleaved with main
+  patched the same way: test1024 private at end 111.4 MB (main 104.6, +7 = the bounded
+  block cache), log4608 113.3 (main 114.4). Every scroll p99 is about half of main's
+  (test1024 wheel 0.37 ms). Those rows are judged on `--gpusync` from now on.
+- **D13 is fixed: a save keeps the undo history.** `doc_pin_settle` runs before any save
+  over the document's own file that has undo or redo history. It starts the pin or waits
+  for it, so the old original is in the spool before the replace. The piece tree and the
+  undo stack stay, and nothing reloads. The coordinator suggested re-pointing the source
+  at the new file instead, but the undo snapshots are piece trees over the OLD file's
+  offsets, so those bytes must stay readable. Test: `extmutatetest`'s `saveundo` (a 20 MB
+  file, one edit, a save before any frame, then Ctrl+Z gives the file as opened and
+  Ctrl+Y the saved one). Sabotaged (no settle): FAIL "after the save the buffer is the
+  file (false) ... no reload (+1), and Ctrl+Z gives the file as opened (false)".
+- **langperftest under load.** Its adversarial row is pure `lex_lang` over memory, so no
+  `src_read` is involved. Main's debug exe failed it the same way (1484 us) while the
+  machine was busy. The exact step count stays the gate; the time is gated only in
+  optimized builds (~150 us).
+- **The regex row** is main's. Interleaved: T0 126.8 MB/s, main 111.3, this branch 113.5.
+  The drop is `fix/audit-highs`'s per-line matcher (`ba783d4`).
 
 ### Deviations from the spec
 
 - D10's window (a growth before the hashes is a reload, not an append) now lasts until the hash
   pass reaches the stride, not until the index is done.
-- D13: after a save, a pinned source stays on its spool; an unpinned one goes hard at its next
-  miss and the clean document reloads (its undo history is lost).
+- D13 as amended in round 2: a save secures the original in the spool first, so the
+  source never goes hard from our own save. If the pin cannot be made (the test switch,
+  a full volume, or the original changed under it), the save still goes ahead and the
+  document reloads after it, which loses its history. Saving the bytes comes first.
 
 ### Owed
 
-- The open cost (`file_source_open`'s volume checks; `doc_type_resolve` on a large log).
-- The peak-private growth while scrolling: confirm or kill the driver-buffer hypothesis.
-- log4608's regex rate, re-measured interleaved with the baseline exe.
-- Long paths (`\?\`) are still not used by the file source.
+- Long paths (`\\?\`) are still not used by the file source.
+- A save whose pin cannot be made still costs the history (above). Keeping the old file
+  under a backup name (ReplaceFileW's backup, same volume) would cover it.
+- `doc_pin_settle` blocks the main thread for the rest of the copy (about as long as the
+  save's own write). A progress note would help on multi-GB files.
+- oneline1024 was not rerun with the GPU drained.
 
 ## 6eb. Audit HIGHs: regex lines, formatters, encoding, instance, watcher, installer, crash reports, tests (2026-12-10, v0.113.0, branch `fix/audit-highs`)
 
