@@ -771,13 +771,16 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	// field's baseline, the same size.
 	glyph, placeholder := palette_prompt(p)
 	cf := palette_query_field(app, text, width, height)
+	// The caret and selection first, with the panel's rects: one draw run, where
+	// drawing them after the text cost two (chrome_field_draw_marks).
+	chrome_field_draw_marks(dl, cf, g_theme[.Selection_Doc], g_theme[.Caret], true)
 	if glyph != "" {
 		chrome_text(dl, glyph, x0 + sx(12), cf.ty, UI_QUERY_PX, g_theme[.Accent_Text]) // accent as TEXT (spec 1.2)
 	}
 	if placeholder != "" {
 		chrome_text(dl, placeholder, cf.inner_l, cf.ty, UI_QUERY_PX, g_theme[.Text_Muted])
 	}
-	chrome_field_draw(dl, cf, string(p.query[:]), UI_QUERY_PX, g_theme[.Text_Primary], g_theme[.Selection_Doc], g_theme[.Caret], true)
+	chrome_field_draw_text(dl, cf, string(p.query[:]), UI_QUERY_PX, g_theme[.Text_Primary])
 	// The result count, in the input row. UI spec 7: "it is feedback on what was
 	// just typed and belongs next to the caret", not 700 pixels away in the
 	// status bar.

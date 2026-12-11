@@ -22079,7 +22079,218 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	// ICONTEST (Hearth batch 2, UI spec §2.6). The icons are atlas entries under the
+	// CHROMESEAMTEST (Hearth batch 2): what the chrome DRAWS against what it says
+	// is clickable, per widget, at 100/125/150/200% and at a narrow and a normal
+	// width, with tab names in CJK, emoji, RTL, a 300-character W run and an i run.
+	//
+	// The glyphs come from the GPU submission itself (plat.draw_capture), not from
+	// any producer: every glyph quad of a real render_frame. Each widget's hit
+	// boxes come from its one layout procedure. A glyph that overlaps a box without
+	// lying inside it is text running out of its control -- a label under the ×,
+	// a status label into its neighbour, a menu row past the dropdown's border.
+	// A layout that sized or fitted a label with a monospace advance produces
+	// exactly that on the W names (too wide for their room) -- and on the i names
+	// it fits too FEW runes, which the elision-tightness check catches.
+	@(private = "file")
+	Seam_Box :: struct {
+		x, y, w, h: f32,
+		what:       string,
+		inset:      bool, // a label area inside a control's padding, not the control
+	}
+
+	@(private = "file")
+	chrome_seam_test :: proc() -> int {
+		bad := 0
+		cs_chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		fmt.println("chromeseamtest:")
+		// The default allocator: the loop below frees the temp allocator per frame.
+		W300 := strings.repeat("W", 300)
+		defer delete(W300)
+		W300LOG := strings.concatenate({W300, ".log"})
+		defer delete(W300LOG)
+		NAMES := [?]string {
+			"日本語のファイル名テスト.txt",
+			"😀 emoji notes.md",
+			"שלום עולם.txt",
+			W300LOG,
+			"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii.txt",
+			"config.json",
+		}
+		Scene :: enum {Editor, Find, Menu, Palette}
+		for width in ([]i32{640, 1280}) {
+			h: Headless_Gpu
+			if !headless_gpu_init(&h, width, 720, "chromeseamtest") {return bad + 1}
+			defer headless_gpu_destroy(&h)
+			for dpi in ([]u32{96, 120, 144, 192}) {
+				h.window.dpi = dpi
+				for scene in Scene {
+					app: App
+					menu_init(&app.menu)
+					app.settings = settings_default()
+					g_theme = theme_dark()
+					for n in NAMES {
+						c := make([]u8, 5);copy(c, transmute([]u8)string("data\n"))
+						d := new(Document);d^ = doc_from_content(c, n, .UTF8)
+						app_add(&app, d)
+					}
+					app_activate(&app, 3) // the 300-character W name: the status bar's longest
+					rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
+					active_render_ctx = &rc
+					BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+					metrics_recompute(&rc)
+					doc := app_active(&app)
+					Wf, Hf := f32(width), f32(720)
+					// The frame WITHOUT the overlay, for Menu and Palette: what is
+					// under a dropdown or the palette is not the overlay's text, and
+					// its glyphs legitimately run under the overlay's edge. Those are
+					// subtracted below, as a multiset of identical instances.
+					base := make(map[plat.Text_Instance]int, 256, context.temp_allocator)
+					if scene == .Menu || scene == .Palette {
+						bg := make([dynamic]plat.Text_Instance, context.temp_allocator)
+						render_frame(&rc, false)
+						plat.draw_capture(&bg)
+						render_frame(&rc, false)
+						plat.draw_capture(nil)
+						for g in bg {base[g] += 1}
+					}
+					switch scene {
+					case .Editor:
+					case .Find:
+						find_open(doc, true, true)
+						for r in "Wii 日本" {find_input_rune(doc, r)}
+						append(&doc.find.replace, ..transmute([]u8)string("WWWW iiii"))
+						find_wait(doc)
+					case .Menu:
+						vi := -1
+						for m, i in menus {if m.title == "View" {vi = i}}
+						menu_open_at(&app, vi)
+					case .Palette:
+						palette_open(&app)
+						for r in "e" {palette_input_rune(&app, r)}
+					}
+					glyphs := make([dynamic]plat.Text_Instance, context.temp_allocator)
+					render_frame(&rc, false) // warm: fills the atlas
+					plat.draw_capture(&glyphs)
+					render_frame(&rc, false)
+					plat.draw_capture(nil)
+
+					boxes := make([dynamic]Seam_Box, context.temp_allocator)
+					label_boxes := make([dynamic]int, context.temp_allocator) // indices that must hold ink
+					tight_bad := 0
+					switch scene {
+					case .Editor:
+						TL := tabs_layout(&app, &h.window, &h.text, Wf)
+						for r in TL.tabs {
+							if !r.drawn {continue}
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{r.x, 0, r.close_x - r.x, TAB_STRIP_H, fmt.tprintf("tab %d label", r.slot), false})
+							append(&boxes, Seam_Box{r.close_x, 0, r.x + r.w - r.close_x, TAB_STRIP_H, fmt.tprintf("tab %d close", r.slot), false})
+							// Elision tightness: a fitted label keeps every rune that fits.
+							full := tab_label(&app, app.docs[r.slot])
+							if r.title != full {
+								budget := tab_label_budget(r.w)
+								widest := f32(0)
+								for ru in full {
+									rb, rn := utf8.encode_rune(ru)
+									widest = max(widest, chrome_text_w(&h.text, string(rb[:rn]), UI_PX))
+								}
+								if budget - chrome_text_w(&h.text, r.title, UI_PX) >= widest {tight_bad += 1}
+							}
+						}
+						if MENU_BAR_SHOWN {
+							for _, i in menus {
+								x0, x1 := menu_title_rect(&h.text, i)
+								if x1 > Wf {continue}
+								append(&label_boxes, len(boxes))
+								append(&boxes, Seam_Box{x0, TAB_STRIP_H, x1 - x0, MENU_BAR_H, fmt.tprintf("menu title %d", i), false})
+							}
+						}
+						cbuf: [STATUS_CELL_MAX]ui.Button
+						L := status_bar_layout(&app, doc, &h.text, Wf, Hf, &cbuf)
+						// The cell's LABEL area, inset by its padding on both sides
+						// (ui.Button pads symmetrically): a label sized short by its
+						// producer runs into the padding long before the next cell.
+						for c, k in L.cells {
+							inset := c.tx - c.x
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{c.tx, c.y, c.w - 2 * inset, c.h, fmt.tprintf("status cell %d %q", k, c.label), true})
+						}
+					case .Find:
+						sc := find_scope(&app)
+						cbuf: [FIND_CTL_MAX]Find_Ctl
+						for c, k in find_controls(doc, &h.text, Wf, sc, &cbuf) {
+							append(&boxes, Seam_Box{c.x, c.y, c.w, c.h, fmt.tprintf("find control %d %q", k, c.label), false})
+						}
+						abuf: [8]Find_Action
+						for a, k in find_actions(doc, &h.text, Wf, abuf[:]) {
+							inset := a.tx - a.x
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{a.tx, a.y, a.w - 2 * inset, a.h, fmt.tprintf("find action %d %q", k, a.label), true})
+						}
+						for row in 0 ..= 1 {
+							f := find_field(doc, &h.text, Wf, sc, row)
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{f.x, f.y, f.w, f.h, fmt.tprintf("find field %d", row), false})
+						}
+					case .Menu:
+						L := menu_layout(&h.text, &app, Wf, Hf)
+						append(&label_boxes, len(boxes))
+						append(&boxes, Seam_Box{L.x0, L.y0, L.w, L.h, "View dropdown", false})
+					case .Palette:
+						L := palette_layout(&app, Wf, Hf)
+						append(&label_boxes, len(boxes))
+						append(&boxes, Seam_Box{L.x0, L.y0, L.w, L.h, "palette panel", false})
+					}
+
+					// The check: no glyph overlaps a box it is not inside (1 px of
+					// anti-aliasing allowed), and every label box holds ink.
+					straddles := 0
+					first := ""
+					inked := make([]int, len(boxes), context.temp_allocator)
+					for g in glyphs {
+						if g.size.x <= 0 || g.size.y <= 0 {continue}
+						if n, under := base[g]; under && n > 0 {
+							base[g] = n - 1 // drawn under the overlay, not by it
+							continue
+						}
+						gx0, gy0, gx1, gy1 := g.pos.x, g.pos.y, g.pos.x + g.size.x, g.pos.y + g.size.y
+						for b, bi in boxes {
+							ov := gx0 < b.x + b.w && gx1 > b.x && gy0 < b.y + b.h && gy1 > b.y
+							if !ov {continue}
+							// An inset label box allows 2 px: a final glyph's ink (its
+							// black box plus anti-aliasing) can overhang its advance.
+							tol := f32(2) if b.inset else f32(1)
+							in_x := gx0 >= b.x - tol && gx1 <= b.x + b.w + tol
+							in_y := gy0 >= b.y - 1 && gy1 <= b.y + b.h + 1
+							if in_x && in_y {
+								inked[bi] += 1
+							} else if in_y || !in_x {
+								// Vertical overhang alone (a descender below a short row
+								// box) is not a seam; running out sideways is.
+								if !in_x {
+									straddles += 1
+									if first == "" {first = fmt.tprintf("%s: glyph x %.0f..%.0f vs box %.0f..%.0f", b.what, gx0, gx1, b.x, b.x + b.w)}
+								}
+							}
+						}
+					}
+					empty := 0
+					for bi in label_boxes {if inked[bi] == 0 {empty += 1;if first == "" {first = fmt.tprintf("%s holds no glyph", boxes[bi].what)}}}
+					ok := straddles == 0 && empty == 0 && tight_bad == 0 && len(boxes) > 0
+					cs_chk(&bad, ok, fmt.tprintf("%4d px @%3d%% %-7v: %d boxes, %d glyphs, %d straddling, %d empty label boxes, %d loose elisions%s%s", width, dpi * 100 / 96, scene, len(boxes), len(glyphs), straddles, empty, tight_bad, " -- " if first != "" else "", first))
+					active_render_ctx = nil
+					app_destroy(&app)
+					free_all(context.temp_allocator)
+				}
+			}
+		}
+		return bad
+	}
+
+	// LINEICONTEST (Hearth batch 2, UI spec §2.6). The icons are atlas entries under the
 	// reserved .Icon set, rasterised on the CPU by ui.icon_raster. What this checks
 	// is the seam between that raster and the atlas, on a real device:
 	//   - each of the 22 at 16/20/24/28 px is a miss once and a hit after;
@@ -22097,10 +22308,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if !ok {bad^ += 1}
 			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
 		}
-		fmt.println("icontest:")
+		fmt.println("lineicontest:")
 		W, H :: i32(16 + 22 * 32), i32(160)
 		h: Headless_Gpu
-		if !headless_gpu_init(&h, W, H, "icontest") {return 1}
+		if !headless_gpu_init(&h, W, H, "lineicontest") {return 1}
 		defer headless_gpu_destroy(&h)
 		old_theme := g_theme
 		defer g_theme = old_theme
@@ -22641,6 +22852,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			cur.quad_clamped,
 			"" if cur.text_clamped == 0 && cur.quad_clamped == 0 else "FAIL - MAX_TEXT_INSTANCES/MAX_QUADS dropped geometry; the frame on screen is incomplete",
 		)
+		// Hearth batch 2: the chrome width cache on a steady frame (every chrome
+		// string is measured each frame; a steady frame should measure nothing
+		// new), and what the chrome faces and the icons hold in the atlas.
+		{
+			chrome_w_reset_stats()
+			for _ in 0 ..< 20 {
+				free_all(context.temp_allocator)
+				render_frame(&rc, false)
+			}
+			hits, misses, rotations, entries := chrome_w_stats()
+			rate := 100 * f64(hits) / f64(max(1, hits + misses))
+			fmt.println("--- chrome text (Hearth batch 2) ---")
+			fmt.printfln("  width cache, 20 frames : %d hits, %d misses (%.2f%% hit), %d rotations, %d entries", hits, misses, rate, rotations, entries)
+			for set in ([]plat.Font_Set{.UI, .UI_Semibold, .Icon, .Doc}) {
+				n, shelf := plat.text_atlas_use(&h.text, set)
+				fmt.printfln("  atlas entries %-12v : %d (packer high-water y %d of %d)", set, n, shelf, plat.text_atlas_dim(&h.text))
+			}
+		}
 		fmt.printfln("  text  stream digest    : 0x%016x", cur.text_digest)
 		fmt.printfln("  quad  stream digest    : 0x%016x", cur.quad_digest)
 		fmt.printfln("  frame stream digest    : 0x%016x", cur.frame_digest)
@@ -49940,8 +50169,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "chromefieldtest" {
 			return mode_done("chromefieldtest", chrome_field_test())
 		}
-		if os.args[1] == "icontest" {
-			return mode_done("icontest", icon_test())
+		// `icontest` was already the APP icon's test (the .ico resource), so the
+		// line icons' is `lineicontest`.
+		if os.args[1] == "chromeseamtest" {
+			return mode_done("chromeseamtest", chrome_seam_test())
+		}
+		if os.args[1] == "lineicontest" {
+			return mode_done("lineicontest", icon_test())
 		}
 		if os.args[1] == "metricstest" {
 			bad := 0

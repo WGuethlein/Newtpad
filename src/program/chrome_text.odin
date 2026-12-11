@@ -215,7 +215,7 @@ icon_draw :: proc(dl: ^rd.Draw_List, id: ui.Icon_Id, x, y, px: f32, color: [4]f3
 	return fpx
 }
 
-// Icons rasterised since start (a miss in the atlas). icontest reads it: a
+// Icons rasterised since start (a miss in the atlas). lineicontest reads it: a
 // steady frame rasterises nothing.
 g_icon_rasters: int
 

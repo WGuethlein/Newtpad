@@ -1663,6 +1663,7 @@ text_submit_instances :: proc(gfx: ^Gfx, t: ^Text, instances: []Text_Instance) {
 	n := min(len(instances), MAX_TEXT_INSTANCES)
 	g_draw.text_clamped += len(instances) - n // see draw_trace.odin
 	draw_note_text(instances[:n])
+	if g_draw_capture != nil {append(g_draw_capture, ..instances[:n])}
 	ctx := gfx.ctx
 
 	mapped: d3d.MAPPED_SUBRESOURCE

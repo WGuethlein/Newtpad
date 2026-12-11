@@ -203,18 +203,30 @@ chrome_field_offset_at :: proc(cf: Chrome_Field, mx: f32) -> int {
 // Draw a field's text (only the glyphs wholly inside the box -- there is no
 // scissor in the chrome pass), its selection and, when `focused`, its caret.
 chrome_field_draw :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, s: string, px: f32, fg, sel_col, caret_col: [4]f32, focused: bool) {
+	chrome_field_draw_marks(dl, cf, sel_col, caret_col, focused)
+	chrome_field_draw_text(dl, cf, s, px, fg)
+}
+
+// The field's rects -- the selection and the caret -- apart from its text, so a
+// surface can put them in the run of rects it is already drawing (the palette
+// draws them with its panel). Each switch between a rect and a glyph is another
+// draw call in the draw list; a caret drawn after the text cost the palette two.
+chrome_field_draw_marks :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, sel_col, caret_col: [4]f32, focused: bool) {
 	if cf.sel_k1 > cf.sel_k0 {
 		x0, x1 := ui.field_sel_span(cf.f, cf.sel_k0, cf.sel_k1)
 		if x1 > x0 {
 			rd.rect(dl, {pos = {x0, cf.y + (cf.h - sx(18)) * 0.5}, size = {x1 - x0, sx(18)}, color = sel_col})
 		}
 	}
+	if focused {
+		rd.rect(dl, {pos = {chrome_field_caret_x(cf), cf.y + (cf.h - sx(15)) * 0.5}, size = {max(1, sx(2)), sx(15)}, color = caret_col})
+	}
+}
+
+chrome_field_draw_text :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, s: string, px: f32, fg: [4]f32) {
 	k0, k1 := ui.field_visible(cf.f)
 	if k1 > k0 {
 		chrome_text(dl, s[cf.offs[k0]:cf.offs[k1]], cf.tx + cf.stops[k0], cf.ty, px, fg)
-	}
-	if focused {
-		rd.rect(dl, {pos = {chrome_field_caret_x(cf), cf.y + (cf.h - sx(15)) * 0.5}, size = {max(1, sx(2)), sx(15)}, color = caret_col})
 	}
 }
 
