@@ -987,17 +987,22 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 
 	// Version, bottom-left — the one always-visible surface for it in the GUI
 	// build (there is no console for --version once -subsystem:windows).
-	chrome_text(dl, fmt.tprintf("Newtpad v%s", NEWTPAD_VERSION), x, height - sx(24), UI_SMALL_PX, g_theme[.Text_Muted])
+	ver := fmt.tprintf("Newtpad v%s", NEWTPAD_VERSION)
+	chrome_text(dl, ver, x, height - sx(24), UI_SMALL_PX, g_theme[.Text_Muted])
 
 	// The one setting with a consequence worth stating outright. Anchored off
 	// the version string, not off `y` (the last VISIBLE row's bottom) --
 	// Restore-session is row 0, so once the list scrolls it can read "off"
 	// while off-screen, and this note is about that setting, not about
-	// whichever row happens to be on screen right now.
+	// whichever row happens to be on screen right now. ON the version's line,
+	// after it (Hearth batch 2's picture gate): 20 px above it, where it was,
+	// is where "more below" sits, and the two were drawn over each other
+	// whenever the list scrolled.
 	if !app.settings.restore_session {
-		chrome_text(dl, chrome_text_fit(t, "With restore off, unsaved buffers are still kept on disk — they just aren't reopened.", width - 2 * x, UI_SMALL_PX),
-			x,
-			height - sx(44),
+		nx := x + chrome_text_w(t, ver, UI_SMALL_PX) + sx(24)
+		chrome_text(dl, chrome_text_fit(t, "With restore off, unsaved buffers are still kept on disk — they just aren't reopened.", width - x - nx, UI_SMALL_PX),
+			nx,
+			height - sx(24),
 			UI_SMALL_PX,
 			g_theme[.Accent],
 		)

@@ -30,7 +30,7 @@ when NEWTPAD_TESTS {
 
 	DRIVE_USAGE :: `usage: newtpad drive --pipe <ns> [--hidden] [--pos X,Y] [--size W,H]
                      [--idle-exit SECONDS] [--parent-pid PID]
-                    [--system-theme light|dark] [FILE...]
+                    [--system-theme light|dark] [--dpi N] [FILE...]
 
   A DEBUG-build instance driven over \\.\pipe\newtpad-drive-<ns>. <ns> is
   [a-z0-9-]{1,32}. NEWTPAD_SESSION_DIR must be set, and must not be (or be
@@ -38,7 +38,9 @@ when NEWTPAD_TESTS {
   (0 = never). Use tools\drive\newtpad_drive.py rather than starting this by
   hand: it copies the exe, hides the console and cleans up. --system-theme is
   Windows' app mode as Follow Windows sees it (default dark); a driven instance
-  never reads the real one, and {"cmd":"system_theme","light":B} flips it live.`
+  never reads the real one, and {"cmd":"system_theme","light":B} flips it live.
+  --dpi pins the window's DPI (96..960) whatever monitor it is on, for pictures
+  at a scale this machine's monitors do not have; --size stays physical pixels.`
 
 	Drive_Args :: struct {
 		ns:          string,
@@ -49,6 +51,8 @@ when NEWTPAD_TESTS {
 		// Follow Windows' answer for this instance (UI spec 1.6). Never read from
 		// the registry in a driven instance, so a run does not depend on the machine.
 		system_light: bool,
+		// A pinned DPI (Hearth batch 2's 150% picture), 0 = the monitor's.
+		dpi:         u32,
 		files:       [dynamic]string,
 	}
 
@@ -99,6 +103,11 @@ when NEWTPAD_TESTS {
 				case "dark": a.system_light = false
 				case: return a, true, fmt.tprintf("drive: bad --system-theme %q\n%s", val, DRIVE_USAGE)
 				}
+				i += 2
+			case "--dpi":
+				n, ok := parse_i64(val)
+				if !ok || n < 96 || n > 960 {return a, true, fmt.tprintf("drive: bad --dpi %q\n%s", val, DRIVE_USAGE)}
+				a.dpi = u32(n)
 				i += 2
 			case "--parent-pid":
 				n, ok := parse_i64(val)

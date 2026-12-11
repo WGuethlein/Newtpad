@@ -202,6 +202,9 @@ main :: proc() {
 	perf_mark("start: instance_claim")
 
 	window := plat.window_create("Newtpad", dw, dh, dx, dy)
+	// A driven instance can pin its DPI (`--dpi`): pictures at a scale no monitor
+	// here has. Before anything measures; a hidden window gets no WM_DPICHANGED.
+	when NEWTPAD_TESTS {if g_driver.on && g_driver.args.dpi > 0 {window.dpi = g_driver.args.dpi}}
 	// The window a second launch hands its file to (08-05): torn-off windows share
 	// the class, so the class alone cannot name the primary.
 	if primary {plat.instance_mark_primary(window)}
