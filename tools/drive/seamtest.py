@@ -278,6 +278,17 @@ def assert_click(S, w, label):
     if eff == "md_column":
         check(st["doc"]["md_column"] == w["slot"], "%s %s: sets the column to %d (got %d)" % (label, name, w["slot"], st["doc"]["md_column"]))
         return True
+    if eff == "eaten":
+        # The find card or the band (Hearth batch 6): a press on it is the card's,
+        # never the text's -- no command, the caret stays where it was.
+        check(disp == [] and st["doc"]["caret"]["offset"] == before["doc"]["caret"]["offset"],
+              "%s %s: the press is eaten -- no command, no caret move (%r, %d -> %d)" % (label, name, [d["cmd"] for d in disp], before["doc"]["caret"]["offset"], st["doc"]["caret"]["offset"]))
+        return True
+    if eff == "field":
+        # A find-card field: focuses that field and leaves the text's caret alone.
+        check(disp == [] and ov["find"]["field"] == w.get("slot", 0) and st["doc"]["caret"]["offset"] == before["doc"]["caret"]["offset"],
+              "%s %s: focuses field %d, caret stays (field %r, %r)" % (label, name, w.get("slot", 0), ov["find"]["field"], [d["cmd"] for d in disp]))
+        return True
     if eff == "preview":
         check(st["doc"]["caret"]["offset"] == before["doc"]["caret"]["offset"], "%s %s: a click on the preview takes no caret" % (label, name))
         return True

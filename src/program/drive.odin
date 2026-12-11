@@ -1426,11 +1426,11 @@ when NEWTPAD_TESTS {
 				add(&out, "find.field", V.field.x, V.field.y, V.field.w, V.field.h, "field", .None, 0, string(doc.find.query[:]))
 				add(&out, "find.prev", V.prev.x, V.prev.y, V.prev.w, V.prev.h, "command", .Find_Step_Prev)
 				add(&out, "find.next", V.next.x, V.next.y, V.next.w, V.next.h, "command", .Find_Step_Next)
-				add(&out, "find.options", V.options.x, V.options.y, V.options.w, V.options.h, "menu_open", .None, -1, "Options")
+				add(&out, "find.options", V.options.x, V.options.y, V.options.w, V.options.h, "menu_ctx", .None, -1, "Options")
 				add(&out, "find.close", V.close.x, V.close.y, V.close.w, V.close.h, "command", .Find_Close)
 				for k in 0 ..< V.n_chips {
 					ch := V.chips[k]
-					add(&out, fmt.tprintf("find.chip[%d]", k), ch.box.x, ch.box.y, ch.box.w, ch.box.h, "menu_open", .None, k, V.chip_label[k])
+					add(&out, fmt.tprintf("find.chip[%d]", k), ch.box.x, ch.box.y, ch.box.w, ch.box.h, "menu_ctx", .None, k, V.chip_label[k])
 					if ch.x.w > 0 {add(&out, fmt.tprintf("find.chip[%d].x", k), ch.x.x, ch.x.y, ch.x.w, ch.x.h, "command", V.chip_cmd[k], k, V.chip_label[k])}
 				}
 				if V.r_field.w > 0 {add(&out, "find.replace_field", V.r_field.x, V.r_field.y, V.r_field.w, V.r_field.h, "field", .None, 1, string(doc.find.replace[:]))}
