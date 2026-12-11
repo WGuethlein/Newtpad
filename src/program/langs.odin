@@ -214,6 +214,8 @@ langs_write_row :: proc(k: int) {
 	row := &FILE_TYPES[s.type]
 	if !s.loaded {
 		if k >= LANG_BUILTIN_N {row^ = {}}
+		// The marker string belonged to the definition just destroyed.
+		row.line_comment = ""
 		return
 	}
 	row.name = s.def.name
@@ -223,6 +225,9 @@ langs_write_row :: proc(k: int) {
 	row.resync_anchor = s.def.anchor if s.def.stateful else ""
 	row.resync_validate = LANG_VALIDATORS[k] if s.def.stateful else nil
 	row.sniffable = s.def.has_first_line || s.def.has_sample_line || len(s.def.shebangs) > 0 || row.sniffable
+	// Toggle Line Comment's token: the definition's first `line_comment` marker
+	// (docs/languages.md). None -> "", and the command refuses with a notice.
+	row.line_comment = s.def.line_comments[0] if s.def.n_lc > 0 else ""
 }
 
 // --- claims: names, extensions, fences, content -----------------------------------

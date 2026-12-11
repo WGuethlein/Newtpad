@@ -142,6 +142,11 @@ Type_Info :: struct {
 	markdown:        bool, // the Ctrl+M views fit it
 	formatter:       Format_Kind, // .None: Format Document falls back to the first-byte sniff
 	sniffable:       bool, // content sniffing can produce it (asserted by filetypeseamtest)
+	// What Toggle Line Comment (Ctrl+/) inserts and removes, "" when the language
+	// has no line comment (the command then says so). A definition's row takes the
+	// FIRST marker of its own `line_comment` list (langs_write_row), so the toggle
+	// and the colouring agree about what a comment is.
+	line_comment:    string,
 }
 
 // Extension (leading dot, matched case-insensitively) -> type. A file whose
