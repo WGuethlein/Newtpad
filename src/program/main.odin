@@ -3369,10 +3369,6 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	}
 	menu_draw(dl, text, rc.app, window, w, h)
 
-	if rc.app.palette.active {
-		palette_draw(dl, text, rc.app, w, h)
-	}
-
 	// Whether the transient notice (e.g. "2 items skipped" from a drop) is
 	// still live -- checked once per frame regardless of which branch below
 	// runs. This used to be a countdown that only decremented inside the
@@ -3418,7 +3414,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		ring := max(1, sx(2)) if field_keys else hairline()
 		rd.rects(dl, []plat.Quad {
 				{pos = {ix, iy}, size = {iw, ih}, color = g_theme[.Accent] if field_keys else g_theme[.Border_Subtle], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
-				{pos = {ix + ring, iy + ring}, size = {max(0, iw - ring * 2), max(0, ih - ring * 2)}, color = g_theme[.Bg_Base], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
+				{pos = {ix + ring, iy + ring}, size = {max(0, iw - ring * 2), max(0, ih - ring * 2)}, color = g_theme[.Bg_Sunk], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
 			},
 		)
 		qx := ix + sx(10)
@@ -3455,10 +3451,10 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			if fill.a > 0 {
 				rd.rects(dl, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = fill, radius = {RADIUS_ROW, RADIUS_ROW, RADIUS_ROW, RADIUS_ROW}}})
 			}
-			lc := g_theme[.Bg_Base] if c.on else g_theme[.Text_Secondary]
+			lc := g_theme[.On_Accent] if c.on else g_theme[.Text_Secondary] // text on an accent fill (spec 1.2)
 			rd.text(dl, c.label, c.tx, c.ty, UI_SMALL_PX, lc)
 			if c.chord != "" {
-				rd.text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.Bg_Base] if c.on else g_theme[.Text_Muted])
+				rd.text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.On_Accent] if c.on else g_theme[.Text_Muted])
 			}
 		}
 		if f.replace_mode {
@@ -3586,6 +3582,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		}
 	}
 
+	// The palette is modal (UI spec 7.1): last, so its Scrim dims everything
+	// under it -- the find bar and the status bar included, which drew after it
+	// until Hearth batch 1.
+	if rc.app.palette.active {
+		palette_draw(dl, text, rc.app, w, h)
+	}
+
 	rd.flush(dl)
 	when NEWTPAD_TESTS {g_chrome_runs = dl.runs}
 	plat.gfx_end_frame(gfx, 1 if vsync else 0)
@@ -3603,7 +3606,7 @@ g_chrome_runs: int
 // to draw nothing: three overlapping runs are less readable than two.
 @(private = "file")
 hint_find :: proc(dl: ^rd.Draw_List, text: ^plat.Text, f: ^Find, doc: ^Document, right, min_x, y: f32) {
-	on := g_theme[.Accent]
+	on := g_theme[.Accent_Text] // the accent as small text (spec 1.2)
 	off := g_theme[.Text_Muted]
 	cw := plat.text_char_width(text, UI_SMALL_PX)
 	hints := [3]struct {

@@ -109,9 +109,11 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 	hint_h := sx(22)
 	h := sx(28) + f32(shown) * HISTORY_ROW + hint_h
 
+	// A floating surface (Hearth batch 1, UI spec 19.1): raised, with a flat Lift.
 	rd.rects(dl, []plat.Quad {
+			{pos = {x0 - sx(1), y0 + lift_px()}, size = {HISTORY_W + sx(2), h + sx(2)}, color = g_theme[.Lift]},
 			{pos = {x0 - sx(1), y0}, size = {HISTORY_W + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
-			{pos = {x0, y0 + sx(1)}, size = {HISTORY_W, h}, color = g_theme[.Bg_Panel]},
+			{pos = {x0, y0 + sx(1)}, size = {HISTORY_W, h}, color = g_theme[.Bg_Raised]},
 		})
 	rd.text(dl, "History", x0 + sx(12), y0 + sx(19), UI_PX, g_theme[.Text_Primary])
 	if n > max_rows {
@@ -127,7 +129,7 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 		// where the document is. Dim them so the present is obvious.
 		col := g_theme[.Text_Primary]
 		if i > cur {col = g_theme[.Text_Muted]}
-		if i == cur {col = g_theme[.Success]}
+		if i == cur {col = g_theme[.Accent_Text]} // where the document is: state, so the accent
 		mark := "▸ " if i == cur else "  "
 		rd.text(dl, fmt.tprintf("%s%s", mark, doc_history_label(d, i)), x0 + sx(10), y + HISTORY_ROW - sx(6), UI_SMALL_PX, col)
 		y += HISTORY_ROW

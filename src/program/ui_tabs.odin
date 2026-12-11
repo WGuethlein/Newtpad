@@ -705,11 +705,16 @@ Caption_Kind :: enum {
 }
 
 caption_btn :: proc(dl: ^rd.Draw_List, text: ^plat.Text, x, w: f32, kind: Caption_Kind, hovered, is_close: bool, restored := false) {
+	// The close button's red is NOT a role (UI spec 1.2): Windows' own #C42B1C
+	// with a white glyph (5.7:1), the same in every theme -- a themer recolouring
+	// it is the bug. Hearth's Danger (#F08A7E dark) under the old bright text
+	// measured 2:1, which is why this stopped reading the theme.
+	CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
 	if hovered {
-		col := g_theme[.Danger] if is_close else g_theme[.Border_Strong]
+		col := CAPTION_CLOSE_HOVER if is_close else g_theme[.Bg_Hover]
 		rd.rects(dl, []plat.Quad{{pos = {x, 0}, size = {w, TAB_STRIP_H}, color = col}})
 	}
-	fg := g_theme[.Text_Bright] if (hovered && is_close) else g_theme[.Text_Secondary]
+	fg := [4]f32{1, 1, 1, 1} if (hovered && is_close) else g_theme[.Text_Secondary]
 	// Drawn as geometry, not as a glyph.
 	//
 	// These were text -- "–", "❐", "▢" -- which made them depend on the chrome
@@ -770,7 +775,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	in_bar := f32(cy) >= 0 && f32(cy) < TAB_STRIP_H
 	base_y := TAB_STRIP_H - sx(12)
 
-	rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {width, TAB_STRIP_H}, color = g_theme[.Bg_Base]}})
+	rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {width, TAB_STRIP_H}, color = g_theme[.Bg_Panel]}}) // D's frame (spec 1.1)
 
 	// menu button
 	if in_bar && f32(cx) < MENU_W {

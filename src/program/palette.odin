@@ -644,7 +644,7 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 			qi += 1
 		}
 		n := utf8.rune_size(r)
-		rd.text(dl, label[bi:bi + n], x + f32(col) * cw, y, UI_PX, g_theme[.Accent] if hit else fg)
+		rd.text(dl, label[bi:bi + n], x + f32(col) * cw, y, UI_PX, g_theme[.Accent_Text] if hit else fg)
 		// Cells, not runes: a full-width codepoint occupies two. Chrome labels are
 		// Latin today, but the advance has to come from the same place the editor's
 		// does or a CJK command name would overlap its own next glyph.
@@ -683,10 +683,17 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	PW, x0, y0, qh, rowh, nres := l.w, l.x0, l.y0, l.qh, l.rowh, l.nres
 	boxh := l.h
 
+	// Hearth batch 1 (UI spec 7.1, 19.1): the palette is modal, so the Scrim dims
+	// the whole window under it, and it floats, so a flat Lift sits under the
+	// panel. The panel is a raised surface; the input row is the panel itself,
+	// with a hairline under it where the old field fill ended. The shape (620
+	// wide, radius 12, rows 34) waits for batch 4.
 	rd.rects(dl, []plat.Quad {
+			{pos = {0, 0}, size = {width, height}, color = g_theme[.Scrim]},
+			{pos = {x0 - sx(1), y0 - sx(1) + lift_px()}, size = {PW + sx(2), boxh + sx(2)}, color = g_theme[.Lift]},
 			{pos = {x0 - sx(1), y0 - sx(1)}, size = {PW + sx(2), boxh + sx(2)}, color = g_theme[.Border_Strong]}, // border
-			{pos = {x0, y0}, size = {PW, boxh}, color = g_theme[.Bg_Base]}, // body
-			{pos = {x0, y0}, size = {PW, qh}, color = g_theme[.Bg_Panel]}, // query field
+			{pos = {x0, y0}, size = {PW, boxh}, color = g_theme[.Bg_Raised]}, // body, input row included
+			{pos = {x0, y0 + qh - hairline()}, size = {PW, hairline()}, color = g_theme[.Border_Subtle]},
 		})
 
 	// THE PROMPT, then the query. The 7 mockup's input row is `> wrap |` -- a
@@ -698,7 +705,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	glyph, placeholder := palette_prompt(p)
 	qx := x0 + sx(12)
 	if glyph != "" {
-		rd.text(dl, glyph, qx, y0 + sx(22), UI_PX, g_theme[.Accent])
+		rd.text(dl, glyph, qx, y0 + sx(22), UI_PX, g_theme[.Accent_Text]) // accent as TEXT (spec 1.2)
 		qx += 2 * cwq
 	}
 	if placeholder != "" {
@@ -752,7 +759,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 				hint = "help"
 			case .Tabs, .Pick:
 			}
-			rd.text(dl, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent])
+			rd.text(dl, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent_Text])
 			fx += f32(len(pre) + 1) * cwf
 			if arg != "" {
 				rd.text(dl, arg, fx, fy, UI_SMALL_PX, g_theme[.Text_Primary])
@@ -791,13 +798,16 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 		// The palette is a list you are reading while typing, and a full-strength
 		// accent bar sweeping down it on every keystroke is a different thing from a
 		// menu's one deliberate highlight.
+		// Hearth (UI spec 7.1: "row states as menu rows"): the keyboard row takes
+		// Selection_List, the pointer Bg_Hover -- one fill in D -- and every label
+		// is Text_Primary.
 		if i == p.selected {
-			rd.rects(dl, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Bg_Raised]}})
+			rd.rects(dl, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Selection_List]}})
 		} else if i == p.hover {
 			rd.rects(dl, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Bg_Hover]}})
 		}
 		r := p.results[i]
-		fg := g_theme[.Text_Primary] if i == p.selected else g_theme[.Text_Secondary]
+		fg := g_theme[.Text_Primary]
 		if p.mode == .Commands {
 			// The label, with the matched characters in the accent. UI spec 7:
 			// "Matched characters carry the accent -- that is the whole ranking

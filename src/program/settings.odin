@@ -976,7 +976,12 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 		case .Show_Menu_Bar:
 			val = "On" if app.settings.show_menu_bar else "Off"
 		}
-		vc := g_theme[.Success] if val != "Off" else g_theme[.Text_Muted]
+		// "On" is state, so the accent (as text); any other value is a value, in
+		// primary text; Off recedes. v0.117.0 drew every non-Off value in Success
+		// green, which D would make a column of clay -- decoration (spec 1.3).
+		vc := g_theme[.Text_Primary]
+		if val == "On" {vc = g_theme[.Accent_Text]}
+		if val == "Off" {vc = g_theme[.Text_Muted]}
 		// The selected row's value brightens, per UI spec 11 -- the row you are
 		// about to change should say which value you are about to change.
 		if sel && val != "Off" {vc = g_theme[.Md_Heading]}

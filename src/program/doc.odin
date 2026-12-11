@@ -194,6 +194,10 @@ sx :: #force_inline proc(v: f32) -> f32 {
 // it cannot fix an x that arrives fractional.
 hairline :: #force_inline proc() -> f32 {return max(1, f32(int(UI_SCALE)))}
 
+// The flat lift's offset under a floating surface, UI spec 19.1: max(1, round(3 s)),
+// which is what sx already rounds to.
+lift_px :: #force_inline proc() -> f32 {return sx(3)}
+
 // Snap a coordinate to a whole pixel.
 //
 // For anything TEXT is positioned from. Glyphs come out of an alpha atlas, and

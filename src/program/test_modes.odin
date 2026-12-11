@@ -48249,7 +48249,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				} {
 					{"main.odin", #load("main.odin", string), 0, ""},
 					{"ui_tabs.odin", #load("ui_tabs.odin", string), 0, ""},
-					{"menu.odin", #load("menu.odin", string), 0, ""},
+					// A disabled menu label (UI spec 6.2, Hearth batch 1): disabled is
+					// the one tier WCAG exempts. Its REASON stays Text_Muted, readable.
+					{"menu.odin", #load("menu.odin", string), 1, "a disabled row's label"},
 					{"palette.odin", #load("palette.odin", string), 0, ""},
 					{"markdown.odin", #load("markdown.odin", string), 0, ""},
 					{"doc.odin", #load("doc.odin", string), 0, ""},
