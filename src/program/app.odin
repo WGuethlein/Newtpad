@@ -271,6 +271,8 @@ app_activate :: proc(a: ^App, slot: int) {
 	// comes through here -- Ctrl+Tab, the strip, a file handed over by Explorer --
 	// so this is the one place that has to say it.
 	if a.active != slot && a.menu.ctx {menu_close(a)}
+	// ...and a file source's block cache (up to 8 MB) goes with the tab being left.
+	if prev := app_active(a); prev != nil && a.active != slot {doc_deactivate(prev)}
 	a.active = slot
 	// move slot to MRU front
 	for s, i in a.mru {
@@ -286,7 +288,7 @@ app_activate :: proc(a: ^App, slot: int) {
 		doc_index_start(d)
 	}
 	if d.lex_idx.th == nil {
-		lex_index_start(d) // no-op when the doc's lexer isn't stateful or the file is mapped
+		lex_index_start(d) // no-op when the doc's lexer isn't stateful or the file is file-backed
 	}
 	// The history panel is one global surface showing whichever document is
 	// active, but its selected row indexes THAT document's undo stack. Switching

@@ -165,17 +165,19 @@ utf8_valid_prefix :: proc(data: []u8) -> (ok: bool, done: int) {
 }
 
 // detect_encoding over a whole Source, read only through src_read (so it works
-// the same over memory, a guarded mapping, or a file source). `exact` is true
+// the same over memory or a file source). `exact` is true
 // when every byte was looked at.
 detect_encoding_src :: proc(s: ^Source) -> (enc: Encoding, bom_len: int, exact: bool) {
 	head: [ENC_SAMPLE]u8
-	hn := src_read(s, 0, head[:], stream = true)
+	// Through the cache, not streamed: a file source's opener reads block 0 for
+	// the first screen anyway, so this is one disk read rather than two.
+	hn := src_read(s, 0, head[:])
 	enc, bom_len = detect_encoding(head[:hn])
 	// A BOM is the file's own word for it; UTF-16 parity or CP1252 bytes in the
 	// first 4 KB are already decided. Only a BOM-less "looks like UTF-8" is a
 	// guess from a sample, and that is what the rest of this checks.
 	if enc != .UTF8 || bom_len > 0 {return enc, bom_len, hn >= s.len}
-	if src_is_memory(s) && !s.guarded && s.len <= ENC_FULL_MAX {
+	if src_is_memory(s) && s.len <= ENC_FULL_MAX {
 		// The whole buffer, a window at a time, resuming at any sequence a
 		// window boundary cut.
 		off := 0

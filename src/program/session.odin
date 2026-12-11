@@ -87,7 +87,7 @@ doc_backup_skipped :: proc(d: ^Document) -> bool {
 // may contain spaces, so it has to be "the rest".
 //
 // A CLEAN TAB CARRIES NO BYTES. It has a file on disk that says the same thing,
-// and the receiving window reopens from it -- which also gets the mmap path back
+// and the receiving window reopens from it -- which also gets the file source back
 // for a large file. Copying them would mean a multi-GB collect-and-write to move a
 // tab whose contents are already sitting on the disk, and BACKUP_MAX only guards
 // the DIRTY case (a clean buffer is never backed up because it never needs to be).

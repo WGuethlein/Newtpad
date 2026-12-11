@@ -6,18 +6,16 @@ REM   (default = -debug with symbols; "release" = -o:speed; "run" launches after
 setlocal enabledelayedexpansion
 if not exist build mkdir build
 
-REM Two artifacts need MSVC tooling: the SEH shim (cl) and the manifest resource
-REM (rc). Both are compiled once and cached, and both need the same vcvars
-REM environment, so one check covers them.
+REM One artifact needs MSVC tooling: the manifest resource (rc). It is compiled
+REM once and cached. (The SEH shim's cl step went with the shim: nothing maps a
+REM file any more -- HANDOFF 6ea.)
 REM
 REM The cache is invalidated by TIMESTAMP, not just by absence. It used to be
 REM absence only, which meant editing newtpad.rc, the manifest or the icon left
 REM a stale build\newtpad.res in place and the build silently shipped the old
 REM resource. That cost a wrong release-size measurement the day the icon
 REM landed, and would have shipped a stale icon just as quietly.
-REM IF YOU EDIT guarded_copy.c, delete build\guarded.obj to force a rebuild.
 set "NEED_MSVC="
-if not exist build\guarded.obj set "NEED_MSVC=1"
 if not exist build\newtpad.res set "NEED_MSVC=1"
 if exist build\newtpad.res (
 	set "RES_STALE="
@@ -64,7 +62,7 @@ if "%1"=="run" build\newtpad.exe
 if "%2"=="run" build\newtpad.exe
 exit /b 0
 
-REM --- cl/rc need their own env, so locate MSVC via vswhere and build both ---
+REM --- rc needs its own env, so locate MSVC via vswhere and build the resource ---
 :msvc_artifacts
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VSWHERE%" (
@@ -82,10 +80,6 @@ if not defined VSPATH (
 	exit /b 1
 )
 call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul
-if not exist build\guarded.obj (
-	cl /nologo /c /O2 /Fobuild\guarded.obj src\platform\guarded_copy.c
-	if errorlevel 1 exit /b 1
-)
 if not exist build\newtpad.res (
 	REM version.rh carries NEWTPAD_VERSION in rc's syntax for the VERSIONINFO
 	REM block. Generated rather than hand-written so a version bump touches only

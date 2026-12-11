@@ -3701,7 +3701,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // The one thing the state cannot carry is the fence's language tag, since
 // Lex_State is a scalar. lex_index_fence_open finds the fence-open LINE through
 // the index in O(log n) and the tag is read off it. When that lookup declines
-// (huge mapped file, or an index stale against the current revision) the block
+// (huge file-backed file, or an index stale against the current revision) the block
 // draws UNCOLOURED: still correctly a fence, just without syntax colours.
 //
 // Ways this seeds `false` where a draw from byte 0 would have been inside a fence:
@@ -3718,7 +3718,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 //     md_is_fence_line now agrees (see its own comment, Finding 2) -- so the
 //     seed correctly stays out, matching what a walk from byte 0 would do.
 // Is md_fence_seed's answer at `top_byte` KNOWN, or a guess? A guess in exactly the
-// cases it seeds "not in a fence" without having seen byte 0: a mapped document
+// cases it seeds "not in a fence" without having seen byte 0: a file-backed document
 // past the resync window, and a cap hit -- which for Markdown is EVERY resync past
 // the window, since base.lex_markdown_resync_valid rejects every anchor -- while
 // no lex index is live (just opened, or the post-edit debounce). A document with
@@ -3734,7 +3734,7 @@ md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
 	if doc == nil || top_byte <= 0 {return true}
 	lexer, anchor, validate, own := md_fence_lexing(doc)
 	if own && lex_index_live(doc) && top_byte <= doc.lex_idx.total {return true}
-	if doc.fv.mapped && top_byte > LEX_RESYNC_WINDOW {return false}
+	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return false}
 	_, cap_hit := lex_resync_state(doc, top_byte, LEX_RESYNC_WINDOW, lexer, anchor, validate)
 	return !cap_hit
 }
@@ -3765,7 +3765,7 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	// "```" toggles rather than having distinct open/close forms, so a bounded
 	// window can't know the state without full parity since byte 0), and a
 	// mapped document never gets the background per-line index
-	// (lex_index_start refuses to run over mapped content -- see
+	// (lex_index_start refuses to run over file-backed content -- see
 	// Lex_State_Index's struct comment), so doc_lex_state_at always falls
 	// through to lex_resync_state for one. lex_resync_state's own
 	// window-exhausted branch (`if win_start != 0 {return .Normal, true}`)
@@ -3782,10 +3782,10 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	// (unambiguously .Normal on its own -- see lex_resync_state), so
 	// lex_resync_state does a real forward lex from byte 0 to top_byte and can
 	// return a genuine non-.Normal answer. That is exactly the case this
-	// task's fix exists for on a large (mapped, >= plat.FILE_MMAP_THRESHOLD)
-	// file scrolled only partway in -- an unconditional mapped-skip would
+	// task's fix exists for on a large (file-backed, >= plat.FILE_SOURCE_THRESHOLD)
+	// file scrolled only partway in -- an unconditional file-backed skip would
 	// silently reintroduce Wyatt's original bug for it, so the guard checks
-	// top_byte against the window too, not "mapped" alone.
+	// top_byte against the window too, not "file-backed" alone.
 	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return {}, nil}
 	// Markdown's grammar whatever the document's TYPE is (md_fence_lexing): an
 	// untitled Plain Text buffer in Split has no lexer of its own, and asking it

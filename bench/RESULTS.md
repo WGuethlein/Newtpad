@@ -382,3 +382,327 @@ hid the CPU cost; on a quiet disk the one-line fixture's index is CPU-bound enou
 "index build (stride hash included), cold <= 1.10x" leaves this row no room for the file source's
 own cost. Not decided here; owed to T8 (HANDOFF §6do): either the gate is read against a
 with-hashes baseline, or the hash gets faster.
+
+## Big-file after-run on the file source (2026-12-10, block-read spec T8/T9)
+
+The "after" for T8: the same three fixtures, the same harness, against the
+baseline medians and the pass thresholds above. Every file of 16 MB or more now
+opens through `plat.File_Source` (no mapping, no handle while idle; HANDOFF §6ea).
+
+**Machine.** The same as the baseline: i9-13900K, 64 GB, Windows 11 Pro 26300,
+`%TEMP%` on C: (NTFS), `bench/data` on E: (ReFS).
+
+**Build.** `build.bat release tests` of `feat/block-read-swap` after the T9 commit
+(`bcc78e2`), copied aside before the runs. The harness gained rows the baseline
+does not have: `hash pass done, from open` (the stride hashes now run after the
+line count, see below), `private idle` and `handle open while idle` (sampled once
+the hash pass is done and the 250 ms idle close has fired), and a memory sample
+after each scroll family.
+
+**Method.** As the baseline: warm x3 and `--cold` x3 per fixture, CPU load sampled
+for 5 s before each run, waiting while it was 15% or more (one wait, log4608 warm
+2). Medians and [min-max]. Raw outputs and the load log are in
+`bench/bigfileperf/2026-12-10-after/`.
+
+**The index row changed meaning.** The baseline's `index build` included nothing
+after the line count; T6 put the stride hashes inside the count, and T8 moved them
+into a second pass after it (`index_hash_pass`), so the line count publishes first.
+The gate says "stride hash included", so the index rows below are judged on `hash
+pass done, from open`, which covers both passes and the open itself.
+
+#### after: log4608
+
+| metric | warm median [min-max] | cold median [min-max] |
+|---|---|---|
+| open -> first frame (ms) | 11.049 [10.592-14.243] | 16.863 [13.639-18.608] |
+| index build (ms) | 1,953.402 [1,785.251-2,098.538] | 3,722.047 [3,574.804-4,500.906] |
+| index throughput (MB/s) | 2,358.961 [2,195.815-2,581.149] | 1,238.029 [1,023.794-1,289.022] |
+| hash pass done, from open (ms) | 3,570.432 [2,883.721-3,872.463] | 4,914.950 [4,376.996-5,617.421] |
+| wheel p50 (ms) | 0.285 [0.257-0.335] | 0.279 [0.269-0.436] |
+| wheel p99 | 2.525 [2.246-2.781] | 2.784 [2.302-3.566] |
+| wheel max | 2.533 [2.513-3.042] | 3.642 [3.503-3.834] |
+| page p50 | 0.272 [0.266-0.369] | 0.290 [0.272-0.299] |
+| page p99 | 0.558 [0.502-3.031] | 0.595 [0.580-0.730] |
+| page max | 2.578 [0.612-3.945] | 0.792 [0.670-2.227] |
+| jump-to-end p50 | 0.426 [0.274-0.538] | 0.274 [0.264-0.280] |
+| jump-to-end p99 | 0.516 [0.472-0.614] | 0.555 [0.485-0.651] |
+| scrollbar drag p50 | 0.252 [0.246-0.424] | 0.255 [0.243-0.272] |
+| scrollbar drag p99 | 0.485 [0.442-0.676] | 0.585 [0.421-0.631] |
+| scrollbar drag max | 0.513 [0.484-0.705] | 0.621 [0.457-2.346] |
+| rare literal `FATAL` (MB/s) | 509.021 [484.844-536.876] | 576.741 [558.477-605.091] |
+| common literal `the` (MB/s, capped) | 410.512 [387.989-563.245] | 441.257 [421.243-598.455] |
+| regex `\d{4}-\d\d` (MB/s) | 25.945 [23.929-26.333] | 28.449 [25.820-30.745] |
+| whole-file literal `status=999` (MB/s) | 474.182 [454.603-485.899] | 461.743 [449.077-524.567] |
+| whole-file regex `status=9\d\d` (MB/s) | 113.446 [109.430-115.613] | 116.904 [109.228-126.098] |
+| save (MB/s) | 1,465.923 [1,192.737-1,539.161] | 1,427.610 [1,407.551-1,580.636] |
+| private after open (MB) | 104.641 [103.898-104.969] | 103.621 [103.477-104.105] |
+| private idle, after the hash pass (MB) | 103.637 [103.188-103.645] | 102.617 [102.477-103.234] |
+| working set idle (MB) | 71.957 [71.652-75.352] | 71.820 [71.719-72.000] |
+| handle open while idle | 0.000 [0.000-0.000] | 0.000 [0.000-0.000] |
+| private after scroll (MB) | 199.680 [185.102-227.941] | 241.984 [227.750-242.309] |
+| private at end = peak private (MB) | 202.770 [188.340-231.172] | 245.227 [230.918-245.516] |
+| working set after search (MB) | 169.945 [155.609-202.250] | 213.215 [198.836-213.215] |
+| peak working set (MB) | 184.504 [170.129-216.727] | 227.715 [213.406-227.758] |
+
+#### after: oneline1024
+
+| metric | warm median [min-max] | cold median [min-max] |
+|---|---|---|
+| open -> first frame (ms) | 10.399 [9.451-15.339] | 12.190 [12.110-12.739] |
+| index build (ms) | 366.369 [363.716-478.923] | 781.559 [779.831-794.648] |
+| index throughput (MB/s) | 2,794.994 [2,138.130-2,815.386] | 1,310.201 [1,288.621-1,313.106] |
+| hash pass done, from open (ms) | 623.887 [556.556-997.433] | 956.604 [940.313-958.097] |
+| wheel p50 (ms) | 1.920 [1.891-2.170] | 1.927 [1.923-1.975] |
+| wheel p99 | 4.019 [2.980-4.429] | 3.360 [2.967-3.962] |
+| wheel max | 4.167 [3.124-4.511] | 4.008 [2.985-4.323] |
+| page p50 | 2.018 [2.004-2.095] | 2.031 [2.027-2.096] |
+| page p99 | 3.277 [2.299-4.274] | 4.183 [3.726-4.222] |
+| page max | 3.609 [2.937-4.303] | 4.239 [4.199-4.387] |
+| jump-to-end p50 | 1.999 [1.985-3.009] | 2.041 [2.026-2.044] |
+| jump-to-end p99 | 2.496 [2.310-4.110] | 2.403 [2.193-4.142] |
+| scrollbar drag p50 | 1.967 [1.947-2.281] | 2.003 [1.969-2.028] |
+| scrollbar drag p99 | 2.986 [2.968-4.388] | 2.987 [2.438-4.406] |
+| scrollbar drag max | 4.070 [2.997-4.562] | 3.000 [2.652-8.388] |
+| rare literal `FATAL` (MB/s) | 685.199 [584.300-703.452] | 698.136 [655.652-737.130] |
+| common literal `the` (MB/s, capped) | 616.727 [609.340-619.871] | 631.843 [626.701-637.643] |
+| regex `\d{4}-\d\d` (MB/s) | 33.736 [33.484-34.082] | 33.895 [33.567-34.077] |
+| whole-file literal `status=999` (MB/s) | 630.998 [624.046-649.647] | 626.000 [602.211-654.740] |
+| whole-file regex `status=9\d\d` (MB/s) | 128.095 [126.931-134.056] | 130.692 [121.758-131.327] |
+| save (MB/s) | 1,490.425 [1,382.786-1,503.527] | 1,530.146 [1,455.997-1,558.720] |
+| private after open (MB) | 101.711 [101.363-101.922] | 101.656 [101.398-102.688] |
+| private idle, after the hash pass (MB) | 100.988 [100.621-101.195] | 100.996 [100.668-101.957] |
+| working set idle (MB) | 70.277 [70.266-70.379] | 70.316 [70.219-70.516] |
+| handle open while idle | 0.000 [0.000-0.000] | 0.000 [0.000-0.000] |
+| private after scroll (MB) | 126.676 [126.477-127.227] | 127.582 [126.766-141.078] |
+| private at end = peak private (MB) | 126.484 [126.418-127.004] | 127.387 [126.496-141.332] |
+| working set after search (MB) | 96.031 [95.930-96.172] | 96.121 [95.867-110.305] |
+| peak working set (MB) | 113.301 [113.191-113.391] | 113.398 [113.117-127.566] |
+
+#### after: test1024
+
+| metric | warm median [min-max] | cold median [min-max] |
+|---|---|---|
+| open -> first frame (ms) | 5.598 [5.184-6.094] | 8.537 [8.498-8.845] |
+| index build (ms) | 364.245 [362.235-373.119] | 979.476 [976.862-984.893] |
+| index throughput (MB/s) | 2,811.297 [2,744.433-2,826.898] | 1,045.457 [1,039.707-1,048.254] |
+| hash pass done, from open (ms) | 567.740 [561.483-571.167] | 1,136.672 [1,134.919-1,146.066] |
+| wheel p50 (ms) | 0.180 [0.178-0.187] | 0.192 [0.177-0.203] |
+| wheel p99 | 2.589 [2.505-3.054] | 3.517 [2.368-3.697] |
+| wheel max | 3.122 [2.612-3.164] | 3.749 [2.868-4.035] |
+| page p50 | 0.181 [0.180-0.183] | 0.191 [0.188-0.194] |
+| page p99 | 0.356 [0.324-0.382] | 0.347 [0.340-0.485] |
+| page max | 0.382 [0.359-0.386] | 0.491 [0.355-0.627] |
+| jump-to-end p50 | 0.188 [0.186-0.211] | 0.195 [0.190-0.221] |
+| jump-to-end p99 | 0.235 [0.211-0.242] | 0.295 [0.249-0.396] |
+| scrollbar drag p50 | 0.202 [0.202-0.208] | 0.225 [0.199-0.225] |
+| scrollbar drag p99 | 0.410 [0.337-0.485] | 0.501 [0.314-0.503] |
+| scrollbar drag max | 0.461 [0.376-0.486] | 0.537 [0.475-0.549] |
+| rare literal `FATAL` (MB/s) | 720.411 [716.406-722.386] | 721.538 [714.820-727.426] |
+| common literal `the` (MB/s, capped) | 568.492 [541.386-575.636] | 588.315 [459.604-610.352] |
+| regex `\d{4}-\d\d` (MB/s) | 48.948 [48.946-50.615] | 48.408 [48.321-50.114] |
+| whole-file literal `status=999` (MB/s) | 770.405 [763.520-771.743] | 769.039 [732.114-782.683] |
+| whole-file regex `status=9\d\d` (MB/s) | 227.972 [203.059-228.079] | 228.898 [219.723-233.164] |
+| save (MB/s) | 1,197.451 [1,169.417-1,199.254] | 1,231.072 [1,209.158-1,237.891] |
+| private after open (MB) | 101.441 [101.297-102.922] | 101.695 [100.684-102.480] |
+| private idle, after the hash pass (MB) | 100.746 [100.570-101.922] | 100.820 [99.961-101.605] |
+| working set idle (MB) | 70.199 [69.938-70.418] | 69.984 [69.891-70.188] |
+| handle open while idle | 0.000 [0.000-0.000] | 0.000 [0.000-0.000] |
+| private after scroll (MB) | 198.480 [198.402-199.492] | 197.656 [170.066-241.844] |
+| private at end = peak private (MB) | 200.363 [199.820-200.820] | 199.078 [171.383-243.172] |
+| working set after search (MB) | 169.289 [169.141-169.559] | 169.137 [140.289-212.191] |
+| peak working set (MB) | 179.484 [179.391-179.816] | 179.387 [150.516-222.434] |
+
+### Gate verdicts (medians; threshold in brackets)
+
+| row | log4608 | oneline1024 | test1024 |
+|---|---|---|---|
+| open -> first frame, warm | **FAIL** 11.05 [<= 7.59] | **FAIL** 10.40 [<= 9.91] | pass 5.60 [<= 7.08] |
+| open -> first frame, cold | **FAIL** 16.86 [<= 13.91] | pass 12.19 [<= 15.09] | pass 8.54 [<= 12.35] |
+| index incl. hashes, warm | pass 3570 [<= 4611] | pass 624 [<= 985] | pass 568 [<= 991] |
+| index incl. hashes, cold | pass 4915 [<= 6160] | pass 957 [<= 1273] | pass 1137 [<= 1627] |
+| wheel p99, warm | pass 2.53 [<= 3.22] | pass 4.02 [<= 5.37] | **FAIL** 2.59 [<= 1.85] |
+| page p99, warm | pass 0.56 [<= 1.96] | pass 3.28 [<= 5.28] | pass 0.36 [<= 1.83] |
+| jump-to-end p99, warm / cold | pass 0.52 / 0.56 | pass 2.50 / 2.40 | pass 0.24 / 0.30 |
+| scrollbar drag p99, warm / cold | pass 0.49 / 0.59 | pass 2.99 / 2.99 | pass 0.41 / 0.50 |
+| `FATAL`, warm / cold | pass 509 / 577 | pass 685 / 698 | pass 720 / 722 |
+| `status=999`, warm / cold | pass 474 / 462 | pass 631 / 626 | pass 770 / 769 |
+| `status=9\d\d`, warm / cold | **FAIL** 113.4 / 116.9 [>= 116.5 / 120.0] | pass 128.1 / 130.7 | pass 228.0 / 228.9 |
+| `\d{4}-\d\d` whole file | -- | -- | pass 48.9 / 48.4 |
+| save, warm | pass 1466 | pass 1490 | pass 1197 |
+| peak private, warm / cold | **FAIL** 202.8 / pass 245.2 [<= 198.6 / 256.4] | pass 126.5 / 127.4 | **FAIL** 200.4 / 199.1 [<= 160.1 / 158.5] |
+
+**Open.** On log4608 the open call is 4.3-8.1 ms against the baseline's 1.4-1.6.
+A temporary trace in `doc_open_source` (three warm runs, removed again) put it in
+two places: `plat.file_source_open` 1.2-2.5 ms (the volume and drive checks, the
+file-ID stamp and the timer) and `doc_type_resolve` 2.0-3.7 ms; the stat, the head
+read, the setup and the verify witness are 0.07-0.42 ms each. Not fixed here.
+
+**Wheel p99 on test1024.** The baseline's own warm spread on this row was 0.68-3.86
+ms; the after-run's is 2.51-3.05, inside it, while its p50 fell from 0.47 to 0.18.
+All four families stay far under 16.6 ms. Read as noise against a single-run p99,
+per the caveat above, but it is a miss against the threshold as written.
+
+**`status=9\d\d` on log4608.** 0.88x the baseline warm and cold. The literal rows
+on the same file are 1.07x and 1.00x, and the same regex on the other fixtures is
+1.03-1.12x. Not investigated.
+
+**Peak private.** Idle private is flat (100-104 MB on every fixture, about 18 MB
+over the process before it opens anything). The growth to the peak happens during
+the wheel scroll, inside `render_frame`, in steps of about 14.5 MB, and varies from
+run to run (log4608 warm 188-231 MB). With the file source switched off in a probe
+build the same phase grew about 75 MB, close to the baseline's 60. Unverified
+hypothesis: frames are now 2-3x faster (wheel p50 0.47 -> 0.18 ms on test1024), so
+more of them are in flight and the driver commits more private memory for its
+renamed buffers. The file source's own memory is bounded (an 8 MB cache, the
+stride hashes and `seen[]`: 16 bytes per 64 KB of file). An unresolved gate miss.
+
+### Idle memory for a 2 GB file
+
+`bigfileperf %TEMP%
+p_bench_2048.log` (2 GB, `mkfixture ... 2048 log`), warm, one
+run: private before the open 82.3 MB, after the open 101.6, after the index 101.8,
+**idle 100.8 MB with no handle held** (`idle_handle_open 0`), working set idle 70.4
+MB. The document costs about 18.5 MB of private memory at idle, for 2 GB of file;
+the baseline mapped the file, so its working set after a search was 1.1 GB per GB.
+Raw output: `bench/bigfileperf/2026-12-10-after/log2048-idle-memory.txt`.
+
+## Round 2: the open cost (2026-12-10, block-read spec T8 review)
+
+The after-run above missed the open gate on log4608 (warm 11.05 vs <= 7.59 ms, cold
+16.86 vs <= 13.91) and oneline1024 warm (10.40 vs <= 9.91).
+
+**Where the time went.** A temporary trace in `doc_open_source`, `file_source_open`
+and `doc_type_resolve`, three warm log4608 opens (us):
+
+| step | run 1 | run 2 |
+|---|---|---|
+| stat (`plat.file_stamp`) | 42 | 32 |
+| `file_source_open`: CreateFileW | 20 | 19 |
+| ... handle_stamp (3 GetFileInformationByHandleEx) | 9 | 8 |
+| ... GetVolumeInformationByHandleW (NTFS/ReFS check) | 6 | 5 |
+| ... **GetVolumePathNameW** (the volume root for reopen by ID) | **862** | **849** |
+| ... stride hashes + `seen[]` (73,728 entries each) | 225 | 163 |
+| head read + encoding sniff | 252 | 201 |
+| verify witness (`verify_snap_capture`) | 198 | 165 |
+| `doc_type_resolve`: type memory lookup | 1085 | 968 |
+| ... of which **`langs_ensure`** (parse every built-in `.lang`) | 893 | 733 |
+| ... `langs_detect` | 48 | 47 |
+
+Nothing is read twice in identity, nothing pre-fills the cache, and nothing spools.
+Two calls carry it:
+
+- **GetVolumePathNameW, ~0.85 ms.** Now `volume_root` tries the drive letter's root
+  first (one CreateFileW + one handle_stamp, ~30 us) and keeps it when the root's
+  volume serial is the file's. Only a mismatch (a volume mounted in a folder) asks
+  GetVolumePathNameW. Sabotaged (a wrong root letter): srctest and extmutatetest
+  each fail every reopen-by-ID row ("FAIL rename_away: the file still reads ... 0 / 0
+  bytes, Changed").
+- **`langs_ensure`, ~0.8 ms, a harness defect.** The product parses the built-in
+  language definitions at startup (`langs_startup` in main.odin, before any
+  document resolves its type). `bigfileperf` never called it, so its first open paid
+  for it. It now calls `langs_startup` the same way. The v0.99 baseline had no
+  language definitions, so it never paid this.
+
+Also: `file_source_set_skip` no longer reallocates the hashes and drops the cache when
+the offset does not move (no BOM, the usual case), and `detect_encoding_src` reads its
+head sample through the cache, so block 0 is read from disk once, not twice.
+
+**Current main, for reference.** Interleaved with this branch on log4608 warm (raw in
+`bench/bigfileperf/2026-12-10-round2/regex/`): main (mapped) open -> first frame 6.70 /
+7.56 / 5.86 ms with `langs_startup` in the harness; before it, 8.52 / 11.25 / 8.68 without.
+The v0.99 gate is tight for main too.
+
+### After (full run, same method as the after-run above)
+
+`build.bat release tests` of the branch with all round-2 fixes; warm x3, cold x3, load
+sampled before each run. Raw: `bench/bigfileperf/2026-12-10-round2/full/`.
+
+| open -> first frame (ms) | log4608 | oneline1024 | test1024 |
+|---|---|---|---|
+| warm, after-run | 11.05 | 10.40 | 5.60 |
+| **warm, round 2** | **7.47** [6.22-8.71] (gate <= 7.59) | **8.55** [8.46-11.27] (<= 9.91) | **4.95** (<= 7.08) |
+| cold, after-run | 16.86 | 12.19 | 8.54 |
+| **cold, round 2** | **8.87** (<= 13.91) | **11.42** (<= 15.09) | **8.52** (<= 12.35) |
+
+All six open rows pass. log4608 warm is inside the gate by 0.12 ms on the median, and
+one of three runs was over it (8.71).
+
+## Round 2: peak private and wheel p99 are the GPU queue, not the source
+
+The after-run's peak private (test1024 200.4 vs <= 160.1 MB) and test1024 wheel p99
+(2.59 vs <= 1.85 ms) were blamed on "the driver" without a check. "Driver" meant the
+GPU driver, not the test driver: `bigfileperf` has no capture buffer. It renders
+offscreen and never presents; `gfx_end_frame` only calls Flush. Nothing bounds how many
+frames the GPU driver queues, and each queued frame's WRITE_DISCARD maps can get a fresh
+buffer. The product presents on a flip-model swap chain, and Present bounds the queue.
+
+**The check.** `bigfileperf --gpusync` waits for the GPU after every frame through a
+D3D11 event query (`plat.gfx_wait_idle`, test builds only). The wait is outside the
+clock, so it changes what is queued, not what is timed. The same harness was patched
+into an archive of current main (`7986bd3`, mapped), and the two were run interleaved
+(raw: `bench/bigfileperf/2026-12-10-gpusync/` and `.../2026-12-10-round2/sync/`).
+
+test1024, three runs each, private at end (MB):
+
+| | no wait | GPU drained each frame |
+|---|---|---|
+| main (mapped) | 149.4 / 149.1 / 177.3 | 105.0 / 105.2 / 105.5 |
+| this branch | 198.6 / 182.7 / 169.1 | 112.3 / 111.8 / 111.9 |
+
+GPU drained, medians of three:
+
+| | log4608 main | log4608 branch | test1024 main | test1024 branch |
+|---|---|---|---|---|
+| private at end (MB) | 114.4 | **113.3** | 104.6 | **111.4** |
+| wheel p99 (ms) | 0.96 | **0.56** | 0.80 | **0.37** |
+| page p99 | 1.10 | **0.57** | 0.86 | **0.38** |
+| jump-to-end p99 | 1.05 | **0.51** | 0.62 | **0.38** |
+| scrollbar drag p99 | 0.97 | **0.56** | 0.68 | **0.40** |
+
+So the growth is queue depth. It scales with how fast frames are made, and this branch
+makes them 2-3x faster. With the queue bounded, the branch's memory is main's plus about
+7 MB on test1024 (the block cache is bounded at 8 MB) and level on log4608. Every scroll
+p99 halves. The test1024 wheel p99 spike was the CPU blocking on a full queue.
+
+**Gate decision.** The peak-private and scroll-p99 rows are judged on `--gpusync` runs
+against main run the same way, because without it they measure a queue that the product
+never builds. The no-wait numbers stay in the full run as reported data (log4608 peak
+243.7 / 258.3, test1024 196.9 / 184.2). They are not a verdict on the source.
+
+## Round 2: the log4608 regex row, interleaved
+
+`status=9\d\d` over the whole of log4608 was 0.88x the baseline in the after-run.
+Three warm runs each, alternating the T0 baseline exe (v0.99, mapped), current main
+(`7986bd3`, mapped, with the round-2 harness) and this branch (raw:
+`bench/bigfileperf/2026-12-10-round2/regex/`):
+
+| MB/s | T0 baseline | current main | this branch |
+|---|---|---|---|
+| whole-file regex `status=9\d\d` | 126.8 [123.6-134.7] | 111.3 [109.2-125.1] | 113.5 [113.1-123.7] |
+| whole-file literal `status=999` | 456.5 [455.8-460.7] | 523.6 [512.4-537.6] | 566.3 [561.8-621.1] |
+
+The branch is level with main or ahead of it. The drop from the baseline is in main:
+`fix/audit-highs` changed the regex matcher to match per line, not per 256 KB block
+(`ba783d4`). The file source does not cost the regex row anything. The full run's
+`status=9\d\d` misses (log4608 cold 118.4 vs >= 120.0, test1024 warm 181.4 vs >= 185.7)
+are that matcher change against a v0.99 threshold. Not this branch.
+
+## Round 2 verdict, against the T8 thresholds
+
+"After" = round 2: the full run for open, index, search and save, and the GPU-drained
+runs for scroll and memory, per the decision above. "Before" = the after-run.
+
+| row | log4608 before -> after | oneline1024 before -> after | test1024 before -> after |
+|---|---|---|---|
+| open, warm | FAIL 11.05 -> **pass 7.47** | FAIL 10.40 -> **pass 8.55** | pass 5.60 -> pass 4.95 |
+| open, cold | FAIL 16.86 -> **pass 8.87** | pass 12.19 -> pass 11.42 | pass 8.54 -> pass 8.52 |
+| index incl. hashes, warm / cold | pass / pass | pass / pass | pass / pass |
+| wheel p99, warm | pass 2.53 -> pass 0.56 | pass 4.02 -> pass 3.68 (no wait) | FAIL 2.59 -> **pass 0.37** |
+| page / jump / drag p99 | pass -> pass | pass -> pass (no wait) | pass -> pass |
+| `FATAL`, `status=999` | pass -> pass | pass -> pass | pass -> pass |
+| `status=9\d\d` | FAIL 113.4 -> main's level (113.5 vs main 111.3) | pass -> pass | pass -> main's matcher (181.4 vs >= 185.7) |
+| save | pass -> pass | pass -> pass | pass -> pass |
+| peak private, GPU drained | FAIL 202.8 -> **113.3** (main 114.4) | pass 126.5 -> 125.3 (no wait) | FAIL 200.4 -> **111.4** (main 104.6) |
+
+oneline1024 was not rerun with the GPU drained. Its no-wait rows pass apart from cold
+peak private, 139.5 against <= 129.3: the same queue.

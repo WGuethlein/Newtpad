@@ -19,22 +19,16 @@ import plat "src:platform"
 // teardown — see that struct's comment for the rationale, which applies here
 // unchanged.
 //
-// Deliberately does NOT mirror Line_Index's `guard` field. lex_index_start
-// (below) refuses to run this index over mapped content at all, so a guarded
-// copy-through-SEH path can never execute — and unlike Line_Index's worker
+// Deliberately reads a private `original` only. lex_index_start (below)
+// refuses to run this index over file-backed content at all, so a chunked
+// read-through-the-source path can never execute — and unlike Line_Index's worker
 // (a flat byte scan, trivially chunked through a fixed 64 KiB buffer), this
-// worker is LINE- and TOKEN-oriented: a guarded version would need to carry a
+// worker is LINE- and TOKEN-oriented: a chunked version would need to carry a
 // partial line's bytes across chunk boundaries and re-enter the lexer
 // mid-line, real machinery this index has no way to exercise or verify while
-// the mapped gate stays shut. A prior revision kept a `guard` field anyway,
-// "for structural parity" — but it hardcoded `guard = false` and the field
-// was never anything but dead weight: its branch did `make([]u8, len(c))`, a
-// whole-file HEAP allocation, which is exactly what a guarded read exists to
-// avoid, and it would have fired the first time anyone loosened the mapped
-// gate, unreviewed and untested. Deleted rather than half-fixed: build the
-// real (chunked, carry-over) guarded path together with whatever change
-// actually lifts the mapped restriction, so it can be designed and tested
-// against the scenario that motivates it, not shipped speculatively now.
+// the file-backed gate stays shut. Build it together with whatever change
+// lifts that gate, so it can be designed and tested against the scenario that
+// motivates it, not shipped speculatively now.
 //
 // Where it deliberately differs: Line_Index publishes a single running total
 // that an edit can cheaply correct forward (nl_delta). A per-line STATE can't
@@ -73,7 +67,7 @@ Lex_State_Index :: struct {
 	// anything smaller than a per-line record — see the design doc's "must
 	// stay one byte" note, which is about Lex_State itself, not this array.
 	// Still bounded in practice: this index only exists for files under
-	// plat.FILE_MMAP_THRESHOLD.
+	// plat.FILE_SOURCE_THRESHOLD.
 	line_starts: [dynamic]int,
 	states:      [dynamic]base.Lex_State,
 
@@ -109,7 +103,7 @@ lex_index_worker :: proc(data: rawptr) {
 	c := idx.content
 	// A rebuild lexes a private copy of its view, read here on the worker so the
 	// main thread pays only for the tree clone. Peak extra memory is the
-	// document's size (< plat.FILE_MMAP_THRESHOLD, see lex_index_rebuild_wanted),
+	// document's size (< plat.FILE_SOURCE_THRESHOLD, see lex_index_rebuild_wanted),
 	// freed the moment the scan ends or is cancelled. A copy rather than a
 	// chunked walk over the view so a rebuild lexes exactly what the first build
 	// does -- whole raw lines -- and the two cannot disagree on a long line.
@@ -154,8 +148,8 @@ lex_index_worker :: proc(data: rawptr) {
 // call sites exactly (app_activate on first view, doc_reload after a
 // discard-and-reopen) — same "don't spawn N threads restoring N tabs at
 // once" reasoning. A no-op, cheap and repeatable, when the document's lexer
-// isn't stateful (nothing to index) or the file is mapped (huge files never
-// get this index; they always resync — the copy-vs-mmap threshold IS the
+// isn't stateful (nothing to index) or the file is file-backed (huge files never
+// get this index; they always resync — the copy-vs-file-source threshold IS the
 // small/huge split the design doc calls for).
 lex_index_start :: proc(doc: ^Document) {
 	if doc.lex_idx.th != nil {return}
@@ -201,14 +195,14 @@ LEX_REBUILD_DEBOUNCE_MS :: 300
 lex_index_rebuilds: int
 
 // Whether `doc` is owed an index it does not have: its lexer is stateful, it
-// is not mapped, it is under plat.FILE_MMAP_THRESHOLD (the size above which
+// is not file-backed, it is under plat.FILE_SOURCE_THRESHOLD (the size above which
 // the first build never ran either -- such a document resyncs, as always),
 // and no index is built or building for its current revision and lexer.
 lex_index_rebuild_wanted :: proc(doc: ^Document) -> bool {
 	if doc == nil || doc.kind != .Text {return false}
 	lexer, stateful, _, _ := doc_lexer(doc)
 	if !stateful || lexer == nil {return false}
-	if doc_is_file_backed(doc) || doc.pt.length >= plat.FILE_MMAP_THRESHOLD {return false}
+	if doc_is_file_backed(doc) || doc.pt.length >= plat.FILE_SOURCE_THRESHOLD {return false}
 	idx := &doc.lex_idx
 	return idx.th == nil || idx.built_for_revision != doc.revision || idx.lexer != lexer
 }
@@ -319,7 +313,7 @@ lex_index_lookup :: proc(idx: ^Lex_State_Index, offset: int) -> base.Lex_State {
 // becomes an ordinary lower-bound search.
 //
 // Returns found=false when the index is absent, unfinished or stale (a huge
-// mapped file, or an edit past built_for_revision). The caller degrades to an
+// file-backed file, or an edit past built_for_revision). The caller degrades to an
 // UNCOLOURED code block: still correctly a fence, just without syntax colours.
 // That is honest and bounded. Scanning backward a fixed distance through the
 // document looking for a ``` instead would be the Shape A bug (HANDOFF §4) --
@@ -453,7 +447,7 @@ hl_resync_bytes_examined: int
 // whole line, not the true state at `at`. In practice this only bites a
 // SMALL (unmapped, indexed) file containing a single logical line longer
 // than RENDER_LINE_CAP scrolled into its middle — a narrower case than the
-// huge/mapped one this task's resync fix targets, since the index only
+// huge/file-backed one this task's resync fix targets, since the index only
 // exists at all for small files. Not fixed here: closing it means either
 // making the index record RENDER_LINE_CAP-granularity split points too (more
 // per-line-that-happens-to-be-huge bookkeeping) or having doc_lex_state_at
@@ -481,7 +475,7 @@ doc_lex_state_at :: proc(doc: ^Document, at: int, window: int) -> base.Lex_State
 // almost all code, and a cap hit after an edit is common -- 64 KB of C# with
 // no block comment in it is one -- so drawing those rows uncoloured was a
 // regression (24bf963) on the owner's daily files. A toggle definition with no
-// index possible (a mapped file, or one at or over FILE_MMAP_THRESHOLD) also
+// index possible (a file-backed file, or one at or over FILE_SOURCE_THRESHOLD) also
 // colours from .Normal: "uncoloured until the index lands" would be forever.
 doc_lex_state_known :: proc(doc: ^Document, at: int, window: int) -> (state: base.Lex_State, known: bool) {
 	lexer, stateful, anchor, validate := doc_lexer(doc)

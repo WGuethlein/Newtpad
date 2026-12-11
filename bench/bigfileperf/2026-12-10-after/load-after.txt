@@ -1,0 +1,19 @@
+log4608 warm 1 load 9.9 %
+log4608 warm 2 waited: load 15.6 %
+log4608 warm 2 load 10.3 %
+log4608 warm 3 load 6.7 %
+log4608 cold 1 load 14.1 %
+log4608 cold 2 load 14.9 %
+log4608 cold 3 load 7.1 %
+oneline1024 warm 1 load 9.5 %
+oneline1024 warm 2 load 10 %
+oneline1024 warm 3 load 8.3 %
+oneline1024 cold 1 load 9.5 %
+oneline1024 cold 2 load 7.8 %
+oneline1024 cold 3 load 6.5 %
+test1024 warm 1 load 5.8 %
+test1024 warm 2 load 5.7 %
+test1024 warm 3 load 8.8 %
+test1024 cold 1 load 7.1 %
+test1024 cold 2 load 5.4 %
+test1024 cold 3 load 6.3 %

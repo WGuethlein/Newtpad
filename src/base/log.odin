@@ -2,7 +2,7 @@
 // N lines in a fixed in-memory ring (the breadcrumb trail a crash report dumps,
 // so "random" bugs come with the sequence that led to them), and hand each line
 // to an optional sink (the program installs a file/console sink -- base itself
-// never touches the filesystem or Win32, mirroring how safe_copy is injected).
+// never touches the filesystem or Win32, mirroring how a platform hook is injected).
 //
 // Everything here is bounded and allocation-free on the hot path: a line formats
 // into a stack buffer and is copied into the ring under a short mutex, so it is

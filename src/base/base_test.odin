@@ -27,6 +27,14 @@ test_detect_encoding :: proc(t: ^testing.T) {
 
 // Audit 05-04: a file that is ASCII for its first 4 KB -- here, for its first
 // 100 KB -- with one Windows-1252 byte after that is Windows-1252, not UTF-8.
+// A Source over a byte slice that reads through a proc, as a file source does.
+@(private = "file")
+enc_test_read :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int {
+	b := (^[]u8)(impl)^
+	if off >= len(b) {return 0}
+	return copy(dst, b[off:])
+}
+
 @(test)
 test_detect_encoding_past_the_head :: proc(t: ^testing.T) {
 	AT :: 100 * 1024
@@ -37,11 +45,11 @@ test_detect_encoding_past_the_head :: proc(t: ^testing.T) {
 	mem := src_from_bytes(data)
 	e, bom, exact := detect_encoding_src(&mem)
 	testing.expectf(t, e == .CP1252 && bom == 0 && exact, "private memory, 0xE9 at 100 KB: %v (bom %d, exact %v), want CP1252", e, bom, exact)
-	// The bounded path (a guarded mapping, or a file source): head, middle,
-	// tail. 0xE9 at 100 KB of a 100 KB file is in the tail sample.
-	g := src_from_bytes(data, guarded = true)
+	// The bounded path (a file source: any Source with a read proc): head,
+	// middle, tail. 0xE9 at 100 KB of a 100 KB file is in the tail sample.
+	g := Source{impl = &data, read = enc_test_read, len = len(data)}
 	e, _, exact = detect_encoding_src(&g)
-	testing.expectf(t, e == .CP1252 && !exact, "guarded, 0xE9 at 100 KB: %v (exact %v), want CP1252 from a sample", e, exact)
+	testing.expectf(t, e == .CP1252 && !exact, "read-backed, 0xE9 at 100 KB: %v (exact %v), want CP1252 from a sample", e, exact)
 	// Control: the same file with a valid UTF-8 "é" there is UTF-8.
 	data2 := make([]u8, AT + 64)
 	defer delete(data2)

@@ -115,7 +115,7 @@ when NEWTPAD_TESTS {
 		// Measurements: they print numbers for a human to read and act on.
 		{"jsonperf", "measurement -- re-measure FORMAT_MAX with it; no pass/fail"},
 		{"bigfileperf", "measurement -- the block-read spec's baseline numbers; no pass/fail"},
-		{"lockprobe", "measurement -- the lock matrix; on today's code the mapping row refuses by design"},
+		{"lockprobe", "measurement -- the lock matrix; the held-source row refuses move_over by design"},
 		{"stamplockprobe", "measurement -- how often the change poll fails a rename-over; no pass/fail"},
 		{"mdperftest", "perf gate with its own measured DEBUG_MULT headroom and exit"},
 		// Tools: they take a file argument and print or write for a human.
@@ -1908,9 +1908,9 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !still, fmt.tprintf("...and offset %d still refuses (exact=%v)", above, still))
 	}
 
-	// The index RESTARTS under a repaired array. doc_detach_mapping and
-	// doc_recover_from_fault both do this: they copy the mapped original into
-	// private memory and re-scan it, which produces checkpoints in `content`'s
+	// The index RESTARTS under a repaired array. A reload does this (and, before
+	// the block-read swap, doc_detach_mapping and doc_recover_from_fault did: they
+	// copied the mapped original into private memory) and re-scans, which produces checkpoints in `content`'s
 	// coordinates again. The repaired-mode flag has to go off with the array it
 	// described -- left on, the fresh grid is read as document offsets and every
 	// row below the edit comes back exact and wrong.
@@ -1934,7 +1934,7 @@ when NEWTPAD_TESTS {
 		doc_replace_range(&d, mid, 0, transmute([]u8)string("inserted\n"))
 		li_chk(bad, d.idx.ckpt_doc, "precondition -- the array was repaired before the restart")
 
-		doc_index_start(&d) // the shape doc_detach_mapping / doc_recover_from_fault have
+		doc_index_start(&d) // the shape a restart over the same content has
 		for !doc_index_done(&d) {time.sleep(time.Millisecond)}
 		li_chk(bad, !d.idx.ckpt_doc, "the restart put the array back into content coordinates")
 		li_chk(bad, d.idx.edit_floor == mid, fmt.tprintf("...and edit_floor still knows where they diverged (%d, want %d)", d.idx.edit_floor, mid))
@@ -2048,8 +2048,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// A source that refuses every read: what a file source returns once the file
-	// changed underneath it, and what a faulted guarded copy of a mapping comes
-	// back as. Swapped into a document's table for the duration of one call, so a
+	// changed underneath it. Swapped into a document's table for the duration of one call, so a
 	// test drives the real fault path rather than a simulated flag. Returns the
 	// source to put back (`pt.src = saved`).
 	test_fault_source :: proc(pt: ^base.Piece_Table) -> (saved: base.Source) {
@@ -2061,18 +2060,15 @@ when NEWTPAD_TESTS {
 
 	// A read that faulted must not come back as `exact`.
 	//
-	// The forward scan goes through pt_read -> safe_copy, which on a mapped
-	// original that has been truncated underneath us ZERO-FILLS what it could not
-	// read, returns false, and sets pt.fault. Nothing in the returned count says
-	// so, so the honest-looking answer is a confidently TOO-LOW line number -- the
+	// The forward scan goes through pt_read -> src_read, and a file source whose
+	// file changed underneath it refuses: read_rec ZERO-FILLS what it did not get
+	// and sets pt.fault. Nothing in the returned count says so, so the honest-looking answer is a confidently TOO-LOW line number -- the
 	// bounded scan reporting a confident wrong answer that this signature's second
 	// result exists to prevent.
 	//
 	// The failing read is a faulting test SOURCE (test_fault_source): the backend
 	// refuses, read_rec zero-fills what it did not get and raises pt.fault --
-	// exactly what the SEH shim used to leave behind, and exactly what a file
-	// source's refusal produces. The program-level code under test sees the same
-	// event either way.
+	// exactly what a file source's refusal produces.
 	@(private = "file")
 	li_part_fault :: proc(bad: ^int) {
 		fmt.println("-- a faulted read refuses --")
@@ -2087,7 +2083,7 @@ when NEWTPAD_TESTS {
 
 		// Deliberately NOT on a stride boundary: a probe that lands on one counts
 		// zero bytes forward, reads nothing, and so could not fault however broken
-		// the mapping is. The bug needs a scan to hide in.
+		// the source is. The bug needs a scan to hide in.
 		probe := 3 * LINE_CKPT_STRIDE + 4321
 		want := li_truth(snapshot, probe)
 		got, exact := doc_line_no_at(&d, probe)
@@ -2103,7 +2099,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !fexact, fmt.tprintf("...and refuses once that read faults (%d, exact=%v)", fgot, fexact))
 		// PEEKED, not taken. doc_fault_pending is what arms the recovery, and a
 		// reader that consumed the flag would refuse correctly and then leave the
-		// document attached to a mapping it can no longer read.
+		// document unrecovered.
 		li_chk(bad, base.pt_take_fault(&d.pt), "...and the flag survives for doc_fault_pending to take")
 
 		// The index worker's own copy of the same event: it aborts mid-chunk, so
@@ -2119,35 +2115,14 @@ when NEWTPAD_TESTS {
 		li_chk(bad, rexact && rgot == want, fmt.tprintf("and it answers again once both flags clear (%d, want %d, exact=%v)", rgot, want, rexact))
 	}
 
-	// The index WORKER reads the document's source, not a slice: a guarded one
-	// (a mapping) is copied through the SEH shim chunk by chunk, and a refusing
-	// one (a file source after a change) stops the scan with idx.fault. Both are
-	// driven for real -- a page of test memory revoked under the guard, and a
-	// source that refuses -- because the worker scanning a guarded source in
-	// place would not fail an assertion, it would take the process down.
+	// The index WORKER reads the document's source, not a slice: a refusing one
+	// (a file source after a change) stops the scan with idx.fault. Driven for
+	// real, through a source that refuses. (Until the block-read swap a mapping
+	// was copied through the SEH shim here, and a page of test memory was revoked
+	// under it; nothing maps a file any more -- HANDOFF 6ea.)
 	@(private = "file")
 	li_part_worker_source :: proc(bad: ^int) {
 		fmt.println("-- the index worker reads through the source --")
-		c := li_fixture(512 * 1024)
-		region := plat.seh_test_region(len(c))
-		li_chk(bad, region != nil, "a region to stand in for the mapping")
-		if region == nil {return}
-		defer plat.seh_test_region_free(region)
-		copy(region, c)
-		delete(c)
-		d := doc_from_content(region, "", .UTF8)
-		d.owned_orig = false // the region is freed above, not by doc_close
-		d.pt.src = base.src_from_bytes(region, guarded = true)
-		d.idx.src = d.pt.src
-		defer doc_close(&d)
-		li_chk(bad, plat.seh_test_region_revoke(region, 5 * LINE_CKPT_STRIDE + 100), "a page in stride 5 is made to fault")
-		doc_index_start(&d)
-		for !doc_index_done(&d) && !intrinsics.atomic_load(&d.idx.fault) {time.sleep(time.Millisecond)}
-		doc_index_stop(&d)
-		li_chk(bad, intrinsics.atomic_load(&d.idx.fault), "a guarded scan over a faulting page stops with idx.fault (and the process is alive)")
-		li_chk(bad, !doc_index_done(&d), "...and does not claim to be done")
-		li_chk(bad, intrinsics.atomic_load(&d.idx.ckpt_n) <= 6, fmt.tprintf("...having published no checkpoint past the fault (%d)", intrinsics.atomic_load(&d.idx.ckpt_n)))
-
 		// A file-source-shaped refusal: the worker gets a short count and stops.
 		e := doc_from_content(li_fixture(256 * 1024), "", .UTF8)
 		defer doc_close(&e)
@@ -2160,8 +2135,8 @@ when NEWTPAD_TESTS {
 		e.pt.src = base.src_from_bytes(e.original) // doc_close frees e.original
 	}
 
-	// A Document whose indexed content is swapped underneath it -- the shape
-	// doc_detach_mapping and doc_recover_from_fault both have. Without a reset in
+	// A Document whose indexed content is swapped underneath it -- the shape the
+	// old doc_detach_mapping and doc_recover_from_fault both had. Without a reset in
 	// doc_index_start the published count outlives the file it described, and the
 	// next lookup answers from the previous file's offsets.
 	@(private = "file")
@@ -8669,7 +8644,7 @@ when NEWTPAD_TESTS {
 	// external change below is made by a SECOND PROCESS -- this exe's `fsmutate`
 	// helper through plat.process_run_wait -- because a real other program is what
 	// a logger or another editor is, and then applied through the frame loop's own
-	// sequence: doc_detach_mapping, then doc_merge_disk_change.
+	// sequence: doc_take_disk_change (settle, then doc_merge_disk_change).
 	@(private = "file")
 	dm_chk :: proc(bad: ^int, cond: bool, label: string) {
 		if !cond {bad^ += 1}
@@ -8704,6 +8679,15 @@ when NEWTPAD_TESTS {
 		t: plat.Text
 		now, _ := watch_poll(d.path, d.disk_stamp)
 		doc_take_disk_change(d, now, &t)
+	}
+
+	// A file source holds its handle for FILE_SOURCE_IDLE_MS after its last read
+	// (file_source.odin, THE IDLE CLOSE); a rename OVER the file needs it closed.
+	// Waits for the idle close, up to 2 s by the clock.
+	@(private = "file")
+	dm_idle :: proc(d: ^Document) {
+		if d.fsrc == nil {return}
+		for t0 := time.tick_now(); plat.file_source_handle_open(d.fsrc) && time.tick_since(t0) < 2 * time.Second; {time.sleep(time.Millisecond)}
 	}
 
 	// Did the watcher's poll see a change since the document's baseline?
@@ -8979,7 +8963,7 @@ when NEWTPAD_TESTS {
 		plat.file_write_atomic(path, old)
 		d, ok := doc_open(path)
 		defer doc_close(&d)
-		dm_chk(bad, ok && !d.fv.mapped && d.vsnap == nil && d.pt.length > 1 << 20, fmt.tprintf("precondition: %d bytes, private memory, past the old 1 MB full-compare limit", d.pt.length))
+		dm_chk(bad, ok && !doc_is_file_backed(&d) && d.vsnap == nil && d.pt.length > 1 << 20, fmt.tprintf("precondition: %d bytes, private memory, past the old 1 MB full-compare limit", d.pt.length))
 		regs := verify_regions(len(old))
 		off := regs[2 + 3].off + 100 // inside sample 4
 		plat.file_write_atomic(src, dm_concat(dm_poke(old, off), dm_lines(250_000, 250_010)))
@@ -9004,8 +8988,9 @@ when NEWTPAD_TESTS {
 		id0 := d.disk_stamp
 		regs := verify_regions(len(old))
 		off := (regs[2 + 3].off + regs[2 + 4].off) / 2 // between samples 4 and 5
-		dm_chk(bad, ok && d.fv.mapped && d.pt.length > VERIFY_FULL_MAX && off > regs[2 + 3].off + regs[2 + 3].len, "precondition: mapped, past the full compare, and the changed byte is in no verified region")
+		dm_chk(bad, ok && doc_is_file_backed(&d) && d.pt.length > VERIFY_FULL_MAX && off > regs[2 + 3].off + regs[2 + 3].len, "precondition: mapped, past the full compare, and the changed byte is in no verified region")
 		plat.file_write_atomic(src, dm_concat(dm_poke(old, off), dm_lines(250_000, 250_010)))
+		dm_idle(&d)
 		dm_chk(bad, dm_mutate("move_from", path, src), "precondition: a second process renamed a new file over it")
 		now := plat.file_stamp_id(path)
 		dm_chk(bad, plat.file_stamp_has_id(now) && now.id != id0.id, "precondition: a NEW file ID at the path")
@@ -9033,7 +9018,7 @@ when NEWTPAD_TESTS {
 		regs := verify_regions(len(old))
 		off := (regs[2 + 3].off + regs[2 + 4].off) / 2 // between samples 4 and 5
 		theirs := dm_concat(dm_poke(old, off), dm_lines(lines, lines + 10))
-		dm_chk(bad, ok && !d.fv.mapped && d.vsnap == nil && len(theirs) < plat.FILE_MMAP_THRESHOLD && off > regs[2 + 3].off + regs[2 + 3].len, fmt.tprintf("precondition: %d bytes, private memory, the changed byte in no sampled region", d.pt.length))
+		dm_chk(bad, ok && !doc_is_file_backed(&d) && d.vsnap == nil && len(theirs) < plat.FILE_SOURCE_THRESHOLD && off > regs[2 + 3].off + regs[2 + 3].len, fmt.tprintf("precondition: %d bytes, private memory, the changed byte in no sampled region", d.pt.length))
 		plat.file_write_atomic(src, theirs)
 		dm_chk(bad, dm_mutate("rewrite_from", path, src), "precondition: rewritten in place by a second process (same ID, grown)")
 		dm_merge(&d)
@@ -9059,7 +9044,7 @@ when NEWTPAD_TESTS {
 		plat.file_write_atomic(path, dm_lines(0, 1_677_000))
 		d, ok := doc_open(path)
 		defer doc_close(&d)
-		dm_chk(bad, ok && !d.fv.mapped && d.pt.length <= VERIFY_FULL_MAX, fmt.tprintf("precondition: %d bytes, copied, compared in full", d.pt.length))
+		dm_chk(bad, ok && !doc_is_file_backed(&d) && d.pt.length <= VERIFY_FULL_MAX, fmt.tprintf("precondition: %d bytes, copied, compared in full", d.pt.length))
 		best := max(f64)
 		for round in 0 ..< 3 {
 			dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
@@ -9092,7 +9077,8 @@ when NEWTPAD_TESTS {
 		plat.file_write_atomic(path, dm_lines(0, 1_800_000))
 		d, ok := doc_open(path)
 		defer doc_close(&d)
-		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil, "precondition: mapped, witness captured")
+		if ok {dm_index_wait(&d)}
+		dm_chk(bad, ok && doc_is_file_backed(&d) && d.vsnap != nil && doc_hashes_ready(&d), "precondition: a file source, witness captured, every stride hash published")
 		dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
 		took := doc_absorb_append(&d, plat.file_stamp_id(path))
 		tail_ok := false
@@ -9175,7 +9161,8 @@ when NEWTPAD_TESTS {
 		plat.file_write_atomic(path, dm_lines(0, lines, "\r\n"))
 		d, ok := doc_open(path)
 		defer doc_close(&d)
-		dm_chk(bad, ok && d.fv.mapped == mapped && (d.vsnap != nil) == mapped, fmt.tprintf("precondition: %d bytes, mapped=%v, witness captured=%v", d.pt.length, d.fv.mapped, d.vsnap != nil))
+		if ok && mapped {dm_index_wait(&d)}
+		dm_chk(bad, ok && doc_is_file_backed(&d) == mapped && (d.vsnap != nil) == mapped, fmt.tprintf("precondition: %d bytes, file source=%v, witness captured=%v", d.pt.length, doc_is_file_backed(&d), d.vsnap != nil))
 		for round in 0 ..< 2 {
 			dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
 			before := d.appended
@@ -9185,7 +9172,7 @@ when NEWTPAD_TESTS {
 			if d.pt.length <= 4 << 20 {same = same && doc_debug_string(&d) == dm_bytes(path)}
 			dm_chk(bad, got == len(plat.FSMUTATE_APPEND_LINE) && same, fmt.tprintf("round %d: absorbed %d bytes (want %d) and the buffer is the file", round + 1, got, len(plat.FSMUTATE_APPEND_LINE)))
 		}
-		dm_chk(bad, d.vsnap == nil, "...and once detached, the open-time witness is released (pt_read is a real witness again)")
+		dm_chk(bad, (d.vsnap != nil) == mapped, "...and a file source keeps its open-time witness (pt_read reads the file itself), a copy has none")
 	}
 
 	// A mapped document, an in-place rewrite that grows it and changes one byte
@@ -9202,7 +9189,8 @@ when NEWTPAD_TESTS {
 		plat.file_write_atomic(path, old)
 		d, ok := doc_open(path)
 		defer doc_close(&d)
-		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil, "precondition: mapped, witness captured")
+		if ok {dm_index_wait(&d)}
+		dm_chk(bad, ok && doc_is_file_backed(&d) && d.vsnap != nil, "precondition: a file source, witness captured")
 		regs := verify_regions(len(old))
 		plat.file_write_atomic(src, dm_concat(dm_poke(old, regs[2 + 3].off + 100), dm_lines(1_800_000, 1_800_010)))
 		dm_chk(bad, dm_mutate("rewrite_from", path, src), "precondition: rewritten in place by a second process (allowed under the mapping)")
@@ -9223,7 +9211,8 @@ when NEWTPAD_TESTS {
 	dm_index_wait :: proc(d: ^Document) {
 		if d.idx.th == nil && !doc_index_done(d) {doc_index_start(d)}
 		t0 := time.tick_now()
-		for !doc_index_done(d) && time.duration_seconds(time.tick_since(t0)) < 30 {time.sleep(time.Millisecond)}
+		// The count, then the hash pass (a growth waits for it: doc_hashes_pending).
+		for (!doc_index_done(d) || doc_hashes_pending(d)) && time.duration_seconds(time.tick_since(t0)) < 30 {time.sleep(time.Millisecond)}
 	}
 
 	@(private = "file")
@@ -9247,7 +9236,7 @@ when NEWTPAD_TESTS {
 		off := k * B + 100
 		pub := base.stride_hash_published(d.shash) if d.shash != nil else 0
 		dm_chk(bad, ok && verify_sweep_hits(ns, d.verify_sweep + 1, k) && ns > VERIFY_HASH_SAMPLES, fmt.tprintf("precondition: stride %d of %d is in this growth's sweep, which is not every stride", k, ns))
-		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil && len(old) > 17 << 20 && off > regs[2 + 3].off + regs[2 + 3].len && off < regs[2 + 4].off, fmt.tprintf("precondition: mapped, %d bytes, the changed byte (at %d) in no sampled region", len(old), off))
+		dm_chk(bad, ok && doc_is_file_backed(&d) && d.vsnap != nil && len(old) > 17 << 20 && off > regs[2 + 3].off + regs[2 + 3].len && off < regs[2 + 4].off, fmt.tprintf("precondition: mapped, %d bytes, the changed byte (at %d) in no sampled region", len(old), off))
 		dm_chk(bad, doc_index_done(&d) && pub == base.stride_count(len(old)), fmt.tprintf("precondition: the index is done and published every stride hash (%d of %d)", pub, base.stride_count(len(old))))
 		theirs := dm_concat(dm_poke(old, off), dm_lines(1_800_000, 1_800_010))
 		plat.file_write_atomic(src, theirs)
@@ -9280,7 +9269,7 @@ when NEWTPAD_TESTS {
 			took := doc_absorb_append(&c, plat.file_stamp_id(cpath))
 			ms := time.duration_milliseconds(time.tick_since(t0))
 			best = min(best, ms)
-			dm_chk(bad, cok && c.fv.mapped && took, fmt.tprintf("round %d: a plain append is still absorbed (%.2f ms)", round + 1, ms))
+			dm_chk(bad, cok && doc_is_file_backed(&c) && took, fmt.tprintf("round %d: a plain append is still absorbed (%.2f ms)", round + 1, ms))
 		}
 		fmt.printfln("  measured: samples + a sweep of %d stride hashes + absorb at %.1f MB, best of 3: %.2f ms (%s build)", base.stride_count(len(old)), f64(len(old)) / (1 << 20), best, "debug" if ODIN_DEBUG else "optimized")
 	}
@@ -9393,7 +9382,7 @@ when NEWTPAD_TESTS {
 		defer if ok {doc_close(&d)}
 		if ok {dm_index_wait(&d)}
 		pub := base.stride_hash_published(d.shash) if ok && d.shash != nil else 0
-		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil && pub == base.stride_count(d.pt.length), fmt.tprintf("precondition: mapped, the index done and every stride hash published (%d of %d)", pub, base.stride_count(d.pt.length)))
+		dm_chk(bad, ok && doc_is_file_backed(&d) && d.vsnap != nil && pub == base.stride_count(d.pt.length), fmt.tprintf("precondition: mapped, the index done and every stride hash published (%d of %d)", pub, base.stride_count(d.pt.length)))
 		if !ok {return}
 		w := Dm_Writer {
 			path = path,
@@ -9516,7 +9505,8 @@ when NEWTPAD_TESTS {
 		plat.file_write_atomic(path, old)
 		d, ok := doc_open(path)
 		defer doc_close(&d)
-		dm_chk(bad, ok && d.fv.mapped && d.vsnap != nil, "precondition: mapped, witness captured")
+		if ok {dm_index_wait(&d)}
+		dm_chk(bad, ok && doc_is_file_backed(&d) && d.vsnap != nil, "precondition: a file source, witness captured")
 		dm_chk(bad, dm_mutate("append", path), "precondition: a second process appended a line")
 		took := doc_absorb_append(&d, plat.file_stamp(path))
 		dm_chk(bad, took && d.vsnap != nil && d.vsnap.regs[1].off + d.vsnap.regs[1].len == d.pt.length, "absorbed while still mapped; the witness's tail now ends at the new end")
@@ -9530,12 +9520,6 @@ when NEWTPAD_TESTS {
 	}
 
 	// 06-06: a save whose stream hit a faulted read writes nothing.
-	@(private = "file")
-	dm_faulting :: proc(dst, src: []u8) -> bool {
-		for i in 0 ..< len(dst) {dst[i] = 0}
-		return false
-	}
-
 	@(private = "file")
 	dm_save_abort_part :: proc(bad: ^int) {
 		fmt.println("-- 06-06: a save over a faulted read aborts before the commit --")
@@ -9601,22 +9585,18 @@ when NEWTPAD_TESTS {
 		app_destroy(&empty)
 	}
 
-	// 06-09: the line ending of a mapped file is decided from the guarded copy
-	// of its head, not by reading the mapping directly. Made observable by the
-	// fault hook: a faulted guarded read comes back zeroed (no newlines -> LF),
-	// while an unguarded read of the mapping sees the real CRLF.
+	// 06-09, after the block-read swap: there is no mapping left to read
+	// unguarded. A large file's line ending comes from the file source's own read
+	// of its head (doc_open_source), and nothing else of it is copied at open.
 	@(private = "file")
 	dm_eol_guard_part :: proc(bad: ^int) {
-		fmt.println("-- 06-09: a mapped file's line ending is read through the guard --")
+		fmt.println("-- 06-09: a large file's line ending comes from the file source's head read --")
 		path := dm_path("eol-crlf.log")
 		plat.file_write_atomic(path, dm_lines(0, 1_800_000, "\r\n"))
-		base.safe_copy = dm_faulting
 		d, ok := doc_open(path)
-		base.safe_copy = base.default_copy
 		defer doc_close(&d)
-		base.pt_take_fault(&d.pt)
-		dm_chk(bad, ok && d.fv.mapped && d.recovered, "precondition: mapped, and the guarded sniff faulted")
-		dm_chk(bad, d.eol == .LF, fmt.tprintf("the line ending came from the guarded (zeroed) copy: %v, not the mapping's CRLF", d.eol))
+		dm_chk(bad, ok && doc_is_file_backed(&d) && d.original == nil, "precondition: a file source, no private copy of the original")
+		dm_chk(bad, d.eol == .CRLF, fmt.tprintf("the line ending is the file's CRLF (%v)", d.eol))
 	}
 
 	@(private = "file")
@@ -9629,7 +9609,7 @@ when NEWTPAD_TESTS {
 		dm_sampled_part(&bad);free_all(context.temp_allocator)
 		dm_rename_part(&bad);free_all(context.temp_allocator)
 		dm_stale_middle_part(&bad, "2.5 MB", 250_000);free_all(context.temp_allocator)
-		// 16,770,000 bytes, + 100 appended: under FILE_MMAP_THRESHOLD (16,777,216)
+		// 16,770,000 bytes, + 100 appended: under FILE_SOURCE_THRESHOLD (16,777,216)
 		// before and after, so the open and the reload both copy.
 		dm_stale_middle_part(&bad, "just under 16 MB", 1_677_000);free_all(context.temp_allocator)
 		dm_verify_cost_part(&bad);free_all(context.temp_allocator)
@@ -9904,28 +9884,31 @@ when NEWTPAD_TESTS {
 		tf_chk(bad, slice.equal(got, d.find.matches) && rows == len(d.filter_lines) && rows == 360, fmt.tprintf("...and the list is a fresh search's (%d rows, fresh %d)", rows, len(d.filter_lines)))
 	}
 
-	// find_detach_view on a mapped file whose search finished and whose worker has
-	// already been joined: nothing to stop, nothing to restart.
+	// find_detach_view on a large (file-source) file whose search finished and
+	// whose worker has already been joined: nothing to stop, nothing to restart.
+	// The index and its hash pass run first: a growth waits for the hashes.
 	@(private = "file")
 	tf_detach_joined :: proc(bad: ^int, t: ^plat.Text) {
-		fmt.println("-- a mapped file's first growth, with a finished and joined search --")
+		fmt.println("-- a file source's first growth, with a finished and joined search --")
 		path := tf_path("mapped.log")
 		defer delete(path)
 		d := tf_open(path, transmute([]u8)tf_lines(0, 180_000, 25, 80))
 		defer tf_close(d)
-		tf_chk(bad, d.fv.mapped, fmt.tprintf("precondition: %d MB, mapped", d.pt.length >> 20))
+		doc_index_start(d)
+		for t0 := time.tick_now(); (!doc_index_done(d) || doc_hashes_pending(d)) && time.tick_since(t0) < 30 * time.Second; {time.sleep(time.Millisecond)}
+		tf_chk(bad, doc_is_file_backed(d) && doc_hashes_ready(d), fmt.tprintf("precondition: %d MB, a file source, every stride hash published", d.pt.length >> 20))
 		d.cursor, d.anchor = 0, 0
 		append(&d.find.query, ..transmute([]u8)string("ERROR"))
 		find_open(d, false)
 		find_wait(d)
-		find_detach_view(d) // joins the finished worker; the mapping is still there
+		find_detach_view(d) // joins the finished worker
 		tf_chk(bad, d.search.th == nil && !d.find.dirty, "precondition: the worker is joined and nothing is owed")
 		d.find.current = 3
 		n0 := len(d.find.matches)
 		tf_append(path, transmute([]u8)tf_lines(180_000, 180_050, 25, 80))
 		tf_merge(d, t)
 		find_wait(d)
-		tf_chk(bad, !d.fv.mapped && d.find.current == 3 && len(d.find.matches) == n0 + 2, fmt.tprintf("detached without a restart: current match kept (%d), the count grew (%d -> %d)", d.find.current, n0, len(d.find.matches)))
+		tf_chk(bad, d.appended > 0 && d.find.current == 3 && len(d.find.matches) == n0 + 2, fmt.tprintf("absorbed without a restart: current match kept (%d), the count grew (%d -> %d)", d.find.current, n0, len(d.find.matches)))
 	}
 
 	// Bookmarks across a reload that is NOT the same text: a same-length rewrite
@@ -14886,16 +14869,19 @@ when NEWTPAD_TESTS {
 	}
 
 	// THE RESTART'S INVALIDATION (review round 2): doc_index_start drops the quote
-	// scan, and the one restart site that rewrites bytes WITHOUT going through
-	// pt_edit_replace's choke point is doc_recover_from_fault -- faulted pages come
-	// back as zeros. So this makes a page of a "mapped" original fault, through the
-	// SEH shim, after the scan has read past it. The page holds the CLOSING quote of a
-	// multi-line record: zeroed, the record never closes, and the row the scan last
-	// called ordinary is now the tail of it -- the dangerous direction, an open edit
-	// inside a record.
+	// scan. Bytes that change WITHOUT going through pt_edit_replace's choke point
+	// used to arrive by doc_recover_from_fault, which zeroed a faulted page of a
+	// mapping in place. Since the block-read swap (HANDOFF §6ea) nothing maps, and
+	// the only way the original changes under a document is a file source going
+	// hard: another program rewrote the CLOSING quote of a multi-line record in
+	// place (same ID, same size), a read of that block disagrees with its first
+	// read, and the clean document reloads. The record then never closes, and the
+	// row the scan last called ordinary is the tail of it -- the dangerous
+	// direction, an open edit inside a record -- so the reload must not keep the
+	// old scan.
 	@(private = "file")
 	ce_case_quote_fault :: proc(bad: ^int, t: ^plat.Text) {
-		fmt.println("-- the multi-line-record scan after fault recovery --")
+		fmt.println("-- the multi-line-record scan after the file changed under a file source --")
 		PAGE :: 4096
 		sb := strings.builder_make(context.temp_allocator)
 		strings.write_string(&sb, "h0,h1\n")
@@ -14908,20 +14894,21 @@ when NEWTPAD_TESTS {
 		last := strings.builder_len(sb)
 		strings.write_string(&sb, "z,last\n")
 		src := strings.to_string(sb)
-		li_chk(bad, close_at / PAGE == 1 && src[close_at] == '"' && last / PAGE == 2, fmt.tprintf("precondition: the closing quote (%d) is on page 1 and the last row (%d) on page 2", close_at, last))
+		li_chk(bad, src[close_at] == '"', fmt.tprintf("precondition: the closing quote is at %d", close_at))
 
-		region := plat.seh_test_region(len(src))
-		li_chk(bad, region != nil, "a region to stand in for the mapping")
-		if region == nil {return}
-		defer plat.seh_test_region_free(region)
-		copy(region, src)
+		path := fmt.tprintf("%s\\newtpad-ce-quote-%d.csv", os.get_env("TEMP", context.temp_allocator), os.get_pid())
+		_ = os.write_entire_file(path, transmute([]u8)src)
+		defer os.remove(path)
+		doc_source_threshold = 1
+		defer doc_source_threshold = plat.FILE_SOURCE_THRESHOLD
 		d := new(Document)
-		d^ = doc_from_content(region, "", .UTF8)
-		d.owned_orig = false // the region is ours; recovery hands the doc a copy it owns
-		d.fv.mapped = true // no view or handle: file_close has nothing to unmap
-		d.pt.src = base.src_from_bytes(region, guarded = true) // read as doc_open reads a mapping
-		d.idx.src = d.pt.src
-		d.modified = false
+		ok: bool
+		d^, ok = doc_open(path)
+		li_chk(bad, ok && doc_is_file_backed(d), "precondition: the CSV is a file source")
+		if !ok {
+			free(d)
+			return
+		}
 		d.table, d.table_delim = true, ','
 		table_compute_widths(d, t)
 		d.table_cols = len(d.table_widths)
@@ -14940,13 +14927,23 @@ when NEWTPAD_TESTS {
 		li_chk(bad, r0 >= 0 && ok0 && val0 == "z", fmt.tprintf("before: the last row (%d) is an ordinary row and opens (ok %v, %q)", r0, ok0, val0))
 		li_chk(bad, d.table_q.front == last, fmt.tprintf("before: precondition: the scan stopped at it (front %d)", d.table_q.front))
 
-		// The page faults, a read sees it, and the frame loop's recovery runs.
-		li_chk(bad, plat.seh_test_region_revoke(region, close_at), "page 1 is made to fault")
+		// Another program rewrites the quote in place; the block cache lets go, so
+		// the next read is the disk's, and the frame loop's recovery runs.
+		if f, err := os.open(path, os.O_WRONLY); err == nil {
+			os.write_at(f, transmute([]u8)string("Q"), i64(close_at))
+			os.close(f)
+		}
+		plat.file_source_trim(d.fsrc)
 		probe: [16]u8
 		base.pt_read(&d.pt, close_at, probe[:])
-		li_chk(bad, doc_fault_pending(d), "a read across it faults, through the SEH shim")
+		li_chk(bad, doc_fault_pending(d), "a read of the rewritten block disagrees with its first read: the source refuses it")
 		doc_recover_from_fault(d)
-		li_chk(bad, d.recovered && !d.fv.mapped && d.original[close_at] == 0, "recovered: a private copy, the faulted page zeroed")
+		body := ce_body(d)
+		li_chk(bad, !d.modified && len(body) == len(src) && body[close_at] == 'Q' && d.table, "recovered: the clean document reloaded the file as it is now, still a grid")
+		// The reload kept the grid but not its widths: the next table_draw
+		// recomputes them (table.odin), as the setup above did.
+		table_compute_widths(d, t)
+		d.table_cols = len(d.table_widths)
 
 		inq, v := table_quote_at(d, last)
 		li_chk(bad, v == .Known && inq, fmt.tprintf("after: the last row is now inside the unclosed record (in_quote %v, %v)", inq, v))
@@ -19636,7 +19633,7 @@ when NEWTPAD_TESTS {
 		// app_activate started the lex index: it runs exactly for a stateful lexer
 		// on an unmapped file.
 		spawned := d.lex_idx.th != nil
-		if spawned != (info.stateful && !d.fv.mapped) {append(&why, fmt.tprintf("lex index spawned %v, stateful %v", spawned, info.stateful))}
+		if spawned != (info.stateful && !doc_is_file_backed(d)) {append(&why, fmt.tprintf("lex index spawned %v, stateful %v", spawned, info.stateful))}
 		if spawned && d.lex_idx.lexer != info.lexer {append(&why, "the lex index was built for another lexer")}
 		ok := len(why) == 0
 		if !ok {bad^ += 1}
@@ -20798,7 +20795,17 @@ when NEWTPAD_TESTS {
 				steps = base.lang_last_steps
 			}
 			li_chk(&bad, steps <= base.LANG_ROW_STEPS + 1 && base.lang_last_budget_hit, fmt.tprintf("the adversarial line stops at the budget (%d steps of %d)", steps, base.LANG_ROW_STEPS))
-			li_chk(&bad, worst <= 1000, fmt.tprintf("...and a 60-row frame of it costs %.0f us (gate 1000 us)", worst))
+			// The step count above is the gate: it is exact, and it is what bounds the
+			// cost. The time is gated only in an optimized build (~150 us, a 6x
+			// margin). A debug build sits at ~840 us against the same 1000, and the
+			// best of 20 frames still read 1484 us on main's exe as well as this
+			// branch's whenever the machine was busy (sweep, 2026-12-10): a gate at 1.2x
+			// of its own value measures the machine, not the lexer.
+			when ODIN_DEBUG {
+				fmt.printfln("  note ...and a 60-row frame of it costs %.0f us (debug build: reported, not gated)", worst)
+			} else {
+				li_chk(&bad, worst <= 1000, fmt.tprintf("...and a 60-row frame of it costs %.0f us (gate 1000 us)", worst))
+			}
 			li_chk(&bad, wd.budget_hits > 0, fmt.tprintf("...and the hits are counted for the notice (%d)", wd.budget_hits))
 		}
 
@@ -22358,6 +22365,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	//
 	// --cold runs the NO_BUFFERING purge before the open; --purgeprobe first
 	// measures whether that purge does anything at all (bfp_purge_probe).
+	// --gpusync waits for the GPU after every frame (outside the clock): an
+	// offscreen run never presents, so without it the driver may queue frames
+	// without bound and the memory rows measure that queue (HANDOFF §6ea).
+	@(private = "file")
+	bfp_gpusync: bool
+
+	@(private = "file")
+	bfp_sync :: proc(gfx: ^plat.Gfx) {if bfp_gpusync {plat.gfx_wait_idle(gfx)}}
+
 	@(private = "file")
 	big_file_perf_mode :: proc(path, out_path: string, cold, purge_probe: bool) {
 		MB :: 1024.0 * 1024.0
@@ -22375,6 +22391,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			),
 		)
 		bfp_put(&out, "file_size", f64(size) / MB, "MB")
+		bfp_put(&out, "gpu_sync_each_frame", 1 if bfp_gpusync else 0, "bool")
 		defer if os.write_entire_file(out_path, out.buf[:]) != nil {fmt.printfln("bigfileperf: could not write %q", out_path)}
 
 		if purge_probe {bfp_purge_probe(&out, path)}
@@ -22391,6 +22408,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		g_theme = theme_resolve(app.settings.theme_name)
 		rules_load()
 		defer rules_reset()
+		// What main.odin loads before any document resolves its type. Without it the
+		// first open parsed every built-in language definition (0.7-0.9 ms, measured
+		// 2026-12-10) inside open_call -- a cost the product pays at startup.
+		langs_startup(&app)
+		defer langs_destroy()
 		defer app_destroy(&app)
 		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
 		active_render_ctx = &rc
@@ -22416,6 +22438,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		open_call := bfp_ms(t_open)
 		render_frame(&rc, false)
 		first_frame := bfp_ms(t_open)
+		bfp_sync(&h.gfx)
 		bfp_put(&out, "open_call", open_call, "ms")
 		bfp_put(&out, "open_to_first_frame", first_frame, "ms")
 		bfp_mem(&out, "open")
@@ -22432,6 +22455,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		bfp_put(&out, "index_done", 1 if doc_index_done(doc) else 0, "bool")
 		bfp_put(&out, "line_count", f64(doc_line_count(doc)), "lines")
 		bfp_mem(&out, "index")
+		// A file source publishes its stride hashes in a second pass after the
+		// count (T8): timed from the open, and waited for, so the scroll and find
+		// numbers below are not taken beside it. Then the tab left alone for
+		// longer than the source's idle time: what an open, idle big file costs.
+		for doc_hashes_pending(doc) {intrinsics.cpu_relax()}
+		bfp_put(&out, "hash_pass_done", bfp_ms(t_open), "ms")
+		bfp_put(&out, "file_source", 1 if doc.fsrc != nil else 0, "bool")
+		time.sleep(time.Duration(plat.FILE_SOURCE_IDLE_MS + 250) * time.Millisecond)
+		bfp_put(&out, "idle_handle_open", 1 if doc.fsrc != nil && plat.file_source_handle_open(doc.fsrc) else 0, "bool")
+		bfp_mem(&out, "idle")
 
 		H := f32(h.window.height)
 		srows := doc_scroll_rows(doc, H, rc.line_h, rc.px)
@@ -22440,6 +22473,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		for _ in 0 ..< 4 {
 			free_all(context.temp_allocator)
 			render_frame(&rc, false)
+			bfp_sync(&h.gfx)
 		}
 
 		rng := Fixture_Gen {
@@ -22455,22 +22489,26 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			free_all(context.temp_allocator)
 			doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)
 			render_frame(&rc, false)
+			bfp_sync(&h.gfx)
 			for step in 0 ..< 10 {
 				free_all(context.temp_allocator)
 				t := time.tick_now()
 				doc_scroll(doc, &h.text, 3 if step < 5 else -3, srows)
 				render_frame(&rc, false)
 				samples[k] = bfp_ms(t)
+				bfp_sync(&h.gfx)
 				k += 1
 			}
 		}
 		bfp_dist(&out, "scroll_wheel", samples[:k])
+		bfp_mem(&out, "wheel")
 
 		// Page Down, exactly as commands.odin's .Page_Down does it, from the top;
 		// at the end of the file it restarts at a random place, outside the clock.
 		free_all(context.temp_allocator)
 		doc_scroll_to_fraction(doc, &h.text, 0, srows)
 		render_frame(&rc, false)
+		bfp_sync(&h.gfx)
 		for i in 0 ..< N {
 			free_all(context.temp_allocator)
 			before := doc.top
@@ -22478,9 +22516,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc_scroll(doc, &h.text, srows - 1, srows)
 			render_frame(&rc, false)
 			samples[i] = bfp_ms(t)
+			bfp_sync(&h.gfx)
 			if doc.top == before {doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)}
 		}
 		bfp_dist(&out, "scroll_page", samples[:N])
+		bfp_mem(&out, "page")
 
 		// Ctrl+End from the top: caret to the end, follow it, draw. 20 runs.
 		for i in 0 ..< 20 {
@@ -22488,14 +22528,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc.cursor, doc.anchor = 0, 0
 			doc_scroll_to_fraction(doc, &h.text, 0, srows)
 			render_frame(&rc, false)
+			bfp_sync(&h.gfx)
 			free_all(context.temp_allocator)
 			t := time.tick_now()
 			doc.cursor, doc.anchor = doc.pt.length, doc.pt.length
 			doc_ensure_cursor_visible(doc, &h.text, rows, drawn)
 			render_frame(&rc, false)
 			samples[i] = bfp_ms(t)
+			bfp_sync(&h.gfx)
 		}
 		bfp_dist(&out, "scroll_jump_end", samples[:20])
+		bfp_mem(&out, "jump")
 
 		// Scrollbar drag: a random fraction per frame, which is what a fast drag is.
 		for i in 0 ..< N {
@@ -22504,6 +22547,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)
 			render_frame(&rc, false)
 			samples[i] = bfp_ms(t)
+			bfp_sync(&h.gfx)
 		}
 		bfp_dist(&out, "scroll_drag", samples[:N])
 		bfp_mem(&out, "scroll")
@@ -22571,16 +22615,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// PROCESS (this exe, `fsmutate`) do one thing to it per cell -- a real other
 	// process, because that is what a log rotator is. The audit
 	// (docs/audits/2026-12-09/06-platform.md) measured the mapping row; the
-	// plain-handle row is the spec's proposal and had never been measured.
+	// plain-handle row is the spec's proposal and had never been measured. The
+	// mapping row went with the mapping (block-read swap, HANDOFF §6ea): nothing
+	// in the product maps a file any more. HANDOFF §6dn keeps its numbers (1224
+	// for every truncate and CREATE_ALWAYS).
 
-	// Above FILE_MMAP_THRESHOLD, so file_open_readonly really maps it.
+	// Above FILE_SOURCE_THRESHOLD, the size class the product reads by blocks.
 	@(private = "file")
 	LOCKPROBE_SIZE :: 17 * 1024 * 1024
 
 	@(private = "file")
 	Lock_Holder :: enum {
 		None,
-		Mapping, // plat.file_open_readonly itself: how doc_open holds a large file today
 		Plain, // one share-read|write|delete handle, no mapping: the spec's proposal
 		Exclusive, // share mode 0 -- the control, which every operation must fail against
 		// plat.File_Source (block-read spec T5, Amendment 1): opened, read through
@@ -22683,7 +22729,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		OPS :: len(plat.FSMUTATE_OPS)
 		cells: [Lock_Holder][OPS]Cell
-		not_mapped, not_held, src_wrong := 0, 0, 0
+		not_held, src_wrong := 0, 0
 		for holder in Lock_Holder {
 			for op, oi in plat.FSMUTATE_OPS {
 				free_all(context.temp_allocator)
@@ -22692,15 +22738,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					fmt.printfln("lockprobe: could not write the fixture %q: %v", path, err)
 					return bad + 1
 				}
-				fv: plat.File_View
 				hf: plat.Held_File
 				fsrc: ^plat.File_Source
 				held := true
 				switch holder {
 				case .None:
-				case .Mapping:
-					fv, held = plat.file_open_readonly(path)
-					if held && !fv.mapped {not_mapped += 1}
 				case .Plain:
 					hf, held = plat.file_hold(path, false)
 				case .Exclusive:
@@ -22723,7 +22765,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				if !held {not_held += 1}
 				code, ran := plat.process_run_wait(exe, []string{"fsmutate", op, path}, 60_000)
-				plat.file_close(&fv)
 				plat.file_hold_release(&hf)
 				if fsrc != nil {
 					if holder == .Source_Held {plat.file_source_release(fsrc)}
@@ -22735,7 +22776,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		lockprobe_clean(path)
 
 		fmt.printfln("--- lockprobe: %s (%s), %d-byte fixture, one child process per cell ---", dir, plat.volume_fs_name(dir), LOCKPROBE_SIZE)
-		fmt.printfln("%-24s %-9s %-9s %-9s %-9s %-9s %-9s", "op", "none", "mapping", "plain", "exclusive", "src-idle", "src-held")
+		fmt.printfln("%-24s %-9s %-9s %-9s %-9s %-9s", "op", "none", "plain", "exclusive", "src-idle", "src-held")
 		for op, oi in plat.FSMUTATE_OPS {
 			row := fmt.tprintf("%-24s", op)
 			for holder in Lock_Holder {
@@ -22760,7 +22801,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		lockprobe_check(&bad, not_held == 0, fmt.tprintf("every holder was established (%d refused)", not_held))
 		lockprobe_check(&bad, src_wrong == 0, fmt.tprintf("the idle file source held no handle, the held one did, when the op ran (%d wrong)", src_wrong))
-		lockprobe_check(&bad, not_mapped == 0, fmt.tprintf("the mapping holder was a real mapping on every run (%d were copies)", not_mapped))
 		lockprobe_check(&bad, refused == OPS, fmt.tprintf("control: a share-0 holder made every op fail (%d/%d)", refused, OPS))
 		lockprobe_check(&bad, ran_all == OPS * len(Lock_Holder), fmt.tprintf("every child ran to completion (%d/%d)", ran_all, OPS * len(Lock_Holder)))
 		lockprobe_check(&bad, honest == OPS * len(Lock_Holder), fmt.tprintf("every exit 0 left the file as its op should (%d/%d cells)", honest, OPS * len(Lock_Holder)))
@@ -23592,6 +23632,395 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
+	// --- extmutatetest: every outside operation on a file a tab shows (block-read
+	// spec §8, T8) ------------------------------------------------------------------
+	//
+	// THE RULE: Newtpad never locks the user's file, and a tab never shows a mix
+	// of two versions of it. Each row opens a 17 MB file through doc_open at the
+	// REAL threshold (no test switch: this is the product's own open), reads three
+	// regions so some blocks are cached and some are not, lets the source go idle,
+	// and has a SECOND PROCESS (fsmutate) do one thing to the file. Then:
+	//   2. the operation succeeded (exit 0): nothing held the file;
+	//   3. before any merge, every 64 KB of the buffer is the OLD bytes or a
+	//      refused read -- never a byte of the new file at an old offset;
+	//   4. after the frame loop's reaction and the watcher's merge: clean -> the
+	//      file as it is now (or, if it is gone, what could still be read: a
+	//      renamed file still reads through its ID); dirty and pinned -> old +
+	//      edit exactly; dirty and unpinned, hard -> src_damaged, no 'B';
+	//   5. a save: pinned -> the file is old + edit; unpinned and damaged ->
+	//      .Source_Changed and the disk untouched;
+	//   6. unpinned and damaged: the autosave keeps the previous backup.
+	// The process surviving all of it is the seventh assertion.
+
+	@(private = "file")
+	EXT_SIZE :: 17 << 20
+
+	@(private = "file")
+	EXT_EDIT_AT :: 1 << 20
+
+	@(private = "file")
+	Ext_Kind :: enum {
+		Clean,
+		Pinned,
+		Unpinned,
+	}
+
+	// The operations that leave the old bytes readable at their old offsets: a
+	// growth, and a rename (the source reopens by file ID).
+	@(private = "file")
+	ext_soft :: proc(op: string) -> bool {
+		return op == "extend" || op == "append" || op == "rename_away"
+	}
+
+	// The buffer, 64 KB at a time, against `want`: each step must be `want`'s
+	// bytes or a refused read (pt.fault). Returns the steps that were neither and
+	// whether any 'B' was served.
+	@(private = "file")
+	ext_splice_scan :: proc(d: ^Document, want: []u8) -> (spliced, refused: int, saw_b: bool) {
+		B :: base.SRC_BLOCK
+		buf := make([]u8, B)
+		defer delete(buf)
+		_ = base.pt_take_fault(&d.pt)
+		for at := 0; at < d.pt.length; at += B {
+			n := min(B, d.pt.length - at)
+			base.pt_read(&d.pt, at, buf[:n])
+			if base.pt_take_fault(&d.pt) {
+				refused += 1
+				continue
+			}
+			if st_has_b(buf[:n]) {saw_b = true}
+			if at + n > len(want) || string(buf[:n]) != string(want[at:][:n]) {spliced += 1}
+		}
+		return
+	}
+
+	@(private = "file")
+	ext_case :: proc(bad: ^int, dir, op: string, kind: Ext_Kind) {
+		path := st_path(dir, fmt.tprintf("ext-%s-%v.log", op, kind))
+		data := st_fixture(path, EXT_SIZE)
+		defer delete(data)
+		defer st_clean(path)
+		label := fmt.tprintf("%s/%v", op, kind)
+		a: App
+		defer app_destroy(&a)
+		d := new(Document)
+		ok: bool
+		d^, ok = doc_open(path)
+		if !ok || d.fsrc == nil {
+			st_chk(bad, false, fmt.tprintf("%s: precondition: the 17 MB file opens through the file source at the real threshold (ok %v)", label, ok))
+			if ok {doc_close(d)}
+			free(d)
+			return
+		}
+		app_add(&a, d)
+		dm_index_wait(d)
+		want := data
+		if kind != .Clean {
+			d.cursor, d.anchor = EXT_EDIT_AT, EXT_EDIT_AT
+			doc_insert_text(d, transmute([]u8)string(PNT_EDIT))
+			want = transmute([]u8)strings.concatenate({string(data[:EXT_EDIT_AT]), PNT_EDIT, string(data[EXT_EDIT_AT:])}, context.temp_allocator)
+		}
+		if kind == .Pinned {
+			pnt_settle(d)
+			st_chk(bad, plat.file_source_pinned(d.fsrc), fmt.tprintf("%s: precondition: the pin completed", label))
+		}
+		if kind == .Unpinned {
+			// A backup of old + edit, which a later autosave must not replace.
+			st_chk(bad, session_save(&a), fmt.tprintf("%s: precondition: the autosave wrote a backup", label))
+		}
+		// Three regions: cached, and the rest not.
+		probe: [256]u8
+		for off in ([]int{100, 8 << 20, EXT_SIZE - 300}) {base.pt_read(&d.pt, off, probe[:])}
+		dm_idle(d)
+		size_before := plat.file_stamp(path).size
+
+		code := st_mutate(op, path)
+		st_chk(bad, code == 0 && lockprobe_effect(op, path, size_before), fmt.tprintf("%s: the second process's operation succeeded and did what it says (exit %d)", label, code))
+
+		// Twice: as cached, then with the cache dropped (what a tab switch does,
+		// doc_deactivate), so every block is read from the disk at least once.
+		spliced, refused, saw_b := ext_splice_scan(d, want)
+		if plat.file_source_state(d.fsrc) < .Changed {plat.file_source_trim(d.fsrc)}
+		s2, r2, b2 := ext_splice_scan(d, want)
+		st_chk(bad, spliced + s2 == 0 && !saw_b && !b2, fmt.tprintf("%s: no splice -- every 64 KB step is the old bytes or refused, cached and from disk (%d+%d spliced, %d+%d refused, a 'B' served %v)", label, spliced, s2, refused, r2, saw_b || b2))
+
+		// The frame loop: the fault reaction and the pin poll, then the watcher's
+		// merge, then the reaction again (a reload may have been asked for).
+		t: plat.Text
+		pnt_frame(d)
+		if now, changed := watch_poll(d.path, d.disk_stamp); changed {
+			// main.odin's order: a file gone from the path only marks the tab.
+			if now.ok {doc_take_disk_change(d, now, &t)} else {d.disk_gone = true}
+		}
+		pnt_frame(d)
+		body := pnt_body(d)
+		_ = base.pt_take_fault(&d.pt)
+		disk, exists := plat.file_read_all(path, context.temp_allocator)
+		switch kind {
+		case .Clean:
+			if exists {
+				st_chk(bad, body == string(disk) && !d.src_damaged, fmt.tprintf("%s: clean -> the buffer is the file as it is now (%d bytes, disk %d)", label, len(body), len(disk)))
+			} else if op == "rename_away" {
+				st_chk(bad, body == string(data) && d.disk_gone, fmt.tprintf("%s: clean, renamed away -> the old content, read through the file ID, and disk_gone %v", label, d.disk_gone))
+			} else {
+				_, _, b3 := ext_splice_scan(d, data)
+				st_chk(bad, d.disk_gone && !b3 && !st_has_b(transmute([]u8)body), fmt.tprintf("%s: clean, deleted -> disk_gone %v, what was cached and nothing else", label, d.disk_gone))
+			}
+		case .Pinned:
+			st_chk(bad, body == string(want) && !d.src_damaged && (d.disk_changed || d.disk_gone), fmt.tprintf("%s: pinned -> old + edit exactly (%v), not damaged, the change reported (changed %v, gone %v)", label, body == string(want), d.disk_changed, d.disk_gone))
+		case .Unpinned:
+			if ext_soft(op) {
+				st_chk(bad, !d.src_damaged && body == string(want), fmt.tprintf("%s: unpinned, soft -> not damaged, old + edit (%v)", label, body == string(want)))
+			} else {
+				st_chk(bad, d.src_damaged && !st_has_b(transmute([]u8)body), fmt.tprintf("%s: unpinned, hard -> src_damaged %v, no byte of the new file", label, d.src_damaged))
+			}
+		}
+
+		if kind == .Clean {return}
+		damaged := d.src_damaged
+		if kind == .Unpinned && damaged {
+			dir_s, _ := session_dir()
+			bpath := fmt.tprintf("%s\\backups\\backup-%d", dir_s, max(d.backup_slot - 1, 0))
+			before, _ := plat.file_read_all(bpath, context.temp_allocator)
+			session_save(&a)
+			after, _ := plat.file_read_all(bpath, context.temp_allocator)
+			st_chk(bad, len(before) > 0 && string(before) == string(after) && string(after) == string(want), fmt.tprintf("%s: the autosave kept the previous backup, old + edit (%d bytes, unchanged %v)", label, len(after), string(before) == string(after)))
+		}
+		disk0, _ := plat.file_read_all(path, context.temp_allocator)
+		serr := doc_save_err(d, path)
+		saved, _ := plat.file_read_all(path, context.temp_allocator)
+		if damaged {
+			st_chk(bad, serr == .Source_Changed && string(saved) == string(disk0), fmt.tprintf("%s: the save is refused (%v) and the file on disk is untouched", label, serr))
+		} else {
+			st_chk(bad, serr == .None && string(saved) == string(want), fmt.tprintf("%s: the save writes old + edit (%v, %d bytes)", label, serr, len(saved)))
+		}
+	}
+
+	// THE HASHES-NOT-READY GUARD (doc_absorb_append): a growth that arrives before
+	// the index's hash pass has published every stride. Row 1: no index ever ran,
+	// and the file was rewritten in place (same ID) with one byte changed between
+	// the verify samples and grown -- the samples cannot see it, only the hashes
+	// could, and there are none: the absorb must refuse and the document reload.
+	// Row 2: the pass is running (stalled by index_hash_hook): the merge WAITS --
+	// no absorb, no reload -- and absorbs once the pass is done.
+	@(private = "file")
+	ext_hashes_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a growth before the stride hashes are ready --")
+		{
+			path := st_path(dir, "nohash.log")
+			src := st_path(dir, "nohash.src")
+			data := st_fixture(path, EXT_SIZE)
+			defer delete(data)
+			defer {st_clean(path);os.remove(src)}
+			d, ok := doc_open(path)
+			if !ok || d.fsrc == nil {
+				st_chk(bad, false, "nohash: precondition: opens through the file source")
+				if ok {doc_close(&d)}
+				return
+			}
+			defer doc_close(&d)
+			regs := verify_regions(len(data))
+			off := (regs[2 + 3].off + regs[2 + 3].len + regs[2 + 4].off) / 2
+			theirs := make([]u8, len(data) + 10 * 10)
+			defer delete(theirs)
+			copy(theirs, data)
+			for i in len(data) ..< len(theirs) {theirs[i] = '\n'}
+			theirs[off] = 'B'
+			_ = os.write_entire_file(src, theirs)
+			st_chk(bad, !doc_hashes_ready(&d) && d.idx.th == nil && off > regs[2 + 3].off + regs[2 + 3].len && off < regs[2 + 4].off, fmt.tprintf("nohash: precondition: no index ran, no stride hash published, the changed byte (%d) in no sampled region", off))
+			// The changed stride is on screen (cached): absorbed, it would keep
+			// showing the old byte beside the new tail.
+			probe: [16]u8
+			base.pt_read(&d.pt, off - 8, probe[:])
+			code := st_mutate("rewrite_from", path, src)
+			reloads := doc_reload_count
+			dm_merge(&d)
+			one: [1]u8
+			base.pt_read(&d.pt, off, one[:])
+			body := pnt_body(&d)
+			st_chk(bad, code == 0 && d.appended == 0 && doc_reload_count == reloads + 1 && body == string(theirs) && one[0] == 'B', fmt.tprintf("nohash: refused as an append and reloaded (exit %d, appended %d, reloads +%d), the buffer is the file (%v), the changed byte on screen is the new one (%q)", code, d.appended, doc_reload_count - reloads, body == string(theirs), rune(one[0])))
+		}
+		{
+			path := st_path(dir, "hashwait.log")
+			data := st_fixture(path, EXT_SIZE)
+			defer delete(data)
+			defer st_clean(path)
+			intrinsics.atomic_store(&ext_hash_gate, true)
+			index_hash_hook = proc(k: int) {
+				for intrinsics.atomic_load(&ext_hash_gate) {time.sleep(time.Millisecond)}
+			}
+			defer index_hash_hook = nil
+			d, ok := doc_open(path)
+			if !ok || d.fsrc == nil {
+				intrinsics.atomic_store(&ext_hash_gate, false)
+				st_chk(bad, false, "hashwait: precondition: opens through the file source")
+				if ok {doc_close(&d)}
+				return
+			}
+			defer doc_close(&d)
+			doc_index_start(&d)
+			for t0 := time.tick_now(); !doc_index_done(&d) && pnt_within(t0); {time.sleep(time.Millisecond)}
+			st_chk(bad, doc_index_done(&d) && doc_hashes_pending(&d), "hashwait: precondition: the count is done and the hash pass is stalled before its first stride")
+			code := st_mutate("append", path)
+			reloads := doc_reload_count
+			n0 := d.pt.length
+			dm_merge(&d)
+			st_chk(bad, code == 0 && d.pt.length == n0 && d.appended == 0 && doc_reload_count == reloads && dm_poll_changed(&d), fmt.tprintf("hashwait: the merge waits -- no absorb, no reload, and the watcher still sees the change (length %d -> %d, reloads +%d)", n0, d.pt.length, doc_reload_count - reloads))
+			intrinsics.atomic_store(&ext_hash_gate, false)
+			for t0 := time.tick_now(); doc_hashes_pending(&d) && pnt_within(t0); {time.sleep(time.Millisecond)}
+			dm_merge(&d)
+			disk, _ := plat.file_read_all(path, context.temp_allocator)
+			st_chk(bad, doc_hashes_ready(&d) && d.appended == len(plat.FSMUTATE_APPEND_LINE) && doc_reload_count == reloads && pnt_body(&d) == string(disk), fmt.tprintf("hashwait: once the pass is done the growth is absorbed (appended %d, reloads +%d)", d.appended, doc_reload_count - reloads))
+		}
+	}
+
+	@(private = "file")
+	ext_hash_gate: bool // atomic
+
+	// A SAVE KEEPS THE UNDO HISTORY (doc_pin_settle). A 20 MB file through the
+	// file source, one edit, and a save straight after it -- before any frame, so
+	// the pin was never started. The save replaces the file the source was
+	// reading; the undo snapshot is a piece tree over the OLD file's offsets.
+	// Then the frame loop's reaction to every read of the buffer, cache dropped,
+	// and Ctrl+Z: the buffer must be the file as it was opened, with no reload,
+	// and Ctrl+Y must give the saved file back.
+	@(private = "file")
+	ext_save_undo_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a save keeps the undo history --")
+		path := st_path(dir, "saveundo.log")
+		data := st_fixture(path, 20 << 20)
+		defer delete(data)
+		defer st_clean(path)
+		a: App
+		defer app_destroy(&a)
+		d := new(Document)
+		ok: bool
+		d^, ok = doc_open(path)
+		if !ok || d.fsrc == nil {
+			st_chk(bad, false, fmt.tprintf("saveundo: precondition: the 20 MB file opens through the file source (ok %v)", ok))
+			if ok {doc_close(d)}
+			free(d)
+			return
+		}
+		app_add(&a, d)
+		dm_index_wait(d)
+		d.cursor, d.anchor = EXT_EDIT_AT, EXT_EDIT_AT
+		doc_insert_text(d, transmute([]u8)string(PNT_EDIT))
+		want := strings.concatenate({string(data[:EXT_EDIT_AT]), PNT_EDIT, string(data[EXT_EDIT_AT:])}, context.temp_allocator)
+		pst, _, _, _ := plat.file_source_pin_poll(d.fsrc)
+		reloads := doc_reload_count
+		serr := doc_save_err(d, path)
+		saved, _ := plat.file_read_all(path, context.temp_allocator)
+		st_chk(bad, pst == .None && serr == .None && string(saved) == want, fmt.tprintf("saveundo: the save, with no pin started before it (%v), wrote old + edit (%v, %v)", pst, serr, string(saved) == want))
+		dm_idle(d)
+		if plat.file_source_state(d.fsrc) < .Changed {plat.file_source_trim(d.fsrc)}
+		pnt_frame(d)
+		after_save := pnt_body(d)
+		pnt_frame(d)
+		_, changed := watch_poll(d.path, d.disk_stamp)
+		doc_undo(d)
+		pnt_frame(d)
+		undone := pnt_body(d)
+		pnt_frame(d)
+		st_chk(bad, after_save == want && !changed && doc_reload_count == reloads && !d.src_damaged && undone == string(data), fmt.tprintf("saveundo: after the save the buffer is the file (%v), the watcher sees nothing (%v), no reload (+%d), and Ctrl+Z gives the file as opened (%v, %d bytes)", after_save == want, !changed, doc_reload_count - reloads, undone == string(data), len(undone)))
+		doc_redo(d)
+		st_chk(bad, pnt_body(d) == want && d.pt.length == len(want), "saveundo: Ctrl+Y gives the saved file back")
+	}
+
+	@(private = "file")
+	ext_mutate_test_run :: proc() -> int {
+		bad := 0
+		dir := fmt.aprintf("%s\\newtpad-extmutate-%d", os.get_env("TEMP", context.temp_allocator), os.get_pid())
+		defer delete(dir)
+		if !os.exists(dir) {_ = os.make_directory(dir)}
+		defer os.remove(dir)
+		spool_sweep()
+		st_chk(&bad, doc_source_threshold == plat.FILE_SOURCE_THRESHOLD && EXT_SIZE > plat.FILE_SOURCE_THRESHOLD, fmt.tprintf("precondition: the real threshold (%d), and the fixture above it (%d)", doc_source_threshold, EXT_SIZE))
+		for op in plat.FSMUTATE_OPS {
+			for kind in Ext_Kind {
+				fmt.printfln("-- %s, %v --", op, kind)
+				doc_pin_disabled = kind == .Unpinned
+				ext_case(&bad, dir, op, kind)
+				doc_pin_disabled = false
+				free_all(context.temp_allocator)
+			}
+		}
+		ext_hashes_part(&bad, dir)
+		free_all(context.temp_allocator)
+		ext_save_undo_part(&bad, dir)
+		// Leave the scratch session empty (no backups of these fixtures).
+		empty: App
+		app_new_scratch(&empty)
+		session_save(&empty)
+		app_destroy(&empty)
+		return bad
+	}
+
+	// --- srcidletest: no handle while idle (block-read spec Amendment 1, T8) -----
+	//
+	// A tab shows a 17 MB file, indexed and scrolled: once the source has been
+	// idle for its idle time it holds no handle, so a second process renames a
+	// new file over it -- the case a held handle refuses with error 5 (lockprobe's
+	// held row). Then the same during a long background job: the job's holds are
+	// sliced, so a rename-over with a short retry budget lands while it runs.
+	@(private = "file")
+	src_idle_test_run :: proc() -> int {
+		bad := 0
+		dir := fmt.aprintf("%s\\newtpad-srcidle-%d", os.get_env("TEMP", context.temp_allocator), os.get_pid())
+		defer delete(dir)
+		if !os.exists(dir) {_ = os.make_directory(dir)}
+		defer os.remove(dir)
+		{
+			fmt.println("-- idle: a rename-over by a second process lands while the tab is open --")
+			path := st_path(dir, "idle.log")
+			data := st_fixture(path, EXT_SIZE)
+			defer delete(data)
+			defer st_clean(path)
+			d, ok := doc_open(path)
+			if ok && d.fsrc != nil {
+				defer doc_close(&d)
+				dm_index_wait(&d)
+				probe: [4096]u8
+				for off in ([]int{0, 5 << 20, EXT_SIZE - 5000}) {base.pt_read(&d.pt, off, probe[:])}
+				st_chk(&bad, doc_index_done(&d) && doc_hashes_ready(&d), "precondition: indexed, hashed, and three regions read")
+				st_idle()
+				held := plat.file_source_handle_open(d.fsrc)
+				code := st_mutate("move_over", path)
+				st_chk(&bad, !held && code == 0, fmt.tprintf("after %d ms idle the source holds no handle (%v), and a second process renamed a new file over it (exit %d, want 0)", plat.FILE_SOURCE_IDLE_MS, !held, code))
+				code2 := st_mutate("rename_away", path)
+				st_chk(&bad, code2 == 0, fmt.tprintf("...and renamed it away (exit %d)", code2))
+			} else {
+				st_chk(&bad, false, fmt.tprintf("precondition: opens through the file source (ok %v)", ok))
+				if ok {doc_close(&d)}
+			}
+		}
+		{
+			fmt.println("-- during the index: sliced holds let a rename-over land within a short budget --")
+			path := st_path(dir, "busy.log")
+			data := st_fixture(path, EXT_SIZE)
+			defer delete(data)
+			defer st_clean(path)
+			// Slow the hash pass to ~20 ms a window, so the job outlives the
+			// second process's start.
+			index_hash_hook = proc(k: int) {time.sleep(20 * time.Millisecond)}
+			defer index_hash_hook = nil
+			d, ok := doc_open(path)
+			if ok && d.fsrc != nil {
+				defer doc_close(&d)
+				doc_index_start(&d)
+				for t0 := time.tick_now(); !doc_index_done(&d) && pnt_within(t0); {time.sleep(time.Millisecond)}
+				running := doc_hashes_pending(&d)
+				code := st_mutate("move_over_retry", path, "1000")
+				still := doc_hashes_pending(&d) || plat.file_source_state(d.fsrc) >= .Changed
+				st_chk(&bad, running && code == 0 && still, fmt.tprintf("the hash pass was running (%v), and a rename-over with a 1000 ms budget landed (exit %d) while it ran or as it stopped (%v)", running, code, still))
+			} else {
+				st_chk(&bad, false, fmt.tprintf("precondition: opens through the file source (ok %v)", ok))
+				if ok {doc_close(&d)}
+			}
+		}
+		return bad
+	}
+
 	// --- pintest: the pin, end to end through a document (block-read spec T7, §8) ---
 	//
 	// THE RULE: a document with unsaved edits never depends on bytes another
@@ -23680,7 +24109,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if !os.exists(dir) {_ = os.make_directory(dir)}
 		defer os.remove(dir)
 		doc_source_threshold = 1
-		defer doc_source_threshold = max(int)
+		defer doc_source_threshold = plat.FILE_SOURCE_THRESHOLD
 		spool_sweep()
 		B :: base.SRC_BLOCK
 
@@ -23966,7 +24395,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	commit_inject: Commit_Inject
 
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
-	// caller should then exit). `seh_install` has already run in main.
+	// caller should then exit).
 	//
 	// THE CLIPBOARD SWITCH. Every mode runs on the virtual clipboard
 	// (platform/clipboard.odin) except `clipboardrealtest`; a command line that
@@ -24066,17 +24495,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		if os.args[1] == "clipguardtest" {
 			return mode_done("clipguardtest", clipboard_guard_run())
-		}
-
-		// `newtpad sehtest` proves the SEH guard catches a real page fault.
-		if os.args[1] == "sehtest" {
-			// The bool was printed and never checked. A false here means the guard
-			// standing between a mapped-file page fault and a hard crash is not
-			// working -- the single worst thing this mode could discover, reported at
-			// exit 0.
-			caught := plat.seh_selftest()
-			fmt.printfln("seh guard caught + zero-filled a page fault: %v  %s", caught, "OK" if caught else "FAIL")
-			return mode_done("sehtest", 0 if caught else 1)
 		}
 
 		// `newtpad regextest` times an incremental regex find over a synthetic buffer
@@ -38258,7 +38676,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// See big_file_perf_mode. Matched on the name alone and refusing when
 		// short, for the reason drawcount's arm above gives.
 		if os.args[1] == "bigfileperf" {
-			USAGE :: "usage: newtpad bigfileperf <file> <out.txt> [--cold] [--purgeprobe]"
+			USAGE :: "usage: newtpad bigfileperf <file> <out.txt> [--cold] [--purgeprobe] [--gpusync]"
 			if len(os.args) < 4 {
 				fmt.eprintln(USAGE)
 				return true
@@ -38271,6 +38689,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					cold = true
 				case "--purgeprobe":
 					probe = true
+				case "--gpusync":
+					bfp_gpusync = true
 				case:
 					fmt.eprintln(USAGE)
 					return true
@@ -38318,6 +38738,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// live in a directory under %TEMP% that it removes. ~6 s.
 		if os.args[1] == "srctest" {
 			return mode_done("srctest", src_test_run())
+		}
+
+		// `newtpad extmutatetest` -- every outside operation on a 17 MB file a tab
+		// shows, clean / dirty-pinned / dirty-unpinned (block-read spec §8, T8):
+		// ext_mutate_test_run. Needs NEWTPAD_SESSION_DIR (spool, backups).
+		if os.args[1] == "extmutatetest" {
+			if !require_scratch_session("extmutatetest") {return true}
+			return mode_done("extmutatetest", ext_mutate_test_run())
+		}
+
+		// `newtpad srcidletest` -- no handle while idle: a second process's
+		// rename-over lands while a tab shows the file (src_idle_test_run).
+		if os.args[1] == "srcidletest" {
+			return mode_done("srcidletest", src_idle_test_run())
 		}
 
 		// `newtpad pintest` -- the pin through a document (block-read spec T7):

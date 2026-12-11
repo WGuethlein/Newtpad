@@ -136,8 +136,6 @@ main :: proc() {
 	// ENDED, not the one about to start.
 	perf_init()
 	defer perf_dump()
-	plat.seh_install() // arm the mapped-read fault guard before any file opens
-	perf_mark("start: seh_install")
 
 	if len(os.args) > 1 && (os.args[1] == "--version" || os.args[1] == "-v" || os.args[1] == "version") {
 		fmt.println("Newtpad", NEWTPAD_VERSION) // console builds only; the GUI shows it in Settings
@@ -306,7 +304,7 @@ main :: proc() {
 			built := false
 			if !h.modified && h.path != "" {
 				// Clean tab: no bytes travelled, so reopen from the file. This is
-				// also what puts a large file back on the mmap path rather than
+				// also what puts a large file back on the file source rather than
 				// leaving it as one heap copy carried across the boundary.
 				d^, built = doc_open(h.path)
 			}
@@ -1454,9 +1452,8 @@ main :: proc() {
 				continue
 			}
 			d.disk_gone = false
-			// An open grid cell is SETTLED first (committed if typed into), then off
-			// the mapping -- while we hold it, the other writer cannot rotate or
-			// replace the file -- then the merge. One proc, doc_take_disk_change, so
+			// An open grid cell is SETTLED first (committed if typed into), then the
+			// merge. One proc, doc_take_disk_change, so
 			// the tests drive this order; see it for why the cell commits rather than
 			// cancels.
 			//
@@ -1627,16 +1624,17 @@ main :: proc() {
 			break
 		}
 
-		// A mapped read may have faulted during this frame's draw/search (file
-		// truncated or decompression-broken underneath us). Detach from the map
-		// into a private copy so we never fault again; next frame draws that.
+		// A read of a file source may have been refused during this frame's
+		// draw/search (the file changed underneath it, an I/O error): the
+		// document reacts -- reload if clean, src_damaged if dirty and unpinned
+		// (doc_source_fault). Next frame draws that.
 		if doc_fault_pending(doc) {
 			doc_recover_from_fault(doc)
 			fmt.eprintln("Newtpad: file changed on disk mid-read; showing a recovered copy")
 		}
 		// The pin (block-read spec T7): every tab with unsaved edits over a file
 		// source gets its original copied to a private spool -- background tabs
-		// too. A no-op for memory and mapped documents. Never changes the tab.
+		// too. A no-op for memory documents. Never changes the tab.
 		for d in app.docs {if d != nil {doc_pin_poll(d)}}
 
 		// Autosave the session once input has settled (primary instance only).

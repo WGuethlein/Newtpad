@@ -2,10 +2,9 @@
 // no handle held while idle (block-read spec, docs/superpowers/specs/
 // 2026-12-09-block-read-source-design.md, section 2, Amendment 1 and Amendment 2).
 //
-// NOTHING IN THE PRODUCT USES THIS YET. Documents still map their file
-// (file_open_readonly); the swap is the spec's T8. A test switch in doc.odin
-// (doc_source_threshold) opens documents through it so the stride hashes (T6)
-// and the pin (T7) are exercised end to end before the swap.
+// Every UTF-8 file of FILE_SOURCE_THRESHOLD or more on a local fixed NTFS/ReFS
+// volume is opened through this (doc_open, since the spec's T8, HANDOFF §6ea);
+// everything else is a private copy (file_open_readonly). Nothing maps a file.
 //
 // WHAT IT PROMISES
 //   - Reads never fault and never serve a byte of a different version of the
@@ -38,8 +37,12 @@
 //     of a stream read, is compared with the hash the index worker published
 //     for that stride (when it has). This is what catches a same-ID rewrite that
 //     keeps the file at least as large, which size and mtime report as Grown.
-//     The window that remains: a stride not yet hashed, changed in place, read
-//     before the index reaches it (spec D10).
+//     Since T8 the index worker counts lines first and publishes the hashes in a
+//     second pass after `done` (doc.odin index_hash_pass), so the count is not
+//     slowed by hashing. The window that remains: a stride not yet hashed,
+//     changed in place, read before the hash pass reaches it (spec D10, now
+//     lasting until the pass, not the count, reaches the stride). A growth that
+//     arrives before the pass is done waits for it (doc_hashes_pending).
 //   - A TRANSIENT sharing violation on reopen (error 32/33: another program
 //     holds the file share-none for a moment) is retried briefly and then the
 //     read is refused WITHOUT going hard: the next read tries again.
@@ -108,6 +111,24 @@ foreign kernel32_src {
 	CloseThreadpoolTimer :: proc(pti: rawptr) ---
 	OpenFileById :: proc(hVolumeHint: win.HANDLE, lpFileId: ^File_Id_Descriptor, dwDesiredAccess, dwShareMode: win.DWORD, lpSecurityAttributes: rawptr, dwFlagsAndAttributes: win.DWORD) -> win.HANDLE ---
 	GetVolumePathNameW :: proc(lpszFileName: win.wstring, lpszVolumePathName: [^]u16, cchBufferLength: win.DWORD) -> win.BOOL ---
+	GetVolumeInformationByHandleW :: proc(hFile: win.HANDLE, lpVolumeNameBuffer: [^]u16, nVolumeNameSize: win.DWORD, lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags: ^win.DWORD, lpFileSystemNameBuffer: [^]u16, nFileSystemNameSize: win.DWORD) -> win.BOOL ---
+}
+
+// Block reads only on a local NTFS or ReFS volume (owner's decision on spec D3 /
+// D8): a held handle on FAT/exFAT can block delete-then-recreate and "Safely
+// remove", and a main-thread miss on a network volume can block for the SMB
+// redirector timeout. Asked of the handle, so a junction or a mount point is
+// judged by where the file really lives.
+@(private = "file")
+fs_supports_source :: proc(h: win.HANDLE) -> bool {
+	name: [32]u16
+	if !GetVolumeInformationByHandleW(h, nil, 0, nil, nil, nil, &name[0], len(name)) {return false}
+	eq :: proc(w: []u16, s: string) -> bool {
+		if len(w) < len(s) + 1 || w[len(s)] != 0 {return false}
+		for c, i in transmute([]u8)s {if w[i] != u16(c) {return false}}
+		return true
+	}
+	return eq(name[:], "NTFS") || eq(name[:], "ReFS")
 }
 
 // 64 KB x 128 = 8 MB per source at most, allocated slot by slot as they fill.
@@ -333,8 +354,11 @@ wclone :: proc(w: []u16) -> []u16 {
 // byte is read (06-03) and is what every later open must still match. The
 // handle stays open as the first burst's (the caller sniffs the head next) and
 // closes on the idle timer like any other. Refused on a volume that gives no
-// file ID (Amendment 2): every reopen is by that ID.
+// file ID (Amendment 2): every reopen is by that ID. Refused too, so the caller
+// takes a private copy instead, anywhere but a local fixed NTFS/ReFS volume
+// (fs_supports_source).
 file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, ok: bool) {
+	if !drive_is_fixed_live(path) {return}
 	w := wide_path(path, context.allocator)
 	h, _ := open_overlapped(w)
 	if h == nil {
@@ -343,15 +367,16 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	}
 	st := handle_stamp(h)
 	when NEWTPAD_TESTS {if file_source_force_no_id {st.vol, st.id = 0, {}}}
-	vbuf: [1024]u16
-	if !st.ok || !file_stamp_has_id(st) || !GetVolumePathNameW(w, &vbuf[0], len(vbuf)) {
+	root: []u16
+	if st.ok && file_stamp_has_id(st) && fs_supports_source(h) {root = volume_root(path, w, st.vol)}
+	if root == nil {
 		win.CloseHandle(h)
 		free(rawptr(w))
 		return
 	}
 	fs = new(File_Source)
 	fs.wpath = w
-	fs.vol_root = wclone(vbuf[:])
+	fs.vol_root = root
 	fs.ident = st
 	fs.len = int(st.size)
 	fs.hashes = base.stride_hashes_make(fs.len)
@@ -370,10 +395,36 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	return fs, st, true
 }
 
+// The root of the volume `path` is on, NUL-terminated: the hint handle every
+// reopen by ID needs. GetVolumePathNameW answers it, but costs 0.85 ms on this
+// machine (measured in file_source_open, 2026-12-10), more than the rest of the
+// open together. So the drive letter's root is tried first: it is the answer
+// unless a volume is mounted in a folder on the way, and the volume serial says
+// which -- the root's, read the same way as the file's (handle_stamp), must
+// match. A mismatch, or a root that will not open, asks Windows. nil on failure.
+@(private = "file")
+volume_root :: proc(path: string, w: win.wstring, vol: u64) -> []u16 {
+	if len(path) >= 2 && path[1] == ':' {
+		r := []u16{u16(path[0]), ':', '\\', 0}
+		rh := win.CreateFileW(win.wstring(raw_data(r)), win.FILE_READ_ATTRIBUTES, SHARE_ALL_FS, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, nil)
+		if rh != win.INVALID_HANDLE_VALUE {
+			rst := handle_stamp(rh)
+			win.CloseHandle(rh)
+			if rst.ok && rst.vol == vol {return wclone(r)}
+		}
+	}
+	vbuf: [1024]u16
+	if !GetVolumePathNameW(w, &vbuf[0], len(vbuf)) {return nil}
+	return wclone(vbuf[:])
+}
+
 // The BOM length, after the sniff: source offset 0 is file offset `skip`.
 // Drops anything cached, whose block numbers were in the old coordinates, and
 // the stride hashes, which were sized for the old length. Before any reader.
+// Nothing to drop when the offset does not move (no BOM, the usual case): the
+// arrays made at the open are already the right size.
 file_source_set_skip :: proc(fs: ^File_Source, skip: int) {
+	if clamp(skip, 0, int(fs.ident.size)) == fs.skip {return}
 	fs.skip = clamp(skip, 0, int(fs.ident.size))
 	fs.len = int(fs.ident.size) - fs.skip
 	base.stride_hashes_free(&fs.hashes)

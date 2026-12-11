@@ -97,6 +97,13 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 		// Never discard the user's edits silently. Mark and let them choose.
 		d.disk_changed = true
 		d.disk_stamp = stamp
+	} else if doc_hashes_pending(d) && stamp.ok && stamp.size > d.disk_stamp.size {
+		// A file source whose stride hashes are still being published (the
+		// index's hash pass): a growth cannot be verified yet, and a reload would
+		// restart the index and the pass it is waiting for -- on a multi-GB log
+		// growing every second, forever. So nothing happens: disk_stamp stays,
+		// and the watcher reports the change again on its next poll, by when the
+		// pass may be done. A shrink or a rewrite does not wait (it reloads).
 	} else if doc_absorb_append(d, stamp) {
 		// Absorbed, and only after proving it was an append (06-01). It set
 		// disk_stamp itself, to the bytes it actually took.
@@ -112,11 +119,10 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 // doc_absorb_append may append [old, new) only if the disk's [0, old) is still
 // the buffer. The question is what to compare the disk against.
 //
-//   - A MEMORY-BACKED buffer (copied at open, or detached from a mapping BEFORE
-//     the change was made): pt_read. Its bytes are private and the document is
-//     unmodified, so they are the file as it was. IN FULL up to VERIFY_FULL_MAX,
-//     which is FILE_MMAP_THRESHOLD: every document the open copied rather than
-//     mapped is compared byte for byte, so a same-ID in-place rewrite (an
+//   - A MEMORY-BACKED buffer (copied at open): pt_read. Its bytes are private and
+//     the document is unmodified, so they are the file as it was. IN FULL up to
+//     VERIFY_FULL_MAX, which is FILE_SOURCE_THRESHOLD: every document the open
+//     copied because it was small is compared byte for byte, so a same-ID in-place rewrite (an
 //     ordinary CREATE_ALWAYS save, Python's 'w', .NET WriteAllText) that grows
 //     the file is refused wherever it changed a byte. It used to be 1 MB and
 //     sampled above that, and a 2.5 MB file whose one changed byte fell between
@@ -125,33 +131,24 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 //     program's change. Cost, measured (HANDOFF §6dj): a full verify of 16 MB
 //     from a warm cache is the figure recorded there, paid only when the file
 //     GREW and at most once per watcher poll (WATCH_INTERVAL_MS), however fast
-//     the file grows -- the poll coalesces growth. Above FILE_MMAP_THRESHOLD a
-//     memory-backed buffer is one the open copied off a non-fixed drive, or one
-//     detached from a mapping; it keeps the head, the tail and VERIFY_SAMPLES
+//     the file grows -- the poll coalesces growth. Above FILE_SOURCE_THRESHOLD a
+//     memory-backed buffer is one the open copied off a volume a file source
+//     refuses, or transcoded; it keeps the head, the tail and VERIFY_SAMPLES
 //     sampled regions (verify_regions), because reading a multi-GB file over SMB
-//     once a second is not a price to pay for a log. That is the mapped class's
-//     honest limit, below, not the copied class's.
-//   - A MAPPED original (doc.vsnap != nil): NEVER pt_read. The mapping is the
-//     file's own pages, coherent with every write another program makes, so it
-//     already holds the new bytes and comparing it with the disk compares the
-//     file with itself -- vacuously equal. (main.odin detaches the mapping just
-//     before the merge, and the private copy that makes is taken AFTER the
-//     change, so the same holds for it.) The witness is the bytes captured at
-//     open: verify_snap_capture copies the same regions into private memory
-//     while they still describe the file the buffer was built from.
+//     once a second is not a price to pay for a log.
+//   - A FILE SOURCE (doc.vsnap != nil): NEVER pt_read. The source reads the file
+//     itself, so comparing it with the disk compares the file with itself --
+//     vacuously equal -- and its cache would serve old blocks beside new ones: a
+//     splice. The witness is the bytes captured at open (verify_snap_capture
+//     copies the regions into private memory while they still describe the file
+//     the buffer was built from) and the stride hashes, which the growth WAITS
+//     for (doc_hashes_pending) until the index's hash pass has published all.
 //
-// Memory for a mapped document: two VERIFY_EDGE edges plus VERIFY_SAMPLES
-// samples of VERIFY_SAMPLE bytes = 128 KB + 128 KB = 256 KB, one allocation,
-// only for files of FILE_MMAP_THRESHOLD (16 MB) or more -- at most 1.6% of the
-// file. Cost per growth: the same 256 KB read and compared, about 100 us warm.
-//
-// On TODAY's mapping a same-ID in-place rewrite shows up in the detached copy
-// too, so the vacuous compare would still have produced the file's bytes; what
-// it gets wrong is the decision -- absorbing, and keeping every offset derived
-// from the old bytes -- rather than reloading. The block-read spec's file
-// source (T8) reads cached old blocks beside fresh ones, and there the vacuous
-// compare is a splice. The witness is built now so that swap inherits it.
-VERIFY_FULL_MAX :: plat.FILE_MMAP_THRESHOLD
+// Memory for a file source: two VERIFY_EDGE edges plus VERIFY_SAMPLES samples
+// of VERIFY_SAMPLE bytes = 128 KB + 128 KB = 256 KB, one allocation, only for
+// files of FILE_SOURCE_THRESHOLD (16 MB) or more -- at most 1.6% of the file.
+// Cost per growth: the same 256 KB read and compared, about 100 us warm.
+VERIFY_FULL_MAX :: plat.FILE_SOURCE_THRESHOLD
 // The full compare's chunk: two buffers of this, never two of the file.
 VERIFY_CHUNK :: 256 * 1024
 VERIFY_EDGE :: 64 * 1024
@@ -177,7 +174,7 @@ verify_regions :: proc(L: int) -> (r: [2 + VERIFY_SAMPLES]Verify_Region) {
 	return
 }
 
-// What a mapped document's file looked like at open, region by region. `len`
+// What a file-source document's file looked like at open, region by region. `len`
 // is the document length the samples were placed against; the tail region is
 // moved to the new end after every absorb. len < 0: the capture itself faulted,
 // so nothing can be verified and every growth reloads.
@@ -196,8 +193,7 @@ verify_slot :: proc(i: int) -> int {
 	return 2 * VERIFY_EDGE + (i - 2) * VERIFY_SAMPLE
 }
 
-// Captured through the source's own read: a mapping's goes through the SEH guard
-// (a guarded source), a file source's is a stream read checked like any other.
+// Captured through the source's own read, a stream read checked like any other.
 // A short read means the capture itself failed.
 verify_snap_capture :: proc(src: ^base.Source) -> ^Verify_Snap {
 	s := new(Verify_Snap)
@@ -218,10 +214,8 @@ verify_snap_free :: proc(s: ^^Verify_Snap) {
 	s^ = nil
 }
 
-// After an absorb of `chunk`. Once the original no longer aliases the mapping,
-// pt_read is a real witness again and the snapshot goes; while it still does,
-// the tail region moves to the new end, so the bytes just absorbed are checked
-// on the next growth too.
+// After an absorb of `chunk`: the tail region moves to the new end, so the
+// bytes just absorbed are checked on the next growth too.
 verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	s := doc.vsnap
 	if s == nil {return}
@@ -242,10 +236,10 @@ verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	s.regs[1] = {L - e, e}
 }
 
-// THE STRIDE HASHES (block-read spec T6) narrow the mapped class's honest limit.
-// The index worker hashes every 64 KB stride of the original on its first scan
-// (doc.shash), from the bytes the buffer was built from, so they are a witness
-// that is not the file. A growth checks VERIFY_HASH_SAMPLES of the published
+// THE STRIDE HASHES (block-read spec T6) are the file source's witness. The
+// index worker's hash pass hashes every 64 KB stride of the original after the
+// line count (doc.shash), each held to the first read anyone made of it, so
+// they are a witness that is not the file. A growth checks VERIFY_HASH_SAMPLES of the published
 // strides plus the first and the last -- ALL of them when there are no more than
 // that -- and the set ROTATES: growth g checks strides first + i * step with
 // first = g mod step, step = ceil(published / VERIFY_HASH_SAMPLES), so every
@@ -264,16 +258,12 @@ verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 // HONEST LIMIT, above VERIFY_HASH_SAMPLES strides (2 MB): a same-ID rewrite
 // that changes bytes only in strides this growth did not sample, and appends,
 // is absorbed as an append; a later growth's sweep reaches the stride and
-// reloads. What that costs per class: a MAPPED document not yet detached loses
-// nothing (the detach copies the file as it is now, so the buffer already holds
-// the new bytes -- the wrong part is the decision, not the text); a DETACHED or
-// copied one keeps the old bytes until the sweep reaches them, unmarked, and an
-// edit + save in that window writes them back (the pre-T6 limit, narrowed from 8
-// fixed samples to a rotating sweep); a FILE SOURCE (T8) re-verifies every block
-// it fills against the same hashes, so a cached read of the changed stride goes
-// hard and a clean document reloads. And a stride the index has not reached yet
-// is unknown, never a mismatch: the hashes are published in order and only
-// those are checked.
+// reloads. What that costs: a FILE SOURCE re-verifies every block it fills
+// against the same hashes, so a read of the changed stride goes hard and a clean
+// document reloads; the absorb never runs before every hash is published
+// (doc_absorb_append waits, then falls back). A large COPIED document (off a
+// volume a file source refuses) keeps the old bytes until the sweep reaches
+// them -- it has no hashes, only the head, tail and samples.
 VERIFY_HASH_SAMPLES :: 32
 
 // Is the disk's [0, old) still this document's? `r` is the handle the absorb
@@ -403,15 +393,15 @@ verify_against_buffer :: proc(doc: ^Document, r: ^plat.File_Reader, regs: []Veri
 //     its MODIFIED branch: nothing is absorbed or reloaded, disk_changed is set and
 //     the user chooses. An untouched cell commits nothing, the tab stays clean, and
 //     the append is absorbed (or the rewrite reloaded) exactly as before.
-//     Before the detach: the commit's line-identity check reads the bytes the edit
-//     was opened on, and on a mapped file those are still the mapping. A rewrite
-//     in place under a mapping fails that check and the commit refuses -- the same
+//     The commit's line-identity check reads the bytes the edit was opened on; a
+//     rewrite in place fails that check and the commit refuses -- the same
 //     "nowhere safe to write" answer it gives any moved line.
-//  2. Off the mapping, before anything else touches the file (doc_detach_mapping).
-//  3. Modified / append / reload, and the tail-follow pin (doc_merge_disk_change).
+//  2. Modified / wait / append / reload, and the tail-follow pin
+//     (doc_merge_disk_change). There used to be a step between: off the mapping
+//     (doc_detach_mapping), while it still held the file against truncation.
+//     Nothing maps a file since the block-read swap (HANDOFF §6ea).
 doc_take_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text) {
 	table_edit_settle(d)
-	doc_detach_mapping(d)
 	doc_merge_disk_change(d, stamp, t)
 }
 

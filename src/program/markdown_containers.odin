@@ -2142,7 +2142,7 @@ md_task_box_at :: proc(doc: ^Document, ls: int) -> (at: int, done, ok: bool) {
 	known := false
 	ctx := md_ctx_seed(doc, ls, &f, &known)
 	if !ctx.exact {return}
-	// The fence state is a GUESS (md_fence_known: a mapped file, or no lex index yet
+	// The fence state is a GUESS (md_fence_known: a file-backed file, or no lex index yet
 	// past the resync window): "not in a fence" guessed wrong would write the tick
 	// into a code block. Refused, as an inexact container seed is.
 	if !known {return}

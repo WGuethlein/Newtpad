@@ -467,7 +467,7 @@ doc_type_append_resniffs :: proc(doc: ^Document) -> bool {
 }
 
 // The content verdict on the document's first base.SNIFF_TYPE_BYTES. Read through
-// pt_read, which goes through safe_copy on a mapped original, and over the
+// pt_read, which a file source can refuse (zero-filled, pt.fault), and over the
 // DECODED buffer: a BOM is already gone and UTF-16 already transcoded. A
 // multi-GB file costs exactly what a 64 KiB one does.
 doc_type_sniff :: proc(doc: ^Document) -> base.Sniff_Result {

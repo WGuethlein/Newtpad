@@ -424,6 +424,27 @@ gfx_begin_frame :: proc(gfx: ^Gfx, r, g, b: f32) {
 	gfx.ctx->OMSetBlendState(nil, nil, 0xFFFFFFFF)
 }
 
+when NEWTPAD_TESTS {
+	// Block until the GPU has run every command submitted so far. An offscreen
+	// harness never presents, so nothing bounds how many frames the driver queues
+	// ahead of the GPU -- each one's WRITE_DISCARD maps can take fresh memory --
+	// while the product's flip-model Present does bound it (bigfileperf, the peak
+	// private row). False when the query could not be made.
+	gfx_wait_idle :: proc(gfx: ^Gfx) -> bool {
+		if gfx.lost {return false}
+		desc := d3d.QUERY_DESC {
+			Query = .EVENT,
+		}
+		q: ^d3d.IQuery
+		if gfx.device->CreateQuery(&desc, &q) < 0 || q == nil {return false}
+		defer q->Release()
+		gfx.ctx->End(q)
+		gfx.ctx->Flush()
+		for gfx.ctx->GetData(q, nil, 0, 0) == 1 {} // S_FALSE: not yet
+		return true
+	}
+}
+
 // Present the frame. sync=1 = vsync (default, calm GPU); sync=0 = immediate,
 // used during a live resize so per-WM_SIZE presents don't each block on vblank.
 // Sync-0 needs the ALLOW_TEARING present flag to actually be immediate (otherwise

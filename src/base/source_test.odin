@@ -130,7 +130,7 @@ test_src_view_survives_edits :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.streams, 1)
 }
 
-// The memory backend: bounds, and a guarded copy that faults comes back short.
+// The memory backend: bounds.
 @(test)
 test_src_memory :: proc(t: ^testing.T) {
 	b := transmute([]u8)string("hello")
@@ -141,22 +141,6 @@ test_src_memory :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(dst[:2]), "lo")
 	testing.expect_value(t, src_read(&s, 5, dst[:]), 0)
 	testing.expect_value(t, src_read(&s, -1, dst[:]), 0)
-
-	failing :: proc(dst, src: []u8) -> bool {
-		copy(dst, src)
-		return false
-	}
-	g := src_from_bytes(b, guarded = true)
-	testing.expect_value(t, src_read(&g, 0, dst[:]), 5)
-	safe_copy = failing
-	got := src_read(&g, 0, dst[:])
-	safe_copy = default_copy
-	testing.expect_value(t, got, 0)
-	// Unguarded memory never consults the hook.
-	safe_copy = failing
-	got = src_read(&s, 0, dst[:])
-	safe_copy = default_copy
-	testing.expect_value(t, got, 5)
 }
 
 @(private = "file")
