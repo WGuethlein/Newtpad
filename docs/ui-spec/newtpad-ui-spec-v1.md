@@ -375,7 +375,7 @@ monospace grid: the pen advances `cells * text_char_width`, and every chrome wid
 
 ### 2.6 Icons
 
-Twenty line icons on a **16 × 16 grid, 1.5 px stroke, round caps and joins**, drawn in the
+Twenty-two line icons on a **16 × 16 grid, 1.5 px stroke, round caps and joins**, drawn in the
 colour of the text beside them. They are Newtpad's own (not Segoe Fluent Icons, which is
 Windows 11 only). Geometry, in grid units (the prototype's SVG, binding):
 
@@ -392,15 +392,17 @@ Windows 11 only). Geometry, in grid units (the prototype's SVG, binding):
 | `copy` | rect (5.5,5.5) 8×8 rx1.5; path M10.5 5.5 V4 a1.5 1.5 0 0 0-1.5-1.5 H4 A1.5 1.5 0 0 0 2.5 4 v5 A1.5 1.5 0 0 0 4 10.5 h1.5 |
 | `paste` | path M5.5 3 H4 a1 1 0 0 0-1 1 v9 a1 1 0 0 0 1 1 h8 a1 1 0 0 0 1-1 V4 a1 1 0 0 0-1-1 h-1.5; rect (5.5,1.75) 5×2.5 rx1 |
 | `replace` | M2.5 5.5 h9 M9 3 l2.5 2.5 L9 8 M13.5 10.5 h-9 M7 8 l-2.5 2.5 L7 13 |
-| `lines` | M2.5 4 h11 M5.5 8 h8 M5.5 12 h8; dots (2.5,8), (2.5,12) |
+| `lines` | M2.5 4 h11 M5.5 8 h8 M5.5 12 h8; dots (2.5,8), (2.5,12) (zero-length round-capped segments) |
 | `goto_line` | M2.5 8 h8 M8 5 l3 3-3 3 M13.5 3 v10 |
 | `wrap` | M2.5 4 h11 M2.5 8 h9 a2 2 0 0 1 0 4 H8.5 M10 10.5 L8.5 12 l1.5 1.5 M2.5 12 h3 |
 | `options` | M2.5 5 h6 M11.5 5 h2 M2.5 11 h2 M7.5 11 h6; circles c(10,5) r1.5, c(6,11) r1.5 |
-| `settings` | circle c(8,8) r2; eight 1.5-long spokes at 0°, 45°, … from r 5.0 to 6.25 |
+| `settings` | circle c(8,8) r2; eight spokes: M8 1.75v1.5 M8 12.75v1.5 M1.75 8h1.5 M12.75 8h1.5 M3.6 3.6l1.05 1.05 M11.35 11.35l1.05 1.05 M3.6 12.4l1.05-1.05 M11.35 4.65l1.05-1.05 |
 | `theme` | circle c(8,8) r5.5; left half filled |
 | `document` | path M4 1.75 h5 l3 3 v8.5 a1 1 0 0 1-1 1 H4 a1 1 0 0 1-1-1 v-10.5 a1 1 0 0 1 1-1 z; M9 1.75 v3 h3 |
 | `check` | M3.5 8.5 l3 3 6-7 |
 | `chevron` | M4 6 l4 4 4-4 (down); up, right and left are rotations; drawn 12 px in menus |
+| `menu` | M2.5 4 h11 M2.5 8 h11 M2.5 12 h11 (the ☰ of §5; not in the prototype) |
+| `alert` | circle c(8,8) r6; line (8,5)–(8,8.5); dot (8,11) (Error notices; not in the prototype) |
 
 Plus the caption glyphs (§4.3), which are drawn with a 1 px stroke in a 10 px box, and the app mark
 (§16), which is rects.
@@ -1209,7 +1211,7 @@ Replaces the status-bar notice line (`Notice_Kind` Info / Success / Error and it
 card      min(420, W - 32) wide, centred, bottom edge 16 above the footer;
           Bg_Raised, Border_Strong, radius 12, Lift; padding 12 8 12 14
 row       [icon 16 | 10 | text 13 / 18 (flex) | actions | close 28]
-icon      Info: none; Success: check in Success; Error: an exclamation glyph in Danger
+icon      Info: none; Success: check in Success; Error: `alert` in Danger
 text      first sentence 600 Text_Primary when the notice has two parts, rest Text_Secondary
 actions   link buttons in Accent_Text, 12 gap
 ```
