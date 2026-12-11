@@ -649,110 +649,269 @@ slot ("Not saved", "18 of 340 lines shown") ellipsises first.
 
 ## 6. Menus
 
-Four problems are visible in the View menu screenshot. Verify each still applies before
-changing anything:
+> **Changed from the 2026-07 spec:** kept the check gutter (now the icon column), no "Toggle"
+> verb, disabled-reason text, Alt underlines, live values in labels, the highlight inset, the
+> grouping rule. Changed: 12 px panels with a lift, 30 px rows, icons on ~14 rows, submenus,
+> one highlight fill for mouse and keyboard, three menus instead of five. Dropped: the mono
+> accelerator column, the accent keyboard slab, the Encoding and Help menus, "Commands Ctrl+P".
+> Why: D (C's menus, A's calm); the Edit menu is full at 720 px today (HANDOFF §6ed).
 
-1. **The check mark shifts the label.** ✓ is drawn in the text run, so *Toggle Markdown
-   Preview* sits further right than its neighbours. Fix: a fixed **26px** check gutter
-   reserved on every row of a menu that contains any checkable item, and none on menus
-   that do not.
-2. **Eighteen items, three dividers, one rhythm.** The five settings-ish items at the
-   bottom are a different kind of thing from the view toggles. Group as: view toggles /
-   search modes / zoom / palette + settings / customisation. Five groups, four dividers,
-   nothing longer than four rows.
-3. **"Toggle" ×3 is noise.** Word Wrap, Table View, Markdown Preview are all toggles and
-   all carry a check mark, which already says so. Drop the verb. Saves 7 characters of
-   width per row and reads faster.
-4. **Disabled items give no reason.** *Table View* greys out on a `.md` file with no
-   explanation. Show the reason in `text_muted` where the accelerator would be, or in a
-   tooltip: *CSV and TSV files only*.
+### 6.1 Menu titles and the keyboard
 
-Additional rules:
+- File / Edit / View, in the title-bar row (§4.2) or their own row (§4.6), or behind ☰ (§5).
+- **A lone Alt** (press and release with nothing between) enters menu-bar mode, as today
+  (`alt_tapped` → `app.menu.mode`): access keys underline (1 px `Text_Primary`, under the
+  mnemonic's glyph x-range from `field_layout`'s stops, at `baseline + max(1, round(2 s))`), File
+  gets the hover fill and the focus ring, ↓ / Enter / Space opens it, ← → move, Esc leaves.
+  **Alt+F / Alt+E / Alt+V** open directly. A second lone Alt or a click elsewhere leaves.
+- With a menu open, hovering another title switches to it (today's hover-to-switch).
+- Shift+F10 and the Apps key open the context menu of the focused surface (today's
+  `context_key`); bare F10 stays Windows' (`key_belongs_to_windows`).
 
-- **Alt accelerators:** the underline appears only after Alt is pressed (Windows
-  convention). 1px `text_primary`, snapped to an integer y.
-- **Accelerator column:** right-aligned, `text_muted`, in Monaspace Neon — mono means
-  every `Ctrl+` lines up without measuring.
-- **Panel width:** widest label + 26 check gutter + 24 gap + widest accelerator + 20
-  padding. Measure once on open; never a fixed width.
-- **Placement:** left edge aligns with its menu-bar item's left edge; 2px gap below the
-  bar. Flip left if it would leave the work area.
-- **Highlight inset:** 5px panel padding means the highlight never touches the panel
-  edge — the single biggest reason the menus read as unfinished in the screenshots.
-- **Motion:** opacity only, 50ms. No slide, no scale. Highlight movement is instant for
-  both mouse and keyboard.
-- **Live values in labels:** *Reset Zoom (125%)*, *Tab Width (4)* — state without
-  opening Settings.
-- **Two selection colours:** mouse hover uses `bg_hover`; keyboard cursor uses the accent
-  fill with `bg_base` text. Two states, two weights.
+### 6.2 The menu panel
+
+**Producer: `menu_layout` (existing, `menu.odin`) → moves its geometry to `src/ui/menu.odin`
+as `menu_panel_layout(rows: []Menu_Row_In, anchor, work_area, metrics) -> Menu_Layout`**, where
+`Menu_Row_In` is plain data (kind: item / separator / heading; label width, hint width, has icon,
+has submenu). `program` builds the rows from `menus` / the context tables and measures the text;
+`ui` places them. Consumers: draw, hit, hover, keyboard row, scroll, submenu anchor, the driver's
+`menu.item[k]` / `ctxmenu.item[k]`. `menutest`, `menuseam` and `ctxmenuseamtest` keep their
+names and their seams.
+
+```
+panel     Bg_Raised, 1 px Border_Strong, radius 12, padding 6, Lift 3 px
+row       30 tall, radius 6, padding 0 10 0 8
+          [icon 16 | 10 gap | label (flex) | 28 | key hint, right-aligned | 16 | › 12 if submenu]
+width     6 + 8 + 16 + 10 + widest label + 28 + widest hint + (28 if any submenu) + 10 + 6,
+          min 220, max min(480, work-area width - 16). Measured once on open.
+separator 1 px Border_Subtle, 5 above and below, inset 6
+place     top menus: left = title left - 2, top = title bottom + 4.
+          Flip left/up to stay 8 px inside the work area (today's flip rule).
+scroll    when taller than the work area - 16: rows scroll inside the panel, today's menu_vbar,
+          restyled as §8's scrollbar
+```
+
+| Row state | Fill | Label | Icon | Hint |
+|---|---|---|---|---|
+| Rest | none | `Text_Primary` | `Text_Secondary` | `Text_Muted` |
+| Hover or keyboard row | `Bg_Hover` | `Text_Primary` | `Text_Primary` | `Text_Muted` |
+| Pressed | `Bg_Press` | `Text_Primary` | `Text_Primary` | `Text_Muted` |
+| Checked | as above | as above | `check` in `Accent` (replaces the icon) | as above |
+| Disabled | none, no hover | `Text_Dim` | `Text_Dim` | the reason, `Text_Muted` (v1 rule kept: "CSV and TSV files only") |
+
+- **One fill for mouse and keyboard** (`Bg_Hover`). Only one row is highlighted at a time, so the
+  two never need telling apart; the solid accent slab of v0.117.0 is louder than the text.
+- **Live values in labels** stay: `Back to 100 % (now 125 %)` in Zoom.
+- **Motion:** opacity only, 50 ms (§18). Highlight moves instantly.
+
+### 6.3 Submenus (NEW widget)
+
+There is no submenu today (`Menu_Item` has no `sub` field; "Convert Case was asked for as a
+submenu", HANDOFF §6ed). D needs them for Zoom, Markdown view, File type, Encoding, Line endings,
+Theme, Lines and Change case.
+
+- `Menu_Item.sub: ^[]Menu_Item` (or an index into a table); the row draws `chevron` right in
+  `Text_Muted`.
+- **Open:** pointer rests 120 ms on the row, a click, → or Enter. **Close:** ←, Esc (one level),
+  or the pointer resting 120 ms on another row of the parent. The 120 ms rest is what lets the
+  pointer cross the parent diagonally into the submenu without closing it.
+- **Place:** left = parent row's right + 4 - 6 (panels overlap their padding), top = row top - 6
+  so the first sub row lines up with the parent row. Flip left if it would leave the work area.
+- Same `menu_panel_layout`; the submenu is a second `Menu_Layout` anchored on a row rect.
+- Depth is 1. No submenu inside a submenu.
+
+### 6.4 The three menus
+
+**Groups of at most four rows; no menu taller than 15 rows plus separators** (it must fit a
+720 px window without scrolling); anything more goes into a submenu. Every row is an existing
+`Command_Id`, or a submenu of them. Icons in brackets.
+
+**File**
+
+| Row | Command | Key |
+|---|---|---|
+| (plus) New tab | `Tab_New` | Ctrl+N |
+| (open) Open… | `Tab_Open` | Ctrl+O |
+| Open recent… | `Open_Recent` (palette pick, §7.3) | |
+| Reopen closed tab | `Reopen_Closed_Tab` | Ctrl+Alt+T |
+| — | | |
+| (save) Save | `Save` | Ctrl+S |
+| Save as… | `Save_As` | Ctrl+Alt+S |
+| Reload from disk | `Reload` | |
+| — | | |
+| Show in File Explorer | `Tab_Reveal` | |
+| Copy file path | `Tab_Copy_Path` | |
+| Open link | `Open_Link` | |
+| — | | |
+| Close tab | `Tab_Close` | Ctrl+W |
+| Exit | `Exit` | |
+
+**Edit**
+
+| Row | Command | Key |
+|---|---|---|
+| (undo) Undo | `Undo` | Ctrl+Z |
+| (redo) Redo | `Redo` | Ctrl+Y |
+| Undo history… | `History_Open` | |
+| — | | |
+| (cut) Cut / (copy) Copy / (paste) Paste | `Cut` `Copy` `Paste` | Ctrl+X/C/V |
+| Select all | `Select_All` | Ctrl+A |
+| — | | |
+| (search) Find… | `Find_Open` | Ctrl+F |
+| (replace) Replace… | `Replace_Open` | Ctrl+H |
+| (lines) Show only matching lines | `Filter_Open` (checked while on) | Ctrl+L |
+| (goto_line) Go to line… | `Goto_Line` | Ctrl+G |
+| — | | |
+| Lines ▸ | Sort lines, Sort lines Z to A, Remove duplicate lines — Duplicate line, Delete line, Join lines, Move line up, Move line down — Unwrap lines, Reflow paragraph, Trim trailing whitespace | |
+| Change case ▸ | UPPER CASE, lower case, Title Case | |
+| Toggle line comment | `Toggle_Line_Comment` | Ctrl+/ |
+| Format document | `Format_Document` (disabled: "JSON files only") | Ctrl+Alt+F |
+
+`Find_Replace_All` leaves the menu: it is a button in the find card and a palette command.
+`Font_Open` leaves Edit: it is Settings ▸ Appearance ▸ Text font.
+
+**View**
+
+| Row | Command | Key |
+|---|---|---|
+| (search) Search commands… | `Palette_Open` | Ctrl+P |
+| — | | |
+| (wrap) Word wrap | `Toggle_Wrap` ✓ | Alt+Z |
+| Wrap log lines at fields | `Toggle_Field_Wrap` ✓ (disabled: "Log files only") | Ctrl+Alt+Z |
+| Markdown view ▸ | Write / Split / Read ✓ (disabled: "Markdown files only") | Ctrl+M cycles |
+| Table view | `Toggle_Table` ✓ (disabled: "CSV and TSV files only") | Ctrl+T |
+| — | | |
+| File type ▸ | Detect automatically · six common types ✓ · More file types… | |
+| Encoding ▸ | *Reopen as:* UTF-8, UTF-16 LE, Windows-1252 · *Save as:* UTF-8 ✓, UTF-16 LE, Windows-1252 | |
+| Line endings ▸ | Windows (CRLF) ✓, Unix (LF) | |
+| — | | |
+| Zoom ▸ | Zoom in Ctrl+=, Zoom out Ctrl+-, Back to 100 % (now N %) Ctrl+0 | |
+| — | | |
+| (theme) Theme ▸ | Follow Windows, Light, Dark ✓ · other themes · "Windows is set to Dark now" (disabled, information) | |
+| (settings) Settings | `Settings_Open` | (none today) |
+
+Leaving View: `Find_Toggle_Regex` and `Find_Toggle_All_Tabs` (find options, §12), `Theme_Edit`,
+`Keys_Edit`, `Rules_Edit`, `Open_Themes_Folder`, `Open_Logs_Folder` (Settings ▸ Advanced, §11.3,
+and the palette). **The Encoding menu** becomes View ▸ Encoding and the footer cell. **The Help
+menu** (`Check_For_Updates`) becomes Settings ▸ About and the palette. Every command keeps a
+palette entry, so "every command in the palette is also in a menu" (v1 §7) becomes "…in a menu or
+in Settings".
+
+Submenu rows set a state, so they carry a payload rather than one `Command_Id` each (`Menu_Item`
+already has `payload`). `Command_Id` is `enum u8` with ~185 values; new ids are added sparingly.
+The keys in these tables are today's defaults (`commands.odin`); the menu shows the user's
+actual binding through `command_chord`, as today.
+
+### 6.5 Context menus
+
+Same panel, same rows, same producer, today's target model (`Menu_Target`, HANDOFF §6dp/§6dw)
+unchanged. Placement: at the pointer, flipped to stay in the work area (today's rule). Icons on
+Cut, Copy, Paste, Find and Show only matching lines. Item tables keep their contents
+(`editor_ctx_items`, `editor_link_ctx_items`, `gutter_ctx_items`, `filter_ctx_items`,
+`filter_link_ctx_items`, `table_cell_ctx_items`, `tab_menu_items`, `preview_menu_items`,
+`table_header_menu_items`, `preview_link_menu_items`) with two label changes:
+
+- **Name the word.** With a selection or a word under the pointer: `Find "ERROR"` and
+  `Show only lines with "ERROR"`, the word in straight double quotes, cut to 24 characters with an
+  end ellipsis. Without one: `Find…`.
+- **Markdown view ▸** (submenu) on the editor and preview menus of a Markdown tab, replacing the
+  Toggle row.
 
 ---
 
 ## 7. Command palette
 
-Geometry: 560 wide, top edge 88px below the window top, horizontally centred, max 12
-rows then scroll. Never full-height — a palette that fills the window looks like a mode,
-and it is not one.
+> **Changed from the 2026-07 spec:** kept fuzzy ranking biased to word starts, recency, `:` for a
+> line, open tabs as results, matched letters in the accent, "never full height". Changed: 620 wide
+> at 64 px, a dimmed scrim, sections with headings, an icon column, sub text (paths), the empty
+> state. Dropped: the advertised `>` prefix and the `>_` entry point. Why: D/B's best palette rows
+> (README); a Notepad user has no `>` habit.
 
-- **Matched characters carry the accent** — that is the whole ranking display. No second
-  colour, no bold, no score bar.
-- **Category is `text_muted`, right-aligned** next to the accelerator, both on the row's
-  single baseline. In the palette screenshot the two columns are different sizes and
-  neither aligns with the label.
-- **Ranking:** fuzzy subsequence, case-insensitive, biased to word starts. Exact prefix >
-  word-start subsequence > anywhere. Ties break by recency of use — a palette that learns
-  beats a clever scorer.
-- **Result count in the input row**, not the status bar. It is feedback on what was just
-  typed and belongs next to the caret.
-- **Prefixes:** `:124` goes to a line, `>` forces commands only, bare text searches
-  commands *and* open tabs. Show available prefixes as a dimmed hint row when empty.
-- **Open tabs are results.** With seven tabs open and a 132px floor, the palette is the
-  real tab switcher. Ctrl+Tab opens it pre-filtered to tabs, most-recent-first.
-- **Every command in it is also in a menu.** The palette is a faster route, never the
-  only route — that keeps it optional for the client and complete for everyone else.
+### 7.1 Geometry and rows
 
-### 7.1 Palette entry point
+**Producer: `palette_layout` (existing, `palette.odin`)**; its geometry moves to `src/ui` with
+the same split as menus (rows in, rects out). Consumers unchanged (draw, hit, hover, scroll,
+`palette.row[k]`).
 
-The magnifier-plus-rounded-fill shape reads as "search your files", which is wrong. Two
-recommended entry points, ideally both:
+```
+panel        620 wide, centred, top 64; Bg_Raised, Border_Strong, radius 12, Lift; padding 0
+scrim        Scrim over the whole window (the palette is modal)
+input row    48 tall: search icon (Text_Muted) · 10 · query 15 px · result count, 12 px Text_Muted, right
+list         padding 6, max 400 tall, then scroll
+heading      12 px Text_Muted, padding 8 10 4: "Recently used", "Open tabs", "Commands", "Recent files"
+row          34 tall, radius 6: [icon 16 | 10 | label 13 px (flex) | sub text 12 px Text_Muted,
+             max 260, end-ellipsis | 28 | key hint 12 px Text_Muted]
+hint row     12 px Text_Muted, padding 8 16, Border_Subtle above
+```
 
-- **`>_` glyph in the rail** — 26×26, no fill until hover, same prompt the palette
-  itself shows, so the button and the thing it opens look alike. Tooltip *Commands
-  (Ctrl+P)*. Collapses first at 460px.
-- **Menu-bar item** — *Commands  Ctrl+P* after a divider, at the end of the menu bar.
-  Costs the rail nothing and is discoverable where people already look.
+- **Matched letters:** `Accent_Text`, weight 600. No other ranking display.
+- **Row states:** as menu rows (§6.2). The highlighted row starts at the first result.
+- **Empty query:** "Recently used" (the last three commands run from the palette) then
+  "Open tabs" (other tabs, most recent first, sub text = path or "Not saved"). Hint row:
+  "Type : and a number to go to a line".
+- **Typed query:** "Open tabs" then "Commands", each fuzzy-ranked. Nothing: `Nothing matches "x".`
+- **Prefixes:** `:N` go to line (single row "Go to line N" · "of 340"), `>` commands only (still
+  works, not advertised), `?` the help list (kept, today's `Help` mode). Ctrl+Tab and the tab
+  overflow open it filtered to tabs (today).
+
+### 7.2 Modes
+
+Today's `Palette_Mode` (Tabs, Commands, Goto, Help, Pick) and `Pick_Kind` (File_Type,
+Recent_Files) stay. Restyled:
+
+- **Go to line** (`:`, Ctrl+G, a click on the footer's position): placeholder "Go to line", the
+  count hint "Lines 1 to 340" in the input row's right side; Enter goes; `Ln ~N` estimates
+  (HANDOFF §6ee) show as "about line N".
+- **Recent files** (File ▸ Open recent…): rows = `document` icon, name, folder as sub text
+  tail-clipped; a file missing when the list opened in `Text_Dim` with sub text "Not found".
+  Empty: "No recent files yet."
+- **File type** stays a palette pick when opened from the palette or View ▸ File type ▸ More file
+  types…; from the footer it opens as the anchored flyout (§13.2), the same list model.
+
+### 7.3 The entry points
+
+Ctrl+P (and Ctrl+K as today, if bound), the title-bar search button, View ▸ Search commands….
+The `>_` button and the "Commands Ctrl+P" menu-bar item are removed.
 
 ---
 
 ## 8. Editor surface
 
-- **16px of top padding.** Text starting flush against the menu bar is the clearest
-  "unfinished" signal in the screenshots. This one change does more for the feel than any
-  colour.
-- **Caret 2px, `caret` role, 500ms blink.** 1px carets disappear at 150% on a bright
-  line. Stop blinking while typing and for 500ms after.
-- **Gutter:** 44px right-aligned + 12px gap, off by default. Current line number in
-  `text_primary`, others `text_muted` — that alone shows position without a line
-  highlight.
-- **Current-line tint off by default;** 3% when on. More turns a wrapped paragraph into
-  stripes.
-- **Selection is a run of rects, not per-glyph.** One instance per visual line, so only
-  visible lines cost anything.
-- **Scrollbar 8px wide, 6px inset, thumb min 24px.** No arrows, no track fill. Overlay
-  style, always visible — auto-hiding scrollbars hide the tick marks, which are
-  load-bearing during a find.
-- **Tick marks in the track:** 3×2px `match_mark` per find hit, plus `bookmark` ticks.
-- **Links:** `link` colour plus a 1px 35%-alpha underline — colour alone fails WCAG
-  1.4.1. Underline thickens to 100% on Ctrl-hover, which is also the affordance that it
-  is now clickable.
-- **Wrap indent:** a wrapped line continues at the original indent + 2 columns, so
-  wrapped prose stays visually distinct from a new line.
-- **Wrap column cap:** in wrap mode cap the text column at 100 characters and left-align.
-  On a maximised 1440p window an uncapped wrap gives 200-character lines.
+> **Changed from the 2026-07 spec:** kept the caret (2 px, blink setting), the gutter, selection
+> as runs of rects, overlay scrollbars always visible with tick marks, link underline, wrap indent.
+> Changed: 20 px top padding, the 76-column centred measure for prose (was a 100-column cap),
+> a rounded 8 px thumb, the error-line tint. Dropped: nothing. Why: D (from A).
+
+- **Padding:** 20 top, 24 sides.
+- **Caret:** 2 px `Caret` (= accent), 500 ms blink when the setting is on (it exists:
+  `caret_blink`). Stops blinking while typing and 500 ms after.
+- **Selection:** `Selection_Doc`. Word highlight (`Bg_Hover`, HANDOFF §6ed) unchanged.
+- **Find hits:** others `Find_Match_Bg`, text keeps its colour; current `Find_Match_Current`,
+  text `On_Match_Current`, plus a 1 px `Accent` ring (§19 stroke). Radius 2.
+- **Log error rows:** in Log types, a line whose level token is ERROR, FATAL or CRITICAL gets a
+  full-width `Log_Error_Row` tint under the text and selection. Its level token draws in `Danger`,
+  weight 700 (a `syn_*`/level role, as today).
+- **Prose measure:** for Markdown and Plain text with word wrap on, the text column is at most
+  76 columns wide and centred in the pane (left margin = max(24, (pane - 76 cols) / 2)). Logs,
+  code and data keep full width. Word wrap off: no cap. This is a geometry change in the wrap
+  producer (`wrap_row_end` and the row x-origin), so every consumer (caret, hit, selection,
+  gutter) follows it by construction.
+- **Scrollbars** (vertical and horizontal): thumb 8 wide (or tall), radius 4, `Scrollbar_Thumb`;
+  hover `Text_Muted`; dragged `Text_Secondary`. No track fill, no arrows. Inset 3 from the edge
+  in a 14 px lane (the lane is the hit area, today's `vscrollbar_geo` / `hscrollbar_geo`). Min
+  thumb 24. Tick marks 3 × 2 in `Match_Mark` (find hits) and `Bookmark`, unchanged.
+- **Links:** `Link` + a 1 px underline at 35 % alpha, 100 % on Ctrl-hover (unchanged).
+- **Drop target:** dragging a file over the window draws a 2 px `Accent` inset ring on the editor
+  area only (radius 0).
 
 ---
 
 ## 9. Markdown — the priority
+
+> **Changed from the 2026-07 spec:** kept §9.1–§9.4 as the record of how the preview was built
+> and matched to Obsidian. Changed: the Reading font (Sans default, Serif option), the names
+> Write / Split / Read, the chrome around the preview (§9.5). Dropped: Monaspace Neon (read
+> "Neon" in §9.2 as the editor's monospace face). Why: the owner froze the rendered document.
 
 ### 9.1 The grid is not the obstacle
 
@@ -818,69 +977,46 @@ people actually type, ordered by how often the absence is noticed.
 
 ### 9.3 Preview type scale
 
-> **Amended 2026-12-10 (Obsidian parity, decisions P5/P6; HANDOFF §6dr, §6de).** Where
-> the table below and this note disagree, this note wins. Measured from Obsidian's
-> reading view, which the preview now matches:
->
-> - **Body face:** Segoe UI, not a serif (§6de, C7's named exception). The serif
->   paragraph below is superseded.
-> - **Heading weights:** h1–h6 are 700 / 680 / 660 / 640 / 620 / 600, not 700 for all.
-> - **h6:** no caps and no tracking (P6). It is told from h5 by size and weight.
-> - **Tables:** proportional body face with a bold header (P5), not "always mono".
->   Columns are Obsidian's shrink-to-fit grid.
+> **Amended 2026-12-10 (Obsidian parity, decisions P5/P6; HANDOFF §6dr, §6de)**, and kept as
+> the binding state. Body face Segoe UI; h1–h6 weights 700 / 680 / 660 / 640 / 620 / 600; h6
+> without caps; tables in the body face with a bold header, Obsidian's shrink-to-fit grid. The
+> scale below is v1's and is superseded wherever the preview code (`markdown*.odin`, tuned by
+> `mdparitytest`) differs: **D does not change one preview measurement.**
 
-The single biggest "this is a real application" lever. A proportional body face for prose
-and Monaspace Neon for code is exactly the split Obsidian and VS Code use. Sizes are
-multiples of the base document size `S`, so the whole preview scales with Ctrl+= for free.
-
-```
-                size        weight  face      colour       space above / below
-h1              1.85 S      700     body      md_heading   0 / 0.6 S  + md_rule
-h2              1.50 S      700     body      md_heading   1.6 S / 0.5 S + md_rule
-h3              1.25 S      700     body      md_heading   1.4 S / 0.4 S
-h4              1.10 S      700     body      md_heading   1.2 S / 0.3 S
-h5 / h6         1.00 S      700     body      md_heading   1.0 S / 0.3 S  (h6 caps)
-paragraph       1.00 S      400     body      text_primary 0 / 0.8 S, line 1.65
-list item       1.00 S      400     body      text_primary 0.25 S between items
-blockquote      1.00 S      400     body      md_quote     0.8 S / 0.8 S
-code, inline    0.92 S      400     Neon      md_code      md_code_bg, 3px radius
-code, fenced    0.92 S      400     Neon      syn_*        1.0 S / 1.0 S, 6px, 12 pad
-table           0.95 S      400     Neon      text_primary always mono: columns align
-caption / meta  0.88 S      400     body      text_muted
-
-measure         72ch max, left-aligned, 40px left padding
-Rounding: compute every size as round(k * S) into the metrics struct once.
-h6 is the same size as body, distinguished by caps + tracking, not size.
-```
-
-**Which body face:** ship one proportional serif (Source Serif 4 subset to Latin is
-~120 KB, OFL) or fall back to Georgia, which is on every Windows install. Serif over
-sans, deliberately — it is what separates "document" from "UI". Make it a setting,
-*Preview font*, defaulting to the shipped serif, with the editor font as one of the
-options for people who want the preview to match the source.
+**Reading font: Sans (default) / Serif** (§11.4). Sans = `BODY_FAMILIES` (Segoe UI first),
+which is what the preview uses at v0.117.0. Serif = Georgia (on every Windows install; nothing is
+embedded, so v1's Source Serif 4 idea is dropped). Only the body face changes; headings follow
+the body face, code stays in the editor's monospace face. A `preview_font` value saved by an
+older build that names another family is honoured until the user picks Sans or Serif; Settings
+shows it as a third, selected segment with that family's name.
 
 ### 9.4 Split view rules
 
-- **Dim the syntax, don't hide it.** In the editor pane the `#`, `**` and `` ` ``
-  characters stay — this is a text editor, and hiding characters that exist in the file
-  breaks column arithmetic and trust. Dimming them to `syn_punct` gets 90% of the benefit
-  for none of the risk.
-- **Scroll sync by block, not by line.** Map the caret's block index to the preview's
-  block y and vice versa. Line-based sync drifts the moment a heading or code fence
-  changes height — the usual reason split views feel broken.
-- **Re-parse incrementally.** Keep block boundaries; on edit, re-parse from the start of
-  the containing block to the next blank line. Only a fence or table can extend past
-  that, so widen to the fence end when one is open.
-- **Ctrl+M cycles three states:** source → split → preview only. Remember per file type,
-  per §11's *Remember last view used*.
-- **Preview is selectable and copyable.** Read-only does not mean inert. Selection uses
-  `selection_doc`; copy yields the rendered text, not the markdown. Needs pixel→glyph
-  hit-testing within one block only, which the layout cache already has.
-- **Keep the tick-mark rail.** The preview already has a coloured mini-map of headings
-  down its right edge and it is genuinely good — keep it at 8px wide with `md_heading`
-  ticks, and give the editor pane the same treatment for find hits.
-- **Divider:** 1px `border_subtle`, 4px hit area, drags, min 320px each side, defaults
-  50/50.
+v1's rules stand, with today's facts:
+
+- **Dim the syntax, don't hide it** in the editor pane. *(Kept.)*
+- **Scroll sync by block** — built (`md_split_click_sync` and the block map). *(Kept.)*
+- **Ctrl+M cycles Write → Split → Read → Write.** D names the three states "Write", "Split"
+  and "Read" in every label (footer switch, View ▸ Markdown view, Settings). In code they stay
+  `md_default` Off / Split / Preview.
+- **Preview is selectable and copyable.** *(Kept, built.)*
+- **Divider** (producer: `md_divider_rect` → **`split_layout`** in `src/ui`, returning both
+  panes, the divider line and its hit band): a 1 px `Border_Subtle` line, an 8 px hit band
+  centred on it, cursor `IDC_SIZEWE`. Hover and drag: the line becomes 2 px `Border_Strong`.
+  Min 320 px each side; double-click resets to 50 / 50. Drag follows the pointer with no motion.
+
+### 9.5 The preview's chrome
+
+Only these change; the page itself does not (§1.4).
+
+- **Write · Split · Read switch** in the footer (§13.1), a segmented control, 20 tall. This is the
+  visible toggle D adds; it replaces nothing (today the only visible toggle is the View menu).
+- **Column control** (`md_column_control_draw`, the hover-revealed Full / Left / Centre / Right
+  segmented control at the preview's top right): restyled as §2.2's segmented control on a
+  `Bg_Raised` card with `Border_Strong` and `Lift`, radius 12, revealed on hover as today.
+  Producer `md_column_control` stays; its geometry moves to `segmented_layout` in `src/ui`.
+- **Scrollbars** are §8's. The heading tick rail stays as it is.
+- **Context menu** (`preview_menu_items`): §6.5's panel.
 
 ---
 
