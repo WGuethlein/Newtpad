@@ -13581,6 +13581,135 @@ count, toggles, chips, hints) and status bar draw through `chrome_text` on measu
 sizes. `stalefocustest` green.
 
 
+## 6eh. Hearth batch 3: the title-bar row (2026-12-11, v0.120.0, branch `ui/hearth-3`)
+
+Batch 3 of `docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`, against `docs/ui-spec/` §4, §5,
+§16. File, Edit and View move into the title-bar row; tabs become raised cards. Pictures:
+`docs/ui-redesign/progress/batch-3/` — `board-batch-3a.png` (batch 2 against batch 3, both menu
+modes, a menu opened from the row, hover and inactive, light and dark), `board-batch-3b.png`
+(1400 down to 360 px, 13 tabs, 150 %).
+
+### 1. One producer for the row
+
+`ui/titlebar.odin` `title_bar_layout(in, metrics, measure, tabs_buf) -> Title_Layout` places
+everything in the row: the app mark, the menu titles (or the folded ☰ button), the divider, the
+tab cards, `+N ▾`, `+`, the drag area, search and the three caption buttons. `ui/tab.odin`
+`tab_layout(card)` places the inside of a card: label box, 22 px close slot, 24 px close target
+(full card height), dirty dot. Both are pure `f32` arithmetic and `odin test src\ui` reaches them
+(5 new tests). `program/ui_tabs.odin` `title_bar(app, win, text, width)` feeds it (labels, titles,
+the mode) and returns `Title_Bar` (the layout plus each shown tab's document and fitted label).
+Every consumer reads that: `tabs_draw`, `tabs_hit_test`, `tabs_drag_update`, `menu_hit_test`,
+`menu_hover_update`, `menu_origin` (dropdown anchor), the driver's `layout` and `state.tabs`, and
+the tests. **Removed:** `tabs_layout`, `tab_elide`, `tabs_reveal_active`, `app.tab_scroll` (the
+rail no longer scrolls), `menu_title_rect`, `menu_title_at`, `menu_bar_command(_at)`,
+`menu_bar_baseline`, `Menu_State.revealed`, `window.tabs_right`.
+
+### 2. The hit-test map
+
+`ui.title_controls(L, out)` lists the rects that are the program's: each title (merged) or one
+strip from x 0 to the last title's right edge (own row), ☰, each tab card, `+N`, `+`, search.
+`title_publish` (called by `tabs_draw` every frame, and by `metrics_recompute` so `on_resize`
+and a DPI change publish before any draw) copies them into `Window.caption_controls`
+(`CAPTION_CONTROLS_MAX` 128; an `#assert` holds the ui maximum under it) with `caption_row_h`.
+`window_nc_hit`: the resize borders first (not when zoomed, so the top edge above the tabs is
+HTTOP while restored); then, above `titlebar_h`, the caption buttons (only inside the 40 px row,
+`HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` from the platform's own width), then a published rect →
+`HTCLIENT`, else `HTCAPTION`. So the mark, the divider, the gaps between cards, the 5 px above and
+below a card and the drag area all drag the window, double-click maximise and right-click the
+system menu — the OS's own handling, nothing new in the program. `ui.title_hit(L, x, y)` answers
+the same question from the layout (Caption, Title, Menu_Button, Menu_Row, Tab, Tab_Close,
+Overflow, Plus, Search, Cap_*); the seam test holds the two equal.
+
+### 3. Narrow windows and overflow, as built
+
+One ordered table, `ui.TITLE_GIVE_WAY` (owner decision: tabs give way first, menus last):
+**Tabs_Shrink** (water-filling down to 96 px) → **Tabs_Overflow** (the first k tabs that fit at
+96, the active tab swapped into the last shown slot, the rest behind `+N ▾`, which opens the
+palette) → **Search** → **Menus** (titles fold into ☰; ☰ opens File, ← → walk the
+rest) → **Plus** → **Mark** (drag minimum 40 → 24) → **Divider** (not in the spec: needed so the
+active tab fits at 360). Own row skips Menus and Divider. Breakpoints measured by `narrowtest`
+(100 %, 4 tabs): shrink ≤952, overflow ≤912, search ≤664, menus ≤624, plus ≤424, mark ≤392,
+divider ≤360. Floor: `MIN_W_96` 318 → **360** × 240 (`WM_GETMINMAXINFO`). Encoding and Help stay
+in the row this batch (the plan moves them into View and ⋯ in batch 4, which brings submenus).
+
+### 4. The setting and the migration
+
+`Settings.show_menu_bar` → `menu_own_row`; the row is "Menu bar: In title bar / Own row"
+(`menu_bar_row 0|1` in settings.txt). An old file's `show_menu_bar 0` or `1` is read and ignored,
+so both land on In title bar; a save drops the line. The v1 Alt reveal is gone: Alt still enters
+keyboard menu mode and underlines the mnemonics, but never adds a row. Removed: the `>_` button
+and the "Commands Ctrl+P" item — the search button, Ctrl+P and View ▸ Search commands remain.
+The `>_` mark slot now holds the §16a app mark (paper, two lines, an `Accent` caret).
+
+### 5. Tests and sabotages
+
+NEW `captionseamtest` (~1 s): 4 scales × 2 modes × {1,4,12,40} tabs × 13 widths, 2,509,668 pixel
+columns at three heights in the row (six in own-row mode). Per column: `window_nc_hit` equals what
+`title_hit` says; "painted as a control" (the active card's border and `+N`'s fill at rest, plus
+whatever the draw adds when each control in turn is hovered at its centre) ⇔ not `HTCAPTION`;
+the restored top edge is a resize edge; every glyph in the row is inside a control or a caption
+button and every control holds a glyph; the drag area keeps its minimum. NEW `narrowtest`
+(1600 → 360 by 8, 2 scales × 2 modes × 4/12 tabs: no overlap, the active tab shown, steps only in
+table order and never given back, drag ≥ minimum, tabs ≥ 96; the window floor at 4 dpis).
+`tabseamtest` rewritten on `title_bar`/`tab_layout` (every column of a card hits that tab and
+reorders to it, close ⊂ card, the 24 px target, label clears the slot, dirty does not move the
+label, the 4 px reorder threshold, middle elision). `menutest` gains both modes × 1280/400 px:
+Alt+letter opens each menu below the title area, → wraps, a click on each title (or ☰) opens it
+under itself, own row never folds. `metricstest` gains the setting, migration and Alt checks.
+Driver walk (hidden, `hearth3`): 12 files, layout names, drag area refused as non-client, a tab
+dragged over the third moves there, a tear-off reaches `tab_detach` (spawn refused and recorded),
+closing a dirty tab asks. `tools/drive/seamtest.py`'s floor size is 360 × 240; `palette_commands`
+and `menubar.commands` are gone, `titlebar.search|menu|drag` are new.
+
+| Sabotage | Result |
+|---|---|
+| titles drawn 3 px right of their rects | `FAIL @100% Merged 01 tabs: ... 54 mismatches -- first: 640 px: (34,20) nothing painted but WM_NCHITTEST 1 (Title)` |
+| last tab's published rect runs over the drag area | `FAIL @100% Merged 01 tabs: ... 5569 mismatches -- first: 360 px: (177,20) WM_NCHITTEST 1, layout Caption` (+3 `odin test src\ui` failures) |
+| gaps dropped (one rect over all cards) | `FAIL @100% Merged 04 tabs: ... 1360 mismatches -- first: 560 px: (79,20) nothing painted but WM_NCHITTEST 1 (Tab)` |
+| tab minimum 80 | `narrowtest`: `FAIL @100% Merged 04 tabs: ... 33 bad widths -- first 912: a tab is 94, below 96` |
+| `HTSYSMENU` for the mark | `FAIL @100% Merged 01 tabs: ... 624 mismatches -- first: 360 px: (12,1) WM_NCHITTEST 3, layout Caption` |
+
+**Verified by hit-test only, not by a real pointer:** that Windows drags, maximises on
+double-click, shows the system menu on right-click and shows snap layouts over maximise — all
+follow from the HT codes, which are tested; the driver refuses non-client presses by design.
+Maximised, snapped and mixed-DPI moves are the same code path (`titlebar_h` and the controls are
+republished on every resize and DPI change) but were not exercised on a real monitor.
+
+Sweep (`-Parity`, `NEWTPAD_OBSREF_NS=hearth3`): 174 modes, `selftest: all ok` (no expected value
+changed). Three red rows were this batch's and are fixed: `themetest` (the inactive window's
+close glyph used `Text_Dim`, now `Text_Muted`), `keytest` (menu mode is now ended by a route past
+it, so the precedence check sets it again) and `surfacetest` (the tab menu's anchor rule is now
+`CHROME_TOP`). Parity's red row was `dark-r700 embeds` `p@:#1` again (§6eg's image-decode race);
+a rerun: 0 new, 0 fixed-but-ledgered, 0 errors, both configs.
+
+**Exe size:** release 2,409,472 bytes, **+20,992** on 2,388,480 (the row's layout producer, the new
+draw and the menu-bar setting; not broken down further).
+
+### 6. What this batch got wrong, and what is owed
+
+- The tab-reorder swap first exchanged the view slots after `app_swap_tabs`, so a drag moved the
+  tab one place and then lost it; `tabseamtest`'s threshold check caught it.
+- The dropdown anchors below the whole title area (spec §6.2 hangs it from the title), so a panel
+  never covers pixels the OS owns. The tab context menu anchors at the row's bottom.
+- Owed: tooltips (none exist in the product; the spec's tab, × and caption tooltips wait for
+  batch 9); ☰ opens File rather than a menu of menus (batch 4's submenus); Encoding and Help into
+  View and ⋯ (batch 4); the dirty-close dialog (batch 7).
+- `tools/gen_icon` does **not** match §16a: its caret is `#D99B62` left of the lines, with no
+  border and lines `#B3A897`; §16a and the in-window mark have a `#B9B0A2` border, `#8A8076`
+  lines above a `#B0542A` caret. Not regenerated here (the shipped .ico and `icontest`'s committed
+  bytes would change); owed.
+- At 1280 px with 13 tabs every shown tab is at its 96 px minimum, so names elide ("not….md").
+  That is the rule (shrink before overflow); a later batch may prefer fewer, wider tabs.
+- The mark's 2-unit corner radius reads as nearly square at 16 px (direction D's board renders it
+  softer).
+
+**`main.odin` hunks:** (1) the Alt tap no longer reveals a menu row; (2) the comment before
+`menu_bar_apply`; (3) tab release: tear off only if the drag moved past the threshold, then clear
+`tab_drag_moved`; (4) `render_frame` no longer calls `tabs_reveal_active`; (5)
+`metrics_recompute` drops the old tab-strip sizes and ends by setting `titlebar_h`,
+`caption_row_h` and publishing `title_bar`. `stalefocustest` green.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -13648,13 +13777,16 @@ sizes. `stalefocustest` green.
     activated. See §6dg and §6dk.
   - Logging / crash: `logtest`, `crashtest <null|panic|assert|oob>` (triggers a real fault; set
     `NEWTPAD_SESSION_DIR` first — writes .dmp/.txt to its crashes dir, then exits with the fault)
+  - Title-bar row (§6eh): `captionseamtest` (every pixel column of the row: drawn as a control
+    against `WM_NCHITTEST`, 4 scales × 2 menu modes × 4 tab counts × 13 widths, ~1 s),
+    `narrowtest` (the give-way order from 1600 to 360 px, and the 360 × 240 floor).
   - UI surfaces: `menutest`, `menuseam`, `palettetest`, `settingstest`, `fonttest`, `historytest`,
     `linktest`, `tabreordertest`
   - Document / editing: `vnavtest`, `wraptest`, `wraplongtest`, `colperftest <mb>`,
     `scrollperftest <mb>`, `hscrolltest`, `csvtest`, `tablecellstest`, `tablereadonlytest`,
     `tablegridtest`,
     `mdtest`, `mdviewtest`, `splittest`, `replacetest`, `findtest`, `regextest <mb>`, `metricstest`,
-    `quadsdftest`, `scrollgrabtest`, `tabseamtest`, `lineidxtest [file]`, `selalltest`,
+    `quadsdftest`, `scrollgrabtest`, `tabseamtest` (on `title_bar`, §6eh), `lineidxtest [file]`, `selalltest`,
     `tablesorttest`, `csvedittest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
     `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`, `stalefocustest`, `mdseldragtest`,
     `teartest`, `surfacetest`, `jsontest`, `linecmdtest`, `wordhitest`, `reopentest` (§6ed)
