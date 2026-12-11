@@ -246,6 +246,8 @@ Command_Id :: enum u8 {
 	// The filter view's context lines, on or off (HANDOFF §6dx): Alt+X in the find
 	// bar, the palette, and the checkable row in the filter view's menu.
 	Filter_Context_Toggle,
+	// Find in All Tabs (find_all.odin): the find bar's scope chip, Alt+A.
+	Find_Toggle_All_Tabs,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -443,6 +445,7 @@ command_table := [Command_Id]Command {
 	.Copy_Row                 = {title = "Copy Row", category = "Table", target = .Menu},
 	.Table_Filter_To_Value    = {title = "Filter to This Value", category = "Table", target = .Menu},
 	.Filter_Context_Toggle    = {"Show Context Lines", "Search", .Active},
+	.Find_Toggle_All_Tabs     = {"Find: All Tabs", "Search", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -620,6 +623,12 @@ default_bindings := []Binding {
 	// do not win the lookup first: the list routes what the editor routes.
 	{.Page_Up, false, false, .Filter_List, .Page_Up},
 	{.Page_Down, false, false, .Filter_List, .Page_Down},
+	// --- Find in All Tabs (HANDOFF §6ee) ---
+	// Alt+A for All, beside Alt+C/W/R; A is no menu mnemonic (F/E/V/N/H).
+	{.A, false, true, .Find, .Find_Toggle_All_Tabs},
+	// F3 / Shift+F3 step from the bar (shift read in the action), the chord every
+	// notepad uses; Enter / Shift+Enter still do.
+	{.F3, false, false, .Find, .Find_Step_Next},
 }
 
 // Human-readable chord for a command, e.g. "Ctrl+S", or "" if unbound. The first
@@ -1282,6 +1291,24 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 		find_replace_current(doc)
 		return
 	}
+	// Find in All Tabs: one question for the whole operation, with the number
+	// the bar shows (a floor, marked `+`, while a count is still running), then
+	// one undo step per tab (find_all_replace_all).
+	if app != nil && find_scope(app).on && app_active(app) == doc {
+		t := find_all_totals(app)
+		if t.total == 0 && !t.partial {
+			app_note(app, "[NO MATCHES TO REPLACE]")
+			return
+		}
+		q := fmt.tprintf("Replace %d%s matches in %d tab%s?", t.total, "+" if t.partial else "", t.tabs, "" if t.tabs == 1 else "s")
+		if !plat.confirm_question(w.hwnd if w != nil else nil, q) {return}
+		n, tabs, skipped, done := find_all_replace_all(app)
+		note := fmt.tprintf("[REPLACED %d OCCURRENCE(S) IN %d TAB(S)]", n, tabs)
+		if skipped > 0 {note = fmt.tprintf("[REPLACED %d OCCURRENCE(S) IN %d TAB(S) - %d READ-ONLY VIEW(S) SKIPPED]", n, tabs, skipped)}
+		if !done {note = fmt.tprintf("[REPLACED %d OCCURRENCE(S) IN %d TAB(S) - STOPPED AT THE MATCH LIMIT, RUN IT AGAIN]", n, tabs)}
+		app_note(app, note)
+		return
+	}
 	replaced, complete := find_replace_all(doc)
 	// Say so when the pass could not have seen the whole document. The
 	// alternative -- replacing a prefix in silence -- looks exactly like
@@ -1690,6 +1717,9 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// The find bar's state and fields, and the list's own focus and paging.
 	case .Find_Close, .Find_Backspace, .Find_Paste, .Find_Field_Toggle, .Find_Toggle_Regex, .Find_Toggle_Case, .Find_Toggle_Word,
 	     .Find_Toggle_Filter, .Find_Toggle_Replace_Mode, .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Focus_List, .Filter_Focus_Field:
+		return .Pass
+	// The scope chip: bar state, no caret, no byte.
+	case .Find_Toggle_All_Tabs:
 		return .Pass
 	// The grid's, guarded on doc.table (inert while the filter list owns a text view).
 	case .Table_Sort_Asc, .Table_Sort_Desc, .Table_Sort_Then_Asc, .Table_Sort_Then_Desc, .Table_Sort_Remove, .Table_Sort_Clear,
@@ -3009,9 +3039,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// and writes nothing. That is why these are NOT on command_mutates_doc
 		// while .Find_Confirm cannot be -- in the replace field that same command
 		// splices the buffer, and these two never can.
-		if doc.find.active {find_next(doc)}
+		// Shift reverses it: F3 / Shift+F3 are one row. Through find_step, which
+		// moves to the next tab with matches when Find in All Tabs is on.
+		if doc.find.active {find_step(app, doc, !ev.shift)}
 	case .Find_Step_Prev:
-		if doc.find.active {find_prev(doc)}
+		if doc.find.active {find_step(app, doc, false)}
 	case .Find_Confirm:
 		if doc.find.field == 1 {
 			// Replace is a buffer write, and this is the one that got away: it
@@ -3034,7 +3066,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// palette entry and a button.
 			find_replace_current(doc)
 		} else {
-			if ev.shift {find_prev(doc)} else {find_next(doc)}
+			find_step(app, doc, !ev.shift)
 		}
 	case .Find_Field_Toggle:
 		// Tab: between the two fields in replace mode, as before; with a filter
@@ -3090,6 +3122,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if doc != nil {doc.fsel.focus = false}
 	case .Md_Toggle_Task:
 		md_task_toggle_dispatch(app, doc, task_click, task_done)
+	case .Find_Toggle_All_Tabs:
+		// From the palette or the menu with the bar shut, open it: the scope is
+		// state of the bar, and changing it where it cannot be seen is the hidden
+		// mode the chips exist to prevent (.Find_Toggle_Regex's rule).
+		if find_all_toggle(app) && !doc.find.active {find_open(doc, false)}
 
 	case .None:
 	// unbound: ignore

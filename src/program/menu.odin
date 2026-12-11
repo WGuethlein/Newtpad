@@ -223,6 +223,8 @@ is_regex :: proc(app: ^App, _: Menu_Item) -> bool {
 
 // The filter view's context lines (HANDOFF §6dx).
 @(private = "file")
+is_find_all :: proc(app: ^App, _: Menu_Item) -> bool {return find_scope(app).on}
+can_find_all :: proc(app: ^App) -> bool {return find_scope(app).offered}
 is_show_context :: proc(app: ^App, _: Menu_Item) -> bool {
 	d := app_active(app)
 	return d != nil && d.find.show_context
@@ -646,6 +648,8 @@ menus := []Menu {
 			sep,
 			{cmd = .Filter_Open, checked = is_filtered, enabled = has_doc},
 			{cmd = .Find_Toggle_Regex, checked = is_regex, enabled = has_doc},
+			// Find in All Tabs (HANDOFF §6ee): live only with a second tab to search.
+			{cmd = .Find_Toggle_All_Tabs, checked = is_find_all, enabled = can_find_all},
 			sep,
 			{cmd = .Zoom_In},
 			{cmd = .Zoom_Out},

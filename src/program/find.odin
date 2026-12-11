@@ -268,7 +268,7 @@ find_toggle_field :: proc(doc: ^Document) {doc.find.field = 1 - doc.find.field}
 // keyboard route -- Ctrl+L still filters, Enter/Shift+Enter still step, Esc still
 // closes -- while the chips and the count are the only things on the bar that
 // REPORT state. A dropped button costs a click; a dropped count costs knowing.
-FIND_CTL_MAX :: 7 // 3 chips + 2 steppers + filter + close
+FIND_CTL_MAX :: 8 // 3 chips + the scope chip + 2 steppers + filter + close
 
 Find_Ctl :: struct {
 	using box: ui.Button,
@@ -293,7 +293,7 @@ find_ui_metrics :: proc(text: ^plat.Text) -> ui.Metrics {
 // The bordered query field. Spec 12: bg_base, radius 6, 26 tall, padding 0 10,
 // with a 2px accent ring. It FLEXES -- the label column and the count are fixed,
 // the controls are pinned right, and the field takes what is left.
-find_input_box :: proc(doc: ^Document, text: ^plat.Text, winw: f32, row: int) -> (x, y, w, h: f32) {
+find_input_box :: proc(doc: ^Document, text: ^plat.Text, winw: f32, row: int, scope: Find_Scope) -> (x, y, w, h: f32) {
 	row_h := sx(FIND_BAR_H_96)
 	h = sx(26)
 	y = CHROME_TOP + f32(row) * row_h + (row_h - h) * 0.5
@@ -302,9 +302,9 @@ find_input_box :: proc(doc: ^Document, text: ^plat.Text, winw: f32, row: int) ->
 	if row == 0 {
 		// Row 0 shares its width with the count and the controls.
 		cbuf: [FIND_CTL_MAX]Find_Ctl
-		ctls := find_controls(doc, text, winw, &cbuf)
+		ctls := find_controls(doc, text, winw, scope, &cbuf)
 		if len(ctls) > 0 {right = ctls[0].x - sx(14)}
-		right -= FIND_COUNT_W + sx(14)
+		right -= find_count_w(text, scope) + sx(14)
 	}
 	w = max(sx(60), right - x)
 	return
@@ -314,16 +314,36 @@ FIND_LABEL_W_96 :: f32(46) // the fixed `Find` / `Replace` caption column
 FIND_COUNT_W_96 :: f32(62) // `3 / 349`, right-aligned in its own column
 FIND_LABEL_W := FIND_LABEL_W_96
 FIND_COUNT_W := FIND_COUNT_W_96
+// `3 of 41 in 4 tabs` (Find in All Tabs): the same right-aligned column, wider
+// while the scope is on so the longer count does not run into the field. Sized
+// in characters of the count's own face (monospace), not pixels: the driver walk
+// caught a 150px column clipping `3 of 11963+ in 3 tabs` under the field.
+// 30 holds `9999999 of 9999999+ in 99 tabs`.
+FIND_COUNT_ALL_CHARS :: 30
+
+// The count column's width for this scope.
+find_count_w :: proc(text: ^plat.Text, scope: Find_Scope) -> f32 {
+	if !scope.on {return FIND_COUNT_W}
+	return max(FIND_COUNT_W, FIND_COUNT_ALL_CHARS * plat.text_char_width(text, UI_SMALL_PX))
+}
 
 // The count column's right edge, so the draw can right-align into it.
-find_count_right :: proc(doc: ^Document, text: ^plat.Text, winw: f32) -> f32 {
+find_count_right :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope) -> f32 {
 	cbuf: [FIND_CTL_MAX]Find_Ctl
-	ctls := find_controls(doc, text, winw, &cbuf)
+	ctls := find_controls(doc, text, winw, scope, &cbuf)
 	if len(ctls) > 0 {return ctls[0].x - sx(14)}
 	return winw - sx(12)
 }
 
-find_controls :: proc(doc: ^Document, text: ^plat.Text, winw: f32, out: ^[FIND_CTL_MAX]Find_Ctl) -> []Find_Ctl {
+// Find in All Tabs as the bar sees it (find_scope, find_all.odin): `offered`
+// when more than one text tab is open -- the chip is drawn only then -- and `on`
+// when it is also engaged. Passed into every procedure that places a control on
+// row 0, so the draw and the click are handed the same answer by their caller.
+Find_Scope :: struct {
+	offered, on: bool,
+}
+
+find_controls :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, out: ^[FIND_CTL_MAX]Find_Ctl) -> []Find_Ctl {
 	if doc == nil || !doc.find.active {return out[:0]}
 	f := &doc.find
 	m := find_ui_metrics(text)
@@ -340,33 +360,47 @@ find_controls :: proc(doc: ^Document, text: ^plat.Text, winw: f32, out: ^[FIND_C
 		drop:  int,
 		sq:    bool,
 	}
-	specs := [FIND_CTL_MAX]Spec {
+	// The scope chip (Find in All Tabs) is a chip like the other three and exists
+	// only while there is more than one tab to search. With
+	// the scope on, the Filter pill says what it acts on: the list is this tab's
+	// (a filter across tabs would need the results list, which is owed).
+	all_specs := [FIND_CTL_MAX]Spec {
 		{"Aa", "", .Find_Toggle_Case, f.case_sens, true, 1, false},
 		{"ab|", "", .Find_Toggle_Word, f.whole_word, true, 1, false},
 		{".*", "", .Find_Toggle_Regex, f.regex, true, 1, false},
+		// Rank 0 while ON: it changes what every other control here does, so it is
+		// the last thing a narrow bar may hide. Off, it goes first of the chips.
+		{"All tabs", "", .Find_Toggle_All_Tabs, scope.on, true, 0 if scope.on else 1, false},
 		{"↑", "", .Find_Step_Prev, false, false, 3, true},
 		{"↓", "", .Find_Step_Next, false, false, 3, true},
-		{"Filter", "Ctrl+L", .Find_Toggle_Filter, doc.filter, false, 4, false},
+		{"Filter tab" if scope.on else "Filter", "Ctrl+L", .Find_Toggle_Filter, doc.filter, false, 4, false},
 		{"✕", "", .Find_Close, false, false, 2, true},
+	}
+	specs: [FIND_CTL_MAX]Spec
+	ns := 0
+	for s in all_specs {
+		if s.cmd == .Find_Toggle_All_Tabs && !scope.offered {continue}
+		specs[ns] = s
+		ns += 1
 	}
 
 	items: [FIND_CTL_MAX]ui.Item
-	for s, i in specs {
+	for s, i in specs[:ns] {
 		w := sq if s.sq else ui.button_width(s.label, s.chord, m)
 		items[i] = {w = w, drop = s.drop, tag = i}
 	}
 	// What is left of the row once the label column, the count and their gaps
 	// have taken theirs. The controls get the remainder, and ui.pack decides.
-	avail := winw - sx(12) - (sx(12) + FIND_LABEL_W + sx(14) + sx(60) + sx(14) + FIND_COUNT_W + sx(14))
+	avail := winw - sx(12) - (sx(12) + FIND_LABEL_W + sx(14) + sx(60) + sx(14) + find_count_w(text, scope) + sx(14))
 	keep: [FIND_CTL_MAX]bool
-	used := ui.pack(items[:], max(0, avail), gap, keep[:])
+	used := ui.pack(items[:ns], max(0, avail), gap, keep[:ns])
 
 	// Placed left to right from the group's left edge, so the cluster stays flush
 	// against the window's right edge whatever survived.
 	x := winw - sx(12) - used
 	y := CHROME_TOP + (sx(FIND_BAR_H_96) - m.h) * 0.5
 	n := 0
-	for s, i in specs {
+	for s, i in specs[:ns] {
 		if !keep[i] {continue}
 		b := ui.button_square(x, y, sq, s.label, m, i) if s.sq else ui.button_layout(x, y, s.label, s.chord, m, i)
 		out[n] = {box = b, cmd = s.cmd, on = s.on, chip = s.chip}
@@ -379,10 +413,10 @@ find_controls :: proc(doc: ^Document, text: ^plat.Text, winw: f32, out: ^[FIND_C
 // The control a click at (mx, my) landed on, or .None. The bar occupies its own
 // strip at the top (doc_top_bar_h), and only the FIRST row carries controls --
 // the replace row below has its own two buttons (find_actions).
-find_control_at :: proc(doc: ^Document, text: ^plat.Text, winw, mx, my: f32) -> Command_Id {
+find_control_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, mx, my: f32) -> Command_Id {
 	if doc == nil || !doc.find.active {return .None}
 	buf: [FIND_CTL_MAX]Find_Ctl
-	for c in find_controls(doc, text, winw, &buf) {
+	for c in find_controls(doc, text, winw, scope, &buf) {
 		if ui.button_hit(c.box, mx, my) {return c.cmd}
 	}
 	return .None
@@ -834,6 +868,7 @@ find_rerun_after_reload :: proc(doc: ^Document, current_at: int) {
 // an edit must not free arrays that f.matches still slices.
 search_release :: proc(doc: ^Document) {
 	search_stop(doc)
+	find_count_stop(doc) // the count-only twin reads the same view (doc_close)
 	s := &doc.search
 	delete(s.matches)
 	delete(s.match_len)
@@ -853,6 +888,9 @@ search_release :: proc(doc: ^Document) {
 // hold regardless of what the find bar is doing.
 find_invalidate :: proc(doc: ^Document) {
 	search_stop(doc)
+	// A count of the other tabs' kind is just as stale, and joined here for the
+	// same reason (fault recovery). find_all_tick restarts it from the revision.
+	find_count_stop(doc)
 	doc.find.dirty = true
 }
 
@@ -892,6 +930,7 @@ search_reset :: proc(doc: ^Document) {
 	f.current = -1
 	f.tail_owed = false // a restart scans the tail anyway
 	f.reselect = 0
+	f.hop = 0 // a new query is not the step that landed here
 	filter_lines_reset(doc)
 	doc.filter_top, doc.filter_top_off = 0, 0
 	// Every restart makes the filter rows mean something new, so a filter
@@ -993,6 +1032,96 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 	find_merge(doc)
 }
 
+// --- count-only searches (Find in All Tabs, find_all.odin) ---------------------
+//
+// A tab that is not in front needs one number from the find bar's query: how many
+// matches it holds. Not the result arrays (4 x MAX_MATCHES ints, 3.2 MB a tab),
+// not the filter list, not the caret jump -- so not doc.search. The SAME scan,
+// though: scan_all over a pt_view on the same worker, holding a file source in
+// the same 50 ms slices (search_worker), so a count cannot disagree with what the
+// tab's own find bar will find when a step lands there. Owned by the Document,
+// so doc_close, a reload and fault recovery stop it where they stop doc.search
+// (search_release, find_invalidate).
+Find_Count :: struct {
+	s:      Search, // count-only: matches == nil (emit)
+	key:    u64, // find_query_key of the query it counts
+	rev:    u64, // doc.revision it was started at
+	length: int, // ...and doc.pt.length (an append moves no revision)
+	live:   bool, // `s` holds a count started for (key, rev, length)
+}
+
+// Does `c` describe this document now, for this query?
+find_count_current :: proc(doc: ^Document, key: u64) -> bool {
+	c := &doc.fcount
+	return c.live && c.key == key && c.rev == doc.revision && c.length == doc.pt.length
+}
+
+// Start counting `query` in `doc`. A buffer at or below SEARCH_SYNC_MAX is
+// counted here, inline, exactly as find_recompute scans one; a larger one gets
+// a worker and nothing inline (the count is not on screen until it is a number).
+// Returns whether a worker was started.
+find_count_start :: proc(doc: ^Document, key: u64, query: []u8, regex, case_sens, whole_word: bool) -> (worker: bool) {
+	find_count_stop(doc)
+	c := &doc.fcount
+	s := &c.s
+	s^ = {}
+	s.at = {pos = 0, n = 0, last_nl = -1, nlines = 0, prev = 0}
+	s.total = doc.pt.length
+	s.regex, s.case_sens, s.whole_word = regex, case_sens, whole_word
+	s.query = make([]u8, len(query))
+	copy(s.query, query)
+	c.key, c.rev, c.length, c.live = key, doc.revision, doc.pt.length, true
+	if doc.pt.length <= SEARCH_SYNC_MAX {
+		scan_all(s, &doc.pt, max(int))
+		// A fault ends it: nothing more is coming (find_recompute_core's rule).
+		if !intrinsics.atomic_load(&s.done) {intrinsics.atomic_store(&s.done, true)}
+		return false
+	}
+	s.view = base.pt_view(&doc.pt)
+	s.fsrc = doc.fsrc
+	s.th = thread.create_and_start_with_data(s, search_worker)
+	return true
+}
+
+// Stop and forget the count: join the worker, drop its view and its query.
+find_count_stop :: proc(doc: ^Document) {
+	c := &doc.fcount
+	s := &c.s
+	if s.th != nil {
+		intrinsics.atomic_store(&s.cancel, true)
+		thread.join(s.th)
+		thread.destroy(s.th)
+		s.th = nil
+		base.pt_view_destroy(&s.view)
+	}
+	if s.query != nil {
+		delete(s.query)
+		s.query = nil
+	}
+	c.live = false
+}
+
+// The count as published so far. `done` once the scan has ended; `truncated` at
+// MAX_MATCHES (the same cap a tab's own search stops at).
+find_count_read :: proc(doc: ^Document) -> (n: int, done, truncated: bool) {
+	s := &doc.fcount.s
+	done = intrinsics.atomic_load(&s.done)
+	n = intrinsics.atomic_load(&s.count)
+	truncated = intrinsics.atomic_load(&s.truncated)
+	return
+}
+
+// A finished worker is joined (its view dropped) once per frame, so a large tab
+// holds no clone of its tree after its count is in.
+find_count_reap :: proc(doc: ^Document) {
+	s := &doc.fcount.s
+	if s.th == nil || !intrinsics.atomic_load(&s.done) {return}
+	thread.join(s.th)
+	thread.destroy(s.th)
+	s.th = nil
+	base.pt_view_destroy(&s.view)
+}
+
 @(private = "file")
 search_worker :: proc(data: rawptr) {
 	s := (^Search)(data)
@@ -1050,7 +1179,7 @@ find_merge :: proc(doc: ^Document) {
 	// it eligible may carry no new matches at all — a single match above the
 	// caret is published once and never again — so "no progress" is not on its
 	// own a reason to return while the jump is still pending.
-	if n == f.merged && f.jumped && f.reselect == 0 {return}
+	if n == f.merged && f.jumped && f.reselect == 0 && f.hop == 0 {return}
 
 	if n != f.merged {
 		f.matches = s.matches[:n]
@@ -1093,6 +1222,26 @@ find_merge :: proc(doc: ^Document) {
 	// the keystroke is the very thing "once per query" exists to prevent. `done`
 	// is the other way out, for a scan that ended early (a fault): pick from
 	// whatever it managed to publish rather than never pick at all.
+	// A step from another tab landed here (Find in All Tabs): its first match as
+	// soon as one is published (matches publish in order), its last once the scan
+	// is done. Instead of the caret-nearest jump, which find_all_adopt spent.
+	// fsel.reveal: the main loop's ensure-visible otherwise skips the frame a tab
+	// switch happened in, and a small tab resolves the hop inside that frame.
+	if f.hop > 0 && n > 0 {
+		f.hop = 0
+		f.current = 0
+		find_select_current(doc)
+		doc.fsel.reveal = true
+	} else if f.hop < 0 && done {
+		f.hop = 0
+		if n > 0 {
+			f.current = n - 1
+			find_select_current(doc)
+			doc.fsel.reveal = true
+		}
+	} else if f.hop > 0 && done {
+		f.hop = 0 // the scan ended with nothing (its count was stale)
+	}
 	from := min(doc.cursor, doc.anchor)
 	reached := scanned >= min(from, SEARCH_BLOCK) || done
 	if !f.jumped && n > 0 && !doc.filter && reached {
@@ -1210,10 +1359,14 @@ scan_all :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 // Record a match; returns false when the result arrays are full.
 @(private = "file")
 emit :: proc(s: ^Search, n: ^int, at, length, line_start, line_no: int) -> bool {
-	s.matches[n^] = at
-	s.match_len[n^] = length
-	s.line_start[n^] = line_start
-	s.line_no[n^] = line_no
+	// A COUNT-ONLY search (Find_Count, the other tabs of Find in All Tabs) has no
+	// result arrays: it publishes `count` and nothing else, at the same cap.
+	if s.matches != nil {
+		s.matches[n^] = at
+		s.match_len[n^] = length
+		s.line_start[n^] = line_start
+		s.line_no[n^] = line_no
+	}
 	n^ += 1
 	if n^ >= MAX_MATCHES {
 		intrinsics.atomic_store(&s.truncated, true)

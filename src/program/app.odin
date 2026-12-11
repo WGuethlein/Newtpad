@@ -36,6 +36,9 @@ App :: struct {
 	font_row:      int,
 	history:       History_State,
 	palette:    Palette, // command palette overlay (Ctrl+P)
+	// Find in All Tabs (find_all.odin): the find bar's scope chip. Per window,
+	// off at launch, never saved -- find_scope is the only reader.
+	find_all:   bool,
 	// Monotonic id stamped on each Document. The file watcher is the job the
 	// header note anticipated — it re-resolves a slot across frames, so a slot
 	// index alone is no longer enough to prove a result belongs to the document

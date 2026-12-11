@@ -8084,7 +8084,7 @@ when NEWTPAD_TESTS {
 		}
 		li_chk(bad, inked > 20, fmt.tprintf("...with its wording drawn there (%d inked pixels in the band)", inked))
 		// The query field, field focus: ring and caret.
-		ix, iy, iw, ih := find_input_box(d, &h.text, f32(W), 0)
+		ix, iy, iw, ih := find_input_box(d, &h.text, f32(W), 0, {})
 		caret_px :: proc(buf: []u8, W: int, ix, iy, iw, ih: f32) -> (n: int) {
 			for x in int(ix) + 3 ..< int(ix + iw) - 3 {
 				if near(buf, W, x, int(iy + ih * 0.5), g_theme[.Caret]) {n += 1}
@@ -24551,6 +24551,271 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			sl_chk(&bad, ex && ln == truth[len(offs) - 1] + 1, fmt.tprintf("the end is line %d (%d exact=%v)", truth[len(offs) - 1] + 1, ln, ex))
 		}
 		mode_done("statuslinetest", bad)
+	}
+
+	// --- `newtpad findalltest` -- Find in All Tabs (HANDOFF §6ee) ---
+	//
+	// Three tabs, one of them a 20 MB file on the file source: the counts, the
+	// count text, F3 across tabs both ways and wrapping, an edit in a background
+	// tab invalidating its count, Replace All with one undo step per tab, the
+	// chip hidden with one tab, regex per line, and the chip's seam (drawn ==
+	// clickable through ui.pack) at boundary widths.
+	@(private = "file")
+	fa_doc :: proc(a: ^App, src, name: string) -> (^Document, int) {
+		d := new(Document)
+		d^ = doc_from_content(transmute([]u8)strings.clone(src), name, .UTF8)
+		d.modified = false
+		slot := app_add(a, d)
+		return d, slot
+	}
+
+	// Frames, headless: merge the active tab's search and tick the counts until
+	// nothing is running.
+	@(private = "file")
+	fa_settle :: proc(a: ^App) {
+		for _ in 0 ..< 60_000 {
+			d := app_active(a)
+			find_merge(d)
+			find_all_tick(a)
+			if !find_all_running(a) && find_settled(d) && d.find.hop == 0 {break}
+			time.sleep(time.Millisecond)
+		}
+		find_merge(app_active(a))
+	}
+
+	@(private = "file")
+	fa_query :: proc(d: ^Document, q: string) {
+		clear(&d.find.query)
+		for r in q {find_input_rune(d, r)}
+	}
+
+	@(private = "file")
+	fa_count_of :: proc(s, needle: string) -> int {
+		n := 0
+		for i := 0; i + len(needle) <= len(s); i += 1 {if s[i:i + len(needle)] == needle {n += 1}}
+		return n
+	}
+
+	find_all_test_run :: proc() {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		require_scratch_session("findalltest")
+		UI_SCALE = 1
+		mt: plat.Text
+		plat.text_load_faces(&mt)
+
+		fmt.println("-- one tab: no chip, and the toggle refuses --")
+		{
+			a: App
+			a.settings = settings_default()
+			d, s := fa_doc(&a, "ERROR one\n", "one.txt")
+			app_activate(&a, s)
+			defer app_destroy(&a)
+			find_open(d, false)
+			fa_query(d, "ERROR")
+			sc := find_scope(&a)
+			buf: [FIND_CTL_MAX]Find_Ctl
+			has := false
+			for c in find_controls(d, &mt, 1280, sc, &buf) {if c.cmd == .Find_Toggle_All_Tabs {has = true}}
+			chk(&bad, !sc.offered && !has, fmt.tprintf("with one tab the scope is not offered and no chip is drawn (offered %v, chip %v)", sc.offered, has))
+			chk(&bad, !find_all_toggle(&a) && !a.find_all, "Alt+A with one tab changes nothing")
+			txt, _ := find_bar_count(&a, d)
+			chk(&bad, txt == "1 / 1", fmt.tprintf("the count is one tab's (%q)", txt))
+		}
+
+		// The 20 MB tab: every 100th line starts with ERROR, every 250th carries
+		// one mid-line (so `^ERROR` and `ERROR` count differently).
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		big_path := fmt.tprintf("%s\\newtpad-findalltest.log", strings.trim_right(tmp, "\\/"))
+		big_lit, big_rx := 0, 0
+		{
+			sb := strings.builder_make()
+			defer strings.builder_destroy(&sb)
+			for i := 0; strings.builder_len(sb) < 20 << 20; i += 1 {
+				switch {
+				case i % 100 == 0:
+					fmt.sbprintf(&sb, "ERROR 2026-12-11 request n=%d failed\n", i)
+					big_lit += 1
+					big_rx += 1
+				case i % 250 == 7:
+					fmt.sbprintf(&sb, "2026-12-11 WARN request n=%d saw ERROR upstream\n", i)
+					big_lit += 1
+				case:
+					fmt.sbprintf(&sb, "2026-12-11 INFO request n=%d ok\n", i)
+				}
+			}
+			_ = os.write_entire_file(big_path, transmute([]u8)strings.to_string(sb))
+		}
+		defer os.remove(big_path)
+
+		A_SRC :: "alpha ERROR one\nERROR two\nbeta\n" // 2 literal, 1 ^ERROR
+		C_SRC :: "ERROR gamma\nnothing\nx ERROR\n" // 2 literal, 1 ^ERROR
+		a: App
+		a.settings = settings_default()
+		defer app_destroy(&a)
+		da, sa := fa_doc(&a, A_SRC, "a.txt")
+		db := new(Document)
+		{
+			ok: bool
+			db^, ok = doc_open(big_path)
+			chk(&bad, ok && db.fsrc != nil && db.pt.length >= 20 << 20, fmt.tprintf("the 20 MB tab opens through the file source (fsrc %v, %d bytes)", db.fsrc != nil, db.pt.length))
+		}
+		sb_slot := app_add(&a, db)
+		dc, sc_slot := fa_doc(&a, C_SRC, "c.txt")
+		app_activate(&a, sa)
+		total := 2 + big_lit + 2
+
+		fmt.println("-- counts: the bar reads `N of T in K tabs` --")
+		find_open(da, false)
+		fa_query(da, "ERROR")
+		chk(&bad, find_all_toggle(&a) && find_scope(&a).on, "Alt+A turns the scope on with three tabs")
+		fa_settle(&a)
+		{
+			nb, pb := find_all_tab_count(&a, db, find_query_key(da))
+			nc, _ := find_all_tab_count(&a, dc, find_query_key(da))
+			chk(&bad, nb == big_lit && !pb && nc == 2, fmt.tprintf("the background counts: big %d (want %d, partial %v), c %d (want 2)", nb, big_lit, pb, nc))
+			txt, none := find_bar_count(&a, da)
+			want := fmt.tprintf("%d of %d in 3 tabs", da.find.current + 1, total)
+			chk(&bad, txt == want && !none, fmt.tprintf("the bar reads %q (%q)", want, txt))
+			chk(&bad, db.find.active == false, "counting a background tab does not open its find bar")
+			chk(&bad, db.fcount.s.th == nil && db.fcount.s.matches == nil, "the 20 MB count kept no result arrays, and its worker was reaped")
+		}
+
+		fmt.println("-- F3 walks this tab, then the next tab with matches, and wraps --")
+		{
+			da.find.current = 0
+			find_step(&a, da, true)
+			chk(&bad, a.active == sa && da.find.current == 1, fmt.tprintf("F3 inside the tab: current %d, still tab a (%v)", da.find.current, a.active == sa))
+			find_step(&a, da, true)
+			fa_settle(&a)
+			chk(&bad, a.active == sb_slot && db.find.active && db.find.current == 0 && len(db.find.matches) > 0 && db.anchor == db.find.matches[0], fmt.tprintf("F3 past a's last match opens the big tab on its FIRST match (active %d, current %d)", a.active, db.find.current))
+			chk(&bad, string(db.find.query[:]) == "ERROR", fmt.tprintf("...with the query (%q)", string(db.find.query[:])))
+			txt, _ := find_bar_count(&a, db)
+			want := fmt.tprintf("3 of %d in 3 tabs", total)
+			chk(&bad, txt == want, fmt.tprintf("the bar there reads %q (%q)", want, txt))
+			db.find.current = len(db.find.matches) - 1
+			find_step(&a, db, true)
+			fa_settle(&a)
+			chk(&bad, a.active == sc_slot && dc.find.current == 0, fmt.tprintf("F3 past the big tab's last match lands on c's first (active %d, current %d)", a.active, dc.find.current))
+			find_step(&a, dc, true)
+			find_step(&a, dc, true)
+			fa_settle(&a)
+			chk(&bad, a.active == sa && da.find.current == 0, fmt.tprintf("F3 past the last tab WRAPS to a's first match (active %d, current %d)", a.active, da.find.current))
+
+			find_step(&a, da, false)
+			fa_settle(&a)
+			chk(&bad, a.active == sc_slot && dc.find.current == 1, fmt.tprintf("Shift+F3 before a's first match wraps back to c's LAST (active %d, current %d)", a.active, dc.find.current))
+			find_step(&a, dc, false)
+			find_step(&a, dc, false)
+			fa_settle(&a)
+			chk(&bad, a.active == sb_slot && db.find.current == len(db.find.matches) - 1 && len(db.find.matches) == big_lit, fmt.tprintf("Shift+F3 before c's first lands on the big tab's last match, once its scan is done (current %d of %d)", db.find.current, len(db.find.matches)))
+			// Backward past the first match while the scan is still running (the
+			// driver walk found this: find_prev wrapped INSIDE the 200 MB tab to
+			// its last published match). tail_owed only makes find_settled false.
+			db.find.current = 0
+			db.find.tail_owed = true
+			find_step(&a, db, false)
+			db.find.tail_owed = false
+			fa_settle(&a)
+			chk(&bad, a.active == sa && da.find.current == 1, fmt.tprintf("Shift+F3 before the first match of a tab still scanning goes back to a's LAST (active %d, current %d)", a.active, da.find.current))
+			app_activate(&a, sa)
+		}
+
+		fmt.println("-- an edit in a background tab invalidates its count --")
+		{
+			fa_settle(&a)
+			key := find_query_key(da)
+			chk(&bad, find_count_current(dc, key), "c's count is current before the edit")
+			dc.cursor, dc.anchor = 0, 0
+			doc_insert_text(dc, transmute([]u8)string("ERROR new\n"))
+			chk(&bad, !find_count_current(dc, key), "the edit makes it stale")
+			fa_settle(&a)
+			nc, _ := find_all_tab_count(&a, dc, key)
+			t := find_all_totals(&a)
+			chk(&bad, nc == 3 && t.total == total + 1, fmt.tprintf("the next frame recounts it: c %d (want 3), total %d (want %d)", nc, t.total, total + 1))
+			doc_undo(dc)
+			fa_settle(&a)
+		}
+
+		fmt.println("-- regex is per line in every tab --")
+		{
+			find_toggle_regex(da)
+			fa_query(da, "^ERROR")
+			fa_settle(&a)
+			key := find_query_key(da)
+			nb, _ := find_all_tab_count(&a, db, key)
+			nc, _ := find_all_tab_count(&a, dc, key)
+			chk(&bad, len(da.find.matches) == 1 && nb == big_rx && nc == 1, fmt.tprintf("^ERROR: a %d (1), big %d (%d), c %d (1)", len(da.find.matches), nb, big_rx, nc))
+			find_toggle_regex(da)
+			fa_query(da, "ERROR")
+			fa_settle(&a)
+		}
+
+		fmt.println("-- Replace All: every tab, one undo step per tab --")
+		{
+			big_len := db.pt.length
+			find_close(db) // its bar closed: Replace All must leave it closed
+			append(&da.find.replace, ..transmute([]u8)string("FAULT"))
+			n, tabs, skipped, complete := find_all_replace_all(&a)
+			chk(&bad, n == total && tabs == 3 && skipped == 0 && complete, fmt.tprintf("replaced %d in %d tabs (want %d in 3), skipped %d, complete %v", n, tabs, total, skipped, complete))
+			ta, tc := doc_text_for_test(da), doc_text_for_test(dc)
+			chk(&bad, fa_count_of(ta, "ERROR") == 0 && fa_count_of(tc, "ERROR") == 0 && fa_count_of(tc, "FAULT") == 2, fmt.tprintf("a and c hold no ERROR (%q, %q)", ta, tc))
+			chk(&bad, db.pt.length == big_len && !db.find.active, fmt.tprintf("the big tab is the same length and its bar, closed before, is closed again (%d, %v)", db.pt.length, db.find.active))
+			fa_settle(&a)
+			t := find_all_totals(&a)
+			chk(&bad, t.total == 0, fmt.tprintf("the counts follow: %d left", t.total))
+			doc_undo(da)
+			doc_undo(db)
+			doc_undo(dc)
+			chk(&bad, doc_text_for_test(da) == A_SRC && doc_text_for_test(dc) == C_SRC, "ONE undo in a and in c gives each its text back")
+			fa_settle(&a)
+			nb, _ := find_all_tab_count(&a, db, find_query_key(da))
+			chk(&bad, nb == big_lit, fmt.tprintf("...and one undo in the big tab gives back all %d (%d)", big_lit, nb))
+		}
+
+		fmt.println("-- the chip's seam: drawn == clickable, at boundary widths --")
+		{
+			cases := [?]Find_Scope{{offered = true, on = false}, {offered = true, on = true}, {}}
+			for sc in cases {
+				for W in ([]f32{1600, 1280, 1000, 900, 820, 760, 700, 640, 600, 560, 520, 460, 400}) {
+					buf: [FIND_CTL_MAX]Find_Ctl
+					cs := find_controls(da, &mt, W, sc, &buf)
+					mism, chip, chip_on := 0, false, false
+					for c in cs {
+						if find_control_at(da, &mt, W, sc, c.x + c.w * 0.5, c.y + c.h * 0.5) != c.cmd {mism += 1}
+						if c.cmd == .Find_Toggle_All_Tabs {chip, chip_on = true, c.on}
+					}
+					ix, _, iw, _ := find_input_box(da, &mt, W, 0, sc)
+					fclear := len(cs) == 0 || cs[0].x >= ix + iw
+					// The count, right-aligned the way the draw places it, must not
+					// reach the field (the driver walk saw it clipped under it).
+					worst := "9999999 of 9999999+ in 99 tabs" if sc.on else "999 / 999"
+					cl := find_count_right(da, &mt, W, sc) - f32(len(worst)) * plat.text_char_width(&mt, UI_SMALL_PX)
+					fclear = fclear && cl >= ix + iw
+					// With the scope on, the chip is the last control a narrow bar may
+					// hide: a mode that changes every other control must stay visible.
+					shown := !sc.on || len(cs) == 0 || chip
+					ok := mism == 0 && fclear && shown && (!chip || sc.offered) && (chip_on == (chip && sc.on))
+					if !ok || W == 1280 {
+						chk(&bad, ok, fmt.tprintf("w=%4.0f offered=%v on=%v: %d controls, %d drawn-but-not-clicked, chip %v (on %v), field clear %v, mode shown %v", W, sc.offered, sc.on, len(cs), mism, chip, chip_on, fclear, shown))
+					}
+				}
+			}
+			buf: [FIND_CTL_MAX]Find_Ctl
+			filt := ""
+			for c in find_controls(da, &mt, 1600, find_scope(&a), &buf) {if c.cmd == .Find_Toggle_Filter {filt = c.label}}
+			chk(&bad, filt == "Filter tab", fmt.tprintf("with the scope on the Filter pill says it is this tab's (%q)", filt))
+		}
+
+		chk(&bad, find_all_toggle(&a) && !find_scope(&a).on, "Alt+A turns it off")
+		{
+			txt, _ := find_bar_count(&a, da)
+			chk(&bad, !strings.contains(txt, "tabs"), fmt.tprintf("...and the count is one tab's again (%q)", txt))
+		}
+		mode_done("findalltest", bad)
 	}
 
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
@@ -49083,11 +49348,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				mt: plat.Text
 				plat.text_load_faces(&mt)
 				buf: [FIND_CTL_MAX]Find_Ctl
-				ts := find_controls(&od, &mt, W, &buf)
+				// With a second tab open, so the scope chip is on the row too: every
+				// control the bar can draw is in play.
+				SC :: Find_Scope{offered = true}
+				ts := find_controls(&od, &mt, W, SC, &buf)
 				mt_chk(&bad, len(ts) == FIND_CTL_MAX, fmt.tprintf("all %d controls fit at 1280 (%d)", FIND_CTL_MAX, len(ts)))
 				seen := 0
 				for t in ts {
-					got := find_control_at(&od, &mt, W, t.x + t.w * 0.5, t.y + t.h * 0.5)
+					got := find_control_at(&od, &mt, W, SC, t.x + t.w * 0.5, t.y + t.h * 0.5)
 					if got == t.cmd {seen += 1}
 				}
 				mt_chk(&bad, seen == len(ts), fmt.tprintf("every control hit-tests to its own command (%d/%d)", seen, len(ts)))
@@ -49103,17 +49371,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					mt_chk(&bad, dupes == 0, fmt.tprintf("no two controls share a command (%d pair(s))", dupes))
 				}
 				// Off the controls, and off the row, must both miss.
-				mt_chk(&bad, find_control_at(&od, &mt, W, sx(20), CHROME_TOP + sx(FIND_BAR_H_96) * 0.5) == .None, "a click in the query field is not a control")
-				mt_chk(&bad, find_control_at(&od, &mt, W, ts[0].x + ts[0].w * 0.5, CHROME_TOP + sx(FIND_BAR_H_96) * 2) == .None, "a click below the row is not a control")
+				mt_chk(&bad, find_control_at(&od, &mt, W, SC, sx(20), CHROME_TOP + sx(FIND_BAR_H_96) * 0.5) == .None, "a click in the query field is not a control")
+				mt_chk(&bad, find_control_at(&od, &mt, W, SC, ts[0].x + ts[0].w * 0.5, CHROME_TOP + sx(FIND_BAR_H_96) * 2) == .None, "a click below the row is not a control")
 				// Controls must not overlap the field they sit beside.
 				{
-					ix, _, iw, _ := find_input_box(&od, &mt, W, 0)
+					ix, _, iw, _ := find_input_box(&od, &mt, W, 0, SC)
 					mt_chk(&bad, ts[0].x >= ix + iw, fmt.tprintf("the first control clears the input field (%.0f >= %.0f)", ts[0].x, ix + iw))
 				}
 				// The cluster stays flush right whatever survives -- the hole the
 				// status bar used to leave when it dropped before placing.
 				for wpx in ([]f32{1280, 1000, 820, 700, 620, 540, 460, 400}) {
-					cc := find_controls(&od, &mt, wpx, &buf)
+					cc := find_controls(&od, &mt, wpx, SC, &buf)
 					if len(cc) == 0 {continue}
 					last := cc[len(cc) - 1]
 					mt_chk(&bad, abs(last.x + last.w - (wpx - sx(12))) < 1.5, fmt.tprintf("w=%4.0f the cluster is flush right (right edge %.0f, want %.0f)", wpx, last.x + last.w, wpx - sx(12)))
@@ -49132,12 +49400,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// Walk widths down and record the order things disappear.
 					gone: [dynamic]Command_Id
 					defer delete(gone)
-					prev := find_controls(&od, &mt, 1600, &buf)
+					prev := find_controls(&od, &mt, 1600, SC, &buf)
 					pcmds: [FIND_CTL_MAX]Command_Id
 					pn := len(prev)
 					for c, i in prev {pcmds[i] = c.cmd}
 					for wpx := f32(1590); wpx >= 320; wpx -= 2 {
-						cc := find_controls(&od, &mt, wpx, &buf)
+						cc := find_controls(&od, &mt, wpx, SC, &buf)
 						if len(cc) == pn {continue}
 						for i in 0 ..< pn {
 							if !has(cc, pcmds[i]) {append(&gone, pcmds[i])}
@@ -58457,6 +58725,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// The status bar's Ln past 4 MiB, Go To Line and the gutter (HANDOFF §6ee).
 		if os.args[1] == "statuslinetest" {
 			status_line_test_run()
+			return true
+		}
+
+		// `newtpad findalltest` -- one-argument, sweepable (needs
+		// NEWTPAD_SESSION_DIR; writes and deletes a 20 MB file under %TEMP%).
+		// Find in All Tabs (HANDOFF §6ee).
+		if os.args[1] == "findalltest" {
+			find_all_test_run()
 			return true
 		}
 

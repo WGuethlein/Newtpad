@@ -1380,7 +1380,7 @@ when NEWTPAD_TESTS {
 				add(&out, fmt.tprintf("find.action[%d]", k), a.x, a.y, a.w, a.h, "command", a.cmd, k, a.label)
 			}
 			cbuf: [FIND_CTL_MAX]Find_Ctl
-			for ctl, k in find_controls(doc, text, W, &cbuf) {
+			for ctl, k in find_controls(doc, text, W, find_scope(app), &cbuf) {
 				add(&out, fmt.tprintf("find.ctl[%d]", k), ctl.x, ctl.y, ctl.w, ctl.h, "command", ctl.cmd, k, ctl.label if ctl.label != "" else fmt.tprintf("%v", ctl.cmd))
 			}
 		}

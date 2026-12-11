@@ -449,7 +449,7 @@ main :: proc() {
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
 			// idle by definition while the user waits for the answer.
-			polling := session_dirty || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
+			polling := session_dirty || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || find_all_running(&app) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
 			idle := 200 if polling else 1000
 			// The caret blink is the ONE timer in this app (UI spec §10), so it
 			// shortens this sleep to the next phase change and to nothing else --
@@ -1167,7 +1167,7 @@ main :: proc() {
 		if window.mouse_pressed && doc.find.active {
 			if c := find_action_at(doc, &text, f32(window.width), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
 				doc = frame_command(c, {}, &app, window, &text, srows)
-			} else if c := find_control_at(doc, &text, f32(window.width), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
+			} else if c := find_control_at(doc, &text, f32(window.width), find_scope(&app), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
 				doc = frame_command(c, {}, &app, window, &text, srows)
 			}
 		}
@@ -1494,13 +1494,16 @@ main :: proc() {
 		doc = app_active(&app)
 		tail_pin := doc.tail_follow && doc_tail_pinned(doc, &text)
 		find_merge(doc)
+		find_all_tick(&app) // Find in All Tabs: the other tabs' counts (find_all.odin)
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 		// Rebuild a lex index an edit made stale, once the buffer has been still
 		// for LEX_REBUILD_DEBOUNCE_MS (lex_index.odin). Never per keystroke.
 		lex_index_frame(doc, app_now())
 
-		// Keep the caret on screen only when it moved on this tab this frame.
-		if !doc.filter && app.active == active_before && (doc.cursor != cursor_before || doc.fsel.reveal) {
+		// Keep the caret on screen only when it moved on this tab this frame -- or
+		// when something asked to reveal it, which a Find in All Tabs step does on
+		// the tab it just switched to (find_merge's hop).
+		if !doc.filter && (app.active == active_before || doc.fsel.reveal) && (doc.cursor != cursor_before || doc.fsel.reveal) {
 			doc_ensure_cursor_visible(doc, &text, rows, drawn)
 		} else if filter_list_owns(doc) && app.active == active_before && (doc.fsel.caret != fcaret_before || doc.fsel.reveal) {
 			// The filter view's branch: its own caret, its own rows (spec §3). The
@@ -3371,14 +3374,15 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 
 		scw := plat.text_char_width(text, UI_SMALL_PX)
 		mxp, myp := plat.window_cursor_client(window)
-		hovered := find_control_at(doc, text, w, f32(mxp), f32(myp))
+		scope := find_scope(rc.app) // the same answer the click is handed
+		hovered := find_control_at(doc, text, w, scope, f32(mxp), f32(myp))
 
 		// The caption column, then the bordered field. UI spec 12: a 46px label,
 		// then bg_base at radius 6 with a 2px accent ring -- the ring is what makes
 		// it read as a field you are typing into rather than a line of text that
 		// happens to have a cursor in it.
 		plat.text_draw(gfx, text, "Filter" if doc.filter else "Find", sx(12), fbase, UI_SMALL_PX, g_theme[.Text_Muted])
-		ix, iy, iw, ih := find_input_box(doc, text, w, 0)
+		ix, iy, iw, ih := find_input_box(doc, text, w, 0, scope)
 		// ONE focus at a time. With the filter LIST holding the keys (Down/Tab or a
 		// click in it), the list draws the caret and the field must not: two carets
 		// is two answers to "where does my typing go". The field keeps its box, at
@@ -3405,10 +3409,10 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// The count, right-aligned in its own 62px column so it stops moving as
 		// you type -- "the number you stare at while you type" cannot also be the
 		// thing that slides.
-		info := find_status_info(doc)
+		info, none := find_bar_count(rc.app, doc)
 		if info != "" {
-			cr := find_count_right(doc, text, w)
-			ic := g_theme[.Danger] if len(f.matches) == 0 && len(f.query) > 0 else g_theme[.Text_Secondary]
+			cr := find_count_right(doc, text, w, scope)
+			ic := g_theme[.Danger] if none else g_theme[.Text_Secondary]
 			plat.text_draw(gfx, text, info, cr - f32(len(info)) * scw, fbase, UI_SMALL_PX, ic)
 		}
 
@@ -3416,7 +3420,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// Chips take the accent fill when engaged (spec 12: "always visible,
 		// always labelled" -- a hidden Ctrl+R state is why they exist).
 		cbuf: [FIND_CTL_MAX]Find_Ctl
-		for c in find_controls(doc, text, w, &cbuf) {
+		for c in find_controls(doc, text, w, scope, &cbuf) {
 			fill := [4]f32{}
 			switch {
 			case c.on:

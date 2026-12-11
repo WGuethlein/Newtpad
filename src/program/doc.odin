@@ -3446,6 +3446,7 @@ Document :: struct {
 	lex_idx:    Lex_State_Index, // background per-line syntax-lexer state (see lex_index.odin)
 	find:       Find,
 	search:     Search, // background find worker (see find.odin)
+	fcount:     Find_Count, // Find in All Tabs' count of this tab (find_all.odin)
 	// filter-to-matching-lines view (only while find is active)
 	filter:       bool,
 	filter_lines: [dynamic]int, // deduped matching-line starts
@@ -3527,6 +3528,10 @@ Find :: struct {
 	// scanning; until it finishes, matches/match_len and the filter list keep
 	// showing the previous result set. See Find_Hold.
 	hold:         Find_Hold,
+	// Find in All Tabs stepped INTO this tab (find_all_step): +1 selects the first
+	// match once one is published, -1 the last once the scan is done. 0 = none.
+	// Cleared by any restart (search_reset), so typing cancels it.
+	hop:          int,
 }
 
 // A new empty scratch document (no file). This is what opens when Newtpad is
