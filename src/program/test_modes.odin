@@ -51117,6 +51117,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "chromeseamtest" {
 			return mode_done("chromeseamtest", chrome_seam_test())
 		}
+		// The find card and the band (Hearth batch 6; test_findcard.odin).
+		if os.args[1] == "findcardtest" {
+			return mode_done("findcardtest", find_card_test())
+		}
 		if os.args[1] == "lineicontest" {
 			return mode_done("lineicontest", icon_test())
 		}
