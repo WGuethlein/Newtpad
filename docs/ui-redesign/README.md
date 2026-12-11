@@ -142,3 +142,26 @@ changes or drops, for all three directions unless a letter says otherwise.
    A ~8), given Segoe Fluent Icons is Windows 11 only?
 5. **Reading and settings.** Should the Markdown reading view be a serif (A) or stay Segoe UI (B, C,
    today), and should Settings be a sheet over the window (A) or a tab (B, C)?
+
+## Direction D · Hearth (after the owner's verdict)
+
+The owner's verdict on A, B and C: C and A look best, but C looks too much like Windows; take C's
+menus and top, A's settings sheet and overall feel, C's dark mode; dark/light should follow
+Windows; nothing from B; no serif by default; keep today's Obsidian-matched Markdown preview.
+
+`direction-d/` is that mix: C's structure (tabs at the top, a visible File / Edit / View, menus
+with a few icons, footer facts that are buttons) with A's character (warm neutrals, a clay
+accent, Settings as a sheet over the dimmed editor, a quiet footer). File / Edit / View move into
+the title-bar row, so there is one row of chrome. It is not Windows-native: no Windows blue,
+detached card tabs, its own 20 line icons, 12 px menu corners with a flat lift instead of a
+shadow, its own dialog text. The theme defaults to Follow Windows; the reading font defaults to
+Sans; the preview is today's, unchanged.
+
+- Prototype: `direction-d/index.html` (13 screens, the 13th is Tokens; URL parameters for
+  screenshots).
+- Pictures: `direction-d/shots/` — each screen light and dark, four boards
+  (`board-1-editor.png`, `board-2-menus.png`, `board-3-settings-find.png`,
+  `board-4-vs-c-and-a.png`), and `q1`–`q4` for the four open questions (accent, menu row, tab
+  shape, footer).
+- Rough build cost: about 3–4 weeks, the same order as C; the settings sheet and the in-app
+  dialog need ui-spec §19's rect pipeline first.
