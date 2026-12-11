@@ -1022,451 +1022,601 @@ Only these change; the page itself does not (§1.4).
 
 ## 10. Table view
 
-- **Column rules are gone.** `table_zebra` carries the eye instead. If the view draws a
-  vertical line per column, that is 8 extra quads per screen and it makes the grid louder
-  than the data.
-- **Row numbers:** 56px right-aligned gutter in `text_dim`, `text_secondary` on the
-  current row. Where there is no row-number gutter, counting rows by hand is the gap.
-- **Empty cells show an em dash** in `text_dim`. In the screenshot the blank first column
-  reads as broken parsing; a dash says "empty, and we know it".
-- **Header is a real header:** `bg_raised` + a 1px `border_strong` rule beneath, sticky on
-  scroll, click to sort with an accent arrow. Sorting is view-only and never rewrites the
-  file.
-- **Numeric and date columns right-align.** Detect by sampling the first 200 rows.
-  Right-aligned numbers with `tnum` is the difference between a table and a text dump.
-- **Column widths from a sample:** measure the first 200 rows, clamp each column to 8–40
-  characters, distribute leftover width proportionally. Drag a header edge to resize;
-  double-click to fit content.
-- **Summary row at the bottom:** row count, column count, active sort — the questions you
-  actually have about a CSV, in the place you already look for file facts.
-- **Malformed rows are marked, not hidden.** A row with the wrong field count gets a 2px
-  `warning` bar on its left edge and stays in place. Silently dropping data in a data
-  viewer is the worst possible failure.
+> **Changed from the 2026-07 spec:** kept every rule below; it describes the CSV / TSV view.
+> Changed: role values only (D's neutrals), the header fill (`Bg_Sunk`), and the Text · Table
+> switch in the footer. Dropped: "tnum" wording tied to Monaspace. Why: D does not redesign the
+> table grid; it is document content, like the preview.
 
-Metrics: header 30px, rows 26px, cell padding 0 10.
+- **No column rules;** `Table_Zebra` carries the eye.
+- **Row numbers:** 56 px right-aligned gutter in `Text_Muted`, `Text_Secondary` on the current row.
+- **Empty cells show an em dash** in `Text_Dim`.
+- **Header:** `Bg_Sunk` + a 1 px `Border_Strong` rule beneath, sticky, click to sort with an
+  `Accent` arrow. View-only sort.
+- **Numeric and date columns right-align** (sample of 200 rows).
+- **Column widths from a sample;** drag a header edge; double-click to fit.
+- **Malformed rows** get a 2 px `Warning` bar on the left edge and stay in place.
+- **Switch:** the footer's Text · Table segmented control (§13.1) and Ctrl+T.
+
+Metrics: header 30, rows 26, cell padding 0 10. Producer: the table layout in `doc.odin`
+(unchanged by D).
 
 ---
 
-## 11. Settings and other tab-screens
+## 11. Settings, the question dialog, notices
 
-Screens that open as tabs share one layout: 28px page margin, a title block, group
-headers, and label / description / value rows.
+> **Changed from the 2026-07 spec:** kept "rows pad, they do not fix", live application with no
+> Apply button, the Font screen's content and copy. Changed: Settings is a centred sheet with
+> mouse-first controls (it was a keyboard-driven tab), new groups, four new settings, three
+> removed; questions move from Win32 message boxes into one in-app dialog; notices move from the
+> status bar into a card. Dropped: `‹ ›` cycling values, the accent-wash selected row. Why: A's
+> sheet, chosen by the owner; "nothing in this app should need a Win32 dialog".
 
-- **Rows pad, they do not fix.** 11px top and bottom around a two-line block.
-  Fixed-height rows clip the moment a description gets longer or the interface font gets
-  larger.
-- **28px margin on both sides.** The value column right-aligns to the same 28px as the
-  title's left edge. In the screenshots the page indents at ~32 while the chrome pads at
-  8–14; if that still holds, it is why the two halves look unrelated.
-- **Selected row: `accent_wash` + a 2px accent bar**, and the value brightens to
-  `md_heading`. The full-width blue band in the screenshot is the loudest thing on it; a
-  wash plus a bar is unmistakable and quiet.
-- **Show the affordance on the row.** A cycling value shows `‹ ›` (dimmed at the ends of
-  the range), a sub-screen shows `›`, a toggle shows just its state. Three row types,
-  visibly different, no icons.
-- **Group headers earn their keep at ten rows.** This spec lists thirteen. Session /
-  Appearance / Views, with new settings folded in where they belong rather than appended.
-- **Mouse works everywhere.** Click a row to select, click the value to cycle, click
-  `‹ ›` to step. The help line lists keys because keys are faster, not because the mouse
-  is unsupported.
+### 11.1 The sheet
 
-### Settings list
+**Producer: `settings_sheet_layout` (NEW, `src/ui/sheet.odin`)** — sheet rect, nav rows, body
+rect, the scroll range, and for each setting row its label, description and control rects. The
+controls' inner geometry comes from one producer each (11.2). Consumers: draw, hit, hover,
+keyboard focus, scroll, the driver's `settings.row[k]` / `settings.ctl[k]`. Replaces
+`settings_draw`'s inline geometry (`settings.odin`) and the full-page tab.
 
 ```
-SESSION
-  Restore session on launch      On        Reopen the tabs you had open, including unsaved ones
-  Word wrap new documents        Off       Long lines fold to the window width instead of running off
-
-APPEARANCE
-  Theme                          Dark      Dark, Light, Follow Windows, or a custom .theme file
-  Editor font                    Neon 11   Family, style, and size for the document surface
-  Interface font        NEW      Argon 10  Tabs, menus, settings, and status bar
-  Preview font          NEW      Serif 11  Body face for the markdown preview; code stays monospaced
-  Zoom                           125%      Ctrl+= / Ctrl+- / Ctrl+0 anywhere
-  Show menu bar         NEW      On        When off, Alt reveals it and the hamburger opens the same menus
-  Reduce motion         NEW      Follow    Follows the Windows animation setting by default
-
-VIEWS
-  Markdown default view          Split     Applied when a .md file opens fresh (Ctrl+M cycles)
-  Table default view             Table     Applied when a .csv/.tsv file opens fresh (Ctrl+T toggles)
-  Remember last view used        On        Toggling a view updates the two defaults above
-  Tab width                      4         Columns a Tab advances to
+scrim      Scrim over the whole window, editor still drawn beneath
+sheet      min(800, W - 48) x min(560, H - 48), centred; Bg_Raised, Border_Strong, radius 12, Lift
+nav        200 wide, Bg_Panel, 1 px Border_Subtle right, padding 16 8
+  title    "Settings", 16 / 22 600, padding 4 12 12
+  row      32 tall, radius 6, padding 0 12, 13 px Text_Secondary;
+           hover Bg_Hover; selected Bg_Hover + Text_Primary + 3 x 16 Accent bar at x = 0, radius 2
+body       padding 24 32, scrolls alone (§8 scrollbar)
+  heading  section name 18 / 24 600, then one line 12 px Text_Muted ("Changes apply at once.")
+  row      label 14 / 20 Text_Primary, description 12 / 16 Text_Muted below it (max 2 lines,
+           wraps); control right-aligned, vertically centred; padding 14 0; 1 px Border_Subtle
+           between rows. Label column min 200, control column = its control's width.
+close      28 x 28 icon button, top right of the body, 12 in
 ```
 
-### 11.1 Font screen
+- **Opens** from View ▸ Settings and the palette (`Settings_Open`). It is modal:
+  the editor beneath does not take input. **Esc or the close button closes it.** The sheet opens
+  on the group it was last closed on.
+- **Everything applies at once.** No Apply, no Cancel; settings are saved as today.
+- **Narrow windows:** below 640 wide the nav becomes a row of segments above the body (General ·
+  Appearance · Editor · Advanced · About), and the sheet fills the window minus 16 on each side.
+- **Font options** opens §11.6's Font screen *inside* the sheet body with a breadcrumb
+  "Appearance › Text font" (a link back), not as a tab.
 
-- **Breadcrumb title:** *Settings › Editor font*, so a screen opened from another screen
-  says where Esc goes back to. In the screenshot the Font tab gives no clue it came from
-  Settings.
-- **The preview should show real work.** Pangram, then the disambiguation set
-  (`il1| oO0 -> == !=`), then **an actual coloured code sample** — you choose a coding
-  font by looking at code in it, not at a sentence about a fox.
-- **Keep the explanatory line** ("Proportional fonts are not offered: the editor lays
-  text out on a fixed cell grid"). It is the best copy in the app — it answers "where are
-  my other fonts" before the user asks. Under the preview, `text_muted`, 12px.
-- **Dim the arrow at the range end.** `‹` goes to `text_dim` at the first family. Free
-  feedback that the list has ends.
-- **Live application, no Apply button.** Changing a value re-bakes the atlas and repaints
-  immediately, as the theme file already does. Esc is the only exit and it keeps the
-  change.
-- **One screen, three uses.** Editor font, interface font and preview font are the same
-  screen parameterised by target; only the preview block differs.
-- Add a **Ligatures** row (NEW).
+### 11.2 Controls
+
+Each has one geometry producer in `src/ui/control.odin` (`segmented_layout` and `button_layout`
+exist; the rest are NEW) and is painted by one procedure in `program`.
+
+| Control | Producer | Rest | Hover | Pressed | Focus | Disabled |
+|---|---|---|---|---|---|---|
+| Switch | `switch_layout` | off: track `Bg_Sunk` + 1 px `Control_Border`, knob `Control_Border`; on: track `Accent`, knob `On_Accent` | track 6 % toward `Text_Primary` | knob widens 2 px | ring on the track | `Text_Dim`, no hover |
+| Segmented | `segmented_layout` | track `Bg_Sunk`; selected `Segment_On` + 1 px `Border_Subtle`, label 600 `Text_Primary`; others `Text_Secondary` | unselected label `Text_Primary`, fill `Bg_Hover` | `Bg_Press` | ring on the focused segment | `Text_Dim` |
+| Stepper | `stepper_layout` | `Bg_Raised`, 1 px `Border_Strong`; `−` `+` buttons, value 13 px 600 centred | button `Bg_Hover` | `Bg_Press` | ring on the whole stepper; ← → / ↑ ↓ step | at a limit, that button `Text_Dim` |
+| Select | `select_layout` | `Bg_Raised`, 1 px `Border_Strong`, label + `chevron` | `Bg_Hover` | `Bg_Press`; opens a §6.2 menu panel under it with a check on the current item | ring | `Text_Dim` |
+| Button | `button_layout` | secondary: `Bg_Raised` + `Border_Strong`, `Text_Primary`; primary: `Accent`, `On_Accent`, 600 | `Bg_Hover` / `Accent_Hover` | `Bg_Press` / `Accent_Pressed` | ring | `Text_Dim` on `Bg_Sunk` |
+| Link button | `button_layout` | no fill, `Accent_Text` | underline | `Accent_Pressed` text | ring | `Text_Dim` |
+| Checkbox | `checkbox_layout` | 16 × 16 radius 4, 1 px `Control_Border`; checked `Accent` fill + `check` in `On_Accent` | border `Text_Secondary` | `Bg_Press` | ring | `Text_Dim` |
+| Text field | `field_layout` | `Bg_Sunk`, radius 6, no border | — | — | 1 px `Accent` border + ring | `Text_Dim` |
+
+The focus ring is §18.2's, on keyboard focus only.
+
+### 11.3 The settings — every one
+
+Existing settings keep their storage keys in `settings.txt`. NEW and CHANGED are marked.
+
+**General**
+
+| Setting | Control | Values (default **bold**) | Description |
+|---|---|---|---|
+| Restore session | switch | **On** / Off | Reopen your tabs when Newtpad starts, with text that is not saved. |
+| Remember last view | switch | **On** / Off | When you change the view of a Markdown or CSV file, use that view for the next one. |
+| Markdown files open in | segmented | Write / **Split** / Read | (`md_default`; today's default kept) |
+| CSV and TSV files open in | segmented | Text / **Table** | (`table_default`) |
+
+**Appearance**
+
+| Setting | Control | Values | Description |
+|---|---|---|---|
+| Theme — CHANGED | segmented + select (S3 = A) | **Follow Windows** / Light / Dark; "More themes" lists Obsidian Dark, Obsidian Light and every `.theme` file | Follow Windows changes with your Windows light or dark setting. |
+| Menu bar — NEW | segmented | **In title bar** / Own row | Where File, Edit and View go. |
+| Text font | select + link button "Font options…" | the monospace families (`font_family`), **Cascadia Mono** | Font for the text you edit. |
+| Reading font — NEW | segmented | **Sans** / Serif | Font for Markdown in Read and Split views. Code stays monospace. |
+| Zoom | stepper | today's range and steps, **100 %** | Ctrl+= and Ctrl+- also change it. |
+
+**Editor**
+
+| Setting | Control | Values | Description |
+|---|---|---|---|
+| Word wrap for new tabs | switch | **Off** | Long lines fold to the window. Alt+Z changes one tab. |
+| Tab size | stepper | 1–16, **4** | Columns a Tab moves to. |
+| Reflow column | stepper | today's range, today's default | Where Reflow paragraph breaks lines. |
+| Line numbers | switch | today's default | |
+| Blink the caret | switch | today's default | |
+| Highlight the current line | switch | today's default | |
+| Links | select | On Ctrl / Always underlined / Always tinted | How links in text look. Ctrl+click opens one. |
+
+**Advanced** — rows with a secondary button each: Theme file "Edit…" (`Theme_Edit`), Keyboard
+shortcuts "Edit…" (`Keys_Edit`), Colour rules "Edit…" (`Rules_Edit`), Folders "Themes" "Logs"
+"Languages" (`Open_*_Folder`). Description of each: what the file is, one line.
+
+**About** — "Newtpad {version}", the build date, "Check for updates" (`Check_For_Updates`,
+primary button) and the result in the row's description, the licence line, the logs folder link.
+
+**Removed settings** (principle 3):
+
+- **Interface font** — chrome is Segoe UI Variable (§2.5); a mono chrome font is the look D
+  removes. `ui_font_family` is ignored and dropped on the next save.
+- **Show menu bar: off** — replaced by Menu bar In title bar / Own row. `show_menu_bar=0`
+  migrates to In title bar: the menus take 121 px of a row the user already has, and narrow
+  windows fold them into ☰ anyway (§5).
+- **Accent** — not shipped. The prototype's Teal and Amber cost three more palettes to measure
+  for contrast in two themes, and one more question for every user. A theme file can set
+  `accent` (and the derived roles follow), which is the edge where personalisation lives.
+- **Reduce motion** (v1 NEW, never built) — Newtpad follows the Windows animation setting (§18).
+
+### 11.4 Other screens
+
+- **Undo history** (`history_draw`) stays a tab screen; it uses the sheet's body styles (row,
+  heading, Text_Muted descriptions) on `Bg_Base`.
+- **Theme, keys and rules files** open as normal text tabs, as today.
+
+### 11.5 The question dialog
+
+**Producer: `question_layout` (NEW, `src/ui/question.odin`)**: card, title, body (wrapped with
+`shape_run`'s greedy break, max 3 lines), buttons right-aligned (or stacked full-width below
+360 px). **Replaces every `MessageBoxW` question in `platform/file.odin`** — `confirm_discard`,
+`confirm_question`, `confirm_reopen`, `confirm_lossy_encoding`, and `message_error` — except
+the crash reporter (`crash.odin`), which runs when the renderer may be dead.
+
+```
+scrim     Scrim; the window is modal while the dialog is up
+card      440 wide (min(440, W - 32)), padding 22 22 18, centred; top edge at 40 % of the
+          window height minus half the card; Bg_Raised, Border_Strong, radius 12, Lift
+title     16 / 22 600 Text_Primary
+body      13 / 20 Text_Secondary, 8 below the title
+buttons   30 tall, gap 8, 20 below the body; order: primary, other, Cancel (right end)
+```
+
+- **Keys:** the primary button has focus when the dialog opens, unless the primary loses data
+  (then Cancel has focus). Enter = the focused button, Esc = Cancel, Tab / Shift+Tab move, and
+  each button's underlined letter works without Alt.
+- **Becomes asynchronous.** A message box blocks inside the caller; the dialog cannot. Each caller
+  passes a continuation (`Question{kind, doc, on_answer}`) and returns; the answer runs the rest
+  next frame. The driver's `drive_trip` stubs become `drive answer <button>`.
+
+**Wording** (the target; batch 6 checks each caller's real choices before it changes one):
+
+| Question | Title | Body | Buttons |
+|---|---|---|---|
+| Close a dirty tab | Save changes to {name}? | If you close it without saving, your changes are lost. | **Save** · Close without saving · Cancel |
+| … untitled | Save this text? | This tab has text that is not saved in a file. If you close it without saving, the text is gone. | **Save…** · Close without saving · Cancel |
+| Reopen as an encoding | Reopen {name} as {encoding}? | Newtpad reads the file again from disk. The changes you have not saved in this tab are lost. | Reopen · **Cancel** (focus) |
+| Save in an encoding that loses characters | Some text cannot be saved as {encoding} | {n} characters have no {encoding} form and will be saved as "?". | **Save as UTF-8** · Save as {encoding} · Cancel |
+| Other yes / no questions (`confirm_question` callers, the updater) | the caller's question, as a sentence | one sentence that says what happens | the caller's verbs, never "Yes" / "No" |
+
+**Errors are not questions.** `message_error` callers (save failed, open failed) become an
+Error notice (11.6) with actions, e.g. *Could not save notes.txt. The file is read-only.*
+[Save as…] [Try again]. Nothing that only informs is modal.
+
+### 11.6 Notices
+
+**Producer: `notice_layout` (NEW, `src/ui`)**: card, icon, text (max 3 lines), actions, close.
+Replaces the status-bar notice line (`Notice_Kind` Info / Success / Error and its drawing in
+`render_frame`). `Notice_Kind` stays.
+
+```
+card      min(420, W - 32) wide, centred, bottom edge 16 above the footer;
+          Bg_Raised, Border_Strong, radius 12, Lift; padding 12 8 12 14
+row       [icon 16 | 10 | text 13 / 18 (flex) | actions | close 28]
+icon      Info: none; Success: check in Success; Error: an exclamation glyph in Danger
+text      first sentence 600 Text_Primary when the notice has two parts, rest Text_Secondary
+actions   link buttons in Accent_Text, 12 gap
+```
+
+- **Info and Success hide after 7 s**; the timer pauses while the pointer or keyboard focus is in
+  the card. **Error stays** until closed or acted on.
+- **One at a time.** A new notice replaces an Info or Success one; it waits behind an Error.
+- **A plain save shows no card** — the footer says "Saved" for 1.5 s (§13.1).
+- **Wording:** sentences in sentence case, no `[BRACKET CAPS]` prefixes, no "Error:" label (the
+  icon says it). Headless tests that match notice strings move to `Notice_Kind` + a stable
+  `notice.id`, not the English text.
+- Motion: opacity, 50 ms (§18).
+
+### 11.7 Font screen (inside the sheet)
+
+v1 §11.1's content stands: the breadcrumb, the real-work preview (pangram, `il1| oO0 -> == !=`, a
+coloured code sample), the explanatory line about proportional fonts (12 px `Text_Muted`), live
+application. Controls become §11.2's: Family select, Style segmented, Size stepper, Ligatures
+switch only if `font_page_draw` has it today. It edits the editor font only (the interface font is
+gone; the reading font is §11.3's segmented control).
 
 ---
 
 ## 12. Find, Replace, Filter
 
-Find lives in a bar at the top of the editor, not in the status line. The count is the
-number you stare at while typing; in the screenshots it is the lowest-contrast text in
-the window, at the bottom, 700 pixels from where you are looking.
+> **Changed from the 2026-07 spec:** kept the count beside the field, selection seeds the search,
+> Enter / Shift+Enter / F3, Esc keeps the caret, inline regex errors, original line numbers in the
+> filter. Changed: a floating card at the top right instead of a bar; options in a menu with
+> chips for the ones that are on (S2); All tabs is a chip; the filter is a band with a sentence;
+> gap rows. Dropped: the full-width bar and `Aa ab| .*` glyph toggles. Why: D (C's card), and
+> glyph toggles mean nothing to a general user.
 
-Metrics: find bar 38px, field 26px tall / radius 6, toggles 24px tall, replace adds a
-second 38px row.
+### 12.1 The find card
 
-- **Count next to the field, at 9.2:1.** `3 / 349` in mono so digits do not shift as you
-  type. Zero results turns the field's focus ring `danger` and the count reads `0 / 0` —
-  no beep, no shake.
-- **Current hit vs the rest.** Current is accent fill with `bg_base` text; others are
-  `find_match_bg` keeping `text_primary`. Both pairs clear AA — measure the text on the
-  highlight, not on the page.
-- **Three toggles, always visible, always labelled:** `Aa` case, `ab|` whole word, `.*`
-  regex. Active = accent fill. While regex is a hidden Ctrl+R state, there is no way to
-  tell why a search is behaving oddly.
-- **Invalid regex is inline.** The field's ring goes `danger` and the reason replaces the
-  count: *unterminated group*. Never a dialog, never silent.
-- **Filter keeps original line numbers.** That is the whole value of the feature — the
-  screenshots show it already working, and it is the best thing in them. Numbers in
-  `text_muted`, not `text_dim`.
-- **Filter band is 12% accent, not a green fill.** A mode must be obvious; it does not
-  have to be the loudest thing on screen. Same fill as a selected settings row, so
-  "something is active" reads consistently across the app.
-- **Selection seeds the search.** Ctrl+F with a selection puts it in the field, selected,
-  so typing replaces it. Ctrl+F with no selection keeps the previous term.
-- **Esc closes and keeps the caret** at the current hit, clearing the highlight. Enter
-  next, Shift+Enter previous, F3 works with the bar closed.
+**Producer: `find_card_layout` (NEW, `src/ui/find.odin`)**, replacing `find_controls`,
+`find_actions` and `find_input_box` (`find.odin`). Output: card rect; per row the field, its
+text box (from `field_layout`), the chip rects, the count, and every button. Consumers: draw,
+hit, hover, caret / selection / click in the field, keyboard focus, `findalltest`'s seam (drawn
+== clickable at 13 widths × 3 scopes, kept), the driver's `find.ctl[k]`, and **ensure-visible**:
+the card rect is an obstruction, so a hit is never scrolled under it.
+
+```
+card       452 wide (min(452, editor width - 32)); 12 below the editor's top, 24 from its right;
+           Bg_Raised, Border_Strong, radius 12, Lift; padding 6
+find row   36: [field (flex) | 6 | count | up | down | options | close]
+  field    30 tall, Bg_Sunk, radius 6, padding 0 10; search icon 16 Text_Muted, 8, query 13 px,
+           then the active chips, right-aligned inside the field
+  count    12 px Text_Muted, "3 of 349", min 64 wide so it does not jump; "No results" in Danger
+  buttons  28 x 28 icon buttons: chevron up, chevron down, options, close
+replace row 36 (Replace only): [field (flex, replace icon) | 6 | Replace | Replace all]
+           buttons 30 tall secondary; Replace all is a secondary button too
+```
+
+**Options (S2 = A).** The `options` button opens a §6.2 menu with four checked rows: Match case
+(Alt+C), Whole word (Alt+W), Regular expression (Alt+R), All open tabs (Alt+A) — today's
+`Find_Toggle_*` commands and keys. **Each option that is on shows a chip inside the field**:
+"Match case ×", "Whole word ×", "Regex ×", "All tabs ×" — 24 tall, radius 4, `Accent_Wash` fill,
+12 px `Accent_Text`; the × turns it off. When the chips would leave the query box under 120 px they
+fold into one chip, "3 options". All tabs is offered only when `find_scope(app).offered`, as today.
+
+- **No results:** the field gets a 1 px `Danger` border, the count says "No results" in `Danger`.
+- **Invalid regex:** the same border; the count's place holds the reason ("Unclosed group") in
+  `Danger`, end-ellipsised, full text in the tooltip.
+- **All tabs:** the count reads "12 in 3 tabs"; Enter moves through tabs as today.
+- **Keys kept:** Ctrl+F, Ctrl+H, Enter, Shift+Enter, F3, Shift+F3, Esc, Alt+C / W / R / A.
+
+### 12.2 The matching-lines band (filter)
+
+**Producer: `filter_band_layout` (NEW, `src/ui`)**, replacing `filter_banner_band`
+(`doc.odin`). It owns the band rect and its controls; the editor's top edge moves down by the
+band's height (the same input the gutter, wrap and hit-test already take from
+`filter_banner_band`).
+
+```
+band     40 tall, full editor width, Accent_Wash, padding 0 10 0 20, 1 px Border_Subtle below
+left     lines icon 16 Accent_Text · 10 · "Showing 18 of 340 lines with "ERROR"" 13 px,
+         numbers 600 Text_Primary, rest Text_Secondary; the query in straight quotes,
+         end-ellipsised at 40 % of the band
+right    "Show nearby lines" switch (Filter_Context_Toggle) · 16 · "Show all lines" link button
+         (Accent_Text) · close 28 x 28
+progress 2 px Accent bar on the band's bottom edge, width = fraction scanned, while scanning
+```
+
+- **While scanning:** "18 lines so far…" then the full sentence. Esc cancels and keeps results.
+- **Gap rows** (`filter_gap_label`): where lines are hidden, one row at line height,
+  `Bg_Sunk`, text "41 lines hidden" 12 px `Text_Muted` at the text's left edge, 1 px
+  `Border_Subtle` above and below. Clicking it does what a click does today.
+- **Line numbers** stay the original numbers, `Text_Muted`.
+- Ctrl+L (`Filter_Open`) and Edit ▸ Show only matching lines open it; the find card's query
+  drives it, as today.
 
 ---
 
-## 13. Status bar
+## 13. Status bar — the footer
 
-26px, `bg_panel`, 1px `border_subtle` on top. Cells with 12px padding each side and a 1px
-`border_subtle` between.
+> **Changed from the 2026-07 spec:** kept "every cell is clickable", "Saved for 1.5 s", the
+> selection count. Changed: 28 px, no fill (`Bg_Base`) and no border; quiet by default (position
+> and file type always; encoding, line endings, tab size on hover or when unusual); each cell opens
+> a flyout. Dropped: cell dividers, the line count and file size cells, errors filling the bar
+> (they are notices, §11.6). Why: the owner's Q4 = A.
+
+### 13.1 Cells
+
+**Producer: `status_bar_layout` (exists, `doc.odin`, returns `ui.Button` cells) → `footer_layout`
+in `src/ui`**, taking a list of cells (label, priority, side, shown) and the width; output
+cell rects with hit areas the full 28 px height. Consumers: draw, hit, hover, the flyout anchor,
+keyboard focus, `statusbartest`, the driver's `status.cell[k]`.
 
 ```
-left   Ln 124, Col 94 | 778 lines | 42.1 KB
-right  Markdown | UTF-8 | LF | Tab 4
+footer   28 tall, Bg_Base, no border; padding 0 8 0 10
+cell     22 tall, radius 6, padding 0 8, gap 2; 12 px Text_Muted
+         hover Bg_Hover + Text_Primary; pressed Bg_Press; flyout open = hover look
 ```
 
-- **Cells, not a sentence.** Facts about position on the left, facts about the file on the
-  right — a fixed home for each, so the eye learns where to look.
-- **Numbers in Neon, words in Argon.** Mono digits stop `Ln 9 → Ln 10` from shifting the
-  row.
-- **Selection count replaces the line count** when a selection exists, in accent:
-  `42 selected, 3 lines`.
-- **Save confirmation lives here.** `Saved` for 1.5s in `success`, then gone. No toast, no
-  dialog, no sound.
-- **Every cell is clickable.** Encoding opens the encoding menu, LF toggles line endings,
-  Tab 4 opens tab width, the language opens the lexer list.
-- **Errors take the whole bar** in `danger` until dismissed — *Could not save: file is
-  read-only*. Nothing in this app should ever need a modal dialog.
+| Side | Cell | Shown | Click |
+|---|---|---|---|
+| left | "Not saved" / "Saved" | "Saved" for 1.5 s after a save (in `Success`); "Not saved" never — the tab's dot says it | — |
+| left | "18 of 340 lines" | while the filter is on | focuses the band |
+| left | "42 selected" (and ", 3 lines") | with a selection | — |
+| left | "Following" | while tailing a growing file | stops following |
+| right | Write · Split · Read | Markdown tabs; segmented, 20 tall | sets the view |
+| right | Text · Table | CSV / TSV tabs | sets the view |
+| right | "125 %" | zoom ≠ 100 % | back to 100 % |
+| right | "Tab size: 4" | on hover | indent flyout |
+| right | "CRLF" / "LF" / "Mixed" | on hover, or always when Mixed (`Warning` text) | line endings flyout |
+| right | "UTF-8" / "UTF-16 LE" / "Windows-1252" | on hover, or always when not UTF-8 | encoding flyout |
+| right | file type ("Markdown") | always | file type flyout |
+| right | "Ln 124, Col 94" | always (`Ln ~N` when estimated, HANDOFF §6ee) | the palette at ":" |
+
+- **"On hover"** means while the pointer is anywhere over the footer, or keyboard focus is in it
+  (F6), and for 1 s after the pointer leaves. Cells appear and disappear with no motion, and the
+  always cells do not move when they do (right side is laid out from the right edge).
+- Order from the right edge: position, file type, encoding, line endings, tab size, zoom, the
+  view switch. At narrow widths cells drop from the left end of that list (§5).
+- **Errors** are not drawn in the footer any more; the "Danger fills the bar" state is gone.
+
+### 13.2 Flyouts
+
+**Producer: `picker_layout` (NEW, `src/ui`)** — one list widget for every flyout, the same row
+model as the palette (§7). Anchored above its cell: bottom edge 6 above the footer, right edge on
+the cell's right (flipped left to stay 8 in the window). 290 wide; Bg_Raised, Border_Strong,
+radius 12, Lift; optional query field (34 tall, 6 margin); list max 330; optional note row
+(12 px `Text_Muted`, Border_Subtle above). Esc closes; ↑ ↓ Enter work; typing filters when there is
+a query field.
+
+| Flyout | Query | Rows | Note |
+|---|---|---|---|
+| File type | "Search file types" | "Detect automatically", then every type, the current one checked (today's `Pick_Kind.File_Type` list) | "Changes how this tab is coloured. The file is not changed." |
+| Encoding | none | heading "Reopen with" — UTF-8, UTF-16 LE, Windows-1252; heading "Save with" — the same three, current checked | "Reopen reads the file again from disk." |
+| Line endings | none | Windows (CRLF), Unix (LF); current checked | "Mixed" files: "This file has both. Pick one to use for all lines." |
+| Tab size | none | 2, 4, 8, current checked; "Other… (Settings)" | "For all files." (`tab_width` is one global setting) |
+| Position | — | opens the palette in Go to line mode, not a flyout | — |
 
 ---
 
 ## 14. 10 GB and still smooth
 
-"Seamless" has a precise UI meaning here: the caret never stops responding, no progress
-dialog ever appears, and partial results are visible while the rest is still being found.
+> **Changed from the 2026-07 spec:** kept every UI rule. Changed: the mechanism text, which
+> described memory mapping; the block reader replaced it (HANDOFF §6ea, CLAUDE.md's Buffer row).
+> The progress hairline now lives on the band (§12.2). Dropped: the mmap block. Why: the code.
 
-```
-THE ONE RULE
-The UI thread never touches the file. It reads two things: a results buffer
-that a worker appends to, and an atomic progress counter. Both are read-only
-from the UI side, so there is no lock and no stall.
+The mechanism is `plat.File_Source` (64 KB blocks on demand, workers stream, a spool once edited)
+and the existing line-index and filter workers. The UI rules:
 
-MECHANISM
-memory-map the file   CreateFileMapping + MapViewOfFile in 256 MB views
-                      The OS pages in what you touch. A 10 GB file costs no
-                      RAM until read.
-line index, lazily    a []i64 of line-start offsets, built by the worker
-                      10 GB / ~80 bytes per line = ~134M lines = ~1 GB of
-                      index. Too much. Index every 1024th line instead:
-                      ~1 MB, and scan forward at most 1023 lines to find any
-                      line. Instant.
-filter on a worker    chunk on 4 MB boundaries snapped to newlines, one job
-                      per hardware thread (core:thread pool). Each job appends
-                      matches to its OWN buffer; the UI reads them in chunk
-                      order, so results stay sorted with no contention.
-results appear live   the filter list grows as chunks land, top-down
-progress              atomic bytes_scanned / total, read once per frame
-
-UI RULES
-1. no modal, ever         the file opens instantly; the first screen of text is
-                          available before the index exists
-2. progress is a hairline 2px accent bar along the BOTTOM of the filter band,
-                          width = fraction scanned. Disappears at 100%. This is
-                          the only "loading" affordance in the application.
-3. count is provisional   "1,284 lines so far..." while scanning, then
-                          "1,284 of 134,217,728 lines". Never a spinner.
-4. Esc cancels            sets an atomic flag; workers check it per chunk.
-                          Instant, and keeps the partial results.
-5. scrollbar is honest    thumb size reflects total bytes, not lines found
-6. typing stays live      the filter query debounces 120ms, then restarts the
-                          scan. Cancel, do not queue.
-7. degrade one thing only at >2 GB, disable word wrap by default (wrap needs
-                          the full line index) and say so in the status bar:
-                          "Word wrap off -- large file". One honest sentence
-                          beats a silently different behaviour.
-```
+1. **No modal, ever.** The first screen of text shows before the index exists.
+2. **Progress is a hairline:** 2 px `Accent` along the bottom of the band, width = fraction
+   scanned, gone at 100 %. The only loading affordance in the app.
+3. **Counts are provisional:** "1,284 lines so far…", then "Showing 1,284 of 134,217,728 lines".
+   Never a spinner. `Ln ~N` where the line number is estimated.
+4. **Esc cancels** and keeps the partial results.
+5. **The scrollbar is honest:** thumb size reflects bytes, not lines found.
+6. **Typing stays live:** the filter query debounces, cancels and restarts.
+7. **Degrade one thing only, and say so** in one sentence (an Info notice, once per tab).
 
 ---
 
-## 15. The empty tab
+## 15. The empty tab and first run
 
-- **The caret is already there,** top-left, blinking. The page is empty because it is an
-  empty document, not because the app has not loaded.
-- **Three hints, bottom-left, `text_dim`:** `Ctrl+O` open a file / `Ctrl+P` commands /
-  `drop` a file anywhere in this window. Bottom-left keeps them clear of the first thing
-  typed; they vanish on the first keystroke — never fade, never animate.
-- **No logo, no welcome, no recent-files grid.** This is a notepad; it opens in under a
-  second and you type. A splash screen would undo the one thing the app is best at.
-- **Drop target:** dragging a file over the window draws a 2px accent inset ring on the
-  editor area only — no overlay, no text, no dimming.
+> **Changed from the 2026-07 spec:** kept "the caret is already there", no splash, no recent-files
+> grid. Changed: one hint line instead of three, and it says the words. Dropped: the three
+> bottom-left hints. Why: D (A's empty state); general users.
+
+- **New tab:** the caret at the text origin, blinking. On the line below it, one line of
+  13 px `Text_Muted` chrome text: "Type, or drop a file here · Ctrl+O to open". It goes on the first
+  keystroke or drop, never fades.
+- **First run** (no settings file): one empty tab, Follow Windows, menus in the title bar. No
+  welcome screen, no tour, no notice.
+- **Drop target:** §8.
 
 ---
 
 ## 16. Icon
 
-Three directions, all buildable from rectangles and one letterform, all legible at 16px —
-the only size that really matters (taskbar, alt-tab, file association). Ship 16, 20, 24,
-32, 48, 64, 256 in one `.ico`; do not scale one bitmap.
+> **Changed from the 2026-07 spec:** kept 16a "caret on paper" as the choice (v1 recommended it)
+> and the sizes. Changed: the same drawing is now the in-window app mark (§4.5). Dropped: 16b and
+> 16c. Why: D puts the mark in the title bar, so the icon and the window must match.
 
-- **16a Caret on paper — recommended.** Warm paper (`#F2EBE0`), the accent caret, two
-  lines of text. Says "type here" with no letterform, so it needs no localisation and
-  reads at 16px where a letter would mush. Uses the app's own warm white and accent,
-  which is what makes an icon feel like it belongs to its window.
-- **16b Letterform.** `N` in Monaspace Neon Bold, accent on `bg_raised`. Cheapest to
-  produce and makes the typeface part of the brand. Risk: a single letter on a dark
-  rounded square is the most common indie-app icon there is.
-- **16c Tabs.** Two tab stubs above a paper body — names the one feature that
-  differentiates it from Notepad. Strongest at 48px+, weakest at 16 where the stubs merge;
-  simplify to a single accent tab at 16px.
-
-Also needed for a product: a document icon per associated extension (same shape,
-extension label in the corner), a monochrome variant for the notification area, and an app
-icon that does **not** change with the theme — Windows caches it, and an icon that flickers
-between light and dark looks broken.
+- **16a Caret on paper:** paper `#F2EBE0` with a `#B9B0A2` border, two text lines `#8A8076`, the
+  clay caret `#B0542A`. One `.ico` with 16, 20, 24, 32, 48, 64, 256, each drawn for its size
+  (`tools/gen_icon`; batch 2 checks its output against this description and the 16 px app mark).
+- The icon does **not** change with the theme. The in-window mark's caret does (it is `Accent`).
+- Still owed for a product: a document icon per associated extension and a monochrome
+  notification-area variant.
 
 ---
 
 ## 17. Themes and colour rules
 
-**Never clamp, warn once, make the warning useful.** Clamping a user's colour is a bug
-from their point of view, but a product shipping an accessibility claim should say when it
-has been broken.
+> **Changed from the 2026-07 spec:** kept "never clamp, warn once", `base` inheritance, the theme
+> file as a tab, the colour-rules notes. Changed: the contrast pairs (D's roles), the warning is a
+> notice, Follow Windows is built (§1.6), high contrast is specified. Dropped: "ship one
+> high-contrast theme" (Windows' own high-contrast colours are used instead). Why: D's roles; HC
+> users have already chosen their colours.
 
-Warning UI: status bar, dismissible, once per save —
-`Contrast  text_primary on bg_base is 2.9:1 — below the 4.5:1 needed for body text.
-Applied anyway.    Ctrl+click to see all 6   ✕`
+**Contrast warning** — an Info notice (§11.6), once per save of a theme file:
+*Text on the editor background is 2.9 : 1, below the 4.5 : 1 needed. Applied anyway.*
+[Show all]. Pairs checked: `Text_Primary` on `Bg_Base`; `Text_Secondary` on `Bg_Panel`;
+`Text_Muted` on `Bg_Base` and on `Bg_Hover`; `Text_Primary` on `Selection_Doc`; `Text_Primary`
+on `Find_Match_Bg`; `On_Match_Current` on `Find_Match_Current`; `On_Accent` on `Accent`;
+`Accent_Text` on `Accent_Wash`.
 
-- **Check six pairs, not everything:** body-on-base, secondary-on-panel, muted-on-base,
-  body-on-`selection_doc`, body-on-`find_match_bg`, `filter_text`-on-`filter_bg`. Those
-  cover every place text sits on a themeable fill.
-- **Keep `base dark` / `base light` inheritance.** It is the best decision in the current
-  format: a nine-line theme file works, and adding a role later does not break every
-  existing theme.
-- **`Follow Windows` as a theme choice, if it is not already one.** Read the system
-  light/dark preference, switch on `WM_SETTINGCHANGE`. Expected in a paid app; one
-  registry read.
-- **Theme editing stays a normal tab.** The file opens as a tab and Ctrl+S applies it
-  live — better than a colour-picker dialog. Do add a 20px swatch in the gutter beside
-  each colour line.
-- **High contrast mode overrides everything.** On `SPI_GETHIGHCONTRAST`, build the theme
-  from `GetSysColor` and set every alpha fill to solid. Cheap, because the theme is one
-  struct.
-- **Ship three, not one.** Dark, Light, and one high-contrast, plus the §1 files as
-  defaults. A theme system with one theme looks unfinished.
+- **Theme editing stays a normal tab** (`Theme_Edit`); Ctrl+S applies it live.
+- **Themes shipped:** Light, Dark, Obsidian Light, Obsidian Dark, plus Follow Windows.
 
 ### 17.1 Colour rules — UI notes
 
-The rules file is the best-written document in the project and the reasoning about literal
-patterns versus regex is right. Two UI notes:
+v1's two notes stand: say when a colour rule is inactive because the lexer coloured the line
+first (now an Info notice), and keep `Bg_*` roles out of the rules docs and warn when a rule
+uses one.
 
-- **Rule 3 needs to be visible, not just documented.** "Syntax highlighting wins,
-  including `.log`" is genuinely surprising, and the file admits it. Surface it where it
-  bites: when a rule is skipped because the lexer got there first, the status bar can say
-  *3 colour rules inactive on this file — the log lexer already colours them*, clickable to
-  the log. Otherwise a first-time user writes `ERROR = Danger`, sees nothing change, and
-  concludes the feature is broken.
-- **Hide the `Bg_*` roles from the rules docs.** The file lists them "for completeness"
-  and then warns they make text unreadable — a role list containing six always-wrong
-  choices is a trap. Move them to a footnote or drop them. Also validate on save: a rule
-  using a `Bg_*` role warns in the status bar the same way a low-contrast theme does.
+### 17.2 High contrast
+
+On `SPI_GETHIGHCONTRAST` with `HCF_HIGHCONTRASTON` (read at start, re-read on
+`WM_SETTINGCHANGE` and `WM_SYSCOLORCHANGE`), Newtpad ignores the chosen theme and builds one from
+`GetSysColor`:
+
+| Roles | System colour |
+|---|---|
+| every `Bg_*`, `Segment_On`, `Table_Zebra`, `Accent_Wash`, `Log_Error_Row` | `COLOR_WINDOW` |
+| every `Text_*` except `Text_Dim`, every `Syn_*`, every `Md_*` text role | `COLOR_WINDOWTEXT` |
+| `Text_Dim` | `COLOR_GRAYTEXT` |
+| `Border_*`, `Control_Border`, `Scrollbar_Thumb` | `COLOR_WINDOWTEXT` |
+| `Bg_Hover`, `Bg_Press`, `Selection_*`, `Accent`, `Accent_*`, `Find_Match_*`, `Focus_Ring`, `Caret` | `COLOR_HIGHLIGHT`; text on them `COLOR_HIGHLIGHTTEXT` (`On_Accent`, `On_Match_Current`) |
+| `Link`, `Accent_Text` | `COLOR_HOTLIGHT` |
+| `Danger`, `Warning`, `Success` | `COLOR_WINDOWTEXT` (state is also carried by icon and text) |
+| `Lift` | fully transparent (no lift) |
+| `Scrim` | fully transparent; floating surfaces get a 2 px border instead of 1 |
+
+The caption close button uses `COLOR_HIGHLIGHT` instead of red. The app mark keeps its colours.
 
 ---
 
 ## 18. Motion, focus, accessibility
 
+> **Changed from the 2026-07 spec:** kept 50 ms, colour or opacity only, the AA rules, "be honest
+> about screen readers". Changed: the list of animated things (floating surfaces), a real focus
+> model with F6 regions, the ring's 2 px offset. Dropped: the Reduce motion setting (Windows'
+> setting is followed), "chrome scales with the interface font". Why: D's surfaces; the interface
+> font is gone.
+
+### 18.1 Motion
+
 ```
-MOTION -- 50ms, five places, nothing else
-tab / menu / row hover fill   50ms  ease-out cubic  colour only
-active tab pill move          50ms  ease-out cubic  x + width, on reorder only
-menu & palette appear         50ms  ease-out cubic  opacity only -- no scale, no slide
-split divider drag            0ms   follows the pointer exactly
-"Saved" in the status bar     0ms in, 1.5s hold, 0ms out
-
-everything else                 0ms  caret, scroll, typing, selection, resize,
-                                     filter results, theme switch, zoom
-
-Reduced motion: SystemParametersInfo(SPI_GETCLIENTAREAANIMATION) at startup,
-re-read on WM_SETTINGCHANGE. When false, every duration above becomes 0 and the
-caret stops blinking. The Reduce motion setting defaults to following it and can
-be forced on or off.
-
-FOCUS RING -- one implementation, everywhere
-2px focus_ring, 1px offset, matching the element's radius, drawn as one SDF
-instance with an annular parameter. Appears on keyboard focus only (track a
-"last input was keyboard" flag), never on mouse click. Applies to: tabs, the >_
-button, caption buttons, menu-bar items, menu rows, palette rows, settings rows,
-find fields and toggles, table headers, the split divider. If a thing can be
-reached with Tab, it draws the ring.
+hover and pressed fills (tabs, rows, buttons, cells)  50 ms ease-out, colour only
+tab reorder                                           50 ms ease-out, x only
+floating surfaces appear (menus, flyouts, palette,    50 ms, opacity only; no scale, no slide;
+  find card, sheet, dialog, notice, tooltips)         disappear 0 ms
+everything else                                       0 ms: caret, scroll, typing, selection,
+                                                      resize, divider, theme change, zoom
 ```
 
-- **1.4.3 AA on all body text.** Every pair in §1 is measured. The single exception is
-  `text_dim` for disabled controls, which WCAG explicitly exempts and which is redundant
-  with the control not responding.
-- **1.4.11 non-text 3:1.** Caret 2px in `caret` (7.3:1), focus ring 2px, scrollbar thumb
-  3.0:1, checkbox borders 3:1. Hairlines are decorative and exempt — they never carry the
-  only cue for a boundary.
-- **1.4.1 never colour alone.** Links get an underline; the dirty tab gets an asterisk as
-  well as accent; the current find hit differs by fill *and* by the count; malformed table
-  rows get a bar, not a tint.
-- **Hit targets:** nothing interactive smaller than 24×24. Close glyph is 16px in a 24px
-  box, toggles 24 tall, caption buttons 46×40.
-- **Keyboard completeness:** every command is in a menu with an accelerator; the palette
-  lists all of them. Tab order follows visual order: rail → menu bar → editor → find bar.
-  Esc always backs out one level and never loses work.
-- **Screen readers — be honest.** A custom-drawn editor is invisible to Narrator unless UI
-  Automation is implemented. That is a real project. For v1, say so in the docs rather
-  than shipping a half-working provider; if a buyer needs it, the text control pattern is
-  where to start.
-- **Zoom is the text-resize story.** Ctrl+= scales the document; chrome scales with the
-  interface font setting. Together those cover 1.4.4 without a separate mechanism.
-- **Gamma-correct text blending.** Not an accessibility checkbox, but it is why the
-  measured ratios are true. Blend light-on-dark text in linear space or every value in §1
-  is optimistic by roughly a weight.
+`SPI_GETCLIENTAREAANIMATION` false → every duration is 0 and the caret does not blink.
+
+### 18.2 Focus and the keyboard
+
+- **Regions, in F6 order:** title bar (menus, tabs, `+`, search) → editor → find card → band →
+  footer. Shift+F6 goes back. A region that is not shown is skipped. F6 is a new binding.
+- **Inside a region:** Tab / Shift+Tab move between controls in visual order; ← → move along the
+  title bar and the footer; Enter or Space activates. In the editor, Tab types a tab (it does not
+  move focus) — F6 is the way out.
+- **Floating surfaces trap focus** (menus, palette, flyouts, sheet, dialog) and return it to the
+  control that opened them when they close.
+- **Alt** — §6.1. **Esc** backs out one level and never loses work.
+- **The ring:** 2 px `Focus_Ring`, 2 px outside the control, the control's radius + 2. Drawn with
+  the stroke parameter (§19) as one instance. **Keyboard focus only** (set on a key that moved
+  focus, cleared on a pointer press).
+- **Producer:** focus is state in `program` (`Focus_Id`: region + index); the ring's rect is
+  always the focused control's rect from its own layout producer. No widget draws its own ring.
+
+### 18.3 States, everywhere
+
+| State | Rule |
+|---|---|
+| Hover | `Bg_Hover` fill, label to `Text_Primary`. Never a border change alone. |
+| Pressed | `Bg_Press` (primary: `Accent_Pressed`). |
+| Selected / on | Checked = `check` in `Accent`; on-switch = `Accent` track; selected segment = `Segment_On`; current tab = card. |
+| Disabled | `Text_Dim` label and icon, no hover, no pressed, and the reason in the hint column or tooltip. Disabled controls still take keyboard focus in menus (to read the reason). |
+
+### 18.4 Accessibility
+
+- **1.4.3:** every text pair in §1 is AA except `Text_Dim` on disabled controls (exempt).
+- **1.4.11:** caret, focus ring, switch and checkbox outlines (`Control_Border`), scrollbar
+  thumb ≥ 3 : 1. Hairlines are decorative and never the only cue.
+- **1.4.1:** the dirty dot also turns into × with a "Not saved" tooltip, and the footer says
+  "Saved"; the current hit differs by fill, ring and the count; malformed rows have a bar.
+- **Hit targets ≥ 24 × 24.** The tab close glyph is 14 in a 24 × 30 hit area.
+- **Screen readers:** not supported in v1 (no UI Automation provider). Say so in the docs.
+- **Text size:** the editor zooms (Ctrl+=). Chrome follows DPI only; Windows' "Text size"
+  setting (`TextScaleFactor`) is not followed yet — out of scope for D, recorded as owed.
+- **Gamma-correct blending** is kept as written in v1 (§19).
 
 ---
 
 ## 19. Rendering pipeline
 
-The whole redesign is one instanced quad pipeline. Rounded corners, hairlines, focus rings
-and panel shadows are the same signed-distance rounded rectangle with different
-parameters — no new geometry, no per-shape code, strictly less overdraw than drawing
-borders as separate quads.
+> **Changed from the 2026-07 spec:** kept one SDF rounded-rect shader for every rect, no blur
+> pass, render on demand. Changed: the instance struct is the as-built 64-byte `Quad` plus a
+> `stroke` field; shadows are flat offset rects; icons go through the glyph atlas; batching comes
+> from a draw list (the start of `src/renderer`). Dropped: "two draw calls per frame" as a fact
+> (it is a target; today each `quads_draw` call is its own draw). Why: the code at v0.117.0.
+
+### 19.1 Rects
+
+As built (`platform/quads.odin`): `Quad{pos, size, color, radius [4]f32 (TL TR BR BL), softness,
+_pad [3]f32}`, 64 bytes, drawn by `QUAD_HLSL`'s `sd_round_box` with `fwidth` anti-aliasing and a
+hard fast path. **Target: one new field in the pad, so the size stays 64 bytes:**
 
 ```odin
-Rect_Instance :: struct {            // one 48-byte instance per visual
-    rect:     [4]f32,                // x, y, w, h in pixels
-    color:    [4]f32,                // premultiplied, linear
-    radius:   [4]f32,                // per-corner, 0 = square
-    softness: f32,                   // 0 = AA only, >0 = shadow blur
-    _pad:     [3]f32,
+Quad :: struct {
+    pos, size: [2]f32,
+    color:     [4]f32,
+    radius:    [4]f32,      // per corner
+    softness:  f32,         // kept; unused by D
+    stroke:    f32,         // NEW: 0 = filled; > 0 = a ring this many px wide, inside the edge
+    _pad:      [2]f32,
 }
 ```
 
 ```hlsl
-// pixel shader, rounded-box SDF + analytic AA
-float sd_round_box(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
-float d  = sd_round_box(local, half_size, radius);
-float aa = fwidth(d);                          // 1px in screen space, any DPI
-float a  = 1.0 - smoothstep(-aa, aa, d);       // softness=0 -> crisp edge
-return input.color * a;                        // premultiplied, straight blend
+float d   = sd_round_box(local, half, r);
+float w   = fwidth(d);
+float cov = saturate(0.5 - d / w);                    // fill coverage, as today
+if (stroke > 0) cov *= saturate(0.5 + (d + stroke) / w);   // ring: inside edge minus inner edge
 ```
 
-- **Two draw calls per frame, total.** One for every rectangle in the window (chrome,
-  tabs, menus, selection, zebra rows, shadows), one for all glyph quads with the atlas
-  bound. The instance buffer is already in paint order.
-- **Shadows are the same shader.** A menu shadow is one instance with `softness = 16`,
-  offset +12y, black at 75% — one quad, not a blur pass, no render target, no downsample.
-- **Hairlines too:** a 1px 7%-alpha instance with radius 0. Snap to integer pixels or it
-  renders as two 3.5% lines.
-- **Gamma matters more than antialiasing here.** Light text on a dark ground gets thin if
-  blended in sRGB. Blend text in linear (sRGB-typed render target, or convert in the PS
-  and back).
-- **Idle cost zero.** Render on demand: rebuild the instance buffer when the model is
-  dirty, present with flip-model (`FLIP_DISCARD`), block on `WM_PAINT` / input rather than
-  spinning. The caret blink is the one timer — its own 500ms tick, redraw only on phase
-  change.
-- **Zero per-frame allocation.** One arena for the instance list, reset each frame;
-  map / atlas / layout caches live for the tab's lifetime.
+- **A bordered card is two instances:** the border colour filled, then the fill inset by 1 px
+  with radius − 1. (Or one fill + one stroke ring; the two-fill form needs no shader change and is
+  what batch 1 uses if the ring is not ready.) **Hairlines** are 1 px fills on whole pixels.
+- **Circles** (dirty dot, switch knob) are rects with radius = half the size.
+- **The lift** is one filled instance in `Lift`, same size and radius as the surface, offset
+  `max(1, round(3 s))` down, drawn before it. No softness, no blur.
+- **The focus ring** is one stroke instance (§18.2), replacing today's four quads.
 
-### Text rasterisation — two dependency-free routes
+### 19.2 Glyphs and icons
 
-Odin ships D3D11, DXGI and the D3D compiler in `vendor:directx`, and a TrueType rasteriser
-in `vendor:stb/truetype`. Both are part of the toolchain, not external packages.
+DirectWrite rasterises glyphs into the one shared atlas (1024 → 4096, `Glyph_Key{set, face,
+index, px}`), as built; `text_reset_atlas` on DPI change. **Icons** (§2.6) are rasterised on the
+CPU into the same atlas under `Font_Set.Icon` and drawn as glyph quads with the caller's colour.
 
-- **Recommended — DirectWrite through Win32.** `DWriteCreateFactory → IDWriteFontFace →
-  CreateGlyphRunAnalysis → CreateAlphaTexture(TEXTURE_ALIASED_1x1 | TEXTURE_CLEARTYPE_3x1)`.
-  Microsoft's hinting and stem darkening are why system text looks crisper than most GPU
-  editors. OS-provided, zero binary size, and it gives the metrics
-  (`GetDesignGlyphMetrics`, `IDWriteTextAnalyzer`) otherwise written by hand. Requires
-  hand-writing COM vtable structs for the DWrite interfaces used — a few hundred lines,
-  once.
-- **Alternative — `vendor:stb/truetype`.** Deterministic across machines, portable, and it
-  allows an SDF atlas so zoom is free. Slightly softer at 11pt because there is no
-  hinting. Use it if identical rendering everywhere matters more than maximum sharpness.
+### 19.3 Draw list and batching — the start of `src/renderer`
 
-Either way: one `R8_UNORM` 1024×1024 atlas per (family, size, weight, DPI), packed with a
-shelf allocator, grown by adding pages rather than reallocating. Because the document font
-is monospaced, cache the advance once and position glyphs by integer column — no shaping,
-no kerning table, no per-glyph measurement in the hot loop.
+Today every `quads_draw` call maps the buffer and issues its own `DrawInstanced`, and glyph runs
+draw separately (`drawcount` counts them). D adds many small rects (cards, lifts, borders,
+chips). **Target: a `renderer.Draw_List`** in `src/renderer` — an ordered list of commands
+(rects, glyph runs, icon glyphs, scissor changes), each command appending instances; consecutive
+commands of the same kind merge into one draw. `program` fills it; one `renderer.flush` submits
+it. The chrome moves to it in batch 1; the editor and preview move later (plan, "the renderer
+extraction").
+
+**Budget** (asserted by `drawcount` and a timing mode): a full chrome frame with a menu open
+≤ 24 draw calls and ≤ 1,500 rect instances; ≤ 1 ms CPU to build at 4K on the owner's machine;
+no per-frame heap allocation (temp allocator only, as CLAUDE.md's Memory row).
+
+### 19.4 Rules kept from v1
+
+- Blend in linear (the shader converts sRGB → linear, as built).
+- Render on demand; idle cost zero; the caret blink is the one timer.
+- Snap every edge to whole device pixels before it reaches the shader (`snap()`).
 
 ---
 
 ## 20. Build order
 
-Ordered by visible improvement per hour. Estimates assume building from nothing —
-subtract what exists. The ordering is dependency-driven and still holds.
+> **Changed from the 2026-07 spec:** kept "ordered by dependency". Changed: the list is D's.
+> Dropped: v1's 13 steps (most are built). Why: the plan document owns the order now.
 
-| # | Step | Size | Why here |
-|---|---|---|---|
-| 1 | Paste the two theme files (§1) | an hour | Warm neutrals, one accent, AA everywhere. Biggest change, least code |
-| 2 | Metrics struct + §2 values + 16px editor padding | half a day | Fixes the alignment and sizing called out. Prerequisite for §3 |
-| 3 | Interface font setting + Monaspace Argon in chrome | half a day | Strongest anti-dev-tool move. Needs a second atlas, nothing more |
-| 4 | SDF rounded-rect instance pipeline (§19) | a day | Radii, hairlines, shadows and focus rings become one shader. Everything after gets cheaper |
-| 5 | Tab rail: pills, dirty asterisk, close hit area, focus ring | a day | The part of the window users look at most |
-| 6 | Caption buttons as geometry + §4.1 checklist | a day | Snap layouts and the system menu are the "missing features" users report first |
-| 7 | DPI: manifest, `WM_DPICHANGED`, rounding rules (§3) | a day | Belongs before the polish, not after — every metric depends on it |
-| 8 | Menus, palette, settings and font screens (§6/7/11) | 2 days | Mostly re-laying-out what exists, once the metrics struct is in place |
-| 9 | Find/replace bar out of the status line (§12) | a day | Fixes the worst contrast problem and adds visible search modes |
-| 10 | Markdown: block/span parser to §9.2 level 13 | a week | The priority, but it wants the pipeline and metrics struct first |
-| 11 | Preview pane: shaper, proportional face, type scale (§9.1/9.3) | a week | Where "looks like Obsidian" actually happens. Independent of the editor grid |
-| 12 | Table view, narrow-window drop order, icon (§10/5/16) | 3 days | Independent of everything above; slot wherever convenient |
-| 13 | Huge-file worker + progress hairline (§14) | a week | Last, because it is the only item where the UI work is the small half |
-
-Steps 1–3 are worth doing on their own even if nothing else here happens.
+The order, sizes, tests and picture gates live in
+[`docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`](../superpowers/specs/2026-12-11-ui-hearth-plan.md).
+In short: (1) rect stroke, draw list, chrome text, roles, Follow Windows; (2) the title-bar row;
+(3) menus with icons and submenus, context menus, palette; (4) footer and flyouts; (5) find card
+and band; (6) Settings sheet, question dialog, notices; (7) focus regions, high contrast,
+scrollbars, empty state, the rest.
 
 ---
 
 ## 21. Anti-slop constraints
 
-"Modern" has a house style right now that would ruin a notepad, and it is easy to arrive
-at by accident: a violet-to-blue gradient somewhere, frosted translucent panels, 16px
-radii on everything, oversized rounded cards with a coloured left border, a glow on the
-focused element, emoji in the settings list, one 700-weight sans doing all the work. All of
-it is decoration competing with the text being read, and all of it costs frame time.
-
-What this spec does instead:
+> **Changed from the 2026-07 spec:** kept the list. Changed: the radius cap is 12 (floating
+> surfaces only), and the "shadows on two surfaces" rule names D's floating surfaces. Dropped:
+> nothing. Why: D rounds cards more and lifts every floating surface by 3 px.
 
 - One accent, used only for state.
-- Warm neutrals so the surface reads as paper rather than tooling.
-- Radii capped at 8px.
-- No gradient anywhere. No blur, no translucency over content, no glow.
-- Shadows only on the two surfaces that genuinely float above the document.
-- Type does the hierarchy; colour only marks state.
-- The cosiness comes from the warmth of the greys and the space around the text — not
-  from anything added on top of it.
+- Warm neutrals, so the surface reads as paper rather than tooling.
+- Radii 4 / 6 / 8 / 12; 12 only on floating surfaces. Never 16.
+- No gradient. No blur. No translucency over content except the `Scrim` behind a modal.
+- The lift is flat and only under things that float (menus, palette, flyouts, find card, sheet,
+  dialog, notice, the active tab's 1 px).
+- Icons only where §2.6 lists them; no emoji anywhere.
+- Type does the hierarchy; colour marks state.
+- The calm comes from the warmth of the greys and the space around the text.
