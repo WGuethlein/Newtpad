@@ -1,0 +1,827 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Newtpad redesign · B · Studio</title>
+<style>
+/* ============================================================
+   Direction B — "Studio". Zed / Linear / Raycast.
+   One 40px top bar: app mark, compact tabs, a search field in
+   the centre that is the palette, two icons, caption buttons.
+   No menu bar. A thin status bar of buttons that shows only
+   what is unusual.
+   ============================================================ */
+:root{
+  --ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace;
+  --ed-size:14px;
+  --r-xs:4px; --r-s:6px; --r-m:8px; --r-l:10px;
+}
+[data-theme=light]{
+  --page:#FCFCFD; --chrome:#F5F6F8; --raised:#FFFFFF; --hover:#ECEDF1; --press:#E2E4EA;
+  --line:#E4E6EB; --line-2:#D3D6DD;
+  --text:#1C1E22; --text-2:#5B606B; --text-3:#8A909C;
+  --accent:#5B5BD6; --accent-wash:#EEEEFC; --on-accent:#FFFFFF; --accent-text:#4646B8;
+  --caret:#5B5BD6; --sel:#DCDCF8;
+  --danger:#D93036; --warn:#B07A12; --ok:#2F855A;
+  --mark:#FCE7A8; --mark-cur:#5B5BD6;
+  --shadow:0 0 0 1px rgba(20,22,30,.06),0 4px 12px rgba(20,22,30,.08),0 16px 40px rgba(20,22,30,.12);
+  --scrim:rgba(15,16,20,.22);
+  --j-str:#2F855A; --j-num:#B4531F; --j-key:#4646B8;
+  --kbd:#FFFFFF;
+}
+[data-theme=dark]{
+  --page:#0F1012; --chrome:#141518; --raised:#1B1C20; --hover:#212328; --press:#2A2C32;
+  --line:#26282D; --line-2:#33363D;
+  --text:#E8E9EC; --text-2:#A0A4AD; --text-3:#6B707A;
+  --accent:#8B8CF6; --accent-wash:#23234A; --on-accent:#0F1012; --accent-text:#A9AAFA;
+  --caret:#8B8CF6; --sel:#2C2D58;
+  --danger:#E5484D; --warn:#D9A23B; --ok:#7CC79A;
+  --mark:#4A3F1C; --mark-cur:#8B8CF6;
+  --shadow:0 0 0 1px rgba(0,0,0,.4),0 4px 12px rgba(0,0,0,.35),0 16px 40px rgba(0,0,0,.5);
+  --scrim:rgba(0,0,0,.45);
+  --j-str:#7CC79A; --j-num:#E8A06E; --j-key:#A9AAFA;
+  --kbd:#25272C;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--page);color:var(--text);font:13px/1.4 var(--ui);overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:default}
+svg{display:block;flex:none}
+.win{position:fixed;inset:0;display:flex;flex-direction:column}
+kbd{font:11px/1 var(--ui);color:var(--text-2);background:var(--kbd);border:1px solid var(--line-2);border-bottom-width:2px;border-radius:var(--r-xs);padding:2px 5px;min-width:18px;text-align:center;display:inline-block}
+.kbds{display:inline-flex;gap:3px;align-items:center}
+
+/* ---------- top bar ---------- */
+.top{height:40px;flex:none;display:flex;align-items:center;background:var(--chrome);border-bottom:1px solid var(--line);user-select:none;padding-left:6px}
+.mark{width:32px;height:28px;border-radius:var(--r-s);display:grid;place-items:center;margin-right:4px}
+.mark:hover,.mark.on{background:var(--hover)}
+.mark i{width:18px;height:18px;border-radius:5px;background:var(--accent);color:var(--on-accent);font:700 11px/18px var(--ui);text-align:center;font-style:normal}
+.tabs{display:flex;align-items:center;gap:2px;flex:0 1 auto;min-width:0;overflow:hidden}
+.tab{height:28px;display:flex;align-items:center;gap:6px;padding:0 4px 0 8px;border-radius:var(--r-s);color:var(--text-2);white-space:nowrap;max-width:180px;border:1px solid transparent}
+.tab:hover{background:var(--hover);color:var(--text)}
+.tab.active{background:var(--page);color:var(--text);border-color:var(--line)}
+.tab .ic{color:var(--text-3)}
+.tab.active .ic{color:var(--accent)}
+.tab .name{overflow:hidden;text-overflow:ellipsis}
+.tab .x{width:18px;height:18px;border-radius:var(--r-xs);display:grid;place-items:center;color:var(--text-3);visibility:hidden;position:relative}
+.tab:hover .x,.tab.active .x,.tab.dirty .x{visibility:visible}
+.tab .x:hover{background:var(--press);color:var(--text)}
+.tab.dirty .x::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent);position:absolute}
+.tab.dirty .x svg{visibility:hidden}
+.tab.dirty .x:hover::before{display:none}
+.tab.dirty .x:hover svg{visibility:visible}
+.iconbtn{width:28px;height:28px;border-radius:var(--r-s);display:grid;place-items:center;color:var(--text-2)}
+.iconbtn:hover,.iconbtn.on{background:var(--hover);color:var(--text)}
+.center{flex:1;display:flex;justify-content:center;min-width:0;padding:0 16px}
+.search{width:300px;max-width:100%;height:28px;display:flex;align-items:center;gap:8px;padding:0 6px 0 10px;border-radius:var(--r-s);background:var(--page);border:1px solid var(--line);color:var(--text-3)}
+.search:hover{border-color:var(--line-2);color:var(--text-2)}
+.search .lbl{flex:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.right{display:flex;align-items:center;gap:2px;align-self:stretch}
+.iseg{display:flex;gap:1px;padding:2px;border-radius:var(--r-s);background:var(--hover);margin-right:4px}
+.iseg button{width:26px;height:22px;border-radius:var(--r-xs);display:grid;place-items:center;color:var(--text-3)}
+.iseg button:hover{color:var(--text)}
+.iseg button.on{background:var(--raised);color:var(--text);box-shadow:0 0 0 1px var(--line)}
+.cap{display:flex;align-self:stretch;margin-left:6px}
+.cap button{width:46px;display:grid;place-items:center;color:var(--text-2)}
+.cap button:hover{background:var(--hover)}
+.cap button.close:hover{background:#C42B1C;color:#fff}
+
+/* ---------- find bar (docked) ---------- */
+.findbar{flex:none;display:none;flex-direction:column;background:var(--chrome);border-bottom:1px solid var(--line)}
+.findbar.on{display:flex}
+.fb{display:flex;align-items:center;gap:6px;height:40px;padding:0 10px 0 12px}
+.field{width:min(420px,40vw);display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:var(--r-s);background:var(--page);border:1px solid var(--line-2);color:var(--text-3)}
+.field:focus-within{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.field.bad:focus-within{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
+.field input{font:13px var(--ui);color:var(--text);background:none;border:0;outline:0;flex:1;min-width:0}
+.field input::placeholder{color:var(--text-3)}
+.count{font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tog{width:26px;height:26px;border-radius:var(--r-xs);display:grid;place-items:center;color:var(--text-2)}
+.tog:hover{background:var(--hover);color:var(--text)}
+.tog.on{background:var(--accent-wash);color:var(--accent-text);box-shadow:inset 0 0 0 1px var(--accent)}
+.vsep{width:1px;height:18px;background:var(--line);margin:0 4px}
+.seg{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-s);background:var(--hover)}
+.seg button{height:22px;padding:0 10px;border-radius:var(--r-xs);color:var(--text-2);white-space:nowrap}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:var(--raised);color:var(--text);box-shadow:0 0 0 1px var(--line)}
+.grow{flex:1}
+.btn{height:28px;padding:0 12px;border-radius:var(--r-s);background:var(--raised);border:1px solid var(--line-2);color:var(--text);white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.primary:hover{filter:brightness(1.08)}
+.strip{display:none;align-items:center;gap:16px;height:32px;padding:0 14px;background:var(--accent-wash);border-top:1px solid var(--line);color:var(--text)}
+.strip.on{display:flex}
+.strip b{font-weight:600}
+.strip .hint{color:var(--text-2);display:flex;align-items:center;gap:6px}
+.switch{display:inline-flex;align-items:center;gap:8px;color:var(--text-2)}
+.switch .t{width:28px;height:16px;border-radius:8px;background:var(--line-2);position:relative}
+.switch .t::after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;background:#fff;top:2px;left:2px;transition:left .05s}
+.switch.on .t{background:var(--accent)}
+.switch.on .t::after{left:14px}
+.switch:hover{color:var(--text)}
+
+/* ---------- editor ---------- */
+.main{flex:1;display:flex;min-height:0;position:relative;background:var(--page)}
+.pane{flex:1;overflow:auto;min-width:0;position:relative}
+.pane+.pane{border-left:1px solid var(--line)}
+.doc{font:var(--ed-size)/1.6 var(--mono);padding:16px 24px 50vh;tab-size:4}
+.l{white-space:pre;position:relative;min-height:1.6em}
+.wrap .l{white-space:pre-wrap;overflow-wrap:anywhere;padding-left:2ch;text-indent:-2ch}
+.fieldwrap .l{white-space:pre-wrap;padding-left:31ch;text-indent:-31ch}
+.fieldwrap .f{white-space:nowrap}
+.l.cur::before{content:"";position:absolute;left:calc(var(--col,0) * 1ch);top:.2em;width:2px;height:1.2em;background:var(--caret);animation:blink 1s steps(1) infinite}
+.wrap .l.cur::before,.fieldwrap .l.cur::before{display:none}
+@keyframes blink{50%{opacity:0}}
+::selection{background:var(--sel)}
+.ts{color:var(--text-3)} .cp{color:var(--text-2)} .k{color:var(--text-3)}
+.lv-ERROR{color:var(--danger);font-weight:700} .lv-WARN{color:var(--warn);font-weight:600} .lv-DEBUG{color:var(--text-3)} .lv-INFO{color:var(--accent-text)}
+.l.err{box-shadow:inset 2px 0 0 var(--danger)}
+.qs{color:var(--j-str)}
+.jk{color:var(--j-key)} .js{color:var(--j-str)} .jn{color:var(--j-num)} .jp{color:var(--text-3)}
+.m{color:var(--text-3);font-weight:400} .h{font-weight:700;color:var(--accent-text)} .lm{color:var(--accent)}
+.code{background:var(--hover);border-radius:3px}
+.quote{color:var(--text-2)}
+mark{background:var(--mark);color:inherit;border-radius:2px}
+mark.cur{background:var(--mark-cur);color:var(--on-accent)}
+.frow{display:flex;white-space:pre}
+.frow .no{width:6ch;flex:none;text-align:right;padding-right:2ch;color:var(--text-3);user-select:none}
+.frow.match .no{color:var(--text-2)}
+.frow.ctx .tx{color:var(--text-3)} .frow.ctx .tx *{color:inherit!important;font-weight:400!important}
+.gap{position:relative;height:28px;display:flex;align-items:center;justify-content:center;margin:2px 0}
+.gap::before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:var(--line)}
+.gap button{position:relative;font:12px var(--ui);color:var(--text-2);background:var(--page);border:1px solid var(--line);border-radius:10px;padding:2px 10px}
+.gap button:hover{color:var(--text);border-color:var(--line-2);background:var(--hover)}
+
+/* ---------- preview: sans ---------- */
+.preview{font:16px/1.65 var(--ui);color:var(--text);padding:32px 40px 40vh;max-width:calc(70ch + 80px);margin:0 auto}
+.preview h1{font-size:1.85em;line-height:1.2;margin:0 0 .6em;font-weight:700;letter-spacing:-.01em}
+.preview h2{font-size:1.4em;margin:1.5em 0 .5em;font-weight:650;padding-bottom:.25em;border-bottom:1px solid var(--line)}
+.preview h3{font-size:1.15em;margin:1.3em 0 .4em;font-weight:650}
+.preview p{margin:0 0 .9em}
+.preview ul,.preview ol{margin:0 0 .9em;padding-left:1.5em}
+.preview li{margin:.2em 0}
+.preview li::marker{color:var(--text-3)}
+.preview li.task{list-style:none;margin-left:-1.5em}
+.preview .box{display:inline-block;width:15px;height:15px;border:1.5px solid var(--line-2);border-radius:4px;vertical-align:-2px;margin-right:8px}
+.preview .box.on{background:var(--accent);border-color:var(--accent);box-shadow:inset 0 0 0 2.5px var(--page)}
+.preview li.done span{color:var(--text-3);text-decoration:line-through}
+.preview blockquote{margin:0 0 .9em;padding:2px 0 2px 14px;border-left:3px solid var(--accent);color:var(--text-2)}
+.preview blockquote p{margin:0}
+.preview code{font:.85em var(--mono);background:var(--hover);padding:1px 5px;border-radius:4px}
+.preview table{border-collapse:collapse;margin:0 0 1em;font-size:.95em}
+.preview th,.preview td{padding:6px 14px;border:1px solid var(--line)}
+.preview th{font-weight:600;background:var(--chrome)}
+
+/* ---------- status bar ---------- */
+.status{height:26px;flex:none;display:flex;align-items:center;gap:2px;padding:0 8px;background:var(--chrome);border-top:1px solid var(--line);color:var(--text-2);font-size:12px;user-select:none}
+.status .it{display:flex;align-items:center;gap:6px;height:20px;padding:0 7px;border-radius:var(--r-xs);white-space:nowrap}
+.status button.it:hover{background:var(--hover);color:var(--text)}
+.status .quiet{display:none}
+.status:hover .quiet{display:flex}
+.status .warnchip{color:var(--warn)}
+.status .dirty::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent)}
+
+/* ---------- floating surfaces ---------- */
+.scrim{position:fixed;inset:0;z-index:15;display:none}
+.scrim.on{display:block}
+.scrim.dim{background:var(--scrim)}
+.pop{position:fixed;z-index:20;background:var(--raised);border:1px solid var(--line);border-radius:var(--r-m);box-shadow:var(--shadow);padding:4px;display:none}
+.pop.on{display:block;animation:fade .05s ease-out}
+.sub{z-index:21}
+@keyframes fade{from{opacity:0}}
+.row{display:flex;align-items:center;gap:10px;height:30px;padding:0 8px;border-radius:var(--r-xs);white-space:nowrap;color:var(--text)}
+.row .ic{color:var(--text-2)}
+.row:hover,.row.sel{background:var(--hover)}
+.row:hover .ic,.row.sel .ic{color:var(--text)}
+.row .t{flex:1;overflow:hidden;text-overflow:ellipsis}
+.row .cat{color:var(--text-3);font-size:12px}
+.row .chev{color:var(--text-3)}
+.sep{height:1px;background:var(--line);margin:4px 6px}
+.ghead{font-size:11.5px;font-weight:600;color:var(--text-3);padding:8px 10px 4px}
+.palette{left:50%;top:72px;transform:translateX(-50%);width:640px;padding:0;overflow:hidden}
+.palette .q{display:flex;align-items:center;gap:10px;height:52px;padding:0 16px;border-bottom:1px solid var(--line);color:var(--text-3)}
+.palette input{font:15px var(--ui);color:var(--text);background:none;border:0;outline:0;flex:1;min-width:0}
+.palette input::placeholder{color:var(--text-3)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:var(--r-xs);background:var(--accent-wash);color:var(--accent-text);font-size:12px;font-weight:600;white-space:nowrap}
+.palette .list{max-height:396px;overflow:auto;padding:4px 6px 6px}
+.palette .row{height:36px;padding:0 10px}
+.palette .row.sel{background:var(--accent-wash)}
+.palette .row.sel .ic{color:var(--accent-text)}
+.palette .empty{padding:22px 16px;color:var(--text-3);text-align:center}
+.palette .foot{display:flex;align-items:center;gap:14px;height:36px;padding:0 12px 0 16px;border-top:1px solid var(--line);background:var(--chrome);color:var(--text-3);font-size:12px}
+.palette .foot span{display:flex;align-items:center;gap:6px}
+.hl{color:var(--accent-text);font-weight:700}
+.ctx{width:260px}
+
+/* settings page (a tab) */
+.settings{flex:1;display:flex;min-height:0;overflow:hidden}
+.settings nav{width:220px;flex:none;padding:20px 10px;border-right:1px solid var(--line);background:var(--chrome)}
+.settings nav .h{font:600 13px var(--ui);color:var(--text-3);padding:0 10px 10px}
+.settings nav .row{height:32px;margin-bottom:1px}
+.settings nav .row.sel{background:var(--accent-wash);color:var(--accent-text)}
+.settings nav .row.sel .ic{color:var(--accent-text)}
+.settings .body{flex:1;overflow:auto;padding:32px 40px}
+.settings .inner{max-width:680px}
+.settings h1{font:600 20px var(--ui);margin:0 0 4px;letter-spacing:-.01em}
+.settings .lede{color:var(--text-2);margin:0 0 20px}
+.card{border:1px solid var(--line);border-radius:var(--r-m);background:var(--raised);margin-bottom:20px}
+.set{display:flex;align-items:center;gap:24px;padding:14px 16px;border-top:1px solid var(--line)}
+.set:first-child{border-top:0}
+.set .lab{flex:1}
+.set .lab div:first-child{font-size:13px;font-weight:500}
+.set .lab div+div{color:var(--text-3);font-size:12px;margin-top:2px}
+.selbtn{display:flex;align-items:center;justify-content:space-between;gap:8px;height:28px;min-width:170px;padding:0 8px 0 10px;border-radius:var(--r-s);border:1px solid var(--line-2);background:var(--page)}
+.selbtn:hover{background:var(--hover)}
+.stepper{display:flex;align-items:center;height:28px;border:1px solid var(--line-2);border-radius:var(--r-s);background:var(--page)}
+.stepper button{width:28px;height:100%;color:var(--text-2)}
+.stepper button:hover{background:var(--hover);color:var(--text)}
+.stepper span{width:46px;text-align:center;font-variant-numeric:tabular-nums}
+.linkrow{display:flex;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--line)}
+.linkrow:first-child{border-top:0}
+.linkrow:hover{background:var(--hover)}
+.linkrow .t{flex:1}
+
+/* modal + toast */
+.modal{left:50%;top:40%;transform:translate(-50%,-50%);width:420px;padding:20px}
+.modal h4{font:600 15px var(--ui);margin:0 0 6px}
+.modal p{margin:0 0 20px;color:var(--text-2)}
+.modal .acts{display:flex;gap:8px;justify-content:flex-end}
+.toast{position:fixed;right:16px;bottom:38px;z-index:25;width:320px;background:var(--raised);border:1px solid var(--line);border-radius:var(--r-m);box-shadow:var(--shadow);padding:12px 10px 12px 12px;display:none;gap:10px;align-items:flex-start}
+.toast.on{display:flex;animation:fade .05s}
+.toast .ic{color:var(--accent);margin-top:1px}
+.toast .tx{flex:1;line-height:1.45}
+.toast .act{color:var(--accent-text);font-weight:600;margin-top:6px;display:inline-block}
+.toast .act:hover{text-decoration:underline}
+
+/* prototype navigator — not part of the design */
+.proto{position:fixed;left:14px;bottom:36px;z-index:40;font:12px "Segoe UI",sans-serif}
+.proto>button{background:#222;color:#fff;border-radius:16px;padding:6px 12px;opacity:.75;box-shadow:0 2px 8px rgba(0,0,0,.3)}
+.proto>button:hover{opacity:1}
+.proto .pl{display:none;position:absolute;left:0;bottom:36px;background:#222;color:#eee;border-radius:10px;padding:6px;width:260px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+.proto.open .pl{display:block}
+.proto .pl button{display:block;width:100%;text-align:left;color:#eee;padding:6px 10px;border-radius:6px}
+.proto .pl button:hover{background:#3a3a3a}
+.proto .pl .t{padding:4px 10px 6px;color:#999}
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="top">
+    <button class="mark" id="markBtn" title="Menu (Alt)" onclick="toggleAppMenu()"><i>N</i></button>
+    <div class="tabs" id="tabs"></div>
+    <button class="iconbtn" title="New tab (Ctrl+N)" onclick="cmd('new')" id="plusBtn"></button>
+    <div class="center"><button class="search" id="searchBtn" onclick="openPalette('')"></button></div>
+    <div class="right" id="right"></div>
+  </div>
+  <div class="findbar" id="findbar"></div>
+  <div class="main" id="main"></div>
+  <div class="status" id="status"></div>
+</div>
+<div class="scrim" id="scrim"></div>
+<div class="pop" id="appMenu" style="width:260px"></div>
+<div class="pop sub" id="subMenu" style="width:320px"></div>
+<div class="pop palette" id="palette"></div>
+<div class="pop ctx" id="ctxMenu"></div>
+<div class="pop modal" id="modal"></div>
+<div class="toast" id="toast"></div>
+<div class="proto" id="proto">
+  <button onclick="this.parentNode.classList.toggle('open')">Screens ▴</button>
+  <div class="pl" id="protoList"></div>
+</div>
+<script>
+/* =====================================================================
+   SHARED ENGINE — identical in direction-a, -b and -c.
+   Data, tokenisers, Markdown, fuzzy match, find, filter rows, settings.
+   ===================================================================== */
+const NOTES = `# Trip planning — Lisbon
+
+Notes for the October trip. Flights are booked; everything else is open.
+
+## To do before we leave
+
+- Renew the passport (expires in March)
+- Book the Alfama apartment for **5 nights**
+- Ask Marta about the tram pass
+  - 24-hour pass or the Viva Viagem card?
+  - Does it cover the Sintra train?
+- [x] Buy travel adapters
+- [ ] Download offline maps
+
+## Places
+
+1. Belém tower, early, before the crowds
+2. LX Factory on Sunday for the market
+3. *Pastéis de Belém* — go at 9am
+
+> Lisbon is a city of seven hills. Bring good shoes.
+
+### Budget
+
+| Item        | Cost  |
+|-------------|------:|
+| Apartment   | €640  |
+| Food        | €300  |
+| Transport   | €80   |
+
+See \`bookings.txt\` for confirmation numbers.`;
+
+const CONFIG = `{
+  "name": "home-server",
+  "version": "2.4.1",
+  "listen": { "host": "0.0.0.0", "port": 8080 },
+  "tls": { "enabled": true, "cert": "C:\\\\certs\\\\home.pem" },
+  "backup": {
+    "schedule": "0 3 * * *",
+    "keep_days": 14,
+    "targets": ["D:\\\\Backup", "\\\\\\\\nas\\\\share\\\\backup"]
+  },
+  "log_level": "warn",
+  "features": { "thumbnails": true, "webdav": false, "metrics": null }
+}`;
+
+function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function genLog(){
+  const r=rng(16),pick=a=>a[Math.floor(r()*a.length)],ri=(a,b)=>a+Math.floor(r()*(b-a+1)),p2=n=>String(n).padStart(2,'0');
+  const lv=[...Array(12).fill('INFO'),...Array(4).fill('DEBUG'),...Array(3).fill('WARN'),'ERROR'];
+  const M={
+    INFO:['GET /api/photos?album=summer-2026&page={n} 200 {ms}ms user=anna client="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0"',
+          'backup job started target=D:\\Backup files={n} bytes={b} mode=incremental compress=zstd level=3 verify=true',
+          'session opened user=marco ip=192.168.1.{n} agent="Sync/1.2" device=laptop-kitchen region=eu-west',
+          'thumbnail cache warmed album=holidays items={n} elapsed={ms}ms hit_ratio=0.93 evicted=12 size_mb=412'],
+    DEBUG:['pool stats active={n} idle=4 waiting=0 max=32 acquire_p99={ms}ms leaked=0 recycled=118 conn=pg://db.local:5432/photos'],
+    WARN:['slow request GET /api/search?q=beach+sunset&limit=200 took {ms}ms threshold=500ms user=anna rows={n} plan=seqscan',
+          'disk usage at 87% on D:\\ free="61.2 GB of 476.9 GB" note="backup retention may need to shrink from keep_days=14"'],
+    ERROR:['upload failed file="IMG_{n}.HEIC" size={b} reason="connection reset by peer" retry=3/3 user=marco path=/uploads/2026/10',
+           'certificate check failed host=nas.local:443 error="x509: certificate has expired or is not yet valid" since=2026-12-01T00:00:00Z']};
+  let h=8,m=0,s=0;const out=[];
+  for(let i=0;i<340;i++){
+    s+=ri(1,40);m+=Math.floor(s/60);s%=60;h+=Math.floor(m/60);m%=60;
+    const l=pick(lv);
+    const t=pick(M[l]).replace(/\{n\}/g,()=>ri(1,999)).replace(/\{ms\}/g,()=>ri(3,2400)).replace(/\{b\}/g,()=>ri(1e5,1e8));
+    out.push(`2026-12-10 ${p2(h)}:${p2(m)}:${p2(s)}.${String(ri(0,999)).padStart(3,'0')} ${l.padEnd(5)} [${pick(['http','backup','auth','cache','db'])}] ${t}`);
+  }
+  return out.join('\n');
+}
+const LOG = genLog();
+
+const DOCS = [
+  {name:'notes.md',    type:'Markdown',   text:NOTES,  path:'C:\\Users\\Wyatt\\Documents\\notes.md', md:true},
+  {name:'server.log',  type:'Log',        text:LOG,    path:'D:\\home-server\\logs\\server.log'},
+  {name:'config.json', type:'JSON',       text:CONFIG, path:'D:\\home-server\\config.json'},
+  {name:'Untitled',    type:'Plain text', text:'Call the landlord about the boiler\nAsk about the deposit', dirty:true, untitled:true},
+];
+DOCS.forEach(d=>{d.lines=d.text.split('\n');d.enc='UTF-8';d.eol='LF';d.view='source'});
+DOCS[2].eol='CRLF';
+
+const FILE_TYPES=['Plain text','Markdown','Log','JSON','CSV','TSV','XML','HTML','YAML','TOML','INI','Batch','PowerShell','Python','C / C++','JavaScript','SQL'];
+const ENCODINGS=['UTF-8','UTF-8 with BOM','UTF-16 LE','UTF-16 BE','Windows-1252 (Western)'];
+
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+function splitFields(s){const out=[];let cur='',q=false;for(const ch of s){if(ch==='"')q=!q;if(ch===' '&&!q){out.push(cur);cur='';}else cur+=ch;}out.push(cur);return out}
+function fieldHtml(f){const m=f.match(/^([\w.]+=)(.*)$/);if(!m)return esc(f);const v=m[2].startsWith('"')?`<span class="qs">${esc(m[2])}</span>`:esc(m[2]);return `<span class="k">${esc(m[1])}</span>${v}`}
+function logLine(s){
+  const m=s.match(/^(\S+ \S+) (\w+)(\s+)(\[\w+\]) (.*)$/);if(!m)return esc(s);
+  const f=splitFields(m[5]).map(x=>`<span class="f">${fieldHtml(x)}</span>`).join(' ');
+  return `<span class="ts">${m[1]}</span> <span class="lv lv-${m[2]}">${m[2]}</span>${m[3]}<span class="cp">${m[4]}</span> ${f}`;
+}
+function jsonLine(s){
+  return esc(s).replace(/(&quot;(?:\\.|[^&\\]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)|([{}\[\],:])/g,
+    (m,str,colon,kw,num,p)=>str?(colon?`<span class="jk">${str}</span><span class="jp">${colon}</span>`:`<span class="js">${str}</span>`):kw?`<span class="jn">${kw}</span>`:num?`<span class="jn">${num}</span>`:`<span class="jp">${p}</span>`);
+}
+function mdInline(s){
+  return esc(s).replace(/`([^`]+)`/g,'<span class="m">`</span><span class="code">$1</span><span class="m">`</span>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*(?!\*)/g,'$1<span class="m">*</span><i>$2</i><span class="m">*</span>')
+    .replace(/\*\*([^*]+)\*\*/g,'<span class="m">**</span><b>$1</b><span class="m">**</span>');
+}
+function mdLine(s){
+  let m;
+  if(m=s.match(/^(#{1,6} )(.*)$/))return `<span class="m">${m[1]}</span><span class="h h${m[1].length-1}">${mdInline(m[2])}</span>`;
+  if(m=s.match(/^(\s*)([-*]|\d+\.) (\[[ x]\] )?(.*)$/))return `${m[1]}<span class="lm">${m[2]}</span> ${m[3]?`<span class="lm">${m[3]}</span>`:''}${mdInline(m[4])}`;
+  if(m=s.match(/^> (.*)$/))return `<span class="lm">&gt;</span> <span class="quote">${mdInline(m[1])}</span>`;
+  if(s.startsWith('|'))return esc(s).replace(/\|/g,'<span class="m">|</span>').replace(/(-{3,}:?)/g,'<span class="m">$1</span>');
+  return mdInline(s);
+}
+function lineHtml(doc,s){
+  if(doc.type==='Log')return logLine(s);
+  if(doc.type==='JSON')return jsonLine(s);
+  if(doc.type==='Markdown')return mdLine(s);
+  return esc(s);
+}
+/* Markdown -> preview HTML (headings, lists+tasks, quote, table, paragraphs) */
+function mdPreview(text){
+  const L=text.split('\n');let i=0,out='';
+  const inl=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*]+)\*/g,'$1<i>$2</i>');
+  while(i<L.length){
+    const s=L[i];let m;
+    if(!s.trim()){i++;continue}
+    if(m=s.match(/^(#{1,6}) (.*)/)){out+=`<h${m[1].length}>${inl(m[2])}</h${m[1].length}>`;i++;continue}
+    if(/^\s*([-*]|\d+\.) /.test(s)){
+      const items=[];while(i<L.length&&/^\s*([-*]|\d+\.) /.test(L[i])){const mm=L[i].match(/^(\s*)([-*]|\d+\.) (.*)/);items.push({d:mm[1].length>>1,ol:/\d/.test(mm[2]),t:mm[3]});i++}
+      const build=(arr,start,depth)=>{const ol=arr[start].ol;let h=ol?'<ol>':'<ul>',k=start;
+        while(k<arr.length&&arr[k].d>=depth){const it=arr[k];if(it.d>depth){const r=build(arr,k,it.d);h=h.replace(/<\/li>$/,'')+r.h+'</li>';k=r.k;continue}
+          const t=it.t.match(/^\[( |x)\] (.*)/);h+=t?`<li class="task${t[1]==='x'?' done':''}"><span class="box${t[1]==='x'?' on':''}"></span><span>${inl(t[2])}</span></li>`:`<li>${inl(it.t)}</li>`;k++}
+        return{h:h+(ol?'</ol>':'</ul>'),k}};
+      out+=build(items,0,0).h;continue}
+    if(s.startsWith('> ')){let q='';while(i<L.length&&L[i].startsWith('> ')){q+=L[i].slice(2)+' ';i++}out+=`<blockquote><p>${inl(q.trim())}</p></blockquote>`;continue}
+    if(s.startsWith('|')){const rows=[];while(i<L.length&&L[i].startsWith('|')){rows.push(L[i].split('|').slice(1,-1).map(c=>c.trim()));i++}
+      const al=rows[1].map(c=>c.endsWith(':')?'right':'left');
+      out+='<table><tr>'+rows[0].map((c,j)=>`<th style="text-align:${al[j]}">${inl(c)}</th>`).join('')+'</tr>'+rows.slice(2).map(r=>'<tr>'+r.map((c,j)=>`<td style="text-align:${al[j]}">${inl(c)}</td>`).join('')+'</tr>').join('')+'</table>';continue}
+    let p='';while(i<L.length&&L[i].trim()&&!/^(#|>|\||\s*[-*] |\s*\d+\. )/.test(L[i])){p+=L[i]+' ';i++}out+=`<p>${inl(p.trim())}</p>`;
+  }
+  return out;
+}
+/* fuzzy: subsequence, word starts preferred; returns {score, idx[]} or null */
+function fuzzy(q,s){
+  if(!q)return{score:0,idx:[]};q=q.toLowerCase();const t=s.toLowerCase();
+  const p=t.indexOf(q);if(p>=0)return{score:(p===0?300:200)-p,idx:[...Array(q.length)].map((_,k)=>p+k)};
+  let j=0,idx=[],score=100;for(let k=0;k<t.length&&j<q.length;k++)if(t[k]===q[j]){idx.push(k);if(k===0||/[\s\-\/(.]/.test(t[k-1]))score+=10;else score-=1;j++}
+  return j===q.length?{score,idx}:null;
+}
+function hlText(s,idx){let o='';for(let k=0;k<s.length;k++)o+=idx.includes(k)?`<span class="hl">${esc(s[k])}</span>`:esc(s[k]);return o}
+/* filter rows: matches, optional ±3 context, gaps between groups */
+function filterRows(lines,q,ctx){
+  const ql=q.toLowerCase(),hits=[];lines.forEach((s,i)=>{if(q&&s.toLowerCase().includes(ql))hits.push(i)});
+  const keep=new Map();hits.forEach(i=>{keep.set(i,'match');if(ctx)for(let k=Math.max(0,i-3);k<=Math.min(lines.length-1,i+3);k++)if(!keep.has(k))keep.set(k,'ctx')});
+  const idx=[...keep.keys()].sort((a,b)=>a-b),rows=[];let prev=-1;
+  idx.forEach(i=>{if(ctx&&prev>=0&&i>prev+1)rows.push({kind:'gap',n:i-prev-1});rows.push({kind:keep.get(i),i});prev=i});
+  return{rows,hits:hits.length};
+}
+/* find: wrap matches in <mark> inside a container's text nodes */
+function markMatches(root,q,o){
+  if(!q)return 0;let re;
+  try{re=o.regex?new RegExp(q,o.case?'g':'gi'):new RegExp((o.word?'\\b':'')+q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+(o.word?'\\b':''),o.case?'g':'gi')}catch(e){return -1}
+  const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes=[];while(w.nextNode())nodes.push(w.currentNode);
+  let n=0;nodes.forEach(t=>{const s=t.nodeValue;re.lastIndex=0;if(!re.test(s))return;re.lastIndex=0;
+    const f=document.createDocumentFragment();let last=0,m;while((m=re.exec(s))&&m[0].length){f.append(s.slice(last,m.index));const mk=document.createElement('mark');mk.textContent=m[0];f.append(mk);n++;last=m.index+m[0].length}
+    f.append(s.slice(last));t.replaceWith(f)});
+  return n;
+}
+const SETTINGS=[
+  {g:'General',k:'restore',label:'Reopen my tabs when Newtpad starts',desc:'Including unsaved ones. Nothing is ever lost on close.',type:'switch',v:true},
+  {g:'General',k:'remember',label:'Remember the view for each file type',desc:'Markdown opens the way you last read it; logs the way you last filtered them.',type:'switch',v:true},
+  {g:'Appearance',k:'theme',label:'Theme',desc:'Follow Windows switches with your system setting.',type:'seg',v:'Light',opts:['Light','Dark','Follow Windows']},
+  {g:'Appearance',k:'font',label:'Text font',desc:'The font your files are shown in. Always fixed-width, so columns line up.',type:'select',v:'Cascadia Mono',opts:['Cascadia Mono','Consolas','Lucida Console','Courier New']},
+  {g:'Appearance',k:'pfont',label:'Reading font',desc:'Used by the Markdown reading view. Code stays fixed-width.',type:'select',v:'Serif (Cambria)',opts:['Serif (Cambria)','Sans (Segoe UI)','Same as text font']},
+  {g:'Appearance',k:'zoom',label:'Text size',desc:'Ctrl + plus and Ctrl + minus also work anywhere.',type:'step',v:100,step:10,unit:'%'},
+  {g:'Editor',k:'wrap',label:'Wrap long lines in new files',desc:'Lines fold to the window instead of running off the side.',type:'switch',v:false},
+  {g:'Editor',k:'lnum',label:'Show line numbers',desc:'Line numbers always show in the matching-lines view.',type:'switch',v:false},
+  {g:'Editor',k:'tab',label:'Tab width',desc:'How many columns a Tab moves.',type:'step',v:4,step:1,unit:''},
+  {g:'Editor',k:'curline',label:'Highlight the current line',desc:'',type:'switch',v:false},
+  {g:'Files',k:'enc',label:'Encoding for new files',desc:'Existing files keep the encoding they were opened with.',type:'select',v:'UTF-8',opts:ENCODINGS},
+  {g:'Files',k:'eol',label:'Line endings for new files',desc:'Windows programs expect CRLF. Existing files keep theirs.',type:'seg',v:'Windows (CRLF)',opts:['Windows (CRLF)','Unix (LF)']},
+  {g:'Files',k:'fw',label:'Wrap log lines at fields',desc:'Long log lines break between key=value fields, and continue under the message.',type:'switch',v:true},
+];
+const ADVANCED=['Edit theme file…','Edit keyboard shortcuts…','Edit colour rules…','Open themes folder','Open logs folder','Open languages folder'];
+/* commands: one table; every direction reads it (key hints shown only in menus + palette) */
+const COMMANDS=[
+  {id:'new',t:'New tab',k:'Ctrl+N',g:'File'},{id:'open',t:'Open file…',k:'Ctrl+O',g:'File'},{id:'save',t:'Save',k:'Ctrl+S',g:'File'},
+  {id:'saveas',t:'Save as…',k:'Ctrl+Shift+S',g:'File'},{id:'reload',t:'Reload from disk',g:'File'},{id:'close',t:'Close tab',k:'Ctrl+W',g:'File'},
+  {id:'reveal',t:'Show in File Explorer',g:'File'},{id:'copypath',t:'Copy file path',g:'File'},
+  {id:'undo',t:'Undo',k:'Ctrl+Z',g:'Edit'},{id:'redo',t:'Redo',k:'Ctrl+Y',g:'Edit'},{id:'history',t:'Undo history…',g:'Edit'},
+  {id:'find',t:'Find',k:'Ctrl+F',g:'Edit'},{id:'replace',t:'Replace',k:'Ctrl+H',g:'Edit'},{id:'filter',t:'Show only matching lines',k:'Ctrl+L',g:'Edit'},
+  {id:'ctx',t:'Show nearby lines in matching-lines view',k:'Alt+X',g:'Edit'},{id:'goto',t:'Go to line…',k:'Ctrl+G',g:'Edit'},
+  {id:'sort',t:'Sort lines',g:'Edit'},{id:'dedupe',t:'Remove duplicate lines',g:'Edit'},{id:'format',t:'Format document',k:'Ctrl+Alt+F',g:'Edit'},
+  {id:'wrap',t:'Wrap long lines',k:'Alt+Z',g:'View'},{id:'fieldwrap',t:'Wrap log lines at fields',k:'Ctrl+Alt+Z',g:'View'},
+  {id:'mdview',t:'Markdown: switch Write / Split / Read',k:'Ctrl+M',g:'View'},
+  {id:'ftype',t:'Change file type…',g:'View'},{id:'enc',t:'Reopen with encoding…',g:'View'},{id:'eol',t:'Change line endings…',g:'View'},
+  {id:'zin',t:'Zoom in',k:'Ctrl+=',g:'View'},{id:'zout',t:'Zoom out',k:'Ctrl+-',g:'View'},{id:'z0',t:'Reset zoom',k:'Ctrl+0',g:'View'},
+  {id:'theme',t:'Switch light / dark',g:'View'},{id:'settings',t:'Settings',k:'Ctrl+,',g:'View'},
+  {id:'updates',t:'Check for updates',g:'Help'},{id:'about',t:'About Newtpad',g:'Help'},
+];
+const CMD=Object.fromEntries(COMMANDS.map(c=>[c.id,c]));
+
+/* ---------------- state ---------------- */
+const S={tab:1,zoom:100,wrap:false,fieldwrap:false,line:{},
+  find:{open:false,replace:false,q:'',cur:0,n:0,case:false,word:false,regex:false,opts:false},
+  filter:{on:false,q:'ERROR',ctx:true},recent:['filter','wrap','mdview']};
+const $=id=>document.getElementById(id);
+const doc=()=>DOCS[S.tab];
+
+/* =====================================================================
+   DIRECTION B — Studio. Chrome, menus and surfaces.
+   ===================================================================== */
+const P={
+  doc:'<path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/>',
+  md:'<path d="M4 2.5h5l3 3v8H4z"/><path d="M6 8.5h4M6 11h3"/>',
+  log:'<path d="M3 4h1M6 4h7M3 8h1M6 8h7M3 12h1M6 12h7"/>',
+  braces:'<path d="M6 2.5c-1.5 0-2 .7-2 2v1.5c0 1-.5 2-1.5 2 1 0 1.5 1 1.5 2v1.5c0 1.3.5 2 2 2M10 2.5c1.5 0 2 .7 2 2v1.5c0 1 .5 2 1.5 2-1 0-1.5 1-1.5 2v1.5c0 1.3-.5 2-2 2"/>',
+  text:'<path d="M3 4h10M3 8h10M3 12h6"/>',
+  search:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
+  sliders:'<path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"/><circle cx="11" cy="4.5" r="1.5"/><circle cx="5" cy="11.5" r="1.5"/>',
+  x:'<path d="M4 4l8 8M12 4l-8 8"/>',
+  plus:'<path d="M8 3.5v9M3.5 8h9"/>',
+  chev:'<path d="M6 4l4 4-4 4"/>', down:'<path d="M4 6l4 4 4-4"/>', up:'<path d="M4 10l4-4 4 4"/>',
+  check:'<path d="M3.5 8.5l3 3 6-7"/>',
+  folder:'<path d="M2.5 4.5v8h11v-6.5h-6l-1.5-1.5z"/>',
+  save:'<path d="M3 3h8l2 2v8H3z"/><path d="M5.5 3v3h4V3M5.5 13v-3.5h5V13"/>',
+  refresh:'<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5"/>',
+  copy:'<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3 10.5V3.5a1 1 0 0 1 1-1h6.5"/>',
+  cut:'<circle cx="4.5" cy="11.5" r="2"/><circle cx="11.5" cy="11.5" r="2"/><path d="M6 10l6-7.5M10 10L4 2.5"/>',
+  paste:'<rect x="3.5" y="3" width="9" height="11" rx="1.5"/><path d="M6 3V2h4v1"/>',
+  selall:'<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8h5M5.5 10h3"/>',
+  undo:'<path d="M4 6.5h6a3 3 0 0 1 0 6H7"/><path d="M6.5 4L4 6.5 6.5 9"/>',
+  redo:'<path d="M12 6.5H6a3 3 0 0 0 0 6h3"/><path d="M9.5 4L12 6.5 9.5 9"/>',
+  history:'<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/>',
+  replace:'<path d="M3 5h7l-2-2M13 11H6l2 2"/>',
+  filter:'<path d="M2.5 3.5h11l-4.2 5v4l-2.6 1.2V8.5z"/>',
+  rows:'<path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h10"/>',
+  hash:'<path d="M6 2.5l-1.5 11M11.5 2.5L10 13.5M3 6h10.5M2.5 10H13"/>',
+  sort:'<path d="M5 3v10M2.5 10.5L5 13l2.5-2.5M10 4h4M10 8h3M10 12h2"/>',
+  wrap:'<path d="M3 4h10M3 8h8.5a2 2 0 0 1 0 4H8M9.5 10.5L8 12l1.5 1.5M3 12h2.5"/>',
+  split:'<rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M8 3v10"/>',
+  code:'<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/>',
+  eye:'<path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
+  enter:'<path d="M13 3.5v5H4M6.5 6L4 8.5 6.5 11"/>',
+  zoomin:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4M7 5v4"/>',
+  zoomout:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4"/>',
+  moon:'<path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z"/>',
+  sun:'<circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/>',
+  info:'<circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5v.5"/>',
+  alert:'<path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.5"/>',
+  word:'<path d="M2.5 12.5h11M2.5 10.5v2M13.5 10.5v2"/><path d="M4.5 9l1.8-5 1.8 5M5 7.5h2.6M9.5 4v5h1.5a1.25 1.25 0 0 0 0-2.5H9.5"/>',
+  regex:'<path d="M11 2.5v6M8.4 4l5.2 3M8.4 7l5.2-3"/><rect x="2.5" y="10.5" width="3" height="3" rx=".5"/>',
+  file:'<path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/>',
+  keyboard:'<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.5M6.5 6.5H7M9 6.5h.5M11.5 6.5h.5M5 9.5h6"/>',
+  palette:'<circle cx="8" cy="8" r="6"/><circle cx="5.5" cy="6.5" r=".8"/><circle cx="8.5" cy="5" r=".8"/><circle cx="11" cy="7.5" r=".8"/>',
+};
+const ic=(n,s=16)=>`<svg class="ic" width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${P[n]||P.doc}</svg>`;
+const CASE_IC='<svg class="ic" width="16" height="16" viewBox="0 0 16 16"><text x="1" y="12" font-family="Segoe UI" font-size="10.5" font-weight="600" fill="currentColor">Aa</text></svg>';
+const CMD_IC={new:'plus',open:'folder',save:'save',saveas:'save',reload:'refresh',close:'x',reveal:'folder',copypath:'copy',undo:'undo',redo:'redo',history:'history',
+  find:'search',replace:'replace',filter:'filter',ctx:'rows',goto:'hash',sort:'sort',dedupe:'rows',format:'braces',wrap:'wrap',fieldwrap:'wrap',mdview:'split',
+  ftype:'file',enc:'text',eol:'enter',zin:'zoomin',zout:'zoomout',z0:'search',theme:'moon',settings:'sliders',updates:'refresh',about:'info'};
+const typeIc=t=>t==='Markdown'?'md':t==='Log'?'log':t==='JSON'?'braces':'doc';
+const TITLE={mdview:'Markdown view: source, split, preview'};const tt=c=>TITLE[c.id]&&CMD[c.id]&&c.t===CMD[c.id].t?TITLE[c.id]:c.t;
+const kb=k=>k?`<span class="kbds">${k.split('+').map(x=>`<kbd>${x}</kbd>`).join('')}</span>`:'';
+
+const B={settingsOpen:false,onSettings:false,setG:'Appearance'};
+$('plusBtn').innerHTML=ic('plus');
+$('searchBtn').innerHTML=`${ic('search',15)}<span class="lbl">Search or run a command</span>${kb('Ctrl+K')}`;
+
+function renderTabs(){
+  const t=DOCS.map((d,i)=>`<div class="tab${!B.onSettings&&i===S.tab?' active':''}${d.dirty?' dirty':''}" title="${esc(d.path||'Not saved yet')}" onmousedown="if(event.button===0&&!event.target.closest('.x'))switchTab(${i})">
+     ${ic(typeIc(d.type))}<span class="name">${esc(d.name)}</span><button class="x" title="${d.dirty?'Unsaved changes — close':'Close'}" onclick="closeTab(${i})">${ic('x',12)}</button></div>`).join('');
+  const st=B.settingsOpen?`<div class="tab${B.onSettings?' active':''}" onmousedown="if(!event.target.closest('.x'))openSettings()">${ic('sliders')}<span class="name">Settings</span><button class="x" title="Close" onclick="closeSettings()">${ic('x',12)}</button></div>`:'';
+  $('tabs').innerHTML=t+st;
+}
+function renderRight(){
+  const d=doc();
+  const seg=!B.onSettings&&d.md?`<div class="iseg" title="Markdown view (Ctrl+M)">${[['source','code','Source'],['split','split','Split'],['preview','eye','Preview']].map(([v,i,t])=>`<button class="${d.view===v?'on':''}" title="${t}" onclick="setView('${v}')">${ic(i,15)}</button>`).join('')}</div>`:'';
+  $('right').innerHTML=`${seg}<button class="iconbtn${B.onSettings?' on':''}" title="Settings (Ctrl+,)" onclick="openSettings()">${ic('sliders')}</button>
+   <div class="cap"><button title="Minimize"><svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor"><path d="M0 5.5h10"/></svg></button>
+   <button title="Maximize"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor"><rect x=".5" y=".5" width="9" height="9" rx="1"/></svg></button>
+   <button class="close" title="Close"><svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor"><path d="M0 0l10 10M10 0L0 10"/></svg></button></div>`;
+}
+/* find bar: one bar for Find and Matching lines */
+function renderFindbar(){
+  const f=S.find,fb=$('findbar');
+  if(!f.open||B.onSettings){fb.classList.remove('on');fb.innerHTML='';return}
+  const filt=S.filter.on;
+  fb.classList.add('on');
+  fb.innerHTML=`<div class="fb"><div class="field" id="ffield">${ic('search',15)}<input id="fq" placeholder="${filt?'Show lines that contain…':'Find'}" autocomplete="off"><span class="count" id="fcount"></span></div>
+    <button class="tog${f.case?' on':''}" title="Match case" onclick="S.find.case=!S.find.case;renderFindbar();renderMain()">${CASE_IC}</button>
+    <button class="tog${f.word?' on':''}" title="Whole word" onclick="S.find.word=!S.find.word;renderFindbar();renderMain()">${ic('word')}</button>
+    <button class="tog${f.regex?' on':''}" title="Use a pattern (regex)" onclick="S.find.regex=!S.find.regex;renderFindbar();renderMain()">${ic('regex')}</button>
+    <span class="vsep"></span>
+    ${filt?'':`<button class="tog" title="Previous (Shift+Enter)" onclick="stepFind(-1)">${ic('up')}</button><button class="tog" title="Next (Enter)" onclick="stepFind(1)">${ic('down')}</button>`}
+    <span class="seg"><button class="${filt?'':'on'}" onclick="setFilter(false)">Find</button><button class="${filt?'on':''}" title="Ctrl+L" onclick="setFilter(true)">Matching lines</button></span>
+    <span class="grow"></span>
+    ${!filt&&!f.replace?`<button class="btn" onclick="S.find.replace=true;renderFindbar()">Replace…</button>`:''}
+    <button class="tog" title="Close (Esc)" onclick="closeFind()">${ic('x')}</button></div>
+   ${f.replace&&!filt?`<div class="fb" style="padding-top:0"><div class="field">${ic('replace',15)}<input id="frq" placeholder="Replace with" value="landlord"></div>
+     <button class="btn" onclick="toast('Replaced 1 match.')">Replace</button><button class="btn" onclick="toast('Replaced all matches.',['Undo',\"toast('Undone.')\"])">Replace all</button></div>`:''}
+   <div class="strip${filt?' on':''}" id="strip"></div>`;
+  const i=$('fq');i.value=filt?S.filter.q:f.q;
+  i.oninput=()=>{if(S.filter.on){S.filter.q=i.value;renderStrip();renderMain()}else{f.q=i.value;f.cur=0;renderMain()}};
+  i.onkeydown=e=>{if(e.key==='Enter'&&!S.filter.on){e.preventDefault();stepFind(e.shiftKey?-1:1)}if(e.key==='Escape'){e.stopPropagation();closeFind()}};
+  renderStrip();
+}
+function renderStrip(){
+  if(!S.filter.on)return;const d=doc(),{hits}=filterRows(d.lines,S.filter.q,false);
+  $('strip').innerHTML=`<span><b>${hits}</b> of ${d.lines.length} lines match</span>
+    <button class="switch${S.filter.ctx?' on':''}" onclick="cmd('ctx')" title="Alt+X"><span class="t"></span>Nearby lines</button><span class="grow"></span>
+    <span class="hint">${kb('Esc')} to show all lines</span>`;
+  const c=$('fcount');if(c)c.textContent=S.filter.q?`${hits} lines`:'';
+}
+function setFilter(on){S.filter.on=on;if(on&&S.find.q)S.filter.q=S.find.q;if(!on&&S.filter.q)S.find.q=S.filter.q;renderFindbar();renderMain();renderStatus();setTimeout(()=>$('fq')?.focus())}
+function renderMain(){
+  const main=$('main');
+  if(B.onSettings){main.innerHTML=settingsHtml();return}
+  const d=doc();
+  const cls=`doc${S.wrap||d.type==='Markdown'||d.type==='Plain text'?' wrap':''}${S.fieldwrap&&d.type==='Log'?' fieldwrap':''}`;
+  let src;
+  if(S.filter.on){
+    const {rows}=filterRows(d.lines,S.filter.q,S.filter.ctx);
+    src=`<div class="${cls}" id="doc">`+rows.map(r=>r.kind==='gap'?`<div class="gap"><button onclick="toast('In the product this shows the ${r.n} hidden lines in place.')">${r.n} hidden line${r.n>1?'s':''}</button></div>`:
+      `<div class="frow ${r.kind}" data-i="${r.i}"><span class="no">${r.i+1}</span><span class="tx">${lineHtml(d,d.lines[r.i])||' '}</span></div>`).join('')+'</div>';
+  }else{
+    const cur=S.line[S.tab]||{l:0,c:0};
+    src=`<div class="${cls}" id="doc">`+d.lines.map((s,i)=>`<div class="l${i===cur.l?' cur':''}${d.type==='Log'&&/ ERROR /.test(s)?' err':''}" data-i="${i}" style="--col:${i===cur.l?cur.c:0}">${lineHtml(d,s)||''}</div>`).join('')+'</div>';
+  }
+  const v=d.md?d.view:'source',prev=`<div class="preview">${mdPreview(d.text)}</div>`;
+  main.innerHTML=v==='source'?`<div class="pane">${src}</div>`:v==='split'?`<div class="pane">${src}</div><div class="pane">${prev}</div>`:`<div class="pane">${prev}</div>`;
+  const p=$('doc');if(p)p.onmousedown=e=>{const l=e.target.closest('.l');if(!l||e.button!==0)return;const r=l.getBoundingClientRect();S.line[S.tab]={l:+l.dataset.i,c:Math.max(0,Math.round((e.clientX-r.left)/chW()))};renderMain();renderStatus()};
+  main.oncontextmenu=e=>{e.preventDefault();openCtx(e.clientX,e.clientY)};
+  applyFind();
+}
+let _chw=0;function chW(){if(_chw)return _chw;const s=document.createElement('span');s.style.cssText=`font:${getComputedStyle(document.documentElement).getPropertyValue('--ed-size')} "Cascadia Mono",Consolas,monospace;position:absolute`;s.textContent='0000000000';document.body.append(s);_chw=s.getBoundingClientRect().width/10;s.remove();return _chw}
+function applyFind(){
+  const f=S.find,root=$('doc'),c=$('fcount');if(!f.open||!root||S.filter.on)return;
+  const n=markMatches(root,f.q,f);f.n=n;$('ffield')?.classList.toggle('bad',n<0||(f.q&&!n));
+  if(!c)return;
+  if(n<0){c.textContent='Pattern error';return}
+  const ms=root.querySelectorAll('mark');if(ms.length){f.cur=((f.cur%n)+n)%n;ms[f.cur].classList.add('cur');ms[f.cur].scrollIntoView({block:'center'})}
+  c.textContent=f.q?(n?`${f.cur+1}/${n}`:'0/0'):'';
+}
+function stepFind(dlt){S.find.cur+=dlt;renderMain()}
+function closeFind(){S.find.open=false;S.find.replace=false;if(S.filter.on){S.filter.on=false}renderFindbar();renderMain();renderStatus()}
+
+let selN=0;
+document.addEventListener('selectionchange',()=>{const s=getSelection(),r=$('doc');const n=s&&r&&!s.isCollapsed&&r.contains(s.anchorNode)?String(s).length:0;if(n!==selN){selN=n;renderStatus()}});
+function renderStatus(){
+  const st=$('status');
+  if(B.onSettings){st.innerHTML=`<span class="it">Settings · changes apply immediately</span>`;return}
+  const d=doc(),cur=S.line[S.tab]||{l:0,c:0},it=[];
+  it.push(`<button class="it" onclick="cmd('goto')" title="Go to line (Ctrl+G)">Ln ${cur.l+1}, Col ${cur.c+1}</button>`);
+  if(selN)it.push(`<span class="it" style="color:var(--accent-text)">${selN} selected</span>`);
+  if(S.filter.on)it.push(`<span class="it">${ic('filter',14)}Matching lines</span>`);
+  if(d.dirty)it.push(`<span class="it dirty">Unsaved</span>`);
+  const r=[];
+  if(S.zoom!==100)r.push(`<button class="it" onclick="cmd('z0')" title="Reset zoom (Ctrl+0)">${S.zoom}%</button>`);
+  r.push(`<button class="it quiet" onclick="cmd('eol')" title="Line endings">${d.eol==='CRLF'?'CRLF':'LF'}</button>`);
+  r.push(d.enc!=='UTF-8'?`<button class="it warnchip" onclick="cmd('enc')" title="Encoding">${ic('alert',14)}${d.enc}</button>`:`<button class="it quiet" onclick="cmd('enc')" title="Encoding">UTF-8</button>`);
+  r.push(`<button class="it" onclick="cmd('ftype')" title="File type">${ic(typeIc(d.type),14)}${d.type}</button>`);
+  st.innerHTML=it.join('')+'<span class="grow"></span>'+r.join('');
+}
+function render(){renderTabs();renderRight();renderFindbar();renderMain();renderStatus()}
+function switchTab(i){S.tab=i;B.onSettings=false;closeAll();if(S.filter.on&&DOCS[i].type!=='Log'){S.filter.on=false;S.find.open=false}selN=0;render()}
+function setView(v){doc().view=v;renderRight();renderMain()}
+
+/* ---------- floating surfaces ---------- */
+function closeAll(){['appMenu','subMenu','palette','ctxMenu','modal'].forEach(id=>$(id).classList.remove('on'));$('scrim').className='scrim';$('markBtn').classList.remove('on')}
+function scrim(dim){const s=$('scrim');s.className='scrim on'+(dim?' dim':'');s.onmousedown=()=>{if(!$('modal').classList.contains('on'))closeAll()}}
+function crow(c,icon,extra){return `<div class="row" onclick="closeAll();cmd('${c.id}')" onmouseenter="$('subMenu').dataset.keep||0">${ic(icon||CMD_IC[c.id]||'doc')}<span class="t">${esc(tt(c))}</span>${extra||''}${kb(c.k)}</div>`}
+const GROUPS={File:['new','open','save','saveas','reload','|','reveal','copypath','|','close'],
+  Edit:['undo','redo','history','|','find','replace','filter','goto','|','sort','dedupe','format'],
+  View:['wrap','fieldwrap','mdview','|','ftype','enc','eol','|','zin','zout','z0']};
+function toggleAppMenu(){
+  if($('appMenu').classList.contains('on')){closeAll();return}
+  closeAll();const m=$('appMenu'),dark=document.documentElement.dataset.theme==='dark';
+  m.innerHTML=`${['File','Edit','View'].map(g=>`<div class="row" data-g="${g}" onmouseenter="openSub('${g}',this)" onclick="openSub('${g}',this)">${ic(g==='File'?'file':g==='Edit'?'replace':'eye')}<span class="t">${g}</span><span class="chev">${ic('chev',14)}</span></div>`).join('')}
+   <div class="sep"></div>
+   <div class="row" onmouseenter="hideSub()" onclick="closeAll();openPalette('')">${ic('search')}<span class="t">Search commands</span>${kb('Ctrl+K')}</div>
+   <div class="row" onmouseenter="hideSub()" onclick="closeAll();cmd('theme')">${ic(dark?'sun':'moon')}<span class="t">${dark?'Light':'Dark'} theme</span></div>
+   <div class="row" onmouseenter="hideSub()" onclick="closeAll();cmd('settings')">${ic('sliders')}<span class="t">Settings</span>${kb('Ctrl+,')}</div>
+   <div class="sep"></div>
+   <div class="row" onmouseenter="hideSub()" onclick="closeAll();cmd('about')">${ic('info')}<span class="t">Help and about</span></div>`;
+  const r=$('markBtn').getBoundingClientRect();m.style.left=r.left+'px';m.style.top=(r.bottom+4)+'px';m.classList.add('on');$('markBtn').classList.add('on');scrim(false);
+}
+function hideSub(){$('subMenu').classList.remove('on');document.querySelectorAll('#appMenu .row.sel').forEach(r=>r.classList.remove('sel'))}
+function openSub(g,el){
+  document.querySelectorAll('#appMenu .row').forEach(r=>r.classList.toggle('sel',r===el));
+  const s=$('subMenu'),on=id=>(id==='wrap'&&S.wrap)||(id==='fieldwrap'&&S.fieldwrap);
+  s.innerHTML=GROUPS[g].map(id=>id==='|'?'<div class="sep"></div>':crow(CMD[id],on(id)?'check':null)).join('');
+  const r=el.getBoundingClientRect();s.style.left=(r.right+6)+'px';s.style.top=(r.top-5)+'px';s.classList.add('on');
+}
+/* palette: Recent / Open tabs / Commands; ":" goes to a line; "#" or a mode pill picks a value */
+let PAL={q:'',sel:0,items:[],mode:null};
+function openPalette(q,mode){closeAll();PAL={q,sel:0,items:[],mode:mode||null};const p=$('palette');
+  p.innerHTML=`<div class="q">${ic('search',18)}<span id="pmode"></span><input id="pq" autocomplete="off"></div><div class="list" id="plist"></div>
+    <div class="foot"><span>${kb('↵')} Run</span><span>${kb('↑')}${kb('↓')} Move</span><span>${kb('Esc')} Close</span><span class="grow"></span><span>Type <b>:</b> for a line, <b>#</b> for a file type</span></div>`;
+  p.classList.add('on');scrim(true);const i=$('pq');i.value=q;
+  i.oninput=()=>{if(!PAL.mode&&i.value.startsWith('#')){i.value=i.value.slice(1);PAL.mode=ftMode()}PAL.q=i.value;PAL.sel=0;palList()};
+  i.onkeydown=palKey;palList();setTimeout(()=>i.focus())}
+function ftMode(){const d=doc();return{label:'File type',icon:'file',opts:FILE_TYPES,cur:d.type,pick:v=>{d.type=v;d.md=v==='Markdown';render();toast(`${d.name} is now shown as ${v}.`)},auto:true}}
+function palList(){
+  const q=PAL.q.trim(),M=PAL.mode;let items=[],html='';
+  $('pmode').innerHTML=M?`<span class="pill">${ic(M.icon,13)}${M.label}</span>`:'';
+  $('pq').placeholder=M?`Search ${M.label.toLowerCase()}s…`:'Search commands and open tabs…';
+  if(M){items=M.opts.map(o=>({t:o,m:fuzzy(q,o),val:o,sub:o===M.cur?'current':''})).filter(x=>x.m);
+    if(M.auto&&!q)items.unshift({t:'Detect from content',sub:`looks like ${doc().type}`,icon:'refresh',run:()=>toast(`Detected: ${doc().type}.`)});
+    html=sec(M.label==='File type'?`File type for ${esc(doc().name)}`:M.label,items,0,true)}
+  else if(q.startsWith(':')){const n=parseInt(q.slice(1));items=[{t:n?`Go to line ${n}`:'Go to line…',sub:n?`of ${doc().lines.length}`:'type a number',icon:'hash',run:()=>{if(n){S.line[S.tab]={l:Math.min(n,doc().lines.length)-1,c:0};S.filter.on=false;S.find.open=false;render();document.querySelector('.l.cur')?.scrollIntoView({block:'center'})}}}];html=sec('',items,0)}
+  else if(!q){const rec=S.recent.map(id=>({t:tt(CMD[id]),k:CMD[id].k,id,cat:CMD[id].g}));const tabs=DOCS.map((d,i)=>({t:d.name,cat:d.dirty?'Unsaved':'Tab',tab:i,icon:typeIc(d.type)})).filter(x=>x.tab!==S.tab);
+    items=[...rec,...tabs];html=sec('Recent',rec,0)+sec('Open tabs',tabs,rec.length)}
+  else{const tabs=DOCS.map((d,i)=>({t:d.name,cat:'Tab',tab:i,icon:typeIc(d.type),m:fuzzy(q,d.name)})).filter(x=>x.m).sort((a,b)=>b.m.score-a.m.score);
+    const cmds=COMMANDS.map(c=>({t:tt(c),k:c.k,id:c.id,cat:c.g,m:fuzzy(q,tt(c))})).filter(x=>x.m).sort((a,b)=>b.m.score-a.m.score);
+    items=[...tabs,...cmds];html=items.length?sec('Open tabs',tabs,0)+sec('Commands',cmds,tabs.length):`<div class="empty">No commands or tabs match “${esc(q)}”.</div>`}
+  PAL.items=items;$('plist').innerHTML=html;
+  function sec(title,arr,off,isMode){if(!arr.length)return isMode?'<div class="empty">Nothing matches.</div>':'';return (title?`<div class="ghead">${title}</div>`:'')+arr.map((x,k)=>`<div class="row${off+k===PAL.sel?' sel':''}" onmousemove="palHover(${off+k})" onclick="palRun(${off+k})">${isMode&&x.val?(x.val===M.cur?ic('check'):ic('file')):ic(x.icon||CMD_IC[x.id]||'doc')}<span class="t">${x.m?hlText(x.t,x.m.idx):esc(x.t)}</span>${x.sub?`<span class="cat">${x.sub}</span>`:''}${x.cat?`<span class="cat">${x.cat}</span>`:''}${kb(x.k)}</div>`).join('')}
+}
+function palHover(k){if(PAL.sel===k)return;PAL.sel=k;document.querySelectorAll('#plist .row').forEach((r,j)=>r.classList.toggle('sel',j===k))}
+function palKey(e){
+  if(e.key==='Backspace'&&PAL.mode&&!e.target.value){PAL.mode=null;palList();return}
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();PAL.sel=Math.max(0,Math.min(PAL.items.length-1,PAL.sel+(e.key==='ArrowDown'?1:-1)));palList();document.querySelector('#plist .row.sel')?.scrollIntoView({block:'nearest'})}
+  if(e.key==='Enter'){e.preventDefault();palRun(PAL.sel)}if(e.key==='Escape'){e.stopPropagation();closeAll()}}
+function palRun(k){const x=PAL.items[k];if(!x)return;const M=PAL.mode;closeAll();if(x.run)x.run();else if(M)M.pick(x.val);else if(x.tab!=null)switchTab(x.tab);else{S.recent=[x.id,...S.recent.filter(r=>r!==x.id)].slice(0,3);cmd(x.id)}}
+function openCtx(x,y){closeAll();const m=$('ctxMenu'),sel=String(getSelection()).trim(),d=doc(),word=(sel||(d.type==='Log'?'ERROR':'')).slice(0,24);
+  m.innerHTML=`${crow({id:'cut',t:'Cut',k:'Ctrl+X'},'cut')}${crow({id:'copy',t:'Copy',k:'Ctrl+C'},'copy')}${crow({id:'paste',t:'Paste',k:'Ctrl+V'},'paste')}<div class="sep"></div>
+   ${crow({id:'selall',t:'Select all',k:'Ctrl+A'},'selall')}<div class="sep"></div>
+   ${word?`<div class="row" onclick="closeAll();S.find={...S.find,open:true,replace:false,q:'${esc(word)}',cur:0};S.filter.on=false;renderFindbar();renderMain()">${ic('search')}<span class="t">Find “${esc(word)}”</span>${kb('Ctrl+F')}</div>
+   <div class="row" onclick="closeAll();S.find.open=true;S.filter={...S.filter,on:true,q:'${esc(word)}'};render()">${ic('filter')}<span class="t">Only lines with “${esc(word)}”</span>${kb('Ctrl+L')}</div>`:crow(CMD.find)}
+   ${d.md?'<div class="sep"></div>'+crow({id:'mdview',t:'Change Markdown view',k:'Ctrl+M'},'split'):''}`;
+  m.classList.add('on');m.style.left=Math.min(x,innerWidth-250)+'px';m.style.top=Math.min(y,innerHeight-m.offsetHeight-8)+'px';scrim(false)}
+/* settings: a tab */
+function openSettings(){closeAll();B.settingsOpen=true;B.onSettings=true;render()}
+function closeSettings(){B.settingsOpen=false;B.onSettings=false;render()}
+function settingsHtml(){
+  const groups=[['General','sliders'],['Appearance','palette'],['Editor','text'],['Files','file'],['Advanced','keyboard'],['About','info']];
+  const ctl=x=>x.type==='switch'?`<button class="switch${x.v?' on':''}" onclick="setSet('${x.k}',${!x.v})"><span class="t"></span></button>`:
+    x.type==='seg'?`<span class="seg">${x.opts.map(o=>`<button class="${o===x.v?'on':''}" onclick="setSet('${x.k}','${o}')">${o}</button>`).join('')}</span>`:
+    x.type==='step'?`<span class="stepper"><button onclick="setSet('${x.k}',${x.v-x.step})">−</button><span>${x.v}${x.unit}</span><button onclick="setSet('${x.k}',${x.v+x.step})">+</button></span>`:
+    `<button class="selbtn" onclick="cycleSet('${x.k}')"><span>${esc(x.v)}</span>${ic('down',14)}</button>`;
+  const g=B.setG;
+  const body=g==='Advanced'?`<h1>Advanced</h1><p class="lede">Files for people who like to edit settings directly. Each one opens as a tab and applies when you save it.</p><div class="card">${ADVANCED.map(a=>`<div class="linkrow" onclick="toast('${a.replace('…','')} — opens as a tab.')">${ic(a.includes('folder')?'folder':'file')}<span class="t">${a}</span>${ic('chev',14)}</div>`).join('')}</div>`:
+    g==='About'?`<h1>Newtpad</h1><p class="lede">Version 0.115.0 · 2.1 MB · no installer needed</p><div class="card"><div class="set"><div class="lab"><div>Updates</div><div>Newtpad asks GitHub only when you click.</div></div><button class="btn" onclick="toast('You have the latest version.')">Check for updates</button></div></div>`:
+    `<h1>${g}</h1><p class="lede">Changes apply immediately.</p><div class="card">`+SETTINGS.filter(x=>x.g===g).map(x=>`<div class="set"><div class="lab"><div>${x.label}</div>${x.desc?`<div>${x.desc}</div>`:''}</div>${ctl(x)}</div>`).join('')+'</div>';
+  return `<div class="settings"><nav><div class="h">Settings</div>${groups.map(([n,i])=>`<div class="row${n===g?' sel':''}" onclick="B.setG='${n}';renderMain()">${ic(i)}<span class="t">${n}</span></div>`).join('')}</nav><div class="body"><div class="inner">${body}</div></div></div>`;
+}
+function setSet(k,v){const x=SETTINGS.find(s=>s.k===k);x.v=v;if(k==='theme')setTheme(v==='Dark'?'dark':'light');if(k==='zoom'){S.zoom=v;applyZoom()}renderMain()}
+function cycleSet(k){const x=SETTINGS.find(s=>s.k===k);x.v=x.opts[(x.opts.indexOf(x.v)+1)%x.opts.length];renderMain()}
+/* modal + toast */
+function ask(title,body,btns){closeAll();const m=$('modal');m.innerHTML=`<h4>${title}</h4><p>${body}</p><div class="acts">${btns.map((b,k)=>`<button class="btn${b[2]?' primary':''}" id="mb${k}">${b[0]}</button>`).join('')}</div>`;m.classList.add('on');scrim(true);
+  btns.forEach((b,k)=>$('mb'+k).onclick=()=>{closeAll();b[1]&&b[1]()});const pk=btns.findIndex(b=>b[2]);setTimeout(()=>$('mb'+(pk<0?0:pk)).focus())}
+let toastT;function toast(t,action,icon){const e=$('toast');e.innerHTML=`${ic(icon||'info')}<div class="tx">${t}${action?`<br><button class="act" onclick="${action[1]}">${action[0]}</button>`:''}</div><button class="tog" title="Dismiss" onclick="this.parentNode.classList.remove('on')">${ic('x',14)}</button>`;e.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>e.classList.remove('on'),6000)}
+function closeTab(i){const d=DOCS[i];if(d.dirty){switchTab(i);ask(`Save changes to ${d.name}?`,'If you don’t save, the text in this tab will be lost.',[['Cancel'],["Don't save",()=>toast(`Closed ${d.name}.`,['Undo',"toast('Reopened.')"])],['Save…',()=>toast('The Save dialog would open here.'),1]])}else toast(`Closed ${d.name}.`,['Undo',"toast('Reopened.')"])}
+function setTheme(t){document.documentElement.dataset.theme=t;const x=SETTINGS.find(s=>s.k==='theme');if(x.v!=='Follow Windows')x.v=t==='dark'?'Dark':'Light';if(B.onSettings)renderMain()}
+function applyZoom(){document.documentElement.style.setProperty('--ed-size',(14*S.zoom/100)+'px');_chw=0;renderMain();renderStatus()}
+
+/* ---------- commands ---------- */
+function cmd(id){const d=doc();
+  switch(id){
+    case 'new':toast('A new Untitled tab would open. (The browser keeps Ctrl+N, so the prototype uses the + button.)');break;
+    case 'open':toast('The Windows Open dialog would appear here.');break;
+    case 'save':if(d.untitled)toast('The Save As dialog would appear here.');else{d.dirty=false;toast(`Saved ${d.name}.`,null,'check');renderTabs();renderStatus()}break;
+    case 'saveas':toast('The Save As dialog would appear here.');break;
+    case 'close':closeTab(S.tab);break;
+    case 'find':B.onSettings=false;S.find.open=true;S.find.replace=false;S.filter.on=false;render();setTimeout(()=>$('fq')?.select());break;
+    case 'replace':B.onSettings=false;S.find.open=true;S.find.replace=true;S.filter.on=false;render();setTimeout(()=>$('fq')?.select());break;
+    case 'filter':if(S.filter.on){closeFind()}else{B.onSettings=false;S.find.open=true;S.filter.on=true;if(S.find.q)S.filter.q=S.find.q;render();setTimeout(()=>$('fq')?.select())}break;
+    case 'ctx':S.filter.ctx=!S.filter.ctx;renderStrip();renderMain();break;
+    case 'goto':openPalette(':');break;
+    case 'wrap':S.wrap=!S.wrap;renderMain();break;
+    case 'fieldwrap':S.fieldwrap=!S.fieldwrap;if(d.type!=='Log')toast('Field wrap applies to log files.');renderMain();break;
+    case 'mdview':if(!d.md){toast('This view is for Markdown files.');break}setView({source:'split',split:'preview',preview:'source'}[d.view]);break;
+    case 'ftype':openPalette('',ftMode());break;
+    case 'enc':openPalette('',{label:'Encoding',icon:'text',opts:ENCODINGS,cur:d.enc,pick:v=>{d.enc=v;renderStatus();toast(`Reopened ${d.name} as ${v}.`)}});break;
+    case 'eol':openPalette('',{label:'Line ending',icon:'enter',opts:['Windows (CRLF)','Unix (LF)'],cur:d.eol==='CRLF'?'Windows (CRLF)':'Unix (LF)',pick:v=>{d.eol=v.includes('CRLF')?'CRLF':'LF';d.dirty=true;render()}});break;
+    case 'zin':S.zoom=Math.min(300,S.zoom+10);applyZoom();break;
+    case 'zout':S.zoom=Math.max(50,S.zoom-10);applyZoom();break;
+    case 'z0':S.zoom=100;applyZoom();break;
+    case 'theme':setTheme(document.documentElement.dataset.theme==='light'?'dark':'light');break;
+    case 'settings':openSettings();break;
+    case 'about':B.setG='About';openSettings();break;
+    case 'updates':toast('You have the latest version.');break;
+    case 'reveal':case 'copypath':toast(id==='reveal'?'File Explorer would open with the file selected.':'Copied the full path.');break;
+    default:toast(`${(CMD[id]||{t:id}).t}`);}
+}
+/* ---------- keyboard ---------- */
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase(),c=e.ctrlKey||e.metaKey;
+  if(k==='escape'){if($('modal').classList.contains('on'))return;if(document.querySelector('.pop.on')){closeAll();return}if(S.find.open){closeFind();return}if(B.onSettings){closeSettings();return}}
+  if(c&&(k==='p'||k==='k')){e.preventDefault();openPalette('');return}
+  if(c&&k==='f'){e.preventDefault();cmd('find');return}
+  if(c&&k==='h'){e.preventDefault();cmd('replace');return}
+  if(c&&k==='l'){e.preventDefault();cmd('filter');return}
+  if(c&&k==='g'){e.preventDefault();cmd('goto');return}
+  if(c&&k==='m'){e.preventDefault();cmd('mdview');return}
+  if(c&&k==='s'){e.preventDefault();cmd('save');return}
+  if(c&&k===','){e.preventDefault();cmd('settings');return}
+  if(c&&(k==='='||k==='+')){e.preventDefault();cmd('zin');return}
+  if(c&&k==='-'){e.preventDefault();cmd('zout');return}
+  if(c&&k==='0'){e.preventDefault();cmd('z0');return}
+  if(e.altKey&&k==='x'){e.preventDefault();cmd('ctx');return}
+  if(c&&e.altKey&&k==='z'){e.preventDefault();cmd('fieldwrap');return}
+  if(e.altKey&&k==='z'){e.preventDefault();cmd('wrap');return}
+  if(e.key==='Alt'&&!e.repeat){e.preventDefault()}
+});
+/* a lone Alt tap opens the app menu, as a lone Alt opens a Windows menu bar */
+let altAlone=false;
+addEventListener('keydown',e=>{altAlone=e.key==='Alt'&&!e.repeat?true:(e.key==='Alt'?altAlone:false)},true);
+addEventListener('mousedown',()=>altAlone=false,true);
+addEventListener('keyup',e=>{if(e.key==='Alt'&&altAlone&&!$('modal').classList.contains('on')){e.preventDefault();toggleAppMenu()}altAlone=false});
+addEventListener('resize',()=>closeAll());
+
+/* ---------- prototype navigator ---------- */
+const SCREENS=[
+  ['1 · Editor, four tabs',()=>{reset();switchTab(1)}],
+  ['2 · App menu (replaces the menu bar)',()=>{reset();switchTab(1);toggleAppMenu();openSub('View',document.querySelector('#appMenu .row[data-g=View]'))}],
+  ['3 · Command palette, typed query',()=>{reset();switchTab(1);openPalette('wrap')}],
+  ['4 · Find and replace',()=>{reset();switchTab(1);S.find={...S.find,open:true,replace:true,q:'ERROR',cur:2};render()}],
+  ['5 · Matching lines, nearby lines on',()=>{reset();switchTab(1);S.find.open=true;S.filter={on:true,q:'ERROR',ctx:true};render()}],
+  ['6 · Field wrap on the log',()=>{reset();S.fieldwrap=true;switchTab(1)}],
+  ['7 · Markdown: split',()=>{reset();DOCS[0].view='split';switchTab(0)}],
+  ['7b · Markdown: preview',()=>{reset();DOCS[0].view='preview';switchTab(0)}],
+  ['8 · Settings (a tab)',()=>{reset();switchTab(1);B.setG='Appearance';openSettings()}],
+  ['9 · File type (palette mode)',()=>{reset();switchTab(1);cmd('ftype')}],
+  ['10 · Right-click menu',()=>{reset();switchTab(1);const r=$('main').getBoundingClientRect();openCtx(r.left+420,r.top+180)}],
+  ['11 · Notice + save question',()=>{reset();switchTab(3);toast('server.log changed on disk. Newtpad loaded the new lines.',['Show server.log',"switchTab(1)"]);setTimeout(()=>closeTab(3),10)}],
+  ['12 · Toggle light / dark',()=>cmd('theme')],
+];
+function reset(){closeAll();S.find.open=false;S.find.replace=false;S.filter.on=false;S.fieldwrap=false;S.wrap=false;DOCS[0].view='source';B.onSettings=false;B.settingsOpen=false;$('toast').classList.remove('on')}
+$('protoList').innerHTML='<div class="t">Prototype — jump to a screen</div>'+SCREENS.map((s,i)=>`<button onclick="SCREENS[${i}][1]();document.getElementById('proto').classList.remove('open')">${s[0]}</button>`).join('');
+render();
+</script>
+</body>
+</html>
