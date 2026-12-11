@@ -626,3 +626,45 @@ sampled before each run. Raw: `bench/bigfileperf/2026-12-10-round2/full/`.
 
 All six open rows pass. log4608 warm is inside the gate by 0.12 ms on the median, and
 one of three runs was over it (8.71).
+
+## Round 2: peak private and wheel p99 are the GPU queue, not the source
+
+The after-run's peak private (test1024 200.4 vs <= 160.1 MB) and test1024 wheel p99
+(2.59 vs <= 1.85 ms) were blamed on "the driver" without a check. "Driver" meant the
+GPU driver, not the test driver: `bigfileperf` has no capture buffer. It renders
+offscreen and never presents; `gfx_end_frame` only calls Flush. Nothing bounds how many
+frames the GPU driver queues, and each queued frame's WRITE_DISCARD maps can get a fresh
+buffer. The product presents on a flip-model swap chain, and Present bounds the queue.
+
+**The check.** `bigfileperf --gpusync` waits for the GPU after every frame through a
+D3D11 event query (`plat.gfx_wait_idle`, test builds only). The wait is outside the
+clock, so it changes what is queued, not what is timed. The same harness was patched
+into an archive of current main (`7986bd3`, mapped), and the two were run interleaved
+(raw: `bench/bigfileperf/2026-12-10-gpusync/` and `.../2026-12-10-round2/sync/`).
+
+test1024, three runs each, private at end (MB):
+
+| | no wait | GPU drained each frame |
+|---|---|---|
+| main (mapped) | 149.4 / 149.1 / 177.3 | 105.0 / 105.2 / 105.5 |
+| this branch | 198.6 / 182.7 / 169.1 | 112.3 / 111.8 / 111.9 |
+
+GPU drained, medians of three:
+
+| | log4608 main | log4608 branch | test1024 main | test1024 branch |
+|---|---|---|---|---|
+| private at end (MB) | 114.4 | **113.3** | 104.6 | **111.4** |
+| wheel p99 (ms) | 0.96 | **0.56** | 0.80 | **0.37** |
+| page p99 | 1.10 | **0.57** | 0.86 | **0.38** |
+| jump-to-end p99 | 1.05 | **0.51** | 0.62 | **0.38** |
+| scrollbar drag p99 | 0.97 | **0.56** | 0.68 | **0.40** |
+
+So the growth is queue depth. It scales with how fast frames are made, and this branch
+makes them 2-3x faster. With the queue bounded, the branch's memory is main's plus about
+7 MB on test1024 (the block cache is bounded at 8 MB) and level on log4608. Every scroll
+p99 halves. The test1024 wheel p99 spike was the CPU blocking on a full queue.
+
+**Gate decision.** The peak-private and scroll-p99 rows are judged on `--gpusync` runs
+against main run the same way, because without it they measure a queue that the product
+never builds. The no-wait numbers stay in the full run as reported data (log4608 peak
+243.7 / 258.3, test1024 196.9 / 184.2). They are not a verdict on the source.

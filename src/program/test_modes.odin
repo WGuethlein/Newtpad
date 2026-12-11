@@ -22355,6 +22355,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	//
 	// --cold runs the NO_BUFFERING purge before the open; --purgeprobe first
 	// measures whether that purge does anything at all (bfp_purge_probe).
+	// --gpusync waits for the GPU after every frame (outside the clock): an
+	// offscreen run never presents, so without it the driver may queue frames
+	// without bound and the memory rows measure that queue (HANDOFF §6ea).
+	@(private = "file")
+	bfp_gpusync: bool
+
+	@(private = "file")
+	bfp_sync :: proc(gfx: ^plat.Gfx) {if bfp_gpusync {plat.gfx_wait_idle(gfx)}}
+
 	@(private = "file")
 	big_file_perf_mode :: proc(path, out_path: string, cold, purge_probe: bool) {
 		MB :: 1024.0 * 1024.0
@@ -22372,6 +22381,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			),
 		)
 		bfp_put(&out, "file_size", f64(size) / MB, "MB")
+		bfp_put(&out, "gpu_sync_each_frame", 1 if bfp_gpusync else 0, "bool")
 		defer if os.write_entire_file(out_path, out.buf[:]) != nil {fmt.printfln("bigfileperf: could not write %q", out_path)}
 
 		if purge_probe {bfp_purge_probe(&out, path)}
@@ -22418,6 +22428,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		open_call := bfp_ms(t_open)
 		render_frame(&rc, false)
 		first_frame := bfp_ms(t_open)
+		bfp_sync(&h.gfx)
 		bfp_put(&out, "open_call", open_call, "ms")
 		bfp_put(&out, "open_to_first_frame", first_frame, "ms")
 		bfp_mem(&out, "open")
@@ -22452,6 +22463,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		for _ in 0 ..< 4 {
 			free_all(context.temp_allocator)
 			render_frame(&rc, false)
+			bfp_sync(&h.gfx)
 		}
 
 		rng := Fixture_Gen {
@@ -22467,12 +22479,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			free_all(context.temp_allocator)
 			doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)
 			render_frame(&rc, false)
+			bfp_sync(&h.gfx)
 			for step in 0 ..< 10 {
 				free_all(context.temp_allocator)
 				t := time.tick_now()
 				doc_scroll(doc, &h.text, 3 if step < 5 else -3, srows)
 				render_frame(&rc, false)
 				samples[k] = bfp_ms(t)
+				bfp_sync(&h.gfx)
 				k += 1
 			}
 		}
@@ -22484,6 +22498,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		free_all(context.temp_allocator)
 		doc_scroll_to_fraction(doc, &h.text, 0, srows)
 		render_frame(&rc, false)
+		bfp_sync(&h.gfx)
 		for i in 0 ..< N {
 			free_all(context.temp_allocator)
 			before := doc.top
@@ -22491,6 +22506,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc_scroll(doc, &h.text, srows - 1, srows)
 			render_frame(&rc, false)
 			samples[i] = bfp_ms(t)
+			bfp_sync(&h.gfx)
 			if doc.top == before {doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)}
 		}
 		bfp_dist(&out, "scroll_page", samples[:N])
@@ -22502,12 +22518,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc.cursor, doc.anchor = 0, 0
 			doc_scroll_to_fraction(doc, &h.text, 0, srows)
 			render_frame(&rc, false)
+			bfp_sync(&h.gfx)
 			free_all(context.temp_allocator)
 			t := time.tick_now()
 			doc.cursor, doc.anchor = doc.pt.length, doc.pt.length
 			doc_ensure_cursor_visible(doc, &h.text, rows, drawn)
 			render_frame(&rc, false)
 			samples[i] = bfp_ms(t)
+			bfp_sync(&h.gfx)
 		}
 		bfp_dist(&out, "scroll_jump_end", samples[:20])
 		bfp_mem(&out, "jump")
@@ -22519,6 +22537,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc_scroll_to_fraction(doc, &h.text, bfp_frac(&rng), srows)
 			render_frame(&rc, false)
 			samples[i] = bfp_ms(t)
+			bfp_sync(&h.gfx)
 		}
 		bfp_dist(&out, "scroll_drag", samples[:N])
 		bfp_mem(&out, "scroll")
@@ -38595,7 +38614,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// See big_file_perf_mode. Matched on the name alone and refusing when
 		// short, for the reason drawcount's arm above gives.
 		if os.args[1] == "bigfileperf" {
-			USAGE :: "usage: newtpad bigfileperf <file> <out.txt> [--cold] [--purgeprobe]"
+			USAGE :: "usage: newtpad bigfileperf <file> <out.txt> [--cold] [--purgeprobe] [--gpusync]"
 			if len(os.args) < 4 {
 				fmt.eprintln(USAGE)
 				return true
@@ -38608,6 +38627,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					cold = true
 				case "--purgeprobe":
 					probe = true
+				case "--gpusync":
+					bfp_gpusync = true
 				case:
 					fmt.eprintln(USAGE)
 					return true
