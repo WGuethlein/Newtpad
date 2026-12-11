@@ -23867,6 +23867,56 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	@(private = "file")
 	ext_hash_gate: bool // atomic
 
+	// A SAVE KEEPS THE UNDO HISTORY (doc_pin_settle). A 20 MB file through the
+	// file source, one edit, and a save straight after it -- before any frame, so
+	// the pin was never started. The save replaces the file the source was
+	// reading; the undo snapshot is a piece tree over the OLD file's offsets.
+	// Then the frame loop's reaction to every read of the buffer, cache dropped,
+	// and Ctrl+Z: the buffer must be the file as it was opened, with no reload,
+	// and Ctrl+Y must give the saved file back.
+	@(private = "file")
+	ext_save_undo_part :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a save keeps the undo history --")
+		path := st_path(dir, "saveundo.log")
+		data := st_fixture(path, 20 << 20)
+		defer delete(data)
+		defer st_clean(path)
+		a: App
+		defer app_destroy(&a)
+		d := new(Document)
+		ok: bool
+		d^, ok = doc_open(path)
+		if !ok || d.fsrc == nil {
+			st_chk(bad, false, fmt.tprintf("saveundo: precondition: the 20 MB file opens through the file source (ok %v)", ok))
+			if ok {doc_close(d)}
+			free(d)
+			return
+		}
+		app_add(&a, d)
+		dm_index_wait(d)
+		d.cursor, d.anchor = EXT_EDIT_AT, EXT_EDIT_AT
+		doc_insert_text(d, transmute([]u8)string(PNT_EDIT))
+		want := strings.concatenate({string(data[:EXT_EDIT_AT]), PNT_EDIT, string(data[EXT_EDIT_AT:])}, context.temp_allocator)
+		pst, _, _, _ := plat.file_source_pin_poll(d.fsrc)
+		reloads := doc_reload_count
+		serr := doc_save_err(d, path)
+		saved, _ := plat.file_read_all(path, context.temp_allocator)
+		st_chk(bad, pst == .None && serr == .None && string(saved) == want, fmt.tprintf("saveundo: the save, with no pin started before it (%v), wrote old + edit (%v, %v)", pst, serr, string(saved) == want))
+		dm_idle(d)
+		if plat.file_source_state(d.fsrc) < .Changed {plat.file_source_trim(d.fsrc)}
+		pnt_frame(d)
+		after_save := pnt_body(d)
+		pnt_frame(d)
+		_, changed := watch_poll(d.path, d.disk_stamp)
+		doc_undo(d)
+		pnt_frame(d)
+		undone := pnt_body(d)
+		pnt_frame(d)
+		st_chk(bad, after_save == want && !changed && doc_reload_count == reloads && !d.src_damaged && undone == string(data), fmt.tprintf("saveundo: after the save the buffer is the file (%v), the watcher sees nothing (%v), no reload (+%d), and Ctrl+Z gives the file as opened (%v, %d bytes)", after_save == want, !changed, doc_reload_count - reloads, undone == string(data), len(undone)))
+		doc_redo(d)
+		st_chk(bad, pnt_body(d) == want && d.pt.length == len(want), "saveundo: Ctrl+Y gives the saved file back")
+	}
+
 	@(private = "file")
 	ext_mutate_test_run :: proc() -> int {
 		bad := 0
@@ -23886,6 +23936,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 		}
 		ext_hashes_part(&bad, dir)
+		free_all(context.temp_allocator)
+		ext_save_undo_part(&bad, dir)
 		// Leave the scratch session empty (no backups of these fixtures).
 		empty: App
 		app_new_scratch(&empty)

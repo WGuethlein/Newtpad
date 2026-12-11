@@ -4072,6 +4072,37 @@ doc_pin_poll :: proc(d: ^Document) {
 	}
 }
 
+// A SAVE MUST NEVER COST THE UNDO HISTORY. Every undo and redo snapshot is a
+// piece tree whose original pieces are offsets into the file as it was opened,
+// and a save over that file replaces it: no handle can reach those bytes again.
+// So before a save to the document's own file, the original is secured in the
+// spool -- started now if it never was, waited for if it is copying -- and the
+// source reads the spool from then on; the save then changes nothing the history
+// can see. Blocks the main thread for the rest of the copy, which the save itself
+// (a full write of the document) would cost about the same again.
+//
+// False when it could not be secured: the pin is off (the test switch), failed
+// for a reason that does not go away (the original changed), or failed again on
+// a retry. The save still goes ahead -- the user's bytes matter more than their
+// history -- and the document then reloads after it, as before (HANDOFF §6ea).
+doc_pin_settle :: proc(d: ^Document) -> bool {
+	fs := d.fsrc
+	if fs == nil || plat.file_source_pinned(fs) {return true}
+	when NEWTPAD_TESTS {if doc_pin_disabled {return false}}
+	st, _, _, _ := plat.file_source_pin_poll(fs)
+	if st == .Failed && !plat.file_source_pin_reset(fs) {return false}
+	if st == .None || st == .Failed {
+		spool, ok := spool_path_new()
+		if !ok || !plat.file_source_pin_start(fs, spool) {return false}
+	}
+	for {
+		st, _, _, _ = plat.file_source_pin_poll(fs)
+		if st != .Running {break}
+		time.sleep(time.Millisecond)
+	}
+	return plat.file_source_pinned(fs)
+}
+
 // A pin refused for a reason that can go away -- the volume was full, the spool
 // could not be made or written -- is tried again rather than left unprotected
 // for the rest of the session. Bounded: at most once per PIN_RETRY_MS. A full
@@ -4142,6 +4173,12 @@ when NEWTPAD_TESTS {
 }
 
 doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
+	// Over the file a file source reads, with history to keep: secure the
+	// original first (doc_pin_settle). Not for Save As elsewhere: that leaves the
+	// original where it is.
+	if doc.fsrc != nil && save_same_path(path, doc.path) && (len(doc.undo) > 0 || len(doc.redo) > 0) {
+		_ = doc_pin_settle(doc)
+	}
 	aw, ok := plat.atomic_write_begin(path)
 	if !ok {return .Create_Temp}
 
