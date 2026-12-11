@@ -612,7 +612,7 @@ def main(argv=None):
     p.add_argument("active", choices=["on", "off"])
 
     p = sub.add_parser("state", help="dump state as JSON")
-    p.add_argument("--sections", default=None, help="comma list: window,tabs,doc,overlay,status,notice,settings,jobs,filter")
+    p.add_argument("--sections", default=None, help="comma list: window,tabs,doc,overlay,status,notice,settings,jobs,filter,question")
 
     p = sub.add_parser("shot", help="screenshot to PNG")
     p.add_argument("out")
@@ -647,6 +647,9 @@ def main(argv=None):
     p = sub.add_parser("dialog", help="queue answers for the next modal dialogs")
     p.add_argument("entries", nargs="*", help="kind=answer or kind=path, e.g. confirm_discard=discard save_file=C:\\x.txt")
     p.add_argument("--clear", action="store_true")
+
+    p = sub.add_parser("answer", help="answer the in-app question shown: a role or a button index")
+    p.add_argument("which", help="primary | other | cancel | 0..2")
 
     p = sub.add_parser("system-theme", help="flip Windows' light/dark app mode as the instance sees it (WM_SETTINGCHANGE)")
     p.add_argument("mode", choices=["light", "dark"])
@@ -700,6 +703,8 @@ def main(argv=None):
             r = send(a.ns, "clipboard", op=a.op, **({"text": a.text} if a.op == "set" else {}))
         elif a.cmd == "dialog":
             r = send(a.ns, "dialog", clear=a.clear, queue=[dialog_entry(e, a.ns) for e in a.entries])
+        elif a.cmd == "answer":
+            r = send(a.ns, "answer", **({"button": int(a.which)} if a.which.isdigit() else {"role": a.which}))
         elif a.cmd == "system-theme":
             r = send(a.ns, "system_theme", light=(a.mode == "light"))
         elif a.cmd == "clock":

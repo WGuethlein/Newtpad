@@ -35,7 +35,7 @@ def _obj(props, required=()):
 
 
 NS = {"type": "string", "description": "instance namespace, [a-z0-9-]{1,32} (default %s)" % DEFAULT_NS}
-SECTIONS = ["window", "tabs", "doc", "overlay", "status", "notice", "settings", "jobs"]
+SECTIONS = ["window", "tabs", "doc", "overlay", "status", "notice", "settings", "jobs", "question"]
 
 TOOLS = [
     {"name": "newtpad_start",

@@ -78,6 +78,15 @@ notice_layout :: proc(in_: Notice_In, m: Notice_Metrics, mm: Metrics) -> (L: Not
 
 	lines: [8]Question_Line
 	total := question_wrap(in_.text, tw, mm, .Body, lines[:])
+	// Beside the text the actions can squeeze it past three lines; under it the
+	// text gets the full width. A cut sentence loses the reason, which is the
+	// half of an error that matters.
+	if n > 0 && !under && total > NOTICE_LINES_MAX {
+		under = true
+		text_r = close_x
+		tw = max(text_r - tx, 0)
+		total = question_wrap(in_.text, tw, mm, .Body, lines[:])
+	}
 	fit := min(total, NOTICE_LINES_MAX)
 	L.n_lines = fit
 	for k in 0 ..< fit {L.lines[k] = lines[k]}

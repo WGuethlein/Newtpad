@@ -1,0 +1,672 @@
+// Layer: program -- THE QUESTION QUEUE: the in-app question dialog that replaced
+// every Win32 message box a caller asked through (UI spec §11.5; Hearth batch 7,
+// HANDOFF §6el).
+//
+// A message box BLOCKED inside its caller: ask, wait, act, all on one stack. An
+// immediate-mode dialog cannot, so every caller is now split at the question:
+//
+//   1. the caller decides a question is needed and QUEUES it (question_ask) with
+//      a typed continuation -- a Question_Kind tag and a small POD payload that
+//      names its document BY GEN (never a pointer: the document may be closed and
+//      its box freed before the answer comes), plus what the user was shown (the
+//      document's revision, offset epoch and length at the ask);
+//   2. the frame loop shows the head of the queue (one at a time, FIFO) and makes
+//      the window modal to it (question_key / question_char / question_mouse);
+//   3. the answer is RECORDED (st.answer) and acted on at ONE point per frame,
+//      question_pump, which RE-VALIDATES the target before running the rest of
+//      the caller (question_run): a document that has gone drops the question; a
+//      document that changed since the ask (an append merged by a worker, an
+//      external reload) re-asks rather than discarding text the user never saw.
+//
+// The invariants, each tested by questiontest (test_question.odin):
+//   - Esc, the caption's close and a question dropped for any reason all take the
+//     kind's SAFE answer, and no safe answer loses data.
+//   - The default (focused) button is the primary unless the primary loses data,
+//     in which case it is Cancel.
+//   - A request for a question already queued (same kind, same document) queues
+//     nothing: a second Ctrl+W, a held Ctrl+W, a double-click on the close glyph.
+//   - While a question shows, the window takes no other input: no command runs,
+//     no text is typed, no click lands behind the scrim. Workers, the watcher, the
+//     autosave and the session snapshot all keep running (main.odin).
+//   - WM_CLOSE while a question shows closes the window by hot exit, exactly as
+//     when none shows: every queued question takes its safe answer (none runs),
+//     and the session store keeps every dirty buffer (main.odin's exit path).
+package main
+
+import "core:fmt"
+import "core:strings"
+import base "src:base"
+import rd "src:renderer"
+import plat "src:platform"
+import ui "src:ui"
+
+Question_Kind :: enum u8 {
+	None,
+	Close_Tab, // request_close_tab on a tab with unsaved text
+	Reload, // .Reload on a tab with unsaved text
+	Reopen_Encoding, // reopen_with_encoding on a tab with unsaved text
+	Lossy_Encoding, // save_request: the encoding cannot hold some characters
+	Save_Damaged, // save_request: the original changed before it was secured
+	Replace_Tabs, // Replace all with Find in All Tabs on
+	Update, // update_poll: a newer release exists
+}
+
+// What was answered, by ROLE rather than by button index, so a kind's button
+// order can change without changing what any answer does.
+Question_Answer :: enum u8 {
+	None,
+	Primary,
+	Other,
+	Cancel,
+}
+
+// What a save started by a question does once it has written the file.
+Save_After :: enum u8 {
+	None,
+	Close_Tab, // the close prompt's Save: close the tab the save was for
+}
+
+QUESTION_NAME_MAX :: 260
+QUESTION_QUEUE_MAX :: 64
+
+Question :: struct {
+	kind:     Question_Kind,
+	// The target document, BY GEN. 0 for the two questions that have none (Update;
+	// Replace_Tabs names the active tab it was asked from).
+	gen:      u64,
+	// What the user was shown, captured at the ask. A destructive answer re-checks
+	// these and re-asks when any moved (question_target_changed).
+	revision: u64,
+	epoch:    u64,
+	length:   int,
+	// Payload, per kind.
+	enc:      base.Encoding, // Reopen_Encoding: the encoding asked for; Lossy: the document's
+	lost:     int, // Lossy_Encoding: characters with no form in `enc`
+	path:     [QUESTION_NAME_MAX]u8, // Lossy / Damaged: where the save writes
+	path_len: int,
+	after:    Save_After,
+	total:    int, // Replace_Tabs
+	tabs:     int,
+	partial:  bool,
+	tag:      [32]u8, // Update: the newer version
+	tag_len:  int,
+}
+
+Question_State :: struct {
+	queue:   [dynamic]Question, // [0] is the one shown
+	focus:   int, // the focused button (Enter answers it)
+	hover:   int, // the button under the pointer, -1 for none
+	answer:  Question_Answer, // recorded for queue[0]; acted on by question_pump
+	// Driven (tools/drive): the dialog oracle has been asked about queue[0].
+	consulted: bool,
+	// Answers question_pump acted on, for the tests: the kind and the answer.
+	last_kind:   Question_Kind,
+	last_answer: Question_Answer,
+	asked:       int, // questions ever queued (tests)
+	answered:    int, // questions ever answered or dropped
+}
+
+// --- asking -------------------------------------------------------------------
+
+question_active :: proc(app: ^App) -> bool {return app != nil && len(app.question.queue) > 0}
+
+// The question shown, or nil.
+question_head :: proc(app: ^App) -> ^Question {
+	if !question_active(app) {return nil}
+	return &app.question.queue[0]
+}
+
+question_set_path :: proc(q: ^Question, p: string) {
+	q.path_len = copy(q.path[:], p)
+}
+
+question_path :: proc(q: ^Question) -> string {return string(q.path[:q.path_len])}
+
+// Capture what the user is being asked about (the document's state now).
+@(private = "file")
+question_capture :: proc(q: ^Question, d: ^Document) {
+	if d == nil {return}
+	q.gen = d.gen
+	q.revision = d.revision
+	q.epoch = d.offset_epoch
+	q.length = d.pt.length
+}
+
+// Queue a question. A question of the same kind for the same document already
+// queued is not queued again (a second Ctrl+W queues nothing). Returns whether it
+// was queued.
+question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
+	if app == nil || q.kind == .None {return false}
+	nq := q
+	if d != nil {question_capture(&nq, d)}
+	for &o in app.question.queue {
+		if o.kind == nq.kind && o.gen == nq.gen {return false}
+	}
+	if len(app.question.queue) >= QUESTION_QUEUE_MAX {return false}
+	was_empty := len(app.question.queue) == 0
+	append(&app.question.queue, nq)
+	app.question.asked += 1
+	if was_empty {question_opened(app)}
+	return true
+}
+
+// The head changed: focus its default button, close what it would sit under.
+@(private = "file")
+question_opened :: proc(app: ^App) {
+	st := &app.question
+	st.answer = .None
+	st.consulted = false
+	st.hover = -1
+	if q := question_head(app); q != nil {
+		v := question_view(app, q)
+		st.focus = v.focus
+	}
+	// A menu cannot stay open under a modal: its rows would still look live.
+	menu_close(app)
+}
+
+// --- what each question says (UI spec §11.5's wording; HANDOFF §6el's table) ----
+
+Question_View :: struct {
+	title:   string,
+	// The title's file name, where it has one: a title that does not fit elides
+	// THE NAME in its middle (question_title_fit), so "Save changes to" and the
+	// name's two ends both stay.
+	name:    string,
+	body:    string,
+	labels:  [ui.QUESTION_BUTTONS_MAX]string,
+	answers: [ui.QUESTION_BUTTONS_MAX]Question_Answer,
+	keys:    [ui.QUESTION_BUTTONS_MAX]rune, // each button's letter, pressed without Alt
+	n:       int,
+	focus:   int, // the default button
+	esc:     Question_Answer, // what Esc (and the caption's close) answers
+	// The dialog oracle this kind answers to (tools/drive), and each oracle answer's
+	// role -- so `dialog confirm_discard=discard` still means what it meant when the
+	// question was a message box.
+	oracle:  string,
+}
+
+// The document a question names, or nil when it has gone.
+question_doc :: proc(app: ^App, q: ^Question) -> (^Document, int) {
+	if q.gen == 0 {return nil, -1}
+	for d, i in app.docs {
+		if d != nil && d.gen == q.gen {return d, i}
+	}
+	return nil, -1
+}
+
+question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
+	d, _ := question_doc(app, q)
+	name := doc_display_name(d) if d != nil else "this tab"
+	set :: proc(v: ^Question_View, labels: []string, answers: []Question_Answer, keys: []rune) {
+		v.n = len(labels)
+		for k in 0 ..< v.n {
+			v.labels[k], v.answers[k], v.keys[k] = labels[k], answers[k], keys[k]
+		}
+	}
+	v.esc = .Cancel
+	if d != nil {v.name = name}
+	switch q.kind {
+	case .None:
+	case .Close_Tab:
+		v.oracle = "confirm_discard"
+		if d != nil && d.path == "" {
+			v.title = "Save this text?"
+			v.body = "This tab has text that is not saved in a file. If you close it without saving, the text is gone."
+			set(&v, {"Save…", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'w', 'c'})
+		} else {
+			v.title = fmt.tprintf("Save changes to %s?", name)
+			v.body = "If you close it without saving, your changes are lost."
+			set(&v, {"Save", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'w', 'c'})
+		}
+		v.focus = 0 // Save loses nothing
+	case .Reload:
+		v.oracle = "confirm_discard"
+		v.title = fmt.tprintf("Reload %s from disk?", name)
+		v.body = "Newtpad reads the file again. The changes you have not saved in this tab are lost."
+		set(&v, {"Reload", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'})
+		v.focus = 1 // the primary loses data: Cancel has focus
+	case .Reopen_Encoding:
+		v.oracle = "confirm_reopen"
+		v.title = fmt.tprintf("Reopen %s as %s?", name, enc_name(q.enc))
+		v.body = "Newtpad reads the file again from disk. The changes you have not saved in this tab are lost."
+		set(&v, {"Reopen", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'})
+		v.focus = 1
+	case .Lossy_Encoding:
+		v.oracle = "confirm_lossy_encoding"
+		e := enc_name(q.enc)
+		v.title = fmt.tprintf("Some text cannot be saved as %s", e)
+		v.body = fmt.tprintf("%d character%s in %s %s no %s form and will be saved as \"?\".", q.lost, "" if q.lost == 1 else "s", name, "has" if q.lost == 1 else "have", e)
+		set(&v, {"Save as UTF-8", fmt.tprintf("Save as %s", e), "Cancel"}, {.Primary, .Other, .Cancel}, {'u', 'w', 'c'})
+		v.focus = 0 // UTF-8 keeps every character
+	case .Save_Damaged:
+		v.oracle = "confirm_question"
+		v.title = fmt.tprintf("%s changed on disk", name)
+		v.body = "Newtpad could not keep a copy of the file before it changed, so parts of this tab may be missing. Save to a new file, or save over the changed one?"
+		set(&v, {"Save as…", "Save over it", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'o', 'c'})
+		v.focus = 0 // a new file overwrites nothing
+	case .Replace_Tabs:
+		v.oracle = "confirm_question"
+		v.title = fmt.tprintf("Replace %d%s matches in %d tab%s?", q.total, "+" if q.partial else "", q.tabs, "" if q.tabs == 1 else "s")
+		v.body = "Each tab gets one undo step for its changes."
+		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'})
+		v.focus = 0 // undoable
+	case .Update:
+		v.oracle = "confirm_question"
+		v.title = fmt.tprintf("Newtpad %s is available", string(q.tag[:q.tag_len]))
+		v.body = fmt.tprintf("You are running %s. The releases page opens in your browser.", NEWTPAD_VERSION)
+		set(&v, {"Open releases page", "Not now"}, {.Primary, .Cancel}, {'o', 'n'})
+		v.focus = 0
+	}
+	return
+}
+
+// The oracle's answer string, as a role for this kind. Each kind keeps the
+// meaning its message box gave the answer (HANDOFF §6el's table).
+question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
+	switch q.kind {
+	case .None:
+	case .Close_Tab:
+		switch ans {
+		case "save":
+			return .Primary
+		case "discard":
+			return .Other
+		}
+	case .Reload:
+		// The message box asked "Save changes?" and only No reloaded; Yes did
+		// nothing at all. So save and cancel are both Cancel.
+		if ans == "discard" {return .Primary}
+	case .Reopen_Encoding:
+		if ans == "yes" {return .Primary}
+	case .Lossy_Encoding:
+		switch ans {
+		case "utf8":
+			return .Primary
+		case "anyway":
+			return .Other
+		}
+	case .Save_Damaged:
+		// Yes saved over the changed file; No went to Save As.
+		switch ans {
+		case "yes":
+			return .Other
+		case "no":
+			return .Primary
+		}
+	case .Replace_Tabs, .Update:
+		if ans == "yes" {return .Primary}
+	}
+	return .Cancel
+}
+
+// --- input: the window is modal to the question -------------------------------
+
+// A key while the question shows. Every key is the question's: nothing reaches
+// the keymap behind it.
+question_key :: proc(app: ^App, ev: plat.Key_Event) {
+	q := question_head(app)
+	if q == nil {return}
+	st := &app.question
+	v := question_view(app, q)
+	if v.n == 0 {return}
+	#partial switch ev.key {
+	case .Escape:
+		st.answer = v.esc
+	case .Enter:
+		st.answer = v.answers[clamp(st.focus, 0, v.n - 1)]
+	case .Tab:
+		st.focus = (st.focus + (v.n - 1 if ev.shift else 1)) % v.n
+	case .Left:
+		st.focus = max(st.focus - 1, 0)
+	case .Right:
+		st.focus = min(st.focus + 1, v.n - 1)
+	}
+}
+
+// A typed character: a button's letter answers it (spec §11.5: without Alt);
+// Space activates the focused button. Everything else is swallowed.
+question_char :: proc(app: ^App, r: rune) {
+	q := question_head(app)
+	if q == nil {return}
+	st := &app.question
+	v := question_view(app, q)
+	if r == ' ' {
+		st.answer = v.answers[clamp(st.focus, 0, v.n - 1)]
+		return
+	}
+	lr := lower_rune(r)
+	for k in 0 ..< v.n {
+		if v.keys[k] == lr {
+			st.answer = v.answers[k]
+			return
+		}
+	}
+}
+
+// The dialog, laid out: the one producer every consumer reads.
+question_layout_for :: proc(app: ^App, text: ^plat.Text, W, H: f32) -> (L: ui.Question_Layout, v: Question_View) {
+	q := question_head(app)
+	if q == nil {return}
+	v = question_view(app, q)
+	in_ := ui.Question_In {
+		win    = {0, 0, W, H},
+		body   = v.body,
+		n      = v.n,
+		strong = 0,
+	}
+	for k in 0 ..< v.n {in_.labels[k] = v.labels[k]}
+	L = ui.question_layout(in_, question_metrics(), chrome_metrics(text, 0, 0, 0, 0))
+	return
+}
+
+question_metrics :: proc() -> ui.Question_Metrics {
+	return {
+		w_max = sx(440), side = sx(16), margin = sx(8), pad_t = sx(22), pad_x = sx(22), pad_b = sx(18),
+		title_h = sx(22), body_gap = sx(8), line_h = sx(20), btn_gap_y = sx(20), btn_h = sx(30),
+		btn_pad = sx(14), btn_gap = sx(8), top_frac = 0.4,
+	}
+}
+
+// The pointer while the question shows: hover a button, a press on a button
+// answers it, any other press (the scrim, the card's padding, a tab, the text)
+// is eaten. Middle and right presses and the wheel are eaten too. The title
+// bar's drag area and caption buttons are Windows' (non-client) and still work.
+question_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
+	if !question_active(app) {return}
+	st := &app.question
+	L, v := question_layout_for(app, text, f32(window.width), f32(window.height))
+	b, _ := ui.question_hit(L, f32(window.mouse_x), f32(window.mouse_y))
+	st.hover = b
+	if window.mouse_pressed && b >= 0 && b < v.n {
+		st.focus = b
+		st.answer = v.answers[b]
+	}
+	window.mouse_pressed = false
+	window.mouse_middle_pressed = false
+	window.mouse_right_pressed = false
+	// A drag held when the question opened (a selection, a scrollbar) ends: it
+	// would otherwise go on moving the text under the scrim.
+	window.mouse_down = false
+	window.scroll_delta = 0
+}
+
+// Everything this frame's window collected, taken by the question: called at the
+// top of the frame's input phase while one shows, and the counts are zeroed so
+// nothing after it sees a key, a character or a press.
+question_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
+	if !question_active(app) {return}
+	for i in 0 ..< window.char_count {question_char(app, window.chars[i])}
+	window.char_count = 0
+	for i in 0 ..< window.key_count {question_key(app, window.key_events[i])}
+	window.key_count = 0
+	// Alt+letter is the same letter (the spec's "without Alt" does not forbid it).
+	for i in 0 ..< window.sys_char_count {question_char(app, window.sys_chars[i])}
+	window.sys_char_count = 0
+	window.alt_tapped = false
+	question_mouse(app, window, text)
+}
+
+// Answer the question shown, as a test or the driver would. The answer is acted
+// on by the next question_pump.
+question_answer :: proc(app: ^App, a: Question_Answer) {
+	if question_active(app) {app.question.answer = a}
+}
+
+// --- acting on the answer: ONE point per frame ----------------------------------
+
+// Run the answer recorded for the question shown (if any), then show the next.
+// The driver's oracle answers here too, so a driven key press that asks and the
+// answer it queued resolve in the same frame -- what the message box did. A run
+// may queue the next question of a chain (close -> save -> encoding); the loop
+// takes those as well, bounded so a misbehaving chain cannot spin the frame.
+question_pump :: proc(app: ^App, w: ^plat.Window) {
+	for _ in 0 ..< 16 {
+		q := question_head(app)
+		if q == nil {return}
+		st := &app.question
+		// A target that has gone while its question showed: dropped, as Cancel.
+		if q.gen != 0 && q.kind != .Replace_Tabs {
+			if d, _ := question_doc(app, q); d == nil {
+				question_pop(app, .Cancel)
+				continue
+			}
+		}
+		when NEWTPAD_TESTS {
+			if st.answer == .None && !st.consulted {
+				st.consulted = true
+				v := question_view(app, q)
+				if ans, driven := plat.drive_dialog_consult(v.oracle, strings.concatenate({v.title, "\n\n", v.body}, context.temp_allocator)); driven {
+					if ans != "hold" {st.answer = question_oracle_role(q, ans)}
+				}
+			}
+		}
+		if st.answer == .None {return}
+		a := st.answer
+		qc := q^ // the run may queue more, which can move the array
+		question_pop(app, a)
+		question_run(app, &qc, a, w)
+	}
+}
+
+@(private = "file")
+question_pop :: proc(app: ^App, a: Question_Answer) {
+	st := &app.question
+	if len(st.queue) == 0 {return}
+	st.last_kind, st.last_answer = st.queue[0].kind, a
+	st.answered += 1
+	ordered_remove(&st.queue, 0)
+	question_opened(app)
+}
+
+// Drop every queued question with its safe answer, running none: the window is
+// closing (hot exit keeps every dirty buffer in the session store), or a test.
+question_drop_all :: proc(app: ^App) {
+	for question_active(app) {question_pop(app, .Cancel)}
+}
+
+// Has the document changed since the question was asked? Then a destructive
+// answer is not the answer to what the user saw.
+question_target_changed :: proc(q: ^Question, d: ^Document) -> bool {
+	return d.revision != q.revision || d.offset_epoch != q.epoch || d.pt.length != q.length
+}
+
+// Queue the same question again, at the FRONT, with the document as it is now.
+@(private = "file")
+question_reask :: proc(app: ^App, q: ^Question, d: ^Document) {
+	nq := q^
+	question_capture(&nq, d)
+	inject_at(&app.question.queue, 0, nq)
+	app.question.asked += 1
+	question_opened(app)
+	app_note(app, "The tab changed while the question was open, so it is asked again.")
+}
+
+// THE CONTINUATIONS. Each re-resolves its document by gen; a document that has
+// gone is dropped without a word (there is nothing left to act on).
+question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Window) {
+	if a == .Cancel || a == .None {return}
+	d, slot := question_doc(app, q)
+	switch q.kind {
+	case .None:
+	case .Close_Tab:
+		if d == nil {return}
+		switch a {
+		case .Primary:
+			p := d.path
+			if p == "" {
+				np, ok := plat.file_save_dialog(w.hwnd if w != nil else nil)
+				if !ok {return}
+				p = np
+			} else {
+				p = strings.clone(p, context.temp_allocator) // doc_save_err frees doc.path
+			}
+			save_request(app, d, p, w, .Close_Tab)
+		case .Other:
+			if !close_needs_prompt(d) {
+				close_now(app, slot)
+				return
+			}
+			if question_target_changed(q, d) {
+				question_reask(app, q, d)
+				return
+			}
+			close_now(app, slot)
+		case .Cancel, .None:
+		}
+	case .Reload:
+		if d == nil || a != .Primary {return}
+		if d.modified && question_target_changed(q, d) {
+			question_reask(app, q, d)
+			return
+		}
+		if !doc_reload(d) {
+			app_error(app, fmt.tprintf("Could not reload %s. The file could not be read.", doc_display_name(d)))
+		}
+	case .Reopen_Encoding:
+		if d == nil || a != .Primary {return}
+		if d.modified && question_target_changed(q, d) {
+			question_reask(app, q, d)
+			return
+		}
+		reopen_with_encoding(app, d, w, q.enc, true)
+	case .Lossy_Encoding:
+		if d == nil {return}
+		p := strings.clone(question_path(q), context.temp_allocator)
+		switch a {
+		case .Primary:
+			// Keep the text, change the container. A BOM would surprise anything
+			// parsing this file, so it is written BOM-less.
+			d.enc = .UTF8
+			d.had_bom = false
+			save_request(app, d, p, w, q.after, skip_damaged = true, skip_lossy = true)
+		case .Other:
+			// The loss was chosen with its count in front of the user: a count that
+			// has moved since is not the one they chose.
+			if question_target_changed(q, d) {
+				save_request(app, d, p, w, q.after, skip_damaged = true)
+				return
+			}
+			save_request(app, d, p, w, q.after, skip_damaged = true, skip_lossy = true)
+		case .Cancel, .None:
+		}
+	case .Save_Damaged:
+		if d == nil {return}
+		switch a {
+		case .Primary:
+			np, ok := plat.file_save_dialog(w.hwnd if w != nil else nil)
+			if !ok {return}
+			// Asks again only if the user picked the same file after all.
+			save_request(app, d, np, w, q.after)
+		case .Other:
+			save_request(app, d, strings.clone(question_path(q), context.temp_allocator), w, q.after, skip_damaged = true)
+		case .Cancel, .None:
+		}
+	case .Replace_Tabs:
+		if a != .Primary {return}
+		ad := app_active(app)
+		if ad == nil || ad.gen != q.gen || !find_scope(app).on {
+			app_note(app, "Nothing was replaced: the search changed while the question was open.")
+			return
+		}
+		replace_all_tabs_run(app)
+	case .Update:
+		if a != .Primary {return}
+		if !plat.shell_open_url(UPDATE_RELEASES_URL) {
+			app_error(app, "Could not open the releases page.")
+		}
+	}
+}
+
+// Close a tab whose question is answered (or that needed none). Ctrl+Alt+T can
+// bring a file-backed tab back (recent.odin), reopened from disk: discarded edits
+// stay discarded (§6ed).
+close_now :: proc(app: ^App, slot: int) {
+	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return}
+	closed_push(app, app.docs[slot])
+	app_close(app, slot)
+}
+
+// --- paint ------------------------------------------------------------------------
+
+// The title as drawn in `w`: whole when it fits; otherwise the file name in it is
+// elided in ITS middle, the words around it kept ("Save changes to a-very…final.txt?").
+// A title with no name, or too narrow a card for the words alone, elides in the
+// middle as a whole.
+question_title_fit :: proc(text: ^plat.Text, v: Question_View, w: f32) -> string {
+	if chrome_text_w(text, v.title, UI_TITLE_PX, .UI_Semibold) <= w {return v.title}
+	if v.name != "" {
+		if i := strings.index(v.title, v.name); i >= 0 {
+			pre, post := v.title[:i], v.title[i + len(v.name):]
+			room := w - chrome_text_w(text, pre, UI_TITLE_PX, .UI_Semibold) - chrome_text_w(text, post, UI_TITLE_PX, .UI_Semibold)
+			if room > chrome_text_w(text, "a…z", UI_TITLE_PX, .UI_Semibold) {
+				nm := chrome_text_fit(text, v.name, room, UI_TITLE_PX, .UI_Semibold, .Middle)
+				return strings.concatenate({pre, nm, post}, context.temp_allocator)
+			}
+		}
+	}
+	return chrome_text_fit(text, v.title, w, UI_TITLE_PX, .UI_Semibold, .Middle)
+}
+
+question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32) {
+	if !question_active(app) {return}
+	L, v := question_layout_for(app, text, w, h)
+	if !L.shown {return}
+	st := &app.question
+	rd.rect(dl, {pos = {0, 0}, size = {w, h}, color = g_theme[.Scrim]})
+	c := L.card
+	R12 := sx(12)
+	rad := [4]f32{R12, R12, R12, R12}
+	rd.rect(dl, {pos = {c.x, c.y + lift_px()}, size = {c.w, c.h}, color = g_theme[.Lift], radius = rad})
+	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Raised], radius = rad})
+	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = hairline()})
+
+	// The title: one line, elided in the middle so a long name keeps both ends.
+	title := question_title_fit(text, v, L.title.w)
+	chrome_text(dl, title, L.title.x, chrome_baseline(text, L.title.y, L.title.h, UI_TITLE_PX, .UI_Semibold), UI_TITLE_PX, g_theme[.Text_Primary], .UI_Semibold)
+	// The body: the producer's lines; the last is ellipsised when the body was cut.
+	lh := L.body.h / f32(max(L.n_lines, 1))
+	for k in 0 ..< L.n_lines {
+		ln := L.lines[k]
+		s := strings.trim_space(v.body[ln.lo:ln.hi])
+		if L.cut && k == L.n_lines - 1 {s = chrome_text_fit(text, strings.trim_space(v.body[ln.lo:]), L.body.w, UI_PX)}
+		ly := L.body.y + f32(k) * lh
+		chrome_text(dl, s, L.body.x, chrome_baseline(text, ly, lh, UI_PX), UI_PX, g_theme[.Text_Secondary])
+	}
+	// The buttons: the primary in Accent, the rest secondary (spec §11.2).
+	R6 := sx(6)
+	r6 := [4]f32{R6, R6, R6, R6}
+	for k in 0 ..< L.n {
+		b := L.buttons[k]
+		primary := k == 0
+		hov := st.hover == k
+		fill := g_theme[.Accent_Hover] if primary && hov else (g_theme[.Accent] if primary else (g_theme[.Bg_Hover] if hov else g_theme[.Bg_Raised]))
+		rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = fill, radius = r6})
+		if !primary {rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Border_Strong], radius = r6, stroke = hairline()})}
+		set := plat.Font_Set.UI_Semibold if primary else plat.Font_Set.UI
+		col := g_theme[.On_Accent] if primary else g_theme[.Text_Primary]
+		lbl := chrome_text_fit(text, v.labels[k], b.w - sx(8), UI_PX, set)
+		lw := chrome_text_w(text, lbl, UI_PX, set)
+		lx := f32(int(b.x + (b.w - lw) * 0.5 + 0.5))
+		by := chrome_baseline(text, b.y, b.h, UI_PX, set)
+		chrome_text(dl, lbl, lx, by, UI_PX, col, set)
+		// The button's letter, underlined (spec §11.5: it works without Alt).
+		if i := strings.index_rune(strings.to_lower(lbl, context.temp_allocator), v.keys[k]); i >= 0 && i < len(lbl) {
+			pre := chrome_text_w(text, lbl[:i], UI_PX, set)
+			n := 1
+			for n < len(lbl) - i && (lbl[i + n] & 0xC0) == 0x80 {n += 1}
+			gw := chrome_text_w(text, lbl[i:i + n], UI_PX, set)
+			rd.rect(dl, {pos = {lx + pre, by + sx(2)}, size = {gw, hairline()}, color = col})
+		}
+		if k == st.focus {focus_ring_draw(dl, b.x, b.y, b.w, b.h, R6)}
+	}
+}
+
+// The pointer over the dialog: a hand on a button, the arrow everywhere else
+// (the whole window is the dialog's while it shows).
+question_pointer :: proc(app: ^App, text: ^plat.Text, W, H, x, y: f32) -> (k: plat.Cursor_Kind, over: bool) {
+	if !question_active(app) {return}
+	L, _ := question_layout_for(app, text, W, H)
+	if b, _ := ui.question_hit(L, x, y); b >= 0 {return .Hand, true}
+	return .Arrow, true
+}

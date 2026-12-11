@@ -1068,13 +1068,15 @@ when NEWTPAD_TESTS {
 
 	// The answers each kind accepts; the first is the safe default an unexpected
 	// dialog gets (cancel, or the non-destructive "no").
+	// "hold" (the four confirm kinds, which are in-app questions since Hearth batch
+	// 7) answers nothing: the question stays up for keys, a click or `answer`.
 	DRIVE_DIALOG_ANSWERS := [Drive_Dialog_Kind][]string {
 		.Open_File              = {"cancel", "ok"},
 		.Save_File              = {"cancel", "ok"},
-		.Confirm_Question       = {"no", "yes"},
-		.Confirm_Discard        = {"cancel", "save", "discard"},
-		.Confirm_Reopen         = {"no", "yes"},
-		.Confirm_Lossy_Encoding = {"cancel", "utf8", "anyway"},
+		.Confirm_Question       = {"no", "yes", "hold"},
+		.Confirm_Discard        = {"cancel", "save", "discard", "hold"},
+		.Confirm_Reopen         = {"no", "yes", "hold"},
+		.Confirm_Lossy_Encoding = {"cancel", "utf8", "anyway", "hold"},
 		.Message_Error          = {"ok"},
 	}
 
@@ -1150,6 +1152,20 @@ when NEWTPAD_TESTS {
 		}
 		drive_event(.Dialog, DRIVE_DIALOG_NAMES[kind], text if path == "" else path, answer, answered)
 		return
+	}
+
+	// The in-app question dialog's door to the oracle (Hearth batch 7, HANDOFF
+	// §6el). The four confirm_* kinds stopped being message boxes; the program's
+	// question queue asks here when it shows a question, with the kind's old name,
+	// and maps the answer to a button. "hold" (queueable for these kinds only)
+	// leaves the question up, so a script can see it in `state` and answer it with
+	// keys or a click. `driven` is false in an ordinary launch.
+	drive_dialog_consult :: proc(name, text: string) -> (answer: string, driven: bool) {
+		if !g_drive.on {return "", false}
+		kind, ok := drive_dialog_kind_from_name(name)
+		if !ok {return "", false}
+		a, _ := drive_dialog_answer(kind, text)
+		return a, true
 	}
 
 	// --- the virtual clipboard ---

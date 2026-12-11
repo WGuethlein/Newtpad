@@ -369,22 +369,11 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 	case .Up_To_Date:
 		app_note(app, strings.concatenate({"Newtpad ", NEWTPAD_VERSION, " is the latest version."}, context.temp_allocator))
 	case .Newer:
-		latest := string(u.tag[:u.tag_len])
-		msg := strings.concatenate(
-			{
-				"Newtpad ",
-				latest,
-				" is available.\n\nYou are running ",
-				NEWTPAD_VERSION,
-				".\n\nOpen the releases page in your browser?",
-			},
-			context.temp_allocator,
-		)
-		if plat.confirm_question(w.hwnd if w != nil else nil, msg) {
-			if !plat.shell_open_url(UPDATE_RELEASES_URL) {
-				app_note(app, "[COULD NOT OPEN THE RELEASES PAGE]")
-			}
-		}
+		// A question (Hearth batch 7): Open releases page / Not now. The answer
+		// opens the page in question_run.
+		q := Question{kind = .Update}
+		q.tag_len = copy(q.tag[:], u.tag[:u.tag_len])
+		question_ask(app, q)
 	case .Failed:
 		// The reason goes in the log, not the status bar: the bar is one short
 		// line and the distinction between "timed out" and "GitHub refused the

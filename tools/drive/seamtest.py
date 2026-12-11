@@ -278,6 +278,14 @@ def assert_click(S, w, label):
     if eff == "md_column":
         check(st["doc"]["md_column"] == w["slot"], "%s %s: sets the column to %d (got %d)" % (label, name, w["slot"], st["doc"]["md_column"]))
         return True
+    if eff == "answer":
+        # A button of the in-app question dialog (Hearth batch 7): the click answers
+        # the question shown -- it is gone (or the next one shows), and nothing else
+        # was dispatched behind it.
+        q = S.state("question")
+        gone = q.get("questions", {}).get("answered", 0) > 0
+        check(gone, "%s %s (%s): a click answers the question (%r)" % (label, name, w.get("label", ""), q.get("questions")))
+        return False
     if eff == "eaten":
         # The find card or the band (Hearth batch 6): a press on it is the card's,
         # never the text's -- no command, the caret stays where it was.

@@ -824,20 +824,40 @@ command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> s
 // This proc was the modal that rule names: a failed save put up a message box
 // that had to be clicked before anything else could happen.
 //
-// `app` may be nil -- several test modes drive the save path without one -- and
-// the message box is what happens then, because a failure that reaches nobody is
-// worse than a modal.
+// Since Hearth batch 7 (spec §11.5: "errors are not questions") a failed save is
+// an Error notice with two actions, Save as… and Try again (notice.odin). `app`
+// is never nil on a real path (every save starts at command_dispatch, which has
+// one); without one the failure goes to the log and stderr, never to a modal.
 report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Window) -> bool {
 	if err == .None {
 		fmt.printfln("Newtpad: saved %s", path)
 		return true
 	}
 	if app != nil {
-		app_error(app, plat.write_error_text(err, path))
+		notice_error(app, save_error_text(err, path), .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}})
 	} else {
-		plat.message_error(w.hwnd if w != nil else nil, plat.write_error_text(err, path))
+		base.log_error("save failed with no window to tell: %s", plat.write_error_text(err, path))
+		fmt.eprintln(plat.write_error_text(err, path))
 	}
 	return false
+}
+
+// A failed save, as the notice says it: the file's name and the reason, in two
+// sentences (spec §11.6). plat.write_error_text is the long form, kept for the log.
+save_error_text :: proc(err: plat.Write_Error, path: string) -> string {
+	name := filepath.base(path)
+	switch err {
+	case .Create_Temp:
+		return fmt.tprintf("Could not save %s. Newtpad could not create a temporary file in its folder.", name)
+	case .Write:
+		return fmt.tprintf("Could not save %s. Not all of it could be written; the disk may be full.", name)
+	case .Replace:
+		return fmt.tprintf("Could not save %s. Another program may have the file open; your changes are not saved.", name)
+	case .Source_Changed:
+		return fmt.tprintf("Could not save %s. The original changed on disk while saving; nothing was written. Use Save as.", name)
+	case .None:
+	}
+	return ""
 }
 
 // Save, after checking the document's encoding can actually hold its contents.
@@ -858,8 +878,20 @@ save_same_path :: proc(a, b: string) -> bool {
 	return strings.equal_fold(na, nb)
 }
 
-@(private = "file")
-save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -> bool {
+// What a save request came to. ASKED is the new one (Hearth batch 7): the save
+// needs the user's answer first (the original changed on disk, or the encoding
+// would lose characters), a question is queued, and the save -- and whatever was
+// to follow it, `after` -- continues in question_run when it is answered.
+Save_Result :: enum u8 {
+	Failed,
+	Saved,
+	Asked,
+}
+
+// Save, after the two checks that may need a question. The checks are STAGES:
+// question_run re-enters with the ones already answered skipped, so each is asked
+// at most once per save (and again only when what it asked about changed).
+save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, after := Save_After.None, skip_damaged := false, skip_lossy := false) -> Save_Result {
 	// An open grid cell is committed BEFORE anything reads the buffer: what is
 	// written is what the user sees (table_edit_settle). Here rather than in the
 	// .Save arm so Save As and the close prompt's Save get it too.
@@ -870,31 +902,22 @@ save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -
 	// The same file, however the path is spelled: Windows paths are
 	// case-insensitive, and a Save As dialog hands back its own spelling. An
 	// exact compare let "Save As" onto the same file under a different case skip
-	// the question. No goes straight to Save As (another path keeps both).
-	if doc.src_damaged && save_same_path(path, doc.path) {
-		q := "The file this document was opened from changed on disk before Newtpad could secure a private copy of it, so parts of this document may be missing.\n\nSave over the changed file anyway? (Save will refuse if a missing part is needed.)\n\nChoose No to save to a different file instead."
-		if !plat.confirm_question(w.hwnd if w != nil else nil, q) {
-			if w == nil {return false}
-			np, ok := plat.file_save_dialog(w.hwnd)
-			if !ok {return false}
-			// Asks again only if the user picked the same file after all.
-			return save_checked(app, doc, np, w)
-		}
+	// the question.
+	if !skip_damaged && doc.src_damaged && save_same_path(path, doc.path) {
+		if app == nil {return .Failed}
+		q := Question{kind = .Save_Damaged, after = after}
+		question_set_path(&q, path)
+		question_ask(app, q, doc)
+		return .Asked
 	}
-	if doc.enc == .CP1252 {
+	if !skip_lossy && doc.enc == .CP1252 {
 		body := base.pt_collect(&doc.pt, context.temp_allocator)
 		if lost := base.encode_lossy_count(body, doc.enc); lost > 0 {
-			switch plat.confirm_lossy_encoding(w.hwnd if w != nil else nil, doc_display_name(doc), enc_name(doc.enc), lost) {
-			case .Save_As_UTF8:
-				// Keep the text, change the container. A BOM would surprise anything
-				// parsing this file, so it is written BOM-less.
-				doc.enc = .UTF8
-				doc.had_bom = false
-			case .Save_Anyway:
-			// The user chose the loss with the count in front of them.
-			case .Cancel:
-				return false
-			}
+			if app == nil {return .Failed}
+			q := Question{kind = .Lossy_Encoding, after = after, enc = doc.enc, lost = lost}
+			question_set_path(&q, path)
+			question_ask(app, q, doc)
+			return .Asked
 		}
 	}
 	saved := report_save(app, doc_save_err(doc, path), path, w)
@@ -917,8 +940,23 @@ save_checked :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window) -
 		// And for language definitions: saving a .lang in the languages folder
 		// reloads every definition and recolours every open tab (langs.odin).
 		langs_reload_if_active(app, path)
+		// A save that failed earlier and now went through: its error is answered.
+		notice_clear_for(app, .Save_Failed, doc.gen)
 	}
-	return saved
+	if !saved {
+		if app != nil {app.notice_gen = doc.gen} // Try again / Save as act on THIS tab
+		return .Failed
+	}
+	// The close prompt's Save: the tab closes only once its text is on disk.
+	if after == .Close_Tab && app != nil {
+		for d, i in app.docs {
+			if d == doc {
+				close_now(app, i)
+				break
+			}
+		}
+	}
+	return .Saved
 }
 
 // How large a file may be and still be re-decoded under a forced encoding.
@@ -949,8 +987,11 @@ reopen_transcode_max_bytes := REOPEN_TRANSCODE_MAX_BYTES
 // this discards the buffer, and a menu row that silently destroys work is worse
 // than no row. A failed read leaves the document exactly as it was -- doc_open
 // fails before doc_reload_forced touches anything.
-@(private = "file")
-reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: base.Encoding) {
+//
+// `confirmed` is the question's answer coming back (question_run): the cap checks
+// run AGAIN -- the file may have grown while the question showed -- and the
+// question is not asked twice.
+reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: base.Encoding, confirmed := false) {
 	if doc == nil || doc.path == "" {return}
 	// Before the confirm, not after: refusing is not a decision the user should
 	// be asked to discard unsaved work for first. Only the transcoding rows are
@@ -1015,13 +1056,12 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 	// The reopen discards the buffer, and the confirm below is keyed on `modified`:
 	// an open cell's text has to be IN the buffer for the user to be asked about it.
 	table_edit_settle(doc)
-	if doc.modified {
-		if !plat.confirm_reopen(w.hwnd if w != nil else nil, doc_display_name(doc), enc_name(enc)) {
-			return
-		}
+	if doc.modified && !confirmed {
+		question_ask(app, Question{kind = .Reopen_Encoding, enc = enc}, doc)
+		return
 	}
 	if !doc_reload_forced(doc, enc) {
-		app_error(app, "Could not reload: the file could not be read")
+		app_error(app, fmt.tprintf("Could not reopen %s. The file could not be read.", doc_display_name(doc)))
 		return
 	}
 	app_note(app, fmt.tprintf("[REOPENED AS %s]", enc_name(enc)))
@@ -1030,48 +1070,28 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 // Does closing `d` need the save prompt? An open grid cell is committed FIRST: its
 // typed text is unsaved work, and on a clean tab it was the ONLY unsaved work -- so
 // the tab closed without a prompt and the text went with it (table_edit_settle).
-// Its own procedure so csvedittest can reach the decision: request_close_tab's
-// next step is a real MessageBox, which no headless mode can answer.
+// Its own procedure so csvedittest can reach the decision.
 close_needs_prompt :: proc(d: ^Document) -> bool {
 	table_edit_settle(d)
 	return d.modified
 }
 
-// Close a tab, prompting to save first if it has unsaved changes. Save-dialog
-// cancel or a failed save aborts the close (keeps the tab).
+// Close a tab, asking to save first if it has unsaved changes. Since Hearth batch
+// 7 the asking is the question queue's: a dirty tab queues a Close_Tab question
+// and this returns with the tab still open; the answer closes it (or saves and
+// then closes it, or does nothing) in question_run. A second request for the same
+// tab while its question is queued queues nothing. A Save cancelled in the file
+// dialog or a save that fails keeps the tab (save_request).
 request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {
 		return
 	}
 	d := app.docs[slot]
 	if close_needs_prompt(d) {
-		// `w.hwnd if w != nil` -- the pattern its neighbours in this file already
-		// use (the lossy-encoding confirm, the reopen confirm). This one dereferenced
-		// `w` directly, which every production caller satisfies and no test mode
-		// does: driving it with a nil window and a dirty tab is an access violation,
-		// which is how it was found.
-		switch plat.confirm_discard(w.hwnd if w != nil else nil, doc_display_name(d)) {
-		case .Cancel:
-			return
-		case .Save:
-			p := d.path
-			if p == "" {
-				np, ok := plat.file_save_dialog(w.hwnd)
-				if !ok {return}
-				p = np
-			} else {
-				p = strings.clone(p, context.temp_allocator) // see .Save above
-			}
-			// Aborting the close is right — but say why, or the user sees the tab
-			// simply refuse to close with no explanation and may force-quit.
-			if !save_checked(app, d, p, w) {return}
-		case .Discard:
-		}
+		question_ask(app, Question{kind = .Close_Tab}, d)
+		return
 	}
-	// Ctrl+Alt+T can bring it back (recent.odin): a file-backed tab only, and
-	// reopened from disk -- discarded edits stay discarded.
-	closed_push(app, d)
-	app_close(app, slot)
+	close_now(app, slot)
 }
 
 // The user overlay (keys.txt, see keymap.odin) is consulted FIRST; only a chord
@@ -1437,28 +1457,34 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 			app_note(app, "[NO MATCHES TO REPLACE]")
 			return
 		}
-		q := fmt.tprintf("Replace %d%s matches in %d tab%s?", t.total, "+" if t.partial else "", t.tabs, "" if t.tabs == 1 else "s")
-		if !plat.confirm_question(w.hwnd if w != nil else nil, q) {return}
-		n, tabs, skipped, done := find_all_replace_all(app)
-		note := fmt.tprintf("[REPLACED %d OCCURRENCE(S) IN %d TAB(S)]", n, tabs)
-		if skipped > 0 {note = fmt.tprintf("[REPLACED %d OCCURRENCE(S) IN %d TAB(S) - %d READ-ONLY VIEW(S) SKIPPED]", n, tabs, skipped)}
-		if !done {note = fmt.tprintf("[REPLACED %d OCCURRENCE(S) IN %d TAB(S) - STOPPED AT THE MATCH LIMIT, RUN IT AGAIN]", n, tabs)}
-		app_note(app, note)
+		question_ask(app, Question{kind = .Replace_Tabs, gen = doc.gen, total = t.total, tabs = t.tabs, partial = t.partial})
 		return
 	}
+	replace_one_tab_run(app, doc)
+}
+
+// Find in All Tabs' Replace all, once its question is answered (question_run).
+replace_all_tabs_run :: proc(app: ^App) {
+	n, tabs, skipped, done := find_all_replace_all(app)
+	note := fmt.tprintf("Replaced %d occurrence%s in %d tab%s.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s")
+	if skipped > 0 {note = fmt.tprintf("Replaced %d occurrence%s in %d tab%s. %d read-only view%s skipped.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s", skipped, "" if skipped == 1 else "s")}
+	if !done {note = fmt.tprintf("Replaced %d occurrence%s in %d tab%s. Stopped at the match limit: run it again.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s")}
+	app_note(app, note)
+}
+
+@(private = "file")
+replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	replaced, complete := find_replace_all(doc)
 	// Say so when the pass could not have seen the whole document. The
 	// alternative -- replacing a prefix in silence -- looks exactly like
 	// replacing everything, so a half-finished rename reads as a finished one
-	// until something downstream breaks.
+	// until something downstream breaks. A notice that stays (spec §11.5: nothing
+	// that only informs is modal), with the way to continue as its action.
 	if !complete {
-		plat.message_error(
-			w.hwnd if w != nil else nil,
-			fmt.tprintf(
-				"Replaced %d occurrence(s).\n\nThe search had not finished scanning the file, or there were more matches than Newtpad tracks at once, so there may be more.\n\nRun Replace All again to continue.",
-				replaced,
-			),
-		)
+		if app != nil {
+			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. There may be more: the search had not finished, or found more matches than it tracks at once.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All}})
+			app.notice_gen = doc.gen
+		}
 		return
 	}
 	// A completed Replace All that matched nothing changes no pixel, so without
@@ -2396,11 +2422,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			p = strings.clone(p, context.temp_allocator)
 		}
 		if p != "" {
-			save_checked(app, doc, p, w)
+			save_request(app, doc, p, w)
 		}
 	case .Save_As:
 		if p, ok := plat.file_save_dialog(w.hwnd); ok {
-			save_checked(app, doc, p, w)
+			save_request(app, doc, p, w)
 		}
 	case .Find_Open:
 		// Ctrl+F means "search", including as the way out of filter view (Ctrl+L):
@@ -3097,11 +3123,15 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// A user-asked reload: the confirm is keyed on `modified`, so an open grid
 		// cell's text goes into the buffer first or it would be discarded unasked.
 		table_edit_settle(doc)
+		// The message box this replaced asked "Save changes?" and only No reloaded
+		// (Yes did nothing at all). The question now says what it does: Reload or
+		// Cancel, with Cancel focused (question_view).
 		if doc.modified {
-			if plat.confirm_discard(w.hwnd, doc_display_name(doc)) != .Discard {break}
+			question_ask(app, Question{kind = .Reload}, doc)
+			break
 		}
 		if !doc_reload(doc) {
-			plat.message_error(w.hwnd, "Could not re-read the file from disk.")
+			app_error(app, fmt.tprintf("Could not reload %s. The file could not be read.", doc_display_name(doc)))
 		}
 
 	case .Exit:
@@ -3208,39 +3238,17 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// second route to closing, not a second policy about unsaved work.
 		if _, slot, ok := menu_cmd_tab(app); ok {request_close_tab(app, slot, w)}
 	case .Tab_Close_Others:
-		// Backwards over the slots, and that is load-bearing: request_close_tab may
-		// remove a slot, and walking forward while the array shrinks under the index
-		// skips whatever moved into the gap. It may also be CANCELLED -- an unsaved
-		// tab whose dialog the user dismisses stays open -- so this cannot assume it
-		// ends with exactly one tab left.
-		//
-		// ONE MESSAGE FOR THE WHOLE LOOP, and that is a change of kind rather than
-		// of wording. Every failing save inside request_close_tab raises an error on
-		// the App, and the App holds exactly one message -- so N failures used to
-		// leave the last one, naming one file, and the user was told about a single
-		// failure when several tabs had refused to close. Counted here and stated as
-		// a count; the individual reason is still whatever the last one gave, which
-		// is the honest thing a one-slot notice can say.
+		// Backwards over the slots: request_close_tab may remove a slot. A clean tab
+		// closes now; each tab with unsaved text queues its own Close_Tab question
+		// (in this order, so the questions come up right to left as the message
+		// boxes did), and each is answered on its own -- Cancel on one keeps that
+		// tab and leaves the others' questions standing, as Cancel on one message
+		// box did. A save that fails is its own Error notice; they queue behind one
+		// another (notice.odin), so no failure is reported as "the last of N".
 		if keep, _, ok := menu_cmd_tab(app); ok {
-			failed, last := 0, ""
 			for i := len(app.docs) - 1; i >= 0; i -= 1 {
 				if app.docs[i] == nil || app.docs[i] == keep {continue}
-				before := app.docs[i]
 				request_close_tab(app, i, w)
-				// Still there = it did not close. That covers a failed save AND a
-				// cancelled dialog, which is right: both mean "this tab is still
-				// open", and only the former left an error behind to report.
-				if i < len(app.docs) && app.docs[i] == before && app_error_active(app) {
-					failed += 1
-					// CLONED, not aliased. app.notice is heap-owned and app_note frees
-					// it before storing the next one, so holding the slice across
-					// another failing iteration would read freed memory -- and the
-					// summary below is built from it after the loop.
-					last = strings.clone(app.notice, context.temp_allocator)
-				}
-			}
-			if failed > 1 {
-				app_error(app, fmt.tprintf("%d tabs could not be closed. Last: %s", failed, last))
 			}
 		}
 	case .Open_Themes_Folder:
