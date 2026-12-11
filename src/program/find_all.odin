@@ -141,7 +141,7 @@ find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) 
 	noun := "tab" if t.tabs == 1 else "tabs"
 	if t.total == 0 {
 		if t.partial {return "", false} // still counting: no number yet, like one tab
-		return "0 / 0", true
+		return "No matches", true
 	}
 	if f.current >= 0 && f.current < len(f.matches) {
 		return fmt.tprintf("%d of %d%s in %d %s", t.before + f.current + 1, t.total, plus, t.tabs, noun), false

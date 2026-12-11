@@ -1416,15 +1416,38 @@ when NEWTPAD_TESTS {
 
 		if doc.kind != .Text {return out}
 
-		// The find bar: its replace-row buttons and its control row.
+		// The find card (Hearth batch 6): find_card, the producer the draw, the
+		// press, the pointer and the obstruction read. The card's own box first (a
+		// press anywhere in it is the card's), then each control.
 		if doc.find.active {
-			abuf: [8]Find_Action
-			for a, k in find_actions(doc, text, W, abuf[:]) {
-				add(&out, fmt.tprintf("find.action[%d]", k), a.x, a.y, a.w, a.h, "command", a.cmd, k, a.label)
+			V := find_card(doc, text, W, find_env(app, doc))
+			if V.shown {
+				add(&out, "find.card", V.card.x, V.card.y, V.card.w, V.card.h, "eaten")
+				add(&out, "find.field", V.field.x, V.field.y, V.field.w, V.field.h, "field", .None, 0, string(doc.find.query[:]))
+				add(&out, "find.prev", V.prev.x, V.prev.y, V.prev.w, V.prev.h, "command", .Find_Step_Prev)
+				add(&out, "find.next", V.next.x, V.next.y, V.next.w, V.next.h, "command", .Find_Step_Next)
+				add(&out, "find.options", V.options.x, V.options.y, V.options.w, V.options.h, "menu_open", .None, -1, "Options")
+				add(&out, "find.close", V.close.x, V.close.y, V.close.w, V.close.h, "command", .Find_Close)
+				for k in 0 ..< V.n_chips {
+					ch := V.chips[k]
+					add(&out, fmt.tprintf("find.chip[%d]", k), ch.box.x, ch.box.y, ch.box.w, ch.box.h, "menu_open", .None, k, V.chip_label[k])
+					if ch.x.w > 0 {add(&out, fmt.tprintf("find.chip[%d].x", k), ch.x.x, ch.x.y, ch.x.w, ch.x.h, "command", V.chip_cmd[k], k, V.chip_label[k])}
+				}
+				if V.r_field.w > 0 {add(&out, "find.replace_field", V.r_field.x, V.r_field.y, V.r_field.w, V.r_field.h, "field", .None, 1, string(doc.find.replace[:]))}
+				acts := [2]Command_Id{.Find_Replace_One, .Find_Replace_All}
+				names := [2]string{"Replace", "Replace all"}
+				for k in 0 ..< 2 {
+					a := V.acts[k]
+					if a.w > 0 {add(&out, fmt.tprintf("find.action[%d]", k), a.x, a.y, a.w, a.h, "command", acts[k], k, names[k])}
+				}
+				add(&out, "find.link", V.link.x, V.link.y, V.link.w, V.link.h, "command", .Find_Toggle_Filter, -1, V.link_label)
 			}
-			cbuf: [FIND_CTL_MAX]Find_Ctl
-			for ctl, k in find_controls(doc, text, W, find_scope(app), &cbuf) {
-				add(&out, fmt.tprintf("find.ctl[%d]", k), ctl.x, ctl.y, ctl.w, ctl.h, "command", ctl.cmd, k, ctl.label if ctl.label != "" else fmt.tprintf("%v", ctl.cmd))
+			B := filter_band(doc, text, W)
+			if B.shown {
+				add(&out, "band", B.band.x, B.band.y, B.band.w, B.band.h, "eaten", .None, -1, filter_banner_text(doc))
+				if B.sw.w > 0 {add(&out, "band.switch", B.sw.x, B.sw.y, B.sw.w, B.sw.h, "command", .Filter_Context_Toggle, -1, B.sw_label)}
+				if B.link.w > 0 {add(&out, "band.show_all", B.link.x, B.link.y, B.link.w, B.link.h, "command", .Find_Toggle_Filter, -1, B.link_label)}
+				add(&out, "band.close", B.close.x, B.close.y, B.close.w, B.close.h, "command", .Find_Close)
 			}
 		}
 
