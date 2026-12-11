@@ -210,6 +210,11 @@ window_nc_hit :: proc "contextless" (w: ^Window, x, y: i32, zoomed: bool) -> int
 			return HT_RIGHT
 		}
 	}
+	// An open menu panel first: see popup_controls.
+	for i in 0 ..< min(int(w.popup_count), len(w.popup_controls)) {
+		r := w.popup_controls[i]
+		if x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1 {return HT_CLIENT}
+	}
 	if y < w.titlebar_h {
 		// The caption buttons, from the platform's own width (it must answer
 		// before the program has drawn anything). HTMAXBUTTON is what makes
@@ -446,6 +451,11 @@ Window :: struct {
 	caption_row_h:    i32,
 	caption_controls: [CAPTION_CONTROLS_MAX]Caption_Rect,
 	caption_count:    i32,
+	// The open menu panels (Hearth batch 4), HTCLIENT ahead of everything above:
+	// a bar menu hangs 4 px into the title area by spec, and those pixels are the
+	// panel's even where they lie over a caption button's column.
+	popup_controls:   [4]Caption_Rect,
+	popup_count:      i32,
 	// This window's DPI (clamped, never 0). 96 == 100%.
 	dpi:          u32,
 	// Set when the DPI changed this frame; the program recomputes its layout

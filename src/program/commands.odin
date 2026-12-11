@@ -273,6 +273,15 @@ Command_Id :: enum u8 {
 	Open_Recent,
 	// Find in All Tabs (find_all.odin): the find bar's scope chip, Alt+A.
 	Find_Toggle_All_Tabs,
+	// Hearth batch 4: the submenu widget and the rows that set a state. Menu_Sub
+	// opens the row's submenu; the three *_Set rows carry their value in
+	// Menu_Item.payload.
+	Menu_Sub,
+	Menu_First,
+	Menu_Last,
+	Md_View_Set,
+	File_Type_Set,
+	Theme_Set,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -487,6 +496,15 @@ command_table := [Command_Id]Command {
 	.Reopen_Closed_Tab        = {"Reopen Closed Tab", "Tabs", .Active},
 	.Open_Recent              = {"Open Recent…", "File", .Active},
 	.Find_Toggle_All_Tabs     = {"Find: All Tabs", "Search", .Active},
+	// .Menu: a submenu row, and the three rows that set a value from a submenu
+	// (Markdown view, File type, Theme). Each needs the row it was picked from --
+	// its payload -- so none of them has a meaning in the palette or keys.txt.
+	.Menu_Sub                 = {title = "Menu: Open Submenu", category = "View", target = .Menu},
+	.Menu_First               = {"Menu: First Item", "View", .Active},
+	.Menu_Last                = {"Menu: Last Item", "View", .Active},
+	.Md_View_Set              = {title = "Markdown View", category = "View", target = .Menu},
+	.File_Type_Set            = {title = "File Type", category = "View", target = .Menu},
+	.Theme_Set                = {title = "Theme", category = "View", target = .Menu},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -615,6 +633,8 @@ default_bindings := []Binding {
 	{.Down, false, false, .Menu, .Menu_Item_Next},
 	{.Up, false, false, .Menu, .Menu_Item_Prev},
 	{.Enter, false, false, .Menu, .Menu_Activate},
+	{.Home, false, false, .Menu, .Menu_First},
+	{.End, false, false, .Menu, .Menu_Last},
 	// Backspace edits the filter dropdown's search box, and does nothing at all on
 	// every other menu. It is a MENU command rather than a .Menu-context binding of
 	// .Backspace because main.odin closes the menu on any non-menu chord -- binding
@@ -1708,6 +1728,39 @@ leave_table_view :: proc(doc: ^Document) {
 	table_view_reset(doc)
 }
 
+// Set a document's Markdown view. Ctrl+M's cycle and View > Markdown view (Hearth
+// batch 4) both come through here, so a mode change has one set of consequences.
+md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
+	if doc == nil || m == doc.md_mode {return}
+	if doc.md_mode == .Off {
+		// The other half of the mutual exclusion .Toggle_Table enforces.
+		// Through leave_table_view, not doc.table = false: an in-cell
+		// edit left dangling here would keep a byte span nothing will
+		// ever splice, and the fitted widths would be reused against
+		// content that has moved on.
+		leave_table_view(doc)
+		doc.top = base.pt_line_start(&doc.pt, doc.top)
+	}
+	doc.md_mode = m
+	// Split makes doc_wraps true, so it changes what a rectangle's
+	// (line start, cell) pair means exactly the way Alt+Z does. Cleared for every
+	// mode transition, not just the one into Split: leaving Split re-narrows the
+	// meaning the other way. block.odin's four operations refuse under doc_wraps
+	// too (block_stale_view), but this is the one place that removes the stale
+	// rectangle the user would otherwise still see highlighted.
+	if block_active(doc) {block_clear(doc)}
+	// Learn the family default so the next file of this type opens the same
+	// way. Gated on remember_views: with it off the Settings value is a pin,
+	// not a running average of what you last did. Also gated on the type
+	// coming from the EXTENSION: doc_is_markdownish is true for an untitled
+	// buffer, so without this an untitled Ctrl+M would teach the family a
+	// default from a buffer that was never actually markdown.
+	if app.settings.remember_views && doc.type_src == .Extension && doc_is_markdownish(doc) {
+		app.settings.md_default = doc.md_mode
+		settings_save(app.settings)
+	}
+}
+
 // Was this command invoked BY NAME -- a palette row, a menu row, a status-bar
 // cell, a find-bar button -- rather than by pressing its chord?
 //
@@ -1853,6 +1906,11 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 		return .Pass
 	// The scope chip: bar state, no caret, no byte.
 	case .Find_Toggle_All_Tabs:
+		return .Pass
+	// Hearth batch 4's menu verbs and value rows: the menu's own state, a view
+	// mode (Md_View_Set, as Toggle_Preview), the file type (as Set_File_Type)
+	// and the theme -- never the caret or a byte.
+	case .Menu_Sub, .Menu_First, .Menu_Last, .Md_View_Set, .File_Type_Set, .Theme_Set:
 		return .Pass
 	// The grid's, guarded on doc.table (inert while the filter list owns a text view).
 	case .Table_Sort_Asc, .Table_Sort_Desc, .Table_Sort_Then_Asc, .Table_Sort_Then_Desc, .Table_Sort_Remove, .Table_Sort_Clear,
@@ -2860,46 +2918,40 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// what the frame's sync then maps onto it, so turning the preview on lands
 		// it on the block the caret's line is in.
 		if doc.kind == .Text && doc_can_markdown(doc) {
+			next := Md_Mode.Preview
 			switch doc.md_mode {
 			case .Off:
-				doc.md_mode = .Preview
-				// The other half of the mutual exclusion .Toggle_Table enforces.
-				// Through leave_table_view, not doc.table = false: an in-cell
-				// edit left dangling here would keep a byte span nothing will
-				// ever splice, and the fitted widths would be reused against
-				// content that has moved on.
-				leave_table_view(doc)
-				doc.top = base.pt_line_start(&doc.pt, doc.top)
+				next = .Preview
 			case .Preview:
-				doc.md_mode = .Split
+				next = .Split
 			case .Split:
-				doc.md_mode = .Off
+				next = .Off
 			}
-			// Split makes doc_wraps true, so it changes what a rectangle's
-			// (line start, cell) pair means exactly the way Alt+Z does -- and
-			// .Toggle_Wrap has always cleared the block for that reason while
-			// this case did not. Cleared for every mode transition, not just
-			// the one into Split: leaving Split re-narrows the meaning the
-			// other way, and a rectangle that was live across the whole cycle
-			// has been drawn against visual rows the entire time. block.odin's
-			// four operations refuse under doc_wraps too (block_stale_view),
-			// but this is the one place that removes the stale rectangle the
-			// user would otherwise still see highlighted.
-			if block_active(doc) {block_clear(doc)}
-			// Learn the family default so the next file of this type opens the same
-			// way. Gated on remember_views: with it off the Settings value is a pin,
-			// not a running average of what you last did. Also gated on the type
-			// coming from the EXTENSION: doc_is_markdownish is true for an untitled
-			// buffer, so without this an untitled Ctrl+M would teach the family a
-			// default from a buffer that was never actually markdown.
-			if app.settings.remember_views && doc.type_src == .Extension && doc_is_markdownish(doc) {
-				app.settings.md_default = doc.md_mode
-				settings_save(app.settings)
-			}
+			md_view_set(app, doc, next)
 		} else if doc.kind == .Text {
 			// The same silence as Ctrl+T's, on Ctrl+M: say which type closed the gate.
 			app_note(app, fmt.tprintf("[NO PREVIEW FOR %s - set View > File Type… to Markdown]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
 		}
+	case .Md_View_Set:
+		// View > Markdown view > Write / Split / Read (Hearth batch 4): the mode
+		// the picked row names, through the one writer Ctrl+M's cycle uses.
+		if doc.kind == .Text && doc_can_markdown(doc) {
+			md_view_set(app, doc, Md_Mode(clamp(app.menu.ctx_payload, 0, len(Md_Mode) - 1)))
+		}
+	case .File_Type_Set:
+		// View > File type > a type, or "Detect automatically" (payload -1): the
+		// palette pick's two writers, so the menu and the list cannot disagree.
+		if doc.kind == .Text {
+			p := app.menu.ctx_payload
+			remembered := doc_type_detect(doc) if p < 0 else doc_type_set_user(doc, File_Type(clamp(p, 0, len(File_Type) - 1)))
+			if !remembered {app_error(app, "Could not remember the file type: the settings folder is not writable")}
+		}
+	case .Theme_Set:
+		// View > Theme > a name: what the Settings row does, by name.
+		menu_theme_apply(app, app.menu.ctx_payload)
+	case .Menu_Sub:
+	// A submenu row picked: menu_run_pick opens the submenu and never dispatches
+	// this. Here only so the switch stays total over the ids that reach it.
 
 	// --- command palette ---
 	case .Palette_Open:
@@ -2998,40 +3050,15 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		plat.window_request_close(w)
 
 	// --- menu bar ---
-	case .Menu_Close:
-		// Unwind one level: an open dropdown closes to bar mode, bar mode exits.
-		if app.menu.open >= 0 {
-			app.menu.open = -1
-			app.menu.item = -1
-		} else {
-			menu_close(app)
-		}
-	case .Menu_Next, .Menu_Prev:
-		// A context menu has no neighbours on a bar: Left/Right do nothing on one
-		// rather than swapping it for File (there are no submenus in V1).
-		if app.menu.ctx {break}
-		d := 1 if cmd == .Menu_Next else -1
-		if app.menu.open >= 0 {
-			menu_open_at(app, (app.menu.open + d + len(menus)) % len(menus))
-		} else {
-			menu_open_at(app, 0 if d > 0 else len(menus) - 1)
-		}
+	case .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_First, .Menu_Last, .Menu_Activate:
+		// The menu's keys, one level at a time over the open chain (menu_key,
+		// menu.odin): Esc and Left close a submenu before anything else, Right and
+		// Enter open one.
+		menu_key(app, cmd, ev, w, t, rows)
 	case .Menu_Search_Back:
 		// Returns false on every menu that has no search box, and on an empty one.
 		// Nothing else happens either way: a Backspace over a menu is not an edit.
 		menu_filter_query_back(app)
-	case .Menu_Item_Next, .Menu_Item_Prev:
-		d := 1 if cmd == .Menu_Item_Next else -1
-		if app.menu.ctx {
-			// The context menu's OWN rows. This arm was missing, so the `open < 0`
-			// test below took a context menu for the bare bar and Down replaced it
-			// with the File menu.
-			app.menu.item = menu_step_items(app, app.menu.ctx_items, app.menu.item, d)
-		} else if app.menu.open < 0 {
-			menu_open_at(app, 0) // Down on the bar opens the first menu
-		} else {
-			app.menu.item = menu_step(app, app.menu.open, app.menu.item + d, d)
-		}
 	// --- undo history ---
 	case .History_Open:
 		menu_close(app)
@@ -3205,18 +3232,6 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 
 	case .Context_Menu:
 		context_menu_key(app, t, w)
-	case .Menu_Activate:
-		// A context menu too: `open` is -1 on one, and gating on it alone is why
-		// Enter on a context menu used to do nothing at all.
-		if (app.menu.open >= 0 || app.menu.ctx) && app.menu.item >= 0 && app.menu.item < len(menu_items(app)) {
-			// Through menu_items(app), not menus[app.menu.open].items directly --
-			// one item source for the whole menu package -- and through
-			// menu_run_pick, the SAME route a click takes: it closes first (the item
-			// may open the palette) and re-imposes a context menu's target.
-			it := menu_items(app)[app.menu.item]
-			if item_enabled(app, it) {menu_run_pick(app, it, ev, w, t, rows)}
-		}
-
 	// --- find mode ---
 	case .Find_Close:
 		find_close(doc)

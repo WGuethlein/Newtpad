@@ -1,0 +1,166 @@
+// `odin test src/ui -collection:src=src` -- menu_panel_layout without a window:
+// the width rule, placement and flips, the work-area margin, scrolling, and that
+// the rows it hands out are the rows menu_panel_row_at answers for.
+package ui
+
+import "core:fmt"
+import "core:testing"
+
+@(private = "file")
+MMX :: Menu_Metrics {
+	row_h = 30, sep_h = 11, head_h = 28, border = 1, pad = 6, row_pl = 8, row_pr = 10,
+	icon = 16, icon_gap = 10, hint_gap = 28, sub_w = 28, min_w = 220, max_w = 480,
+	edge = 8, drop_gap = 4, drop_dx = -2, sub_gap = 4, lane = 12, bar_w = 8, bar_in = 3, thumb_min = 15,
+}
+
+@(private = "file")
+rows_of :: proc(n_items, sep_every: int, sub := false) -> []Menu_Row_In {
+	out := make([dynamic]Menu_Row_In, context.temp_allocator)
+	for i in 0 ..< n_items {
+		if sep_every > 0 && i > 0 && i % sep_every == 0 {append(&out, Menu_Row_In{kind = .Separator})}
+		append(&out, Menu_Row_In{kind = .Item, label_w = 60 + f32(i % 5) * 9, hint_w = 40 if i % 2 == 0 else 0, has_sub = sub && i == 1})
+	}
+	return out[:]
+}
+
+// Every invariant one panel must hold.
+@(private = "file")
+check_panel :: proc(t: ^testing.T, P: Menu_Panel, in_: Menu_Panel_In, where_: string) {
+	m := MMX
+	wk := in_.work
+	inside := P.box.x >= wk.x + m.edge - 0.5 && P.box.y >= wk.y + m.edge - 0.5 &&
+		P.box.x + P.box.w <= wk.x + wk.w - m.edge + 0.5 && P.box.y + P.box.h <= wk.y + wk.h - m.edge + 0.5
+	testing.expectf(t, inside, "%s: the panel %v leaves the work area %v (edge %v)", where_, P.box, wk, m.edge)
+	// Whole pixels.
+	for v in ([]f32{P.box.x, P.box.y, P.box.w, P.box.h}) {
+		testing.expectf(t, v == f32(int(v)), "%s: panel edge %v is not on a whole pixel", where_, v)
+	}
+	// Each shown row answers for itself at its middle, a separator for nothing,
+	// and the rows stack without gaps inside the view.
+	y := P.view.y
+	for o in P.rows {
+		testing.expectf(t, o.r.y == y, "%s: row %d at %v, want %v (no gaps)", where_, o.i, o.r.y, y)
+		y += o.r.h
+		got := menu_panel_row_at(P, o.r.x + o.r.w * 0.5, o.r.y + o.r.h * 0.5)
+		testing.expectf(t, got == o.i, "%s: row %d hit-tests as %d at its middle", where_, o.i, got)
+		testing.expectf(t, o.r.y + o.r.h <= P.view.y + P.view.h + 0.01, "%s: row %d runs below the view", where_, o.i)
+	}
+	if P.count < len(in_.rows) {
+		testing.expectf(t, P.vbar.shown, "%s: %d of %d rows shown and no scrollbar", where_, P.count, len(in_.rows))
+		lx := P.vbar.lane_x + 1
+		for o in P.rows {
+			testing.expectf(t, menu_panel_row_at(P, lx, o.r.y + 1) == -1, "%s: the scrollbar lane hit-tests as row %d", where_, o.i)
+		}
+	}
+}
+
+@(test)
+menu_width_rule :: proc(t: ^testing.T) {
+	m := MMX
+	rows := []Menu_Row_In{{kind = .Item, label_w = 100, hint_w = 50}, {kind = .Item, label_w = 150}}
+	w := menu_panel_width(rows, m, 2000)
+	// 2 border + 12 pad + 8 + 16 + 10 + 150 + 10 + 28 + 50 = 286
+	testing.expectf(t, w == 286, "width %v, want 286", w)
+	rows[0].has_sub = true
+	testing.expectf(t, menu_panel_width(rows, m, 2000) == 286 + 28, "a submenu adds its column")
+	small := []Menu_Row_In{{kind = .Item, label_w = 10}}
+	testing.expectf(t, menu_panel_width(small, m, 2000) == 220, "min 220")
+	huge := []Menu_Row_In{{kind = .Item, label_w = 900}}
+	testing.expectf(t, menu_panel_width(huge, m, 2000) == 480, "max 480")
+	testing.expectf(t, menu_panel_width(huge, m, 300) == 284, "max is the work width - 16")
+}
+
+@(test)
+menu_bar_dropdown_placement :: proc(t: ^testing.T) {
+	rows := rows_of(13, 4)
+	out := make([]Menu_Row_Out, len(rows), context.temp_allocator)
+	title := Rect{60, 7, 40, 26}
+	for W in ([]f32{1280, 640, 360}) {
+		for H in ([]f32{720, 400, 240}) {
+			in_ := Menu_Panel_In{rows = rows, anchor = title, kind = .Below, work = {0, 0, W, H}, no_flip_up = true}
+			P := menu_panel_layout(in_, MMX, out)
+			where_ := fmt.tprintf("bar %vx%v", W, H)
+			check_panel(t, P, in_, where_)
+			testing.expectf(t, P.box.y == 37, "%s: top %v, want title bottom + 4 = 37", where_, P.box.y)
+			if W >= 640 {testing.expectf(t, P.box.x == 58, "%s: left %v, want title left - 2", where_, P.box.x)}
+		}
+	}
+}
+
+@(test)
+menu_context_flips :: proc(t: ^testing.T) {
+	rows := rows_of(6, 3)
+	out := make([]Menu_Row_Out, len(rows), context.temp_allocator)
+	W, H := f32(800), f32(600)
+	// Room on both sides: opens at the point.
+	in_ := Menu_Panel_In{rows = rows, anchor = {300, 200, 0, 0}, kind = .Point, work = {0, 0, W, H}}
+	P := menu_panel_layout(in_, MMX, out)
+	check_panel(t, P, in_, "point")
+	testing.expect(t, P.box.x == 300 && P.box.y == 200 && !P.flip_x && !P.flip_y, "opens at the point")
+	// Near the right edge: flips LEFT, its right edge at the pointer.
+	in_.anchor = {W - 30, 200, 0, 0}
+	P = menu_panel_layout(in_, MMX, out)
+	check_panel(t, P, in_, "point right")
+	testing.expectf(t, P.flip_x && P.box.x + P.box.w == W - 30, "flips left at the right edge (%v)", P.box)
+	// Near the bottom: flips UP, its bottom edge at the pointer.
+	in_.anchor = {300, H - 20, 0, 0}
+	P = menu_panel_layout(in_, MMX, out)
+	check_panel(t, P, in_, "point bottom")
+	testing.expectf(t, P.flip_y && P.box.y + P.box.h == H - 20, "flips up at the bottom (%v)", P.box)
+}
+
+@(test)
+menu_submenu_placement :: proc(t: ^testing.T) {
+	m := MMX
+	rows := rows_of(5, 0)
+	out := make([]Menu_Row_Out, len(rows), context.temp_allocator)
+	parent := Rect{107, 300, 250, 30} // a parent row
+	in_ := Menu_Panel_In{rows = rows, anchor = parent, kind = .Side, work = {0, 0, 1280, 720}}
+	P := menu_panel_layout(in_, m, out)
+	check_panel(t, P, in_, "sub")
+	testing.expectf(t, P.rows[0].r.y == parent.y, "the first sub row lines up with its parent (%v vs %v)", P.rows[0].r.y, parent.y)
+	testing.expectf(t, P.view.x == parent.x + parent.w + m.sub_gap, "the sub's content starts 4 right of the parent row (%v)", P.view.x)
+	// At the right edge it flips to the parent's left.
+	in_.anchor = {1000, 300, 250, 30}
+	P = menu_panel_layout(in_, m, out)
+	check_panel(t, P, in_, "sub flipped")
+	testing.expectf(t, P.flip_x && P.view.x + P.view.w == 1000 - m.sub_gap, "flipped: content ends 4 left of the parent row (%v)", P.view)
+	// At the bottom it slides up and stays inside.
+	in_.anchor = {107, 700, 250, 30}
+	P = menu_panel_layout(in_, m, out)
+	check_panel(t, P, in_, "sub bottom")
+	// A narrow window with room on neither side: it hangs from the right edge and
+	// leaves the parent row's left part (its label) uncovered.
+	in_.anchor = {39, 300, 240, 30}
+	in_.work = {0, 0, 480, 800}
+	P = menu_panel_layout(in_, m, out)
+	check_panel(t, P, in_, "sub narrow")
+	testing.expectf(t, P.box.x + P.box.w == 480 - m.edge && P.box.x > in_.anchor.x + 60, "narrow: the sub hangs from the right edge, clear of the parent's label (%v)", P.box)
+}
+
+@(test)
+menu_scrolls_when_short :: proc(t: ^testing.T) {
+	rows := rows_of(40, 4)
+	out := make([]Menu_Row_Out, len(rows), context.temp_allocator)
+	for top in ([]int{0, 5, 999}) {
+		in_ := Menu_Panel_In{rows = rows, anchor = {20, 7, 40, 26}, kind = .Below, work = {0, 0, 640, 240}, top = top, no_flip_up = true}
+		P := menu_panel_layout(in_, MMX, out)
+		check_panel(t, P, in_, fmt.tprintf("scroll top=%d", top))
+		testing.expectf(t, P.top <= P.last_top, "top clamps to the last full page (%d > %d)", P.top, P.last_top)
+		if top == 999 {testing.expectf(t, P.top + P.count == len(rows), "at the end the last row shows (%d+%d of %d)", P.top, P.count, len(rows))}
+	}
+	// The resolver brings an item into view and stops there.
+	h := f32(150)
+	for item in ([]int{0, 10, 30, len(rows) - 1}) {
+		top := menu_resolve_top(0, item, rows, h, MMX)
+		n := menu_rows_fitting(rows, top, h, MMX)
+		testing.expectf(t, item >= top && item < top + n, "resolve_top: item %d in [%d, %d)", item, top, top + n)
+	}
+}
+
+@(test)
+menu_triangle :: proc(t: ^testing.T) {
+	a, b, c := [2]f32{0, 0}, [2]f32{10, -5}, [2]f32{10, 20}
+	testing.expect(t, point_in_triangle({5, 2}, a, b, c), "inside")
+	testing.expect(t, !point_in_triangle({5, 15}, a, b, c), "outside")
+}

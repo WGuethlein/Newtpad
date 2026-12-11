@@ -1297,66 +1297,78 @@ when NEWTPAD_TESTS {
 		// is up it is the whole table.
 		if app.palette.active {
 			l := palette_layout(app, W, H)
-			if app.palette.mode == .Tabs || app.palette.mode == .Commands {
-				for k in 0 ..< l.nres {
-					y := l.y0 + l.qh + f32(k) * l.rowh
-					idx := palette_row_at(app, l.x0 + l.w * 0.5, y + l.rowh * 0.5, W, H)
-					if idx < 0 {continue}
-					r := app.palette.results[idx]
-					tabs_mode := app.palette.mode == .Tabs
-					label := tab_label(app, app.docs[r.slot]) if tabs_mode else command_table[r.cmd].title
-					add(&out, fmt.tprintf("palette.row[%d]", k), l.x0, y, l.w, l.rowh, "palette_pick", .Palette_Confirm, idx, label, pick_cmd = .None if tabs_mode else r.cmd, pick_slot = r.slot if tabs_mode else -1)
+			// Every shown RESULT row, from the layout's own rects: `palette.row[k]`
+			// with k the result index (headings, messages and help lines are not
+			// rows). A command row in the unprefixed palette picks a command.
+			for o in l.P.rows {
+				if o.kind != .Item || o.i >= len(app.palette.disp) {continue}
+				idx := app.palette.disp[o.i].res
+				if idx < 0 || idx >= len(app.palette.results) {continue}
+				r := app.palette.results[idx]
+				label := ""
+				pick_cmd := Command_Id.None
+				pick_slot := -1
+				#partial switch app.palette.mode {
+				case .Commands:
+					label, pick_cmd = command_table[r.cmd].title, r.cmd
+				case .Tabs:
+					if r.is_cmd {
+						label, pick_cmd = command_table[r.cmd].title, r.cmd
+					} else if r.slot >= 0 && r.slot < len(app.docs) && app.docs[r.slot] != nil {
+						label, pick_slot = tab_label(app, app.docs[r.slot]), r.slot
+					}
+				case .Pick:
+					if app.palette.pick == .Recent_Files && r.item >= 0 && r.item < len(app.palette.recent) {
+						label = app.palette.recent[r.item]
+					} else if app.palette.pick == .File_Type {
+						label = "Detect from content" if r.item == PICK_DETECT else FILE_TYPES[File_Type(r.item)].name
+					}
+				case .Goto:
+					label = fmt.tprintf("Go to line %s", string(app.palette.query[1:]))
 				}
-			}
-			add(&out, "palette.query", l.x0, l.y0, l.w, l.qh, "palette_stays_open")
+				add(&out, fmt.tprintf("palette.row[%d]", idx), o.r.x, o.r.y, o.r.w, o.r.h, "palette_pick", .Palette_Confirm, idx, label, pick_cmd = pick_cmd, pick_slot = pick_slot)
+			}			add(&out, "palette.query", l.P.input.x, l.P.input.y, l.P.input.w, l.P.input.h, "palette_stays_open")
 			add(&out, "palette", l.x0, l.y0, l.w, l.h, "palette_stays_open")
 			return out
 		}
 
-		// An open dropdown (a bar menu or a context menu): the panel and every row
-		// straight from menu_layout, the one producer the draw, menu_item_at and
-		// menu_dropdown_hit all read. It used to probe menu_item_at over
-		// menu_dropdown_rect's box, which starts 1 px above the rows (they begin at
-		// items_y0 = y0 + sx(1)), so the last row of an unscrolled menu that exactly
-		// fills the box fell outside the probe and was not reported.
-		// menu.odin's file-private menu_dropdown_active, restated: a dropdown is
-		// open (bar or context), not just Alt-tap keyboard mode.
-		if app.menu.open >= 0 || app.menu.ctx {
-			L := menu_layout(text, app, W, H)
-			items := menu_items(app)
-			// A CONTEXT menu has its own names (spec §6): `ctxmenu.item[k]` with k the
-			// index into the item slice, separators INCLUDED and reported `sep`, so an
-			// index means the same row of a surface's menu every time it opens. A bar
-			// dropdown keeps `menu.item[k]` (command rows only). One loop over the one
-			// producer either way -- a second producer is what this table exists to
-			// rule out.
+		// An open dropdown (a bar menu, ☰'s root list or a context menu) and any
+		// submenus open beside it: every panel and every row straight from
+		// menu_chain, the one producer the draw, the hit-test and the hover read.
+		// Rows are the row RECTS (inside the panel's padding, the lane excluded).
+		if app.menu.open >= 0 || app.menu.ctx || app.menu.root {
+			C := menu_chain(text, app, W, H)
 			ctx := app.menu.ctx
-			for r in L.rows {
-				it := items[r.i]
-				// The lane is not the row (menu_item_at excludes it), so neither is the rect.
-				if ctx {
+			// Level 0 keeps its old names -- `ctxmenu.item[k]` (k the index into the
+			// item slice, separators INCLUDED and reported `sep`, so an index means
+			// the same row every time it opens) and `menu.item[k]` (command rows
+			// only). A submenu at level n is `<root>.sub[n].item[k]`, indexed the
+			// same way as its level-0 sibling.
+			root := "ctxmenu" if ctx else "menu"
+			for lv in 0 ..< C.n {
+				L := C.L[lv]
+				pre := root if lv == 0 else fmt.tprintf("%s.sub[%d]", root, lv)
+				hover := menu_level_hover(app, lv)^
+				kbd := menu_level_item(app, lv)^
+				for r in L.rows {
+					it := L.items[r.i]
+					rr, _ := ui.menu_panel_row_rect(L.P, r.i)
+					label := menu_row_label(app, it)
 					if it.cmd == .None {
-						// A rule, or the column filter's search label: both pick nothing
-						// and leave the menu open.
-						append(&out, Drive_Rect{name = fmt.tprintf("ctxmenu.item[%d]", r.i), x = L.x0, y = r.y, w = L.w - L.lane, h = r.h, effect = "menu_stays_open", slot = r.i, label = it.text, enabled = false, menu_row = true, sep = it.text == "", pick_slot = -1})
+						if !ctx && lv == 0 {continue} // separators and labels pick nothing
+						append(&out, Drive_Rect{name = fmt.tprintf("%s.item[%d]", pre, r.i), x = rr.x, y = rr.y, w = rr.w, h = rr.h, effect = "menu_stays_open", slot = r.i, label = label, enabled = false, menu_row = true, sep = label == "", pick_slot = -1})
 						continue
 					}
 					en := item_enabled(app, it)
-					append(&out, Drive_Rect{name = fmt.tprintf("ctxmenu.item[%d]", r.i), x = L.x0, y = r.y, w = L.w - L.lane, h = r.h, effect = "command" if en else "disabled", cmd = it.cmd, slot = r.i, label = menu_item_label(app, it) if menu_item_label(app, it) != "" else command_table[it.cmd].title, enabled = en, menu_row = true, hover = r.i == app.menu.hover, kbd = r.i == app.menu.item, pick_slot = -1})
-					continue
+					eff := "submenu" if it.cmd == .Menu_Sub else "command"
+					if !en {eff = "disabled"}
+					append(&out, Drive_Rect{name = fmt.tprintf("%s.item[%d]", pre, r.i), x = rr.x, y = rr.y, w = rr.w, h = rr.h, effect = eff, cmd = it.cmd, slot = r.i, label = label if label != "" else command_table[it.cmd].title, enabled = en, menu_row = true, hover = r.i == hover, kbd = r.i == kbd, pick_slot = -1})
 				}
-				if it.cmd == .None {continue} // separators and the search row pick nothing
-				en := item_enabled(app, it)
-				add(&out, fmt.tprintf("menu.item[%d]", r.i), L.x0, r.y, L.w - L.lane, r.h, "command" if en else "disabled", it.cmd, r.i, menu_item_label(app, it), en)
-			}
-			if ctx {
-				if L.vbar.shown {add(&out, "ctxmenu.vbar", L.vbar.x, L.vbar.thumb_y, L.lane, L.vbar.thumb_h, "menu_stays_open")}
-				add(&out, "ctxmenu", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
-			} else {
-				add(&out, "menu.dropdown", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
+				if L.vbar.shown {add(&out, fmt.tprintf("%s.vbar", pre), L.vbar.x, L.vbar.thumb_y, L.lane, L.vbar.thumb_h, "menu_stays_open")}
+				panel := pre if ctx || lv > 0 else "menu.dropdown"
+				add(&out, panel, L.x0, L.y0, L.w, L.h, "menu_stays_open")
 			}
 		}
-
 		// The history panel, rows probed through history_row_at.
 		if app.history.open {
 			History_Probe :: struct {

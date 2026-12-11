@@ -579,7 +579,7 @@ theme_light :: proc() -> Theme {
 		.On_Match_Current = hx(0x1C1B1A), // 7.9
 		.Log_Error_Row   = hx(0xFBEDE9),
 		.Lift            = hxa(0x3C2C1C12),
-		.Scrim           = hxa(0x261E1657),
+		.Scrim           = hxa(0x3B2A1A33),
 		.Syn_Keyword     = {0.494, 0.306, 0.494, 1}, // #7E4E7E  violet
 		.Syn_String      = {0.231, 0.408, 0.408, 1}, // #3B6868  teal
 		.Syn_Number      = {0.565, 0.416, 0.231, 1}, // #906A3B  amber

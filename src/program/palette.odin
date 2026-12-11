@@ -17,6 +17,7 @@ import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
 import rd "src:renderer"
+import ui "src:ui"
 
 Palette_Mode :: enum {
 	Tabs,
@@ -52,6 +53,10 @@ Palette_Result :: struct {
 	cmd:   Command_Id, // Commands mode
 	slot:  int, // Tabs mode
 	item:  int, // Pick mode: PICK_DETECT, else int(File_Type)
+	// A COMMAND row in the unprefixed palette: a typed query searches open tabs
+	// and commands together, and the empty one lists the recently used commands
+	// above the tabs (spec §7.1).
+	is_cmd: bool,
 }
 
 // The File Type picker's first row: forget the user's answer, look again.
@@ -94,6 +99,22 @@ Palette :: struct {
 	recent_missing: [dynamic]bool,
 	// The query field's caret and selection (Hearth batch 2, chrome_field.odin).
 	fstate:         Field_State,
+	// The list as drawn (Hearth batch 4, spec §7.1): headings, results and
+	// messages in order. `top` indexes THIS, not `results`.
+	disp:           [dynamic]Palette_Disp,
+	// The window height the last frame's hover saw: the keyboard scroll resolves
+	// against the list height it allows (palette_settle).
+	work_h:         f32,
+	// The last three commands run from the palette, most recent first: the empty
+	// palette's "Recently used" section. Kept for the session only.
+	recent_cmds:    [3]Command_Id,
+	// The pointer's last position, and whether it has MOVED since the keyboard
+	// last acted: only a moving pointer takes the highlight (spec §6.2, one row
+	// highlighted at a time), so a pointer resting where a menu left it does not
+	// light a second row under the keyboard's.
+	ptr:            [2]i32,
+	ptr_ok:         bool,
+	ptr_moved:      bool,
 }
 
 // Case-insensitive subsequence match with fzf-style bonuses (consecutive run,
@@ -170,6 +191,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Jump, .Filter_Focus_List, .Filter_Focus_Field,
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
+	     .Menu_First, .Menu_Last,
 	     // The Apps key's verb: opens a menu at the caret, which from the palette
 	     // would be a menu opened where the user is not looking.
 	     .Context_Menu,
@@ -213,7 +235,8 @@ palette_open_pick :: proc(app: ^App, kind: Pick_Kind) {
 	for r, i in p.results {
 		if r.item == int(d.file_type) {
 			p.selected = i
-			p.top = palette_resolve_top(0, i, len(p.results), PALETTE_MAX_ROWS)
+			p.top = 0
+			palette_settle(app)
 			break
 		}
 	}
@@ -250,9 +273,11 @@ palette_recent_free :: proc(p: ^Palette) {
 
 palette_close :: proc(app: ^App) {
 	app.palette.active = false
+	app.palette.ptr_ok, app.palette.ptr_moved = false, false
 	app.palette.pick = .None
 	clear(&app.palette.query)
 	clear(&app.palette.results)
+	clear(&app.palette.disp)
 	palette_recent_free(&app.palette)
 }
 
@@ -333,7 +358,9 @@ palette_move :: proc(app: ^App, delta: int) {
 	// clamped to n-1 while the draw emitted at most PALETTE_MAX_ROWS rows, so with
 	// 62 commands the twelfth Down put the highlight on a row nobody could see --
 	// and Enter still ran it.
-	p.top = palette_resolve_top(p.top, p.selected, n, PALETTE_MAX_ROWS)
+	p.ptr_moved = false
+	p.hover = -1
+	palette_settle(app)
 }
 
 @(private = "file")
@@ -359,6 +386,7 @@ palette_recompute :: proc(app: ^App) {
 	// pointer is still over the list; leaving it stale draws a hover on a row the
 	// pointer is not on. (menu_set_items has the same rule for menu.item.)
 	p.hover = -1
+	p.ptr_moved = false // the keyboard acted: its row takes the highlight
 	q := string(p.query[:])
 	pat := q
 	p.mode = .Tabs
@@ -377,32 +405,87 @@ palette_recompute :: proc(app: ^App) {
 		pat = q[1:]
 	}
 
-	switch p.mode {
-	case .Commands:
+	clear(&p.disp)
+	// The rows a section adds: its heading, then its results from `from` on.
+	section :: proc(p: ^Palette, heading: string, from: int) {
+		if len(p.results) == from {return}
+		if heading != "" {append(&p.disp, Palette_Disp{kind = .Heading, res = -1, text = heading})}
+		for i in from ..< len(p.results) {append(&p.disp, Palette_Disp{kind = .Item, res = i})}
+	}
+	message :: proc(p: ^Palette, s: string) {append(&p.disp, Palette_Disp{kind = .Message, res = -1, text = s})}
+	cmd_offered :: proc(app: ^App, cmd: Command_Id) -> bool {
+		if !command_in_palette(cmd) {return false}
+		// Don't offer a view the active file can't enter (an untitled buffer can
+		// enter any; toggling OFF stays offered so you can always get back out).
+		d := app_active(app)
+		if cmd == .Toggle_Table && !doc_can_table(d) {return false}
+		if cmd == .Toggle_Preview && !doc_can_markdown(d) {return false}
+		return true
+	}
+	commands :: proc(app: ^App, p: ^Palette, pat: string, flag: bool) {
+		from := len(p.results)
 		for cmd in Command_Id {
-			if !command_in_palette(cmd) {continue}
-			// Don't offer a view the active file can't enter (an untitled buffer can
-			// enter any; toggling OFF stays offered so you can always get back out).
-			d := app_active(app)
-			if cmd == .Toggle_Table && !doc_can_table(d) {continue}
-			if cmd == .Toggle_Preview && !doc_can_markdown(d) {continue}
+			if !cmd_offered(app, cmd) {continue}
 			if s, ok := fuzzy_score(pat, command_table[cmd].title); ok {
-				append(&p.results, Palette_Result{score = s, used = app.cmd_used[cmd], cmd = cmd})
+				append(&p.results, Palette_Result{score = s, used = app.cmd_used[cmd], cmd = cmd, is_cmd = flag})
 			}
 		}
-		slice.sort_by(p.results[:], by_score)
-	case .Tabs:
-		for d, slot in app.docs {
-			if d == nil {continue}
-			if s, ok := fuzzy_score(pat, doc_display_name(d)); ok {
+		slice.sort_by(p.results[from:], by_score)
+	}
+	tabs :: proc(app: ^App, p: ^Palette, pat: string, skip_active: bool) {
+		from := len(p.results)
+		// Most recently active first (app.mru), then any slot it does not list.
+		seen := make(map[int]bool, context.temp_allocator)
+		order := make([dynamic]int, context.temp_allocator)
+		for s in app.mru {if s >= 0 && s < len(app.docs) && app.docs[s] != nil && !seen[s] {seen[s] = true;append(&order, s)}}
+		for d, s in app.docs {if d != nil && !seen[s] {append(&order, s)}}
+		for slot in order {
+			if skip_active && slot == app.active {continue}
+			if s, ok := fuzzy_score(pat, doc_display_name(app.docs[slot])); ok {
 				append(&p.results, Palette_Result{score = s, slot = slot})
 			}
 		}
-		slice.sort_by(p.results[:], by_score)
+		if pat != "" {slice.stable_sort_by(p.results[from:], by_score)}
+	}
+
+	// PAL_NOTHING: drawn as Nothing matches "x". with the query of the frame
+	// it is drawn in -- disp outlives the frame, so it holds no temp string.
+	switch p.mode {
+	case .Commands:
+		commands(app, p, pat, false)
+		section(p, "Commands", 0)
+		if len(p.results) == 0 {message(p, PAL_NOTHING)}
+	case .Tabs:
+		if pat == "" {
+			// Spec §7.1, empty query: "Recently used" (the last three commands run
+			// from the palette) then "Open tabs" (the other tabs, most recent first).
+			for c in p.recent_cmds {
+				if c != .None && cmd_offered(app, c) {append(&p.results, Palette_Result{cmd = c, is_cmd = true})}
+			}
+			section(p, "Recently used", 0)
+			from := len(p.results)
+			tabs(app, p, pat, true)
+			section(p, "Open tabs", from)
+			if len(p.results) == 0 {message(p, "Type to search commands and tabs.")}
+		} else {
+			// Typed: "Open tabs" then "Commands", each fuzzy-ranked.
+			tabs(app, p, pat, false)
+			section(p, "Open tabs", 0)
+			from := len(p.results)
+			commands(app, p, pat, true)
+			section(p, "Commands", from)
+			if len(p.results) == 0 {message(p, PAL_NOTHING)}
+		}
 	case .Goto:
-	// no list; Enter parses the number
+		// One row, "Go to line N", once N is a number; Enter parses the query.
+		if n, ok := strconv.parse_int(pat); ok && n > 0 {
+			append(&p.results, Palette_Result{})
+			section(p, "", 0)
+		} else if pat != "" {
+			message(p, "Type a line number.")
+		}
 	case .Help:
-	// static text; nothing to match
+		for h in PALETTE_HELP {append(&p.disp, Palette_Disp{kind = .Item, res = -1, text = h})}
 	case .Pick:
 		switch p.pick {
 		case .None:
@@ -420,6 +503,8 @@ palette_recompute :: proc(app: ^App) {
 				}
 			}
 			if pat != "" {slice.stable_sort_by(p.results[:], by_score)}
+			section(p, "", 0)
+			if len(p.results) == 0 {message(p, PAL_NOTHING)}
 		case .Recent_Files:
 			// The file name first, then the whole path, so `cfg` finds config.json
 			// and a folder name finds what is in it. Most recent first until
@@ -430,41 +515,50 @@ palette_recompute :: proc(app: ^App) {
 				if ok {append(&p.results, Palette_Result{score = s, item = i})}
 			}
 			if pat != "" {slice.stable_sort_by(p.results[:], by_score)}
+			section(p, "Recent files", 0)
+			if len(p.recent) == 0 {
+				message(p, "No recent files yet.")
+			} else if len(p.results) == 0 {
+				message(p, PAL_NOTHING)
+			}
 		}
 	}
 }
-
+// The old count cap, kept for the callers that still ask for "about a screen"
+// (the File Type picker's first scroll). The list itself is capped in PIXELS by
+// ui.palette_panel_layout (spec §7.1: "max 400 tall, then scroll").
 PALETTE_MAX_ROWS :: 12
 
-// The footer's resting state: what you can type here. Replaced by a live form
-// (palette_draw) the moment a prefix is typed. Named so the draw and any test
-// read the same string.
-PALETTE_LEGEND :: ">  command   ·   :  go to line   ·   ?  help"
+// The hint row with nothing typed (spec §7.1). Named so the draw and the tests
+// read one string.
+PALETTE_LEGEND :: "Type : and a number to go to a line"
 
-// The palette's geometry, computed once and consumed by the draw, the hit-test
-// and the hover. Two expressions in two procs is how every seam bug in this
-// codebase has started.
-Palette_Layout :: struct {
-	x0, y0, w, h: f32,
-	qh, rowh:     f32, // query field height, row height
-	hint:         f32, // the dimmed prefix-legend footer
-	nres:         int, // result rows actually drawn
-	// First result drawn. The list SCROLLS: nres caps how many rows fit, and
-	// without a first-row offset the selection could move past the last drawn row
-	// and vanish -- palette_move clamps to len(results)-1, the draw emitted
-	// min(len(results), PALETTE_MAX_ROWS), and with 62 commands pressing Down
-	// twelve times put the highlight on a row nobody could see while Enter still
-	// ran it. Running an unseen command is the failure; the missing highlight was
-	// only the symptom.
-	top:          int,
+// A Message row's text meaning "Nothing matches <the query>".
+PAL_NOTHING :: "\x01"
+
+// One line of the list as drawn: a section heading, a result, or a message.
+// `res` indexes Palette.results (-1 for a heading, a message, or a help line).
+Palette_Disp :: struct {
+	kind: ui.Palette_Row_Kind,
+	res:  int,
+	text: string, // a heading's or a message's text (static or temp)
 }
 
-// Scroll the minimum needed to keep `sel` inside a window of `max_rows`.
-//
-// PURE, and separate from the layout, so palettetest can drive it without a
-// device -- the same split settings_resolve_top and menu_resolve_top already use.
-// Clamped both ways: a `top` left over from a longer result set must not strand
-// the list past its own end when the query narrows.
+// The palette's geometry: ui.palette_panel_layout's panel plus the old names the
+// callers read. Computed once a frame, consumed by the draw, the hit test, the
+// hover and the driver.
+Palette_Layout :: struct {
+	x0, y0, w, h: f32,
+	qh, rowh:     f32, // the input row's height, an item row's height
+	hint:         f32, // the hint row's height
+	nres:         int, // display rows shown
+	top:          int, // the first display row shown
+	P:            ui.Palette_Panel,
+}
+
+// Scroll the minimum needed to keep `sel` inside a window of `max_rows` equal
+// rows. PURE; kept for palettetest's arithmetic checks (the list itself now
+// resolves through ui.palette_resolve_top, rows not being one height).
 palette_resolve_top :: proc(top, sel, n, max_rows: int) -> int {
 	if n <= max_rows {return 0}
 	t := clamp(top, 0, n - max_rows)
@@ -473,86 +567,75 @@ palette_resolve_top :: proc(top, sel, n, max_rows: int) -> int {
 	return clamp(t, 0, n - max_rows)
 }
 
-palette_layout :: proc(app: ^App, width, height: f32) -> Palette_Layout {
-	p := &app.palette
-	l: Palette_Layout
-	// UI spec 7: "560 wide". Reached 2026-08-04, and only reachable at all because
-	// the three sentence-length command titles came down the same day -- at 53
-	// characters "Remove Duplicate Lines (exact match, keeps the first)" put the
-	// floor near 700, which is where the old 720 came from.
-	//
-	// MEASURED, not assumed: palettetest computes the widest Commands row from the
-	// command table and asserts the box fits it. 514 needed against 560 at the time
-	// of writing, so there is 46px of headroom -- and if a future title eats it the
-	// assertion fails rather than the row clipping silently.
-	l.w = min(sx(560), width - sx(80))
-	// snap: a centred origin is a division by two, and half of an odd number is
-	// a half pixel -- which every glyph in the panel is then drawn from. See
-	// snap()'s own comment for what that looks like on screen.
-	l.x0 = snap((width - l.w) / 2)
-	// UI spec 7: "top edge 88px below the window top". Not arbitrary and not a
-	// taste call -- CHROME_TOP is TAB_STRIP_H (40) + MENU_BAR_H (30) = 70, so 88
-	// clears the chrome by 18. At the old 44 the palette's top edge was INSIDE the
-	// menu bar and drew over it.
-	//
-	// The WIDTH is deliberately left at 720 against the same line's 560. The 560 was
-	// unreachable while three command titles ran to 37-53 characters; those came
-	// down on 2026-08-04, but a palette row carries a label PLUS a category column
-	// PLUS an accelerator column, and nobody has measured the new worst case. Do
-	// that before narrowing it -- a clipped palette is worse than a wide one.
-	l.y0 = sx(88)
-	l.qh = sx(34)
-	l.rowh = sx(26)
-	l.nres = min(len(p.results), PALETTE_MAX_ROWS)
-	// READ, not resolved: p.top is settled in the input phase (palette_move,
-	// palette_recompute). Resolving it here would be scroll resolution inside
-	// the draw, which CLAUDE.md forbids outright -- and menu_scroll_to_item is
-	// already carrying that violation with a HANDOFF note owed against it.
-	l.top = clamp(p.top, 0, max(0, len(p.results) - PALETTE_MAX_ROWS))
-	// Every mode contributes its own height. Help draws a fixed list and produces
-	// no results, so sizing purely off nres left its text outside the box.
-	body_rows := f32(l.nres)
-	switch p.mode {
-	case .Goto:
-		body_rows = 1
-	case .Help:
-		body_rows = f32(len(PALETTE_HELP))
-	case .Tabs, .Commands, .Pick:
+palette_metrics :: proc() -> ui.Palette_Metrics {
+	mm := menu_metrics()
+	return {
+		w = sx(620), top = sx(64), input_h = sx(48), row_h = sx(34), head_h = sx(28), msg_h = sx(64),
+		pad = sx(6), list_max = sx(400), hint_h = sx(32), border = hairline(), edge = sx(16),
+		lane = mm.lane, bar_w = mm.bar_w, bar_in = mm.bar_in, thumb_min = mm.thumb_min,
 	}
-	// The prefix legend is a dimmed FOOTER row, per the 7 mockup, not a caption
-	// inside the input. The mockup shows it while a query is being typed, so it is
-	// permanent rather than an empty-state placeholder -- which is also what makes
-	// it discoverable, since the caption it replaces vanished the moment you typed.
-	l.hint = l.rowh
-	l.h = l.qh + body_rows * l.rowh + l.hint
-	return l
 }
 
-// Result row at client (x, y), or -1. Only the result list is clickable; the
-// query field and the Goto/Help bodies are not rows.
+palette_kinds :: proc(p: ^Palette) -> []ui.Palette_Row_Kind {
+	k := make([]ui.Palette_Row_Kind, len(p.disp), context.temp_allocator)
+	for d, i in p.disp {k[i] = d.kind}
+	return k
+}
+
+palette_layout :: proc(app: ^App, width, height: f32) -> Palette_Layout {
+	p := &app.palette
+	m := palette_metrics()
+	kinds := palette_kinds(p)
+	out := make([]ui.Palette_Row_Out, len(kinds), context.temp_allocator)
+	// READ, not resolved: p.top is settled in the input phase (palette_settle).
+	P := ui.palette_panel_layout(kinds, p.top, width, height, true, m, out)
+	return {
+		x0 = P.box.x, y0 = P.box.y, w = P.box.w, h = P.box.h,
+		qh = m.input_h, rowh = m.row_h, hint = P.hint.h,
+		nres = P.count, top = P.top, P = P,
+	}
+}
+
+// Bring the selected result's row (and its heading) into view. Input phase only:
+// palette_move, palette_recompute and palette_open_pick call it; the list's
+// height is the one palette_hover measured on the last frame.
+palette_settle :: proc(app: ^App) {
+	p := &app.palette
+	row := -1
+	for d, i in p.disp {if d.kind == .Item && d.res == p.selected && d.res >= 0 {row = i;break}}
+	kinds := palette_kinds(p)
+	wh := p.work_h if p.work_h > 0 else 2000
+	vh := ui.palette_view_h(kinds, wh, true, palette_metrics())
+	p.top = ui.palette_resolve_top(p.top, row, kinds, vh, palette_metrics())
+}
+
+// Result row at client (x, y), or -1. Only result rows are clickable: the input,
+// a heading, a message, a help line and the hint row are not.
 palette_row_at :: proc(app: ^App, mx, my, width, height: f32) -> int {
 	p := &app.palette
-	if !p.active || (p.mode != .Tabs && p.mode != .Commands && p.mode != .Pick) {return -1}
+	if !p.active {return -1}
 	l := palette_layout(app, width, height)
-	if mx < l.x0 || mx >= l.x0 + l.w {return -1}
-	top := l.y0 + l.qh
-	if my < top {return -1} // the query field, not a row
-	i := int((my - top) / l.rowh)
-	if i < 0 || i >= l.nres {return -1}
-	// SCREEN row + scroll offset = RESULT index. Returning `i` alone meant a
-	// click on the first visible row always picked result 0, whatever was
-	// scrolled to -- the same divergence in the other direction.
-	return l.top + i
+	i := ui.palette_panel_row_at(l.P, mx, my)
+	if i < 0 || i >= len(p.disp) {return -1}
+	return p.disp[i].res
 }
 
 // Highlight the row under the pointer. Live cursor, not win.mouse_y, which only
-// updates while a button is held.
+// updates while a button is held. Also records the window's height, which the
+// keyboard scroll resolves against.
 palette_hover :: proc(app: ^App, win: ^plat.Window, width, height: f32) {
 	if !app.palette.active {return}
+	p := &app.palette
+	p.work_h = height
 	cx, cy := plat.window_cursor_client(win)
-	// Writes `hover` ONLY. It used to write `selected`, which is why arrow keys
-	// were inert: this runs every frame from the live cursor.
-	app.palette.hover = palette_row_at(app, f32(cx), f32(cy), width, height)
+	c := [2]i32{cx, cy}
+	if !p.ptr_ok {
+		p.ptr, p.ptr_ok = c, true
+	} else if c != p.ptr {
+		p.ptr, p.ptr_moved = c, true
+	}
+	// Writes `hover` ONLY: the keyboard cursor is `selected`.
+	p.hover = palette_row_at(app, f32(cx), f32(cy), width, height) if p.ptr_moved else -1
 }
 
 // Click inside the palette. Returns whether the click was consumed and whether
@@ -560,8 +643,7 @@ palette_hover :: proc(app: ^App, win: ^plat.Window, width, height: f32) {
 palette_click :: proc(app: ^App, mx, my, width, height: f32) -> (chose: bool, consumed: bool) {
 	if !app.palette.active {return false, false}
 	l := palette_layout(app, width, height)
-	inside := mx >= l.x0 && mx < l.x0 + l.w && my >= l.y0 && my < l.y0 + l.h
-	if !inside {
+	if !ui.palette_panel_hit(l.P, mx, my) {
 		palette_close(app) // click-away dismisses, as it always did
 		return false, true
 	}
@@ -572,14 +654,9 @@ palette_click :: proc(app: ^App, mx, my, width, height: f32) -> (chose: bool, co
 	return false, true // inside the box but not on a row: swallow, stay open
 }
 
-// The widest category and accelerator in the whole command table, in PIXELS at
-// the caption size (they were cells of the monospace chrome until Hearth batch 2).
-//
-// Measured across the table rather than per row so the two right-hand columns
-// are FIXED: they must not shift as the result list changes under the caret,
-// and the accelerators have to line up vertically at their right edges. Cached
-// against the size and the face generation, which is everything that can move a
-// measured width (the table itself is a compile-time constant).
+// The widest accelerator in the whole command table, in PIXELS at the caption
+// size, so the key hints line up at their right edges and do not shift as the
+// list changes under the caret. Cached against the size and the face generation.
 @(private = "file")
 Palette_Cols :: struct {
 	px:        f32,
@@ -610,25 +687,31 @@ palette_cols_refresh :: proc(t: ^plat.Text) {
 	}
 }
 
-// The palette's query field: after the prompt glyph, up to the result count.
+// The search icon's box in the input row: 16 px, 16 from the panel's left.
+palette_icon_x :: proc(l: Palette_Layout) -> f32 {return l.P.input.x + sx(16)}
+
+// The palette's query field: after the search icon, up to the right-hand count.
 // The ONE geometry the draw, the click and the drag read (chrome_field.odin).
 // Text at the palette query size, 15 (spec §2.5).
 palette_query_field :: proc(app: ^App, t: ^plat.Text, width, height: f32) -> Chrome_Field {
 	p := &app.palette
 	l := palette_layout(app, width, height)
-	glyph, _ := palette_prompt(p)
-	qx := l.x0 + sx(12)
-	if glyph != "" {qx += f32(int(chrome_text_w(t, glyph, UI_QUERY_PX) + sx(8) + 0.5))}
-	right := l.x0 + l.w - sx(16)
+	qx := palette_icon_x(l) + sx(16) + sx(10)
+	right := l.P.input.x + l.P.input.w - sx(16)
 	if n := palette_count_text(app); n != "" {right -= chrome_text_w(t, n, UI_SMALL_PX) + sx(12)}
 	st := p.fstate
 	field_sync(&st, p.query[:]) // on a copy: a layout does not write state
-	return chrome_field_layout(t, p.query[:], st, qx, l.y0, max(sx(40), right - qx), l.qh, 0, UI_QUERY_PX)
+	return chrome_field_layout(t, p.query[:], st, qx, l.P.input.y, max(sx(40), right - qx), l.P.input.h, 0, UI_QUERY_PX)
 }
 
-// The "N of M" count beside the query, or "" when the mode shows none.
+// The input row's right-hand text: "N of M" once something is typed, and Go to
+// line's range ("Lines 1 to 340"), or "".
 palette_count_text :: proc(app: ^App) -> string {
 	p := &app.palette
+	if p.mode == .Goto {
+		if d := app_active(app); d != nil {return fmt.tprintf("Lines 1 to %d", doc_line_count(d))}
+		return ""
+	}
 	if len(p.query) > 0 && (p.mode == .Commands || p.mode == .Tabs || p.mode == .Pick) {
 		return fmt.tprintf("%d of %d", len(p.results), palette_total(app))
 	}
@@ -646,10 +729,9 @@ palette_field_press :: proc(app: ^App, t: ^plat.Text, width, height, mx: f32, ex
 	if !extend {st.anchor = st.caret}
 }
 
-// The denominator of the mockup's "4 of 62": how many candidates the CURRENT mode
-// could offer before the query narrowed them. Commands counts what the palette is
-// willing to show (command_in_palette, not the whole table -- offering a number
-// that includes rows you can never reach would be a lie); Tabs counts live tabs.
+// The denominator of "4 of 62": how many candidates the CURRENT mode could offer
+// before the query narrowed them. A typed query with no prefix searches tabs AND
+// commands, so it counts both.
 palette_total :: proc(app: ^App) -> int {
 	n := 0
 	switch app.palette.mode {
@@ -659,6 +741,11 @@ palette_total :: proc(app: ^App) -> int {
 		}
 	case .Tabs:
 		n = app_live_count(app)
+		if len(app.palette.query) > 0 {
+			for c in Command_Id {
+				if command_in_palette(c) {n += 1}
+			}
+		}
 	case .Pick:
 		n = len(app.palette.recent) if app.palette.pick == .Recent_Files else len(File_Type) + 1 // every type, plus Detect
 	case .Goto, .Help:
@@ -666,33 +753,14 @@ palette_total :: proc(app: ^App) -> int {
 	return n
 }
 
-// Draw `label`, accenting the characters the query matched.
-//
-// The match is recomputed here rather than carried on the result, because the
-// ranking already walks the same subsequence and storing per-character flags
-// would make Palette_Result variable-sized for a purely visual concern. Same
-// left-to-right subsequence walk the filter uses, so what lights up is exactly
-// what matched.
+// Draw `label`, accenting the characters the query matched (spec §7.1: Accent_Text,
+// "no other ranking display"). Runes, not bytes; positions from the label's glyph
+// stops, each run of one colour drawn from its stop.
 palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: string, x, y: f32, fg: [4]f32) {
 	if query == "" {
 		chrome_text(dl, label, x, y, UI_PX, fg)
 		return
 	}
-	// RUNES, not bytes. This walked `0 ..< len(label)` and drew `label[i:i+1]`,
-	// which is one BYTE -- so a multi-byte rune became several invalid one-byte
-	// draws and rendered as that many replacement boxes. It went unnoticed while
-	// every command title was ASCII, and appeared the moment six of them took a
-	// real ellipsis in v0.74.0: "Save As…" drew as "Save As???" in the palette
-	// while the menus, which draw the label in one call, were fine.
-	//
-	// The MATCH stays byte-wise over ASCII, which is correct rather than a
-	// shortcut: `query` is ascii_lower'd, so only an ASCII rune can ever match,
-	// and a multi-byte rune simply never lights up.
-	//
-	// Positions come from the label's glyph STOPS (Hearth batch 2) -- the same walk
-	// that draws it whole -- and each run of one colour is drawn from its stop, so
-	// a lit letter sits exactly where it would in the unlit label. It stepped by
-	// cells of the monospace chrome before.
 	n := utf8.rune_count_in_string(label)
 	stops := make([]f32, n + 1, context.temp_allocator)
 	plat.text_x_stops(text, label, UI_PX, .UI, stops)
@@ -720,238 +788,247 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 @(private = "file")
 ascii_lower :: proc(c: u8) -> u8 {return c + 32 if c >= 'A' && c <= 'Z' else c}
 
-// What the input row shows before the query: the prompt glyph, and -- with
-// nothing typed -- a dimmed placeholder.
-//
-// The ordinary palette's prompt is `>`, the 7 mockup's. A PICK list gets no
-// glyph: `>` is this palette's own grammar for "commands", and showing it over a
-// list of file types promises a command search that typing does not do (`>` typed
-// there is matched as text). It gets a placeholder instead, naming what typing
-// does -- §7's "dimmed hint row when empty", for the one mode with no prefixes to
-// hint at.
+// The input row's placeholder, with nothing typed (spec §7.1 / §7.2). The search
+// icon is the prompt now; the `>` glyph is gone (spec §7: "dropped: the
+// advertised `>` prefix").
 palette_prompt :: proc(p: ^Palette) -> (glyph, placeholder: string) {
-	if p.mode != .Pick {return ">", ""}
-	if len(p.query) > 0 {return "", ""}
+	if len(p.query) > 0 {
+		if p.mode == .Goto && len(p.query) == 1 {return "", "Go to line"}
+		return "", ""
+	}
 	switch p.pick {
 	case .File_Type:
-		return "", "Type to filter file types"
+		return "", "Search file types"
 	case .Recent_Files:
-		return "", "Type to filter recent files"
+		return "", "Search recent files"
 	case .None:
 	}
-	return "", ""
+	return "", "Search commands and tabs"
+}
+
+// The hint row's text for the current mode.
+palette_hint_text :: proc(app: ^App) -> string {
+	p := &app.palette
+	switch p.mode {
+	case .Tabs:
+		if len(p.query) == 0 {return PALETTE_LEGEND}
+		return "Enter runs  ·  > commands only  ·  ? help"
+	case .Commands:
+		return "Enter runs the command  ·  Esc closes"
+	case .Goto:
+		return "Enter goes to the line  ·  Esc closes"
+	case .Help:
+		return "Esc closes"
+	case .Pick:
+		if p.pick == .Recent_Files {return "Enter opens  ·  a dimmed file is gone and leaves the list"}
+		name := "this file"
+		if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
+		return fmt.tprintf("File type for %s  ·  Enter sets it", name)
+	}
+	return ""
+}
+
+// A command's icon, when a menu row gives it one (the palette shows the same
+// picture the menus do; most commands have none and leave the column empty).
+palette_cmd_icon :: proc(cmd: Command_Id) -> (ui.Icon_Id, bool) {
+	for m in menus {
+		for it in m.items {
+			if it.cmd == cmd {
+				if ic, ok := it.icon.?; ok {return ic, true}
+			}
+		}
+	}
+	for it in menu_lines_items {if it.cmd == cmd {if ic, ok := it.icon.?; ok {return ic, true}}}
+	#partial switch cmd {
+	case .Goto_Line:
+		return .Goto_Line, true
+	case .Settings_Open:
+		return .Settings, true
+	case .Find_Open, .Filter_Open:
+		return .Search, true
+	case .Replace_Open, .Find_Replace_All:
+		return .Replace, true
+	case .Tab_Open, .Open_Recent:
+		return .Open, true
+	case .Save, .Save_As:
+		return .Save, true
+	}
+	return .Plus, false
 }
 
 palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, height: f32) {
 	p := &app.palette
 	l := palette_layout(app, width, height)
-	PW, x0, y0, qh, rowh, nres := l.w, l.x0, l.y0, l.qh, l.rowh, l.nres
-	boxh := l.h
+	P := l.P
+	b := P.box
+	m := palette_metrics()
+	rad := sx(MENU_RADIUS_96)
+	R4 := [4]f32{rad, rad, rad, rad}
+	q := string(p.query[:])
 
-	// Hearth batch 1 (UI spec 7.1, 19.1): the palette is modal, so the Scrim dims
-	// the whole window under it, and it floats, so a flat Lift sits under the
-	// panel. The panel is a raised surface; the input row is the panel itself,
-	// with a hairline under it where the old field fill ended. The shape (620
-	// wide, radius 12, rows 34) waits for batch 4.
-	rd.rects(dl, []plat.Quad {
-			{pos = {0, 0}, size = {width, height}, color = g_theme[.Scrim]},
-			{pos = {x0 - sx(1), y0 - sx(1) + lift_px()}, size = {PW + sx(2), boxh + sx(2)}, color = g_theme[.Lift]},
-			{pos = {x0 - sx(1), y0 - sx(1)}, size = {PW + sx(2), boxh + sx(2)}, color = g_theme[.Border_Strong]}, // border
-			{pos = {x0, y0}, size = {PW, boxh}, color = g_theme[.Bg_Raised]}, // body, input row included
-			{pos = {x0, y0 + qh - hairline()}, size = {PW, hairline()}, color = g_theme[.Border_Subtle]},
-		})
+	// Spec §7.1: the Scrim over the whole window (the palette is modal), a flat
+	// Lift under the panel (no blur), the panel Bg_Raised with a Border_Strong
+	// ring, radius 12. The input row is the panel; a hairline under it.
+	rd.rect(dl, {pos = {0, 0}, size = {width, height}, color = g_theme[.Scrim]})
+	rd.rect(dl, {pos = {b.x, b.y + lift_px()}, size = {b.w, b.h}, color = g_theme[.Lift], radius = R4})
+	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Bg_Raised], radius = R4})
+	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Border_Strong], radius = R4, stroke = m.border})
+	rd.rect(dl, {pos = {P.input.x, P.input.y + P.input.h - hairline()}, size = {P.input.w, hairline()}, color = g_theme[.Border_Subtle]})
+	if P.hint.h > 0 {
+		rd.rect(dl, {pos = {P.hint.x, P.hint.y}, size = {P.hint.w, hairline()}, color = g_theme[.Border_Subtle]})
+	}
 
-	// THE PROMPT, then the query. The 7 mockup's input row is `> wrap |` -- a
-	// prompt glyph in the accent and the query beside it. It used to hold a caption
-	// ("Search tabs ( > command : go to line ? help )") which is not what an input
-	// field is for and which vanished the moment you typed; the legend is a footer
-	// row now, so it is there when you need it rather than only before you start.
-	// The query is a FIELD (Hearth batch 2): caret, selection and click from
-	// palette_query_field, at the query size (15). The prompt glyph sits on the
-	// field's baseline, the same size.
-	glyph, placeholder := palette_prompt(p)
+	// THE INPUT ROW: search icon (Text_Muted) · 10 · query 15 px · count, right.
+	ICON := sx(16)
+	icon_draw(dl, .Search, palette_icon_x(l), P.input.y + f32(int((P.input.h - ICON) * 0.5)), ICON, g_theme[.Text_Muted])
+	_, placeholder := palette_prompt(p)
 	cf := palette_query_field(app, text, width, height)
-	// The caret and selection first, with the panel's rects: one draw run, where
-	// drawing them after the text cost two (chrome_field_draw_marks).
 	chrome_field_draw_marks(dl, cf, g_theme[.Selection_Doc], g_theme[.Caret], true)
-	if glyph != "" {
-		chrome_text(dl, glyph, x0 + sx(12), cf.ty, UI_QUERY_PX, g_theme[.Accent_Text]) // accent as TEXT (spec 1.2)
-	}
 	if placeholder != "" {
-		chrome_text(dl, placeholder, cf.inner_l, cf.ty, UI_QUERY_PX, g_theme[.Text_Muted])
+		// After the typed `:` in Go to line; at the field's start otherwise.
+		px := cf.inner_l
+		if len(q) > 0 {px += chrome_text_w(text, q, UI_QUERY_PX) + sx(6)}
+		chrome_text(dl, placeholder, px, cf.ty, UI_QUERY_PX, g_theme[.Text_Muted])
 	}
-	chrome_field_draw_text(dl, cf, string(p.query[:]), UI_QUERY_PX, g_theme[.Text_Primary])
-	// The result count, in the input row. UI spec 7: "it is feedback on what was
-	// just typed and belongs next to the caret", not 700 pixels away in the
-	// status bar.
-	//
-	// "N of M", not a bare N -- the mockup reads `4 of 62`, and the denominator is
-	// what makes the numerator mean anything: 4 of 62 says the filter is working,
-	// 4 alone could be the whole product. Right-aligned on its measured width.
+	chrome_field_draw_text(dl, cf, q, UI_QUERY_PX, g_theme[.Text_Primary])
 	if n := palette_count_text(app); n != "" {
-		col := g_theme[.Text_Muted] if len(p.results) > 0 else g_theme[.Danger]
-		chrome_text(dl, n, f32(int(x0 + PW - sx(16) - chrome_text_w(text, n, UI_SMALL_PX))), cf.ty, UI_SMALL_PX, col)
-	}
-	// Every row's baseline: spec §2.5's centring in the row.
-	row_base := chrome_baseline_off(text, rowh, UI_PX)
-	// The footer. A LIVE FORM once a prefix is typed, not a static legend.
-	//
-	// §7's mockup renders it as three runs -- the prefix, what you have typed after
-	// it, then the hint -- e.g. `: 124  go to line · type a number`. The legend
-	// answers "what can I type here"; once you have answered that yourself it
-	// should tell you what THIS is going to do, and echo the argument so a
-	// mistyped number is visible without looking back up at the input.
-	{
-		fx := x0 + sx(12)
-		fy := chrome_baseline(text, y0 + boxh - l.hint, l.hint, UI_SMALL_PX)
-		fmax := PW - sx(24) // the footer never runs past the panel: END-elided
-		q := string(p.query[:])
-		if p.mode == .Pick && p.pick == .Recent_Files {
-			chrome_text(dl, chrome_text_fit(text, "recent files · Enter opens · dimmed = gone, removed on Enter", fmax, UI_SMALL_PX), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
-		} else if p.mode == .Pick {
-			// No prefix grammar here: say what Enter does, and to which file.
-			name := "this file"
-			if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
-			chrome_text(dl, chrome_text_fit(text, fmt.tprintf("file type for %s · Enter sets it · Esc leaves it", name), fmax, UI_SMALL_PX), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
-		} else if p.mode != .Tabs && len(q) > 0 {
-			// The prefix in the accent, the argument in primary text, the hint
-			// dimmed -- the mockup's three colours, in its order.
-			pre := q[:1]
-			arg := q[1:]
-			hint := ""
-			switch p.mode {
-			case .Goto:
-				hint = "go to line · type a number"
-			case .Commands:
-				hint = "command · type to filter"
-			case .Help:
-				hint = "help"
-			case .Tabs, .Pick:
-			}
-			// Each run starts where the last one MEASURED to end, plus a space's
-			// worth (they were `len + 1` cells of the monospace face).
-			sp := chrome_text_w(text, " ", UI_SMALL_PX)
-			fx = chrome_text(dl, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent_Text]) + sp
-			if arg != "" {
-				fx = chrome_text(dl, arg, fx, fy, UI_SMALL_PX, g_theme[.Text_Primary]) + 2 * sp
-			}
-			chrome_text(dl, hint, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
-		} else {
-			chrome_text(dl, PALETTE_LEGEND, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
-		}
+		chrome_text(dl, n, f32(int(P.input.x + P.input.w - sx(16) - chrome_text_w(text, n, UI_SMALL_PX))), chrome_baseline(text, P.input.y, P.input.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
-	if p.mode == .Goto {
-		chrome_text(dl, "type a line number, then Enter", x0 + sx(16), y0 + qh + row_base, UI_PX, g_theme[.Text_Muted])
-		return
-	}
-	if p.mode == .Help {
-		for h, i in PALETTE_HELP {
-			chrome_text(dl, h, x0 + sx(16), y0 + qh + f32(i) * rowh + row_base, UI_PX, g_theme[.Text_Secondary])
-		}
-		return
+	// THE HINT ROW: 12 px Text_Muted, padding 8 16.
+	if P.hint.h > 0 {
+		ht := chrome_text_fit(text, palette_hint_text(app), P.hint.w - sx(32), UI_SMALL_PX)
+		chrome_text(dl, ht, P.hint.x + sx(16), chrome_baseline(text, P.hint.y, P.hint.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
-	for vis in 0 ..< nres {
-		// `vis` is the row on screen; `i` is which result it is.
-		i := l.top + vis
-		if i >= len(p.results) {break}
-		ry := y0 + qh + f32(vis) * rowh
-		// Two states, two weights -- but NOT the menu's two weights.
-		//
-		// v0.68.0 gave this row the accent fill with bg_base text, which is UI spec
-		// 6's rule for MENUS applied to a surface 7 never asks it of. The 7 mockup
-		// shows the selected row as a subtle RAISED fill; the 6 mockup does show the
-		// accent (its `Settings` row), so the rule is right where it came from and
-		// was wrong where it was taken. Reverted 2026-08-04.
-		//
-		// The palette is a list you are reading while typing, and a full-strength
-		// accent bar sweeping down it on every keystroke is a different thing from a
-		// menu's one deliberate highlight.
-		// Hearth (UI spec 7.1: "row states as menu rows"): the keyboard row takes
-		// Selection_List, the pointer Bg_Hover -- one fill in D -- and every label
-		// is Text_Primary.
-		if i == p.selected {
-			rd.rects(dl, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Selection_List]}})
-		} else if i == p.hover {
-			rd.rects(dl, []plat.Quad{{pos = {x0, ry}, size = {PW, rowh}, color = g_theme[.Bg_Hover]}})
+	// THE LIST. Columns: [10 | icon 16 | 10 | label (flex) | sub 12 px, max 260 |
+	// 28 | key hint 12 px | 10].
+	chord_col := palette_widest_chord(text) if p.mode == .Commands || p.mode == .Tabs else 0
+	matchq := q
+	if p.mode == .Commands || p.mode == .Help {matchq = q[1:] if len(q) > 0 else q}
+	RR := sx(MENU_ROW_RADIUS_96)
+	for o in P.rows {
+		r := o.r
+		dsp := p.disp[o.i]
+		switch o.kind {
+		case .Heading:
+			// 12 px Text_Muted, padding 8 10 4: the baseline sits 4 above the bottom.
+			hy := chrome_baseline(text, r.y + sx(8), r.h - sx(12), UI_SMALL_PX)
+			chrome_text(dl, dsp.text, r.x + sx(10), hy, UI_SMALL_PX, g_theme[.Text_Muted])
+			continue
+		case .Message:
+			mt := dsp.text
+			if mt == PAL_NOTHING {mt = fmt.tprintf("Nothing matches \"%s\".", q[1:] if p.mode == .Commands else q)}
+			msg := chrome_text_fit(text, mt, r.w - sx(32), UI_PX)
+			mw := chrome_text_w(text, msg, UI_PX)
+			chrome_text(dl, msg, f32(int(r.x + (r.w - mw) * 0.5)), chrome_baseline(text, r.y, r.h, UI_PX), UI_PX, g_theme[.Text_Muted])
+			continue
+		case .Item:
 		}
-		r := p.results[i]
+		i := dsp.res
+		base_y := chrome_baseline(text, r.y, r.h, UI_PX)
+		small_y := chrome_baseline(text, r.y, r.h, UI_SMALL_PX)
+		ix := r.x + sx(10)
+		lx := ix + ICON + sx(10)
+		iy := r.y + f32(int((r.h - ICON) * 0.5))
+		right := r.x + r.w - sx(10)
+		if i < 0 {
+			// A help line: not a result, not pickable.
+			chrome_text(dl, chrome_text_fit(text, dsp.text, right - lx, UI_PX), lx, base_y, UI_PX, g_theme[.Text_Secondary])
+			continue
+		}
+		// One fill for keyboard and pointer (spec §7.1 "as menu rows", §6.2).
+		// The pointer's row while it moves, else the keyboard's: never both.
+		if (p.hover >= 0 && i == p.hover) || (p.hover < 0 && i == p.selected) {
+			rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Bg_Hover], radius = {RR, RR, RR, RR}})
+		}
+		res := p.results[i]
 		fg := g_theme[.Text_Primary]
-		if p.mode == .Commands {
-			// The label, with the matched characters in the accent. UI spec 7:
-			// "Matched characters carry the accent -- that is the whole ranking
-			// display. No second colour, no bold, no score bar."
-			title := command_table[r.cmd].title
-			palette_draw_match(dl, text, title, string(p.query[:]), x0 + sx(16), ry + row_base, fg)
-
-			// Category and accelerator, both RIGHT-aligned into fixed columns.
-			//
-			// The category used to be drawn left-aligned at a fixed 130px from the
-			// right edge while the accelerator was right-aligned, so the gap
-			// between them was whatever the category's length left over -- a long
-			// one ran up against the shortcut and a short one floated. UI spec 7
-			// names it: "the two columns are different sizes and neither aligns
-			// with the label". Wyatt's screenshot has "CursorCtrl+Home".
-			//
-			// Both columns are sized from the WIDEST value in the table, not from
-			// this row's, so neither column moves as you type and the accelerators
-			// line up down the list at their right edges. Widths MEASURED in the
-			// chrome face (spec §2.5 drops v1's mono accelerator column: "right
-			// alignment already lines the Ctrl+ hints up at their end").
-			chord_col := palette_widest_chord(text)
-			cat_col := palette_widest_category(text)
-			chord_x := x0 + PW - sx(16) - chord_col
-			cat_x := chord_x - sx(16) - cat_col
-			cat := command_table[r.cmd].category
-			chrome_text(dl, cat, f32(int(cat_x + cat_col - chrome_text_w(text, cat, UI_SMALL_PX))), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
-			if chord := command_chord(r.cmd); chord != "" {
-				chrome_text(dl, chord, f32(int(chord_x + chord_col - chrome_text_w(text, chord, UI_SMALL_PX))), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
+		label, sub, hint := "", "", ""
+		sub_front := false // clip the sub text from the FRONT (a path keeps its tail)
+		icon: ui.Icon_Id
+		has_icon := false
+		switch p.mode {
+		case .Commands, .Tabs:
+			if p.mode == .Commands || res.is_cmd {
+				label = menu_sentence_case(command_table[res.cmd].title)
+				sub = command_table[res.cmd].category
+				hint = command_chord(res.cmd)
+				icon, has_icon = palette_cmd_icon(res.cmd)
+			} else if res.slot >= 0 && res.slot < len(app.docs) && app.docs[res.slot] != nil {
+				d := app.docs[res.slot]
+				label = tab_label(app, d)
+				sub = d.path if d.path != "" else "Not saved"
+				sub_front = d.path != ""
+				icon, has_icon = .Document, true
 			}
-		} else if p.mode == .Pick && p.pick == .Recent_Files {
-			// The file name, and its folder right-aligned and muted (clipped from the
-			// left, so the end of the path -- the part that tells two folders apart --
-			// is what shows). A file that was gone when the list opened is dimmed.
-			if r.item < 0 || r.item >= len(p.recent) {continue}
-			path := p.recent[r.item]
-			missing := p.recent_missing[r.item]
-			rfg := g_theme[.Text_Muted] if missing else fg
-			palette_draw_match(dl, text, filepath.base(path), string(p.query[:]), x0 + sx(16), ry + row_base, rfg)
-			dir, _ := filepath.split(path)
-			dir = strings.trim_right(dir, "\\/")
-			if missing {dir = "missing"}
-			// Keep the tail: elided from the FRONT to 55% of the panel, measured.
-			dir = chrome_text_fit(text, dir, PW * 0.55, UI_SMALL_PX, .UI, .Start)
-			w := chrome_text_w(text, dir, UI_SMALL_PX)
-			chrome_text(dl, dir, f32(int(x0 + PW - sx(16) - w)), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
-		} else if p.mode == .Pick {
-			// The label, and one right-aligned muted column that marks the row:
-			// the Detect row carries the content's verdict and its evidence, the
-			// type the file has now says "current", and the type the content
-			// suggests says "detected". UI spec 7: no second colour.
-			label := "Detect from content" if r.item == PICK_DETECT else FILE_TYPES[File_Type(r.item)].name
-			palette_draw_match(dl, text, label, string(p.query[:]), x0 + sx(16), ry + row_base, fg)
-			mark := ""
-			target := palette_pick_target(app)
-			st, sok := file_type_from_sniff(p.pick_sniff)
-			if r.item == PICK_DETECT {
-				mark = palette_pick_evidence(p.pick_sniff)
-			} else if target != nil && File_Type(r.item) == target.file_type {
-				mark = "current"
-			} else if sok && File_Type(r.item) == st {
-				mark = "detected"
+		case .Goto:
+			label = fmt.tprintf("Go to line %s", q[1:])
+			if d := app_active(app); d != nil {sub = fmt.tprintf("of %d", doc_line_count(d))}
+			icon, has_icon = .Goto_Line, true
+		case .Help:
+		case .Pick:
+			if p.pick == .Recent_Files {
+				if res.item < 0 || res.item >= len(p.recent) {continue}
+				path := p.recent[res.item]
+				label = filepath.base(path)
+				dir, _ := filepath.split(path)
+				sub = strings.trim_right(dir, "\\/")
+				sub_front = true
+				if p.recent_missing[res.item] {fg, sub, sub_front = g_theme[.Text_Dim], "Not found", false}
+				icon, has_icon = .Document, true
+			} else {
+				label = "Detect from content" if res.item == PICK_DETECT else FILE_TYPES[File_Type(res.item)].name
+				target := palette_pick_target(app)
+				st, sok := file_type_from_sniff(p.pick_sniff)
+				if res.item == PICK_DETECT {
+					sub = palette_pick_evidence(p.pick_sniff)
+				} else if target != nil && File_Type(res.item) == target.file_type {
+					sub = "current"
+					icon, has_icon = .Check, true
+				} else if sok && File_Type(res.item) == st {
+					sub = "detected"
+				}
 			}
-			if mark != "" {
-				w := chrome_text_w(text, mark, UI_SMALL_PX)
-				chrome_text(dl, mark, f32(int(x0 + PW - sx(16) - w)), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
+		}
+		if has_icon {
+			col := g_theme[.Accent] if icon == .Check else g_theme[.Text_Muted]
+			icon_draw(dl, icon, ix, iy, ICON, col)
+		}
+		// Right to left: the key hint, then the sub text, then the label's room.
+		hr := right
+		if hint != "" || chord_col > 0 {
+			if hint != "" {chrome_text(dl, hint, f32(int(hr - chrome_text_w(text, hint, UI_SMALL_PX))), small_y, UI_SMALL_PX, g_theme[.Text_Muted])}
+			if chord_col > 0 && (p.mode == .Commands || res.is_cmd) {hr -= chord_col + sx(28)}
+		}
+		if sub != "" {
+			sw_max := min(sx(260), max(0, (hr - lx) * 0.5))
+			s := chrome_text_fit(text, sub, sw_max, UI_SMALL_PX, .UI, .Start if sub_front else .End)
+			sw := chrome_text_w(text, s, UI_SMALL_PX)
+			chrome_text(dl, s, f32(int(hr - sw)), small_y, UI_SMALL_PX, g_theme[.Text_Muted])
+			hr -= sw + sx(16)
+		}
+		if label != "" {
+			fit := chrome_text_fit(text, label, max(0, hr - lx), UI_PX)
+			if fit == label {
+				palette_draw_match(dl, text, label, matchq, lx, base_y, fg)
+			} else {
+				chrome_text(dl, fit, lx, base_y, UI_PX, fg)
 			}
-		} else if r.slot >= 0 && r.slot < len(app.docs) && app.docs[r.slot] != nil {
-			// A tab row: the name END-elided to the panel (a 300-character name
-			// ran off the panel's right edge before).
-			name := chrome_text_fit(text, doc_display_name(app.docs[r.slot]), PW - sx(32), UI_PX)
-			chrome_text(dl, name, x0 + sx(16), ry + row_base, UI_PX, fg)
 		}
 	}
+	// The scrollbar, when the list scrolls: the menus' thumb.
+	if v := P.vbar; v.shown {
+		rd.rect(dl, {pos = {v.x, v.thumb_y}, size = {v.w, v.thumb_h}, color = g_theme[.Scrollbar_Thumb], radius = {v.w * 0.5, v.w * 0.5, v.w * 0.5, v.w * 0.5}})
+	}
+}
+
+// Move cmd to the front of the palette's Recently used three.
+palette_note_used :: proc(p: ^Palette, cmd: Command_Id) {
+	k := len(p.recent_cmds) - 1
+	for c, i in p.recent_cmds {if c == cmd {k = i;break}}
+	for i := k; i > 0; i -= 1 {p.recent_cmds[i] = p.recent_cmds[i - 1]}
+	p.recent_cmds[0] = cmd
 }
 
 // Run the selected result (or the goto target), then close.
@@ -961,12 +1038,19 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	case .Commands:
 		if p.selected < len(p.results) {
 			cmd := p.results[p.selected].cmd
+			palette_note_used(p, cmd)
 			palette_close(app)
 			command_dispatch(cmd, {}, app, w, t, rows)
 			return
 		}
 	case .Tabs:
 		if p.selected < len(p.results) {
+			if r := p.results[p.selected]; r.is_cmd {
+				palette_note_used(p, r.cmd)
+				palette_close(app)
+				command_dispatch(r.cmd, {}, app, w, t, rows)
+				return
+			}
 			slot := p.results[p.selected].slot
 			palette_close(app)
 			app_activate(app, slot)

@@ -519,7 +519,9 @@ mark_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect) {
 		y0 := f32(int(r.y + y * u + 0.5))
 		return {x0, y0}, {max(1, f32(int(w * u + 0.5))), max(1, f32(int(h * u + 0.5)))}
 	}
-	rad := max(1, f32(int(2 * u + 0.5)))
+	// 3 units, not the spec's 2: at 16 px a 2 px corner reads as square (HANDOFF
+	// §6eh), and direction D's board draws it softer.
+	rad := max(2, f32(int(3 * u + 0.5)))
 	p, s := at(r, u, 2, 1, 12, 14)
 	e := hairline()
 	rd.rect(dl, {pos = p, size = s, color = EDGE, radius = {rad, rad, rad, rad}})
@@ -562,8 +564,13 @@ title_pointer :: proc(win: ^plat.Window) -> (x, y: i32) {
 tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Window, width: f32) {
 	B := title_bar(app, win, text, width)
 	title_publish(win, B)
+	menu_publish(win, app, text, width)
 
 	cx, cy := title_pointer(win)
+	// A menu that closed under a still pointer leaves its title quiet until the
+	// pointer moves (menu_title_quiet), so the closed menu's title does not read
+	// as still open.
+	quiet := menu_title_quiet(app, cx, cy)
 	hot := ui.title_hit(B.lay, f32(cx), f32(cy))
 	// Mid-drag the pointer is wherever the drag took it: the card under it is not
 	// "hovered", the dragged card is.
@@ -597,7 +604,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		for i in 0 ..< B.n_titles {
 			r := B.titles[i]
 			open := !app.menu.ctx && app.menu.open == i
-			lit := open || (app.menu.open < 0 && hot.kind == .Title && hot.index == i)
+			lit := open || (app.menu.open < 0 && hot.kind == .Title && hot.index == i && !quiet)
 			if lit {rrect(dl, r, g_theme[.Bg_Hover], R_TITLE)}
 			col := g_theme[.Text_Primary] if lit else sec
 			by := chrome_baseline(text, r.y, r.h, UI_PX)
@@ -611,7 +618,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	}
 	// ☰, the folded menus (narrow rule step 4). Lit while one of them is open.
 	if B.menu_btn_on {
-		lit := (!app.menu.ctx && app.menu.open >= 0) || hot.kind == .Menu_Button
+		lit := (!app.menu.ctx && app.menu.open >= 0) || (hot.kind == .Menu_Button && !quiet)
 		if lit {rrect(dl, B.menu_btn, g_theme[.Bg_Hover], R_TITLE)}
 		icon_in(dl, .Menu, B.menu_btn, ICON, g_theme[.Text_Primary] if lit else sec)
 	}

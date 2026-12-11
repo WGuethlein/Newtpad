@@ -143,7 +143,7 @@ the README and this text can be read side by side. Ratios are WCAG contrast, com
 | — | `On_Match_Current` | `#1C1B1A` | `#1C1B1A` | `#1C1B1A` | Text on the current hit (7.9 / 5.7). Dark `text` on `#C08A2E` would be 2.6. |
 | `log-row` | `Log_Error_Row` | `#FBEDE9` | `#2B201D` | `Danger` at 8 % over `Bg_Base` | Full-width tint behind a log line whose level token is ERROR, FATAL or CRITICAL (Log types only; §8). |
 | `lift` | `Lift` | `#3C2C1C12` | `#00000047` | `#00000018` | The flat 3 px offset rect under a floating surface (§19). |
-| `scrim` | `Scrim` | `#261E1657` | `#00000080` | `#00000066` | Full-window dim behind the Settings sheet, the question dialog and the palette. |
+| `scrim` | `Scrim` | `#3B2A1A33` | `#00000080` | `#00000066` | Full-window dim behind the Settings sheet, the question dialog and the palette. |
 
 Existing state roles, new values:
 
