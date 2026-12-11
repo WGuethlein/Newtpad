@@ -1,21 +1,14 @@
 # Competitors, December 2026: where Newtpad stands
 
 Date: 2026-12-10. Newtpad v0.115.0. This updates `docs/audits/2026-12-09/02-competitors.md`
-(written at v0.91.0). That audit ranked features to add. Since then, Newtpad has shipped many of
-them: context menus on every surface, filter context lines, content-based file type, tail-follow,
-field wrap, and Obsidian parity. This document does not repeat the deep dives (B1–B6) in that audit.
-It asks a different question: where does Newtpad stand against the field today?
+(v0.91.0). Since that audit, Newtpad shipped most of its top items: context menus, filter context,
+file-type detection, tail-follow, field wrap, Obsidian parity. Its deep dives (B1–B6) are not
+repeated here.
 
-**Method.**
-
-- **Half 1:** I built Newtpad and drove it through its live driver. The driver ran hidden, in
-  namespace `comp`, with a scratch session directory. I measured performance with `bigfileperf` on a
-  `build.bat release tests` exe.
-- **Half 2:** All competitor facts come from documentation, release pages, published tests and user
-  threads. Each fact has a source number `[Sn]` from the list at the end. I did not download, install
-  or run any third-party program. **UNVERIFIED** marks a fact that I could not find in a source. "rep."
-  means "reported by a user, not published by the vendor".
-- **Half 3:** The matrix and the judgements.
+**Method.** Half 1: I drove a hidden debug build (namespace `comp`, scratch session) and ran
+`bigfileperf` on a `build.bat release tests` exe. Half 2: facts from vendor pages, release lists,
+published tests and user threads, each with a source `[Sn]`. I ran no third-party program.
+**UNVERIFIED** = no source found. "rep." = reported by a user.
 
 ---
 
@@ -31,10 +24,8 @@ I started one hidden driven instance with five files:
 - a one-line `.json` file;
 - a 200 MB log (`newtpad mkfixture big.log 200 log`: 2,026,826 lines).
 
-I used tabs, find, replace, Ctrl+L filter, Alt+X context, Ctrl+Alt+Z field wrap, Ctrl+M preview and
-split, Ctrl+T table, the Ctrl+P palette, right-click menus, File Type…, Settings and the theme. Then I
-stopped the instance and started it again to test session restore. I took screenshots from the
-driver. They are in the scratch directory and are not committed.
+I used every feature named in the inventory below with "D". Then I stopped and restarted the
+instance to test session restore. Screenshots stay in the scratch directory.
 
 ### 1.2 Feature inventory
 
@@ -120,9 +111,8 @@ one small file used 84 MB. Reported numbers for Notepad++ (~32 MB) and Sublime (
    It does not find a quick theme switch. You must open Settings.
 5. **Field wrap is narrow.** It works on comma-field vendor logs. It found nothing on a common
    `time LEVEL [worker] message` log.
-6. **Notice overlaps the status label.** A notice from a previous tab ("NO PREVIEW FOR PLAIN TEXT")
-   was drawn over the "Markdown Split" view label. The driver's frozen virtual clock kept the notice up
-   longer than a real one would stay. But while a notice shows, it overlaps the label.
+6. **Notice overlaps the status label.** A notice was drawn over the "Markdown Split" view label.
+   The driver's frozen clock kept it up longer than normal, but the overlap is real while it shows.
 7. **No reopen-closed-tab and no recent-files list.** There is no command for either in
    `commands.odin`.
 8. **Whole-file regex is slow compared with literal search:** 120 MB/s against 700 MB/s. On a 2 GB
@@ -172,10 +162,8 @@ Do not compare them to the decimal place.
 default [S1], a formatting toolbar with Markdown source [S2], tables [S3], and strikethrough and nested
 lists [S4]. AI Write, Rewrite and Summarize need a Microsoft account. A Settings switch turns them
 off [S3][S5]. Microsoft cut some Copilot entry points in March 2026 [S6]. Markdown links caused an
-8.8-severity remote code bug (CVE-2026-20841, fixed February 2026) [S7]. It has no regex, filter or
-tail. Users complain about bloat, AI and trust. Lon.tv measured ~87 MB of RAM against ~1.7 MB for a
-retro clone [S9]. The HN thread on Markdown (353 points) mostly asks for "plain text, no feature
-creep", "no AI, no account", instant start and low memory [S10].
+8.8-severity remote code bug (CVE-2026-20841) [S7]. No filter or tail. The HN thread on its
+Markdown (353 points) mostly asks for plain text, no AI, no account, instant start, low memory [S10].
 
 **Notepad++.** The default free alternative. It uses Scintilla and a dense Win32 UI. View > Monitoring
 gives `tail -f`, but blocks editing while it runs [S14]. To filter lines you need Mark plus "remove
@@ -183,64 +171,256 @@ unmarked lines", or a plugin. Markdown preview needs a plugin. Its hard ceiling 
 Its update channel was hijacked from June 2025 and this was disclosed in February 2026 [S15]. Some
 users now distrust it for that reason [S10].
 
-**Notepad3 and Notepad4.** Small Scintilla notepads with a classic Win32 UI. Notepad3 has PCRE2
-regex, encryption and a file-change watcher [S17]. Notepad4 has CommonMark and GFM highlighting, but
-no preview [S18]. Neither has a log filter or tail.
+**Notepad3 and Notepad4.** Small Scintilla notepads, classic Win32 UI, no log filter, no Markdown
+preview [S17][S18].
 
-**Sublime Text 4.** A native, fast, commercial editor. It is the model for Newtpad's palette. Users
-complain about the "Upgrade Required" licence nag [S70]. Markdown preview, tail and filter need
-packages. Large-file reports are old and mixed [S21].
+**Sublime Text 4.** Native, fast, $99. Users complain about the licence nag [S70]. Preview, tail and
+filter need packages.
 
-**VS Code as a notepad.** It has everything through extensions. Its Markdown preview is built in. Its
-weight is the complaint: ~322 MB idle [S12], 600 MB on projects [S71]. Above 20 MB it turns off syntax
-colour, by design [S22].
+**VS Code.** Everything through extensions. The complaint is weight: ~322 MB idle [S12], 600 MB on
+projects [S71].
 
-**EmEditor.** The strongest direct rival for huge files and logs. It claims 16 TB [S24]. It has Filter
-(Pro), CSV mode, the Large File Controller, and from v26.3–26.4 an editable "Fast View" with `/tail`
-[S27]. It is a classic Win32 UI with many toolbars. It costs $45–60 a year. The lifetime licence ended
-in 2024 (`docs/product-model.md`). Free covers personal use only and has no Filter [S25]. Markdown
-preview through a plugin is UNVERIFIED.
+**EmEditor.** The strongest rival for huge files and logs: 16 TB claimed [S24], Filter, CSV mode,
+and since v26.3–26.4 an editable "Fast View" with `/tail` [S27]. Classic Win32 toolbars. Subscription
+only since 2024. Free is personal-use and has no Filter [S25].
 
-**UltraEdit.** An enterprise editor with a dense ribbon UI and a subscription [S28]. It has a live
-GFM Markdown preview and opens files of 10 GB and more [S29]. Version 2026.0 added an AI chat [S30].
-Users complain about the price and about auto-renewal [S73].
+**UltraEdit.** Enterprise, ribbon UI, subscription [S28]. Live Markdown preview and 10 GB files
+[S29]. An AI chat since 2026.0 [S30]. Users complain about price and auto-renewal [S73].
 
-**CudaText, Kate, Textadept.** Free and alive. CudaText is Sublime-like and starts fast [S31]. Users
-praise its responsive developer and dislike the UI [S77]. Kate on Windows has a Markdown preview
-plugin. Its bug tracker shows freezes on 1–4.5 GB files [S34][S35][S72]. Textadept is minimal and
-scripted in Lua. It "can still chug" on long lines [S37]. None of the three is aimed at logs.
+**CudaText, Kate, Textadept.** Free, alive, not aimed at logs. Users like CudaText's speed and
+dislike its UI [S77]. Kate freezes on 1–4.5 GB files [S34][S35][S72].
 
-**Zed.** A GPU-rendered Rust code editor. It has been stable on Windows since October 2025 and
-reached 1.0 in April 2026 [S38][S39]. Reported: 400 MB installed and 213 MB idle. Users say it feels
-"more akin to a video game than a native win32 process", and Alt-key menus do not work [S41]. It is
-fast, but it is an IDE, not a notepad.
+**Zed.** A GPU-rendered code editor, stable on Windows since October 2025 [S38]. Users praise the
+speed. They complain that Alt-key menus fail and that it does not feel like a native Win32 app [S41].
+It is an IDE, not a notepad.
 
-**klogg (and glogg).** The reference GUI log viewer. Users call it the "best GUI option" for
-multi-GB logs [S67]. It has a filtered pane under the main view, highlighter sets, follow mode and
->2 G lines [S42]. It is read-only. No stable release since 2022. Open issues include regex crashes
-[S44]. glogg is dead [S45].
+**klogg.** The reference GUI log viewer, "best GUI option" for multi-GB logs [S67]. A filtered pane
+under the main view, highlighter sets, follow [S42]. Read-only. Open regex-crash issues and no
+stable release since 2022 [S44].
 
-**BareTail and SnakeTail.** Tail tools. BareTail is a 220 KB exe from 2006 with coloured line
-rules. Filter-tail is in the paid Pro [S46][S47]. SnakeTail follows rotating logs and Event Logs and
-is still maintained [S48]. Both are viewers only.
+**BareTail and SnakeTail.** Tail-only viewers. BareTail has colour rules; filter-tail is in paid
+Pro [S47]. SnakeTail follows rotating logs and Event Logs [S48].
 
-**LogExpert.** The most active free log tool: v1.50.0 in October 2026. It has tail, a filter tab,
-highlighting, columnizers and plugins [S49][S50]. It needs .NET 10. Users praise filtering the tail
-in real time [S78]. They complain about slow loading of large files and a memory leak [S79]. A
-third-party test timed its search on 1.7 GB at more than 4 minutes [S51].
+**LogExpert.** The most active free log tool. Tail, filter tab, highlighting, columnizers; needs
+.NET 10 [S49]. Users praise live filtering of the tail [S78] and complain about slow loading of large
+files [S79].
 
-**Large Text File Viewer and V File Viewer.** LTFV is a dead 572 KB freeware viewer with no UTF-8
-support [S52]. V is a $20 file manager with a fast viewer for 100 GB files, a grep and a tail [S53].
+**LTFV, V, Typora.** LTFV is dead and has no UTF-8 [S52]. V is a file manager with a 100 GB viewer
+[S53]. Typora hides the Markdown syntax and refuses files above about 2 MB [S55].
 
-**Typora.** A $14.99 Electron editor that hides the Markdown syntax [S54]. It refuses files above about
-2 MB [S55].
+**Obsidian.** A free Electron notes app. Newtpad matches its reading view on purpose (§6dr–§6dv). It
+needs 250–700 MB of RAM [S59] and crashes on Markdown files of a few MB [S60]. It opens a loose `.md`
+only since 1.14.2 (early access) [S61].
 
-**Obsidian.** A free Electron app for notes in a "vault". It renders callouts, wikilinks, math and
-Mermaid, and Newtpad matches its reading view on purpose (§6dr–§6dv). It needs 250–700 MB of RAM
-[S59] and crashes on Markdown files of a few MB [S60]. Since 1.14.2 (September 2026, early access) it
-can open a loose `.md` file from outside a vault [S61].
+**File Pilot.** The model, not an editor: a handmade 2.46 MB file manager with a palette [S63]. HN
+praised speed, size and the dark UI; it criticised closed source and price [S64][S74]. Still beta,
+free until v1 [S65].
 
-**File Pilot.** Not an editor. It is the model: a handmade C file manager, 2.46 MB, with a command
-palette and rebindable hotkeys [S63]. Its HN launch got 331 points. Users praised the speed, the size
-and the dark UI. They complained that it is closed source, about the price and about missing previews
-[S64][S74]. It is still in beta (v0.8.5) and is free until v1 [S65].
+---
+
+## Half 3 — Where Newtpad stands
+
+### 3.1 The matrix
+
+Columns: Newtpad and the eight most relevant competitors. **✓** = has it. **~** = partial, or only
+with a plugin. **✗** = does not have it. A star (*) marks a cell from general knowledge of the
+product, not from a source fetched today. Treat a starred cell as a lead.
+
+| Feature | Newtpad | Win11 Notepad | Notepad++ | Sublime 4 | VS Code | EmEditor Pro | klogg | LogExpert | Obsidian |
+|---|---|---|---|---|---|---|---|---|---|
+| **Notepad core** | | | | | | | | | |
+| Size on disk | ✓ 2.1 MB | ~ bundled | ✓ 6.7 MB | ~* | ✗* | ~* | ~ 13 MB | ~ 7.7 MB +.NET | ✗ 236 MB |
+| Tabs + restore unsaved | ✓ | ✓ | ✓* | ✓* | ✓* | ✓* | ✗ viewer | ✗ viewer | ✓* |
+| Command palette | ✓ 73 cmds | ✗* | ✗* plugin | ✓ | ✓ | ~* | ✗* | ✗* | ✓* |
+| Regex find/replace | ✓ | ✗* | ✓ | ✓ | ✓ | ✓* | ✓ find only | ✓ find only | ~* |
+| Line basics (dup, comment, case, trim) | ✗ | ✗* | ✓* | ✓* | ✓* | ✓* | ✗ | ✗ | ~* |
+| Multi-cursor / select next | ✗ | ✗* | ~* | ✓* | ✓* | ✓* | ✗ | ✗ | ✓* |
+| Block (column) select | ✓ | ✗* | ✓* | ✓* | ✓* | ✓* | ✗ | ✗ | ~* |
+| Encodings | ~ 3 | ~* | ✓ many* | ✓* | ✓* | ✓ many* | ✓ uchardet | ~* | ✗ UTF-8* |
+| Format JSON/XML | ✓ | ✗* | ~ plugin* | ~ package* | ✓* | ~* | ✗ | ✗ | ✗* |
+| Spellcheck | ✗ | ✓ | ~ plugin* | ✓* | ~ ext* | ✓* | ✗ | ✗ | ✓* |
+| AI / account prompts | ✗ none | AI needs account | ✗ | ✗ | Copilot* | ✗* | ✗ | ✗ | ✗* |
+| **Logs** | | | | | | | | | |
+| Files > 2 GB | ✓ (CLAUDE.md) | ✗ ~1 GB | ✗ 2 GB cap | ~ | ~ no colour >20 MB | ✓ 16 TB | ✓ 10+ GB | ~ slow | ✗ |
+| Filter to matching lines | ✓ Ctrl+L | ✗ | ~ Mark* | ✗ package* | ✗ ext* | ✓ | ✓ pane | ✓ tab | ✗ |
+| Context lines around a hit | ✓ Alt+X ±3 | ✗ | ✗ | ✗ | ✗* | ✓* | ~ main pane | ~* | ✗ |
+| Tail-follow | ✓ (H) | ✗ | ~ no editing | ✗* | ~ reload* | ✓ | ✓ | ✓ | ✗ |
+| Colour rules / highlight sets | ✓ rules + `.lang` | ✗ | ~ UDL* | ✓ syntax | ✓ ext | ✓* | ✓ sets | ✓ | ✗ |
+| Edit the log in place | ✓ | ✓ small | ✓ ≤2 GB | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
+| CSV grid | ✓ sort, filter | ✗ | ✗ plugin* | ✗ | ~ ext* | ✓ CSV mode | ✗ | ~ columnizer | ✗ |
+| **Markdown** | | | | | | | | | |
+| Rendered preview | ✓ | ~ formatting view | ~ plugin | ~ package* | ✓* | ~ plugin? | ✗ | ✗ | ✓ |
+| Split live preview | ✓ | ✗ | ~ plugin* | ~* | ✓* | ✗* | ✗ | ✗ | ✓ |
+| Callouts, wikilinks, math, Mermaid | ✓ (H) | ✗ | ✗ | ✗ | ~ ext* | ✗* | ✗ | ✗ | ✓ |
+| Markdown files > 5 MB | ✓ | ✓* | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ crashes |
+| Price | not yet ($29?) | free | free | $99 | free | $45–60/yr | free | free | free |
+
+### 3.2 (a) Where Newtpad is clearly ahead
+
+1. **Huge files in a small exe.** A 200 MB log reached its first frame in **5.4–7.6 ms** and had a full
+   line index in **70 ms** warm and **140 ms** cold. Its scroll p99 stayed under 3 ms. The exe is **2.14
+   MiB**. Notepad++ stops at 2 GB [S13]. Typora stops at 2 MB [S55]. VS Code turns off syntax colour
+   above 20 MB [S22]. Kate froze on 1 GB [S35]. Only EmEditor (subscription) and the read-only
+   viewers go further.
+2. **Logs, CSV and Markdown in one editable tool.** Filter (40,192 hits in 2.03 M lines), ±3 context
+   on one key, a CSV grid and an Obsidian-grade preview are all in the same 2 MB file. The tools that
+   filter logs (klogg, LogExpert, BareTail) cannot edit. The tools that render Markdown well (Obsidian,
+   Typora) die above a few MB. EmEditor and UltraEdit come closest, at $45–120 a year.
+3. **No AI, no account, no runtime.** Win11 Notepad asks for a Microsoft account to use its AI [S3].
+   It had a remote code bug in Markdown links [S7]. Users ask for "plain text, no AI, instant" [S10].
+   Newtpad has no network feature except a manual update check. It needs no .NET (LogExpert needs .NET
+   10) and no Electron (Obsidian, Typora, VS Code: 89–312 MB downloads).
+
+### 3.3 (b) Where Newtpad is behind
+
+| Gap | Who has it and what it does |
+|---|---|
+| Line-editing basics | Notepad++, Sublime, VS Code, Notepad3/4: duplicate line, delete line, join, toggle comment, upper/lower case, trim trailing whitespace. Each is one key |
+| Multi-cursor, select next occurrence | Sublime and VS Code: Ctrl+D adds the next match to the selection. Notepad++ and Notepad4 highlight every occurrence of the word under the caret |
+| Encodings | Notepad++ and EmEditor offer dozens of code pages (Shift-JIS, GBK, UTF-16BE and others). klogg auto-detects with uchardet [S42]. Newtpad offers 3 |
+| Find in files / in all tabs | Notepad++, Sublime, VS Code, EmEditor: a results list with click-to-jump |
+| Recent files, reopen closed tab | Every browser-style editor (VS Code, Sublime, Notepad++): Ctrl+Shift+T and a recent list |
+| Line number deep in big files | EmEditor and klogg show it everywhere. Newtpad shows no `Ln` past 4 MiB into the file |
+| Highlighter sets and marks for logs | klogg: switchable sets of regex → colour, plus marks that stay visible in the filtered view [S42] |
+| Spellcheck | Win11 Notepad (on by default [S1]), Sublime, EmEditor |
+| Memory | Reported idle RAM: Sublime ~20 MB and Notepad++ ~32 MB [S12]. Newtpad's harness: ~50 MB before a file opens |
+| Price against free | Notepad++, Notepad3, klogg and LogExpert are free and good. Newtpad must earn a price |
+| Trust signals | The Notepad++ hijack [S15] made users ask who signs an editor. Signing and a verified updater are owed work in CLAUDE.md priority 3 |
+
+### 3.4 (c) The five gaps most worth closing
+
+| # | Gap | Cost | Principle it serves | Why now |
+|---|---|---|---|---|
+| 1 | **Line-editing bundle:** duplicate, delete and join lines, toggle comment, change case, trim trailing whitespace | **S** | Notepad-first scope. Speed everywhere (one key, one undo step) | Every competitor in the notepad column has it. Its absence is the first thing a Notepad++ user notices |
+| 2 | **Highlight occurrences of the word under the caret, plus Ctrl+D select-next** (no general multi-cursor) | **S** (highlight) / **M** (select-next with one edit applied to all) | Speed (viewport-only work). Minimal UI | The demand research ranked it the top gap (`02-competitors.md` Part A #8) |
+| 3 | **Line number everywhere in huge files** (status `Ln` and Go to Line past 4 MiB, from the index that is already exact) | **M** | Viewport-first. The log user is the wedge | The 200 MB log had an exact count of 2,026,826 lines, but the status bar could not say which one the caret was on |
+| 4 | **Reopen closed tab and recent files, both in the palette** | **S** | The palette is the universal access point | Cheap with the session code that exists. Every browser and editor has Ctrl+Shift+T |
+| 5 | **Find in all open tabs**, with one results list | **M** | Notepad-first: no project tree, but several open logs | It closes the gap with Notepad++ and EmEditor without building Find in Files |
+
+Runners-up: more encodings (M, correctness), klogg-style highlight sets (M), and a theme switch in the
+palette (S).
+
+### 3.5 (d) What Newtpad should NOT build
+
+| Competitor feature | Who | The principle that says no |
+|---|---|---|
+| AI write, rewrite, chat | Win11 Notepad, UltraEdit 2026, VS Code, Zed | Principle 3 (simplicity). The audience asks for "no AI" [S10]. It is a positioning asset |
+| Accounts, sync, cloud publish | Obsidian, Win11 Notepad AI | Principle 5 (standalone tool). No network beyond the update check |
+| Vaults, backlinks, graph, plugins market | Obsidian | Scope: Notepad-first, not a knowledge base |
+| WYSIWYG Markdown editing that hides the syntax | Typora, Win11 Notepad formatting | Notepad-first: the file is text. Preview and split already cover reading |
+| LSP, terminal, project tree, debugger | VS Code, Zed, Kate | Locked scope decision in CLAUDE.md |
+| Generic scripting, macros language | EmEditor, Notepad++, Textadept (Lua) | Locked: plugins post-V1, narrow C-ABI, never generic scripting |
+| File compare / diff | Notepad++ plugin, UltraEdit, EmEditor | Cut on 2026-08-04 (`docs/requested-features.md`) |
+| Hex editor, archive browsing | CudaText, V File Viewer | Scope: text files only |
+| Subscription pricing | EmEditor, UltraEdit | `docs/product-model.md` recommends one-time. Users complain about auto-renewal [S73] |
+| Spellcheck on by default | Win11 Notepad | Principle 3: fight options. It was cut on 2026-08-04. HN users ask to turn it off [S10] |
+
+### 3.6 (e) Positioning
+
+Win11 Notepad is free, everywhere and getting heavier. Notepad++ is free but stops at 2 GB and has a
+trust problem. EmEditor does huge files well, but by subscription. The log viewers cannot edit, and
+the Markdown apps cannot open a large file. Newtpad is the only tool in this field that is one 2 MB
+exe and does all three jobs: it edits, filters logs and previews Markdown, at any file size. The
+landing-page sentence:
+
+> **"A 2 MB Notepad that opens a 200 MB log in a blink, filters it as you type, and previews your
+> Markdown like Obsidian. No AI, no account, no install."**
+
+Use the 200 MB number until a multi-GB run is measured on a quiet machine. Do not claim "smallest
+RAM". Sublime and Notepad++ are reported lower.
+
+---
+
+## What I could not verify
+
+- **Newtpad:** release cold start was not measured today (220 ms is from HANDOFF §6ba, July 2026). I
+  did not open a multi-GB file. Tail-follow, bookmarks, block select, the history panel, math and
+  Mermaid were not driven. RAM figures are from the test harness and a debug build, not the shipped
+  release exe.
+- **Competitors:** cold-start times (no credible measurement for any product); idle RAM for most;
+  download sizes for Sublime, VS Code, EmEditor and UltraEdit; Win11 Notepad's current Store version;
+  File Pilot's current prices; Typora's release date; V File Viewer's date and ceiling; EmEditor's
+  Markdown preview; Kate's and CudaText's Markdown plugins.
+- **Sentiment:** no Reddit thread was readable. User opinion comes from HN, vendor forums, KDE Bugzilla,
+  G2 and AlternativeTo. Starred matrix cells are from general knowledge.
+
+## Sources (fetched 2026-12-10)
+
+- S1 https://blogs.windows.com/windows-insider/2024/03/21/spellcheck-in-notepad-begins-rolling-out/
+- S2 https://blogs.windows.com/windows-insider/2025/05/30/text-formatting-in-notepad-begin-rolling-out-to-windows-insiders/
+- S3 https://blogs.windows.com/windows-insider/2025/11/21/notepad-update-begins-rolling-out-to-windows-insiders/
+- S4 https://blogs.windows.com/windows-insider/2026/01/21/notepad-and-paint-updates-begin-rolling-out-to-windows-insiders/
+- S5 https://pureinfotech.com/disable-rewrite-ai-notepad-windows-11/
+- S6 https://windowslatest.com/2026/03/21/microsoft-responds-to-microslop-criticism-by-scaling-back-copilot-in-windows-11-starting-with-notepad-and-other-apps
+- S7 https://www.thezdi.com/blog/2026/2/19/cve-2026-20841-arbitrary-code-execution-in-the-windows-notepad
+- S8 https://petri.com/tip-for-opening-large-text-files-in-windows-11/
+- S9 https://blog.lon.tv/2026/06/14/lets-talk-about-windows-11s-bloated-notepad-and-a-fix/
+- S10 https://news.ycombinator.com/item?id=47154399
+- S11 https://github.com/notepad-plus-plus/notepad-plus-plus/releases
+- S12 https://www.alphr.com/visual-studio-code-vs-notepad-vs-sublime-text-vs-atom/
+- S13 https://community.notepad-plus-plus.org/topic/14589/file-size-limit-on-the-notepad-7-x64
+- S14 https://npp-user-manual.org/docs/views/
+- S15 https://www.theregister.com/2026/02/18/notepadplusplus_security_update/
+- S16 https://www.rizonesoft.com/downloads/notepad3/
+- S17 https://github.com/rizonesoft/Notepad3
+- S18 https://github.com/zufuliu/notepad4/releases
+- S19 https://www.sublimetext.com/download
+- S20 https://sublimehq.com/store/text
+- S21 https://forum.sublimetext.com/t/sublime-text-performance-with-very-large-files/9832
+- S22 https://raw.githubusercontent.com/microsoft/vscode/main/src/vs/editor/common/model/textModel.ts
+- S23 https://github.com/microsoft/vscode/releases
+- S24 https://www.emeditor.com/text-editor-features/large-file-support/
+- S25 https://www.emeditor.com/text-editor-features/emeditor-free/
+- S26 https://www.emeditor.com/buy/
+- S27 https://www.emeditor.com/
+- S28 https://www.ultraedit.com/pricing/
+- S29 https://www.ultraedit.com/products/ultraedit/
+- S30 https://www.ultraedit.com/blog/new-release-ultraedit-2026-0-ultraeditstudio-2026-0/
+- S31 https://cudatext.github.io/
+- S32 https://github.com/Alexey-T/CudaText/releases/tag/1.241.1.0
+- S33 https://apps.kde.org/kate/
+- S34 https://bugs.kde.org/show_bug.cgi?id=510494
+- S35 https://bugs.kde.org/show_bug.cgi?id=351362
+- S36 https://github.com/orbitalquark/textadept/releases
+- S37 https://news.ycombinator.com/item?id=47204027
+- S38 https://zed.dev/blog/zed-for-windows-is-here
+- S39 https://zed.dev/blog/zed-1-0
+- S40 https://zed.dev/releases/stable
+- S41 https://news.ycombinator.com/item?id=45594920
+- S42 https://github.com/variar/klogg
+- S43 https://api.github.com/repos/variar/klogg/releases
+- S44 https://github.com/variar/klogg/issues
+- S45 https://api.github.com/repos/nickbnf/glogg/commits?per_page=1
+- S46 https://www.baremetalsoft.com/baretail/
+- S47 https://www.baremetalsoft.com/baretailpro/
+- S48 https://github.com/snakefoot/snaketail-net (releases: https://api.github.com/repos/snakefoot/snaketail-net/releases)
+- S49 https://github.com/LogExperts/LogExpert
+- S50 https://api.github.com/repos/LogExperts/LogExpert/releases
+- S51 https://esrlabs.github.io/chipmunk-docs/tech/performance/2020/01/21/dealing-with-huge-files
+- S52 https://community.chocolatey.org/packages/large-text-file-viewer
+- S53 https://www.fileviewer.com/ (https://www.fileviewer.com/Order.html, https://www.fileviewer.com/Download.html)
+- S54 https://typora.io (https://typora.io/releases/stable)
+- S55 https://dev.to/l1u7/fixing-the-file-is-too-large-to-render-in-typora-by-increasing-the-file-size-limit-hnc
+- S56 https://filehorse.com/download-typora-64/63493
+- S57 https://obsidian.md/blog/free-for-work/
+- S58 https://forum.obsidian.md/t/obsidian-for-windows-1-6-5-installer-increased-in-size-from-79-mb-to-236-mb/84322
+- S59 https://forum.obsidian.md/t/excessive-ram-usage/65789
+- S60 https://forum.obsidian.md/t/renderer-exits-and-window-turns-black-while-indexing-large-markdown-files-obsidian-crash/115709
+- S61 https://obsidian.md/changelog/2026-09-15-desktop-v1.14.2/
+- S62 https://obsidian.md/changelog/
+- S63 https://filepilot.tech (https://filepilot.tech/pricing)
+- S64 https://news.ycombinator.com/item?id=43091466
+- S65 https://filepilot.tech/starlog
+- S66 https://www.ghacks.net/2018/02/22/how-to-open-gigabyte-sized-text-files-on-windows/
+- S67 https://news.ycombinator.com/item?id=47500494
+- S69 https://forum.obsidian.md/t/slow-start-even-with-all-plugins-disabled/95347
+- S70 https://forum.sublimetext.com/t/after-recent-update-i-see-license-upgrade-required/57924
+- S71 https://blog.logrocket.com/native-alternatives-vscode
+- S72 https://bugs.kde.org/show_bug.cgi?id=514195
+- S73 https://www.g2.com/products/ultraedit/pricing
+- S74 https://andrewlock.net/windows-explorer-replacement-filepilot-is-awesome
+- S76 https://www.github.com/rizonesoft/Notepad3/blob/master/Readme.txt
+- S77 https://alternativeto.net/software/cudatext/reviews/
+- S78 https://alternativeto.net/software/baretail/
+- S79 https://github.com/LogExperts/LogExpert/issues?q=is%3Aissue+large+file
+- S80 https://help.emeditor.com/en/features/huge_file.html
