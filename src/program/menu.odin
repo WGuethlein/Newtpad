@@ -2466,6 +2466,9 @@ menu_type_ahead :: proc(app: ^App, r: rune) -> bool {
 menu_items :: proc(app: ^App) -> []Menu_Item {
 	if app.menu.ctx {return app.menu.ctx_items}
 	if app.menu.root {return menu_root_items}
+	// No menu open: no rows. A menu verb dispatched with nothing open (filterkeytest
+	// runs every command, Menu_First and Menu_Last included) lands here.
+	if app.menu.open < 0 || app.menu.open >= len(menus) {return nil}
 	return menus[app.menu.open].items
 }
 

@@ -6721,7 +6721,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, fwrow.cmd == .Toggle_Field_Wrap && fwrow.checked(&a, fwrow) && !wrow.checked(&a, wrow), "View > Field Wrap is checked and Word Wrap is not, while field wrap rides on word wrap")
 		lbl := menu_item_label(&a, fwrow)
 		if lbl == "" {lbl = command_table[.Toggle_Field_Wrap].title} // "" = the static title
-		li_chk(bad, lbl == "Field Wrap" && command_chord(.Toggle_Field_Wrap) == "Ctrl+Alt+Z", fmt.tprintf("...labelled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
+		li_chk(bad, lbl == "Wrap log lines at fields" && command_chord(.Toggle_Field_Wrap) == "Ctrl+Alt+Z", fmt.tprintf("...labelled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
 		// Prose: the label says why nothing broke.
 		p := new(Document)
 		pc := make([]u8, 200)
@@ -49864,8 +49864,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					{"ui_tabs.odin", #load("ui_tabs.odin", string), 0, ""},
 					// A disabled menu label (UI spec 6.2, Hearth batch 1): disabled is
 					// the one tier WCAG exempts. Its REASON stays Text_Muted, readable.
-					{"menu.odin", #load("menu.odin", string), 1, "a disabled row's label"},
-					{"palette.odin", #load("palette.odin", string), 0, ""},
+					{"menu.odin", #load("menu.odin", string), 4, "a disabled row's label, icon, check and chevron (spec §6.2)"},
+					{"palette.odin", #load("palette.odin", string), 1, "a recent file that is gone (spec §7.2)"},
 					{"markdown.odin", #load("markdown.odin", string), 0, ""},
 					{"doc.odin", #load("doc.odin", string), 0, ""},
 					// table.odin used to carry an allowlist entry here for the
@@ -56971,7 +56971,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						sl_chk(bad, whole == "", fmt.tprintf("%v with no selection shows its plain title: %q", cmd, whole))
 						sd.anchor, sd.cursor = 0, 3 // a selection
 						sel := menu_item_label(&sa, it)
-						sl_chk(bad, strings.contains(sel, "Selection"), fmt.tprintf("%v with a selection says so: %q", cmd, sel))
+						sl_chk(bad, strings.contains(sel, "(selection)"), fmt.tprintf("%v with a selection says so: %q", cmd, sel))
 					}
 				}
 			}
@@ -57730,7 +57730,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if it.cmd == .Rules_Edit {found = true}
 					}
 				}
-				ru_chk(bad, found, "and it has a row in the View menu")
+				// Hearth batch 4 (spec §6.4): the editor-config rows left the menus for
+				// the palette, which the line above holds.
+				ru_chk(bad, !found, "and it is no longer a View menu row (spec §6.4: palette only)")
 			}
 
 			bad := 0
@@ -58483,7 +58485,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if it.cmd == .Check_For_Updates {in_help = true}
 					}
 				}
-				chk(bad, in_help, "it is on the Help menu")
+				// Hearth batch 4 (spec §6.4): Help folded away; the palette row is the way in.
+				chk(bad, !in_help, "there is no Help menu to hold it (spec §6.4: palette only)")
 				// No query string, no identifiers: the URL is a bare path.
 				chk(bad, !strings.contains(UPDATE_PATH, "?") && !strings.contains(UPDATE_PATH, "&"), fmt.tprintf("no query parameters: %q", UPDATE_PATH))
 				chk(bad, plat.HTTP_USER_AGENT == "Newtpad", fmt.tprintf("the User-Agent names the product and nothing else: %q", plat.HTTP_USER_AGENT))
