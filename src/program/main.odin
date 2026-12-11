@@ -372,13 +372,9 @@ main :: proc() {
 	} else if app.settings.font_style != .Regular {
 		plat.text_load_family(&text, "Consolas", app.settings.font_style)
 	}
-	// The chrome's family, on the .UI set. Same failure rule as the document's
-	// above -- a family that is no longer installed leaves Consolas in place
-	// rather than stopping the app -- and deliberately a SEPARATE call, because
-	// the whole point of Font_Set is that these two never move together.
-	if app.settings.ui_font_family != "" && app.settings.ui_font_family != "Consolas" {
-		plat.text_load_family(&text, app.settings.ui_font_family, .Regular, .UI)
-	}
+	// The chrome's family is not read from settings any more (UI spec §2.5, §11.3:
+	// the Interface font setting is removed). text_load_faces loaded Segoe UI
+	// Variable Text, or its fallback, and `ui_font_family` is ignored on load.
 	// The preview's body face (§9.3). Same shape and same failure rule as the two
 	// above, and needed here for the same reason the comment at tab_width gives:
 	// text_load_faces ran back at text_init, BEFORE settings were read, so the
@@ -1154,7 +1150,7 @@ main :: proc() {
 			// meaning. UI spec 13: "until dismissed."
 			if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) && app_error_dismiss(&app) {
 				window.mouse_pressed = false
-			} else if c := status_cell_at(&app, doc, &text, f32(window.width), f32(window.height), scw, f32(window.mouse_x), f32(window.mouse_y)); c != .None {
+			} else if c := status_cell_at(&app, doc, &text, f32(window.width), f32(window.height), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
 				doc = frame_command(c, {}, &app, window, &text, srows)
 			}
 		}
@@ -1230,7 +1226,7 @@ main :: proc() {
 				// pixels that clear the sort and the pointer that agrees all come out
 				// of one rectangle.
 				want = .Hand
-			} else if status_cell_at(&app, doc, &text, f32(window.width), f32(window.height), plat.text_char_width(&text, UI_SMALL_PX), f32(cx), f32(cy)) != .None {
+			} else if status_cell_at(&app, doc, &text, f32(window.width), f32(window.height), f32(cx), f32(cy)) != .None {
 				// The status bar's cells. Same producer as the draw and the click, so
 				// the pointer changes over exactly the cells that act and only there
 				// -- including the ones that DROPPED at this width, which is the half
@@ -3512,7 +3508,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// owners of one row -- the drop was measured in characters against a group
 		// placed in pixels, and the divider rule could not be stated at all because
 		// it spans both groups.
-		L := status_bar_layout(rc.app, doc, text, w, h, cw, &cbuf)
+		L := status_bar_layout(rc.app, doc, text, w, h, &cbuf)
 
 		// An error takes the whole bar, in danger, until dismissed (UI spec 13).
 		// status_bar_layout returns no cells in that state, so there is nothing to
@@ -3653,6 +3649,10 @@ metrics_recompute :: proc(rc: ^Render_Ctx) {
 	UI_SCALE = plat.window_scale(rc.window)
 	UI_PX = dp(rc, UI_PX_96)
 	UI_SMALL_PX = dp(rc, UI_SMALL_PX_96)
+	UI_QUERY_PX = dp(rc, UI_QUERY_PX_96)
+	UI_ROW_PX = dp(rc, UI_ROW_PX_96)
+	UI_TITLE_PX = dp(rc, UI_TITLE_PX_96)
+	UI_HEAD_PX = dp(rc, UI_HEAD_PX_96)
 	TEXT_MARGIN_X = dp(rc, TEXT_MARGIN_X_96)
 	TEXT_MARGIN_Y = dp(rc, TEXT_MARGIN_Y_96)
 	TAB_STRIP_H = dp(rc, TAB_STRIP_H_96)

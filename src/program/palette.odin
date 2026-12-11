@@ -92,6 +92,8 @@ Palette :: struct {
 	// whether each path existed then. A missing one is drawn dimmed.
 	recent:         [dynamic]string,
 	recent_missing: [dynamic]bool,
+	// The query field's caret and selection (Hearth batch 2, chrome_field.odin).
+	fstate:         Field_State,
 }
 
 // Case-insensitive subsequence match with fzf-style bonuses (consecutive run,
@@ -164,6 +166,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Insert_Newline, .Insert_Tab, .Clear_Selection,
 	     .Palette_Open, .Palette_Close, .Palette_Confirm, .Palette_Next, .Palette_Prev, .Palette_Backspace,
 	     .Find_Close, .Find_Backspace, .Find_Paste, .Find_Confirm, .Find_Field_Toggle,
+	     .Field_Left, .Field_Right, .Field_Home, .Field_End, .Field_Delete,
 	     .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Jump, .Filter_Focus_List, .Filter_Focus_Field,
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
@@ -302,16 +305,21 @@ pick_type_score :: proc(pat: string, t: File_Type) -> (best: int, ok: bool) {
 
 palette_input_rune :: proc(app: ^App, r: rune) {
 	bytes, n := utf8.encode_rune(r)
-	append(&app.palette.query, ..bytes[:n])
+	// At the caret, replacing any selection (chrome_field.odin). It appended.
+	field_insert(&app.palette.fstate, &app.palette.query, string(bytes[:n]))
 	palette_recompute(app)
 }
 
+palette_field_move :: proc(app: ^App, mv: Field_Move, extend: bool) {
+	field_move(&app.palette.fstate, app.palette.query[:], mv, extend)
+}
+
+palette_field_delete :: proc(app: ^App) {
+	if field_delete(&app.palette.fstate, &app.palette.query) {palette_recompute(app)}
+}
+
 palette_backspace :: proc(app: ^App) {
-	q := &app.palette.query
-	if len(q) == 0 {return}
-	i := len(q) - 1
-	for i > 0 && (q[i] & 0xC0) == 0x80 {i -= 1} // whole rune
-	resize(q, i)
+	if !field_backspace(&app.palette.fstate, &app.palette.query) {return}
 	palette_recompute(app)
 }
 

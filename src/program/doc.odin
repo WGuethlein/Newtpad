@@ -35,8 +35,11 @@ VISIBLE_COLS :: 2048
 // character. Two is also simply less to keep consistent.
 BASE_PX_96 :: f32(16) // default document text size at 96 DPI
 BASE_PX := BASE_PX_96 // current, from settings (see settings.odin)
-UI_PX_96 :: f32(15) // chrome: menu/caption glyphs, palette rows, find bar
-UI_SMALL_PX_96 :: f32(13) // secondary: tab labels, status bar, category labels
+// The chrome's body and caption sizes (UI spec §2.5): Segoe UI at 13 and 12 since
+// Hearth batch 2, where they were Consolas at 15 and 13. The other chrome roles
+// (query 15, row 14, title 16, heading 18) are in chrome_text.odin.
+UI_PX_96 :: f32(13) // chrome body: menu titles, tabs, menu rows, buttons, palette rows, the find field
+UI_SMALL_PX_96 :: f32(12) // caption: footer, key hints, descriptions, counts, chips
 TEXT_MARGIN_X_96 :: f32(24) // side padding (UI spec 2.3; was 12)
 TEXT_MARGIN_Y_96 :: f32(16) // top padding -- "never 0, the first line needs air" (UI spec 2.3; was 10)
 TAB_STRIP_H_96 :: f32(40) // the tab rail (UI spec 2.1; was 36)
@@ -1116,40 +1119,46 @@ digits :: proc(n: int) -> int {
 	return d
 }
 
-// A number right-aligned in `w` cells, padded with spaces. Grows past the slot
-// rather than truncating: a wrong number is worse than a moved one.
+// A number right-aligned in `w` digit places, padded with FIGURE SPACES (U+2007).
+// Grows past the slot rather than truncating: a wrong number is worse than a
+// moved one.
+//
+// Figure space, not space, since Hearth batch 2: the chrome is Segoe UI, whose
+// digits are tabular (all one advance) but whose space is about half a digit, so
+// space-padding no longer held the cell's width as a digit was added. The figure
+// space is defined as one digit's width; statusbartest measures it equal to '0'.
+STATUS_FIGURE_SPACE :: " "
+
+@(private = "file")
+fig_pad :: proc(k: int) -> string {
+	if k <= 0 {return ""}
+	return strings.repeat(STATUS_FIGURE_SPACE, min(k, 16), context.temp_allocator)
+}
+
 @(private = "file")
 rpad :: proc(n, w: int) -> string {
 	s := fmt.tprintf("%d", n)
 	if len(s) >= w {return s}
-	spaces := "                "
-	return fmt.tprintf("%s%s", spaces[:min(w - len(s), len(spaces))], s)
+	return fmt.tprintf("%s%s", fig_pad(w - len(s)), s)
 }
 
 // rpad for text already formatted (the `~` of an estimated line number).
 @(private = "file")
 spad :: proc(s: string, w: int) -> string {
 	if len(s) >= w {return s}
-	spaces := "                "
-	return fmt.tprintf("%s%s", spaces[:min(w - len(s), len(spaces))], s)
+	return fmt.tprintf("%s%s", fig_pad(w - len(s)), s)
 }
 
 // The status font's metrics as `ui` sees them. `pad` is §13's 12px, so the box,
-// the label origin and the divider all derive from one number.
+// the label origin and the divider all derive from one number. Cells are caption
+// text (12, spec §2.5), MEASURED (chrome_measure): the cell is as wide as its
+// label in Segoe UI, not its byte count times a monospace advance.
 @(private = "file")
-status_metrics :: proc(doc: ^Document, cw: f32) -> ui.Metrics {
+status_metrics :: proc(doc: ^Document, text: ^plat.Text) -> ui.Metrics {
 	h := doc_bottom_bar_h(doc)
-	return ui.Metrics {
-		h = h,
-		pad = sx(12),
-		gap = 0,
-		label_cw = cw,
-		chord_cw = cw,
-		// The baseline the bar has always drawn on (`winh - sx(8)`), expressed
-		// from the bar's own top edge so `ui` never sees a window coordinate.
-		baseline = h - sx(8),
-		snap = true,
-	}
+	// Spec §2.5's vertical centring, from the bar's own top edge so `ui` never
+	// sees a window coordinate.
+	return chrome_metrics(text, h, sx(12), 0, chrome_baseline_off(text, h, UI_SMALL_PX), .Caption, .Caption, snap = true)
 }
 
 // The trailing run after the left group's three cells: everything transient and
@@ -1208,7 +1217,7 @@ status_bar_layout :: proc(
 	app: ^App,
 	doc: ^Document,
 	text: ^plat.Text,
-	winw, winh, cw: f32,
+	winw, winh: f32,
 	out: ^[STATUS_CELL_MAX]ui.Button,
 ) -> (
 	L: Status_Bar,
@@ -1236,7 +1245,7 @@ status_bar_layout :: proc(
 	}
 	if doc == nil || doc.kind != .Text {return}
 
-	m := status_metrics(doc, cw)
+	m := status_metrics(doc, text)
 	y := winh - m.h
 
 	// -- the LEFT group: position, then the file's two counts ------------------
@@ -1370,8 +1379,7 @@ status_bar_layout :: proc(
 		case:
 			size = fmt.tprintf("%d B", l)
 		}
-		spaces := "        "
-		if len(size) < len(spaces) {size = fmt.tprintf("%s%s", spaces[:len(spaces) - len(size)], size)}
+		if len(size) < 8 {size = fmt.tprintf("%s%s", fig_pad(8 - len(size)), size)}
 	}
 
 	n := 0
@@ -1482,7 +1490,10 @@ status_bar_layout :: proc(
 	for i in 0 ..< rn {
 		items[i] = {w = ui.snap_w(ui.button_width(cands[i].label, "", m), m), drop = cands[i].drop, tag = i}
 	}
-	need := L.msg_x + f32(len(L.msg)) * cw + sx(24)
+	// The message run's MEASURED width (it was a byte count times a cell width,
+	// which over-reserved every `…` and under-reserved nothing, but only because the
+	// face was monospace).
+	need := L.msg_x + chrome_text_w(text, L.msg, UI_SMALL_PX) + sx(24)
 	keep: [STATUS_CELL_MAX]bool
 	ui.pack(items[:rn], max(0, winw - need), 0, keep[:rn])
 
@@ -1532,11 +1543,11 @@ status_divider :: proc(L: Status_Bar, i: int) -> bool {
 }
 
 // The cell a click landed on, or .None.
-status_cell_at :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, winh, cw, mx, my: f32) -> Command_Id {
+status_cell_at :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, winh, mx, my: f32) -> Command_Id {
 	if my < winh - doc_bottom_bar_h(doc) {return .None}
 	buf: [STATUS_CELL_MAX]ui.Button
 	// Reads exactly what the draw drew, drop included -- see status_bar_layout.
-	L := status_bar_layout(app, doc, text, winw, winh, cw, &buf)
+	L := status_bar_layout(app, doc, text, winw, winh, &buf)
 	for c in L.cells {
 		if ui.button_hit(c, mx, my) {return Command_Id(c.tag)}
 	}
@@ -3505,6 +3516,10 @@ Find :: struct {
 	show_context: bool,
 	query:        [dynamic]u8, // UTF-8
 	replace:      [dynamic]u8,
+	// Caret and selection of each field, [0] query and [1] replace (Hearth batch
+	// 2, chrome_field.odin). Zero is fine: field_sync adopts whatever the buffer
+	// holds with the caret at its end.
+	fstate:       [2]Field_State,
 	// Slices into the Search arrays, re-sliced once per frame to whatever the
 	// worker has published. Not owned here — see Search.
 	matches:      []int, // sorted match start offsets

@@ -1922,8 +1922,8 @@ menu_open_tab_ctx :: proc(app: ^App, x: f32, slot: int) {
 
 @(private = "file")
 title_w :: proc(t: ^plat.Text, s: string) -> f32 {
-	// col0 = 0: a menu title is a whole label, drawn from its own x.
-	return f32(plat.text_cells(t, transmute([]u8)s, 0)) * plat.text_char_width(t, UI_PX) + 2 * MENU_PAD
+	// Measured (Hearth batch 2): `File` and `View` are different widths now.
+	return chrome_text_w(t, s, UI_PX) + 2 * MENU_PAD
 }
 
 // x range of top-level menu `i` in the bar.
@@ -1975,18 +1975,10 @@ menu_bar_command :: proc(t: ^plat.Text, width: f32) -> (out: Menu_Bar_Command, o
 	// the second copy of it. `snap` because the bar's glyphs want whole pixels for
 	// the same reason the find bar's buttons do.
 	h := sx(22) // UI spec 2: menu item 22 tall
-	m := ui.Metrics {
-		h        = h,
-		pad      = sx(10), // UI spec 2: menu item padding 0 10
-		gap      = sx(8),
-		label_cw = plat.text_char_width(t, UI_PX),
-		chord_cw = plat.text_char_width(t, UI_SMALL_PX),
-		// The bar's SHARED baseline, not a fraction of this box -- every title on
-		// the row sits on it, and a Commands item on its own baseline would read
-		// as a typo.
-		baseline = (TAB_STRIP_H + MENU_BAR_H - sx(8)) - (TAB_STRIP_H + (MENU_BAR_H - h) * 0.5),
-		snap     = true,
-	}
+	// The bar's SHARED baseline, not a fraction of this box -- every title on the
+	// row sits on it, and a Commands item on its own baseline would read as a typo.
+	// pad: UI spec 2, menu item padding 0 10.
+	m := chrome_metrics(t, h, sx(10), sx(8), menu_bar_baseline(t) - (TAB_STRIP_H + (MENU_BAR_H - h) * 0.5), .Body, .Caption, snap = true)
 	label, chord := "Commands", command_chord(.Palette_Open)
 	w := ui.button_width(label, chord, m)
 	out.box = ui.button_layout(width - SCROLLBAR_W - w, TAB_STRIP_H + (MENU_BAR_H - h) * 0.5, label, chord, m)
@@ -2045,8 +2037,7 @@ menu_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, win: ^plat.Window
 		if menu_dropdown_active(app) {menu_draw_dropdown(dl, t, app, width, height, trace)}
 		return
 	}
-	cw := plat.text_char_width(t, UI_PX)
-	base_y := TAB_STRIP_H + MENU_BAR_H - sx(8)
+	base_y := menu_bar_baseline(t)
 	rd.rects(dl, []plat.Quad{{pos = {0, TAB_STRIP_H}, size = {width, MENU_BAR_H}, color = g_theme[.Bg_Panel]}})
 
 	cx, cy := plat.window_cursor_client(win)
@@ -2059,11 +2050,14 @@ menu_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, win: ^plat.Window
 		if lit {
 			rd.rects(dl, []plat.Quad{{pos = {x0, TAB_STRIP_H}, size = {x1 - x0, MENU_BAR_H}, color = g_theme[.Bg_Hover]}})
 		}
-		rd.text(dl, m.title, x0 + MENU_PAD, base_y, UI_PX, g_theme[.Text_Secondary]) // menu titles are text-2 (spec 1.1)
+		chrome_text(dl, m.title, x0 + MENU_PAD, base_y, UI_PX, g_theme[.Text_Secondary]) // menu titles are text-2 (spec 1.1)
 		// Underline the mnemonic while in keyboard menu mode, the way Windows
-		// reveals access keys only once Alt has been pressed.
-		if app.menu.mode {
-			rd.rects(dl, []plat.Quad{{pos = {x0 + MENU_PAD, base_y + sx(2)}, size = {cw, sx(1)}, color = g_theme[.Text_Primary]}})
+		// reveals access keys only once Alt has been pressed. As wide as the first
+		// letter MEASURED -- `F` and `V` are not one width any more.
+		if app.menu.mode && len(m.title) > 0 {
+			_, fl := utf8.decode_rune_in_string(m.title)
+			uw := chrome_text_w(t, m.title[:fl], UI_PX)
+			rd.rects(dl, []plat.Quad{{pos = {f32(int(x0 + MENU_PAD + 0.5)), base_y + sx(2)}, size = {uw, sx(1)}, color = g_theme[.Text_Primary]}})
 		}
 	}
 
@@ -2076,8 +2070,8 @@ menu_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, win: ^plat.Window
 			rd.rects(dl, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Hover], radius = {RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM}}})
 		}
 		rd.rects(dl, []plat.Quad{{pos = {c.sep_x, TAB_STRIP_H + (MENU_BAR_H - sx(16)) * 0.5}, size = {hairline(), sx(16)}, color = g_theme[.Border_Subtle]}})
-		rd.text(dl, c.label, c.tx, c.ty, UI_PX, g_theme[.Text_Secondary])
-		rd.text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.Text_Muted])
+		chrome_text(dl, c.label, c.tx, c.ty, UI_PX, g_theme[.Text_Secondary])
+		chrome_text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
 	if !menu_dropdown_active(app) {return}
@@ -2095,7 +2089,6 @@ Menu_Draw_Trace :: struct {
 @(private = "file")
 menu_draw_dropdown :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
 	items := menu_items(app)
-	cw := plat.text_char_width(t, UI_PX)
 	// EVERY coordinate below comes out of menu_layout -- the box, the rows, the
 	// gutter, the bar -- and the hit-test, the hover, the wheel and the scrollbar
 	// read the same call. Nothing here computes a coordinate of its own, and
@@ -2129,7 +2122,7 @@ menu_draw_dropdown :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, h
 			// was typed -- the same distinction the find bar draws, so an empty box
 			// cannot be read as a query that matches nothing.
 			typed := app.menu.query_len > 0
-			rd.text(dl, it.text, x0 + sx(12), y + MENU_ITEM_H - sx(9), UI_PX, g_theme[.Text_Primary] if typed else g_theme[.Text_Muted])
+			chrome_text(dl, it.text, x0 + sx(12), menu_row_baseline(t, y), UI_PX, g_theme[.Text_Primary] if typed else g_theme[.Text_Muted])
 			// The y and height the quad and text above were handed.
 			if trace != nil {append(&trace.rows, Menu_Row_Rect{i, y, MENU_ITEM_H})}
 			continue
@@ -2157,12 +2150,12 @@ menu_draw_dropdown :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, h
 			fill := g_theme[.Selection_List] if i == app.menu.item else g_theme[.Bg_Hover]
 			rd.rects(dl, []plat.Quad{{pos = {x0 + hp, y}, size = {dw - 2 * hp, MENU_ITEM_H}, color = fill}})
 		}
-		ty := y + MENU_ITEM_H - sx(7)
+		ty := menu_row_baseline(t, y)
 		if it.checked != nil && it.checked(app, it) {
 			// Centred in the gutter menu_gutter reserved -- the same producer the
 			// width budget read, so a menu with no checkable row reserves nothing
-			// and this branch cannot run on one.
-			rd.text(dl, "✓", x0 + pad + (gutter - plat.text_char_width(t, UI_PX)) * 0.5, ty, UI_PX, g_theme[.Accent]) // a check is state: the accent (spec 1.3, 6.2)
+			// and this branch cannot run on one. Centred on its MEASURED width.
+			chrome_text(dl, "✓", x0 + pad + (gutter - chrome_text_w(t, "✓", UI_PX)) * 0.5, ty, UI_PX, g_theme[.Accent]) // a check is state: the accent (spec 1.3, 6.2)
 		}
 		// A generated row shows its VALUE; every other row shows its command's
 		// title. One lookup, so the width budget below and the draw cannot disagree
@@ -2173,7 +2166,7 @@ menu_draw_dropdown :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, h
 		// disabled label is Text_Dim, the one place WCAG exempts (its reason, in
 		// the hint column, stays Text_Muted and readable).
 		lab_col := g_theme[.Text_Primary] if on else g_theme[.Text_Dim]
-		rd.text(dl, label, x0 + pad + gutter, ty, UI_PX, lab_col)
+		chrome_text(dl, label, x0 + pad + gutter, ty, UI_PX, lab_col)
 		// The accelerator, or -- when the row is greyed out for a reason worth
 		// giving -- that reason in its place.
 		trailing := command_chord(it.cmd)
@@ -2181,7 +2174,10 @@ menu_draw_dropdown :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, h
 			if why := item_disabled_reason(app, it); why != "" {trailing = why}
 		}
 		if trailing != "" {
-			rd.text(dl, trailing, x0 + dw - pad - menu_text_w(t, trailing, UI_PX), ty, UI_PX, g_theme[.Text_Muted])
+			// Right-aligned on its MEASURED width, at caption size (spec §2.5). The
+			// origin is floored rather than rounded so the right edge never passes
+			// the content edge by a rounding half-pixel.
+			chrome_text(dl, trailing, f32(int(x0 + dw - pad - menu_text_w(t, trailing, UI_SMALL_PX))), ty, UI_SMALL_PX, g_theme[.Text_Muted])
 		}
 	}
 
@@ -2693,12 +2689,23 @@ menu_gutter :: proc(items: []Menu_Item) -> f32 {
 	return 0
 }
 
-// Text width in pixels, through text_cells rather than len(): a byte count is a
-// cell count only for ASCII, and the column filter's rows are arbitrary CSV field
-// values. A wide CJK value used to budget half the width it drew.
+// Text width in pixels: the MEASURED width of the string in the chrome face
+// (chrome_text_w), never a count times an advance. It was text_cells x a cell
+// width until Hearth batch 2 -- right for a monospace chrome, and before that a
+// byte count, which budgeted a wide CJK filter value half the width it drew.
 @(private = "file")
 menu_text_w :: proc(t: ^plat.Text, s: string, px: f32) -> f32 {
-	return f32(plat.text_cells(t, transmute([]u8)s, 0)) * plat.text_char_width(t, px)
+	return chrome_text_w(t, s, px)
+}
+
+// The bar's shared baseline: spec §2.5's centring in the bar row.
+menu_bar_baseline :: proc(t: ^plat.Text) -> f32 {
+	return chrome_baseline(t, TAB_STRIP_H, MENU_BAR_H, UI_PX)
+}
+
+// A dropdown row's baseline, the same centring in a MENU_ITEM_H row at `y`.
+menu_row_baseline :: proc(t: ^plat.Text, y: f32) -> f32 {
+	return chrome_baseline(t, y, MENU_ITEM_H, UI_PX)
 }
 
 dropdown_w :: proc(app: ^App, t: ^plat.Text, items: []Menu_Item) -> f32 {
@@ -2716,7 +2723,8 @@ dropdown_w :: proc(app: ^App, t: ^plat.Text, items: []Menu_Item) -> f32 {
 		}
 		if it.cmd == .None {continue}
 		// Either the accelerator or the disabled reason can occupy that column.
-		trailing := max(menu_text_w(t, command_chord(it.cmd), UI_PX), menu_text_w(t, command_disabled_hint(it.cmd), UI_PX))
+		// Key hints are caption text (spec §2.5: "caption 12 ... key hints").
+		trailing := max(menu_text_w(t, command_chord(it.cmd), UI_SMALL_PX), menu_text_w(t, command_disabled_hint(it.cmd), UI_SMALL_PX))
 		title := menu_item_label(app, it)
 		if title == "" {title = command_table[it.cmd].title}
 		row := menu_text_w(t, title, UI_PX)

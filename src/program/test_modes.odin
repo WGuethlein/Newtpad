@@ -5926,7 +5926,7 @@ when NEWTPAD_TESTS {
 		d := k.doc
 		cells :: proc(k: ^Fk_Doc, t: ^plat.Text) -> (lncol, count: string, accent: bool) {
 			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&k.app, k.doc, t, 1280, 900, 8, &b)
+			L := status_bar_layout(&k.app, k.doc, t, 1280, 900, &b)
 			for c, i in L.cells {
 				if strings.has_prefix(c.label, "Ln") || strings.has_prefix(c.label, "Col") {lncol = c.label}
 				if strings.contains(c.label, "selected") || strings.has_suffix(c.label, "lines") {count = c.label}
@@ -10279,7 +10279,7 @@ when NEWTPAD_TESTS {
 			a: App
 			menu_init(&a.menu)
 			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&a, d, &t, 1280, 900, 7, &b)
+			L := status_bar_layout(&a, d, &t, 1280, 900, &b)
 			has := false
 			for c in L.cells {if c.label == "Following" {has = true}}
 			tf_chk(&bad, has, "the Following cell shows")
@@ -10323,17 +10323,17 @@ when NEWTPAD_TESTS {
 				return -1
 			}
 			b0: [STATUS_CELL_MAX]ui.Button
-			L0 := status_bar_layout(&a, d, &t, W, H, cw, &b0)
+			L0 := status_bar_layout(&a, d, &t, W, H, &b0)
 			tf_chk(&bad, find_cell(L0) < 0, "pinned on a file that has never grown: no cell")
 			tf_append(path, transmute([]u8)tf_lines(100, 103))
 			tf_merge(d, &t)
 			b1: [STATUS_CELL_MAX]ui.Button
-			L1 := status_bar_layout(&a, d, &t, W, H, cw, &b1)
+			L1 := status_bar_layout(&a, d, &t, W, H, &b1)
 			fi := find_cell(L1)
 			tf_chk(&bad, fi >= 0 && L1.follow == fi && fi == L1.left_n, fmt.tprintf("grown and pinned: the cell shows, leftmost in the right group (at %d, follow %d)", fi, L1.follow))
 			d.top = 0
 			b2: [STATUS_CELL_MAX]ui.Button
-			L2 := status_bar_layout(&a, d, &t, W, H, cw, &b2)
+			L2 := status_bar_layout(&a, d, &t, W, H, &b2)
 			tf_chk(&bad, find_cell(L2) < 0 && L2.follow < 0, "scrolled up: the cell is gone")
 			// Every other cell, in the same place, with and without it.
 			same := len(L1.cells) == len(L2.cells) + 1
@@ -10360,11 +10360,11 @@ when NEWTPAD_TESTS {
 			// command_dispatch, the frame loop's own route.
 			d.top = doc_max_top(d, &t, d.view_rows)
 			b3: [STATUS_CELL_MAX]ui.Button
-			L3 := status_bar_layout(&a, d, &t, W, H, cw, &b3)
+			L3 := status_bar_layout(&a, d, &t, W, H, &b3)
 			ci := find_cell(L3)
 			if ci >= 0 {
 				c := L3.cells[ci]
-				cmd := status_cell_at(&a, d, &t, W, H, cw, c.x + c.w * 0.5, c.y + c.h * 0.5)
+				cmd := status_cell_at(&a, d, &t, W, H, c.x + c.w * 0.5, c.y + c.h * 0.5)
 				append(&a.docs, d)
 				a.active = 0
 				dummy: plat.Window
@@ -10372,7 +10372,7 @@ when NEWTPAD_TESTS {
 				command_dispatch(cmd, {}, &a, &dummy, &t, d.view_rows)
 				clear(&a.docs)
 				b4: [STATUS_CELL_MAX]ui.Button
-				L4 := status_bar_layout(&a, d, &t, W, H, cw, &b4)
+				L4 := status_bar_layout(&a, d, &t, W, H, &b4)
 				tf_chk(&bad, cmd == .Page_Up && d.top < top0 && !doc_tail_pinned(d, &t) && find_cell(L4) < 0, fmt.tprintf("a click runs %v: the view moved up a page (%d -> %d), unpinned, and the cell is gone", cmd, top0, d.top))
 			} else {
 				tf_chk(&bad, false, "precondition: the cell is there to click")
@@ -10391,7 +10391,7 @@ when NEWTPAD_TESTS {
 			tf_append(path, transmute([]u8)tf_lines(3, 5))
 			tf_merge(d, &t)
 			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&a, d, &t, 1280, 900, 7, &b)
+			L := status_bar_layout(&a, d, &t, 1280, 900, &b)
 			has := false
 			for c in L.cells {if c.label == "Following" {has = true}}
 			tf_chk(&bad, d.tail_grown && doc_tail_pinned(d, &t) && !has, "grown and trivially at its bottom, but it fits the view: no cell")
@@ -19944,7 +19944,7 @@ when NEWTPAD_TESTS {
 		}
 		// The language cell: the type's name, and the command it runs.
 		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(a, d, mt, 1600, 900, 7, &buf)
+		L := status_bar_layout(a, d, mt, 1600, 900, &buf)
 		cell := -1
 		for c, i in L.cells {if c.label == info.name {cell = i}}
 		if cell < 0 {
@@ -24757,7 +24757,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	sl_cell :: proc(d: ^Document, mt: ^plat.Text) -> string {
 		a: App
 		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(&a, d, mt, 1280, 900, 7, &buf)
+		L := status_bar_layout(&a, d, mt, 1280, 900, &buf)
 		if len(L.cells) == 0 {return ""}
 		return L.cells[0].label
 	}
@@ -25172,7 +25172,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	@(private = "file")
 	pm_has_cell :: proc(a: ^App, d: ^Document, mt: ^plat.Text, label: string) -> bool {
 		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(a, d, mt, 1280, 900, 7, &buf)
+		L := status_bar_layout(a, d, mt, 1280, 900, &buf)
 		for c in L.cells {if strings.trim_space(c.label) == label {return true}}
 		return false
 	}
@@ -50082,8 +50082,27 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				buf: [STATUS_CELL_MAX]ui.Button
 				by := H - doc_bottom_bar_h(&sd) * 0.5 // the bar's vertical middle
 
+				// -- 0. the slot padding is one digit wide (Hearth batch 2) -----------
+				//
+				// The numeric slots pad with FIGURE SPACE now that the bar is Segoe UI:
+				// a space is about half a digit there, so space padding stopped holding
+				// a cell's width as a digit was added. The whole scheme rests on two
+				// measurements -- every digit one advance (spec §2.5: Segoe UI's
+				// figures are tabular) and U+2007 that same advance -- so assert them
+				// on the face actually loaded, at the bar's own size.
+				{
+					d0 := chrome_text_w(&mt, "0", UI_SMALL_PX)
+					fs := chrome_text_w(&mt, STATUS_FIGURE_SPACE, UI_SMALL_PX)
+					same := true
+					for dch in ([]string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}) {
+						if chrome_text_w(&mt, dch, UI_SMALL_PX) != d0 {same = false}
+					}
+					sb_chk(&bad, same, fmt.tprintf("every digit is one advance in the chrome face (%.3f)", d0))
+					sb_chk(&bad, fs == d0, fmt.tprintf("U+2007 FIGURE SPACE is a digit's width (%.3f vs %.3f)", fs, d0))
+				}
+
 				// -- 1. the left group is three cells, and only one of them acts ------
-				L := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				L := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, L.left_n == 3, fmt.tprintf("the left group is 3 cells (%d)", L.left_n))
 				cmds := 0
 				for i in 0 ..< L.left_n {
@@ -50126,14 +50145,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					doc_index_start(&wd)
 					for !doc_index_done(&wd) && !doc_index_faulted(&wd) {time.sleep(time.Millisecond)}
 					ref: [STATUS_CELL_MAX]ui.Button
-					Lr := status_bar_layout(&a, &wd, &mt, W, H, cw, &ref)
+					Lr := status_bar_layout(&a, &wd, &mt, W, H, &ref)
 					moved, worst := 0, 0
 					// Caret positions straddling Col 9/10 and 99/100, on lines either
 					// side of Ln 9/10.
 					for pos in ([]int{0, 8, 9, 10, 98, 99, 100, 1200, 1210, 2100, 2110}) {
 						wd.cursor, wd.anchor = min(pos, wd.pt.length), min(pos, wd.pt.length)
 						pbuf: [STATUS_CELL_MAX]ui.Button
-						Lp := status_bar_layout(&a, &wd, &mt, W, H, cw, &pbuf)
+						Lp := status_bar_layout(&a, &wd, &mt, W, H, &pbuf)
 						if len(Lp.cells) != len(Lr.cells) {moved += 1; continue}
 						for c, i in Lp.cells {
 							if c.x != Lr.cells[i].x || c.w != Lr.cells[i].w {
@@ -50151,9 +50170,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// synthetic line count above the floor rather than a real 10k-line
 					// fixture, which would cost a second of indexing for one number.
 					wd.cursor = 0
-					n1 := status_bar_layout(&a, &wd, &mt, W, H, cw, &ref).cells[0].w
+					n1 := status_bar_layout(&a, &wd, &mt, W, H, &ref).cells[0].w
 					wd.nl_delta += 20000
-					n2 := status_bar_layout(&a, &wd, &mt, W, H, cw, &ref).cells[0].w
+					n2 := status_bar_layout(&a, &wd, &mt, W, H, &ref).cells[0].w
 					wd.nl_delta -= 20000
 					sb_chk(&bad, n2 > n1, fmt.tprintf("...and past the floor the Ln slot grows with the document (%.0f wide at 5 digits vs %.0f at the floor)", n2, n1))
 				}
@@ -50175,9 +50194,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// -- 3. the selection cell -------------------------------------------
 				sd.anchor, sd.cursor = 0, 11 // "alpha\nbeta\n"
-				L2 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				L2 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, L2.accent == 1, fmt.tprintf("the selection cell is the second, in accent (accent=%d)", L2.accent))
-				sb_chk(&bad, L2.cells[1].label == "  11 selected,  2 lines", fmt.tprintf("...and carries both numbers, right-aligned in their slots: %q", L2.cells[1].label))
+				sb_chk(&bad, L2.cells[1].label == "  11 selected,  2 lines", fmt.tprintf("...and carries both numbers, right-aligned in their slots: %q", L2.cells[1].label))
 				accents := 0
 				for _, i in L2.cells {
 					if i == L2.accent {accents += 1}
@@ -50187,14 +50206,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// more: the trailing \n terminates the second line rather than starting
 				// a third.
 				sd.anchor, sd.cursor = 0, 6 // "alpha\n"
-				L3 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
-				sb_chk(&bad, L3.cells[1].label == "   6 selected,  1 lines", fmt.tprintf("a selection ending on \\n does not gain a line: %q", L3.cells[1].label))
+				L3 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
+				sb_chk(&bad, L3.cells[1].label == "   6 selected,  1 lines", fmt.tprintf("a selection ending on \\n does not gain a line: %q", L3.cells[1].label))
 				// The dirty marker rides with the count it qualifies. §4 gives every tab
 				// a RESERVED dirty slot, so the fact is already on screen -- this is the
 				// one element of the bar §13's mockup does not account for, kept rather
 				// than removed as an unasked-for change.
 				sd.modified = true
-				Lm := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Lm := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, strings.has_suffix(Lm.cells[1].label, " *"), fmt.tprintf("a modified buffer marks the count cell: %q", Lm.cells[1].label))
 				sd.modified = false
 
@@ -50206,13 +50225,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{
 					sd.anchor, sd.cursor = 0, 1
 					sbuf: [STATUS_CELL_MAX]ui.Button
-					ref := status_bar_layout(&a, &sd, &mt, W, H, cw, &sbuf)
+					ref := status_bar_layout(&a, &sd, &mt, W, H, &sbuf)
 					refw := ref.cells[1].w
 					moved := 0
 					for n in ([]int{2, 9, 10, 11, 25, 30}) {
 						sd.cursor = min(n, sd.pt.length)
 						pbuf: [STATUS_CELL_MAX]ui.Button
-						Lp := status_bar_layout(&a, &sd, &mt, W, H, cw, &pbuf)
+						Lp := status_bar_layout(&a, &sd, &mt, W, H, &pbuf)
 						if Lp.cells[1].w != refw {moved += 1}
 					}
 					sb_chk(&bad, moved == 0, fmt.tprintf("the selection cell keeps its width as the selection grows (%d of 6 widths differed from %.0f)", moved, refw))
@@ -50228,13 +50247,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{
 					ed: Document
 					ed.kind = .Text
-					Le := status_bar_layout(&a, &ed, &mt, W, H, cw, &buf)
+					Le := status_bar_layout(&a, &ed, &mt, W, H, &buf)
 					sb_chk(&bad, Le.left_n == 2, fmt.tprintf("an empty buffer has no size cell (%d left cells)", Le.left_n))
 				}
 
 				// -- 5. `Saved` ------------------------------------------------------
 				app_note(&a, "Saved", .Success)
-				Ls := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Ls := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, Ls.success == Ls.left_n, fmt.tprintf("`Saved` is the right group's LEADING cell (success=%d, left_n=%d)", Ls.success, Ls.left_n))
 				sb_chk(&bad, Ls.success >= 0 && Ls.cells[Ls.success].label == "Saved", fmt.tprintf("...and says so: %q", Ls.cells[Ls.success].label if Ls.success >= 0 else ""))
 				sb_chk(&bad, len(Ls.cells) == len(L.cells) + 1, fmt.tprintf("...and is an extra cell, not a replacement (%d vs %d)", len(Ls.cells), len(L.cells)))
@@ -50242,7 +50261,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// it reads as already-expired -- the same trick app_notice_active's own
 				// comment describes, and it avoids a 1.5s sleep in a test.
 				a.notice_started = {}
-				Lx := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Lx := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, Lx.success < 0 && len(Lx.cells) == len(L.cells), fmt.tprintf("...and is gone once its 1.5s is up (success=%d, %d cells)", Lx.success, len(Lx.cells)))
 				// It is .Success, so it must NOT also be drawn as the centred .Info
 				// notice -- that would put "Saved" on the bar twice.
@@ -50258,7 +50277,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{
 					last_saved, last_any := -1, -1
 					for wpx := 1600; wpx >= 320; wpx -= 4 {
-						Ln := status_bar_layout(&a, &sd, &mt, f32(wpx), H, cw, &buf)
+						Ln := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &buf)
 						if Ln.success >= 0 {last_saved = wpx}
 						if len(Ln.cells) > Ln.left_n {last_any = wpx}
 					}
@@ -50280,16 +50299,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for k in ([]Tab_Kind{.Settings, .Font}) {
 						nk: Document
 						nk.kind = k
-						Lk := status_bar_layout(&a, &nk, &mt, W, H, cw, &buf)
+						Lk := status_bar_layout(&a, &nk, &mt, W, H, &buf)
 						sb_chk(&bad, Lk.err != "", fmt.tprintf("an error is visible on a %v tab too -- it belongs to the window, not the document", k))
 					}
 				}
-				Le := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Le := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, Le.err == "Could not save: file is read-only", fmt.tprintf("the error holds the bar: %q", Le.err))
 				sb_chk(&bad, len(Le.cells) == 0, fmt.tprintf("...and no cell exists behind it (%d)", len(Le.cells)))
 				// So nothing is clickable there either -- the draw and the hit-test
 				// cannot disagree about cells that do not exist.
-				sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, cw, W - 40, by) == .None, "...so a click on the bar dispatches nothing")
+				sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, W - 40, by) == .None, "...so a click on the bar dispatches nothing")
 				// No timeout: §13 says "until dismissed", and a notice that expired on
 				// its own would drop a failure the user never saw.
 				a.notice_started = {}
@@ -50326,7 +50345,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// whose absence actually costs a user something.
 				{
 					sd.disk_changed = true
-					Lw := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					Lw := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					sb_chk(&bad, strings.contains(Lw.msg, "CHANGED ON DISK"), fmt.tprintf("the disk-changed warning reaches the bar: %q", Lw.msg))
 					sb_chk(&bad, Lw.warn, "...and colours the group as a warning")
 					// Placed after the left group, not on top of it.
@@ -50336,10 +50355,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// right group has to give way, and the bar is widest when something
 					// has gone wrong.
 					sd.recovered = true
-					Lr := status_bar_layout(&a, &sd, &mt, 700, H, cw, &buf)
+					Lr := status_bar_layout(&a, &sd, &mt, 700, H, &buf)
 					sd.recovered = false
 					sd.disk_changed = false
-					Lc := status_bar_layout(&a, &sd, &mt, 700, H, cw, &buf)
+					Lc := status_bar_layout(&a, &sd, &mt, 700, H, &buf)
 					sb_chk(&bad, len(Lr.cells) < len(Lc.cells), fmt.tprintf("a long warning drops right-group cells (%d with vs %d without)", len(Lr.cells), len(Lc.cells)))
 					// A clean document carries no WARNING. `(indexing N%)` is progress,
 					// not a warning, and a synthetic fixture never runs the indexer --
@@ -50353,11 +50372,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Sampled at both edges and the middle, because an off-by-one lives at
 				// an edge and nowhere else.
 				{
-					Lz := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					Lz := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					hits, misses := 0, 0
 					for c in Lz.cells {
 						for px in ([]f32{c.x, c.x + c.w * 0.5, c.x + c.w - 1}) {
-							if status_cell_at(&a, &sd, &mt, W, H, cw, px, by) == Command_Id(c.tag) {
+							if status_cell_at(&a, &sd, &mt, W, H, px, by) == Command_Id(c.tag) {
 								hits += 1
 							} else {
 								misses += 1
@@ -50384,7 +50403,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						for fcw in ([]f32{6.0, 6.6, 7.34, 8.13, 9.87}) {
 							for wpx := 320; wpx <= 1600; wpx += 3 {
 								fbuf: [STATUS_CELL_MAX]ui.Button
-								Lf := status_bar_layout(&a, &sd, &mt, f32(wpx), H, fcw, &fbuf)
+								Lf := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &fbuf)
 								for i in 1 ..< len(Lf.cells) {
 									if Lf.cells[i].x < Lf.cells[i - 1].x + Lf.cells[i - 1].w {
 										laps2 += 1
@@ -50404,7 +50423,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 					sb_chk(&bad, laps == 0, fmt.tprintf("no two cells overlap (%d overlapping pair(s))", laps))
 					// Above the bar is not a cell -- the editor owns that pixel.
-					sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, cw, Lz.cells[0].x + 2, H - doc_bottom_bar_h(&sd) - 4) == .None, "a click above the bar is not a cell")
+					sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, Lz.cells[0].x + 2, H - doc_bottom_bar_h(&sd) - 4) == .None, "a click above the bar is not a cell")
 				}
 
 				// -- THE DRAW READS THE LABEL ORIGIN, NOT THE BOX ORIGIN ---------------
@@ -50456,7 +50475,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					defer delete(seen)
 					last := -1
 					for wpx := 1600; wpx >= 320; wpx -= 4 {
-						Lw := status_bar_layout(&a, &sd, &mt, f32(wpx), H, cw, &buf)
+						Lw := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &buf)
 						right := Lw.cells[Lw.left_n:]
 						if len(right) == last {continue}
 						last = len(right)
@@ -50468,16 +50487,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if s != lang && s != "-" {good = false}
 					}
 					sb_chk(&bad, good, fmt.tprintf("the language cell is the last to go as the window narrows (leading survivor seen: %v, language=%q)", seen[:], lang))
-					wide := status_bar_layout(&a, &sd, &mt, 1600, H, cw, &buf)
+					wide := status_bar_layout(&a, &sd, &mt, 1600, H, &buf)
 					rw := wide.cells[wide.left_n:]
 					sb_chk(&bad, len(rw) == 4 && len(rw[3].label) >= 3 && rw[3].label[:3] == "Tab", fmt.tprintf("Tab width is the rightmost cell, so it drops first (%q)", rw[3].label if len(rw) == 4 else ""))
 				}
 				// The line-ending cell toggles TO the other value, so clicking it twice
 				// returns where it started rather than sticking.
 				sd.eol = .LF
-				e1, ok1 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, cw, &buf))
+				e1, ok1 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, &buf))
 				sd.eol = .CRLF
-				e2, ok2 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, cw, &buf))
+				e2, ok2 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, &buf))
 				sb_chk(&bad, ok1 && ok2 && e1.tag != e2.tag, fmt.tprintf("the line-ending cell offers the OTHER value (%v then %v)", Command_Id(e1.tag), Command_Id(e2.tag)))
 				sb_chk(&bad, ok1 && e1.label == "LF" && ok2 && e2.label == "CRLF", fmt.tprintf("...and says which it currently is (%q then %q)", e1.label, e2.label))
 				sd.eol = .LF
@@ -50491,8 +50510,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sd.recovered = true
 					defer sd.recovered = false
 					nbuf: [STATUS_CELL_MAX]ui.Button
-					narrow := status_bar_layout(&a, &sd, &mt, 420, H, cw, &nbuf)
-					wide := status_bar_layout(&a, &sd, &mt, 1600, H, cw, &buf)
+					narrow := status_bar_layout(&a, &sd, &mt, 420, H, &nbuf)
+					wide := status_bar_layout(&a, &sd, &mt, 1600, H, &buf)
 					sb_chk(&bad, len(wide.cells) > len(narrow.cells), fmt.tprintf("a narrow window drops cells the wide one keeps (%d narrow vs %d wide)", len(narrow.cells), len(wide.cells)))
 					leaked := Command_Id.None
 					leak_x := f32(0)
@@ -50502,7 +50521,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							if k.tag == c.tag {still = true}
 						}
 						if still {continue}
-						if got := status_cell_at(&a, &sd, &mt, 420, H, cw, c.x + c.w * 0.5, by); got != .None {
+						if got := status_cell_at(&a, &sd, &mt, 420, H, c.x + c.w * 0.5, by); got != .None {
 							leaked, leak_x = got, c.x
 						}
 					}
@@ -50519,7 +50538,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						for c, i in L.cells {if c.label == label {return i}}
 						return -1
 					}
-					p0 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					p0 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					li := find_cell(p0, "Plain Text")
 					sb_chk(&bad, li >= 0 && Command_Id(p0.cells[li].tag) == .Set_File_Type, fmt.tprintf("a .txt of prose reads \"Plain Text\" and the cell opens File Type… (%d)", li))
 					before := make([dynamic]ui.Button, context.temp_allocator)
@@ -50529,7 +50548,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// setter writes the per-file store -- which this mode once did, for
 					// a "fixture.txt" in the working directory, into the real one.
 					doc_type_set(&sd, .Csv_Semicolon, .User)
-					p1 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					p1 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					l1 := find_cell(p1, "CSV (semicolon)")
 					same := l1 >= 0 && len(p1.cells) - l1 - 1 == len(before) && len(before) >= 3
 					if same {
@@ -50548,7 +50567,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					defer doc_close(&cd)
 					cd.cursor, cd.anchor = 0, cd.pt.length
 					doc_insert_text(&cd, transmute([]u8)string("Dear diary, today was long.\n"))
-					p2 := status_bar_layout(&a, &cd, &mt, W, H, cw, &buf)
+					p2 := status_bar_layout(&a, &cd, &mt, W, H, &buf)
 					sb_chk(&bad, find_cell(p2, "CSV") >= 0, "typing prose over a sniffed CSV leaves the cell reading \"CSV\"")
 				}
 				return bad
@@ -50716,21 +50735,31 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// replaces, and the failure it caused is that a run of tabs whose
 				// names share a prefix all truncate to the SAME visible string.
 				{
+					// In PIXELS since Hearth batch 2 (the budget was a cell count).
 					long := "2026-07-27-batch-11-sync.md"
-					full := plat.text_cells(&txt, transmute([]u8)long, 0)
-					got := tab_elide(&txt, long, full - 6)
-					gb := transmute([]u8)got
-					ts_chk(&bad, plat.text_cells(&txt, gb, 0) <= full - 6, fmt.tprintf("elide fits the budget: %q is %d cells (max %d)", got, plat.text_cells(&txt, gb, 0), full - 6))
+					full := chrome_text_w(&txt, long, UI_PX)
+					budget := full - 40
+					got := tab_elide(&txt, long, budget)
+					gw := chrome_text_w(&txt, got, UI_PX)
+					ts_chk(&bad, gw <= budget + 0.01, fmt.tprintf("elide fits the budget: %q is %.1f px (max %.1f)", got, gw, budget))
 					ts_chk(&bad, strings.has_suffix(got, ".md"), fmt.tprintf("elide keeps the extension: %q", got))
 					ts_chk(&bad, strings.has_prefix(got, "2026"), fmt.tprintf("elide keeps the start: %q", got))
 					ts_chk(&bad, strings.contains(got, "…"), fmt.tprintf("elide marks the cut: %q", got))
 					// Two names sharing a long prefix must stay distinguishable --
 					// the property end-elision loses and the reason for the change.
-					a1 := tab_elide(&txt, "2026-07-27-batch-11-sync.md", 18)
-					a2 := tab_elide(&txt, "2026-07-27-batch-12-plan.md", 18)
+					a1 := tab_elide(&txt, "2026-07-27-batch-11-sync.md", 110)
+					a2 := tab_elide(&txt, "2026-07-27-batch-12-plan.md", 110)
 					ts_chk(&bad, a1 != a2, fmt.tprintf("two names sharing a prefix stay distinct: %q vs %q", a1, a2))
 					// A label that already fits is returned untouched.
-					ts_chk(&bad, tab_elide(&txt, "a.md", 40) == "a.md", "a label that fits is not elided")
+					ts_chk(&bad, tab_elide(&txt, "a.md", 200) == "a.md", "a label that fits is not elided")
+					// MEASURED, NOT COUNTED (Hearth batch 2's sabotage target): two
+					// labels of one rune count, one of narrow glyphs and one of wide,
+					// fitted to one budget. A cell-count elider keeps the same number
+					// of runes of each; a measuring one keeps far more 'i' than 'W'.
+					wi := tab_elide(&txt, "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii.md", 120)
+					ww := tab_elide(&txt, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.md", 120)
+					ts_chk(&bad, chrome_text_w(&txt, wi, UI_PX) <= 120.01 && chrome_text_w(&txt, ww, UI_PX) <= 120.01, fmt.tprintf("i-run %.1f px and W-run %.1f px both fit 120", chrome_text_w(&txt, wi, UI_PX), chrome_text_w(&txt, ww, UI_PX)))
+					ts_chk(&bad, len(wi) > len(ww) + 8, fmt.tprintf("the i-run keeps more runes than the W-run (%d vs %d bytes): the elision measures", len(wi), len(ww)))
 				}
 
 				// The window floor. UI spec 5 ends "enforcing a real minimum is the
@@ -50902,16 +50931,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// 3px is the floor at which a gap reads as a gap; the shipped
 					// value is 4.
 					tg_chk(bad, TAB_LABEL_GAP >= sx(3), fmt.tprintf("dpi=%d: TAB_LABEL_GAP is a real gap, not zero (%.1f >= %.1f)", dpi, TAB_LABEL_GAP, sx(3)))
-					cw := plat.text_char_width(&t, UI_SMALL_PX)
 					for width in ([]f32{600, 1200, 1920}) {
 						win.width = i32(width)
 						L := tabs_layout(&app, &win, &t, width)
 						for r in L.tabs {
 							if !r.drawn {continue}
-							max_cells := tab_label_cells(r.w, cw)
-							label := tab_elide(&t, tab_label(&app, app.docs[r.slot]), max_cells)
-							right := r.x + TAB_PAD_L + TAB_DIRTY_W + f32(plat.text_cells(&t, transmute([]u8)label, 0)) * cw
-							tg_chk(bad, right <= r.close_x - TAB_LABEL_GAP + 0.5, fmt.tprintf("dpi=%d w=%.0f: label clears the close zone", dpi, width))
+							// The label's right edge as DRAWN: the origin the layout
+							// chose plus the label MEASURED here, independently of the
+							// width the layout recorded.
+							right := r.tx + chrome_text_w(&t, r.title, UI_PX)
+							tg_chk(bad, right <= r.close_x - TAB_LABEL_GAP + 0.5, fmt.tprintf("dpi=%d w=%.0f: label clears the close zone (%.1f <= %.1f)", dpi, width, right, r.close_x - TAB_LABEL_GAP))
 						}
 					}
 				}

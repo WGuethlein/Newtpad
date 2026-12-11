@@ -184,6 +184,17 @@ Command_Id :: enum u8 {
 	// find mode
 	Find_Close,
 	Find_Backspace,
+	// Caret motion and Delete inside a chrome text field -- the find query, the
+	// replace field and the palette query (Hearth batch 2, chrome_field.odin).
+	// ONE set for all three: each acts on whichever field holds the keys, bound
+	// in both .Find and .Palette. Shift is read in the action (extend the
+	// selection), the F2 / Ctrl+Tab pattern, since a Binding has no shift bit.
+	// The fields were append-only before, so these keys did nothing there.
+	Field_Left,
+	Field_Right,
+	Field_Home,
+	Field_End,
+	Field_Delete,
 	// Ctrl+V into the query/replace field. It has to be its own row, in the
 	// .Find context, because the alternative is what this fixes: with no .Find
 	// binding the chord fell through resolve_key to the editor's .Paste and the
@@ -431,6 +442,11 @@ command_table := [Command_Id]Command {
 	.History_Jump             = {"History: Jump to State", "Edit", .Active},
 	.Find_Close               = {"Close Find", "Search", .Active},
 	.Find_Backspace           = {"Find: Delete Backward", "Search", .Active},
+	.Field_Left               = {"Field: Caret Left", "Search", .Active},
+	.Field_Right              = {"Field: Caret Right", "Search", .Active},
+	.Field_Home               = {"Field: Caret to Start", "Search", .Active},
+	.Field_End                = {"Field: Caret to End", "Search", .Active},
+	.Field_Delete             = {"Field: Delete Forward", "Search", .Active},
 	.Find_Paste               = {"Find: Paste", "Search", .Active},
 	.Find_Confirm             = {"Find: Confirm", "Search", .Active},
 	.Find_Step_Next           = {"Find: Next Match", "Search", .Active},
@@ -562,6 +578,11 @@ default_bindings := []Binding {
 	{.Up, false, false, .Palette, .Palette_Prev},
 	{.Down, false, false, .Palette, .Palette_Next},
 	{.Backspace, false, false, .Palette, .Palette_Backspace},
+	{.Left, false, false, .Palette, .Field_Left},
+	{.Right, false, false, .Palette, .Field_Right},
+	{.Home, false, false, .Palette, .Field_Home},
+	{.End, false, false, .Palette, .Field_End},
+	{.Delete, false, false, .Palette, .Field_Delete},
 	{.N, true, false, .Editor, .Tab_New},
 	{.O, true, false, .Editor, .Tab_Open},
 	{.W, true, false, .Editor, .Tab_Close},
@@ -609,6 +630,15 @@ default_bindings := []Binding {
 	{.Escape, false, false, .Find, .Find_Close},
 	{.F, true, false, .Find, .Find_Open}, // switch to search view (leaves filter); Escape closes
 	{.Backspace, false, false, .Find, .Find_Backspace},
+	// The field's caret keys. Unmodified Left/Right/Home/End/Delete reached
+	// nothing in .Find before (its editor fallback is modified chords only), so
+	// these take no key from anyone. resolve_key keeps them OUT of .Filter_List,
+	// whose arrows and Home/End belong to the list (is_field_cmd).
+	{.Left, false, false, .Find, .Field_Left},
+	{.Right, false, false, .Find, .Field_Right},
+	{.Home, false, false, .Find, .Field_Home},
+	{.End, false, false, .Find, .Field_End},
+	{.Delete, false, false, .Find, .Field_Delete},
 	// Ctrl+V belongs to the FIELD, not to the document behind it. Declared here
 	// rather than left to resolve_key's editor fallback, which is what sent it to
 	// .Paste; find_fallback_writes_doc now refuses that fallback as well, so this
@@ -1072,6 +1102,16 @@ find_fallback_writes_doc :: proc(cmd: Command_Id) -> bool {
 //
 // The palette does not fall back at all: it is a text field first, and every
 // printable key belongs to its query.
+// The chrome text fields' caret keys (Field_*). The filter list must not take
+// them from .Find: there the arrows and Home/End move the list's caret.
+is_field_cmd :: proc(cmd: Command_Id) -> bool {
+	#partial switch cmd {
+	case .Field_Left, .Field_Right, .Field_Home, .Field_End, .Field_Delete:
+		return true
+	}
+	return false
+}
+
 resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
 	if cmd := lookup_binding(key, ctrl, alt, ctx); cmd != .None {
 		return cmd
@@ -1108,7 +1148,7 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
 	// what gives a keys.txt overlay (which binds .Editor only) to the list.
 	// Down is the field's way INTO the list; from the list it is a caret move.
 	if ctx == .Filter_List {
-		if cmd := lookup_binding(key, ctrl, alt, .Find); cmd != .None && cmd != .Filter_Focus_List {return cmd}
+		if cmd := lookup_binding(key, ctrl, alt, .Find); cmd != .None && cmd != .Filter_Focus_List && !is_field_cmd(cmd) {return cmd}
 		cmd := lookup_binding(key, ctrl, alt, .Editor)
 		if find_fallback_writes_doc(cmd) {return .None}
 		return cmd
@@ -1804,6 +1844,10 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// The find bar's state and fields, and the list's own focus and paging.
 	case .Find_Close, .Find_Backspace, .Find_Paste, .Find_Field_Toggle, .Find_Toggle_Regex, .Find_Toggle_Case, .Find_Toggle_Word,
 	     .Find_Toggle_Filter, .Find_Toggle_Replace_Mode, .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Focus_List, .Filter_Focus_Field:
+		return .Pass
+	// The chrome fields' caret keys: a field's bytes and caret, never the
+	// document's (resolve_key does not hand them to the list).
+	case .Field_Left, .Field_Right, .Field_Home, .Field_End, .Field_Delete:
 		return .Pass
 	// The scope chip: bar state, no caret, no byte.
 	case .Find_Toggle_All_Tabs:
@@ -2868,6 +2912,33 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		palette_move(app, -1)
 	case .Palette_Backspace:
 		palette_backspace(app)
+
+	// --- the chrome fields' caret keys (Hearth batch 2) ---
+	//
+	// The palette first: it is modal, so while it is up it holds the keys even
+	// with the find bar open underneath.
+	case .Field_Left, .Field_Right, .Field_Home, .Field_End:
+		mv := Field_Move.Left
+		#partial switch cmd {
+		case .Field_Right:
+			mv = .Right
+		case .Field_Home:
+			mv = .Home
+		case .Field_End:
+			mv = .End
+		}
+		if app.palette.active {
+			palette_field_move(app, mv, ev.shift)
+		} else if doc != nil && doc.find.active {
+			find_field_move(doc, mv, ev.shift)
+		}
+	case .Field_Delete:
+		if app.palette.active {
+			palette_field_delete(app)
+		} else if doc != nil && doc.find.active {
+			doc.fsel.focus = false // an edit takes the keyboard back to the field
+			find_field_delete(doc)
+		}
 
 	// --- tabs ---
 	case .Tab_New:

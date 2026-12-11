@@ -27,30 +27,51 @@
 // not a type.
 package ui
 
-import "core:unicode/utf8"
+// The chrome's type roles (UI spec §2.5). ui names a ROLE; program maps it to a
+// pixel size and a face. Sizes are not ui's business -- they scale with DPI, and
+// DPI is a platform fact.
+Text_Size :: enum u8 {
+	Body, // 13: menu titles, tabs, menu rows, buttons, the band, notices
+	Caption, // 12: footer, key hints, descriptions, counts, chips
+	Query, // 15: the palette's query
+	Row, // 14: a Settings row label
+	Title, // 16 / 600: the sheet nav title, a dialog title
+	Heading, // 18 / 600: a Settings section title
+	Body_Strong, // 13 / 600: emphasis inside chrome body text
+}
 
-// Cells a label occupies on the chrome grid. RUNES, not bytes: Odin's len() on
-// a string counts bytes, and every glyph these controls actually use -- the find
-// bar's arrows and close, the menu's chevrons -- is multi-byte UTF-8. Centring a
-// 3-byte arrow as though it were three cells puts it a cell and a half left of
-// where it belongs, which reads as "the icon is off" and not as "the arithmetic
-// is wrong".
-cells :: proc(s: string) -> f32 {return f32(utf8.rune_count_in_string(s))}
+// How wide `s` is at `size`, in pixels. A FUNCTION VALUE, so no platform type
+// crosses into ui (UI spec §2.5): program passes a proc that asks DirectWrite,
+// `odin test` passes one with a fixed advance or a table. `ctx` is whatever the
+// caller's proc needs (program's Text); ui only hands it back. There are no
+// closures in Odin, and a global would make two Texts in one test process one.
+Measure_Proc :: #type proc(ctx: rawptr, s: string, size: Text_Size) -> f32
 
-// Per-size text advances and the box metrics a control is built from. The caller
-// fills the advances from the platform's font measurement; ui cannot ask.
+// Text width through the metrics' measure, or 0 with none (a Metrics built for
+// boxes only).
+measure :: proc(m: Metrics, s: string, size: Text_Size) -> f32 {
+	if m.measure == nil || s == "" {return 0}
+	return m.measure(m.measure_ctx, s, size)
+}
+
+// The box metrics a control is built from, and how to measure its text.
 //
-// Monospace advances, deliberately: every surface this serves is chrome, and
-// chrome is one font. A proportional control would need per-string measurement,
-// which means a callback, which means ui depends on platform again. When that is
-// genuinely needed, pass the measured width in on the Item instead of the string.
+// PROPORTIONAL since Hearth batch 2. This used to carry `label_cw` / `chord_cw`,
+// one advance per character for each size, and every width in every control was
+// `cells * cw` -- correct only while the chrome was a monospace face. The chrome
+// is Segoe UI now (spec §2.5), so a width is a measurement of the string, and the
+// only way ui can have one without depending on platform is to be handed the
+// measuring procedure. Removing the two fields made every producer that read them
+// a compile error, which is how the sites were found (the plan's risk 3).
 Metrics :: struct {
-	h:        f32, // box height
-	pad:      f32, // horizontal padding inside the box, each side
-	gap:      f32, // between a label and its chord
-	label_cw: f32, // advance per character at the label size
-	chord_cw: f32, // advance per character at the chord size
-	baseline: f32, // from the box's top edge down to the text baseline
+	h:           f32, // box height
+	pad:         f32, // horizontal padding inside the box, each side
+	gap:         f32, // between a label and its chord
+	label:       Text_Size, // the label's type role
+	chord:       Text_Size, // the chord's type role
+	measure:     Measure_Proc,
+	measure_ctx: rawptr,
+	baseline:    f32, // from the box's top edge down to the text baseline
 	// Round every coordinate to a whole pixel.
 	//
 	// A rendering concern reaching into a geometry package, and it belongs here
@@ -82,8 +103,8 @@ Button :: struct {
 // The natural width of a button with this label and chord, before it is placed.
 // Split out so a caller can measure a control for `pack` without building it.
 button_width :: proc(label, chord: string, m: Metrics) -> f32 {
-	w := m.pad + cells(label) * m.label_cw + m.pad
-	if chord != "" {w += m.gap + cells(chord) * m.chord_cw}
+	w := m.pad + measure(m, label, m.label) + m.pad
+	if chord != "" {w += m.gap + measure(m, chord, m.chord)}
 	return w
 }
 
@@ -115,7 +136,7 @@ button_layout :: proc(x, y: f32, label, chord: string, m: Metrics, tag := 0) -> 
 	}
 	b.tx = x + m.pad
 	b.ty = y + m.baseline
-	b.cx = b.tx + cells(label) * m.label_cw + m.gap
+	b.cx = b.tx + measure(m, label, m.label) + m.gap
 	if m.snap {
 		b.x, b.y, b.w, b.h = rnd(b.x, true), rnd(b.y, true), rnd(b.w, true), rnd(b.h, true)
 		b.tx, b.ty, b.cx = rnd(b.tx, true), rnd(b.ty, true), rnd(b.cx, true)
@@ -134,7 +155,7 @@ button_square :: proc(x, y, size: f32, label: string, m: Metrics, tag := 0) -> B
 		label = label,
 		tag   = tag,
 	}
-	b.tx = x + (size - cells(label) * m.label_cw) * 0.5
+	b.tx = x + (size - measure(m, label, m.label)) * 0.5
 	b.ty = y + m.baseline
 	b.cx = b.tx
 	if m.snap {

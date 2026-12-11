@@ -1410,7 +1410,7 @@ when NEWTPAD_TESTS {
 		// The status bar: status_bar_layout with the cell width the draw uses.
 		{
 			cbuf: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(app, doc, text, W, H, plat.text_char_width(text, UI_SMALL_PX), &cbuf)
+			L := status_bar_layout(app, doc, text, W, H, &cbuf)
 			if L.err != "" {
 				add(&out, "status.error", 0, H - doc_bottom_bar_h(doc), W, doc_bottom_bar_h(doc), "dismiss_error", .None, -1, L.err)
 			}
@@ -2004,7 +2004,7 @@ when NEWTPAD_TESTS {
 			// two inputs, and the T2 selftest checks a label against them.
 			cw := plat.text_char_width(text, UI_SMALL_PX)
 			cbuf: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(app, doc, text, W, H, cw, &cbuf)
+			L := status_bar_layout(app, doc, text, W, H, &cbuf)
 			strings.write_string(b, ",\"status\":{\"error\":")
 			if L.err != "" {jstr(b, L.err)} else {strings.write_string(b, "null")}
 			strings.write_string(b, ",\"cells\":[")
