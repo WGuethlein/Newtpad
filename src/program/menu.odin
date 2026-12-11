@@ -1419,15 +1419,8 @@ menu_editor_target :: proc(d: ^Document, off: int) -> Menu_Target {
 // (what a bare Alt tap gives you); `open` is the index of the open dropdown.
 Menu_State :: struct {
 	mode: bool,
-	// The menu bar is hidden by settings but showing right now because Alt was
-	// tapped. TRANSIENT and never persisted -- it is cleared by menu_close, so
-	// Esc, a picked command and a click away all put the bar back automatically
-	// rather than each having to remember to.
-	//
-	// Windows' own convention (Explorer, Office, Firefox): Alt reveals, the bar
-	// goes again when you are done with it. Wyatt chose it over a latch on the
-	// grounds that a latch makes Alt a second Settings toggle.
-	revealed: bool,
+	// (`revealed` -- the hidden menu bar shown by an Alt tap -- went with Hearth
+	// batch 3: the menus are always in the title bar or their own row now.)
 	open: int, // -1 = no dropdown
 	// THE KEYBOARD CURSOR within the open dropdown, and what Enter runs. -1 when
 	// there is none, which is the normal state of a MOUSE-opened menu -- only the
@@ -1556,34 +1549,25 @@ menu_init :: proc(m: ^Menu_State) {
 // route -- no bar row carries them, the palette excludes them (palette.odin), and
 // a hand-written keymap chord cannot reach them either: command_from_name
 // (keymap.odin) refuses any name for which command_needs_menu_target holds.
-// Does the menu bar occupy a row this frame, and what that makes CHROME_TOP.
+// Do the menus have a row of their own this frame, and what that makes
+// CHROME_TOP.
 //
 // Applied ONCE per frame and BEFORE anything reads CHROME_TOP. The input pass
 // and the draw run at different points in the frame and must agree about the
-// same 30px: if the bar appeared for the draw but not for the hit-test, every
+// same 30px: if the row appeared for the draw but not for the hit-test, every
 // click in the document would land one row off -- HANDOFF §6j's bug class with
 // the whole window as its subject rather than one widget.
-// UI spec 5: "360px -- the menu bar collapses to ☰". A hard floor on the
-// window width, independent of the setting: five titles plus the Commands item
-// do not fit, and a bar whose items run off the edge is worse than one that
-// stood down cleanly.
-MENU_BAR_MIN_W_96 :: f32(360)
-
+//
+// Hearth batch 3: the setting alone decides (UI spec §4.6). The width no longer
+// does -- a narrow window folds the titles into ☰ inside the title row instead
+// (ui.title_bar_layout), and the own row never folds -- and Alt no longer
+// reveals anything. `winw` is kept so the call sites read as before.
 menu_bar_apply :: proc(app: ^App, winw: f32) {
-	// Below the floor the bar cannot appear AT ALL -- not by setting, and not by
-	// Alt either. Letting Alt force it up at 330px would reveal a row whose own
-	// titles are clipped, which is the state §5 collapses to avoid. The rail's
-	// hamburger is the route at that width, and it is always there.
-	fits := winw >= sx(MENU_BAR_MIN_W_96)
-	MENU_BAR_SHOWN = fits && (app.settings.show_menu_bar || app.menu.revealed)
+	MENU_ROW_SHOWN = app.settings.menu_own_row
 	chrome_apply()
 }
 
 menu_close :: proc(app: ^App) {
-	// The Alt reveal ends with the interaction it was for. Every dismissal path
-	// -- Esc, a picked command, a click away -- already funnels through here, so
-	// none of them has to remember the bar separately.
-	app.menu.revealed = false
 	app.menu.mode = false
 	app.menu.open = -1
 	app.menu.item = -1
@@ -1640,11 +1624,11 @@ char_key :: proc(r: rune) -> plat.Key {
 // Only while something is open. Hovering the bar with everything closed must not
 // open anything, or the menu drops down whenever the pointer crosses the row.
 menu_hover_update :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window) {
-	if app.menu.open < 0 {return}
+	if app.menu.open < 0 || app.menu.ctx {return}
 	cx, cy := plat.window_cursor_client(win)
-	if f32(cy) < TAB_STRIP_H || f32(cy) >= TAB_STRIP_H + MENU_BAR_H {return}
-	if i := menu_title_at(t, f32(cx)); i >= 0 && i != app.menu.open {
-		menu_open_at(app, i)
+	B := title_bar(app, win, t, f32(win.width))
+	if h := ui.title_hit(B.lay, f32(cx), f32(cy)); h.kind == .Title && h.index != app.menu.open {
+		menu_open_at(app, h.index)
 	}
 }
 
@@ -1687,19 +1671,27 @@ menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) ->
 		return {}, true
 	}
 
-	if MENU_BAR_SHOWN && my >= TAB_STRIP_H && my < TAB_STRIP_H + MENU_BAR_H {
-		if cmd := menu_bar_command_at(t, w, mx); cmd != .None {
-			menu_close(app)
-			consume_click(win)
-			return {cmd = cmd}, true
-		}
-		if i := menu_title_at(t, mx); i >= 0 {
-			if app.menu.open == i {menu_close(app)} else {menu_open_at(app, i)}
-		} else {
-			menu_close(app) // empty bar area: swallow, don't move the caret
-		}
+	// The menu titles, ☰ and the own menu row: read off the ONE title-row layout
+	// the draw and WM_NCHITTEST use (ui_tabs.odin). A title toggles its menu; ☰
+	// opens File (←/→ then walk the rest, as from the keyboard); the own row's
+	// strip between titles swallows the press. Anything else in the title area
+	// (a tab, +, search) is the tab strip's, which runs next -- unless a dropdown
+	// is open, in which case the press below dismisses it first, as native menus do.
+	B := title_bar(app, win, t, w)
+	switch h := ui.title_hit(B.lay, mx, my); h.kind {
+	case .Title:
+		if app.menu.open == h.index && !app.menu.ctx {menu_close(app)} else {menu_open_at(app, h.index)}
 		consume_click(win)
 		return {}, true
+	case .Menu_Button:
+		if app.menu.open >= 0 && !app.menu.ctx {menu_close(app)} else {menu_open_at(app, 0)}
+		consume_click(win)
+		return {}, true
+	case .Menu_Row:
+		menu_close(app) // empty menu-row area: swallow, don't move the caret
+		consume_click(win)
+		return {}, true
+	case .None, .Caption, .Tab, .Tab_Close, .Overflow, .Plus, .Search, .Cap_Min, .Cap_Max, .Cap_Close:
 	}
 
 	if menu_dropdown_active(app) {
@@ -1902,104 +1894,29 @@ menu_open_at :: proc(app: ^App, mi: int) {
 //
 // THE Y IS THIS PROCEDURE'S, not the caller's, and that is where the bug was.
 //
-// menu_hit_test claims every click in the band [TAB_STRIP_H, TAB_STRIP_H +
-// MENU_BAR_H) for the menu BAR before it looks at any open dropdown. A tab menu
-// anchored at TAB_STRIP_H therefore puts its FIRST ROW inside that band, and
-// clicking that row reads as "empty bar area": the menu closes and nothing runs.
-// That shipped in v0.43.0 as "the right click on tab does not open explorer to
-// the path" -- and it was always the first row, whichever row that was.
+// menu_hit_test claims clicks on the menu row for the menus before it looks at
+// any open dropdown. A tab menu anchored at the bottom of the TAB row therefore
+// put its FIRST ROW inside the menu row, and clicking that row read as "empty
+// bar area": the menu closed and nothing ran. That shipped in v0.43.0 as "the
+// right click on tab does not open explorer to the path" -- and it was always
+// the first row, whichever row that was.
 //
-// The caller passed the y before. Now it cannot, so the rule cannot be got wrong
-// at a second call site, and menutest can assert it.
+// Below the WHOLE title area (CHROME_TOP), in both menu-bar modes. The title
+// area is also where WM_NCHITTEST answers HTCAPTION between controls, so a menu
+// row drawn over it would be one a click drags the window through.
 menu_open_tab_ctx :: proc(app: ^App, x: f32, slot: int) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return}
 	d := app.docs[slot]
 	tg := Menu_Target{surface = .Tab, doc_gen = d.gen, epoch = d.offset_epoch, v = Tab_Target{slot = slot}}
-	menu_open_target(app, tab_menu_items, x, TAB_STRIP_H + MENU_BAR_H, tg)
+	menu_open_target(app, tab_menu_items, x, CHROME_TOP, tg)
 }
 
 // --- layout ---
 
-@(private = "file")
-title_w :: proc(t: ^plat.Text, s: string) -> f32 {
-	// Measured (Hearth batch 2): `File` and `View` are different widths now.
-	return chrome_text_w(t, s, UI_PX) + 2 * MENU_PAD
-}
-
-// x range of top-level menu `i` in the bar.
-menu_title_rect :: proc(t: ^plat.Text, i: int) -> (x0, x1: f32) {
-	x := f32(0)
-	for m, k in menus {
-		w := title_w(t, m.title)
-		if k == i {return x, x + w}
-		x += w
-	}
-	return 0, 0
-}
-
-// Which top-level title is at client x (in the bar row), or -1.
-menu_title_at :: proc(t: ^plat.Text, mx: f32) -> int {
-	for _, i in menus {
-		x0, x1 := menu_title_rect(t, i)
-		if mx >= x0 && mx < x1 {return i}
-	}
-	return -1
-}
-
-// The bar's right-hand `Commands  Ctrl+P` item, as a box with its label and its
-// chord already placed. UI spec §4's mockup ends the bar with
-// `File Edit View Encoding Help │ Commands Ctrl+P`; this replaces the settings
-// gear that used to sit in that spot.
-//
-// ONE geometry, consumed by the draw, the hit-test AND the hover fill. The gear
-// got away with computing its box in two places -- menu_hit_test and menu_draw
-// held the same `width - SCROLLBAR_W - sx(GEAR_W_96)` arithmetic -- purely
-// because its width was a CONSTANT, so the two copies could not drift. This
-// item's width comes from a measured label plus a chord read out of the keymap,
-// which means two sites would become two answers the first time either changes,
-// and a click would land on a box the user cannot see. That is HANDOFF §6j's
-// bug class, and CLAUDE.md's one-layout-per-widget rule is the countermeasure.
-//
-// ok=false when the bar is too narrow to hold the item clear of the last title:
-// DROPPED, not clipped and not overlapped. Same call find_actions makes on the
-// replace row, for the same reason -- a control sitting half under the Help
-// menu is one the user can see and cannot press.
-Menu_Bar_Command :: struct {
-	using box: ui.Button, // label, chord, box, label origin, chord origin
-	sep_x:     f32, // the 1px separator standing in the gap to its left
-}
-
-menu_bar_command :: proc(t: ^plat.Text, width: f32) -> (out: Menu_Bar_Command, ok: bool) {
-	// BUILT ON ui.Button. The box, the label origin and the chord origin were
-	// computed here by hand; that is ui.button_layout's whole job, and this was
-	// the second copy of it. `snap` because the bar's glyphs want whole pixels for
-	// the same reason the find bar's buttons do.
-	h := sx(22) // UI spec 2: menu item 22 tall
-	// The bar's SHARED baseline, not a fraction of this box -- every title on the
-	// row sits on it, and a Commands item on its own baseline would read as a typo.
-	// pad: UI spec 2, menu item padding 0 10.
-	m := chrome_metrics(t, h, sx(10), sx(8), menu_bar_baseline(t) - (TAB_STRIP_H + (MENU_BAR_H - h) * 0.5), .Body, .Caption, snap = true)
-	label, chord := "Commands", command_chord(.Palette_Open)
-	w := ui.button_width(label, chord, m)
-	out.box = ui.button_layout(width - SCROLLBAR_W - w, TAB_STRIP_H + (MENU_BAR_H - h) * 0.5, label, chord, m)
-	out.sep_x = out.x - sx(7)
-	_, last_title_right := menu_title_rect(t, len(menus) - 1)
-	if out.sep_x <= last_title_right + sx(6) {return {}, false}
-	return out, true
-}
-
-// The box a click at mx landed on, as a command. Reads menu_bar_command -- it
-// does not re-derive the box.
-menu_bar_command_at :: proc(t: ^plat.Text, width, mx: f32) -> Command_Id {
-	c, ok := menu_bar_command(t, width)
-	if !ok {return .None}
-	// Y IS NOT CHECKED HERE, deliberately: menu_hit_test has already established
-	// the click is inside the bar row before calling this, and ui.button_hit's
-	// vertical bounds are the 22px item box inside a 30px row -- using it would
-	// make the top and bottom 4px of the bar dead where they are currently live.
-	if mx >= c.x && mx < c.x + c.w {return .Palette_Open}
-	return .None
-}
+// (menu_title_rect, menu_title_at and the bar's `Commands  Ctrl+P` item went with
+// Hearth batch 3. The titles' geometry is the title row's -- ui.title_bar_layout,
+// read through title_bar in ui_tabs.odin -- and the Commands item is the row's
+// search button; Ctrl+P and View > Search commands still open the palette.)
 
 // The open dropdown's rows: a bar dropdown's own Menu.items, or ctx_items for
 // a context menu. Every draw/hit-test/scroll proc below reads through here
@@ -2013,67 +1930,37 @@ menu_items :: proc(app: ^App) -> []Menu_Item {
 }
 
 // Unclamped anchor of the open dropdown. A bar dropdown's x comes from its
-// title's rect (menu_title_rect, hence `t` — title width is glyph metrics,
-// not something this proc can know on its own); its y is always the row
-// below the bar. A context menu's anchor is whatever menu_open_target was given.
-// menu_dropdown_rect is what applies the window-edge clamp; this proc must
-// return the pre-clamp point, or a menu anchored near the edge would be
-// clamped once here and again there against a different reference width.
-menu_origin :: proc(t: ^plat.Text, app: ^App) -> (x0, y0: f32) {
+// title's rect in the title row (title_bar -- the layout the row is drawn and
+// hit-tested with, hence `t` and `width`), or from ☰ while the titles are
+// folded; its y is below the whole title area. A context menu's anchor is
+// whatever menu_open_target was given. menu_dropdown_rect is what applies the
+// window-edge clamp; this proc must return the pre-clamp point, or a menu
+// anchored near the edge would be clamped once here and again there against a
+// different reference width.
+//
+// BELOW THE TITLE AREA, not the spec's "title bottom + 4" (UI spec §6.2), and on
+// purpose. In the merged row a title's bottom is 7 px above the row's: a panel
+// 4 px under it would hang 3 px over the row, where WM_NCHITTEST answers
+// HTCAPTION between controls -- a press on the panel's top edge would drag the
+// window. The 2 px gap below the row (UI spec 6) keeps the panel off the
+// hairline as before. Batch 4 restyles the panels and can revisit this with the
+// hit-test in view.
+menu_origin :: proc(t: ^plat.Text, app: ^App, width: f32) -> (x0, y0: f32) {
 	if app.menu.ctx {return app.menu.ctx_x, app.menu.ctx_y}
-	x0, _ = menu_title_rect(t, app.menu.open)
-	// UI spec 6: "2px gap below the bar." The dropdown used to start flush against
-	// the menu bar, so the panel border and the bar's bottom edge were one line.
-	return x0, TAB_STRIP_H + MENU_BAR_H + sx(MENU_BAR_GAP_96)
+	B := title_bar(app, nil, t, width)
+	if B.titles_on && app.menu.open < B.n_titles {
+		x0 = B.titles[app.menu.open].x
+	} else if B.menu_btn_on {
+		x0 = B.menu_btn.x
+	}
+	return x0, B.height + sx(MENU_BAR_GAP_96)
 }
 
 // --- drawing ---
 
+// The open dropdown, if any. The menu TITLES (and ☰, and the own menu row) are
+// drawn with the rest of the title row, by tabs_draw, from the one layout.
 menu_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, win: ^plat.Window, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
-	// Hidden: no bar, no titles, no Commands item. A DROPDOWN can still be open
-	// over the document -- the rail's hamburger opens one without the bar coming
-	// back -- so that draw is below this return, not inside the branch.
-	if !MENU_BAR_SHOWN {
-		if menu_dropdown_active(app) {menu_draw_dropdown(dl, t, app, width, height, trace)}
-		return
-	}
-	base_y := menu_bar_baseline(t)
-	rd.rects(dl, []plat.Quad{{pos = {0, TAB_STRIP_H}, size = {width, MENU_BAR_H}, color = g_theme[.Bg_Panel]}})
-
-	cx, cy := plat.window_cursor_client(win)
-	in_bar := f32(cy) >= TAB_STRIP_H && f32(cy) < TAB_STRIP_H + MENU_BAR_H
-	hover := menu_title_at(t, f32(cx)) if in_bar else -1
-
-	for m, i in menus {
-		x0, x1 := menu_title_rect(t, i)
-		lit := i == app.menu.open || (app.menu.open < 0 && i == hover)
-		if lit {
-			rd.rects(dl, []plat.Quad{{pos = {x0, TAB_STRIP_H}, size = {x1 - x0, MENU_BAR_H}, color = g_theme[.Bg_Hover]}})
-		}
-		chrome_text(dl, m.title, x0 + MENU_PAD, base_y, UI_PX, g_theme[.Text_Secondary]) // menu titles are text-2 (spec 1.1)
-		// Underline the mnemonic while in keyboard menu mode, the way Windows
-		// reveals access keys only once Alt has been pressed. As wide as the first
-		// letter MEASURED -- `F` and `V` are not one width any more.
-		if app.menu.mode && len(m.title) > 0 {
-			_, fl := utf8.decode_rune_in_string(m.title)
-			uw := chrome_text_w(t, m.title[:fl], UI_PX)
-			rd.rects(dl, []plat.Quad{{pos = {f32(int(x0 + MENU_PAD + 0.5)), base_y + sx(2)}, size = {uw, sx(1)}, color = g_theme[.Text_Primary]}})
-		}
-	}
-
-	// The right-hand `│ Commands  Ctrl+P`, UI spec §4. Every coordinate below
-	// comes out of menu_bar_command -- the box, the separator, the label origin,
-	// the chord origin -- and menu_bar_command_at answers the click against the
-	// same call. Nothing here computes a coordinate of its own.
-	if c, ok := menu_bar_command(t, width); ok {
-		if in_bar && f32(cx) >= c.x && f32(cx) < c.x + c.w {
-			rd.rects(dl, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Hover], radius = {RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM, RADIUS_MENU_BAR_ITEM}}})
-		}
-		rd.rects(dl, []plat.Quad{{pos = {c.sep_x, TAB_STRIP_H + (MENU_BAR_H - sx(16)) * 0.5}, size = {hairline(), sx(16)}, color = g_theme[.Border_Subtle]}})
-		chrome_text(dl, c.label, c.tx, c.ty, UI_PX, g_theme[.Text_Secondary])
-		chrome_text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.Text_Muted])
-	}
-
 	if !menu_dropdown_active(app) {return}
 	menu_draw_dropdown(dl, t, app, width, height, trace)
 }
@@ -2227,7 +2114,7 @@ menu_draw_dropdown :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, h
 menu_dropdown_rect :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (x0, y0, w, h: f32) {
 	if !menu_dropdown_active(app) {return 0, 0, 0, 0}
 	items := menu_items(app)
-	ox, oy := menu_origin(t, app)
+	ox, oy := menu_origin(t, app, width)
 	w = dropdown_w(app, t, items)
 	// item_h, THE row-height rule the draw and the hit-test walk with. This sum
 	// used to be its own expression -- `MENU_ITEM_H if cmd != .None else 0.4` --
@@ -2253,7 +2140,7 @@ menu_dropdown_rect :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (x0,
 	// v0.36.0). What was reachable was never about the anchor being unusual.
 	//
 	// `above > below` is what keeps a BAR dropdown from flipping over the menu
-	// bar that opened it: its anchor is TAB_STRIP_H + MENU_BAR_H from the top, so
+	// bar that opened it: its anchor is the title area's height from the top, so
 	// there is almost never more room above than below, and no special case on
 	// `ctx` is needed to say so. A window short enough to fail that test has no
 	// good answer available in either direction.
@@ -2696,11 +2583,6 @@ menu_gutter :: proc(items: []Menu_Item) -> f32 {
 @(private = "file")
 menu_text_w :: proc(t: ^plat.Text, s: string, px: f32) -> f32 {
 	return chrome_text_w(t, s, px)
-}
-
-// The bar's shared baseline: spec §2.5's centring in the bar row.
-menu_bar_baseline :: proc(t: ^plat.Text) -> f32 {
-	return chrome_baseline(t, TAB_STRIP_H, MENU_BAR_H, UI_PX)
 }
 
 // A dropdown row's baseline, the same centring in a MENU_ITEM_H row at `y`.

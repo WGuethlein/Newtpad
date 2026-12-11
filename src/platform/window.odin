@@ -62,14 +62,21 @@ CAPTION_BTN_W_96 :: i32(46) // width of each min/max/close button, at 96 DPI
 
 // Non-client metrics are pure functions of this window's DPI, so the platform
 // computes them itself rather than having the program mirror them in (the way
-// titlebar_h/tabs_right are). Mirroring would leave them zero on the first frame
+// titlebar_h and the caption controls are). Mirroring would leave them zero on the first frame
 // and stale for a frame after every DPI change — and wnd_proc needs them correct
 // during window creation, before the program has drawn anything.
 window_resize_border :: proc "contextless" (w: ^Window) -> i32 {
 	return max(1, RESIZE_BORDER_96 * i32(w.dpi) / 96)
 }
 window_caption_btn_w :: proc "contextless" (w: ^Window) -> i32 {
-	return max(1, CAPTION_BTN_W_96 * i32(w.dpi) / 96)
+	return caption_btn_w_at(w.dpi)
+}
+
+// The same width at a DPI, for a layout caller that holds the scale but not the
+// window (the menu dropdown's anchor reads the title row). One formula, so the
+// row the program lays out and the buttons this file hit-tests cannot differ.
+caption_btn_w_at :: proc "contextless" (dpi: u32) -> i32 {
+	return max(1, CAPTION_BTN_W_96 * i32(dpi) / 96)
 }
 
 // Scale factor for the program's layout. Always >= 1.0: dpi is clamped at the
@@ -89,9 +96,10 @@ window_scale :: proc "contextless" (w: ^Window) -> f32 {return f32(w.dpi) / 96}
 // the one overlap that matters: WM_NCHITTEST claims that region first, so a tab
 // drawn there sends HT_CLOSE and one click exits the app.
 //
-// 318 is what the spec's own floor leaves room for: a hamburger, one tab at its
-// 132 minimum, and three caption buttons.
-MIN_W_96 :: i32(318)
+// 318 was what the 2026-07 spec's floor left room for: a hamburger, one tab at its
+// 132 minimum, and three caption buttons. Hearth (UI spec §5, batch 3) sets the
+// floor at 360 x 240: ☰, one tab at 96, "+N", a 24 px drag area and the captions.
+MIN_W_96 :: i32(360)
 MIN_H_96 :: i32(240)
 
 // The clamped minimum at a given DPI. The wnd_proc computes this inline for
@@ -203,20 +211,39 @@ window_nc_hit :: proc "contextless" (w: ^Window, x, y: i32, zoomed: bool) -> int
 		}
 	}
 	if y < w.titlebar_h {
-		switch {
-		case x >= W - window_caption_btn_w(w):
-			return HT_CLOSE
-		case x >= W - 2 * window_caption_btn_w(w):
-			return HT_MAXBUTTON
-		case x >= W - 3 * window_caption_btn_w(w):
-			return HT_MINBUTTON
-		case x < w.tabs_right:
-			return HT_CLIENT // tabs / menu / + : the program handles the click
+		// The caption buttons, from the platform's own width (it must answer
+		// before the program has drawn anything). HTMAXBUTTON is what makes
+		// Windows 11's snap layouts flyout appear on hover.
+		row := w.caption_row_h if w.caption_row_h > 0 else w.titlebar_h
+		if y < row {
+			switch {
+			case x >= W - window_caption_btn_w(w):
+				return HT_CLOSE
+			case x >= W - 2 * window_caption_btn_w(w):
+				return HT_MAXBUTTON
+			case x >= W - 3 * window_caption_btn_w(w):
+				return HT_MINBUTTON
+			}
 		}
-		return HT_CAPTION // empty title-bar area: OS drag / double-click-maximize
+		// The program's controls: the program handles the click.
+		for i in 0 ..< min(int(w.caption_count), CAPTION_CONTROLS_MAX) {
+			r := w.caption_controls[i]
+			if x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1 {return HT_CLIENT}
+		}
+		// Everything else -- the mark, the gaps between tabs, the drag area: the
+		// OS drags, double-click maximises, right-click is the system menu.
+		return HT_CAPTION
 	}
 	return HT_CLIENT
 }
+
+// One HTCLIENT box of the title area, half-open, client pixels.
+Caption_Rect :: struct {
+	x0, y0, x1, y1: i32,
+}
+// Room for every control the program's title row can publish (it asserts its own
+// maximum fits).
+CAPTION_CONTROLS_MAX :: 128
 
 // Per-frame capacity for cross-instance open requests (selecting a batch of
 // files in Explorer sends one per file). Overflow is dropped, not truncated.
@@ -402,11 +429,23 @@ Window :: struct {
 	active:       bool,
 	resized:      bool,
 	maximized:    bool,
-	// custom title bar geometry (set by the program each frame, read by the NC
-	// hit-test): bar height and the x where the tab/menu region ends (left of it
-	// is client, right of it up to the window buttons is a drag region).
-	titlebar_h:   i32,
-	tabs_right:   i32,
+	// The custom title area, PUBLISHED by the program's one title-bar producer
+	// (ui.title_bar_layout, Hearth batch 3) and read by the NC hit-test, which
+	// cannot call up into the program. `titlebar_h` is the whole title area (the
+	// 40 px row, plus the own menu row when the menus have one); `caption_row_h`
+	// is the row the three caption buttons occupy. Inside the title area a point
+	// is HTCLIENT exactly when it lies in one of `caption_controls` -- a menu
+	// title, a tab card, "+N", +, search -- and the window's own (HTCAPTION, a
+	// caption button) everywhere else: the mark, the gaps between tabs, the
+	// drag area.
+	//
+	// It replaced a single `tabs_right` x (client left of it, caption right of
+	// it). One x cannot describe a row whose drag holes sit BETWEEN controls,
+	// which is what merging the menus into the tab row makes it.
+	titlebar_h:       i32,
+	caption_row_h:    i32,
+	caption_controls: [CAPTION_CONTROLS_MAX]Caption_Rect,
+	caption_count:    i32,
 	// This window's DPI (clamped, never 0). 96 == 100%.
 	dpi:          u32,
 	// Set when the DPI changed this frame; the program recomputes its layout

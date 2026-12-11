@@ -59,11 +59,16 @@ Settings :: struct {
 	// §11.4): the chrome is Segoe UI Variable Text, or Segoe UI. The old
 	// `ui_font_family` key is read and ignored, and no longer written.
 	//
-	// UI spec 11's `Show menu bar`. Ships ON -- a locked decision ("menu bar
-	// ships visible": Wyatt lives in the menus, buyers may live in the palette,
-	// and both are first-class). When off, Alt reveals it temporarily and the
-	// tab rail's button becomes a hamburger onto the same menus.
-	show_menu_bar:   bool,
+	// UI spec §4.6 / §11.3's `Menu bar: In title bar / Own row` (Hearth batch 3).
+	// false (the default) = File / Edit / View share the title-bar row with the
+	// tabs -- the owner's choice, "I personally like the same row"; true = their
+	// own 30 px row below it. Stored as `menu_bar_row`.
+	//
+	// It replaced `show_menu_bar` (v1's "Show menu bar: off" mode, removed by
+	// §11.3): an old file's `show_menu_bar` line is read and ignored, so 0 and 1
+	// both land on In title bar -- the menus take 121 px of a row the user already
+	// has, and a narrow window folds them into ☰ anyway.
+	menu_own_row:    bool,
 	link_style:      Link_Style, // when/how clickable links are shown
 	split_frac:      f32, // Markdown Split divider position; a global preference (not per-file/per-tab)
 	// Remembered per-FAMILY view (not per-extension, not per-file — Wyatt's call:
@@ -297,7 +302,6 @@ font_choice_index :: proc(name: string) -> int {
 settings_default :: proc() -> Settings {
 	return Settings {
 		restore_session = true,
-		show_menu_bar = true,
 		wrap_default = false,
 		font_size = int(BASE_PX_96),
 		zoom_pct = ZOOM_DEFAULT,
@@ -402,8 +406,11 @@ settings_load :: proc() -> Settings {
 			}
 		case "font_family":
 			s.font_family = strings.clone(parts[1])
+		case "menu_bar_row":
+			s.menu_own_row = parts[1] == "1"
 		case "show_menu_bar":
-			s.show_menu_bar = parts[1] != "0"
+		// The v1 setting (Hearth batch 3, UI spec §11.3): read and ignored. Both
+		// values migrate to In title bar, the default; it is not written back.
 		case "ui_font_family":
 		// Ignored on load (UI spec §2.5): the Interface font setting is gone and
 		// the chrome face is fixed. Named here so the key reads as known, not lost.
@@ -489,9 +496,9 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	if s.split_frac == 0 {s.split_frac = SPLIT_DEFAULT}
 	s.split_frac = clamp(s.split_frac, SPLIT_MIN, SPLIT_MAX)
 	body := fmt.tprintf(
-		"newtpad-settings 1\nrestore_session %d\nshow_menu_bar %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\n",
+		"newtpad-settings 1\nrestore_session %d\nmenu_bar_row %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\n",
 		1 if s.restore_session else 0,
-		1 if s.show_menu_bar else 0,
+		1 if s.menu_own_row else 0,
 		1 if s.wrap_default else 0,
 		s.font_size,
 		s.zoom_pct,
@@ -552,7 +559,7 @@ Setting_Id :: enum u8 {
 	Caret_Blink,
 	Current_Line,
 	Preview_Font,
-	Show_Menu_Bar,
+	Menu_Bar,
 	Reflow_Col,
 }
 
@@ -577,7 +584,7 @@ SETTINGS_ROWS := []Setting_Row {
 	{.Theme, "Appearance", "Theme", "Dark, Light, or a custom .theme file placed in the themes folder"},
 	{.Preview_Font, "", "Preview font", "The markdown preview's body face; Editor font makes it match the source"},
 	{.Zoom, "", "Zoom", "Ctrl+= / Ctrl+- / Ctrl+0 anywhere"},
-	{.Show_Menu_Bar, "", "Show menu bar", "When off, Alt reveals it and the rail's button opens the same menus"},
+	{.Menu_Bar, "", "Menu bar", "Where File, Edit and View go: in the title bar, or a row of their own"},
 
 	{.Wrap_Default, "Editor", "Word wrap new documents", "Long lines fold to the window width instead of running off"},
 	{.Tab_Width, "", "Tab width", "Columns a Tab advances to; Left/Right adjust, Enter resets to 4"},
@@ -802,8 +809,8 @@ settings_toggle_row :: proc(rc: ^Render_Ctx, row, dir: int) {
 		s.gutter = !s.gutter
 	case .Caret_Blink:
 		s.caret_blink = !s.caret_blink
-	case .Show_Menu_Bar:
-		s.show_menu_bar = !s.show_menu_bar
+	case .Menu_Bar:
+		s.menu_own_row = !s.menu_own_row
 	case .Current_Line:
 		s.current_line = !s.current_line
 	case .Preview_Font:
@@ -939,8 +946,8 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 			val = "On" if app.settings.current_line else "Off"
 		case .Preview_Font:
 			val = app.settings.preview_font if app.settings.preview_font != "" else "Auto"
-		case .Show_Menu_Bar:
-			val = "On" if app.settings.show_menu_bar else "Off"
+		case .Menu_Bar:
+			val = "Own row" if app.settings.menu_own_row else "In title bar"
 		}
 		// "On" is state, so the accent (as text); any other value is a value, in
 		// primary text; Off recedes. v0.117.0 drew every non-Off value in Success

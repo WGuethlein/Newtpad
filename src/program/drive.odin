@@ -1175,7 +1175,7 @@ when NEWTPAD_TESTS {
 	// --- the layout table (T4) ---------------------------------------------------------
 	//
 	// Every named widget a click can land on, each rect FROM THE PRODUCER the frame
-	// itself hit-tests against -- tabs_layout, menu_title_rect, palette_layout,
+	// itself hit-tests against -- title_bar, palette_layout,
 	// find_controls, status_bar_layout and so on. Nothing here computes a rect of
 	// its own; where the product has no rect producer but does have a hit-test
 	// predicate (a dropdown's rows, the history panel, the caption buttons), the
@@ -1374,32 +1374,32 @@ when NEWTPAD_TESTS {
 			}
 		}
 
-		// The tab rail: tabs_layout, which tabs_hit_test and tabs_draw both read.
+		// The title row (Hearth batch 3): title_bar, the one layout tabs_draw,
+		// tabs_hit_test, menu_hit_test and the platform's WM_NCHITTEST all read.
+		// A tab is reported as two rects -- its card left of the close hit area,
+		// and the close hit area -- at the CARD's height: the 5 px above and below
+		// a card are drag area (HTCAPTION), not the tab.
 		{
-			L := tabs_layout(app, w, text, W)
-			i := 0
-			for r in L.tabs {
-				if !r.drawn {continue}
-				label := tab_label(app, app.docs[r.slot])
-				add(&out, fmt.tprintf("tab[%d].close", i), r.close_x, 0, r.x + r.w - r.close_x, TAB_STRIP_H, "close_tab", .None, r.slot, label)
-				add(&out, fmt.tprintf("tab[%d]", i), r.x, 0, r.close_x - r.x, TAB_STRIP_H, "activate_tab", .None, r.slot, label)
-				i += 1
+			B := title_bar(app, w, text, W)
+			for v, i in B.views {
+				label := tab_label(app, app.docs[v.slot])
+				c, ch := v.card, v.parts.close_hit
+				add(&out, fmt.tprintf("tab[%d].close", i), ch.x, ch.y, ch.w, ch.h, "close_tab", .None, v.slot, label)
+				add(&out, fmt.tprintf("tab[%d]", i), c.x, c.y, ch.x - c.x, c.h, "activate_tab", .None, v.slot, label)
 			}
-			if L.plus_on {add(&out, "tabs.plus", L.plus_x, 0, PLUS_W, TAB_STRIP_H, "new_tab")}
-			if L.over_on {add(&out, "tabs.overflow", L.over_x, 0, L.over_w, TAB_STRIP_H, "palette_open", .None, L.hidden, fmt.tprintf("+%d", L.hidden))}
-			add(&out, "menu_button", 0, 0, MENU_W, TAB_STRIP_H, "palette_commands" if MENU_BAR_SHOWN else "menu_toggle")
-		}
-
-		// The menu bar: menu_title_rect and menu_bar_command, menu_hit_test's own.
-		if MENU_BAR_SHOWN {
-			if mc, ok := menu_bar_command(text, W); ok {
-				add(&out, "menubar.commands", mc.x, mc.y, mc.w, mc.h, "command", .Palette_Open, -1, "Commands")
+			if B.plus_on {add(&out, "tabs.plus", B.plus.x, B.plus.y, B.plus.w, B.plus.h, "new_tab")}
+			if B.over_on {add(&out, "tabs.overflow", B.over.x, B.over.y, B.over.w, B.over.h, "palette_open", .None, B.hidden, fmt.tprintf("+%d", B.hidden))}
+			if B.search_on {add(&out, "titlebar.search", B.search.x, B.search.y, B.search.w, B.search.h, "palette_open")}
+			if B.menu_btn_on {add(&out, "titlebar.menu", B.menu_btn.x, B.menu_btn.y, B.menu_btn.w, B.menu_btn.h, "menu_toggle")}
+			if B.titles_on {
+				for i in 0 ..< B.n_titles {
+					r := B.titles[i]
+					add(&out, fmt.tprintf("menubar.%s", strings.to_lower(menus[i].title, context.temp_allocator)), r.x, r.y, r.w, r.h, "menu_open", .None, i, menus[i].title)
+				}
 			}
-			for m, i in menus {
-				x0, x1 := menu_title_rect(text, i)
-				if x0 >= W {continue}
-				add(&out, fmt.tprintf("menubar.%s", strings.to_lower(m.title, context.temp_allocator)), x0, TAB_STRIP_H, min(x1, W) - x0, MENU_BAR_H, "menu_open", .None, i, m.title)
-			}
+			// The drag area: the window's, so a driven press there is refused (the
+			// driver never moves the window). Named so an agent finds it.
+			if B.drag.w > 0 {add(&out, "titlebar.drag", B.drag.x, B.drag.y, B.drag.w, B.drag.h, "refused")}
 		}
 
 		if doc.kind != .Text {return out}
@@ -1897,16 +1897,20 @@ when NEWTPAD_TESTS {
 
 		if .Tabs in secs {
 			strings.write_string(b, ",\"tabs\":[")
-			L := tabs_layout(app, w, text, W)
-			for r, i in L.tabs {
-				d := app.docs[r.slot]
+			B := title_bar(app, w, text, W)
+			i := 0
+			for d, slot in app.docs {
+				if d == nil {continue}
+				drawn := false
+				for v in B.views {if v.slot == slot {drawn = true}}
 				if i > 0 {strings.write_byte(b, ',')}
-				fmt.sbprintf(b, "{{\"slot\":%d", r.slot)
+				i += 1
+				fmt.sbprintf(b, "{{\"slot\":%d", slot)
 				jkv_s(b, "label", tab_label(app, d))
 				jkv_s(b, "path", d.path)
-				fmt.sbprintf(b, ",\"dirty\":%v,\"active\":%v", d.modified, r.slot == app.active)
+				fmt.sbprintf(b, ",\"dirty\":%v,\"active\":%v", d.modified, slot == app.active)
 				jkv_s(b, "kind", lower_v(d.kind))
-				fmt.sbprintf(b, ",\"drawn\":%v}}", r.drawn)
+				fmt.sbprintf(b, ",\"drawn\":%v}}", drawn)
 			}
 			strings.write_byte(b, ']')
 		}
@@ -1990,7 +1994,7 @@ when NEWTPAD_TESTS {
 
 		if .Overlay in secs {
 			m := &app.menu
-			fmt.sbprintf(b, ",\"overlay\":{{\"menu\":{{\"active\":%v,\"mode\":%v,\"open\":%d,\"item\":%d,\"ctx\":%v,\"revealed\":%v}}", menu_is_active(app), m.mode, m.open, m.item, m.ctx, m.revealed)
+			fmt.sbprintf(b, ",\"overlay\":{{\"menu\":{{\"active\":%v,\"mode\":%v,\"open\":%d,\"item\":%d,\"ctx\":%v,\"own_row\":%v}}", menu_is_active(app), m.mode, m.open, m.item, m.ctx, MENU_ROW_SHOWN)
 			p := &app.palette
 			fmt.sbprintf(b, ",\"palette\":{{\"active\":%v", p.active)
 			jkv_s(b, "mode", fmt.tprintf("%v", p.mode))

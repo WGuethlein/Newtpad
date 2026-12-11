@@ -1,98 +1,68 @@
-// Layer: program — the custom title bar: [☰ menu] [tabs] [+]  ...drag...  [_ ▢ ✕].
-// The OS frame is removed (see window.odin); this strip IS the title bar. Menu,
-// tabs and + are client hit-tested here; the window buttons are non-client (the
-// platform handles their clicks) — we only draw them. Hover uses the live cursor
-// position since the window buttons don't get client mouse messages.
+// Layer: program — the title bar (Hearth batch 3, UI spec §4):
+//
+//   12 · mark · 6 · [File][Edit][View]… · │ · [tab][tab]…[+N ▾] · + · drag · search · [–][□][×]
+//
+// The OS frame is removed (see window.odin); this row IS the title bar. Its
+// geometry comes from ONE producer, ui.title_bar_layout, through `title_bar`
+// below, and everything here reads that: the draw, the client hit-test, the
+// hover, the reorder, the menu dropdown's anchor, the driver's `layout` dump --
+// and, through `title_publish`, the platform's WM_NCHITTEST, which answers
+// HTCLIENT exactly over the rects the draw paints as controls and HTCAPTION over
+// every other pixel of the row (the mark, the gaps, the divider, the drag area).
+//
+// Before batch 3 the row was three geometries -- `tabs_layout`, the menu bar's
+// `menu_title_rect` and one `win.tabs_right` x for the hit-test -- each correct
+// alone and wrong at their seams often enough to fill HANDOFF §6da. One x cannot
+// describe a row whose drag holes sit BETWEEN controls, which is what putting
+// File / Edit / View in the tab row makes it.
 package main
 
 import "core:fmt"
-import "core:strings"
+import "core:unicode/utf8"
 import plat "src:platform"
 import rd "src:renderer"
 import "src:ui"
 
-// 96-DPI design values; the live ones below are scaled per window DPI.
-TAB_W_96 :: f32(160) // the width a tab wants before its label is measured
-// UI spec 2.1. A tab sizes to its label between these, so short names stop
-// wasting rail and long ones stay readable. The floor is a real floor: 5 says
-// not to shrink below it because "a tab with two visible characters is worse
-// than a scroll".
-TAB_MIN_W_96 :: f32(132)
-TAB_MAX_W_96 :: f32(220)
-// Reserved on EVERY tab, occupied only when the document is modified. The point
-// is that it is reserved: a file becoming dirty must not move the label or its
-// truncation point.
-//
-// 12, not 8: at 8 the '*' filled the slot edge to edge and butted against the
-// name -- `*version.odin` in Wyatt's screenshot. Widening the SLOT rather than
-// moving the marker keeps the stability property the slot exists for, and
-// tab_natural_w picks the new width up for free since it already sums this.
-TAB_DIRTY_W_96 :: f32(12)
-TAB_PAD_L_96 :: f32(4) // before the dirty slot; was 4 + 8 = the spec's 12 to the text, now 4 + 12 = 16 since the slot widened
-TAB_PAD_R_96 :: f32(9)
-// The pill itself, inside the 40px rail. UI spec 2.1: "tab height / radius
-// 30 / 6", and the rail is 40 -- so the pill is INSET, not flush with the rail's
-// bottom edge, and the 5px above and below is what makes it read as a pill
-// rather than as a browser tab.
-//
-// It was TAB_STRIP_H - sx(4): 36 tall, hard against the bottom. Rounding only
-// its top two corners was correct for that shape and is wrong for this one --
-// something that floats is rounded on all four. Wyatt, live use: "the tabs not
-// actually being pills". The radius was drawing the whole time; the SHAPE was
-// the browser tab it had always been.
-TAB_H_96 :: f32(30)
-TAB_GAP_96 :: f32(3) // UI spec 2.1; was 1, which read as one continuous bar
-TAB_CLOSE_W_96 :: f32(20) // right-edge hit zone that closes instead of switches
-// Reserved between the end of the (possibly elided) label and the close zone.
-// The budget used to be `r.w - TAB_CLOSE_W - sx(8)` with nothing held back for
-// this at all, so a long name ran straight into the ×. Wyatt, live use: "with a
-// really long name there's no pixel gap between the X and the end of the file
-// name, they blend together."
-TAB_LABEL_GAP_96 :: f32(4)
-MENU_W_96 :: f32(44) // hamburger menu button
-PLUS_W_96 :: f32(32) // new-tab button
-
-TAB_W := TAB_W_96
-TAB_H := TAB_H_96
-TAB_MIN_W := TAB_MIN_W_96
-TAB_MAX_W := TAB_MAX_W_96
-TAB_DIRTY_W := TAB_DIRTY_W_96
-TAB_PAD_L := TAB_PAD_L_96
-TAB_PAD_R := TAB_PAD_R_96
-TAB_GAP := TAB_GAP_96
-TAB_CLOSE_W := TAB_CLOSE_W_96
-TAB_LABEL_GAP := TAB_LABEL_GAP_96
-MENU_W := MENU_W_96
-PLUS_W := PLUS_W_96
-
-// x where the tabs + "+" end (everything left of here in the bar is client; the
-// gap between here and the window buttons is the OS drag region).
-// x where the caption buttons begin. Tabs must never be drawn or hit-tested
-// past this: WM_NCHITTEST checks the caption buttons FIRST, so a tab drawn
-// underneath them is unreachable — and clicking where it appears to be sends
-// HT_CLOSE, which exits the app.
-// A strip at the right end of the rail that NOTHING may occupy, so there is
-// always somewhere to grab the window.
-//
-// Wyatt, live use 2026-08-06: *"when in this exact size, theres nowhere on the top
-// row that i can grab the window and move it... i need to resize then move"*. That
-// is a REGRESSION FROM v0.87.0 and the exact cost of that fix. WM_NCHITTEST returns
-// HT_CLIENT below `win.tabs_right` and HT_CAPTION above it, and v0.87.0 correctly
-// stretched tabs_right to cover the "+N" overflow count -- which sits flush at
-// `limit - over_w`, so tabs_right became `limit` exactly and the caption region
-// went to zero width. Before the fix the indicator was unclickable AND the strip
-// was draggable; the fix traded one for the other without noticing there was a
-// trade.
-//
-// Reserving it in the LIMIT rather than special-casing the hit-test is what keeps
-// the two in agreement: every producer on this rail already respects `limit`, so
-// the tabs, the `+` and the count all stop short of the strip by construction and
-// tabs_right cannot reach it.
-TAB_DRAG_RESERVE_96 :: f32(40)
-
-tabs_limit :: proc(win: ^plat.Window, width: f32) -> f32 {
-	return max(MENU_W, width - 3 * f32(plat.window_caption_btn_w(win)) - sx(TAB_DRAG_RESERVE_96))
-}
+// 96-DPI design values, UI spec §2.1. Scaled through sx() (whole pixels) when the
+// metrics are built, so nothing here needs a live global per value.
+TITLE_PAD_L_96 :: f32(12)
+MARK_96 :: f32(16)
+MARK_GAP_96 :: f32(6)
+MENU_TITLE_H_96 :: f32(26)
+MENU_TITLE_PAD_96 :: f32(8)
+MENU_TITLE_RADIUS_96 :: f32(6)
+MENU_ROW_PAD_96 :: f32(8)
+MENU_BTN_96 :: f32(28) // ☰, when the titles fold (narrow rule step 4)
+DIVIDER_ML_96 :: f32(6)
+DIVIDER_MR_96 :: f32(10)
+DIVIDER_H_96 :: f32(16)
+TAB_H_96 :: f32(30) // the card, inside the 40 px row: 5 above and below
+TAB_MIN_W_96 :: f32(96)
+TAB_MAX_W_96 :: f32(200)
+TAB_GAP_96 :: f32(4)
+TAB_PAD_L_96 :: f32(12)
+TAB_PAD_R_96 :: f32(4)
+TAB_SLOT_96 :: f32(22) // the close slot; the dirty dot sits in it
+TAB_SLOT_GAP_96 :: f32(6)
+TAB_CLOSE_W_96 :: f32(24) // the close HIT area, the card's full height
+TAB_DOT_96 :: f32(7)
+TAB_RADIUS_96 :: f32(8)
+OVER_H_96 :: f32(26)
+OVER_PAD_96 :: f32(6)
+OVER_CHEV_96 :: f32(12)
+OVER_CHEV_GAP_96 :: f32(2)
+PLUS_W_96 :: f32(28)
+PLUS_ML_96 :: f32(2)
+DRAG_MIN_96 :: f32(40) // the drag area never goes below this ...
+DRAG_MIN_FLOOR_96 :: f32(24) // ... until the mark drops
+SEARCH_W_96 :: f32(32)
+SEARCH_H_96 :: f32(28)
+SEARCH_MR_96 :: f32(4)
+TITLE_ICON_96 :: f32(16) // ☰, +, search
+TAB_CLOSE_ICON_96 :: f32(12) // × in the slot
+CAPTION_GLYPH_96 :: f32(10)
+// The drag distance that makes a held tab a reorder (UI spec §4.4).
+TAB_DRAG_THRESHOLD_96 :: f32(4)
 
 // The keyboard focus ring: 2px in Focus_Ring, 1px outside the element, matching
 // its radius. UI spec 18 asks for "one implementation, everywhere… drawn as one
@@ -126,455 +96,235 @@ focus_ring_draw :: proc(dl: ^rd.Draw_List, x, y, w, h, radius: f32, bound_lo: f3
 	rd.rect(dl, {pos = {rx, ry}, size = {rw, rh}, color = col, radius = {radius, radius, radius, radius}, stroke = t})
 }
 
-// --- one layout for the tab rail ---
-//
-// CLAUDE.md: "A widget's geometry is produced by exactly one *_layout()
-// procedure, consumed by the draw AND the hit-test AND the hover AND the
-// cursor." The rail had FIVE walkers instead -- tabs_hidden_count, its own
-// second pass, tabs_hit_test, tabs_drag_update and tabs_draw -- each starting
-// from `MENU_W - app.tab_scroll` and stepping by TAB_W.
-//
-// They agreed, because the width is a constant. tabs_drag_update shows what
-// that was worth: it recovers a tab index with `int(rel / (TAB_W + TAB_GAP))`,
-// which is only meaningful while every tab is the same size. Variable width
-// (batch 13's next task) breaks that division and the four other walkers at
-// once, which is why this lands first and changes nothing.
-//
-// Produced fresh per call rather than cached: it is a handful of arithmetic per
-// tab, the frame already rebuilds far more than this, and a cache would need
-// invalidating on open, close, reorder, rename, resize, DPI change and scroll --
-// six chances to be stale in exchange for nothing measurable.
-Tab_Rect :: struct {
-	slot:     int, // index into app.docs
-	x, w:     f32,
-	close_x:  f32, // left edge of the close hit zone, TAB_CLOSE_W wide
-	drawn:    bool, // fits inside the strip; a tab that is not drawn is not clickable
-	// The label AS DRAWN (Hearth batch 2): fitted to the pill with a middle
-	// ellipsis, its origin, and its MEASURED width. Produced here so the draw
-	// places nothing of its own and tabseamtest can hold the drawn label's extent
-	// against the pill and the close zone.
-	title:    string,
-	tx:       f32,
-	tw:       f32,
+// The row's sizes at this window's DPI. The caption buttons' width is the
+// PLATFORM's (window_caption_btn_w): it hit-tests them itself, before the
+// program has drawn anything, so the layout must use its number, not a copy.
+title_metrics :: proc(win: ^plat.Window) -> ui.Title_Metrics {
+	return {
+		row_h          = TAB_STRIP_H,
+		menu_row_h     = MENU_BAR_H,
+		pad_l          = sx(TITLE_PAD_L_96),
+		mark           = sx(MARK_96),
+		mark_gap       = sx(MARK_GAP_96),
+		title_h        = sx(MENU_TITLE_H_96),
+		title_pad      = sx(MENU_TITLE_PAD_96),
+		own_pad        = sx(MENU_ROW_PAD_96),
+		menu_btn       = sx(MENU_BTN_96),
+		div_ml         = sx(DIVIDER_ML_96),
+		div_mr         = sx(DIVIDER_MR_96),
+		div_w          = hairline(),
+		div_h          = sx(DIVIDER_H_96),
+		tab_h          = sx(TAB_H_96),
+		tab_min        = sx(TAB_MIN_W_96),
+		tab_max        = sx(TAB_MAX_W_96),
+		tab_gap        = sx(TAB_GAP_96),
+		tab            = {pad_l = sx(TAB_PAD_L_96), pad_r = sx(TAB_PAD_R_96), slot = sx(TAB_SLOT_96), slot_gap = sx(TAB_SLOT_GAP_96), close_w = sx(TAB_CLOSE_W_96), dot = sx(TAB_DOT_96)},
+		over_h         = sx(OVER_H_96),
+		over_pad       = sx(OVER_PAD_96),
+		over_chev      = sx(OVER_CHEV_96),
+		over_chev_gap  = sx(OVER_CHEV_GAP_96),
+		plus           = sx(PLUS_W_96),
+		plus_ml        = sx(PLUS_ML_96),
+		drag_min       = sx(DRAG_MIN_96),
+		drag_min_floor = sx(DRAG_MIN_FLOOR_96),
+		search_w       = sx(SEARCH_W_96),
+		search_h       = sx(SEARCH_H_96),
+		search_mr      = sx(SEARCH_MR_96),
+		cap_w          = f32(plat.window_caption_btn_w(win)) if win != nil else f32(plat.caption_btn_w_at(u32(UI_SCALE * 96 + 0.5))),
+	}
 }
 
-Tabs_Layout :: struct {
-	tabs:     []Tab_Rect, // live documents only, in display order
-	hidden:   int, // live tabs the strip had no room for
-	limit:    f32, // right edge tabs may occupy (caption buttons excluded)
-	plus_x:   f32,
-	plus_on:  bool,
-	over_x:   f32, // the "+N" overflow indicator
-	over_w:   f32,
-	over_on:  bool,
+// One shown tab, with what program adds to the ui layout: which document, and
+// its label fitted to the label box (middle ellipsis) and measured.
+Tab_View :: struct {
+	slot:  int, // index into app.docs
+	card:  ui.Rect,
+	parts: ui.Tab_Parts,
+	title: string, // the label AS DRAWN
+	tx:    f32, // its origin
+	tw:    f32, // its measured width
 }
 
-// The rail's geometry. `width` is the client width.
-// A tab's natural width: everything it must show, clamped to the spec's range.
-// Reserved-not-conditional on the dirty slot and the close zone -- both occupy
-// room whether or not they are currently drawn, so neither appearing nor
-// disappearing moves the label.
-tab_natural_w :: proc(app: ^App, d: ^Document, t: ^plat.Text) -> f32 {
-	label := tab_label(app, d)
-	// MEASURED in the chrome face (spec §2.5: tabs are chrome body, 13). It was
-	// text_cells x a cell width while the chrome was monospace.
-	text_w := chrome_text_w(t, label, UI_PX)
-	want := TAB_PAD_L + TAB_DIRTY_W + text_w + TAB_CLOSE_W + TAB_PAD_R
-	return clamp(want, TAB_MIN_W, TAB_MAX_W)
+Title_Bar :: struct {
+	using lay: ui.Title_Layout,
+	views:     []Tab_View, // L.tabs, with their documents and labels
 }
 
-// The label's pixel budget: the pill's width less everything reserved around it.
-//
-// Derived from the SAME constants the draw places the label with. It used to be
-// `r.w - TAB_CLOSE_W - sx(8)`, hand-copied and wrong twice over: the label
-// starts at TAB_PAD_L + TAB_DIRTY_W (12 at 96 DPI), not 8, and nothing was
-// reserved between the label and the close zone at all -- so a long name ran
-// straight into the ×. Wyatt: "with a really long name there's no pixel gap
-// between the X and the end of the file name, they blend together."
-//
-// Pixels since Hearth batch 2 (it was a cell count): a proportional label is
-// fitted against a width, never a character count.
-tab_label_budget :: proc(tab_w: f32) -> f32 {
-	return max(0, tab_w - TAB_PAD_L - TAB_DIRTY_W - TAB_CLOSE_W - TAB_LABEL_GAP)
-}
-
-// The label's origin in a tab whose pill starts at x, on a whole pixel (the
-// rule chrome_text applies to every run's pen).
-tab_label_x :: proc(x: f32) -> f32 {
-	v := x + TAB_PAD_L + TAB_DIRTY_W
-	return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))
-}
-
-tabs_layout :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32, allocator := context.temp_allocator) -> (L: Tabs_Layout) {
-	L.limit = tabs_limit(win, width)
+// THE row, for this frame. Produced fresh per call (a handful of arithmetic and
+// cached measurements per tab) rather than cached: a cache would need
+// invalidating on open, close, reorder, rename, resize, DPI change and the
+// setting -- seven chances to be stale for nothing measurable.
+title_bar :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> (B: Title_Bar) {
 	n := 0
-	for d in app.docs {
-		if d != nil {n += 1}
+	for d in app.docs {if d != nil {n += 1}}
+	slots := make([]int, n, context.temp_allocator)
+	labels := make([]string, n, context.temp_allocator)
+	active := -1
+	k := 0
+	for d, s in app.docs {
+		if d == nil {continue}
+		slots[k], labels[k] = s, tab_label(app, d)
+		if s == app.active {active = k}
+		k += 1
 	}
-	rects := make([]Tab_Rect, n, allocator)
-
-	// Two passes, exactly as tabs_hidden_count did and for the reason its own
-	// comment gives: reserving the indicator's width can itself push a tab out,
-	// so the count has to be recomputed with that reservation in place or it
-	// comes out one too low. The first pass only answers "does anything
-	// overflow at all".
-	// Natural widths first, then one fitting pass. UI spec 5: tabs shrink toward
-	// the 132 floor BEFORE the rail scrolls, so a few extra tabs cost width
-	// rather than reachability -- but never below the floor, because a tab with
-	// two visible characters is worse than a scroll.
-	nat := make([]f32, n, allocator)
-	{
-		i, total := 0, f32(0)
-		for d in app.docs {
-			if d == nil {continue}
-			nat[i] = tab_natural_w(app, d, t)
-			total += nat[i] + TAB_GAP
-			i += 1
-		}
-		avail := L.limit - MENU_W - PLUS_W
-		if n > 0 && total > avail && avail > 0 {
-			// Take the overshoot off the widest tabs first: shrinking a 220 down
-			// to 160 costs nothing a reader notices, while shrinking a name that
-			// already fits in 132 costs the whole name.
-			for pass in 0 ..< 8 {
-				total = 0
-				for w in nat {total += w + TAB_GAP}
-				if total <= avail {break}
-				over := total - avail
-				widest := f32(0)
-				count := 0
-				for w in nat {
-					if w > TAB_MIN_W + 0.5 {
-						count += 1
-						if w > widest {widest = w}
-					}
-				}
-				if count == 0 {break} // everything is already at the floor
-				step := max(1, over / f32(count))
-				for &w in nat {
-					if w > TAB_MIN_W {w = max(TAB_MIN_W, w - step)}
-				}
-			}
-		}
+	titles := make([]string, len(menus), context.temp_allocator)
+	for m, i in menus {titles[i] = m.title}
+	in_ := ui.Title_In {
+		width  = width,
+		mode   = .Own_Row if MENU_ROW_SHOWN else .Merged,
+		titles = titles,
+		tabs   = labels,
+		active = active,
 	}
-
-	// Every tab gets its true position; whether it is DRAWN is a separate
-	// question. It used to stop advancing x at the first tab that did not fit,
-	// so every overflowing tab shared one position -- which made the strip's
-	// total width unknowable and any scroll offset computed from it nonsense.
-	// That is invisible while the rail never scrolls, which it never did.
-	place :: proc(app: ^App, rects: []Tab_Rect, nat: []f32, limit, scroll: f32) -> (drawn: int) {
-		x := MENU_W - scroll
-		i := 0
-		for d, slot in app.docs {
-			if d == nil {continue}
-			w := nat[i]
-			// Fully inside the strip. Partially-visible tabs are not drawn: a tab
-			// clipped by the caption buttons is one whose click sends HT_CLOSE,
-			// and one clipped at the left shows a truncated name with no marker.
-			fits := x >= MENU_W - 0.5 && x + w <= limit
-			rects[i] = {slot = slot, x = x, w = w, close_x = x + w - TAB_CLOSE_W, drawn = fits, tx = tab_label_x(x)}
-			if fits {drawn += 1}
-			x += w + TAB_GAP
-			i += 1
-		}
-		return
+	buf := make([]ui.Title_Tab, min(n, ui.TITLE_TABS_MAX), context.temp_allocator)
+	B.lay = ui.title_bar_layout(in_, title_metrics(win), ui.Metrics{measure = chrome_measure, measure_ctx = t}, buf)
+	B.views = make([]Tab_View, len(B.lay.tabs), context.temp_allocator)
+	for tt, i in B.lay.tabs {
+		v := &B.views[i]
+		v.slot, v.card, v.parts = slots[tt.index], tt.card, tt.parts
+		// Elide the MIDDLE, not the end: `2026-07-27-batch-11-sync.md` cut at the
+		// end loses the extension -- the part that says what the file IS -- and
+		// leaves a run of tabs whose visible halves are identical (UI spec 4.4).
+		v.title = chrome_text_fit(t, labels[tt.index], tt.parts.label.w, UI_PX, .UI, .Middle)
+		v.tx = tt.parts.label.x
+		v.tw = chrome_text_w(t, v.title, UI_PX)
 	}
-	drawn := place(app, rects, nat, L.limit, app.tab_scroll)
-	if drawn < n {
-		L.over_w = sx(52)
-		L.over_x = L.limit - L.over_w
-		L.over_on = true
-		drawn = place(app, rects, nat, L.limit - L.over_w, app.tab_scroll)
-	}
-	L.tabs = rects
-	L.hidden = n - drawn
-	// Each drawn tab's label, fitted and measured once, here. Elide the MIDDLE,
-	// not the end: `2026-07-27-batch-11-sync.md` truncated at the end becomes
-	// `2026-07-27-batch-…`, which loses the extension -- the part that says what
-	// the file IS -- and leaves a run of tabs whose visible halves are identical
-	// (UI spec 4.2).
-	for &r in rects {
-		if !r.drawn {continue}
-		r.title = tab_elide(t, tab_label(app, app.docs[r.slot], allocator), tab_label_budget(r.w), allocator)
-		r.tw = chrome_text_w(t, r.title, UI_PX)
-	}
-
-	// The + button sits after the last DRAWN tab, and only when it fits inside
-	// the same limit the tabs respect.
-	px := MENU_W - app.tab_scroll
-	for r in rects {
-		if r.drawn {px = r.x + r.w + TAB_GAP}
-	}
-	lim := L.limit - (L.over_w if L.over_on else 0)
-	L.plus_x, L.plus_on = px, px + PLUS_W <= lim
 	return
 }
 
-// Elide a label to `max_w` PIXELS, keeping BOTH ends.
+#assert(ui.TITLE_CONTROLS_MAX <= plat.CAPTION_CONTROLS_MAX)
+
+// Hand the row to the platform's WM_NCHITTEST: the title area's height, the
+// caption-button row's height, and every HTCLIENT rect. Called wherever the row
+// is drawn (render_frame, which also runs inside on_resize's WM_SIZE) and from
+// metrics_recompute on a DPI change -- so the hit-test never answers from a
+// layout the screen is not showing. The ONLY writer of these fields.
+title_publish :: proc(win: ^plat.Window, B: Title_Bar) {
+	if win == nil {return}
+	buf: [ui.TITLE_CONTROLS_MAX]ui.Rect
+	n := ui.title_controls(B.lay, buf[:])
+	for i in 0 ..< n {
+		r := buf[i]
+		// Whole pixels already (the layout snaps), so this is exact, not rounded.
+		win.caption_controls[i] = {i32(r.x), i32(r.y), i32(r.x + r.w), i32(r.y + r.h)}
+	}
+	win.caption_count = i32(n)
+	win.caption_row_h = i32(B.row.h)
+	win.titlebar_h = i32(B.height)
+}
+
+// The display index a pointer x falls on, for the reorder: the shown tab whose
+// card it is over, or the nearest one at either end. Over a gap, the tab to its
+// right. Returns an index into B.views.
+title_tab_index_at :: proc(B: Title_Bar, mx: f32) -> int {
+	if len(B.views) == 0 {return -1}
+	for v, i in B.views {
+		if mx < v.card.x + v.card.w {return i}
+	}
+	return len(B.views) - 1
+}
+
+// Handle a press on the title area during the input phase: the tabs, "+N", +
+// and search. (The menu titles, ☰ and the own menu row are menu_hit_test's,
+// which runs first.) Returns true when it consumed the press.
 //
-// The tail is what identifies a file -- the extension, and whatever suffix
-// distinguishes it from its neighbours -- so an end-elided run of tabs can show
-// nothing but a shared prefix. chrome_text_fit's .Middle splits the budget with
-// the larger half at the front, since the front carries the name and the back
-// carries the type. Measured, not counted (Hearth batch 2): it was a cell count.
-tab_elide :: proc(t: ^plat.Text, label: string, max_w: f32, allocator := context.temp_allocator) -> string {
-	return chrome_text_fit(t, label, max_w, UI_PX, .UI, .Middle, allocator)
-}
-
-// Scroll the rail so the active tab is on screen.
-//
-// app.tab_scroll was declared, read in four places, and NEVER WRITTEN -- so it
-// was always zero and the rail never scrolled. With more tabs than fit, Ctrl+Tab
-// could land on a tab that is simply not drawn: the overflow count said "+3" and
-// the only way to reach one of them was the palette. Switching to a tab you
-// cannot see is the worst version of that, because nothing on screen changes
-// except the document.
-//
-// Measured from the UNSCROLLED layout, so the answer does not depend on where
-// the rail happens to be sitting -- otherwise each call nudges the previous
-// call's result and the strip creeps.
-tabs_reveal_active :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) {
-	if app.active < 0 {return}
-	saved := app.tab_scroll
-	app.tab_scroll = 0
-	L := tabs_layout(app, win, t, width)
-	app.tab_scroll = saved
-
-	ax, aw := f32(0), f32(0)
-	total := MENU_W
-	found := false
-	for r in L.tabs {
-		if r.slot == app.active {
-			ax, aw, found = r.x, r.w, true
-		}
-		total = r.x + r.w
-	}
-	if !found {return}
-
-	span := L.limit - (L.over_w if L.over_on else 0)
-	// Nothing to scroll when everything fits; leaving a stale offset would push
-	// the strip off its own left edge.
-	if total <= span {
-		app.tab_scroll = 0
-		return
-	}
-	sc := app.tab_scroll
-	if ax - sc < MENU_W {sc = ax - MENU_W} // off the left
-	if ax + aw - sc > span {sc = ax + aw - span} // off the right
-	sc = clamp(sc, 0, max(0, total - span))
-
-	// SNAPPED TO A TAB BOUNDARY, which is the fix for the hole on the left.
-	//
-	// Wyatt, live use 2026-08-06: *"at certain sizes theres a large gab on the
-	// left"*, with a screenshot showing `>_`, then empty rail, then the first tab.
-	// `place` refuses to draw a tab that is not FULLY inside the strip -- rightly,
-	// since a tab clipped at the left shows a truncated name with no marker that it
-	// is truncated -- so an arbitrary scroll offset leaves the straddling tab
-	// undrawn and its whole width empty. Up to TAB_MAX_W of nothing, which reads as
-	// a layout bug because it is one.
-	//
-	// UP, not down, and the existing "revealing brings the active tab on screen"
-	// assertion is what established that -- the first version snapped DOWN and
-	// failed it. Snapping down moves the strip RIGHT, which pushes the active tab
-	// toward the far edge and can put it back past `span`: the reveal then silently
-	// fails on the tab you just switched to, which is worse than the hole. Snapping
-	// up moves it LEFT, and it can never overshoot the active tab's own boundary
-	// because that boundary is itself a candidate and is the ceiling here.
-	if sc > 0 {
-		ceil := max(0, ax - MENU_W) // puts the ACTIVE tab flush at the lane
-		best := ceil
-		for r in L.tabs {
-			off := r.x - MENU_W // the scroll that puts this tab flush at the lane
-			if off >= sc - 0.5 && off < best {best = off}
-		}
-		sc = best
-	}
-	app.tab_scroll = sc
-}
-
-// The display index a pointer x falls on, for the reorder. Asks the layout
-// rather than dividing by a uniform width -- which is the whole reason the
-// layout exists.
-tabs_index_at :: proc(L: Tabs_Layout, mx: f32) -> int {
-	if len(L.tabs) == 0 {return 0}
-	for r, i in L.tabs {
-		if mx < r.x + r.w {return i}
-	}
-	return len(L.tabs) - 1
-}
-
-// Tabs that don't fit. Drawn as a count rather than silently dropped — with no
-// indicator there was nothing to say the other tabs existed at all.
-tabs_hidden_count :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> int {
-	return tabs_layout(app, win, t, width).hidden
-}
-
-// NOT file-private: tabseamtest asserts what this returns against the layout the
-// rail draws, because the two disagreeing is invisible from inside either one.
-tabs_right :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> f32 {
-	// The sixth walker, and the least obvious: it feeds win.tabs_right, which
-	// WM_NCHITTEST uses to decide where dragging the WINDOW is allowed. It also
-	// ignored tab_scroll, so it was already approximate; with variable widths it
-	// would be wrong outright, and being wrong here means either a dead strip of
-	// rail or a tab you cannot click because the OS took the press as a drag.
-	L := tabs_layout(app, win, t, width)
-	right := MENU_W
-	for r in L.tabs {
-		if r.drawn {right = r.x + r.w + TAB_GAP}
-	}
-	if L.plus_on {right = L.plus_x + PLUS_W}
-	// The "+N" overflow count, which this walk missed entirely until 2026-08-05.
-	//
-	// It is the RIGHTMOST control on the rail and it is the one this proc must
-	// stretch to reach, because when it exists the tabs and the + button are both
-	// placed inside `limit - over_w` -- so every other term above lands strictly
-	// to its LEFT and the client region stopped short of it. Past that edge
-	// WM_NCHITTEST returns HT_CAPTION, so the press became an OS window drag and
-	// tabs_hit_test's overflow branch never ran. The count is drawn only when tabs
-	// overflow, which is exactly when it was unclickable: at 320px with 3 tabs the
-	// region ended at 76 while the indicator spanned 130..182.
-	//
-	// max, not assignment: the + button can be absent while tabs still overflow,
-	// and this must never pull the boundary back to the left of something the walk
-	// above already claimed. Wyatt, live use: "+N but currently it doesn't work".
-	if L.over_on {right = max(right, L.over_x + L.over_w)}
-	return min(right, L.limit)
-}
-
-// Handle a click on the title bar during the input phase. Returns true (and
-// consumes the click) if it landed on the menu / a tab / the + button.
+// In a real window a press on the drag area, the mark or a gap never reaches
+// here -- WM_NCHITTEST made it HTCAPTION and Windows took it. A headless or
+// driven press can: it is consumed and does nothing, as before.
 tabs_hit_test :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) -> bool {
 	if !(win.mouse_pressed || win.mouse_middle_pressed || win.mouse_right_pressed) {return false}
-	if f32(win.mouse_y) >= TAB_STRIP_H {return false}
-	mx := f32(win.mouse_x)
+	B := title_bar(app, win, t, f32(win.width))
+	mx, my := f32(win.mouse_x), f32(win.mouse_y)
+	if my < 0 || my >= B.height {return false}
+	h := ui.title_hit(B.lay, mx, my)
 
 	// RIGHT-CLICK: the tab's own context menu, handled before everything below so
 	// a right press can never fall through to activate, close or start a drag.
 	//
-	// IT ACTIVATES THE TAB IT OPENS ON. That reverses the original decision, at
-	// Wyatt's request after using it: *"if you right click a different, non-active
-	// tab i think it should swap to that tab as a visual queue"*. He is right --
-	// a menu whose rows say "Close Tab" and "Reveal in Explorer" while a DIFFERENT
-	// tab is highlighted gives the reader nothing to bind those words to, and the
-	// most likely reading is the wrong one.
-	//
-	// The menu's TARGET is NOT now redundant: it names the tab's document by gen
-	// (menu_target_tab), which keeps the four commands honest about which tab they
-	// act on rather than making them depend on a side effect of opening the menu --
-	// and, unlike the slot index it replaced (ctx_tab), stays right when that tab
-	// is closed and another lands in its slot before the pick.
+	// IT ACTIVATES THE TAB IT OPENS ON, at Wyatt's request after using it: *"if you
+	// right click a different, non-active tab i think it should swap to that tab
+	// as a visual queue"*. The menu's TARGET still names the document by gen
+	// (menu_target_tab), so the four commands stay honest about which tab they act
+	// on if it is closed and another lands in its slot before the pick.
 	if win.mouse_right_pressed {
 		win.mouse_right_pressed = false
-		if f32(win.mouse_y) < TAB_STRIP_H && mx >= MENU_W {
-			L := tabs_layout(app, win, t, f32(win.width))
-			for r in L.tabs {
-				if !r.drawn {continue}
-				if mx >= r.x && mx < r.x + r.w {
-					// BELOW THE MENU BAR, not just below the tab strip, and that is a
-					// correctness requirement rather than taste. menu_hit_test claims
-					// every click in the band [TAB_STRIP_H, TAB_STRIP_H + MENU_BAR_H)
-					// for the menu BAR before it looks at any open dropdown -- so a
-					// menu anchored at TAB_STRIP_H puts its first row inside that band,
-					// and clicking that row reads as "empty bar area", closes the menu
-					// and runs nothing. That is exactly what shipped: "the right click
-					// on tab does not open explorer to the path" (Wyatt, v0.43.0), and
-					// it was always the FIRST row that was dead.
-					//
-					// A right-click also ACTIVATES the tab (below), so the menu is
-					// visually anchored to the tab by its x and by the tab now being
-					// the highlighted one.
-					app_activate(app, r.slot)
-					menu_open_tab_ctx(app, r.x, r.slot)
-					return true
-				}
-			}
+		if h.kind == .Tab || h.kind == .Tab_Close {
+			v := B.views[h.index]
+			app_activate(app, v.slot)
+			menu_open_tab_ctx(app, v.card.x, v.slot)
 		}
-		// Empty strip, the menu button, or past the last tab: nothing to target.
-		// Consumed anyway, so a right press up here never reaches the document.
+		// Anywhere else in the title area: nothing to target, but consumed, so a
+		// right press up here never reaches the document.
 		return true
 	}
 
-	consumed := true
-	// The SAME layout tabs_draw consumes -- that is the point of it existing.
-	L := tabs_layout(app, win, t, f32(win.width))
-	if L.over_on && mx >= L.over_x && mx < L.over_x + L.over_w {
-		// The overflow count opens the palette's tab list, which can reach any
-		// tab regardless of whether the strip has room to show it.
-		palette_open(app)
-		win.mouse_pressed = false
-		win.mouse_middle_pressed = false
-		win.mouse_down = false
-		return true
-	}
-	if mx < MENU_W {
-		if MENU_BAR_SHOWN {
-			palette_open(app)
-			palette_input_rune(app, '>')
+	#partial switch h.kind {
+	case .Overflow:
+		// Opens the palette, which lists every tab whether or not the row has room
+		// to show it (UI spec §4.4: today's tabs.overflow behaviour).
+		if win.mouse_pressed {palette_open(app)}
+	case .Search:
+		// The row's search button (UI spec §4.2). It replaced the bar's
+		// "Commands Ctrl+P" item and the rail's `>_`; Ctrl+P and View > Search
+		// commands still reach the same palette.
+		if win.mouse_pressed {palette_open(app)}
+	case .Plus:
+		if win.mouse_pressed {app_new_scratch(app)} // app_add appends after the last live tab
+	case .Tab, .Tab_Close:
+		v := B.views[h.index]
+		if win.mouse_middle_pressed || h.kind == .Tab_Close {
+			request_close_tab(app, v.slot, win)
 		} else {
-			// The hamburger opens the SAME menus, not a copy of them: menu_open_at
-			// is the one entry point, and the dropdown draws over the document
-			// without the bar coming back (menu_draw handles that case).
-			if menu_is_active(app) {menu_close(app)} else {menu_open_at(app, 0)}
-		}
-	} else {
-		hit_slot := -1
-		hit_close := false
-		for r in L.tabs {
-			if !r.drawn {continue} // not drawn, so not clickable
-			if mx >= r.x && mx < r.x + r.w {
-				hit_slot = r.slot
-				hit_close = win.mouse_middle_pressed || mx >= r.close_x
-			}
-		}
-		if hit_slot >= 0 {
-			if hit_close {
-				request_close_tab(app, hit_slot, win)
-			} else {
-				app_activate(app, hit_slot)
-				// Begin a reorder: keep the button "held" so a drag can follow. A
-				// plain click just activates and ends the drag on release (no swap).
-				app.tab_drag = true
-				app.tab_drag_slot = hit_slot
-			}
-		} else if L.plus_on && mx >= L.plus_x && mx < L.plus_x + PLUS_W { // + -> new tab
-			app_new_scratch(app) // app_add always appends after the last live tab
+			app_activate(app, v.slot)
+			// Begin a reorder: keep the button "held" so a drag can follow. A plain
+			// click just activates and ends the drag on release (no swap).
+			app.tab_drag = true
+			app.tab_drag_slot = v.slot
+			app.tab_drag_x0, app.tab_drag_y0 = win.mouse_x, win.mouse_y
+			app.tab_drag_moved = false
 		}
 	}
-
 	win.mouse_pressed = false
 	win.mouse_middle_pressed = false
 	if !app.tab_drag {win.mouse_down = false} // a tab drag needs the held state
-	return consumed
+	return true
 }
 
-// Reorder the dragged tab as the pointer moves along the strip. Called each frame
+// Reorder the dragged tab as the pointer moves along the row. Called each frame
 // while the drag is held. The tab bubbles past its neighbours (adjacent swaps),
-// so the active/highlighted tab follows the cursor — no floating render needed.
+// so the card follows the cursor -- no floating render needed.
+//
+// Only SHOWN tabs are reorder targets: a tab behind "+N" has no card to drop
+// beside. The index comes from the same title_bar the row is drawn with.
 tabs_drag_update :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) {
 	if f32(win.mouse_y) < 0 {return}
-	live := make([dynamic]int, 0, len(app.docs), context.temp_allocator)
-	for d, s in app.docs {
-		if d != nil {append(&live, s)}
+	if !app.tab_drag_moved {
+		dx := abs(f32(win.mouse_x - app.tab_drag_x0))
+		dy := abs(f32(win.mouse_y - app.tab_drag_y0))
+		if max(dx, dy) < sx(TAB_DRAG_THRESHOLD_96) {return}
+		app.tab_drag_moved = true
 	}
+	B := title_bar(app, win, t, f32(win.width))
 	di := -1
-	for s, i in live {
-		if s == app.tab_drag_slot {di = i;break}
+	for v, i in B.views {
+		if v.slot == app.tab_drag_slot {di = i;break}
 	}
-	if di < 0 || len(live) < 2 {return}
-	// Target display index from the cursor x, ASKED of the layout the strip is
-	// drawn with. It used to divide by (TAB_W + TAB_GAP), which recovers an
-	// index only while every tab is the same width.
-	L := tabs_layout(app, win, t, f32(win.width))
-	target := clamp(tabs_index_at(L, f32(win.mouse_x)), 0, len(live) - 1)
-	for di < target { // move right: swap with the next display neighbour
-		app_swap_tabs(app, live[di], live[di + 1])
-		app.tab_drag_slot = live[di + 1] // the dragged doc now lives in that slot
+	if di < 0 || len(B.views) < 2 {return}
+	target := title_tab_index_at(B, f32(win.mouse_x))
+	if target < 0 {return}
+	// A slot is a POSITION: app_swap_tabs moves the documents, the slots stay
+	// put, so the dragged document follows into the neighbour's slot. Shown tabs
+	// are in display order but need not be ADJACENT slots (the active tab can
+	// stand in the last shown slot with tabs hidden before it), so the swap walks
+	// shown neighbours, not slot + 1.
+	for di < target {
+		app_swap_tabs(app, B.views[di].slot, B.views[di + 1].slot)
+		app.tab_drag_slot = B.views[di + 1].slot
 		di += 1
 	}
-	for di > target { // move left
-		app_swap_tabs(app, live[di], live[di - 1])
-		app.tab_drag_slot = live[di - 1]
+	for di > target {
+		app_swap_tabs(app, B.views[di].slot, B.views[di - 1].slot)
+		app.tab_drag_slot = B.views[di - 1].slot
 		di -= 1
 	}
 }
@@ -606,11 +356,12 @@ tabs_drag_outside :: proc(win: ^plat.Window) -> bool {
 	return tabs_pointer_detaches(win.mouse_x, win.mouse_y, win.width, win.height)
 }
 
-// How far below the strip the pointer must go before a drag means "tear off"
-// rather than "reorder". One tab's height: far enough that an ordinary sloppy
-// reorder cannot reach it -- the strip is 40px and a drag wanders a few pixels --
-// and near enough that dragging into the document obviously qualifies.
-TAB_TEAR_DROP_96 :: TAB_H_96
+// How far below the title area the pointer must go before a drag means "tear
+// off" rather than "reorder": UI spec §4.4, "more than 24 px below the row". It
+// was one tab's height (30) below the 40 px rail; the spec's number is the
+// same idea, and measured from the bottom of the whole title area so an own
+// menu row counts as part of the row a tab is dropped back onto.
+TAB_TEAR_DROP_96 :: f32(24)
 
 // The geometry, split out so a test can reach it: tabs_drag_outside needs a real
 // hwnd (a headless Window has no client area to leave and must never report that
@@ -620,7 +371,7 @@ TAB_TEAR_DROP_96 :: TAB_H_96
 // pixel at `width` is the first one outside.
 tabs_pointer_detaches :: proc(mx, my, w, h: i32) -> bool {
 	if mx < 0 || my < 0 || mx >= w || my >= h {return true} // left the window
-	return f32(my) > TAB_STRIP_H + sx(TAB_TEAR_DROP_96) // dropped into the document
+	return f32(my) > CHROME_TOP + sx(TAB_TEAR_DROP_96) // dropped into the document
 }
 
 // May this tab be torn off? ANY TAB, dirty or untitled, with one exception.
@@ -717,6 +468,8 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	return true
 }
 
+// --- drawing ---------------------------------------------------------------
+
 @(private = "file")
 Caption_Kind :: enum {
 	Minimise,
@@ -724,30 +477,22 @@ Caption_Kind :: enum {
 	Close,
 }
 
-caption_btn :: proc(dl: ^rd.Draw_List, text: ^plat.Text, x, w: f32, kind: Caption_Kind, hovered, is_close: bool, restored := false) {
-	// The close button's red is NOT a role (UI spec 1.2): Windows' own #C42B1C
-	// with a white glyph (5.7:1), the same in every theme -- a themer recolouring
-	// it is the bug. Hearth's Danger (#F08A7E dark) under the old bright text
-	// measured 2:1, which is why this stopped reading the theme.
-	CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
+// The close button's red is NOT a role (UI spec 1.2 / §4.3): Windows' own
+// #C42B1C with a white glyph (5.7:1), the same in every theme -- a themer
+// recolouring it is the bug.
+CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
+
+caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, win_active: bool, restored := false) {
+	is_close := kind == .Close
 	if hovered {
 		col := CAPTION_CLOSE_HOVER if is_close else g_theme[.Bg_Hover]
-		rd.rects(dl, []plat.Quad{{pos = {x, 0}, size = {w, TAB_STRIP_H}, color = col}})
+		rd.rects(dl, []plat.Quad{{pos = {r.x, r.y}, size = {r.w, r.h}, color = col}})
 	}
-	fg := [4]f32{1, 1, 1, 1} if (hovered && is_close) else g_theme[.Text_Secondary]
-	// LINE ICONS since Hearth batch 2 (UI spec §2.6), rasterised once per size
-	// into the glyph atlas -- the first consumer of the icon set.
-	//
-	// Before that they were geometry: four edge quads for the square and, for
-	// the X, a staircase of `box` pairs of 1px quads (two diagonals cannot be
-	// axis-aligned quads), which read as a line at 10px and as a staircase at
-	// 200%. Before THAT they were text ("–", "❐", "▢"), one font substitution
-	// from wrong. The icon keeps the caption sizing spec 2.1 gives (a 10px box)
-	// and a stroke of max(1, round(s)) px (ui.icon_stroke), for the reason spec 3
-	// item 5 states: a 1px stroke inside a 15px box at 150% looks broken.
-	box := f32(int(sx(10) + 0.5))
-	cx0 := x + (w - box) * 0.5
-	cy0 := TAB_STRIP_H * 0.5 - box * 0.5
+	// Inactive window: the glyphs recede to Text_Muted (UI spec §4.1).
+	fg := g_theme[.Text_Secondary] if win_active else g_theme[.Text_Muted]
+	if hovered && is_close {fg = {1, 1, 1, 1}}
+	// LINE ICONS (UI spec §2.6), a 10 px box at stroke max(1, round(s)).
+	box := sx(CAPTION_GLYPH_96)
 	id: ui.Icon_Id
 	switch kind {
 	case .Minimise:
@@ -757,112 +502,188 @@ caption_btn :: proc(dl: ^rd.Draw_List, text: ^plat.Text, x, w: f32, kind: Captio
 	case .Close:
 		id = .Caption_Close
 	}
-	icon_draw(dl, id, cx0, cy0, box, fg)
+	icon_draw(dl, id, r.x + f32(int((r.w - box) * 0.5)), r.y + f32(int((r.h - box) * 0.5)), box, fg)
 }
 
+// The app mark (UI spec §4.5, §16a): caret on paper, from rects, in a 16 px box.
+// The paper, its border and the two lines are constants -- it is the product's
+// mark -- and only the caret follows the theme's Accent. Coordinates are the
+// icon's 16-unit drawing scaled to the box.
+mark_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect) {
+	PAPER :: [4]f32{0xF2 / 255.0, 0xEB / 255.0, 0xE0 / 255.0, 1}
+	EDGE :: [4]f32{0xB9 / 255.0, 0xB0 / 255.0, 0xA2 / 255.0, 1}
+	INK :: [4]f32{0x8A / 255.0, 0x80 / 255.0, 0x76 / 255.0, 1}
+	u := r.w / 16
+	at :: proc(r: ui.Rect, u, x, y, w, h: f32) -> (pos, size: [2]f32) {
+		x0 := f32(int(r.x + x * u + 0.5))
+		y0 := f32(int(r.y + y * u + 0.5))
+		return {x0, y0}, {max(1, f32(int(w * u + 0.5))), max(1, f32(int(h * u + 0.5)))}
+	}
+	rad := max(1, f32(int(2 * u + 0.5)))
+	p, s := at(r, u, 2, 1, 12, 14)
+	e := hairline()
+	rd.rect(dl, {pos = p, size = s, color = EDGE, radius = {rad, rad, rad, rad}})
+	rd.rect(dl, {pos = {p.x + e, p.y + e}, size = {s.x - 2 * e, s.y - 2 * e}, color = PAPER, radius = {rad - e, rad - e, rad - e, rad - e}})
+	p, s = at(r, u, 4.5, 4.5, 7, 1.2)
+	rd.rect(dl, {pos = p, size = s, color = INK})
+	p, s = at(r, u, 4.5, 7.5, 5, 1.2)
+	rd.rect(dl, {pos = p, size = s, color = INK})
+	p, s = at(r, u, 4.5, 10.2, 1.6, 3)
+	rd.rect(dl, {pos = p, size = s, color = g_theme[.Accent]})
+}
+
+@(private = "file")
+rrect :: proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32) {
+	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = col, radius = {radius, radius, radius, radius}})
+}
+
+@(private = "file")
+icon_in :: proc(dl: ^rd.Draw_List, id: ui.Icon_Id, r: ui.Rect, px: f32, col: [4]f32) {
+	icon_draw(dl, id, r.x + f32(int((r.w - px) * 0.5)), r.y + f32(int((r.h - px) * 0.5)), px, col)
+}
+
+// Where the pointer is, for the row's hover. A headless seam test (captionseamtest)
+// sets the override to walk the pointer across every pixel column of the row and
+// read the hover fill the draw paints there -- a headless window has no pointer.
+when NEWTPAD_TESTS {
+	g_title_pointer_test: Maybe([2]i32)
+}
+
+title_pointer :: proc(win: ^plat.Window) -> (x, y: i32) {
+	when NEWTPAD_TESTS {
+		if p, ok := g_title_pointer_test.?; ok {return p.x, p.y}
+	}
+	return plat.window_cursor_client(win)
+}
+
+// The whole title area: the row, the own menu row when there is one, and every
+// control in them. Publishes the row to the platform first, so the hit-test and
+// this draw are the same layout by construction.
 tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Window, width: f32) {
-	win.titlebar_h = i32(TAB_STRIP_H)
-	win.tabs_right = i32(tabs_right(app, win, text, width))
+	B := title_bar(app, win, text, width)
+	title_publish(win, B)
 
-	cx, cy := plat.window_cursor_client(win)
-	in_bar := f32(cy) >= 0 && f32(cy) < TAB_STRIP_H
-	// The rail's glyphs (>_, +, the overflow count) centred in the whole rail by
-	// spec §2.5's rule; the tab labels centre in their pill below.
-	base_y := chrome_baseline(text, 0, TAB_STRIP_H, UI_PX)
+	cx, cy := title_pointer(win)
+	hot := ui.title_hit(B.lay, f32(cx), f32(cy))
+	// Mid-drag the pointer is wherever the drag took it: the card under it is not
+	// "hovered", the dragged card is.
+	if app.tab_drag {hot = {}}
+	act := win.active
+	sec := g_theme[.Text_Secondary] if act else g_theme[.Text_Muted]
+	R_TITLE := sx(MENU_TITLE_RADIUS_96)
+	R_TAB := sx(TAB_RADIUS_96)
+	ICON := sx(TITLE_ICON_96)
 
-	rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {width, TAB_STRIP_H}, color = g_theme[.Bg_Panel]}}) // D's frame (spec 1.1)
-
-	// menu button
-	if in_bar && f32(cx) < MENU_W {
-		rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {MENU_W, TAB_STRIP_H}, color = g_theme[.Border_Strong]}})
+	// The row: Bg_Panel, D's frame (spec 1.1), with its 1 px hairline below --
+	// or, in own-row mode, the menu row under it carries the one line instead.
+	e := hairline()
+	rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {width, B.row.h}, color = g_theme[.Bg_Panel]}})
+	if B.mode == .Merged {
+		rd.rects(dl, []plat.Quad{{pos = {0, B.row.h - e}, size = {width, e}, color = g_theme[.Border_Subtle]}})
+	} else {
+		mr := B.menu_row
+		rd.rects(dl, []plat.Quad {
+			{pos = {0, mr.y}, size = {width, mr.h}, color = g_theme[.Bg_Panel]},
+			{pos = {0, mr.y + mr.h - e}, size = {width, e}, color = g_theme[.Border_Subtle]},
+		})
 	}
-	// ">_", not a magnifier. UI spec 7.1: the magnifier-in-a-rounded-fill shape
-	// reads as "search your files", which is the wrong promise -- this opens the
-	// COMMAND palette. Showing the same prompt the palette itself shows makes the
-	// button and the thing it opens look like each other.
-	//
-	// It becomes a hamburger while the menu bar is hidden (UI spec 11: "☰ opens
-	// the same menus"). ONE slot, not two: Wyatt's call, on the grounds that a
-	// second permanent button spends tab width to duplicate a route Ctrl+P still
-	// has. The glyph names whichever route is currently NOT otherwise reachable.
-	glyph := ">_" if MENU_BAR_SHOWN else "☰"
-	gw := chrome_text_w(text, glyph, UI_PX) // centred on its measured width
-	chrome_text(dl, glyph, MENU_W / 2 - gw * 0.5, base_y, UI_PX, g_theme[.Text_Secondary])
 
-	// tabs
-	// Nothing past `limit` may be drawn: the caption buttons are non-client and
-	// WM_NCHITTEST claims that region first, so a tab drawn under them looks
-	// clickable but sends HT_CLOSE — one click and the app exits.
-	L := tabs_layout(app, win, text, width)
-	for r in L.tabs {
-		if !r.drawn {continue} // overflow; the count is drawn below
-		d := app.docs[r.slot]
-		x, slot := r.x, r.slot
-		active := slot == app.active
-		// A pill: rounded on top, square along the bottom where it meets the
-		// content. One quad with two corner radii -- the shape batch 12's SDF
-		// pipeline was built for, and its first consumer.
-		fill := g_theme[.Bg_Raised] if active else (g_theme[.Bg_Hover] if (in_bar && f32(cx) >= r.x && f32(cx) < r.x + r.w) else g_theme[.Bg_Panel])
-		// The pill's own vertical centre, and the label's baseline derived from
-		// it. base_y is measured from the RAIL's bottom edge, which was the same
-		// thing while the tab was flush with it and is not now -- using it here
-		// would sit the label low in the pill by exactly the inset.
-		ty := (TAB_STRIP_H - TAB_H) * 0.5
-		tab_base_y := chrome_baseline(text, ty, TAB_H, UI_PX)
-		rd.rects(dl, []plat.Quad{{pos = {x, ty}, size = {r.w, TAB_H}, color = fill, radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}}})
+	if B.mark_on {mark_draw(dl, B.mark)}
+
+	// Menu titles (UI spec §4.2): 13 px Text_Secondary in a 26 px box, radius 6.
+	// Hover: Bg_Hover and Text_Primary; open: the same fill while its menu is up.
+	// The access-key underline after a lone Alt, as before.
+	if B.titles_on {
+		for i in 0 ..< B.n_titles {
+			r := B.titles[i]
+			open := !app.menu.ctx && app.menu.open == i
+			lit := open || (app.menu.open < 0 && hot.kind == .Title && hot.index == i)
+			if lit {rrect(dl, r, g_theme[.Bg_Hover], R_TITLE)}
+			col := g_theme[.Text_Primary] if lit else sec
+			by := chrome_baseline(text, r.y, r.h, UI_PX)
+			chrome_text(dl, menus[i].title, B.title_tx[i], by, UI_PX, col)
+			if app.menu.mode && len(menus[i].title) > 0 {
+				_, fl := utf8.decode_rune_in_string(menus[i].title)
+				uw := chrome_text_w(text, menus[i].title[:fl], UI_PX)
+				rd.rects(dl, []plat.Quad{{pos = {B.title_tx[i], by + sx(2)}, size = {uw, e}, color = col}})
+			}
+		}
+	}
+	// ☰, the folded menus (narrow rule step 4). Lit while one of them is open.
+	if B.menu_btn_on {
+		lit := (!app.menu.ctx && app.menu.open >= 0) || hot.kind == .Menu_Button
+		if lit {rrect(dl, B.menu_btn, g_theme[.Bg_Hover], R_TITLE)}
+		icon_in(dl, .Menu, B.menu_btn, ICON, g_theme[.Text_Primary] if lit else sec)
+	}
+	if B.divider_on {
+		d := B.divider
+		rd.rects(dl, []plat.Quad{{pos = {d.x, d.y}, size = {d.w, d.h}, color = g_theme[.Border_Strong]}})
+	}
+
+	// The tabs: raised cards (UI spec §4.4).
+	dragging := app.tab_drag && app.tab_drag_moved
+	for v, i in B.views {
+		d := app.docs[v.slot]
+		active := v.slot == app.active
+		dragged := dragging && v.slot == app.tab_drag_slot
+		hovered := (hot.kind == .Tab || hot.kind == .Tab_Close) && hot.index == i
+		slot_hot := hot.kind == .Tab_Close && hot.index == i
+		c := v.card
+		if active || dragged {
+			// The active card: Bg_Raised, a 1 px border, and a 1 px flat Lift under it
+			// at the same radius (the prototype's `0 1px 0`); dragged: Border_Strong.
+			rrect(dl, {c.x, c.y + e, c.w, c.h}, g_theme[.Lift], R_TAB)
+			rrect(dl, c, g_theme[.Border_Strong] if dragged else g_theme[.Border_Subtle], R_TAB)
+			rrect(dl, {c.x + e, c.y + e, c.w - 2 * e, c.h - 2 * e}, g_theme[.Bg_Raised], max(0, R_TAB - e))
+		} else if hovered {
+			rrect(dl, c, g_theme[.Bg_Hover], R_TAB)
+		}
 		if active && app.kbd_tab_focus {
-			focus_ring_draw(dl, x, ty, r.w, TAB_H, RADIUS_TAB, 0, TAB_STRIP_H)
+			focus_ring_draw(dl, c.x, c.y, c.w, c.h, R_TAB, 0, B.row.h)
 		}
-
 		// Text_Secondary for the inactive label, NOT Text_Dim. Text_Dim is the
-		// disabled-only tier -- 2.9:1 in Dark, 2.8:1 in Light, below the AA floor
-		// by design, and theme.odin labels it "DISABLED ONLY -- never live text".
-		// An inactive tab is not disabled: it is a document you can click, and it
-		// carries the filename you are looking for. Reported by Wyatt as chrome
-		// text being hard to read in both themes; it measured as exactly that.
-		fg := g_theme[.Text_Primary] if active else g_theme[.Text_Secondary]
-		// The dirty marker, in the slot the layout reserved on every tab. Accent
-		// AND a glyph, not colour alone -- UI spec 18, 1.4.1.
-		if d.modified {
-			// Centred in its reserved slot on its measured width.
-			chrome_text(dl, "*", x + TAB_PAD_L + (TAB_DIRTY_W - chrome_text_w(text, "*", UI_PX)) * 0.5, tab_base_y, UI_PX, g_theme[.Accent])
-		}
-		// The label tabs_layout fitted, at the origin it chose -- nothing placed here.
-		chrome_text(dl, r.title, r.tx, tab_base_y, UI_PX, fg)
-		// The close button shows on the ACTIVE tab and on hover only, so a row of
-		// idle tabs is quiet (UI spec 4.2). Middle-click still closes any tab --
-		// that path is in the hit-test and does not depend on the glyph.
-		hot_tab := in_bar && f32(cx) >= r.x && f32(cx) < r.x + r.w
-		if active || hot_tab {
-			chrome_text(dl, "×", r.close_x + (TAB_CLOSE_W - chrome_text_w(text, "×", UI_PX)) * 0.5, tab_base_y, UI_PX, g_theme[.Text_Secondary])
+		// disabled-only tier, and an inactive tab is not disabled: it is a document
+		// you can click, carrying the filename you are looking for.
+		fg := g_theme[.Text_Primary] if (active || dragged) && act else sec
+		if (active || dragged) && !act {fg = g_theme[.Text_Secondary]}
+		chrome_text(dl, v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, fg)
+
+		// The close slot. Dirty: the 7 px Accent dot, on every dirty tab, active or
+		// not -- and the × instead while the pointer is on the slot (Notepad's
+		// convention). Clean: the × on the active tab and on a hovered one only, so
+		// a row of idle tabs is quiet. Middle-click closes any tab regardless.
+		s := v.parts.slot
+		show_x := slot_hot || (!d.modified && (active || hovered || dragged))
+		if show_x {
+			if slot_hot {rrect(dl, s, g_theme[.Bg_Press], sx(MENU_TITLE_RADIUS_96))}
+			xc := g_theme[.Text_Muted]
+			if slot_hot {xc = g_theme[.Text_Primary]} else if active && !act {xc = g_theme[.Text_Muted]} // inactive window (§4.1); Text_Dim is disabled-only
+			icon_in(dl, .Close, s, sx(TAB_CLOSE_ICON_96), xc)
+		} else if d.modified {
+			dot := v.parts.dot
+			rrect(dl, dot, g_theme[.Accent], dot.w * 0.5)
 		}
 	}
 
-	// Overflow count, clickable to reach the hidden tabs via the palette.
-	if L.over_on {
-		hx := L.over_x
-		hot := in_bar && f32(cx) >= hx && f32(cx) < hx + L.over_w
-		if hot {
-			rd.rects(dl, []plat.Quad{{pos = {hx, sx(4)}, size = {L.over_w, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
-		}
-		chrome_text(dl, fmt.tprintf("+%d ▸", L.hidden), hx + sx(6), base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
+	// "+N ▾": 26 tall, radius 6, a Bg_Hover fill at rest (it is a button, not a
+	// gap), 13 px Text_Secondary (UI spec §4.4).
+	if B.over_on {
+		o := B.over
+		rrect(dl, o, g_theme[.Bg_Press] if hot.kind == .Overflow else g_theme[.Bg_Hover], R_TITLE)
+		chrome_text(dl, fmt.tprintf("+%d", B.hidden), B.over_tx, chrome_baseline(text, o.y, o.h, UI_PX), UI_PX, sec)
+		icon_in(dl, .Chevron, B.over_chev, B.over_chev.w, sec)
+	}
+	if B.plus_on {
+		if hot.kind == .Plus {rrect(dl, B.plus, g_theme[.Bg_Hover], R_TITLE)}
+		icon_in(dl, .Plus, B.plus, ICON, g_theme[.Text_Primary] if hot.kind == .Plus else sec)
+	}
+	if B.search_on {
+		if hot.kind == .Search {rrect(dl, B.search, g_theme[.Bg_Hover], R_TITLE)}
+		icon_in(dl, .Search, B.search, ICON, g_theme[.Text_Primary] if hot.kind == .Search else sec)
 	}
 
-	// new-tab button, only if it fits clear of the caption buttons
-	if L.plus_on {
-		px := L.plus_x
-		if in_bar && f32(cx) >= px && f32(cx) < px + PLUS_W {
-			rd.rects(dl, []plat.Quad{{pos = {px, sx(4)}, size = {PLUS_W, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
-		}
-		chrome_text(dl, "+", px + (PLUS_W - chrome_text_w(text, "+", UI_PX)) * 0.5, base_y, UI_PX, g_theme[.Text_Secondary])
-	}
-
-	// window buttons (non-client; drawn here, clicks handled by the platform)
-	bw := f32(plat.window_caption_btn_w(win))
-	cxf, cyf := f32(cx), f32(cy)
-	hov := in_bar && cxf >= width - 3 * bw
-	caption_btn(dl, text, width - 3 * bw, bw, .Minimise, hov && cxf < width - 2 * bw, false)
-	caption_btn(dl, text, width - 2 * bw, bw, .Maximise, hov && cxf >= width - 2 * bw && cxf < width - bw, false, win.maximized)
-	caption_btn(dl, text, width - bw, bw, .Close, hov && cxf >= width - bw, true)
-	_ = cyf
+	// The caption buttons: non-client, so drawn here and clicked by the platform.
+	caption_btn(dl, B.caps[0], .Minimise, hot.kind == .Cap_Min, act)
+	caption_btn(dl, B.caps[1], .Maximise, hot.kind == .Cap_Max, act, win.maximized)
+	caption_btn(dl, B.caps[2], .Close, hot.kind == .Cap_Close, act)
 }

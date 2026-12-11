@@ -2,7 +2,7 @@
 `layout` command names, through the real frame loop, and assert the effect the
 layout says that click has. Standard library only. Every instance is HIDDEN.
 
-    python tools/drive/seamtest.py                    # 318x240, 1280x720, 1920x1150
+    python tools/drive/seamtest.py                    # 360x240, 1280x720, 1920x1150
     python tools/drive/seamtest.py --sizes 1280,720   # one size
 
 This is CLAUDE.md's "test the seam, not the unit": the layout is built from the
@@ -22,7 +22,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import newtpad_drive as nd  # noqa: E402
 
-SIZES = [(318, 240), (1280, 720), (1920, 1150)]
+SIZES = [(360, 240), (1280, 720), (1920, 1150)]
 
 
 class Seam:
@@ -229,9 +229,6 @@ def assert_click(S, w, label):
     if eff == "palette_open":
         check(ov["palette"]["active"], "%s %s: opens the palette" % (label, name))
         return False
-    if eff == "palette_commands":
-        check(ov["palette"]["active"] and ov["palette"]["query"].startswith(">"), "%s %s: opens the palette in Commands mode (%r)" % (label, name, ov["palette"]["query"]))
-        return False
     if eff == "menu_toggle":
         check(ov["menu"]["open"] == 0, "%s %s: opens the first menu (%d)" % (label, name, ov["menu"]["open"]))
         return False
@@ -370,7 +367,7 @@ ALL_PARTS = ("text", "edges", "menus", "find", "palette", "grid", "md", "close")
 # The default for selftest (and so for tools\sweep.ps1): one size, and every part
 # except the menus -- every row of every menu runs a real command and most need a
 # restart after, so that part alone costs minutes. `seamtest.py --full` runs
-# everything at all three sizes (318x240 is where the producers' rects first run
+# everything at all three sizes (360x240 is where the producers' rects first run
 # past the window edge, and 1920x1150 where the menu bar shows every title).
 FAST_PARTS = ("text", "edges", "find", "palette", "grid", "md", "close")
 FAST_SIZES = [(1280, 720)]
@@ -776,8 +773,8 @@ def t4(exe, check, sizes=FAST_SIZES, parts=FAST_PARTS):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=nd.DEFAULT_EXE)
-    ap.add_argument("--full", action="store_true", help="every part at 318x240, 1280x720 and 1920x1150 (slow)")
-    ap.add_argument("--sizes", default=None, help="e.g. 1280,720;318,240 (default: 1280,720, or all three with --full)")
+    ap.add_argument("--full", action="store_true", help="every part at 360x240, 1280x720 and 1920x1150 (slow)")
+    ap.add_argument("--sizes", default=None, help="e.g. 1280,720;360,240 (default: 1280,720, or all three with --full)")
     ap.add_argument("--parts", default=None, help="comma list of %s (default: %s, or all with --full)" % (",".join(ALL_PARTS), ",".join(FAST_PARTS)))
     ap.add_argument("--no-gestures", action="store_true")
     a = ap.parse_args()
