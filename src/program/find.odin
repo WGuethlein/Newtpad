@@ -12,6 +12,7 @@ import "core:fmt"
 import "core:mem"
 import "core:text/regex"
 import rx_common "core:text/regex/common"
+import rx_parser "core:text/regex/parser"
 import rx_vm "core:text/regex/virtual_machine"
 import "core:strings"
 import "core:thread"
@@ -241,6 +242,7 @@ find_open_seeded :: proc(doc: ^Document, replace_mode: bool, seed: string, has_s
 
 find_close :: proc(doc: ^Document) {
 	doc.find.active = false
+	doc.find.headroom = 0
 	doc.filter = false
 	doc.fsel.focus, doc.fsel.drag, doc.fsel.dragging = false, false, false // no list, no keys, no held press
 	doc.filter_return.pending = false // a pending restore waits for no search; Ctrl+L re-arms it
@@ -248,83 +250,228 @@ find_close :: proc(doc: ^Document) {
 }
 
 find_toggle_field :: proc(doc: ^Document) {doc.find.field = 1 - doc.find.field}
-// --- the find bar's first row: ONE geometry for every control on it ----------
+// --- the find card (UI spec §12.1, Hearth batch 6) ---------------------------
 //
-// UI spec 12's mockup reads
-// `Find │ [input] │ 3 / 349 │ Aa ab| .* │ sep │ ↑ ↓ │ Filter Ctrl+L │ ✕`.
+// A floating card over the top right of the editor replaces the full-width find
+// bar. ONE producer for its geometry, ui.find_card_layout; find_card below feeds
+// it measured widths and the editor's box, and every consumer reads what it
+// returns: the draw (main.odin's find_card_draw), the press and the drag in the
+// fields, the hover, the pointer shape, the driver's `layout`, and the
+// ensure-visible obstruction (find_card_clear). The bar's producers it replaces --
+// find_controls, find_actions, find_input_box, find_count_right -- are gone.
 //
-// This used to be find_toggles, which owned only the three chips and pinned them
-// hard right. Everything else on the row was either absent or drawn inline in
-// render_frame. Widening it to the whole row is what lets the chips move inline
-// (Wyatt, 2026-08-04) without the draw and the click growing separate opinions
-// about where they went -- the failure this procedure's ancestor was written to
-// stop, one control at a time.
+// The card does NOT push the document down. The bar did (doc_top_bar_h, which
+// a dozen readers took as the row grid's origin); the card instead takes exactly
+// its own box from the editor -- a press there is the card's, one pixel outside is
+// the text's -- and a match scrolled into view is scrolled clear of it.
 //
-// The boxes come from `ui`, which knows nothing of Document, Command_Id or the
-// theme; this maps its int tags back onto commands and states. The DROP is
-// ui.pack's, with the priorities Wyatt chose: the Filter pill goes first, then
-// the steppers, then the close, and the chips and the count are the last things
-// standing. The rule behind those numbers is that everything dropped keeps a
-// keyboard route -- Ctrl+L still filters, Enter/Shift+Enter still step, Esc still
-// closes -- while the chips and the count are the only things on the bar that
-// REPORT state. A dropped button costs a click; a dropped count costs knowing.
-FIND_CTL_MAX :: 8 // 3 chips + the scope chip + 2 steppers + filter + close
+// Options (owner's S2 = A): an Options button opens a menu through the menu
+// panel producer (find_option_items, four checked rows with their Alt chords), and
+// each option that is ON shows a chip whose × turns it off, so an active regex is
+// never invisible. A chip's body opens the menu too; when the chips cannot fit one
+// row they fold into one ("3 options") that does.
 
-Find_Ctl :: struct {
-	using box: ui.Button,
-	cmd:       Command_Id,
-	on:        bool, // chips: the toggle is engaged, so it takes the accent fill
-	chip:      bool, // chips draw their label; steppers and close draw a glyph
+// Find in All Tabs as the card sees it (find_scope, find_all.odin): `offered`
+// when more than one text tab is open -- the option is in the menu only then --
+// and `on` when it is also engaged.
+Find_Scope :: struct {
+	offered, on: bool,
 }
 
-// The box metrics the row is built from. Chips and the Filter pill are caption
-// text (12, spec §2.5), measured through chrome_measure like every chrome label.
-@(private = "file")
-find_ui_metrics :: proc(text: ^plat.Text) -> ui.Metrics {
-	h := sx(24)
-	return chrome_metrics(text, h, sx(8), sx(8), chrome_baseline_off(text, h, UI_SMALL_PX), .Caption, .Caption)
+// Everything about the card that is not the document, computed ONCE by the caller
+// and handed to every procedure that places it (find_env): the draw and the click
+// cannot disagree about the scope, the count or the split.
+Find_Env :: struct {
+	scope:  Find_Scope,
+	split:  f32, // app.settings.split_frac: the editor pane's right edge in Split
+	count:  string, // find_bar_count's text ("3 of 26", "No matches", an error)
+	danger: bool, // no matches, or the pattern does not compile
 }
 
-// The bordered query field. Spec 12: bg_base, radius 6, 26 tall, padding 0 10,
-// with a 2px accent ring. It FLEXES -- the label column and the count are fixed,
-// the controls are pinned right, and the field takes what is left.
-find_input_box :: proc(doc: ^Document, text: ^plat.Text, winw: f32, row: int, scope: Find_Scope) -> (x, y, w, h: f32) {
-	row_h := sx(FIND_BAR_H_96)
-	h = sx(26)
-	y = CHROME_TOP + f32(row) * row_h + (row_h - h) * 0.5
-	x = sx(12) + FIND_LABEL_W + sx(14)
-	right := winw - sx(12)
-	// Row 0 shares its width with the count and the controls. Row 1 (the replace
-	// field, a bordered field of its own since Hearth batch 2 -- it was a line of
-	// text, `Replace: ..._`) takes the SAME span, so the two fields line up and
-	// the replace row keeps the rest for its mode hints and its two buttons.
-	cbuf: [FIND_CTL_MAX]Find_Ctl
-	ctls := find_controls(doc, text, winw, scope, &cbuf)
-	if len(ctls) > 0 {right = ctls[0].x - sx(14)}
-	right -= find_count_w(text, scope) + sx(14)
-	w = max(sx(60), right - x)
+find_env :: proc(app: ^App, doc: ^Document) -> (e: Find_Env) {
+	e.scope = find_scope(app)
+	e.split = app.settings.split_frac if app != nil else 0.5
+	if doc != nil && doc.find.active {e.count, e.danger = find_bar_count(app, doc)}
 	return
 }
 
-// A find bar field -- row 0 the query, row 1 the replace field -- as one
-// geometry: its box, its text's glyph stops, the caret and the selection. The
-// draw, the click, the drag and the I-beam all read this (chrome_field.odin).
-// Text at the find field's size, chrome body 13 (spec §2.5: "13 / 18 (find)").
-find_field :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, row: int) -> Chrome_Field {
-	ix, iy, iw, ih := find_input_box(doc, text, winw, row, scope)
+find_card_metrics :: proc() -> ui.Find_Card_Metrics {
+	return {
+		w_max = sx(452), min_w = sx(200), side = sx(16), top = sx(12), right = sx(24), pad = sx(6),
+		row_h = sx(36), field_h = sx(30), field_pad = sx(10), icon = sx(16), icon_gap = sx(8),
+		count_min = sx(64), count_gap = sx(8), btn = sx(28), btn_gap = sx(2), field_gap = sx(6),
+		chip_h = sx(24), chip_row_h = sx(30), chip_pad_l = sx(8), text_min = sx(48), chip_x = sx(22), chip_gap_x = sx(4), chip_gap = sx(6),
+		act_h = sx(30), act_pad = sx(14), act_gap = sx(6), act_min_field = sx(96),
+		link_h = sx(26), link_pad = sx(4),
+	}
+}
+
+// The four options, in the menu's and the chips' order. The chip says the short
+// name (spec §12.1); the menu row says the sentence (owner's S2 picture).
+Find_Option :: struct {
+	chip, row: string,
+	cmd:       Command_Id,
+}
+FIND_OPTIONS := [ui.FIND_CHIP_MAX]Find_Option {
+	{"Match case", "Match case", .Find_Toggle_Case},
+	{"Whole word", "Match whole words", .Find_Toggle_Word},
+	{"Regex", "Use a pattern (regex)", .Find_Toggle_Regex},
+	{"All tabs", "Search all open tabs", .Find_Toggle_All_Tabs},
+}
+
+find_option_on :: proc(doc: ^Document, scope: Find_Scope, k: int) -> bool {
+	switch k {
+	case 0:
+		return doc.find.case_sens
+	case 1:
+		return doc.find.whole_word
+	case 2:
+		return doc.find.regex
+	case 3:
+		return scope.on
+	}
+	return false
+}
+
+FIND_LINK_FILTER :: "Show only lines with this text" // spec §12.1 / the owner's picture
+FIND_LINK_ALL :: "Show all lines" // while the filter is on: the way back
+
+Find_Card_View :: struct {
+	using L:    ui.Find_Card,
+	chip_cmd:   [ui.FIND_CHIP_MAX]Command_Id, // .None on a folded chip (it opens the menu)
+	chip_label: [ui.FIND_CHIP_MAX]string,
+	link_label: string,
+	env:        Find_Env,
+}
+
+// The editor box the card floats over: below the chrome and the filter band (the
+// band is a row; the card is not), from the window's left to the editor pane's
+// right edge -- the divider in Split, so the card never covers the preview.
+find_card_editor :: proc(doc: ^Document, winw, split: f32) -> ui.Rect {
+	_, bh := filter_banner_band(doc)
+	return {0, CHROME_TOP + bh, doc_editor_right(doc, winw, split), 1 << 20}
+}
+
+// THE CARD, laid out. Empty (shown false) when find is closed.
+find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) -> (V: Find_Card_View) {
+	if doc == nil || !doc.find.active {return}
+	V.env = env
+	in_: ui.Find_Card_In
+	in_.editor = find_card_editor(doc, winw, env.split)
+	in_.replace = doc.find.replace_mode
+	if env.count != "" {in_.count_w = chrome_text_w(text, env.count, UI_SMALL_PX)}
+	for o, k in FIND_OPTIONS {
+		if !find_option_on(doc, env.scope, k) {continue}
+		V.chip_cmd[in_.n_chips] = o.cmd
+		V.chip_label[in_.n_chips] = o.chip
+		in_.chip_w[in_.n_chips] = chrome_text_w(text, o.chip, UI_SMALL_PX)
+		in_.n_chips += 1
+	}
+	fold := fmt.tprintf("%d options", in_.n_chips)
+	in_.fold_w = chrome_text_w(text, fold, UI_SMALL_PX)
+	V.link_label = FIND_LINK_ALL if doc.filter else FIND_LINK_FILTER
+	in_.link_w = chrome_text_w(text, V.link_label, UI_SMALL_PX)
+	in_.act_w = {chrome_text_w(text, "Replace", UI_PX), chrome_text_w(text, "Replace all", UI_PX)}
+	V.L = ui.find_card_layout(in_, find_card_metrics())
+	if V.folded {
+		V.chip_cmd[0] = .None
+		V.chip_label[0] = fold
+	}
+	// A read-only view (table grid, full Preview) takes no edit: the replace row
+	// keeps its field (the query and replacement persist) but loses its buttons,
+	// so a control that looks live and does nothing is never drawn. Split is NOT
+	// read-only -- its left half is the editor.
+	if doc_read_only_view(doc) {V.acts = {}}
+	return
+}
+
+// The command a hit runs, or .None. Options and a chip's body open the menu
+// (find_card_opens_menu) rather than run a command.
+find_hit_cmd :: proc(V: Find_Card_View, h: ui.Find_Hit) -> Command_Id {
+	#partial switch h.kind {
+	case .Prev:
+		return .Find_Step_Prev
+	case .Next:
+		return .Find_Step_Next
+	case .Close:
+		return .Find_Close
+	case .Chip_X:
+		return V.chip_cmd[h.index]
+	case .Replace:
+		return .Find_Replace_One
+	case .Replace_All:
+		return .Find_Replace_All
+	case .Link:
+		return .Find_Toggle_Filter
+	}
+	return .None
+}
+
+find_card_opens_menu :: proc(h: ui.Find_Hit) -> bool {return h.kind == .Options || h.kind == .Chip}
+
+// The control a click at (mx, my) runs, or .None (the driver and the tests).
+find_control_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, mx, my: f32) -> Command_Id {
+	V := find_card(doc, text, winw, env)
+	return find_hit_cmd(V, ui.find_card_hit(V.L, mx, my))
+}
+
+// The Options menu (S2 = A), through the menu panel producer like every popup.
+// Hangs under the Options button, its right edge on the button's (the Point
+// anchor flips left at the window edge, which is where the card always is).
+@(private = "file")
+fo_has_doc :: proc(app: ^App) -> bool {d := app_active(app);return d != nil && d.kind == .Text}
+@(private = "file")
+fo_case :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && d.find.case_sens}
+@(private = "file")
+fo_word :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && d.find.whole_word}
+@(private = "file")
+fo_regex :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && d.find.regex}
+@(private = "file")
+fo_all :: proc(app: ^App, _: Menu_Item) -> bool {return find_scope(app).on}
+@(private = "file")
+fo_can_all :: proc(app: ^App) -> bool {return find_scope(app).offered}
+
+find_option_items := []Menu_Item {
+	{cmd = .Find_Toggle_Case, text = "Match case", checked = fo_case, enabled = fo_has_doc},
+	{cmd = .Find_Toggle_Word, text = "Match whole words", checked = fo_word, enabled = fo_has_doc},
+	{cmd = .Find_Toggle_Regex, text = "Use a pattern (regex)", checked = fo_regex, enabled = fo_has_doc},
+	{},
+	{cmd = .Find_Toggle_All_Tabs, text = "Search all open tabs", checked = fo_all, enabled = fo_can_all},
+}
+
+find_options_open :: proc(app: ^App, V: Find_Card_View, keyboard := false) {
+	o := V.options
+	menu_open_target(app, find_option_items, o.x + o.w, o.y + o.h + sx(4), {}, keyboard)
+}
+
+// A find card field -- row 0 the query, row 1 the replace field -- as one
+// geometry: its text box, its glyph stops, the caret and the selection. The draw,
+// the click, the drag and the I-beam all read this (chrome_field.odin). The box
+// handed to the field layout is the card's TEXT area (after the icon, before the
+// count), with no padding of its own: the card's layout already placed it.
+find_field :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, row: int) -> Chrome_Field {
+	V := find_card(doc, text, winw, env)
+	return find_field_of(doc, text, V, row)
+}
+
+find_field_of :: proc(doc: ^Document, text: ^plat.Text, V: Find_Card_View, row: int) -> Chrome_Field {
+	r := V.text if row == 0 else V.r_text
 	buf := doc.find.query[:] if row == 0 else doc.find.replace[:]
 	st := doc.find.fstate[0 if row == 0 else 1]
 	field_sync(&st, buf) // on a copy: a layout does not write state
-	return chrome_field_layout(text, buf, st, ix, iy, iw, ih, sx(10), UI_PX)
+	return chrome_field_layout(text, buf, st, r.x, r.y, r.w, r.h, 0, UI_PX)
 }
 
-// The find field row (0 or 1) under a point, or -1. Row 1 only exists in
-// replace mode.
-find_field_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, mx, my: f32) -> int {
+// The find field row (0 or 1) under a point, or -1: the whole FIELD box (icon
+// and count included) is the field's, as it is drawn.
+find_field_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, mx, my: f32) -> int {
 	if doc == nil || !doc.find.active {return -1}
-	for row in 0 ..= (1 if doc.find.replace_mode else 0) {
-		ix, iy, iw, ih := find_input_box(doc, text, winw, row, scope)
-		if mx >= ix && mx < ix + iw && my >= iy && my < iy + ih {return row}
+	V := find_card(doc, text, winw, env)
+	#partial switch ui.find_card_hit(V.L, mx, my).kind {
+	case .Field:
+		return 0
+	case .Replace_Field:
+		return 1
 	}
 	return -1
 }
@@ -332,223 +479,109 @@ find_field_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_S
 // A press (or, while dragging, a move) at mx in find field `row`: focus that
 // field and put the caret at the nearest glyph stop. `extend` keeps the anchor
 // (Shift+click, and every frame of a drag after the press).
-find_field_press :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, row: int, mx: f32, extend: bool) {
+find_field_press :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, row: int, mx: f32, extend: bool) {
 	if doc == nil || !doc.find.active || row < 0 || row > 1 {return}
 	doc.find.field = row
 	doc.fsel.focus = false // a click in the field gives it the keyboard back
-	cf := find_field(doc, text, winw, scope, row)
+	cf := find_field(doc, text, winw, env, row)
 	st := &doc.find.fstate[row]
 	field_sync(st, (doc.find.query[:] if row == 0 else doc.find.replace[:]))
 	st.caret = chrome_field_offset_at(cf, mx)
 	if !extend {st.anchor = st.caret}
 }
 
-FIND_LABEL_W_96 :: f32(46) // the fixed `Find` / `Replace` caption column
-FIND_COUNT_W_96 :: f32(62) // `3 / 349`, right-aligned in its own column
-FIND_LABEL_W := FIND_LABEL_W_96
-FIND_COUNT_W := FIND_COUNT_W_96
-// `3 of 41 in 4 tabs` (Find in All Tabs): the same right-aligned column, wider
-// while the scope is on so the longer count does not run into the field. Sized
-// by MEASURING the widest count it must hold, in the count's own face -- not in
-// characters, since Hearth batch 2 made the chrome proportional. The driver walk
-// caught a 150px column clipping `3 of 11963+ in 3 tabs` under the field.
-FIND_COUNT_ALL_WORST :: "9999999 of 9999999+ in 99 tabs"
-
-// The count column's width for this scope.
-find_count_w :: proc(text: ^plat.Text, scope: Find_Scope) -> f32 {
-	if !scope.on {return FIND_COUNT_W}
-	return max(FIND_COUNT_W, f32(int(chrome_text_w(text, FIND_COUNT_ALL_WORST, UI_SMALL_PX) + 0.999)))
-}
-
-// The count column's right edge, so the draw can right-align into it.
-find_count_right :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope) -> f32 {
-	cbuf: [FIND_CTL_MAX]Find_Ctl
-	ctls := find_controls(doc, text, winw, scope, &cbuf)
-	if len(ctls) > 0 {return ctls[0].x - sx(14)}
-	return winw - sx(12)
-}
-
-// Find in All Tabs as the bar sees it (find_scope, find_all.odin): `offered`
-// when more than one text tab is open -- the chip is drawn only then -- and `on`
-// when it is also engaged. Passed into every procedure that places a control on
-// row 0, so the draw and the click are handed the same answer by their caller.
-Find_Scope :: struct {
-	offered, on: bool,
-}
-
-find_controls :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, out: ^[FIND_CTL_MAX]Find_Ctl) -> []Find_Ctl {
-	if doc == nil || !doc.find.active {return out[:0]}
-	f := &doc.find
-	m := find_ui_metrics(text)
-	sq := sx(24)
-	gap := sx(4)
-
-	// Declared left to right, exactly as they are drawn and read.
-	Spec :: struct {
-		label: string,
-		chord: string,
-		cmd:   Command_Id,
-		on:    bool,
-		chip:  bool,
-		drop:  int,
-		sq:    bool,
-	}
-	// The scope chip (Find in All Tabs) is a chip like the other three and exists
-	// only while there is more than one tab to search. With
-	// the scope on, the Filter pill says what it acts on: the list is this tab's
-	// (a filter across tabs would need the results list, which is owed).
-	all_specs := [FIND_CTL_MAX]Spec {
-		{"Aa", "", .Find_Toggle_Case, f.case_sens, true, 1, false},
-		{"ab|", "", .Find_Toggle_Word, f.whole_word, true, 1, false},
-		{".*", "", .Find_Toggle_Regex, f.regex, true, 1, false},
-		// Rank 0 while ON: it changes what every other control here does, so it is
-		// the last thing a narrow bar may hide. Off, it goes first of the chips.
-		{"All tabs", "", .Find_Toggle_All_Tabs, scope.on, true, 0 if scope.on else 1, false},
-		{"↑", "", .Find_Step_Prev, false, false, 3, true},
-		{"↓", "", .Find_Step_Next, false, false, 3, true},
-		{"Filter tab" if scope.on else "Filter", "Ctrl+L", .Find_Toggle_Filter, doc.filter, false, 4, false},
-		{"✕", "", .Find_Close, false, false, 2, true},
-	}
-	specs: [FIND_CTL_MAX]Spec
-	ns := 0
-	for s in all_specs {
-		if s.cmd == .Find_Toggle_All_Tabs && !scope.offered {continue}
-		specs[ns] = s
-		ns += 1
-	}
-
-	items: [FIND_CTL_MAX]ui.Item
-	for s, i in specs[:ns] {
-		w := sq if s.sq else ui.button_width(s.label, s.chord, m)
-		items[i] = {w = w, drop = s.drop, tag = i}
-	}
-	// What is left of the row once the label column, the count and their gaps
-	// have taken theirs. The controls get the remainder, and ui.pack decides.
-	avail := winw - sx(12) - (sx(12) + FIND_LABEL_W + sx(14) + sx(60) + sx(14) + find_count_w(text, scope) + sx(14))
-	keep: [FIND_CTL_MAX]bool
-	used := ui.pack(items[:ns], max(0, avail), gap, keep[:ns])
-
-	// Placed left to right from the group's left edge, so the cluster stays flush
-	// against the window's right edge whatever survived.
-	x := winw - sx(12) - used
-	y := CHROME_TOP + (sx(FIND_BAR_H_96) - m.h) * 0.5
-	n := 0
-	for s, i in specs[:ns] {
-		if !keep[i] {continue}
-		b := ui.button_square(x, y, sq, s.label, m, i) if s.sq else ui.button_layout(x, y, s.label, s.chord, m, i)
-		out[n] = {box = b, cmd = s.cmd, on = s.on, chip = s.chip}
-		x += b.w + gap
-		n += 1
-	}
-	return out[:n]
-}
-
-// The control a click at (mx, my) landed on, or .None. The bar occupies its own
-// strip at the top (doc_top_bar_h), and only the FIRST row carries controls --
-// the replace row below has its own two buttons (find_actions).
-find_control_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, mx, my: f32) -> Command_Id {
-	if doc == nil || !doc.find.active {return .None}
-	buf: [FIND_CTL_MAX]Find_Ctl
-	for c in find_controls(doc, text, winw, scope, &buf) {
-		if ui.button_hit(c.box, mx, my) {return c.cmd}
-	}
-	return .None
-}
-
-// --- the replace row's action buttons ---
-
-// One labelled button on the replace row, with the accelerator that runs it.
+// --- the obstruction: a match is never scrolled under the card -----------------
 //
-// The replace row shipped as two text fields and nothing else: no button, no
-// verb, no key named anywhere on it. Wyatt, live use 2026-07-28: "Ctrl+H has no
-// replace all button/keybind, also no explanation of what you're to do on this
-// menu." The fix is not a tooltip -- it is the two actions, drawn where the
-// thing they act on is, with their chords beside them the way every menu row
-// already shows one.
+// The card covers the editor's top right. After the update phase has scrolled
+// the current match into view (doc_ensure_cursor_visible, or the filter view's
+// filter_ensure_caret_visible), this moves the view so the match is not under
+// it: the view scrolls UP (the match row moves down) until the match's first
+// row starts below the card. When the view is already at its first row and
+// cannot scroll up, the card gets HEADROOM instead -- extra space above the first
+// row while the view is at the top (VS Code's editor.find.addExtraSpaceOnTop) --
+// so a match on line 1 is cleared too. Only the rows the match is ON move; a
+// match beside the card (left of it) moves nothing.
 //
-// ONE geometry, exactly like Find_Toggle above and for the same reason. This
-// struct carries the label origins too (`tx`, `ty`, `cx`), not just the box:
-// find_actions is the only procedure in the program that computes a coordinate
-// on this row, and the draw, the click, the hover fill and the pointer cursor
-// all consume what it returns. A draw that positioned its own text would be a
-// second producer, which is the shape HANDOFF 6j is a list of.
-Find_Action :: struct {
-	using box: ui.Button, // label, chord, box, label origin, chord origin
-	cmd:       Command_Id,
+// Run when the match moved (the caret, a reveal) or the card changed height --
+// never every frame, or a match could not be scrolled under the card by hand.
+//
+// `rows` / `drawn` as doc_ensure_cursor_visible takes them. Returns true when it
+// moved the view.
+
+// The current match's rects on screen (the selection's, in either view), and the
+// row index of the first one. 0 rects when there is no selection on screen.
+@(private = "file")
+fc_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: int, out: []plat.Quad) -> int {
+	return doc_selection_rects(doc, t, px, char_w, drawn, out)
 }
 
-FIND_ACTION_PAD_96 :: f32(9) // inside a button, either side of its text
-FIND_ACTION_GAP_96 :: f32(6) // between buttons
-FIND_ACTION_EDGE_96 :: f32(12) // from the window's right edge
-// Left margin the row keeps clear for "Replace: ..." even when nothing is typed
-// into it. Below this the buttons are DROPPED rather than clipped or overlapped
-// -- a button half off the window is a control the user can see and cannot
-// press, and one drawn over the replace field is worse.
-FIND_ACTION_MIN_LEFT_96 :: f32(150)
-
-// The replace row's buttons, as boxes with their text already placed. Empty
-// when the replace row is not on screen, or when the window is too narrow to
-// hold them clear of the field (see FIND_ACTION_MIN_LEFT_96) -- so "is this
-// drawn?" and "is this clickable?" are the same question at every width.
-find_actions :: proc(doc: ^Document, t: ^plat.Text, winw: f32, out: []Find_Action) -> []Find_Action {
-	if doc == nil || !doc.find.active || !doc.find.replace_mode || len(out) < 2 {return out[:0]}
-	// A read-only view (table grid, full Preview) takes no caret and the mouse
-	// press never reaches find_action_at -- ro_surface_swallows eats it in
-	// main.odin. Refusing here, at the one producer of this row's geometry,
-	// means the draw, the hover fill, the hand cursor and the hit-test all
-	// agree in one change instead of four call sites separately guarding
-	// against a control that looks live and does nothing. Split is NOT
-	// included: doc_read_only_view deliberately excludes it because Split's
-	// left half is the real editor.
-	if doc_read_only_view(doc) {return out[:0]}
-
-	// BUILT ON ui.Button. This used to compute the box, the label origin and the
-	// chord origin itself -- the same arithmetic ui.button_layout does, written a
-	// second time. `snap` keeps what the hand-rolled version was careful about:
-	// whole-pixel coordinates, so the glyphs land on texel centres in the alpha
-	// atlas instead of sampling between them.
-	//
-	// gap: 12 px between label and chord -- what the old monospace `len(label) + 2`
-	// offset came to at 100 % -- now a fixed space, since labels are measured.
-	row_h := sx(FIND_BAR_H_96)
-	h := f32(int(row_h - sx(12)))
-	m := chrome_metrics(t, h, sx(FIND_ACTION_PAD_96), sx(12), chrome_baseline_off(t, h, UI_SMALL_PX), .Caption, .Caption, snap = true)
-	set := [2]struct {
-		label: string,
-		cmd:   Command_Id,
-	}{{"Replace", .Find_Replace_One}, {"Replace All", .Find_Replace_All}}
-
-	gap := sx(FIND_ACTION_GAP_96)
-	total := gap
-	widths: [2]f32
-	chords: [2]string
-	for e, i in set {
-		chords[i] = command_chord(e.cmd)
-		widths[i] = ui.button_width(e.label, chords[i], m)
-		total += widths[i]
+// Is any rect of the current match under the card's box?
+find_card_covers_match :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: int, card: ui.Rect) -> bool {
+	q: [64]plat.Quad
+	n := fc_match_rects(doc, t, px, char_w, drawn, q[:])
+	for r in q[:n] {
+		if r.pos.x < card.x + card.w && card.x < r.pos.x + r.size.x && r.pos.y < card.y + card.h && card.y < r.pos.y + r.size.y {return true}
 	}
-	x := winw - sx(FIND_ACTION_EDGE_96) - total
-	if x < sx(FIND_ACTION_MIN_LEFT_96) {return out[:0]}
-	y := CHROME_TOP + row_h + (row_h - h) * 0.5
-	for e, i in set {
-		out[i] = {box = ui.button_layout(x, y, e.label, chords[i], m, i), cmd = e.cmd}
-		x += widths[i] + gap
-	}
-	return out[:2]
+	return false
 }
 
-// The button a click at (mx, my) landed on, or .None.
-//
-// Reads find_actions' boxes and nothing else -- no row arithmetic of its own,
-// which is what stops it drifting from the draw when the bar moves again (it
-// moved from the bottom of the window to the top earlier in this release, and
-// twelve call sites had to follow).
-find_action_at :: proc(doc: ^Document, t: ^plat.Text, winw, mx, my: f32) -> Command_Id {
-	buf: [2]Find_Action
-	for a in find_actions(doc, t, winw, buf[:]) {
-		if ui.button_hit(a.box, mx, my) {return a.cmd}
+// The headroom the card asks for, in pixels, and whether the view is at the
+// position that shows it (the first row). Part of the row grid's origin
+// (doc_top_inset), so the draw, the hit test and the row count move together.
+find_headroom :: proc(doc: ^Document) -> f32 {
+	if doc == nil || !doc.find.active || doc.find.headroom <= 0 {return 0}
+	if doc_filtering(doc) {
+		if doc.filter_top != 0 || doc.filter_top_off != 0 {return 0}
+	} else if doc.top != 0 {
+		return 0
 	}
-	return .None
+	return doc.find.headroom
+}
+
+find_card_clear :: proc(doc: ^Document, t: ^plat.Text, card: ui.Rect, px, char_w: f32, winh: f32) -> bool {
+	if doc == nil || !doc.find.active || card.w <= 0 || doc.kind != .Text || doc.table {return false}
+	if doc.md_mode == .Preview {return false}
+	lh := line_height(px)
+	bottom := card.y + card.h + sx(4) // a little air below the card
+	moved := false
+	// Headroom is sized for the hit being shown NOW: start from none, and the
+	// loop gives back exactly what this hit needs. Kept instead, it only ever
+	// grew -- an early hit under the card while typing left the whole view
+	// pushed down for a later hit far from it.
+	if doc.find.headroom > 0 {
+		doc.find.headroom = 0
+		moved = true
+	}
+	// At most two passes: scroll up, then (at the first row) headroom.
+	for pass in 0 ..< 3 {
+		doc_update_top_inset(doc)
+		doc_update_hscroll(doc) // ensure-visible may just have panned: the rects read H_SCROLL
+		drawn := doc_drawn_rows(doc, winh, lh)
+		rows := doc_visible_rows(doc, winh, lh)
+		q: [64]plat.Quad
+		n := fc_match_rects(doc, t, px, char_w, drawn, q[:])
+		hit := -1
+		for r, i in q[:n] {
+			if r.pos.x < card.x + card.w && card.x < r.pos.x + r.size.x && r.pos.y < card.y + card.h && card.y < r.pos.y + r.size.y {hit = i;break}
+		}
+		if hit < 0 {return moved}
+		// Move from the match's FIRST rect, so every row of it ends below the card.
+		need := bottom - q[0].pos.y
+		if need <= 0 {return moved}
+		k := int((need + lh - 1) / lh)
+		at_top := doc.top == 0 if !doc_filtering(doc) else (doc.filter_top == 0 && doc.filter_top_off == 0)
+		if !at_top {
+			if pass >= 2 {break}
+			if doc_filtering(doc) {filter_scroll(doc, t, -k, rows)} else {doc_scroll(doc, t, -k, rows)}
+			moved = true
+			continue
+		}
+		// At the first row: headroom, in whole rows so the grid stays on its pitch.
+		doc.find.headroom += f32(k) * lh
+		moved = true
+	}
+	doc_update_top_inset(doc)
+	return moved
 }
 
 find_toggle_regex :: proc(doc: ^Document) {doc.find.regex = !doc.find.regex;find_query_changed(doc)}
@@ -2478,30 +2511,10 @@ filter_searching :: proc(doc: ^Document) -> bool {
 // with no matches at all. The bounded first-paint pass (SEARCH_FIRST_PAINT)
 // makes the second state far rarer; it cannot make it impossible, which is why
 // the wording has to be honest rather than hopeful.
-filter_banner_text :: proc(doc: ^Document) -> string {
-	state: string
-	switch {
-	case doc_filtering(doc) && doc.find.truncated:
-		// 09-07: the count is a floor, not the total -- the search stopped at
-		// MAX_MATCHES. A "+" and the reason, the same story filter_copy_notice
-		// tells about a copy taken from this list.
-		state = fmt.tprintf("%d+ matching lines (stopped at the match limit)", len(doc.filter_lines))
-	case doc_filtering(doc) && filter_searching(doc):
-		state = fmt.tprintf("%d+ matching lines (still searching)", len(doc.filter_lines))
-	case doc_filtering(doc):
-		state = fmt.tprintf("%d matching lines", len(doc.filter_lines))
-	case len(doc.find.query) == 0:
-		// Ctrl+L arms the filter before anything is typed; nothing is missing.
-		state = "type to filter"
-	case filter_searching(doc):
-		state = "searching..."
-	case:
-		state = "no matching lines"
-	}
-	// Context lines say so in words (HANDOFF §6dx) -- no chip widget of their own.
-	if doc.find.show_context {state = fmt.tprintf("%s · context ±%d", state, FILTER_CONTEXT_LINES)}
-	return fmt.tprintf("FILTER  %s   —   Ctrl+L shows the whole file", state)
-}
+//
+// (Since Hearth batch 6 the band's sentence is filter_band_runs, find_card.odin,
+// and filter_banner_text flattens it there; the states above are kept apart the
+// same way.)
 
 // Turn the filter view on or off.
 //
@@ -2730,22 +2743,54 @@ find_status_info :: proc(doc: ^Document) -> string {
 		// UI spec 12: "Invalid regex is inline. The field's ring goes danger and
 		// the reason replaces the count. Never a dialog, never silent." An
 		// invalid pattern and a pattern with no matches look identical otherwise,
-		// and they mean entirely different things.
-		return "invalid pattern"
+		// and they mean entirely different things. The card (Hearth batch 6, spec
+		// §12.1) says WHY: find_pattern_reason.
+		return find_pattern_reason(doc)
 	case len(f.matches) > 0:
 		// "+" marks a partial result: we stopped at the match limit, so there
-		// may be more further down the file.
-		return fmt.tprintf("%d / %d%s", f.current + 1, len(f.matches), "+" if f.truncated else "")
+		// may be more further down the file. "3 of 26" (spec §12.1): the card's
+		// count sits inside the field, where "3 / 26" read as a fraction.
+		return fmt.tprintf("%d of %d%s", f.current + 1, len(f.matches), "+" if f.truncated else "")
 	case search_running(doc) && f.last_total > 0:
 		// Mid-restart after an edit: the matches are cleared but the search is
 		// still running, so the last published figure is the honest one. Saying
 		// "(no matches)" here made every replace flicker to zero.
-		return fmt.tprintf("%d / %d%s", f.last_current + 1, f.last_total, "+" if f.truncated else "")
+		return fmt.tprintf("%d of %d%s", f.last_current + 1, f.last_total, "+" if f.truncated else "")
 	case search_running(doc):
 		return ""
 	}
-	// UI spec 12 names this one exactly: "0 / 0 in danger". Zero is a COUNT,
-	// not a sentence -- it lines up under the running total in the same column
-	// instead of changing width and shoving the chips sideways as you type.
-	return "0 / 0"
+	// Spec §12.1's no-results state: the words, in Danger, with a Danger edge on
+	// the field. (It was "0 / 0" while the count sat in a column of its own.)
+	return "No matches"
+}
+
+// Why the pattern does not compile, in words (spec §12.1: "the reason, in
+// Danger"). The worker only says THAT it failed (search.bad_pattern); this
+// compiles the same pattern with the same flags on the main thread, into the
+// frame's scratch memory, and only while the bad flag is up -- a pattern is
+// short and compiling it is microseconds, so there is nothing to cache.
+find_pattern_reason :: proc(doc: ^Document) -> string {
+	flags: regex.Flags
+	if !doc.find.case_sens {flags += {.Case_Insensitive}}
+	_, err := regex.create_iterator("", string(doc.find.query[:]), flags, context.temp_allocator, context.temp_allocator)
+	#partial switch e in err {
+	case regex.Parser_Error:
+		switch p in e {
+		case rx_parser.Expected_Token:
+			return "Pattern: a ( or [ is not closed"
+		case rx_parser.Invalid_Repetition:
+			return "Pattern: nothing to repeat"
+		case rx_parser.Invalid_Token:
+			return fmt.tprintf("Pattern: unexpected character at %d", p.pos + 1)
+		case rx_parser.Invalid_Unicode:
+			return "Pattern: bad \\u escape"
+		case rx_parser.Too_Many_Capture_Groups:
+			return "Pattern: too many groups"
+		case rx_parser.Unexpected_EOF:
+			return "Pattern: ends too soon"
+		}
+	case regex.Compiler_Error:
+		return "Pattern: too large"
+	}
+	return "Pattern: not valid"
 }

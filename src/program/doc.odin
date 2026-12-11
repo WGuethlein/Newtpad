@@ -158,24 +158,34 @@ FILTER_BANNER_H: f32 = 0
 // on it exactly. Two separate addends is how a hit-test ends up one bar out of
 // step with the draw.
 TOP_INSET: f32 = 0
-FILTER_BANNER_H_96 :: f32(22)
+// The matching-lines band, spec §12.2: 40 tall (it was a 22 px banner line).
+FILTER_BANNER_H_96 :: f32(40)
 
 // The banner shows exactly when the filter view is engaged (see render_frame).
 doc_update_top_inset :: proc(doc: ^Document) {
 	_, FILTER_BANNER_H = filter_banner_band(doc)
-	TOP_INSET = FILTER_BANNER_H + doc_top_bar_h(doc)
+	TOP_INSET = doc_top_inset(doc)
 }
 
-// The filter banner's band, as (y, height): directly BELOW the find bar, above the
+// THE ONE FORMULA for the row grid's origin below the chrome: the band, plus the
+// find card's headroom while the view is at its top (find_headroom). Hearth
+// batch 6 took the find bar's height (doc_top_bar_h) out of it: the card floats
+// over the editor instead of pushing it down. frame_doc_resync keys its cache on
+// this same number, so the two cannot disagree about what the inset is.
+doc_top_inset :: proc(doc: ^Document) -> f32 {
+	_, bh := filter_banner_band(doc)
+	return bh + find_headroom(doc)
+}
+
+// The matching-lines band, as (y, height): directly below the chrome, above the
 // first row. ONE producer -- doc_update_top_inset reserves this height in
-// TOP_INSET and render_frame paints the band at this y. The draw used to place it
-// at CHROME_TOP, which is where the find bar has sat since it moved to the top:
-// the bar painted over it, the reserved inset showed as an empty band above the
-// first row, and the banner's wording (`286+ matching lines (stopped at the match
-// limit)`, ui-spec §12/§14) was never on screen.
+// TOP_INSET, filter_band (the band's control layout) places it, and render_frame
+// paints it. Until Hearth batch 6 it sat below the find bar (CHROME_TOP +
+// doc_top_bar_h); the find card floats and takes no row, so the band is the
+// first thing under the title bar now.
 filter_banner_band :: proc(doc: ^Document) -> (y, h: f32) {
 	if doc == nil || !doc.filter || !doc.find.active {return CHROME_TOP, 0}
-	return CHROME_TOP + doc_top_bar_h(doc), sx(FILTER_BANNER_H_96)
+	return CHROME_TOP, sx(FILTER_BANNER_H_96)
 }
 
 // Scale a 96-DPI offset. Sign-preserving, and never rounds a non-zero value away
@@ -1034,25 +1044,9 @@ visible_begin :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> Visible_Iter 
 // filter armed but nothing matched yet — an empty query, or a worker that hasn't
 // published — the document renders normally instead of showing a blank screen.
 // That is what lets Ctrl+L arm the filter first and narrow as the user types.
-// UI spec 12 sizes: a 38px find bar, and replace adds a second 38px row.
-FIND_BAR_H_96 :: f32(38)
-
-// Height of the find bar, which sits at the TOP of the editor.
-//
-// It used to live in the bottom strip, sharing doc_bottom_bar_h with the status
-// line -- so one procedure answered two questions and every caller had to know
-// which one it was getting. UI spec 12 moves it: "the count is the number you
-// stare at while typing; in the screenshots it is the lowest-contrast text in
-// the window, at the bottom, 700 pixels from where you are looking."
-//
-// Returning a TOP inset rather than a bottom one is most of the work, because
-// the row math already has a top-inset mechanism (FILTER_BANNER_H) and had no
-// second one. Rows, the caret, the hit-test and the scrollbar track all measure
-// from CONTENT_TOP plus the insets, so adding to that sum is enough.
-doc_top_bar_h :: proc(doc: ^Document) -> f32 {
-	if doc == nil || !doc.find.active {return 0}
-	return sx(FIND_BAR_H_96) * (2 if doc.find.replace_mode else 1)
-}
+// (doc_top_bar_h, the full-width find bar's inset, is gone since Hearth batch 6:
+// the find card floats over the editor and takes no row. HANDOFF §6ek lists what
+// each of its readers became.)
 
 // `Saved` shows for 1.5s, per §13: "Saved for 1.5s in success, then gone. No
 // toast, no dialog, no sound." Its own constant rather than NOTICE_SECONDS (4.0)
@@ -3083,6 +3077,11 @@ Find :: struct {
 	// growth, jump-and-return and a reload (doc_reload_carry_take copies it).
 	// `context` is an Odin keyword, hence the name.
 	show_context: bool,
+	// Extra space above the first row while the find card is up and the view is
+	// at its top (find_card_clear, find_headroom): what lets a match on line 1 be
+	// shown clear of the card. Pixels, a whole number of rows; 0 when not needed,
+	// and dropped when find closes.
+	headroom:     f32,
 	query:        [dynamic]u8, // UTF-8
 	replace:      [dynamic]u8,
 	// Caret and selection of each field, [0] query and [1] replace (Hearth batch
@@ -7250,6 +7249,10 @@ doc_draw :: proc(
 	bottom: int,
 ) {
 	fg := g_theme[.Text_Primary]
+	// The current find hit's byte range, when the selection draw paints it with
+	// Find_Match_Current (see the row loop's On_Match_Current span).
+	cur_hit_lo, cur_hit_hi := 0, 0
+	if find_sel_is_current(doc) {cur_hit_lo, cur_hit_hi = doc_sel_range(doc)}
 	// A line longer than the cap renders as successive capped rows and columns
 	// past VISIBLE_COLS aren't drawn (crude long-line handling; proper horizontal
 	// scroll is a follow-up).
@@ -7320,7 +7323,11 @@ doc_draw :: proc(
 		// muted text with no lexer, no rules and no lex-state resync (it is there
 		// for its neighbourhood; colouring it would make it compete with the hit).
 		if it.kind == .Gap {
-			plat.text_draw(gfx, t, filter_gap_label(it.gap, it.hidden), col_x(char_w, 0, 0), row_y, px, g_theme[.Text_Muted], .Doc)
+			// Hearth batch 6 (spec §12.2): the quiet style -- a Bg_Sunk band with
+			// hairlines (filter_gap_rects, drawn with the selection pass) and the
+			// label in the 12 px chrome face, centred on the row.
+			gy := row_rect_y(px, row) + chrome_baseline_off(t, line_height(px), UI_SMALL_PX)
+			plat.text_draw(gfx, t, filter_gap_label(it.gap, it.hidden), col_x(char_w, 0, 0), gy, UI_SMALL_PX, g_theme[.Text_Muted], .UI)
 			continue
 		}
 		row_fg := g_theme[.Text_Muted] if it.kind == .Context else fg
@@ -7355,6 +7362,22 @@ doc_draw :: proc(
 				link_spans = link_spans if link_spans != nil else make([dynamic]plat.Text_Span, 0, 4, context.temp_allocator)
 				// The row-relative segment (a wrapped link only colours its part here).
 				append(&link_spans, plat.Text_Span{start = h.span_start, len = h.span_len, color = g_theme[.Link]})
+			}
+			// The current hit's text (Hearth batch 6): On_Match_Current over the
+			// Find_Match_Current fill the selection draw paints, on exactly the
+			// rows find_sel_is_current says that fill is on. It rides the first
+			// producer, so it wins over syntax and rules; a Ctrl-held link over
+			// the same bytes keeps its own colour (the first producer's spans
+			// must not overlap).
+			if cur_hit_hi > cur_hit_lo && cur_hit_lo < start + n && cur_hit_hi > start {
+				s0, s1 := max(cur_hit_lo, start) - start, min(cur_hit_hi, start + n) - start
+				clash := false
+				for l in link_spans {if l.start < s1 && l.start + l.len > s0 {clash = true}}
+				if !clash {
+					link_spans = link_spans if link_spans != nil else make([dynamic]plat.Text_Span, 0, 1, context.temp_allocator)
+					append(&link_spans, plat.Text_Span{start = s0, len = s1 - s0, color = g_theme[.On_Match_Current]})
+					slice.sort_by(link_spans[:], proc(a, b: plat.Text_Span) -> bool {return a.start < b.start})
+				}
 			}
 
 			// Syntax spans on this row (nil hl_lexer -> zero cost). A URL inside a
@@ -7472,18 +7495,42 @@ doc_draw :: proc(
 
 // A Gap row's text (spec §Drawing): the exact hidden count with thousands
 // grouped, or the Unread wording. Temp-allocated.
+// Spec §12.2's wording since Hearth batch 6 ("41 lines hidden"); it was
+// "-- 41 lines --" in the document face.
 filter_gap_label :: proc(gap: Filter_Gap, hidden: int) -> string {
-	if gap == .Unread {return "-- line too long to show --"}
-	if hidden == 1 {return "-- 1 line --"}
+	if gap == .Unread {return "Line too long to show"}
+	if hidden == 1 {return "1 line hidden"}
 	digits := fmt.tprintf("%d", hidden)
 	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, "-- ")
 	for c, i in digits {
 		if i > 0 && (len(digits) - i) % 3 == 0 {strings.write_byte(&sb, ',')}
 		strings.write_rune(&sb, c)
 	}
-	strings.write_string(&sb, " lines --")
+	strings.write_string(&sb, " lines hidden")
 	return strings.to_string(sb)
+}
+
+// The Gap rows' quiet band (spec §12.2): Bg_Sunk across the row from x0 to x1,
+// a Border_Subtle hairline above and below. Walks the same visible rows the
+// draw does (visible_begin), so a band and its label cannot be on different
+// rows. Returns how many quads it wrote.
+filter_gap_rects :: proc(doc: ^Document, t: ^plat.Text, px: f32, rows: int, x0, x1: f32, out: []plat.Quad) -> int {
+	if !doc_filtering(doc) {return 0}
+	n := 0
+	lh := line_height(px)
+	it := visible_begin(doc, t, rows)
+	for {
+		row, _, _, _, _, _, ok := visible_next(&it)
+		if !ok {break}
+		if it.kind != .Gap {continue}
+		if n + 3 > len(out) {break}
+		y := row_rect_y(px, row)
+		out[n] = {pos = {x0, y}, size = {x1 - x0, lh}, color = g_theme[.Bg_Sunk]}
+		out[n + 1] = {pos = {x0, y}, size = {x1 - x0, hairline()}, color = g_theme[.Border_Subtle]}
+		out[n + 2] = {pos = {x0, y + lh - hairline()}, size = {x1 - x0, hairline()}, color = g_theme[.Border_Subtle]}
+		n += 3
+	}
+	return n
 }
 
 // The caret's point on ONE visual row, or ok=false when it is not on that row.

@@ -3349,10 +3349,19 @@ when NEWTPAD_TESTS {
 			win.mouse_y = i32(TAB_STRIP_H * 0.5)
 			win.scroll_delta = -3 // the wheel ticked as the button went down
 			li_chk(&bad, hit, "precondition: the active tab is drawn, so the press lands on it")
-			// The tab the close lands on has its find bar open, so its top inset
+			// The tab the close lands on has its filter band up, so its top inset
 			// and therefore its row budget differ from the closed tab's: the
-			// frame's numbers have to be re-taken for it, not carried over.
-			docs[2].find.active = true
+			// frame's numbers have to be re-taken for it, not carried over. (It
+			// was the find bar until Hearth batch 6; the find card floats and
+			// takes no row, the matching-lines band still does.)
+			// A real filter view (every line matches), scrolled well down too.
+			find_open(docs[2], false)
+			for r in "line" {find_input_rune(docs[2], r)}
+			find_wait(docs[2])
+			find_set_filter(docs[2], true)
+			docs[2].filter_top = 150
+			// Where a tab is scrolled to: the filter list's top in a filter view.
+			pos :: proc(d: ^Document) -> int {return d.filter_top if doc_filtering(d) else d.top}
 			line_h := line_height(px)
 
 			// The frame, in order.
@@ -3375,13 +3384,13 @@ when NEWTPAD_TESTS {
 				li_chk(&bad, frows != rows0, fmt.tprintf("precondition: the two tabs' row budgets differ (%d vs %d)", frows, rows0))
 				li_chk(&bad, rows == frows && drawn == fdrawn && trows == ftrows && srows == fsrows, fmt.tprintf("the resync after the strip re-takes the rows for the NEW active tab (rows %d, want %d)", rows, frows))
 				li_chk(&bad, vr == frows, fmt.tprintf("...and writes its view_rows (%d, want %d)", vr, frows))
-				top_before := doc.top
+				top_before := pos(doc)
 				other := docs[0]
-				other_before := other.top
+				other_before := pos(other)
 				frame_wheel(&a, nil, &txt, &win, doc, px, char_w, rows, trows)
 				li_chk(&bad, win.scroll_delta == 0, "the wheel tick was consumed")
-				li_chk(&bad, doc.top < top_before, fmt.tprintf("...by the live active document, which scrolled up (top %d -> %d)", top_before, doc.top))
-				li_chk(&bad, other.top == other_before, "...and by no other document")
+				li_chk(&bad, pos(doc) < top_before, fmt.tprintf("...by the live active document, which scrolled up (top %d -> %d)", top_before, pos(doc)))
+				li_chk(&bad, pos(other) == other_before, "...and by no other document")
 			} else {
 				li_chk(&bad, false, "the wheel would have scrolled a FREED document -- not run, that is the use-after-free")
 			}
@@ -5487,9 +5496,9 @@ when NEWTPAD_TESTS {
 			note := filter_copy_notice(d, 7)
 			banner := filter_banner_text(d)
 			li_chk(&bad, strings.contains(note, "match limit") && strings.contains(note, "7 LINES"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
-			li_chk(&bad, strings.contains(banner, "+ matching") && strings.contains(banner, "match limit"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
+			li_chk(&bad, strings.contains(banner, "+ lines") && strings.contains(banner, "match limit"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
 			d.find.truncated = false
-			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+ matching"), fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
+			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+ lines"),fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
 
 			// A query change discards the selection.
 			filter_sel_set(d, r0.line_start, false)
@@ -7786,7 +7795,7 @@ when NEWTPAD_TESTS {
 		g_theme = theme_dark()
 		defer g_theme = old_theme
 		lb := [?]string{filter_gap_label(.Hidden, 1), filter_gap_label(.Hidden, 13), filter_gap_label(.Hidden, 1203), filter_gap_label(.Hidden, 1234567), filter_gap_label(.Unread, 9)}
-		li_chk(bad, lb == [?]string{"-- 1 line --", "-- 13 lines --", "-- 1,203 lines --", "-- 1,234,567 lines --", "-- line too long to show --"}, fmt.tprintf("the gap labels: %v", lb))
+		li_chk(bad, lb == [?]string{"1 line hidden", "13 lines hidden", "1,203 lines hidden", "1,234,567 lines hidden", "Line too long to show"}, fmt.tprintf("the gap labels (spec §12.2 since Hearth batch 6): %v", lb))
 		u0 := fctx_find_row(doc, 0, .Gap, .Unread)
 		// Unread gaps unpanned; then panned, over the 3000-column line 128 (the
 		// pan clamps to the widest line on screen, so it must be there).
@@ -7812,10 +7821,15 @@ when NEWTPAD_TESTS {
 					e := min(tr.vis_end, tr.start + VISIBLE_COLS)
 					plat.text_draw(&h.gfx, &h.text, content[tr.start:e], tr.x0, y, fr.px, muted, .Doc)
 				case .Gap:
+					// The quiet style (Hearth batch 6): the label in the 12 px chrome
+					// face centred on the row -- unpanned. (Its Bg_Sunk band is the
+					// selection pass's, filter_gap_rects, which doc_draw alone does
+					// not paint; findcardtest checks it in a real frame.)
 					ngap += 1
 					label := filter_gap_label(r.gap, r.hidden)
 					append(&labels, label)
-					plat.text_draw(&h.gfx, &h.text, label, GUTTER.clip_x, y, fr.px, muted, .Doc)
+					ry, lh := row_rect_y(fr.px, tr.row), line_height(fr.px)
+					plat.text_draw(&h.gfx, &h.text, label, GUTTER.clip_x, ry + chrome_baseline_off(&h.text, lh, UI_SMALL_PX), UI_SMALL_PX, muted, .UI)
 				case .Match:
 				}
 			}
@@ -8332,21 +8346,23 @@ when NEWTPAD_TESTS {
 		d.fsel.focus = false
 		frame := gd_frame(g)
 		by, bh := filter_banner_band(d)
-		bar_h := doc_top_bar_h(d)
-		li_chk(bad, bh > 0 && by == CHROME_TOP + bar_h, fmt.tprintf("the band is directly below the find bar (y %.0f, want %.0f; h %.0f)", by, CHROME_TOP + bar_h, bh))
-		li_chk(bad, TOP_INSET == bar_h + bh, fmt.tprintf("...and TOP_INSET reserves exactly it (%.0f, want %.0f + %.0f)", TOP_INSET, bar_h, bh))
+		// Hearth batch 6: the find card floats and takes no row, so the band is
+		// the first thing under the chrome, 40 px tall (spec §12.2).
+		li_chk(bad, bh == sx(40) && by == CHROME_TOP, fmt.tprintf("the band is directly below the chrome (y %.0f, want %.0f; h %.0f, want 40)", by, CHROME_TOP, bh))
+		li_chk(bad, TOP_INSET == bh + find_headroom(d), fmt.tprintf("...and TOP_INSET reserves exactly it (%.0f, want %.0f + headroom %.0f)", TOP_INSET, bh, find_headroom(d)))
 		mid := int(by + bh * 0.5)
-		li_chk(bad, near(frame, W, 0, mid, g_theme[.Accent]), fmt.tprintf("the banner's 2px accent edge is ON SCREEN in that band (x 0, y %d)", mid))
+		li_chk(bad, near(frame, W, 4, mid, g_theme[.Accent_Wash]), fmt.tprintf("the band's wash is ON SCREEN in that band (x 4, y %d)", mid))
 		// Its text: pixels in the band that are neither the wash nor the edge.
 		inked := 0
-		for x in 12 ..< 400 {
+		for x in 40 ..< 400 {
 			for y in int(by) + 1 ..< int(by + bh) - 1 {
 				if !near(frame, W, x, y, g_theme[.Accent_Wash]) {inked += 1}
 			}
 		}
 		li_chk(bad, inked > 20, fmt.tprintf("...with its wording drawn there (%d inked pixels in the band)", inked))
 		// The query field, field focus: ring and caret.
-		ix, iy, iw, ih := find_input_box(d, &h.text, f32(W), 0, {})
+		fcv := find_card(d, &h.text, f32(W), find_env(&app, d))
+		ix, iy, iw, ih := fcv.field.x, fcv.field.y, fcv.field.w, fcv.field.h
 		caret_px :: proc(buf: []u8, W: int, ix, iy, iw, ih: f32) -> (n: int) {
 			for x in int(ix) + 3 ..< int(ix + iw) - 3 {
 				if near(buf, W, x, int(iy + ih * 0.5), g_theme[.Caret]) {n += 1}
@@ -22134,7 +22150,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	@(private = "file")
 	Headless_Gpu :: struct {
 		gfx:    plat.Gfx,
 		text:   plat.Text,
@@ -22142,7 +22157,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		window: plat.Window,
 	}
 
-	@(private = "file")
+	// Not file-private: test_findcard.odin (Hearth batch 6) renders through it too.
 	headless_gpu_init :: proc(h: ^Headless_Gpu, width, height: i32, label: string) -> bool {
 		h.window.width, h.window.height = width, height
 		h.window.dpi = 96
@@ -22165,7 +22180,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return true
 	}
 
-	@(private = "file")
 	headless_gpu_destroy :: proc(h: ^Headless_Gpu) {
 		plat.keys_ignore_physical(false)
 		plat.gfx_destroy(&h.gfx)
@@ -22336,21 +22350,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			clear(&d.find.query);append(&d.find.query, ..transmute([]u8)q)
 			clear(&d.find.replace);append(&d.find.replace, ..transmute([]u8)q)
 			for row in 0 ..= 1 {
-				cf := find_field(d, t, W, find_scope(&a), row)
+				cf := find_field(d, t, W, find_env(&a, d), row)
 				miss := 0
 				k := 0
 				for _, off in q {
 					x := cf.tx + plat.text_measure(t, q[:off], UI_PX)
-					find_field_press(d, t, W, find_scope(&a), row, x, false)
+					find_field_press(d, t, W, find_env(&a, d), row, x, false)
 					if d.find.fstate[row].caret != off || d.find.field != row {miss += 1}
 					k += 1
 				}
 				// Drag: press at the start, extend to the end.
-				find_field_press(d, t, W, find_scope(&a), row, cf.tx, false)
-				find_field_press(d, t, W, find_scope(&a), row, cf.tx + plat.text_measure(t, q, UI_PX), true)
+				find_field_press(d, t, W, find_env(&a, d), row, cf.tx, false)
+				find_field_press(d, t, W, find_env(&a, d), row, cf.tx + plat.text_measure(t, q, UI_PX), true)
 				lo, hi := field_sel(d.find.fstate[row])
 				cf_chk(&bad, miss == 0 && lo == 0 && hi == len(q), fmt.tprintf("find field row %d: a press at each boundary puts the caret there (%d of %d off); a drag selects [%d,%d) of %d", row, miss, k, lo, hi, len(q)))
-				hit := find_field_at(d, t, W, find_scope(&a), cf.x + 2, cf.y + cf.h * 0.5)
+				hit := find_field_at(d, t, W, find_env(&a, d), cf.x + 2, cf.y + cf.h * 0.5)
 				cf_chk(&bad, hit == row, fmt.tprintf("find field row %d: the drawn box is the clicked box (find_field_at -> %d)", row, hit))
 			}
 			palette_open(&a)
@@ -22438,8 +22452,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// under a dropdown or the palette is not the overlay's text, and
 					// its glyphs legitimately run under the overlay's edge. Those are
 					// subtracted below, as a multiset of identical instances.
+					// The find card (Hearth batch 6) is an overlay too: it floats
+					// over the document's first rows, whose glyphs lie under it.
 					base := make(map[plat.Text_Instance]int, 256, context.temp_allocator)
-					if scene == .Menu || scene == .Palette {
+					if scene == .Menu || scene == .Palette || scene == .Find {
 						bg := make([dynamic]plat.Text_Instance, context.temp_allocator)
 						render_frame(&rc, false)
 						plat.draw_capture(&bg)
@@ -22520,17 +22536,22 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							append(&boxes, Seam_Box{c.o.tx, c.o.box.y, c.o.label_w, c.o.box.h, fmt.tprintf("footer cell %d %q", k, c.label), true})
 						}
 					case .Find:
-						sc := find_scope(&app)
-						cbuf: [FIND_CTL_MAX]Find_Ctl
-						for c, k in find_controls(doc, &h.text, Wf, sc, &cbuf) {
-							append(&boxes, Seam_Box{c.x, c.y, c.w, c.h, fmt.tprintf("find control %d %q", k, c.label), false})
+						sc := find_env(&app, doc)
+						// The card (Hearth batch 6): its icon buttons hold no text and
+						// no text may run into them; each labelled control's text stays
+						// in its box.
+						V := find_card(doc, &h.text, Wf, sc)
+						for r, k in ([4]ui.Rect{V.prev, V.next, V.options, V.close}) {
+							append(&boxes, Seam_Box{r.x, r.y, r.w, r.h, fmt.tprintf("find button %d", k), false})
 						}
-						abuf: [8]Find_Action
-						for a, k in find_actions(doc, &h.text, Wf, abuf[:]) {
-							inset := a.tx - a.x
+						for k in 0 ..< 2 {
+							a := V.acts[k]
+							if a.w <= 0 {continue}
 							append(&label_boxes, len(boxes))
-							append(&boxes, Seam_Box{a.tx, a.y, a.w - 2 * inset, a.h, fmt.tprintf("find action %d %q", k, a.label), true})
+							append(&boxes, Seam_Box{a.x, a.y, a.w, a.h, fmt.tprintf("find action %d", k), false})
 						}
+						append(&label_boxes, len(boxes))
+						append(&boxes, Seam_Box{V.link.x, V.link.y, V.link.w, V.link.h, "find link", false})
 						for row in 0 ..= 1 {
 							f := find_field(doc, &h.text, Wf, sc, row)
 							append(&label_boxes, len(boxes))
@@ -26247,13 +26268,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			find_open(d, false)
 			fa_query(d, "ERROR")
 			sc := find_scope(&a)
-			buf: [FIND_CTL_MAX]Find_Ctl
 			has := false
-			for c in find_controls(d, &mt, 1280, sc, &buf) {if c.cmd == .Find_Toggle_All_Tabs {has = true}}
+			V := find_card(d, &mt, 1280, find_env(&a, d))
+			for k in 0 ..< V.n_chips {if V.chip_cmd[k] == .Find_Toggle_All_Tabs {has = true}}
 			chk(&bad, !sc.offered && !has, fmt.tprintf("with one tab the scope is not offered and no chip is drawn (offered %v, chip %v)", sc.offered, has))
 			chk(&bad, !find_all_toggle(&a) && !a.find_all, "Alt+A with one tab changes nothing")
 			txt, _ := find_bar_count(&a, d)
-			chk(&bad, txt == "1 / 1", fmt.tprintf("the count is one tab's (%q)", txt))
+			chk(&bad, txt == "1 of 1", fmt.tprintf("the count is one tab's (%q)", txt))
 		}
 
 		// The 20 MB tab: every 100th line starts with ERROR, every 250th carries
@@ -26408,36 +26429,34 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		fmt.println("-- the chip's seam: drawn == clickable, at boundary widths --")
 		{
+			// Hearth batch 6: the scope is a CHIP on the card while it is on (S2 =
+			// A), with an × that turns it off, and a row in the Options menu
+			// while it is offered. The chip's × is clickable where it is drawn.
 			cases := [?]Find_Scope{{offered = true, on = false}, {offered = true, on = true}, {}}
 			for sc in cases {
-				for W in ([]f32{1600, 1280, 1000, 900, 820, 760, 700, 640, 600, 560, 520, 460, 400}) {
-					buf: [FIND_CTL_MAX]Find_Ctl
-					cs := find_controls(da, &mt, W, sc, &buf)
-					mism, chip, chip_on := 0, false, false
-					for c in cs {
-						if find_control_at(da, &mt, W, sc, c.x + c.w * 0.5, c.y + c.h * 0.5) != c.cmd {mism += 1}
-						if c.cmd == .Find_Toggle_All_Tabs {chip, chip_on = true, c.on}
+				for W in ([]f32{1600, 1280, 1000, 900, 820, 760, 700, 640, 600, 560, 520, 460, 400, 360}) {
+					env := Find_Env{scope = sc, split = 0.5, count = "9999999 of 9999999+ in 99 tabs" if sc.on else "999 of 999"}
+					V := find_card(da, &mt, W, env)
+					chip, chip_x := -1, false
+					for k in 0 ..< V.n_chips {if V.chip_cmd[k] == .Find_Toggle_All_Tabs {chip = k}}
+					if chip >= 0 {
+						x := V.chips[chip].x
+						chip_x = find_control_at(da, &mt, W, env, x.x + x.w * 0.5, x.y + x.h * 0.5) == .Find_Toggle_All_Tabs
 					}
-					ix, _, iw, _ := find_input_box(da, &mt, W, 0, sc)
-					fclear := len(cs) == 0 || cs[0].x >= ix + iw
-					// The count, right-aligned the way the draw places it, must not
-					// reach the field (the driver walk saw it clipped under it).
-					worst := "9999999 of 9999999+ in 99 tabs" if sc.on else "999 / 999"
-					cl := find_count_right(da, &mt, W, sc) - f32(len(worst)) * plat.text_char_width(&mt, UI_SMALL_PX)
-					fclear = fclear && cl >= ix + iw
-					// With the scope on, the chip is the last control a narrow bar may
-					// hide: a mode that changes every other control must stay visible.
-					shown := !sc.on || len(cs) == 0 || chip
-					ok := mism == 0 && fclear && shown && (!chip || sc.offered) && (chip_on == (chip && sc.on))
+					// The count stays inside the field, clear of the text area.
+					fclear := V.count.x >= V.text.x + V.text.w && V.count.x + V.count.w <= V.field.x + V.field.w
+					// With the scope on, the chip (or the folded chip) must be there:
+					// a mode that changes every other control must stay visible.
+					shown := !sc.on || chip >= 0 || V.folded
+					ok := fclear && shown && (chip < 0 || (sc.on && chip_x))
 					if !ok || W == 1280 {
-						chk(&bad, ok, fmt.tprintf("w=%4.0f offered=%v on=%v: %d controls, %d drawn-but-not-clicked, chip %v (on %v), field clear %v, mode shown %v", W, sc.offered, sc.on, len(cs), mism, chip, chip_on, fclear, shown))
+						chk(&bad, ok, fmt.tprintf("w=%4.0f offered=%v on=%v: chip %d (x clicks %v, folded %v), count clear of the text %v", W, sc.offered, sc.on, chip, chip_x, V.folded, fclear))
 					}
 				}
 			}
-			buf: [FIND_CTL_MAX]Find_Ctl
-			filt := ""
-			for c in find_controls(da, &mt, 1600, find_scope(&a), &buf) {if c.cmd == .Find_Toggle_Filter {filt = c.label}}
-			chk(&bad, filt == "Filter tab", fmt.tprintf("with the scope on the Filter pill says it is this tab's (%q)", filt))
+			// The Options menu's All-tabs row is enabled exactly when the scope is offered.
+			row := find_option_items[len(find_option_items) - 1]
+			chk(&bad, row.cmd == .Find_Toggle_All_Tabs && row.enabled(&a) == find_scope(&a).offered && row.checked(&a, row) == find_scope(&a).on, "the Options menu's All-tabs row follows the scope (enabled when offered, checked when on)")
 		}
 
 		chk(&bad, find_all_toggle(&a) && !find_scope(&a).on, "Alt+A turns it off")
@@ -26982,12 +27001,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// No find_wait: this is the first frame after the keystroke.
 				fp_chk(&bad, len(doc.filter_lines) == 0, fmt.tprintf("the budget really was exhausted with nothing found: %d rows", len(doc.filter_lines)))
 				fp_chk(&bad, filter_searching(&doc), "...and the view knows the search is still going")
-				fp_chk(&bad, strings.contains(state(&doc), "searching"), fmt.tprintf("the first frame says it is SEARCHING: %q", state(&doc)))
-				fp_chk(&bad, !strings.contains(state(&doc), "no matching"), "...and does not claim there are no matches")
+				fp_chk(&bad, strings.contains(state(&doc), "Searching"), fmt.tprintf("the first frame says it is SEARCHING: %q", state(&doc)))
+				fp_chk(&bad, !strings.contains(state(&doc), "No lines"), "...and does not claim there are no matches")
 
 				find_wait(&doc)
 				fp_chk(&bad, len(doc.filter_lines) == 1, fmt.tprintf("the worker then finds the line the budget could not reach: %d rows", len(doc.filter_lines)))
-				fp_chk(&bad, !filter_searching(&doc) && strings.contains(state(&doc), "1 matching lines"), fmt.tprintf("...and the banner switches to the count: %q", state(&doc)))
+				fp_chk(&bad, !filter_searching(&doc) && strings.contains(state(&doc), "Showing 1 "), fmt.tprintf("...and the banner switches to the count: %q", state(&doc)))
 				// A line START and a line NUMBER produced by the WORKER, 8 MB
 				// past the handoff: both are carried across it in Scan_State, and
 				// the number is the one the filter gutter draws.
@@ -26999,7 +27018,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				clear(&doc.find.query)
 				for r in "QQZZ-NOT-HERE" {find_input_rune(&doc, r)}
 				find_wait(&doc)
-				fp_chk(&bad, !filter_searching(&doc) && strings.contains(state(&doc), "no matching lines"), fmt.tprintf("a finished search with no matches says exactly that: %q", state(&doc)))
+				fp_chk(&bad, !filter_searching(&doc) && strings.contains(state(&doc), "No lines with"), fmt.tprintf("a finished search with no matches says exactly that: %q", state(&doc)))
 				find_close(&doc)
 			}
 
@@ -28188,22 +28207,27 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			defer doc_close(&doc)
 			doc.kind = .Text
 			find_open(&doc, true)
-			buf: [2]Find_Action
+			ENV :: Find_Env{split = 0.5}
+			// The card's buttons, as the card lays them out (Hearth batch 6: the
+			// replace row is find_card's, not a producer of its own).
+			acts_of :: proc(doc: ^Document, t: ^plat.Text, w: f32) -> (V: Find_Card_View, n: int) {
+				V = find_card(doc, t, w, ENV)
+				for a in V.acts {if a.w > 0 {n += 1}}
+				return
+			}
 
-			// The accelerators are read off the keymap, so the button teaches the
-			// chord that actually works. A button labelled with no chord at all is
-			// half the point of this row missing.
+			// The accelerators are read off the keymap (the Options menu and the
+			// tooltips teach them); the chords themselves are unchanged.
 			rs_chk(&bad, command_chord(.Find_Replace_One) == "Ctrl+Enter", fmt.tprintf("Replace Match teaches Ctrl+Enter (%q)", command_chord(.Find_Replace_One)))
 			rs_chk(&bad, command_chord(.Find_Replace_All) == "Ctrl+Alt+Enter", fmt.tprintf("Replace All teaches Ctrl+Alt+Enter (%q)", command_chord(.Find_Replace_All)))
 
 			for scale in ([]f32{1.0, 1.5, 2.0}) {
 				UI_SCALE = scale
-				row_h := sx(FIND_BAR_H_96)
-				// The narrowest width that renders them, found by ASKING the layout
+				// The narrowest window that renders them, found by ASKING the layout
 				// rather than by trusting a constant that could drift from it.
 				minw := f32(-1)
 				for wpx := f32(120); wpx <= 2400; wpx += 1 {
-					if len(find_actions(&doc, &t, wpx, buf[:])) == 2 {
+					if _, n := acts_of(&doc, &t, wpx); n == 2 {
 						minw = wpx
 						break
 					}
@@ -28211,29 +28235,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				rs_chk(&bad, minw > 0, fmt.tprintf("scale %.2f: the buttons render at some width (%.0f)", scale, minw))
 				if minw < 0 {continue}
 
-				// One pixel narrower renders NONE -- and nothing is clickable
-				// there either. Both directions, or "drawn == clickable" is only
-				// checked where something is drawn.
-				narrow := find_actions(&doc, &t, minw - 1, buf[:])
-				rs_chk(&bad, len(narrow) == 0, fmt.tprintf("scale %.2f: one pixel narrower draws no buttons (%d)", scale, len(narrow)))
-				wide := find_actions(&doc, &t, minw, buf[:])
-				probe_x, probe_y := wide[0].x + wide[0].w * 0.5, wide[0].y + wide[0].h * 0.5
-				rs_chk(
-					&bad,
-					find_action_at(&doc, &t, minw - 1, probe_x, probe_y) == .None,
-					fmt.tprintf("scale %.2f: ...and nothing is clickable where they would have been", scale),
-				)
+				// One pixel narrower renders NONE -- and nothing is clickable there
+				// either. Both directions, or "drawn == clickable" is only checked
+				// where something is drawn.
+				_, nn := acts_of(&doc, &t, minw - 1)
+				rs_chk(&bad, nn == 0, fmt.tprintf("scale %.2f: one pixel narrower draws no buttons (%d)", scale, nn))
+				wide, _ := acts_of(&doc, &t, minw)
+				probe_x, probe_y := wide.acts[0].x + wide.acts[0].w * 0.5, wide.acts[0].y + wide.acts[0].h * 0.5
+				rs_chk(&bad, find_control_at(&doc, &t, minw - 1, ENV, probe_x, probe_y) != .Find_Replace_One, fmt.tprintf("scale %.2f: ...and nothing is clickable as Replace where it would have been", scale))
 
 				for wpx in ([]f32{minw, minw + 1, 800, 1280, 1920}) {
-					acts := find_actions(&doc, &t, wpx, buf[:])
-					if !(len(acts) == 2) {
-						rs_chk(&bad, false, fmt.tprintf("scale %.2f w=%.0f: both buttons render (%d)", scale, wpx, len(acts)))
+					V, n := acts_of(&doc, &t, wpx)
+					if n != 2 {
+						rs_chk(&bad, false, fmt.tprintf("scale %.2f w=%.0f: both buttons render (%d)", scale, wpx, n))
 						continue
 					}
-					for a, i in acts {
-						lbl := fmt.tprintf("scale %.2f w=%.0f %v", scale, wpx, a.cmd)
-						// The seam itself: the centre, and every corner just inside
-						// the box, hit-tests back to this button's own command.
+					for a, i in V.acts {
+						cmd := Command_Id.Find_Replace_One if i == 0 else .Find_Replace_All
+						lbl := fmt.tprintf("scale %.2f w=%.0f %v", scale, wpx, cmd)
 						hits := 0
 						for p in ([][2]f32 {
 								{a.x + a.w * 0.5, a.y + a.h * 0.5},
@@ -28242,91 +28261,63 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 								{a.x, a.y + a.h - 1},
 								{a.x + a.w - 1, a.y + a.h - 1},
 							}) {
-							if find_action_at(&doc, &t, wpx, p[0], p[1]) == a.cmd {hits += 1}
+							if find_control_at(&doc, &t, wpx, ENV, p[0], p[1]) == cmd {hits += 1}
 						}
 						rs_chk(&bad, hits == 5, fmt.tprintf("%s: clickable at its centre and all four corners (%d/5)", lbl, hits))
-						// ...and NOT one pixel outside it, or the boxes are bigger
-						// than they look and the gap between them is a lie.
 						rs_chk(
 							&bad,
-							find_action_at(&doc, &t, wpx, a.x - 1, a.y + a.h * 0.5) != a.cmd &&
-							find_action_at(&doc, &t, wpx, a.x + a.w, a.y + a.h * 0.5) != a.cmd,
+							find_control_at(&doc, &t, wpx, ENV, a.x - 1, a.y + a.h * 0.5) != cmd &&
+							find_control_at(&doc, &t, wpx, ENV, a.x + a.w, a.y + a.h * 0.5) != cmd,
 							fmt.tprintf("%s: not clickable one pixel outside its own box", lbl),
 						)
-						// The band check. Without it every assertion above is
-						// self-consistent nonsense: a layout that put the buttons on
-						// the FIND row, or below the bar entirely, would still hit-test
-						// to itself. This is the one that fails when the bar moves and
-						// the buttons do not follow it.
-						rs_chk(
-							&bad,
-							a.y >= CHROME_TOP + row_h - 0.5 && a.y + a.h <= CHROME_TOP + doc_top_bar_h(&doc) + 0.5,
-							fmt.tprintf("%s: sits inside the REPLACE row [%.0f,%.0f), box [%.0f,%.0f)", lbl, CHROME_TOP + row_h, CHROME_TOP + doc_top_bar_h(&doc), a.y, a.y + a.h),
-						)
-						// A press on the find row above, at the same x, is not this
-						// button -- the other half of the same claim, read through
-						// the hit-test instead of through the geometry.
-						rs_chk(
-							&bad,
-							find_action_at(&doc, &t, wpx, a.x + a.w * 0.5, CHROME_TOP + row_h * 0.5) == .None,
-							fmt.tprintf("%s: the find row above it is not a button", lbl),
-						)
-						// On screen, and left of the right margin.
-						rs_chk(&bad, a.x >= 0 && a.x + a.w <= wpx, fmt.tprintf("%s: inside the window (%.0f..%.0f of %.0f)", lbl, a.x, a.x + a.w, wpx))
-						// The text the draw emits is inside the box it fills.
-						cw := plat.text_char_width(&t, UI_SMALL_PX)
-						rs_chk(
-							&bad,
-							a.tx >= a.x && a.cx + f32(len(a.chord)) * cw <= a.x + a.w + 0.5,
-							fmt.tprintf("%s: label and chord fit inside the button (%.0f..%.0f of %.0f..%.0f)", lbl, a.tx, a.cx + f32(len(a.chord)) * cw, a.x, a.x + a.w),
-						)
-						rs_chk(&bad, a.chord != "", fmt.tprintf("%s: carries an accelerator", lbl))
+						// The row check: the buttons sit in the card's REPLACE row,
+						// not on the find row and not below the card.
+						ry := V.row_y[2]
+						rs_chk(&bad, a.y >= ry - 0.5 && a.y + a.h <= ry + sx(36) + 0.5, fmt.tprintf("%s: sits inside the REPLACE row [%.0f,%.0f), box [%.0f,%.0f)", lbl, ry, ry + sx(36), a.y, a.y + a.h))
+						rs_chk(&bad, find_control_at(&doc, &t, wpx, ENV, a.x + a.w * 0.5, V.row_y[0] + sx(36) * 0.5) != cmd, fmt.tprintf("%s: the find row above it is not this button", lbl))
+						rs_chk(&bad, a.x >= V.card.x && a.x + a.w <= V.card.x + V.card.w, fmt.tprintf("%s: inside the card (%.0f..%.0f of %.0f..%.0f)", lbl, a.x, a.x + a.w, V.card.x, V.card.x + V.card.w))
+						// The label the draw centres fits inside the box it fills.
+						lw := chrome_text_w(&t, "Replace" if i == 0 else "Replace all", UI_PX)
+						rs_chk(&bad, lw <= a.w, fmt.tprintf("%s: the label fits inside the button (%.0f <= %.0f)", lbl, lw, a.w))
 						if i == 1 {
-							rs_chk(&bad, a.x >= acts[0].x + acts[0].w, fmt.tprintf("%s: does not overlap the button before it", lbl))
+							rs_chk(&bad, a.x >= V.acts[0].x + V.acts[0].w, fmt.tprintf("%s: does not overlap the button before it", lbl))
 						}
 					}
 				}
 			}
 
 			// With the replace row shut there is nothing to draw and nothing to
-			// click. Probed at a coordinate that IS a button while it is open, so
-			// the check cannot pass by testing empty space.
+			// click. Probed at a coordinate that IS a button while it is open.
 			{
 				UI_SCALE = 1
-				acts := find_actions(&doc, &t, 1280, buf[:])
-				px, py := acts[0].x + acts[0].w * 0.5, acts[0].y + acts[0].h * 0.5
+				V, _ := acts_of(&doc, &t, 1280)
+				px, py := V.acts[0].x + V.acts[0].w * 0.5, V.acts[0].y + V.acts[0].h * 0.5
 				doc.find.replace_mode = false
-				rs_chk(&bad, len(find_actions(&doc, &t, 1280, buf[:])) == 0, "no buttons while the replace row is closed")
-				rs_chk(&bad, find_action_at(&doc, &t, 1280, px, py) == .None, "...and that spot is not clickable")
+				_, n := acts_of(&doc, &t, 1280)
+				rs_chk(&bad, n == 0, "no buttons while the replace row is closed")
+				rs_chk(&bad, find_control_at(&doc, &t, 1280, ENV, px, py) != .Find_Replace_One, "...and that spot is not Replace")
 				doc.find.replace_mode = true
 				doc.find.active = false
-				rs_chk(&bad, find_action_at(&doc, &t, 1280, px, py) == .None, "...nor is it with the find bar closed")
+				rs_chk(&bad, find_control_at(&doc, &t, 1280, ENV, px, py) == .None, "...nor is it anything with find closed")
 				doc.find.active = true
 			}
 
 			// A read-only view (the table grid, a full Markdown Preview) takes no
-			// caret, so a press on these buttons never reaches find_action_at --
-			// ro_surface_swallows (main.odin) eats it before find_action_at is
-			// even asked. Before this fix that swallow was invisible from here:
-			// find_actions drew two live-looking, hover-filling, hand-cursored
-			// buttons in table view and Preview that did nothing when clicked.
-			// Wyatt, live use: "Ctrl+H has no ... explanation of what you're to
-			// do on this menu" -- the narrower shape of that same complaint.
-			// find_actions is the one producer of this row's geometry, so
-			// refusing there is what keeps the draw, the hover fill, the cursor
-			// and the hit-test from being four separate opinions.
+			// edit: find_card keeps the replace FIELD but drops the buttons, so a
+			// control that looks live and does nothing is never drawn.
 			{
 				UI_SCALE = 1
-				rs_chk(&bad, len(find_actions(&doc, &t, 1280, buf[:])) == 2, "precondition: an ordinary text view gets both buttons")
+				count :: proc(doc: ^Document, t: ^plat.Text) -> int {_, n := acts_of(doc, t, 1280);return n}
+				rs_chk(&bad, count(&doc, &t) == 2, "precondition: an ordinary text view gets both buttons")
 				doc.table = true
-				rs_chk(&bad, len(find_actions(&doc, &t, 1280, buf[:])) == 0, "table view: no action boxes even with the replace row open")
+				rs_chk(&bad, count(&doc, &t) == 0, "table view: no action boxes even with the replace row open")
 				doc.table = false
 				doc.md_mode = .Preview
-				rs_chk(&bad, len(find_actions(&doc, &t, 1280, buf[:])) == 0, "Markdown Preview: no action boxes either")
+				rs_chk(&bad, count(&doc, &t) == 0, "Markdown Preview: no action boxes either")
 				doc.md_mode = .Split
-				rs_chk(&bad, len(find_actions(&doc, &t, 1280, buf[:])) == 2, "...but Split's left half IS the editor, so its buttons stay live")
+				rs_chk(&bad, count(&doc, &t) == 2, "...but Split's left half IS the editor, so its buttons stay live")
 				doc.md_mode = .Off
-				rs_chk(&bad, len(find_actions(&doc, &t, 1280, buf[:])) == 2, "...and back to normal once the view is text again")
+				rs_chk(&bad, count(&doc, &t) == 2, "...and back to normal once the view is text again")
 			}
 			return
 		}
@@ -51126,6 +51117,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "chromeseamtest" {
 			return mode_done("chromeseamtest", chrome_seam_test())
 		}
+		// The find card and the band (Hearth batch 6; test_findcard.odin).
+		if os.args[1] == "findcardtest" {
+			return mode_done("findcardtest", find_card_test())
+		}
 		if os.args[1] == "lineicontest" {
 			return mode_done("lineicontest", icon_test())
 		}
@@ -51390,15 +51385,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// And the last row must still clear the status bar.
 					ylast := row_rect_y(px, rows - 1) + lh
 					mt_chk(&bad, ylast <= H - doc_bottom_bar_h(&fd) + 0.5, fmt.tprintf("%s: the last of %d rows clears the status bar (%.0f <= %.0f)", st.what, rows, ylast, H - doc_bottom_bar_h(&fd)))
-					// Opening the bar must COST rows. If it did not, the inset is
-					// not reaching the row count and the bar is drawn over text.
+					// Hearth batch 6 INVERTS this: the find card floats over the
+					// editor and takes no row, so opening it must cost NO rows (with
+					// no headroom asked for). The bar cost one or two; a card that
+					// still did would be an empty strip above the text.
 					if si > 0 {
 						fd.find.active, fd.find.replace_mode = false, false
 						doc_update_top_inset(&fd)
 						closed := doc_visible_rows(&fd, H, lh)
 						fd.find.active, fd.find.replace_mode = st.find, st.replace
 						doc_update_top_inset(&fd)
-						mt_chk(&bad, rows < closed, fmt.tprintf("%s: costs rows (%d < %d closed)", st.what, rows, closed))
+						mt_chk(&bad, rows == closed && TOP_INSET == 0, fmt.tprintf("%s: costs no rows -- the card floats (%d == %d closed, inset %.0f)", st.what, rows, closed, TOP_INSET))
 					}
 				}
 			}
@@ -51412,23 +51409,31 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				UI_SCALE = 1
 				find_open(&od, false)
 
-				// 1. Every control on the row is hit-testable and maps to its own
-				// command. This used to cover only the three chips, which were
-				// drawn to look pressable with nothing behind them; the row now
-				// carries seven controls and the same rule has to hold for all of
-				// them.
+				// 1. Every control on the card is hit-testable and maps to its own
+				// command (Hearth batch 6: the find card replaced the bar's row of
+				// seven controls; the rule that each drawn control does its own
+				// thing still has to hold for every one of them).
 				W := f32(1280)
 				mt: plat.Text
 				plat.text_load_faces(&mt)
-				buf: [FIND_CTL_MAX]Find_Ctl
-				// With a second tab open, so the scope chip is on the row too: every
-				// control the bar can draw is in play.
-				SC :: Find_Scope{offered = true}
-				ts := find_controls(&od, &mt, W, SC, &buf)
-				mt_chk(&bad, len(ts) == FIND_CTL_MAX, fmt.tprintf("all %d controls fit at 1280 (%d)", FIND_CTL_MAX, len(ts)))
+				// With a second tab open and every option on, so every chip is on
+				// the card too: every control the card can draw is in play.
+				od.find.case_sens, od.find.whole_word, od.find.regex = true, true, true
+				od.find.replace_mode = true
+				SC := Find_Env{scope = {offered = true, on = true}, split = 0.5, count = "3 of 26 in 4 tabs"}
+				V := find_card(&od, &mt, W, SC)
+				Ctl :: struct {
+					r:   ui.Rect,
+					cmd: Command_Id,
+				}
+				ts := make([dynamic]Ctl, context.temp_allocator)
+				append(&ts, Ctl{V.prev, .Find_Step_Prev}, Ctl{V.next, .Find_Step_Next}, Ctl{V.close, .Find_Close}, Ctl{V.link, .Find_Toggle_Filter})
+				for k in 0 ..< V.n_chips {append(&ts, Ctl{V.chips[k].x, V.chip_cmd[k]})}
+				for k in 0 ..< 2 {append(&ts, Ctl{V.acts[k], .Find_Replace_One if k == 0 else .Find_Replace_All})}
+				mt_chk(&bad, V.n_chips == 4 && !V.folded && V.acts[1].w > 0, fmt.tprintf("all four chips and both replace buttons fit at 1280 (%d chips, folded %v)", V.n_chips, V.folded))
 				seen := 0
 				for t in ts {
-					got := find_control_at(&od, &mt, W, SC, t.x + t.w * 0.5, t.y + t.h * 0.5)
+					got := find_control_at(&od, &mt, W, SC, t.r.x + t.r.w * 0.5, t.r.y + t.r.h * 0.5)
 					if got == t.cmd {seen += 1}
 				}
 				mt_chk(&bad, seen == len(ts), fmt.tprintf("every control hit-tests to its own command (%d/%d)", seen, len(ts)))
@@ -51443,55 +51448,22 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 					mt_chk(&bad, dupes == 0, fmt.tprintf("no two controls share a command (%d pair(s))", dupes))
 				}
-				// Off the controls, and off the row, must both miss.
-				mt_chk(&bad, find_control_at(&od, &mt, W, SC, sx(20), CHROME_TOP + sx(FIND_BAR_H_96) * 0.5) == .None, "a click in the query field is not a control")
-				mt_chk(&bad, find_control_at(&od, &mt, W, SC, ts[0].x + ts[0].w * 0.5, CHROME_TOP + sx(FIND_BAR_H_96) * 2) == .None, "a click below the row is not a control")
+				// The Options button opens the menu, it runs no command.
+				mt_chk(&bad, ui.find_card_hit(V.L, V.options.x + V.options.w * 0.5, V.options.y + V.options.h * 0.5).kind == .Options && find_control_at(&od, &mt, W, SC, V.options.x + V.options.w * 0.5, V.options.y + V.options.h * 0.5) == .None, "the Options button opens the menu and runs no command")
+				// Off the controls, and off the card, must both miss.
+				mt_chk(&bad, find_control_at(&od, &mt, W, SC, V.text.x + 4, V.text.y + V.text.h * 0.5) == .None, "a click in the query field is not a control")
+				mt_chk(&bad, find_control_at(&od, &mt, W, SC, V.prev.x + V.prev.w * 0.5, V.card.y + V.card.h + 4) == .None, "a click below the card is not a control")
 				// Controls must not overlap the field they sit beside.
-				{
-					ix, _, iw, _ := find_input_box(&od, &mt, W, 0, SC)
-					mt_chk(&bad, ts[0].x >= ix + iw, fmt.tprintf("the first control clears the input field (%.0f >= %.0f)", ts[0].x, ix + iw))
+				mt_chk(&bad, V.prev.x >= V.field.x + V.field.w, fmt.tprintf("the first button clears the query field (%.0f >= %.0f)", V.prev.x, V.field.x + V.field.w))
+				// The card keeps its right margin whatever the width (spec §12.1: 24
+				// from the editor's right edge; the card shrinks, it does not slide).
+				for wpx in ([]f32{1280, 1000, 820, 700, 620, 540, 480, 400, 360}) {
+					cv := find_card(&od, &mt, wpx, SC)
+					er := doc_editor_right(&od, wpx, 0.5)
+					mt_chk(&bad, abs(cv.card.x + cv.card.w - (er - sx(24))) < 1.5 || cv.card.x <= sx(16) + 0.5, fmt.tprintf("w=%4.0f the card sits 24 from the editor's right (right edge %.0f, want %.0f)", wpx, cv.card.x + cv.card.w, er - sx(24)))
 				}
-				// The cluster stays flush right whatever survives -- the hole the
-				// status bar used to leave when it dropped before placing.
-				for wpx in ([]f32{1280, 1000, 820, 700, 620, 540, 460, 400}) {
-					cc := find_controls(&od, &mt, wpx, SC, &buf)
-					if len(cc) == 0 {continue}
-					last := cc[len(cc) - 1]
-					mt_chk(&bad, abs(last.x + last.w - (wpx - sx(12))) < 1.5, fmt.tprintf("w=%4.0f the cluster is flush right (right edge %.0f, want %.0f)", wpx, last.x + last.w, wpx - sx(12)))
-				}
-				// Wyatt's drop order: Filter pill, then the steppers, then close;
-				// the chips and the count survive longest. The rule behind it is
-				// that everything dropped keeps a keyboard route, while the chips
-				// are the only things on the row that REPORT state.
-				{
-					has :: proc(cc: []Find_Ctl, cmd: Command_Id) -> bool {
-						for c in cc {
-							if c.cmd == cmd {return true}
-						}
-						return false
-					}
-					// Walk widths down and record the order things disappear.
-					gone: [dynamic]Command_Id
-					defer delete(gone)
-					prev := find_controls(&od, &mt, 1600, SC, &buf)
-					pcmds: [FIND_CTL_MAX]Command_Id
-					pn := len(prev)
-					for c, i in prev {pcmds[i] = c.cmd}
-					for wpx := f32(1590); wpx >= 320; wpx -= 2 {
-						cc := find_controls(&od, &mt, wpx, SC, &buf)
-						if len(cc) == pn {continue}
-						for i in 0 ..< pn {
-							if !has(cc, pcmds[i]) {append(&gone, pcmds[i])}
-						}
-						pn = len(cc)
-						for c, i in cc {pcmds[i] = c.cmd}
-					}
-					ok_order := len(gone) >= 3 && gone[0] == .Find_Toggle_Filter && (gone[1] == .Find_Step_Prev || gone[1] == .Find_Step_Next)
-					mt_chk(&bad, ok_order, fmt.tprintf("drop order is Filter, then the steppers, then close (got %v)", gone[:min(4, len(gone))]))
-					// And a chip is never the first thing to go.
-					chip_first := len(gone) > 0 && (gone[0] == .Find_Toggle_Case || gone[0] == .Find_Toggle_Word || gone[0] == .Find_Toggle_Regex)
-					mt_chk(&bad, !chip_first, "a chip is never dropped before a button")
-				}
+				od.find.case_sens, od.find.whole_word, od.find.regex = false, false, false
+				od.find.replace_mode = false
 
 				// 1b. Menu bar: In title bar / Own row (Hearth batch 3, UI spec §4.6).
 				//
@@ -51652,7 +51624,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				find_wait(&od)
 				info := find_status_info(&od)
 				mt_chk(&bad, search_bad_pattern(&od), "an uncompilable pattern is flagged")
-				mt_chk(&bad, strings.contains(info, "invalid"), fmt.tprintf("...and the count says so: %q", info))
+				mt_chk(&bad, strings.has_prefix(info, "Pattern: "), fmt.tprintf("...and the count says so, with the reason (Hearth batch 6): %q", info))
 				// And a corrected pattern clears it -- a sticky flag would mark
 				// every later search invalid, including the fixed one.
 				find_close(&od)
@@ -51979,7 +51951,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sd.enc = .UTF8
 					sb_chk(&bad, misses == 0, fmt.tprintf("every drawn cell hit-tests as itself at its edges, its middle, the footer's top and bottom rows, at 100-200%% and 320-1600 px (%d of %d missed; %s)", misses, total, worst))
 					fsrc := #load("footer.odin", string)
-					sb_chk(&bad, strings.contains(fsrc, "chrome_text(dl, c.label, o.tx, F.base_y,") && !strings.contains(fsrc, "chrome_text(dl, c.label, o.box.x"), "the footer draw places each label at the producer's label origin, not its box")
+					sb_chk(&bad, strings.contains(fsrc, "chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y,") && strings.contains(fsrc, "if c.slot == \"\" {return c.o.tx}") && !strings.contains(fsrc, "chrome_text(dl, c.label, o.box.x"), "the footer draw places each label at the producer's label origin, not its box")
 					sb_chk(&bad, !strings.contains(fsrc, "Border_Subtle") && strings.count(fsrc, "F.bar.w, F.bar.h}, color = g_theme[.Danger]") == 1, "the footer draws no fill and no border (only the error's Danger bar)")
 				}
 

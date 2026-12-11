@@ -85,6 +85,11 @@ Footer_Cell :: struct {
 	segs:   [ui.FOOTER_SEGS_MAX]string,
 	nseg:   int,
 	seg_on: int,
+	// The cell's width comes from this string instead of the label, and the label
+	// is drawn right-aligned inside it: the position cell sizes itself to its
+	// widest figures (so a caret move never resizes it) without drawing the
+	// figure-space gaps that read as `Ln    1, Col   1` (Hearth batch 6).
+	slot:   string,
 	o:      ui.Footer_Cell_Out,
 }
 
@@ -214,10 +219,50 @@ frpad :: proc(s: string, w: int) -> string {
 	return fmt.tprintf("%s%s", ffig(w - len(s)), s)
 }
 
-// The position cell's text: `Ln 124, Col 94`, each number right-aligned in a
-// slot of figure spaces so moving the caret never resizes the cell (and so never
-// moves the cells to its left).
+// Where a cell's label starts: its layout origin, or -- for a cell with a slot
+// (the position) -- right-aligned in the slot's width, on a whole pixel.
+footer_label_x :: proc(text: ^plat.Text, c: ^Footer_Cell) -> f32 {
+	if c.slot == "" {return c.o.tx}
+	return f32(int(c.o.tx + max(0, c.o.label_w - chrome_text_w(text, c.label, UI_SMALL_PX)) + 0.5))
+}
+
+// The position cell's text as DRAWN: `Ln 1, Col 1`, no padding. Until Hearth
+// batch 6 the numbers were padded with figure spaces to a fixed slot, which kept
+// the cell from resizing but drew `Ln    1, Col   1` -- gaps where no digit is.
+// The slot (footer_position_slot) now sizes the cell and the text right-aligns in
+// it, so the right edge -- the edge the cells to its left are laid out from --
+// never moves, and nothing draws a gap.
 footer_position_text :: proc(doc: ^Document, text: ^plat.Text) -> string {
+	ln, cl, lex := footer_position_nums(doc, text)
+	lns := fmt.tprintf("%d", ln) if lex else fmt.tprintf("~%d", ln)
+	cls := fmt.tprintf("%d", cl)
+	switch {
+	case ln > 0 && cl > 0:
+		return fmt.tprintf("Ln %s, Col %s", lns, cls)
+	case cl > 0:
+		return fmt.tprintf("Col %s", cls)
+	case ln > 0:
+		return fmt.tprintf("Ln %s", lns)
+	}
+	return "Ln -, Col -"
+}
+
+@(private = "file")
+footer_position_nums :: proc(doc: ^Document, text: ^plat.Text) -> (ln, cl: int, lex: bool) {
+	lex = true
+	if filter_list_owns(doc) {
+		ln, cl = filter_status_pos(doc, text)
+	} else {
+		ln, lex = doc_cursor_line(doc)
+		cl = doc_cursor_col(doc, text)
+	}
+	return
+}
+
+// The position cell's WIDTH: each number right-aligned in a slot of figure
+// spaces, sized for the file's line count and three column digits, so moving the
+// caret never resizes the cell (and so never moves the cells to its left).
+footer_position_slot :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	ln, cl: int
 	lex := true
 	if filter_list_owns(doc) {
@@ -312,7 +357,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 			for k in 0 ..< c.nseg {ws[k] = chrome_text_w(text, c.segs[k], UI_SMALL_PX)}
 			in_.segs = ws
 		} else {
-			in_.w = chrome_text_w(text, c.label, UI_SMALL_PX)
+			in_.w = chrome_text_w(text, c.slot if c.slot != "" else c.label, UI_SMALL_PX)
 		}
 		append(cells, c)
 		append(ins, in_)
@@ -347,7 +392,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	}
 
 	// ---- the right side, from the right edge ----
-	add(&cells, &ins, text, {kind = .Position, label = footer_position_text(doc, text), role = .Text_Muted, cmd = .Goto_Line}, .Right, false, true)
+	add(&cells, &ins, text, {kind = .Position, label = footer_position_text(doc, text), slot = footer_position_slot(doc, text), role = .Text_Muted, cmd = .Goto_Line}, .Right, false, true)
 	add(&cells, &ins, text, {kind = .Type, label = FILE_TYPES[doc_file_type(doc)].name, role = .Text_Muted, flyout = true}, .Right, false, true)
 	{
 		u := footer_cell_unusual(doc, .Enc)
@@ -654,7 +699,7 @@ footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docume
 		}
 		col := g_theme[c.role]
 		if c.role == .Text_Muted && (hc == &c || open) {col = g_theme[.Text_Primary]}
-		chrome_text(dl, c.label, o.tx, F.base_y, UI_SMALL_PX, col)
+		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, col)
 		if kbd && fc == &c {focus_ring_draw(dl, o.box.x, o.box.y, o.box.w, o.box.h, R6, F.bar.y, h)}
 	}
 	// The run between the sides: disk state, indexing, the atlas, the pin. Not

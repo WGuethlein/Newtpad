@@ -13857,6 +13857,95 @@ press does it in `frame_context_press`); (4) a press on the footer runs `footer_
 pointer is a hand over a cell that acts; (6) the inline status-bar draw is `footer_draw`.
 `stalefocustest` green.
 
+## 6ek. Hearth batch 6: the find card and the band (2026-12-11, v0.123.0, branch `ui/hearth-6`)
+
+Scope as the Hearth plan gives batch 6 ("find card and band (M)"), with S2 = A.
+
+**The card.** The find bar's row is gone. A card floats over the text's top right (8 px corners,
+`Bg_Raised`, `Border_Strong`, a lift): the field with the count inside it ("3 of 26", "3 of 26 in
+4 tabs", "No matches", or why a pattern is bad: "Pattern: a ( or [ is not closed", "Pattern:
+unexpected character at 1", ...), prev / next, Options, close. Ctrl+H adds the replace row
+(Replace / Replace all). Under them, the link "Show only lines with this text" (Ctrl+L) — "Show all
+lines" in the filter view. **Options** is a menu through `menu_open_target`: Match case Alt+C, Match
+whole words Alt+W, Use a pattern (regex) Alt+R, a separator, Search all open tabs Alt+A, with checks
+and key hints. **Each option that is on shows a chip with ×** in a row under the field (the S2
+picture); too many for the width fold into one "N options" chip that opens the menu. Alt chords
+still work; Esc closes one level (the menu, then the card); query and options persist. Width: 452
+at 100 %, kept 8 inside the editor's right edge (the source pane in Split), down to the 360 × 240
+window, where the field drops its icon, then shrinks the count, before the query loses its last 48 px.
+
+**One producer each.** `ui.find_card_layout` and `ui.filter_band_layout` (`src/ui/find.odin`, five
+unit tests). `find_card` (`program/find.odin`) feeds `find_card_draw`, `frame_find_press` (the hit
+test; the whole card eats a press, a right press too), `find_pointer`, the obstruction rect and the
+driver's `find.*` names. The band's view feeds `filter_band_draw`, its press and `band.*`.
+
+**The match never sits under the card.** After ensure-visible, `find_card_clear` (main.odin, only
+when the caret, the filter caret or a reveal moved, or the card's rect changed — so the user can
+still scroll a match under it by hand) measures the current hit's rects. If one meets the card, it
+scrolls the view up by the rows needed to put the hit's first row below the card + 4 px. A view
+already at its first row cannot scroll up, so it adds **headroom** — whole rows of space above line 1
+(VS Code's addExtraSpaceOnTop), part of `doc_top_inset`, so draw, hit test and row count move
+together — sized for the hit shown now (each clear starts from none: the first version only grew it)
+and dropped when the card closes or the view leaves the top. Works in wrap, field wrap, h-scroll
+(it updates the pan before measuring), Split and the filter view.
+
+**The band** replaces the 22 px banner with a 40 px row (**height change: 22 → 40 at 100 %**): a
+sentence ("Showing **17** of **401** lines with "ERROR" · context ±3", "N lines so far…", "No lines
+with …", "· pattern" for a regex), a "Show nearby lines" switch (Alt+X), "Show all lines" (Ctrl+L),
+close, and a progress hairline while it scans. Narrow windows drop the switch's label, then the link,
+then the switch. Gap rows are a quiet `Bg_Sunk` band between hairlines, "16 lines hidden" in the UI
+face. **Current hit:** `Find_Match_Current` fill, an `Accent` hairline ring, and its letters in
+`On_Match_Current` (a top-priority span in `doc_draw`'s row merge).
+
+**Readers of `doc_top_bar_h` and of the find-bar rect, and what each became.** `doc_top_bar_h` and
+`FIND_BAR_H_96` are deleted. `doc_update_top_inset`'s TOP_INSET → `doc_top_inset` (band + headroom);
+`frame_doc_resync`'s inset → `doc_top_inset`; `filter_banner_band` → the band at `CHROME_TOP`, 40
+tall; the find-bar draw in `render_frame` → `find_card_draw`; the find-bar press block →
+`frame_find_press`; the field drag → `find_field_press` with `find_env`; the cursor branches →
+`find_pointer`; `frame_context_press` → a press in the card is an overlay; `metrics_recompute`'s
+FIND_LABEL_W / FIND_COUNT_W → gone; the driver's `find.act` / `find.ctl` → `find.card`, `find.field`,
+`find.prev`, `find.next`, `find.options`, `find.close`, `find.chip[k]` (+`.x`), `find.replace_field`,
+`find.action[k]`, `find.link`, `band`, `band.switch`, `band.show_all`, `band.close` (new effects
+`eaten` and `field`, which `tools/drive/seamtest.py` now asserts: no command and no caret move, and
+the right field focused; Options and the chips are `menu_ctx`); the top-band swallow is kept for
+the band. Test readers: `fs_chrome_part` (band at CHROME_TOP, TOP_INSET == band
++ headroom), `chromefieldtest`, `chromeseamtest` (Find scene boxes are the card's; the document under
+the card is subtracted), `findalltest` (chip seam down to 360), `findtest_replace_seam`, the owed-items
+block (the card costs no rows), `stalefocustest` (a real filter view, since the card adds no inset),
+`filterctxtest` (gap label in the UI face), the banner strings in `filtercopytest` / `findtest`.
+
+**Batch-5 carry-overs.** The position cell reads "Ln 1, Col 1": it sizes to the old padded slot and
+right-aligns the text in it, so it does not jump. The type flyout's note gets the room its label
+leaves, so "Detect from content" fits at 290 px.
+
+**Tests.** `findcardtest` (§7). Sabotages, each restored: `find_card_clear` returns at once → `FAIL
+Plain @100%: after the clear the match is on screen and clear of the card (covered true, ...)` and
+`FAIL Line_One @100%: line 1 cannot scroll, so the card asks for headroom (0, inset 0)`; the eaten
+rect shrunk by 2 px → `FAIL the card's left edge (804, 89): reaches the text (caret would go to 294)`;
+the regex chip hidden → `FAIL 0360 px @100% chips 3 ...: 2 chips shown for 3 options on`; the hit's
+text span dropped → `FAIL the current hit "alpha" draws its 5 letters in On_Match_Current (0
+glyphs ...)`; headroom kept → `FAIL Line_One @100%: a later hit clear of the card gives the headroom
+back (96)`. Live (driver, hidden): Replace All across four tabs took one of two queued answers; Esc
+closed the Options menu, then the card.
+
+**Frame cost** (`drawcount server-like.log --find ERROR`, 3000 lines, 200 frames, two runs each):
+render_frame median 1373–1391 µs → 1428–1438 µs (+~50 µs, +3.5 %); draw calls 79 → 75; text
+instances 2522 → 2681 (the text now runs under the floating card, where the bar used to hide a row).
+
+**Pictures:** `docs/ui-redesign/progress/batch-6/` (40 shots, `board-batch-6a..c.png`). **Still
+wrong / open:** the card covers text other than the current hit (by design: only the current hit is
+kept clear); the filter view paints no fill on its hits (as in batch 5); Ctrl+A in the find field
+selects the document, not the query (as in batch 5); the "before" shots are batch 5's (v0.122.0).
+
+**`main.odin` hunks:** (1) after the non-Text swallow, `frame_find_press` and a resync; (2) the old
+find-bar press block removed; the field drag passes `find_env`; (3) the cursor uses `find_pointer`
+(old find action / field branches removed); (4) after ensure-visible, the obstruction block
+(`find_card_clear` + resync, `g_find_card_seen`); (5) `frame_context_press`: a press in the card is an
+overlay; (6) `frame_doc_resync`'s inset is `doc_top_inset`; (7) `render_frame`: gap rects in the
+filter view, the current hit's fill and ring, `filter_band_draw`, `find_card_draw` before
+`menu_draw`, the old banner and find-bar draw and `hint_find` removed; (8) `metrics_recompute` drops
+FIND_LABEL_W / FIND_COUNT_W. `stalefocustest` green.
+
 
 ## 7. Build environment (Windows, this machine)
 
@@ -13949,6 +14038,12 @@ pointer is a hand over a cell that acts; (6) the inline status-bar draw is `foot
     (every width 1600→360 at four scales), the unusual rule, the seam, every flyout anchored on its
     own cell down to 360 × 240, flyout picks, F6 / arrows / Enter / Esc, and where each old status
     fact lives (~2 s; needs `NEWTPAD_SESSION_DIR`, the tab-size pick saves settings).
+  - The find card and band (§6ek): `findcardtest` (`test_findcard.odin`) — the card drawn == laid
+    out at 4 scales × 360/480/640/1280 × 0–4 chips × replace; the current hit clear of the card in
+    plain, wrapped, field-wrapped, panned, Split and filtered views and on line 1 (headroom, and
+    its return); presses one pixel either side of the card's edge; a chip per option; the Options
+    menu's rows and chords; the count's words; Esc levels; the gap band's pixels; the footer's
+    position text (~2 min, real D3D frames).
   - Context menus (§6dp): `ctxmenuseamtest` (one `menu_layout`, drawn == laid out == clickable over
     6 surfaces × 3 windows × 4 scales × 11 anchors, the flip-left, the lane; and `doc_caret_point`
     against `doc_draw`'s caret), `ctxmenutargettest` (target by gen and `offset_epoch`; tab switch and

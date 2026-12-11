@@ -791,6 +791,14 @@ main :: proc() {
 			window.mouse_down = false
 			window.scroll_delta = 0
 		}
+		// THE FIND CARD AND THE BAND take their presses before anything under them
+		// (Hearth batch 6). The card floats over the editor's text, so every
+		// content handler below -- the scrollbars, the grid's cells, the preview,
+		// the filter list, the caret -- would otherwise read a press on it as a press
+		// on the text it covers. The card eats exactly its own box
+		// (ui.find_card_eats): one pixel outside it is the text's.
+		frame_find_press(&app, window, &text, &doc, srows)
+		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		ed_right := doc_editor_right(doc, f32(window.width), app.settings.split_frac)
 		// Editor scrollbar: a press in its gutter starts a byte-proportional drag. In
 		// Markdown Split it sits at the divider (ed_right), not the window edge, where
@@ -1205,45 +1213,21 @@ main :: proc() {
 			}
 		}
 
-		// The same rule at the TOP, now that the find bar and the filter banner
-		// inset the content from above. Without it a press in the find bar runs
-		// through doc_pos_at, whose row_at_y goes NEGATIVE there and clamps to
-		// row 0 -- so clicking the search field would silently move the caret to
-		// the first visible line. The bottom strip has had this guard since the
-		// find bar lived down there; moving the bar moved the hazard with it.
+		// The same rule at the TOP: the band (and the card's headroom) inset the
+		// content from above, and a press there must not reach doc_pos_at, whose
+		// row_at_y goes NEGATIVE and clamps to row 0. (The card and the band took
+		// their own presses in frame_find_press, before every content handler.)
 		//
 		// A fresh press only, exactly like the bottom: an in-progress selection
-		// drag that reaches the bar must keep auto-scrolling rather than dying.
-		// A click on a mode chip toggles it, and a click on a replace-row button
-		// runs it. Before the swallow below, which is what would otherwise eat the
-		// press -- and both are drawn to look pressable, so they have to be. The
-		// buttons are tested first: the two rows do not overlap, but reading the
-		// precedence off the code beats inferring it from the geometry. Both come
-		// from the same layout the draw used (find_actions / find_toggles).
-		if window.mouse_pressed && doc.find.active {
-			if c := find_action_at(doc, &text, f32(window.width), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
-				doc = frame_command(c, {}, &app, window, &text, srows)
-			} else if c := find_control_at(doc, &text, f32(window.width), find_scope(&app), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
-				doc = frame_command(c, {}, &app, window, &text, srows)
-			} else if row := find_field_at(doc, &text, f32(window.width), find_scope(&app), f32(window.mouse_x), f32(window.mouse_y)); row >= 0 {
-				// A press in a find FIELD puts the caret at the nearest glyph stop
-				// (Hearth batch 2; the fields took no click before). The press is
-				// consumed but mouse_down is KEPT, which is what lets the drag below
-				// extend the selection -- zeroing it is what kills a drag (see
-				// Drag_Latches). g_field_drag keeps the editor's own drag-select off
-				// the held button.
-				find_field_press(doc, &text, f32(window.width), find_scope(&app), row, f32(window.mouse_x), window.mouse_shift)
-				g_field_drag = .Find_Query if row == 0 else .Find_Replace
-				window.mouse_pressed = false
-			}
-		}
+		// drag that reaches the band must keep auto-scrolling rather than dying.
+		//
 		// The field drag: every frame the button stays down, the caret follows the
 		// pointer and the anchor stays where the press put it.
 		if g_field_drag == .Find_Query || g_field_drag == .Find_Replace {
 			if !window.mouse_down || !doc.find.active {
 				g_field_drag = .None
 			} else {
-				find_field_press(doc, &text, f32(window.width), find_scope(&app), 0 if g_field_drag == .Find_Query else 1, f32(window.mouse_x), true)
+				find_field_press(doc, &text, f32(window.width), find_env(&app, doc), 0 if g_field_drag == .Find_Query else 1, f32(window.mouse_x), true)
 			}
 		}
 		// After the status cells' and the find bar's dispatches: either can be a
@@ -1268,6 +1252,11 @@ main :: proc() {
 			dvr := md_divider_rect(doc, f32(window.width), f32(window.height), app.settings.split_frac)
 			if divider_drag || (dvr.size.x > 0 && f32(cx) >= dvr.pos.x && f32(cx) < dvr.pos.x + dvr.size.x && f32(cy) >= dvr.pos.y && f32(cy) < dvr.pos.y + dvr.size.y) {
 				want = .SizeWE
+			} else if k, over := find_pointer(&app, doc, &text, f32(window.width), f32(cx), f32(cy)); over {
+				// The find card and the band: the same producers the press and the
+				// draw read. Over the card the pointer is the card's (an arrow, the
+				// I-beam on a field, a hand on a control), never the text's under it.
+				want = k
 			} else if doc.table && doc.kind == .Text && table_resize_col >= 0 {
 				want = .SizeWE // mid-drag: keep it even if the pointer runs off the edge
 			} else if doc.table && doc.kind == .Text && table_edge_at_cursor(doc, char_w, f32(window.width), f32(cx), f32(cy), px) {
@@ -1299,15 +1288,6 @@ main :: proc() {
 				// the pointer is the same argument the find bar's buttons already
 				// carry two branches down: nothing on screen says it can be clicked.
 				want = .Hand
-			} else if doc.find.active && find_action_at(doc, &text, f32(window.width), f32(cx), f32(cy)) != .None {
-				// Same geometry as the draw, the hover fill and the click. A
-				// button that looks pressable, fills on hover and does not change
-				// the pointer is three quarters of a control.
-				want = .Hand
-			} else if doc.find.active && find_field_at(doc, &text, f32(window.width), find_scope(&app), f32(cx), f32(cy)) >= 0 {
-				// A find field takes a click now (Hearth batch 2): the I-beam, over
-				// the same box the press tests.
-				want = .IBeam
 			} else if _, _, over := md_preview_task_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
 				want = .Hand // a preview task checkbox: a click toggles it
 			} else if _, over := md_preview_fold_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
@@ -1590,6 +1570,17 @@ main :: proc() {
 			// The filter view's branch: its own caret, its own rows (spec §3). The
 			// hidden document caret never scrolls this view.
 			filter_ensure_caret_visible(doc, &text, rows, drawn)
+		}
+		// ...and clear of the find card (find_card_clear): after the view has
+		// brought the match on screen, and only when the match moved or the card
+		// changed size, so a match can still be scrolled under it by hand.
+		if doc.find.active && doc.kind == .Text {
+			fcv := find_card(doc, &text, f32(window.width), find_env(&app, doc))
+			moved := doc.cursor != cursor_before || doc.fsel.reveal || doc.fsel.caret != fcaret_before || fcv.card != g_find_card_seen
+			g_find_card_seen = fcv.card
+			if moved && find_card_clear(doc, &text, fcv.card, px, char_w, f32(window.height)) {
+				rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+			}
 		}
 		doc.fsel.reveal = false
 		// The one point per frame the filter's scroll position meets the layout:
@@ -1905,6 +1896,9 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 	if is_text && doc.table {hcol, on_header = table_header_cell_at(doc, char_w, W, mx, my, px)}
 	top, bot := doc_content_box(doc, H)
 	overlay := menu_is_active(app) || app.palette.active || (app.history.open && mx >= W - HISTORY_W - SCROLLBAR_W)
+	// The find card covers the text it floats over: a right press on it is the
+	// card's (no menu), exactly as a left press is (frame_find_press).
+	if is_text && doc.find.active && ui.find_card_eats(find_card(doc, text, W, find_env(app, doc)).L, mx, my) {overlay = true}
 	route := ctx_press_route(
 		is_text, doc.table, doc.md_mode,
 		filter_list_owns(doc), overlay, window.mouse_down, GUTTER.on && !GUTTER.filter,
@@ -2109,8 +2103,7 @@ Frame_Doc :: struct {
 }
 
 frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, line_h, px, char_w: f32) -> (rows, drawn, trows, srows: int) {
-	_, banner := filter_banner_band(doc)
-	inset := banner + doc_top_bar_h(doc) // doc_update_top_inset's TOP_INSET, before it is set
+	inset := doc_top_inset(doc) // doc_update_top_inset's TOP_INSET, before it is set
 	if fd.doc != doc || fd.gen != doc.gen || fd.inset != inset {
 		fd.doc = doc
 		fd.gen = doc.gen
@@ -3081,6 +3074,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			if nfq := find_match_rects(doc, text, px, char_w, drawn, findq[:]); nfq > 0 {
 				plat.quads_draw(gfx, quad_pipe, findq[:nfq])
 			}
+		} else {
+			// The filter view's Gap rows: a quiet Bg_Sunk band with hairlines
+			// (spec §12.2, Hearth batch 6), under their labels.
+			gapq: [96]plat.Quad
+			if ng := filter_gap_rects(doc, text, px, drawn, 0, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), gapq[:]); ng > 0 {
+				plat.quads_draw(gfx, quad_pipe, gapq[:ng])
+			}
 		}
 		// The selection draws in the filter view too -- the FILTER selection, which
 		// doc_selection_rects reads through doc_view_sel_range -- and in the
@@ -3093,6 +3093,22 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// swaps procedures rather than branching inside one of them.
 			ns := block_selection_rects(doc, text, px, char_w, drawn, selq[:]) if block_active(doc) else doc_selection_rects(doc, text, px, char_w, drawn, selq[:])
 			if ns > 0 {
+				// The CURRENT find hit (spec §12.1, Hearth batch 6): when the
+				// selection is the match find stepped to, it is drawn in
+				// Find_Match_Current with a 1 px Accent ring, so "this one" reads
+				// apart from the other hits and from a plain selection.
+				if !block_active(doc) && find_sel_is_current(doc) {
+					nr := ns
+					for k in 0 ..< nr {
+						selq[k].color = g_theme[.Find_Match_Current]
+						if ns < len(selq) {
+							selq[ns] = selq[k]
+							selq[ns].color = g_theme[.Accent]
+							selq[ns].stroke = hairline()
+							ns += 1
+						}
+					}
+				}
 				plat.quads_draw(gfx, quad_pipe, selq[:ns])
 			}
 		}
@@ -3405,30 +3421,12 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	dl := &dl_store
 	rd.begin(dl, gfx, quad_pipe, text)
 
-	// Filter view replaces the document with just the matching lines, which is
-	// disorienting if you don't know why. Say so, and say how to leave.
+	// The matching-lines band (spec §12.2, Hearth batch 6): a row under the
+	// chrome, above the first text row, in the inset doc_update_top_inset
+	// reserved for it. filter_band is its one producer (find_card.odin).
 	//
-	// Drawn BEFORE the chrome: it sits at the top of the content area, which is
-	// exactly where menus and the palette drop down, and drawing it afterwards
-	// painted it over them.
-	if doc.filter && doc.find.active {
-		// Sits in the inset doc_update_top_inset reserved for it, BELOW the find
-		// bar: filter_banner_band is the one producer of that rect.
-		by, bh := filter_banner_band(doc)
-		// Accent_Wash, the same fill a selected settings row uses. UI spec 12: "a
-		// mode must be obvious; it does not have to be the loudest thing on
-		// screen. Same fill as a selected settings row, so 'something is active'
-		// reads consistently across the app." The 2px accent bar is what keeps it
-		// from being colour alone.
-		rd.rects(dl, []plat.Quad {
-				{pos = {0, by}, size = {w, bh}, color = g_theme[.Accent_Wash]},
-				{pos = {0, by}, size = {max(2, sx(2)), bh}, color = g_theme[.Accent]},
-			},
-		)
-		// filter_banner_text (find.odin) owns the wording, so "searching" and
-		// "no matching lines" cannot collapse into one string again.
-		chrome_text(dl, filter_banner_text(doc), sx(12), chrome_baseline(text, by, bh, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Primary])
-	}
+	// Drawn BEFORE the chrome: menus and the palette drop down over it.
+	if doc.filter && doc.find.active {filter_band_draw(dl, text, doc, window, w)}
 
 	tabs_draw(dl, text, rc.app, window, w)
 	if doc.kind == .Font {
@@ -3438,135 +3436,12 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	} else if rc.app.history.open {
 		history_draw(dl, text, rc.app, w, h)
 	}
+	// THE FIND CARD (spec §12.1, Hearth batch 6): floating over the top right of
+	// the editor, drawn before the menus so the Options menu lies over it.
+	// find_card is its one producer (find.odin); the paint is find_card.odin's.
+	find_card_draw(dl, text, rc.app, doc, window, w)
 	menu_draw(dl, text, rc.app, window, w, h)
 
-	// The find bar, at the TOP of the editor (UI spec 12). It used to occupy the
-	// bottom strip INSTEAD of the status line -- the two shared one if/else, so
-	// opening find hid the file's encoding, line endings and position. They are
-	// independent now: the bar insets the content from above, the status line
-	// keeps its own strip below, and both are visible at once.
-	if doc.find.active {
-		f := &doc.find
-		bar_h := doc_top_bar_h(doc)
-		by := CHROME_TOP
-		rd.rects(dl, []plat.Quad {
-				{pos = {0, by}, size = {w, bar_h}, color = g_theme[.Bg_Panel]},
-				{pos = {0, by + bar_h - hairline()}, size = {w, hairline()}, color = g_theme[.Border_Subtle]},
-			},
-		)
-		row_h := sx(FIND_BAR_H_96)
-
-		mxp, myp := plat.window_cursor_client(window)
-		scope := find_scope(rc.app) // the same answer the click is handed
-		hovered := find_control_at(doc, text, w, scope, f32(mxp), f32(myp))
-
-		// ONE focus at a time. With the filter LIST holding the keys (Down/Tab or a
-		// click in it), the list draws the caret and the field must not: two carets
-		// is two answers to "where does my typing go". The field keeps its box, at
-		// a 1px border_subtle edge, and drops the accent ring and its caret.
-		field_keys := !find_list_has_keys(doc)
-
-		// One bordered field per row: the caption column, then the box. UI spec 12:
-		// a 46px label, then bg_base at radius 6 with a 2px accent ring on the
-		// focused one -- the ring is what makes it read as a field you are typing
-		// into rather than a line of text that happens to have a cursor in it.
-		// EVERY coordinate below comes out of find_field (chrome_field.odin's
-		// layout over the text's glyph stops), which the click and the drag read.
-		fbase: f32
-		for row in 0 ..= (1 if f.replace_mode else 0) {
-			cf := find_field(doc, text, w, scope, row)
-			focused := field_keys && f.field == row
-			ring := max(1, sx(2)) if focused else hairline()
-			rd.rects(dl, []plat.Quad {
-					{pos = {cf.x, cf.y}, size = {cf.w, cf.h}, color = g_theme[.Accent] if focused else g_theme[.Border_Subtle], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
-					{pos = {cf.x + ring, cf.y + ring}, size = {max(0, cf.w - ring * 2), max(0, cf.h - ring * 2)}, color = g_theme[.Bg_Sunk], radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}},
-				},
-			)
-			label := ("Filter" if doc.filter else "Find") if row == 0 else "Replace"
-			chrome_text(dl, label, sx(12), cf.ty, UI_SMALL_PX, g_theme[.Text_Muted])
-			s := string(f.query[:]) if row == 0 else string(f.replace[:])
-			// A real caret, 2x15 in Caret (spec 12), at the field's glyph stop --
-			// never an underscore glyph, and never `len * cw` (both shipped).
-			chrome_field_draw(dl, cf, s, UI_PX, g_theme[.Text_Bright], g_theme[.Selection_Doc], g_theme[.Caret], focused)
-			if row == 0 {fbase = cf.ty}
-		}
-
-		// The count, right-aligned in its own column so it stops moving as you type
-		// -- "the number you stare at while you type" cannot also be the thing that
-		// slides. Right-aligned on its MEASURED width; its digits are tabular.
-		info, none := find_bar_count(rc.app, doc)
-		if info != "" {
-			cr := find_count_right(doc, text, w, scope)
-			ic := g_theme[.Danger] if none else g_theme[.Text_Secondary]
-			chrome_text(dl, info, f32(int(cr - chrome_text_w(text, info, UI_SMALL_PX))), fbase, UI_SMALL_PX, ic)
-		}
-
-		// Every control on the row, from the one geometry find_control_at reads.
-		// Chips take the accent fill when engaged (spec 12: "always visible,
-		// always labelled" -- a hidden Ctrl+R state is why they exist).
-		cbuf: [FIND_CTL_MAX]Find_Ctl
-		for c in find_controls(doc, text, w, scope, &cbuf) {
-			fill := [4]f32{}
-			switch {
-			case c.on:
-				fill = g_theme[.Accent]
-			case c.cmd == hovered:
-				fill = g_theme[.Bg_Hover]
-			}
-			if fill.a > 0 {
-				rd.rects(dl, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = fill, radius = {RADIUS_ROW, RADIUS_ROW, RADIUS_ROW, RADIUS_ROW}}})
-			}
-			lc := g_theme[.On_Accent] if c.on else g_theme[.Text_Secondary] // text on an accent fill (spec 1.2)
-			chrome_text(dl, c.label, c.tx, c.ty, UI_SMALL_PX, lc)
-			if c.chord != "" {
-				chrome_text(dl, c.chord, c.cx, c.ty, UI_SMALL_PX, g_theme[.On_Accent] if c.on else g_theme[.Text_Muted])
-			}
-		}
-		if f.replace_mode {
-			// The replace field itself was drawn with the query's, above.
-			rcf := find_field(doc, text, w, scope, 1)
-
-			// The two action buttons. Every coordinate here comes out of
-			// find_actions -- the box, the label origin, the chord origin -- and
-			// the same procedure answers the click (the frame loop), the hover
-			// fill below and the pointer cursor. Nothing on this row computes a
-			// coordinate twice; see Find_Action's comment for why that is the
-			// rule and not a preference.
-			abuf: [2]Find_Action
-			acts := find_actions(doc, text, w, abuf[:])
-			hovered := Command_Id.None
-			if len(acts) > 0 {
-				cx, cy := plat.window_cursor_client(window)
-				hovered = find_action_at(doc, text, w, f32(cx), f32(cy))
-			}
-			for a in acts {
-				rd.rects(dl, []plat.Quad {
-						{
-							pos = {a.x, a.y},
-							size = {a.w, a.h},
-							color = g_theme[.Bg_Hover] if a.cmd == hovered else g_theme[.Bg_Raised],
-							radius = {RADIUS_ROW, RADIUS_ROW, RADIUS_ROW, RADIUS_ROW},
-						},
-					},
-				)
-				chrome_text(dl, a.label, a.tx, a.ty, UI_SMALL_PX, g_theme[.Text_Primary])
-				// The chord in the muted tier beside the verb, which is exactly how
-				// the menus draw their shortcut column (menu.odin) -- one visual
-				// convention for "this is the key that does this", so the row
-				// teaches without needing a sentence.
-				if a.chord != "" {
-					chrome_text(dl, a.chord, a.cx, a.ty, UI_SMALL_PX, g_theme[.Text_Muted])
-				}
-			}
-			// The mode hints keep the rest of the row, from the replace field's
-			// right edge to the buttons' left edge. They are drawn last and skipped
-			// when that space cannot hold them, so a narrow window loses the hints
-			// rather than overlapping three runs of text.
-			hint_right := w - sx(12)
-			if len(acts) > 0 {hint_right = acts[0].x - sx(12)}
-			hint_find(dl, text, f, doc, hint_right, rcf.x + rcf.w + sx(12), rcf.ty)
-		}
-	}
 	// THE FOOTER (Hearth batch 5; footer.odin): one producer, doc_footer_layout,
 	// read by this draw, the click, the pointer cursor, the keyboard and the driver.
 	footer_draw(dl, text, rc.app, doc, w, h, rc.window != nil && rc.window.kbd_nav)
@@ -3585,39 +3460,6 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 
 // Draws the last frame's chrome draw list issued (drawcount reads it).
 g_chrome_runs: int
-
-// The find bar's own toggles, right-aligned, active ones lit. These commands
-// exist only inside find mode, so without this the only way to learn Alt+R and
-// Ctrl+L was to be told they were there.
-// `right` is the edge to end at (the action buttons' left edge, once they are on
-// the row) and `min_x` the first pixel they may not cross -- the end of the
-// "Replace: ..." field. Purely decorative text, so the answer to not fitting is
-// to draw nothing: three overlapping runs are less readable than two.
-@(private = "file")
-hint_find :: proc(dl: ^rd.Draw_List, text: ^plat.Text, f: ^Find, doc: ^Document, right, min_x, y: f32) {
-	on := g_theme[.Accent_Text] // the accent as small text (spec 1.2)
-	off := g_theme[.Text_Muted]
-	hints := [3]struct {
-		label: string,
-		lit:   bool,
-	} {
-		{"Alt+R regex", f.regex},
-		{"Ctrl+L filter", doc.filter},
-		{"Tab field", f.replace_mode},
-	}
-	// MEASURED, with a fixed 16px between hints (it was three cells of the old
-	// monospace face, 21px; a fixed gap reads the same in a proportional one).
-	gap := sx(16)
-	total := f32(0)
-	for h in hints {total += chrome_text_w(text, h.label, UI_SMALL_PX) + gap}
-	total -= gap
-	x := f32(int(right - total))
-	if x < min_x {return}
-	for h in hints {
-		chrome_text(dl, h.label, x, y, UI_SMALL_PX, on if h.lit else off)
-		x += chrome_text_w(text, h.label, UI_SMALL_PX) + gap
-	}
-}
 
 // The live render context. command_dispatch needs it for commands that change
 // layout-affecting state (font size), and it takes no rc parameter — the same
@@ -3659,8 +3501,6 @@ metrics_recompute :: proc(rc: ^Render_Ctx) {
 	SCROLLBAR_W = dp(rc, SCROLLBAR_W_96)
 	SCROLLBAR_TRACK_W = dp(rc, SCROLLBAR_TRACK_W_96)
 	STATUS_BAR_H = dp(rc, STATUS_BAR_H_96)
-	FIND_LABEL_W = dp(rc, FIND_LABEL_W_96)
-	FIND_COUNT_W = dp(rc, FIND_COUNT_W_96)
 	RADIUS_MENU_BAR_ITEM = dp(rc, RADIUS_MENU_BAR_ITEM_96)
 	RADIUS_ROW = dp(rc, RADIUS_ROW_96)
 	RADIUS_TAB = dp(rc, RADIUS_TAB_96)
