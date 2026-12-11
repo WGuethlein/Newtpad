@@ -668,3 +668,41 @@ p99 halves. The test1024 wheel p99 spike was the CPU blocking on a full queue.
 against main run the same way, because without it they measure a queue that the product
 never builds. The no-wait numbers stay in the full run as reported data (log4608 peak
 243.7 / 258.3, test1024 196.9 / 184.2). They are not a verdict on the source.
+
+## Round 2: the log4608 regex row, interleaved
+
+`status=9\d\d` over the whole of log4608 was 0.88x the baseline in the after-run.
+Three warm runs each, alternating the T0 baseline exe (v0.99, mapped), current main
+(`7986bd3`, mapped, with the round-2 harness) and this branch (raw:
+`bench/bigfileperf/2026-12-10-round2/regex/`):
+
+| MB/s | T0 baseline | current main | this branch |
+|---|---|---|---|
+| whole-file regex `status=9\d\d` | 126.8 [123.6-134.7] | 111.3 [109.2-125.1] | 113.5 [113.1-123.7] |
+| whole-file literal `status=999` | 456.5 [455.8-460.7] | 523.6 [512.4-537.6] | 566.3 [561.8-621.1] |
+
+The branch is level with main or ahead of it. The drop from the baseline is in main:
+`fix/audit-highs` changed the regex matcher to match per line, not per 256 KB block
+(`ba783d4`). The file source does not cost the regex row anything. The full run's
+`status=9\d\d` misses (log4608 cold 118.4 vs >= 120.0, test1024 warm 181.4 vs >= 185.7)
+are that matcher change against a v0.99 threshold. Not this branch.
+
+## Round 2 verdict, against the T8 thresholds
+
+"After" = round 2: the full run for open, index, search and save, and the GPU-drained
+runs for scroll and memory, per the decision above. "Before" = the after-run.
+
+| row | log4608 before -> after | oneline1024 before -> after | test1024 before -> after |
+|---|---|---|---|
+| open, warm | FAIL 11.05 -> **pass 7.47** | FAIL 10.40 -> **pass 8.55** | pass 5.60 -> pass 4.95 |
+| open, cold | FAIL 16.86 -> **pass 8.87** | pass 12.19 -> pass 11.42 | pass 8.54 -> pass 8.52 |
+| index incl. hashes, warm / cold | pass / pass | pass / pass | pass / pass |
+| wheel p99, warm | pass 2.53 -> pass 0.56 | pass 4.02 -> pass 3.68 (no wait) | FAIL 2.59 -> **pass 0.37** |
+| page / jump / drag p99 | pass -> pass | pass -> pass (no wait) | pass -> pass |
+| `FATAL`, `status=999` | pass -> pass | pass -> pass | pass -> pass |
+| `status=9\d\d` | FAIL 113.4 -> main's level (113.5 vs main 111.3) | pass -> pass | pass -> main's matcher (181.4 vs >= 185.7) |
+| save | pass -> pass | pass -> pass | pass -> pass |
+| peak private, GPU drained | FAIL 202.8 -> **113.3** (main 114.4) | pass 126.5 -> 125.3 (no wait) | FAIL 200.4 -> **111.4** (main 104.6) |
+
+oneline1024 was not rerun with the GPU drained. Its no-wait rows pass apart from cold
+peak private, 139.5 against <= 129.3: the same queue.
