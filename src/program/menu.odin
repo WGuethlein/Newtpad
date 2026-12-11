@@ -138,6 +138,9 @@ Menu_Item :: struct {
 	icon:    Maybe(ui.Icon_Id),
 	// A muted group heading (cmd .None, `text` the caption). Inert like a rule.
 	heading: bool,
+	// A flyout's note row (spec §13.2: 12 px Text_Muted, Border_Subtle above): a
+	// Label row drawn as plain words instead of the column filter's sunk field.
+	note:    bool,
 }
 
 // The lists a submenu row can open. An id rather than a slice on the row: a
@@ -817,6 +820,12 @@ menu_tables :: proc(app: ^App) -> []Menu_Table {
 		{"tab", tab_menu_items, true},
 		{"preview", preview_menu_items, true},
 		{"preview (link)", preview_link_menu_items, true},
+		// The footer's flyouts (Hearth batch 5). Context menus by machinery, but
+		// they act on the active document like a bar menu (no captured target).
+		{"footer encoding", footer_enc_items, false},
+		{"footer line endings", footer_eol_items, false},
+		{"footer line endings (mixed)", footer_eol_items_mixed, false},
+		{"footer tab size", footer_tab_items, false},
 	}
 	for c in ctx {append(&out, c)}
 	return out[:]
@@ -1612,6 +1621,7 @@ menu_open_target :: proc(app: ^App, items: []Menu_Item, x, y: f32, tg: Menu_Targ
 	app.menu.open = -1
 	app.menu.query_len = 0 // a search box starts empty on every open
 	app.menu.ctx = true
+	app.menu.fly = false // footer_open_flyout sets it after this returns
 	app.menu.ctx_items = items
 	app.menu.ctx_x = x
 	app.menu.ctx_y = y
@@ -1735,6 +1745,13 @@ Menu_State :: struct {
 	// The context menu was opened from the keyboard. Only that open pre-arms a
 	// row; kept so a reopen of the same menu (the filter's) can honour it.
 	ctx_kbd:   bool,
+	// A FOOTER FLYOUT (Hearth batch 5): this context menu hangs above a footer
+	// cell (ui .Above) instead of at a point. The cell is kept as its right edge's
+	// distance from the window's right edge and its width, which is how the footer
+	// places it, so menu_chain rebuilds the anchor at any window size.
+	fly:       bool,
+	fly_rx:    f32,
+	fly_w:     f32,
 
 	// The column filter dropdown's search box. A fixed buffer, not a [dynamic]u8:
 	// it lives on the App for the life of the process and this is a filter over a
@@ -1890,6 +1907,7 @@ menu_close :: proc(app: ^App) {
 	app.menu.item = -1
 	app.menu.hover = -1
 	app.menu.ctx = false
+	app.menu.fly = false
 	app.menu.ctx_items = nil
 	app.menu.query_len = 0
 	// A drag cannot outlive the list it scrolls. Escape mid-drag would otherwise
@@ -2606,7 +2624,13 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 	work := ui.Rect{0, 0, width, height}
 	in_: ui.Menu_Panel_In
 	in_.work = work
-	if app.menu.ctx {
+	if app.menu.ctx && app.menu.fly {
+		// A footer flyout: hung above its cell (spec §13.2), 290 wide.
+		in_.kind = .Above
+		in_.anchor = footer_fly_anchor(app.menu.fly_rx, app.menu.fly_w, width, height)
+		in_.fixed_w = sx(FOOTER_FLYOUT_W_96)
+		in_.gap = sx(FOOTER_FLYOUT_GAP_96)
+	} else if app.menu.ctx {
 		in_.kind = .Point
 		in_.anchor = {app.menu.ctx_x, app.menu.ctx_y, 0, 0}
 		// The column filter GENERATES a row per distinct value; twelve rows' worth
@@ -2918,6 +2942,13 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			// caption of the rows under it.
 			chrome_text(dl, it.text, P.icon_x, chrome_baseline(t, r.y + sx(4), r.h - sx(4), UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
 		case .Label:
+			if it.note {
+				// A flyout's note (spec §13.2): 12 px Text_Muted at the row's left
+				// padding, no fill -- the separator above it is the Border_Subtle.
+				np := sx(8)
+				chrome_text(dl, chrome_text_fit(t, it.text, r.w - 2 * np, UI_SMALL_PX), r.x + np, chrome_baseline(t, r.y, r.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
+				break
+			}
 			// The column filter's search box: a sunk field (spec 1.2). Muted while
 			// it shows the prompt, primary once it shows what was typed, as the
 			// find bar draws it -- an empty box must not read as a query.

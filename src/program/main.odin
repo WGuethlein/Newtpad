@@ -473,6 +473,8 @@ main :: proc() {
 			// A submenu waiting on the pointer's 120 ms rest: a resting pointer sends
 			// no messages, so wake for it (Hearth batch 4).
 			if ms, ok := menu_sub_wait_ms(&app); ok {idle = min(idle, ms)}
+			// The footer's 1 s linger after the pointer leaves (Hearth batch 5).
+			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
 		plat.window_pump_events(window)
@@ -571,6 +573,9 @@ main :: proc() {
 				// the settings page has no text fields; swallow typing
 			} else if app.palette.active {
 				palette_input_rune(&app, window.chars[i])
+			} else if app.footer.focus {
+				// The footer has the keyboard (F6): it is not a field, and a
+				// character typed at it must not edit the text behind it.
 			} else if doc.find.active {
 				find_input_rune(doc, window.chars[i])
 			} else if doc_read_only_view(doc) {
@@ -681,6 +686,12 @@ main :: proc() {
 		// tabs or the caret. It used to only ever dismiss, so its results looked
 		// clickable and were not.
 		palette_hover(&app, window, f32(window.width), f32(window.height))
+		// The footer's reveal: the pointer over it (and the linger after).
+		footer_hover_update(&app, window)
+		// A press anywhere gives the keyboard back from the footer; a press on a
+		// footer cell runs the cell below, as a click and not as keyboard focus.
+		// (A right press does the same in frame_context_press, its one reader.)
+		if window.mouse_pressed {app.footer.focus = false}
 		// A press in the QUERY FIELD places the caret (Hearth batch 2), and holding
 		// the button drag-selects. Ahead of palette_click, which would swallow it
 		// as "inside the box, not a row"; mouse_down is kept so the drag can run.
@@ -1166,17 +1177,24 @@ main :: proc() {
 		// its auto-scroll the instant the pointer touched the bar, so a selection
 		// could never be dragged below the last visible line. Consume only a fresh
 		// press; leave an ongoing drag to the auto-scroll below.
-		// A click on a status cell runs its command, before the strip swallows
-		// the press. UI spec 13: "Every cell is clickable."
+		// A click on a footer cell runs it, before the strip swallows the press.
+		// UI spec 13: "Every cell is clickable."
 		if window.mouse_pressed {
 			// A click on the bar dismisses an error first, and dispatches nothing:
 			// while an error holds the bar there are no cells under the pointer to
-			// hit (status_bar_layout returns none), so the click has exactly one
+			// hit (doc_footer_layout returns none), so the click has exactly one
 			// meaning. UI spec 13: "until dismissed."
 			if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) && app_error_dismiss(&app) {
 				window.mouse_pressed = false
-			} else if c := status_cell_at(&app, doc, &text, f32(window.width), f32(window.height), f32(window.mouse_x), f32(window.mouse_y)); c != .None {
-				doc = frame_command(c, {}, &app, window, &text, srows)
+			} else {
+				F := doc_footer_layout(&app, doc, &text, f32(window.width), f32(window.height))
+				// (A click on the cell whose flyout is open never gets here: the menu's
+				// and the palette's click-away consume it, so the second click closes.)
+				if c, seg := footer_cell_at(&F, f32(window.mouse_x), f32(window.mouse_y)); footer_cell_acts(c, seg) {
+					if next := footer_activate(&app, doc, c, seg, f32(window.width), false); next != .None {
+						doc = frame_command(next, {}, &app, window, &text, srows)
+					}
+				}
 			}
 		}
 		if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) {
@@ -1270,8 +1288,8 @@ main :: proc() {
 				// pixels that clear the sort and the pointer that agrees all come out
 				// of one rectangle.
 				want = .Hand
-			} else if status_cell_at(&app, doc, &text, f32(window.width), f32(window.height), f32(cx), f32(cy)) != .None {
-				// The status bar's cells. Same producer as the draw and the click, so
+			} else if F := doc_footer_layout(&app, doc, &text, f32(window.width), f32(window.height)); footer_cell_acts(footer_cell_at(&F, f32(cx), f32(cy))) {
+				// The footer's cells. Same producer as the draw and the click, so
 				// the pointer changes over exactly the cells that act and only there
 				// -- including the ones that DROPPED at this width, which is the half
 				// a hardcoded row test would get wrong.
@@ -1878,6 +1896,7 @@ ctx_press_route :: proc(
 frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, char_w: f32, drawn, trows: int) {
 	if !window.mouse_right_pressed {return}
 	window.mouse_right_pressed = false
+	app.footer.focus = false // any press gives the keyboard back from the footer
 	if doc == nil {return}
 	mx, my := f32(window.mouse_x), f32(window.mouse_y)
 	W, H := f32(window.width), f32(window.height)
@@ -3421,14 +3440,6 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	}
 	menu_draw(dl, text, rc.app, window, w, h)
 
-	// Whether the transient notice (e.g. "2 items skipped" from a drop) is
-	// still live -- checked once per frame regardless of which branch below
-	// runs. This used to be a countdown that only decremented inside the
-	// no-find-bar branch, so opening find paused it indefinitely; app_notice_
-	// active is now a wall-clock check against app.odin's NOTICE_SECONDS, so
-	// it expires on schedule whether or not find happens to be open.
-	notice_live := app_notice_active(rc.app)
-
 	// The find bar, at the TOP of the editor (UI spec 12). It used to occupy the
 	// bottom strip INSTEAD of the status line -- the two shared one if/else, so
 	// opening find hid the file's encoding, line endings and position. They are
@@ -3556,87 +3567,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			hint_find(dl, text, f, doc, hint_right, rcf.x + rcf.w + sx(12), rcf.ty)
 		}
 	}
-	{
-		// The cells' own baseline (status_metrics centres them by spec §2.5), so
-		// the runs drawn between cells sit on the same line as the cells.
-		base_y := chrome_baseline(text, h - doc_bottom_bar_h(doc), doc_bottom_bar_h(doc), UI_SMALL_PX)
-		tw :: proc(t: ^plat.Text, s: string) -> f32 {return chrome_text_w(t, s, UI_SMALL_PX)}
-		cbuf: [STATUS_CELL_MAX]ui.Button
-		// ONE producer for the whole bar. The draw used to build the left group
-		// here as a sentence and ask status_cells for the right one, which is two
-		// owners of one row -- the drop was measured in characters against a group
-		// placed in pixels, and the divider rule could not be stated at all because
-		// it spans both groups.
-		L := status_bar_layout(rc.app, doc, text, w, h, &cbuf)
-
-		// An error takes the whole bar, in danger, until dismissed (UI spec 13).
-		// status_bar_layout returns no cells in that state, so there is nothing to
-		// draw underneath it and nothing clickable to disagree with.
-		if L.err != "" {
-			rd.rects(dl, []plat.Quad{{pos = {0, h - doc_bottom_bar_h(doc)}, size = {w, doc_bottom_bar_h(doc)}, color = g_theme[.Danger]}})
-			chrome_text(dl, L.err, sx(12), base_y, UI_SMALL_PX, g_theme[.Bg_Base])
-		} else {
-			// Text_Muted, not Text_Dim. Text_Dim is the disabled-only tier at 2.9:1
-			// -- below the AA floor by design and labelled "never live text" in
-			// theme.odin -- and the status bar is live text on every frame. Same
-			// defect the tab labels carried.
-			col := g_theme[.Warning] if L.warn else g_theme[.Text_Muted]
-			for c, i in L.cells {
-				cc := g_theme[status_cell_role(L, i)]
-				chrome_text(dl, c.label, c.tx, c.ty, UI_SMALL_PX, cc)
-				// A 1px border_subtle at every cell's LEFT edge except the bar's
-				// very first -- read off §13's mockup DOM, where the right group's
-				// leading cell carries one too. status_divider states the rule once
-				// so the draw cannot answer it differently from a test.
-				if status_divider(L, i) {
-					rd.rects(dl, []plat.Quad{{pos = {snap(c.x), h - doc_bottom_bar_h(doc) + sx(6)}, size = {hairline(), doc_bottom_bar_h(doc) - sx(12)}, color = g_theme[.Border_Subtle]}})
-				}
-			}
-			// The variable-length run after the left group: disk state, indexing
-			// progress, the atlas warning. Not cells -- they are sentences, and
-			// several are data-safety warnings with no fixed home for the eye to
-			// learn, which is the argument §13 makes FOR cells.
-			if L.msg != "" {
-				chrome_text(dl, L.msg, L.msg_x, base_y, UI_SMALL_PX, col)
-			}
-			// The view name still rides between the groups, and it is still not a
-			// cell: the menus own the view and there is no single obvious action for
-			// a click on it. It drops when the two groups would meet.
-			mode := "    Wrap" if doc.wrap else ""
-			if doc.field_wrap {mode = field_wrap_label(doc)}
-			if doc.table {mode = "    Table (Ctrl+T)"}
-			switch doc.md_mode {
-			case .Off:
-			case .Preview:
-				mode = "    Markdown Preview (Ctrl+M)"
-			case .Split:
-				mode = "    Markdown Split (Ctrl+M)"
-			}
-			if mode != "" {
-				// Flush right when the whole right group has dropped, rather than
-				// vanishing with it: the group going means there is MORE room for
-				// this, not less. The first version keyed the whole branch on a
-				// surviving cell and so lost the view name exactly when it was the
-				// only thing that still fitted.
-				// Every width here MEASURED (they were byte counts times a cell).
-				rx := w - sx(12) - tw(text, mode)
-				if len(L.cells) > L.left_n {rx = L.cells[L.left_n].x - sx(12) - tw(text, mode)}
-				if rx > L.msg_x + tw(text, L.msg) + sx(12) {
-					chrome_text(dl, mode, f32(int(rx)), base_y, UI_SMALL_PX, col)
-				}
-			}
-			// The centred transient (.Info): every [BRACKETED CAPS] note. Success and
-			// Error have their own homes above, so this is only ever a warning now.
-			if notice_live {
-				nt := rc.app.notice
-				// Centred, but never over the left group: a selection widens those
-				// cells (`124 selected, 3 lines`), and the centred note overprinted
-				// them in the filter walk. L.msg_x is where the left group ends.
-				nx := max((w - tw(text, nt)) * 0.5, L.msg_x + tw(text, L.msg) + sx(12))
-				chrome_text(dl, nt, nx, base_y, UI_SMALL_PX, g_theme[.Warning])
-			}
-		}
-	}
+	// THE FOOTER (Hearth batch 5; footer.odin): one producer, doc_footer_layout,
+	// read by this draw, the click, the pointer cursor, the keyboard and the driver.
+	footer_draw(dl, text, rc.app, doc, w, h, rc.window != nil && rc.window.kbd_nav)
 
 	// The palette is modal (UI spec 7.1): last, so its Scrim dims everything
 	// under it -- the find bar and the status bar included, which drew after it

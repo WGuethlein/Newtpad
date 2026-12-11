@@ -5934,12 +5934,13 @@ when NEWTPAD_TESTS {
 		defer app_destroy(&k.app)
 		d := k.doc
 		cells :: proc(k: ^Fk_Doc, t: ^plat.Text) -> (lncol, count: string, accent: bool) {
-			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&k.app, k.doc, t, 1280, 900, &b)
-			for c, i in L.cells {
-				if strings.has_prefix(c.label, "Ln") || strings.has_prefix(c.label, "Col") {lncol = c.label}
-				if strings.contains(c.label, "selected") || strings.has_suffix(c.label, "lines") {count = c.label}
-				if i == L.accent {accent = true}
+			// The footer (Hearth batch 5): the position cell, and the selection cell
+			// -- or, with none, the filter's "N of M lines" cell.
+			F := doc_footer_layout(&k.app, k.doc, t, 1280, 900)
+			for c in F.cells {
+				if c.kind == .Position {lncol = c.label}
+				if c.kind == .Selection {count, accent = c.label, true}
+				if c.kind == .Filter && count == "" {count = c.label}
 			}
 			return
 		}
@@ -10287,10 +10288,8 @@ when NEWTPAD_TESTS {
 			}
 			a: App
 			menu_init(&a.menu)
-			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&a, d, &t, 1280, 900, &b)
-			has := false
-			for c in L.cells {if c.label == "Following" {has = true}}
+			F := doc_footer_layout(&a, d, &t, 1280, 900)
+			has := footer_cell_of(&F, .Following) != nil
 			tf_chk(&bad, has, "the Following cell shows")
 			d.top = 0
 			tf_chk(&bad, !doc_tail_pinned(d, &t), "scrolled up: unpinned")
@@ -10327,62 +10326,54 @@ when NEWTPAD_TESTS {
 			menu_init(&a.menu)
 			W, H, cw := f32(1280), f32(900), f32(7)
 			d.top = doc_max_top(d, &t, d.view_rows)
-			find_cell :: proc(L: Status_Bar) -> int {
-				for c, i in L.cells {if c.label == "Following" {return i}}
+			// The footer (Hearth batch 5): Following is a LEFT cell now (spec §13.1).
+			find_cell :: proc(F: ^Footer) -> int {
+				for c, i in F.cells {if c.kind == .Following {return i}}
 				return -1
 			}
-			b0: [STATUS_CELL_MAX]ui.Button
-			L0 := status_bar_layout(&a, d, &t, W, H, &b0)
-			tf_chk(&bad, find_cell(L0) < 0, "pinned on a file that has never grown: no cell")
+			L0 := doc_footer_layout(&a, d, &t, W, H)
+			tf_chk(&bad, find_cell(&L0) < 0, "pinned on a file that has never grown: no cell")
 			tf_append(path, transmute([]u8)tf_lines(100, 103))
 			tf_merge(d, &t)
-			b1: [STATUS_CELL_MAX]ui.Button
-			L1 := status_bar_layout(&a, d, &t, W, H, &b1)
-			fi := find_cell(L1)
-			tf_chk(&bad, fi >= 0 && L1.follow == fi && fi == L1.left_n, fmt.tprintf("grown and pinned: the cell shows, leftmost in the right group (at %d, follow %d)", fi, L1.follow))
+			L1 := doc_footer_layout(&a, d, &t, W, H)
+			fi := find_cell(&L1)
+			tf_chk(&bad, fi >= 0 && fi < L1.nleft, fmt.tprintf("grown and pinned: the cell shows, on the left side (at %d of %d left)", fi, L1.nleft))
 			d.top = 0
-			b2: [STATUS_CELL_MAX]ui.Button
-			L2 := status_bar_layout(&a, d, &t, W, H, &b2)
-			tf_chk(&bad, find_cell(L2) < 0 && L2.follow < 0, "scrolled up: the cell is gone")
+			L2 := doc_footer_layout(&a, d, &t, W, H)
+			tf_chk(&bad, find_cell(&L2) < 0, "scrolled up: the cell is gone")
 			// Every other cell, in the same place, with and without it.
 			same := len(L1.cells) == len(L2.cells) + 1
 			if same {
-				j := 0
 				for c, i in L1.cells {
 					if i == fi {continue}
-					o := L2.cells[j]
-					j += 1
+					o := footer_cell_of(&L2, c.kind)
 					// Ln/Col reads the caret, not the view, so its LABEL is stable here too.
-					if c.x != o.x || c.y != o.y || c.w != o.w || c.h != o.h || c.label != o.label {same = false}
+					if o == nil || c.o.hit != o.o.hit || c.label != o.label {same = false}
 				}
 			}
 			tf_chk(&bad, same, "...and no other cell's rectangle changed between the two")
 
-			// §13 gives a colour of its own to the selection count and `Saved` only.
-			fl := find_cell(L1)
-			role_ok := fl >= 0
-			for _, i in L1.cells {if i != L1.accent && i != L1.success && status_cell_role(L1, i) != status_cell_role(L1, fl) {role_ok = false}}
-			tf_chk(&bad, role_ok && status_cell_role(L1, fl) == .Text_Muted, fmt.tprintf("the cell is drawn in the ordinary cells' role (%v)", status_cell_role(L1, fl) if fl >= 0 else Color_Role.Text_Muted))
+			// §13 gives a colour of its own to the selection count and Saved only.
+			tf_chk(&bad, fi >= 0 && L1.cells[fi].role == .Text_Muted, "the cell is drawn in the ordinary cells' role")
 
 			// A click on it is "stop following": one page up, which unpins, and
-			// the cell goes away. Driven through status_cell_at and
+			// the cell goes away. Driven through footer_cell_at, footer_activate and
 			// command_dispatch, the frame loop's own route.
 			d.top = doc_max_top(d, &t, d.view_rows)
-			b3: [STATUS_CELL_MAX]ui.Button
-			L3 := status_bar_layout(&a, d, &t, W, H, &b3)
-			ci := find_cell(L3)
+			L3 := doc_footer_layout(&a, d, &t, W, H)
+			ci := find_cell(&L3)
 			if ci >= 0 {
-				c := L3.cells[ci]
-				cmd := status_cell_at(&a, d, &t, W, H, c.x + c.w * 0.5, c.y + c.h * 0.5)
+				h := L3.cells[ci].o.hit
+				c, seg := footer_cell_at(&L3, h.x + h.w * 0.5, h.y + h.h * 0.5)
 				append(&a.docs, d)
 				a.active = 0
 				dummy: plat.Window
 				top0 := d.top
+				cmd := footer_activate(&a, d, c, seg, W, false)
 				command_dispatch(cmd, {}, &a, &dummy, &t, d.view_rows)
 				clear(&a.docs)
-				b4: [STATUS_CELL_MAX]ui.Button
-				L4 := status_bar_layout(&a, d, &t, W, H, &b4)
-				tf_chk(&bad, cmd == .Page_Up && d.top < top0 && !doc_tail_pinned(d, &t) && find_cell(L4) < 0, fmt.tprintf("a click runs %v: the view moved up a page (%d -> %d), unpinned, and the cell is gone", cmd, top0, d.top))
+				L4 := doc_footer_layout(&a, d, &t, W, H)
+				tf_chk(&bad, cmd == .Page_Up && d.top < top0 && !doc_tail_pinned(d, &t) && find_cell(&L4) < 0, fmt.tprintf("a click runs %v: the view moved up a page (%d -> %d), unpinned, and the cell is gone", cmd, top0, d.top))
 			} else {
 				tf_chk(&bad, false, "precondition: the cell is there to click")
 			}
@@ -10399,10 +10390,8 @@ when NEWTPAD_TESTS {
 			menu_init(&a.menu)
 			tf_append(path, transmute([]u8)tf_lines(3, 5))
 			tf_merge(d, &t)
-			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&a, d, &t, 1280, 900, &b)
-			has := false
-			for c in L.cells {if c.label == "Following" {has = true}}
+			F := doc_footer_layout(&a, d, &t, 1280, 900)
+			has := footer_cell_of(&F, .Following) != nil
 			tf_chk(&bad, d.tail_grown && doc_tail_pinned(d, &t) && !has, "grown and trivially at its bottom, but it fits the view: no cell")
 		}
 
@@ -20254,14 +20243,13 @@ when NEWTPAD_TESTS {
 			if dl := table_choose_delim(d); dl != info.delim {append(&why, fmt.tprintf("table_choose_delim %q, want %q", rune(dl), rune(info.delim)))}
 		}
 		// The language cell: the type's name, and the command it runs.
-		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(a, d, mt, 1600, 900, &buf)
-		cell := -1
-		for c, i in L.cells {if c.label == info.name {cell = i}}
-		if cell < 0 {
-			append(&why, fmt.tprintf("no status cell reads %q", info.name))
-		} else if Command_Id(L.cells[cell].tag) != FT_CELL_COMMAND {
-			append(&why, fmt.tprintf("the %q cell runs %v", info.name, Command_Id(L.cells[cell].tag)))
+		// The footer (Hearth batch 5): the type cell opens the type flyout.
+		F := doc_footer_layout(a, d, mt, 1600, 900)
+		tc := footer_cell_of(&F, .Type)
+		if tc == nil || tc.label != info.name {
+			append(&why, fmt.tprintf("no footer type cell reads %q", info.name))
+		} else if !tc.flyout {
+			append(&why, fmt.tprintf("the %q cell opens no flyout", info.name))
 		}
 		// app_activate started the lex index: it runs exactly for a stateful lexer
 		// on an unmapped file.
@@ -20272,10 +20260,6 @@ when NEWTPAD_TESTS {
 		if !ok {bad^ += 1}
 		fmt.printfln("  %-4s %s -> %s%s", "ok" if ok else "FAIL", label, FILE_TYPES[t].name, "" if ok else fmt.tprintf("  [%s]", strings.join(why[:], "; ", context.temp_allocator)))
 	}
-
-	// The command the language cell runs: the File Type picker.
-	@(private = "file")
-	FT_CELL_COMMAND :: Command_Id.Set_File_Type
 
 	@(private = "file")
 	ft_seam_app :: proc(a: ^App, d: ^Document) {
@@ -22519,15 +22503,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							append(&label_boxes, len(boxes))
 							append(&boxes, Seam_Box{TB.over.x, TB.over.y, TB.over.w, TB.over.h, "+N", false})
 						}
-						cbuf: [STATUS_CELL_MAX]ui.Button
-						L := status_bar_layout(&app, doc, &h.text, Wf, Hf, &cbuf)
-						// The cell's LABEL area, inset by its padding on both sides
-						// (ui.Button pads symmetrically): a label sized short by its
-						// producer runs into the padding long before the next cell.
-						for c, k in L.cells {
-							inset := c.tx - c.x
+						F := doc_footer_layout(&app, doc, &h.text, Wf, Hf)
+						// The cell's LABEL area: from the label's left by the room the
+						// producer gave it (label_w), a segment's box for a switch.
+						for c, k in F.cells {
+							if c.nseg > 0 {
+								for s in 0 ..< c.o.nseg {
+									sg := c.o.segs[s]
+									append(&label_boxes, len(boxes))
+									append(&boxes, Seam_Box{sg.x, sg.y, sg.w, sg.h, fmt.tprintf("footer switch %d seg %d %q", k, s, c.segs[s]), true})
+								}
+								continue
+							}
 							append(&label_boxes, len(boxes))
-							append(&boxes, Seam_Box{c.tx, c.y, c.w - 2 * inset, c.h, fmt.tprintf("status cell %d %q", k, c.label), true})
+							append(&boxes, Seam_Box{c.o.tx, c.o.box.y, c.o.label_w, c.o.box.h, fmt.tprintf("footer cell %d %q", k, c.label), true})
 						}
 					case .Find:
 						sc := find_scope(&app)
@@ -26052,10 +26041,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	@(private = "file")
 	sl_cell :: proc(d: ^Document, mt: ^plat.Text) -> string {
 		a: App
-		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(&a, d, mt, 1280, 900, &buf)
-		if len(L.cells) == 0 {return ""}
-		return L.cells[0].label
+		F := doc_footer_layout(&a, d, mt, 1280, 900)
+		if c := footer_cell_of(&F, .Position); c != nil {return c.label}
+		return ""
 	}
 
 	// The number in an `Ln N, Col C` / `Ln ~N, Col C` cell, and whether it had a `~`.
@@ -26467,9 +26455,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// the event: which tabs get the look, what it records, what it says.
 	@(private = "file")
 	pm_has_cell :: proc(a: ^App, d: ^Document, mt: ^plat.Text, label: string) -> bool {
-		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(a, d, mt, 1280, 900, &buf)
-		for c in L.cells {if strings.trim_space(c.label) == label {return true}}
+		F := doc_footer_layout(a, d, mt, 1280, 900)
+		for c in F.cells {if strings.trim_space(c.label) == label {return true}}
 		return false
 	}
 
@@ -51681,9 +51668,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("metricstest", bad)
 		}
 
-		// `newtpad statusbartest` -- UI spec 13's bar, end to end: three cells on the
-		// left, the divider rule, the drop order, the selection cell, `Saved`, and an
-		// error taking the whole bar.
+		// `newtpad statusbartest` -- UI spec 13's footer (Hearth batch 5), end to end:
+		// the quiet set, the hover reveal that moves no rest cell, the unusual rule,
+		// the selection cell, `Saved`, an error taking the whole bar, the seam at four
+		// scales, the narrow rule, the flyouts' anchors and actions, F6, and where
+		// every fact the old status bar showed lives now.
 		//
 		// Moved out of metricstest 2026-08-05, when the left group became cells and
 		// the producer grew to own the whole bar. One argument and non-zero on
@@ -51695,519 +51684,520 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					if !ok {bad^ += 1}
 					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
 				}
-				// A real document, not a zeroed one: the size cell, the line count and
-				// the selection's line span are all read off the piece table, and a
-				// zero-length buffer silently removes the size cell from every case
-				// below -- which is how a block like this passes vacuously.
+				require_scratch_session("statusbartest") // the tab-size row saves settings
+				// A real document, not a zeroed one: the Info cell's line count and size
+				// and the selection's line span are all read off the piece table.
 				src := "alpha\nbeta\ngamma\ndelta\nepsilon\n"
 				cbytes := make([]u8, len(src))
 				copy(cbytes, transmute([]u8)src)
 				sd := doc_from_content(cbytes, "fixture.txt", .UTF8)
 				defer doc_close(&sd)
-				// doc_from_content leaves it dirty, and the dirty marker rides in the
-				// count cell -- so every label assertion below would carry a trailing
-				// " *". Cleared here and asserted on its own terms further down.
 				sd.modified = false
+				sd.eol = .LF
+				doc_index_start(&sd)
+				for !doc_index_done(&sd) && !doc_index_faulted(&sd) {time.sleep(time.Millisecond)}
 				a: App
 				menu_init(&a.menu)
 				UI_SCALE = 1
 				W, H := f32(1280), f32(900)
-				cw := f32(7)
-				// A real Text: the producer needs it for the cursor column, the tab
-				// width cell and the atlas warning. A zero Text measures the left group
-				// at the wrong width and silently changes which cells this block sees.
 				mt: plat.Text
 				plat.text_load_faces(&mt)
-				buf: [STATUS_CELL_MAX]ui.Button
-				by := H - doc_bottom_bar_h(&sd) * 0.5 // the bar's vertical middle
+				fs := STATUS_FIGURE_SPACE
+				kinds_of :: proc(F: ^Footer) -> bit_set[Footer_Kind] {
+					s: bit_set[Footer_Kind]
+					for c in F.cells {s += {c.kind}}
+					return s
+				}
 
 				// -- 0. the slot padding is one digit wide (Hearth batch 2) -----------
-				//
-				// The numeric slots pad with FIGURE SPACE now that the bar is Segoe UI:
-				// a space is about half a digit there, so space padding stopped holding
-				// a cell's width as a digit was added. The whole scheme rests on two
-				// measurements -- every digit one advance (spec §2.5: Segoe UI's
-				// figures are tabular) and U+2007 that same advance -- so assert them
-				// on the face actually loaded, at the bar's own size.
 				{
 					d0 := chrome_text_w(&mt, "0", UI_SMALL_PX)
-					fs := chrome_text_w(&mt, STATUS_FIGURE_SPACE, UI_SMALL_PX)
+					fw := chrome_text_w(&mt, STATUS_FIGURE_SPACE, UI_SMALL_PX)
 					same := true
 					for dch in ([]string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}) {
 						if chrome_text_w(&mt, dch, UI_SMALL_PX) != d0 {same = false}
 					}
 					sb_chk(&bad, same, fmt.tprintf("every digit is one advance in the chrome face (%.3f)", d0))
-					sb_chk(&bad, fs == d0, fmt.tprintf("U+2007 FIGURE SPACE is a digit's width (%.3f vs %.3f)", fs, d0))
+					sb_chk(&bad, fw == d0, fmt.tprintf("U+2007 FIGURE SPACE is a digit's width (%.3f vs %.3f)", fw, d0))
 				}
 
-				// -- 1. the left group is three cells, and only one of them acts ------
-				L := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-				sb_chk(&bad, L.left_n == 3, fmt.tprintf("the left group is 3 cells (%d)", L.left_n))
-				cmds := 0
-				for i in 0 ..< L.left_n {
-					if Command_Id(L.cells[i].tag) != .None {cmds += 1}
-				}
-				sb_chk(&bad, cmds == 1 && Command_Id(L.cells[0].tag) == .Goto_Line, fmt.tprintf("only Ln/Col acts, and it opens Go To Line (%d with a command, first=%v)", cmds, Command_Id(L.cells[0].tag)))
-				sb_chk(&bad, len(L.cells) == L.left_n + 4, fmt.tprintf("plus the right group's four: %d cells total", len(L.cells)))
-				// The left group starts flush left at the padding, not at 0 -- the box
-				// begins at 0 and the LABEL is inset by it.
-				sb_chk(&bad, L.cells[0].x == 0 && L.cells[0].tx == sx(12), fmt.tprintf("the first box is flush left and its label is inset 12px (x=%.0f tx=%.0f)", L.cells[0].x, L.cells[0].tx))
+				// -- 1. QUIET: position and type always; the rest only when unusual ----
+				L := doc_footer_layout(&a, &sd, &mt, W, H)
+				k := kinds_of(&L)
+				sb_chk(&bad, k == {.Position, .Type}, fmt.tprintf("a clean UTF-8 / LF / space-indented file shows position and type only (%v)", k))
+				pc := footer_cell_of(&L, .Position)
+				sb_chk(&bad, pc != nil && pc.cmd == .Goto_Line, "the position cell opens Go to line")
+				sb_chk(&bad, pc != nil && pc.o.box.x + pc.o.box.w == W - footer_metrics().pad_r, "...and is the rightmost cell, flush on the padding")
+				sb_chk(&bad, L.bar.h == sx(28) && L.bar.y == H - sx(28), fmt.tprintf("the footer is 28 tall along the bottom (%v)", L.bar))
 
 				// -- 1b. THE CELLS DO NOT RESIZE AS THE CARET MOVES -------------------
-				//
-				// §13 wants "a fixed home for each, so your eye learns where to look".
-				// Col changes on ordinary typing, and while the numbers were printed
-				// unpadded one more digit widened cell 0, which pushed cells 1-2 AND
-				// all six dividers across by an advance. The old single text run only
-				// moved trailing text, so the cells made a pre-existing wobble obvious.
-				//
-				// Asserted as an EXACT EQUALITY of every box across a set of caret
-				// positions that cross digit boundaries in both Ln and Col -- not a
-				// tolerance, because the value is derivable and a tolerance is what
-				// something drifts into (HANDOFF §7).
 				{
 					wide := "x"
 					for _ in 0 ..< 200 {wide = fmt.tprintf("%sx", wide)}
 					big := fmt.tprintf("%s%c%s%c", wide, '\n', wide, '\n')
-					for _ in 0 ..< 4 {big = fmt.tprintf("%s%s", big, big)} // 32 long lines
+					for _ in 0 ..< 4 {big = fmt.tprintf("%s%s", big, big)}
 					bb := make([]u8, len(big))
 					copy(bb, transmute([]u8)big)
 					wd := doc_from_content(bb, "wide.txt", .UTF8)
 					defer doc_close(&wd)
 					wd.modified = false
-					// Let the index finish first. doc_line_count GROWS while the
-					// background worker runs, and the Ln slot is sized from it -- so a
-					// racing fixture measures a bar that is legitimately changing and
-					// reports it as the defect this asserts against. (The floor in
-					// status_bar_layout is what makes that stable in the product; this
-					// is about measuring the steady state.)
+					wd.eol = .LF
 					doc_index_start(&wd)
 					for !doc_index_done(&wd) && !doc_index_faulted(&wd) {time.sleep(time.Millisecond)}
-					ref: [STATUS_CELL_MAX]ui.Button
-					Lr := status_bar_layout(&a, &wd, &mt, W, H, &ref)
+					Lr := doc_footer_layout(&a, &wd, &mt, W, H)
 					moved, worst := 0, 0
-					// Caret positions straddling Col 9/10 and 99/100, on lines either
-					// side of Ln 9/10.
 					for pos in ([]int{0, 8, 9, 10, 98, 99, 100, 1200, 1210, 2100, 2110}) {
 						wd.cursor, wd.anchor = min(pos, wd.pt.length), min(pos, wd.pt.length)
-						pbuf: [STATUS_CELL_MAX]ui.Button
-						Lp := status_bar_layout(&a, &wd, &mt, W, H, &pbuf)
-						if len(Lp.cells) != len(Lr.cells) {moved += 1; continue}
-						for c, i in Lp.cells {
-							if c.x != Lr.cells[i].x || c.w != Lr.cells[i].w {
-								moved += 1
-								worst = pos
-							}
-						}
+						Lp := doc_footer_layout(&a, &wd, &mt, W, H)
+						if len(Lp.cells) != len(Lr.cells) {moved += 1;continue}
+						for c, i in Lp.cells {if c.o.hit != Lr.cells[i].o.hit {moved += 1;worst = pos}}
 					}
 					sb_chk(&bad, moved == 0, fmt.tprintf("no cell moves or resizes as the caret crosses digit boundaries (%d, worst at byte %d)", moved, worst))
-					// ...and the slot is sized from the DOCUMENT, so a file with more
-					// lines gets a wider one. Otherwise "no movement" could be had by
-					// printing nothing.
-					// ...and past the floor the slot GROWS with the document, so "no
-					// movement" cannot be had by printing a constant. Compared against a
-					// synthetic line count above the floor rather than a real 10k-line
-					// fixture, which would cost a second of indexing for one number.
 					wd.cursor = 0
-					n1 := status_bar_layout(&a, &wd, &mt, W, H, &ref).cells[0].w
+					n1 := footer_cell_of(&Lr, .Position).o.box.w
 					wd.nl_delta += 20000
-					n2 := status_bar_layout(&a, &wd, &mt, W, H, &ref).cells[0].w
+					L2 := doc_footer_layout(&a, &wd, &mt, W, H)
+					n2 := footer_cell_of(&L2, .Position).o.box.w
 					wd.nl_delta -= 20000
-					sb_chk(&bad, n2 > n1, fmt.tprintf("...and past the floor the Ln slot grows with the document (%.0f wide at 5 digits vs %.0f at the floor)", n2, n1))
+					sb_chk(&bad, n2 > n1, fmt.tprintf("...and past the floor the Ln slot grows with the document (%.0f vs %.0f)", n2, n1))
 				}
 
-				// -- 2. the divider rule, as a COUNT rather than a bound --------------
-				//
-				// §13's mockup gives every cell `border-left: 1px solid #322d28` and
-				// only the bar's very first has none -- the right group's leading cell
-				// carries one, floating mid-bar. The register recorded it as "the first
-				// cell in each group has none", which is a different rule and would
-				// have dropped that one. Counted, so "some dividers exist" cannot pass.
-				divs := 0
-				for _, i in L.cells {
-					if status_divider(L, i) {divs += 1}
+				// -- 2. REVEALED: hover cells appear LEFT of every rest cell, and no rest
+				// cell moves. At 100/125/150/200 %, from 1600 down to the 360 minimum.
+				// This is the owner's no-jump rule, checked on the product's producer.
+				{
+					// A Markdown file too: its switch is a REST cell that the spec lists after
+					// the hover cells, so laying the right side in spec order would put the hover
+					// cells to its right and push it left on hover.
+					mnb := transmute([]u8)strings.clone("# Notes\n\nSome text.\n")
+					mdn := doc_from_content(mnb, "notes.md", .UTF8)
+					defer doc_close(&mdn)
+					// ...with an unusual encoding and line endings, so the right side
+					// has rest cells that MAY drop as well as ones that never do: the
+					// first version of this producer dropped them on hover at ~365 px,
+					// because the left side's hover cell raised the floor they measure
+					// against.
+					mdn.enc, mdn.eol = .CP1252, .Mixed
+					doc_type_set(&mdn, .Markdown, .User)
+					saved_scale := UI_SCALE
+					moved, inside, laps, missing, checked := 0, 0, 0, 0, 0
+					worst := ""
+					for scale in ([]f32{1, 1.25, 1.5, 2}) {
+						UI_SCALE = scale
+						STATUS_BAR_H = sx(STATUS_BAR_H_96)
+						for wpx := 1600; wpx >= 360; wpx -= 1 {
+							for hh in ([]f32{900, 320}) {for dd in ([]^Document{&sd, &mdn}) {
+								a.footer.over = false
+								Q := doc_footer_layout(&a, dd, &mt, f32(wpx), hh)
+								a.footer.over = true
+								R := doc_footer_layout(&a, dd, &mt, f32(wpx), hh)
+								a.footer.over = false
+								checked += 1
+								rest_min := f32(wpx)
+								for q in Q.cells {
+									if q.o.i >= 0 && q.kind >= .Position {rest_min = min(rest_min, q.o.hit.x)}
+									r := footer_cell_of(&R, q.kind)
+									if r == nil {missing += 1;worst = fmt.tprintf("%v gone at %d @%.2f", q.kind, wpx, scale);continue}
+									if r.o.hit.x != q.o.hit.x || (q.kind >= .Position && r.o.hit.w != q.o.hit.w) {moved += 1;worst = fmt.tprintf("%v moved at %d @%.2f", q.kind, wpx, scale)}
+								}
+								for r in R.cells {
+									if footer_cell_of(&Q, r.kind) == nil && r.kind >= .Position && r.o.hit.x + r.o.hit.w > rest_min {inside += 1}
+								}
+								for i in 0 ..< len(R.cells) {
+									for j in i + 1 ..< len(R.cells) {
+										x, y := R.cells[i].o.hit, R.cells[j].o.hit
+										if x.x < y.x + y.w && y.x < x.x + x.w {laps += 1}
+									}
+								}
+							}}
+						}
+					}
+					UI_SCALE = saved_scale
+					STATUS_BAR_H = sx(STATUS_BAR_H_96)
+					sb_chk(&bad, moved == 0 && missing == 0, fmt.tprintf("revealing the hover cells moves no cell shown at rest (%d moved, %d gone of %d layouts; %s)", moved, missing, checked, worst))
+					sb_chk(&bad, inside == 0, fmt.tprintf("...because every hover cell sits left of every rest cell (%d inside)", inside))
+					sb_chk(&bad, laps == 0, fmt.tprintf("...and no two cells overlap when revealed (%d pairs)", laps))
+					a.footer.over = true
+					R := doc_footer_layout(&a, &sd, &mt, W, H)
+					a.footer.over = false
+					rk := kinds_of(&R)
+					sb_chk(&bad, rk >= {.Enc, .Eol, .Tab, .Info}, fmt.tprintf("revealed at 1280: encoding, line endings, tab size and the line count / size cell (%v)", rk))
+					a.footer.over = true
+					S := doc_footer_layout(&a, &sd, &mt, 360, 240)
+					a.footer.over = false
+					sb_chk(&bad, kinds_of(&S) & {.Enc, .Eol, .Tab, .Info} == {}, "below 300 px tall the hover cells stay hidden even on hover (spec §5)")
+					// The 1 s linger: just left, still revealed; 1 s later, not.
+					a.footer.over, a.footer.left_ok, a.footer.left_at = false, true, app_now()
+					sb_chk(&bad, footer_revealed(&a, H), "the hover cells linger after the pointer leaves")
+					a.footer.left_at = {}
+					sb_chk(&bad, !footer_revealed(&a, H), "...and go once the second is up")
+					a.footer.left_ok = false
 				}
-				sb_chk(&bad, divs == len(L.cells) - 1, fmt.tprintf("a divider at every cell but the first (%d for %d cells)", divs, len(L.cells)))
-				sb_chk(&bad, !status_divider(L, 0), "...and specifically not on the first")
-				sb_chk(&bad, status_divider(L, L.left_n), "...and specifically ON the right group's leading cell")
 
-				// -- 3. the selection cell -------------------------------------------
+				// -- 3. UNUSUAL facts show at rest (the owner's rule) -------------------
+				{
+					sd.enc = .CP1252
+					U := doc_footer_layout(&a, &sd, &mt, W, H)
+					sb_chk(&bad, footer_cell_of(&U, .Enc) != nil, "an encoding other than UTF-8 shows at rest")
+					sd.enc = .UTF8
+					sd.eol = .Mixed
+					U = doc_footer_layout(&a, &sd, &mt, W, H)
+					ec := footer_cell_of(&U, .Eol)
+					sb_chk(&bad, ec != nil && ec.role == .Warning && ec.label == "Mixed", "mixed line endings show at rest, in Warning")
+					sd.eol = .LF
+					tb := transmute([]u8)strings.clone("\tone\n\ttwo\n\t\tthree\n")
+					td := doc_from_content(tb, "tabs.txt", .UTF8)
+					defer doc_close(&td)
+					td.eol = .LF
+					U = doc_footer_layout(&a, &td, &mt, W, H)
+					tc := footer_cell_of(&U, .Tab)
+					sb_chk(&bad, tc != nil && tc.role == .Text_Muted, fmt.tprintf("a tab-indented file shows its tab size at rest (%q)", tc.label if tc != nil else ""))
+					mb := transmute([]u8)strings.clone("\tone\n  two\n")
+					md := doc_from_content(mb, "mixed.txt", .UTF8)
+					defer doc_close(&md)
+					md.eol = .LF
+					U = doc_footer_layout(&a, &md, &mt, W, H)
+					tc = footer_cell_of(&U, .Tab)
+					sb_chk(&bad, tc != nil && tc.role == .Warning, "mixed tab and space indentation shows at rest, in Warning")
+					// The cache follows an edit: replace the tabs, and the cell goes quiet.
+					md.cursor, md.anchor = 0, md.pt.length
+					doc_insert_text(&md, transmute([]u8)string("  one\n  two\n"))
+					U = doc_footer_layout(&a, &md, &mt, W, H)
+					sb_chk(&bad, footer_cell_of(&U, .Tab) == nil, "...and an edit that removes the tabs makes it quiet again")
+				}
+
+				// -- 4. the selection cell -------------------------------------------
 				sd.anchor, sd.cursor = 0, 11 // "alpha\nbeta\n"
-				L2 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-				sb_chk(&bad, L2.accent == 1, fmt.tprintf("the selection cell is the second, in accent (accent=%d)", L2.accent))
-				sb_chk(&bad, L2.cells[1].label == "  11 selected,  2 lines", fmt.tprintf("...and carries both numbers, right-aligned in their slots: %q", L2.cells[1].label))
-				accents := 0
-				for _, i in L2.cells {
-					if i == L2.accent {accents += 1}
-				}
-				sb_chk(&bad, accents == 1, fmt.tprintf("exactly one cell is accent (%d)", accents))
-				// A selection ending on a newline spans the lines it covers, not one
-				// more: the trailing \n terminates the second line rather than starting
-				// a third.
-				sd.anchor, sd.cursor = 0, 6 // "alpha\n"
-				L3 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-				sb_chk(&bad, L3.cells[1].label == "   6 selected,  1 lines", fmt.tprintf("a selection ending on \\n does not gain a line: %q", L3.cells[1].label))
-				// The dirty marker rides with the count it qualifies. §4 gives every tab
-				// a RESERVED dirty slot, so the fact is already on screen -- this is the
-				// one element of the bar §13's mockup does not account for, kept rather
-				// than removed as an unasked-for change.
-				sd.modified = true
-				Lm := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-				sb_chk(&bad, strings.has_suffix(Lm.cells[1].label, " *"), fmt.tprintf("a modified buffer marks the count cell: %q", Lm.cells[1].label))
-				sd.modified = false
-
-				// ...AND THE CELL DOES NOT RESIZE AS THE SELECTION GROWS, which is the
-				// whole reason both numbers are slotted. These change on every frame of
-				// a drag, so an unpadded cell shuffled the size cell and its divider
-				// continuously while you dragged. Swept across selection lengths that
-				// cross the digit boundaries the floor covers.
+				L2 := doc_footer_layout(&a, &sd, &mt, W, H)
+				sc := footer_cell_of(&L2, .Selection)
+				want := fmt.tprintf("%s%s11 selected, %s2 lines", fs, fs, fs)
+				sb_chk(&bad, sc != nil && sc.role == .Accent && sc.label == want, fmt.tprintf("the selection cell, in accent, carries both numbers in their slots: %q", sc.label if sc != nil else ""))
+				sb_chk(&bad, sc != nil && L2.nleft >= 1 && L2.cells[0].kind == .Selection, "...on the left side")
 				{
 					sd.anchor, sd.cursor = 0, 1
-					sbuf: [STATUS_CELL_MAX]ui.Button
-					ref := status_bar_layout(&a, &sd, &mt, W, H, &sbuf)
-					refw := ref.cells[1].w
+					ref := doc_footer_layout(&a, &sd, &mt, W, H)
+					refw := footer_cell_of(&ref, .Selection).o.box.w
 					moved := 0
 					for n in ([]int{2, 9, 10, 11, 25, 30}) {
 						sd.cursor = min(n, sd.pt.length)
-						pbuf: [STATUS_CELL_MAX]ui.Button
-						Lp := status_bar_layout(&a, &sd, &mt, W, H, &pbuf)
-						if Lp.cells[1].w != refw {moved += 1}
+						Lp := doc_footer_layout(&a, &sd, &mt, W, H)
+						if c := footer_cell_of(&Lp, .Selection); c == nil || c.o.box.w != refw {moved += 1}
 					}
-					sb_chk(&bad, moved == 0, fmt.tprintf("the selection cell keeps its width as the selection grows (%d of 6 widths differed from %.0f)", moved, refw))
-					sd.anchor, sd.cursor = 0, 11
+					sb_chk(&bad, moved == 0, fmt.tprintf("the selection cell keeps its width as the selection grows (%d of 6 differed)", moved))
 				}
-
-				// -- 4. the size cell survives a selection (Wyatt, 2026-08-05) --------
-				sb_chk(&bad, L2.left_n == 3, fmt.tprintf("the size cell survives a selection (%d left cells)", L2.left_n))
 				sd.anchor, sd.cursor = 0, 0
-				// ...and is dropped, not zeroed, on an empty buffer. "0 B" beside
-				// "1 lines" on a fresh scratch tab is noise, and the left group never
-				// drops, so anything put there is on screen forever.
-				{
-					ed: Document
-					ed.kind = .Text
-					Le := status_bar_layout(&a, &ed, &mt, W, H, &buf)
-					sb_chk(&bad, Le.left_n == 2, fmt.tprintf("an empty buffer has no size cell (%d left cells)", Le.left_n))
-				}
 
 				// -- 5. `Saved` ------------------------------------------------------
 				app_note(&a, "Saved", .Success)
-				Ls := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-				sb_chk(&bad, Ls.success == Ls.left_n, fmt.tprintf("`Saved` is the right group's LEADING cell (success=%d, left_n=%d)", Ls.success, Ls.left_n))
-				sb_chk(&bad, Ls.success >= 0 && Ls.cells[Ls.success].label == "Saved", fmt.tprintf("...and says so: %q", Ls.cells[Ls.success].label if Ls.success >= 0 else ""))
-				sb_chk(&bad, len(Ls.cells) == len(L.cells) + 1, fmt.tprintf("...and is an extra cell, not a replacement (%d vs %d)", len(Ls.cells), len(L.cells)))
-				// Gone when its window closes. The zero Tick predates process start, so
-				// it reads as already-expired -- the same trick app_notice_active's own
-				// comment describes, and it avoids a 1.5s sleep in a test.
+				Ls := doc_footer_layout(&a, &sd, &mt, W, H)
+				svc := footer_cell_of(&Ls, .Saved)
+				sb_chk(&bad, svc != nil && svc.role == .Success && svc.label == "Saved" && Ls.cells[0].kind == .Saved, "`Saved` is the left side's first cell, in Success")
 				a.notice_started = {}
-				Lx := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-				sb_chk(&bad, Lx.success < 0 && len(Lx.cells) == len(L.cells), fmt.tprintf("...and is gone once its 1.5s is up (success=%d, %d cells)", Lx.success, len(Lx.cells)))
-				// It is .Success, so it must NOT also be drawn as the centred .Info
-				// notice -- that would put "Saved" on the bar twice.
+				Lx := doc_footer_layout(&a, &sd, &mt, W, H)
+				sb_chk(&bad, footer_cell_of(&Lx, .Saved) == nil, "...and is gone once its 1.5 s is up")
 				app_note(&a, "Saved", .Success)
-				sb_chk(&bad, !app_notice_active(&a) && app_saved_active(&a), fmt.tprintf("a Success notice is not ALSO the centred transient (info=%v saved=%v)", app_notice_active(&a), app_saved_active(&a)))
-
-				// -- 6. `Saved` outlives every other cell as the window narrows -------
-				//
-				// §5 never ranked it because it did not exist. It is transient and
-				// self-clearing, so keeping it costs at most 1.5s of one other cell,
-				// while dropping it loses the confirmation on exactly the narrow window
-				// where the tab's asterisk is hardest to see.
-				{
-					last_saved, last_any := -1, -1
-					for wpx := 1600; wpx >= 320; wpx -= 4 {
-						Ln := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &buf)
-						if Ln.success >= 0 {last_saved = wpx}
-						if len(Ln.cells) > Ln.left_n {last_any = wpx}
-					}
-					sb_chk(&bad, last_saved >= 0 && last_saved <= last_any, fmt.tprintf("`Saved` survives to the narrowest width any right cell does (%d vs %d)", last_saved, last_any))
-				}
+				sb_chk(&bad, !app_notice_active(&a) && app_saved_active(&a), "a Success notice is not ALSO the centred transient")
 				a.notice_started = {}
 				app_note(&a, "", .Info)
 
-				// -- 7. an error takes the WHOLE bar and suppresses every cell --------
+				// -- 6. an error takes the WHOLE bar and suppresses every cell --------
 				app_error(&a, "Could not save: file is read-only")
-				// FIRST, ON A NON-TEXT TAB, because that is where it was invisible.
-				// The kind gate used to run before the error check, so on Settings or
-				// the font page the producer returned early, the bar drew nothing, and
-				// report_save's modal was already gone. request_close_tab is not gated
-				// on the ACTIVE tab -- the rail's ✕, .Tab_Close_This and
-				// .Tab_Close_Others all reach it -- so a dirty file tab can be saved
-				// and fail while Settings is in front, and the failure reached nobody.
-				{
-					for k in ([]Tab_Kind{.Settings, .Font}) {
-						nk: Document
-						nk.kind = k
-						Lk := status_bar_layout(&a, &nk, &mt, W, H, &buf)
-						sb_chk(&bad, Lk.err != "", fmt.tprintf("an error is visible on a %v tab too -- it belongs to the window, not the document", k))
-					}
+				for tk in ([]Tab_Kind{.Settings, .Font}) {
+					nk: Document
+					nk.kind = tk
+					Lk := doc_footer_layout(&a, &nk, &mt, W, H)
+					sb_chk(&bad, Lk.err != "", fmt.tprintf("an error is visible on a %v tab too", tk))
 				}
-				Le := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-				sb_chk(&bad, Le.err == "Could not save: file is read-only", fmt.tprintf("the error holds the bar: %q", Le.err))
-				sb_chk(&bad, len(Le.cells) == 0, fmt.tprintf("...and no cell exists behind it (%d)", len(Le.cells)))
-				// So nothing is clickable there either -- the draw and the hit-test
-				// cannot disagree about cells that do not exist.
-				sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, W - 40, by) == .None, "...so a click on the bar dispatches nothing")
-				// No timeout: §13 says "until dismissed", and a notice that expired on
-				// its own would drop a failure the user never saw.
+				Le := doc_footer_layout(&a, &sd, &mt, W, H)
+				sb_chk(&bad, Le.err == "Could not save: file is read-only" && len(Le.cells) == 0, fmt.tprintf("the error holds the bar, with no cell behind it (%q, %d)", Le.err, len(Le.cells)))
+				ec, _ := footer_cell_at(&Le, W - 40, H - 10)
+				sb_chk(&bad, ec == nil, "...so a click on the bar hits no cell")
 				a.notice_started = {}
 				sb_chk(&bad, app_error_active(&a), "an error does not expire on a timer")
-				sb_chk(&bad, app_error_dismiss(&a), "...and dismissing it reports that it did something")
-				sb_chk(&bad, !app_error_active(&a) && !app_error_dismiss(&a), "...and a second dismissal is a no-op")
+				sb_chk(&bad, app_error_dismiss(&a) && !app_error_active(&a) && !app_error_dismiss(&a), "dismissing it works once, then is a no-op")
 
-				// -- 8. the frame loop clears an error BEFORE it drains input ---------
-				//
-				// A Ctrl+S that fails raises the error during that same frame's
-				// dispatch, so clearing afterwards would wipe the error the keystroke
-				// just produced and the failure would flash for zero frames. The frame
-				// loop has no message pump under test, so this is a source check for
-				// the same reason tablegridtest's F1 is one -- written as an ORDER
-				// between two landmarks, so a rename does not break it while moving the
-				// clear after the drain does.
+				// -- 7. the frame loop clears an error BEFORE it drains input ---------
 				{
 					msrc := #load("main.odin", string)
 					clear_at := strings.index(msrc, "app_error_dismiss(&app)}")
 					drain_at := strings.index(msrc, "for i in 0 ..< window.char_count {")
-					ordered := clear_at > 0 && drain_at > 0 && clear_at < drain_at
-					sb_chk(&bad, ordered, fmt.tprintf("the error is cleared before input is drained (clear=%d drain=%d)", clear_at, drain_at))
+					sb_chk(&bad, clear_at > 0 && drain_at > 0 && clear_at < drain_at, fmt.tprintf("the error is cleared before input is drained (clear=%d drain=%d)", clear_at, drain_at))
 				}
 
-				// -- 8b. THE WARNING RUN EXISTS AND IS FLAGGED ------------------------
-				//
-				// Five data-safety messages live in `L.msg` -- [RECOVERED COPY], [FILE
-				// DELETED ON DISK], [CHANGED ON DISK], [GLYPH CACHE FULL], [LARGE FILE
-				// - unsaved edits are NOT auto-backed up] -- plus the indexing
-				// progress. NOTHING asserted any of them when this mode was first
-				// written: replacing status_message_run's body with `return ""` deleted
-				// every one and the mode stayed 37/37 green. They are not cells, so the
-				// cell assertions cannot see them, and they are the part of this bar
-				// whose absence actually costs a user something.
+				// -- 8. THE WARNING RUN EXISTS, IS FLAGGED, AND STAYS BETWEEN THE SIDES -
 				{
 					sd.disk_changed = true
-					Lw := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-					sb_chk(&bad, strings.contains(Lw.msg, "CHANGED ON DISK"), fmt.tprintf("the disk-changed warning reaches the bar: %q", Lw.msg))
-					sb_chk(&bad, Lw.warn, "...and colours the group as a warning")
-					// Placed after the left group, not on top of it.
-					last := Lw.cells[Lw.left_n - 1]
-					sb_chk(&bad, Lw.msg_x >= last.x + last.w, fmt.tprintf("...and starts clear of the last left cell (%.0f >= %.0f)", Lw.msg_x, last.x + last.w))
-					// It also has to push the drop: a long warning is exactly when the
-					// right group has to give way, and the bar is widest when something
-					// has gone wrong.
-					sd.recovered = true
-					Lr := status_bar_layout(&a, &sd, &mt, 700, H, &buf)
-					sd.recovered = false
+					Lw := doc_footer_layout(&a, &sd, &mt, W, H)
+					sb_chk(&bad, strings.contains(Lw.msg, "CHANGED ON DISK") && Lw.warn, fmt.tprintf("the disk-changed warning reaches the footer, flagged (%q)", Lw.msg))
+					sb_chk(&bad, Lw.msg_x >= Lw.free.x && Lw.free.x + Lw.free.w <= footer_cell_of(&Lw, .Type).o.hit.x, "...and is placed in the room between the two sides")
 					sd.disk_changed = false
-					Lc := status_bar_layout(&a, &sd, &mt, 700, H, &buf)
-					sb_chk(&bad, len(Lr.cells) < len(Lc.cells), fmt.tprintf("a long warning drops right-group cells (%d with vs %d without)", len(Lr.cells), len(Lc.cells)))
-					// A clean document carries no WARNING. `(indexing N%)` is progress,
-					// not a warning, and a synthetic fixture never runs the indexer --
-					// so this asks for the absence of a bracketed warning rather than
-					// an empty run, which would only have been true by accident.
-					sb_chk(&bad, !Lc.warn && !strings.contains(Lc.msg, "["), fmt.tprintf("...and a clean document has neither (warn=%v msg=%q)", Lc.warn, Lc.msg))
+					Lc := doc_footer_layout(&a, &sd, &mt, W, H)
+					sb_chk(&bad, !Lc.warn && !strings.contains(Lc.msg, "["), fmt.tprintf("...and a clean document has none (%q)", Lc.msg))
 				}
 
 				// -- 9. THE SEAM: what is drawn is what is clickable ------------------
 				//
-				// Sampled at both edges and the middle, because an off-by-one lives at
-				// an edge and nowhere else.
+				// Every shown cell, at both edges and the middle of its box, at four
+				// scales and widths down to 320, answers for itself and nothing else;
+				// the hit is the footer's full height; the draw reads the producer.
 				{
-					Lz := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-					hits, misses := 0, 0
-					for c in Lz.cells {
-						for px in ([]f32{c.x, c.x + c.w * 0.5, c.x + c.w - 1}) {
-							if status_cell_at(&a, &sd, &mt, W, H, px, by) == Command_Id(c.tag) {
-								hits += 1
-							} else {
-								misses += 1
-							}
-						}
-					}
-					sb_chk(&bad, misses == 0, fmt.tprintf("every drawn cell hit-tests to its own command at both edges and the middle (%d/%d)", hits, hits + misses))
-					// BY INDEX, NOT BY COMMAND, AND AT A FRACTIONAL ADVANCE. Three of
-					// the cells carry .None and two more share .Settings_Open, so a
-					// tag comparison passes for a third of the samples whatever the
-					// geometry does -- and at UI_SCALE 1 with cw=7 every width is an
-					// integer, which is the one configuration where the rounding this
-					// is checking cannot diverge at all.
-					//
-					// The bug it caught: the right group stepped by the UNROUNDED
-					// width while button_layout laid the box out at the ROUNDED one,
-					// so adjacent cells overlapped by up to a pixel and a cell's
-					// first pixel column dispatched its LEFT NEIGHBOUR's command --
-					// including a whole-buffer re-decode and a line-ending rewrite.
 					saved_scale := UI_SCALE
-					laps2, worst_w, worst_s := 0, 0, f32(0)
-					for scale in ([]f32{1, 1.25, 1.5, 1.75, 2}) {
+					misses, total := 0, 0
+					worst := ""
+					sd.anchor, sd.cursor = 0, 11
+					sd.enc = .CP1252
+					app_note(&a, "Saved", .Success)
+					for scale in ([]f32{1, 1.25, 1.5, 2}) {
 						UI_SCALE = scale
-						for fcw in ([]f32{6.0, 6.6, 7.34, 8.13, 9.87}) {
-							for wpx := 320; wpx <= 1600; wpx += 3 {
-								fbuf: [STATUS_CELL_MAX]ui.Button
-								Lf := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &fbuf)
-								for i in 1 ..< len(Lf.cells) {
-									if Lf.cells[i].x < Lf.cells[i - 1].x + Lf.cells[i - 1].w {
-										laps2 += 1
-										worst_w, worst_s = wpx, scale
+						STATUS_BAR_H = sx(STATUS_BAR_H_96)
+						for wpx := 1600; wpx >= 320; wpx -= 7 {
+							for rev in ([]bool{false, true}) {
+								a.footer.over = rev
+								F := doc_footer_layout(&a, &sd, &mt, f32(wpx), H)
+								for &c in F.cells {
+									for px in ([]f32{c.o.hit.x, c.o.hit.x + c.o.hit.w * 0.5, c.o.hit.x + c.o.hit.w - 1}) {
+										for py in ([]f32{F.bar.y, F.bar.y + F.bar.h - 1}) {
+											total += 1
+											got, _ := footer_cell_at(&F, px, py)
+											if got != &c {misses += 1;worst = fmt.tprintf("%v at %d @%.2f", c.kind, wpx, scale)}
+										}
 									}
+									if c.o.box.x < 0 || c.o.box.x + c.o.box.w > f32(wpx) {misses += 1;worst = fmt.tprintf("%v off the bar at %d", c.kind, wpx)}
 								}
+								above, _ := footer_cell_at(&F, f32(wpx) - 20, F.bar.y - 1)
+								if above != nil {misses += 1}
 							}
 						}
 					}
+					a.footer.over = false
 					UI_SCALE = saved_scale
-					sb_chk(&bad, laps2 == 0, fmt.tprintf("no cell overlaps its neighbour at any scale or advance (%d, worst w=%d scale=%.2f)", laps2, worst_w, worst_s))
-					// Cells must not overlap, or one swallows the other's clicks. Every
-					// adjacent pair, left to right.
-					laps := 0
-					for i in 1 ..< len(Lz.cells) {
-						if Lz.cells[i].x < Lz.cells[i - 1].x + Lz.cells[i - 1].w {laps += 1}
-					}
-					sb_chk(&bad, laps == 0, fmt.tprintf("no two cells overlap (%d overlapping pair(s))", laps))
-					// Above the bar is not a cell -- the editor owns that pixel.
-					sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, Lz.cells[0].x + 2, H - doc_bottom_bar_h(&sd) - 4) == .None, "a click above the bar is not a cell")
+					STATUS_BAR_H = sx(STATUS_BAR_H_96)
+					a.notice_started = {}
+					app_note(&a, "", .Info)
+					sd.anchor, sd.cursor = 0, 0
+					sd.enc = .UTF8
+					sb_chk(&bad, misses == 0, fmt.tprintf("every drawn cell hit-tests as itself at its edges, its middle, the footer's top and bottom rows, at 100-200%% and 320-1600 px (%d of %d missed; %s)", misses, total, worst))
+					fsrc := #load("footer.odin", string)
+					sb_chk(&bad, strings.contains(fsrc, "chrome_text(dl, c.label, o.tx, F.base_y,") && !strings.contains(fsrc, "chrome_text(dl, c.label, o.box.x"), "the footer draw places each label at the producer's label origin, not its box")
+					sb_chk(&bad, !strings.contains(fsrc, "Border_Subtle") && strings.count(fsrc, "F.bar.w, F.bar.h}, color = g_theme[.Danger]") == 1, "the footer draws no fill and no border (only the error's Danger bar)")
 				}
 
-				// -- THE DRAW READS THE LABEL ORIGIN, NOT THE BOX ORIGIN ---------------
+				// -- 10. the narrow rule (spec §5) ------------------------------------
 				//
-				// The one divergence a single producer still permits, and the gap
-				// §6da recorded as owed. `ui.Button` gives the draw `tx` (the label,
-				// inset by the padding) and the hit-test `x` (the box). They differ by
-				// exactly `pad`, so a draw that reached for `c.x` would render every
-				// label 12px left of its cell -- overlapping the divider, and looking
-				// like a spacing bug rather than a wrong variable. Nothing catches it,
-				// because the hit-test would still be correct.
-				//
-				// A source check, for the same reason tablegridtest's F1 is one: the
-				// draw needs a device and a frame. Written as "the status draw names
-				// c.tx and never c.x" over main.odin's own text.
+				// Position and type never drop down to the 360 minimum; nothing drops
+				// and comes back as the window narrows; the Markdown switch keeps its
+				// place until the bar cannot hold it.
 				{
-					msrc := #load("main.odin", string)
-					// BOTH COORDINATES FROM THE PRODUCER, and the count is what makes
-					// this unambiguous. main.odin has TWO ui.Button draws -- the find
-					// bar's action row and this one -- and the first version of this
-					// check looked for `c.label, c.tx,` anywhere, so sabotaging the
-					// STATUS draw left it green on the strength of the FIND BAR's.
-					// A weak assertion found by sabotaging the thing it names, which is
-					// the only way that class ever gets found.
-					good := strings.count(msrc, "chrome_text(dl, c.label, c.tx, c.ty, UI_SMALL_PX,") // chrome_text since Hearth batch 2
-					uses_x := strings.contains(msrc, "(dl, c.label, c.x,")
-					sb_chk(&bad, good == 2 && !uses_x, fmt.tprintf("both ui.Button draws use the LABEL origin and the producer's baseline (%d of 2, box-origin=%v)", good, uses_x))
-					// ...and the two are genuinely different, or the check above is
-					// satisfied by a metric where pad happens to be zero.
-					sb_chk(&bad, L.cells[0].tx - L.cells[0].x == sx(12), fmt.tprintf("...and they differ by exactly the 12px padding (%.0f)", L.cells[0].tx - L.cells[0].x))
+					mdb := transmute([]u8)strings.clone("# Title\n\nSome *text*.\n")
+					mdd := doc_from_content(mdb, "notes.md", .UTF8)
+					defer doc_close(&mdd)
+					mdd.eol = .LF
+					doc_type_set(&mdd, .Markdown, .User)
+					gone := 0
+					prev := 99
+					for wpx := 1600; wpx >= 360; wpx -= 4 {
+						a.footer.over = true
+						F := doc_footer_layout(&a, &mdd, &mt, f32(wpx), H)
+						a.footer.over = false
+						if footer_cell_of(&F, .Position) == nil || footer_cell_of(&F, .Type) == nil {gone += 1}
+						// The right side's cells (the left ellipsises and may regain a
+						// cell as the right gives way, which is the spec's own order).
+						if len(F.cells) - F.nleft > prev {gone += 1}
+						prev = len(F.cells) - F.nleft
+					}
+					sb_chk(&bad, gone == 0, fmt.tprintf("position and type survive to 360 px, and no right cell comes back as it narrows (%d)", gone))
+					F := doc_footer_layout(&a, &mdd, &mt, W, H)
+					sw := footer_cell_of(&F, .Md_View)
+					sb_chk(&bad, sw != nil && sw.nseg == 3 && sw.segs[sw.seg_on] == "Write", "a Markdown file shows Write · Split · Read, on Write")
+					// A click on Read sets the view, through Md_View_Set.
+					if sw != nil {
+						r := sw.o.segs[2]
+						c, seg := footer_cell_at(&F, r.x + r.w * 0.5, F.bar.y + 4)
+						cmd := footer_activate(&a, &mdd, c, seg, W, false)
+						sb_chk(&bad, cmd == .Md_View_Set && Md_Mode(a.menu.ctx_payload) == .Preview, fmt.tprintf("a click on Read runs Md_View_Set for Preview (%v, %v)", cmd, Md_Mode(a.menu.ctx_payload)))
+					}
 				}
 
-				// -- the drop order, carried over from metricstest ---------------------
-				//
-				// UI spec 5: "Tab width -> LF -> UTF-8 -> language", so the language
-				// survives longest, as §5's own 700px mockup shows (`Markdown · UTF-8`).
-				// Pinned as a sequence of surviving sets rather than one width, because
-				// the width at which each drop happens depends on the font and the left
-				// group.
-				eol_cell :: proc(L: Status_Bar) -> (ui.Button, bool) {
-					for c in L.cells {
-						if Command_Id(c.tag) == .Eol_LF || Command_Id(c.tag) == .Eol_CRLF {return c, true}
-					}
-					return {}, false
-				}
+				// -- 11. the type cell names the file TYPE, and a longer name moves only
+				// what sits LEFT of it (position, right of it, keeps its box) ------------
 				{
-					sd.eol = .LF
-					seen: [dynamic]string
-					defer delete(seen)
-					last := -1
-					for wpx := 1600; wpx >= 320; wpx -= 4 {
-						Lw := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &buf)
-						right := Lw.cells[Lw.left_n:]
-						if len(right) == last {continue}
-						last = len(right)
-						append(&seen, right[0].label if len(right) > 0 else "-")
-					}
-					lang := FILE_TYPES[doc_file_type(&sd)].name
-					good := true
-					for s in seen {
-						if s != lang && s != "-" {good = false}
-					}
-					sb_chk(&bad, good, fmt.tprintf("the language cell is the last to go as the window narrows (leading survivor seen: %v, language=%q)", seen[:], lang))
-					wide := status_bar_layout(&a, &sd, &mt, 1600, H, &buf)
-					rw := wide.cells[wide.left_n:]
-					sb_chk(&bad, len(rw) == 4 && len(rw[3].label) >= 3 && rw[3].label[:3] == "Tab", fmt.tprintf("Tab width is the rightmost cell, so it drops first (%q)", rw[3].label if len(rw) == 4 else ""))
-				}
-				// The line-ending cell toggles TO the other value, so clicking it twice
-				// returns where it started rather than sticking.
-				sd.eol = .LF
-				e1, ok1 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, &buf))
-				sd.eol = .CRLF
-				e2, ok2 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, &buf))
-				sb_chk(&bad, ok1 && ok2 && e1.tag != e2.tag, fmt.tprintf("the line-ending cell offers the OTHER value (%v then %v)", Command_Id(e1.tag), Command_Id(e2.tag)))
-				sb_chk(&bad, ok1 && e1.label == "LF" && ok2 && e2.label == "CRLF", fmt.tprintf("...and says which it currently is (%q then %q)", e1.label, e2.label))
-				sd.eol = .LF
-
-				// A dropped cell is not clickable where it used to be. The fixture needs
-				// a genuinely long left group or nothing drops and this passes
-				// vacuously -- `recovered` adds a ~55-character warning, which is the
-				// realistic case: the bar is widest exactly when something has gone
-				// wrong.
-				{
-					sd.recovered = true
-					defer sd.recovered = false
-					nbuf: [STATUS_CELL_MAX]ui.Button
-					narrow := status_bar_layout(&a, &sd, &mt, 420, H, &nbuf)
-					wide := status_bar_layout(&a, &sd, &mt, 1600, H, &buf)
-					sb_chk(&bad, len(wide.cells) > len(narrow.cells), fmt.tprintf("a narrow window drops cells the wide one keeps (%d narrow vs %d wide)", len(narrow.cells), len(wide.cells)))
-					leaked := Command_Id.None
-					leak_x := f32(0)
-					for c in wide.cells {
-						still := false
-						for k in narrow.cells {
-							if k.tag == c.tag {still = true}
-						}
-						if still {continue}
-						if got := status_cell_at(&a, &sd, &mt, 420, H, c.x + c.w * 0.5, by); got != .None {
-							leaked, leak_x = got, c.x
-						}
-					}
-					sb_chk(&bad, leaked == .None, fmt.tprintf("a dropped cell is not clickable where it used to be (x=%.0f dispatched %v)", leak_x, leaked))
-				}
-
-				// -- the language cell names the file TYPE (spec 2026-12-09 §5) -----
-				//
-				// It opens the type picker, and a longer name moves only itself and
-				// what sits left of it: Encoding, the line ending and Tab keep their
-				// boxes EXACTLY (an equality, as §6db asserted for the caret cells).
-				{
-					find_cell :: proc(L: Status_Bar, label: string) -> int {
-						for c, i in L.cells {if c.label == label {return i}}
-						return -1
-					}
-					p0 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-					li := find_cell(p0, "Plain Text")
-					sb_chk(&bad, li >= 0 && Command_Id(p0.cells[li].tag) == .Set_File_Type, fmt.tprintf("a .txt of prose reads \"Plain Text\" and the cell opens File Type… (%d)", li))
-					before := make([dynamic]ui.Button, context.temp_allocator)
-					if li >= 0 {for c in p0.cells[li + 1:] {append(&before, c)}}
+					p0 := doc_footer_layout(&a, &sd, &mt, W, H)
+					t0 := footer_cell_of(&p0, .Type)
+					sb_chk(&bad, t0 != nil && t0.label == "Plain Text" && t0.flyout, "a .txt of prose reads \"Plain Text\" and the cell opens a flyout")
+					pos0 := footer_cell_of(&p0, .Position).o.hit
 					prev_t, prev_src := sd.file_type, sd.type_src
-					// The non-persisting setter: this is a layout check, and the user
-					// setter writes the per-file store -- which this mode once did, for
-					// a "fixture.txt" in the working directory, into the real one.
 					doc_type_set(&sd, .Csv_Semicolon, .User)
-					p1 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
-					l1 := find_cell(p1, "CSV (semicolon)")
-					same := l1 >= 0 && len(p1.cells) - l1 - 1 == len(before) && len(before) >= 3
-					if same {
-						for c, k in p1.cells[l1 + 1:] {
-							b := before[k]
-							if c.x != b.x || c.w != b.w || c.tx != b.tx || c.label != b.label {same = false}
+					p1 := doc_footer_layout(&a, &sd, &mt, W, H)
+					t1 := footer_cell_of(&p1, .Type)
+					sb_chk(&bad, t1 != nil && t1.label == "CSV (semicolon)" && footer_cell_of(&p1, .Position).o.hit == pos0, "\"Plain Text\" -> \"CSV (semicolon)\" leaves the position cell exactly where it was")
+					sb_chk(&bad, footer_cell_of(&p1, .Table_View) != nil, "...and a CSV shows Text · Table")
+					doc_type_set(&sd, prev_t, prev_src)
+				}
+
+				// -- 12. THE FLYOUTS: each hangs from its own cell ---------------------
+				//
+				// Bottom 6 above the footer, right edge on the cell's right edge (or slid
+				// to stay 8 inside), at 100-200 % and down to 360 x 240.
+				append(&a.docs, &sd)
+				a.active = 0
+				defer clear(&a.docs)
+				{
+					saved_scale := UI_SCALE
+					wrong, total := 0, 0
+					worst := ""
+					sd.enc = .CP1252 // so the encoding cell is there at rest
+					sd.eol = .Mixed
+					for scale in ([]f32{1, 1.25, 1.5, 2}) {
+						UI_SCALE = scale
+						STATUS_BAR_H = sx(STATUS_BAR_H_96)
+						for sz in ([][2]f32{{1280, 800}, {640, 480}, {480, 800}, {360, 240}}) {
+							for kind in ([]Footer_Kind{.Type, .Enc, .Eol, .Tab}) {
+								a.footer.over = true
+								F := doc_footer_layout(&a, &sd, &mt, sz.x, sz.y)
+								c := footer_cell_of(&F, kind)
+								if c == nil {continue} // dropped at this size; reachable from the View menu
+								footer_activate(&a, &sd, c, -1, sz.x, false)
+								box: ui.Rect
+								if kind == .Type {
+									pl := palette_layout(&a, sz.x, sz.y)
+									box = pl.P.box
+								} else {
+									C := menu_chain(&mt, &a, sz.x, sz.y)
+									box = C.L[0].P.box
+								}
+								total += 1
+								right := c.o.hit.x + c.o.hit.w
+								e := sx(8)
+								ok := abs(box.y + box.h - (F.bar.y - sx(6))) < 1.01
+								ok = ok && box.x >= e - 0.5 && box.x + box.w <= sz.x - e + 0.5 && box.y >= e - 0.5
+								if right - box.w >= e {ok = ok && abs(box.x + box.w - right) < 0.51}
+								if !ok {wrong += 1;worst = fmt.tprintf("%v flyout %v for cell right %.0f, bar %.0f at %vx%v @%.2f", kind, box, right, F.bar.y, sz.x, sz.y, scale)}
+								menu_close(&a)
+								palette_close(&a)
+							}
 						}
 					}
-					sb_chk(&bad, same, fmt.tprintf("\"Plain Text\" -> \"CSV (semicolon)\" leaves the %d cells right of it exactly where they were", len(before)))
-					doc_type_set(&sd, prev_t, prev_src)
+					a.footer.over = false
+					UI_SCALE = saved_scale
+					STATUS_BAR_H = sx(STATUS_BAR_H_96)
+					sd.enc, sd.eol = .UTF8, .LF
+					sb_chk(&bad, wrong == 0 && total > 40, fmt.tprintf("every flyout hangs from its own cell, inside the window (%d of %d wrong; %s)", wrong, total, worst))
+				}
 
-					// Typing never re-resolves: a sniffed CSV stays "CSV" while its text
-					// stops looking like one.
-					csvb := transmute([]u8)strings.clone("id,name,qty\n1,apple,3\n2,pear,4\n3,plum,5\n4,fig,6\n5,kiwi,7\n")
-					cd := doc_from_content(csvb, "sniffed.txt", .UTF8)
-					defer doc_close(&cd)
-					cd.cursor, cd.anchor = 0, cd.pt.length
-					doc_insert_text(&cd, transmute([]u8)string("Dear diary, today was long.\n"))
-					p2 := status_bar_layout(&a, &cd, &mt, W, H, &buf)
-					sb_chk(&bad, find_cell(p2, "CSV") >= 0, "typing prose over a sniffed CSV leaves the cell reading \"CSV\"")
+				// -- 13. a flyout's row changes the tab ---------------------------------
+				{
+					dummy: plat.Window
+					dummy.width, dummy.height = i32(W), i32(H)
+					sd.eol = .CRLF
+					a.footer.over = true
+					F := doc_footer_layout(&a, &sd, &mt, W, H)
+					footer_activate(&a, &sd, footer_cell_of(&F, .Eol), -1, W, false)
+					a.footer.over = false
+					picked := false
+					for it in a.menu.ctx_items {
+						if it.cmd == .Eol_LF {
+							sb_chk(&bad, it.checked != nil && !it.checked(&a, it), "the line-ending flyout ticks the current value (not LF)")
+							menu_run_pick(&a, it, {}, &dummy, &mt, 20)
+							picked = true
+						}
+					}
+					sb_chk(&bad, picked && sd.eol == .LF && !a.menu.ctx, fmt.tprintf("picking Unix (LF) converts the tab and closes the flyout (%v)", sd.eol))
+					a.footer.over = true
+					F = doc_footer_layout(&a, &sd, &mt, W, H)
+					footer_activate(&a, &sd, footer_cell_of(&F, .Tab), -1, W, false)
+					a.footer.over = false
+					// A pick closes the menu, which drops ctx_items: copy, pick, stop.
+					for it in a.menu.ctx_items {
+						if it.cmd == .Tab_Width_Set && it.payload == 8 {menu_run_pick(&a, it, {}, &dummy, &mt, 20);break}
+					}
+					sb_chk(&bad, a.settings.tab_width == 8, fmt.tprintf("picking 8 in the tab-size flyout sets the tab size (%d)", a.settings.tab_width))
+					a.footer.over = true
+					F = doc_footer_layout(&a, &sd, &mt, W, H)
+					footer_activate(&a, &sd, footer_cell_of(&F, .Enc), -1, W, false)
+					a.footer.over = false
+					for it in a.menu.ctx_items {
+						if it.cmd == .Enc_UTF16LE {menu_run_pick(&a, it, {}, &dummy, &mt, 20);break}
+					}
+					sb_chk(&bad, sd.enc == .UTF16LE, fmt.tprintf("picking Save with UTF-16 LE sets what Save writes (%v)", sd.enc))
+					sd.enc = .UTF8
+					// The type flyout is the palette's type list, hung from the cell.
+					F = doc_footer_layout(&a, &sd, &mt, W, H)
+					footer_activate(&a, &sd, footer_cell_of(&F, .Type), -1, W, false)
+					sb_chk(&bad, a.palette.active && a.palette.fly && a.palette.pick == .File_Type, "the type cell opens the type list as a flyout")
+					palette_close(&a)
+					// The position cell opens Go to line (the palette at ":").
+					F = doc_footer_layout(&a, &sd, &mt, W, H)
+					cmd := footer_activate(&a, &sd, footer_cell_of(&F, .Position), -1, W, false)
+					sb_chk(&bad, cmd == .Goto_Line, "the position cell runs Go to line")
+				}
+
+				// -- 14. THE KEYBOARD: F6, arrows, Enter, Esc ---------------------------
+				{
+					dummy: plat.Window
+					dummy.width, dummy.height = i32(W), i32(H)
+					sd.enc = .CP1252
+					route :: proc(a: ^App, d: ^Document, w: ^plat.Window, t: ^plat.Text, key: plat.Key) -> Ctx {
+						r := key_route(a, d, {key = key}, 20)
+						command_dispatch(r.cmd, {key = key}, a, w, t, 20)
+						return r.ctx
+					}
+					route(&a, &sd, &dummy, &mt, .F6)
+					sb_chk(&bad, a.footer.focus && a.footer.focus_k == .Position, "F6 takes the keyboard to the footer, on the position cell")
+					sb_chk(&bad, footer_revealed(&a, H), "...which reveals the hover cells")
+					route(&a, &sd, &dummy, &mt, .Left)
+					route(&a, &sd, &dummy, &mt, .Left)
+					F := doc_footer_layout(&a, &sd, &mt, W, H)
+					stops := footer_stops(&F)
+					sb_chk(&bad, len(stops) >= 4 && a.footer.focus_k == stops[len(stops) - 3].k, fmt.tprintf("Left moves to the cell on the left (%v)", a.footer.focus_k))
+					for a.footer.focus_k != .Enc {
+						before := a.footer.focus_k
+						route(&a, &sd, &dummy, &mt, .Left)
+						if a.footer.focus_k == before {break}
+					}
+					route(&a, &sd, &dummy, &mt, .Enter)
+					sb_chk(&bad, a.menu.ctx && a.menu.fly && a.menu.item >= 0, "Enter on the encoding cell opens its flyout, with a keyboard row")
+					ctx := route(&a, &sd, &dummy, &mt, .Escape)
+					sb_chk(&bad, ctx == .Menu && !a.menu.ctx && a.footer.focus && a.footer.focus_k == .Enc, "Esc closes the flyout and the keyboard is back on its cell")
+					cnt0 := sd.pt.length
+					ctx = route(&a, &sd, &dummy, &mt, .Escape)
+					sb_chk(&bad, ctx == .Footer && !a.footer.focus, "a second Esc gives the keyboard back to the text")
+					r := key_route(&a, &sd, {key = .Left}, 20)
+					sb_chk(&bad, r.ctx == .Editor && sd.pt.length == cnt0, "...where the arrows are the editor's again")
+					sd.enc = .UTF8
+				}
+
+				// -- 15. NOTHING THE OLD STATUS BAR SHOWED IS LOST -----------------------
+				//
+				// Each fact, and where it is now: at rest, on one hover, or one click.
+				{
+					sd.modified = true
+					a.footer.over = true
+					R := doc_footer_layout(&a, &sd, &mt, W, H)
+					a.footer.over = false
+					info := footer_cell_of(&R, .Info)
+					sb_chk(&bad, info != nil && strings.contains(info.label, "6 lines") && strings.contains(info.label, " B"), fmt.tprintf("line count and size: one hover (%q)", info.label if info != nil else ""))
+					sb_chk(&bad, footer_cell_of(&R, .Enc) != nil && footer_cell_of(&R, .Eol) != nil && footer_cell_of(&R, .Tab) != nil, "encoding, line endings, tab width: one hover")
+					tsrc := #load("ui_tabs.odin", string)
+					sb_chk(&bad, strings.contains(tsrc, "} else if d.modified {") && strings.contains(tsrc, "g_theme[.Accent], dot.w * 0.5)"), "the dirty marker: the tab's Accent dot (it was ` *` on the count)")
+					sd.modified = false
+					wrap, fwrap := false, false
+					for m in menus {
+						for it in m.items {
+							if it.cmd == .Toggle_Wrap && it.checked != nil {wrap = true}
+						}
+					}
+					for it in menu_sub_items(&a, .View) {if it.cmd == .Toggle_Field_Wrap && it.checked != nil {fwrap = true}}
+					for m in menus {for it in m.items {if it.cmd == .Toggle_Field_Wrap && it.checked != nil {fwrap = true}}}
+					sb_chk(&bad, wrap && fwrap, "word wrap and field wrap: a checked row in the View menu (they were a label in the bar)")
+				}
+
+				// -- 16. the footer does not re-measure text on a still frame -----------
+				{
+					_ = doc_footer_layout(&a, &sd, &mt, W, H)
+					chrome_w_reset_stats()
+					_ = doc_footer_layout(&a, &sd, &mt, W, H)
+					_, misses, _, _ := chrome_w_stats()
+					sb_chk(&bad, misses == 0, fmt.tprintf("a second layout of an unchanged footer measures nothing new (%d misses)", misses))
 				}
 				return bad
 			}

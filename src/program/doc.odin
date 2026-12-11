@@ -78,7 +78,9 @@ SCROLLBAR_TRACK_W_96 :: f32(8)
 // of the editor, which is batch 15, and retuning a bar's height in the batch
 // before the one that relocates it is churn. doc_bottom_bar_h still owns both
 // numbers.
-STATUS_BAR_H_96 :: f32(26)
+//
+// 28 since Hearth batch 5: the footer row (spec §2.1), footer.odin.
+STATUS_BAR_H_96 :: f32(28)
 
 // Corner radii -- the whole list from UI spec 2.4, nothing above 8. Consumed by
 // the rounded-rect pipeline; no caller passes a radius until the tab rail and
@@ -1052,125 +1054,21 @@ doc_top_bar_h :: proc(doc: ^Document) -> f32 {
 	return sx(FIND_BAR_H_96) * (2 if doc.find.replace_mode else 1)
 }
 
-// Height of the bar along the bottom. The status line, and only the status line
-// now -- the find bar moved to doc_top_bar_h. Document rows must stop above it,
-// or text is drawn behind the bar and clicks in that strip land on rows the user
-// cannot see.
-// The status bar's cells, as boxes. ONE geometry for the WHOLE bar, consumed by
-// the draw and the click -- UI spec 13: "Cells, not a sentence. 12px
-// padding each side, a 1px border_subtle between."
-//
-// BOTH GROUPS, from one producer, as of 2026-08-05. The left group used to be a
-// single text run, which cost two things. The divider rule spans the bar (§13's
-// mockup gives every cell a `border-left` except the very first, the right
-// group's leading cell included), so a producer that owned only the right group
-// could not state it. And the right group's DROP is measured against the left
-// group's width, so while the left was a string the drop was measured in
-// characters against a box in pixels.
-//
-// `ui.Button` rather than a local struct: a labelled box with its label already
-// placed IS `ui.button_layout`'s job, and `tag` carries the Command_Id (an `int`,
-// because `ui` must not name a type that lives above it). §6cy moved every other
-// control in the product onto it and deliberately skipped this one.
-Status_Bar :: struct {
-	cells:   []ui.Button, // the left group, then the right group, left to right
-	left_n:  int, // cells[:left_n] is the left group
-	accent:  int, // the selection cell, or -1
-	success: int, // the `Saved` cell, or -1
-	follow:  int, // the `Following` cell, or -1
-	msg:     string, // the trailing warning run: disk state, indexing, atlas
-	msg_x:   f32,
-	warn:    bool, // the left group's colour
-	err:     string, // non-empty: the bar IS this, in Danger, and `cells` is empty
-}
-
-// Every cell the bar can hold at once: three on the left, `Following` and `Saved`
-// plus four on the right.
-//
-// The buffer is a FIXED ARRAY POINTER in the signature rather than a slice, and
-// that is load-bearing. It used to take `out: []Status_Cell` and every call site
-// passed `[4]`. That is fine while there are two cells and silently wrong the
-// moment there are more: the producer fills up to len(out) and returns the
-// prefix, so a fifth cell would not overflow, not warn, and not appear -- in the
-// draw AND in the hit-test, identically, which is the one bug shape that leaves
-// no evidence. `^[STATUS_CELL_MAX]ui.Button` makes an undersized buffer a
-// COMPILE error at every call site instead. That mattered again immediately:
-// this change took the count from 4 to 8.
-STATUS_CELL_MAX :: 9
-
-// ...and the buffer is EXACTLY saturated, so the compile error above only fires
-// for an undersized buffer at a CALL SITE -- a fourth left cell or a seventh right
-// one would be a runtime bounds panic instead. Stated as an assert so the count
-// is checked by the compiler rather than by this comment.
-STATUS_LEFT_MAX :: 3 // Ln/Col, the count, the size
-STATUS_RIGHT_MAX :: 6 // Following, Saved, language, encoding, line endings, tab width
-#assert(STATUS_LEFT_MAX + STATUS_RIGHT_MAX <= STATUS_CELL_MAX)
-
 // `Saved` shows for 1.5s, per §13: "Saved for 1.5s in success, then gone. No
 // toast, no dialog, no sound." Its own constant rather than NOTICE_SECONDS (4.0)
 // -- a confirmation you asked for wants less time on screen than a warning you
 // did not.
 SAVED_SECONDS :: 1.5
 
-// Decimal digits in a non-negative count, floor 1. The width of a numeric slot.
-@(private = "file")
-digits :: proc(n: int) -> int {
-	d, v := 1, n
-	for v >= 10 {
-		v /= 10
-		d += 1
-	}
-	return d
-}
-
-// A number right-aligned in `w` digit places, padded with FIGURE SPACES (U+2007).
-// Grows past the slot rather than truncating: a wrong number is worse than a
-// moved one.
-//
-// Figure space, not space, since Hearth batch 2: the chrome is Segoe UI, whose
-// digits are tabular (all one advance) but whose space is about half a digit, so
-// space-padding no longer held the cell's width as a digit was added. The figure
-// space is defined as one digit's width; statusbartest measures it equal to '0'.
+// Figure space (U+2007): one digit's width in Segoe UI, whose space is about
+// half a digit -- the footer pads its numbers with it so a caret move does not
+// resize the position cell (footer.odin; statusbartest measures it equal to '0').
 STATUS_FIGURE_SPACE :: " "
 
-@(private = "file")
-fig_pad :: proc(k: int) -> string {
-	if k <= 0 {return ""}
-	return strings.repeat(STATUS_FIGURE_SPACE, min(k, 16), context.temp_allocator)
-}
-
-@(private = "file")
-rpad :: proc(n, w: int) -> string {
-	s := fmt.tprintf("%d", n)
-	if len(s) >= w {return s}
-	return fmt.tprintf("%s%s", fig_pad(w - len(s)), s)
-}
-
-// rpad for text already formatted (the `~` of an estimated line number).
-@(private = "file")
-spad :: proc(s: string, w: int) -> string {
-	if len(s) >= w {return s}
-	return fmt.tprintf("%s%s", fig_pad(w - len(s)), s)
-}
-
-// The status font's metrics as `ui` sees them. `pad` is §13's 12px, so the box,
-// the label origin and the divider all derive from one number. Cells are caption
-// text (12, spec §2.5), MEASURED (chrome_measure): the cell is as wide as its
-// label in Segoe UI, not its byte count times a monospace advance.
-@(private = "file")
-status_metrics :: proc(doc: ^Document, text: ^plat.Text) -> ui.Metrics {
-	h := doc_bottom_bar_h(doc)
-	// Spec §2.5's vertical centring, from the bar's own top edge so `ui` never
-	// sees a window coordinate.
-	return chrome_metrics(text, h, sx(12), 0, chrome_baseline_off(text, h, UI_SMALL_PX), .Caption, .Caption, snap = true)
-}
-
-// The trailing run after the left group's three cells: everything transient and
+// The footer's message run, between its two sides: everything transient and
 // variable-length. These are NOT cells -- they are sentences, several of them
 // are data-safety warnings, and none has a fixed home the eye can learn, which
-// is the whole argument §13 makes for cells. They keep riding with the left
-// group because that is the half already changing as you work.
-@(private = "file")
+// is the whole argument §13 makes for cells.
 status_message_run :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	recovered := "  [RECOVERED COPY - file changed on disk, not the original]" if doc.recovered else ""
 	// Only ever shown for a modified document: a clean one is reloaded silently,
@@ -1216,348 +1114,9 @@ status_warn :: proc(doc: ^Document, text: ^plat.Text) -> bool {
 	return doc.recovered || doc.disk_changed || doc.disk_gone || plat.text_atlas_full(text) || doc_backup_skipped(doc) || doc.src_damaged || refused
 }
 
-// The whole bar. Fills `out` and returns what is drawn.
-status_bar_layout :: proc(
-	app: ^App,
-	doc: ^Document,
-	text: ^plat.Text,
-	winw, winh: f32,
-	out: ^[STATUS_CELL_MAX]ui.Button,
-) -> (
-	L: Status_Bar,
-) {
-	L.accent, L.success, L.follow = -1, -1, -1
-	L.cells = out[:0]
-
-	// An error takes the WHOLE bar and suppresses every cell -- §13: "Errors take
-	// the whole bar in danger until dismissed. Nothing in this app should ever
-	// need a modal dialog." Returned before anything is placed, so the draw and
-	// the hit-test cannot disagree about whether cells exist: there are none.
-	//
-	// AHEAD OF THE DOCUMENT-KIND GATE, and that ordering is a data-safety rule
-	// rather than a tidiness one. It sat BELOW the gate for one review round, and
-	// the consequence was a save failure that reached nobody: request_close_tab is
-	// not gated on the ACTIVE tab (ui_tabs.odin's ✕, .Tab_Close_This whose own
-	// comment says "a right-click does not activate here", .Tab_Close_Others), so
-	// a dirty file tab can be closed and saved while Settings or the font page is
-	// in front -- and on those the producer returned early, the bar drew nothing,
-	// and report_save's modal was already gone. An error belongs to the WINDOW,
-	// not to the document, because the thing that failed may not be on screen.
-	if app_error_active(app) {
-		L.err = app.notice
-		return
-	}
-	if doc == nil || doc.kind != .Text {return}
-
-	m := status_metrics(doc, text)
-	y := winh - m.h
-
-	// -- the LEFT group: position, then the file's two counts ------------------
-	//
-	// `Ln, Col` is the only one with a command. §13 says "every cell is
-	// clickable" and names only the right group's four; Go To Line is the obvious
-	// verb for this one, and the other two have no honest action. Inventing one
-	// would be the hidden cycle the language and tab-width cells already refused.
-	lncol: string
-	// While the filter list owns the view, BOTH numbers come from the filter caret
-	// and the filter selection -- the document caret is hidden and the bar used to
-	// report it (Ln 15 while the list's caret sat on line 400).
-	in_filter := filter_list_owns(doc)
-	{
-		ln, cl: int
-		lex := true // the line number is exact; false prints it as `~N`
-		if in_filter {
-			ln, cl = filter_status_pos(doc, text)
-		} else {
-			ln, lex = doc_cursor_line(doc)
-			cl = doc_cursor_col(doc, text)
-		}
-		// RIGHT-ALIGNED IN A SLOT, so moving the caret does not resize the cell.
-		//
-		// §13: "Mono digits stop `Ln 9 → Ln 10` from shifting the whole row" -- a
-		// rule it states for a two-font reason that C4 killed, but the problem is
-		// real and is worse in cells than it was in the old single text run. Col
-		// changes on ORDINARY TYPING, and one more digit widened this cell, which
-		// pushed the two cells to its right AND all six dividers across by an
-		// advance. The run only ever moved trailing text; the dividers made it
-		// obvious.
-		//
-		// The Ln slot is sized from the DOCUMENT (its line count), so it changes
-		// when the file does and never while you move around inside it. Col has no
-		// document-wide bound that is cheap to know -- the longest line is a scan --
-		// so it gets a floor of 3 and grows past 999, which is a line you are not
-		// reading anyway.
-		// A FLOOR, not just the document's magnitude, and the floor is what makes
-		// this stable rather than merely stabler. doc_line_count GROWS while the
-		// background index runs, so sizing the slot from it alone re-widened the
-		// cell partway through opening a large file -- the same jitter one keystroke
-		// at a time, once per digit crossed. 4 covers 9999 lines, which is most
-		// files outright, and past that it only ever grows.
-		lnw := max(4, digits(doc_line_count(doc)))
-		// An estimate wears a `~` in front of its digits, inside the same slot, so
-		// the cell does not change width when the index passes the caret.
-		lns := rpad(ln, lnw) if lex else spad(fmt.tprintf("~%d", ln), lnw)
-		switch {
-		case ln > 0 && cl > 0:
-			lncol = fmt.tprintf("Ln %s, Col %s", lns, rpad(cl, 3))
-		case cl > 0:
-			lncol = fmt.tprintf("Col %s", rpad(cl, 3))
-		case ln > 0:
-			lncol = fmt.tprintf("Ln %s", lns)
-		case:
-			lncol = "Ln -, Col -"
-		}
-	}
-	// A selection replaces the LINE COUNT while it exists, in the accent -- §13,
-	// and the mockup's second row spells the text: `42 selected, 3 lines`. Both
-	// numbers, because "42 selected" alone cannot answer "how many lines is that".
-	count := fmt.tprintf("%d lines", doc_line_count(doc))
-	sel := false
-	if in_filter {
-		// The filter selection's VISIBLE size: what Ctrl+C would put on the
-		// clipboard (filter_sel_measure walks the copy's own rows), not hi - lo,
-		// which counts the hidden lines between the selected rows. Past the walk's
-		// cap the byte count is a floor (`N+`) and the line count is omitted.
-		if nb, nl, exact := filter_sel_measure(doc); nb > 0 {
-			switch {
-			case !exact:
-				count = fmt.tprintf("%s+ selected", rpad(nb, 4))
-			case nl > 0:
-				count = fmt.tprintf("%s selected, %s lines", rpad(nb, 4), rpad(nl, 2))
-			case:
-				count = fmt.tprintf("%s selected", rpad(nb, 4))
-			}
-			sel = true
-		}
-	} else if lo, hi := doc_sel_range(doc); hi > lo {
-		// The line count is dropped, not guessed, when the selection is past
-		// STATUS_LINE_CAP -- doc_sel_line_count returns 0 for "cannot state it" and
-		// the bar omits what it cannot state, exactly as it does for Ln/Col.
-		// SLOTTED like Ln/Col, and for a worse case than Ln/Col had: both numbers
-		// change on EVERY FRAME of a drag-select, so an unpadded cell resized
-		// continuously and shuffled the size cell and its divider the whole time
-		// you were dragging. Floors rather than the document's magnitude, because
-		// the maximum here is the buffer LENGTH -- slotting to that would put eight
-		// spaces in front of a three-byte selection in a big file. A 4/2 floor
-		// covers every selection under 10,000 bytes and 100 lines without jitter and
-		// costs at most three spaces; past it the cell grows, once per digit.
-		if nl := doc_sel_line_count(doc); nl > 0 {
-			count = fmt.tprintf("%s selected, %s lines", rpad(hi - lo, 4), rpad(nl, 2))
-		} else {
-			count = fmt.tprintf("%s selected", rpad(hi - lo, 4))
-		}
-		sel = true
-	}
-	// The dirty marker stays with the count it qualifies. The mockup has no
-	// asterisk here (§4 gives every tab a RESERVED dirty slot, so the fact is
-	// already on screen and cannot shift the rail) -- kept anyway rather than
-	// removed as an unasked-for change, and it is the one thing in this bar the
-	// mockup does not account for.
-	if doc.modified {count = fmt.tprintf("%s *", count)}
-	// The size cell §13 puts third. Measured off the piece table, so it tracks
-	// unsaved edits rather than what is on disk -- the number beside "778 lines"
-	// has to describe the same buffer the line count does, or the two disagree the
-	// moment you type.
-	//
-	// Dropped, not truncated, on an empty buffer: "0 B" beside "1 lines" on a
-	// fresh scratch tab is noise, and the left group never drops, so anything put
-	// here is on screen forever.
-	//
-	// It SURVIVES a selection (Wyatt, 2026-08-05). The mockup's selection row
-	// happens to show two left cells, but §13's prose replaces the line count and
-	// says nothing about the size, and a file's size does not stop being true
-	// because something in it is selected.
-	//
-	// Right-aligned in an 8-cell slot for the same reason Ln/Col is: `9.9 KB` ->
-	// `10.0 KB` while you type would otherwise move the cell's right edge and
-	// everything after it. 8 covers `999.9 GB`.
-	size := ""
-	if l := doc.pt.length; l > 0 {
-		switch {
-		case l >= 1024 * 1024 * 1024:
-			size = fmt.tprintf("%.1f GB", f64(l) / (1024 * 1024 * 1024))
-		case l >= 1024 * 1024:
-			size = fmt.tprintf("%.1f MB", f64(l) / (1024 * 1024))
-		case l >= 1024:
-			size = fmt.tprintf("%.1f KB", f64(l) / 1024)
-		case:
-			size = fmt.tprintf("%d B", l)
-		}
-		if len(size) < 8 {size = fmt.tprintf("%s%s", fig_pad(8 - len(size)), size)}
-	}
-
-	n := 0
-	x := f32(0)
-	add :: proc(out: ^[STATUS_CELL_MAX]ui.Button, n: ^int, x: ^f32, label: string, cmd: Command_Id, m: ui.Metrics, y: f32) {
-		out[n^] = ui.button_layout(x^, y, label, "", m, int(cmd))
-		x^ += out[n^].w
-		n^ += 1
-	}
-	add(out, &n, &x, lncol, .Goto_Line, m, y)
-	add(out, &n, &x, count, .None, m, y)
-	if sel {L.accent = n - 1}
-	if size != "" {add(out, &n, &x, size, .None, m, y)}
-	L.left_n = n
-	L.msg_x = x + sx(4)
-	L.msg = status_message_run(doc, text)
-	L.warn = status_warn(doc, text)
-
-	// -- the RIGHT group -------------------------------------------------------
-	//
-	// Listed LEFT TO RIGHT as the mockup reads them: `Saved | Markdown | UTF-8 |
-	// LF | Tab 4`. The drop priorities are UI spec 5's order read straight off --
-	// "Tab width -> LF -> UTF-8 -> language" -- so the language survives longest,
-	// as §5's own 700px mockup shows (`Markdown · UTF-8`).
-	//
-	// `Saved` outranks even the language, and §5 never ruled on it because it did
-	// not exist. It is transient and self-clearing, so keeping it costs at most
-	// 1.5s of one other cell; dropping it loses the save confirmation outright, on
-	// exactly the narrow window where the tab's asterisk is hardest to see.
-	//
-	// The language cell names the document's TYPE (doc_file_type: "Plain Text",
-	// "CSV", "Log" -- never an uppercased extension) and opens the type picker,
-	// which is §13's "the language opens the lexer list". The label changes only
-	// at a resolution event, never per keystroke, so it keeps §6db's fixed home.
-	// `Tab 4` dispatches .Settings_Open: the tab width is not a two-state toggle
-	// the way encoding and line endings are, so a click takes you to where the
-	// setting lives rather than inventing a hidden cycle.
-	Cand :: struct {
-		label:   string,
-		cmd:     Command_Id,
-		drop:    int,
-		success: bool,
-		follow:  bool,
-	}
-	cands: [STATUS_CELL_MAX]Cand
-	rn := 0
-	// `Following` (tail.odin): the view is pinned to the bottom of a file that has
-	// grown while open, so the next append will scroll it. Saying so is the point
-	// -- the alternative is a view that moves on its own with no visible reason.
-	//
-	// LEFTMOST and FIRST TO DROP, and both are what let it come and go without
-	// touching anything else: the group is placed flush right, so a cell added at
-	// its left end moves nothing to its right, and drop 5 is above every other
-	// cell's, so on a bar too narrow for it ui.pack drops it before any of them.
-	//
-	// Only on a view that can scroll at all: a three-line file that grew to five
-	// is "at its bottom" trivially, and there is nothing to follow.
-	//
-	// A click scrolls one page up (§13: "Every cell is clickable"). That is the one
-	// action that means "stop following" without inventing a mode: the view is no
-	// longer at its bottom, so it is no longer pinned and the cell goes away;
-	// scrolling back down re-pins it. The same command the Page Up key runs in
-	// that view, so the two cannot disagree about what a page is.
-	if doc.tail_grown && doc_tail_pinned(doc, text) && doc_tail_scrollable(doc, text) {
-		cands[rn] = {"Following", .Find_Filter_Page_Up if doc_filtering(doc) else .Page_Up, 5, false, true}
-		rn += 1
-	}
-	if app != nil && app.notice_kind == .Success && app_saved_active(app) {
-		cands[rn] = {app.notice, .None, 0, true, false}
-		rn += 1
-	}
-	cands[rn] = {FILE_TYPES[doc_file_type(doc)].name, .Set_File_Type, 1, false, false}
-	cands[rn + 1] = {enc_name(doc.enc), .Enc_UTF8 if doc.enc != .UTF8 else .Enc_UTF16LE, 2, false, false}
-	cands[rn + 2] = {base.line_ending_name(doc.eol), .Eol_CRLF if doc.eol == .LF else .Eol_LF, 3, false, false}
-	cands[rn + 3] = {fmt.tprintf("Tab %d", plat.text_tab_width(text)), .Settings_Open, 4, false, false}
-	rn += 4
-
-	// THE DROP LIVES HERE, not in the draw. Measured against what the left group
-	// and its message run actually need rather than a hardcoded breakpoint, so it
-	// holds at any DPI and any font.
-	//
-	// It used to run in main.odin AFTER the producer returned, which meant the
-	// draw and the hit-test disagreed about which cells existed: a dropped cell
-	// was invisible and still clickable, and clicking where the LF cell had been
-	// fired `.Eol_CRLF` -- a whole-buffer rewrite from a click on empty space.
-	//
-	// ui.pack owns the RULE: decide survival first, place second. That is what
-	// keeps the group flush right instead of leaving a hole where a dropped cell
-	// used to be, and what lets the drop order be intentional rather than
-	// positional.
-	// THE PACKED WIDTH MUST BE THE WIDTH THAT GETS PLACED, rounding included.
-	//
-	// `m.snap` is on, so button_layout returns `rnd(button_width(...))`, and
-	// `rnd(a) + rnd(b) != rnd(a + b)`. Stepping `rx` by the UNROUNDED width while
-	// the box is laid out at the ROUNDED one puts adjacent cells up to a pixel
-	// apart -- and since status_cell_at returns the FIRST cell containing the
-	// point in left-to-right order, an overlap makes a cell's leftmost pixel
-	// column dispatch its LEFT NEIGHBOUR's command. On this row that neighbour set
-	// is `Markdown | UTF-8 | LF | Tab 4`, so the mis-fires include a whole-buffer
-	// re-decode and a whole-buffer line-ending rewrite: exactly the accident the
-	// drop was moved into this producer to prevent, one pixel wide.
-	//
-	// Invisible at UI_SCALE 1 with an integer advance, which is where the first
-	// version of statusbartest ran. The rounding is independent of x, so pre-
-	// rounding here gives pack and the placement below the same number
-	// button_layout will produce.
-	items: [STATUS_CELL_MAX]ui.Item
-	for i in 0 ..< rn {
-		items[i] = {w = ui.snap_w(ui.button_width(cands[i].label, "", m), m), drop = cands[i].drop, tag = i}
-	}
-	// The message run's MEASURED width (it was a byte count times a cell width,
-	// which over-reserved every `…` and under-reserved nothing, but only because the
-	// face was monospace).
-	need := L.msg_x + chrome_text_w(text, L.msg, UI_SMALL_PX) + sx(24)
-	keep: [STATUS_CELL_MAX]bool
-	ui.pack(items[:rn], max(0, winw - need), 0, keep[:rn])
-
-	// Place the survivors right to left, so the group stays flush right.
-	rx := winw
-	for i := rn - 1; i >= 0; i -= 1 {
-		if !keep[i] {continue}
-		rx -= items[i].w
-		out[n] = ui.button_layout(rx, y, cands[i].label, "", m, int(cands[i].cmd))
-		if cands[i].success {L.success = n}
-		if cands[i].follow {L.follow = n}
-		n += 1
-	}
-	// ...and reverse the right group back into left-to-right order, so `cells` is
-	// one list in reading order and the divider rule below is a plain "every cell
-	// but the first". Placing right-to-left and reading left-to-right in the same
-	// list is exactly the mixed-direction indexing that put a divider on the wrong
-	// side of the group before.
-	for i, j := L.left_n, n - 1; i < j; i, j = i + 1, j - 1 {
-		out[i], out[j] = out[j], out[i]
-		if L.success == i {L.success = j} else if L.success == j {L.success = i}
-		if L.follow == i {L.follow = j} else if L.follow == j {L.follow = i}
-	}
-	L.cells = out[:n]
-	return
-}
-
-// The colour role cell `i` is drawn in -- one answer for the draw and the test.
-// §13 gives exactly two cells a colour of their own: the selection count in
-// accent and `Saved` in success. Everything else, `Following` included, is an
-// ordinary fact about the file and takes the bar's own text colour.
-status_cell_role :: proc(L: Status_Bar, i: int) -> Color_Role {
-	if i == L.accent {return .Accent}
-	if i == L.success {return .Success}
-	return .Warning if L.warn else .Text_Muted
-}
-
-// A divider sits at every cell's LEFT edge except the bar's very first.
-//
-// Read straight off §13's mockup DOM, where every cell carries `border-left: 1px
-// solid #322d28` and only `Ln 124, Col 94` does not -- the right group's leading
-// cell (`Markdown`) has one, floating mid-bar. The register recorded this as
-// "the first cell in each group has none", which is a different rule and would
-// have left the right group's leading divider out.
-status_divider :: proc(L: Status_Bar, i: int) -> bool {
-	return i > 0 && i < len(L.cells)
-}
-
-// The cell a click landed on, or .None.
-status_cell_at :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, winh, mx, my: f32) -> Command_Id {
-	if my < winh - doc_bottom_bar_h(doc) {return .None}
-	buf: [STATUS_CELL_MAX]ui.Button
-	// Reads exactly what the draw drew, drop included -- see status_bar_layout.
-	L := status_bar_layout(app, doc, text, winw, winh, &buf)
-	for c in L.cells {
-		if ui.button_hit(c, mx, my) {return Command_Id(c.tag)}
-	}
-	return .None
-}
-
+// Height of the footer along the bottom (footer.odin). Document rows must stop
+// above it, or text is drawn behind it and clicks in that strip land on rows the
+// user cannot see.
 doc_bottom_bar_h :: proc(doc: ^Document) -> f32 {
 	return STATUS_BAR_H
 }
@@ -3366,6 +2925,12 @@ Document :: struct {
 	// markdown table column measure). Bumped in push_undo, which every edit path
 	// routes through.
 	revision:   u64,
+	// The footer's indentation fact (footer.odin, doc_indent): what the head of
+	// the file is indented with, and the revision (+1, so zero means never) and
+	// length it was measured at.
+	indent:      Indent_Kind,
+	indent_rev:  u64,
+	indent_len:  int,
 	// Bumped by every write that can make a byte offset name a DIFFERENT byte: an
 	// edit at or before the end of existing text, an undo/redo snapshot, a reload,
 	// a fault recovery. NOT by a pure append at the end (a tailed log growing),

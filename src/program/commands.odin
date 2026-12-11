@@ -28,6 +28,9 @@ Ctx :: enum u8 {
 	// first, then .Find's, then .Editor's for every modifier minus the writers
 	// (resolve_key). Last, so no existing context changes value.
 	Filter_List,
+	// The footer has the keyboard (F6; footer.odin): Left/Right move between its
+	// cells, Enter opens one, Esc or F6 gives the keyboard back.
+	Footer,
 }
 
 Command_Id :: enum u8 {
@@ -282,6 +285,14 @@ Command_Id :: enum u8 {
 	Md_View_Set,
 	File_Type_Set,
 	Theme_Set,
+	// Hearth batch 5: the footer's tab-size flyout row (payload = the width) and
+	// the footer's keyboard (footer.odin).
+	Tab_Width_Set,
+	Footer_Focus,
+	Footer_Prev,
+	Footer_Next,
+	Footer_Activate,
+	Footer_Leave,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -505,6 +516,12 @@ command_table := [Command_Id]Command {
 	.Md_View_Set              = {title = "Markdown View", category = "View", target = .Menu},
 	.File_Type_Set            = {title = "File Type", category = "View", target = .Menu},
 	.Theme_Set                = {title = "Theme", category = "View", target = .Menu},
+	.Tab_Width_Set            = {title = "Tab Size", category = "View", target = .Menu},
+	.Footer_Focus             = {"Focus the Status Bar", "View", .Active},
+	.Footer_Prev              = {"Status Bar: Previous Item", "View", .Active},
+	.Footer_Next              = {"Status Bar: Next Item", "View", .Active},
+	.Footer_Activate          = {"Status Bar: Open Item", "View", .Active},
+	.Footer_Leave             = {"Status Bar: Back to the Text", "View", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -715,6 +732,16 @@ default_bindings := []Binding {
 	// F3 / Shift+F3 step from the bar (shift read in the action), the chord every
 	// notepad uses; Enter / Shift+Enter still do.
 	{.F3, false, false, .Find, .Find_Step_Next},
+	// --- the footer (Hearth batch 5) ---
+	// F6 takes the keyboard to the footer and back (spec §18.2's region cycle,
+	// with the footer as the one region this batch adds).
+	{.F6, false, false, .Editor, .Footer_Focus},
+	{.F6, false, false, .Find, .Footer_Focus},
+	{.F6, false, false, .Footer, .Footer_Leave},
+	{.Escape, false, false, .Footer, .Footer_Leave},
+	{.Left, false, false, .Footer, .Footer_Prev},
+	{.Right, false, false, .Footer, .Footer_Next},
+	{.Enter, false, false, .Footer, .Footer_Activate},
 }
 
 // Human-readable chord for a command, e.g. "Ctrl+S", or "" if unbound. The first
@@ -1176,6 +1203,11 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
 	if ctx == .Menu && (ctrl || alt) {
 		return lookup_binding(key, ctrl, alt, .Editor)
 	}
+	// The footer is not a field: a modified chord (Ctrl+S, Ctrl+Tab) still works
+	// from it, and the unmodified keys it does not use reach nothing.
+	if ctx == .Footer && (ctrl || alt) {
+		return lookup_binding(key, ctrl, alt, .Editor)
+	}
 	// The history panel is a side panel, not a mode: it owns only its navigation
 	// keys and everything else still edits the document. It has no text field, so
 	// there is no reason for it to swallow Backspace or the other editing keys.
@@ -1296,6 +1328,10 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 		ctx = .Menu
 	} else if app.palette.active {
 		ctx = .Palette
+	} else if app.footer.focus {
+		// Below the menu and the palette: a flyout opened from the footer has the
+		// keys while it is open, and Esc there hands them back here.
+		ctx = .Footer
 	} else if ad := app_active(app); ad.find.active {
 		ctx = .Find
 		// The list has the keyboard: fsel.focus, and only while it actually owns
@@ -1911,6 +1947,10 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// mode (Md_View_Set, as Toggle_Preview), the file type (as Set_File_Type)
 	// and the theme -- never the caret or a byte.
 	case .Menu_Sub, .Menu_First, .Menu_Last, .Md_View_Set, .File_Type_Set, .Theme_Set:
+		return .Pass
+	// Hearth batch 5's footer: its focus, and a setting (the tab size). What a
+	// footer cell runs goes through its own command's class (command_dispatch).
+	case .Tab_Width_Set, .Footer_Focus, .Footer_Prev, .Footer_Next, .Footer_Activate, .Footer_Leave:
 		return .Pass
 	// The grid's, guarded on doc.table (inert while the filter list owns a text view).
 	case .Table_Sort_Asc, .Table_Sort_Desc, .Table_Sort_Then_Asc, .Table_Sort_Then_Desc, .Table_Sort_Remove, .Table_Sort_Clear,
@@ -2949,6 +2989,27 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Theme_Set:
 		// View > Theme > a name: what the Settings row does, by name.
 		menu_theme_apply(app, app.menu.ctx_payload)
+	case .Tab_Width_Set:
+		// The footer's tab-size flyout (Hearth batch 5): the Settings row's value,
+		// set by name, through the same apply and save.
+		app.settings.tab_width = clamp(app.menu.ctx_payload, plat.TAB_WIDTH_MIN, plat.TAB_WIDTH_MAX)
+		if rc := active_render_ctx; rc != nil {settings_apply(rc)}
+		settings_save(app.settings)
+	case .Footer_Focus:
+		if doc != nil && doc.kind == .Text {footer_focus_enter(app)}
+	case .Footer_Leave:
+		footer_focus_leave(app)
+	case .Footer_Prev, .Footer_Next, .Footer_Activate:
+		if doc == nil || w == nil {break}
+		F := doc_footer_layout(app, doc, t, f32(w.width), f32(w.height))
+		if cmd != .Footer_Activate {
+			footer_focus_step(app, &F, -1 if cmd == .Footer_Prev else 1)
+			break
+		}
+		c, seg := footer_focused(app, &F)
+		if next := footer_activate(app, doc, c, seg, f32(w.width), true); next != .None {
+			command_dispatch(next, {}, app, w, t, rows)
+		}
 	case .Menu_Sub:
 	// A submenu row picked: menu_run_pick opens the submenu and never dispatches
 	// this. Here only so the switch stays total over the ids that reach it.
