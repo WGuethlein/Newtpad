@@ -13781,6 +13781,83 @@ menu is open; (2) the idle wait wakes for a pending submenu (`menu_sub_wait_ms`)
 green.
 
 
+## 6ej. Hearth batch 5: the footer and its flyouts (2026-12-11, v0.122.0, branch `ui/hearth-5`)
+
+Scope as the Hearth plan gives batch 5, against `docs/ui-spec/` §13, with the owner's q4 = A.
+
+**The footer (spec §13.1).** 28 px, no fill, no border, no dividers. Position (`Ln 12, Col 4`, a
+selection count on the left when there is one) and the file type are always shown. Encoding, line
+endings and tab size show when the pointer is over the footer, when the keyboard is in it (F6), for
+1 s after the pointer leaves, **or at rest when they are unusual**: an encoding other than UTF-8;
+Mixed line endings (in `Warning`); a file whose first 64 KB is indented with tabs, or with tabs and
+spaces both ("Tab size: 4 · mixed indent", in `Warning`; `doc_indent`, cached on the revision).
+CRLF is not unusual on Windows. Below 300 px of window height the hover cells never show. The
+left side carries `Saved` (1.5 s, Success), the filter count ("18 of 340 lines", focuses the list),
+the selection (Accent), `Following` (a page up stops it), and on hover "340 lines · 12.4 KB".
+Zoom shows when it is not 100 % (click: back to 100 %). Markdown tabs get Write · Split · Read,
+CSV/TSV tabs Text · Table, as segmented switches. The warnings run and the centred Info notice stay
+in the room between the sides; an error still holds the whole bar until batch 7 makes it a notice.
+
+- **No jump.** `ui.footer_layout` (`src/ui/footer.odin`, unit-tested) lays the right side out from
+  the right edge in two passes: the cells shown at rest first, then — only when revealed — the
+  hover cells further left. A rest cell that may drop measures against the left side's REST cells
+  only, so a hover cell on the left cannot push a rest cell off as the pointer arrives (the first
+  version did, at ~365 px at 200 %; `statusbartest` now walks every width).
+- **Drop order.** Hover and unusual cells drop from the left end first; position, type and the view
+  switch are `keep` and drop only when they would leave the bar. *Deviation:* spec §5 says the
+  Markdown switch never drops; below ~420 px position + type + a three-segment switch do not fit, and
+  a cell drawn off the window is worse than one reached from View.
+- **One producer.** `doc_footer_layout` (`program/footer.odin`) feeds draw, click, hover, the
+  pointer shape, keyboard focus, the flyout anchor, `statusbartest` and the driver's
+  `status.cell[k]` (+ `.seg[s]`). Widths come from `chrome_text_w`'s cache: a second layout of an
+  unchanged footer measures nothing (checked).
+
+**Flyouts (spec §13.2).** `ui.picker_layout` anchors a box above its cell: bottom 6 above the
+footer, right edge on the cell's right, slid to stay 8 inside the window, cut to the room above.
+The file-type flyout is the palette's type list (`Palette_Metrics.anchor`); encoding, line endings
+and tab size are menu panels (`Menu_Anchor.Above`), 290 wide, with a note row (`Menu_Item.note`).
+Encoding: "Reopen with" / "Save with" (today's commands, so Reopen still asks before it drops
+edits). Tab size: 2 / 4 / 8 (`Tab_Width_Set`, saved) and "Other… (Settings)". Position opens Go to
+line. **Keyboard:** F6 from the text or the find bar puts the focus on the position cell; Left /
+Right move; Enter opens; Esc closes a flyout back to its cell, then gives the keyboard back to the
+text; any press gives it back.
+
+**Where each old status fact went:** Ln/Col → position cell; line count and size → one hover;
+encoding / line endings / tab → one hover (or at rest when unusual); file type → always; dirty
+` *` → the tab's dot (already there); selection, Saved, Following, filter count → left cells;
+Wrap / Field wrap labels → View menu checks; Markdown / Table labels → the switches.
+
+**Tests.** `statusbartest` rewritten on the footer: quiet set; no rest cell moves on reveal (two
+documents, 4 scales, 1600→360 by 1 px, two heights); unusual cells at rest and the indent cache
+following an edit; selection, Saved, error, warnings run; the seam (every cell hit-tests as itself
+at its edges and the footer's top and bottom rows, 4 scales, 320–1600 px); the narrow rule; each
+flyout anchored on its own cell at 4 scales × 1280×800 / 640×480 / 480×800 / 360×240; flyout
+picks change the tab; F6 / arrows / Enter / Esc; where each old fact lives. `src/ui`: six new tests
+(`footer_*`, `palette_flyout_anchored`, `picker_anchor_flip_clamp`, `menu_footer_flyout`).
+Sabotages, each restored: Enc never unusual → `FAIL an encoding other than UTF-8 shows at rest`;
+flyout anchored on the position cell → `FAIL every flyout hangs from its own cell, inside the window
+(24 of 51 wrong; ...)`; right side in one pass in spec order → `FAIL revealing the hover cells moves
+no cell shown at rest (401 moved, 65 gone ...)` and `FAIL ...because every hover cell sits left of
+every rest cell (1398 inside)`; the first floor rule → `FAIL ... (0 moved, 694 gone ...; Enc gone at
+369 @2.00)`; in `src/ui`, the pass order swapped → `w=1280: hover cell 4 (right 1272) sits inside
+the rest cells (from 1060)`.
+
+**Frame cost** (`drawcount` on `footer.odin`, 200 frames): render_frame median 661.6 µs → 655.8 µs
+(p90 755.8 → 732.6); chrome draws 15 → 4.
+
+**Pictures:** `docs/ui-redesign/progress/batch-5/` (44 shots, `board-batch-5a..h.png`, before
+against after with footer close-ups). **Still wrong / open:** the position text keeps batch 2's
+figure-space slots, which read as gaps when the numbers are short (`Ln    1, Col   1`); the type
+flyout cuts "Detect from content" to "Detect from con…" at 290 px; the Mixed note takes two rows.
+
+**`main.odin` hunks:** (1) the idle wait wakes for the footer's linger (`footer_wait_ms`); (2) the
+character loop swallows typed characters while the footer has the keyboard; (3) after the palette's
+hover, `footer_hover_update`, and a left press takes the keyboard back from the footer (a right
+press does it in `frame_context_press`); (4) a press on the footer runs `footer_activate`; (5) the
+pointer is a hand over a cell that acts; (6) the inline status-bar draw is `footer_draw`.
+`stalefocustest` green.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -13868,6 +13945,10 @@ green.
     seam, ~2 s), `pastemdtest` (Markdown on paste, virtual clipboard). The Markdown corpus is
     `odin test src\base` (`MD_CASES` in `sniff_test.odin`).
   - Menus and submenus (§6ei): `submenutest` (the 120 ms rest, the diagonal triangle, the keys, flip, the hamburger root, and the whole chain drawn == laid out == clickable at four scales); `menutest` also walks every command for reach.
+  - The footer (§6ej): `statusbartest` now tests the Hearth footer — no rest cell moves on reveal
+    (every width 1600→360 at four scales), the unusual rule, the seam, every flyout anchored on its
+    own cell down to 360 × 240, flyout picks, F6 / arrows / Enter / Esc, and where each old status
+    fact lives (~2 s; needs `NEWTPAD_SESSION_DIR`, the tab-size pick saves settings).
   - Context menus (§6dp): `ctxmenuseamtest` (one `menu_layout`, drawn == laid out == clickable over
     6 surfaces × 3 windows × 4 scales × 11 anchors, the flip-left, the lane; and `doc_caret_point`
     against `doc_draw`'s caret), `ctxmenutargettest` (target by gen and `offset_epoch`; tab switch and
