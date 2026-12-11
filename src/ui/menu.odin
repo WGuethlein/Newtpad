@@ -248,6 +248,14 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 		if x + w > hi_x {
 			x = a.x - m.sub_gap + m.pad + m.border - w
 			P.flip_x = true
+			// Room on neither side (a narrow window): hang it from the window's
+			// right edge, over the parent's right part, so the parent's labels --
+			// at its left -- stay readable. Flipped and clamped left, it would
+			// cover the parent whole.
+			if x < lo_x {
+				x = hi_x - w
+				P.flip_x = false
+			}
 		}
 	}
 	if x + w > hi_x {x = hi_x - w}

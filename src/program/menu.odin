@@ -560,7 +560,12 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 		// the paragraph at the caret. A shared "(selection)" would have implied the
 		// same fallback for both.
 		d := app_active(app)
-		if d == nil || !doc_has_sel(d) {return fmt.tprintf("%s (paragraph)", named)}
+		if d == nil || !doc_has_sel(d) {
+			// "Reflow paragraph (paragraph)" says it twice: its title already names
+			// the scope.
+			if it.cmd == .Reflow_Paragraph {return base}
+			return fmt.tprintf("%s (paragraph)", named)
+		}
 		return fmt.tprintf("%s (selection)", named)
 	}
 	if it.cmd != .Table_Filter_Toggle {return base}
@@ -2468,7 +2473,34 @@ menu_items :: proc(app: ^App) -> []Menu_Item {
 menu_row_label :: proc(app: ^App, it: Menu_Item) -> string {
 	if it.cmd == .None {return it.text}
 	if l := menu_item_label(app, it); l != "" {return l}
-	return command_table[it.cmd].title
+	return menu_sentence_case(command_table[it.cmd].title)
+}
+
+// A command title in the menus' sentence case (spec §6.2, "sentence case"): every
+// word after the first that is Capitalised-then-lowercase loses its capital.
+// Acronyms (CSV, UTF-8), words with digits and proper names keep theirs. The
+// palette keeps the table's titles.
+menu_sentence_case :: proc(title: string) -> string {
+	KEEP :: []string{"Markdown", "Windows", "JSON", "CSV", "TSV", "UTF", "I", "Newtpad", "Explorer"}
+	buf := make([]u8, len(title), context.temp_allocator)
+	copy(buf, title)
+	start := 0
+	first := true
+	changed := false
+	for i := 0; i <= len(buf); i += 1 {
+		if i < len(buf) && buf[i] != ' ' {continue}
+		w := buf[start:i]
+		if len(w) >= 2 && !first && w[0] >= 'A' && w[0] <= 'Z' {
+			lower := true
+			for c in w[1:] {if !(c >= 'a' && c <= 'z') {lower = false;break}}
+			keep := false
+			for k in KEEP {if string(w) == k {keep = true}}
+			if lower && !keep {w[0] += 32;changed = true}
+		}
+		if len(w) > 0 {first = false}
+		start = i + 1
+	}
+	return string(buf) if changed else title
 }
 
 menu_row_kind :: proc(it: Menu_Item) -> ui.Menu_Row_Kind {

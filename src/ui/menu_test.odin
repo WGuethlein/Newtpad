@@ -129,6 +129,13 @@ menu_submenu_placement :: proc(t: ^testing.T) {
 	in_.anchor = {107, 700, 250, 30}
 	P = menu_panel_layout(in_, m, out)
 	check_panel(t, P, in_, "sub bottom")
+	// A narrow window with room on neither side: it hangs from the right edge and
+	// leaves the parent row's left part (its label) uncovered.
+	in_.anchor = {39, 300, 240, 30}
+	in_.work = {0, 0, 480, 800}
+	P = menu_panel_layout(in_, m, out)
+	check_panel(t, P, in_, "sub narrow")
+	testing.expectf(t, P.box.x + P.box.w == 480 - m.edge && P.box.x > in_.anchor.x + 60, "narrow: the sub hangs from the right edge, clear of the parent's label (%v)", P.box)
 }
 
 @(test)

@@ -108,6 +108,13 @@ Palette :: struct {
 	// The last three commands run from the palette, most recent first: the empty
 	// palette's "Recently used" section. Kept for the session only.
 	recent_cmds:    [3]Command_Id,
+	// The pointer's last position, and whether it has MOVED since the keyboard
+	// last acted: only a moving pointer takes the highlight (spec §6.2, one row
+	// highlighted at a time), so a pointer resting where a menu left it does not
+	// light a second row under the keyboard's.
+	ptr:            [2]i32,
+	ptr_ok:         bool,
+	ptr_moved:      bool,
 }
 
 // Case-insensitive subsequence match with fzf-style bonuses (consecutive run,
@@ -266,6 +273,7 @@ palette_recent_free :: proc(p: ^Palette) {
 
 palette_close :: proc(app: ^App) {
 	app.palette.active = false
+	app.palette.ptr_ok, app.palette.ptr_moved = false, false
 	app.palette.pick = .None
 	clear(&app.palette.query)
 	clear(&app.palette.results)
@@ -350,6 +358,8 @@ palette_move :: proc(app: ^App, delta: int) {
 	// clamped to n-1 while the draw emitted at most PALETTE_MAX_ROWS rows, so with
 	// 62 commands the twelfth Down put the highlight on a row nobody could see --
 	// and Enter still ran it.
+	p.ptr_moved = false
+	p.hover = -1
 	palette_settle(app)
 }
 
@@ -376,6 +386,7 @@ palette_recompute :: proc(app: ^App) {
 	// pointer is still over the list; leaving it stale draws a hover on a row the
 	// pointer is not on. (menu_set_items has the same rule for menu.item.)
 	p.hover = -1
+	p.ptr_moved = false // the keyboard acted: its row takes the highlight
 	q := string(p.query[:])
 	pat := q
 	p.mode = .Tabs
@@ -614,10 +625,17 @@ palette_row_at :: proc(app: ^App, mx, my, width, height: f32) -> int {
 // keyboard scroll resolves against.
 palette_hover :: proc(app: ^App, win: ^plat.Window, width, height: f32) {
 	if !app.palette.active {return}
-	app.palette.work_h = height
+	p := &app.palette
+	p.work_h = height
 	cx, cy := plat.window_cursor_client(win)
+	c := [2]i32{cx, cy}
+	if !p.ptr_ok {
+		p.ptr, p.ptr_ok = c, true
+	} else if c != p.ptr {
+		p.ptr, p.ptr_moved = c, true
+	}
 	// Writes `hover` ONLY: the keyboard cursor is `selected`.
-	app.palette.hover = palette_row_at(app, f32(cx), f32(cy), width, height)
+	p.hover = palette_row_at(app, f32(cx), f32(cy), width, height) if p.ptr_moved else -1
 }
 
 // Click inside the palette. Returns whether the click was consumed and whether
@@ -920,7 +938,8 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			continue
 		}
 		// One fill for keyboard and pointer (spec §7.1 "as menu rows", §6.2).
-		if i == p.selected || i == p.hover {
+		// The pointer's row while it moves, else the keyboard's: never both.
+		if (p.hover >= 0 && i == p.hover) || (p.hover < 0 && i == p.selected) {
 			rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Bg_Hover], radius = {RR, RR, RR, RR}})
 		}
 		res := p.results[i]
@@ -932,7 +951,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 		switch p.mode {
 		case .Commands, .Tabs:
 			if p.mode == .Commands || res.is_cmd {
-				label = command_table[res.cmd].title
+				label = menu_sentence_case(command_table[res.cmd].title)
 				sub = command_table[res.cmd].category
 				hint = command_chord(res.cmd)
 				icon, has_icon = palette_cmd_icon(res.cmd)

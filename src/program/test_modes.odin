@@ -16054,7 +16054,9 @@ when NEWTPAD_TESTS {
 			// it slides in from the edge (8 px) over its parent, the spec's clamp.
 			S2 := C2.L[1]
 			room_left := C2.L[0].x0 - sx(8) >= S2.w
-			ok := C2.n == 2 && S2.P.flip_x && S2.x0 >= sx(8) && S2.x0 + S2.w <= W2 - sx(8) && (!room_left || S2.x0 + S2.w <= C2.L[0].x0 + sx(4))
+			// With room on neither side it hangs from the window's right edge instead.
+			placed := (S2.P.flip_x && (!room_left || S2.x0 + S2.w <= C2.L[0].x0 + sx(4))) || (!room_left && S2.x0 + S2.w == W2 - sx(8))
+			ok := C2.n == 2 && placed && S2.x0 >= sx(8) && S2.x0 + S2.w <= W2 - sx(8)
 			li_chk(&bad, ok, fmt.tprintf("at 560 px View > Theme flips left of View (%v; sub %.0f..%.0f, View at %.0f)", C2.L[1].P.flip_x, C2.L[1].x0, C2.L[1].x0 + C2.L[1].w, C2.L[0].x0))
 			menu_close(a)
 		}
