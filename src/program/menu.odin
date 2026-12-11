@@ -628,15 +628,13 @@ menus := []Menu {
 			// doc_can_json. Pressing it on something that is not JSON says so and
 			// puts the caret on the first byte that is not.
 			{cmd = .Format_Document, enabled = can_json},
-			sep,
-			// The Line group (§6ed), cut to the two a menu reader most needs: the
-			// Edit menu has to fit a 720 px window without scrolling (menutest's row
-			// probe), and every row here costs 28 px. Delete Line, Join Lines, Trim
-			// Trailing Whitespace and the three case changes are chord-and-palette
-			// only, as Move Line Up/Down always were -- the brief's own fallback for a
-			// menu past its row rule. Convert Case was asked for as a submenu; there
-			// is no submenu widget (see the text operations' comment above).
-			{cmd = .Duplicate_Line, enabled = has_doc},
+			// Toggle Line Comment (§6ed) joins this group rather than starting one: at
+			// 720 px the Edit dropdown had room for ONE more row before it ran under
+			// the status bar (driver walk, 2026-12-11), and a new group costs a divider
+			// too. Duplicate, Delete and Join Lines, Trim Trailing Whitespace and the
+			// three case changes are chord-and-palette only, as Move Line Up/Down
+			// always were. Convert Case was asked for as a submenu; there is no submenu
+			// widget (see the text operations' comment above).
 			{cmd = .Toggle_Line_Comment, enabled = has_doc},
 			sep,
 			{cmd = .Font_Open},

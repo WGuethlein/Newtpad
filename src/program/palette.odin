@@ -730,7 +730,7 @@ palette_draw :: proc(gfx: ^plat.Gfx, quad_pipe: ^plat.Quad_Pipeline, text: ^plat
 		cwf := plat.text_char_width(text, UI_SMALL_PX)
 		q := string(p.query[:])
 		if p.mode == .Pick && p.pick == .Recent_Files {
-			plat.text_draw(gfx, text, "recent files · Enter opens · a dimmed file is gone and leaves the list", fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			plat.text_draw(gfx, text, "recent files · Enter opens · dimmed = gone, removed on Enter", fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode == .Pick {
 			// No prefix grammar here: say what Enter does, and to which file.
 			name := "this file"
