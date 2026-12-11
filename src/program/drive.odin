@@ -1105,13 +1105,14 @@ when NEWTPAD_TESTS {
 				// Every row is either a line's first row (the byte before it is a
 				// newline) or a wrapped continuation of the row above.
 				if prev < 0 {
-					line = doc_line_at(doc, lo)
+					// Only an EXACT line can be aimed at; an estimate is "not exposed".
+					if l, ex := doc_line_at(doc, lo); ex {line = l}
 				} else if line > 0 && lo > prev {
 					nl: [1]u8
 					if base.pt_read(&doc.pt, lo - 1, nl[:]) == 1 && nl[0] == '\n' {line += 1}
 				}
 				prev = lo
-				if line == 0 {drive_fail(c, "not_exposed", fmt.tprintf("%s: the view is past the status bar's line cap, where a line number cannot be stated; use offset", key));return}
+				if line == 0 {drive_fail(c, "not_exposed", fmt.tprintf("%s: the line index has not reached the view yet, so its line number is not exact; use offset or wait idle", key));return}
 				if line != want_line {continue}
 			}
 			klo, khi := key_of(doc, text, lo, by_col), key_of(doc, text, hi, by_col)
@@ -1885,18 +1886,20 @@ when NEWTPAD_TESTS {
 			jkv_s(b, "enc", enc_name(doc.enc))
 			jkv_s(b, "eol", fmt.tprintf("%v", doc.eol))
 			fmt.sbprintf(b, ",\"bytes\":%d,\"lines\":%d,\"lines_exact\":%v", doc.pt.length, doc_line_count(doc), doc_index_done(doc))
-			// The status bar's own producers, under their own caps: a caret past
-			// STATUS_LINE_CAP has NO line number, and saying 0 would be the
-			// bounded-scan-reports-a-confident-wrong-answer bug (Shape A).
-			line := doc_cursor_line(doc)
+			// The status bar's own producer (doc_line_at): `line` is the number the
+			// cell shows, `line_exact` false when the cell shows it as `~N` (the
+			// line index has not reached the caret). null only when there is
+			// nothing to say yet. `line_capped` is kept for older scripts: true
+			// whenever the number is not exact.
+			line, lex := doc_cursor_line(doc)
 			col := doc_cursor_col(doc, text)
 			fmt.sbprintf(b, ",\"caret\":{{\"offset\":%d,\"line\":", doc.cursor)
 			if line > 0 {fmt.sbprintf(b, "%d", line)} else {strings.write_string(b, "null")}
 			strings.write_string(b, ",\"col\":")
 			if col > 0 {fmt.sbprintf(b, "%d", col)} else {strings.write_string(b, "null")}
-			fmt.sbprintf(b, ",\"line_capped\":%v}}", line == 0)
+			fmt.sbprintf(b, ",\"line_exact\":%v,\"line_capped\":%v}}", line > 0 && lex, line == 0 || !lex)
 			fmt.sbprintf(b, ",\"anchor\":{{\"offset\":%d,\"line\":", doc.anchor)
-			if al := doc_line_at(doc, doc.anchor); al > 0 {fmt.sbprintf(b, "%d", al)} else {strings.write_string(b, "null")}
+			if al, aex := doc_line_at(doc, doc.anchor); al > 0 {fmt.sbprintf(b, "%d,\"line_exact\":%v", al, aex)} else {strings.write_string(b, "null")}
 			strings.write_byte(b, '}')
 			lo, hi := doc_sel_range(doc)
 			SEL_TEXT_CAP :: 4096

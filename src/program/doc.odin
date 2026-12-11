@@ -1122,6 +1122,14 @@ rpad :: proc(n, w: int) -> string {
 	return fmt.tprintf("%s%s", spaces[:min(w - len(s), len(spaces))], s)
 }
 
+// rpad for text already formatted (the `~` of an estimated line number).
+@(private = "file")
+spad :: proc(s: string, w: int) -> string {
+	if len(s) >= w {return s}
+	spaces := "                "
+	return fmt.tprintf("%s%s", spaces[:min(w - len(s), len(spaces))], s)
+}
+
 // The status font's metrics as `ui` sees them. `pad` is §13's 12px, so the box,
 // the label origin and the divider all derive from one number.
 @(private = "file")
@@ -1240,10 +1248,11 @@ status_bar_layout :: proc(
 	in_filter := filter_list_owns(doc)
 	{
 		ln, cl: int
+		lex := true // the line number is exact; false prints it as `~N`
 		if in_filter {
 			ln, cl = filter_status_pos(doc, text)
 		} else {
-			ln = doc_cursor_line(doc)
+			ln, lex = doc_cursor_line(doc)
 			cl = doc_cursor_col(doc, text)
 		}
 		// RIGHT-ALIGNED IN A SLOT, so moving the caret does not resize the cell.
@@ -1268,13 +1277,16 @@ status_bar_layout :: proc(
 		// at a time, once per digit crossed. 4 covers 9999 lines, which is most
 		// files outright, and past that it only ever grows.
 		lnw := max(4, digits(doc_line_count(doc)))
+		// An estimate wears a `~` in front of its digits, inside the same slot, so
+		// the cell does not change width when the index passes the caret.
+		lns := rpad(ln, lnw) if lex else spad(fmt.tprintf("~%d", ln), lnw)
 		switch {
 		case ln > 0 && cl > 0:
-			lncol = fmt.tprintf("Ln %s, Col %s", rpad(ln, lnw), rpad(cl, 3))
+			lncol = fmt.tprintf("Ln %s, Col %s", lns, rpad(cl, 3))
 		case cl > 0:
 			lncol = fmt.tprintf("Col %s", rpad(cl, 3))
 		case ln > 0:
-			lncol = fmt.tprintf("Ln %s", rpad(ln, lnw))
+			lncol = fmt.tprintf("Ln %s", lns)
 		case:
 			lncol = "Ln -, Col -"
 		}
@@ -2511,12 +2523,7 @@ doc_view_goto_line :: proc(doc: ^Document, n: int) {
 		doc_goto_line(doc, n)
 		return
 	}
-	p := 0
-	for _ in 1 ..< max(n, 1) {
-		np := base.pt_next_line_start(&doc.pt, p)
-		if np == p {break}
-		p = np
-	}
+	p := doc_line_offset(doc, n)
 	if ri, ok := filter_row_of(doc, p); ok && filter_row_holds(doc, ri, p) {
 		filter_sel_set(doc, p, false)
 		doc.fsel.focus = true
@@ -3315,7 +3322,12 @@ Document :: struct {
 	// comment; read and written only by doc_update_max_hscroll.
 	max_cells_rev: u64,
 	status_cursor: int, // cursor pos the cached status line was computed for
-	status_line:   int, // 1-based line of the cursor (0 = beyond the cap / unknown)
+	status_line:   int, // 1-based line of the cursor (0 = unknown)
+	// The cache above holds only an EXACT answer, keyed on the caret and on
+	// offset_epoch (any write that can move a byte under an offset). An estimate
+	// is recomputed every call, so it turns exact the frame the index passes it.
+	status_epoch:  u64,
+	status_exact:  bool,
 	// The same cache for the SELECTION's line span (doc_sel_line_count). The bar is
 	// produced by the draw every frame and by the hit-test on a press, and the scan
 	// behind it is capped rather than free -- see SEL_LINE_CAP.
@@ -6203,25 +6215,115 @@ doc_cursor_right :: proc(doc: ^Document, select: bool) {
 
 enc_name :: proc(e: base.Encoding) -> string {return base.encoding_name(e)}
 
-// 1-based line number of the caret, or 0 if it's beyond the scan cap (so the
-// status bar never spends an unbounded scan on a huge file). Cached per cursor
-// position, so it costs nothing when the caret isn't moving.
+// The 1-based line of the caret and whether it is exact (doc_line_at). An exact
+// answer is cached on the caret and offset_epoch, so a still caret costs nothing;
+// an estimate is recomputed every call (it is a binary search, no scan), so the
+// cell turns exact on the first frame after the line index passes the caret.
 STATUS_LINE_CAP :: 4 * 1024 * 1024
-doc_cursor_line :: proc(doc: ^Document) -> int {
-	// Recompute on a cursor move, or on the first call (both fields start at 0).
-	if doc.cursor != doc.status_cursor || (doc.status_line == 0 && doc.cursor <= STATUS_LINE_CAP) {
-		doc.status_cursor = doc.cursor
-		doc.status_line = doc_line_at(doc, doc.cursor)
+doc_cursor_line :: proc(doc: ^Document) -> (line: int, exact: bool) {
+	if doc.status_exact && doc.cursor == doc.status_cursor && doc.offset_epoch == doc.status_epoch {
+		return doc.status_line, true
 	}
-	return doc.status_line
+	line, exact = doc_line_at(doc, doc.cursor)
+	doc.status_cursor, doc.status_epoch = doc.cursor, doc.offset_epoch
+	doc.status_line, doc.status_exact = line, exact
+	return
 }
 
-// 1-based line of any offset under the status bar's cap, 0 past it: the one
-// producer doc_cursor_line caches, so anything else that states a line number
-// (the live driver's selection anchor) states it the same way, cap included.
-doc_line_at :: proc(doc: ^Document, off: int) -> int {
-	if off < 0 || off > STATUS_LINE_CAP {return 0}
-	return 1 + count_newlines(doc, 0, off)
+// THE ONE PRODUCER of "which line is byte `off` on": the status cell, Go To
+// Line's agreement check, the live driver's `state` and its by-line targeting
+// all read it. 1-based; `line == 0` means there is nothing to say yet.
+//
+// It used to be `1 + count_newlines(doc, 0, off)` under STATUS_LINE_CAP and 0
+// past it -- so past 4 MiB the bar showed no `Ln` at all, even with the line
+// index finished and exact (a 200 MB log at Ctrl+End read `Col 1`). The index
+// was the right source all along; the gutter has read it since §6y.
+//
+// In order:
+//   1. the line index (doc_line_no_at): exact and bounded, the normal answer;
+//   2. a count from the newest exact anchor at or below `off` -- byte 0, or the
+//      edit floor of a buffer edited while its index was still building --
+//      when that is within STATUS_LINE_CAP: exact;
+//   3. otherwise an ESTIMATE from the published checkpoints' line density,
+//      `exact = false`. Shown as `Ln ~N`, never as a plain number: development-
+//      loop §4's Shape A is a bounded look printed as though it saw everything.
+doc_line_at :: proc(doc: ^Document, off: int) -> (line: int, exact: bool) {
+	if off < 0 || off > doc.pt.length {return 0, false}
+	if ln, ok := doc_line_no_at(doc, off); ok {return ln + 1, true}
+	if off <= STATUS_LINE_CAP {return 1 + count_newlines(doc, 0, off), true}
+	if f := doc.idx.edit_floor; f < off && off - f <= STATUS_LINE_CAP {
+		if fl, ok := doc_line_no_at(doc, f); ok {return fl + 1 + count_newlines(doc, f, off - f), true}
+	}
+	return doc_line_estimate(doc, off), false
+}
+
+// An estimate of the 1-based line of `off` from the index's published
+// checkpoints, 0 when nothing has been published. Never exact, and never read
+// as exact: doc_line_at returns it with `exact = false`.
+//
+// From the nearest checkpoint at or below `off`, plus the bytes after it at the
+// density of everything indexed so far. In the unrepaired mode the checkpoints
+// are in the original's coordinates, which an edit has moved -- that is what an
+// estimate is for.
+doc_line_estimate :: proc(doc: ^Document, off: int) -> int {
+	idx := &doc.idx
+	n := intrinsics.atomic_load(&idx.ckpt_n)
+	if n == 0 {
+		// Nothing published yet (the first moments of an open): the head's own
+		// density, from one bounded read, so the cell is never blank.
+		head := min(doc.pt.length, LINE_CKPT_STRIDE)
+		if head <= 0 {return 0}
+		return max(1, 1 + int(f64(off) * f64(count_newlines(doc, 0, head)) / f64(head)))
+	}
+	last := idx.ckpts[n - 1]
+	if last.offset <= 0 {
+		// One checkpoint at byte 0: the running count is the only density there is.
+		ind, lc := intrinsics.atomic_load(&idx.indexed), intrinsics.atomic_load(&idx.line_count)
+		if ind <= 0 {return 0}
+		return 1 + int(f64(off) * f64(lc) / f64(ind))
+	}
+	density := f64(last.line_no) / f64(last.offset)
+	lo, hi := 0, n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if idx.ckpts[mid].offset <= off {lo = mid + 1} else {hi = mid}
+	}
+	ck := idx.ckpts[max(lo - 1, 0)]
+	return max(1, ck.line_no + 1 + int(f64(off - ck.offset) * density))
+}
+
+// The byte offset of the start of 1-based line `n`, or of the last line when the
+// buffer has fewer. Go To Line's producer, and doc_line_at's inverse: it starts
+// from the line index's checkpoint below the target and walks the few lines
+// after it, so `:2026826` on a 200 MB log is a stride's walk, not two million
+// line steps from byte 0. A checkpoint is used only when doc_line_at's own
+// source (doc_line_no_at) confirms it describes the document's bytes -- an
+// unrepaired index past an edit does not -- else the walk starts at byte 0.
+doc_line_offset :: proc(doc: ^Document, n: int) -> int {
+	t := max(n, 1) - 1 // 0-based target
+	p, at := 0, 0 // a line start and its 0-based line... or a checkpoint inside line `at`
+	idx := &doc.idx
+	if cnt := intrinsics.atomic_load(&idx.ckpt_n); t > 0 && cnt > 0 {
+		lo, hi := 0, cnt
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if idx.ckpts[mid].line_no < t {lo = mid + 1} else {hi = mid}
+		}
+		if lo > 0 {
+			ck := idx.ckpts[lo - 1]
+			if ln, ok := doc_line_no_at(doc, ck.offset); ok && ln == ck.line_no {
+				p, at = ck.offset, ck.line_no
+			}
+		}
+	}
+	// From `p` inside line `at`, each step lands on the next line's start.
+	for at < t {
+		np := base.pt_next_line_start(&doc.pt, p)
+		if np == p {break}
+		p = np
+		at += 1
+	}
+	return p
 }
 
 // Lines spanned by the selection, for §13's `42 selected, 3 lines`. 0 means "too
@@ -6341,14 +6443,9 @@ doc_scroll_to_fraction :: proc(doc: ^Document, t: ^plat.Text, frac: f32, rows: i
 	doc.top = min(eff_row_start(doc, t, target, doc.view_cols), max_top)
 }
 
-// Move the caret to the start of 1-based line `n` (O(n) line walk from the top).
+// Move the caret to the start of 1-based line `n` (doc_line_offset).
 doc_goto_line :: proc(doc: ^Document, n: int) {
-	p := 0
-	for _ in 1 ..< max(n, 1) {
-		np := base.pt_next_line_start(&doc.pt, p)
-		if np == p {break}
-		p = np
-	}
+	p := doc_line_offset(doc, n)
 	doc.cursor = p
 	doc.anchor = p
 }

@@ -24394,6 +24394,165 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	@(private = "file")
 	commit_inject: Commit_Inject
 
+	// --- `newtpad statuslinetest` -- the status bar's Ln past 4 MiB (HANDOFF §6ee) ---
+	//
+	// The bar showed no `Ln` past STATUS_LINE_CAP even with the line index finished:
+	// doc_line_at counted newlines from byte 0 and gave up at 4 MiB. This drives a
+	// 200 MB log fixture at 0, 4 MiB-1, 4 MiB, 4 MiB+1, the middle and the end,
+	// before the index, mid-build (simulated) and after, and checks that the status
+	// cell, Go To Line and the gutter state one number.
+	@(private = "file")
+	sl_chk :: proc(bad: ^int, ok: bool, label: string) {
+		if !ok {bad^ += 1}
+		fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+	}
+
+	// The Ln/Col cell's text, from the producer the frame draws.
+	@(private = "file")
+	sl_cell :: proc(d: ^Document, mt: ^plat.Text) -> string {
+		a: App
+		buf: [STATUS_CELL_MAX]ui.Button
+		L := status_bar_layout(&a, d, mt, 1280, 900, 7, &buf)
+		if len(L.cells) == 0 {return ""}
+		return L.cells[0].label
+	}
+
+	// The number in an `Ln N, Col C` / `Ln ~N, Col C` cell, and whether it had a `~`.
+	@(private = "file")
+	sl_cell_line :: proc(cell: string) -> (n: int, approx: bool) {
+		s := strings.trim_left_space(cell)
+		if !strings.has_prefix(s, "Ln ") {return 0, false}
+		s = strings.trim_left_space(s[3:])
+		if strings.has_prefix(s, "~") {approx, s = true, s[1:]}
+		e := 0
+		for e < len(s) && s[e] >= '0' && s[e] <= '9' {e += 1}
+		n, _ = strconv.parse_int(s[:e])
+		return
+	}
+
+	status_line_test_run :: proc() {
+		bad := 0
+		require_scratch_session("statuslinetest")
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		path := fmt.tprintf("%s\\newtpad-statuslinetest.log", strings.trim_right(tmp, "\\/"))
+		if mkfixture_run({path, "200", "log"}) != 0 {
+			sl_chk(&bad, false, "the 200 MB fixture was written")
+			mode_done("statuslinetest", bad)
+			return
+		}
+		defer os.remove(path)
+		raw, rerr := os.read_entire_file(path, context.allocator)
+		defer delete(raw)
+		sl_chk(&bad, rerr == nil && len(raw) == 200 << 20, fmt.tprintf("fixture read back (%d bytes)", len(raw)))
+		L := len(raw)
+		offs := [?]int{0, STATUS_LINE_CAP - 1, STATUS_LINE_CAP, STATUS_LINE_CAP + 1, L / 2, L}
+		// Brute-force truth, one pass: the 1-based line of each offset and its line start.
+		truth, start: [len(offs)]int
+		{
+			nl, last := 0, -1
+			k := 0
+			for i in 0 ..= L {
+				for k < len(offs) && offs[k] == i {
+					truth[k], start[k] = nl + 1, last + 1
+					k += 1
+				}
+				if i < L && raw[i] == '\n' {nl, last = nl + 1, i}
+			}
+		}
+		mt: plat.Text
+		plat.text_load_faces(&mt)
+		UI_SCALE = 1
+
+		d := new(Document)
+		ok: bool
+		d^, ok = doc_open(path)
+		defer {doc_close(d);free(d)}
+		sl_chk(&bad, ok && d.fsrc != nil, "the fixture opens through the file source")
+
+		check_all :: proc(bad: ^int, d: ^Document, mt: ^plat.Text, offs, truth: []int, phase: string, exact_upto: int) {
+			for off, i in offs {
+				d.cursor, d.anchor = off, off
+				ln, ex := doc_cursor_line(d)
+				cn, capx := sl_cell_line(sl_cell(d, mt))
+				if off <= exact_upto {
+					sl_chk(bad, ex && ln == truth[i] && cn == ln && !capx, fmt.tprintf("%s: offset %d is line %d, exact, and the cell says so (got %d exact=%v, cell %d~%v)", phase, off, truth[i], ln, ex, cn, capx))
+				} else {
+					near := ln > 0 && abs(ln - truth[i]) * 10 <= truth[i]
+					sl_chk(bad, !ex && near && cn == ln && capx, fmt.tprintf("%s: offset %d is an honest ~%d (truth %d), never blank (exact=%v, cell %d~%v)", phase, off, ln, truth[i], ex, cn, capx))
+				}
+			}
+		}
+
+		fmt.println("-- before the index: exact under 4 MiB, an estimate past it, never blank --")
+		check_all(&bad, d, &mt, offs[:], truth[:], "no index", STATUS_LINE_CAP)
+
+		fmt.println("-- after the index: exact everywhere --")
+		doc_index_start(d)
+		for !doc_index_done(d) && !doc_index_faulted(d) {time.sleep(time.Millisecond)}
+		check_all(&bad, d, &mt, offs[:], truth[:], "indexed", max(int))
+
+		fmt.println("-- mid-build (the published checkpoints cut to half): exact below, ~ above, exact again after --")
+		{
+			n := intrinsics.atomic_load(&d.idx.ckpt_n)
+			half := n / 2
+			intrinsics.atomic_store(&d.idx.ckpt_n, half)
+			intrinsics.atomic_store(&d.idx.done, false)
+			covered := (half - 1) * LINE_CKPT_STRIDE // the last published checkpoint's offset
+			check_all(&bad, d, &mt, offs[:], truth[:], "half", covered)
+			// The caret is still at the end; restoring the index must flip the SAME
+			// caret to exact without a move (an estimate is never cached).
+			intrinsics.atomic_store(&d.idx.ckpt_n, n)
+			intrinsics.atomic_store(&d.idx.done, true)
+			ln, ex := doc_cursor_line(d)
+			cn, capx := sl_cell_line(sl_cell(d, &mt))
+			sl_chk(&bad, ex && ln == truth[len(offs) - 1] && cn == ln && !capx, fmt.tprintf("the worker passing the caret turns the cell exact with no caret move (%d exact=%v, cell %d~%v)", ln, ex, cn, capx))
+		}
+
+		fmt.println("-- Go To Line agrees with the cell, at the end and in the middle --")
+		for i in ([]int{len(offs) - 1, 4}) {
+			d.cursor, d.anchor = 0, 0
+			t0 := time.tick_now()
+			doc_goto_line(d, truth[i])
+			ms := time.duration_milliseconds(time.tick_since(t0))
+			ln, ex := doc_cursor_line(d)
+			cn, _ := sl_cell_line(sl_cell(d, &mt))
+			sl_chk(&bad, d.cursor == start[i] && ln == truth[i] && ex && cn == truth[i], fmt.tprintf(":%d lands on its line start %d (got %d) and the cell reads Ln %d (%d)", truth[i], start[i], d.cursor, truth[i], cn))
+			sl_chk(&bad, ms < 50, fmt.tprintf(":%d takes %.2f ms -- from a checkpoint, not two million line steps", truth[i], ms))
+		}
+		{
+			doc_end(d, false)
+			ln, _ := doc_cursor_line(d)
+			doc_goto_line(d, ln)
+			ln2, ex2 := doc_cursor_line(d)
+			sl_chk(&bad, ln2 == ln && ex2 && ln == truth[len(offs) - 1], fmt.tprintf("Ctrl+End reads Ln %d, and Go To Line %d comes back to it (%d)", ln, ln, ln2))
+		}
+
+		fmt.println("-- the gutter states the same number --")
+		{
+			saved := GUTTER
+			defer GUTTER = saved
+			GUTTER = gutter_layout(d, 7, true)
+			for i in ([]int{3, 4, 5}) {
+				d.top = start[i]
+				g := gutter_rows(d, &mt, 8)
+				gl := g[0].line if len(g) > 0 else -1
+				l, ex := doc_line_at(d, start[i])
+				sl_chk(&bad, gl == truth[i] && l == gl && ex, fmt.tprintf("gutter row 0 at the line of offset %d draws %d; doc_line_at says %d (truth %d)", offs[i], gl, l, truth[i]))
+			}
+			d.top = 0
+		}
+
+		fmt.println("-- an edit at the top moves every line below by one, still exact --")
+		{
+			d.cursor, d.anchor = 5, 5
+			doc_insert_text(d, transmute([]u8)string("x\n"))
+			d.cursor, d.anchor = d.pt.length, d.pt.length
+			ln, ex := doc_cursor_line(d)
+			sl_chk(&bad, ex && ln == truth[len(offs) - 1] + 1, fmt.tprintf("the end is line %d (%d exact=%v)", truth[len(offs) - 1] + 1, ln, ex))
+		}
+		mode_done("statuslinetest", bad)
+	}
+
 	// Run a headless test mode if argv selects one. Returns true if a mode ran (the
 	// caller should then exit).
 	//
@@ -58291,6 +58450,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `newtpad modeguardtest [path]` -- the guard on the guards.
 		if os.args[1] == "modeguardtest" {
 			return mode_guard_run(os.args[2] if len(os.args) > 2 else MODE_GUARD_SRC)
+		}
+
+		// `newtpad statuslinetest` -- one-argument, sweepable (needs
+		// NEWTPAD_SESSION_DIR; writes and deletes a 200 MB fixture under %TEMP%).
+		// The status bar's Ln past 4 MiB, Go To Line and the gutter (HANDOFF §6ee).
+		if os.args[1] == "statuslinetest" {
+			status_line_test_run()
+			return true
 		}
 
 		if len(os.args) < 3 {return false}
