@@ -51947,7 +51947,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sd.enc = .UTF8
 					sb_chk(&bad, misses == 0, fmt.tprintf("every drawn cell hit-tests as itself at its edges, its middle, the footer's top and bottom rows, at 100-200%% and 320-1600 px (%d of %d missed; %s)", misses, total, worst))
 					fsrc := #load("footer.odin", string)
-					sb_chk(&bad, strings.contains(fsrc, "chrome_text(dl, c.label, o.tx, F.base_y,") && !strings.contains(fsrc, "chrome_text(dl, c.label, o.box.x"), "the footer draw places each label at the producer's label origin, not its box")
+					sb_chk(&bad, strings.contains(fsrc, "chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y,") && strings.contains(fsrc, "if c.slot == \"\" {return c.o.tx}") && !strings.contains(fsrc, "chrome_text(dl, c.label, o.box.x"), "the footer draw places each label at the producer's label origin, not its box")
 					sb_chk(&bad, !strings.contains(fsrc, "Border_Subtle") && strings.count(fsrc, "F.bar.w, F.bar.h}, color = g_theme[.Danger]") == 1, "the footer draws no fill and no border (only the error's Danger bar)")
 				}
 

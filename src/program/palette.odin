@@ -1038,7 +1038,12 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			if chord_col > 0 && (p.mode == .Commands || res.is_cmd) {hr -= chord_col + sx(28)}
 		}
 		if sub != "" {
-			sw_max := min(sx(260), max(0, (hr - lx) * 0.5))
+			// The LABEL is measured first and the sub text takes what it leaves (at
+			// least a quarter of the row): a fixed half cut "Detect from content" to
+			// "Detect from con…" in the 290 px file-type flyout (Hearth batch 5's
+			// picture), while its evidence note had room to spare.
+			room := hr - lx - (chrome_text_w(text, label, UI_PX) if label != "" else 0) - sx(16)
+			sw_max := min(sx(260), max(0, max(room, (hr - lx) * 0.25)))
 			s := chrome_text_fit(text, sub, sw_max, UI_SMALL_PX, .UI, .Start if sub_front else .End)
 			sw := chrome_text_w(text, s, UI_SMALL_PX)
 			chrome_text(dl, s, f32(int(hr - sw)), small_y, UI_SMALL_PX, g_theme[.Text_Muted])
