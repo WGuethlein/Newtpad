@@ -22388,6 +22388,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		g_theme = theme_resolve(app.settings.theme_name)
 		rules_load()
 		defer rules_reset()
+		// What main.odin loads before any document resolves its type. Without it the
+		// first open parsed every built-in language definition (0.7-0.9 ms, measured
+		// 2026-12-10) inside open_call -- a cost the product pays at startup.
+		langs_startup(&app)
+		defer langs_destroy()
 		defer app_destroy(&app)
 		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
 		active_render_ctx = &rc

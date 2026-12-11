@@ -367,15 +367,16 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	}
 	st := handle_stamp(h)
 	when NEWTPAD_TESTS {if file_source_force_no_id {st.vol, st.id = 0, {}}}
-	vbuf: [1024]u16
-	if !st.ok || !file_stamp_has_id(st) || !fs_supports_source(h) || !GetVolumePathNameW(w, &vbuf[0], len(vbuf)) {
+	root: []u16
+	if st.ok && file_stamp_has_id(st) && fs_supports_source(h) {root = volume_root(path, w, st.vol)}
+	if root == nil {
 		win.CloseHandle(h)
 		free(rawptr(w))
 		return
 	}
 	fs = new(File_Source)
 	fs.wpath = w
-	fs.vol_root = wclone(vbuf[:])
+	fs.vol_root = root
 	fs.ident = st
 	fs.len = int(st.size)
 	fs.hashes = base.stride_hashes_make(fs.len)
@@ -394,10 +395,36 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	return fs, st, true
 }
 
+// The root of the volume `path` is on, NUL-terminated: the hint handle every
+// reopen by ID needs. GetVolumePathNameW answers it, but costs 0.85 ms on this
+// machine (measured in file_source_open, 2026-12-10), more than the rest of the
+// open together. So the drive letter's root is tried first: it is the answer
+// unless a volume is mounted in a folder on the way, and the volume serial says
+// which -- the root's, read the same way as the file's (handle_stamp), must
+// match. A mismatch, or a root that will not open, asks Windows. nil on failure.
+@(private = "file")
+volume_root :: proc(path: string, w: win.wstring, vol: u64) -> []u16 {
+	if len(path) >= 2 && path[1] == ':' {
+		r := []u16{u16(path[0]), ':', '\\', 0}
+		rh := win.CreateFileW(win.wstring(raw_data(r)), win.FILE_READ_ATTRIBUTES, SHARE_ALL_FS, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, nil)
+		if rh != win.INVALID_HANDLE_VALUE {
+			rst := handle_stamp(rh)
+			win.CloseHandle(rh)
+			if rst.ok && rst.vol == vol {return wclone(r)}
+		}
+	}
+	vbuf: [1024]u16
+	if !GetVolumePathNameW(w, &vbuf[0], len(vbuf)) {return nil}
+	return wclone(vbuf[:])
+}
+
 // The BOM length, after the sniff: source offset 0 is file offset `skip`.
 // Drops anything cached, whose block numbers were in the old coordinates, and
 // the stride hashes, which were sized for the old length. Before any reader.
+// Nothing to drop when the offset does not move (no BOM, the usual case): the
+// arrays made at the open are already the right size.
 file_source_set_skip :: proc(fs: ^File_Source, skip: int) {
+	if clamp(skip, 0, int(fs.ident.size)) == fs.skip {return}
 	fs.skip = clamp(skip, 0, int(fs.ident.size))
 	fs.len = int(fs.ident.size) - fs.skip
 	base.stride_hashes_free(&fs.hashes)

@@ -169,7 +169,9 @@ utf8_valid_prefix :: proc(data: []u8) -> (ok: bool, done: int) {
 // when every byte was looked at.
 detect_encoding_src :: proc(s: ^Source) -> (enc: Encoding, bom_len: int, exact: bool) {
 	head: [ENC_SAMPLE]u8
-	hn := src_read(s, 0, head[:], stream = true)
+	// Through the cache, not streamed: a file source's opener reads block 0 for
+	// the first screen anyway, so this is one disk read rather than two.
+	hn := src_read(s, 0, head[:])
 	enc, bom_len = detect_encoding(head[:hn])
 	// A BOM is the file's own word for it; UTF-16 parity or CP1252 bytes in the
 	// first 4 KB are already decided. Only a BOM-less "looks like UTF-8" is a

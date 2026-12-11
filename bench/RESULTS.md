@@ -565,3 +565,64 @@ run: private before the open 82.3 MB, after the open 101.6, after the index 101.
 MB. The document costs about 18.5 MB of private memory at idle, for 2 GB of file;
 the baseline mapped the file, so its working set after a search was 1.1 GB per GB.
 Raw output: `bench/bigfileperf/2026-12-10-after/log2048-idle-memory.txt`.
+
+## Round 2: the open cost (2026-12-10, block-read spec T8 review)
+
+The after-run above missed the open gate on log4608 (warm 11.05 vs <= 7.59 ms, cold
+16.86 vs <= 13.91) and oneline1024 warm (10.40 vs <= 9.91).
+
+**Where the time went.** A temporary trace in `doc_open_source`, `file_source_open`
+and `doc_type_resolve`, three warm log4608 opens (us):
+
+| step | run 1 | run 2 |
+|---|---|---|
+| stat (`plat.file_stamp`) | 42 | 32 |
+| `file_source_open`: CreateFileW | 20 | 19 |
+| ... handle_stamp (3 GetFileInformationByHandleEx) | 9 | 8 |
+| ... GetVolumeInformationByHandleW (NTFS/ReFS check) | 6 | 5 |
+| ... **GetVolumePathNameW** (the volume root for reopen by ID) | **862** | **849** |
+| ... stride hashes + `seen[]` (73,728 entries each) | 225 | 163 |
+| head read + encoding sniff | 252 | 201 |
+| verify witness (`verify_snap_capture`) | 198 | 165 |
+| `doc_type_resolve`: type memory lookup | 1085 | 968 |
+| ... of which **`langs_ensure`** (parse every built-in `.lang`) | 893 | 733 |
+| ... `langs_detect` | 48 | 47 |
+
+Nothing is read twice in identity, nothing pre-fills the cache, and nothing spools.
+Two calls carry it:
+
+- **GetVolumePathNameW, ~0.85 ms.** Now `volume_root` tries the drive letter's root
+  first (one CreateFileW + one handle_stamp, ~30 us) and keeps it when the root's
+  volume serial is the file's. Only a mismatch (a volume mounted in a folder) asks
+  GetVolumePathNameW. Sabotaged (a wrong root letter): srctest and extmutatetest
+  each fail every reopen-by-ID row ("FAIL rename_away: the file still reads ... 0 / 0
+  bytes, Changed").
+- **`langs_ensure`, ~0.8 ms, a harness defect.** The product parses the built-in
+  language definitions at startup (`langs_startup` in main.odin, before any
+  document resolves its type). `bigfileperf` never called it, so its first open paid
+  for it. It now calls `langs_startup` the same way. The v0.99 baseline had no
+  language definitions, so it never paid this.
+
+Also: `file_source_set_skip` no longer reallocates the hashes and drops the cache when
+the offset does not move (no BOM, the usual case), and `detect_encoding_src` reads its
+head sample through the cache, so block 0 is read from disk once, not twice.
+
+**Current main, for reference.** Interleaved with this branch on log4608 warm (raw in
+`bench/bigfileperf/2026-12-10-round2/regex/`): main (mapped) open -> first frame 6.70 /
+7.56 / 5.86 ms with `langs_startup` in the harness; before it, 8.52 / 11.25 / 8.68 without.
+The v0.99 gate is tight for main too.
+
+### After (full run, same method as the after-run above)
+
+`build.bat release tests` of the branch with all round-2 fixes; warm x3, cold x3, load
+sampled before each run. Raw: `bench/bigfileperf/2026-12-10-round2/full/`.
+
+| open -> first frame (ms) | log4608 | oneline1024 | test1024 |
+|---|---|---|---|
+| warm, after-run | 11.05 | 10.40 | 5.60 |
+| **warm, round 2** | **7.47** [6.22-8.71] (gate <= 7.59) | **8.55** [8.46-11.27] (<= 9.91) | **4.95** (<= 7.08) |
+| cold, after-run | 16.86 | 12.19 | 8.54 |
+| **cold, round 2** | **8.87** (<= 13.91) | **11.42** (<= 15.09) | **8.52** (<= 12.35) |
+
+All six open rows pass. log4608 warm is inside the gate by 0.12 ms on the median, and
+one of three runs was over it (8.71).
