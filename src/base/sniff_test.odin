@@ -176,3 +176,56 @@ test_sniff_cost :: proc(t: ^testing.T) {
 	fmt.printfln("sniff cost: 64 KiB one line %.3f ms; 64 KiB short lines %.3f ms", ms, ms2)
 	if ms > 5 || ms2 > 5 {fmt.printfln("WARN sniff cost over 5 ms (%.3f, %.3f)", ms, ms2)}
 }
+
+// --- Markdown on paste (sniff_markdown, HANDOFF §6ee) ---
+//
+// Each case names the marks it must find, so a case that passes for the wrong
+// reason (one mark counted twice, a mark from inside a fence) fails here.
+@(private = "file")
+Md_Case :: struct {
+	name:  string,
+	text:  string,
+	marks: Md_Marks,
+}
+
+@(private = "file")
+MD_CASES := []Md_Case {
+	// Positive: a README excerpt, and each pair of kinds.
+	{"README excerpt", "# Newtpad\n\nA fast notepad.\n\n## Install\n\n- Download the exe\n- Run it\n\nSee [the docs](https://example.com/docs).\n\n```sh\n# not a heading\nnewtpad file.txt\n```\n", {.Heading, .List, .Link, .Fence}},
+	{"heading and table", "## Prices\n\n| item | cost |\n|------|-----:|\n| tea  | 3    |\n", {.Heading, .Table}},
+	{"front matter and heading", "---\ntitle: Notes\ndate: 2026-12-11\n---\n\n# Notes\n\nSome prose.\n", {.Front_Matter, .Heading}},
+	{"numbered list and link", "Steps:\n1. open [the page](http://x.test/a)\n2. click save\n", {.List, .Link}},
+	{"fence and list", "Do this:\n\n~~~\nmake all\n~~~\n\n* one\n* two\n", {.Fence, .List}},
+	// Negative: one mark, or none, or marks that are not Markdown's.
+	{"plain notes with one heading-like line", "# shopping\neggs\nmilk\nbread\n", {.Heading}},
+	{"plain notes with one dash line", "call Sam back\n- maybe tomorrow\nthen the bank\n", {}},
+	{"plain notes, two dash lines apart", "todo\n- eggs\nand also\n- milk\n", {}},
+	{"shell script with comments", "# build everything\nset -e\n# clean first\nrm -rf out\n# then build\nmake -j8 # see [x](y) later\n", {.Heading}},
+	{"python with comments and a link in one", "# see [docs](http://x.test)\nimport os\n# main\nprint(os.getcwd())\n", {.Heading}},
+	{"yaml with comments and a list", "# services\nimage: nginx\nports:\n  - 80\n  - 443\nrestart: always\nname: web\n", {}},
+	{"ansible-style tasks", "# tasks\n- name: install\n  apt: pkg=nginx\n- name: start\n  service: name=nginx\n", {.Heading}},
+	{"unclosed fence gives nothing after it", "```\n# a\n- b\n- c\n", {}},
+	{"a heading inside a fence is no heading", "```\n# comment\n```\n", {.Fence}},
+	{"regex with brackets and parens", "match [a-z](foo|bar) here\n", {}},
+	{"hashtag is no heading", "#todo call mum\n#work\n", {}},
+}
+
+@(test)
+test_sniff_markdown_corpus :: proc(t: ^testing.T) {
+	for c in MD_CASES {
+		m := sniff_markdown(transmute([]u8)c.text, true)
+		// The YAML veto clears everything, so a vetoed case states {}.
+		testing.expectf(t, m == c.marks, "%s: marks %v, want %v", c.name, m, c.marks)
+		md := card(m) >= SNIFF_MD_MIN_MARKS
+		want := card(c.marks) >= SNIFF_MD_MIN_MARKS
+		testing.expectf(t, md == want, "%s: Markdown %v, want %v", c.name, md, want)
+	}
+}
+
+@(test)
+test_sniff_markdown_not_in_sniff_type :: proc(t: ^testing.T) {
+	// sniff_type never says Markdown, README or not: the paste event asks
+	// sniff_markdown separately, and only when this said Unknown.
+	r := sniff_type(transmute([]u8)MD_CASES[0].text, true)
+	testing.expectf(t, r.kind == .Unknown, "a README is Unknown to sniff_type (%v)", r)
+}

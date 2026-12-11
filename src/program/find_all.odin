@@ -1,0 +1,250 @@
+// Layer: program -- Find in All Tabs (HANDOFF §6ee, competitors-2026-12 gap 5).
+//
+// ONE toggle in the find bar ("All tabs", Alt+A), drawn only while more than one
+// text tab is open, off by default and never saved: principle 3 (fight options)
+// says a scope is the most this earns, not a second find surface. With it on:
+//
+//   - the count reads `3 of 41 in 4 tabs`: the active tab's own search, plus a
+//     COUNT-ONLY search of every other text tab (Find_Count, find.odin) -- the
+//     same scan on the same worker, holding a file source in the same 50 ms
+//     slices, so the number a tab shows here is the number its own bar finds;
+//   - stepping (F3/Shift+F3, Enter/Shift+Enter, the arrows) walks this tab's
+//     matches, and past the last one moves to the next tab in strip order that
+//     has any, wrapping, taking the query with it (find_all_adopt);
+//   - Replace All asks once and replaces in every tab, one undo step per tab;
+//   - the filter view stays this tab's (the pill reads "Filter tab").
+//
+// A count is keyed on (doc.revision, pt.length, find_query_key): an edit, an
+// append or a new query makes it stale, and find_all_tick restarts it. At most
+// FIND_ALL_WORKERS large tabs are counted at once; small ones are counted inline
+// the way find_recompute scans them. A results list is owed (HANDOFF §6ee).
+package main
+
+import "core:fmt"
+
+FIND_ALL_WORKERS :: 2
+
+// Text tabs open in this window. The scope is offered only past one.
+find_text_tabs :: proc(app: ^App) -> int {
+	n := 0
+	for d in app.docs {if d != nil && d.kind == .Text {n += 1}}
+	return n
+}
+
+// THE ONE ANSWER to "is the scope chip drawn, and is it on", handed by the
+// caller to every procedure that places row 0 of the bar (find_controls), so the
+// draw, the click, the hover and the driver's layout cannot disagree.
+find_scope :: proc(app: ^App) -> Find_Scope {
+	if app == nil {return {}}
+	offered := find_text_tabs(app) > 1
+	return {offered = offered, on = offered && app.find_all}
+}
+
+// Alt+A, the chip, the palette, View > Find: All Tabs. Refused with a note when
+// there is only one tab (the chip is not drawn then, and a hidden mode is the
+// thing the chips exist to prevent).
+find_all_toggle :: proc(app: ^App) -> bool {
+	if !find_scope(app).offered {
+		app_note(app, "[ALL TABS NEEDS A SECOND TAB]")
+		return false
+	}
+	app.find_all = !app.find_all
+	if !app.find_all {find_all_stop(app)}
+	return true
+}
+
+// Stop every tab's count (the scope went off, or the window is closing).
+find_all_stop :: proc(app: ^App) {
+	for d in app.docs {if d != nil {find_count_stop(d)}}
+}
+
+// Once per frame, after find_merge: reap finished count workers, and start a
+// count for every other text tab whose count is stale for the active query.
+find_all_tick :: proc(app: ^App) {
+	for d in app.docs {if d != nil {find_count_reap(d)}}
+	src := app_active(app)
+	if !find_scope(app).on || src == nil || src.kind != .Text || !src.find.active || len(src.find.query) == 0 {return}
+	key := find_query_key(src)
+	busy := 0
+	for d in app.docs {if d != nil && d.fcount.s.th != nil {busy += 1}}
+	for d in app.docs {
+		if d == nil || d == src || d.kind != .Text || find_count_current(d, key) {continue}
+		own := 1 if d.fcount.s.th != nil else 0 // a stale worker of its own is replaced, not added
+		if d.pt.length > SEARCH_SYNC_MAX && busy - own >= FIND_ALL_WORKERS {continue} // a later frame
+		f := &src.find
+		started := find_count_start(d, key, f.query[:], f.regex, f.case_sens, f.whole_word)
+		busy += (1 if started else 0) - own
+	}
+}
+
+// Should the main loop keep polling: a count is running or still to start.
+find_all_running :: proc(app: ^App) -> bool {
+	for d in app.docs {if d != nil && d.fcount.s.th != nil {return true}}
+	src := app_active(app)
+	if !find_scope(app).on || src == nil || !src.find.active || len(src.find.query) == 0 {return false}
+	key := find_query_key(src)
+	for d in app.docs {
+		if d != nil && d != src && d.kind == .Text && !find_count_current(d, key) {return true}
+	}
+	return false
+}
+
+// Matches in one tab for the active query: the active tab's own search, or the
+// tab's count. `partial` while either is still running or stopped at the cap,
+// or when no count for this query exists yet.
+find_all_tab_count :: proc(app: ^App, d: ^Document, key: u64) -> (n: int, partial: bool) {
+	if d == app_active(app) {
+		f := &d.find
+		n = len(f.matches)
+		// Mid-restart after an edit, the last published figure (find_status_info).
+		if n == 0 && search_running(d) {n = f.last_total}
+		return n, !find_settled(d) || f.truncated
+	}
+	if !find_count_current(d, key) {return 0, true}
+	c, done, tr := find_count_read(d)
+	return c, !done || tr
+}
+
+Find_All_Total :: struct {
+	total:   int, // matches in every text tab
+	tabs:    int, // tabs holding at least one
+	before:  int, // matches in the tabs left of the active one (strip order)
+	partial: bool, // some count is not final: the total is a floor
+}
+
+find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
+	src := app_active(app)
+	if src == nil {return}
+	key := find_query_key(src)
+	for d, slot in app.docs {
+		if d == nil || d.kind != .Text {continue}
+		n, partial := find_all_tab_count(app, d, key)
+		if slot < app.active {t.before += n}
+		t.total += n
+		if n > 0 {t.tabs += 1}
+		if partial {t.partial = true}
+	}
+	return
+}
+
+// The find bar's count text and whether it is the "nothing found" state (drawn
+// in danger). ONE producer for both, so the colour cannot describe one scope
+// while the text describes the other. Off scope it is find_status_info's text
+// and its old colour rule, unchanged.
+find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) {
+	f := &doc.find
+	if !find_scope(app).on || len(f.query) == 0 || search_bad_pattern(doc) {
+		return find_status_info(doc), len(f.matches) == 0 && len(f.query) > 0
+	}
+	t := find_all_totals(app)
+	plus := "+" if t.partial else ""
+	noun := "tab" if t.tabs == 1 else "tabs"
+	if t.total == 0 {
+		if t.partial {return "", false} // still counting: no number yet, like one tab
+		return "0 / 0", true
+	}
+	if f.current >= 0 && f.current < len(f.matches) {
+		return fmt.tprintf("%d of %d%s in %d %s", t.before + f.current + 1, t.total, plus, t.tabs, noun), false
+	}
+	return fmt.tprintf("%d%s in %d %s", t.total, plus, t.tabs, noun), false
+}
+
+// Step through matches with the scope on. Inside the active tab it is
+// find_next/find_prev; at its edge -- past its last match forward, before its
+// first backward, or with none at all -- it moves to the nearest tab in strip
+// order (wrapping) whose count is above zero, opens the bar there with this
+// query, and selects that tab's first (forward) or last (backward) match. With
+// no other tab holding a match it wraps inside this one, as one tab does.
+//
+// Forward, only from a SETTLED search: an edge that is merely the end of what
+// has been published so far is not the end of the tab.
+find_step :: proc(app: ^App, doc: ^Document, forward: bool) {
+	if doc == nil || !doc.find.active {return}
+	if app != nil && find_all_step(app, doc, forward) {return}
+	if forward {find_next(doc)} else {find_prev(doc)}
+}
+
+find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool) {
+	if src != app_active(app) || !find_scope(app).on || len(src.find.query) == 0 {return false}
+	f := &src.find
+	n := len(f.matches)
+	// Backward past the FIRST match is an edge however far the scan has got
+	// (matches publish in offset order); forward past the last, or with none,
+	// is one only once the scan is settled.
+	edge: bool
+	switch {
+	case !forward && n > 0:
+		edge = f.current == 0
+	case:
+		edge = find_settled(src) && (n == 0 || f.current == n - 1)
+	}
+	if !edge {return false}
+	key := find_query_key(src)
+	cnt := len(app.docs)
+	for k in 1 ..< cnt {
+		slot := (app.active + (k if forward else cnt - k)) % cnt
+		d := app.docs[slot]
+		if d == nil || d.kind != .Text {continue}
+		if c, _ := find_all_tab_count(app, d, key); c == 0 {continue}
+		app_activate(app, slot)
+		find_all_adopt(d, src)
+		d.find.hop = 1 if forward else -1
+		d.find.jumped = true // the hop selects, not the caret-nearest jump
+		find_merge(d) // resolves at once when the search ran inline
+		return true
+	}
+	return false
+}
+
+// Give `dst` the find bar `src` has: the query, the replacement and the three
+// toggles, open, searching. Its own search is reused when it is already for
+// this query; otherwise it restarts with the auto-select spent.
+find_all_adopt :: proc(dst, src: ^Document) {
+	if dst == src {return}
+	same := dst.find.active && !dst.find.dirty && find_query_key(dst) == find_query_key(src)
+	df, sf := &dst.find, &src.find
+	clear(&df.query)
+	append(&df.query, ..sf.query[:])
+	clear(&df.replace)
+	append(&df.replace, ..sf.replace[:])
+	df.regex, df.case_sens, df.whole_word = sf.regex, sf.case_sens, sf.whole_word
+	if same {
+		df.replace_mode = sf.replace_mode
+		return
+	}
+	find_open_seeded(dst, sf.replace_mode, "", false, no_jump = true)
+}
+
+// Replace All across every text tab: each tab's search is brought up to date
+// with this query and run to the end (find_wait -- blocking on a multi-GB tab,
+// as a single tab's complete Replace All is), then replaced as one undo step in
+// that tab (find_replace_all's batch). A tab whose view is read-only (the grid,
+// a full Preview) is skipped and counted. A tab whose bar was closed has it
+// closed again afterwards, so its result arrays are not left allocated.
+find_all_replace_all :: proc(app: ^App) -> (replaced, tabs, skipped: int, complete: bool) {
+	src := app_active(app)
+	complete = true
+	if src == nil {return}
+	key := find_query_key(src)
+	for d in app.docs {
+		if d == nil || d.kind != .Text {continue}
+		if d != src {
+			if n, partial := find_all_tab_count(app, d, key); n == 0 && !partial {continue}
+		}
+		if doc_read_only_view(d) {
+			skipped += 1
+			continue
+		}
+		was_open := d.find.active
+		if d != src {find_all_adopt(d, src)}
+		find_wait(d)
+		n, c := find_replace_all(d)
+		if !c {complete = false}
+		if n > 0 {
+			replaced += n
+			tabs += 1
+		}
+		if d != src && !was_open {find_close(d)}
+	}
+	return
+}

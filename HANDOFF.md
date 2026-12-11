@@ -13074,6 +13074,7 @@ Screenshots (scratchpad, not in the tree): before `splitraw\wheel\s04.png`, afte
   the index. Closing it means lexing a buffer shown in a markdown view as Markdown in the index too.
 - The `cases` block (H3 item 2).
 - Whether a paste into an empty untitled buffer should sniff Markdown -- Wyatt's call (§6dm).
+  *Decided and shipped in §6ee: yes, on two distinct strong marks, never-typed tabs only.*
 - `splitrawtest`'s wheel half never failed on its fixture: the preview's own run-up did not land in a
   fence there. The driver showed the wheel case live; a fixture that pins it is owed.
 
@@ -13182,6 +13183,110 @@ through `same_file_name` instead.
 `doc.odin` (`doc_move_lines` col-0), `find.odin` (body moved to `range_rects`), `menu.odin`,
 `palette.odin`, `session.odin` (`closed_load`), `test_modes.odin` (three arms), `version.odin`,
 `docs/languages.md`, this file. Release exe 2,311,680 bytes.
+## 6ee. Ln past 4 MiB, Find in All Tabs, Markdown on paste (2026-12-11, v0.117.0, branch `feat/find-all-tabs`)
+
+Three of the competitors doc's five gaps (gaps 3 and 5, and the paste half of the type story).
+0.116.0 is `feat/edit-commands`'s; this is 0.117.0 whichever lands first.
+
+### 1. The status bar showed no `Ln` past ~4 MiB
+
+**Root cause:** `doc_line_at` (doc.odin:6222-6225 at v0.115.0) returned 0 for any offset past
+`STATUS_LINE_CAP` (4 MiB) and otherwise counted newlines from byte 0. It never asked the line
+index, which the gutter (`doc_line_no_at`) already used. So on a 200 MB log the caret at the end
+read `Col 1` with no line, while the gutter beside it drew the exact number.
+
+**Why no test caught it:** the blank was the CONTRACT. The comment above it said "0 past it", the
+driver reported it as `line_capped`, and the one test that named the cap (blocktest, "doc_cursor_line
+returns 0 (unknown) past that cap") quoted it as a known limit. No test at v0.115.0 put a caret
+past 4 MiB and read the status cell, so nothing compared it with the gutter beside it.
+
+**Fix (one producer):** `doc_line_at(doc, off) -> (line, exact)`. In order: the index
+(`doc_line_no_at`, exact); under the cap, a count from byte 0 (exact); within the cap above the
+index's `edit_floor`, a count from the floor (exact); else `doc_line_estimate`, the nearest
+checkpoint plus the measured density, shown as `Ln ~N`. Never blank. `doc_cursor_line` caches on
+(cursor, `offset_epoch`), so an edit that moves bytes recomputes. `doc_line_offset(doc, n)` is the
+reverse (binary search over checkpoints, then a walk), used by Go To Line (Ctrl+G and `:N`), so
+`:2026826` lands on the line the cell then shows. The driver reports `line`, `line_exact`,
+`line_capped`.
+
+`statuslinetest` (200 MB fixture made by `mkfixture`, deleted after): offsets 0, 4 MiB±1, middle,
+end, before and after the index, a half-built index, Go To Line at the end and the middle (under
+50 ms), Ctrl+End round trip, gutter row 0 against `doc_line_at`, an edit at the top.
+
+### 2. Find in All Tabs
+
+- **The toggle:** an `All tabs` chip in the find bar, `Alt+A` in the `.Find` context, palette
+  `Find: All Tabs`, View menu (checked, enabled only with a second tab). Drawn only while more than
+  one TEXT tab is open. Off at launch, never saved (`App.find_all`). `find_scope(app)` is the one
+  answer, handed to `find_controls` / `find_control_at` / `find_input_box` / `find_count_right` by
+  the draw, the click, the hover and the driver's layout alike. With it on the chip is drop rank 0:
+  it changes what every other control does, so it is the last thing a narrow bar hides.
+- **Count:** `3 of 41 in 4 tabs` (`41 in 4 tabs` with no current match, `+` while any count runs
+  or hits the cap, `0 / 0` in danger when none). The active tab's own search plus a
+  **count-only search** of every other text tab: `Find_Count` (find.odin), the same scan and
+  worker as `search_worker` with the result arrays off (`emit` skips them when `matches == nil`),
+  file sources held in the same slices. Keyed on (`find_query_key`, `revision`, `pt.length`);
+  `find_invalidate` also stops it on every edit (two layers: the sabotage needed both removed).
+  `find_all_tick` (main loop, after `find_merge`) reaps and restarts; at most 2 large-tab workers
+  at once, small tabs inline. `find_all_running` keeps the loop polling.
+- **Stepping:** F3 / Shift+F3 (new `.Find` binding, shift read in the action), Enter /
+  Shift+Enter, the steppers. Inside the tab it is `find_next` / `find_prev`. Past the last match
+  (once settled) or before the first (any time: matches publish in offset order) it moves to the
+  nearest tab in strip order with a count above zero, wrapping; `find_all_adopt` copies the query,
+  replacement and toggles; `Find.hop` (±1) has `find_merge` select that tab's first match, or its
+  last once its scan is done. `fsel.reveal` makes the main loop scroll the switched-to tab.
+- **Replace All:** one question, `Replace 41 matches in 4 tabs?` (`+` while partial), then
+  `find_all_replace_all`: per tab adopt, `find_wait`, `find_replace_all` (one undo step per tab),
+  read-only views skipped and counted, a bar that was closed is closed again.
+- **Filter (Ctrl+L) stays this tab's.** The pill reads `Filter tab` while the scope is on.
+
+**Owed:** a results list (every match across tabs in one panel). Without it the filter view cannot
+span tabs either. And the one-tab count column (62 px) already crowds the field at 640 px with a
+five-digit count (`1 / 19853`); that is older than this change.
+
+`findalltest` (one-argument): one tab (no chip, Alt+A refuses), three tabs including a 20 MB file
+on the file source (counts, the text, no bar opened and no arrays kept by a count), F3 across tabs
+both ways with wrapping, Shift+F3 from a tab still scanning, an edit in a background tab, regex
+`^ERROR` per line, Replace All with one undo per tab, and the seam: drawn == clickable for every
+control at 13 widths × 3 scopes, the count clear of the field, the chip present whenever the scope
+is on.
+
+### 3. Markdown on paste
+
+`base.sniff_markdown` (sniff.odin §8), asked by `doc_type_resolve(.Pasted_Into_Empty, fresh)` only
+when `fresh` (the tab's `revision` was 0 before the paste: never typed, even if emptied again),
+untitled, still Default, and only after `sniff_type` and the user's `[detect]` definitions said
+nothing. It needs `SNIFF_MD_MIN_MARKS` = 2 DISTINCT marks: ATX heading, a CLOSED fence, a list block
+(2+ consecutive items, not `key: value`), a link whose target looks like an address, a table header
+over a delimiter row, front matter. Inside a fence no other mark counts. A YAML veto: 3+ column-0
+`key: value` lines making up 30% or more. Result: `.Markdown`, source `.Sniffed` (not learned,
+enters no view), notice `Detected Markdown — File Type… to change`. The corpus found two false hits
+on the first run, `[a-z](foo|bar)` and `make # see [x](y)`; both now in `MD_CASES`.
+
+`pastemdtest` (one-argument, virtual clipboard): README, one heading line, one dash line, a shell
+script, CSV, typed-then-emptied, a second paste, a named empty file.
+
+### Sabotage
+
+| Sabotage | Result |
+|---|---|
+| `doc_line_at` skips the index (`ok && false`) | `FAIL   indexed: offset 4194305 is line 40786, exact, and the cell says so (got 40786 exact=false, cell 40786~true)` (11 failures) |
+| `find_input_box` lays out without the scope | `FAIL   w=1280 offered=true on=false: 8 controls, 4 drawn-but-not-clicked, ...` (26) |
+| count staleness: no `rev`/`length` check AND no `find_count_stop` in `find_invalidate` | `FAIL   the edit makes it stale` (4) |
+| `find_all_step` never moves tabs | `FAIL   F3 past a's last match opens the big tab on its FIRST match (active 0, current 0)` (6) |
+| the backward edge waits for a settled scan (the driver walk found this) | `FAIL   Shift+F3 before the first match of a tab still scanning goes back to a's LAST (active 1, current 0)` |
+| the count column back to a fixed 150 px (the walk saw it clipped) | `FAIL   w=1280 offered=true on=true: ..., field clear false` (13) |
+| the chip keeps drop rank 1 when on | `FAIL   w=0560 offered=true on=true: 3 controls, ..., mode shown false` (3) |
+| `fresh := was_empty` | `FAIL   typed first, then emptied: never re-typed: type Markdown (want Plain)` |
+| `SNIFF_MD_MIN_MARKS :: 1` | `FAIL   one heading-like line stays Plain: type Markdown (want Plain)` (2) |
+| the link target need not be an address | `shell script with comments: marks {Heading, Link}` (odin test) |
+
+**`main.odin`: six hunks, all Find in All Tabs.** (1) the idle-poll condition adds
+`find_all_running(&app)`; (2) the find bar click passes `find_scope(&app)` to `find_control_at`;
+(3) `find_all_tick(&app)` after `find_merge`, and the ensure-visible condition also runs when
+`fsel.reveal` is set on a tab switch; (4) `render_frame` computes `scope` once and hands it to the
+hover and `find_input_box`; (5) the count text and its colour come from `find_bar_count`;
+(6) `find_controls` gets `scope`. `stalefocustest` green.
 
 
 ## 7. Build environment (Windows, this machine)
@@ -13261,6 +13366,12 @@ through `same_file_name` instead.
     `tablesorttest`, `csvedittest`, `mdjointest`, `mdfencetest`, `mdperftest`, `mdtabletest`, `blocktest`,
     `statusbartest`, `reflowtest`, `mdhittest`, `pressroutetest`, `stalefocustest`, `mdseldragtest`,
     `teartest`, `surfacetest`, `jsontest`, `linecmdtest`, `wordhitest`, `reopentest` (§6ed)
+    `teartest`, `surfacetest`, `jsontest`
+  - Since §6ee (all one-argument, need `NEWTPAD_SESSION_DIR`): `statuslinetest` (the `Ln` cell,
+    Go To Line and the gutter on a 200 MB fixture it makes and deletes, ~3 s), `findalltest` (Find
+    in All Tabs, with a 20 MB file under `%TEMP%` it deletes, and the chip's drawn == clickable
+    seam, ~2 s), `pastemdtest` (Markdown on paste, virtual clipboard). The Markdown corpus is
+    `odin test src\base` (`MD_CASES` in `sniff_test.odin`).
   - Context menus (§6dp): `ctxmenuseamtest` (one `menu_layout`, drawn == laid out == clickable over
     6 surfaces × 3 windows × 4 scales × 11 anchors, the flip-left, the lane; and `doc_caret_point`
     against `doc_draw`'s caret), `ctxmenutargettest` (target by gen and `offset_epoch`; tab switch and
