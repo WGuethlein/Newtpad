@@ -126,7 +126,7 @@ def t2(exe):
 
 # --- T3: screenshots -----------------------------------------------------------------
 
-BG_BASE = (0x22, 0x1F, 0x1C)  # theme.odin Bg_Base, the editor background (dark theme)
+BG_BASE = (0x1C, 0x1B, 0x1A)  # theme.odin Bg_Base, the editor background (dark theme; Hearth D since 0.118.0)
 
 
 def _px(w, px, x, y):
@@ -163,7 +163,7 @@ def t3(exe, visible=False):
         w, h, a = nd.read_raw(r1["raw"])
         check(_is_under_session(r1["raw"], hello["session_dir"]), "the raw file is under <session>\\drive\\shots")
         got = _px(w, a, 5, h - 60)
-        check(all(abs(g - e) <= 1 for g, e in zip(got, BG_BASE)), "an editor pixel is Bg_Base #221F1C +-1 -- got #%02X%02X%02X" % got)
+        check(all(abs(g - e) <= 1 for g, e in zip(got, BG_BASE)), "an editor pixel is Bg_Base #1C1B1A +-1 -- got #%02X%02X%02X" % got)
         # The tab strip's own background differs from the editor's: proof the
         # image is not one flat colour, and that rows are where they belong.
         check(_px(w, a, 100, 12) != got, "the active tab at the top is not the editor colour (rows are where they belong)")

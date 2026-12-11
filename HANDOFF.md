@@ -13419,6 +13419,7 @@ contrast pairs (4.5 text, 3.0 for `Control_Border`, caret, focus ring). NEW `fol
 - The spec's 14 / five-twin counts were wrong (13 / eight); the draw budget is not met (above).
 - `statusbartest` and the Text_Dim guard are source-text checks; the draw list broke the first
   (fixed by updating the needle). Source greps keep costing a round.
+- `tools/drive/selftest.py` pinned v0.117.0's Dark `Bg_Base` (`#221F1C`) as a literal; the final sweep caught it (`FAIL an editor pixel is Bg_Base #221F1C +-1 -- got #1C1B1A`). Now `#1C1B1A`. Batch 1's own runs missed it because the selftest only runs in the sweep.
 - `md_task_prose_style(false)` is dead code (only ever called with `true`); a sabotage there
   proved nothing and was replaced.
 - One parity run reported 2 "new" rows in `dark-r700 embeds` (an image not yet decoded); a rerun of
