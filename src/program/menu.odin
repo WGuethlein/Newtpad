@@ -517,6 +517,8 @@ menus := []Menu {
 		[]Menu_Item {
 			{cmd = .Tab_New},
 			{cmd = .Tab_Open},
+			// Opens the palette's Recent Files list (§6ed), not a 30-row submenu.
+			{cmd = .Open_Recent},
 			// Palette-only until 2026-08-04, for the reason the text operations in
 			// Edit were (ui-spec 7). It belongs here rather than with them because
 			// it is not a text operation -- it does not touch the buffer; it opens
@@ -546,6 +548,7 @@ menus := []Menu {
 			// (Settings_Close / Font_Close, both request_close_tab), the tab
 			// strip's X, and this row.
 			{cmd = .Tab_Close, enabled = has_doc},
+			{cmd = .Reopen_Closed_Tab},
 			{cmd = .Exit},
 		},
 	},
@@ -625,6 +628,14 @@ menus := []Menu {
 			// doc_can_json. Pressing it on something that is not JSON says so and
 			// puts the caret on the first byte that is not.
 			{cmd = .Format_Document, enabled = can_json},
+			// Toggle Line Comment (§6ed) joins this group rather than starting one: at
+			// 720 px the Edit dropdown had room for ONE more row before it ran under
+			// the status bar (driver walk, 2026-12-11), and a new group costs a divider
+			// too. Duplicate, Delete and Join Lines, Trim Trailing Whitespace and the
+			// three case changes are chord-and-palette only, as Move Line Up/Down
+			// always were. Convert Case was asked for as a submenu; there is no submenu
+			// widget (see the text operations' comment above).
+			{cmd = .Toggle_Line_Comment, enabled = has_doc},
 			sep,
 			{cmd = .Font_Open},
 		},

@@ -674,6 +674,10 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 	if !ok {
 		return false
 	}
+	// The closed-tab stack lives beside session.txt in its own file (recent.odin
+	// says why it is not a section here). This window's own store only: adopted
+	// orphans bring their tabs, not their history.
+	if from == "" {closed_load(a)}
 	backups := pjoin({dir, "backups"})
 	sp := pjoin({dir, "session.txt"})
 	data, rerr := plat.file_read_all(sp, context.temp_allocator)

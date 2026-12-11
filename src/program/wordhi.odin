@@ -1,0 +1,311 @@
+// Layer: program -- highlight other uses of the selected word, and Ctrl+D "select
+// next occurrence" (HANDOFF §6ed, competitors-2026-12 gap 2).
+//
+// THE HIGHLIGHT is viewport-first: it reads only the rows on screen, through the
+// same visible_begin/visible_next walk the draw uses, under a per-frame byte
+// budget, and its rectangles come from range_rects -- the ONE producer that also
+// draws find matches. So word wrap, field wrap, horizontal scroll and the filter
+// view agree with the find highlight by construction (wordhitest holds the two
+// against each other at wrap boundaries).
+//
+// It lights only when the SELECTION is a single-line word of at most
+// WORD_HI_MAX bytes (Sublime and VS Code's selection highlight; a bare caret
+// lights nothing), and matches are whole-word and case-sensitive.
+//
+// SELECT NEXT (Ctrl+D) is the useful half of multi-cursor: with no selection it
+// selects the word at the caret; with one it selects the next occurrence of the
+// selected text, wrapping at the end with a notice. A true multi-caret model does
+// not exist (block.odin's rectangle is the only multi-range selection) -- owed.
+package main
+
+import "core:fmt"
+import base "src:base"
+import plat "src:platform"
+
+// The longest selection that lights other uses. Longer than any identifier; a
+// selection past it is prose or a block, and lighting copies of it is noise.
+WORD_HI_MAX :: 200
+// The most bytes the highlight reads in one frame. RENDER_LINE_CAP per row is
+// what the draw itself is bounded by; this caps the whole screen at 64 rows'
+// worth, so a frame of 8 KB rows costs at most what the draw already paid.
+WORD_HI_FRAME_BUDGET :: 64 * RENDER_LINE_CAP
+// The most occurrences lit per frame (one quad each, more on wrapped spans).
+WORD_HI_MAX_HITS :: 256
+// How far either side of the caret Ctrl+D (and a bare-caret case change) looks
+// for the edges of a word. A "word" longer than this is not one.
+WORD_SCAN_CAP :: 4096
+// The longest selection Ctrl+D searches for.
+SELECT_NEXT_MAX :: 4096
+// The most bytes one Ctrl+D scans before giving up with a notice. A search the
+// worker has not run is a synchronous scan on the input thread; 64 MB of
+// memcmp-free byte compare is tens of milliseconds, and past it Find (Ctrl+F),
+// which searches on a worker, is the right tool.
+SELECT_NEXT_SCAN_MAX :: 64 * 1024 * 1024
+
+// --- the shared rectangle producer -------------------------------------------
+
+// Rectangles for every byte range in `starts`/`lens` (ascending by start) that
+// falls on a visible row, clipped per visual row: a range that wraps gets a rect
+// on every row it touches. find_match_rects and word_hi_rects both draw through
+// this, so a find match and a word highlight over the same bytes are the same
+// pixels -- the seam wordhitest checks.
+range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, starts, lens: []int, col: [4]f32, out: []plat.Quad) -> int {
+	if len(starts) == 0 {return 0}
+	lh := line_height(px)
+	mi := 0
+	// Skip only ranges that END above the viewport -- one that STARTS above it and
+	// runs into view still has to be drawn on the rows it reaches.
+	for mi < len(starts) && starts[mi] + lens[mi] <= doc.top {mi += 1}
+
+	it := visible_begin(doc, t, rows)
+	n := 0
+	for n < len(out) {
+		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
+		if !ok {break}
+		// A Gap has no bytes. A context row holds no match START (it would be a
+		// Match row), but a multi-line match's tail can reach one, and that is
+		// highlighted by offset like anywhere else (spec §4).
+		if it.kind == .Gap {continue}
+		ry := row_rect_y(px, row)
+		rhs := 0 if wrapped else H_SCROLL
+		for mi < len(starts) && starts[mi] <= end && n < len(out) {
+			m := starts[mi]
+			mend := m + lens[mi]
+			// A match can span visual rows -- word wrap, or a logical line past
+			// RENDER_LINE_CAP. Emit a clipped rect on EVERY row it touches and only
+			// advance `mi` once the row it ends on has been drawn. Emitting one rect
+			// per match and advancing left the tail of a wrapped match unhighlighted,
+			// while doc_selection_rects (same iterator, same producers) drew the same
+			// bytes correctly -- so the two disagreed on screen. This is that file's
+			// range rule, not a second geometry.
+			if mend > start {
+				startcol := min(line_cell_col(doc, t, start, max(m, start)), VISIBLE_COLS)
+				endcol := min(line_cell_col(doc, t, start, min(mend, vis_end)), VISIBLE_COLS)
+				// The row's hanging indent (§8), from the same producer the draw and
+				// the click read -- a match highlight that ignored it would sit to the
+				// left of the text it is supposed to be marking on a continuation row.
+				ind := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
+				sx := col_x(char_w, startcol, rhs) + ind
+				ex := col_x(char_w, endcol, rhs) + ind
+				out[n] = {pos = {sx, ry}, size = {max(ex - sx, 2), lh}, color = col}
+				n += 1
+			}
+			if mend > end {break} // continues onto the next row; keep `mi` on it
+			mi += 1
+		}
+	}
+	return n
+}
+
+// --- words ------------------------------------------------------------------
+
+@(private = "file")
+is_word :: proc(b: u8) -> bool {return base.char_class(b) == .Word}
+
+// The word at `pos` (or ending at it: a caret just past a word's last byte is
+// on that word, as in every editor). ok=false on no word, and on a "word" whose
+// edge is further than WORD_SCAN_CAP away -- refused, never scanned unbounded.
+word_range_at :: proc(doc: ^Document, pos: int) -> (lo, hi: int, ok: bool) {
+	L := doc.pt.length
+	p := pos
+	if p >= L || !is_word(doc_byte(doc, p)) {
+		if p > 0 && p <= L && is_word(doc_byte(doc, p - 1)) {p -= 1} else {return 0, 0, false}
+	}
+	floor := max(0, p - WORD_SCAN_CAP)
+	ceil := min(L, p + WORD_SCAN_CAP)
+	buf := make([]u8, ceil - floor, context.temp_allocator)
+	if base.pt_read(&doc.pt, floor, buf) != len(buf) {return 0, 0, false}
+	s, e := p - floor, p - floor
+	for s > 0 && is_word(buf[s - 1]) {s -= 1}
+	for e < len(buf) && is_word(buf[e]) {e += 1}
+	if (s == 0 && floor > 0) || (e == len(buf) && ceil < L) {return 0, 0, false}
+	return floor + s, floor + e, true
+}
+
+// Is `w` a whole word (every byte a word byte)?
+@(private = "file")
+all_word :: proc(w: []u8) -> bool {
+	if len(w) == 0 {return false}
+	for b in w {if !is_word(b) {return false}}
+	return true
+}
+
+// What the highlight looks for: the selection's bytes, when the selection is a
+// word on one line, not over WORD_HI_MAX, and the view draws a selection at all.
+word_hi_query :: proc(doc: ^Document) -> (word: []u8, ok: bool) {
+	if doc == nil || doc.kind != .Text {return nil, false}
+	if doc.table || doc.md_mode == .Preview {return nil, false}
+	if doc_filtering(doc) && !filter_list_owns(doc) {return nil, false}
+	if block_active(doc) {return nil, false}
+	lo, hi := doc_view_sel_range(doc)
+	if hi <= lo || hi - lo > WORD_HI_MAX {return nil, false}
+	buf := make([]u8, hi - lo, context.temp_allocator)
+	if base.pt_read(&doc.pt, lo, buf) != len(buf) {return nil, false}
+	if !all_word(buf) {return nil, false} // a word has no newline by construction
+	return buf, true
+}
+
+// The whole-word occurrences of `word` that START on a visible row, ascending.
+// Reads each row once, plus len(word) bytes past it so an occurrence that wraps
+// onto the next row is still found on the row it starts on, under
+// WORD_HI_FRAME_BUDGET.
+word_hi_ranges :: proc(doc: ^Document, t: ^plat.Text, rows: int, word: []u8, starts, lens: ^[dynamic]int) {
+	if len(word) == 0 {return}
+	L := doc.pt.length
+	budget := WORD_HI_FRAME_BUDGET
+	it := visible_begin(doc, t, rows)
+	last := -1 // the last start appended: rows of one line never report one twice
+	for {
+		_, start, end, _, _, _, ok := visible_next(&it)
+		if !ok {break}
+		if it.kind == .Gap || end <= start {continue}
+		// One byte before (the left word edge) through len(word) past the row end.
+		w0 := max(0, start - 1)
+		w1 := min(L, end + len(word) + 1)
+		n := w1 - w0
+		if n <= 0 {continue}
+		if n > budget {break}
+		budget -= n
+		buf := make([]u8, n, context.temp_allocator)
+		if base.pt_read(&doc.pt, w0, buf) != n {break}
+		// Starts in [start, end): the rows partition the line, so each start is
+		// considered on exactly one row.
+		k := len(word)
+		for i := start - w0; w0 + i < end && i + k <= n; i += 1 {
+			if buf[i] != word[0] || string(buf[i:i + k]) != string(word) {continue}
+			if i > 0 && is_word(buf[i - 1]) {continue}
+			// The buffer's end (w1 == L) is a word edge too.
+			if i + k < n && is_word(buf[i + k]) {continue}
+			at := w0 + i
+			if at <= last {continue}
+			append(starts, at)
+			append(lens, len(word))
+			last = at
+			if len(starts) >= WORD_HI_MAX_HITS {return}
+		}
+	}
+}
+
+// The highlight's rectangles for this frame: every visible whole-word occurrence
+// of the selected word, through range_rects. Theme role Bg_Hover: the quiet "this
+// is related" fill the chrome already uses for hover, a step off the canvas and
+// well below Selection_Doc and Find_Match_Bg -- so the selection and a find match
+// both read above it.
+word_hi_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
+	word, ok := word_hi_query(doc)
+	if !ok {return 0}
+	starts := make([dynamic]int, 0, 32, context.temp_allocator)
+	lens := make([dynamic]int, 0, 32, context.temp_allocator)
+	word_hi_ranges(doc, t, rows, word, &starts, &lens)
+	return range_rects(doc, t, px, char_w, rows, starts[:], lens[:], g_theme[.Bg_Hover], out)
+}
+
+// --- Select Next Occurrence (Ctrl+D) -------------------------------------------
+
+Select_Next_Result :: enum u8 {
+	Selected_Word, // no selection: the word at the caret is selected now
+	Found,
+	Wrapped, // found, after wrapping to the start
+	Only_One, // the selection is the only occurrence
+	No_Word, // no selection and no word at the caret
+	Too_Long, // the selection is over SELECT_NEXT_MAX
+	Gave_Up, // scanned SELECT_NEXT_SCAN_MAX without finding one
+	Faulted,
+}
+
+// Find `needle` at or after `from` and before `to` (exclusive of a match that would
+// run past `to`), whole-word when asked. Reads in 1 MB windows overlapping by
+// len(needle); counts every byte read against `budget`.
+@(private = "file")
+scan_for :: proc(doc: ^Document, needle: []u8, from, to: int, whole: bool, budget: ^int) -> (at: int, found, faulted: bool) {
+	CHUNK :: 1024 * 1024
+	k := len(needle)
+	p := from
+	buf := make([]u8, CHUNK + k + 2)
+	defer delete(buf)
+	for p + k <= to {
+		w0 := max(0, p - 1)
+		w1 := min(doc.pt.length, min(to, p + CHUNK) + k + 1)
+		n := w1 - w0
+		if n > budget^ {
+			// Not another window: spent, and the caller reports the give-up.
+			budget^ = 0
+			return 0, false, false
+		}
+		if base.pt_read(&doc.pt, w0, buf[:n]) != n || base.pt_faulted(&doc.pt) {return 0, false, true}
+		budget^ -= n
+		b := buf[:n]
+		lim := min(to, p + CHUNK) // starts considered this window: [p, lim)
+		for i := p - w0; w0 + i < lim && i + k <= n; i += 1 {
+			if b[i] != needle[0] {continue}
+			if string(b[i:i + k]) != string(needle) {continue}
+			if w0 + i + k > to {continue}
+			if whole {
+				if i > 0 && is_word(b[i - 1]) {continue}
+				if i + k < n && is_word(b[i + k]) {continue}
+			}
+			return w0 + i, true, false
+		}
+		p = lim
+	}
+	return 0, false, false
+}
+
+doc_select_next :: proc(doc: ^Document) -> Select_Next_Result {
+	return doc_select_next_budget(doc, SELECT_NEXT_SCAN_MAX)
+}
+
+// `budget` is a parameter so wordhitest can reach the give-up without 64 MB.
+doc_select_next_budget :: proc(doc: ^Document, budget_bytes: int) -> Select_Next_Result {
+	if doc == nil || doc.kind != .Text {return .No_Word}
+	lo, hi := doc_sel_range(doc)
+	if lo == hi {
+		ws, we, ok := word_range_at(doc, doc.cursor)
+		if !ok {return .No_Word}
+		doc.anchor, doc.cursor = ws, we
+		return .Selected_Word
+	}
+	if hi - lo > SELECT_NEXT_MAX {return .Too_Long}
+	needle := make([]u8, hi - lo, context.temp_allocator)
+	if base.pt_read(&doc.pt, lo, needle) != len(needle) || base.pt_faulted(&doc.pt) {return .Faulted}
+	// Whole-word when the selection is one (the Ctrl+D-selected word is); a
+	// hand-made selection of part of a word finds it anywhere.
+	whole := all_word(needle)
+	if whole {
+		if lo > 0 && is_word(doc_byte(doc, lo - 1)) {whole = false}
+		if hi < doc.pt.length && is_word(doc_byte(doc, hi)) {whole = false}
+	}
+	budget := budget_bytes
+	at, found, faulted := scan_for(doc, needle, hi, doc.pt.length, whole, &budget)
+	if faulted {return .Faulted}
+	wrapped := false
+	if !found {
+		if budget <= 0 {return .Gave_Up}
+		at, found, faulted = scan_for(doc, needle, 0, hi, whole, &budget)
+		if faulted {return .Faulted}
+		if !found {return .Gave_Up if budget <= 0 else .Only_One}
+		if at == lo {return .Only_One}
+		wrapped = true
+	}
+	doc.anchor, doc.cursor = at, at + len(needle)
+	return .Wrapped if wrapped else .Found
+}
+
+select_next_note :: proc(r: Select_Next_Result) -> string {
+	switch r {
+	case .Selected_Word, .Found:
+	case .Wrapped:
+		return "[SELECT NEXT WRAPPED TO THE TOP]"
+	case .Only_One:
+		return "[NO OTHER OCCURRENCE]"
+	case .No_Word:
+		return "[NO WORD AT THE CARET]"
+	case .Too_Long:
+		return fmt.tprintf("[SELECT NEXT REFUSED - the selection is over %d bytes]", SELECT_NEXT_MAX)
+	case .Gave_Up:
+		return fmt.tprintf("[NO NEXT OCCURRENCE IN %d MB - use Find (Ctrl+F)]", SELECT_NEXT_SCAN_MAX / (1024 * 1024))
+	case .Faulted:
+		return "[SELECT NEXT REFUSED - the file changed on disk while it was being read]"
+	}
+	return ""
+}

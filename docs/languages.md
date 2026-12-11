@@ -98,7 +98,7 @@ Two rules keep detection cheap and unsurprising:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `line_comment` | none | Up to 4 markers, each 1–8 bytes, for example `["#", "//"]`. Everything from the marker to the end of the line is `Syn_Comment`. |
+| `line_comment` | none | Up to 4 markers, each 1–8 bytes, for example `["#", "//"]`. Everything from the marker to the end of the line is `Syn_Comment`. The FIRST marker is also what Edit > Toggle Line Comment (Ctrl+/) inserts and removes for this type; with no marker, the command says the type has no line comment. |
 | `line_comment_at_start` | `false` | When `true`, a marker counts only as the first non-blank thing on its line. Use it for INI-style `;` comments. |
 | `numbers` | `true` | Colours numbers as `Syn_Number`, using the same number scanner as the built-in lexers. |
 | `number_separator` | `""` | One digit-group character, for example `"_"`. |

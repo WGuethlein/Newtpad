@@ -72,6 +72,9 @@ App :: struct {
 	// app_destroy below, because a network worker that outlives the window
 	// writes into freed memory.
 	update:         Update_Check,
+	// File-backed tabs the user closed, oldest first (recent.odin): Ctrl+Alt+T
+	// pops the newest. Persisted beside session.txt as closed.txt.
+	closed:         [dynamic]Closed_Tab,
 }
 
 // A short-lived status-bar message's display window. Wall-clock, not a frame
@@ -381,6 +384,7 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 	for d, i in a.docs {
 		if d != nil && d.path == path {
 			app_activate(a, i)
+			recent_add(path) // opened again: the front of Recent Files
 			return true
 		}
 	}
@@ -393,6 +397,8 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 	}
 	app_apply_view_defaults(a, d) // fresh open -- see the proc's own comment
 	app_activate(a, app_add(a, d))
+	// Recent Files (recent.odin). A failed write costs only the list entry.
+	recent_add(d.path)
 	return true
 }
 
@@ -495,7 +501,9 @@ app_destroy :: proc(a: ^App) {
 	delete(a.mru)
 	delete(a.palette.query)
 	delete(a.palette.results)
+	palette_recent_free(&a.palette)
 	delete(a.notice)
+	closed_destroy(a)
 }
 
 // The document's display name: file base name, or "untitled" for a scratch.

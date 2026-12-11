@@ -56728,6 +56728,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		// `newtpad selalltest` -- one-argument, no path, sweepable. Ctrl+A's
 		// trailing-blank-row trim and everything downstream of it.
+		// HANDOFF §6ed: line commands, word highlight + Select Next, Reopen Closed
+		// Tab + Recent Files. The bodies are in test_editcmd.odin.
+		if os.args[1] == "linecmdtest" {
+			return mode_done("linecmdtest", linecmd_test_run())
+		}
+		if os.args[1] == "wordhitest" {
+			return mode_done("wordhitest", wordhi_test_run())
+		}
+		if os.args[1] == "reopentest" {
+			require_scratch_session("reopentest")
+			return mode_done("reopentest", reopen_test_run())
+		}
 		if os.args[1] == "selalltest" {
 			select_all_test_run()
 			return true

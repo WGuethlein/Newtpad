@@ -2151,52 +2151,9 @@ find_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: i
 	if !f.active || len(f.matches) == 0 {
 		return 0
 	}
-	col := g_theme[.Find_Match_Bg]
-	lh := line_height(px)
-
-	mi := 0
-	// Skip only matches that END above the viewport -- one that STARTS above it and
-	// runs into view still has to be drawn on the rows it reaches.
-	for mi < len(f.matches) && f.matches[mi] + f.match_len[mi] <= doc.top {mi += 1}
-
-	it := visible_begin(doc, t, rows)
-	n := 0
-	for n < len(out) {
-		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
-		if !ok {break}
-		// A Gap has no bytes. A context row holds no match START (it would be a
-		// Match row), but a multi-line match's tail can reach one, and that is
-		// highlighted by offset like anywhere else (spec §4).
-		if it.kind == .Gap {continue}
-		ry := row_rect_y(px, row)
-		rhs := 0 if wrapped else H_SCROLL
-		for mi < len(f.matches) && f.matches[mi] <= end && n < len(out) {
-			m := f.matches[mi]
-			mend := m + f.match_len[mi]
-			// A match can span visual rows -- word wrap, or a logical line past
-			// RENDER_LINE_CAP. Emit a clipped rect on EVERY row it touches and only
-			// advance `mi` once the row it ends on has been drawn. Emitting one rect
-			// per match and advancing left the tail of a wrapped match unhighlighted,
-			// while doc_selection_rects (same iterator, same producers) drew the same
-			// bytes correctly -- so the two disagreed on screen. This is that file's
-			// range rule, not a second geometry.
-			if mend > start {
-				startcol := min(line_cell_col(doc, t, start, max(m, start)), VISIBLE_COLS)
-				endcol := min(line_cell_col(doc, t, start, min(mend, vis_end)), VISIBLE_COLS)
-				// The row's hanging indent (§8), from the same producer the draw and
-				// the click read -- a match highlight that ignored it would sit to the
-				// left of the text it is supposed to be marking on a continuation row.
-				ind := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
-				sx := col_x(char_w, startcol, rhs) + ind
-				ex := col_x(char_w, endcol, rhs) + ind
-				out[n] = {pos = {sx, ry}, size = {max(ex - sx, 2), lh}, color = col}
-				n += 1
-			}
-			if mend > end {break} // continues onto the next row; keep `mi` on it
-			mi += 1
-		}
-	}
-	return n
+	// The one range-to-rects producer (wordhi.odin), shared with the word
+	// highlight so the two cannot disagree about where a byte range is drawn.
+	return range_rects(doc, t, px, char_w, rows, f.matches[:], f.match_len[:], g_theme[.Find_Match_Bg], out)
 }
 
 // --- scrollbar match marks ---
