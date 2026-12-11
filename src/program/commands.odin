@@ -1388,6 +1388,25 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	if ctx != .Menu && app.menu.mode {
 		menu_close(app)
 	}
+	// CTRL+A IN A CHROME TEXT FIELD SELECTS THE FIELD (Hearth batch 7). The find
+	// card's two fields and the palette's query have had a selection model since
+	// batch 6 (chrome_field.odin); before that the chord fell through to the
+	// document "by decision", because a field had no selection to put it in.
+	// Ctrl+A in a field you are typing in that selects the text behind the card
+	// reads as a bug -- and the next keystroke typed into the field would not
+	// replace what Ctrl+A seemed to select.
+	// The palette's own table binds no Ctrl+A (it resolves to .None there), so the
+	// chord is matched by what the EDITOR binds it to -- a user's remap included.
+	if cmd == .Select_All || (ctx == .Palette && cmd == .None && lookup_binding(ev.key, ev.ctrl, ev.alt, .Editor) == .Select_All) {
+		if ctx == .Palette {
+			field_select_all(&app.palette.fstate, app.palette.query[:])
+			return {consumed = true}
+		}
+		if ctx == .Find {
+			find_field_select_all(app_active(app))
+			return {consumed = true}
+		}
+	}
 	return {cmd = cmd, ctx = ctx}
 }
 

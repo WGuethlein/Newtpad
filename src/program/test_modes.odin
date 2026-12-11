@@ -685,14 +685,10 @@ when NEWTPAD_TESTS {
 		key_chk(&bad, resolve_key(.P, true, false, .Find), .Palette_Open, "Ctrl+P / Find")
 		key_chk(&bad, resolve_key(.S, true, false, .Find), .Save, "Ctrl+S / Find")
 		key_chk(&bad, resolve_key(.N, true, false, .Find), .Tab_New, "Ctrl+N / Find")
-		// DELIBERATE, not an accident of the fallback, and recorded as such because
-		// nobody ever decided it: Ctrl+A with the find bar focused selects the
-		// DOCUMENT, not the query, because the find fields have no selection model of
-		// their own (find_backspace deletes from the end; there is no caret). Same for
-		// Ctrl+C, which copies the document's selection. Both are reads, so neither is
-		// a data-safety question; if a Find_Select_All / Find_Copy pair is ever added,
-		// these two lines are the ones that change.
-		key_chk(&bad, resolve_key(.A, true, false, .Find), .Select_All, "Ctrl+A / Find (doc, by decision)")
+		// The TABLE still resolves Ctrl+A in .Find to Select_All; key_route then gives
+		// it to the focused field since Hearth batch 7 (chromefieldtest proves that
+		// half). Ctrl+C still copies the document's selection, by decision.
+		key_chk(&bad, resolve_key(.A, true, false, .Find), .Select_All, "Ctrl+A / Find (table; key_route gives it to the field)")
 		key_chk(&bad, resolve_key(.C, true, false, .Find), .Copy, "Ctrl+C / Find (doc, by decision)")
 		// ...and the WRITERS do not fall through, which is D1 (2026-07-29). With the
 		// query focused these used to undo, redo, cut and move the document's lines
@@ -22381,6 +22377,32 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			palette_field_press(&a, t, W, 800, cf.tx, false)
 			palette_input_rune(&a, 'X')
 			cf_chk(&bad, strings.has_prefix(string(a.palette.query[:]), "XWiii"), fmt.tprintf("palette query: typing after a click at the start inserts there (%q)", string(a.palette.query[:])))
+
+			// CTRL+A IN A FIELD SELECTS THE FIELD (Hearth batch 7), through key_route
+			// -- the real router -- so a binding that falls through to the
+			// document's Select_All fails here. Each: the field holds all of its own
+			// text, the document's selection is untouched, and the next typed rune
+			// replaces the field's text.
+			ctrl_a := plat.Key_Event{key = .A, ctrl = true}
+			menu_init(&a.menu) // a zero menu reads as open (open == 0): the menus would own the key
+			r := key_route(&a, d, ctrl_a, 10)
+			plo, phi := field_sel(a.palette.fstate)
+			cf_chk(&bad, r.consumed && r.cmd == .None && plo == 0 && phi == len(a.palette.query) && d.anchor == d.cursor, fmt.tprintf("palette: Ctrl+A selects the query [%d,%d) of %d, not the document (consumed %v, cmd %v, doc sel %d..%d)", plo, phi, len(a.palette.query), r.consumed, r.cmd, d.anchor, d.cursor))
+			palette_input_rune(&a, 'Z')
+			cf_chk(&bad, string(a.palette.query[:]) == "Z", fmt.tprintf("palette: a rune after Ctrl+A replaces the query (%q)", string(a.palette.query[:])))
+			palette_close(&a)
+			for row in 0 ..= 1 {
+				d.find.field = row
+				find_field_press(d, t, W, find_env(&a, d), row, find_field(d, t, W, find_env(&a, d), row).tx, false)
+				r = key_route(&a, d, ctrl_a, 10)
+				buf := d.find.query[:] if row == 0 else d.find.replace[:]
+				lo, hi := field_sel(d.find.fstate[row])
+				cf_chk(&bad, r.consumed && r.cmd == .None && lo == 0 && hi == len(buf) && d.anchor == d.cursor, fmt.tprintf("find field row %d: Ctrl+A selects the field [%d,%d) of %d, not the document (consumed %v, cmd %v, doc sel %d..%d)", row, lo, hi, len(buf), r.consumed, r.cmd, d.anchor, d.cursor))
+			}
+			// ...and with no field focused it is still the document's.
+			find_close(d)
+			r = key_route(&a, d, ctrl_a, 10)
+			cf_chk(&bad, !r.consumed && r.cmd == .Select_All, fmt.tprintf("no field: Ctrl+A is the document's Select All (cmd %v)", r.cmd))
 		}
 		return bad
 	}
