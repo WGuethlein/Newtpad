@@ -20795,7 +20795,17 @@ when NEWTPAD_TESTS {
 				steps = base.lang_last_steps
 			}
 			li_chk(&bad, steps <= base.LANG_ROW_STEPS + 1 && base.lang_last_budget_hit, fmt.tprintf("the adversarial line stops at the budget (%d steps of %d)", steps, base.LANG_ROW_STEPS))
-			li_chk(&bad, worst <= 1000, fmt.tprintf("...and a 60-row frame of it costs %.0f us (gate 1000 us)", worst))
+			// The step count above is the gate: it is exact, and it is what bounds the
+			// cost. The time is gated only in an optimized build (~150 us, a 6x
+			// margin). A debug build sits at ~840 us against the same 1000, and the
+			// best of 20 frames still read 1484 us on main's exe as well as this
+			// branch's whenever the machine was busy (sweep, 2026-12-10): a gate at 1.2x
+			// of its own value measures the machine, not the lexer.
+			when ODIN_DEBUG {
+				fmt.printfln("  note ...and a 60-row frame of it costs %.0f us (debug build: reported, not gated)", worst)
+			} else {
+				li_chk(&bad, worst <= 1000, fmt.tprintf("...and a 60-row frame of it costs %.0f us (gate 1000 us)", worst))
+			}
 			li_chk(&bad, wd.budget_hits > 0, fmt.tprintf("...and the hits are counted for the notice (%d)", wd.budget_hits))
 		}
 
