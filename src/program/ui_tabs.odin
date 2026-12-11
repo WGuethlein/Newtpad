@@ -657,7 +657,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		if show_x {
 			if slot_hot {rrect(dl, s, g_theme[.Bg_Press], sx(MENU_TITLE_RADIUS_96))}
 			xc := g_theme[.Text_Muted]
-			if slot_hot {xc = g_theme[.Text_Primary]} else if active && !act {xc = g_theme[.Text_Dim]}
+			if slot_hot {xc = g_theme[.Text_Primary]} else if active && !act {xc = g_theme[.Text_Muted]} // inactive window (§4.1); Text_Dim is disabled-only
 			icon_in(dl, .Close, s, sx(TAB_CLOSE_ICON_96), xc)
 		} else if d.modified {
 			dot := v.parts.dot

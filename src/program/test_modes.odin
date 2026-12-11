@@ -868,6 +868,9 @@ when NEWTPAD_TESTS {
 			kd.kind = .Text
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .History, "history outranks menu/palette/find")
 			ka.history.open = false
+			// The two routes above went past an open menu mode and so ended it (the
+			// §6ct rule below); the precedence question needs it back.
+			ka.menu.mode = true
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Menu, "menu outranks palette/find")
 			ka.menu.mode = false
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Palette, "palette outranks find")
@@ -890,9 +893,8 @@ when NEWTPAD_TESTS {
 			// holding the bar up and must survive.
 			kd.kind = .Text
 			ka.menu.mode = true
-			ka.menu.mode = true
 			r_mn := key_route(&ka, kd, ev(.Down), 0)
-			kept := ka.menu.mode && r_mn.ctx == .Menu && ka.menu.mode
+			kept := ka.menu.mode && r_mn.ctx == .Menu
 			if !kept {bad^ += 1}
 			fmt.printfln("  %-6s %-46s -> ctx=%v mode=%v", "ok" if kept else "FAIL", "...but a key going TO the menu keeps it", r_mn.ctx, ka.menu.mode)
 			// THE RULE IS A CLASS, AND THIS IS THE LINE THAT SAYS SO. Narrowing the
@@ -903,7 +905,6 @@ when NEWTPAD_TESTS {
 			// §6ct verbatim, on a surface that already ships.
 			kd.kind = .Text
 			ka.history.open = true
-			ka.menu.mode = true
 			ka.menu.mode = true
 			r_hi := key_route(&ka, kd, ev(.Down), 0)
 			hist_ok := r_hi.ctx == .History && !ka.menu.mode
@@ -15808,7 +15809,7 @@ when NEWTPAD_TESTS {
 			// dead first row -- which is exactly what shipped in v0.43.0 ("the right
 			// click on tab does not open explorer to the path"). The rule lives in
 			// menu_open_tab_ctx now, not at the call site, so this can assert it.
-			chk(&bad, a.menu.ctx_y >= TAB_STRIP_H + MENU_BAR_H, fmt.tprintf("the menu is anchored clear of the menu bar's band (%.0f, needs >= %.0f)", a.menu.ctx_y, TAB_STRIP_H + MENU_BAR_H))
+			chk(&bad, a.menu.ctx_y >= CHROME_TOP, fmt.tprintf("the menu is anchored clear of the title area menu_hit_test claims (%.0f, needs >= %.0f)", a.menu.ctx_y, CHROME_TOP))
 
 			// The file rows are dead FOR THE TARGET, which is the assertion that
 			// fails if any of them reads app_active instead.
