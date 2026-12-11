@@ -15859,6 +15859,14 @@ when NEWTPAD_TESTS {
 		mode_done("surfacetest", bad)
 	}
 
+	// The rect of result `res`'s row in the palette as laid out, if it is shown.
+	@(private = "file")
+	pal_res_rect :: proc(a: ^App, W, H: f32, res: int) -> (r: ui.Rect, ok: bool) {
+		l := palette_layout(a, W, H)
+		for o in l.P.rows {if o.kind == .Item && a.palette.disp[o.i].res == res {return o.r, true}}
+		return
+	}
+
 	// --- context menus (docs/superpowers/specs/2026-12-09-context-menu-design.md) --
 	//
 	// One App with a delimited document in a real Render_Ctx at `scale`, the shape
@@ -47866,16 +47874,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				palette_open(&a)
 				for r in ">wrap" {palette_input_rune(&a, r)}
 				l := palette_layout(&a, 1920, 1080)
-				oklast := palette_row_at(&a, l.x0 + 20, l.y0 + l.qh + f32(l.nres) * l.rowh - 2, 1920, 1080) == l.nres - 1
-				okfoot := palette_row_at(&a, l.x0 + 20, l.y0 + l.h - 4, 1920, 1080) == -1
-				okgrew := l.h > l.qh + f32(l.nres) * l.rowh
+				lr := l.P.rows[len(l.P.rows) - 1] if len(l.P.rows) > 0 else ui.Palette_Row_Out{}
+				lres := a.palette.disp[lr.i].res if len(l.P.rows) > 0 else -2
+				oklast := lres >= 0 && palette_row_at(&a, lr.r.x + 20, lr.r.y + lr.r.h - 1, 1920, 1080) == lres
+				okfoot := palette_row_at(&a, l.P.hint.x + 20, l.P.hint.y + l.P.hint.h * 0.5, 1920, 1080) == -1
+				okgrew := l.P.hint.h > 0 && l.P.hint.y >= lr.r.y + lr.r.h
                                 if l.nres <= 0 {bad += 1;fmt.println("  FAIL   no results, so the footer seam proves nothing")}
 				if !oklast {bad += 1}
 				if !okfoot {bad += 1}
 				if !okgrew {bad += 1}
 				fmt.printfln("  %-6s the last drawn row is clickable to its bottom edge (nres=%d)", "ok" if oklast else "FAIL", l.nres)
 				fmt.printfln("  %-6s a click on the legend footer hits no row", "ok" if okfoot else "FAIL")
-				fmt.printfln("  %-6s the box reserves the footer (h=%.0f > rows=%.0f)", "ok" if okgrew else "FAIL", l.h, l.qh + f32(l.nres) * l.rowh)
+				fmt.printfln("  %-6s the box reserves the hint row below the list (hint at %.0f, %.0f tall)", "ok" if okgrew else "FAIL", l.P.hint.y, l.P.hint.h)
 				palette_close(&a)
 			}
 
@@ -47901,7 +47911,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if !command_in_palette(c) {continue}
 						if n := plat.text_measure(&pt, command_table[c].title, UI_PX); n > widest_label {widest_label, wname = n, command_table[c].title}
 					}
-					need := sx(16) + widest_label + sx(16) + palette_widest_category(&pt) + sx(16) + palette_widest_chord(&pt) + sx(16)
+					// Spec §7.1's row: border, list padding, 10, icon 16, 10, label, 16,
+					// category (the sub text), 28, key hint, 10.
+					need := 2 * hairline() + 2 * sx(6) + sx(10) + sx(16) + sx(10) + widest_label + sx(16) + palette_widest_category(&pt) + sx(28) + palette_widest_chord(&pt) + sx(10)
 					l := palette_layout(&a, 1920, 1080)
 					okw := l.w >= need
 					if !okw {bad += 1}
@@ -47975,12 +47987,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			W, H := f32(1280), f32(720)
 			l := palette_layout(&a, W, H)
 			inx := l.x0 + l.w * 0.5
-			rowtop := l.y0 + l.qh
-			r0 := palette_row_at(&a, inx, rowtop + l.rowh * 0.5, W, H)
-			rq := palette_row_at(&a, inx, l.y0 + l.qh * 0.5, W, H) // the query field
-			rl := palette_row_at(&a, l.x0 - sx(20), rowtop + l.rowh * 0.5, W, H) // left of box
-			rr := palette_row_at(&a, l.x0 + l.w + sx(20), rowtop + l.rowh * 0.5, W, H) // right
-			rb := palette_row_at(&a, inx, rowtop + l.rowh * f32(l.nres + 3), W, H) // below
+			fr, _ := pal_res_rect(&a, W, H, 0)
+			r0 := palette_row_at(&a, inx, fr.y + fr.h * 0.5, W, H)
+			rq := palette_row_at(&a, inx, l.P.input.y + l.P.input.h * 0.5, W, H) // the query field
+			rl := palette_row_at(&a, l.x0 - sx(20), fr.y + fr.h * 0.5, W, H) // left of box
+			rr := palette_row_at(&a, l.x0 + l.w + sx(20), fr.y + fr.h * 0.5, W, H) // right
+			rb := palette_row_at(&a, inx, l.y0 + l.h + sx(20), W, H) // below
 			ok := r0 == 0 && rq == -1 && rl == -1 && rr == -1 && rb == -1
 			if !ok {bad += 1}
 			fmt.printfln("palette rows: first=%d query=%d L=%d R=%d below=%d  %s", r0, rq, rl, rr, rb, "OK" if ok else "FAIL")
@@ -47991,9 +48003,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Reopen properly: palette_close clears the results, so simply setting
 			// `active` would leave no rows to hit.
 			palette_open(&a)
-			l = palette_layout(&a, W, H)
-			rowtop = l.y0 + l.qh
-			chose, c2 := palette_click(&a, l.x0 + l.w * 0.5, rowtop + l.rowh * 0.5, W, H)
+			fr, _ = pal_res_rect(&a, W, H, 0)
+			chose, c2 := palette_click(&a, fr.x + fr.w * 0.5, fr.y + fr.h * 0.5, W, H)
 			row_ok := chose && c2
 			if !(away_ok && row_ok) {bad += 1}
 			fmt.printfln("click away closes=%v, click row chooses=%v  %s", away_ok, row_ok, "OK" if away_ok && row_ok else "FAIL")
@@ -48250,7 +48261,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					l := palette_layout(&pa, 1280, 900)
 					sel := pa.palette.selected
 					// The window the draw actually emits.
-					if sel < l.top || sel >= l.top + l.nres {worst = step;break}
+					if _, shown := pal_res_rect(&pa, 1280, 900, sel); !shown {worst = step;break}
 					palette_move(&pa, 1)
 				}
 				ps_chk(&bad, worst < 0, fmt.tprintf("walking Down through all %d results keeps the selection drawn (first stray at step %d)", n, worst))
@@ -48261,7 +48272,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for step in 0 ..< n + 4 {
 					l := palette_layout(&pa, 1280, 900)
 					sel := pa.palette.selected
-					if sel < l.top || sel >= l.top + l.nres {worst_up = step;break}
+					if _, shown := pal_res_rect(&pa, 1280, 900, sel); !shown {worst_up = step;break}
 					palette_move(&pa, -1)
 				}
 				ps_chk(&bad, worst_up < 0, fmt.tprintf("...and walking back up does too (first stray at step %d)", worst_up))
@@ -48270,14 +48281,87 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// THERE, not result 0.
 				palette_move(&pa, 40)
 				l := palette_layout(&pa, 1280, 900)
-				row_y := l.y0 + l.qh + l.rowh * 0.5
+				// The first ITEM row shown (a heading may sit above it).
+				want := -1
+				row_y := f32(0)
+				for o in l.P.rows {if o.kind == .Item {want, row_y = pa.palette.disp[o.i].res, o.r.y + o.r.h * 0.5;break}}
 				hit := palette_row_at(&pa, l.x0 + l.w * 0.5, row_y, 1280, 900)
-				ps_chk(&bad, hit == l.top, fmt.tprintf("a click on the top drawn row picks result %d, not 0 (got %d)", l.top, hit))
+				ps_chk(&bad, hit == want && want > 0, fmt.tprintf("a click on the top drawn row picks result %d, not 0 (got %d)", want, hit))
 
 				// Narrowing the query must not leave the list scrolled off its end.
 				palette_input_rune(&pa, 'z')
 				l2 := palette_layout(&pa, 1280, 900)
 				ps_chk(&bad, l2.top == 0, fmt.tprintf("a narrowed result set scrolls back to the top (top=%d)", l2.top))
+			}
+
+			// HEARTH BATCH 4 (spec §7.1): sections with headings, the empty and the
+			// no-result states, tabs and commands in one typed search, and the
+			// recently used three.
+			{
+				fmt.println("-- sections, empty and no-result states --")
+				sc_chk :: proc(bad: ^int, cond: bool, msg: string) {
+					fmt.printfln("  %-4s %s", "OK" if cond else "FAIL", msg)
+					if !cond {bad^ += 1}
+				}
+				heads :: proc(p: ^Palette) -> string {
+					sb := strings.builder_make(context.temp_allocator)
+					for d in p.disp {
+						switch d.kind {
+						case .Heading:
+							fmt.sbprintf(&sb, "[%s]", d.text)
+						case .Message:
+							fmt.sbprint(&sb, "(msg)")
+						case .Item:
+							fmt.sbprint(&sb, ".")
+						}
+					}
+					return strings.to_string(sb)
+				}
+				sa: App
+				menu_init(&sa.menu)
+				sa.settings = settings_default()
+				app_new_scratch(&sa)
+				defer app_destroy(&sa)
+				palette_open(&sa)
+				sc_chk(&bad, heads(&sa.palette) == "(msg)", fmt.tprintf("one tab, nothing run: the empty state is one message (%s)", heads(&sa.palette)))
+				app_new_scratch(&sa)
+				app_new_scratch(&sa)
+				palette_note_used(&sa.palette, .Toggle_Wrap)
+				palette_note_used(&sa.palette, .Save)
+				palette_open(&sa)
+				h := heads(&sa.palette)
+				sc_chk(&bad, h == "[Recently used]..[Open tabs]..", fmt.tprintf("empty query: Recently used (2), then the OTHER tabs (2) (%s)", h))
+				sc_chk(&bad, sa.palette.results[0].is_cmd && sa.palette.results[0].cmd == .Save, "...most recent command first, and the cursor starts on it")
+				palette_note_used(&sa.palette, .Toggle_Wrap)
+				sc_chk(&bad, sa.palette.recent_cmds[0] == .Toggle_Wrap && sa.palette.recent_cmds[1] == .Save && sa.palette.recent_cmds[2] == .None, fmt.tprintf("running one again moves it to the front, no duplicate (%v)", sa.palette.recent_cmds))
+				for r in "untitled" {palette_input_rune(&sa, r)}
+				h = heads(&sa.palette)
+				sc_chk(&bad, strings.has_prefix(h, "[Open tabs]..."), fmt.tprintf("a typed query lists Open tabs first (%s)", h))
+				clear(&sa.palette.query);palette_recompute(&sa)
+				for r in "wrap" {palette_input_rune(&sa, r)}
+				h = heads(&sa.palette)
+				sc_chk(&bad, strings.has_prefix(h, "[Commands]") && sa.palette.results[0].is_cmd, fmt.tprintf("...and commands under their own heading (%s)", h))
+				clear(&sa.palette.query);palette_recompute(&sa)
+				for r in "qqzzxx" {palette_input_rune(&sa, r)}
+				sc_chk(&bad, heads(&sa.palette) == "(msg)" && len(sa.palette.results) == 0 && sa.palette.disp[0].text == PAL_NOTHING, fmt.tprintf("no match: one Nothing matches message (%s)", heads(&sa.palette)))
+				clear(&sa.palette.query);palette_recompute(&sa)
+				for r in ":12" {palette_input_rune(&sa, r)}
+				sc_chk(&bad, sa.palette.mode == .Goto && heads(&sa.palette) == ".", fmt.tprintf(":12 is one Go to line row (%s)", heads(&sa.palette)))
+				// Headings and messages pick nothing; every shown result row picks
+				// itself, at 1280x800 and at the window floor.
+				for sz in ([][2]f32{{1280, 800}, {360, 240}}) {
+					clear(&sa.palette.query);palette_recompute(&sa)
+					palette_input_rune(&sa, '>')
+					l := palette_layout(&sa, sz[0], sz[1])
+					seam := 0
+					for o in l.P.rows {
+						want := sa.palette.disp[o.i].res if o.kind == .Item else -1
+						if palette_row_at(&sa, o.r.x + o.r.w * 0.5, o.r.y + o.r.h * 0.5, sz[0], sz[1]) != want {seam += 1}
+					}
+					inside := l.x0 >= 0 && l.x0 + l.w <= sz[0] && l.y0 + l.h <= sz[1]
+					sc_chk(&bad, seam == 0 && inside && len(l.P.rows) > 0, fmt.tprintf("%.0fx%.0f: every shown row hit-tests as itself (%d off), panel inside (%v)", sz[0], sz[1], seam, inside))
+				}
+				palette_close(&sa)
 			}
 
 			// UI SPEC 7'S FOOTER IS A LIVE FORM, not a static legend.
@@ -48320,7 +48404,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				palette_recompute(&pf)
 				// The resting legend is a named constant so the draw and this cannot
 				// drift apart into two spellings of the same row.
-				pf_chk(&bad, strings.contains(PALETTE_LEGEND, "go to line"), fmt.tprintf("the resting legend still lists the prefixes (%q)", PALETTE_LEGEND))
+				pf_chk(&bad, strings.contains(PALETTE_LEGEND, "go to a line"), fmt.tprintf("the resting legend still lists the prefixes (%q)", PALETTE_LEGEND))
 			}
 
 			// --- the File Type picker (spec 2026-12-09 §5) ---------------------
@@ -48383,9 +48467,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					pk_chk(&bad, g == "" && strings.contains(ph, "file type"), fmt.tprintf("empty, it shows no `>` and a placeholder naming what typing does (%q, %q)", g, ph))
 					saved := pp.mode
 					pp.mode = .Commands
-					g, _ = palette_prompt(pp)
+					pp.pick = .None
+					clear(&pp.query)
+					g, ph = palette_prompt(pp)
+					pp.pick = .File_Type
 					pp.mode = saved
-					pk_chk(&bad, g == ">", fmt.tprintf("...while the ordinary palette keeps its `>` (%q)", g))
+					// Hearth batch 4 (spec §7): the `>` prompt is gone; the search icon
+					// and a placeholder say what typing does.
+					pk_chk(&bad, g == "" && ph == "Search commands and tabs", fmt.tprintf("...and the ordinary palette shows no `>` either, only its placeholder (%q, %q)", g, ph))
 				}
 				// Esc: nothing changes.
 				command_dispatch(.Palette_Close, {}, &pk, &pkw, &pkt, 10)

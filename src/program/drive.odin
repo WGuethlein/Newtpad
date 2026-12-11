@@ -1297,18 +1297,37 @@ when NEWTPAD_TESTS {
 		// is up it is the whole table.
 		if app.palette.active {
 			l := palette_layout(app, W, H)
-			if app.palette.mode == .Tabs || app.palette.mode == .Commands {
-				for k in 0 ..< l.nres {
-					y := l.y0 + l.qh + f32(k) * l.rowh
-					idx := palette_row_at(app, l.x0 + l.w * 0.5, y + l.rowh * 0.5, W, H)
-					if idx < 0 {continue}
-					r := app.palette.results[idx]
-					tabs_mode := app.palette.mode == .Tabs
-					label := tab_label(app, app.docs[r.slot]) if tabs_mode else command_table[r.cmd].title
-					add(&out, fmt.tprintf("palette.row[%d]", k), l.x0, y, l.w, l.rowh, "palette_pick", .Palette_Confirm, idx, label, pick_cmd = .None if tabs_mode else r.cmd, pick_slot = r.slot if tabs_mode else -1)
+			// Every shown RESULT row, from the layout's own rects: `palette.row[k]`
+			// with k the result index (headings, messages and help lines are not
+			// rows). A command row in the unprefixed palette picks a command.
+			for o in l.P.rows {
+				if o.kind != .Item || o.i >= len(app.palette.disp) {continue}
+				idx := app.palette.disp[o.i].res
+				if idx < 0 || idx >= len(app.palette.results) {continue}
+				r := app.palette.results[idx]
+				label := ""
+				pick_cmd := Command_Id.None
+				pick_slot := -1
+				#partial switch app.palette.mode {
+				case .Commands:
+					label, pick_cmd = command_table[r.cmd].title, r.cmd
+				case .Tabs:
+					if r.is_cmd {
+						label, pick_cmd = command_table[r.cmd].title, r.cmd
+					} else if r.slot >= 0 && r.slot < len(app.docs) && app.docs[r.slot] != nil {
+						label, pick_slot = tab_label(app, app.docs[r.slot]), r.slot
+					}
+				case .Pick:
+					if app.palette.pick == .Recent_Files && r.item >= 0 && r.item < len(app.palette.recent) {
+						label = app.palette.recent[r.item]
+					} else if app.palette.pick == .File_Type {
+						label = "Detect from content" if r.item == PICK_DETECT else FILE_TYPES[File_Type(r.item)].name
+					}
+				case .Goto:
+					label = fmt.tprintf("Go to line %s", string(app.palette.query[1:]))
 				}
-			}
-			add(&out, "palette.query", l.x0, l.y0, l.w, l.qh, "palette_stays_open")
+				add(&out, fmt.tprintf("palette.row[%d]", idx), o.r.x, o.r.y, o.r.w, o.r.h, "palette_pick", .Palette_Confirm, idx, label, pick_cmd = pick_cmd, pick_slot = pick_slot)
+			}			add(&out, "palette.query", l.P.input.x, l.P.input.y, l.P.input.w, l.P.input.h, "palette_stays_open")
 			add(&out, "palette", l.x0, l.y0, l.w, l.h, "palette_stays_open")
 			return out
 		}
