@@ -129,3 +129,118 @@ one small file used 84 MB. Reported numbers for Notepad++ (~32 MB) and Sublime (
    log, a regex that matches nothing takes about 17 s.
 
 Nothing crashed. `tripped` stayed 0, so no side channel left the window.
+
+---
+
+## Half 2 — The competitors, from sources
+
+### 2.1 The numbers
+
+"—" means no source was found (**UNVERIFIED**). RAM and start times from users are single anecdotes.
+Do not compare them to the decimal place.
+
+| Product | Price | Download | Idle RAM | Cold start | Large-file ceiling | Last release (alive?) |
+|---|---|---|---|---|---|---|
+| **Newtpad** | not yet sold ($29 proposed in `docs/product-model.md`) | **2.14 MiB exe** | 49–71 MB WS (harness) | ~220 ms (HANDOFF) | 200 MB measured today. Multi-GB per CLAUDE.md, not measured today | v0.115.0, 2026-12-10 |
+| Win11 Notepad | free, preinstalled | — | ~87 MB with 4 small files, rep. [S9] | — | No published limit. ~1 GB rep. [S8] | Store app. Latest seen v11.2512.10.0, Jan 2026 [S4] |
+| Notepad++ | free, GPL | 6.72 MB installer [S11] | ~32 MB rep. [S12] | — | **~2 GB hard limit**, even 64-bit [S13] | 8.9.9.1, 2026-11-12 [S11] |
+| Notepad3 | free, BSD-3 | 4.65 MB installer [S16] | — | — | No limit. Warns above 4 MB [S76] | 7.26.602.1, 2026-06-02 [S16] |
+| Notepad4 | free, BSD-3 | ~1.1 MB zip [S18] | — | — | — | v26.10, 2026-10-18 [S18] |
+| Sublime Text 4 | $99 personal, 3 years of updates [S20] | — | ~20 MB rep. [S12] | — | No limit. A 2 GB JSON crashed, rep. (ST3 era) [S21] | build 4215, 2026-09-25 [S19] |
+| VS Code | free | — | ~322 MB rep. [S12] | ~1 s rep. | Syntax colour off above 20 MB or 300 K lines. Not synced to extensions above 50 MB [S22] | 1.150, Dec 2026 [S23] |
+| EmEditor Pro | $60 first year, then $45/year, or $6/month [S26] | — | — | Vendor: "58% faster" in v25.1 [S27] | **16 TB** claimed [S24]. Edit while loading [S80] | v26.4, 2026-11-06. v26.5 preview 2026-12-08 [S27] |
+| EmEditor Free | free, personal use only [S25] | same exe | — | — | Large File Controller, CSV and Filter are Pro only [S25] | as above |
+| UltraEdit | $99.95/year subscription [S28] | — | — | — | "10 GB+" [S29]. 42 GB in >2 min, rep. [S66] | 2026.1, Oct 2026 [S30] |
+| CudaText | free | — | — | Vendor: ~0.3 s with 30 plugins (Linux) [S31] | Hex viewer for "10 Gb logs". No editor limit given [S31] | 1.241.1.0, Dec 2026 [S32] |
+| Kate (Windows) | free | — | — | — | 1 GB unresponsive [S35]. 4.5 GB froze at 45 GB RAM [S34] | 26.12.0, 2026-12-10 [S33] |
+| Textadept | free, MIT | — | "low" rep. [S37] | Faster than Notepad, rep. [S37] | — | 13.1, 2026-11-01 [S36] |
+| Zed | free (paid team tier) [S39] | ~400 MB installed, rep. [S41] | ~213 MB rep. [S41] | "<1 s" to "minutes", rep. [S41] | — | Stable on Windows since 2025-10-15 [S38]. 1.32.0, 2026-12-09 [S40] |
+| klogg | free, GPLv3 | 13 MB setup [S43] | — | — | "10+ Gb is not a problem" [S42] | Last stable v22.06 (2022). Dev build Nov 2024 [S43]. **Semi-dormant** |
+| glogg | free | — | — | — | — | Last commit 2018 [S45]. **Dead** |
+| BareTail / Pro | free with a nag screen (or $25) / $35 [S46][S47] | 220 KB exe [S46] | — | — | ">2 GB" [S46] | 2006 [S46]. **Dead** |
+| SnakeTail | free, GPLv3 | 278 KB zip [S48] | "independent of file size" [S48] | — | — | 1.9.9, 2026-11-08 [S48] |
+| LogExpert | free | 7.7 MB setup [S50] | — | — | Search on 1.7 GB took >4 min, rep. [S51] | v1.50.0, 2026-10-03 [S50] |
+| Large Text File Viewer | freeware | 572 KB exe [S52] | — | "instant" (listing) [S52] | 248 GB claimed by a third party, UNVERIFIED | 5.2, 2018. **Dead** |
+| V File Viewer | $20, 6 years of upgrades [S53] | 8.7 MB [S53] | — | — | "100 gigabytes" [S53] | V16 SR1, date UNVERIFIED |
+| Typora | $14.99, 3 devices [S54] | ~89–93 MB rep. [S56] | — | — | **~2 MB hard limit** [S55] | 1.14.18, date UNVERIFIED [S54] |
+| Obsidian | free, also for work since 2025-02 [S57] | 236 MB (v1.6.5) [S58] | 250–700 MB rep. [S59] | slow, rep. [S69] | Trouble above ~1 MB. Renderer crashes on 1–5 MB files, rep. [S60] | 1.15.1, 2026-11-12 [S62] |
+| File Pilot (model) | free in beta. Perpetual licence planned. ~$40–50 / ~$200–250 rep., UNVERIFIED [S63][S64] | 2.46 MB [S63] | ~17 MB rep. [S64] | "milliseconds" (vendor) [S63] | n/a (file manager) | beta v0.8.5, 2026-08-31 [S65] |
+
+### 2.2 Each product in a few lines
+
+**Windows 11 Notepad.** Microsoft's built-in editor. It now has tabs, session restore, spellcheck on by
+default [S1], a formatting toolbar with Markdown source [S2], tables [S3], and strikethrough and nested
+lists [S4]. AI Write, Rewrite and Summarize need a Microsoft account. A Settings switch turns them
+off [S3][S5]. Microsoft cut some Copilot entry points in March 2026 [S6]. Markdown links caused an
+8.8-severity remote code bug (CVE-2026-20841, fixed February 2026) [S7]. It has no regex, filter or
+tail. Users complain about bloat, AI and trust. Lon.tv measured ~87 MB of RAM against ~1.7 MB for a
+retro clone [S9]. The HN thread on Markdown (353 points) mostly asks for "plain text, no feature
+creep", "no AI, no account", instant start and low memory [S10].
+
+**Notepad++.** The default free alternative. It uses Scintilla and a dense Win32 UI. View > Monitoring
+gives `tail -f`, but blocks editing while it runs [S14]. To filter lines you need Mark plus "remove
+unmarked lines", or a plugin. Markdown preview needs a plugin. Its hard ceiling is about 2 GB [S13].
+Its update channel was hijacked from June 2025 and this was disclosed in February 2026 [S15]. Some
+users now distrust it for that reason [S10].
+
+**Notepad3 and Notepad4.** Small Scintilla notepads with a classic Win32 UI. Notepad3 has PCRE2
+regex, encryption and a file-change watcher [S17]. Notepad4 has CommonMark and GFM highlighting, but
+no preview [S18]. Neither has a log filter or tail.
+
+**Sublime Text 4.** A native, fast, commercial editor. It is the model for Newtpad's palette. Users
+complain about the "Upgrade Required" licence nag [S70]. Markdown preview, tail and filter need
+packages. Large-file reports are old and mixed [S21].
+
+**VS Code as a notepad.** It has everything through extensions. Its Markdown preview is built in. Its
+weight is the complaint: ~322 MB idle [S12], 600 MB on projects [S71]. Above 20 MB it turns off syntax
+colour, by design [S22].
+
+**EmEditor.** The strongest direct rival for huge files and logs. It claims 16 TB [S24]. It has Filter
+(Pro), CSV mode, the Large File Controller, and from v26.3–26.4 an editable "Fast View" with `/tail`
+[S27]. It is a classic Win32 UI with many toolbars. It costs $45–60 a year. The lifetime licence ended
+in 2024 (`docs/product-model.md`). Free covers personal use only and has no Filter [S25]. Markdown
+preview through a plugin is UNVERIFIED.
+
+**UltraEdit.** An enterprise editor with a dense ribbon UI and a subscription [S28]. It has a live
+GFM Markdown preview and opens files of 10 GB and more [S29]. Version 2026.0 added an AI chat [S30].
+Users complain about the price and about auto-renewal [S73].
+
+**CudaText, Kate, Textadept.** Free and alive. CudaText is Sublime-like and starts fast [S31]. Users
+praise its responsive developer and dislike the UI [S77]. Kate on Windows has a Markdown preview
+plugin. Its bug tracker shows freezes on 1–4.5 GB files [S34][S35][S72]. Textadept is minimal and
+scripted in Lua. It "can still chug" on long lines [S37]. None of the three is aimed at logs.
+
+**Zed.** A GPU-rendered Rust code editor. It has been stable on Windows since October 2025 and
+reached 1.0 in April 2026 [S38][S39]. Reported: 400 MB installed and 213 MB idle. Users say it feels
+"more akin to a video game than a native win32 process", and Alt-key menus do not work [S41]. It is
+fast, but it is an IDE, not a notepad.
+
+**klogg (and glogg).** The reference GUI log viewer. Users call it the "best GUI option" for
+multi-GB logs [S67]. It has a filtered pane under the main view, highlighter sets, follow mode and
+>2 G lines [S42]. It is read-only. No stable release since 2022. Open issues include regex crashes
+[S44]. glogg is dead [S45].
+
+**BareTail and SnakeTail.** Tail tools. BareTail is a 220 KB exe from 2006 with coloured line
+rules. Filter-tail is in the paid Pro [S46][S47]. SnakeTail follows rotating logs and Event Logs and
+is still maintained [S48]. Both are viewers only.
+
+**LogExpert.** The most active free log tool: v1.50.0 in October 2026. It has tail, a filter tab,
+highlighting, columnizers and plugins [S49][S50]. It needs .NET 10. Users praise filtering the tail
+in real time [S78]. They complain about slow loading of large files and a memory leak [S79]. A
+third-party test timed its search on 1.7 GB at more than 4 minutes [S51].
+
+**Large Text File Viewer and V File Viewer.** LTFV is a dead 572 KB freeware viewer with no UTF-8
+support [S52]. V is a $20 file manager with a fast viewer for 100 GB files, a grep and a tail [S53].
+
+**Typora.** A $14.99 Electron editor that hides the Markdown syntax [S54]. It refuses files above about
+2 MB [S55].
+
+**Obsidian.** A free Electron app for notes in a "vault". It renders callouts, wikilinks, math and
+Mermaid, and Newtpad matches its reading view on purpose (§6dr–§6dv). It needs 250–700 MB of RAM
+[S59] and crashes on Markdown files of a few MB [S60]. Since 1.14.2 (September 2026, early access) it
+can open a loose `.md` file from outside a vault [S61].
+
+**File Pilot.** Not an editor. It is the model: a handmade C file manager, 2.46 MB, with a command
+palette and rebindable hotkeys [S63]. Its HN launch got 331 points. Users praised the speed, the size
+and the dark UI. They complained that it is closed source, about the price and about missing previews
+[S64][S74]. It is still in beta (v0.8.5) and is free until v1 [S65].
