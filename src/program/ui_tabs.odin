@@ -95,11 +95,8 @@ tabs_limit :: proc(win: ^plat.Window, width: f32) -> f32 {
 
 // The keyboard focus ring: 2px in Focus_Ring, 1px outside the element, matching
 // its radius. UI spec 18 asks for "one implementation, everywhere… drawn as one
-// SDF instance with an annular parameter" -- this is four instances rather than
-// one, because the pipeline batch 12 built resolves a filled rounded box and has
-// no annular term, and adding one would change every quad's shader for a shape
-// used by a handful of widgets. Four edge quads is the cheaper honest version;
-// swap it for an annulus if the ring ever needs a radius that reads.
+// SDF instance with an annular parameter". It was four edge quads until Hearth
+// batch 1 added Quad.stroke; it is that one instance now.
 //
 // Drawn OUTSIDE the element (spec's 1px offset), so it never eats into the
 // element's own content box and cannot shift what is inside it.
@@ -123,13 +120,9 @@ focus_ring_draw :: proc(dl: ^rd.Draw_List, x, y, w, h, radius: f32, bound_lo: f3
 	}
 	if ry + rh > bound_hi {rh = bound_hi - ry}
 	if rh <= 2 * t {return} // nothing left to ring
-	rd.rects(dl, []plat.Quad {
-			{pos = {rx, ry}, size = {rw, t}, color = col, radius = {radius, radius, 0, 0}},
-			{pos = {rx, ry + rh - t}, size = {rw, t}, color = col, radius = {0, 0, radius, radius}},
-			{pos = {rx, ry + t}, size = {t, rh - 2 * t}, color = col},
-			{pos = {rx + rw - t, ry + t}, size = {t, rh - 2 * t}, color = col},
-		},
-	)
+	// ONE instance since Hearth batch 1: the rect pipeline's stroke term draws
+	// the ring (UI spec §18.2, §19.1), where it used to take four edge quads.
+	rd.rect(dl, {pos = {rx, ry}, size = {rw, rh}, color = col, radius = {radius, radius, radius, radius}, stroke = t})
 }
 
 // --- one layout for the tab rail ---

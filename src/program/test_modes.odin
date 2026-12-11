@@ -51178,6 +51178,72 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 				}
 
+				// 6. THE STROKE (Hearth batch 1, UI spec §19.1): a rounded rect with
+				// Quad.stroke > 0 is a ring, drawn by one instance. Checked against
+				// the distance field itself at the four scales the owner runs, on a
+				// real device: a 1px border is ONE pixel column (fully covered, its
+				// inner neighbour empty -- not smeared over two), the middle is
+				// empty, the square corner pixel is cut away, and the coverage summed
+				// over the rounded corner equals the quarter annulus's area.
+				{
+					SW :: 96
+					sh: Headless_Gpu
+					if !headless_gpu_init(&sh, SW, SW, "quadsdftest-stroke") {return bad + 1}
+					defer headless_gpu_destroy(&sh)
+					spx :: proc(buf: []u8, x, y: int) -> u8 {return buf[(y * SW + x) * 4 + 2]}
+					lin :: proc(v: u8) -> f64 {
+						c := f64(v) / 255
+						return c / 12.92 if c <= 0.04045 else math.pow((c + 0.055) / 1.055, 2.4)
+					}
+					for s in ([4]f32{1, 1.25, 1.5, 2}) {
+						for stroke in ([2]f32{1, f32(int(2 * s + 0.5))}) {
+							x0, y0 := 8, 8
+							w, hh := int(56 * s + 0.5), int(40 * s + 0.5)
+							w, hh = min(w, SW - 16), min(hh, SW - 16)
+							r := f32(int(8 * s + 0.5))
+							plat.gfx_begin_frame(&sh.gfx, 0, 0, 0)
+							plat.quads_draw(&sh.gfx, &sh.quads, []plat.Quad{{pos = {f32(x0), f32(y0)}, size = {f32(w), f32(hh)}, color = {1, 0, 0, 1}, radius = {r, r, r, r}, stroke = stroke}})
+							buf, ok := plat.gfx_readback_bgra(&sh.gfx, context.temp_allocator)
+							tag := fmt.tprintf("stroke %.0f @%.0f%%", stroke, s * 100)
+							if !ok {qs_chk(&bad, false, fmt.tprintf("%s: readback", tag));continue}
+							mx, my := x0 + w / 2, y0 + hh / 2
+							k := int(stroke)
+							// The four straight edges, at their middles.
+							edge_ok := true
+							for e in 0 ..< 4 {
+								for j in 0 ..< k + 1 {
+									px_, py_ := mx, y0 + j // top
+									switch e {
+									case 1: px_, py_ = mx, y0 + hh - 1 - j // bottom
+									case 2: px_, py_ = x0 + j, my // left
+									case 3: px_, py_ = x0 + w - 1 - j, my // right
+									}
+									v := spx(buf, px_, py_)
+									want_on := j < k
+									if want_on && v < 250 {edge_ok = false}
+									if !want_on && v > 5 {edge_ok = false}
+								}
+							}
+							qs_chk(&bad, edge_ok, fmt.tprintf("%s: each straight edge is exactly %d full pixel(s) then empty (no smear)", tag, k))
+							qs_chk(&bad, spx(buf, mx, my) == 0, fmt.tprintf("%s: the middle is empty (r=%d)", tag, spx(buf, mx, my)))
+							qs_chk(&bad, spx(buf, x0, y0) == 0, fmt.tprintf("%s: the square corner pixel is cut away (r=%d)", tag, spx(buf, x0, y0)))
+							// Coverage over the top-left r x r square = the quarter annulus.
+							ri := int(r)
+							mass := 0.0
+							for y in y0 ..< y0 + ri {for x in x0 ..< x0 + ri {mass += lin(spx(buf, x, y))}}
+							want := math.PI / 4 * (f64(r) * f64(r) - f64(r - stroke) * f64(r - stroke))
+							qs_chk(&bad, abs(mass - want) <= 0.02 * want, fmt.tprintf("%s: corner coverage %.2f px^2 = quarter annulus %.2f (within 2%%)", tag, mass, want))
+						}
+					}
+					// The fill path is untouched by the new field: stroke 0 with a
+					// radius still fills the middle.
+					plat.gfx_begin_frame(&sh.gfx, 0, 0, 0)
+					plat.quads_draw(&sh.gfx, &sh.quads, []plat.Quad{{pos = {8, 8}, size = {56, 40}, color = {1, 0, 0, 1}, radius = {8, 8, 8, 8}}})
+					if fb, fok := plat.gfx_readback_bgra(&sh.gfx, context.temp_allocator); fok {
+						qs_chk(&bad, spx(fb, 36, 28) == 255, fmt.tprintf("stroke 0: still a filled rect (middle r=%d)", spx(fb, 36, 28)))
+					}
+				}
+
 				// 4. Alpha blends over what is already there. The pass bound NO blend
 				// state before this batch, so a translucent quad wrote its colour
 				// opaque; the SDF resolves its edge in alpha and cannot work that way.

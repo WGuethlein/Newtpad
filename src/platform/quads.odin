@@ -30,7 +30,11 @@ Quad :: struct {
 	color:    [4]f32, // rgba, 0..1
 	radius:   [4]f32, // per corner: TL, TR, BR, BL. 0 = square
 	softness: f32, // 0 = a crisp antialiased edge; >0 = a shadow's blur radius
-	_pad:     [3]f32, // keep the instance 16-byte aligned
+	// 0 = filled. > 0 = a RING this many px wide, inside the rect's edge (UI spec
+	// §19.1): the focus ring and a bordered surface's border are one instance.
+	// Taken out of the old padding, so the instance stays 64 bytes.
+	stroke:   f32,
+	_pad:     [2]f32, // keep the instance 16-byte aligned
 }
 
 MAX_QUADS :: 4096
@@ -63,6 +67,7 @@ struct VSIn {
 	float4 icolor  : ICOLOR;
 	float4 iradius : IRADIUS;
 	float  isoft   : ISOFT;
+	float  istroke : ISTROKE;
 	uint   vid     : SV_VertexID;
 };
 
@@ -73,6 +78,7 @@ struct VSOut {
 	float2 half_s : HALFSIZE;
 	float4 radius : RADIUS;
 	float  soft   : SOFT;
+	float  stroke : STROKE;
 };
 
 VSOut vs_main(VSIn i) {
@@ -99,6 +105,7 @@ VSOut vs_main(VSIn i) {
 	o.local  = px - (i.ipos + o.half_s);
 	o.radius = i.iradius;
 	o.soft   = i.isoft;
+	o.stroke = i.istroke;
 	return o;
 }
 
@@ -138,7 +145,7 @@ float4 ps_main(VSOut i) : SV_TARGET {
 	// renders exactly what it always rendered" is the property that lets this
 	// change land under the whole UI at once. Uniform across an instance, so the
 	// branch costs a wavefront nothing.
-	if (i.soft <= 0.0 && dot(i.radius, float4(1, 1, 1, 1)) <= 0.0) {
+	if (i.soft <= 0.0 && i.stroke <= 0.0 && dot(i.radius, float4(1, 1, 1, 1)) <= 0.0) {
 		return float4(srgb_to_linear(i.color.rgb), i.color.a);
 	}
 	float d = sd_round_box(i.local, i.half_s, i.radius);
@@ -154,7 +161,18 @@ float4 ps_main(VSOut i) : SV_TARGET {
 		// the field is flat (a fully interior pixel) and would make smoothstep
 		// undefined.
 		float aa = max(fwidth(d), 1e-5);
-		a = 1.0 - smoothstep(-aa, aa, d);
+		if (i.stroke > 0.0) {
+			// A RING (UI spec §19.1): coverage inside the outer edge times coverage
+			// outside the inner edge, which is the same field shifted in by
+			// the stroke width. A LINEAR ramp one pixel wide, not the fill's smoothstep:
+			// it is the exact box-filtered coverage of an axis-aligned edge, so a
+			// 1px ring on whole pixels lands as ONE fully covered pixel column
+			// (d = -0.5 gives 1 x 1) instead of the 0.71 + 0.16 smear smoothstep's
+			// two-pixel-wide ramp gives -- a border that reads as blurred.
+			a = saturate(0.5 - d / aa) * saturate(0.5 + (d + i.stroke) / aa);
+		} else {
+			a = 1.0 - smoothstep(-aa, aa, d);
+		}
 	}
 	return float4(srgb_to_linear(i.color.rgb), i.color.a * a);
 }
@@ -189,6 +207,7 @@ quads_init :: proc(gfx: ^Gfx) -> (qp: Quad_Pipeline, ok: bool) {
 		{"ICOLOR", 0, .R32G32B32A32_FLOAT, 0, 16, .INSTANCE_DATA, 1},
 		{"IRADIUS", 0, .R32G32B32A32_FLOAT, 0, 32, .INSTANCE_DATA, 1},
 		{"ISOFT", 0, .R32_FLOAT, 0, 48, .INSTANCE_DATA, 1},
+		{"ISTROKE", 0, .R32_FLOAT, 0, 52, .INSTANCE_DATA, 1},
 	}
 	if hr := gfx.device->CreateInputLayout(raw_data(layout[:]), u32(len(layout)), vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), &qp.layout); !win.SUCCEEDED(hr) {
 		fmt.eprintln("CreateInputLayout failed")
