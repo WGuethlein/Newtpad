@@ -1313,50 +1313,43 @@ when NEWTPAD_TESTS {
 			return out
 		}
 
-		// An open dropdown (a bar menu or a context menu): the panel and every row
-		// straight from menu_layout, the one producer the draw, menu_item_at and
-		// menu_dropdown_hit all read. It used to probe menu_item_at over
-		// menu_dropdown_rect's box, which starts 1 px above the rows (they begin at
-		// items_y0 = y0 + sx(1)), so the last row of an unscrolled menu that exactly
-		// fills the box fell outside the probe and was not reported.
-		// menu.odin's file-private menu_dropdown_active, restated: a dropdown is
-		// open (bar or context), not just Alt-tap keyboard mode.
-		if app.menu.open >= 0 || app.menu.ctx {
-			L := menu_layout(text, app, W, H)
-			items := menu_items(app)
-			// A CONTEXT menu has its own names (spec §6): `ctxmenu.item[k]` with k the
-			// index into the item slice, separators INCLUDED and reported `sep`, so an
-			// index means the same row of a surface's menu every time it opens. A bar
-			// dropdown keeps `menu.item[k]` (command rows only). One loop over the one
-			// producer either way -- a second producer is what this table exists to
-			// rule out.
+		// An open dropdown (a bar menu, ☰'s root list or a context menu) and any
+		// submenus open beside it: every panel and every row straight from
+		// menu_chain, the one producer the draw, the hit-test and the hover read.
+		// Rows are the row RECTS (inside the panel's padding, the lane excluded).
+		if app.menu.open >= 0 || app.menu.ctx || app.menu.root {
+			C := menu_chain(text, app, W, H)
 			ctx := app.menu.ctx
-			for r in L.rows {
-				it := items[r.i]
-				// The lane is not the row (menu_item_at excludes it), so neither is the rect.
-				if ctx {
+			// Level 0 keeps its old names -- `ctxmenu.item[k]` (k the index into the
+			// item slice, separators INCLUDED and reported `sep`, so an index means
+			// the same row every time it opens) and `menu.item[k]` (command rows
+			// only). A submenu at level n is `<root>.sub[n].item[k]`, indexed the
+			// same way as its level-0 sibling.
+			root := "ctxmenu" if ctx else "menu"
+			for lv in 0 ..< C.n {
+				L := C.L[lv]
+				pre := root if lv == 0 else fmt.tprintf("%s.sub[%d]", root, lv)
+				hover := menu_level_hover(app, lv)^
+				kbd := menu_level_item(app, lv)^
+				for r in L.rows {
+					it := L.items[r.i]
+					rr, _ := ui.menu_panel_row_rect(L.P, r.i)
+					label := menu_row_label(app, it)
 					if it.cmd == .None {
-						// A rule, or the column filter's search label: both pick nothing
-						// and leave the menu open.
-						append(&out, Drive_Rect{name = fmt.tprintf("ctxmenu.item[%d]", r.i), x = L.x0, y = r.y, w = L.w - L.lane, h = r.h, effect = "menu_stays_open", slot = r.i, label = it.text, enabled = false, menu_row = true, sep = it.text == "", pick_slot = -1})
+						if !ctx && lv == 0 {continue} // separators and labels pick nothing
+						append(&out, Drive_Rect{name = fmt.tprintf("%s.item[%d]", pre, r.i), x = rr.x, y = rr.y, w = rr.w, h = rr.h, effect = "menu_stays_open", slot = r.i, label = label, enabled = false, menu_row = true, sep = label == "", pick_slot = -1})
 						continue
 					}
 					en := item_enabled(app, it)
-					append(&out, Drive_Rect{name = fmt.tprintf("ctxmenu.item[%d]", r.i), x = L.x0, y = r.y, w = L.w - L.lane, h = r.h, effect = "command" if en else "disabled", cmd = it.cmd, slot = r.i, label = menu_item_label(app, it) if menu_item_label(app, it) != "" else command_table[it.cmd].title, enabled = en, menu_row = true, hover = r.i == app.menu.hover, kbd = r.i == app.menu.item, pick_slot = -1})
-					continue
+					eff := "submenu" if it.cmd == .Menu_Sub else "command"
+					if !en {eff = "disabled"}
+					append(&out, Drive_Rect{name = fmt.tprintf("%s.item[%d]", pre, r.i), x = rr.x, y = rr.y, w = rr.w, h = rr.h, effect = eff, cmd = it.cmd, slot = r.i, label = label if label != "" else command_table[it.cmd].title, enabled = en, menu_row = true, hover = r.i == hover, kbd = r.i == kbd, pick_slot = -1})
 				}
-				if it.cmd == .None {continue} // separators and the search row pick nothing
-				en := item_enabled(app, it)
-				add(&out, fmt.tprintf("menu.item[%d]", r.i), L.x0, r.y, L.w - L.lane, r.h, "command" if en else "disabled", it.cmd, r.i, menu_item_label(app, it), en)
-			}
-			if ctx {
-				if L.vbar.shown {add(&out, "ctxmenu.vbar", L.vbar.x, L.vbar.thumb_y, L.lane, L.vbar.thumb_h, "menu_stays_open")}
-				add(&out, "ctxmenu", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
-			} else {
-				add(&out, "menu.dropdown", L.x0, L.items_y0, L.w, L.h, "menu_stays_open")
+				if L.vbar.shown {add(&out, fmt.tprintf("%s.vbar", pre), L.vbar.x, L.vbar.thumb_y, L.lane, L.vbar.thumb_h, "menu_stays_open")}
+				panel := pre if ctx || lv > 0 else "menu.dropdown"
+				add(&out, panel, L.x0, L.y0, L.w, L.h, "menu_stays_open")
 			}
 		}
-
 		// The history panel, rows probed through history_row_at.
 		if app.history.open {
 			History_Probe :: struct {

@@ -15889,6 +15889,271 @@ when NEWTPAD_TESTS {
 		return d
 	}
 
+	// --- `newtpad submenutest` -- the submenu widget (UI spec §6.3, Hearth batch 4)
+	//
+	// The pointer rule with a synthetic clock (menu_pointer), the keyboard over the
+	// chain (menu_key), the placement and flip, ☰'s root, and THE SEAM: for every
+	// menu and every submenu, at 100/125/150/200 % and at the smallest window, the
+	// rows the draw painted (Menu_Draw_Trace) are the rows menu_chain laid out, each
+	// row hit-tests to itself at its centre, and every panel stays in the window.
+	@(private = "file")
+	submenu_test_run :: proc() {
+		bad := 0
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 3000, 2000, "submenutest") {
+			li_chk(&bad, false, "an offscreen device came up")
+			mode_done("submenutest", bad)
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		r: Cm_Rig
+		r.h = &h
+		menu_init(&r.app.menu)
+		r.app.settings = settings_default()
+		defer app_destroy(&r.app)
+		r.rc = Render_Ctx{&h.gfx, &h.text, &h.quads, &r.app, &h.window, 0, 0, 0, false}
+		active_render_ctx = &r.rc
+		defer active_render_ctx = nil
+		saved_bar := MENU_ROW_SHOWN
+		defer MENU_ROW_SHOWN = saved_bar
+		defer {h.window.dpi = 96;metrics_recompute(&r.rc)}
+		MENU_ROW_SHOWN = false
+		a := &r.app
+		t := &h.text
+		d := cm_add_doc(a, "alpha beta\ngamma\n", "notes.txt")
+		cm_rig_scale(&r, 1)
+
+		edit_row :: proc(sub: Menu_Sub_Id) -> int {
+			for it, i in menus[1].items {if it.cmd == .Menu_Sub && it.sub == sub {return i}}
+			return -1
+		}
+		W, H := f32(1280), f32(800)
+		t0 := time.tick_now()
+		at :: proc(t0: time.Tick, ms: int) -> time.Tick {return time.tick_add(t0, time.Duration(ms) * time.Millisecond)}
+		centre :: proc(L: Menu_Layout, row: int) -> [2]f32 {
+			rr, _ := ui.menu_panel_row_rect(L.P, row)
+			return {rr.x + rr.w * 0.6, rr.y + rr.h * 0.5}
+		}
+
+		fmt.println("-- open by a 120 ms rest, not before --")
+		lines := edit_row(.Lines)
+		menu_open_at(a, 1)
+		a.menu.item = -1
+		L0 := menu_layout(t, a, W, H)
+		p := centre(L0, lines)
+		menu_pointer(a, t, p.x, p.y, W, H, at(t0, 0))
+		menu_pointer(a, t, p.x, p.y, W, H, at(t0, 100))
+		early := a.menu.depth
+		menu_pointer(a, t, p.x, p.y, W, H, at(t0, 125))
+		li_chk(&bad, early == 0 && a.menu.depth == 1 && a.menu.subs[0].parent == lines, fmt.tprintf("resting on Lines: closed at 100 ms (depth %d), open at 125 ms (depth %d)", early, a.menu.depth))
+
+		fmt.println("-- the diagonal: crossing Change case on the way in keeps Lines open --")
+		{
+			C := menu_chain(t, a, W, H)
+			S := C.L[1]
+			// To a point on the submenu's near edge, 2.5 rows below the parent row:
+			// the straight path crosses the next row, Change case -- itself a
+			// submenu row -- for several 40 ms steps (well past the 120 ms rest).
+			to := [2]f32{S.x0 + sx(10), p.y + MENU_ITEM_H * 2.5}
+			kept, crossed := true, 0
+			ms := 200
+			N := 12
+			for k in 1 ..= N {
+				f := f32(k) / f32(N)
+				q := [2]f32{p.x + (to.x - p.x) * f, p.y + (to.y - p.y) * f}
+				ms += 40
+				menu_pointer(a, t, q.x, q.y, W, H, at(t0, ms))
+				C2 := menu_chain(t, a, W, H)
+				if lv, row := menu_chain_at(&C2, q.x, q.y); lv == 0 && row != lines {crossed += 1}
+				if a.menu.depth != 1 || a.menu.subs[0].parent != lines {kept = false}
+			}
+			// ...and resting on a row of the submenu keeps it, of course.
+			ms += 300
+			menu_pointer(a, t, to.x, to.y, W, H, at(t0, ms))
+			li_chk(&bad, crossed >= 3, fmt.tprintf("the path crossed another parent row for %d steps of 40 ms", crossed))
+			li_chk(&bad, kept && a.menu.depth == 1 && a.menu.subs[0].parent == lines, fmt.tprintf("Lines stayed open the whole way (kept %v, depth %d)", kept, a.menu.depth))
+
+			fmt.println("-- resting 120 ms on another row closes it --")
+			cmt := -1
+			for it, i in menus[1].items {if it.cmd == .Toggle_Line_Comment {cmt = i}}
+			L := menu_layout(t, a, W, H)
+			rr, _ := ui.menu_panel_row_rect(L.P, cmt)
+			q := [2]f32{rr.x + sx(12), rr.y + rr.h * 0.5} // far left: outside the triangle
+			menu_pointer(a, t, q.x, q.y, W, H, at(t0, ms + 10))
+			mid := a.menu.depth
+			menu_pointer(a, t, q.x, q.y, W, H, at(t0, ms + 140))
+			li_chk(&bad, mid == 1 && a.menu.depth == 0, fmt.tprintf("on Toggle line comment: still open at once (%d), closed after the rest (%d)", mid, a.menu.depth))
+			// ...and resting on Change case opens ITS submenu in Lines' place.
+			cc := edit_row(.Change_Case)
+			q = centre(L, cc)
+			menu_pointer(a, t, q.x, q.y, W, H, at(t0, ms + 200))
+			menu_pointer(a, t, q.x, q.y, W, H, at(t0, ms + 330))
+			li_chk(&bad, a.menu.depth == 1 && a.menu.subs[0].id == .Change_Case, fmt.tprintf("resting on Change case swaps in its submenu (%v)", a.menu.subs[0].id))
+		}
+
+		fmt.println("-- the keyboard: Right / Enter open, Left / Esc close one level --")
+		{
+			menu_open_at(a, 1)
+			a.menu.item = lines
+			command_dispatch(.Menu_Next, {}, a, &h.window, t, 10)
+			first := a.menu.subs[0].item
+			li_chk(&bad, a.menu.depth == 1 && first >= 0 && menu_sub_items(a, .Lines)[first].cmd == .Sort_Lines, fmt.tprintf("Right on Lines opens it with its first row armed (depth %d, row %d)", a.menu.depth, first))
+			command_dispatch(.Menu_Last, {}, a, &h.window, t, 10)
+			last := a.menu.subs[0].item
+			command_dispatch(.Menu_First, {}, a, &h.window, t, 10)
+			li_chk(&bad, last == len(menu_lines_items) - 1 && a.menu.subs[0].item == first, fmt.tprintf("End / Home move in the submenu (%d, %d)", last, a.menu.subs[0].item))
+			command_dispatch(.Menu_Prev, {}, a, &h.window, t, 10)
+			li_chk(&bad, a.menu.depth == 0 && a.menu.open == 1 && a.menu.item == lines, "Left closes it and leaves the keyboard on Lines")
+			command_dispatch(.Menu_Activate, {}, a, &h.window, t, 10)
+			li_chk(&bad, a.menu.depth == 1, "Enter on Lines opens it too")
+			command_dispatch(.Menu_Close, {}, a, &h.window, t, 10)
+			li_chk(&bad, a.menu.depth == 0 && a.menu.open == 1, "Esc closes the submenu and only the submenu")
+			command_dispatch(.Menu_Close, {}, a, &h.window, t, 10)
+			li_chk(&bad, a.menu.open < 0 && a.menu.mode, "...the next Esc the dropdown (Alt's bar mode stays)")
+			command_dispatch(.Menu_Close, {}, a, &h.window, t, 10)
+			li_chk(&bad, !menu_is_active(a), "...and the next leaves the menus")
+			// A leaf picked from a submenu runs: Change case > UPPER CASE.
+			d.anchor, d.cursor = 0, 5
+			menu_open_at(a, 1)
+			a.menu.item = edit_row(.Change_Case)
+			command_dispatch(.Menu_Next, {}, a, &h.window, t, 10)
+			command_dispatch(.Menu_Activate, {}, a, &h.window, t, 10)
+			got := make([]u8, 5, context.temp_allocator)
+			base.pt_read(&d.pt, 0, got)
+			li_chk(&bad, string(got) == "ALPHA" && !menu_is_active(a), fmt.tprintf("Enter on Change case > UPPER CASE runs it and closes the chain (%q)", string(got)))
+			// Type-ahead: a letter moves to the next row starting with it.
+			menu_open_at(a, 1)
+			menu_type_ahead(a, 'f')
+			li_chk(&bad, a.menu.item >= 0 && menus[1].items[a.menu.item].cmd == .Find_Open, fmt.tprintf("typing f at Edit moves to Find… (row %d)", a.menu.item))
+			menu_close(a)
+		}
+
+		fmt.println("-- placement: beside the parent row, first rows level, flipped at the right edge --")
+		{
+			menu_open_at(a, 1)
+			menu_sub_open(a, 0, edit_row(.Change_Case), false)
+			C := menu_chain(t, a, W, H)
+			pr, _ := ui.menu_panel_row_rect(C.L[0].P, edit_row(.Change_Case))
+			S := C.L[1]
+			li_chk(&bad, S.P.view.x == pr.x + pr.w + sx(4) && S.rows[0].y == pr.y, fmt.tprintf("Change case opens 4 px right of its row with its first row level (%.0f vs %.0f, %.0f vs %.0f)", S.P.view.x, pr.x + pr.w + sx(4), S.rows[0].y, pr.y))
+			// View is the rightmost title; at 560 px its submenus have no room on
+			// the right and open to the left, inside the window.
+			W2 := f32(560)
+			menu_open_at(a, 2)
+			for it, i in menus[2].items {if it.cmd == .Menu_Sub && it.sub == .Theme {menu_sub_open(a, 0, i, false)}}
+			C2 := menu_chain(t, a, W2, H)
+			// Flipped, and inside the window; where the left side has no room either
+			// it slides in from the edge (8 px) over its parent, the spec's clamp.
+			S2 := C2.L[1]
+			room_left := C2.L[0].x0 - sx(8) >= S2.w
+			ok := C2.n == 2 && S2.P.flip_x && S2.x0 >= sx(8) && S2.x0 + S2.w <= W2 - sx(8) && (!room_left || S2.x0 + S2.w <= C2.L[0].x0 + sx(4))
+			li_chk(&bad, ok, fmt.tprintf("at 560 px View > Theme flips left of View (%v; sub %.0f..%.0f, View at %.0f)", C2.L[1].P.flip_x, C2.L[1].x0, C2.L[1].x0 + C2.L[1].w, C2.L[0].x0))
+			menu_close(a)
+		}
+
+		fmt.println("-- ☰ at 480 px: root -> menu -> submenu --")
+		{
+			W3 := f32(480)
+			h.window.width = 480
+			defer h.window.width = 3000
+			// Five tabs: enough that the title bar folds its menus into ☰ at 480.
+			for k in 0 ..< 4 {_ = cm_add_doc(a, "x\n", fmt.tprintf("a-longer-file-name-%d.txt", k))}
+			B := title_bar(a, &h.window, t, W3)
+			menu_open_root(a, false)
+			fr := -1
+			for it, i in menu_root_items {if it.sub == .Edit {fr = i}}
+			menu_sub_open(a, 0, fr, false)
+			menu_sub_open(a, 1, edit_row(.Lines), false)
+			C := menu_chain(t, a, W3, H)
+			inside := true
+			for k in 0 ..< C.n {
+				L := C.L[k]
+				if L.x0 < 0 || L.y0 < 0 || L.x0 + L.w > W3 || L.y0 + L.h > H {inside = false}
+			}
+			li_chk(&bad, B.menu_btn_on && C.n == 3 && inside, fmt.tprintf("☰ > Edit > Lines: three panels, all inside a 480 px window (%d, %v)", C.n, inside))
+			// Esc unwinds the chain one level at a time.
+			command_dispatch(.Menu_Close, {}, a, &h.window, t, 10)
+			d1 := a.menu.depth
+			command_dispatch(.Menu_Close, {}, a, &h.window, t, 10)
+			li_chk(&bad, d1 == 1 && a.menu.depth == 0 && a.menu.root, fmt.tprintf("Esc closes Lines, then Edit, leaving the root list (%d, %d)", d1, a.menu.depth))
+			menu_close(a)
+		}
+
+		fmt.println("-- the title a menu closed under stays quiet until the pointer moves --")
+		{
+			menu_open_at(a, 0)
+			a.menu.ptr, a.menu.ptr_seen = {50, 20}, true
+			menu_close(a)
+			li_chk(&bad, menu_title_quiet(a, 50, 20) && !menu_title_quiet(a, 51, 20), "quiet at the point it closed at, not one pixel away")
+		}
+
+		fmt.println("-- drawn == laid out == clickable, every menu and submenu, four scales --")
+		{
+			trace: Menu_Draw_Trace
+			trace.rows = make([dynamic]Menu_Row_Rect)
+			defer delete(trace.rows)
+			Size :: struct {w, h: f32}
+			sizes := [?]Size{{360, 240}, {1280, 720}, {1280, 800}}
+			checked, fails := 0, 0
+			for scale in ([]f32{1, 1.25, 1.5, 2}) {
+				cm_rig_scale(&r, scale)
+				for sz in sizes {
+					h.window.width, h.window.height = i32(sz.w), i32(sz.h)
+					for mi in 0 ..< len(menus) {
+						subs := make([dynamic]int, context.temp_allocator)
+						append(&subs, -1)
+						for it, i in menus[mi].items {if it.cmd == .Menu_Sub {append(&subs, i)}}
+						for s in subs {
+							menu_open_at(a, mi)
+							if s >= 0 {menu_sub_open(a, 0, s, false)}
+							C := menu_chain(t, a, sz.w, sz.h)
+							plat.text_frame_begin(&h.gfx, &h.text)
+							plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+							mdl: rd.Draw_List
+							rd.begin(&mdl, &h.gfx, &h.quads, &h.text)
+							menu_draw(&mdl, t, a, &h.window, sz.w, sz.h, &trace)
+							rd.flush(&mdl)
+							plat.gfx_end_frame(&h.gfx, 0)
+							here := fmt.tprintf("%s%s %.0fx%.0f @%.2f", menus[mi].title, fmt.tprintf(" > %s", menus[mi].items[s].text) if s >= 0 else "", sz.w, sz.h, scale)
+							fail :: proc(fails: ^int, msg: string) {
+								fails^ += 1
+								if fails^ <= 30 {fmt.printfln("  FAIL %s", msg)}
+							}
+							want := make([dynamic]Menu_Row_Rect, context.temp_allocator)
+							for k in 0 ..< C.n {for rr in C.L[k].rows {append(&want, rr)}}
+							if trace.levels != C.n || len(trace.rows) != len(want) {
+								fail(&fails, fmt.tprintf("%s: drew %d panels / %d rows, laid out %d / %d", here, trace.levels, len(trace.rows), C.n, len(want)))
+							} else {
+								for tr, k in trace.rows {if tr != want[k] {fail(&fails, fmt.tprintf("%s: row %d drawn at %v, laid out at %v", here, k, tr, want[k]))}}
+							}
+							for k in 0 ..< C.n {
+								L := C.L[k]
+								if trace.boxes[k] != L.P.box {fail(&fails, fmt.tprintf("%s: panel %d drawn at %v, laid out at %v", here, k, trace.boxes[k], L.P.box))}
+								if L.x0 < 0 || L.y0 < 0 || L.x0 + L.w > sz.w + 0.01 || L.y0 + L.h > sz.h + 0.01 {fail(&fails, fmt.tprintf("%s: panel %d (%v) leaves the window", here, k, L.P.box))}
+								for rr in L.rows {
+									it := L.items[rr.i]
+									want_row := rr.i if menu_row_kind(it) == .Item else -1
+									cx := L.P.view.x + L.P.view.w * 0.5
+									// A deeper panel may lie over this row's centre: ask
+									// the chain, and accept the deeper panel's answer.
+									lv, got := menu_chain_at(&C, cx, rr.y + rr.h * 0.5)
+									if lv == k && got != want_row {fail(&fails, fmt.tprintf("%s: panel %d row %d hit-tests as %d", here, k, rr.i, got))}
+								}
+							}
+							checked += 1
+							menu_close(a)
+						}
+					}
+				}
+			}
+			li_chk(&bad, fails == 0, fmt.tprintf("%d chains (every menu and each of its submenus x 3 windows x 4 scales): drawn == laid out == clickable, in the window; %d failures", checked, fails))
+			bad += 0 if fails == 0 else fails - 1
+			h.window.width, h.window.height = 3000, 2000
+			cm_rig_scale(&r, 1)
+		}
+		mode_done("submenutest", bad)
+	}
+
 	// --- `newtpad ctxmenuseamtest` -- one menu_layout, drawn == clickable ----------
 	//
 	// Spec §7 test 1. Every surface's row list, at three window sizes, four scales
@@ -15966,13 +16231,13 @@ when NEWTPAD_TESTS {
 					open(a, c, 0, 0)
 					L0 := menu_layout(&h.text, a, W, H)
 					mw := L0.w
-					full := f32(0)
-					for it in menu_items(a) {full += MENU_ITEM_H if (it.cmd != .None || it.text != "") else MENU_ITEM_H * 0.4}
+					// The panel's full height: rows + border + padding (spec §6.2).
+					full := menu_items_h(menu_items(a)) + 2 * (hairline() + sx(6))
 					Anchor :: struct {x, y: f32}
 					anchors := [?]Anchor {
 						{0, 0}, {W - 1, 0}, {0, H - 1}, {W - 1, H - 1}, {W * 0.5, H * 0.5},
-						{W - mw - 1, H * 0.5}, {W - mw, H * 0.5}, {W - mw + 1, H * 0.5},
-						{W * 0.5, H - full - sx(4) - 1}, {W * 0.5, H - full - sx(4)}, {W * 0.5, H - full - sx(4) + 1},
+						{W - mw - sx(8) - 1, H * 0.5}, {W - mw - sx(8), H * 0.5}, {W - mw - sx(8) + 1, H * 0.5},
+						{W * 0.5, H - full - sx(8) - 1}, {W * 0.5, H - full - sx(8)}, {W * 0.5, H - full - sx(8) + 1},
 					}
 					for an in anchors {
 						ax, ay := max(0, an.x), max(0, an.y)
@@ -15997,8 +16262,8 @@ when NEWTPAD_TESTS {
 						// quad and each row's y/h as handed to the quad and text calls, so a
 						// draw that re-derives a coordinate shows up here (it once recorded
 						// the layout's own row, and a y-from-origin draw passed).
-						if trace.x0 != L.x0 || trace.y0 != L.items_y0 || trace.w != L.w || trace.h != L.h {
-							fail(&ok, &fails, fmt.tprintf("%s: the draw painted the panel at %.1f,%.1f %.1fx%.1f, the layout says %.1f,%.1f %.1fx%.1f", here, trace.x0, trace.y0, trace.w, trace.h, L.x0, L.items_y0, L.w, L.h))
+						if trace.x0 != L.x0 || trace.y0 != L.y0 || trace.w != L.w || trace.h != L.h {
+							fail(&ok, &fails, fmt.tprintf("%s: the draw painted the panel at %.1f,%.1f %.1fx%.1f, the layout says %.1f,%.1f %.1fx%.1f", here, trace.x0, trace.y0, trace.w, trace.h, L.x0, L.y0, L.w, L.h))
 						}
 						if len(trace.rows) != len(L.rows) {
 							fail(&ok, &fails, fmt.tprintf("%s: the draw painted %d rows, the layout has %d", here, len(trace.rows), len(L.rows)))
@@ -16031,15 +16296,17 @@ when NEWTPAD_TESTS {
 						}
 						// In the window; a context menu flips LEFT onto the anchor.
 						if mw <= W && L.x0 + L.w > W + 0.01 {fail(&ok, &fails, fmt.tprintf("%s: the box's right edge %.1f is past the window (%.0f)", here, L.x0 + L.w, W))}
-						if ax + L.w > W {
+						// Spec §6.2: a panel stays 8 px inside the work area, flipping left
+						// (its right edge on the anchor) when it would cross that margin.
+						if ax + L.w > W - sx(8) {
 							flips += 1
-							if want := max(0, ax - L.w); abs(L.x0 - want) > 0.01 {
+							if want := min(max(sx(8), ax - L.w), W - sx(8) - L.w); mw <= W - 2 * sx(8) && abs(L.x0 - want) > 0.01 {
 								fail(&ok, &fails, fmt.tprintf("%s: past the right edge the menu must flip left to x0 = anchor - w = %.1f (got %.1f)", here, want, L.x0))
 							}
 						}
 						if L.y0 + L.h > H + 0.01 && L.h > MENU_ITEM_H {fail(&ok, &fails, fmt.tprintf("%s: the box's bottom %.1f is past the window (%.0f)", here, L.y0 + L.h, H))}
 						// A list with room for every row draws every row.
-						room := max(H - ay - sx(4), ay - sx(4))
+						room := max(H - sx(8) - ay, ay - sx(8))
 						if full <= room && L.count != len(items) {
 							fail(&ok, &fails, fmt.tprintf("%s: %d of %d rows drawn though %.1f px of rows fit in %.1f -- the last row fell off", here, L.count, len(items), full, room))
 						}
@@ -16470,6 +16737,12 @@ when NEWTPAD_TESTS {
 		win.mouse_x = i32(L.x0 + (L.w - L.lane) * 0.5)
 		win.mouse_pressed = true
 		mit, consumed := menu_hit_test(a, &h.text, win, W, H)
+		if cmd == .Menu_Sub {
+			// A submenu row picks nothing: the click opens its submenu (main.odin
+			// runs a pick only when it names a command).
+			li_chk(bad, consumed && mit.cmd == .None && a.menu.depth > 0, fmt.tprintf("%s: the click at the row's centre opens its submenu (depth %d)", name, a.menu.depth))
+			return consumed && a.menu.depth > 0
+		}
 		li_chk(bad, consumed && mit.cmd == cmd, fmt.tprintf("%s: the click at the row's centre picks %v (%v)", name, cmd, mit.cmd))
 		s.d = frame_menu_command(mit, a, win, &h.text, s.drawn)
 		return true
@@ -16801,9 +17074,26 @@ when NEWTPAD_TESTS {
 					li_chk(bad, md_sel_ok(s.d), "preview: Select All selects the preview")
 				}
 				cm_surf_press(&s, h, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
-				if cm_surf_pick(bad, &s, h, "preview: Markdown Preview / Split", .Toggle_Preview, true, W, H) {
-					cov.preview_link[.Toggle_Preview] = true
-					li_chk(bad, s.d.md_mode != .Preview, fmt.tprintf("preview: the view toggle leaves full Preview (%v)", s.d.md_mode))
+				// Hearth batch 4: the view is a submenu (Markdown view ▸ Write / Split /
+				// Read). A click on its row opens it at once; a click on Write runs it.
+				if cm_surf_pick(bad, &s, h, "preview: Markdown view ▸", .Menu_Sub, true, W, H) {
+					cov.preview_link[.Menu_Sub] = true
+					C := menu_chain(&h.text, &s.a, W, H)
+					li_chk(bad, C.n == 2 && s.a.menu.subs[0].id == .Md_View, fmt.tprintf("preview: the click opens Markdown view beside it (%d panels)", C.n))
+					if C.n == 2 {
+						win := &h.window
+						for rr in C.L[1].rows {
+							it := C.L[1].items[rr.i]
+							if it.cmd == .Md_View_Set && it.payload == int(Md_Mode.Off) {
+								win.mouse_x, win.mouse_y = i32(C.L[1].P.view.x + C.L[1].P.view.w * 0.5), i32(rr.y + rr.h * 0.5)
+							}
+						}
+						win.mouse_pressed = true
+						mit, consumed := menu_hit_test(&s.a, &h.text, win, W, H)
+						li_chk(bad, consumed && mit.cmd == .Md_View_Set, fmt.tprintf("preview: the click on Write picks Md_View_Set (%v)", mit.cmd))
+						s.d = frame_menu_command(mit, &s.a, win, &h.text, s.drawn)
+						li_chk(bad, s.d.md_mode == .Off, fmt.tprintf("preview: Markdown view > Write leaves the preview (%v)", s.d.md_mode))
+					}
 				}
 			}
 			app_destroy(&s.a)
@@ -18792,7 +19082,9 @@ when NEWTPAD_TESTS {
 				H := f32(2000) // a window with room for all sixty, so only the cap can shorten it
 				_, _, _, h := menu_dropdown_rect(&ct, &b, 1280, H)
 				li_chk(bad, len(menu_items(&b)) == 63, fmt.tprintf("precondition: sixty values in the dropdown (%d rows)", len(menu_items(&b))))
-				li_chk(bad, h <= MENU_MAX_ROWS * MENU_ITEM_H, fmt.tprintf("a generated list is capped in rows, not by the window (%.0f, cap %.0f)", h, MENU_MAX_ROWS * MENU_ITEM_H))
+				// The box's height counts its border and 6 px padding (spec §6.2).
+				capped := MENU_MAX_ROWS * MENU_ITEM_H + 2 * (hairline() + sx(6))
+				li_chk(bad, h <= capped, fmt.tprintf("a generated list is capped in rows, not by the window (%.0f, cap %.0f)", h, capped))
 				li_chk(bad, menu_visible_rows(&ct, &b, 1280, H) < len(menu_items(&b)), "...so there is something to scroll, which is what the scrollbar draws")
 			}
 		}
@@ -29594,13 +29886,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			dx, dy, dw, _ := menu_dropdown_rect(&t, &a, W, H)
 			inx := dx + dw * 0.5 // a point inside the dropdown horizontally
 			rows_ok, seps_seen := true, 0
-			// From the rect's own y, not from TAB_STRIP_H + MENU_BAR_H + sx(1)
-			// restated here: since the flip-up landed, the box's top is no longer a
-			// constant, and a probe walking down from the anchor would be walking
-			// down from the wrong edge on any window short enough to flip.
-			y := dy + sx(1)
+			// Walked from the rows' own origin and with the spec's row heights
+			// restated here (30 a row, 11 a rule), not read back from the layout: a
+			// probe that copies the producer can never see it drift.
+			y := menu_layout(&t, &a, W, H).items_y0
+			if y != dy + hairline() + sx(6) {rows_ok = false;fmt.printfln("  FAIL rows begin at %.0f, want the box's top + border + 6 (%.0f)", y, dy + hairline() + sx(6))}
 			for it, i in menus[1].items {
-				ih := MENU_ITEM_H if it.cmd != .None else MENU_ITEM_H * 0.4
+				ih := sx(30) if it.cmd != .None else sx(11)
 				got := menu_item_at(&t, &a, inx, y + ih * 0.5, W, H)
 				if it.cmd == .None {
 					seps_seen += 1
@@ -29608,12 +29900,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				} else if got != i {rows_ok = false}
 				y += ih
 			}
-			above := menu_item_at(&t, &a, inx, TAB_STRIP_H, W, H) // in the bar
+			above := menu_item_at(&t, &a, inx, TAB_STRIP_H * 0.5, W, H) // in the bar
 			below := menu_item_at(&t, &a, inx, 99999, W, H)
 			// The x axis is the one that had no check at all: a point at a valid row
 			// height but far to the right used to select that row, so clicking into
 			// the document to dismiss a menu ran whatever command sat at that height.
-			mid_y := TAB_STRIP_H + MENU_BAR_H + sx(1) + MENU_ITEM_H * 0.5
+			mid_y := menu_layout(&t, &a, W, H).items_y0 + MENU_ITEM_H * 0.5
 			right := menu_item_at(&t, &a, dx + dw + sx(200), mid_y, W, H)
 			left := menu_item_at(&t, &a, max(0, dx - sx(20)), mid_y, W, H)
 			edge_ok := above == -1 && below == -1
@@ -29635,20 +29927,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			dh_bad := 0
 			for mi in 0 ..< len(menus) {
 				items := menus[mi].items
-				content := f32(0)
-				for it in items {content += MENU_ITEM_H if it.cmd != .None else MENU_ITEM_H * 0.4}
+				content := menu_items_h(items)
 				// Heights either side of an exact fit, plus a deliberately tight one.
+				menu_open_at(&a, mi)
+				top0 := menu_layout(&t, &a, 1280, 720).y0
 				for extra in ([]f32{-1, 0, 1, 40}) {
-					HH := TAB_STRIP_H + MENU_BAR_H + sx(1) + content + sx(4) + extra
+					HH := top0 + content + 2 * (hairline() + sx(6)) + sx(8) + extra
 					menu_open_at(&a, mi)
 					drawn := menu_visible_rows(&t, &a, 1280, HH)
-					dx2, dy2, dw2, hh := menu_dropdown_rect(&t, &a, 1280, HH)
+					dx2, _, dw2, hh := menu_dropdown_rect(&t, &a, 1280, HH)
 					// Last hit-testable index, probing every row's midpoint, from the
-					// rect's own top edge (see the hover probe above).
+					// rows' own top edge (see the hover probe above).
 					last_hit := -1
-					y := dy2 + sx(1)
+					y := menu_layout(&t, &a, 1280, HH).items_y0
 					for i := a.menu.top; i < len(items); i += 1 {
-						ih := MENU_ITEM_H if items[i].cmd != .None else MENU_ITEM_H * 0.4
+						ih := sx(30) if items[i].cmd != .None else sx(11)
 						if menu_item_at(&t, &a, dx2 + dw2 * 0.5, y + ih * 0.5, 1280, HH) >= 0 {last_hit = i}
 						y += ih
 					}
@@ -29672,8 +29965,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.println("--- a hand-written menu is never capped by MENU_MAX_ROWS ---")
 			cap_bad := 0
 			for mi in 0 ..< len(menus) {
-				content := f32(0)
-				for it in menus[mi].items {content += MENU_ITEM_H if it.cmd != .None else MENU_ITEM_H * 0.4}
+				content := menu_items_h(menus[mi].items)
 				menu_open_at(&a, mi)
 				// A window with room for the whole menu twice over: whatever is short
 				// here is short because of a cap, not because of the window.
@@ -29705,8 +29997,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.println("--- a context menu near the bottom flips up ---")
 			{
 				items := table_header_menu_items
-				full := f32(0)
-				for it in items {full += MENU_ITEM_H if it.cmd != .None else MENU_ITEM_H * 0.4}
+				full := menu_items_h(items)
 				// Short enough that the anchor leaves room for ONE row below it,
 				// and tall enough that the whole menu fits above.
 				SH := TAB_STRIP_H + MENU_BAR_H + full + MENU_ITEM_H * 2
@@ -29733,9 +30024,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// midpoint, and returns ITS OWN index.
 				drawn := menu_visible_rows(&t, &a, 1280, SH)
 				seam_bad := 0
-				y := fy + sx(1)
+				y := fy + hairline() + sx(6)
 				for i in 0 ..< drawn {
-					ih := MENU_ITEM_H if items[i].cmd != .None else MENU_ITEM_H * 0.4
+					ih := sx(30) if items[i].cmd != .None else sx(11)
 					got := menu_item_at(&t, &a, fx + fw * 0.5, y + ih * 0.5, 1280, SH)
 					want := i if items[i].cmd != .None else -1
 					if got != want {
@@ -29776,12 +30067,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// The Encoding menu. A fourth top-level menu is the first change to the
 			// bar's width since it was written, so the seam assertions above matter
 			// more here than the contents do.
-			enc_menu := -1
-			for m, i in menus {
-				if m.title == "Encoding" {enc_menu = i}
-			}
-			enc_rows_ok := enc_menu >= 0 && len(menus[enc_menu].items) == 10
-			fmt.printfln("  %-6s Encoding menu present with 8 commands + 2 separators: idx=%d", "ok" if enc_rows_ok else "FAIL", enc_menu)
+			// Hearth batch 4: Encoding is View > Encoding ▸ now (spec §6.4), its six
+			// commands under two headings.
+			enc_cmds := 0
+			for it in menu_sub_items(&a, .Encoding) {if it.cmd != .None {enc_cmds += 1}}
+			enc_in_view := false
+			for it in menus[2].items {if it.cmd == .Menu_Sub && it.sub == .Encoding {enc_in_view = true}}
+			enc_rows_ok := enc_cmds == 6 && enc_in_view && len(menus) == 3
+			fmt.printfln("  %-6s three menus, and View > Encoding ▸ holds the six encoding commands (%d, in View %v)", "ok" if enc_rows_ok else "FAIL", enc_cmds, enc_in_view)
 			if !enc_rows_ok {bad += 1}
 
 			mn_ok := true
@@ -29811,16 +30104,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// same whether every row is dead or the menu was never located, so
 				// renaming the menu would leave this passing while testing nothing.
 				found := false
-				for m in menus {
-					if m.title != "Encoding" {continue}
+				for it in menu_sub_items(&ea, .Encoding) {
 					found = true
-					for it in m.items {
-						if it.cmd == .None {continue}
-						// item_enabled, not it.enabled: the row predicate is only
-						// half the rule now (command_allowed_on is the other half),
-						// and the half the product reads is the one worth asserting.
-						if item_enabled(&ea, it) {append(&live, it.cmd)}
-					}
+					if it.cmd == .None {continue}
+					// item_enabled, not it.enabled: the row predicate is only
+					// half the rule now (command_allowed_on is the other half),
+					// and the half the product reads is the one worth asserting.
+					if item_enabled(&ea, it) {append(&live, it.cmd)}
 				}
 				enc_dead := found && len(live) == 0
 				fmt.printfln("  %-6s no Encoding row is live on the Settings tab: found=%v still live=%v", "ok" if enc_dead else "FAIL", found, live[:])
@@ -29843,7 +30133,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Without this half the test would pass just as well against that wrong
 			// fix.
 			menu_row_live :: proc(app: ^App, cmd: Command_Id) -> (live: bool, found: bool) {
-				for m in menus {
+				for m in menu_tables(app) {
+					if m.ctx {continue}
 					for it in m.items {
 						if it.cmd != cmd {continue}
 						found = true
@@ -29906,7 +30197,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Driven with command_dispatch, not by writing doc.wrap: the check mark
 			// and the command must agree, and that is a seam.
 			menu_checked_of :: proc(app: ^App, cmd: Command_Id) -> (checked, found: bool) {
-				for m in menus {
+				for m in menu_tables(app) {
+					if m.ctx {continue}
 					for it in m.items {
 						if it.cmd != cmd || it.checked == nil {continue}
 						found = true
@@ -29985,64 +30277,50 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			{
 				mt: plat.Text
 				plat.text_load_faces(&mt)
-				cw := plat.text_char_width(&mt, UI_PX)
-				Dropdown :: struct {
-					title: string,
-					items: []Menu_Item,
-				}
-				drops := make([dynamic]Dropdown, context.temp_allocator)
-				for m in menus {append(&drops, Dropdown{m.title, m.items})}
-				append(&drops, Dropdown{"Column header", table_header_menu_items})
-				for m in drops {
-					// dropdown_w takes the App since the column filter's rows carry their
-				// label in a payload rather than in the command table. An empty App is
-				// enough here: none of the menus under test has a generated row.
+				// Every table's panel holds its widest row by spec §6.2's sum, restated
+				// here: 6 + 8 + 16 + 10 + label + 28 + hint (+ 28 with a submenu) + 10 +
+				// 6, plus the border -- the hint being the wider of the chord and the
+				// disabled REASON, which replaces it and is longer ("Markdown files
+				// only" vs "Ctrl+M").
 				wa: App
-				w := dropdown_w(&wa, &mt, m.items)
+				wa.settings = settings_default()
+				for m in menu_tables(&wa) {
+					w := dropdown_w(&wa, &mt, m.items)
 					worst := ""
 					need := f32(0)
+					any_sub := false
+					for it in m.items {if it.cmd == .Menu_Sub {any_sub = true}}
 					for it in m.items {
 						if it.cmd == .None {continue}
-						trailing := max(len(command_chord(it.cmd)), len(command_disabled_hint(it.cmd)))
-						n := f32(len(command_table[it.cmd].title) + trailing) * cw
-						if n > need {need, worst = n, command_table[it.cmd].title}
+						why := command_disabled_hint(it.cmd)
+						if it.cmd == .Menu_Sub && it.sub == .Md_View {why = "Markdown files only"}
+						hint := max(chrome_text_w(&mt, command_chord(it.cmd), UI_SMALL_PX) if command_chord(it.cmd) != "" else 0, chrome_text_w(&mt, why, UI_SMALL_PX) if why != "" else 0)
+						label := menu_row_label(&wa, it)
+						n := 2 * hairline() + sx(6) * 2 + sx(8) + sx(16) + sx(10) + chrome_text_w(&mt, label, UI_PX) + sx(28) + hint + sx(10) + (sx(28) if any_sub else 0)
+						if n > need {need, worst = n, label}
 					}
-					ok := w >= need
+					ok := w >= min(need, sx(480)) - 1
 					if !ok {bad += 1}
-					fmt.printfln("  %-6s %s dropdown %.0f fits its widest row (%q needs %.0f)", "ok" if ok else "FAIL", m.title, w, worst, need)
+					fmt.printfln("  %-6s %s panel %.0f fits its widest row (%q needs %.0f)", "ok" if ok else "FAIL", m.name, w, worst, need)
 				}
-				// THE CHECK GUTTER IS CONDITIONAL. UI spec 6.1: 26px "reserved on
-				// every row of a menu that contains any checkable item, and none on
-				// menus that do not". The draw used to indent every row of every menu
-				// by a hardcoded 28px, so File and Help -- which have no checkable row
-				// between them -- paid for a column nothing could ever draw into.
-				//
-				// Asserted through menu_gutter because that is the ONE producer the
-				// width budget and the draw both read; checking a literal here would
-				// be a third opinion about the same number.
+				// THE ICON COLUMN IS ON EVERY ROW (spec §6.2): labels start at one x in
+				// every menu, iconed or not, so the column is not conditional the way
+				// the old check gutter was. Held at the draw's x via the layout.
 				{
-					want := sx(MENU_CHECK_GUTTER_96)
-					for m in drops {
-						any_check := false
-						for it in m.items {
-							if it.checked != nil {any_check = true;break}
-						}
-						g := menu_gutter(m.items)
-						exp := want if any_check else f32(0)
-						okg := g == exp
-						if !okg {bad += 1}
-						fmt.printfln("  %-6s %s reserves %.0f of check gutter (want %.0f; has a checkable row: %v)", "ok" if okg else "FAIL", m.title, g, exp, any_check)
+					ga: App
+					ga.settings = settings_default()
+					menu_init(&ga.menu)
+					app_new_scratch(&ga)
+					defer app_destroy(&ga)
+					xs: [3]f32
+					for mi in 0 ..< len(menus) {
+						menu_open_at(&ga, mi)
+						L := menu_layout(&mt, &ga, 1280, 720)
+						xs[mi] = L.P.label_x - L.x0
 					}
-					// The precondition, or the loop above proves nothing: the menu bar
-					// has to contain at least one of each kind for the two branches to
-					// both be exercised.
-					nwith, nwithout := 0, 0
-					for m in drops {
-						if menu_gutter(m.items) > 0 {nwith += 1} else {nwithout += 1}
-					}
-					okb := nwith > 0 && nwithout > 0
-					if !okb {bad += 1}
-					fmt.printfln("  %-6s both gutter branches are covered: %d menus with, %d without", "ok" if okb else "FAIL", nwith, nwithout)
+					okg := xs[0] == xs[1] && xs[1] == xs[2] && xs[0] == hairline() + sx(6) + sx(8) + sx(16) + sx(10)
+					if !okg {bad += 1}
+					fmt.printfln("  %-6s every menu's labels start %.0f in (File %.0f, Edit %.0f, View %.0f)", "ok" if okg else "FAIL", hairline() + sx(6) + sx(8) + sx(16) + sx(10), xs[0], xs[1], xs[2])
 				}
 				// HOVER AND THE KEYBOARD CURSOR ARE TWO FIELDS (UI spec 6's "two
 				// selection colours, two states, two weights").
@@ -30094,7 +30372,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// distinct value, and a rhythm rule about hand-written groups does not
 				// apply to a list that is as long as the data.
 				{
-					for m in menus {
+					ra: App
+					ra.settings = settings_default()
+					for m in menu_tables(&ra) {
+						// Theme's rows are generated (one per theme file), like the
+						// column filter's: a rhythm rule about hand-written groups does
+						// not apply to them.
+						// File type's six common types are one radio set by spec.
+						if m.name == "Theme ▸" || m.name == "File_Type ▸" {continue}
 						run, worst := 0, 0
 						for it in m.items {
 							if it.cmd == .None {run = 0;continue}
@@ -30103,8 +30388,36 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						}
 						okr := worst <= 4
 						if !okr {bad += 1}
-						fmt.printfln("  %-6s %s's longest run between dividers is %d rows (max 4)", "ok" if okr else "FAIL", m.title, worst)
+						fmt.printfln("  %-6s %s's longest run between dividers is %d rows (max 4)", "ok" if okr else "FAIL", m.name, worst)
 					}
+					// No menu taller than fifteen rows plus separators, and every bar
+					// menu and submenu opens WHOLE in a 720 px window -- no scrolling
+					// (spec §6.4). Opened for real, so the panel's own top is counted.
+					ha: App
+					ha.settings = settings_default()
+					menu_init(&ha.menu)
+					app_new_scratch(&ha)
+					defer app_destroy(&ha)
+					for m, mi in menus {
+						rows := 0
+						for it in m.items {if it.cmd != .None {rows += 1}}
+						menu_open_at(&ha, mi)
+						L := menu_layout(&mt, &ha, 1280, 720)
+						oks := rows <= 15 && L.count == len(m.items) && L.y0 + L.h <= 720 - sx(8)
+						if !oks {bad += 1}
+						fmt.printfln("  %-6s %s: %d rows, all %d shown at 1280x720 (panel bottom %.0f)", "ok" if oks else "FAIL", m.title, rows, L.count, L.y0 + L.h)
+						for it, k in m.items {
+							if it.cmd != .Menu_Sub {continue}
+							menu_open_at(&ha, mi)
+							menu_sub_open(&ha, 0, k, true)
+							C := menu_chain(&mt, &ha, 1280, 720)
+							S := C.L[1]
+							okc := C.n == 2 && S.count == len(S.items) && S.y0 + S.h <= 720 - sx(8) && S.y0 >= sx(8)
+							if !okc {bad += 1}
+							fmt.printfln("  %-6s %s > %s: %d of %d rows shown at 1280x720, inside the window", "ok" if okc else "FAIL", m.title, it.text, S.count, len(S.items))
+						}
+					}
+					menu_close(&ha)
 				}
 				// And the reasons are actually reachable: a .md file cannot enter
 				// table view, so that row must be disabled AND say why.
@@ -30148,7 +30461,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				d.table = table
 				d.md_mode = md
 				n_checked := 0
-				for m in menus {
+				for m in menu_tables(&a) {
+					if m.ctx {continue}
 					for it in m.items {
 						if it.cmd == .None {continue}
 						if !command_mutates_doc(it.cmd) {continue}
@@ -30243,15 +30557,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 			}
 
-			// --- View > File Type… (spec 2026-12-09 §5) --------------------------
-			// A row in View's first group, enabled for a text document, whose label
-			// carries the live type, and the Table View hint points at it.
+			// --- View > File type ▸ (spec §6.4) ----------------------------------
+			// A submenu row in View, enabled for a text document; its rows tick the
+			// file's type, "More file types…" names a type that is not one of the
+			// six, and a pick sets the type through the palette's writer.
 			{
 				ft_chk :: proc(bad: ^int, ok: bool, label: string) {
 					if !ok {bad^ += 1}
 					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
 				}
 				fa: App
+				fa.settings = settings_default()
 				menu_init(&fa.menu)
 				defer app_destroy(&fa)
 				fb := make([]u8, 4);copy(fb, transmute([]u8)string("a,b\n"))
@@ -30259,61 +30575,148 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_activate(&fa, app_add(&fa, fd))
 				row: Menu_Item
 				found := false
-				group := 0
-				for m in menus {
-					if m.title != "View" {continue}
+				for it in menus[2].items {if it.cmd == .Menu_Sub && it.sub == .File_Type {row, found = it, true}}
+				ft_chk(&bad, found && item_enabled(&fa, row), "View has a File type ▸ row, enabled with a text document in front")
+				ticked := ""
+				for it in menu_sub_items(&fa, .File_Type) {
+					if it.cmd == .File_Type_Set && it.payload >= 0 && it.checked(&fa, it) {ticked = menu_row_label(&fa, it)}
+				}
+				ft_chk(&bad, ticked == FILE_TYPES[File_Type.Csv].name, fmt.tprintf("...whose ticked type row is the file's (%q)", ticked))
+				more: Menu_Item
+				for it in menu_sub_items(&fa, .File_Type) {if it.cmd == .Set_File_Type {more = it}}
+				ft_chk(&bad, menu_row_label(&fa, more) == "More file types…", fmt.tprintf("a common type leaves More file types… plain (%q)", menu_row_label(&fa, more)))
+				doc_type_set(fd, .Csv_Semicolon, .User)
+				long := menu_row_label(&fa, more)
+				ft_chk(&bad, long == "More file types… (now CSV (semicolon))", fmt.tprintf("...and an uncommon one is named on it (%q)", long))
+				// A pick runs the palette's writer: the type changes and is the user's.
+				fa.menu.ctx_payload = int(File_Type.Json)
+				dw: plat.Window
+				command_dispatch(.File_Type_Set, {}, &fa, &dw, &t, 10)
+				ft_chk(&bad, doc_file_type(fd) == .Json && fd.type_src == .User, fmt.tprintf("File type > JSON sets the type, as the user's (%v, %v)", doc_file_type(fd), fd.type_src))
+				fa.menu.ctx_payload = -1
+				command_dispatch(.File_Type_Set, {}, &fa, &dw, &t, 10)
+				ft_chk(&bad, fd.type_src != .User && doc_file_type(fd) == .Csv, fmt.tprintf("...and Detect automatically gives it back to the extension (%v, %v)", doc_file_type(fd), fd.type_src))
+				ft_chk(&bad, command_disabled_hint(.Toggle_Table) == "CSV and TSV files only", fmt.tprintf("Table view's disabled hint is the spec's (%q)", command_disabled_hint(.Toggle_Table)))
+			}
+
+			// --- View > Markdown view ▸ and View > Theme ▸ set what they name -----
+			{
+				mv_chk :: proc(bad: ^int, ok: bool, label: string) {
+					if !ok {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+				}
+				ma: App
+				ma.settings = settings_default()
+				menu_init(&ma.menu)
+				app_new_scratch(&ma) // untitled: any view is allowed
+				defer app_destroy(&ma)
+				dw: plat.Window
+				d := app_active(&ma)
+				for want in ([]Md_Mode{.Split, .Preview, .Off}) {
+					ma.menu.ctx_payload = int(want)
+					command_dispatch(.Md_View_Set, {}, &ma, &dw, &t, 10)
+					ticks := 0
+					for it in menu_md_items {if it.checked(&ma, it) {ticks += 1}}
+					mv_chk(&bad, d.md_mode == want && ticks == 1, fmt.tprintf("Markdown view > %v sets the mode (%v) and ticks one row (%d)", want, d.md_mode, ticks))
+				}
+				names := menu_theme_items(&ma)
+				light := -1
+				for it in names {if it.cmd == .Theme_Set && menu_theme_name(&ma, it.payload) == "Light" {light = it.payload}}
+				saved := g_theme
+				defer g_theme = saved
+				old_dir, had := os.lookup_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+				_ = old_dir
+				if light >= 0 && had {
+					ma.menu.ctx_payload = light
+					command_dispatch(.Theme_Set, {}, &ma, &dw, &t, 10)
+					tick := false
+					for it in menu_theme_items(&ma) {if it.cmd == .Theme_Set && it.checked(&ma, it) {tick = menu_theme_name(&ma, it.payload) == "Light"}}
+					mv_chk(&bad, ma.settings.theme_name == "Light" && theme_is_light(&g_theme) && tick, fmt.tprintf("Theme > Light applies it and ticks it (%q)", ma.settings.theme_name))
+				} else {
+					mv_chk(&bad, light >= 0, fmt.tprintf("Theme ▸ lists Light (%d); the apply half needs NEWTPAD_SESSION_DIR set (it saves settings)", light))
+				}
+			}
+
+			// --- REACHABILITY (spec §6.4): every command a user runs is a menu row
+			// or a palette entry; every row of every table names a live command ---
+			{
+				rc_chk :: proc(bad: ^int, ok: bool, label: string) {
+					if !ok {bad^ += 1}
+					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+				}
+				ra: App
+				ra.settings = settings_default()
+				menu_init(&ra.menu)
+				app_new_scratch(&ra)
+				defer app_destroy(&ra)
+				in_menu: [Command_Id]bool
+				dead := 0
+				for m in menu_tables(&ra) {
 					for it in m.items {
-						if it.cmd == .None {group += 1;continue}
-						if it.cmd == .Set_File_Type {row, found = it, true;break}
+						if it.cmd == .None {
+							// A rule, a heading or a label: never a pickable row.
+							if it.sub != .None || it.payload != 0 && !it.heading {dead += 1;fmt.printfln("  FAIL %s: an inert row carries a submenu or payload", m.name)}
+							continue
+						}
+						in_menu[it.cmd] = true
+						if command_table[it.cmd].title == "" {dead += 1;fmt.printfln("  FAIL %s: row %v has no command title", m.name, it.cmd)}
+						if it.cmd == .Menu_Sub && len(menu_sub_items(&ra, it.sub)) == 0 {dead += 1;fmt.printfln("  FAIL %s: %q opens an empty submenu", m.name, it.text)}
 					}
 				}
-				ft_chk(&bad, found && group == 0, fmt.tprintf("View's first group has a File Type… row (found %v, group %d)", found, group))
-				ft_chk(&bad, found && item_enabled(&fa, row), "...enabled with a text document in front")
-				lbl := menu_item_label(&fa, row)
-				ft_chk(&bad, lbl == "File Type: CSV…", fmt.tprintf("...labelled with the live type (%q)", lbl))
-				// THE SEAM: the longest name lengthens the row, and the box the draw
-				// fills, the rect the hit-test accepts, and the row's own last label
-				// pixel must all move together. Asked at the row's far end, where a
-				// width computed from the bare command title would stop short.
-				doc_type_set(fd, .Csv_Semicolon, .User)
-				long := menu_item_label(&fa, row)
-				ft_chk(&bad, long == "File Type: CSV (semicolon)…", fmt.tprintf("a type name with its own parentheses reads cleanly (%q)", long))
-				vi := -1
-				for m, i in menus {if m.title == "View" {vi = i}}
-				menu_open_at(&fa, vi)
-				W, H := f32(1600), f32(1200)
-				dx, dy, dw, _ := menu_dropdown_rect(&t, &fa, W, H)
-				items := menu_items(&fa)
-				pad, gutter := sx(MENU_CONTENT_PAD_96), menu_gutter(items)
-				// MEASURED in the chrome face (Hearth batch 2), not cells x an advance.
-				lw := chrome_text_w(&t, long, UI_PX)
-				ri := -1
-				ry := dy + sx(1)
-				for it, i in items {
-					if it.cmd == .Set_File_Type {ri = i;break}
-					ry += MENU_ITEM_H if it.cmd != .None || it.text != "" else MENU_ITEM_H * 0.4
+				rc_chk(&bad, dead == 0, "every row of every table names a command, and every submenu row opens rows")
+				// The commands a user runs: everything with a title that is not the
+				// menu's, palette's, settings' or a field's own plumbing (the palette's
+				// exclusion list) -- each must be a menu row or a palette entry.
+				missing := make([dynamic]Command_Id, context.temp_allocator)
+				for c in Command_Id {
+					if c == .None || command_table[c].title == "" {continue}
+					if command_needs_menu_target(c) {
+						// A .Menu command has no meaning outside its menu: it must BE in one.
+						// (The column filter's two are its GENERATED rows, menu_filter_items.)
+						if !in_menu[c] && c != .Menu_Sub && c != .Table_Filter_Toggle && c != .Table_Filter_All {append(&missing, c)}
+						continue
+					}
+					if !in_menu[c] && !command_in_palette(c) {
+						if is_menu_cmd(c) || strings.contains(command_table[c].title, ":") {continue} // plumbing
+						// Chord-only by design: the caret and editing keys themselves, and
+						// the verbs whose key IS the feature (Esc, the Apps key).
+						#partial switch c {
+						case .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End, .Word_Left, .Word_Right, .Page_Up, .Page_Down,
+						     .Backspace, .Delete_Fwd, .Delete_Word_Back, .Insert_Newline, .Insert_Tab, .Clear_Selection, .Find_Close, .Context_Menu:
+							continue
+						}
+						append(&missing, c)
+					}
 				}
-				ft_chk(&bad, dw >= 2 * pad + gutter + lw, fmt.tprintf("View's dropdown (%.0f) holds the long label (%.0f + %.0f of padding)", dw, lw, 2 * pad + gutter))
-				// View's other rows are wider today, so the box above would hold the
-				// label even if the sizing ignored it. Asked of the row alone, the
-				// width producer must have read the LIVE label, not the table's title.
-				if ri >= 0 {
-					solo := dropdown_w(&fa, &t, items[ri:ri + 1])
-					ft_chk(&bad, solo >= 2 * pad + menu_gutter(items[ri:ri + 1]) + lw, fmt.tprintf("dropdown_w sizes the row from its live label (%.0f for a %.0f label)", solo, lw))
+				rc_chk(&bad, len(missing) == 0, fmt.tprintf("every command is reachable from a menu row or the palette (unreachable: %v)", missing[:]))
+				// The spec's "leave the menus" set: in no bar menu, each in the palette.
+				for c in ([]Command_Id{.Find_Replace_All, .Font_Open, .Find_Toggle_Regex, .Find_Toggle_All_Tabs, .Theme_Edit, .Keys_Edit, .Rules_Edit, .Open_Themes_Folder, .Open_Logs_Folder, .Check_For_Updates}) {
+					rc_chk(&bad, command_in_palette(c), fmt.tprintf("%v left the menus and is in the palette", c))
 				}
-				last_px := dx + pad + gutter + lw - 1
-				got := menu_item_at(&t, &fa, last_px, ry + MENU_ITEM_H * 0.5, W, H)
-				ft_chk(&bad, ri >= 0 && got == ri, fmt.tprintf("the label's last pixel (x %.0f) hit-tests to its own row (%d, want %d)", last_px, got, ri))
-				ft_chk(&bad, menu_dropdown_hit(&t, &fa, last_px, ry + 2, W, H), "...and is inside the dropdown's box")
-				menu_close(&fa)
-				ft_chk(&bad, strings.contains(command_disabled_hint(.Toggle_Table), "File Type"), fmt.tprintf("Table View's disabled hint names the way out (%q)", command_disabled_hint(.Toggle_Table)))
+				// The spec's rows that MUST be in a bar menu (or one of its submenus).
+				bar: [Command_Id]bool
+				for m in menu_tables(&ra) {
+					if m.ctx {continue}
+					for it in m.items {bar[it.cmd] = true}
+				}
+				need := []Command_Id {
+					.Tab_New, .Tab_Open, .Open_Recent, .Reopen_Closed_Tab, .Save, .Save_As, .Reload, .Tab_Reveal, .Tab_Copy_Path, .Open_Link, .Tab_Close, .Exit,
+					.Undo, .Redo, .History_Open, .Cut, .Copy, .Paste, .Select_All, .Find_Open, .Replace_Open, .Filter_Open, .Goto_Line,
+					.Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Duplicate_Line, .Delete_Line, .Join_Lines, .Move_Line_Up, .Move_Line_Down,
+					.Unwrap_Lines, .Reflow_Paragraph, .Trim_Trailing_Whitespace, .Upper_Case, .Lower_Case, .Title_Case, .Toggle_Line_Comment, .Format_Document,
+					.Palette_Open, .Toggle_Wrap, .Toggle_Field_Wrap, .Md_View_Set, .Toggle_Table, .File_Type_Set, .Set_File_Type,
+					.Reopen_UTF8, .Reopen_UTF16LE, .Reopen_CP1252, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Eol_CRLF, .Eol_LF,
+					.Zoom_In, .Zoom_Out, .Zoom_Reset, .Theme_Set, .Settings_Open,
+				}
+				absent := make([dynamic]Command_Id, context.temp_allocator)
+				for c in need {if !bar[c] {append(&absent, c)}}
+				rc_chk(&bad, len(absent) == 0, fmt.tprintf("every row spec §6.4 lists is in File, Edit or View (missing: %v)", absent[:]))
 			}
 
 			// BOTH MENU-BAR MODES (Hearth batch 3, UI spec §4.6): every menu is
 			// reachable by keyboard and by mouse in the title bar AND in its own row,
-			// and with the titles folded into ☰ at a narrow width. The keyboard path
-			// (Alt+letter -> menu_open_at, then ←/→) does not depend on the row; the
-			// mouse path and the dropdown's anchor do, so both are walked per mode.
+			// and with the titles folded into ☰ at a narrow width -- where ☰ opens
+			// the root list and each of its rows opens a whole menu (batch 4).
 			{
 				fmt.println("--- both menu-bar modes ---")
 				bm_chk :: proc(bad: ^int, ok: bool, msg: string) {
@@ -30338,14 +30741,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						for m, mi in menus {
 							menu_open_at(&a, mi)
 							if a.menu.open != mi || !a.menu.mode {kb_ok = false}
-							_, oy := menu_origin(&t, &a, W)
-							if oy < B.height {kb_ok = false} // never over the title area
+							L := menu_layout(&t, &a, W, 720)
+							// Spec §6.2: top = the title's (or ☰'s) bottom + 4.
+							anchor := B.titles[mi] if B.titles_on else B.menu_btn
+							if L.y0 != anchor.y + anchor.h + sx(4) {kb_ok = false;fmt.printfln("  FAIL %s %s: top %.0f, want %.0f", tag, m.title, L.y0, anchor.y + anchor.h + sx(4))}
 						}
 						menu_open_at(&a, 0)
 						for _ in 0 ..< len(menus) {command_dispatch(.Menu_Next, {}, &a, nil, &t, 10)}
 						wrap_ok := a.menu.open == 0
 						menu_close(&a)
-						bm_chk(&bad, kb_ok && wrap_ok, fmt.tprintf("%s: Alt+letter opens each of the %d menus below the title area, and → walks them round (%v)", tag, len(menus), wrap_ok))
+						bm_chk(&bad, kb_ok && wrap_ok, fmt.tprintf("%s: Alt+letter opens each of the %d menus 4 px under its title, and → walks them round (%v)", tag, len(menus), wrap_ok))
 						// Mouse: each title (or ☰) opens its menu, anchored under it.
 						mouse_ok := true
 						if B.titles_on {
@@ -30354,20 +30759,29 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 								bw.mouse_pressed = true
 								bw.mouse_x, bw.mouse_y = i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
 								_, consumed := menu_hit_test(&a, &t, &bw, W, 720)
-								ox, _ := menu_origin(&t, &a, W)
-								if !consumed || a.menu.open != i || ox != r.x {mouse_ok = false}
+								L := menu_layout(&t, &a, W, 720)
+								if !consumed || a.menu.open != i || (L.x0 != max(sx(8), r.x - sx(2)) && L.x0 + L.w != W - sx(8)) {mouse_ok = false}
 								menu_close(&a)
 							}
-							bm_chk(&bad, mouse_ok, fmt.tprintf("%s: a click on each title opens its menu under it", tag))
+							bm_chk(&bad, mouse_ok, fmt.tprintf("%s: a click on each title opens its menu under it (left = title - 2, or slid in from the right edge)", tag))
 						} else {
 							r := B.menu_btn
 							bw.mouse_pressed = true
 							bw.mouse_x, bw.mouse_y = i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
 							_, consumed := menu_hit_test(&a, &t, &bw, W, 720)
-							opened := consumed && a.menu.open == 0
-							command_dispatch(.Menu_Next, {}, &a, nil, &t, 10)
-							ox, _ := menu_origin(&t, &a, W)
-							bm_chk(&bad, B.menu_btn_on && opened && a.menu.open == 1 && ox == r.x, fmt.tprintf("%s: folded -- ☰ opens File, → moves to Edit, both anchored at ☰ (open %d, x %.0f)", tag, a.menu.open, ox))
+							opened := consumed && a.menu.root && len(menu_items(&a)) == len(menus)
+							// Each root row opens a whole menu as its submenu: ☰ reaches
+							// every top-level menu, by Right as by the pointer.
+							reach := true
+							for mi in 0 ..< len(menus) {
+								a.menu.item = mi
+								command_dispatch(.Menu_Next, {}, &a, nil, &t, 10)
+								if a.menu.depth != 1 || raw_data(a.menu.subs[0].items) != raw_data(menus[mi].items) {reach = false}
+								command_dispatch(.Menu_Prev, {}, &a, nil, &t, 10)
+								if a.menu.depth != 0 {reach = false}
+							}
+							C := menu_chain(&t, &a, W, 720)
+							bm_chk(&bad, B.menu_btn_on && opened && reach && C.n == 1, fmt.tprintf("%s: folded -- ☰ opens the root list, → opens each of the %d menus and ← closes it (root %v, reach %v)", tag, len(menus), opened, reach))
 							menu_close(&a)
 						}
 						bw.mouse_pressed = false
@@ -51063,9 +51477,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					mt_chk(&bad, Bm.mode == .Merged && Bm.titles_on && fm.y + fm.h <= TAB_STRIP_H, fmt.tprintf("in the title bar: File is in the title row (y %.0f..%.0f)", fm.y, fm.y + fm.h))
 					merged_open := press(&a2, &mt2, &w2, fm.x + 2, fm.y + fm.h * 0.5) && a2.menu.open == 0
 					mt_chk(&bad, merged_open, "in the title bar: a click on File opens it")
-					// The dropdown hangs below the WHOLE title area, under its title.
-					ox, oy := menu_origin(&mt2, &a2, W2)
-					mt_chk(&bad, ox == fm.x && oy >= Bm.height, fmt.tprintf("its dropdown anchors at File's x and below the title area (%.0f,%.0f; row %.0f)", ox, oy, Bm.height))
+					// The dropdown hangs 4 px under its title, 2 px left of it (spec §6.2,
+					// Hearth batch 4) -- into the title area, which is why the open
+					// panel is published as a client box (menu_publish).
+					Lm := menu_layout(&mt2, &a2, W2, f32(w2.height))
+					ox, oy := Lm.x0, Lm.y0
+					mt_chk(&bad, ox == max(sx(8), fm.x - sx(2)) && oy == fm.y + fm.h + sx(4), fmt.tprintf("its dropdown hangs at File's x - 2 and 4 px under it (%.0f,%.0f; title %.0f..%.0f)", ox, oy, fm.y, fm.y + fm.h))
 					menu_close(&a2)
 
 					// The setting alone decides -- not the width, and not Alt.
@@ -59057,6 +59474,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// target model, and every editor and gutter row from a real right press.
 		if os.args[1] == "ctxmenuseamtest" {
 			ctx_menu_seam_test_run()
+			return true
+		}
+		// `newtpad submenutest` -- one-argument, sweepable. The submenu widget:
+		// the rest timer, the diagonal, the keys, the flip, ☰'s root, and the chain's
+		// drawn == clickable seam at four scales.
+		if os.args[1] == "submenutest" {
+			submenu_test_run()
 			return true
 		}
 		if os.args[1] == "ctxmenutargettest" {

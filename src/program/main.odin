@@ -470,6 +470,9 @@ main :: proc() {
 			if caret_blinking(&app, window) {
 				idle = caret_blink_wait_ms(time.duration_milliseconds(app_since(last_input)), true, idle)
 			}
+			// A submenu waiting on the pointer's 120 ms rest: a resting pointer sends
+			// no messages, so wake for it (Hearth batch 4).
+			if ms, ok := menu_sub_wait_ms(&app); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
 		plat.window_pump_events(window)
@@ -556,6 +559,12 @@ main :: proc() {
 			// document, and a character typed at a menu must not edit the text (or
 			// the find query) behind it -- which is what this loop did before.
 			if app.menu.ctx {
+				menu_type_ahead(&app, window.chars[i])
+				continue
+			}
+			// ...and so does an open bar menu: a letter moves its keyboard row to the
+			// next row starting with it (Hearth batch 4) instead of typing behind it.
+			if menu_type_ahead(&app, window.chars[i]) {
 				continue
 			}
 			if doc.kind != .Text {

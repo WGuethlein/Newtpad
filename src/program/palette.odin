@@ -170,6 +170,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Jump, .Filter_Focus_List, .Filter_Focus_Field,
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
+	     .Menu_First, .Menu_Last,
 	     // The Apps key's verb: opens a menu at the caret, which from the palette
 	     // would be a menu opened where the user is not looking.
 	     .Context_Menu,
