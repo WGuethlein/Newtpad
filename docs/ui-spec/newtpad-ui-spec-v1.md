@@ -1600,10 +1600,10 @@ no per-frame heap allocation (temp allocator only, as CLAUDE.md's Memory row).
 
 The order, sizes, tests and picture gates live in
 [`docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`](../superpowers/specs/2026-12-11-ui-hearth-plan.md).
-In short: (1) rect stroke, draw list, chrome text, roles, Follow Windows; (2) the title-bar row;
-(3) menus with icons and submenus, context menus, palette; (4) footer and flyouts; (5) find card
-and band; (6) Settings sheet, question dialog, notices; (7) focus regions, high contrast,
-scrollbars, empty state, the rest.
+In short: (1) roles, Follow Windows, rect stroke, draw list; (2) proportional chrome text and
+icons; (3) the title-bar row; (4) menus, submenus, context menus, palette; (5) footer and
+flyouts; (6) find card and band; (7) question dialog and notices; (8) Settings sheet;
+(9) focus regions, high contrast, scrollbars, editor details, empty state.
 
 ---
 
