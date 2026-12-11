@@ -724,10 +724,13 @@ when NEWTPAD_TESTS {
 		key_chk(&bad, resolve_key(.H, true, false, .Find), .Find_Toggle_Replace_Mode, "Ctrl+H / Find (override)")
 		key_chk(&bad, resolve_key(.V, true, false, .Find), .Find_Paste, "Ctrl+V / Find (override)")
 		// Unmodified keys must stay owned by the mode: falling these through would
-		// edit and navigate the document while the user types a query.
-		key_chk(&bad, resolve_key(.Delete, false, false, .Find), .None, "Delete / Find (no fall)")
-		key_chk(&bad, resolve_key(.Left, false, false, .Find), .None, "Left / Find (no fall)")
-		key_chk(&bad, resolve_key(.Home, false, false, .Find), .None, "Home / Find (no fall)")
+		// edit and navigate the document while the user types a query. Since Hearth
+		// batch 2 the mode answers them itself -- the query field has a caret -- with
+		// the FIELD verbs, which touch only the field.
+		key_chk(&bad, resolve_key(.Delete, false, false, .Find), .Field_Delete, "Delete / Find (no fall: the field's)")
+		key_chk(&bad, resolve_key(.Left, false, false, .Find), .Field_Left, "Left / Find (no fall: the field's)")
+		key_chk(&bad, resolve_key(.Home, false, false, .Find), .Field_Home, "Home / Find (no fall: the field's)")
+		key_chk(&bad, resolve_key(.Left, false, false, .Palette), .Field_Left, "Left / Palette (the query field's caret)")
 		// The palette is a text field: nothing falls through to the editor.
 		key_chk(&bad, resolve_key(.A, true, false, .Palette), .None, "Ctrl+A / Palette (no fall)")
 		key_chk(&bad, resolve_key(.S, true, false, .Palette), .None, "Ctrl+S / Palette (no fall)")
@@ -4405,7 +4408,9 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, strings.count(src_main, "doc = frame_command(.Filter_Jump") == 1, "the double click dispatches as doc = frame_command(.Filter_Jump, ...)")
 		li_chk(&bad, !strings.contains(src_main, "find_filter_click"), "find_filter_click is gone from main.odin")
 		li_chk(&bad, strings.count(src_main, "filter_press_route(") == 1 && strings.count(src_main, "frame_filter_select(") == 1, "the loop routes the filter press through filter_press_route and frame_filter_select, once each")
-		li_chk(&bad, strings.contains(src_main, "!doc.md_sel_drag && !doc.fsel.drag {"), "the editor's drag branch excludes the filter latch")
+		// ...and, since Hearth batch 2, the chrome field latch (a drag-select in the
+		// find or palette field must not also drag-select the document).
+		li_chk(&bad, strings.contains(src_main, "!doc.md_sel_drag && !doc.fsel.drag && g_field_drag == .None {"), "the editor's drag branch excludes the filter latch and the field latch")
 		li_chk(&bad, strings.contains(#load("app.odin", string), "prev.fsel.drag"), "app_activate drops the filter latch on the tab it leaves")
 		mode_done("filterseldragtest", bad)
 	}
@@ -5926,7 +5931,7 @@ when NEWTPAD_TESTS {
 		d := k.doc
 		cells :: proc(k: ^Fk_Doc, t: ^plat.Text) -> (lncol, count: string, accent: bool) {
 			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&k.app, k.doc, t, 1280, 900, 8, &b)
+			L := status_bar_layout(&k.app, k.doc, t, 1280, 900, &b)
 			for c, i in L.cells {
 				if strings.has_prefix(c.label, "Ln") || strings.has_prefix(c.label, "Col") {lncol = c.label}
 				if strings.contains(c.label, "selected") || strings.has_suffix(c.label, "lines") {count = c.label}
@@ -10279,7 +10284,7 @@ when NEWTPAD_TESTS {
 			a: App
 			menu_init(&a.menu)
 			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&a, d, &t, 1280, 900, 7, &b)
+			L := status_bar_layout(&a, d, &t, 1280, 900, &b)
 			has := false
 			for c in L.cells {if c.label == "Following" {has = true}}
 			tf_chk(&bad, has, "the Following cell shows")
@@ -10323,17 +10328,17 @@ when NEWTPAD_TESTS {
 				return -1
 			}
 			b0: [STATUS_CELL_MAX]ui.Button
-			L0 := status_bar_layout(&a, d, &t, W, H, cw, &b0)
+			L0 := status_bar_layout(&a, d, &t, W, H, &b0)
 			tf_chk(&bad, find_cell(L0) < 0, "pinned on a file that has never grown: no cell")
 			tf_append(path, transmute([]u8)tf_lines(100, 103))
 			tf_merge(d, &t)
 			b1: [STATUS_CELL_MAX]ui.Button
-			L1 := status_bar_layout(&a, d, &t, W, H, cw, &b1)
+			L1 := status_bar_layout(&a, d, &t, W, H, &b1)
 			fi := find_cell(L1)
 			tf_chk(&bad, fi >= 0 && L1.follow == fi && fi == L1.left_n, fmt.tprintf("grown and pinned: the cell shows, leftmost in the right group (at %d, follow %d)", fi, L1.follow))
 			d.top = 0
 			b2: [STATUS_CELL_MAX]ui.Button
-			L2 := status_bar_layout(&a, d, &t, W, H, cw, &b2)
+			L2 := status_bar_layout(&a, d, &t, W, H, &b2)
 			tf_chk(&bad, find_cell(L2) < 0 && L2.follow < 0, "scrolled up: the cell is gone")
 			// Every other cell, in the same place, with and without it.
 			same := len(L1.cells) == len(L2.cells) + 1
@@ -10360,11 +10365,11 @@ when NEWTPAD_TESTS {
 			// command_dispatch, the frame loop's own route.
 			d.top = doc_max_top(d, &t, d.view_rows)
 			b3: [STATUS_CELL_MAX]ui.Button
-			L3 := status_bar_layout(&a, d, &t, W, H, cw, &b3)
+			L3 := status_bar_layout(&a, d, &t, W, H, &b3)
 			ci := find_cell(L3)
 			if ci >= 0 {
 				c := L3.cells[ci]
-				cmd := status_cell_at(&a, d, &t, W, H, cw, c.x + c.w * 0.5, c.y + c.h * 0.5)
+				cmd := status_cell_at(&a, d, &t, W, H, c.x + c.w * 0.5, c.y + c.h * 0.5)
 				append(&a.docs, d)
 				a.active = 0
 				dummy: plat.Window
@@ -10372,7 +10377,7 @@ when NEWTPAD_TESTS {
 				command_dispatch(cmd, {}, &a, &dummy, &t, d.view_rows)
 				clear(&a.docs)
 				b4: [STATUS_CELL_MAX]ui.Button
-				L4 := status_bar_layout(&a, d, &t, W, H, cw, &b4)
+				L4 := status_bar_layout(&a, d, &t, W, H, &b4)
 				tf_chk(&bad, cmd == .Page_Up && d.top < top0 && !doc_tail_pinned(d, &t) && find_cell(L4) < 0, fmt.tprintf("a click runs %v: the view moved up a page (%d -> %d), unpinned, and the cell is gone", cmd, top0, d.top))
 			} else {
 				tf_chk(&bad, false, "precondition: the cell is there to click")
@@ -10391,7 +10396,7 @@ when NEWTPAD_TESTS {
 			tf_append(path, transmute([]u8)tf_lines(3, 5))
 			tf_merge(d, &t)
 			b: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(&a, d, &t, 1280, 900, 7, &b)
+			L := status_bar_layout(&a, d, &t, 1280, 900, &b)
 			has := false
 			for c in L.cells {if c.label == "Following" {has = true}}
 			tf_chk(&bad, d.tail_grown && doc_tail_pinned(d, &t) && !has, "grown and trivially at its bottom, but it fits the view: no cell")
@@ -19944,7 +19949,7 @@ when NEWTPAD_TESTS {
 		}
 		// The language cell: the type's name, and the command it runs.
 		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(a, d, mt, 1600, 900, 7, &buf)
+		L := status_bar_layout(a, d, mt, 1600, 900, &buf)
 		cell := -1
 		for c, i in L.cells {if c.label == info.name {cell = i}}
 		if cell < 0 {
@@ -21875,6 +21880,546 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		plat.gfx_destroy(&h.gfx)
 	}
 
+	// A top-down 32-bit BMP of a BGRA readback, for the pictures a mode is asked
+	// to leave behind (icontest's icon sheet). No compression, no palette.
+	@(private = "file")
+	bmp_write :: proc(path: string, bgra: []u8, w, h: int) -> bool {
+		if len(bgra) < w * h * 4 {return false}
+		hdr: [54]u8
+		put32 :: proc(b: []u8, at: int, v: u32) {
+			b[at], b[at + 1], b[at + 2], b[at + 3] = u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24)
+		}
+		size := 54 + w * h * 4
+		hdr[0], hdr[1] = 'B', 'M'
+		put32(hdr[:], 2, u32(size))
+		put32(hdr[:], 10, 54)
+		put32(hdr[:], 14, 40)
+		put32(hdr[:], 18, u32(w))
+		put32(hdr[:], 22, u32(i32(-h))) // negative: top-down rows
+		hdr[26] = 1
+		hdr[28] = 32
+		buf := make([]u8, size, context.temp_allocator)
+		copy(buf, hdr[:])
+		copy(buf[54:], bgra[:w * h * 4])
+		return os.write_entire_file(path, buf) == nil
+	}
+
+	// CHROMEFIELDTEST (Hearth batch 2, UI spec §2.5): the chrome text fields' seam.
+	// A field's caret, selection and click all read ui.field_layout's stops; the
+	// draw puts glyphs at the platform walk's pen. They must be one set of numbers.
+	// Per string, per scale (100/125/150/200%), wide and narrow (scrolled):
+	//   1. a click at each TRUE glyph boundary -- the prefix's width measured on
+	//      its own, an independent producer -- lands the caret on that rune;
+	//   2. clicks 30% and 70% across each glyph land before and after it;
+	//   3. the caret DRAWN for each index is clickable back to that index, and is
+	//      within half a pixel of the boundary (the run origin is a whole pixel);
+	//   4. each glyph chrome_field_draw emits sits where that rune drawn alone
+	//      at its stop sits (the probe; ink-less runes skipped).
+	// Then the three real fields through their own producers and press procs:
+	// find query, replace, palette query.
+	@(private = "file")
+	chrome_field_test :: proc() -> int {
+		bad := 0
+		cf_chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		fmt.println("chromefieldtest:")
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1200, 200, "chromefieldtest") {return 1}
+		defer headless_gpu_destroy(&h)
+		t := &h.text
+		old_theme := g_theme
+		g_theme = theme_dark()
+		defer g_theme = old_theme
+		saved := UI_SCALE
+		defer UI_SCALE = saved
+
+		STRS :: [?]string {
+			"iiiiWWWWiiii",
+			"Wi.lW|iMWil",
+			"日本語のテキスト検索",
+			"find😀here",
+			"café Ω résumé",
+			"שלום world",
+		}
+		for s in ([]f32{1.0, 1.25, 1.5, 2.0}) {
+			UI_SCALE = s
+			px := f32(int(13 * s + 0.5))
+			for str in STRS {
+				buf := transmute([]u8)str
+				n := utf8.rune_count_in_string(str)
+				// Byte offsets and independent boundaries.
+				offs := make([]int, n + 1, context.temp_allocator)
+				truex := make([]f32, n + 1, context.temp_allocator)
+				{
+					k := 0
+					for _, off in str {
+						offs[k] = off
+						truex[k] = plat.text_measure(t, str[:off], px)
+						k += 1
+					}
+					offs[n] = len(str)
+					truex[n] = plat.text_measure(t, str, px)
+				}
+				for wide in ([]bool{true, false}) {
+					fw := sx(600) if wide else sx(70)
+					st := Field_State{caret = len(buf), anchor = len(buf), known = len(buf)}
+					cf := chrome_field_layout(t, buf, st, sx(20.3), 40, fw, sx(26), sx(10), px)
+					scrolled := cf.tx < cf.inner_l - 0.5
+					// 1 and 2: clicks, at visible boundaries only (a scrolled field
+					// cannot be clicked left of its text area).
+					miss1, miss2 := 0, 0
+					for k in 0 ..= n {
+						mx := cf.tx + truex[k]
+						if mx < cf.inner_l - 0.5 || mx > cf.inner_r + 0.5 {continue}
+						if chrome_field_offset_at(cf, mx) != offs[k] {miss1 += 1}
+						if k < n {
+							a, b := cf.tx + truex[k], cf.tx + truex[k + 1]
+							if b - a < 2 {continue} // a zero-width or 1px rune has no halves
+							if chrome_field_offset_at(cf, a + 0.3 * (b - a)) != offs[k] {miss2 += 1}
+							if chrome_field_offset_at(cf, a + 0.7 * (b - a)) != offs[k + 1] {miss2 += 1}
+						}
+					}
+					// 3: every caret, drawn and clicked back.
+					miss3 := 0
+					worst := f32(0)
+					for k in 0 ..= n {
+						st3 := Field_State{caret = offs[k], anchor = offs[k], known = len(buf)}
+						c3 := chrome_field_layout(t, buf, st3, sx(20.3), 40, fw, sx(26), sx(10), px)
+						cx := chrome_field_caret_x(c3)
+						d := abs(cx - (c3.tx + truex[k]))
+						worst = max(worst, d)
+						if d > 0.5 + 0.01 || chrome_field_offset_at(c3, cx) != offs[k] {miss3 += 1}
+					}
+					// 4: the drawn glyphs against each rune drawn alone at its stop.
+					miss4, inked := 0, 0
+					{
+						dl: rd.Draw_List
+						rd.begin(&dl, &h.gfx, &h.quads, t)
+						plat.text_probe_reset(t)
+						chrome_field_draw(&dl, cf, str, px, {1, 1, 1, 1}, {0, 0, 1, 1}, {1, 0, 0, 1}, true)
+						full := slice.clone(plat.text_probe_positions(t), context.temp_allocator)
+						k0, k1 := ui.field_visible(cf.f)
+						origin := cf.tx + cf.stops[k0]
+						shift := f32(int(origin + 0.5)) - origin // the run's whole-pixel origin
+						j := 0
+						k := 0
+						for r, off in str {
+							defer k += 1
+							if k < k0 || k >= k1 {continue}
+							rb, rn := utf8.encode_rune(r)
+							plat.text_probe_reset(t)
+							plat.text_probe_capture(t, string(rb[:rn]), cf.tx + truex[k] + shift, cf.ty, px)
+							one := plat.text_probe_positions(t)
+							if len(one) == 0 {continue}
+							inked += 1
+							if j >= len(full) || full[j] != one[0] {miss4 += 1}
+							j += 1
+							_ = off
+						}
+						t.probe.armed = false
+					}
+					label := fmt.tprintf("%3.0f%% %s %-7s %q", s * 100, "wide" if wide else "narrow", "(scrl)" if scrolled else "", str)
+					cf_chk(&bad, miss1 == 0 && miss2 == 0 && miss3 == 0 && miss4 == 0 && inked > 0, fmt.tprintf("%s: boundary clicks %d off, half-glyph clicks %d off, carets %d off (worst %.2f px), drawn glyphs %d of %d off", label, miss1, miss2, miss3, worst, miss4, inked))
+				}
+			}
+		}
+		UI_SCALE = 1
+		{
+			w: plat.Window
+			w.dpi = 96
+			rc := Render_Ctx{window = &w, text = t}
+			metrics_recompute(&rc)
+		}
+
+		// The three real fields, through their own producers and press procs.
+		{
+			a: App
+			c := make([]u8, 4);copy(c, transmute([]u8)string("data"))
+			d := new(Document);d^ = doc_from_content(c, "notes.txt", .UTF8)
+			app_add(&a, d)
+			find_open(d, true, true)
+			W := f32(1280)
+			q := "Wiii WWW 日本 i"
+			clear(&d.find.query);append(&d.find.query, ..transmute([]u8)q)
+			clear(&d.find.replace);append(&d.find.replace, ..transmute([]u8)q)
+			for row in 0 ..= 1 {
+				cf := find_field(d, t, W, find_scope(&a), row)
+				miss := 0
+				k := 0
+				for _, off in q {
+					x := cf.tx + plat.text_measure(t, q[:off], UI_PX)
+					find_field_press(d, t, W, find_scope(&a), row, x, false)
+					if d.find.fstate[row].caret != off || d.find.field != row {miss += 1}
+					k += 1
+				}
+				// Drag: press at the start, extend to the end.
+				find_field_press(d, t, W, find_scope(&a), row, cf.tx, false)
+				find_field_press(d, t, W, find_scope(&a), row, cf.tx + plat.text_measure(t, q, UI_PX), true)
+				lo, hi := field_sel(d.find.fstate[row])
+				cf_chk(&bad, miss == 0 && lo == 0 && hi == len(q), fmt.tprintf("find field row %d: a press at each boundary puts the caret there (%d of %d off); a drag selects [%d,%d) of %d", row, miss, k, lo, hi, len(q)))
+				hit := find_field_at(d, t, W, find_scope(&a), cf.x + 2, cf.y + cf.h * 0.5)
+				cf_chk(&bad, hit == row, fmt.tprintf("find field row %d: the drawn box is the clicked box (find_field_at -> %d)", row, hit))
+			}
+			palette_open(&a)
+			for r in q {palette_input_rune(&a, r)}
+			cf := palette_query_field(&a, t, W, 800)
+			miss := 0
+			for _, off in q {
+				palette_field_press(&a, t, W, 800, cf.tx + plat.text_measure(t, q[:off], UI_QUERY_PX), false)
+				if a.palette.fstate.caret != off {miss += 1}
+			}
+			cf_chk(&bad, miss == 0, fmt.tprintf("palette query: a press at each boundary puts the caret there (%d off)", miss))
+			// Typing goes in AT the caret, not at the end.
+			palette_field_press(&a, t, W, 800, cf.tx, false)
+			palette_input_rune(&a, 'X')
+			cf_chk(&bad, strings.has_prefix(string(a.palette.query[:]), "XWiii"), fmt.tprintf("palette query: typing after a click at the start inserts there (%q)", string(a.palette.query[:])))
+		}
+		return bad
+	}
+
+	// CHROMESEAMTEST (Hearth batch 2): what the chrome DRAWS against what it says
+	// is clickable, per widget, at 100/125/150/200% and at a narrow and a normal
+	// width, with tab names in CJK, emoji, RTL, a 300-character W run and an i run.
+	//
+	// The glyphs come from the GPU submission itself (plat.draw_capture), not from
+	// any producer: every glyph quad of a real render_frame. Each widget's hit
+	// boxes come from its one layout procedure. A glyph that overlaps a box without
+	// lying inside it is text running out of its control -- a label under the ×,
+	// a status label into its neighbour, a menu row past the dropdown's border.
+	// A layout that sized or fitted a label with a monospace advance produces
+	// exactly that on the W names (too wide for their room) -- and on the i names
+	// it fits too FEW runes, which the elision-tightness check catches.
+	@(private = "file")
+	Seam_Box :: struct {
+		x, y, w, h: f32,
+		what:       string,
+		inset:      bool, // a label area inside a control's padding, not the control
+	}
+
+	@(private = "file")
+	chrome_seam_test :: proc() -> int {
+		bad := 0
+		cs_chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		fmt.println("chromeseamtest:")
+		// The default allocator: the loop below frees the temp allocator per frame.
+		W300 := strings.repeat("W", 300)
+		defer delete(W300)
+		W300LOG := strings.concatenate({W300, ".log"})
+		defer delete(W300LOG)
+		NAMES := [?]string {
+			"日本語のファイル名テスト.txt",
+			"😀 emoji notes.md",
+			"שלום עולם.txt",
+			W300LOG,
+			"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii.txt",
+			"config.json",
+		}
+		Scene :: enum {Editor, Find, Menu, Palette}
+		for width in ([]i32{640, 1280}) {
+			h: Headless_Gpu
+			if !headless_gpu_init(&h, width, 720, "chromeseamtest") {return bad + 1}
+			defer headless_gpu_destroy(&h)
+			for dpi in ([]u32{96, 120, 144, 192}) {
+				h.window.dpi = dpi
+				for scene in Scene {
+					app: App
+					menu_init(&app.menu)
+					app.settings = settings_default()
+					g_theme = theme_dark()
+					for n in NAMES {
+						c := make([]u8, 5);copy(c, transmute([]u8)string("data\n"))
+						d := new(Document);d^ = doc_from_content(c, n, .UTF8)
+						app_add(&app, d)
+					}
+					app_activate(&app, 3) // the 300-character W name: the status bar's longest
+					rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
+					active_render_ctx = &rc
+					BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+					metrics_recompute(&rc)
+					doc := app_active(&app)
+					Wf, Hf := f32(width), f32(720)
+					// The frame WITHOUT the overlay, for Menu and Palette: what is
+					// under a dropdown or the palette is not the overlay's text, and
+					// its glyphs legitimately run under the overlay's edge. Those are
+					// subtracted below, as a multiset of identical instances.
+					base := make(map[plat.Text_Instance]int, 256, context.temp_allocator)
+					if scene == .Menu || scene == .Palette {
+						bg := make([dynamic]plat.Text_Instance, context.temp_allocator)
+						render_frame(&rc, false)
+						plat.draw_capture(&bg)
+						render_frame(&rc, false)
+						plat.draw_capture(nil)
+						for g in bg {base[g] += 1}
+					}
+					switch scene {
+					case .Editor:
+					case .Find:
+						find_open(doc, true, true)
+						for r in "Wii 日本" {find_input_rune(doc, r)}
+						append(&doc.find.replace, ..transmute([]u8)string("WWWW iiii"))
+						find_wait(doc)
+					case .Menu:
+						vi := -1
+						for m, i in menus {if m.title == "View" {vi = i}}
+						menu_open_at(&app, vi)
+					case .Palette:
+						palette_open(&app)
+						for r in "e" {palette_input_rune(&app, r)}
+					}
+					glyphs := make([dynamic]plat.Text_Instance, context.temp_allocator)
+					render_frame(&rc, false) // warm: fills the atlas
+					plat.draw_capture(&glyphs)
+					render_frame(&rc, false)
+					plat.draw_capture(nil)
+
+					boxes := make([dynamic]Seam_Box, context.temp_allocator)
+					label_boxes := make([dynamic]int, context.temp_allocator) // indices that must hold ink
+					tight_bad := 0
+					switch scene {
+					case .Editor:
+						TL := tabs_layout(&app, &h.window, &h.text, Wf)
+						for r in TL.tabs {
+							if !r.drawn {continue}
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{r.x, 0, r.close_x - r.x, TAB_STRIP_H, fmt.tprintf("tab %d label", r.slot), false})
+							append(&boxes, Seam_Box{r.close_x, 0, r.x + r.w - r.close_x, TAB_STRIP_H, fmt.tprintf("tab %d close", r.slot), false})
+							// Elision tightness: a fitted label keeps every rune that fits.
+							full := tab_label(&app, app.docs[r.slot])
+							if r.title != full {
+								budget := tab_label_budget(r.w)
+								widest := f32(0)
+								for ru in full {
+									rb, rn := utf8.encode_rune(ru)
+									widest = max(widest, chrome_text_w(&h.text, string(rb[:rn]), UI_PX))
+								}
+								if budget - chrome_text_w(&h.text, r.title, UI_PX) >= widest {tight_bad += 1}
+							}
+						}
+						if MENU_BAR_SHOWN {
+							for _, i in menus {
+								x0, x1 := menu_title_rect(&h.text, i)
+								if x1 > Wf {continue}
+								append(&label_boxes, len(boxes))
+								append(&boxes, Seam_Box{x0, TAB_STRIP_H, x1 - x0, MENU_BAR_H, fmt.tprintf("menu title %d", i), false})
+							}
+						}
+						cbuf: [STATUS_CELL_MAX]ui.Button
+						L := status_bar_layout(&app, doc, &h.text, Wf, Hf, &cbuf)
+						// The cell's LABEL area, inset by its padding on both sides
+						// (ui.Button pads symmetrically): a label sized short by its
+						// producer runs into the padding long before the next cell.
+						for c, k in L.cells {
+							inset := c.tx - c.x
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{c.tx, c.y, c.w - 2 * inset, c.h, fmt.tprintf("status cell %d %q", k, c.label), true})
+						}
+					case .Find:
+						sc := find_scope(&app)
+						cbuf: [FIND_CTL_MAX]Find_Ctl
+						for c, k in find_controls(doc, &h.text, Wf, sc, &cbuf) {
+							append(&boxes, Seam_Box{c.x, c.y, c.w, c.h, fmt.tprintf("find control %d %q", k, c.label), false})
+						}
+						abuf: [8]Find_Action
+						for a, k in find_actions(doc, &h.text, Wf, abuf[:]) {
+							inset := a.tx - a.x
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{a.tx, a.y, a.w - 2 * inset, a.h, fmt.tprintf("find action %d %q", k, a.label), true})
+						}
+						for row in 0 ..= 1 {
+							f := find_field(doc, &h.text, Wf, sc, row)
+							append(&label_boxes, len(boxes))
+							append(&boxes, Seam_Box{f.x, f.y, f.w, f.h, fmt.tprintf("find field %d", row), false})
+						}
+					case .Menu:
+						L := menu_layout(&h.text, &app, Wf, Hf)
+						append(&label_boxes, len(boxes))
+						append(&boxes, Seam_Box{L.x0, L.y0, L.w, L.h, "View dropdown", false})
+					case .Palette:
+						L := palette_layout(&app, Wf, Hf)
+						append(&label_boxes, len(boxes))
+						append(&boxes, Seam_Box{L.x0, L.y0, L.w, L.h, "palette panel", false})
+					}
+
+					// The check: no glyph overlaps a box it is not inside (1 px of
+					// anti-aliasing allowed), and every label box holds ink.
+					straddles := 0
+					first := ""
+					inked := make([]int, len(boxes), context.temp_allocator)
+					for g in glyphs {
+						if g.size.x <= 0 || g.size.y <= 0 {continue}
+						if n, under := base[g]; under && n > 0 {
+							base[g] = n - 1 // drawn under the overlay, not by it
+							continue
+						}
+						gx0, gy0, gx1, gy1 := g.pos.x, g.pos.y, g.pos.x + g.size.x, g.pos.y + g.size.y
+						for b, bi in boxes {
+							ov := gx0 < b.x + b.w && gx1 > b.x && gy0 < b.y + b.h && gy1 > b.y
+							if !ov {continue}
+							// An inset label box allows 2 px: a final glyph's ink (its
+							// black box plus anti-aliasing) can overhang its advance.
+							tol := f32(2) if b.inset else f32(1)
+							in_x := gx0 >= b.x - tol && gx1 <= b.x + b.w + tol
+							in_y := gy0 >= b.y - 1 && gy1 <= b.y + b.h + 1
+							if in_x && in_y {
+								inked[bi] += 1
+							} else if in_y || !in_x {
+								// Vertical overhang alone (a descender below a short row
+								// box) is not a seam; running out sideways is.
+								if !in_x {
+									straddles += 1
+									if first == "" {first = fmt.tprintf("%s: glyph x %.0f..%.0f vs box %.0f..%.0f", b.what, gx0, gx1, b.x, b.x + b.w)}
+								}
+							}
+						}
+					}
+					empty := 0
+					for bi in label_boxes {if inked[bi] == 0 {empty += 1;if first == "" {first = fmt.tprintf("%s holds no glyph", boxes[bi].what)}}}
+					ok := straddles == 0 && empty == 0 && tight_bad == 0 && len(boxes) > 0
+					cs_chk(&bad, ok, fmt.tprintf("%4d px @%3d%% %-7v: %d boxes, %d glyphs, %d straddling, %d empty label boxes, %d loose elisions%s%s", width, dpi * 100 / 96, scene, len(boxes), len(glyphs), straddles, empty, tight_bad, " -- " if first != "" else "", first))
+					active_render_ctx = nil
+					app_destroy(&app)
+					free_all(context.temp_allocator)
+				}
+			}
+		}
+		return bad
+	}
+
+	// LINEICONTEST (Hearth batch 2, UI spec §2.6). The icons are atlas entries under the
+	// reserved .Icon set, rasterised on the CPU by ui.icon_raster. What this checks
+	// is the seam between that raster and the atlas, on a real device:
+	//   - each of the 22 at 16/20/24/28 px is a miss once and a hit after;
+	//   - the key carries px: 16 and 20 are two entries with two UV rects;
+	//   - a steady frame rasterises nothing;
+	//   - the drawn quad is the raster's size, at a whole-pixel origin;
+	//   - the atlas bytes the 22 cost at one size (spec: <= 8 KB at 16 px).
+	// The raster geometry itself (coverage inside the box, stroke weight) is
+	// `odin test src\ui`'s. NEWTPAD_ICON_SHEET=<path.bmp> writes the picture of
+	// all 22 at 16 px, dark band over light band.
+	@(private = "file")
+	icon_test :: proc() -> int {
+		bad := 0
+		ic_chk :: proc(bad: ^int, ok: bool, label: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
+		}
+		fmt.println("lineicontest:")
+		W, H :: i32(16 + 22 * 32), i32(160)
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "lineicontest") {return 1}
+		defer headless_gpu_destroy(&h)
+		old_theme := g_theme
+		defer g_theme = old_theme
+
+		SIZES :: [4]f32{16, 20, 24, 28}
+		// 1. Miss once, hit after, a distinct entry per px.
+		r0 := g_icon_rasters
+		plat.text_frame_begin(&h.gfx, &h.text)
+		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+		dl: rd.Draw_List
+		rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+		g_theme = theme_dark()
+		misses_before := 0
+		for px in SIZES {
+			for i in 0 ..< ui.ICON_SPEC_COUNT {
+				if _, ok := plat.text_icon_cached(&h.text, u16(i), px); !ok {misses_before += 1}
+			}
+		}
+		ic_chk(&bad, misses_before == 4 * ui.ICON_SPEC_COUNT, fmt.tprintf("a fresh atlas holds none of the 22 at any size (%d misses of %d)", misses_before, 4 * ui.ICON_SPEC_COUNT))
+		quad_ok := true
+		for px, si in SIZES {
+			for i in 0 ..< ui.ICON_SPEC_COUNT {
+				n0 := len(dl.glyphs)
+				drawn := icon_draw(&dl, ui.Icon_Id(i), 8.4 + f32(i) * 32, 10.6 + f32(si) * 34, px, g_theme[.Text_Primary])
+				if drawn != px || len(dl.glyphs) != n0 + 1 {quad_ok = false;continue}
+				q := dl.glyphs[n0]
+				// Whole-pixel origin and the raster's own size: a fractional origin
+				// would resample the 1.5 px strokes the raster was made to keep.
+				if q.size != {px, px} || q.pos.x != f32(int(q.pos.x)) || q.pos.y != f32(int(q.pos.y)) {quad_ok = false}
+			}
+		}
+		rasters := g_icon_rasters - r0
+		ic_chk(&bad, rasters == 4 * ui.ICON_SPEC_COUNT, fmt.tprintf("first frame: each (icon, px) rasterised exactly once (%d rasters)", rasters))
+		ic_chk(&bad, quad_ok, "every drawn quad is px x px at a whole-pixel origin")
+		hits := 0
+		for px in SIZES {
+			for i in 0 ..< ui.ICON_SPEC_COUNT {
+				if _, ok := plat.text_icon_cached(&h.text, u16(i), px); ok {hits += 1}
+			}
+		}
+		ic_chk(&bad, hits == 4 * ui.ICON_SPEC_COUNT, fmt.tprintf("after it, all %d are atlas hits", hits))
+		g16, _ := plat.text_icon_cached(&h.text, u16(ui.Icon_Id.Search), 16)
+		g20, _ := plat.text_icon_cached(&h.text, u16(ui.Icon_Id.Search), 20)
+		ic_chk(&bad, g16.uv_min != g20.uv_min && g16.w == 16 && g20.w == 20, fmt.tprintf("the key carries px: search@16 and search@20 are two entries (%v vs %v, w %d/%d)", g16.uv_min, g20.uv_min, g16.w, g20.w))
+		rd.flush(&dl)
+		plat.gfx_end_frame(&h.gfx, 0)
+
+		// 2. A steady frame rasterises nothing.
+		r1 := g_icon_rasters
+		plat.text_frame_begin(&h.gfx, &h.text)
+		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+		rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+		for px, si in SIZES {
+			for i in 0 ..< ui.ICON_SPEC_COUNT {
+				icon_draw(&dl, ui.Icon_Id(i), 8 + f32(i) * 32, 10 + f32(si) * 34, px, g_theme[.Text_Primary])
+			}
+		}
+		rd.flush(&dl)
+		plat.gfx_end_frame(&h.gfx, 0)
+		ic_chk(&bad, g_icon_rasters == r1, fmt.tprintf("a steady frame rasterises nothing (%d new)", g_icon_rasters - r1))
+		entries, _ := plat.text_atlas_use(&h.text, .Icon)
+		bytes16 := ui.ICON_SPEC_COUNT * 16 * 16
+		ic_chk(&bad, bytes16 <= 8 * 1024, fmt.tprintf("the 22 at 16 px cost %d atlas bytes (spec: <= 8 KB); %d .Icon entries at four sizes", bytes16, entries))
+
+		// 3. The picture: 22 at 16 px, dark band then light band, and ink in each.
+		plat.text_frame_begin(&h.gfx, &h.text)
+		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+		rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+		ink_ok := true
+		for th, b in ([2]Theme{theme_dark(), theme_light()}) {
+			g_theme = th
+			y0 := f32(b) * 80
+			rd.rect(&dl, plat.Quad{pos = {0, y0}, size = {f32(W), 80}, color = g_theme[.Bg_Base]})
+			for i in 0 ..< ui.ICON_SPEC_COUNT {
+				x := 16 + f32(i) * 32
+				col := g_theme[.Text_Primary]
+				if ui.Icon_Id(i) == .Alert {col = g_theme[.Danger]}
+				icon_draw(&dl, ui.Icon_Id(i), x, y0 + 16, 16, col)
+				icon_draw(&dl, ui.Icon_Id(i), x, y0 + 44, 16, g_theme[.Text_Muted])
+			}
+		}
+		rd.flush(&dl)
+		plat.gfx_end_frame(&h.gfx, 0)
+		px_, _ := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+		// Ink: every icon's 16x16 box in the dark band differs from the band's
+		// background somewhere. An icon that drew nothing (a zero glyph, a lost
+		// UV) would be a blank box.
+		blank := 0
+		for i in 0 ..< ui.ICON_SPEC_COUNT {
+			x0, y0 := 16 + i * 32, 16
+			bg := px_[(2 * int(W) + 2) * 4:][:3]
+			found := false
+			for y in y0 ..< y0 + 16 {
+				for x in x0 ..< x0 + 16 {
+					p := px_[(y * int(W) + x) * 4:][:3]
+					if abs(int(p[0]) - int(bg[0])) + abs(int(p[1]) - int(bg[1])) + abs(int(p[2]) - int(bg[2])) > 60 {found = true}
+				}
+			}
+			if !found {blank += 1;ink_ok = false}
+		}
+		ic_chk(&bad, ink_ok, fmt.tprintf("every one of the 22 puts ink on the screen at 16 px (%d blank)", blank))
+		if sheet := os.get_env("NEWTPAD_ICON_SHEET", context.temp_allocator); sheet != "" {
+			wrote := bmp_write(sheet, px_, int(W), int(H))
+			fmt.printfln("  icon sheet -> %s (%v)", sheet, wrote)
+		}
+		return bad
+	}
+
 	// One mdperftest fixture, measured end to end: build the document from `src`,
 	// warm the caches, then time N steady-state scroll frames and print the five
 	// means. Returns the failure count.
@@ -22307,6 +22852,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			cur.quad_clamped,
 			"" if cur.text_clamped == 0 && cur.quad_clamped == 0 else "FAIL - MAX_TEXT_INSTANCES/MAX_QUADS dropped geometry; the frame on screen is incomplete",
 		)
+		// Hearth batch 2: the chrome width cache on a steady frame (every chrome
+		// string is measured each frame; a steady frame should measure nothing
+		// new), and what the chrome faces and the icons hold in the atlas.
+		{
+			chrome_w_reset_stats()
+			for _ in 0 ..< 20 {
+				free_all(context.temp_allocator)
+				render_frame(&rc, false)
+			}
+			hits, misses, rotations, entries := chrome_w_stats()
+			rate := 100 * f64(hits) / f64(max(1, hits + misses))
+			fmt.println("--- chrome text (Hearth batch 2) ---")
+			fmt.printfln("  width cache, 20 frames : %d hits, %d misses (%.2f%% hit), %d rotations, %d entries", hits, misses, rate, rotations, entries)
+			for set in ([]plat.Font_Set{.UI, .UI_Semibold, .Icon, .Doc}) {
+				n, shelf := plat.text_atlas_use(&h.text, set)
+				fmt.printfln("  atlas entries %-12v : %d (packer high-water y %d of %d)", set, n, shelf, plat.text_atlas_dim(&h.text))
+			}
+		}
 		fmt.printfln("  text  stream digest    : 0x%016x", cur.text_digest)
 		fmt.printfln("  quad  stream digest    : 0x%016x", cur.quad_digest)
 		fmt.printfln("  frame stream digest    : 0x%016x", cur.frame_digest)
@@ -24757,7 +25320,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	sl_cell :: proc(d: ^Document, mt: ^plat.Text) -> string {
 		a: App
 		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(&a, d, mt, 1280, 900, 7, &buf)
+		L := status_bar_layout(&a, d, mt, 1280, 900, &buf)
 		if len(L.cells) == 0 {return ""}
 		return L.cells[0].label
 	}
@@ -25172,7 +25735,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	@(private = "file")
 	pm_has_cell :: proc(a: ^App, d: ^Document, mt: ^plat.Text, label: string) -> bool {
 		buf: [STATUS_CELL_MAX]ui.Button
-		L := status_bar_layout(a, d, mt, 1280, 900, 7, &buf)
+		L := status_bar_layout(a, d, mt, 1280, 900, &buf)
 		for c in L.cells {if strings.trim_space(c.label) == label {return true}}
 		return false
 	}
@@ -26663,8 +27226,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fk_chk(&bad, resolve_key(.V, true, false, .Find) == .Find_Paste, fmt.tprintf("Find: Ctrl+V -> .Find_Paste (got %v)", resolve_key(.V, true, false, .Find)))
 			// Unmodified Delete never fell through (resolve_key's fallback needs
 			// ctrl or alt), and it must still not -- asserted so the claim in the
-			// bug report is checked rather than reasoned about.
-			fk_chk(&bad, resolve_key(.Delete, false, false, .Find) == .None, "Find: bare Delete -> .None")
+			// bug report is checked rather than reasoned about. Since Hearth batch 2
+			// it is the FIELD's Delete (the rune after the query's caret), which
+			// cannot reach the document.
+			fk_chk(&bad, resolve_key(.Delete, false, false, .Find) == .Field_Delete, fmt.tprintf("Find: bare Delete -> .Field_Delete, never the editor's (got %v)", resolve_key(.Delete, false, false, .Find)))
 			// The fallback that has to survive.
 			Kept :: struct {
 				key:       plat.Key,
@@ -27287,12 +27852,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//    hairline double-draw stays the answer for .UI and .Doc. This
 				//    is the regression the brief calls out: a caller that switched
 				//    blindly to text_styled_set must get the same set back here.
-				for s in ([]plat.Font_Set{.UI, .Doc}) {
-					for st in ([]plat.Font_Style{.Bold, .Italic, .Bold_Italic}) {
-						fnt_chk(bad, plat.text_styled_set(&t, s, st) == s, fmt.tprintf("%v has no real %v face: styled_set returns %v itself", s, st, s))
-						fnt_chk(bad, !plat.text_has_style(&t, s, st), fmt.tprintf("...and text_has_style(%v, %v) is false, so synthetic emphasis stays", s, st))
-					}
+				for st in ([]plat.Font_Style{.Bold, .Italic, .Bold_Italic}) {
+					fnt_chk(bad, plat.text_styled_set(&t, .Doc, st) == .Doc, fmt.tprintf(".Doc has no real %v face: styled_set returns .Doc itself", st))
+					fnt_chk(bad, !plat.text_has_style(&t, .Doc, st), fmt.tprintf("...and text_has_style(.Doc, %v) is false, so synthetic emphasis stays", st))
 				}
+				// .UI left the grid in Hearth batch 2: it is proportional, and its one
+				// styled member is the 600 weight (.UI_Semibold, spec §2.5). Bold and
+				// Bold_Italic resolve to it; there is no chrome italic.
+				fnt_chk(bad, plat.text_styled_set(&t, .UI, .Bold) == .UI_Semibold, fmt.tprintf(".UI's Bold is its semibold member (got %v)", plat.text_styled_set(&t, .UI, .Bold)))
+				fnt_chk(bad, plat.text_styled_set(&t, .UI, .Bold_Italic) == .UI_Semibold, "...and Bold_Italic degrades to it")
+				fnt_chk(bad, plat.text_styled_set(&t, .UI, .Italic) == .UI && !plat.text_has_style(&t, .UI, .Italic), ".UI has no italic: styled_set returns .UI itself")
 			}
 			t: plat.Text
 			if !plat.text_load_faces(&t) {
@@ -27333,7 +27902,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// 0.5859 BOTH land on 9px at 16px -- so measuring the width
 					// here made every one of these checks compare 9.000 to
 					// 9.000 and two of them failed for that reason alone.
-					fnt_chk(&bad, ui_before == doc_before, fmt.tprintf("both sets start on one family (ui em %.4f == doc em %.4f)", ui_before, doc_before))
+					// Since Hearth batch 2 the chrome starts on its OWN family (Segoe
+					// UI Variable Text), so the precondition is that they differ;
+					// what follows still proves each moves without the other.
+					fnt_chk(&bad, ui_before != doc_before, fmt.tprintf("the chrome and the document start on different families (ui em %.4f, doc em %.4f)", ui_before, doc_before))
 
 					plat.text_load_family(&t, alt, .Regular, .UI)
 					ui_alt := plat.text_char_em(&t, .UI)
@@ -28015,11 +28587,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				reflow_col      = 72,
 				font_family     = "Courier New",
 				font_style      = .Italic,
-				// Non-default and different from font_family, so the round-trip
-				// covers the chrome family AND cannot pass by the two being
-				// confused for one another in the save format's argument order.
-				ui_font_family  = "Cascadia Code",
-				split_frac      = 0.25, // non-zero, non-default, exact in binary float (survives %.4f round-trip)
+				split_frac     = 0.25, // non-zero, non-default, exact in binary float (survives %.4f round-trip)
 				// Same rule again, and it applies to every enum whose default IS its
 				// zero value: .Full is both, so leaving this unset would compare equal
 				// on both sides whether or not the field is written or read at all.
@@ -28030,7 +28598,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			settings_save(w)
 			r := settings_load()
 			ok := r == w
-			fmt.printfln("round-trip: restore=%v wrap=%v font=%d zoom=%d family=%q ui=%q style=%v  %s", r.restore_session, r.wrap_default, r.font_size, r.zoom_pct, r.font_family, r.ui_font_family, r.font_style, "OK" if ok else "FAIL")
+			fmt.printfln("round-trip: restore=%v wrap=%v font=%d zoom=%d family=%q style=%v  %s", r.restore_session, r.wrap_default, r.font_size, r.zoom_pct, r.font_family, r.font_style, "OK" if ok else "FAIL")
 			if !ok {bad += 1}
 
 			// An empty family must normalise on the way out, not persist as blank —
@@ -28041,6 +28609,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bok := blank.font_family == "Consolas"
 			fmt.printfln("blank family normalises to %q  %s", blank.font_family, "OK" if bok else "FAIL")
 			if !bok {bad += 1}
+
+			// THE INTERFACE FONT SETTING IS GONE (Hearth batch 2, spec §2.5): an
+			// old file's `ui_font_family` line loads as though it were absent, and
+			// a save no longer writes the key.
+			{
+				body := settings_serialize(w)
+				nokey := !strings.contains(body, "ui_font_family")
+				path, pok := settings_path()
+				same := false
+				if pok {
+					old := strings.concatenate({body, "ui_font_family Cascadia Code\n"}, context.temp_allocator)
+					_ = os.write_entire_file(path, transmute([]u8)old)
+					same = settings_load() == w
+				}
+				fok := nokey && same
+				fmt.printfln("ui_font_family is ignored on load (%v) and not written (%v)  %s", same, nokey, "OK" if fok else "FAIL")
+				if !fok {bad += 1}
+			}
 
 			// An out-of-range font size on disk must clamp, not propagate.
 			settings_save(Settings{restore_session = true, font_size = 9999})
@@ -28213,8 +28799,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						return "tab_width"
 					case .Reflow_Col:
 						return "reflow_col"
-					case .Ui_Font:
-						return "ui_font_family"
 					case .Gutter:
 						return "gutter"
 					case .Caret_Blink:
@@ -29314,8 +29898,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				dx, dy, dw, _ := menu_dropdown_rect(&t, &fa, W, H)
 				items := menu_items(&fa)
 				pad, gutter := sx(MENU_CONTENT_PAD_96), menu_gutter(items)
-				cw := plat.text_char_width(&t, UI_PX)
-				lw := f32(plat.text_cells(&t, transmute([]u8)long, 0)) * cw
+				// MEASURED in the chrome face (Hearth batch 2), not cells x an advance.
+				lw := chrome_text_w(&t, long, UI_PX)
 				ri := -1
 				ry := dy + sx(1)
 				for it, i in items {
@@ -39695,6 +40279,77 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				fmt.printfln("  dpi %3d (x%.2f)  strip %5.0f want %5.0f   margin %4.0f want %4.0f   titlebar_h %5.0f  %s", dpi, s, TAB_STRIP_H, want_strip, TEXT_MARGIN_X, want_menu, tb, "OK" if ok else "FAIL")
 			}
 			fmt.printfln("single-scaling: %d failures", sq_bad)
+
+			// --- THE CHROME TYPE SIZES (Hearth batch 2, spec §2.5) -------------------
+			//
+			// Every chrome size is round(size * scale) at 100-200%: 12 caption, 13
+			// body, 14 row label, 15 query, 16 sheet title, 18 section title. Read
+			// back through chrome_size, the one place a draw asks, so a size that
+			// metrics_recompute forgot (or scaled twice) shows up as the number a
+			// label is actually drawn at.
+			fmt.println("--- chrome type sizes: px = round(size * scale) ---")
+			cs_bad := 0
+			for dpi in ([]u32{96, 120, 144, 168, 192}) {
+				w: plat.Window
+				w.dpi = dpi
+				rc := Render_Ctx{window = &w, text = &t}
+				metrics_recompute(&rc)
+				s := f32(dpi) / 96
+				line := fmt.tprintf("  dpi %3d (x%.2f) ", dpi, s)
+				ok := true
+				for want96, size in ([ui.Text_Size]f32{.Caption = 12, .Body = 13, .Body_Strong = 13, .Row = 14, .Query = 15, .Title = 16, .Heading = 18}) {
+					px, set := chrome_size(size)
+					want := f32(int(want96 * s + 0.5))
+					strong := size == .Title || size == .Heading || size == .Body_Strong
+					if px != want || (set == .UI_Semibold) != strong {ok = false}
+					line = fmt.tprintf("%s %v=%.0f", line, size, px)
+				}
+				if !ok {cs_bad += 1}
+				fmt.printfln("%s  %s", line, "OK" if ok else "FAIL")
+			}
+			fmt.printfln("chrome type sizes: %d failures", cs_bad)
+			bad += cs_bad
+
+			// --- THE CHROME FACE RESOLVES, AND FALLS BACK -------------------------
+			//
+			// .UI is Segoe UI Variable Text where the system has it; forcing that
+			// family missing (the Windows 10 case, on Windows 11) must land on Segoe
+			// UI -- not on Consolas, which is the floor for a system with no Segoe at
+			// all. Both are checked through what the chain MEASURES as well as the
+			// name it reports: "i" narrower than "W" is proportional, and the two
+			// faces give different widths for the same word.
+			{
+				fam, variable := plat.text_ui_face(&t)
+				wi := plat.text_measure(&t, "iiii", 13)
+				ww := plat.text_measure(&t, "WWWW", 13)
+				ok := fam != "" && fam != "Consolas" && wi < ww
+				if !ok {bad += 1}
+				fmt.printfln("  .UI resolves to %q (variable=%v): iiii=%.1f WWWW=%.1f  %s", fam, variable, wi, ww, "OK" if ok else "FAIL")
+				word := "Settings and Window"
+				wv := plat.text_measure(&t, word, 13)
+
+				ft: plat.Text
+				ft.ui_pref = "Newtpad Missing Family Sans"
+				if plat.text_load_faces(&ft) {
+					ffam, fvar := plat.text_ui_face(&ft)
+					fi := plat.text_measure(&ft, "iiii", 13)
+					fw := plat.text_measure(&ft, "WWWW", 13)
+					fword := plat.text_measure(&ft, word, 13)
+					// The two families are metric-compatible (the word measures the
+					// same in both), so the advances cannot tell them apart. The
+					// RASTER can: the same letter's coverage differs between two
+					// faces and is identical within one.
+					_, _, _, cv := plat.text_glyph_coverage_probe(&t, 'g', 40, .UI)
+					_, _, _, cf := plat.text_glyph_coverage_probe(&ft, 'g', 40, .UI)
+					_, _, _, cv2 := plat.text_glyph_coverage_probe(&t, 'g', 40, .UI)
+					fok := ffam == "Segoe UI" && !fvar && fi < fw && cv != cf && cv == cv2
+					if !fok {bad += 1}
+					fmt.printfln("  forced missing -> %q (variable=%v): iiii=%.1f WWWW=%.1f, %q %.1f vs %.1f; 'g'@40 coverage %d vs %d (a different face)  %s", ffam, fvar, fi, fw, word, fword, wv, cf, cv, "OK" if fok else "FAIL")
+				} else {
+					bad += 1
+					fmt.println("  FAIL forced-missing text_load_faces returned false")
+				}
+			}
 			// Leave the globals at 96 DPI so later modes in the same process aren't
 			// affected by whatever the loop last set.
 			{
@@ -46365,27 +47020,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			{
 				pt: plat.Text
 				if plat.text_load_faces(&pt) {
-					cwp := plat.text_char_width(&pt, UI_PX)
-					cws := plat.text_char_width(&pt, UI_SMALL_PX)
-					widest_label := 0
+					// MEASURED in the chrome face (Hearth batch 2): label, category
+					// and chord widths in pixels, not character counts.
+					widest_label := f32(0)
+					wname := ""
 					for c in Command_Id {
 						if !command_in_palette(c) {continue}
-						if n := len(command_table[c].title); n > widest_label {widest_label = n}
+						if n := plat.text_measure(&pt, command_table[c].title, UI_PX); n > widest_label {widest_label, wname = n, command_table[c].title}
 					}
-					need :=
-						sx(16) +
-						f32(widest_label) * cwp +
-						sx(16) +
-						f32(palette_widest_category()) * cws +
-						sx(16) +
-						f32(palette_widest_chord()) * cws +
-						sx(16)
+					need := sx(16) + widest_label + sx(16) + palette_widest_category(&pt) + sx(16) + palette_widest_chord(&pt) + sx(16)
 					l := palette_layout(&a, 1920, 1080)
 					okw := l.w >= need
 					if !okw {bad += 1}
 					fmt.printfln(
-						"  %-6s the palette fits its widest row: %.0f wide, needs %.0f (label %d chars, category %d, chord %d)",
-						"ok" if okw else "FAIL", l.w, need, widest_label, palette_widest_category(), palette_widest_chord(),
+						"  %-6s the palette fits its widest row: %.0f wide, needs %.0f (label %.0f px %q, category %.0f, chord %.0f)",
+						"ok" if okw else "FAIL", l.w, need, widest_label, wname, palette_widest_category(&pt), palette_widest_chord(&pt),
 					)
 				}
 			}
@@ -49517,6 +50166,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("rowbudgettest", bad)
 		}
 
+		if os.args[1] == "chromefieldtest" {
+			return mode_done("chromefieldtest", chrome_field_test())
+		}
+		// `icontest` was already the APP icon's test (the .ico resource), so the
+		// line icons' is `lineicontest`.
+		if os.args[1] == "chromeseamtest" {
+			return mode_done("chromeseamtest", chrome_seam_test())
+		}
+		if os.args[1] == "lineicontest" {
+			return mode_done("lineicontest", icon_test())
+		}
 		if os.args[1] == "metricstest" {
 			bad := 0
 			mt_chk :: proc(bad: ^int, ok: bool, label: string) {
@@ -50082,8 +50742,27 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				buf: [STATUS_CELL_MAX]ui.Button
 				by := H - doc_bottom_bar_h(&sd) * 0.5 // the bar's vertical middle
 
+				// -- 0. the slot padding is one digit wide (Hearth batch 2) -----------
+				//
+				// The numeric slots pad with FIGURE SPACE now that the bar is Segoe UI:
+				// a space is about half a digit there, so space padding stopped holding
+				// a cell's width as a digit was added. The whole scheme rests on two
+				// measurements -- every digit one advance (spec §2.5: Segoe UI's
+				// figures are tabular) and U+2007 that same advance -- so assert them
+				// on the face actually loaded, at the bar's own size.
+				{
+					d0 := chrome_text_w(&mt, "0", UI_SMALL_PX)
+					fs := chrome_text_w(&mt, STATUS_FIGURE_SPACE, UI_SMALL_PX)
+					same := true
+					for dch in ([]string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}) {
+						if chrome_text_w(&mt, dch, UI_SMALL_PX) != d0 {same = false}
+					}
+					sb_chk(&bad, same, fmt.tprintf("every digit is one advance in the chrome face (%.3f)", d0))
+					sb_chk(&bad, fs == d0, fmt.tprintf("U+2007 FIGURE SPACE is a digit's width (%.3f vs %.3f)", fs, d0))
+				}
+
 				// -- 1. the left group is three cells, and only one of them acts ------
-				L := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				L := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, L.left_n == 3, fmt.tprintf("the left group is 3 cells (%d)", L.left_n))
 				cmds := 0
 				for i in 0 ..< L.left_n {
@@ -50126,14 +50805,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					doc_index_start(&wd)
 					for !doc_index_done(&wd) && !doc_index_faulted(&wd) {time.sleep(time.Millisecond)}
 					ref: [STATUS_CELL_MAX]ui.Button
-					Lr := status_bar_layout(&a, &wd, &mt, W, H, cw, &ref)
+					Lr := status_bar_layout(&a, &wd, &mt, W, H, &ref)
 					moved, worst := 0, 0
 					// Caret positions straddling Col 9/10 and 99/100, on lines either
 					// side of Ln 9/10.
 					for pos in ([]int{0, 8, 9, 10, 98, 99, 100, 1200, 1210, 2100, 2110}) {
 						wd.cursor, wd.anchor = min(pos, wd.pt.length), min(pos, wd.pt.length)
 						pbuf: [STATUS_CELL_MAX]ui.Button
-						Lp := status_bar_layout(&a, &wd, &mt, W, H, cw, &pbuf)
+						Lp := status_bar_layout(&a, &wd, &mt, W, H, &pbuf)
 						if len(Lp.cells) != len(Lr.cells) {moved += 1; continue}
 						for c, i in Lp.cells {
 							if c.x != Lr.cells[i].x || c.w != Lr.cells[i].w {
@@ -50151,9 +50830,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// synthetic line count above the floor rather than a real 10k-line
 					// fixture, which would cost a second of indexing for one number.
 					wd.cursor = 0
-					n1 := status_bar_layout(&a, &wd, &mt, W, H, cw, &ref).cells[0].w
+					n1 := status_bar_layout(&a, &wd, &mt, W, H, &ref).cells[0].w
 					wd.nl_delta += 20000
-					n2 := status_bar_layout(&a, &wd, &mt, W, H, cw, &ref).cells[0].w
+					n2 := status_bar_layout(&a, &wd, &mt, W, H, &ref).cells[0].w
 					wd.nl_delta -= 20000
 					sb_chk(&bad, n2 > n1, fmt.tprintf("...and past the floor the Ln slot grows with the document (%.0f wide at 5 digits vs %.0f at the floor)", n2, n1))
 				}
@@ -50175,9 +50854,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// -- 3. the selection cell -------------------------------------------
 				sd.anchor, sd.cursor = 0, 11 // "alpha\nbeta\n"
-				L2 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				L2 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, L2.accent == 1, fmt.tprintf("the selection cell is the second, in accent (accent=%d)", L2.accent))
-				sb_chk(&bad, L2.cells[1].label == "  11 selected,  2 lines", fmt.tprintf("...and carries both numbers, right-aligned in their slots: %q", L2.cells[1].label))
+				sb_chk(&bad, L2.cells[1].label == "  11 selected,  2 lines", fmt.tprintf("...and carries both numbers, right-aligned in their slots: %q", L2.cells[1].label))
 				accents := 0
 				for _, i in L2.cells {
 					if i == L2.accent {accents += 1}
@@ -50187,14 +50866,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// more: the trailing \n terminates the second line rather than starting
 				// a third.
 				sd.anchor, sd.cursor = 0, 6 // "alpha\n"
-				L3 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
-				sb_chk(&bad, L3.cells[1].label == "   6 selected,  1 lines", fmt.tprintf("a selection ending on \\n does not gain a line: %q", L3.cells[1].label))
+				L3 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
+				sb_chk(&bad, L3.cells[1].label == "   6 selected,  1 lines", fmt.tprintf("a selection ending on \\n does not gain a line: %q", L3.cells[1].label))
 				// The dirty marker rides with the count it qualifies. §4 gives every tab
 				// a RESERVED dirty slot, so the fact is already on screen -- this is the
 				// one element of the bar §13's mockup does not account for, kept rather
 				// than removed as an unasked-for change.
 				sd.modified = true
-				Lm := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Lm := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, strings.has_suffix(Lm.cells[1].label, " *"), fmt.tprintf("a modified buffer marks the count cell: %q", Lm.cells[1].label))
 				sd.modified = false
 
@@ -50206,13 +50885,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{
 					sd.anchor, sd.cursor = 0, 1
 					sbuf: [STATUS_CELL_MAX]ui.Button
-					ref := status_bar_layout(&a, &sd, &mt, W, H, cw, &sbuf)
+					ref := status_bar_layout(&a, &sd, &mt, W, H, &sbuf)
 					refw := ref.cells[1].w
 					moved := 0
 					for n in ([]int{2, 9, 10, 11, 25, 30}) {
 						sd.cursor = min(n, sd.pt.length)
 						pbuf: [STATUS_CELL_MAX]ui.Button
-						Lp := status_bar_layout(&a, &sd, &mt, W, H, cw, &pbuf)
+						Lp := status_bar_layout(&a, &sd, &mt, W, H, &pbuf)
 						if Lp.cells[1].w != refw {moved += 1}
 					}
 					sb_chk(&bad, moved == 0, fmt.tprintf("the selection cell keeps its width as the selection grows (%d of 6 widths differed from %.0f)", moved, refw))
@@ -50228,13 +50907,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{
 					ed: Document
 					ed.kind = .Text
-					Le := status_bar_layout(&a, &ed, &mt, W, H, cw, &buf)
+					Le := status_bar_layout(&a, &ed, &mt, W, H, &buf)
 					sb_chk(&bad, Le.left_n == 2, fmt.tprintf("an empty buffer has no size cell (%d left cells)", Le.left_n))
 				}
 
 				// -- 5. `Saved` ------------------------------------------------------
 				app_note(&a, "Saved", .Success)
-				Ls := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Ls := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, Ls.success == Ls.left_n, fmt.tprintf("`Saved` is the right group's LEADING cell (success=%d, left_n=%d)", Ls.success, Ls.left_n))
 				sb_chk(&bad, Ls.success >= 0 && Ls.cells[Ls.success].label == "Saved", fmt.tprintf("...and says so: %q", Ls.cells[Ls.success].label if Ls.success >= 0 else ""))
 				sb_chk(&bad, len(Ls.cells) == len(L.cells) + 1, fmt.tprintf("...and is an extra cell, not a replacement (%d vs %d)", len(Ls.cells), len(L.cells)))
@@ -50242,7 +50921,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// it reads as already-expired -- the same trick app_notice_active's own
 				// comment describes, and it avoids a 1.5s sleep in a test.
 				a.notice_started = {}
-				Lx := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Lx := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, Lx.success < 0 && len(Lx.cells) == len(L.cells), fmt.tprintf("...and is gone once its 1.5s is up (success=%d, %d cells)", Lx.success, len(Lx.cells)))
 				// It is .Success, so it must NOT also be drawn as the centred .Info
 				// notice -- that would put "Saved" on the bar twice.
@@ -50258,7 +50937,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{
 					last_saved, last_any := -1, -1
 					for wpx := 1600; wpx >= 320; wpx -= 4 {
-						Ln := status_bar_layout(&a, &sd, &mt, f32(wpx), H, cw, &buf)
+						Ln := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &buf)
 						if Ln.success >= 0 {last_saved = wpx}
 						if len(Ln.cells) > Ln.left_n {last_any = wpx}
 					}
@@ -50280,16 +50959,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for k in ([]Tab_Kind{.Settings, .Font}) {
 						nk: Document
 						nk.kind = k
-						Lk := status_bar_layout(&a, &nk, &mt, W, H, cw, &buf)
+						Lk := status_bar_layout(&a, &nk, &mt, W, H, &buf)
 						sb_chk(&bad, Lk.err != "", fmt.tprintf("an error is visible on a %v tab too -- it belongs to the window, not the document", k))
 					}
 				}
-				Le := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+				Le := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 				sb_chk(&bad, Le.err == "Could not save: file is read-only", fmt.tprintf("the error holds the bar: %q", Le.err))
 				sb_chk(&bad, len(Le.cells) == 0, fmt.tprintf("...and no cell exists behind it (%d)", len(Le.cells)))
 				// So nothing is clickable there either -- the draw and the hit-test
 				// cannot disagree about cells that do not exist.
-				sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, cw, W - 40, by) == .None, "...so a click on the bar dispatches nothing")
+				sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, W - 40, by) == .None, "...so a click on the bar dispatches nothing")
 				// No timeout: §13 says "until dismissed", and a notice that expired on
 				// its own would drop a failure the user never saw.
 				a.notice_started = {}
@@ -50326,7 +51005,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// whose absence actually costs a user something.
 				{
 					sd.disk_changed = true
-					Lw := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					Lw := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					sb_chk(&bad, strings.contains(Lw.msg, "CHANGED ON DISK"), fmt.tprintf("the disk-changed warning reaches the bar: %q", Lw.msg))
 					sb_chk(&bad, Lw.warn, "...and colours the group as a warning")
 					// Placed after the left group, not on top of it.
@@ -50336,10 +51015,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// right group has to give way, and the bar is widest when something
 					// has gone wrong.
 					sd.recovered = true
-					Lr := status_bar_layout(&a, &sd, &mt, 700, H, cw, &buf)
+					Lr := status_bar_layout(&a, &sd, &mt, 700, H, &buf)
 					sd.recovered = false
 					sd.disk_changed = false
-					Lc := status_bar_layout(&a, &sd, &mt, 700, H, cw, &buf)
+					Lc := status_bar_layout(&a, &sd, &mt, 700, H, &buf)
 					sb_chk(&bad, len(Lr.cells) < len(Lc.cells), fmt.tprintf("a long warning drops right-group cells (%d with vs %d without)", len(Lr.cells), len(Lc.cells)))
 					// A clean document carries no WARNING. `(indexing N%)` is progress,
 					// not a warning, and a synthetic fixture never runs the indexer --
@@ -50353,11 +51032,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Sampled at both edges and the middle, because an off-by-one lives at
 				// an edge and nowhere else.
 				{
-					Lz := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					Lz := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					hits, misses := 0, 0
 					for c in Lz.cells {
 						for px in ([]f32{c.x, c.x + c.w * 0.5, c.x + c.w - 1}) {
-							if status_cell_at(&a, &sd, &mt, W, H, cw, px, by) == Command_Id(c.tag) {
+							if status_cell_at(&a, &sd, &mt, W, H, px, by) == Command_Id(c.tag) {
 								hits += 1
 							} else {
 								misses += 1
@@ -50384,7 +51063,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						for fcw in ([]f32{6.0, 6.6, 7.34, 8.13, 9.87}) {
 							for wpx := 320; wpx <= 1600; wpx += 3 {
 								fbuf: [STATUS_CELL_MAX]ui.Button
-								Lf := status_bar_layout(&a, &sd, &mt, f32(wpx), H, fcw, &fbuf)
+								Lf := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &fbuf)
 								for i in 1 ..< len(Lf.cells) {
 									if Lf.cells[i].x < Lf.cells[i - 1].x + Lf.cells[i - 1].w {
 										laps2 += 1
@@ -50404,7 +51083,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 					sb_chk(&bad, laps == 0, fmt.tprintf("no two cells overlap (%d overlapping pair(s))", laps))
 					// Above the bar is not a cell -- the editor owns that pixel.
-					sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, cw, Lz.cells[0].x + 2, H - doc_bottom_bar_h(&sd) - 4) == .None, "a click above the bar is not a cell")
+					sb_chk(&bad, status_cell_at(&a, &sd, &mt, W, H, Lz.cells[0].x + 2, H - doc_bottom_bar_h(&sd) - 4) == .None, "a click above the bar is not a cell")
 				}
 
 				// -- THE DRAW READS THE LABEL ORIGIN, NOT THE BOX ORIGIN ---------------
@@ -50429,8 +51108,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// STATUS draw left it green on the strength of the FIND BAR's.
 					// A weak assertion found by sabotaging the thing it names, which is
 					// the only way that class ever gets found.
-					good := strings.count(msrc, "rd.text(dl, c.label, c.tx, c.ty, UI_SMALL_PX,")
-					uses_x := strings.contains(msrc, "rd.text(dl, c.label, c.x,")
+					good := strings.count(msrc, "chrome_text(dl, c.label, c.tx, c.ty, UI_SMALL_PX,") // chrome_text since Hearth batch 2
+					uses_x := strings.contains(msrc, "(dl, c.label, c.x,")
 					sb_chk(&bad, good == 2 && !uses_x, fmt.tprintf("both ui.Button draws use the LABEL origin and the producer's baseline (%d of 2, box-origin=%v)", good, uses_x))
 					// ...and the two are genuinely different, or the check above is
 					// satisfied by a metric where pad happens to be zero.
@@ -50456,7 +51135,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					defer delete(seen)
 					last := -1
 					for wpx := 1600; wpx >= 320; wpx -= 4 {
-						Lw := status_bar_layout(&a, &sd, &mt, f32(wpx), H, cw, &buf)
+						Lw := status_bar_layout(&a, &sd, &mt, f32(wpx), H, &buf)
 						right := Lw.cells[Lw.left_n:]
 						if len(right) == last {continue}
 						last = len(right)
@@ -50468,16 +51147,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if s != lang && s != "-" {good = false}
 					}
 					sb_chk(&bad, good, fmt.tprintf("the language cell is the last to go as the window narrows (leading survivor seen: %v, language=%q)", seen[:], lang))
-					wide := status_bar_layout(&a, &sd, &mt, 1600, H, cw, &buf)
+					wide := status_bar_layout(&a, &sd, &mt, 1600, H, &buf)
 					rw := wide.cells[wide.left_n:]
 					sb_chk(&bad, len(rw) == 4 && len(rw[3].label) >= 3 && rw[3].label[:3] == "Tab", fmt.tprintf("Tab width is the rightmost cell, so it drops first (%q)", rw[3].label if len(rw) == 4 else ""))
 				}
 				// The line-ending cell toggles TO the other value, so clicking it twice
 				// returns where it started rather than sticking.
 				sd.eol = .LF
-				e1, ok1 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, cw, &buf))
+				e1, ok1 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, &buf))
 				sd.eol = .CRLF
-				e2, ok2 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, cw, &buf))
+				e2, ok2 := eol_cell(status_bar_layout(&a, &sd, &mt, W, H, &buf))
 				sb_chk(&bad, ok1 && ok2 && e1.tag != e2.tag, fmt.tprintf("the line-ending cell offers the OTHER value (%v then %v)", Command_Id(e1.tag), Command_Id(e2.tag)))
 				sb_chk(&bad, ok1 && e1.label == "LF" && ok2 && e2.label == "CRLF", fmt.tprintf("...and says which it currently is (%q then %q)", e1.label, e2.label))
 				sd.eol = .LF
@@ -50491,8 +51170,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sd.recovered = true
 					defer sd.recovered = false
 					nbuf: [STATUS_CELL_MAX]ui.Button
-					narrow := status_bar_layout(&a, &sd, &mt, 420, H, cw, &nbuf)
-					wide := status_bar_layout(&a, &sd, &mt, 1600, H, cw, &buf)
+					narrow := status_bar_layout(&a, &sd, &mt, 420, H, &nbuf)
+					wide := status_bar_layout(&a, &sd, &mt, 1600, H, &buf)
 					sb_chk(&bad, len(wide.cells) > len(narrow.cells), fmt.tprintf("a narrow window drops cells the wide one keeps (%d narrow vs %d wide)", len(narrow.cells), len(wide.cells)))
 					leaked := Command_Id.None
 					leak_x := f32(0)
@@ -50502,7 +51181,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							if k.tag == c.tag {still = true}
 						}
 						if still {continue}
-						if got := status_cell_at(&a, &sd, &mt, 420, H, cw, c.x + c.w * 0.5, by); got != .None {
+						if got := status_cell_at(&a, &sd, &mt, 420, H, c.x + c.w * 0.5, by); got != .None {
 							leaked, leak_x = got, c.x
 						}
 					}
@@ -50519,7 +51198,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						for c, i in L.cells {if c.label == label {return i}}
 						return -1
 					}
-					p0 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					p0 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					li := find_cell(p0, "Plain Text")
 					sb_chk(&bad, li >= 0 && Command_Id(p0.cells[li].tag) == .Set_File_Type, fmt.tprintf("a .txt of prose reads \"Plain Text\" and the cell opens File Type… (%d)", li))
 					before := make([dynamic]ui.Button, context.temp_allocator)
@@ -50529,7 +51208,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// setter writes the per-file store -- which this mode once did, for
 					// a "fixture.txt" in the working directory, into the real one.
 					doc_type_set(&sd, .Csv_Semicolon, .User)
-					p1 := status_bar_layout(&a, &sd, &mt, W, H, cw, &buf)
+					p1 := status_bar_layout(&a, &sd, &mt, W, H, &buf)
 					l1 := find_cell(p1, "CSV (semicolon)")
 					same := l1 >= 0 && len(p1.cells) - l1 - 1 == len(before) && len(before) >= 3
 					if same {
@@ -50548,7 +51227,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					defer doc_close(&cd)
 					cd.cursor, cd.anchor = 0, cd.pt.length
 					doc_insert_text(&cd, transmute([]u8)string("Dear diary, today was long.\n"))
-					p2 := status_bar_layout(&a, &cd, &mt, W, H, cw, &buf)
+					p2 := status_bar_layout(&a, &cd, &mt, W, H, &buf)
 					sb_chk(&bad, find_cell(p2, "CSV") >= 0, "typing prose over a sniffed CSV leaves the cell reading \"CSV\"")
 				}
 				return bad
@@ -50716,21 +51395,31 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// replaces, and the failure it caused is that a run of tabs whose
 				// names share a prefix all truncate to the SAME visible string.
 				{
+					// In PIXELS since Hearth batch 2 (the budget was a cell count).
 					long := "2026-07-27-batch-11-sync.md"
-					full := plat.text_cells(&txt, transmute([]u8)long, 0)
-					got := tab_elide(&txt, long, full - 6)
-					gb := transmute([]u8)got
-					ts_chk(&bad, plat.text_cells(&txt, gb, 0) <= full - 6, fmt.tprintf("elide fits the budget: %q is %d cells (max %d)", got, plat.text_cells(&txt, gb, 0), full - 6))
+					full := chrome_text_w(&txt, long, UI_PX)
+					budget := full - 40
+					got := tab_elide(&txt, long, budget)
+					gw := chrome_text_w(&txt, got, UI_PX)
+					ts_chk(&bad, gw <= budget + 0.01, fmt.tprintf("elide fits the budget: %q is %.1f px (max %.1f)", got, gw, budget))
 					ts_chk(&bad, strings.has_suffix(got, ".md"), fmt.tprintf("elide keeps the extension: %q", got))
 					ts_chk(&bad, strings.has_prefix(got, "2026"), fmt.tprintf("elide keeps the start: %q", got))
 					ts_chk(&bad, strings.contains(got, "…"), fmt.tprintf("elide marks the cut: %q", got))
 					// Two names sharing a long prefix must stay distinguishable --
 					// the property end-elision loses and the reason for the change.
-					a1 := tab_elide(&txt, "2026-07-27-batch-11-sync.md", 18)
-					a2 := tab_elide(&txt, "2026-07-27-batch-12-plan.md", 18)
+					a1 := tab_elide(&txt, "2026-07-27-batch-11-sync.md", 110)
+					a2 := tab_elide(&txt, "2026-07-27-batch-12-plan.md", 110)
 					ts_chk(&bad, a1 != a2, fmt.tprintf("two names sharing a prefix stay distinct: %q vs %q", a1, a2))
 					// A label that already fits is returned untouched.
-					ts_chk(&bad, tab_elide(&txt, "a.md", 40) == "a.md", "a label that fits is not elided")
+					ts_chk(&bad, tab_elide(&txt, "a.md", 200) == "a.md", "a label that fits is not elided")
+					// MEASURED, NOT COUNTED (Hearth batch 2's sabotage target): two
+					// labels of one rune count, one of narrow glyphs and one of wide,
+					// fitted to one budget. A cell-count elider keeps the same number
+					// of runes of each; a measuring one keeps far more 'i' than 'W'.
+					wi := tab_elide(&txt, "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii.md", 120)
+					ww := tab_elide(&txt, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.md", 120)
+					ts_chk(&bad, chrome_text_w(&txt, wi, UI_PX) <= 120.01 && chrome_text_w(&txt, ww, UI_PX) <= 120.01, fmt.tprintf("i-run %.1f px and W-run %.1f px both fit 120", chrome_text_w(&txt, wi, UI_PX), chrome_text_w(&txt, ww, UI_PX)))
+					ts_chk(&bad, len(wi) > len(ww) + 8, fmt.tprintf("the i-run keeps more runes than the W-run (%d vs %d bytes): the elision measures", len(wi), len(ww)))
 				}
 
 				// The window floor. UI spec 5 ends "enforcing a real minimum is the
@@ -50902,16 +51591,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// 3px is the floor at which a gap reads as a gap; the shipped
 					// value is 4.
 					tg_chk(bad, TAB_LABEL_GAP >= sx(3), fmt.tprintf("dpi=%d: TAB_LABEL_GAP is a real gap, not zero (%.1f >= %.1f)", dpi, TAB_LABEL_GAP, sx(3)))
-					cw := plat.text_char_width(&t, UI_SMALL_PX)
 					for width in ([]f32{600, 1200, 1920}) {
 						win.width = i32(width)
 						L := tabs_layout(&app, &win, &t, width)
 						for r in L.tabs {
 							if !r.drawn {continue}
-							max_cells := tab_label_cells(r.w, cw)
-							label := tab_elide(&t, tab_label(&app, app.docs[r.slot]), max_cells)
-							right := r.x + TAB_PAD_L + TAB_DIRTY_W + f32(plat.text_cells(&t, transmute([]u8)label, 0)) * cw
-							tg_chk(bad, right <= r.close_x - TAB_LABEL_GAP + 0.5, fmt.tprintf("dpi=%d w=%.0f: label clears the close zone", dpi, width))
+							// The label's right edge as DRAWN: the origin the layout
+							// chose plus the label MEASURED here, independently of the
+							// width the layout recorded.
+							right := r.tx + chrome_text_w(&t, r.title, UI_PX)
+							tg_chk(bad, right <= r.close_x - TAB_LABEL_GAP + 0.5, fmt.tprintf("dpi=%d w=%.0f: label clears the close zone (%.1f <= %.1f)", dpi, width, right, r.close_x - TAB_LABEL_GAP))
 						}
 					}
 				}
@@ -53910,7 +54599,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				load("ctrl+k = Bookmark_Toggle\nenter = Undo\n")
 				chk(&bad, resolve_key(.K, true, false, .Find) == .Bookmark_Toggle, fmt.tprintf("find falls back to the overlaid editor chord -> %v (want Bookmark_Toggle)", resolve_key(.K, true, false, .Find)))
 				chk(&bad, resolve_key(.K, true, false, .Menu) == .Bookmark_Toggle, fmt.tprintf("the menu falls back too -> %v", resolve_key(.K, true, false, .Menu)))
-				chk(&bad, resolve_key(.Left, false, false, .Find) == .None, "unmodified keys still stay owned by find (Left)")
+				// Owned by find, and since Hearth batch 2 owned as a FIELD verb (the
+				// find query has a caret), never the editor's Move_Left.
+				chk(&bad, resolve_key(.Left, false, false, .Find) == .Field_Left, "unmodified keys still stay owned by find (Left -> Field_Left)")
 				// ...and keys.txt cannot put the hole back. The refusal is on the
 				// COMMAND, applied after the overlay has answered, so binding a
 				// buffer writer to a fresh chord does not smuggle it into the field.

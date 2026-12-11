@@ -5404,15 +5404,12 @@ MD_COL_INSET_96 :: f32(6) // from the pane's top-right corner
 md_column_glyphs := [4]string{"█", "▌", "▮", "▐"}
 
 md_column_control :: proc(m: ^Md_Metrics, text: ^plat.Text, x0, x1, ytop: f32, out: []ui.Button) -> ui.Segmented {
-	um := ui.Metrics {
-		h        = sx(MD_COL_CELL_96),
-		pad      = 0,
-		gap      = 0,
-		label_cw = plat.text_char_width(text, UI_SMALL_PX),
-		chord_cw = plat.text_char_width(text, UI_SMALL_PX),
-		baseline = sx(MD_COL_CELL_96) - sx(6),
-		snap     = true,
-	}
+	// The glyphs are measured (centred on their real advance) in the DOCUMENT face:
+	// Segoe UI has no Block Elements, and these four are pictures, not words. They
+	// stay Consolas until they become line icons (Hearth batch 2 left them).
+	h := sx(MD_COL_CELL_96)
+	um := chrome_metrics(text, h, 0, 0, chrome_baseline_off(text, h, UI_SMALL_PX, .Doc), .Caption, .Caption, snap = true)
+	um.measure = chrome_measure_doc
 	// Flush to the same right margin the content uses, so the control lines up
 	// with the text under it rather than with the scrollbar.
 	right := x1 - m.pad
@@ -6254,7 +6251,7 @@ md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^p
 		// under the AA floor. An idle cell here is live information, not a disabled
 		// control, so it does not qualify for the one exemption that exists.
 		col := g_theme[.Bg_Base] if on else (g_theme[.Text_Primary] if ui.button_hit(c, mx, my) else g_theme[.Text_Muted])
-		plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX, col)
+		plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX, col, .Doc)
 	}
 }
 

@@ -92,6 +92,26 @@ Font_Set :: enum u8 {
 	// the editor's font setting.
 	Heading,
 	Code,
+	// The chrome's emphasis face (UI spec §2.5): Segoe UI Variable Text at 600, or
+	// Segoe UI Semibold where the variable font is absent (Windows 10). Appended,
+	// not placed beside .UI, so no existing member's value -- which Glyph_Key.set
+	// stores -- moves.
+	UI_Semibold,
+	// NOT A FONT. The reserved Glyph_Key.set under which the line icons (UI spec
+	// §2.6) live in the shared atlas: `index` is the icon's id and `px` its size,
+	// so an icon at 16 px and at 20 px are two entries and a DPI change drops both
+	// with every glyph (text_reset_atlas). Its chain stays empty for life; every
+	// entry that indexes chains guards an empty one already (loaded_set).
+	Icon,
+}
+
+// Whether `set` is drawn PROPORTIONALLY -- each glyph advancing by its own
+// measured width -- rather than on the cell grid. The chrome since Hearth batch 2
+// (UI spec §2.5); the grid stays for the document (.Doc), whose caret, column
+// selection and hit-test are O(1) arithmetic on one advance. The preview's faces
+// are proportional too, but they are laid out by shape_spans and never walk here.
+text_set_proportional :: proc(set: Font_Set) -> bool {
+	return FONT_SETS[set].base == .UI
 }
 
 // Which regular set a member is a style of, and which style. The SINGLE table
@@ -118,6 +138,8 @@ FONT_SETS := [Font_Set]Font_Set_Def {
 	.Body_Bold_Italic = {.Body, .Bold_Italic},
 	.Heading          = {.Heading, .Regular},
 	.Code             = {.Code, .Regular},
+	.UI_Semibold      = {.UI, .Bold},
+	.Icon             = {.Icon, .Regular},
 }
 
 // The (base, style) of `set`. Exposed so a test can assert the table above is a
@@ -380,6 +402,25 @@ Text :: struct {
 	// differ per machine. Not owned -- it points at the settings string, which
 	// outlives any load.
 	body_pref:  string,
+	// The chrome family to ask the system collection for. Empty means
+	// UI_FAMILY_VARIABLE. Exists so a test can request a family that is NOT
+	// installed and watch the Segoe UI fallback take over -- which is the only way
+	// to exercise Windows 10's path on a Windows 11 machine (UI spec §2.5 marks
+	// the lookup unverified there). Not a setting: the chrome face is not a choice.
+	ui_pref:    string,
+	// What the chrome chains resolved to, for the tests and the HANDOFF record:
+	// the family the .UI / .UI_Semibold primaries came from and whether it came
+	// through the system collection (a named instance) or the fallback FILE.
+	ui_family:  string,
+	ui_variable: bool,
+	// Per-glyph ADVANCES, keyed exactly like the atlas but holding only the
+	// design-metric advance -- no raster. The proportional chrome measures every
+	// label it lays out, often before it is drawn and sometimes when it never is
+	// (a tab pushed into overflow), and glyph_get rasterizes on a miss. Same key,
+	// same formula (advanceWidth * px / units) as Glyph.advance, so the width a
+	// layout measured and the pen the draw advances are one number. Cleared with
+	// the atlas (text_reset_atlas): a DPI or face change makes every entry wrong.
+	adv_cache:  map[Glyph_Key]f32,
 	// DirectWrite fonts: [0] primary, [1..] fallbacks
 	factory:    ^IFactory,
 	// Two independent face chains. The chrome must not change typeface when the
@@ -528,10 +569,12 @@ text_load_faces :: proc(t: ^Text) -> (ok: bool) {
 	// overwrite it later via text_set_tab_width; text_tab_width clamps anyway,
 	// so this is for the field reading truthfully, not for safety.
 	t.tab_width = TAB_WIDTH_DEFAULT
-	// The chrome's typeface is fixed and loaded once; the document starts on the
-	// same family until settings say otherwise.
-	if !text_load_family(t, "Consolas", .Regular, .UI) {return false}
+	// The document starts on Consolas until settings say otherwise. Loaded FIRST
+	// because it is the floor: the chrome falls back to it when neither Segoe UI
+	// face loads, and a machine with no Consolas has no starting point at all.
 	if !text_load_family(t, "Consolas", .Regular, .Doc) {return false}
+	// The chrome's typeface (UI spec §2.5): fixed, proportional, not a setting.
+	text_load_ui_faces(t)
 	// The preview's code face. Consolas is already loaded above, so the fallback
 	// cannot fail on a machine that started at all.
 	if !text_load_family(t, "Cascadia Mono", .Regular, .Code) {text_load_family(t, "Consolas", .Regular, .Code)}
@@ -832,8 +875,18 @@ text_load_family_def :: proc(t: ^Text, chosen: Font_Family, style: Font_Style, s
 	}
 	fresh.style = got
 	fresh.family = chosen.name
+	chain_adopt(t, &fresh, set)
+	return true
+}
+
+// Finish a chain whose primary face is in place -- the fallbacks, the 'x' advance,
+// the vertical metrics -- and make it `set`'s. Split out of text_load_family_def
+// so the chrome's system-collection faces (text_load_ui_faces) become a chain by
+// exactly the same steps as every file-loaded one.
+@(private = "file")
+chain_adopt :: proc(t: ^Text, fresh: ^Face_Chain, set: Font_Set) {
 	for fdef in FALLBACK_FONTS {
-		add_face(t, &fresh, fdef.file, fdef.kind, fdef.face)
+		add_face(t, fresh, fdef.file, fdef.kind, fdef.face)
 	}
 	fresh.char_em = face_char_em(fresh.faces[0], fresh.units[0])
 	// Vertical metrics of the primary face, in em. Read here rather than at every
@@ -850,12 +903,197 @@ text_load_family_def :: proc(t: ^Text, chosen: Font_Family, style: Font_Style, s
 	for i in 0 ..< old.n {
 		if old.faces[i] != nil {old.faces[i]->Release()}
 	}
-	t.chains[set] = fresh
+	t.chains[set] = fresh^
 	// The ONE place a chain is replaced, so the ONE place face_gen is bumped.
 	t.face_gen += 1
 	// Every cached glyph and cell width belongs to the old face.
 	text_reset_atlas(t)
-	return true
+}
+
+// The chrome family (UI spec §2.5). Windows 11 ships it; Windows 10 does not.
+UI_FAMILY_VARIABLE :: "Segoe UI Variable Text"
+// Its named fallback, by FILE like every other family here: Segoe UI and Segoe
+// UI Semibold, on every Windows since Vista.
+UI_FAMILY_FALLBACK :: Font_Family{"Segoe UI", "segoeui.ttf", "seguisb.ttf", "segoeuii.ttf", "seguisbi.ttf", {}}
+
+// One named instance of `family` at `weight` from the system collection, or nil.
+//
+// The variable font is ONE file (SegUIVar.ttf) holding every optical size and
+// weight; loading it by file gives its default instance, which is neither "Text"
+// nor a chosen weight. DirectWrite's system collection exposes each named
+// instance as a font of a WWS family ("Segoe UI Variable Text" at 400, 600...),
+// and a face created from that font carries the instance's axis values.
+//
+// STRICT about what came back: GetFirstMatchingFont returns the NEAREST font, and
+// on a family with no 600 it hands back the 400 with a simulated bold. That is not
+// the face the spec asks for, and synthetic emphasis changes the advance after it
+// was measured -- so a near match is a miss, and the caller takes the fallback.
+@(private = "file")
+system_face :: proc(t: ^Text, family: string, weight: u32) -> ^IFontFace {
+	if t.factory == nil {return nil}
+	coll: ^IFontCollection
+	if hr := t.factory->GetSystemFontCollection(&coll, win.BOOL(false)); !win.SUCCEEDED(hr) || coll == nil {return nil}
+	defer coll->Release()
+	idx: u32
+	exists: win.BOOL
+	if hr := coll->FindFamilyName(win.utf8_to_wstring(family, context.temp_allocator), &idx, &exists); !win.SUCCEEDED(hr) || !bool(exists) {
+		return nil
+	}
+	fam: ^IFontFamily
+	if hr := coll->GetFontFamily(idx, &fam); !win.SUCCEEDED(hr) || fam == nil {return nil}
+	defer fam->Release()
+	font: ^IFont
+	// stretch 5 = NORMAL, style 0 = NORMAL.
+	if hr := fam->GetFirstMatchingFont(weight, 5, 0, &font); !win.SUCCEEDED(hr) || font == nil {return nil}
+	defer font->Release()
+	if font->GetWeight() != weight || font->GetSimulations() != .NONE {return nil}
+	face: ^IFontFace
+	if hr := font->CreateFontFace(&face); !win.SUCCEEDED(hr) || face == nil {return nil}
+	return face
+}
+
+// Load the chrome's two chains, .UI (400) and .UI_Semibold (600).
+//
+// Segoe UI Variable Text through the system collection first; Segoe UI / Segoe UI
+// Semibold by file when the collection has no such family (Windows 10) or no
+// exact instance; Consolas -- the .Doc floor text_load_faces loaded first -- when
+// even that fails, so the chrome is never faceless. `ui_pref` replaces the family
+// asked for, which is how a test forces the Windows 10 path on Windows 11.
+//
+// The two chains resolve TOGETHER: a regular from the variable font beside a
+// semibold from Segoe UI would draw one label in two families' metrics.
+text_load_ui_faces :: proc(t: ^Text) -> (family: string, variable: bool) {
+	if t.factory == nil {
+		if hr := DWriteCreateFactory(.SHARED, &IID_IFactory, &t.factory); !win.SUCCEEDED(hr) {return}
+	}
+	want := t.ui_pref if t.ui_pref != "" else UI_FAMILY_VARIABLE
+	f400 := system_face(t, want, 400)
+	f600 := system_face(t, want, 600) if f400 != nil else nil
+	if f400 != nil && f600 != nil {
+		for pair in ([2]struct {
+				face: ^IFontFace,
+				set:  Font_Set,
+				st:   Font_Style,
+			}{{f400, .UI, .Regular}, {f600, .UI_Semibold, .Bold}}) {
+			fresh: Face_Chain
+			fm: FONT_METRICS
+			pair.face->GetMetrics(&fm)
+			fresh.faces[0] = pair.face
+			fresh.units[0] = f32(fm.designUnitsPerEm)
+			fresh.n = 1
+			fresh.style = pair.st
+			fresh.family = want
+			chain_adopt(t, &fresh, pair.set)
+		}
+		t.ui_family, t.ui_variable = want, true
+		return want, true
+	}
+	if f400 != nil {f400->Release()}
+	if f600 != nil {f600->Release()}
+	fb := UI_FAMILY_FALLBACK
+	if text_load_family_def(t, fb, .Regular, .UI) {
+		if !text_load_family_def(t, fb, .Bold, .UI_Semibold) {text_load_family_def(t, fb, .Regular, .UI_Semibold)}
+		t.ui_family, t.ui_variable = fb.name, false
+		return fb.name, false
+	}
+	// No Segoe UI at all. The editor's face, so the app still starts and reads.
+	text_load_family(t, "Consolas", .Regular, .UI)
+	text_load_family(t, "Consolas", .Regular, .UI_Semibold)
+	t.ui_family, t.ui_variable = "Consolas", false
+	return "Consolas", false
+}
+
+// What the chrome face resolved to (see text_load_ui_faces).
+text_ui_face :: proc(t: ^Text) -> (family: string, variable: bool) {return t.ui_family, t.ui_variable}
+
+// The design-metric advance of glyph `gi` of `set`'s face `face` at `px`, from
+// adv_cache. The ONE number the proportional chrome measures with and the
+// proportional walk advances by. Works with no device (it never rasterizes).
+@(private)
+advance_get :: proc(t: ^Text, set: Font_Set, face: int, gi: u16, px: f32) -> f32 {
+	key := Glyph_Key{u8(set), u8(face), gi, glyph_key_px(px)}
+	if a, ok := t.adv_cache[key]; ok {return a}
+	c := &t.chains[set]
+	if c.n == 0 || face >= c.n {return 0}
+	gm: GLYPH_METRICS
+	idx := gi
+	c.faces[face]->GetDesignGlyphMetrics(&idx, 1, &gm, win.BOOL(false))
+	a := f32(gm.advanceWidth) * px / c.units[face]
+	t.adv_cache[key] = a
+	return a
+}
+
+// The pen advance of rune `r` in a proportional set: zero for combining marks and
+// control characters (is_zero_width, the grid's own table), the tab-stop spacing
+// in spaces for a tab, else the glyph's advance.
+@(private)
+prop_advance :: proc(t: ^Text, r: rune, px: f32, set: Font_Set) -> f32 {
+	if r == '\t' {return f32(text_tab_width(t)) * prop_advance(t, ' ', px, set)}
+	if is_zero_width(r) {return 0}
+	if is_figure(r) {return fig_width(t, px, set)}
+	fset, face, gi := rune_face(t, r, set)
+	return advance_get(t, fset, face, gi, px)
+}
+
+// TABULAR FIGURES, emulated. UI spec §2.5 assumed Segoe UI's default figures are
+// tabular ("Ln 9 -> Ln 10 does not shift the row") and said to request `tnum` if
+// a face proved otherwise. Segoe UI Variable Text's are PROPORTIONAL -- measured
+// in Hearth batch 2: '1' is narrower than '0' -- and `tnum` is a GSUB feature,
+// which needs the text analyzer this walk does not use. So a digit (and U+2007
+// FIGURE SPACE, which is defined as one) advances by the widest digit's advance,
+// with its glyph centred in that width (fig_offset): what a tnum glyph is, give
+// or take its designer's sidebearings. Every chrome number holds still as it
+// counts, and the status bar's figure-space slots hold their width.
+@(private)
+is_figure :: #force_inline proc(r: rune) -> bool {return (r >= '0' && r <= '9') || r == 0x2007}
+
+@(private)
+fig_width :: proc(t: ^Text, px: f32, set: Font_Set) -> f32 {
+	w := f32(0)
+	for d in '0' ..= '9' {
+		fset, face, gi := rune_face(t, d, set)
+		w = max(w, advance_get(t, fset, face, gi, px))
+	}
+	return w
+}
+
+// How far right of the pen a figure's glyph is drawn: centred in fig_width.
+@(private)
+fig_offset :: proc(t: ^Text, r: rune, px: f32, set: Font_Set) -> f32 {
+	if r == 0x2007 {return 0}
+	fset, face, gi := rune_face(t, r, set)
+	return (fig_width(t, px, set) - advance_get(t, fset, face, gi, px)) * 0.5
+}
+
+// The width of `s` drawn proportionally at `px` in `set`: the sum of the advances
+// text_walk_glyphs steps by, in the same order, so a label measured here and the
+// same label drawn end at the same x. No rounding along the way (UI spec §2.5:
+// "glyphs inside a run keep fractional advances"); the caller rounds the run's
+// ORIGIN, not its width.
+text_measure :: proc(t: ^Text, s: string, px: f32, set := Font_Set.UI) -> f32 {
+	if t == nil {return 0}
+	w := f32(0)
+	for r in s {w += prop_advance(t, r, px, set)}
+	return w
+}
+
+// The pen x at every rune boundary of `s`, relative to its start: out[0] = 0 and
+// out[k] is the x after the k-th rune, so a string of n runes has n + 1 stops.
+// Returns how many were written (at most len(out)). THE source for a caret, a
+// selection and a click inside a chrome text field (UI spec §2.5's "glyph
+// x-stops"), and the same walk text_measure sums, so the last stop is the width.
+text_x_stops :: proc(t: ^Text, s: string, px: f32, set: Font_Set, out: []f32) -> int {
+	if len(out) == 0 {return 0}
+	out[0] = 0
+	n := 1
+	x := f32(0)
+	for r in s {
+		if n >= len(out) {break}
+		x += prop_advance(t, r, px, set)
+		out[n] = x
+		n += 1
+	}
+	return n
 }
 
 // Which faces are loaded, as one number. Changes whenever any chain is replaced.
@@ -1065,7 +1303,10 @@ text_set_tab_width :: proc(t: ^Text, n: int) {
 // advance relative to one cell, so it matches whatever font renders it (no width
 // tables); width 0 is decided by is_zero_width. Cached; the ratio is
 // px-independent.
-text_cell_width_at :: proc(t: ^Text, r: rune, col: int, set := Font_Set.UI) -> int {
+// The default set is .Doc since Hearth batch 2: the document is the only cell
+// grid left. .UI is proportional and has no cells (chrome text is measured with
+// text_measure); a caller that wants another grid face names it.
+text_cell_width_at :: proc(t: ^Text, r: rune, col: int, set := Font_Set.Doc) -> int {
 	if r == '\t' {
 		// This early return MUST stay above the cell_cache lookup below. The
 		// cache is keyed by rune alone, which is sound for every other
@@ -1116,7 +1357,7 @@ text_cell_width_at :: proc(t: ^Text, r: rune, col: int, set := Font_Set.UI) -> i
 // The RESULT stays relative -- the slice's own cell width, not the column it
 // ends at -- so `col0` changes only what the tabs inside measure to, never the
 // meaning of the return value.
-text_cells :: proc(t: ^Text, s: []u8, col0: int, set := Font_Set.UI) -> int {
+text_cells :: proc(t: ^Text, s: []u8, col0: int, set := Font_Set.Doc) -> int {
 	col := col0
 	for r in string(s) {col += text_cell_width_at(t, r, col, set)}
 	return col - col0
@@ -1127,7 +1368,7 @@ text_cells :: proc(t: ^Text, s: []u8, col0: int, set := Font_Set.UI) -> int {
 // relative to the start of `s`; `col0` is where `s` starts on its row, and must
 // be the same value the matching text_cells call was given or the two stop being
 // inverses on any line containing a tab.
-text_bytes_for_cells :: proc(t: ^Text, s: []u8, target: int, col0: int, set := Font_Set.UI) -> int {
+text_bytes_for_cells :: proc(t: ^Text, s: []u8, target: int, col0: int, set := Font_Set.Doc) -> int {
 	str := string(s)
 	col, i := col0, 0
 	for i < len(str) {
@@ -1227,6 +1468,42 @@ text_walk_glyphs :: proc(
 	set: Font_Set,
 	instances: ^[dynamic]Text_Instance,
 ) {
+	// THE CHROME IS NOT ON THE GRID (UI spec §2.5, Hearth batch 2). A proportional
+	// set advances by each glyph's own measured width -- prop_advance, the walk
+	// text_measure sums and text_x_stops records -- fractional along the run, and
+	// every glyph is snapped once at emit below, exactly as the grid's are. `x` is
+	// the run's origin; callers round it, never the advances.
+	if text_set_proportional(set) {
+		pen := x
+		si := 0
+		for r, off in str {
+			for si < len(spans) && off >= spans[si].start + spans[si].len {si += 1}
+			color := base
+			if si < len(spans) && off >= spans[si].start {color = spans[si].color}
+			adv := prop_advance(t, r, px, set)
+			if r == '\t' || is_zero_width(r) {
+				pen += adv
+				continue
+			}
+			fset, face, gi := rune_face(t, r, set)
+			g := glyph_get(gfx, t, fset, face, gi, px)
+			if g.w > 0 && g.h > 0 {
+				gx := pen + (fig_offset(t, r, px, set) if is_figure(r) else 0) // tabular figures
+				raw := [2]f32{gx + f32(g.left), y + f32(g.top)}
+				pos := [2]f32{math.floor(raw.x + 0.5), math.floor(raw.y + 0.5)}
+				if t.probe.armed && t.probe.n < len(t.probe.pos) {
+					t.probe.pos[t.probe.n] = pos
+					t.probe.raw[t.probe.n] = raw
+					t.probe.n += 1
+				}
+				if instances != nil {
+					append(instances, Text_Instance{pos = pos, size = {f32(g.w), f32(g.h)}, color = color, uv_min = g.uv_min, uv_max = g.uv_max})
+				}
+			}
+			pen += adv
+		}
+		return
+	}
 	cell_w := text_char_width(t, px, set) // same rounded advance the program's grid uses
 	pen := x
 	// The cell column, tracked alongside the pen. `pen` is pixels and cannot
@@ -1386,6 +1663,7 @@ text_submit_instances :: proc(gfx: ^Gfx, t: ^Text, instances: []Text_Instance) {
 	n := min(len(instances), MAX_TEXT_INSTANCES)
 	g_draw.text_clamped += len(instances) - n // see draw_trace.odin
 	draw_note_text(instances[:n])
+	if g_draw_capture != nil {append(g_draw_capture, ..instances[:n])}
 	ctx := gfx.ctx
 
 	mapped: d3d.MAPPED_SUBRESOURCE
@@ -1524,6 +1802,53 @@ glyph_get :: proc(gfx: ^Gfx, t: ^Text, set: Font_Set, face: int, index: u16, px:
 	}
 	t.cache[key] = g
 	return g
+}
+
+// An icon's atlas entry (UI spec §2.6, §19.2), if it is cached: key
+// {Font_Set.Icon, 0, id, px}. The raster itself is computed above platform (it is
+// pure geometry, in `ui`), so a miss is the caller's to fill with text_icon_put.
+text_icon_cached :: proc(t: ^Text, id: u16, px: f32) -> (Glyph, bool) {
+	g, ok := t.cache[Glyph_Key{u8(Font_Set.Icon), 0, id, glyph_key_px(px)}]
+	return g, ok
+}
+
+// Pack a CPU-rasterised icon (`alpha`, w*h coverage bytes, row-major) into the
+// shared atlas under the reserved .Icon set, and return the Glyph that draws it.
+// `left`/`top` place the bitmap relative to the pen, as a font glyph's bearings
+// do (top negative = above). Same packer, same relief rule as glyph_get: a full
+// atlas yields a zero-size Glyph that is NOT cached, relief is owed at the next
+// text_frame_begin, and the icon appears next frame.
+text_icon_put :: proc(gfx: ^Gfx, t: ^Text, id: u16, px: f32, alpha: []u8, w, h, left, top: i32) -> Glyph {
+	key := Glyph_Key{u8(Font_Set.Icon), 0, id, glyph_key_px(px)}
+	g := Glyph{w = w, h = h, left = left, top = top}
+	if gfx == nil || w <= 0 || h <= 0 || len(alpha) < int(w * h) {return g}
+	rx, ry, packed := atlas_pack(t, w, h)
+	if !packed {
+		t.want_relief = true
+		g.w, g.h = 0, 0
+		return g
+	}
+	rgba := make([]u8, int(w * h) * 4, context.temp_allocator)
+	for i in 0 ..< int(w * h) {
+		c := alpha[i]
+		rgba[i * 4 + 0], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3] = c, c, c, c
+	}
+	box := d3d.BOX{left = u32(rx), top = u32(ry), front = 0, right = u32(rx + w), bottom = u32(ry + h), back = 1}
+	gfx.ctx->UpdateSubresource((^d3d.IResource)(t.atlas), 0, &box, raw_data(rgba), u32(w * 4), 0)
+	g.uv_min = {f32(rx) / f32(t.atlas_w), f32(ry) / f32(t.atlas_h)}
+	g.uv_max = {f32(rx + w) / f32(t.atlas_w), f32(ry + h) / f32(t.atlas_h)}
+	t.cache[key] = g
+	return g
+}
+
+// How many atlas entries a set holds right now: the glyph-atlas use measurement
+// for the chrome faces and the icons (Hearth batch 2's "measure atlas use after
+// opening every chrome surface"). Also the atlas packer's high-water mark.
+text_atlas_use :: proc(t: ^Text, set: Font_Set) -> (entries: int, shelf_y: i32) {
+	for k in t.cache {
+		if k.set == u8(set) {entries += 1}
+	}
+	return entries, t.pack_y + t.shelf_h
 }
 
 // Cell offset and cell width of a byte range within `str`, when `str` itself
@@ -1687,6 +2012,7 @@ text_atlas_fit_count :: proc(dim, gw, gh: i32) -> int {
 // consume the space the new size needs.
 text_reset_atlas :: proc(t: ^Text) {
 	clear(&t.cache)
+	clear(&t.adv_cache)
 	// Cell widths depend on char_em and on which face serves a rune, so a font
 	// change invalidates them too — a stale entry desyncs the column grid from
 	// what text_draw actually advances.

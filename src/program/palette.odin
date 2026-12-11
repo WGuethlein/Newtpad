@@ -92,6 +92,8 @@ Palette :: struct {
 	// whether each path existed then. A missing one is drawn dimmed.
 	recent:         [dynamic]string,
 	recent_missing: [dynamic]bool,
+	// The query field's caret and selection (Hearth batch 2, chrome_field.odin).
+	fstate:         Field_State,
 }
 
 // Case-insensitive subsequence match with fzf-style bonuses (consecutive run,
@@ -164,6 +166,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Insert_Newline, .Insert_Tab, .Clear_Selection,
 	     .Palette_Open, .Palette_Close, .Palette_Confirm, .Palette_Next, .Palette_Prev, .Palette_Backspace,
 	     .Find_Close, .Find_Backspace, .Find_Paste, .Find_Confirm, .Find_Field_Toggle,
+	     .Field_Left, .Field_Right, .Field_Home, .Field_End, .Field_Delete,
 	     .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Jump, .Filter_Focus_List, .Filter_Focus_Field,
 	     // Menu navigation verbs are plumbing, not commands a user runs.
 	     .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back,
@@ -302,16 +305,21 @@ pick_type_score :: proc(pat: string, t: File_Type) -> (best: int, ok: bool) {
 
 palette_input_rune :: proc(app: ^App, r: rune) {
 	bytes, n := utf8.encode_rune(r)
-	append(&app.palette.query, ..bytes[:n])
+	// At the caret, replacing any selection (chrome_field.odin). It appended.
+	field_insert(&app.palette.fstate, &app.palette.query, string(bytes[:n]))
 	palette_recompute(app)
 }
 
+palette_field_move :: proc(app: ^App, mv: Field_Move, extend: bool) {
+	field_move(&app.palette.fstate, app.palette.query[:], mv, extend)
+}
+
+palette_field_delete :: proc(app: ^App) {
+	if field_delete(&app.palette.fstate, &app.palette.query) {palette_recompute(app)}
+}
+
 palette_backspace :: proc(app: ^App) {
-	q := &app.palette.query
-	if len(q) == 0 {return}
-	i := len(q) - 1
-	for i > 0 && (q[i] & 0xC0) == 0x80 {i -= 1} // whole rune
-	resize(q, i)
+	if !field_backspace(&app.palette.fstate, &app.palette.query) {return}
 	palette_recompute(app)
 }
 
@@ -564,15 +572,79 @@ palette_click :: proc(app: ^App, mx, my, width, height: f32) -> (chose: bool, co
 	return false, true // inside the box but not on a row: swallow, stay open
 }
 
-// The widest category and accelerator in the whole command table, in cells.
+// The widest category and accelerator in the whole command table, in PIXELS at
+// the caption size (they were cells of the monospace chrome until Hearth batch 2).
 //
 // Measured across the table rather than per row so the two right-hand columns
 // are FIXED: they must not shift as the result list changes under the caret,
-// and the accelerators have to line up vertically or the mono face they are
-// drawn in is buying nothing. Computed once and cached -- the table is a
-// compile-time constant, so this can never go stale.
+// and the accelerators have to line up vertically at their right edges. Cached
+// against the size and the face generation, which is everything that can move a
+// measured width (the table itself is a compile-time constant).
 @(private = "file")
-g_cat_cells, g_chord_cells: int
+Palette_Cols :: struct {
+	px:        f32,
+	gen:       u64,
+	cat, chrd: f32,
+}
+@(private = "file")
+g_pal_cols: Palette_Cols
+
+palette_widest_category :: proc(t: ^plat.Text) -> f32 {
+	palette_cols_refresh(t)
+	return g_pal_cols.cat
+}
+
+palette_widest_chord :: proc(t: ^plat.Text) -> f32 {
+	palette_cols_refresh(t)
+	return g_pal_cols.chrd
+}
+
+@(private = "file")
+palette_cols_refresh :: proc(t: ^plat.Text) {
+	c := &g_pal_cols
+	if c.px == UI_SMALL_PX && c.gen == plat.text_face_gen(t) && c.cat > 0 {return}
+	c.px, c.gen, c.cat, c.chrd = UI_SMALL_PX, plat.text_face_gen(t), 0, 0
+	for cmd in Command_Id {
+		c.cat = max(c.cat, plat.text_measure(t, command_table[cmd].category, UI_SMALL_PX))
+		c.chrd = max(c.chrd, plat.text_measure(t, command_chord(cmd), UI_SMALL_PX))
+	}
+}
+
+// The palette's query field: after the prompt glyph, up to the result count.
+// The ONE geometry the draw, the click and the drag read (chrome_field.odin).
+// Text at the palette query size, 15 (spec §2.5).
+palette_query_field :: proc(app: ^App, t: ^plat.Text, width, height: f32) -> Chrome_Field {
+	p := &app.palette
+	l := palette_layout(app, width, height)
+	glyph, _ := palette_prompt(p)
+	qx := l.x0 + sx(12)
+	if glyph != "" {qx += f32(int(chrome_text_w(t, glyph, UI_QUERY_PX) + sx(8) + 0.5))}
+	right := l.x0 + l.w - sx(16)
+	if n := palette_count_text(app); n != "" {right -= chrome_text_w(t, n, UI_SMALL_PX) + sx(12)}
+	st := p.fstate
+	field_sync(&st, p.query[:]) // on a copy: a layout does not write state
+	return chrome_field_layout(t, p.query[:], st, qx, l.y0, max(sx(40), right - qx), l.qh, 0, UI_QUERY_PX)
+}
+
+// The "N of M" count beside the query, or "" when the mode shows none.
+palette_count_text :: proc(app: ^App) -> string {
+	p := &app.palette
+	if len(p.query) > 0 && (p.mode == .Commands || p.mode == .Tabs || p.mode == .Pick) {
+		return fmt.tprintf("%d of %d", len(p.results), palette_total(app))
+	}
+	return ""
+}
+
+// A press (or a drag move) in the query field at mx: the caret to the nearest
+// glyph stop; `extend` keeps the anchor.
+palette_field_press :: proc(app: ^App, t: ^plat.Text, width, height, mx: f32, extend: bool) {
+	if !app.palette.active {return}
+	cf := palette_query_field(app, t, width, height)
+	st := &app.palette.fstate
+	field_sync(st, app.palette.query[:])
+	st.caret = chrome_field_offset_at(cf, mx)
+	if !extend {st.anchor = st.caret}
+}
 
 // The denominator of the mockup's "4 of 62": how many candidates the CURRENT mode
 // could offer before the query narrowed them. Commands counts what the palette is
@@ -594,24 +666,6 @@ palette_total :: proc(app: ^App) -> int {
 	return n
 }
 
-palette_widest_category :: proc() -> int {
-	if g_cat_cells == 0 {
-		for c in Command_Id {
-			if n := len(command_table[c].category); n > g_cat_cells {g_cat_cells = n}
-		}
-	}
-	return g_cat_cells
-}
-
-palette_widest_chord :: proc() -> int {
-	if g_chord_cells == 0 {
-		for c in Command_Id {
-			if n := len(command_chord(c)); n > g_chord_cells {g_chord_cells = n}
-		}
-	}
-	return g_chord_cells
-}
-
 // Draw `label`, accenting the characters the query matched.
 //
 // The match is recomputed here rather than carried on the result, because the
@@ -621,7 +675,7 @@ palette_widest_chord :: proc() -> int {
 // what matched.
 palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: string, x, y: f32, fg: [4]f32) {
 	if query == "" {
-		rd.text(dl, label, x, y, UI_PX, fg)
+		chrome_text(dl, label, x, y, UI_PX, fg)
 		return
 	}
 	// RUNES, not bytes. This walked `0 ..< len(label)` and drew `label[i:i+1]`,
@@ -634,22 +688,33 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 	// The MATCH stays byte-wise over ASCII, which is correct rather than a
 	// shortcut: `query` is ascii_lower'd, so only an ASCII rune can ever match,
 	// and a multi-byte rune simply never lights up.
-	cw := plat.text_char_width(text, UI_PX)
+	//
+	// Positions come from the label's glyph STOPS (Hearth batch 2) -- the same walk
+	// that draws it whole -- and each run of one colour is drawn from its stop, so
+	// a lit letter sits exactly where it would in the unlit label. It stepped by
+	// cells of the monospace chrome before.
+	n := utf8.rune_count_in_string(label)
+	stops := make([]f32, n + 1, context.temp_allocator)
+	plat.text_x_stops(text, label, UI_PX, .UI, stops)
+	ox := f32(int(x + 0.5))
 	qi := 0
-	col := 0
+	k := 0
+	run_k, run_b := 0, 0
+	run_hit := false
 	for r, bi in label {
 		hit := false
 		if r < 0x80 && qi < len(query) && ascii_lower(u8(r)) == ascii_lower(query[qi]) {
 			hit = true
 			qi += 1
 		}
-		n := utf8.rune_size(r)
-		rd.text(dl, label[bi:bi + n], x + f32(col) * cw, y, UI_PX, g_theme[.Accent_Text] if hit else fg)
-		// Cells, not runes: a full-width codepoint occupies two. Chrome labels are
-		// Latin today, but the advance has to come from the same place the editor's
-		// does or a CJK command name would overlap its own next glyph.
-		col += plat.text_cell_width_at(text, r, col, .UI)
+		if k > 0 && hit != run_hit {
+			rd.text(dl, label[run_b:bi], ox + stops[run_k], y, UI_PX, g_theme[.Accent_Text] if run_hit else fg)
+			run_k, run_b = k, bi
+		}
+		run_hit = hit
+		k += 1
 	}
+	rd.text(dl, label[run_b:], ox + stops[run_k], y, UI_PX, g_theme[.Accent_Text] if run_hit else fg)
 }
 
 @(private = "file")
@@ -701,30 +766,34 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	// ("Search tabs ( > command : go to line ? help )") which is not what an input
 	// field is for and which vanished the moment you typed; the legend is a footer
 	// row now, so it is there when you need it rather than only before you start.
-	cwq := plat.text_char_width(text, UI_PX)
+	// The query is a FIELD (Hearth batch 2): caret, selection and click from
+	// palette_query_field, at the query size (15). The prompt glyph sits on the
+	// field's baseline, the same size.
 	glyph, placeholder := palette_prompt(p)
-	qx := x0 + sx(12)
+	cf := palette_query_field(app, text, width, height)
+	// The caret and selection first, with the panel's rects: one draw run, where
+	// drawing them after the text cost two (chrome_field_draw_marks).
+	chrome_field_draw_marks(dl, cf, g_theme[.Selection_Doc], g_theme[.Caret], true)
 	if glyph != "" {
-		rd.text(dl, glyph, qx, y0 + sx(22), UI_PX, g_theme[.Accent_Text]) // accent as TEXT (spec 1.2)
-		qx += 2 * cwq
+		chrome_text(dl, glyph, x0 + sx(12), cf.ty, UI_QUERY_PX, g_theme[.Accent_Text]) // accent as TEXT (spec 1.2)
 	}
 	if placeholder != "" {
-		rd.text(dl, placeholder, qx, y0 + sx(22), UI_PX, g_theme[.Text_Muted])
+		chrome_text(dl, placeholder, cf.inner_l, cf.ty, UI_QUERY_PX, g_theme[.Text_Muted])
 	}
-	rd.text(dl, string(p.query[:]), qx, y0 + sx(22), UI_PX, g_theme[.Text_Primary])
+	chrome_field_draw_text(dl, cf, string(p.query[:]), UI_QUERY_PX, g_theme[.Text_Primary])
 	// The result count, in the input row. UI spec 7: "it is feedback on what was
 	// just typed and belongs next to the caret", not 700 pixels away in the
 	// status bar.
 	//
 	// "N of M", not a bare N -- the mockup reads `4 of 62`, and the denominator is
 	// what makes the numerator mean anything: 4 of 62 says the filter is working,
-	// 4 alone could be the whole product.
-	if len(p.query) > 0 && (p.mode == .Commands || p.mode == .Tabs || p.mode == .Pick) {
-		n := fmt.tprintf("%d of %d", len(p.results), palette_total(app))
-		cw := plat.text_char_width(text, UI_SMALL_PX)
+	// 4 alone could be the whole product. Right-aligned on its measured width.
+	if n := palette_count_text(app); n != "" {
 		col := g_theme[.Text_Muted] if len(p.results) > 0 else g_theme[.Danger]
-		rd.text(dl, n, x0 + PW - sx(16) - f32(len(n)) * cw, y0 + sx(22), UI_SMALL_PX, col)
+		chrome_text(dl, n, f32(int(x0 + PW - sx(16) - chrome_text_w(text, n, UI_SMALL_PX))), cf.ty, UI_SMALL_PX, col)
 	}
+	// Every row's baseline: spec §2.5's centring in the row.
+	row_base := chrome_baseline_off(text, rowh, UI_PX)
 	// The footer. A LIVE FORM once a prefix is typed, not a static legend.
 	//
 	// §7's mockup renders it as three runs -- the prefix, what you have typed after
@@ -734,16 +803,16 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	// mistyped number is visible without looking back up at the input.
 	{
 		fx := x0 + sx(12)
-		fy := y0 + boxh - sx(9)
-		cwf := plat.text_char_width(text, UI_SMALL_PX)
+		fy := chrome_baseline(text, y0 + boxh - l.hint, l.hint, UI_SMALL_PX)
+		fmax := PW - sx(24) // the footer never runs past the panel: END-elided
 		q := string(p.query[:])
 		if p.mode == .Pick && p.pick == .Recent_Files {
-			rd.text(dl, "recent files · Enter opens · dimmed = gone, removed on Enter", fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			chrome_text(dl, chrome_text_fit(text, "recent files · Enter opens · dimmed = gone, removed on Enter", fmax, UI_SMALL_PX), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode == .Pick {
 			// No prefix grammar here: say what Enter does, and to which file.
 			name := "this file"
 			if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
-			rd.text(dl, fmt.tprintf("file type for %s · Enter sets it · Esc leaves it", name), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			chrome_text(dl, chrome_text_fit(text, fmt.tprintf("file type for %s · Enter sets it · Esc leaves it", name), fmax, UI_SMALL_PX), fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode != .Tabs && len(q) > 0 {
 			// The prefix in the accent, the argument in primary text, the hint
 			// dimmed -- the mockup's three colours, in its order.
@@ -759,25 +828,26 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 				hint = "help"
 			case .Tabs, .Pick:
 			}
-			rd.text(dl, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent_Text])
-			fx += f32(len(pre) + 1) * cwf
+			// Each run starts where the last one MEASURED to end, plus a space's
+			// worth (they were `len + 1` cells of the monospace face).
+			sp := chrome_text_w(text, " ", UI_SMALL_PX)
+			fx = chrome_text(dl, pre, fx, fy, UI_SMALL_PX, g_theme[.Accent_Text]) + sp
 			if arg != "" {
-				rd.text(dl, arg, fx, fy, UI_SMALL_PX, g_theme[.Text_Primary])
-				fx += f32(len(arg) + 2) * cwf
+				fx = chrome_text(dl, arg, fx, fy, UI_SMALL_PX, g_theme[.Text_Primary]) + 2 * sp
 			}
-			rd.text(dl, hint, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			chrome_text(dl, hint, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else {
-			rd.text(dl, PALETTE_LEGEND, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
+			chrome_text(dl, PALETTE_LEGEND, fx, fy, UI_SMALL_PX, g_theme[.Text_Muted])
 		}
 	}
 
 	if p.mode == .Goto {
-		rd.text(dl, "type a line number, then Enter", x0 + sx(16), y0 + qh + sx(17), UI_PX, g_theme[.Text_Muted])
+		chrome_text(dl, "type a line number, then Enter", x0 + sx(16), y0 + qh + row_base, UI_PX, g_theme[.Text_Muted])
 		return
 	}
 	if p.mode == .Help {
 		for h, i in PALETTE_HELP {
-			rd.text(dl, h, x0 + sx(16), y0 + qh + f32(i) * rowh + sx(17), UI_PX, g_theme[.Text_Secondary])
+			chrome_text(dl, h, x0 + sx(16), y0 + qh + f32(i) * rowh + row_base, UI_PX, g_theme[.Text_Secondary])
 		}
 		return
 	}
@@ -813,7 +883,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			// "Matched characters carry the accent -- that is the whole ranking
 			// display. No second colour, no bold, no score bar."
 			title := command_table[r.cmd].title
-			palette_draw_match(dl, text, title, string(p.query[:]), x0 + sx(16), ry + sx(17), fg)
+			palette_draw_match(dl, text, title, string(p.query[:]), x0 + sx(16), ry + row_base, fg)
 
 			// Category and accelerator, both RIGHT-aligned into fixed columns.
 			//
@@ -826,17 +896,17 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			//
 			// Both columns are sized from the WIDEST value in the table, not from
 			// this row's, so neither column moves as you type and the accelerators
-			// line up down the list -- which is the reason they are drawn in the
-			// mono face at all.
-			cw := plat.text_char_width(text, UI_SMALL_PX)
-			chord_col := f32(palette_widest_chord()) * cw
-			cat_col := f32(palette_widest_category()) * cw
+			// line up down the list at their right edges. Widths MEASURED in the
+			// chrome face (spec §2.5 drops v1's mono accelerator column: "right
+			// alignment already lines the Ctrl+ hints up at their end").
+			chord_col := palette_widest_chord(text)
+			cat_col := palette_widest_category(text)
 			chord_x := x0 + PW - sx(16) - chord_col
 			cat_x := chord_x - sx(16) - cat_col
 			cat := command_table[r.cmd].category
-			rd.text(dl, cat, cat_x + (cat_col - f32(len(cat)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+			chrome_text(dl, cat, f32(int(cat_x + cat_col - chrome_text_w(text, cat, UI_SMALL_PX))), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
 			if chord := command_chord(r.cmd); chord != "" {
-				rd.text(dl, chord, chord_x + (chord_col - f32(len(chord)) * cw), ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+				chrome_text(dl, chord, f32(int(chord_x + chord_col - chrome_text_w(text, chord, UI_SMALL_PX))), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
 			}
 		} else if p.mode == .Pick && p.pick == .Recent_Files {
 			// The file name, and its folder right-aligned and muted (clipped from the
@@ -846,32 +916,21 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			path := p.recent[r.item]
 			missing := p.recent_missing[r.item]
 			rfg := g_theme[.Text_Muted] if missing else fg
-			palette_draw_match(dl, text, filepath.base(path), string(p.query[:]), x0 + sx(16), ry + sx(17), rfg)
-			cw := plat.text_char_width(text, UI_SMALL_PX)
+			palette_draw_match(dl, text, filepath.base(path), string(p.query[:]), x0 + sx(16), ry + row_base, rfg)
 			dir, _ := filepath.split(path)
 			dir = strings.trim_right(dir, "\\/")
 			if missing {dir = "missing"}
-			room := int((PW * 0.55) / cw)
-			if room > 3 && utf8.rune_count_in_string(dir) > room {
-				// Keep the tail: drop runes from the front, then mark the cut.
-				rs := utf8.rune_count_in_string(dir)
-				skip := rs - (room - 1)
-				bi := 0
-				for _, i in dir {
-					if skip == 0 {bi = i;break}
-					skip -= 1
-				}
-				dir = fmt.tprintf("…%s", dir[bi:])
-			}
-			w := f32(utf8.rune_count_in_string(dir)) * cw
-			rd.text(dl, dir, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+			// Keep the tail: elided from the FRONT to 55% of the panel, measured.
+			dir = chrome_text_fit(text, dir, PW * 0.55, UI_SMALL_PX, .UI, .Start)
+			w := chrome_text_w(text, dir, UI_SMALL_PX)
+			chrome_text(dl, dir, f32(int(x0 + PW - sx(16) - w)), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
 		} else if p.mode == .Pick {
 			// The label, and one right-aligned muted column that marks the row:
 			// the Detect row carries the content's verdict and its evidence, the
 			// type the file has now says "current", and the type the content
 			// suggests says "detected". UI spec 7: no second colour.
 			label := "Detect from content" if r.item == PICK_DETECT else FILE_TYPES[File_Type(r.item)].name
-			palette_draw_match(dl, text, label, string(p.query[:]), x0 + sx(16), ry + sx(17), fg)
+			palette_draw_match(dl, text, label, string(p.query[:]), x0 + sx(16), ry + row_base, fg)
 			mark := ""
 			target := palette_pick_target(app)
 			st, sok := file_type_from_sniff(p.pick_sniff)
@@ -883,12 +942,14 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 				mark = "detected"
 			}
 			if mark != "" {
-				cw := plat.text_char_width(text, UI_SMALL_PX)
-				w := f32(utf8.rune_count_in_string(mark)) * cw
-				rd.text(dl, mark, x0 + PW - sx(16) - w, ry + sx(17), UI_SMALL_PX, g_theme[.Text_Muted])
+				w := chrome_text_w(text, mark, UI_SMALL_PX)
+				chrome_text(dl, mark, f32(int(x0 + PW - sx(16) - w)), ry + row_base, UI_SMALL_PX, g_theme[.Text_Muted])
 			}
 		} else if r.slot >= 0 && r.slot < len(app.docs) && app.docs[r.slot] != nil {
-			rd.text(dl, doc_display_name(app.docs[r.slot]), x0 + sx(16), ry + sx(17), UI_PX, fg)
+			// A tab row: the name END-elided to the panel (a 300-character name
+			// ran off the panel's right edge before).
+			name := chrome_text_fit(text, doc_display_name(app.docs[r.slot]), PW - sx(32), UI_PX)
+			chrome_text(dl, name, x0 + sx(16), ry + row_base, UI_PX, fg)
 		}
 	}
 }

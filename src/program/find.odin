@@ -277,17 +277,12 @@ Find_Ctl :: struct {
 	chip:      bool, // chips draw their label; steppers and close draw a glyph
 }
 
-// The advances and box metrics the row is built from.
+// The box metrics the row is built from. Chips and the Filter pill are caption
+// text (12, spec §2.5), measured through chrome_measure like every chrome label.
 @(private = "file")
 find_ui_metrics :: proc(text: ^plat.Text) -> ui.Metrics {
-	return ui.Metrics {
-		h = sx(24),
-		pad = sx(8),
-		gap = sx(8),
-		label_cw = plat.text_char_width(text, UI_SMALL_PX),
-		chord_cw = plat.text_char_width(text, UI_SMALL_PX),
-		baseline = sx(24) - sx(7),
-	}
+	h := sx(24)
+	return chrome_metrics(text, h, sx(8), sx(8), chrome_baseline_off(text, h, UI_SMALL_PX), .Caption, .Caption)
 }
 
 // The bordered query field. Spec 12: bg_base, radius 6, 26 tall, padding 0 10,
@@ -299,15 +294,53 @@ find_input_box :: proc(doc: ^Document, text: ^plat.Text, winw: f32, row: int, sc
 	y = CHROME_TOP + f32(row) * row_h + (row_h - h) * 0.5
 	x = sx(12) + FIND_LABEL_W + sx(14)
 	right := winw - sx(12)
-	if row == 0 {
-		// Row 0 shares its width with the count and the controls.
-		cbuf: [FIND_CTL_MAX]Find_Ctl
-		ctls := find_controls(doc, text, winw, scope, &cbuf)
-		if len(ctls) > 0 {right = ctls[0].x - sx(14)}
-		right -= find_count_w(text, scope) + sx(14)
-	}
+	// Row 0 shares its width with the count and the controls. Row 1 (the replace
+	// field, a bordered field of its own since Hearth batch 2 -- it was a line of
+	// text, `Replace: ..._`) takes the SAME span, so the two fields line up and
+	// the replace row keeps the rest for its mode hints and its two buttons.
+	cbuf: [FIND_CTL_MAX]Find_Ctl
+	ctls := find_controls(doc, text, winw, scope, &cbuf)
+	if len(ctls) > 0 {right = ctls[0].x - sx(14)}
+	right -= find_count_w(text, scope) + sx(14)
 	w = max(sx(60), right - x)
 	return
+}
+
+// A find bar field -- row 0 the query, row 1 the replace field -- as one
+// geometry: its box, its text's glyph stops, the caret and the selection. The
+// draw, the click, the drag and the I-beam all read this (chrome_field.odin).
+// Text at the find field's size, chrome body 13 (spec §2.5: "13 / 18 (find)").
+find_field :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, row: int) -> Chrome_Field {
+	ix, iy, iw, ih := find_input_box(doc, text, winw, row, scope)
+	buf := doc.find.query[:] if row == 0 else doc.find.replace[:]
+	st := doc.find.fstate[0 if row == 0 else 1]
+	field_sync(&st, buf) // on a copy: a layout does not write state
+	return chrome_field_layout(text, buf, st, ix, iy, iw, ih, sx(10), UI_PX)
+}
+
+// The find field row (0 or 1) under a point, or -1. Row 1 only exists in
+// replace mode.
+find_field_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, mx, my: f32) -> int {
+	if doc == nil || !doc.find.active {return -1}
+	for row in 0 ..= (1 if doc.find.replace_mode else 0) {
+		ix, iy, iw, ih := find_input_box(doc, text, winw, row, scope)
+		if mx >= ix && mx < ix + iw && my >= iy && my < iy + ih {return row}
+	}
+	return -1
+}
+
+// A press (or, while dragging, a move) at mx in find field `row`: focus that
+// field and put the caret at the nearest glyph stop. `extend` keeps the anchor
+// (Shift+click, and every frame of a drag after the press).
+find_field_press :: proc(doc: ^Document, text: ^plat.Text, winw: f32, scope: Find_Scope, row: int, mx: f32, extend: bool) {
+	if doc == nil || !doc.find.active || row < 0 || row > 1 {return}
+	doc.find.field = row
+	doc.fsel.focus = false // a click in the field gives it the keyboard back
+	cf := find_field(doc, text, winw, scope, row)
+	st := &doc.find.fstate[row]
+	field_sync(st, (doc.find.query[:] if row == 0 else doc.find.replace[:]))
+	st.caret = chrome_field_offset_at(cf, mx)
+	if !extend {st.anchor = st.caret}
 }
 
 FIND_LABEL_W_96 :: f32(46) // the fixed `Find` / `Replace` caption column
@@ -316,15 +349,15 @@ FIND_LABEL_W := FIND_LABEL_W_96
 FIND_COUNT_W := FIND_COUNT_W_96
 // `3 of 41 in 4 tabs` (Find in All Tabs): the same right-aligned column, wider
 // while the scope is on so the longer count does not run into the field. Sized
-// in characters of the count's own face (monospace), not pixels: the driver walk
+// by MEASURING the widest count it must hold, in the count's own face -- not in
+// characters, since Hearth batch 2 made the chrome proportional. The driver walk
 // caught a 150px column clipping `3 of 11963+ in 3 tabs` under the field.
-// 30 holds `9999999 of 9999999+ in 99 tabs`.
-FIND_COUNT_ALL_CHARS :: 30
+FIND_COUNT_ALL_WORST :: "9999999 of 9999999+ in 99 tabs"
 
 // The count column's width for this scope.
 find_count_w :: proc(text: ^plat.Text, scope: Find_Scope) -> f32 {
 	if !scope.on {return FIND_COUNT_W}
-	return max(FIND_COUNT_W, FIND_COUNT_ALL_CHARS * plat.text_char_width(text, UI_SMALL_PX))
+	return max(FIND_COUNT_W, f32(int(chrome_text_w(text, FIND_COUNT_ALL_WORST, UI_SMALL_PX) + 0.999)))
 }
 
 // The count column's right edge, so the draw can right-align into it.
@@ -475,21 +508,11 @@ find_actions :: proc(doc: ^Document, t: ^plat.Text, winw: f32, out: []Find_Actio
 	// whole-pixel coordinates, so the glyphs land on texel centres in the alpha
 	// atlas instead of sampling between them.
 	//
-	// gap = 2 cells, which is what the old `len(label) + 2` chord offset meant.
-	cw := plat.text_char_width(t, UI_SMALL_PX)
+	// gap: 12 px between label and chord -- what the old monospace `len(label) + 2`
+	// offset came to at 100 % -- now a fixed space, since labels are measured.
 	row_h := sx(FIND_BAR_H_96)
 	h := f32(int(row_h - sx(12)))
-	m := ui.Metrics {
-		h        = h,
-		pad      = sx(FIND_ACTION_PAD_96),
-		gap      = 2 * cw,
-		label_cw = cw,
-		chord_cw = cw,
-		// The same 0.35-of-the-size drop the find bar's own rows use
-		// (main.odin's `fbase`).
-		baseline = h * 0.5 + UI_SMALL_PX * 0.35,
-		snap     = true,
-	}
+	m := chrome_metrics(t, h, sx(FIND_ACTION_PAD_96), sx(12), chrome_baseline_off(t, h, UI_SMALL_PX), .Caption, .Caption, snap = true)
 	set := [2]struct {
 		label: string,
 		cmd:   Command_Id,
@@ -542,8 +565,31 @@ find_input_rune :: proc(doc: ^Document, r: rune) {
 	// keyboard back (filter-selection spec, owner decision: typing refocuses).
 	doc.fsel.focus = false
 	bytes, n := utf8.encode_rune(r)
-	append(active_buf(doc), ..bytes[:n])
+	// At the caret, replacing any selection (chrome_field.odin). It appended.
+	field_insert(active_state(doc), active_buf(doc), string(bytes[:n]))
 	if doc.find.field == 0 {find_query_changed(doc)}
+}
+
+@(private = "file")
+active_state :: proc(doc: ^Document) -> ^Field_State {
+	return &doc.find.fstate[0 if doc.find.field == 0 else 1]
+}
+
+// Caret motion inside the focused find field (Left/Right/Home/End, Shift
+// extends). No search restart: the query's bytes do not change.
+find_field_move :: proc(doc: ^Document, mv: Field_Move, extend: bool) {
+	if doc == nil || !doc.find.active {return}
+	field_move(active_state(doc), active_buf(doc)[:], mv, extend)
+}
+
+find_field_delete :: proc(doc: ^Document) {
+	if doc == nil || !doc.find.active {return}
+	if field_delete(active_state(doc), active_buf(doc)) && doc.find.field == 0 {find_query_changed(doc)}
+}
+
+find_field_select_all :: proc(doc: ^Document) {
+	if doc == nil || !doc.find.active {return}
+	field_select_all(active_state(doc), active_buf(doc)[:])
 }
 
 // Ctrl+V into whichever field has focus. Pure over the clipboard's text so the
@@ -585,17 +631,14 @@ find_paste :: proc(doc: ^Document, s: string) {
 		line = line[:n]
 	}
 	if len(line) == 0 {return}
-	append(active_buf(doc), ..transmute([]u8)line)
+	field_insert(active_state(doc), active_buf(doc), line)
 	if doc.find.field == 0 {find_query_changed(doc)}
 }
 
+// The selection, else the whole rune before the caret (it was always the last
+// rune, the field being append-only until Hearth batch 2).
 find_backspace :: proc(doc: ^Document) {
-	buf := active_buf(doc)
-	if len(buf) == 0 {return}
-	i := len(buf) - 1
-	for i > 0 && (buf[i] & 0xC0) == 0x80 {i -= 1} // whole rune
-	resize(buf, i)
-	if doc.find.field == 0 {find_query_changed(doc)}
+	if field_backspace(active_state(doc), active_buf(doc)) && doc.find.field == 0 {find_query_changed(doc)}
 }
 
 // --- search lifecycle ---

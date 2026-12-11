@@ -205,7 +205,8 @@ def send(ns, cmd, **args):
 # --- start / stop ------------------------------------------------------------------
 
 def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAULT_EXE,
-          session=None, fresh=False, idle_exit=900, parent_pid=None, timeout=30.0, system_theme=None):
+          session=None, fresh=False, idle_exit=900, parent_pid=None, timeout=30.0, system_theme=None,
+          dpi=None):
     """Copy the exe into scratch, launch it driven, wait for its pipe, return hello."""
     exe = _check_exe(exe)
     st = _load_state(ns)
@@ -248,6 +249,9 @@ def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAUL
         # Follow Windows' answer ("light" / "dark"); a driven instance never reads
         # the real registry, and the default is dark.
         argv += ["--system-theme", system_theme]
+    if dpi:
+        # Pin the window's DPI (96..960): a picture at a scale no monitor has.
+        argv += ["--dpi", str(int(dpi))]
     argv += opened
 
     env = dict(os.environ)

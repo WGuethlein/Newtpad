@@ -30,7 +30,7 @@ when NEWTPAD_TESTS {
 
 	DRIVE_USAGE :: `usage: newtpad drive --pipe <ns> [--hidden] [--pos X,Y] [--size W,H]
                      [--idle-exit SECONDS] [--parent-pid PID]
-                    [--system-theme light|dark] [FILE...]
+                    [--system-theme light|dark] [--dpi N] [FILE...]
 
   A DEBUG-build instance driven over \\.\pipe\newtpad-drive-<ns>. <ns> is
   [a-z0-9-]{1,32}. NEWTPAD_SESSION_DIR must be set, and must not be (or be
@@ -38,7 +38,9 @@ when NEWTPAD_TESTS {
   (0 = never). Use tools\drive\newtpad_drive.py rather than starting this by
   hand: it copies the exe, hides the console and cleans up. --system-theme is
   Windows' app mode as Follow Windows sees it (default dark); a driven instance
-  never reads the real one, and {"cmd":"system_theme","light":B} flips it live.`
+  never reads the real one, and {"cmd":"system_theme","light":B} flips it live.
+  --dpi pins the window's DPI (96..960) whatever monitor it is on, for pictures
+  at a scale this machine's monitors do not have; --size stays physical pixels.`
 
 	Drive_Args :: struct {
 		ns:          string,
@@ -49,6 +51,8 @@ when NEWTPAD_TESTS {
 		// Follow Windows' answer for this instance (UI spec 1.6). Never read from
 		// the registry in a driven instance, so a run does not depend on the machine.
 		system_light: bool,
+		// A pinned DPI (Hearth batch 2's 150% picture), 0 = the monitor's.
+		dpi:         u32,
 		files:       [dynamic]string,
 	}
 
@@ -99,6 +103,11 @@ when NEWTPAD_TESTS {
 				case "dark": a.system_light = false
 				case: return a, true, fmt.tprintf("drive: bad --system-theme %q\n%s", val, DRIVE_USAGE)
 				}
+				i += 2
+			case "--dpi":
+				n, ok := parse_i64(val)
+				if !ok || n < 96 || n > 960 {return a, true, fmt.tprintf("drive: bad --dpi %q\n%s", val, DRIVE_USAGE)}
+				a.dpi = u32(n)
 				i += 2
 			case "--parent-pid":
 				n, ok := parse_i64(val)
@@ -1410,13 +1419,13 @@ when NEWTPAD_TESTS {
 		// The status bar: status_bar_layout with the cell width the draw uses.
 		{
 			cbuf: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(app, doc, text, W, H, plat.text_char_width(text, UI_SMALL_PX), &cbuf)
+			L := status_bar_layout(app, doc, text, W, H, &cbuf)
 			if L.err != "" {
 				add(&out, "status.error", 0, H - doc_bottom_bar_h(doc), W, doc_bottom_bar_h(doc), "dismiss_error", .None, -1, L.err)
 			}
 			for cell, k in L.cells {
 				cmd := Command_Id(cell.tag)
-				add(&out, fmt.tprintf("status.cell[%d]", k), cell.x, cell.y, cell.w, cell.h, "command" if cmd != .None else "none", cmd, k, strings.trim_space(cell.label))
+				add(&out, fmt.tprintf("status.cell[%d]", k), cell.x, cell.y, cell.w, cell.h, "command" if cmd != .None else "none", cmd, k, strings.trim(cell.label, "  "))
 			}
 		}
 
@@ -1998,19 +2007,18 @@ when NEWTPAD_TESTS {
 		}
 
 		if .Status in secs && doc != nil {
-			// The bar's one producer, with the cell width the draw computes
-			// (render_frame's status block). A shared helper that both call is owed
-			// to T4 (`status_bar_layout_frame`); until then this mirrors the draw's
-			// two inputs, and the T2 selftest checks a label against them.
-			cw := plat.text_char_width(text, UI_SMALL_PX)
+			// The bar's one producer, with the same inputs the draw hands it
+			// (render_frame's status block; the cell width it took is gone since
+			// Hearth batch 2 measured the cells).
 			cbuf: [STATUS_CELL_MAX]ui.Button
-			L := status_bar_layout(app, doc, text, W, H, cw, &cbuf)
+			L := status_bar_layout(app, doc, text, W, H, &cbuf)
 			strings.write_string(b, ",\"status\":{\"error\":")
 			if L.err != "" {jstr(b, L.err)} else {strings.write_string(b, "null")}
 			strings.write_string(b, ",\"cells\":[")
 			for cell, i in L.cells {
 				if i > 0 {strings.write_byte(b, ',')}
-				jstr(b, strings.trim_space(cell.label))
+				// The slots pad with FIGURE SPACE now; the driver reports the text.
+				jstr(b, strings.trim(cell.label, "  "))
 			}
 			strings.write_byte(b, ']')
 			jkv_s(b, "msg", strings.trim_space(L.msg))

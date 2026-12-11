@@ -8,14 +8,45 @@
 package ui
 
 import "core:testing"
+import "core:unicode/utf8"
+
+// A FIXED advance per role: 7 px a rune for a label (.Body), 6 for a chord
+// (.Caption). The monospace numbers these tests were written against, kept so
+// their arithmetic still reads; measure is the only route to them now.
+@(private = "file")
+fixed_measure :: proc(ctx: rawptr, s: string, size: Text_Size) -> f32 {
+	cw := f32(6) if size == .Caption else f32(7)
+	return f32(utf8.rune_count_in_string(s)) * cw
+}
+
+// A PROPORTIONAL table: 'i' and 'l' are 3, 'W' and 'M' are 11, everything else
+// 7 (a Caption is 6/7 of that). What a monospace producer cannot fake: "iiii" and
+// "WWWW" have the same rune count and widths of 12 and 44.
+@(private = "file")
+prop_adv :: proc(r: rune) -> f32 {
+	switch r {
+	case 'i', 'l':
+		return 3
+	case 'W', 'M':
+		return 11
+	}
+	return 7
+}
+@(private = "file")
+prop_measure :: proc(ctx: rawptr, s: string, size: Text_Size) -> f32 {
+	w := f32(0)
+	for r in s {w += prop_adv(r)}
+	return w * 6 / 7 if size == .Caption else w
+}
 
 @(private = "file")
 M :: Metrics {
 	h        = 24,
 	pad      = 8,
 	gap      = 6,
-	label_cw = 7,
-	chord_cw = 6,
+	label    = .Body,
+	chord    = .Caption,
+	measure  = fixed_measure,
 	baseline = 16,
 }
 
@@ -48,7 +79,7 @@ adjacent_buttons_cannot_both_claim_an_edge :: proc(t: ^testing.T) {
 label_and_chord_sit_inside_the_box :: proc(t: ^testing.T) {
 	b := button_layout(10, 0, "Filter", "Ctrl+L", M)
 	testing.expect(t, b.tx >= b.x, "label starts inside")
-	end := b.cx + f32(len(b.chord)) * M.chord_cw
+	end := b.cx + measure(M, b.chord, M.chord)
 	testing.expect(t, end <= b.x + b.w, "chord ends inside")
 	testing.expect(t, b.cx > b.tx, "chord follows the label")
 	// EXACTLY one gap after the label, not merely somewhere inside the box.
@@ -59,7 +90,37 @@ label_and_chord_sit_inside_the_box :: proc(t: ^testing.T) {
 	// menu_bar_command onto it -- two call sites whose chord placement nothing
 	// else pins, since their seam tests compare the BOX against the hit-test and
 	// never ask where the text inside it went.
-	testing.expect_value(t, b.cx, b.tx + f32(len("Filter")) * M.label_cw + M.gap)
+	testing.expect_value(t, b.cx, b.tx + measure(M, "Filter", M.label) + M.gap)
+}
+
+// PROPORTIONAL (Hearth batch 2): the width is the label's MEASURED width, not a
+// rune count times an advance. Two labels of four runes each, one of narrow
+// glyphs and one of wide ones, must produce boxes 32 px apart -- a producer that
+// fell back to counting runes would make them equal.
+@(test)
+button_width_is_the_measured_width :: proc(t: ^testing.T) {
+	m := M
+	m.measure = prop_measure
+	narrow := button_layout(0, 0, "iiii", "", m)
+	wide := button_layout(0, 0, "WWWW", "", m)
+	testing.expect_value(t, narrow.w, f32(8 + 12 + 8))
+	testing.expect_value(t, wide.w, f32(8 + 44 + 8))
+	// And the chord starts exactly one gap after the label's measured end.
+	b := button_layout(0, 0, "Wi", "Ctrl+L", m)
+	testing.expect_value(t, b.cx, b.tx + 14 + m.gap)
+	testing.expect_value(t, b.w, f32(8 + 14 + 6) + prop_measure(nil, "Ctrl+L", .Caption) + 8)
+	// A square centres the measured ink: 'W' is 11 wide in a 24 box.
+	sq := button_square(0, 0, 24, "W", m)
+	testing.expect_value(t, sq.tx, f32(24 - 11) * 0.5)
+}
+
+// No measure at all (a Metrics built for boxes only) measures nothing rather than
+// faulting on a nil proc.
+@(test)
+metrics_without_measure_measure_zero :: proc(t: ^testing.T) {
+	m := M
+	m.measure = nil
+	testing.expect_value(t, button_width("Filter", "", m), f32(16))
 }
 
 // Odin's len() on a string is BYTES. Every glyph these controls actually use is
@@ -87,7 +148,7 @@ snap_rounds_every_coordinate :: proc(t: ^testing.T) {
 	ms := M
 	ms.snap = true
 	// Fractional origin AND a fractional advance, so nothing lands whole by luck.
-	ms.label_cw = 7.4
+	ms.measure = proc(ctx: rawptr, s: string, size: Text_Size) -> f32 {return f32(utf8.rune_count_in_string(s)) * 7.4}
 	b := button_layout(10.3, 20.7, "Filter", "Ctrl+L", ms)
 	whole :: proc(v: f32) -> bool {return v == f32(int(v))}
 	testing.expect(t, whole(b.x) && whole(b.y), "box origin is whole")
@@ -110,7 +171,7 @@ square_centres_its_glyph :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.w, f32(24))
 	// Ink is one 7-wide cell in a 24 box: (24-7)/2 = 8.5 either side.
 	testing.expect_value(t, b.tx, f32(8.5))
-	testing.expect_value(t, b.x + b.w - (b.tx + M.label_cw), f32(8.5))
+	testing.expect_value(t, b.x + b.w - (b.tx + measure(M, "x", M.label)), f32(8.5))
 }
 
 // --- pack ----------------------------------------------------------------
@@ -220,7 +281,7 @@ pack_tolerates_a_short_keep_buffer :: proc(t: ^testing.T) {
 
 @(private = "file")
 seg_m :: proc() -> Metrics {
-	return Metrics{h = 20, pad = 6, gap = 4, label_cw = 8, chord_cw = 7, baseline = 14}
+	return Metrics{h = 20, pad = 6, gap = 4, measure = fixed_measure, baseline = 14}
 }
 
 @(test)

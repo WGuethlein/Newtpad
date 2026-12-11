@@ -24,8 +24,8 @@
 // No new arena.
 //
 // Not here yet: scissor commands (§19.3 lists them; no chrome surface clips
-// today, so a command with no producer would be dead code) and icon glyphs
-// (batch 2's icon raster lands in the glyph atlas and needs no new kind).
+// today, so a command with no producer would be dead code). Icon glyphs landed
+// in batch 2 as `glyph`: an atlas entry like any other, no new kind.
 package renderer
 
 import plat "src:platform"
@@ -97,6 +97,14 @@ text :: proc(dl: ^Draw_List, s: string, x, y, px: f32, color: [4]f32, set := pla
 	first := len(dl.glyphs)
 	plat.text_glyphs(dl.gfx, dl.txt, s, x, y, px, color, nil, set, &dl.glyphs)
 	note(dl, .Glyphs, first, len(dl.glyphs) - first)
+}
+
+// One atlas glyph instance -- an icon (Hearth batch 2: icons are atlas entries
+// under the reserved .Icon set, so they need no new kind and batch with text).
+glyph :: proc(dl: ^Draw_List, g: plat.Text_Instance) {
+	first := len(dl.glyphs)
+	append(&dl.glyphs, g)
+	note(dl, .Glyphs, first, 1)
 }
 
 // Submit every run in order and empty the list. The atlas cannot move between

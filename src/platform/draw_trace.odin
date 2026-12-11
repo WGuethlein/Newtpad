@@ -102,6 +102,14 @@ draw_digest_enable :: proc(on: bool) {g_draw_digest_on = on}
 
 draw_stats :: proc() -> Draw_Stats {return g_draw}
 
+// A third instrument, for the seam tests (chromeseamtest): every glyph instance
+// handed to the GPU, appended to `into` in submission order, so a test can hold
+// what was DRAWN against what the layout says is clickable. nil (the product)
+// costs one compare per submitted batch.
+@(private)
+g_draw_capture: ^[dynamic]Text_Instance
+draw_capture :: proc(into: ^[dynamic]Text_Instance) {g_draw_capture = into}
+
 // The original two-number reading, kept because it is what `drawcount` has
 // always printed and what HANDOFF §6k's gutter measurement is stated in.
 draw_counts :: proc() -> (text_calls, quad_calls: int) {

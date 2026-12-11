@@ -62,13 +62,15 @@ font_page_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, heigh
 	// and the spec's own note beside it is that a screen opened FROM somewhere
 	// should say where from -- this page is reached through Settings and Esc goes
 	// back there, so a lone "Font" left the trail unstated.
-	cw := plat.text_char_width(t, UI_PX * 1.4)
-	rd.text(dl, "Settings", x, y, UI_PX * 1.4, g_theme[.Text_Muted])
-	rd.text(dl, "›", x + 9 * cw, y, UI_PX * 1.4, g_theme[.Text_Muted])
-	rd.text(dl, "Editor font", x + 11 * cw, y, UI_PX * 1.4, g_theme[.Text_Primary])
+	// A section heading, 18/600 (spec §2.5), each crumb placed where the last one
+	// MEASURED to end -- they sat at 9 and 11 cells of the monospace face.
+	sp := chrome_text_w(t, " ", UI_HEAD_PX, .UI_Semibold)
+	bx := chrome_text(dl, "Settings", x, y, UI_HEAD_PX, g_theme[.Text_Muted], .UI_Semibold) + sp
+	bx = chrome_text(dl, "›", bx, y, UI_HEAD_PX, g_theme[.Text_Muted], .UI_Semibold) + sp
+	chrome_text(dl, "Editor font", bx, y, UI_HEAD_PX, g_theme[.Text_Primary], .UI_Semibold)
 	// "Esc goes back", not "Esc closes" -- it returns to Settings, and the
 	// breadcrumb above now promises exactly that.
-	rd.text(dl, "Esc goes back    Up/Down choose    Left/Right change", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
+	chrome_text(dl, "Esc goes back    Up/Down choose    Left/Right change", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
 	y += sx(60)
 
 	labels := [FONT_ROWS]string{"Family", "Style", "Size"}
@@ -83,22 +85,22 @@ font_page_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, heigh
 	// gap on both sides and the arrows pointed at nothing in particular. The
 	// bracket is what makes them read as "this value steps".
 	rowh := sx(38)
-	vw := plat.text_char_width(t, UI_PX)
 	right := width - sx(64)
 	for i in 0 ..< FONT_ROWS {
 		sel := i == app.font_row
 		if sel {
 			rd.rects(dl, []plat.Quad{{pos = {x - sx(12), y - sx(16)}, size = {width - sx(64), rowh - sx(4)}, color = g_theme[.Accent_Wash]}})
 		}
-		rd.text(dl, labels[i], x, y, UI_PX, g_theme[.Text_Primary])
-		vwidth := f32(len(vals[i])) * vw
-		vx := right - vwidth
-		rd.text(dl, vals[i], vx, y, UI_PX, g_theme[.Success])
+		// Settings-row sizes (14, spec §2.5). The value right-aligned on its
+		// MEASURED width (it was a byte count times a cell).
+		chrome_text(dl, labels[i], x, y, UI_ROW_PX, g_theme[.Text_Primary])
+		vx := f32(int(right - chrome_text_w(t, vals[i], UI_ROW_PX)))
+		chrome_text(dl, vals[i], vx, y, UI_ROW_PX, g_theme[.Success])
 		// The chevrons only on the selected row -- they say "this is the one the
 		// arrow keys will change", which is not true of the others.
 		if sel {
-			rd.text(dl, "‹", vx - sx(20), y, UI_PX, g_theme[.Text_Muted])
-			rd.text(dl, "›", right + sx(8), y, UI_PX, g_theme[.Text_Muted])
+			chrome_text(dl, "‹", vx - sx(20), y, UI_ROW_PX, g_theme[.Text_Muted])
+			chrome_text(dl, "›", right + sx(8), y, UI_ROW_PX, g_theme[.Text_Muted])
 		}
 		y += rowh
 	}
@@ -106,7 +108,7 @@ font_page_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, heigh
 	// Live preview at the real size, in the real face — the point of a font page
 	// is seeing the thing before committing to it.
 	y += sx(24)
-	rd.text(dl, "PREVIEW", x, y, UI_SMALL_PX, g_theme[.Text_Muted])
+	chrome_text(dl, "PREVIEW", x, y, UI_SMALL_PX, g_theme[.Text_Muted])
 	y += sx(28)
 	// The real size the document renders at, DPI and zoom included — a preview
 	// drawn at the raw 96-DPI number would show 16px text on a 200% display
@@ -155,7 +157,7 @@ font_page_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, heigh
 	// Families are filtered to monospaced ones on purpose; say so, or the short
 	// list looks like a bug.
 	y += px * 0.6
-	rd.text(dl, fmt.tprintf("%d monospaced families found. Proportional fonts are not offered: the editor lays text out on a fixed cell grid.", len(font_choices)),
+	chrome_text(dl, chrome_text_fit(t, fmt.tprintf("%d monospaced families found. Proportional fonts are not offered: the editor lays text out on a fixed cell grid.", len(font_choices)), width - x - sx(32), UI_SMALL_PX),
 		x,
 		y,
 		UI_SMALL_PX,

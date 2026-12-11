@@ -13437,6 +13437,150 @@ resolve, set the DWM frame; (3) per frame: `theme_follow_system` + `theme_frame_
 `stalefocustest` green.
 
 
+## 6eg. Hearth batch 2: chrome text and icons (2026-12-11, v0.119.0, branch `ui/hearth-2`)
+
+Batch 2 of `docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`, against `docs/ui-spec/` §2.5, §2.6.
+The chrome's text leaves the monospace cell grid; no control moves and no row height changes.
+Pictures: `docs/ui-redesign/progress/batch-2/` — `board-batch-2a..2d.png` (batch 1 left, batch 2
+right, light then dark), `2e` (640 px wide), `2f` (150 %, and the icon sheet).
+
+### 1. The text path
+
+`Font_Set` gains `.UI_Semibold` and `.Icon`. `text_load_ui_faces` asks DirectWrite for **Segoe UI
+Variable Text**, then **Segoe UI**; `text_ui_face` reports which one loaded. Chrome runs are walked
+with the face's DESIGN-METRIC advances (`advance_get` / `prop_advance`, scaled to px), cached per
+(set, glyph, px). **Deviation from the spec:** no `shape_run`, so no kerning and no ligatures; it is
+the same walk the measure uses, so draw and hit test agree by construction. Segoe UI Variable's
+digits are proportional, so counts and the status bar use emulated tabular figures
+(`figures`: every digit on the widest digit's advance, centred) and pad with U+2007.
+
+`program/chrome_text.odin` is the one producer: `chrome_size`, `chrome_text_w` (a two-generation
+width map, `CHROME_W_CAP` 1024 entries, rotated not cleared), `chrome_measure` (a
+`ui.Metrics.measure`, which every `ui` producer now calls in place of `len * cw`),
+`chrome_metrics`, `chrome_baseline(_off)` (centred on the face's cap height), `chrome_text`, and
+`chrome_text_fit` (`Fit_Mode` `.End` / `.Middle` / `.Start`, all measured). Sizes from
+`metrics_recompute`, dp-rounded: `UI_TITLE_PX` 18, `UI_HEAD_PX` 16 semibold, `UI_QUERY_PX` 15,
+`UI_ROW_PX` 14, `UI_PX` 13, `UI_SMALL_PX` 12; `dpitest` holds all six at 96–192 dpi.
+
+**Font fallback, measured (`dpitest`):** `.UI` resolves to Segoe UI Variable Text on this machine;
+with that family forced missing it falls back to Segoe UI. **The two are metric-identical** (the
+same advance for every run tried: `iiii` 12.6, `WWWW` 48.6, "Settings and Window" 122.3 at 13 px),
+so a width cannot tell them apart; the test tells them apart by raster coverage ('g' at 40 px:
+153,496,340 against 152,955,338). A machine without the variable font gets the same layout.
+
+### 2. Line icons
+
+`ui/icons.odin`: 22 icons (§2.6) plus four caption glyphs (min, max, restore, close) as stroke lists on a 16-unit grid;
+`text_icon_cached` / `text_icon_put` rasterise one into the glyph atlas under `Font_Set.Icon` per
+(id, px), CPU-side, whole-pixel quads. 22 at 16 px = **5,632 bytes** of atlas. Batch 2 places them
+only as the caption buttons (`ui_tabs.odin`, which drew a staircase of 1 px quads for the X). The
+picture is `icons-16px.png` (both themes, Text_Primary and Text_Muted rows).
+
+### 3. Fields
+
+`ui/field.odin` + `program/chrome_field.odin`: `Field_State {caret, anchor, known}`, one
+`chrome_field_layout` over the text's measured glyph stops (`text_x_stops`), read by the draw, the
+press, the drag, the I-beam and the caret. Find, replace and the palette query have a caret, a
+selection, click, shift-click and drag-select (`g_field_drag` keeps the editor's own drag off the
+held button). New commands `Field_Left/Right/Home/End/Delete`, bound in `.Find` and `.Palette`;
+`resolve_key` keeps them away from the filter list (`is_field_cmd`). No IME.
+
+The Interface font setting is gone: `Setting_Id.Ui_Font`, the row and `ui_font_family` are removed;
+an old file's `ui_font_family` line is parsed and ignored, and not written back (`settingstest`).
+
+### 4. What moved to Segoe UI, by producer
+
+Tabs (`tab_elide` / tab layout, `ui_tabs.odin`), menu bar titles and dropdowns (`menu.odin`),
+context menu, palette (query field, rows, categories and chords right-aligned on the measured widest,
+footer, File Type and Recent pickers; `palette.odin`), find bar (labels, fields, count, toggles,
+action chips, hints; `main.odin` + `find.odin`), filter banner, status bar (`status_metrics`,
+`doc.odin`), Settings (title semibold 16, rows 14, help 12, values; `settings.odin`), Font page
+(`fontpage.odin`), undo history (`history.odin`), empty-document hints (two measured columns).
+
+**Still monospace, and why:** the editor, gutter, filter-view rows and the Markdown preview — by the
+batch's terms (parity harness below). The Markdown column-toggle glyphs (▏▎▍▌): Segoe UI has no
+Block Elements, so they stay in the document face, measured (`chrome_measure_doc`), until they
+become icons.
+
+### 5. Costs
+
+`drawcount` on batch 1's `server.log`, 1280x720, debug, this machine (batch 1 rebuilt from
+`088e6d2` and run in the same session):
+
+| View | batch 1 draws (chrome) | batch 1 CPU | batch 2 draws (chrome) | batch 2 CPU |
+|---|---|---|---|---|
+| plain | 56 (19) | 1132 µs | 56 (19) | 1136–1156 µs |
+| `--menu` | 79 (33) | 1176 µs | 79 (33) | 1192–1222 µs |
+| `--palette` | 61 (22) | 1115 µs | 60 (22) | 1140–1179 µs |
+| `--find ERROR` | 73 (25) | 1445 µs | 72 (23) | 1473–1524 µs |
+
+(§6ef's 47/61/50/56 were taken on other content; this table re-measured both builds.) The palette
+first came out at 24 chrome runs: the caret drawn after the query text split a rect run.
+`chrome_field_draw_marks` draws the caret and selection with the panel's rects (22). CPU is 1–5 %
+up, inside the run-to-run spread seen across two runs. Steady frame: **the width cache hits 100 %**
+(1,460 hits / 0 misses over 20 frames plain, 3,060 / 0 with the find bar), 0 rotations; atlas use
+plain 56 `.UI` glyphs, 3 icons, 70 `.Doc`; a steady frame rasterises nothing.
+
+### 6. Tests and sabotages
+
+NEW `chromeseamtest`: renders real frames at 640/1280 px × 96/120/144/192 dpi with tab names in
+CJK, emoji, Hebrew, a 300-character name and an `i`-run, captures every glyph instance the GPU is
+given (`plat.draw_capture`), and fails any glyph outside the box the layout hit-tests (tab label and
+close zone, menu titles, status cells, find controls and fields, palette panel), any empty label box
+and any loose elision. NEW `chromefieldtest` (field carets, boundary and half-glyph clicks, drawn
+glyphs against the probe, at 4 scales; find rows 0/1; palette press/drag/insert). NEW
+`lineicontest`. `dpitest` gains sizes and the fallback; `drawcount` gains the cache and atlas lines.
+`findtest`, `fonttest`, `menutest`, `keymaptest`, `keytest`, `filterseldragtest`, `statusbartest`
+held the old behaviour or source text and were updated (the field keys exist now; Bold maps to
+`.UI_Semibold` in the chrome).
+
+| Sabotage | Result |
+|---|---|
+| `tab_elide` fits by the `.Doc` cell | `FAIL 0640 px @100% Editor : 16 boxes, 110 glyphs, 3 straddling, ... -- tab 3 label: glyph x 289..303 vs box 179..291`; `tabseamtest`: `FAIL i-run 72.1 px and W-run 189.1 px both fit 120` |
+| status cells measured as runes × cell × 0.8 | `FAIL 0640 px @100% Editor : ... status cell 2 " ...5 B": glyph x 242..249 vs box 200..245` (8 configs) |
+| field stops shifted half a glyph | 52 FAIL lines, e.g. `FAIL 100% wide "iiiiWWWWiiii": boundary clicks 1 off, half-glyph clicks 12 off, carets 12 off (worst 6.17 px)` |
+
+Honest limit: a status cell measured as runes × the FULL cell does not overflow (Consolas is wider
+than Segoe UI), so the status sabotage needed the 0.8; a narrower wrong measure is what it catches.
+
+Parity (`NEWTPAD_OBSREF_NS=hearth2`): the sweep's run reported 2 new and 3 "fixed" rows, all in
+`dark-r700 embeds` `p@:#1` (the image-decode race §6ef already names); a rerun of both configs:
+**0 new, 0 fixed-but-ledgered, 0 errors**, 89 / 89 differences as ledgered. Sweep: 172 modes, the
+one red row that parity run, `selftest: all ok` (no expected value changed).
+
+**Exe size: over budget.** Release 2,388,480 bytes, +35,840 on 2,352,640 (+34,304 on `088e6d2`
+rebuilt here, 2,354,176); the plan allowed 16 KB. A linker-map diff shows no single cause: `.text`
++23.7 KB across the new procedures (`chrome_text_w` 4.7 KB with its inlined map, `chrome_text_fit`
+2.7 KB, `caption_btn` +3.3 KB with the icon path, `chrome_field_layout` 1.7 KB, `advance_get` 1.5 KB,
+`main` +4.9 KB of field input), `.rdata` +3 KB, type info +1.3 KB. Not fixed here; the first lever is
+the width cache's map (a fixed open-addressed table would be smaller), then `#force_no_inline` on the
+chrome producers that `-o:speed` copies into each caller.
+
+### 7. What this batch got wrong, and what is owed
+
+- No shaping or kerning (above). Owed if a chrome string ever needs it (Arabic, Devanagari).
+- The plan named the new tests `fieldseamtest` and `icontest`; both names were taken (the find
+  bar's field seam and the app icon), hence `chromefieldtest` and `lineicontest`.
+- Six old-behaviour assertions were found by the sweep, not before it; source-text needles again.
+- The picture gate found the Settings restore-off note drawn over "more below" whenever the list
+  scrolls (§6ef listed it as owed). The note now follows the version on its line.
+- The driver gains `--dpi N` (and `start(dpi=)`): this machine's monitors are all 100 %, and the
+  150 % picture needed one. It pins `window.dpi` at startup; a hidden window gets no WM_DPICHANGED.
+- Owed: icons anywhere but the caption buttons (batches 4–9); the Markdown toggle glyphs as icons;
+  the menu bar title keeps its hover after a menu closes under a still pointer (visible in the
+  640 px pictures; not new).
+
+**`main.odin` hunks:** (1) after `window_create`: a driven `--dpi` pins `window.dpi`; (2) startup no
+longer reads `ui_font_family`; (3) palette: a press in the query field places the caret and starts
+a field drag, ahead of `palette_click`; (4) find bar: a press in a field places the caret, the drag
+extends it, `g_field_drag` cleared on release; (5) I-beam over the find fields; (6) the editor's
+drag-select is skipped while `g_field_drag` is set; (7) status bar click hit-test without the cell
+width; (8) empty-document hints as two measured columns; (9) the filter banner, find bar (fields,
+count, toggles, chips, hints) and status bar draw through `chrome_text` on measured widths;
+(10) `hint_find` measured with a fixed 16 px gap; (11) `metrics_recompute` sets the six chrome
+sizes. `stalefocustest` green.
+
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -13495,7 +13639,7 @@ resolve, set the DWM frame; (3) per frame: `theme_follow_system` + `theme_frame_
     plus whether those links resolve. Written for the still-open "links do not open in table view"
     report; green, which is what eliminated the geometry hypothesis (see `reported-bugs.md`).
   - Rendering / platform: `dpitest`, `atlastest`, `atlasgrowtest`, `devicelosttest`,
-    `celltest`, `blurtest`, `followwindowstest` (Follow Windows: the system flip, an explicit choice held, the DWM frame attribute read back; §6ef), `drawcount <file> [--find q] [--menu] [--palette]`, `drivetest [--visible]` (the live driver's input
+    `celltest`, `blurtest`, `followwindowstest` (Follow Windows: the system flip, an explicit choice held, the DWM frame attribute read back; §6ef), `chromeseamtest` (every chrome glyph actually submitted, against the box the layout clicks, 640/1280 px at 100/125/150/200 %, hostile tab names; §6eg), `chromefieldtest` (find / replace / palette fields: carets, clicks, drag against the drawn glyphs; §6eg), `lineicontest` (the 22 line icons: atlas entries, whole-pixel quads, ≤ 8 KB; `NEWTPAD_ICON_SHEET=<bmp>` writes the picture; §6eg), `drawcount <file> [--find q] [--menu] [--palette]` (also the chrome width cache and atlas use per face, §6eg), `drivetest [--visible]` (the live driver's input
     filter, virtual modifiers, no-activate window, session guard and side-channel stubs; the pipe,
     screenshots, clock and stall drop are `python tools\drive\selftest.py [--visible]`; its `t4`
     group is `tools\drive\seamtest.py`, every `layout` widget clicked at three sizes, and its `mcp`

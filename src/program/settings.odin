@@ -55,17 +55,10 @@ Settings :: struct {
 	reflow_col:      int,
 	font_family:     string, // family NAME, not a path — paths differ per machine
 	font_style:      plat.Font_Style,
-	// The chrome's family, separate from the document's. plat.Font_Set has had
-	// .UI and .Doc since the atlas was written -- "the document's font is the
-	// user's choice; the chrome's is fixed, so choosing a document font cannot
-	// make the menus unreadable" -- and text_load_faces loaded Consolas into
-	// both "until settings say otherwise". This is settings saying otherwise.
+	// There is no chrome font setting any more (Hearth batch 2, UI spec §2.5 and
+	// §11.4): the chrome is Segoe UI Variable Text, or Segoe UI. The old
+	// `ui_font_family` key is read and ignored, and no longer written.
 	//
-	// Defaults to Cascadia Mono, which ships on Windows 11 and is already in
-	// FONT_FAMILIES. The UI spec asks for Monaspace Argon here; embedding a font
-	// needs an in-memory DirectWrite loader that does not exist yet, so that
-	// lands as one more row in that table later rather than holding this up.
-	ui_font_family:  string,
 	// UI spec 11's `Show menu bar`. Ships ON -- a locked decision ("menu bar
 	// ships visible": Wyatt lives in the menus, buyers may live in the palette,
 	// and both are first-class). When off, Alt reveals it temporarily and the
@@ -312,7 +305,6 @@ settings_default :: proc() -> Settings {
 		reflow_col = REFLOW_COL_DEFAULT,
 		font_family = "Consolas",
 		font_style = .Regular,
-		ui_font_family = "Cascadia Mono",
 		link_style = .Hover,
 		split_frac = SPLIT_DEFAULT,
 		md_default = .Off,
@@ -331,7 +323,6 @@ settings_default :: proc() -> Settings {
 	}
 }
 
-@(private = "file")
 settings_path :: proc() -> (string, bool) {
 	dir, ok := session_dir() // honours NEWTPAD_SESSION_DIR, so tests stay isolated
 	if !ok {
@@ -414,7 +405,8 @@ settings_load :: proc() -> Settings {
 		case "show_menu_bar":
 			s.show_menu_bar = parts[1] != "0"
 		case "ui_font_family":
-			s.ui_font_family = strings.clone(parts[1])
+		// Ignored on load (UI spec §2.5): the Interface font setting is gone and
+		// the chrome face is fixed. Named here so the key reads as known, not lost.
 		case "font_style":
 			if n, pok := strconv.parse_int(parts[1]); pok && n >= 0 && n <= int(max(plat.Font_Style)) {
 				s.font_style = plat.Font_Style(n)
@@ -497,7 +489,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	if s.split_frac == 0 {s.split_frac = SPLIT_DEFAULT}
 	s.split_frac = clamp(s.split_frac, SPLIT_MIN, SPLIT_MAX)
 	body := fmt.tprintf(
-		"newtpad-settings 1\nrestore_session %d\nshow_menu_bar %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nui_font_family %s\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\n",
+		"newtpad-settings 1\nrestore_session %d\nshow_menu_bar %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\n",
 		1 if s.restore_session else 0,
 		1 if s.show_menu_bar else 0,
 		1 if s.wrap_default else 0,
@@ -507,7 +499,6 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 		s.reflow_col,
 		s.font_family if s.font_family != "" else "Consolas",
 		int(s.font_style),
-		s.ui_font_family if s.ui_font_family != "" else "Cascadia Mono",
 		int(s.link_style),
 		s.split_frac,
 		int(s.md_default),
@@ -557,7 +548,6 @@ Setting_Id :: enum u8 {
 	Remember_Views,
 	Theme,
 	Tab_Width,
-	Ui_Font,
 	Gutter,
 	Caret_Blink,
 	Current_Line,
@@ -585,7 +575,6 @@ SETTINGS_ROWS := []Setting_Row {
 	{.Remember_Views, "", "Remember last view used", "Toggling a view updates the two defaults below; off pins them"},
 
 	{.Theme, "Appearance", "Theme", "Dark, Light, or a custom .theme file placed in the themes folder"},
-	{.Ui_Font, "", "Interface font", "Tabs, menus, settings and the status bar; the document keeps its own font"},
 	{.Preview_Font, "", "Preview font", "The markdown preview's body face; Editor font makes it match the source"},
 	{.Zoom, "", "Zoom", "Ctrl+= / Ctrl+- / Ctrl+0 anywhere"},
 	{.Show_Menu_Bar, "", "Show menu bar", "When off, Alt reveals it and the rail's button opens the same menus"},
@@ -790,33 +779,6 @@ settings_toggle_row :: proc(rc: ^Render_Ctx, row, dir: int) {
 		nn := len(names)
 		s.theme_name = strings.clone(names[((cur + step) % nn + nn) % nn])
 		g_theme = theme_resolve(s.theme_name)
-	case .Ui_Font:
-		// Cycled through the same curated, installed-only list the Font screen
-		// offers, so the chrome can never land on a family that is not there.
-		// The document's font stays on Edit > Font: it is reached while working,
-		// where this is set once.
-		//
-		// FILLED LAZILY HERE, exactly as fontpage.odin does. The list is built by
-		// font_choices_refresh, which only ran when the Font PAGE opened -- so
-		// opening Settings without ever visiting Font left this row cycling an
-		// empty slice and doing nothing, silently, for both Enter and the arrows.
-		// The guard below then read as "no fonts installed" when it really meant
-		// "nobody has looked yet". Found by the every-row check in settingstest.
-		// Start the system scan the first time a font list is shown, and rebuild
-		// once when it lands. `scan_merged` is what stops that being every frame.
-		font_scan_kick()
-		if len(font_choices) == 0 || (font_scan_landed() && !font_choices_scanned) {font_choices_refresh()}
-		if len(font_choices) > 0 {
-			cur := 0
-			for n, i in font_choices {
-				if n == s.ui_font_family {
-					cur = i
-					break
-				}
-			}
-			step := dir if dir != 0 else 1
-			s.ui_font_family = font_choices[(cur + step + len(font_choices)) % len(font_choices)]
-		}
 	case .Reflow_Col:
 		// Stepped in FOURS, not ones. The useful range is 60-120 and a user who
 		// wants 72 from 80 should not press Left eight times; Enter resets to the
@@ -892,7 +854,9 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 	// 8-14 is what made the two halves look unrelated.
 	x := sx(28)
 	y := CHROME_TOP + sx(40)
-	rd.text(dl, "Settings", x, y, UI_PX * 1.4, g_theme[.Text_Primary])
+	// The page title is a section heading, 18/600 (spec §2.5); it was the body
+	// size times 1.4 in the monospace face.
+	chrome_text(dl, "Settings", x, y, UI_HEAD_PX, g_theme[.Text_Primary], .UI_Semibold)
 	// "Left/Right adjust" is the fourth hint the 11 mockup carries and this line
 	// was missing: Theme, Zoom, Tab width and every other stepped row respond to
 	// Left/Right, and nothing on the page said so. Spelled out rather than drawn
@@ -900,7 +864,7 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 	// screen away ("Esc goes back  Up/Down choose  Left/Right change") -- two
 	// screens disagreeing about how to name the same keys is worse than either
 	// spelling.
-	rd.text(dl, "Esc closes    Up/Down choose    Enter toggles    Left/Right adjust", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
+	chrome_text(dl, "Esc closes    Up/Down choose    Enter toggles    Left/Right adjust", x, y + sx(22), UI_SMALL_PX, g_theme[.Text_Muted])
 
 	rowh := sx(46)
 	y0, avail_h := settings_list_bounds(height)
@@ -920,7 +884,7 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 		// header that vanished mid-scroll would leave the rows below it looking
 		// like they belonged to whatever group happened to be off-screen.
 		if r.group != "" {
-			rd.text(dl, strings.to_upper(r.group, context.temp_allocator), x, y + sx(4), UI_SMALL_PX, g_theme[.Text_Muted])
+			chrome_text(dl, strings.to_upper(r.group, context.temp_allocator), x, y + sx(4), UI_SMALL_PX, g_theme[.Text_Muted])
 			y += sx(SETTINGS_GROUP_H_96)
 		}
 		sel := i == app.settings_row
@@ -938,8 +902,12 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 				},
 			)
 		}
-		rd.text(dl, r.label, x, y, UI_PX, g_theme[.Text_Primary])
-		rd.text(dl, r.help, x, y + sx(16), UI_SMALL_PX, g_theme[.Text_Muted])
+		// Row label 14 (spec §2.5), help in caption. Both END-elided short of the
+		// value column (vx - 28), which a long help line ran into at narrow widths.
+		vx := width - sx(220)
+		lim := vx - sx(28) - x
+		chrome_text(dl, chrome_text_fit(t, r.label, lim, UI_ROW_PX), x, y, UI_ROW_PX, g_theme[.Text_Primary])
+		chrome_text(dl, chrome_text_fit(t, r.help, lim, UI_SMALL_PX), x, y + sx(16), UI_SMALL_PX, g_theme[.Text_Muted])
 
 		val: string
 		switch r.id {
@@ -963,8 +931,6 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 			val = fmt.tprintf("%d", app.settings.tab_width)
 		case .Reflow_Col:
 			val = fmt.tprintf("%d", app.settings.reflow_col)
-		case .Ui_Font:
-			val = app.settings.ui_font_family
 		case .Gutter:
 			val = "On" if app.settings.gutter else "Off"
 		case .Caret_Blink:
@@ -985,17 +951,25 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 		// The selected row's value brightens, per UI spec 11 -- the row you are
 		// about to change should say which value you are about to change.
 		if sel && val != "Off" {vc = g_theme[.Md_Heading]}
-		vx := width - sx(220)
-		rd.text(dl, val, vx, y, UI_PX, vc)
+		// The value, END-elided short of the `>` (a long theme or font name ran
+		// under it).
+		gt_x := f32(int(width - sx(40) - chrome_text_w(t, ">", UI_SMALL_PX)))
+		chrome_text(dl, chrome_text_fit(t, val, gt_x - sx(6) - vx, UI_ROW_PX), vx, y, UI_ROW_PX, vc)
 		// Show the affordance ON the row: a cycling value gets guillemets, so a
 		// row you can step through looks different from one you cannot. Dimmed
 		// on the rows that only toggle, which have nowhere to step to.
 		if sel {
-			cw := plat.text_char_width(t, UI_SMALL_PX)
-			cyc := i == 2 || i == 4 || i == 5 || i == 7 || i == 8 || i == 9
+			// By the row's ID: this keyed on list INDEX (2, 4, 5, 7, 8, 9), which
+			// the regrouping had already made point at the wrong rows -- Settings_Id
+			// exists to stop exactly that.
+			cyc := false
+			#partial switch r.id {
+			case .Zoom, .Show_Links, .Md_Default, .Theme, .Tab_Width, .Reflow_Col, .Preview_Font:
+				cyc = true
+			}
 			ac := g_theme[.Text_Muted] if cyc else g_theme[.Text_Dim]
-			rd.text(dl, "<", vx - sx(18), y, UI_SMALL_PX, ac)
-			rd.text(dl, ">", width - sx(40) - cw, y, UI_SMALL_PX, ac)
+			chrome_text(dl, "<", vx - sx(18), y, UI_SMALL_PX, ac)
+			chrome_text(dl, ">", gt_x, y, UI_SMALL_PX, ac)
 		}
 		y += rowh
 	}
@@ -1005,25 +979,30 @@ settings_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height
 	// Edit > Font there, and a short window with the Theme row selected is
 	// exactly the case that would otherwise recur here.
 	if app.settings_top > 0 {
-		rd.text(dl, "▲ more above", x, y0 - sx(14), UI_SMALL_PX, g_theme[.Text_Muted])
+		chrome_text(dl, "▲ more above", x, y0 - sx(14), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 	if last < settings_row_count() {
-		rd.text(dl, "▼ more below", x, y0 + avail_h + sx(2), UI_SMALL_PX, g_theme[.Text_Muted])
+		chrome_text(dl, "▼ more below", x, y0 + avail_h + sx(2), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 
 	// Version, bottom-left — the one always-visible surface for it in the GUI
 	// build (there is no console for --version once -subsystem:windows).
-	rd.text(dl, fmt.tprintf("Newtpad v%s", NEWTPAD_VERSION), x, height - sx(24), UI_SMALL_PX, g_theme[.Text_Muted])
+	ver := fmt.tprintf("Newtpad v%s", NEWTPAD_VERSION)
+	chrome_text(dl, ver, x, height - sx(24), UI_SMALL_PX, g_theme[.Text_Muted])
 
 	// The one setting with a consequence worth stating outright. Anchored off
 	// the version string, not off `y` (the last VISIBLE row's bottom) --
 	// Restore-session is row 0, so once the list scrolls it can read "off"
 	// while off-screen, and this note is about that setting, not about
-	// whichever row happens to be on screen right now.
+	// whichever row happens to be on screen right now. ON the version's line,
+	// after it (Hearth batch 2's picture gate): 20 px above it, where it was,
+	// is where "more below" sits, and the two were drawn over each other
+	// whenever the list scrolled.
 	if !app.settings.restore_session {
-		rd.text(dl, "With restore off, unsaved buffers are still kept on disk — they just aren't reopened.",
-			x,
-			height - sx(44),
+		nx := x + chrome_text_w(t, ver, UI_SMALL_PX) + sx(24)
+		chrome_text(dl, chrome_text_fit(t, "With restore off, unsaved buffers are still kept on disk — they just aren't reopened.", width - x - nx, UI_SMALL_PX),
+			nx,
+			height - sx(24),
 			UI_SMALL_PX,
 			g_theme[.Accent],
 		)

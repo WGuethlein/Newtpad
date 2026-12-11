@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:strings"
 import plat "src:platform"
 import rd "src:renderer"
+import "src:ui"
 
 // 96-DPI design values; the live ones below are scaled per window DPI.
 TAB_W_96 :: f32(160) // the width a tab wants before its label is measured
@@ -148,6 +149,13 @@ Tab_Rect :: struct {
 	x, w:     f32,
 	close_x:  f32, // left edge of the close hit zone, TAB_CLOSE_W wide
 	drawn:    bool, // fits inside the strip; a tab that is not drawn is not clickable
+	// The label AS DRAWN (Hearth batch 2): fitted to the pill with a middle
+	// ellipsis, its origin, and its MEASURED width. Produced here so the draw
+	// places nothing of its own and tabseamtest can hold the drawn label's extent
+	// against the pill and the close zone.
+	title:    string,
+	tx:       f32,
+	tw:       f32,
 }
 
 Tabs_Layout :: struct {
@@ -168,12 +176,14 @@ Tabs_Layout :: struct {
 // disappearing moves the label.
 tab_natural_w :: proc(app: ^App, d: ^Document, t: ^plat.Text) -> f32 {
 	label := tab_label(app, d)
-	text_w := f32(plat.text_cells(t, transmute([]u8)label, 0)) * plat.text_char_width(t, UI_SMALL_PX)
+	// MEASURED in the chrome face (spec §2.5: tabs are chrome body, 13). It was
+	// text_cells x a cell width while the chrome was monospace.
+	text_w := chrome_text_w(t, label, UI_PX)
 	want := TAB_PAD_L + TAB_DIRTY_W + text_w + TAB_CLOSE_W + TAB_PAD_R
 	return clamp(want, TAB_MIN_W, TAB_MAX_W)
 }
 
-// The label's cell budget: the pill's width less everything reserved around it.
+// The label's pixel budget: the pill's width less everything reserved around it.
 //
 // Derived from the SAME constants the draw places the label with. It used to be
 // `r.w - TAB_CLOSE_W - sx(8)`, hand-copied and wrong twice over: the label
@@ -181,8 +191,18 @@ tab_natural_w :: proc(app: ^App, d: ^Document, t: ^plat.Text) -> f32 {
 // reserved between the label and the close zone at all -- so a long name ran
 // straight into the ×. Wyatt: "with a really long name there's no pixel gap
 // between the X and the end of the file name, they blend together."
-tab_label_cells :: proc(tab_w, char_w: f32) -> int {
-	return max(1, int((tab_w - TAB_PAD_L - TAB_DIRTY_W - TAB_CLOSE_W - TAB_LABEL_GAP) / char_w))
+//
+// Pixels since Hearth batch 2 (it was a cell count): a proportional label is
+// fitted against a width, never a character count.
+tab_label_budget :: proc(tab_w: f32) -> f32 {
+	return max(0, tab_w - TAB_PAD_L - TAB_DIRTY_W - TAB_CLOSE_W - TAB_LABEL_GAP)
+}
+
+// The label's origin in a tab whose pill starts at x, on a whole pixel (the
+// rule chrome_text applies to every run's pen).
+tab_label_x :: proc(x: f32) -> f32 {
+	v := x + TAB_PAD_L + TAB_DIRTY_W
+	return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))
 }
 
 tabs_layout :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32, allocator := context.temp_allocator) -> (L: Tabs_Layout) {
@@ -253,7 +273,7 @@ tabs_layout :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32, all
 			// clipped by the caption buttons is one whose click sends HT_CLOSE,
 			// and one clipped at the left shows a truncated name with no marker.
 			fits := x >= MENU_W - 0.5 && x + w <= limit
-			rects[i] = {slot = slot, x = x, w = w, close_x = x + w - TAB_CLOSE_W, drawn = fits}
+			rects[i] = {slot = slot, x = x, w = w, close_x = x + w - TAB_CLOSE_W, drawn = fits, tx = tab_label_x(x)}
 			if fits {drawn += 1}
 			x += w + TAB_GAP
 			i += 1
@@ -269,6 +289,16 @@ tabs_layout :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32, all
 	}
 	L.tabs = rects
 	L.hidden = n - drawn
+	// Each drawn tab's label, fitted and measured once, here. Elide the MIDDLE,
+	// not the end: `2026-07-27-batch-11-sync.md` truncated at the end becomes
+	// `2026-07-27-batch-…`, which loses the extension -- the part that says what
+	// the file IS -- and leaves a run of tabs whose visible halves are identical
+	// (UI spec 4.2).
+	for &r in rects {
+		if !r.drawn {continue}
+		r.title = tab_elide(t, tab_label(app, app.docs[r.slot], allocator), tab_label_budget(r.w), allocator)
+		r.tw = chrome_text_w(t, r.title, UI_PX)
+	}
 
 	// The + button sits after the last DRAWN tab, and only when it fits inside
 	// the same limit the tabs respect.
@@ -281,25 +311,15 @@ tabs_layout :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32, all
 	return
 }
 
-// Elide a label to `cells`, keeping BOTH ends.
+// Elide a label to `max_w` PIXELS, keeping BOTH ends.
 //
 // The tail is what identifies a file -- the extension, and whatever suffix
 // distinguishes it from its neighbours -- so an end-elided run of tabs can show
-// nothing but a shared prefix. Splits the budget with the larger half at the
-// front, since the front carries the name and the back carries the type.
-tab_elide :: proc(t: ^plat.Text, label: string, cells: int, allocator := context.temp_allocator) -> string {
-	b := transmute([]u8)label
-	if cells <= 1 || plat.text_cells(t, b, 0) <= cells {return label}
-	keep := cells - 1 // one cell for the ellipsis
-	if keep < 2 {return "…"}
-	head := (keep + 1) / 2
-	tail := keep - head
-	hb := plat.text_bytes_for_cells(t, b, head, 0)
-	// Walk back from the end for the tail: bytes_for_cells measures forward from
-	// a start, so the tail's start is found by asking for everything but it.
-	tb := plat.text_bytes_for_cells(t, b, plat.text_cells(t, b, 0) - tail, 0)
-	if tb < hb {return label}
-	return strings.concatenate({label[:hb], "…", label[tb:]}, allocator)
+// nothing but a shared prefix. chrome_text_fit's .Middle splits the budget with
+// the larger half at the front, since the front carries the name and the back
+// carries the type. Measured, not counted (Hearth batch 2): it was a cell count.
+tab_elide :: proc(t: ^plat.Text, label: string, max_w: f32, allocator := context.temp_allocator) -> string {
+	return chrome_text_fit(t, label, max_w, UI_PX, .UI, .Middle, allocator)
 }
 
 // Scroll the rail so the active tab is on screen.
@@ -715,65 +735,40 @@ caption_btn :: proc(dl: ^rd.Draw_List, text: ^plat.Text, x, w: f32, kind: Captio
 		rd.rects(dl, []plat.Quad{{pos = {x, 0}, size = {w, TAB_STRIP_H}, color = col}})
 	}
 	fg := [4]f32{1, 1, 1, 1} if (hovered && is_close) else g_theme[.Text_Secondary]
-	// Drawn as geometry, not as a glyph.
+	// LINE ICONS since Hearth batch 2 (UI spec §2.6), rasterised once per size
+	// into the glyph atlas -- the first consumer of the icon set.
 	//
-	// These were text -- "–", "❐", "▢" -- which made them depend on the chrome
-	// font carrying them. Batch 12 moved chrome onto Cascadia Mono, so they had
-	// become one font substitution away from wrong, and a glyph cannot follow the
-	// caption sizing UI spec 2.1 gives. Strokes scale with DPI for the reason
-	// spec 3 item 5 states: a 1px stroke inside a 15px box at 150% looks broken.
-	box := sx(10)
-	st := max(1, sx(1) * max(1, f32(int(UI_SCALE)))) // 1px at 100%, 2px at 150%+
+	// Before that they were geometry: four edge quads for the square and, for
+	// the X, a staircase of `box` pairs of 1px quads (two diagonals cannot be
+	// axis-aligned quads), which read as a line at 10px and as a staircase at
+	// 200%. Before THAT they were text ("–", "❐", "▢"), one font substitution
+	// from wrong. The icon keeps the caption sizing spec 2.1 gives (a 10px box)
+	// and a stroke of max(1, round(s)) px (ui.icon_stroke), for the reason spec 3
+	// item 5 states: a 1px stroke inside a 15px box at 150% looks broken.
+	box := f32(int(sx(10) + 0.5))
 	cx0 := x + (w - box) * 0.5
 	cy0 := TAB_STRIP_H * 0.5 - box * 0.5
+	id: ui.Icon_Id
 	switch kind {
 	case .Minimise:
-		rd.rects(dl, []plat.Quad{{pos = {cx0, cy0 + box * 0.5 - st * 0.5}, size = {box, st}, color = fg}})
+		id = .Caption_Min
 	case .Maximise:
-		// Four edges, so the middle stays the window behind it rather than a
-		// filled block. Restore draws the same square offset, with a second
-		// square behind it -- the standard pair, and the only place the two
-		// states differ.
-		e := []plat.Quad {
-			{pos = {cx0, cy0}, size = {box, st}, color = fg},
-			{pos = {cx0, cy0 + box - st}, size = {box, st}, color = fg},
-			{pos = {cx0, cy0}, size = {st, box}, color = fg},
-			{pos = {cx0 + box - st, cy0}, size = {st, box}, color = fg},
-		}
-		rd.rects(dl, e)
-		if restored {
-			o := box * 0.28
-			rd.rects(dl, []plat.Quad {
-					{pos = {cx0 + o, cy0 - o}, size = {box - o, st}, color = fg},
-					{pos = {cx0 + box, cy0 - o}, size = {st, box - o}, color = fg},
-				},
-			)
-		}
+		id = .Caption_Restore if restored else .Caption_Max
 	case .Close:
-		// Two diagonals cannot be axis-aligned quads, so the X is drawn as a
-		// short stack of stepped segments -- at 10px the step is under a pixel
-		// and reads as a line. Cheaper than adding a rotated-quad path to the
-		// pipeline for one glyph.
-		steps := int(box)
-		for i in 0 ..< steps {
-			f := f32(i)
-			rd.rects(dl, []plat.Quad {
-					{pos = {cx0 + f, cy0 + f}, size = {st, st}, color = fg},
-					{pos = {cx0 + box - st - f, cy0 + f}, size = {st, st}, color = fg},
-				},
-			)
-		}
+		id = .Caption_Close
 	}
+	icon_draw(dl, id, cx0, cy0, box, fg)
 }
 
 tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Window, width: f32) {
 	win.titlebar_h = i32(TAB_STRIP_H)
-	char_w := plat.text_char_width(text, UI_SMALL_PX)
 	win.tabs_right = i32(tabs_right(app, win, text, width))
 
 	cx, cy := plat.window_cursor_client(win)
 	in_bar := f32(cy) >= 0 && f32(cy) < TAB_STRIP_H
-	base_y := TAB_STRIP_H - sx(12)
+	// The rail's glyphs (>_, +, the overflow count) centred in the whole rail by
+	// spec §2.5's rule; the tab labels centre in their pill below.
+	base_y := chrome_baseline(text, 0, TAB_STRIP_H, UI_PX)
 
 	rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {width, TAB_STRIP_H}, color = g_theme[.Bg_Panel]}}) // D's frame (spec 1.1)
 
@@ -791,8 +786,8 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	// second permanent button spends tab width to duplicate a route Ctrl+P still
 	// has. The glyph names whichever route is currently NOT otherwise reachable.
 	glyph := ">_" if MENU_BAR_SHOWN else "☰"
-	gw := plat.text_char_width(text, UI_PX) * f32(1 if !MENU_BAR_SHOWN else 2)
-	rd.text(dl, glyph, MENU_W / 2 - gw * 0.5, base_y, UI_PX, g_theme[.Text_Secondary])
+	gw := chrome_text_w(text, glyph, UI_PX) // centred on its measured width
+	chrome_text(dl, glyph, MENU_W / 2 - gw * 0.5, base_y, UI_PX, g_theme[.Text_Secondary])
 
 	// tabs
 	// Nothing past `limit` may be drawn: the caption buttons are non-client and
@@ -803,7 +798,6 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		if !r.drawn {continue} // overflow; the count is drawn below
 		d := app.docs[r.slot]
 		x, slot := r.x, r.slot
-		max_cells := tab_label_cells(r.w, char_w)
 		active := slot == app.active
 		// A pill: rounded on top, square along the bottom where it meets the
 		// content. One quad with two corner radii -- the shape batch 12's SDF
@@ -814,19 +808,12 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		// thing while the tab was flush with it and is not now -- using it here
 		// would sit the label low in the pill by exactly the inset.
 		ty := (TAB_STRIP_H - TAB_H) * 0.5
-		tab_base_y := ty + TAB_H * 0.5 + UI_SMALL_PX * 0.35
+		tab_base_y := chrome_baseline(text, ty, TAB_H, UI_PX)
 		rd.rects(dl, []plat.Quad{{pos = {x, ty}, size = {r.w, TAB_H}, color = fill, radius = {RADIUS_TAB, RADIUS_TAB, RADIUS_TAB, RADIUS_TAB}}})
 		if active && app.kbd_tab_focus {
 			focus_ring_draw(dl, x, ty, r.w, TAB_H, RADIUS_TAB, 0, TAB_STRIP_H)
 		}
 
-		title := tab_label(app, d, context.temp_allocator)
-		// Elide the MIDDLE, not the end. `2026-07-27-batch-11-sync.md` truncated
-		// at the end becomes `2026-07-27-batch-…`, which loses the extension --
-		// the part that says what the file IS -- and leaves a run of tabs whose
-		// visible halves are identical. Keeping the tail keeps the extension and
-		// whatever distinguishes the name (UI spec 4.2).
-		title = tab_elide(text, title, max_cells, context.temp_allocator)
 		// Text_Secondary for the inactive label, NOT Text_Dim. Text_Dim is the
 		// disabled-only tier -- 2.9:1 in Dark, 2.8:1 in Light, below the AA floor
 		// by design, and theme.odin labels it "DISABLED ONLY -- never live text".
@@ -837,15 +824,17 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		// The dirty marker, in the slot the layout reserved on every tab. Accent
 		// AND a glyph, not colour alone -- UI spec 18, 1.4.1.
 		if d.modified {
-			rd.text(dl, "*", x + TAB_PAD_L, tab_base_y, UI_SMALL_PX, g_theme[.Accent])
+			// Centred in its reserved slot on its measured width.
+			chrome_text(dl, "*", x + TAB_PAD_L + (TAB_DIRTY_W - chrome_text_w(text, "*", UI_PX)) * 0.5, tab_base_y, UI_PX, g_theme[.Accent])
 		}
-		rd.text(dl, title, x + TAB_PAD_L + TAB_DIRTY_W, tab_base_y, UI_SMALL_PX, fg)
+		// The label tabs_layout fitted, at the origin it chose -- nothing placed here.
+		chrome_text(dl, r.title, r.tx, tab_base_y, UI_PX, fg)
 		// The close button shows on the ACTIVE tab and on hover only, so a row of
 		// idle tabs is quiet (UI spec 4.2). Middle-click still closes any tab --
 		// that path is in the hit-test and does not depend on the glyph.
 		hot_tab := in_bar && f32(cx) >= r.x && f32(cx) < r.x + r.w
 		if active || hot_tab {
-			rd.text(dl, "×", r.close_x + (TAB_CLOSE_W - plat.text_char_width(text, UI_SMALL_PX)) * 0.5, tab_base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
+			chrome_text(dl, "×", r.close_x + (TAB_CLOSE_W - chrome_text_w(text, "×", UI_PX)) * 0.5, tab_base_y, UI_PX, g_theme[.Text_Secondary])
 		}
 	}
 
@@ -856,7 +845,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		if hot {
 			rd.rects(dl, []plat.Quad{{pos = {hx, sx(4)}, size = {L.over_w, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
 		}
-		rd.text(dl, fmt.tprintf("+%d ▸", L.hidden), hx + sx(6), base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
+		chrome_text(dl, fmt.tprintf("+%d ▸", L.hidden), hx + sx(6), base_y, UI_SMALL_PX, g_theme[.Text_Secondary])
 	}
 
 	// new-tab button, only if it fits clear of the caption buttons
@@ -865,7 +854,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		if in_bar && f32(cx) >= px && f32(cx) < px + PLUS_W {
 			rd.rects(dl, []plat.Quad{{pos = {px, sx(4)}, size = {PLUS_W, TAB_STRIP_H - sx(4)}, color = g_theme[.Border_Subtle]}})
 		}
-		rd.text(dl, "+", px + PLUS_W / 2 - sx(4), base_y, UI_PX, g_theme[.Text_Secondary])
+		chrome_text(dl, "+", px + (PLUS_W - chrome_text_w(text, "+", UI_PX)) * 0.5, base_y, UI_PX, g_theme[.Text_Secondary])
 	}
 
 	// window buttons (non-client; drawn here, clicks handled by the platform)

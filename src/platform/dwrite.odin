@@ -151,12 +151,62 @@ IGlyphRunAnalysis_VTable :: struct {
 	GetAlphaBlendParams:   rawptr,
 }
 
+// The system font collection, for the ONE family Newtpad asks DirectWrite to
+// resolve by name instead of by file: the chrome's Segoe UI Variable Text (UI
+// spec §2.5). A variable font's named instances ("Text", "Display", "Small", each
+// at several weights) are not separate files -- they are one SegUIVar.ttf -- so a
+// file reference cannot say "the Text instance at 600". GetFirstMatchingFont
+// can: the collection exposes each named instance as a font of a WWS family.
+IFontCollection :: struct {
+	using vtable: ^IFontCollection_VTable,
+}
+IFontCollection_VTable :: struct {
+	using iunknown:      IUnknown_VTable,
+	GetFontFamilyCount:  rawptr,
+	GetFontFamily:       proc "system" (this: ^IFontCollection, index: u32, fontFamily: ^^IFontFamily) -> win.HRESULT,
+	FindFamilyName:      proc "system" (this: ^IFontCollection, familyName: win.wstring, index: ^u32, exists: ^win.BOOL) -> win.HRESULT,
+	GetFontFromFontFace: rawptr,
+}
+
+// IDWriteFontFamily : IDWriteFontList. The three IDWriteFontList slots come
+// first, then the family's own.
+IFontFamily :: struct {
+	using vtable: ^IFontFamily_VTable,
+}
+IFontFamily_VTable :: struct {
+	using iunknown:       IUnknown_VTable,
+	GetFontCollection:    rawptr,
+	GetFontCount:         rawptr,
+	GetFont:              rawptr,
+	GetFamilyNames:       rawptr,
+	GetFirstMatchingFont: proc "system" (this: ^IFontFamily, weight: u32, stretch: u32, style: u32, matchingFont: ^^IFont) -> win.HRESULT,
+	GetMatchingFonts:     rawptr,
+}
+
+IFont :: struct {
+	using vtable: ^IFont_VTable,
+}
+IFont_VTable :: struct {
+	using iunknown:          IUnknown_VTable,
+	GetFontFamily:           rawptr,
+	GetWeight:               proc "system" (this: ^IFont) -> u32,
+	GetStretch:              rawptr,
+	GetStyle:                rawptr,
+	IsSymbolFont:            rawptr,
+	GetFaceNames:            rawptr,
+	GetInformationalStrings: rawptr,
+	GetSimulations:          proc "system" (this: ^IFont) -> FONT_SIMULATIONS,
+	GetMetrics:              rawptr,
+	HasCharacter:            rawptr,
+	CreateFontFace:          proc "system" (this: ^IFont, fontFace: ^^IFontFace) -> win.HRESULT,
+}
+
 IFactory :: struct {
 	using vtable: ^IFactory_VTable,
 }
 IFactory_VTable :: struct {
 	using iunknown:                 IUnknown_VTable,
-	GetSystemFontCollection:        rawptr,
+	GetSystemFontCollection:        proc "system" (this: ^IFactory, fontCollection: ^^IFontCollection, checkForUpdates: win.BOOL) -> win.HRESULT,
 	CreateCustomFontCollection:     rawptr,
 	RegisterFontCollectionLoader:   rawptr,
 	UnregisterFontCollectionLoader: rawptr,
