@@ -2,33 +2,37 @@
 
 **This is the corpus for every UI change.** Read the relevant section before designing one.
 
-- [`newtpad-ui-spec-v1.md`](newtpad-ui-spec-v1.md) — the handoff copy. Use this one; it is what
-  agents can read and grep.
-- [`newtpad-ui-spec-v1.html`](newtpad-ui-spec-v1.html) — the same content plus rendered visual
-  examples, including the three app-icon directions in §16. Open in a browser.
+- [`newtpad-ui-spec-v1.md`](newtpad-ui-spec-v1.md) — the spec. Use this one; it is what agents
+  can read and grep. Since 2026-12-11 it describes **direction D, "Hearth"**. The file name and the
+  section numbers stay as they were, so old citations ("ui-spec §9.3") still land on the section
+  that now answers them.
+- [`newtpad-ui-spec-v1.html`](newtpad-ui-spec-v1.html) — a visual companion: the colour tokens
+  for light and dark, the type scale, radii, the icon set and the open-question pictures. It is
+  self-contained; open it in a browser.
+- [`../superpowers/specs/2026-12-11-ui-hearth-plan.md`](../superpowers/specs/2026-12-11-ui-hearth-plan.md)
+  — the build plan: batches, tests, picture gates, risks.
+- [`../ui-redesign/direction-d/`](../ui-redesign/direction-d/) — the D prototype (HTML) and its
+  pictures. Where the prototype and the spec disagree, the spec wins; it says why each time.
 
-## Why it lives here now (2026-07-29)
+## How to read a section
 
-It didn't, until this commit. It sat in a chat upload folder, so **every batch from 12 through 16
-cited it secondhand** — through whatever a prior batch's design doc had quoted — and no session ever
-read the source. That is how §9.3's "serif, deliberately" got carried forward as an unqualified
-"proportional face", and how "§16 icon" stayed an unspecified TODO when the spec names a recommended
-direction and its exact palette.
+Each section starts with a three-line note, "Changed from the 2026-07 spec": what it kept, what it
+changed, what it dropped, and why. The 2026-07 text is in git history (`git show
+91d5c79:docs/ui-spec/newtpad-ui-spec-v1.md`).
 
-Wyatt, 2026-07-29: *"you should be using it as the corpus for ui changes already."* Correct. Now it
-is in the tree.
+§0 lists the locks and the four open questions. Each question has a picture in
+`docs/ui-redesign/direction-d/shots/` (`s1-…` to `s4-…`) and a default that the work uses until
+Wyatt answers.
 
 ## What it is, and what it is not
 
-§0 states it plainly: **a target state, not an audit of the codebase.** It was written from
-screenshots, `Light Custom.theme` and the colour-rules file. It does not know what is already
-implemented, so a section describing something as missing may since have shipped — check
-[HANDOFF.md](../../HANDOFF.md) for as-built status before treating a gap as real work.
-
+It is **a target state**. Unlike the 2026-07 text it was written against the code at v0.117.0,
+so it names the procedures that draw each thing today and the layout producer that will own it.
 Where the spec and the code disagree about *what should exist*, the spec wins unless Wyatt says
 otherwise. Where they disagree about *what does exist*, the code wins.
 
-## Build order
+## Why it lives here (2026-07-29)
 
-§20 carries the spec's own build order, and [batch 12's design](../superpowers/specs/2026-07-28-batch-12-ui-foundation-design.md)
-maps every section to a batch with an as-built status column. That table is the fastest way in.
+It sat in a chat upload folder until then, so batches 12 to 16 cited it secondhand and details got
+lost (§9.3's serif, §16's icon). Wyatt, 2026-07-29: *"you should be using it as the corpus for ui
+changes already."* Do not quote a section you have not opened.
