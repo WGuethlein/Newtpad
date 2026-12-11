@@ -13825,7 +13825,7 @@ text; any press gives it back.
 **Where each old status fact went:** Ln/Col → position cell; line count and size → one hover;
 encoding / line endings / tab → one hover (or at rest when unusual); file type → always; dirty
 ` *` → the tab's dot (already there); selection, Saved, Following, filter count → left cells;
-Wrap / Field wrap labels → View menu checks; Markdown / Table labels → the switches.
+Wrap / Field wrap labels → View menu checks, and while field wrap is on a left cell says so ("Field wrap: no fields found" when it found none; a click turns it off); Markdown / Table labels → the switches.
 
 **Tests.** `statusbartest` rewritten on the footer: quiet set; no rest cell moves on reveal (two
 documents, 4 scales, 1600→360 by 1 px, two heights); unusual cells at rest and the indent cache

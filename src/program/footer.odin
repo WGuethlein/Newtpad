@@ -33,6 +33,7 @@ Footer_Kind :: enum u8 {
 	Filter,
 	Selection,
 	Following,
+	Field_Wrap, // "Field wrap" / "Field wrap: no fields found" while it is on (the old bar's view name)
 	Info, // "340 lines · 12.4 KB": revealed only (the old line-count and size cells)
 	// The right side, from the right edge (spec §13.1's order).
 	Position,
@@ -331,6 +332,13 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	// A click scrolls a page up, which is what stops following.
 	if doc.tail_grown && doc_tail_pinned(doc, text) && doc_tail_scrollable(doc, text) {
 		add(&cells, &ins, text, {kind = .Following, label = "Following", role = .Text_Muted, cmd = .Find_Filter_Page_Up if doc_filtering(doc) else .Page_Up}, .Left, false, false)
+	}
+	// Field wrap names itself while it is on, and says when it found no fields to
+	// break at -- the old bar's view name, which was the only place that said so.
+	// A click turns it off.
+	if doc.field_wrap && doc.kind == .Text {
+		lbl := "Field wrap: no fields found" if doc_field_source(doc).kind == .None else "Field wrap"
+		add(&cells, &ins, text, {kind = .Field_Wrap, label = lbl, role = .Text_Muted, cmd = .Toggle_Field_Wrap}, .Left, false, false)
 	}
 	{
 		info := fmt.tprintf("%d lines", doc_line_count(doc))

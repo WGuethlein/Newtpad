@@ -6655,7 +6655,8 @@ when NEWTPAD_TESTS {
 			DRIVE :: #load("drive.odin", string)
 			BLOCK :: #load("block.odin", string)
 			li_chk(bad, !strings.contains(MAIN, "key_shift_down() && !doc.wrap") && strings.contains(MAIN, "key_shift_down() && !doc_wraps(doc)"), "source: Shift+wheel pans only when !doc_wraps (main.odin)")
-			li_chk(bad, strings.contains(MAIN, "if doc.field_wrap {mode = field_wrap_label(doc)}"), "source: the status view name reads field_wrap (main.odin)")
+			FOOTER :: #load("footer.odin", string)
+			li_chk(bad, strings.contains(FOOTER, "if doc.field_wrap && doc.kind == .Text {") && strings.contains(FOOTER, "\"Field wrap: no fields found\" if doc_field_source(doc).kind == .None"), "source: the footer's field-wrap cell reads field_wrap and says when no fields were found (footer.odin)")
 			li_chk(bad, strings.contains(MENU, "d.wrap && !d.field_wrap"), "source: View > Word Wrap's check excludes field wrap (menu.odin)")
 			li_chk(bad, strings.contains(DRIVE, "\\\"field_wrap\\\":%v,\\\"fields\\\":"), "source: the driver's state carries field_wrap and fields (drive.odin)")
 			li_chk(bad, strings.contains(BLOCK, "return .Field_And_Word_Wrap_On if doc.wrap else .Field_Wrap_On"), "source: column select refuses under field wrap, with its own refusal (block.odin)")
@@ -52189,6 +52190,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for it in menu_sub_items(&a, .View) {if it.cmd == .Toggle_Field_Wrap && it.checked != nil {fwrap = true}}
 					for m in menus {for it in m.items {if it.cmd == .Toggle_Field_Wrap && it.checked != nil {fwrap = true}}}
 					sb_chk(&bad, wrap && fwrap, "word wrap and field wrap: a checked row in the View menu (they were a label in the bar)")
+					sd.field_wrap = true
+					Fw := doc_footer_layout(&a, &sd, &mt, W, H)
+					fwc := footer_cell_of(&Fw, .Field_Wrap)
+					sb_chk(&bad, fwc != nil && fwc.label == "Field wrap: no fields found" && fwc.cmd == .Toggle_Field_Wrap, fmt.tprintf("field wrap, and that it found no fields: a cell at rest that turns it off (%q)", fwc.label if fwc != nil else ""))
+					sd.field_wrap = false
 				}
 
 				// -- 16. the footer does not re-measure text on a still frame -----------
