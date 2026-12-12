@@ -3426,6 +3426,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// borders use, and at that weight the split reads as two windows.
 		// Hovered or dragged it IS 2 px Border_Strong (§9.4, Hearth batch 9c): the
 		// line from ui.split_layout, the producer of the band a press grabs.
+		// DRAWN AFTER THE PREVIEW (below), not here: the preview's top clip strip
+		// (md_preview_clip) starts at the pane boundary and painted over the line's
+		// first rows -- the board picture showed a line that began 16 px low.
 		div_hot := bar_hot == .Divider
 		plat.quads_draw(gfx, quad_pipe, []plat.Quad{split_line_quad(md_split(doc, w, h, rc.app.settings.split_frac, div_hot), div_hot)})
 		// The preview draws from its OWN pixel anchor (doc.md_top), which the
@@ -3457,6 +3460,8 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				if pvb.shown {plat.quads_draw(gfx, quad_pipe, []plat.Quad{bar_thumb_quad(pvb.S, .V_Preview, bar_hot)})}
 			}
 		}
+		// The divider's line, over both panes and the preview's clip strip.
+		plat.quads_draw(gfx, quad_pipe, []plat.Quad{split_line_quad(md_split(doc, w, h, rc.app.settings.split_frac, div_hot), div_hot)})
 	}
 
 	// Clip the document to the content box, by repainting the bottom strip.

@@ -266,6 +266,18 @@ when NEWTPAD_TESTS {
 			probe := ui.Rect{S.hit.x - 6, mid, S.hit.w + 12, 1}
 			line, n := bt_box(f, probe, g_theme[.Border_Subtle])
 			bt_chk(&bad, n > 0 && line.x == S.line.x && line.w == S.line.w, fmt.tprintf("%s: the line drawn (x %.0f, %.0f wide) is the layout's line (x %.0f, %.0f wide)", tag, line.x, line.w, S.line.x, S.line.w))
+			// ...over its whole height: its first and last rows too (the preview's
+			// clip strip used to paint over the top of it).
+			ends_ok := true
+			for y in ([]f32{S.line.y, S.line.y + 3, S.line.y + S.line.h - 1}) {
+				// (The band only: at the top the editor's thumb is right beside it.)
+				e, en := bt_box(f, {S.hit.x, y, S.hit.w, 1}, g_theme[.Border_Subtle])
+				if en == 0 || e.x != S.line.x || e.w != S.line.w {
+					ends_ok = false
+					fmt.printfln("    at y %.0f (line %.0f..%.0f): drawn x %.0f w %.0f, %d px", y, S.line.y, S.line.y + S.line.h, e.x, e.w, en)
+				}
+			}
+			bt_chk(&bad, ends_ok, fmt.tprintf("%s: the line is drawn from the top of the content box to its bottom", tag))
 			bt_chk(&bad, S.line.x >= S.hit.x && S.line.x + S.line.w <= S.hit.x + S.hit.w && S.x == er, fmt.tprintf("%s: the line is inside its hit band, on the pane boundary (%.0f, editor right %.0f)", tag, S.x, er))
 			own, strays := 0, 0
 			for x := S.hit.x - 20; x < S.hit.x + S.hit.w + 20; x += 1 {
