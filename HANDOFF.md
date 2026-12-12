@@ -14721,6 +14721,211 @@ Release 2,478,080 bytes (2,455,040 before; +23,040; limit 2,520,000). New modes:
   tooltip words that are not in the spec (board 9b).
 - **Size, optional:** as §6eo.
 
+## 6eq. Hearth batch 9, part three: bars and divider in `ui`, column control, log rows, padding (2026-12-12, v0.129.0, branch `ui/hearth-9c`)
+
+The brief was everything §6ep left owed, in seven items. Items 1 to 3 are done. Item 4 is done in
+part: the editor padding is built, the 76-column measure is NOT built and is an owner question.
+Item 5 (the rest of part D) is done in part. The list of what is still owed is at the end.
+
+### 1. Small correctness items
+
+- **The Settings sheet's hover.** A key hides the hover (the ring is the cue then). Only a PRESS
+  brought it back, so after Ctrl+, and one more key the sheet showed no hover. The pointer moving
+  brings it back now (`Sheet_State.ptr_moved`, `settings_sheet.odin:970`, `:1149`). Any plain key
+  did it, not only Tab: a comma auto-repeat with Ctrl released first is enough. `hcseamtest.py`
+  section `sheethover`. FAIL with the old rule: `FAIL sheet: after a key, the pointer on
+  settings.nav[1] shows the hover with no press (0 of 5040 px lit)`.
+- **"Untitled".** `doc_display_name` (`app.odin:525`). Nothing matched on the old string: session
+  restore stores no label, the palette's fuzzy match ignores case. `questionparity.py` compares the
+  old build with the new one on one spelling. `tooltiptest`; FAIL: `FAIL a new tab's label is
+  "Untitled" ("untitled")`.
+- **The find card's buttons and chips are Tab stops.** `ui.find_card_stops` (`src/ui/find.odin:269`)
+  gives the stops and their rects from `find_card_layout`; `focus.odin` holds the walk
+  (`find_focus_go`, `find_focus_from_field`). `App.focus` holds `.Find` only while a BUTTON or a
+  chip has the focus; a field passes it back to `doc.find.field`. The ring is the shared one, from
+  the stop's own rect. Enter or Space runs what a click runs (`find_hit_cmd`, the same hit
+  vocabulary). The walk goes round. **Deviation from spec §18.2's "visual order":** the fields come
+  first. Tab from Find to Replace is what the card always did, and Tab from the query into the
+  filter list is kept; the buttons come after the last field, or with Shift+Tab from the query.
+  Picture `q-batch9c-find-tab.png` asks the owner. `focustest` (`ft_find_part`). FAIL lines: the
+  chip's stop on its x target: `FAIL find card: the ring drawn is the ring of each control's layout
+  rect (1 wrong -- first: Chip_X[0]: drawn Rect{x = 878, y = 93, w = 30, h = 32}, the control's ring
+  Rect{x = 806, y = 93, w = 102, h = 32})`; no wrap: `FAIL Tab after the last control goes round to
+  the query field (Find 9, field 1)`; the old Tab: `FAIL Tab from the replace field is the first
+  button (None 0)`.
+- **High contrast, finished.** The column (block) selection's text: `block_row_sel`
+  (`block.odin:782`) is the one per-row range, read by the rects and by `doc_draw`. The preview's
+  selection: `plat.shaped_draw` takes a per-glyph `on` list (`shape.odin:696`); `md_sel_glyphs` uses
+  the bands' own predicate; nil outside high contrast, so no preview pixel moves. "Grid selected
+  cells": the grid has no cell selection; the Highlight fill that still held WindowText was the
+  hovered header (label, sort arrow, chevron), `table.odin:4459`. `hcseamtest.py` sections `block`,
+  `preview`, `grid`. FAIL lines: `FAIL block: the text in the rectangle holds no WindowText pixel
+  (366 found; 3302 of 3888 px are fill)`, `FAIL preview: the selected text holds no WindowText pixel
+  (2125 found; 13001 px of fill)`, `FAIL grid: table.header[0] hovered, a Highlight fill (90% of it)
+  holds no WindowText pixel (109 found)`.
+
+### 2. `scrollbar_layout` and `split_layout`
+
+- `src/ui/scrollbar.odin`: `scrollbar_layout` gives the LANE (the hit area, 14 px) and the THUMB
+  (8 px, radius 4, 3 px from the pane's edge, 24 px least). `scrollbar_hit`, `scrollbar_grab` and
+  `scrollbar_frac_at` are the press and the drag; the last is the layout's exact inverse.
+  `vscrollbar_geo`, `md_vscrollbar_geo` and `hscrollbar_geo` call it. `Vbar` and `Hbar` keep their
+  old field names beside `S` (the tests and the drag read them).
+- `src/ui/split.odin`: `split_layout` gives both panes, the line (1 px; 2 px hot) and the 8 px hit
+  band. `split_x` is the 320 px rule; `doc_editor_right` calls it. `md_divider_rect` is the band
+  under its old name.
+- `src/program/scrollbars.odin`: **`bar_at` is the one hit-test.** The press (frame loop), the
+  pointer shape and the hover colour (`bar_hover`, read by `render_frame`) ask it. It tests the
+  lanes the layouts were given. The paint is `bar_thumb_quad` (`Scrollbar_Thumb`; hover
+  `Text_Muted`; dragged `Text_Secondary`; no track fill) and `split_line_quad` (`Border_Subtle`;
+  hot `Border_Strong`).
+- New: a double-click on the divider puts it in the middle (§9.4). The horizontal bar's lane is
+  14 px, so the grid's summary row is 6 px higher than before (`hscrollbar_h`).
+- **Three faults the seam test found.** (1) In Split the thumb (3 px from the edge) was drawn 1 px
+  inside the divider's band (4 px from the edge), which does not grab it; the editor's thumb stops
+  at the band now (`vbar_make`). (2) `g_vbar_editor` / `g_vbar_preview` kept the last drawn bar
+  when no bar was drawn; they are cleared each frame. (3) The divider's line was drawn BEFORE the
+  preview, and the preview's top clip strip painted over its first 16 px (seen on the board
+  picture, not by the test's mid-height probe; the test probes the line's ends now).
+- **One fault the sweep found.** The menu panel's scrollbar builds a `Vbar` by hand; its drag read
+  the new `S` fields, which were empty (`tablesorttest`: `FAIL ...pressing the thumb and holding
+  still does not move the list (top 51, want 0)`). `menu.odin:2673` sets both. The menu's bar is
+  still its own producer (`ui.menu_panel_layout`), not `scrollbar_layout`.
+- `bartest` (4 sizes x 3 scales x text / long line / Split / Read): the thumb's PIXELS are the
+  layout's thumb, inside the lane; every drawn pixel is that bar's to `bar_at`; the lane is the
+  target to its last pixel; the divider's line pixels are the layout's line over its whole height;
+  the divider owns every pixel of its band. `src/ui/scrollbar_test.odin` (6 tests). FAIL lines:
+  the thumb at the lane's left: `FAIL 360x400 @96 Text editor bar: the thumb drawn Rect{x = 346, y
+  = 40, w = 8, h = 24} is the layout's thumb Rect{x = 349 ...`; no ceded band: `FAIL 360x400 @96
+  Split: the divider has every pixel of its 8 px band and none outside (4 owned, 4 wrong)`;
+  `bar_at` with its own lane: `FAIL 360x400 @96 Text editor bar: the lane Rect{x = 346, y = 40, w =
+  14, h = 332} is the target to its last pixel, and no pixel more (in false, out false)`; the line
+  beside the layout's: `FAIL 360x400 @96 Split: the line drawn (x 179, 1 wide) is the layout's line
+  (x 180, 1 wide)`; a stale latch: `FAIL 360x400 @120 Text: no preview bar outside Split and Read (a
+  bar not drawn leaves no latch)`; a track fill: `FAIL 360x400 @96 Text editor bar: there is no
+  track fill beside the thumb`; the line before the preview: `FAIL 360x400 @96 Split: the line is
+  drawn from the top of the content box to its bottom`; the drag not the inverse:
+  `scrollbar_drag_is_the_layouts_inverse() expected abs(got - want) < 1e-5 to be true`.
+
+### 3. The column control, and log error rows
+
+- **Column control (§9.5):** §2.2's segmented control on a card. `md_column_card`
+  (`markdown.odin`) gives the track (padding 2) and the card (padding 4) from the strip
+  `md_column_control` lays out; the card's right edge is on the content's margin now. The cells'
+  geometry was already `ui.segmented_layout`. `seamtest.py` `column_card`: the track and the card
+  are where the cells' layout puts them (pixels), and the segment drawn as selected is the cell
+  that was clicked. FAIL lines: `FAIL 1280x720 the segment drawn as selected is the cell that was
+  clicked (wrong: [(2, [1]), (0, [3]), (3, [2]), (1, [0])])`; `FAIL 1280x720 the track is 2 px and
+  the card 6 px (with its 1 px border) outside the cells (2, 9 at scale 1.00)`.
+- **Log error rows (§8):** `src/program/logrows.odin`. In the Log file type, a line whose level
+  token is ERROR, FATAL or CRITICAL gets the `Log_Error_Row` tint on every visual row, under the
+  current line's tint, the find marks and the selection, and the token is drawn in `Danger`. "Its
+  level token" has one definition, `base.log_error_level` (`lex_log.odin`): the FIRST level word
+  `lex_log` finds. FATAL and CRITICAL are level words now. The line's first 256 bytes are read.
+  **Not built: weight 700** (the grid has one weight per face). Language-definition logs (syslog,
+  access-log) are not the Log type and get no tint. `logrowtest` and
+  `base.test_log_error_level`. FAIL lines: `FAIL the producer names rows 1, 3 and 4 and no other (2
+  rects)`; `FAIL panned 4 columns, the tint still starts at the left edge`; `FAIL the same words in
+  a Plain tab: no tint, no Danger (0 glyphs)`; `"10:00 INFO retry after ERROR": error line true,
+  want false`.
+
+### 4. Editor padding; the measure is a question
+
+- **Top padding 20** (`TEXT_MARGIN_Y_96`, `doc.odin:49`; it was 16; the sides were 24 already).
+  The editor's rows and the table grid start there. **The preview does not move:** `md_pane_box`
+  takes the 4 px back (`md_pane_lift`, `MD_PANE_TOP_96`). Read and Split's preview half are
+  pixel-identical before and after (compared from screenshots); the parity ledger shows 0 new. In
+  Split the editor's first row is 4 px lower than the preview's top: picture
+  `q-batch9c-preview-top.png` asks the owner. `padtest`. FAIL lines: `FAIL 100 % Split: the preview
+  pane's top is still 16 px below the chrome (60, want 56)`; `FAIL 100 %: the first row starts 20 px
+  below the chrome (56, chrome 40)`.
+- **The 76-column prose measure is NOT built.** §6cw records the owner, 2026-08-05, on a wrap cap:
+  *"it should be reflective of the width"*; the 100-column cap was removed for that. The Hearth
+  spec (§8) puts a cap back, at 76 columns and centred. The brief did not name §6cw. It is the
+  owner's choice: `q-batch9c-measure.png` (A is a drawing made from a narrow window's frame). If
+  the answer is A, the work is in the wrap producer (`wrap_row_end` and the row's x origin).
+
+### 5. Part D
+
+- **Hits are filled in the filter view** (`main.odin` selection pass). `range_rects`
+  (`wordhi.odin:52`) found its first range by a walk up to `doc.top`, which is the hidden
+  document's top there: every frame would have walked every match. It bisects from the first row
+  shown. `findcardtest`. FAIL: `FAIL ...and the frame paints the fill there (43,32,29)`; `FAIL the
+  filter view fills its hits: 0 rects for 5 listed ERROR rows, each over the word`.
+- **Tooltips fade in over 50 ms** (opacity only; §18.1). `tooltip_alpha`; the idle wait is woken
+  every 8 ms during the fade. `plat.system_client_animation` (`SPI_GETCLIENTAREAANIMATION`) is read
+  once at start; off means no fade. No other surface fades yet. FAIL: `FAIL at 525 ms: half way,
+  and the box is drawn at that opacity (alpha 1.00, drawn 1.00)`; `FAIL at 500 ms: the tooltip is
+  due, nearly transparent, and a frame is owed (alpha 0.00, wait 0 ms)`.
+- **A disabled control's reason (§18.3):** the find card's Previous and Next, when dimmed, say "No
+  results" or "Type the text to find". `find_can_step` is the draw's and the tooltip's one
+  predicate. FAIL: `FAIL the dimmed Next button: it says "" (want "No results")`; `FAIL with results
+  (2) the enabled Next button has no tooltip`.
+
+### Size, checks
+
+Release 2,490,880 bytes (2,478,080 before; +12,800; limit 2,540,000). New modes: `bartest`,
+`logrowtest`, `padtest`. Checks on the final build:
+`tools\sweep.ps1 -Parity`, 187 rows: every headless mode ok, `drive:hcseam` ok (197 checks),
+`parity:obsidian` ok (76 fixtures in each config, 89 known differences, **0 new**, 0
+fixed-but-ledgered). `drive:selftest` was red in that run for the SHELL's reason: with Python's
+output redirected in a shell that has no UTF-8 console, `print` cannot encode the emoji in one
+check's label (`UnicodeEncodeError ... '\U0001f600'`), before the check runs. The same row with
+`PYTHONIOENCODING=utf-8`: ok, red 0. `seamtest.py` all ok; `viewswitchtest.py` all ok (189 checks; alone: its first run, beside a realclick slice, stopped on a file still in use);
+`odin test src\base` 308 ok; `odin test src\ui` 75 ok. `realclicktest.py --surfaces
+md-split,find,set-p0`: 156 comparisons, 0 FAIL; `--surfaces text,footer-split`: 100 comparisons,
+0 FAIL. The other surfaces were not run (the orchestrator runs the full pass at the merge).
+
+### main.odin hunks
+
+1. `g_motion` read at start beside the high-contrast read (367).
+2. The press: `bar_pressed := bar_at(...)` replaces the editor bar's, the preview bar's, the
+   divider's and the horizontal bar's own tests (874 to 972); a double-click on the divider resets
+   it; `g_bar_drag` is set after the horizontal bar's block (983).
+3. The pointer shape asks `bar_at` for the divider (1291, 1299).
+4. `Hbar` and `Vbar` gain `using S: ui.Scrollbar`; `hscrollbar_h` is the lane;
+   `hscrollbar_geo`, `vscrollbar_geo`, `md_vscrollbar_geo`, `vbar_grab_at`, `vbar_frac_at` go
+   through `ui` (2344 to 3004).
+5. `render_frame`: the log rows' tint before the current line's (3135); the find fill in the
+   filter view too (3161); the log tint's left end after the pan cover strip (3299); `bar_hot`,
+   the latches cleared, the thumb from `bar_thumb_quad` with no track quad (3352 to 3397); the
+   divider's line from `split_line_quad`, after the preview (3422, 3463); the preview's and the
+   horizontal bar's thumbs (3460, 3507).
+
+### Pictures
+
+`docs/ui-redesign/progress/batch-9/`: `board-batch-9d.png` (scrollbar, divider, column control,
+padding before and after, log rows, the filter fill, focus in the find card; light and dark),
+`q-batch9c-measure.png`, `q-batch9c-preview-top.png`, `q-batch9c-find-tab.png`.
+
+### A mistake in this batch
+
+A helper script passed three mode names to `newtpad.exe` as ONE argument
+(`focustest,tooltiptest,findcardtest`). The debug exe's guard for unknown mode names did not
+refuse it, and a real Newtpad window was open for about two minutes (session directory: the
+scratch one; nothing was written to the real store). The helper checks each name against
+`test_modes.odin` now and has a timeout. **The guard has a hole:** a name with a comma that ends
+in `test` is not refused. Not fixed here.
+
+### Still owed after Hearth (one list)
+
+- **The 76-column measure:** the owner's answer (above).
+- **Part D, not done:** the Font preview below the fold at 1280x800 (the family list is 7 rows,
+  196 px; the plan is to cut `vis` until the screen fits, which needs `sheet_font_reveal` to know
+  the rows shown); a third menu level covering its parent at 480 px; "a pick list keeping its full
+  400 px height" (not found: the palette's list and the Font list both shrink; the item needs a
+  reproduction); the app mark's corners and `gen_icon` vs §16a; 13 tabs at 96 px.
+- **Tooltips:** link titles in the preview. The inline parser has no title: `[a](url "t")` would
+  have to change how the preview reads a link, which is a preview change.
+- **Log rows:** weight 700 on the level token; the language-definition logs.
+- **Scrollbars:** the menu panel's bar is not on `scrollbar_layout`; a bar is drawn at full height
+  when the whole document fits.
+- **Focus:** unifying the sheet's and the question's own focus with `Focus_Id`.
+- **The mode guard's hole** (above).
+- **Owner questions:** the measure; the preview's top in Split; the find card's Tab order; and
+  from §6ep: the Lift, the dark Scrim, the view switches, the Shift chords, the tooltip words.
+- **Size, optional:** as §6eo.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -14826,6 +15031,11 @@ Release 2,478,080 bytes (2,455,040 before; +23,040; limit 2,520,000). New modes:
     `emptyhinttest` (the empty tab's hint, real frames), and `python tools\drive\hcseamtest.py`
     (high contrast from the pixels of hidden driven frames; `sweep.ps1` runs it as
     `drive:hcseam`, about 5 minutes). `keymaptest` gains the Shift bit.
+  - Hearth batch 9c (§6eq): `bartest` (the scrollbars and the Split divider, drawn against
+    clickable, from the pixels of real frames), `logrowtest` (log error rows: the tint, the level
+    word's colour), `padtest` (the editor's padding; the preview pane must not move).
+    `hcseamtest.py` gains the block selection, the preview's selection, the grid's header and the
+    sheet's hover; `seamtest.py` gains the column control's card (`--parts md`).
   - Document / editing: `vnavtest`, `wraptest`, `wraplongtest`, `colperftest <mb>`,
     `scrollperftest <mb>`, `hscrolltest`, `csvtest`, `tablecellstest`, `tablereadonlytest`,
     `tablegridtest`,
