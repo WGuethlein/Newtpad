@@ -158,6 +158,14 @@ when NEWTPAD_TESTS {
 		drive_send(w, win.WM_CLOSE, 0, 0)
 	}
 
+	// What Windows sends at logoff: WM_QUERYENDSESSION, then (ending) WM_ENDSESSION
+	// with wParam TRUE, through the real window procedure. Returns the query's answer.
+	drive_end_session :: proc(w: ^Window, ending: bool) -> bool {
+		if !ending {return drive_send(w, win.WM_QUERYENDSESSION, 0, 0) != 0}
+		drive_send(w, win.WM_ENDSESSION, 1, 0)
+		return true
+	}
+
 	// --- keyboard ------------------------------------------------------------
 
 	// The inverse of vk_to_key. VK codes stay in this layer.

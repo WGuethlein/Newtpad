@@ -286,6 +286,44 @@ def case_close_same_frame(new):
               "answer %-7s + WM_CLOSE in one frame: nothing runs; the restart restores sf.txt edited %r, disk %r" % (role, tabs, disk))
 
 
+def restart_doc(ns, new, sess):
+    nd.start(ns, hidden=True, size="1000,700", exe=new, session=sess)
+    st = nd.send(ns, "state", sections=["tabs", "doc", "question"])
+    nd.stop(ns)
+    return st
+
+
+def case_end_session(new):
+    print("-- logoff: WM_QUERYENDSESSION / WM_ENDSESSION write the snapshot at once --")
+    src = write("es.txt", b"base\n")
+    ns = "hearth7-es"
+    # (a) the query alone, typed a moment before (well inside the 2 s debounce),
+    # with a question up; then the process is ended.
+    nd.start(ns, files=[src], hidden=True, size="1000,700", exe=new, fresh=True)
+    sess = nd._load_state(ns)["session"]
+    edit_end(ns, "QUERY")
+    q(ns, dlg("confirm_discard", "hold"))
+    nd.send(ns, "key", chord="ctrl+w")
+    rep = nd.send(ns, "endsession", phase="query")
+    up = nd.send(ns, "state", sections=["question"]).get("question") is not None
+    nd.stop(ns, kill=True)
+    st = restart_doc(ns, new, sess)
+    tabs = [(t.get("label"), bool(t.get("dirty"))) for t in st.get("tabs", [])]
+    check(rep.get("answered") is True and up and ("es.txt", True) in tabs and st["doc"].get("bytes") == len("base\nQUERY"),
+          "query answered yes (%r) with a question up (%r); killed at once, the restart has es.txt edited %r, %r bytes" % (rep.get("answered"), up, tabs, st["doc"].get("bytes")))
+    # (b) typing between the query and the end: WM_ENDSESSION flushes it too.
+    nd.start(ns, files=[src], hidden=True, size="1000,700", exe=new, fresh=True)
+    sess = nd._load_state(ns)["session"]
+    edit_end(ns, "ONE")
+    nd.send(ns, "endsession", phase="query")
+    nd.send(ns, "type", text="TWO")
+    nd.send(ns, "endsession", phase="end")
+    nd.stop(ns, kill=True)
+    st = restart_doc(ns, new, sess)
+    check(st["doc"].get("bytes") == len("base\nONETWO"),
+          "typed after the query, flushed by WM_ENDSESSION: the restart has %r bytes (want %d)" % (st["doc"].get("bytes"), len("base\nONETWO")))
+
+
 def case_kill(new):
     print("-- killed while a question shows: the autosave kept running --")
     src = write("kill.txt", b"base\n")
@@ -355,6 +393,7 @@ def main():
         ("replace", lambda: case_replace(old, new)),
         ("closewindow", lambda: case_close_window(new)),
         ("sameframe", lambda: case_close_same_frame(new)),
+        ("endsession", lambda: case_end_session(new)),
         ("kill", lambda: case_kill(new)),
         ("secondinstance", lambda: case_second_instance(new)),
     ]

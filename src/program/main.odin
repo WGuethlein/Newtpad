@@ -397,6 +397,9 @@ main :: proc() {
 	// nested WM_SIZE which repaints through on_resize.
 	window.on_dpi = on_dpi
 	window.dpi_user = &rc
+	end_session := End_Session_Ctx{app = &app, owns = owns_store, can_sweep = session_can_sweep}
+	window.on_end_session = on_end_session
+	window.end_session_user = &end_session
 	// (metrics_recompute above already set window.titlebar_h, which the NC
 	// hit-test needs valid before the first render.)
 
@@ -3652,6 +3655,33 @@ resize_temp_begin :: proc(arena: ^runtime.Arena) -> (a: mem.Allocator, ok: bool)
 
 resize_temp_end :: proc(arena: ^runtime.Arena) {
 	runtime.arena_destroy(arena)
+}
+
+// Logoff / restart / shutdown (WM_QUERYENDSESSION, then WM_ENDSESSION TRUE): the
+// hot-exit snapshot, written synchronously from the window proc. Windows may end the
+// process at any point after the message returns, so the debounced autosave -- up to
+// 2 s behind, or further while typing never pauses -- is not enough. No question is
+// asked and none is dropped: another program can still cancel the logoff, and then
+// the user's question is still there. Its own arena, like on_resize: this can run in
+// the middle of a frame (a modal loop pumps it), and must not touch the frame's.
+End_Session_Ctx :: struct {
+	app:       ^App,
+	owns:      bool, // only the store's owner writes it (main.owns_store)
+	can_sweep: bool,
+}
+
+on_end_session :: proc "contextless" (user: rawptr, ending: bool) {
+	context = diag_context()
+	c := (^End_Session_Ctx)(user)
+	if c == nil || !c.owns {return}
+	arena: runtime.Arena
+	scratch, ok := resize_temp_begin(&arena)
+	if !ok {return}
+	defer resize_temp_end(&arena)
+	context.temp_allocator = scratch
+	app_settle_cell_edits(c.app) // an open grid cell's text is unsaved work too
+	session_save(c.app, c.can_sweep)
+	base.log_info("end session (%s): session snapshot written", "ending" if ending else "query")
 }
 
 // WM_SIZE calls this so the content re-renders live during a resize. It runs from

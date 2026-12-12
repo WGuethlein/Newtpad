@@ -512,6 +512,10 @@ Window :: struct {
 	// during the OS modal resize loop (which blocks the main loop).
 	on_resize:    proc "contextless" (user: rawptr),
 	resize_user:  rawptr,
+	// WM_QUERYENDSESSION (ending = false) and WM_ENDSESSION(TRUE) (ending = true):
+	// the program writes its session snapshot before Windows can end the process.
+	on_end_session:   proc "contextless" (user: rawptr, ending: bool),
+	end_session_user: rawptr,
 	// input, drained once per frame by the program
 	scroll_delta:  int, // mouse-wheel lines this frame (+down / -up)
 	key_events:    [64]Key_Event,
@@ -991,6 +995,19 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 			w.open_count += 1
 		}
 		return 1
+	case win.WM_QUERYENDSESSION:
+		// Logoff, restart or shutdown. Hot exit, not a question: the program writes
+		// its session snapshot NOW, synchronously (the process may be ended at any
+		// point after this returns), and says yes. No dialog is ever raised from here
+		// -- Windows shows "this app is preventing shutdown" for one that blocks.
+		if w.on_end_session != nil {w.on_end_session(w.end_session_user, false)}
+		return 1
+	case win.WM_ENDSESSION:
+		// wParam TRUE: the session really is ending. Flush once more -- anything
+		// typed between the query and now -- and return; the process can be ended
+		// as soon as this returns.
+		if wparam != 0 && w.on_end_session != nil {w.on_end_session(w.end_session_user, true)}
+		return 0
 	case win.WM_DROPFILES:
 		// Explorer drop. Same queue, same cap, same overflow rule as WM_COPYDATA
 		// above — one producer contract, one consumer.

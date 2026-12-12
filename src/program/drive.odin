@@ -800,6 +800,14 @@ when NEWTPAD_TESTS {
 			} else {
 				drive_fail(c, "bad_args", "answer needs \"role\" or \"button\": 0..2")
 			}
+		case "endsession":
+			// What Windows sends at logoff, through the real window procedure:
+			// {"phase": "query"} is WM_QUERYENDSESSION, {"phase": "end"} is
+			// WM_ENDSESSION(TRUE). The reply carries the query's answer.
+			phase, _ := jstring(obj, "phase")
+			if phase != "query" && phase != "end" {drive_fail(c, "bad_args", "endsession needs \"phase\": query or end");break}
+			yes := plat.drive_end_session(w, phase == "end")
+			c.extra = fmt.aprintf(",\"answered\":%v", yes)
 		case "clock":
 			// Advance the virtual clock (app_now). The frame this command is
 			// answered after already runs on the new time: an autosave debounce,
