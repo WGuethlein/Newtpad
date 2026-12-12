@@ -247,6 +247,7 @@ def case_long_path(new):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as f:
                 f.write(b"caf\xe9\n")  # Windows-1252
+            before = set(os.listdir(os.path.dirname(path)))  # a fresh start keeps earlier rows' files
             nd.send(ns, "open", path=path)
             nd.send(ns, "wait", frames=3)
             edit_end(ns, "a\u2192b")
@@ -256,6 +257,7 @@ def case_long_path(new):
             e = end_state(ns)
         finally:
             nd.stop(ns)
+        e["files"] = {k: v for k, v in e["files"].items() if k == name or k not in before}
         check(len(path.encode("utf-8")) > 300 and sorted(e["files"]) == [name] and e["files"][name] == want and e["tabs"] == [("untitled", False)],
               "%-6s a %d-byte path: saved to the file itself %r, nothing else written (%d files), the tab closed %r" % (ans, len(path.encode("utf-8")), e["files"].get(name), len(e["files"]), e["tabs"]))
 
