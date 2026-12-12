@@ -521,56 +521,64 @@ command_table := [Command_Id]Command {
 	.Region_Activate          = {"Focus: Open Item", "View", .Active},
 }
 
-// A default key binding. Matching uses (key, ctrl) within a context; shift is a
-// modifier the action reads (selection extend, search direction), never part of
-// the chord — no command distinguishes on shift. A command may have several
-// bindings (e.g. Find_Close on Esc and Ctrl+F).
+// A default key binding. Matching uses (key, ctrl, alt) within a context. A
+// command may have several bindings (e.g. Find_Close on Esc and Ctrl+F).
+//
+// THE SHIFT BIT (Hearth batch 9b). Until it existed shift was never part of a
+// chord: a row answered with or without Shift, and the action read ev.shift
+// (selection extend, search direction, Ctrl+Shift+Tab). A row WITHOUT the bit
+// still does exactly that. A row WITH it answers only while Shift is held, and
+// wins over a row without it on the same key -- so Ctrl+Shift+K can be a command
+// of its own beside Ctrl+K (lookup_binding). No default row sets it yet: which
+// commands move to a Shift chord is the owner's decision (keymaptest holds the
+// table to that), and keys.txt still refuses a chord that names shift.
 Binding :: struct {
-	key:  plat.Key,
-	ctrl: bool,
-	alt:  bool,
-	ctx:  Ctx,
-	cmd:  Command_Id,
+	key:   plat.Key,
+	ctrl:  bool,
+	alt:   bool,
+	ctx:   Ctx,
+	cmd:   Command_Id,
+	shift: bool,
 }
 
 default_bindings := []Binding {
-	// --- editor context ---   {key, ctrl, alt, ctx, cmd}
-	{.Left, false, false, .Editor, .Cursor_Left},
-	{.Right, false, false, .Editor, .Cursor_Right},
-	{.Up, false, false, .Editor, .Cursor_Up},
-	{.Down, false, false, .Editor, .Cursor_Down},
-	{.Home, false, false, .Editor, .Cursor_Home},
-	{.End, false, false, .Editor, .Cursor_End},
-	{.Left, true, false, .Editor, .Word_Left},
-	{.Right, true, false, .Editor, .Word_Right},
-	{.Page_Up, false, false, .Editor, .Page_Up},
-	{.Page_Down, false, false, .Editor, .Page_Down},
-	{.Backspace, false, false, .Editor, .Backspace},
-	{.Backspace, true, false, .Editor, .Delete_Word_Back},
-	{.Delete, false, false, .Editor, .Delete_Fwd},
-	{.Enter, false, false, .Editor, .Insert_Newline},
-	{.Tab, false, false, .Editor, .Insert_Tab},
-	{.Home, true, false, .Editor, .Doc_Start}, // Ctrl+Home
-	{.End, true, false, .Editor, .Doc_End}, // Ctrl+End
-	{.Z, true, false, .Editor, .Undo},
-	{.Y, true, false, .Editor, .Redo},
-	{.A, true, false, .Editor, .Select_All},
-	{.C, true, false, .Editor, .Copy},
-	{.X, true, false, .Editor, .Cut},
-	{.V, true, false, .Editor, .Paste},
-	{.S, true, false, .Editor, .Save},
-	{.F, true, false, .Editor, .Find_Open},
+	// --- editor context ---   {key, ctrl, alt, ctx, cmd, shift}
+	{.Left, false, false, .Editor, .Cursor_Left, false},
+	{.Right, false, false, .Editor, .Cursor_Right, false},
+	{.Up, false, false, .Editor, .Cursor_Up, false},
+	{.Down, false, false, .Editor, .Cursor_Down, false},
+	{.Home, false, false, .Editor, .Cursor_Home, false},
+	{.End, false, false, .Editor, .Cursor_End, false},
+	{.Left, true, false, .Editor, .Word_Left, false},
+	{.Right, true, false, .Editor, .Word_Right, false},
+	{.Page_Up, false, false, .Editor, .Page_Up, false},
+	{.Page_Down, false, false, .Editor, .Page_Down, false},
+	{.Backspace, false, false, .Editor, .Backspace, false},
+	{.Backspace, true, false, .Editor, .Delete_Word_Back, false},
+	{.Delete, false, false, .Editor, .Delete_Fwd, false},
+	{.Enter, false, false, .Editor, .Insert_Newline, false},
+	{.Tab, false, false, .Editor, .Insert_Tab, false},
+	{.Home, true, false, .Editor, .Doc_Start, false}, // Ctrl+Home
+	{.End, true, false, .Editor, .Doc_End, false}, // Ctrl+End
+	{.Z, true, false, .Editor, .Undo, false},
+	{.Y, true, false, .Editor, .Redo, false},
+	{.A, true, false, .Editor, .Select_All, false},
+	{.C, true, false, .Editor, .Copy, false},
+	{.X, true, false, .Editor, .Cut, false},
+	{.V, true, false, .Editor, .Paste, false},
+	{.S, true, false, .Editor, .Save, false},
+	{.F, true, false, .Editor, .Find_Open, false},
 	// The keyboard's way to the context menu a right-click opens (spec §6).
-	{.Apps, false, false, .Editor, .Context_Menu},
-	{.H, true, false, .Editor, .Replace_Open},
-	{.L, true, false, .Editor, .Filter_Open}, // Ctrl+L opens find with the filter armed
-	{.G, true, false, .Editor, .Goto_Line}, // Ctrl+G
-	{.S, true, true, .Editor, .Save_As}, // Ctrl+Alt+S (Ctrl+Shift+S can't be expressed: shift isn't part of a chord)
+	{.Apps, false, false, .Editor, .Context_Menu, false},
+	{.H, true, false, .Editor, .Replace_Open, false},
+	{.L, true, false, .Editor, .Filter_Open, false}, // Ctrl+L opens find with the filter armed
+	{.G, true, false, .Editor, .Goto_Line, false}, // Ctrl+G
+	{.S, true, true, .Editor, .Save_As, false}, // Ctrl+Alt+S (Ctrl+Shift+S can't be expressed: shift isn't part of a chord)
 	// Ctrl+Alt+F. VS Code's Format Document is Shift+Alt+F and that cannot be
 	// expressed here -- Binding has no `shift` field, the same reason Save As is
 	// Ctrl+Alt+S rather than Ctrl+Shift+S -- so this is its nearest expressible
 	// neighbour, and it keeps the F. Ctrl+F is Find and stays that way.
-	{.F, true, true, .Editor, .Format_Document},
+	{.F, true, true, .Editor, .Format_Document, false},
 	// The two replace verbs, declared in .Editor and NOT in .Find, deliberately.
 	// resolve_key falls the Find context back to the editor keymap for modified
 	// chords (see its comment), so one row here binds the chord in both places --
@@ -578,95 +586,95 @@ default_bindings := []Binding {
 	// buttons on the replace row all teach the same string. Two rows would be two
 	// chances to disagree. From the document (find shut) they open the replace
 	// bar rather than doing nothing, which is the honest answer to "replace what?".
-	{.Enter, true, false, .Editor, .Find_Replace_One}, // Ctrl+Enter
-	{.Enter, true, true, .Editor, .Find_Replace_All}, // Ctrl+Alt+Enter
-	{.Escape, false, false, .Editor, .Clear_Selection},
-	{.Up, false, true, .Editor, .Move_Line_Up}, // Alt+Up (Alt+Shift+Up extends a column selection -- shift read in the action)
-	{.Down, false, true, .Editor, .Move_Line_Down}, // Alt+Down (Alt+Shift+Down extends a column selection -- shift read in the action)
+	{.Enter, true, false, .Editor, .Find_Replace_One, false}, // Ctrl+Enter
+	{.Enter, true, true, .Editor, .Find_Replace_All, false}, // Ctrl+Alt+Enter
+	{.Escape, false, false, .Editor, .Clear_Selection, false},
+	{.Up, false, true, .Editor, .Move_Line_Up, false}, // Alt+Up (Alt+Shift+Up extends a column selection -- shift read in the action)
+	{.Down, false, true, .Editor, .Move_Line_Down, false}, // Alt+Down (Alt+Shift+Down extends a column selection -- shift read in the action)
 	// Alt+Left/Right were unbound before this feature. The chord itself
 	// carries no shift bit (Binding has none -- shift is read by the
 	// action), so a bare Alt+Left/Right lands on these same two rows; the
 	// action must keep doing nothing without shift, exactly as the unbound
 	// key did before this task.
-	{.Left, false, true, .Editor, .Block_Extend_Left}, // Alt+Left / Alt+Shift+Left
-	{.Right, false, true, .Editor, .Block_Extend_Right}, // Alt+Right / Alt+Shift+Right
-	{.Z, false, true, .Editor, .Toggle_Wrap}, // Alt+Z
+	{.Left, false, true, .Editor, .Block_Extend_Left, false}, // Alt+Left / Alt+Shift+Left
+	{.Right, false, true, .Editor, .Block_Extend_Right, false}, // Alt+Right / Alt+Shift+Right
+	{.Z, false, true, .Editor, .Toggle_Wrap, false}, // Alt+Z
 	// Ctrl+Alt+Z, not Alt+Shift+Z: a Binding has no shift bit, and a shift read in
 	// the action could not show in the menu or the palette (spec D4). Ctrl+Alt is
 	// the existing "variant of" pattern (Ctrl+Alt+S Save As).
-	{.Z, true, true, .Editor, .Toggle_Field_Wrap}, // Ctrl+Alt+Z
-	{.T, true, false, .Editor, .Toggle_Table}, // Ctrl+T: CSV/TSV table view
-	{.M, true, false, .Editor, .Toggle_Preview}, // Ctrl+M: markdown preview -> split -> off
-	{.Plus, true, false, .Editor, .Zoom_In}, // Ctrl+= / Ctrl+numpad+
-	{.Minus, true, false, .Editor, .Zoom_Out}, // Ctrl+- / Ctrl+numpad-
-	{.Num0, true, false, .Editor, .Zoom_Reset}, // Ctrl+0
-	{.P, true, false, .Editor, .Palette_Open}, // Ctrl+P
-	{.Comma, true, false, .Editor, .Settings_Open}, // Ctrl+, (spec §11.1)
-	{.F2, true, false, .Editor, .Bookmark_Toggle}, // Ctrl+F2
-	{.F2, false, false, .Editor, .Bookmark_Cycle}, // F2 / Shift+F2 -- shift read in the action
+	{.Z, true, true, .Editor, .Toggle_Field_Wrap, false}, // Ctrl+Alt+Z
+	{.T, true, false, .Editor, .Toggle_Table, false}, // Ctrl+T: CSV/TSV table view
+	{.M, true, false, .Editor, .Toggle_Preview, false}, // Ctrl+M: markdown preview -> split -> off
+	{.Plus, true, false, .Editor, .Zoom_In, false}, // Ctrl+= / Ctrl+numpad+
+	{.Minus, true, false, .Editor, .Zoom_Out, false}, // Ctrl+- / Ctrl+numpad-
+	{.Num0, true, false, .Editor, .Zoom_Reset, false}, // Ctrl+0
+	{.P, true, false, .Editor, .Palette_Open, false}, // Ctrl+P
+	{.Comma, true, false, .Editor, .Settings_Open, false}, // Ctrl+, (spec §11.1)
+	{.F2, true, false, .Editor, .Bookmark_Toggle, false}, // Ctrl+F2
+	{.F2, false, false, .Editor, .Bookmark_Cycle, false}, // F2 / Shift+F2 -- shift read in the action
 	// --- palette context ---
-	{.P, true, false, .Palette, .Palette_Close},
-	{.Escape, false, false, .Palette, .Palette_Close},
-	{.Enter, false, false, .Palette, .Palette_Confirm},
-	{.Up, false, false, .Palette, .Palette_Prev},
-	{.Down, false, false, .Palette, .Palette_Next},
-	{.Backspace, false, false, .Palette, .Palette_Backspace},
-	{.Left, false, false, .Palette, .Field_Left},
-	{.Right, false, false, .Palette, .Field_Right},
-	{.Home, false, false, .Palette, .Field_Home},
-	{.End, false, false, .Palette, .Field_End},
-	{.Delete, false, false, .Palette, .Field_Delete},
-	{.N, true, false, .Editor, .Tab_New},
-	{.O, true, false, .Editor, .Tab_Open},
-	{.W, true, false, .Editor, .Tab_Close},
-	{.Tab, true, false, .Editor, .Tab_Next}, // Ctrl+Tab (Shift -> previous, in the action)
-	{.Page_Up, true, false, .Editor, .Tab_Prev},
-	{.Page_Down, true, false, .Editor, .Tab_Next},
+	{.P, true, false, .Palette, .Palette_Close, false},
+	{.Escape, false, false, .Palette, .Palette_Close, false},
+	{.Enter, false, false, .Palette, .Palette_Confirm, false},
+	{.Up, false, false, .Palette, .Palette_Prev, false},
+	{.Down, false, false, .Palette, .Palette_Next, false},
+	{.Backspace, false, false, .Palette, .Palette_Backspace, false},
+	{.Left, false, false, .Palette, .Field_Left, false},
+	{.Right, false, false, .Palette, .Field_Right, false},
+	{.Home, false, false, .Palette, .Field_Home, false},
+	{.End, false, false, .Palette, .Field_End, false},
+	{.Delete, false, false, .Palette, .Field_Delete, false},
+	{.N, true, false, .Editor, .Tab_New, false},
+	{.O, true, false, .Editor, .Tab_Open, false},
+	{.W, true, false, .Editor, .Tab_Close, false},
+	{.Tab, true, false, .Editor, .Tab_Next, false}, // Ctrl+Tab (Shift -> previous, in the action)
+	{.Page_Up, true, false, .Editor, .Tab_Prev, false},
+	{.Page_Down, true, false, .Editor, .Tab_Next, false},
 	// --- history context ---
-	{.Escape, false, false, .History, .History_Close},
-	{.Down, false, false, .History, .History_Next},
-	{.Up, false, false, .History, .History_Prev},
-	{.Enter, false, false, .History, .History_Jump},
+	{.Escape, false, false, .History, .History_Close, false},
+	{.Down, false, false, .History, .History_Next, false},
+	{.Up, false, false, .History, .History_Prev, false},
+	{.Enter, false, false, .History, .History_Jump, false},
 	// --- menu context ---
-	{.Escape, false, false, .Menu, .Menu_Close},
-	{.Left, false, false, .Menu, .Menu_Prev},
-	{.Right, false, false, .Menu, .Menu_Next},
-	{.Down, false, false, .Menu, .Menu_Item_Next},
-	{.Up, false, false, .Menu, .Menu_Item_Prev},
-	{.Enter, false, false, .Menu, .Menu_Activate},
-	{.Home, false, false, .Menu, .Menu_First},
-	{.End, false, false, .Menu, .Menu_Last},
+	{.Escape, false, false, .Menu, .Menu_Close, false},
+	{.Left, false, false, .Menu, .Menu_Prev, false},
+	{.Right, false, false, .Menu, .Menu_Next, false},
+	{.Down, false, false, .Menu, .Menu_Item_Next, false},
+	{.Up, false, false, .Menu, .Menu_Item_Prev, false},
+	{.Enter, false, false, .Menu, .Menu_Activate, false},
+	{.Home, false, false, .Menu, .Menu_First, false},
+	{.End, false, false, .Menu, .Menu_Last, false},
 	// Backspace edits the filter dropdown's search box, and does nothing at all on
 	// every other menu. It is a MENU command rather than a .Menu-context binding of
 	// .Backspace because main.odin closes the menu on any non-menu chord -- binding
 	// the editor's Backspace here would dismiss the dropdown and delete a character
 	// from the document behind it, which is the shape of bug this whole context
 	// system exists to prevent.
-	{.Backspace, false, false, .Menu, .Menu_Search_Back},
+	{.Backspace, false, false, .Menu, .Menu_Search_Back, false},
 	// --- find context ---
 	// The Apps key opens the surface's context menu with the find bar up too.
 	// Declared here rather than left to the Editor fallback, which .Find grants
 	// only to MODIFIED chords; .Filter_List reaches it through .Find.
-	{.Apps, false, false, .Find, .Context_Menu},
-	{.Escape, false, false, .Find, .Find_Close},
-	{.F, true, false, .Find, .Find_Open}, // switch to search view (leaves filter); Escape closes
-	{.Backspace, false, false, .Find, .Find_Backspace},
+	{.Apps, false, false, .Find, .Context_Menu, false},
+	{.Escape, false, false, .Find, .Find_Close, false},
+	{.F, true, false, .Find, .Find_Open, false}, // switch to search view (leaves filter); Escape closes
+	{.Backspace, false, false, .Find, .Find_Backspace, false},
 	// The field's caret keys. Unmodified Left/Right/Home/End/Delete reached
 	// nothing in .Find before (its editor fallback is modified chords only), so
 	// these take no key from anyone. resolve_key keeps them OUT of .Filter_List,
 	// whose arrows and Home/End belong to the list (is_field_cmd).
-	{.Left, false, false, .Find, .Field_Left},
-	{.Right, false, false, .Find, .Field_Right},
-	{.Home, false, false, .Find, .Field_Home},
-	{.End, false, false, .Find, .Field_End},
-	{.Delete, false, false, .Find, .Field_Delete},
+	{.Left, false, false, .Find, .Field_Left, false},
+	{.Right, false, false, .Find, .Field_Right, false},
+	{.Home, false, false, .Find, .Field_Home, false},
+	{.End, false, false, .Find, .Field_End, false},
+	{.Delete, false, false, .Find, .Field_Delete, false},
 	// Ctrl+V belongs to the FIELD, not to the document behind it. Declared here
 	// rather than left to resolve_key's editor fallback, which is what sent it to
 	// .Paste; find_fallback_writes_doc now refuses that fallback as well, so this
 	// row and that refusal are belt and braces for the same hole.
-	{.V, true, false, .Find, .Find_Paste},
-	{.Enter, false, false, .Find, .Find_Confirm},
-	{.Tab, false, false, .Find, .Find_Field_Toggle},
+	{.V, true, false, .Find, .Find_Paste, false},
+	{.Enter, false, false, .Find, .Find_Confirm, false},
+	{.Tab, false, false, .Find, .Find_Field_Toggle, false},
 	// All three toggles are Alt, matching VS Code: Alt+C case, Alt+W whole
 	// word, Alt+R regex. Not Ctrl -- Ctrl+C, Ctrl+W and Ctrl+R already mean
 	// copy, close-tab and (until this line) regex-via-a-different-chord, and a
@@ -674,69 +682,69 @@ default_bindings := []Binding {
 	// worth. Ctrl+R is retired outright, not left as a second way to toggle
 	// regex: one chord per command, and the seeded keys.txt header only
 	// documents alt+<letter> as the mnemonic-shadowing surprise, not this one.
-	{.R, false, true, .Find, .Find_Toggle_Regex},
-	{.C, false, true, .Find, .Find_Toggle_Case},
-	{.W, false, true, .Find, .Find_Toggle_Word},
+	{.R, false, true, .Find, .Find_Toggle_Regex, false},
+	{.C, false, true, .Find, .Find_Toggle_Case, false},
+	{.W, false, true, .Find, .Find_Toggle_Word, false},
 	// The filter view's context lines (HANDOFF §6dx). X for conteXt: C, R and W are
 	// taken, and Alt+X is no menu mnemonic (F/E/V/N/H).
-	{.X, false, true, .Find, .Filter_Context_Toggle},
-	{.L, true, false, .Find, .Find_Toggle_Filter},
-	{.H, true, false, .Find, .Find_Toggle_Replace_Mode},
-	{.Page_Up, false, false, .Find, .Find_Filter_Page_Up},
-	{.Page_Down, false, false, .Find, .Find_Filter_Page_Down},
+	{.X, false, true, .Find, .Filter_Context_Toggle, false},
+	{.L, true, false, .Find, .Find_Toggle_Filter, false},
+	{.H, true, false, .Find, .Find_Toggle_Replace_Mode, false},
+	{.Page_Up, false, false, .Find, .Find_Filter_Page_Up, false},
+	{.Page_Down, false, false, .Find, .Find_Filter_Page_Down, false},
 	// Down from the query field gives the list the keyboard (a no-op unless the
 	// filter view is showing rows). Tab does too, via .Find_Field_Toggle's arm.
-	{.Down, false, false, .Find, .Filter_Focus_List},
+	{.Down, false, false, .Find, .Filter_Focus_List, false},
 	// --- filter list context (fsel.focus) ---
 	// Only what differs from .Find and .Editor; resolve_key falls through to
 	// those for everything else (the arrows, Home/End, Ctrl+A, Ctrl+C...).
-	{.Enter, false, false, .Filter_List, .Filter_Jump},
-	{.Escape, false, false, .Filter_List, .Filter_Focus_Field}, // one level back; Esc again closes
-	{.Tab, false, false, .Filter_List, .Filter_Focus_Field},
+	{.Enter, false, false, .Filter_List, .Filter_Jump, false},
+	{.Escape, false, false, .Filter_List, .Filter_Focus_Field, false}, // one level back; Esc again closes
+	{.Tab, false, false, .Filter_List, .Filter_Focus_Field, false},
 	// The page keys are the editor's own commands here, which filter_command
 	// turns into a scroll of the list -- as they scroll the editor (doc_scroll
 	// moves no caret either). Their own rows only so .Find's Find_Filter_Page_*
 	// do not win the lookup first: the list routes what the editor routes.
-	{.Page_Up, false, false, .Filter_List, .Page_Up},
-	{.Page_Down, false, false, .Filter_List, .Page_Down},
+	{.Page_Up, false, false, .Filter_List, .Page_Up, false},
+	{.Page_Down, false, false, .Filter_List, .Page_Down, false},
 	// --- HANDOFF §6ed: line editing, select next, reopen (one block, last) ---
 	// Sublime's Ctrl+Shift+D / Ctrl+Shift+K / Ctrl+Shift+T cannot be expressed: a
 	// Binding has no shift bit (see Binding). Ctrl+Alt is the house "variant of"
 	// pattern (Ctrl+Alt+S Save As, Ctrl+Alt+F Format), and it keeps each letter.
 	// Ctrl+D (Duplicate in Notepad++) goes to Select Next, as in Sublime and VS Code.
-	{.D, true, true, .Editor, .Duplicate_Line}, // Ctrl+Alt+D
-	{.K, true, true, .Editor, .Delete_Line}, // Ctrl+Alt+K
-	{.J, true, false, .Editor, .Join_Lines}, // Ctrl+J
-	{.Slash, true, false, .Editor, .Toggle_Line_Comment}, // Ctrl+/
-	{.D, true, false, .Editor, .Select_Next_Occurrence}, // Ctrl+D
-	{.T, true, true, .Editor, .Reopen_Closed_Tab}, // Ctrl+Alt+T
+	{.D, true, true, .Editor, .Duplicate_Line, false}, // Ctrl+Alt+D
+	{.K, true, true, .Editor, .Delete_Line, false}, // Ctrl+Alt+K
+	{.J, true, false, .Editor, .Join_Lines, false}, // Ctrl+J
+	{.Slash, true, false, .Editor, .Toggle_Line_Comment, false}, // Ctrl+/
+	{.D, true, false, .Editor, .Select_Next_Occurrence, false}, // Ctrl+D
+	{.T, true, true, .Editor, .Reopen_Closed_Tab, false}, // Ctrl+Alt+T
 	// --- Find in All Tabs (HANDOFF §6ee) ---
 	// Alt+A for All, beside Alt+C/W/R; A is no menu mnemonic (F/E/V/N/H).
-	{.A, false, true, .Find, .Find_Toggle_All_Tabs},
+	{.A, false, true, .Find, .Find_Toggle_All_Tabs, false},
 	// F3 / Shift+F3 step from the bar (shift read in the action), the chord every
 	// notepad uses; Enter / Shift+Enter still do.
-	{.F3, false, false, .Find, .Find_Step_Next},
+	{.F3, false, false, .Find, .Find_Step_Next, false},
 	// --- the footer (Hearth batch 5) ---
 	// F6 takes the keyboard to the footer and back (spec §18.2's region cycle,
 	// with the footer as the one region this batch adds).
-	{.Escape, false, false, .Footer, .Footer_Leave},
-	{.Left, false, false, .Footer, .Footer_Prev},
-	{.Right, false, false, .Footer, .Footer_Next},
-	{.Tab, false, false, .Footer, .Footer_Next}, // Shift+Tab goes back (shift read in the action)
-	{.Enter, false, false, .Footer, .Footer_Activate},
+	{.Escape, false, false, .Footer, .Footer_Leave, false},
+	{.Left, false, false, .Footer, .Footer_Prev, false},
+	{.Right, false, false, .Footer, .Footer_Next, false},
+	{.Tab, false, false, .Footer, .Footer_Next, false}, // Shift+Tab goes back (shift read in the action)
+	{.Enter, false, false, .Footer, .Footer_Activate, false},
 	// --- focus regions (Hearth batch 9b, UI spec §18.2) ---
 	// F6 walks title row -> editor -> find card -> band -> footer; Shift+F6 walks
 	// back (shift read in the action, as F2 / Shift+F2). It was the footer's own
 	// toggle from batch 5 until this batch. .Filter_List reaches the .Find row.
-	{.F6, false, false, .Editor, .Region_Next},
-	{.F6, false, false, .Find, .Region_Next},
-	{.F6, false, false, .Footer, .Region_Next},
-	{.F6, false, false, .Region, .Region_Next},
-	{.Escape, false, false, .Region, .Region_Leave},
-	{.Left, false, false, .Region, .Region_Item_Prev},
-	{.Right, false, false, .Region, .Region_Item_Next},
-	{.Tab, false, false, .Region, .Region_Item_Next}, // Shift+Tab goes back
-	{.Enter, false, false, .Region, .Region_Activate},
+	{.F6, false, false, .Editor, .Region_Next, false},
+	{.F6, false, false, .Find, .Region_Next, false},
+	{.F6, false, false, .Footer, .Region_Next, false},
+	{.F6, false, false, .Region, .Region_Next, false},
+	{.Escape, false, false, .Region, .Region_Leave, false},
+	{.Left, false, false, .Region, .Region_Item_Prev, false},
+	{.Right, false, false, .Region, .Region_Item_Next, false},
+	{.Tab, false, false, .Region, .Region_Item_Next, false}, // Shift+Tab goes back
+	{.Enter, false, false, .Region, .Region_Activate, false},
 }
 
 // Human-readable chord for a command, e.g. "Ctrl+S", or "" if unbound. The first
@@ -778,10 +786,11 @@ default_bindings := []Binding {
 command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> string {
 	if cmd == .None {return ""}
 	fmt_chord :: proc(b: Binding, allocator: mem.Allocator) -> string {
-		parts: [4]string
+		parts: [5]string
 		n := 0
 		if b.ctrl {parts[n] = "Ctrl+";n += 1}
 		if b.alt {parts[n] = "Alt+";n += 1}
+		if b.shift {parts[n] = "Shift+";n += 1}
 		parts[n] = key_name(b.key)
 		// DISPLAY ONLY, and it has to happen here rather than in key_names: the
 		// key is unshifted on a US layout, so "Ctrl+=" is what the user actually
@@ -795,17 +804,17 @@ command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> s
 	}
 	for b in default_bindings {
 		if b.cmd != cmd || b.ctx != .Editor {continue}
-		if resolve_key(b.key, b.ctrl, b.alt, b.ctx) != cmd {continue}
+		if resolve_key(b.key, b.ctrl, b.alt, b.ctx, b.shift) != cmd {continue}
 		return fmt_chord(b, allocator)
 	}
 	#reverse for e in g_keymap.entries {
 		if e.cmd != cmd {continue}
-		if resolve_key(e.key, e.ctrl, e.alt, e.ctx) != cmd {continue}
+		if resolve_key(e.key, e.ctrl, e.alt, e.ctx, e.shift) != cmd {continue}
 		return fmt_chord(e, allocator)
 	}
 	for b in default_bindings {
 		if b.cmd != cmd || b.ctx == .Editor {continue}
-		if resolve_key(b.key, b.ctrl, b.alt, b.ctx) != cmd {continue}
+		if resolve_key(b.key, b.ctrl, b.alt, b.ctx, b.shift) != cmd {continue}
 		return fmt_chord(b, allocator)
 	}
 	return ""
@@ -1100,12 +1109,22 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 // keymap_lookup answers only for .Editor, so every other context reaches the
 // defaults untouched by design (keymap.odin, rule 1).
 @(private = "file")
-lookup_binding :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
+lookup_binding :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> Command_Id {
 	if cmd, found := keymap_lookup(key, ctrl, alt, ctx); found {
 		return cmd
 	}
+	// The Shift bit (see Binding): with Shift held, a row that asks for it wins.
+	if shift {
+		for b in default_bindings {
+			if b.shift && b.key == key && b.ctrl == ctrl && b.alt == alt && b.ctx == ctx {
+				return b.cmd
+			}
+		}
+	}
+	// A row without the bit answers with or without Shift, as every row did
+	// before the bit existed; a row with it never answers without Shift.
 	for b in default_bindings {
-		if b.key == key && b.ctrl == ctrl && b.alt == alt && b.ctx == ctx {
+		if !b.shift && b.key == key && b.ctrl == ctrl && b.alt == alt && b.ctx == ctx {
 			return b.cmd
 		}
 	}
@@ -1176,8 +1195,8 @@ is_field_cmd :: proc(cmd: Command_Id) -> bool {
 	return false
 }
 
-resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
-	if cmd := lookup_binding(key, ctrl, alt, ctx); cmd != .None {
+resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> Command_Id {
+	if cmd := lookup_binding(key, ctrl, alt, ctx, shift); cmd != .None {
 		return cmd
 	}
 	// The menu falls back for the same reason find does — a global chord should
@@ -1199,7 +1218,7 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
 	// document behind it is still the focused surface, and is_menu_cmd's caller
 	// closes the menu before the command runs.
 	if ctx == .Find && (ctrl || alt) {
-		cmd := lookup_binding(key, ctrl, alt, .Editor)
+		cmd := lookup_binding(key, ctrl, alt, .Editor, shift)
 		if find_fallback_writes_doc(cmd) {return .None}
 		return cmd
 	}
@@ -1212,24 +1231,24 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
 	// what gives a keys.txt overlay (which binds .Editor only) to the list.
 	// Down is the field's way INTO the list; from the list it is a caret move.
 	if ctx == .Filter_List {
-		if cmd := lookup_binding(key, ctrl, alt, .Find); cmd != .None && cmd != .Filter_Focus_List && !is_field_cmd(cmd) {return cmd}
-		cmd := lookup_binding(key, ctrl, alt, .Editor)
+		if cmd := lookup_binding(key, ctrl, alt, .Find, shift); cmd != .None && cmd != .Filter_Focus_List && !is_field_cmd(cmd) {return cmd}
+		cmd := lookup_binding(key, ctrl, alt, .Editor, shift)
 		if find_fallback_writes_doc(cmd) {return .None}
 		return cmd
 	}
 	if ctx == .Menu && (ctrl || alt) {
-		return lookup_binding(key, ctrl, alt, .Editor)
+		return lookup_binding(key, ctrl, alt, .Editor, shift)
 	}
 	// The footer is not a field: a modified chord (Ctrl+S, Ctrl+Tab) still works
 	// from it, and the unmodified keys it does not use reach nothing.
 	if (ctx == .Footer || ctx == .Region) && (ctrl || alt) {
-		return lookup_binding(key, ctrl, alt, .Editor)
+		return lookup_binding(key, ctrl, alt, .Editor, shift)
 	}
 	// The history panel is a side panel, not a mode: it owns only its navigation
 	// keys and everything else still edits the document. It has no text field, so
 	// there is no reason for it to swallow Backspace or the other editing keys.
 	if ctx == .History {
-		return lookup_binding(key, ctrl, alt, .Editor)
+		return lookup_binding(key, ctrl, alt, .Editor, shift)
 	}
 	return .None
 }
@@ -1358,12 +1377,12 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 		// the view, so a stale focus flag can never route arrows anywhere.
 		if find_list_has_keys(ad) {ctx = .Filter_List}
 	}
-	cmd := resolve_key(ev.key, ev.ctrl, ev.alt, ctx)
+	cmd := resolve_key(ev.key, ev.ctrl, ev.alt, ctx, ev.shift)
 	// A writer the list refused (Delete, Ctrl+Z, Ctrl+X... with list focus) says
 	// so. resolve_key refuses it -- it never reaches command_dispatch, so no
 	// later frame can send it to a different document -- and the notice is the
 	// half of the refusal the user sees; silent, it read as a dead key.
-	if ctx == .Filter_List && cmd == .None && find_fallback_writes_doc(lookup_binding(ev.key, ev.ctrl, ev.alt, .Editor)) {
+	if ctx == .Filter_List && cmd == .None && find_fallback_writes_doc(lookup_binding(ev.key, ev.ctrl, ev.alt, .Editor, ev.shift)) {
 		app_note(app, FILTER_READ_ONLY_NOTE)
 	}
 	// A global chord taken while the menu is open should close it first.
@@ -1398,7 +1417,7 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	// replace what Ctrl+A seemed to select.
 	// The palette's own table binds no Ctrl+A (it resolves to .None there), so the
 	// chord is matched by what the EDITOR binds it to -- a user's remap included.
-	if cmd == .Select_All || (ctx == .Palette && cmd == .None && lookup_binding(ev.key, ev.ctrl, ev.alt, .Editor) == .Select_All) {
+	if cmd == .Select_All || (ctx == .Palette && cmd == .None && lookup_binding(ev.key, ev.ctrl, ev.alt, .Editor, ev.shift) == .Select_All) {
 		if ctx == .Palette {
 			field_select_all(&app.palette.fstate, app.palette.query[:])
 			return {consumed = true}

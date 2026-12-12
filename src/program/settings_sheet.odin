@@ -1032,7 +1032,7 @@ sheet_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (
 		mask: u64 = 0
 		for i in 0 ..< window.key_count {
 			ev := window.key_events[i]
-			c := resolve_key(ev.key, ev.ctrl, ev.alt, .Menu)
+			c := resolve_key(ev.key, ev.ctrl, ev.alt, .Menu, ev.shift)
 			if c == .None || !is_menu_cmd(c) {continue}
 			window.key_events[n] = ev
 			if (window.key_repeat >> u64(i)) & 1 != 0 {mask |= u64(1) << u64(n)}

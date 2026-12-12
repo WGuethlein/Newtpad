@@ -27,11 +27,13 @@
 //      both type an "a" and quit -- every time. That is not a binding the user
 //      can be assumed to have wanted.
 //
-//   4. Shift is NOT part of a chord. `Binding` is (key, ctrl, alt, ctx) and no
-//      command distinguishes on shift; the actions that care read ev.shift
-//      themselves (selection extend, search direction). So `ctrl+shift+k` is
-//      REFUSED rather than silently bound to ctrl+k -- binding a chord the user
-//      did not write is worse than binding nothing.
+//   4. Shift is NOT part of a chord IN THIS FILE. The actions that care read
+//      ev.shift themselves (selection extend, search direction). So
+//      `ctrl+shift+k` is REFUSED rather than silently bound to ctrl+k -- binding
+//      a chord the user did not write is worse than binding nothing. (`Binding`
+//      has had a Shift bit since Hearth batch 9b, for the defaults; no default
+//      row sets it yet, and whether this file may name shift waits on the same
+//      owner decision.)
 //
 // One thing the file DOES let you do is worth stating in the same breath,
 // because it is a surprise rather than a refusal: `alt+<letter>` takes the
@@ -448,7 +450,7 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 		// Empty right-hand side unbinds. Recorded as an entry with .None so the
 		// lookup can tell it apart from a chord the file never mentions.
 		if rhs == "" {
-			append(&km.entries, Binding{key, ctrl, alt, .Editor, .None})
+			append(&km.entries, Binding{key, ctrl, alt, .Editor, .None, false})
 			continue
 		}
 		cmd, cok := command_from_name(rhs)
@@ -457,7 +459,7 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 			base.log_warn("keys.txt:%d: unknown command %q", line_no + 1, rhs)
 			continue
 		}
-		append(&km.entries, Binding{key, ctrl, alt, .Editor, cmd})
+		append(&km.entries, Binding{key, ctrl, alt, .Editor, cmd, false})
 	}
 	return km
 }

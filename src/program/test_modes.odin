@@ -54960,10 +54960,50 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for a, i in default_bindings {
 					for b, j in default_bindings {
 						if j <= i {continue}
-						if a.key == b.key && a.ctrl == b.ctrl && a.alt == b.alt && a.ctx == b.ctx {dup_pairs += 1}
+						if a.key == b.key && a.ctrl == b.ctrl && a.alt == b.alt && a.shift == b.shift && a.ctx == b.ctx {dup_pairs += 1}
 					}
 				}
 				chk(&bad, dup_pairs == 0, fmt.tprintf("no two default_bindings rows share a chord (%d duplicate pair(s) in %d rows)", dup_pairs, len(default_bindings)))
+
+				// --- the Shift bit (Hearth batch 9b) ----------------------------------
+				// A row with the bit answers only with Shift and wins there; a row
+				// without it answers with or without Shift, as every row always did.
+				// NO DEFAULT ROW SETS IT: which commands move to a Shift chord is the
+				// owner's decision, and this is what holds the table until then.
+				fmt.println("--- the Shift bit ---")
+				keymap_reset()
+				with_bit := 0
+				for b in default_bindings {if b.shift {with_bit += 1}}
+				chk(&bad, with_bit == 0, fmt.tprintf("no default row sets the Shift bit yet (%d do)", with_bit))
+				chk(&bad, resolve_key(.Tab, true, false, .Editor, true) == .Tab_Next && resolve_key(.Tab, true, false, .Editor, false) == .Tab_Next, "a row without the bit answers with and without Shift (Ctrl+Shift+Tab is still Tab_Next)")
+				{
+					saved := default_bindings
+					defer default_bindings = saved
+					default_bindings = []Binding {
+						{.K, true, false, .Editor, .Join_Lines, false},
+						{.K, true, false, .Editor, .Delete_Line, true},
+						{.D, true, false, .Editor, .Duplicate_Line, true},
+						{.G, true, false, .Editor, .Goto_Line, true},
+						{.F3, false, false, .Find, .Find_Step_Next, false},
+					}
+					got_s, got_n := resolve_key(.K, true, false, .Editor, true), resolve_key(.K, true, false, .Editor, false)
+					chk(&bad, got_s == .Delete_Line && got_n == .Join_Lines, fmt.tprintf("Ctrl+Shift+K is its own command beside Ctrl+K (%v / %v)", got_s, got_n))
+					chk(&bad, resolve_key(.D, true, false, .Editor, false) == .None && resolve_key(.D, true, false, .Editor, true) == .Duplicate_Line, "a row with the bit does not answer without Shift")
+					ka: App
+					menu_init(&ka.menu)
+					kd := new(Document)
+					kd^ = doc_from_content(make([]u8, 0), "", .UTF8)
+					app_activate(&ka, app_add(&ka, kd))
+					r := key_route(&ka, kd, plat.Key_Event{key = .K, ctrl = true, shift = true}, 20)
+					r2 := key_route(&ka, kd, plat.Key_Event{key = .K, ctrl = true}, 20)
+					app_destroy(&ka)
+					chk(&bad, r.cmd == .Delete_Line && r2.cmd == .Join_Lines, fmt.tprintf("the key route passes Shift to the lookup (%v / %v)", r.cmd, r2.cmd))
+					// (Not a writer: the find card refuses those whatever the chord.)
+					chk(&bad, resolve_key(.G, true, false, .Find, true) == .Goto_Line && resolve_key(.G, true, false, .Find, false) == .None, "the find card's fallback to the editor keymap carries Shift too")
+					c1, c2 := command_chord(.Delete_Line), command_chord(.Join_Lines)
+					chk(&bad, c1 == "Ctrl+Shift+K" && c2 == "Ctrl+K", fmt.tprintf("the menus teach each chord as it is pressed (%q, %q)", c1, c2))
+					chk(&bad, resolve_key(.F3, false, false, .Find, true) == .Find_Step_Next, "Shift+F3 still reaches the row that reads Shift in its action")
+				}
 
 				// --- reserved chords are refused --------------------------------------
 				// The escape hatch, so a bad file cannot be a one-way door: cancel,
