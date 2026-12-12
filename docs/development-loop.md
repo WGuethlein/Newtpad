@@ -337,6 +337,13 @@ Each of these cost real time at least once.
   it did not fire when a new drag latch was added as `app.menu.scroll_drag` **outside** the struct.
   "Every field is tested" is not "every cross-frame drag latch is a field." When a guard does not
   fire for a bug in its own subject area, ask which of the two invariants it actually encodes.
+- **"It exited" means the PROCESS is gone, not that `main` returned.** The owner's Newtpad wrote
+  "Newtpad exiting", saved its session, and stayed as a process for 21 hours, hung after `main`
+  in a DLL detach; its hidden window then took every later start (HANDOFF §6es, 2026-12-12). Every
+  shutdown test before that read the log, the session file or a pipe closing, and all of them
+  were true for the ghost. A test about exit holds a handle to the process and waits on it
+  (`tools\drive\exittest.py`). And when a ghost is found: **take a dump before you end it**
+  (`procdump -ma <pid>`). The evidence of that one is gone.
 
 **Shell**
 
