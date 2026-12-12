@@ -187,6 +187,11 @@ question_opened :: proc(app: ^App) {
 	if q := question_head(app); q != nil {
 		v := question_view(app, q)
 		st.focus = v.focus
+		// "This tab" is the tab on screen: the question's target comes to the front
+		// (the strip always shows the active tab, UI spec §4.4). Close Other Tabs
+		// queues one question per edited tab, and each must sit over its own text,
+		// not over the tab being kept.
+		if _, slot := question_doc(app, q); slot >= 0 && slot != app.active {app_activate(app, slot)}
 	}
 	// A menu cannot stay open under a modal: its rows would still look live.
 	menu_close(app)

@@ -149,6 +149,7 @@ when NEWTPAD_TESTS {
 		bad += qt_review_notice_gen_part()
 		bad += qt_review_long_path_part()
 		bad += qt_review_guard_part()
+		bad += qt_review_target_tab_part()
 		return bad
 	}
 
@@ -1069,6 +1070,47 @@ when NEWTPAD_TESTS {
 		}
 		qt_chk(&bad, clash == "", fmt.tprintf("R3: no destructive choice answers to W or S (the chords that summon them) %s", clash))
 		free_all(context.temp_allocator)
+		return
+	}
+
+	// R4: each question shows over its own tab.
+	@(private = "file")
+	qt_review_target_tab_part :: proc() -> (bad: int) {
+		fmt.println("-- R4: Close Other Tabs with three edited untitled tabs --")
+		a: App
+		w: plat.Window
+		app_new_scratch(&a)
+		keep := app_active(&a)
+		gens: [3]u64
+		for k in 0 ..< 3 {
+			app_new_scratch(&a)
+			d := app_active(&a)
+			doc_insert_text(d, transmute([]u8)fmt.tprintf("untitled text %d", k))
+			gens[k] = d.gen
+		}
+		app_activate(&a, 0)
+		// What .Tab_Close_Others does for the tab kept (commands.odin).
+		qt_hold(3)
+		for i := len(a.docs) - 1; i >= 0; i -= 1 {
+			if a.docs[i] == nil || a.docs[i] == keep {continue}
+			request_close_tab(&a, i, &w)
+		}
+		seen := 0
+		wrong := ""
+		for question_active(&a) {
+			q := question_head(&a)
+			ad := app_active(&a)
+			if ad == nil || ad.gen != q.gen {
+				if wrong == "" {wrong = fmt.tprintf("question for gen %d shown over gen %d", q.gen, ad.gen if ad != nil else 0)}
+			}
+			seen += 1
+			qt_settle(&a)
+			question_key(&a, plat.Key_Event{key = .Escape})
+			question_pump(&a, &w)
+			if seen > 5 {break}
+		}
+		qt_chk(&bad, seen == 3 && wrong == "", fmt.tprintf("R4: each of the 3 questions shows over its own tab (%d shown) %s", seen, wrong))
+		app_destroy(&a)
 		return
 	}
 
