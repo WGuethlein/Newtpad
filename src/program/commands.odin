@@ -1796,7 +1796,18 @@ leave_table_view :: proc(doc: ^Document) {
 // Set a document's Markdown view. Ctrl+M's cycle and View > Markdown view (Hearth
 // batch 4) both come through here, so a mode change has one set of consequences.
 md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
-	if doc == nil || m == doc.md_mode {return}
+	if doc == nil {return}
+	if m == doc.md_mode {
+		// WRITE FROM THE GRID (§6en). The grid keeps md_mode at Off, so the
+		// footer's Write segment was "already current" there and a click on it
+		// did nothing -- a dead button on any tab that shows both switches (an
+		// untitled one). Write is the text editor: from the grid it leaves it.
+		if m == .Off && doc.table {
+			leave_table_view(doc)
+			doc.top = base.pt_line_start(&doc.pt, doc.top)
+		}
+		return
+	}
 	if doc.md_mode == .Off {
 		// The other half of the mutual exclusion .Toggle_Table enforces.
 		// Through leave_table_view, not doc.table = false: an in-cell

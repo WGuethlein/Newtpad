@@ -30482,6 +30482,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for it in menu_md_items {if it.checked(&ma, it) {ticks += 1}}
 					mv_chk(&bad, d.md_mode == want && ticks == 1, fmt.tprintf("Markdown view > %v sets the mode (%v) and ticks one row (%d)", want, d.md_mode, ticks))
 				}
+				// Write from the grid leaves the grid (§6en): the grid keeps md_mode
+				// Off, and Write was a no-op there -- the footer's dead Write segment.
+				command_dispatch(.Toggle_Table, {}, &ma, &dw, &t, 10)
+				was_table := d.table
+				ma.menu.ctx_payload = int(Md_Mode.Off)
+				command_dispatch(.Md_View_Set, {}, &ma, &dw, &t, 10)
+				mv_chk(&bad, was_table && !d.table && d.md_mode == .Off, fmt.tprintf("Markdown view > Write from the grid leaves it (table %v -> %v, mode %v)", was_table, d.table, d.md_mode))
 				names := menu_theme_items(&ma)
 				light := -1
 				for it in names {if it.cmd == .Theme_Set && menu_theme_name(&ma, it.payload) == "Light" {light = it.payload}}
