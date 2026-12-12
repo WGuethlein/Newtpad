@@ -46,6 +46,7 @@ Menu_Metrics :: struct {
 	drop_gap: f32, // 4: a bar menu's top below its title
 	drop_dx:  f32, // -2: a bar menu's left from its title's left
 	sub_gap:  f32, // 4: a submenu's content from its parent row's edge
+	sub_keep: f32, // 96: what a submenu hung over its parent leaves of the parent row, or it drops (0 = never)
 	lane:     f32, // the scrollbar lane, inside the panel, when the rows scroll
 	bar_w:    f32, // 8: the drawn thumb
 	bar_in:   f32, // 3: thumb inset from the panel's right edge
@@ -115,6 +116,7 @@ Menu_Panel :: struct {
 	vbar:      Scrollbar, // shown when the rows scroll; its lane is no row's
 	flip_x:    bool, // a context menu or submenu opened to the left of its anchor
 	flip_y:    bool, // it opened upward
+	drop:      bool, // a submenu with room on neither side: under its parent row (over it with flip_y)
 }
 
 menu_row_h :: proc(k: Menu_Row_Kind, m: Menu_Metrics) -> f32 {
@@ -237,6 +239,45 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 			h = min(h, max(menu_row_h(.Item, m) + chrome, below))
 		}
 	case .Side:
+		// Beside the row, or -- with room on neither side -- over the parent, or
+		// under the row: the horizontal answer first, the vertical one needs it.
+		x = a.x + a.w + m.sub_gap - m.pad - m.border
+		if x + w > hi_x {
+			x = a.x - m.sub_gap + m.pad + m.border - w
+			P.flip_x = true
+			// Room on neither side (a narrow window): hang it from the window's
+			// right edge, over the parent's right part, so the parent's labels --
+			// at its left -- stay readable. Flipped and clamped left, it would
+			// cover the parent whole.
+			if x < lo_x {
+				x = hi_x - w
+				P.flip_x = false
+				// ...unless that leaves less than `sub_keep` of the parent row
+				// showing. The third level under ☰ at 480 px did: the parent panel
+				// is itself hung from the right edge, so its submenu lay over all of
+				// it but the icon column, the row it hangs from included. It DROPS
+				// then: under the parent row (over it when there is more room
+				// there), indented by the icon column, so the row it belongs to
+				// stays in view with its label.
+				if m.sub_keep > 0 && x - a.x < m.sub_keep {
+					P.drop = true
+					x = clamp(a.x + m.icon + m.icon_gap - m.border - m.pad, lo_x, max(lo_x, hi_x - w))
+				}
+			}
+		}
+		if P.drop {
+			below := hi_y - (a.y + a.h)
+			above := a.y - lo_y
+			if h <= below || below >= above {
+				y = a.y + a.h
+				h = min(h, below)
+			} else {
+				h = min(h, above)
+				y = a.y - h
+				P.flip_y = true
+			}
+			break
+		}
 		// The first sub row lines up with the parent row: the panel starts its
 		// border and padding above it. Slid up (not flipped) to stay inside.
 		y = a.y - m.pad - m.border
@@ -253,6 +294,9 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 	if in_.kind != .Above {
 		h = max(h, min(menu_row_h(.Item, m) + chrome, hi_y - lo_y))
 	}
+	// (A dropped submenu with less than one row's room on both sides: inside the
+	// work area first, over its parent row if it must.)
+	if P.drop && y + h > hi_y {y = max(lo_y, hi_y - h)}
 
 	// ---- horizontal ----
 	switch in_.kind {
@@ -264,21 +308,7 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 	case .Point:
 		x = a.x
 		if x + w > hi_x {x = a.x - w;P.flip_x = true}
-	case .Side:
-		// Spec §6.3: left = row right + 4 - 6, panels overlapping their padding.
-		x = a.x + a.w + m.sub_gap - m.pad - m.border
-		if x + w > hi_x {
-			x = a.x - m.sub_gap + m.pad + m.border - w
-			P.flip_x = true
-			// Room on neither side (a narrow window): hang it from the window's
-			// right edge, over the parent's right part, so the parent's labels --
-			// at its left -- stay readable. Flipped and clamped left, it would
-			// cover the parent whole.
-			if x < lo_x {
-				x = hi_x - w
-				P.flip_x = false
-			}
-		}
+	case .Side: // placed with its height, above (spec §6.3: left = row right + 4 - 6)
 	case .Above: // placed with its height, above
 	}
 	if x + w > hi_x {x = hi_x - w}

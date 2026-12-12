@@ -1998,6 +1998,9 @@ menu_pointer :: proc(app: ^App, t: ^plat.Text, x, y, W, H: f32, now: time.Tick) 
 			m.apex = {x, y}
 		} else if lv == pl || lv < 0 {
 			near := S.x0 if !S.P.flip_x else S.x0 + S.w
+			// (A dropped submenu, ui.Menu_Panel.drop, touches its row: the pointer
+			// goes straight in, and the triangle to its left edge covers the few
+			// pixels of indent.)
 			a, b := [2]f32{near, S.y0}, [2]f32{near, S.y0 + S.h}
 			in_tri = ui.point_in_triangle({x, y}, m.apex, a, b)
 		}
@@ -2528,7 +2531,8 @@ menu_metrics :: proc() -> ui.Menu_Metrics {
 		drop_gap  = sx(4),
 		drop_dx   = sx(-2),
 		sub_gap   = sx(4),
-		lane      = max(sx(MENU_SCROLLBAR_LANE_96), 3),
+		sub_keep  = sx(96), // the icon column and 64 px of label
+		lane     = max(sx(MENU_SCROLLBAR_LANE_96), 3),
 		bar_w     = max(sx(MENU_SCROLLBAR_W_96), 2),
 		bar_in    = sx(3),
 		thumb_min = sx(SCROLLBAR_MIN_THUMB_96), // spec §8: the one least thumb

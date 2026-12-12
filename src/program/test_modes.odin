@@ -16426,6 +16426,46 @@ when NEWTPAD_TESTS {
 				if L.x0 < 0 || L.y0 < 0 || L.x0 + L.w > W3 || L.y0 + L.h > H {inside = false}
 			}
 			li_chk(&bad, B.menu_btn_on && C.n == 3 && inside, fmt.tprintf("☰ > Edit > Lines: three panels, all inside a 480 px window (%d, %v)", C.n, inside))
+			// THE THIRD LEVEL DOES NOT COVER THE ROW IT HANGS FROM. Edit is hung
+			// from the window's right edge here (no room beside the root list), so
+			// Lines, hung there too, lay over all of Edit but its icon column: the
+			// Lines row included. It drops under that row now (ui.Menu_Panel.drop).
+			if C.n == 3 {
+				lines := edit_row(.Lines)
+				pr, pok := ui.menu_panel_row_rect(C.L[1].P, lines)
+				S := C.L[2].P
+				over := S.box.y < pr.y + pr.h && S.box.y + S.box.h > pr.y && S.box.x < pr.x + pr.w && S.box.x + S.box.w > pr.x
+				li_chk(&bad, pok && !over, fmt.tprintf("Lines' panel %v has no pixel on the Lines row %v", S.box, pr))
+				li_chk(&bad, S.drop && (S.box.y == pr.y + pr.h || S.box.y + S.box.h == pr.y), fmt.tprintf("...it is dropped: its near edge is on the row's edge (drop %v, up %v)", S.drop, S.flip_y))
+				// Every pixel of the parent row is still the parent row's to a press.
+				own := 0
+				for x := pr.x; x < pr.x + pr.w; x += 1 {
+					if lv, row := menu_chain_at(&C, x, pr.y + pr.h * 0.5); lv == 1 && row == lines {own += 1}
+				}
+				li_chk(&bad, own == int(pr.w), fmt.tprintf("...and the whole Lines row answers as itself (%d of %.0f px)", own, pr.w))
+				// The pointer goes from the row straight into the panel, slowly,
+				// and the panel stays open: it touches the row, so no other row of
+				// the parent is crossed on the way.
+				t1 := time.tick_now()
+				ey := S.box.y if !S.flip_y else S.box.y + S.box.h
+				tx := clamp(pr.x + pr.w * 0.5, S.box.x + sx(20), S.box.x + S.box.w - sx(20))
+				from := [2]f32{pr.x + sx(40), pr.y + pr.h * 0.5}
+				to := [2]f32{tx, ey + (sx(20) if !S.flip_y else -sx(20))}
+				menu_pointer(a, t, from.x, from.y, W3, H, t1)
+				kept := true
+				for k in 1 ..= 10 {
+					f := f32(k) / 10
+					menu_pointer(a, t, from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f, W3, H, time.tick_add(t1, time.Duration(k * 60) * time.Millisecond))
+					if a.menu.depth != 2 {kept = false}
+				}
+				menu_pointer(a, t, to.x, to.y, W3, H, time.tick_add(t1, 900 * time.Millisecond))
+				C2 := menu_chain(t, a, W3, H)
+				lv2, row2 := menu_chain_at(&C2, to.x, to.y)
+				li_chk(&bad, kept && a.menu.depth == 2 && lv2 == 2 && row2 >= 0 && a.menu.subs[1].hover == row2, fmt.tprintf("a slow path from the Lines row into its panel keeps it open and lands on a row of it (kept %v, depth %d, level %d row %d)", kept, a.menu.depth, lv2, row2))
+				// Edit, one level up, still hangs from the right edge: the root's
+				// labels stay in view beside it.
+				li_chk(&bad, !C.L[1].P.drop && C.L[1].x0 + C.L[1].w == W3 - sx(8), fmt.tprintf("Edit itself still hangs from the right edge (%.0f..%.0f)", C.L[1].x0, C.L[1].x0 + C.L[1].w))
+			}
 			// Esc unwinds the chain one level at a time.
 			command_dispatch(.Menu_Close, {}, a, &h.window, t, 10)
 			d1 := a.menu.depth

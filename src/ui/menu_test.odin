@@ -10,7 +10,7 @@ import "core:testing"
 MMX :: Menu_Metrics {
 	row_h = 30, sep_h = 11, head_h = 28, border = 1, pad = 6, row_pl = 8, row_pr = 10,
 	icon = 16, icon_gap = 10, hint_gap = 28, sub_w = 28, min_w = 220, max_w = 480,
-	edge = 8, drop_gap = 4, drop_dx = -2, sub_gap = 4, lane = 12, bar_w = 8, bar_in = 3, thumb_min = 15,
+	edge = 8, drop_gap = 4, drop_dx = -2, sub_gap = 4, sub_keep = 96, lane = 12, bar_w = 8, bar_in = 3, thumb_min = 15,
 }
 
 @(private = "file")
@@ -195,6 +195,39 @@ menu_submenu_placement :: proc(t: ^testing.T) {
 	P = menu_panel_layout(in_, m, out)
 	check_panel(t, P, in_, "sub narrow")
 	testing.expectf(t, P.box.x + P.box.w == 480 - m.edge && P.box.x > in_.anchor.x + 60, "narrow: the sub hangs from the right edge, clear of the parent's label (%v)", P.box)
+	testing.expect(t, !P.drop, "...and does not drop: the parent row keeps more than sub_keep")
+	// THE THIRD LEVEL at 480 px: its parent panel is itself hung from the right
+	// edge (its rows at x 189..465), so a panel hung there again would lie over
+	// the parent's labels and the row it belongs to. It drops under the row.
+	wide := []Menu_Row_In{{kind = .Item, label_w = 170, hint_w = 40}, {kind = .Item, label_w = 120}, {kind = .Item, label_w = 90}}
+	wout := make([]Menu_Row_Out, len(wide), context.temp_allocator)
+	in_ = {rows = wide, anchor = {189, 300, 276, 30}, kind = .Side, work = {0, 0, 480, 800}}
+	P = menu_panel_layout(in_, m, wout)
+	check_panel(t, P, in_, "sub dropped")
+	par := in_.anchor
+	testing.expectf(t, P.drop && !P.flip_y && P.box.y == par.y + par.h, "the third level drops: its top is the parent row's bottom (%v, row %v)", P.box, par)
+	over := P.box.y < par.y + par.h && P.box.y + P.box.h > par.y && P.box.x < par.x + par.w && P.box.x + P.box.w > par.x
+	testing.expectf(t, !over, "...and no pixel of it is on the parent row (%v over %v)", P.box, par)
+	testing.expectf(t, P.box.x + P.box.w == 480 - m.edge, "...inside the work area: a panel this wide ends at the right margin (%v)", P.box)
+	// A narrower one is indented by the icon column: its icons start where the
+	// parent's label starts.
+	{
+		small := rows_of(3, 0)
+		sout := make([]Menu_Row_Out, len(small), context.temp_allocator)
+		S := menu_panel_layout({rows = small, anchor = par, kind = .Side, work = {0, 0, 480, 800}}, m, sout)
+		testing.expectf(t, S.drop && S.icon_x == par.x + m.row_pl + m.icon + m.icon_gap && S.box.y == par.y + par.h, "a narrow third level drops, indented by the icon column (icons at %v, the parent's label at %v)", S.icon_x, par.x + m.row_pl + m.icon + m.icon_gap)
+	}
+	// No room under the row: over it, its bottom on the row's top.
+	in_.anchor = {189, 740, 276, 30}
+	P = menu_panel_layout(in_, m, wout)
+	check_panel(t, P, in_, "sub dropped up")
+	testing.expectf(t, P.drop && P.flip_y && P.box.y + P.box.h == in_.anchor.y, "near the bottom it opens over the row: its bottom is the row's top (%v)", P.box)
+	// sub_keep = 0 is the old rule: hung from the right edge.
+	m0 := m
+	m0.sub_keep = 0
+	in_.anchor = par
+	P = menu_panel_layout(in_, m0, wout)
+	testing.expectf(t, !P.drop && P.box.x + P.box.w == 480 - m.edge, "sub_keep 0 never drops (%v)", P.box)
 }
 
 @(test)
