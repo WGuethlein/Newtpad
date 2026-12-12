@@ -125,6 +125,7 @@ app_consume_open_requests :: proc(a: ^App, paths: []string) {
 	}
 }
 
+@(optimization_mode = "favor_size")
 main :: proc() {
 	// TEMPORARY (see perf.odin): NEWTPAD_PERF names a file to write the
 	// startup/shutdown timeline to. First defer, so LIFO runs it last -- after
@@ -316,7 +317,7 @@ main :: proc() {
 				// Clean tab: no bytes travelled, so reopen from the file. This is
 				// also what puts a large file back on the file source rather than
 				// leaving it as one heap copy carried across the boundary.
-				d^, built = doc_open(h.path)
+				built = doc_open_into(d, h.path)
 			}
 			if !built {
 				// Dirty, untitled, or a clean file that has since gone missing. The
@@ -325,7 +326,7 @@ main :: proc() {
 				// file vanished between the drag and the spawn there are none, which
 				// leaves an empty buffer carrying the path -- still better than no
 				// tab at all.
-				d^ = doc_from_content(h.content, h.path, h.enc) // marks it modified
+				doc_from_content_into(d, h.content, h.path, h.enc) // marks it modified
 				d.had_bom, d.eol = h.had_bom, h.eol
 				if h.path != "" {d.disk_stamp = plat.file_stamp(h.path)}
 			}
@@ -360,6 +361,10 @@ main :: proc() {
 	system_theme_live := true
 	when NEWTPAD_TESTS {if g_driver.on {system_theme_live, g_system_light = false, g_driver.args.system_light}}
 	if system_theme_live {g_system_light = plat.system_apps_use_light()}
+	// High contrast (spec 17.2) likewise: read here and on a setting or system
+	// colour change; a driven instance gets it from `--high-contrast` only.
+	if system_theme_live {g_high_contrast, g_hc_colors = plat.system_high_contrast()}
+	when NEWTPAD_TESTS {if g_driver.on && g_driver.args.high_contrast {g_high_contrast, g_hc_colors = true, HC_NIGHT_SKY}}
 	g_theme = theme_resolve(app.settings.theme_name)
 	// The DWM frame (border, snap preview, system menu) follows the theme's base.
 	dark_frame := !theme_is_light(&g_theme)
@@ -507,6 +512,7 @@ main :: proc() {
 		// Windows switched between light and dark apps: re-read it, and re-theme
 		// at once if the theme follows it (no restart, no animation -- spec 1.6).
 		theme_follow_system(&app, window, system_theme_live)
+		theme_contrast_sync(&app, window, system_theme_live)
 		// Whatever changed the theme this frame (the line above, the Settings row,
 		// a theme file saved), the DWM frame follows its base.
 		theme_frame_sync(window, &dark_frame)
@@ -3007,6 +3013,7 @@ hscrollbar_pos_at :: proc(b: Hbar, thumb_x: f32, m: Hscroll) -> int {
 // Draw one frame from current state. No input handling — safe to call from the
 // main loop or the WM_SIZE handler. vsync=false (resize) presents immediately so
 // clustered WM_SIZE repaints don't each stall on vsync.
+@(optimization_mode = "favor_size")
 render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	gfx, text, quad_pipe, window := rc.gfx, rc.text, rc.quads, rc.window
 	px, char_w, line_h := rc.px, rc.char_w, rc.line_h

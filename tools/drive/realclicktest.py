@@ -28,6 +28,7 @@ across N held frames. Middle presses likewise.
 
 import argparse
 import os
+import re
 import sys
 import time
 
@@ -41,6 +42,24 @@ SKIP = ("caption.", "titlebar.drag")
 # may legitimately select a character -- so the move variant compares everything
 # but the caret and the selection on them.
 TEXTISH = ("editor", "gutter", "caret", "md.pane", "table.cell[")
+# Drag handles: a 2 px move while held legitimately drags them 2 px, so the move
+# variant compares their position by "moved at most 2 px", not by equality.
+DRAG_HANDLES = ("md.divider",)
+_FRAC = re.compile(r"'split_frac': ([-0-9.e]+)")
+
+
+def drag_tolerance(ref, sig, width):
+    """Both signatures with split_frac made equal when it moved by at most 2 px of
+    the window (the pane is narrower than the window, so 2 px of the pane is a
+    larger fraction: the bound allows 3 px of the window)."""
+    a, b = _FRAC.search(ref.get("settings", "")), _FRAC.search(sig.get("settings", ""))
+    if not a or not b or abs(float(a.group(1)) - float(b.group(1))) * width > 3.0:
+        return ref, sig
+    ref = dict(ref, settings=_FRAC.sub("'split_frac': ~", ref["settings"]))
+    sig = dict(sig, settings=_FRAC.sub("'split_frac': ~", sig["settings"]))
+    return ref, sig
+
+
 OVERLAY_PREFIXES = ("menu.dropdown", "menu.sub[", "ctxmenu", "palette", "question.card", "notice.card", "find.card", "band", "history.")
 
 
@@ -132,6 +151,16 @@ def ns_tag(tag):
     return "r-" + tag[:11]
 
 
+def by_label(sig, label):
+    """A pick list's row sets ITS LABEL: the font list is built from a scan that
+    may land at a different time in each fresh instance, so row k can name a
+    different family from one instance to the next. Where the setting equals the
+    clicked row's label it compares as "the row's own label", not as a name."""
+    if label and "settings" in sig:
+        sig["settings"] = sig["settings"].replace("'font_family': %r" % label, "'font_family': <the row's label>")
+    return sig
+
+
 def diff(a, b):
     return {k: (a.get(k), b.get(k)) for k in set(a) | set(b) if a.get(k) != b.get(k)}
 
@@ -166,6 +195,7 @@ class Pass:
                         self.check(False, "%s %s: not in the layout after a fresh setup" % (tag, name))
                         break
                     S._dirty = True
+                    row_label = S.lmap()[name].get("label") or ""
                     try:
                         reps = do_click(S, name, hold, mv, button)
                     except nd.DriveError as e:
@@ -179,7 +209,7 @@ class Pass:
                         self.check(False, "%s %s hold=%d%s: the click failed %r" % (tag, name, hold, " +2px" if mv else "", errs))
                         continue
                     try:
-                        sigs[(hold, mv)] = signature(S, reps, textish=textish and mv)
+                        sigs[(hold, mv)] = by_label(signature(S, reps, textish=textish and mv), row_label)
                     except nd.DriveError:
                         sigs[(hold, mv)] = {"exited": True}
                 ref = sigs.get((0, False))
@@ -191,6 +221,8 @@ class Pass:
                     r = ref
                     if mv and textish:
                         r = {k: v for k, v in ref.items() if k not in ("caret", "md_sel")}
+                    if mv and name.startswith(DRAG_HANDLES):
+                        r, sg = drag_tolerance(r, sg, (size or self.size)[0])
                     d = diff(r, sg)
                     self.count += 1
                     ok = not d
@@ -216,8 +248,9 @@ class Pass:
             if S.setup:
                 S.setup()
 
-    def held_press(self, tag, files, setup, name, button, expect_prefix, holds=(1, 3, 10)):
-        """A right or middle press: what it opens is still open N frames later."""
+    def held_press(self, tag, files, setup, name, button, expect_prefix, holds=(1, 3, 10), expect_none=False):
+        """A right or middle press: what it opens is still open N frames later.
+        expect_none: the press opens nothing and changes nothing, held or not."""
         S = Seam(self.exe, self.check, self.size, ns_tag(tag))
         try:
             for n in holds:
@@ -225,15 +258,22 @@ class Pass:
                 if S.lmap().get(name) is None:
                     self.check(False, "%s: %s is not in the layout" % (tag, name))
                     return
-                S.send("mouse", op="press", on=name, button=button)
+                before = signature(S, []) if expect_none else None
+                reps = [S.send("mouse", op="press", on=name, button=button)]
                 opened = sorted(k for k in S.lmap() if k.startswith(expect_prefix))
-                S.send("wait", frames=n)
+                reps.append(S.send("wait", frames=n))
                 still = sorted(k for k in S.lmap() if k.startswith(expect_prefix))
-                S.send("mouse", op="release", on=name, button=button)
+                reps.append(S.send("mouse", op="release", on=name, button=button))
                 after = sorted(k for k in S.lmap() if k.startswith(expect_prefix))
-                ok = bool(opened) and opened == still == after
-                lab = "%s: a %s press on %s opens %s and it stays %d frames held and after the release (%d, %d, %d rows)" % (
-                    tag, button, name, expect_prefix, n, len(opened), len(still), len(after))
+                if expect_none:
+                    d = diff(before, signature(S, reps))
+                    ok = not opened and not still and not after and not d
+                    lab = "%s: a %s press on %s, %d frames held, opens nothing and changes nothing (%d, %d, %d %s rows)%s" % (
+                        tag, button, name, n, len(opened), len(still), len(after), expect_prefix, (" -- differs: %r" % d) if d else "")
+                else:
+                    ok = bool(opened) and opened == still == after
+                    lab = "%s: a %s press on %s opens %s and it stays %d frames held and after the release (%d, %d, %d rows)" % (
+                        tag, button, name, expect_prefix, n, len(opened), len(still), len(after))
                 self.count += 1
                 if not ok:
                     self.failed.append(lab)
@@ -244,6 +284,7 @@ class Pass:
 
 def surfaces(P, fx, only):
     txt, other, csv, md = fx["txt"], fx["other"], fx["csv"], fx["md"]
+    four = [txt, other, md, csv]
 
     def want(tag):
         return not only or tag in only
@@ -298,14 +339,35 @@ def surfaces(P, fx, only):
             S_.send("mouse", op="click", on="menubar." + title, hold=0)
         return f
 
-    def submenu(title):
+    def click_row(S_, prefix, label):
+        # A submenu row opens on a click at once (no 120 ms rest to wait out).
+        for n, w in sorted(S_.lmap().items()):
+            if n.startswith(prefix) and w.get("effect") == "submenu" and w.get("label", "").startswith(label):
+                S_.send("mouse", op="click", on=n, hold=0)
+                S_.send("wait", frames=2)
+                return True
+        raise nd.DriveError("no submenu row %r under %s" % (label, prefix))
+
+    def submenu(title, label):
+        # File has no submenu (spec 6.4): Edit has Lines and Change case, View
+        # the rest. The first version opened File, found no row and clicked
+        # nothing ("0 widgets to click"), so no submenu was ever real-clicked.
         def f(S_):
             S_.send("mouse", op="click", on="menubar." + title, hold=0)
-            for n, w in S_.lmap().items():
-                if n.startswith("menu.item[") and w.get("effect") == "submenu":
-                    S_.send("mouse", op="move", on=n)
-                    S_.send("wait", ms=200)
-                    return
+            S_.send("wait", frames=2)
+            click_row(S_, "menu.item[", label)
+        return f
+
+    def hamburger(path=()):
+        # The folded titles (narrow window): the menu button opens the root list
+        # (File / Edit / View), each row a submenu; `path` walks deeper.
+        def f(S_):
+            S_.send("mouse", op="click", on="titlebar.menu", hold=0)
+            S_.send("wait", frames=2)
+            prefix = "menu.item["
+            for i, label in enumerate(path):
+                click_row(S_, prefix, label)
+                prefix = "menu.sub[%d].item[" % (i + 1)
         return f
 
     def ctx_editor(S_):
@@ -378,7 +440,19 @@ def surfaces(P, fx, only):
         ("menu-file", [txt], bar_menu("file"), ("menu.",)),
         ("menu-edit", [txt], bar_menu("edit"), ("menu.",)),
         ("menu-view", [txt], bar_menu("view"), ("menu.",)),
-        ("submenu", [txt], submenu("file"), ("menu.sub[",)),
+        ("sub-lines", [txt], submenu("edit", "Lines"), ("menu.sub[",)),
+        ("sub-case", [txt], submenu("edit", "Change case"), ("menu.sub[",)),
+        ("sub-mdview", [md], submenu("view", "Markdown view"), ("menu.sub[",)),
+        ("sub-type", [txt], submenu("view", "File type"), ("menu.sub[",)),
+        ("sub-enc", [txt], submenu("view", "Encoding"), ("menu.sub[",)),
+        ("sub-eol", [txt], submenu("view", "Line endings"), ("menu.sub[",)),
+        ("sub-zoom", [txt], submenu("view", "Zoom"), ("menu.sub[",)),
+        ("sub-theme", [txt], submenu("view", "Theme"), ("menu.sub[",)),
+        # The menu button at 480 px (four tabs fold the titles into it): its root list, a whole menu as a submenu, and
+        # a third level (Edit > Lines).
+        ("ham-root", four, hamburger(), ("menu.item[",), (480, 720)),
+        ("ham-edit", four, hamburger(("Edit",)), ("menu.sub[1].",), (480, 720)),
+        ("ham-lines", four, hamburger(("Edit", "Lines")), ("menu.sub[2].",), (480, 720)),
         ("ctx-editor", [txt], ctx_editor, ("ctxmenu.item[",)),
         ("ctx-tab", [txt, other], ctx_tab, ("ctxmenu.item[",)),
         ("palette", [txt], palette, ("palette.row[",)),
@@ -411,7 +485,9 @@ def surfaces(P, fx, only):
         ("set-font", [txt], sheet(1, "settings.ctl[2].part[1]"), ("settings.",)),
         ("set-fontq", [txt], font_search, ("settings.",)),
     ]
-    for tag, files, fn, prefixes in table:
+    for row in table:
+        tag, files, fn, prefixes = row[:4]
+        size = row[4] if len(row) > 4 else None
         if not want(tag):
             continue
         t0 = time.monotonic()
@@ -428,7 +504,7 @@ def surfaces(P, fx, only):
             return orig(self, files, setup)
         Seam.begin = begin
         try:
-            P.surface(tag, files, setup if fn else None, prefixes)
+            P.surface(tag, files, setup if fn else None, prefixes, size=size)
         finally:
             Seam.begin = orig
         print("  --   %s: %.1f s" % (tag, time.monotonic() - t0), flush=True)
@@ -444,7 +520,10 @@ def surfaces(P, fx, only):
         try:
             P.held_press("right-editor", [txt], None, "editor", "right", "ctxmenu")
             P.held_press("right-tab", [txt, other], None, "tab[1]", "right", "ctxmenu")
-            P.held_press("right-footer", [txt], setup_for(foot), "status.cell[0]", "right", "ctxmenu")
+            # Spec 13 gives a footer cell no context menu: a right press there
+            # opens nothing and changes nothing (the first version expected a
+            # menu, and failed on a product that is right).
+            P.held_press("right-footer", [txt], setup_for(foot), "status.cell[0]", "right", "ctxmenu", expect_none=True)
             P.held_press("right-grid", [csv], setup_for(grid), "table.header[0]", "right", "ctxmenu")
             P.held_press("right-preview", [md], setup_for(md_mode("preview")), "md.pane", "right", "ctxmenu")
         finally:

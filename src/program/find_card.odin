@@ -103,6 +103,7 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 }
 
 // THE BAND, laid out. Empty (shown false) when the filter view is not engaged.
+@(optimization_mode = "favor_size")
 filter_band :: proc(doc: ^Document, text: ^plat.Text, winw: f32) -> (V: Filter_Band_View) {
 	by, bh := filter_banner_band(doc)
 	if bh <= 0 {return}
@@ -202,7 +203,7 @@ filter_band_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, doc: ^Document, wi
 	}
 	if hov == .Close {fc_rrect(dl, B.close, g_theme[.Bg_Hover], R6())}
 	ic := sx(16)
-	icon_draw(dl, .Close, B.close.x + (B.close.w - ic) * 0.5, B.close.y + (B.close.h - ic) * 0.5, ic, g_theme[.Text_Secondary])
+	icon_draw(dl, .Close, B.close.x + (B.close.w - ic) * 0.5, B.close.y + (B.close.h - ic) * 0.5, ic, on_hover(hov == .Close, g_theme[.Text_Secondary]))
 }
 
 // --- the card ------------------------------------------------------------------
@@ -305,7 +306,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 	// A floating surface (§19.1): a flat Lift under it, Bg_Raised, a 1 px ring.
 	rd.rect(dl, {pos = {c.x, c.y + lift_px()}, size = {c.w, c.h}, color = g_theme[.Lift], radius = rad})
 	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Raised], radius = rad})
-	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = hairline()})
+	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = float_border()})
 
 	mx, my := plat.window_cursor_client(window)
 	hov := ui.find_card_hit(V.L, f32(mx), f32(my))
@@ -388,7 +389,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 		fc_rrect(dl, a, g_theme[.Bg_Hover] if hov.kind == hk else g_theme[.Bg_Raised], R6())
 		rd.rect(dl, {pos = {a.x, a.y}, size = {a.w, a.h}, color = g_theme[.Control_Border], radius = {R6(), R6(), R6(), R6()}, stroke = hairline()})
 		lw := chrome_text_w(text, labels[k], UI_PX)
-		chrome_text(dl, labels[k], f32(int(a.x + (a.w - lw) * 0.5 + 0.5)), chrome_baseline(text, a.y, a.h, UI_PX), UI_PX, g_theme[.Text_Primary])
+		chrome_text(dl, labels[k], f32(int(a.x + (a.w - lw) * 0.5 + 0.5)), chrome_baseline(text, a.y, a.h, UI_PX), UI_PX, on_hover(hov.kind == hk, g_theme[.Text_Primary]))
 	}
 
 	// The filter link (Ctrl+L): "Show only lines with this text", or the way back.

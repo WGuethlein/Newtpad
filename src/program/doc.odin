@@ -893,39 +893,6 @@ next_visual_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start 
 	return e, e > p // a mid-line wrap point: the next visual row starts there
 }
 
-// Start of the visual row containing byte `off`.
-visual_row_start :: proc(doc: ^Document, t: ^plat.Text, off, cols: int) -> int {
-	ls := base.pt_line_start(&doc.pt, off)
-	s := ls
-	for {
-		e, le := wrap_row_end(doc, t, s, cols, ls)
-		if le || off < e {return s}
-		s = e
-	}
-}
-
-// Start of the visual row before the one starting at `p`.
-prev_visual_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int) -> int {
-	if p <= 0 {return 0}
-	ls := base.pt_line_start(&doc.pt, p)
-	if ls < p { // p is mid logical line: the segment just before it
-		s := ls
-		for {
-			ns, _ := next_visual_row(doc, t, s, cols, ls)
-			if ns >= p {return s}
-			s = ns
-		}
-	}
-	// p is a logical line start: last segment of the previous logical line
-	pls := base.pt_prev_line_start(&doc.pt, p)
-	s := pls
-	for {
-		e, le := wrap_row_end(doc, t, s, cols, pls)
-		if le {return s}
-		s = e
-	}
-}
-
 // --- mixed layout: per-line wrap (global wrap, or a long line force-wrapping)
 // laid over the capped no-wrap rows. These are what the viewport and the caret
 // navigation step through, so a short line stays one (horizontally-scrollable)
@@ -1342,13 +1309,6 @@ filter_next_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> (int, bool) {
 	ri, _ := filter_row_of(doc, vs)
 	p, ok := filter_vpos_next(doc, t, {ri, vs})
 	return p.vs, ok
-}
-
-// `n` visual rows before the one starting at `vs`, stopping at the first row.
-// Gap rows count (they take a screen row); filter_prev_row is the caret's step.
-filter_back_rows :: proc(doc: ^Document, t: ^plat.Text, vs, n: int) -> int {
-	ri, _ := filter_row_of(doc, vs)
-	return filter_vpos_back(doc, t, {ri, vs}, n).vs
 }
 
 // The caret's step up: crosses a Gap, never lands on one.
@@ -3117,11 +3077,38 @@ Find :: struct {
 
 // A new empty scratch document (no file). This is what opens when Newtpad is
 // launched with no argument — never fail to a closed window.
-doc_new :: proc() -> (doc: Document) {
+//
+// The constructors fill a Document IN PLACE (`doc` must be zero) and never
+// return one by value: LLVM compiles every by-value Document copy as one load
+// and store per field, so each `d^ = doc_open(...)` cost about 10 KB of .text
+// at every call site (HANDOFF §6eo's size table; §6dz found the same shape for
+// the field-split cache). The by-value forms live on for the tests only.
+doc_new_into :: proc(doc: ^Document) {
 	doc.enc = .UTF8
 	doc.pt = base.pt_init(nil)
 	doc.idx.edit_floor = max(int)
-	return
+}
+
+// Move a whole Document from `src` into `dst` as one memory copy (the per-field
+// copy above is what an assignment compiles to). `src` is left as it was; the
+// caller owns what it points to through `dst` from now on.
+doc_move :: proc(dst, src: ^Document) {
+	intrinsics.mem_copy_non_overlapping(dst, src, size_of(Document))
+}
+
+when NEWTPAD_TESTS {
+	doc_new :: proc() -> (doc: Document) {
+		doc_new_into(&doc)
+		return
+	}
+	doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: Document, ok: bool) {
+		ok = doc_open_into(&doc, path, force_enc)
+		return
+	}
+	doc_from_content :: proc(content: []u8, path: string, enc: base.Encoding) -> (doc: Document) {
+		doc_from_content_into(&doc, content, path, enc)
+		return
+	}
 }
 
 // Is this document's original read from the user's FILE rather than from
@@ -3151,8 +3138,9 @@ when NEWTPAD_TESTS {
 
 // `force_enc` overrides what detect_encoding decided -- the Reopen As commands.
 // The sniff still runs, because a BOM is also how many bytes to skip.
-doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: Document, ok: bool) {
-	if d, dok, took := doc_open_source(path, force_enc); took {return d, dok}
+@(optimization_mode = "favor_size")
+doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding) = nil) -> (ok: bool) {
+	if dok, took := doc_open_source(doc, path, force_enc); took {return dok}
 	// Everything else is a private copy: under the threshold, a volume the file
 	// source refuses (network, removable, FAT, no file IDs), or an encoding that
 	// is transcoded (which reads every byte into private memory anyway).
@@ -3191,8 +3179,8 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 	// bytes a writer appended meanwhile, which this buffer does not have, and the
 	// watcher would then see nothing new and never show them.
 	doc.disk_stamp = fv.stamp
-	doc_type_resolve(&doc, .Open)
-	return doc, true
+	doc_type_resolve(doc, .Open)
+	return true
 }
 
 // doc_open through a file source. `took` is false -- and the caller takes a
@@ -3207,7 +3195,7 @@ doc_open :: proc(path: string, force_enc: Maybe(base.Encoding) = nil) -> (doc: D
 // (§6dj measured 36-44 ms for the first one after another program wrote the
 // file). file_source_open then takes the real stamp through its handle.
 @(private = "file")
-doc_open_source :: proc(path: string, force_enc: Maybe(base.Encoding)) -> (doc: Document, ok, took: bool) {
+doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding)) -> (ok, took: bool) {
 	if pre := plat.file_stamp(path); !pre.ok || pre.size < i64(doc_source_threshold) {return}
 	fs, st, fok := plat.file_source_open(path)
 	if !fok {return}
@@ -3247,14 +3235,14 @@ doc_open_source :: proc(path: string, force_enc: Maybe(base.Encoding)) -> (doc: 
 	// file offsets).
 	if bom == 0 {doc.vsnap = verify_snap_capture(&doc.pt.src)}
 	doc.disk_stamp = st
-	doc_type_resolve(&doc, .Open)
+	doc_type_resolve(doc, .Open)
 	return
 }
 
 // Build an in-memory document from `content` (internal UTF-8, ownership taken)
 // for session restore of a dirty/untitled buffer. `path` is the origin file
 // ("" for untitled); the document is marked modified since it differs from disk.
-doc_from_content :: proc(content: []u8, path: string, enc: base.Encoding) -> (doc: Document) {
+doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: base.Encoding) {
 	doc.original = content
 	doc.owned_orig = true
 	doc.enc = enc
@@ -3269,8 +3257,7 @@ doc_from_content :: proc(content: []u8, path: string, enc: base.Encoding) -> (do
 	// `modified` is about disk, not about this index: the restored bytes ARE the
 	// buffer, so line numbers over them are exact until the next edit.
 	doc.idx.edit_floor = max(int)
-	doc_type_resolve(&doc, .Restored)
-	return
+	doc_type_resolve(doc, .Restored)
 }
 
 // Cancel and join the line indexer. Must happen before anything the worker's
@@ -4950,8 +4937,9 @@ doc_reload :: proc(doc: ^Document) -> bool {
 // never on disk.
 doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bool {
 	if doc.path == "" {return false}
-	fresh, ok := doc_open(doc.path, force_enc)
-	if !ok {return false}
+	fresh := new(Document)
+	defer free(fresh) // the box only: its contents move into doc below
+	if !doc_open_into(fresh, doc.path, force_enc) {return false}
 	when NEWTPAD_TESTS {doc_reload_count += 1}
 
 	cursor, anchor, top := doc.cursor, doc.anchor, doc.top
@@ -4969,7 +4957,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	prev_type, prev_src := doc.file_type, doc.type_src
 
 	doc_close(doc) // stops both workers, frees the trees and the old original
-	doc^ = fresh
+	doc_move(doc, fresh)
 	if doc.path_owned {delete(doc.path)}
 	doc.path = path
 	doc.path_owned = true

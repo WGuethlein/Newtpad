@@ -474,8 +474,6 @@ file_source_hashes :: proc(fs: ^File_Source) -> ^base.Stride_Hashes {return &fs.
 
 file_source_publish_hash :: proc(fs: ^File_Source, k: int, h: u64) -> bool {return base.stride_hash_publish(&fs.hashes, k, h)}
 
-file_source_hash :: proc(fs: ^File_Source, k: int) -> (h: u64, ok: bool) {return base.stride_hash_get(&fs.hashes, k)}
-
 // A scanner's hash of stride k, as it read it (the index worker, the pin):
 // checked against the first read of k by anyone (`seen`: a cached fill, or the
 // other scanner) and against the published hash, and published if it is the

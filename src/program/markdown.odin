@@ -288,7 +288,8 @@ md_selftest :: proc() -> (bad: int) {
 		md_fm_probe :: proc(src: string) -> (end, inner: int) {
 			content := make([]u8, len(src))
 			copy(content, src)
-			doc := doc_from_content(content, "fm.md", .UTF8)
+			doc: Document
+			doc_from_content_into(&doc, content, "fm.md", .UTF8)
 			defer doc_close(&doc)
 			return md_front_matter_end(&doc)
 		}
@@ -529,18 +530,6 @@ Md_Mode :: enum u8 {
 	Off,
 	Preview, // full-window rendered view (read-only)
 	Split, // editor left, live preview right
-}
-
-md_mode_name :: proc(m: Md_Mode) -> string {
-	switch m {
-	case .Off:
-		return "Off"
-	case .Preview:
-		return "Preview"
-	case .Split:
-		return "Split"
-	}
-	return "?"
 }
 
 // Column widths depend on the whole table block, so measuring them from the

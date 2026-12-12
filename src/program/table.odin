@@ -511,6 +511,7 @@ Table_Summary :: struct {
 	clearable:        bool,
 }
 
+@(optimization_mode = "favor_size")
 table_summary_layout :: proc(doc: ^Document, t: ^plat.Text, height, px, char_w: f32, allocator := context.temp_allocator) -> (sm: Table_Summary) {
 	text, cs, ce := table_summary_parts(doc, allocator)
 	sm.text, sm.head = text, text

@@ -190,28 +190,6 @@ has_sel :: proc(app: ^App) -> bool {
 	return d != nil && doc_has_sel(d)
 }
 
-// Either kind of selection: the editor's, or the PREVIEW's.
-//
-// The two are mutually exclusive by construction -- taking one clears the other,
-// so Ctrl+C is never ambiguous about which highlight it means (Wyatt,
-// 2026-08-02) -- and .Copy already handles both (commands.odin's .Copy arm tries
-// the preview first). `has_sel` alone does not: it asks doc_has_sel, which is the
-// editor's, so a preview menu using it would grey out Copy over a live preview
-// highlight -- the exact case the menu exists for.
-@(private = "file")
-has_sel_any :: proc(app: ^App) -> bool {
-	d := app_active(app)
-	if d == nil {return false}
-	if doc_has_sel(d) {return true}
-	// md_sel_ok, NOT the bare md_sel_on flag. A single click in the preview sets
-	// `on` with both ends at the same position, and md_sel_range refuses that ("a
-	// bare click selects nothing") -- so a menu keyed on the flag offered Copy
-	// after every click and then failed with "the selection is too large for the
-	// clipboard", which is the wrong sentence for an empty one. The flag says a
-	// selection EXISTS; this asks whether it has any width.
-	return md_sel_ok(d)
-}
-
 @(private = "file")
 can_undo :: proc(app: ^App) -> bool {
 	d := app_active(app)
@@ -249,12 +227,6 @@ is_table :: proc(app: ^App, _: Menu_Item) -> bool {
 	return d != nil && d.table
 }
 
-@(private = "file")
-is_md_view :: proc(app: ^App, _: Menu_Item) -> bool {
-	d := app_active(app)
-	return d != nil && d.md_mode != .Off
-}
-
 // Grey the toggles out on a file whose type doesn't fit the view (a new/untitled
 // buffer always fits — see doc_can_*).
 @(private = "file")
@@ -264,16 +236,7 @@ can_md_view :: proc(app: ^App) -> bool {return doc_can_markdown(app_active(app))
 @(private = "file")
 can_json :: proc(app: ^App) -> bool {return doc_can_json(app_active(app))}
 
-@(private = "file")
-is_regex :: proc(app: ^App, _: Menu_Item) -> bool {
-	d := app_active(app)
-	return d != nil && d.find.regex
-}
-
 // The filter view's context lines (HANDOFF §6dx).
-@(private = "file")
-is_find_all :: proc(app: ^App, _: Menu_Item) -> bool {return find_scope(app).on}
-can_find_all :: proc(app: ^App) -> bool {return find_scope(app).offered}
 is_show_context :: proc(app: ^App, _: Menu_Item) -> bool {
 	d := app_active(app)
 	return d != nil && d.find.show_context
@@ -2546,7 +2509,7 @@ menu_metrics :: proc() -> ui.Menu_Metrics {
 		row_h     = MENU_ITEM_H,
 		sep_h     = sx(MENU_SEP_H_96),
 		head_h    = sx(MENU_HEAD_H_96),
-		border    = hairline(),
+		border    = float_border(),
 		pad       = sx(6),
 		row_pl    = sx(8),
 		row_pr    = sx(10),
@@ -2627,6 +2590,7 @@ Menu_Chain :: struct {
 	L: [MENU_LEVELS]Menu_Layout,
 }
 
+@(optimization_mode = "favor_size")
 menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Chain) {
 	if !menu_dropdown_active(app) {return}
 	mm := menu_metrics()
@@ -2880,11 +2844,6 @@ menu_text_w :: proc(t: ^plat.Text, s: string, px: f32) -> f32 {
 	return chrome_text_w(t, s, px)
 }
 
-// A dropdown row's baseline, centred in a MENU_ITEM_H row at `y`.
-menu_row_baseline :: proc(t: ^plat.Text, y: f32) -> f32 {
-	return chrome_baseline(t, y, MENU_ITEM_H, UI_PX)
-}
-
 // The open panels as HTCLIENT boxes for WM_NCHITTEST. A bar menu's top edge
 // hangs 4 px below its title (spec §6.2), which in the merged row is inside the
 // title area, where the OS would otherwise answer HTCAPTION -- a press on the
@@ -2914,6 +2873,7 @@ Menu_Draw_Trace :: struct {
 
 // The open chain, if any. The menu TITLES (and ☰, and the own menu row) are
 // drawn with the rest of the title row, by tabs_draw, from the one layout.
+@(optimization_mode = "favor_size")
 menu_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, win: ^plat.Window, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
 	if !menu_dropdown_active(app) {return}
 	C := menu_chain(t, app, width, height)
@@ -2982,7 +2942,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 				icon_draw(dl, .Check, P.icon_x, iy, ICON, g_theme[.Accent] if on else g_theme[.Text_Dim])
 			} else if id, has := it.icon.?; has {
 				col := g_theme[.Text_Dim] if !on else (g_theme[.Text_Primary] if hl else g_theme[.Text_Secondary])
-				icon_draw(dl, id, P.icon_x, iy, ICON, col)
+				icon_draw(dl, id, P.icon_x, iy, ICON, on_hover(hl, col))
 			}
 			ty := chrome_baseline(t, r.y, r.h, UI_PX)
 			trailing := command_chord(it.cmd)
@@ -2992,15 +2952,15 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			tw := menu_text_w(t, trailing, UI_SMALL_PX)
 			room := P.hint_r - P.label_x - (tw + mm.hint_gap if tw > 0 else 0)
 			label := chrome_text_fit(t, menu_row_label(app, it), max(0, room), UI_PX)
-			chrome_text(dl, label, P.label_x, ty, UI_PX, g_theme[.Text_Primary] if on else g_theme[.Text_Dim])
+			chrome_text(dl, label, P.label_x, ty, UI_PX, on_hover(hl, g_theme[.Text_Primary] if on else g_theme[.Text_Dim]))
 			if tw > 0 {
 				// Right-aligned on its MEASURED width, at caption size (spec §2.5),
 				// floored so the right edge never passes the column by a half pixel.
-				chrome_text(dl, trailing, f32(int(P.hint_r - tw)), ty, UI_SMALL_PX, g_theme[.Text_Muted])
+				chrome_text(dl, trailing, f32(int(P.hint_r - tw)), ty, UI_SMALL_PX, on_hover(hl, g_theme[.Text_Muted]))
 			}
 			if it.cmd == .Menu_Sub {
 				CH := sx(12)
-				icon_draw(dl, .Chevron_Right, P.chev_x, r.y + f32(int((r.h - CH) * 0.5)), CH, g_theme[.Text_Muted] if on else g_theme[.Text_Dim])
+				icon_draw(dl, .Chevron_Right, P.chev_x, r.y + f32(int((r.h - CH) * 0.5)), CH, on_hover(hl, g_theme[.Text_Muted] if on else g_theme[.Text_Dim]))
 			}
 		}
 	}

@@ -860,6 +860,7 @@ Save_Result :: enum u8 {
 // Save, after the two checks that may need a question. The checks are STAGES:
 // question_run re-enters with the ones already answered skipped, so each is asked
 // at most once per save (and again only when what it asked about changed).
+@(optimization_mode = "favor_size")
 save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, after := Save_After.None, skip_damaged := false, skip_lossy := false) -> Save_Result {
 	// An open grid cell is committed BEFORE anything reads the buffer: what is
 	// written is what the user sees (table_edit_settle). Here rather than in the
@@ -2113,6 +2114,7 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 	return true
 }
 
+@(optimization_mode = "favor_size")
 command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	if cmd != .None {diag_cmd(cmd)} // breadcrumb: what the user was doing
 	// Recency for the palette's tie-break. Recorded at the one point every route

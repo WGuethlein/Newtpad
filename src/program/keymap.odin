@@ -488,6 +488,7 @@ keymap_path :: proc() -> (string, bool) {
 // nobody is watching is not a report), but on the reload-after-save path the
 // user is standing there having just tried a binding -- see
 // keymap_reload_if_active.
+@(optimization_mode = "favor_size")
 keymap_load :: proc() -> (bound: int, refused: int) {
 	path, ok := keymap_path()
 	if !ok {return}

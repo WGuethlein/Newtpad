@@ -52,6 +52,7 @@ Json_Error :: enum {
 // must NOT write a partial result over the user's file. "Marked, not silently
 // refused" (the rule §10 applies to malformed CSV rows) is served by handing back
 // the offset so the caller can put the caret on it.
+@(optimization_mode = "favor_size")
 json_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (out: []u8, err: Json_Error, at: int) {
 	// Worst case is roughly one newline plus `indent` spaces per token, and a
 	// minified file is nearly all tokens. Two-and-a-bit times the input is a

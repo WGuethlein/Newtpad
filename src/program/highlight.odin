@@ -431,10 +431,6 @@ lang_role_legacy :: proc(r: Color_Role) -> (Color_Role, bool) {
 	return r, true
 }
 
-highlight_kind_role :: proc(k: base.Token_Kind) -> Color_Role {
-	return TOKEN_KIND_ROLE[k]
-}
-
 // THE token -> role mapping for a drawn token: a definition's token carries its
 // role (an index into LANG_FG_ROLES, langs.odin); every other kind maps through
 // TOKEN_KIND_ROLE under an extended theme and through its legacy kind's

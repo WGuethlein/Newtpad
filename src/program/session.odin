@@ -414,6 +414,7 @@ session_exists :: proc() -> bool {
 // `sweep_backups` deletes backup files the new session doesn't reference. Only
 // safe when this process actually owns the previous session's tabs; pass false
 // when a session existed but could not be restored.
+@(optimization_mode = "favor_size")
 session_save :: proc(a: ^App, sweep_backups := true) -> bool {
 	dir, ok := session_dir()
 	if !ok {
@@ -668,6 +669,7 @@ session_restore_stamp :: proc(path: string, recorded: plat.File_Stamp) -> plat.F
 // session_adopt_orphans, which restores the tabs of a torn-off window whose
 // process died. Everything else passes nothing and gets this process's own store.
 // Appends, so adopting orphans on top of an already-restored session keeps both.
+@(optimization_mode = "favor_size")
 session_restore :: proc(a: ^App, from := "") -> bool {
 	dir, ok := from, true
 	if from == "" {dir, ok = session_dir()}
@@ -801,16 +803,14 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 		from_backup := false
 		if bidx >= 0 { // dirty/untitled: restore content from the backup
 			if content, cerr := plat.file_read_all(backup_path(backups, bidx), context.allocator); cerr {
-				d^ = doc_from_content(content, path, enc)
+				doc_from_content_into(d, content, path, enc)
 				created = true
 				from_backup = true
 				d.backup_slot = bidx + 1 // a good backup: the one to keep if a later collect faults
 			}
 		}
 		if !created && path != "" { // clean tab: reopen from disk
-			ok2: bool
-			d^, ok2 = doc_open(path)
-			created = ok2
+			created = doc_open_into(d, path)
 		}
 		if created {
 			L := d.pt.length

@@ -192,12 +192,6 @@ image_decode :: proc(data: []u8, max_bytes: int, allocator := context.allocator)
 	return {int(w), int(h), px}, .None
 }
 
-// Just the size from the header, for a test or a cap probe. Same thread rule.
-image_probe_size :: proc(data: []u8) -> (w, h: int, err: Image_Error) {
-	img, e := image_decode(data, 0)
-	return img.w, img.h, (.None if e == .Too_Large else e)
-}
-
 // --- textures and drawing (main thread) ------------------------------------------------
 
 Image_Tex :: struct {
@@ -342,15 +336,4 @@ image_draw :: proc(gfx: ^Gfx, ip: ^Image_Pipeline, it: ^Image_Tex, x, y, w, h: f
 	ctx->PSSetShaderResources(0, 1, &it.srv)
 	ctx->PSSetSamplers(0, 1, &ip.sampler)
 	ctx->DrawInstanced(4, 1, 0, 0)
-}
-
-image_pipeline_free :: proc(ip: ^Image_Pipeline) {
-	if ip.vs != nil {ip.vs->Release()}
-	if ip.ps != nil {ip.ps->Release()}
-	if ip.layout != nil {ip.layout->Release()}
-	if ip.instances != nil {ip.instances->Release()}
-	if ip.constants != nil {ip.constants->Release()}
-	if ip.sampler != nil {ip.sampler->Release()}
-	if ip.blend != nil {ip.blend->Release()}
-	ip^ = {}
 }

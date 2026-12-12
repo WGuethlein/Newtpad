@@ -30,6 +30,7 @@ Css_Error :: enum {
 //
 // On failure `out` is nil and `at` is the byte offset -- the caller must not write
 // a partial result over the user's file.
+@(optimization_mode = "favor_size")
 css_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (out: []u8, err: Css_Error, at: int) {
 	buf := make([dynamic]u8, 0, len(src) + len(src) / 2 + 64, allocator)
 	depth := 0
@@ -496,6 +497,7 @@ css_tokens :: proc(src: []u8, toks: ^[dynamic]Css_Tok) -> bool {
 	return true
 }
 
+@(optimization_mode = "favor_size")
 @(private = "file")
 css_canon :: proc(src: []u8, sb: ^[dynamic]u8) -> bool {
 	toks := make([dynamic]Css_Tok, context.temp_allocator)

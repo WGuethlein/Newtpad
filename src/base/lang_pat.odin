@@ -89,15 +89,6 @@ pc_set_range :: proc(s: ^[4]u64, lo, hi: u8) {
 }
 
 @(private = "file")
-pc_is_meta :: proc(c: u8) -> bool {
-	switch c {
-	case '\\', '.', '[', ']', '(', ')', '|', '?', '*', '+', '{', '}', '^':
-		return true
-	}
-	return false
-}
-
-@(private = "file")
 pc_is_punct :: proc(c: u8) -> bool {
 	return (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) || (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E)
 }

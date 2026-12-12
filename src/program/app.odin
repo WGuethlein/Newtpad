@@ -325,7 +325,7 @@ app_activate :: proc(a: ^App, slot: int) {
 
 app_new_scratch :: proc(a: ^App) {
 	d := new(Document)
-	d^ = doc_new()
+	doc_new_into(d)
 	d.wrap = a.settings.wrap_default
 	app_activate(a, app_add(a, d))
 }
@@ -377,6 +377,7 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 
 // Open `path` into a new tab and activate it. Returns false if the file couldn't
 // be opened (no tab is added in that case).
+@(optimization_mode = "favor_size")
 app_open_path :: proc(a: ^App, path: string) -> bool {
 	// already open? just activate it.
 	for d, i in a.docs {
@@ -387,9 +388,7 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 		}
 	}
 	d := new(Document)
-	ok: bool
-	d^, ok = doc_open(path)
-	if !ok {
+	if !doc_open_into(d, path) {
 		free(d)
 		return false
 	}

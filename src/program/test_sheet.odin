@@ -18,6 +18,7 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import plat "src:platform"
 import ui "src:ui"
 
@@ -345,6 +346,103 @@ when NEWTPAD_TESTS {
 		return out
 	}
 
+	// The Text font list (HANDOFF §6eo, A1): the real-click pass picked the row
+	// labelled "MingLiU_MSCS-ExtB" and got MS Gothic in one instance and ISOCT in
+	// another. Every row, in the select and on the Font screen, must set exactly the
+	// family it names; the list has one order (sorted, case-folded) however the scan's
+	// map iterates; and a scan landing while the sheet is open must not move a row
+	// between the frame that drew it and the press that picks it.
+	@(private = "file")
+	st_font_rows :: proc(g: ^St_Gpu, W, H: f32) -> (bad: int) {
+		fmt.println("-- the Text font list: one order, and every row sets its own label --")
+		// Wait for the system scan, so the list holds the scanned families too (the
+		// order bug lived in them: plat.font_scan returns a map's iteration order).
+		font_scan_kick()
+		for i := 0; i < 600 && !font_scan_landed(); i += 1 {time.sleep(100 * time.Millisecond)}
+		landed := font_scan_landed()
+		font_choices_refresh()
+		// Heap, not temp: font_scan frees the temp allocator after every file it reads.
+		first := make([]string, len(font_choices))
+		defer delete(first)
+		copy(first, font_choices[:])
+		// A second scan is a second map with its own seed: its iteration order is
+		// the one that differed between two starts. (Its strings are left to the
+		// process: a test mode exits.)
+		rescan := plat.font_scan(context.allocator)
+		plat.font_scan_publish(rescan)
+		font_choices_refresh_from(rescan)
+		same := len(first) == len(font_choices)
+		if same {for s, i in first {if s != font_choices[i] {same = false;break}}}
+		st_chk(&bad, same, fmt.tprintf("two builds of the list, from two scans, give one order (%d families, scan landed: %v)", len(font_choices), landed))
+		sorted := true
+		for i in 1 ..< len(font_choices) {if font_name_less(font_choices[i], font_choices[i - 1]) {sorted = false}}
+		st_chk(&bad, sorted, "the list is sorted, case-insensitively")
+		plat.font_scan_publish(nil)
+
+		// The select: every row, picked, sets exactly its own text.
+		sheet_open(&g.a, false)
+		sheet_section_set(&g.a, .Appearance)
+		free_all(context.temp_allocator)
+		L, m := sheet_layout_for(&g.a, &g.h.text, W, H)
+		r, k := sheet_find(m, .Text_Font)
+		box := L.rows[r].parts[k].r
+		wrong, n := 0, 0
+		first_wrong := ""
+		for j := 0; ; j += 1 {
+			sheet_select_open(&g.a, .Text_Font, box, false)
+			if j >= g.a.sheet.menu_n {menu_close(&g.a);break}
+			label := strings.clone(g.a.sheet.menu_items[j].text, context.temp_allocator)
+			g.a.menu.ctx_payload = j
+			command_dispatch(.Settings_Pick, {}, &g.a, &g.h.window, &g.h.text, 20)
+			n += 1
+			if g.a.settings.font_family != label {
+				wrong += 1
+				if first_wrong == "" {first_wrong = fmt.tprintf(" -- first: row %d %q set %q", j, label, g.a.settings.font_family)}
+			}
+			menu_close(&g.a)
+		}
+		st_chk(&bad, wrong == 0 && n == min(len(font_choices), SHEET_MENU_MAX), fmt.tprintf("each of %d rows of the Text font select sets exactly its own label%s", n, first_wrong))
+		sheet_close(&g.a)
+
+		// The Font screen: a press on each shown row sets the family drawn there, at
+		// three scroll positions -- and with a rebuild of the list pending. A marker
+		// family put in front of the list stands for "a scan landed after the open":
+		// the sheet must not rebuild the list until it is opened again.
+		sheet_open(&g.a, true)
+		inject_at(&font_choices, 0, "!marker, not a font")
+		wrong, n = 0, 0
+		first_wrong = ""
+		for pass in 0 ..< 3 {
+			free_all(context.temp_allocator)
+			L2, m2 := sheet_layout_for(&g.a, &g.h.text, W, H)
+			r2, k2 := sheet_find(m2, .Font_List)
+			p := L2.rows[r2].parts[k2]
+			for c in 0 ..< p.n_items {
+				j := p.first + c
+				if j >= len(m2.fonts) {break}
+				want := font_choices[m2.fonts[j]]
+				if want == "!marker, not a font" {continue}
+				want = strings.clone(want, context.temp_allocator)
+				st_press(g, p.items[c].x + p.items[c].w * 0.5, p.items[c].y + p.items[c].h * 0.5)
+				n += 1
+				if g.a.settings.font_family != want {
+					wrong += 1
+					if first_wrong == "" {first_wrong = fmt.aprintf(" -- first: pass %d row %d drawn %q set %q", pass, c, want, g.a.settings.font_family)} // heap: the next pass frees temp
+				}
+			}
+			g.a.sheet.font_first += 7 * (pass + 1)
+		}
+		kept := len(font_choices) > 0 && font_choices[0] == "!marker, not a font"
+		st_chk(&bad, wrong == 0 && n > 0, fmt.tprintf("a press on each of %d shown Font screen rows sets the family drawn there%s", n, first_wrong))
+		st_chk(&bad, kept, "the list is not rebuilt while the sheet is open (a scan that lands shows at the next open)")
+		sheet_close(&g.a)
+		sheet_open(&g.a, false)
+		gone := len(font_choices) == 0 || font_choices[0] != "!marker, not a font"
+		st_chk(&bad, gone, "the next open rebuilds it")
+		sheet_close(&g.a)
+		return
+	}
+
 	// A press at (x, y) through the frame's own input path.
 	@(private = "file")
 	st_press :: proc(g: ^St_Gpu, x, y: f32) -> Command_Id {
@@ -634,6 +732,7 @@ when NEWTPAD_TESTS {
 				sheet_close(&g.a)
 			}
 			st_chk(&bad, sel_wrong == 0, "a press on each select opens its panel under the box, and a row sets its key")
+			bad += st_font_rows(g, W, H)
 			g.a.settings = settings_default()
 			g.a.settings.theme_name = "Dark"
 			g_theme = theme_resolve("Dark")

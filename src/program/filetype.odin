@@ -488,6 +488,7 @@ doc_type_append_resniffs :: proc(doc: ^Document) -> bool {
 // pt_read, which a file source can refuse (zero-filled, pt.fault), and over the
 // DECODED buffer: a BOM is already gone and UTF-16 already transcoded. A
 // multi-GB file costs exactly what a 64 KiB one does.
+@(optimization_mode = "favor_size")
 doc_type_sniff :: proc(doc: ^Document) -> base.Sniff_Result {
 	n := min(base.SNIFF_TYPE_BYTES, doc.pt.length)
 	buf := make([]u8, n)

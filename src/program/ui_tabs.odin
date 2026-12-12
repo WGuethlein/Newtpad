@@ -154,6 +154,7 @@ Title_Bar :: struct {
 // cached measurements per tab) rather than cached: a cache would need
 // invalidating on open, close, reorder, rename, resize, DPI change and the
 // setting -- seven chances to be stale for nothing measurable.
+@(optimization_mode = "favor_size")
 title_bar :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> (B: Title_Bar) {
 	n := 0
 	for d in app.docs {if d != nil {n += 1}}
@@ -606,7 +607,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 			open := !app.menu.ctx && app.menu.open == i
 			lit := open || (app.menu.open < 0 && hot.kind == .Title && hot.index == i && !quiet)
 			if lit {rrect(dl, r, g_theme[.Bg_Hover], R_TITLE)}
-			col := g_theme[.Text_Primary] if lit else sec
+			col := on_hover(lit, g_theme[.Text_Primary] if lit else sec)
 			by := chrome_baseline(text, r.y, r.h, UI_PX)
 			chrome_text(dl, menus[i].title, B.title_tx[i], by, UI_PX, col)
 			if app.menu.mode && len(menus[i].title) > 0 {
@@ -620,7 +621,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	if B.menu_btn_on {
 		lit := (!app.menu.ctx && app.menu.open >= 0) || (hot.kind == .Menu_Button && !quiet)
 		if lit {rrect(dl, B.menu_btn, g_theme[.Bg_Hover], R_TITLE)}
-		icon_in(dl, .Menu, B.menu_btn, ICON, g_theme[.Text_Primary] if lit else sec)
+		icon_in(dl, .Menu, B.menu_btn, ICON, on_hover(lit, g_theme[.Text_Primary] if lit else sec))
 	}
 	if B.divider_on {
 		d := B.divider
@@ -682,11 +683,11 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	}
 	if B.plus_on {
 		if hot.kind == .Plus {rrect(dl, B.plus, g_theme[.Bg_Hover], R_TITLE)}
-		icon_in(dl, .Plus, B.plus, ICON, g_theme[.Text_Primary] if hot.kind == .Plus else sec)
+		icon_in(dl, .Plus, B.plus, ICON, on_hover(hot.kind == .Plus, g_theme[.Text_Primary] if hot.kind == .Plus else sec))
 	}
 	if B.search_on {
 		if hot.kind == .Search {rrect(dl, B.search, g_theme[.Bg_Hover], R_TITLE)}
-		icon_in(dl, .Search, B.search, ICON, g_theme[.Text_Primary] if hot.kind == .Search else sec)
+		icon_in(dl, .Search, B.search, ICON, on_hover(hot.kind == .Search, g_theme[.Text_Primary] if hot.kind == .Search else sec))
 	}
 
 	// The caption buttons: non-client, so drawn here and clicked by the platform.

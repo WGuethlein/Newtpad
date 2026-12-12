@@ -96,12 +96,6 @@ chrome_w_stats :: proc() -> (hits, misses, rotations, entries: int) {
 }
 chrome_w_reset_stats :: proc() {g_chrome_w.hits, g_chrome_w.misses = 0, 0}
 
-// Measure without the cache. The cache is a pure memo of this; chromecachetest
-// compares the two on every string it sees.
-chrome_text_w_uncached :: proc(t: ^plat.Text, s: string, px: f32, set := plat.Font_Set.UI) -> f32 {
-	return plat.text_measure(t, s, px, set)
-}
-
 // The width of `s` drawn by chrome_text at `px` in `set`.
 chrome_text_w :: proc(t: ^plat.Text, s: string, px: f32, set := plat.Font_Set.UI) -> f32 {
 	if t == nil || s == "" {return 0}

@@ -333,6 +333,7 @@ FOOTER_MD_MODES :: [3]Md_Mode{.Off, .Split, .Preview}
 FOOTER_TABLE_SEGS :: [2]string{"Text", "Table"}
 
 // THE PRODUCER.
+@(optimization_mode = "favor_size")
 doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, winh: f32) -> (F: Footer) {
 	m := footer_metrics()
 	F.bar = {0, winh - m.h, winw, m.h}

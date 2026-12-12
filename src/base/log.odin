@@ -68,18 +68,6 @@ log_set_sink :: proc(s: Log_Sink) {
 	sync.mutex_unlock(&g_log.mu)
 }
 
-log_set_level :: proc(l: Log_Level) {
-	sync.mutex_lock(&g_log.mu)
-	g_log.min_level = l
-	sync.mutex_unlock(&g_log.mu)
-}
-
-log_level :: proc() -> Log_Level {
-	sync.mutex_lock(&g_log.mu)
-	defer sync.mutex_unlock(&g_log.mu)
-	return g_log.min_level
-}
-
 // Format and record one line. Below the level gate it returns immediately,
 // before formatting, so a gated-off log() costs one comparison. The sink is
 // called outside the ring lock so a slow sink (a disk write) can't stall a

@@ -14388,6 +14388,139 @@ showed 5 rows in dark `embeds`, and the fixture run alone twice showed 0.
 
 `stalefocustest` green.
 
+## 6eo. Hearth batch 9, part one: the font list, the harness, size, high contrast (2026-12-11, v0.127.0, branch `ui/hearth-9`)
+
+The brief was batch 9 plus carry-overs, in order: A (real bugs), B (a size pass), C (batch 9:
+focus regions, high contrast, tooltips, the rest of the plan's batch 9), D (14 polish items). A and
+B landed, and high contrast from C. The rest is owed; the list is at the end of this section.
+
+### A1. The Text font dropdown set the wrong font
+
+Two causes, both in the list the rows index into.
+
+1. **Its order changed from scan to scan.** `src/platform/fontscan.odin:193` builds the result by
+   iterating a map (`for _, e in found`). Odin's map order depends on the map's seed, so two scans of
+   the same fonts gave two orders. Fix: `font_choices_refresh_from` (settings.odin:204) builds the
+   curated families, then the scanned ones without duplicates, and stable-sorts the whole list
+   case-insensitively (settings.odin:227).
+2. **It was rebuilt in the middle of a frame.** The top of `sheet_take_input` (old
+   settings_sheet.odin:1014) rebuilt the list as soon as the scan landed, before that frame's press
+   was resolved, so the press picked row k of a different list. Fix: the list is built once, in
+   `sheet_open` (settings_sheet.odin:417), and never while the sheet is open. **Deviation from the
+   owner's 2026-08-04 "joins when the worker lands":** a family the scan finds after the sheet opens
+   shows at the next open.
+
+The row's own label was already what `sheet_pick` sets. The Font screen read the same list and had
+the same fault; the test covers it. `sheettest` `st_font_rows`: every Text font row sets exactly its
+label, two scans give one order, the list is sorted, and on the Font screen a press on each of 21
+shown rows, at three scrolls, sets the family drawn there. FAIL lines: with the sort off, `FAIL two
+builds of the list, from two scans, give one order (22 families, scan landed: true)` and `FAIL the
+list is sorted, case-insensitively`; with the per-frame rebuild back, `FAIL a press on each of 21
+shown Font screen rows sets the family drawn there -- first: pass 0 row 0 drawn "Monotxt" set "MS
+Gothic"` and `FAIL the list is not rebuilt while the sheet is open`.
+
+### A2, A3. The real-click harness
+
+- **A right press on a footer cell:** spec §13 gives a footer cell no context menu, so the product
+  was right and the harness expectation was wrong. `held_press(..., expect_none=True)` now requires
+  that it opens nothing and changes nothing.
+- **The submenu setup opened nothing:** it opened File, which has no submenu row. The `sub-*`
+  surfaces now click Edit ▸ Lines, Edit ▸ Change case and the six View submenus; `ham-root`,
+  `ham-edit` and `ham-lines` click the ☰ root, a whole menu and a third level at 480 px. Four tabs
+  are needed: at 480 px with one tab the titles still fit.
+- **`md.divider`:** the 2 px move variant may move a drag handle by up to 3 window px (2 px of the
+  narrower pane); `drag_tolerance`.
+- **`set-fontsel`:** a row compares by its own label (`by_label`), because the list in a fresh
+  instance depends on when the scan lands.
+
+Full pass on the final build, 4 slices in parallel (44 surfaces plus the right presses): **1,795 comparisons, 0 FAIL** (408 + 311 + 340 + 736; the longest slice took 63 min).
+
+### A4. `questionparity.py`
+
+Run against a v0.123.0 debug exe built from `git archive v0.123.0` (scratch, then
+`build\old\newtpad.exe`). On a quiet machine: **`questionparity: all ok`, 41 checks, 0 FAIL.** Nothing to fix; the earlier failures were the load of parallel runs, not a product or harness race.
+
+### A5. Which tabs show the view switches
+
+Unchanged. The question picture is `docs/ui-redesign/progress/batch-9/q-batch9-switches.png`: A,
+as now (an untitled Plain Text tab shows Text | Table and Write | Split | Read); B, the switches only
+on Markdown and CSV/TSV tabs.
+
+### B. Size
+
+Release (`build.bat release`) at the start of the batch: 2,616,320 bytes. At the end: 2,458,624
+(−157,696; the batch's high contrast adds back ~3.5 KB of it).
+
+| Cause | Bytes saved |
+|---|---|
+| Documents built in place (`doc_new_into`, `doc_open_into`, `doc_from_content_into`, `doc_move`) instead of returned by value. LLVM copies a by-value `Document` field by field, ~10 KB of code per site; `main` went 161 → 134 KB, `session_restore` 38 → 8.5 KB, `app_open_path` 29 KB → 480 B. The test wrappers keep the old names under `NEWTPAD_TESTS`. | 84,992 |
+| `@(optimization_mode = "favor_size")` on 35 cold or chrome procedures (startup, session, settings, theme, formatters, the menus, the sheet, the footer, the find card, `render_frame`). `render_frame` median on a release-tests build: noise (269–294 µs plain, 309–335 µs with a menu, 335–364 µs with find, two runs each, before and after). | 76,288 |
+| 27 unreferenced procedures removed (batches 3–8 leftovers) | 0 (the linker already dropped them) |
+
+Measured and not applied: global `-o:size` −45 KB (less than the targeted attribute);
+`-no-bounds-check` −122 KB and `-disable-assert` −38 KB (they remove safety, not size);
+`-no-type-assert` −15 KB; `-source-code-locations:obfuscated` −5.6 KB (crash reports lose their
+file names); `-use-separate-modules` **+214 KB**. **The realistic floor** without removing checks or
+features is about 2.39 MB: the icon prims as a data table (~8 KB of `icon_draw` code) and fmt's
+reflective value printer (~60 KB, `fmt_struct` and friends, pulled in by ~390 call sites) are what
+is left that can go. Below that, only the checks above. `.rdata` is 496 KB, of which ~182 KB is
+printable strings and 150 KB type info.
+
+**Build time:** release 21.5 s before, 14.0 s after (LLVM code generation is 98% of it, per
+`-show-timings`; the favor_size procedures are cheaper to optimise). Debug 4.9 s (LLVM 4.3 s).
+**Test code in release:** absent: no test or drive symbol in the release map.
+
+### C. High contrast (spec §17.2), as built
+
+`plat.system_high_contrast` reads `SPI_GETHIGHCONTRAST` and six `GetSysColor` values; main reads it
+at start and `theme_contrast_sync` re-reads it whenever `Window.contrast_changed` is set (any
+`WM_SETTINGCHANGE`, `WM_SYSCOLORCHANGE`). When on, `theme_resolve` returns `theme_high_contrast`
+whatever the chosen theme: every role is one of the six colours per the spec's table, Lift and
+Scrim are transparent, and `float_border` makes the border of every floating surface (menus,
+palette, find card, notice, question, the sheet) 2 px. `on_hover` gives text on a hovered row
+COLOR_HIGHLIGHTTEXT in the menus, the palette, the title row, the find card's buttons, the notice
+and the sheet's nav, close and select. A driven instance never reads the system:
+`--high-contrast` / `{"cmd":"high_contrast","on":B}` use Windows 11's Night sky colours
+(`HC_NIGHT_SKY`). `hctest`: FAIL lines with the override removed from `theme_resolve`: `FAIL on:
+every theme name resolves to the high-contrast theme` and `FAIL the message: the same frame draws
+high contrast, and the flag is consumed`. Pictures: `hc-editor.png`, `hc-menu.png`,
+`hc-settings.png`, `hc-question.png` in `docs/ui-redesign/progress/batch-9/`.
+
+### main.odin hunks
+
+1. The handover open builds in place: `doc_open_into` / `doc_from_content_into` (616979a).
+2. `@(optimization_mode = "favor_size")` on `main` and `render_frame` (03d652d).
+3. High contrast read at start (`plat.system_high_contrast`, or the driver's `--high-contrast`)
+   before the first `theme_resolve`, and `theme_contrast_sync` after `theme_follow_system` in the
+   loop (930c434).
+
+### Still owed after Hearth (one list)
+
+- **Focus (spec §18.2):** F6 / Shift+F6 regions (title row → editor → find card → band → footer),
+  Tab inside a region, one `Focus_Ring` stroke for every control, `focustest` and its sabotage (the
+  ring from a recomputed rect), and the keyboard walk (every layout widget focusable and activated
+  by key). Today only the footer (F6), the tab strip and the sheet have keyboard focus.
+- **Tooltips (spec §2.2, §4.4, §5):** none exist. Tab full path after 500 ms, "Search commands and
+  tabs (Ctrl+P)", "Menu (Alt)", "Not saved. Close tab", the footer cells; never steal focus.
+- **The rest of plan batch 9:** scrollbars on `scrollbar_layout`, `split_layout`, the column control
+  restyle, editor padding 20/24, the 76-column prose measure, log error rows, the empty-tab hint
+  (§15).
+- **High contrast, not finished:** selected editor text is not recoloured to HighlightText (the
+  renderer has no per-run selected-text colour); the tab close ×, the caption buttons (close should
+  use COLOR_HIGHLIGHT, not red), the footer, the find card's switch and chips, the question's
+  secondary buttons and the sheet's steppers, buttons and pick list still draw normal text on a
+  Highlight hover.
+- **Polish (part D, none done):** the ~120 `[BRACKET CAPS]` notices as sentences with an old → new
+  table; the notice's first sentence semibold; a visible Lift; a select panel wider than its box
+  overruns the sheet; a proposed dark Scrim value (picture only); the Font preview below the fold at
+  1280×800; About without a build date; the Markdown switch dropping below ~420 px; a third menu
+  level covering its parent at 480 px; a pick list keeping its full 400 px height; no fill on filter
+  view hits; the app mark's corners and `gen_icon` vs §16a; 13 tabs at 96 px; a Shift bit in
+  `Binding` (with tests, nothing bound).
+- **Owner questions:** the view switches (A5 picture); keep Ctrl+Alt or move to Ctrl+Shift+D/K/T
+  (asked without a picture, as the brief said).
+- **Size, optional:** the icon prims as data (~8 KB); fmt off the hot paths (~60 KB).
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -14480,6 +14613,14 @@ showed 5 rows in dark `embeds`, and the fixture run alone twice showed 0.
     untitled tab, an untitled tab with text, .md, .csv, .log, at 1280×720, 1920×1080 and 150 %.
     `wordhitest` gains the line-break widths (`wh_eol`), `mdseldragtest` the selection's pixels per
     block kind, `menutest` Write from the grid.
+  - Hearth batch 9 (§6eo): `hctest` — high contrast (spec §17.2) from the six system colours,
+    the override over every theme name, the 2 px floating border, and WM_SETTINGCHANGE /
+    WM_SYSCOLORCHANGE through a hidden window. The driver takes `--high-contrast` and
+    `{"cmd":"high_contrast","on":B}` (Night sky colours). `sheettest` now also presses every
+    Text font row (the label is what gets set), checks two scans give one order, and that the
+    list is not rebuilt while the sheet is open. `realclicktest.py` now real-clicks the submenus
+    (`sub-*`) and the menu button at 480 px with four tabs (`ham-*`); a right press on a footer
+    cell must open and change nothing.
   - Document / editing: `vnavtest`, `wraptest`, `wraplongtest`, `colperftest <mb>`,
     `scrollperftest <mb>`, `hscrolltest`, `csvtest`, `tablecellstest`, `tablereadonlytest`,
     `tablegridtest`,
