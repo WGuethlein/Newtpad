@@ -256,9 +256,11 @@ when NEWTPAD_TESTS {
 	//   - os.args[1] names a `newtpad <mode>` arm (or os.args[2] a
 	//     `newtpad <file> <mode>` arm) but the argument count is below that arm's
 	//     guard: print the arm's usage line, exit 2;
-	//   - os.args[1] is not an existing path and LOOKS like a mode (lowercase,
-	//     no dot or separator, and ending in "test" or within two edits of a real
-	//     mode's name) but no arm answers to it: "unknown test mode", exit 2.
+	//   - os.args[1] is not an existing path and LOOKS like a mode (see
+	//     mode_name_like: any token of it ends in "test", is within two edits of
+	//     a real mode's name, or holds one) but no arm answers to it: "unknown
+	//     test mode", exit 2. The same for os.args[2] after a file;
+	//   - os.args[1] is an option main.odin does not know: exit 2.
 	//
 	// The arms are read from this file's own text (#load), with the same scan
 	// modeguardtest makes, so the table is the dispatch itself and cannot go
@@ -384,15 +386,59 @@ when NEWTPAD_TESTS {
 		return prev[len(b)]
 	}
 
+	// One clean token (lowercase letters, digits, underscore): does it read as a
+	// mode's name? `loose` adds the two fuzzy rules; an extension gets the strict
+	// ones only (".list" is two edits from "live" and is a file).
 	@(private = "file")
-	mode_name_like :: proc(s: string, arms: []Mode_Arm) -> bool {
+	mode_token_like :: proc(s: string, arms: []Mode_Arm, loose: bool) -> bool {
 		if len(s) < 3 {return false}
-		for c in s {
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {return false}
-		}
-		if strings.has_suffix(s, "test") {return true}
+		for arm in arms {if arm.name == s {return true}}
+		if strings.has_suffix(s, "test") && (loose || len(s) > 4) {return true}
+		if !loose {return false}
 		for arm in arms {
 			if len(arm.name) >= 4 && mode_edit_distance(s, arm.name) <= 2 {return true}
+			// "focustest2", "xfocustest": a real mode's name with something on it.
+			if len(arm.name) >= 6 && strings.contains(s, arm.name) {return true}
+		}
+		return false
+	}
+
+	// Does an argument that is NOT an existing path read as a request for a mode?
+	//
+	// It used to ask this of the whole argument, and only when every character
+	// was a lowercase letter, a digit or an underscore. So one argument holding
+	// THREE mode names with commas between them ("focustest,tooltiptest,
+	// findcardtest", a helper script's join) was "not a mode" and opened the real
+	// window (HANDOFF 6eq). The argument is now cut into tokens at every other
+	// character, case is ignored, and one token that reads as a mode is enough.
+	//
+	// What still passes, so a file that does not exist yet can be named: anything
+	// with a path separator or a drive colon (a path; its folders may well be
+	// named like tests), and `stem.ext` whose EXTENSION is not a mode's name.
+	@(private = "file")
+	mode_name_like :: proc(raw: string, arms: []Mode_Arm) -> bool {
+		if strings.contains_any(raw, "\\/:") {return false}
+		s := strings.to_lower(raw, context.temp_allocator)
+		is_tok :: proc(c: u8) -> bool {return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'}
+		// A plain `stem.ext`: only dots between the tokens.
+		file_shape := strings.contains_rune(s, '.')
+		for i in 0 ..< len(s) {
+			if !is_tok(s[i]) && s[i] != '.' {file_shape = false}
+		}
+		i := 0
+		for i < len(s) {
+			for i < len(s) && !is_tok(s[i]) {i += 1}
+			j := i
+			for j < len(s) && is_tok(s[j]) {j += 1}
+			if j > i {
+				if file_shape {
+					// Only the extension is asked, and strictly.
+					if j == len(s) && mode_token_like(s[i:j], arms, false) {return true}
+				} else if mode_token_like(s[i:j], arms, true) {
+					return true
+				}
+			}
+			i = j
 		}
 		return false
 	}
@@ -401,12 +447,19 @@ when NEWTPAD_TESTS {
 	// os.args[1] exists on disk -- so modeguardtest can ask it about a real file
 	// named like a mode without starting a window to find out. code 0 = carry on.
 	@(private = "file")
-	mode_precheck :: proc(args: []string, arms: []Mode_Arm, a1_exists: bool) -> (code: int, msg: string) {
+	mode_precheck :: proc(args: []string, arms: []Mode_Arm, a1_exists: bool, a2_exists := false) -> (code: int, msg: string) {
 		if len(args) < 2 {return}
 		a1 := args[1]
+		a2_known := false
 		// Flags (`--version`, `--detach ...`), and the two words main.odin answers
 		// itself, are not modes.
-		if a1 == "" || a1[0] == '-' || a1 == "version" || a1 == "drive" {return}
+		if a1 == "" || a1 == "version" || a1 == "drive" {return}
+		if a1[0] == '-' {
+			// The three options main.odin answers. Any other one would be taken as
+			// a file's name and open the real window (`newtpad --hidden focustest`).
+			if a1 == "--version" || a1 == "-v" || a1 == "--detach" || a1_exists {return}
+			return 2, fmt.tprintf("unknown option %q -- a debug exe takes --version, --detach, `drive ...`, one mode, or a file", a1)
+		}
 		found, satisfied := false, false
 		for arm in arms {
 			if arm.form != .First || arm.name != a1 {continue}
@@ -425,9 +478,15 @@ when NEWTPAD_TESTS {
 				if len(args) >= arm.min_args {satisfied = true}
 			}
 			if found && !satisfied {return 2, mode_usage_line(args[2])}
+			a2_known = found
 		}
 		if !a1_exists && mode_name_like(a1, arms) {
-			return 2, fmt.tprintf("unknown test mode %q -- not a dispatch arm in test_modes.odin, and not an existing file", a1)
+			return 2, fmt.tprintf("unknown test mode %q -- not a dispatch arm in test_modes.odin, and not an existing file (one mode name per run)", a1)
+		}
+		// `newtpad <file> <mode>` with a mode no arm answers to would open <file>
+		// in the real window.
+		if len(args) >= 3 && !a2_known && !a2_exists && mode_name_like(args[2], arms) {
+			return 2, fmt.tprintf("unknown test mode %q after %q -- not a `<file> <mode>` arm in test_modes.odin, and not an existing file", args[2], a1)
 		}
 		return
 	}
@@ -437,7 +496,7 @@ when NEWTPAD_TESTS {
 	mode_precheck_run :: proc() {
 		if len(os.args) < 2 {return}
 		arms := mode_arms_scan(MODE_SRC_TEXT)
-		code, msg := mode_precheck(os.args, arms[:], os.exists(os.args[1]))
+		code, msg := mode_precheck(os.args, arms[:], os.exists(os.args[1]), len(os.args) > 2 && os.exists(os.args[2]))
 		if code != 0 {
 			fmt.println(msg)
 			os.exit(code)
@@ -525,8 +584,8 @@ when NEWTPAD_TESTS {
 
 		// The decision itself, on argvs that must and must not be stopped.
 		exe := "newtpad"
-		dec :: proc(args: []string, exists: bool, arms: []Mode_Arm) -> int {
-			c, _ := mode_precheck(args, arms, exists)
+		dec :: proc(args: []string, exists: bool, arms: []Mode_Arm, exists2 := false) -> int {
+			c, _ := mode_precheck(args, arms, exists, exists2)
 			return c
 		}
 		chk(&bad, dec({exe, "sessionlosstest"}, false, arms[:]) == 2, "bare `sessionlosstest` is stopped (it needs <file>)")
@@ -545,11 +604,50 @@ when NEWTPAD_TESTS {
 		chk(&bad, dec({exe, "lookalikezztest"}, false, arms[:]) == 2, "...and the same name with no such file is stopped")
 		chk(&bad, os.exists(look), "precondition: the lookalike file exists for the child case below")
 
+		// One argument that is not ONE clean name (HANDOFF 6eq: three names joined
+		// with commas opened the real window). Each is stopped when no such file
+		// exists, and passes when it does.
+		for a in ([]string {
+				"focustest,tooltiptest,findcardtest", // the argument that got through
+				"focustest tooltiptest", // a quoted list
+				"focustest;tooltiptest",
+				"focustest+tooltiptest",
+				"focustest,",
+				"FocusTest", // case
+				"focustest2", // a real name with something on it
+				"focustest.tooltiptest", // an "extension" that is a mode
+				"nosuchmode,selalltest",
+				"--hidden", // an option main.odin does not know
+				"--focustest",
+			}) {
+			chk(&bad, dec({exe, a}, false, arms[:]) == 2, fmt.tprintf("%q with no such file is stopped", a))
+			chk(&bad, dec({exe, a}, true, arms[:]) == 0, fmt.tprintf("%q passes when a file has that name", a))
+		}
+		// Names of files that do not exist yet. The GUI creates them.
+		for a in ([]string{"notes.txt", "mytest.txt", "focustest.md", "C:\\tmp\\selalltest\\a,b.txt", "sub\\focustest", "todo.list", "a,b.csv"}) {
+			chk(&bad, dec({exe, a}, false, arms[:]) == 0, fmt.tprintf("%q, a file name that does not exist yet, passes", a))
+		}
+		// The second argument.
+		chk(&bad, dec({exe, "x.txt", "savetset", "out.txt"}, true, arms[:]) == 2, "`<file> <mistyped mode>` is stopped (it would open <file>)")
+		chk(&bad, dec({exe, "x.txt", "findtest,count"}, true, arms[:]) == 2, "`<file> <two modes in one argument>` is stopped")
+		chk(&bad, dec({exe, "x.txt", "findtest", "q"}, true, arms[:]) == 0, "`<file> findtest <query>` passes")
+		chk(&bad, dec({exe, "x.txt", "othertest"}, true, arms[:], true) == 0, "`<file> <existing file named like a mode>` passes")
+		chk(&bad, dec({exe, "--detach", "1", "2", "3", "4", "focustest"}, false, arms[:]) == 0, "--detach passes (its arguments are its own)")
+
 		// End to end: THIS exe as a child, with no console and nothing to click.
 		// A child that falls through to the GUI does not exit, so the 2 s timeout
 		// kills it and process_run_wait says not-ok: "exited, with 2" is the claim.
+		//
+		// ONLY when every decision above is right. The child runs the same
+		// procedure, so a wrong decision here is a real window there, on the
+		// owner's screen, for 2 s per case.
+		if bad != 0 {
+			chk(&bad, false, "the child runs are SKIPPED: a decision above is wrong, and a child would open the real window")
+			_ = os.remove(look)
+			return bad
+		}
 		self := plat.exe_path()
-		for argv in ([][]string{{"sessionlosstest"}, {"sesionlosstest"}, {look, "findtest"}}) {
+		for argv in ([][]string{{"sessionlosstest"}, {"sesionlosstest"}, {look, "findtest"}, {"focustest,tooltiptest,findcardtest"}, {"--hidden", "focustest"}}) {
 			code, ok := plat.process_run_wait(self, argv, 2000)
 			chk(&bad, ok && code == 2, fmt.tprintf("child `newtpad %s` exited within 2 s with 2 (ok=%v code=%d)", strings.join(argv, " ", context.temp_allocator), ok, code))
 		}
