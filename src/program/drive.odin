@@ -2274,7 +2274,9 @@ when NEWTPAD_TESTS {
 			}
 			strings.write_byte(b, ']')
 			jkv_s(b, "msg", strings.trim_space(F.msg))
-			fmt.sbprintf(b, ",\"warn\":%v,\"revealed\":%v,\"focus\":%v}}", F.warn, F.revealed, app.footer.focus)
+			// `focus` is the footer's own; `region` is where the keyboard is (F6,
+			// focus.odin) and `region_index` the stop in the title row or the band.
+			fmt.sbprintf(b, ",\"warn\":%v,\"revealed\":%v,\"focus\":%v,\"region\":\"%v\",\"region_index\":%d}}", F.warn, F.revealed, app.footer.focus, focus_current(app, doc), app.focus.index)
 		}
 
 		if .Notice in secs {

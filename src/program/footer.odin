@@ -689,13 +689,11 @@ footer_focused :: proc(app: ^App, F: ^Footer) -> (^Footer_Cell, int) {
 
 // ---- the draw -----------------------------------------------------------------
 
-footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, w, h: f32, kbd: bool) {
+// (The keyboard ring on a cell is focus_ring_pass's: focus.odin.)
+footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, w, h: f32) {
 	F := doc_footer_layout(app, doc, text, w, h)
 	// No fill and no border (spec §2.1): the footer is the window's own Bg_Base.
 	hc, hseg := footer_cell_at(&F, app.footer.px, app.footer.py)
-	fc: ^Footer_Cell
-	fseg := -1
-	if app.footer.focus {fc, fseg = footer_focused(app, &F)}
 	R6 := sx(6)
 	for &c in F.cells {
 		o := c.o
@@ -711,22 +709,22 @@ footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docume
 				} else if hc == &c && hseg == s {
 					rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Bg_Hover], radius = {R6, R6, R6, R6}})
 				}
+				if on {segment_on_mark(dl, r, R6)}
 				lw := chrome_text_w(text, c.segs[s], UI_SMALL_PX)
-				chrome_text(dl, c.segs[s], f32(int(r.x + (r.w - lw) * 0.5 + 0.5)), F.base_y, UI_SMALL_PX, g_theme[.Text_Primary] if on else g_theme[.Text_Muted])
-				if kbd && fc == &c && fseg == s {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6, F.bar.y, h)}
+				chrome_text(dl, c.segs[s], f32(int(r.x + (r.w - lw) * 0.5 + 0.5)), F.base_y, UI_SMALL_PX, on_hover(!on && hc == &c && hseg == s, g_theme[.Text_Primary] if on else g_theme[.Text_Muted]))
 			}
 			continue
 		}
 		open := footer_flyout_open(app) && app.footer.fly == c.kind
+		lit := open || (hc == &c && footer_cell_acts(&c, -1))
 		if open {
 			rd.rect(dl, {pos = {o.box.x, o.box.y}, size = {o.box.w, o.box.h}, color = g_theme[.Bg_Press], radius = {R6, R6, R6, R6}})
-		} else if hc == &c && footer_cell_acts(&c, -1) {
+		} else if lit {
 			rd.rect(dl, {pos = {o.box.x, o.box.y}, size = {o.box.w, o.box.h}, color = g_theme[.Bg_Hover], radius = {R6, R6, R6, R6}})
 		}
 		col := g_theme[c.role]
 		if c.role == .Text_Muted && (hc == &c || open) {col = g_theme[.Text_Primary]}
-		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, col)
-		if kbd && fc == &c {focus_ring_draw(dl, o.box.x, o.box.y, o.box.w, o.box.h, R6, F.bar.y, h)}
+		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, on_hover(lit, col))
 	}
 	// The run between the sides: disk state, indexing, the atlas, the pin. Not
 	// cells -- sentences, several of them data-safety warnings. Ellipsised to the

@@ -1,0 +1,291 @@
+// Layer: program -- keyboard focus regions and the one focus ring (UI spec §18.2,
+// Hearth batch 9b).
+//
+// F6 walks the window's regions in this order, Shift+F6 backwards, and a region
+// that is not shown is skipped:
+//
+//     title row (menus, tabs, +, search) -> editor -> find card -> band -> footer
+//
+// THE STATE IS SMALL ON PURPOSE. Three of the five regions already had an owner
+// of the keyboard before this file, and a second copy of "who has the keys" is
+// how two of them would come to disagree:
+//
+//   - the editor: nothing else has the keys (and, in the filter view, the list:
+//     doc.fsel.focus);
+//   - the find card: doc.find.active, the query or the replace field;
+//   - the footer: app.footer.focus (footer.odin).
+//
+// So App.focus (a Focus_Id: region + index) holds only what had no owner: the
+// title row and the band. focus_current reads all of them into one answer, and
+// focus_region_set writes each to its own owner.
+//
+// THE RING has one producer, focus_ring: the focused control's rect, taken from
+// that control's own layout producer (title_bar, filter_band, doc_footer_layout).
+// focus_ring_pass draws it, once, and no widget of the main window draws its own.
+// The modal surfaces (the sheet, the question) trap the keyboard themselves and
+// still draw theirs through the same focus_ring_draw.
+package main
+
+import plat "src:platform"
+import rd "src:renderer"
+import ui "src:ui"
+
+Focus_Region :: enum u8 {
+	None, // nothing in the chrome: the keys are where they always were
+	Title,
+	Editor,
+	Find,
+	Band,
+	Footer,
+}
+
+// F6's order.
+FOCUS_ORDER := [5]Focus_Region{.Title, .Editor, .Find, .Band, .Footer}
+
+Focus_Id :: struct {
+	region: Focus_Region, // .Title or .Band, else .None (see the file comment)
+	index:  int, // the stop in that region, left to right
+}
+
+Focus_Stop_Kind :: enum u8 {
+	Menu, // File / Edit / View: index = the menu
+	Menu_Button, // ☰
+	Tab, // index = the slot in app.docs
+	Overflow,
+	Plus,
+	Search,
+	Band_Switch,
+	Band_Link,
+	Band_Close,
+}
+
+// One control that can hold the focus: its rect AS ITS LAYOUT PRODUCED IT, and
+// the radius it is drawn with.
+Focus_Stop :: struct {
+	kind:   Focus_Stop_Kind,
+	index:  int,
+	rect:   ui.Rect,
+	radius: f32,
+}
+
+// The title row's stops, left to right, from the row's one layout.
+title_focus_stops :: proc(B: Title_Bar) -> []Focus_Stop {
+	out := make([dynamic]Focus_Stop, 0, 8 + len(B.views), context.temp_allocator)
+	R_TITLE, R_TAB := sx(MENU_TITLE_RADIUS_96), sx(TAB_RADIUS_96)
+	if B.titles_on {
+		for i in 0 ..< B.n_titles {append(&out, Focus_Stop{.Menu, i, B.titles[i], R_TITLE})}
+	}
+	if B.menu_btn_on {append(&out, Focus_Stop{.Menu_Button, 0, B.menu_btn, R_TITLE})}
+	for v in B.views {append(&out, Focus_Stop{.Tab, v.slot, v.card, R_TAB})}
+	if B.over_on {append(&out, Focus_Stop{.Overflow, 0, B.over, R_TITLE})}
+	if B.plus_on {append(&out, Focus_Stop{.Plus, 0, B.plus, R_TITLE})}
+	if B.search_on {append(&out, Focus_Stop{.Search, 0, B.search, R_TITLE})}
+	// In own-row mode the menu titles sit on the row BELOW the tabs; they stay
+	// first (the reading order of the spec's list: menus, tabs, +, search).
+	return out[:]
+}
+
+// The band's stops, from filter_band.
+band_focus_stops :: proc(B: Filter_Band_View) -> []Focus_Stop {
+	out := make([dynamic]Focus_Stop, 0, 3, context.temp_allocator)
+	if !B.shown {return out[:]}
+	if B.sw.w > 0 {append(&out, Focus_Stop{.Band_Switch, 0, B.sw, sx(6)})}
+	if B.link.w > 0 {append(&out, Focus_Stop{.Band_Link, 0, B.link, sx(4)})}
+	if B.close.w > 0 {append(&out, Focus_Stop{.Band_Close, 0, B.close, sx(6)})}
+	return out[:]
+}
+
+// The stops of the region App.focus names (nil for every other region).
+focus_stops :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W: f32) -> []Focus_Stop {
+	#partial switch app.focus.region {
+	case .Title:
+		return title_focus_stops(title_bar(app, win, t, W))
+	case .Band:
+		return band_focus_stops(filter_band(doc, t, W))
+	}
+	return nil
+}
+
+// Is the region on screen, and able to take the keyboard?
+focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
+	if doc == nil {return r == .Title}
+	find := doc.kind == .Text && doc.find.active
+	switch r {
+	case .None:
+		return false
+	case .Title:
+		return true
+	case .Editor:
+		// With the find card up the text takes no keys (the card's field has
+		// them); the filter view's list does, and it stands in for the editor.
+		return !find || filter_list_owns(doc)
+	case .Find:
+		return find
+	case .Band:
+		_, bh := filter_banner_band(doc)
+		return doc.kind == .Text && bh > 0
+	case .Footer:
+		return doc.kind == .Text
+	}
+	return false
+}
+
+// Where the keyboard is now.
+focus_current :: proc(app: ^App, doc: ^Document) -> Focus_Region {
+	if app.footer.focus {return .Footer}
+	if app.focus.region != .None && focus_region_shown(app, doc, app.focus.region) {return app.focus.region}
+	if doc != nil && doc.kind == .Text && doc.find.active && !find_list_has_keys(doc) {return .Find}
+	return .Editor
+}
+
+// The chrome has the keys (the title row or the band): the key route's .Region.
+// A region that has gone (the band, when the filter ends) drops the focus here.
+focus_chrome :: proc(app: ^App, doc: ^Document) -> bool {
+	if app.focus.region == .None {return false}
+	if !focus_region_shown(app, doc, app.focus.region) {
+		app.focus = {}
+		return false
+	}
+	return true
+}
+
+// Give the keyboard to a region. `t`/`win` are for the title row's layout (the
+// focus starts on the active tab).
+focus_region_set :: proc(app: ^App, doc: ^Document, r: Focus_Region, t: ^plat.Text = nil, win: ^plat.Window = nil) {
+	app.focus = {}
+	app.footer.focus = false
+	switch r {
+	case .None:
+	case .Title:
+		app.focus.region = .Title
+		if win != nil {
+			for s, i in title_focus_stops(title_bar(app, win, t, f32(win.width))) {
+				if s.kind == .Tab && s.index == app.active {app.focus.index = i}
+			}
+		}
+	case .Editor:
+		if doc != nil && doc.kind == .Text && doc.find.active {_ = filter_focus_list(doc)}
+	case .Find:
+		if doc != nil {doc.fsel.focus = false}
+	case .Band:
+		app.focus.region = .Band
+	case .Footer:
+		footer_focus_enter(app)
+	}
+	if win != nil {win.kbd_nav = true} // a key moved the focus: the ring shows
+}
+
+// F6 (dir = 1) and Shift+F6 (dir = -1): the next region that is shown.
+focus_cycle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
+	cur := focus_current(app, doc)
+	at := 0
+	for r, i in FOCUS_ORDER {if r == cur {at = i}}
+	n := len(FOCUS_ORDER)
+	for step in 1 ..= n {
+		r := FOCUS_ORDER[(at + dir * step) %% n]
+		if focus_region_shown(app, doc, r) {
+			focus_region_set(app, doc, r, t, win)
+			return
+		}
+	}
+}
+
+// Tab / Shift+Tab and the arrows inside the title row and the band. Stops at the
+// ends: F6 is the way out (spec §18.2).
+focus_step :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
+	stops := focus_stops(app, doc, t, win, f32(win.width))
+	if len(stops) == 0 {return}
+	app.focus.index = clamp(clamp(app.focus.index, 0, len(stops) - 1) + dir, 0, len(stops) - 1)
+}
+
+// Enter or Space on the focused control: what a click on it does. Returns a
+// command for the caller to dispatch (.None when it acted itself).
+focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window) -> Command_Id {
+	stops := focus_stops(app, doc, t, win, f32(win.width))
+	if len(stops) == 0 {return .None}
+	s := stops[clamp(app.focus.index, 0, len(stops) - 1)]
+	switch s.kind {
+	case .Menu:
+		// The menu traps the keys while it is open; App.focus is left alone, so
+		// when it closes the focus is back on this title (spec §18.2).
+		menu_open_at(app, s.index)
+	case .Menu_Button:
+		menu_open_root(app, true)
+	case .Tab:
+		app_activate(app, s.index)
+	case .Overflow, .Search:
+		palette_open(app)
+	case .Plus:
+		app.focus = {} // the new tab's text has the keys
+		return .Tab_New
+	case .Band_Switch:
+		return .Filter_Context_Toggle
+	case .Band_Link:
+		app.focus = {} // the band goes with the filter
+		return .Find_Toggle_Filter
+	case .Band_Close:
+		app.focus = {}
+		return .Find_Close
+	}
+	return .None
+}
+
+// THE RING'S RECT: the focused control's own layout rect and radius, and the
+// vertical bounds of the surface it sits in. ok = false when no control of the
+// main window shows a ring. `kbd` is Window.kbd_nav: the ring is for keyboard
+// focus only, and a pointer press clears it.
+focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool) -> (r: ui.Rect, radius, lo, hi: f32, ok: bool) {
+	hi = H
+	if app.footer.focus {
+		if !kbd || doc == nil {return}
+		F := doc_footer_layout(app, doc, t, W, H)
+		c, seg := footer_focused(app, &F)
+		if c == nil {return}
+		r = c.o.segs[seg] if c.nseg > 0 && seg >= 0 else c.o.box
+		return r, sx(6), F.bar.y, H, true
+	}
+	if focus_chrome(app, doc) {
+		stops := focus_stops(app, doc, t, win, W)
+		if len(stops) == 0 {return}
+		s := stops[clamp(app.focus.index, 0, len(stops) - 1)]
+		if app.focus.region == .Band {
+			by, bh := filter_banner_band(doc)
+			return s.rect, s.radius, by, by + bh, true
+		}
+		B := title_bar(app, win, t, W)
+		return s.rect, s.radius, 0, B.height, true
+	}
+	// Ctrl+Tab reached a tab by keyboard: the ring is on the active card until
+	// the next press or typed character (the keys stay with the text).
+	if app.kbd_tab_focus {
+		B := title_bar(app, win, t, W)
+		for v in B.views {
+			if v.slot == app.active {return v.card, sx(TAB_RADIUS_96), 0, B.row.h, true}
+		}
+	}
+	return
+}
+
+// The one draw of the main window's focus ring.
+focus_ring_pass :: proc(dl: ^rd.Draw_List, app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool) {
+	if r, radius, lo, hi, ok := focus_ring(app, doc, t, win, W, H, kbd); ok {
+		focus_ring_draw(dl, r.x, r.y, r.w, r.h, radius, lo, hi)
+	}
+}
+
+// The ring focus_ring_draw paints for a control rect: 2 px wide, 2 px outside the
+// control, clamped to [lo, hi] (spec §18.2). The draw and focustest both ask it.
+focus_ring_rect :: proc(x, y, w, h, radius, lo, hi: f32) -> (r: ui.Rect, stroke, rad: f32, ok: bool) {
+	t := max(1, sx(2)) // 2px, and never scaled away
+	o := max(1, sx(2)) // the 2px offset
+	r = {x - o - t, y - o - t, w + 2 * (o + t), h + 2 * (o + t)}
+	if r.y < lo {
+		r.h -= lo - r.y
+		r.y = lo
+	}
+	if r.y + r.h > hi {r.h = hi - r.y}
+	if r.h <= 2 * t {return} // nothing left to ring
+	// The control's radius + 2 is the ring's INNER edge; the stroke is measured
+	// in from the outer one.
+	return r, t, radius + o + t if radius > 0 else 0, true
+}

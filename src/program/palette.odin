@@ -200,6 +200,8 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Menu_First, .Menu_Last,
 	     // The footer's keyboard verbs, likewise; Footer_Focus stays listed.
 	     .Footer_Prev, .Footer_Next, .Footer_Activate, .Footer_Leave,
+	     // The focus regions' verbs, likewise; Region_Next (F6) stays listed.
+	     .Region_Leave, .Region_Item_Prev, .Region_Item_Next, .Region_Activate,
 	     // The Apps key's verb: opens a menu at the caret, which from the palette
 	     // would be a menu opened where the user is not looking.
 	     .Context_Menu,
@@ -1073,6 +1075,7 @@ palette_note_used :: proc(p: ^Palette, cmd: Command_Id) {
 // Run the selected result (or the goto target), then close.
 palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	p := &app.palette
+	app.focus = {} // a result run from the palette leaves the title row's focus (§18.2)
 	switch p.mode {
 	case .Commands:
 		if p.selected < len(p.results) {

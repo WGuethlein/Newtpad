@@ -99,6 +99,8 @@ $runs += [pscustomobject]@{ Name = "2:findtest"; File = $Exe; Args = @($txt, "fi
 if (-not $NoSelftest) {
 	$py = (Get-Command python -ErrorAction SilentlyContinue).Source
 	$runs += [pscustomobject]@{ Name = "drive:selftest"; File = $py; Args = @((Join-Path $Root "tools\drive\selftest.py")) }
+	# High contrast, read from the pixels of hidden driven frames (HANDOFF 6ep).
+	$runs += [pscustomobject]@{ Name = "drive:hcseam"; File = $py; Args = @((Join-Path $Root "tools\drive\hcseamtest.py")) }
 }
 
 if ($Parity) {
@@ -138,6 +140,7 @@ foreach ($r in $runs) {
 	$se = $p.StandardError.ReadToEndAsync()
 	$limit = $TimeoutSec
 	if ($r.Name -eq "drive:selftest") { $limit = [Math]::Max($TimeoutSec, 1800) }
+	if ($r.Name -eq "drive:hcseam") { $limit = [Math]::Max($TimeoutSec, 1200) }
 	if ($r.Name -eq "parity:obsidian") { $limit = [Math]::Max($TimeoutSec, 900) }
 	$timedOut = -not $p.WaitForExit($limit * 1000)
 	if ($timedOut) { try { $p.Kill() } catch {}; $p.WaitForExit(5000) | Out-Null }

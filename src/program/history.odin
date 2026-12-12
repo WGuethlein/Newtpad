@@ -132,6 +132,7 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 		col := g_theme[.Text_Primary]
 		if i > cur {col = g_theme[.Text_Muted]}
 		if i == cur {col = g_theme[.Accent_Text]} // where the document is: state, so the accent
+		col = on_hover(i == app.history.sel, col) // the selected row's fill is Highlight in high contrast
 		// The marker in its own column (it was two monospace cells of "▸ " or
 		// "  "), so the labels line up whether or not a row carries it.
 		by := chrome_baseline(t, y, HISTORY_ROW, UI_SMALL_PX)

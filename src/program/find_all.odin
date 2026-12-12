@@ -45,7 +45,7 @@ find_scope :: proc(app: ^App) -> Find_Scope {
 // thing the chips exist to prevent).
 find_all_toggle :: proc(app: ^App) -> bool {
 	if !find_scope(app).offered {
-		app_note(app, "[ALL TABS NEEDS A SECOND TAB]")
+		app_note(app, "Find in all tabs needs a second tab.")
 		return false
 	}
 	app.find_all = !app.find_all

@@ -1205,7 +1205,7 @@ Menu_Target :: struct {
 // What a pick says when its target has gone: a reload, an edit, a close or a
 // query change since the menu opened. Never a silent no-op, and never "act on
 // whatever is there now".
-MENU_TARGET_STALE_NOTE :: "[THE MENU'S TARGET CHANGED - right-click again]"
+MENU_TARGET_STALE_NOTE :: "The text under the menu changed. Right-click again."
 
 // The editor text's menu (spec §4). Fixed skeleton: Cut and Copy grey without a
 // selection rather than disappearing. Cut from the list on purpose (principle 3):
@@ -1499,6 +1499,10 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 	if !command_keeps_menu_open(it.cmd) {menu_close(app)}
 	app.menu.ctx_payload = it.payload
 	if it.cmd == .None {return}
+	// A command picked off a menu that a focused title opened: the keys go where
+	// the command leaves them (the text, a new tab), not back to the title row.
+	// Esc out of the menu runs nothing and keeps the title's focus (§18.2).
+	if it.cmd != .Menu_Sub && !command_keeps_menu_open(it.cmd) {app.focus = {}}
 	if from_ctx && command_table[it.cmd].target == .Active && menu_surface_on_doc(app.menu.target.surface) {
 		// "Name the word" (spec §6.5): with no selection, Find and Show only
 		// matching lines act on the word their label names -- the target's
@@ -1521,7 +1525,7 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 		if g, is_g := app.menu.target.v.(Gutter_Target); is_g && it.cmd == .Bookmark_Toggle {
 			d, _, _ := menu_target_doc(app)
 			if _, ok := doc_bookmark_toggle_at(d, g.line_start); !ok {
-				app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
+				app_note(app, "Bookmarks are not available here. The line is too far into a very large file.")
 			}
 			return
 		}
@@ -1531,7 +1535,7 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 		if f, is_f := app.menu.target.v.(Filter_Row_Target); is_f && it.cmd == .Bookmark_Toggle {
 			d, _, _ := menu_target_doc(app)
 			if _, ok := doc_bookmark_toggle_at(d, f.line_start); !ok {
-				app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
+				app_note(app, "Bookmarks are not available here. The line is too far into a very large file.")
 			}
 			return
 		}
@@ -2609,6 +2613,14 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 		in_.kind = .Below
 		in_.anchor = app.menu.sel_box
 		in_.cap_h = MENU_MAX_ROWS * MENU_ITEM_H
+		// The panel stays in the sheet. It is at least 220 wide, wider than most
+		// select boxes, and a box at the body's right edge (Editor > Links) put
+		// its panel past the sheet's edge. Where it does not fit from the box's
+		// left, its right edge goes to the box's right edge.
+		if SL, _ := sheet_layout_for(app, t, width, height); SL.shown {
+			S, b := SL.sheet, app.menu.sel_box
+			in_.work = {S.x, 0, min(S.x + S.w, b.x + b.w + mm.edge) - S.x, height}
+		}
 	} else if app.menu.ctx {
 		in_.kind = .Point
 		in_.anchor = {app.menu.ctx_x, app.menu.ctx_y, 0, 0}

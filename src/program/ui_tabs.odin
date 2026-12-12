@@ -64,12 +64,13 @@ CAPTION_GLYPH_96 :: f32(10)
 // The drag distance that makes a held tab a reorder (UI spec §4.4).
 TAB_DRAG_THRESHOLD_96 :: f32(4)
 
-// The keyboard focus ring: 2px in Focus_Ring, 1px outside the element, matching
-// its radius. UI spec 18 asks for "one implementation, everywhere… drawn as one
-// SDF instance with an annular parameter". It was four edge quads until Hearth
-// batch 1 added Quad.stroke; it is that one instance now.
+// The keyboard focus ring: 2px in Focus_Ring, 2px outside the element, its
+// radius + 2 (UI spec §18.2; the offset was 1px until Hearth batch 9b). "One
+// implementation, everywhere… drawn as one SDF instance with an annular
+// parameter". It was four edge quads until Hearth batch 1 added Quad.stroke; it
+// is that one instance now. focus_ring_rect (focus.odin) is its geometry.
 //
-// Drawn OUTSIDE the element (spec's 1px offset), so it never eats into the
+// Drawn OUTSIDE the element, so it never eats into the
 // element's own content box and cannot shift what is inside it.
 // `bound_lo`/`bound_hi` clamp the ring vertically to the surface it sits in.
 //
@@ -80,20 +81,11 @@ TAB_DRAG_THRESHOLD_96 :: f32(4)
 // took it for a highlighting bug, which is a fair reading of an accent line
 // appearing where nothing was focused.
 focus_ring_draw :: proc(dl: ^rd.Draw_List, x, y, w, h, radius: f32, bound_lo: f32 = 0, bound_hi: f32 = 1e9) {
-	t := max(1, sx(2)) // 2px, and never scaled away
-	o := hairline() // the 1px offset
-	col := g_theme[.Focus_Ring]
-	rx, ry := x - o - t, y - o - t
-	rw, rh := w + 2 * (o + t), h + 2 * (o + t)
-	if ry < bound_lo {
-		rh -= bound_lo - ry
-		ry = bound_lo
-	}
-	if ry + rh > bound_hi {rh = bound_hi - ry}
-	if rh <= 2 * t {return} // nothing left to ring
+	r, t, rad, ok := focus_ring_rect(x, y, w, h, radius, bound_lo, bound_hi)
+	if !ok {return}
 	// ONE instance since Hearth batch 1: the rect pipeline's stroke term draws
 	// the ring (UI spec §18.2, §19.1), where it used to take four edge quads.
-	rd.rect(dl, {pos = {rx, ry}, size = {rw, rh}, color = col, radius = {radius, radius, radius, radius}, stroke = t})
+	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Focus_Ring], radius = {rad, rad, rad, rad}, stroke = t})
 }
 
 // The row's sizes at this window's DPI. The caption buttons' width is the
@@ -486,12 +478,14 @@ CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
 caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, win_active: bool, restored := false) {
 	is_close := kind == .Close
 	if hovered {
-		col := CAPTION_CLOSE_HOVER if is_close else g_theme[.Bg_Hover]
+		// High contrast: COLOR_HIGHLIGHT for the close button too, not the red (§17.2).
+		col := CAPTION_CLOSE_HOVER if is_close && !g_high_contrast else g_theme[.Bg_Hover]
 		rd.rects(dl, []plat.Quad{{pos = {r.x, r.y}, size = {r.w, r.h}, color = col}})
 	}
 	// Inactive window: the glyphs recede to Text_Muted (UI spec §4.1).
 	fg := g_theme[.Text_Secondary] if win_active else g_theme[.Text_Muted]
 	if hovered && is_close {fg = {1, 1, 1, 1}}
+	fg = on_hover(hovered, fg)
 	// LINE ICONS (UI spec §2.6), a 10 px box at stroke max(1, round(s)).
 	box := sx(CAPTION_GLYPH_96)
 	id: ui.Icon_Id
@@ -646,15 +640,16 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		} else if hovered {
 			rrect(dl, c, g_theme[.Bg_Hover], R_TAB)
 		}
-		if active && app.kbd_tab_focus {
-			focus_ring_draw(dl, c.x, c.y, c.w, c.h, R_TAB, 0, B.row.h)
-		}
+		// (The keyboard ring on a card is focus_ring_pass's, not this draw's.)
 		// Text_Secondary for the inactive label, NOT Text_Dim. Text_Dim is the
 		// disabled-only tier, and an inactive tab is not disabled: it is a document
 		// you can click, carrying the filename you are looking for.
 		fg := g_theme[.Text_Primary] if (active || dragged) && act else sec
 		if (active || dragged) && !act {fg = g_theme[.Text_Secondary]}
-		chrome_text(dl, v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, fg)
+		// on_fill: the card under the label and the slot is the hover fill (Highlight
+		// in high contrast), so what is drawn on it is HighlightText (§17.2).
+		on_fill := hovered && !active && !dragged
+		chrome_text(dl, v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, on_hover(on_fill, fg))
 
 		// The close slot. Dirty: the 7 px Accent dot, on every dirty tab, active or
 		// not -- and the × instead while the pointer is on the slot (Notepad's
@@ -666,10 +661,10 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 			if slot_hot {rrect(dl, s, g_theme[.Bg_Press], sx(MENU_TITLE_RADIUS_96))}
 			xc := g_theme[.Text_Muted]
 			if slot_hot {xc = g_theme[.Text_Primary]} else if active && !act {xc = g_theme[.Text_Muted]} // inactive window (§4.1); Text_Dim is disabled-only
-			icon_in(dl, .Close, s, sx(TAB_CLOSE_ICON_96), xc)
+			icon_in(dl, .Close, s, sx(TAB_CLOSE_ICON_96), on_hover(slot_hot || on_fill, xc))
 		} else if d.modified {
 			dot := v.parts.dot
-			rrect(dl, dot, g_theme[.Accent], dot.w * 0.5)
+			rrect(dl, dot, on_hover(on_fill, g_theme[.Accent]), dot.w * 0.5)
 		}
 	}
 
@@ -678,8 +673,8 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	if B.over_on {
 		o := B.over
 		rrect(dl, o, g_theme[.Bg_Press] if hot.kind == .Overflow else g_theme[.Bg_Hover], R_TITLE)
-		chrome_text(dl, fmt.tprintf("+%d", B.hidden), B.over_tx, chrome_baseline(text, o.y, o.h, UI_PX), UI_PX, sec)
-		icon_in(dl, .Chevron, B.over_chev, B.over_chev.w, sec)
+		chrome_text(dl, fmt.tprintf("+%d", B.hidden), B.over_tx, chrome_baseline(text, o.y, o.h, UI_PX), UI_PX, on_hover(true, sec))
+		icon_in(dl, .Chevron, B.over_chev, B.over_chev.w, on_hover(true, sec))
 	}
 	if B.plus_on {
 		if hot.kind == .Plus {rrect(dl, B.plus, g_theme[.Bg_Hover], R_TITLE)}

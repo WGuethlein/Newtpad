@@ -4251,7 +4251,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				// the column's alignment on the next frame.
 				tx := table_cell_text_x(col)
 				val := string(doc.table_edit_buf[:])
-				plat.text_draw(gfx, text, val, tx, table_row_baseline_y(px, er), px, g_theme[.Text_Bright], .Doc)
+				plat.text_draw(gfx, text, val, tx, table_row_baseline_y(px, er), px, on_hover(true, g_theme[.Text_Bright]), .Doc)
 				// col0 = 0: the edit buffer IS the fragment, drawn from `tx` on
 				// the line above, and the caret offsets from that same x.
 				caret_cells := plat.text_cells(text, doc.table_edit_buf[:doc.table_edit_caret], 0, .Doc)
@@ -4730,15 +4730,15 @@ table_cell_refusal_note :: proc(why: Table_Cell_Refusal) -> string {
 	switch why {
 	case .None:
 	case .Open_Field:
-		return "[THIS CELL CONTINUES ON THE NEXT LINE - edit it in the text view]"
+		return "This cell continues on the next line. Edit it in the text view."
 	case .Line_Too_Long:
-		return fmt.tprintf("[THIS ROW IS LONGER THAN %d BYTES - edit it in the text view]", RENDER_LINE_CAP)
+		return fmt.tprintf("This row is longer than %d bytes. Edit it in the text view.", RENDER_LINE_CAP)
 	case .Continuation:
-		return "[THIS ROW CONTINUES A MULTI-LINE RECORD - edit it in the text view]"
+		return "This row continues a multi-line record. Edit it in the text view."
 	case .Quote_Pending:
-		return "[STILL CHECKING EARLIER ROWS FOR MULTI-LINE RECORDS - try again]"
+		return "Still checking earlier rows for multi-line records. Try again in a moment."
 	case .Quote_Unknown:
-		return "[THIS ROW CANNOT BE CHECKED FOR MULTI-LINE RECORDS - edit it in the text view]"
+		return "This row cannot be checked for multi-line records. Edit it in the text view."
 	}
 	return ""
 }
@@ -5478,22 +5478,22 @@ table_undo_note :: proc(r: Table_Undo_Result) -> string {
 		switch d {
 		case .Kept:
 		case .Too_Large:
-			return fmt.tprintf("THE FILE IS OVER %d ROWS", TABLE_SORT_MAX)
+			return fmt.tprintf("the file is over %d rows", TABLE_SORT_MAX)
 		case .Column_Gone:
-			return "ITS COLUMN IS GONE"
+			return "its column is gone"
 		case .No_Rows:
-			return "NO ROWS TO APPLY IT TO"
+			return "there are no rows to apply it to"
 		}
 		return ""
 	}
 	switch {
 	case r.sort != .Kept && r.filter != .Kept:
-		if r.sort == r.filter {return fmt.tprintf("[UNDONE - SORT AND FILTER DROPPED: %s]", why(r.sort))}
-		return fmt.tprintf("[UNDONE - SORT DROPPED: %s; FILTER DROPPED: %s]", why(r.sort), why(r.filter))
+		if r.sort == r.filter {return fmt.tprintf("Undone. The sort and the filter were removed: %s.", why(r.sort))}
+		return fmt.tprintf("Undone. The sort was removed: %s. The filter was removed: %s.", why(r.sort), why(r.filter))
 	case r.sort != .Kept:
-		return fmt.tprintf("[UNDONE - SORT DROPPED: %s]", why(r.sort))
+		return fmt.tprintf("Undone. The sort was removed: %s.", why(r.sort))
 	case r.filter != .Kept:
-		return fmt.tprintf("[UNDONE - FILTER DROPPED: %s]", why(r.filter))
+		return fmt.tprintf("Undone. The filter was removed: %s.", why(r.filter))
 	}
 	return ""
 }

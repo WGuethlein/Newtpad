@@ -295,17 +295,17 @@ select_next_note :: proc(r: Select_Next_Result) -> string {
 	switch r {
 	case .Selected_Word, .Found:
 	case .Wrapped:
-		return "[SELECT NEXT WRAPPED TO THE TOP]"
+		return "Select Next went back to the top."
 	case .Only_One:
-		return "[NO OTHER OCCURRENCE]"
+		return "No other occurrence."
 	case .No_Word:
-		return "[NO WORD AT THE CARET]"
+		return "No word at the caret."
 	case .Too_Long:
-		return fmt.tprintf("[SELECT NEXT REFUSED - the selection is over %d bytes]", SELECT_NEXT_MAX)
+		return fmt.tprintf("Select Next was not done. The selection is over %d bytes.", SELECT_NEXT_MAX)
 	case .Gave_Up:
-		return fmt.tprintf("[NO NEXT OCCURRENCE IN %d MB - use Find (Ctrl+F)]", SELECT_NEXT_SCAN_MAX / (1024 * 1024))
+		return fmt.tprintf("No next occurrence in the next %d MB. Use Find (Ctrl+F).", SELECT_NEXT_SCAN_MAX / (1024 * 1024))
 	case .Faulted:
-		return "[SELECT NEXT REFUSED - the file changed on disk while it was being read]"
+		return "Select Next was not done. The file changed on disk while it was read."
 	}
 	return ""
 }

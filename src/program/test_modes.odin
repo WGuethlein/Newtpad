@@ -5736,7 +5736,7 @@ when NEWTPAD_TESTS {
 			d.find.truncated = true
 			note := filter_copy_notice(d, 7)
 			banner := filter_banner_text(d)
-			li_chk(&bad, strings.contains(note, "match limit") && strings.contains(note, "7 LINES"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
+			li_chk(&bad, strings.contains(note, "match limit") && strings.contains(note, "7 lines"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
 			li_chk(&bad, strings.contains(banner, "+ lines") && strings.contains(banner, "match limit"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
 			d.find.truncated = false
 			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+ lines"),fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
@@ -6144,7 +6144,7 @@ when NEWTPAD_TESTS {
 			append(&d.bookmarks, strings.index(src, "row 7 plain"))
 			k.app.notice = ""
 			command_dispatch(.Bookmark_Cycle, {}, &k.app, &win, t, 20)
-			li_chk(bad, d.fsel.caret == m20 && strings.contains(k.app.notice, "NO BOOKMARKS"), fmt.tprintf("with marks only on hidden lines, F2 says so and moves nothing (%q)", k.app.notice))
+			li_chk(bad, d.fsel.caret == m20 && strings.contains(k.app.notice, "No bookmarks"), fmt.tprintf("with marks only on hidden lines, F2 says so and moves nothing (%q)", k.app.notice))
 		}
 
 		// Ctrl+G's `:N` (the Goto_Line decision): a listed line moves the filter
@@ -6936,14 +6936,14 @@ when NEWTPAD_TESTS {
 		// The refusals, each naming the way out, and nothing flipped.
 		d.table = true
 		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
-		li_chk(bad, !d.field_wrap && a.notice == "[FIELD WRAP DOESN'T APPLY IN TABLE VIEW - press Ctrl+T]", fmt.tprintf("refused in table view (%q)", a.notice))
+		li_chk(bad, !d.field_wrap && a.notice == "Field wrap does not apply in the table view. Press Ctrl+T to go back to the text.", fmt.tprintf("refused in table view (%q)", a.notice))
 		d.table = false
 		d.md_mode = .Preview
 		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
-		li_chk(bad, !d.field_wrap && a.notice == "[FIELD WRAP DOESN'T APPLY IN MARKDOWN PREVIEW - press Ctrl+M]", fmt.tprintf("refused in Markdown Preview (%q)", a.notice))
+		li_chk(bad, !d.field_wrap && a.notice == "Field wrap does not apply in Read. Press Ctrl+M to change the view.", fmt.tprintf("refused in Markdown Preview (%q)", a.notice))
 		d.md_mode = .Split
 		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
-		li_chk(bad, !d.field_wrap && a.notice == "[MARKDOWN SPLIT ALWAYS WRAPS - press Ctrl+M to leave it]", fmt.tprintf("refused in Markdown Split (%q)", a.notice))
+		li_chk(bad, !d.field_wrap && a.notice == "Split always wraps. Press Ctrl+M to leave it.", fmt.tprintf("refused in Markdown Split (%q)", a.notice))
 		d.md_mode = .Off
 		// Column selection refuses as under wrap (doc_wraps).
 		d.field_wrap = true
@@ -6954,11 +6954,11 @@ when NEWTPAD_TESTS {
 		// from here switches to word wrap, which refuses again.
 		a.notice = ""
 		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
-		li_chk(bad, a.notice == "[COLUMN SELECT NEEDS FIELD WRAP OFF - press Ctrl+Alt+Z]", fmt.tprintf("the refusal note names Ctrl+Alt+Z (%q)", a.notice))
+		li_chk(bad, a.notice == "Column selection needs field wrap off. Press Ctrl+Alt+Z.", fmt.tprintf("the refusal note names Ctrl+Alt+Z (%q)", a.notice))
 		d.wrap = true
 		a.notice = ""
 		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
-		li_chk(bad, a.notice == "[COLUMN SELECT NEEDS WRAP OFF - press Ctrl+Alt+Z, then Alt+Z]" && !d.block, fmt.tprintf("with word wrap underneath, it names both keys (%q)", a.notice))
+		li_chk(bad, a.notice == "Column selection needs field wrap and word wrap off. Press Ctrl+Alt+Z, then Alt+Z." && !d.block, fmt.tprintf("with word wrap underneath, it names both keys (%q)", a.notice))
 		d.wrap = false
 		// The View menu: both rows, never both checked.
 		fwrow, wrow: Menu_Item
@@ -7958,7 +7958,7 @@ when NEWTPAD_TESTS {
 			unread := 0
 			s, res, lines = filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator, &unread)
 			note := filter_copy_notice(doc, lines, unread)
-			li_chk(bad, res == .Ok && strings.count(s, "\r\n--\r\n") == 1 && unread == 2 && note == fmt.tprintf("[COPIED %d LINES - 2 lines too long to show were left out]", lines), fmt.tprintf("copy across two unread lines: one `--`, %d unread, notice %q", unread, note))
+			li_chk(bad, res == .Ok && strings.count(s, "\r\n--\r\n") == 1 && unread == 2 && note == fmt.tprintf("Copied %d lines. 2 lines too long to show were left out.", lines), fmt.tprintf("copy across two unread lines: one `--`, %d unread, notice %q", unread, note))
 			// Ctrl+A covers every row, context included.
 			filter_select_all(doc)
 			s, res, lines = filter_sel_text(doc, FILTER_COPY_MAX, context.temp_allocator)
@@ -14674,7 +14674,7 @@ when NEWTPAD_TESTS {
 		eok, _, _, _, _, _ := table_cell_at_index(d, 0, 1, 16, &why)
 		li_chk(bad, !eok && why == .Open_Field, fmt.tprintf("row 0 col 1 refuses as Open_Field (ok %v, why %v)", eok, why))
 		note := table_cell_refusal_note(why)
-		li_chk(bad, strings.contains(note, "CONTINUES ON THE NEXT LINE"), fmt.tprintf("...and the click path has a notice to show: %q", note))
+		li_chk(bad, strings.contains(note, "continues on the next line"), fmt.tprintf("...and the click path has a notice to show: %q", note))
 		li_chk(bad, ce_body(d) == src && !d.modified && !d.table_editing, "...and nothing was opened or written")
 		// The closed field before it on the same line is still an ordinary cell.
 		ce_untouched(bad, d, 0, 0, "a", "the closed field beside it")
@@ -14734,7 +14734,7 @@ when NEWTPAD_TESTS {
 		}
 		eok1, _, _, _, _, _ := table_cell_at_index(d, 1, 0, 16, &why)
 		li_chk(bad, !eok1 && why == .Line_Too_Long, fmt.tprintf("...and its continuation row refuses too (ok %v, why %v)", eok1, why))
-		li_chk(bad, strings.contains(table_cell_refusal_note(.Line_Too_Long), "TEXT VIEW") || strings.contains(table_cell_refusal_note(.Line_Too_Long), "text view"), "...with a notice")
+		li_chk(bad, strings.contains(table_cell_refusal_note(.Line_Too_Long), "text view"), "...with a notice")
 		li_chk(bad, ce_body(d) == src && !d.modified, "...and nothing was written")
 		eok2, _, _, _, _, val2 := table_cell_at_index(d, 2, 0, 16, &why)
 		li_chk(bad, eok2 && val2 == "e" && why == .None, fmt.tprintf("a line of EXACTLY the cap is an ordinary row (ok %v, val %q, why %v)", eok2, val2, why))
@@ -14963,7 +14963,7 @@ when NEWTPAD_TESTS {
 			// Visible row 1 is `line2",c`: the second line of record `a,"line1\nline2",c`.
 			ce_refuses(bad, d, 1, 0, .Continuation, "A: `line2\"` (the cell the reviewer edited)")
 			ce_refuses(bad, d, 1, 1, .Continuation, "A: and the `c` beside it")
-			li_chk(bad, strings.contains(table_cell_refusal_note(.Continuation), "CONTINUES A MULTI-LINE RECORD"), fmt.tprintf("A: the click path's notice says why (%q)", table_cell_refusal_note(.Continuation)))
+			li_chk(bad, strings.contains(table_cell_refusal_note(.Continuation), "continues a multi-line record"), fmt.tprintf("A: the click path's notice says why (%q)", table_cell_refusal_note(.Continuation)))
 			// The reviewer's keystrokes: with no edit open they reach no cell at all.
 			key_route(&a, d, plat.Key_Event{key = .Backspace}, 16)
 			li_chk(bad, ce_body(d) == src && !d.modified, fmt.tprintf("A: the file is byte-identical (%q)", ce_body(d)))
@@ -15147,7 +15147,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, ce_body(d) == src && !d.table_editing, "step: a Pending ask writes and opens nothing")
 		}
 		li_chk(bad, asks >= 5 && asks <= 7, fmt.tprintf("step: it took ceil(2.8 KB / 512) asks, each extending the scan by one step (%d)", asks))
-		li_chk(bad, strings.contains(table_cell_refusal_note(.Quote_Pending), "STILL CHECKING"), "step: Pending has its own notice")
+		li_chk(bad, strings.contains(table_cell_refusal_note(.Quote_Pending), "Still checking"), "step: Pending has its own notice")
 		// The cap: a fresh carry, with the row past it. Refused, not guessed -- and the
 		// row IS a continuation, so a cap that answered "not in a quote" opens it.
 		table_quote_invalidate(d, 0)
@@ -15156,7 +15156,7 @@ when NEWTPAD_TESTS {
 		ce_refuses(bad, d, 401, 0, .Quote_Unknown, "cap: `m2\",y` past the cap", ROWS)
 		ce_refuses(bad, d, 402, 0, .Quote_Unknown, "cap: and the ordinary row after it", ROWS)
 		ce_untouched(bad, d, 10, 0, "r010", "cap: a row inside the cap still opens")
-		li_chk(bad, strings.contains(table_cell_refusal_note(.Quote_Unknown), "CANNOT BE CHECKED"), "cap: Unknown has its own notice")
+		li_chk(bad, strings.contains(table_cell_refusal_note(.Quote_Unknown), "cannot be checked"), "cap: Unknown has its own notice")
 	}
 
 	// The scan's cost, measured -- the number the step is chosen against (HANDOFF
@@ -15559,7 +15559,7 @@ when NEWTPAD_TESTS {
 		// is the file's terminator, not a row (table_is_row_start).
 		li_chk(bad, got == "a,1|b,2",fmt.tprintf("...so the grid shows every row, not none (%q)", got))
 		want := table_undo_note({filter = .Column_Gone})
-		li_chk(bad, a.notice == want && strings.contains(want, "COLUMN IS GONE"), fmt.tprintf("...and the notice says the column is gone (%q)", a.notice))
+		li_chk(bad, a.notice == want && strings.contains(want, "column is gone"), fmt.tprintf("...and the notice says the column is gone (%q)", a.notice))
 		// Each reason has its own text.
 		notes := [?]string {
 			table_undo_note({sort = .Too_Large}),
@@ -15825,7 +15825,7 @@ when NEWTPAD_TESTS {
 			command_dispatch(.Format_Document, {}, &a, nil, &t, 10)
 			got := body(d)
 			chk(&bad, strings.contains(got, "a {\n") && strings.contains(got, "color: red"), fmt.tprintf("a .css is formatted as CSS (%q)", got))
-			chk(&bad, strings.contains(a.notice, "FORMATTED"), fmt.tprintf("...and says so (%q)", a.notice))
+			chk(&bad, strings.contains(a.notice, "Formatted"), fmt.tprintf("...and says so (%q)", a.notice))
 		}
 		{
 			a: App
@@ -15860,7 +15860,7 @@ when NEWTPAD_TESTS {
 			before := body(d)
 			command_dispatch(.Format_Document, {}, &a, nil, &t, 10)
 			chk(&bad, body(d) == before, "prose is left alone entirely")
-			chk(&bad, strings.contains(a.notice, "NOTHING TO FORMAT"), fmt.tprintf("...and says it did not recognise it (%q)", a.notice))
+			chk(&bad, strings.contains(a.notice, "Nothing to format"), fmt.tprintf("...and says it did not recognise it (%q)", a.notice))
 		}
 
 		fmt.println("-- who is offered the command, and the keybind --")
@@ -16726,7 +16726,7 @@ when NEWTPAD_TESTS {
 			live := 0
 			for x in a.docs {if x != nil {live += 1}}
 			li_chk(&bad, len(a.docs) > slot && a.docs[slot] == fresh && live == 3, fmt.tprintf("Close Tab refuses: the newcomer in the reused slot survives (%d tabs)", live))
-			li_chk(&bad, strings.contains(a.notice, "TARGET CHANGED"), fmt.tprintf("...and says so (%q)", a.notice))
+			li_chk(&bad, strings.contains(a.notice, "Right-click again"), fmt.tprintf("...and says so (%q)", a.notice))
 		}
 
 		// (d) The selection moves under an open menu (the find worker's first merge
@@ -42907,7 +42907,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				ad.anchor = ad.cursor
 				command_dispatch(.Block_Extend_Down, {}, &a, &dummy, &t, 10)
 				noteG := a.notice
-				cNote := !block_active(ad) && strings.contains(noteG, "UNAVAILABLE HERE") && !strings.contains(noteG, "NEEDS WRAP OFF")
+				cNote := !block_active(ad) && strings.contains(noteG, "not available here") && !strings.contains(noteG, "needs word wrap off")
 				if !cNote {fail = true}
 				fmt.printfln("  %-6s beyond-cap refusal gets its own note, not the wrap-off one: notice=%q", "ok" if cNote else "FAIL", noteG)
 
@@ -44851,7 +44851,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				rcmd := resolve_key(.Right, false, true, .Editor) // Alt+Shift+Right
 				command_dispatch(rcmd, {.Right, false, true, true}, &wa, &wdummy, t, 10)
 				note = strings.clone(wa.notice)
-				ok = strings.contains(note, "WRAP OFF") && strings.contains(note, "Alt+Z") && !strings.contains(note, "SPLIT")
+				ok = strings.contains(note, "word wrap off") && strings.contains(note, "Alt+Z") && !strings.contains(note, "Split")
 				app_destroy(&wa)
 				return
 			}
@@ -44868,7 +44868,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				rcmd := resolve_key(.Right, false, true, .Editor) // Alt+Shift+Right
 				command_dispatch(rcmd, {.Right, false, true, true}, &sa, &sdummy, t, 10)
 				note = strings.clone(sa.notice)
-				ok = strings.contains(note, "SPLIT OFF") && strings.contains(note, "Ctrl+M") && !strings.contains(note, "Alt+Z")
+				ok = strings.contains(note, "in Split") && strings.contains(note, "Ctrl+M") && !strings.contains(note, "Alt+Z")
 				app_destroy(&sa)
 				return
 			}
@@ -47395,7 +47395,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					doc_debug_string(d) == before_text &&
 					d.enc == before_enc &&
 					d.modified == before_mod &&
-					strings.has_prefix(a.notice, "[REOPEN REFUSED")
+					strings.has_prefix(a.notice, "Could not reopen with that encoding")
 				fmt.printfln(
 					"  %-6s an over-cap reopen refuses and changes nothing: text=%q enc=%v modified=%v note=%q",
 					"ok" if refused else "FAIL",
@@ -47408,7 +47408,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// UTF-8 is not a transcode, so the cap does not apply to it.
 				command_dispatch(.Reopen_UTF8, {}, &a, &dummy, &t, 10)
-				allowed := d.enc == .UTF8 && doc_debug_string(d) == before_text && strings.has_prefix(a.notice, "[REOPENED AS")
+				allowed := d.enc == .UTF8 && doc_debug_string(d) == before_text && strings.has_prefix(a.notice, "Reopened as")
 				fmt.printfln(
 					"  %-6s the cap does not apply to Reopen as UTF-8: enc=%v text=%q note=%q",
 					"ok" if allowed else "FAIL",
@@ -47453,7 +47453,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				refused :=
 					doc_debug_string(d) == before_text &&
 					d.enc == before_enc &&
-					strings.has_prefix(a.notice, "[REOPEN REFUSED")
+					strings.has_prefix(a.notice, "Could not reopen with that encoding")
 				fmt.printfln(
 					"  %-6s a stamp reporting 0 does not get a really-large file past the cap: enc=%v note=%q",
 					"ok" if refused else "FAIL", d.enc, a.notice,
@@ -47486,7 +47486,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				d := app_active(&a)
 				os.remove(gone) // now unstattable, with the cap left at its real 64 MB
 				command_dispatch(.Reopen_CP1252, {}, &a, &dummy, &t, 10)
-				refused := d.enc == .UTF8 && strings.has_prefix(a.notice, "[REOPEN REFUSED")
+				refused := d.enc == .UTF8 && strings.has_prefix(a.notice, "Could not reopen with that encoding")
 				fmt.printfln(
 					"  %-6s an unstattable file is over the cap, not under it: enc=%v note=%q",
 					"ok" if refused else "FAIL", d.enc, a.notice,
@@ -48386,10 +48386,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_activate(&pk, 1)
 				delete(pk.notice);pk.notice = ""
 				command_dispatch(.Toggle_Table, {}, &pk, &pkw, &pkt, 10)
-				pk_chk(&bad, !db.table && strings.contains(pk.notice, "NO TABLE FOR PLAIN TEXT") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+T on Plain Text explains itself (%q)", pk.notice))
+				pk_chk(&bad, !db.table && strings.contains(pk.notice, "No table for Plain Text") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+T on Plain Text explains itself (%q)", pk.notice))
 				delete(pk.notice);pk.notice = ""
 				command_dispatch(.Toggle_Preview, {}, &pk, &pkw, &pkt, 10)
-				pk_chk(&bad, db.md_mode == .Off && strings.contains(pk.notice, "NO PREVIEW FOR PLAIN TEXT") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+M on Plain Text explains itself (%q)", pk.notice))
+				pk_chk(&bad, db.md_mode == .Off && strings.contains(pk.notice, "No preview for Plain Text") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+M on Plain Text explains itself (%q)", pk.notice))
 				os.remove(pa_path)
 				os.remove(pb_path)
 			}
@@ -51031,6 +51031,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "lineicontest" {
 			return mode_done("lineicontest", icon_test())
 		}
+		// Keyboard focus regions and the one ring (Hearth batch 9b; test_focus.odin).
+		if os.args[1] == "focustest" {
+			return mode_done("focustest", focus_test())
+		}
+		// Tooltips (Hearth batch 9b; test_tooltip.odin).
+		if os.args[1] == "tooltiptest" {
+			return mode_done("tooltiptest", tooltip_test())
+		}
+		// The empty tab's hint line (Hearth batch 9b; test_emptyhint.odin).
+		if os.args[1] == "emptyhinttest" {
+			return mode_done("emptyhinttest", empty_hint_test())
+		}
 		if os.args[1] == "metricstest" {
 			bad := 0
 			mt_chk :: proc(bad: ^int, ok: bool, label: string) {
@@ -52040,7 +52052,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sb_chk(&bad, info != nil && strings.contains(info.label, "6 lines") && strings.contains(info.label, " B"), fmt.tprintf("line count and size: one hover (%q)", info.label if info != nil else ""))
 					sb_chk(&bad, footer_cell_of(&R, .Enc) != nil && footer_cell_of(&R, .Eol) != nil && footer_cell_of(&R, .Tab) != nil, "encoding, line endings, tab width: one hover")
 					tsrc := #load("ui_tabs.odin", string)
-					sb_chk(&bad, strings.contains(tsrc, "} else if d.modified {") && strings.contains(tsrc, "g_theme[.Accent], dot.w * 0.5)"), "the dirty marker: the tab's Accent dot (it was ` *` on the count)")
+					sb_chk(&bad, strings.contains(tsrc, "} else if d.modified {") && strings.contains(tsrc, "g_theme[.Accent]), dot.w * 0.5)"), "the dirty marker: the tab's Accent dot (it was ` *` on the count)")
 					sd.modified = false
 					wrap, fwrap := false, false
 					for m in menus {
@@ -53446,7 +53458,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// which had happened.
 			ok3 :=
 				app_notice_active(&a) &&
-				strings.contains(a.notice, "[FOLDERS NOT OPENED") &&
+				strings.contains(a.notice, "not opened") &&
 				strings.contains(a.notice, "1 folder") &&
 				strings.contains(a.notice, "1 file")
 			fmt.printfln("  %-6s notice names folders and unreadable files separately: %q", "ok" if ok3 else "FAIL", a.notice)
@@ -54952,10 +54964,50 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for a, i in default_bindings {
 					for b, j in default_bindings {
 						if j <= i {continue}
-						if a.key == b.key && a.ctrl == b.ctrl && a.alt == b.alt && a.ctx == b.ctx {dup_pairs += 1}
+						if a.key == b.key && a.ctrl == b.ctrl && a.alt == b.alt && a.shift == b.shift && a.ctx == b.ctx {dup_pairs += 1}
 					}
 				}
 				chk(&bad, dup_pairs == 0, fmt.tprintf("no two default_bindings rows share a chord (%d duplicate pair(s) in %d rows)", dup_pairs, len(default_bindings)))
+
+				// --- the Shift bit (Hearth batch 9b) ----------------------------------
+				// A row with the bit answers only with Shift and wins there; a row
+				// without it answers with or without Shift, as every row always did.
+				// NO DEFAULT ROW SETS IT: which commands move to a Shift chord is the
+				// owner's decision, and this is what holds the table until then.
+				fmt.println("--- the Shift bit ---")
+				keymap_reset()
+				with_bit := 0
+				for b in default_bindings {if b.shift {with_bit += 1}}
+				chk(&bad, with_bit == 0, fmt.tprintf("no default row sets the Shift bit yet (%d do)", with_bit))
+				chk(&bad, resolve_key(.Tab, true, false, .Editor, true) == .Tab_Next && resolve_key(.Tab, true, false, .Editor, false) == .Tab_Next, "a row without the bit answers with and without Shift (Ctrl+Shift+Tab is still Tab_Next)")
+				{
+					saved := default_bindings
+					defer default_bindings = saved
+					default_bindings = []Binding {
+						{.K, true, false, .Editor, .Join_Lines, false},
+						{.K, true, false, .Editor, .Delete_Line, true},
+						{.D, true, false, .Editor, .Duplicate_Line, true},
+						{.G, true, false, .Editor, .Goto_Line, true},
+						{.F3, false, false, .Find, .Find_Step_Next, false},
+					}
+					got_s, got_n := resolve_key(.K, true, false, .Editor, true), resolve_key(.K, true, false, .Editor, false)
+					chk(&bad, got_s == .Delete_Line && got_n == .Join_Lines, fmt.tprintf("Ctrl+Shift+K is its own command beside Ctrl+K (%v / %v)", got_s, got_n))
+					chk(&bad, resolve_key(.D, true, false, .Editor, false) == .None && resolve_key(.D, true, false, .Editor, true) == .Duplicate_Line, "a row with the bit does not answer without Shift")
+					ka: App
+					menu_init(&ka.menu)
+					kd := new(Document)
+					kd^ = doc_from_content(make([]u8, 0), "", .UTF8)
+					app_activate(&ka, app_add(&ka, kd))
+					r := key_route(&ka, kd, plat.Key_Event{key = .K, ctrl = true, shift = true}, 20)
+					r2 := key_route(&ka, kd, plat.Key_Event{key = .K, ctrl = true}, 20)
+					app_destroy(&ka)
+					chk(&bad, r.cmd == .Delete_Line && r2.cmd == .Join_Lines, fmt.tprintf("the key route passes Shift to the lookup (%v / %v)", r.cmd, r2.cmd))
+					// (Not a writer: the find card refuses those whatever the chord.)
+					chk(&bad, resolve_key(.G, true, false, .Find, true) == .Goto_Line && resolve_key(.G, true, false, .Find, false) == .None, "the find card's fallback to the editor keymap carries Shift too")
+					c1, c2 := command_chord(.Delete_Line), command_chord(.Join_Lines)
+					chk(&bad, c1 == "Ctrl+Shift+K" && c2 == "Ctrl+K", fmt.tprintf("the menus teach each chord as it is pressed (%q, %q)", c1, c2))
+					chk(&bad, resolve_key(.F3, false, false, .Find, true) == .Find_Step_Next, "Shift+F3 still reaches the row that reads Shift in its action")
+				}
 
 				// --- reserved chords are refused --------------------------------------
 				// The escape hatch, so a bad file cannot be a one-way door: cancel,
@@ -55154,10 +55206,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					_ = os.write_entire_file(path, transmute([]u8)string("ctrl+t = Redo\nctrl+shift+k = Undo\nnonsense\n"))
 					reloaded := keymap_reload_if_active(&app_t, path)
 					chk(&bad, reloaded && resolve_key(.T, true, false, .Editor) == .Redo, fmt.tprintf("the good lines still take effect alongside the bad -> %v (want Redo)", resolve_key(.T, true, false, .Editor)))
-					chk(&bad, app_notice_active(&app_t) && strings.contains(app_t.notice, "2 LINES REFUSED"), fmt.tprintf("the refusals are reported in the app, not just the log: %q", app_t.notice))
+					chk(&bad, app_notice_active(&app_t) && strings.contains(app_t.notice, "2 lines refused"), fmt.tprintf("the refusals are reported in the app, not just the log: %q", app_t.notice))
 					_ = os.write_entire_file(path, transmute([]u8)string("ctrl+q = Frobnicate\n"))
 					keymap_reload_if_active(&app_t, path)
-					chk(&bad, strings.contains(app_t.notice, "1 LINE REFUSED"), fmt.tprintf("one line is singular: %q", app_t.notice))
+					chk(&bad, strings.contains(app_t.notice, "1 line refused"), fmt.tprintf("one line is singular: %q", app_t.notice))
 					// And a file with nothing wrong with it says nothing at all --
 					// a note on every save of keys.txt would be noise.
 					app_t.notice_started = {}
@@ -55772,7 +55824,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				defer app_destroy(&b)
 				b.settings = settings_default()
 				command_dispatch(cyc, {.F2, false, false, false}, &b, &dummy2, t, 10)
-				bm_chk(bad, app_notice_active(&b) && strings.contains(b.notice, "NO BOOKMARKS"), fmt.tprintf("F2 with no bookmarks posts a note: %q", b.notice))
+				bm_chk(bad, app_notice_active(&b) && strings.contains(b.notice, "No bookmarks"), fmt.tprintf("F2 with no bookmarks posts a note: %q", b.notice))
 			}
 
 			// The two cases above need real font metrics (visible_next decides wrap
@@ -56919,7 +56971,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// The note names the command the user actually ran. Posting "SORT" for
 				// Remove Duplicate Lines tells them a sort was refused for something
 				// they never asked for.
-				sl_chk(bad, !strings.contains(a.notice, "SORT"), fmt.tprintf("...and its note does not claim a SORT was refused: notice=%q", a.notice))
+				sl_chk(bad, !strings.contains(a.notice, "Sort"), fmt.tprintf("...and its note does not claim a SORT was refused: notice=%q", a.notice))
 			}
 			bad := 0
 			sl_asc(&bad)
@@ -57501,7 +57553,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					_ = os.write_entire_file(path, transmute([]u8)string("ERROR = Danger\nWARN = Neon_Pink\nrubbish\n"))
 					reloaded := rules_reload_if_active(&app_t, path)
 					ru_chk(bad, reloaded && len(g_rules.list) == 1, fmt.tprintf("the good lines still take effect alongside the bad: %d rule(s)", len(g_rules.list)))
-					ru_chk(bad, app_notice_active(&app_t) && strings.contains(app_t.notice, "2 LINES REFUSED"), fmt.tprintf("the refusals are reported in the app, not just the log: %q", app_t.notice))
+					ru_chk(bad, app_notice_active(&app_t) && strings.contains(app_t.notice, "2 lines refused"), fmt.tprintf("the refusals are reported in the app, not just the log: %q", app_t.notice))
 					// A duplicate is honoured, not refused, so it must NOT post
 					// a note -- telling someone a line was refused when it took
 					// effect sends them hunting for a mistake they did not make.

@@ -708,6 +708,11 @@ when NEWTPAD_TESTS {
 					continue
 				}
 				C := menu_chain(&g.h.text, &g.a, W, H)
+				// Inside the sheet: a panel wider than its box does not run past it.
+				if C.n > 0 && (C.L[0].x0 < L.sheet.x || C.L[0].x0 + C.L[0].w > L.sheet.x + L.sheet.w) {
+					sel_wrong += 1
+					fmt.printfln("  FAIL %v's panel %.0f..%.0f runs past the sheet %.0f..%.0f", ctl, C.L[0].x0, C.L[0].x0 + C.L[0].w, L.sheet.x, L.sheet.x + L.sheet.w)
+				}
 				// Below the box, or above it when it does not fit below (a menu panel's
 				// own rule, spec §6.2); never over it.
 				below := C.n > 0 && (C.L[0].y0 >= p.r.y + p.r.h - 1 || C.L[0].y0 + C.L[0].h <= p.r.y + 1)
@@ -731,7 +736,16 @@ when NEWTPAD_TESTS {
 				menu_close(&g.a)
 				sheet_close(&g.a)
 			}
-			st_chk(&bad, sel_wrong == 0, "a press on each select opens its panel under the box, and a row sets its key")
+			st_chk(&bad, sel_wrong == 0, "a press on each select opens its panel under the box and inside the sheet, and a row sets its key")
+			// About says which build this is.
+			{
+				sheet_open(&g.a, false)
+				sheet_section_set(&g.a, .About)
+				_, am := sheet_layout_for(&g.a, &g.h.text, W, H)
+				want := fmt.tprintf("Built %s.", build_date())
+				st_chk(&bad, am.n > 0 && strings.has_suffix(am.rows[0].desc, want) && len(build_date()) == 10 && strings.has_prefix(build_date(), "20"), fmt.tprintf("About names the version and the build date (%q)", am.rows[0].desc if am.n > 0 else ""))
+				sheet_close(&g.a)
+			}
 			bad += st_font_rows(g, W, H)
 			g.a.settings = settings_default()
 			g.a.settings.theme_name = "Dark"

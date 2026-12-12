@@ -306,7 +306,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_row(m, "Settings file", "settings.txt: every setting on this sheet, and some that change as you work.")
 		sm_part(m, .Settings_File, {kind = .Link, labels = one("Open settings file")})
 	case .About:
-		sm_row(m, "Newtpad " + NEWTPAD_VERSION, "A fast text editor for Windows.")
+		sm_row(m, "Newtpad " + NEWTPAD_VERSION, fmt.tprintf("A fast text editor for Windows. Built %s.", build_date()))
 		note := "Newtpad asks GitHub if there is a newer version."
 		if update_running(&app.update) {
 			note = "Checking…"
@@ -951,8 +951,13 @@ sheet_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: 
 	W, H := f32(window.width), f32(window.height)
 	mx, my := f32(window.mouse_x), f32(window.mouse_y)
 	L, m := sheet_layout_for(app, text, W, H)
+	// `h` is where the last press (or the drag) is: Window.mouse_x moves only then.
+	// The hover and the wheel are where the pointer is NOW. Until Hearth batch 9b
+	// the hover read `h`, so a row lit only where the last press had been.
 	h := ui.sheet_hit(L, mx, my)
-	st.hover = h
+	cx, cy := plat.window_cursor_client(window)
+	hov := ui.sheet_hit(L, f32(cx), f32(cy))
+	st.hover = hov
 	if st.thumb_drag {
 		if !window.mouse_down || !L.bar_on {
 			st.thumb_drag = false
@@ -972,8 +977,8 @@ sheet_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: 
 	if !st.thumb_drag && !st.field_drag && g_field_drag == .Sheet {g_field_drag = .None}
 	if window.scroll_delta != 0 {
 		on_list := false
-		if h.kind == .Part && m.ctl[h.row][h.part] == .Font_List {
-			p := L.rows[h.row].parts[h.part]
+		if hov.kind == .Part && m.ctl[hov.row][hov.part] == .Font_List {
+			p := L.rows[hov.row].parts[hov.part]
 			if len(m.fonts) > p.n_items {
 				on_list = true
 				st.font_first = clamp(p.first + window.scroll_delta * 3, 0, len(m.fonts) - p.n_items)
@@ -1027,7 +1032,7 @@ sheet_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (
 		mask: u64 = 0
 		for i in 0 ..< window.key_count {
 			ev := window.key_events[i]
-			c := resolve_key(ev.key, ev.ctrl, ev.alt, .Menu)
+			c := resolve_key(ev.key, ev.ctrl, ev.alt, .Menu, ev.shift)
 			if c == .None || !is_menu_cmd(c) {continue}
 			window.key_events[n] = ev
 			if (window.key_repeat >> u64(i)) & 1 != 0 {mask |= u64(1) << u64(n)}
@@ -1223,7 +1228,7 @@ sheet_seg_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, g: ui.Seg_Geo, labels: 
 			rr(dl, c, g_theme[.Bg_Hover], R6)
 		}
 		set := plat.Font_Set.UI_Semibold if on else plat.Font_Set.UI
-		col := g_theme[.Text_Primary] if on || i == hot else g_theme[.Text_Secondary]
+		col := on_hover(!on && i == hot, g_theme[.Text_Primary] if on || i == hot else g_theme[.Text_Secondary])
 		text_c(dl, t, labels[i] if i < len(labels) else "", c, px, col, set)
 		if focus && (on || (sel < 0 && i == 0)) {focus_ring_draw(dl, c.x, c.y, c.w, c.h, R6)}
 	}
@@ -1242,8 +1247,8 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 			rr(dl, g.knob, g_theme[.On_Accent], g.knob.h * 0.5)
 		} else {
 			rr(dl, g.track, g_theme[.Bg_Hover] if hot else g_theme[.Bg_Sunk], rad)
-			rr(dl, g.track, g_theme[.Control_Border], rad, hairline())
-			rr(dl, g.knob, g_theme[.Control_Border], g.knob.h * 0.5)
+			rr(dl, g.track, on_hover(hot, g_theme[.Control_Border]), rad, hairline())
+			rr(dl, g.knob, on_hover(hot, g_theme[.Control_Border]), g.knob.h * 0.5)
 		}
 		if focus {focus_ring_draw(dl, g.track.x, g.track.y, g.track.w, g.track.h, rad)}
 	case .Segments:
@@ -1254,8 +1259,8 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		if hot && cell == 0 && !m.lo[ri][k] {rd.rect(dl, {pos = {g.minus.x, g.minus.y}, size = {g.minus.w, g.minus.h}, color = g_theme[.Bg_Hover], radius = {R6, 0, 0, R6}})}
 		if hot && cell == 2 && !m.hi[ri][k] {rd.rect(dl, {pos = {g.plus.x, g.plus.y}, size = {g.plus.w, g.plus.h}, color = g_theme[.Bg_Hover], radius = {0, R6, R6, 0}})}
 		rr(dl, g.box, g_theme[.Border_Strong], R6, hairline())
-		text_c(dl, t, "−", g.minus, UI_ROW_PX, g_theme[.Text_Dim] if m.lo[ri][k] else g_theme[.Text_Primary])
-		text_c(dl, t, "+", g.plus, UI_ROW_PX, g_theme[.Text_Dim] if m.hi[ri][k] else g_theme[.Text_Primary])
+		text_c(dl, t, "−", g.minus, UI_ROW_PX, g_theme[.Text_Dim] if m.lo[ri][k] else on_hover(hot && cell == 0, g_theme[.Text_Primary]))
+		text_c(dl, t, "+", g.plus, UI_ROW_PX, g_theme[.Text_Dim] if m.hi[ri][k] else on_hover(hot && cell == 2, g_theme[.Text_Primary]))
 		text_c(dl, t, pin.labels[0] if len(pin.labels) > 0 else "", g.value, UI_PX, g_theme[.Text_Primary], .UI_Semibold)
 		if focus {focus_ring_draw(dl, g.box.x, g.box.y, g.box.w, g.box.h, R6)}
 	case .Select:
@@ -1265,7 +1270,7 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		rr(dl, g.box, g_theme[.Accent] if open else g_theme[.Border_Strong], R6, hairline())
 		v := pin.labels[0] if len(pin.labels) > 0 else ""
 		chrome_text(dl, chrome_text_fit(t, v, g.label.w, UI_PX), g.label.x, chrome_baseline(t, g.box.y, g.box.h, UI_PX), UI_PX, on_hover(hot || open, g_theme[.Text_Primary]))
-		icon_draw(dl, .Chevron, g.chevron.x, g.chevron.y, g.chevron.w, g_theme[.Text_Secondary])
+		icon_draw(dl, .Chevron, g.chevron.x, g.chevron.y, g.chevron.w, on_hover(hot || open, g_theme[.Text_Secondary]))
 		if focus {focus_ring_draw(dl, g.box.x, g.box.y, g.box.w, g.box.h, R6)}
 	case .Button, .Primary:
 		r := p.r
@@ -1274,7 +1279,7 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		rr(dl, r, fill, R6)
 		if !primary {rr(dl, r, g_theme[.Border_Strong], R6, hairline())}
 		set := plat.Font_Set.UI_Semibold if primary else plat.Font_Set.UI
-		text_c(dl, t, pin.labels[0] if len(pin.labels) > 0 else "", r, UI_PX, g_theme[.On_Accent] if primary else g_theme[.Text_Primary], set)
+		text_c(dl, t, pin.labels[0] if len(pin.labels) > 0 else "", r, UI_PX, g_theme[.On_Accent] if primary else on_hover(hot, g_theme[.Text_Primary]), set)
 		if focus {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6)}
 	case .Link:
 		r := p.r
@@ -1318,8 +1323,10 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 			} else if hot && cell == i {
 				rr(dl, {it.x + sx(2), it.y + sx(1), it.w - sx(4), it.h - sx(2)}, g_theme[.Bg_Hover], sx(4))
 			}
-			col := g_theme[.Text_Primary]
-			if on {icon_draw(dl, .Check, it.x + sx(10), it.y + (it.h - sx(16)) * 0.5, sx(16), g_theme[.Accent])}
+			// Both fills are COLOR_HIGHLIGHT in high contrast: the name and the check
+			// (Accent, the same colour as the fill there) go to HighlightText.
+			col := on_hover(on || (hot && cell == i), g_theme[.Text_Primary])
+			if on {icon_draw(dl, .Check, it.x + sx(10), it.y + (it.h - sx(16)) * 0.5, sx(16), on_hover(true, g_theme[.Accent]))}
 			chrome_text(dl, chrome_text_fit(t, name, it.w - sx(44), UI_PX), it.x + sx(34), chrome_baseline(t, it.y, it.h, UI_PX), UI_PX, col)
 		}
 		// How far through the list the window is, when it does not show it all.
@@ -1392,7 +1399,7 @@ fit_doc :: proc(t: ^plat.Text, s: string, w, px: f32) -> string {
 settings_file_edit :: proc(app: ^App) -> bool {
 	path, ok := settings_path()
 	if !ok {
-		app_note(app, "[SETTINGS.TXT NOT AVAILABLE - the settings folder could not be found]")
+		app_note(app, "settings.txt is not available. The settings folder could not be found.")
 		return false
 	}
 	settings_save(app.settings)

@@ -320,7 +320,7 @@ recent_remove :: proc(path: string) -> bool {return recent_update(path, false)}
 recent_open :: proc(app: ^App, path: string, missing_then: bool) {
 	if ex, _ := plat.path_exists(path); !ex {
 		recent_remove(path)
-		app_note(app, fmt.tprintf("[%s IS GONE - removed from Recent Files]", filepath.base(path)))
+		app_note(app, fmt.tprintf("%s is gone. It was removed from Recent Files.", filepath.base(path)))
 		return
 	}
 	if !app_open_path(app, path) {

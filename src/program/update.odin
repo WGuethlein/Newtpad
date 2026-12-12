@@ -338,7 +338,7 @@ update_start :: proc(app: ^App) {
 	u.th = thread.create_and_start_with_data(u, update_worker)
 	if u.th == nil {
 		intrinsics.atomic_store(&u.done, true)
-		app_note(app, "[COULD NOT CHECK FOR UPDATES]")
+		app_note(app, "Could not check for updates.")
 		base.log_error("update: could not start the worker thread")
 		return
 	}
@@ -391,7 +391,7 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 		// line and the distinction between "timed out" and "GitHub refused the
 		// request" is a diagnostic, not something to act on.
 		base.log_warn("update: could not check — %s", u.reason)
-		app_note(app, "[COULD NOT CHECK FOR UPDATES]")
+		app_note(app, "Could not check for updates.")
 	case .Idle:
 	// A reaped worker always set one of the three above; nothing to say.
 	}
