@@ -109,6 +109,8 @@ class Seam:
             "active": st["doc"]["slot"],
             "kind": st["doc"]["kind"],
             "view": st["doc"]["view"],
+            "md": st["doc"].get("md_mode"),
+            "table": st["doc"].get("table"),
             "menu": st["overlay"]["menu"]["active"],
             "palette": st["overlay"]["palette"]["active"],
             "find": st["overlay"].get("find", {}).get("active", False),
@@ -204,8 +206,12 @@ def assert_click(S, w, label):
         return True
     if eff == "switch":
         # A segment of the footer's Write / Split / Read or Text / Table switch.
-        check(all(d["cmd"] in ("Md_View_Set", "Toggle_Table") for d in disp),
-              "%s %s: a switch segment runs the view command (%r)" % (label, name, [d["cmd"] for d in disp]))
+        # The Text / Table switch's CURRENT segment does nothing (footer_activate);
+        # every other segment runs its command. `all` alone passed on a dead switch.
+        lab = w.get("label", "")
+        current = (lab == "Table" and before["doc"].get("table")) or (lab == "Text" and not before["doc"].get("table"))
+        ok = all(d["cmd"] in ("Md_View_Set", "Toggle_Table") for d in disp) and (current or len(disp) >= 1)
+        check(ok, "%s %s (%s): a switch segment runs the view command (%r)" % (label, name, lab, [d["cmd"] for d in disp]))
         return False
     if eff == "disabled":
         check(disp == [] and (ov["menu"]["open"] >= 0 or ov["menu"]["ctx"]),
@@ -388,12 +394,16 @@ def menus(S, label):
     return n
 
 
-def to_split(S):
-    """Ctrl+M cycles the .md view; press it until the view is Split."""
+def to_md(S, mode):
+    """Ctrl+M cycles the .md view; press it until the view is `mode`."""
     for _ in range(3):
-        if S.state("doc")["doc"]["md_mode"] == "split":
+        if S.state("doc")["doc"]["md_mode"] == mode:
             return
         S.key("ctrl+m")
+
+
+def to_split(S):
+    to_md(S, "split")
 
 
 ALL_PARTS = ("text", "edges", "menus", "find", "palette", "grid", "md", "close")
@@ -434,13 +444,23 @@ def run_size(exe, check, size, fx, parts=ALL_PARTS):
             total += menus(S, label)
             lap("menus")
 
+        def footer_hover():
+            # The footer's cells are numbered as laid out, and the pointer over the
+            # bar reveals the hover cells: rest it there so every lookup sees the
+            # same (revealed) layout, whatever the last click left behind.
+            S.send("mouse", op="move", x=W // 2, y=H - 4)
+            S.send("wait", frames=1)
+
         def each(prefix, what):
             base = S.snapshot()
+            prep = footer_hover if prefix == "status." else (lambda: None)
+            prep()
             names = [w["name"] for w in S.layout() if w["name"].startswith(prefix)]
             check(len(names) >= 1, "%s %s: %d widgets exposed" % (label, what, len(names)))
             n = 0
             for nm in names:
                 S.settle(base)
+                prep()
                 w = S.lmap().get(nm)
                 if w is None:
                     check(False, "%s %s: %s is gone after settling" % (label, what, nm))
@@ -494,6 +514,9 @@ def run_size(exe, check, size, fx, parts=ALL_PARTS):
                         assert_click(S, clr, label)
                         total += 1
                 S.settle(base)
+            # The footer OVER the grid: the grid's read-only swallow had no bottom
+            # bound and ate every footer press, the Text segment included (§6en).
+            total += each("status.", "the footer over the grid")
             lap("grid")
 
         # 5. Markdown Split: the column control, the divider, the preview bar.
@@ -503,6 +526,11 @@ def run_size(exe, check, size, fx, parts=ALL_PARTS):
             check(st["doc"]["md_mode"] == "split", "%s Ctrl+M reaches Split on the .md file (%r)" % (label, st["doc"]["md_mode"]))
             total += each("md.", "Markdown Split")
             total += each("vscroll.", "Markdown Split's scrollbars")
+            # The footer in Split and in Read (full Preview): §6en.
+            total += each("status.", "the footer in Split")
+            S.begin([fx["md"]], lambda: to_md(S, "preview"))
+            check(S.state("doc")["doc"]["md_mode"] == "preview", "%s Ctrl+M reaches Read on the .md file" % label)
+            total += each("status.", "the footer in Read")
             lap("markdown split")
 
         # 6. Close last: a fresh instance, its caption close button.

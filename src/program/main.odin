@@ -842,6 +842,10 @@ main :: proc() {
 		// on the text it covers. The card eats exactly its own box
 		// (ui.find_card_eats): one pixel outside it is the text's.
 		frame_find_press(&app, window, &text, &doc, srows)
+		// THE FOOTER takes its strip next, ahead of every content handler: the
+		// read-only swallow of a table grid, a full Preview and Split's preview half
+		// had no bottom bound and ate every press on the footer there (§6en).
+		doc = frame_footer_press(&app, window, &text, doc, srows)
 		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		ed_right := doc_editor_right(doc, f32(window.width), app.settings.split_frac)
 		// Editor scrollbar: a press in its gutter starts a byte-proportional drag. In
@@ -1222,34 +1226,8 @@ main :: proc() {
 			frame_preview_select(&gfx, &text, window, doc, px, app.settings.split_frac, route)
 		}
 
-		// The find/status bar owns the bottom strip. A fresh press there must not
-		// place the caret (doc_pos_at would clamp the out-of-range row onto the
-		// last one). But an in-progress drag reaching the strip must NOT be
-		// cancelled: zeroing mouse_down here unconditionally killed the drag and
-		// its auto-scroll the instant the pointer touched the bar, so a selection
-		// could never be dragged below the last visible line. Consume only a fresh
-		// press; leave an ongoing drag to the auto-scroll below.
-		// A click on a footer cell runs it, before the strip swallows the press.
-		// UI spec 13: "Every cell is clickable."
-		// (An error no longer holds the bar -- it is the notice card's since Hearth
-		// batch 7 -- so a click on the bar is always a cell's.)
-		if window.mouse_pressed {
-			F := doc_footer_layout(&app, doc, &text, f32(window.width), f32(window.height))
-			// (A click on the cell whose flyout is open never gets here: the menu's
-			// and the palette's click-away consume it, so the second click closes.)
-			if c, seg := footer_cell_at(&F, f32(window.mouse_x), f32(window.mouse_y)); footer_cell_acts(c, seg) {
-				if next := footer_activate(&app, doc, c, seg, f32(window.width), false); next != .None {
-					doc = frame_command(next, {}, &app, window, &text, srows)
-				}
-			}
-		}
-		if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) {
-			if window.mouse_pressed || window.mouse_middle_pressed {
-				window.mouse_pressed = false
-				window.mouse_middle_pressed = false
-				window.mouse_down = false
-			}
-		}
+		// (The footer's press is taken above, ahead of the content handlers:
+		// frame_footer_press.)
 
 		// The same rule at the TOP: the band (and the card's headroom) inset the
 		// content from above, and a press there must not reach doc_pos_at, whose
