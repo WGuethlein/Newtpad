@@ -52,10 +52,14 @@ SELECT_NEXT_SCAN_MAX :: 64 * 1024 * 1024
 range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, starts, lens: []int, col: [4]f32, out: []plat.Quad) -> int {
 	if len(starts) == 0 {return 0}
 	lh := line_height(px)
-	mi := 0
-	// Skip only ranges that END above the viewport -- one that STARTS above it and
-	// runs into view still has to be drawn on the rows it reaches.
-	for mi < len(starts) && starts[mi] + lens[mi] <= doc.top {mi += 1}
+	// The first range that can reach the viewport is found from the FIRST ROW's
+	// own start, by bisection. It was a walk up to doc.top, which is the hidden
+	// document's top in the filter view (the list has its own, filter_top): a
+	// frame there walked every match in the file. Only ranges that END above the
+	// first row are skipped -- one that STARTS above it and runs into view still
+	// has to be drawn on the rows it reaches. (Ranges ascend and do not overlap,
+	// so their ends ascend too.)
+	mi := -1
 
 	it := visible_begin(doc, t, rows)
 	n := 0
@@ -66,6 +70,14 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 		// Match row), but a multi-line match's tail can reach one, and that is
 		// highlighted by offset like anywhere else (spec §4).
 		if it.kind == .Gap {continue}
+		if mi < 0 {
+			lo, hi := 0, len(starts)
+			for lo < hi {
+				mid := (lo + hi) / 2
+				if starts[mid] + lens[mid] <= start {lo = mid + 1} else {hi = mid}
+			}
+			mi = lo
+		}
 		ry := row_rect_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL
 		for mi < len(starts) && starts[mi] <= end && n < len(out) {

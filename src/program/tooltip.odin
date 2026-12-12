@@ -21,6 +21,14 @@ import rd "src:renderer"
 import ui "src:ui"
 
 TOOLTIP_DELAY_MS :: 500
+// The tooltip appears over 50 ms, opacity only, and goes at once (UI spec
+// §18.1). With Windows' "show animations" off (g_motion false) it is there
+// at once.
+TOOLTIP_FADE_MS :: 50
+
+// Windows' SPI_GETCLIENTAREAANIMATION, read once at start (main). A driven or
+// headless instance keeps the default.
+g_motion := true
 
 Tip_Kind :: enum u8 {
 	None,
@@ -32,6 +40,7 @@ Tip_Kind :: enum u8 {
 	Overflow,
 	Footer_Cell, // index = the Footer_Kind
 	Find_Count, // the count's text when its box cut it
+	Find_Step, // index 0 = previous, 1 = next: WHY the button is disabled (§18.3)
 }
 
 Tip_Id :: struct {
@@ -143,6 +152,12 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 				return {{.Find_Count, 0}, V.count, V.env.count}, true
 			}
 		}
+		// A disabled control says why (spec §18.3): the step buttons with nothing
+		// to step to. find_can_step is the draw's own "is it dimmed" predicate.
+		if hit := ui.find_card_hit(V.L, x, y); (hit.kind == .Prev || hit.kind == .Next) && !find_can_step(doc, V.env) {
+			why := "No results" if len(doc.find.query) > 0 else "Type the text to find"
+			return {{.Find_Step, 0 if hit.kind == .Prev else 1}, V.prev if hit.kind == .Prev else V.next, why}, true
+		}
 		if ui.find_card_eats(V.L, x, y) {return}
 	}
 
@@ -178,8 +193,19 @@ tooltip_wait_ms :: proc(app: ^App) -> (int, bool) {
 	s := &app.tip
 	if s.id.kind == .None || s.killed {return 0, false}
 	left := TOOLTIP_DELAY_MS - int(time.duration_milliseconds(app_since(s.since)))
-	if left <= 0 {return 0, false}
+	if left <= 0 {
+		// Due, and still fading in: a frame every few ms until it is opaque.
+		if tooltip_alpha(app) < 1 {return 8, true}
+		return 0, false
+	}
 	return left + 1, true
+}
+
+// The tooltip's opacity now: 0 when it becomes due, 1 from TOOLTIP_FADE_MS later.
+tooltip_alpha :: proc(app: ^App) -> f32 {
+	if !g_motion {return 1}
+	ms := f32(time.duration_milliseconds(app_since(app.tip.since))) - TOOLTIP_DELAY_MS
+	return clamp(ms / TOOLTIP_FADE_MS, 0, 1)
 }
 
 // Is the tooltip due?
@@ -225,7 +251,11 @@ tooltip_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docum
 	b := V.box
 	R6 := sx(6)
 	rad := [4]f32{R6, R6, R6, R6}
-	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Bg_Raised], radius = rad})
-	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Border_Strong], radius = rad, stroke = float_border()})
-	chrome_text(dl, V.label, V.text.x, chrome_baseline(text, b.y, b.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Primary])
+	// Opacity only (spec §18.1): the box and the words fade in together; nothing
+	// moves or grows.
+	a := tooltip_alpha(app)
+	fade :: proc(c: [4]f32, a: f32) -> [4]f32 {return {c.r, c.g, c.b, c.a * a}}
+	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = fade(g_theme[.Bg_Raised], a), radius = rad})
+	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = fade(g_theme[.Border_Strong], a), radius = rad, stroke = float_border()})
+	chrome_text(dl, V.label, V.text.x, chrome_baseline(text, b.y, b.h, UI_SMALL_PX), UI_SMALL_PX, fade(g_theme[.Text_Primary], a))
 }

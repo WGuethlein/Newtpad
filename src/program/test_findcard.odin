@@ -588,6 +588,51 @@ when NEWTPAD_TESTS {
 		find_recompute(d)
 		find_wait(d)
 		buf := gd_frame_fc(&rc, &h)
+		// The hits are FILLED in the filter view (Hearth batch 9c): one rect per
+		// listed ERROR row, over the five letters of the word, and the frame paints
+		// it. Until 9c the filter view drew no fill at all.
+		{
+			fq: [80]plat.Quad
+			nf := find_match_rects(d, &h.text, rc.px, rc.char_w, 40, fq[:])
+			match_rows := 0
+			it := visible_begin(d, &h.text, 40)
+			for {
+				_, _, _, _, _, _, ok := visible_next(&it)
+				if !ok {break}
+				if it.kind == .Match {match_rows += 1}
+			}
+			x0 := col_x(rc.char_w, 0, 0)
+			geo := nf > 0
+			for q in fq[:nf] {
+				if q.pos.x != x0 || abs(q.size.x - 5 * rc.char_w) > 0.5 || q.size.y != line_height(rc.px) {geo = false}
+			}
+			fc_chk(&bad, doc_filtering(d) && nf == match_rows && match_rows >= 3 && geo, fmt.tprintf("the filter view fills its hits: %d rects for %d listed ERROR rows, each over the word", nf, match_rows))
+			if nf > 0 {
+				q := fq[0]
+				// Between two letters' ink is still the fill: the top-left pixel of the rect.
+				i := (int(q.pos.y + 1) * int(h.gfx.width) + int(q.pos.x + 1)) * 4
+				want := g_theme[.Find_Match_Bg]
+				near :: proc(a: u8, b: f32) -> bool {return abs(int(a) - int(b * 255 + 0.5)) <= 3}
+				fc_chk(&bad, near(buf[i + 2], want.r) && near(buf[i + 1], want.g) && near(buf[i], want.b), fmt.tprintf("...and the frame paints the fill there (%d,%d,%d)", buf[i + 2], buf[i + 1], buf[i]))
+			}
+			// The first range is found from the first ROW, not from the hidden
+			// document's top: scrolled to the end of the list, the rects are still the
+			// rows on screen.
+			saved_top := d.filter_top
+			d.filter_top = filter_row_count(d) / 2
+			nl := find_match_rects(d, &h.text, rc.px, rc.char_w, 40, fq[:])
+			rows2, first_row := 0, -1
+			it = visible_begin(d, &h.text, 40)
+			for {
+				row, _, _, _, _, _, ok := visible_next(&it)
+				if !ok {break}
+				if it.kind != .Match {continue}
+				rows2 += 1
+				if first_row < 0 {first_row = row}
+			}
+			fc_chk(&bad, d.filter_top > 0 && rows2 >= 1 && nl == rows2 && fq[0].pos.y == row_rect_y(rc.px, first_row), fmt.tprintf("...scrolled half way down the list, the fills are on the rows shown (%d rects, %d rows, first on row %d)", nl, rows2, first_row))
+			d.filter_top = saved_top
+		}
 		by, bh := filter_banner_band(d)
 		B := filter_band(d, &h.text, 1280)
 		fc_chk(&bad, by == CHROME_TOP && bh == sx(40) && B.shown, fmt.tprintf("the band is the first row under the chrome, 40 tall (y %.0f, h %.0f)", by, bh))

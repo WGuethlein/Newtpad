@@ -4454,7 +4454,9 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// distinction at all: both branches of its `hl` resolved to
 			// Text_Primary, so the "highlighted" header row was a no-op.
 			hx := table_cell_text_x(lab) + table_cell_align_dx(lab, fcells, char_w)
-			plat.text_draw(gfx, text, field, hx, hy, px, g_theme[.Text_Bright], .Doc)
+			// (on_hover: in high contrast the hover lift is COLOR_HIGHLIGHT, and the
+			// label, the arrow and the chevron on it are COLOR_HIGHLIGHTTEXT.)
+			plat.text_draw(gfx, text, field, hx, hy, px, on_hover(col.c == hover_col, g_theme[.Text_Bright]), .Doc)
 		}
 		// §10's "click to sort with an accent arrow", the precedence digit beside it,
 		// and the DIMMED preview of the arrow on a hovered column. EVERY sorted
@@ -4473,7 +4475,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			for col in cols {
 				m, has := table_sort_mark(doc, col, char_w, px, right, hover_col)
 				if !has {continue}
-				colour := g_theme[.Accent]
+				colour := on_hover(col.c == hover_col, g_theme[.Accent])
 				if m.ghost {
 					// Straight alpha over whatever is behind it (quads.odin binds a
 					// SRC_ALPHA blend), so the ghost is the accent at reduced weight
@@ -4520,7 +4522,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		// colour that carries meaning.
 		for hc in hcells {
 			if !hc.has_chev {continue}
-			table_chevron(gfx, qp, hc.chevron, g_theme[.Text_Muted])
+			table_chevron(gfx, qp, hc.chevron, on_hover(true, g_theme[.Text_Muted]))
 		}
 		// The gutter's cover strip, in the header band -- the same clip the row pass
 		// applies, for the same reason. A column scrolled part-way under the gutter

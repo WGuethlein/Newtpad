@@ -41,7 +41,13 @@ BASE_PX := BASE_PX_96 // current, from settings (see settings.odin)
 UI_PX_96 :: f32(13) // chrome body: menu titles, tabs, menu rows, buttons, palette rows, the find field
 UI_SMALL_PX_96 :: f32(12) // caption: footer, key hints, descriptions, counts, chips
 TEXT_MARGIN_X_96 :: f32(24) // side padding (UI spec 2.3; was 12)
-TEXT_MARGIN_Y_96 :: f32(16) // top padding -- "never 0, the first line needs air" (UI spec 2.3; was 10)
+// 20 since Hearth batch 9c (UI spec §2.3, §8: "D draws 20, the text no longer
+// meets a menu bar"); it was 16. The editor's rows and the table grid start
+// here. THE PREVIEW DOES NOT: its page is frozen against Obsidian, so
+// md_pane_box takes the difference back out (MD_PANE_TOP_96) and no preview
+// pixel moves.
+TEXT_MARGIN_Y_96 :: f32(20) // top padding -- "never 0, the first line needs air"
+MD_PANE_TOP_96 :: f32(16) // the preview pane's own top padding: what TEXT_MARGIN_Y was when it was measured
 TAB_STRIP_H_96 :: f32(40) // the tab rail (UI spec 2.1; was 36)
 
 LINE_SPACING :: f32(1.5) // line height = font px * this (a ratio; DPI-independent)
@@ -441,7 +447,7 @@ doc_view_cols :: #force_inline proc(width, char_w: f32, wrapping := false) -> in
 // since every call site already has one in scope.
 doc_editor_right :: proc(doc: ^Document, winw, split_frac: f32) -> f32 {
 	if doc != nil && doc.kind == .Text && doc.md_mode == .Split {
-		return f32(int(split_clamp_px(winw * split_frac, winw)))
+		return ui.split_x(winw, split_frac, sx(MD_PANE_MIN_96))
 	}
 	return winw
 }
@@ -466,11 +472,8 @@ doc_editor_right :: proc(doc: ^Document, winw, split_frac: f32) -> f32 {
 // because the user asked for a split and would get no visible response.
 MD_PANE_MIN_96 :: f32(320)
 
-split_clamp_px :: proc(x, winw: f32) -> f32 {
-	m := sx(MD_PANE_MIN_96)
-	if winw < m * 2 {return f32(int(winw * 0.5))}
-	return clamp(x, m, winw - m)
-}
+// (The clamp itself is ui.split_x since Hearth batch 9c: split_layout, the
+// divider's producer, calls the same procedure.)
 
 // The draggable divider between the editor and the preview. Produced here and
 // consumed by the draw, the hover cursor and the drag hit-test -- one layout per
@@ -481,13 +484,16 @@ split_clamp_px :: proc(x, winw: f32) -> f32 {
 // (doc_bottom_bar_h) -- that strip owns its own presses (main.odin), and before
 // this the divider's full-window-height hit band would steal one out from under
 // it whenever the divider's x column happened to cross the bar.
-MD_DIVIDER_W :: 6 // logical px; the visible line is thinner than the grab band
+//
+// Hearth batch 9c: the producer is ui.split_layout (md_split, scrollbars.odin),
+// which returns the panes, the line and this band together. This procedure is
+// the band under its old name and type, for the readers that only want it. 8 px
+// (UI spec §9.4), was 6.
+MD_DIVIDER_W :: 8 // logical px; the visible line is thinner than the grab band
 md_divider_rect :: proc(doc: ^Document, winw, winh, split_frac: f32) -> plat.Quad {
-	if doc == nil || doc.kind != .Text || doc.md_mode != .Split {return {}}
-	er := doc_editor_right(doc, winw, split_frac)
-	w := sx(MD_DIVIDER_W)
-	bot := winh - doc_bottom_bar_h(doc)
-	return {pos = {er - w * 0.5, CHROME_TOP}, size = {w, max(0, bot - CHROME_TOP)}}
+	S := md_split(doc, winw, winh, split_frac)
+	if !S.shown {return {}}
+	return {pos = {S.hit.x, S.hit.y}, size = {S.hit.w, S.hit.h}}
 }
 
 // The editor scrollbar's clickable x-range at the current doc_editor_right.
@@ -497,7 +503,8 @@ md_divider_rect :: proc(doc: ^Document, winw, winh, split_frac: f32) -> plat.Qua
 // main.odin's hit-test and splittest's assertion on it agree on the same
 // boundary rather than the test re-deriving a second copy.
 editor_scrollbar_hit_x :: proc(doc: ^Document, ed_right: f32) -> (lo, hi: f32) {
-	hi = ed_right - sx(MD_DIVIDER_W) * 0.5 if doc.md_mode == .Split else ed_right
+	hi = ed_right
+	if doc.md_mode == .Split {hi, _ = ui.split_band(ed_right, split_metrics())}
 	return ed_right - SCROLLBAR_W, hi
 }
 
@@ -513,7 +520,7 @@ split_frac_at :: proc(mx, winw: f32) -> f32 {
 	// converted. Clamping only the fraction would let a drag store a value the
 	// draw then ignores -- the divider stopping while the number behind it kept
 	// moving, so releasing and re-grabbing would jump.
-	return clamp(split_clamp_px(mx, winw) / max(1, winw), SPLIT_MIN, SPLIT_MAX)
+	return ui.split_frac_at(mx, winw, sx(MD_PANE_MIN_96), SPLIT_MIN, SPLIT_MAX)
 }
 
 // Table view fits delimited data; markdown views fit markdown: doc_is_tabular and
@@ -7255,6 +7262,11 @@ doc_draw :: proc(
 		// main.odin's selection pass), so the recoloured run is the painted one.
 		cur_hit_lo, cur_hit_hi = doc_view_sel_range(doc)
 	}
+	// ...and the column (block) selection in high contrast: each row has its own
+	// byte range, from the producer its rects come from (block_row_sel).
+	blk_hc := g_high_contrast && block_drawn(doc)
+	blk_off_lo, blk_off_hi, blk_cell_lo, blk_cell_hi := 0, 0, 0, 0
+	if blk_hc {blk_off_lo, blk_off_hi, blk_cell_lo, blk_cell_hi = block_bounds(doc)}
 	// A line longer than the cap renders as successive capped rows and columns
 	// past VISIBLE_COLS aren't drawn (crude long-line handling; proper horizontal
 	// scroll is a follow-up).
@@ -7371,6 +7383,10 @@ doc_draw :: proc(
 			// producer, so it wins over syntax and rules; a Ctrl-held link over
 			// the same bytes keeps its own colour (the first producer's spans
 			// must not overlap).
+			if blk_hc {
+				cur_hit_lo, cur_hit_hi = 0, 0
+				if lo, hi, ok := block_row_sel(doc, t, start, blk_off_lo, blk_off_hi, blk_cell_lo, blk_cell_hi); ok {cur_hit_lo, cur_hit_hi = lo, hi}
+			}
 			if cur_hit_hi > cur_hit_lo && cur_hit_lo < start + n && cur_hit_hi > start {
 				s0, s1 := max(cur_hit_lo, start) - start, min(cur_hit_hi, start + n) - start
 				clash := false

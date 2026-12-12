@@ -60,6 +60,16 @@ class Frame:
                     wrong += 1
         return n, lit, wrong
 
+    def lit_box(self, x, y, w, h):
+        """The bounding box (x, y, w, h) of the Highlight pixels in the rect, or None."""
+        x0, y0, x1, y1 = self.w, self.h, -1, -1
+        for yy in range(max(0, y), min(self.h, y + h)):
+            for xx in range(max(0, x), min(self.w, x + w)):
+                r, g, b = self.at(xx, yy)
+                if abs(r - HIGHLIGHT[0]) <= LIT_TOL and abs(g - HIGHLIGHT[1]) <= LIT_TOL and abs(b - HIGHLIGHT[2]) <= LIT_TOL:
+                    x0, y0, x1, y1 = min(x0, xx), min(y0, yy), max(x1, xx), max(y1, yy)
+        return None if x1 < 0 else (x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+
     def save(self, path, x, y, w, h, zoom=4):
         nd.write_png(path, nd.bgra_to_rgb_rows(self.w, self.h, self.px, (max(0, x), max(0, y), w, h), zoom))
 
@@ -160,7 +170,10 @@ def main():
     with open(txt, "w", newline="\n") as f:
         f.write("hello world foo\nsecond line foo\nthird ERROR line\n")
     with open(md, "w", newline="\n") as f:
-        f.write("# Title\n\ntext **bold**\n")
+        f.write("# Title\n\ntext **bold**\n\nA second paragraph with `code` in it and more words after.\n\n```\nfenced code\n```\n\n- one\n- two\n")
+    csv = os.path.join(tmp, "c.csv")
+    with open(csv, "w", newline="\n") as f:
+        f.write("name,count,city\nalpha,3,Oslo\nbeta,12,Rome\ngamma,7,Lima\n")
     R = Run(a.exe, check, a.dump)
     print("hcseamtest:")
     try:
@@ -182,6 +195,79 @@ def main():
             f = Frame(R.ns)
             cnt, lit, wrong = f.census(ed["x"], ed["y"], 200, 72, inset=0)
             check(lit < 100 and wrong > 0, "editor: with no selection the text is WindowText again (%d px)" % wrong)
+
+        if on("block"):
+            # The column (block) selection: Alt+Shift+arrows. Its rects are
+            # Highlight; the text inside them is HighlightText, the text beside
+            # them stays WindowText.
+            R.start([txt])
+            if nd.send(R.ns, "state", sections=["doc"])["doc"].get("wrap"):
+                R.key("alt+z")
+            for chord in ("alt+shift+down", "alt+shift+down") + ("alt+shift+right",) * 9:
+                R.key(chord)
+            R.settle()
+            ed = nd.layout(R.ns)["editor"]
+            f = Frame(R.ns)
+            box = f.lit_box(ed["x"], ed["y"], 300, 90)
+            check(box is not None and box[2] >= 40 and box[3] >= 40, "block: Alt+Shift+arrows paint a Highlight rectangle (%r)" % (box,))
+            if box:
+                cnt, lit, wrong = f.census(box[0], box[1], box[2], box[3], inset=0)
+                ok = check(wrong == 0 and lit < cnt, "block: the text in the rectangle holds no WindowText pixel (%d found; %d of %d px are fill)" % (wrong, lit, cnt))
+                if not ok and a.dump:
+                    f.save(os.path.join(a.dump, "block.png"), box[0], box[1], box[2], box[3])
+                cnt, lit, wrong = f.census(box[0] + box[2] + 2, box[1], 120, box[3], inset=0)
+                check(lit == 0 and wrong > 0, "block: the text beside the rectangle is still WindowText (%d px)" % wrong)
+
+        if on("preview"):
+            # The preview's selection (Read view): a drag across the page.
+            R.start([md])
+            for _ in range(3):
+                if "md.pane" in nd.layout(R.ns) and "editor" not in nd.layout(R.ns):
+                    break
+                R.key("ctrl+m")
+                R.settle()
+            pane = nd.layout(R.ns).get("md.pane")
+            check(pane is not None and "editor" not in nd.layout(R.ns), "preview: the Read view is up")
+            if pane:
+                # The page without its top-right corner: the column control shows
+                # there while the pointer is in the pane, and it is not the page.
+                pw = pane["w"] - 200
+                R.send("mouse", op="drag", x=pane["x"] + 8, y=pane["y"] + 8, to=[pane["x"] + pane["w"] - 8, pane["y"] + min(pane["h"] - 8, 260)], steps=6)
+                R.settle()
+                f = Frame(R.ns)
+                box = f.lit_box(pane["x"], pane["y"], pw, min(pane["h"], 300))
+                check(box is not None and box[2] >= 60, "preview: a drag paints a Highlight selection (%r)" % (box,))
+                if box:
+                    cnt, lit, wrong = f.census(box[0], box[1], box[2], box[3], inset=0)
+                    # Count only pixels that sit ON a band: a row of the box with no
+                    # Highlight pixel is the gap between two blocks.
+                    wrong_on = 0
+                    for yy in range(box[1], box[1] + box[3]):
+                        row = [f.at(xx, yy) for xx in range(box[0], box[0] + box[2])]
+                        lit_row = [abs(r - HIGHLIGHT[0]) <= LIT_TOL and abs(g - HIGHLIGHT[1]) <= LIT_TOL and abs(b - HIGHLIGHT[2]) <= LIT_TOL for r, g, b in row]
+                        if True not in lit_row:
+                            continue
+                        lo, hi = lit_row.index(True), len(lit_row) - 1 - lit_row[::-1].index(True)
+                        wrong_on += sum(1 for r, g, b in row[lo:hi + 1] if r >= WRONG_G and g >= WRONG_G and b >= WRONG_G)
+                    ok = check(wrong_on == 0 and lit > 200, "preview: the selected text holds no WindowText pixel (%d found; %d px of fill)" % (wrong_on, lit))
+                    if not ok and a.dump:
+                        f.save(os.path.join(a.dump, "preview.png"), box[0], box[1], box[2], box[3])
+                R.send("mouse", op="click", x=pane["x"] + pane["w"] - 30, y=pane["y"] + pane["h"] - 20)
+                R.settle()
+                f = Frame(R.ns)
+                cnt, lit, wrong = f.census(pane["x"], pane["y"], pw, min(pane["h"], 300), inset=0)
+                check(lit == 0 and wrong > 0, "preview: with no selection the text is WindowText again (%d px)" % wrong)
+
+        if on("grid"):
+            # The table grid: a hovered header is a Highlight fill; its label, its
+            # sort arrow and its chevron are HighlightText.
+            R.start([csv])
+            if not any(n_.startswith("table.header") for n_ in nd.layout(R.ns)):
+                R.key("ctrl+t")
+                R.settle()
+            R.send("mouse", op="click", on="table.header[0]")  # sorted: the arrow is drawn
+            R.settle()
+            R.hover_all("grid", want_lit=("table.header[0]", "table.header[1]"), only=("table.header",), skip=("table.header[0].chevron", "table.header[1].chevron", "table.header[2].chevron"))
 
         if on("title"):
             R.start([txt, md])
@@ -227,6 +313,25 @@ def main():
             R.key("ctrl+p")
             R.settle()
             R.hover_all("palette", want_lit=("palette.",), only=("palette.",))
+
+        if on("sheethover"):
+            R.start([txt])
+            R.key("ctrl+,")
+            R.settle()
+            navs = [k for k in nd.layout(R.ns) if k.startswith("settings.nav")]
+            # A key, then the pointer moves: the hover shows with no press. A key
+            # hides the hover; until Hearth 9c only a PRESS brought it back, so the
+            # sheet looked dead after Ctrl+, and one more key.
+            R.key("tab")
+            w = nd.layout(R.ns)[navs[1]]
+            R.send("mouse", op="move", x=w["centre"][0], y=w["centre"][1])
+            R.settle()
+            cnt, lit, wrong = Frame(R.ns).census(w["x"], w["y"], w["w"], w["h"])
+            check(lit > cnt * LIT_SHARE and wrong == 0, "sheet: after a key, the pointer on %s shows the hover with no press (%d of %d px lit)" % (navs[1], lit, cnt))
+            R.key("tab")
+            R.settle()
+            cnt, lit, wrong = Frame(R.ns).census(w["x"], w["y"], w["w"], w["h"])
+            check(lit < cnt * LIT_SHARE, "sheet: ...and the next key hides it again while the pointer rests (%d of %d px lit)" % (lit, cnt))
 
         if on("sheet"):
             R.start([txt])

@@ -1440,6 +1440,15 @@ system_high_contrast :: proc() -> (on: bool, c: Sys_Colors) {
 	return
 }
 
+// Windows' "Animation effects" setting (SPI_GETCLIENTAREAANIMATION). False
+// means every UI duration is 0 (UI spec 18.1). True when the call fails.
+system_client_animation :: proc() -> bool {
+	SPI_GETCLIENTAREAANIMATION :: 0x1042
+	on: win.BOOL = true
+	if !win.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) {return true}
+	return bool(on)
+}
+
 // DWMWA_USE_IMMERSIVE_DARK_MODE (20): the DWM border, the snap preview and the
 // system menu follow the theme's base, not Windows' (UI spec 1.6). A no-op before
 // Windows 10 20H1, which is harmless.

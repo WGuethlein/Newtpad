@@ -400,6 +400,69 @@ def menus(S, label):
     return n
 
 
+def column_card(S, label):
+    """The preview's column control (UI spec 9.5), drawn against clickable: the
+    card and the track are where the cells' layout puts them, and the segment
+    drawn as selected is the cell a click selected. Pixels of the presented frame
+    against the `layout` rects a click uses."""
+    check = S.check
+    L = S.lmap()
+    cells = [L.get("md.column[%d]" % i) for i in range(4)]
+    pane = L.get("md.pane")
+    if not check(all(cells) and pane is not None, "%s the column control's four cells are in the layout" % label):
+        return
+    scale = float(S.state("window")["window"].get("scale", 1.0))
+
+    def frame():
+        # The pointer in the pane and on no cell: the control shows, nothing hovers.
+        S.send("mouse", op="move", x=pane["x"] + 20, y=pane["y"] + pane["h"] - 20)
+        S.send("wait", frames=3)
+        w, h, px = nd.read_raw(S.send("screenshot")["raw"])
+
+        def at(x, y):
+            i = (y * w + x) * 4
+            return px[i + 2], px[i + 1], px[i]
+        return at
+
+    def near(a, b, tol=2):
+        return all(abs(a[k] - b[k]) <= tol for k in range(3))
+
+    at = frame()
+    c0, c3 = cells[0], cells[3]
+    my = c0["y"] + c0["h"] // 2
+    page = at(c0["x"] - int(16 * scale), c0["y"] - int(11 * scale))
+    track = at(c0["x"] - 1, my)
+    card = at(c0["x"] - int(4 * scale), my)
+    check(not near(track, card) and not near(card, page) and not near(track, page),
+          "%s the control is a track on a card on the page: three surfaces (%r, %r, %r)" % (label, track, card, page))
+    # The track starts 2 px left of the first cell and the card 6 px: walk left.
+    x = c0["x"] - 1
+    while x > c0["x"] - 40 and near(at(x, my), track):
+        x -= 1
+    track_pad = c0["x"] - 1 - x
+    while x > c0["x"] - 40 and near(at(x, my), card):
+        x -= 1
+    card_pad = c0["x"] - 1 - x
+    check(abs(track_pad - 2 * scale) <= 1 and abs(card_pad - (6 * scale - 1)) <= 1.5,
+          "%s the track is 2 px and the card 6 px (with its 1 px border) outside the cells (%d, %d at scale %.2f)" % (label, track_pad, card_pad, scale))
+    # ...and the same on the right: the card is symmetric about the cells.
+    x = c3["x"] + c3["w"]
+    while x < c3["x"] + c3["w"] + 40 and near(at(x, my), track):
+        x += 1
+    check(abs((x - (c3["x"] + c3["w"])) - track_pad) <= 1, "%s ...and the same on the right (%d)" % (label, x - (c3["x"] + c3["w"])))
+    # The segment DRAWN as selected is the cell a click selected.
+    bad = []
+    for k in (2, 0, 3, 1):
+        S.click("md.column[%d]" % k)
+        S.send("wait", frames=2)
+        at = frame()
+        fills = [at(c["x"] + 3, c["y"] + c["h"] // 2) for c in cells]
+        sel = [i for i, c in enumerate(fills) if not near(c, track)]
+        if sel != [k] or S.state("doc")["doc"]["md_column"] != k:
+            bad.append((k, sel))
+    check(not bad, "%s the segment drawn as selected is the cell that was clicked (wrong: %r)" % (label, bad))
+
+
 def to_md(S, mode):
     """Ctrl+M cycles the .md view; press it until the view is `mode`."""
     for _ in range(3):
@@ -531,6 +594,7 @@ def run_size(exe, check, size, fx, parts=ALL_PARTS):
             st = S.state("doc")
             check(st["doc"]["md_mode"] == "split", "%s Ctrl+M reaches Split on the .md file (%r)" % (label, st["doc"]["md_mode"]))
             total += each("md.", "Markdown Split")
+            column_card(S, label)
             total += each("vscroll.", "Markdown Split's scrollbars")
             # The footer in Split and in Read (full Preview): §6en.
             total += each("status.", "the footer in Split")

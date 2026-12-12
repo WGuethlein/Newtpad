@@ -51039,6 +51039,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "tooltiptest" {
 			return mode_done("tooltiptest", tooltip_test())
 		}
+		// The scrollbars and the Split divider, drawn against clickable (Hearth
+		// batch 9c; test_bars.odin).
+		if os.args[1] == "bartest" {
+			return mode_done("bartest", bar_test())
+		}
+		// Log error rows (Hearth batch 9c; test_logrows.odin).
+		if os.args[1] == "logrowtest" {
+			return mode_done("logrowtest", log_row_test())
+		}
+		// The editor's padding, and the preview that must not move (Hearth batch
+		// 9c; test_pad.odin).
+		if os.args[1] == "padtest" {
+			return mode_done("padtest", pad_test())
+		}
 		// The empty tab's hint line (Hearth batch 9b; test_emptyhint.odin).
 		if os.args[1] == "emptyhinttest" {
 			return mode_done("emptyhinttest", empty_hint_test())
@@ -53951,7 +53965,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for s in out {
 						if s.start == url_start && s.len == url_len && s.color == LINK {found_link = true}
 						if s.start == 0 && s.len == ts_len && s.color == g_theme[.Syn_Number] {found_ts = true}
-						if s.start == kw_start && s.len == len("ERROR") && s.color == g_theme[.Syn_Keyword] {found_kw = true}
+						// Danger since Hearth batch 9c: an ERROR level word in a Log (UI spec §8).
+						if s.start == kw_start && s.len == len("ERROR") && s.color == g_theme[.Danger] {found_kw = true}
 					}
 					// The quoted-string token must be dropped WHOLE: no span anywhere
 					// in the output may carry the String colour, because the only

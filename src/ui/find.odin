@@ -253,6 +253,43 @@ find_card_hit :: proc(C: Find_Card, x, y: f32) -> Find_Hit {
 	return {.Card, 0}
 }
 
+// THE TAB STOPS, in the order Tab visits them (UI spec §18.2; Hearth batch 9c):
+// the fields first (Tab between the two fields is what the card always did),
+// then every button in visual order, then the chips, the actions and the link.
+// A stop's rect is the control's own rect from find_card_layout, so the focus
+// ring is drawn on what a click hits; `hit` is what Enter runs (find_card_hit's
+// own vocabulary, so the key and the click cannot name two things).
+FIND_STOP_MAX :: 6 + FIND_CHIP_MAX + 3
+
+Find_Stop :: struct {
+	hit:  Find_Hit,
+	rect: Rect,
+}
+
+find_card_stops :: proc(C: Find_Card, out: ^[FIND_STOP_MAX]Find_Stop) -> (n: int) {
+	if !C.shown {return}
+	add :: proc(out: ^[FIND_STOP_MAX]Find_Stop, n: ^int, k: Find_Hit_Kind, r: Rect, index := 0) {
+		if r.w <= 0 || r.h <= 0 || n^ >= FIND_STOP_MAX {return}
+		out[n^] = {{k, index}, r}
+		n^ += 1
+	}
+	add(out, &n, .Field, C.field)
+	add(out, &n, .Replace_Field, C.r_field)
+	add(out, &n, .Prev, C.prev)
+	add(out, &n, .Next, C.next)
+	add(out, &n, .Options, C.options)
+	add(out, &n, .Close, C.close)
+	for k in 0 ..< C.n_chips {
+		// A chip is one stop: Enter does what its x does (turns the option off);
+		// the folded chip has no x and opens the menu.
+		add(out, &n, .Chip_X if C.chips[k].x.w > 0 else .Chip, C.chips[k].box, k)
+	}
+	add(out, &n, .Replace, C.acts[0])
+	add(out, &n, .Replace_All, C.acts[1])
+	add(out, &n, .Link, C.link)
+	return
+}
+
 // The card's share of the editor: a press here is the card's, one pixel outside
 // is the text's. Exactly the card's box -- the 3 px lift under it is decoration.
 find_card_eats :: proc(C: Find_Card, x, y: f32) -> bool {

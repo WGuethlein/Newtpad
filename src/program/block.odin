@@ -768,11 +768,29 @@ block_drag_update :: proc(d: ^Block_Drag, doc: ^Document, t: ^plat.Text, cursor_
 // got a selection they could not see. Anchoring the rectangle by byte offset
 // removes the walk instead of budgeting it -- the rows ARE offsets, so
 // membership is a range test plus one byte read (block_is_line_start).
+// Is the rectangle drawn at all? The first two tests of block_selection_rects,
+// named so doc_draw's high-contrast text asks the same question.
+block_drawn :: proc(doc: ^Document) -> bool {return block_active(doc) && !block_stale_view(doc)}
+
+// One visible row's share of the rectangle: the bytes [byte_lo, byte_hi) of the
+// row starting at `start`, or ok = false when the row shows none (outside the
+// rectangle's lines, a continuation row, a refused cell walk, a row that never
+// reaches cell_lo). The rects below and, in high contrast, the recoloured text
+// (doc_draw) both ask this, so the text that turns HighlightText is the text
+// under the Highlight fill. The comments on each test are in
+// block_selection_rects, its first reader.
+block_row_sel :: proc(doc: ^Document, t: ^plat.Text, start, off_lo, off_hi, cell_lo, cell_hi: int) -> (byte_lo, byte_hi: int, ok: bool) {
+	if start < off_lo || start > off_hi {return}
+	if !block_is_line_start(doc, start) {return}
+	lo, hi, pad_cells, rok := block_row_range(doc, t, start, cell_lo, cell_hi)
+	if !rok || pad_cells > 0 {return}
+	return lo, hi, true
+}
+
 block_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
-	if !block_active(doc) {return 0}
 	// Wrap is the same class of hazard as doc.filter, and the four operations
 	// that share this guard say so in one place: see block_stale_view.
-	if block_stale_view(doc) {return 0}
+	if !block_drawn(doc) {return 0}
 	off_lo, off_hi, cell_lo, cell_hi := block_bounds(doc)
 
 	col := g_theme[.Selection_Doc]
@@ -791,11 +809,10 @@ block_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, ro
 		// 8 KiB further along the same line than the rectangle covers. Neither
 		// test is line-number arithmetic ("visible row r is line off_lo + r"),
 		// so doc.top need not sit at the rectangle's own top row.
-		if start < off_lo || start > off_hi {continue}
-		if !block_is_line_start(doc, start) {continue}
-
-		byte_lo, byte_hi, pad_cells, rok := block_row_range(doc, t, start, cell_lo, cell_hi)
-		if !rok {
+		byte_lo, byte_hi, sel_ok := block_row_sel(doc, t, start, off_lo, off_hi, cell_lo, cell_hi)
+		if !sel_ok {
+			// (block_row_sel makes the three tests; the notes stay here.)
+			//
 			// The row's cell walk ran off the end of BLOCK_ROW_CAP without
 			// resolving cell_hi -- block_row_range's own refusal. Drawing
 			// this row anyway (as empty, or as far as the walk got) would
@@ -805,10 +822,8 @@ block_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, ro
 			// saw the whole row" rule the rest of this file follows. The edit
 			// must make the identical call and will refuse the row the same
 			// way, so nothing is ever edited that wasn't shown selected.
-			continue
-		}
-		if pad_cells > 0 {
-			// The row never reached cell_lo -- requirement 2: it
+			//
+			// And a row that never reached cell_lo -- requirement 2: it
 			// contributes nothing to the selection. Padding is reported for
 			// an edit to use later, never drawn or applied here.
 			continue

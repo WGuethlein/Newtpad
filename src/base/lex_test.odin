@@ -100,6 +100,39 @@ test_lex_log_level_inside_larger_word :: proc(t: ^testing.T) {
 	tok_eq(t, out[0], num_start, 1, .Number, "bare number after ERRORCODE=")
 }
 
+// The level token of a line, and whether it makes the line an error line
+// (UI spec 8): the FIRST level word, as lex_log sees it.
+@(test)
+test_log_error_level :: proc(t: ^testing.T) {
+	Case :: struct {
+		line: string,
+		ok:   bool,
+		word: string,
+	}
+	cases := []Case {
+		{"2026-01-02 10:00:00 ERROR disk full", true, "ERROR"},
+		{"2026-01-02 10:00:00 FATAL out of memory", true, "FATAL"},
+		{"[10:00:00] CRITICAL: lost quorum", true, "CRITICAL"},
+		{"2026-01-02 10:00:00 INFO started", false, "INFO"},
+		{"2026-01-02 10:00:00 WARN retry", false, "WARN"},
+		// The first level word decides: an INFO line that mentions ERROR is not one.
+		{"10:00 INFO retry after ERROR", false, "INFO"},
+		{"10:00 ERROR then INFO", true, "ERROR"},
+		// Not a level: inside a larger word, inside a quoted string, lower case.
+		{"ERRORCODE=5 and PREFATAL", false, ""},
+		{"said \"ERROR\" quietly", false, ""},
+		{"an error happened", false, ""},
+		{"", false, ""},
+	}
+	for c in cases {
+		bytes := transmute([]u8)c.line
+		start, n, ok := log_error_level(bytes)
+		testing.expectf(t, ok == c.ok, "%q: error line %v, want %v", c.line, ok, c.ok)
+		testing.expectf(t, string(bytes[start:start + n]) == c.word, "%q: level token %q, want %q", c.line, string(bytes[start:start + n]), c.word)
+	}
+	testing.expect(t, log_word_is_error(transmute([]u8)string("FATAL")) && !log_word_is_error(transmute([]u8)string("WARN")))
+}
+
 // A quote that never closes must not be read as a string running past the
 // line's end, and must not cause the scan to run off the end of `line`
 // (which would be an out-of-bounds read on a real buffer, not just a wrong

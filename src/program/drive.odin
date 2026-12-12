@@ -1692,7 +1692,7 @@ when NEWTPAD_TESTS {
 			}
 			if scrollbar_shown && g_vbar_preview.shown {
 				vb := g_vbar_preview
-				add(&out, "vscroll.preview", W - SCROLLBAR_W, vb.thumb_y, SCROLLBAR_W, vb.thumb_h, "drag:preview")
+				add(&out, "vscroll.preview", vb.lane.x, vb.thumb_y, vb.lane.w, vb.thumb_h, "drag:preview")
 			}
 			dvr := md_divider_rect(doc, W, H, app.settings.split_frac)
 			if dvr.size.x > 0 {add(&out, "md.divider", dvr.pos.x, dvr.pos.y, dvr.size.x, dvr.size.y, "drag:divider")}
@@ -1701,12 +1701,11 @@ when NEWTPAD_TESTS {
 		// The editor's scrollbars: the thumb from the bar the draw latched, the
 		// hit band from editor_scrollbar_hit_x; the h-bar from hscrollbar_geo.
 		if scrollbar_shown && doc.md_mode != .Preview && g_vbar_editor.shown {
-			lo, hi := editor_scrollbar_hit_x(doc, ed_right)
-			add(&out, "vscroll.editor", lo, g_vbar_editor.thumb_y, hi - lo, g_vbar_editor.thumb_h, "drag:vscroll")
+			add(&out, "vscroll.editor", g_vbar_editor.lane.x, g_vbar_editor.thumb_y, g_vbar_editor.lane.w, g_vbar_editor.thumb_h, "drag:vscroll")
 		}
 		{
 			hb := hscrollbar_geo(doc, ed_right, H, hscroll_model(doc, text, ed_right, char_w))
-			if hb.shown {add(&out, "hscroll", hb.thumb_x, hb.y, hb.thumb_w, hb.h, "drag:hscroll")}
+			if hb.shown {add(&out, "hscroll", hb.thumb_x, hb.lane.y, hb.thumb_w, hb.lane.h, "drag:hscroll")}
 		}
 
 		// The grid: the summary's clear run, the header cells (and each one's

@@ -516,12 +516,13 @@ app_destroy :: proc(a: ^App) {
 	closed_destroy(a)
 }
 
-// The document's display name: file base name, or "untitled" for a scratch.
+// The document's display name: file base name, or "Untitled" for a scratch
+// (UI spec §4.4).
 doc_display_name :: proc(d: ^Document) -> string {
 	if d.path != "" {
 		return filepath.base(d.path)
 	}
-	return "untitled"
+	return "Untitled"
 }
 
 // The tab label proper. The dirty marker used to be a "*" prepended HERE,

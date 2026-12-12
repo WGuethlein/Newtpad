@@ -5295,6 +5295,12 @@ md_layout_slot :: proc(doc: ^Document) -> ^Md_Layout {
 // to the pixel or the link seam is broken before either of them starts, and
 // "both call sites evaluate the same expression" is not the same promise as
 // "there is one expression".
+// How far above the editor's first row the preview pane starts: the editor's
+// top padding less the preview's own. Whole pixels, like both of them.
+md_pane_lift :: proc() -> f32 {
+	return max(0, TEXT_MARGIN_Y - f32(int(MD_PANE_TOP_96 * UI_SCALE + 0.5)))
+}
+
 md_pane_box :: proc(doc: ^Document, winw, winh, split_frac: f32) -> (x0, x1, ytop, ybot: f32, ok: bool) {
 	if doc == nil || doc.kind != .Text {return}
 	switch doc.md_mode {
@@ -5307,6 +5313,9 @@ md_pane_box :: proc(doc: ^Document, winw, winh, split_frac: f32) -> (x0, x1, yto
 	}
 	x1 = winw - SCROLLBAR_W
 	ytop, ybot = doc_content_box(doc, winh)
+	// The editor's top padding grew to 20 in Hearth batch 9c; the preview keeps
+	// the 16 it was matched to Obsidian with (doc.odin, MD_PANE_TOP_96).
+	ytop -= md_pane_lift()
 	return x0, x1, ytop, ybot, x1 > x0
 }
 
@@ -5375,6 +5384,20 @@ md_pane_owns :: proc(doc: ^Document, winw, winh, split_frac, mx: f32) -> bool {
 MD_COL_CELL_96 :: f32(20)
 MD_COL_GAP_96 :: f32(2)
 MD_COL_INSET_96 :: f32(6) // from the pane's top-right corner
+// Hearth batch 9c (UI spec §9.5): the control is §2.2's segmented control on a
+// floating card. The cells sit in a Bg_Sunk track (padding 2) on a Bg_Raised
+// card (padding 4): 6 px between the cells' strip and the card's edge, on every
+// side. The CARD is what lines up with the content's right margin now.
+MD_COL_TRACK_PAD_96 :: f32(2)
+MD_COL_CARD_PAD_96 :: f32(4)
+
+// The control's track and card, from the strip md_column_control laid out. One
+// producer for the draw's two surfaces (and the driver's `md.column.card`).
+md_column_card :: proc(seg: ui.Segmented) -> (track, card: ui.Rect) {
+	t := sx(MD_COL_TRACK_PAD_96)
+	c := t + sx(MD_COL_CARD_PAD_96)
+	return {seg.x - t, seg.y - t, seg.w + 2 * t, seg.h + 2 * t}, {seg.x - c, seg.y - c, seg.w + 2 * c, seg.h + 2 * c}
+}
 
 // The four glyphs, in Md_Column order, so `tag` indexes this directly and the
 // mapping from a cell to a state is a cast rather than a switch.
@@ -5401,8 +5424,11 @@ md_column_control :: proc(m: ^Md_Metrics, text: ^plat.Text, x0, x1, ytop: f32, o
 	um.measure = chrome_measure_doc
 	// Flush to the same right margin the content uses, so the control lines up
 	// with the text under it rather than with the scrollbar.
-	right := x1 - m.pad
-	return ui.segmented_layout(right, ytop + sx(MD_COL_INSET_96), sx(MD_COL_CELL_96), sx(MD_COL_GAP_96), md_column_glyphs[:], um, out)
+	// The CARD's right edge (md_column_card: 6 px outside the strip) is on that
+	// margin, and its top is the inset from the pane's top.
+	card := sx(MD_COL_TRACK_PAD_96) + sx(MD_COL_CARD_PAD_96)
+	right := x1 - m.pad - card
+	return ui.segmented_layout(right, ytop + sx(MD_COL_INSET_96) + card, sx(MD_COL_CELL_96), sx(MD_COL_GAP_96), md_column_glyphs[:], um, out)
 }
 
 md_content_span :: proc(m: ^Md_Metrics, x0, x1: f32) -> (cx, pane: f32) {
@@ -6222,15 +6248,34 @@ md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^p
 	m := md_metrics(text, px)
 	cells: [4]ui.Button
 	seg := md_column_control(&m, text, x0, x1, ytop, cells[:])
-	// A ground under the whole strip, so the glyphs read against the document
-	// rather than on top of whatever line happens to be behind them.
-	r := m.code_radius
-	plat.quads_draw(gfx, qp, []plat.Quad{{pos = {seg.x - sx(3), seg.y - sx(3)}, size = {seg.w + sx(6), seg.h + sx(6)}, color = g_theme[.Bg_Raised], radius = {r, r, r, r}}})
+	// A floating card (spec §9.5, §19.1): the flat Lift, Bg_Raised, a 1 px
+	// Border_Strong ring, radius 12. On it the segmented control of §2.2: a
+	// Bg_Sunk track (radius 8), the selected segment Segment_On with a 1 px
+	// Border_Subtle ring (radius 6), a hovered one Bg_Hover.
+	track, card := md_column_card(seg)
+	R12, R8, R6 := sx(12), sx(8), sx(6)
+	rr :: proc(r: ui.Rect, col: [4]f32, rad: f32, stroke: f32 = 0, dy: f32 = 0) -> plat.Quad {
+		return {pos = {r.x, r.y + dy}, size = {r.w, r.h}, color = col, radius = {rad, rad, rad, rad}, stroke = stroke}
+	}
+	plat.quads_draw(
+		gfx,
+		qp,
+		[]plat.Quad {
+			rr(card, g_theme[.Lift], R12, 0, lift_px()),
+			rr(card, g_theme[.Bg_Raised], R12),
+			rr(card, g_theme[.Border_Strong], R12, float_border()),
+			rr(track, g_theme[.Bg_Sunk], R8),
+		},
+	)
 	for i in 0 ..< seg.n {
 		c := cells[i]
 		on := int(m.column) == i
+		hot := !on && ui.button_hit(c, mx, my)
+		cr := ui.Rect{c.x, c.y, c.w, c.h}
 		if on {
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Accent], radius = {r, r, r, r}}})
+			plat.quads_draw(gfx, qp, []plat.Quad{rr(cr, g_theme[.Segment_On], R6), rr(cr, g_theme[.Border_Subtle], R6, hairline())})
+		} else if hot {
+			plat.quads_draw(gfx, qp, []plat.Quad{rr(cr, g_theme[.Bg_Hover], R6)})
 		}
 		// The CURRENT cell reads against its accent fill; the rest are dim until
 		// the pointer is on them, which is the same three-state treatment every
@@ -6239,7 +6284,10 @@ md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^p
 		// broke that guard -- the role is "DISABLED ONLY" and measures 2.9:1 in Dark,
 		// under the AA floor. An idle cell here is live information, not a disabled
 		// control, so it does not qualify for the one exemption that exists.
-		col := g_theme[.Bg_Base] if on else (g_theme[.Text_Primary] if ui.button_hit(c, mx, my) else g_theme[.Text_Muted])
+		// §11.2's segmented colours: the selected label Text_Primary, the others
+		// Text_Secondary, Text_Primary under the pointer (HighlightText on the
+		// Highlight fill in high contrast).
+		col := g_theme[.Text_Primary] if on else (on_hover(true, g_theme[.Text_Primary]) if hot else g_theme[.Text_Secondary])
 		plat.text_draw(gfx, text, c.label, c.tx, c.ty, UI_SMALL_PX, col, .Doc)
 	}
 }
@@ -6526,6 +6574,19 @@ md_sel_emit :: proc(sb: ^strings.Builder, o: ^Md_Sel_Out, cap_nl: bool, s: strin
 md_glyph_selected :: proc(blk_start: int, g: plat.Shaped_Glyph, lo, hi: Md_Pos) -> bool {
 	p := Md_Pos{block = blk_start, span = int(g.span), off = int(g.off)}
 	return !md_pos_less(p, lo) && md_pos_less(p, hi)
+}
+
+// Which glyphs of this block the selection holds, one bool per glyph of
+// lay.sh.glyphs; nil when none can be. The SAME predicate and the same block
+// test as md_draw_selection's bands below (high contrast recolours these).
+@(private = "file")
+md_sel_glyphs :: proc(doc: ^Document, lay: ^Md_Layout, blk_start: int) -> []bool {
+	lo, hi, ok := md_sel_range(doc)
+	if !ok || lay == nil || len(lay.sh.glyphs) == 0 {return nil}
+	if blk_start < lo.block || blk_start > hi.block {return nil}
+	out := make([]bool, len(lay.sh.glyphs), context.temp_allocator)
+	for g, i in lay.sh.glyphs {out[i] = md_glyph_selected(blk_start, g, lo, hi)}
+	return out
 }
 
 // Selection bands for one block: one quad per visual line, spanning from the
@@ -7679,7 +7740,12 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	colors := make([][4]f32, len(lay.spans), context.temp_allocator)
 	for s, i in lay.spans {colors[i] = s.color}
 	reached_shaped = true // the pairing guard's flag -- see the defer above
-	plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x, ytop, g_theme[.Md_Text], colors, ad.lines)
+	// High contrast (spec §17.2): the selection band is COLOR_HIGHLIGHT, so the
+	// glyphs on it are COLOR_HIGHLIGHTTEXT. md_sel_glyphs is the band's own
+	// predicate (md_glyph_selected), so the recoloured glyphs are the banded
+	// ones. nil in every other theme: the preview's look does not move.
+	sel_on := md_sel_glyphs(doc, lay, blk_start) if g_high_contrast && qp != nil && blk_start >= 0 else nil
+	plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x, ytop, g_theme[.Md_Text], colors, ad.lines, sel_on, g_theme[.On_Match_Current])
 	// Synthetic emphasis, only where a real face is missing. With Georgia loaded
 	// this never runs; on a machine whose body family ships no bold it is what
 	// keeps a heading from rendering at weight 400. The second pass draws ONLY
@@ -7695,7 +7761,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 				colors[i] = {0, 0, 0, 0}
 			}
 		}
-		if any {plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x + hairline(), ytop, g_theme[.Md_Text], colors, ad.lines)}
+		if any {plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x + hairline(), ytop, g_theme[.Md_Text], colors, ad.lines, sel_on, g_theme[.On_Match_Current])}
 	}
 	for b in lay.boxes {
 		if b.line >= ad.lines {continue}
