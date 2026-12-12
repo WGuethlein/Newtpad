@@ -541,7 +541,7 @@ keymap_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	}
 	_, refused := keymap_load()
 	if refused > 0 && app != nil {
-		app_note(app, fmt.tprintf("[KEYS.TXT: %d LINE%s REFUSED - see the log (View > Open Logs Folder)]", refused, "" if refused == 1 else "S"))
+		app_note(app, fmt.tprintf("keys.txt: %d line%s refused. See the log (View > Open Logs Folder).", refused, "" if refused == 1 else "s"))
 	}
 	return true
 }
@@ -659,7 +659,7 @@ keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 keymap_edit_current :: proc(app: ^App) -> bool {
 	path, ok := keymap_path()
 	if !ok {
-		app_note(app, "[KEYS.TXT NOT AVAILABLE - the settings folder could not be found]")
+		app_note(app, "keys.txt is not available. The settings folder could not be found.")
 		return false
 	}
 	if !os.exists(path) {

@@ -190,7 +190,40 @@ notice_layout_for :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_Lay
 		n_acts     = a.notice_n_acts,
 	}
 	for k in 0 ..< a.notice_n_acts {in_.act_w[k] = chrome_text_w(text, a.notice_acts[k].label, UI_PX)}
-	return ui.notice_layout(in_, notice_metrics(), chrome_metrics(text, 0, 0, 0, 0))
+	// The lines are wrapped with the advances they are DRAWN with: the first
+	// sentence semibold, the rest regular (notice_measure).
+	nm := Notice_Measure{text, a.notice, notice_split(a.notice)}
+	mm := chrome_metrics(text, 0, 0, 0, 0)
+	mm.measure, mm.measure_ctx = notice_measure, &nm
+	return ui.notice_layout(in_, notice_metrics(), mm)
+}
+
+// Where the notice's first sentence ends (the byte after its full stop), or -1
+// when the notice is one sentence. Spec §11.6: "first sentence 600 Text_Primary
+// when the notice has two parts". The layout's measure and the draw both ask it.
+notice_split :: proc(s: string) -> int {
+	if i := strings.index(s, ". "); i > 0 && i + 2 < len(s) {return i + 1}
+	return -1
+}
+
+// ui.notice_layout's measure: a piece of the notice, the part of it inside the
+// first sentence in the semibold face and the rest in the regular one. The piece
+// is a slice of the notice's own bytes (ui.question_wrap measures s[lo:hi]), so
+// where it starts says which face each of its bytes is drawn in. Until Hearth
+// batch 9b the wrap used the regular face for all of it, and a semibold first
+// sentence ran past the card at 125 %; the draw used one face to avoid that.
+Notice_Measure :: struct {
+	t:     ^plat.Text,
+	full:  string,
+	split: int,
+}
+
+notice_measure :: proc(ctx: rawptr, s: string, size: ui.Text_Size) -> f32 {
+	m := (^Notice_Measure)(ctx)
+	off := int(uintptr(raw_data(s))) - int(uintptr(raw_data(m.full)))
+	if m.split <= 0 || len(s) == 0 || off < 0 || off + len(s) > len(m.full) {return chrome_w(m.t, s, size)}
+	k := clamp(m.split - off, 0, len(s))
+	return chrome_text_w(m.t, s[:k], UI_PX, .UI_Semibold) + chrome_text_w(m.t, s[k:], UI_PX)
 }
 
 notice_metrics :: proc() -> ui.Notice_Metrics {
@@ -268,12 +301,10 @@ notice_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, window: ^plat.
 		mx, my := plat.window_cursor_client(window)
 		hov, hk = ui.notice_hit(L, f32(mx), f32(my))
 	}
-	// The text: the first sentence in Text_Primary when the notice has two parts,
-	// the rest Text_Secondary (spec §11.6 asks for a semibold first sentence; see
-	// below for why it is the colour alone).
+	// The text: the first sentence semibold Text_Primary when the notice has two
+	// parts, the rest Text_Secondary (spec §11.6).
 	s := a.notice
-	split := -1
-	if i := strings.index(s, ". "); i > 0 && i + 2 < len(s) {split = i + 1}
+	split := notice_split(s)
 	lh := L.text.h / f32(max(L.n_lines, 1))
 	for k in 0 ..< L.n_lines {
 		ln := L.lines[k]
@@ -290,11 +321,8 @@ notice_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, window: ^plat.
 		for p, pi in parts {
 			if p[0] >= p[1] {continue}
 			strong := split > 0 && p[1] <= split
-			// One face for both halves: ui.notice_layout wrapped the lines with the
-			// regular face's advances, and a semibold first sentence is wider than
-			// the line it was given (it ran past the card at 125 %). The colour
-			// carries the split.
-			set := plat.Font_Set.UI
+			// The face the layout wrapped this half with (notice_measure).
+			set := plat.Font_Set.UI_Semibold if strong else plat.Font_Set.UI
 			col := g_theme[.Text_Primary] if strong || split < 0 else g_theme[.Text_Secondary]
 			seg := s[p[0]:p[1]]
 			if L.cut && k == L.n_lines - 1 {seg = chrome_text_fit(text, seg, L.text.x + L.text.w - x, UI_PX, set)}

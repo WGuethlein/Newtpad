@@ -477,17 +477,17 @@ line_result_note :: proc(doc: ^Document, r: Line_Result, what: string) -> string
 	switch r {
 	case .Ok:
 	case .Unchanged:
-		return fmt.tprintf("[%s - NOTHING TO CHANGE]", what)
+		return fmt.tprintf("%s: nothing to change.", what)
 	case .Too_Big:
-		return fmt.tprintf("[%s REFUSED - over the %d MB limit]", what, LINE_CMD_MAX_BYTES / (1024 * 1024))
+		return fmt.tprintf("%s was not done. The text is over the %d MB limit.", what, LINE_CMD_MAX_BYTES / (1024 * 1024))
 	case .Unresolved:
-		return fmt.tprintf("[%s UNAVAILABLE HERE - a line runs longer than it can scan]", what)
+		return fmt.tprintf("%s is not available here. A line is too long to scan.", what)
 	case .Faulted:
-		return fmt.tprintf("[%s REFUSED - the file changed on disk while it was being read]", what)
+		return fmt.tprintf("%s was not done. The file changed on disk while it was read.", what)
 	case .No_Comment:
-		return fmt.tprintf("[NO LINE COMMENT FOR %s]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator))
+		return fmt.tprintf("No line comment for %s.", FILE_TYPES[doc_file_type(doc)].name)
 	case .No_Line_Below:
-		return "[JOIN LINES - no line below to join]"
+		return "Nothing to join. There is no line below."
 	}
 	return ""
 }

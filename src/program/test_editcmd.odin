@@ -134,7 +134,7 @@ when NEWTPAD_TESTS {
 			d := ec_doc("{}", "x.json")
 			defer doc_close(&d)
 			n := line_result_note(&d, .No_Comment, "TOGGLE LINE COMMENT")
-			ec_chk(bad, n == "[NO LINE COMMENT FOR JSON]", fmt.tprintf("the note names the type: %q", n))
+			ec_chk(bad, n == "No line comment for JSON.", fmt.tprintf("the note names the type: %q", n))
 		}
 	}
 
@@ -225,7 +225,7 @@ when NEWTPAD_TESTS {
 		for c in cmds {
 			a.notice = ""
 			command_dispatch(c, {}, &a, &dummy, &t, 10)
-			ec_chk(bad, ec_text(ad) == "# t\n\nb\n" && strings.contains(a.notice, "READ-ONLY"), fmt.tprintf("%v in Preview: refused, notice %q", c, a.notice))
+			ec_chk(bad, ec_text(ad) == "# t\n\nb\n" && strings.contains(a.notice, "read-only"), fmt.tprintf("%v in Preview: refused, notice %q", c, a.notice))
 		}
 		ad.md_mode = .Off
 		ad.block = true
@@ -535,7 +535,7 @@ when NEWTPAD_TESTS {
 		ec_chk(bad, r == .Found && d.anchor == 19 && d.cursor == 22, fmt.tprintf("next line: %v [%d,%d]", r, d.anchor, d.cursor))
 		r = doc_select_next(&d)
 		ec_chk(bad, r == .Wrapped && d.anchor == 0 && d.cursor == 3, fmt.tprintf("wraps to the top: %v [%d,%d]", r, d.anchor, d.cursor))
-		ec_chk(bad, select_next_note(r) == "[SELECT NEXT WRAPPED TO THE TOP]", "...with a notice")
+		ec_chk(bad, select_next_note(r) == "Select Next went back to the top.", "...with a notice")
 		// Part of a word finds it anywhere (not whole-word).
 		d.anchor, d.cursor = 8, 10 // "fo" of foobar
 		r = doc_select_next(&d)
@@ -572,7 +572,7 @@ when NEWTPAD_TESTS {
 		ad.anchor, ad.cursor = 5, 7
 		a.notice = ""
 		command_dispatch(.Select_Next_Occurrence, {}, &a, &dummy, &t, 10)
-		ec_chk(bad, ad.anchor == 0 && ad.cursor == 2 && strings.contains(a.notice, "WRAPPED"), fmt.tprintf("Ctrl+D wraps with a notice: [%d,%d] %q", ad.anchor, ad.cursor, a.notice))
+		ec_chk(bad, ad.anchor == 0 && ad.cursor == 2 && strings.contains(a.notice, "went back to the top"), fmt.tprintf("Ctrl+D wraps with a notice: [%d,%d] %q", ad.anchor, ad.cursor, a.notice))
 	}
 
 	wordhi_test_run :: proc() -> int {
@@ -654,13 +654,13 @@ when NEWTPAD_TESTS {
 		}
 		a.notice = ""
 		command_dispatch(.Reopen_Closed_Tab, {}, &a, &dummy, &t, 10)
-		ec_chk(bad, strings.contains(a.notice, "NO CLOSED TABS"), fmt.tprintf("an empty stack says so: %q", a.notice))
+		ec_chk(bad, strings.contains(a.notice, "No closed tabs"), fmt.tprintf("an empty stack says so: %q", a.notice))
 		// A file gone from disk: refused with a notice, entry dropped.
 		request_close_tab(&a, ro_slot_of(&a, p2), &dummy)
 		plat.file_delete(p2)
 		a.notice = ""
 		command_dispatch(.Reopen_Closed_Tab, {}, &a, &dummy, &t, 10)
-		ec_chk(bad, strings.contains(a.notice, "COULD NOT REOPEN") && len(a.closed) == 0, fmt.tprintf("a gone file: %q, stack %d", a.notice, len(a.closed)))
+		ec_chk(bad, strings.contains(a.notice, "Could not reopen") && len(a.closed) == 0, fmt.tprintf("a gone file: %q, stack %d", a.notice, len(a.closed)))
 		// The cap, and a second close of one path replacing its entry.
 		for k in 0 ..< CLOSED_MAX + 5 {
 			fake := new(Document)
@@ -789,7 +789,7 @@ when NEWTPAD_TESTS {
 		l = recent_list()
 		still := false
 		for p in l {if p == ps[1] {still = true}}
-		ec_chk(bad, !still && strings.contains(a.notice, "GONE"), fmt.tprintf("picking it removes it with a notice: %q", a.notice))
+		ec_chk(bad, !still && strings.contains(a.notice, "is gone"), fmt.tprintf("picking it removes it with a notice: %q", a.notice))
 		// Picking a present file opens it.
 		palette_open_recent(&a)
 		a.palette.selected = 0
@@ -808,7 +808,7 @@ when NEWTPAD_TESTS {
 		os.set_env("NEWTPAD_SESSION_DIR", fmt.tprintf("%s\\empty-store", os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)))
 		a.notice = ""
 		command_dispatch(.Open_Recent, {}, &a, &dummy, &t, 10)
-		ec_chk(bad, strings.contains(a.notice, "NO RECENT FILES"), fmt.tprintf("nothing recorded: %q", a.notice))
+		ec_chk(bad, strings.contains(a.notice, "No recent files"), fmt.tprintf("nothing recorded: %q", a.notice))
 		plat.file_delete(fmt.tprintf("%s\\recent.txt", os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)))
 		for p in ps {plat.file_delete(p)}
 		recent_reset()

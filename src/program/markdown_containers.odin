@@ -2173,7 +2173,7 @@ md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: boo
 	// filter view are refused, as their own writers are.
 	if doc == nil || doc.kind != .Text {return}
 	if doc.table || doc.filter {
-		app_note(app, "[TASK NOT TOGGLED - not from the table or filter view]")
+		app_note(app, "The task was not changed. This does not work from the table or the filter view.")
 		return
 	}
 	ls := click
@@ -2184,23 +2184,23 @@ md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: boo
 		// be a write the user never pointed at. In the Preview the click is the
 		// only route.
 		if doc.md_mode == .Preview {
-			app_note(app, "[NO TASK HERE - click a checkbox in the preview, or use Split]")
+			app_note(app, "No task here. Click a checkbox in Read, or use Split.")
 			return
 		}
 		exact: bool
 		ls, exact = base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP)
 		if !exact {
-			app_note(app, "[NO TASK HERE - the line is not a task item]")
+			app_note(app, "No task here. The line is not a task item.")
 			return
 		}
 	}
 	at, done, ok := md_task_box_at(doc, ls)
 	if !ok {
-		app_note(app, "[NO TASK HERE - the line is not a task item]" if click < 0 else "[TASK NOT TOGGLED - the preview was out of date]")
+		app_note(app, "No task here. The line is not a task item." if click < 0 else "The task was not changed. The preview was out of date, so try again.")
 		return
 	}
 	if click >= 0 && done != want {
-		app_note(app, "[TASK NOT TOGGLED - the preview was out of date]")
+		app_note(app, "The task was not changed. The preview was out of date, so try again.")
 		return
 	}
 	cur, anc := doc.cursor, doc.anchor

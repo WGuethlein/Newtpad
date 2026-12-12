@@ -505,9 +505,9 @@ langs_destroy :: proc() {
 langs_startup :: proc(app: ^App) {
 	rep := langs_load_all(nil)
 	if rep.failed > 0 {
-		app_note(app, fmt.tprintf("[%d LANGUAGE FILE%s NOT LOADED - see the log]", rep.failed, "" if rep.failed == 1 else "S"), .Error)
+		app_note(app, fmt.tprintf("%d language file%s not loaded. See the log (View > Open Logs Folder).", rep.failed, "" if rep.failed == 1 else "s"), .Error)
 	} else if rep.skipped > 0 {
-		app_note(app, fmt.tprintf("[%d LANGUAGE FILE%s SKIPPED - at most %d are loaded]", rep.skipped, "" if rep.skipped == 1 else "S", LANG_USER_MAX))
+		app_note(app, fmt.tprintf("%d language file%s skipped. At most %d are loaded.", rep.skipped, "" if rep.skipped == 1 else "s", LANG_USER_MAX))
 	}
 }
 
@@ -531,11 +531,11 @@ langs_reload_if_active :: proc(app: ^App, path: string) -> bool {
 			// "not loaded" was wrong on a reload: a file that stops parsing keeps
 			// its last good version (seen live on 2026-12-09, the first time the
 			// driver saved a broken definition).
-			app_note(app, fmt.tprintf("[%s -- not applied; its last good version stays in use]", rep.first_error), .Error)
+			app_note(app, fmt.tprintf("%s. It was not applied, and its last good version stays in use.", rep.first_error), .Error)
 		} else if rep.warnings > 0 {
-			app_note(app, fmt.tprintf("[LANGUAGES RELOADED - %d warning%s, see the log]", rep.warnings, "" if rep.warnings == 1 else "s"))
+			app_note(app, fmt.tprintf("Languages reloaded with %d warning%s. See the log (View > Open Logs Folder).", rep.warnings, "" if rep.warnings == 1 else "s"))
 		} else {
-			app_note(app, fmt.tprintf("[LANGUAGES RELOADED - %d user definition%s]", rep.loaded, "" if rep.loaded == 1 else "s"), .Success)
+			app_note(app, fmt.tprintf("Languages reloaded: %d user definition%s.", rep.loaded, "" if rep.loaded == 1 else "s"), .Success)
 		}
 	}
 	return true
@@ -555,10 +555,10 @@ langs_frame :: proc(app: ^App) {
 		file := s.file if s.file != "" else fmt.tprintf("%s.lang", s.def.id)
 		if hot == base.LANG_HOT_FIELDS {
 			// Field wrap's split (fields.odin): a line it gave up on word-wraps.
-			app_note(app, fmt.tprintf("[%s:%d: the [fields] pattern is too slow for some lines - those lines are not field-wrapped]", file, s.def.fields_line))
+			app_note(app, fmt.tprintf("%s:%d: the [fields] pattern is too slow for some lines. Those lines are not field-wrapped.", file, s.def.fields_line))
 			continue
 		}
-		app_note(app, fmt.tprintf("[%s:%d: a [[match]] rule is too slow for some lines - those lines are drawn partly uncoloured]", file, line))
+		app_note(app, fmt.tprintf("%s:%d: a [[match]] rule is too slow for some lines. Those lines are drawn partly uncoloured.", file, line))
 	}
 }
 

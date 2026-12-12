@@ -306,7 +306,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_row(m, "Settings file", "settings.txt: every setting on this sheet, and some that change as you work.")
 		sm_part(m, .Settings_File, {kind = .Link, labels = one("Open settings file")})
 	case .About:
-		sm_row(m, "Newtpad " + NEWTPAD_VERSION, "A fast text editor for Windows.")
+		sm_row(m, "Newtpad " + NEWTPAD_VERSION, fmt.tprintf("A fast text editor for Windows. Built %s.", build_date()))
 		note := "Newtpad asks GitHub if there is a newer version."
 		if update_running(&app.update) {
 			note = "Checking…"
@@ -1399,7 +1399,7 @@ fit_doc :: proc(t: ^plat.Text, s: string, w, px: f32) -> string {
 settings_file_edit :: proc(app: ^App) -> bool {
 	path, ok := settings_path()
 	if !ok {
-		app_note(app, "[SETTINGS.TXT NOT AVAILABLE - the settings folder could not be found]")
+		app_note(app, "settings.txt is not available. The settings folder could not be found.")
 		return false
 	}
 	settings_save(app.settings)

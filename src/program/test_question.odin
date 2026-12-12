@@ -22,6 +22,7 @@ import "core:strings"
 import "core:time"
 import base "src:base"
 import plat "src:platform"
+import rd "src:renderer"
 import ui "src:ui"
 
 when NEWTPAD_TESTS {
@@ -773,6 +774,26 @@ when NEWTPAD_TESTS {
 					active_render_ctx = &rc
 					BASE_PX = f32(clamp(a.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
 					metrics_recompute(&rc)
+					// A first sentence long enough to end a line: it is drawn semibold, so
+					// its lines must have been wrapped with the semibold advances.
+					{
+						app_note(&a, "The quick brown fox jumps over the lazy dog and then it keeps on running along the river bank for a long time. Then it stops.")
+						L2 := notice_layout_for(&a, &h.text, f32(wd), 800)
+						dl2: rd.Draw_List
+						rd.begin(&dl2, &h.gfx, &h.quads, &h.text)
+						notice_draw(&dl2, &h.text, &a, nil, f32(wd), 800)
+						tb := L2.text
+						past := f32(0)
+						for g in dl2.glyphs {
+							if g.size.x <= 0 {continue}
+							gcy := g.pos.y + g.size.y * 0.5
+							if gcy >= tb.y && gcy < tb.y + tb.h && g.pos.x >= tb.x - 1 && g.pos.x < tb.x + tb.w {past = max(past, g.pos.x + g.size.x - (tb.x + tb.w))}
+						}
+						if len(dl2.glyphs) < 40 || L2.n_lines < 2 || past > 1 {
+							miss += 1
+							if why == "" {why = fmt.aprintf("%d @%d: a long semibold first sentence runs %.0f px past its column (%d glyphs, %d lines)", wd, dpi, past, len(dl2.glyphs), L2.n_lines)}
+						}
+					}
 					// The frame without the card: what it covers is not its ink.
 					Gk :: struct {pos, size, uv_min, uv_max: [2]f32}
 					base_g := make(map[Gk]int, 256, context.temp_allocator)
@@ -803,9 +824,20 @@ when NEWTPAD_TESTS {
 							miss += 1
 							if why == "" {why = fmt.aprintf("%d @%d: glyph %.0f..%.0f x %.0f..%.0f out of the card %.0f..%.0f x %.0f..%.0f", wd, dpi, gx0, gx1, gy0, gy1, c.x, c.x + c.w, c.y, c.y + c.h)}
 						}
+						in_act := false
 						for k in 0 ..< L.n_acts {
 							r := L.acts[k]
-							if gx0 >= r.x - 1 && gx1 <= r.x + r.w + 1 && gy0 >= r.y - 1 && gy1 <= r.y + r.h + 1 {inked[k] += 1}
+							if gx0 >= r.x - 1 && gx1 <= r.x + r.w + 1 && gy0 >= r.y - 1 && gy1 <= r.y + r.h + 1 {inked[k] += 1;in_act = true}
+						}
+						// The TEXT stays in its own column: a glyph that starts in it ends
+						// in it. The card alone is too loose a bound -- a line wider than
+						// its column runs under the actions and is still inside the card
+						// (the semibold first sentence did, wrapped with regular advances).
+						tb := L.text
+						gcy := (gy0 + gy1) * 0.5
+						if !in_act && gcy >= tb.y && gcy < tb.y + tb.h && gx0 >= tb.x - 1 && gx0 < tb.x + tb.w && gx1 > tb.x + tb.w + 1 {
+							miss += 1
+							if why == "" {why = fmt.aprintf("%d @%d: a text glyph ends at %.0f, past its column's %.0f", wd, dpi, gx1, tb.x + tb.w)}
 						}
 					}
 					if L.n_acts != 2 || inked[0] == 0 || inked[1] == 0 {

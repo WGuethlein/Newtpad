@@ -480,7 +480,7 @@ rules_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	}
 	_, refused := rules_load()
 	if refused > 0 && app != nil {
-		app_note(app, fmt.tprintf("[RULES.TXT: %d LINE%s REFUSED - see the log (View > Open Logs Folder)]", refused, "" if refused == 1 else "S"))
+		app_note(app, fmt.tprintf("rules.txt: %d line%s refused. See the log (View > Open Logs Folder).", refused, "" if refused == 1 else "s"))
 	}
 	return true
 }
@@ -593,7 +593,7 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 rules_edit_current :: proc(app: ^App) -> bool {
 	path, ok := rules_path()
 	if !ok {
-		app_note(app, "[RULES.TXT NOT AVAILABLE - the settings folder could not be found]")
+		app_note(app, "rules.txt is not available. The settings folder could not be found.")
 		return false
 	}
 	if !os.exists(path) {

@@ -116,11 +116,11 @@ app_consume_open_requests :: proc(a: ^App, paths: []string) {
 		// are counted separately: they are different problems, and one message
 		// covering both made the user guess which had happened.
 		if folders > 0 && unreadable > 0 {
-			app_note(a, fmt.tprintf("[FOLDERS NOT OPENED - %d folder%s skipped (Newtpad opens files, not folders); %d file%s could not be read]", folders, "" if folders == 1 else "s", unreadable, "" if unreadable == 1 else "s"))
+			app_note(a, fmt.tprintf("%d folder%s not opened: Newtpad opens files, not folders. Also, %d file%s could not be read.", folders, "" if folders == 1 else "s", unreadable, "" if unreadable == 1 else "s"))
 		} else if folders > 0 {
-			app_note(a, fmt.tprintf("[FOLDERS NOT OPENED - %d folder%s skipped. Newtpad opens files, not folders]", folders, "" if folders == 1 else "s"))
+			app_note(a, fmt.tprintf("%d folder%s not opened. Newtpad opens files, not folders.", folders, "" if folders == 1 else "s"))
 		} else {
-			app_note(a, fmt.tprintf("[FILE NOT OPENED - %d file%s could not be read]", unreadable, "" if unreadable == 1 else "s"))
+			app_note(a, fmt.tprintf("Not opened: %d file%s could not be read.", unreadable, "" if unreadable == 1 else "s"))
 		}
 	}
 }
@@ -1394,7 +1394,7 @@ main :: proc() {
 			if h, found := md_preview_link_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
 				if h.missing != "" {
 					// A wikilink or embed with no note beside the file (P1): say so.
-					app_note(&app, fmt.tprintf("[No note named %s beside this file]", h.missing))
+					app_note(&app, fmt.tprintf("No note named %s beside this file.", h.missing))
 				} else {
 					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
 				}
@@ -3502,6 +3502,8 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	//
 	// Drawn BEFORE the chrome: menus and the palette drop down over it.
 	if doc.filter && doc.find.active {filter_band_draw(dl, text, doc, window, w)}
+	// The empty tab's one hint line (spec §15, empty_hint.odin), under the chrome.
+	empty_hint_draw(dl, text, rc.app, doc, w, rc.px, rc.char_w)
 
 	tabs_draw(dl, text, rc.app, window, w)
 	if rc.app.history.open {

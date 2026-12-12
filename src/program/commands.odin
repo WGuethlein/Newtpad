@@ -1045,14 +1045,14 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 			ok, size = st.ok, st.size
 		}
 		if !ok {
-			app_note(app, "[REOPEN REFUSED - the file could not be measured, so its cost is unknown]")
+			app_note(app, "Could not reopen with that encoding. The size of the file could not be read.")
 			return
 		}
 		if size > reopen_transcode_max_bytes {
 			app_note(
 				app,
 				fmt.tprintf(
-					"[REOPEN REFUSED - re-decoding reads the whole file at once, and this one is over the %d MB limit]",
+					"Could not reopen with that encoding. The file is over the %d MB limit for this.",
 					reopen_transcode_max_bytes / (1024 * 1024),
 				),
 			)
@@ -1070,7 +1070,7 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 		app_error(app, fmt.tprintf("Could not reopen %s. The file could not be read.", doc_display_name(doc)))
 		return
 	}
-	app_note(app, fmt.tprintf("[REOPENED AS %s]", enc_name(enc)))
+	app_note(app, fmt.tprintf("Reopened as %s.", enc_name(enc)))
 }
 
 // Does closing `d` need the save prompt? An open grid cell is committed FIRST: its
@@ -1448,17 +1448,17 @@ block_extend_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, dline, d
 block_refusal_note :: proc(r: Block_Refusal) -> string {
 	switch r {
 	case .Wrap_On:
-		return "[COLUMN SELECT NEEDS WRAP OFF - press Alt+Z]"
+		return "Column selection needs word wrap off. Press Alt+Z."
 	case .Field_Wrap_On:
-		return "[COLUMN SELECT NEEDS FIELD WRAP OFF - press Ctrl+Alt+Z]"
+		return "Column selection needs field wrap off. Press Ctrl+Alt+Z."
 	case .Field_And_Word_Wrap_On:
-		return "[COLUMN SELECT NEEDS WRAP OFF - press Ctrl+Alt+Z, then Alt+Z]"
+		return "Column selection needs field wrap and word wrap off. Press Ctrl+Alt+Z, then Alt+Z."
 	case .Split_On:
-		return "[COLUMN SELECT NEEDS SPLIT OFF - press Ctrl+M]"
+		return "Column selection does not work in Split. Press Ctrl+M to leave it."
 	case .Filter_On:
-		return "[COLUMN SELECT UNAVAILABLE - TURN OFF FILTER]"
+		return "Column selection does not work in the filter view. Show all lines first."
 	case .Caret_Unresolved:
-		return "[COLUMN SELECT UNAVAILABLE HERE - the line is too far into a very large file]"
+		return "Column selection is not available here. The line is too far into a very large file."
 	case .None:
 	}
 	return ""
@@ -1504,7 +1504,7 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
 	t := find_all_totals(app)
 	if t.total == 0 && !t.partial {
-		app_note(app, "[NO MATCHES TO REPLACE]")
+		app_note(app, "No matches to replace.")
 		return
 	}
 	key := find_query_key(doc)
@@ -1546,7 +1546,7 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	// .Unchanged note makes. The success count is worth saying too: the whole
 	// complaint behind this feature was a row that never told you anything.
 	if app != nil {
-		app_note(app, "[NO MATCHES TO REPLACE]" if replaced == 0 else fmt.tprintf("[REPLACED %d OCCURRENCE(S)]", replaced))
+		app_note(app, "No matches to replace." if replaced == 0 else fmt.tprintf("Replaced %d %s.", replaced, "match" if replaced == 1 else "matches"))
 	}
 }
 
@@ -1561,7 +1561,7 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 // byte-identical, so this note is the only thing that happened.
 @(private = "file")
 block_edit_note :: proc(app: ^App) {
-	app_note(app, fmt.tprintf("[COLUMN EDIT REFUSED - a row could not be read, or the rectangle spans more than %d rows]", BLOCK_EDIT_MAX_LINES))
+	app_note(app, fmt.tprintf("The column edit was not done. A row could not be read, or the selection has more than %d rows.", BLOCK_EDIT_MAX_LINES))
 }
 
 // The note for all three of Sort Lines / Sort Lines Descending / Remove
@@ -1573,7 +1573,7 @@ block_edit_note :: proc(app: ^App) {
 // The .Unchanged note is not decoration. The user has just picked these by name
 // -- from the palette, or from Edit's text-operations group -- so with nothing to
 // do and nothing said, the command reads as broken; the same argument
-// .Bookmark_Cycle's "[NO BOOKMARKS]" makes. And .Unchanged specifically means NO
+// .Bookmark_Cycle's "No bookmarks." makes. And .Unchanged specifically means NO
 // undo entry was pushed (doc_sort_lines returns before doc_batch_begin), so
 // there is not even a history row to notice.
 //
@@ -1586,7 +1586,7 @@ sort_lines_dispatch :: proc(app: ^App, doc: ^Document, mode: Sort_Mode) {
 	// someone who had just run Remove Duplicate Lines that a SORT was refused --
 	// an operation they never asked for, in a product where the note bar is the
 	// only feedback a palette-only command has.
-	what := "DEDUPE" if mode == .Dedupe else "SORT"
+	what := "Remove Duplicate Lines" if mode == .Dedupe else "Sort Lines"
 	// A rectangle is a COLUMN; these three commands only speak rows. Refuse
 	// rather than guess -- "sort the rectangle's rows by their whole-line
 	// content" and "sort them by the cells the rectangle actually covers" are
@@ -1608,7 +1608,7 @@ sort_lines_dispatch :: proc(app: ^App, doc: ^Document, mode: Sort_Mode) {
 	// refusal that also destroys the gesture's state costs the user the selection
 	// they spent the drag making, for nothing.
 	if doc != nil && block_active(doc) {
-		app_note(app, fmt.tprintf("[%s UNAVAILABLE - column selection is live; press Escape first]", what))
+		app_note(app, fmt.tprintf("%s does not work on a column selection. Press Escape first.", what))
 		return
 	}
 	switch doc_sort_lines(doc, mode) {
@@ -1616,21 +1616,21 @@ sort_lines_dispatch :: proc(app: ^App, doc: ^Document, mode: Sort_Mode) {
 	// The document visibly changed; a note would be noise.
 	case .Unchanged:
 		if doc != nil && doc.kind == .Text {
-			app_note(app, "[NO DUPLICATE LINES]" if mode == .Dedupe else "[ALREADY SORTED]")
+			app_note(app, "No duplicate lines." if mode == .Dedupe else "The lines are already sorted.")
 		}
 	case .Too_Big:
 		// Short enough to read at a glance. The old wording explained the
 		// implementation ("read and rewritten in one go") in 110 characters; what
 		// the user can act on is the two numbers.
-		app_note(app, fmt.tprintf("[%s REFUSED - over the %d MB / %d line limit]", what, SORT_MAX_BYTES / (1024 * 1024), SORT_MAX_LINES))
+		app_note(app, fmt.tprintf("%s was not done. The text is over the limit of %d MB or %d lines.", what, SORT_MAX_BYTES / (1024 * 1024), SORT_MAX_LINES))
 	case .Unresolved:
-		app_note(app, fmt.tprintf("[%s UNAVAILABLE HERE - a line runs longer than it can scan]", what))
+		app_note(app, fmt.tprintf("%s is not available here. A line is too long to scan.", what))
 	case .Faulted:
 		// The file changed on disk mid-read. main.odin's recovery reacts at the
 		// end of this frame and prints its own line; say here
 		// that the command did not run, because from the user's side it simply
 		// did nothing.
-		app_note(app, fmt.tprintf("[%s REFUSED - the file changed on disk while it was being read]", what))
+		app_note(app, fmt.tprintf("%s was not done. The file changed on disk while it was read.", what))
 	}
 }
 
@@ -1728,9 +1728,9 @@ command_is_line_edit :: proc(cmd: Command_Id) -> bool {
 @(private = "file")
 line_cmd_dispatch :: proc(app: ^App, doc: ^Document, cmd: Command_Id) {
 	if doc == nil || doc.kind != .Text {return}
-	what := strings.to_upper(command_table[cmd].title, context.temp_allocator)
+	what := command_table[cmd].title
 	if block_active(doc) {
-		app_note(app, fmt.tprintf("[%s UNAVAILABLE - column selection is live; press Escape first]", what))
+		app_note(app, fmt.tprintf("%s does not work on a column selection. Press Escape first.", what))
 		return
 	}
 	r: Line_Result
@@ -1947,16 +1947,16 @@ filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_
 // their place).
 filter_copy_notice :: proc(doc: ^Document, lines: int, unread := 0) -> string {
 	if doc.find.truncated {
-		return fmt.tprintf("[COPIED %d LINES - the filter stopped at the match limit]", lines)
+		return fmt.tprintf("Copied %d lines. The filter stopped at the match limit, so there can be more.", lines)
 	}
 	if filter_searching(doc) {
-		return fmt.tprintf("[COPIED %d LINES - the filter is still searching]", lines)
+		return fmt.tprintf("Copied %d lines. The filter is still searching, so there can be more.", lines)
 	}
 	if unread == 1 {
-		return fmt.tprintf("[COPIED %d LINES - 1 line too long to show was left out]", lines)
+		return fmt.tprintf("Copied %d lines. 1 line too long to show was left out.", lines)
 	}
 	if unread > 1 {
-		return fmt.tprintf("[COPIED %d LINES - %d lines too long to show were left out]", lines, unread)
+		return fmt.tprintf("Copied %d lines. %d lines too long to show were left out.", lines, unread)
 	}
 	return ""
 }
@@ -2094,7 +2094,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 // fires on every refused keystroke and the centred notice is not clamped against
 // the status bar's cells: the batch's 66-character wording overprinted `N
 // selected` and the size cell in the live walk at 1100 px.
-FILTER_READ_ONLY_NOTE :: "[READ-ONLY - press Enter to edit]"
+FILTER_READ_ONLY_NOTE :: "The filter view is read-only. Press Enter to edit the line."
 
 @(private = "file")
 filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_Event, w: ^plat.Window, t: ^plat.Text, rows: int) -> bool {
@@ -2152,18 +2152,18 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 		at, ok := doc_view_point(doc)
 		if !ok {break}
 		if _, tok := doc_bookmark_toggle_at(doc, at); !tok {
-			app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
+			app_note(app, "Bookmarks are not available here. The line is too far into a very large file.")
 		}
 	case .Bookmark_Cycle:
 		// Over the LISTED marks, moving the filter caret; ev.shift is the
 		// direction, as in the editor.
 		if !filter_bookmark_cycle(doc, ev.shift) {
-			app_note(app, "[NO BOOKMARKS ON LISTED LINES]")
+			app_note(app, "No bookmarks on the lines shown.")
 		}
 	case .Select_Next_Occurrence:
 		// The list is matches from all over the file; "the next occurrence" would
 		// move the hidden caret. Say so (Enter leaves the filter first).
-		app_note(app, "[SELECT NEXT UNAVAILABLE IN THE FILTER VIEW - press Enter first]")
+		app_note(app, "Select Next does not work in the filter view. Press Enter first.")
 	}
 	return true
 }
@@ -2212,7 +2212,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// The line commands are run BY NAME (Ctrl+/, Ctrl+J, the palette, the Edit
 		// menu), so a silent refusal reads as a dead command. The rest stay silent,
 		// as before: Backspace in a grid is not a request anyone is waiting on.
-		if command_is_line_edit(cmd) {app_note(app, "[READ-ONLY VIEW - leave the table or preview to edit]")}
+		if command_is_line_edit(cmd) {app_note(app, "This view is read-only. Go back to the text to edit.")}
 		return
 	}
 	// The filter view is a read-only editor over the filtered lines (filter-
@@ -2415,7 +2415,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				// clipboard while reporting success -- either a row could
 				// not be resolved, or the rectangle spans more than
 				// BLOCK_EDIT_MAX_LINES rows (block_text, block.odin).
-				app_note(app, fmt.tprintf("[COLUMN COPY REFUSED - a row could not be read, or the rectangle spans more than %d rows]", BLOCK_EDIT_MAX_LINES))
+				app_note(app, fmt.tprintf("The column was not copied. A row could not be read, or the selection has more than %d rows.", BLOCK_EDIT_MAX_LINES))
 			}
 		} else if s := doc_selected_text(doc, context.temp_allocator); s != "" {
 			// The return value used to be dropped, so a clipboard that refused
@@ -2439,10 +2439,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 					// own check above and this call -- report it rather than
 					// silently leaving the clipboard write (if any) as the
 					// only visible effect of a Cut that deleted nothing.
-					app_note(app, fmt.tprintf("[COLUMN CUT REFUSED - a row could not be read, or the rectangle spans more than %d rows]", BLOCK_EDIT_MAX_LINES))
+					app_note(app, fmt.tprintf("The column was not cut. A row could not be read, or the selection has more than %d rows.", BLOCK_EDIT_MAX_LINES))
 				}
 			} else {
-				app_note(app, fmt.tprintf("[COLUMN CUT REFUSED - a row could not be read, or the rectangle spans more than %d rows]", BLOCK_EDIT_MAX_LINES))
+				app_note(app, fmt.tprintf("The column was not cut. A row could not be read, or the selection has more than %d rows.", BLOCK_EDIT_MAX_LINES))
 			}
 		} else if s := doc_selected_text(doc, context.temp_allocator); s != "" {
 			// Delete ONLY if the copy actually landed. A Cut whose clipboard write
@@ -2599,21 +2599,21 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// block_extend's .Caret_Unresolved, and a silent no-op reads as a dead
 		// key.
 		if _, ok := doc_bookmark_toggle(doc); !ok && doc != nil && doc.kind == .Text {
-			app_note(app, "[BOOKMARK UNAVAILABLE HERE - the line is too far into a very large file]")
+			app_note(app, "Bookmarks are not available here. The line is too far into a very large file.")
 		}
 	case .Bookmark_Cycle:
 		// ev.shift is the direction. It is not in the chord and cannot be (see
 		// Bookmark_Cycle's comment on Command_Id), so this is the only place the
 		// two directions are distinguished.
 		if !doc_bookmark_cycle(doc, ev.shift) && doc != nil && doc.kind == .Text {
-			app_note(app, "[NO BOOKMARKS - press Ctrl+F2 to set one]")
+			app_note(app, "No bookmarks. Press Ctrl+F2 to set one.")
 		}
 	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
 		line_cmd_dispatch(app, doc, cmd)
 	case .Select_Next_Occurrence:
 		if doc == nil || doc.kind != .Text {break}
 		if doc.table || doc.md_mode == .Preview {
-			app_note(app, "[SELECT NEXT UNAVAILABLE IN THIS VIEW]")
+			app_note(app, "Select Next does not work in this view.")
 			break
 		}
 		if block_active(doc) {block_clear(doc)}
@@ -2623,12 +2623,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		switch r {
 		case .Reopened:
 		case .Empty:
-			app_note(app, "[NO CLOSED TABS TO REOPEN]")
+			app_note(app, "No closed tabs to reopen.")
 		case .Gone:
-			app_note(app, fmt.tprintf("[COULD NOT REOPEN %s - the file is gone]", name))
+			app_note(app, fmt.tprintf("Could not reopen %s. The file is gone.", name))
 		}
 	case .Open_Recent:
-		if !palette_open_recent(app) {app_note(app, "[NO RECENT FILES]")}
+		if !palette_open_recent(app) {app_note(app, "No recent files.")}
 	case .Sort_Lines:
 		sort_lines_dispatch(app, doc, .Ascending)
 	case .Sort_Lines_Desc:
@@ -2660,7 +2660,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// 100,000 rows and says so, and a formatter that instead froze for a minute
 		// on a 2 GB minified log would be the worse failure.
 		if format_too_large(doc.pt.length) {
-			app_note(app, fmt.tprintf("[TOO LARGE TO FORMAT -- %d MB LIMIT]", FORMAT_MAX / (1024 * 1024)))
+			app_note(app, fmt.tprintf("The file is too large to format. The limit is %d MB.", FORMAT_MAX / (1024 * 1024)))
 			break
 		}
 		// THE HEAP, with explicit frees -- not the frame's temp allocator. Both of
@@ -2673,7 +2673,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// refusing the allocation, which then surfaced as "not valid JSON".
 		kind := format_kind_for(doc)
 		if kind == .None {
-			app_note(app, "[NOTHING TO FORMAT -- EXPECTED JSON, CSS OR XML]")
+			app_note(app, "Nothing to format. Format works on JSON, CSS and XML.")
 			break
 		}
 		src := base.pt_collect(&doc.pt, context.allocator)
@@ -2728,18 +2728,18 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// (doc_ensure_cursor_visible), which runs with the row counts this layer
 			// does not have. Moving the caret is the whole request; scrolling to it
 			// is what that pass already does for every other caret move.
-			app_note(app, fmt.tprintf("[NOT VALID %s -- %s]", what, why))
+			app_note(app, fmt.tprintf("This is not valid %s. %s", what, why))
 			break
 		}
 		// Nothing to do, and saying so beats an undo entry that changes no bytes.
 		if unchanged {
-			app_note(app, "[ALREADY FORMATTED]")
+			app_note(app, "Already formatted.")
 			break
 		}
 		if block_active(doc) {block_clear(doc)} // a rectangle cannot survive a whole-buffer rewrite
 		doc_replace_range(doc, 0, doc.pt.length, out)
 		doc.cursor, doc.anchor, doc.top = 0, 0, 0
-		app_note(app, "[FORMATTED]")
+		app_note(app, "Formatted.")
 	case .Toggle_Wrap:
 		// Refuse, with a reason, in the views that lay the document out
 		// themselves and therefore ignore this flag entirely.
@@ -2758,15 +2758,15 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// not apply here" is only useful with "here is how to leave here".
 		if doc != nil && doc.kind == .Text {
 			if doc.table {
-				app_note(app, "[WORD WRAP DOESN'T APPLY IN TABLE VIEW - press Ctrl+T]")
+				app_note(app, "Word wrap does not apply in the table view. Press Ctrl+T to go back to the text.")
 				return
 			}
 			#partial switch doc.md_mode {
 			case .Preview:
-				app_note(app, "[WORD WRAP DOESN'T APPLY IN MARKDOWN PREVIEW - press Ctrl+M]")
+				app_note(app, "Word wrap does not apply in Read. Press Ctrl+M to change the view.")
 				return
 			case .Split:
-				app_note(app, "[MARKDOWN SPLIT ALWAYS WRAPS - press Ctrl+M to leave it]")
+				app_note(app, "Split always wraps. Press Ctrl+M to leave it.")
 				return
 			}
 		}
@@ -2791,15 +2791,15 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// themselves -- each naming the key that leaves.
 		if doc == nil || doc.kind != .Text {return}
 		if doc.table {
-			app_note(app, "[FIELD WRAP DOESN'T APPLY IN TABLE VIEW - press Ctrl+T]")
+			app_note(app, "Field wrap does not apply in the table view. Press Ctrl+T to go back to the text.")
 			return
 		}
 		#partial switch doc.md_mode {
 		case .Preview:
-			app_note(app, "[FIELD WRAP DOESN'T APPLY IN MARKDOWN PREVIEW - press Ctrl+M]")
+			app_note(app, "Field wrap does not apply in Read. Press Ctrl+M to change the view.")
 			return
 		case .Split:
-			app_note(app, "[MARKDOWN SPLIT ALWAYS WRAPS - press Ctrl+M to leave it]")
+			app_note(app, "Split always wraps. Press Ctrl+M to leave it.")
 			return
 		}
 		// `doc.wrap` is left alone: it is the user's word-wrap choice underneath,
@@ -2885,7 +2885,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// Ctrl+T on a file whose type has no delimiter used to do nothing at
 			// all: the menu row says why it is disabled, but a chord has no row.
 			// The type is the gate, so the notice names it and the way to change it.
-			app_note(app, fmt.tprintf("[NO TABLE FOR %s - set View > File Type… to CSV or TSV]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
+			app_note(app, fmt.tprintf("No table for %s. Set View > File Type… to CSV or TSV.", FILE_TYPES[doc_file_type(doc)].name))
 		}
 	// The header menu's six rows (menu.odin's table_header_menu_items), all
 	// aimed at the target's column (menu_cmd_col), the one the menu was opened on. Guarded
@@ -2938,7 +2938,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 		if !table_filter_open(doc, col) {
 			if doc.table_filter.refused {
-				app_note(app, fmt.tprintf("[TOO LARGE TO FILTER -- OVER %d ROWS]", TABLE_SORT_MAX))
+				app_note(app, fmt.tprintf("Too many rows to filter. The limit is %d rows.", TABLE_SORT_MAX))
 			}
 			break
 		}
@@ -2998,7 +2998,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if d.filter {d.filter = false}
 		if !table_filter_to_value(d, c.col, c.line) {
 			if d.table_filter.refused {
-				app_note(app, fmt.tprintf("[TOO LARGE TO FILTER -- OVER %d ROWS]", TABLE_SORT_MAX))
+				app_note(app, fmt.tprintf("Too many rows to filter. The limit is %d rows.", TABLE_SORT_MAX))
 			}
 			break
 		}
@@ -3065,7 +3065,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			md_view_set(app, doc, next)
 		} else if doc.kind == .Text {
 			// The same silence as Ctrl+T's, on Ctrl+M: say which type closed the gate.
-			app_note(app, fmt.tprintf("[NO PREVIEW FOR %s - set View > File Type… to Markdown]", strings.to_upper(FILE_TYPES[doc_file_type(doc)].name, context.temp_allocator)))
+			app_note(app, fmt.tprintf("No preview for %s. Set View > File Type… to Markdown.", FILE_TYPES[doc_file_type(doc)].name))
 		}
 	case .Md_View_Set:
 		// View > Markdown view > Write / Split / Read (Hearth batch 4): the mode
@@ -3276,10 +3276,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if dir, ok := session_dir(); ok {
 			logs, _ := filepath.join({dir, "logs"}, context.temp_allocator)
 			if !plat.shell_open_folder(logs) {
-				app_note(app, "[COULD NOT OPEN THE LOGS FOLDER]")
+				app_note(app, "Could not open the logs folder.")
 			}
 		} else {
-			app_note(app, "[COULD NOT OPEN THE LOGS FOLDER]")
+			app_note(app, "Could not open the logs folder.")
 		}
 	// --- the tab strip's context menu ---
 	//
@@ -3292,13 +3292,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// Reveal, not open: the user asked to see where the file is, and
 			// nothing we did executed it. Same call a non-text link resolves to.
 			if !plat.shell_reveal(d.path) {
-				app_note(app, "[COULD NOT REVEAL THE FILE]")
+				app_note(app, "Could not show the file in File Explorer.")
 			}
 		}
 	case .Tab_Copy_Path:
 		if d, _, ok := menu_cmd_tab(app); ok && d.path != "" {
 			plat.clipboard_set_text(w.hwnd if w != nil else nil, d.path)
-			app_note(app, "[PATH COPIED]")
+			app_note(app, "Path copied.")
 		}
 	case .Tab_Close_This:
 		// Distinct from .Tab_Close, which is Ctrl+W and closes the ACTIVE tab. This
@@ -3336,16 +3336,16 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// action rather than a write.
 		if dir, ok := themes_dir_ensure(); ok {
 			if !plat.shell_open_folder(dir) {
-				app_note(app, "[COULD NOT OPEN THE THEMES FOLDER]")
+				app_note(app, "Could not open the themes folder.")
 			}
 		} else {
-			app_note(app, "[COULD NOT OPEN THE THEMES FOLDER]")
+			app_note(app, "Could not open the themes folder.")
 		}
 	case .Open_Languages_Folder:
 		// Same shape as the themes folder: created on asking, and seeded with a
 		// commented example.lang when it holds no definition, so the first thing a
 		// user sees there is a file that works (langs.odin).
-		if !langs_open_folder(app) {app_note(app, "[COULD NOT OPEN THE LANGUAGES FOLDER]")}
+		if !langs_open_folder(app) {app_note(app, "Could not open the languages folder.")}
 
 	// --- help ---
 	case .Check_For_Updates:
@@ -3436,7 +3436,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// neighbours open around it. The menu's pick anchors on the pressed row
 		// instead (menu_run_pick).
 		filter_context_toggle(doc, t, rows)
-		if !doc_filtering(doc) {app_note(app, "[CONTEXT LINES ON - shown in the filter view]" if doc.find.show_context else "[CONTEXT LINES OFF]")}
+		if !doc_filtering(doc) {app_note(app, "Nearby lines are on. They show in the filter view." if doc.find.show_context else "Nearby lines are off.")}
 	case .Find_Toggle_Regex:
 		// Reachable from the palette with find closed, where it would otherwise
 		// flip an invisible mode and start a search worker for a UI that isn't on

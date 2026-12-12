@@ -364,13 +364,13 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 // The one place both commands report from, so their refusals cannot drift apart.
 @(optimization_mode = "favor_size")
 reflow_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, cols: int) {
-	what := "REFLOW" if cols > 0 else "UNWRAP"
+	what := "Reflow" if cols > 0 else "Unwrap"
 	// A rectangle is a COLUMN and these commands only speak paragraphs -- the same
 	// refusal sort_lines_dispatch makes, and for the same reason: "reflow the
 	// rectangle" has two honest readings and principle 3's answer is to offer
 	// neither. Left live, so a refusal does not also destroy the gesture.
 	if doc != nil && block_active(doc) {
-		app_note(app, fmt.tprintf("[%s UNAVAILABLE - column selection is live; press Escape first]", what))
+		app_note(app, fmt.tprintf("%s does not work on a column selection. Press Escape first.", what))
 		return
 	}
 	switch doc_reflow(doc, t, cols) {
@@ -378,15 +378,15 @@ reflow_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, cols: int) {
 	// Visibly changed; a note would be noise.
 	case .Unchanged:
 		if doc != nil && doc.kind == .Text {
-			app_note(app, fmt.tprintf("[NOTHING TO %s - the paragraph is already like that]", what))
+			app_note(app, fmt.tprintf("%s: nothing to change. The paragraph is already like that.", what))
 		}
 	case .No_Paragraph:
-		app_note(app, fmt.tprintf("[NOTHING TO %s - the caret is not in a paragraph]", what))
+		app_note(app, fmt.tprintf("%s: nothing to change. The caret is not in a paragraph.", what))
 	case .Too_Big:
-		app_note(app, fmt.tprintf("[%s REFUSED - over the %d MB limit]", what, REFLOW_MAX_BYTES / (1024 * 1024)))
+		app_note(app, fmt.tprintf("%s was not done. The text is over the %d MB limit.", what, REFLOW_MAX_BYTES / (1024 * 1024)))
 	case .Unresolved:
-		app_note(app, fmt.tprintf("[%s UNAVAILABLE HERE - a line runs longer than it can scan]", what))
+		app_note(app, fmt.tprintf("%s is not available here. A line is too long to scan.", what))
 	case .Faulted:
-		app_note(app, fmt.tprintf("[%s REFUSED - the file changed on disk while it was being read]", what))
+		app_note(app, fmt.tprintf("%s was not done. The file changed on disk while it was read.", what))
 	}
 }
