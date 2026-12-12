@@ -1147,7 +1147,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 			hot := hover_on && hv.kind == .Nav && hv.index == i
 			if sel || hot {rr(dl, r, g_theme[.Bg_Hover], R6)}
 			if sel {rd.rect(dl, {pos = {r.x, r.y + (r.h - sx(16)) * 0.5}, size = {sx(3), sx(16)}, color = g_theme[.Accent], radius = {sx(2), sx(2), sx(2), sx(2)}})}
-			col := g_theme[.Text_Primary] if sel || hot else g_theme[.Text_Secondary]
+			col := on_hover(sel || hot, g_theme[.Text_Primary] if sel || hot else g_theme[.Text_Secondary])
 			chrome_text(dl, SHEET_SECTION_NAMES[i], r.x + sx(12), chrome_baseline(text, r.y, r.h, UI_PX), UI_PX, col)
 			if sel && st.kbd && st.focus == .Nav {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6)}
 		}
@@ -1157,7 +1157,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 		c := L.close
 		if hover_on && hv.kind == .Close {rr(dl, c, g_theme[.Bg_Hover], R6)}
 		ic := sx(16)
-		icon_draw(dl, .Close, c.x + (c.w - ic) * 0.5, c.y + (c.h - ic) * 0.5, ic, g_theme[.Text_Secondary])
+		icon_draw(dl, .Close, c.x + (c.w - ic) * 0.5, c.y + (c.h - ic) * 0.5, ic, on_hover(hover_on && hv.kind == .Close, g_theme[.Text_Secondary]))
 		if st.kbd && st.focus == .Close {focus_ring_draw(dl, c.x, c.y, c.w, c.h, R6)}
 	}
 	// --- the heading
@@ -1205,7 +1205,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 		col := g_theme[.Scrollbar_Thumb]
 		rd.rect(dl, {pos = {t.x + sx(2), t.y}, size = {t.w - sx(4), t.h}, color = col, radius = {sx(2), sx(2), sx(2), sx(2)}})
 	}
-	rr(dl, S, g_theme[.Border_Strong], R12, hairline())
+	rr(dl, S, g_theme[.Border_Strong], R12, float_border())
 }
 
 // A segmented control: the track, the selected segment raised, the labels.
@@ -1264,7 +1264,7 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		rr(dl, g.box, g_theme[.Bg_Hover] if hot || open else g_theme[.Bg_Raised], R6)
 		rr(dl, g.box, g_theme[.Accent] if open else g_theme[.Border_Strong], R6, hairline())
 		v := pin.labels[0] if len(pin.labels) > 0 else ""
-		chrome_text(dl, chrome_text_fit(t, v, g.label.w, UI_PX), g.label.x, chrome_baseline(t, g.box.y, g.box.h, UI_PX), UI_PX, g_theme[.Text_Primary])
+		chrome_text(dl, chrome_text_fit(t, v, g.label.w, UI_PX), g.label.x, chrome_baseline(t, g.box.y, g.box.h, UI_PX), UI_PX, on_hover(hot || open, g_theme[.Text_Primary]))
 		icon_draw(dl, .Chevron, g.chevron.x, g.chevron.y, g.chevron.w, g_theme[.Text_Secondary])
 		if focus {focus_ring_draw(dl, g.box.x, g.box.y, g.box.w, g.box.h, R6)}
 	case .Button, .Primary:

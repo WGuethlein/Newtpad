@@ -255,7 +255,7 @@ notice_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, window: ^plat.
 	rad := [4]f32{R12, R12, R12, R12}
 	rd.rect(dl, {pos = {c.x, c.y + lift_px()}, size = {c.w, c.h}, color = g_theme[.Lift], radius = rad})
 	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Raised], radius = rad})
-	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = hairline()})
+	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = float_border()})
 	switch a.notice_kind {
 	case .Success:
 		icon_draw(dl, .Check, L.icon.x, L.icon.y, L.icon.w, g_theme[.Success])
@@ -315,5 +315,5 @@ notice_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, window: ^plat.
 	cl := L.close
 	if hov == .Close {rd.rect(dl, {pos = {cl.x, cl.y}, size = {cl.w, cl.h}, color = g_theme[.Bg_Hover], radius = {sx(6), sx(6), sx(6), sx(6)}})}
 	ic := sx(16)
-	icon_draw(dl, .Close, cl.x + (cl.w - ic) * 0.5, cl.y + (cl.h - ic) * 0.5, ic, g_theme[.Text_Secondary])
+	icon_draw(dl, .Close, cl.x + (cl.w - ic) * 0.5, cl.y + (cl.h - ic) * 0.5, ic, on_hover(hov == .Close, g_theme[.Text_Secondary]))
 }

@@ -1328,6 +1328,7 @@ theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 // needs a separate existence check.
 @(optimization_mode = "favor_size")
 theme_resolve :: proc(name: string) -> Theme {
+	if g_high_contrast {return theme_high_contrast(g_hc_colors)}
 	if b, ok := theme_builtin(name); ok {
 		return b.make()
 	}
@@ -1530,6 +1531,77 @@ theme_follow_system :: proc(app: ^App, w: ^plat.Window, live: bool) -> (rethemed
 	g_theme = theme_resolve(app.settings.theme_name)
 	return true
 }
+
+// --- high contrast (UI spec §17.2) ---------------------------------------------
+//
+// With Windows' high contrast on, the chosen theme is set aside and one is built
+// from the system colours: the user has already chosen them. ZERO (off) unless
+// main() read the system (plat.system_high_contrast) or the driver set it, so no
+// test depends on the machine's setting.
+g_high_contrast: bool
+g_hc_colors: plat.Sys_Colors
+
+// Every role from the six system colours, per §17.2's table. Roles the table does
+// not name follow the nearest kind: a background (code, table head, wash) is
+// Window, a text-like accent (callouts, the preview's accent) is WindowText.
+theme_high_contrast :: proc(c: plat.Sys_Colors) -> (t: Theme) {
+	for r in Color_Role {
+		v := c.window_text
+		#partial switch r {
+		case .Bg_Base, .Bg_Panel, .Bg_Raised, .Bg_Sunk, .Segment_On, .Table_Zebra, .Accent_Wash, .Log_Error_Row, .Md_Code_Bg, .Md_Table_Head, .Md_Table_Zebra, .Md_Accent_Wash, .Md_Mark:
+			v = c.window
+		case .Text_Dim:
+			v = c.gray_text
+		case .Bg_Hover, .Bg_Press, .Selection_Doc, .Selection_List, .Accent, .Accent_Hover, .Accent_Pressed, .Find_Match_Bg, .Find_Match_Current, .Focus_Ring, .Caret, .Match_Mark, .Bookmark:
+			v = c.highlight
+		case .On_Accent, .On_Match_Current:
+			v = c.highlight_text
+		case .Link, .Accent_Text, .Md_Link_Icon:
+			v = c.hotlight
+		case .Lift, .Scrim:
+			v = {}
+		}
+		t[r] = v
+	}
+	return
+}
+
+// The frame's half of high contrast, as theme_follow_system is Follow Windows':
+// on Window.contrast_changed re-read the system when `live` (never driven or
+// headless: there the driver's `high_contrast` request has already set the
+// answer) and re-resolve the theme.
+theme_contrast_sync :: proc(app: ^App, w: ^plat.Window, live: bool) -> (rethemed: bool) {
+	if !w.contrast_changed {return false}
+	w.contrast_changed = false
+	if live {
+		on, c := plat.system_high_contrast()
+		if on == g_high_contrast && (!on || c == g_hc_colors) {return false}
+		g_high_contrast, g_hc_colors = on, c
+	}
+	g_theme = theme_resolve(app.settings.theme_name)
+	return true
+}
+
+// Windows 11's "Night sky" high-contrast colours: the driver's and hctest's.
+HC_NIGHT_SKY :: plat.Sys_Colors {
+	window         = {0, 0, 0, 1},
+	window_text    = {1, 1, 1, 1},
+	gray_text      = {0xA6 / 255.0, 0xA6 / 255.0, 0xA6 / 255.0, 1},
+	highlight      = {0xD6 / 255.0, 0xB4 / 255.0, 0xFD / 255.0, 1},
+	highlight_text = {0x2B / 255.0, 0x2B / 255.0, 0x2B / 255.0, 1},
+	hotlight       = {0x75 / 255.0, 0xE9 / 255.0, 0xFC / 255.0, 1},
+}
+
+// Text on a hovered or selected row (Bg_Hover / Selection_List): as drawn, except
+// in high contrast, where the row is COLOR_HIGHLIGHT and its text must be
+// COLOR_HIGHLIGHTTEXT (§17.2) -- WindowText on Highlight can be 1.9:1.
+on_hover :: proc(hl: bool, c: [4]f32) -> [4]f32 {
+	return g_theme[.On_Accent] if hl && g_high_contrast else c
+}
+
+// A floating surface's border: 1 px (a hairline), 2 in high contrast, where the
+// Lift and the Scrim are gone and the border is all that separates it (§17.2).
+float_border :: proc() -> f32 {return hairline() * (2 if g_high_contrast else 1)}
 
 // DWMWA_USE_IMMERSIVE_DARK_MODE follows the theme on screen: set when its base
 // (the page's luminance) differs from what the frame was last given.

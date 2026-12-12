@@ -581,7 +581,7 @@ palette_metrics :: proc(app: ^App = nil, width: f32 = 0, height: f32 = 0) -> ui.
 		// menu-height rows, the list at most 330, the note row, 8 from the edges.
 		return {
 			w = sx(FOOTER_FLYOUT_W_96), input_h = sx(34) + 2 * sx(6), row_h = sx(MENU_ITEM_H_96), head_h = sx(28), msg_h = sx(40),
-			pad = sx(6), list_max = sx(330), hint_h = sx(44), border = hairline(), edge = sx(8),
+			pad = sx(6), list_max = sx(330), hint_h = sx(44), border = float_border(), edge = sx(8),
 			lane = mm.lane, bar_w = mm.bar_w, bar_in = mm.bar_in, thumb_min = mm.thumb_min,
 			anchor = footer_fly_anchor(app.palette.fly_rx, app.palette.fly_w, width, height),
 			gap = sx(FOOTER_FLYOUT_GAP_96),
@@ -589,7 +589,7 @@ palette_metrics :: proc(app: ^App = nil, width: f32 = 0, height: f32 = 0) -> ui.
 	}
 	return {
 		w = sx(620), top = sx(64), input_h = sx(48), row_h = sx(34), head_h = sx(28), msg_h = sx(64),
-		pad = sx(6), list_max = sx(400), hint_h = sx(32), border = hairline(), edge = sx(16),
+		pad = sx(6), list_max = sx(400), hint_h = sx(32), border = float_border(), edge = sx(16),
 		lane = mm.lane, bar_w = mm.bar_w, bar_in = mm.bar_in, thumb_min = mm.thumb_min,
 	}
 }
@@ -971,7 +971,8 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 		}
 		// One fill for keyboard and pointer (spec §7.1 "as menu rows", §6.2).
 		// The pointer's row while it moves, else the keyboard's: never both.
-		if (p.hover >= 0 && i == p.hover) || (p.hover < 0 && i == p.selected) {
+		hl := (p.hover >= 0 && i == p.hover) || (p.hover < 0 && i == p.selected)
+		if hl {
 			rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Bg_Hover], radius = {RR, RR, RR, RR}})
 		}
 		res := p.results[i]
@@ -1025,12 +1026,12 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 		}
 		if has_icon {
 			col := g_theme[.Accent] if icon == .Check else g_theme[.Text_Muted]
-			icon_draw(dl, icon, ix, iy, ICON, col)
+			icon_draw(dl, icon, ix, iy, ICON, on_hover(hl, col))
 		}
 		// Right to left: the key hint, then the sub text, then the label's room.
 		hr := right
 		if hint != "" || chord_col > 0 {
-			if hint != "" {chrome_text(dl, hint, f32(int(hr - chrome_text_w(text, hint, UI_SMALL_PX))), small_y, UI_SMALL_PX, g_theme[.Text_Muted])}
+			if hint != "" {chrome_text(dl, hint, f32(int(hr - chrome_text_w(text, hint, UI_SMALL_PX))), small_y, UI_SMALL_PX, on_hover(hl, g_theme[.Text_Muted]))}
 			if chord_col > 0 && (p.mode == .Commands || res.is_cmd) {hr -= chord_col + sx(28)}
 		}
 		if sub != "" {
@@ -1042,9 +1043,10 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			sw_max := min(sx(260), max(0, max(room, (hr - lx) * 0.25)))
 			s := chrome_text_fit(text, sub, sw_max, UI_SMALL_PX, .UI, .Start if sub_front else .End)
 			sw := chrome_text_w(text, s, UI_SMALL_PX)
-			chrome_text(dl, s, f32(int(hr - sw)), small_y, UI_SMALL_PX, g_theme[.Text_Muted])
+			chrome_text(dl, s, f32(int(hr - sw)), small_y, UI_SMALL_PX, on_hover(hl, g_theme[.Text_Muted]))
 			hr -= sw + sx(16)
 		}
+		fg = on_hover(hl, fg)
 		if label != "" {
 			fit := chrome_text_fit(text, label, max(0, hr - lx), UI_PX)
 			if fit == label {

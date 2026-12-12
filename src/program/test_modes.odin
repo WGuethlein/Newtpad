@@ -2475,6 +2475,83 @@ when NEWTPAD_TESTS {
 		mode_done("followwindowstest", bad)
 	}
 
+	// hctest (Hearth batch 9, UI spec 17.2): high contrast replaces whatever theme is
+	// chosen with one built from the six system colours; every role is one of them
+	// (Lift and Scrim transparent); floating surfaces get a 2 px border; a setting
+	// or system-colour change flags a re-read, and the frame procedure re-themes.
+	hc_test_run :: proc() {
+		bad := 0
+		chk :: proc(bad: ^int, ok: bool, what: string) {
+			if !ok {bad^ += 1}
+			fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", what)
+		}
+		old_theme, old_hc, old_c := g_theme, g_high_contrast, g_hc_colors
+		defer g_theme, g_high_contrast, g_hc_colors = old_theme, old_hc, old_c
+		fmt.println("hctest:")
+		c := HC_NIGHT_SKY
+		t := theme_high_contrast(c)
+
+		// 1. The mapping table.
+		chk(&bad, t[.Bg_Base] == c.window && t[.Bg_Raised] == c.window && t[.Bg_Panel] == c.window, "backgrounds are Window")
+		chk(&bad, t[.Text_Primary] == c.window_text && t[.Border_Strong] == c.window_text && t[.Border_Subtle] == c.window_text, "text and borders are WindowText")
+		chk(&bad, t[.Text_Dim] == c.gray_text, "dim text is GrayText")
+		chk(&bad, t[.Focus_Ring] == c.highlight && t[.Selection_Doc] == c.highlight && t[.Accent] == c.highlight, "focus ring, selection and accent are Highlight")
+		chk(&bad, t[.On_Accent] == c.highlight_text, "text on the accent is HighlightText")
+		chk(&bad, t[.Link] == c.hotlight, "links are HotLight")
+		chk(&bad, t[.Lift][3] == 0 && t[.Scrim][3] == 0, "Lift and Scrim are transparent")
+		others := 0
+		for r in Color_Role {
+			v := t[r]
+			if r == .Lift || r == .Scrim {continue}
+			if v != c.window && v != c.window_text && v != c.gray_text && v != c.highlight && v != c.highlight_text && v != c.hotlight {
+				others += 1
+				fmt.printfln("         %v is %v, not a system colour", r, v)
+			}
+		}
+		chk(&bad, others == 0, "every other role is one of the six system colours")
+
+		// 2. It wins over every theme name, and goes when it goes.
+		g_high_contrast, g_hc_colors = true, c
+		all := true
+		for name in ([]string{"Dark", "Light", THEME_FOLLOW_WINDOWS, "Obsidian Dark", "no such theme"}) {
+			if theme_resolve(name) != t {all = false}
+		}
+		chk(&bad, all, "on: every theme name resolves to the high-contrast theme")
+		chk(&bad, float_border() == 2 * hairline(), "on: a floating surface's border is 2 px")
+		g_high_contrast = false
+		chk(&bad, theme_resolve("Dark") == theme_dark() && float_border() == hairline(), "off: Dark is Dark again and the border is 1 px")
+
+		// 3. A real (hidden) window: a setting change and a system-colour change
+		// both flag a re-read; the frame procedure re-themes from the answer.
+		w := plat.window_create("Newtpad hctest", 320, 200, 2560, 32)
+		if w == nil || w.hwnd == nil {
+			chk(&bad, false, "window_create made a window")
+			mode_done("hctest", bad)
+			return
+		}
+		defer plat.window_hide(w)
+		w.contrast_changed = false
+		plat.window_send_setting_change(w, "Policy")
+		chk(&bad, w.contrast_changed, "WM_SETTINGCHANGE flags a high-contrast re-read")
+		w.contrast_changed = false
+		plat.window_send_syscolor_change(w)
+		chk(&bad, w.contrast_changed, "WM_SYSCOLORCHANGE flags it")
+		app: App
+		app.settings = settings_default()
+		app.settings.theme_name = "Light"
+		g_high_contrast = false
+		g_theme = theme_resolve("Light")
+		w.contrast_changed = false
+		g_high_contrast, g_hc_colors = true, c // what the driver's request sets
+		chk(&bad, !theme_contrast_sync(&app, w, false) && g_theme == theme_light(), "no message: nothing re-themes")
+		w.contrast_changed = true
+		chk(&bad, theme_contrast_sync(&app, w, false) && g_theme == t && !w.contrast_changed, "the message: the same frame draws high contrast, and the flag is consumed")
+		g_high_contrast = false
+		w.contrast_changed = true
+		chk(&bad, theme_contrast_sync(&app, w, false) && g_theme == theme_light(), "off again: the chosen theme (Light) comes back")
+		mode_done("hctest", bad)
+	}
+
 	// themetest's Hearth part (HANDOFF 6ef, UI spec 1.1-1.5): D's values are the
 	// spec's, every new role resolves in all four built-ins, the Md_* twins hold
 	// v0.117.0's values exactly, a v0.117.0 theme file loads and derives every new
@@ -59506,6 +59583,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		if os.args[1] == "followwindowstest" {
 			follow_windows_test_run()
+			return true
+		}
+		if os.args[1] == "hctest" {
+			hc_test_run()
 			return true
 		}
 

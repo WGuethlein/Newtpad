@@ -213,7 +213,7 @@ def send(ns, cmd, **args):
 
 def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAULT_EXE,
           session=None, fresh=False, idle_exit=900, parent_pid=None, timeout=30.0, system_theme=None,
-          dpi=None):
+          dpi=None, high_contrast=False):
     """Copy the exe into scratch, launch it driven, wait for its pipe, return hello."""
     exe = _check_exe(exe)
     st = _load_state(ns)
@@ -259,6 +259,9 @@ def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAUL
     if dpi:
         # Pin the window's DPI (96..960): a picture at a scale no monitor has.
         argv += ["--dpi", str(int(dpi))]
+    if high_contrast:
+        # Windows' high contrast on, with the Night sky colours (UI spec 17.2).
+        argv.append("--high-contrast")
     argv += opened
 
     env = dict(os.environ)

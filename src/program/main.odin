@@ -361,6 +361,10 @@ main :: proc() {
 	system_theme_live := true
 	when NEWTPAD_TESTS {if g_driver.on {system_theme_live, g_system_light = false, g_driver.args.system_light}}
 	if system_theme_live {g_system_light = plat.system_apps_use_light()}
+	// High contrast (spec 17.2) likewise: read here and on a setting or system
+	// colour change; a driven instance gets it from `--high-contrast` only.
+	if system_theme_live {g_high_contrast, g_hc_colors = plat.system_high_contrast()}
+	when NEWTPAD_TESTS {if g_driver.on && g_driver.args.high_contrast {g_high_contrast, g_hc_colors = true, HC_NIGHT_SKY}}
 	g_theme = theme_resolve(app.settings.theme_name)
 	// The DWM frame (border, snap preview, system menu) follows the theme's base.
 	dark_frame := !theme_is_light(&g_theme)
@@ -508,6 +512,7 @@ main :: proc() {
 		// Windows switched between light and dark apps: re-read it, and re-theme
 		// at once if the theme follows it (no restart, no animation -- spec 1.6).
 		theme_follow_system(&app, window, system_theme_live)
+		theme_contrast_sync(&app, window, system_theme_live)
 		// Whatever changed the theme this frame (the line above, the Settings row,
 		// a theme file saved), the DWM frame follows its base.
 		theme_frame_sync(window, &dark_frame)

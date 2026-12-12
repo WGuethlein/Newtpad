@@ -2546,7 +2546,7 @@ menu_metrics :: proc() -> ui.Menu_Metrics {
 		row_h     = MENU_ITEM_H,
 		sep_h     = sx(MENU_SEP_H_96),
 		head_h    = sx(MENU_HEAD_H_96),
-		border    = hairline(),
+		border    = float_border(),
 		pad       = sx(6),
 		row_pl    = sx(8),
 		row_pr    = sx(10),
@@ -2984,7 +2984,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 				icon_draw(dl, .Check, P.icon_x, iy, ICON, g_theme[.Accent] if on else g_theme[.Text_Dim])
 			} else if id, has := it.icon.?; has {
 				col := g_theme[.Text_Dim] if !on else (g_theme[.Text_Primary] if hl else g_theme[.Text_Secondary])
-				icon_draw(dl, id, P.icon_x, iy, ICON, col)
+				icon_draw(dl, id, P.icon_x, iy, ICON, on_hover(hl, col))
 			}
 			ty := chrome_baseline(t, r.y, r.h, UI_PX)
 			trailing := command_chord(it.cmd)
@@ -2994,15 +2994,15 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			tw := menu_text_w(t, trailing, UI_SMALL_PX)
 			room := P.hint_r - P.label_x - (tw + mm.hint_gap if tw > 0 else 0)
 			label := chrome_text_fit(t, menu_row_label(app, it), max(0, room), UI_PX)
-			chrome_text(dl, label, P.label_x, ty, UI_PX, g_theme[.Text_Primary] if on else g_theme[.Text_Dim])
+			chrome_text(dl, label, P.label_x, ty, UI_PX, on_hover(hl, g_theme[.Text_Primary] if on else g_theme[.Text_Dim]))
 			if tw > 0 {
 				// Right-aligned on its MEASURED width, at caption size (spec §2.5),
 				// floored so the right edge never passes the column by a half pixel.
-				chrome_text(dl, trailing, f32(int(P.hint_r - tw)), ty, UI_SMALL_PX, g_theme[.Text_Muted])
+				chrome_text(dl, trailing, f32(int(P.hint_r - tw)), ty, UI_SMALL_PX, on_hover(hl, g_theme[.Text_Muted]))
 			}
 			if it.cmd == .Menu_Sub {
 				CH := sx(12)
-				icon_draw(dl, .Chevron_Right, P.chev_x, r.y + f32(int((r.h - CH) * 0.5)), CH, g_theme[.Text_Muted] if on else g_theme[.Text_Dim])
+				icon_draw(dl, .Chevron_Right, P.chev_x, r.y + f32(int((r.h - CH) * 0.5)), CH, on_hover(hl, g_theme[.Text_Muted] if on else g_theme[.Text_Dim]))
 			}
 		}
 	}

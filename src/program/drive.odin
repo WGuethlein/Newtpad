@@ -30,7 +30,7 @@ when NEWTPAD_TESTS {
 
 	DRIVE_USAGE :: `usage: newtpad drive --pipe <ns> [--hidden] [--pos X,Y] [--size W,H]
                      [--idle-exit SECONDS] [--parent-pid PID]
-                    [--system-theme light|dark] [--dpi N] [FILE...]
+                    [--system-theme light|dark] [--high-contrast] [--dpi N] [FILE...]
 
   A DEBUG-build instance driven over \\.\pipe\newtpad-drive-<ns>. <ns> is
   [a-z0-9-]{1,32}. NEWTPAD_SESSION_DIR must be set, and must not be (or be
@@ -39,6 +39,8 @@ when NEWTPAD_TESTS {
   hand: it copies the exe, hides the console and cleans up. --system-theme is
   Windows' app mode as Follow Windows sees it (default dark); a driven instance
   never reads the real one, and {"cmd":"system_theme","light":B} flips it live.
+  --high-contrast and {"cmd":"high_contrast","on":B} do the same for Windows'
+  high contrast, with the Night sky colours.
   --dpi pins the window's DPI (96..960) whatever monitor it is on, for pictures
   at a scale this machine's monitors do not have; --size stays physical pixels.`
 
@@ -51,6 +53,9 @@ when NEWTPAD_TESTS {
 		// Follow Windows' answer for this instance (UI spec 1.6). Never read from
 		// the registry in a driven instance, so a run does not depend on the machine.
 		system_light: bool,
+		// Windows' high contrast on, with Night sky's colours (UI spec 17.2). Never
+		// read from the system in a driven instance either.
+		high_contrast: bool,
 		// A pinned DPI (Hearth batch 2's 150% picture), 0 = the monitor's.
 		dpi:         u32,
 		files:       [dynamic]string,
@@ -104,6 +109,9 @@ when NEWTPAD_TESTS {
 				case: return a, true, fmt.tprintf("drive: bad --system-theme %q\n%s", val, DRIVE_USAGE)
 				}
 				i += 2
+			case "--high-contrast":
+				a.high_contrast = true
+				i += 1
 			case "--dpi":
 				n, ok := parse_i64(val)
 				if !ok || n < 96 || n > 960 {return a, true, fmt.tprintf("drive: bad --dpi %q\n%s", val, DRIVE_USAGE)}
@@ -875,6 +883,14 @@ when NEWTPAD_TESTS {
 			if !has || !ok {drive_fail(c, "bad_args", "system_theme needs \"light\": true|false");break}
 			g_system_light = light
 			w.theme_changed = true
+		case "high_contrast":
+			// Windows' high contrast switched (UI spec 17.2), with Night sky's
+			// colours: what WM_SETTINGCHANGE does in a real instance.
+			_, has := jget(obj, "on")
+			on, ok := jbool(obj, "on", false)
+			if !has || !ok {drive_fail(c, "bad_args", "high_contrast needs \"on\": true|false");break}
+			g_high_contrast, g_hc_colors = on, HC_NIGHT_SKY
+			w.contrast_changed = true
 		case "preview":
 			// The preview's block tree; computed at frame_end like `layout`.
 		case "layout":

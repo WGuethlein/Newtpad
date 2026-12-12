@@ -507,6 +507,10 @@ Window :: struct {
 	// answer (system_apps_use_light) and re-resolves a Follow Windows theme, then
 	// clears it (UI spec 1.6).
 	theme_changed: bool,
+	// Set by any WM_SETTINGCHANGE and by WM_SYSCOLORCHANGE: high contrast may have
+	// been switched or its colours changed (UI spec 17.2). The program re-reads
+	// system_high_contrast and re-resolves the theme, then clears it.
+	contrast_changed: bool,
 	// Invoked from WM_DPICHANGED *before* the window is resized, so the nested
 	// WM_SIZE repaint already uses the new scale. A poll-only flag would repaint
 	// a whole cross-monitor drag at the old scale, since the OS runs a modal loop.
@@ -1094,6 +1098,11 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		if lparam != 0 && wide_equals((^u16)(uintptr(lparam)), "ImmersiveColorSet") {
 			w.theme_changed = true
 		}
+		// High contrast is announced with SPI_SETHIGHCONTRAST in wParam; any
+		// setting change re-reads it (one SystemParametersInfo, cheap and rare).
+		w.contrast_changed = true
+	case win.WM_SYSCOLORCHANGE:
+		w.contrast_changed = true
 	case win.WM_DPICHANGED:
 		// Order matters. The SetWindowPos below sends WM_NCCALCSIZE and WM_SIZE
 		// nested, and WM_SIZE runs the program's repaint callback — so the DPI and
@@ -1404,6 +1413,33 @@ system_light_from_reg :: proc(value: u32, present: bool) -> bool {
 	return !present || value != 0
 }
 
+// High contrast (UI spec §17.2): the six system colours a high-contrast theme is
+// built from, as linear-ready sRGB floats (alpha 1).
+Sys_Colors :: struct {
+	window, window_text, gray_text, highlight, highlight_text, hotlight: [4]f32,
+}
+
+// Is Windows' high-contrast mode on, and its colours. Read at start and again
+// when WM_SETTINGCHANGE or WM_SYSCOLORCHANGE arrives (Window.contrast_changed).
+// Never called by a headless or driven instance: the driver sets the answer.
+system_high_contrast :: proc() -> (on: bool, c: Sys_Colors) {
+	HIGHCONTRASTW :: struct {
+		cbSize, dwFlags:   u32,
+		lpszDefaultScheme: rawptr,
+	}
+	HCF_HIGHCONTRASTON :: 0x1
+	hc := HIGHCONTRASTW{cbSize = size_of(HIGHCONTRASTW)}
+	if !win.SystemParametersInfoW(win.SPI_GETHIGHCONTRAST, size_of(HIGHCONTRASTW), &hc, 0) {return}
+	on = hc.dwFlags & HCF_HIGHCONTRASTON != 0
+	col :: proc(i: i32) -> [4]f32 {
+		v := win.GetSysColor(i) // 0x00BBGGRR
+		return {f32(v & 0xff) / 255, f32((v >> 8) & 0xff) / 255, f32((v >> 16) & 0xff) / 255, 1}
+	}
+	c.window, c.window_text, c.gray_text = col(5), col(8), col(17) // COLOR_WINDOW, _WINDOWTEXT, _GRAYTEXT
+	c.highlight, c.highlight_text, c.hotlight = col(13), col(14), col(26) // COLOR_HIGHLIGHT, _HIGHLIGHTTEXT, _HOTLIGHT
+	return
+}
+
 // DWMWA_USE_IMMERSIVE_DARK_MODE (20): the DWM border, the snap preview and the
 // system menu follow the theme's base, not Windows' (UI spec 1.6). A no-op before
 // Windows 10 20H1, which is harmless.
@@ -1429,6 +1465,11 @@ window_send_setting_change :: proc(w: ^Window, area: string) {
 	lp: win.LPARAM
 	if area != "" {lp = win.LPARAM(uintptr(rawptr(win.utf8_to_wstring(area, context.temp_allocator))))}
 	win.SendMessageW(w.hwnd, win.WM_SETTINGCHANGE, 0, lp)
+}
+
+// Deliver WM_SYSCOLORCHANGE, as Windows does when the system colours change (hctest).
+window_send_syscolor_change :: proc(w: ^Window) {
+	win.SendMessageW(w.hwnd, win.WM_SYSCOLORCHANGE, 0, 0)
 }
 
 // A NUL-terminated wide string against an ASCII literal, without the context
