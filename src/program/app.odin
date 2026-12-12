@@ -530,6 +530,7 @@ app_destroy :: proc(a: ^App) {
 	delete(a.notice)
 	for w in a.notice_wait {delete(w.text)}
 	delete(a.notice_wait)
+	for &q in a.question.queue {question_free(&q)}
 	delete(a.question.queue)
 	closed_destroy(a)
 }

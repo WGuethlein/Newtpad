@@ -905,18 +905,17 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// the question.
 	if !skip_damaged && doc.src_damaged && save_same_path(path, doc.path) {
 		if app == nil {return .Failed}
-		q := Question{kind = .Save_Damaged, after = after}
-		question_set_path(&q, path)
-		question_ask(app, q, doc)
+		// No path travels: the answer saves over the document's own file, read then.
+		question_ask(app, Question{kind = .Save_Damaged, after = after}, doc)
 		return .Asked
 	}
 	if !skip_lossy && doc.enc == .CP1252 {
 		body := base.pt_collect(&doc.pt, context.temp_allocator)
 		if lost := base.encode_lossy_count(body, doc.enc); lost > 0 {
 			if app == nil {return .Failed}
-			q := Question{kind = .Lossy_Encoding, after = after, enc = doc.enc, lost = lost}
-			question_set_path(&q, path)
-			question_ask(app, q, doc)
+			// A Save As target travels whole (question_ask keeps a heap copy); the
+			// document's own path does not travel at all.
+			question_ask(app, Question{kind = .Lossy_Encoding, after = after, enc = doc.enc, lost = lost, target = path}, doc)
 			return .Asked
 		}
 	}

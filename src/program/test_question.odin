@@ -138,6 +138,7 @@ when NEWTPAD_TESTS {
 		bad += qt_seam_part()
 		bad += qt_notice_part()
 		bad += qt_review_notice_gen_part()
+		bad += qt_review_long_path_part()
 		return bad
 	}
 
@@ -876,6 +877,65 @@ when NEWTPAD_TESTS {
 			app_destroy(&a)
 		}
 		free_all(context.temp_allocator)
+		return
+	}
+
+	// R2: a path longer than any fixed buffer (over 300 UTF-8 bytes, under MAX_PATH
+	// UTF-16 units) goes through Close -> Save -> a second question -> its save
+	// answer, and the save lands on THAT file: no stray file, the tab closed.
+	@(private = "file")
+	qt_review_long_path_part :: proc() -> (bad: int) {
+		fmt.println("-- R2: a long path through a chained save question --")
+		Case :: enum {Lossy, Damaged}
+		for c in Case {
+			dir := strings.concatenate({qt_dir(), fmt.tprintf("\\long-%v", c)}, context.temp_allocator)
+			plat.dir_remove_all(dir)
+			plat.dir_create(dir)
+			sb := strings.builder_make(context.temp_allocator)
+			for _ in 0 ..< 110 {strings.write_string(&sb, "ж")} // Cyrillic zhe: 2 bytes each
+			name := strings.concatenate({strings.to_string(sb), ".txt"}, context.temp_allocator)
+			p := strings.concatenate({dir, "\\", name}, context.temp_allocator)
+			a: App
+			w: plat.Window
+			app_new_scratch(&a)
+			want: string
+			switch c {
+			case .Lossy:
+				plat.file_write_atomic(p, transmute([]u8)string("plain\n"))
+				app_open_path(&a, p)
+				d := a.docs[qt_slot(&a, p)]
+				doc_set_encoding(d, .CP1252)
+				d.cursor = d.pt.length;d.anchor = d.cursor
+				doc_insert_text(d, transmute([]u8)string("a→b"))
+				want = "plain\na?b"
+			case .Damaged:
+				plat.file_write_atomic(p, transmute([]u8)string("theirs\n"))
+				app_open_path(&a, p)
+				d := a.docs[qt_slot(&a, p)]
+				d.cursor = d.pt.length;d.anchor = d.cursor
+				doc_insert_text(d, transmute([]u8)string("EDIT"))
+				d.src_damaged = true
+				want = "theirs\nEDIT"
+			}
+			// The second question is shown inside the pump: hold it for the answer below.
+			qt_hold(0)
+			plat.drive_dialog_queue(.Confirm_Lossy_Encoding if c == .Lossy else .Confirm_Question, "hold", "")
+			request_close_tab(&a, qt_slot(&a, p), &w)
+			first := question_head(&a) != nil && question_head(&a).kind == .Close_Tab
+			if !first {fmt.printfln("  FAIL R2 %v: no close question (slot %d, docs %d)", c, qt_slot(&a, p), len(a.docs));bad += 1}
+			question_answer(&a, .Primary) // Save
+			question_pump(&a, &w)
+			q := question_head(&a)
+			second := q != nil && q.kind == (.Lossy_Encoding if c == .Lossy else .Save_Damaged)
+			question_answer(&a, .Other) // Save as Windows-1252 / Save over it
+			question_pump(&a, &w)
+			ents, _ := plat.dir_entries(dir)
+			only := len(ents) == 1 && ents[0] == name
+			closed := qt_slot(&a, p) < 0
+			qt_chk(&bad, second && only && closed && qt_disk(p) == want, fmt.tprintf("R2 %v: a %d-byte path: the second question (%v), saved to the file itself %q, no stray file (%d entries), the tab closed (%v)", c, len(p), second, qt_disk(p), len(ents), closed))
+			app_destroy(&a)
+			plat.dir_remove_all(dir)
+		}
 		return
 	}
 

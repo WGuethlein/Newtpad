@@ -66,7 +66,6 @@ Save_After :: enum u8 {
 	Close_Tab, // the close prompt's Save: close the tab the save was for
 }
 
-QUESTION_NAME_MAX :: 260
 QUESTION_QUEUE_MAX :: 64
 
 Question :: struct {
@@ -82,8 +81,12 @@ Question :: struct {
 	// Payload, per kind.
 	enc:      base.Encoding, // Reopen_Encoding: the encoding asked for; Lossy: the document's
 	lost:     int, // Lossy_Encoding: characters with no form in `enc`
-	path:     [QUESTION_NAME_MAX]u8, // Lossy / Damaged: where the save writes
-	path_len: int,
+	// Lossy_Encoding only: where the save writes when that is NOT the document's
+	// own path (a Save As target the document cannot give back). Heap-owned, the
+	// exact bytes, never truncated; "" means the document's path, read from the
+	// document by gen when the answer runs (question_save_path). Freed with the
+	// question (question_free). No other kind carries a path.
+	target:   string,
 	after:    Save_After,
 	total:    int, // Replace_Tabs
 	tabs:     int,
@@ -116,11 +119,20 @@ question_head :: proc(app: ^App) -> ^Question {
 	return &app.question.queue[0]
 }
 
-question_set_path :: proc(q: ^Question, p: string) {
-	q.path_len = copy(q.path[:], p)
+// Where a save answered through this question writes: the document's own path as
+// it is NOW, unless the question carries a Save As target. Never a display string:
+// the title's name comes from doc_display_name and is elided only when drawn
+// (question_title_fit), and nothing drawn is ever handed to a save.
+question_save_path :: proc(q: ^Question, d: ^Document) -> string {
+	p := q.target if q.target != "" else d.path
+	assert(len(p) > 0 || d.path == "", "question_save_path: an empty save path")
+	return strings.clone(p, context.temp_allocator) // doc_save_err frees doc.path
 }
 
-question_path :: proc(q: ^Question) -> string {return string(q.path[:q.path_len])}
+question_free :: proc(q: ^Question) {
+	delete(q.target)
+	q.target = ""
+}
 
 // Capture what the user is being asked about (the document's state now).
 @(private = "file")
@@ -144,6 +156,10 @@ question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	}
 	if len(app.question.queue) >= QUESTION_QUEUE_MAX {return false}
 	was_empty := len(app.question.queue) == 0
+	// The caller's target is borrowed; the queue owns a copy of the exact bytes. A
+	// target that IS the document's path is not stored: the answer reads it back.
+	nq.target = ""
+	if q.target != "" && (d == nil || q.target != d.path) {nq.target = strings.clone(q.target)}
 	append(&app.question.queue, nq)
 	app.question.asked += 1
 	if was_empty {question_opened(app)}
@@ -444,6 +460,7 @@ question_pump :: proc(app: ^App, w: ^plat.Window) {
 		if st.answer == .None {return}
 		a := st.answer
 		qc := q^ // the run may queue more, which can move the array
+		qc.target = strings.clone(q.target, context.temp_allocator) // question_pop frees the queue's
 		question_pop(app, a)
 		question_run(app, &qc, a, w)
 	}
@@ -455,6 +472,7 @@ question_pop :: proc(app: ^App, a: Question_Answer) {
 	if len(st.queue) == 0 {return}
 	st.last_kind, st.last_answer = st.queue[0].kind, a
 	st.answered += 1
+	question_free(&st.queue[0])
 	ordered_remove(&st.queue, 0)
 	question_opened(app)
 }
@@ -475,6 +493,7 @@ question_target_changed :: proc(q: ^Question, d: ^Document) -> bool {
 @(private = "file")
 question_reask :: proc(app: ^App, q: ^Question, d: ^Document) {
 	nq := q^
+	nq.target = strings.clone(q.target) if q.target != "" else ""
 	question_capture(&nq, d)
 	inject_at(&app.question.queue, 0, nq)
 	app.question.asked += 1
@@ -532,7 +551,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		reopen_with_encoding(app, d, w, q.enc, true)
 	case .Lossy_Encoding:
 		if d == nil {return}
-		p := strings.clone(question_path(q), context.temp_allocator)
+		p := question_save_path(q, d)
 		switch a {
 		case .Primary:
 			// Keep the text, change the container. A BOM would surprise anything
@@ -559,7 +578,9 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			// Asks again only if the user picked the same file after all.
 			save_request(app, d, np, w, q.after)
 		case .Other:
-			save_request(app, d, strings.clone(question_path(q), context.temp_allocator), w, q.after, skip_damaged = true)
+			// Asked only for a save onto the document's own file (save_same_path),
+			// and the question carries no path: the document's, read now.
+			save_request(app, d, question_save_path(q, d), w, q.after, skip_damaged = true)
 		case .Cancel, .None:
 		}
 	case .Replace_Tabs:
