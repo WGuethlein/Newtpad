@@ -152,6 +152,8 @@ when NEWTPAD_TESTS {
 			x, y := tt_centre(v.parts.label)
 			_, ok := tooltip_target(&app, md, t, &h.window, x, y)
 			tt_chk(&bad, !ok, "an untitled tab has no path, and no tooltip")
+			// Spec §4.4: "Untitled" for a new tab (it was "untitled" until 9c).
+			tt_chk(&bad, tab_label(&app, app.docs[v.slot]) == "Untitled", fmt.tprintf("a new tab's label is \"Untitled\" (%q)", tab_label(&app, app.docs[v.slot])))
 		}
 		if B.search_on {tt_control(&bad, &app, &h, "the search button", B.search, .Search, "Search commands and tabs (Ctrl+P)")}
 		if B.menu_btn_on {tt_control(&bad, &app, &h, "the menu button", B.menu_btn, .Menu_Button, "Menu (Alt)")}

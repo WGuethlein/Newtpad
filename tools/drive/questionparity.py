@@ -100,7 +100,9 @@ def store(ns):
 
 def end_state(ns):
     st = nd.send(ns, "state", sections=["tabs"])
-    tabs = [(t.get("label"), bool(t.get("dirty"))) for t in st.get("tabs", [])]
+    # A new tab is "Untitled" from v0.129.0 (UI spec 4.4) and "untitled" before:
+    # the old build and the new one are compared on one spelling.
+    tabs = [("untitled" if t.get("label") == "Untitled" else t.get("label"), bool(t.get("dirty"))) for t in st.get("tabs", [])]
     files = {}
     fd = os.path.join(nd._inst_dir(ns), "files")
     for n in sorted(os.listdir(fd)) if os.path.isdir(fd) else []:
