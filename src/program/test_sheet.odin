@@ -432,6 +432,31 @@ when NEWTPAD_TESTS {
 			}
 			g.a.sheet.font_first += 7 * (pass + 1)
 		}
+		// The keyboard reads the rows the list SHOWS (it gives rows up to fit the
+		// first screen): with the last family selected, the reveal puts it on a
+		// drawn row, and a page is the rows shown.
+		if len(font_choices) > 12 {
+			g.a.sheet.font_first = 0
+			sheet_font_set(&g.a, len(font_choices) - 1)
+			sheet_font_reveal(&g.a)
+			free_all(context.temp_allocator)
+			L3, m3 := sheet_layout_for(&g.a, &g.h.text, W, H)
+			r3, k3 := sheet_find(m3, .Font_List)
+			if r3 < 0 {
+				// (A press above that missed the list closed the screen.)
+				st_chk(&bad, false, "the Font screen is still open after a press on each of its rows")
+				return
+			}
+			p3 := L3.rows[r3].parts[k3]
+			sel := m3.sel[r3][k3]
+			st_chk(&bad, sheet_font_vis(&g.a) == p3.vis && p3.vis < SHEET_FONT_VIS, fmt.tprintf("at 1280 x 800 the list shows %d rows (asked for %d), and the keyboard reads that number (%d)", p3.vis, SHEET_FONT_VIS, sheet_font_vis(&g.a)))
+			st_chk(&bad, sel == len(m3.fonts) - 1 && sel >= p3.first && sel < p3.first + p3.n_items, fmt.tprintf("the last family, selected, is on a row that is drawn (row %d, rows %d..%d drawn)", sel, p3.first, p3.first + p3.n_items - 1))
+			g.a.sheet.focus = .Font_List
+			st_key(g, .Home)
+			st_key(g, .Page_Down)
+			_, m4 := sheet_layout_for(&g.a, &g.h.text, W, H)
+			st_chk(&bad, m4.sel[r3][k3] == p3.vis, fmt.tprintf("Page Down from the first family moves by the rows shown (to row %d, %d shown)", m4.sel[r3][k3], p3.vis))
+		}
 		kept := len(font_choices) > 0 && font_choices[0] == "!marker, not a font"
 		st_chk(&bad, wrong == 0 && n > 0, fmt.tprintf("a press on each of %d shown Font screen rows sets the family drawn there%s", n, first_wrong))
 		st_chk(&bad, kept, "the list is not rebuilt while the sheet is open (a scan that lands shows at the next open)")
@@ -497,7 +522,24 @@ when NEWTPAD_TESTS {
 				sheet_open(&g.a, false)
 				sheet_section_set(&g.a, Sheet_Section(page))
 			}
-			L0, _ := sheet_layout_for(&g.a, &g.h.text, fW, fH)
+			L0, m0 := sheet_layout_for(&g.a, &g.h.text, fW, fH)
+			// The Font screen at 1280 x 800 (DIP): the preview and the whole family
+			// list are on the first screen, the preview above the list. (The preview
+			// was the last row, below the fold, under a seven-row list.)
+			if page == len(Sheet_Section) && f32(W) >= 1280 * f32(dpi) / 96 {
+				pr, pk := sheet_find(m0, .Font_Preview)
+				lr, lk := sheet_find(m0, .Font_List)
+				n_all += 1
+				ok := pr >= 0 && lr >= 0
+				if ok {
+					pv, ls := L0.rows[pr].parts[pk], L0.rows[lr].parts[lk]
+					ok = pv.inside && ls.inside && pv.r.y + pv.r.h <= ls.r.y && ls.vis >= ui.SHEET_LIST_MIN && ls.n_items == min(ls.vis, len(m0.fonts))
+					st_chk(bad, ok, fmt.tprintf("%dx%d @%d%% Font screen, not scrolled: the preview (%.0f..%.0f) and the list (%.0f..%.0f, %d rows) are both shown in the body (%.0f..%.0f), the preview first", W, H, dpi * 100 / 96, pv.r.y, pv.r.y + pv.r.h, ls.r.y, ls.r.y + ls.r.h, ls.vis, L0.body.y, L0.body.y + L0.body.h))
+				} else {
+					st_chk(bad, false, "the Font screen has a preview and a list")
+				}
+				if ok {n_ok += 1}
+			}
 			for which in 0 ..< 3 {
 				scrolls := [3]f32{0, L0.max_scroll * 0.5, L0.max_scroll}
 				g.a.sheet.scroll = scrolls[which]

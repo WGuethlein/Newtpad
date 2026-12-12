@@ -93,6 +93,7 @@ Sheet_Ctl :: enum u8 {
 SHEET_MENU_MAX :: 64
 SHEET_MENU_TEXT :: 64
 SHEET_FONT_SEARCH_MAX :: 64
+SHEET_FONT_VIS :: 7 // the family list's rows, when the first screen has room for them
 
 Sheet_State :: struct {
 	open:        bool,
@@ -242,15 +243,19 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		m.fonts = sheet_font_matches(app)
 		cur := -1
 		for fi, j in m.fonts {if font_choices[fi] == s.font_family {cur = j}}
+		// The preview FIRST, under the breadcrumb (spec §11.7's order): it is what
+		// every control on this screen changes, and at 1280 x 800 it was below the
+		// fold, under the list. The list then gives rows up so that it ends on the
+		// first screen too (ui.settings_sheet_layout); Style and Size follow.
+		sm_row(m, "Preview")
+		sm_part(m, .Font_Preview, {kind = .Box, full = true, h = sheet_preview_h()})
 		sm_row(m, "Family", fmt.tprintf("%d fixed-width fonts on this PC. Proportional fonts are not offered: the columns would not line up.", len(font_choices)))
 		sm_part(m, .Font_Search, {kind = .Field, full = true})
-		sm_part(m, .Font_List, {kind = .List, full = true, rows = len(m.fonts), vis = 7, first = st.font_first}, cur)
+		sm_part(m, .Font_List, {kind = .List, full = true, rows = len(m.fonts), vis = SHEET_FONT_VIS, first = st.font_first}, cur)
 		sm_row(m, "Style")
 		sm_part(m, .Font_Style, {kind = .Segments, labels = SEG_STYLE[:]}, int(s.font_style))
 		sm_row(m, "Size", "The size before zoom. Zoom is on the Appearance page.")
 		sm_part(m, .Font_Size, {kind = .Stepper, labels = one(fmt.tprintf("%d", s.font_size))}, lo = s.font_size <= FONT_SIZE_MIN, hi = s.font_size >= FONT_SIZE_MAX)
-		sm_row(m, "Preview")
-		sm_part(m, .Font_Preview, {kind = .Box, full = true, h = sheet_preview_h()})
 		return
 	}
 	switch st.section {
@@ -716,13 +721,25 @@ sheet_reveal :: proc(app: ^App, text: ^plat.Text, W, H: f32) {
 	st.scroll = clamp(st.scroll, 0, L.max_scroll)
 }
 
+// The rows the family list SHOWS: the producer's answer (a list gives rows up
+// to fit the first screen), not the number asked for. The reveal and the page
+// keys read it, so the selection is never parked on a row that is not drawn.
+// With no frame context (a test that never drew) it is the number asked for.
+sheet_font_vis :: proc(app: ^App) -> int {
+	rc := active_render_ctx
+	if rc == nil || rc.window == nil || !app.sheet.open || !app.sheet.font {return SHEET_FONT_VIS}
+	L, m := sheet_layout_for(app, rc.text, f32(rc.window.width), f32(rc.window.height))
+	if ri, k := sheet_find(m, .Font_List); ri >= 0 && L.shown && L.rows[ri].parts[k].vis > 0 {return L.rows[ri].parts[k].vis}
+	return SHEET_FONT_VIS
+}
+
 // Keep the selected family in the list's window.
 sheet_font_reveal :: proc(app: ^App) {
 	st := &app.sheet
 	fonts := sheet_font_matches(app)
 	cur := -1
 	for fi, j in fonts {if font_choices[fi] == app.settings.font_family {cur = j}}
-	VIS :: 7
+	VIS := sheet_font_vis(app)
 	if cur < 0 {return}
 	if cur < st.font_first {st.font_first = cur}
 	if cur >= st.font_first + VIS {st.font_first = cur - VIS + 1}
@@ -785,7 +802,8 @@ sheet_key :: proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Key_Event, re
 		return .None
 	case .Page_Up, .Page_Down:
 		if st.focus == .Font_List || st.focus == .Font_Search {
-			sheet_font_move(app, -7 if ev.key == .Page_Up else 7)
+			page := sheet_font_vis(app)
+			sheet_font_move(app, -page if ev.key == .Page_Up else page)
 		} else {
 			st.scroll = clamp(L.scroll + (L.body.h * 0.9) * (-1 if ev.key == .Page_Up else 1), 0, L.max_scroll)
 		}

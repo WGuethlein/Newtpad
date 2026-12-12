@@ -197,10 +197,11 @@ sheet_segments_and_stepper :: proc(t: ^testing.T) {
 		x, y := centre(b)
 		testing.expect_value(t, sheet_hit(L, x, y).cell, i)
 	}
-	// The list is full width, so its row stacks; it shows 6 from 3.
+	// The list is full width, so its row stacks; it shows its rows from 3 (one
+	// fewer than the 6 asked for: see sheet_list_gives_rows_up_for_the_first_screen).
 	lp := L.rows[4].parts[0]
 	testing.expect(t, L.rows[4].stacked)
-	testing.expect_value(t, lp.n_items, 6)
+	testing.expect_value(t, lp.n_items, lp.vis)
 	testing.expect_value(t, lp.first, 3)
 	// The long description is cut at two lines.
 	testing.expect_value(t, L.rows[7].n_desc, SHEET_DESC_LINES)
@@ -208,6 +209,65 @@ sheet_segments_and_stepper :: proc(t: ^testing.T) {
 	// Narrow: the theme row stacks and its segments still fit the body.
 	N := settings_sheet_layout({win = {0, 0, 360, 240}, sections = SECTIONS[:], heading = "Appearance", rows = rows[:]}, SHEET_TEST_METRICS, MM)
 	testing.expect(t, N.rows[0].stacked, "theme row not stacked at 360")
+}
+
+// The Font screen's shape: a box (the preview), then a list. The list gives
+// rows up so that its row ends on the first screen, and no further than that.
+@(test)
+sheet_list_gives_rows_up_for_the_first_screen :: proc(t: ^testing.T) {
+	m := SHEET_TEST_METRICS
+	mk :: proc(box_h: f32, vis, first: int) -> [3]Sheet_Row_In {
+		r: [3]Sheet_Row_In
+		r[0] = {label = "Preview", n = 1}
+		r[0].parts[0] = {kind = .Box, full = true, h = box_h}
+		r[1] = {label = "Family", desc = "Fixed-width fonts.", n = 2}
+		r[1].parts[0] = {kind = .Field, full = true}
+		r[1].parts[1] = {kind = .List, rows = 40, vis = vis, first = first, full = true}
+		r[2] = {label = "Size", n = 1}
+		r[2].parts[0] = {kind = .Stepper, labels = STEP[:]}
+		return r
+	}
+	lay :: proc(rows: []Sheet_Row_In, H: f32, scroll: f32 = 0) -> Sheet_Layout {
+		return settings_sheet_layout({win = {0, 0, 1280, H}, sections = SECTIONS[:], heading = "Appearance", sub = "Changes apply at once.", rows = rows, scroll = scroll}, SHEET_TEST_METRICS, MM)
+	}
+	// 1280 x 800, a 140 px preview: seven rows do not fit under it, some do.
+	rows := mk(140, 7, 0)
+	L := lay(rows[:], 800)
+	lp := L.rows[1].parts[1]
+	body_bot := L.body.y + L.body.h
+	testing.expectf(t, lp.vis >= SHEET_LIST_MIN && lp.vis < 7, "the list gave rows up (%d of 7)", lp.vis)
+	testing.expectf(t, L.rows[1].r.y + L.rows[1].r.h <= body_bot, "the list's row ends on the first screen (%v, body ends %v)", L.rows[1].r.y + L.rows[1].r.h, body_bot)
+	testing.expectf(t, L.rows[1].r.y + L.rows[1].r.h + m.list_row_h > body_bot, "...and it gave up no more rows than that took (%v more would fit)", body_bot - (L.rows[1].r.y + L.rows[1].r.h))
+	testing.expect(t, L.rows[0].parts[0].inside && lp.inside, "the preview box and the list are both shown at scroll 0")
+	testing.expectf(t, lp.n_items == lp.vis && lp.r.h == f32(lp.vis) * m.list_row_h, "the list draws the rows it has (%d items, %v tall)", lp.n_items, lp.r.h)
+	for i in 0 ..< lp.n_items {
+		testing.expectf(t, contains(lp.r, lp.items[i]), "item %d is inside the list", i)
+		x, y := centre(lp.items[i])
+		h := sheet_hit(L, x, y)
+		testing.expectf(t, h.kind == .Part && h.row == 1 && h.part == 1 && h.cell == i, "item %d hits as itself (%v cell %d)", i, h.kind, h.cell)
+	}
+	// One pixel below the last item is not the list's.
+	{
+		last := lp.items[lp.n_items - 1]
+		h := sheet_hit(L, last.x + 4, last.y + last.h + 1)
+		testing.expect(t, !(h.kind == .Part && h.row == 1 && h.part == 1), "the pixel under the last row drawn is not a list row")
+	}
+	// `first` is clamped against the rows it HAS, so the last family can be shown.
+	rows = mk(140, 7, 39)
+	L2 := lay(rows[:], 800)
+	lp2 := L2.rows[1].parts[1]
+	testing.expectf(t, lp2.first == 40 - lp2.vis && lp2.n_items == lp2.vis, "first clamps to rows - vis (%d, vis %d)", lp2.first, lp2.vis)
+	// The same at any scroll: the rows shown do not depend on where the body is.
+	testing.expect_value(t, lay(rows[:], 800, 60).rows[1].parts[1].vis, lp2.vis)
+	// Room for all seven: nothing is cut.
+	rows = mk(20, 7, 0)
+	testing.expect_value(t, lay(rows[:], 800).rows[1].parts[1].vis, 7)
+	// A preview so tall that three rows would still end below the fold: the
+	// list keeps what it asked for and the body scrolls.
+	rows = mk(380, 7, 0)
+	L3 := lay(rows[:], 800)
+	testing.expect_value(t, L3.rows[1].parts[1].vis, 7)
+	testing.expect(t, L3.max_scroll > 0, "...and the body scrolls")
 }
 
 @(test)
