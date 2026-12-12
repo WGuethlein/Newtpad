@@ -150,6 +150,7 @@ when NEWTPAD_TESTS {
 		bad += qt_review_long_path_part()
 		bad += qt_review_guard_part()
 		bad += qt_review_target_tab_part()
+		bad += qt_review_notice_evict_part()
 		return bad
 	}
 
@@ -1111,6 +1112,46 @@ when NEWTPAD_TESTS {
 		}
 		qt_chk(&bad, seen == 3 && wrong == "", fmt.tprintf("R4: each of the 3 questions shows over its own tab (%d shown) %s", seen, wrong))
 		app_destroy(&a)
+		return
+	}
+
+	// R7: a full waiting queue never loses an Error.
+	@(private = "file")
+	qt_review_notice_evict_part :: proc() -> (bad: int) {
+		fmt.println("-- R7: the waiting queue, full --")
+		errs :: proc(a: ^App) -> (n: int) {
+			for w in a.notice_wait {if w.kind == .Error {n += 1}}
+			return
+		}
+		{
+			// One Info among seven Errors waiting: a ninth notice evicts the Info.
+			a: App
+			notice_error(&a, "E0 showing.", .Save_Failed)
+			// The Info sits mid-queue, so dropping the oldest would drop an Error.
+			for k in 0 ..< NOTICE_WAIT_MAX - 1 {
+				if k == 3 {app_note(&a, "Info waiting.")}
+				notice_error(&a, fmt.tprintf("E%d.", k + 1), .Save_Failed)
+			}
+			full := len(a.notice_wait) == NOTICE_WAIT_MAX && errs(&a) == NOTICE_WAIT_MAX - 1
+			notice_error(&a, "E9.", .Save_Failed)
+			kept := errs(&a) == NOTICE_WAIT_MAX && a.notice_wait[0].text == "E1." && a.notice_wait[NOTICE_WAIT_MAX - 1].text == "E9."
+			qt_chk(&bad, full && kept, fmt.tprintf("R7: full with one Info: an Error arriving evicts the Info, every Error stays (%d Errors waiting, first %q)", errs(&a), a.notice_wait[0].text))
+			app_destroy(&a)
+		}
+		{
+			// Full of Errors: an Info is dropped; more Errors fold into one slot.
+			a: App
+			notice_error(&a, "E0 showing.", .Save_Failed)
+			for k in 0 ..< NOTICE_WAIT_MAX {notice_error(&a, fmt.tprintf("E%d.", k + 1), .Save_Failed)}
+			app_note(&a, "Info arriving.")
+			info_dropped := errs(&a) == NOTICE_WAIT_MAX && a.notice_wait[0].text == "E1."
+			notice_error(&a, "E9.", .Save_Failed)
+			notice_error(&a, "E10.", .Save_Failed)
+			last := a.notice_wait[NOTICE_WAIT_MAX - 1]
+			folded := len(a.notice_wait) == NOTICE_WAIT_MAX && a.notice_wait[0].text == "E1." && last.id == .More_Errors && last.text == "And 3 more errors."
+			qt_chk(&bad, info_dropped && folded, fmt.tprintf("R7: full of Errors: an Info is dropped (%v), the first Error stays, later ones fold into %q", info_dropped, last.text))
+			app_destroy(&a)
+		}
 		return
 	}
 

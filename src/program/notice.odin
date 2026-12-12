@@ -15,6 +15,7 @@
 // hover that pauses the timer and the driver read notice_layout_for.
 package main
 
+import "core:fmt"
 import "core:strings"
 import "core:time"
 import rd "src:renderer"
@@ -33,6 +34,7 @@ Notice_Id :: enum u8 {
 	Asked_Again,
 	Type_Detected,
 	Update_Available,
+	More_Errors, // the waiting queue was full of Errors: the rest folded into one
 }
 
 // A link button on a notice: its label and the command it runs, on the tab the
@@ -53,6 +55,7 @@ Notice_Waiting :: struct {
 	acts: [ui.NOTICE_ACTIONS_MAX]Notice_Action,
 	n:    int,
 	gen:  u64,
+	more: int, // .More_Errors: how many Errors this one slot stands for
 }
 
 NOTICE_WAIT_MAX :: 8
@@ -62,8 +65,25 @@ notice_post :: proc(a: ^App, msg: string, kind: Notice_Kind, id := Notice_Id.Non
 	if a == nil {return}
 	if app_error_active(a) {
 		if len(a.notice_wait) >= NOTICE_WAIT_MAX {
-			delete(a.notice_wait[0].text)
-			ordered_remove(&a.notice_wait, 0)
+			// Full. An Error is never the one dropped: the oldest Info or Success
+			// goes first. Full of Errors, an Info is dropped instead, and a further
+			// Error folds into the last slot, which becomes "And N more errors."
+			evict := -1
+			for w, i in a.notice_wait {
+				if w.kind != .Error {evict = i;break}
+			}
+			if evict >= 0 {
+				delete(a.notice_wait[evict].text)
+				ordered_remove(&a.notice_wait, evict)
+			} else if kind != .Error {
+				return
+			} else {
+				last := &a.notice_wait[len(a.notice_wait) - 1]
+				last.more = max(last.more, 1) + 1
+				delete(last.text)
+				last^ = Notice_Waiting{text = fmt.aprintf("And %d more errors.", last.more), kind = .Error, id = .More_Errors, more = last.more}
+				return
+			}
 		}
 		wt := Notice_Waiting{text = strings.clone(msg), kind = kind, id = id, gen = gen}
 		for act, k in acts {
