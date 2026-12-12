@@ -209,6 +209,12 @@ question_opened :: proc(app: ^App) {
 	}
 	// A menu cannot stay open under a modal: its rows would still look live.
 	menu_close(app)
+	// Nor a tab drag (review round): the dialog takes the mouse, so the strip
+	// sees the button "up" in the next frame, and a drag already past the window
+	// edge would tear the tab off with nobody having let go. It ends here, where
+	// it is: no reorder past this point, never a tear-off.
+	app.tab_drag = false
+	app.tab_drag_moved = false
 }
 
 // --- what each question says (UI spec §11.5's wording; HANDOFF §6el's table) ----

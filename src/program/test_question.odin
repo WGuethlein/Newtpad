@@ -153,6 +153,7 @@ when NEWTPAD_TESTS {
 		bad += qt_review_notice_evict_part()
 		bad += qt_review_replace_set_part()
 		bad += qt_review_session_cost_part()
+		bad += qt_review_tab_drag_part()
 		bad += qt_review_resize_part()
 		return bad
 	}
@@ -1239,6 +1240,30 @@ when NEWTPAD_TESTS {
 			qt_chk(&bad, ok, fmt.tprintf("R8: the two confirmed tabs replaced; a tab opened behind the question left alone (%q / %q / %q)", doc_debug_string(da), doc_debug_string(db), doc_debug_string(dc)))
 			app_destroy(&a)
 		}
+		return
+	}
+
+	// A tab drag in progress when a question opens (review round, "not checked:
+	// tear-off with a question up"): the dialog takes the mouse, so the strip
+	// would see the button up and tear a tab dragged past the edge off. Checked on
+	// the flags, not through frame_tab_strip: tab_detach starts a real process.
+	@(private = "file")
+	qt_review_tab_drag_part :: proc() -> (bad: int) {
+		fmt.println("-- review: a tab drag ends when a question opens --")
+		a: App
+		w: plat.Window
+		app_new_scratch(&a)
+		d, p := qt_open_dirty(&a, "drag.txt", "d\n")
+		_ = d
+		app_activate(&a, qt_slot(&a, p))
+		a.tab_drag = true
+		a.tab_drag_moved = true
+		qt_hold(1)
+		request_close_tab(&a, a.active, &w)
+		question_pump(&a, &w)
+		qt_chk(&bad, question_active(&a) && !a.tab_drag && !a.tab_drag_moved,
+			fmt.tprintf("a moved tab drag, then Ctrl+W: the question shows (%v) and the drag is over (drag %v, moved %v) -- no tear-off on the next frame", question_active(&a), a.tab_drag, a.tab_drag_moved))
+		app_destroy(&a)
 		return
 	}
 
