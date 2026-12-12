@@ -834,7 +834,7 @@ report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Win
 		return true
 	}
 	if app != nil {
-		notice_error(app, save_error_text(err, path), .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}}, gen)
+		notice_error(app, save_error_text(err, path), .Save_Failed, {{"Save as…", .Save_As, ""}, {"Try again", .Save, ""}}, gen)
 	} else {
 		base.log_error("save failed with no window to tell: %s", plat.write_error_text(err, path))
 		fmt.eprintln(plat.write_error_text(err, path))
@@ -1500,7 +1500,7 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	// that only informs is modal), with the way to continue as its action.
 	if !complete {
 		if app != nil {
-			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. There may be more: the search had not finished, or found more matches than it tracks at once.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All}}, doc.gen)
+			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. There may be more: the search had not finished, or found more matches than it tracks at once.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All, ""}}, doc.gen)
 		}
 		return
 	}

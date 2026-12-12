@@ -49,7 +49,6 @@ Question_Kind :: enum u8 {
 	Lossy_Encoding, // save_request: the encoding cannot hold some characters
 	Save_Damaged, // save_request: the original changed before it was secured
 	Replace_Tabs, // Replace all with Find in All Tabs on
-	Update, // update_poll: a newer release exists
 }
 
 // What was answered, by ROLE rather than by button index, so a kind's button
@@ -92,8 +91,6 @@ Question :: struct {
 	total:    int, // Replace_Tabs
 	tabs:     int,
 	partial:  bool,
-	tag:      [32]u8, // Update: the newer version
-	tag_len:  int,
 }
 
 Question_State :: struct {
@@ -289,12 +286,6 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.body = "Each tab gets one undo step for its changes."
 		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable
-	case .Update:
-		v.oracle = "confirm_question"
-		v.title = fmt.tprintf("Newtpad %s is available", string(q.tag[:q.tag_len]))
-		v.body = fmt.tprintf("You are running %s. The releases page opens in your browser.", NEWTPAD_VERSION)
-		set(&v, {"Open releases page", "Not now"}, {.Primary, .Cancel}, {'o', 'n'}, {false, false})
-		v.focus = 0
 	}
 	return
 }
@@ -332,7 +323,7 @@ question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
 		case "no":
 			return .Primary
 		}
-	case .Replace_Tabs, .Update:
+	case .Replace_Tabs:
 		if ans == "yes" {return .Primary}
 	}
 	return .Cancel
@@ -644,11 +635,6 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			return
 		}
 		replace_all_tabs_run(app)
-	case .Update:
-		if a != .Primary {return}
-		if !plat.shell_open_url(UPDATE_RELEASES_URL) {
-			app_error(app, "Could not open the releases page.")
-		}
 	}
 }
 

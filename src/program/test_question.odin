@@ -510,7 +510,7 @@ when NEWTPAD_TESTS {
 		}
 		// Esc is Cancel for every kind, and the default never loses data where a
 		// safe button exists (spec §11.5).
-		kinds := []Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged, .Replace_Tabs, .Update}
+		kinds := []Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged, .Replace_Tabs}
 		esc_ok, def_ok := 0, 0
 		for k in kinds {
 			a: App
@@ -714,7 +714,7 @@ when NEWTPAD_TESTS {
 		}
 		{
 			a: App
-			notice_error(&a, "Could not save a.txt. The disk is full.", .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}})
+			notice_error(&a, "Could not save a.txt. The disk is full.", .Save_Failed, {{"Save as…", .Save_As, ""}, {"Try again", .Save, ""}})
 			back(&a, 60)
 			notice_tick(&a, false)
 			up := app_error_active(&a) && a.notice_id == .Save_Failed
@@ -762,7 +762,7 @@ when NEWTPAD_TESTS {
 						plat.draw_capture(nil)
 						for g in bg {base_g[Gk{g.pos, g.size, g.uv_min, g.uv_max}] += 1}
 					}
-					notice_error(&a, "Could not save notice.txt. Another program may have the file open; your changes are not saved.", .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}}, d1.gen)
+					notice_error(&a, "Could not save notice.txt. Another program may have the file open; your changes are not saved.", .Save_Failed, {{"Save as…", .Save_As, ""}, {"Try again", .Save, ""}}, d1.gen)
 					W, H := f32(wd), f32(800)
 					L := notice_layout_for(&a, &h.text, W, H)
 					glyphs := make([dynamic]plat.Text_Instance, context.temp_allocator)
@@ -860,7 +860,7 @@ when NEWTPAD_TESTS {
 			cmd, _ := qt_notice_act(&a, &h, 1)
 			qt_chk(&bad, posted && gone && cmd == .None && app_active(&a) == b, fmt.tprintf("R1a: A's save failed, A closed: its card goes with it and Try again runs nothing (posted %v, card gone %v, cmd %v)", posted, gone, cmd))
 			// The second guard: a card whose tab has gone is dismissed, runs nothing.
-			notice_error(&a, "Could not save x.txt. Gone.", .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}}, 987654321)
+			notice_error(&a, "Could not save x.txt. Gone.", .Save_Failed, {{"Save as…", .Save_As, ""}, {"Try again", .Save, ""}}, 987654321)
 			cmd2, eaten2 := qt_notice_act(&a, &h, 1)
 			qt_chk(&bad, eaten2 && cmd2 == .None && a.notice == "", fmt.tprintf("R1a: an action whose tab is gone runs nothing and the card goes (cmd %v)", cmd2))
 			active_render_ctx = nil

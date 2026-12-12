@@ -32,13 +32,17 @@ Notice_Id :: enum u8 {
 	Reload_Failed,
 	Asked_Again,
 	Type_Detected,
+	Update_Available,
 }
 
 // A link button on a notice: its label and the command it runs, on the tab the
-// notice is about (app.notice_gen) when that tab is still open.
+// notice is about (app.notice_gen) when that tab is still open. An action with a
+// `url` opens it in the browser instead (a compile-time constant, never anything a
+// response supplied); one with neither only closes the card ("Not now").
 Notice_Action :: struct {
 	label: string, // a static string
 	cmd:   Command_Id,
+	url:   string, // a static string
 }
 
 // One notice waiting behind an Error.
@@ -194,6 +198,10 @@ notice_press :: proc(a: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: C
 		act := a.notice_acts[k]
 		gen := a.notice_gen
 		notice_next(a)
+		if act.url != "" {
+			if !plat.shell_open_url(act.url) {app_error(a, "Could not open the releases page.")}
+			return .None, true
+		}
 		cmd = act.cmd
 		// The action is about ONE tab. Gone (closed, discarded): the card goes and
 		// nothing runs -- "Try again" on the active tab would write a file the user

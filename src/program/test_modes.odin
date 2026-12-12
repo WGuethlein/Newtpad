@@ -58509,6 +58509,32 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			up_tag_cases(&bad, up_chk)
 			up_decide_cases(&bad, up_chk)
 			up_surface_cases(&bad, up_chk)
+			{
+				// A newer release is a NOTICE with two actions, never a question: it
+				// only informs (spec §11.5), and it arrives from a worker while the
+				// user may be typing (Hearth batch 7 review round, HANDOFF §6el).
+				fmt.println("--- a newer release: a notice, not a modal ---")
+				app: App
+				menu_init(&app.menu)
+				app_new_scratch(&app)
+				app.update.th = thread.create_and_start(proc() {})
+				for !thread.is_done(app.update.th) {time.sleep(time.Millisecond)}
+				app.update.status = .Newer
+				app.update.tag_len = copy(app.update.tag[:], "v9.9.9")
+				intrinsics.atomic_store(&app.update.done, true)
+				update_poll(&app, nil)
+				up_chk(&bad, !question_active(&app), "no question is raised: the keyboard stays the user's")
+				up_chk(&bad, app.notice_id == .Update_Available && strings.contains(app.notice, "v9.9.9") && app.notice_kind == .Info, fmt.tprintf("an Info notice names the release: %q", app.notice))
+				acts_ok := app.notice_n_acts == 2 && app.notice_acts[0].label == "Open releases page" && app.notice_acts[0].url == UPDATE_RELEASES_URL && app.notice_acts[1].label == "Not now" && app.notice_acts[1].url == "" && app.notice_acts[1].cmd == .None
+				up_chk(&bad, acts_ok, "its actions: Open releases page (the constant URL) and Not now (only closes)")
+				// Typing goes on: the frame's input is not taken (main.odin's modal gate).
+				win: plat.Window
+				win.chars[0] = 'x'
+				win.char_count = 1
+				question_take_input(&app, &win, nil)
+				up_chk(&bad, win.char_count == 1, "a typed character is left for the text with the notice up")
+				app_destroy(&app)
+			}
 			// Opt-in, exactly like httptest's live case: this one starts the REAL
 			// worker, so it makes a network request and app_destroy's join waits
 			// on it. It passes offline, but a suite that reaches the network on
