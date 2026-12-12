@@ -153,6 +153,7 @@ when NEWTPAD_TESTS {
 		bad += qt_review_notice_evict_part()
 		bad += qt_review_replace_set_part()
 		bad += qt_review_session_cost_part()
+		bad += qt_review_resize_part()
 		return bad
 	}
 
@@ -482,6 +483,23 @@ when NEWTPAD_TESTS {
 			question_answer(&a, .Primary)
 			question_pump(&a, &w)
 			qt_chk(&bad, strings.contains(doc_debug_string(d), "NEW") && question_head(&a) != nil && question_head(&a).kind == .Reload, "an edit while Reload was asked: nothing lost, asked again")
+			app_destroy(&a)
+		}
+		{
+			// The same for Reopen as another encoding (review round: only Reload's
+			// re-check had a test).
+			a: App
+			w: plat.Window
+			app_new_scratch(&a)
+			d, _ := qt_open_dirty(&a, "raceO.txt", "café\n")
+			plat.drive_dialog_clear()
+			plat.drive_dialog_queue(.Confirm_Reopen, "hold", "")
+			reopen_with_encoding(&a, d, &w, .CP1252)
+			doc_insert_text(d, transmute([]u8)string("NEW"))
+			question_answer(&a, .Primary)
+			question_pump(&a, &w)
+			h := question_head(&a)
+			qt_chk(&bad, strings.contains(doc_debug_string(d), "NEW") && d.enc != .CP1252 && h != nil && h.kind == .Reopen_Encoding, "an edit while Reopen was asked: nothing lost, asked again")
 			app_destroy(&a)
 		}
 		return
@@ -1221,6 +1239,81 @@ when NEWTPAD_TESTS {
 			qt_chk(&bad, ok, fmt.tprintf("R8: the two confirmed tabs replaced; a tab opened behind the question left alone (%q / %q / %q)", doc_debug_string(da), doc_debug_string(db), doc_debug_string(dc)))
 			app_destroy(&a)
 		}
+		return
+	}
+
+	// Resize, DPI change and minimise WITH the question up (review round, "not
+	// checked"). The layout is a function of the window's size and scale each frame,
+	// so the question laid out at one size must be clickable where it is drawn at
+	// the next, and a minimised (0 x 0) window must neither answer nor fault.
+	@(private = "file")
+	qt_review_resize_part :: proc() -> (bad: int) {
+		fmt.println("-- review: resize / DPI change / minimise with a question up --")
+		g_theme = theme_dark()
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1280, 800, "questiontest") {return 1}
+		defer headless_gpu_destroy(&h)
+		h.window.dpi = 96
+		a: App
+		menu_init(&a.menu)
+		a.settings = settings_default()
+		app_new_scratch(&a)
+		_, p := qt_open_dirty(&a, "resize.txt", "x\n")
+		app_activate(&a, qt_slot(&a, p))
+		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &a, &h.window, 0, 0, 0, true}
+		active_render_ctx = &rc
+		BASE_PX = f32(clamp(a.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+		metrics_recompute(&rc)
+		qt_hold(0)
+		request_close_tab(&a, qt_slot(&a, p), &h.window)
+		render_frame(&rc, false)
+		qt_settle(&a)
+		press :: proc(a: ^App, h: ^Headless_Gpu, x, y: f32) -> Question_Answer {
+			a.question.answer = .None
+			h.window.mouse_x, h.window.mouse_y = i32(x), i32(y)
+			h.window.mouse_pressed = true
+			question_mouse(a, &h.window, &h.text)
+			got := a.question.answer
+			a.question.answer = .None
+			return got
+		}
+		// Each step: the window changes under the open question, one frame is drawn,
+		// and a press at the centre of each button as NOW laid out answers it.
+		Step :: struct {w, h: i32, dpi: u32, what: string}
+		mw, mh := plat.window_min_size(192)
+		for s in ([]Step{{1280, 800, 96, "as opened"}, {700, 500, 96, "resized smaller"}, {mw, mh, 192, "moved to a 200% monitor at its minimum"}, {1920, 1080, 144, "maximised at 150%"}}) {
+			h.window.width, h.window.height, h.window.dpi = s.w, s.h, s.dpi
+			plat.gfx_resize(&h.gfx, s.w, s.h)
+			metrics_recompute(&rc)
+			render_frame(&rc, false)
+			L, v := question_layout_for(&a, &h.text, f32(s.w), f32(s.h))
+			wrong := 0
+			for k in 0 ..< L.n {
+				r := L.buttons[k]
+				if press(&a, &h, r.x + r.w * 0.5, r.y + r.h * 0.5) != v.answers[k] {wrong += 1}
+			}
+			c := L.card
+			qt_chk(&bad, L.shown && wrong == 0 && c.x >= 0 && c.y >= 0 && c.x + c.w <= f32(s.w) && c.y + c.h <= f32(s.h) && question_active(&a),
+				fmt.tprintf("%-40s %dx%d @%d%%: card inside, %d of %d buttons answer where drawn", s.what, s.w, s.h, s.dpi * 100 / 96, L.n - wrong, L.n))
+		}
+		// Minimised: WM_SIZE 0 x 0. on_resize returns before drawing; the frame
+		// loop still runs input. A press must answer nothing and nothing faults.
+		h.window.width, h.window.height = 0, 0
+		got := press(&a, &h, 0, 0)
+		L0, _ := question_layout_for(&a, &h.text, 0, 0)
+		_ = L0
+		qt_chk(&bad, got == .None && question_active(&a), fmt.tprintf("minimised (0 x 0): a press answers nothing (%v), the question stays", got))
+		// Restored: the question is still there and still answers.
+		h.window.width, h.window.height, h.window.dpi = 1280, 800, 96
+		plat.gfx_resize(&h.gfx, 1280, 800)
+		metrics_recompute(&rc)
+		render_frame(&rc, false)
+		L, v := question_layout_for(&a, &h.text, 1280, 800)
+		r := L.buttons[L.n - 1]
+		got = press(&a, &h, r.x + r.w * 0.5, r.y + r.h * 0.5)
+		qt_chk(&bad, got == v.answers[L.n - 1], fmt.tprintf("restored: the last button answers %v (want %v)", got, v.answers[L.n - 1]))
+		active_render_ctx = nil
+		app_destroy(&a)
 		return
 	}
 

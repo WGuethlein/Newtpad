@@ -33,6 +33,22 @@ def check(ok, label):
         FAILS.append(label)
 
 
+def same(o, n):
+    """old == new, printing every part that differs."""
+    if o == n:
+        return True
+    for k in sorted(set(o) | set(n)):
+        if o.get(k) == n.get(k):
+            continue
+        if isinstance(o.get(k), dict) and isinstance(n.get(k), dict):
+            for kk in sorted(set(o[k]) | set(n[k])):
+                if o[k].get(kk) != n[k].get(kk):
+                    print("       %s/%s: old %r  new %r" % (k, kk, o[k].get(kk), n[k].get(kk)))
+        else:
+            print("       %s: old %r  new %r" % (k, o.get(k), n.get(k)))
+    return False
+
+
 def fixture_dir():
     d = os.path.join(os.environ.get("TEMP", "."), "newtpad-hearth7-fixtures")
     os.makedirs(d, exist_ok=True)
@@ -46,6 +62,42 @@ def write(name, data):
     return p
 
 
+def buffers(ns):
+    """Every tab's text, through the virtual clipboard (Ctrl+A, Ctrl+C on each)."""
+    # "tabs" alone: v0.123.0 has no "question" section. Both builds go through the
+    # same keys, so the selection they leave in the store is the same too.
+    st = nd.send(ns, "state", sections=["tabs"])
+    out = []
+    for _ in st.get("tabs", []):
+        nd.send(ns, "clipboard", op="set", text="")
+        # Esc first: with the find card focused, Ctrl+A selects its field since
+        # batch 7 (by decision), which is not what this reads.
+        nd.send(ns, "key", chord="esc")
+        nd.send(ns, "key", chord="ctrl+a")
+        nd.send(ns, "key", chord="ctrl+c")
+        out.append(nd.send(ns, "clipboard", op="get").get("text"))
+        nd.send(ns, "key", chord="ctrl+tab")
+    return out
+
+
+def store(ns):
+    """The session store after the hot-exit save: session.txt and closed.txt with the
+    instance's own directory and the file times normalised away, and each backup."""
+    import re
+    sd = nd._load_state(ns)["session"]
+    inst = nd._inst_dir(ns)
+    out = {}
+    for name in ("session.txt", "closed.txt"):
+        p = os.path.join(sd, name)
+        if os.path.exists(p):
+            t = open(p, "rb").read().decode("utf-8", "replace").replace(inst, "<inst>")
+            out[name] = re.sub(r"\b\d{12,}\b", "<t>", t)
+    bd = os.path.join(sd, "backups")
+    for n in sorted(os.listdir(bd)) if os.path.isdir(bd) else []:
+        out["backups/" + n] = open(os.path.join(bd, n), "rb").read()
+    return out
+
+
 def end_state(ns):
     st = nd.send(ns, "state", sections=["tabs"])
     tabs = [(t.get("label"), bool(t.get("dirty"))) for t in st.get("tabs", [])]
@@ -54,11 +106,12 @@ def end_state(ns):
     for n in sorted(os.listdir(fd)) if os.path.isdir(fd) else []:
         with open(os.path.join(fd, n), "rb") as f:
             files[n] = f.read()
-    return {"tabs": tabs, "files": files}
+    return {"tabs": tabs, "files": files, "text": buffers(ns)}
 
 
 def run(exe, ns, files, steps):
-    """Start hidden, run `steps(ns)`, return the end state."""
+    """Start hidden, run `steps(ns)`, return the end state: the tabs, every file on
+    disk, every tab's text, and (after the hot-exit save) the session store."""
     fd = os.path.join(nd._inst_dir(ns), "files")
     if os.path.isdir(fd):
         import shutil
@@ -71,9 +124,11 @@ def run(exe, ns, files, steps):
     try:
         steps(ns)
         nd.send(ns, "wait", frames=3)
-        return end_state(ns)
+        e = end_state(ns)
     finally:
         nd.stop(ns)
+    e["store"] = store(ns)
+    return e
 
 
 def q(ns, *entries):
@@ -125,7 +180,7 @@ def case_close(old, new):
             nd.send(ns, "key", chord="ctrl+w")
         o = run(old, "hearth7-old", [src], old_steps)
         n = run(new, "hearth7-new", [src], old_steps)
-        check(o == n, "oracle %-8s old == new: tabs %r, close.txt %r" % (ans, n["tabs"], n["files"].get("close.txt")))
+        check(same(o, n), "oracle %-8s old == new: tabs %r, close.txt %r" % (ans, n["tabs"], n["files"].get("close.txt")))
         if key:
             def key_steps(ns, key=key):
                 edit_end(ns, "EDIT")
@@ -135,7 +190,74 @@ def case_close(old, new):
                 if why:
                     check(False, why)
             k = run(new, "hearth7-new", [src], key_steps)
-            check(k == o, "new %-5s == old %-8s (the box's %s): tabs %r" % (key.capitalize(), ans, "default" if key == "enter" else "Esc", k["tabs"]))
+            check(same(o, k), "new %-5s == old %-8s (the box's %s): tabs %r" % (key.capitalize(), ans, "default" if key == "enter" else "Esc", k["tabs"]))
+
+
+def case_letters(old, new):
+    print("-- Close Tab: the keys that must NOT answer, and the one that does --")
+    src = write("letters.txt", b"line one\n")
+
+    def old_steps(ans):
+        def f(ns):
+            edit_end(ns, "EDIT")
+            q(ns, dlg("confirm_discard", ans))
+            nd.send(ns, "key", chord="ctrl+w")
+        return f
+    o_cancel = run(old, "hearth7-old", [src], old_steps("cancel"))
+    o_discard = run(old, "hearth7-old", [src], old_steps("discard"))
+    # (keys, settle first, what it must equal)
+    rows = (
+        (["w"], True, "cancel", "a bare W (the Ctrl+W letter) after the guard"),
+        (["alt+w"], True, "cancel", "Alt+W"),
+        (["o"], True, "cancel", "a bare O (the discard's letter needs Alt)"),
+        (["enter"], False, "cancel", "Enter at once (inside the 250 ms guard)"),
+        (["alt+o"], False, "cancel", "Alt+O at once (inside the guard)"),
+        (["alt+o"], True, "discard", "Alt+O after the guard: Close without saving"),
+        (["tab", "enter"], True, "discard", "Tab, Enter after the guard: Close without saving"),
+    )
+    for keys, settle, want, what in rows:
+        def ks(ns, keys=keys, settle=settle):
+            edit_end(ns, "EDIT")
+            q(ns, dlg("confirm_discard", "hold"))
+            nd.send(ns, "key", chord="ctrl+w")
+            if settle:
+                nd.send(ns, "clock", advance_ms=300)
+            for k in keys:
+                nd.send(ns, "key", chord=k)
+            # Whatever is still up is cancelled the safe way, as the old Cancel.
+            if nd.send(ns, "state", sections=["question"]).get("question") is not None:
+                nd.send(ns, "key", chord="esc")
+        k = run(new, "hearth7-new", [src], ks)
+        check(same(o_cancel if want == "cancel" else o_discard, k), "%-48s == old %-7s: tabs %r" % (what, want, k["tabs"]))
+
+
+def case_long_path(new):
+    # New build only. The command line cannot carry this name at all: neither
+    # build opens a non-ASCII path given as an argument (os.args arrives through
+    # the ANSI code page -- a pre-existing bug, HANDOFF §6el review round), so the
+    # file is handed over the way a second instance hands it, which v0.123.0's
+    # driver did not have.
+    print("-- a >300-byte path: Close -> Save -> the lossy question (new build) --")
+    name = "\u0436" * 118 + ".txt"  # 236 UTF-8 bytes of name; the instance dir makes it >300
+    for ans, want in (("anyway", b"caf\xe9\na?b"), ("utf8", "caf\u00e9\na\u2192b".encode("utf-8"))):
+        ns = "hearth7-new"
+        nd.start(ns, hidden=True, size="1000,700", exe=new, fresh=True)
+        try:
+            path = nd.dialog_path(ns, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(b"caf\xe9\n")  # Windows-1252
+            nd.send(ns, "open", path=path)
+            nd.send(ns, "wait", frames=3)
+            edit_end(ns, "a\u2192b")
+            q(ns, dlg("confirm_discard", "save"), dlg("confirm_lossy_encoding", ans))
+            nd.send(ns, "key", chord="ctrl+w")
+            nd.send(ns, "wait", frames=3)
+            e = end_state(ns)
+        finally:
+            nd.stop(ns)
+        check(len(path.encode("utf-8")) > 300 and sorted(e["files"]) == [name] and e["files"][name] == want and e["tabs"] == [("untitled", False)],
+              "%-6s a %d-byte path: saved to the file itself %r, nothing else written (%d files), the tab closed %r" % (ans, len(path.encode("utf-8")), e["files"].get(name), len(e["files"]), e["tabs"]))
 
 
 def case_untitled(old, new):
@@ -150,7 +272,7 @@ def case_untitled(old, new):
             nd.send(ns, "key", chord="ctrl+w")
         o = run(old, "hearth7-old", [], steps)
         n = run(new, "hearth7-new", [], steps)
-        check(o == n, "oracle %-8s old == new: tabs %r, files %r" % (ans, n["tabs"], sorted(n["files"])))
+        check(same(o, n), "oracle %-8s old == new: tabs %r, files %r" % (ans, n["tabs"], sorted(n["files"])))
 
 
 def case_reload(old, new):
@@ -163,7 +285,7 @@ def case_reload(old, new):
             palette(ns, "Reload from Disk")
         o = run(old, "hearth7-old", [src], steps)
         n = run(new, "hearth7-new", [src], steps)
-        check(o == n, "oracle %-8s old == new: tabs %r" % (ans, n["tabs"]))
+        check(same(o, n), "oracle %-8s old == new: tabs %r" % (ans, n["tabs"]))
     for key, ans in (("enter", "cancel"), ("esc", "cancel")):
         # The box's default was No (reload); the new question focuses Cancel, so
         # Enter keeps the edits. A deliberate change: Enter must not lose data.
@@ -188,7 +310,7 @@ def case_reopen(old, new):
             palette(ns, "Reopen as Windows-1252")
         o = run(old, "hearth7-old", [src], steps)
         n = run(new, "hearth7-new", [src], steps)
-        check(o == n, "oracle %-4s old == new: tabs %r" % (ans, n["tabs"]))
+        check(same(o, n), "oracle %-4s old == new: tabs %r" % (ans, n["tabs"]))
 
 
 def case_lossy(old, new):
@@ -201,7 +323,7 @@ def case_lossy(old, new):
             nd.send(ns, "key", chord="ctrl+s")
         o = run(old, "hearth7-old", [src], steps)
         n = run(new, "hearth7-new", [src], steps)
-        check(o == n, "oracle %-7s old == new: lossy.txt %r" % (ans, n["files"].get("lossy.txt")))
+        check(same(o, n), "oracle %-7s old == new: lossy.txt %r" % (ans, n["files"].get("lossy.txt")))
         if key:
             def ks(ns, key=key):
                 edit_end(ns, "a→b")
@@ -211,7 +333,7 @@ def case_lossy(old, new):
                 if why:
                     check(False, why)
             k = run(new, "hearth7-new", [src], ks)
-            check(k == o, "new %-5s == old %-7s: lossy.txt %r" % (key.capitalize(), ans, k["files"].get("lossy.txt")))
+            check(same(o, k), "new %-5s == old %-7s: lossy.txt %r" % (key.capitalize(), ans, k["files"].get("lossy.txt")))
 
 
 def case_replace(old, new):
@@ -237,7 +359,7 @@ def case_replace(old, new):
             nd.send(ns, "key", chord="ctrl+s")
         o = run(old, "hearth7-old", [a, b], steps)
         n = run(new, "hearth7-new", [a, b], steps)
-        check(o == n, "oracle %-3s old == new: tabs %r, files %r" % (ans, n["tabs"], n["files"]))
+        check(same(o, n), "oracle %-3s old == new: tabs %r, files %r" % (ans, n["tabs"], n["files"]))
 
 
 # --- new-only: the window, the process and the other instance during a question ---
@@ -405,6 +527,8 @@ def main():
     old, new = os.path.abspath(a.old), os.path.abspath(a.new)
     cases = [
         ("close", lambda: case_close(old, new)),
+        ("letters", lambda: case_letters(old, new)),
+        ("longpath", lambda: case_long_path(new)),
         ("untitled", lambda: case_untitled(old, new)),
         ("reload", lambda: case_reload(old, new)),
         ("reopen", lambda: case_reopen(old, new)),
