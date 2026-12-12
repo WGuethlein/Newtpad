@@ -11,15 +11,16 @@
 // ---------------------------------------------------------------------------
 // THE ARTWORK
 //
-// "16a Caret on paper" from docs/ui-spec/newtpad-ui-spec-v1.md §16 (Wyatt's
-// choice, docs/superpowers/specs/2026-07-29-batch-17-preview-shaper-design.md
-// "Part two"). Warm paper, an accent caret, two or three text-line bars.
-// The HTML mockup (search newtpad-ui-spec-v1.html for "Caret on paper") gives
-// hand-tuned rectangles at 96/48/32/16px; those four are the source of truth.
-// This tool ships 16/20/24/32/48/64/256 (the spec's required set), so the
-// four sizes the mockup doesn't cover (20, 24, 64, 256) are derived here by
-// scaling every rectangle from the nearest hand-tuned reference and rounding
-// each coordinate to a whole pixel independently -- see the comment on SPECS.
+// "16a Caret on paper" from docs/ui-spec/newtpad-ui-spec-v1.md §16: paper
+// #F2EBE0 with a #B9B0A2 border, two text lines #8A8076, the clay caret
+// #B0542A under them. It is THE SAME DRAWING as the app mark in the title row
+// (spec §4.5), from the same producer: ui.app_mark_layout (src/ui/mark.odin),
+// asked once per entry for 16/20/24/32/48/64/256 (the spec's required set), so
+// every rectangle is on whole pixels at its own size.
+//
+// Until the Hearth owed-items batch this file had its own table, from the
+// 2026-07 mockup: the caret left of the lines, in #D99B62, lines #B3A897 and
+// no border. The window's mark and the icon were two drawings.
 //
 // ---------------------------------------------------------------------------
 // THE FILE FORMAT
@@ -97,130 +98,40 @@ package main
 
 import "core:fmt"
 import "core:os"
+import ui "src:ui"
 
 // --------------------------------------------------------------- geometry
-
-Rect :: struct {
-	x, y, w, h: int,
-}
 
 RGB :: struct {
 	r, g, b: u8,
 }
 
-PAPER :: RGB{0xF2, 0xEB, 0xE0} // #F2EBE0
-CARET :: RGB{0xD9, 0x9B, 0x62} // #D99B62
-LINE_AB :: RGB{0xB3, 0xA8, 0x97} // #B3A897 -- lines 1 and 2
-LINE_C :: RGB{0xCD, 0xC3, 0xB4} // #CDC3B4 -- line 3, when present
-
-Line :: struct {
-	rect:  Rect,
-	color: RGB,
-}
-
-Icon_Spec :: struct {
-	size:       int,
-	radius:     int,
-	caret:      Rect,
-	lines:      [3]Line,
-	line_count: int, // 2 at 16/20px (a third line would be under ~2px), else 3
-}
-
-// 16, 32, 48px come straight from the spec's own hand-tuned mockup (see the
-// header comment). 20, 24, 64, 256 are not in the mockup, so each rectangle
-// is scaled from the nearest hand-tuned size and every coordinate is rounded
-// to a whole pixel independently (round-half-away-from-zero), per the batch
-// spec's rule: "derive proportionally from the nearest specified size and
-// round to whole pixels -- every rectangle must land on integer coordinates
-// or it will look soft."
-//
-//   20  <- 16px  * 1.25       (20 is 4 away from 16, 12 away from 32)
-//   24  <- 32px  * 0.75       (24 is equidistant from 16 and 32; 32 is used
-//                               so the third line survives at exactly 2px --
-//                               deriving from 16 would drop it)
-//   64  <- 48px  * 4/3
-//   256 <- 96px  * 8/3        (96 is the mockup's own reference size, itself
-//                               not a shipped size)
-//
-// Independent per-rectangle rounding means gaps between elements at a derived
-// size are not perfectly proportional to the source (e.g. 24px's two text
-// lines sit 1px apart rather than a scaled 2-3px) -- expected, and still
-// clearly separated at every size; see the batch spec for why the four
-// hand-tuned sizes are authoritative and these four are not.
-//
 // The smallest size stored as a PNG rather than as raw BGRA. See the file
 // header for why the line is here and not at 256 or at 16. `newtpad icontest`
 // asserts the same split from the other side, off the committed bytes.
 ICO_PNG_FROM :: 48
 
-SPECS := [7]Icon_Spec {
-	{
-		size = 16,
-		radius = 3,
-		caret = {4, 4, 2, 8},
-		lines = {{{8, 5, 5, 2}, LINE_AB}, {{8, 10, 5, 2}, LINE_AB}, {}},
-		line_count = 2,
-	},
-	{
-		size = 20,
-		radius = 4,
-		caret = {5, 5, 3, 10},
-		lines = {{{10, 6, 6, 3}, LINE_AB}, {{10, 13, 6, 3}, LINE_AB}, {}},
-		line_count = 2,
-	},
-	{
-		size = 24,
-		radius = 4,
-		caret = {7, 6, 2, 12},
-		lines = {{{11, 8, 7, 2}, LINE_AB}, {{11, 11, 7, 2}, LINE_AB}, {{11, 15, 4, 2}, LINE_C}},
-		line_count = 3,
-	},
-	{
-		size = 32,
-		radius = 5,
-		caret = {9, 8, 2, 16},
-		lines = {{{15, 10, 9, 2}, LINE_AB}, {{15, 15, 9, 2}, LINE_AB}, {{15, 20, 5, 2}, LINE_C}},
-		line_count = 3,
-	},
-	{
-		size = 48,
-		radius = 7,
-		caret = {13, 12, 3, 24},
-		lines = {{{22, 15, 13, 3}, LINE_AB}, {{22, 23, 13, 3}, LINE_AB}, {{22, 31, 8, 3}, LINE_C}},
-		line_count = 3,
-	},
-	{
-		size = 64,
-		radius = 9,
-		caret = {17, 16, 4, 32},
-		lines = {{{29, 20, 17, 4}, LINE_AB}, {{29, 31, 17, 4}, LINE_AB}, {{29, 41, 11, 4}, LINE_C}},
-		line_count = 3,
-	},
-	{
-		size = 256,
-		radius = 37,
-		caret = {69, 64, 16, 128},
-		lines = {{{117, 80, 69, 13}, LINE_AB}, {{117, 123, 69, 13}, LINE_AB}, {{117, 165, 43, 13}, LINE_C}},
-		line_count = 3,
-	},
-}
+// The spec's required set (§16). Every entry is ui.app_mark_layout at its own
+// size: no table of rectangles lives here any more.
+SIZES := [7]int{16, 20, 24, 32, 48, 64, 256}
 
 // --------------------------------------------------------------- rendering
 
-inside_rect :: proc(fx, fy: f64, r: Rect) -> bool {
+inside_rect :: proc(fx, fy: f64, r: ui.Rect) -> bool {
 	return fx >= f64(r.x) && fx < f64(r.x + r.w) && fy >= f64(r.y) && fy < f64(r.y + r.h)
 }
 
-// Standard rounded-rect containment test: outside the 0..w / 0..h box is out;
-// inside the "plus" formed by excluding the four radius x radius corner
+// Standard rounded-rect containment test, for the rect `r`: outside its box is
+// out; inside the "plus" formed by excluding the four radius x radius corner
 // squares is always in; inside a corner square is in only within `radius` of
 // that corner's centre.
-inside_rounded_rect :: proc(fx, fy, w, h, radius: f64) -> bool {
-	if fx < 0 || fx >= w || fy < 0 || fy >= h {
+inside_rounded_rect :: proc(fx, fy: f64, r: ui.Rect, radius: f64) -> bool {
+	x, y, w, h := fx - f64(r.x), fy - f64(r.y), f64(r.w), f64(r.h)
+	if x < 0 || x >= w || y < 0 || y >= h {
 		return false
 	}
-	dx := max(0.0, radius - fx, fx - (w - radius))
-	dy := max(0.0, radius - fy, fy - (h - radius))
+	dx := max(0.0, radius - x, x - (w - radius))
+	dy := max(0.0, radius - y, y - (h - radius))
 	return dx * dx + dy * dy <= radius * radius
 }
 
@@ -228,8 +139,11 @@ inside_rounded_rect :: proc(fx, fy, w, h, radius: f64) -> bool {
 // alpha with colour taken only from covered sub-samples (so a fully
 // transparent pixel's RGB is deterministic paper colour, not garbage, even
 // though nothing should ever composite it visibly).
-render :: proc(spec: Icon_Spec) -> []u8 {
-	size := spec.size
+render :: proc(size: int) -> []u8 {
+	M := ui.app_mark_layout({0, 0, f32(size), f32(size)}, ui.app_icon_border(size))
+	fill := ui.Rect{M.paper.x + M.border, M.paper.y + M.border, M.paper.w - 2 * M.border, M.paper.h - 2 * M.border}
+	rgb :: proc(v: [3]u8) -> RGB {return {v.r, v.g, v.b}}
+	PAPER, EDGE, INK, CARET := rgb(ui.APP_MARK_PAPER), rgb(ui.APP_MARK_EDGE), rgb(ui.APP_MARK_INK), rgb(ui.APP_MARK_CARET)
 	out := make([]u8, size * size * 4)
 	SS :: 4
 	N :: SS * SS
@@ -240,19 +154,17 @@ render :: proc(spec: Icon_Spec) -> []u8 {
 				for sx in 0 ..< SS {
 					fx := f64(x) + (f64(sx) + 0.5) / f64(SS)
 					fy := f64(y) + (f64(sy) + 0.5) / f64(SS)
-					if !inside_rounded_rect(fx, fy, f64(size), f64(size), f64(spec.radius)) {
+					if !inside_rounded_rect(fx, fy, M.paper, f64(M.radius)) {
 						continue
 					}
 					cover += 1
-					col := PAPER
-					if inside_rect(fx, fy, spec.caret) {
-						col = CARET
-					} else {
-						for i in 0 ..< spec.line_count {
-							if inside_rect(fx, fy, spec.lines[i].rect) {
-								col = spec.lines[i].color
-								break
-							}
+					col := EDGE
+					if inside_rounded_rect(fx, fy, fill, f64(M.radius - M.border)) {
+						col = PAPER
+						if inside_rect(fx, fy, M.caret) {
+							col = CARET
+						} else if inside_rect(fx, fy, M.line1) || inside_rect(fx, fy, M.line2) {
+							col = INK
 						}
 					}
 					sum_r += int(col.r)
@@ -1102,10 +1014,15 @@ verify_png :: proc(png_bytes: []u8, size: int, orig_rgba: []u8) -> bool {
 // ------------------------------------------------------------------- main
 
 main :: proc() {
+	Spec :: struct {
+		size: int,
+	}
+	SPECS: [len(SIZES)]Spec
+	for s, i in SIZES {SPECS[i].size = s}
 	image_data: [len(SPECS)][]u8
 	for i in 0 ..< len(SPECS) {
 		spec := SPECS[i]
-		rgba := render(spec)
+		rgba := render(spec.size)
 		// See the header comment: PNG from 48px up. Every PNG written goes through
 		// verify_png first, so a broken deflate stream fails the build rather than
 		// shipping an icon Windows renders as nothing -- which matters more now

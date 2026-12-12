@@ -58965,34 +58965,32 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				append(&decoded, Decoded{dw, dh, rgba, ok})
 			}
 
-			// Paper colour: sampled at the right edge, mid-height. By construction
-			// (see gen_icon's inside_rounded_rect) that point is always fully
-			// inside the opaque paper fill and to the right of every rectangle in
-			// the design, unlike the literal geometric centre -- the spec's own
-			// hand-tuned 96/48/32px artwork puts the second text line exactly on
-			// the centre pixel, so asserting paper there would be asserting
-			// against the source spec, not for it.
-			for d, i in decoded {
+			// THE DRAWING (spec §16a, §4.5): each entry against ui.app_mark_layout
+			// at its size, and the 16 px entry against the mark the title row draws
+			// (test_icon.odin). Until the Hearth owed-items batch this sampled the
+			// paper at the right edge and counted three bars: the old drawing, which
+			// the window's mark never matched.
+			for d in decoded {
 				if !d.valid {continue}
-				x, y := d.w - 2, d.h / 2
-				idx := (y * d.w + x) * 4
-				ok := d.rgba[idx] == 0xF2 && d.rgba[idx + 1] == 0xEB && d.rgba[idx + 2] == 0xE0 && d.rgba[idx + 3] == 255
-				ico_chk(&bad, ok, fmt.tprintf("entry %d (%dpx) paper colour #F2EBE0 at (%d,%d)", i, d.w, x, y))
+				icon_entry_check(&bad, d.w, d.rgba)
+			}
+			if len(decoded) > 0 && decoded[0].valid && decoded[0].w == 16 {
+				icon_mark_frame_check(&bad, decoded[0].rgba)
+			} else {
+				ico_chk(&bad, false, "the first entry is the 16 px one, decoded")
 			}
 
 			// Text-line bar count, walking straight down the column at x = w/2
-			// (inside every line rect at every shipped size). 16px and 20px drop
-			// the third line -- it would render under ~2px -- everything 24px and
-			// up keeps all three.
-			want_bars := []int{2, 2, 3, 3, 3, 3, 3}
+			// (inside both line rects at every shipped size): two, at every size.
+			want_bars := []int{2, 2, 2, 2, 2, 2, 2}
 			for d, i in decoded {
 				if !d.valid {continue}
 				x := d.w / 2
 				bars, in_bar := 0, false
 				for y in 0 ..< d.h {
 					idx := (y * d.w + x) * 4
-					is_paper := d.rgba[idx] == 0xF2 && d.rgba[idx + 1] == 0xEB && d.rgba[idx + 2] == 0xE0
-					is_content := d.rgba[idx + 3] == 255 && !is_paper
+					// A text line's own colour: the column also crosses the paper's border.
+					is_content := d.rgba[idx + 3] == 255 && d.rgba[idx] == 0x8A && d.rgba[idx + 1] == 0x80 && d.rgba[idx + 2] == 0x76
 					if is_content && !in_bar {
 						bars += 1
 						in_bar = true
