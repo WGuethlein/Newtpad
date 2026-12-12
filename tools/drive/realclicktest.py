@@ -57,7 +57,7 @@ def _overlays(widgets):
 
 
 def signature(S, reps, textish=False):
-    st = S.send("state", sections=["tabs", "doc", "overlay", "notice", "question"])
+    st = S.send("state", sections=["tabs", "doc", "overlay", "notice", "question", "settings"])
     disp = []
     ev = []
     for r in reps:
@@ -84,6 +84,10 @@ def signature(S, reps, textish=False):
         "notice": (st["notice"]["text"], st["notice"]["error_active"]),
         "question": None if not st.get("question") else str(st["question"])[:200],
         "overlays": _overlays(S.layout()),
+        # The Settings sheet (Hearth batch 8): every value, and which page,
+        # panel or screen is up (its layout names say that).
+        "settings": str(st.get("settings")),
+        "sheet": sorted(w["name"] for w in S.layout() if w["name"].startswith("settings.")),
     }
     if not textish:
         sig["caret"] = (doc["caret"]["offset"], doc["selection"]["start"], doc["selection"]["end"])
@@ -351,6 +355,24 @@ def surfaces(P, fx, only):
         key(S_, "ctrl+s")
         S_.send("wait", frames=2)
 
+    def sheet(page, then=None):
+        # The Settings sheet on a page, and optionally one control clicked open
+        # (a select's panel, the Font screen).
+        def f(S_):
+            key(S_, "ctrl+,")
+            S_.send("wait", frames=2)
+            S_.send("mouse", op="click", on="settings.nav[%d]" % page, hold=0)
+            S_.send("wait", frames=2)
+            if then:
+                S_.send("mouse", op="click", on=then, hold=0)
+                S_.send("wait", frames=2)
+        return f
+
+    def font_search(S_):
+        sheet(1, "settings.ctl[2].part[1]")(S_)
+        S_.send("type", text="cas", burst=True)
+        S_.send("wait", frames=2)
+
     table = [
         ("text", [txt, other], None, None),
         ("menu-file", [txt], bar_menu("file"), ("menu.",)),
@@ -376,6 +398,18 @@ def surfaces(P, fx, only):
         ("tabs-overflow", [txt], many_tabs, ("tabs.overflow",)),
         ("question", [txt], question, ("question.button[",)),
         ("notice", [txt], notice, ("notice.",)),
+        # The Settings sheet: every page, the selects' panels, the Font screen
+        # (its list and search field), close and the scrim.
+        ("set-p0", [txt], sheet(0), ("settings.",)),
+        ("set-p1", [txt], sheet(1), ("settings.",)),
+        ("set-p2", [txt], sheet(2), ("settings.",)),
+        ("set-p3", [txt], sheet(3), ("settings.",)),
+        ("set-p4", [txt], sheet(4), ("settings.",)),
+        ("set-themes", [txt], sheet(1, "settings.ctl[0].part[1]"), ("ctxmenu.item[",)),
+        ("set-fontsel", [txt], sheet(1, "settings.ctl[2]"), ("ctxmenu.item[",)),
+        ("set-links", [txt], sheet(2, "settings.ctl[6]"), ("ctxmenu.item[",)),
+        ("set-font", [txt], sheet(1, "settings.ctl[2].part[1]"), ("settings.",)),
+        ("set-fontq", [txt], font_search, ("settings.",)),
     ]
     for tag, files, fn, prefixes in table:
         if not want(tag):
