@@ -240,31 +240,6 @@ font_name_less :: proc(a, b: string) -> bool {
 	return len(a) < len(b)
 }
 
-// The Font_Family a name resolves to, curated entry preferred. Returns ok=false
-// for a name from neither source, which is how an unresolvable settings.txt value
-// degrades -- text_load_family's own find_family fallback then applies.
-font_family_for :: proc(name: string) -> (plat.Font_Family, bool) {
-	for f in plat.FONT_FAMILIES {
-		if strings.equal_fold(f.name, name) {return f, true}
-	}
-	if font_scan_landed() {
-		for sf in g_font_scan.results {
-			if strings.equal_fold(sf.name, name) {
-				return plat.Font_Family {
-						name = sf.name,
-						regular = sf.regular,
-						bold = sf.bold,
-						italic = sf.italic,
-						bolditalic = sf.bolditalic,
-						idx = sf.idx,
-					},
-					true
-			}
-		}
-	}
-	return {}, false
-}
-
 // (preview_font_choices, the old Preview font row's cycle through every body
 // face and then the editor's own, went with Hearth batch 8: the Reading font
 // is Sans / Serif now, spec §9.3 and §11.3, and an older saved family is kept

@@ -110,12 +110,6 @@ draw_stats :: proc() -> Draw_Stats {return g_draw}
 g_draw_capture: ^[dynamic]Text_Instance
 draw_capture :: proc(into: ^[dynamic]Text_Instance) {g_draw_capture = into}
 
-// The original two-number reading, kept because it is what `drawcount` has
-// always printed and what HANDOFF §6k's gutter measurement is stated in.
-draw_counts :: proc() -> (text_calls, quad_calls: int) {
-	return g_draw.text_calls, g_draw.quad_calls
-}
-
 draw_counts_reset :: proc() {
 	g_draw = {}
 	g_draw.text_digest = FNV64_OFFSET

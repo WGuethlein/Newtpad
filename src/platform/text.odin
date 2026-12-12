@@ -189,20 +189,6 @@ Font_Style :: enum u8 {
 	Bold_Italic,
 }
 
-font_style_name :: proc(s: Font_Style) -> string {
-	switch s {
-	case .Regular:
-		return "Regular"
-	case .Bold:
-		return "Bold"
-	case .Italic:
-		return "Italic"
-	case .Bold_Italic:
-		return "Bold Italic"
-	}
-	return "?"
-}
-
 // A selectable family, with the file for each style. Empty means the family has
 // no such style and the regular file is used instead.
 //

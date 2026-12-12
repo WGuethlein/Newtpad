@@ -50,18 +50,6 @@ Link_Style :: enum u8 {
 	Tint, // always tint, no underline (underline still appears on Ctrl)
 }
 
-link_style_name :: proc(s: Link_Style) -> string {
-	switch s {
-	case .Hover:
-		return "On Ctrl"
-	case .Underline:
-		return "Always, underlined"
-	case .Tint:
-		return "Always, tinted"
-	}
-	return "?"
-}
-
 // A link found inside one line of text. Offsets are bytes within that line, not
 // the document — the caller knows which line it scanned.
 Link :: struct {

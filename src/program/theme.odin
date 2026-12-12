@@ -610,12 +610,6 @@ theme_luminance :: proc(c: [4]f32) -> f32 {
 	return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
 }
 
-// WCAG contrast ratio of two opaque colours.
-theme_contrast :: proc(a, b: [4]f32) -> f32 {
-	la, lb := theme_luminance(a), theme_luminance(b)
-	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
-}
-
 @(private = "file")
 theme_mix :: proc(a, b: [4]f32, k: f32) -> [4]f32 {
 	return {a.r + k * (b.r - a.r), a.g + k * (b.g - a.g), a.b + k * (b.b - a.b), 1}

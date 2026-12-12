@@ -91,9 +91,7 @@ when NEWTPAD_TESTS {
 		return true
 	}
 
-	drive_is_on :: proc() -> bool {return g_drive.on}
 	drive_is_hidden :: proc() -> bool {return g_drive.hidden}
-	drive_namespace :: proc() -> string {return g_drive.ns}
 	drive_pid :: proc() -> u32 {return u32(win.GetCurrentProcessId())}
 
 	// --- the filter ----------------------------------------------------------

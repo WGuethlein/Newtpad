@@ -75,11 +75,6 @@ crash_rva :: proc(addr: uintptr) -> (rva: uintptr, ok: bool) {
 	return addr - g_crash.mod_base, true
 }
 
-// For crashreporttest: the module facts crash_install captured.
-crash_module_for_test :: proc() -> (base_addr, size: uintptr, stamp: u32) {
-	return g_crash.mod_base, g_crash.mod_size, g_crash.mod_stamp
-}
-
 // `s` with every case-insensitive occurrence of the captured %USERPROFILE%
 // written as the literal "%USERPROFILE%", into `out` (allocation-free). The
 // report's log lines carry paths -- the crash directory, a session directory --

@@ -190,28 +190,6 @@ has_sel :: proc(app: ^App) -> bool {
 	return d != nil && doc_has_sel(d)
 }
 
-// Either kind of selection: the editor's, or the PREVIEW's.
-//
-// The two are mutually exclusive by construction -- taking one clears the other,
-// so Ctrl+C is never ambiguous about which highlight it means (Wyatt,
-// 2026-08-02) -- and .Copy already handles both (commands.odin's .Copy arm tries
-// the preview first). `has_sel` alone does not: it asks doc_has_sel, which is the
-// editor's, so a preview menu using it would grey out Copy over a live preview
-// highlight -- the exact case the menu exists for.
-@(private = "file")
-has_sel_any :: proc(app: ^App) -> bool {
-	d := app_active(app)
-	if d == nil {return false}
-	if doc_has_sel(d) {return true}
-	// md_sel_ok, NOT the bare md_sel_on flag. A single click in the preview sets
-	// `on` with both ends at the same position, and md_sel_range refuses that ("a
-	// bare click selects nothing") -- so a menu keyed on the flag offered Copy
-	// after every click and then failed with "the selection is too large for the
-	// clipboard", which is the wrong sentence for an empty one. The flag says a
-	// selection EXISTS; this asks whether it has any width.
-	return md_sel_ok(d)
-}
-
 @(private = "file")
 can_undo :: proc(app: ^App) -> bool {
 	d := app_active(app)
@@ -249,12 +227,6 @@ is_table :: proc(app: ^App, _: Menu_Item) -> bool {
 	return d != nil && d.table
 }
 
-@(private = "file")
-is_md_view :: proc(app: ^App, _: Menu_Item) -> bool {
-	d := app_active(app)
-	return d != nil && d.md_mode != .Off
-}
-
 // Grey the toggles out on a file whose type doesn't fit the view (a new/untitled
 // buffer always fits — see doc_can_*).
 @(private = "file")
@@ -264,16 +236,7 @@ can_md_view :: proc(app: ^App) -> bool {return doc_can_markdown(app_active(app))
 @(private = "file")
 can_json :: proc(app: ^App) -> bool {return doc_can_json(app_active(app))}
 
-@(private = "file")
-is_regex :: proc(app: ^App, _: Menu_Item) -> bool {
-	d := app_active(app)
-	return d != nil && d.find.regex
-}
-
 // The filter view's context lines (HANDOFF §6dx).
-@(private = "file")
-is_find_all :: proc(app: ^App, _: Menu_Item) -> bool {return find_scope(app).on}
-can_find_all :: proc(app: ^App) -> bool {return find_scope(app).offered}
 is_show_context :: proc(app: ^App, _: Menu_Item) -> bool {
 	d := app_active(app)
 	return d != nil && d.find.show_context
@@ -2879,11 +2842,6 @@ dropdown_w :: proc(app: ^App, t: ^plat.Text, items: []Menu_Item) -> f32 {
 menu_text_w :: proc(t: ^plat.Text, s: string, px: f32) -> f32 {
 	if s == "" {return 0}
 	return chrome_text_w(t, s, px)
-}
-
-// A dropdown row's baseline, centred in a MENU_ITEM_H row at `y`.
-menu_row_baseline :: proc(t: ^plat.Text, y: f32) -> f32 {
-	return chrome_baseline(t, y, MENU_ITEM_H, UI_PX)
 }
 
 // The open panels as HTCLIENT boxes for WM_NCHITTEST. A bar menu's top edge

@@ -893,39 +893,6 @@ next_visual_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start 
 	return e, e > p // a mid-line wrap point: the next visual row starts there
 }
 
-// Start of the visual row containing byte `off`.
-visual_row_start :: proc(doc: ^Document, t: ^plat.Text, off, cols: int) -> int {
-	ls := base.pt_line_start(&doc.pt, off)
-	s := ls
-	for {
-		e, le := wrap_row_end(doc, t, s, cols, ls)
-		if le || off < e {return s}
-		s = e
-	}
-}
-
-// Start of the visual row before the one starting at `p`.
-prev_visual_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int) -> int {
-	if p <= 0 {return 0}
-	ls := base.pt_line_start(&doc.pt, p)
-	if ls < p { // p is mid logical line: the segment just before it
-		s := ls
-		for {
-			ns, _ := next_visual_row(doc, t, s, cols, ls)
-			if ns >= p {return s}
-			s = ns
-		}
-	}
-	// p is a logical line start: last segment of the previous logical line
-	pls := base.pt_prev_line_start(&doc.pt, p)
-	s := pls
-	for {
-		e, le := wrap_row_end(doc, t, s, cols, pls)
-		if le {return s}
-		s = e
-	}
-}
-
 // --- mixed layout: per-line wrap (global wrap, or a long line force-wrapping)
 // laid over the capped no-wrap rows. These are what the viewport and the caret
 // navigation step through, so a short line stays one (horizontally-scrollable)
@@ -1342,13 +1309,6 @@ filter_next_row :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> (int, bool) {
 	ri, _ := filter_row_of(doc, vs)
 	p, ok := filter_vpos_next(doc, t, {ri, vs})
 	return p.vs, ok
-}
-
-// `n` visual rows before the one starting at `vs`, stopping at the first row.
-// Gap rows count (they take a screen row); filter_prev_row is the caret's step.
-filter_back_rows :: proc(doc: ^Document, t: ^plat.Text, vs, n: int) -> int {
-	ri, _ := filter_row_of(doc, vs)
-	return filter_vpos_back(doc, t, {ri, vs}, n).vs
 }
 
 // The caret's step up: crosses a Gap, never lands on one.
