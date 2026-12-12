@@ -801,16 +801,14 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 		from_backup := false
 		if bidx >= 0 { // dirty/untitled: restore content from the backup
 			if content, cerr := plat.file_read_all(backup_path(backups, bidx), context.allocator); cerr {
-				d^ = doc_from_content(content, path, enc)
+				doc_from_content_into(d, content, path, enc)
 				created = true
 				from_backup = true
 				d.backup_slot = bidx + 1 // a good backup: the one to keep if a later collect faults
 			}
 		}
 		if !created && path != "" { // clean tab: reopen from disk
-			ok2: bool
-			d^, ok2 = doc_open(path)
-			created = ok2
+			created = doc_open_into(d, path)
 		}
 		if created {
 			L := d.pt.length

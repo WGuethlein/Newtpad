@@ -288,7 +288,8 @@ md_selftest :: proc() -> (bad: int) {
 		md_fm_probe :: proc(src: string) -> (end, inner: int) {
 			content := make([]u8, len(src))
 			copy(content, src)
-			doc := doc_from_content(content, "fm.md", .UTF8)
+			doc: Document
+			doc_from_content_into(&doc, content, "fm.md", .UTF8)
 			defer doc_close(&doc)
 			return md_front_matter_end(&doc)
 		}

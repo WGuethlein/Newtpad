@@ -316,7 +316,7 @@ main :: proc() {
 				// Clean tab: no bytes travelled, so reopen from the file. This is
 				// also what puts a large file back on the file source rather than
 				// leaving it as one heap copy carried across the boundary.
-				d^, built = doc_open(h.path)
+				built = doc_open_into(d, h.path)
 			}
 			if !built {
 				// Dirty, untitled, or a clean file that has since gone missing. The
@@ -325,7 +325,7 @@ main :: proc() {
 				// file vanished between the drag and the spawn there are none, which
 				// leaves an empty buffer carrying the path -- still better than no
 				// tab at all.
-				d^ = doc_from_content(h.content, h.path, h.enc) // marks it modified
+				doc_from_content_into(d, h.content, h.path, h.enc) // marks it modified
 				d.had_bom, d.eol = h.had_bom, h.eol
 				if h.path != "" {d.disk_stamp = plat.file_stamp(h.path)}
 			}

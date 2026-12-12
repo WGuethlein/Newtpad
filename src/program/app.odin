@@ -325,7 +325,7 @@ app_activate :: proc(a: ^App, slot: int) {
 
 app_new_scratch :: proc(a: ^App) {
 	d := new(Document)
-	d^ = doc_new()
+	doc_new_into(d)
 	d.wrap = a.settings.wrap_default
 	app_activate(a, app_add(a, d))
 }
@@ -387,9 +387,7 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 		}
 	}
 	d := new(Document)
-	ok: bool
-	d^, ok = doc_open(path)
-	if !ok {
+	if !doc_open_into(d, path) {
 		free(d)
 		return false
 	}
