@@ -86,12 +86,17 @@ Menu_Row_Out :: struct {
 	r:    Rect, // the row's box: the hover fill, the hit test, the text's band
 }
 
-Menu_Vbar :: struct {
-	shown:            bool,
-	x, w:             f32, // the drawn thumb's column
-	lane_x, lane_w:   f32, // the column that grabs it (and that no row claims)
-	track_y, track_h: f32,
-	thumb_y, thumb_h: f32,
+// A list panel's scrollbar (a menu's, the palette's), from THE scrollbar
+// producer: the lane is the column at the rows' right that no row claims, the
+// thumb is inset from the panel's inner right edge, its length is rows shown
+// over rows and its place is `top` over the last top. scrollbar_hit,
+// scrollbar_grab and scrollbar_frac_at then work on it as on the editor's bar.
+panel_scrollbar :: proc(lane: Rect, edge: f32, shown, total, top, last_top: int, bar_w, bar_in, thumb_min: f32) -> Scrollbar {
+	span := max(1, last_top)
+	return scrollbar_layout(
+		{lane = lane, edge = edge, size = f32(shown) / f32(max(1, total)), frac = f32(clamp(top, 0, span)) / f32(span)},
+		{thumb = bar_w, inset = bar_in, min_thumb = thumb_min},
+	)
 }
 
 Menu_Panel :: struct {
@@ -107,7 +112,7 @@ Menu_Panel :: struct {
 	hint_r:    f32, // the key hint's RIGHT edge (right-aligned)
 	chev_x:    f32, // the 12 px chevron's left; 0 when no row has a submenu
 	label_max: f32, // the widest a label may draw before it must be elided (no hint)
-	vbar:      Menu_Vbar,
+	vbar:      Scrollbar, // shown when the rows scroll; its lane is no row's
 	flip_x:    bool, // a context menu or submenu opened to the left of its anchor
 	flip_y:    bool, // it opened upward
 }
@@ -292,16 +297,9 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 		// The lane takes the right padding and as much of the rows as it needs.
 		cut := max(0, m.lane - m.pad)
 		P.view.w -= cut
-		b := &P.vbar
-		b.shown = true
-		b.lane_x = P.view.x + P.view.w
-		b.lane_w = x + w - m.border - b.lane_x
-		b.w = m.bar_w
-		b.x = x + w - m.border - m.bar_in - m.bar_w
-		b.track_y, b.track_h = P.view.y, view_h
-		b.thumb_h = max(view_h * f32(P.count) / f32(len(rows)), m.thumb_min)
-		span := max(1, P.last_top)
-		b.thumb_y = b.track_y + (b.track_h - b.thumb_h) * f32(clamp(P.top, 0, span)) / f32(span)
+		lane_x := P.view.x + P.view.w
+		inner_r := x + w - m.border
+		P.vbar = panel_scrollbar({lane_x, P.view.y, inner_r - lane_x, view_h}, inner_r, P.count, len(rows), P.top, P.last_top, m.bar_w, m.bar_in, m.thumb_min)
 	}
 	n := min(P.count, len(out))
 	ry := P.view.y
@@ -332,7 +330,7 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 // The shown row at (x, y): its index into the rows given, or -1. Not the lane.
 menu_panel_row_at :: proc(P: Menu_Panel, x, y: f32) -> int {
 	if x < P.box.x || x >= P.box.x + P.box.w || y < P.box.y || y >= P.box.y + P.box.h {return -1}
-	if P.vbar.shown && x >= P.vbar.lane_x {return -1}
+	if P.vbar.shown && x >= P.vbar.lane.x {return -1}
 	for r in P.rows {
 		if y >= r.r.y && y < r.r.y + r.r.h && x >= r.r.x && x < r.r.x + r.r.w {return r.i}
 	}

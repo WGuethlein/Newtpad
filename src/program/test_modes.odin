@@ -22526,7 +22526,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 	// A top-down 32-bit BMP of a BGRA readback, for the pictures a mode is asked
 	// to leave behind (icontest's icon sheet). No compression, no palette.
-	@(private = "file")
+	// Not file-private: menubartest writes its frames with it when asked.
 	bmp_write :: proc(path: string, bgra: []u8, w, h: int) -> bool {
 		if len(bgra) < w * h * 4 {return false}
 		hdr: [54]u8
@@ -51141,6 +51141,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// batch 9c; test_bars.odin).
 		if os.args[1] == "bartest" {
 			return mode_done("bartest", bar_test())
+		}
+		// A menu panel's and the palette's scrollbar, drawn against clickable
+		// (test_menubar.odin).
+		if os.args[1] == "menubartest" {
+			return mode_done("menubartest", menubar_test())
 		}
 		// Log error rows (Hearth batch 9c; test_logrows.odin).
 		if os.args[1] == "logrowtest" {

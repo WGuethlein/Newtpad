@@ -47,9 +47,43 @@ check_panel :: proc(t: ^testing.T, P: Menu_Panel, in_: Menu_Panel_In, where_: st
 	}
 	if P.count < len(in_.rows) {
 		testing.expectf(t, P.vbar.shown, "%s: %d of %d rows shown and no scrollbar", where_, P.count, len(in_.rows))
-		lx := P.vbar.lane_x + 1
+		lx := P.vbar.lane.x + 1
 		for o in P.rows {
 			testing.expectf(t, menu_panel_row_at(P, lx, o.r.y + 1) == -1, "%s: the scrollbar lane hit-tests as row %d", where_, o.i)
+		}
+	}
+}
+
+// A scrolling panel's bar is THE scrollbar producer's: its lane is the column
+// no row claims, up to the panel's inner edge; the thumb is inside the lane;
+// at the last top its far end is on the track's end; and scrollbar_frac_at
+// gives back the top it was laid out for (press it, hold still, nothing moves).
+@(test)
+menu_panel_bar_is_the_scrollbar_producers :: proc(t: ^testing.T) {
+	m := MMX
+	rows := rows_of(40, 5)
+	out := make([]Menu_Row_Out, len(rows), context.temp_allocator)
+	in_ := Menu_Panel_In{rows = rows, anchor = {60, 7, 40, 26}, kind = .Below, work = {0, 0, 640, 300}, no_flip_up = true}
+	P0 := menu_panel_layout(in_, m, out)
+	testing.expect(t, P0.vbar.shown && P0.last_top > 0, "precondition: the panel scrolls")
+	for top in ([]int{0, 1, P0.last_top / 2, P0.last_top}) {
+		in_.top = top
+		P := menu_panel_layout(in_, m, out)
+		S := P.vbar
+		inner_r := P.box.x + P.box.w - m.border
+		testing.expectf(t, S.lane.x == P.view.x + P.view.w && S.lane.x + S.lane.w == inner_r && S.lane.y == P.view.y && S.lane.h == P.view.h, "top %d: the lane %v is the column from the rows' right to the inner edge", top, S.lane)
+		testing.expectf(t, S.thumb.x >= S.lane.x && S.thumb.x + S.thumb.w == inner_r - m.bar_in && S.thumb.w == m.bar_w, "top %d: the thumb %v is %v wide, %v from the inner edge %v", top, S.thumb, m.bar_w, m.bar_in, inner_r)
+		testing.expectf(t, S.thumb.y >= S.lane.y && S.thumb.y + S.thumb.h <= S.lane.y + S.lane.h + 0.01, "top %d: the thumb %v is inside the lane %v", top, S.thumb, S.lane)
+		want := scrollbar_layout({lane = S.lane, edge = inner_r, size = f32(P.count) / f32(len(rows)), frac = f32(top) / f32(P.last_top)}, {thumb = m.bar_w, inset = m.bar_in, min_thumb = m.thumb_min})
+		testing.expectf(t, S == want, "top %d: the bar %v is scrollbar_layout's %v", top, S, want)
+		back := int(scrollbar_frac_at(S, S.thumb_lo + 5, scrollbar_grab(S, S.thumb_lo + 5, 0)) * f32(P.last_top) + 0.5)
+		testing.expectf(t, back == top, "top %d: a press on the thumb, held still, reads top %d", top, back)
+		if top == P.last_top {
+			testing.expectf(t, abs(S.thumb_lo + S.thumb_len - (S.track_lo + S.track_len)) < 0.01, "at the last top the thumb ends on the track's end (%v, %v)", S.thumb_lo + S.thumb_len, S.track_lo + S.track_len)
+		}
+		for o in P.rows {
+			testing.expectf(t, o.r.x + o.r.w <= S.lane.x, "top %d: row %d runs into the lane", top, o.i)
+			testing.expectf(t, scrollbar_hit(S, S.lane.x, o.r.y + 1) != .None && menu_panel_row_at(P, S.lane.x, o.r.y + 1) == -1, "top %d: beside row %d the lane is the bar's, not the row's", top, o.i)
 		}
 	}
 }

@@ -1508,7 +1508,7 @@ when NEWTPAD_TESTS {
 					if !en {eff = "disabled"}
 					append(&out, Drive_Rect{name = fmt.tprintf("%s.item[%d]", pre, r.i), x = rr.x, y = rr.y, w = rr.w, h = rr.h, effect = eff, cmd = it.cmd, slot = r.i, label = label if label != "" else command_table[it.cmd].title, enabled = en, menu_row = true, hover = r.i == hover, kbd = r.i == kbd, pick_slot = -1})
 				}
-				if L.vbar.shown {add(&out, fmt.tprintf("%s.vbar", pre), L.vbar.x, L.vbar.thumb_y, L.lane, L.vbar.thumb_h, "menu_stays_open")}
+				if L.vbar.shown {add(&out, fmt.tprintf("%s.vbar", pre), L.vbar.lane.x, L.vbar.thumb_y, L.vbar.lane.w, L.vbar.thumb_h, "menu_stays_open")}
 				panel := pre if ctx || lv > 0 else "menu.dropdown"
 				add(&out, panel, L.x0, L.y0, L.w, L.h, "menu_stays_open")
 			}

@@ -1757,6 +1757,7 @@ Menu_State :: struct {
 	// otherwise leave the latch set, and the next press anywhere would resume
 	// scrolling a dropdown that is no longer open.
 	scroll_drag: bool,
+	scroll_lv:   int, // the chain level whose bar is dragged (a submenu can scroll too)
 	// Where inside the thumb the press landed, so the thumb keeps its offset under
 	// the pointer instead of teleporting its top there. Zero for a press on the
 	// bare track, which is what makes such a press a jump -- see vbar_grab_at.
@@ -2530,7 +2531,7 @@ menu_metrics :: proc() -> ui.Menu_Metrics {
 		lane      = max(sx(MENU_SCROLLBAR_LANE_96), 3),
 		bar_w     = max(sx(MENU_SCROLLBAR_W_96), 2),
 		bar_in    = sx(3),
-		thumb_min = MENU_ITEM_H * 0.5,
+		thumb_min = sx(SCROLLBAR_MIN_THUMB_96), // spec §8: the one least thumb
 	}
 }
 
@@ -2665,13 +2666,13 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 		L.rows = make([]Menu_Row_Rect, len(P.rows), context.temp_allocator)
 		for o, k in P.rows {L.rows[k] = {i = o.i, y = o.r.y, h = o.r.h}}
 		if P.vbar.shown {
+			// The panel's bar IS ui.scrollbar_layout's (through ui.panel_scrollbar):
+			// the draw, the press, the hover and the drag read L.vbar.S. The other
+			// fields are the same numbers under the names the tests have always
+			// read; x is the lane's left, as the editor's Vbar.x is.
 			b := P.vbar
-			// The menu panel's bar has its own producer (ui.menu_panel_layout). The
-			// drag reads the thumb's run along the axis through vbar_grab_at /
-			// vbar_frac_at, which since Hearth batch 9c read Vbar.S: both are set.
-			L.vbar = {x = b.x, track_y = b.track_y, track_h = b.track_h, thumb_y = b.thumb_y, thumb_h = b.thumb_h}
-			L.vbar.S = {shown = true, track_lo = b.track_y, track_len = b.track_h, thumb_lo = b.thumb_y, thumb_len = b.thumb_h}
-			L.lane = b.lane_w
+			L.vbar = {S = b, x = b.lane.x, track_y = b.track_lo, track_h = b.track_len, thumb_y = b.thumb_lo, thumb_h = b.thumb_len}
+			L.lane = b.lane.w
 		}
 		C.n = lv + 1
 	}
@@ -2778,31 +2779,38 @@ menu_scroll_mouse :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32
 	m := &app.menu
 	if m.scroll_drag {
 		if !win.mouse_down {m.scroll_drag = false;return false}
-		L := menu_layout(t, app, w, h)
+		C := menu_chain(t, app, w, h)
 		// The list can stop being scrollable underneath a live drag -- typing in the
 		// filter's search box narrows it to three rows while the button is held.
-		if !L.vbar.shown {m.scroll_drag = false;return false}
-		menu_scroll_to(app, L, f32(win.mouse_y))
+		if m.scroll_lv >= C.n || !C.L[m.scroll_lv].vbar.shown {m.scroll_drag = false;return false}
+		menu_scroll_to(app, C.L[m.scroll_lv], f32(win.mouse_y))
 		win.mouse_pressed = false
 		return true
 	}
 	if !menu_dropdown_active(app) || !win.mouse_pressed {return false}
 	C := menu_chain(t, app, w, h)
 	mx, my := f32(win.mouse_x), f32(win.mouse_y)
-	// Not through a deeper panel lying over level 0's lane.
-	if lv, _ := menu_chain_at(&C, mx, my); lv != 0 {return false}
-	L := C.L[0]
-	b := L.vbar
-	if !b.shown {return false}
-	if mx < L.P.vbar.lane_x || mx >= L.P.vbar.lane_x + L.lane {return false}
-	if my < b.track_y || my >= b.track_y + b.track_h {return false}
+	lv := menu_bar_at(&C, mx, my)
+	if lv < 0 {return false}
 	m.scroll_drag = true
+	m.scroll_lv = lv
 	// A press OFF the thumb grabs at zero, which vbar_frac_at reads as "put the
 	// thumb's top here" -- the list jumps there and the drag carries on from it.
-	m.scroll_grab = vbar_grab_at(b, my)
-	menu_scroll_to(app, L, my)
+	m.scroll_grab = vbar_grab_at(C.L[lv].vbar, my)
+	menu_scroll_to(app, C.L[lv], my)
 	win.mouse_pressed = false
 	return true
+}
+
+// THE HIT-TEST for a panel's scrollbar: the level whose LANE (x, y) is on, or
+// -1. The press asks it, and the draw asks it for the hover colour, with the
+// lane the layout gave -- so a thumb is never drawn hot where a press would
+// miss it. The topmost panel at the point decides: a submenu lying over its
+// parent's lane keeps the press.
+menu_bar_at :: proc(C: ^Menu_Chain, x, y: f32) -> int {
+	lv, _ := menu_chain_at(C, x, y)
+	if lv < 0 || ui.scrollbar_hit(C.L[lv].P.vbar, x, y) == .None {return -1}
+	return lv
 }
 
 // A pointer position on the track -> menu.top. The one place the bar's
@@ -2812,7 +2820,7 @@ menu_scroll_mouse :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32
 menu_scroll_to :: proc(app: ^App, L: Menu_Layout, my: f32) {
 	last := L.P.last_top
 	f := vbar_frac_at(L.vbar, my, app.menu.scroll_grab)
-	app.menu.top = clamp(int(f * f32(last) + 0.5), 0, last)
+	menu_level_top(app, L.level)^ = clamp(int(f * f32(last) + 0.5), 0, last)
 }
 
 // Scroll level 0 the minimum needed to bring `app.menu.item` into view.
@@ -2982,10 +2990,18 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 	}
 	// The scrollbar, when there is more than fits: §8's thumb (8 wide, radius 4,
 	// Scrollbar_Thumb, no track), in the lane menu_panel_row_at refuses.
-	if v := P.vbar; v.shown {
-		r4 := sx(4)
-		rd.rect(dl, {pos = {v.x, v.thumb_y}, size = {v.w, v.thumb_h}, color = g_theme[.Scrollbar_Thumb], radius = {r4, r4, r4, r4}})
+	if P.vbar.shown {
+		rd.rect(dl, panel_thumb_quad(P.vbar, app.menu.scroll_drag && app.menu.scroll_lv == lv, !pressed && app.menu.ptr_seen && menu_bar_at(C, app.menu.ptr.x, app.menu.ptr.y) == lv))
 	}
+}
+
+// A list panel's thumb (a menu's, the palette's): the layout's thumb rect in
+// §8's colours -- Scrollbar_Thumb; hover Text_Muted; dragged Text_Secondary.
+panel_thumb_quad :: proc(S: ui.Scrollbar, dragged, hot: bool) -> plat.Quad {
+	col := g_theme[.Scrollbar_Thumb]
+	if dragged {col = g_theme[.Text_Secondary]} else if hot {col = g_theme[.Text_Muted]}
+	r := S.radius
+	return {pos = {S.thumb.x, S.thumb.y}, size = {S.thumb.w, S.thumb.h}, color = col, radius = {r, r, r, r}}
 }
 
 @(private = "file")
