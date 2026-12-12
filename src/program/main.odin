@@ -136,6 +136,17 @@ main :: proc() {
 	// after X runs just BEFORE X, so it timestamps the moment X's predecessor
 	// finished. Each such mark is therefore named for the phase that has just
 	// ENDED, not the one about to start.
+	//
+	// THE HARD EXIT, registered before every other defer so it runs after all of
+	// them -- after diag_shutdown, after perf_dump. The GUI run does not return
+	// from main: it ends the process itself (plat.process_exit_hard), which skips
+	// the C runtime's exit and every DLL detach ON PURPOSE. That phase hung for 21
+	// hours on the owner's machine after a clean close, and the hidden process
+	// then took every later launch's hand-over (HANDOFF 6es). Nothing there is
+	// needed: the session is saved and the log is closed by now. `gui_run` is set
+	// after diag_init, so --version and the headless modes still return normally.
+	gui_run := false
+	defer if gui_run {plat.process_exit_hard(0)}
 	perf_init()
 	defer perf_dump()
 
@@ -165,6 +176,7 @@ main :: proc() {
 	diag_init()
 	context = diag_context() // the hook propagates down the whole frame loop from here
 	defer diag_shutdown()
+	gui_run = true // from here every way out of main ends in the hard exit above
 	defer perf_mark("exit: keymap_reset done")
 	perf_mark("start: diag_init")
 
@@ -1838,6 +1850,12 @@ main :: proc() {
 	// next primary it may adopt these tabs. See session_release_window_store.
 	session_release_window_store()
 	perf_mark("exit: session_save")
+	// The user's work is on disk. What is left is the teardown in the defers above
+	// (thread joins in app_destroy, watcher_stop, the device): if any of it hangs,
+	// the watchdog ends the process after EXIT_WATCHDOG_MS. The hard exit at the top
+	// of main covers what comes after the defers.
+	plat.exit_watchdog_start()
+	when NEWTPAD_TESTS {plat.exit_test_hang("teardown")} // exittest.py's hang, on an env variable only
 }
 
 // THE FRAME'S `doc` IS ONLY VALID UNTIL SOMETHING CAN CLOSE A TAB. The loop
