@@ -250,6 +250,7 @@ question_doc :: proc(app: ^App, q: ^Question) -> (^Document, int) {
 	return nil, -1
 }
 
+@(optimization_mode = "favor_size")
 question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	d, _ := question_doc(app, q)
 	name := doc_display_name(d) if d != nil else "this tab"

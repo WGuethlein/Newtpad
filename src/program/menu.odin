@@ -2627,6 +2627,7 @@ Menu_Chain :: struct {
 	L: [MENU_LEVELS]Menu_Layout,
 }
 
+@(optimization_mode = "favor_size")
 menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Chain) {
 	if !menu_dropdown_active(app) {return}
 	mm := menu_metrics()
@@ -2914,6 +2915,7 @@ Menu_Draw_Trace :: struct {
 
 // The open chain, if any. The menu TITLES (and ☰, and the own menu row) are
 // drawn with the rest of the title row, by tabs_draw, from the one layout.
+@(optimization_mode = "favor_size")
 menu_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, win: ^plat.Window, width, height: f32, trace: ^Menu_Draw_Trace = nil) {
 	if !menu_dropdown_active(app) {return}
 	C := menu_chain(t, app, width, height)

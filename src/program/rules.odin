@@ -589,6 +589,7 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 // An existing file is never overwritten: the user's rules are the thing this
 // command exists to let them edit. Saving it re-reads it (rules_reload_if_active
 // via save_checked), so a rule can be tried without restarting.
+@(optimization_mode = "favor_size")
 rules_edit_current :: proc(app: ^App) -> bool {
 	path, ok := rules_path()
 	if !ok {

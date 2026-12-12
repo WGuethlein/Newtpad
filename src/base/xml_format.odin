@@ -224,6 +224,7 @@ xml_elem_extent :: proc(src: []u8, i: int, html := false) -> (end: int, has_text
 	return p, has_text, .Truncated // ran out with the element still open
 }
 
+@(optimization_mode = "favor_size")
 xml_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (out: []u8, err: Xml_Error, at: int) {
 	return xml_format_impl(src, indent, false, allocator)
 }

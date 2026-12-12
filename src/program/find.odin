@@ -353,6 +353,7 @@ find_card_editor :: proc(doc: ^Document, winw, split: f32) -> ui.Rect {
 }
 
 // THE CARD, laid out. Empty (shown false) when find is closed.
+@(optimization_mode = "favor_size")
 find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) -> (V: Find_Card_View) {
 	if doc == nil || !doc.find.active {return}
 	V.env = env
@@ -1419,6 +1420,7 @@ find_settled :: proc(doc: ^Document) -> bool {
 // `done` is set only when the buffer really ran out, never when the budget did:
 // find_recompute reads it to decide whether a worker is still needed, and
 // find_wait spins on it.
+@(optimization_mode = "favor_size")
 @(private = "file")
 scan_all :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 	if pt.length == 0 || len(s.query) == 0 {

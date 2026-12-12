@@ -125,6 +125,7 @@ app_consume_open_requests :: proc(a: ^App, paths: []string) {
 	}
 }
 
+@(optimization_mode = "favor_size")
 main :: proc() {
 	// TEMPORARY (see perf.odin): NEWTPAD_PERF names a file to write the
 	// startup/shutdown timeline to. First defer, so LIFO runs it last -- after
@@ -3007,6 +3008,7 @@ hscrollbar_pos_at :: proc(b: Hbar, thumb_x: f32, m: Hscroll) -> int {
 // Draw one frame from current state. No input handling — safe to call from the
 // main loop or the WM_SIZE handler. vsync=false (resize) presents immediately so
 // clustered WM_SIZE repaints don't each stall on vsync.
+@(optimization_mode = "favor_size")
 render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	gfx, text, quad_pipe, window := rc.gfx, rc.text, rc.quads, rc.window
 	px, char_w, line_h := rc.px, rc.char_w, rc.line_h

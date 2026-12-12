@@ -377,6 +377,7 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 
 // Open `path` into a new tab and activate it. Returns false if the file couldn't
 // be opened (no tab is added in that case).
+@(optimization_mode = "favor_size")
 app_open_path :: proc(a: ^App, path: string) -> bool {
 	// already open? just activate it.
 	for d, i in a.docs {

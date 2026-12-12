@@ -318,6 +318,7 @@ Langs_Report :: struct {
 // `*.lang` files from the folder, sorted by name. Each file is all-or-nothing.
 // `app` may be nil (tests); when given, its documents' indexes are stopped and
 // restarted around the swap and their types re-resolved.
+@(optimization_mode = "favor_size")
 langs_load_all :: proc(app: ^App) -> (rep: Langs_Report) {
 	langs_ensure()
 	roles := lang_roles()

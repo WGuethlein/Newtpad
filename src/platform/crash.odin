@@ -243,6 +243,7 @@ crash_note :: proc(reason: string) {
 	base.log_error("FATAL: %s", reason)
 }
 
+@(optimization_mode = "favor_size")
 @(private = "file")
 crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 	context = runtime.default_context()

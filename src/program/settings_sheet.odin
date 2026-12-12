@@ -226,6 +226,7 @@ sheet_font_matches :: proc(app: ^App, allocator := context.temp_allocator) -> []
 }
 
 // The rows of the section shown (or of the Font screen).
+@(optimization_mode = "favor_size")
 sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 	s := &app.settings
 	st := &app.sheet
@@ -360,6 +361,7 @@ sheet_area :: proc(W, H: f32) -> ui.Rect {
 }
 
 // THE SHEET, LAID OUT: the one producer every consumer reads.
+@(optimization_mode = "favor_size")
 sheet_layout_for :: proc(app: ^App, text: ^plat.Text, W, H: f32) -> (L: ui.Sheet_Layout, m: ^Sheet_Model) {
 	m = new(Sheet_Model, context.temp_allocator)
 	st := &app.sheet
@@ -1117,6 +1119,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 	if !st.open {return}
 	L, m := sheet_layout_for(app, text, W, H)
 	if !L.shown {return}
+@(optimization_mode = "favor_size")
 	rd.rect(dl, {pos = {0, 0}, size = {W, H}, color = g_theme[.Scrim]})
 	S := L.sheet
 	R12, R6 := sx(12), sx(6)

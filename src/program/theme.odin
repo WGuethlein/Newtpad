@@ -1326,6 +1326,7 @@ theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 // renamed or deleted -- falls back to Dark: theme_load_file already returns
 // its `base` argument unchanged when the file can't be read, so this never
 // needs a separate existence check.
+@(optimization_mode = "favor_size")
 theme_resolve :: proc(name: string) -> Theme {
 	if b, ok := theme_builtin(name); ok {
 		return b.make()
@@ -1472,6 +1473,7 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 // theme switch -- the same leak the Settings theme cycle at
 // settings.odin:353 already has, so the two sites are consistent rather
 // than newly divergent.
+@(optimization_mode = "favor_size")
 theme_edit_current :: proc(app: ^App) -> bool {
 	target, path, ok := theme_export(app.settings.theme_name, g_theme)
 	if !ok {

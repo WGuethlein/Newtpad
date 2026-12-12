@@ -309,6 +309,7 @@ link_gate_visible :: proc(doc: ^Document, text: string, l: Link) -> bool {return
 
 // Scan one line of text for links. Results are temp-allocated and point into
 // `text` by offset. `text` is expected to be already capped by the caller.
+@(optimization_mode = "favor_size")
 links_scan :: proc(text: string, allocator := context.temp_allocator) -> []Link {
 	out := make([dynamic]Link, 0, 4, allocator)
 	i := 0

@@ -362,6 +362,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 }
 
 // The one place both commands report from, so their refusals cannot drift apart.
+@(optimization_mode = "favor_size")
 reflow_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, cols: int) {
 	what := "REFLOW" if cols > 0 else "UNWRAP"
 	// A rectangle is a COLUMN and these commands only speak paragraphs -- the same

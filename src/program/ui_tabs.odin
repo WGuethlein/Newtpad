@@ -154,6 +154,7 @@ Title_Bar :: struct {
 // cached measurements per tab) rather than cached: a cache would need
 // invalidating on open, close, reorder, rename, resize, DPI change and the
 // setting -- seven chances to be stale for nothing measurable.
+@(optimization_mode = "favor_size")
 title_bar :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> (B: Title_Bar) {
 	n := 0
 	for d in app.docs {if d != nil {n += 1}}

@@ -103,6 +103,7 @@ filter_banner_text :: proc(doc: ^Document) -> string {
 }
 
 // THE BAND, laid out. Empty (shown false) when the filter view is not engaged.
+@(optimization_mode = "favor_size")
 filter_band :: proc(doc: ^Document, text: ^plat.Text, winw: f32) -> (V: Filter_Band_View) {
 	by, bh := filter_banner_band(doc)
 	if bh <= 0 {return}

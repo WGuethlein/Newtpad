@@ -701,6 +701,7 @@ p_list :: proc(p: ^Parser, line: int, key: string, v: Val, cap_n, item_max: int)
 	return res, true
 }
 
+@(optimization_mode = "favor_size")
 @(private = "file")
 p_apply :: proc(p: ^Parser, line: int, key: string, v: Val) -> bool {
 	d := p.d
@@ -1126,6 +1127,7 @@ lang_role_index :: proc(roles: Lang_Roles, name: string) -> (u8, bool) {
 // Parse, validate and compile one definition. ok=false: `errs` says why (sorted
 // by line) and `def` holds nothing. Warnings are reported either way. Error and
 // warning messages are temp-allocated.
+@(optimization_mode = "favor_size")
 lang_parse :: proc(src: string, roles: Lang_Roles, allocator := context.allocator) -> (def: Lang_Def, errs: [dynamic]Lang_Error, warns: [dynamic]Lang_Error, ok: bool) {
 	errs = make([dynamic]Lang_Error, context.temp_allocator)
 	warns = make([dynamic]Lang_Error, context.temp_allocator)

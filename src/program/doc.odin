@@ -3178,6 +3178,7 @@ when NEWTPAD_TESTS {
 
 // `force_enc` overrides what detect_encoding decided -- the Reopen As commands.
 // The sniff still runs, because a BOM is also how many bytes to skip.
+@(optimization_mode = "favor_size")
 doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding) = nil) -> (ok: bool) {
 	if dok, took := doc_open_source(doc, path, force_enc); took {return dok}
 	// Everything else is a private copy: under the threshold, a volume the file
