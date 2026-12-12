@@ -408,7 +408,13 @@ sheet_open :: proc(app: ^App, font: bool) {
 	st.hover = {}
 	st.thumb_drag, st.field_drag = false, false
 	font_scan_kick()
-	if len(font_choices) == 0 || (font_scan_landed() && !font_choices_scanned) {font_choices_refresh()}
+	// The family list is built HERE, once per open, and nowhere else: a row the
+	// user sees must set the family it names. It used to be rebuilt at the top of
+	// sheet_take_input the frame the scan landed, BEFORE that frame's press was
+	// resolved, so a press on the Font screen's row k set whatever row k had
+	// become (HANDOFF §6eo, A1). Families the scan finds after this show at the
+	// next open.
+	font_choices_refresh()
 	if font {sheet_font_reveal(app)}
 }
 
@@ -1013,7 +1019,6 @@ sheet_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: 
 sheet_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: Command_Id) {
 	st := &app.sheet
 	if !st.open || question_active(app) {return}
-	if font_scan_landed() && !font_choices_scanned {font_choices_refresh()}
 	W, H := f32(window.width), f32(window.height)
 	window.sys_char_count = 0
 	window.alt_tapped = false
@@ -1114,12 +1119,12 @@ text_c :: proc(dl: ^rd.Draw_List, t: ^plat.Text, s: string, r: ui.Rect, px: f32,
 	chrome_text(dl, fs, f32(int(r.x + (r.w - w) * 0.5 + 0.5)), chrome_baseline(t, r.y, r.h, px, set), px, col, set)
 }
 
+@(optimization_mode = "favor_size")
 sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 	st := &app.sheet
 	if !st.open {return}
 	L, m := sheet_layout_for(app, text, W, H)
 	if !L.shown {return}
-@(optimization_mode = "favor_size")
 	rd.rect(dl, {pos = {0, 0}, size = {W, H}, color = g_theme[.Scrim]})
 	S := L.sheet
 	R12, R6 := sx(12), sx(6)

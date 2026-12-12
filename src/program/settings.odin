@@ -11,6 +11,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "base:intrinsics"
@@ -144,11 +145,6 @@ Settings :: struct {
 // checks, but none of them are needed to draw the first frame.
 font_choices: [dynamic]string
 
-// Whether font_choices already includes the scan. Without it, the two call
-// sites above would rebuild the list every frame once the worker landed --
-// cheap, but it would also reset the list while someone is stepping it.
-font_choices_scanned: bool
-
 // The system scan, off the main thread.
 //
 // Wyatt chose: the curated list shows immediately and the scanned families join
@@ -192,31 +188,56 @@ font_scan_landed :: proc() -> bool {
 }
 
 font_choices_refresh :: proc() {
-	clear(&font_choices)
-	font_choices_scanned = font_scan_landed()
-	for f in plat.FONT_FAMILIES {
-		if plat.font_family_available(f) {append(&font_choices, f.name)}
-	}
-	// Then anything the scan found that the curated table does not already name.
-	// CURATED FIRST AND CURATED WINS: those entries carry exact bold/italic/
-	// bolditalic files, which is what lets text_load_family use a real face
-	// instead of synthesising emphasis. A scanned duplicate would offer the same
-	// family with whatever the name table happened to say -- the same choice, with
-	// less behind it.
 	if font_scan_landed() {
 		// Hand the results to platform on THIS thread, so find_family can turn a
 		// scanned name into files when one is picked. Without it the name appears
 		// in the list and loading it silently falls back to Consolas.
 		plat.font_scan_publish(g_font_scan.results)
-		for sf in g_font_scan.results {
-			dup := false
-			for existing in font_choices {
-				if strings.equal_fold(existing, sf.name) {dup = true;break}
-			}
-			if !dup {append(&font_choices, sf.name)}
+		font_choices_refresh_from(g_font_scan.results)
+	} else {
+		font_choices_refresh_from(nil)
+	}
+}
+
+// The list from the curated table plus `scanned` (a scan's results; sheettest
+// passes a second scan of its own).
+font_choices_refresh_from :: proc(scanned: []plat.Scanned_Family) {
+	clear(&font_choices)
+	for f in plat.FONT_FAMILIES {
+		if plat.font_family_available(f) {append(&font_choices, f.name)}
+	}
+	// Then anything the scan found that the curated table does not already name.
+	// CURATED WINS: those entries carry exact bold/italic/bolditalic files, which
+	// is what lets text_load_family use a real face instead of synthesising
+	// emphasis. A scanned duplicate would offer the same family with whatever the
+	// name table happened to say -- the same choice, with less behind it.
+	for sf in scanned {
+		dup := false
+		for existing in font_choices {
+			if strings.equal_fold(existing, sf.name) {dup = true;break}
 		}
+		if !dup {append(&font_choices, sf.name)}
 	}
 	if len(font_choices) == 0 {append(&font_choices, "Consolas")}
+	// ONE ORDER, whatever the scan's: plat.font_scan returns its families in a
+	// map's iteration order, which changes from one start to the next (the map's
+	// seed is its address). Unsorted, row 6 of the Text font list was MingLiU in one
+	// instance and MS Gothic in the next (HANDOFF §6eo, A1). Case-insensitive, and
+	// stable so two names that differ only in case keep the curated one first.
+	slice.stable_sort_by(font_choices[:], proc(a, b: string) -> bool {
+		return font_name_less(a, b)
+	})
+}
+
+// a < b, case-folded byte by byte (font family names are ASCII in practice; a
+// non-ASCII byte sorts by its value).
+font_name_less :: proc(a, b: string) -> bool {
+	low :: proc(c: u8) -> u8 {return c + 32 if c >= 'A' && c <= 'Z' else c}
+	for i in 0 ..< min(len(a), len(b)) {
+		x, y := low(a[i]), low(b[i])
+		if x != y {return x < y}
+	}
+	return len(a) < len(b)
 }
 
 // The Font_Family a name resolves to, curated entry preferred. Returns ok=false
