@@ -497,9 +497,15 @@ def _with_shot(rep, out):
 # --- mouse / layout ------------------------------------------------------------------
 
 def mouse_args(op, x=None, y=None, on=None, button="left", clicks=1, mods=(), to=None,
-               to_on=None, steps=8, dy=0, dx=0):
-    """The request fields for a `mouse` command, leaving out every default."""
+               to_on=None, steps=8, dy=0, dx=0, hold=None):
+    """The request fields for a `mouse` command, leaving out every default.
+
+    A click holds the button for the press frame plus `hold` frames (default 1,
+    the instance's own default) before the release, as a real mouse does; hold=0
+    is the old same-frame shape (`--same-frame`)."""
     kw = {"op": op}
+    if hold is not None:
+        kw["hold"] = int(hold)
     if on is not None:
         kw["on"] = on
     elif x is not None or y is not None:
@@ -627,6 +633,8 @@ def main(argv=None):
     p.add_argument("--on", default=None, help="a widget name from `layout` (its rect's centre)")
     p.add_argument("--button", default="left", choices=["left", "right", "middle"])
     p.add_argument("--clicks", type=int, default=1, choices=[1, 2, 3])
+    p.add_argument("--hold", type=int, default=None, help="click: frames the button stays down after the press frame (default 1, like a real mouse)")
+    p.add_argument("--same-frame", action="store_true", help="click: the old shape, released before the very next frame (--hold 0)")
     p.add_argument("--mods", default="", help="comma list held for click/drag/wheel: ctrl,shift,alt")
     p.add_argument("--to", default=None, help="drag destination X,Y")
     p.add_argument("--to-on", default=None, help="drag destination widget name")
@@ -693,7 +701,10 @@ def main(argv=None):
         elif a.cmd == "mouse":
             kw = mouse_args(a.op, x=a.x, y=a.y, on=a.on, button=a.button, clicks=a.clicks,
                             mods=[m for m in a.mods.split(",") if m], to=a.to, to_on=a.to_on,
-                            steps=a.steps, dy=a.dy, dx=a.dx)
+                            steps=a.steps, dy=a.dy, dx=a.dx,
+                            hold=0 if a.same_frame else a.hold)
+            if a.op != "click" and "hold" in kw:
+                raise DriveError("--hold / --same-frame apply to click only")
             r = _with_shot(send(a.ns, "mouse", shot=bool(a.shot), **kw), a.shot)
         elif a.cmd == "layout":
             r = send(a.ns, "layout", **({"name": a.name} if a.name else {}))

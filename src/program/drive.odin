@@ -966,10 +966,17 @@ when NEWTPAD_TESTS {
 			return
 		}
 		clicks, cok := jint(obj, "clicks", 1)
+		// A click's button stays down for the press frame plus `hold` more frames
+		// before the release, as a real mouse's does (a human click is ~100 ms, six
+		// frames). 0 is the old shape -- the release before the very next frame --
+		// which every chrome test used until §6en and which hid a footer that no
+		// held press could reach.
+		hold, hok := jint(obj, "hold", 1)
 		steps, sok := jint(obj, "steps", 8)
 		dy, dyok := jint(obj, "dy", 0)
 		dx, dxok := jint(obj, "dx", 0)
 		if !cok || clicks < 1 || clicks > 3 {drive_fail(c, "bad_args", "clicks must be 1..3");return}
+		if !hok || hold < 0 || hold > 120 {drive_fail(c, "bad_args", "hold must be 0..120 frames");return}
 		if !sok || steps < 1 || steps > 200 {drive_fail(c, "bad_args", "steps must be 1..200");return}
 		if !dyok || !dxok || abs(dy) > 100 || abs(dx) > 100 {drive_fail(c, "bad_args", "dy and dx must be -100..100 notches");return}
 		if op == "wheel" && dy == 0 && dx == 0 {drive_fail(c, "bad_args", "wheel needs dy or dx");return}
@@ -1052,8 +1059,8 @@ when NEWTPAD_TESTS {
 			for k in 0 ..< int(clicks) {
 				if k > 0 {append(&c.acts, Drive_Act{kind = .Clock_Tick, frame = f})}
 				append(&c.acts, Drive_Act{kind = .Button, button = button, down = true, x = x, y = y, frame = f})
-				append(&c.acts, Drive_Act{kind = .Button, button = button, down = false, x = x, y = y, frame = f + 1})
-				f += 2
+				append(&c.acts, Drive_Act{kind = .Button, button = button, down = false, x = x, y = y, frame = f + 1 + int(hold)})
+				f += 2 + int(hold)
 			}
 			f -= 1
 		case "drag":
@@ -1088,6 +1095,7 @@ when NEWTPAD_TESTS {
 		jkv_s(&b, "hit", plat.drive_hit_name(hit))
 		strings.write_string(&b, ",\"target\":")
 		if target != "" {jstr(&b, target)} else {strings.write_string(&b, "null")}
+		if op == "click" {fmt.sbprintf(&b, ",\"hold\":%d", hold)}
 		if op == "drag" {
 			fmt.sbprintf(&b, ",\"to\":[%d,%d]", x1, y1)
 			if to_target != "" {jkv_s(&b, "to_target", to_target)}
