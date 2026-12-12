@@ -685,14 +685,10 @@ when NEWTPAD_TESTS {
 		key_chk(&bad, resolve_key(.P, true, false, .Find), .Palette_Open, "Ctrl+P / Find")
 		key_chk(&bad, resolve_key(.S, true, false, .Find), .Save, "Ctrl+S / Find")
 		key_chk(&bad, resolve_key(.N, true, false, .Find), .Tab_New, "Ctrl+N / Find")
-		// DELIBERATE, not an accident of the fallback, and recorded as such because
-		// nobody ever decided it: Ctrl+A with the find bar focused selects the
-		// DOCUMENT, not the query, because the find fields have no selection model of
-		// their own (find_backspace deletes from the end; there is no caret). Same for
-		// Ctrl+C, which copies the document's selection. Both are reads, so neither is
-		// a data-safety question; if a Find_Select_All / Find_Copy pair is ever added,
-		// these two lines are the ones that change.
-		key_chk(&bad, resolve_key(.A, true, false, .Find), .Select_All, "Ctrl+A / Find (doc, by decision)")
+		// The TABLE still resolves Ctrl+A in .Find to Select_All; key_route then gives
+		// it to the focused field since Hearth batch 7 (chromefieldtest proves that
+		// half). Ctrl+C still copies the document's selection, by decision.
+		key_chk(&bad, resolve_key(.A, true, false, .Find), .Select_All, "Ctrl+A / Find (table; key_route gives it to the field)")
 		key_chk(&bad, resolve_key(.C, true, false, .Find), .Copy, "Ctrl+C / Find (doc, by decision)")
 		// ...and the WRITERS do not fall through, which is D1 (2026-07-29). With the
 		// query focused these used to undo, redo, cut and move the document's lines
@@ -3165,10 +3161,11 @@ when NEWTPAD_TESTS {
 		plat.drive_events_free(evs)
 
 		// Dialogs: nothing queued -> the safe default at once, recorded.
-		li_chk(bad, plat.confirm_discard(nil, "a.txt") == .Cancel, "confirm_discard, nothing queued -> Cancel at once")
-		li_chk(bad, !plat.confirm_question(nil, "Open the releases page?"), "confirm_question, nothing queued -> no")
-		li_chk(bad, !plat.confirm_reopen(nil, "a.txt", "UTF-16 LE"), "confirm_reopen, nothing queued -> no")
-		li_chk(bad, plat.confirm_lossy_encoding(nil, "a.txt", "Windows-1252", 3) == .Cancel, "confirm_lossy_encoding, nothing queued -> Cancel")
+		dlg :: proc(name, text: string) -> string {a, _ := plat.drive_dialog_consult(name, text);return a}
+		li_chk(bad, dlg("confirm_discard", "a.txt") == "cancel", "confirm_discard, nothing queued -> cancel at once (the in-app question's oracle door, Hearth batch 7)")
+		li_chk(bad, dlg("confirm_question", "Open the releases page?") == "no", "confirm_question, nothing queued -> no")
+		li_chk(bad, dlg("confirm_reopen", "a.txt") == "no", "confirm_reopen, nothing queued -> no")
+		li_chk(bad, dlg("confirm_lossy_encoding", "a.txt") == "cancel", "confirm_lossy_encoding, nothing queued -> cancel")
 		_, oko := plat.file_open_dialog(nil)
 		_, oks := plat.file_save_dialog(nil)
 		li_chk(bad, !oko && !oks, "file_open_dialog / file_save_dialog, nothing queued -> cancelled")
@@ -3181,9 +3178,9 @@ when NEWTPAD_TESTS {
 		li_chk(bad, plat.drive_dialog_queue(.Confirm_Discard, "discard", "") == "", "queue confirm_discard=discard")
 		li_chk(bad, plat.drive_dialog_queue(.Save_File, "", "C:\\scratch\\out.txt") == "", "queue save_file path")
 		li_chk(bad, plat.drive_dialog_queue(.Confirm_Discard, "maybe", "") != "", "an answer the dialog does not have is refused")
-		li_chk(bad, !plat.confirm_question(nil, "unrelated"), "a dialog the head is not for gets the default...")
+		li_chk(bad, dlg("confirm_question", "unrelated") == "no", "a dialog the head is not for gets the default...")
 		li_chk(bad, plat.drive_dialog_pending() == 2, "...and the queue is untouched")
-		li_chk(bad, plat.confirm_discard(nil, "a.txt") == .Discard, "the queued discard answers confirm_discard")
+		li_chk(bad, dlg("confirm_discard", "a.txt") == "discard", "the queued discard answers confirm_discard")
 		sp, sok := plat.file_save_dialog(nil)
 		li_chk(bad, sok && sp == "C:\\scratch\\out.txt", fmt.tprintf("the queued path answers file_save_dialog (%v %q)", sok, sp))
 		evs = take()
@@ -22380,6 +22377,32 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			palette_field_press(&a, t, W, 800, cf.tx, false)
 			palette_input_rune(&a, 'X')
 			cf_chk(&bad, strings.has_prefix(string(a.palette.query[:]), "XWiii"), fmt.tprintf("palette query: typing after a click at the start inserts there (%q)", string(a.palette.query[:])))
+
+			// CTRL+A IN A FIELD SELECTS THE FIELD (Hearth batch 7), through key_route
+			// -- the real router -- so a binding that falls through to the
+			// document's Select_All fails here. Each: the field holds all of its own
+			// text, the document's selection is untouched, and the next typed rune
+			// replaces the field's text.
+			ctrl_a := plat.Key_Event{key = .A, ctrl = true}
+			menu_init(&a.menu) // a zero menu reads as open (open == 0): the menus would own the key
+			r := key_route(&a, d, ctrl_a, 10)
+			plo, phi := field_sel(a.palette.fstate)
+			cf_chk(&bad, r.consumed && r.cmd == .None && plo == 0 && phi == len(a.palette.query) && d.anchor == d.cursor, fmt.tprintf("palette: Ctrl+A selects the query [%d,%d) of %d, not the document (consumed %v, cmd %v, doc sel %d..%d)", plo, phi, len(a.palette.query), r.consumed, r.cmd, d.anchor, d.cursor))
+			palette_input_rune(&a, 'Z')
+			cf_chk(&bad, string(a.palette.query[:]) == "Z", fmt.tprintf("palette: a rune after Ctrl+A replaces the query (%q)", string(a.palette.query[:])))
+			palette_close(&a)
+			for row in 0 ..= 1 {
+				d.find.field = row
+				find_field_press(d, t, W, find_env(&a, d), row, find_field(d, t, W, find_env(&a, d), row).tx, false)
+				r = key_route(&a, d, ctrl_a, 10)
+				buf := d.find.query[:] if row == 0 else d.find.replace[:]
+				lo, hi := field_sel(d.find.fstate[row])
+				cf_chk(&bad, r.consumed && r.cmd == .None && lo == 0 && hi == len(buf) && d.anchor == d.cursor, fmt.tprintf("find field row %d: Ctrl+A selects the field [%d,%d) of %d, not the document (consumed %v, cmd %v, doc sel %d..%d)", row, lo, hi, len(buf), r.consumed, r.cmd, d.anchor, d.cursor))
+			}
+			// ...and with no field focused it is still the document's.
+			find_close(d)
+			r = key_route(&a, d, ctrl_a, 10)
+			cf_chk(&bad, !r.consumed && r.cmd == .Select_All, fmt.tprintf("no field: Ctrl+A is the document's Select All (cmd %v)", r.cmd))
 		}
 		return bad
 	}
@@ -51865,36 +51888,31 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				Ls := doc_footer_layout(&a, &sd, &mt, W, H)
 				svc := footer_cell_of(&Ls, .Saved)
 				sb_chk(&bad, svc != nil && svc.role == .Success && svc.label == "Saved" && Ls.cells[0].kind == .Saved, "`Saved` is the left side's first cell, in Success")
-				a.notice_started = {}
+				a.saved_started = {}
 				Lx := doc_footer_layout(&a, &sd, &mt, W, H)
 				sb_chk(&bad, footer_cell_of(&Lx, .Saved) == nil, "...and is gone once its 1.5 s is up")
 				app_note(&a, "Saved", .Success)
 				sb_chk(&bad, !app_notice_active(&a) && app_saved_active(&a), "a Success notice is not ALSO the centred transient")
-				a.notice_started = {}
+				a.saved_started = {}
 				app_note(&a, "", .Info)
 
-				// -- 6. an error takes the WHOLE bar and suppresses every cell --------
+				// -- 6. an error is the NOTICE CARD's since Hearth batch 7 (spec §11.6):
+				// the bar keeps its cells under it, and it stays until closed.
 				app_error(&a, "Could not save: file is read-only")
-				for tk in ([]Tab_Kind{.Settings, .Font}) {
-					nk: Document
-					nk.kind = tk
-					Lk := doc_footer_layout(&a, &nk, &mt, W, H)
-					sb_chk(&bad, Lk.err != "", fmt.tprintf("an error is visible on a %v tab too", tk))
-				}
 				Le := doc_footer_layout(&a, &sd, &mt, W, H)
-				sb_chk(&bad, Le.err == "Could not save: file is read-only" && len(Le.cells) == 0, fmt.tprintf("the error holds the bar, with no cell behind it (%q, %d)", Le.err, len(Le.cells)))
-				ec, _ := footer_cell_at(&Le, W - 40, H - 10)
-				sb_chk(&bad, ec == nil, "...so a click on the bar hits no cell")
+				sb_chk(&bad, len(Le.cells) > 0 && app_error_active(&a), fmt.tprintf("an error leaves the bar its cells (%d)", len(Le.cells)))
 				a.notice_started = {}
 				sb_chk(&bad, app_error_active(&a), "an error does not expire on a timer")
 				sb_chk(&bad, app_error_dismiss(&a) && !app_error_active(&a) && !app_error_dismiss(&a), "dismissing it works once, then is a no-op")
 
-				// -- 7. the frame loop clears an error BEFORE it drains input ---------
+				// -- 7. the frame loop no longer dismisses an error on a keystroke ----
+				// (spec §11.6: it stays until closed or acted on), and a question takes
+				// the frame's input before anything drains it.
 				{
 					msrc := #load("main.odin", string)
-					clear_at := strings.index(msrc, "app_error_dismiss(&app)}")
+					take_at := strings.index(msrc, "question_take_input(&app, window, &text)")
 					drain_at := strings.index(msrc, "for i in 0 ..< window.char_count {")
-					sb_chk(&bad, clear_at > 0 && drain_at > 0 && clear_at < drain_at, fmt.tprintf("the error is cleared before input is drained (clear=%d drain=%d)", clear_at, drain_at))
+					sb_chk(&bad, !strings.contains(msrc, "app_error_dismiss(&app)") && take_at > 0 && drain_at > 0 && take_at < drain_at, fmt.tprintf("no keystroke dismisses an error; a question takes input before it drains (take=%d drain=%d)", take_at, drain_at))
 				}
 
 				// -- 8. THE WARNING RUN EXISTS, IS FLAGGED, AND STAYS BETWEEN THE SIDES -
@@ -51946,13 +51964,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					UI_SCALE = saved_scale
 					STATUS_BAR_H = sx(STATUS_BAR_H_96)
 					a.notice_started = {}
+					a.saved_started = {}
 					app_note(&a, "", .Info)
 					sd.anchor, sd.cursor = 0, 0
 					sd.enc = .UTF8
 					sb_chk(&bad, misses == 0, fmt.tprintf("every drawn cell hit-tests as itself at its edges, its middle, the footer's top and bottom rows, at 100-200%% and 320-1600 px (%d of %d missed; %s)", misses, total, worst))
 					fsrc := #load("footer.odin", string)
 					sb_chk(&bad, strings.contains(fsrc, "chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y,") && strings.contains(fsrc, "if c.slot == \"\" {return c.o.tx}") && !strings.contains(fsrc, "chrome_text(dl, c.label, o.box.x"), "the footer draw places each label at the producer's label origin, not its box")
-					sb_chk(&bad, !strings.contains(fsrc, "Border_Subtle") && strings.count(fsrc, "F.bar.w, F.bar.h}, color = g_theme[.Danger]") == 1, "the footer draws no fill and no border (only the error's Danger bar)")
+					sb_chk(&bad, !strings.contains(fsrc, "Border_Subtle") && !strings.contains(fsrc, "color = g_theme[.Danger]"), "the footer draws no fill and no border (and no error bar: the notice card's)")
 				}
 
 				// -- 10. the narrow rule (spec §5) ------------------------------------
@@ -58490,6 +58509,32 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			up_tag_cases(&bad, up_chk)
 			up_decide_cases(&bad, up_chk)
 			up_surface_cases(&bad, up_chk)
+			{
+				// A newer release is a NOTICE with two actions, never a question: it
+				// only informs (spec §11.5), and it arrives from a worker while the
+				// user may be typing (Hearth batch 7 review round, HANDOFF §6el).
+				fmt.println("--- a newer release: a notice, not a modal ---")
+				app: App
+				menu_init(&app.menu)
+				app_new_scratch(&app)
+				app.update.th = thread.create_and_start(proc() {})
+				for !thread.is_done(app.update.th) {time.sleep(time.Millisecond)}
+				app.update.status = .Newer
+				app.update.tag_len = copy(app.update.tag[:], "v9.9.9")
+				intrinsics.atomic_store(&app.update.done, true)
+				update_poll(&app, nil)
+				up_chk(&bad, !question_active(&app), "no question is raised: the keyboard stays the user's")
+				up_chk(&bad, app.notice_id == .Update_Available && strings.contains(app.notice, "v9.9.9") && app.notice_kind == .Info, fmt.tprintf("an Info notice names the release: %q", app.notice))
+				acts_ok := app.notice_n_acts == 2 && app.notice_acts[0].label == "Open releases page" && app.notice_acts[0].url == UPDATE_RELEASES_URL && app.notice_acts[1].label == "Not now" && app.notice_acts[1].url == "" && app.notice_acts[1].cmd == .None
+				up_chk(&bad, acts_ok, "its actions: Open releases page (the constant URL) and Not now (only closes)")
+				// Typing goes on: the frame's input is not taken (main.odin's modal gate).
+				win: plat.Window
+				win.chars[0] = 'x'
+				win.char_count = 1
+				question_take_input(&app, &win, nil)
+				up_chk(&bad, win.char_count == 1, "a typed character is left for the text with the notice up")
+				app_destroy(&app)
+			}
 			// Opt-in, exactly like httptest's live case: this one starts the REAL
 			// worker, so it makes a network request and app_destroy's join waits
 			// on it. It passes offline, but a suite that reaches the network on
@@ -58929,6 +58974,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "selalltest" {
 			select_all_test_run()
 			return true
+		}
+		// `newtpad questiontest` -- one-argument, sweepable (Hearth batch 7,
+		// HANDOFF §6el): the in-app question dialog and the notice card. The body
+		// is in test_question.odin.
+		if os.args[1] == "questiontest" {
+			require_scratch_session("questiontest")
+			return mode_done("questiontest", question_test())
 		}
 
 		// `newtpad mruclosetest` -- one-argument, sweepable. Closing a restored

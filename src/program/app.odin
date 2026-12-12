@@ -75,11 +75,23 @@ App :: struct {
 	tab_drag_x0:    i32,
 	tab_drag_y0:    i32,
 	tab_drag_moved: bool,
-	// Transient status-bar message (dropped folder, etc). Live from
-	// notice_started until NOTICE_SECONDS later; see app_notice_active.
+	// The notice card (notice.odin, Hearth batch 7): the one showing. Live from
+	// notice_started until NOTICE_SECONDS later (timer pauses excluded) unless it
+	// is an Error, which stays until closed or acted on; see app_notice_active.
 	notice:         string,
 	notice_started: time.Tick,
+	notice_tick:    time.Tick, // the last frame notice_tick saw (the pause clock)
 	notice_kind:    Notice_Kind, // zero is .Info, which is what every caller meant before this existed
+	notice_id:      Notice_Id,
+	notice_gen:     u64, // the tab the notice's actions run on (0: the active one)
+	notice_acts:    [2]Notice_Action,
+	notice_n_acts:  int,
+	notice_wait:    [dynamic]Notice_Waiting, // queued behind an Error (spec §11.6)
+	// The footer's "Saved" (spec §11.6: a plain save shows no card).
+	saved_started:  time.Tick,
+	saved_on:       bool,
+	// The question dialog's queue (question.odin, Hearth batch 7).
+	question:       Question_State,
 	// The manual update check (update.odin). At most one in flight; joined by
 	// app_destroy below, because a network worker that outlives the window
 	// writes into freed memory.
@@ -95,7 +107,8 @@ App :: struct {
 // minutes whenever the app wasn't actively redrawing -- see the report on
 // this finding. The zero Tick is always in the past (it predates process
 // start), so a never-set notice_started reads as already-expired for free.
-NOTICE_SECONDS :: 4.0
+// UI spec §11.6: "Info and Success hide after 7 s" (it was 4 in the status line).
+NOTICE_SECONDS :: 7.0
 
 // The clock every frame-loop timer reads: the caret blink, the autosave debounce,
 // the notices. Real time in a real launch. In a driven one (drive.odin) it is a
@@ -121,26 +134,26 @@ app_since :: proc(t: time.Tick) -> time.Duration {return time.tick_diff(t, app_n
 // a modal dialog." An error therefore has no timeout at all, which is the one
 // thing a purely time-based notice cannot represent.
 Notice_Kind :: enum u8 {
-	Info, // the centred transient, NOTICE_SECONDS, Warning -- every [BRACKETED CAPS] note
-	Success, // the `Saved` cell at the head of the right group, SAVED_SECONDS
-	Error, // the whole bar, Danger, until dismissed
+	Info, // the card, NOTICE_SECONDS, no icon
+	Success, // the card with a check; "Saved" alone is the footer's cell instead
+	Error, // the card with `alert`, until closed or acted on (spec §11.6)
 }
 
-// Set the transient status-bar message, replacing any previous one. notice is
-// always self-owned (only ever set here), so freeing it unconditionally before
-// the clone is safe — the zero value is "", and deleting an empty string is a
-// no-op, not a crash.
+// Post a notice (notice.odin decides whether it shows now or waits behind an
+// Error). "Saved" with .Success is the footer's cell, not a card (spec §11.6: a
+// plain save shows no card).
 app_note :: proc(a: ^App, msg: string, kind := Notice_Kind.Info) {
-	delete(a.notice)
-	a.notice = strings.clone(msg) // caller's msg is often temp-allocated
-	a.notice_started = app_now()
-	a.notice_kind = kind
+	if kind == .Success && msg == "Saved" {
+		a.saved_started = app_now()
+		a.saved_on = true
+		return
+	}
+	notice_post(a, msg, kind)
 }
 
-// A failure that must not be missed, and must not be a modal dialog. Stays until
-// the user does the next thing (main.odin clears it on any input, and a click on
-// the bar clears it too).
-app_error :: proc(a: ^App, msg: string) {app_note(a, msg, .Error)}
+// A failure that must not be missed, and must not be a modal dialog (spec §11.5:
+// errors are not questions). Stays until closed or acted on (spec §11.6).
+app_error :: proc(a: ^App, msg: string) {notice_post(a, msg, .Error)}
 
 // Whether the transient notice is still within its display window. One proc
 // so the draw call (main.odin) and anything asserting on it (test_modes.odin)
@@ -152,12 +165,12 @@ app_error :: proc(a: ^App, msg: string) {app_note(a, msg, .Error)}
 // give it NOTICE_SECONDS instead of §13's 1.5, and asking it about an .Error
 // would expire something the spec says stays until dismissed.
 app_notice_active :: proc(a: ^App) -> bool {
-	return a.notice != "" && a.notice_kind == .Info && time.duration_seconds(app_since(a.notice_started)) < NOTICE_SECONDS
+	return a.notice != "" && a.notice_kind != .Error && time.duration_seconds(app_since(a.notice_started)) < NOTICE_SECONDS
 }
 
-// Whether the `Saved` cell is still showing. §13's 1.5s, not NOTICE_SECONDS.
+// Whether the footer's `Saved` cell is still showing. §13's 1.5s, not NOTICE_SECONDS.
 app_saved_active :: proc(a: ^App) -> bool {
-	return a.notice != "" && a.notice_kind == .Success && time.duration_seconds(app_since(a.notice_started)) < SAVED_SECONDS
+	return a.saved_on && time.duration_seconds(app_since(a.saved_started)) < SAVED_SECONDS
 }
 
 // Whether an error is holding the bar. No timeout by design.
@@ -169,9 +182,7 @@ app_error_active :: proc(a: ^App) -> bool {
 // wants to CONSUME the click that cleared it can tell.
 app_error_dismiss :: proc(a: ^App) -> bool {
 	if !app_error_active(a) {return false}
-	delete(a.notice)
-	a.notice = ""
-	a.notice_kind = .Info
+	notice_next(a)
 	return true
 }
 
@@ -437,6 +448,8 @@ app_close :: proc(a: ^App, slot: int) {
 	// refused anyway (found by gen, and this gen is about to have no document), but
 	// a menu that can only refuse should not stay on screen.
 	if a.menu.ctx && a.docs[slot].gen == a.menu.target.doc_gen {menu_close(a)}
+	// So do its notices: "Try again" on a closed tab has nothing to save.
+	notice_clear_gen(a, a.docs[slot].gen)
 	doc_close(a.docs[slot])
 	free(a.docs[slot])
 	a.docs[slot] = nil
@@ -515,6 +528,10 @@ app_destroy :: proc(a: ^App) {
 	delete(a.palette.results)
 	palette_recent_free(&a.palette)
 	delete(a.notice)
+	for w in a.notice_wait {delete(w.text)}
+	delete(a.notice_wait)
+	for &q in a.question.queue {question_free(&q)}
+	delete(a.question.queue)
 	closed_destroy(a)
 }
 

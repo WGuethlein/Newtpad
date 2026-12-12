@@ -990,24 +990,19 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, text: string, l: Link) {
 	if abs, want := link_bare_reveal_target(doc, text, l); want {
 		if !plat.shell_reveal(abs) {
-			plat.message_error(w.hwnd if w != nil else nil, fmt.tprintf("Could not open:\n\n%s", abs))
+			notice_error(app, fmt.tprintf("Could not open %s.", abs), .Link_Failed)
 		}
 		return
 	}
 
+	// Errors, not questions (spec §11.5): an Error notice, never a message box.
 	if tgt, rok := link_resolve(doc, text, l); rok {
 		if !link_activate(app, t, tgt) {
-			plat.message_error(
-				w.hwnd if w != nil else nil,
-				fmt.tprintf("Could not open:\n\n%s", tgt.url if tgt.is_url else tgt.path),
-			)
+			notice_error(app, fmt.tprintf("Could not open %s.", tgt.url if tgt.is_url else tgt.path), .Link_Failed)
 		}
 		return
 	}
-	plat.message_error(
-		w.hwnd if w != nil else nil,
-		fmt.tprintf("Could not resolve:\n\n%s", text[l.start:l.start + l.target_len]),
-	)
+	notice_error(app, fmt.tprintf("Could not find %s.", text[l.start:l.start + l.target_len]), .Link_Failed)
 }
 
 // Act on a resolved link. Text-ish files become tabs; a directory (or any other

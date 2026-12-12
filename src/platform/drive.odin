@@ -55,6 +55,7 @@ when NEWTPAD_TESTS {
 		class_name:       string, // NewtpadWindowClass.drive.<ns>
 		mutex_name:       string, // Local\NewtpadSingleInstance.drive.<ns>
 		ctrl, shift, alt: bool, // the virtual GetKeyState
+		held:             Held_Keys, // every other key the driver holds down (by VK)
 		px, py:           i32, // virtual pointer, client px; (-1,-1) = outside
 		buttons:          u32, // MK_* bits of the buttons the driver holds down
 		clock_ms:         u32, // virtual GetTickCount, for click counting only
@@ -150,6 +151,21 @@ when NEWTPAD_TESTS {
 		return r
 	}
 
+	// WM_CLOSE through the real window procedure, NOW (not posted): the frame that
+	// called this sees should_close, as a frame does when a close arrives in the
+	// same message batch as other input.
+	drive_close_now :: proc(w: ^Window) {
+		drive_send(w, win.WM_CLOSE, 0, 0)
+	}
+
+	// What Windows sends at logoff: WM_QUERYENDSESSION, then (ending) WM_ENDSESSION
+	// with wParam TRUE, through the real window procedure. Returns the query's answer.
+	drive_end_session :: proc(w: ^Window, ending: bool) -> bool {
+		if !ending {return drive_send(w, win.WM_QUERYENDSESSION, 0, 0) != 0}
+		drive_send(w, win.WM_ENDSESSION, 1, 0)
+		return true
+	}
+
 	// --- keyboard ------------------------------------------------------------
 
 	// The inverse of vk_to_key. VK codes stay in this layer.
@@ -216,6 +232,7 @@ when NEWTPAD_TESTS {
 	@(private)
 	drive_vk :: proc(w: ^Window, vk: win.WPARAM, down: bool) {
 		sys := vk == win.VK_MENU || (g_drive.alt && !g_drive.ctrl)
+		if vk < 256 {g_drive.held[vk] = down} // the virtual GetKeyState for held_keys_now
 		msg: win.UINT
 		if sys {
 			msg = win.WM_SYSKEYDOWN if down else win.WM_SYSKEYUP
@@ -255,6 +272,13 @@ when NEWTPAD_TESTS {
 	}
 
 	drive_mods_held :: proc() -> (ctrl, shift, alt: bool) {return g_drive.ctrl, g_drive.shift, g_drive.alt}
+
+	// A test without a window holds or releases a key in the virtual keyboard state
+	// (held_keys_now), as a real key that is still down when a question opens.
+	drive_hold_key :: proc(key: Key, down: bool) {
+		vk := key_to_vk(key)
+		if vk > 0 && vk < 256 {g_drive.held[vk] = down}
+	}
 
 	// One WM_CHAR (or WM_SYSCHAR). A rune past the BMP goes as the surrogate pair
 	// a real IME sends, which is what exercises wnd_proc's pairing.
@@ -1068,13 +1092,15 @@ when NEWTPAD_TESTS {
 
 	// The answers each kind accepts; the first is the safe default an unexpected
 	// dialog gets (cancel, or the non-destructive "no").
+	// "hold" (the four confirm kinds, which are in-app questions since Hearth batch
+	// 7) answers nothing: the question stays up for keys, a click or `answer`.
 	DRIVE_DIALOG_ANSWERS := [Drive_Dialog_Kind][]string {
 		.Open_File              = {"cancel", "ok"},
 		.Save_File              = {"cancel", "ok"},
-		.Confirm_Question       = {"no", "yes"},
-		.Confirm_Discard        = {"cancel", "save", "discard"},
-		.Confirm_Reopen         = {"no", "yes"},
-		.Confirm_Lossy_Encoding = {"cancel", "utf8", "anyway"},
+		.Confirm_Question       = {"no", "yes", "hold"},
+		.Confirm_Discard        = {"cancel", "save", "discard", "hold"},
+		.Confirm_Reopen         = {"no", "yes", "hold"},
+		.Confirm_Lossy_Encoding = {"cancel", "utf8", "anyway", "hold"},
 		.Message_Error          = {"ok"},
 	}
 
@@ -1150,6 +1176,20 @@ when NEWTPAD_TESTS {
 		}
 		drive_event(.Dialog, DRIVE_DIALOG_NAMES[kind], text if path == "" else path, answer, answered)
 		return
+	}
+
+	// The in-app question dialog's door to the oracle (Hearth batch 7, HANDOFF
+	// §6el). The four confirm_* kinds stopped being message boxes; the program's
+	// question queue asks here when it shows a question, with the kind's old name,
+	// and maps the answer to a button. "hold" (queueable for these kinds only)
+	// leaves the question up, so a script can see it in `state` and answer it with
+	// keys or a click. `driven` is false in an ordinary launch.
+	drive_dialog_consult :: proc(name, text: string) -> (answer: string, driven: bool) {
+		if !g_drive.on {return "", false}
+		kind, ok := drive_dialog_kind_from_name(name)
+		if !ok {return "", false}
+		a, _ := drive_dialog_answer(kind, text)
+		return a, true
 	}
 
 	// --- the virtual clipboard ---

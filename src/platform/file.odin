@@ -823,27 +823,11 @@ file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 	return s, true
 }
 
-// Not all in core:sys/windows; hand-declared constants for MessageBoxW.
-@(private = "file")
-MB_YESNOCANCEL :: 0x00000003
+// Not all in core:sys/windows; hand-declared for message_error's MessageBoxW.
+// The four questions that used the rest are the in-app question dialog since
+// Hearth batch 7 (program/question.odin, HANDOFF §6el).
 @(private = "file")
 MB_ICONWARNING :: 0x00000030
-@(private = "file")
-ID_YES :: 6
-@(private = "file")
-ID_NO :: 7
-@(private = "file")
-MB_YESNO :: 0x00000004
-@(private = "file")
-MB_DEFBUTTON2 :: 0x00000100 // second button is default: Cancel, not the destructive one
-@(private = "file")
-MB_ICONQUESTION :: 0x00000020
-
-Save_Choice :: enum {
-	Save,
-	Discard,
-	Cancel,
-}
 
 when NEWTPAD_TESTS {
 	// Suppresses the real MessageBoxW below. A headless caller that
@@ -858,10 +842,13 @@ when NEWTPAD_TESTS {
 	message_error_set_silent :: proc(v: bool) {message_error_silent = v}
 }
 
-// Ask whether to save changes to `name` before closing. Yes/No/Cancel.
 // Report a failure the user must know about. Release builds are -subsystem:windows,
 // so anything printed to stderr is discarded — a failed save reported that way is
 // indistinguishable from a successful one.
+//
+// ONE CALLER LEFT since Hearth batch 7 (HANDOFF §6el): the GPU-lost exit in
+// main.odin, which runs when the renderer that draws the in-app notice is dead --
+// the same reason crash.odin keeps its box. Every other failure is a notice.
 message_error :: proc(owner: win.HWND, text: string) {
 	when NEWTPAD_TESTS {
 		// Driven: recorded (events.dialogs), never shown. Before the silent
@@ -906,125 +893,6 @@ write_error_text :: proc(e: Write_Error, path: string) -> string {
 		return ""
 	}
 	return ""
-}
-
-// A plain Yes/No question with nothing destructive behind either answer, so Yes
-// is the default button (unlike confirm_reopen, where a mis-aimed Enter costs
-// unsaved work). The caller supplies the whole text; this only owns the framing.
-confirm_question :: proc(owner: win.HWND, text: string) -> bool {
-	when NEWTPAD_TESTS {
-		if g_drive.on {
-			ans, _ := drive_dialog_answer(.Confirm_Question, text)
-			return ans == "yes"
-		}
-	}
-	wmsg := win.utf8_to_wstring(text, context.temp_allocator)
-	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
-	when NEWTPAD_TESTS {if drive_trip("confirm_question") {return false}}
-	return win.MessageBoxW(owner, wmsg, wcap, MB_YESNO | MB_ICONQUESTION) == ID_YES
-}
-
-confirm_discard :: proc(owner: win.HWND, name: string) -> Save_Choice {
-	msg := strings.concatenate({"Save changes to ", name, "?"}, context.temp_allocator)
-	when NEWTPAD_TESTS {
-		if g_drive.on {
-			ans, _ := drive_dialog_answer(.Confirm_Discard, msg)
-			switch ans {
-			case "save":
-				return .Save
-			case "discard":
-				return .Discard
-			}
-			return .Cancel
-		}
-	}
-	wmsg := win.utf8_to_wstring(msg, context.temp_allocator)
-	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
-	when NEWTPAD_TESTS {if drive_trip("confirm_discard") {return .Cancel}}
-	switch win.MessageBoxW(owner, wmsg, wcap, MB_YESNOCANCEL | MB_ICONWARNING) {
-	case ID_YES:
-		return .Save
-	case ID_NO:
-		return .Discard
-	}
-	return .Cancel
-}
-
-// Re-reading the file under a different encoding throws the buffer away. Asked
-// only when there is something to lose; No is the default button, because a
-// mis-aimed Enter on this dialog destroys unsaved work.
-confirm_reopen :: proc(owner: win.HWND, name, enc: string) -> bool {
-	msg := strings.concatenate(
-		{
-			"Reopen ",
-			name,
-			" as ",
-			enc,
-			"?\n\nIt will be re-read from disk and your unsaved changes will be lost.",
-		},
-		context.temp_allocator,
-	)
-	when NEWTPAD_TESTS {
-		if g_drive.on {
-			ans, _ := drive_dialog_answer(.Confirm_Reopen, msg)
-			return ans == "yes"
-		}
-	}
-	wmsg := win.utf8_to_wstring(msg, context.temp_allocator)
-	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
-	when NEWTPAD_TESTS {if drive_trip("confirm_reopen") {return false}}
-	return win.MessageBoxW(owner, wmsg, wcap, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == ID_YES
-}
-
-Encoding_Choice :: enum {
-	Save_As_UTF8,
-	Save_Anyway,
-	Cancel,
-}
-
-// The file's encoding cannot represent something the user typed. Offer the
-// lossless option first: saving as UTF-8 keeps the text, and the alternative
-// destroys it. Notepad prompts here too rather than silently substituting.
-confirm_lossy_encoding :: proc(owner: win.HWND, name, enc: string, lost: int) -> Encoding_Choice {
-	count := fmt.tprintf("%d", lost)
-	msg := strings.concatenate(
-		{
-			name,
-			" is ",
-			enc,
-			", which cannot represent ",
-			count,
-			" character(s) in it.\n\nSave as UTF-8 instead to keep them?\n\n",
-			"Yes  - save as UTF-8 (nothing is lost)\n",
-			"No   - save as ",
-			enc,
-			" anyway (those characters become '?')\n",
-			"Cancel - do not save",
-		},
-		context.temp_allocator,
-	)
-	when NEWTPAD_TESTS {
-		if g_drive.on {
-			ans, _ := drive_dialog_answer(.Confirm_Lossy_Encoding, msg)
-			switch ans {
-			case "utf8":
-				return .Save_As_UTF8
-			case "anyway":
-				return .Save_Anyway
-			}
-			return .Cancel
-		}
-	}
-	wmsg := win.utf8_to_wstring(msg, context.temp_allocator)
-	wcap := win.utf8_to_wstring("Newtpad", context.temp_allocator)
-	when NEWTPAD_TESTS {if drive_trip("confirm_lossy_encoding") {return .Cancel}}
-	switch win.MessageBoxW(owner, wmsg, wcap, MB_YESNOCANCEL | MB_ICONWARNING) {
-	case ID_YES:
-		return .Save_As_UTF8
-	case ID_NO:
-		return .Save_Anyway
-	}
-	return .Cancel
 }
 
 // --- opening things the user clicked ---------------------------------------

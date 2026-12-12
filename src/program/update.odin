@@ -22,6 +22,7 @@
 package main
 
 import "base:intrinsics"
+import "core:fmt"
 import "core:strings"
 import "core:thread"
 import base "src:base"
@@ -369,22 +370,11 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 	case .Up_To_Date:
 		app_note(app, strings.concatenate({"Newtpad ", NEWTPAD_VERSION, " is the latest version."}, context.temp_allocator))
 	case .Newer:
-		latest := string(u.tag[:u.tag_len])
-		msg := strings.concatenate(
-			{
-				"Newtpad ",
-				latest,
-				" is available.\n\nYou are running ",
-				NEWTPAD_VERSION,
-				".\n\nOpen the releases page in your browser?",
-			},
-			context.temp_allocator,
-		)
-		if plat.confirm_question(w.hwnd if w != nil else nil, msg) {
-			if !plat.shell_open_url(UPDATE_RELEASES_URL) {
-				app_note(app, "[COULD NOT OPEN THE RELEASES PAGE]")
-			}
-		}
+		// A notice with two actions, never a question: it only informs, and spec
+		// §11.5 makes nothing that only informs modal. (Batch 7 shipped it as a
+		// question raised from this worker's result, which took the keyboard from
+		// whatever the user was typing; review round, HANDOFF §6el.)
+		notice_post(app, fmt.tprintf("Newtpad %s is available. You are running %s.", string(u.tag[:u.tag_len]), NEWTPAD_VERSION), .Info, .Update_Available, {{"Open releases page", .None, UPDATE_RELEASES_URL}, {"Not now", .None, ""}})
 	case .Failed:
 		// The reason goes in the log, not the status bar: the bar is one short
 		// line and the distinction between "timed out" and "GitHub refused the

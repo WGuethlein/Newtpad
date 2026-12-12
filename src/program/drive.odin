@@ -207,6 +207,7 @@ when NEWTPAD_TESTS {
 		Settings,
 		Jobs,
 		Filter,
+		Question, // the question dialog shown (Hearth batch 7)
 	}
 
 	Drive_Cmd :: struct {
@@ -224,6 +225,10 @@ when NEWTPAD_TESTS {
 		shot:      bool,
 		extra:     string, // owned: command-specific reply fields, ",\"k\":v..."
 		layout_name: string, // owned: `layout`'s optional single-widget filter
+		// `answer` (Hearth batch 7): answer the question shown, by role or by button.
+		answer_role:   Question_Answer,
+		answer_button: int,
+		answer_close:  bool, // `answer`'s then_close
 		// `wait`: real time (ms) or idle, after any frames. Pending while set.
 		wait_ms:   i64,
 		wait_idle: bool,
@@ -391,6 +396,26 @@ when NEWTPAD_TESTS {
 				d.last_cmd = time.tick_now()
 				d.cur = drive_accept(d, lines[0], w)
 				for l in lines {delete(l)}
+				if c := d.cur; c != nil && c.err_code == "" && c.name == "answer" {
+					if q := question_head(app); q == nil {
+						drive_fail(c, "no_question", "no question is shown")
+					} else if c.answer_button >= 0 {
+						v := question_view(app, q)
+						if c.answer_button >= v.n {
+							drive_fail(c, "bad_args", fmt.tprintf("this question has %d buttons", v.n))
+						} else {
+							question_answer(app, v.answers[c.answer_button])
+						}
+					} else {
+						question_answer(app, c.answer_role)
+					}
+					// `then_close`: a WM_CLOSE in the same frame as the answer, as when
+					// the close and the key arrive in one message batch.
+					if c.err_code == "" && c.answer_close {
+						d.closing = true
+						plat.drive_close_now(w)
+					}
+				}
 			}
 		}
 		c := d.cur
@@ -734,6 +759,55 @@ when NEWTPAD_TESTS {
 				}
 			}
 			if c.err_code == "" {c.extra = strings.clone(fmt.tprintf(",\"pending\":%d", plat.drive_dialog_pending()))}
+		case "open":
+			// A file handed over by a second instance (or dropped): queued exactly
+			// where WM_COPYDATA queues it, so the frame loop takes it the same way --
+			// and, while a question shows, waits (Hearth batch 7). The client checks
+			// the path is inside the instance's scratch (newtpad_drive.dialog_path).
+			p, has := jstring(obj, "path")
+			if !has || p == "" || len(p) > plat.OPEN_PATH_MAX {
+				drive_fail(c, "bad_args", "open needs a \"path\"")
+			} else if w.open_count >= plat.OPEN_QUEUE {
+				drive_fail(c, "refused", "the open queue is full")
+			} else {
+				copy(w.open_paths[w.open_count][:], p)
+				w.open_lens[w.open_count] = len(p)
+				w.open_count += 1
+			}
+		case "answer":
+			// Answer the in-app question shown (Hearth batch 7) -- the driver's
+			// stand-in for a click on one of its buttons: {"role": "primary" |
+			// "other" | "cancel"} or {"button": k}. Applied in drive_frame_begin, run
+			// by this frame's question_pump.
+			c.answer_button = -1
+			if tc, has := jget(obj, "then_close"); has {
+				b, isb := tc.(json.Boolean)
+				c.answer_close = isb && bool(b)
+			}
+			if role, has := jstring(obj, "role"); has {
+				switch role {
+				case "primary":
+					c.answer_role = .Primary
+				case "other":
+					c.answer_role = .Other
+				case "cancel":
+					c.answer_role = .Cancel
+				case:
+					drive_fail(c, "bad_args", "role is primary, other or cancel")
+				}
+			} else if bv, ok := jint(obj, "button", -1); ok && bv >= 0 && bv < 3 {
+				c.answer_button = int(bv)
+			} else {
+				drive_fail(c, "bad_args", "answer needs \"role\" or \"button\": 0..2")
+			}
+		case "endsession":
+			// What Windows sends at logoff, through the real window procedure:
+			// {"phase": "query"} is WM_QUERYENDSESSION, {"phase": "end"} is
+			// WM_ENDSESSION(TRUE). The reply carries the query's answer.
+			phase, _ := jstring(obj, "phase")
+			if phase != "query" && phase != "end" {drive_fail(c, "bad_args", "endsession needs \"phase\": query or end");break}
+			yes := plat.drive_end_session(w, phase == "end")
+			c.extra = fmt.aprintf(",\"answered\":%v", yes)
 		case "clock":
 			// Advance the virtual clock (app_now). The frame this command is
 			// answered after already runs on the new time: an autosave debounce,
@@ -1253,6 +1327,29 @@ when NEWTPAD_TESTS {
 			if ww <= 0 || hh <= 0 {return}
 			append(out, Drive_Rect{name = name, x = x, y = y, w = ww, h = hh, effect = effect, cmd = cmd, slot = slot, label = label, enabled = enabled, pick_cmd = pick_cmd, pick_slot = pick_slot})
 		}
+
+		// THE QUESTION DIALOG (Hearth batch 7) owns the window while it shows: its
+		// card and buttons are the only things a click can reach (question_mouse
+		// eats every other press), so they are the whole layout. From the dialog's
+		// one producer, question_layout_for.
+		if question_active(app) {
+			QL, qv := question_layout_for(app, text, W, H)
+			add(&out, "question.card", QL.card.x, QL.card.y, QL.card.w, QL.card.h, "eaten")
+			for k in 0 ..< QL.n {
+				b := QL.buttons[k]
+				add(&out, fmt.tprintf("question.button[%d]", k), b.x, b.y, b.w, b.h, "answer", slot = k, label = qv.labels[k])
+			}
+			return out
+		}
+		// The notice card (Hearth batch 7): eaten, its close, its actions.
+		if NL := notice_layout_for(app, text, W, H); NL.shown {
+			add(&out, "notice.card", NL.card.x, NL.card.y, NL.card.w, NL.card.h, "eaten")
+			add(&out, "notice.close", NL.close.x, NL.close.y, NL.close.w, NL.close.h, "eaten")
+			for k in 0 ..< NL.n_acts {
+				r := NL.acts[k]
+				add(&out, fmt.tprintf("notice.action[%d]", k), r.x, r.y, r.w, r.h, "command", cmd = app.notice_acts[k].cmd, label = app.notice_acts[k].label)
+			}
+		}
 		// Runs of one probe answer along a vertical line, as rects [x0, x1).
 		Probe :: proc(data: rawptr, x, y: f32) -> int
 		probe_rows :: proc(out: ^[dynamic]Drive_Rect, data: rawptr, p: Probe, x0, x1, ytop, ybot: f32) -> (runs: [dynamic][3]f32) {
@@ -1456,9 +1553,6 @@ when NEWTPAD_TESTS {
 		// footer's full height). A switch reports each segment as its own entry.
 		{
 			F := doc_footer_layout(app, doc, text, W, H)
-			if F.err != "" {
-				add(&out, "status.error", 0, H - doc_bottom_bar_h(doc), W, doc_bottom_bar_h(doc), "dismiss_error", .None, -1, F.err)
-			}
 			for c, k in footer_cells_by_x(&F) {
 				r := c.o.hit
 				if c.nseg > 0 {
@@ -2059,8 +2153,10 @@ when NEWTPAD_TESTS {
 			// (render_frame's status block; the cell width it took is gone since
 			// Hearth batch 2 measured the cells).
 			F := doc_footer_layout(app, doc, text, W, H)
+			// "error": the Error notice showing (the card since Hearth batch 7; it
+			// held the bar before), kept so scripts that read it still can.
 			strings.write_string(b, ",\"status\":{\"error\":")
-			if F.err != "" {jstr(b, F.err)} else {strings.write_string(b, "null")}
+			if app_error_active(app) {jstr(b, app.notice)} else {strings.write_string(b, "null")}
 			strings.write_string(b, ",\"cells\":[")
 			for c, i in footer_cells_by_x(&F) {
 				if i > 0 {strings.write_byte(b, ',')}
@@ -2077,7 +2173,38 @@ when NEWTPAD_TESTS {
 			strings.write_string(b, ",\"notice\":{")
 			jkv_s(b, "text", app.notice, false)
 			jkv_s(b, "kind", fmt.tprintf("%v", app.notice_kind))
+			jkv_s(b, "id", fmt.tprintf("%v", app.notice_id))
+			strings.write_string(b, ",\"actions\":[")
+			for k in 0 ..< app.notice_n_acts {
+				if k > 0 {strings.write_byte(b, ',')}
+				jstr(b, app.notice_acts[k].label)
+			}
+			fmt.sbprintf(b, "],\"waiting\":%d", len(app.notice_wait))
 			fmt.sbprintf(b, ",\"info_active\":%v,\"saved_active\":%v,\"error_active\":%v}}", app_notice_active(app), app_saved_active(app), app_error_active(app))
+		}
+
+		// The question shown (Hearth batch 7): its id (the kind), the oracle name it
+		// answers to, its words, its buttons, the default and the focused one, and
+		// how many wait behind it. null when none shows.
+		if .Question in secs {
+			strings.write_string(b, ",\"question\":")
+			if q := question_head(app); q != nil {
+				v := question_view(app, q)
+				strings.write_string(b, "{")
+				jkv_s(b, "id", fmt.tprintf("%v", q.kind), false)
+				jkv_s(b, "oracle", v.oracle)
+				jkv_s(b, "title", v.title)
+				jkv_s(b, "body", v.body)
+				strings.write_string(b, ",\"buttons\":[")
+				for k in 0 ..< v.n {
+					if k > 0 {strings.write_byte(b, ',')}
+					jstr(b, v.labels[k])
+				}
+				fmt.sbprintf(b, "],\"default\":%d,\"focus\":%d,\"esc\":\"%v\",\"queued\":%d,\"gen\":%d}}", v.focus, app.question.focus, v.esc, len(app.question.queue), q.gen)
+			} else {
+				strings.write_string(b, "null")
+			}
+			fmt.sbprintf(b, ",\"questions\":{{\"asked\":%d,\"answered\":%d,\"last\":\"%v\",\"last_answer\":\"%v\"}}", app.question.asked, app.question.answered, app.question.last_kind, app.question.last_answer)
 		}
 
 		if .Settings in secs {

@@ -221,13 +221,22 @@ find_all_adopt :: proc(dst, src: ^Document) {
 // that tab (find_replace_all's batch). A tab whose view is read-only (the grid,
 // a full Preview) is skipped and counted. A tab whose bar was closed has it
 // closed again afterwards, so its result arrays are not left allocated.
-find_all_replace_all :: proc(app: ^App) -> (replaced, tabs, skipped: int, complete: bool) {
+//
+// `only`: the tabs the user confirmed (Replace_Tabs' frozen set, question.odin).
+// A tab not in it is left alone even if it now holds matches -- a tab opened, or
+// handed over, while the question showed was never in the number asked about.
+find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (replaced, tabs, skipped: int, complete: bool) {
 	src := app_active(app)
 	complete = true
 	if src == nil {return}
 	key := find_query_key(src)
 	for d in app.docs {
 		if d == nil || d.kind != .Text {continue}
+		if only != nil {
+			in_set := false
+			for t in only {if t.gen == d.gen {in_set = true;break}}
+			if !in_set {continue}
+		}
 		if d != src {
 			if n, partial := find_all_tab_count(app, d, key); n == 0 && !partial {continue}
 		}

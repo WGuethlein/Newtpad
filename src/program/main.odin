@@ -397,6 +397,9 @@ main :: proc() {
 	// nested WM_SIZE which repaints through on_resize.
 	window.on_dpi = on_dpi
 	window.dpi_user = &rc
+	end_session := End_Session_Ctx{app = &app, owns = owns_store, can_sweep = session_can_sweep}
+	window.on_end_session = on_end_session
+	window.end_session_user = &end_session
 	// (metrics_recompute above already set window.titlebar_h, which the NC
 	// hit-test needs valid before the first render.)
 
@@ -412,6 +415,10 @@ main :: proc() {
 	// Debounced session autosave: save ~2s after input settles (crash safety).
 	session_dirty := false
 	last_input := app_now()
+	// The forced snapshot while typing never settles (see the autosave below).
+	dirty_tracked := false
+	dirty_since := app_now()
+	last_snapshot_s := 0.0
 	scrollbar_drag := false
 	hscrollbar_drag := false
 	md_preview_drag := false
@@ -508,7 +515,12 @@ main :: proc() {
 		// queue. app_consume_open_requests is also called directly by droptest —
 		// same code path, not a parallel copy — so that mode actually exercises
 		// what the frame loop runs.
-		if window.open_count > 0 {
+		//
+		// NOT while a question shows (Hearth batch 7): the open waits in the
+		// window's queue until the last question is answered, as it waited in the
+		// message box's modal loop -- a tab must not open, and take the active slot,
+		// under a dialog about another one.
+		if window.open_count > 0 && !question_active(&app) {
 			reqs: [plat.OPEN_QUEUE]string
 			app_consume_open_requests(&app, reqs[:plat.window_open_requests(window, reqs[:])])
 			plat.window_clear_open_requests(window)
@@ -535,20 +547,23 @@ main :: proc() {
 		cursor_before := doc.cursor
 		fcaret_before := doc.fsel.caret // the filter caret's twin of cursor_before
 
-		// AN ERROR IS DISMISSED BY THE NEXT THING YOU DO (Wyatt, 2026-08-05). UI
-		// spec 13 says errors hold the bar "until dismissed" and never says how;
-		// any keystroke or a click on the bar is the answer that leaves no dead
-		// state a user cannot get out of.
+		// (An error used to be dismissed here by the next keystroke, because it held
+		// the whole status bar. It is a card since Hearth batch 7 and, per spec
+		// §11.6, stays until it is closed or acted on: it covers nothing you type.)
 		//
-		// BEFORE the input is drained, not after, and that ordering is the whole
-		// subtlety: a Ctrl+S that fails RAISES an error during this frame's
-		// dispatch, so clearing afterwards would wipe the error the keystroke just
-		// produced and the failure would flash for zero frames. Clear first, let
-		// dispatch set it again, and the one it set survives.
-		if window.char_count > 0 || window.key_count > 0 {app_error_dismiss(&app)}
+		// THE QUESTION DIALOG IS MODAL (Hearth batch 7, question.odin): while one
+		// shows it takes every key, character and press this frame collected, and
+		// zeroes them, so nothing below dispatches a command, types, or clicks
+		// behind the scrim. Workers, the watcher and the autosave below still run.
+		question_take_input(&app, window, &text)
 		// Drain input once per frame: typed characters route to the find field or
 		// the document; key chords resolve to a command in the active context.
 		for i in 0 ..< window.char_count {
+			// A question queued by an earlier key this frame owns the rest of them.
+			if question_active(&app) {
+				question_char(&app, window.chars[i], false, (window.char_repeat >> u64(i)) & 1 != 0)
+				continue
+			}
 			// A FILTER DROPDOWN TAKES TYPING FIRST. *"there should also be a search
 			// bar of sorts in this menu of the column choices... it's annoying to
 			// scroll to find the one you need"* (Wyatt, v0.49.0). It is checked
@@ -659,6 +674,13 @@ main :: proc() {
 			// Pre-existing and unchanged by the extraction; found by the review of it,
 			// because moving the deref into one named proc is what made it visible.
 			doc = app_active(&app)
+			// A question queued by an earlier key this frame (Ctrl+W on a dirty
+			// tab) owns the keys after it: a second Ctrl+W, or a typed Enter, goes
+			// to the dialog, never to the document behind it.
+			if question_active(&app) {
+				question_key(&app, ev, (window.key_repeat >> u64(i)) & 1 != 0)
+				continue
+			}
 			r := key_route(&app, doc, ev, trows)
 			// The cell editor took it. Defensive rather than load-bearing as things
 			// stand -- command_dispatch(.None, ...) is a no-op today, every one of its
@@ -680,6 +702,9 @@ main :: proc() {
 			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		}
 		window.key_count = 0
+		// ...and a press in the same frame as the key that queued a question is the
+		// question's too (it is on screen from this frame's draw on).
+		if question_active(&app) {question_mouse(&app, window, &text)}
 
 		// The palette is modal: clicking a result runs it, clicking elsewhere
 		// dismisses, and either way the click is consumed so it never reaches the
@@ -753,6 +778,18 @@ main :: proc() {
 					doc = frame_menu_command(mit, &app, window, &text, srows)
 				}
 			}
+		}
+
+		// THE NOTICE CARD (Hearth batch 7, notice.odin) floats over the text above
+		// the footer: a press on it is its own (close, an action, or eaten), never
+		// the text's under it. Its action runs as a command, on its tab.
+		// (A RIGHT press on it is frame_context_press's to refuse: it treats the
+		// card as an overlay, as it does the find card.)
+		if ncmd, eaten := notice_press(&app, window, &text); eaten {
+			window.mouse_pressed = false
+			window.mouse_middle_pressed = false
+			window.mouse_down = false
+			if ncmd != .None {doc = frame_command(ncmd, {}, &app, window, &text, srows)}
 		}
 
 		// The history panel overlaps the content, so it claims clicks too.
@@ -1187,21 +1224,15 @@ main :: proc() {
 		// press; leave an ongoing drag to the auto-scroll below.
 		// A click on a footer cell runs it, before the strip swallows the press.
 		// UI spec 13: "Every cell is clickable."
+		// (An error no longer holds the bar -- it is the notice card's since Hearth
+		// batch 7 -- so a click on the bar is always a cell's.)
 		if window.mouse_pressed {
-			// A click on the bar dismisses an error first, and dispatches nothing:
-			// while an error holds the bar there are no cells under the pointer to
-			// hit (doc_footer_layout returns none), so the click has exactly one
-			// meaning. UI spec 13: "until dismissed."
-			if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) && app_error_dismiss(&app) {
-				window.mouse_pressed = false
-			} else {
-				F := doc_footer_layout(&app, doc, &text, f32(window.width), f32(window.height))
-				// (A click on the cell whose flyout is open never gets here: the menu's
-				// and the palette's click-away consume it, so the second click closes.)
-				if c, seg := footer_cell_at(&F, f32(window.mouse_x), f32(window.mouse_y)); footer_cell_acts(c, seg) {
-					if next := footer_activate(&app, doc, c, seg, f32(window.width), false); next != .None {
-						doc = frame_command(next, {}, &app, window, &text, srows)
-					}
+			F := doc_footer_layout(&app, doc, &text, f32(window.width), f32(window.height))
+			// (A click on the cell whose flyout is open never gets here: the menu's
+			// and the palette's click-away consume it, so the second click closes.)
+			if c, seg := footer_cell_at(&F, f32(window.mouse_x), f32(window.mouse_y)); footer_cell_acts(c, seg) {
+				if next := footer_activate(&app, doc, c, seg, f32(window.width), false); next != .None {
+					doc = frame_command(next, {}, &app, window, &text, srows)
 				}
 			}
 		}
@@ -1250,8 +1281,13 @@ main :: proc() {
 			want := plat.Cursor_Kind.Arrow
 			cx, cy := plat.window_cursor_client(window)
 			dvr := md_divider_rect(doc, f32(window.width), f32(window.height), app.settings.split_frac)
-			if divider_drag || (dvr.size.x > 0 && f32(cx) >= dvr.pos.x && f32(cx) < dvr.pos.x + dvr.size.x && f32(cy) >= dvr.pos.y && f32(cy) < dvr.pos.y + dvr.size.y) {
+			if k, over := question_pointer(&app, &text, f32(window.width), f32(window.height), f32(cx), f32(cy)); over {
+				// The question dialog owns the whole window while it shows.
+				want = k
+			} else if divider_drag || (dvr.size.x > 0 && f32(cx) >= dvr.pos.x && f32(cx) < dvr.pos.x + dvr.size.x && f32(cy) >= dvr.pos.y && f32(cy) < dvr.pos.y + dvr.size.y) {
 				want = .SizeWE
+			} else if notice_hovered(&app, window, &text) {
+				want = .Arrow
 			} else if k, over := find_pointer(&app, doc, &text, f32(window.width), f32(cx), f32(cy)); over {
 				// The find card and the band: the same producers the press and the
 				// draw read. Over the card the pointer is the card's (an arrow, the
@@ -1549,6 +1585,16 @@ main :: proc() {
 		update_poll(&app, window)
 		// A definition's rules that ran out of steps on a drawn line: say so once.
 		langs_frame(&app)
+		// THE QUESTION DIALOG'S ONE POINT PER FRAME (Hearth batch 7): the answer
+		// recorded this frame (a key, a click, or the driver's oracle) runs here,
+		// after every input path that can ask and before the draw. Its run may
+		// close or switch the active tab; `doc` is re-read on the next line.
+		if question_active(&app) {
+			question_pump(&app, window)
+			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, app_active(&app), line_h, px, char_w)
+		}
+		// The notice card's clock: the pause under the pointer, and the expiry.
+		notice_tick(&app, notice_hovered(&app, window, &text))
 
 		// Take whatever the search worker published since the last frame (and
 		// restart it if an edit invalidated the results).
@@ -1712,10 +1758,24 @@ main :: proc() {
 		// too. A no-op for memory documents. Never changes the tab.
 		for d in app.docs {if d != nil {doc_pin_poll(d)}}
 
-		// Autosave the session once input has settled (primary instance only).
-		if owns_store && session_dirty && time.duration_seconds(app_since(last_input)) > 2 {
+		// Autosave the session once input has settled (primary instance only) --
+		// and, while typing never settles, at least every SESSION_SNAPSHOT_MAX_S
+		// after the first unsaved input (review round, HANDOFF §6el): a session of
+		// continuous typing otherwise never snapshots, and a crash or a killed
+		// process loses all of it. The interval stretches to 100x the last
+		// snapshot's own cost, so a forced one never takes more than 1% of the
+		// time (a 128 MB dirty buffer, the backup cap, costs ~100 ms).
+		if session_dirty && !dirty_tracked {
+			dirty_tracked = true
+			dirty_since = app_now()
+		}
+		overdue := time.duration_seconds(app_since(dirty_since)) > max(SESSION_SNAPSHOT_MAX_S, 100 * last_snapshot_s)
+		if owns_store && session_dirty && (time.duration_seconds(app_since(last_input)) > 2 || overdue) {
+			t_snap := time.tick_now()
 			session_save(&app, session_can_sweep)
+			last_snapshot_s = time.duration_seconds(time.tick_since(t_snap))
 			session_dirty = false
+			dirty_tracked = false
 		}
 		when NEWTPAD_TESTS {
 			if g_driver.on {
@@ -1746,6 +1806,9 @@ main :: proc() {
 	perf_mark("exit: loop exited (WM_CLOSE)")
 	// Off screen first, then do the teardown. See window_hide.
 	plat.window_hide(window)
+	// A question still queued (the loop can end without reaching the pump: the GPU
+	// lost, a break) takes its safe answer: none runs on the way out (question.odin).
+	question_drop_all(&app)
 	// The window is going: an open grid cell commits into its buffer so the hot-exit
 	// write below carries it (table_edit_settle). Unconditional -- a window that does
 	// not own the store has nothing to persist to, and the commit costs nothing.
@@ -1899,6 +1962,8 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 	// The find card covers the text it floats over: a right press on it is the
 	// card's (no menu), exactly as a left press is (frame_find_press).
 	if is_text && doc.find.active && ui.find_card_eats(find_card(doc, text, W, find_env(app, doc)).L, mx, my) {overlay = true}
+	// ...and so is the notice card (Hearth batch 7).
+	if nh, _ := ui.notice_hit(notice_layout_for(app, text, W, H), mx, my); nh != .None {overlay = true}
 	route := ctx_press_route(
 		is_text, doc.table, doc.md_mode,
 		filter_list_owns(doc), overlay, window.mouse_down, GUTTER.on && !GUTTER.filter,
@@ -3440,6 +3505,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// the editor, drawn before the menus so the Options menu lies over it.
 	// find_card is its one producer (find.odin); the paint is find_card.odin's.
 	find_card_draw(dl, text, rc.app, doc, window, w)
+	// THE NOTICE CARD (Hearth batch 7, notice.odin): above the footer, under the
+	// menus (a footer flyout opens over it).
+	notice_draw(dl, text, rc.app, window, w, h)
 	menu_draw(dl, text, rc.app, window, w, h)
 
 	// THE FOOTER (Hearth batch 5; footer.odin): one producer, doc_footer_layout,
@@ -3452,6 +3520,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	if rc.app.palette.active {
 		palette_draw(dl, text, rc.app, w, h)
 	}
+	// THE QUESTION DIALOG (Hearth batch 7, question.odin): over everything,
+	// palette included, with its own Scrim -- the window is modal to it.
+	question_draw(dl, text, rc.app, w, h)
 
 	rd.flush(dl)
 	when NEWTPAD_TESTS {g_chrome_runs = dl.runs}
@@ -3602,6 +3673,38 @@ resize_temp_begin :: proc(arena: ^runtime.Arena) -> (a: mem.Allocator, ok: bool)
 
 resize_temp_end :: proc(arena: ^runtime.Arena) {
 	runtime.arena_destroy(arena)
+}
+
+// The longest a dirty session goes without a snapshot while input never pauses
+// for the 2 s debounce. Chosen against the measured cost (questiontest R9: about
+// 0.75 ms per dirty MB in a debug build, ~100 ms at the 128 MB backup cap).
+SESSION_SNAPSHOT_MAX_S :: 10.0
+
+// Logoff / restart / shutdown (WM_QUERYENDSESSION, then WM_ENDSESSION TRUE): the
+// hot-exit snapshot, written synchronously from the window proc. Windows may end the
+// process at any point after the message returns, so the debounced autosave -- up to
+// 2 s behind, or further while typing never pauses -- is not enough. No question is
+// asked and none is dropped: another program can still cancel the logoff, and then
+// the user's question is still there. Its own arena, like on_resize: this can run in
+// the middle of a frame (a modal loop pumps it), and must not touch the frame's.
+End_Session_Ctx :: struct {
+	app:       ^App,
+	owns:      bool, // only the store's owner writes it (main.owns_store)
+	can_sweep: bool,
+}
+
+on_end_session :: proc "contextless" (user: rawptr, ending: bool) {
+	context = diag_context()
+	c := (^End_Session_Ctx)(user)
+	if c == nil || !c.owns {return}
+	arena: runtime.Arena
+	scratch, ok := resize_temp_begin(&arena)
+	if !ok {return}
+	defer resize_temp_end(&arena)
+	context.temp_allocator = scratch
+	app_settle_cell_edits(c.app) // an open grid cell's text is unsaved work too
+	session_save(c.app, c.can_sweep)
+	base.log_info("end session (%s): session snapshot written", "ending" if ending else "query")
 }
 
 // WM_SIZE calls this so the content re-renders live during a resize. It runs from

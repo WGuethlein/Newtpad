@@ -101,7 +101,6 @@ Footer :: struct {
 	msg:      string,
 	msg_x:    f32,
 	warn:     bool,
-	err:      string, // non-empty: the bar IS this, in Danger, and there are no cells
 	revealed: bool,
 	base_y:   f32, // the caption baseline every footer text sits on
 }
@@ -338,13 +337,8 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	m := footer_metrics()
 	F.bar = {0, winh - m.h, winw, m.h}
 	F.base_y = chrome_baseline(text, F.bar.y, m.h, UI_SMALL_PX)
-	// An error takes the whole bar until batch 7 moves it (§6ei's plan): ahead of
-	// the document-kind gate, because an error belongs to the window -- a save
-	// that failed on a tab closed from the Settings page has nowhere else to say so.
-	if app_error_active(app) {
-		F.err = app.notice
-		return
-	}
+	// Errors and notes are the notice card's since Hearth batch 7 (notice.odin);
+	// the bar keeps only "Saved" (spec §11.6: a plain save shows no card).
 	if doc == nil || doc.kind != .Text {return}
 	F.revealed = footer_revealed(app, winh)
 
@@ -364,8 +358,8 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	}
 
 	// ---- the left side ----
-	if app != nil && app.notice_kind == .Success && app_saved_active(app) {
-		add(&cells, &ins, text, {kind = .Saved, label = app.notice, role = .Success}, .Left, false, false)
+	if app != nil && app_saved_active(app) {
+		add(&cells, &ins, text, {kind = .Saved, label = "Saved", role = .Success}, .Left, false, false)
 	}
 	if s := footer_filter_text(doc); s != "" {
 		add(&cells, &ins, text, {kind = .Filter, label = s, role = .Text_Muted, cmd = .Filter_Focus_List}, .Left, false, false)
@@ -659,12 +653,6 @@ footer_focused :: proc(app: ^App, F: ^Footer) -> (^Footer_Cell, int) {
 
 footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, w, h: f32, kbd: bool) {
 	F := doc_footer_layout(app, doc, text, w, h)
-	// An error takes the whole bar, in Danger, until dismissed (until batch 7).
-	if F.err != "" {
-		rd.rect(dl, {pos = {F.bar.x, F.bar.y}, size = {F.bar.w, F.bar.h}, color = g_theme[.Danger]})
-		chrome_text(dl, chrome_text_fit(text, F.err, F.bar.w - sx(20), UI_SMALL_PX), sx(10), F.base_y, UI_SMALL_PX, g_theme[.Bg_Base])
-		return
-	}
 	// No fill and no border (spec §2.1): the footer is the window's own Bg_Base.
 	hc, hseg := footer_cell_at(&F, app.footer.px, app.footer.py)
 	fc: ^Footer_Cell
@@ -709,16 +697,6 @@ footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docume
 		col := g_theme[.Warning] if F.warn else g_theme[.Text_Muted]
 		chrome_text(dl, chrome_text_fit(text, F.msg, F.free.x + F.free.w - F.msg_x - sx(8), UI_SMALL_PX), F.msg_x, F.base_y, UI_SMALL_PX, col)
 	}
-	// The centred transient (.Info): every [BRACKETED CAPS] note, in Warning,
-	// centred but never over the left side or the message run.
-	if app_notice_active(app) {
-		nt := app.notice
-		lo := F.msg_x + (chrome_text_w(text, F.msg, UI_SMALL_PX) + sx(12) if F.msg != "" else 0)
-		room := F.free.x + F.free.w - lo - sx(8)
-		if room > sx(24) {
-			nt = chrome_text_fit(text, nt, room, UI_SMALL_PX)
-			nx := max((w - chrome_text_w(text, nt, UI_SMALL_PX)) * 0.5, lo)
-			chrome_text(dl, nt, f32(int(nx)), F.base_y, UI_SMALL_PX, g_theme[.Warning])
-		}
-	}
+	// (The centred .Info note that lived here is the notice card's since Hearth
+	// batch 7: notice.odin.)
 }
