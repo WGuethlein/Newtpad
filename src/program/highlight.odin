@@ -688,6 +688,12 @@ highlight_row_spans :: proc(doc: ^Document, row_bytes: []u8, state_in: base.Lex_
 		if tok.kind == .None {continue}
 		role, ok := token_role(tok)
 		if !ok {continue} // plain text under this theme (6du)
+		// A log's ERROR / FATAL / CRITICAL level word is drawn in Danger (UI spec
+		// §8). The word is asked of the definition the row tint asks
+		// (logrows.odin); only a level token of the Log type qualifies.
+		if tok.kind == .Keyword && doc.file_type == .Log && tok.start + tok.len <= len(row_bytes) && base.log_word_is_error(row_bytes[tok.start:tok.start + tok.len]) {
+			role = .Danger
+		}
 		out[w] = plat.Text_Span {
 			start = tok.start,
 			len   = tok.len,

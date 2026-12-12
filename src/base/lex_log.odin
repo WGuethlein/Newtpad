@@ -82,7 +82,34 @@ lg_scan_bracketed :: proc(line: []u8) -> int {
 }
 
 @(private = "file")
-LEVEL_WORDS :: []string{"ERROR", "WARNING", "WARN", "INFO", "DEBUG", "TRACE"}
+LEVEL_WORDS :: []string{"ERROR", "WARNING", "WARN", "INFO", "DEBUG", "TRACE", "FATAL", "CRITICAL"}
+
+// The level words that make a line an ERROR line (UI spec §8: the line gets a
+// tint and the word is drawn in the danger colour).
+@(private = "file")
+ERROR_WORDS :: []string{"ERROR", "FATAL", "CRITICAL"}
+
+// Is `word` (a level token's bytes) one of the error levels?
+log_word_is_error :: proc(word: []u8) -> bool {
+	for w in ERROR_WORDS {
+		if string(word) == w {return true}
+	}
+	return false
+}
+
+// A log line's LEVEL TOKEN: the first level word lex_log finds on it (so a
+// word inside a quoted string, or inside a larger word, is not one). ok is true
+// when that token is ERROR, FATAL or CRITICAL. One definition, asked by the
+// row tint and by the token's colour.
+log_error_level :: proc(line: []u8) -> (start, n: int, ok: bool) {
+	toks: [32]Token
+	tn := lex_log(line, toks[:])
+	for t in toks[:tn] {
+		if t.kind != .Keyword {continue}
+		return t.start, t.len, log_word_is_error(line[t.start:t.start + t.len])
+	}
+	return
+}
 
 // Whole-word match of a level keyword at line[i] (line[i] is already known
 // uppercase-alpha), or 0 if none. Checks a word-boundary on both sides, so

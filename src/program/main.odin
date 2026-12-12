@@ -3131,6 +3131,15 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		//
 		// Not in the filter view: its rows are matches from all over the file, so
 		// "the current line" is a row of a list rather than a line of the document.
+		// Log error rows (UI spec §8, Hearth batch 9c): the tint under an ERROR /
+		// FATAL / CRITICAL line, below the current line's tint, the find marks and
+		// the selection. In the filter view too: its rows are still log lines.
+		{
+			logq: [128]plat.Quad
+			if nl := log_error_rects(doc, text, px, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), drawn, logq[:]); nl > 0 {
+				plat.quads_draw(gfx, quad_pipe, logq[:nl])
+			}
+		}
 		if !doc.filter && rc.app.settings.current_line {
 			// Out to the editor pane's right edge, which in Markdown Split is the
 			// divider and not the window -- doc_editor_right is the one producer of
@@ -3282,6 +3291,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	if H_SCROLL > 0 {
 		ctop, cbot := doc_content_box(doc, f32(window.height))
 		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {0, ctop}, size = {GUTTER.clip_x, cbot - ctop}, color = g_theme[.Bg_Base]}})
+		// The log error rows' tint runs from x = 0 too: its left end goes back
+		// first (it is under the current line's), from the same producer.
+		{
+			logq: [128]plat.Quad
+			nl := log_error_rects(doc, text, px, GUTTER.clip_x, drawn, logq[:])
+			if nl > 0 {plat.quads_draw(gfx, quad_pipe, logq[:nl])}
+		}
 		// The current-line tint runs from x = 0 under everything; the strip just
 		// erased its left end, so put that end back. Same producer, clipped to the
 		// strip -- the tint over Bg_Base is exactly what was there before.
