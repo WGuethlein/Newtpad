@@ -203,10 +203,6 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     // The Apps key's verb: opens a menu at the caret, which from the palette
 	     // would be a menu opened where the user is not looking.
 	     .Context_Menu,
-	     // Settings navigation likewise. Settings_Open stays — a real destination.
-	     .Settings_Close, .Settings_Next, .Settings_Prev, .Settings_Toggle, .Settings_Inc, .Settings_Dec,
-	     // Font page navigation; Font_Open stays listed.
-	     .Font_Close, .Font_Next, .Font_Prev, .Font_Inc, .Font_Dec,
 	     // History navigation likewise; History_Open stays.
 	     .History_Close, .History_Next, .History_Prev, .History_Jump,
 	     // Filter_Open supersedes it here: same key, but it opens find first

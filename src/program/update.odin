@@ -366,6 +366,17 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 	u := &app.update
 	if !update_reap(u) {return}
 
+	// The Settings sheet's About page shows the answer in its Updates row.
+	sn := &app.sheet
+	switch u.status {
+	case .Up_To_Date:
+		sn.update_len = len(fmt.bprintf(sn.update_note[:], "Newtpad %s is the latest version.", NEWTPAD_VERSION))
+	case .Newer:
+		sn.update_len = len(fmt.bprintf(sn.update_note[:], "Newtpad %s is available. You are running %s.", string(u.tag[:u.tag_len]), NEWTPAD_VERSION))
+	case .Failed:
+		sn.update_len = len(fmt.bprintf(sn.update_note[:], "Could not check for updates."))
+	case .Idle:
+	}
 	switch u.status {
 	case .Up_To_Date:
 		app_note(app, strings.concatenate({"Newtpad ", NEWTPAD_VERSION, " is the latest version."}, context.temp_allocator))

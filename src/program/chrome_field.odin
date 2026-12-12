@@ -36,6 +36,10 @@ Field_Drag :: enum u8 {
 	Find_Query,
 	Find_Replace,
 	Palette,
+	// The Settings sheet holds the button: its font search field's drag-select
+	// or its scrollbar's thumb (settings_sheet.odin). One member for both --
+	// what the editor needs to know is only that the button is not its.
+	Sheet,
 }
 g_field_drag: Field_Drag
 

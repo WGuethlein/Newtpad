@@ -1622,6 +1622,7 @@ menu_open_target :: proc(app: ^App, items: []Menu_Item, x, y: f32, tg: Menu_Targ
 	app.menu.query_len = 0 // a search box starts empty on every open
 	app.menu.ctx = true
 	app.menu.fly = false // footer_open_flyout sets it after this returns
+	app.menu.sel = false // sheet_select_open sets it after this returns
 	app.menu.ctx_items = items
 	app.menu.ctx_x = x
 	app.menu.ctx_y = y
@@ -1752,6 +1753,13 @@ Menu_State :: struct {
 	fly:       bool,
 	fly_rx:    f32,
 	fly_w:     f32,
+	// A SETTINGS SELECT's panel (Hearth batch 8): this context menu hangs under
+	// the select box it was opened from (ui .Below), as spec §11.2 asks. The box
+	// is kept in window pixels; settings_sheet.odin reopens nothing on a resize --
+	// the sheet's own layout moves, and the panel follows the stored box until
+	// it closes, which is the next click anywhere outside it.
+	sel:       bool,
+	sel_box:   ui.Rect,
 
 	// The column filter dropdown's search box. A fixed buffer, not a [dynamic]u8:
 	// it lives on the App for the life of the process and this is a filter over a
@@ -1908,6 +1916,7 @@ menu_close :: proc(app: ^App) {
 	app.menu.hover = -1
 	app.menu.ctx = false
 	app.menu.fly = false
+	app.menu.sel = false
 	app.menu.ctx_items = nil
 	app.menu.query_len = 0
 	// A drag cannot outlive the list it scrolls. Escape mid-drag would otherwise
@@ -2630,6 +2639,12 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 		in_.anchor = footer_fly_anchor(app.menu.fly_rx, app.menu.fly_w, width, height)
 		in_.fixed_w = sx(FOOTER_FLYOUT_W_96)
 		in_.gap = sx(FOOTER_FLYOUT_GAP_96)
+	} else if app.menu.ctx && app.menu.sel {
+		// A Settings select (spec §11.2): under its box. A long list (the
+		// font families) scrolls past twelve rows, as the column filter does.
+		in_.kind = .Below
+		in_.anchor = app.menu.sel_box
+		in_.cap_h = MENU_MAX_ROWS * MENU_ITEM_H
 	} else if app.menu.ctx {
 		in_.kind = .Point
 		in_.anchor = {app.menu.ctx_x, app.menu.ctx_y, 0, 0}
