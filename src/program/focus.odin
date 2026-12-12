@@ -20,10 +20,14 @@
 // focus_region_set writes each to its own owner.
 //
 // THE RING has one producer, focus_ring: the focused control's rect, taken from
-// that control's own layout producer (title_bar, filter_band, doc_footer_layout).
-// focus_ring_pass draws it, once, and no widget of the main window draws its own.
-// The modal surfaces (the sheet, the question) trap the keyboard themselves and
-// still draw theirs through the same focus_ring_draw.
+// that control's own layout producer (title_bar, filter_band, doc_footer_layout,
+// and for the two modal surfaces sheet_focus_stop over ui.settings_sheet_layout
+// and question_focus_stop over ui.question_layout). focus_ring_pass draws it,
+// once, and no surface draws its own. The Settings sheet and the question trap
+// the keyboard and keep their own state (Sheet_State.focus, Question_State.focus)
+// by the rule above; they are regions (.Sheet, .Question) of the one Focus_Id
+// (focus_id) and their ring is this file's. Until the Hearth owed-items batch
+// each of them drew its own, at fifteen call sites.
 package main
 
 import plat "src:platform"
@@ -37,6 +41,11 @@ Focus_Region :: enum u8 {
 	Find,
 	Band,
 	Footer,
+	// The two MODAL surfaces. They trap the keyboard, so F6 does not reach them
+	// and they are not in FOCUS_ORDER; they are regions so that "where is the
+	// keyboard" has one answer (focus_id) and the ring one producer (focus_ring).
+	Sheet, // the Settings sheet: index = int(Sheet_Ctl), its focused control
+	Question, // the question dialog: index = its focused button
 }
 
 // F6's order.
@@ -58,6 +67,8 @@ Focus_Stop_Kind :: enum u8 {
 	Band_Link,
 	Band_Close,
 	Find, // a control of the find card: index = its place in ui.find_card_stops
+	Sheet, // a control of the Settings sheet: index = int(Sheet_Ctl)
+	Question, // a button of the question dialog: index = the button
 }
 
 // One control that can hold the focus: its rect AS ITS LAYOUT PRODUCED IT, and
@@ -153,12 +164,32 @@ focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
 		return doc.kind == .Text && bh > 0
 	case .Footer:
 		return doc.kind == .Text
+	case .Sheet:
+		return sheet_is_open(app)
+	case .Question:
+		return question_active(app)
 	}
 	return false
 }
 
+// THE KEYBOARD'S PLACE, AS ONE Focus_Id, for every surface that shows a ring:
+// the question (over everything), the Settings sheet, the footer, the title
+// row, the band, a button of the find card. Each surface still OWNS its state
+// (Question_State.focus, Sheet_State.focus, app.footer, App.focus: see the file
+// comment); this reads them into the one vocabulary focus_ring works in.
+// region .None: the keys are in a text (the editor, or a field of the card).
+focus_id :: proc(app: ^App, doc: ^Document) -> Focus_Id {
+	if question_active(app) {return {.Question, app.question.focus}}
+	if sheet_is_open(app) {return {.Sheet, int(app.sheet.focus)}}
+	if app.footer.focus {return {.Footer, int(app.footer.focus_k)}}
+	if focus_chrome(app, doc) {return app.focus}
+	return {}
+}
+
 // Where the keyboard is now.
 focus_current :: proc(app: ^App, doc: ^Document) -> Focus_Region {
+	if question_active(app) {return .Question}
+	if sheet_is_open(app) {return .Sheet}
 	if app.footer.focus {return .Footer}
 	if app.focus.region != .None && focus_region_shown(app, doc, app.focus.region) {return app.focus.region}
 	if doc != nil && doc.kind == .Text && doc.find.active && !find_list_has_keys(doc) {return .Find}
@@ -198,6 +229,7 @@ focus_region_set :: proc(app: ^App, doc: ^Document, r: Focus_Region, t: ^plat.Te
 		app.focus.region = .Band
 	case .Footer:
 		footer_focus_enter(app)
+	case .Sheet, .Question: // modal: they take the keyboard when they open, not from here
 	}
 	if win != nil {win.kbd_nav = true} // a key moved the focus: the ring shows
 }
@@ -303,6 +335,7 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 			return .None
 		}
 		return find_hit_cmd(V, h)
+	case .Sheet, .Question: // their own keys activate them (sheet_key, question_key)
 	}
 	return .None
 }
@@ -311,15 +344,36 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 // vertical bounds of the surface it sits in. ok = false when no control of the
 // main window shows a ring. `kbd` is Window.kbd_nav: the ring is for keyboard
 // focus only, and a pointer press clears it.
-focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool) -> (r: ui.Rect, radius, lo, hi: f32, ok: bool) {
+//
+// `layer` says which surface the ring belongs to, for the draw's order: .None is
+// the main window (under a sheet's or a question's Scrim), .Sheet is over the
+// sheet, .Question over the question. A modal surface's ring is the only ring:
+// the main window's is not drawn under it.
+focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool) -> (r: ui.Rect, radius, lo, hi: f32, ok: bool, layer: Focus_Region) {
 	hi = H
+	// The question's focused button always shows the ring: Enter answers it.
+	if question_active(app) {
+		layer = .Question
+		L, _ := question_layout_for(app, t, W, H)
+		if s, shown := question_focus_stop(app, &L); shown {return s.rect, s.radius, 0, H, true, layer}
+		return
+	}
+	// The sheet's: on keyboard focus only (Sheet_State.kbd, its own flag: a key
+	// sets it, a press clears it).
+	if sheet_is_open(app) {
+		layer = .Sheet
+		if !app.sheet.kbd {return}
+		L, m := sheet_layout_for(app, t, W, H)
+		if s, shown := sheet_focus_stop(app, &L, m); shown {return s.rect, s.radius, 0, H, true, layer}
+		return
+	}
 	if app.footer.focus {
 		if !kbd || doc == nil {return}
 		F := doc_footer_layout(app, doc, t, W, H)
 		c, seg := footer_focused(app, &F)
 		if c == nil {return}
 		r = c.o.segs[seg] if c.nseg > 0 && seg >= 0 else c.o.box
-		return r, sx(6), F.bar.y, H, true
+		return r, sx(6), F.bar.y, H, true, .None
 	}
 	if focus_chrome(app, doc) {
 		stops := focus_stops(app, doc, t, win, W)
@@ -327,29 +381,33 @@ focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 		s := stops[clamp(app.focus.index, 0, len(stops) - 1)]
 		if app.focus.region == .Band {
 			by, bh := filter_banner_band(doc)
-			return s.rect, s.radius, by, by + bh, true
+			return s.rect, s.radius, by, by + bh, true, .None
 		}
 		if app.focus.region == .Find {
 			c := find_card(doc, t, W, find_env(app, doc)).card
-			return s.rect, s.radius, c.y, c.y + c.h, true
+			return s.rect, s.radius, c.y, c.y + c.h, true, .None
 		}
 		B := title_bar(app, win, t, W)
-		return s.rect, s.radius, 0, B.height, true
+		return s.rect, s.radius, 0, B.height, true, .None
 	}
 	// Ctrl+Tab reached a tab by keyboard: the ring is on the active card until
 	// the next press or typed character (the keys stay with the text).
 	if app.kbd_tab_focus {
 		B := title_bar(app, win, t, W)
 		for v in B.views {
-			if v.slot == app.active {return v.card, sx(TAB_RADIUS_96), 0, B.row.h, true}
+			if v.slot == app.active {return v.card, sx(TAB_RADIUS_96), 0, B.row.h, true, .None}
 		}
 	}
 	return
 }
 
-// The one draw of the main window's focus ring.
-focus_ring_pass :: proc(dl: ^rd.Draw_List, app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool) {
-	if r, radius, lo, hi, ok := focus_ring(app, doc, t, win, W, H, kbd); ok {
+// THE ONE DRAW of the focus ring. render_frame calls it once per layer, in
+// paint order (the main window's chrome, then over the sheet, then over the
+// question), and it draws only the ring that belongs to `layer`: there is one
+// ring per frame (focus_ring), drawn once, over the surface it is on. No
+// surface draws its own.
+focus_ring_pass :: proc(dl: ^rd.Draw_List, app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool, layer: Focus_Region = .None) {
+	if r, radius, lo, hi, ok, on := focus_ring(app, doc, t, win, W, H, kbd); ok && on == layer {
 		focus_ring_draw(dl, r.x, r.y, r.w, r.h, radius, lo, hi)
 	}
 }

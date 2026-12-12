@@ -771,8 +771,15 @@ question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32)
 			gw := chrome_text_w(text, lbl[i:i + n], UI_PX, set)
 			rd.rect(dl, {pos = {lx + pre, by + sx(2)}, size = {gw, hairline()}, color = col})
 		}
-		if k == st.focus {focus_ring_draw(dl, b.x, b.y, b.w, b.h, R6)}
 	}
+}
+
+// THE QUESTION'S FOCUSED BUTTON as a Focus_Stop: its rect from the dialog's one
+// layout. focus_ring (focus.odin) asks it; the dialog draws no ring of its own.
+question_focus_stop :: proc(app: ^App, L: ^ui.Question_Layout) -> (s: Focus_Stop, ok: bool) {
+	k := app.question.focus
+	if !L.shown || k < 0 || k >= L.n {return}
+	return {.Question, k, L.buttons[k], sx(6)}, true
 }
 
 // The pointer over the dialog: a hand on a button, the arrow everywhere else

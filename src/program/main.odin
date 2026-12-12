@@ -3555,6 +3555,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// it) drawn over the sheet.
 	if sheet_on {
 		sheet_draw(dl, text, rc.app, w, h)
+		// The sheet's ring: the same producer and the same draw as the main
+		// window's, over the sheet and under a select's panel.
+		focus_ring_pass(dl, rc.app, doc, text, window, w, h, true, .Sheet)
 		menu_draw(dl, text, rc.app, window, w, h)
 	}
 
@@ -3567,6 +3570,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// THE QUESTION DIALOG (Hearth batch 7, question.odin): over everything,
 	// palette included, with its own Scrim -- the window is modal to it.
 	question_draw(dl, text, rc.app, w, h)
+	focus_ring_pass(dl, rc.app, doc, text, window, w, h, true, .Question)
 	// THE TOOLTIP (spec §2.2, tooltip.odin): last, over everything. It is drawn
 	// only while nothing modal is up (tooltip_target).
 	tooltip_draw(dl, text, rc.app, doc, rc.window)
