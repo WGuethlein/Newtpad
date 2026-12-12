@@ -870,14 +870,17 @@ main :: proc() {
 		// Markdown Split it sits at the divider (ed_right), not the window edge, where
 		// the preview's own scrollbar lives. (Otherwise the gutter would be live where
 		// no bar exists — empty buffer, filter view — swallowing last-column clicks.)
-		scrollbar_shown := doc.pt.length > 0 && !doc.filter
-		// In Markdown Split, md_divider_rect's grab band straddles ed_right by
-		// design (the drawn accent line sits centred on it too). Left uncapped,
-		// this check -- tested first -- claimed the left half of that band,
-		// leaving the divider grabbable only on its right half while the drawn
-		// line still looked centred. editor_scrollbar_hit_x cedes the divider's
-		// left half back to it, so the reachable band matches the drawn line.
-		scrollbar_lo, scrollbar_hi := editor_scrollbar_hit_x(doc, ed_right)
+		//
+		// Hearth batch 9c: WHICH bar a press is on is bar_at's answer
+		// (scrollbars.odin), from the lanes ui.scrollbar_layout and
+		// ui.split_layout are given. The pointer shape and the hover colour ask
+		// the same procedure. The rules the comments below record (the divider's
+		// band ceded by the editor's bar, no editor bar in Preview, nothing below
+		// the content box) are in the lanes now.
+		bar_pressed := Bar_Id.None
+		if window.mouse_pressed {
+			bar_pressed = bar_at(doc, &text, f32(window.width), f32(window.height), app.settings.split_frac, char_w, f32(window.mouse_x), f32(window.mouse_y))
+		}
 		// In full Preview there IS no editor pane, so the one bar at the window
 		// edge belongs to the preview and is handled by the branch below. Without
 		// this the same pixels would start a byte-model drag on doc.top, and the
@@ -890,7 +893,7 @@ main :: proc() {
 		// box stopped 12px short of the window edge; §13's cells are flush to it, so
 		// that strip became the `Tab 4` cell's own padding and the error bar's
 		// dismissal target. The scrollbar has never had any business in that row.
-		if scrollbar_shown && doc.md_mode != .Preview && window.mouse_pressed && f32(window.mouse_x) >= scrollbar_lo && f32(window.mouse_x) < scrollbar_hi && window.mouse_y >= i32(CHROME_TOP) && f32(window.mouse_y) < f32(window.height) - doc_bottom_bar_h(doc) {
+		if bar_pressed == .V_Editor {
 			scrollbar_drag = true
 			vscroll_grab = vbar_grab_at(g_vbar_editor, f32(window.mouse_y))
 			window.mouse_pressed = false
@@ -904,7 +907,7 @@ main :: proc() {
 		}
 		// Preview scrollbar, at the window edge. In Split it is the second bar (the
 		// editor's sits at the divider); in Preview it is the only one.
-		if doc.md_mode != .Off && scrollbar_shown && window.mouse_pressed && f32(window.mouse_x) >= f32(window.width) - SCROLLBAR_W && window.mouse_y >= i32(CHROME_TOP) {
+		if bar_pressed == .V_Preview {
 			md_preview_drag = true
 			preview_grab = vbar_grab_at(g_vbar_preview, f32(window.mouse_y))
 			window.mouse_pressed = false
@@ -929,14 +932,16 @@ main :: proc() {
 		// above, though: MD_DIVIDER_W straddles ed_right, and editor_scrollbar_hit_x
 		// already ceded the divider's left half back to it, so the two no longer
 		// compete over the same pixels.
-		{
-			dvr := md_divider_rect(doc, f32(window.width), f32(window.height), app.settings.split_frac)
-			if dvr.size.x > 0 && window.mouse_pressed &&
-			   f32(window.mouse_x) >= dvr.pos.x && f32(window.mouse_x) < dvr.pos.x + dvr.size.x &&
-			   f32(window.mouse_y) >= dvr.pos.y && f32(window.mouse_y) < dvr.pos.y + dvr.size.y {
+		if bar_pressed == .Divider {
+			if window.mouse_count >= 2 {
+				// A double-click puts the divider back in the middle (spec §9.4).
+				app.settings.split_frac = 0.5
+				settings_save(app.settings)
+				window.mouse_down = false
+			} else {
 				divider_drag = true
-				window.mouse_pressed = false
 			}
+			window.mouse_pressed = false
 		}
 		if divider_drag {
 			if window.mouse_down {
@@ -957,16 +962,13 @@ main :: proc() {
 			// Scope the bar to the editor half in Markdown Split (ed_right), so it
 			// doesn't run across the preview pane; full width otherwise.
 			hb := hscrollbar_geo(doc, ed_right, f32(window.height), hm)
-			if hb.shown && window.mouse_pressed &&
-			   f32(window.mouse_y) >= hb.y && f32(window.mouse_y) <= hb.y + hb.h &&
-			   f32(window.mouse_x) >= hb.track_x && f32(window.mouse_x) <= hb.track_x + hb.track_w {
+			if bar_pressed == .H && hb.shown {
 				hscrollbar_drag = true
-				mx := f32(window.mouse_x)
 				// On the thumb: hold it where it was taken. On the bare rail:
 				// half the thumb, which reproduces the centre-on-the-cursor jump
 				// this bar has always made -- once, at the press, instead of on
 				// every frame of the drag.
-				hscroll_grab = (mx - hb.thumb_x) if (mx >= hb.thumb_x && mx < hb.thumb_x + hb.thumb_w) else hb.thumb_w * 0.5
+				hscroll_grab = ui.scrollbar_grab(hb.S, f32(window.mouse_x), hb.thumb_w * 0.5)
 				window.mouse_pressed = false
 			}
 			if hscrollbar_drag {
@@ -977,6 +979,8 @@ main :: proc() {
 				}
 			}
 		}
+		// Which bar is held, for the draw (the dragged colour, the divider's line).
+		g_bar_drag = .V_Editor if scrollbar_drag else .V_Preview if md_preview_drag else .Divider if divider_drag else .H if hscrollbar_drag else .None
 
 		// Ctrl+click a link inside a table cell. Cells sit at arbitrary column x's,
 		// not the uniform text grid, so this uses pixel hit-testing. Runs before the
@@ -1283,7 +1287,7 @@ main :: proc() {
 		{
 			want := plat.Cursor_Kind.Arrow
 			cx, cy := plat.window_cursor_client(window)
-			dvr := md_divider_rect(doc, f32(window.width), f32(window.height), app.settings.split_frac)
+			over_bar := bar_at(doc, &text, f32(window.width), f32(window.height), app.settings.split_frac, char_w, f32(cx), f32(cy))
 			if k, over := question_pointer(&app, &text, f32(window.width), f32(window.height), f32(cx), f32(cy)); over {
 				// The question dialog owns the whole window while it shows.
 				want = k
@@ -1291,7 +1295,7 @@ main :: proc() {
 				// ...and the Settings sheet, below it (a select's panel over the
 				// sheet has rows, which take the arrow like every menu's).
 				want = .Arrow if sheet_menu_open(&app) && menu_dropdown_hit(&text, &app, f32(cx), f32(cy), f32(window.width), f32(window.height)) else k
-			} else if divider_drag || (dvr.size.x > 0 && f32(cx) >= dvr.pos.x && f32(cx) < dvr.pos.x + dvr.size.x && f32(cy) >= dvr.pos.y && f32(cy) < dvr.pos.y + dvr.size.y) {
+			} else if divider_drag || over_bar == .Divider {
 				want = .SizeWE
 			} else if notice_hovered(&app, window, &text) {
 				want = .Arrow
@@ -2336,8 +2340,12 @@ Render_Ctx :: struct {
 // render_frame and the drag hit-test in the main loop, so the drawn track and the
 // clickable track cannot disagree. Shown only in the plain view when a visible
 // line overflows the viewport.
+//
+// Hearth batch 9c: the geometry is ui.scrollbar_layout's (S); the fields below
+// are the same numbers under the names the drag and the tests read. y and h
+// are the THUMB's (what is drawn); the hit area is S.lane.
 Hbar :: struct {
-	shown:                                  bool,
+	using S:                         ui.Scrollbar,
 	track_x, track_w, y, h, thumb_x, thumb_w: f32,
 }
 
@@ -2446,20 +2454,25 @@ hscroll_set :: proc(doc: ^Document, m: Hscroll, pos: int) {
 // takes this number from here rather than restating it. A second copy of `8`
 // would put the reservation and the bar half a pixel apart at 125% and the
 // overlap would come back one DPI scale at a time.
-HSCROLLBAR_H_96 :: f32(8)
-hscrollbar_h :: #force_inline proc() -> f32 {return sx(HSCROLLBAR_H_96)}
+//
+// Hearth batch 9c: the strip is the bar's LANE, 14 (the 8 px thumb, 3 from the
+// bottom edge, and the same 3 above it), which is also its hit area -- so the
+// summary row above it and the bar's own target do not share a pixel.
+hscrollbar_h :: #force_inline proc() -> f32 {return SCROLLBAR_W}
 
 hscrollbar_geo :: proc(doc: ^Document, winw, winh: f32, m: Hscroll) -> (b: Hbar) {
 	if doc == nil || m.kind == .None || m.max <= 0 {return}
-	b.track_x = TEXT_MARGIN_X
-	b.track_w = winw - SCROLLBAR_W - TEXT_MARGIN_X
-	if b.track_w <= sx(30) {return}
-	b.h = hscrollbar_h()
-	b.y = winh - doc_bottom_bar_h(doc) - b.h
+	track_x := TEXT_MARGIN_X
+	track_w := winw - SCROLLBAR_W - TEXT_MARGIN_X
+	if track_w <= sx(30) {return}
+	bot := winh - doc_bottom_bar_h(doc)
 	total := f32(m.max + max(1, m.span)) // full extent in this kind's unit
-	b.thumb_w = max(sx(24), b.track_w * f32(m.span) / total)
-	b.thumb_x = b.track_x + (b.track_w - b.thumb_w) * (f32(m.pos) / f32(m.max))
-	b.shown = true
+	b.S = ui.scrollbar_layout(
+		{horizontal = true, lane = {track_x, bot - hscrollbar_h(), track_w, hscrollbar_h()}, edge = bot, size = f32(m.span) / total, frac = f32(m.pos) / f32(m.max)},
+		scrollbar_metrics(),
+	)
+	b.track_x, b.track_w, b.thumb_x, b.thumb_w = b.track_lo, b.track_len, b.thumb_lo, b.thumb_len
+	b.y, b.h = b.thumb.y, b.thumb.h
 	return
 }
 
@@ -2868,17 +2881,20 @@ scrollbar_track :: proc(doc: ^Document, winh: f32) -> (top, height: f32) {
 // two callers pass their own (doc_draw's for the editor, markdown_draw's for the
 // preview) and this stays one geometry with two inputs rather than two
 // geometries.
+//
+// Hearth batch 9c: the geometry is ui.scrollbar_layout's (S: the lane, the
+// thumb's rect and its run along the axis). The fields below are the same
+// numbers under the names the drag and the tests have always read; vbar_make
+// (scrollbars.odin) fills both.
 Vbar :: struct {
-	shown:                                bool,
+	using S:                              ui.Scrollbar,
 	x, track_y, track_h, thumb_y, thumb_h: f32,
 }
 
 vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, bottom: int, t: ^plat.Text, rows: int) -> (b: Vbar) {
 	if doc == nil || doc.pt.length <= 0 {return}
 	total := f32(doc.pt.length)
-	b.x = x
-	b.track_y, b.track_h = scrollbar_track(doc, winh)
-	b.thumb_h = clamp(f32(bottom - doc.top) / total * b.track_h, sx(24), b.track_h)
+	edge := x + SCROLLBAR_W // `x` is the lane's left, as it always was
 	// The thumb travels the track MINUS its own height, not the whole track --
 	// at the document end its BOTTOM meets the track's bottom, not its top. The
 	// clamp is kept as a belt for the ends, but it is no longer what does the
@@ -2905,16 +2921,10 @@ vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, bottom: int, t: ^plat.Text,
 	// 24px thumb that never grew. table_sort_thumb is doc_scroll_to_fraction's exact
 	// inverse for the same reason the byte pair below are each other's.
 	if frac, size, ok := table_sort_thumb(doc, rows); ok {
-		b.thumb_h = clamp(size * b.track_h, sx(24), b.track_h)
-		b.thumb_y = clamp(b.track_y + frac * max(1, b.track_h - b.thumb_h), b.track_y, b.track_y + b.track_h - b.thumb_h)
-		b.shown = true
-		return
+		return vbar_make(doc, edge, winh, size, frac, true)
 	}
 	max_top := f32(max(1, doc_max_top(doc, t, rows)))
-	travel := max(1, b.track_h - b.thumb_h)
-	b.thumb_y = clamp(b.track_y + f32(doc.top) / max_top * travel, b.track_y, b.track_y + b.track_h - b.thumb_h)
-	b.shown = true
-	return
+	return vbar_make(doc, edge, winh, f32(bottom - doc.top) / total, f32(doc.top) / max_top, true)
 }
 
 // The two vertical bars as they were last DRAWN, written by render_frame and
@@ -2941,8 +2951,7 @@ hscroll_grab: f32
 // right. The difference from before is that it now happens once, at the press,
 // rather than being recomputed from the raw pointer on every frame of the hold.
 vbar_grab_at :: proc(b: Vbar, my: f32) -> f32 {
-	if b.shown && my >= b.thumb_y && my < b.thumb_y + b.thumb_h {return my - b.thumb_y}
-	return 0
+	return ui.scrollbar_grab(b.S, my, 0)
 }
 
 // The fraction of the scrollable range a vertical drag is pointing at.
@@ -2953,7 +2962,7 @@ vbar_grab_at :: proc(b: Vbar, my: f32) -> f32 {
 // preview's, because the two bars now map onto different models and the only
 // thing keeping them honest is that the pointer-to-fraction half is identical.
 vbar_frac_at :: proc(b: Vbar, my, grab: f32) -> f32 {
-	return clamp(((my - grab) - b.track_y) / max(1, b.track_h - b.thumb_h), 0, 1)
+	return ui.scrollbar_frac_at(b.S, my, grab)
 }
 
 // One frame of a vertical scrollbar drag, on the editor's byte model.
@@ -2991,12 +3000,7 @@ vbar_drag_to :: proc(doc: ^Document, t: ^plat.Text, b: Vbar, my, grab: f32, rows
 // collapsing to a stub and popping.
 md_vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, shown_end: int, frac: f32) -> (b: Vbar) {
 	if doc == nil || doc.pt.length <= 0 {return}
-	b.x = x
-	b.track_y, b.track_h = scrollbar_track(doc, winh)
-	b.thumb_h = clamp(f32(shown_end - doc.md_top.block) / f32(doc.pt.length) * b.track_h, sx(24), b.track_h)
-	b.thumb_y = clamp(b.track_y + frac * max(1, b.track_h - b.thumb_h), b.track_y, b.track_y + b.track_h - b.thumb_h)
-	b.shown = true
-	return
+	return vbar_make(doc, x + SCROLLBAR_W, winh, f32(shown_end - doc.md_top.block) / f32(doc.pt.length), frac, false)
 }
 
 // One movement of the preview, and 9.4's write-back to the editor.
@@ -3324,8 +3328,14 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	h := f32(window.height)
 	er := doc_editor_right(doc, w, rc.app.settings.split_frac)
 	total := doc.pt.length
+	// The bar under the pointer, or the one being dragged: bar_at's answer, the
+	// one the press and the pointer shape get (scrollbars.odin).
+	bar_hot := bar_hover(rc.app, doc, text, window, char_w)
+	// The bars as drawn THIS frame: a bar that is not drawn leaves no stale latch.
+	g_vbar_editor, g_vbar_preview = {}, {}
 	if total > 0 && !doc.filter {
 		vb: Vbar
+		vb_id := Bar_Id.V_Editor
 		if doc.kind == .Text && doc.md_mode == .Preview {
 			// Full Preview replaces the editor pane, so the one bar at the window
 			// edge is the PREVIEW's and maps the preview's own pixel range. It goes
@@ -3333,13 +3343,16 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// this mode (the editor branch there is disabled in Preview).
 			vb = md_vscrollbar_geo(doc, er - SCROLLBAR_W, h, shown, md_preview_frac(gfx, text, doc, px, w, h, rc.app.settings.split_frac))
 			g_vbar_preview = vb
+			vb_id = .V_Preview
 		} else {
 			vb = vscrollbar_geo(doc, er - SCROLLBAR_W, h, bottom, text, srows)
 			g_vbar_editor = vb // what the press hit-tests against next frame
 		}
-		sb_h, th, ty := vb.track_h, vb.thumb_h, vb.thumb_y
-		track := plat.Quad{pos = {vb.x, vb.track_y}, size = {SCROLLBAR_TRACK_W, sb_h}, color = g_theme[.Bg_Raised]}
-		// Find-match ticks, drawn BETWEEN the track and the thumb.
+		sb_h := vb.track_h
+		// No track fill (UI spec §8, Hearth batch 9c): the thumb alone, rounded,
+		// from ui.scrollbar_layout's rect.
+		//
+		// Find-match ticks, drawn UNDER the thumb, in the thumb's own columns.
 		//
 		// Under the thumb rather than over it, deliberately. No single colour
 		// reads strongly on both surfaces in Dark -- the track is near-black and
@@ -3357,17 +3370,10 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// open and 4 with it shut, which is what it was before this existed.
 		if mc := find_mark_cap(doc, sb_h); mc > 0 {
 			marks := make([]plat.Quad, mc, context.temp_allocator)
-			nmk, _ := find_mark_rects(doc, er - SCROLLBAR_W, SCROLLBAR_TRACK_W, CHROME_TOP, sb_h, marks)
-			if nmk > 0 {
-				plat.quads_draw(gfx, quad_pipe, []plat.Quad{track})
-				plat.quads_draw(gfx, quad_pipe, marks[:nmk])
-			} else {
-				bars[nb] = track;nb += 1
-			}
-		} else {
-			bars[nb] = track;nb += 1
+			nmk, _ := find_mark_rects(doc, vb.thumb.x, vb.thumb.w, CHROME_TOP, sb_h, marks)
+			if nmk > 0 {plat.quads_draw(gfx, quad_pipe, marks[:nmk])}
 		}
-		bars[nb] = {pos = {er - SCROLLBAR_W, ty}, size = {SCROLLBAR_TRACK_W, th}, color = g_theme[.Scrollbar_Thumb]};nb += 1
+		if vb.shown {bars[nb] = bar_thumb_quad(vb.S, vb_id, bar_hot);nb += 1}
 	}
 	// `rc.caret_on` is the blink phase the frame loop settled before calling here.
 	// A document that draws no caret at all short-circuits on `caret` first, so a
@@ -3393,13 +3399,14 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {er, pvtop}, size = {w - er, pvbot - pvtop}, color = g_theme[.Bg_Base]}})
 		// The visible accent line is thinner than the draggable band; both come from
 		// md_divider_rect so the drawn line always sits exactly where a drag grabs it.
-		dr := md_divider_rect(doc, w, h, rc.app.settings.split_frac)
-		line_w := hairline()
 		// Border_Subtle, not Border_Strong: UI spec §9.4 names it, and the divider
 		// is a seam between two halves of one document rather than an edge between
 		// two surfaces. Border_Strong is what the table header's rule and the menu
 		// borders use, and at that weight the split reads as two windows.
-		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {dr.pos.x + dr.size.x * 0.5 - line_w * 0.5, dr.pos.y}, size = {line_w, dr.size.y}, color = g_theme[.Border_Subtle]}})
+		// Hovered or dragged it IS 2 px Border_Strong (§9.4, Hearth batch 9c): the
+		// line from ui.split_layout, the producer of the band a press grabs.
+		div_hot := bar_hot == .Divider
+		plat.quads_draw(gfx, quad_pipe, []plat.Quad{split_line_quad(md_split(doc, w, h, rc.app.settings.split_frac, div_hot), div_hot)})
 		// The preview draws from its OWN pixel anchor (doc.md_top), which the
 		// frame's sync has already mapped onto doc.top by block. Pane box from
 		// md_pane_box, the producer the link pass reads too.
@@ -3426,14 +3433,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			if total > 0 {
 				pvb := md_vscrollbar_geo(doc, w - SCROLLBAR_W, h, pv_shown, md_preview_frac(gfx, text, doc, px, w, h, rc.app.settings.split_frac))
 				g_vbar_preview = pvb
-				plat.quads_draw(
-					gfx,
-					quad_pipe,
-					[]plat.Quad {
-						{pos = {pvb.x, pvb.track_y}, size = {SCROLLBAR_TRACK_W, pvb.track_h}, color = g_theme[.Bg_Raised]},
-						{pos = {pvb.x, pvb.thumb_y}, size = {SCROLLBAR_TRACK_W, pvb.thumb_h}, color = g_theme[.Scrollbar_Thumb]},
-					},
-				)
+				if pvb.shown {plat.quads_draw(gfx, quad_pipe, []plat.Quad{bar_thumb_quad(pvb.S, .V_Preview, bar_hot)})}
 			}
 		}
 	}
@@ -3478,14 +3478,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// Horizontal scrollbar: cells in the text view, columns in the grid, hidden
 	// where the content lays out to fit. hscroll_model is the one authority.
 	if hb := hscrollbar_geo(doc, er, h, hscroll_model(doc, text, er, char_w)); hb.shown {
-		plat.quads_draw(
-			gfx,
-			quad_pipe,
-			[]plat.Quad {
-				{pos = {hb.track_x, hb.y}, size = {hb.track_w, hb.h}, color = g_theme[.Bg_Raised]},
-				{pos = {hb.thumb_x, hb.y}, size = {hb.thumb_w, hb.h}, color = g_theme[.Text_Muted]},
-			},
-		)
+		plat.quads_draw(gfx, quad_pipe, []plat.Quad{bar_thumb_quad(hb.S, .H, bar_hot)})
 	}
 
 	// Everything from here to the present is CHROME, and it draws through one

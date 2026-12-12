@@ -51039,6 +51039,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "tooltiptest" {
 			return mode_done("tooltiptest", tooltip_test())
 		}
+		// The scrollbars and the Split divider, drawn against clickable (Hearth
+		// batch 9c; test_bars.odin).
+		if os.args[1] == "bartest" {
+			return mode_done("bartest", bar_test())
+		}
 		// The empty tab's hint line (Hearth batch 9b; test_emptyhint.odin).
 		if os.args[1] == "emptyhinttest" {
 			return mode_done("emptyhinttest", empty_hint_test())

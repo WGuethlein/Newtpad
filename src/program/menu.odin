@@ -2666,7 +2666,11 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 		for o, k in P.rows {L.rows[k] = {i = o.i, y = o.r.y, h = o.r.h}}
 		if P.vbar.shown {
 			b := P.vbar
-			L.vbar = {shown = true, x = b.x, track_y = b.track_y, track_h = b.track_h, thumb_y = b.thumb_y, thumb_h = b.thumb_h}
+			// The menu panel's bar has its own producer (ui.menu_panel_layout). The
+			// drag reads the thumb's run along the axis through vbar_grab_at /
+			// vbar_frac_at, which since Hearth batch 9c read Vbar.S: both are set.
+			L.vbar = {x = b.x, track_y = b.track_y, track_h = b.track_h, thumb_y = b.thumb_y, thumb_h = b.thumb_h}
+			L.vbar.S = {shown = true, track_lo = b.track_y, track_len = b.track_h, thumb_lo = b.thumb_y, thumb_len = b.thumb_h}
 			L.lane = b.lane_w
 		}
 		C.n = lv + 1
