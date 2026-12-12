@@ -606,9 +606,14 @@ main :: proc() {
 			}
 			if app.palette.active {
 				palette_input_rune(&app, window.chars[i])
-			} else if app.footer.focus {
-				// The footer has the keyboard (F6): it is not a field, and a
-				// character typed at it must not edit the text behind it.
+			} else if app.footer.focus || focus_chrome(&app, doc) {
+				// The footer, the title row or the band has the keyboard (F6): none
+				// is a field, and a character typed at it must not edit the text
+				// behind it. Space opens the focused control, as Enter does (§18.2;
+				// VK_SPACE has no Key, so it arrives here and not as a chord).
+				if window.chars[i] == ' ' {
+					doc = frame_command(.Footer_Activate if app.footer.focus else .Region_Activate, {}, &app, window, &text, srows)
+				}
 			} else if doc.find.active {
 				find_input_rune(doc, window.chars[i])
 			} else if doc_read_only_view(doc) {
@@ -734,7 +739,7 @@ main :: proc() {
 		// A press anywhere gives the keyboard back from the footer; a press on a
 		// footer cell runs the cell below, as a click and not as keyboard focus.
 		// (A right press does the same in frame_context_press, its one reader.)
-		if window.mouse_pressed {app.footer.focus = false}
+		if window.mouse_pressed {app.footer.focus, app.focus = false, {}}
 		// A press in the QUERY FIELD places the caret (Hearth batch 2), and holding
 		// the button drag-selects. Ahead of palette_click, which would swallow it
 		// as "inside the box, not a row"; mouse_down is kept so the drag can run.
@@ -1947,7 +1952,7 @@ ctx_press_route :: proc(
 frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, char_w: f32, drawn, trows: int) {
 	if !window.mouse_right_pressed {return}
 	window.mouse_right_pressed = false
-	app.footer.focus = false // any press gives the keyboard back from the footer
+	app.footer.focus, app.focus = false, {} // any press gives the keyboard back from the footer and the title row
 	if doc == nil {return}
 	mx, my := f32(window.mouse_x), f32(window.mouse_y)
 	W, H := f32(window.width), f32(window.height)
@@ -3507,7 +3512,10 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 
 	// THE FOOTER (Hearth batch 5; footer.odin): one producer, doc_footer_layout,
 	// read by this draw, the click, the pointer cursor, the keyboard and the driver.
-	footer_draw(dl, text, rc.app, doc, w, h, rc.window != nil && rc.window.kbd_nav)
+	footer_draw(dl, text, rc.app, doc, w, h)
+	// THE FOCUS RING (spec §18.2, focus.odin): one draw for the title row, the
+	// band and the footer, from the focused control's own layout rect.
+	focus_ring_pass(dl, rc.app, doc, text, window, w, h, rc.window != nil && rc.window.kbd_nav)
 
 	// THE SETTINGS SHEET (Hearth batch 8, settings_sheet.odin): its Scrim over
 	// the footer too, and a select's panel (the only menu that can be open under

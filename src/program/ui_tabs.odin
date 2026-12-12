@@ -64,12 +64,13 @@ CAPTION_GLYPH_96 :: f32(10)
 // The drag distance that makes a held tab a reorder (UI spec §4.4).
 TAB_DRAG_THRESHOLD_96 :: f32(4)
 
-// The keyboard focus ring: 2px in Focus_Ring, 1px outside the element, matching
-// its radius. UI spec 18 asks for "one implementation, everywhere… drawn as one
-// SDF instance with an annular parameter". It was four edge quads until Hearth
-// batch 1 added Quad.stroke; it is that one instance now.
+// The keyboard focus ring: 2px in Focus_Ring, 2px outside the element, its
+// radius + 2 (UI spec §18.2; the offset was 1px until Hearth batch 9b). "One
+// implementation, everywhere… drawn as one SDF instance with an annular
+// parameter". It was four edge quads until Hearth batch 1 added Quad.stroke; it
+// is that one instance now. focus_ring_rect (focus.odin) is its geometry.
 //
-// Drawn OUTSIDE the element (spec's 1px offset), so it never eats into the
+// Drawn OUTSIDE the element, so it never eats into the
 // element's own content box and cannot shift what is inside it.
 // `bound_lo`/`bound_hi` clamp the ring vertically to the surface it sits in.
 //
@@ -80,20 +81,11 @@ TAB_DRAG_THRESHOLD_96 :: f32(4)
 // took it for a highlighting bug, which is a fair reading of an accent line
 // appearing where nothing was focused.
 focus_ring_draw :: proc(dl: ^rd.Draw_List, x, y, w, h, radius: f32, bound_lo: f32 = 0, bound_hi: f32 = 1e9) {
-	t := max(1, sx(2)) // 2px, and never scaled away
-	o := hairline() // the 1px offset
-	col := g_theme[.Focus_Ring]
-	rx, ry := x - o - t, y - o - t
-	rw, rh := w + 2 * (o + t), h + 2 * (o + t)
-	if ry < bound_lo {
-		rh -= bound_lo - ry
-		ry = bound_lo
-	}
-	if ry + rh > bound_hi {rh = bound_hi - ry}
-	if rh <= 2 * t {return} // nothing left to ring
+	r, t, rad, ok := focus_ring_rect(x, y, w, h, radius, bound_lo, bound_hi)
+	if !ok {return}
 	// ONE instance since Hearth batch 1: the rect pipeline's stroke term draws
 	// the ring (UI spec §18.2, §19.1), where it used to take four edge quads.
-	rd.rect(dl, {pos = {rx, ry}, size = {rw, rh}, color = col, radius = {radius, radius, radius, radius}, stroke = t})
+	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Focus_Ring], radius = {rad, rad, rad, rad}, stroke = t})
 }
 
 // The row's sizes at this window's DPI. The caption buttons' width is the
@@ -648,9 +640,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		} else if hovered {
 			rrect(dl, c, g_theme[.Bg_Hover], R_TAB)
 		}
-		if active && app.kbd_tab_focus {
-			focus_ring_draw(dl, c.x, c.y, c.w, c.h, R_TAB, 0, B.row.h)
-		}
+		// (The keyboard ring on a card is focus_ring_pass's, not this draw's.)
 		// Text_Secondary for the inactive label, NOT Text_Dim. Text_Dim is the
 		// disabled-only tier, and an inactive tab is not disabled: it is a document
 		// you can click, carrying the filename you are looking for.

@@ -29,6 +29,10 @@ Ctx :: enum u8 {
 	// The footer has the keyboard (F6; footer.odin): Left/Right move between its
 	// cells, Enter opens one, Esc or F6 gives the keyboard back.
 	Footer,
+	// The title row or the band has the keyboard (F6; focus.odin, spec §18.2):
+	// Tab and the arrows move between its controls, Enter opens one, Esc gives the
+	// keyboard back. Last, so no existing context changes value.
+	Region,
 }
 
 Command_Id :: enum u8 {
@@ -284,6 +288,12 @@ Command_Id :: enum u8 {
 	Footer_Next,
 	Footer_Activate,
 	Footer_Leave,
+	// Hearth batch 9b: keyboard focus regions (focus.odin, UI spec §18.2).
+	Region_Next, // F6; Shift+F6 goes back (shift is read in the action)
+	Region_Leave,
+	Region_Item_Prev,
+	Region_Item_Next,
+	Region_Activate,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -504,6 +514,11 @@ command_table := [Command_Id]Command {
 	.Footer_Next              = {"Status Bar: Next Item", "View", .Active},
 	.Footer_Activate          = {"Status Bar: Open Item", "View", .Active},
 	.Footer_Leave             = {"Status Bar: Back to the Text", "View", .Active},
+	.Region_Next              = {"Focus the Next Part of the Window", "View", .Active},
+	.Region_Leave             = {"Focus: Back to the Text", "View", .Active},
+	.Region_Item_Prev         = {"Focus: Previous Item", "View", .Active},
+	.Region_Item_Next         = {"Focus: Next Item", "View", .Active},
+	.Region_Activate          = {"Focus: Open Item", "View", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl) within a context; shift is a
@@ -704,13 +719,24 @@ default_bindings := []Binding {
 	// --- the footer (Hearth batch 5) ---
 	// F6 takes the keyboard to the footer and back (spec §18.2's region cycle,
 	// with the footer as the one region this batch adds).
-	{.F6, false, false, .Editor, .Footer_Focus},
-	{.F6, false, false, .Find, .Footer_Focus},
-	{.F6, false, false, .Footer, .Footer_Leave},
 	{.Escape, false, false, .Footer, .Footer_Leave},
 	{.Left, false, false, .Footer, .Footer_Prev},
 	{.Right, false, false, .Footer, .Footer_Next},
+	{.Tab, false, false, .Footer, .Footer_Next}, // Shift+Tab goes back (shift read in the action)
 	{.Enter, false, false, .Footer, .Footer_Activate},
+	// --- focus regions (Hearth batch 9b, UI spec §18.2) ---
+	// F6 walks title row -> editor -> find card -> band -> footer; Shift+F6 walks
+	// back (shift read in the action, as F2 / Shift+F2). It was the footer's own
+	// toggle from batch 5 until this batch. .Filter_List reaches the .Find row.
+	{.F6, false, false, .Editor, .Region_Next},
+	{.F6, false, false, .Find, .Region_Next},
+	{.F6, false, false, .Footer, .Region_Next},
+	{.F6, false, false, .Region, .Region_Next},
+	{.Escape, false, false, .Region, .Region_Leave},
+	{.Left, false, false, .Region, .Region_Item_Prev},
+	{.Right, false, false, .Region, .Region_Item_Next},
+	{.Tab, false, false, .Region, .Region_Item_Next}, // Shift+Tab goes back
+	{.Enter, false, false, .Region, .Region_Activate},
 }
 
 // Human-readable chord for a command, e.g. "Ctrl+S", or "" if unbound. The first
@@ -1196,7 +1222,7 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> Command_Id {
 	}
 	// The footer is not a field: a modified chord (Ctrl+S, Ctrl+Tab) still works
 	// from it, and the unmodified keys it does not use reach nothing.
-	if ctx == .Footer && (ctrl || alt) {
+	if (ctx == .Footer || ctx == .Region) && (ctrl || alt) {
 		return lookup_binding(key, ctrl, alt, .Editor)
 	}
 	// The history panel is a side panel, not a mode: it owns only its navigation
@@ -1321,6 +1347,11 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 		// Below the menu and the palette: a flyout opened from the footer has the
 		// keys while it is open, and Esc there hands them back here.
 		ctx = .Footer
+	} else if focus_chrome(app, app_active(app)) {
+		// The title row or the band (F6): below the menu and the palette for the
+		// same reason, so a menu opened from a focused title hands the keys back
+		// to that title when it closes (spec §18.2).
+		ctx = .Region
 	} else if ad := app_active(app); ad.find.active {
 		ctx = .Find
 		// The list has the keyboard: fsel.focus, and only while it actually owns
@@ -1992,6 +2023,10 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// Hearth batch 5's footer: its focus, and a setting (the tab size). What a
 	// footer cell runs goes through its own command's class (command_dispatch).
 	case .Tab_Width_Set, .Footer_Focus, .Footer_Prev, .Footer_Next, .Footer_Activate, .Footer_Leave:
+		return .Pass
+	// The focus regions: who has the keyboard. What a focused control runs goes
+	// through its own command's class (command_dispatch).
+	case .Region_Next, .Region_Leave, .Region_Item_Prev, .Region_Item_Next, .Region_Activate:
 		return .Pass
 	// The grid's, guarded on doc.table (inert while the filter list owns a text view).
 	case .Table_Sort_Asc, .Table_Sort_Desc, .Table_Sort_Then_Asc, .Table_Sort_Then_Desc, .Table_Sort_Remove, .Table_Sort_Clear,
@@ -3037,14 +3072,27 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if rc := active_render_ctx; rc != nil {settings_apply(rc)}
 		settings_save(app.settings)
 	case .Footer_Focus:
-		if doc != nil && doc.kind == .Text {footer_focus_enter(app)}
+		if doc != nil && doc.kind == .Text {focus_region_set(app, doc, .Footer, t, w)}
 	case .Footer_Leave:
 		footer_focus_leave(app)
+	case .Region_Next:
+		if w != nil {focus_cycle(app, doc, t, w, -1 if ev.shift else 1)}
+	case .Region_Leave:
+		app.focus = {}
+	case .Region_Item_Prev, .Region_Item_Next:
+		if w == nil {break}
+		back := cmd == .Region_Item_Prev || (ev.key == .Tab && ev.shift)
+		focus_step(app, doc, t, w, -1 if back else 1)
+	case .Region_Activate:
+		if w == nil {break}
+		if next := focus_activate(app, doc, t, w); next != .None {
+			command_dispatch(next, {}, app, w, t, rows)
+		}
 	case .Footer_Prev, .Footer_Next, .Footer_Activate:
 		if doc == nil || w == nil {break}
 		F := doc_footer_layout(app, doc, t, f32(w.width), f32(w.height))
 		if cmd != .Footer_Activate {
-			footer_focus_step(app, &F, -1 if cmd == .Footer_Prev else 1)
+			footer_focus_step(app, &F, -1 if cmd == .Footer_Prev || (ev.key == .Tab && ev.shift) else 1)
 			break
 		}
 		c, seg := footer_focused(app, &F)

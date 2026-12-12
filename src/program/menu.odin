@@ -1499,6 +1499,10 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 	if !command_keeps_menu_open(it.cmd) {menu_close(app)}
 	app.menu.ctx_payload = it.payload
 	if it.cmd == .None {return}
+	// A command picked off a menu that a focused title opened: the keys go where
+	// the command leaves them (the text, a new tab), not back to the title row.
+	// Esc out of the menu runs nothing and keeps the title's focus (§18.2).
+	if it.cmd != .Menu_Sub && !command_keeps_menu_open(it.cmd) {app.focus = {}}
 	if from_ctx && command_table[it.cmd].target == .Active && menu_surface_on_doc(app.menu.target.surface) {
 		// "Name the word" (spec §6.5): with no selection, Find and Show only
 		// matching lines act on the word their label names -- the target's

@@ -51031,6 +51031,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "lineicontest" {
 			return mode_done("lineicontest", icon_test())
 		}
+		// Keyboard focus regions and the one ring (Hearth batch 9b; test_focus.odin).
+		if os.args[1] == "focustest" {
+			return mode_done("focustest", focus_test())
+		}
 		if os.args[1] == "metricstest" {
 			bad := 0
 			mt_chk :: proc(bad: ^int, ok: bool, label: string) {
