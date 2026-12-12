@@ -214,6 +214,8 @@ when NEWTPAD_TESTS {
 			return win.VK_APPS
 		case .Slash:
 			return win.VK_OEM_2
+		case .Comma:
+			return win.VK_OEM_COMMA
 		}
 		return 0
 	}
@@ -336,6 +338,10 @@ when NEWTPAD_TESTS {
 			if ctrl {return 0x1F, false} // Ctrl+/ raises US (0x1F), dropped by r >= 32
 			if alt {return '/', true}
 			return '?' if shift else '/', false
+		case .Comma:
+			if ctrl {return 0, false}
+			if alt {return ',', true}
+			return '<' if shift else ',', false
 		case .None, .Left, .Right, .Up, .Down, .Home, .End, .Page_Up, .Page_Down, .Delete, .F1 ..= .F12, .Apps:
 		}
 		return 0, false

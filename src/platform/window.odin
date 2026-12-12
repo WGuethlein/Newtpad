@@ -326,6 +326,8 @@ Key :: enum u16 {
 	// where VK_OEM_2 is another character the chord follows the key, not the
 	// character, as VS Code's does.
 	Slash,
+	// The ,< key (VK_OEM_COMMA), for Ctrl+, (Settings, spec §11.1). Last, as above.
+	Comma,
 }
 
 // Chords the OS owns, which must reach DefWindowProc instead of the key queue.
@@ -433,6 +435,8 @@ vk_to_key :: proc "contextless" (vk: win.WPARAM) -> Key {
 		return .Apps
 	case win.VK_OEM_2, win.VK_DIVIDE:
 		return .Slash
+	case win.VK_OEM_COMMA:
+		return .Comma
 	}
 	if vk >= win.WPARAM('A') && vk <= win.WPARAM('Z') {
 		return Key(u16(Key.A) + u16(vk - win.WPARAM('A')))
