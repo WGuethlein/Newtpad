@@ -7476,10 +7476,8 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, ytop}, size = {w, ad.h}, color = pal.table_zebra}})
 		}
 	}
-	if qp != nil && blk_start >= 0 {
-		md_draw_selection(gfx, qp, doc, lay, cx, ytop, ad, blk_start)
-	}
-	// PAIRING GUARD (2026-07-29 review, F4). The kinds that `return` inside the
+	// (The selection itself is painted further down, AFTER every background this
+	// block owns -- see the call above shaped_draw.)	// PAIRING GUARD (2026-07-29 review, F4). The kinds that `return` inside the
 	// switch below must be EXACTLY the kinds md_kind_lines calls indivisible, and
 	// the kinds that fall through to shaped_draw (below the switch) must be
 	// exactly the ones it calls divisible -- two hand-written expressions of the
@@ -7678,6 +7676,16 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			pad := lay.shape[b.span].pad_l
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {bx - pad, by}, size = {b.w + pad * 2, b.h}, color = pal.code_bg, radius = {r, r, r, r}}})
 		}
+	}
+	// THE SELECTION, over every background of this block and under its glyphs.
+	// It used to be painted first, under everything -- and Selection_Doc is
+	// opaque, so the fence body's code_bg band, the math and embed cards and the
+	// inline-code chip each painted over it: a selection from a heading across a
+	// code block lit the heading and the line after and left the code dark, while
+	// Ctrl+C copied the code (§6en). Only the glyphs and the hairline decorations
+	// below (underline, strike, rule) go on top of it.
+	if qp != nil && blk_start >= 0 {
+		md_draw_selection(gfx, qp, doc, lay, cx, ytop, ad, blk_start)
 	}
 	colors := make([][4]f32, len(lay.spans), context.temp_allocator)
 	for s, i in lay.spans {colors[i] = s.color}

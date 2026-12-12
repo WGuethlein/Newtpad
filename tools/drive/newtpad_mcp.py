@@ -57,13 +57,14 @@ TOOLS = [
      "description": "Type text (one character per frame unless burst).",
      "inputSchema": _obj({"ns": NS, "text": {"type": "string"}, "burst": {"type": "boolean", "default": False}}, ["text"])},
     {"name": "newtpad_mouse",
-     "description": "Mouse through the real frame loop: op move|press|release|click|drag|wheel at x/y (client px) or on a widget name from newtpad_layout. click takes clicks 1-3; drag takes to [x,y] or to_on and steps; wheel takes dy (+ = up) / dx; click/drag/wheel take mods. Caption and border presses are refused.",
+     "description": "Mouse through the real frame loop: op move|press|release|click|drag|wheel at x/y (client px) or on a widget name from newtpad_layout. click takes clicks 1-3 and hold (frames the button stays down after the press frame; default 1, like a real mouse; 0 = released before the next frame); drag takes to [x,y] or to_on and steps; wheel takes dy (+ = up) / dx; click/drag/wheel take mods. Caption and border presses are refused.",
      "inputSchema": _obj({"ns": NS,
                           "op": {"type": "string", "enum": ["move", "press", "release", "click", "drag", "wheel"]},
                           "x": {"type": "integer"}, "y": {"type": "integer"},
                           "on": {"type": "string"},
                           "button": {"type": "string", "enum": ["left", "right", "middle"]},
                           "clicks": {"type": "integer", "minimum": 1, "maximum": 3},
+                          "hold": {"type": "integer", "minimum": 0, "maximum": 120},
                           "mods": {"type": "array", "items": {"type": "string", "enum": ["ctrl", "shift", "alt"]}},
                           "to": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
                           "to_on": {"type": "string"},
@@ -163,7 +164,7 @@ def call_tool(name, args):
     if name == "newtpad_type":
         return _text(nd.send(_ns(args), "type", **_pick(args, "text", "burst")))
     if name == "newtpad_mouse":
-        kw = _pick(args, "op", "x", "y", "on", "button", "clicks", "mods", "to", "to_on", "steps", "dy", "dx")
+        kw = _pick(args, "op", "x", "y", "on", "button", "clicks", "hold", "mods", "to", "to_on", "steps", "dy", "dx")
         return _text(nd.send(_ns(args), "mouse", **kw))
     if name == "newtpad_state":
         return _text(nd.send(_ns(args), "state", **_pick(args, "sections")))

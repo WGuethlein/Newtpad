@@ -3673,6 +3673,178 @@ when NEWTPAD_TESTS {
 		}
 	}
 
+	// THE SELECTION IS VISIBLE ON EVERY BLOCK KIND (§6en, the owner's "copying a
+	// code block still does not work"). The copy had the code; the frame did not
+	// show it selected, because md_block_draw painted the selection FIRST and the
+	// fence body's opaque code_bg band went over it (so did the math and embed
+	// cards and the inline-code chip). So this reads the PIXELS of a real frame:
+	// per block kind, in Preview and Split, dark and light, for Select All, a
+	// selection from the heading across a fenced block to the line after, and one
+	// inside a fence -- the selected blocks show Selection_Doc and the copy holds
+	// their text; with no selection none does (the control that keeps a colour
+	// coincidence from passing it).
+	@(private = "file")
+	md_sel_visible_part :: proc(bad: ^int) {
+		fmt.println("-- the selection is visible on every block kind (pixels) --")
+		W, H :: 1280, 1500
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "mdseldragtest") {
+			li_chk(bad, false, "an offscreen device came up for the pixel part")
+			return
+		}
+		defer headless_gpu_destroy(&h)
+		src :=
+			"---\ntitle: Piece tree notes\ntags: buffer\n---\n" +
+			"## Text buffer: the piece tree\n\n" +
+			"Some intro text before the block.\n\n" +
+			"```csharp\nConsole.Write(\"Hello World\")\nvar x = 1;\n```\n\n" +
+			"*⚠ This line is in italics and starts with a warning sign.*\n\n" +
+			"- first bullet\n- second bullet\n\n" +
+			"```\nplain fence no language\nsecond plain line\n```\n\n" +
+			"    indented code block line one\n    indented code block line two\n\n" +
+			"> [!note] A callout\n> callout body text\n\n" +
+			"| a | b |\n|---|---|\n| 1 | 2 |\n\n" +
+			"Inline `code span` here.\n\n" +
+			"$$\nx^2 + y^2\n$$\n\n" +
+			"```mermaid\ngraph TD\n  A --> B\n```\n\n" +
+			"![[nowhere-note]]\n\n" +
+			"The last paragraph.\n"
+		Target :: struct {
+			name:   string,
+			lo, hi: string, // the block lies in [index(lo), index(hi))
+			copy:   string, // what the copy of a selection over it must hold
+		}
+		targets := [?]Target {
+			{"properties", "---\ntitle", "## Text", "Piece tree notes"},
+			{"heading", "## Text", "Some intro", "Text buffer: the piece tree"},
+			{"fence csharp", "Console.Write", "```\n\n*", "Console.Write(\"Hello World\")\nvar x = 1;"},
+			{"italic warning line", "*⚠", "- first", "This line is in italics"},
+			{"list", "- first", "```\nplain", "second bullet"},
+			{"fence plain", "plain fence", "```\n\n    ", "plain fence no language\nsecond plain line"},
+			{"indented block", "    indented", "> [!note]", "indented code block line two"},
+			{"callout", "> [!note]", "| a |", "callout body text"},
+			{"table", "| a |", "Inline `", "1"},
+			{"inline code", "Inline `", "$$", "code span"},
+			{"math", "$$", "```mermaid", "x^2"},
+			{"mermaid", "```mermaid", "![[", "graph TD"},
+			{"embed", "![[", "The last", ""},
+		}
+		within :: proc(p: Md_Pos, lo, hi: int) -> bool {return p.block >= lo && p.block < hi}
+		frame :: proc(rc: ^Render_Ctx, h: ^Headless_Gpu) -> []u8 {
+			render_frame(rc, false)
+			render_frame(rc, false)
+			buf, _ := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+			return buf
+		}
+		count_sel :: proc(buf: []u8, w: int, x0, x1: f32, ys: []int) -> int {
+			want := g_theme[.Selection_Doc]
+			wr, wg, wb := int(want.r * 255 + 0.5), int(want.g * 255 + 0.5), int(want.b * 255 + 0.5)
+			n := 0
+			for y in ys {
+				for x in int(x0) ..< int(x1) {
+					i := (y * w + x) * 4
+					if abs(int(buf[i + 2]) - wr) <= 2 && abs(int(buf[i + 1]) - wg) <= 2 && abs(int(buf[i]) - wb) <= 2 {n += 1}
+				}
+			}
+			return n
+		}
+		old_theme := g_theme
+		defer g_theme = old_theme
+		for theme_name in ([]string{"dark", "light"}) {
+			for mode in ([]Md_Mode{.Preview, .Split}) {
+				free_all(context.temp_allocator)
+				g_theme = theme_dark() if theme_name == "dark" else theme_light()
+				app: App
+				menu_init(&app.menu)
+				app.settings = settings_default()
+				defer app_destroy(&app)
+				c := make([]u8, len(src))
+				copy(c, transmute([]u8)src)
+				d := new(Document)
+				d^ = doc_from_content(c, "vis.md", .UTF8)
+				d.modified = false
+				d.md_mode = mode
+				app_activate(&app, app_add(&app, d))
+				rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
+				active_render_ctx = &rc
+				defer active_render_ctx = nil
+				BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+				metrics_recompute(&rc)
+				split := app.settings.split_frac
+				render_frame(&rc, false)
+				px := rc.px
+				x0, x1, ytop, ybot, box_ok := md_pane_box(d, f32(W), f32(H), split)
+				lab := fmt.tprintf("%s, %v", theme_name, mode)
+				li_chk(bad, box_ok, fmt.tprintf("%s: the preview pane has a box", lab))
+				if !box_ok {continue}
+				// Each target's pixel rows, from the hit-test (one producer of where a
+				// block is), probed at a third of the column.
+				rows := make([][dynamic]int, len(targets), context.temp_allocator)
+				for k in 0 ..< len(targets) {rows[k] = make([dynamic]int, context.temp_allocator)}
+				for y := int(ytop); y < int(ybot); y += 1 {
+					p, ok := md_preview_pos_at(&h.gfx, &h.text, d, px, f32(W), f32(H), split, x0 + (x1 - x0) * 0.3, f32(y))
+					if !ok {continue}
+					for t, k in targets {
+						if within(p, strings.index(src, t.lo), strings.index(src, t.hi)) {append(&rows[k], y)}
+					}
+				}
+				on_screen := true
+				for t, k in targets {
+					if len(rows[k]) == 0 {on_screen = false;li_chk(bad, false, fmt.tprintf("%s: fixture: %s is on screen", lab, t.name))}
+				}
+				if !on_screen {continue}
+				// The control: no selection, no Selection_Doc pixels anywhere.
+				md_sel_clear(d)
+				buf := frame(&rc, &h)
+				// (Per block: a block may draw something near the selection colour of
+				// its own -- the claim is that a selection ADDS it.)
+				ctl := make([]int, len(targets), context.temp_allocator)
+				for _, k in targets {ctl[k] = count_sel(buf, W, x0, x1, rows[k][:])}
+				pos_on :: proc(h: ^Headless_Gpu, d: ^Document, px, split: f32, x, y: f32) -> Md_Pos {
+					p, _ := md_preview_pos_at(&h.gfx, &h.text, d, px, f32(W), f32(H), split, x, y)
+					return p
+				}
+				mid :: proc(r: [dynamic]int) -> f32 {return f32(r[len(r) / 2])}
+				Gesture :: struct {
+					name: string,
+					sel:  [2]int, // targets the selection runs between (-1: Select All)
+					lit:  []int, // targets that must show it
+				}
+				gestures := [?]Gesture {
+					{"Select All", {-1, -1}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}},
+					{"a selection from the heading across the C# fence to the line after", {1, 3}, {1, 2, 3}},
+					{"a selection inside the C# fence", {2, 2}, {2}},
+				}
+				for g in gestures {
+					if g.sel[0] < 0 {
+						md_preview_select_all(d)
+					} else {
+						r0, r1 := rows[g.sel[0]], rows[g.sel[1]]
+						// The rows run from the air above a block to its last line, so the
+						// LAST rows are on text.
+						ya := f32(r0[0]) + 4 if g.sel[0] == g.sel[1] else f32(r0[len(r0) - 1]) - 4
+						yb := f32(r1[len(r1) - 1]) - 4
+						d.md_sel_a = pos_on(&h, d, px, split, x0 + 8, ya)
+						d.md_sel_b = pos_on(&h, d, px, split, x0 + 120, yb)
+						d.md_sel_on, d.md_sel_drag = true, false
+					}
+					buf = frame(&rc, &h)
+					got, _ := md_preview_sel_text(&h.gfx, &h.text, d, px, f32(W), f32(H), split)
+					for k in g.lit {
+						t := targets[k]
+						n := count_sel(buf, W, x0, x1, rows[k][:]) - ctl[k]
+						li_chk(bad, n >= 60, fmt.tprintf("%s: %s: %s shows the selection (%d px of Selection_Doc more than with none)", lab, g.name, t.name, n))
+						want := t.copy
+						if g.sel[0] == 2 && g.sel[1] == 2 {want = "Hello World"}
+						if g.sel[0] >= 0 && k == g.sel[1] && k == 3 {want = "⚠ This"} // the drag ends inside the line
+						if g.sel[0] >= 0 && k == g.sel[0] && k == 1 {want = "buffer: the piece tree"} // ...and starts inside its first glyph
+						li_chk(bad, want == "" || strings.contains(got, want), fmt.tprintf("%s: %s: the copy holds %s's %q", lab, g.name, t.name, want))
+					}
+				}
+			}
+		}
+	}
+
 	@(private = "file")
 	md_sel_drag_test_run :: proc() {
 		bad := 0
@@ -3785,6 +3957,9 @@ when NEWTPAD_TESTS {
 
 		// -- every block kind: presses on no glyph, and each construct's copy -------
 		md_sel_blocks_part(&bad, &h, px)
+
+		// -- every block kind: the selection reaches the screen (pixels) ----------
+		md_sel_visible_part(&bad)
 
 		// -- MD-02: select all, copy, over a document of > 300 blocks ------------
 		fmt.println("-- MD-02: Ctrl+A, Ctrl+C over 320 paragraphs (640 blocks with the blanks) --")
@@ -30307,6 +30482,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for it in menu_md_items {if it.checked(&ma, it) {ticks += 1}}
 					mv_chk(&bad, d.md_mode == want && ticks == 1, fmt.tprintf("Markdown view > %v sets the mode (%v) and ticks one row (%d)", want, d.md_mode, ticks))
 				}
+				// Write from the grid leaves the grid (§6en): the grid keeps md_mode
+				// Off, and Write was a no-op there -- the footer's dead Write segment.
+				command_dispatch(.Toggle_Table, {}, &ma, &dw, &t, 10)
+				was_table := d.table
+				ma.menu.ctx_payload = int(Md_Mode.Off)
+				command_dispatch(.Md_View_Set, {}, &ma, &dw, &t, 10)
+				mv_chk(&bad, was_table && !d.table && d.md_mode == .Off, fmt.tprintf("Markdown view > Write from the grid leaves it (table %v -> %v, mode %v)", was_table, d.table, d.md_mode))
 				names := menu_theme_items(&ma)
 				light := -1
 				for it in names {if it.cmd == .Theme_Set && menu_theme_name(&ma, it.payload) == "Light" {light = it.payload}}

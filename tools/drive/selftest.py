@@ -86,8 +86,20 @@ def t2(exe):
         check(st["doc"]["bytes"] == 0, "Ctrl+Z undoes the typing: bytes back to 0 -- got %d" % st["doc"]["bytes"])
         check("window" not in st and "doc" in st, "sections limits the reply to the sections named")
 
-        rep = nd.send(ns, "key", chord="ctrl+sihft+l")
+        # A misspelt chord RAISES (§6en): "escape" for "esc" once went on as a
+        # quiet ok:false and a reported bug was not real. The raw reply is still
+        # bad_chord, and its message names the valid keys.
+        rep = nd.request(ns, {"id": "bc", "cmd": "key", "chord": "ctrl+sihft+l"})
         check(not rep["ok"] and rep["error"]["code"] == "bad_chord", "a misspelt chord is bad_chord -- got %r" % rep.get("error"))
+        for chord in ("ctrl+sihft+l", "escape"):
+            try:
+                nd.send(ns, "key", chord=chord)
+                check(False, "nd.send raises on the bad chord %r" % chord)
+            except nd.DriveError as e:
+                check("bad_chord" in str(e) and " esc " in str(e).lower(), "nd.send raises on the bad chord %r and names the valid keys" % chord)
+        cli = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "newtpad_drive.py"), "--ns", ns, "key", "escape"],
+                             capture_output=True, text=True)
+        check(cli.returncode != 0 and "bad_chord" in cli.stdout and " esc " in cli.stdout.lower(), "the CLI exits non-zero on `key escape` and prints the valid names (exit %d)" % cli.returncode)
         rep = nd.send(ns, "key", chord="f10")
         check(not rep["ok"] and rep["error"]["code"] == "refused_modal_chord", "bare F10 is refused (modal menu loop)")
         rep = nd.request(ns, {"id": "x", "cmd": "frobnicate"})

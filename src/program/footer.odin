@@ -469,6 +469,43 @@ footer_cell_at :: proc(F: ^Footer, x, y: f32) -> (c: ^Footer_Cell, seg: int) {
 	return nil, -1
 }
 
+// THE FOOTER'S PRESS, in the frame loop right after the overlays and the find
+// card and BEFORE every content handler. A click on a cell runs it (UI spec 13:
+// "Every cell is clickable"); then the strip swallows any fresh press, so none
+// places the caret (doc_pos_at would clamp the row onto the last one) or starts
+// anything under the bar. An in-progress drag that reaches the strip is NOT
+// cancelled -- only a fresh press is taken -- so a selection can still be dragged
+// below the last visible line.
+//
+// It used to run after the content handlers, and the read-only swallow of a table
+// grid, a full Preview and Split's preview half (press_route) has no bottom bound:
+// it took every press on the footer first, so once a tab was in Table, Read or
+// Split every footer cell was dead -- the Write segment that would have got the
+// user out included (§6en). Returns the active document afterwards.
+//
+// (A click on the cell whose flyout is open never gets here: the menu's and the
+// palette's click-away consume it, so the second click closes.)
+@(require_results)
+frame_footer_press :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, doc: ^Document, srows: int) -> ^Document {
+	doc := doc
+	if window.mouse_pressed {
+		F := doc_footer_layout(app, doc, text, f32(window.width), f32(window.height))
+		if c, seg := footer_cell_at(&F, f32(window.mouse_x), f32(window.mouse_y)); footer_cell_acts(c, seg) {
+			if next := footer_activate(app, doc, c, seg, f32(window.width), false); next != .None {
+				doc = frame_command(next, {}, app, window, text, srows)
+			}
+		}
+	}
+	if f32(window.mouse_y) >= f32(window.height) - doc_bottom_bar_h(doc) {
+		if window.mouse_pressed || window.mouse_middle_pressed {
+			window.mouse_pressed = false
+			window.mouse_middle_pressed = false
+			window.mouse_down = false
+		}
+	}
+	return doc
+}
+
 // Does a click on this cell (and segment) do anything? The pointer cursor asks.
 footer_cell_acts :: proc(c: ^Footer_Cell, seg: int) -> bool {
 	if c == nil {return false}
