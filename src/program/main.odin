@@ -364,6 +364,7 @@ main :: proc() {
 	// High contrast (spec 17.2) likewise: read here and on a setting or system
 	// colour change; a driven instance gets it from `--high-contrast` only.
 	if system_theme_live {g_high_contrast, g_hc_colors = plat.system_high_contrast()}
+	if system_theme_live {g_motion = plat.system_client_animation()} // tooltip.odin: the 50 ms fade
 	when NEWTPAD_TESTS {if g_driver.on && g_driver.args.high_contrast {g_high_contrast, g_hc_colors = true, HC_NIGHT_SKY}}
 	g_theme = theme_resolve(app.settings.theme_name)
 	// The DWM frame (border, snap preview, system menu) follows the theme's base.
@@ -3157,12 +3158,16 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				plat.quads_draw(gfx, quad_pipe, wordq[:nw])
 			}
 		}
-		if !doc.filter {
+		// In the filter view too (Hearth batch 9c): a listed line shows WHERE on it
+		// the text is, as the unfiltered view does. The same producer, on the
+		// list's own rows.
+		{
 			findq: [80]plat.Quad
 			if nfq := find_match_rects(doc, text, px, char_w, drawn, findq[:]); nfq > 0 {
 				plat.quads_draw(gfx, quad_pipe, findq[:nfq])
 			}
-		} else {
+		}
+		if doc.filter {
 			// The filter view's Gap rows: a quiet Bg_Sunk band with hairlines
 			// (spec §12.2, Hearth batch 6), under their labels.
 			gapq: [96]plat.Quad

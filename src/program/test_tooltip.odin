@@ -66,7 +66,7 @@ when NEWTPAD_TESTS {
 		W, H := f32(h.window.width), f32(h.window.height)
 		x, y := tt_centre(want_anchor)
 		app.tip = {}
-		tt_rest(app, h, x, y, TOOLTIP_DELAY_MS)
+		tt_rest(app, h, x, y, TOOLTIP_DELAY_MS + TOOLTIP_FADE_MS) // opaque
 		tip, ok := tooltip_target(app, app_active(app), &h.text, &h.window, x, y)
 		tt_chk(bad, ok && tip.id.kind == want_kind && tip.anchor == want_anchor, fmt.tprintf("%s: the anchor is the control's own rect (%v %v, the control %v)", what, tip.id.kind, tip.anchor, want_anchor))
 		tt_chk(bad, tip.text == want_text, fmt.tprintf("%s: it says %q (want %q)", what, tip.text, want_text))
@@ -174,6 +174,31 @@ when NEWTPAD_TESTS {
 		for &c in F.cells {if c.kind == .Position {pos_ok = footer_cell_tip(&c) == "Go to line (Ctrl+G)"}}
 		tt_chk(&bad, pos_ok, "the position cell says what a click does, with its chord")
 
+		// A DISABLED control says why (spec §18.3): the find card's step buttons
+		// when there is nothing to step to. Enabled, they say nothing.
+		{
+			find_open(md, false, true)
+			clear(&md.find.query)
+			for r in "zzqq" {find_input_rune(md, r)}
+			find_wait(md)
+			V := find_card(md, t, W, find_env(&app, md))
+			tt_chk(&bad, V.shown && len(md.find.matches) == 0 && !find_can_step(md, V.env), "precondition: a query with no results dims Previous and Next")
+			tt_control(&bad, &app, &h, "the dimmed Next button", V.next, .Find_Step, "No results")
+			tt_control(&bad, &app, &h, "the dimmed Previous button", V.prev, .Find_Step, "No results")
+			clear(&md.find.query)
+			find_recompute(md)
+			find_wait(md)
+			V = find_card(md, t, W, find_env(&app, md))
+			tt_control(&bad, &app, &h, "Next with an empty query", V.next, .Find_Step, "Type the text to find")
+			for r in "e" {find_input_rune(md, r)}
+			find_wait(md)
+			V = find_card(md, t, W, find_env(&app, md))
+			nx, ny := tt_centre(V.next)
+			_, on := tooltip_target(&app, md, t, &h.window, nx, ny)
+			tt_chk(&bad, len(md.find.matches) > 0 && !on, fmt.tprintf("with results (%d) the enabled Next button has no tooltip", len(md.find.matches)))
+			find_close(md)
+		}
+
 		// --- 3. the delay ---------------------------------------------------------
 		anchor := B.search if B.search_on else B.menu_btn
 		x, y := tt_centre(anchor)
@@ -184,8 +209,30 @@ when NEWTPAD_TESTS {
 		tt_rest(&app, &h, x, y, TOOLTIP_DELAY_MS - 20)
 		tt_chk(&bad, !tooltip_view(&app, md, t, &h.window).shown, "at 480 ms: nothing yet")
 		tt_rest(&app, &h, x, y, 20)
+		// The fade (spec §18.1): due at 500 ms with opacity 0, opaque 50 ms later,
+		// and a frame is owed all the way there.
+		ms, owed = tooltip_wait_ms(&app)
+		a0 := tooltip_alpha(&app)
+		tt_chk(&bad, tooltip_view(&app, md, t, &h.window).shown && owed && ms <= 16 && a0 < 0.2, fmt.tprintf("at 500 ms: the tooltip is due, nearly transparent, and a frame is owed (alpha %.2f, wait %d ms)", a0, ms))
+		tt_rest(&app, &h, x, y, 25)
+		a1 := tooltip_alpha(&app)
+		{
+			dl: rd.Draw_List
+			rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+			tooltip_draw(&dl, t, &app, md, &h.window)
+			drawn_a := dl.rects[0].color.a if len(dl.rects) > 0 else -1
+			tt_chk(&bad, a1 > 0.4 && a1 < 0.7 && abs(drawn_a - g_theme[.Bg_Raised].a * a1) < 0.05, fmt.tprintf("at 525 ms: half way, and the box is drawn at that opacity (alpha %.2f, drawn %.2f)", a1, drawn_a))
+		}
+		tt_rest(&app, &h, x, y, 30)
 		_, owed = tooltip_wait_ms(&app)
-		tt_chk(&bad, tooltip_view(&app, md, t, &h.window).shown && !owed, "at 500 ms: the tooltip, and no wait is owed")
+		tt_chk(&bad, tooltip_alpha(&app) == 1 && !owed, "at 555 ms: opaque, and no wait is owed")
+		g_motion = false
+		app.tip = {}
+		tt_rest(&app, &h, x, y, TOOLTIP_DELAY_MS)
+		_, owed = tooltip_wait_ms(&app)
+		tt_chk(&bad, tooltip_alpha(&app) == 1 && !owed, "with Windows' animations off: opaque at 500 ms, no fade")
+		g_motion = true
+		tt_rest(&app, &h, x, y, TOOLTIP_FADE_MS)
 		tt_rest(&app, &h, x, y, 0, true)
 		tt_chk(&bad, !tooltip_view(&app, md, t, &h.window).shown, "a key or a press hides it")
 		tt_rest(&app, &h, x, y, TOOLTIP_DELAY_MS * 4)

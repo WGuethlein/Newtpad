@@ -306,6 +306,12 @@ find_pointer :: proc(app: ^App, doc: ^Document, text: ^plat.Text, W, x, y: f32) 
 	return
 }
 
+// Can Previous / Next go anywhere? The draw dims the two buttons when not, and
+// the tooltip says why (tooltip.odin): one predicate for both.
+find_can_step :: proc(doc: ^Document, env: Find_Env) -> bool {
+	return len(doc.find.matches) > 0 || (env.scope.on && env.count != "" && !env.danger)
+}
+
 // The card's paint. Drawn before the menus, so the Options menu lies over it.
 find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, window: ^plat.Window, w: f32) {
 	if doc == nil || doc.kind != .Text || !doc.find.active {return}
@@ -371,8 +377,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 		ic := sx(16)
 		icon_draw(dl, id, r.x + (r.w - ic) * 0.5, r.y + (r.h - ic) * 0.5, ic, on_hover(hovered || pressed, col))
 	}
-	has := len(f.matches) > 0 || (env.scope.on && env.count != "" && !env.danger)
-	step := g_theme[.Text_Secondary] if has else g_theme[.Text_Dim]
+	step := g_theme[.Text_Secondary] if find_can_step(doc, env) else g_theme[.Text_Dim]
 	btn(dl, V.prev, .Chevron_Up, hov.kind == .Prev, false, step)
 	btn(dl, V.next, .Chevron, hov.kind == .Next, false, step)
 	opts_open := find_options_menu_open(app)
