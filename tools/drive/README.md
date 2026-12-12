@@ -233,8 +233,11 @@ python tools/drive/newtpad_drive.py send "{\"cmd\":\"mouse\",\"op\":\"click\",\"
 python tools/drive/newtpad_drive.py send "{\"cmd\":\"mouse\",\"op\":\"drag\",\"at\":{\"offset\":40},\"to_at\":{\"line\":4,\"col\":15}}"
 ```
 
-`mouse` ops: `move`, `press`, `release`, `click` (`clicks` 1–3, press/release a frame
-apart, the click clock 1 ms between), `drag` (`to:[x,y]`, `to_on` or `to_at`, `steps`
+`mouse` ops: `move`, `press`, `release`, `click` (`clicks` 1–3, the click clock 1 ms
+between; each press is **held for `hold` frames before its release, default 1** --
+a real mouse button is down for several frames, and a click whose press and release
+were one frame apart never showed the product a held button: §6en. `hold` 0 is the
+old same-frame shape, `--same-frame` on the CLI, `--hold N` up to 120), `drag` (`to:[x,y]`, `to_on` or `to_at`, `steps`
 interpolated moves one per frame), `wheel` (`dy` > 0 is up; `dx` is a tilt). The
 point is `x,y` (client px), `on:"<name>"` (the rect's centre), `at:{"offset":N}` or
 `at:{"line":L,"col":C}` (a text position, as `state.doc.caret` states it), or nothing
@@ -285,6 +288,20 @@ onto another dead spot also does nothing. **By default** (selftest group `t4`, a
 debug build; **`python tools\drive\seamtest.py --full`** runs every part at 318×240,
 1280×720 and 1920×1150 (~12 minutes) — run it when a change touches a producer or
 the window's edges. `--parts` and `--sizes` pick pieces.
+
+`realclicktest.py` (§6en) asks the other half: does HOW LONG the button is held
+change what a click does? For every clickable widget on each surface (the text
+tab, every menu and submenu, both context menus, the palette, the find card and its
+options, the band, the footer over text, a grid, Split and Read, the grid, the
+preview, every footer flyout, the tab overflow, a question, a notice, the Settings
+sheet) it clicks once with `hold` 0 (the reference), then press -> 1, 3 and 10 held
+frames -> release, and 3 frames with a 2 px move, each from a fresh start, and
+asserts the same commands, tabs, view, caret, selection, overlays, notice and
+question. Right presses are checked to keep their menu open through the hold. It
+does not judge the reference (`seamtest.py` does). About 2.8 s per click, so the
+whole pass is long: `--surfaces a,b` and several processes in parallel (each surface
+has its own namespace, `rc-<surface>`), and `--exe` a COPY of the build so a rebuild
+cannot change the exe under a running pass.
 
 ### MCP server (T7)
 
