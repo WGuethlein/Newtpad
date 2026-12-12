@@ -429,6 +429,16 @@ screen.
   already-sabotaged file as the "original", and the restore then put the sabotage back. Keep the
   saved originals until restore, refuse an apply over an existing save, and grep for the sabotage
   marker after every restore.
+- **A driven click must span frames; a one-frame click is not a real click.** Until §6en every
+  driven click put the press and the release in the same frame, so no test ever showed the product
+  a HELD button. The footer shipped dead over a table grid, Read and Split (a read-only swallow
+  with no bottom bound ate the held press before the footer saw it), and every seam test passed.
+  `click` now holds the button `hold` frames (default 1). Use `--same-frame` only to compare with
+  the old shape, and run `realclicktest.py` when a change touches input routing.
+- **A refused key is a stop, not a step.** `key escape` (the name is `esc`) came back as a quiet
+  `ok:false`, the script went on, and the "bug" it then reported was a flyout it never closed.
+  `nd.send` now raises on `bad_chord` and the CLI exits 1. Check every reply's `ok` in a
+  hand-written script anyway.
 
 **Signing**
 

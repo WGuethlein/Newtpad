@@ -14304,6 +14304,90 @@ exit 2); the sweep now skips it as `cmdlinetest`'s child, and the rerun of `cmdl
 `odin test src\base` 307, `src\ui` 65. Release exe **2,615,808 bytes** (+64,000 on v0.124.0's
 2,551,808; the deleted pages gave back less than the sheet costs).
 
+## 6en. Real input: the footer, the newline hint, the preview code block (2026-12-11, v0.126.0, branch `fix/real-input-three`)
+
+Three bugs from Wyatt's live use. Each was reproduced in the hidden driver (namespace `real3`)
+before any fix, and each fix was sabotaged to show its test fails without it.
+
+### Bug 1: "the buttons on the bottom bar don't work, the keybind works still"
+
+**The first reproduction was invalid.** It was press, one frame held, release on a footer cell of
+a text tab, and its transcript shows `key escape` refused as `bad_chord` (the name is `esc`). The
+script went on, so a flyout from an earlier click was still open, and the next press on the cell
+closed it (the designed click-away). On a text tab every footer cell works with a held press at
+96–192 DPI, debug and `-o:speed`, on an untitled tab, and after the pointer rests 800 ms on the
+bar. **So the driver now refuses an unknown key loudly:** `nd.send` raises on `bad_chord`, the CLI
+exits 1, and the message names every key (`selftest.py` holds all three).
+
+**Defect 1a, every footer cell dead in Table, Read and Split, with any click.** Cause: the
+read-only swallow in `press_route` / `ro_surface_swallows` (the grid, a full Preview, Split's
+preview half) bounds y only by `my < chrome_top` and has no bottom bound, and
+`frame_preview_select` (main.odin, after the content handlers) zeroes the press. Both ran before
+the footer's click block, so the footer never saw a press over those views. Fix:
+`frame_footer_press` (footer.odin) takes the footer strip's press right after `frame_find_press`,
+ahead of every content handler. FAIL lines with the call removed: `seamtest: FAIL -- 22
+failure(s)`, for example `FAIL 1280x720 status.cell[6] (Ln 1, Col 1): dispatches Goto_Line -- got
+[]` and `FAIL 1280x720 status.cell[4].seg[0] (Text): a switch segment runs the view command ([])`.
+
+**Defect 1b, Write dead in Table view on any tab that shows both switches** (an untitled tab, the
+owner's "empty tab"). The grid keeps `md_mode` at Off, so the Write segment was already current
+and `md_view_set` returned at once. Fix: Write picked while the grid is on leaves the grid
+(commands.odin `md_view_set`). FAIL line with the fix removed: `FAIL Markdown view > Write from
+the grid leaves it (table true -> true, mode Off)` (menutest). Found by `viewswitchtest.py`.
+
+**Why the tests missed both.** `seamtest.py` clicked the footer only over a text tab, and every
+driven click put the press and the release in the same frame, so no test ever showed the product
+a held button. The driver's `click` now holds it `hold` frames, default 1. `realclicktest.py`
+clicks every widget on every surface with hold 0 (the reference), then 1, 3 and 10 held frames and
+3 frames with a 2 px move, from a fresh start each, and asserts the same effect; right presses
+keep their menu open through the hold. `viewswitchtest.py` clicks every view segment from every
+view the keybinds reach, on five kinds of tab, at three windows.
+
+**Spec §13.1 on the switches:** Write · Split · Read is "Markdown tabs" and Text · Table is "CSV /
+TSV tabs". An untitled Plain Text tab shows both today (`doc_can_markdown` / `doc_can_table` admit
+an untitled buffer). The spec does not say they must not show, so this is unchanged and is a
+decision for Wyatt.
+
+### Bug 2: "enter counts as a newline on the highlighting"
+
+Reading A, "the word highlight is one cell too wide", does **not** reproduce. Double-click, the
+word highlight and Ctrl+D ×3 are exactly 3 cells on each "asd" line, the last included, for LF,
+CRLF and no final newline, wrapped and unwrapped. Reading B, the 0.4-cell newline hint drawn
+where a selected line break is, follows the convention, with one exception, **which was the bug:**
+with word wrap or field wrap the hint was also drawn at the end of every SOFT-wrapped row a
+selection ran past, where the text has no break. Ctrl+A on a wrapped paragraph showed a
+"newline" at the end of every row. Cause: `doc_selection_rects` (doc.odin) added the hint
+whenever the selection continued past the row. Fix: `doc_row_ends_at_break`, the hint only where
+the byte at `vis_end` is `\n` or `\r`. FAIL line with the old condition: `FAIL word wrap at 24: 5
+selection rows == 5 range rows, the hint on the one real break only (4)`. Test: `wordhitest`
+`wh_eol`, which compares rect widths with cell widths.
+
+### Bug 3: "copying a preview code block still does not work"
+
+The copy always had the code. **Only the highlight was missing.** Cause: `md_block_draw`
+(markdown.odin) painted the selection first, then the block's own opaque backgrounds over it: the
+fence body's `code_bg` band, the `$$` math card, the embed card and the inline-code chip. Fix: the
+selection is painted after those backgrounds and before the glyphs. **Why the tests missed it:**
+`mdseltest` / `mdseldragtest` checked the copy and the geometry, never the pixels. Now
+`md_sel_visible_part` reads a real frame back for 13 block kinds × Preview / Split × dark / light ×
+Select All, a selection across the C# fence, and one inside it. FAIL lines with the old order: 24,
+for example `FAIL dark, Preview: Select All: fence csharp shows the selection (0 px of
+Selection_Doc more than with none)`. In the driver: a drag inside the fence, a drag from inside
+outward, Ctrl+A, Ctrl+C and right-click Copy all copy the code in Read and Split. A double-click in
+the preview is the sync-scroll gesture and not word select, on purpose. Notes: the indented code
+block renders as a paragraph (unchanged), and in the dark theme the selection on `code_bg` has
+low contrast. Obsidian parity (`NEWTPAD_OBSREF_NS=real3`): 0 new rows. One full run under load
+showed 5 rows in dark `embeds`, and the fixture run alone twice showed 0.
+
+### main.odin hunks
+
+1. After `frame_find_press`: `doc = frame_footer_press(&app, window, &text, doc, srows)` and a
+   comment.
+2. After `frame_preview_select`: the footer click block and the bottom-strip swallow (28 lines)
+   are replaced by a two-line comment.
+
+`stalefocustest` green.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -14384,6 +14468,18 @@ exit 2); the sweep now skips it as `cmdlinetest`'s child, and the rerun of `cmdl
     or a file-only reason, the restart round trip, and v0.117.0 / v0.124.0 files.
   - The command line (§6em part 0): `cmdlinetest` — UTF-16 split, the spawner's quoting, and a real
     child (`cmdlinechild <path> <hex>`, three arguments, never run by hand) given a non-ASCII path.
+  - Real input (§6en): the driver's `click` holds the button 1 frame by default (`hold`,
+    `--same-frame` for the old shape), and an unknown key name RAISES (`bad_chord`, the CLI exits 1
+    and names every key). `python tools\drive\realclicktest.py` — every widget on every surface
+    (menus, context menus, palette, find, band, the footer over text / grid / Split / Read, the grid,
+    the preview, the flyouts, tabs, question, notice, every Settings page, its select panels and the
+    Font screen) clicked with hold 0, then 1 / 3 / 10 held frames and 3 frames with a 2 px move:
+    same effect; right presses keep their menu through the hold. Long: `--surfaces`, run slices in
+    parallel, `--exe` a copy of the build. `python tools\drive\viewswitchtest.py` — the footer's
+    Text | Table and Write | Split | Read against Ctrl+T / Ctrl+M from every view, on an empty
+    untitled tab, an untitled tab with text, .md, .csv, .log, at 1280×720, 1920×1080 and 150 %.
+    `wordhitest` gains the line-break widths (`wh_eol`), `mdseldragtest` the selection's pixels per
+    block kind, `menutest` Write from the grid.
   - Document / editing: `vnavtest`, `wraptest`, `wraplongtest`, `colperftest <mb>`,
     `scrollperftest <mb>`, `hscrolltest`, `csvtest`, `tablecellstest`, `tablereadonlytest`,
     `tablegridtest`,
