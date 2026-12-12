@@ -457,8 +457,11 @@ question_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
 	if !question_active(app) {return}
 	st := &app.question
 	L, v := question_layout_for(app, text, f32(window.width), f32(window.height))
+	// `b` is the press point (Window.mouse_x moves only on a press or a drag); the
+	// hover is where the pointer is now.
 	b, _ := ui.question_hit(L, f32(window.mouse_x), f32(window.mouse_y))
-	st.hover = b
+	cx, cy := plat.window_cursor_client(window)
+	st.hover, _ = ui.question_hit(L, f32(cx), f32(cy))
 	// A press in the guard's first QUESTION_GUARD is not an answer either: the
 	// second click of a double-click on the close glyph, already on its way.
 	if window.mouse_pressed && b >= 0 && b < v.n && app_since(st.opened_at) >= QUESTION_GUARD {
@@ -754,7 +757,7 @@ question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32)
 		rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = fill, radius = r6})
 		if !primary {rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Border_Strong], radius = r6, stroke = hairline()})}
 		set := plat.Font_Set.UI_Semibold if primary else plat.Font_Set.UI
-		col := g_theme[.On_Accent] if primary else g_theme[.Text_Primary]
+		col := g_theme[.On_Accent] if primary else on_hover(hov, g_theme[.Text_Primary])
 		lbl := chrome_text_fit(text, v.labels[k], b.w - sx(8), UI_PX, set)
 		lw := chrome_text_w(text, lbl, UI_PX, set)
 		lx := f32(int(b.x + (b.w - lw) * 0.5 + 0.5))

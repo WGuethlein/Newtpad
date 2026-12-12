@@ -4251,7 +4251,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				// the column's alignment on the next frame.
 				tx := table_cell_text_x(col)
 				val := string(doc.table_edit_buf[:])
-				plat.text_draw(gfx, text, val, tx, table_row_baseline_y(px, er), px, g_theme[.Text_Bright], .Doc)
+				plat.text_draw(gfx, text, val, tx, table_row_baseline_y(px, er), px, on_hover(true, g_theme[.Text_Bright]), .Doc)
 				// col0 = 0: the edit buffer IS the fragment, drawn from `tx` on
 				// the line above, and the caret offsets from that same x.
 				caret_cells := plat.text_cells(text, doc.table_edit_buf[:doc.table_edit_caret], 0, .Doc)

@@ -136,16 +136,29 @@ filter_band_cmd :: proc(h: ui.Band_Hit) -> Command_Id {
 }
 
 @(private = "file")
-fc_switch_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect, on: bool) {
+fc_switch_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect, on: bool, on_fill := false) {
 	rad := r.h * 0.5
+	k := r.h - 2 * sx(3)
+	kx := r.x + r.w - sx(3) - k if on else r.x + sx(3)
+	if on_fill && g_high_contrast {
+		// On the row's hover fill, which is COLOR_HIGHLIGHT (§17.2): the switch is
+		// drawn in HighlightText. Off: an outline and a knob. On: a filled track
+		// with the knob cut out of it.
+		ht := g_theme[.On_Accent]
+		if on {
+			fc_rrect(dl, r, ht, rad)
+		} else {
+			rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = ht, radius = {rad, rad, rad, rad}, stroke = hairline()})
+		}
+		fc_rrect(dl, {kx, r.y + sx(3), k, k}, g_theme[.Bg_Hover] if on else ht, k * 0.5)
+		return
+	}
 	if on {
 		fc_rrect(dl, r, g_theme[.Accent], rad)
 	} else {
 		fc_rrect(dl, r, g_theme[.Bg_Sunk], rad)
 		rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Control_Border], radius = {rad, rad, rad, rad}, stroke = hairline()})
 	}
-	k := r.h - 2 * sx(3)
-	kx := r.x + r.w - sx(3) - k if on else r.x + sx(3)
 	fc_rrect(dl, {kx, r.y + sx(3), k, k}, g_theme[.On_Accent] if on else g_theme[.Text_Muted], k * 0.5)
 }
 
@@ -191,8 +204,8 @@ filter_band_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, doc: ^Document, wi
 	small_y := chrome_baseline(text, b.y, b.h, UI_SMALL_PX)
 	if B.sw.w > 0 {
 		if hov == .Switch {fc_rrect(dl, B.sw, g_theme[.Bg_Hover], R6())}
-		fc_switch_draw(dl, B.sw_track, doc.find.show_context)
-		if B.sw_tx >= 0 {chrome_text(dl, B.sw_label, B.sw_tx, small_y, UI_SMALL_PX, g_theme[.Text_Primary] if hov == .Switch else g_theme[.Text_Secondary])}
+		fc_switch_draw(dl, B.sw_track, doc.find.show_context, hov == .Switch)
+		if B.sw_tx >= 0 {chrome_text(dl, B.sw_label, B.sw_tx, small_y, UI_SMALL_PX, on_hover(hov == .Switch, g_theme[.Text_Primary] if hov == .Switch else g_theme[.Text_Secondary]))}
 	}
 	if B.link.w > 0 {
 		chrome_text(dl, B.link_label, B.link_tx, small_y, UI_SMALL_PX, g_theme[.Accent_Text])
@@ -355,7 +368,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 			fc_rrect(dl, r, g_theme[.Bg_Hover], sx(6))
 		}
 		ic := sx(16)
-		icon_draw(dl, id, r.x + (r.w - ic) * 0.5, r.y + (r.h - ic) * 0.5, ic, col)
+		icon_draw(dl, id, r.x + (r.w - ic) * 0.5, r.y + (r.h - ic) * 0.5, ic, on_hover(hovered || pressed, col))
 	}
 	has := len(f.matches) > 0 || (env.scope.on && env.count != "" && !env.danger)
 	step := g_theme[.Text_Secondary] if has else g_theme[.Text_Dim]
@@ -376,7 +389,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 		if ch.x.w > 0 {
 			if hov.kind == .Chip_X && hov.index == k {fc_rrect(dl, {ch.x.x + sx(2), ch.x.y + sx(3), ch.x.w - sx(5), ch.x.h - sx(6)}, g_theme[.Bg_Hover], sx(3))}
 			xi := sx(12)
-			icon_draw(dl, .Close, ch.x.x + (ch.x.w - xi) * 0.5 - sx(1), ch.x.y + (ch.x.h - xi) * 0.5, xi, g_theme[.Accent_Text])
+			icon_draw(dl, .Close, ch.x.x + (ch.x.w - xi) * 0.5 - sx(1), ch.x.y + (ch.x.h - xi) * 0.5, xi, on_hover(hov.kind == .Chip_X && hov.index == k, g_theme[.Accent_Text]))
 		}
 	}
 

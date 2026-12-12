@@ -7246,7 +7246,15 @@ doc_draw :: proc(
 	// The current find hit's byte range, when the selection draw paints it with
 	// Find_Match_Current (see the row loop's On_Match_Current span).
 	cur_hit_lo, cur_hit_hi := 0, 0
-	if find_sel_is_current(doc) {cur_hit_lo, cur_hit_hi = doc_sel_range(doc)}
+	if find_sel_is_current(doc) {
+		cur_hit_lo, cur_hit_hi = doc_sel_range(doc)
+	} else if g_high_contrast && !block_active(doc) && (!doc_filtering(doc) || filter_list_owns(doc)) {
+		// High contrast (§17.2): the selection is COLOR_HIGHLIGHT, so the text on it
+		// is COLOR_HIGHLIGHTTEXT -- On_Match_Current is that colour there. The same
+		// range and the same guard as the selection's rects (doc_selection_rects,
+		// main.odin's selection pass), so the recoloured run is the painted one.
+		cur_hit_lo, cur_hit_hi = doc_view_sel_range(doc)
+	}
 	// A line longer than the cap renders as successive capped rows and columns
 	// past VISIBLE_COLS aren't drawn (crude long-line handling; proper horizontal
 	// scroll is a follow-up).

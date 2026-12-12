@@ -52040,7 +52040,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sb_chk(&bad, info != nil && strings.contains(info.label, "6 lines") && strings.contains(info.label, " B"), fmt.tprintf("line count and size: one hover (%q)", info.label if info != nil else ""))
 					sb_chk(&bad, footer_cell_of(&R, .Enc) != nil && footer_cell_of(&R, .Eol) != nil && footer_cell_of(&R, .Tab) != nil, "encoding, line endings, tab width: one hover")
 					tsrc := #load("ui_tabs.odin", string)
-					sb_chk(&bad, strings.contains(tsrc, "} else if d.modified {") && strings.contains(tsrc, "g_theme[.Accent], dot.w * 0.5)"), "the dirty marker: the tab's Accent dot (it was ` *` on the count)")
+					sb_chk(&bad, strings.contains(tsrc, "} else if d.modified {") && strings.contains(tsrc, "g_theme[.Accent]), dot.w * 0.5)"), "the dirty marker: the tab's Accent dot (it was ` *` on the count)")
 					sd.modified = false
 					wrap, fwrap := false, false
 					for m in menus {

@@ -711,21 +711,23 @@ footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docume
 				} else if hc == &c && hseg == s {
 					rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Bg_Hover], radius = {R6, R6, R6, R6}})
 				}
+				if on {segment_on_mark(dl, r, R6)}
 				lw := chrome_text_w(text, c.segs[s], UI_SMALL_PX)
-				chrome_text(dl, c.segs[s], f32(int(r.x + (r.w - lw) * 0.5 + 0.5)), F.base_y, UI_SMALL_PX, g_theme[.Text_Primary] if on else g_theme[.Text_Muted])
+				chrome_text(dl, c.segs[s], f32(int(r.x + (r.w - lw) * 0.5 + 0.5)), F.base_y, UI_SMALL_PX, on_hover(!on && hc == &c && hseg == s, g_theme[.Text_Primary] if on else g_theme[.Text_Muted]))
 				if kbd && fc == &c && fseg == s {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6, F.bar.y, h)}
 			}
 			continue
 		}
 		open := footer_flyout_open(app) && app.footer.fly == c.kind
+		lit := open || (hc == &c && footer_cell_acts(&c, -1))
 		if open {
 			rd.rect(dl, {pos = {o.box.x, o.box.y}, size = {o.box.w, o.box.h}, color = g_theme[.Bg_Press], radius = {R6, R6, R6, R6}})
-		} else if hc == &c && footer_cell_acts(&c, -1) {
+		} else if lit {
 			rd.rect(dl, {pos = {o.box.x, o.box.y}, size = {o.box.w, o.box.h}, color = g_theme[.Bg_Hover], radius = {R6, R6, R6, R6}})
 		}
 		col := g_theme[c.role]
 		if c.role == .Text_Muted && (hc == &c || open) {col = g_theme[.Text_Primary]}
-		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, col)
+		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, on_hover(lit, col))
 		if kbd && fc == &c {focus_ring_draw(dl, o.box.x, o.box.y, o.box.w, o.box.h, R6, F.bar.y, h)}
 	}
 	// The run between the sides: disk state, indexing, the atlas, the pin. Not

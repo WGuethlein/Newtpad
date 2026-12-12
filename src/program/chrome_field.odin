@@ -229,9 +229,17 @@ chrome_field_draw_marks :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, sel_col, ca
 
 chrome_field_draw_text :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, s: string, px: f32, fg: [4]f32) {
 	k0, k1 := ui.field_visible(cf.f)
-	if k1 > k0 {
+	if k1 <= k0 {return}
+	// High contrast (§17.2): the selected run is HighlightText on the Highlight
+	// selection. Each run starts at its own stop, so the glyphs do not move.
+	a, b := clamp(cf.sel_k0, k0, k1), clamp(cf.sel_k1, k0, k1)
+	if !g_high_contrast || b <= a {
 		chrome_text(dl, s[cf.offs[k0]:cf.offs[k1]], cf.tx + cf.stops[k0], cf.ty, px, fg)
+		return
 	}
+	if a > k0 {chrome_text(dl, s[cf.offs[k0]:cf.offs[a]], cf.tx + cf.stops[k0], cf.ty, px, fg)}
+	chrome_text(dl, s[cf.offs[a]:cf.offs[b]], cf.tx + cf.stops[a], cf.ty, px, g_theme[.On_Accent])
+	if k1 > b {chrome_text(dl, s[cf.offs[b]:cf.offs[k1]], cf.tx + cf.stops[b], cf.ty, px, fg)}
 }
 
 // The x the caret is DRAWN at: the layout's stop, on a whole pixel. The seam

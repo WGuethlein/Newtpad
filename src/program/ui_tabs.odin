@@ -486,12 +486,14 @@ CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
 caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, win_active: bool, restored := false) {
 	is_close := kind == .Close
 	if hovered {
-		col := CAPTION_CLOSE_HOVER if is_close else g_theme[.Bg_Hover]
+		// High contrast: COLOR_HIGHLIGHT for the close button too, not the red (§17.2).
+		col := CAPTION_CLOSE_HOVER if is_close && !g_high_contrast else g_theme[.Bg_Hover]
 		rd.rects(dl, []plat.Quad{{pos = {r.x, r.y}, size = {r.w, r.h}, color = col}})
 	}
 	// Inactive window: the glyphs recede to Text_Muted (UI spec §4.1).
 	fg := g_theme[.Text_Secondary] if win_active else g_theme[.Text_Muted]
 	if hovered && is_close {fg = {1, 1, 1, 1}}
+	fg = on_hover(hovered, fg)
 	// LINE ICONS (UI spec §2.6), a 10 px box at stroke max(1, round(s)).
 	box := sx(CAPTION_GLYPH_96)
 	id: ui.Icon_Id
@@ -654,7 +656,10 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		// you can click, carrying the filename you are looking for.
 		fg := g_theme[.Text_Primary] if (active || dragged) && act else sec
 		if (active || dragged) && !act {fg = g_theme[.Text_Secondary]}
-		chrome_text(dl, v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, fg)
+		// on_fill: the card under the label and the slot is the hover fill (Highlight
+		// in high contrast), so what is drawn on it is HighlightText (§17.2).
+		on_fill := hovered && !active && !dragged
+		chrome_text(dl, v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, on_hover(on_fill, fg))
 
 		// The close slot. Dirty: the 7 px Accent dot, on every dirty tab, active or
 		// not -- and the × instead while the pointer is on the slot (Notepad's
@@ -666,10 +671,10 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 			if slot_hot {rrect(dl, s, g_theme[.Bg_Press], sx(MENU_TITLE_RADIUS_96))}
 			xc := g_theme[.Text_Muted]
 			if slot_hot {xc = g_theme[.Text_Primary]} else if active && !act {xc = g_theme[.Text_Muted]} // inactive window (§4.1); Text_Dim is disabled-only
-			icon_in(dl, .Close, s, sx(TAB_CLOSE_ICON_96), xc)
+			icon_in(dl, .Close, s, sx(TAB_CLOSE_ICON_96), on_hover(slot_hot || on_fill, xc))
 		} else if d.modified {
 			dot := v.parts.dot
-			rrect(dl, dot, g_theme[.Accent], dot.w * 0.5)
+			rrect(dl, dot, on_hover(on_fill, g_theme[.Accent]), dot.w * 0.5)
 		}
 	}
 
@@ -678,8 +683,8 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	if B.over_on {
 		o := B.over
 		rrect(dl, o, g_theme[.Bg_Press] if hot.kind == .Overflow else g_theme[.Bg_Hover], R_TITLE)
-		chrome_text(dl, fmt.tprintf("+%d", B.hidden), B.over_tx, chrome_baseline(text, o.y, o.h, UI_PX), UI_PX, sec)
-		icon_in(dl, .Chevron, B.over_chev, B.over_chev.w, sec)
+		chrome_text(dl, fmt.tprintf("+%d", B.hidden), B.over_tx, chrome_baseline(text, o.y, o.h, UI_PX), UI_PX, on_hover(true, sec))
+		icon_in(dl, .Chevron, B.over_chev, B.over_chev.w, on_hover(true, sec))
 	}
 	if B.plus_on {
 		if hot.kind == .Plus {rrect(dl, B.plus, g_theme[.Bg_Hover], R_TITLE)}
