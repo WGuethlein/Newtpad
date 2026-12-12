@@ -14521,6 +14521,206 @@ high contrast, and the flag is consumed`. Pictures: `hc-editor.png`, `hc-menu.pn
   (asked without a picture, as the brief said).
 - **Size, optional:** the icon prims as data (~8 KB); fmt off the hot paths (~60 KB).
 
+## 6ep. Hearth batch 9, part two: high contrast finished, focus regions, tooltips, part D (2026-12-12, v0.128.0, branch `ui/hearth-9b`)
+
+The brief was everything §6eo left owed, in order: the rest of high contrast, focus regions with
+F6, tooltips, part D polish, pictures. Items 1 to 3 are done. Part D is done in part; the list of
+what is still owed is at the end, and it is long: the rest of plan batch 9 (scrollbars, the split
+divider, the column control, the editor padding, the prose measure, log error rows) was not
+started.
+
+### 1. High contrast: HighlightText on every Highlight fill
+
+`hctest` checks the role table. It cannot see a draw site that passes `Text_Primary` on a hovered
+row, and that was every bug here. The new test reads PIXELS: `tools/drive/hcseamtest.py` starts
+hidden driven instances with the Night sky colours, puts the pointer on every widget the `layout`
+command names on every surface (title row, footer, flyout, find card, band, menu, palette, the
+five Settings groups, their select panels, the Font screen, the question), and reads the widget's
+rect from the presented frame. Where the rect holds a Highlight fill, no pixel in it may be near
+WindowText. `sweep.ps1` runs it as `drive:hcseam` (about 5 minutes, 183 checks).
+
+Fixed: selected editor text (`doc.odin:7256`, the selection's range rides the span producer that
+already recoloured the current find hit, with the same guard as `doc_selection_rects`); selected
+text in the chrome fields (`chrome_field_draw_text`); a hovered tab, its close slot and its dot;
+the three caption buttons, and the close button uses Highlight, not the red (`ui_tabs.odin:482`);
+the overflow button; the footer's cells and segments; the find card's four icon buttons and a
+chip's close; the band's switch (`fc_switch_draw` draws it in HighlightText on the fill); the
+question's secondary buttons; the sheet's segments, switches, steppers, selects, buttons and the
+Font list; the history panel's selected row; the grid's edit cell. The selected segment of a
+segmented control had no cue at all in high contrast (track and segment are both Window): it gets
+a 1 px WindowText outline (`segment_on_mark`).
+
+**A bug the test found that is not about high contrast.** The Settings sheet and the question
+dialog read their hover from `Window.mouse_x`, which moves only on a press or a drag. So in every
+theme a row lit only where the last click had been. They read the live pointer now
+(`settings_sheet.odin:959`, `question.odin:464`). No headless test could see it: none hovers.
+
+FAIL lines. Before the fixes: `FAIL editor: the selected text holds no WindowText pixel (1026
+found)`, `FAIL title: caption.max hovered, a Highlight fill (96% of it) holds no WindowText pixel
+(32 found)`, `FAIL title: tab[0].close hovered ... (12 found)`, `FAIL title: tab[1] hovered ... (84
+found)`, `FAIL title: a hovered caption.close shows a Highlight fill at all`, `FAIL footer:
+status.cell[1] hovered ... (115 found)`, `FAIL footer-md: status.cell[4].seg[1] hovered ... (63
+found)`, `FAIL find: find.prev hovered ... (28 found)`, `FAIL filter: band.switch hovered ... (366
+found)`. With the sheet's and the question's colours put back: `FAIL sheet-0:
+settings.ctl[2].seg[1] hovered, a Highlight fill (83% of it) holds no WindowText pixel (81 found)`,
+`FAIL sheet-1: settings.ctl[4].minus hovered ... (6 found)`, `FAIL sheet-font: the selected font's
+row (a Highlight fill) holds no WindowText pixel (987 found; -1 = no such row)`, `FAIL question:
+question.button[1] hovered ... (327 found)`. With the old hover (the press point), the sheet's
+controls show no fill and the `a hovered ... shows a Highlight fill at all` lines fail.
+
+Not done in high contrast: the column (block) selection's text, the preview's selection, the
+grid's selected cells.
+
+### 2. Focus regions and the one ring (spec §18.2)
+
+F6 walks title row → editor → find card → band → footer, Shift+F6 walks back, and a region that
+is not shown is skipped. `src/program/focus.odin`.
+
+- **The state is small on purpose.** The editor, the find card and the footer already had an
+  owner of the keyboard (nothing, `doc.find.active`, `app.footer.focus`). `App.focus` (a
+  `Focus_Id`: region + index) holds only the two that had none: the title row and the band.
+  `focus_current` reads all of them into one answer; `focus_region_set` writes each to its owner.
+- **With the find card up the text takes no keys** (the card's field has them, as before this
+  batch), so F6 skips the editor then. In the filter view the list stands in for it.
+- **Inside the title row and the band:** Tab / Shift+Tab and ← → move between the controls (File,
+  Edit, View or ☰, each shown tab, `+N`, `+`, search; the band's switch, link and close). Enter or
+  Space opens the focused one. Esc gives the keys back. They stop at the ends: F6 is the way out.
+  The footer gained Tab and Space. Space has no `Key` (VK_SPACE), so it arrives as a character:
+  the character loop in `main.odin` turns it into the activate command.
+- **Focus returns.** A menu or the palette opened from a focused title outranks the region in the
+  key route, and `App.focus` is left alone, so Esc puts the keys back on that title. A command
+  picked from the menu, or run from the palette, clears it (`menu_run_pick`, `palette_execute`).
+  A pointer press clears it.
+- **The ring** is 2 px wide, 2 px outside the control, the control's radius + 2 (it was 1 px
+  outside). `focus_ring` (`focus.odin:237`) takes its rect from the focused control's own layout
+  (`title_bar`, `filter_band`, `doc_footer_layout`); `focus_ring_pass` draws it once. The tab strip
+  and the footer no longer draw their own. The sheet and the question are modal, trap the keyboard
+  themselves and still draw theirs through the same `focus_ring_draw`.
+- **Commands:** `Region_Next` (F6; Shift read in the action), `Region_Leave`, `Region_Item_Prev`,
+  `Region_Item_Next`, `Region_Activate`, and a context `.Region`. F6 was the footer's own toggle.
+
+`focustest` (3 widths × 2 scales): the F6 order with no card, with the card, in the filter view;
+a band's focus does not survive the filter; Tab reaches every control of the title row, the band
+and the footer (the Markdown tab's switch is one stop per segment); **the ring drawn is the ring
+of each control's layout rect, read from the producer and not from focus.odin**; Enter, and where
+the focus goes after. FAIL lines: the ring from a recomputed rect (the plan's sabotage): `FAIL
+title row: the ring drawn is the ring of each control's layout rect (5 wrong -- first: Menu[0]:
+drawn Rect{x = 30, y = 1, w = 43, h = 38}, the control's ring Rect{x = 30, y = 3, w = 43, h =
+34})`; the footer's ring on the whole cell: `FAIL footer, Markdown tab: the ring drawn is the ring
+of each cell's layout rect (3 wrong -- first: Md_View seg 0: drawn Rect{x = 939, y = 692, w = 156,
+h = 28}, the cell's ring Rect{x = 941, y = 692, w = 57, h = 28})` (this one passed until the test
+got a Markdown tab: the log fixture has no segmented cell); no skip of hidden regions: `FAIL F6
+with no find card: editor, footer, title row, and round (Editor Editor Editor Editor)`; a menu
+pick that keeps the focus: `FAIL a command picked from that menu gives the keys to the text`.
+
+**Not done:** the find card's buttons and chips are not Tab stops (Tab there still moves between
+the two fields; each button has its key). The plan's picture gate asked for focus on a find chip.
+A press clearing the focus and Space are in the frame loop and have no headless test.
+
+### 3. Tooltips (spec §2.2, §4.2, §4.4, §5, §12.1)
+
+- `ui.tooltip_layout` (`src/ui/tooltip.odin`) is the one geometry producer: the box under its
+  anchor, one gap (6) below it, centred, pushed sideways to stay 8 inside the window, above the
+  anchor when there is no room below (the footer). 24 tall, padding 0 8, radius 6, 12 px,
+  `Bg_Raised` + `Border_Strong`.
+- `tooltip_target` (`src/program/tooltip.odin:100`) is the one target producer: which control
+  the pointer is on, that control's own layout rect, and the words. It reads `title_bar`,
+  `doc_footer_layout` and `find_card`, the producers the frame hit-tests with.
+- 500 ms after the pointer comes to rest (`TOOLTIP_DELAY_MS`); the idle wait is woken for it. A
+  key, a press or the wheel hides it until the pointer goes to another control. Nothing while a
+  menu, the palette, the sheet or a question is up, or with a button held. It takes no input.
+- Words: a tab's full path (middle-ellipsised when the window is narrower); "Not saved. Close
+  tab" on a dirty tab's slot; "Search commands and tabs (Ctrl+P)"; "Menu (Alt)"; the find count
+  when its box cut it. **Not in the spec, added:** "Close tab (Ctrl+W)" on a clean tab's slot,
+  "New tab (Ctrl+N)", "N more tabs" on the overflow button, and one line per footer cell saying
+  what a click does (`footer_cell_tip`). Chords come from `command_chord`. Owner: read board 9b.
+- No 50 ms fade (spec §18.1): it appears at once, like the other surfaces today.
+
+`tooltiptest` and four tests in `src/ui/tooltip_test.odin`. FAIL lines: the anchor from the tab's
+label box: `FAIL the active tab: the anchor is the control's own rect (Tab Rect{x = 279, y = 5, w
+= 156, h = 30}, the control Rect{x = 267, y = 5, w = 200, h = 30})`; no delay: `FAIL at 480 ms:
+nothing yet`; the box over its control: `FAIL the search button: it does not cover its control,
+and sits 6 px from it (gap -6, above false)`; a key that does not hide it: `FAIL a key or a press
+hides it`; shown under a menu: `FAIL with a menu open: none`. One real bug on the way: the box
+was the text's width rounded to NEAREST, so a label 0.4 px wider than its box was ellipsised with
+the whole window free (`FAIL the footer's Position cell: the window has room, so the label is not
+cut ("Go to line (Ctrl+…")`).
+
+### 4. Part D
+
+- **The Shift bit.** `Binding` has `shift` (`commands.odin:535`). A row with it answers only with
+  Shift held and wins there; a row without it answers with or without Shift, as before.
+  `lookup_binding`, `resolve_key`, the key route, the find card's fallback and `command_chord`
+  ("Ctrl+Shift+K") carry it. **No default row sets it and no command moved**; keys.txt still
+  refuses a chord that names shift. `keymaptest` holds both. FAIL lines: `FAIL Ctrl+Shift+K is
+  its own command beside Ctrl+K (Join_Lines / Join_Lines)`, `FAIL the key route passes Shift to
+  the lookup (Join_Lines / Join_Lines)`, `FAIL a row with the bit does not answer without Shift`.
+- **Notices.** The 103 `[BRACKET CAPS]` strings are sentences. Old and new:
+  `docs/ui-redesign/progress/batch-9/notices.md`. Commands and file types are named as the menus
+  name them, not in capitals; "Markdown preview" is "Read". Two tests had a negative check on a
+  capital word that the new wording would have passed for nothing (`!contains(note, "SPLIT")`);
+  they check the new word.
+- **The notice's first sentence is semibold.** The wrap measures each piece with the faces it is
+  drawn with (`notice_measure`). FAIL with the regular face back in the wrap: `1280 @96: a long
+  semibold first sentence runs 2 px past its column (101 glyphs, 2 lines)`. The old seam check
+  (every glyph inside the CARD) could not see it; the text now has to stay in its own column.
+- **The empty tab's hint** (§15): "Type, or drop a file here · Ctrl+O to open" on the second row
+  of an untitled empty tab (`empty_hint.odin`, `emptyhinttest`). FAIL: `FAIL after the first
+  character it is gone (32 glyphs on the second row)`.
+- **A select's panel stays in the sheet** (`menu.odin:2622`). FAIL: `FAIL Links's panel 856..1076
+  runs past the sheet 240..1040`.
+- **About** gives the build date (`build_date`, `ODIN_COMPILE_TIMESTAMP`).
+- **Lift and the dark Scrim: pictures only**, they are the owner's: `q-batch9b-lift.png` (A as
+  now, B `#3C2C1C2E` light / `#0000008C` dark) and `q-batch9b-scrim.png` (A `#00000080`, B
+  `#000000B3`). B was drawn from a user theme file; no built-in value changed.
+- **The Markdown switch below ~420 px:** not reproduced on a Markdown tab (present at 360, 400 and
+  440). On an untitled tab, which shows both switches, Text | Table drops below about 480. That is
+  question A5 (`q-batch9-switches.png`), not a layout fault.
+
+### Size, checks
+
+Release 2,478,080 bytes (2,455,040 before; +23,040; limit 2,520,000). New modes: `focustest`,
+`tooltiptest`, `emptyhinttest`; new driver test `hcseamtest.py`.
+
+### main.odin hunks
+
+1. The character loop: with the footer, the title row or the band focused, a character is
+   swallowed, and Space runs `Footer_Activate` / `Region_Activate` (line 614).
+2. A left press clears `app.focus` beside `app.footer.focus` (749); a right press does the same in
+   `frame_context_press` (1962).
+3. `footer_draw` lost its `kbd` argument; `focus_ring_pass` follows it (3527).
+4. Tooltips: `tooltip_wait_ms` in the idle wait (497); `tip_input` read before the queues are
+   drained (524); `tooltip_update` beside `footer_hover_update` (745); `tooltip_draw` last (3548).
+5. `empty_hint_draw` after the band (3506).
+6. Four notice strings reworded (119 to 123, 1397).
+
+### Pictures
+
+`docs/ui-redesign/progress/batch-9/`: `board-batch-9a.png` (focus, light and dark),
+`board-batch-9b.png` (tooltips, light and dark), `board-batch-9c.png` (high contrast),
+`q-batch9b-lift.png`, `q-batch9b-scrim.png`.
+
+### Still owed after Hearth (one list)
+
+- **The rest of plan batch 9, not started:** scrollbars on `scrollbar_layout` (8 px rounded
+  thumb), `split_layout`, the column control restyle, editor padding 20 / 24, the 76-column prose
+  measure, log error rows.
+- **Focus:** the find card's buttons and chips as Tab stops; unifying the sheet's and the
+  question's own focus with `Focus_Id`.
+- **High contrast:** the block selection's text, the preview's selection, the grid's selected
+  cells.
+- **Part D, not done:** the Font preview below the fold at 1280×800; a third menu level covering
+  its parent at 480 px; a pick list keeping its full 400 px height; no fill on filter view hits;
+  the app mark's corners and `gen_icon` vs §16a; 13 tabs at 96 px.
+- **Tooltips:** the 50 ms fade; a disabled control's reason (§18.3); link titles in the preview.
+- **Seen, not touched:** the Settings sheet shows no hover after it is opened with Ctrl+, until
+  the first press (`st.kbd` stays on while the pointer moves); a new tab's label is "untitled",
+  spec §4.4 says "Untitled".
+- **Owner questions:** the Lift (picture); the dark Scrim (picture); the view switches (A5,
+  §6eo's picture); which commands move to a Shift chord, and whether keys.txt may name shift; the
+  tooltip words that are not in the spec (board 9b).
+- **Size, optional:** as §6eo.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
@@ -14621,6 +14821,11 @@ high contrast, and the flag is consumed`. Pictures: `hc-editor.png`, `hc-menu.pn
     list is not rebuilt while the sheet is open. `realclicktest.py` now real-clicks the submenus
     (`sub-*`) and the menu button at 480 px with four tabs (`ham-*`); a right press on a footer
     cell must open and change nothing.
+  - Hearth batch 9b (§6ep): `focustest` (F6 regions, Tab inside them, the ring drawn against each
+    control's layout rect), `tooltiptest` (target, box against its anchor, the 500 ms delay),
+    `emptyhinttest` (the empty tab's hint, real frames), and `python tools\drive\hcseamtest.py`
+    (high contrast from the pixels of hidden driven frames; `sweep.ps1` runs it as
+    `drive:hcseam`, about 5 minutes). `keymaptest` gains the Shift bit.
   - Document / editing: `vnavtest`, `wraptest`, `wraplongtest`, `colperftest <mb>`,
     `scrollperftest <mb>`, `hscrolltest`, `csvtest`, `tablecellstest`, `tablereadonlytest`,
     `tablegridtest`,
