@@ -396,6 +396,17 @@ when NEWTPAD_TESTS {
 				d.last_cmd = time.tick_now()
 				d.cur = drive_accept(d, lines[0], w)
 				for l in lines {delete(l)}
+				// `ask` (Hearth batch 8): ask the active tab's close question now, as
+				// its close button would -- the one way to put a question over the
+				// Settings sheet, which takes every key and press that could.
+				if c := d.cur; c != nil && c.err_code == "" && c.name == "ask" {
+					// Never on a clean tab: there the close button just closes it.
+					if ad := app_active(app); ad == nil || !ad.modified {
+						drive_fail(c, "no_question", "the active tab has nothing to ask about (no unsaved text)")
+					} else {
+						request_close_tab(app, app.active, w)
+					}
+				}
 				if c := d.cur; c != nil && c.err_code == "" && c.name == "answer" {
 					if q := question_head(app); q == nil {
 						drive_fail(c, "no_question", "no question is shown")
@@ -800,6 +811,7 @@ when NEWTPAD_TESTS {
 			} else {
 				drive_fail(c, "bad_args", "answer needs \"role\" or \"button\": 0..2")
 			}
+		case "ask": // handled in drive_frame_begin, beside `answer`
 		case "endsession":
 			// What Windows sends at logoff, through the real window procedure:
 			// {"phase": "query"} is WM_QUERYENDSESSION, {"phase": "end"} is
