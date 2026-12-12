@@ -55,6 +55,7 @@ when NEWTPAD_TESTS {
 		class_name:       string, // NewtpadWindowClass.drive.<ns>
 		mutex_name:       string, // Local\NewtpadSingleInstance.drive.<ns>
 		ctrl, shift, alt: bool, // the virtual GetKeyState
+		held:             Held_Keys, // every other key the driver holds down (by VK)
 		px, py:           i32, // virtual pointer, client px; (-1,-1) = outside
 		buttons:          u32, // MK_* bits of the buttons the driver holds down
 		clock_ms:         u32, // virtual GetTickCount, for click counting only
@@ -216,6 +217,7 @@ when NEWTPAD_TESTS {
 	@(private)
 	drive_vk :: proc(w: ^Window, vk: win.WPARAM, down: bool) {
 		sys := vk == win.VK_MENU || (g_drive.alt && !g_drive.ctrl)
+		if vk < 256 {g_drive.held[vk] = down} // the virtual GetKeyState for held_keys_now
 		msg: win.UINT
 		if sys {
 			msg = win.WM_SYSKEYDOWN if down else win.WM_SYSKEYUP
@@ -255,6 +257,13 @@ when NEWTPAD_TESTS {
 	}
 
 	drive_mods_held :: proc() -> (ctrl, shift, alt: bool) {return g_drive.ctrl, g_drive.shift, g_drive.alt}
+
+	// A test without a window holds or releases a key in the virtual keyboard state
+	// (held_keys_now), as a real key that is still down when a question opens.
+	drive_hold_key :: proc(key: Key, down: bool) {
+		vk := key_to_vk(key)
+		if vk > 0 && vk < 256 {g_drive.held[vk] = down}
+	}
 
 	// One WM_CHAR (or WM_SYSCHAR). A rune past the BMP goes as the surrogate pair
 	// a real IME sends, which is what exercises wnd_proc's pairing.

@@ -35,6 +35,7 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import base "src:base"
 import rd "src:renderer"
 import plat "src:platform"
@@ -102,6 +103,11 @@ Question_State :: struct {
 	answer:  Question_Answer, // recorded for queue[0]; acted on by question_pump
 	// Driven (tools/drive): the dialog oracle has been asked about queue[0].
 	consulted: bool,
+	// The guard (question_ready): when queue[0] was shown, the keys down then, and
+	// whether both conditions have been met since.
+	opened_at: time.Tick,
+	held:      plat.Held_Keys,
+	armed:     bool,
 	// Answers question_pump acted on, for the tests: the kind and the answer.
 	last_kind:   Question_Kind,
 	last_answer: Question_Answer,
@@ -173,6 +179,11 @@ question_opened :: proc(app: ^App) {
 	st.answer = .None
 	st.consulted = false
 	st.hover = -1
+	// The guard starts again for every question shown, the next in the queue too:
+	// the Enter that answered the first is still down when the second appears.
+	st.opened_at = app_now()
+	st.held = plat.held_keys_now()
+	st.armed = false
 	if q := question_head(app); q != nil {
 		v := question_view(app, q)
 		st.focus = v.focus
@@ -192,7 +203,10 @@ Question_View :: struct {
 	body:    string,
 	labels:  [ui.QUESTION_BUTTONS_MAX]string,
 	answers: [ui.QUESTION_BUTTONS_MAX]Question_Answer,
-	keys:    [ui.QUESTION_BUTTONS_MAX]rune, // each button's letter, pressed without Alt
+	keys:    [ui.QUESTION_BUTTONS_MAX]rune, // each button's letter (question_char)
+	// The choice loses data: its letter needs Alt, and Enter/Space reach it only
+	// once the user has moved focus to it.
+	destructive: [ui.QUESTION_BUTTONS_MAX]bool,
 	n:       int,
 	focus:   int, // the default button
 	esc:     Question_Answer, // what Esc (and the caption's close) answers
@@ -214,12 +228,15 @@ question_doc :: proc(app: ^App, q: ^Question) -> (^Document, int) {
 question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	d, _ := question_doc(app, q)
 	name := doc_display_name(d) if d != nil else "this tab"
-	set :: proc(v: ^Question_View, labels: []string, answers: []Question_Answer, keys: []rune) {
+	set :: proc(v: ^Question_View, labels: []string, answers: []Question_Answer, keys: []rune, destructive: []bool) {
 		v.n = len(labels)
 		for k in 0 ..< v.n {
-			v.labels[k], v.answers[k], v.keys[k] = labels[k], answers[k], keys[k]
+			v.labels[k], v.answers[k], v.keys[k], v.destructive[k] = labels[k], answers[k], keys[k], destructive[k]
 		}
 	}
+	// THE LETTERS. A destructive choice's letter is never one of the chords that can
+	// summon its question: W (Ctrl+W) and S (Ctrl+S, Ctrl+Alt+S) summon Close_Tab,
+	// Lossy_Encoding and Save_Damaged.
 	v.esc = .Cancel
 	if d != nil {v.name = name}
 	switch q.kind {
@@ -229,49 +246,49 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		if d != nil && d.path == "" {
 			v.title = "Save this text?"
 			v.body = "This tab has text that is not saved in a file. If you close it without saving, the text is gone."
-			set(&v, {"Save…", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'w', 'c'})
+			set(&v, {"Save…", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'o', 'c'}, {false, true, false})
 		} else {
 			v.title = fmt.tprintf("Save changes to %s?", name)
 			v.body = "If you close it without saving, your changes are lost."
-			set(&v, {"Save", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'w', 'c'})
+			set(&v, {"Save", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'o', 'c'}, {false, true, false})
 		}
 		v.focus = 0 // Save loses nothing
 	case .Reload:
 		v.oracle = "confirm_discard"
 		v.title = fmt.tprintf("Reload %s from disk?", name)
 		v.body = "Newtpad reads the file again. The changes you have not saved in this tab are lost."
-		set(&v, {"Reload", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'})
+		set(&v, {"Reload", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {true, false})
 		v.focus = 1 // the primary loses data: Cancel has focus
 	case .Reopen_Encoding:
 		v.oracle = "confirm_reopen"
 		v.title = fmt.tprintf("Reopen %s as %s?", name, enc_name(q.enc))
 		v.body = "Newtpad reads the file again from disk. The changes you have not saved in this tab are lost."
-		set(&v, {"Reopen", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'})
+		set(&v, {"Reopen", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {true, false})
 		v.focus = 1
 	case .Lossy_Encoding:
 		v.oracle = "confirm_lossy_encoding"
 		e := enc_name(q.enc)
 		v.title = fmt.tprintf("Some text cannot be saved as %s", e)
 		v.body = fmt.tprintf("%d character%s in %s %s no %s form and will be saved as \"?\".", q.lost, "" if q.lost == 1 else "s", name, "has" if q.lost == 1 else "have", e)
-		set(&v, {"Save as UTF-8", fmt.tprintf("Save as %s", e), "Cancel"}, {.Primary, .Other, .Cancel}, {'u', 'w', 'c'})
+		set(&v, {"Save as UTF-8", fmt.tprintf("Save as %s", e), "Cancel"}, {.Primary, .Other, .Cancel}, {'u', 'd', 'c'}, {false, true, false})
 		v.focus = 0 // UTF-8 keeps every character
 	case .Save_Damaged:
 		v.oracle = "confirm_question"
 		v.title = fmt.tprintf("%s changed on disk", name)
 		v.body = "Newtpad could not keep a copy of the file before it changed, so parts of this tab may be missing. Save to a new file, or save over the changed one?"
-		set(&v, {"Save as…", "Save over it", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'o', 'c'})
+		set(&v, {"Save as…", "Save over it", "Cancel"}, {.Primary, .Other, .Cancel}, {'a', 'o', 'c'}, {false, true, false})
 		v.focus = 0 // a new file overwrites nothing
 	case .Replace_Tabs:
 		v.oracle = "confirm_question"
 		v.title = fmt.tprintf("Replace %d%s matches in %d tab%s?", q.total, "+" if q.partial else "", q.tabs, "" if q.tabs == 1 else "s")
 		v.body = "Each tab gets one undo step for its changes."
-		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'})
+		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable
 	case .Update:
 		v.oracle = "confirm_question"
 		v.title = fmt.tprintf("Newtpad %s is available", string(q.tag[:q.tag_len]))
 		v.body = fmt.tprintf("You are running %s. The releases page opens in your browser.", NEWTPAD_VERSION)
-		set(&v, {"Open releases page", "Not now"}, {.Primary, .Cancel}, {'o', 'n'})
+		set(&v, {"Open releases page", "Not now"}, {.Primary, .Cancel}, {'o', 'n'}, {false, false})
 		v.focus = 0
 	}
 	return
@@ -318,17 +335,40 @@ question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
 
 // --- input: the window is modal to the question -------------------------------
 
+// THE GUARD. A question can appear under keys that were meant for something else:
+// Ctrl+W summons the close question while W is still down (and auto-repeating), a
+// second Ctrl+W lands a few ms after Ctrl came up, an Enter typed into the text
+// arrives as the question opens. None of those is an answer. So the question takes
+// no key and no character (Esc excepted: it only ever cancels) until
+//   - QUESTION_GUARD of real time has passed since it opened (app_now: the driver's
+//     virtual clock in a driven run, so tests decide it), AND
+//   - every key that was down when it opened has come up,
+// and it never takes an auto-repeat. A click is taken after QUESTION_GUARD alone.
+QUESTION_GUARD :: 250 * time.Millisecond
+
+question_ready :: proc(app: ^App) -> bool {
+	st := &app.question
+	if st.armed {return true}
+	if app_since(st.opened_at) < QUESTION_GUARD {return false}
+	if plat.held_keys_release(&st.held) {return false}
+	st.armed = true
+	return true
+}
+
 // A key while the question shows. Every key is the question's: nothing reaches
 // the keymap behind it.
-question_key :: proc(app: ^App, ev: plat.Key_Event) {
+question_key :: proc(app: ^App, ev: plat.Key_Event, repeat := false) {
 	q := question_head(app)
 	if q == nil {return}
 	st := &app.question
 	v := question_view(app, q)
-	if v.n == 0 {return}
-	#partial switch ev.key {
-	case .Escape:
+	if v.n == 0 || repeat {return}
+	if ev.key == .Escape {
 		st.answer = v.esc
+		return
+	}
+	if !question_ready(app) {return}
+	#partial switch ev.key {
 	case .Enter:
 		st.answer = v.answers[clamp(st.focus, 0, v.n - 1)]
 	case .Tab:
@@ -340,20 +380,25 @@ question_key :: proc(app: ^App, ev: plat.Key_Event) {
 	}
 }
 
-// A typed character: a button's letter answers it (spec §11.5: without Alt);
-// Space activates the focused button. Everything else is swallowed.
-question_char :: proc(app: ^App, r: rune) {
+// A typed character: Space activates the focused button; a button's letter
+// answers it -- bare for a choice that loses nothing (spec §11.5's "without Alt"),
+// Alt+letter only for a destructive one (discard, reload, reopen, a lossy save,
+// save over), whose letter is never the letter of a chord that summons its
+// question. Everything else is swallowed. `alt`: it came as WM_SYSCHAR.
+question_char :: proc(app: ^App, r: rune, alt := false, repeat := false) {
 	q := question_head(app)
 	if q == nil {return}
 	st := &app.question
 	v := question_view(app, q)
-	if r == ' ' {
+	if v.n == 0 || repeat || !question_ready(app) {return}
+	if r == ' ' && !alt {
 		st.answer = v.answers[clamp(st.focus, 0, v.n - 1)]
 		return
 	}
 	lr := lower_rune(r)
 	for k in 0 ..< v.n {
 		if v.keys[k] == lr {
+			if v.destructive[k] && !alt {return}
 			st.answer = v.answers[k]
 			return
 		}
@@ -394,7 +439,9 @@ question_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
 	L, v := question_layout_for(app, text, f32(window.width), f32(window.height))
 	b, _ := ui.question_hit(L, f32(window.mouse_x), f32(window.mouse_y))
 	st.hover = b
-	if window.mouse_pressed && b >= 0 && b < v.n {
+	// A press in the guard's first QUESTION_GUARD is not an answer either: the
+	// second click of a double-click on the close glyph, already on its way.
+	if window.mouse_pressed && b >= 0 && b < v.n && app_since(st.opened_at) >= QUESTION_GUARD {
 		st.focus = b
 		st.answer = v.answers[b]
 	}
@@ -412,12 +459,13 @@ question_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
 // nothing after it sees a key, a character or a press.
 question_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
 	if !question_active(app) {return}
-	for i in 0 ..< window.char_count {question_char(app, window.chars[i])}
+	for i in 0 ..< window.char_count {question_char(app, window.chars[i], false, (window.char_repeat >> u64(i)) & 1 != 0)}
 	window.char_count = 0
-	for i in 0 ..< window.key_count {question_key(app, window.key_events[i])}
+	for i in 0 ..< window.key_count {question_key(app, window.key_events[i], (window.key_repeat >> u64(i)) & 1 != 0)}
 	window.key_count = 0
-	// Alt+letter is the same letter (the spec's "without Alt" does not forbid it).
-	for i in 0 ..< window.sys_char_count {question_char(app, window.sys_chars[i])}
+	// Alt+letter: every button's letter, and the only way a letter reaches a
+	// destructive one.
+	for i in 0 ..< window.sys_char_count {question_char(app, window.sys_chars[i], true, (window.sys_char_repeat >> u16(i)) & 1 != 0)}
 	window.sys_char_count = 0
 	window.alt_tapped = false
 	question_mouse(app, window, text)

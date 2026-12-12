@@ -150,6 +150,43 @@ window_class_name :: proc() -> string {
 	return WINDOW_CLASS
 }
 
+// Which keys are down, by virtual-key code: what a question remembers when it opens
+// so it can ignore input until every one of them has come up (program question.odin).
+Held_Keys :: [256]bool
+
+// The keys down now. GetKeyState is the state as of the last message this thread
+// took, so it agrees with the input the frame is about to read. Mouse buttons are
+// not keys here. In a driven launch, the driver's virtual keyboard.
+held_keys_now :: proc() -> (h: Held_Keys) {
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			h = g_drive.held
+			h[win.VK_CONTROL] = h[win.VK_CONTROL] || g_drive.ctrl
+			h[win.VK_SHIFT] = h[win.VK_SHIFT] || g_drive.shift
+			h[win.VK_MENU] = h[win.VK_MENU] || g_drive.alt
+			return
+		}
+	}
+	for vk in 0x08 ..< 0xFF {
+		switch vk {
+		case 0x01, 0x02, 0x04, 0x05, 0x06: // VK_LBUTTON.. VK_XBUTTON2
+			continue
+		}
+		h[vk] = (int(win.GetKeyState(i32(vk))) & 0x8000) != 0
+	}
+	return
+}
+
+// Forget every key in `h` that has come up since; true while any is still down.
+held_keys_release :: proc(h: ^Held_Keys) -> (any_down: bool) {
+	now := held_keys_now()
+	for vk in 0 ..< len(h) {
+		if h[vk] && !now[vk] {h[vk] = false}
+		if h[vk] {any_down = true}
+	}
+	return
+}
+
 // A modifier key's state. The real keyboard in a real launch; the driver's
 // virtual modifiers in a driven one, because the person at the keyboard is not
 // the one driving it. "contextless" so wnd_proc can call it.
@@ -481,6 +518,10 @@ Window :: struct {
 	key_count:     int,
 	chars:         [64]rune, // printable characters typed this frame
 	char_count:    int,
+	char_repeat:   u64, // bit i: chars[i] came from an auto-repeating key
+	// Bit i: key_events[i] is an auto-repeat (WM_KEYDOWN lParam bit 30, the key was
+	// already down). A question never takes a repeat as an answer.
+	key_repeat:    u64,
 	// Cursor the program wants over the client area this frame. The window class
 	// set one IDC_ARROW for the process lifetime and handled no WM_SETCURSOR, so
 	// the pointer never changed shape over anything.
@@ -492,6 +533,7 @@ Window :: struct {
 	// Alt+&lt;char&gt; this frame, layout-translated (menu mnemonics; see WM_SYSCHAR)
 	sys_chars:      [16]rune,
 	sys_char_count: int,
+	sys_char_repeat: u16, // bit i: sys_chars[i] came from an auto-repeating key
 	// Alt gesture tracking. alt_tapped is set on release of a bare Alt press —
 	// the "enter menu mode" gesture — and cleared by the program once consumed.
 	alt_down:       bool,
@@ -1132,6 +1174,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		}
 		if r >= 32 && r != 0x7F && w.char_count < len(w.chars) {
 			w.chars[w.char_count] = r
+			bit := u64(1) << u64(w.char_count)
+			if (u32(uintptr(lparam)) >> 30) & 1 != 0 {w.char_repeat |= bit} else {w.char_repeat &~= bit}
 			w.char_count += 1
 		}
 		return 0
@@ -1143,6 +1187,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// silently address the wrong menu on non-US keyboards.
 		if r := rune(wparam); r >= 32 && w.sys_char_count < len(w.sys_chars) {
 			w.sys_chars[w.sys_char_count] = r
+			sbit := u16(1) << u16(w.sys_char_count)
+			if (u32(uintptr(lparam)) >> 30) & 1 != 0 {w.sys_char_repeat |= sbit} else {w.sys_char_repeat &~= sbit}
 			w.sys_char_count += 1
 		}
 		return 0
@@ -1234,6 +1280,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		if w.key_count < len(w.key_events) {
 			w.kbd_nav = true
 			w.key_events[w.key_count] = {key, ctrl, shift, alt}
+			kbit := u64(1) << u64(w.key_count)
+			if (u32(uintptr(lparam)) >> 30) & 1 != 0 {w.key_repeat |= kbit} else {w.key_repeat &~= kbit}
 			w.key_count += 1
 		}
 		return 0

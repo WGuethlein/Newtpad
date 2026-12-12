@@ -106,6 +106,9 @@ def new_by_keys(ns, kind, key):
     qq = st.get("question")
     if not qq:
         return "no question shown"
+    # The question's guard: no key is an answer until 250 ms after it appeared
+    # (the driver's virtual clock) and every key down then has come up.
+    nd.send(ns, "clock", advance_ms=300)
     nd.send(ns, "key", chord=key)
     return ""
 

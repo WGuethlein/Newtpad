@@ -554,7 +554,7 @@ main :: proc() {
 		for i in 0 ..< window.char_count {
 			// A question queued by an earlier key this frame owns the rest of them.
 			if question_active(&app) {
-				question_char(&app, window.chars[i])
+				question_char(&app, window.chars[i], false, (window.char_repeat >> u64(i)) & 1 != 0)
 				continue
 			}
 			// A FILTER DROPDOWN TAKES TYPING FIRST. *"there should also be a search
@@ -671,7 +671,7 @@ main :: proc() {
 			// tab) owns the keys after it: a second Ctrl+W, or a typed Enter, goes
 			// to the dialog, never to the document behind it.
 			if question_active(&app) {
-				question_key(&app, ev)
+				question_key(&app, ev, (window.key_repeat >> u64(i)) & 1 != 0)
 				continue
 			}
 			r := key_route(&app, doc, ev, trows)

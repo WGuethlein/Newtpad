@@ -16,9 +16,18 @@ the caption's close answer. The source of the new words is `question_view` in
 | 6 | Replace all with Find in All Tabs | "Replace {N} matches in {K} tabs?" | Yes / No (Yes; none) | **Replace {N} matches in {K} tabs?** / Each tab gets one undo step for its changes. | Replace all · Cancel | Replace all (undoable) | Cancel |
 | 7 | A newer release found | "Newtpad {tag} is available. You are running {ver}. Open the releases page in your browser?" | Yes / No (Yes; none) | **Newtpad {tag} is available** / You are running {ver}. The releases page opens in your browser. | Open releases page · Not now | Open releases page | Not now |
 
-Each button's underlined letter answers it without Alt: **S**ave, Close **w**ithout saving,
-**C**ancel; **R**eload / **R**eopen; Save as **U**TF-8, Save as **W**indows-1252; **S**ave
-as…, Save **o**ver it; **R**eplace all; **O**pen releases page, **N**ot now.
+Each button's underlined letter answers it. A choice that loses nothing answers to the bare
+letter: **S**ave, **C**ancel; Save as **U**TF-8; S**a**ve as…; **R**eplace all. A choice
+that loses data answers only to **Alt**+letter, and its letter is never W or S (Ctrl+W and
+Ctrl+S summon these questions): Cl**o**se without saving (Alt+O); **R**eload / **R**eopen
+(Alt+R); Save as Win**d**ows-1252 (Alt+D); Save **o**ver it (Alt+O). Tab or an arrow to the
+button and Enter or Space, or a click, also answer it.
+
+The guard (review round, HANDOFF §6el): a question takes no key and no character — Esc
+excepted, which only cancels — until 250 ms have passed since it appeared AND every key that
+was down when it appeared has come up. It never takes an auto-repeat. A click is taken after
+the 250 ms alone. So the W of Ctrl+W, its auto-repeat, a second Ctrl+W, and an Enter typed as
+the question appears are never answers.
 
 ## Errors (no question: now Error notices, spec §11.6)
 

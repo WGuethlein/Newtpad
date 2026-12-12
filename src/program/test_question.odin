@@ -86,6 +86,7 @@ when NEWTPAD_TESTS {
 		Esc,
 		Tab_Enter, // Tab once, then Enter: the button after the default
 		Letter, // the second button's letter, no Alt
+		Alt_Letter, // the second button's letter with Alt (WM_SYSCHAR)
 		Closed, // the window closed under it (hot exit: question_drop_all)
 	}
 
@@ -94,6 +95,7 @@ when NEWTPAD_TESTS {
 		q := question_head(a)
 		if q == nil {return}
 		v := question_view(a, q)
+		qt_settle(a)
 		switch how {
 		case .Primary:
 			question_answer(a, v.answers[0])
@@ -110,11 +112,18 @@ when NEWTPAD_TESTS {
 			question_key(a, plat.Key_Event{key = .Enter})
 		case .Letter:
 			question_char(a, v.keys[1])
+		case .Alt_Letter:
+			question_char(a, v.keys[1], alt = true)
 		case .Closed:
 			question_drop_all(a)
 			return
 		}
 		question_pump(a, w)
+	}
+
+	// The guard has passed: QUESTION_GUARD ago, and no key held since it opened.
+	qt_settle :: proc(a: ^App) {
+		a.question.opened_at._nsec -= i64(time.Second)
 	}
 
 	question_test :: proc() -> int {
@@ -139,6 +148,7 @@ when NEWTPAD_TESTS {
 		bad += qt_notice_part()
 		bad += qt_review_notice_gen_part()
 		bad += qt_review_long_path_part()
+		bad += qt_review_guard_part()
 		return bad
 	}
 
@@ -168,7 +178,8 @@ when NEWTPAD_TESTS {
 			{.Primary, true, BODY + "EDIT", "Save: written, then closed"},
 			{.Enter, true, BODY + "EDIT", "Enter (default = Save): written, then closed"},
 			{.Other, true, BODY, "Close without saving: closed, the file as it was"},
-			{.Letter, true, BODY, "the letter w (Close without saving)"},
+			{.Letter, false, BODY, "the bare letter o: Close without saving needs Alt (still open)"},
+			{.Alt_Letter, true, BODY, "Alt+O (Close without saving): closed, the file as it was"},
 			{.Tab_Enter, true, BODY, "Tab, Enter: the second button (Close without saving)"},
 			{.Cancel, false, BODY, "Cancel: open, still edited"},
 			{.Esc, false, BODY, "Esc: open, still edited (never discards)"},
@@ -609,6 +620,7 @@ when NEWTPAD_TESTS {
 					// The press: each button's centre answers it; one pixel outside the
 					// button, on the card, answers nothing.
 					missed := 0
+					qt_settle(&a)
 					for k in 0 ..< L.n {
 						r := L.buttons[k]
 						for pt in ([][3]f32{{r.x + r.w * 0.5, r.y + r.h * 0.5, 1}, {r.x + 1, r.y + 1, 1}, {r.x + r.w - 1, r.y + r.h - 1, 1}, {r.x - 1, r.y + r.h * 0.5, 0}, {r.x + r.w * 0.5, r.y - 1, 0}}) {
@@ -936,6 +948,127 @@ when NEWTPAD_TESTS {
 			app_destroy(&a)
 			plat.dir_remove_all(dir)
 		}
+		return
+	}
+
+	// R3: a question takes no keystroke meant for something else.
+	@(private = "file")
+	qt_review_guard_part :: proc() -> (bad: int) {
+		fmt.println("-- R3: the guard on a question's input --")
+		Step :: enum {
+			W_Char, // Ctrl+W, then a bare 'w' at once
+			W_Char_After, // a bare 'w' after the guard: W is no answer at all
+			Alt_W_After, // nor is Alt+W
+			O_Char_Bare, // the discard's letter without Alt, after the guard
+			Alt_O_In_Guard, // Alt+O 50 ms after it opened
+			Alt_O_W_Held, // Alt+O after 250 ms, W (of Ctrl+W) still down
+			Alt_O_Repeat, // Alt+O on auto-repeat
+			Enter_In_Guard, // Enter 50 ms after (default = Save, but not yet)
+			Enter_Repeat, // Enter on auto-repeat after the guard
+			Space_In_Guard,
+			Click_In_Guard, // a click on Close without saving at once
+			Alt_O_After, // the deliberate act: the guard passed, nothing held
+			Tab_Enter_After, // Tab to it, Enter
+			Click_After,
+		}
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1280, 800, "questiontest") {return 1}
+		defer headless_gpu_destroy(&h)
+		for s in Step {
+			a: App
+			w: plat.Window
+			menu_init(&a.menu)
+			a.settings = settings_default()
+			rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &a, &h.window, 0, 0, 0, true}
+			active_render_ctx = &rc
+			app_new_scratch(&a)
+			d, p := qt_open_dirty(&a, fmt.tprintf("guard%d.txt", int(s)), "body\n")
+			_ = d
+			qt_hold(1) // the oracle holds: only the input under test answers
+			if s == .Alt_O_W_Held {plat.drive_hold_key(.W, true)} // down as Ctrl+W asks
+			request_close_tab(&a, qt_slot(&a, p), &w)
+			plat.drive_hold_key(.W, false)
+			if s == .Alt_O_W_Held {plat.drive_hold_key(.W, true)} // and still down
+			early :: proc(a: ^App) {a.question.opened_at._nsec -= i64(50 * time.Millisecond)}
+			click :: proc(a: ^App, h: ^Headless_Gpu, k: int) {
+				L, _ := question_layout_for(a, &h.text, f32(h.window.width), f32(h.window.height))
+				r := L.buttons[k]
+				h.window.mouse_x, h.window.mouse_y = i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
+				h.window.mouse_pressed = true
+				question_mouse(a, &h.window, &h.text)
+				h.window.mouse_pressed = false
+			}
+			want_closed := false
+			switch s {
+			case .W_Char:
+				question_char(&a, 'w')
+			case .W_Char_After:
+				qt_settle(&a)
+				question_char(&a, 'w')
+			case .Alt_W_After:
+				qt_settle(&a)
+				question_char(&a, 'w', alt = true)
+			case .O_Char_Bare:
+				qt_settle(&a)
+				question_char(&a, 'o')
+			case .Alt_O_In_Guard:
+				early(&a)
+				question_char(&a, 'o', alt = true)
+			case .Alt_O_W_Held:
+				qt_settle(&a)
+				question_char(&a, 'o', alt = true)
+			case .Alt_O_Repeat:
+				qt_settle(&a)
+				question_char(&a, 'o', alt = true, repeat = true)
+			case .Enter_In_Guard:
+				early(&a)
+				question_key(&a, plat.Key_Event{key = .Enter})
+			case .Enter_Repeat:
+				qt_settle(&a)
+				question_key(&a, plat.Key_Event{key = .Enter}, repeat = true)
+			case .Space_In_Guard:
+				early(&a)
+				question_char(&a, ' ')
+			case .Click_In_Guard:
+				early(&a)
+				click(&a, &h, 1)
+			case .Alt_O_After:
+				qt_settle(&a)
+				question_char(&a, 'o', alt = true)
+				want_closed = true
+			case .Tab_Enter_After:
+				qt_settle(&a)
+				question_key(&a, plat.Key_Event{key = .Tab})
+				question_key(&a, plat.Key_Event{key = .Enter})
+				want_closed = true
+			case .Click_After:
+				qt_settle(&a)
+				click(&a, &h, 1)
+				want_closed = true
+			}
+			question_pump(&a, &w)
+			plat.drive_hold_key(.W, false)
+			closed := qt_slot(&a, p) < 0
+			open_q := question_active(&a)
+			ok := closed == want_closed && (closed || open_q) && qt_disk(p) == "body\n"
+			qt_chk(&bad, ok, fmt.tprintf("R3 %v: %s (closed %v, question up %v, disk %q)", s, "discarded, by a deliberate act" if want_closed else "still open, nothing answered", closed, open_q, qt_disk(p)))
+			active_render_ctx = nil
+			app_destroy(&a)
+		}
+		// No destructive letter is the letter of a chord that summons its question.
+		clash := ""
+		for kind in ([]Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged}) {
+			a: App
+			app_new_scratch(&a)
+			q := Question{kind = kind, gen = app_active(&a).gen}
+			v := question_view(&a, &q)
+			for k in 0 ..< v.n {
+				if v.destructive[k] && (v.keys[k] == 'w' || v.keys[k] == 's') {clash = fmt.tprintf("%v %q has %c", kind, v.labels[k], v.keys[k])}
+			}
+			app_destroy(&a)
+		}
+		qt_chk(&bad, clash == "", fmt.tprintf("R3: no destructive choice answers to W or S (the chords that summon them) %s", clash))
+		free_all(context.temp_allocator)
 		return
 	}
 
