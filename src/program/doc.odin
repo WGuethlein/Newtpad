@@ -6575,6 +6575,15 @@ doc_pos_at :: proc(doc: ^Document, t: ^plat.Text, mx, my: i32, px, char_w: f32, 
 
 // Selection highlight rectangles for the visible lines (opaque; drawn behind
 // text). Fills `out`, returns the count.
+// Does a row whose visible text ends at `vis_end` end at a line break (the byte
+// there is `\n`, or the `\r` of a CRLF)? False at the end of the file and at a
+// soft wrap, where the next row continues the same line.
+doc_row_ends_at_break :: proc(doc: ^Document, vis_end: int) -> bool {
+	if vis_end < 0 || vis_end >= doc.pt.length {return false}
+	b := doc_byte(doc, vis_end)
+	return b == '\n' || b == '\r'
+}
+
 doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
 	lo, hi := doc_view_sel_range(doc) // the filter's selection over filter rows, never the hidden one
 	if lo == hi {return 0}
@@ -6598,7 +6607,10 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 			ind := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
 			sx := col_x(char_w, startcol, rhs) + ind
 			ex := col_x(char_w, endcol, rhs) + ind
-			if hi > vis_end {ex += char_w * 0.4} // continues past EOL: hint the newline
+			// Continues past a LINE BREAK: hint the newline. Only where the row ends
+			// at one -- a soft-wrapped row (word or field wrap) ends mid-line, and the
+			// hint there drew a newline that is not in the text (§6en).
+			if hi > vis_end && doc_row_ends_at_break(doc, vis_end) {ex += char_w * 0.4}
 			out[n] = {pos = {sx, row_rect_y(px, row)}, size = {max(ex - sx, 2), lh}, color = col}
 			n += 1
 		}

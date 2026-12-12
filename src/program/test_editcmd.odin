@@ -379,6 +379,116 @@ when NEWTPAD_TESTS {
 		wh_seam_one(bad, t, "capped row split", strings.to_string(b), false, 0, 4)
 	}
 
+	// THE LINE BREAK IN THE HIGHLIGHT (§6en, the owner's four "asd" lines). The
+	// seam is the drawn rect against the text's own extent: a word highlight and a
+	// selection of a word cover exactly its cells; a selection draws the newline
+	// hint (0.4 of a cell) only on a row whose LINE BREAK it contains -- never on
+	// the last selected line when its break is outside, never past the file's last
+	// line with no break, never at a soft wrap. Against range_rects, the producer
+	// that has no hint at all, so the two may differ only by that hint.
+	@(private = "file")
+	wh_eol :: proc(bad: ^int, t: ^plat.Text) {
+		fmt.println("--- the line break: word highlight and selection widths ---")
+		px := f32(16)
+		cw := plat.text_char_width(t, 16)
+		hint := cw * 0.4
+		near :: proc(a, b: f32) -> bool {return abs(a - b) < 0.01}
+		Fx :: struct {
+			name: string,
+			src:  string,
+			crlf: bool,
+		}
+		fxs := [?]Fx{{"LF", "asd\nasd\nasd\nasd\n", false}, {"LF, no final break", "asd\nasd\nasd\nasd", false}, {"CRLF", "asd\r\nasd\r\nasd\r\nasd\r\n", true}}
+		for fx in fxs {
+			// (Field wrap is not in this matrix: "asd" has no fields, and with none
+			// found the product's field wrap does not wrap -- (4) below is the soft-
+			// wrap case both wraps share, the hint rule being per row.)
+			for wrap_mode in 0 ..< 2 {
+				d := ec_doc(fx.src, "", fx.crlf)
+				defer doc_close(&d)
+				wnames := [2]string{"no wrap", "word wrap"}
+				wname := wnames[wrap_mode]
+				if wrap_mode == 1 {d.wrap, d.view_cols = true, 40}
+				nl := 2 if fx.crlf else 1
+				ls := [4]int{0, 3 + nl, 2 * (3 + nl), 3 * (3 + nl)} // line starts
+				L := d.pt.length
+				lab := fmt.tprintf("%s, %s", fx.name, wname)
+				sel_rects :: proc(d: ^Document, t: ^plat.Text, px, cw: f32) -> []plat.Quad {
+					out := make([]plat.Quad, 32, context.temp_allocator)
+					n := doc_selection_rects(d, t, px, cw, 12, out)
+					return out[:n]
+				}
+				// (1) A word on every line: double-click (word_range_at), then the
+				// word highlight, then Ctrl+D x3 -- each selection and every other
+				// occurrence exactly three cells, the last line's included.
+				for k in 0 ..< 4 {
+					lo, hi, ok := word_range_at(&d, ls[k] + 1)
+					d.anchor, d.cursor = lo, hi
+					ec_chk(bad, ok && lo == ls[k] && hi == ls[k] + 3, fmt.tprintf("%s: double-click on line %d selects the word alone [%d,%d]", lab, k + 1, lo, hi))
+					s := sel_rects(&d, t, px, cw)
+					ec_chk(bad, len(s) == 1 && near(s[0].size.x, 3 * cw), fmt.tprintf("%s: line %d's word selection is 3 cells wide (%d rects, %.2f, want %.2f)", lab, k + 1, len(s), s[0].size.x if len(s) > 0 else -1, 3 * cw))
+					hr: [8]plat.Quad
+					nh := word_hi_rects(&d, t, px, cw, 12, hr[:])
+					all3 := nh == 4
+					for q in hr[:nh] {all3 = all3 && near(q.size.x, 3 * cw)}
+					ec_chk(bad, all3, fmt.tprintf("%s: from line %d, 4 word highlights, each 3 cells wide (%d)", lab, k + 1, nh))
+				}
+				d.anchor, d.cursor = 1, 1
+				doc_select_next(&d)
+				for k in 1 ..< 4 {
+					doc_select_next(&d)
+					s := sel_rects(&d, t, px, cw)
+					ec_chk(bad, d.anchor == ls[k] && d.cursor == ls[k] + 3 && len(s) == 1 && near(s[0].size.x, 3 * cw), fmt.tprintf("%s: Ctrl+D #%d selects line %d's word alone, 3 cells [%d,%d]", lab, k + 1, k + 1, d.anchor, d.cursor))
+				}
+				// (2) A line selection (triple-click / Shift+Down: the break included)
+				// is not a word -- nothing else lights -- and draws the hint on its
+				// one row.
+				d.anchor, d.cursor = ls[0], ls[1]
+				q, qok := word_hi_query(&d)
+				ec_chk(bad, !qok, fmt.tprintf("%s: a line selection with its break is not a word (%q)", lab, string(q)))
+				s := sel_rects(&d, t, px, cw)
+				ec_chk(bad, len(s) == 1 && near(s[0].size.x, 3 * cw + hint), fmt.tprintf("%s: a selected line with its break: 3 cells + the hint (%.2f)", lab, s[0].size.x if len(s) > 0 else -1))
+				// (3) Ctrl+A, and a drag from line 1 col 0 to line 4 col 3 (the last
+				// break outside): the hint on exactly the rows whose break is in.
+				for sel in ([2][2]int{{0, L}, {0, ls[3] + 3}}) {
+					d.anchor, d.cursor = sel[0], sel[1]
+					s = sel_rects(&d, t, px, cw)
+					ok := len(s) == 4
+					for r, k in s[:min(len(s), 4)] {
+						brk := ls[k] + 3 < L && ls[k] + 3 < sel[1] // this row's break is selected
+						want := 3 * cw + (hint if brk else 0)
+						ok = ok && near(r.size.x, want)
+					}
+					ec_chk(bad, ok, fmt.tprintf("%s: selection [%d,%d]: 4 rows, the hint only where the row's break is selected (%v)", lab, sel[0], sel[1], [4]f32{s[0].size.x if len(s) > 0 else -1, s[1].size.x if len(s) > 1 else -1, s[2].size.x if len(s) > 2 else -1, s[3].size.x if len(s) > 3 else -1}))
+				}
+			}
+		}
+		// (4) A SOFT wrap is not a line break: a selection across a wrapped line
+		// draws on every row exactly what range_rects (no hint) draws for the same
+		// bytes, except the row that ends at the real break.
+		src := "word word word word word word word word word word word word word word word word\nnext\n"
+		{
+			d := ec_doc(src)
+			defer doc_close(&d)
+			d.wrap, d.view_cols = true, 24
+			nlpos := strings.index(src, "\n")
+			d.anchor, d.cursor = 0, nlpos + 3 // into "next"
+			sel: [16]plat.Quad
+			ns := doc_selection_rects(&d, t, px, cw, 12, sel[:])
+			starts := []int{0}
+			lens := []int{nlpos + 3}
+			rr: [16]plat.Quad
+			nr := range_rects(&d, t, px, cw, 12, starts, lens, {}, rr[:])
+			ok := ns == nr && ns >= 4
+			breaks := 0
+			for k in 0 ..< min(ns, nr) {
+				dw := sel[k].size.x - rr[k].size.x
+				if near(dw, hint) {breaks += 1} else if !near(dw, 0) {ok = false}
+			}
+			ec_chk(bad, ok && breaks == 1, fmt.tprintf("word wrap at 24: %d selection rows == %d range rows, the hint on the one real break only (%d)", ns, nr, breaks))
+		}
+	}
+
 	@(private = "file")
 	wh_huge :: proc(bad: ^int, t: ^plat.Text) {
 		fmt.println("--- 100 MB single line ---")
@@ -478,6 +588,7 @@ when NEWTPAD_TESTS {
 		wh_query(&bad)
 		wh_ranges(&bad, &t)
 		wh_seam(&bad, &t)
+		wh_eol(&bad, &t)
 		wh_select_next(&bad)
 		wh_huge(&bad, &t)
 		wh_dispatch(&bad)
