@@ -51048,6 +51048,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "logrowtest" {
 			return mode_done("logrowtest", log_row_test())
 		}
+		// The editor's padding, and the preview that must not move (Hearth batch
+		// 9c; test_pad.odin).
+		if os.args[1] == "padtest" {
+			return mode_done("padtest", pad_test())
+		}
 		// The empty tab's hint line (Hearth batch 9b; test_emptyhint.odin).
 		if os.args[1] == "emptyhinttest" {
 			return mode_done("emptyhinttest", empty_hint_test())

@@ -5295,6 +5295,12 @@ md_layout_slot :: proc(doc: ^Document) -> ^Md_Layout {
 // to the pixel or the link seam is broken before either of them starts, and
 // "both call sites evaluate the same expression" is not the same promise as
 // "there is one expression".
+// How far above the editor's first row the preview pane starts: the editor's
+// top padding less the preview's own. Whole pixels, like both of them.
+md_pane_lift :: proc() -> f32 {
+	return max(0, TEXT_MARGIN_Y - f32(int(MD_PANE_TOP_96 * UI_SCALE + 0.5)))
+}
+
 md_pane_box :: proc(doc: ^Document, winw, winh, split_frac: f32) -> (x0, x1, ytop, ybot: f32, ok: bool) {
 	if doc == nil || doc.kind != .Text {return}
 	switch doc.md_mode {
@@ -5307,6 +5313,9 @@ md_pane_box :: proc(doc: ^Document, winw, winh, split_frac: f32) -> (x0, x1, yto
 	}
 	x1 = winw - SCROLLBAR_W
 	ytop, ybot = doc_content_box(doc, winh)
+	// The editor's top padding grew to 20 in Hearth batch 9c; the preview keeps
+	// the 16 it was matched to Obsidian with (doc.odin, MD_PANE_TOP_96).
+	ytop -= md_pane_lift()
 	return x0, x1, ytop, ybot, x1 > x0
 }
 

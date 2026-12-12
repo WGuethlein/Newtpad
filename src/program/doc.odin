@@ -41,7 +41,13 @@ BASE_PX := BASE_PX_96 // current, from settings (see settings.odin)
 UI_PX_96 :: f32(13) // chrome body: menu titles, tabs, menu rows, buttons, palette rows, the find field
 UI_SMALL_PX_96 :: f32(12) // caption: footer, key hints, descriptions, counts, chips
 TEXT_MARGIN_X_96 :: f32(24) // side padding (UI spec 2.3; was 12)
-TEXT_MARGIN_Y_96 :: f32(16) // top padding -- "never 0, the first line needs air" (UI spec 2.3; was 10)
+// 20 since Hearth batch 9c (UI spec §2.3, §8: "D draws 20, the text no longer
+// meets a menu bar"); it was 16. The editor's rows and the table grid start
+// here. THE PREVIEW DOES NOT: its page is frozen against Obsidian, so
+// md_pane_box takes the difference back out (MD_PANE_TOP_96) and no preview
+// pixel moves.
+TEXT_MARGIN_Y_96 :: f32(20) // top padding -- "never 0, the first line needs air"
+MD_PANE_TOP_96 :: f32(16) // the preview pane's own top padding: what TEXT_MARGIN_Y was when it was measured
 TAB_STRIP_H_96 :: f32(40) // the tab rail (UI spec 2.1; was 36)
 
 LINE_SPACING :: f32(1.5) // line height = font px * this (a ratio; DPI-independent)
