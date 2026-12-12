@@ -121,6 +121,13 @@ def unlock(ns):
                 pass
 
 
+def ns_tag(tag):
+    """The Seam's namespace is `selftest-t4-<tag>-<pid>` and a namespace is at most
+    32 characters: `r-` and the tag's first 11 (every surface below is unique in
+    those)."""
+    return "r-" + tag[:11]
+
+
 def diff(a, b):
     return {k: (a.get(k), b.get(k)) for k in set(a) | set(b) if a.get(k) != b.get(k)}
 
@@ -131,10 +138,10 @@ class Pass:
         self.failed = []
         self.count = 0
 
-    def surface(self, tag, files, setup, prefixes=None, names=None, button="left"):
+    def surface(self, tag, files, setup, prefixes=None, names=None, button="left", size=None):
         """Start fresh, run `setup`, then for every widget click it under each
         variant from a fresh setup (a restart when anything changed)."""
-        S = Seam(self.exe, self.check, self.size, "rc-" + tag)
+        S = Seam(self.exe, self.check, size or self.size, ns_tag(tag))
         try:
             S.begin(files, setup)
             base = S.snapshot()
@@ -154,13 +161,23 @@ class Pass:
                     if S.lmap().get(name) is None:
                         self.check(False, "%s %s: not in the layout after a fresh setup" % (tag, name))
                         break
-                    reps = do_click(S, name, hold, mv, button)
+                    S._dirty = True
+                    try:
+                        reps = do_click(S, name, hold, mv, button)
+                    except nd.DriveError as e:
+                        # The click ended the process (Close tab on the last tab,
+                        # File > Exit): that IS its effect, and every variant must
+                        # have the same one.
+                        sigs[(hold, mv)] = {"exited": True}
+                        continue
                     if not all(r.get("ok", True) for r in reps if isinstance(r, dict)):
                         errs = [r.get("error") for r in reps if not r.get("ok", True)]
                         self.check(False, "%s %s hold=%d%s: the click failed %r" % (tag, name, hold, " +2px" if mv else "", errs))
                         continue
-                    sigs[(hold, mv)] = signature(S, reps, textish=textish and mv)
-                    S._dirty = True
+                    try:
+                        sigs[(hold, mv)] = signature(S, reps, textish=textish and mv)
+                    except nd.DriveError:
+                        sigs[(hold, mv)] = {"exited": True}
                 ref = sigs.get((0, False))
                 if ref is None:
                     continue
@@ -197,7 +214,7 @@ class Pass:
 
     def held_press(self, tag, files, setup, name, button, expect_prefix, holds=(1, 3, 10)):
         """A right or middle press: what it opens is still open N frames later."""
-        S = Seam(self.exe, self.check, self.size, "rc-" + tag)
+        S = Seam(self.exe, self.check, self.size, ns_tag(tag))
         try:
             for n in holds:
                 S.begin(files, setup)
