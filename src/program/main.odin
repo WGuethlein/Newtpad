@@ -415,6 +415,10 @@ main :: proc() {
 	// Debounced session autosave: save ~2s after input settles (crash safety).
 	session_dirty := false
 	last_input := app_now()
+	// The forced snapshot while typing never settles (see the autosave below).
+	dirty_tracked := false
+	dirty_since := app_now()
+	last_snapshot_s := 0.0
 	scrollbar_drag := false
 	hscrollbar_drag := false
 	md_preview_drag := false
@@ -1754,10 +1758,24 @@ main :: proc() {
 		// too. A no-op for memory documents. Never changes the tab.
 		for d in app.docs {if d != nil {doc_pin_poll(d)}}
 
-		// Autosave the session once input has settled (primary instance only).
-		if owns_store && session_dirty && time.duration_seconds(app_since(last_input)) > 2 {
+		// Autosave the session once input has settled (primary instance only) --
+		// and, while typing never settles, at least every SESSION_SNAPSHOT_MAX_S
+		// after the first unsaved input (review round, HANDOFF §6el): a session of
+		// continuous typing otherwise never snapshots, and a crash or a killed
+		// process loses all of it. The interval stretches to 100x the last
+		// snapshot's own cost, so a forced one never takes more than 1% of the
+		// time (a 128 MB dirty buffer, the backup cap, costs ~100 ms).
+		if session_dirty && !dirty_tracked {
+			dirty_tracked = true
+			dirty_since = app_now()
+		}
+		overdue := time.duration_seconds(app_since(dirty_since)) > max(SESSION_SNAPSHOT_MAX_S, 100 * last_snapshot_s)
+		if owns_store && session_dirty && (time.duration_seconds(app_since(last_input)) > 2 || overdue) {
+			t_snap := time.tick_now()
 			session_save(&app, session_can_sweep)
+			last_snapshot_s = time.duration_seconds(time.tick_since(t_snap))
 			session_dirty = false
+			dirty_tracked = false
 		}
 		when NEWTPAD_TESTS {
 			if g_driver.on {
@@ -3656,6 +3674,11 @@ resize_temp_begin :: proc(arena: ^runtime.Arena) -> (a: mem.Allocator, ok: bool)
 resize_temp_end :: proc(arena: ^runtime.Arena) {
 	runtime.arena_destroy(arena)
 }
+
+// The longest a dirty session goes without a snapshot while input never pauses
+// for the 2 s debounce. Chosen against the measured cost (questiontest R9: about
+// 0.75 ms per dirty MB in a debug build, ~100 ms at the 128 MB backup cap).
+SESSION_SNAPSHOT_MAX_S :: 10.0
 
 // Logoff / restart / shutdown (WM_QUERYENDSESSION, then WM_ENDSESSION TRUE): the
 // hot-exit snapshot, written synchronously from the window proc. Windows may end the

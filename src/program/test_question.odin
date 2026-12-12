@@ -152,6 +152,7 @@ when NEWTPAD_TESTS {
 		bad += qt_review_target_tab_part()
 		bad += qt_review_notice_evict_part()
 		bad += qt_review_replace_set_part()
+		bad += qt_review_session_cost_part()
 		return bad
 	}
 
@@ -1218,6 +1219,34 @@ when NEWTPAD_TESTS {
 			question_pump(&a, &w)
 			ok := strings.contains(doc_debug_string(da), "FAULT") && !strings.contains(doc_debug_string(db), "ERROR") && doc_debug_string(dc) == "ERROR late\n"
 			qt_chk(&bad, ok, fmt.tprintf("R8: the two confirmed tabs replaced; a tab opened behind the question left alone (%q / %q / %q)", doc_debug_string(da), doc_debug_string(db), doc_debug_string(dc)))
+			app_destroy(&a)
+		}
+		return
+	}
+
+	// R9 (measurement, no verdict): what one session snapshot costs the main thread
+	// with one dirty buffer of each size -- the number SESSION_SNAPSHOT_MAX_S is
+	// chosen against (main.odin).
+	@(private = "file")
+	qt_review_session_cost_part :: proc() -> (bad: int) {
+		fmt.println("-- R9: session_save cost, one dirty buffer --")
+		for mb in ([]int{1, 16, 64, 128}) {
+			a: App
+			app_new_scratch(&a)
+			d := app_active(&a)
+			line := "the quick brown fox jumps over the lazy dog 0123456789\n"
+			buf := make([]u8, mb * 1024 * 1024)
+			for i in 0 ..< len(buf) {buf[i] = line[i % len(line)]}
+			doc_insert_text(d, buf)
+			delete(buf)
+			best := max(f64)
+			for _ in 0 ..< 3 {
+				t0 := time.tick_now()
+				session_save(&a, false)
+				best = min(best, time.duration_milliseconds(time.tick_since(t0)))
+				free_all(context.temp_allocator)
+			}
+			fmt.printfln("  info %4d MB dirty: session_save %.1f ms (best of 3)", mb, best)
 			app_destroy(&a)
 		}
 		return

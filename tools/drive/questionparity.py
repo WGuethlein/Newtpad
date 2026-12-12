@@ -324,6 +324,25 @@ def case_end_session(new):
           "typed after the query, flushed by WM_ENDSESSION: the restart has %r bytes (want %d)" % (st["doc"].get("bytes"), len("base\nONETWO")))
 
 
+def case_continuous(new):
+    print("-- typing that never pauses 2 s still snapshots (at most every 10 s) --")
+    src = write("ct.txt", b"base\n")
+    ns = "hearth7-ct"
+    nd.start(ns, files=[src], hidden=True, size="1000,700", exe=new, fresh=True)
+    sess = nd._load_state(ns)["session"]
+    nd.send(ns, "key", chord="ctrl+end")
+    for _ in range(14):  # 14 x 0.9 s of virtual time, never 2 s idle
+        nd.send(ns, "type", text="x")
+        nd.send(ns, "clock", advance_ms=900)
+        nd.send(ns, "wait", frames=1)
+    nd.stop(ns, kill=True)
+    st = restart_doc(ns, new, sess)
+    tabs = [(t.get("label"), bool(t.get("dirty"))) for t in st.get("tabs", [])]
+    b = st["doc"].get("bytes") or 0
+    check(("ct.txt", True) in tabs and b >= len("base\n") + 10,
+          "12.6 s of typing, killed: the restart has ct.txt edited %r with %d bytes (>= %d)" % (tabs, b, len("base\n") + 10))
+
+
 def case_kill(new):
     print("-- killed while a question shows: the autosave kept running --")
     src = write("kill.txt", b"base\n")
@@ -394,6 +413,7 @@ def main():
         ("closewindow", lambda: case_close_window(new)),
         ("sameframe", lambda: case_close_same_frame(new)),
         ("endsession", lambda: case_end_session(new)),
+        ("continuous", lambda: case_continuous(new)),
         ("kill", lambda: case_kill(new)),
         ("secondinstance", lambda: case_second_instance(new)),
     ]
