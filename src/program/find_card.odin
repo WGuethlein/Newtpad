@@ -327,7 +327,8 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 
 	// ONE focus at a time: with the filter LIST holding the keys, the list draws
 	// the caret and the field must not.
-	field_keys := !find_list_has_keys(doc)
+	// ...and with a button or a chip of the card focused (Tab), neither field.
+	field_keys := !find_list_has_keys(doc) && app.focus.region != .Find
 	for row in 0 ..= (1 if f.replace_mode else 0) {
 		box := V.field if row == 0 else V.r_field
 		focused := field_keys && f.field == row

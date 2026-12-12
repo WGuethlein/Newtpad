@@ -96,6 +96,126 @@ when NEWTPAD_TESTS {
 		return bad
 	}
 
+	// The find card: Tab from its fields reaches every button and chip, goes
+	// round, and the ring is each control's own rect from ui.find_card_layout.
+	@(private = "file")
+	ft_find_part :: proc(app: ^App, h: ^Headless_Gpu, d: ^Document, W, H: f32) -> (bad: int) {
+		t := &h.text
+		find_set_filter(d, false)
+		find_recompute(d)
+		find_wait(d)
+		if !d.find.replace_mode {command_dispatch(.Find_Toggle_Replace_Mode, {}, app, &h.window, t, 20)}
+		if !d.find.case_sens {
+			find_toggle_case(d)
+			find_wait(d)
+		}
+		focus_region_set(app, d, .Find, t, &h.window)
+		d.find.field = 0
+		V := find_card(d, t, W, find_env(app, d))
+		// The controls the card shows, counted from the layout's own fields.
+		want := 2 + 4 + V.n_chips + int(V.acts[0].w > 0) + int(V.acts[1].w > 0) + 1
+		stops := find_focus_stops(V)
+		ft_chk(&bad, len(stops) == want && V.n_chips >= 1 && V.r_field.w > 0, fmt.tprintf("the find card has one stop per control it shows (%d stops, %d controls, %d chips)", len(stops), want, V.n_chips))
+		ft_key(app, h, .Tab)
+		ft_chk(&bad, d.find.field == 1 && app.focus == {} && focus_current(app, d) == .Find, "Tab from the query is the replace field, as before")
+		ft_key(app, h, .Tab)
+		ft_chk(&bad, app.focus.region == .Find && app.focus.index == 2, fmt.tprintf("Tab from the replace field is the first button (%v %d)", app.focus.region, app.focus.index))
+		// Each control's rect read from the card's layout BY NAME, not from the stops.
+		rect_of :: proc(V: Find_Card_View, hit: ui.Find_Hit) -> ui.Rect {
+			#partial switch hit.kind {
+			case .Prev:
+				return V.prev
+			case .Next:
+				return V.next
+			case .Options:
+				return V.options
+			case .Close:
+				return V.close
+			case .Chip, .Chip_X:
+				return V.chips[hit.index].box
+			case .Replace:
+				return V.acts[0]
+			case .Replace_All:
+				return V.acts[1]
+			case .Link:
+				return V.link
+			}
+			return {}
+		}
+		seen, ring_bad, first_bad := 0, 0, ""
+		kinds := strings.builder_make(context.temp_allocator)
+		for k in 2 ..< len(stops) {
+			if app.focus.region == .Find && app.focus.index == k {seen += 1}
+			hit := find_focus_hit(V, k)
+			fmt.sbprintf(&kinds, "%v ", hit.kind)
+			c := rect_of(V, hit)
+			r, stroke, ok := ft_drawn(app, h, W, H)
+			if w := ft_want(c, V.card.y, V.card.y + V.card.h); !ok || r != w || stroke != sx(2) || c.w <= 0 {
+				ring_bad += 1
+				if first_bad == "" {first_bad = fmt.tprintf("%v[%d]: drawn %v, the control's ring %v", hit.kind, hit.index, r, w)}
+			}
+			ft_key(app, h, .Tab if k % 2 == 0 else .Right)
+		}
+		ft_chk(&bad, seen == len(stops) - 2, fmt.tprintf("Tab and Right reach every button and chip in order (%d of %d: %s)", seen, len(stops) - 2, strings.to_string(kinds)))
+		ft_chk(&bad, ring_bad == 0, fmt.tprintf("find card: the ring drawn is the ring of each control's layout rect (%d wrong%s%s)", ring_bad, " -- first: " if ring_bad > 0 else "", first_bad))
+		ft_chk(&bad, app.focus == {} && d.find.field == 0 && focus_current(app, d) == .Find, fmt.tprintf("Tab after the last control goes round to the query field (%v %d, field %d)", app.focus.region, app.focus.index, d.find.field))
+		ft_key(app, h, .Tab, true)
+		ft_chk(&bad, app.focus.region == .Find && app.focus.index == len(stops) - 1, fmt.tprintf("Shift+Tab from the query is the last control (%d of %d)", app.focus.index, len(stops)))
+		go :: proc(app: ^App, V: Find_Card_View, kind: ui.Find_Hit_Kind) -> bool {
+			for k in 0 ..< ui.FIND_STOP_MAX {
+				if find_focus_hit(V, k).kind == kind {
+					app.focus = {.Find, k}
+					return true
+				}
+			}
+			return false
+		}
+		if go(app, V, .Next) && len(d.find.matches) > 1 {
+			at, cur := app.focus.index, d.find.current
+			ft_key(app, h, .Enter)
+			ft_chk(&bad, d.find.current != cur && app.focus == (Focus_Id{.Find, at}), fmt.tprintf("Enter on Next steps to the next hit and the focus stays on the button (%d -> %d)", cur, d.find.current))
+		} else {
+			ft_chk(&bad, false, "the card has a Next button and more than one hit")
+		}
+		if go(app, V, .Options) {
+			at := app.focus.index
+			ft_key(app, h, .Enter)
+			ft_chk(&bad, find_options_menu_open(app), "Enter on Options opens its menu")
+			ft_key(app, h, .Escape)
+			ft_chk(&bad, !menu_is_active(app) && app.focus == (Focus_Id{.Find, at}), "Esc closes the menu and the focus is back on Options")
+		}
+		if go(app, V, .Chip_X) {
+			ft_key(app, h, .Enter)
+			find_wait(d)
+			ft_chk(&bad, !d.find.case_sens, "Enter on the Match case chip turns the option off")
+		} else {
+			ft_chk(&bad, false, "the card shows a chip with a close target")
+		}
+		_ = go(app, find_card(d, t, W, find_env(app, d)), .Prev)
+		ft_key(app, h, .Escape)
+		ft_chk(&bad, app.focus == {} && d.find.active && focus_current(app, d) == .Find, "Esc gives the keys back to the field; the card stays")
+		// Find only (no replace row): Tab from the query goes to the buttons.
+		command_dispatch(.Find_Toggle_Replace_Mode, {}, app, &h.window, t, 20)
+		d.find.field = 0
+		ft_key(app, h, .Tab)
+		V = find_card(d, t, W, find_env(app, d))
+		ft_chk(&bad, !d.find.replace_mode && app.focus.region == .Find && find_focus_hit(V, app.focus.index).kind == .Prev, "with no replace row, Tab from the query is the first button")
+		ft_key(app, h, .Escape)
+		// The filter view: Tab from the query is still the list.
+		find_set_filter(d, true)
+		find_recompute(d)
+		find_wait(d)
+		ft_key(app, h, .Tab)
+		ft_chk(&bad, find_list_has_keys(d) && app.focus == {}, "in the filter view Tab from the query is the list, as before")
+		ft_key(app, h, .Tab)
+		ft_chk(&bad, !find_list_has_keys(d) && focus_current(app, d) == .Find, "...and Tab from the list is the query")
+		ft_key(app, h, .Tab, true)
+		V = find_card(d, t, W, find_env(app, d))
+		ft_chk(&bad, app.focus.region == .Find && find_focus_hit(V, app.focus.index).kind == .Link, "...and Shift+Tab from the query reaches the buttons there")
+		ft_key(app, h, .Escape)
+		return
+	}
+
 	@(private = "file")
 	ft_run :: proc(width, height: i32, scale: f32) -> (bad: int) {
 		fmt.printfln("-- %d x %d at %.0f %% --", width, height, scale * 100)
@@ -189,7 +309,7 @@ when NEWTPAD_TESTS {
 				c = B.plus
 			case .Search:
 				c = B.search
-			case .Band_Switch, .Band_Link, .Band_Close:
+			case .Band_Switch, .Band_Link, .Band_Close, .Find:
 			}
 			r, stroke, ok := ft_drawn(&app, &h, W, H)
 			if w := ft_want(c, 0, B.height); !ok || r != w || stroke != sx(2) || c.w <= 0 {
@@ -260,6 +380,9 @@ when NEWTPAD_TESTS {
 		ft_chk(&bad, segs_seen >= 3, fmt.tprintf("...and the Markdown tab's view switch gave one stop per segment (%d)", segs_seen))
 		app_activate(&app, 2)
 		d = app_active(&app)
+
+		// The find card's buttons and chips (Hearth batch 9c).
+		bad += ft_find_part(&app, &h, d, W, H)
 
 		// No keyboard focus, no ring; a ring is keyboard-only.
 		focus_region_set(&app, d, .Find, t, &h.window)

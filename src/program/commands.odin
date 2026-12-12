@@ -3421,10 +3421,20 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// Tab: between the two fields in replace mode, as before; with a filter
 		// list showing and no replace field, from the query into the list (the
 		// list's own Tab row brings it back, .Filter_Focus_Field).
-		if doc.find.replace_mode {
+		//
+		// Hearth batch 9c: the card's buttons and chips are Tab stops (spec
+		// §18.2). The two old moves are kept -- query to replace field, query to
+		// the list -- and Tab goes on to the buttons where it used to do nothing
+		// or turn back: from the LAST field forwards, from the query backwards
+		// (Shift+Tab). focus.odin owns the walk.
+		back := ev.key == .Tab && ev.shift
+		if !back && doc.find.replace_mode && doc.find.field == 0 {
 			find_toggle_field(doc)
-		} else {
-			_ = filter_focus_list(doc)
+		} else if !back && !doc.find.replace_mode && filter_focus_list(doc) {
+		} else if w != nil {
+			find_focus_from_field(app, doc, t, w, -1 if back else 1)
+		} else if doc.find.replace_mode {
+			find_toggle_field(doc)
 		}
 	case .Find_Toggle_Case:
 		find_toggle_case(doc)

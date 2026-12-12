@@ -43,7 +43,7 @@ Focus_Region :: enum u8 {
 FOCUS_ORDER := [5]Focus_Region{.Title, .Editor, .Find, .Band, .Footer}
 
 Focus_Id :: struct {
-	region: Focus_Region, // .Title or .Band, else .None (see the file comment)
+	region: Focus_Region, // .Title, .Band, or .Find on a BUTTON or chip of the card; else .None (see the file comment)
 	index:  int, // the stop in that region, left to right
 }
 
@@ -57,6 +57,7 @@ Focus_Stop_Kind :: enum u8 {
 	Band_Switch,
 	Band_Link,
 	Band_Close,
+	Find, // a control of the find card: index = its place in ui.find_card_stops
 }
 
 // One control that can hold the focus: its rect AS ITS LAYOUT PRODUCED IT, and
@@ -95,6 +96,29 @@ band_focus_stops :: proc(B: Filter_Band_View) -> []Focus_Stop {
 	return out[:]
 }
 
+// The find card's stops, from ui.find_card_stops (the card's own rects). The
+// two fields are stops too: the focus never RESTS on one here (a field has the
+// keys through doc.find, see the file comment), but Tab walks through them.
+find_focus_stops :: proc(V: Find_Card_View) -> []Focus_Stop {
+	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
+	n := ui.find_card_stops(V.L, &buf)
+	out := make([]Focus_Stop, n, context.temp_allocator)
+	for k in 0 ..< n {
+		rad := sx(6)
+		if buf[k].hit.kind == .Chip || buf[k].hit.kind == .Chip_X || buf[k].hit.kind == .Link {rad = sx(4)}
+		out[k] = {.Find, k, buf[k].rect, rad}
+	}
+	return out
+}
+
+// What the find card's stop `k` is, in find_card_hit's vocabulary.
+find_focus_hit :: proc(V: Find_Card_View, k: int) -> ui.Find_Hit {
+	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
+	n := ui.find_card_stops(V.L, &buf)
+	if k < 0 || k >= n {return {}}
+	return buf[k].hit
+}
+
 // The stops of the region App.focus names (nil for every other region).
 focus_stops :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W: f32) -> []Focus_Stop {
 	#partial switch app.focus.region {
@@ -102,6 +126,9 @@ focus_stops :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 		return title_focus_stops(title_bar(app, win, t, W))
 	case .Band:
 		return band_focus_stops(filter_band(doc, t, W))
+	case .Find:
+		if doc == nil || doc.kind != .Text {return nil}
+		return find_focus_stops(find_card(doc, t, W, find_env(app, doc)))
 	}
 	return nil
 }
@@ -195,7 +222,47 @@ focus_cycle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 focus_step :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
 	stops := focus_stops(app, doc, t, win, f32(win.width))
 	if len(stops) == 0 {return}
+	if app.focus.region == .Find {
+		find_focus_go(app, doc, t, win, clamp(app.focus.index, 0, len(stops) - 1) + dir)
+		return
+	}
 	app.focus.index = clamp(clamp(app.focus.index, 0, len(stops) - 1) + dir, 0, len(stops) - 1)
+}
+
+// The find card's Tab walk goes ROUND (Tab between its two fields always did),
+// and a field is a stop the focus passes to its owner: App.focus is cleared and
+// doc.find.field has the keys again.
+find_focus_go :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, to: int) {
+	if doc == nil || doc.kind != .Text || !doc.find.active {return}
+	V := find_card(doc, t, f32(win.width), find_env(app, doc))
+	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
+	n := ui.find_card_stops(V.L, &buf)
+	if n == 0 {return}
+	k := to %% n
+	app.footer.focus = false
+	#partial switch buf[k].hit.kind {
+	case .Field, .Replace_Field:
+		app.focus = {}
+		doc.find.field = 0 if buf[k].hit.kind == .Field else 1
+		doc.fsel.focus = false
+	case:
+		app.focus = {.Find, k}
+		win.kbd_nav = true
+	}
+}
+
+// Tab (dir 1) or Shift+Tab (dir -1) from a find FIELD: the next stop after it.
+find_focus_from_field :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
+	V := find_card(doc, t, f32(win.width), find_env(app, doc))
+	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
+	n := ui.find_card_stops(V.L, &buf)
+	want := ui.Find_Hit_Kind.Replace_Field if doc.find.field == 1 && doc.find.replace_mode else .Field
+	for k in 0 ..< n {
+		if buf[k].hit.kind == want {
+			find_focus_go(app, doc, t, win, k + dir)
+			return
+		}
+	}
 }
 
 // Enter or Space on the focused control: what a click on it does. Returns a
@@ -226,6 +293,16 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	case .Band_Close:
 		app.focus = {}
 		return .Find_Close
+	case .Find:
+		// What a click on the control does (frame_find_press): the same hit, the
+		// same command. The focus stays on the button, so Enter on Next steps again.
+		V := find_card(doc, t, f32(win.width), find_env(app, doc))
+		h := find_focus_hit(V, s.index)
+		if find_card_opens_menu(h) {
+			find_options_open(app, V, true)
+			return .None
+		}
+		return find_hit_cmd(V, h)
 	}
 	return .None
 }
@@ -251,6 +328,10 @@ focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 		if app.focus.region == .Band {
 			by, bh := filter_banner_band(doc)
 			return s.rect, s.radius, by, by + bh, true
+		}
+		if app.focus.region == .Find {
+			c := find_card(doc, t, W, find_env(app, doc)).card
+			return s.rect, s.radius, c.y, c.y + c.h, true
 		}
 		B := title_bar(app, win, t, W)
 		return s.rect, s.radius, 0, B.height, true
