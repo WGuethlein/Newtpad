@@ -7255,6 +7255,11 @@ doc_draw :: proc(
 		// main.odin's selection pass), so the recoloured run is the painted one.
 		cur_hit_lo, cur_hit_hi = doc_view_sel_range(doc)
 	}
+	// ...and the column (block) selection in high contrast: each row has its own
+	// byte range, from the producer its rects come from (block_row_sel).
+	blk_hc := g_high_contrast && block_drawn(doc)
+	blk_off_lo, blk_off_hi, blk_cell_lo, blk_cell_hi := 0, 0, 0, 0
+	if blk_hc {blk_off_lo, blk_off_hi, blk_cell_lo, blk_cell_hi = block_bounds(doc)}
 	// A line longer than the cap renders as successive capped rows and columns
 	// past VISIBLE_COLS aren't drawn (crude long-line handling; proper horizontal
 	// scroll is a follow-up).
@@ -7371,6 +7376,10 @@ doc_draw :: proc(
 			// producer, so it wins over syntax and rules; a Ctrl-held link over
 			// the same bytes keeps its own colour (the first producer's spans
 			// must not overlap).
+			if blk_hc {
+				cur_hit_lo, cur_hit_hi = 0, 0
+				if lo, hi, ok := block_row_sel(doc, t, start, blk_off_lo, blk_off_hi, blk_cell_lo, blk_cell_hi); ok {cur_hit_lo, cur_hit_hi = lo, hi}
+			}
 			if cur_hit_hi > cur_hit_lo && cur_hit_lo < start + n && cur_hit_hi > start {
 				s0, s1 := max(cur_hit_lo, start) - start, min(cur_hit_hi, start + n) - start
 				clash := false
