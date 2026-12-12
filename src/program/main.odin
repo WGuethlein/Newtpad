@@ -138,6 +138,12 @@ main :: proc() {
 	perf_init()
 	defer perf_dump()
 
+	// The command line in UTF-8, before anything reads it: `os.args` is the C
+	// runtime's ANSI argv, where a path like `тест.txt` arrives as `????.txt`
+	// (platform/args.odin). Everything below -- the hand-over, the driver, the
+	// test modes -- reads os.args, so this one assignment covers them all.
+	os.args = plat.command_line_args()
+
 	if len(os.args) > 1 && (os.args[1] == "--version" || os.args[1] == "-v" || os.args[1] == "version") {
 		fmt.println("Newtpad", NEWTPAD_VERSION) // console builds only; the GUI shows it in Settings
 		return

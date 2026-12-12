@@ -302,6 +302,7 @@ when NEWTPAD_TESTS {
 		{"repltest", "usage: newtpad <file> repltest <query> <repl>"},
 		{"filtertest", "usage: newtpad <file> filtertest <query>"},
 		{"findtest", "usage: newtpad <file> findtest <query> [rx]"},
+		{"cmdlinechild", "usage: newtpad cmdlinechild <path> <hex> (cmdlinetest starts it)"},
 	}
 
 	// Every dispatch arm in `text`, with what its line demands of the argument
@@ -58981,6 +58982,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "questiontest" {
 			require_scratch_session("questiontest")
 			return mode_done("questiontest", question_test())
+		}
+		// `newtpad cmdlinetest` -- one-argument, sweepable (Hearth batch 8, part 0):
+		// the command line arrives in UTF-8, in-process and through a real child
+		// (`cmdlinechild`, below). The body is in test_cmdline.odin.
+		if os.args[1] == "cmdlinetest" {
+			require_scratch_session("cmdlinetest")
+			return mode_done("cmdlinetest", cmdline_test())
+		}
+		// `newtpad cmdlinechild <path> <hex>` -- the child half of cmdlinetest; its
+		// exit code is the verdict.
+		if os.args[1] == "cmdlinechild" && len(os.args) > 3 {
+			require_scratch_session("cmdlinechild")
+			return mode_done_code("cmdlinechild", cmdline_child(os.args[2], os.args[3]))
 		}
 
 		// `newtpad mruclosetest` -- one-argument, sweepable. Closing a restored
