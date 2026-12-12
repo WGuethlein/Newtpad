@@ -51035,6 +51035,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "focustest" {
 			return mode_done("focustest", focus_test())
 		}
+		// Tooltips (Hearth batch 9b; test_tooltip.odin).
+		if os.args[1] == "tooltiptest" {
+			return mode_done("tooltiptest", tooltip_test())
+		}
 		if os.args[1] == "metricstest" {
 			bad := 0
 			mt_chk :: proc(bad: ^int, ok: bool, label: string) {

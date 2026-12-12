@@ -64,6 +64,8 @@ App :: struct {
 	// Keyboard focus in the title row or the band (focus.odin, UI spec §18.2).
 	// Zero: the keys are with the text, the find card or the footer.
 	focus:         Focus_Id,
+	// The tooltip's timer: what the pointer rests on, and since when (tooltip.odin).
+	tip:           Tip_State,
 	tab_drag:      bool,
 	tab_drag_slot: int,
 	// Where the press that began the drag landed, and whether the pointer has since

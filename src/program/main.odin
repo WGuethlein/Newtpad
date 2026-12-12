@@ -493,6 +493,8 @@ main :: proc() {
 			if ms, ok := menu_sub_wait_ms(&app); ok {idle = min(idle, ms)}
 			// The footer's 1 s linger after the pointer leaves (Hearth batch 5).
 			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
+			// A tooltip due after the pointer's 500 ms rest (Hearth batch 9b).
+			if ms, ok := tooltip_wait_ms(&app); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
 		plat.window_pump_events(window)
@@ -517,6 +519,9 @@ main :: proc() {
 		// a theme file saved), the DWM frame follows its base.
 		theme_frame_sync(window, &dark_frame)
 
+		// Read before anything drains the queues: a key, a press or the wheel
+		// hides the tooltip (tooltip_update, below).
+		tip_input := window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed || window.scroll_delta != 0
 		if window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed {
 			session_dirty = true
 			last_input = app_now()
@@ -736,6 +741,8 @@ main :: proc() {
 		palette_hover(&app, window, f32(window.width), f32(window.height))
 		// The footer's reveal: the pointer over it (and the linger after).
 		footer_hover_update(&app, window)
+		// The tooltip's timer: which control the pointer rests on (tooltip.odin).
+		tooltip_update(&app, doc, &text, window, tip_input)
 		// A press anywhere gives the keyboard back from the footer; a press on a
 		// footer cell runs the cell below, as a click and not as keyboard focus.
 		// (A right press does the same in frame_context_press, its one reader.)
@@ -3534,6 +3541,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// THE QUESTION DIALOG (Hearth batch 7, question.odin): over everything,
 	// palette included, with its own Scrim -- the window is modal to it.
 	question_draw(dl, text, rc.app, w, h)
+	// THE TOOLTIP (spec §2.2, tooltip.odin): last, over everything. It is drawn
+	// only while nothing modal is up (tooltip_target).
+	tooltip_draw(dl, text, rc.app, doc, rc.window)
 
 	rd.flush(dl)
 	when NEWTPAD_TESTS {g_chrome_runs = dl.runs}
