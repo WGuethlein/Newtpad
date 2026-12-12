@@ -199,7 +199,14 @@ def send(ns, cmd, **args):
     _next_id[0] += 1
     obj = {"id": _next_id[0], "cmd": cmd}
     obj.update(args)
-    return request(ns, obj)
+    rep = request(ns, obj)
+    # An unknown key name RAISES, it does not come back as a quiet ok:false: a
+    # script that sent "escape" (the name is "esc") carried on as if the key had
+    # gone in, and the bug it then reported was not real (§6en).
+    err = rep.get("error") if isinstance(rep, dict) else None
+    if isinstance(err, dict) and err.get("code") == "bad_chord":
+        raise DriveError("bad_chord: %s" % err.get("message", ""))
+    return rep
 
 
 # --- start / stop ------------------------------------------------------------------

@@ -596,7 +596,18 @@ when NEWTPAD_TESTS {
 			return a, "", ""
 		}
 		k, ok := key_from_name(rest)
-		if !ok {return a, "bad_chord", fmt.tprintf("unknown key %q in %q", rest, s)}
+		if !ok {
+			// Name every valid key: a script that sent "escape" (the name is "esc")
+			// once went on as if the key had been pressed, and a flyout it meant to
+			// close stayed open under the next click (§6en).
+			sb := strings.builder_make(context.temp_allocator)
+			for name, kk in key_names {
+				if kk == .None || name == "" {continue}
+				if strings.builder_len(sb) > 0 {strings.write_string(&sb, " ")}
+				strings.write_string(&sb, name)
+			}
+			return a, "bad_chord", fmt.tprintf("unknown key %q in %q; the key names are: space %s", rest, s, strings.to_string(sb))
+		}
 		// Shift+F10 (no Alt, no Ctrl) is allowed: wnd_proc takes it as the
 		// context-menu key and never hands it to DefWindowProc. Bare F10 and any
 		// Alt+F10 still go to DefWindowProc and are refused. An Alt already held by
