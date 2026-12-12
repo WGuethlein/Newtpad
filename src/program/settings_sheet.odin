@@ -101,6 +101,14 @@ Sheet_State :: struct {
 	scroll:      f32, // the body's offset (clamped by the producer)
 	focus:       Sheet_Ctl, // the keyboard's control; .None = none yet
 	kbd:         bool, // the focus ring shows (keyboard focus only, spec §18.2)
+	// The pointer has moved since the last key. A key hides the hover (the ring
+	// is the cue then); the hover comes back when the pointer moves, not only on
+	// a press. Until Hearth 9c a key after Ctrl+, left the sheet with no hover
+	// until the first press.
+	ptr_moved:   bool,
+	ptr_known:   bool,
+	ptr_x:       i32,
+	ptr_y:       i32,
 	hover:       ui.Sheet_Hit,
 	thumb_drag:  bool,
 	drag_y0:     f32,
@@ -405,6 +413,7 @@ sheet_open :: proc(app: ^App, font: bool) {
 	st.scroll = 0
 	st.focus = .Font_Search if font else .None
 	st.kbd = false
+	st.ptr_moved, st.ptr_known = false, false
 	st.hover = {}
 	st.thumb_drag, st.field_drag = false, false
 	font_scan_kick()
@@ -771,7 +780,7 @@ sheet_key :: proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Key_Event, re
 			cur = (cur + (n - 1 if ev.shift else 1)) % n
 		}
 		st.focus = stops[cur]
-		st.kbd = true
+		st.kbd, st.ptr_moved = true, false
 		sheet_reveal(app, text, W, H)
 		return .None
 	case .Page_Up, .Page_Down:
@@ -782,7 +791,7 @@ sheet_key :: proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Key_Event, re
 		}
 		return .None
 	}
-	st.kbd = true
+	st.kbd, st.ptr_moved = true, false
 	ri, k := sheet_find(m, st.focus)
 	kind := ui.Sheet_Part_Kind.None
 	if ri >= 0 {kind = m.rows[ri].parts[k].kind}
@@ -889,7 +898,7 @@ sheet_char :: proc(app: ^App, r: rune) -> Command_Id {
 		return .None
 	}
 	if r != ' ' {return .None}
-	st.kbd = true
+	st.kbd, st.ptr_moved = true, false
 	#partial switch st.focus {
 	case .Restore_Session, .Remember_Views, .Wrap_Default, .Gutter, .Caret_Blink, .Current_Line:
 		sheet_toggle(app, st.focus)
@@ -958,6 +967,8 @@ sheet_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: 
 	cx, cy := plat.window_cursor_client(window)
 	hov := ui.sheet_hit(L, f32(cx), f32(cy))
 	st.hover = hov
+	if st.ptr_known && (cx != st.ptr_x || cy != st.ptr_y) {st.ptr_moved = true}
+	st.ptr_known, st.ptr_x, st.ptr_y = true, cx, cy
 	if st.thumb_drag {
 		if !window.mouse_down || !L.bar_on {
 			st.thumb_drag = false
@@ -1135,7 +1146,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 	R12, R6 := sx(12), sx(6)
 	rd.rect(dl, {pos = {S.x, S.y + lift_px()}, size = {S.w, S.h}, color = g_theme[.Lift], radius = {R12, R12, R12, R12}})
 	rr(dl, S, g_theme[.Bg_Raised], R12)
-	hover_on := !st.kbd
+	hover_on := !st.kbd || st.ptr_moved
 	hv := st.hover
 
 	// --- the nav
