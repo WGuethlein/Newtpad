@@ -1820,6 +1820,9 @@ main :: proc() {
 	perf_mark("exit: loop exited (WM_CLOSE)")
 	// Off screen first, then do the teardown. See window_hide.
 	plat.window_hide(window)
+	// ...and no longer the primary's window: it is hidden, not destroyed, and a
+	// process that hangs from here on must not take a later launch's hand-over.
+	plat.instance_unmark_primary(window)
 	// A question still queued (the loop can end without reaching the pump: the GPU
 	// lost, a break) takes its safe answer: none runs on the way out (question.odin).
 	question_drop_all(&app)

@@ -53,8 +53,9 @@ instance_claim :: proc() -> bool {
 }
 
 // Hand `path` (empty = just focus) to the running instance. False if no window
-// was found — the owner is still starting up or already shutting down, and the
-// caller should run normally rather than drop the file on the floor.
+// was found — the owner is still starting up or already shutting down — or if
+// the window did not answer (a hung owner), and the caller should run normally
+// rather than drop the file on the floor.
 instance_send_open :: proc(path: string) -> bool {
 	// Never in a driven process: main.odin exits a non-primary driven launch
 	// with code 2 before it gets here, because this hand-off ends in
@@ -85,12 +86,34 @@ instance_send_open :: proc(path: string) -> bool {
 		win.GetWindowThreadProcessId(hwnd, &pid)
 		AllowSetForegroundWindow(pid)
 		// Synchronous: the target copies the bytes out before this returns.
-		win.SendMessageW(hwnd, win.WM_COPYDATA, 0, win.LPARAM(uintptr(&cds)))
+		// False = the primary did not answer; this launch runs normally.
+		if !instance_ask(hwnd, win.WM_COPYDATA, win.LPARAM(uintptr(&cds)), HANDOVER_TIMEOUT_MS) {return false}
+	} else if !instance_ask(hwnd, win.WM_NULL, 0, HANDOVER_TIMEOUT_MS) {
+		// Nothing to send, but still ask: a launch must not "focus" a primary
+		// that is hung and then exit, or Newtpad cannot be opened at all.
+		return false
 	}
 
 	if bool(win.IsIconic(hwnd)) {win.ShowWindow(hwnd, win.SW_RESTORE)}
 	win.SetForegroundWindow(hwnd)
 	return true
+}
+
+// How long a hand-over waits for the primary to answer. A live primary answers
+// in well under a frame; 3 s is "it is hung", and then this launch runs itself.
+@(private = "file")
+HANDOVER_TIMEOUT_MS :: u32(3000)
+
+// Send one message to the primary's window and say if it was ANSWERED. Never
+// SendMessageW: that waits forever on a window whose thread does not pump, and
+// the launch that called it becomes one more process that never ends (HANDOFF
+// 6es -- the ghost primary). ABORTIFHUNG gives up at once on a window the system
+// already knows is hung.
+@(private = "file")
+instance_ask :: proc(hwnd: win.HWND, msg: win.UINT, lparam: win.LPARAM, timeout_ms: u32) -> bool {
+	SMTO_ABORTIFHUNG :: 0x0002
+	res: win.DWORD_PTR
+	return win.SendMessageTimeoutW(hwnd, msg, 0, lparam, SMTO_ABORTIFHUNG, timeout_ms, &res) != 0
 }
 
 // The window property that marks the primary instance's window. Only the
@@ -101,6 +124,22 @@ PRIMARY_PROP :: "NewtpadPrimary"
 instance_mark_primary :: proc(w: ^Window) {
 	if w == nil || w.hwnd == nil {return}
 	SetPropW(w.hwnd, win.utf8_to_wstring(PRIMARY_PROP), win.HANDLE(uintptr(1)))
+}
+
+// Take the mark off again, at the START of shutdown (main.odin, right after
+// window_hide). The window is only hidden there, not destroyed, and it lives
+// until the process ends -- so with the mark left on, a process that hangs on its
+// way out keeps taking every later launch's hand-over (HANDOFF 6es). NOT done by
+// testing IsWindowVisible in the search: the window is hidden during startup too,
+// and a multi-file open from Explorer must find it then.
+instance_unmark_primary :: proc(w: ^Window) {
+	if w == nil || w.hwnd == nil {return}
+	instance_unmark_hwnd(w.hwnd)
+}
+
+@(private = "file")
+instance_unmark_hwnd :: proc(hwnd: win.HWND) {
+	win.RemovePropW(hwnd, win.utf8_to_wstring(PRIMARY_PROP))
 }
 
 // The top-level window of `class` that carries the primary mark, or nil.
@@ -157,6 +196,19 @@ when NEWTPAD_TESTS {
 		return rawptr(h)
 	}
 	instance_test_window_destroy :: proc(h: rawptr) {if h != nil {win.DestroyWindow(win.HWND(h))}}
+	instance_unmark_for_test :: proc(h: rawptr) {if h != nil {instance_unmark_hwnd(win.HWND(h))}}
+
+	// The hand-over's message to the primary of `class`, with the test's own
+	// timeout: instance_send_open's delivery without the SW_RESTORE and
+	// SetForegroundWindow that follow it (a test must not take the focus).
+	// `found` = a primary window of that class exists; `answered` = it replied.
+	instance_ask_for_test :: proc(class: string, payload: string, timeout_ms: u32) -> (found, answered: bool) {
+		hwnd := instance_find_primary_in(class)
+		if hwnd == nil {return false, false}
+		b := transmute([]u8)payload
+		cds := win.COPYDATASTRUCT{dwData = OPEN_REQUEST, cbData = win.DWORD(len(b)), lpData = raw_data(b)}
+		return true, instance_ask(hwnd, win.WM_COPYDATA, win.LPARAM(uintptr(&cds)), timeout_ms)
+	}
 }
 
 // Absolute form of `path`, temp-allocated. Falls back to the input unchanged if
