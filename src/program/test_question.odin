@@ -137,6 +137,7 @@ when NEWTPAD_TESTS {
 		bad += qt_modal_part()
 		bad += qt_seam_part()
 		bad += qt_notice_part()
+		bad += qt_review_notice_gen_part()
 		return bad
 	}
 
@@ -798,6 +799,83 @@ when NEWTPAD_TESTS {
 			}
 			qt_chk(&bad, miss == 0, fmt.tprintf("the notice card at 4 DPIs x the narrowest window / 1280: inside the window above the footer, every glyph inside, both actions inked, Save as runs on its own tab%s%s", " -- " if why != "" else "", why))
 		}
+		return
+	}
+
+	// --- the review round (HANDOFF §6el "Review round") ---------------------------
+
+	// Press notice action k through the real layout and notice_press.
+	@(private = "file")
+	qt_notice_act :: proc(a: ^App, h: ^Headless_Gpu, k: int) -> (cmd: Command_Id, eaten: bool) {
+		L := notice_layout_for(a, &h.text, f32(h.window.width), f32(h.window.height))
+		if !L.shown || k >= L.n_acts {return .None, false}
+		r := L.acts[k]
+		h.window.mouse_x, h.window.mouse_y = i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
+		h.window.mouse_pressed = true
+		cmd, eaten = notice_press(a, &h.window, &h.text)
+		h.window.mouse_pressed = false
+		return
+	}
+
+	// R1: a notice's actions run on the tab it was posted for, or on none.
+	@(private = "file")
+	qt_review_notice_gen_part :: proc() -> (bad: int) {
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1280, 800, "questiontest") {return 1}
+		defer headless_gpu_destroy(&h)
+		setup :: proc(a: ^App, h: ^Headless_Gpu) -> Render_Ctx {
+			menu_init(&a.menu)
+			a.settings = settings_default()
+			return Render_Ctx{&h.gfx, &h.text, &h.quads, a, &h.window, 0, 0, 0, true}
+		}
+		BAD_DIR :: "Q:\\newtpad-no-such-folder\\x\\out.txt" // the save cannot create its temp file
+		{
+			// (a) A's save fails; A is closed without saving; "Try again" must not
+			// run on the tab that is now active.
+			a: App
+			rc := setup(&a, &h)
+			active_render_ctx = &rc
+			app_new_scratch(&a)
+			b := app_active(&a)
+			doc_insert_text(b, transmute([]u8)string("B text"))
+			da, _ := qt_open_dirty(&a, "r1a.txt", "a\n")
+			r := save_request(&a, da, BAD_DIR, nil)
+			posted := r == .Failed && a.notice_id == .Save_Failed && a.notice_gen == da.gen
+			close_now(&a, qt_slot(&a, da.path))
+			gone := a.notice == ""
+			cmd, _ := qt_notice_act(&a, &h, 1)
+			qt_chk(&bad, posted && gone && cmd == .None && app_active(&a) == b, fmt.tprintf("R1a: A's save failed, A closed: its card goes with it and Try again runs nothing (posted %v, card gone %v, cmd %v)", posted, gone, cmd))
+			// The second guard: a card whose tab has gone is dismissed, runs nothing.
+			notice_error(&a, "Could not save x.txt. Gone.", .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}}, 987654321)
+			cmd2, eaten2 := qt_notice_act(&a, &h, 1)
+			qt_chk(&bad, eaten2 && cmd2 == .None && a.notice == "", fmt.tprintf("R1a: an action whose tab is gone runs nothing and the card goes (cmd %v)", cmd2))
+			active_render_ctx = nil
+			app_destroy(&a)
+		}
+		{
+			// (b) A's save fails (showing), then B's: B waits with ITS gen, and A's
+			// card still acts on A.
+			a: App
+			rc := setup(&a, &h)
+			active_render_ctx = &rc
+			da, _ := qt_open_dirty(&a, "r1b-a.txt", "a\n")
+			db, _ := qt_open_dirty(&a, "r1b-b.txt", "b\n")
+			save_request(&a, da, BAD_DIR, nil)
+			save_request(&a, db, BAD_DIR, nil)
+			showing_a := a.notice_gen == da.gen
+			waiting_b := len(a.notice_wait) == 1 && a.notice_wait[0].gen == db.gen
+			app_activate(&a, qt_slot(&a, db.path))
+			cmd, _ := qt_notice_act(&a, &h, 1)
+			on_a := cmd == .Save && app_active(&a) == da
+			next_b := a.notice_id == .Save_Failed && a.notice_gen == db.gen
+			qt_chk(&bad, showing_a && waiting_b && on_a && next_b, fmt.tprintf("R1b: two failed saves: A's card keeps A (%v), B waits with B's gen (%v), A's Try again runs on A (%v, cmd %v), then B's card is B's (%v)", showing_a, waiting_b, on_a, cmd, next_b))
+			// B saved for real: B's card clears (notice_clear_for matches its gen).
+			save_request(&a, db, db.path, nil)
+			qt_chk(&bad, a.notice == "" || a.notice_id != .Save_Failed, fmt.tprintf("R1b: B saved: its waiting error is cleared (%q)", a.notice))
+			active_render_ctx = nil
+			app_destroy(&a)
+		}
+		free_all(context.temp_allocator)
 		return
 	}
 

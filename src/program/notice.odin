@@ -125,6 +125,19 @@ notice_clear_for :: proc(a: ^App, id: Notice_Id, gen: u64) {
 	if a.notice != "" && a.notice_id == id && a.notice_gen == gen {notice_next(a)}
 }
 
+// A tab is closing: every notice about it goes, showing or waiting. Its actions
+// have nothing left to act on.
+notice_clear_gen :: proc(a: ^App, gen: u64) {
+	if a == nil || gen == 0 {return}
+	for i := len(a.notice_wait) - 1; i >= 0; i -= 1 {
+		if a.notice_wait[i].gen == gen {
+			delete(a.notice_wait[i].text)
+			ordered_remove(&a.notice_wait, i)
+		}
+	}
+	if a.notice != "" && a.notice_gen == gen {notice_next(a)}
+}
+
 // How long the notice showing has been up, timer pauses excluded.
 notice_age :: proc(a: ^App) -> f64 {return time.duration_seconds(app_since(a.notice_started))}
 
@@ -181,15 +194,19 @@ notice_press :: proc(a: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: C
 		act := a.notice_acts[k]
 		gen := a.notice_gen
 		notice_next(a)
-		if gen != 0 {
-			for d, i in a.docs {
-				if d != nil && d.gen == gen {
-					app_activate(a, i)
-					break
-				}
-			}
-		}
 		cmd = act.cmd
+		// The action is about ONE tab. Gone (closed, discarded): the card goes and
+		// nothing runs -- "Try again" on the active tab would write a file the user
+		// never asked to save. app_close clears a closed tab's notices, so this is
+		// the second guard, not the only one.
+		if gen != 0 {
+			slot := -1
+			for d, i in a.docs {
+				if d != nil && d.gen == gen {slot = i;break}
+			}
+			if slot < 0 {return .None, true}
+			app_activate(a, slot)
+		}
 	}
 	return
 }

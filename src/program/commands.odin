@@ -828,13 +828,13 @@ command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> s
 // an Error notice with two actions, Save as… and Try again (notice.odin). `app`
 // is never nil on a real path (every save starts at command_dispatch, which has
 // one); without one the failure goes to the log and stderr, never to a modal.
-report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Window) -> bool {
+report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Window, gen: u64 = 0) -> bool {
 	if err == .None {
 		fmt.printfln("Newtpad: saved %s", path)
 		return true
 	}
 	if app != nil {
-		notice_error(app, save_error_text(err, path), .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}})
+		notice_error(app, save_error_text(err, path), .Save_Failed, {{"Save as…", .Save_As}, {"Try again", .Save}}, gen)
 	} else {
 		base.log_error("save failed with no window to tell: %s", plat.write_error_text(err, path))
 		fmt.eprintln(plat.write_error_text(err, path))
@@ -920,7 +920,10 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 			return .Asked
 		}
 	}
-	saved := report_save(app, doc_save_err(doc, path), path, w)
+	// The notice carries the tab it is about from the moment it is posted: its
+	// actions run on that tab or on none (notice_press), never on whatever tab
+	// happens to be active, and never on a card posted earlier.
+	saved := report_save(app, doc_save_err(doc, path), path, w, doc.gen)
 	if saved && app != nil {
 		// UI spec 13: "Saved for 1.5s in success, then gone. No toast, no dialog,
 		// no sound." A save that succeeds currently says nothing at all, so the
@@ -943,10 +946,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		// A save that failed earlier and now went through: its error is answered.
 		notice_clear_for(app, .Save_Failed, doc.gen)
 	}
-	if !saved {
-		if app != nil {app.notice_gen = doc.gen} // Try again / Save as act on THIS tab
-		return .Failed
-	}
+	if !saved {return .Failed}
 	// The close prompt's Save: the tab closes only once its text is on disk.
 	if after == .Close_Tab && app != nil {
 		for d, i in app.docs {
@@ -1501,8 +1501,7 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	// that only informs is modal), with the way to continue as its action.
 	if !complete {
 		if app != nil {
-			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. There may be more: the search had not finished, or found more matches than it tracks at once.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All}})
-			app.notice_gen = doc.gen
+			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. There may be more: the search had not finished, or found more matches than it tracks at once.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All}}, doc.gen)
 		}
 		return
 	}

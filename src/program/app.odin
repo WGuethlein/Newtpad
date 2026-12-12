@@ -448,6 +448,8 @@ app_close :: proc(a: ^App, slot: int) {
 	// refused anyway (found by gen, and this gen is about to have no document), but
 	// a menu that can only refuse should not stay on screen.
 	if a.menu.ctx && a.docs[slot].gen == a.menu.target.doc_gen {menu_close(a)}
+	// So do its notices: "Try again" on a closed tab has nothing to save.
+	notice_clear_gen(a, a.docs[slot].gen)
 	doc_close(a.docs[slot])
 	free(a.docs[slot])
 	a.docs[slot] = nil
