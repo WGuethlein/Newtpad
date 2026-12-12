@@ -13965,7 +13965,7 @@ plan's ~21 (the plan counted `app_note` callers too).
 | 4 | `save_checked` CP1252 with unencodable characters — `confirm_lossy_encoding` | Yes (save as UTF-8) / No (save as CP1252 anyway) / Cancel, default Yes | as named | `Lossy_Encoding`: Save as UTF-8 / Save as Windows-1252 / Cancel, primary focused |
 | 5 | `save_checked` on a `src_damaged` document saved over its own path — `confirm_question` | long text, Yes / No, **default Yes; no Cancel, Esc and × do nothing** | Yes: save over the changed file. No: Save As dialog (a same-path pick asks again) | `Save_Damaged`: **Save as…** (primary, focused) / Save over it / Cancel. *Changed default:* Enter was "save over the changed file"; it is now Save as, which overwrites nothing |
 | 6 | `replace_dispatch` with Find in All Tabs — `confirm_question` | "Replace N matches in K tabs?" Yes / No, default Yes, Esc / × do nothing | Yes: replace in every tab, one undo step each | `Replace_Tabs`: Replace all / Cancel |
-| 7 | `update_poll` on a newer release — `confirm_question` | "Newtpad X is available … Open the releases page?" Yes / No | Yes: open the URL | `Update`: Open releases page / Not now |
+| 7 | `update_poll` on a newer release — `confirm_question` | "Newtpad X is available … Open the releases page?" Yes / No | Yes: open the URL | an Info **notice** (review round): "Newtpad {tag} is available." [Open releases page] [Not now] — never a modal |
 | 8 | errors: `report_save` with no App (unreachable in practice), `replace_dispatch` incomplete Replace All, `.Reload` read failure, `link_follow` ×3 — `message_error` | OK | — | Error notices (save failed: [Save as…] [Try again]; incomplete replace: [Replace all again]) |
 | 9 | the GPU-lost exit (`main.odin`) — `message_error` | OK | — | **stays a message box**: the renderer that would draw the dialog is dead (crash.odin's reason) |
 
@@ -13984,8 +13984,10 @@ question to show; the boards say so.
 A FIFO `Question` queue on the App; the head is shown. A caller that used to block now **queues** a
 `Question{kind, payload}` and returns. The payload is POD: the target document **by gen** (never a
 pointer), what the user was shown (`revision`, `offset_epoch`, `pt.length` at the ask), and per kind
-the encoding, the lost-character count, the save path (a fixed buffer), `after` (a save that should
-close its tab), the replace totals, the release tag. Input taken by the dialog only RECORDS an answer;
+the encoding, the lost-character count, `after` (a save that should close its tab), the replace
+totals and the frozen set of tabs they counted. **No path travels** (review round): every answer saves
+to the document's own path, read by gen when it runs; only a lossy Save As carries its picked target,
+heap-owned. Input taken by the dialog only RECORDS an answer;
 `question_pump`, called once per frame after every input path that can ask and before the draw,
 re-resolves the document by gen (gone → dropped as Cancel), runs the kind's continuation
 (`question_run`), and shows the next. **A destructive answer re-checks the capture**: if the document
@@ -14004,8 +14006,12 @@ answered (they waited in the message box's modal loop before). **WM_CLOSE (capti
 installer's posted close) while a question shows closes the window by hot exit**: every queued
 question takes its safe answer without running, and the session store keeps every dirty buffer —
 exactly what happens with no question up. Keys: Enter = the focused button, Esc = Cancel (never a
-data-losing answer), Tab / Shift+Tab / ← → move focus, each button's underlined letter answers it
-without Alt, Space activates.
+data-losing answer), Tab / Shift+Tab / ← → move focus, Space activates. A bare letter answers only a
+**non-destructive** button; a destructive one (Close without saving `o`, Reload `r`, Reopen `r`,
+Save as Windows-1252 `d`, Save over it `o`) needs Alt+letter, focus + Enter/Space, or a click, and
+no destructive letter is the letter of a chord that asks it. Nothing but Esc answers until every key
+held at open has come up **and** 250 ms have passed (`QUESTION_GUARD`, on `app_now`, so the driver's
+clock moves it); auto-repeat never answers (review round).
 
 **The oracle** (`tools/drive`): `dialog confirm_discard=discard` etc. still answers, now at
 `question_pump` when the question shows, through `plat.drive_dialog_consult` with the kind's old name;
@@ -14069,8 +14075,7 @@ the real router; `keytest`'s "by decision" line now names the table half only.
 
 ### Owed / not done
 
-- **WM_QUERYENDSESSION / WM_ENDSESSION**: still no handler (unchanged; HANDOFF ~3226). A logoff with
-  a question up loses at most the last 2 s of typing, exactly as without one.
+- ~~WM_QUERYENDSESSION / WM_ENDSESSION~~: handled in the review round (below).
 - **Notice strings**: only the ones this batch touched are sentences; ~120 `app_note` callers still
   post `[BRACKET CAPS]` text into the card (visible in `board-batch-7b`'s "waiting" case). Tests
   still match those strings; moving them to `Notice_Id` is owed with the rewording.
@@ -14081,7 +14086,7 @@ the real router; `keytest`'s "by decision" line now names the table half only.
 - No question exists for closing the window with dirty tabs (hot exit) or for an external delete, so
   those two pictures from the brief do not exist; the "12 dirty files list scrolls" seam does not
   apply.
-- The Update question is checked for wording and Esc only (no network in tests).
+- The Update notice is checked with a faked finished worker (no network in tests).
 - Light theme: the Scrim is faint on Bg_Base; the card reads by its border and lift. Untouched.
 
 **`main.odin` hunks:** (1) the open-request block waits while `question_active`; (2) the
@@ -14092,6 +14097,53 @@ ahead of the history panel; (7) the footer's error-bar click branch removed; (8)
 after `langs_frame`; (10) `frame_context_press` treats the notice card as an overlay; (11)
 `render_frame`: `notice_draw` before `menu_draw`, `question_draw` last. `stalefocustest` green.
 
+
+
+### Review round (2026-12-11, same version 0.124.0)
+
+An independent review found three ways the batch could write or lose data and five lesser faults.
+Each fix is its own commit with a test that failed first; FAIL lines are from the sabotage named.
+
+| # | Finding | Fix | FAIL line before / under sabotage |
+|---|---|---|---|
+| 1 | A notice's action ran on the wrong tab: `save_request` patched the SHOWING card's gen after posting, a gen not found fell back to the active tab | gen passed to `notice_error` at post time; a gen that is gone answers `.None` and dismisses; `app_close` clears its tab's notices | `FAIL R1a: A's save failed, A closed: … Try again runs nothing (… cmd Save)`; `FAIL R1b: two failed saves: A's card keeps A (false), B waits with B's gen (false)` |
+| 2 | A path over 260 UTF-8 bytes was cut into a fixed buffer: the save wrote a stray file and closed the tab | no path in the payload; `question_save_path` reads `d.path` by gen and asserts | `QUESTION_NAME_MAX = 64`: `FAIL R2 Lossy: a 333-byte path: … saved to the file itself … the tab closed (true)` (and Damaged) |
+| 3 | "Close without saving" was a bare `w`, the letter of the Ctrl+W that asks it, with no guard | letters above; Alt for destructive; 250 ms + keys-up guard; repeat ignored; same for Enter/Space | bare `w`: `FAIL the bare letter o …`, `FAIL R3 W_Char_After`; no guard: `FAIL R3 Alt_O_In_Guard`, `Enter_In_Guard`, `Space_In_Guard`, `Alt_O_W_Held`; repeat: `FAIL R3 Alt_O_Repeat`, `Enter_Repeat` |
+| 4 | Close Other Tabs showed each question over the kept tab | `question_opened` activates the target | `FAIL R4: each of the 3 questions shows over its own tab … gen 4 shown over gen 1` |
+| 5 | A newer release took the keyboard with a modal | an Info notice with a URL action | `FAIL no question is raised: the keyboard stays the user's` |
+| 6 | An answer recorded in the frame WM_CLOSE arrived could still run; the queue was never dropped on exit | `question_pump` drops all when `should_close`; the exit path calls `question_drop_all` | parity `sameframe`: `FAIL answer other + WM_CLOSE in one frame: … restores sf.txt edited [('untitled', False)]` |
+| 7 | A ninth waiting notice evicted the oldest, an Error included | the oldest non-Error goes; all Errors: "And N more errors." | `FAIL R7: full with one Info: … (7 Errors waiting, first "E2.")` |
+| 8 | Replace in All Tabs replaced in whatever matched when answered | the ask freezes each counted tab (gen, revision, epoch, length); any change re-asks; only that set is replaced | `FAIL R8: a counted tab changed under the question: nothing replaced, asked again`; `FAIL R8: … a tab opened behind the question left alone` |
+| — | No WM_QUERYENDSESSION handler | `on_end_session`: the query writes the snapshot synchronously and answers TRUE (no question, none dropped); WM_ENDSESSION(TRUE) writes it again | parity `endsession`, handler removed: `FAIL query answered yes … the restart has es.txt edited [('untitled', False)], 0 bytes` |
+| — | Typing that never paused 2 s never snapshotted (pre-existing) | a dirty session snapshots at least every `SESSION_SNAPSHOT_MAX_S` = 10 s, stretched to 100× the last snapshot's cost | parity `continuous`: `FAIL 12.6 s of typing, killed: the restart has ct.txt edited [('untitled', False)]` |
+| — | A tab dragged past the edge tore off when a question opened (the dialog takes the mouse) | `question_opened` ends the drag | `FAIL a moved tab drag, then Ctrl+W: … (drag true, moved true)` |
+
+**Snapshot cost** (`questiontest` R9, debug build, best of 3): 1 MB 2.9 ms, 16 MB 18.2 ms, 64 MB
+52.3 ms, 128 MB (the backup cap) 96.6 ms. N = 10 s keeps the forced snapshot under 1% of the main
+thread in the worst case; the 100× stretch holds that for anything slower.
+
+**The test gaps.** `questionparity.py` now compares every tab's text (virtual clipboard) and the
+session store (`session.txt`, `closed.txt`, the backups; times and the instance dir normalised) as
+well as the tabs and the disk; adds `letters` (bare `w`, Alt+W, bare `o`, Enter and Alt+O inside the
+guard all equal the old Cancel; Alt+O and Tab+Enter after it equal the old discard), `longpath` (a
+306-byte path, both answers: saved to the file itself, nothing else written, the tab closed),
+`sameframe`, `endsession`, `continuous`. Reopen got the in-process re-check test Reload had: dropping
+`question_target_changed` in both arms → `FAIL an edit while Reload was asked …` and `FAIL an edit
+while Reopen was asked …`. Save_Damaged still has no driver row (a ≥16 MB file changed before its
+pin); `questiontest` covers it, the long path included. The reviewer's four passing sabotages
+(read as: the 64-byte name, the dropped re-check, the bare `w`, the gen patch) now fail as above.
+
+**Checked, not found by the reviewer.** Resize, DPI change and minimise with a question up: the layout
+is a function of the current size each frame; `questiontest` presses each button where drawn after
+700 × 500, 200 % at the minimum size, 1920 × 1080 at 150 %, a 0 × 0 minimise (answers nothing) and a
+restore — pinning `question_mouse` to the opening size fails 20 rows. Tear-off: fixed above. **IME:
+not tested.** Newtpad handles no `WM_IME_*` message; a committed string arrives as `WM_CHAR`, under the
+same guard and letter rules, so a commit cannot reach a destructive answer. Composition while a
+question opens has not been tried on a real IME.
+
+**Found on the way, not fixed:** a non-ASCII path given on the **command line** does not open in either
+build (`Newtpad: could not open "…\?????.txt"` — `os.args` arrives through the ANSI code page). An
+Explorer double-click on such a file as the first instance would hit it. Pre-existing; owed.
 
 ## 7. Build environment (Windows, this machine)
 
