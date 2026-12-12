@@ -1470,20 +1470,36 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 	// the bar shows (a floor, marked `+`, while a count is still running), then
 	// one undo step per tab (find_all_replace_all).
 	if app != nil && find_scope(app).on && app_active(app) == doc {
-		t := find_all_totals(app)
-		if t.total == 0 && !t.partial {
-			app_note(app, "[NO MATCHES TO REPLACE]")
-			return
-		}
-		question_ask(app, Question{kind = .Replace_Tabs, gen = doc.gen, total = t.total, tabs = t.tabs, partial = t.partial})
+		replace_tabs_ask(app, doc)
 		return
 	}
 	replace_one_tab_run(app, doc)
 }
 
-// Find in All Tabs' Replace all, once its question is answered (question_run).
-replace_all_tabs_run :: proc(app: ^App) {
-	n, tabs, skipped, done := find_all_replace_all(app)
+// Ask Replace_Tabs about the tabs as they are now, and FREEZE what was asked
+// about: each tab that holds (or may hold) a match, by gen, with its change
+// witness, and the query. The answer replaces in exactly those tabs, and re-asks
+// when any of them changed in between (question_run).
+replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
+	t := find_all_totals(app)
+	if t.total == 0 && !t.partial {
+		app_note(app, "[NO MATCHES TO REPLACE]")
+		return
+	}
+	key := find_query_key(doc)
+	set := make([dynamic]Replace_Tab, context.temp_allocator)
+	for d in app.docs {
+		if d == nil || d.kind != .Text {continue}
+		if n, partial := find_all_tab_count(app, d, key); n == 0 && !partial {continue}
+		append(&set, Replace_Tab{gen = d.gen, revision = d.revision, epoch = d.offset_epoch, length = d.pt.length})
+	}
+	question_ask(app, Question{kind = .Replace_Tabs, gen = doc.gen, total = t.total, tabs = t.tabs, partial = t.partial, key = key, set = set[:]})
+}
+
+// Find in All Tabs' Replace all, once its question is answered (question_run):
+// in the confirmed tabs only.
+replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
+	n, tabs, skipped, done := find_all_replace_all(app, only)
 	note := fmt.tprintf("Replaced %d occurrence%s in %d tab%s.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s")
 	if skipped > 0 {note = fmt.tprintf("Replaced %d occurrence%s in %d tab%s. %d read-only view%s skipped.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s", skipped, "" if skipped == 1 else "s")}
 	if !done {note = fmt.tprintf("Replaced %d occurrence%s in %d tab%s. Stopped at the match limit: run it again.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s")}

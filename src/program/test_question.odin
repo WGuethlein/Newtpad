@@ -151,6 +151,7 @@ when NEWTPAD_TESTS {
 		bad += qt_review_guard_part()
 		bad += qt_review_target_tab_part()
 		bad += qt_review_notice_evict_part()
+		bad += qt_review_replace_set_part()
 		return bad
 	}
 
@@ -1150,6 +1151,73 @@ when NEWTPAD_TESTS {
 			last := a.notice_wait[NOTICE_WAIT_MAX - 1]
 			folded := len(a.notice_wait) == NOTICE_WAIT_MAX && a.notice_wait[0].text == "E1." && last.id == .More_Errors && last.text == "And 3 more errors."
 			qt_chk(&bad, info_dropped && folded, fmt.tprintf("R7: full of Errors: an Info is dropped (%v), the first Error stays, later ones fold into %q", info_dropped, last.text))
+			app_destroy(&a)
+		}
+		return
+	}
+
+	// R8: Replace in All Tabs replaces exactly what was confirmed.
+	@(private = "file")
+	qt_review_replace_set_part :: proc() -> (bad: int) {
+		fmt.println("-- R8: Replace in All Tabs: the confirmed set --")
+		mk :: proc(a: ^App, s: string) -> ^Document {
+			d := new(Document)
+			d^ = doc_from_content(transmute([]u8)strings.clone(s), "", .UTF8)
+			app_add(a, d)
+			return d
+		}
+		setup :: proc(a: ^App) -> (da, db: ^Document) {
+			da = mk(a, "ERROR one\nok\n")
+			db = mk(a, "ERROR two ERROR\n")
+			app_activate(a, 0)
+			a.find_all = true
+			find_open(da, true, true)
+			clear(&da.find.query)
+			for r in "ERROR" {find_input_rune(da, r)}
+			append(&da.find.replace, ..transmute([]u8)string("FAULT"))
+			for _ in 0 ..< 10_000 {
+				find_merge(da)
+				find_all_tick(a)
+				if !find_all_running(a) && find_settled(da) {break}
+				time.sleep(time.Millisecond)
+			}
+			return
+		}
+		{
+			// A counted tab changes between the ask and the answer: asked again.
+			a: App
+			w: plat.Window
+			t: plat.Text
+			da, db := setup(&a)
+			qt_hold(0)
+			plat.drive_dialog_queue(.Confirm_Question, "hold", "")
+			command_dispatch(.Find_Replace_All, {}, &a, &w, &t, 10)
+			asked := question_head(&a) != nil && question_head(&a).kind == .Replace_Tabs
+			// Behind the question: the other tab grows (a tail append, a reload).
+			db.cursor = db.pt.length;db.anchor = db.cursor
+			doc_insert_text(db, transmute([]u8)string("ERROR three\n"))
+			question_answer(&a, .Primary)
+			question_pump(&a, &w)
+			q := question_head(&a)
+			reasked := q != nil && q.kind == .Replace_Tabs
+			untouched := !strings.contains(doc_debug_string(da), "FAULT") && !strings.contains(doc_debug_string(db), "FAULT")
+			qt_chk(&bad, asked && reasked && untouched, fmt.tprintf("R8: a counted tab changed under the question: nothing replaced, asked again (%v; %q)", reasked, doc_debug_string(db)))
+			app_destroy(&a)
+		}
+		{
+			// A tab that appears after the ask is not in what was confirmed.
+			a: App
+			w: plat.Window
+			t: plat.Text
+			da, db := setup(&a)
+			qt_hold(0)
+			command_dispatch(.Find_Replace_All, {}, &a, &w, &t, 10)
+			dc := mk(&a, "ERROR late\n")
+			app_activate(&a, 0)
+			question_answer(&a, .Primary)
+			question_pump(&a, &w)
+			ok := strings.contains(doc_debug_string(da), "FAULT") && !strings.contains(doc_debug_string(db), "ERROR") && doc_debug_string(dc) == "ERROR late\n"
+			qt_chk(&bad, ok, fmt.tprintf("R8: the two confirmed tabs replaced; a tab opened behind the question left alone (%q / %q / %q)", doc_debug_string(da), doc_debug_string(db), doc_debug_string(dc)))
 			app_destroy(&a)
 		}
 		return

@@ -34,6 +34,7 @@
 package main
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import base "src:base"
@@ -91,6 +92,11 @@ Question :: struct {
 	total:    int, // Replace_Tabs
 	tabs:     int,
 	partial:  bool,
+	// Replace_Tabs: what the number asked about was, frozen at the ask
+	// (replace_tabs_ask): the query, and each tab counted, by gen, with its change
+	// witness. Heap-owned like `target`; the answer replaces in exactly these tabs.
+	key:      u64,
+	set:      []Replace_Tab,
 }
 
 Question_State :: struct {
@@ -135,6 +141,16 @@ question_save_path :: proc(q: ^Question, d: ^Document) -> string {
 question_free :: proc(q: ^Question) {
 	delete(q.target)
 	q.target = ""
+	delete(q.set)
+	q.set = nil
+}
+
+// One tab a Replace_Tabs question counted.
+Replace_Tab :: struct {
+	gen:      u64,
+	revision: u64,
+	epoch:    u64,
+	length:   int,
 }
 
 // Capture what the user is being asked about (the document's state now).
@@ -163,6 +179,7 @@ question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	// target that IS the document's path is not stored: the answer reads it back.
 	nq.target = ""
 	if q.target != "" && (d == nil || q.target != d.path) {nq.target = strings.clone(q.target)}
+	nq.set = slice.clone(q.set) if len(q.set) > 0 else nil
 	append(&app.question.queue, nq)
 	app.question.asked += 1
 	if was_empty {question_opened(app)}
@@ -513,6 +530,7 @@ question_pump :: proc(app: ^App, w: ^plat.Window) {
 		a := st.answer
 		qc := q^ // the run may queue more, which can move the array
 		qc.target = strings.clone(q.target, context.temp_allocator) // question_pop frees the queue's
+		qc.set = slice.clone(q.set, context.temp_allocator) if len(q.set) > 0 else nil
 		question_pop(app, a)
 		question_run(app, &qc, a, w)
 	}
@@ -546,6 +564,7 @@ question_target_changed :: proc(q: ^Question, d: ^Document) -> bool {
 question_reask :: proc(app: ^App, q: ^Question, d: ^Document) {
 	nq := q^
 	nq.target = strings.clone(q.target) if q.target != "" else ""
+	nq.set = slice.clone(q.set) if len(q.set) > 0 else nil
 	question_capture(&nq, d)
 	inject_at(&app.question.queue, 0, nq)
 	app.question.asked += 1
@@ -638,11 +657,27 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 	case .Replace_Tabs:
 		if a != .Primary {return}
 		ad := app_active(app)
-		if ad == nil || ad.gen != q.gen || !find_scope(app).on {
+		if ad == nil || ad.gen != q.gen || !find_scope(app).on || find_query_key(ad) != q.key {
 			app_note(app, "Nothing was replaced: the search changed while the question was open.")
 			return
 		}
-		replace_all_tabs_run(app)
+		// A counted tab that changed (an append, a reload) or went: the number the
+		// user confirmed is not this one. Asked again, with the tabs as they are.
+		for t in q.set {
+			changed := true
+			for d in app.docs {
+				if d != nil && d.gen == t.gen {
+					changed = d.revision != t.revision || d.offset_epoch != t.epoch || d.pt.length != t.length
+					break
+				}
+			}
+			if changed {
+				app_note(app, "A tab changed while the question was open, so it is asked again.")
+				replace_tabs_ask(app, ad)
+				return
+			}
+		}
+		replace_all_tabs_run(app, q.set)
 	}
 }
 
