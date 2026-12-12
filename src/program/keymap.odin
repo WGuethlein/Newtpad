@@ -145,6 +145,7 @@ key_names := [plat.Key]string {
 	.Apps      = "Apps",
 	// Safe in the keys.txt grammar: keymap_parse splits on '=' and '+', not '/'.
 	.Slash     = "/",
+	.Comma     = ",",
 }
 
 // Display name for a key, "" for .None. Used by command_chord (commands.odin)
@@ -176,7 +177,8 @@ key_is_printable :: proc(k: plat.Key) -> bool {
 		(k >= .Num0 && k <= .Num9) ||
 		k == .Plus ||
 		k == .Minus ||
-		k == .Slash \
+		k == .Slash ||
+		k == .Comma \
 	)
 }
 

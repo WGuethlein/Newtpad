@@ -21,9 +21,7 @@ Ctx :: enum u8 {
 	Find,
 	Palette,
 	Menu,
-	Settings,
 	History,
-	Font,
 	// The filter view's list, when it has the keyboard (fsel.focus): its own rows
 	// first, then .Find's, then .Editor's for every modifier minus the writers
 	// (resolve_key). Last, so no existing context changes value.
@@ -152,14 +150,9 @@ Command_Id :: enum u8 {
 	Menu_Item_Prev,
 	Menu_Activate,
 	Menu_Search_Back,
-	// settings page
+	// the Settings sheet (settings_sheet.odin)
 	Settings_Open,
-	Settings_Close,
-	Settings_Next,
-	Settings_Prev,
-	Settings_Toggle,
-	Settings_Inc,
-	Settings_Dec,
+	Settings_File_Edit,
 	Theme_Edit,
 	Keys_Edit,
 	Rules_Edit,
@@ -168,13 +161,8 @@ Command_Id :: enum u8 {
 	Open_Languages_Folder,
 	// help
 	Check_For_Updates,
-	// font page (Edit > Font)
+	// the sheet's Font screen (Edit > Font)
 	Font_Open,
-	Font_Close,
-	Font_Next,
-	Font_Prev,
-	Font_Inc,
-	Font_Dec,
 	Zoom_In,
 	Zoom_Out,
 	Zoom_Reset,
@@ -285,6 +273,9 @@ Command_Id :: enum u8 {
 	Md_View_Set,
 	File_Type_Set,
 	Theme_Set,
+	// Hearth batch 8: a Settings sheet select's row (payload = the row; the
+	// select is app.sheet.menu_ctl).
+	Settings_Pick,
 	// Hearth batch 5: the footer's tab-size flyout row (payload = the width) and
 	// the footer's keyboard (footer.odin).
 	Tab_Width_Set,
@@ -430,12 +421,7 @@ command_table := [Command_Id]Command {
 	.Menu_Activate            = {"Menu: Activate Item", "View", .Active},
 	.Menu_Search_Back         = {"Menu: Search Delete Backward", "View", .Active},
 	.Settings_Open            = {"Settings", "View", .Active},
-	.Settings_Close           = {"Settings: Close", "View", .Active},
-	.Settings_Next            = {"Settings: Next", "View", .Active},
-	.Settings_Prev            = {"Settings: Previous", "View", .Active},
-	.Settings_Toggle          = {"Settings: Toggle", "View", .Active},
-	.Settings_Inc             = {"Settings: Increase", "View", .Active},
-	.Settings_Dec             = {"Settings: Decrease", "View", .Active},
+	.Settings_File_Edit       = {"Open Settings File", "View", .Active},
 	.Theme_Edit               = {"Edit Current Theme…", "View", .Active},
 	.Keys_Edit                = {"Edit Keybindings…", "View", .Active},
 	.Rules_Edit               = {"Edit Colour Rules…", "View", .Active},
@@ -447,11 +433,6 @@ command_table := [Command_Id]Command {
 	// and the menu row and the palette entry both read from this one string.
 	.Check_For_Updates        = {"Check for Updates (contacts GitHub)", "Help", .Active},
 	.Font_Open                = {"Font...", "Edit", .Active},
-	.Font_Close               = {"Font: Close", "Edit", .Active},
-	.Font_Next                = {"Font: Next", "Edit", .Active},
-	.Font_Prev                = {"Font: Previous", "Edit", .Active},
-	.Font_Inc                 = {"Font: Next Value", "Edit", .Active},
-	.Font_Dec                 = {"Font: Previous Value", "Edit", .Active},
 	.Zoom_In                  = {"Zoom In", "View", .Active},
 	.Zoom_Out                 = {"Zoom Out", "View", .Active},
 	.Zoom_Reset               = {"Reset Zoom", "View", .Active},
@@ -516,6 +497,7 @@ command_table := [Command_Id]Command {
 	.Md_View_Set              = {title = "Markdown View", category = "View", target = .Menu},
 	.File_Type_Set            = {title = "File Type", category = "View", target = .Menu},
 	.Theme_Set                = {title = "Theme", category = "View", target = .Menu},
+	.Settings_Pick            = {title = "Settings: Choose", category = "View", target = .Menu},
 	.Tab_Width_Set            = {title = "Tab Size", category = "View", target = .Menu},
 	.Footer_Focus             = {"Focus the Status Bar", "View", .Active},
 	.Footer_Prev              = {"Status Bar: Previous Item", "View", .Active},
@@ -604,6 +586,7 @@ default_bindings := []Binding {
 	{.Minus, true, false, .Editor, .Zoom_Out}, // Ctrl+- / Ctrl+numpad-
 	{.Num0, true, false, .Editor, .Zoom_Reset}, // Ctrl+0
 	{.P, true, false, .Editor, .Palette_Open}, // Ctrl+P
+	{.Comma, true, false, .Editor, .Settings_Open}, // Ctrl+, (spec §11.1)
 	{.F2, true, false, .Editor, .Bookmark_Toggle}, // Ctrl+F2
 	{.F2, false, false, .Editor, .Bookmark_Cycle}, // F2 / Shift+F2 -- shift read in the action
 	// --- palette context ---
@@ -629,20 +612,6 @@ default_bindings := []Binding {
 	{.Down, false, false, .History, .History_Next},
 	{.Up, false, false, .History, .History_Prev},
 	{.Enter, false, false, .History, .History_Jump},
-	// --- font page context ---
-	{.Escape, false, false, .Font, .Font_Close},
-	{.Down, false, false, .Font, .Font_Next},
-	{.Up, false, false, .Font, .Font_Prev},
-	{.Right, false, false, .Font, .Font_Inc},
-	{.Left, false, false, .Font, .Font_Dec},
-	{.Enter, false, false, .Font, .Font_Inc},
-	// --- settings context ---
-	{.Escape, false, false, .Settings, .Settings_Close},
-	{.Down, false, false, .Settings, .Settings_Next},
-	{.Up, false, false, .Settings, .Settings_Prev},
-	{.Enter, false, false, .Settings, .Settings_Toggle},
-	{.Right, false, false, .Settings, .Settings_Inc},
-	{.Left, false, false, .Settings, .Settings_Dec},
 	// --- menu context ---
 	{.Escape, false, false, .Menu, .Menu_Close},
 	{.Left, false, false, .Menu, .Menu_Prev},
@@ -942,6 +911,8 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		// And for language definitions: saving a .lang in the languages folder
 		// reloads every definition and recolours every open tab (langs.odin).
 		langs_reload_if_active(app, path)
+		// And settings.txt, opened from Settings ▸ Advanced.
+		settings_reload_if_active(app, path)
 		// A save that failed earlier and now went through: its error is answered.
 		notice_clear_for(app, .Save_Failed, doc.gen)
 	}
@@ -1336,12 +1307,10 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	}
 	// Context is per-event; palette/find/menu/tab-switch can change it
 	// mid-loop. Priority: menu > palette > find > editor.
+	// (The Settings sheet is not a context: it takes its keys before this runs,
+	// sheet_take_input, as the question dialog does.)
 	ctx := Ctx.Editor
-	if doc.kind == .Font {
-		ctx = .Font
-	} else if doc.kind == .Settings {
-		ctx = .Settings
-	} else if app.history.open {
+	if app.history.open {
 		ctx = .History
 	} else if menu_is_active(app) {
 		ctx = .Menu
@@ -1372,7 +1341,8 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	// ...and a key that routed SOMEWHERE ELSE ENTIRELY ends Alt's keyboard mode.
 	//
 	// The mode is cleared by menu_close, and every dismissal used to reach it
-	// -- but .Font and .Settings outrank .Menu in the priority above, so on
+	// -- but .Font and .Settings outranked .Menu in the priority above (until
+	// batch 8 made them the Settings sheet; .History still does), so on
 	// those pages an Alt tap entered the mode and then NO later key was ever
 	// routed to .Menu to close it. Until Hearth batch 3 the tap also REVEALED a
 	// hidden menu bar, which then stayed down for the rest of the session,
@@ -2018,10 +1988,9 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// Window, tabs, menus, palette, settings, font, history panel, help: app state.
 	case .None, .Tab_Reveal, .Tab_Copy_Path, .Tab_Close_This, .Tab_Close_Others, .Palette_Open, .Palette_Close, .Palette_Next,
 	     .Palette_Prev, .Palette_Backspace, .Tab_New, .Tab_Open, .Tab_Close, .Tab_Next, .Tab_Prev, .Exit, .Menu_Close, .Menu_Next,
-	     .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Settings_Open, .Settings_Close,
-	     .Settings_Next, .Settings_Prev, .Settings_Toggle, .Settings_Inc, .Settings_Dec, .Theme_Edit, .Keys_Edit, .Rules_Edit,
-	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Font_Open, .Font_Close, .Font_Next, .Font_Prev, .Font_Inc,
-	     .Font_Dec, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
+	     .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Settings_Open, .Settings_File_Edit,
+	     .Settings_Pick, .Theme_Edit, .Keys_Edit, .Rules_Edit,
+	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Font_Open, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
 		return .Pass
 	// Opens a menu and moves nothing: the editor menu's anchor is read through
 	// doc_view_caret, and the filter list gets no menu until its own (owed, C6).
@@ -3201,29 +3170,18 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			zoom_adjust(rc, 1 if cmd == .Zoom_In else (-1 if cmd == .Zoom_Out else 0))
 		}
 
-	// --- font page ---
+	// --- the Settings sheet (settings_sheet.odin) ---
 	case .Font_Open:
 		menu_close(app)
-		font_choices_refresh()
-		app.font_row = 0
-		app_open_special(app, .Font)
-	case .Font_Close:
-		request_close_tab(app, app.active, w)
-	case .Font_Next:
-		font_page_move(app, 1)
-	case .Font_Prev:
-		font_page_move(app, -1)
-	case .Font_Inc, .Font_Dec:
-		if rc := active_render_ctx; rc != nil {
-			font_page_adjust(rc, app.font_row, 1 if cmd == .Font_Inc else -1)
-		}
-
-	// --- settings page ---
+		sheet_open(app, true)
 	case .Settings_Open:
 		menu_close(app)
-		app.settings_row = 0
-		app.settings_top = 0
-		app_open_special(app, .Settings)
+		sheet_open(app, false)
+	case .Settings_Pick:
+		sheet_pick(app, app.menu.ctx_payload)
+	case .Settings_File_Edit:
+		menu_close(app)
+		settings_file_edit(app)
 	case .Theme_Edit:
 		theme_edit_current(app)
 	case .Keys_Edit:
@@ -3317,20 +3275,6 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// frame loop) surfaces the answer. See update.odin.
 		menu_close(app)
 		update_start(app)
-
-	case .Settings_Close:
-		request_close_tab(app, app.active, w)
-	case .Settings_Next:
-		app.settings_row = min(app.settings_row + 1, settings_row_count() - 1)
-	case .Settings_Prev:
-		app.settings_row = max(app.settings_row - 1, 0)
-	case .Settings_Toggle, .Settings_Inc, .Settings_Dec:
-		if rc := active_render_ctx; rc != nil {
-			d := 0
-			if cmd == .Settings_Inc {d = 1}
-			if cmd == .Settings_Dec {d = -1}
-			settings_toggle_row(rc, app.settings_row, d)
-		}
 
 	case .Context_Menu:
 		context_menu_key(app, t, w)

@@ -27,14 +27,9 @@ App :: struct {
 	// spells out as the trap for exactly this shape of caller.
 	filter_items: [dynamic]Menu_Item,
 	settings:      Settings,
-	// Settings and Font are tabs (Document.kind), not overlays; only their
-	// cursor position lives here.
-	settings_row:  int,
-	// First visible settings row, scrolled the same way history.top and
-	// menu.top are — see settings_resolve_top. Added when the 8-row list
-	// stopped always fitting the window (IMPORTANT 3 in the final review).
-	settings_top:  int,
-	font_row:      int,
+	// The Settings sheet (Hearth batch 8, settings_sheet.odin): a modal overlay
+	// over the editor, not a tab. Settings and Font were tabs until then.
+	sheet:         Sheet_State,
 	history:       History_State,
 	palette:    Palette, // command palette overlay (Ctrl+P)
 	footer:     Footer_State, // the footer's hover, keyboard focus and flyout (footer.odin)
@@ -335,26 +330,6 @@ app_new_scratch :: proc(a: ^App) {
 	app_activate(a, app_add(a, d))
 }
 
-// Open a Settings or Font tab, or switch to it if one is already open — these
-// are singletons; a second Settings tab would be nonsense.
-app_open_special :: proc(a: ^App, kind: Tab_Kind) {
-	for d, slot in a.docs {
-		if d != nil && d.kind == kind {
-			app_activate(a, slot)
-			return
-		}
-	}
-	// A bare doc_new(): no content, no path, and nothing ever writes to it. Menu
-	// rows lean on that -- Edit > Select All stays live on a pseudo-tab and is
-	// harmless only because selecting an empty buffer produces no selection (see
-	// menu.odin). Anything that gives this Document content breaks that, which is
-	// why command_allowed_on refuses the writers outright rather than trusting it.
-	d := new(Document)
-	d^ = doc_new()
-	d.kind = kind
-	app_activate(a, app_add(a, d))
-}
-
 // Apply the remembered per-family view to a newly opened document. Fresh opens
 // only: session restore carries its own per-tab view state (session_restore
 // builds its Documents directly via doc_open/doc_from_content and never calls
@@ -516,6 +491,8 @@ app_destroy :: proc(a: ^App) {
 	// running when this App's storage goes. Blocks for at most one WinHTTP
 	// timeout — see update_stop.
 	update_stop(&a.update)
+	delete(a.sheet.search)
+	a.sheet.search = nil
 	for d in a.docs {
 		if d != nil {
 			doc_close(d)
@@ -548,12 +525,6 @@ doc_display_name :: proc(d: ^Document) -> string {
 // a long name truncates the moment a file becomes modified. It is now a mark the
 // layout reserves room for on every tab (ui_tabs.odin).
 tab_title :: proc(d: ^Document, allocator := context.temp_allocator) -> string {
-	#partial switch d.kind {
-	case .Settings:
-		return strings.clone("Settings", allocator)
-	case .Font:
-		return strings.clone("Font", allocator)
-	}
 	return strings.clone(doc_display_name(d), allocator)
 }
 

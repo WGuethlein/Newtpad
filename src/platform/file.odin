@@ -1199,7 +1199,7 @@ PROCESS_KILLED_CODE :: u32(0x2000_DEAD)
 // closing quote, which is what a directory path ending in `\` needs.
 // (process_spawn's simpler quoting gets that last case wrong; it is only ever
 // handed file paths, which do not end in a separator.)
-@(private = "file")
+@(private)
 cmdline_quote :: proc(exe: string, args: []string) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	one :: proc(sb: ^strings.Builder, s: string) {

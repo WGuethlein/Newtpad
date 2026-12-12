@@ -14144,6 +14144,165 @@ question opens has not been tried on a real IME.
 **Found on the way, not fixed:** a non-ASCII path given on the **command line** does not open in either
 build (`Newtpad: could not open "…\?????.txt"` — `os.args` arrives through the ANSI code page). An
 Explorer double-click on such a file as the first instance would hit it. Pre-existing; owed.
+*(Fixed in §6em, part 0.)*
+
+## 6em. Hearth batch 8: the Settings sheet and the Font screen (2026-12-11, v0.125.0, branch `ui/hearth-8`)
+
+Scope as the Hearth plan gives batch 8 ("Settings sheet and Font screen (M)"), against spec §11.1–§11.3
+and §11.7, with the owner's decisions: a centred sheet over the dimmed editor, not a tab; Theme =
+Follow Windows / Light / Dark segments plus a **More themes** select (S3 option A); Menu bar = In
+title bar / Own row; Reading font = Sans (default) / Serif, never serif on Markdown by default; no
+accent setting; the Interface font setting stays gone; the settings file keeps its values; every
+setting that exists stays reachable; no setting the spec does not list.
+
+### Part 0: a non-ASCII path on the command line (the §6el "found on the way")
+
+**Root cause.** Odin's Windows entry point, `base/runtime/entry_windows.odin:55`
+(`args__ = argv[:argc]`), takes the C runtime's *narrow* `argv`, which the CRT decodes from the
+UTF-16 command line through the ANSI code page (1252 here). A character the code page cannot hold
+becomes `?`, so `newtpad тест.txt` asked to open `????.txt`. `os.args` is built from `args__`.
+**Fix:** `src/platform/args.odin` reads `GetCommandLineW`, splits it with `CommandLineToArgvW`
+and converts each argument to UTF-8 once; `main.odin` assigns the result to `os.args` before
+anything reads it (the hand-over, the driver, the test modes). `cmdline_quote` (platform/file.odin)
+became `@(private)`; the new quoting for children lives beside the split.
+**Why no test caught it:** every test passed paths in-process or used ASCII names; nothing started
+a child with a non-ASCII argument. `cmdlinetest` (20 checks) now splits the hard cases (quotes,
+backslashes, empty arguments), round-trips the spawner's quoting, and starts this exe as a child
+(`cmdlinechild <path> <hex>`) with `тест 文件 😀.txt`, which must arrive byte-exact and open.
+Sabotage (os.args left as the CRT's): `FAIL a child started with "тест 文件 \U0001f600.txt" gets it byte-exact and opens it (exit 3: the path arrived with different bytes)`.
+`CommandLineToArgvW` has no MAX_PATH limit, so long paths on the command line are not narrowed here.
+
+### The sheet
+
+- **One producer:** `ui.settings_sheet_layout` (`src/ui/sheet.odin`, pure geometry, `odin test`
+  reaches it) places the sheet (≤ 800 × 560, 24 px margin; below 640 px wide it is the window
+  minus 16 px with the sections as a segmented bar), the section list, the close button, and each
+  row's label, two-line description (cut with an ellipsis) and controls. Rows stack under their
+  label when the controls do not fit beside it; the body scrolls with a thumb. **No scissor:** an
+  element is drawn, and a press reaches it, only when it is wholly inside the body's viewport and
+  clear of the close button (`Sheet_Part.inside` — one predicate for draw and hit). Draw, hit-test,
+  hover, pointer, keys, wheel and the driver's `layout` all read it through
+  `sheet_layout_for` (`src/program/settings_sheet.odin`). New ui geometry: `seg_text_layout`,
+  `switch_layout`, `stepper_layout`, `select_layout` (`src/ui/control.odin`).
+- **Controls:** segmented (`Segment_On`), switch, stepper, select (a §6.2 menu panel under its box,
+  through `menu_open_target` + `app.menu.sel`, rows = `Settings_Pick`), button, primary button,
+  link, the Font screen's search field (a real chrome field with caret and drag) and family list.
+- **Sections:** General (Restore session, Remember last view, Markdown / CSV default views),
+  Appearance (Theme, More themes, Menu bar, Text font + Font options…, Reading font, Zoom), Editor
+  (Word wrap for new tabs, Tab size, Reflow column, Line numbers, Blink the caret, Highlight the
+  current line, Links), Advanced (Theme file / Keyboard shortcuts / Colour rules Edit…, the three
+  folders, Open settings file), About (version, Check for updates with its answer, licence, logs).
+  The full list with defaults and the old place of each: `docs/ui-redesign/progress/batch-8/settings.md`.
+- **File-only keys, with reasons:** `split_frac` (the divider drag), `table_header_mode` (the
+  table's header menu), `md_column` (the Read view's column control), `field_wrap_types` (learned
+  per type). `settingstest` fails on any key with neither a control nor an entry here.
+- **Font screen:** Appearance › Text font, inside the sheet: search + list of fixed-width families
+  (7 rows, its own wheel), Style segments, Size stepper, the preview (pangram, glyph line, the code
+  panel) at the document's real size. The breadcrumb and Esc go back to Appearance.
+- **Live apply:** every change runs `settings_apply*` on the live render context and saves.
+  Settings ▸ Open settings file opens `settings.txt` in a tab; saving it there, or another program
+  changing it, re-reads it (`settings_reload_if_active`, applied, not saved back).
+- **Opening and closing:** View ▸ Settings, Ctrl+, (new `Key.Comma`), the palette; Edit ▸ Font
+  opens straight on the Font screen. Esc (back from the Font screen first), a press on the scrim,
+  × or Ctrl+, close it. The sheet sits below the title row, so the caption buttons stay Windows'.
+- **Keyboard:** Tab / Shift+Tab through the sections, the breadcrumb, every control and ×; arrows
+  move segments, steppers and the section list; Space toggles a switch or presses a button; Enter
+  opens a select; Ctrl+± / Ctrl+0 still zoom; every other chord is eaten.
+- **Modal, not a question:** `sheet_take_input` runs right after `question_take_input` and takes
+  every key, character and press (a select's open panel keeps the menu keys and presses for the
+  menu code); `sheet_after_menus` stops anything under it from seeing the wheel or a held button.
+  A question still draws over it and takes its keys first (its input guard applies).
+- Driver: `settings.ctl[k]`, `.seg[c]`, `.minus` / `.plus`, `.item[j]`, `settings.row[k]`,
+  `settings.nav[i]`, `settings.close`, `settings.crumb`, `settings.thumb`, `settings.sheet`,
+  `settings.scrim`; state `settings.sheet {open, section, font, focus, kbd, scroll, select_open}`;
+  and a new request `{"cmd":"ask"}` that asks the active dirty tab's close question (the only way to
+  put a question over the sheet in a picture; `tools/drive/README.md`).
+
+### What went (deletions)
+
+`src/program/fontpage.odin` (166 lines: the Font page). In `settings.odin` the page's
+`Setting_Id`, `Setting_Row`, `SETTINGS_ROWS`, `settings_row_count/index`, `settings_row_h`,
+`settings_rows_fitting`, `settings_resolve_top`, `settings_list_bounds`, `settings_toggle_row`,
+`settings_draw` and `preview_font_choices` (~430 lines). `Tab_Kind.Settings` / `.Font`,
+`app_open_special`, `App.settings_row / settings_top / font_row`, the `Ctx.Settings` / `Ctx.Font`
+contexts and their 12 bindings, and the commands `Settings_Close/Next/Prev/Toggle/Inc/Dec` and
+`Font_Close/Next/Prev/Inc/Dec`. In `main.odin` the pages' mouse-swallow block and their draws. Test
+cases that only exercised those pages: keytest's "Font / Settings page outranks" and "a key on the
+Settings page ends Alt's menu mode" (the history-panel case of the same rule stays), menutest's
+"no Encoding row is live on the Settings tab" and the Save / Save As / Paste pseudo-tab rows, the
+palette's pseudo-tab gate cases, the Settings / Font Esc rows in keymaptest, bookmarktest's
+pseudo-tab case, a second copy of the Alt-mode case inside metricstest, settingstest's row walk and row-list overflow.
+DRIVE_NOT_EXPOSED's `settings.*` entry is replaced by one for a control scrolled half out.
+
+### Tests
+
+- `odin test src\ui` (65): the producer at six window sizes × five scrolls — every shown control
+  inside the body, hit at its centre, never under ×; every hidden one never hit; every row reachable
+  by scrolling; nav, close, segments, stepper cells, the scrollbar.
+- `settingstest` (store half, `test_sheet.odin`): 22 keys = 20 controls + 4 file-only; each control
+  moves exactly its own key and saves it; 18 settings moved through the sheet come back unchanged
+  after a load and every control on every page shows what it showed; a v0.117.0 and a v0.124.0
+  `settings.txt` load with every value (Obsidian Dark shows in More themes; Georgia is Serif;
+  Palatino stays as a third segment).
+- `sheettest` (new, real D3D frames): drawn == clickable for 176 page × scroll × size × DPI cases
+  (4 DPIs × the minimum window / 640 × 480 DIP / 1280 × 800 DIP, every page and the Font screen, top
+  / middle / bottom) — glyphs outside the card, straddling a control or cut by the body's edge;
+  every row scrollable into view; a press on each of 17 controls changes only its key; each select
+  opens beside its box and a row sets its key; Tab / Shift+Tab / Space / arrows / Esc / Ctrl+,;
+  the scrim and × close it and the press does not reach the editor; Follow Windows re-themes under
+  the open sheet; a question draws over it and Esc answers the question, not the sheet.
+- Sabotages, each restored:
+  - `sheet_hit` without `!p.inside`: `[ERROR] sheet_test.odin:102:check_seam() 360x240@0: hidden row 0 part 0 is clickable`.
+  - the close-button rule dropped from `inside`: `[ERROR] sheet_test.odin:99:check_seam() 640x480@1e+06: row 4 part 0 is shown under the close button`.
+  - the draw ignoring `inside`: `FAIL 360x240 @100% page 0 scroll 0/348: 23 outside, … -- glyph 45..59 x 420..429 outside the sheet`.
+  - Line numbers toggling `current_line`: `FAIL Gutter changed ["current_line"], not just gutter`.
+  - The seam test found a real bug on its first run: a control scrolled under the floating × was
+    drawn under it and a press there went to ×. Fixed by the close-button rule above.
+
+### Pictures
+
+`docs/ui-redesign/progress/batch-8/`: light and dark at 1280 × 800 for every section, More themes
+open, Links open, the Font screen, keyboard focus, a question over the sheet; 640 × 480, 360 × 240
+(and scrolled) and 150 %. Boards `board-batch-8a.png` (the old Settings tab from batch 2 against
+the sheet) and `board-batch-8b.png`. `q-batch8-scrim.png`: the sheet over light at A `#3B2A1A33`
+(the token now), B `#30241845`, C `#261E1657` (the spec). **Recommendation: B** — A barely
+separates the sheet from the editor in light; C is the spec value and reads heavy behind a sheet
+that covers most of the window. The token was not changed.
+
+### Owed
+
+- `Tab_Kind` is now a one-value enum: removing the field and its ~120 `kind != .Text` guards is
+  cleanup (no behaviour).
+- The select's panel is a normal menu panel: it can be wider than its box and run past the sheet's
+  edge (Links); spec §11.2 does not say it must match the box.
+- Spec §11.3 shows Split and Table in bold as defaults; today's defaults (Write, Text) were kept.
+- The dark scrim (`#00000080` over a dark editor) separates little; not part of the scrim question.
+- About shows no build date: there is no build-date constant.
+- The Font screen's preview is below the fold at 1280 × 800 (scroll to see it).
+
+### main.odin hunks
+
+1. `main()`: `os.args = plat.command_line_args()` (part 0).
+2. After `question_take_input`: `sheet_take_input`, and a command it returns (Edit…, folders,
+   updates) runs through `frame_command` + `frame_doc_resync`.
+3. The char loop: the pages' dead `doc.kind != .Text` branch removed.
+4. After the menus' hit-test: `sheet_after_menus`.
+5. The pages' mouse-zeroing block below the tab strip removed.
+6. The pointer: `sheet_pointer` after `question_pointer`.
+7. The watcher's reload: `settings_reload_if_active`.
+8. `render_frame`: the Font / Settings page draws removed.
+9. `render_frame`: `menu_draw` only without the sheet; after the footer `sheet_draw` and then
+   `menu_draw` (a select's panel over the sheet), then the palette and the question as before.
+
+`stalefocustest` green.
+
+### Land checks
+
+`tools\sweep.ps1 -Parity` on the branch: 180 modes, one red — `cmdlinechild` run bare (usage,
+exit 2); the sweep now skips it as `cmdlinetest`'s child, and the rerun of `cmdlinetest`,
+`sheettest` and `settingstest` is green. `drive:selftest` and `parity:obsidian` ok.
+`odin test src\base` 307, `src\ui` 65. Release exe **2,615,808 bytes** (+64,000 on v0.124.0's
+2,551,808; the deleted pages gave back less than the sheet costs).
 
 ## 7. Build environment (Windows, this machine)
 
@@ -14217,6 +14376,14 @@ Explorer double-click on such a file as the first instance would hit it. Pre-exi
     `narrowtest` (the give-way order from 1600 to 360 px, and the 360 × 240 floor).
   - UI surfaces: `menutest`, `menuseam`, `palettetest`, `settingstest`, `fonttest`, `historytest`,
     `linktest`, `tabreordertest`
+  - The Settings sheet (§6em): `sheettest` (`test_sheet.odin`; needs `NEWTPAD_SESSION_DIR`) — the
+    sheet drawn == clickable at 4 DPIs × the minimum window / 640×480 DIP / 1280×800 DIP, every
+    page and the Font screen at three scrolls; every row reachable; a press on every control moves
+    only its key; selects; the keyboard; scrim / × / Esc; Follow Windows live; a question over it
+    (~1 s, real D3D frames). `settingstest` now also owns the store half: every key has a control
+    or a file-only reason, the restart round trip, and v0.117.0 / v0.124.0 files.
+  - The command line (§6em part 0): `cmdlinetest` — UTF-16 split, the spawner's quoting, and a real
+    child (`cmdlinechild <path> <hex>`, three arguments, never run by hand) given a non-ASCII path.
   - Document / editing: `vnavtest`, `wraptest`, `wraplongtest`, `colperftest <mb>`,
     `scrollperftest <mb>`, `hscrolltest`, `csvtest`, `tablecellstest`, `tablereadonlytest`,
     `tablegridtest`,

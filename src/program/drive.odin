@@ -396,6 +396,17 @@ when NEWTPAD_TESTS {
 				d.last_cmd = time.tick_now()
 				d.cur = drive_accept(d, lines[0], w)
 				for l in lines {delete(l)}
+				// `ask` (Hearth batch 8): ask the active tab's close question now, as
+				// its close button would -- the one way to put a question over the
+				// Settings sheet, which takes every key and press that could.
+				if c := d.cur; c != nil && c.err_code == "" && c.name == "ask" {
+					// Never on a clean tab: there the close button just closes it.
+					if ad := app_active(app); ad == nil || !ad.modified {
+						drive_fail(c, "no_question", "the active tab has nothing to ask about (no unsaved text)")
+					} else {
+						request_close_tab(app, app.active, w)
+					}
+				}
 				if c := d.cur; c != nil && c.err_code == "" && c.name == "answer" {
 					if q := question_head(app); q == nil {
 						drive_fail(c, "no_question", "no question is shown")
@@ -800,6 +811,7 @@ when NEWTPAD_TESTS {
 			} else {
 				drive_fail(c, "bad_args", "answer needs \"role\" or \"button\": 0..2")
 			}
+		case "ask": // handled in drive_frame_begin, beside `answer`
 		case "endsession":
 			// What Windows sends at logoff, through the real window procedure:
 			// {"phase": "query"} is WM_QUERYENDSESSION, {"phase": "end"} is
@@ -1281,7 +1293,7 @@ when NEWTPAD_TESTS {
 	}
 
 	DRIVE_NOT_EXPOSED := [?][2]string {
-		{"settings.*", "the PRODUCT takes no mouse on the Settings and Font pages: main.odin zeroes every press, the wheel included, while doc.kind != .Text, so a real user cannot click a row either (the line-number row included). Drive them with keys (Up/Down, Enter, Left/Right); exposing rows needs the product to grow a settings hit-test first"},
+		{"settings.ctl[k] (clipped)", "a Settings control partly scrolled out of the sheet's body is not listed: the chrome pass has no scissor, so the sheet draws only controls wholly inside the body, and the hit-test reaches only those (ui.Sheet_Part.inside). Scroll first"},
 		{"preview text", "not clickable widgets: the preview's glyph rects are listed by the `preview` command (md_preview_dump, from md_pass's own placement), not here. Drag across md.pane"},
 		{"preview links", "md_preview_link_at is pixel->link only; no list of link rects is produced"},
 		{"table.edge[c]", "the resize grab zone is a predicate (table_edge_at, +-4px around a boundary) with no rect; drag from a header boundary by coordinates"},
@@ -1465,6 +1477,67 @@ when NEWTPAD_TESTS {
 				panel := pre if ctx || lv > 0 else "menu.dropdown"
 				add(&out, panel, L.x0, L.y0, L.w, L.h, "menu_stays_open")
 			}
+		}
+		// THE SETTINGS SHEET (Hearth batch 8) is modal: what is clickable is the
+		// sheet's own controls (and a select's panel, above), from its one producer,
+		// sheet_layout_for. Only controls the producer marks `inside` the body's
+		// viewport are listed -- the same predicate the draw and the hit-test read.
+		// `settings.row[k]` is row k (label = its label); `settings.ctl[k]` its
+		// first control and `settings.ctl[k].part[j]` the others; a segmented
+		// control's cells, a stepper's buttons and a list's rows come first, as
+		// they are what a click on the control acts on.
+		if sheet_is_open(app) {
+			SL, sm := sheet_layout_for(app, text, W, H)
+			for ri in 0 ..< SL.n_rows {
+				row := SL.rows[ri]
+				for j in 0 ..< row.n {
+					p := row.parts[j]
+					if !p.inside {continue}
+					ctl := sm.ctl[ri][j]
+					base_name := fmt.tprintf("settings.ctl[%d]", ri) if j == 0 else fmt.tprintf("settings.ctl[%d].part[%d]", ri, j)
+					lbl := fmt.tprintf("%v", ctl)
+					#partial switch p.kind {
+					case .Segments:
+						for c in 0 ..< p.seg.n {
+							r := p.seg.cells[c]
+							add(&out, fmt.tprintf("%s.seg[%d]", base_name, c), r.x, r.y, r.w, r.h, "settings_set", slot = c, label = sm.rows[ri].parts[j].labels[c])
+						}
+					case .Stepper:
+						add(&out, fmt.tprintf("%s.minus", base_name), p.st.minus.x, p.st.minus.y, p.st.minus.w, p.st.minus.h, "settings_set", slot = 0, label = lbl, enabled = !sm.lo[ri][j])
+						add(&out, fmt.tprintf("%s.plus", base_name), p.st.plus.x, p.st.plus.y, p.st.plus.w, p.st.plus.h, "settings_set", slot = 2, label = lbl, enabled = !sm.hi[ri][j])
+					case .List:
+						for c in 0 ..< p.n_items {
+							r := p.items[c]
+							j2 := p.first + c
+							name := font_choices[sm.fonts[j2]] if j2 >= 0 && j2 < len(sm.fonts) else ""
+							add(&out, fmt.tprintf("%s.item[%d]", base_name, j2), r.x, r.y, r.w, r.h, "settings_set", slot = j2, label = name)
+						}
+					}
+					eff := "settings_set"
+					#partial switch p.kind {
+					case .Select:
+						eff = "settings_select"
+					case .Button, .Primary, .Link:
+						eff = "settings_button"
+					case .Field:
+						eff = "settings_field"
+					case .Box:
+						eff = "eaten"
+					}
+					add(&out, base_name, p.r.x, p.r.y, p.r.w, p.r.h, eff, label = lbl)
+				}
+				if row.label_in {add(&out, fmt.tprintf("settings.row[%d]", ri), row.r.x, max(row.r.y, SL.body.y), row.r.w, min(row.r.y + row.r.h, SL.body.y + SL.body.h) - max(row.r.y, SL.body.y), "eaten", slot = ri, label = sm.rows[ri].label)}
+			}
+			add(&out, "settings.close", SL.close.x, SL.close.y, SL.close.w, SL.close.h, "close_settings")
+			for i in 0 ..< SL.n_nav {
+				r := SL.nav_items[i]
+				add(&out, fmt.tprintf("settings.nav[%d]", i), r.x, r.y, r.w, r.h, "settings_section", slot = i, label = SHEET_SECTION_NAMES[i])
+			}
+			if app.sheet.font && SL.heading_in {add(&out, "settings.crumb", SL.crumb.x, SL.crumb.y, SL.crumb.w, SL.crumb.h, "settings_section", label = "Appearance")}
+			if SL.bar_on {add(&out, "settings.thumb", SL.thumb.x, SL.thumb.y, SL.thumb.w, SL.thumb.h, "scroll")}
+			add(&out, "settings.sheet", SL.sheet.x, SL.sheet.y, SL.sheet.w, SL.sheet.h, "eaten")
+			add(&out, "settings.scrim", 0, 0, W, H, "close_settings")
+			return out
 		}
 		// The history panel, rows probed through history_row_at.
 		if app.history.open {
@@ -2216,6 +2289,10 @@ when NEWTPAD_TESTS {
 				jkv_s(b, "theme_name", app.settings.theme_name, false)
 				strings.write_string(b, "}")
 			}
+			// The sheet itself (Hearth batch 8): open, which page, the keyboard's
+			// control and the body's scroll.
+			st := &app.sheet
+			fmt.sbprintf(b, ",\"sheet\":{{\"open\":%v,\"section\":\"%v\",\"font\":%v,\"focus\":\"%v\",\"kbd\":%v,\"scroll\":%.0f,\"select_open\":%v}}", st.open, st.section, st.font, st.focus, st.kbd, st.scroll, sheet_menu_open(app))
 		}
 
 		if .Jobs in secs {

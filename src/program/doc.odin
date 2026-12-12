@@ -2588,19 +2588,13 @@ Snapshot :: struct {
 	count:     int, // characters/edits involved, for the label
 }
 
-// A tab is usually a text document, but Settings and Font are tabs too. Making
-// them tabs rather than a full-window takeover means they can be switched away
-// from, closed, and shown in the tab strip like anything else — instead of
-// trapping the window until you click the same button again.
-//
-// Closed by Escape, the tab strip's X or File > Close Tab. NOT by Ctrl+W, as
-// this comment used to say: that chord is bound in the .Editor context and a
-// pseudo-tab puts main.odin in .Settings or .Font, which falls back to .Editor
-// for Find, Menu and History only (resolve_key, commands.odin).
+// Every tab is a text document. Settings and Font were tabs (kinds of their own)
+// until Hearth batch 8 made them the Settings sheet, a modal overlay
+// (settings_sheet.odin); the kind is kept, with one member, so the ~100
+// `doc.kind != .Text` guards still compile. Removing the field and those
+// guards is owed cleanup (HANDOFF §6em).
 Tab_Kind :: enum u8 {
 	Text,
-	Settings,
-	Font,
 }
 
 Document :: struct {

@@ -138,6 +138,12 @@ main :: proc() {
 	perf_init()
 	defer perf_dump()
 
+	// The command line in UTF-8, before anything reads it: `os.args` is the C
+	// runtime's ANSI argv, where a path like `тест.txt` arrives as `????.txt`
+	// (platform/args.odin). Everything below -- the hand-over, the driver, the
+	// test modes -- reads os.args, so this one assignment covers them all.
+	os.args = plat.command_line_args()
+
 	if len(os.args) > 1 && (os.args[1] == "--version" || os.args[1] == "-v" || os.args[1] == "version") {
 		fmt.println("Newtpad", NEWTPAD_VERSION) // console builds only; the GUI shows it in Settings
 		return
@@ -556,6 +562,14 @@ main :: proc() {
 		// zeroes them, so nothing below dispatches a command, types, or clicks
 		// behind the scrim. Workers, the watcher and the autosave below still run.
 		question_take_input(&app, window, &text)
+		// THE SETTINGS SHEET IS MODAL TOO (Hearth batch 8, settings_sheet.odin), and
+		// below the question: it takes what the question left (nothing, while one
+		// shows). A button that opens a tab (Edit…) comes back as a command, run
+		// here through frame_command like every other dispatch in this loop.
+		if scmd := sheet_take_input(&app, window, &text); scmd != .None {
+			doc = frame_command(scmd, {}, &app, window, &text, srows)
+			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+		}
 		// Drain input once per frame: typed characters route to the find field or
 		// the document; key chords resolve to a command in the active context.
 		for i in 0 ..< window.char_count {
@@ -584,9 +598,7 @@ main :: proc() {
 			if menu_type_ahead(&app, window.chars[i]) {
 				continue
 			}
-			if doc.kind != .Text {
-				// the settings page has no text fields; swallow typing
-			} else if app.palette.active {
+			if app.palette.active {
 				palette_input_rune(&app, window.chars[i])
 			} else if app.footer.focus {
 				// The footer has the keyboard (F6): it is not a field, and a
@@ -779,6 +791,11 @@ main :: proc() {
 				}
 			}
 		}
+		// Under the Settings sheet nothing takes a press, the wheel or a held
+		// button: sheet_take_input left only what a select's open panel reads, and
+		// menu_hit_test above has had it. (This replaces the Settings and Font
+		// pages' own zeroing, which sat below the tab strip.)
+		sheet_after_menus(&app, window)
 
 		// THE NOTICE CARD (Hearth batch 7, notice.odin) floats over the text above
 		// the footer: a press on it is its own (close, an action, or eaten), never
@@ -818,16 +835,6 @@ main :: proc() {
 		// the palette, a menu command, the history panel and the strip itself.
 		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 
-		// Settings and Font are full-window pages with no mouse targets of their
-		// own. Without this the click falls through to the document hidden behind
-		// them: the caret moves, a drag selects, and the right-hand strip starts
-		// a scrollbar drag — all invisibly.
-		if doc.kind != .Text {
-			window.mouse_pressed = false
-			window.mouse_middle_pressed = false
-			window.mouse_down = false
-			window.scroll_delta = 0
-		}
 		// THE FIND CARD AND THE BAND take their presses before anything under them
 		// (Hearth batch 6). The card floats over the editor's text, so every
 		// content handler below -- the scrollbars, the grid's cells, the preview,
@@ -1284,6 +1291,10 @@ main :: proc() {
 			if k, over := question_pointer(&app, &text, f32(window.width), f32(window.height), f32(cx), f32(cy)); over {
 				// The question dialog owns the whole window while it shows.
 				want = k
+			} else if k, over := sheet_pointer(&app, &text, f32(window.width), f32(window.height), f32(cx), f32(cy)); over {
+				// ...and the Settings sheet, below it (a select's panel over the
+				// sheet has rows, which take the arrow like every menu's).
+				want = .Arrow if sheet_menu_open(&app) && menu_dropdown_hit(&text, &app, f32(cx), f32(cy), f32(window.width), f32(window.height)) else k
 			} else if divider_drag || (dvr.size.x > 0 && f32(cx) >= dvr.pos.x && f32(cx) < dvr.pos.x + dvr.size.x && f32(cy) >= dvr.pos.y && f32(cy) < dvr.pos.y + dvr.size.y) {
 				want = .SizeWE
 			} else if notice_hovered(&app, window, &text) {
@@ -1575,6 +1586,8 @@ main :: proc() {
 				rules_reload_if_active(&app, d.path)
 				// And a language definition edited elsewhere while open here.
 				langs_reload_if_active(&app, d.path)
+				// And settings.txt (Settings ▸ Advanced ▸ Open settings file).
+				settings_reload_if_active(&app, d.path)
 			}
 			session_dirty = true
 		}
@@ -3494,11 +3507,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	if doc.filter && doc.find.active {filter_band_draw(dl, text, doc, window, w)}
 
 	tabs_draw(dl, text, rc.app, window, w)
-	if doc.kind == .Font {
-		font_page_draw(dl, text, rc.app, w, h)
-	} else if doc.kind == .Settings {
-		settings_draw(dl, text, rc.app, w, h)
-	} else if rc.app.history.open {
+	if rc.app.history.open {
 		history_draw(dl, text, rc.app, w, h)
 	}
 	// THE FIND CARD (spec §12.1, Hearth batch 6): floating over the top right of
@@ -3508,11 +3517,20 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// THE NOTICE CARD (Hearth batch 7, notice.odin): above the footer, under the
 	// menus (a footer flyout opens over it).
 	notice_draw(dl, text, rc.app, window, w, h)
-	menu_draw(dl, text, rc.app, window, w, h)
+	sheet_on := sheet_is_open(rc.app)
+	if !sheet_on {menu_draw(dl, text, rc.app, window, w, h)}
 
 	// THE FOOTER (Hearth batch 5; footer.odin): one producer, doc_footer_layout,
 	// read by this draw, the click, the pointer cursor, the keyboard and the driver.
 	footer_draw(dl, text, rc.app, doc, w, h, rc.window != nil && rc.window.kbd_nav)
+
+	// THE SETTINGS SHEET (Hearth batch 8, settings_sheet.odin): its Scrim over
+	// the footer too, and a select's panel (the only menu that can be open under
+	// it) drawn over the sheet.
+	if sheet_on {
+		sheet_draw(dl, text, rc.app, w, h)
+		menu_draw(dl, text, rc.app, window, w, h)
+	}
 
 	// The palette is modal (UI spec 7.1): last, so its Scrim dims everything
 	// under it -- the find bar and the status bar included, which drew after it

@@ -309,6 +309,144 @@ segmented_cell_at :: proc(cells: []Button, n: int, mx, my: f32) -> int {
 	return -1
 }
 
+// --- the Settings sheet's controls (UI spec §2.2, §11.2; Hearth batch 8) --------
+//
+// One producer each, as the spec's table names them. Each returns the rects its
+// paint draws and its click reads; nothing about colour or state lives here.
+
+// A SEGMENTED CONTROL WITH TEXT: a track with `track_pad` around equal-height
+// cells, each as wide as its label plus `pad` either side, `gap` apart. Unlike
+// segmented_layout's square glyph cells, each cell is measured -- in the
+// SEMIBOLD role, so the selected segment's 600 label fits the cell it was
+// measured for and no segment changes width when the selection moves.
+SEG_MAX :: 8
+
+Seg_Geo :: struct {
+	track: Rect,
+	cells: [SEG_MAX]Rect,
+	n:     int,
+	pad:   f32, // the padding the cells got (less than asked when squeezed)
+}
+
+Seg_Metrics :: struct {
+	h:         f32, // a cell's height (26 in Settings)
+	track_pad: f32, // 2
+	gap:       f32, // 2
+	pad:       f32, // 12: either side of a label
+	pad_min:   f32, // squeezing stops here; then the cells share the width
+	size:      Text_Size, // the label role it is measured in
+}
+
+// The natural width of the whole track.
+seg_text_width :: proc(labels: []string, m: Seg_Metrics, mm: Metrics) -> f32 {
+	n := min(len(labels), SEG_MAX)
+	if n == 0 {return 0}
+	w := 2 * m.track_pad + f32(n - 1) * m.gap
+	for i in 0 ..< n {w += 2 * m.pad + measure(mm, labels[i], m.size)}
+	return w
+}
+
+// THE PRODUCER. `max_w` > 0 squeezes the track to fit: first the padding comes
+// down toward pad_min, then the cells share what is left in proportion to their
+// labels (the paint fits each label to its cell). Whole pixels throughout.
+seg_text_layout :: proc(x, y: f32, labels: []string, m: Seg_Metrics, mm: Metrics, max_w: f32 = 0) -> (g: Seg_Geo) {
+	n := min(len(labels), SEG_MAX)
+	if n == 0 {return}
+	g.n = n
+	lw: [SEG_MAX]f32
+	text := f32(0)
+	for i in 0 ..< n {
+		lw[i] = measure(mm, labels[i], m.size)
+		text += lw[i]
+	}
+	fixed := 2 * m.track_pad + f32(n - 1) * m.gap
+	pad := m.pad
+	if max_w > 0 && fixed + text + 2 * pad * f32(n) > max_w {
+		pad = max(m.pad_min, (max_w - fixed - text) / (2 * f32(n)))
+	}
+	cw: [SEG_MAX]f32
+	total := fixed
+	for i in 0 ..< n {
+		cw[i] = lw[i] + 2 * pad
+		total += cw[i]
+	}
+	if max_w > 0 && total > max_w {
+		room := max(max_w - fixed, f32(n))
+		sum := total - fixed
+		for i in 0 ..< n {cw[i] = cw[i] * room / sum}
+		total = max_w
+	}
+	g.pad = pad
+	tx := rnd(x, true)
+	g.track = {tx, rnd(y, true), 0, rnd(m.h + 2 * m.track_pad, true)}
+	cx := x + m.track_pad
+	for i in 0 ..< n {
+		l := rnd(cx, true)
+		r := rnd(cx + cw[i], true)
+		g.cells[i] = {l, g.track.y + rnd(m.track_pad, true), r - l, rnd(m.h, true)}
+		cx += cw[i] + m.gap
+	}
+	g.track.w = (g.cells[n - 1].x + g.cells[n - 1].w + rnd(m.track_pad, true)) - g.track.x
+	return
+}
+
+// Which cell is at (x, y), or -1 (the 2 px gaps and the track's padding are no
+// cell's).
+seg_text_hit :: proc(g: Seg_Geo, x, y: f32) -> int {
+	for i in 0 ..< g.n {if rect_hit(g.cells[i], x, y) {return i}}
+	return -1
+}
+
+// A SWITCH: a 32 x 18 track (radius 9) with a 12 px knob 3 in from the end it is
+// on. `hit` is taller than the track (24, spec §18.4's minimum target), the track
+// centred in it; the click and the hover read `hit`, the paint the other two.
+Switch_Geo :: struct {
+	hit, track, knob: Rect,
+}
+
+Switch_Metrics :: struct {
+	w, h, hit_h, knob, inset: f32,
+}
+
+switch_layout :: proc(x, y: f32, on: bool, m: Switch_Metrics) -> (g: Switch_Geo) {
+	g.hit = {rnd(x, true), rnd(y, true), rnd(m.w, true), rnd(m.hit_h, true)}
+	g.track = {g.hit.x, g.hit.y + rnd((m.hit_h - m.h) * 0.5, true), g.hit.w, rnd(m.h, true)}
+	k := rnd(m.knob, true)
+	kin := rnd(m.inset, true)
+	kx := g.track.x + kin if !on else g.track.x + g.track.w - kin - k
+	g.knob = {kx, g.track.y + rnd((g.track.h - k) * 0.5, true), k, k}
+	return
+}
+
+// A STEPPER: [−][value][+] in one bordered box.
+Stepper_Geo :: struct {
+	box, minus, value, plus: Rect,
+}
+
+stepper_layout :: proc(x, y, btn_w, value_w, h: f32) -> (g: Stepper_Geo) {
+	bx, by := rnd(x, true), rnd(y, true)
+	bw, vw, hh := rnd(btn_w, true), rnd(value_w, true), rnd(h, true)
+	g.minus = {bx, by, bw, hh}
+	g.value = {bx + bw, by, vw, hh}
+	g.plus = {bx + bw + vw, by, bw, hh}
+	g.box = {bx, by, 2 * bw + vw, hh}
+	return
+}
+
+// A SELECT: a bordered box with its value on the left and a chevron on the right.
+Select_Geo :: struct {
+	box, label, chevron: Rect,
+}
+
+select_layout :: proc(x, y, w, h, pad_l, pad_r, chev: f32) -> (g: Select_Geo) {
+	g.box = {rnd(x, true), rnd(y, true), rnd(w, true), rnd(h, true)}
+	c := rnd(chev, true)
+	g.chevron = {g.box.x + g.box.w - rnd(pad_r, true) - c, g.box.y + rnd((g.box.h - c) * 0.5, true), c, c}
+	lx := g.box.x + rnd(pad_l, true)
+	g.label = {lx, g.box.y, max(0, g.chevron.x - 8 - lx), g.box.h}
+	return
+}
+
 // Is the pointer over the strip as a whole? Deliberately NOT "over any cell":
 // with a gap between cells there are pixels inside the strip that belong to no
 // cell, and a control that flickers out when the pointer crosses a one-pixel gap

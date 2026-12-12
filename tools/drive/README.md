@@ -180,6 +180,11 @@ otherwise (empty queue, or a head for another dialog, which stays queued) it get
 its default immediately and is recorded `answered: "default-<answer>"`. A dialog
 never blocks a driven instance.
 
+`{"cmd":"ask"}` asks the active tab's close question now, as its close button
+would; it fails `no_question` on a tab with no unsaved text. It is how a picture
+puts a question over the Settings sheet, which takes every key and press that
+could ask one. Queue `confirm_discard=hold` first to keep the question on screen.
+
 **Paths are confined to the instance's scratch directory** (`%TEMP%\newtpad-drive\<ns>`)
 by the CLI's `dialog` and by the MCP server's `newtpad_dialog`; a relative path is
 taken relative to its `files` directory, where `start` copies fixtures. A queued

@@ -58,8 +58,10 @@ foreach ($d in @("savefail", "savepath", "watch")) { New-Item -ItemType Director
 $src = Join-Path $Root "src\program\test_modes.odin"
 $names = Select-String -Path $src -Pattern 'if os\.args\[1\] == "([a-z]+)"' -CaseSensitive |
 	ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique
-# Never in a sweep: it writes the owner's real clipboard on purpose.
-$skip = @("clipboardrealtest")
+# Never in a sweep: clipboardrealtest writes the owner's real clipboard on
+# purpose; cmdlinechild is cmdlinetest's child, which only cmdlinetest can give
+# its two arguments (run bare it prints its usage and exits 2).
+$skip = @("clipboardrealtest", "cmdlinechild")
 # Per-mode extra arguments. A mode not named here runs bare.
 $argsFor = @{
 	"savefailtest"    = @((Join-Path $fx "savefail"))

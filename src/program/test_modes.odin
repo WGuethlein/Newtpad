@@ -302,6 +302,7 @@ when NEWTPAD_TESTS {
 		{"repltest", "usage: newtpad <file> repltest <query> <repl>"},
 		{"filtertest", "usage: newtpad <file> filtertest <query>"},
 		{"findtest", "usage: newtpad <file> findtest <query> [rx]"},
+		{"cmdlinechild", "usage: newtpad cmdlinechild <path> <hex> (cmdlinetest starts it)"},
 	}
 
 	// Every dispatch arm in `text`, with what its line demands of the argument
@@ -853,15 +854,13 @@ when NEWTPAD_TESTS {
 				return {key = k, ctrl = ctrl, alt = alt}
 			}
 
-			kd.kind = .Font
+			// (The Settings and Font pages outranked everything here until Hearth
+			// batch 8; the sheet takes its keys before key_route runs at all --
+			// sheettest.)
 			ka.history.open = true
 			ka.menu.mode = true
 			ka.palette.active = true
 			find_open(kd, false)
-			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Font, "Font page outranks everything")
-			kd.kind = .Settings
-			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Settings, "Settings outranks history/menu/palette/find")
-			kd.kind = .Text
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .History, "history outranks menu/palette/find")
 			ka.history.open = false
 			// The two routes above went past an open menu mode and so ended it (the
@@ -875,17 +874,10 @@ when NEWTPAD_TESTS {
 			find_close(kd)
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Editor, "and the editor is the floor")
 
-			// §6ct, through the routing rather than beside it. On a full-page surface
-			// Alt's menu mode (once, an Alt reveal) used to survive every later key, because .Settings and
-			// .Font outrank .Menu and nothing else reached menu_close.
-			kd.kind = .Settings
-			ka.menu.mode = true
-			r_pg := key_route(&ka, kd, ev(.Down), 0)
-			cleared := !ka.menu.mode
-			if !cleared {bad^ += 1}
-			fmt.printfln("  %-6s %-46s -> ctx=%v mode=%v", "ok" if cleared else "FAIL", "a key on the Settings page ends Alt's menu mode", r_pg.ctx, ka.menu.mode)
-			// The NEGATIVE, without which "always call menu_close" would pass the line
-			// above: while the keys really are going to the menu, the reveal is what is
+			// §6ct, through the routing rather than beside it. (Its first case, a key
+			// on the Settings page ending Alt's menu mode, went with the page in Hearth
+			// batch 8; the history panel case below is the same rule.) The NEGATIVE:
+			// while the keys really are going to the menu, the reveal is what is
 			// holding the bar up and must survive.
 			kd.kind = .Text
 			ka.menu.mode = true
@@ -29416,209 +29408,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.printfln("missing file -> defaults (font=%d)  %s", m.font_size, "OK" if mok else "FAIL")
 			if !mok {bad += 1}
 
-			// Zoom must land on the steps, clamp at both ends, and compose with the
-			// font size rather than replacing it.
-			// EVERY row must do something, and nothing tested that until a shipped
-			// row turned out not to (2026-08-02). A row that draws a label and a
-			// value but answers no key is indistinguishable from a working one in a
-			// screenshot, which is why this drives the real dispatch -- Enter, then
-			// Right -- over the whole table rather than spot-checking the new row.
-			// EVERY row must answer BOTH affordances the page advertises. features.md
-			// documents them as "Enter activates, Left/Right step a value", and
-			// nothing tested either until two shipped rows turned out to answer
-			// neither (2026-08-02, Wyatt: "i can't change the line number setting",
-			// "it just stays off").
-			//
-			// Enter and Left/Right are checked SEPARATELY and that is the whole
-			// point. A first version of this tried Enter, then fell back to Right
-			// only if Enter did nothing -- which passes a row that answers Enter and
-			// ignores the arrows, i.e. exactly the bug being reported. A fallback
-			// turns two assertions into one and hides whichever half is broken.
-			fmt.println("--- every settings row answers Enter, and Left/Right ---")
-			{
-				tr: plat.Text
-				plat.text_load_faces(&tr)
-				wr: plat.Window
-				wr.dpi = 96
-				ar: App
-				ar.settings = settings_default()
-				rcr := Render_Ctx{window = &wr, text = &tr, app = &ar}
-				// The Interface font row steps a list built by font_choices_refresh,
-				// which the Font PAGE fills lazily and the Settings page did not --
-				// so this deliberately does NOT pre-populate it. Opening Settings
-				// without ever opening Font is the user's path, and it is the one
-				// that was dead.
-				for row in 0 ..< settings_row_count() {
-					// Enter. THREE rows RESET to a default rather than cycling (Zoom,
-					// Tab width and Reflow column), so Enter is a legitimate no-op when
-					// the value is already the default -- move each off it first, or the
-					// check fails them for behaving correctly. The count in this comment
-					// is load-bearing: it was "two" and the third row's addition is what
-					// made this fail.
-					ar.settings.tab_width = plat.TAB_WIDTH_DEFAULT + 1
-					ar.settings.zoom_pct = ZOOM_STEPS[len(ZOOM_STEPS) - 1]
-					ar.settings.reflow_col = REFLOW_COL_DEFAULT + 4
-					before := ar.settings
-					settings_toggle_row(&rcr, row, 0)
-					ent := ar.settings != before
-					// Left/Right, from a fresh snapshot so the two are independent.
-					before2 := ar.settings
-					settings_toggle_row(&rcr, row, 1)
-					step := ar.settings != before2
-					if !step {
-						settings_toggle_row(&rcr, row, -1)
-						step = ar.settings != before2
-					}
-					if !ent {bad += 1}
-					if !step {bad += 1}
-					fmt.printfln(
-						"  %-4s row %2d %-28s enter=%v arrows=%v",
-						"ok" if ent && step else "FAIL", row, SETTINGS_ROWS[row].label, ent, step,
-					)
-				}
-			}
-
-			// --- and each row changes the setting its ID NAMES ------------------
-			//
-			// The check above only asks whether a row changed SOMETHING. That was
-			// enough while the switches keyed on the row's index, because a row's
-			// position WAS its identity and the two could not disagree. Keying on
-			// Setting_Id made reordering safe -- which is the point -- and in doing
-			// so made a DUPLICATED id the new way to get a row wrong: copy a row,
-			// forget to change its id, and two rows now share one behaviour while
-			// every assertion above stays green. That is checked below.
-			//
-			// WHAT THIS CANNOT CHECK, stated so nobody reads more into it: the link
-			// between a row's LABEL and its id. Swapping `.Gutter` and `.Caret_Blink`
-			// between two rows so "Line numbers" toggles the caret blink passes
-			// everything here -- tried it. Pinning that would mean pinning copy, so a
-			// wording change would fail the suite for no defect. It is left to review:
-			// `{.Gutter, "", "Line numbers"}` is right or wrong on sight.
-			//
-			// Diffs the serialized settings, so it asks WHICH key moved rather than
-			// mirroring the production switch in the test.
-			{
-				fmt.println("--- each row moves the key its id names ---")
-				// Two rows sharing an id is the copy-paste failure, and it is silent:
-				// both would toggle the same setting and the per-row check below would
-				// pass BOTH, because each moved the key its (shared) id names.
-				{
-					seen: [Setting_Id]int
-					for r in SETTINGS_ROWS {seen[r.id] += 1}
-					dupes := 0
-					for n in seen {
-						if n > 1 {dupes += 1}
-					}
-					if dupes != 0 {bad += 1}
-					fmt.printfln("  %-4s every row has its own id (%d duplicated)", "ok" if dupes == 0 else "FAIL", dupes)
-				}
-				key_for :: proc(id: Setting_Id) -> string {
-					switch id {
-					case .Restore_Session:
-						return "restore_session"
-					case .Wrap_Default:
-						return "wrap_default"
-					case .Zoom:
-						return "zoom_pct"
-					case .Show_Links:
-						return "link_style"
-					case .Md_Default:
-						return "md_default"
-					case .Table_Default:
-						return "table_default"
-					case .Remember_Views:
-						return "remember_views"
-					case .Theme:
-						return "theme_name"
-					case .Tab_Width:
-						return "tab_width"
-					case .Reflow_Col:
-						return "reflow_col"
-					case .Gutter:
-						return "gutter"
-					case .Caret_Blink:
-						return "caret_blink"
-					case .Current_Line:
-						return "current_line"
-					case .Preview_Font:
-						return "preview_font"
-					case .Menu_Bar:
-						return "menu_bar_row"
-					}
-					return ""
-				}
-				changed_key :: proc(before, after: string) -> (key: string, n: int) {
-					bl := strings.split_lines(before, context.temp_allocator)
-					al := strings.split_lines(after, context.temp_allocator)
-					for i in 0 ..< min(len(bl), len(al)) {
-						if bl[i] == al[i] {continue}
-						n += 1
-						sp := strings.index_byte(al[i], ' ')
-						key = al[i][:sp] if sp > 0 else al[i]
-					}
-					return
-				}
-				a2: App
-				w2: plat.Window
-				t2: plat.Text
-				rc2 := Render_Ctx{window = &w2, text = &t2, app = &a2}
-				for row in 0 ..< settings_row_count() {
-					id := SETTINGS_ROWS[row].id
-					// A fresh default each row, so one row's change cannot be read as the
-					// next row's.
-					a2.settings = settings_default()
-					before := strings.clone(settings_serialize(a2.settings), context.temp_allocator)
-					settings_toggle_row(&rc2, row, 1)
-					after := settings_serialize(a2.settings)
-					key, nkeys := changed_key(before, after)
-					want := key_for(id)
-					ok2 := nkeys == 1 && key == want
-					if !ok2 {bad += 1}
-					fmt.printfln("  %-4s %-28s -> %s (want %s, %d key(s) moved)", "ok" if ok2 else "FAIL", SETTINGS_ROWS[row].label, key, want, nkeys)
-				}
-			}
-
-			// UI spec §9.3 asks for the Preview font row to offer the editor's own
-			// face "for people who want the preview to match the source". That is a
-			// requirement about the CHOICE LIST, not about the row responding, so
-			// the every-row check above cannot see it -- the row still cycles the
-			// serifs perfectly well with the editor entry missing. Found by
-			// sabotage: removing that entry left every settings assertion green.
-			fmt.println("--- the Preview font row offers the editor's face (§9.3) ---")
-			{
-				names := preview_font_choices(context.temp_allocator)
-				pf_ok := len(names) >= 2
-				fmt.printfln("  %-4s %d choices offered", "ok" if pf_ok else "FAIL", len(names))
-				if !pf_ok {bad += 1}
-				// The editor's family is LAST -- it is the deliberate-departure
-				// option, not the default -- and it is whatever the document font is
-				// now, never a hardcoded name, or changing the editor font would
-				// leave this row naming a family nobody is using.
-				last_is_mono := false
-				if len(names) > 0 {
-					for f in plat.FONT_FAMILIES {
-						if f.name == names[len(names) - 1] {last_is_mono = true;break}
-					}
-				}
-				if !last_is_mono {bad += 1}
-				fmt.printfln(
-					"  %-4s the last choice is the editor's mono family (%q)",
-					"ok" if last_is_mono else "FAIL", names[len(names) - 1] if len(names) > 0 else "",
-				)
-				// And every other entry is a proportional body face, not a second
-				// mono one -- a serif list that quietly filled with mono families
-				// would satisfy the count check above.
-				serif_ok := true
-				for i in 0 ..< max(0, len(names) - 1) {
-					found := false
-					for f in plat.BODY_FAMILIES {
-						if f.name == names[i] {found = true;break}
-					}
-					if !found {serif_ok = false}
-				}
-				if !serif_ok {bad += 1}
-				fmt.printfln("  %-4s every other choice is a BODY_FAMILIES face", "ok" if serif_ok else "FAIL")
-			}
+			// Every control on the Settings sheet moves the key it names, every key in
+			// settings.txt has a control or a reason it is file-only, and the sheet
+			// round-trips through a restart (Hearth batch 8, test_sheet.odin). This
+			// replaced the old page's "every row answers Enter and Left/Right" and
+			// "each row moves the key its id names" checks, whose rows are gone.
+			bad += sheet_settings_test()
 
 			fmt.println("--- zoom ---")
 			t2: plat.Text
@@ -29659,23 +29454,23 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// switch and the toggle switch, so an inserted row silently moves
 			// this to a different setting.
 			fmt.println("--- tab width ---")
-			tabrow := settings_row_index(.Tab_Width)
-			trok := tabrow >= 0 && SETTINGS_ROWS[tabrow].label == "Tab width"
-			fmt.printfln("  the Tab width row is found by id, at %d  %s", tabrow, "OK" if trok else "FAIL")
-			if !trok {bad += 1}
+			// Through the Settings sheet's Tab size stepper (sheet_step), which
+			// applies through the live render context like a click does.
+			active_render_ctx = &rcz
+			defer active_render_ctx = nil
 			az.settings.tab_width = 4
-			settings_toggle_row(&rcz, tabrow, 1)
-			settings_toggle_row(&rcz, tabrow, 1)
+			sheet_step(&az, .Tab_Width, 1)
+			sheet_step(&az, .Tab_Width, 1)
 			up := az.settings.tab_width == 6 && plat.text_tab_width(&t2) == 6
 			fmt.printfln("  two Rights -> setting %d, text layer %d (want 6, 6)  %s", az.settings.tab_width, plat.text_tab_width(&t2), "OK" if up else "FAIL")
 			if !up {bad += 1}
-			for _ in 0 ..< 40 {settings_toggle_row(&rcz, tabrow, -1)}
+			for _ in 0 ..< 40 {sheet_step(&az, .Tab_Width, -1)}
 			downc := az.settings.tab_width == plat.TAB_WIDTH_MIN && plat.text_tab_width(&t2) == plat.TAB_WIDTH_MIN
 			fmt.printfln("  40 Lefts clamp at %d (text layer %d)  %s", az.settings.tab_width, plat.text_tab_width(&t2), "OK" if downc else "FAIL")
 			if !downc {bad += 1}
-			settings_toggle_row(&rcz, tabrow, 0) // Enter resets
+			for _ in 0 ..< 3 {sheet_step(&az, .Tab_Width, 1)} // 1 -> 4
 			rstw := az.settings.tab_width == plat.TAB_WIDTH_DEFAULT && plat.text_tab_width(&t2) == plat.TAB_WIDTH_DEFAULT
-			fmt.printfln("  Enter resets to %d (text layer %d)  %s", az.settings.tab_width, plat.text_tab_width(&t2), "OK" if rstw else "FAIL")
+			fmt.printfln("  three + steps back to %d (text layer %d)  %s", az.settings.tab_width, plat.text_tab_width(&t2), "OK" if rstw else "FAIL")
 			if !rstw {bad += 1}
 
 			// --- a tab-width change invalidates the CELL caches ---------------
@@ -29715,7 +29510,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_add(&az, cd)
 				app_add(&az, mdd)
 
-				settings_toggle_row(&rcz, tabrow, 0) // Enter: start from the default 4
+				az.settings.tab_width = plat.TAB_WIDTH_DEFAULT // start from the default 4
+				sheet_commit(&az)
 				table_compute_widths(cd, &t2)
 				w4 := cd.table_widths[0] if len(cd.table_widths) > 0 else -1
 				m4 := -1
@@ -29730,7 +29526,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				fmt.printfln("  %-6s ...and it is above TABLE_COL_MIN (%d > %d), so it is a measurement", "ok" if above else "FAIL", w4, TABLE_COL_MIN)
 				if !above {bad += 1}
 
-				for _ in 0 ..< 4 {settings_toggle_row(&rcz, tabrow, 1)} // 4 -> 8
+				for _ in 0 ..< 4 {sheet_step(&az, .Tab_Width, 1)} // 4 -> 8
 
 				// table_draw's own line: refit only when the widths were cleared.
 				if len(cd.table_widths) == 0 {table_compute_widths(cd, &t2)}
@@ -29750,66 +29546,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			BASE_PX = BASE_PX_96 // leave globals alone for later modes
-
-			// The settings-page row list (IMPORTANT 3, final review): the 8th row
-			// (Theme) stopped always fitting the window once it was added -- at
-			// 150% DPI on a 1366x768 laptop, the unclamped layout drew its label
-			// and help text straddling the version string's baseline. Checked at
-			// the reported scale/height plus two others so the guard isn't tuned
-			// to one number, using the same settings_list_bounds/
-			// settings_rows_fitting settings_draw itself now calls -- not a
-			// parallel copy of the arithmetic, so the two cannot disagree.
-			fmt.println("--- settings row-list overflow ---")
-			check_fit :: proc(rc: ^Render_Ctx, dpi: u32, height: f32) -> (ok: bool, shown: int, last_bottom, version_y: f32) {
-				rc.window.dpi = dpi
-				metrics_recompute(rc)
-				rowh := sx(46)
-				y0, avail_h := settings_list_bounds(height)
-				shown = settings_rows_fitting(0, avail_h, rowh)
-				last_bottom = y0 + f32(shown) * rowh
-				version_y = height - sx(24)
-				ok = last_bottom <= version_y
-				return
-			}
-			cases := [][2]f32{{96, 900}, {144, 768}, {192, 1080}}
-			for c in cases {
-				dpi, height := u32(c[0]), c[1]
-				ok, shown, last_bottom, version_y := check_fit(&rcz, dpi, height)
-				fmt.printfln(
-					"  %-6s dpi=%d height=%.0f: %d/%d rows shown, last row bottom=%.0f (version line=%.0f)",
-					"ok" if ok else "FAIL",
-					dpi,
-					height,
-					shown,
-					settings_row_count(),
-					last_bottom,
-					version_y,
-				)
-				if !ok {bad += 1}
-			}
-			// Proof this check can actually fail (CLAUDE.md: "a test that has never
-			// failed proves nothing") -- the unclamped layout the bug shipped with
-			// (draw every row regardless of height) DOES overflow at 150%/768. If
-			// this stops reproducing, the scenario needs revisiting, not just the
-			// fitted-count assertion above.
-			{
-				rcz.window.dpi = 144
-				metrics_recompute(&rcz)
-				rowh := sx(46)
-				y0, _ := settings_list_bounds(768)
-				naive_bottom := y0 + f32(settings_row_count()) * rowh
-				naive_version_y := f32(768) - sx(24)
-				overflowed := naive_bottom > naive_version_y
-				fmt.printfln(
-					"  %-6s unclamped layout overflows at 150%%/768 (naive_bottom=%.0f, version_y=%.0f)",
-					"ok" if overflowed else "FAIL",
-					naive_bottom,
-					naive_version_y,
-				)
-				if !overflowed {bad += 1}
-			}
-			rcz.window.dpi = 96
-			metrics_recompute(&rcz) // leave globals alone for later modes
 
 			// Non-zero exit, for the reason keytest grew one: a mode that only ever
 			// prints its verdict is a mode whose verdict a sweep can miss.
@@ -30099,51 +29835,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.printfln("  %-6s every menu mnemonic is unique", "ok" if mn_ok else "FAIL")
 			if !mn_ok {bad += 1}
 
-			// Settings and Font are TABS, so app_active returns a Document for them
-			// and has_doc is true. The Encoding menu's Save-as and Line-Endings rows
-			// used that predicate and were therefore live on a pseudo-tab: "Save as
-			// UTF-16 LE" set doc.modified on a page with no file, and closing the
-			// tab then asked whether to save it -- closing it via the tab strip's X,
-			// the File row or Escape, NOT via Ctrl+W, which is bound in the .Editor
-			// context only and does not resolve on a pseudo-tab at all. Every row of the
-			// menu must be dead there -- the Reopen_* rows already were, via has_file.
-			{
-				ea: App
-				app_open_special(&ea, .Settings)
-				live: [dynamic]Command_Id
-				defer delete(live)
-				// found matters as much as live: without it, `len(live) == 0` reads the
-				// same whether every row is dead or the menu was never located, so
-				// renaming the menu would leave this passing while testing nothing.
-				found := false
-				for it in menu_sub_items(&ea, .Encoding) {
-					found = true
-					if it.cmd == .None {continue}
-					// item_enabled, not it.enabled: the row predicate is only
-					// half the rule now (command_allowed_on is the other half),
-					// and the half the product reads is the one worth asserting.
-					if item_enabled(&ea, it) {append(&live, it.cmd)}
-				}
-				enc_dead := found && len(live) == 0
-				fmt.printfln("  %-6s no Encoding row is live on the Settings tab: found=%v still live=%v", "ok" if enc_dead else "FAIL", found, live[:])
-				if !enc_dead {bad += 1}
-				app_destroy(&ea)
-			}
-
-			// The same pseudo-tab problem outside the Encoding menu, which the
-			// Encoding fix did not reach: File > Save / Save As and Edit > Paste
-			// were has_doc, so all three were live on Settings and Font. Save
-			// raised a Save dialog for a page with no file; Paste inserted the
-			// clipboard into a document nothing draws and left it .modified, so
-			// closing the tab -- by the tab strip's X, by this File row, or by Escape;
-			// Ctrl+W does not resolve on a pseudo-tab -- then asked whether to save it.
-			//
-			// Tab_Close is asserted LIVE in the same breath, deliberately: closing
-			// one is the only thing on this menu that means anything on a pseudo-tab,
-			// so a gate written as "nothing runs there" -- or done as one predicate
-			// swap over the rows above -- would kill the row that has to survive.
-			// Without this half the test would pass just as well against that wrong
-			// fix.
+			// (The Encoding, Save, Save As and Paste rows on the Settings and Font
+			// pseudo-tabs were checked dead here until Hearth batch 8, when those pages
+			// stopped being tabs: the sheet is modal, and no menu row is reachable
+			// behind it -- sheettest presses the scrim.) The rows are still asserted
+			// live on a real text tab, below.
 			menu_row_live :: proc(app: ^App, cmd: Command_Id) -> (live: bool, found: bool) {
 				for m in menu_tables(app) {
 					if m.ctx {continue}
@@ -30159,27 +29855,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				return
 			}
-			pseudo_tab_rows_case :: proc(kind: Tab_Kind) -> (bad: int) {
-				a: App
-				app_open_special(&a, kind)
-				defer app_destroy(&a)
-				for cmd in ([]Command_Id{.Save, .Save_As, .Paste}) {
-					live, found := menu_row_live(&a, cmd)
-					ok := found && !live
-					fmt.printfln("  %-6s %-8v %-8v is dead on the pseudo-tab (found=%v)", "ok" if ok else "FAIL", kind, cmd, found)
-					if !ok {bad += 1}
-				}
-				live, found := menu_row_live(&a, .Tab_Close)
-				ok := found && live
-				fmt.printfln("  %-6s %-8v Tab_Close stays LIVE (found=%v)", "ok" if ok else "FAIL", kind, found)
-				if !ok {bad += 1}
-				return
-			}
-			fmt.println("--- mutating rows are dead on the Settings and Font pseudo-tabs ---")
-			bad += pseudo_tab_rows_case(.Settings)
-			bad += pseudo_tab_rows_case(.Font)
-			// ...and all four are live on a real text tab, or the three above would
-			// pass with the rows simply disabled everywhere.
+			// All four are live on a real text tab.
 			{
 				a: App
 				app_new_scratch(&a)
@@ -30685,7 +30361,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					if command_needs_menu_target(c) {
 						// A .Menu command has no meaning outside its menu: it must BE in one.
 						// (The column filter's two are its GENERATED rows, menu_filter_items.)
-						if !in_menu[c] && c != .Menu_Sub && c != .Table_Filter_Toggle && c != .Table_Filter_All {append(&missing, c)}
+						// (Settings_Pick is the Settings sheet's select panels' row, built
+					// by sheet_select_open -- sheettest presses it.)
+					if !in_menu[c] && c != .Menu_Sub && c != .Table_Filter_Toggle && c != .Table_Filter_All && c != .Settings_Pick {append(&missing, c)}
 						continue
 					}
 					if !in_menu[c] && !command_in_palette(c) {
@@ -48015,53 +47693,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			a.palette.active = false
 			app_destroy(&a)
 
-			// The pseudo-tab gate is NOT the menu's to keep. palette_execute calls
-			// command_dispatch directly and consults no menu row, the palette draws
-			// over the Settings page, and palette_click runs before main.odin's
-			// pseudo-tab mouse-swallow -- so every rule the menus table used to hold
-			// alone was reachable from here with a mouse. (Not with the keyboard: no
-			// Ctrl chord resolves in the .Settings context.) These cases drive the
-			// real palette path -- open, type the command's own title, pick its row,
-			// execute -- against a Settings tab, and assert the pseudo-document is
-			// untouched. Refused at the dispatch layer, so they hold for the menu
-			// route in the same breath.
-			palette_pseudo_case :: proc(cmd: Command_Id, clip: string) -> (bad: int) {
-				a: App
-				wv: plat.Window // hwnd nil: the clipboard takes a nil owner (pastetest)
-				a.settings = settings_default()
-				app_open_special(&a, .Settings)
-				defer app_destroy(&a)
-				d := app_active(&a)
-				if clip != "" {plat.clipboard_set_text(nil, clip)}
-				palette_open(&a)
-				palette_input_rune(&a, '>')
-				for r in command_table[cmd].title {palette_input_rune(&a, r)}
-				// Find the row rather than trusting the fuzzy ranking to put an exact
-				// title first: the point is what happens when the user picks it.
-				row := -1
-				for res, i in a.palette.results {
-					if res.cmd == cmd {row = i}
-				}
-				if row < 0 {
-					// Not a pass. If the command stops being offered the case stops
-					// testing anything, and silence there is how a test rots.
-					fmt.printfln("  FAIL   %v is not in the palette at all, so this case proves nothing", cmd)
-					return 1
-				}
-				a.palette.selected = row
-				palette_execute(&a, &wv, nil, 10)
-				// d.eol carries the Eol_* case on its own: the pseudo-buffer is empty,
-				// so doc_set_line_ending takes its length-equality early return and
-				// sets doc.eol WITHOUT marking the document modified. Assert only the
-				// buffer and the modified flag and that case can never go red.
-				ok := d.pt.length == 0 && !d.modified && d.enc == .UTF8 && d.eol == .LF
-				fmt.printfln(
-					"  %-6s palette %-20v refused on a Settings tab: bytes=%d modified=%v enc=%v eol=%v",
-					"ok" if ok else "FAIL", cmd, d.pt.length, d.modified, d.enc, d.eol,
-				)
-				if !ok {bad += 1}
-				return
-			}
+			// (The pseudo-tab cases -- Paste, UTF-16 LE and CRLF from the palette on a
+			// Settings tab -- went with that tab in Hearth batch 8: the sheet is modal
+			// and the palette cannot open over it, sheettest.)
 			{
 				// The user's clipboard, restored on every exit path.
 				saved_clip, had_clip := plat.clipboard_get_text(nil, context.allocator)
@@ -48070,16 +47704,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					delete(saved_clip)
 				}
 				pbad := 0
-				// Paste is the finding's own reproduction: the clipboard landed in the
-				// pseudo-document and left it .modified, so closing the tab raised a
-				// save-changes dialog for a page with no file.
-				pbad += palette_pseudo_case(.Paste, "clipboard text")
-				// Enc_UTF16LE is the same hole one menu over -- it sets doc.modified
-				// without touching the buffer, so a buffer-only assertion would miss it.
-				pbad += palette_pseudo_case(.Enc_UTF16LE, "")
-				// Eol_CRLF rewrites the WHOLE buffer (doc_set_line_ending), which is why
-				// it counts as a mutation even though the pseudo-buffer is empty.
-				pbad += palette_pseudo_case(.Eol_CRLF, "")
 				// Ranking: an exact prefix wins, and equal scores break by
 				// recency. The scorer had word-boundary and consecutive bonuses
 				// but no prefix dominance, so a longer command could outscore the
@@ -48137,7 +47761,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					palette_close(&ra)
 				}
 
-				fmt.printfln("palette pseudo-tab gate: %d failures", pbad)
+				fmt.printfln("palette ranking: %d failures", pbad)
 				bad += pbad
 			}
 
@@ -49882,14 +49506,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					{"table.odin", #load("table.odin", string), 0, ""},
 					{"find.odin", #load("find.odin", string), 0, ""},
 					{"history.odin", #load("history.odin", string), 0, ""},
-					{"fontpage.odin", #load("fontpage.odin", string), 0, ""},
-					// The one legitimate use in the tree: the guillemet at the end
-					// of a settings range, which is a control that genuinely
-					// cannot be stepped further -- dim BECAUSE it is disabled,
-					// which is the exemption WCAG actually grants and table.odin's
-					// dash (above) never qualified for. UI spec 11.1 asks for
-					// exactly this -- "dim the arrow at the range end".
-					{"settings.odin", #load("settings.odin", string), 1, "the range-end guillemet"},
+					// The one legitimate use in the tree: a stepper's − or + at the
+					// end of its range (it was the old page's guillemet until Hearth
+					// batch 8), a control that genuinely cannot be stepped further --
+					// dim BECAUSE it is disabled, which is the exemption WCAG
+					// actually grants and table.odin's dash (above) never qualified
+					// for. UI spec 11.1 asks for exactly this -- "dim the arrow at
+					// the range end".
+					{"settings_sheet.odin", #load("settings_sheet.odin", string), 2, "a stepper's − and + at the range end"},
+					{"settings.odin", #load("settings.odin", string), 0, ""},
 				}
 				NEEDLE :: "g_theme[.Text_Dim]"
 				for f in SRC {
@@ -51597,23 +51222,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						}
 					}
 
-					// Alt's keyboard mode must not survive a key that went somewhere else.
-					//
-					// .Font and .Settings outrank .Menu in main.odin's context priority,
-					// so on those pages an Alt tap entered the mode and no later key was
-					// ever routed to .Menu to clear it. Until batch 3 that tap also
-					// revealed a hidden bar, which stayed down for the session; the
-					// reveal is gone and the stuck mode (underlined access keys) is what
-					// is left of the bug. Through key_route with a real key event on a
-					// real Settings page -- deleting the guard fails these lines.
-					a2.menu.mode = true
-					sd2 := app_active(&a2)
-					kind_was := sd2.kind
-					sd2.kind = .Settings
-					kr := key_route(&a2, sd2, plat.Key_Event{key = .Down}, 0)
-					sd2.kind = kind_was
-					mt_chk(&bad, kr.ctx == .Settings, "the Settings page outranks .Menu even with menu mode on -- the condition that stuck the mode")
-					mt_chk(&bad, !a2.menu.mode, "a key routed outside the menus ends keyboard menu mode, so mnemonics stop being underlined")
+					// (Alt's menu mode surviving a key on the Settings page, which outranked
+					// .Menu, was checked here until Hearth batch 8 removed the page; keytest's
+					// history-panel case is the same rule.)
 				}
 
 				// 2. Regex honours case and whole word. Both were ignored: the
@@ -55139,9 +54750,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, resolve_key(.Enter, false, false, .Find) == .Find_Confirm, fmt.tprintf("Enter still confirms in find -> %v", resolve_key(.Enter, false, false, .Find)))
 				chk(&bad, resolve_key(.Escape, false, false, .Find) == .Find_Close, fmt.tprintf("Esc still closes find -> %v", resolve_key(.Escape, false, false, .Find)))
 				chk(&bad, resolve_key(.Escape, false, false, .Menu) == .Menu_Close, fmt.tprintf("Esc still closes the menu -> %v", resolve_key(.Escape, false, false, .Menu)))
-				chk(&bad, resolve_key(.Escape, false, false, .Settings) == .Settings_Close, fmt.tprintf("Esc still closes settings -> %v", resolve_key(.Escape, false, false, .Settings)))
 				chk(&bad, resolve_key(.Escape, false, false, .History) == .History_Close, fmt.tprintf("Esc still closes the history panel -> %v", resolve_key(.Escape, false, false, .History)))
-				chk(&bad, resolve_key(.Escape, false, false, .Font) == .Font_Close, fmt.tprintf("Esc still closes the font page -> %v", resolve_key(.Escape, false, false, .Font)))
 				// The §6f fallbacks still work, and now carry the overlay's answer:
 				// a modified chord in find/menu/history resolves through .Editor.
 				//
@@ -55448,10 +55057,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				doc_bookmark_toggle(&d)
 				bm_chk(bad, len(d.bookmarks) == 0, fmt.tprintf("toggling off at offset 0: %v (want [])", d.bookmarks[:]))
 
-				// A pseudo-tab (Settings/Font) has no lines to bookmark.
-				d.kind = .Settings
-				_, okp := doc_bookmark_toggle(&d)
-				bm_chk(bad, !okp && len(d.bookmarks) == 0, "a pseudo-tab refuses rather than bookmarking its empty buffer")
 			}
 			bm_toggle(&bad, BM_FIX)
 
@@ -58981,6 +58586,28 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "questiontest" {
 			require_scratch_session("questiontest")
 			return mode_done("questiontest", question_test())
+		}
+		// `newtpad cmdlinetest` -- one-argument, sweepable (Hearth batch 8, part 0):
+		// the command line arrives in UTF-8, in-process and through a real child
+		// (`cmdlinechild`, below). The body is in test_cmdline.odin.
+		if os.args[1] == "cmdlinetest" {
+			require_scratch_session("cmdlinetest")
+			return mode_done("cmdlinetest", cmdline_test())
+		}
+		// `newtpad cmdlinechild <path> <hex>` -- the child half of cmdlinetest; its
+		// exit code is the verdict.
+		if os.args[1] == "cmdlinechild" && len(os.args) > 3 {
+			require_scratch_session("cmdlinechild")
+			return mode_done_code("cmdlinechild", cmdline_child(os.args[2], os.args[3]))
+		}
+		// `newtpad sheettest` -- one-argument, sweepable (Hearth batch 8): the
+		// Settings sheet's seam (drawn == clickable at 4 DPIs x 3 sizes, every
+		// section, every scroll), a real click on every control moves its key, the
+		// keyboard, Esc / scrim / x, Follow Windows live, a question over it. The
+		// body is in test_sheet.odin; settingstest has the store half.
+		if os.args[1] == "sheettest" {
+			require_scratch_session("sheettest")
+			return mode_done("sheettest", sheet_test())
 		}
 
 		// `newtpad mruclosetest` -- one-argument, sweepable. Closing a restored
