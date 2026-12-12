@@ -228,6 +228,7 @@ when NEWTPAD_TESTS {
 		// `answer` (Hearth batch 7): answer the question shown, by role or by button.
 		answer_role:   Question_Answer,
 		answer_button: int,
+		answer_close:  bool, // `answer`'s then_close
 		// `wait`: real time (ms) or idle, after any frames. Pending while set.
 		wait_ms:   i64,
 		wait_idle: bool,
@@ -407,6 +408,12 @@ when NEWTPAD_TESTS {
 						}
 					} else {
 						question_answer(app, c.answer_role)
+					}
+					// `then_close`: a WM_CLOSE in the same frame as the answer, as when
+					// the close and the key arrive in one message batch.
+					if c.err_code == "" && c.answer_close {
+						d.closing = true
+						plat.drive_close_now(w)
 					}
 				}
 			}
@@ -773,6 +780,10 @@ when NEWTPAD_TESTS {
 			// "other" | "cancel"} or {"button": k}. Applied in drive_frame_begin, run
 			// by this frame's question_pump.
 			c.answer_button = -1
+			if tc, has := jget(obj, "then_close"); has {
+				b, isb := tc.(json.Boolean)
+				c.answer_close = isb && bool(b)
+			}
 			if role, has := jstring(obj, "role"); has {
 				switch role {
 				case "primary":

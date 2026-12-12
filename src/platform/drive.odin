@@ -151,6 +151,13 @@ when NEWTPAD_TESTS {
 		return r
 	}
 
+	// WM_CLOSE through the real window procedure, NOW (not posted): the frame that
+	// called this sees should_close, as a frame does when a close arrives in the
+	// same message batch as other input.
+	drive_close_now :: proc(w: ^Window) {
+		drive_send(w, win.WM_CLOSE, 0, 0)
+	}
+
 	// --- keyboard ------------------------------------------------------------
 
 	// The inverse of vk_to_key. VK codes stay in this layer.

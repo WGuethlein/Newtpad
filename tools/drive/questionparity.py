@@ -261,6 +261,31 @@ def case_close_window(new):
           "a question up, WM_CLOSE: the process exits (killed %r), the restart restores wc.txt edited %r, no question" % (r["killed"], tabs))
 
 
+def case_close_same_frame(new):
+    print("-- Close without saving recorded in the SAME frame as WM_CLOSE: it does not run --")
+    for role in ("other", "primary"):
+        src = write("sf.txt", b"base\n")
+        ns = "hearth7-sf"
+        nd.start(ns, files=[src], hidden=True, size="1000,700", exe=new, fresh=True)
+        sess = nd._load_state(ns)["session"]
+        edit_end(ns, "UNSAVED")
+        q(ns, dlg("confirm_discard", "hold"))
+        nd.send(ns, "key", chord="ctrl+w")
+        nd.send(ns, "clock", advance_ms=300)
+        try:
+            nd.send(ns, "answer", role=role, then_close=True)
+        except Exception:
+            pass  # the window may be gone before the reply
+        r = nd.stop(ns)
+        nd.start(ns, hidden=True, size="1000,700", exe=new, session=sess)
+        st = nd.send(ns, "state", sections=["tabs", "question"])
+        nd.stop(ns)
+        tabs = [(t.get("label"), bool(t.get("dirty"))) for t in st.get("tabs", [])]
+        disk = open(os.path.join(nd._inst_dir(ns), "files", "sf.txt"), "rb").read() if os.path.exists(os.path.join(nd._inst_dir(ns), "files", "sf.txt")) else None
+        check(("sf.txt", True) in tabs and disk == b"base\n" and st.get("question") is None,
+              "answer %-7s + WM_CLOSE in one frame: nothing runs; the restart restores sf.txt edited %r, disk %r" % (role, tabs, disk))
+
+
 def case_kill(new):
     print("-- killed while a question shows: the autosave kept running --")
     src = write("kill.txt", b"base\n")
@@ -329,6 +354,7 @@ def main():
         ("lossy", lambda: case_lossy(old, new)),
         ("replace", lambda: case_replace(old, new)),
         ("closewindow", lambda: case_close_window(new)),
+        ("sameframe", lambda: case_close_same_frame(new)),
         ("kill", lambda: case_kill(new)),
         ("secondinstance", lambda: case_second_instance(new)),
     ]

@@ -1785,6 +1785,9 @@ main :: proc() {
 	perf_mark("exit: loop exited (WM_CLOSE)")
 	// Off screen first, then do the teardown. See window_hide.
 	plat.window_hide(window)
+	// A question still queued (the loop can end without reaching the pump: the GPU
+	// lost, a break) takes its safe answer: none runs on the way out (question.odin).
+	question_drop_all(&app)
 	// The window is going: an open grid cell commits into its buffer so the hot-exit
 	// write below carries it (table_edit_settle). Unconditional -- a window that does
 	// not own the store has nothing to persist to, and the commit costs nothing.

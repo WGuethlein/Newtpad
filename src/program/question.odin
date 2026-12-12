@@ -481,6 +481,14 @@ question_answer :: proc(app: ^App, a: Question_Answer) {
 // may queue the next question of a chain (close -> save -> encoding); the loop
 // takes those as well, bounded so a misbehaving chain cannot spin the frame.
 question_pump :: proc(app: ^App, w: ^plat.Window) {
+	// The window is closing (WM_CLOSE in this frame's message batch): hot exit.
+	// Every question takes its safe answer and NONE runs -- not even an answer the
+	// same batch recorded (a key or a click that arrived with the close). The exit
+	// path writes the session store with every buffer as it is.
+	if w != nil && w.should_close {
+		question_drop_all(app)
+		return
+	}
 	for _ in 0 ..< 16 {
 		q := question_head(app)
 		if q == nil {return}
