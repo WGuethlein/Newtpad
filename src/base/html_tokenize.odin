@@ -15,6 +15,7 @@
 // second-guess, and it may use C0 bytes as private markers.
 package base
 
+import "base:runtime"
 import "core:unicode/utf8"
 
 HTML_BLOCK :: 64 * 1024 // one source read; `cancel` is polled once per read
@@ -184,6 +185,19 @@ Html_Tokenizer :: struct {
 	cr:       bool, // the last text byte was a CR written as LF (CRLF across chunks)
 }
 
+// Every byte-buffer append in the tokenizer and the converter goes through these
+// two. A direct `append` carries its own 48-byte Source_Code_Location record per
+// call site; through here there is one per helper.
+@(private)
+buf_byte :: proc(b: ^[dynamic]u8, c: u8) {append(b, c, loc = HTML_LOC)}
+@(private)
+buf_str :: proc(b: ^[dynamic]u8, s: string) {append(b, s, loc = HTML_LOC)}
+
+// The one location every allocator call of the reader reports. A global, so each
+// call passes its address: a constant would be one more 48-byte record per site.
+@(private, rodata)
+HTML_LOC := runtime.Source_Code_Location{file_path = #file, procedure = "html reader"}
+
 @(optimization_mode = "favor_size")
 html_tokenizer_init :: proc(t: ^Html_Tokenizer, src: Html_Reader_Source, limit: int, cancel: ^bool) {
 	t.inp.src = src
@@ -193,8 +207,8 @@ html_tokenizer_init :: proc(t: ^Html_Tokenizer, src: Html_Reader_Source, limit: 
 
 @(optimization_mode = "favor_size")
 html_tokenizer_destroy :: proc(t: ^Html_Tokenizer) {
-	delete(t.text)
-	for &b in t.abuf {delete(b)}
+	delete(t.text, loc = HTML_LOC)
+	for &b in t.abuf {delete(b, loc = HTML_LOC)}
 }
 
 @(private = "file")
@@ -215,7 +229,7 @@ put_rune :: proc(b: ^[dynamic]u8, r: rune) {
 	r := r
 	if r == 0 || r > 0x10FFFF || (r >= 0xD800 && r <= 0xDFFF) {r = utf8.RUNE_ERROR}
 	bytes, n := utf8.encode_rune(r)
-	append(b, ..bytes[:n])
+	buf_str(b, string(bytes[:n]))
 }
 
 // Copy one source character at the cursor into `b`, normalised: CR/CRLF -> LF,
@@ -228,12 +242,12 @@ put_char :: proc(t: ^Html_Tokenizer, b: ^[dynamic]u8) {
 		r.p += 1
 		switch {
 		case c == '\r':
-			append(b, '\n')
+			buf_byte(b, '\n')
 			if html_in_peek(r, 0) == '\n' {r.p += 1}
 		case c < 0x20 && c != '\t' && c != '\n' && c != '\f':
 			put_rune(b, utf8.RUNE_ERROR)
 		case:
-			append(b, c)
+			buf_byte(b, c)
 		}
 		return
 	}
@@ -244,7 +258,7 @@ put_char :: proc(t: ^Html_Tokenizer, b: ^[dynamic]u8) {
 		r.p += 1
 		return
 	}
-	append(b, ..r.buf[r.p:r.p + size])
+	buf_str(b, string(r.buf[r.p:r.p + size]))
 	r.p += size
 }
 
@@ -445,7 +459,7 @@ read_attrs :: proc(t: ^Html_Tokenizer, store: bool) -> bool {
 				if cp, ok := html_ref(r, true); ok {
 					put_rune(b, cp)
 				} else {
-					append(b, '&')
+					buf_byte(b, '&')
 					r.p += 1
 				}
 			} else {
@@ -460,7 +474,7 @@ read_attrs :: proc(t: ^Html_Tokenizer, store: bool) -> bool {
 					// Truncate at a UTF-8 boundary and keep scanning.
 					k := lim
 					for k > 0 && b[k] & 0xC0 == 0x80 {k -= 1}
-					resize(b, k)
+					resize(b, k, loc = HTML_LOC)
 				}
 				over = true
 			}
@@ -469,7 +483,7 @@ read_attrs :: proc(t: ^Html_Tokenizer, store: bool) -> bool {
 		if over && a == .Src && lim == HTML_DATA_SRC_CAP {
 			// A data: image over 8 MB: keep just "data:", which the converter
 			// reads as "too large to show" rather than as a missing image.
-			resize(b, 5)
+			resize(b, 5, loc = HTML_LOC)
 			t.tok.has += {a}
 		} else if over && a != .Alt && a != .Title {
 			t.tok.over += {a}
@@ -580,7 +594,8 @@ html_next :: proc(t: ^Html_Tokenizer) -> bool {
 				tok.kind = .Start
 				tok.name = "" if long else name
 				if !read_attrs(t, true) {return false}
-				for a in Html_Attr {
+				for i in 0 ..< len(Html_Attr) {
+					a := Html_Attr(i)
 					if a in tok.has {tok.attrs[a] = string(t.abuf[a][:])}
 				}
 				t.raw = .None
@@ -643,12 +658,12 @@ html_next :: proc(t: ^Html_Tokenizer) -> bool {
 			}
 			if c == '&' {
 				if cp, ok := html_ref(r, false); ok {put_rune(&t.text, cp);continue}
-				append(&t.text, '&')
+				buf_byte(&t.text, '&')
 				r.p += 1
 				continue
 			}
 			if c == '<' {
-				append(&t.text, '<')
+				buf_byte(&t.text, '<')
 				r.p += 1
 				continue
 			}
