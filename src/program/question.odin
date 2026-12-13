@@ -261,7 +261,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		}
 	}
 	// THE LETTERS. A destructive choice's letter is never one of the chords that can
-	// summon its question: W (Ctrl+W) and S (Ctrl+S, Ctrl+Alt+S) summon Close_Tab,
+	// summon its question: W (Ctrl+W) and S (Ctrl+S, Ctrl+Shift+S) summon Close_Tab,
 	// Lossy_Encoding and Save_Damaged.
 	v.esc = .Cancel
 	if d != nil {v.name = name}
@@ -691,7 +691,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 	}
 }
 
-// Close a tab whose question is answered (or that needed none). Ctrl+Alt+T can
+// Close a tab whose question is answered (or that needed none). Ctrl+Shift+T can
 // bring a file-backed tab back (recent.odin), reopened from disk: discarded edits
 // stay discarded (§6ed).
 close_now :: proc(app: ^App, slot: int) {

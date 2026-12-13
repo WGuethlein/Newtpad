@@ -488,7 +488,7 @@ Block_Refusal :: enum {
 	Caret_Unresolved,
 	Filter_On,
 	Split_On,
-	// Field wrap is its own cause with its own key (Ctrl+Alt+Z, not Alt+Z), split
+	// Field wrap is its own cause with its own key (Alt+Shift+Z, not Alt+Z), split
 	// out for the reason Split_On is: "press Alt+Z" from a field-wrapped view
 	// switches to WORD wrap, which refuses again (§6dy owed). Two variants, because
 	// turning field wrap off returns to the word-wrap choice underneath, and with

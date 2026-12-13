@@ -688,10 +688,11 @@ main :: proc() {
 		menu_bar_apply(&app, f32(window.width))
 		// Alt+<char> mnemonics, matched on the layout-translated character.
 		// Explicit Alt bindings (Alt+Z) already consumed their press via the key
-		// path, so this only sees letters no binding claimed.
+		// path, so this only sees letters no binding claimed -- Shift+Alt ones
+		// included (Shift+Alt+F is Format Document, not the File menu).
 		for i in 0 ..< window.sys_char_count {
 			r := window.sys_chars[i]
-			if resolve_key(char_key(r), false, true, .Editor) != .None {continue} // an explicit binding owns it
+			if alt_char_claimed(char_key(r), window.key_events[:window.key_count]) {continue} // an explicit binding owns it
 			for m, mi in menus {
 				if lower_rune(r) == m.mnemonic {
 					menu_open_at(&app, mi)

@@ -775,7 +775,7 @@ sheet_key :: proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Key_Event, re
 		// Ctrl+, closes; the zoom chords work anywhere (the Zoom row says so);
 		// Ctrl+A selects the search field. Every other chord is eaten: the sheet
 		// is modal, and Ctrl+S behind it would save a tab nobody is looking at.
-		#partial switch resolve_key(ev.key, true, ev.alt, .Editor) {
+		#partial switch resolve_key(ev.key, true, ev.alt, .Editor, ev.shift) {
 		case .Settings_Open:
 			if !repeat {sheet_close(app)}
 		case .Zoom_In:

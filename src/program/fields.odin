@@ -316,8 +316,8 @@ field_source_gen :: proc(doc: ^Document) -> u64 {
 // because nothing said where the fields are.
 field_wrap_label :: proc(doc: ^Document) -> string {
 	if doc == nil || !doc.field_wrap || doc.kind != .Text {return ""}
-	if doc_field_source(doc).kind == .None {return "    Field Wrap - no fields found (Ctrl+Alt+Z)"}
-	return "    Field Wrap (Ctrl+Alt+Z)"
+	if doc_field_source(doc).kind == .None {return "    Field Wrap - no fields found (Alt+Shift+Z)"}
+	return "    Field Wrap (Alt+Shift+Z)"
 }
 
 // --- per-type memory (spec §4.4) ----------------------------------------------------

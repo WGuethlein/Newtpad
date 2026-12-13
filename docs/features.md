@@ -80,8 +80,8 @@ Once a frame the main thread acts on what it saw:
 
 ### Saving
 
-- **`Ctrl+S`** saves; an untitled buffer gets the native Save dialog. **`Ctrl+Alt+S`** is Save As.
-  (`Ctrl+Shift+S` cannot be expressed — Shift is not part of a chord anywhere in Newtpad.)
+- **`Ctrl+S`** saves; an untitled buffer gets the native Save dialog. **`Ctrl+Shift+S`** is Save As
+  (it was `Ctrl+Alt+S` until v0.135.0).
 - **Writes are atomic** — temp file, then rename — and streamed in bounded chunks, so a multi-GB save
   does not need a multi-GB allocation.
 - **A save that would lose characters asks first.** Saving text containing an em dash, a curly quote
@@ -153,7 +153,8 @@ Once a frame the main thread acts on what it saw:
 
 ## Editing
 
-- Piece-tree buffer with full **undo (`Ctrl+Z`) / redo (`Ctrl+Y`)**. There is no `Ctrl+Shift+Z`.
+- Piece-tree buffer with full **undo (`Ctrl+Z`) / redo (`Ctrl+Y`)**. `Ctrl+Shift+Z` does nothing
+  (until v0.135.0 it was a second Undo, the opposite of what most editors do with it).
 - **Selection**: `Shift`+any movement key, mouse drag, **double-click for a word**, **triple-click for
   a line**, `Ctrl+A` for all, `Esc` to clear.
 - **`Ctrl+A` skips the blank tail, and a second press takes everything.** A run of blank rows *after*
@@ -201,7 +202,7 @@ to whole lines, or on the whole document when there is no selection.
 - **Sort Lines Descending (selection, or whole file)**
 - **Remove Duplicate Lines (exact match, keeps the first)** — all duplicates, not just adjacent ones.
 
-### Format Document — `Ctrl+Alt+F`
+### Format Document — `Alt+Shift+F`
 
 One command for four languages, picked from the extension first and then from the first non-space
 byte of the buffer — so a `.log` that is one enormous JSON line reformats, and so does a scratch
@@ -607,17 +608,21 @@ default chord — it is the only place in the product that lists the command nam
 it**, so a binding can be tried without restarting, and a refused line reports
 `[KEYS.TXT: n LINE(S) REFUSED - see the log]`.
 
-Four things it will not let you do, each for a stated reason:
+**A chord may name Shift** (since v0.135.0): `ctrl+shift+k = Delete_Line` binds `Ctrl+Shift+K` and
+nothing else, and `ctrl+k = …` binds `Ctrl+K`. When neither a line nor a built-in key names the Shift
+chord, `Shift`+chord does what the chord does — that is how shift+arrow extends, `Shift+Enter` searches
+backwards and `Shift+F2` goes to the previous bookmark. Two commands are never reached that way:
+`Ctrl+Shift+Z` does not Undo and `Ctrl+Shift+S` never plain-Saves.
 
-1. **Shift is not part of a chord.** `ctrl+shift+k` is refused rather than quietly bound to `ctrl+k`.
-   Commands that care about shift read it themselves (shift+arrow extends, `Shift+Enter` searches
-   backwards, `Shift+F2` goes to the previous bookmark).
-2. **It binds the editor only.** Find, the palette, the menus, Settings and the Font page keep their own
+Three things it will not let you do, each for a stated reason:
+
+1. **It binds the editor only.** Find, the palette, the menus, Settings and the Font page keep their own
    keys, so nothing you write can trap you inside one of them with unsaved work.
-3. **`Esc`, `Ctrl+S` and `Ctrl+P` are reserved** — cancel, save, and the palette that can still run
-   every command including *Edit Keybindings...*
-4. **No unmodified letters, digits, `+` or `-`** — the character is typed independently of the keymap,
-   so the command would also run every time you typed it.
+2. **`Esc` (with or without `Shift`), `Ctrl+S` and `Ctrl+P` are reserved** — cancel, save, and the
+   palette that can still run every command including *Edit Keybindings...* `Ctrl+Shift+S` and
+   `Ctrl+Shift+P` are other chords and can be bound.
+3. **No letters, digits, `+` or `-` without `Ctrl` or `Alt`** — `k` and `shift+k` type a character
+   independently of the keymap, so the command would also run every time you typed it.
 
 Chords Windows owns (`Alt+F4`, `F10`) are refused too. An empty right-hand side unbinds a chord; the
 last matching line in the file wins. Deleting the file restores every default. An `alt+<letter>` binding
@@ -649,6 +654,10 @@ Two groups with fixed homes, so the eye learns where to look.
   disk, indexing progress, glyph cache full, large-file-not-backed-up.
 - **Right:** the encoding and line-ending cells (clickable), and the active view name
   (`Wrap`, `Table (Ctrl+T)`, `Markdown Preview (Ctrl+M)`, `Markdown Split (Ctrl+M)`).
+- **The view switches** (since v0.135.0) show only where the type has the views: `Write | Split | Read`
+  on Markdown and HTML tabs, `Text | Table` on CSV, TSV and other delimited tabs. An untitled or plain
+  tab shows neither, though `Ctrl+M`, `Ctrl+T`, the View menu and the palette still put it in those
+  views — and while it is in one, its switch shows, so the way back is on screen.
 - **Cells drop right-to-left as the window narrows** — measured against what the left group actually
   needs, so it holds at any DPI and font. `Ln/Col` and the line count never drop.
 - Transient notices (`[SAVED]`, refusals, `[REPLACED n OCCURRENCE(S)]`) appear centred for a few
@@ -695,8 +704,9 @@ Everything with a default chord. Contexts other than the editor are noted.
 | `Ctrl+C` `Ctrl+X` `Ctrl+V` | Copy / Cut / Paste |
 | `Esc` | Clear selection (and any column rectangle) |
 | `Ctrl+S` | Save |
-| `Ctrl+Alt+S` | Save As... |
+| `Ctrl+Shift+S` | Save As... |
 | `Ctrl+N` `Ctrl+O` `Ctrl+W` | New Tab / Open File... / Close Tab |
+| `Ctrl+Shift+T` | Reopen Closed Tab |
 | `Ctrl+Tab` (`Shift+`) | Next / previous tab |
 | `Ctrl+PgDn` `Ctrl+PgUp` | Next / previous tab |
 | `Ctrl+F` | Find |
@@ -707,9 +717,16 @@ Everything with a default chord. Contexts other than the editor are noted.
 | `Ctrl+G` | Go to Line... |
 | `Ctrl+P` | Command Palette |
 | `Alt+↑` `Alt+↓` | Move line up / down |
+| `Ctrl+Shift+D` | Duplicate Line |
+| `Ctrl+Shift+K` | Delete Line |
+| `Ctrl+J` | Join Lines |
+| `Ctrl+/` | Toggle Line Comment |
+| `Ctrl+D` | Select Next Occurrence |
 | `Alt+Shift+↑` `Alt+Shift+↓` | Extend column selection up / down |
 | `Alt+Shift+←` `Alt+Shift+→` | Extend column selection left / right |
 | `Alt+Z` | Word Wrap |
+| `Alt+Shift+Z` | Wrap log lines at fields |
+| `Alt+Shift+F` | Format Document (VS Code's `Shift+Alt+F`) |
 | `Ctrl+T` | Table View (CSV/TSV) |
 | `Ctrl+M` | Markdown Preview / Split |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (numpad `+`/`-` also work; the menus spell it `Ctrl++`) |
