@@ -51415,6 +51415,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "bartest" {
 			return mode_done("bartest", bar_test())
 		}
+		// The title row's OS behaviour on a real hidden window: the maximize
+		// button's WM_NCHITTEST (snap layouts) and the system menu (test_sysmenu.odin).
+		if os.args[1] == "sysmenutest" {
+			return mode_done("sysmenutest", sysmenu_test())
+		}
 		// A menu panel's and the palette's scrollbar, drawn against clickable
 		// (test_menubar.odin).
 		if os.args[1] == "menubartest" {

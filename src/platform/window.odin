@@ -389,6 +389,123 @@ context_key :: proc "contextless" (w: ^Window) {
 	}
 }
 
+// The window's system menu (Restore, Move, Size, Minimize, Maximize, Close), the
+// items that are live in a state. Windows enables these itself only for a
+// window that has a standard caption; this one removes it (WM_NCCALCSIZE), so
+// the menu is ours to open and its items are ours to set. Pure, so a test reads
+// it without a menu.
+System_Menu_Item :: enum u8 {
+	Restore,
+	Move,
+	Size,
+	Minimize,
+	Maximize,
+	Close,
+}
+SYSTEM_MENU_SC := [System_Menu_Item]u32 {
+	.Restore  = win.SC_RESTORE,
+	.Move     = win.SC_MOVE,
+	.Size     = win.SC_SIZE,
+	.Minimize = win.SC_MINIMIZE,
+	.Maximize = win.SC_MAXIMIZE,
+	.Close    = win.SC_CLOSE,
+}
+system_menu_enabled :: proc "contextless" (zoomed: bool) -> (on: [System_Menu_Item]bool) {
+	on[.Restore] = zoomed
+	on[.Move] = !zoomed
+	on[.Size] = !zoomed
+	on[.Minimize] = true
+	on[.Maximize] = !zoomed
+	on[.Close] = true
+	return
+}
+
+// A test's view of window_system_menu: when `on`, the menu is NOT opened (no
+// modal loop, nothing on screen); the request is counted and its point kept,
+// and a non-zero `pick` is dispatched exactly as a pick from the real menu is.
+// A driven window always takes this path.
+System_Menu_Probe :: struct {
+	on:      bool,
+	count:   int,
+	x, y:    i32, // screen pixels
+	zoomed:  bool,
+	pick:    u32, // an SC_* to act on, as though picked; 0 = dismissed
+}
+when NEWTPAD_TESTS {
+	g_sysmenu_probe: System_Menu_Probe
+}
+
+// THE ONE PATH that opens the system menu: a right-click on the title row's
+// drag area (WM_NCRBUTTONUP over HTCAPTION) and Alt+Space (WM_SYSCHAR ' ').
+// At (sx, sy), screen pixels. A pick goes back through WM_SYSCOMMAND, so
+// DefWindowProc does the move, size, minimise, maximise or close as for any
+// window.
+@(private)
+window_system_menu :: proc "contextless" (w: ^Window, sx, sy: i32) {
+	zoomed := bool(win.IsZoomed(w.hwnd))
+	// The menu's own loop eats the Alt up of an Alt+Space: forget the Alt so the
+	// next tap still enters menu mode.
+	w.alt_down, w.alt_used, w.alt_tapped = false, false, false
+	when NEWTPAD_TESTS {
+		if g_sysmenu_probe.on || g_drive.on {
+			g_sysmenu_probe.count += 1
+			g_sysmenu_probe.x, g_sysmenu_probe.y = sx, sy
+			g_sysmenu_probe.zoomed = zoomed
+			if g_sysmenu_probe.pick != 0 {
+				win.PostMessageW(w.hwnd, win.WM_SYSCOMMAND, win.WPARAM(g_sysmenu_probe.pick), 0)
+			}
+			return
+		}
+	}
+	menu := win.GetSystemMenu(w.hwnd, false)
+	if menu == nil {return}
+	on := system_menu_enabled(zoomed)
+	for it in System_Menu_Item {
+		win.EnableMenuItem(menu, SYSTEM_MENU_SC[it], win.MF_BYCOMMAND | (win.MF_ENABLED if on[it] else win.MF_GRAYED))
+	}
+	win.SetMenuDefaultItem(menu, win.SC_CLOSE, 0)
+	cmd := win.TrackPopupMenu(menu, win.TPM_RETURNCMD | win.TPM_RIGHTBUTTON, sx, sy, 0, w.hwnd, nil)
+	if cmd != 0 {
+		win.PostMessageW(w.hwnd, win.WM_SYSCOMMAND, win.WPARAM(uintptr(cmd)), 0)
+	}
+}
+
+when NEWTPAD_TESTS {
+	// Seams for `sysmenutest`, on a real hidden (not driven) window: real
+	// messages through wnd_proc, as the OS would send them.
+	window_test_send :: proc(w: ^Window, msg: u32, wparam: uintptr, lparam: int) -> int {
+		return int(win.SendMessageW(w.hwnd, msg, win.WPARAM(wparam), win.LPARAM(lparam)))
+	}
+	window_test_to_screen :: proc(w: ^Window, x, y: i32) -> (sx, sy: i32) {
+		pt := win.POINT{x, y}
+		win.ClientToScreen(w.hwnd, &pt)
+		return pt.x, pt.y
+	}
+	window_test_point_lparam :: proc(x, y: i32) -> int {
+		return int(u32(u16(i16(x))) | u32(u16(i16(y))) << 16)
+	}
+	// WM_NCHITTEST at a CLIENT point, sent as the OS sends it (screen point).
+	window_test_nc_hit :: proc(w: ^Window, x, y: i32) -> int {
+		sx, sy := window_test_to_screen(w, x, y)
+		return window_test_send(w, win.WM_NCHITTEST, 0, window_test_point_lparam(sx, sy))
+	}
+	// IsZoomed reads the WS_MAXIMIZE style bit; setting it on a HIDDEN window
+	// answers "maximized" to every check without showing or moving anything.
+	window_test_set_zoomed :: proc(w: ^Window, zoomed: bool) {
+		st := win.GetWindowLongPtrW(w.hwnd, win.GWL_STYLE)
+		if zoomed {st |= win.LONG_PTR(win.WS_MAXIMIZE)} else {st &~= win.LONG_PTR(win.WS_MAXIMIZE)}
+		win.SetWindowLongPtrW(w.hwnd, win.GWL_STYLE, st)
+	}
+	window_test_is_zoomed :: proc(w: ^Window) -> bool {return bool(win.IsZoomed(w.hwnd))}
+	WM_NCRBUTTONDOWN_ :: win.WM_NCRBUTTONDOWN
+	WM_NCRBUTTONUP_ :: win.WM_NCRBUTTONUP
+	WM_RBUTTONDOWN_ :: win.WM_RBUTTONDOWN
+	WM_SYSKEYDOWN_ :: win.WM_SYSKEYDOWN
+	WM_SYSCHAR_ :: win.WM_SYSCHAR
+	VK_SPACE_ :: win.VK_SPACE
+	SC_CLOSE_ :: win.SC_CLOSE
+}
+
 // A raw key press, drained once per frame. The program maps (key, modifiers) to
 // a command via its keymap — the platform assigns no meaning.
 Key_Event :: struct {
@@ -1159,6 +1276,21 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 			win.PostMessageW(hwnd, win.WM_CLOSE, 0, 0)
 			return 0
 		}
+	case win.WM_NCRBUTTONDOWN:
+		// Over the drag area the release opens the menu (below); the press is ours
+		// so DefWindowProc starts nothing of its own.
+		if wparam == HT_CAPTION {return 0}
+	case win.WM_NCRBUTTONUP:
+		// A right-click on the title row's drag area (the mark, the gaps between
+		// tabs, the empty row): the system menu at the pointer. DefWindowProc's own
+		// answer (WM_CONTEXTMENU, then the menu over a caption) opened nothing on
+		// this captionless window (owner, 2026-12-13, H04). The tabs, the menu
+		// titles and the other controls are HTCLIENT, so their right-click is a
+		// WM_RBUTTONDOWN and stays theirs; the caption buttons fall through.
+		if wparam == HT_CAPTION {
+			window_system_menu(w, i32(i16(lparam & 0xFFFF)), i32(i16((lparam >> 16) & 0xFFFF)))
+			return 0
+		}
 	case win.WM_SIZE:
 		w.width = i32(lparam & 0xFFFF)
 		w.height = i32((lparam >> 16) & 0xFFFF)
@@ -1210,6 +1342,17 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		}
 		return 0
 	case win.WM_SYSCHAR:
+		// Alt+Space: the system menu, at the window's top-left under the title row,
+		// where Windows puts it for a window with a caption. It used to be swallowed
+		// below with every other Alt character, so DefWindowProc never turned it into
+		// SC_KEYMENU and Alt+Space did nothing.
+		if wparam == win.WPARAM(' ') {
+			row := w.caption_row_h if w.caption_row_h > 0 else w.titlebar_h
+			pt := win.POINT{0, row}
+			win.ClientToScreen(hwnd, &pt)
+			window_system_menu(w, pt.x, pt.y)
+			return 0
+		}
 		// Still swallowed so DefWindowProc doesn't beep or run its own mnemonic
 		// lookup — but the character is captured first. Mnemonics must match on
 		// the CHARACTER, not the virtual key: VK codes are layout-dependent (the
@@ -1255,8 +1398,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// keys (they never reach DefWindowProc). A request WITH a point comes from
 		// a right-button release: it queues nothing (the menu already opened on the
 		// press) and goes on to DefWindowProc exactly as before -- which does
-		// nothing over the client area (this window has no menu) and opens the
-		// system menu over the caption, the one place a right-click should.
+		// nothing over the client area (this window has no menu). A right-click on
+		// the caption never gets here: WM_NCRBUTTONUP opens the system menu itself.
 		if i32(uintptr(lparam)) == -1 {
 			context_key(w)
 			return 0
