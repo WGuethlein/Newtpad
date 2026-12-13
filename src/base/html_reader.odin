@@ -85,9 +85,13 @@ Html_Map :: struct {
 // Image_Refused keeps its url so the placeholder can say why: a `data:` url with
 // no payload is "too large", `http://` is "not secure", the rest are local or UNC.
 Html_Res :: struct {
-	kind: Html_Res_Kind,
-	url:  string,
-	host: string,
+	kind:  Html_Res_Kind,
+	url:   string,
+	// An Image_Remote's URL as the page wrote it (still percent-encoded): what
+	// the fetch asks for. `url` is the decoded form the rules classified (§4.2);
+	// fetching that would send `%2F` as `/` and `%3F` as `?` (spec §14.2).
+	fetch: string,
+	host:  string,
 	alt:  string,
 	w, h: u16,
 	hash: u64,
@@ -1925,9 +1929,9 @@ local_path :: proc(c: ^Html_Conv, raw: string) -> string {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-res_add :: proc(c: ^Html_Conv, kind: Html_Res_Kind, url, host, alt: string, w, h: int) -> i32 {
+res_add :: proc(c: ^Html_Conv, kind: Html_Res_Kind, url, host, alt: string, w, h: int, fetch := "") -> i32 {
 	o := c.out
-	n := len(url) + len(host) + len(alt)
+	n := len(url) + len(host) + len(alt) + len(fetch)
 	if len(o.res) >= HTML_MAX_RES || o.str_bytes + n > HTML_STR_CAP {return -1}
 	if kind == .Image_Data {
 		if o.data_bytes + len(url) > HTML_DATA_CAP {return res_add(c, .Image_Refused, "data:", host, alt, w, h)}
@@ -1936,9 +1940,10 @@ res_add :: proc(c: ^Html_Conv, kind: Html_Res_Kind, url, host, alt: string, w, h
 	o.str_bytes += n
 	r := Html_Res {
 		kind = kind,
-		url  = clone(c, url),
-		host = clone(c, host),
-		alt  = clone(c, alt),
+		url   = clone(c, url),
+		fetch = clone(c, fetch),
+		host  = clone(c, host),
+		alt   = clone(c, alt),
 		w    = u16(clamp(w, 0, 65535)),
 		h    = u16(clamp(h, 0, 65535)),
 	}
@@ -2015,7 +2020,8 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 	// One res_add at the end, as in link_target: refused unless a case says otherwise.
 	d := pct_decode(&c.scratch2, raw)
 	kind: Html_Res_Kind = .Image_Refused
-	url, host: string
+	url, host, fetch: string
+	fbuf: [HTML_HREF_CAP + 8]u8
 	switch {
 	case lower_prefix(d, "data:"):
 		url = "data:"
@@ -2028,7 +2034,20 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 		if d[0] == '/' {buf_str(&c.scratch, "https:")}
 		buf_str(&c.scratch, d)
 		url = string(c.scratch[:])
-		if (port == "" || port == "443") && !host_is_literal_or_local(host) {kind = .Image_Remote}
+		if (port == "" || port == "443") && !host_is_literal_or_local(host) {
+			kind = .Image_Remote
+			// The raw form, when it spells the scheme (or `//`) itself. A prefix that
+			// was encoded (`%2F%2Fhost`) has no raw URL to give; the decoded one is
+			// fetched then. Either way http_fetch runs every host rule on what it gets.
+			fetch = url
+			if lower_prefix(raw, "https://") {
+				fetch = raw
+			} else if len(raw) >= 2 && raw[0] == '/' && raw[1] == '/' && len(raw) + 6 <= len(fbuf) {
+				copy(fbuf[:], "https:")
+				copy(fbuf[6:], raw)
+				fetch = string(fbuf[:len(raw) + 6])
+			}
+		}
 	case lower_prefix(d, "http://"):
 		url = d
 		host, _ = url_host(&c.scratch3, d[7:])
@@ -2040,7 +2059,7 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 		url = local_path(c, raw)
 		if len(url) > 0 {kind = .Image_Local}
 	}
-	return res_add(c, kind, url, host, alt, w, h)
+	return res_add(c, kind, url, host, alt, w, h, fetch)
 }
 
 // The payload of an Image_Data url (`data:image/...[;base64],...`), decoded: the

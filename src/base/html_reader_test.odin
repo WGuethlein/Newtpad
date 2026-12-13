@@ -235,6 +235,22 @@ html_conv_images :: proc(t: ^testing.T) {
 		testing.expectf(t, ok, "img %q -> %v, want %v %q %q", cs.src, o2.res[:], cs.kind, cs.url, cs.host)
 		html_out_destroy(&o2)
 	}
+	// The fetch gets the URL as written; the rules saw it decoded (T8; spec §14.2).
+	// Sabotage: fetch the decoded url -> `%2F` and `%3F` reach the server as `/`, `?`.
+	Fetch :: struct {
+		src, url, fetch: string,
+	}
+	for cs in ([]Fetch {
+			{"https://img.example.com/a%2Fb%3Fc%20d.png?x=%26", "https://img.example.com/a/b?c d.png?x=&", "https://img.example.com/a%2Fb%3Fc%20d.png?x=%26"},
+			{"//img.example.com/a%2Fb.png", "https://img.example.com/a/b.png", "https://img.example.com/a%2Fb.png"},
+			{"%2F%2Fimg.example.com/a.png", "https://img.example.com/a.png", "https://img.example.com/a.png"},
+		}) {
+		o4: Html_Out
+		conv(strings.concatenate({"<img src=\"", cs.src, "\">"}, context.temp_allocator), {}, &o4)
+		ok := len(o4.res) == 1 && o4.res[0].kind == .Image_Remote && o4.res[0].url == cs.url && o4.res[0].fetch == cs.fetch
+		testing.expectf(t, ok, "img %q -> url %q fetch %q, want %q %q", cs.src, o4.res[0].url if len(o4.res) > 0 else "", o4.res[0].fetch if len(o4.res) > 0 else "", cs.url, cs.fetch)
+		html_out_destroy(&o4)
+	}
 	// srcset when there is no src; no src at all is the alt text.
 	o3: Html_Out
 	conv("<img srcset='s.png 1x, t.png 2x' alt=a><img alt=onlyalt>", {}, &o3)
