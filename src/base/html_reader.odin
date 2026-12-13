@@ -590,6 +590,7 @@ Html_Conv :: struct {
 	skip_text:   bool, // inside a <title> that is not the page title
 	pre_any:     bool, // some text reached this <pre> (for the first-LF rule)
 	src:         int, // the current token's source offset
+	blk_src:     int, // +1: the `<` of the block tag whose block has not opened yet (0 none)
 	stopped:     bool,
 	// intent stream bookkeeping (test builds)
 	intent_open: bool,
@@ -792,7 +793,12 @@ em_begin_block :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Blk, level := 0) 
 		for _ in 0 ..< level {buf_byte(em.buf, '#')}
 		buf_byte(em.buf, ' ')
 	}
+	// A block opens lazily, at its first content, so the pair takes the source
+	// offset of its tag's `<` when one is waiting (commit keeps pairs monotonic).
+	src := c.src
+	if c.blk_src > 0 {c.src, c.blk_src = c.blk_src - 1, 0}
 	mark(c, em, .Pair, em.blk_start, 0, "")
+	c.src = src
 	for id in c.pending {mark(c, em, .Anchor, em.blk_start, 0, id)}
 	clear(&c.pending)
 	if em == &c.em {
@@ -2182,6 +2188,7 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 	}
 	em := need_cell(c)
 	em_end_block(c, em)
+	c.blk_src = tok.src + 1
 	e := push(c, tag)
 	if e == nil {return}
 	#partial switch tag {
@@ -2301,6 +2308,7 @@ on_end :: #force_no_inline proc(c: ^Html_Conv) {
 	} else if tag == .P {
 		em_end_block(c, cur_em(c)) // `</p>` with none open: an empty paragraph break
 	}
+	c.blk_src = 0 // text after a block's end is not that block's
 }
 
 @(private = "file")
@@ -2408,6 +2416,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 	for id in c.pending {commit(c, .Anchor, len(out.md), 0, c.src, id)}
 	clear(&c.pending)
 	body := len(out.md) > 0
+	c.blk_src = 0
 	switch {
 	case out.truncated != .None:
 		notice(c, HTML_NOTICE_CAP)

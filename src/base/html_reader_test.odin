@@ -418,6 +418,31 @@ html_conv_smap :: proc(t: ^testing.T) {
 	testing.expect(t, len(o.smap) > 12, "soft-break pairs inside a long paragraph")
 }
 
+// 19b. A block's pair is at its tag's `<`, not at its first text: the block
+// opens lazily, and a line that starts with the tag must map to that block.
+// Sabotage: mark the pair at the text (c.src).
+@(test)
+html_conv_smap_block_tag :: proc(t: ^testing.T) {
+	src := "<p>one</p>\n<h2><b>Two</b></h2>\n<ul>\n<li>three</li></ul>\n<pre>four</pre>\n<div>x</div>after"
+	o: Html_Out
+	md := conv(src, {}, &o)
+	defer html_out_destroy(&o)
+	pair_of :: proc(o: ^Html_Out, md: int) -> int {
+		for m in o.smap {if int(m.md) == md {return int(m.src)}}
+		return -1
+	}
+	cases := [][2]string{{"## ", "<h2>"}, {"- three", "<li>"}, {"```", "<pre>"}, {"x\n", "<div>"}}
+	for k in cases {
+		b := strings.index(md, k[0])
+		want := strings.index(src, k[1])
+		testing.expectf(t, b >= 0 && pair_of(&o, b) == want, "block %q: pair at %d, want %d", k[0], pair_of(&o, b), want)
+		testing.expectf(t, html_src_to_md(&o, want) == b, "the tag's `<` (%d) maps to block %q", want, k[0])
+	}
+	// Text after a block's end tag is not that block's: its pair is at the text.
+	a := strings.index(md, "after")
+	testing.expectf(t, pair_of(&o, a) == strings.index(src, "after"), "text after </div>: pair at %d", pair_of(&o, a))
+}
+
 // 20. The title. Sabotage: always emit it.
 @(test)
 html_conv_title :: proc(t: ^testing.T) {

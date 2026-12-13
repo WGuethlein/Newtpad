@@ -277,16 +277,15 @@ when NEWTPAD_TESTS {
 			h_src := strings.index(src, "<h2>")
 			h_md := strings.index(md, "## Target")
 			ht_chk(&bad, h_src > 0 && h_md > 0, "fixture: the heading is in both texts")
-			// The heading's own pair. The converter records a block's source at the
-			// reader's position when the block opens, which is after the `<h2>` tag,
-			// not at its `<` -- so the line start itself still maps to the paragraph
-			// before (reported; the converter is not this task's to change).
+			// The heading's own pair is at its `<`: the line holding the heading
+			// starts with its tag, so the editor's top line maps to the heading's
+			// block and not to the paragraph before it.
 			p_src := -1
 			for m in s.html_out.smap {if int(m.md) == h_md {p_src = int(m.src);break}}
-			ht_chk(&bad, p_src >= h_src && p_src <= h_src + len("<h2>"), fmt.tprintf("fixture: the heading's block has its own pair, at source %d (line start %d)", p_src, h_src))
-			ht_chk(&bad, md_sync_to_preview(tab, p_src) == h_md, fmt.tprintf("editor -> preview: the heading's source maps to its block (%d, want %d)", md_sync_to_preview(tab, p_src), h_md))
+			ht_chk(&bad, p_src == h_src, fmt.tprintf("the heading's block has its own pair at its tag's `<` (source %d, want %d)", p_src, h_src))
+			ht_chk(&bad, md_sync_to_preview(tab, h_src) == h_md, fmt.tprintf("editor -> preview: the heading's line start maps to its block (%d, want %d)", md_sync_to_preview(tab, h_src), h_md))
 			ht_chk(&bad, md_sync_to_preview(tab, h_src + 8) == h_md, "...and a byte inside it to the same block")
-			ht_chk(&bad, md_sync_to_preview(tab, p_src - 1) < h_md, "...and the byte before the pair to the block before")
+			ht_chk(&bad, md_sync_to_preview(tab, h_src - 1) < h_md, "...and the byte before the line to the block before")
 			e_src, e_html := md_sync_to_editor(tab, h_md)
 			ht_chk(&bad, e_html && e_src == h_src, fmt.tprintf("preview -> editor: the block maps back to the heading's line (%d, want %d)", e_src, h_src))
 			plain := ht_tab("# x\n", "C:\\nowhere\\plain.md")
@@ -297,7 +296,7 @@ when NEWTPAD_TESTS {
 			c, cok := md_scroll_ctx(&h.gfx, &h.text, md_pdoc(tab), px, W, H, SPLIT)
 			ht_chk(&bad, cok && c.doc == s, "the scroll context is over the shadow")
 			if cok {
-				a := md_anchor_from_top(&c, md_sync_to_preview(tab, p_src))
+				a := md_anchor_from_top(&c, md_sync_to_preview(tab, h_src))
 				ht_chk(&bad, a.block == h_md, fmt.tprintf("the frame's sync anchors the preview on the heading's block (%d)", a.block))
 				tab.top, tab.md_sync_top = 0, 0
 				md_preview_scroll(tab, &c, &h.text, a, rows)
