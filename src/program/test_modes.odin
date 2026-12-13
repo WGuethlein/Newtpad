@@ -59406,6 +59406,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "htmlremotetest" {
 			return mode_done("htmlremotetest", html_remote_test_run())
 		}
+		// T8: the placeholder's action is clicked where it is drawn, and the gesture
+		// that does it (test_html_remote.odin). No fetch.
+		if os.args[1] == "htmlplaceholdertest" {
+			return mode_done("htmlplaceholdertest", html_placeholder_test_run())
+		}
 
 		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
 		// draw, gutter, hit-test, caret and selection from one row walk.

@@ -55,6 +55,7 @@ Sheet_Ctl :: enum u8 {
 	Remember_Views,
 	Md_Default,
 	Table_Default,
+	Remote_Images,
 	// Appearance
 	Theme,
 	More_Themes,
@@ -147,7 +148,9 @@ SEG_MD := [?]string{"Write", "Split", "Read"}
 @(private = "file")
 SEG_TABLE := [?]string{"Text", "Table"}
 @(private = "file")
-SEG_THEME := [?]string{THEME_FOLLOW_WINDOWS, "Light", "Dark"}
+SEG_REMOTE := [?]string{"Ask", "Load"}
+@(private = "file")
+SEG_THEME :=[?]string{THEME_FOLLOW_WINDOWS, "Light", "Dark"}
 @(private = "file")
 SEG_MENU := [?]string{"In title bar", "Own row"}
 @(private = "file")
@@ -268,6 +271,12 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_part(m, .Md_Default, {kind = .Segments, labels = SEG_MD[:]}, md_seg(s.md_default))
 		sm_row(m, "CSV and TSV files open in", "Table lines the columns up.")
 		sm_part(m, .Table_Default, {kind = .Segments, labels = SEG_TABLE[:]}, 1 if s.table_default else 0)
+		// HTML reader spec §2.4. Shown only while a file type has the HTML reader:
+		// until T9 ships it, no type does, and the row would set something nothing reads.
+		if html_reader_shipped() {
+			sm_row(m, "Images from the internet", "For HTML files in Read and Split. Ask shows a box you click to load them. The sites can see that you opened the file.")
+			sm_part(m, .Remote_Images, {kind = .Segments, labels = SEG_REMOTE[:]}, 1 if s.html_remote_images else 0)
+		}
 	case .Appearance:
 		ts := sheet_theme_seg(s.theme_name)
 		more := sheet_more_themes()
@@ -509,6 +518,8 @@ sheet_seg_pick :: proc(app: ^App, ctl: Sheet_Ctl, i: int) {
 		s.md_default = modes[clamp(i, 0, 2)]
 	case .Table_Default:
 		s.table_default = i == 1
+	case .Remote_Images:
+		s.html_remote_images = i == 1
 	case .Theme:
 		if i >= 0 && i < len(SEG_THEME) {sheet_theme_set(app, SEG_THEME[i])}
 		return

@@ -429,6 +429,7 @@ palette_recompute :: proc(app: ^App) {
 		d := app_active(app)
 		if cmd == .Toggle_Table && !doc_can_table(d) {return false}
 		if cmd == .Toggle_Preview && !doc_can_markdown(d) {return false}
+		if cmd == .Html_Show_Remote_Images && !html_remote_offer(d) {return false}
 		return true
 	}
 	commands :: proc(app: ^App, p: ^Palette, pat: string, flag: bool) {

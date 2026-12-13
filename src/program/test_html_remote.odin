@@ -519,6 +519,486 @@ when NEWTPAD_TESTS {
 		hr_chk(bad, msgs == 3 && hr_hops() == 0 && pending == 0, fmt.tprintf("3 remote images laid out as placeholders: 0 hops, 0 queued (%d notices, %d hops, %d pending)", msgs, hr_hops(), pending))
 	}
 
+	// --- T8: consent, the placeholders, the fetch wired to the layout -------------
+	//
+	// Every case here runs the PRODUCT path: the tab's own html_reader_frame (the
+	// main loop's call), its own layout (md_pass -> html_embed -> the gate), the
+	// palette's command through command_dispatch. Only the one hop is fake.
+
+	// Five remote images: one URL twice, one written `//host/b%2Fc.png` (its raw
+	// form is what must reach the wire), one that 404s, one on an IDN host (shown
+	// as punycode). Four URLs, three sites.
+	@(private = "file")
+	HR_PAGE :: `<p>top</p><img src="https://img.example.com/a.png" alt="a"><img src="https://img.example.com/a.png" alt="a again"><img src="//img.example.com/b%2Fc.png" alt="b"><p><img src="https://cdn.example.org/gone.png" alt="c"></p><img src="https://bücher.example/x.png" alt="i">`
+
+	@(private = "file")
+	HR_CONSENT_ROUTES := [?]Hr_Route {
+		{host = "img.example.com", path = "/a.png", status = 200},
+		{host = "img.example.com", path = "/b%2Fc.png", status = 200},
+		{host = "cdn.example.org", path = "/gone.png", status = 404},
+		{host = "xn--bcher-kva.example", path = "/x.png", status = 200},
+		{host = "img.example.com", path = "/photo.png", status = 200},
+		{host = "img.example.com", path = "/load.png", status = 200},
+		{host = "img.example.com", path = "/flip.png", status = 200},
+		{host = "slow.example", path = "/1.png", status = 200, sleep_ms = 600},
+		{host = "slow.example", path = "/2.png", status = 200, sleep_ms = 600},
+		{host = "slow.example", path = "/3.png", status = 200, sleep_ms = 600},
+		{host = "slow.example", path = "/4.png", status = 200, sleep_ms = 600},
+		{host = "slow.example", path = "/5.png", status = 200, sleep_ms = 600},
+		{host = "slow.example", path = "/6.png", status = 200, sleep_ms = 600},
+		{host = "stuck.example", path = "/x.png", status = 200, sleep_ms = 3000},
+	}
+
+	// The main loop's call, for one frame.
+	@(private = "file")
+	hr_frame :: proc(h: ^Headless_Gpu, a: ^App, tab: ^Document) {
+		place := Html_Place{&h.gfx, &h.text, 16, 1000, 700, 0.5, false}
+		html_reader_frame(a, tab, time.tick_now(), &place)
+	}
+
+	// Open `src` as the product opens a file: frames until the whole shadow is in.
+	@(private = "file")
+	hr_open :: proc(h: ^Headless_Gpu, a: ^App, src, path: string, mode: Md_Mode) -> ^Document {
+		tab := ht_tab(src, path)
+		// As a file read from disk opens (doc_open): unedited. ht_tab builds the
+		// dirty-restore kind of tab, whose images wait for the typing throttle.
+		tab.modified = false
+		tab.md_mode = mode
+		for _ in 0 ..< 400 {
+			hr_frame(h, a, tab)
+			v := tab.html
+			if v != nil && v.shadow != nil && !v.partial && v.job.th == nil && v.built_rev == tab.revision {break}
+			time.sleep(2 * time.Millisecond)
+		}
+		return tab
+	}
+
+	// What the tab's pane shows, laid out whole (every block a scroll can bring
+	// in): the notices' text, the actions' text, and the images drawn.
+	@(private = "file")
+	hr_page :: proc(h: ^Headless_Gpu, tab: ^Document) -> (notes: string, acts: []string, images: int) {
+		s := md_pdoc(tab)
+		if s == tab {return}
+		d := md_dump_for_test(&h.gfx, &h.text, s, 16, 40, 960, 40, 100_000)
+		sb := strings.builder_make(context.temp_allocator)
+		ac := make([dynamic]string, context.temp_allocator)
+		for b in d.blocks {
+			for r in b.runs {
+				if .Allow in r.style {append(&ac, r.text)} else {strings.write_string(&sb, r.text)}
+			}
+			strings.write_byte(&sb, '\n')
+		}
+		m := md_metrics(&h.text, 16)
+		for p := 0; p < len(s.html_out.md); {
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, s, &m, p, 920)
+			if l == nil || l.next <= p {break}
+			if l.img_key != "" && !l.img_wait {images += 1}
+			p = l.next
+		}
+		return strings.to_string(sb), ac[:], images
+	}
+
+	@(private = "file")
+	hr_asked_has :: proc(want: string) -> bool {
+		sync.mutex_lock(&g_hr.mu)
+		defer sync.mutex_unlock(&g_hr.mu)
+		for s in g_hr.asked {if s == want {return true}}
+		return false
+	}
+
+	@(private = "file")
+	hr_consent_cases :: proc(bad: ^int, h: ^Headless_Gpu) {
+		fmt.println("-- T8: in Ask nothing reaches the network --")
+		hr_reset(HR_CONSENT_ROUTES[:])
+		was := ht_reader_on(bad)
+		defer FILE_TYPES[.Html].reader = was
+		a: App
+		menu_init(&a.menu)
+		a.settings = settings_default()
+		defer app_destroy(&a)
+		hr_frame(h, &a, nil) // the Setting mirrored (Ask)
+		PATH :: "C:\\nowhere\\consent.html"
+		q0, t0 := html_net_queued, html_net_threads
+		tab := hr_open(h, &a, HR_PAGE, PATH, .Split)
+		app_activate(&a, app_add(&a, tab)) // app_destroy closes it
+		notes, acts, imgs := "", []string{}, 0
+		for mode in ([]Md_Mode{.Split, .Preview, .Split}) {
+			tab.md_mode = mode
+			for _ in 0 ..< 3 {
+				hr_frame(h, &a, tab)
+				notes, acts, imgs = hr_page(h, tab)
+			}
+		}
+		// A session restore opens the file again, in its saved view.
+		again := hr_open(h, &a, HR_PAGE, PATH, .Preview)
+		hr_page(h, again)
+		ht_tab_close(again)
+		html_net_settle(100)
+		hr_chk(bad, html_net_queued == q0 && html_net_threads == 0 && t0 == 0 && hr_hops() == 0, fmt.tprintf("open, Split, Read, a restore, the page laid out whole: 0 fetches queued, 0 worker threads, 0 hops, so no name resolved (%d queued, %d threads, %d hops)", html_net_queued - q0, html_net_threads, hr_hops()))
+		WANT_ACT :: "Show all images from the internet in this file (3 sites)"
+		all_act := len(acts) == 5
+		for x in acts {all_act = all_act && x == WANT_ACT}
+		hr_chk(bad, all_act && imgs == 0, fmt.tprintf("each of the 5 images is a placeholder with ONE action, %q (%v, %d images)", WANT_ACT, acts, imgs))
+		hr_chk(bad, strings.contains(notes, "Image from img.example.com: a. ") && strings.contains(notes, "Image from cdn.example.org: c. "), "its text: alt and host (\"Image from img.example.com: a. \")")
+		hr_chk(bad, strings.contains(notes, "Image from xn--bcher-kva.example: i. ") && !strings.contains(notes, "bücher"), "an IDN host is shown as punycode (xn--bcher-kva.example), never as Unicode")
+		hr_chk(bad, html_remote_offer(tab), "the palette offers Show Images from the Internet on this tab")
+
+		fmt.println("-- T8: allowed: one fetch per URL, the raw URL on the wire --")
+		t: plat.Text
+		command_dispatch(.Html_Show_Remote_Images, {}, &a, nil, &t, 10) // the palette's route
+		hr_chk(bad, tab.html.remote_ok && !html_remote_offer(tab), fmt.tprintf("the palette command allows the tab, and is no longer offered (%v)", tab.html.remote_ok))
+		hr_frame(h, &a, tab)
+		notes, acts, imgs = hr_page(h, tab)
+		hr_chk(bad, strings.contains(notes, "Loading image from img.example.com…") && len(acts) == 0, fmt.tprintf("while they download: \"Loading image from img.example.com…\", no action (%v)", acts))
+		settled := html_net_settle(5000)
+		hr_chk(bad, settled && hr_hops() == 4 && html_net_queued - q0 == 4, fmt.tprintf("5 images, 4 URLs: 4 hops, 4 queued (%d hops, %d queued)", hr_hops(), html_net_queued - q0))
+		hr_chk(bad, hr_asked_has("img.example.com /b%2Fc.png") && !hr_asked_has("img.example.com /b/c.png"), "the hop is asked for /b%2Fc.png as written, not the decoded /b/c.png")
+		hr_chk(bad, hr_asked_has("xn--bcher-kva.example /x.png"), "the IDN host is asked for by its ASCII name")
+		for _ in 0 ..< 3 {
+			ht_settle(&h.gfx)
+			hr_frame(h, &a, tab)
+			notes, acts, imgs = hr_page(h, tab)
+		}
+		hr_chk(bad, imgs == 4, fmt.tprintf("the 4 images that downloaded are drawn (%d)", imgs))
+		hr_chk(bad, strings.contains(notes, "Could not load the image from cdn.example.org. ") && len(acts) == 1 && acts[0] == "Try again", fmt.tprintf("the failed one: \"Could not load the image from cdn.example.org.\" and \"Try again\" (%v)", acts))
+
+		// Try again: the action's own hit, through html_act_do -- exactly one hop.
+		h0 := hr_hops()
+		retry: Md_Link_Hit
+		for x in md_preview_links(&h.gfx, &h.text, md_pdoc(tab), 16, 1000, 700, 0.5) {if x.action == .Retry {retry = x}}
+		html_act_do(tab, retry)
+		for _ in 0 ..< 3 {
+			hr_frame(h, &a, tab)
+			hr_page(h, tab)
+			html_net_settle(5000)
+		}
+		notes, acts, _ = hr_page(h, tab)
+		hr_chk(bad, retry.action == .Retry && hr_hops() == h0 + 1 && len(acts) == 1 && acts[0] == "Try again", fmt.tprintf("Try again: exactly one more hop, and it fails again (%d hops)", hr_hops() - h0))
+
+		fmt.println("-- T8: per tab, for the session --")
+		{
+			h1 := hr_hops()
+			two := hr_open(h, &a, HR_PAGE, PATH, .Preview)
+			_, acts2, _ := hr_page(h, two)
+			hr_chk(bad, len(acts2) == 5 && !two.html.remote_ok, fmt.tprintf("a second tab on the same file asks again (%d actions)", len(acts2)))
+			html_allow(two)
+			for _ in 0 ..< 3 {
+				ht_settle(&h.gfx)
+				hr_frame(h, &a, two)
+				hr_page(h, two)
+			}
+			_, _, imgs2 := hr_page(h, two)
+			hr_chk(bad, hr_hops() == h1 && imgs2 == 4, fmt.tprintf("allowed, it loads from the cache: 0 hops (%d), %d images", hr_hops() - h1, imgs2))
+			ht_tab_close(two)
+		}
+		{
+			// A reload keeps the consent (spec §6.1): the carry is the product's.
+			c := doc_reload_carry_take(tab)
+			re := ht_tab(HR_PAGE, PATH)
+			doc_reload_carry_put(re, &c)
+			hr_chk(bad, re.html != nil && re.html.remote_ok, "a reload of the file keeps the tab's consent")
+			ht_tab_close(re)
+			// A change of type drops it: the view goes with the reader.
+			doc_type_set(tab, .Plain, .User)
+			gone := tab.html == nil
+			doc_type_set(tab, .Html, .User)
+			tab.md_mode = .Split // the type change may have left the view
+			for _ in 0 ..< 200 {
+				hr_frame(h, &a, tab)
+				if tab.html != nil && tab.html.shadow != nil && tab.html.job.th == nil {break}
+				time.sleep(2 * time.Millisecond)
+			}
+			hr_chk(bad, gone && tab.html != nil && !tab.html.remote_ok && html_remote_offer(tab), fmt.tprintf("a change of file type drops it (view freed %v; back to HTML it asks again: view %v, offered %v)", gone, tab.html != nil, html_remote_offer(tab)))
+		}
+
+		fmt.println("-- T8: typing in Split: no fetch per keystroke --")
+		{
+			hr_reset(HR_CONSENT_ROUTES[:])
+			a.settings.html_remote_images = true
+			typ := hr_open(h, &a, "<p>x</p>", "C:\\nowhere\\typing.html", .Split)
+			full := `<p>x</p><img src="https://img.example.com/photo.png" alt="p">`
+			from := strings.index(full, "https://") + len("https://i")
+			to := strings.index(full, ".png") + len(".png")
+			typ.modified = true // an edited buffer: the throttle applies
+			for k := from; k <= to; k += 1 {
+				out := html_out_new()
+				page := transmute([]u8)strings.concatenate({full[:k], `">`}, context.temp_allocator)
+				base.html_to_md(base.html_source_bytes(&page), {}, nil, out)
+				html_view_swap(typ, out, {rev = typ.revision, at = time.tick_now()})
+				hr_frame(h, &a, typ)
+				hr_page(h, typ)
+			}
+			html_net_settle(200)
+			hr_chk(bad, hr_hops() == 0, fmt.tprintf("%d keystrokes of a URL, each converted and laid out with Load on: 0 hops (%d)", to - from + 1, hr_hops()))
+			ms, wok := html_view_wait_ms(typ, time.tick_now())
+			hr_chk(bad, wok && ms > 0 && ms <= 1000, fmt.tprintf("the frame loop is woken when the last URL has stood 1 s (%d ms, %v)", ms, wok))
+			start := time.tick_now()
+			for time.duration_milliseconds(time.tick_since(start)) < 1300 {
+				hr_frame(h, &a, typ)
+				hr_page(h, typ)
+				time.sleep(50 * time.Millisecond)
+			}
+			html_net_settle(5000)
+			hr_chk(bad, hr_hops() == 1 && hr_asked_has("img.example.com /photo.png"), fmt.tprintf("...after 1 s unchanged: one hop, for the finished URL (%d)", hr_hops()))
+			ht_tab_close(typ)
+		}
+
+		fmt.println("-- T8: the Setting --")
+		{
+			h1 := hr_hops()
+			ld := hr_open(h, &a, `<img src="https://img.example.com/load.png" alt="l">`, "C:\\nowhere\\load.html", .Preview)
+			for _ in 0 ..< 3 {hr_frame(h, &a, ld);hr_page(h, ld);html_net_settle(5000)}
+			hr_chk(bad, hr_hops() == h1 + 1 && !ld.html.remote_ok, fmt.tprintf("Load: a page's images load with no click (%d hop)", hr_hops() - h1))
+			ht_tab_close(ld)
+			a.settings.html_remote_images = false
+			fl := hr_open(h, &a, `<img src="https://img.example.com/flip.png" alt="f">`, "C:\\nowhere\\flip.html", .Preview)
+			for _ in 0 ..< 3 {hr_frame(h, &a, fl);hr_page(h, fl)}
+			html_net_settle(200)
+			h2 := hr_hops()
+			a.settings.html_remote_images = true
+			hr_frame(h, &a, fl) // ONE frame
+			hr_page(h, fl)
+			html_net_settle(5000)
+			hr_chk(bad, h2 == h1 + 1 && hr_hops() == h2 + 1, fmt.tprintf("Ask -> Load applies at once to an open tab: its placeholder fetches on the next frame (%d, %d)", h2 - h1 - 1, hr_hops() - h2))
+			a.settings.html_remote_images = false
+			hr_frame(h, &a, fl)
+			ht_tab_close(fl)
+		}
+		html_net_settle(5000)
+		html_net_clear() // the cases after this one start from empty caches
+	}
+
+	// The shipped table (no type has the HTML reader): every type, every view, the
+	// Setting at Load -- the worst case -- and a page of remote images. Nothing is
+	// queued, no worker starts, no hop.
+	@(private = "file")
+	hr_dark_product_cases :: proc(bad: ^int, h: ^Headless_Gpu) {
+		fmt.println("-- T8 ships dark: the product table starts no fetch, for any type --")
+		hr_chk(bad, FILE_TYPES[.Html].reader == .None, "FILE_TYPES[.Html].reader is None (the shipped table)")
+		a: App
+		a.settings = settings_default()
+		a.settings.html_remote_images = true
+		q0, t0, h0 := html_net_queued, html_net_threads, hr_hops()
+		views := 0
+		for ft in File_Type {
+			for mode in Md_Mode {
+				tab := ht_tab(HR_PAGE, "C:\\nowhere\\dark.html")
+				doc_type_set(tab, ft, .User)
+				tab.md_mode = mode
+				for _ in 0 ..< 3 {
+					hr_frame(h, &a, tab)
+					hr_page(h, tab)
+					if md_pdoc(tab) == tab {md_dump_for_test(&h.gfx, &h.text, tab, 16, 40, 960, 40, 100_000)}
+				}
+				if tab.html != nil {views += 1}
+				ht_tab_close(tab)
+			}
+		}
+		html_net_settle(100)
+		hr_chk(bad, views == 0 && html_net_queued == q0 && html_net_threads == t0 && hr_hops() == h0, fmt.tprintf("%d types x %d views: 0 reader views, 0 queued, 0 threads started, 0 hops (%d, %d, %d, %d)", len(File_Type), len(Md_Mode), views, html_net_queued - q0, html_net_threads - t0, hr_hops() - h0))
+		a.settings.html_remote_images = false
+		hr_frame(h, &a, nil)
+	}
+
+	// Stopping: the last reader tab drops what is queued; the exit is bounded.
+	@(private = "file")
+	hr_stop_cases :: proc(bad: ^int, h: ^Headless_Gpu) {
+		fmt.println("-- T8: stopping the workers --")
+		hr_reset(HR_CONSENT_ROUTES[:])
+		was := ht_reader_on(bad)
+		defer FILE_TYPES[.Html].reader = was
+		a: App
+		a.settings = settings_default()
+		a.settings.html_remote_images = true
+		defer {a.settings.html_remote_images = false;hr_frame(h, &a, nil)}
+		hr_chk(bad, g_html_views == 0, fmt.tprintf("no reader tab is open (%d)", g_html_views))
+		sb := strings.builder_make(context.temp_allocator)
+		for k in 1 ..= 6 {fmt.sbprintf(&sb, `<img src="https://slow.example/%d.png" alt="s%d">`, k, k)}
+		tab := hr_open(h, &a, strings.to_string(sb), "C:\\nowhere\\slow.html", .Preview)
+		hr_page(h, tab)
+		_, _, _, pend := html_net_counts()
+		time.sleep(100 * time.Millisecond) // the two workers are inside a hop
+		ht_tab_close(tab)
+		_, _, _, after := html_net_counts()
+		time.sleep(1500 * time.Millisecond)
+		html_net_settle(100)
+		hr_chk(bad, pend == 6 && after == 0 && hr_hops() == 2, fmt.tprintf("the last reader tab closes with 6 fetches out: none left pending, only the 2 already in a hop ran (%d pending, %d after, %d hops)", pend, after, hr_hops()))
+		t0 := time.tick_now()
+		ok := html_net_stop()
+		idle := time.duration_milliseconds(time.tick_since(t0))
+		hr_chk(bad, ok && idle < 200, fmt.tprintf("the exit with nothing running: the workers return and are joined (%.0f ms)", idle))
+		// A fetch that will not end (the fake ignores the cancel; a real WinHTTP
+		// phase can block like this): the exit waits HTML_NET_STOP_MS, no longer.
+		th0 := html_net_threads
+		html_net_want("https://stuck.example/x.png")
+		time.sleep(100 * time.Millisecond)
+		t1 := time.tick_now()
+		ok2 := html_net_stop()
+		held := time.duration_milliseconds(time.tick_since(t1))
+		hr_chk(bad, html_net_threads == th0 + HTML_NET_WORKERS && !ok2 && held >= HTML_NET_STOP_MS - 50 && held < HTML_NET_STOP_MS + 400, fmt.tprintf("a hop that does not return: the exit gives up after %.0f ms (bound %d; the hard exit ends the rest)", held, HTML_NET_STOP_MS))
+		time.sleep(3200 * time.Millisecond)
+		hr_chk(bad, html_net_stop(), "...and once it returns, the worker is joined")
+		html_net_settle(100)
+		html_net_clear()
+	}
+
+	// --- htmlplaceholdertest: the action is clicked where it is drawn -------------
+	//
+	// THE SEAM (CLAUDE.md "one layout per widget"): the action's glyphs as the draw
+	// placed them (md_dump's copy of shaped_draw's positions) against
+	// md_preview_allow_at, the one producer the hand cursor, the click and the
+	// release read. Half a pixel inside each end of each line of the action hits it;
+	// half a pixel outside does not. Read and Split, wrapped and not, 100% and 150%.
+	// Then the gesture: press and release on the same action does it; a release
+	// anywhere else does nothing; a Ctrl+click does it at once and takes the press.
+	html_placeholder_test_run :: proc() -> int {
+		bad := 0
+		base.log_init(.Error)
+		was := ht_reader_on(&bad)
+		defer FILE_TYPES[.Html].reader = was
+		saved_hop := plat.g_http_hop
+		plat.g_http_hop = hr_fake_hop
+		defer plat.g_http_hop = saved_hop
+		hr_reset(nil)
+		defer {hr_reset(nil);delete(g_hr.asked)}
+		W0, H0 :: 1200, 900
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W0, H0, "htmlplaceholdertest") {
+			hr_chk(&bad, false, "an offscreen device came up")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, g_md_column = theme_dark(), .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+		a: App
+		a.settings = settings_default()
+		hr_frame(&h, &a, nil)
+		page := `<p>intro</p><img src="https://img.example.com/one.png" alt="the first picture, whose description is long enough to wrap the line in a narrow pane"><p>between</p><img src="https://img.example.com/two.png" alt="two">`
+		tab := hr_open(&h, &a, page, "C:\\nowhere\\placeholder.html", .Preview)
+		defer ht_tab_close(tab)
+
+		fmt.println("-- the seam: the action is hit where its glyphs are drawn --")
+		cases, ok_cases, wrapped := 0, 0, 0
+		first := ""
+		for scale in ([]f32{1, 1.5}) {
+			UI_SCALE = scale
+			px := 16 * scale
+			for mode in ([]Md_Mode{.Preview, .Split}) {
+				tab.md_mode = mode
+				for Wi in ([]int{360, 520, 800, 1200}) {
+					W, H := f32(Wi) * scale, f32(700) * scale
+					s := md_pdoc(tab)
+					x0, x1, ytop, ybot, pok := md_pane_box(s, W, H, 0.5)
+					if !pok {continue}
+					d := md_dump_for_test(&h.gfx, &h.text, s, px, x0, x1, ytop, ybot, true)
+					for b in d.blocks {
+						ai := -1
+						for r, i in b.runs {if .Allow in r.style {ai = i}}
+						if ai < 0 {continue}
+						cases += 1
+						// The action's glyphs, by line (glyph y is its line's middle).
+						// A space that ends a wrapped line is given no advance by the dump (its
+						// line box stops before it) but the shaper laid it out at its own width,
+						// which is what the box -- and so the hit -- spans. Its drawn extent is
+						// the width of the action's other spaces.
+						Line :: struct {
+							y, l, r: f32,
+						}
+						lines := make([dynamic]Line, context.temp_allocator)
+						space := f32(0)
+						for g in b.glyphs {if g.span == ai && g.r == ' ' {space = max(space, g.adv)}}
+						for g in b.glyphs {
+							if g.span != ai {continue}
+							adv := g.adv
+							if g.r == ' ' && adv == 0 {adv = space}
+							k := -1
+							for ln, j in lines {if ln.y == g.y {k = j}}
+							if k < 0 {append(&lines, Line{g.y, g.x, g.x + adv})} else {
+								lines[k].l = min(lines[k].l, g.x)
+								lines[k].r = max(lines[k].r, g.x + adv)
+							}
+						}
+						if len(lines) > 1 {wrapped += 1}
+						good := len(lines) > 0
+						for ln in lines {
+							at :: proc(h: ^Headless_Gpu, s: ^Document, px, W, H, x, y: f32) -> bool {
+								hit, ok := md_preview_allow_at(&h.gfx, &h.text, s, px, W, H, 0.5, x, y)
+								return ok && hit.action == .Allow
+							}
+							in_l, in_r := at(&h, s, px, W, H, ln.l + 0.5, ln.y), at(&h, s, px, W, H, ln.r - 0.5, ln.y)
+							out_l, out_r := at(&h, s, px, W, H, ln.l - 0.5, ln.y), at(&h, s, px, W, H, ln.r + 0.5, ln.y)
+							out_top, out_bot := at(&h, s, px, W, H, (ln.l + ln.r) * 0.5, b.y - 0.5), at(&h, s, px, W, H, (ln.l + ln.r) * 0.5, b.y + b.h + 0.5)
+							if !in_l || !in_r || out_l || out_r || out_top || out_bot {
+								good = false
+								if first == "" {first = fmt.tprintf("%v %.0f%% %dpx: line y %.1f [%.1f, %.1f]: inside %v %v, outside %v %v, above/below %v %v", mode, scale * 100, Wi, ln.y, ln.l, ln.r, in_l, in_r, out_l, out_r, out_top, out_bot)}
+							}
+						}
+						if good {ok_cases += 1}
+					}
+				}
+			}
+		}
+		UI_SCALE = 1
+		tab.md_mode = .Preview
+		hr_chk(&bad, cases > 0 && ok_cases == cases && wrapped > 0, fmt.tprintf("%d of %d drawn actions (%d wrapped) are hit exactly where their glyphs are%s%s", ok_cases, cases, wrapped, " -- first: " if first != "" else "", first))
+		hr_chk(&bad, hr_hops() == 0 && html_net_queued == 0, "no fetch: the test is about geometry")
+
+		fmt.println("-- the gesture: press and release on the same action --")
+		{
+			W, H := f32(1000), f32(700)
+			s := md_pdoc(tab)
+			hits := make([dynamic]Md_Link_Hit, context.temp_allocator)
+			for x in md_preview_links(&h.gfx, &h.text, s, 16, W, H, 0.5) {if x.action == .Allow {append(&hits, x)}}
+			hr_chk(&bad, len(hits) >= 2 && hits[0].url != hits[len(hits) - 1].url, fmt.tprintf("two placeholders, two actions (%d)", len(hits)))
+			if len(hits) >= 2 {
+				c0 := hits[0].rect.pos + hits[0].rect.size * 0.5
+				c1 := hits[len(hits) - 1].rect.pos + hits[len(hits) - 1].rect.size * 0.5
+				win: plat.Window
+				win.width, win.height = i32(W), i32(H)
+				put :: proc(w: ^plat.Window, p: [2]f32, pressed, down: bool) {
+					w.mouse_x, w.mouse_y = i32(p.x), i32(p.y)
+					w.mouse_pressed, w.mouse_down = pressed, down
+				}
+				step :: proc(h: ^Headless_Gpu, w: ^plat.Window, tab: ^Document, ctrl := false) -> bool {return html_action_frame(&h.gfx, &h.text, w, tab, 16, 0.5, ctrl)}
+				// Press on it, release somewhere else.
+				put(&win, c0, true, true)
+				p1 := step(&h, &win, tab)
+				took := !win.mouse_pressed && g_html_act.on
+				put(&win, {c0.x, c0.y + 200}, false, false)
+				r1 := step(&h, &win, tab)
+				hr_chk(&bad, took && !p1 && !r1 && !tab.html.remote_ok && !g_html_act.on, fmt.tprintf("a press on the action takes the press and does nothing yet; a release off it does nothing (took %v, acted %v %v)", took, p1, r1))
+				// Press on one action, release on the other.
+				put(&win, c0, true, true);step(&h, &win, tab)
+				put(&win, c1, false, false)
+				r2 := step(&h, &win, tab)
+				hr_chk(&bad, !r2 && !tab.html.remote_ok, "pressed on one action and released on another: nothing")
+				// A held button does nothing until it is let go.
+				put(&win, c0, true, true);step(&h, &win, tab)
+				put(&win, c0, false, true)
+				held := step(&h, &win, tab)
+				put(&win, c0, false, false)
+				r3 := step(&h, &win, tab)
+				hr_chk(&bad, !held && r3 && tab.html.remote_ok, fmt.tprintf("press and release on the same action: it is done on the release (held %v, released %v)", held, r3))
+				tab.html.remote_ok = false
+				g_md_img_gen += 1
+				// Ctrl+click: at once, the press taken (main's Ctrl+click link path
+				// never sees it), and no link is followed (the hit has no Link).
+				put(&win, c0, true, true)
+				cc := step(&h, &win, tab, true)
+				hr_chk(&bad, cc && tab.html.remote_ok && !win.mouse_pressed && !win.mouse_down && hits[0].link.len == 0, fmt.tprintf("Ctrl+click on the action: done at once, the press taken, no link to follow (%v, pressed %v)", cc, win.mouse_pressed))
+				tab.html.remote_ok = false
+				g_md_img_gen += 1
+				// A press anywhere else is not the action's.
+				put(&win, {c0.x, c0.y + 200}, true, true)
+				other := step(&h, &win, tab)
+				hr_chk(&bad, !other && win.mouse_pressed && !g_html_act.on, "a press off the action is left for the rest of the frame")
+			}
+		}
+		hr_chk(&bad, hr_hops() == 0, fmt.tprintf("still no fetch (the tab is shut before a frame lays it out again): %d hops", hr_hops()))
+		return bad
+	}
+
 	html_remote_test_run :: proc() -> int {
 		bad := 0
 		base.log_init(.Error)
@@ -532,9 +1012,13 @@ when NEWTPAD_TESTS {
 		plat.g_http_hop = hr_fake_hop
 		defer plat.g_http_hop = saved
 		hr_dark_cases(&bad, &gh)
+		// First: they count the worker threads the process ever started (0 in Ask).
+		hr_consent_cases(&bad, &gh)
+		hr_dark_product_cases(&bad, &gh)
 		hr_fetch_cases(&bad)
 		hr_net_cases(&bad, &gh.gfx)
 		hr_throttle_cases(&bad)
+		hr_stop_cases(&bad, &gh)
 		plat.g_http_hop = saved
 		hr_listener_cases(&bad)
 		hr_reset(nil)

@@ -3375,6 +3375,7 @@ Md_Style :: enum u8 {
 	HSup, // <sup>: raised as a footnote reference is, in the text's own colour
 	Label, // a source block's "math"/"mermaid" label (P10): drawn, never selected or copied
 	Pill, // a list item in the properties panel (P7): an outlined pill, as Obsidian's multi-select
+	Allow, // the HTML reader's placeholder action (spec §6.5): "Show all images…", "Try again"
 }
 Md_Styles :: bit_set[Md_Style;u32]
 
@@ -3594,6 +3595,10 @@ Md_Link_Hit :: struct {
 	// scrolls the preview to it (html_anchor_scroll); nothing is opened. Empty for
 	// every other link, and for every Markdown link.
 	anchor:  string,
+	// The HTML reader's placeholder action (spec §6.5): a plain click (press and
+	// release on it) or a Ctrl+click does it; it is never followed as a link
+	// (`link` is zero). .None for every link.
+	action:  Html_Action,
 }
 
 // Underline every placed link. The affordance, drawn from the SAME rectangles
@@ -7481,6 +7486,14 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 		if .Wiki in sp.style && len(sp.url) > 0 {
 			// P1: Ctrl+click opens x.md beside this file, or says there is none.
 			append(out, md_wiki_hit(doc, sp.url, {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}}, ytop + b.baseline))
+			continue
+		}
+		if .Allow in sp.style {
+			// H5 (spec §6.5): the placeholder's action, from the SAME box the glyphs
+			// are drawn in. Only a shadow lays one out (html_embed).
+			if act := html_action_of(doc, sp.url); act != .None {
+				append(out, Md_Link_Hit{rect = {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}}, base_y = ytop + b.baseline, url = sp.url, text = sp.url, action = act})
+			}
 			continue
 		}
 		if .Link not_in sp.style || len(sp.url) == 0 {continue}

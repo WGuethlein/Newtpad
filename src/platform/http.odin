@@ -726,6 +726,20 @@ http_url_split :: proc(url: string, host_buf, path_buf: []u8) -> (host, path: st
 	return host, path, .None
 }
 
+// A host as the HTML reader's placeholder names it (spec §6.4): the ASCII
+// (punycode) form of a Unicode name, so a look-alike cannot pass for another
+// site. A name Windows refuses is shown as written: the fetch refuses it too.
+@(optimization_mode = "favor_size")
+http_host_shown :: proc(h: string, allocator := context.temp_allocator) -> string {
+	for i in 0 ..< len(h) {
+		if h[i] < 0x80 {continue}
+		buf := make([]u8, 256, allocator)
+		if a := idn_to_ascii(h, buf); a != "" {return a}
+		return h
+	}
+	return h
+}
+
 // UTF-8 host -> its ASCII (punycode) form, lowercased; "" when Windows refuses it.
 @(private = "file")
 @(optimization_mode = "favor_size")

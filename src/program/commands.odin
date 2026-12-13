@@ -294,6 +294,9 @@ Command_Id :: enum u8 {
 	Region_Item_Prev,
 	Region_Item_Next,
 	Region_Activate,
+	// HTML reader spec §6.1 (T8): what a click on a remote image's placeholder does,
+	// for the active tab: allow images from the internet for this session.
+	Html_Show_Remote_Images,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -519,6 +522,7 @@ command_table := [Command_Id]Command {
 	.Region_Item_Prev         = {"Focus: Previous Item", "View", .Active},
 	.Region_Item_Next         = {"Focus: Next Item", "View", .Active},
 	.Region_Activate          = {"Focus: Open Item", "View", .Active},
+	.Html_Show_Remote_Images  = {"Show Images from the Internet", "View", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl, alt) within a context. A
@@ -2019,6 +2023,9 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// View toggles: they move doc.top or the mode, never the caret or a byte.
 	case .Toggle_Wrap, .Toggle_Field_Wrap, .Toggle_Table, .Toggle_Preview, .Set_File_Type:
 		return .Pass
+	// The HTML reader's consent: view state of the tab, never the caret or a byte.
+	case .Html_Show_Remote_Images:
+		return .Pass
 	// File and encoding: what is saved or re-read, not where the caret is. A
 	// reload keeps the caret where it was (doc_reload_forced).
 	case .Save, .Save_As, .Reload, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Reopen_UTF8, .Reopen_UTF16LE, .Reopen_CP1252:
@@ -3481,6 +3488,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if doc != nil {doc.fsel.focus = false}
 	case .Md_Toggle_Task:
 		md_task_toggle_dispatch(app, doc, task_click, task_done)
+	case .Html_Show_Remote_Images:
+		html_allow(doc)
 	case .Find_Toggle_All_Tabs:
 		// From the palette or the menu with the bar shut, open it: the scope is
 		// state of the bar, and changing it where it cannot be seen is the hidden

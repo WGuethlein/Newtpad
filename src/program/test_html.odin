@@ -415,6 +415,7 @@ when NEWTPAD_TESTS {
 			.HSup      = 'p',
 			.Label     = 0,
 			.Pill      = 0,
+			.Allow     = 'A',
 		}
 		for b in dump.blocks {
 			if b.kind == .Blank {continue}

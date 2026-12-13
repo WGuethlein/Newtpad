@@ -451,6 +451,9 @@ Reload_Carry :: struct {
 	snap_cols:  int,
 	gen:        u64,
 	tail_grown: bool,
+	// The HTML reader's consent for this tab's images from the internet: per tab
+	// for the session, and a reload of the file keeps it (spec §6.1).
+	remote_ok:  bool,
 }
 
 // Move what survives out of `doc`, leaving it nothing doc_close would free twice.
@@ -498,12 +501,14 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 	c.view_cols, c.view_rows, c.snap_cols = doc.view_cols, doc.view_rows, doc.snap_cols
 	c.gen = doc.gen
 	c.tail_grown = doc.tail_grown
+	c.remote_ok = doc.html != nil && doc.html.remote_ok
 	return
 }
 
 doc_reload_carry_put :: proc(doc: ^Document, c: ^Reload_Carry) {
 	doc.gen = c.gen
 	doc.tail_grown = c.tail_grown
+	if c.remote_ok && doc_reader(doc) == .Html {html_view_ensure(doc).remote_ok = true}
 	doc.h_scroll = c.h_scroll
 	doc.view_cols, doc.view_rows, doc.snap_cols = c.view_cols, c.view_rows, c.snap_cols
 

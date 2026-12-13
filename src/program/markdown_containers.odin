@@ -1794,6 +1794,7 @@ MD_DUMP_INLINE_TAG := [Md_Style]string {
 	.HSup      = "sup",
 	.Label     = "",
 	.Pill      = "", // inside the properties panel, which the comparer treats as one leaf
+	.Allow     = "", // the HTML reader's placeholder action; never in a Markdown note
 }
 MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 	.Link = "external-link",

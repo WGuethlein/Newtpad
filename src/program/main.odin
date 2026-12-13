@@ -357,6 +357,10 @@ main :: proc() {
 		app_new_scratch(&app) // never fail to a closed window
 	}
 	defer app_destroy(&app)
+	// The HTML reader's download workers: told to stop and joined (bounded) before
+	// the tabs go. Inside the teardown watchdog; a worker still blocked in WinHTTP
+	// is ended by the hard exit at the top of main.
+	defer html_net_stop()
 	defer perf_mark("exit: watcher_stop done")
 	perf_mark("start: cmdline open + scratch")
 
@@ -508,7 +512,8 @@ main :: proc() {
 			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
 			// A tooltip due after the pointer's 500 ms rest (Hearth batch 9b).
 			if ms, ok := tooltip_wait_ms(&app); ok {idle = min(idle, ms)}
-			// The HTML reader's job and its debounce: no message arrives when either ends.
+			// The HTML reader's job, its debounce, its downloads and its typing
+			// throttle: no message arrives when any of them ends.
 			if ms, ok := html_view_wait_ms(d0, app_now()); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
@@ -1350,6 +1355,8 @@ main :: proc() {
 				// the pointer is the same argument the find bar's buttons already
 				// carry two branches down: nothing on screen says it can be clicked.
 				want = .Hand
+			} else if _, over := md_preview_allow_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
+				want = .Hand // the HTML reader's placeholder action: a plain click does it
 			} else if _, _, over := md_preview_task_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
 				want = .Hand // a preview task checkbox: a click toggles it
 			} else if _, over := md_preview_fold_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
@@ -1383,6 +1390,11 @@ main :: proc() {
 			}
 			plat.window_set_cursor(window, want)
 		}
+
+		// The HTML reader's placeholder action (spec §6.5): a plain click acts on the
+		// release over the same action, a Ctrl+click at once. It takes the press, so
+		// the Ctrl+click link path below never follows it and no caret is placed.
+		if !doc.filter && !doc.table {html_action_frame(&gfx, &text, window, doc, px, app.settings.split_frac, plat.key_ctrl_down())}
 
 		// A plain click on a preview task checkbox toggles it in the buffer, through
 		// the command (one undo step; the read-only, table and filter refusals are
@@ -1487,7 +1499,7 @@ main :: proc() {
 			press_x, press_y = window.mouse_x, window.mouse_y
 			sel_dragging = false // arm; a drag begins only once the pointer moves
 			window.mouse_pressed = false
-		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None {
+		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None && !g_html_act.on {
 			// g_field_drag: a drag-select inside a chrome text field (Hearth batch
 			// 2) holds the button too, and must not also drag-select the document.
 			// doc.fsel.drag: the filter view's selection drag owns the held button
@@ -1643,7 +1655,7 @@ main :: proc() {
 		// The HTML reader's one merge point (html_view.odin): a finished conversion
 		// becomes the shadow, a first open converts its prefix, a stale one gets a
 		// job. Before the scroll sync below, which places a re-derived reader.
-		html_view_frame(doc, app_now(), &Html_Place{&gfx, &text, px, f32(window.width), f32(window.height), app.settings.split_frac, md_preview_drag})
+		html_reader_frame(&app, doc, app_now(), &Html_Place{&gfx, &text, px, f32(window.width), f32(window.height), app.settings.split_frac, md_preview_drag})
 
 		// Keep the caret on screen only when it moved on this tab this frame -- or
 		// when something asked to reveal it, which a Find in All Tabs step does on
@@ -2071,7 +2083,9 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = pd.md_sel_a, b = pd.md_sel_b, on = pd.md_sel_on, html_gen = html_gen(doc)}}
 		// A link under the press: md_preview_link_at, the producer the underline,
 		// the hand cursor and the Ctrl+click read.
-		if h, found := md_preview_link_at(gfx, text, pd, px, W, H, app.settings.split_frac, mx, my); found {menu_target_link(app, &tg, h.text, h.link)}
+		// Not the HTML reader's placeholder action: it is no link, and has nothing to
+		// open or copy.
+		if h, found := md_preview_link_at(gfx, text, pd, px, W, H, app.settings.split_frac, mx, my); found && h.action == .None {menu_target_link(app, &tg, h.text, h.link)}
 		menu_open_target(app, preview_link_menu_items if tg.has_link else preview_menu_items, mx, my, tg)
 	case .Editor:
 		off := doc_pos_at(doc, text, i32(mx), i32(my), px, char_w, drawn)

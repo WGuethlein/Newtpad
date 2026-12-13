@@ -1,9 +1,18 @@
 // Layer: program -- the HTML reader's remote images: the net workers and their
 // two caches (HTML reader spec §6.2, §6.3; T7).
 //
-// T7 SHIPS DARK. Nothing in the product calls html_net_want or html_net_image:
-// T8 adds the consent (the Setting, the per-tab allowance) and the placeholders,
-// and is the first caller. Until then only htmlremotetest starts a fetch.
+// THE ONE CALLER is html_remote_embed (html_view.odin, T8), and only for a tab
+// whose remote images are allowed (the Setting is Load, or the tab's placeholder
+// was clicked). The HTML reader is dark until T9, so the product reaches none of
+// this yet.
+//
+// STOPPING. When the last reader tab closes, html_net_drop_all drops every queued
+// fetch and stops the running ones at their next check (the epoch and the
+// per-worker cancel flag). At exit html_net_stop tells the workers to return,
+// cancels what they run, and joins them for at most HTML_NET_STOP_MS; each closes
+// its WinHTTP session on the way out. A worker still inside one blocking WinHTTP
+// phase then is left to the process's hard exit (HANDOFF §6es), well inside the
+// 10 s teardown watchdog.
 //
 // THE SHAPE, in the order a request meets it:
 //
@@ -26,6 +35,7 @@
 // that share a 64-bit hash never share an image.
 package main
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:sync"
 import "core:strings"
@@ -39,9 +49,11 @@ HTML_NET_WALL_MS :: 15_000 // one image, all its hops
 HTML_NET_BYTES_CAP :: 32 * 1024 * 1024 // all downloaded images together
 HTML_NET_BYTES_MAX :: 256
 HTML_NET_FAIL_MAX :: 512
+HTML_NET_POLL_MS :: 100 // the frame loop's wake while a download is in flight
+HTML_NET_STOP_MS :: 1500 // how long the exit waits for the workers
 
 Html_Net_State :: enum u8 {
-	Unknown, // never asked (html_net_state only)
+	Unknown, // never asked (html_net_state only); a dropped or cancelled fetch's result
 	Pending, // queued or fetching
 	Ready, // the bytes are in the cache
 	Failed, // network, status, timeout, too many redirects: "Could not load" + Try again
@@ -61,8 +73,9 @@ Html_Net_Entry :: struct {
 
 @(private = "file")
 Html_Net_Job :: struct {
-	hash: u64,
-	url:  string, // OWNED by the job, then by its result
+	hash:  u64,
+	url:   string, // OWNED by the job, then by its result
+	epoch: u64, // g_html_net.epoch when it was queued; an older one is dropped unfetched
 }
 
 @(private = "file")
@@ -80,6 +93,9 @@ g_html_net: struct {
 	jobs:        [dynamic]Html_Net_Job,
 	results:     [dynamic]Html_Net_Result,
 	th:          [HTML_NET_WORKERS]^thread.Thread,
+	stop:        bool, // atomic: the exit; every worker returns
+	epoch:       u64, // atomic: bumped when the last reader tab closes
+	cancel:      [HTML_NET_WORKERS]bool, // atomic: worker k's running fetch stops at its next check
 	// The main thread's own.
 	bytes:       [dynamic]Html_Net_Entry,
 	bytes_total: int,
@@ -88,7 +104,10 @@ g_html_net: struct {
 	stamp:       u64, // LRU order: every use and every insert takes the next value
 }
 
-g_html_net_gen: u64 // bumped when a result lands: the layout key for remote image blocks
+when NEWTPAD_TESTS {
+	html_net_queued: int // fetches queued (a cache or pending hit is not one)
+	html_net_threads: int // worker threads ever started
+}
 
 @(optimization_mode = "favor_size")
 html_net_hash :: proc(url: string) -> u64 {
@@ -153,17 +172,72 @@ html_net_want :: proc(url: string) -> Html_Net_State {
 	n := &g_html_net
 	hash := html_net_hash(url)
 	append(&n.pending, Html_Net_Entry{hash = hash, url = strings.clone(url), state = .Pending})
-	if n.th[0] == nil {
-		for &t in n.th {
+	if !net_running() {
+		for &t, k in n.th {
 			t = thread.create(html_net_worker)
+			t.user_index = k
 			thread.start(t)
 		}
+		when NEWTPAD_TESTS {html_net_threads += HTML_NET_WORKERS}
 	}
 	sync.mutex_lock(&n.mu)
-	append(&n.jobs, Html_Net_Job{hash = hash, url = strings.clone(url)})
+	append(&n.jobs, Html_Net_Job{hash = hash, url = strings.clone(url), epoch = intrinsics.atomic_load(&n.epoch)})
 	sync.mutex_unlock(&n.mu)
 	sync.sema_post(&n.sema)
+	when NEWTPAD_TESTS {html_net_queued += 1}
 	return .Pending
+}
+
+// Any worker thread not yet joined.
+@(private = "file")
+net_running :: proc() -> bool {
+	for t in g_html_net.th {if t != nil {return true}}
+	return false
+}
+
+// The last reader tab closed: drop every queued fetch, stop the running ones at
+// their next check, forget what was pending. The caches stay (process lifetime).
+@(optimization_mode = "favor_size")
+html_net_drop_all :: proc() {
+	n := &g_html_net
+	if !net_running() {return}
+	// The epoch first, then the flags: a worker clears its flag BEFORE it reads the
+	// epoch, so it either sees the new epoch or has its fetch cancelled.
+	intrinsics.atomic_add(&n.epoch, 1)
+	for &c in n.cancel {intrinsics.atomic_store(&c, true)}
+	sync.mutex_lock(&n.mu)
+	for j in n.jobs {delete(j.url)}
+	clear(&n.jobs)
+	sync.mutex_unlock(&n.mu)
+	for len(n.pending) > 0 {net_drop(&n.pending, 0)}
+}
+
+// The exit (main's teardown): every worker returns, its running fetch cancelled,
+// its session closed; joined for at most HTML_NET_STOP_MS. True when all joined.
+@(optimization_mode = "favor_size")
+html_net_stop :: proc() -> bool {
+	n := &g_html_net
+	if !net_running() {return true}
+	html_net_drop_all()
+	intrinsics.atomic_store(&n.stop, true)
+	for &c in n.cancel {intrinsics.atomic_store(&c, true)}
+	for _ in n.th {sync.sema_post(&n.sema)}
+	start := time.tick_now()
+	all := true
+	for &t in n.th {
+		if t == nil {continue} // joined by an earlier stop
+		for !thread.is_done(t) && time.duration_milliseconds(time.tick_since(start)) < HTML_NET_STOP_MS {time.sleep(time.Millisecond)}
+		if !thread.is_done(t) {
+			all = false
+			continue
+		}
+		thread.join(t)
+		thread.destroy(t)
+		t = nil
+	}
+	// All joined: the next want starts fresh workers (the test modes do).
+	if all {intrinsics.atomic_store(&n.stop, false)}
+	return all
 }
 
 // "Try again" (spec §6.3 item 3): forget the failure. The next html_net_want
@@ -195,6 +269,14 @@ html_net_merge :: proc() -> bool {
 	sync.mutex_unlock(&n.mu)
 	defer delete(results)
 	for r in results {
+		if r.state == .Unknown {
+			// Dropped or cancelled (html_net_drop_all, html_net_stop): not an answer,
+			// so it is cached as nothing -- a later want asks again. Its pending
+			// entry went with the drop; one of the same URL now is a newer want's.
+			delete(r.url)
+			delete(r.bytes)
+			continue
+		}
 		if i := net_find(&n.pending, r.hash, r.url); i >= 0 {net_drop(&n.pending, i)}
 		e := Html_Net_Entry {
 			hash  = r.hash,
@@ -213,7 +295,9 @@ html_net_merge :: proc() -> bool {
 			if len(n.fails) >= HTML_NET_FAIL_MAX {net_drop(&n.fails, net_lru(&n.fails))}
 			append(&n.fails, e)
 		}
-		g_html_net_gen += 1
+		// The layout key of every image block that waits on something: its
+		// placeholder becomes the image, or says why not.
+		g_md_img_gen += 1
 	}
 	return len(results) > 0
 }
@@ -248,14 +332,16 @@ html_net_state_of :: proc(h: plat.Http_Hop) -> Html_Net_State {
 }
 
 @(private = "file")
-html_net_worker :: proc(_: ^thread.Thread) {
+html_net_worker :: proc(t: ^thread.Thread) {
 	n := &g_html_net
+	k := t.user_index
 	// One session per worker, for its life (spec §6.2): the proxy lookup and the
 	// handle are made once. A failure leaves it nil and each hop opens its own.
 	sess, _ := plat.http_session_open()
 	defer plat.http_session_close(&sess)
 	for {
 		sync.sema_wait(&n.sema)
+		if intrinsics.atomic_load(&n.stop) {break}
 		sync.mutex_lock(&n.mu)
 		if len(n.jobs) == 0 {
 			sync.mutex_unlock(&n.mu)
@@ -263,13 +349,18 @@ html_net_worker :: proc(_: ^thread.Thread) {
 		}
 		job := pop_front(&n.jobs)
 		sync.mutex_unlock(&n.mu)
-		h := plat.http_fetch(job.url, HTML_IMG_NET_CAP, HTML_NET_WALL_MS, nil, &sess)
+		// The flag first, then the epoch (html_net_drop_all's order, reversed).
+		intrinsics.atomic_store(&n.cancel[k], false)
 		r := Html_Net_Result {
-			job   = job,
-			state = html_net_state_of(h),
+			job = job,
 		}
-		if r.state == .Ready {r.bytes, h.body = h.body, nil}
-		plat.http_hop_free(&h)
+		if job.epoch == intrinsics.atomic_load(&n.epoch) {
+			h := plat.http_fetch(job.url, HTML_IMG_NET_CAP, HTML_NET_WALL_MS, &n.cancel[k], &sess)
+			r.state = html_net_state_of(h)
+			if intrinsics.atomic_load(&n.cancel[k]) {r.state = .Unknown}
+			if r.state == .Ready {r.bytes, h.body = h.body, nil}
+			plat.http_hop_free(&h)
+		}
 		sync.mutex_lock(&n.mu)
 		append(&n.results, r)
 		sync.mutex_unlock(&n.mu)

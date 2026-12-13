@@ -491,12 +491,13 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	}
 	name := emb.target
 	if emb.wiki && emb.kind == .Note {if k := strings.index_any(name, "#^"); k > 0 {name = name[:k]}}
-	msg := ""
+	msg, act, act_url := "", "", ""
 	switch {
 	case doc.html_out != nil:
 		// H6 (HTML reader spec §4.2): the shadow's `nwt:N` image, resolved through the
-		// converter's resource table. A shown, waiting or dropped image returns "".
-		msg = html_embed(e, doc, emb, measure)
+		// converter's resource table. A shown, waiting or dropped image returns "";
+		// a remote one's placeholder may carry an action (§6.4), its own span below.
+		msg, act, act_url = html_embed(e, doc, emb, measure)
 		if msg == "" {return}
 	case emb.kind == .Note && aok && exists:
 		// P2: a box with an accent left border showing the target's name; Ctrl+click
@@ -547,4 +548,14 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 		strings.write_string(sb, emb.target)
 	}
 	append(draft, d)
+	if act != "" {
+		// The action: one span in the link colour, after the message on its line.
+		// md_block_links makes its hit from this span's boxes and nothing else, so
+		// what is drawn and what a click reaches are one rectangle (spec §6.5).
+		aoff := strings.builder_len(sb^)
+		strings.write_string(sb, act)
+		uoff := strings.builder_len(sb^)
+		strings.write_string(sb, act_url)
+		append(draft, Md_Draft_Span{off = aoff, len = len(act), style = {.Allow}, color = g_theme[.Link], px = md_embed_px(m), set = .Body, url_off = uoff, url_len = len(act_url)})
+	}
 }

@@ -78,6 +78,10 @@ Settings :: struct {
 	// restore carries its own per-tab state and must never be overridden by this.
 	md_default:      Md_Mode,
 	table_default:   bool,
+	// "Images from the internet" (HTML reader spec §2.4, §6.1): false = Ask (the
+	// default: a placeholder, and one click allows a tab for the session), true =
+	// Load (every HTML tab in Read or Split loads them as they come into view).
+	html_remote_images: bool,
 	// Whether tabular files tend to have a header row, learned the same way and on
 	// the same terms as table_default above: written only while remember_views is
 	// on, and only from a file with a path. `Auto` -- the default -- means nothing
@@ -405,6 +409,8 @@ settings_load :: proc() -> Settings {
 			}
 		case "table_default":
 			s.table_default = parts[1] == "1"
+		case "html_remote_images":
+			s.html_remote_images = parts[1] == "1"
 		case "table_header_mode":
 			// Range-checked for the same reason md_default above is: a value from a
 			// hand-edited or newer file degrades to Auto rather than becoming an
@@ -469,7 +475,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	if s.split_frac == 0 {s.split_frac = SPLIT_DEFAULT}
 	s.split_frac = clamp(s.split_frac, SPLIT_MIN, SPLIT_MAX)
 	body := fmt.tprintf(
-		"newtpad-settings 1\nrestore_session %d\nmenu_bar_row %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\n",
+		"newtpad-settings 1\nrestore_session %d\nmenu_bar_row %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\nhtml_remote_images %d\n",
 		1 if s.restore_session else 0,
 		1 if s.menu_own_row else 0,
 		1 if s.wrap_default else 0,
@@ -492,6 +498,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 		s.preview_font,
 		s.theme_name if s.theme_name != "" else THEME_FOLLOW_WINDOWS,
 		s.field_wrap_types,
+		1 if s.html_remote_images else 0,
 	)
 	return strings.clone(body, allocator)
 }

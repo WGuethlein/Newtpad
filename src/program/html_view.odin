@@ -82,6 +82,11 @@ Html_View :: struct {
 	seen_at:     time.Tick,
 	faults:      int, // conversions in a row whose read was refused; 0 when the shadow is whole
 	fault_at:    time.Tick, // ...and when the last of them landed
+	// Remote images (spec §6, T8).
+	remote_ok:   bool, // the user allowed this tab's images from the internet, for the session
+	seen:        base.Html_Seen, // the typing throttle (§6.6): when each remote URL first appeared
+	seen_due:    i64, // ms: the throttle's next URL becomes fetchable then; 0 = to compute, -1 = none waits
+	sites:       int, // distinct hosts among the shadow's remote images (the placeholder's "N sites")
 }
 
 // What the swap needs to place the reader: a scroll context over the new shadow.
@@ -246,8 +251,14 @@ html_view_free :: proc(doc: ^Document) {
 	if v == nil {return}
 	html_job_stop(&v.job)
 	html_shadow_free(&v.shadow)
+	base.html_seen_destroy(&v.seen)
 	free(v)
 	doc.html = nil
+	if g_html_act.tab == doc {g_html_act = {}}
+	// The last reader tab: no page is left to want a download. Queued fetches are
+	// dropped and running ones stopped at their next check (html_net_drop_all).
+	g_html_views -= 1
+	if g_html_views == 0 {html_net_drop_all()}
 	// md_sync_top held a shadow offset; as a Markdown (or plain) tab it would be
 	// read as the tab's own, and the preview would keep a stale top until the
 	// editor scrolls. -1 makes the next frame re-derive it.
@@ -262,6 +273,7 @@ Html_Swap :: struct {
 	rev:         u64,
 	partial:     bool,
 	carry, rest: Html_Edits,
+	at:          time.Tick, // the frame clock: the typing throttle notes the new shadow's URLs then
 }
 
 // Put `out` on screen as the tab's new shadow (spec §5.2's swap, steps 2-4):
@@ -279,8 +291,8 @@ Html_Swap :: struct {
 // offset, so typing in Split does not snap the preview to the block's top.
 @(optimization_mode = "favor_size")
 html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out, sw: Html_Swap, place: ^Html_Place = nil) {
-	if doc.html == nil {doc.html = new(Html_View)}
-	v := doc.html
+	v := html_view_ensure(doc)
+	html_view_seen(doc, v, out, sw)
 	old := v.shadow
 	s := new(Document)
 	html_shadow_into(s, out, old, doc)
@@ -440,7 +452,7 @@ html_view_frame :: proc(doc: ^Document, now: time.Tick, place: ^Html_Place) {
 		thread.join(j.th)
 		thread.destroy(j.th)
 		base.pt_view_destroy(&j.view)
-		out, sw := j.out, Html_Swap{rev = j.rev, carry = j.edits, rest = v.since_job}
+		out, sw := j.out, Html_Swap{rev = j.rev, carry = j.edits, rest = v.since_job, at = now}
 		j^ = {}
 		if out != nil {
 			faulted := out.truncated == .Read_Fault
@@ -498,7 +510,7 @@ html_view_first :: proc(doc: ^Document, now: time.Tick) {
 		html_main_bytes = max(html_main_bytes, min(doc.pt.length, HTML_PREFIX))
 	}
 	partial := doc.pt.length > HTML_PREFIX
-	html_view_swap(doc, out, {rev = doc.revision, partial = partial})
+	html_view_swap(doc, out, {rev = doc.revision, partial = partial, at = now})
 	v := doc.html
 	v.seen_rev, v.since_built, v.since_job = doc.revision, {}, {}
 	if partial {html_job_start(doc, now)}
@@ -507,8 +519,22 @@ html_view_first :: proc(doc: ^Document, now: time.Tick) {
 // How soon the frame loop must wake for this tab's reader: within
 // HTML_JOB_POLL_MS while a job runs, else when the debounce or a fault's backoff
 // ends. The gate is html_view_frame's (T6 review item 5): a tab whose reader is
-// not .Html starts no job, so waking for one would spin the loop.
+// not .Html starts no job, so waking for one would spin the loop. Also within
+// HTML_NET_POLL_MS while a download is in flight (it lands through html_net_merge),
+// and when the typing throttle's next URL may be fetched (§6.6): neither sends a
+// message when it is due.
 html_view_wait_ms :: proc(doc: ^Document, now: time.Tick) -> (ms: int, ok: bool) {
+	ms, ok = html_view_job_wait_ms(doc, now)
+	if html_net_pending() {ms, ok = min(ms, HTML_NET_POLL_MS) if ok else HTML_NET_POLL_MS, true}
+	if doc != nil && doc.html != nil && doc.html.seen_due > 0 {
+		left := max(1, int(doc.html.seen_due - html_ms(now)))
+		ms, ok = min(ms, left) if ok else left, true
+	}
+	return
+}
+
+@(private = "file")
+html_view_job_wait_ms :: proc(doc: ^Document, now: time.Tick) -> (ms: int, ok: bool) {
 	if doc == nil || doc.html == nil || doc.md_mode == .Off {return}
 	v := doc.html
 	if v.job.th != nil {return HTML_JOB_POLL_MS, true}
@@ -583,48 +609,54 @@ html_anchor_scroll :: proc(doc: ^Document, c: ^Md_Scroll_Ctx, t: ^plat.Text, id:
 //                    the reader's formats: THE DOOR (plat.path_auto_readable) is
 //                    inside it, so a refused path is never queued, never read.
 //   Image_Data    -> a bytes job keyed by the converter's hash (md_img_request_data).
-//   Image_Remote  -> never fetched here: the "waiting for consent" notice (T8 adds
-//                    the action that gives the consent).
+//   Image_Remote  -> html_remote_embed: the consent placeholder with its action,
+//                    or -- allowed, and past the typing throttle -- the download.
 //   Image_Refused -> the reason, from the url the converter kept.
+//
+// The action (`act`, `act_url`) is the placeholder's link-coloured span, laid out
+// by md_embed_layout after the message; "" for every other notice.
 //
 // A decoded image of 2 x 2 px or less (a lazy-load spacer) is dropped: no image,
 // no notice, and a hairline's height -- not the spec's zero, because every block
 // must advance the walk by more than 0 (md_layout_build's table separator rule).
 @(optimization_mode = "favor_size")
-html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -> string {
+html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -> (msg, act, act_url: string) {
 	r, ok := html_res_of(doc, emb.target)
-	if !ok {return "This image could not be shown."}
+	if !ok {return "This image could not be shown.", "", ""}
 	name := r.alt
 	if name == "" {
 		name = r.url
 		if k := strings.last_index_any(name, "\\/"); k >= 0 {name = name[k + 1:]}
 	}
 	tp :: proc(parts: ..string) -> string {return strings.concatenate(parts, context.temp_allocator)}
+	host := plat.http_host_shown(r.host)
 	img: ^Md_Img
 	abs := ""
 	#partial switch r.kind {
 	case .Image_Local:
 		a, aok := link_target_path(doc, r.url)
-		if !aok {return tp("“", name, "” could not be found.")}
+		if !aok {return tp("“", name, "” could not be found."), "", ""}
 		abs = a
 		img = md_img_request(doc, abs, plat.IMAGE_FORMATS_READER)
 	case .Image_Data:
 		if r.alt == "" {name = ""}
 		img = md_img_request_data(doc, fmt.tprintf("data|%x|%d", r.hash, len(r.url)), r.url)
 	case .Image_Remote:
-		return tp("Image from ", r.host, ": ", name)
+		msg, act, act_url, img = html_remote_embed(e, doc, r, emb.target[4:], host, name)
+		if img == nil {return}
 	case:
 		switch {
 		case r.url == "data:":
-			return "The image in this file is too large to show."
+			return "The image in this file is too large to show.", "", ""
 		case len(r.url) >= 7 && strings.equal_fold(r.url[:7], "http://"):
-			return tp("Not loaded: ", r.host, " does not use a secure address.")
+			return tp("Not loaded: ", host, " does not use a secure address."), "", ""
 		case len(r.url) >= 8 && strings.equal_fold(r.url[:8], "https://"):
-			return tp("Not loaded: ", r.host, " is on this computer or network.")
+			return tp("Not loaded: ", host, " is on this computer or network."), "", ""
 		}
-		return "Not loaded: this image is on another computer."
+		return "Not loaded: this image is on another computer.", "", ""
 	}
 	what := tp("“", name, "”") if name != "" else "The image in this file"
+	if r.kind == .Image_Remote {what = tp("The image from ", host)}
 	e.img_gen = g_md_img_gen
 	switch img.state {
 	case .Pending:
@@ -632,19 +664,249 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 	case .Ready:
 		if img.w <= 2 && img.h <= 2 {
 			e.img_drop = true
-			return ""
+			return
 		}
 		e.img_key = strings.clone(img.key)
 		e.img_w, e.img_h = md_image_size(img.w, img.h, emb.sw, emb.sh, max(1, measure - e.indent))
 	case .Missing:
-		if abs != "" && !plat.path_auto_readable(abs) {return "Not loaded: this image is on another computer."}
-		return tp(what, " could not be found.")
+		if abs != "" && !plat.path_auto_readable(abs) {return "Not loaded: this image is on another computer.", "", ""}
+		return tp(what, " could not be found."), "", ""
 	case .Failed:
-		return tp(what, " could not be shown.")
+		return tp(what, " could not be shown."), "", ""
 	case .Too_Large:
-		return tp(what, " is too large to show.")
+		return tp(what, " is too large to show."), "", ""
 	}
-	return ""
+	return
+}
+
+// --- remote images: consent, placeholders, the fetch (T8, spec §6) ---------------
+//
+// THE GATE. A remote URL reaches html_net_want -- the only way into the network
+// -- from ONE place, html_remote_embed below, and only when the tab is allowed:
+// the Setting is Load, or the user clicked the placeholder's action (or ran the
+// palette command) for this tab. In Ask nothing is queued, no worker exists, no
+// name is resolved: opening, Read, scrolling and a session restore only lay out
+// placeholders. Allowed, a URL still waits for the typing throttle (§6.6).
+//
+// Consent is per tab, for the session: remote_ok lives on the tab's Html_View, is
+// never saved, survives a reload of the file (doc_reload_carry, spec §6.1), and
+// goes with the view when the type stops being HTML (doc_type_set frees it).
+
+Html_Action :: enum u8 {
+	None,
+	Allow, // "Show all images from the internet in this file (N sites)"
+	Retry, // "Try again" after a failed download
+}
+
+// The Setting "Images from the internet" is Load. Written by html_reader_frame
+// once per frame from app.settings, and nowhere else.
+g_html_load: bool
+// The frame clock in ms (html_reader_frame), for the throttle in the layout.
+g_html_now_ms: i64
+// Html_Views alive: when the last goes, no page wants a download any more.
+g_html_views: int
+
+// A press on a placeholder action, waiting for its release (spec §6.5).
+g_html_act: struct {
+	on:  bool,
+	tab: ^Document,
+	url: [32]u8,
+	n:   int,
+}
+
+html_ms :: proc(t: time.Tick) -> i64 {return t._nsec / 1_000_000}
+
+// Does any file type open in the HTML reader? False until T9 ships it: the
+// Settings row and the palette command show only when it is true.
+html_reader_shipped :: proc() -> bool {
+	for t in FILE_TYPES {if t.reader == .Html {return true}}
+	return false
+}
+
+@(optimization_mode = "favor_size")
+html_view_ensure :: proc(doc: ^Document) -> ^Html_View {
+	if doc.html == nil {
+		doc.html = new(Html_View)
+		g_html_views += 1
+	}
+	return doc.html
+}
+
+html_remote_allowed :: proc(v: ^Html_View) -> bool {return g_html_load || (v != nil && v.remote_ok)}
+
+// What the fetch asks for: the URL as written (base Html_Res.fetch).
+html_res_fetch :: proc(r: ^base.Html_Res) -> string {return r.fetch if r.fetch != "" else r.url}
+
+// At every swap: the new shadow's remote URLs go through the typing throttle
+// (§6.6) -- a shadow from the tab's unedited bytes (as opened, reloaded or saved)
+// may fetch at once -- and the "N sites" count is taken.
+@(private = "file")
+@(optimization_mode = "favor_size")
+html_view_seen :: proc(doc: ^Document, v: ^Html_View, out: ^base.Html_Out, sw: Html_Swap) {
+	hashes := make([dynamic]u64, 0, 8, context.temp_allocator)
+	hosts := make([dynamic]string, 0, 8, context.temp_allocator)
+	for &r in out.res {
+		if r.kind != .Image_Remote {continue}
+		append(&hashes, html_net_hash(html_res_fetch(&r)))
+		known := false
+		for h in hosts {if h == r.host {known = true;break}}
+		if !known && len(hosts) < 1000 {append(&hosts, r.host)}
+	}
+	v.sites = len(hosts)
+	v.seen_due = 0
+	if len(hashes) == 0 && len(v.seen.first) == 0 {return}
+	base.html_seen_note(&v.seen, hashes[:], html_ms(sw.at), !doc.modified && sw.rev == doc.revision)
+}
+
+// The remote image's block (H6): a placeholder and its action, or the download's
+// texture entry (img non-nil) for html_embed to lay out like any other image.
+@(private = "file")
+@(optimization_mode = "favor_size")
+html_remote_embed :: proc(e: ^Md_Layout, doc: ^Document, r: ^base.Html_Res, idx, host, name: string) -> (msg, act, act_url: string, img: ^Md_Img) {
+	tp :: proc(parts: ..string) -> string {return strings.concatenate(parts, context.temp_allocator)}
+	// Every state here moves without an edit (consent, a download landing, the
+	// throttle's second): each of those bumps g_md_img_gen, the key this block is
+	// cached on.
+	e.img_wait, e.img_gen = true, g_md_img_gen
+	tab := (^Document)(doc.html_out.owner)
+	v := tab.html if tab != nil else nil
+	if v == nil || !html_remote_allowed(v) {
+		n := v.sites if v != nil else 1
+		return tp("Image from ", host, ": ", name, ". "), fmt.tprintf("Show all images from the internet in this file (%d site%s)", n, "" if n == 1 else "s"), tp("allow:", idx), nil
+	}
+	url := html_res_fetch(r)
+	if !base.html_seen_ok(&v.seen, html_net_hash(url), g_html_now_ms) {return tp("Loading image from ", host, "…"), "", "", nil}
+	st: Html_Net_State
+	img, st = html_net_image(doc, url)
+	#partial switch st {
+	case .Ready:
+		e.img_wait = false
+		return
+	case .Failed:
+		return tp("Could not load the image from ", host, ". "), "Try again", tp("retry:", idx), nil
+	case .Too_Large:
+		return tp("The image from ", host, " is too large to show."), "", "", nil
+	case .Insecure:
+		return tp("Not loaded: ", host, " does not use a secure address."), "", "", nil
+	case .Local:
+		return tp("Not loaded: ", host, " is on this computer or network."), "", "", nil
+	}
+	return tp("Loading image from ", host, "…"), "", "", nil
+}
+
+// What a placeholder action's url (`allow:N`, `retry:N`) asks for, on a shadow.
+@(optimization_mode = "favor_size")
+html_action_of :: proc(doc: ^Document, url: string) -> Html_Action {
+	if doc.html_out == nil {return .None}
+	if strings.has_prefix(url, "allow:") {return .Allow}
+	if strings.has_prefix(url, "retry:") {return .Retry}
+	return .None
+}
+
+// Allow the tab's images from the internet, for this session: the placeholder's
+// click and the palette command (Html_Show_Remote_Images).
+@(optimization_mode = "favor_size")
+html_allow :: proc(tab: ^Document) {
+	if tab == nil || tab.html == nil || tab.html.remote_ok {return}
+	tab.html.remote_ok = true
+	g_md_img_gen += 1
+}
+
+// The palette offers the command on an HTML tab in Split or Read that shows a
+// remote image it has not been allowed to load (spec §6.1).
+@(optimization_mode = "favor_size")
+html_remote_offer :: proc(d: ^Document) -> bool {
+	if d == nil || d.kind != .Text || d.md_mode == .Off || doc_reader(d) != .Html || d.html == nil || d.html.shadow == nil {return false}
+	if html_remote_allowed(d.html) {return false}
+	return d.html.sites > 0
+}
+
+// Do what the action `h` says, for the tab `tab`.
+@(optimization_mode = "favor_size")
+html_act_do :: proc(tab: ^Document, h: Md_Link_Hit) {
+	switch h.action {
+	case .None:
+	case .Allow:
+		html_allow(tab)
+	case .Retry:
+		// "Try again" (spec §6.3 item 3): the failure is forgotten, and the relayout
+		// asks again -- exactly one fetch.
+		s := md_pdoc(tab)
+		if r, ok := html_res_of(s, strings.concatenate({"nwt:", h.url[6:]}, context.temp_allocator)); ok {
+			html_net_retry(html_res_fetch(r))
+			g_md_img_gen += 1
+		}
+	}
+}
+
+// The action under a point of the preview pane: md_preview_link_at's own hit,
+// when it is an action. Nothing for a Markdown tab, whose pass is not run.
+@(optimization_mode = "favor_size")
+md_preview_allow_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (Md_Link_Hit, bool) {
+	if doc == nil || doc.html_out == nil {return {}, false}
+	h, ok := md_preview_link_at(gfx, text, doc, px, winw, winh, split_frac, mx, my)
+	return h, ok && h.action != .None
+}
+
+// A click on a placeholder action (spec §6.5), once per frame before the other
+// press handlers. A plain click acts on the RELEASE, and only when the pointer is
+// still on the same action; the press is consumed (and latched) so nothing under
+// it selects or places a caret. A Ctrl+click acts at once and is never followed as
+// a link. `ctrl` is a parameter so the test modes can give it. True when it acted.
+@(optimization_mode = "favor_size")
+html_action_frame :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, split: f32, ctrl: bool) -> bool {
+	if doc == nil {return false}
+	W, H := f32(window.width), f32(window.height)
+	acted := false
+	if window.mouse_pressed {
+		g_html_act = {} // a press starts a new gesture
+		if h, ok := md_preview_allow_at(gfx, text, md_pdoc(doc), px, W, H, split, f32(window.mouse_x), f32(window.mouse_y)); ok {
+			window.mouse_pressed = false
+			if ctrl {
+				html_act_do(doc, h)
+				window.mouse_down = false
+				return true
+			}
+			g_html_act.on, g_html_act.tab = true, doc
+			g_html_act.n = copy(g_html_act.url[:], h.url)
+		}
+	}
+	if g_html_act.on && !window.mouse_down {
+		if g_html_act.tab == doc {
+			if h, ok := md_preview_allow_at(gfx, text, md_pdoc(doc), px, W, H, split, f32(window.mouse_x), f32(window.mouse_y)); ok && h.url == string(g_html_act.url[:g_html_act.n]) {
+				html_act_do(doc, h)
+				acted = true
+			}
+		}
+		g_html_act = {}
+	}
+	return acted
+}
+
+// The reader's work for the frame, at its one merge point (main loop): the
+// Setting mirrored, the downloads merged, the tab's conversion (html_view_frame),
+// and the typing throttle's clock. A drag on a placeholder action holds the swap,
+// as a selection drag does.
+@(optimization_mode = "favor_size")
+html_reader_frame :: proc(app: ^App, doc: ^Document, now: time.Tick, place: ^Html_Place) {
+	if g_html_load != app.settings.html_remote_images {
+		g_html_load = app.settings.html_remote_images
+		g_md_img_gen += 1 // every open tab's placeholders, at once
+	}
+	g_html_now_ms = html_ms(now)
+	html_net_merge()
+	if g_html_act.on {place.hold = true}
+	html_view_frame(doc, now, place)
+	if doc == nil || doc.html == nil {return}
+	v := doc.html
+	if v.seen_due > 0 && g_html_now_ms >= v.seen_due {
+		g_md_img_gen += 1
+		v.seen_due = 0
+	}
+	if v.seen_due == 0 {
+		ms, ok := base.html_seen_wait_ms(&v.seen, g_html_now_ms)
+		v.seen_due = g_html_now_ms + max(ms, 1) if ok else -1
+	}
 }
 
 when NEWTPAD_TESTS {
@@ -657,7 +919,7 @@ when NEWTPAD_TESTS {
 			html_out_free(out)
 			return false
 		}
-		html_view_swap(doc, out, {rev = doc.revision})
+		html_view_swap(doc, out, {rev = doc.revision, at = time.tick_now()})
 		if doc.html != nil {doc.html.since_built, doc.html.since_job = {}, {}}
 		return true
 	}
