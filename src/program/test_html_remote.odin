@@ -639,8 +639,8 @@ when NEWTPAD_TESTS {
 		all_act := len(acts) == 5
 		for x in acts {all_act = all_act && x == WANT_ACT}
 		hr_chk(bad, all_act && imgs == 0, fmt.tprintf("each of the 5 images is a placeholder with ONE action, %q (%v, %d images)", WANT_ACT, acts, imgs))
-		hr_chk(bad, strings.contains(notes, "Image from img.example.com: a. ") && strings.contains(notes, "Image from cdn.example.org: c. "), "its text: alt and host (\"Image from img.example.com: a. \")")
-		hr_chk(bad, strings.contains(notes, "Image from xn--bcher-kva.example: i. ") && !strings.contains(notes, "bücher"), "an IDN host is shown as punycode (xn--bcher-kva.example), never as Unicode")
+		hr_chk(bad, strings.contains(notes, "Image from img.example.com: a \n") && strings.contains(notes, "Image from cdn.example.org: c \n"), "its text: host and alt, \"Image from img.example.com: a\" (spec §6.4)")
+		hr_chk(bad, strings.contains(notes, "Image from xn--bcher-kva.example: i \n") && !strings.contains(notes, "bücher"), "an IDN host is shown as punycode (xn--bcher-kva.example), never as Unicode")
 		hr_chk(bad, html_remote_offer(tab), "the palette offers Show Images from the Internet on this tab")
 
 		fmt.println("-- T8: allowed: one fetch per URL, the raw URL on the wire --")
@@ -783,6 +783,7 @@ when NEWTPAD_TESTS {
 		for ft in File_Type {
 			for mode in Md_Mode {
 				tab := ht_tab(HR_PAGE, "C:\\nowhere\\dark.html")
+				tab.modified = false // as opened from disk: a reader would fetch at once
 				doc_type_set(tab, ft, .User)
 				tab.md_mode = mode
 				for _ in 0 ..< 3 {

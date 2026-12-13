@@ -772,7 +772,7 @@ html_remote_embed :: proc(e: ^Md_Layout, doc: ^Document, r: ^base.Html_Res, idx,
 	v := tab.html if tab != nil else nil
 	if v == nil || !html_remote_allowed(v) {
 		n := v.sites if v != nil else 1
-		return tp("Image from ", host, ": ", name, ". "), fmt.tprintf("Show all images from the internet in this file (%d site%s)", n, "" if n == 1 else "s"), tp("allow:", idx), nil
+		return tp("Image from ", host, ": ", name, " "), fmt.tprintf("Show all images from the internet in this file (%d site%s)", n, "" if n == 1 else "s"), tp("allow:", idx), nil
 	}
 	url := html_res_fetch(r)
 	if !base.html_seen_ok(&v.seen, html_net_hash(url), g_html_now_ms) {return tp("Loading image from ", host, "…"), "", "", nil}
