@@ -65,6 +65,7 @@ Md_Img_Job :: struct {
 	key:     string, // OWNED by the job until posted back
 	path:    string, // OWNED: the file to read; "" for a bytes job
 	data:    string, // OWNED: a `data:` url; "" for a file job
+	raw:     []u8, // OWNED: downloaded bytes (the HTML reader's remote image), still encoded
 	formats: plat.Image_Formats,
 }
 
@@ -119,7 +120,10 @@ md_img_worker :: proc(_: ^thread.Thread) {
 		res := Md_Img_Result{key = job.key, state = .Failed}
 		data: []u8
 		got := false
-		if job.path == "" {
+		if job.raw != nil {
+			// Downloaded bytes (html_net): decoded as they are, nothing is read.
+			data, got = job.raw, true
+		} else if job.path == "" {
 			// A bytes job: nothing is read, from disk or anywhere else.
 			data, got = base.html_data_url_bytes(job.data)
 			delete(job.data)
@@ -214,6 +218,17 @@ md_img_request :: proc(doc: ^Document, abs: string, formats: plat.Image_Formats 
 md_img_request_data :: proc(doc: ^Document, key, url: string) -> ^Md_Img {
 	if e := md_img_hit(key); e != nil {return e}
 	return md_img_queue(doc, key, Md_Img_Job{data = strings.clone(url), formats = plat.IMAGE_FORMATS_READER})
+}
+
+// The HTML reader's remote image, downloaded (html_net.odin): a bytes job over a
+// COPY of `bytes` (the download cache may evict its own before the worker runs),
+// held to the reader's formats. Nothing is read, nothing is fetched here.
+@(optimization_mode = "favor_size")
+md_img_request_bytes :: proc(doc: ^Document, key: string, bytes: []u8) -> ^Md_Img {
+	if e := md_img_hit(key); e != nil {return e}
+	raw := make([]u8, len(bytes))
+	copy(raw, bytes)
+	return md_img_queue(doc, key, Md_Img_Job{raw = raw, formats = plat.IMAGE_FORMATS_READER})
 }
 
 // The reader's cache key for a local file: `|` is not a path character, so no
