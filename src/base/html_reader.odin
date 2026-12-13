@@ -178,9 +178,11 @@ html_out_destroy :: proc(o: ^Html_Out) {
 	for f in o.fences {str_free(f.info)}
 	dyn_free(&o.fences)
 	str_free(o.title)
-	dyn_free(&o.intent)
-	dyn_free(&o.intent_runs)
-	dyn_free(&o.intent_text)
+	when HTML_INTENT {
+		dyn_free(&o.intent)
+		dyn_free(&o.intent_runs)
+		dyn_free(&o.intent_text)
+	}
 	o^ = {}
 }
 
@@ -933,7 +935,7 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 		put(em.buf, s)
 	case .Link:
 		buf_byte(em.buf, '[')
-		for b in transmute([]u8)s {buf_byte(em.buf, 0x02 if b == '|' && em.tbl != nil else b)}
+		put_raw_pipe(em, s)
 		if c.inl.link >= 0 {
 			put(em.buf, "](nwt:")
 			put_int(em.buf, int(c.inl.link))
@@ -956,7 +958,7 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 		pad := s[0] == '`' || s[len(s) - 1] == '`'
 		for _ in 0 ..< k {buf_byte(em.buf, '`')}
 		if pad {buf_byte(em.buf, ' ')}
-		for b in transmute([]u8)s {buf_byte(em.buf, 0x02 if b == '|' && em.tbl != nil else b)}
+		put_raw_pipe(em, s)
 		if pad {buf_byte(em.buf, ' ')}
 		for _ in 0 ..< k {buf_byte(em.buf, '`')}
 		st += {.Code}
@@ -972,6 +974,16 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 		if space {intent_run(c, " ", space_st)}
 		if kind == .Raw {intent_run(c, "\n", want)} else {intent_run(c, s, st)}
 	}
+}
+
+// A link label or code span, verbatim; in a cell buffer each `|` becomes the
+// 0x02 marker (data table: `\|`; layout: `|`).
+@(private = "file")
+@(optimization_mode = "favor_size")
+put_raw_pipe :: proc(em: ^Html_Em, s: string) {
+	start := len(em.buf)
+	buf_str(em.buf, s)
+	if em.tbl != nil {for &b in em.buf[start:] {if b == '|' {b = 0x02}}}
 }
 
 // The label and code buffers are moved out BEFORE em_piece runs: em_piece can
