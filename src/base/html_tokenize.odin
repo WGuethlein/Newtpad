@@ -260,6 +260,7 @@ put_rune :: proc(b: ^[dynamic]u8, r: rune) {
 // Copy one source character at the cursor into `b`, normalised: CR/CRLF -> LF,
 // C0 controls other than TAB/LF/FF and invalid UTF-8 -> U+FFFD. Advances.
 @(private = "file")
+@(optimization_mode = "favor_size")
 put_char :: proc(t: ^Html_Tokenizer, b: ^[dynamic]u8) {
 	r := &t.inp
 	c := r.buf[r.p]
