@@ -228,9 +228,10 @@ when NEWTPAD_TESTS {
 	md_img_test_reads: int // atomic: files the worker read (htmlimagetest: a data: image reads none)
 	// trusttest's network read: while set, a NETWORK job calls this instead of the
 	// file system (nothing is opened), and md_img_test_net_reads counts the calls.
-	// It may sleep, to stand for a dropped share. nil outside the tests and a
-	// driven instance (drive.odin's fake share).
-	md_img_net_fake: proc(path: string) -> (data: []u8, ok: bool)
+	// It may sleep, to stand for a dropped share. `err` is the Win32 error a real
+	// stat would give (0 on success): only a network one marks the server down.
+	// nil outside the tests and a driven instance (drive.odin's fake share).
+	md_img_net_fake: proc(path: string) -> (data: []u8, ok: bool, err: u32)
 	md_img_test_net_reads: int // atomic
 }
 
@@ -270,12 +271,13 @@ md_img_worker :: proc(t: ^thread.Thread) {
 		} else {
 			read := true
 			faked := false
+			err: u32 // the stat's Win32 error: a network one marks the server down
 			when NEWTPAD_TESTS {
 				if q.net && md_img_net_fake != nil {
 					faked = true
 					read = false
 					sync.atomic_add(&md_img_test_net_reads, 1)
-					data, got = md_img_net_fake(job.path)
+					data, got, err = md_img_net_fake(job.path)
 					res.state = .Ready if got else .Missing
 				}
 				// (`file`, not `job.path`, in the has_prefix: filetypeseamtest reads a
@@ -287,7 +289,7 @@ md_img_worker :: proc(t: ^thread.Thread) {
 				}
 			}
 			st: plat.File_Stamp
-			if read {st = plat.file_stamp(job.path)}
+			if read {st, err = plat.file_stamp_err(job.path)}
 			switch {
 			case faked:
 			case !read || !st.ok:
@@ -299,8 +301,10 @@ md_img_worker :: proc(t: ^thread.Thread) {
 				data, got = plat.file_read_all(job.path)
 				if !got {res.state = .Missing}
 			}
-			// A network read that failed: the server is down for MD_NET_DOWN.
-			if q.net && res.state == .Missing {md_net_mark_down(host)}
+			// The SERVER failed (not one file): it is down for MD_NET_DOWN. A missing
+			// file on a live server is only that picture's "could not be found"; a
+			// typo must not take the server's other pictures with it (§6ey review).
+			if q.net && res.state == .Missing && plat.file_error_is_network(err) {md_net_mark_down(host)}
 			delete(job.path)
 		}
 		if got {

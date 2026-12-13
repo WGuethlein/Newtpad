@@ -410,15 +410,18 @@ when NEWTPAD_TESTS {
 	}
 
 	// The driven share: any file on a server under `.test` answers with the fixture
-	// PNG; anything else is "not there". Recorded as a network event, so a test
-	// counts what reached the share. Called on the network image worker.
-	drive_fake_share :: proc(path: string) -> (data: []u8, ok: bool) {
+	// PNG; any other server is "not there" (ERROR_BAD_NETPATH). Recorded as a
+	// network event, so a test counts what reached the share. Called on the network
+	// image worker.
+	drive_fake_share :: proc(path: string) -> (data: []u8, ok: bool, err: u32) {
 		buf: [plat.SERVER_BUF]u8
 		host, _ := plat.path_net_server(path, buf[:])
 		if strings.has_suffix(host, ".test") {
 			data = make([]u8, len(DRIVE_FAKE_PNG))
 			copy(data, DRIVE_FAKE_PNG)
 			ok = true
+		} else {
+			err = 53 // ERROR_BAD_NETPATH
 		}
 		plat.drive_event(.Network, "share_fake", path, "fixture" if ok else "refused")
 		return
