@@ -85,6 +85,16 @@ g_md_img_q: struct {
 	inflight: int,
 }
 
+when NEWTPAD_TESTS {
+	// mdimagetest's view of the read. While md_img_test_root is set, the worker
+	// touches only keys under it: any other key that reaches the read is counted
+	// in md_img_test_foreign and NOT touched (the job posts Missing). So the test
+	// counts what got past the door without a non-local path ever being opened --
+	// even with the door in md_img_request sabotaged. Empty outside that test.
+	md_img_test_root: string
+	md_img_test_foreign: int // atomic: written on the worker thread
+}
+
 @(private = "file")
 md_img_worker :: proc(_: ^thread.Thread) {
 	for {
@@ -98,9 +108,17 @@ md_img_worker :: proc(_: ^thread.Thread) {
 		sync.mutex_unlock(&g_md_img_q.mu)
 
 		res := Md_Img_Result{key = job.key, state = .Failed}
-		st := plat.file_stamp(job.key)
+		read := true
+		when NEWTPAD_TESTS {
+			if md_img_test_root != "" && !strings.has_prefix(job.key, md_img_test_root) {
+				read = false
+				sync.atomic_add(&md_img_test_foreign, 1)
+			}
+		}
+		st: plat.File_Stamp
+		if read {st = plat.file_stamp(job.key)}
 		switch {
-		case !st.ok:
+		case !read || !st.ok:
 			res.state = .Missing
 		case st.size > MD_IMG_FILE_CAP:
 			res.state = .Too_Large
@@ -142,6 +160,16 @@ md_img_request :: proc(doc: ^Document, abs: string) -> ^Md_Img {
 		return &g_md_imgs[i]
 	}
 	if len(g_md_imgs) >= MD_IMG_MAX_ENTRIES {md_img_evict_one(-1)}
+	// THE DOOR (HANDOFF §6eu): a path from the document's text that may not be
+	// read without a user action -- UNC, device, a mapped network drive -- is never
+	// queued. Opening `\\host\share\x.png` starts an SMB session that sends the
+	// user's NTLM credentials to `host`, on a file that was only previewed. It is
+	// an entry in the Missing state at once, so the block shows the same
+	// "could not be found" notice as a file that is not there.
+	if !plat.path_auto_readable(abs) {
+		append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = rawptr(doc), state = .Missing, used = g_md_img_tick})
+		return &g_md_imgs[len(g_md_imgs) - 1]
+	}
 	append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = rawptr(doc), state = .Pending, used = g_md_img_tick})
 	if g_md_img_q.th == nil {
 		g_md_img_q.th = thread.create(md_img_worker)

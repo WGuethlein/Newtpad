@@ -812,10 +812,12 @@ when NEWTPAD_TESTS {
 // Stat a resolved absolute path, or refuse it because reaching the filesystem
 // for it could block this thread for minutes. The single door: every stat on the
 // resolution path goes through here, so the guard cannot be forgotten by one
-// branch. See plat.path_is_local and rule 3 in this file's header.
+// branch. See plat.path_is_local and rule 3 in this file's header. It asks
+// plat.path_auto_readable, the stricter question (HANDOFF §6eu): a decoration is
+// not a user action, so a device path or a DOS device name is refused too.
 @(private = "file")
 link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
-	if !plat.path_is_local(abs) {return false, false}
+	if !plat.path_auto_readable(abs) {return false, false}
 	when NEWTPAD_TESTS {
 		link_stat_count += 1
 	}
