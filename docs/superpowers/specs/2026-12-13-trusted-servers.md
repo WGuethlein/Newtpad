@@ -132,9 +132,8 @@ All of them meet in `link_follow`; the decision is `link_net_route` there.
 **The question** (kind `Open_Network`, oracle `confirm_network`):
 
 - Title: **Open a link to {server}?** (the server is the name elided first)
-- Body: *{server} is another computer. To open the link, Windows sends it your sign-in. Open the
-  link only if you trust this computer. If you select Always open, Newtpad also shows pictures
-  from {server} with no question.* (Sentence two added after the review, HANDOFF §6ey.)
+- Body: *To open the link, Windows sends your sign-in to {server}. If you select Always open, pictures from it also show with no question. Open it only if you trust this computer.*
+  (Changed after the review, HANDOFF §6ey: it says what Always does to pictures, in three lines.)
 - Buttons: **Open** · **Always open from {server}** · **Cancel**. Default and Esc: **Cancel**.
   Open and Always answer only to Alt+O / Alt+A (they send the sign-in), or Tab/arrows then
   Enter/Space, or a click; the 250 ms + key-up guard applies as to every question.

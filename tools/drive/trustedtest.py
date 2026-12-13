@@ -124,8 +124,8 @@ def main():
             check(q.get("title") == "Open a link to evil.invalid?", "its title names the server (%r)" % q.get("title"))
             check(q.get("buttons") == ["Open", "Always open from evil.invalid", "Cancel"], "its buttons (%r)" % q.get("buttons"))
             check(q.get("default") == 2, "Cancel is the default (%r)" % q.get("default"))
-            check("sends it your sign-in" in q.get("body", ""), "its body says what Windows sends (%r)" % q.get("body"))
-            check("Always open, Newtpad also shows pictures from evil.invalid with no question" in q.get("body", ""),
+            check("Windows sends your sign-in to evil.invalid" in q.get("body", ""), "its body says what Windows sends (%r)" % q.get("body"))
+            check("If you select Always open, pictures from it also show with no question." in q.get("body", ""),
                   "its body says Always also shows that computer's pictures (%r)" % q.get("body"))
         check(not R.shell, "nothing is opened while it shows (%r)" % R.shell)
         R.send("clock", advance_ms=300)

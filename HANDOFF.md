@@ -15679,9 +15679,8 @@ still a reveal in Explorer, not a tab (a tab would read it on the UI thread): ow
 
 ### The question
 
-Title: "Open a link to {server}?" (the server elides like a file name). Body: "{server} is another
-computer. To open the link, Windows sends it your sign-in. Open the link only if you trust this
-computer. If you select Always open, Newtpad also shows pictures from {server} with no question."
+Title: "Open a link to {server}?" (the server elides like a file name). Body (after the review; it must fit the dialog's three lines):
+"To open the link, Windows sends your sign-in to {server}. If you select Always open, pictures from it also show with no question. Open it only if you trust this computer."
 Buttons: "Open" (Alt+O), "Always open from {server}" (Alt+A), "Cancel" (focus, Esc).
 Open and Always are marked destructive: their letter needs Alt and Enter reaches them only once
 focused. Oracle `confirm_network` = cancel / open / always / hold. The payload is POD (the tab by
@@ -15785,7 +15784,9 @@ An independent review of the branch returned REVISE. Fixed on the same branch:
    `base.zone_lookup_url` and `zone_url_test.odin` pins `\\host\newtpad\zone` for a plain
    host, an IPv4 address, punycode and `_`, and "" (no lookup) for anything not in normal form.
 4. **"Always open" also loads that computer's pictures with no click**: the body now says so
-   (above).
+   (above). The first try added a fourth sentence and the dialog (three body lines,
+   `ui.QUESTION_LINES_MAX`) cut it with an ellipsis on the board; the body was made shorter
+   instead of changing the dialog.
 5. **Zone-cache eviction dropped in-flight answers** with more than 64 servers in view. An entry
    whose lookup is in flight is not evicted; when all 64 are in flight, the new server stays
    Pending (refused) with no lookup. Small change; no dedicated test (it needs 65 fake servers in

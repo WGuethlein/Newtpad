@@ -384,7 +384,7 @@ when NEWTPAD_TESTS {
 			if asked {
 				v := question_view(&a, &a.question.queue[0])
 				tt_chk(&bad, v.title == "Open a link to evil.invalid?" && v.labels[1] == "Always open from evil.invalid" && v.focus == 2 && v.destructive[0] && v.destructive[1], fmt.tprintf("the question names the server; Cancel has focus (%q, %q, focus %d)", v.title, v.labels[1], v.focus))
-				tt_chk(&bad, strings.has_suffix(v.body, "If you select Always open, Newtpad also shows pictures from evil.invalid with no question."), fmt.tprintf("the body says Always also shows its pictures (%q)", v.body))
+				tt_chk(&bad, v.body == "To open the link, Windows sends your sign-in to evil.invalid. If you select Always open, pictures from it also show with no question. Open it only if you trust this computer.", fmt.tprintf("the body says Always also shows its pictures (%q)", v.body))
 				link_follow(&a, nil, nil, d, ev, le)
 				tt_chk(&bad, len(a.question.queue) == 1, "a second click while it is open asks nothing more")
 				q := a.question.queue[0]
