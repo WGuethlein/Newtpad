@@ -80,6 +80,11 @@ html_conv_lists :: proc(t: ^testing.T) {
 	expect_md(t, "<ul><li></li><li>x</ul>", "- \n\n- x\n")
 	expect_md(t, "<ul><li><input type=checkbox checked> done<li><input type=CHECKBOX> todo</ul>", "- [x] done\n\n- [ ] todo\n")
 	expect_md(t, "<ol><li><p>a</p><p>b</p></ol>", "1. a\n\n   b\n")
+	// A quote that starts an item goes on the line after the marker (T9): the
+	// preview draws `7. > q` as the quote with no `7.`. Sabotage: a quote shares
+	// the marker line again (only after a task box, as before T9).
+	expect_md(t, "<ol start=7><li><blockquote><p>q</p></blockquote><li>n</ol>", "7. \n   > q\n\n8. n\n")
+	expect_md(t, "<ul><li><input type=checkbox><blockquote>q</blockquote></ul>", "- [ ] \n  > q\n")
 }
 
 // 4. <p> closed by a block. Sabotage: no implied </p>.
@@ -294,7 +299,17 @@ html_conv_links :: proc(t: ^testing.T) {
 	}
 	html_out_destroy(&o)
 	expect_md(t, "<a href=x>a [b] c</a>", "[a [b](nwt:0)\\] [c](nwt:0)\n")
-	expect_md(t, "<a href=x>a<a href=y>b</a>", "[a](nwt:0)[b](nwt:1)\n") // <a> closes an open <a>
+	expect_md(t, "<a href=x>a<a href=y>b</a>", "[a](nwt:0) [b](nwt:1)\n") // <a> closes an open <a>
+	// Links that touch are two words; text that touches a link is not split (T9).
+	// Sabotage: no space between touching links -> "[Features](nwt:0)[Pricing](nwt:1)".
+	// A permalink mark after a heading is dropped; the same mark to a URL, or a
+	// fragment link with words, is kept (T9). Sabotage: keep the mark.
+	expect_md(t, "<h2 id=s>Setup<a class=headerlink href=\"#s\">¶</a></h2><p>x <a href=#s>#</a> y <a href=#s>see setup</a> <a href=u>¶</a></p>", "## Setup\n\nx y [see setup](#s) [¶](nwt:0)\n")
+	expect_md(t, "<nav><a href=f>Features</a><a href=p>Pricing</a><a href=b>Blog</a></nav>", "[Features](nwt:0) [Pricing](nwt:1) [Blog](nwt:2)\n")
+	expect_md(t, "<p><a href=x>one</a>, <a href=y>two</a>. <a href=z>three</a>s</p>", "[one](nwt:0)\\, [two](nwt:1)\\. [three](nwt:2)s\n")
+	// A button is a box: its label does not run into its neighbours. Sabotage: no
+	// space at a button's edges -> "AcceptReject".
+	expect_md(t, "<p>Cookies.<button>Accept</button><button>Reject</button>Thanks</p>", "Cookies\\. Accept Reject Thanks\n")
 	expect_md(t, "<b><a href=x>bold link</a></b>", "**[bold link](nwt:0)**\n")
 	expect_md(t, "<a href=x><h3>Title</h3><p>desc</p></a>", "### [Title](nwt:0)\n\n[desc](nwt:0)\n")
 	expect_md(t, "<a href='file://host/x'>unc</a> <a href='%5C%5Cs%5Cx'>unc2</a> <a href='data:text/html,x'>d</a>", "unc unc2 d\n")

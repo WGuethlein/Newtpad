@@ -486,6 +486,7 @@ Html_Blk :: enum u8 {
 @(private = "file")
 Html_Em :: struct {
 	buf:          ^[dynamic]u8,
+	link_end:     int, // len(buf) just after a link was written (two links that touch)
 	tbl:          ^Html_Table, // nil at the top level
 	cont:         [HTML_MAX_NEST]Html_Cont,
 	ncont:        int,
@@ -746,13 +747,13 @@ em_line_len :: #force_inline proc(em: ^Html_Em) -> int {return len(em.buf) - em.
 em_open_line :: proc(em: ^Html_Em) {
 	em.line_start = len(em.buf)
 	em.marker_line = false
-	box := false
 	for k in 0 ..< em.ncont {
 		ct := &em.cont[k]
 		// Two markers on one line (`- - ` is a rule to the preview), or a quote
-		// after a task box (`- [ ] > q` is text): the line ends at the first
-		// marker and the rest go on the next.
-		if em.marker_line && (ct.first || (ct.quote && box)) {
+		// after an item's marker (`- [ ] > q` is text, and `1. > q` draws the
+		// quote with no `1.`): the line ends at the first marker and the rest go
+		// on the next.
+		if em.marker_line && (ct.first || ct.quote) {
 			buf_byte(em.buf, '\n')
 			em_open_line(em)
 			return
@@ -761,7 +762,6 @@ em_open_line :: proc(em: ^Html_Em) {
 		case ct.quote:
 			put(em.buf, "> ")
 		case ct.first:
-			box = ct.mlen >= 4 && ct.marker[ct.mlen - 2] == ']'
 			buf_str(em.buf, string(ct.marker[:ct.mlen]))
 			ct.first = false
 			em.marker_line = true
@@ -1085,6 +1085,7 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 			put(em.buf, c.inl.frag)
 		}
 		buf_byte(em.buf, ')')
+		em.link_end = len(em.buf)
 		c.inl.link_wrote = true
 		st += {.Link}
 	case .Code:
@@ -2239,6 +2240,16 @@ on_img :: proc(c: ^Html_Conv) {
 link_close :: proc(c: ^Html_Conv) {
 	if c.inl.link == -1 {return}
 	em := cur_em(c)
+	// A permalink mark (`<a class="headerlink" href="#x">¶</a>`, what doc tools
+	// put after each heading) is a widget for a browser's hover, not text: the
+	// reader drops it. The heading keeps its anchor.
+	if c.inl.link == -2 {
+		switch string(em.label[:]) {
+		case "¶", "#", "§", "🔗":
+			clear(&em.label)
+			em.label_space = false
+		}
+	}
 	if len(em.label) > 0 {em_flush_label(c, em)}
 	if !c.inl.link_wrote && len(c.inl.fallback) > 0 {
 		// An image-only link: a one-line link paragraph under the image, labelled
@@ -2365,6 +2376,9 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 		inc(fmt_counter(c, tag))
 		return
 	case .Inline:
+		// A button is a box of its own: its label never runs into the text or the
+		// next button around it (`<button>Accept</button><button>Reject</button>`).
+		if tag == .Button {cur_em(c).space = true}
 		return
 	case .Block, .Special:
 	}
@@ -2376,6 +2390,9 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 		return
 	case .A:
 		link_close(c)
+		// Two links with nothing between (a minified nav, `<a>x</a><a>y</a>`) are
+		// two words to a reader: with no CSS to space them they read "xy".
+		if em := cur_em(c); em.link_end > 0 && em.link_end == len(em.buf) {em.space = true}
 		if .Name in tok.has {anchor(c, tok.attrs[.Name], true)}
 		if .Href in tok.has {
 			c.inl.link, c.inl.frag = link_target(c, tok.attrs[.Href])
@@ -2534,6 +2551,7 @@ on_end :: #force_no_inline proc(c: ^Html_Conv) {
 		}
 		return
 	case .Inline, .Void, .Drop:
+		if tag == .Button {cur_em(c).space = true}
 		return
 	case .Block, .Special:
 	}
