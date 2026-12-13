@@ -59392,6 +59392,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "htmlimagetest" {
 			return mode_done("htmlimagetest", html_image_test_run())
 		}
+		// T6: the worker path -- the first-open prefix, the debounce, the cancel, the
+		// swap's rules (drag, menu gen, place), the session restore, the lifetime with
+		// a job in flight; and its budgets (timings gated in an optimized build).
+		if os.args[1] == "htmlswaptest" {
+			return mode_done("htmlswaptest", html_swap_test_run())
+		}
+		if os.args[1] == "htmlperftest" {
+			return mode_done("htmlperftest", html_perf_test_run())
+		}
 
 		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
 		// draw, gutter, hit-test, caret and selection from one row walk.

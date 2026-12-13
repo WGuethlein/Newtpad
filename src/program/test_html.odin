@@ -353,7 +353,7 @@ when NEWTPAD_TESTS {
 				fmt.sbprintf(&msb, "block %d\n\n", k)
 			}
 			md := strings.to_string(msb)
-			html_view_swap(tab, ht_out(md, pairs[:]))
+			html_view_swap(tab, ht_out(md, pairs[:]), {rev = tab.revision})
 			s := tab.html.shadow
 			blk := strings.index(md, "block 50")
 			c, cok := md_scroll_ctx(&h.gfx, &h.text, md_pdoc(tab), px, W, H, SPLIT)
@@ -932,7 +932,7 @@ when NEWTPAD_TESTS {
 			// H6 never treats a destination that is not `nwt:N` as a path.
 			tab := ht_tab("<p>x</p>", at(dir, "raw.html"))
 			tab.md_mode = .Preview
-			html_view_swap(tab, ht_out("![x](\\\\.\\pipe\\newtpad-htmlimagetest)\n"))
+			html_view_swap(tab, ht_out("![x](\\\\.\\pipe\\newtpad-htmlimagetest)\n"), {rev = tab.revision})
 			f0 := sync.atomic_load(&md_img_test_foreign)
 			l := md_layout_ensure_for_test(&h.gfx, &h.text, tab.html.shadow, &m, 0, 700)
 			q := md_images_pending()
@@ -1526,6 +1526,591 @@ when NEWTPAD_TESTS {
 			ht_chk(&bad, msg == "", fmt.tprintf("%s (%.1f MB, %.0f ms)%s%s", cs.name, f64(len(cs.src)) / (1 << 20), ms, ": " if msg != "" else "", msg))
 			delete(cs.src)
 			free_all(context.temp_allocator)
+		}
+		return bad
+	}
+
+	// --- T6: the worker path (htmlswaptest, htmlperftest) ----------------------------
+
+	@(private = "file")
+	HT_LONG :: "with enough words in it that each paragraph is longer than the converter's map gap, so every block of this page has a pair of its own in the source map and a swap lands on it exactly, never on an earlier block that shares a pair with it; the point of the fixture is the place rules, not the map"
+
+	// A page of `n` paragraphs, a heading every ten, one element a line. Heap: the
+	// caller deletes it.
+	@(private = "file")
+	ht_page :: proc(n: int) -> string {
+		sb := strings.builder_make()
+		strings.write_string(&sb, "<html><body>\n")
+		for k in 0 ..< n {
+			if k % 10 == 0 {fmt.sbprintf(&sb, "<h2>Section %d</h2>\n", k / 10)}
+			fmt.sbprintf(&sb, "<p>paragraph %d %s</p>\n", k, HT_LONG)
+		}
+		strings.write_string(&sb, "</body></html>\n")
+		return strings.to_string(sb)
+	}
+
+	@(private = "file")
+	ht_ms :: proc(t: time.Tick, ms: int) -> time.Tick {return time.Tick{_nsec = t._nsec + i64(ms) * 1_000_000}}
+
+	// Wait for the tab's job to return (not to be merged). False on the timeout.
+	@(private = "file")
+	ht_job_wait :: proc(tab: ^Document, secs := 120.0) -> bool {
+		start := time.tick_now()
+		for tab.html != nil && tab.html.job.th != nil && !sync.atomic_load(&tab.html.job.done) {
+			if time.duration_seconds(time.tick_since(start)) > secs {return false}
+			time.sleep(time.Millisecond)
+		}
+		return true
+	}
+
+	// One frame of the main loop's reader work: the merge point, then the sync.
+	@(private = "file")
+	ht_frame :: proc(tab: ^Document, now: time.Tick, p: ^Html_Place) {
+		html_view_frame(tab, now, p)
+		md_preview_follow(p.gfx, p.text, tab, p.px, p.winw, p.winh, p.split)
+		free_all(context.temp_allocator)
+	}
+
+	@(private = "file")
+	ht_gen :: proc(tab: ^Document) -> u64 {return tab.html.gen if tab.html != nil else 0}
+
+	// The shadow's block that starts with `needle` (a paragraph's own text).
+	@(private = "file")
+	ht_block :: proc(tab: ^Document, needle: string) -> int {
+		if tab.html == nil || tab.html.shadow == nil {return -1}
+		return strings.index(string(tab.html.shadow.html_out.md[:]), needle)
+	}
+
+	html_swap_test_run :: proc() -> int {
+		bad := 0
+		// The session section writes the session store: never the real one.
+		if os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
+			fmt.println("htmlswaptest: FAIL -- refusing to run without NEWTPAD_SESSION_DIR")
+			os.exit(2)
+		}
+		was := ht_reader_on(&bad)
+		defer FILE_TYPES[.Html].reader = was
+		W, H :: 1200, 800
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "htmlswaptest") {
+			ht_chk(&bad, false, "an offscreen device came up")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		place := Html_Place{&h.gfx, &h.text, 16, W, H, 0.5}
+		rows := 20
+		outs0 := sync.atomic_load(&html_outs_live)
+		dir := ht_dir("htmlswaptest")
+		defer {os.remove(dir);delete(dir)}
+
+		fmt.println("-- first open: the 64 KB prefix on the main thread, the rest on a worker --")
+		{
+			page := ht_page(400)
+			defer delete(page)
+			tab := ht_tab(page, "C:\\nowhere\\first.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Split
+			// Before the first frame: no shadow, and the preview must not read the tab's
+			// HTML as Markdown (spec §5.4's early-out).
+			_, cok := md_scroll_ctx(&h.gfx, &h.text, md_pdoc(tab), 16, W, H, 0.5)
+			dump := md_dump_for_test(&h.gfx, &h.text, md_pdoc(tab), 16, 40, 960, 40, 760)
+			ht_chk(&bad, md_pdoc(tab) == tab && !cok && len(dump.blocks) == 0, fmt.tprintf("with no shadow yet the pane is empty: no scroll context, %d blocks drawn (the HTML is never drawn as Markdown)", len(dump.blocks)))
+			mc, js := html_main_converts, html_jobs_started
+			t0 := time.tick_now()
+			ht_frame(tab, t0, &place)
+			v := tab.html
+			ht_chk(&bad, v != nil && v.shadow != nil && v.partial, "the first frame shows a shadow, and it is the partial prefix")
+			if v != nil && v.shadow != nil {
+				md := string(v.shadow.html_out.md[:])
+				ht_chk(&bad, strings.has_suffix(strings.trim_right_space(md), base.HTML_NOTICE_PARTIAL), "...ending in \"Reading the rest of the file…\"")
+				ht_chk(&bad, !strings.contains(md, "paragraph 399 ") && strings.contains(md, "paragraph 0 "), "...and holding the start of the page, not its end (the main thread read 64 KB, not 132)")
+			}
+			ht_chk(&bad, html_main_converts == mc + 1 && html_jobs_started == js + 1 && v != nil && v.job.th != nil && v.job.rev == tab.revision, fmt.tprintf("one main-thread conversion, and one job for the whole page at once (%d, %d)", html_main_converts - mc, html_jobs_started - js))
+			g0 := ht_gen(tab)
+			ht_chk(&bad, ht_job_wait(tab), "the job returns")
+			ht_frame(tab, ht_ms(t0, 1), &place)
+			ht_chk(&bad, !v.partial && v.built_rev == tab.revision && ht_gen(tab) == g0 + 1 && ht_block(tab, "paragraph 399 ") > 0, "the next frame swaps the whole page in (not partial, current revision, one gen)")
+			ht_chk(&bad, html_main_converts == mc + 1, fmt.tprintf("...and the main thread converted nothing more (%d main conversions)", html_main_converts - mc))
+			ht_frame(tab, ht_ms(t0, 500), &place)
+			ht_chk(&bad, html_jobs_started == js + 1 && ht_gen(tab) == g0 + 1, "a current shadow starts no job and swaps nothing")
+
+			small := ht_tab("<h1>Small</h1><p>all of it fits the prefix</p>", "C:\\nowhere\\small.html")
+			defer ht_tab_close(small)
+			small.md_mode = .Preview
+			js = html_jobs_started
+			ht_frame(small, t0, &place)
+			ht_chk(&bad, small.html != nil && small.html.shadow != nil && !small.html.partial && small.html.job.th == nil && html_jobs_started == js, "a page under 64 KB is whole after the first frame, and gets no job")
+			plain := ht_tab("# md\n", "C:\\nowhere\\plain.md")
+			defer ht_tab_close(plain)
+			plain.md_mode = .Split
+			ht_frame(plain, t0, &place)
+			ht_chk(&bad, plain.html == nil && !html_unready(plain), "a Markdown tab gets no reader and is never 'unready'")
+		}
+
+		fmt.println("-- the debounce: a job starts 60 ms after the last edit, never per keystroke --")
+		{
+			page := ht_page(60)
+			defer delete(page)
+			tab := ht_tab(page, "C:\\nowhere\\debounce.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Split
+			t0 := time.tick_now()
+			ht_frame(tab, t0, &place)
+			js := html_jobs_started
+			at := strings.index(page, "paragraph 5 ") + 3
+			t := 0
+			for k in 0 ..< 20 {
+				doc_replace_range(tab, at + k, 0, transmute([]u8)string("x"))
+				t = 100 + k * 10
+				ht_frame(tab, ht_ms(t0, t), &place)
+			}
+			ht_chk(&bad, html_jobs_started == js, fmt.tprintf("twenty edits 10 ms apart start no job (%d)", html_jobs_started - js))
+			ht_frame(tab, ht_ms(t0, t + 59), &place)
+			ht_chk(&bad, html_jobs_started == js, "...nor does a frame 59 ms after the last")
+			ht_frame(tab, ht_ms(t0, t + 60), &place)
+			ht_chk(&bad, html_jobs_started == js + 1 && tab.html.job.rev == tab.revision, "...and a frame 60 ms after it starts one job, for the current revision")
+			ms, wok := html_view_wait_ms(tab, ht_ms(t0, t + 60))
+			ht_chk(&bad, wok && ms <= 5, fmt.tprintf("while it runs the frame loop wakes within 5 ms (%d)", ms))
+			ht_job_wait(tab)
+			ht_frame(tab, ht_ms(t0, t + 61), &place)
+			ht_chk(&bad, tab.html.built_rev == tab.revision && strings.contains(string(tab.html.shadow.html_out.md[:]), "parxxxxxxxxxxxxxxxxxxxxagraph 5 "), "the job's result is the edited text, swapped in")
+		}
+
+		fmt.println("-- a newer edit cancels the running job, and the old job really stops --")
+		{
+			page := ht_page(75_000) // ~24 MB
+			defer delete(page)
+			tab := ht_tab(page, "C:\\nowhere\\cancel.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Split
+			t0 := time.tick_now()
+			ht_frame(tab, t0, &place)
+			v := tab.html
+			c0, f0, js := sync.atomic_load(&html_jobs_cancelled), sync.atomic_load(&html_jobs_finished), html_jobs_started
+			g0 := ht_gen(tab)
+			doc_replace_range(tab, 10, 0, transmute([]u8)string("x"))
+			html_view_frame(tab, ht_ms(t0, 1), &place)
+			tc := time.tick_now()
+			ok := ht_job_wait(tab)
+			lat := time.duration_milliseconds(time.tick_since(tc))
+			ht_chk(&bad, ok && v.job.out == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && sync.atomic_load(&html_jobs_finished) == f0, fmt.tprintf("the old job ended CANCELLED: no result, one cancel, no finish (cancelled +%d, finished +%d)", sync.atomic_load(&html_jobs_cancelled) - c0, sync.atomic_load(&html_jobs_finished) - f0))
+			ht_chk(&bad, lat < 100, fmt.tprintf("...within %.1f ms of the edit's frame (a block of work, not the page)", lat))
+			ht_frame(tab, ht_ms(t0, 2), &place)
+			ht_chk(&bad, ht_gen(tab) == g0 && v.partial && html_jobs_started == js, "nothing was swapped, and no job starts inside the debounce")
+			ht_frame(tab, ht_ms(t0, 61), &place)
+			ht_chk(&bad, html_jobs_started == js + 1 && v.job.rev == tab.revision, "after the debounce one new job runs for the new revision")
+			tb := time.tick_now()
+			ht_job_wait(tab)
+			full := time.duration_milliseconds(time.tick_since(tb))
+			ht_frame(tab, ht_ms(t0, 62), &place)
+			ht_chk(&bad, !v.partial && v.built_rev == tab.revision && ht_gen(tab) == g0 + 1 && sync.atomic_load(&html_jobs_finished) == f0 + 1, "...and it lands: one finish, one swap, the whole page")
+			fmt.printfln("       (cancel latency %.1f ms; the whole 24 MB page converts in %.0f ms)", lat, full)
+		}
+
+		fmt.println("-- a swap waits while a preview selection drag is on, then lands --")
+		{
+			page := ht_page(60)
+			defer delete(page)
+			tab := ht_tab(page, "C:\\nowhere\\drag.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Split
+			t0 := time.tick_now()
+			ht_frame(tab, t0, &place)
+			doc_replace_range(tab, strings.index(page, "paragraph 7 "), 0, transmute([]u8)string("Q"))
+			rev1 := tab.revision
+			ht_frame(tab, ht_ms(t0, 10), &place)
+			ht_frame(tab, ht_ms(t0, 70), &place)
+			ht_job_wait(tab)
+			v := tab.html
+			want := v.job.out
+			g0, d0, js := ht_gen(tab), html_swaps_deferred, html_jobs_started
+			v.shadow.md_sel_on, v.shadow.md_sel_drag = true, true
+			ht_frame(tab, ht_ms(t0, 80), &place)
+			ht_chk(&bad, ht_gen(tab) == g0 && html_swaps_deferred == d0 + 1 && v.job.out == want && want != nil, "during the drag the finished result waits: no swap, the result kept")
+			doc_replace_range(tab, strings.index(page, "paragraph 9 "), 0, transmute([]u8)string("R"))
+			ht_frame(tab, ht_ms(t0, 100), &place)
+			ht_frame(tab, ht_ms(t0, 300), &place)
+			ht_chk(&bad, html_jobs_started == js && ht_gen(tab) == g0, "...and a later edit does not restart the job while it waits")
+			v.shadow.md_sel_drag = false
+			ht_frame(tab, ht_ms(t0, 301), &place)
+			ht_chk(&bad, ht_gen(tab) == g0 + 1 && v.shadow.html_out == want && v.built_rev == rev1, "the drag ends: the waiting result lands -- the same Html_Out, from the revision it was converted at")
+			ht_chk(&bad, !v.shadow.md_sel_on, "...and the new shadow has no selection")
+			ht_frame(tab, ht_ms(t0, 400), &place)
+			ht_chk(&bad, html_jobs_started == js + 1, "...and the edit made during the drag gets its own job next")
+			ht_job_wait(tab)
+			ht_frame(tab, ht_ms(t0, 401), &place)
+			ht_chk(&bad, v.built_rev == tab.revision, "...which lands too")
+		}
+
+		fmt.println("-- a context-menu target from before a swap is refused after it --")
+		{
+			page := ht_page(400)
+			defer delete(page)
+			a: App
+			defer app_destroy(&a)
+			tab := ht_tab(page, "C:\\nowhere\\menu.html")
+			a.active = app_add(&a, tab)
+			tab.md_mode = .Split
+			t0 := time.tick_now()
+			ht_frame(tab, t0, &place)
+			s := md_pdoc(tab)
+			s.md_sel_on, s.md_sel_a, s.md_sel_b = true, {block = 0, span = 0, off = 0}, {block = 0, span = 0, off = 3}
+			a.menu.target = {surface = .Preview, doc_gen = tab.gen, epoch = tab.offset_epoch, v = Preview_Target{s.md_sel_a, s.md_sel_b, s.md_sel_on, html_gen(tab)}}
+			ht_chk(&bad, menu_target_valid(&a), "fixture: the target is valid before the swap")
+			ep := tab.offset_epoch
+			ht_job_wait(tab)
+			ht_frame(tab, ht_ms(t0, 1), &place)
+			ht_chk(&bad, tab.offset_epoch == ep && !tab.html.partial, "the whole page swapped in with no edit (the tab's epoch did not move)")
+			ht_chk(&bad, !menu_target_valid(&a), "...and the target from the prefix is refused, by the shadow's gen alone")
+		}
+
+		fmt.println("-- typing in Split keeps the reader's place: block and px --")
+		{
+			page := ht_page(60)
+			defer delete(page)
+			tab := ht_tab(page, "C:\\nowhere\\place.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Split
+			t0 := time.tick_now()
+			ht_frame(tab, t0, &place)
+			s := tab.html.shadow
+			c, cok := md_scroll_ctx(&h.gfx, &h.text, s, 16, W, H, 0.5)
+			b30 := ht_block(tab, "paragraph 30 ")
+			ht_chk(&bad, cok && b30 > 0, "fixture: a scroll context, and paragraph 30's block")
+			if cok {
+				md_preview_scroll(tab, &c, &h.text, {b30, 7}, rows)
+				ht_chk(&bad, s.md_top == Md_Anchor{b30, 7}, "fixture: the reader is 7 px into paragraph 30")
+				// An edit BEFORE the top block: its source offset moves by the edit.
+				doc_replace_range(tab, strings.index(page, "paragraph 5 ") + 3, 0, transmute([]u8)string("ZZ"))
+				ht_frame(tab, ht_ms(t0, 10), &place)
+				ht_frame(tab, ht_ms(t0, 70), &place)
+				ht_job_wait(tab)
+				ht_frame(tab, ht_ms(t0, 71), &place)
+				s2 := tab.html.shadow
+				b30 = ht_block(tab, "paragraph 30 ")
+				ht_chk(&bad, s2 != s && s2.md_top == Md_Anchor{b30, 7}, fmt.tprintf("an edit above it: the new shadow is at paragraph 30, still 7 px in (%v, want block %d)", s2.md_top, b30))
+				// An edit INSIDE the top block, after its start: the block's start is
+				// unchanged, so the px is too.
+				doc_replace_range(tab, strings.index(page, "paragraph 30 ") + 2 + 5, 0, transmute([]u8)string("YY"))
+				ht_frame(tab, ht_ms(t0, 100), &place)
+				ht_frame(tab, ht_ms(t0, 160), &place)
+				ht_job_wait(tab)
+				ht_frame(tab, ht_ms(t0, 161), &place)
+				s3 := tab.html.shadow
+				ht_chk(&bad, s3 != s2 && s3.md_top == Md_Anchor{b30, 7} && strings.contains(string(s3.html_out.md[:]), "paragYYraph 30 "), fmt.tprintf("an edit inside it: still paragraph 30, still 7 px in (%v)", s3.md_top))
+			}
+		}
+
+		fmt.println("-- a session restore of a large tab in Read: the place comes from the editor, not the prefix --")
+		{
+			page := ht_page(400)
+			defer delete(page)
+			p := fmt.aprintf("%s\\restore.html", dir)
+			_ = os.write_entire_file(p, transmute([]u8)page)
+			defer {os.remove(p);delete(p)}
+			saved_top := -1
+			{
+				w: App
+				defer app_destroy(&w)
+				d := new(Document)
+				if !doc_open_into(d, p) {
+					ht_chk(&bad, false, "fixture: the page opens")
+					free(d)
+				} else {
+					w.active = app_add(&w, d)
+					d.md_mode = .Preview
+					t0 := time.tick_now()
+					ht_frame(d, t0, &place)
+					ht_job_wait(d)
+					ht_frame(d, ht_ms(t0, 1), &place)
+					c, cok := md_scroll_ctx(&h.gfx, &h.text, md_pdoc(d), 16, W, H, 0.5)
+					b := ht_block(d, "paragraph 350 ")
+					if cok && b > 0 {md_preview_scroll(d, &c, &h.text, {b, 0}, rows)}
+					saved_top = d.top
+					ht_chk(&bad, cok && saved_top == strings.index(page, "<p>paragraph 350 ") && saved_top > HTML_PREFIX, fmt.tprintf("fixture: scrolling the shadow put the tab's top past the prefix, on paragraph 350's line (%d)", saved_top))
+					ht_chk(&bad, session_save(&w), "the session saves")
+				}
+			}
+			r: App
+			defer app_destroy(&r)
+			ok := session_restore(&r)
+			t := app_active(&r)
+			ht_chk(&bad, ok && t != nil && t.path == p && t.md_mode == .Preview && t.top == saved_top, fmt.tprintf("the restore brings back Read and the top (%v, top %d)", t.md_mode if t != nil else Md_Mode.Off, t.top if t != nil else -1))
+			if t != nil && t.path == p {
+				t0 := time.tick_now()
+				ht_frame(t, t0, &place)
+				ht_chk(&bad, t.html != nil && t.html.partial && t.top == saved_top, "the first frame shows the prefix, and the tab's top is untouched by its clamp")
+				ht_job_wait(t)
+				ht_frame(t, ht_ms(t0, 1), &place)
+				b := ht_block(t, "paragraph 350 ")
+				got := t.html.shadow.md_top if t.html != nil && t.html.shadow != nil else Md_Anchor{}
+				ht_chk(&bad, !t.html.partial && b > 0 && got.block == b, fmt.tprintf("the whole page lands at the restored place: paragraph 350 (%v, want block %d)", got, b))
+			}
+		}
+
+		fmt.println("-- lifetime with a job in flight: close, reload, type change, exit --")
+		{
+			page := ht_page(75_000) // ~24 MB: the job is still running when each step comes
+			defer delete(page)
+			bp := fmt.aprintf("%s\\big.html", dir)
+			_ = os.write_entire_file(bp, transmute([]u8)page)
+			defer {os.remove(bp);delete(bp)}
+			o0 := sync.atomic_load(&html_outs_live)
+			// A close.
+			{
+				tab := ht_tab(page, "C:\\nowhere\\close.html")
+				tab.md_mode = .Split
+				ht_frame(tab, time.tick_now(), &place)
+				c0 := sync.atomic_load(&html_jobs_cancelled)
+				running := tab.html.job.th != nil && !sync.atomic_load(&tab.html.job.done)
+				tc := time.tick_now()
+				ht_tab_close(tab)
+				ms := time.duration_milliseconds(time.tick_since(tc))
+				ht_chk(&bad, running && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && ms < 200, fmt.tprintf("closing the tab cancels and joins its running job in %.1f ms", ms))
+			}
+			// A result that finished but no frame merged.
+			{
+				small := ht_page(400)
+				defer delete(small)
+				tab := ht_tab(small, "C:\\nowhere\\unmerged.html")
+				tab.md_mode = .Split
+				ht_frame(tab, time.tick_now(), &place)
+				ht_job_wait(tab)
+				done := tab.html.job.out != nil
+				ht_tab_close(tab)
+				ht_chk(&bad, done && sync.atomic_load(&html_outs_live) == o0, fmt.tprintf("a finished, unmerged result is freed with the tab (%d Html_Outs live, want %d)", sync.atomic_load(&html_outs_live), o0))
+			}
+			// A reload: doc_reload replaces the Document; the file is over the file
+			// source threshold, so the worker reads it through a held file source.
+			{
+				tab := new(Document)
+				if doc_open_into(tab, bp) {
+					tab.md_mode = .Split
+					ht_chk(&bad, doc_is_file_backed(tab), "fixture: the 24 MB page is read through a file source")
+					ht_frame(tab, time.tick_now(), &place)
+					c0, mc := sync.atomic_load(&html_jobs_cancelled), html_main_converts
+					running := tab.html != nil && tab.html.job.th != nil && !sync.atomic_load(&tab.html.job.done)
+					rok := doc_reload(tab)
+					ht_chk(&bad, running && rok && tab.html == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1, "a reload cancels the job and frees the reader with the old Document")
+					tab.md_mode = .Split
+					ht_frame(tab, time.tick_now(), &place)
+					ht_chk(&bad, tab.html != nil && tab.html.partial && html_main_converts == mc + 1 && tab.html.job.th != nil, "...and the reloaded tab starts over: a prefix and a new job")
+					// A type change away from Html with that job running.
+					c0 = sync.atomic_load(&html_jobs_cancelled)
+					doc_type_set(tab, .Plain, .User)
+					ht_chk(&bad, tab.html == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1, "a type change away from Html cancels the job and frees the reader")
+					doc_close(tab)
+				} else {
+					ht_chk(&bad, false, "fixture: the 24 MB page opens")
+				}
+				free(tab)
+			}
+			// The exit: app_destroy closes every tab; a running job must not hold it.
+			{
+				a: App
+				tab := ht_tab(page, "C:\\nowhere\\exit.html")
+				a.active = app_add(&a, tab)
+				tab.md_mode = .Split
+				ht_frame(tab, time.tick_now(), &place)
+				c0 := sync.atomic_load(&html_jobs_cancelled)
+				running := tab.html.job.th != nil && !sync.atomic_load(&tab.html.job.done)
+				tc := time.tick_now()
+				app_destroy(&a)
+				ms := time.duration_milliseconds(time.tick_since(tc))
+				ht_chk(&bad, running && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && ms < 200, fmt.tprintf("the exit's teardown cancels the running job and is done in %.1f ms", ms))
+			}
+			ht_chk(&bad, sync.atomic_load(&html_outs_live) == o0, fmt.tprintf("every Html_Out allocated in this section was freed (%d live, want %d)", sync.atomic_load(&html_outs_live), o0))
+		}
+		ht_chk(&bad, sync.atomic_load(&html_outs_live) == outs0, fmt.tprintf("every Html_Out of the mode was freed (%d live, want %d)", sync.atomic_load(&html_outs_live), outs0))
+		return bad
+	}
+
+	// --- htmlperftest ---------------------------------------------------------------
+	//
+	// Spec §8.6. The timing budgets are ASSERTED IN AN OPTIMIZED BUILD (`build.bat
+	// release tests`) and only reported in a debug build, as langperftest gates its
+	// byte loops: these are byte loops under Odin's bounds checks, several times
+	// slower in debug, and a gate scaled to that measures the machine. The Read
+	// scroll frame is the exception: it is mdperftest's frame (DirectWrite and D3D
+	// calls, ~1.1x in debug), so it takes mdperftest's gate and its DEBUG_MULT.
+	// The release exe growth (61,440 bytes) is measured by hand, not here.
+
+	html_perf_test_run :: proc() -> int {
+		bad := 0
+		was := ht_reader_on(&bad)
+		defer FILE_TYPES[.Html].reader = was
+		W, H :: 1340, 800
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "htmlperftest") {
+			ht_chk(&bad, false, "an offscreen device came up")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale := g_theme, UI_SCALE
+		g_theme, UI_SCALE = theme_dark(), 1
+		defer {g_theme, UI_SCALE = saved_theme, saved_scale}
+		place := Html_Place{&h.gfx, &h.text, BASE_PX, W, H, 0.5}
+		build := "debug: reported, not gated" if ODIN_DEBUG else "-o:speed"
+		gate :: proc(bad: ^int, what: string, got, budget: f64, unit: string, below := true) {
+			ok := got <= budget if below else got >= budget
+			when ODIN_DEBUG {
+				fmt.printfln("  note %s: %.3f %s (budget %s %.1f %s; debug build, not gated)", what, got, unit, "<=" if below else ">=", budget, unit)
+			} else {
+				ht_chk(bad, ok, fmt.tprintf("%s: %.3f %s (budget %s %.1f %s)", what, got, unit, "<=" if below else ">=", budget, unit))
+			}
+		}
+
+		fmt.printfln("-- the first-open prefix, on the main thread (%s) --", build)
+		{
+			page := ht_page(400)
+			defer delete(page)
+			// 511 open <div> and then unmatched end tags to 64 KB: review #10's input.
+			sb := strings.builder_make()
+			defer strings.builder_destroy(&sb)
+			for _ in 0 ..< 511 {strings.write_string(&sb, "<div>")}
+			for strings.builder_len(sb) < HTML_PREFIX + 1024 {strings.write_string(&sb, "</x>")}
+			names := [2]string{"64 KB of a typical page", "64 KB of unmatched end tags"}
+			for src, k in ([2]string{page, strings.to_string(sb)}) {
+				best := max(f64)
+				for _ in 0 ..< 5 {
+					tab := ht_tab(src, "C:\\nowhere\\perf.html")
+					tab.md_mode = .Split
+					t0 := time.tick_now()
+					html_view_frame(tab, t0, &place)
+					best = min(best, time.duration_milliseconds(time.tick_since(t0)))
+					ht_tab_close(tab)
+					free_all(context.temp_allocator)
+				}
+				gate(&bad, names[k], best, 2, "ms")
+			}
+		}
+
+		// The worker's time from start to done, over a page held in memory.
+		job_ms :: proc(place: ^Html_Place, src: string) -> (ms: f64, out_len: int) {
+			tab := ht_tab(src, "C:\\nowhere\\perf.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Split
+			html_view_frame(tab, time.tick_now(), place)
+			html_job_stop(&tab.html.job) // the first-open job: stopped, so the page is converted once
+			t0 := time.tick_now()
+			html_job_start(tab)
+			for !sync.atomic_load(&tab.html.job.done) {}
+			ms = time.duration_milliseconds(time.tick_since(t0))
+			out_len = len(tab.html.job.out.md) if tab.html.job.out != nil else -1
+			return
+		}
+
+		fmt.printfln("-- the worker (%s) --", build)
+		{
+			page := ht_page(825) // ~256 KB
+			defer delete(page)
+			best := max(f64)
+			for _ in 0 ..< 5 {
+				ms, _ := job_ms(&place, page)
+				best = min(best, ms)
+				free_all(context.temp_allocator)
+			}
+			gate(&bad, fmt.tprintf("a %d KB page, start to done", len(page) / 1024), best, 5, "ms")
+			// 100 MB minified: one line of markup-heavy text, so the shadow stays
+			// under HTML_OUT_CAP and the whole source is converted.
+			UNIT :: "<div class=\"c\"><span>alpha</span> <b>beta</b> <i>gamma</i> <a name=\"\">delta</a></div>"
+			N :: 100 * 1024 * 1024
+			mb := make([]u8, N)
+			defer delete(mb)
+			for i := 0; i < N; i += len(UNIT) {copy(mb[i:], UNIT)}
+			ms, out_len := job_ms(&place, string(mb))
+			ht_chk(&bad, out_len > 0 && out_len < base.HTML_OUT_CAP, fmt.tprintf("fixture: the 100 MB page converts whole (%d MB of shadow)", out_len >> 20))
+			gate(&bad, "100 MB minified, throughput", f64(N) / (1 << 20) / (ms / 1000), 100, "MB/s", below = false)
+			// The same bytes through html_to_md alone, with no view and no thread: says
+			// whether a miss above is the converter's or the job's.
+			{
+				o: base.Html_Out
+				t0 := time.tick_now()
+				base.html_to_md(base.html_source_bytes(&mb), {}, nil, &o)
+				d := time.duration_milliseconds(time.tick_since(t0))
+				base.html_out_destroy(&o)
+				fmt.printfln("  note ...html_to_md alone over the same bytes: %.1f MB/s", f64(N) / (1 << 20) / (d / 1000))
+			}
+			free_all(context.temp_allocator)
+		}
+
+		fmt.printfln("-- typing in Split, wall clock (%s) --", build)
+		{
+			page := ht_page(650) // ~200 KB
+			defer delete(page)
+			tab := ht_tab(page, "C:\\nowhere\\type.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Split
+			html_view_frame(tab, time.tick_now(), &place)
+			ht_job_wait(tab)
+			html_view_frame(tab, time.tick_now(), &place)
+			worst_frame, swap_ms, wall := 0.0, 0.0, 0.0
+			for k in 0 ..< 5 {
+				doc_replace_range(tab, strings.index(page, "paragraph 300 ") + k, 0, transmute([]u8)string("k"))
+				g := tab.html.gen
+				t0 := time.tick_now()
+				for tab.html.built_rev != tab.revision {
+					f0 := time.tick_now()
+					html_view_frame(tab, time.tick_now(), &place)
+					f := time.duration_milliseconds(time.tick_since(f0))
+					if tab.html.gen != g {swap_ms = max(swap_ms, f)} else {worst_frame = max(worst_frame, f)}
+					md_preview_follow(&h.gfx, &h.text, tab, BASE_PX, W, H, 0.5)
+					free_all(context.temp_allocator)
+					if time.duration_seconds(time.tick_since(t0)) > 30 {break}
+					time.sleep(time.Millisecond)
+				}
+				wall = max(wall, time.duration_milliseconds(time.tick_since(t0)))
+			}
+			gate(&bad, "keystroke to preview updated, 200 KB page, worst of 5", wall, 100, "ms")
+			gate(&bad, "main-thread work in a frame that does not swap, worst", worst_frame, 1, "ms")
+			gate(&bad, "the swap frame (constructor + place), worst", swap_ms, 0.5, "ms")
+		}
+
+		fmt.println("-- a Read scroll frame on a converted 10 MB page (mdperftest's frame gate) --")
+		{
+			page := ht_page(31_000) // ~10 MB
+			defer delete(page)
+			tab := ht_tab(page, "C:\\nowhere\\read.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Preview
+			html_view_frame(tab, time.tick_now(), &place)
+			ht_job_wait(tab)
+			html_view_frame(tab, time.tick_now(), &place)
+			s := md_pdoc(tab)
+			x0, x1, ytop, ybot, _ := md_pane_box(tab, W, H, 0.5)
+			c, cok := md_scroll_ctx(&h.gfx, &h.text, s, BASE_PX, W, H, 0.5)
+			ht_chk(&bad, cok && s != tab && !tab.html.partial, "fixture: the whole page's shadow, and a scroll context over it")
+			if cok {
+				notch := md_wheel_px(&c)
+				restart := md_anchor_from_top(&c, s.pt.length / 3)
+				at := restart
+				for _ in 0 ..< 8 {
+					at = md_scroll_px(&c, at, notch)
+					s.md_top = at
+					plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+					markdown_draw(&h.gfx, &h.quads, &h.text, s, BASE_PX, x0, x1, ytop, ybot, at)
+					free_all(context.temp_allocator)
+				}
+				N :: 200
+				total: time.Duration
+				at = restart
+				for _ in 0 ..< N {
+					f0 := time.tick_now()
+					nxt := md_scroll_px(&c, at, notch)
+					at = restart if nxt == at else nxt
+					s.md_top = at
+					plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
+					markdown_draw(&h.gfx, &h.quads, &h.text, s, BASE_PX, x0, x1, ytop, ybot, at)
+					markdown_links(&h.gfx, &h.text, s, BASE_PX, x0, x1, ytop, ybot, at)
+					md_preview_frac(&h.gfx, &h.text, s, BASE_PX, W, H, 0.5)
+					total += time.tick_since(f0)
+					free_all(context.temp_allocator)
+				}
+				DEBUG_MULT :: 1.3
+				frame_gate := 9.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+				mean := time.duration_milliseconds(total) / N
+				ht_chk(&bad, mean <= frame_gate, fmt.tprintf("whole scroll frame %.3f ms, mean of %d (gate %.1f ms, mdperftest's)", mean, N, frame_gate))
+			}
 		}
 		return bad
 	}
