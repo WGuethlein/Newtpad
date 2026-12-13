@@ -2683,7 +2683,7 @@ when NEWTPAD_TESTS {
 		for s in spec {
 			chk(&fail, l[s.role] == hx(s.light) && d[s.role] == hx(s.dark), fmt.tprintf("%v is the spec's #%06X / #%06X", s.role, s.light, s.dark))
 		}
-		chk(&fail, l[.Lift] == hxa(0x3C2C1C12) && d[.Lift] == hxa(0x00000047) && l[.Scrim] == hxa(0x3B2A1A33) && d[.Scrim] == hxa(0x00000080), "Lift and Scrim are the spec's, alpha included")
+		chk(&fail, l[.Lift] == hxa(0x3C2C1C2E) && d[.Lift] == hxa(0x0000008C) && l[.Scrim] == hxa(0x30241845) && d[.Scrim] == hxa(0x000000B3), fmt.tprintf("Lift and Scrim are the owner's D06/D07/D08 values, alpha included (light %v / %v, dark %v / %v)", l[.Lift], l[.Scrim], d[.Lift], d[.Scrim]))
 		chk(&fail, l[.Text_Muted] == hx(HEARTH_QUIET_LIGHT) && d[.Text_Muted] == hx(HEARTH_QUIET_DARK), "the quiet grey is the one HEARTH_QUIET_* token (S1)")
 
 		// 2. Every Hearth role resolves in every built-in: set, and opaque unless

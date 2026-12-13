@@ -490,8 +490,11 @@ theme_dark :: proc() -> Theme {
 		.Find_Match_Current = hx(0xC08A2E),
 		.On_Match_Current = hx(0x1C1B1A), // 5.7
 		.Log_Error_Row   = hx(0x2B201D),
-		.Lift            = hxa(0x00000047),
-		.Scrim           = hxa(0x00000080),
+		// Owner decisions D06 and D07, 2026-12-13 (HANDOFF §6ew): stronger than
+		// the spec's #00000047 / #00000080, which separated a surface from the
+		// dark editor very little.
+		.Lift            = hxa(0x0000008C),
+		.Scrim           = hxa(0x000000B3),
 		// Five hues, one job each (spec §1.3), v0.117.0's values (§1.5): tuned in
 		// HANDOFF §6x, and they measure at or above their old ratios on D's darker
 		// page. Syn_Comment stays clear of Text_Muted (the gutter numbers sit
@@ -578,8 +581,11 @@ theme_light :: proc() -> Theme {
 		.Find_Match_Current = hx(0xE5A245),
 		.On_Match_Current = hx(0x1C1B1A), // 7.9
 		.Log_Error_Row   = hx(0xFBEDE9),
-		.Lift            = hxa(0x3C2C1C12),
-		.Scrim           = hxa(0x3B2A1A33),
+		// Owner decisions D06 and D08, 2026-12-13 (HANDOFF §6ew): the spec's
+		// #3C2C1C12 Lift was almost not visible, and its #3B2A1A33 Scrim hardly
+		// separated the Settings sheet from the editor.
+		.Lift            = hxa(0x3C2C1C2E),
+		.Scrim           = hxa(0x30241845),
 		.Syn_Keyword     = {0.494, 0.306, 0.494, 1}, // #7E4E7E  violet
 		.Syn_String      = {0.231, 0.408, 0.408, 1}, // #3B6868  teal
 		.Syn_Number      = {0.565, 0.416, 0.231, 1}, // #906A3B  amber
