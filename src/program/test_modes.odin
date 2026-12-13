@@ -59379,6 +59379,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "htmlreadertest" {
 			return mode_done("htmlreadertest", html_reader_test_run())
 		}
+		// T4: generated and damaged documents, the preview against the converter's
+		// intent stream (fixed seed), then the hostile corpus.
+		if os.args[1] == "htmlfuzztest" {
+			return mode_done("htmlfuzztest", html_fuzz_test_run())
+		}
 
 		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
 		// draw, gutter, hit-test, caret and selection from one row walk.
