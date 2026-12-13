@@ -891,10 +891,10 @@ link_resolve :: proc(doc: ^Document, text: string, l: Link) -> (t: Link_Target, 
 	// block this thread for the redirector timeout. The click asks or reveals
 	// (link_net_route); nothing here touches the share.
 	hb: [plat.SERVER_BUF]u8
-	if host, net := plat.path_net_server(abs, hb[:]); net {
-		// Ask the zone now (a lookup on the zone worker): the answer is in by the
-		// time the user's Ctrl+click arrives, so an intranet server is not asked about.
-		plat.trust_server_state(host)
+	if _, net := plat.path_net_server(abs, hb[:]); net {
+		// No zone lookup here: this also runs for pictures (md_wiki_abs), and no
+		// picture host may reach MapUrlToZone (§6ey owner decision). The click asks
+		// the zone and waits up to TRUST_CLICK_WAIT for it (link_net_route).
 		return Link_Target{path = abs, line = l.line, col = l.col, net = true}, true
 	}
 	exists, _ := link_stat(abs)

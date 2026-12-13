@@ -69,9 +69,6 @@ Md_Img :: struct {
 	bytes: int, // texture bytes, for the cap
 	used:  u64, // g_md_img_tick when last drawn or laid out
 	net:   bool, // the key names a network path (allowed or not): md_images_trust_changed
-	// Pending with NO job: its server's zone answer was not in yet (Auto_Read
-	// .Pending). md_images_trust_changed drops it when the answer lands.
-	wait_zone: bool,
 }
 
 // A job reads a FILE (path, as the Markdown preview always has) or decodes BYTES
@@ -372,16 +369,14 @@ md_img_request :: proc(doc: ^Document, abs: string, formats: plat.Image_Formats 
 			e.net = true
 			return e
 		}
-	case .Pending:
-		append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Pending, used = g_md_img_tick, net = true, wait_zone = true})
-		return &g_md_imgs[len(g_md_imgs) - 1]
 	case .Refused:
 	}
 	append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Missing, used = g_md_img_tick, net = is_net})
 	return &g_md_imgs[len(g_md_imgs) - 1]
 }
 
-// The safe list, a zone answer or the zone cache changed (trust_frame): a network
+// The safe list changed (trust_frame; a zone answer moves the same gen, but
+// pictures never read the zone): a network
 // picture whose server's allowed-ness no longer matches what the entry holds is
 // dropped, so the next layout asks again -- a removed server's pictures go, a
 // newly allowed one's load. A Missing entry for a server that is down comes back
@@ -390,10 +385,10 @@ md_images_trust_changed :: proc() {
 	dropped := false
 	for i := len(g_md_imgs) - 1; i >= 0; i -= 1 {
 		e := &g_md_imgs[i]
-		if !e.net || (e.state == .Pending && !e.wait_zone) {continue}
+		if !e.net || e.state == .Pending {continue}
 		p := e.key[5:] if strings.has_prefix(e.key, "html|") else e.key
 		allowed := plat.path_auto_read(p) == .Network
-		if e.wait_zone || allowed == (e.state == .Missing) {
+		if allowed == (e.state == .Missing) {
 			md_img_drop(i)
 			dropped = true
 		}

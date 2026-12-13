@@ -351,7 +351,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		if len(servers) == 0 {
 			sm_row(m, "Trusted computers", "None yet. When you open a link to another computer, Newtpad asks first. Choose “Always open from …” to add the computer here.")
 		} else {
-			sm_row(m, "Trusted computers", "Links and pictures on these computers open with no question. Computers that Windows puts in Local intranet or Trusted sites are trusted too.")
+			sm_row(m, "Trusted computers", "Links and pictures on these computers open with no question. Links to computers in Local intranet or Trusted sites also open with no question, but their pictures show only if they are on this list.")
 			for h, i in servers {
 				if i >= TRUSTED_SERVERS_MAX {break}
 				sm_row(m, h)

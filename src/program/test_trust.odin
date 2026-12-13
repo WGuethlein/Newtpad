@@ -121,19 +121,22 @@ when NEWTPAD_TESTS {
 		plat.trust_safe_set(nil)
 		md_net_down_reset()
 
-		fmt.println("-- the producer: an unknown server is Pending until its zone answer lands --")
+		// THE OWNER'S RULE (2026-12-13, §6ey): a picture loads with no click only on
+		// a mapped network drive or a server on the safe list. The zone is never asked
+		// for a picture; it only skips the question on a Ctrl+click.
+		fmt.println("-- pictures never ask the zone; links do --")
 		{
 			p := `\\files.intranet.test\share\x.png`
+			n0 := plat.trust_zone_count()
 			first := plat.path_auto_read(p)
-			tt_chk(&bad, first == .Pending && !plat.path_auto_readable(p), fmt.tprintf("before the answer: %v, not readable", first))
-			tt_chk(&bad, tt_zone_settle("files.intranet.test"), "the zone answer lands within 2 s")
-			tt_chk(&bad, plat.path_auto_read(p) == .Network, fmt.tprintf("after it: %v (want Network)", plat.path_auto_read(p)))
-			for h in ([]string{"evil.invalid", "host.trusted.test", "10.1.2.3", "localhost"}) {
-				buf: [plat.SERVER_BUF]u8
-				_ = plat.path_auto_read(fmt.tprintf(`\\%s\share\x.png`, h))
-				tt_chk(&bad, tt_zone_settle(h), fmt.tprintf("the zone answer for %s lands", h))
-				_ = buf
+			tt_chk(&bad, first == .Refused && !plat.path_auto_readable(p), fmt.tprintf("a picture on an intranet server, not on the list: %v", first))
+			tt_chk(&bad, plat.trust_zone_count() == n0 && plat.trust_zone_of("files.intranet.test") == -2, "...and its zone was never asked")
+			for h in ([]string{"files.intranet.test", "evil.invalid", "host.trusted.test", "10.1.2.3", "localhost"}) {
+				_ = plat.trust_server_state(h) // the link side asks
+				tt_chk(&bad, tt_zone_settle(h), fmt.tprintf("the zone answer for %s lands (a link asked)", h))
 			}
+			tt_chk(&bad, plat.trust_server_state("files.intranet.test") == .Allowed && plat.trust_server_state("host.trusted.test") == .Allowed && plat.trust_server_state("evil.invalid") == .Refused, "for a link: intranet and trusted are allowed, Internet is not")
+			tt_chk(&bad, plat.path_auto_read(p) == .Refused, "with the zone answer in, the picture is still refused")
 		}
 
 		fmt.println("-- the producer, row by row --")
@@ -154,17 +157,18 @@ when NEWTPAD_TESTS {
 			{`\\10.1.2.3\share\x.png`, .Refused},
 			{`\\0x0a010203\share\x.png`, .Refused}, // the same server, another spelling
 			{`\\localhost\c$\x.png`, .Refused},
-			{`M:\x.png`, .Refused},
-			{`m:/x.png`, .Refused},
-			// An allowed server (intranet, trusted, a drive mapped to one).
-			{`\\files.intranet.test\share\x.png`, .Network},
-			{`\\FILES.Intranet.TEST\share\x.png`, .Network},
-			{`//files.intranet.test/share/x.png`, .Network},
-			{`\\?\UNC\files.intranet.test\share\x.png`, .Network},
-			{`\\files.intranet.test@SSL\share\x.png`, .Network},
-			{`\\host.trusted.test\share\x.png`, .Network},
+			// A server the zone allows (intranet, trusted) is NOT enough for a picture.
+			{`\\files.intranet.test\share\x.png`, .Refused},
+			{`\\FILES.Intranet.TEST\share\x.png`, .Refused},
+			{`//files.intranet.test/share/x.png`, .Refused},
+			{`\\?\UNC\files.intranet.test\share\x.png`, .Refused},
+			{`\\files.intranet.test@SSL\share\x.png`, .Refused},
+			{`\\host.trusted.test\share\x.png`, .Refused},
+			// A mapped network drive is: the user mapped it, whatever its server.
 			{`N:\x.png`, .Network},
 			{`n:/dir/x.png`, .Network},
+			{`M:\x.png`, .Network},
+			{`\\?\N:\x.png`, .Network},
 			// Device paths and shapes that are never a server's file, allowed or not.
 			{`\\.\pipe\files.intranet.test`, .Refused},
 			{`\\?\GLOBALROOT\Device\Mup\files.intranet.test\share\x.png`, .Refused},
@@ -295,38 +299,58 @@ when NEWTPAD_TESTS {
 		note^ = doc_from_content(transmute([]u8)strings.clone("x\n"), fmt.tprintf("%s\\note.md", dir), .UTF8)
 		defer {doc_close(note);free(note)}
 
-		fmt.println("-- the image door: an allowed server's picture is read on the network worker --")
+		fmt.println("-- the image door: an intranet server is not enough; the list or a mapped drive is --")
 		{
 			reads0 := sync.atomic_load(&md_img_test_net_reads)
 			foreign0 := sync.atomic_load(&md_img_test_foreign)
 			ok_p := `\\files.intranet.test\share\a.png`
 			no_p := `\\evil.invalid\share\b.png`
 			dev_p := `\\.\pipe\files.intranet.test`
+			drv_p := `N:\pics\a.png`
 			e1 := md_img_request(note, ok_p)
 			e2 := md_img_request(note, no_p)
 			e3 := md_img_request(note, dev_p)
-			tt_chk(&bad, e1.state == .Pending && e1.net, fmt.tprintf("the allowed picture is queued (%v)", e1.state))
-			tt_chk(&bad, e2.state == .Missing && e3.state == .Missing, fmt.tprintf("the refused server and the device are Missing at once (%v %v)", e2.state, e3.state))
+			e4 := md_img_request(note, drv_p)
+			tt_chk(&bad, e1.state == .Missing && e2.state == .Missing && e3.state == .Missing, fmt.tprintf("an intranet server not on the list, an Internet server and a device: Missing at once (%v %v %v)", e1.state, e2.state, e3.state))
+			tt_chk(&bad, e4.state == .Pending && e4.net, fmt.tprintf("a mapped network drive's picture is queued on the network worker (%v)", e4.state))
 			tt_chk(&bad, tt_settle(&h.gfx), "the read lands")
-			got := md_img_peek(ok_p)
+			got := md_img_peek(drv_p)
 			reads := sync.atomic_load(&md_img_test_net_reads) - reads0
-			tt_chk(&bad, got != nil && got.state == .Ready && got.tex.srv != nil, fmt.tprintf("the share's picture is a texture (%v)", got.state if got != nil else Md_Img_State.Missing))
-			tt_chk(&bad, reads == 1, fmt.tprintf("exactly one network read, for the allowed server (%d)", reads))
+			tt_chk(&bad, got != nil && got.state == .Ready && got.tex.srv != nil, fmt.tprintf("the mapped drive's picture is a texture (%v)", got.state if got != nil else Md_Img_State.Missing))
+			tt_chk(&bad, reads == 1, fmt.tprintf("exactly one network read, for the mapped drive (%d)", reads))
 			tt_chk(&bad, sync.atomic_load(&md_img_test_foreign) == foreign0, "the local worker was handed no network path")
+
+			// The same intranet server: its LINK opens with no question...
+			d := a.docs[a.active]
+			ln := `\\files.intranet.test\share\notes.txt`
+			l := Link{len = len(ln), kind = .Path, target_len = len(ln)}
+			plat.shell_reveal_count = 0
+			link_follow(&a, nil, nil, d, ln, l)
+			tt_chk(&bad, plat.shell_reveal_count == 1 && len(a.question.queue) == 0, fmt.tprintf("its link opens with no question (reveals %d, asked %d)", plat.shell_reveal_count, len(a.question.queue)))
+			// ...and after "Always open from files.intranet.test" its pictures load.
+			link_net_ask(&a, d, ln, l, "files.intranet.test")
+			if len(a.question.queue) == 1 {
+				q := a.question.queue[0]
+				question_drop_all(&a)
+				question_run(&a, &q, .Other, nil)
+				trust_frame(&a, nil)
+			}
+			tt_chk(&bad, a.settings.trusted_servers == "files.intranet.test", fmt.tprintf("Always put it on the list (%q)", a.settings.trusted_servers))
+			e := md_img_request(note, ok_p)
+			tt_settle(&h.gfx)
+			e = md_img_peek(ok_p)
+			tt_chk(&bad, e != nil && e.state == .Ready, fmt.tprintf("now its picture loads (%v)", e.state if e != nil else Md_Img_State.Missing))
+			trusted_remove(&a, 0)
+			trust_frame(&a, nil)
+			tt_chk(&bad, md_img_peek(ok_p) == nil && a.settings.trusted_servers == "", "removed from the list: the picture is dropped")
 		}
 
-		fmt.println("-- the zone's first answer arrives after the picture was asked --")
+		fmt.println("-- a picture never asks the zone --")
 		{
 			p := `\\pics.intranet.test\share\c.png`
 			e := md_img_request(note, p)
-			tt_chk(&bad, e.state == .Pending && e.wait_zone && !md_images_pending(), fmt.tprintf("Pending with no job while the zone is asked (%v wait %v)", e.state, e.wait_zone))
-			tt_chk(&bad, tt_zone_settle("pics.intranet.test"), "the answer lands")
-			tt_chk(&bad, md_img_peek(p) == nil, "the waiting entry is dropped, so the next layout asks again")
-			e = md_img_request(note, p)
-			tt_chk(&bad, e.state == .Pending && !e.wait_zone && md_images_pending(), "asked again, it is queued on the network worker")
-			tt_settle(&h.gfx)
-			got := md_img_peek(p)
-			tt_chk(&bad, got != nil && got.state == .Ready, fmt.tprintf("...and loads (%v)", got.state if got != nil else Md_Img_State.Missing))
+			tt_chk(&bad, e.state == .Missing && !md_images_pending(), fmt.tprintf("an intranet server never seen before: Missing, nothing queued (%v)", e.state))
+			tt_chk(&bad, plat.trust_zone_of("pics.intranet.test") == -2, "...and no zone question was asked for it")
 		}
 
 		fmt.println("-- the list adds a server, and removing it takes its pictures --")
@@ -429,11 +453,11 @@ when NEWTPAD_TESTS {
 
 		fmt.println("-- a slow share never delays a local picture; the watchdog marks it down --")
 		{
+			trusted_add(&a, "slow.intranet.test")
+			trust_frame(&a, nil)
 			saved := g_md_net_job_timeout
 			g_md_net_job_timeout = 300 * time.Millisecond
 			defer g_md_net_job_timeout = saved
-			_ = plat.path_auto_read(`\\slow.intranet.test\share\x.png`)
-			tt_zone_settle("slow.intranet.test")
 			reads0 := sync.atomic_load(&md_img_test_net_reads)
 			slow1 := md_img_request(note, `\\slow.intranet.test\share\one.png`)
 			slow2 := md_img_request(note, `\\slow.intranet.test\share\two.png`)
@@ -468,6 +492,9 @@ when NEWTPAD_TESTS {
 		fmt.println("-- a missing file keeps its server; a server that is not there goes down --")
 		{
 			md_net_down_reset()
+			trusted_add(&a, "files.intranet.test")
+			trusted_add(&a, "dead.intranet.test")
+			trust_frame(&a, nil)
 			typo := md_img_request(note, `\\files.intranet.test\share\absent-typo.png`)
 			real := md_img_request(note, `\\files.intranet.test\share\real.png`)
 			_, _ = typo, real
@@ -478,8 +505,6 @@ when NEWTPAD_TESTS {
 			tt_chk(&bad, r != nil && r.state == .Ready, fmt.tprintf("the real picture beside it, queued after it, loads (%v)", r.state if r != nil else Md_Img_State.Missing))
 			tt_chk(&bad, !md_net_is_down("files.intranet.test"), "a missing file does not mark the server down")
 
-			_ = plat.path_auto_read(`\\dead.intranet.test\share\x.png`)
-			tt_zone_settle("dead.intranet.test")
 			reads0 := sync.atomic_load(&md_img_test_net_reads)
 			_ = md_img_request(note, `\\dead.intranet.test\share\one.png`)
 			tt_settle(&h.gfx)

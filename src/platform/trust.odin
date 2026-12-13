@@ -627,15 +627,20 @@ file_error_is_network :: proc(err: u32) -> bool {
 Auto_Read :: enum u8 {
 	Refused,
 	Local, // read on the local image worker, stat'd on the UI thread
-	Network, // an allowed server: read only on the network worker, never stat'd here
-	Pending, // a server whose zone answer is not in yet: refused for now; trust_gen moves when it lands
+	Network, // a safe-list server or a mapped drive: read only on the network worker, never stat'd here
 }
 
 // May a path taken from a document's TEXT be touched without the user asking?
 // THE ONE PRODUCER (HANDOFF §6eu, extended §6ey). `.Local` is exactly the old
-// answer; `.Network` is a UNC path or a mapped network drive whose server is
-// allowed (zone or safe list). Device paths and every refused shape stay refused
-// whatever the list says. Never touches the path.
+// answer. `.Network` is a picture-safe network path: a mapped network drive (the
+// user mapped it, so the session to that server already exists), or a UNC path
+// whose server is on the SAFE LIST. The Windows zone is NOT asked here, so no
+// picture host ever reaches MapUrlToZone: the owner's decision of 2026-12-13
+// (§6ey) -- a dotless name is Local intranet on his PC, and a hostile DHCP DNS
+// suffix or LLMNR answer would make a previewed note leak his sign-in with no
+// click. Zones only skip the QUESTION on a Ctrl+click (link_net_route).
+// Device paths and every refused shape stay refused whatever the list says.
+// Never touches the path, and never waits: the answer is known at once.
 path_auto_read :: proc(path: string) -> Auto_Read {
 	buf: [SERVER_BUF]u8
 	cls, host := path_classify(path, buf[:])
@@ -643,14 +648,16 @@ path_auto_read :: proc(path: string) -> Auto_Read {
 	case .Local:
 		return .Local
 	case .Net:
-		switch trust_server_state(host) {
-		case .Allowed:
-			return .Network
-		case .Pending:
-			return .Pending
-		case .Refused:
-		}
+		if path_is_drive_letter(path) || trust_safe_has(host) {return .Network}
 	case .Refused:
 	}
 	return .Refused
+}
+
+// `X:\...` or `\\?\X:\...`: what path_classify reads as a drive, not a UNC path.
+@(private = "file")
+path_is_drive_letter :: proc(path: string) -> bool {
+	p := path
+	if len(p) >= 4 && is_sep(p[0]) && is_sep(p[1]) && p[2] == '?' && is_sep(p[3]) {p = p[4:]}
+	return len(p) >= 3 && (p[0] | 32 >= 'a' && p[0] | 32 <= 'z') && p[1] == ':' && is_sep(p[2])
 }
