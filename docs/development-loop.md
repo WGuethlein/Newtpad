@@ -297,7 +297,13 @@ Each of these cost real time at least once.
   `test_modes.odin`'s own text (`#load`), so the table cannot go stale, and `modeguardtest` fails on
   a guarded arm with no `MODE_USAGE` line, on a guard written in a form the pre-check cannot read,
   and — by running the exe as a child — on a short or mistyped mode that does not exit 2 within 2 s.
-  It happened three times on 2026-12-09, twice with a window on the owner's screen. **What it does
+  It happened three times on 2026-12-09, twice with a window on the owner's screen. **A fourth
+  time on 2026-12-12 (HANDOFF §6eq):** a helper joined three mode names with commas into ONE
+  argument, which the "looks like a mode" test did not read as a mode. As of v0.130.0 (§6er) the
+  argument is cut into tokens, case is ignored, an unknown option (`--hidden`) and an unknown mode
+  after a file are refused too, and `modeguardtest` runs its child cases only when every pure
+  decision is right, so a sabotage of the guard cannot open a window. **Pass one mode name per
+  run, and check it against `test_modes.odin` first.** **What it does
   not cover:** an exe built before it (a stale or a *release* exe — the trap below), an arm whose
   arity check lives inside its body instead of on the arm line, and a misspelling more than two edits
   away that does not end in `test`. So the rest of this bullet still applies. `keytest` used to take `<path> <mode>`, two

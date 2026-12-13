@@ -14926,6 +14926,212 @@ in `test` is not refused. Not fixed here.
   from §6ep: the Lift, the dark Scrim, the view switches, the Shift chords, the tooltip words.
 - **Size, optional:** as §6eo.
 
+## 6er. Hearth, the owed items: mode guard, menu bar, Font screen, third level, icon, modal focus (2026-12-12, v0.130.0, branch `ui/hearth-owed`)
+
+The brief was the list §6eq left owed, in ten items. Items 1 to 4, 6 and 7 are built. Items 5 and
+8 are owner questions with pictures and no code (the specification is clear in both, and the
+question is whether to keep it). The list of what is still owed is at the end.
+
+### 1. The mode guard's hole
+
+`mode_name_like` (`test_modes.odin:419`) asked its question of the WHOLE argument, and only when
+every character was a lowercase letter, a digit or an underscore. One argument that held three mode
+names with commas between them was therefore "not a mode" and the real window opened (§6eq). The
+argument is now cut into tokens at every other character, case is ignored, and one token that
+reads as a mode is enough (`mode_token_like`, `:393`: it ends in `test`, is within two edits of a
+real arm, or holds a real arm's name of six letters or more). Also refused now: an option
+`main.odin` does not know (`--hidden focustest` opened a file named `--hidden`), and
+`newtpad <file> <unknown mode>`, which opened `<file>`.
+
+What still passes, so a file that does not exist yet can be named: anything with a path separator
+or a drive colon, and `stem.ext` whose extension is not a mode's name (`mytest.txt`,
+`focustest.md`). An argument that names an existing file always passes.
+
+**`modeguardtest` runs its child cases only when every pure decision is right.** The child is this
+exe with a bad argument: with the decision wrong, each child was a real window on the owner's
+screen for 2 s. The sabotage for this item (the old rule put back) was run that way, and no
+window opened. FAIL lines: `FAIL "focustest,tooltiptest,findcardtest" with no such file is
+stopped`, the same for `"focustest tooltiptest"`, `"focustest;tooltiptest"`,
+`"focustest+tooltiptest"`, `"focustest,"`, `"FocusTest"`, `"focustest.tooltiptest"`,
+`"nosuchmode,selalltest"`, `` FAIL `<file> <two modes in one argument>` is stopped ``, and `FAIL
+the child runs are SKIPPED: a decision above is wrong, and a child would open the real window`.
+
+It is still a debug-exe guard. A release exe has no modes and no guard; never give one a mode name.
+
+### 2. The menu panel's scrollbar on `ui.scrollbar_layout`
+
+- `ui.panel_scrollbar` (`src/ui/menu.odin:95`) feeds THE producer for a list panel: the lane is the
+  column no row claims, up to the panel's inner edge; the thumb's length is rows shown over rows,
+  its place is `top` over the last top. `Menu_Vbar` is gone; `Menu_Panel.vbar` and
+  `Palette_Panel.vbar` are `ui.Scrollbar`.
+- `menu_bar_at` (`menu.odin:2814`) is the one hit-test: the press (`menu_scroll_mouse`) and the
+  hover colour (the draw) ask it. `panel_thumb_quad` (`:3004`) is the paint: §8's colours (rest,
+  hover `Text_Muted`, dragged `Text_Secondary`) and the 24 px least thumb (it was 15).
+- **New:** a submenu's bar can be dragged (`Menu_State.scroll_lv`). It was drawn, and only level
+  0's took a press. The palette's bar is still drawn only.
+- **A fault `menubartest` found: the footer was drawn AFTER the menus.** In a short window a menu
+  reaches down over the footer, and the footer's cells were painted on a panel that takes every
+  press. `footer_draw` is before `menu_draw` now. A footer flyout sits above the footer in both
+  orders.
+- `menubartest` (`test_menubar.odin`; 3 sizes x 3 scales; a bar menu, a submenu under the root
+  list, the palette): the thumb's PIXELS are the layout's thumb; every drawn pixel and the lane to
+  its last pixel are the bar's to `menu_bar_at`, and no pixel more; no row answers in the lane; a
+  press on the drawn thumb, held still, moves nothing, and a drag reaches the last top; the hover
+  and dragged colours are on the same rect; nothing is drawn over the panel's bottom padding.
+  `NEWTPAD_MENUBAR_SHOTS=<dir>` writes every frame it reads. `ui.menu_panel_bar_is_the_scrollbar_producers`.
+- FAIL lines. The thumb at the lane's left: `FAIL 480x260 @96 Bar_Menu: the thumb drawn Rect{x =
+  370, y = 44, w = 8, h = 78} is the layout's thumb Rect{x = 371, y = 44, w = 8, h = 78.16667} (452
+  px)`. `menu_bar_at` with a lane 2 px off: `FAIL 480x260 @96 Bar_Menu: every drawn thumb pixel is
+  the bar's to menu_bar_at (3 of 5 probes)`, `FAIL ... the lane Rect{x = 370, y = 44, w = 12, h =
+  201} is the target to its last pixel, and no pixel more (in false, out false)`, `FAIL ... with
+  the pointer in the lane the thumb is Text_Muted on the same rect (Rect{x = 0, y = 0, w = 0, h =
+  0}, 0 px)`. The drag writing level 0's top: `FAIL 480x260 @96 Submenu: dragged past the end, the
+  list is at its last top (top 0, last 10)`, `FAIL ... and the parent's list did not move (top
+  10)`. The footer after the menus: `FAIL 480x260 @96 Bar_Menu: nothing is drawn over the panel's
+  bottom padding (1104 px read)`.
+
+### 3. The Font screen's preview at 1280 x 800
+
+At 1280 x 800 the sheet's body is 560 px and the Font screen's rows need about 734. §6eq's plan
+(cut the list's rows until the screen fits) cannot work alone: with the list at three rows the
+screen is still 62 px too tall. So:
+
+- **The preview is the first row** (`settings_sheet.odin:250`), under the breadcrumb. That is spec
+  §11.7's own order ("the breadcrumb, the real-work preview, ...").
+- **A list gives rows up so that its row ends on the first screen** (`ui.settings_sheet_layout`,
+  `src/ui/sheet.odin:241`; never below `SHEET_LIST_MIN` = 3, and not at all when three rows would
+  still end below the fold). At 1280 x 800 the family list shows 5 or 6 rows of the 7 asked for.
+  `Sheet_Part.vis` says what it got; `sheet_font_vis` (`:727`) reads it for the reveal and for Page
+  Up / Page Down, so the selection is never on a row that is not drawn.
+- Style and Size are below the fold now. Owner question: `q-owed-font-screen.png`.
+- `sheettest` and `ui.sheet_list_gives_rows_up_for_the_first_screen`. FAIL lines. No cut: `FAIL
+  1280x800 @100% Font screen, not scrolled: the preview (262..398) and the list (509..705, 7 rows)
+  are both shown in the body (140..700), the preview first`; `the list gave rows up (7 of 7)`,
+  `the list's row ends on the first screen (703, body ends 680)`. The reveal with a fixed 7: `FAIL
+  the last family, selected, is on a row that is drawn (row 22, rows 16..20 drawn)`. The preview
+  last: `FAIL 1280x800 @100% Font screen, not scrolled: the preview (693..829) and the list
+  (316..512, 7 rows) are both shown ...`.
+
+### 4. The third menu level at 480 px
+
+Under the root list (the menu button) at 480 px, Edit has room on neither side and hangs from the
+window's right edge, over the root list's right part. Its Lines submenu, hung there too, lay over
+all of Edit but the icon column: the Lines row included. A submenu that would leave less than
+`sub_keep` (96 px: the icon column and 64 px of label) of its parent row showing now DROPS: it
+opens under the row, or over it when there is more room there, indented by the icon column
+(`ui.Menu_Panel.drop`, `src/ui/menu.odin:263`). Edit itself is unchanged (the root's rows keep
+117 px). `submenutest` and `ui.menu_submenu_placement`. FAIL lines with `sub_keep` 0: `FAIL Lines'
+panel Rect{x = 183, y = 415, w = 289, h = 377} has no pixel on the Lines row Rect{x = 163, y =
+438, w = 302, h = 30}`, `FAIL ...it is dropped: its near edge is on the row's edge (drop false, up
+false)`, `FAIL ...and the whole Lines row answers as itself (20 of 302 px)`. With the drop placed
+on the row: `the third level drops: its top is the parent row's bottom (Rect{x = 176, y = 300, w
+= 296, h = 104}, row Rect{x = 189, y = 300, w = 276, h = 30})`.
+
+### 5. 13 tabs at 96 px: a question, no code
+
+At 1280 px with 13 tabs, 8 tabs show at 96 px with cut names and 5 are behind `+5`. That is spec
+§4.4 and §5 step 1 (shrink to 96 before any tab hides). `q-owed-tabs.png` shows it beside a 140 px
+minimum (5 tabs with whole names, `+8`). The change, if B, is one constant (`TAB_MIN_W_96`) and
+`narrowtest`'s numbers.
+
+### 6. The icon and the app mark: one drawing
+
+- `ui.app_mark_layout` (`src/ui/mark.odin:40`) is spec §16a's drawing at any size. `mark_draw`
+  (`ui_tabs.odin:508`) reads it, with the same arithmetic it had: the title row's mark did not
+  move.
+- **`tools/gen_icon` reads it too, and `src/platform/newtpad.ico` is regenerated** (15,418 bytes;
+  it was 13,640). The icon had its own table from the 2026-07 mockup: the caret left of the lines
+  in `#D99B62`, lines `#B3A897`, no border, a full square. It is now the page with a `#B9B0A2`
+  border, two `#8A8076` lines over the `#B0542A` caret: the mark. **This changes the icon in the
+  taskbar.** It is the specification's drawing, and the owner can refuse it: `q-owed-icon.png`.
+- **The corners:** 3 units, as the mark has had since batch 2; the spec says 2
+  (`APP_MARK_RADIUS_UNITS`). `q-owed-mark.png`.
+- `icontest` (`test_icon.odin`): every entry's pixels against `ui.app_mark_layout` at its size
+  (each line and the caret are the layout's rects, to the pixel; the border; nothing outside the
+  paper), and the 16 px entry against the mark as `mark_draw` paints it in a real frame. FAIL
+  lines. The producer changed and the icon not regenerated: `FAIL 16px: the caret #B0542A is the
+  layout's rect Rect{x = 6, y = 10, w = 2, h = 3} (3 px outside, 3 missing)`. The window's mark
+  with its own caret: `FAIL the 16 px entry is the mark the title row draws at 100 %, pixel for
+  pixel (230 the same, 6 different -- first at (5,10): icon [176, 84, 42], window [242, 235,
+  224])`.
+
+### 7. The sheet's and the question's focus
+
+- `Focus_Region` has `.Sheet` and `.Question`. `focus_id` (`focus.odin:181`) is the keyboard's
+  place as ONE `Focus_Id` for every surface that shows a ring. **The state did not move:** the
+  sheet keeps `Sheet_State.focus` and `kbd`, the question `Question_State.focus`, by the rule at
+  the top of `focus.odin` (a second copy of "who has the keys" is how two of them disagree).
+- **The ring has one producer and one draw for them too.** `focus_ring` (`:352`) asks
+  `sheet_focus_stop` (`settings_sheet.odin:1243`) and `question_focus_stop` (`question.odin:779`),
+  which read the surfaces' own layouts; `focus_ring_pass` (`:409`) draws the frame's one ring on
+  its layer (main window, sheet, question). The sheet and the question drew their own at fifteen
+  call sites; they draw none. While a modal surface is up the main window's ring is not drawn
+  under it.
+- `focustest` (`ft_modal_part`, 6 window sizes): Tab reaches 44 controls on the sheet's 6 pages,
+  and at each the ring drawn is the ring of the control's rect read from `ui.Sheet_Layout` by
+  kind; the question's buttons the same; the surfaces' own draws append no ring; a real frame
+  paints the ring where the pass puts it. FAIL lines. The switch's ring on the whole part: `FAIL
+  the sheet: the ring drawn is the ring of each control's layout rect, once, on the sheet's layer
+  (6 wrong -- first: page 0 Restore_Session: drawn Rect{x = 972, y = 196, w = 40, h = 32} ..., the
+  control's ring Rect{x = 972, y = 199, w = 40, h = 26})`. A ring put back in `sheet_draw`: `FAIL
+  the sheet's own draw appends no ring at any of those stops (6)`. No sheet pass in the frame:
+  `FAIL the frame paints the sheet's ring where the pass puts it (0 px, ...)`. The sheet asked
+  before the question: `FAIL the question: the ring is each button's layout rect, the only ring
+  in the frame ... (3 buttons, 3 wrong -- first: button 0: drawn Rect{x = 0, y = 0, w = 0, h = 0}
+  (0, sheet 1, main 0) ...)`.
+
+### 8. A scrollbar when the whole document fits: a question, no code
+
+Spec §8 keeps "overlay scrollbars always visible" from the 2026-07 specification, and says
+nothing about a document that fits. So the bar stays: a thumb of full height, with its lane as the
+target (`bartest` holds drawn against clickable for it). `q-owed-scrollbar-fits.png` shows it
+beside no bar. If B: `vscrollbar_geo` returns no bar when the size is 1, and `bar_at` must give
+the lane up with it (its `shown` is `doc.pt.length > 0 && !doc.filter` today).
+
+### Two things this batch got wrong
+
+- **A restore that did not restore.** After the "preview last" sabotage, the edit that put the
+  row back did not match (a space), and the next build had NO preview row. `sheettest` said so
+  (`FAIL the Font screen has a preview and a list`). Read the result of every restore, not only
+  of every sabotage.
+- **A FAIL line with no words.** `focustest`'s first-failure text was a `tprintf` kept across a
+  loop that frees the temp allocator; the sabotage printed 200 spaces. It is `aprintf` now. A
+  sabotage run is also the only time a failure message is read: read it.
+
+### Size, checks
+
+Release 2,499,584 bytes (2,490,880 before; +8,704; limit 2,540,000). New mode: `menubartest`.
+The checks on the final build are in the report of the batch (sweep, parity, the driver's tests,
+`odin test`).
+
+### main.odin hunks
+
+1. `render_frame`: `footer_draw` moved before `menu_draw` (3547).
+2. `focus_ring_pass(..., .Sheet)` after `sheet_draw`, before a select's panel (3560).
+3. `focus_ring_pass(..., .Question)` after `question_draw` (3573).
+
+### Pictures
+
+`docs/ui-redesign/progress/batch-9/`: `board-batch-9e.png` (the menu in a short window, the
+thumb's hover, the third level, the Font screen, the icon, the ring; light and dark, before and
+after), `q-owed-scrollbar-fits.png`, `q-owed-tabs.png`, `q-owed-mark.png`, `q-owed-icon.png`,
+`q-owed-font-screen.png`. The "before" frames are from v0.129.0 built in a scratch copy; the B
+frames are from a build with one constant changed, not committed.
+
+### Still owed after Hearth (one list)
+
+- **Owner questions, new:** the scrollbar when the file fits; many tabs; the mark's corners; the
+  icon; the Font screen's order. **From before:** the 76-column measure; the preview's top in
+  Split; the find card's Tab order; the Lift; the dark Scrim; the view switches; the Shift chords;
+  the tooltip words.
+- **Menus:** the palette's bar takes no press (it is drawn from the producer, and the wheel and
+  the keys move the list).
+- **Part D, not done:** "a pick list keeping its full 400 px height" (§6eq: needs a
+  reproduction).
+- **Tooltips:** link titles in the preview (a preview change; it waits for the owner).
+- **Log rows:** weight 700 on the level token; the language-definition logs.
+- **Size, optional:** as §6eo.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the

@@ -503,30 +503,17 @@ caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, 
 // The app mark (UI spec §4.5, §16a): caret on paper, from rects, in a 16 px box.
 // The paper, its border and the two lines are constants -- it is the product's
 // mark -- and only the caret follows the theme's Accent. Coordinates are the
-// icon's 16-unit drawing scaled to the box.
+// icon's 16-unit drawing scaled to the box: ui.app_mark_layout, the producer
+// tools/gen_icon draws the application icon from too.
 mark_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect) {
-	PAPER :: [4]f32{0xF2 / 255.0, 0xEB / 255.0, 0xE0 / 255.0, 1}
-	EDGE :: [4]f32{0xB9 / 255.0, 0xB0 / 255.0, 0xA2 / 255.0, 1}
-	INK :: [4]f32{0x8A / 255.0, 0x80 / 255.0, 0x76 / 255.0, 1}
-	u := r.w / 16
-	at :: proc(r: ui.Rect, u, x, y, w, h: f32) -> (pos, size: [2]f32) {
-		x0 := f32(int(r.x + x * u + 0.5))
-		y0 := f32(int(r.y + y * u + 0.5))
-		return {x0, y0}, {max(1, f32(int(w * u + 0.5))), max(1, f32(int(h * u + 0.5)))}
-	}
-	// 3 units, not the spec's 2: at 16 px a 2 px corner reads as square (HANDOFF
-	// §6eh), and direction D's board draws it softer.
-	rad := max(2, f32(int(3 * u + 0.5)))
-	p, s := at(r, u, 2, 1, 12, 14)
-	e := hairline()
-	rd.rect(dl, {pos = p, size = s, color = EDGE, radius = {rad, rad, rad, rad}})
-	rd.rect(dl, {pos = {p.x + e, p.y + e}, size = {s.x - 2 * e, s.y - 2 * e}, color = PAPER, radius = {rad - e, rad - e, rad - e, rad - e}})
-	p, s = at(r, u, 4.5, 4.5, 7, 1.2)
-	rd.rect(dl, {pos = p, size = s, color = INK})
-	p, s = at(r, u, 4.5, 7.5, 5, 1.2)
-	rd.rect(dl, {pos = p, size = s, color = INK})
-	p, s = at(r, u, 4.5, 10.2, 1.6, 3)
-	rd.rect(dl, {pos = p, size = s, color = g_theme[.Accent]})
+	c :: proc(v: [3]u8) -> [4]f32 {return {f32(v.r) / 255, f32(v.g) / 255, f32(v.b) / 255, 1}}
+	M := ui.app_mark_layout(r, hairline())
+	p, e, rad := M.paper, M.border, M.radius
+	rd.rect(dl, {pos = {p.x, p.y}, size = {p.w, p.h}, color = c(ui.APP_MARK_EDGE), radius = {rad, rad, rad, rad}})
+	rd.rect(dl, {pos = {p.x + e, p.y + e}, size = {p.w - 2 * e, p.h - 2 * e}, color = c(ui.APP_MARK_PAPER), radius = {rad - e, rad - e, rad - e, rad - e}})
+	rd.rect(dl, {pos = {M.line1.x, M.line1.y}, size = {M.line1.w, M.line1.h}, color = c(ui.APP_MARK_INK)})
+	rd.rect(dl, {pos = {M.line2.x, M.line2.y}, size = {M.line2.w, M.line2.h}, color = c(ui.APP_MARK_INK)})
+	rd.rect(dl, {pos = {M.caret.x, M.caret.y}, size = {M.caret.w, M.caret.h}, color = g_theme[.Accent]})
 }
 
 @(private = "file")

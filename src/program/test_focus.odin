@@ -86,6 +86,184 @@ when NEWTPAD_TESTS {
 		return strings.to_string(sb)
 	}
 
+	// The rings one layer's pass draws: every rect it appends.
+	@(private = "file")
+	ft_layer :: proc(app: ^App, h: ^Headless_Gpu, W, H: f32, layer: Focus_Region) -> (r: ui.Rect, n: int) {
+		dl: rd.Draw_List
+		rd.begin(&dl, nil, nil, nil)
+		focus_ring_pass(&dl, app, app_active(app), &h.text, &h.window, W, H, true, layer)
+		if len(dl.rects) > 0 {
+			q := dl.rects[0]
+			r = {q.pos.x, q.pos.y, q.size.x, q.size.y}
+		}
+		return r, len(dl.rects)
+	}
+
+	// Strokes in the ring's colour that a surface's OWN draw appends. None: the
+	// ring is focus_ring_pass's.
+	@(private = "file")
+	ft_own_rings :: proc(app: ^App, h: ^Headless_Gpu, W, H: f32, question: bool) -> (n: int) {
+		dl: rd.Draw_List
+		rd.begin(&dl, &h.gfx, &h.quads, &h.text)
+		if question {question_draw(&dl, &h.text, app, W, H)} else {sheet_draw(&dl, &h.text, app, W, H)}
+		for q in dl.rects {
+			if q.stroke > 0 && q.color == g_theme[.Focus_Ring] {n += 1}
+		}
+		return
+	}
+
+	// A real frame (render_frame), and in it the bounding box of the pixels that
+	// are the ring's colour. The test sets Focus_Ring to a colour nothing else has.
+	@(private = "file")
+	ft_ring_pixels :: proc(h: ^Headless_Gpu) -> (box: ui.Rect, n: int) {
+		rc := active_render_ctx
+		if rc == nil {return}
+		render_frame(rc, false)
+		render_frame(rc, false)
+		px, _ := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
+		w, hh := int(h.gfx.width), int(h.gfx.height)
+		c := g_theme[.Focus_Ring]
+		x0, y0, x1, y1 := 1 << 30, 1 << 30, -1, -1
+		for y in 0 ..< hh {
+			for x in 0 ..< w {
+				i := (y * w + x) * 4
+				// More than half way to the ring's colour: a rounded corner's
+				// outermost pixels are blended.
+				d := abs(int(px[i + 2]) - int(c.r * 255 + 0.5)) + abs(int(px[i + 1]) - int(c.g * 255 + 0.5)) + abs(int(px[i]) - int(c.b * 255 + 0.5))
+				if d > 150 {continue}
+				n += 1
+				x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+			}
+		}
+		if n == 0 {return}
+		return {f32(x0), f32(y0), f32(x1 - x0 + 1), f32(y1 - y0 + 1)}, n
+	}
+
+	// THE MODAL SURFACES (the Hearth owed items): the Settings sheet and the
+	// question are regions of the one Focus_Id, and their ring is focus_ring's --
+	// the control's rect read here from ui.Sheet_Layout / ui.Question_Layout by
+	// kind, not from settings_sheet.odin or question.odin.
+	@(private = "file")
+	ft_modal_part :: proc(app: ^App, h: ^Headless_Gpu, W, H: f32) -> (bad: int) {
+		t := &h.text
+		d := app_active(app)
+		g_theme[.Focus_Ring] = {0.9, 0.1, 0.7, 1} // a colour nothing else in the sheet has
+		font_choices_refresh()
+
+		// --- the sheet: every Tab stop of every page ------------------------------
+		pages, stops_seen, ring_bad, id_bad, own_total, first_bad := 0, 0, 0, 0, 0, ""
+		for page in 0 ..= len(Sheet_Section) {
+			if page == len(Sheet_Section) {
+				sheet_open(app, true)
+			} else {
+				sheet_open(app, false)
+				sheet_section_set(app, Sheet_Section(page))
+			}
+			app.sheet.focus = .None
+			_, m0 := sheet_layout_for(app, t, W, H)
+			n_stops := len(sheet_stops(app, m0))
+			pages += 1
+			for _ in 0 ..< n_stops {
+				sheet_key(app, t, W, H, plat.Key_Event{key = .Tab}, false)
+				free_all(context.temp_allocator)
+				L, m := sheet_layout_for(app, t, W, H)
+				ctl := app.sheet.focus
+				// The control's rect from the sheet's layout, by kind.
+				c: ui.Rect
+				#partial switch ctl {
+				case .Nav:
+					c = L.nav_seg.cells[int(app.sheet.section)] if L.narrow else L.nav_items[int(app.sheet.section)]
+				case .Close:
+					c = L.close
+				case .Crumb:
+					c = L.crumb
+				case:
+					ri, k := sheet_find(m, ctl)
+					if ri >= 0 {
+						p := L.rows[ri].parts[k]
+						c = p.r
+						#partial switch p.kind {
+						case .Switch:
+							c = p.sw.track
+						case .Segments:
+							c = p.seg.cells[max(m.sel[ri][k], 0)]
+						case .Stepper:
+							c = p.st.box
+						case .Select:
+							c = p.sel.box
+						}
+						if !p.inside {c = {}} // Tab reveals the control: it must be drawn
+					}
+				}
+				stops_seen += 1
+				r, n := ft_layer(app, h, W, H, .Sheet)
+				_, n_main := ft_layer(app, h, W, H, .None)
+				_, n_q := ft_layer(app, h, W, H, .Question)
+				if w := ft_want(c, 0, H); n != 1 || r != w || c.w <= 0 || n_main != 0 || n_q != 0 {
+					ring_bad += 1
+					// (Heap: the loop frees the temp allocator at every stop.)
+					if first_bad == "" {first_bad = fmt.aprintf("page %d %v: drawn %v (%d on the sheet's layer, %d on the main window's, %d on the question's), the control's ring %v", page, ctl, r, n, n_main, n_q, w)}
+				}
+				if focus_id(app, d) != (Focus_Id{.Sheet, int(ctl)}) || focus_current(app, d) != .Sheet {id_bad += 1}
+				own_total += ft_own_rings(app, h, W, H, false)
+			}
+			sheet_close(app)
+		}
+		ft_chk(&bad, own_total == 0, fmt.tprintf("the sheet's own draw appends no ring at any of those stops (%d)", own_total))
+		ft_chk(&bad, stops_seen > 20 && pages == len(Sheet_Section) + 1, fmt.tprintf("the sheet: Tab reached %d controls on %d pages", stops_seen, pages))
+		ft_chk(&bad, ring_bad == 0, fmt.tprintf("the sheet: the ring drawn is the ring of each control's layout rect, once, on the sheet's layer (%d wrong%s%s)", ring_bad, " -- first: " if ring_bad > 0 else "", first_bad))
+		ft_chk(&bad, id_bad == 0, fmt.tprintf("the sheet: the keyboard's place is Focus_Id{{.Sheet, the control}} at every stop (%d wrong)", id_bad))
+
+		// The sheet draws no ring itself, and none without keyboard focus.
+		sheet_open(app, false)
+		sheet_section_set(app, .General)
+		sheet_key(app, t, W, H, plat.Key_Event{key = .Tab}, false)
+		sheet_key(app, t, W, H, plat.Key_Event{key = .Tab}, false)
+		ring_s, n_kbd := ft_layer(app, h, W, H, .Sheet)
+		// THE FRAME draws that ring, and draws it over the sheet: the pixels in the
+		// ring's colour are the ring's rect.
+		box, px := ft_ring_pixels(h)
+		ft_chk(&bad, n_kbd == 1 && px > 0 && box == ring_s, fmt.tprintf("the frame paints the sheet's ring where the pass puts it (%d px, box %v, the ring %v)", px, box, ring_s))
+		app.sheet.kbd = false // what a pointer press does
+		_, n_ptr := ft_layer(app, h, W, H, .Sheet)
+		ft_chk(&bad, n_ptr == 0, fmt.tprintf("after a pointer press the sheet shows no ring (%d)", n_ptr))
+		// The main window's ring is not drawn under the sheet.
+		app.footer.focus = true
+		_, n_under := ft_layer(app, h, W, H, .None)
+		ft_chk(&bad, n_under == 0 && focus_current(app, d) == .Sheet, fmt.tprintf("a focused footer cell shows no ring under the sheet (%d), and the keyboard's region is the sheet", n_under))
+		app.footer.focus = false
+		app.sheet.kbd = true
+
+		// --- the question, over the sheet ----------------------------------------------
+		question_ask(app, Question{kind = .Lossy_Encoding, enc = .CP1252, lost = 3}, d)
+		QL, _ := question_layout_for(app, t, W, H)
+		q_bad, q_first := 0, ""
+		for k in 0 ..< QL.n {
+			app.question.focus = k
+			r, n := ft_layer(app, h, W, H, .Question)
+			_, n_sheet := ft_layer(app, h, W, H, .Sheet)
+			_, n_main := ft_layer(app, h, W, H, .None)
+			if w := ft_want(QL.buttons[k], 0, H); n != 1 || r != w || n_sheet != 0 || n_main != 0 || focus_id(app, d) != (Focus_Id{.Question, k}) {
+				q_bad += 1
+				if q_first == "" {q_first = fmt.tprintf("button %d: drawn %v (%d, sheet %d, main %d), the button's ring %v, id %v", k, r, n, n_sheet, n_main, w, focus_id(app, d))}
+			}
+		}
+		ft_chk(&bad, QL.shown && QL.n >= 2 && q_bad == 0, fmt.tprintf("the question: the ring is each button's layout rect, the only ring in the frame, and the id is {{.Question, k}} (%d buttons, %d wrong%s%s)", QL.n, q_bad, " -- first: " if q_bad > 0 else "", q_first))
+		ft_chk(&bad, ft_own_rings(app, h, W, H, true) == 0, "the question's own draw appends no ring")
+		{
+			app.question.focus = 0
+			ring_q, _ := ft_layer(app, h, W, H, .Question)
+			qbox, qpx := ft_ring_pixels(h)
+			ft_chk(&bad, qpx > 0 && qbox == ring_q, fmt.tprintf("the frame paints the question's ring, and no other, where the pass puts it (%d px, box %v, the ring %v)", qpx, qbox, ring_q))
+		}
+		question_drop_all(app)
+		_, n_back := ft_layer(app, h, W, H, .Sheet)
+		ft_chk(&bad, n_back == 1 && focus_current(app, d) == .Sheet, "the question gone, the ring is the sheet's again")
+		sheet_close(app)
+		ft_chk(&bad, focus_current(app, d) != .Sheet && focus_id(app, d).region != .Sheet, "the sheet closed, the keyboard is back in the window")
+		return
+	}
+
 	focus_test :: proc() -> int {
 		bad := 0
 		fmt.println("focustest:")
@@ -309,7 +487,7 @@ when NEWTPAD_TESTS {
 				c = B.plus
 			case .Search:
 				c = B.search
-			case .Band_Switch, .Band_Link, .Band_Close, .Find:
+			case .Band_Switch, .Band_Link, .Band_Close, .Find, .Sheet, .Question:
 			}
 			r, stroke, ok := ft_drawn(&app, &h, W, H)
 			if w := ft_want(c, 0, B.height); !ok || r != w || stroke != sx(2) || c.w <= 0 {
@@ -450,6 +628,12 @@ when NEWTPAD_TESTS {
 		ft_chk(&bad, r.ctx == .Region && r.cmd == .Palette_Open, fmt.tprintf("Ctrl+P from the title row is still the palette (%v in %v)", r.cmd, r.ctx))
 		r = key_route(&app, app_active(&app), plat.Key_Event{key = .Backspace}, 20)
 		ft_chk(&bad, r.cmd == .None, fmt.tprintf("...and Backspace reaches nothing: the text is not edited from the row (%v)", r.cmd))
+
+		// --- 5. the modal surfaces: the Settings sheet and the question -----------
+		focus_region_set(&app, app_active(&app), .Editor, t, &h.window)
+		saved_theme := g_theme
+		bad += ft_modal_part(&app, &h, W, H)
+		g_theme = saved_theme
 		return
 	}
 }

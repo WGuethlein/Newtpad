@@ -5,7 +5,7 @@
 // the hint row, decides how many rows fit and where each one is. The draw, the
 // hit test, the hover, the keyboard scroll and the driver's `palette.row[k]` all
 // read the result. The list scrolls by whole rows, the menu's rule, with the
-// palette's own heights; the thumb is the menu's Menu_Vbar.
+// palette's own heights; the thumb is the menus' (panel_scrollbar).
 //
 // Pure arithmetic over f32 in device pixels: the caller scales the metrics.
 package ui
@@ -60,7 +60,7 @@ Palette_Panel :: struct {
 	count:    int,
 	last_top: int,
 	rows:     []Palette_Row_Out,
-	vbar:     Menu_Vbar,
+	vbar:     Scrollbar,
 }
 
 palette_row_h :: proc(k: Palette_Row_Kind, m: Palette_Metrics) -> f32 {
@@ -164,16 +164,8 @@ palette_panel_layout :: proc(rows: []Palette_Row_Kind, top: int, work_w, work_h:
 	if P.count < len(rows) {
 		cut := max(0, m.lane - m.pad)
 		P.view.w -= cut
-		b := &P.vbar
-		b.shown = true
-		b.lane_x = P.view.x + P.view.w
-		b.lane_w = ix + iw - b.lane_x
-		b.w = m.bar_w
-		b.x = ix + iw - m.bar_in - m.bar_w
-		b.track_y, b.track_h = P.view.y, view_h
-		b.thumb_h = max(view_h * f32(P.count) / f32(max(1, len(rows))), m.thumb_min)
-		span := max(1, P.last_top)
-		b.thumb_y = b.track_y + (b.track_h - b.thumb_h) * f32(clamp(P.top, 0, span)) / f32(span)
+		lane_x := P.view.x + P.view.w
+		P.vbar = panel_scrollbar({lane_x, P.view.y, ix + iw - lane_x, view_h}, ix + iw, P.count, len(rows), P.top, P.last_top, m.bar_w, m.bar_in, m.thumb_min)
 	}
 	n := min(P.count, len(out))
 	ry := P.view.y
@@ -190,7 +182,7 @@ palette_panel_layout :: proc(rows: []Palette_Row_Kind, top: int, work_w, work_h:
 // The shown ITEM row at (x, y): its index into the rows given, or -1 (a heading,
 // a message, the lane, the input or the hint row pick nothing).
 palette_panel_row_at :: proc(P: Palette_Panel, x, y: f32) -> int {
-	if P.vbar.shown && x >= P.vbar.lane_x {return -1}
+	if P.vbar.shown && x >= P.vbar.lane.x {return -1}
 	for r in P.rows {
 		if r.kind != .Item {continue}
 		if y >= r.r.y && y < r.r.y + r.r.h && x >= r.r.x && x < r.r.x + r.r.w {return r.i}

@@ -129,6 +129,7 @@ Sheet_Part :: struct {
 	items:   [SHEET_LIST_MAX]Rect, // list: the visible rows
 	n_items: int,
 	first:   int, // list: the item items[0] shows
+	vis:     int, // list: the rows it has room for (what was asked, or fewer: see the producer)
 }
 
 Sheet_Row :: struct {
@@ -223,8 +224,42 @@ sheet_part_height :: proc(p: Sheet_Part_In, m: Sheet_Metrics) -> f32 {
 	return 0
 }
 
+// The fewest rows a list keeps when it gives rows up to fit the first screen.
+SHEET_LIST_MIN :: 3
+
 // THE PRODUCER.
+//
+// A LIST GIVES ROWS UP SO ITS ROW ENDS ON THE FIRST SCREEN. The Font screen is
+// a preview, then the family list: at 1280 x 800 the sheet's body is 560 tall
+// and a seven-row list ran below it, so choosing a family and seeing it took a
+// scroll between the two. The list is laid out at the height asked for; when
+// its row's bottom is below the body's (at scroll 0) it is laid out again with
+// that many rows fewer -- unless that would leave fewer than SHEET_LIST_MIN,
+// in which case nothing is cut and the body scrolls as before. Sheet_Part.vis
+// says what it got, and the caller's keyboard reads that (the reveal, the page
+// keys).
 settings_sheet_layout :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics) -> (L: Sheet_Layout) {
+	L = sheet_layout_pass(in_, m, mm, 0)
+	if !L.shown || m.list_row_h <= 0 {return}
+	for ri in 0 ..< L.n_rows {
+		for k in 0 ..< L.rows[ri].n {
+			p := L.rows[ri].parts[k]
+			if p.kind != .List {continue}
+			// The row as placed at scroll 0 (the pass shifted it by -scroll).
+			over := (L.rows[ri].r.y + L.scroll + L.rows[ri].r.h) - (L.body.y + L.body.h)
+			if over <= 0 {return}
+			// Only when it helps: a list that would still end below the fold at
+			// its fewest rows keeps what it asked for, and the body scrolls.
+			cut := int(over / m.list_row_h + 0.999)
+			if cut > p.vis - SHEET_LIST_MIN {return}
+			return sheet_layout_pass(in_, m, mm, cut)
+		}
+	}
+	return
+}
+
+@(private = "file")
+sheet_layout_pass :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics, list_cut: int) -> (L: Sheet_Layout) {
 	W, H := in_.win.w, in_.win.h
 	if W <= 0 || H <= 0 {return}
 	L.shown = true
@@ -291,7 +326,10 @@ settings_sheet_layout :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics) -> (
 		rin := in_.rows[ri]
 		for k in 0 ..< min(rin.n, SHEET_PARTS_MAX) {
 			p := &rin.parts[k]
-			if p.kind == .List {p.vis = max(1, min(p.vis, int(tall_max / m.list_row_h)))}
+			if p.kind == .List {
+				p.vis = max(1, min(p.vis, SHEET_LIST_MAX, int(tall_max / m.list_row_h)))
+				p.vis = max(min(p.vis, SHEET_LIST_MIN), p.vis - list_cut)
+			}
 			if p.kind == .Box {p.h = min(p.h, tall_max)}
 		}
 		row := &L.rows[ri]
@@ -445,6 +483,7 @@ sheet_place_part :: proc(p: ^Sheet_Part, pin: Sheet_Part_In, x, y, w, h: f32, m:
 		p.r = p.sel.box
 	case .List:
 		vis := max(1, min(pin.vis, SHEET_LIST_MAX))
+		p.vis = vis
 		p.first = clamp(pin.first, 0, max(0, pin.rows - vis))
 		p.n_items = min(vis, max(0, pin.rows - p.first))
 		for i in 0 ..< p.n_items {p.items[i] = srect(x, y + f32(i) * m.list_row_h, w, m.list_row_h)}

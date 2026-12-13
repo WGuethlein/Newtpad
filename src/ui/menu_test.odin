@@ -10,7 +10,7 @@ import "core:testing"
 MMX :: Menu_Metrics {
 	row_h = 30, sep_h = 11, head_h = 28, border = 1, pad = 6, row_pl = 8, row_pr = 10,
 	icon = 16, icon_gap = 10, hint_gap = 28, sub_w = 28, min_w = 220, max_w = 480,
-	edge = 8, drop_gap = 4, drop_dx = -2, sub_gap = 4, lane = 12, bar_w = 8, bar_in = 3, thumb_min = 15,
+	edge = 8, drop_gap = 4, drop_dx = -2, sub_gap = 4, sub_keep = 96, lane = 12, bar_w = 8, bar_in = 3, thumb_min = 15,
 }
 
 @(private = "file")
@@ -47,9 +47,43 @@ check_panel :: proc(t: ^testing.T, P: Menu_Panel, in_: Menu_Panel_In, where_: st
 	}
 	if P.count < len(in_.rows) {
 		testing.expectf(t, P.vbar.shown, "%s: %d of %d rows shown and no scrollbar", where_, P.count, len(in_.rows))
-		lx := P.vbar.lane_x + 1
+		lx := P.vbar.lane.x + 1
 		for o in P.rows {
 			testing.expectf(t, menu_panel_row_at(P, lx, o.r.y + 1) == -1, "%s: the scrollbar lane hit-tests as row %d", where_, o.i)
+		}
+	}
+}
+
+// A scrolling panel's bar is THE scrollbar producer's: its lane is the column
+// no row claims, up to the panel's inner edge; the thumb is inside the lane;
+// at the last top its far end is on the track's end; and scrollbar_frac_at
+// gives back the top it was laid out for (press it, hold still, nothing moves).
+@(test)
+menu_panel_bar_is_the_scrollbar_producers :: proc(t: ^testing.T) {
+	m := MMX
+	rows := rows_of(40, 5)
+	out := make([]Menu_Row_Out, len(rows), context.temp_allocator)
+	in_ := Menu_Panel_In{rows = rows, anchor = {60, 7, 40, 26}, kind = .Below, work = {0, 0, 640, 300}, no_flip_up = true}
+	P0 := menu_panel_layout(in_, m, out)
+	testing.expect(t, P0.vbar.shown && P0.last_top > 0, "precondition: the panel scrolls")
+	for top in ([]int{0, 1, P0.last_top / 2, P0.last_top}) {
+		in_.top = top
+		P := menu_panel_layout(in_, m, out)
+		S := P.vbar
+		inner_r := P.box.x + P.box.w - m.border
+		testing.expectf(t, S.lane.x == P.view.x + P.view.w && S.lane.x + S.lane.w == inner_r && S.lane.y == P.view.y && S.lane.h == P.view.h, "top %d: the lane %v is the column from the rows' right to the inner edge", top, S.lane)
+		testing.expectf(t, S.thumb.x >= S.lane.x && S.thumb.x + S.thumb.w == inner_r - m.bar_in && S.thumb.w == m.bar_w, "top %d: the thumb %v is %v wide, %v from the inner edge %v", top, S.thumb, m.bar_w, m.bar_in, inner_r)
+		testing.expectf(t, S.thumb.y >= S.lane.y && S.thumb.y + S.thumb.h <= S.lane.y + S.lane.h + 0.01, "top %d: the thumb %v is inside the lane %v", top, S.thumb, S.lane)
+		want := scrollbar_layout({lane = S.lane, edge = inner_r, size = f32(P.count) / f32(len(rows)), frac = f32(top) / f32(P.last_top)}, {thumb = m.bar_w, inset = m.bar_in, min_thumb = m.thumb_min})
+		testing.expectf(t, S == want, "top %d: the bar %v is scrollbar_layout's %v", top, S, want)
+		back := int(scrollbar_frac_at(S, S.thumb_lo + 5, scrollbar_grab(S, S.thumb_lo + 5, 0)) * f32(P.last_top) + 0.5)
+		testing.expectf(t, back == top, "top %d: a press on the thumb, held still, reads top %d", top, back)
+		if top == P.last_top {
+			testing.expectf(t, abs(S.thumb_lo + S.thumb_len - (S.track_lo + S.track_len)) < 0.01, "at the last top the thumb ends on the track's end (%v, %v)", S.thumb_lo + S.thumb_len, S.track_lo + S.track_len)
+		}
+		for o in P.rows {
+			testing.expectf(t, o.r.x + o.r.w <= S.lane.x, "top %d: row %d runs into the lane", top, o.i)
+			testing.expectf(t, scrollbar_hit(S, S.lane.x, o.r.y + 1) != .None && menu_panel_row_at(P, S.lane.x, o.r.y + 1) == -1, "top %d: beside row %d the lane is the bar's, not the row's", top, o.i)
 		}
 	}
 }
@@ -161,6 +195,39 @@ menu_submenu_placement :: proc(t: ^testing.T) {
 	P = menu_panel_layout(in_, m, out)
 	check_panel(t, P, in_, "sub narrow")
 	testing.expectf(t, P.box.x + P.box.w == 480 - m.edge && P.box.x > in_.anchor.x + 60, "narrow: the sub hangs from the right edge, clear of the parent's label (%v)", P.box)
+	testing.expect(t, !P.drop, "...and does not drop: the parent row keeps more than sub_keep")
+	// THE THIRD LEVEL at 480 px: its parent panel is itself hung from the right
+	// edge (its rows at x 189..465), so a panel hung there again would lie over
+	// the parent's labels and the row it belongs to. It drops under the row.
+	wide := []Menu_Row_In{{kind = .Item, label_w = 170, hint_w = 40}, {kind = .Item, label_w = 120}, {kind = .Item, label_w = 90}}
+	wout := make([]Menu_Row_Out, len(wide), context.temp_allocator)
+	in_ = {rows = wide, anchor = {189, 300, 276, 30}, kind = .Side, work = {0, 0, 480, 800}}
+	P = menu_panel_layout(in_, m, wout)
+	check_panel(t, P, in_, "sub dropped")
+	par := in_.anchor
+	testing.expectf(t, P.drop && !P.flip_y && P.box.y == par.y + par.h, "the third level drops: its top is the parent row's bottom (%v, row %v)", P.box, par)
+	over := P.box.y < par.y + par.h && P.box.y + P.box.h > par.y && P.box.x < par.x + par.w && P.box.x + P.box.w > par.x
+	testing.expectf(t, !over, "...and no pixel of it is on the parent row (%v over %v)", P.box, par)
+	testing.expectf(t, P.box.x + P.box.w == 480 - m.edge, "...inside the work area: a panel this wide ends at the right margin (%v)", P.box)
+	// A narrower one is indented by the icon column: its icons start where the
+	// parent's label starts.
+	{
+		small := rows_of(3, 0)
+		sout := make([]Menu_Row_Out, len(small), context.temp_allocator)
+		S := menu_panel_layout({rows = small, anchor = par, kind = .Side, work = {0, 0, 480, 800}}, m, sout)
+		testing.expectf(t, S.drop && S.icon_x == par.x + m.row_pl + m.icon + m.icon_gap && S.box.y == par.y + par.h, "a narrow third level drops, indented by the icon column (icons at %v, the parent's label at %v)", S.icon_x, par.x + m.row_pl + m.icon + m.icon_gap)
+	}
+	// No room under the row: over it, its bottom on the row's top.
+	in_.anchor = {189, 740, 276, 30}
+	P = menu_panel_layout(in_, m, wout)
+	check_panel(t, P, in_, "sub dropped up")
+	testing.expectf(t, P.drop && P.flip_y && P.box.y + P.box.h == in_.anchor.y, "near the bottom it opens over the row: its bottom is the row's top (%v)", P.box)
+	// sub_keep = 0 is the old rule: hung from the right edge.
+	m0 := m
+	m0.sub_keep = 0
+	in_.anchor = par
+	P = menu_panel_layout(in_, m0, wout)
+	testing.expectf(t, !P.drop && P.box.x + P.box.w == 480 - m.edge, "sub_keep 0 never drops (%v)", P.box)
 }
 
 @(test)

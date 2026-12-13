@@ -1059,9 +1059,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 		}
 	}
 	// The scrollbar, when the list scrolls: the menus' thumb.
-	if v := P.vbar; v.shown {
-		rd.rect(dl, {pos = {v.x, v.thumb_y}, size = {v.w, v.thumb_h}, color = g_theme[.Scrollbar_Thumb], radius = {v.w * 0.5, v.w * 0.5, v.w * 0.5, v.w * 0.5}})
-	}
+	if P.vbar.shown {rd.rect(dl, panel_thumb_quad(P.vbar, false, false))}
 }
 
 // Move cmd to the front of the palette's Recently used three.

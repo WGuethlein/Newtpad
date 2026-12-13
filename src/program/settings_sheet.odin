@@ -93,6 +93,7 @@ Sheet_Ctl :: enum u8 {
 SHEET_MENU_MAX :: 64
 SHEET_MENU_TEXT :: 64
 SHEET_FONT_SEARCH_MAX :: 64
+SHEET_FONT_VIS :: 7 // the family list's rows, when the first screen has room for them
 
 Sheet_State :: struct {
 	open:        bool,
@@ -242,15 +243,19 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		m.fonts = sheet_font_matches(app)
 		cur := -1
 		for fi, j in m.fonts {if font_choices[fi] == s.font_family {cur = j}}
+		// The preview FIRST, under the breadcrumb (spec §11.7's order): it is what
+		// every control on this screen changes, and at 1280 x 800 it was below the
+		// fold, under the list. The list then gives rows up so that it ends on the
+		// first screen too (ui.settings_sheet_layout); Style and Size follow.
+		sm_row(m, "Preview")
+		sm_part(m, .Font_Preview, {kind = .Box, full = true, h = sheet_preview_h()})
 		sm_row(m, "Family", fmt.tprintf("%d fixed-width fonts on this PC. Proportional fonts are not offered: the columns would not line up.", len(font_choices)))
 		sm_part(m, .Font_Search, {kind = .Field, full = true})
-		sm_part(m, .Font_List, {kind = .List, full = true, rows = len(m.fonts), vis = 7, first = st.font_first}, cur)
+		sm_part(m, .Font_List, {kind = .List, full = true, rows = len(m.fonts), vis = SHEET_FONT_VIS, first = st.font_first}, cur)
 		sm_row(m, "Style")
 		sm_part(m, .Font_Style, {kind = .Segments, labels = SEG_STYLE[:]}, int(s.font_style))
 		sm_row(m, "Size", "The size before zoom. Zoom is on the Appearance page.")
 		sm_part(m, .Font_Size, {kind = .Stepper, labels = one(fmt.tprintf("%d", s.font_size))}, lo = s.font_size <= FONT_SIZE_MIN, hi = s.font_size >= FONT_SIZE_MAX)
-		sm_row(m, "Preview")
-		sm_part(m, .Font_Preview, {kind = .Box, full = true, h = sheet_preview_h()})
 		return
 	}
 	switch st.section {
@@ -673,8 +678,7 @@ sheet_pick :: proc(app: ^App, payload: int) {
 // --- the keyboard -------------------------------------------------------------
 
 // The Tab order: the nav, the breadcrumb (Font screen), every control in row
-// order, the close button.
-@(private = "file")
+// order, the close button. (Not file-private: focustest counts them.)
 sheet_stops :: proc(app: ^App, m: ^Sheet_Model) -> []Sheet_Ctl {
 	out := make([dynamic]Sheet_Ctl, 0, 40, context.temp_allocator)
 	append(&out, Sheet_Ctl.Nav)
@@ -716,13 +720,25 @@ sheet_reveal :: proc(app: ^App, text: ^plat.Text, W, H: f32) {
 	st.scroll = clamp(st.scroll, 0, L.max_scroll)
 }
 
+// The rows the family list SHOWS: the producer's answer (a list gives rows up
+// to fit the first screen), not the number asked for. The reveal and the page
+// keys read it, so the selection is never parked on a row that is not drawn.
+// With no frame context (a test that never drew) it is the number asked for.
+sheet_font_vis :: proc(app: ^App) -> int {
+	rc := active_render_ctx
+	if rc == nil || rc.window == nil || !app.sheet.open || !app.sheet.font {return SHEET_FONT_VIS}
+	L, m := sheet_layout_for(app, rc.text, f32(rc.window.width), f32(rc.window.height))
+	if ri, k := sheet_find(m, .Font_List); ri >= 0 && L.shown && L.rows[ri].parts[k].vis > 0 {return L.rows[ri].parts[k].vis}
+	return SHEET_FONT_VIS
+}
+
 // Keep the selected family in the list's window.
 sheet_font_reveal :: proc(app: ^App) {
 	st := &app.sheet
 	fonts := sheet_font_matches(app)
 	cur := -1
 	for fi, j in fonts {if font_choices[fi] == app.settings.font_family {cur = j}}
-	VIS :: 7
+	VIS := sheet_font_vis(app)
 	if cur < 0 {return}
 	if cur < st.font_first {st.font_first = cur}
 	if cur >= st.font_first + VIS {st.font_first = cur - VIS + 1}
@@ -785,7 +801,8 @@ sheet_key :: proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Key_Event, re
 		return .None
 	case .Page_Up, .Page_Down:
 		if st.focus == .Font_List || st.focus == .Font_Search {
-			sheet_font_move(app, -7 if ev.key == .Page_Up else 7)
+			page := sheet_font_vis(app)
+			sheet_font_move(app, -page if ev.key == .Page_Up else page)
 		} else {
 			st.scroll = clamp(L.scroll + (L.body.h * 0.9) * (-1 if ev.key == .Page_Up else 1), 0, L.max_scroll)
 		}
@@ -1152,7 +1169,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 	// --- the nav
 	if L.narrow {
 		rd.rect(dl, {pos = {S.x, S.y + L.nav.h}, size = {S.w, hairline()}, color = g_theme[.Border_Subtle]})
-		sheet_seg_draw(dl, text, L.nav_seg, SHEET_SECTION_NAMES[:], int(st.section), hv.kind == .Nav && hover_on ? hv.index : -1, st.kbd && st.focus == .Nav, UI_PX)
+		sheet_seg_draw(dl, text, L.nav_seg, SHEET_SECTION_NAMES[:], int(st.section), hv.kind == .Nav && hover_on ? hv.index : -1, UI_PX)
 	} else {
 		rd.rect(dl, {pos = {S.x, S.y}, size = {L.nav.w, S.h}, color = g_theme[.Bg_Panel], radius = {R12, 0, 0, R12}})
 		rd.rect(dl, {pos = {S.x + L.nav.w - hairline(), S.y}, size = {hairline(), S.h}, color = g_theme[.Border_Subtle]})
@@ -1165,7 +1182,6 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 			if sel {rd.rect(dl, {pos = {r.x, r.y + (r.h - sx(16)) * 0.5}, size = {sx(3), sx(16)}, color = g_theme[.Accent], radius = {sx(2), sx(2), sx(2), sx(2)}})}
 			col := on_hover(sel || hot, g_theme[.Text_Primary] if sel || hot else g_theme[.Text_Secondary])
 			chrome_text(dl, SHEET_SECTION_NAMES[i], r.x + sx(12), chrome_baseline(text, r.y, r.h, UI_PX), UI_PX, col)
-			if sel && st.kbd && st.focus == .Nav {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6)}
 		}
 	}
 	// --- the close button (top right of the body; in the bar when narrow)
@@ -1173,9 +1189,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 		c := L.close
 		if hover_on && hv.kind == .Close {rr(dl, c, g_theme[.Bg_Hover], R6)}
 		ic := sx(16)
-		icon_draw(dl, .Close, c.x + (c.w - ic) * 0.5, c.y + (c.h - ic) * 0.5, ic, on_hover(hover_on && hv.kind == .Close, g_theme[.Text_Secondary]))
-		if st.kbd && st.focus == .Close {focus_ring_draw(dl, c.x, c.y, c.w, c.h, R6)}
-	}
+		icon_draw(dl, .Close, c.x + (c.w - ic) * 0.5, c.y + (c.h - ic) * 0.5, ic, on_hover(hover_on && hv.kind == .Close, g_theme[.Text_Secondary]))	}
 	// --- the heading
 	if L.heading_in {
 		hb := chrome_baseline(text, L.heading.y, L.heading.h, UI_HEAD_PX, .UI_Semibold)
@@ -1183,7 +1197,6 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 			cw := chrome_text(dl, "Appearance", L.heading.x, hb, UI_HEAD_PX, g_theme[.Accent_Text], .UI_Semibold)
 			if hover_on && hv.kind == .Crumb {rd.rect(dl, {pos = {L.heading.x, hb + sx(2)}, size = {cw - L.heading.x, hairline()}, color = g_theme[.Accent_Text]})}
 			chrome_text(dl, " › Text font", cw, hb, UI_HEAD_PX, g_theme[.Text_Primary], .UI_Semibold)
-			if st.kbd && st.focus == .Crumb {focus_ring_draw(dl, L.crumb.x, L.crumb.y, L.crumb.w, L.crumb.h, sx(4))}
 		} else {
 			chrome_text(dl, chrome_text_fit(text, SHEET_SECTION_NAMES[int(st.section)], L.heading.w, UI_HEAD_PX, .UI_Semibold), L.heading.x, hb, UI_HEAD_PX, g_theme[.Text_Primary], .UI_Semibold)
 		}
@@ -1211,8 +1224,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 			if !p.inside {continue}
 			ctl := m.ctl[ri][k]
 			hot := hover_on && hv.kind == .Part && hv.row == ri && hv.part == k
-			focus := st.kbd && st.focus == ctl
-			sheet_part_draw(dl, text, app, p, &rin.parts[k], m, ri, k, ctl, hot, hot ? hv.cell : -1, focus)
+			sheet_part_draw(dl, text, app, p, &rin.parts[k], m, ri, k, ctl, hot, hot ? hv.cell : -1)
 		}
 	}
 	// --- the scrollbar (§8's thumb)
@@ -1224,9 +1236,63 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 	rr(dl, S, g_theme[.Border_Strong], R12, float_border())
 }
 
+// THE SHEET'S FOCUSED CONTROL as a Focus_Stop: its rect from the sheet's one
+// layout and the radius it is drawn with. focus_ring (focus.odin) asks it; the
+// sheet draws no ring of its own. ok = false when nothing has the focus, or the
+// control is scrolled out of the body: a control that is not drawn has no ring.
+sheet_focus_stop :: proc(app: ^App, L: ^ui.Sheet_Layout, m: ^Sheet_Model) -> (s: Focus_Stop, ok: bool) {
+	st := &app.sheet
+	if !L.shown || st.focus == .None {return}
+	R6 := sx(6)
+	s.kind, s.index, s.radius = .Sheet, int(st.focus), R6
+	#partial switch st.focus {
+	case .Nav:
+		// The selected section's row; in a narrow sheet, its segment.
+		i := int(st.section)
+		if L.narrow {
+			if i >= L.nav_seg.n {return}
+			s.rect = L.nav_seg.cells[i]
+		} else {
+			if i >= L.n_nav {return}
+			s.rect = L.nav_items[i]
+		}
+		return s, true
+	case .Close:
+		s.rect = L.close
+		return s, true
+	case .Crumb:
+		if !st.font || !L.heading_in {return}
+		s.rect, s.radius = L.crumb, sx(4)
+		return s, true
+	}
+	ri, k := sheet_find(m, st.focus)
+	if ri < 0 {return}
+	p := &L.rows[ri].parts[k]
+	if !p.inside {return}
+	s.rect = p.r
+	#partial switch p.kind {
+	case .Switch:
+		s.rect, s.radius = p.sw.track, p.sw.track.h * 0.5
+	case .Segments:
+		// The segment that is on; the first one when none is.
+		sel := m.sel[ri][k]
+		if p.seg.n <= 0 || sel >= p.seg.n {return}
+		s.rect = p.seg.cells[max(sel, 0)]
+	case .Stepper:
+		s.rect = p.st.box
+	case .Select:
+		s.rect = p.sel.box
+	case .Link:
+		s.radius = sx(4)
+	case .Box, .None:
+		return
+	}
+	return s, true
+}
+
 // A segmented control: the track, the selected segment raised, the labels.
 @(private = "file")
-sheet_seg_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, g: ui.Seg_Geo, labels: []string, sel, hot: int, focus: bool, px: f32) {
+sheet_seg_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, g: ui.Seg_Geo, labels: []string, sel, hot: int, px: f32) {
 	R6 := sx(6)
 	rr(dl, g.track, g_theme[.Bg_Sunk], R6 + sx(2))
 	for i in 0 ..< g.n {
@@ -1241,12 +1307,11 @@ sheet_seg_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, g: ui.Seg_Geo, labels: 
 		set := plat.Font_Set.UI_Semibold if on else plat.Font_Set.UI
 		col := on_hover(!on && i == hot, g_theme[.Text_Primary] if on || i == hot else g_theme[.Text_Secondary])
 		text_c(dl, t, labels[i] if i < len(labels) else "", c, px, col, set)
-		if focus && (on || (sel < 0 && i == 0)) {focus_ring_draw(dl, c.x, c.y, c.w, c.h, R6)}
 	}
 }
 
 @(private = "file")
-sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Sheet_Part, pin: ^ui.Sheet_Part_In, m: ^Sheet_Model, ri, k: int, ctl: Sheet_Ctl, hot: bool, cell: int, focus: bool) {
+sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Sheet_Part, pin: ^ui.Sheet_Part_In, m: ^Sheet_Model, ri, k: int, ctl: Sheet_Ctl, hot: bool, cell: int) {
 	R6 := sx(6)
 	#partial switch p.kind {
 	case .Switch:
@@ -1261,9 +1326,8 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 			rr(dl, g.track, on_hover(hot, g_theme[.Control_Border]), rad, hairline())
 			rr(dl, g.knob, on_hover(hot, g_theme[.Control_Border]), g.knob.h * 0.5)
 		}
-		if focus {focus_ring_draw(dl, g.track.x, g.track.y, g.track.w, g.track.h, rad)}
 	case .Segments:
-		sheet_seg_draw(dl, t, p.seg, pin.labels, m.sel[ri][k], cell if hot else -1, focus, UI_PX)
+		sheet_seg_draw(dl, t, p.seg, pin.labels, m.sel[ri][k], cell if hot else -1, UI_PX)
 	case .Stepper:
 		g := p.st
 		rr(dl, g.box, g_theme[.Bg_Raised], R6)
@@ -1273,7 +1337,6 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		text_c(dl, t, "−", g.minus, UI_ROW_PX, g_theme[.Text_Dim] if m.lo[ri][k] else on_hover(hot && cell == 0, g_theme[.Text_Primary]))
 		text_c(dl, t, "+", g.plus, UI_ROW_PX, g_theme[.Text_Dim] if m.hi[ri][k] else on_hover(hot && cell == 2, g_theme[.Text_Primary]))
 		text_c(dl, t, pin.labels[0] if len(pin.labels) > 0 else "", g.value, UI_PX, g_theme[.Text_Primary], .UI_Semibold)
-		if focus {focus_ring_draw(dl, g.box.x, g.box.y, g.box.w, g.box.h, R6)}
 	case .Select:
 		g := p.sel
 		open := sheet_menu_open(app) && app.sheet.menu_ctl == ctl
@@ -1282,7 +1345,6 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		v := pin.labels[0] if len(pin.labels) > 0 else ""
 		chrome_text(dl, chrome_text_fit(t, v, g.label.w, UI_PX), g.label.x, chrome_baseline(t, g.box.y, g.box.h, UI_PX), UI_PX, on_hover(hot || open, g_theme[.Text_Primary]))
 		icon_draw(dl, .Chevron, g.chevron.x, g.chevron.y, g.chevron.w, on_hover(hot || open, g_theme[.Text_Secondary]))
-		if focus {focus_ring_draw(dl, g.box.x, g.box.y, g.box.w, g.box.h, R6)}
 	case .Button, .Primary:
 		r := p.r
 		primary := p.kind == .Primary
@@ -1291,7 +1353,6 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		if !primary {rr(dl, r, g_theme[.Border_Strong], R6, hairline())}
 		set := plat.Font_Set.UI_Semibold if primary else plat.Font_Set.UI
 		text_c(dl, t, pin.labels[0] if len(pin.labels) > 0 else "", r, UI_PX, g_theme[.On_Accent] if primary else on_hover(hot, g_theme[.Text_Primary]), set)
-		if focus {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6)}
 	case .Link:
 		r := p.r
 		s := pin.labels[0] if len(pin.labels) > 0 else ""
@@ -1299,7 +1360,6 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		b := chrome_baseline(t, r.y, r.h, UI_PX)
 		x1 := chrome_text(dl, s, x, b, UI_PX, g_theme[.Accent_Text])
 		if hot {rd.rect(dl, {pos = {x, b + sx(2)}, size = {x1 - x, hairline()}, color = g_theme[.Accent_Text]})}
-		if focus {focus_ring_draw(dl, r.x, r.y, r.w, r.h, sx(4))}
 	case .Field:
 		r := p.r
 		rr(dl, r, g_theme[.Bg_Sunk], R6)
@@ -1314,7 +1374,6 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		} else {
 			chrome_field_draw(dl, cf, string(app.sheet.search[:]), UI_PX, g_theme[.Text_Primary], g_theme[.Selection_Doc], g_theme[.Caret], on)
 		}
-		if focus {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6)}
 	case .List:
 		r := p.r
 		rr(dl, r, g_theme[.Bg_Base], R6)
@@ -1346,7 +1405,6 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 			ty := r.y + (r.h - th) * f32(p.first) / f32(len(m.fonts) - p.n_items)
 			rd.rect(dl, {pos = {r.x + r.w - sx(7), ty + sx(2)}, size = {sx(4), th - sx(4)}, color = g_theme[.Scrollbar_Thumb], radius = {sx(2), sx(2), sx(2), sx(2)}})
 		}
-		if focus {focus_ring_draw(dl, r.x, r.y, r.w, r.h, R6)}
 	case .Box:
 		sheet_preview_draw(dl, t, app, p.r)
 	}

@@ -3536,11 +3536,16 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// menus (a footer flyout opens over it).
 	notice_draw(dl, text, rc.app, window, w, h)
 	sheet_on := sheet_is_open(rc.app)
-	if !sheet_on {menu_draw(dl, text, rc.app, window, w, h)}
 
 	// THE FOOTER (Hearth batch 5; footer.odin): one producer, doc_footer_layout,
 	// read by this draw, the click, the pointer cursor, the keyboard and the driver.
+	//
+	// BEFORE the menus. In a short window a bar menu or a context menu reaches
+	// down over the footer, and an open menu takes every press on its panel: the
+	// footer drawn after it showed cells on the panel that a press did not reach
+	// (menubartest found it). A footer flyout sits above the footer either way.
 	footer_draw(dl, text, rc.app, doc, w, h)
+	if !sheet_on {menu_draw(dl, text, rc.app, window, w, h)}
 	// THE FOCUS RING (spec §18.2, focus.odin): one draw for the title row, the
 	// band and the footer, from the focused control's own layout rect.
 	focus_ring_pass(dl, rc.app, doc, text, window, w, h, rc.window != nil && rc.window.kbd_nav)
@@ -3550,6 +3555,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// it) drawn over the sheet.
 	if sheet_on {
 		sheet_draw(dl, text, rc.app, w, h)
+		// The sheet's ring: the same producer and the same draw as the main
+		// window's, over the sheet and under a select's panel.
+		focus_ring_pass(dl, rc.app, doc, text, window, w, h, true, .Sheet)
 		menu_draw(dl, text, rc.app, window, w, h)
 	}
 
@@ -3562,6 +3570,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// THE QUESTION DIALOG (Hearth batch 7, question.odin): over everything,
 	// palette included, with its own Scrim -- the window is modal to it.
 	question_draw(dl, text, rc.app, w, h)
+	focus_ring_pass(dl, rc.app, doc, text, window, w, h, true, .Question)
 	// THE TOOLTIP (spec §2.2, tooltip.odin): last, over everything. It is drawn
 	// only while nothing modal is up (tooltip_target).
 	tooltip_draw(dl, text, rc.app, doc, rc.window)
