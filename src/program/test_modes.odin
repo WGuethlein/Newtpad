@@ -4762,7 +4762,8 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, strings.count(src_main, "filter_press_route(") == 1 && strings.count(src_main, "frame_filter_select(") == 1, "the loop routes the filter press through filter_press_route and frame_filter_select, once each")
 		// ...and, since Hearth batch 2, the chrome field latch (a drag-select in the
 		// find or palette field must not also drag-select the document).
-		li_chk(&bad, strings.contains(src_main, "!doc.md_sel_drag && !doc.fsel.drag && g_field_drag == .None {"), "the editor's drag branch excludes the filter latch and the field latch")
+		// (The preview latch is read through md_pdoc since the HTML reader, T3.)
+		li_chk(&bad, strings.contains(src_main, "!md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None {"), "the editor's drag branch excludes the filter latch and the field latch")
 		li_chk(&bad, strings.contains(#load("app.odin", string), "prev.fsel.drag"), "app_activate drops the filter latch on the tab it leaves")
 		mode_done("filterseldragtest", bad)
 	}
@@ -20731,7 +20732,7 @@ when NEWTPAD_TESTS {
 		}
 		if (hn > 0) != (tn > 0) {append(&why, fmt.tprintf("highlight_row_spans coloured %d spans where the type's lexer finds %d tokens", hn, tn))}
 		if doc_can_table(d) != (info.delim != 0 || untitled) {append(&why, fmt.tprintf("doc_can_table %v", doc_can_table(d)))}
-		if doc_can_markdown(d) != (info.markdown || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
+		if doc_can_markdown(d) != (info.reader != .None || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
 		// The palette offers Table View exactly when the gate is open.
 		palette_open(a)
 		append(&a.palette.query, '>')
@@ -30835,7 +30836,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					pm_chk(&bad, copy_row.cmd == .Copy, "the first row is Copy")
 					// The row reads the menu's TARGET (what was right-clicked), so each
 					// probe captures the selection the way the right press does.
-					cap :: proc(a: ^App, d: ^Document) {a.menu.target = {surface = .Preview, doc_gen = d.gen, epoch = d.offset_epoch, v = Preview_Target{d.md_sel_a, d.md_sel_b, d.md_sel_on}}}
+					cap :: proc(a: ^App, d: ^Document) {a.menu.target = {surface = .Preview, doc_gen = d.gen, epoch = d.offset_epoch, v = Preview_Target{d.md_sel_a, d.md_sel_b, d.md_sel_on, html_gen(d)}}}
 					d.md_sel_on = false
 					cap(&a, d)
 					off := copy_row.enabled != nil && copy_row.enabled(&a)
@@ -55190,7 +55191,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// is still asserted, because it is still what the preview depends on.
 			md_ok := true
 			for info in FILE_TYPES {
-				if info.markdown && info.lexer != base.lex_markdown {md_ok = false}
+				if info.reader == .Markdown && info.lexer != base.lex_markdown {md_ok = false}
 			}
 			if !md_ok {fail = true}
 			fmt.printfln("  %-6s every markdown FILE_TYPES row lexes with base.lex_markdown", "ok" if md_ok else "FAIL")

@@ -93,6 +93,7 @@ when NEWTPAD_TESTS {
 	// even with the door in md_img_request sabotaged. Empty outside that test.
 	md_img_test_root: string
 	md_img_test_foreign: int // atomic: written on the worker thread
+	md_img_test_decodes: int // atomic: image_decode calls (htmlshadowtest: a shadow swap decodes nothing)
 }
 
 @(private = "file")
@@ -128,6 +129,7 @@ md_img_worker :: proc(_: ^thread.Thread) {
 				res.state = .Missing
 				break
 			}
+			when NEWTPAD_TESTS {sync.atomic_add(&md_img_test_decodes, 1)}
 			img, err := plat.image_decode(data, MD_IMG_DECODE_CAP)
 			delete(data)
 			#partial switch err {
@@ -152,6 +154,14 @@ md_img_find :: proc(key: string) -> int {
 	return -1
 }
 
+// Who owns an image `doc` asks for: the document itself, or for the HTML reader's
+// shadow the REAL tab (review #2). A shadow is replaced at every rebuild; its tab
+// is not, and the tab's doc_close forgets the images. So a rebuild keeps them Ready.
+md_img_owner :: proc(doc: ^Document) -> rawptr {
+	if doc.html_out != nil && doc.html_out.owner != nil {return doc.html_out.owner}
+	return rawptr(doc)
+}
+
 // The cache entry for `abs`, queueing a decode on a miss. Never blocks, never
 // reads the file.
 md_img_request :: proc(doc: ^Document, abs: string) -> ^Md_Img {
@@ -167,10 +177,10 @@ md_img_request :: proc(doc: ^Document, abs: string) -> ^Md_Img {
 	// an entry in the Missing state at once, so the block shows the same
 	// "could not be found" notice as a file that is not there.
 	if !plat.path_auto_readable(abs) {
-		append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = rawptr(doc), state = .Missing, used = g_md_img_tick})
+		append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = md_img_owner(doc), state = .Missing, used = g_md_img_tick})
 		return &g_md_imgs[len(g_md_imgs) - 1]
 	}
-	append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = rawptr(doc), state = .Pending, used = g_md_img_tick})
+	append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = md_img_owner(doc), state = .Pending, used = g_md_img_tick})
 	if g_md_img_q.th == nil {
 		g_md_img_q.th = thread.create(md_img_worker)
 		thread.start(g_md_img_q.th)

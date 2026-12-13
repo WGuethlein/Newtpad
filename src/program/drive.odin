@@ -1864,7 +1864,7 @@ when NEWTPAD_TESTS {
 			doc := app_active(rc.app)
 			if doc == nil {
 				drive_fail(c, "no_doc", "no active document")
-			} else if ok, why := md_preview_dump(rc.gfx, rc.text, doc, rc.px, f32(rc.window.width), f32(rc.window.height), rc.app.settings.split_frac, &pb); !ok {
+			} else if ok, why := md_preview_dump(rc.gfx, rc.text, md_pdoc(doc), rc.px, f32(rc.window.width), f32(rc.window.height), rc.app.settings.split_frac, &pb); !ok {
 				drive_fail(c, "not_exposed", why)
 			} else {
 				delete(c.extra)
@@ -2214,11 +2214,12 @@ when NEWTPAD_TESTS {
 			if doc.table_editing {fmt.sbprintf(b, ",\"table_edit\":[%d,%d]", doc.table_edit_row, doc.table_edit_col)}
 			fmt.sbprintf(b, ",\"block\":%v", doc.block)
 			if doc.block {fmt.sbprintf(b, ",\"block_cells\":[%d,%d]", doc.block_anchor_cell, doc.block_cursor_cell)}
-			fmt.sbprintf(b, ",\"md_sel\":{{\"on\":%v,\"drag\":%v", doc.md_sel_on, doc.md_sel_drag)
-			jkv_s(b, "a", fmt.tprintf("%v", doc.md_sel_a))
-			jkv_s(b, "b", fmt.tprintf("%v", doc.md_sel_b))
+			pd := md_pdoc(doc) // the preview's Document: the HTML reader's shadow, or doc
+			fmt.sbprintf(b, ",\"md_sel\":{{\"on\":%v,\"drag\":%v", pd.md_sel_on, pd.md_sel_drag)
+			jkv_s(b, "a", fmt.tprintf("%v", pd.md_sel_a))
+			jkv_s(b, "b", fmt.tprintf("%v", pd.md_sel_b))
 			// What Ctrl+C would copy: the clipboard's own call.
-			if st, sok := md_preview_sel_text(rc.gfx, text, doc, rc.px, W, H, rc.app.settings.split_frac); sok {
+			if st, sok := md_preview_sel_text(rc.gfx, text, pd, rc.px, W, H, rc.app.settings.split_frac); sok {
 				jkv_s(b, "text", st[:min(len(st), 4096)])
 			}
 			strings.write_byte(b, '}')

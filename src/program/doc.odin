@@ -1978,7 +1978,7 @@ filter_sel_set :: proc(doc: ^Document, off: int, extend: bool) {
 	doc.fsel.caret = off
 	doc.fsel.on, doc.fsel.all = true, false
 	doc.fsel.gen = doc.filter_gen
-	md_sel_clear(doc)
+	md_sel_clear(md_pdoc(doc))
 }
 
 filter_sel_clear :: proc(doc: ^Document) {
@@ -2736,6 +2736,14 @@ Document :: struct {
 	// Markdown view (see markdown.odin): Off / Preview (full) / Split (editor +
 	// live preview).
 	md_mode:     Md_Mode,
+	// The HTML reader (html_view.odin, HTML reader spec §5). `html` is on the REAL
+	// tab: the hidden shadow Document the preview draws, and its generation. Freed
+	// by doc_close (html_view_free), the one free site. `html_out` is set ONLY on a
+	// shadow: the converter's side tables, owned by the shadow and freed with it. It
+	// is the gate of every hook in markdown*.odin -- every Markdown document has it
+	// nil, and runs today's code.
+	html:        ^Html_View,
+	html_out:    ^base.Html_Out,
 	// The preview pane's own scroll position, in PIXELS (UI spec 9.1 item 4).
 	//
 	// doc.top stays the EDITOR's and is untouched by this: the editor pane keeps
@@ -3267,6 +3275,45 @@ doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: 
 	doc_type_resolve(doc, .Restored)
 }
 
+// The HTML reader's shadow (HTML reader spec §5.1): a hidden Markdown Document over
+// the converter's output, filled IN PLACE on the main thread (`d` must be zero; no
+// Document is ever returned or copied by value, HANDOFF §6eo).
+//
+// doc_from_content_into MINUS doc_type_resolve: that reads g_type_memory, which the
+// main thread writes, and with the tab's `.html` path the extension would make the
+// shadow an Html document. The type is set to Markdown instead, through its one
+// writer. No line index and no lex index are started: H4 answers the fence state
+// from out.fences.
+//
+// `out.md` becomes the original WITHOUT being owned by the Document: the Html_Out
+// owns it, and html_shadow_free frees the Document first and the Html_Out after.
+// Revision and epoch carry on from `prev` (as doc_reload carries them), so a cache
+// keyed by rawptr(doc) + revision cannot hit on a new shadow allocated at a freed
+// shadow's address -- the ABA case links.odin documents.
+@(optimization_mode = "favor_size")
+html_shadow_into :: proc(d: ^Document, out: ^base.Html_Out, prev: ^Document, tab: ^Document) {
+	d.kind = .Text
+	d.enc = .UTF8
+	d.original = out.md[:]
+	d.pt = base.pt_init(d.original)
+	if tab.path != "" {
+		d.path = strings.clone(tab.path)
+		d.path_owned = true
+	}
+	d.idx.src = d.pt.src
+	d.idx.total = len(d.original)
+	d.idx.edit_floor = max(int)
+	doc_type_set(d, .Markdown, .Default)
+	d.html_out = out
+	out.owner = rawptr(tab)
+	d.md_mode = tab.md_mode
+	if prev != nil {
+		d.revision = prev.revision + 1
+		d.offset_epoch = prev.offset_epoch + 1
+	}
+	when NEWTPAD_TESTS {html_shadow_built += 1}
+}
+
 // Cancel and join the line indexer. Must happen before anything the worker's
 // `content` slice points into is freed or unmapped.
 doc_index_stop :: proc(doc: ^Document) {
@@ -3337,6 +3384,10 @@ doc_index_start :: proc(doc: ^Document) {
 
 doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: enter")
+	// The HTML reader's shadow first: it owns nothing of this document's, but its
+	// images are owned BY this document (md_img_owner), and md_layout_reset below
+	// forgets them.
+	if doc.html != nil {html_view_free(doc)}
 	if doc.idx.th != nil {
 		intrinsics.atomic_store(&doc.idx.cancel, true)
 		thread.join(doc.idx.th)

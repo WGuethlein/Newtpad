@@ -284,7 +284,7 @@ app_activate :: proc(a: ^App, slot: int) {
 	// on a tab the frame no longer settles, and it would greet the next press
 	// there as a drag already under way. app_active is nil for a slot app_close
 	// has just freed, which is the one case with nothing to clear.
-	if prev := app_active(a); prev != nil && a.active != slot {prev.md_sel_drag, prev.fsel.drag, prev.fsel.dragging = false, false, false}
+	if prev := app_active(a); prev != nil && a.active != slot {md_pdoc(prev).md_sel_drag, prev.fsel.drag, prev.fsel.dragging = false, false, false}
 	// ...and an open grid cell on the tab being left is committed, the pending-edit
 	// rule (table_edit_settle): every route to another tab -- Ctrl+Tab, a click on
 	// the strip, opening a file, a new tab, the palette -- comes through here, so

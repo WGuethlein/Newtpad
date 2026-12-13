@@ -1139,8 +1139,11 @@ Gutter_Target :: struct {
 
 // The preview's selection as the press left it.
 Preview_Target :: struct {
-	a, b: Md_Pos,
-	on:   bool,
+	a, b:     Md_Pos,
+	on:       bool,
+	// The HTML reader's shadow generation (html_gen) at the press: a, b name spans
+	// of THAT shadow, so a target from before a rebuild is refused after it.
+	html_gen: u64,
 }
 
 Header_Target :: struct {
@@ -1429,6 +1432,8 @@ menu_target_valid :: proc(app: ^App) -> bool {
 		if !d.table {return false}
 		p, ok := table_row_start(d, v.row)
 		if !ok || p != v.line {return false}
+	case Preview_Target:
+		if v.html_gen != html_gen(d) {return false}
 	}
 	return true
 }
@@ -1455,7 +1460,7 @@ menu_target_apply :: proc(app: ^App) -> bool {
 				app_note(app, MENU_TARGET_STALE_NOTE)
 				return false
 			}
-			md_sel_clear(d)
+			md_sel_clear(md_pdoc(d))
 			d.anchor, d.cursor = v.anchor, v.cursor
 			d.block = true
 			d.block_anchor_line_start, d.block_anchor_cell = v.block_anchor_line_start, v.block_anchor_cell
@@ -1463,14 +1468,15 @@ menu_target_apply :: proc(app: ^App) -> bool {
 			break
 		}
 		if block_active(d) {block_clear(d)}
-		md_sel_clear(d) // one live selection per window
+		md_sel_clear(md_pdoc(d)) // one live selection per window
 		d.anchor, d.cursor = v.anchor, v.cursor
 	case Gutter_Target:
 		if block_active(d) {block_clear(d)}
-		md_sel_clear(d)
+		md_sel_clear(md_pdoc(d))
 		d.anchor, d.cursor = v.anchor, v.cursor
 	case Preview_Target:
-		d.md_sel_a, d.md_sel_b, d.md_sel_on = v.a, v.b, v.on
+		pd := md_pdoc(d)
+		pd.md_sel_a, pd.md_sel_b, pd.md_sel_on = v.a, v.b, v.on
 		if v.on {d.anchor = d.cursor} // the editor's goes, per the one-selection rule
 	case Filter_Row_Target:
 		// The FILTER caret and selection go back, exactly as captured (the
@@ -1480,7 +1486,7 @@ menu_target_apply :: proc(app: ^App) -> bool {
 		d.fsel.on, d.fsel.all, d.fsel.focus = v.on, v.all, v.focus
 		d.fsel.anchor, d.fsel.caret = v.anchor, v.caret
 		d.fsel.gen = d.filter_gen
-		md_sel_clear(d)
+		md_sel_clear(md_pdoc(d))
 	case Header_Target, Tab_Target, Cell_Target:
 	}
 	return true
@@ -1611,7 +1617,7 @@ menu_ctx_variant :: proc(app: ^App, items: []Menu_Item, tg: Menu_Target) -> []Me
 	if tg.surface != .Editor || len(items) == 0 {return items}
 	d: ^Document
 	for x in app.docs {if x != nil && x.gen == tg.doc_gen {d = x;break}}
-	if d == nil || d.kind != .Text || !FILE_TYPES[doc_file_type(d)].markdown {return items}
+	if d == nil || d.kind != .Text || FILE_TYPES[doc_file_type(d)].reader != .Markdown {return items}
 	if raw_data(items) == raw_data(editor_ctx_items) {return editor_md_ctx_items}
 	if raw_data(items) == raw_data(editor_link_ctx_items) {return editor_md_link_ctx_items}
 	return items
