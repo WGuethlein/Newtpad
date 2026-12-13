@@ -15249,6 +15249,83 @@ case). It is a flaky mode or a real race in the tail merge; it needs its own loo
 4. After `session_release_window_store()` and its perf mark (1857): `plat.exit_watchdog_start()`
    and, in a test build only, `plat.exit_test_hang("teardown")`.
 
+## 6et. `diskmergetest` was flaky from a worktree: the test's clock, not the merge (2026-12-12, v0.132.0, branch `fix/diskmerge-flaky`)
+
+§6es left `diskmergetest` red some of the time when the exe ran from a worktree on E:. **It was a
+fault in the test. No product code changed.** The tail merge, the change witness and the stride
+hashes did what they are specified to do in every run that was looked at.
+
+### The cause
+
+The poked tail loop (20 MB, one byte changed in place at 1 MB after growth 10) ran for a fixed
+1.5 s. The sweep checks stride `k` on growth `g` when `k % step == g % step`
+(`verify_against_hashes`, `tail.odin`). At 20 MB there are 320 strides, so `step` is 10, the
+changed stride is 16, and the first sweep that reads it after growth 10 is **sweep 16**. So the
+run needed 16 growths in 1.5 s, and nothing in the test said so.
+
+Each growth costs one open of the file after another program wrote to it. That time is the virus
+scanner's. Measured with timing lines around each step of `doc_absorb_append` (taken out again):
+all of it is inside `file_reader_open`'s `CreateFileW`; the verify is ~1 ms and the rest under
+0.3 ms.
+
+| Exe location (same build) | open, writer running | growths in 1.5 s | result |
+|---|---|---|---|
+| scratch directory on C: (NTFS) | ~52 ms | 23-25 | sweep 16 is reached, with time to spare |
+| worktree `build\` on E: (ReFS) | ~95 ms (the first is ~52) | 14-16 | 16 passes, 14 fails |
+
+The fixtures are in `%TEMP%\newtpad-diskmerge` on C: in both cases (`dm_dir`), so the file, its
+volume and its file-source eligibility are the same. Only the image path of the process differs.
+The open with the writer stopped is ~52 ms from both places.
+
+The two failure lines are one cause:
+
+- `exactly one reload (0)` and `first difference at 1048576`: the loop ended before sweep 16.
+  This is the documented limit ("a later growth's sweep reaches the stride"), not a miss.
+- `first difference at <end of file>`: sweep 16 was the last growth of the run. The reload
+  starts the index again, a growth waits for its hash pass (`doc_hashes_pending`), and the
+  20 polls after the loop do not wait. The buffer was correct and shorter than the file.
+
+Another heavy test on the machine makes every open slower, which is why the first measurement
+saw 6 failures in 10.
+
+### The fix (`test_modes.odin`, `dm_tail_loop_part`)
+
+The loop ends on what it has seen. The plain run goes on until its time has passed AND two
+growths were merged (at 200 MB a growth is ~1.4 s and the run is 2 s, so "at least 2 growths" was
+the same fault waiting). The poked run goes on until the change was caught and two more growths
+were absorbed after the reload, or until the sweep that must catch it has gone by. A 120 s limit
+ends a run that makes no progress, and that is a failure.
+
+The assertion is now the value, not a bound: the reload must come from **sweep 16 exactly**
+(`verify_sweep_hits` gives the number), with exactly one reload, and the tail must go on after
+it. A second poked run holds every growth back 60 ms, so a slow machine is part of every run.
+The mode takes ~26 s (was ~23 s).
+
+### Evidence
+
+- **The old loop fails every time when it is made slow.** `main`'s loop with a 60 ms sleep after
+  each poked growth, exe on C: 3 of 3 red, 11-12 growths:
+  `FAIL the byte changed at 1 MB after growth 10 is caught by the sweep: exactly one reload (0)`.
+- **The new check fails when the product is wrong.** With the rotation taken out
+  (`first := 0` in `verify_against_hashes`):
+  `FAIL ...and is caught by the first sweep that holds its stride, sweep 16 (-1): exactly one reload (0)`
+  (and two rows of the 18 MB between-samples part, which cover the same code).
+- **Runs.** Before, exe in the worktree on E:: 2 red of 11 here (8 of 27 and 6 of 10 in §6es);
+  from C:: 0 of 2 here (0 of 34 in §6es). After, exe in the worktree on E:: **0 red of 30**, and
+  in 8 of those 30 the plain 20 MB run got 14 growths in its 1.5 s, the count that was red before.
+
+### Not known, and owed
+
+- **Why an open costs twice as much from an exe on E:.** It is outside Newtpad. E: is ReFS and
+  C: is NTFS; the scanner's settings cannot be read without administrator rights
+  (`Get-MpPreference`, `fsutil devdrv query` and `fsutil fsinfo volumeinfo` are all refused).
+  With 60 ms between growths the open is ~55 ms from E: also, so it looks like a second scan
+  when the file changed during the first. What the signed release exe pays is still not measured
+  (owed since §6do).
+- **`%TEMP%\newtpad-diskmerge` is one fixed directory.** Two `diskmergetest` runs at the same
+  time (two agents, two sweeps) use the same files. It was not the cause here (one run at a time
+  reproduced it), but it will be one day. The same is probably true of other modes.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
