@@ -548,13 +548,15 @@ html_view_job_wait_ms :: proc(doc: ^Document, now: time.Tick) -> (ms: int, ok: b
 
 // --- links, anchors, images (T5: hooks H5, H6, and the anchor click) -------------
 
-// The resource a shadow destination `nwt:N` names, or ok false for anything else
+// The resource a shadow destination `nwt:N` (or `nwt://N`, a link to a URL: the
+// form that carries the external-link icon) names, or ok false for anything else
 // (the converter writes no other destination but `#id`).
 @(optimization_mode = "favor_size")
 html_res_of :: proc(doc: ^Document, url: string) -> (r: ^base.Html_Res, ok: bool) {
-	if doc.html_out == nil || !strings.has_prefix(url, "nwt:") || len(url) == 4 || len(url) > 12 {return}
+	at := 6 if strings.has_prefix(url, "nwt://") else 4
+	if doc.html_out == nil || !strings.has_prefix(url, "nwt:") || len(url) == at || len(url) > at + 8 {return}
 	n := 0
-	for c in transmute([]u8)url[4:] {
+	for c in transmute([]u8)url[at:] {
 		if c < '0' || c > '9' {return}
 		n = n * 10 + int(c - '0')
 	}
@@ -646,8 +648,10 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 		if img == nil {return}
 	case:
 		switch {
-		case r.url == "data:":
+		case r.url == base.HTML_DATA_LARGE:
 			return "The image in this file is too large to show.", "", ""
+		case r.url == "data:":
+			return "The image in this file could not be shown.", "", ""
 		case len(r.url) >= 7 && strings.equal_fold(r.url[:7], "http://"):
 			return tp("Not loaded: ", host, " does not use a secure address."), "", ""
 		case len(r.url) >= 8 && strings.equal_fold(r.url[:8], "https://"):

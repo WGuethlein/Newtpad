@@ -51,6 +51,11 @@ HTML_MAX_ANCHORS :: 100_000
 HTML_MAX_RES :: 100_000
 HTML_STR_CAP :: 16 * 1024 * 1024
 HTML_DATA_CAP :: 32 * 1024 * 1024
+// A refused `data:` image's url says which refusal it was: "data:" is not an
+// image, HTML_DATA_LARGE is over a cap (8 MB in one src, the tokenizer's cut,
+// HTML_DATA_OVER; or HTML_DATA_CAP for the page). The placeholder reads them.
+HTML_DATA_LARGE :: "data:large"
+HTML_DATA_OVER :: "data:\x01"
 HTML_SRC_CAP :: 256 * 1024 * 1024
 HTML_OUT_CAP :: 64 * 1024 * 1024
 HTML_SMAP_GAP :: 256
@@ -1070,7 +1075,10 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 		buf_byte(em.buf, '[')
 		put_raw_pipe(em, s)
 		if c.inl.link >= 0 {
-			put(em.buf, "](nwt:")
+			// A link to a URL is written `nwt://N`: the preview gives a destination
+			// with `://` Obsidian's external-link icon (md_url_external), as it does
+			// a Markdown link to a URL. A path stays `nwt:N`, with none.
+			put(em.buf, "](nwt://" if c.out.res[c.inl.link].kind == .Link_Url else "](nwt:")
 			put_int(em.buf, int(c.inl.link))
 		} else {
 			put(em.buf, "](#")
@@ -1934,7 +1942,7 @@ res_add :: proc(c: ^Html_Conv, kind: Html_Res_Kind, url, host, alt: string, w, h
 	n := len(url) + len(host) + len(alt) + len(fetch)
 	if len(o.res) >= HTML_MAX_RES || o.str_bytes + n > HTML_STR_CAP {return -1}
 	if kind == .Image_Data {
-		if o.data_bytes + len(url) > HTML_DATA_CAP {return res_add(c, .Image_Refused, "data:", host, alt, w, h)}
+		if o.data_bytes + len(url) > HTML_DATA_CAP {return res_add(c, .Image_Refused, HTML_DATA_LARGE, host, alt, w, h)}
 		o.data_bytes += len(url)
 	}
 	o.str_bytes += n
@@ -2024,8 +2032,10 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 	fbuf: [HTML_HREF_CAP + 8]u8
 	switch {
 	case lower_prefix(d, "data:"):
-		url = "data:"
-		if len(d) > 5 && lower_prefix(d, "data:image/") {kind, url = .Image_Data, raw}
+		url = "data:" // not an image
+		if raw == HTML_DATA_OVER {
+			url = HTML_DATA_LARGE
+		} else if len(d) > 5 && lower_prefix(d, "data:image/") {kind, url = .Image_Data, raw}
 	case lower_prefix(d, "https://"), len(d) >= 2 && d[0] == '/' && d[1] == '/':
 		if has_ctl(d) {break}
 		port: string

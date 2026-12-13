@@ -514,9 +514,11 @@ read_attrs :: proc(t: ^Html_Tokenizer, store: bool) -> bool {
 		}
 		if quote != 0 {r.p += 1}
 		if over && a == .Src && lim == HTML_DATA_SRC_CAP {
-			// A data: image over 8 MB: keep just "data:", which the converter
-			// reads as "too large to show" rather than as a missing image.
+			// A data: image over 8 MB: keep HTML_DATA_OVER ("data:" and a control
+			// byte, which put_char never lets through from the page), so the
+			// converter says "too large to show", not "could not be shown".
 			resize(b, 5, loc = HTML_LOC)
+			append(b, HTML_DATA_OVER[5], loc = HTML_LOC)
 			t.tok.has += {a}
 		} else if over && a != .Alt && a != .Title {
 			t.tok.over += {a}

@@ -895,6 +895,20 @@ when NEWTPAD_TESTS {
 				ht_tab_close(tab)
 			}
 		}
+		// A refused data: url says WHICH refusal (T9): not an image, or too large.
+		// Sabotage: one message for both (the converter's bare "data:" at the 8 MB cut).
+		{
+			big := strings.concatenate({"<p><img src=\"data:image/png;base64,", strings.repeat("A", base.HTML_DATA_SRC_CAP + 16, context.temp_allocator), "\" alt=\"b\"></p>"}, context.temp_allocator)
+			for c in ([]struct {
+					name, body, want: string,
+				}{{"a data: url that is not an image", "<p><img src=\"data:text/plain,hello\" alt=\"t\"></p>", "The image in this file could not be shown."}, {"a data: image over 8 MB", big, "The image in this file is too large to show."}}) {
+				tab := page(dir, c.body)
+				r := shot(&h, &m, tab)
+				ht_chk(&bad, r.l.embed_msg && r.l.store == c.want && r.reads == 0, fmt.tprintf("%s says %q (%q)", c.name, c.want, r.l.store if r.l.embed_msg else ""))
+				ht_tab_close(tab)
+			}
+		}
+
 		fmt.println("-- what is never read: refused and remote sources, and a door that refuses --")
 		Case :: struct {
 			name, src, want: string,
@@ -1246,6 +1260,7 @@ when NEWTPAD_TESTS {
 			k := strings.index(md[at:], "](nwt:")
 			if k < 0 {break}
 			at += k + 6
+			if strings.has_prefix(md[at:], "//") {at += 2} // a link to a URL (T9: the icon)
 			n, e := 0, at
 			for e < len(md) && md[e] >= '0' && md[e] <= '9' {n = n * 10 + int(md[e] - '0');e += 1}
 			if e == at || e >= len(md) || md[e] != ')' || n >= len(o.res) {return fmt.tprintf("a bad nwt token at %d (N %d of %d)", at, n, len(o.res))}
@@ -1534,7 +1549,7 @@ when NEWTPAD_TESTS {
 	// default is the READER's (html_default and md_default learn and apply apart:
 	// review item N2); the menus offer the views; a reload keeps the tab's consent
 	// and a type change drops the view; a session restore of a large tab in Read
-	// keeps Read and its place.
+	// keeps Read and its place; and a link to a URL carries the external-link icon.
 	//
 	// Sabotages: learn into md_default from an HTML tab (the N2 bug: a Read .html
 	// opens the next .md in Read); apply md_default to an HTML file; derive a
@@ -1759,6 +1774,30 @@ when NEWTPAD_TESTS {
 			app_destroy(&empty)
 		}
 
+		fmt.println("-- a link to a URL carries the external-link icon; a path does not --")
+		{
+			tab := ht_tab("<p><a href=\"https://example.com/a\">web</a> and <a href=\"notes.txt\">file</a> and <a href=\"mailto:x@example.com\">mail</a></p>", "C:\\nowhere\\links.html")
+			defer ht_tab_close(tab)
+			tab.md_mode = .Preview
+			html_view_build_sync(tab)
+			dump := md_dump_for_test(&h.gfx, &h.text, md_pdoc(tab), 16, 40, 960, 40, 760)
+			ext: [3]int = -1
+			for b in dump.blocks {
+				for r in b.runs {
+					k := -1
+					switch r.text {
+					case "web":
+						k = 0
+					case "file":
+						k = 1
+					case "mail":
+						k = 2
+					}
+					if k >= 0 {ext[k] = 1 if .Ext in r.style else 0}
+				}
+			}
+			ht_chk(&bad, ext == [3]int{1, 0, 1}, fmt.tprintf("https and mailto links have the icon, a path link has none, as in Markdown (%v)", ext))
+		}
 		return bad
 	}
 

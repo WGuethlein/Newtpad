@@ -235,6 +235,21 @@ html_conv_images :: proc(t: ^testing.T) {
 		testing.expectf(t, ok, "img %q -> %v, want %v %q %q", cs.src, o2.res[:], cs.kind, cs.url, cs.host)
 		html_out_destroy(&o2)
 	}
+	// A refused data: image says WHICH refusal (T9): "data:" is not an image, and
+	// HTML_DATA_LARGE is over a cap. A page cannot write the tokenizer's marker: its
+	// control byte arrives as U+FFFD, and a %01 is decoded only after the check.
+	// Sabotage: keep bare "data:" at the tokenizer's 8 MB cut -> the big one says
+	// "data:" (could not be shown) instead of too large.
+	{
+		big := strings.concatenate({"<img src=\"data:image/png;base64,", strings.repeat("A", HTML_DATA_SRC_CAP + 16, context.temp_allocator), "\">"}, context.temp_allocator)
+		for cs in ([][2]string{{big, HTML_DATA_LARGE}, {"<img src=\"data:\">", "data:"}, {"<img src=\"data:\x01\">", "data:"}, {"<img src=\"data:%01\">", "data:"}}) {
+			o5: Html_Out
+			conv(cs[0], {}, &o5)
+			ok := len(o5.res) == 1 && o5.res[0].kind == .Image_Refused && o5.res[0].url == cs[1]
+			testing.expectf(t, ok, "img %q... -> %q, want %q", cs[0][:min(len(cs[0]), 40)], o5.res[0].url if len(o5.res) > 0 else "", cs[1])
+			html_out_destroy(&o5)
+		}
+	}
 	// The fetch gets the URL as written; the rules saw it decoded (T8; spec §14.2).
 	// Sabotage: fetch the decoded url -> `%2F` and `%3F` reach the server as `/`, `?`.
 	Fetch :: struct {
@@ -258,8 +273,8 @@ html_conv_images :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(string(o3.md[:]), "onlyalt"))
 	html_out_destroy(&o3)
 	// An image-only link: the image, then a link labelled with its alt.
-	expect_md(t, "<a href='https://e.com/'><img src='i.png' alt='Home'></a>", "![Home](nwt:1)\n\n[Home](nwt:0)\n")
-	expect_md(t, "<a href='https://e.com/'><img src='https://cdn.e.com/i.png'></a>", "![](nwt:1)\n\n[cdn.e.com](nwt:0)\n")
+	expect_md(t, "<a href='https://e.com/'><img src='i.png' alt='Home'></a>", "![Home](nwt:1)\n\n[Home](nwt://0)\n")
+	expect_md(t, "<a href='https://e.com/'><img src='https://cdn.e.com/i.png'></a>", "![](nwt:1)\n\n[cdn.e.com](nwt://0)\n")
 }
 
 // 12. Links. Sabotage: keep empty-label links.
@@ -267,7 +282,7 @@ html_conv_images :: proc(t: ^testing.T) {
 html_conv_links :: proc(t: ^testing.T) {
 	o: Html_Out
 	md := conv("<p><a href='https://e.com/a?b'>one</a> <a href='mailto:x@e.com'>two</a> <a href='//e.com/p'>three</a> <a href='my%20file.txt#s'>four</a> <a href='file:///C:/d/f.md'>five</a> <a href='javascript:x()'>six</a> <a href='#top'>seven</a> <a href='x.html'></a> <a href=' '>eight</a></p>", {}, &o)
-	testing.expect_value(t, md, "[one](nwt:0) [two](nwt:1) [three](nwt:2) [four](nwt:3) [five](nwt:4) six [seven](#top) eight\n")
+	testing.expect_value(t, md, "[one](nwt://0) [two](nwt://1) [three](nwt://2) [four](nwt:3) [five](nwt:4) six [seven](#top) eight\n")
 	Want :: struct {
 		kind: Html_Res_Kind,
 		url:  string,
