@@ -26,9 +26,12 @@
 //      server decides how many bytes it sends; we decide how many we allocate.
 package platform
 
+import "base:intrinsics"
+import "base:runtime"
 import base "src:base"
 import "core:strings"
 import win "core:sys/windows"
+import "core:time"
 
 foreign import winhttp_lib "system:winhttp.lib"
 
@@ -46,7 +49,23 @@ foreign winhttp_lib {
 	WinHttpQueryHeaders :: proc(hRequest: HINTERNET, dwInfoLevel: u32, pwszName: win.wstring, lpBuffer: rawptr, lpdwBufferLength: ^u32, lpdwIndex: ^u32) -> win.BOOL ---
 	WinHttpReadData :: proc(hRequest: HINTERNET, lpBuffer: rawptr, dwNumberOfBytesToRead: u32, lpdwNumberOfBytesRead: ^u32) -> win.BOOL ---
 	WinHttpCloseHandle :: proc(hInternet: HINTERNET) -> win.BOOL ---
+	WinHttpQueryDataAvailable :: proc(hRequest: HINTERNET, lpdwNumberOfBytesAvailable: ^u32) -> win.BOOL ---
+	WinHttpSetStatusCallback :: proc(hInternet: HINTERNET, lpfnInternetCallback: Winhttp_Status_Callback, dwNotificationFlags: u32, dwReserved: uintptr) -> Winhttp_Status_Callback ---
 }
+
+// IdnToAscii (winnls.h). The SDK's import library for it is normaliz.lib --
+// kernel32.lib does not list it (dumpbin /exports, SDK 10.0.28000, checked at T7).
+// At run time normaliz.dll and kernel32.dll both resolve it to kernelbase.dll's
+// export (GetProcAddress on this machine, Windows 11 26300), so the import costs
+// one small DLL that forwards, not a second implementation.
+foreign import normaliz_lib "system:normaliz.lib"
+
+@(default_calling_convention = "system")
+foreign normaliz_lib {
+	IdnToAscii :: proc(dwFlags: u32, lpUnicodeCharStr: [^]u16, cchUnicodeChar: i32, lpASCIICharStr: [^]u16, cchASCIIChar: i32) -> i32 ---
+}
+
+Winhttp_Status_Callback :: #type proc "system" (hInternet: HINTERNET, dwContext: uintptr, dwInternetStatus: u32, lpvStatusInformation: rawptr, dwStatusInformationLength: u32)
 
 // --- constants (winhttp.h; not in core:sys/windows) -------------------------
 
@@ -72,6 +91,16 @@ WINHTTP_QUERY_STATUS_CODE :: 19
 WINHTTP_QUERY_FLAG_NUMBER :: 0x2000_0000
 @(private = "file")
 ERROR_WINHTTP_TIMEOUT :: 12002
+@(private = "file")
+WINHTTP_DISABLE_KEEP_ALIVE :: 0x0000_0008
+@(private = "file")
+WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER :: 0x0000_0008
+@(private = "file")
+WINHTTP_CALLBACK_FLAG_CONNECTED_TO_SERVER :: 0x0000_0008
+@(private = "file")
+WINHTTP_QUERY_LOCATION :: 33
+@(private = "file")
+IDN_USE_STD3_ASCII_RULES :: 0x02
 
 // The User-Agent. GitHub's API rejects a request without one outright (403), so
 // this is not decoration. It names the product and nothing else -- no machine id,
@@ -316,4 +345,486 @@ http_get :: proc(
 
 	base.log_info("http: %s%s -> HTTP %d, %d bytes", host, path, status, len(sink.buf))
 	return sink.buf[:], status, .Ok
+}
+
+// --- the HTML reader's image fetch (HTML reader spec §6.2, T7) ----------------
+//
+// Two procedures, split so a test can replace the network and keep the policy:
+//
+//   http_hop    ONE request: connect, check the peer address, send, read. The only
+//               procedure here that touches WinHTTP for an image.
+//   http_fetch  THE POLICY: the URL's scheme, port and host (before any DNS), the
+//               redirects (each one re-checked from the start), the wall deadline.
+//               It calls the hop through g_http_hop in a test build, so a test mode
+//               replaces one hop and runs the real policy (review #15).
+//
+// What one request sends, and nothing else: `GET <path> HTTP/1.1`, `Host`, the
+// session's `User-Agent: Newtpad`, the fixed HTTP_IMG_ACCEPT, and WinHTTP's own
+// `Connection: Close` (keep-alive is off, see THE PEER CHECK). No cookies, no
+// credentials, no Referer, no Accept-Encoding; the request handle disables
+// cookies, authentication, redirects and keep-alive, and a failure to set that
+// refuses the hop. WinHTTP has no response cache (WinINet's INetCache is not
+// used): nothing is written to disk. htmlremotetest records the bytes a local
+// listener receives, which is how this list was checked.
+//
+// THE PEER CHECK (review #11). WinHTTP calls the status callback with
+// CONNECTED_TO_SERVER and the peer's address once the TCP connection is up. If
+// that address is inward (base.peer_is_inward) the callback closes the request
+// handle, and the send fails. htmlremotetest shows, against a listener on
+// 127.0.0.1, that the listener then receives NO byte -- no request line, and over
+// TLS no ClientHello either: the callback runs before WinHTTP writes anything to
+// the socket. Keep-alive is off so every hop makes its own connection, and the
+// callback fires on every hop; a hop whose request went out with no callback is
+// refused anyway (fail closed). Behind a proxy the connected address is the
+// proxy's, so a proxy on a private address refuses every image (fail closed).
+
+HTTP_IMG_ACCEPT :: "Accept: image/png,image/jpeg,image/gif,image/webp;q=0.9,*/*;q=0.1"
+HTTP_PHASE_MS :: 5000 // each WinHTTP phase: resolve, connect, send, receive
+HTTP_MAX_REDIRECTS :: 3
+HTTP_URL_MAX :: 4096
+
+Http_Refusal :: enum u8 {
+	None,
+	Bad_Url, // not a URL this fetch sends: another scheme, a bad host or path
+	Not_Https, // http://, first or after a redirect
+	Local, // a port other than 443, a local or dotless name, an IP literal, an inward peer
+	Redirects, // more than HTTP_MAX_REDIRECTS
+}
+
+// One WinHTTP session (its proxy settings and connection pool), reused by a
+// worker for all its hops. Opaque above this layer.
+Http_Session :: struct {
+	h: HINTERNET,
+}
+
+Http_Request :: struct {
+	host, path: string,
+	max_bytes:  int,
+	phase_ms:   int, // each WinHTTP phase
+	deadline:   time.Tick, // the wall cap, checked between reads; zero: none
+	cancel:     ^bool, // atomic; checked between reads
+	session:    ^Http_Session, // nil: the hop opens and closes its own
+}
+
+Http_Hop :: struct {
+	status:   int,
+	res:      Http_Result,
+	location: string, // OWNED: a redirect's Location, else ""
+	body:     []u8, // OWNED: nil unless res == .Ok
+	peer_ok:  bool, // false: the connected peer was inward (or unchecked), and nothing was used
+	refused:  Http_Refusal, // http_fetch's policy said no; res is .Network then
+	hops:     int, // http_fetch: the hops it made
+}
+
+Http_Hop_Proc :: #type proc(r: Http_Request, allocator: runtime.Allocator) -> Http_Hop
+
+when NEWTPAD_TESTS {
+	// A test mode may replace ONE HOP, never http_fetch (spec §6.2, review #15).
+	g_http_hop: Http_Hop_Proc = http_hop
+}
+
+@(optimization_mode = "favor_size")
+http_hop_free :: proc(h: ^Http_Hop, allocator := context.allocator) {
+	delete(h.body, allocator)
+	delete(h.location, allocator)
+	h.body, h.location = nil, ""
+}
+
+@(optimization_mode = "favor_size")
+http_session_open :: proc() -> (s: Http_Session, ok: bool) {
+	wagent: [64]u16
+	aw, _ := ascii_wide(HTTP_USER_AGENT, wagent[:])
+	s.h = WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0)
+	if s.h == nil {s.h = WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nil, nil, 0)}
+	return s, s.h != nil
+}
+
+@(optimization_mode = "favor_size")
+http_session_close :: proc(s: ^Http_Session) {
+	if s.h != nil {WinHttpCloseHandle(s.h)}
+	s.h = nil
+}
+
+@(private = "file")
+Hop_Peer :: struct {
+	req:    HINTERNET,
+	check:  bool,
+	seen:   bool, // the callback ran
+	inward: bool,
+	closed: bool, // the callback closed `req`
+	addr:   [64]u8,
+	n:      int,
+}
+
+// WinHTTP calls this on the hop's own thread, inside WinHttpSendRequest.
+@(private = "file")
+hop_peer_callback :: proc "system" (h: HINTERNET, ctx: uintptr, status: u32, info: rawptr, info_len: u32) {
+	if status != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER || ctx == 0 {return}
+	context = runtime.default_context()
+	p := (^Hop_Peer)(ctx)
+	// The peer as a NUL-terminated wide string ("93.184.215.14", "2606:2800::1").
+	w := ([^]u16)(info)
+	p.n = 0
+	for w != nil && p.n < len(p.addr) && u32(p.n) < info_len && w[p.n] != 0 {
+		c := w[p.n]
+		p.addr[p.n] = u8(c) if c < 0x80 else '?'
+		p.n += 1
+	}
+	p.seen = true
+	p.inward = base.peer_is_inward(string(p.addr[:p.n]))
+	if p.check && p.inward {
+		p.closed = true
+		WinHttpCloseHandle(p.req)
+	}
+}
+
+// ONE network hop to https://<host>:443<path>. Never from the UI thread.
+http_hop :: proc(r: Http_Request, allocator: runtime.Allocator) -> Http_Hop {
+	return hop_at(r, WINHTTP_DEFAULT_HTTPS_PORT, true, true, allocator)
+}
+
+@(private = "file")
+@(optimization_mode = "favor_size")
+hop_at :: proc(r: Http_Request, port: u16, secure, check: bool, allocator: runtime.Allocator) -> (h: Http_Hop) {
+	h.res, h.peer_ok = .Network, true // nothing connected yet: nothing inward
+	if !http_host_ok(r.host) || !http_path_ok(r.path) || r.max_bytes <= 0 || r.phase_ms <= 0 {return}
+	when NEWTPAD_TESTS {
+		// Driven (drive.odin): no network at all, recorded.
+		if g_drive.on {
+			drive_event(.Network, "http_fetch", strings.concatenate({r.host, r.path}, context.temp_allocator), "refused")
+			return
+		}
+	}
+	whost: [256]u16
+	wpath: [2049]u16
+	whead: [96]u16
+	hw, hok := ascii_wide(r.host, whost[:])
+	pw, pok := ascii_wide(r.path, wpath[:])
+	aw, aok := ascii_wide(HTTP_IMG_ACCEPT, whead[:])
+	if !hok || !pok || !aok {return}
+
+	own: Http_Session
+	sess := r.session
+	if sess == nil || sess.h == nil {
+		ok: bool
+		own, ok = http_session_open()
+		if !ok {return}
+		sess = &own
+	}
+	defer http_session_close(&own)
+	conn := WinHttpConnect(sess.h, hw, port, 0)
+	if conn == nil {
+		h.res = http_result_for_error(u32(win.GetLastError()))
+		return
+	}
+	defer WinHttpCloseHandle(conn)
+	// No Referer (nil), no accept-type list (the header below is the one Accept).
+	req := WinHttpOpenRequest(conn, win.L("GET"), pw, nil, nil, nil, WINHTTP_FLAG_SECURE if secure else 0)
+	if req == nil {
+		h.res = http_result_for_error(u32(win.GetLastError()))
+		return
+	}
+	peer := Hop_Peer {
+		req   = req,
+		check = check,
+	}
+	defer if !peer.closed {WinHttpCloseHandle(req)}
+	t := i32(r.phase_ms)
+	WinHttpSetTimeouts(req, t, t, t, t)
+	// On the REQUEST handle (http_get's comment: the session-level call does
+	// nothing). Each of these is a promise the file header makes, so a failure to
+	// set one refuses the hop rather than sending without it.
+	feat := u32(WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_KEEP_ALIVE)
+	if WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &feat, size_of(feat)) == win.FALSE {return}
+	prev := WinHttpSetStatusCallback(req, hop_peer_callback, WINHTTP_CALLBACK_FLAG_CONNECTED_TO_SERVER, 0)
+	if transmute(uintptr)prev == ~uintptr(0) {return} // WINHTTP_INVALID_STATUS_CALLBACK
+	sent := WinHttpSendRequest(req, aw, ~u32(0), nil, 0, 0, uintptr(&peer))
+	err := u32(win.GetLastError())
+	if check {
+		if peer.inward {
+			h.peer_ok = false
+			base.log_warn("http: %s resolved to an inward address (%s); refused before the request", r.host, string(peer.addr[:peer.n]))
+			return
+		}
+		if sent != win.FALSE && !peer.seen {
+			// The request went out with no peer check: never use what comes back.
+			h.peer_ok = false
+			base.log_warn("http: %s: no peer address was reported; refused", r.host)
+			return
+		}
+	}
+	if sent == win.FALSE || WinHttpReceiveResponse(req, nil) == win.FALSE {
+		h.res = http_result_for_error(err if sent == win.FALSE else u32(win.GetLastError()))
+		return
+	}
+	code: u32
+	code_len := u32(size_of(code))
+	if WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nil, &code, &code_len, nil) == win.FALSE {return}
+	h.status = int(code)
+	if h.res = http_result_for_status(h.status); h.res != .Ok {
+		if http_is_redirect(h.status) {
+			wloc: [HTTP_URL_MAX]u16
+			ln := u32(size_of(wloc))
+			if WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, nil, &wloc, &ln, nil) != win.FALSE {
+				h.location, _ = win.utf16_to_utf8(wloc[:ln / 2], allocator)
+			}
+		}
+		return
+	}
+	sink := Http_Sink {
+		buf = make([dynamic]u8, 0, min(r.max_bytes, 16 * 1024), allocator),
+		max = r.max_bytes,
+	}
+	chunk: [8 * 1024]u8
+	for {
+		// Between reads: the caller's cancel and the wall deadline. A server that
+		// trickles a byte per phase would otherwise hold the worker indefinitely.
+		if r.cancel != nil && intrinsics.atomic_load(r.cancel) {
+			delete(sink.buf)
+			h.res = .Network
+			return
+		}
+		// One wait can still run a receive phase past the deadline: setting
+		// WINHTTP_OPTION_RECEIVE_TIMEOUT mid-response did not shorten it (measured:
+		// a 1 s deadline, 3 s phase, a byte at 2.5 s -> 2.5 s). So the worst case
+		// for an image is the wall cap plus one phase, 15 + 5 s.
+		if r.deadline != {} && time.tick_diff(r.deadline, time.tick_now()) > 0 {
+			delete(sink.buf)
+			h.res = .Timeout
+			return
+		}
+		// In synchronous mode WinHttpReadData waits to FILL the buffer (measured: a
+		// server sending a byte per 100 ms held one read for the whole body). Ask
+		// what has arrived first, and read only that, so the checks above run as
+		// often as data comes in.
+		avail: u32
+		if WinHttpQueryDataAvailable(req, &avail) == win.FALSE {
+			delete(sink.buf)
+			h.res = http_result_for_error(u32(win.GetLastError()))
+			return
+		}
+		n: u32
+		if avail > 0 && WinHttpReadData(req, raw_data(chunk[:]), min(avail, u32(len(chunk))), &n) == win.FALSE {
+			delete(sink.buf)
+			h.res = http_result_for_error(u32(win.GetLastError()))
+			return
+		}
+		if n == 0 {break}
+		if !http_sink_push(&sink, chunk[:n]) {
+			delete(sink.buf)
+			h.res = .Too_Large
+			return
+		}
+	}
+	h.body = sink.buf[:]
+	return
+}
+
+http_is_redirect :: proc(status: int) -> bool {
+	return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+when NEWTPAD_TESTS {
+	// The hop at another port, in plain HTTP, or with the peer check off: ONLY for
+	// htmlremotetest's listener on 127.0.0.1. The product's one route is http_hop.
+	http_hop_test :: proc(r: Http_Request, port: u16, secure, check: bool, allocator := context.allocator) -> Http_Hop {
+		return hop_at(r, port, secure, check, allocator)
+	}
+}
+
+@(private = "file")
+@(optimization_mode = "favor_size")
+lower_prefix :: proc(s, p: string) -> bool {
+	if len(s) < len(p) {return false}
+	for i in 0 ..< len(p) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {c += 32}
+		if c != p[i] {return false}
+	}
+	return true
+}
+
+// Split an https URL into the host WinHttpConnect is given and the path the
+// request line carries, by the fetch's rules -- all BEFORE any DNS:
+//
+//   - https only (http:// is Not_Https); port 443 only (an empty port is 443);
+//     userinfo dropped; an IPv6 literal is Local.
+//   - a host with any non-ASCII byte goes through IdnToAscii, and the rules run on
+//     the RESULT: fullwidth `ｌｏｃａｌｈｏｓｔ` or `１２７。０。０。１` is refused as what
+//     it becomes. ASCII is lowercased.
+//   - base.host_is_literal_or_local: localhost in every spelling, dotless names,
+//     IPv4 in every inet_aton form.
+//   - the path: the fragment dropped, `\` -> `/`, bytes outside printable ASCII
+//     percent-encoded; then http_path_ok.
+@(optimization_mode = "favor_size")
+http_url_split :: proc(url: string, host_buf, path_buf: []u8) -> (host, path: string, why: Http_Refusal) {
+	why = .Bad_Url
+	if lower_prefix(url, "http://") {return "", "", .Not_Https}
+	if !lower_prefix(url, "https://") {return}
+	rest := url[8:]
+	end := len(rest)
+	for i in 0 ..< len(rest) {
+		c := rest[i]
+		if c == '/' || c == '?' || c == '#' || c == '\\' {end = i;break}
+	}
+	auth := rest[:end]
+	if at := strings.last_index_byte(auth, '@'); at >= 0 {auth = auth[at + 1:]}
+	if len(auth) > 0 && auth[0] == '[' {return "", "", .Local}
+	hraw := auth
+	if c := strings.last_index_byte(auth, ':'); c >= 0 {
+		hraw = auth[:c]
+		if port := auth[c + 1:]; port != "" && port != "443" {return "", "", .Local}
+	}
+	if len(hraw) == 0 || len(hraw) > len(host_buf) {return}
+	ascii := true
+	for i in 0 ..< len(hraw) {if hraw[i] >= 0x80 {ascii = false}}
+	if ascii {
+		for i in 0 ..< len(hraw) {
+			c := hraw[i]
+			host_buf[i] = c + 32 if c >= 'A' && c <= 'Z' else c
+		}
+		host = string(host_buf[:len(hraw)])
+	} else {
+		host = idn_to_ascii(hraw, host_buf)
+		if host == "" {return}
+	}
+	if base.host_is_literal_or_local(host) {return "", "", .Local}
+	if !http_host_ok(host) {return "", "", .Bad_Url}
+	p := rest[end:]
+	if k := strings.index_byte(p, '#'); k >= 0 {p = p[:k]}
+	n := 0
+	if len(p) == 0 || (p[0] != '/' && p[0] != '\\') {
+		if len(path_buf) == 0 {return "", "", .Bad_Url}
+		path_buf[0] = '/'
+		n = 1
+	}
+	HEX := "0123456789ABCDEF"
+	for i in 0 ..< len(p) {
+		b := p[i]
+		if n + 3 > len(path_buf) {return "", "", .Bad_Url}
+		switch {
+		case b == '\\':
+			path_buf[n] = '/'
+			n += 1
+		case b <= 0x20 || b >= 0x7F:
+			path_buf[n], path_buf[n + 1], path_buf[n + 2] = '%', HEX[b >> 4], HEX[b & 15]
+			n += 3
+		case:
+			path_buf[n] = b
+			n += 1
+		}
+	}
+	path = string(path_buf[:n])
+	if !http_path_ok(path) {return "", "", .Bad_Url}
+	return host, path, .None
+}
+
+// UTF-8 host -> its ASCII (punycode) form, lowercased; "" when Windows refuses it.
+@(private = "file")
+@(optimization_mode = "favor_size")
+idn_to_ascii :: proc(h: string, out: []u8) -> string {
+	w: [256]u16
+	a: [256]u16
+	n := win.MultiByteToWideChar(win.CP_UTF8, win.MB_ERR_INVALID_CHARS, raw_data(h), i32(len(h)), raw_data(w[:]), i32(len(w)))
+	if n <= 0 {return ""}
+	m := IdnToAscii(IDN_USE_STD3_ASCII_RULES, raw_data(w[:]), n, raw_data(a[:]), i32(len(a)))
+	if m <= 0 || int(m) > len(out) {return ""}
+	for i in 0 ..< int(m) {
+		c := a[i]
+		if c == 0 || c >= 0x80 {return ""}
+		out[i] = u8(c) + 32 if c >= 'A' && c <= 'Z' else u8(c)
+	}
+	return string(out[:m])
+}
+
+// A redirect's Location against the URL it came from, into `out`; "" when it
+// cannot be followed. Absolute URLs come back as they are (http_url_split then
+// refuses http:// and every other scheme), `//host` is https, `/p` keeps the
+// origin, `?q` keeps the path, anything else is relative to the path's folder.
+@(optimization_mode = "favor_size")
+http_url_join :: proc(cur, loc: string, out: []u8) -> string {
+	loc := strings.trim(loc, " \t\r\n")
+	if loc == "" {return ""}
+	n := 0
+	put :: proc(out: []u8, n: ^int, s: string) -> bool {
+		if n^ + len(s) > len(out) {return false}
+		copy(out[n^:], s)
+		n^ += len(s)
+		return true
+	}
+	// A scheme: letters (and + - .) and a `:` before any `/ ? #`.
+	colon := strings.index_byte(loc, ':')
+	stop := strings.index_any(loc, "/?#")
+	if colon > 0 && (stop < 0 || colon < stop) {
+		return string(out[:len(loc)]) if put(out, &n, loc) else ""
+	}
+	// The origin of `cur` (always https://host... here) and its path.
+	auth_end := len(cur)
+	for i in 8 ..< len(cur) {
+		c := cur[i]
+		if c == '/' || c == '?' || c == '#' || c == '\\' {auth_end = i;break}
+	}
+	switch {
+	case len(loc) >= 2 && loc[0] == '/' && loc[1] == '/':
+		if !put(out, &n, "https:") {return ""}
+	case loc[0] == '/':
+		if !put(out, &n, cur[:auth_end]) {return ""}
+	case loc[0] == '?' || loc[0] == '#':
+		q := strings.index_any(cur[auth_end:], "?#" if loc[0] == '?' else "#")
+		if !put(out, &n, cur if q < 0 else cur[:auth_end + q]) {return ""}
+	case:
+		pe := strings.index_any(cur[auth_end:], "?#")
+		p := cur[auth_end:] if pe < 0 else cur[auth_end:auth_end + pe]
+		slash := strings.last_index_byte(p, '/')
+		if !put(out, &n, cur[:auth_end]) || !put(out, &n, p[:slash + 1] if slash >= 0 else "/") {return ""}
+	}
+	return string(out[:n]) if put(out, &n, loc) else ""
+}
+
+// THE POLICY over one image URL: https on 443 to a public name, at most
+// HTTP_MAX_REDIRECTS redirects, each target re-checked from the start (scheme,
+// port, host rules, and the hop's peer check), the whole within `timeout_ms`.
+// The hop's own cap holds the body to `max_bytes` inside its read loop. Caller
+// frees with http_hop_free. Never from the UI thread.
+@(optimization_mode = "favor_size")
+http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, session: ^Http_Session = nil, allocator := context.allocator) -> (h: Http_Hop) {
+	deadline := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
+	cur_buf, next_buf: [HTTP_URL_MAX]u8
+	hb: [256]u8
+	pb: [2049]u8
+	if len(url) > len(cur_buf) {return {res = .Network, refused = .Bad_Url}}
+	copy(cur_buf[:], url)
+	cur := string(cur_buf[:len(url)])
+	for redirects := 0;; redirects += 1 {
+		host, path, why := http_url_split(cur, hb[:], pb[:])
+		if why != .None {return {res = .Network, refused = why, hops = redirects}}
+		if cancel != nil && intrinsics.atomic_load(cancel) {return {res = .Network, hops = redirects}}
+		left := time.duration_milliseconds(time.tick_diff(time.tick_now(), deadline))
+		if left <= 0 {return {res = .Timeout, hops = redirects}}
+		req := Http_Request{host, path, max_bytes, clamp(int(left), 1, HTTP_PHASE_MS), deadline, cancel, session}
+		when NEWTPAD_TESTS {h = g_http_hop(req, allocator)} else {h = http_hop(req, allocator)}
+		h.hops = redirects + 1
+		if !h.peer_ok {
+			http_hop_free(&h, allocator)
+			h.res, h.refused = .Network, .Local
+			return
+		}
+		if len(h.body) > max_bytes {
+			// The hop's read loop holds this; a hop that does not is refused here too.
+			http_hop_free(&h, allocator)
+			h.res = .Too_Large
+			return
+		}
+		if !http_is_redirect(h.status) || h.location == "" {return}
+		if redirects == HTTP_MAX_REDIRECTS {
+			http_hop_free(&h, allocator)
+			h.res, h.refused = .Network, .Redirects
+			return
+		}
+		next := http_url_join(cur, h.location, next_buf[:])
+		http_hop_free(&h, allocator)
+		if next == "" {return {res = .Network, refused = .Bad_Url, hops = redirects + 1}}
+		copy(cur_buf[:], next)
+		cur = string(cur_buf[:len(next)])
+	}
 }
