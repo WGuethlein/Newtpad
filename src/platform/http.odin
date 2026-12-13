@@ -741,7 +741,7 @@ http_host_shown :: proc(h: string, allocator := context.temp_allocator) -> strin
 }
 
 // UTF-8 host -> its ASCII (punycode) form, lowercased; "" when Windows refuses it.
-@(private = "file")
+@(private)
 @(optimization_mode = "favor_size")
 idn_to_ascii :: proc(h: string, out: []u8) -> string {
 	w: [256]u16
