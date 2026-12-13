@@ -11,7 +11,7 @@
 //   2. A miss queues a JOB and returns Pending. Nothing is read or decoded here:
 //      the main thread never touches the file or WIC (viewport-first; a frame
 //      never waits). plat.image_decode refuses to run on the main thread at all.
-//   3. ONE worker thread reads the file (share-everything, through
+//   3. A worker thread reads the file (share-everything, through
 //      plat.file_read_all -- never a held handle), decodes it with a decoded-size
 //      cap (MD_IMG_DECODE_CAP, checked from the header before any pixels), and
 //      posts the pixels.
@@ -22,11 +22,21 @@
 //      (md_images_forget, from md_layout_reset).
 //
 // Remote images (`http(s)://`) are never fetched: a placeholder says so.
+//
+// TWO WORKERS (HANDOFF §6ey). A local file is read on the local worker. A path on
+// an ALLOWED server (plat.path_auto_read == .Network: a UNC path or a mapped
+// network drive whose server is in Local intranet / Trusted sites or on the safe
+// list) is read only on the NETWORK worker, so a dropped share -- which holds the
+// thread that asks for the redirector timeout, over 100 s per stat -- can never
+// hold a local picture. A server whose read failed, or whose job ran past
+// MD_NET_JOB_TIMEOUT, is down for MD_NET_DOWN: its requests are Missing at once
+// and its queued jobs end with no I/O.
 package main
 
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -34,6 +44,9 @@ MD_IMG_DECODE_CAP :: 64 * 1024 * 1024 // one image, decoded: 4096 x 4096 RGBA
 MD_IMG_FILE_CAP :: 64 * 1024 * 1024 // one image file, read
 MD_IMG_CACHE_CAP_DEFAULT :: 256 * 1024 * 1024 // all textures together
 MD_IMG_MAX_ENTRIES :: 128
+MD_NET_DOWN :: 60 * time.Second // a server whose read failed is not asked again for this long
+MD_NET_JOB_TIMEOUT :: 10 * time.Second // a network job running longer marks its server down
+MD_NET_DOWN_MAX :: 32 // servers the down cache holds; the one that ends first is evicted
 
 // The cache's byte budget. A variable so mdimagetest can drive eviction with two
 // small images instead of hundreds of megabytes.
@@ -55,6 +68,10 @@ Md_Img :: struct {
 	tex:   plat.Image_Tex,
 	bytes: int, // texture bytes, for the cap
 	used:  u64, // g_md_img_tick when last drawn or laid out
+	net:   bool, // the key names a network path (allowed or not): md_images_trust_changed
+	// Pending with NO job: its server's zone answer was not in yet (Auto_Read
+	// .Pending). md_images_trust_changed drops it when the answer lands.
+	wait_zone: bool,
 }
 
 // A job reads a FILE (path, as the Markdown preview always has) or decodes BYTES
@@ -67,6 +84,8 @@ Md_Img_Job :: struct {
 	data:    string, // OWNED: a `data:` url; "" for a file job
 	raw:     []u8, // OWNED: downloaded bytes (the HTML reader's remote image), still encoded
 	formats: plat.Image_Formats,
+	host:    [plat.SERVER_BUF]u8, // a network job: its server (the down cache's key)
+	hlen:    int,
 }
 
 @(private = "file")
@@ -84,13 +103,114 @@ g_md_img_pipe: plat.Image_Pipeline
 g_md_img_pipe_tried: bool
 
 @(private = "file")
-g_md_img_q: struct {
-	mu:      sync.Mutex,
-	sema:    sync.Sema,
-	jobs:    [dynamic]Md_Img_Job,
-	results: [dynamic]Md_Img_Result,
-	th:      ^thread.Thread,
-	inflight: int,
+Md_Img_Queue :: struct {
+	mu:          sync.Mutex,
+	sema:        sync.Sema,
+	jobs:        [dynamic]Md_Img_Job,
+	results:     [dynamic]Md_Img_Result,
+	th:          ^thread.Thread,
+	inflight:    int,
+	net:         bool, // the network worker
+	// The job running now (network worker): its server and when it started, for
+	// the watchdog (md_img_net_watch). Under mu.
+	busy:        bool,
+	busy_at:     time.Tick,
+	busy_host:   [plat.SERVER_BUF]u8,
+	busy_hlen:   int,
+	busy_marked: bool,
+}
+
+@(private = "file")
+g_md_img_q: Md_Img_Queue
+@(private = "file")
+g_md_img_netq: Md_Img_Queue = {
+	net = true,
+}
+
+// The down cache: servers whose read failed, until when. Both the main thread
+// (a request) and the network worker (a queued job) read it.
+@(private = "file")
+Md_Net_Down :: struct {
+	host:  [plat.SERVER_BUF]u8,
+	hlen:  int,
+	until: time.Tick,
+}
+
+@(private = "file")
+g_md_net_down: struct {
+	mu: sync.Mutex,
+	e:  [MD_NET_DOWN_MAX]Md_Net_Down,
+	n:  int,
+}
+
+md_net_is_down :: proc(host: string) -> bool {
+	sync.mutex_lock(&g_md_net_down.mu)
+	defer sync.mutex_unlock(&g_md_net_down.mu)
+	now := time.tick_now()
+	for i in 0 ..< g_md_net_down.n {
+		e := &g_md_net_down.e[i]
+		if string(e.host[:e.hlen]) == host {return time.tick_diff(now, e.until) > 0}
+	}
+	return false
+}
+
+md_net_mark_down :: proc(host: string) {
+	if host == "" || len(host) > plat.SERVER_BUF {return}
+	sync.mutex_lock(&g_md_net_down.mu)
+	defer sync.mutex_unlock(&g_md_net_down.mu)
+	until := time.tick_add(time.tick_now(), MD_NET_DOWN)
+	slot := -1
+	for i in 0 ..< g_md_net_down.n {
+		if string(g_md_net_down.e[i].host[:g_md_net_down.e[i].hlen]) == host {slot = i}
+	}
+	if slot < 0 {
+		if g_md_net_down.n < MD_NET_DOWN_MAX {
+			slot = g_md_net_down.n
+			g_md_net_down.n += 1
+		} else {
+			slot = 0 // the one that ends first goes
+			for i in 1 ..< g_md_net_down.n {
+				if time.tick_diff(g_md_net_down.e[i].until, g_md_net_down.e[slot].until) > 0 {slot = i}
+			}
+		}
+	}
+	e := &g_md_net_down.e[slot]
+	e.hlen = copy(e.host[:], host)
+	e.until = until
+}
+
+when NEWTPAD_TESTS {
+	md_net_down_reset :: proc() {
+		sync.mutex_lock(&g_md_net_down.mu)
+		g_md_net_down.n = 0
+		sync.mutex_unlock(&g_md_net_down.mu)
+	}
+	md_net_down_count :: proc() -> int {
+		sync.mutex_lock(&g_md_net_down.mu)
+		defer sync.mutex_unlock(&g_md_net_down.mu)
+		return g_md_net_down.n
+	}
+}
+
+// THE WATCHDOG, once per frame (trust_frame): a network job running past
+// MD_NET_JOB_TIMEOUT marks its server down, so the jobs queued behind it for that
+// server end with no I/O and new requests are Missing at once. The blocked read
+// itself returns when Windows gives up (it is not cancelled: CancelSynchronousIo
+// could cancel the NEXT job's read by race).
+md_img_net_watch :: proc() {
+	q := &g_md_img_netq
+	host: [plat.SERVER_BUF]u8
+	hl := 0
+	sync.mutex_lock(&q.mu)
+	if q.busy && !q.busy_marked && time.tick_since(q.busy_at) > MD_NET_JOB_TIMEOUT {
+		q.busy_marked = true
+		hl = copy(host[:], q.busy_host[:q.busy_hlen])
+	}
+	sync.mutex_unlock(&q.mu)
+	if hl > 0 {
+		md_net_mark_down(string(host[:hl]))
+		base.log_warn("a picture on %s took over %v: the server is skipped for %v", string(host[:hl]), MD_NET_JOB_TIMEOUT, MD_NET_DOWN)
+	}
 }
 
 when NEWTPAD_TESTS {
@@ -103,19 +223,31 @@ when NEWTPAD_TESTS {
 	md_img_test_foreign: int // atomic: written on the worker thread
 	md_img_test_decodes: int // atomic: image_decode calls (htmlshadowtest: a shadow swap decodes nothing)
 	md_img_test_reads: int // atomic: files the worker read (htmlimagetest: a data: image reads none)
+	// trusttest's network read: while set, a NETWORK job calls this instead of the
+	// file system (nothing is opened), and md_img_test_net_reads counts the calls.
+	// It may sleep, to stand for a dropped share. nil outside the tests and a
+	// driven instance (drive.odin's fake share).
+	md_img_net_fake: proc(path: string) -> (data: []u8, ok: bool)
+	md_img_test_net_reads: int // atomic
 }
 
 @(private = "file")
-md_img_worker :: proc(_: ^thread.Thread) {
+md_img_worker :: proc(t: ^thread.Thread) {
+	q := (^Md_Img_Queue)(t.data)
 	for {
-		sync.sema_wait(&g_md_img_q.sema)
-		sync.mutex_lock(&g_md_img_q.mu)
-		if len(g_md_img_q.jobs) == 0 {
-			sync.mutex_unlock(&g_md_img_q.mu)
+		sync.sema_wait(&q.sema)
+		sync.mutex_lock(&q.mu)
+		if len(q.jobs) == 0 {
+			sync.mutex_unlock(&q.mu)
 			continue
 		}
-		job := pop_front(&g_md_img_q.jobs)
-		sync.mutex_unlock(&g_md_img_q.mu)
+		job := pop_front(&q.jobs)
+		host := string(job.host[:job.hlen])
+		if q.net {
+			q.busy, q.busy_at, q.busy_marked = true, time.tick_now(), false
+			q.busy_hlen = copy(q.busy_host[:], host)
+		}
+		sync.mutex_unlock(&q.mu)
 
 		res := Md_Img_Result{key = job.key, state = .Failed}
 		data: []u8
@@ -128,13 +260,25 @@ md_img_worker :: proc(_: ^thread.Thread) {
 			data, got = base.html_data_url_bytes(job.data)
 			delete(job.data)
 			if !got {res.state = .Failed}
+		} else if q.net && md_net_is_down(host) {
+			// A queued job for a server that went down meanwhile: no I/O.
+			res.state = .Missing
+			delete(job.path)
 		} else {
 			read := true
+			faked := false
 			when NEWTPAD_TESTS {
+				if q.net && md_img_net_fake != nil {
+					faked = true
+					read = false
+					sync.atomic_add(&md_img_test_net_reads, 1)
+					data, got = md_img_net_fake(job.path)
+					res.state = .Ready if got else .Missing
+				}
 				// (`file`, not `job.path`, in the has_prefix: filetypeseamtest reads a
 				// has_prefix on a "path" as an extension test.)
 				file := job.path
-				if md_img_test_root != "" && !strings.has_prefix(file, md_img_test_root) {
+				if !faked && md_img_test_root != "" && !strings.has_prefix(file, md_img_test_root) {
 					read = false
 					sync.atomic_add(&md_img_test_foreign, 1)
 				}
@@ -142,6 +286,7 @@ md_img_worker :: proc(_: ^thread.Thread) {
 			st: plat.File_Stamp
 			if read {st = plat.file_stamp(job.path)}
 			switch {
+			case faked:
 			case !read || !st.ok:
 				res.state = .Missing
 			case st.size > MD_IMG_FILE_CAP:
@@ -151,6 +296,8 @@ md_img_worker :: proc(_: ^thread.Thread) {
 				data, got = plat.file_read_all(job.path)
 				if !got {res.state = .Missing}
 			}
+			// A network read that failed: the server is down for MD_NET_DOWN.
+			if q.net && res.state == .Missing {md_net_mark_down(host)}
 			delete(job.path)
 		}
 		if got {
@@ -166,9 +313,10 @@ md_img_worker :: proc(_: ^thread.Thread) {
 				res.state = .Failed
 			}
 		}
-		sync.mutex_lock(&g_md_img_q.mu)
-		append(&g_md_img_q.results, res)
-		sync.mutex_unlock(&g_md_img_q.mu)
+		sync.mutex_lock(&q.mu)
+		append(&q.results, res)
+		q.busy = false
+		sync.mutex_unlock(&q.mu)
 		free_all(context.temp_allocator) // wide paths from the stat and the read
 	}
 }
@@ -197,17 +345,53 @@ md_img_owner :: proc(doc: ^Document) -> rawptr {
 md_img_request :: proc(doc: ^Document, abs: string, formats: plat.Image_Formats = {}) -> ^Md_Img {
 	key := abs if formats == {} else md_img_reader_key(abs)
 	if e := md_img_hit(key); e != nil {return e}
-	// THE DOOR (HANDOFF §6eu): a path from the document's text that may not be
-	// read without a user action -- UNC, device, a mapped network drive -- is never
-	// queued. Opening `\\host\share\x.png` starts an SMB session that sends the
-	// user's NTLM credentials to `host`, on a file that was only previewed. It is
-	// an entry in the Missing state at once, so the block shows the same
-	// "could not be found" notice as a file that is not there.
-	if !plat.path_auto_readable(abs) {
-		append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Missing, used = g_md_img_tick})
+	// THE DOOR (HANDOFF §6eu, §6ey): a path from the document's text that may not
+	// be read without a user action -- device, a UNC path or a mapped network drive
+	// whose server is not allowed -- is never queued. Opening `\\host\share\x.png`
+	// starts an SMB session that sends the user's NTLM credentials to `host`, on a
+	// file that was only previewed. It is an entry in the Missing state at once, so
+	// the block shows the same "could not be found" notice as an absent file. An
+	// ALLOWED server's path goes to the network worker, never the local one.
+	hb: [plat.SERVER_BUF]u8
+	host, is_net := plat.path_net_server(abs, hb[:])
+	switch plat.path_auto_read(abs) {
+	case .Local:
+		return md_img_queue(doc, key, Md_Img_Job{path = strings.clone(abs), formats = formats})
+	case .Network:
+		if !md_net_is_down(host) {
+			job := Md_Img_Job{path = strings.clone(abs), formats = formats}
+			job.hlen = copy(job.host[:], host)
+			e := md_img_queue(doc, key, job, &g_md_img_netq)
+			e.net = true
+			return e
+		}
+	case .Pending:
+		append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Pending, used = g_md_img_tick, net = true, wait_zone = true})
 		return &g_md_imgs[len(g_md_imgs) - 1]
+	case .Refused:
 	}
-	return md_img_queue(doc, key, Md_Img_Job{path = strings.clone(abs), formats = formats})
+	append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Missing, used = g_md_img_tick, net = is_net})
+	return &g_md_imgs[len(g_md_imgs) - 1]
+}
+
+// The safe list, a zone answer or the zone cache changed (trust_frame): a network
+// picture whose server's allowed-ness no longer matches what the entry holds is
+// dropped, so the next layout asks again -- a removed server's pictures go, a
+// newly allowed one's load. A Missing entry for a server that is down comes back
+// Missing with no I/O: the down cache answers.
+md_images_trust_changed :: proc() {
+	dropped := false
+	for i := len(g_md_imgs) - 1; i >= 0; i -= 1 {
+		e := &g_md_imgs[i]
+		if !e.net || (e.state == .Pending && !e.wait_zone) {continue}
+		p := e.key[5:] if strings.has_prefix(e.key, "html|") else e.key
+		allowed := plat.path_auto_read(p) == .Network
+		if e.wait_zone || allowed == (e.state == .Missing) {
+			md_img_drop(i)
+			dropped = true
+		}
+	}
+	if dropped {g_md_img_gen += 1}
 }
 
 // The HTML reader's `data:` image (spec §4.2): a BYTES job, keyed by the
@@ -251,19 +435,21 @@ md_img_hit :: proc(key: string) -> ^Md_Img {
 
 // Add a Pending entry for `key` and hand `job` (its strings owned) to the worker.
 @(private = "file")
-md_img_queue :: proc(doc: ^Document, key: string, job: Md_Img_Job) -> ^Md_Img {
+md_img_queue :: proc(doc: ^Document, key: string, job: Md_Img_Job, queue: ^Md_Img_Queue = nil) -> ^Md_Img {
 	job := job
+	q := queue if queue != nil else &g_md_img_q
 	append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Pending, used = g_md_img_tick})
-	if g_md_img_q.th == nil {
-		g_md_img_q.th = thread.create(md_img_worker)
-		thread.start(g_md_img_q.th)
+	if q.th == nil {
+		q.th = thread.create(md_img_worker)
+		q.th.data = q
+		thread.start(q.th)
 	}
 	job.key = strings.clone(key)
-	sync.mutex_lock(&g_md_img_q.mu)
-	append(&g_md_img_q.jobs, job)
-	g_md_img_q.inflight += 1
-	sync.mutex_unlock(&g_md_img_q.mu)
-	sync.sema_post(&g_md_img_q.sema)
+	sync.mutex_lock(&q.mu)
+	append(&q.jobs, job)
+	q.inflight += 1
+	sync.mutex_unlock(&q.mu)
+	sync.sema_post(&q.sema)
 	return &g_md_imgs[len(g_md_imgs) - 1]
 }
 
@@ -277,20 +463,26 @@ md_img_peek :: proc(abs: string) -> ^Md_Img {
 // Decodes queued or posted and not yet merged: main keeps its short poll while
 // this holds, so a decode that lands while the user is idle still shows.
 md_images_pending :: proc() -> bool {
-	sync.mutex_lock(&g_md_img_q.mu)
-	defer sync.mutex_unlock(&g_md_img_q.mu)
-	return g_md_img_q.inflight > 0
+	for q in ([]^Md_Img_Queue{&g_md_img_q, &g_md_img_netq}) {
+		sync.mutex_lock(&q.mu)
+		n := q.inflight
+		sync.mutex_unlock(&q.mu)
+		if n > 0 {return true}
+	}
+	return false
 }
 
 // THE MERGE POINT: once per frame, main thread, before the draw.
 md_images_merge :: proc(gfx: ^plat.Gfx) {
 	g_md_img_tick += 1
-	sync.mutex_lock(&g_md_img_q.mu)
-	results := g_md_img_q.results
-	g_md_img_q.results = {}
-	g_md_img_q.inflight -= len(results)
-	sync.mutex_unlock(&g_md_img_q.mu)
-	defer delete(results)
+	results := make([dynamic]Md_Img_Result, 0, 0, context.temp_allocator)
+	for q in ([]^Md_Img_Queue{&g_md_img_q, &g_md_img_netq}) {
+		sync.mutex_lock(&q.mu)
+		append(&results, ..q.results[:])
+		q.inflight -= len(q.results)
+		clear(&q.results)
+		sync.mutex_unlock(&q.mu)
+	}
 	for &r in results {
 		defer delete(r.key)
 		defer if r.img.pixels != nil {delete(r.img.pixels)}

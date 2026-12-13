@@ -520,6 +520,9 @@ main :: proc() {
 		plat.window_pump_events(window)
 		// Decoded preview images become textures here, once per frame, before any draw.
 		md_images_merge(&gfx)
+		// Trusted servers (§6ey): the safe list, the zone answers, the network image
+		// watchdog; pictures and links that depended on a server's answer refresh.
+		trust_frame(&app, window)
 		when NEWTPAD_TESTS {if g_driver.on {drive_frame_begin(&g_driver, window, &app, &text)}}
 
 		// Re-read the layout metrics every frame: a DPI change rewrites them via
