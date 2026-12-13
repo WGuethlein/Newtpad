@@ -5,9 +5,24 @@ security zones (Local intranet and Trusted sites are allowed with no question); 
 link to a server that is not allowed asks first, names the server, and can remember it; ONE safe
 list for links and pictures; the list is shown in Settings with a remove control on each row.
 
-## 1. What identifies a server
+**Changed the same day (owner decision, "Pictures: safe list only"):** the zones skip the question
+for a LINK only. A PICTURE on a network server loads with no click only when the server is on the
+safe list or the path is on a mapped network drive; the picture door never asks for a zone, so no
+picture host reaches `MapUrlToZone`. The reason: on the owner's PC every dotless name is Local
+intranet (§2), so a hostile DHCP DNS suffix or an LLMNR/NetBIOS answer could make a previewed note
+send his sign-in hash with no click. A link needs a click, a picture does not.
+
+## 1. What identifies a server, and when it is allowed
 
 `plat.path_net_server(path)` is the one parser. It never touches the path.
+
+| What | A picture (no click) | A link (Ctrl+click) |
+|---|---|---|
+| Server on the safe list | loads | opens |
+| Mapped network drive (`N:\...`) | loads | opens if its server is allowed, else asks |
+| Server in Local intranet / Trusted sites, not on the list | refused, placeholder; **no zone lookup** | opens |
+| Any other server | refused, placeholder | asks |
+| Device paths, refused shapes below | refused | refused |
 
 - **UNC in every spelling**: `\\h\s\...`, `//h/s/...` (any mix of slashes), `\\?\UNC\h\s\...`.
   The host is the first component; a share (second component) is required.
@@ -58,8 +73,8 @@ Measured on this machine (`scratchpad/zoneprobe*`, Windows 11 26300, ZoneMap: `U
 | `Z:\x.png` (letter not mapped) | 3 |
 | `C:\x.png` | 0 |
 
-So the owner's `storinator` (dotless) is in Local intranet on this machine and is allowed with no
-question; `server.corp.example` is Internet unless it is in his zone lists. Without the intranet
+So the owner's `storinator` (dotless) is in Local intranet on this machine, so a LINK to it opens with
+no question (its pictures need the list, or the `S:` mapping); `server.corp.example` is Internet unless it is in his zone lists. Without the intranet
 detection (`UNCAsIntranet=0`, `IntranetName=0`) a dotless name is Internet and asks: not measured
 here, because the zone settings are the owner's and are not to be changed.
 
@@ -87,11 +102,13 @@ flag, set by every such broadcast; `window.odin` is not changed). Tests replace 
 
 `plat.path_auto_read(path) -> {Refused, Local, Network}` is the ONE producer;
 `path_auto_readable(p)` is `!= .Refused`. `.Local` is exactly the old answer. `.Network` is a
-network path whose server is **allowed**: zone 1 or 2 (answered), or on the safe list. Device
+path on a mapped network drive, or a UNC path whose server is **on the safe list**. It never asks
+the zone (owner decision above) and never waits, so there is no Pending answer. Device
 paths and every refused shape of §1 stay refused whatever the list says. Its callers:
 `md_img_request` (Markdown and HTML pictures), `link_stat` (decoration, wikilinks), `html_embed`'s
 notice. `path_net_server` is the second, smaller question "which server would this reach", used
-by link decoration and the click.
+by link decoration and the click. The zone is asked only by the click (`link_net_route` ->
+`trust_server_state`: list first, then zone, waiting at most 250 ms for a first answer).
 
 ## 4. Pictures: the slow-share problem
 
@@ -102,9 +119,9 @@ by link decoration and the click.
   frame). While down, a request for that server is "could not be found" at once and its queued
   jobs end with no I/O. At most **32** servers, oldest evicted. The cancelled-I/O variant
   (`CancelSynchronousIo`) is not built: it can cancel the next job's read by race.
-- When the trust generation moves (a zone answer, the list changed, the cache dropped), every
-  network picture whose allowed-ness changed is dropped and asked again: a picture from a server
-  that was removed disappears; one that became allowed loads.
+- When the trust generation moves (the list changed; a zone answer moves it too, with no effect
+  on pictures), every network picture whose allowed-ness changed is dropped and asked again: a
+  picture from a server that was removed disappears; one that was added loads.
 
 ## 5. Links and the question
 
@@ -169,9 +186,11 @@ page on a share reaches the question through `link_follow`.
 ## 8. Threats accepted
 
 - **Name poisoning on the LAN** for a dotless name in the intranet zone (LLMNR/NetBIOS answer from
-  another machine): the owner accepted it.
+  another machine): accepted for a LINK, which needs a Ctrl+click. Not accepted for pictures,
+  which need no click: hence the safe-list-only picture rule.
 - **A junction or symlink on a local drive that points at a share** still reaches SMB: the
   producer judges the text, not where it leads (as `path_is_local` always has).
 - **A letter re-mapped within 10 s** of the last look is judged by the old answer.
 - **Allowed is per machine name, not per share**: trusting `nas` trusts every share on it.
-- The zone answer is the machine's: a domain policy that puts `*` in intranet allows every server.
+- The zone answer is the machine's: a domain policy that puts `*` in intranet allows every
+  server's links (not its pictures).

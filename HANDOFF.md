@@ -15610,6 +15610,8 @@ Design: `docs/superpowers/specs/2026-12-13-trusted-servers.md` (committed before
 Owner decisions of 2026-12-13 (`docs/ui-redesign/decisions/answers-2026-12-13.md`): use the Windows security zones; ask before a
 Ctrl+click on a network link to a server that is not allowed, with "do not ask again"; ONE safe
 list for links and pictures; the list shows in Settings with a remove control on each row.
+Changed later the same day: the zones skip the question for LINKS only; a PICTURE needs the safe
+list or a mapped drive (see "Owner decision: pictures from the safe list only" below).
 
 ### The problem
 
@@ -15633,12 +15635,14 @@ and Windows sends the user's NTLM sign-in to that computer.
   is seen.
 - **The zone** (`MapUrlToZone`, `MUTZ_NOSAVEDFILECHECK`) is asked ONLY on the built URL
   `\\<host>\newtpad\zone`, ONLY on a dedicated zone worker (COM MTA). The UI thread never calls
-  it. An unknown server answers `Pending` (refused for now) until the answer is merged in
-  `trust_frame`, once per frame. Cache: 64 servers, oldest evicted, 10 min TTL (stale while asked
+  it, and only the link side asks (`trust_server_state`, from `link_net_route`). An unknown
+  server answers `Pending` until the answer is merged in `trust_frame`, once per frame; the click
+  waits for it at most 250 ms. Cache: 64 servers, oldest evicted, 10 min TTL (stale while asked
   again), retry after 30 s, every answer marked stale on `WM_SETTINGCHANGE` (read from
   `window.contrast_changed` before `theme_contrast_sync` clears it), a lookup over 1 s is logged.
-- **Allowed** = zone 1 (Local intranet) or 2 (Trusted sites), or on the safe list. The ONE
-  producer is `plat.path_auto_read(path) -> {Refused, Local, Network, Pending}`;
+- **Allowed for a link** = zone 1 (Local intranet) or 2 (Trusted sites), or on the safe list.
+  **Allowed for a picture** = on the safe list, or a mapped network drive; never the zone. The
+  ONE picture producer is `plat.path_auto_read(path) -> {Refused, Local, Network}`;
   `path_auto_readable` is `Local or Network`. Device paths are refused whatever the list says.
 - **The safe list**: settings key `trusted_servers a,b,c` (normal form, at most 16).
   `trusted_sync` pushes it to the platform every frame, so a hand-edited settings.txt is seen too.
@@ -15649,9 +15653,8 @@ and Windows sends the user's NTLM sign-in to that computer.
   never the local one, so a dropped share cannot hold a local picture. A per-server down cache
   (60 s after a read that failed with a NETWORK error, 32 servers; a missing file is not one) and a watchdog (a network job past 10 s marks its server
   down; queued jobs for it end with no I/O; the blocked read is not cancelled, because
-  `CancelSynchronousIo` could cancel the NEXT job's read by race). A picture whose server's zone
-  is `Pending` is an entry with no job (`wait_zone`); it is dropped when the answer lands, so the
-  next layout asks again. `![[x.png]]` in a note on a share goes to the door too.
+  `CancelSynchronousIo` could cancel the NEXT job's read by race). `![[x.png]]` in a note on a
+  share goes to the door too.
 - **Links** (`links.odin`): a network target resolves BY ITS SHAPE (`Link_Target.net`), with no
   stat, allowed or not; so it is decorated, and "underlined" means "Ctrl+click opens it or asks".
   A wikilink to a note on a share is not claimed to exist (unchanged: "not created yet").
@@ -15742,9 +15745,10 @@ answered. This is why the code builds ONLY the three-component form, on a worker
 
 ### Threats accepted (design §8)
 
-- A dotless name is Local intranet on this machine (`UNCAsIntranet=1`): `\\nas\x` is allowed with
-  no question. Name poisoning on the LAN (LLMNR / NBT-NS) can answer for such a name. This is
-  Windows' own rule for Explorer too.
+- A dotless name is Local intranet on this machine (`UNCAsIntranet=1`): a LINK to `\\nas\x`
+  opens on Ctrl+click with no question. Name poisoning on the LAN (LLMNR / NBT-NS) can answer for
+  such a name. This is Windows' own rule for Explorer too. Pictures do not follow it (owner
+  decision below).
 - A junction or symlink on a local disk that points to a share is read as local.
 - A letter re-mapped to another server is seen within 10 s, not at once.
 - Trust is per computer, not per share.
@@ -15792,8 +15796,8 @@ An independent review of the branch returned REVISE. Fixed on the same branch:
    Pending (refused) with no lookup. Small change; no dedicated test (it needs 65 fake servers in
    flight at once).
 
-Not changed, on purpose: dotless intranet names still load pictures with no click (the owner's
-decision; the coordinator asks him again).
+Not changed in the review: the zone rule for pictures. The owner was asked again; see the next
+section.
 
 Review sabotages:
 
@@ -15803,15 +15807,52 @@ Review sabotages:
 | any missing picture marks the server down | `FAIL the real picture beside it, queued after it, loads (Missing)` (trusttest, 2) |
 | zone URL back to `file://host/x` | `zone_lookup_url("files") = "file://files/x", want "\\\\files\\newtpad\\zone"` (odin test src\base, 1 test) |
 
+### Owner decision: pictures from the safe list only
+
+Wyatt, asked directly after the review, chose "Pictures: safe list only (Recommended)".
+
+- **The rule.** A picture on a network server loads with no click ONLY when the server is on the
+  safe list or the path is on a mapped network drive (the user mapped it, so the session to that
+  server already exists). A server that Windows puts in Local intranet or Trusted sites but that
+  is not on the list gets the normal placeholder. Links keep the zone rule: an intranet link opens
+  on Ctrl+click with no question (`link_net_route` unchanged). "Always open from X" adds X to
+  the one list, which covers links and pictures, so the question body is still true.
+- **The reason.** On his PC every dotless name is Local intranet (`UNCAsIntranet=1`,
+  `IntranetName=1`). A hostile DHCP server can push a DNS suffix, and any machine on the LAN can
+  answer an LLMNR / NBT-NS query, for a dotless name. With the zone rule, a note that shows
+  `![](\\x\s\a.png)` in the preview would send his NTLM sign-in hash to that machine with NO
+  click. A link needs a Ctrl+click and, for an Internet-zone name, a question; a picture needs
+  nothing.
+- **No zone lookup for pictures.** `path_auto_read` checks `trust_safe_has(host)` (a UNC path) or
+  the drive letter, and never calls `trust_server_state`, so a picture host never reaches
+  `MapUrlToZone` (this also removes the zone worker from the attack surface of a previewed note).
+  `link_resolve` no longer pre-asks the zone (it also runs for `![[...]]` pictures); the click
+  asks and waits at most 250 ms. `Auto_Read.Pending` and the pictures' `wait_zone` entries are
+  gone: the picture answer is known at once.
+- **Settings text** (non-empty list): "Links and pictures on these computers open with no
+  question. Links to computers in Local intranet or Trusted sites also open with no question, but
+  their pictures show only if they are on this list."
+- **Tests.** trusttest: an intranet fake server's picture is Missing at once, and
+  `trust_zone_of(host) == -2` (its zone never asked, also for a server never seen before); with
+  its zone answer in, the picture is still refused; its link opens with no question; after
+  Always (`files.intranet.test` added through the question) its picture loads; Remove drops it.
+  A mapped drive's picture (`N:`) loads on the network worker. The producer rows now expect
+  intranet and trusted servers in every spelling to be Refused, and `M:`, `\\?\N:\` Network.
+  The slow-share and down-server tests put their servers on the list first.
+- **Sabotage.** `path_auto_read` back to the zone rule (`trust_server_state(host) == .Allowed`):
+  `FAIL path_auto_read("\\\\files.intranet.test\\share\\x.png") = Network (want Refused)` and
+  `FAIL an intranet server not on the list, an Internet server and a device: Missing at once (Pending Missing Missing)`
+  (trusttest, 12 failures).
+
 ### Owner questions
 
 - Q1: Should "Open" in the network question be drawn as an ordinary button rather than the
   filled one? (Default: as built, filled; Cancel has the focus ring.) See `board-1.png`.
-- Q2: A dotless server name is allowed with no question because Windows calls it Local intranet
-  on this machine. Keep that (default), or ask for dotless names too?
+- Q2 (answered): dotless intranet names. Links: open with no question (zone rule kept).
+  Pictures: only from the safe list or a mapped drive (above).
 
 Pictures: `docs/ui-redesign/progress/trusted-servers/board-1.png` (light and dark: the question,
-the Settings list with two servers and empty, a local note whose picture is on an intranet share
+the Settings list with two servers and empty, a local note whose picture is on a listed share
 through the driver's fake share).
 
 ## 7. Build environment (Windows, this machine)
