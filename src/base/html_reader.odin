@@ -165,22 +165,24 @@ Html_Limits :: struct {
 
 @(optimization_mode = "favor_size")
 html_out_destroy :: proc(o: ^Html_Out) {
-	delete(o.md)
-	delete(o.smap)
-	for k in o.anchors {delete(k)}
-	delete(o.anchors)
+	dyn_free(&o.md)
+	dyn_free(&o.smap)
+	for k in o.anchors {str_free(k)}
+	delete(o.anchors, loc = HTML_LOC)
 	for r in o.res {
-		delete(r.url)
-		delete(r.host)
-		delete(r.alt)
+		str_free(r.url)
+		str_free(r.host)
+		str_free(r.alt)
 	}
-	delete(o.res)
-	for f in o.fences {delete(f.info)}
-	delete(o.fences)
-	delete(o.title)
-	delete(o.intent)
-	delete(o.intent_runs)
-	delete(o.intent_text)
+	dyn_free(&o.res)
+	for f in o.fences {str_free(f.info)}
+	dyn_free(&o.fences)
+	str_free(o.title)
+	when HTML_INTENT {
+		dyn_free(&o.intent)
+		dyn_free(&o.intent_runs)
+		dyn_free(&o.intent_text)
+	}
 	o^ = {}
 }
 
@@ -213,7 +215,7 @@ html_src_to_md :: proc(o: ^Html_Out, src: int) -> int {
 
 // --- tags -----------------------------------------------------------------------
 
-// Alphabetical, so a binary search over HTML_TAG_NAMES gives the tag directly.
+// Alphabetical, so a binary search over the names gives the tag directly.
 Html_Tag :: enum u8 {
 	Unknown,
 	A,
@@ -348,139 +350,32 @@ Html_Tag :: enum u8 {
 	Xmp,
 }
 
+// The tag names, packed for size as the entity names are: every name back to
+// back (generated from Html_Tag: each member lowercased) and where each starts.
 @(rodata, private = "file")
-HTML_TAG_NAMES := [Html_Tag]string {
-	.Unknown    = "",
-	.A          = "a",
-	.Abbr       = "abbr",
-	.Address    = "address",
-	.Applet     = "applet",
-	.Area       = "area",
-	.Article    = "article",
-	.Aside      = "aside",
-	.Audio      = "audio",
-	.B          = "b",
-	.Base       = "base",
-	.Basefont   = "basefont",
-	.Bdi        = "bdi",
-	.Bdo        = "bdo",
-	.Bgsound    = "bgsound",
-	.Big        = "big",
-	.Blockquote = "blockquote",
-	.Body       = "body",
-	.Br         = "br",
-	.Button     = "button",
-	.Canvas     = "canvas",
-	.Caption    = "caption",
-	.Center     = "center",
-	.Cite       = "cite",
-	.Code       = "code",
-	.Col        = "col",
-	.Colgroup   = "colgroup",
-	.Data       = "data",
-	.Datalist   = "datalist",
-	.Dd         = "dd",
-	.Del        = "del",
-	.Details    = "details",
-	.Dfn        = "dfn",
-	.Dialog     = "dialog",
-	.Div        = "div",
-	.Dl         = "dl",
-	.Dt         = "dt",
-	.Em         = "em",
-	.Embed      = "embed",
-	.Fieldset   = "fieldset",
-	.Figcaption = "figcaption",
-	.Figure     = "figure",
-	.Font       = "font",
-	.Footer     = "footer",
-	.Form       = "form",
-	.Frame      = "frame",
-	.Frameset   = "frameset",
-	.H1         = "h1",
-	.H2         = "h2",
-	.H3         = "h3",
-	.H4         = "h4",
-	.H5         = "h5",
-	.H6         = "h6",
-	.Head       = "head",
-	.Header     = "header",
-	.Hgroup     = "hgroup",
-	.Hr         = "hr",
-	.Html       = "html",
-	.I          = "i",
-	.Iframe     = "iframe",
-	.Img        = "img",
-	.Input      = "input",
-	.Ins        = "ins",
-	.Kbd        = "kbd",
-	.Keygen     = "keygen",
-	.Label      = "label",
-	.Legend     = "legend",
-	.Li         = "li",
-	.Link       = "link",
-	.Listing    = "listing",
-	.Main       = "main",
-	.Mark       = "mark",
-	.Math       = "math",
-	.Menu       = "menu",
-	.Meta       = "meta",
-	.Meter      = "meter",
-	.Nav        = "nav",
-	.Noembed    = "noembed",
-	.Noframes   = "noframes",
-	.Noscript   = "noscript",
-	.Object     = "object",
-	.Ol         = "ol",
-	.Optgroup   = "optgroup",
-	.Option     = "option",
-	.Output     = "output",
-	.P          = "p",
-	.Param      = "param",
-	.Picture    = "picture",
-	.Plaintext  = "plaintext",
-	.Pre        = "pre",
-	.Progress   = "progress",
-	.Q          = "q",
-	.Rb         = "rb",
-	.Rp         = "rp",
-	.Rt         = "rt",
-	.Ruby       = "ruby",
-	.S          = "s",
-	.Samp       = "samp",
-	.Script     = "script",
-	.Search     = "search",
-	.Section    = "section",
-	.Select     = "select",
-	.Small      = "small",
-	.Source     = "source",
-	.Span       = "span",
-	.Strike     = "strike",
-	.Strong     = "strong",
-	.Style      = "style",
-	.Sub        = "sub",
-	.Summary    = "summary",
-	.Sup        = "sup",
-	.Svg        = "svg",
-	.Table      = "table",
-	.Tbody      = "tbody",
-	.Td         = "td",
-	.Template   = "template",
-	.Textarea   = "textarea",
-	.Tfoot      = "tfoot",
-	.Th         = "th",
-	.Thead      = "thead",
-	.Time       = "time",
-	.Title      = "title",
-	.Tr         = "tr",
-	.Track      = "track",
-	.Tt         = "tt",
-	.U          = "u",
-	.Ul         = "ul",
-	.Var        = "var",
-	.Video      = "video",
-	.Wbr        = "wbr",
-	.Xmp        = "xmp",
+HTML_TAG_TEXT := "aabbraddressappletareaarticleasideaudiobbasebasefontbdibdobgsoundbigblockquotebodybrbutt" +
+	"oncanvascaptioncentercitecodecolcolgroupdatadatalistdddeldetailsdfndialogdivdldtemembedf" +
+	"ieldsetfigcaptionfigurefontfooterformframeframeseth1h2h3h4h5h6headheaderhgrouphrhtmliifr" +
+	"ameimginputinskbdkeygenlabellegendlilinklistingmainmarkmathmenumetameternavnoembednofram" +
+	"esnoscriptobjectoloptgroupoptionoutputpparampictureplaintextpreprogressqrbrprtrubyssamps" +
+	"criptsearchsectionselectsmallsourcespanstrikestrongstylesubsummarysupsvgtabletbodytdtemp" +
+	"latetextareatfootththeadtimetitletrtrackttuulvarvideowbrxmp"
+
+@(rodata, private = "file")
+HTML_TAG_OFFS := [len(Html_Tag) + 1]u16 {
+	0, 0, 1, 5, 12, 18, 22, 29, 34, 39, 40, 44, 52, 55, 58, 65, 68, 78, 82, 84, 90, 96, 103, 109, 113,
+	117, 120, 128, 132, 140, 142, 145, 152, 155, 161, 164, 166, 168, 170, 175, 183, 193, 199, 203,
+	209, 213, 218, 226, 228, 230, 232, 234, 236, 238, 242, 248, 254, 256, 260, 261, 267, 270, 275,
+	278, 281, 287, 292, 298, 300, 304, 311, 315, 319, 323, 327, 331, 336, 339, 346, 354, 362, 368,
+	370, 378, 384, 390, 391, 396, 403, 412, 415, 423, 424, 426, 428, 430, 434, 435, 439, 445, 451,
+	458, 464, 469, 475, 479, 485, 491, 496, 499, 506, 509, 512, 517, 522, 524, 532, 540, 545, 547,
+	552, 556, 561, 563, 568, 570, 571, 573, 576, 581, 584, 587,
+}
+
+// The lowercase name of a tag ("" for Unknown).
+@(private)
+html_tag_name :: #force_inline proc(t: Html_Tag) -> string {
+	return HTML_TAG_TEXT[HTML_TAG_OFFS[int(t)]:HTML_TAG_OFFS[int(t) + 1]]
 }
 
 @(optimization_mode = "favor_size")
@@ -488,7 +383,7 @@ html_tag_of :: proc(name: string) -> Html_Tag {
 	lo, hi := 1, len(Html_Tag)
 	for lo < hi {
 		mid := (lo + hi) / 2
-		cand := HTML_TAG_NAMES[Html_Tag(mid)]
+		cand := html_tag_name(Html_Tag(mid))
 		if cand == name {return Html_Tag(mid)}
 		if cand < name {lo = mid + 1} else {hi = mid}
 	}
@@ -666,7 +561,7 @@ Html_Conv :: struct {
 	stack:       [HTML_MAX_DEPTH]Html_Open,
 	depth:       int,
 	overflow:    int,
-	top:         [Html_Tag]i32, // +1 index of the innermost open element of each tag
+	top:         [256]i32, // +1 index of the innermost open element of each tag (by u8: no bounds check)
 	list_top:    i32,
 	inl:         Html_Inl,
 	em:          Html_Em, // the top level
@@ -690,6 +585,7 @@ Html_Conv :: struct {
 	frags:       [dynamic]string, // fragment strings of `#id` links
 	scratch:     [dynamic]u8,
 	scratch2:    [dynamic]u8,
+	scratch3:    [dynamic]u8, // a URL's lowercased host
 	flushbuf:    [dynamic]u8,
 	skip_text:   bool, // inside a <title> that is not the page title
 	pre_any:     bool, // some text reached this <pre> (for the first-LF rule)
@@ -707,15 +603,21 @@ Html_Conv :: struct {
 is_space :: #force_inline proc(c: u8) -> bool {return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'}
 
 @(private = "file")
-put :: #force_inline proc(b: ^[dynamic]u8, s: string) {append(b, s)}
+put :: #force_inline proc(b: ^[dynamic]u8, s: string) {buf_str(b, s)}
 
 @(private = "file")
 @(optimization_mode = "favor_size")
 put_esc :: proc(b: ^[dynamic]u8, s: string) {
-	for c in transmute([]u8)s {
-		if md_escapable(c) {append(b, '\\')}
-		append(b, c)
+	// Runs between escapes go in whole: one call per run, not one per byte.
+	i := 0
+	for j in 0 ..< len(s) {
+		if md_escapable(s[j]) {
+			buf_str(b, s[i:j])
+			buf_byte(b, '\\')
+			i = j
+		}
 	}
+	buf_str(b, s[i:])
 }
 
 @(private = "file")
@@ -745,11 +647,8 @@ itoa :: proc(dst: []u8, v: int) -> int {
 @(optimization_mode = "favor_size")
 put_int :: proc(b: ^[dynamic]u8, v: int) {
 	d: [20]u8
-	append(b, ..d[:itoa(d[:], v)])
+	buf_str(b, string(d[:itoa(d[:], v)]))
 }
-
-@(rodata, private = "file")
-HEADINGS := [6]Html_Tag{.H1, .H2, .H3, .H4, .H5, .H6}
 
 // The longest prefix of s no longer than n bytes that ends on a UTF-8 boundary.
 @(private = "file")
@@ -776,7 +675,7 @@ fnv64 :: proc(h: u64, s: string) -> u64 {
 @(optimization_mode = "favor_size")
 clone :: proc(c: ^Html_Conv, s: string) -> string {
 	if len(s) == 0 {return ""}
-	b := make([]u8, len(s))
+	b := make([]u8, len(s), loc = HTML_LOC)
 	copy(b, s)
 	return string(b)
 }
@@ -838,10 +737,10 @@ em_open_line :: proc(em: ^Html_Em) {
 		case ct.quote:
 			put(em.buf, "> ")
 		case ct.first:
-			append(em.buf, ..ct.marker[:ct.mlen])
+			buf_str(em.buf, string(ct.marker[:ct.mlen]))
 			ct.first = false
 		case:
-			for _ in 0 ..< ct.width {append(em.buf, ' ')}
+			for _ in 0 ..< ct.width {buf_byte(em.buf, ' ')}
 		}
 	}
 	em.line_open = true
@@ -852,7 +751,7 @@ em_open_line :: proc(em: ^Html_Em) {
 @(optimization_mode = "favor_size")
 em_end_line :: proc(em: ^Html_Em) {
 	if em.line_open {
-		append(em.buf, '\n')
+		buf_byte(em.buf, '\n')
 		em.line_open = false
 	}
 }
@@ -866,12 +765,12 @@ em_sep_line :: proc(em: ^Html_Em) {
 	for k in 0 ..< em.ncont {
 		ct := &em.cont[k]
 		if ct.fresh {break}
-		if ct.quote {put(em.buf, "> ")} else {for _ in 0 ..< ct.width {append(em.buf, ' ')}}
+		if ct.quote {put(em.buf, "> ")} else {for _ in 0 ..< ct.width {buf_byte(em.buf, ' ')}}
 	}
 	n := len(em.buf)
 	for n > start && em.buf[n - 1] == ' ' {n -= 1}
-	resize(em.buf, n)
-	append(em.buf, '\n')
+	resize(em.buf, n, loc = HTML_LOC)
+	buf_byte(em.buf, '\n')
 }
 
 @(private = "file")
@@ -890,8 +789,8 @@ em_begin_block :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Blk, level := 0) 
 	em.space = false
 	em.last_code = false
 	if kind == .Heading {
-		for _ in 0 ..< level {append(em.buf, '#')}
-		append(em.buf, ' ')
+		for _ in 0 ..< level {buf_byte(em.buf, '#')}
+		buf_byte(em.buf, ' ')
 	}
 	mark(c, em, .Pair, em.blk_start, 0, "")
 	for id in c.pending {mark(c, em, .Anchor, em.blk_start, 0, id)}
@@ -910,7 +809,7 @@ em_begin_block :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Blk, level := 0) 
 		case .Raw:
 			ik = .Rule // refined by the caller (intent_kind)
 		}
-		append(&c.out.intent, Html_Intent_Block{kind = ik, level = u8(level), depth = u8(c.item_depth), quote = u8(c.quote_depth), run_lo = u32(len(c.out.intent_runs)), run_hi = u32(len(c.out.intent_runs))})
+		append(&c.out.intent, Html_Intent_Block{kind = ik, level = u8(level), depth = u8(c.item_depth), quote = u8(c.quote_depth), run_lo = u32(len(c.out.intent_runs)), run_hi = u32(len(c.out.intent_runs))}, loc = HTML_LOC)
 	}
 }
 
@@ -928,7 +827,7 @@ when HTML_INTENT {
 		if n == 0 || len(s) == 0 {return}
 		b := &o.intent[n - 1]
 		lo := u32(len(o.intent_text))
-		append(&o.intent_text, s)
+		append(&o.intent_text, s, loc = HTML_LOC)
 		hi := u32(len(o.intent_text))
 		if b.run_hi > b.run_lo && int(b.run_hi) == len(o.intent_runs) {
 			last := &o.intent_runs[b.run_hi - 1]
@@ -943,14 +842,14 @@ when HTML_INTENT {
 			b.run_lo = u32(len(o.intent_runs))
 			b.run_hi = b.run_lo
 		}
-		append(&o.intent_runs, Html_Intent_Run{lo = lo, hi = hi, style = st})
+		append(&o.intent_runs, Html_Intent_Run{lo = lo, hi = hi, style = st}, loc = HTML_LOC)
 		b.run_hi += 1
 	}
 }
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-em_end_block :: proc(c: ^Html_Conv, em: ^Html_Em) {
+em_end_block :: #force_no_inline proc(c: ^Html_Conv, em: ^Html_Em) {
 	// A label or code span can be pending with no block begun yet (a link
 	// whose first text is inside a heading): flushing it begins the block.
 	if len(em.label) > 0 {em_flush_label(c, em)}
@@ -965,13 +864,13 @@ em_end_block :: proc(c: ^Html_Conv, em: ^Html_Em) {
 @(private = "file")
 @(optimization_mode = "favor_size")
 em_close :: proc(em: ^Html_Em, want: Html_Stys) {
-	for s in Html_Sty {if s in em.w && s not_in want {put(em.buf, STY_CLOSE[s]);em.w -= {s}}}
+	for i in 0 ..< len(Html_Sty) {s := Html_Sty(i);if s in em.w && s not_in want {put(em.buf, STY_CLOSE[s]);em.w -= {s}}}
 }
 
 @(private = "file")
 @(optimization_mode = "favor_size")
 em_open :: proc(em: ^Html_Em, want: Html_Stys) {
-	for s in Html_Sty {if s in want && s not_in em.w {put(em.buf, STY_OPEN[s]);em.w += {s}}}
+	for i in 0 ..< len(Html_Sty) {s := Html_Sty(i);if s in want && s not_in em.w {put(em.buf, STY_OPEN[s]);em.w += {s}}}
 }
 
 @(private = "file")
@@ -1025,7 +924,7 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 		space = false
 	}
 	em_close(em, want)
-	if space {append(em.buf, ' ')}
+	if space {buf_byte(em.buf, ' ')}
 	space_st := em.w
 	em_open(em, want)
 	st := want
@@ -1035,8 +934,8 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 	case .Raw:
 		put(em.buf, s)
 	case .Link:
-		append(em.buf, '[')
-		for b in transmute([]u8)s {append(em.buf, 0x02 if b == '|' && em.tbl != nil else b)}
+		buf_byte(em.buf, '[')
+		put_raw_pipe(em, s)
 		if c.inl.link >= 0 {
 			put(em.buf, "](nwt:")
 			put_int(em.buf, int(c.inl.link))
@@ -1044,7 +943,7 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 			put(em.buf, "](#")
 			put(em.buf, c.inl.frag)
 		}
-		append(em.buf, ')')
+		buf_byte(em.buf, ')')
 		c.inl.link_wrote = true
 		st += {.Link}
 	case .Code:
@@ -1057,24 +956,34 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 		}
 		k += 1
 		pad := s[0] == '`' || s[len(s) - 1] == '`'
-		for _ in 0 ..< k {append(em.buf, '`')}
-		if pad {append(em.buf, ' ')}
-		for b in transmute([]u8)s {append(em.buf, 0x02 if b == '|' && em.tbl != nil else b)}
-		if pad {append(em.buf, ' ')}
-		for _ in 0 ..< k {append(em.buf, '`')}
+		for _ in 0 ..< k {buf_byte(em.buf, '`')}
+		if pad {buf_byte(em.buf, ' ')}
+		put_raw_pipe(em, s)
+		if pad {buf_byte(em.buf, ' ')}
+		for _ in 0 ..< k {buf_byte(em.buf, '`')}
 		st += {.Code}
 	}
 	em.last_code = kind == .Code
 	em.line_content = true
 	em.blk_len += n
 	if em == &c.em && c.first == 1 && len(c.first_text) < 1100 {
-		if space && len(c.first_text) > 0 {append(&c.first_text, ' ')}
-		append(&c.first_text, s)
+		if space && len(c.first_text) > 0 {buf_byte(&c.first_text, ' ')}
+		buf_str(&c.first_text, s)
 	}
 	when HTML_INTENT {
 		if space {intent_run(c, " ", space_st)}
 		if kind == .Raw {intent_run(c, "\n", want)} else {intent_run(c, s, st)}
 	}
+}
+
+// A link label or code span, verbatim; in a cell buffer each `|` becomes the
+// 0x02 marker (data table: `\|`; layout: `|`).
+@(private = "file")
+@(optimization_mode = "favor_size")
+put_raw_pipe :: proc(em: ^Html_Em, s: string) {
+	start := len(em.buf)
+	buf_str(em.buf, s)
+	if em.tbl != nil {for &b in em.buf[start:] {if b == '|' {b = 0x02}}}
 }
 
 // The label and code buffers are moved out BEFORE em_piece runs: em_piece can
@@ -1084,7 +993,7 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 em_flush_label :: proc(c: ^Html_Conv, em: ^Html_Em) {
 	if len(em.label) == 0 {return}
 	clear(&c.flushbuf)
-	append(&c.flushbuf, ..em.label[:])
+	buf_str(&c.flushbuf, string(em.label[:]))
 	clear(&em.label)
 	if em.label_space {em.space = true}
 	em.label_space = false
@@ -1096,7 +1005,7 @@ em_flush_label :: proc(c: ^Html_Conv, em: ^Html_Em) {
 em_flush_code :: proc(c: ^Html_Conv, em: ^Html_Em) {
 	if len(em.code) == 0 {return}
 	clear(&c.flushbuf)
-	append(&c.flushbuf, ..em.code[:])
+	buf_str(&c.flushbuf, string(em.code[:]))
 	clear(&em.code)
 	em_piece(c, em, .Code, string(c.flushbuf[:]))
 }
@@ -1110,7 +1019,7 @@ em_word :: proc(c: ^Html_Conv, em: ^Html_Em, w: string) {
 	switch {
 	case c.inl.link != -1:
 		if em.space {
-			if len(em.label) > 0 {append(&em.label, ' ')} else {em.label_space = true}
+			if len(em.label) > 0 {buf_byte(&em.label, ' ')} else {em.label_space = true}
 			em.space = false
 		}
 		for len(w) > 0 {
@@ -1120,7 +1029,7 @@ em_word :: proc(c: ^Html_Conv, em: ^Html_Em, w: string) {
 			for len(part) > 0 {
 				room := HTML_MD_LABEL - len(em.label)
 				k := utf8_cut(part, room)
-				append(&em.label, part[:k])
+				buf_str(&em.label, part[:k])
 				part = part[k:]
 				if len(part) > 0 || len(em.label) >= HTML_MD_LABEL {em_flush_label(c, em)}
 			}
@@ -1132,12 +1041,12 @@ em_word :: proc(c: ^Html_Conv, em: ^Html_Em, w: string) {
 		}
 	case c.inl.code > 0:
 		if em.space && len(em.code) > 0 {
-			append(&em.code, ' ')
+			buf_byte(&em.code, ' ')
 			em.space = false
 		}
 		for len(w) > 0 {
 			k := utf8_cut(w, HTML_MD_CODE - len(em.code))
-			append(&em.code, w[:k])
+			buf_str(&em.code, w[:k])
 			w = w[k:]
 			if len(w) > 0 || len(em.code) >= HTML_MD_CODE {em_flush_code(c, em)}
 		}
@@ -1156,7 +1065,7 @@ em_word :: proc(c: ^Html_Conv, em: ^Html_Em, w: string) {
 // or a CRLF came before it in the chunk), so soft-break pairs stay distinct.
 @(private = "file")
 @(optimization_mode = "favor_size")
-em_text :: proc(c: ^Html_Conv, em: ^Html_Em, s: string) {
+em_text :: #force_no_inline proc(c: ^Html_Conv, em: ^Html_Em, s: string) {
 	tok_src := c.src
 	defer c.src = tok_src
 	i := 0
@@ -1205,7 +1114,7 @@ em_pop_cont :: proc(c: ^Html_Conv, em: ^Html_Em) {
 @(optimization_mode = "favor_size")
 mark :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Mark_Kind, off, end: int, s: string) {
 	if em.tbl != nil {
-		append(&em.tbl.marks, Html_Mark{kind = kind, off = u32(off), end = u32(end), src = u32(c.src), s = s})
+		append(&em.tbl.marks, Html_Mark{kind = kind, off = u32(off), end = u32(end), src = u32(c.src), s = s}, loc = HTML_LOC)
 		return
 	}
 	commit(c, kind, off, end, c.src, s)
@@ -1224,16 +1133,16 @@ commit :: proc(c: ^Html_Conv, kind: Html_Mark_Kind, off, end, src: int, s: strin
 			if n >= HTML_SMAP_MAX && off - int(last.md) < HTML_SMAP_GAP * 16 {return}
 			src = max(src, int(last.src))
 		}
-		append(&o.smap, Html_Map{src = u32(src), md = u32(off)})
+		append(&o.smap, Html_Map{src = u32(src), md = u32(off)}, loc = HTML_LOC)
 	case .Anchor:
 		if _, dup := o.anchors[s]; dup || len(o.anchors) >= HTML_MAX_ANCHORS {
 			o.str_bytes -= len(s)
-			delete(s)
+			str_free(s)
 			return
 		}
 		o.anchors[s] = u32(off)
 	case .Fence:
-		append(&o.fences, Html_Fence{start = u32(off), end = u32(end), info = s})
+		append(&o.fences, Html_Fence{start = u32(off), end = u32(end), info = s}, loc = HTML_LOC)
 	}
 }
 
@@ -1254,7 +1163,7 @@ anchor :: proc(c: ^Html_Conv, id: string, inline: bool) {
 	if inline && em.blk != .None {
 		mark(c, em, .Anchor, em.blk_start, 0, s)
 	} else {
-		append(&c.pending, s)
+		append(&c.pending, s, loc = HTML_LOC)
 	}
 }
 
@@ -1268,7 +1177,7 @@ table_base :: #force_inline proc(c: ^Html_Conv) -> i32 {
 // Is `tag` open in the current scope (not behind a table boundary)? O(1).
 @(private = "file")
 open_in_scope :: #force_inline proc(c: ^Html_Conv, tag: Html_Tag) -> i32 {
-	t := c.top[tag]
+	t := c.top[u8(tag)]
 	return t if t > table_base(c) else 0
 }
 
@@ -1280,9 +1189,9 @@ push :: proc(c: ^Html_Conv, tag: Html_Tag) -> ^Html_Open {
 		return nil
 	}
 	e := &c.stack[c.depth]
-	e^ = {tag = tag, prev = c.top[tag]}
+	e^ = {tag = tag, prev = c.top[u8(tag)]}
 	c.depth += 1
-	c.top[tag] = i32(c.depth)
+	c.top[u8(tag)] = i32(c.depth)
 	return e
 }
 
@@ -1295,10 +1204,10 @@ pop_to :: proc(c: ^Html_Conv, idx: i32) {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-pop :: proc(c: ^Html_Conv) {
+pop :: #force_no_inline proc(c: ^Html_Conv) {
 	c.depth -= 1
 	e := c.stack[c.depth]
-	c.top[e.tag] = e.prev
+	c.top[u8(e.tag)] = e.prev
 	em := cur_em(c)
 	#partial switch e.tag {
 	case .Ul, .Ol, .Menu:
@@ -1337,7 +1246,7 @@ cur_em :: proc(c: ^Html_Conv) -> ^Html_Em {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-need_cell :: proc(c: ^Html_Conv) -> ^Html_Em {
+need_cell :: #force_no_inline proc(c: ^Html_Conv) -> ^Html_Em {
 	if c.tdepth > 0 {
 		t := &c.tables[c.tdepth - 1]
 		if !t.in_cell {cell_open(c, t, -1, {.Foster}, 0)}
@@ -1349,7 +1258,7 @@ need_cell :: proc(c: ^Html_Conv) -> ^Html_Em {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-pre_finish :: proc(c: ^Html_Conv, em: ^Html_Em) {
+pre_finish :: #force_no_inline proc(c: ^Html_Conv, em: ^Html_Em) {
 	c.pre = false
 	body := string(c.pre_buf[:])
 	if len(body) > 0 && body[len(body) - 1] == '\n' {body = body[:len(body) - 1]}
@@ -1363,7 +1272,7 @@ pre_finish :: proc(c: ^Html_Conv, em: ^Html_Em) {
 	}
 	k = max(3, k + 1)
 	em_begin_block(c, em, .Raw)
-	for _ in 0 ..< k {append(em.buf, '`')}
+	for _ in 0 ..< k {buf_byte(em.buf, '`')}
 	info := string(c.pre_info[:c.pre_ilen])
 	put(em.buf, info)
 	i := 0
@@ -1377,7 +1286,7 @@ pre_finish :: proc(c: ^Html_Conv, em: ^Html_Em) {
 	}
 	em_end_line(em)
 	em_open_line(em)
-	for _ in 0 ..< k {append(em.buf, '`')}
+	for _ in 0 ..< k {buf_byte(em.buf, '`')}
 	em.line_content = true
 	mark(c, em, .Fence, em.blk_start, len(em.buf), clone(c, info))
 	em_end_block(c, em)
@@ -1431,7 +1340,7 @@ cell_open :: proc(c: ^Html_Conv, t: ^Html_Table, row: int, flags: bit_set[Html_C
 		r.count += 1
 		if .Th not_in flags {r.all_th = false}
 	}
-	append(&t.cells, Html_Cell{start = u32(len(t.buf)), row = i32(row), src = u32(c.src), flags = flags, align = align})
+	append(&t.cells, Html_Cell{start = u32(len(t.buf)), row = i32(row), src = u32(c.src), flags = flags, align = align}, loc = HTML_LOC)
 	t.saved = c.inl
 	t.in_cell = true
 	em := &t.em
@@ -1463,7 +1372,7 @@ cell_close :: proc(c: ^Html_Conv, t: ^Html_Table) {
 @(optimization_mode = "favor_size")
 row_open :: proc(c: ^Html_Conv, t: ^Html_Table) {
 	cell_close(c, t)
-	append(&t.rows, Html_Row{src = u32(c.src), head = t.in_thead})
+	append(&t.rows, Html_Row{src = u32(c.src), head = t.in_thead}, loc = HTML_LOC)
 	t.row_open = true
 }
 
@@ -1511,7 +1420,7 @@ mark_at :: proc(t: ^Html_Table, off: int) -> int {
 // each cell's blocks in order (a layout table).
 @(private = "file")
 @(optimization_mode = "favor_size")
-table_finish :: proc(c: ^Html_Conv) {
+table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 	t := &c.tables[c.tdepth - 1]
 	if t.in_cell {
 		em := &t.em
@@ -1560,7 +1469,7 @@ table_finish :: proc(c: ^Html_Conv) {
 	// The delimiter row, aligned by the header's cells.
 	em_end_line(parent)
 	em_open_line(parent)
-	append(parent.buf, '|')
+	buf_byte(parent.buf, '|')
 	col := 0
 	for ci := int(t.rows[head].first); ci < len(t.cells) && col < ncols; ci += 1 {
 		cl := t.cells[ci]
@@ -1586,7 +1495,7 @@ table_finish :: proc(c: ^Html_Conv) {
 		if cl.row < 0 {continue}
 		for mi := mark_at(t, int(cl.start)); mi < len(t.marks) && int(t.marks[mi].off) < int(cl.start + cl.len); mi += 1 {
 			m := t.marks[mi]
-			if m.kind == .Anchor {mark(c, parent, .Anchor, block_start, 0, m.s)} else {delete(m.s)}
+			if m.kind == .Anchor {mark(c, parent, .Anchor, block_start, 0, m.s)} else {str_free(m.s)}
 		}
 	}
 }
@@ -1600,7 +1509,7 @@ ALIGN_DELIM := [4]string{" --- |", " :--- |", " :---: |", " ---: |"}
 @(private = "file")
 @(optimization_mode = "favor_size")
 write_row :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, r, ncols: int) {
-	append(em.buf, '|')
+	buf_byte(em.buf, '|')
 	col := 0
 	left := int(t.rows[r].count)
 	for ci := int(t.rows[r].first); ci < len(t.cells) && left > 0; ci += 1 {
@@ -1608,7 +1517,7 @@ write_row :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, r, ncols: int) {
 		if int(cl.row) != r {continue}
 		left -= 1
 		if col > 0 && col < ncols {put(em.buf, " |")}
-		append(em.buf, ' ')
+		buf_byte(em.buf, ' ')
 		s := string(t.buf[cl.start:cl.start + cl.len])
 		for len(s) > 0 && s[len(s) - 1] == '\n' {s = s[:len(s) - 1]}
 		i := 0
@@ -1628,7 +1537,7 @@ write_row :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, r, ncols: int) {
 				for i < len(s) && s[i] != '\n' {i += 1}
 				continue
 			case:
-				append(em.buf, b)
+				buf_byte(em.buf, b)
 			}
 			i += 1
 		}
@@ -1636,7 +1545,7 @@ write_row :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, r, ncols: int) {
 	}
 	for ; col < ncols; col += 1 {
 		if col > 0 {put(em.buf, " |")}
-		append(em.buf, ' ')
+		buf_byte(em.buf, ' ')
 	}
 	put(em.buf, " |")
 }
@@ -1654,7 +1563,7 @@ copy_blocks :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, ci: int) {
 	mi := mark_at(t, base)
 	mend := base + int(cl.len)
 	if len(s) == 0 {
-		for ; mi < len(t.marks) && int(t.marks[mi].off) < mend; mi += 1 {delete(t.marks[mi].s)}
+		for ; mi < len(t.marks) && int(t.marks[mi].off) < mend; mi += 1 {str_free(t.marks[mi].s)}
 		return
 	}
 	saved := c.src
@@ -1693,11 +1602,11 @@ copy_blocks :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, ci: int) {
 		for k := 0; k < len(line); k += 1 {
 			switch line[k] {
 			case 0x02:
-				append(em.buf, '|')
+				buf_byte(em.buf, '|')
 			case 0x03:
 				for k < len(line) && line[k] != 0x04 {k += 1}
 			case:
-				append(em.buf, line[k])
+				buf_byte(em.buf, line[k])
 			}
 		}
 		if fence_off >= 0 && base + j == fence_end {
@@ -1784,12 +1693,12 @@ pct_decode :: proc(dst: ^[dynamic]u8, s: string) -> string {
 		if s[i] == '%' && i + 2 < len(s) {
 			h, l := hexv(s[i + 1]), hexv(s[i + 2])
 			if h >= 0 && l >= 0 {
-				append(dst, u8(h * 16 + l))
+				buf_byte(dst, u8(h * 16 + l))
 				i += 2
 				continue
 			}
 		}
-		append(dst, s[i])
+		buf_byte(dst, s[i])
 	}
 	return string(dst[:])
 }
@@ -1838,7 +1747,7 @@ url_host :: proc(dst: ^[dynamic]u8, rest: string) -> (host: string, port: string
 		for i := len(h) - 1; i >= 0; i -= 1 {if h[i] == ':' {port = h[i + 1:];h = h[:i];break}}
 	}
 	clear(dst)
-	for b in transmute([]u8)h {append(dst, b + 32 if b >= 'A' && b <= 'Z' else b)}
+	for b in transmute([]u8)h {buf_byte(dst, b + 32 if b >= 'A' && b <= 'Z' else b)}
 	return string(dst[:]), port
 }
 
@@ -1876,7 +1785,7 @@ res_add :: proc(c: ^Html_Conv, kind: Html_Res_Kind, url, host, alt: string, w, h
 		h    = u16(clamp(h, 0, 65535)),
 	}
 	r.hash = fnv64(fnv64(0xcbf29ce484222325 ~ u64(kind), url), "")
-	append(&o.res, r)
+	append(&o.res, r, loc = HTML_LOC)
 	return i32(len(o.res) - 1)
 }
 
@@ -1892,38 +1801,39 @@ link_target :: proc(c: ^Html_Conv, raw: string) -> (idx: i32, frag: string) {
 		for b in transmute([]u8)f {if b == ')' || b == ' ' || b == '(' {return -1, ""}}
 		c.out.str_bytes += len(f)
 		s := clone(c, f)
-		append(&c.frags, s)
+		append(&c.frags, s, loc = HTML_LOC)
 		return -2, s
 	}
+	// One res_add at the end: url and host are slices of scratch2 (the decoded
+	// href), scratch (a built URL or a local path) or scratch3 (the host).
 	d := pct_decode(&c.scratch2, raw)
+	kind: Html_Res_Kind = .Link_Path
+	url, host: string
 	switch {
 	case lower_prefix(d, "https://"), lower_prefix(d, "http://"), lower_prefix(d, "mailto:"):
 		if has_ctl(d) {return -1, ""}
-		url := raw if lower_prefix(raw, "http") || lower_prefix(raw, "mailto:") else d
-		host := ""
+		kind = .Link_Url
+		url = raw if lower_prefix(raw, "http") || lower_prefix(raw, "mailto:") else d
 		if p := 8 if lower_prefix(d, "https://") else 7; d[p - 1] == '/' {
-			host, _ = url_host(&c.scratch, d[p:])
+			host, _ = url_host(&c.scratch3, d[p:])
 		}
-		return res_add(c, .Link_Url, url, host, "", 0, 0), ""
 	case len(d) >= 2 && d[0] == '/' && d[1] == '/':
 		if has_ctl(d) {return -1, ""}
-		host, _ := url_host(&c.scratch, d[2:])
-		hs := clone(c, host)
-		defer delete(hs)
+		kind = .Link_Url
+		host, _ = url_host(&c.scratch3, d[2:])
 		clear(&c.scratch)
-		append(&c.scratch, "https:")
-		append(&c.scratch, d)
-		return res_add(c, .Link_Url, string(c.scratch[:]), hs, "", 0, 0), ""
+		buf_str(&c.scratch, "https:")
+		buf_str(&c.scratch, d)
+		url = string(c.scratch[:])
 	case lower_prefix(d, "file:///"):
-		p := local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
-		if len(p) == 0 {return -1, ""}
-		return res_add(c, .Link_Path, p, "", "", 0, 0), ""
+		url = local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
 	case has_scheme(d):
 		return -1, "" // javascript:, vbscript:, data:, file://host, any other scheme
+	case:
+		url = local_path(c, raw)
 	}
-	p := local_path(c, raw)
-	if len(p) == 0 {return -1, ""}
-	return res_add(c, .Link_Path, p, "", "", 0, 0), ""
+	if len(url) == 0 {return -1, ""}
+	return res_add(c, kind, url, host, "", 0, 0), ""
 }
 
 // `letters:` -- a scheme, not a drive letter (`C:` is one letter).
@@ -1942,35 +1852,37 @@ has_scheme :: proc(d: string) -> bool {
 // the caps are hit.
 @(private = "file")
 @(optimization_mode = "favor_size")
-image_res :: proc(c: ^Html_Conv, raw, alt: string, w, h: int) -> i32 {
+image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -> i32 {
 	raw := trim_ws(raw)
+	// One res_add at the end, as in link_target: refused unless a case says otherwise.
 	d := pct_decode(&c.scratch2, raw)
+	kind: Html_Res_Kind = .Image_Refused
+	url, host: string
 	switch {
 	case lower_prefix(d, "data:"):
-		if len(d) <= 5 || !lower_prefix(d, "data:image/") {return res_add(c, .Image_Refused, "data:", "", alt, w, h)}
-		return res_add(c, .Image_Data, raw, "", alt, w, h)
+		url = "data:"
+		if len(d) > 5 && lower_prefix(d, "data:image/") {kind, url = .Image_Data, raw}
 	case lower_prefix(d, "https://"), len(d) >= 2 && d[0] == '/' && d[1] == '/':
-		if has_ctl(d) {return res_add(c, .Image_Refused, "", "", alt, w, h)}
-		rest := d[8:] if d[0] != '/' else d[2:]
-		host, port := url_host(&c.scratch, rest)
-		hs := clone(c, host)
-		defer delete(hs)
+		if has_ctl(d) {break}
+		port: string
+		host, port = url_host(&c.scratch3, d[8:] if d[0] != '/' else d[2:])
 		clear(&c.scratch)
-		if d[0] == '/' {append(&c.scratch, "https:")}
-		append(&c.scratch, d)
-		ok := (port == "" || port == "443") && !host_is_literal_or_local(hs)
-		return res_add(c, .Image_Remote if ok else .Image_Refused, string(c.scratch[:]), hs, alt, w, h)
+		if d[0] == '/' {buf_str(&c.scratch, "https:")}
+		buf_str(&c.scratch, d)
+		url = string(c.scratch[:])
+		if (port == "" || port == "443") && !host_is_literal_or_local(host) {kind = .Image_Remote}
 	case lower_prefix(d, "http://"):
-		host, _ := url_host(&c.scratch, d[7:])
-		return res_add(c, .Image_Refused, d, host, alt, w, h)
+		url = d
+		host, _ = url_host(&c.scratch3, d[7:])
 	case lower_prefix(d, "file:///"):
-		p := local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
-		return res_add(c, .Image_Local if len(p) > 0 else .Image_Refused, p, "", alt, w, h)
+		url = local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
+		if len(url) > 0 {kind = .Image_Local}
 	case has_scheme(d):
-		return res_add(c, .Image_Refused, "", "", alt, w, h)
+	case:
+		url = local_path(c, raw)
+		if len(url) > 0 {kind = .Image_Local}
 	}
-	p := local_path(c, raw)
-	return res_add(c, .Image_Local if len(p) > 0 else .Image_Refused, p, "", alt, w, h)
+	return res_add(c, kind, url, host, alt, w, h)
 }
 
 @(private = "file")
@@ -2000,9 +1912,9 @@ on_img :: proc(c: ^Html_Conv) {
 	}
 	// alt: `]`, `|` and newlines become spaces (it sits inside ![...]).
 	clear(&c.scratch)
-	for b in transmute([]u8)tok.attrs[.Alt] {append(&c.scratch, ' ' if b == ']' || b == '|' || b == '\n' || b == '[' else b)}
+	for b in transmute([]u8)tok.attrs[.Alt] {buf_byte(&c.scratch, ' ' if b == ']' || b == '|' || b == '\n' || b == '[' else b)}
 	alt := clone(c, string(c.scratch[:]))
-	defer delete(alt)
+	defer str_free(alt)
 	em := need_cell(c)
 	if len(src) == 0 {
 		em_text(c, em, alt)
@@ -2025,27 +1937,27 @@ on_img :: proc(c: ^Html_Conv) {
 		intent_run(c, alt, {})
 	}
 	if em.tbl != nil {
-		append(em.buf, 0x03)
+		buf_byte(em.buf, 0x03)
 		if len(alt) > 0 {
-			append(em.buf, '*')
+			buf_byte(em.buf, '*')
 			put_esc(em.buf, alt)
-			append(em.buf, '*')
+			buf_byte(em.buf, '*')
 		}
-		append(em.buf, 0x04)
+		buf_byte(em.buf, 0x04)
 	}
 	put(em.buf, "![")
 	put(em.buf, alt)
 	if w > 0 {
-		append(em.buf, '|')
+		buf_byte(em.buf, '|')
 		put_int(em.buf, w)
 		if h > 0 {
-			append(em.buf, 'x')
+			buf_byte(em.buf, 'x')
 			put_int(em.buf, h)
 		}
 	}
 	put(em.buf, "](nwt:")
 	put_int(em.buf, int(idx))
-	append(em.buf, ')')
+	buf_byte(em.buf, ')')
 	em.line_content = true
 	em_end_block(c, em)
 	em.space = space
@@ -2108,15 +2020,15 @@ fmt_counter :: proc(c: ^Html_Conv, t: Html_Tag) -> ^u8 {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-on_text :: proc(c: ^Html_Conv, s: string) {
+on_text :: #force_no_inline proc(c: ^Html_Conv, s: string) {
 	if c.skip_text {return}
 	if c.in_title {
 		for b in transmute([]u8)s {
 			if len(c.title) >= HTML_ALT_CAP {break}
 			if is_space(b) {
-				if len(c.title) > 0 && c.title[len(c.title) - 1] != ' ' {append(&c.title, ' ')}
+				if len(c.title) > 0 && c.title[len(c.title) - 1] != ' ' {buf_byte(&c.title, ' ')}
 			} else {
-				append(&c.title, b)
+				buf_byte(&c.title, b)
 			}
 		}
 		return
@@ -2125,7 +2037,7 @@ on_text :: proc(c: ^Html_Conv, s: string) {
 		s := s
 		if !c.pre_any && len(s) > 0 && s[0] == '\n' {s = s[1:]}
 		c.pre_any = true
-		append(&c.pre_buf, s)
+		buf_str(&c.pre_buf, s)
 		return
 	}
 	if c.tdepth > 0 && !c.tables[c.tdepth - 1].in_cell {
@@ -2138,7 +2050,7 @@ on_text :: proc(c: ^Html_Conv, s: string) {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-on_start :: proc(c: ^Html_Conv) {
+on_start :: #force_no_inline proc(c: ^Html_Conv) {
 	tok := &c.tz.tok
 	tag := html_tag_of(tok.name)
 	cls := tag_class(tag)
@@ -2157,7 +2069,7 @@ on_start :: proc(c: ^Html_Conv) {
 		// <code>, and what drops content.
 		switch {
 		case tag == .Br:
-			append(&c.pre_buf, '\n')
+			buf_byte(&c.pre_buf, '\n')
 		case tag == .Code && len(c.pre_buf) == 0:
 			pre_take_info(c, tok.attrs[.Class])
 		case cls == .Drop && !tok.self_closing:
@@ -2251,7 +2163,7 @@ on_start :: proc(c: ^Html_Conv) {
 	#partial switch tag {
 	case .H1, .H2, .H3, .H4, .H5, .H6:
 		h: i32 = 0
-		for ht in HEADINGS {h = max(h, open_in_scope(c, ht))}
+		for ht := Html_Tag(.H1); ht <= .H6; ht += Html_Tag(1) {h = max(h, open_in_scope(c, ht))}
 		if h > 0 {pop_to(c, h)}
 	case .Li:
 		if li := open_in_scope(c, .Li); li > 0 && li > c.list_top {pop_to(c, li)}
@@ -2307,7 +2219,7 @@ on_start :: proc(c: ^Html_Conv) {
 		e.bold = c.inl.bold < HTML_INLINE_SAT
 		inc(&c.inl.bold)
 	case .H1, .H2, .H3, .H4, .H5, .H6:
-		em.pend_heading = int(tag) - int(Html_Tag.H1) + 1
+		em.pend_heading = int(tag - .H1) + 1
 	case .Pre, .Xmp, .Listing, .Plaintext:
 		c.pre = true
 		c.pre_any = false
@@ -2319,7 +2231,7 @@ on_start :: proc(c: ^Html_Conv) {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-on_end :: proc(c: ^Html_Conv) {
+on_end :: #force_no_inline proc(c: ^Html_Conv) {
 	tok := &c.tz.tok
 	tag := html_tag_of(tok.name)
 	cls := tag_class(tag)
@@ -2357,7 +2269,7 @@ on_end :: proc(c: ^Html_Conv) {
 	}
 	if c.pre && tag != .Pre && tag != .Xmp && tag != .Listing {
 		// end tags of other elements inside <pre>: only those that close it matter
-		if c.top[tag] == 0 {return}
+		if c.top[u8(tag)] == 0 {return}
 	}
 	#partial switch tag {
 	case .Table, .Caption, .Tr, .Td, .Th, .Thead, .Tbody, .Tfoot:
@@ -2417,31 +2329,32 @@ notice :: proc(c: ^Html_Conv, text: string) {
 // bounded by the caps in §3.7.
 @(optimization_mode = "favor_size")
 html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool, out: ^Html_Out) -> bool {
-	c := new(Html_Conv)
+	c := new(Html_Conv, loc = HTML_LOC)
 	defer {
 		html_tokenizer_destroy(&c.tz)
 		for &t in c.tables {
-			for m in t.marks {delete(m.s)} // a cancelled run leaves marks uncommitted
-			delete(t.buf)
-			delete(t.cells)
-			delete(t.rows)
-			delete(t.marks)
-			delete(t.em.label)
-			delete(t.em.code)
+			for m in t.marks {str_free(m.s)} // a cancelled run leaves marks uncommitted
+			dyn_free(&t.buf)
+			dyn_free(&t.cells)
+			dyn_free(&t.rows)
+			dyn_free(&t.marks)
+			dyn_free(&t.em.label)
+			dyn_free(&t.em.code)
 		}
-		delete(c.em.label)
-		delete(c.em.code)
-		delete(c.pre_buf)
-		delete(c.title)
-		delete(c.first_text)
-		for s in c.pending {delete(s)}
-		delete(c.pending)
-		for s in c.frags {delete(s)}
-		delete(c.frags)
-		delete(c.scratch)
-		delete(c.scratch2)
-		delete(c.flushbuf)
-		free(c)
+		dyn_free(&c.em.label)
+		dyn_free(&c.em.code)
+		dyn_free(&c.pre_buf)
+		dyn_free(&c.title)
+		dyn_free(&c.first_text)
+		for s in c.pending {str_free(s)}
+		dyn_free(&c.pending)
+		for s in c.frags {str_free(s)}
+		dyn_free(&c.frags)
+		dyn_free(&c.scratch)
+		dyn_free(&c.scratch2)
+		dyn_free(&c.scratch3)
+		dyn_free(&c.flushbuf)
+		free(c, loc = HTML_LOC)
 	}
 	c.out = out
 	c.lim = limits
@@ -2455,7 +2368,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		tok := &tz.tok
 		c.src = tok.src
 		if c.drop_nest > 0 {
-			if tok.name == HTML_TAG_NAMES[c.drop_tag] {
+			if tok.name == html_tag_name(c.drop_tag) {
 				if tok.kind == .Start && !tok.self_closing {c.drop_nest += 1}
 				if tok.kind == .End {c.drop_nest -= 1}
 			}
@@ -2513,29 +2426,29 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 	out.title = clone(c, t)
 	if len(t) > 0 && !out.scripted_empty && !(c.first_head && string(c.first_text[:]) == t) {
 		clear(&c.scratch)
-		append(&c.scratch, "# ")
+		buf_str(&c.scratch, "# ")
 		for i := 0; i < len(t) && len(c.scratch) < HTML_MD_HEADING; {
 			_, sz := utf8.decode_rune(transmute([]u8)t[i:])
 			put_esc(&c.scratch, t[i:i + sz])
 			i += sz
 		}
-		append(&c.scratch, "\n\n" if body || len(out.md) > 0 else "\n")
+		buf_str(&c.scratch, "\n\n" if body || len(out.md) > 0 else "\n")
 		bias := len(c.scratch)
 		n := len(out.md)
-		resize(&out.md, n + bias)
+		resize(&out.md, n + bias, loc = HTML_LOC)
 		copy(out.md[bias:], out.md[:n])
 		copy(out.md[:bias], c.scratch[:])
 		for &m in out.smap {m.md += u32(bias)}
 		for _, &v in out.anchors {v += u32(bias)}
 		for &f in out.fences {f.start += u32(bias);f.end += u32(bias)}
-		inject_at(&out.smap, 0, Html_Map{0, 0})
+		inject_at(&out.smap, 0, Html_Map{0, 0}, loc = HTML_LOC)
 		when HTML_INTENT {
-			inject_at(&out.intent, 0, Html_Intent_Block{kind = .Heading, level = 1, run_lo = u32(len(out.intent_runs)), run_hi = u32(len(out.intent_runs) + 1)})
+			inject_at(&out.intent, 0, Html_Intent_Block{kind = .Heading, level = 1, run_lo = u32(len(out.intent_runs)), run_hi = u32(len(out.intent_runs) + 1)}, loc = HTML_LOC)
 			lo := u32(len(out.intent_text))
-			append(&out.intent_text, t)
-			append(&out.intent_runs, Html_Intent_Run{lo = lo, hi = u32(len(out.intent_text))})
+			append(&out.intent_text, t, loc = HTML_LOC)
+			append(&out.intent_runs, Html_Intent_Run{lo = lo, hi = u32(len(out.intent_text))}, loc = HTML_LOC)
 		}
 	}
-	if len(out.smap) == 0 || out.smap[0].md != 0 {inject_at(&out.smap, 0, Html_Map{0, 0})}
+	if len(out.smap) == 0 || out.smap[0].md != 0 {inject_at(&out.smap, 0, Html_Map{0, 0}, loc = HTML_LOC)}
 	return true
 }
