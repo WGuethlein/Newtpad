@@ -1643,7 +1643,7 @@ main :: proc() {
 		// The HTML reader's one merge point (html_view.odin): a finished conversion
 		// becomes the shadow, a first open converts its prefix, a stale one gets a
 		// job. Before the scroll sync below, which places a re-derived reader.
-		html_view_frame(doc, app_now(), &Html_Place{&gfx, &text, px, f32(window.width), f32(window.height), app.settings.split_frac})
+		html_view_frame(doc, app_now(), &Html_Place{&gfx, &text, px, f32(window.width), f32(window.height), app.settings.split_frac, md_preview_drag})
 
 		// Keep the caret on screen only when it moved on this tab this frame -- or
 		// when something asked to reveal it, which a Find in All Tabs step does on

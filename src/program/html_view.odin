@@ -33,6 +33,13 @@ import plat "src:platform"
 HTML_DEBOUNCE_MS :: 60
 // Spec §3.7: what the main thread converts on a tab's first open.
 HTML_PREFIX :: 64 * 1024
+// How often the frame loop wakes while a job runs: its result merges at most this
+// late. Not "at once": a wake is a whole frame and a Present (T6 review item 3).
+HTML_JOB_POLL_MS :: 25
+// A conversion whose read was refused (a file source under a short sharing
+// violation) is shown, and tried again after this, doubling to 8 s (T6 review
+// item 1). The view's fault is not the tab's: doc_fault_pending cannot see it.
+HTML_FAULT_BACKOFF_MS :: 1000
 
 // The edits a tab took since some revision, folded into one span: enough to carry
 // a source offset across them when they all lie on one side of it (spec §5.2 step
@@ -57,6 +64,7 @@ Html_Job :: struct {
 	out:    ^base.Html_Out, // the result, nil when cancelled; owned by the job until merged
 	rev:    u64, // the tab's revision the view was taken at
 	edits:  Html_Edits, // the tab's edits from the shadow's revision to `rev`
+	started: time.Tick, // the frame clock when it started: an older job is let land
 	cancel: bool, // atomic: a newer edit, a close, a type change
 	done:   bool, // atomic: the worker has returned
 }
@@ -72,6 +80,8 @@ Html_View :: struct {
 	since_job:   Html_Edits, // ...and since the running job's view was taken
 	seen_rev:    u64, // the debounce: the revision last seen, and when
 	seen_at:     time.Tick,
+	faults:      int, // conversions in a row whose read was refused; 0 when the shadow is whole
+	fault_at:    time.Tick, // ...and when the last of them landed
 }
 
 // What the swap needs to place the reader: a scroll context over the new shadow.
@@ -82,6 +92,7 @@ Html_Place :: struct {
 	px:            f32,
 	winw, winh:    f32,
 	split:         f32,
+	hold:          bool, // the preview's scrollbar thumb is being dragged: no swap now
 }
 
 // Every shadow's revision is at least this, and above every shadow's before it,
@@ -109,6 +120,7 @@ when NEWTPAD_TESTS {
 	html_jobs_finished: int // atomic: jobs whose conversion ran to the end
 	html_swaps_deferred: int // frames a finished result waited for a drag to end
 	html_outs_live: int // atomic: Html_Outs allocated and not yet freed
+	html_test_fault_next: bool // the next job's view reads as refused (a file source's fault)
 }
 
 // THE ACCESSOR (spec §5.4): the Document the preview reads and writes -- the
@@ -288,15 +300,18 @@ html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out, sw: Html_Swap, place
 	if !placed {doc.md_sync_top = -1}
 }
 
-// A source offset of the old shadow, carried across `e` (spec §5.2 step 3).
+// A source offset of the old shadow, carried across `e` (spec §5.2 step 3). ok is
+// false when the edits STRADDLE it -- one edit over it, or edits on both sides
+// (Replace All, a line-ending change, two edits in one debounce): the folded span
+// cannot say where it went, and the span's start was the top of the document for
+// a line-ending change (T6 review item 2). The caller re-derives the place from
+// the editor then, which did not move.
 @(optimization_mode = "favor_size")
-html_edits_shift :: proc(e: Html_Edits, src: int) -> int {
-	if !e.any || src < e.lo {return src}
+html_edits_shift :: proc(e: Html_Edits, src: int) -> (int, bool) {
+	if !e.any || src < e.lo {return src, true}
 	// Every edit lies before `src`: it moves by their net delta.
-	if src + e.delta >= e.hi {return src + e.delta}
-	// An edit reaches into it: the edited span's start is the nearest place that
-	// still names the same text.
-	return e.lo
+	if src + e.delta >= e.hi {return src + e.delta, true}
+	return src, false
 }
 
 @(optimization_mode = "favor_size")
@@ -319,7 +334,8 @@ html_edits_add :: proc(e: ^Html_Edits, at, removed, added: int) {
 html_place :: proc(doc, old, s: ^Document, carry: Html_Edits, p: ^Html_Place) -> bool {
 	c, ok := md_scroll_ctx(p.gfx, p.text, s, p.px, p.winw, p.winh, p.split)
 	if !ok {return false}
-	src := html_edits_shift(carry, base.html_md_to_src(old.html_out, old.md_top.block))
+	src, sok := html_edits_shift(carry, base.html_md_to_src(old.html_out, old.md_top.block))
+	if !sok {return false}
 	start, _, _ := md_block_at_byte(&c, base.html_src_to_md(s.html_out, src))
 	px := old.md_top.px if base.html_md_to_src(s.html_out, start) == src else 0
 	s.md_top = md_scroll_clamp(&c, {start, px})
@@ -360,14 +376,21 @@ html_job_stop :: proc(j: ^Html_Job) {
 // Start a conversion of the tab's buffer as it is now. A job already running is
 // stopped first (its result, if any, is not wanted: a newer revision is).
 @(optimization_mode = "favor_size")
-html_job_start :: proc(doc: ^Document) {
+html_job_start :: proc(doc: ^Document, now: time.Tick) {
 	v := doc.html
 	html_job_stop(&v.job)
 	j := &v.job
 	j.view = base.pt_view(&doc.pt)
+	when NEWTPAD_TESTS {
+		if html_test_fault_next {
+			j.view.fault = true // every read of this view comes back short, as pt.fault makes it
+			html_test_fault_next = false
+		}
+	}
 	j.fsrc = doc.fsrc
 	j.rev = doc.revision
 	j.edits = v.since_built
+	j.started = now
 	v.since_job = {}
 	j.th = thread.create_and_start_with_data(j, html_job_worker)
 	when NEWTPAD_TESTS {html_jobs_started += 1}
@@ -395,7 +418,12 @@ html_view_note_edit :: proc(doc: ^Document, at, removed, added: int, whole := fa
 //   2. A tab in Split or Read with no shadow converts its first 64 KB here, and
 //      starts a worker for the rest when there is more.
 //   3. A stale shadow (an edit, or the prefix) gets a job HTML_DEBOUNCE_MS after
-//      the last edit; a running job for an older revision is cancelled at once.
+//      the last edit. A running job for an older revision is cancelled -- unless
+//      it has run for the debounce already: it lands, and the next one follows
+//      (T6 review item 4: a file appended to faster than it converts, cancelled
+//      at every append, would never show anything past its prefix).
+//   4. A shadow whose read was refused is shown, and stays stale: it is tried
+//      again after HTML_FAULT_BACKOFF_MS, doubling (T6 review item 1).
 //
 // `now` is a parameter so the test modes can drive the clock.
 @(optimization_mode = "favor_size")
@@ -403,7 +431,8 @@ html_view_frame :: proc(doc: ^Document, now: time.Tick, place: ^Html_Place) {
 	if doc == nil {return}
 	v := doc.html
 	if v != nil && v.job.th != nil && intrinsics.atomic_load(&v.job.done) {
-		if v.shadow != nil && v.shadow.md_sel_drag {
+		// A swap resets a preview drag: the selection's, or the scrollbar thumb's.
+		if (v.shadow != nil && v.shadow.md_sel_drag) || (place != nil && place.hold) {
 			when NEWTPAD_TESTS {html_swaps_deferred += 1}
 			return
 		}
@@ -413,7 +442,12 @@ html_view_frame :: proc(doc: ^Document, now: time.Tick, place: ^Html_Place) {
 		base.pt_view_destroy(&j.view)
 		out, sw := j.out, Html_Swap{rev = j.rev, carry = j.edits, rest = v.since_job}
 		j^ = {}
-		if out != nil {html_view_swap(doc, out, sw, place)}
+		if out != nil {
+			faulted := out.truncated == .Read_Fault
+			html_view_swap(doc, out, sw, place)
+			v.faults = v.faults + 1 if faulted else 0
+			if faulted {v.fault_at = now}
+		}
 	}
 	if doc.kind != .Text || doc_reader(doc) != .Html {return}
 	if v != nil && v.seen_rev != doc.revision {
@@ -422,19 +456,33 @@ html_view_frame :: proc(doc: ^Document, now: time.Tick, place: ^Html_Place) {
 	}
 	if doc.md_mode == .Off {return}
 	if v == nil || v.shadow == nil {
-		html_view_first(doc)
+		html_view_first(doc, now)
 		return
 	}
-	if !v.partial && v.built_rev == doc.revision {return}
+	if !v.partial && v.built_rev == doc.revision {
+		if v.faults == 0 || v.job.th != nil || html_ms_since(v.fault_at, now) < html_fault_backoff(v.faults) {return}
+		html_job_start(doc, now)
+		return
+	}
 	j := &v.job
 	if j.th != nil {
-		if j.rev == doc.revision {return}
-		// A newer edit: the running job's text is already old. Cancelled now; it
-		// is joined when the next one starts, a block of work later at most.
+		if j.rev == doc.revision || html_ms_since(j.started, now) >= HTML_DEBOUNCE_MS {return}
+		// A newer edit, and the job is young: its text is already old. Cancelled
+		// now; it is joined when the next one starts, a block of work later at most.
 		intrinsics.atomic_store(&j.cancel, true)
 	}
-	if time.duration_milliseconds(time.tick_diff(v.seen_at, now)) < HTML_DEBOUNCE_MS {return}
-	html_job_start(doc)
+	if html_ms_since(v.seen_at, now) < HTML_DEBOUNCE_MS {return}
+	html_job_start(doc, now)
+}
+
+@(private = "file")
+html_ms_since :: proc(t, now: time.Tick) -> int {
+	return int(time.duration_milliseconds(time.tick_diff(t, now)))
+}
+
+@(private = "file")
+html_fault_backoff :: proc(faults: int) -> int {
+	return HTML_FAULT_BACKOFF_MS << uint(clamp(faults - 1, 0, 3))
 }
 
 // The first open (step 2): the main thread's only conversion, of the first
@@ -442,7 +490,7 @@ html_view_frame :: proc(doc: ^Document, now: time.Tick, place: ^Html_Place) {
 // file…" and a worker converts the whole of it at once.
 @(private = "file")
 @(optimization_mode = "favor_size")
-html_view_first :: proc(doc: ^Document) {
+html_view_first :: proc(doc: ^Document, now: time.Tick) {
 	out := html_out_new()
 	base.html_to_md(base.html_source_pt(&doc.pt), {src_cap = HTML_PREFIX, partial = true}, nil, out)
 	when NEWTPAD_TESTS {
@@ -453,18 +501,23 @@ html_view_first :: proc(doc: ^Document) {
 	html_view_swap(doc, out, {rev = doc.revision, partial = partial})
 	v := doc.html
 	v.seen_rev, v.since_built, v.since_job = doc.revision, {}, {}
-	if partial {html_job_start(doc)}
+	if partial {html_job_start(doc, now)}
 }
 
-// How soon the frame loop must wake for this tab's reader: at once while a job
-// runs (its result merges on the next frame), else when the debounce ends.
+// How soon the frame loop must wake for this tab's reader: within
+// HTML_JOB_POLL_MS while a job runs, else when the debounce or a fault's backoff
+// ends. The gate is html_view_frame's (T6 review item 5): a tab whose reader is
+// not .Html starts no job, so waking for one would spin the loop.
 html_view_wait_ms :: proc(doc: ^Document, now: time.Tick) -> (ms: int, ok: bool) {
 	if doc == nil || doc.html == nil || doc.md_mode == .Off {return}
 	v := doc.html
-	if v.job.th != nil {return 5, true}
-	if v.shadow == nil || (!v.partial && v.built_rev == doc.revision) {return}
-	left := HTML_DEBOUNCE_MS - int(time.duration_milliseconds(time.tick_diff(v.seen_at, now)))
-	return max(1, left), true
+	if v.job.th != nil {return HTML_JOB_POLL_MS, true}
+	if v.shadow == nil || doc.kind != .Text || doc_reader(doc) != .Html {return}
+	if !v.partial && v.built_rev == doc.revision {
+		if v.faults == 0 {return}
+		return max(1, html_fault_backoff(v.faults) - html_ms_since(v.fault_at, now)), true
+	}
+	return max(1, HTML_DEBOUNCE_MS - html_ms_since(v.seen_at, now)), true
 }
 
 // --- links, anchors, images (T5: hooks H5, H6, and the anchor click) -------------

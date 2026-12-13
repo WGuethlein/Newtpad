@@ -15,6 +15,7 @@
 // second-guess, and it may use C0 bytes as private markers.
 package base
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:unicode/utf8"
 
@@ -85,7 +86,7 @@ html_in_fill :: proc(r: ^Html_In, need: int) -> bool {
 		r.p = 0
 	}
 	for r.n - r.p < need && r.read < r.limit && !r.fault && !r.cancelled {
-		if r.cancel != nil && r.cancel^ {
+		if r.cancel != nil && intrinsics.atomic_load(r.cancel) {
 			r.cancelled = true
 			break
 		}

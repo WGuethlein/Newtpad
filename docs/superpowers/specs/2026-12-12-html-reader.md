@@ -1113,3 +1113,26 @@ Two §8.6 budgets were measured at T6 and missed. The owner changed the budgets,
   main at 10e32e6 2,500,608; T6 (ef81cc5) 2,578,944 (+78,336); T7 2,579,456; T7 linked 2,603,008
   (+102,400 over main). The stop rule's 55 KB is passed already at T6; lever 4 cannot close a
   gap of this size, so the decision is the owner's.
+
+### 14.3 T6 review fixes (at T8)
+
+- **A refused read is retried.** A job whose view faulted (`.Read_Fault`) is swapped in, so the
+  page shows what was read and its notice, but the shadow stays stale: a new job starts after
+  1 s, then 2, 4, 8 s, with no edit. `doc_fault_pending` cannot see a view's fault.
+- **Edits on both sides of the place** (one edit over it, Replace All, a line-ending change, two
+  edits in one debounce) carry nothing: the place is re-derived from the editor, which did not
+  move. Before, the preview jumped to the span's start (the top of the file for a line ending).
+- **The frame loop wakes every 25 ms while a job runs**, not every 5 ms. A result lands at most
+  25 ms late.
+- **A job that has run for the debounce (60 ms) is not cancelled** by a newer edit. It lands,
+  and the next job follows. So a file appended to faster than it converts still shows more than
+  its prefix. Residual: typing faster than one key per 60 ms with no pause still cancels each
+  young job; the page updates at the first pause, as before.
+- **`html_view_wait_ms` has `html_view_frame`'s gate**, so a tab whose type has no HTML reader
+  never wakes the loop.
+- **Folds are not carried, because a shadow cannot hold one.** A fold is a callout title
+  (`> [!type]-`), and the converter escapes `[`, `]`, `!` and `-` in every text run, so
+  `[!note]-` in a page is text (`htmlswaptest`, "folds"; the sabotage that stops escaping those
+  four bytes makes two callout titles appear). The swap therefore has no fold to lose. If the
+  converter ever writes callouts (`<details>`?), carry the flips md → src → shift → md then.
+- A swap also waits while the preview's scrollbar thumb is dragged, as during a selection drag.
