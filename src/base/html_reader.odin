@@ -583,6 +583,7 @@ Html_Conv :: struct {
 	frags:       [dynamic]string, // fragment strings of `#id` links
 	scratch:     [dynamic]u8,
 	scratch2:    [dynamic]u8,
+	scratch3:    [dynamic]u8, // a URL's lowercased host
 	flushbuf:    [dynamic]u8,
 	skip_text:   bool, // inside a <title> that is not the page title
 	pre_any:     bool, // some text reached this <pre> (for the first-LF rule)
@@ -1785,35 +1786,36 @@ link_target :: proc(c: ^Html_Conv, raw: string) -> (idx: i32, frag: string) {
 		append(&c.frags, s, loc = HTML_LOC)
 		return -2, s
 	}
+	// One res_add at the end: url and host are slices of scratch2 (the decoded
+	// href), scratch (a built URL or a local path) or scratch3 (the host).
 	d := pct_decode(&c.scratch2, raw)
+	kind: Html_Res_Kind = .Link_Path
+	url, host: string
 	switch {
 	case lower_prefix(d, "https://"), lower_prefix(d, "http://"), lower_prefix(d, "mailto:"):
 		if has_ctl(d) {return -1, ""}
-		url := raw if lower_prefix(raw, "http") || lower_prefix(raw, "mailto:") else d
-		host := ""
+		kind = .Link_Url
+		url = raw if lower_prefix(raw, "http") || lower_prefix(raw, "mailto:") else d
 		if p := 8 if lower_prefix(d, "https://") else 7; d[p - 1] == '/' {
-			host, _ = url_host(&c.scratch, d[p:])
+			host, _ = url_host(&c.scratch3, d[p:])
 		}
-		return res_add(c, .Link_Url, url, host, "", 0, 0), ""
 	case len(d) >= 2 && d[0] == '/' && d[1] == '/':
 		if has_ctl(d) {return -1, ""}
-		host, _ := url_host(&c.scratch, d[2:])
-		hs := clone(c, host)
-		defer str_free(hs)
+		kind = .Link_Url
+		host, _ = url_host(&c.scratch3, d[2:])
 		clear(&c.scratch)
 		buf_str(&c.scratch, "https:")
 		buf_str(&c.scratch, d)
-		return res_add(c, .Link_Url, string(c.scratch[:]), hs, "", 0, 0), ""
+		url = string(c.scratch[:])
 	case lower_prefix(d, "file:///"):
-		p := local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
-		if len(p) == 0 {return -1, ""}
-		return res_add(c, .Link_Path, p, "", "", 0, 0), ""
+		url = local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
 	case has_scheme(d):
 		return -1, "" // javascript:, vbscript:, data:, file://host, any other scheme
+	case:
+		url = local_path(c, raw)
 	}
-	p := local_path(c, raw)
-	if len(p) == 0 {return -1, ""}
-	return res_add(c, .Link_Path, p, "", "", 0, 0), ""
+	if len(url) == 0 {return -1, ""}
+	return res_add(c, kind, url, host, "", 0, 0), ""
 }
 
 // `letters:` -- a scheme, not a drive letter (`C:` is one letter).
@@ -1834,33 +1836,35 @@ has_scheme :: proc(d: string) -> bool {
 @(optimization_mode = "favor_size")
 image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -> i32 {
 	raw := trim_ws(raw)
+	// One res_add at the end, as in link_target: refused unless a case says otherwise.
 	d := pct_decode(&c.scratch2, raw)
+	kind: Html_Res_Kind = .Image_Refused
+	url, host: string
 	switch {
 	case lower_prefix(d, "data:"):
-		if len(d) <= 5 || !lower_prefix(d, "data:image/") {return res_add(c, .Image_Refused, "data:", "", alt, w, h)}
-		return res_add(c, .Image_Data, raw, "", alt, w, h)
+		url = "data:"
+		if len(d) > 5 && lower_prefix(d, "data:image/") {kind, url = .Image_Data, raw}
 	case lower_prefix(d, "https://"), len(d) >= 2 && d[0] == '/' && d[1] == '/':
-		if has_ctl(d) {return res_add(c, .Image_Refused, "", "", alt, w, h)}
-		rest := d[8:] if d[0] != '/' else d[2:]
-		host, port := url_host(&c.scratch, rest)
-		hs := clone(c, host)
-		defer str_free(hs)
+		if has_ctl(d) {break}
+		port: string
+		host, port = url_host(&c.scratch3, d[8:] if d[0] != '/' else d[2:])
 		clear(&c.scratch)
 		if d[0] == '/' {buf_str(&c.scratch, "https:")}
 		buf_str(&c.scratch, d)
-		ok := (port == "" || port == "443") && !host_is_literal_or_local(hs)
-		return res_add(c, .Image_Remote if ok else .Image_Refused, string(c.scratch[:]), hs, alt, w, h)
+		url = string(c.scratch[:])
+		if (port == "" || port == "443") && !host_is_literal_or_local(host) {kind = .Image_Remote}
 	case lower_prefix(d, "http://"):
-		host, _ := url_host(&c.scratch, d[7:])
-		return res_add(c, .Image_Refused, d, host, alt, w, h)
+		url = d
+		host, _ = url_host(&c.scratch3, d[7:])
 	case lower_prefix(d, "file:///"):
-		p := local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
-		return res_add(c, .Image_Local if len(p) > 0 else .Image_Refused, p, "", alt, w, h)
+		url = local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
+		if len(url) > 0 {kind = .Image_Local}
 	case has_scheme(d):
-		return res_add(c, .Image_Refused, "", "", alt, w, h)
+	case:
+		url = local_path(c, raw)
+		if len(url) > 0 {kind = .Image_Local}
 	}
-	p := local_path(c, raw)
-	return res_add(c, .Image_Local if len(p) > 0 else .Image_Refused, p, "", alt, w, h)
+	return res_add(c, kind, url, host, alt, w, h)
 }
 
 @(private = "file")
@@ -2330,6 +2334,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		dyn_free(&c.frags)
 		dyn_free(&c.scratch)
 		dyn_free(&c.scratch2)
+		dyn_free(&c.scratch3)
 		dyn_free(&c.flushbuf)
 		free(c, loc = HTML_LOC)
 	}

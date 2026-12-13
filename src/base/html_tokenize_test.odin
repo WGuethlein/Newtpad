@@ -91,6 +91,12 @@ html_tok_references :: proc(t: ^testing.T) {
 		testing.expectf(t, html_entity_lookup(n) > 0, "entity %s not found", n)
 	}
 	testing.expect_value(t, HTML_ENTITY_COUNT, 253)
+	// html_ref names the legacy no-`;` forms by code point: each needs one name.
+	for cp in ([]int{38, 60, 62, 34, 160, 169, 174}) {
+		n := 0
+		for i in 0 ..< HTML_ENTITY_COUNT {if html_entity_lookup(html_entity_name_at(i)) == cp {n += 1}}
+		testing.expectf(t, n == 1, "code point %d has %d names", cp, n)
+	}
 }
 
 // Test 16 (tokenizer half): a 10 MB attribute and a 10 MB word are scanned, and

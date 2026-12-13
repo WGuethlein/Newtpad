@@ -343,18 +343,19 @@ html_ref :: proc(r: ^Html_In, in_attr: bool) -> (cp: rune, ok: bool) {
 	if k == 1 || k > 32 {return 0, false}
 	s := string(name[:k - 1])
 	next := html_in_peek(r, k)
+	v := html_entity_lookup(s)
 	if next == ';' {
-		if v := html_entity_lookup(s); v >= 0 {
-			r.p += k + 1
-			return rune(v), true
-		}
-		return 0, false
+		if v < 0 {return 0, false}
+		r.p += k + 1
+		return rune(v), true
 	}
-	switch s {
-	case "amp", "lt", "gt", "quot", "nbsp", "copy", "reg":
+	// The legacy no-`;` forms amp lt gt quot nbsp copy reg, named by their code
+	// points: each of these has exactly one name in the table.
+	switch v {
+	case 38, 60, 62, 34, 160, 169, 174:
 		if in_attr && next == '=' {return 0, false}
 		r.p += k
-		return rune(html_entity_lookup(s)), true
+		return rune(v), true
 	}
 	return 0, false
 }
