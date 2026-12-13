@@ -4763,7 +4763,8 @@ when NEWTPAD_TESTS {
 		// ...and, since Hearth batch 2, the chrome field latch (a drag-select in the
 		// find or palette field must not also drag-select the document).
 		// (The preview latch is read through md_pdoc since the HTML reader, T3.)
-		li_chk(&bad, strings.contains(src_main, "!md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None {"), "the editor's drag branch excludes the filter latch and the field latch")
+		// (And, since T8, the HTML reader's placeholder-action latch.)
+		li_chk(&bad, strings.contains(src_main, "!md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None && !g_html_act.on {"), "the editor's drag branch excludes the filter latch, the field latch and the placeholder action's latch")
 		li_chk(&bad, strings.contains(#load("app.odin", string), "prev.fsel.drag"), "app_activate drops the filter latch on the tab it leaves")
 		mode_done("filterseldragtest", bad)
 	}
