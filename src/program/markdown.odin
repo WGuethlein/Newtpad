@@ -629,7 +629,7 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
 		if !md_is_table_row(line) {break}
 		if !md_row_is_sep(line) {
-			cells := md_split_cells(line, context.temp_allocator)
+			cells := md_split_cells(line, context.temp_allocator, doc.html_out != nil)
 			for cell, i in cells {
 				if i >= MD_TABLE_MAX_COLS {break}
 				w := f32(0)
@@ -793,22 +793,57 @@ md_table_has_delim :: proc(doc: ^Document, p: int) -> bool {
 	if oversize {return true}
 	buf: [RENDER_LINE_CAP]u8
 	head, hend, _ := md_line_at(doc, start, buf[:])
-	hcells := len(md_split_cells(head))
+	hcells := len(md_split_cells(head, context.temp_allocator, doc.html_out != nil))
 	if hend >= end || hend + 1 > doc.pt.length {return false}
 	sep, _, _ := md_line_at(doc, hend + 1, buf[:]) // the header is counted; reuse
-	return md_row_is_sep(sep) && len(md_split_cells(sep)) == hcells
+	return md_row_is_sep(sep) && len(md_split_cells(sep, context.temp_allocator, doc.html_out != nil)) == hcells
 }
 
 // Split a row into cells, preserving empty ones. Strips at most one leading and
 // one trailing pipe rather than trimming a character set from both ends — the
 // old strings.trim(line, "| ") ate empty leading cells outright.
-md_split_cells :: proc(line: string, allocator := context.temp_allocator) -> []string {
+md_split_cells :: proc(line: string, allocator := context.temp_allocator, esc := false) -> []string {
 	s := strings.trim_right(line, " \t")
 	if strings.has_prefix(s, "|") {s = s[1:]}
+	if esc {return md_split_cells_esc(s, allocator)}
 	if strings.has_suffix(s, "|") {s = s[:len(s) - 1]}
 	parts := strings.split(s, "|", allocator)
 	for &p in parts {p = strings.trim_space(p)}
 	return parts
+}
+
+// H3, for the HTML reader's shadow only (`esc`, from doc.html_out != nil): GFM's
+// rule, a cell ends at an UNESCAPED pipe and `\|` is a pipe inside it. The
+// converter writes every text pipe as `\|`, a code span's too, so the split is
+// escape-aware and each cell's `\|` becomes `|` before md_inline sees it (md_inline
+// would keep the backslash inside a code span). `s` has its leading pipe gone.
+@(optimization_mode = "favor_size")
+md_split_cells_esc :: proc(s: string, allocator := context.temp_allocator) -> []string {
+	parts := make([dynamic]string, 0, 8, allocator)
+	cell := make([dynamic]u8, 0, len(s), allocator)
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' && i + 1 < len(s) {
+			if s[i + 1] != '|' {append(&cell, c)}
+			append(&cell, s[i + 1])
+			i += 2
+			continue
+		}
+		if c == '|' {
+			append(&parts, strings.trim_space(string(cell[:])))
+			cell = make([dynamic]u8, 0, len(s) - i, allocator)
+		} else {
+			append(&cell, c)
+		}
+		i += 1
+	}
+	// A trailing unescaped pipe closes the row and opens no cell: the cell is empty
+	// after a pipe only, since `s` has no trailing white space.
+	if len(cell) > 0 || len(parts) == 0 {
+		append(&parts, strings.trim_space(string(cell[:])))
+	}
+	return parts[:]
 }
 
 // Alignment markers on a separator cell: :--- / :--: / ---: / ---
@@ -1495,7 +1530,7 @@ md_table_measure :: proc(doc: ^Document, t: ^plat.Text, start, end: int, oversiz
 	for p := start; p <= end && p < doc.pt.length; {
 		line, lend, _ := md_line_at(doc, p, buf[:])
 		if !md_is_table_row(line) {break}
-		cells := md_split_cells(line, context.temp_allocator)
+		cells := md_split_cells(line, context.temp_allocator, doc.html_out != nil)
 		if len(cells) > c.ncols {c.ncols = min(len(cells), MD_TABLE_MAX_COLS)}
 		if md_row_is_sep(line) {
 			for cell, i in cells {
@@ -3709,6 +3744,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // cached container seed (once per revision) and a click -- never per frame.
 md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
 	if doc == nil || top_byte <= 0 {return true}
+	if doc.html_out != nil {return true} // H4: the HTML reader's shadow knows its fences
 	lexer, anchor, validate, own := md_fence_lexing(doc)
 	if own && lex_index_live(doc) && top_byte <= doc.lex_idx.total {return true}
 	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return false}
@@ -3735,6 +3771,7 @@ md_fence_lexing :: proc(doc: ^Document) -> (lexer: Lexer_Proc, anchor: string, v
 
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
 	if doc == nil || top_byte <= 0 {return {}, nil}
+	if doc.html_out != nil {return html_fence_seed(doc, top_byte)} // H4: exact, from the converter
 	// Finding 4 (2026-07 review): in .Preview mode markdown_draw REPLACES the
 	// text pass (main.odin's .Preview branch), so doc_draw's bootstrap resync
 	// never runs and this doc_lex_state_at call is net-new per-frame work.
@@ -4283,8 +4320,9 @@ md_run_styles :: proc(r: Md_Run) -> (s: Md_Styles) {
 // the reader sees, so a `*` that md_inline consumed as an emphasis marker
 // cannot end up inside a detected token.
 @(private = "file")
-md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text: string) {
-	if d.style & {.Code, .Link, .Kbd, .Math} != {} || d.raw || d.len <= 0 {
+md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text: string, bare := true) {
+	// `bare` false is H2: the HTML reader's shadow links only what the page linked.
+	if !bare || d.style & {.Code, .Link, .Kbd, .Math} != {} || d.raw || d.len <= 0 {
 		append(out, d)
 		return
 	}
@@ -4796,7 +4834,7 @@ md_layout_build :: proc(
 		// from the empty-block fallback at the end of this proc -- one mono row at
 		// m.table, which is what fallback_set is for.
 		if !e.cls.is_sep {
-			cells := md_split_cells(e.src, context.temp_allocator)
+			cells := md_split_cells(e.src, context.temp_allocator, doc.html_out != nil)
 			for ci in 0 ..< len(e.tcols) {
 				// A row with fewer cells than the block has columns contributes an
 				// EMPTY column, not a missing one: the columns are the block's, so
@@ -4824,7 +4862,7 @@ md_layout_build :: proc(
 						d.url_len = len(run.url)
 						strings.write_string(&sb, run.url)
 					}
-					md_split_bare_links(&draft, d, run.text)
+					md_split_bare_links(&draft, d, run.text, doc.html_out == nil)
 				}
 				append(&tcol_end, len(draft))
 			}
@@ -4950,7 +4988,7 @@ md_layout_build :: proc(
 				d.url_len = len(run.url)
 				strings.write_string(&sb, run.url)
 			}
-			md_split_bare_links(&draft, d, run.text)
+			md_split_bare_links(&draft, d, run.text, doc.html_out == nil)
 		}
 	}
 
