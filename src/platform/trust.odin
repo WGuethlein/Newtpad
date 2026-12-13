@@ -144,6 +144,27 @@ server_normalise :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 	return host, true
 }
 
+// Has the path a component that Windows folds away -- `.`, `..`, or any run of
+// dots and spaces (`...`, `. .`, Win32 strips trailing dots and spaces)? On a
+// network path such a component can walk out of the share and onto ANOTHER
+// server after the check: `\\intranet\s\..\..\attacker\s\x` canonicalises to
+// `\\attacker\s\x` (PathCchCanonicalizeEx, explorer.exe). Refused whole (§6ey review).
+has_fold_component :: proc(s: string) -> bool {
+	i := 0
+	for i <= len(s) {
+		j := i
+		for j < len(s) && !is_sep(s[j]) {j += 1}
+		c := s[i:j]
+		if len(c) > 0 {
+			only := true
+			for k in 0 ..< len(c) {if c[k] != '.' && c[k] != ' ' {only = false}}
+			if only && strings.index_byte(c, '.') >= 0 {return true}
+		}
+		i = j + 1
+	}
+	return false
+}
+
 // The UNC tail after `\\` (or `\\?\UNC\`): host, then a share, then anything.
 @(private = "file")
 unc_server :: proc(rest: string, out: []u8) -> (host: string, ok: bool) {
@@ -152,6 +173,7 @@ unc_server :: proc(rest: string, out: []u8) -> (host: string, ok: bool) {
 	raw := rest[:i]
 	if i >= len(rest) {return} // no share
 	tail := rest[i + 1:]
+	if has_fold_component(tail) {return} // `..` could reach another server
 	j := 0
 	for j < len(tail) && !is_sep(tail[j]) {j += 1}
 	share := tail[:j]
@@ -185,7 +207,9 @@ path_classify :: proc(path: string, out: []u8) -> (cls: Path_Class, host: string
 	if path_has_dos_device(p[3:]) {return .Refused, ""}
 	t, srv := drive_cached(p[0], out)
 	if drive_type_is_local(t) {return .Local, ""}
-	if t == DRIVE_REMOTE && srv != "" {return .Net, srv}
+	// A network drive's root is a share: `..` past it is the redirector's business,
+	// so it is refused as on a UNC path (§6ey review).
+	if t == DRIVE_REMOTE && srv != "" && !has_fold_component(p[3:]) {return .Net, srv}
 	return .Refused, ""
 }
 
@@ -368,10 +392,11 @@ zone_worker :: proc(_: ^thread.Thread) {
 				// A driven instance has a fake (drive.odin); this is the fail-safe.
 				if drive_trip("MapUrlToZone") {sm = nil}
 			}
-			if sm != nil {
-				// ONLY this shape: `\\host\newtpad\zone`. A host and one component
-				// (`file://host/x`) made urlmon reach the network (design §2).
-				url := strings.concatenate({"\\\\", host, "\\newtpad\\zone"}, context.temp_allocator)
+			// ONLY this shape: `\\host\newtpad\zone`, built and pinned in base
+			// (zone_url_test.odin). A host and one component (`file://host/x`) made
+			// urlmon reach the network (design §2).
+			url := base.zone_lookup_url(host)
+			if sm != nil && url != "" {
 				z: u32 = ZONE_INTERNET
 				t0 := time.tick_now()
 				sync.atomic_add(&g_zone.real, 1)
@@ -433,8 +458,16 @@ trust_zone_state :: proc(host: string) -> Trust_State {
 		return .Allowed if zone_allows(e.zone) else .Refused
 	}
 	if len(g_zone.entries) >= ZONE_CACHE_MAX {
-		old := 0
-		for e, i in g_zone.entries {if time.tick_diff(e.at, g_zone.entries[old].at) > 0 {old = i}}
+		// The oldest entry whose lookup is NOT in flight goes: evicting one in flight
+		// would drop its answer, and with more than ZONE_CACHE_MAX servers in view the
+		// pictures would never settle (§6ey review). All in flight: this server stays
+		// Pending (refused) with no lookup until one lands.
+		old := -1
+		for e, i in g_zone.entries {
+			if e.asked != {} && time.tick_since(e.asked) < ZONE_RETRY {continue}
+			if old < 0 || time.tick_diff(e.at, g_zone.entries[old].at) > 0 {old = i}
+		}
+		if old < 0 {return .Pending}
 		delete(g_zone.entries[old].host, runtime.heap_allocator())
 		unordered_remove(&g_zone.entries, old)
 	}
@@ -551,6 +584,43 @@ drive_is_remote :: proc(letter: u8) -> bool {
 
 // Moves whenever some server's allowed-ness may have changed.
 trust_gen :: proc() -> u64 {return g_zone.gen + g_safe.gen}
+
+// --- network read errors ----------------------------------------------------------
+
+// file_stamp, and the Win32 error when it failed (0 when it did not). For the
+// network image worker: a missing FILE is not a missing SERVER (§6ey review).
+file_stamp_err :: proc(path: string) -> (st: File_Stamp, err: u32) {
+	st = file_stamp(path)
+	if !st.ok {err = u32(win.GetLastError())}
+	return
+}
+
+// Does this error say the SERVER (or the way to it) is not there, rather than one
+// file? Only these mark a server down for the picture worker; FILE_NOT_FOUND,
+// PATH_NOT_FOUND, ACCESS_DENIED and the like are about one path on a live server.
+file_error_is_network :: proc(err: u32) -> bool {
+	switch err {
+	case 51, // ERROR_REM_NOT_LIST
+	     53, // ERROR_BAD_NETPATH
+	     54, // ERROR_NETWORK_BUSY
+	     55, // ERROR_DEV_NOT_EXIST
+	     58, // ERROR_BAD_NET_RESP
+	     59, // ERROR_UNEXP_NET_ERR
+	     64, // ERROR_NETNAME_DELETED
+	     65, // ERROR_NETWORK_ACCESS_DENIED
+	     67, // ERROR_BAD_NET_NAME
+	     121, // ERROR_SEM_TIMEOUT
+	     1203, // ERROR_NO_NET_OR_BAD_PATH
+	     1222, // ERROR_NO_NETWORK
+	     1225, // ERROR_CONNECTION_REFUSED
+	     1231, // ERROR_NETWORK_UNREACHABLE
+	     1232, // ERROR_HOST_UNREACHABLE
+	     1244, // ERROR_NOT_AUTHENTICATED
+	     1326: // ERROR_LOGON_FAILURE
+		return true
+	}
+	return false
+}
 
 // --- the producer ---------------------------------------------------------------
 

@@ -56,15 +56,23 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	TT_SLOW :: 1500 * time.Millisecond
 
-	// The fake share: a PNG for any file on a `.test` or `.invalid` server; `slow.` sleeps first;
-	// anything else is not there. Runs on the network worker.
+	// The fake share: a PNG for any file on a `.test` or `.invalid` server; `slow.`
+	// sleeps first. A name with `absent` in it is a missing FILE on a live server
+	// (ERROR_FILE_NOT_FOUND); a `dead.` server, or any other, is not there at all
+	// (ERROR_BAD_NETPATH). Runs on the network worker.
 	@(private = "file")
-	tt_share :: proc(path: string) -> (data: []u8, ok: bool) {
+	tt_share :: proc(path: string) -> (data: []u8, ok: bool, err: u32) {
 		buf: [plat.SERVER_BUF]u8
 		host, _ := plat.path_net_server(path, buf[:])
 		if strings.has_prefix(host, "slow.") {time.sleep(TT_SLOW)}
 		absent := strings.contains(path, "absent")
-		if (strings.has_suffix(host, ".test") || strings.has_suffix(host, ".invalid")) && !absent {
+		live := (strings.has_suffix(host, ".test") || strings.has_suffix(host, ".invalid")) && !strings.has_prefix(host, "dead.")
+		switch {
+		case !live:
+			err = 53 // ERROR_BAD_NETPATH
+		case absent:
+			err = 2 // ERROR_FILE_NOT_FOUND
+		case:
 			data = make([]u8, len(TT_PNG))
 			copy(data, TT_PNG)
 			ok = true
@@ -176,6 +184,47 @@ when NEWTPAD_TESTS {
 		for r in rows_plain {
 			got := plat.path_auto_read(r.p)
 			tt_chk(&bad, got == r.want, fmt.tprintf("path_auto_read(%q) = %v (want %v)", r.p, got, r.want))
+		}
+
+		// §6ey review, attack 1: a `.` or `..` component lets a path walk out of an
+		// allowed server's share onto ANOTHER server after the check
+		// (`\\anything\share\..\..\attacker.example\s\x.txt` canonicalises to
+		// `\\attacker.example\s\x.txt`). Every spelling names NO server: refused.
+		fmt.println("-- a `.` or `..` component on a network path is refused, and names no server --")
+		{
+			plat.trust_safe_set({"anything", "files.intranet.test"})
+			dots := []string {
+				`\\anything\share\..\..\attacker.example\s\x.txt`,
+				`\\files.intranet.test\share\..\..\attacker.example\s\x.png`,
+				`//anything/share/../../attacker.example/s/x.png`,
+				`\\?\UNC\anything\..\attacker.example\s\x`,
+				`\\?\UNC\anything\share\..\..\attacker.example\s\x`,
+				`\\anything\share\.\x.png`,
+				`\\anything\share\...\x.png`,
+				`\\anything\share\. .\x.png`,
+				`\\anything\share\dir\..`,
+				`\\anything\..\x.png`,
+				`N:\..\..\attacker.example\s\x.png`,
+				`N:\dir\..\x.png`,
+				`n:/a/./x.png`,
+			}
+			for p in dots {
+				hb: [plat.SERVER_BUF]u8
+				h, net := plat.path_net_server(p, hb[:])
+				got := plat.path_auto_read(p)
+				tt_chk(&bad, !net && got == .Refused, fmt.tprintf("%q: no server (%v %q), %v", p, net, h, got))
+			}
+			// `smb://` becomes UNC in link_target_path: the same rule.
+			d: Document
+			abs, aok := link_target_path(&d, "smb://anything/share/../../attacker.example/s/x.txt")
+			hb: [plat.SERVER_BUF]u8
+			_, snet := plat.path_net_server(abs, hb[:])
+			tt_chk(&bad, aok && !snet && plat.path_auto_read(abs) == .Refused, fmt.tprintf("smb:// with `..` -> %q: no server, refused", abs))
+			// Names with dots that are not a whole component stay allowed.
+			for p in ([]string{`\\anything\share\a.b\x..png`, `\\anything\share\.hidden\x.png`}) {
+				tt_chk(&bad, plat.path_auto_read(p) == .Network, fmt.tprintf("%q is still allowed (%v)", p, plat.path_auto_read(p)))
+			}
+			plat.trust_safe_set(nil)
 		}
 
 		fmt.println("-- the safe list allows a server in every spelling, never a device path --")
@@ -335,6 +384,7 @@ when NEWTPAD_TESTS {
 			if asked {
 				v := question_view(&a, &a.question.queue[0])
 				tt_chk(&bad, v.title == "Open a link to evil.invalid?" && v.labels[1] == "Always open from evil.invalid" && v.focus == 2 && v.destructive[0] && v.destructive[1], fmt.tprintf("the question names the server; Cancel has focus (%q, %q, focus %d)", v.title, v.labels[1], v.focus))
+				tt_chk(&bad, strings.has_suffix(v.body, "If you select Always open, Newtpad also shows pictures from evil.invalid with no question."), fmt.tprintf("the body says Always also shows its pictures (%q)", v.body))
 				link_follow(&a, nil, nil, d, ev, le)
 				tt_chk(&bad, len(a.question.queue) == 1, "a second click while it is open asks nothing more")
 				q := a.question.queue[0]
@@ -359,6 +409,14 @@ when NEWTPAD_TESTS {
 				tt_chk(&bad, plat.shell_reveal_count == 1 && len(a.question.queue) == 0, "the next click opens with no question")
 			} else {
 				tt_chk(&bad, false, "the question was asked a second time")
+			}
+			// §6ey review, attack 1, through the click: an allowed server's path that
+			// `..`-walks to another server reveals nothing and asks nothing.
+			for walk in ([]string{`\\files.intranet.test\share\..\..\attacker.example\s\x.txt`, `\\evil.invalid\share\..\..\attacker.example\s\x.txt`, "smb://files.intranet.test/share/../../attacker.example/s/x.txt"}) {
+				plat.shell_reveal_count = 0
+				link_follow(&a, nil, nil, d, walk, Link{len = len(walk), kind = .Path, target_len = len(walk)})
+				tt_chk(&bad, plat.shell_reveal_count == 0 && len(a.question.queue) == 0, fmt.tprintf("%q: no reveal, no question (reveals %d, asked %d)", walk, plat.shell_reveal_count, len(a.question.queue)))
+				question_drop_all(&a)
 			}
 			trusted_remove(&a, 0)
 			trust_frame(&a, nil)
@@ -405,15 +463,30 @@ when NEWTPAD_TESTS {
 			tt_chk(&bad, r == 1, fmt.tprintf("the queued second picture ended with no read (%d network reads, want 1)", r))
 		}
 
-		fmt.println("-- a failed network read marks its server down --")
+		// §6ey review, attack 3: a typo is a missing FILE, not a missing server. Only a
+		// network error marks the server down.
+		fmt.println("-- a missing file keeps its server; a server that is not there goes down --")
 		{
 			md_net_down_reset()
-			reads0 := sync.atomic_load(&md_img_test_net_reads)
-			_ = md_img_request(note, `\\files.intranet.test\share\absent.png`)
+			typo := md_img_request(note, `\\files.intranet.test\share\absent-typo.png`)
+			real := md_img_request(note, `\\files.intranet.test\share\real.png`)
+			_, _ = typo, real
 			tt_settle(&h.gfx)
-			tt_chk(&bad, md_net_is_down("files.intranet.test"), "the read failed: the server is down")
-			e := md_img_request(note, `\\files.intranet.test\share\other.png`)
+			t := md_img_peek(`\\files.intranet.test\share\absent-typo.png`)
+			r := md_img_peek(`\\files.intranet.test\share\real.png`)
+			tt_chk(&bad, t != nil && t.state == .Missing, fmt.tprintf("the typo is Missing (%v)", t.state if t != nil else Md_Img_State.Pending))
+			tt_chk(&bad, r != nil && r.state == .Ready, fmt.tprintf("the real picture beside it, queued after it, loads (%v)", r.state if r != nil else Md_Img_State.Missing))
+			tt_chk(&bad, !md_net_is_down("files.intranet.test"), "a missing file does not mark the server down")
+
+			_ = plat.path_auto_read(`\\dead.intranet.test\share\x.png`)
+			tt_zone_settle("dead.intranet.test")
+			reads0 := sync.atomic_load(&md_img_test_net_reads)
+			_ = md_img_request(note, `\\dead.intranet.test\share\one.png`)
+			tt_settle(&h.gfx)
+			tt_chk(&bad, md_net_is_down("dead.intranet.test"), "ERROR_BAD_NETPATH: the server is down")
+			e := md_img_request(note, `\\dead.intranet.test\share\two.png`)
 			tt_chk(&bad, e.state == .Missing && sync.atomic_load(&md_img_test_net_reads) - reads0 == 1, "the next picture on it is Missing with no read")
+			tt_chk(&bad, plat.file_error_is_network(53) && plat.file_error_is_network(121) && plat.file_error_is_network(64) && !plat.file_error_is_network(2) && !plat.file_error_is_network(3) && !plat.file_error_is_network(5), "the error classes: BAD_NETPATH, SEM_TIMEOUT, NETNAME_DELETED are network; FILE_NOT_FOUND, PATH_NOT_FOUND, ACCESS_DENIED are not")
 			md_net_down_reset()
 		}
 		md_images_forget(note)
