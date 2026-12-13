@@ -836,17 +836,12 @@ link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
 // never a walk up through parents. An untitled buffer has no anchor, so
 // relative links simply do not resolve there.
 //
-// A UNC target, or one on a letter GetDriveTypeW reports as DRIVE_REMOTE, does
-// not resolve, full stop -- which also means links_layout never decorates one.
-// A removable (USB) or RAM-disk target, and the same for the folder a relative
-// link anchors to, is not penalized: only the network case carries an unbounded
-// wait. Of the two ways to keep the UI thread off a network stat, refusing to
-// decorate is the one that stays refused: decorating optimistically would just
-// move the multi-minute block from the frame that draws the underline to the
-// click that follows it. The cost is real and is recorded as owed at the top of
-// this file: `\\server\share\x.log` and `smb://server/share/x` are plain text
-// until the async resolver exists, and so is anything anchored under a document
-// opened from a UNC path or a mapped network drive.
+// A UNC target, or one on a mapped network drive (in any spelling, and a
+// relative link anchored under a document on a share), resolves BY ITS SHAPE
+// with Link_Target.net set and no stat (§6ey): the click never stats it either,
+// it goes to link_net_route (reveal or ask). A removable (USB) or RAM-disk
+// target is not penalized: only the network case carries an unbounded wait.
+// Until v0.137.0 such a target did not resolve at all and stayed plain text.
 // The absolute-path construction shared by link_resolve (which stats the
 // result, refusing anything non-local without a syscall) and link_follow's
 // Ctrl+click bare-reveal branch (which reveals a non-local result WITHOUT
@@ -957,13 +952,11 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 // and the keyboard command have no such gate in front of them at all, so for
 // them this is the only thing standing between a dead target and silence.
 //
-// A non-local target (UNC, mapped drive) used to land in that same failure
-// branch unconditionally: link_resolve refuses it without a syscall, so what
-// the user got was "Could not resolve" immediately instead of a frozen
-// editor for the length of the SMB timeout. That refusal is still correct
-// for DECORATION -- rule 2 at the top of this file, "never advertise a
-// target we would decline" -- links_layout is untouched and still declines
-// to underline anything non-local.
+// A network target (UNC, mapped network drive) goes to link_net_route first
+// (§6ey): an allowed server's target is revealed as below; any other server's
+// asks first, because opening it sends the user's sign-in to that computer.
+// What is left for the bare reveal below is a letter that is not local and not
+// a network drive (an unmapped letter, optical media).
 //
 // But Ctrl+click is a stronger signal than an underline: the user is asking,
 // explicitly, right now, and there is a middle ground that costs nothing.
@@ -997,9 +990,6 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 //      review) -- relax is_delim later to support quoted paths with spaces
 //      and this concatenation becomes argument injection with no warning at
 //      either end.
-// Decoration stays off regardless of this change: we still cannot promise a
-// non-local target exists, only that asking Explorer to look is safe to do
-// unconditionally.
 link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, text: string, l: Link) {
 	// A network target, from any route (§6ey): an allowed server's is revealed,
 	// any other asks first. Before everything else, so no branch below can hand a

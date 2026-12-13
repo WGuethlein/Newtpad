@@ -679,6 +679,13 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	if !emb.remote {
 		if emb.wiki {
 			abs, exists, aok = md_wiki_abs(doc, emb.target)
+			// `![[x.png]]` in a note on a share (§6ey): a network sibling is never
+			// stat'd, so its existence is unknown here; the image door decides and
+			// the worker's read reports a missing file, as for a Markdown image.
+			hb: [plat.SERVER_BUF]u8
+			if aok && !exists && emb.kind == .Image {
+				if _, net := plat.path_net_server(abs, hb[:]); net {exists = true}
+			}
 		} else if a, ok := link_target_path(doc, emb.target); ok {
 			// No stat on this thread: the worker's read reports a missing file.
 			abs, aok, exists = a, true, true
