@@ -2211,7 +2211,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 		// path like C:\*.txt or a literal asterisk toggled italics and the rest
 		// of the line changed style -- CommonMark's escapes are not optional
 		// once a document contains any punctuation at all.
-		case c == '\\' && i + 1 < n && md_escapable(s[i + 1]):
+		case c == '\\' && i + 1 < n && base.md_escapable(s[i + 1]):
 			strings.write_byte(&sb, s[i + 1])
 			i += 2
 		case c == '`':
@@ -2541,18 +2541,6 @@ md_url_external :: proc(url: string) -> bool {
 	c := strings.index(url, "://")
 	if c > 1 {return true}
 	return strings.has_prefix(url, "mailto:")
-}
-
-// The punctuation CommonMark lets a backslash escape. Restricted to that set on
-// purpose: escaping a letter is not an escape, it is a backslash followed by a
-// letter, and treating it as one would eat backslashes out of Windows paths.
-@(private = "file")
-md_escapable :: proc(c: u8) -> bool {
-	switch c {
-	case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|', '~', '<', '>', '"', '$', '\'', ',', ':', ';', '=', '?', '@', '^':
-		return true
-	}
-	return false
 }
 
 // The lexer for a fence's info string, or nil when the tag names nothing known.
