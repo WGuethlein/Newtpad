@@ -6099,7 +6099,8 @@ md_pass :: proc(
 ) {
 	bottom = at.block
 	shown = at.block
-	if doc == nil {return}
+	// An HTML tab whose shadow has not landed draws as an empty pane (spec §5.4).
+	if doc == nil || html_unready(doc) {return}
 	md_layout_pass += 1 // see md_layout_slot: this pass's entries are not evictable
 	m := md_metrics(text, px)
 	cx, measure := md_content_span(&m, x0, x1)
@@ -6485,7 +6486,7 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 // a different measure would wrap differently and, for a table, fit a different
 // number of columns.
 md_preview_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32, allocator := context.temp_allocator) -> (string, bool) {
-	if doc == nil || !doc.md_sel_on {return "", false}
+	if doc == nil || !doc.md_sel_on || html_unready(doc) {return "", false}
 	x0, x1, _, _, ok := md_pane_box(doc, winw, winh, split_frac)
 	if !ok {return "", false}
 	m := md_metrics(text, px)
@@ -6883,6 +6884,7 @@ Md_Scroll_Ctx :: struct {
 }
 
 md_scroll_ctx :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32) -> (c: Md_Scroll_Ctx, ok: bool) {
+	if html_unready(doc) {return} // nothing to scroll or sync yet (spec §5.4)
 	x0, x1, ytop, ybot, box_ok := md_pane_box(doc, winw, winh, split_frac)
 	if !box_ok {return}
 	c = {gfx = gfx, text = text, doc = doc, m = md_metrics(text, px), ytop = ytop, pane = max(1, ybot - ytop)}

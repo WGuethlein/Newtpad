@@ -4499,6 +4499,8 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 	}
 	bookmarks_shift_replace(doc, at, n, text) // before the mutation: it reads byte_at(at-1)
 	filter_return_shift(doc, at, n, text) // the filter view's saved place (find.odin)
+	// The HTML reader's edit record: the next swap carries the reader's place across it.
+	if doc.html != nil && (n > 0 || len(text) > 0) {html_view_note_edit(doc, at, n, len(text))}
 	if n > 0 {base.pt_delete(&doc.pt, at, n)}
 	if len(text) > 0 {base.pt_insert(&doc.pt, at, text)}
 }
@@ -4635,6 +4637,8 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 	// The multi-line-record scan describes the old bytes from byte 0 on; nothing
 	// recorded where the restored tree first differs, so it starts again.
 	table_quote_invalidate(doc, 0)
+	// The HTML reader cannot carry its place across a wholesale replacement either.
+	if doc.html != nil {html_view_note_edit(doc, 0, 0, 0, whole = true)}
 	base.pt_restore(&doc.pt, s.root, s.length) // takes ownership of s.root
 	doc.cursor = s.cursor
 	doc.anchor = s.anchor

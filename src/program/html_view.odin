@@ -5,23 +5,83 @@
 // This file owns the shadow's lifetime and the one accessor every preview call
 // site goes through.
 //
-// T3 (this file's first part): the shadow, its one free site, md_pdoc, the sync
-// map, and H4's fence answer. The worker, the swap's place rules (px carry, drag
-// deferral) and the first-open prefix are T6. Until then NOTHING in the product
-// builds a shadow: the Html row's reader is .None, so no tab gets Split or Read,
-// and only the test modes call html_view_build_sync.
+// T3: the shadow, its one free site, md_pdoc, the sync map, and H4's fence
+// answer. T6: the worker, the first-open prefix, and the swap's rules (drag
+// deferral, the reader's place, the px carry). The product reaches all of it only
+// through html_view_frame, which acts on a tab whose reader is .Html -- and the
+// Html row's reader is .None until T9, so no tab is one yet.
+//
+// THE THREADING (spec §5.2). The main thread notices a stale shadow (O(1)), and
+// on a tab's FIRST open converts a 64 KB prefix inline so no frame is empty.
+// Every other conversion runs on a worker: one job per tab, over a pt_view taken
+// at the job's start (the add chunks never move, so the view stays valid across
+// edits), into an Html_Out it allocates itself. The job polls `cancel` once per
+// 64 KB block; a newer edit sets it. The main thread takes a finished result
+// once per frame (html_view_frame) and builds the shadow Document from it there.
+// No Document is ever built, read or freed on the worker.
 package main
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:strings"
+import "core:thread"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
-// On the real tab (Document.html). Only the fields T3 uses.
+// Spec §5.2: a job starts this long after the last edit (typing in Split).
+HTML_DEBOUNCE_MS :: 60
+// Spec §3.7: what the main thread converts on a tab's first open.
+HTML_PREFIX :: 64 * 1024
+
+// The edits a tab took since some revision, folded into one span: enough to carry
+// a source offset across them when they all lie on one side of it (spec §5.2 step
+// 3). `lo`/`hi` are in the CURRENT buffer's offsets; `delta` is the net change in
+// length. `whole` is a replacement with no edit record (undo, redo): nothing can
+// be carried across it, and the place is re-derived from the editor.
+Html_Edits :: struct {
+	lo, hi: int,
+	delta:  int,
+	any:    bool,
+	whole:  bool,
+}
+
+// The worker's state, inside Html_View (heap-boxed, so its address is stable for
+// the thread). Everything but `cancel` and `done` is written by the main thread
+// before the start and read by it after the join; the worker writes `out`, then
+// `done`.
+Html_Job :: struct {
+	th:     ^thread.Thread,
+	view:   base.Piece_Table, // the buffer at `rev`; destroyed after the join
+	fsrc:   ^plat.File_Source, // held in slices while the worker reads (never locks the file)
+	out:    ^base.Html_Out, // the result, nil when cancelled; owned by the job until merged
+	rev:    u64, // the tab's revision the view was taken at
+	edits:  Html_Edits, // the tab's edits from the shadow's revision to `rev`
+	cancel: bool, // atomic: a newer edit, a close, a type change
+	done:   bool, // atomic: the worker has returned
+}
+
+// On the real tab (Document.html).
 Html_View :: struct {
-	shadow:    ^Document, // the current shadow; nil until the first build lands
-	gen:       u64, // bumped at every swap; a Preview_Target from another gen is refused
-	built_rev: u64, // the tab's revision the current shadow came from
+	shadow:      ^Document, // the current shadow; nil until the first build lands
+	gen:         u64, // bumped at every swap; a Preview_Target from another gen is refused
+	built_rev:   u64, // the tab's revision the current shadow came from
+	partial:     bool, // the current shadow is the first-open prefix
+	job:         Html_Job,
+	since_built: Html_Edits, // the tab's edits since built_rev
+	since_job:   Html_Edits, // ...and since the running job's view was taken
+	seen_rev:    u64, // the debounce: the revision last seen, and when
+	seen_at:     time.Tick,
+}
+
+// What the swap needs to place the reader: a scroll context over the new shadow.
+// nil (a test's synchronous build) re-derives the place from the editor instead.
+Html_Place :: struct {
+	gfx:           ^plat.Gfx,
+	text:          ^plat.Text,
+	px:            f32,
+	winw, winh:    f32,
+	split:         f32,
 }
 
 // Every shadow's revision is at least this, and above every shadow's before it,
@@ -42,6 +102,13 @@ when NEWTPAD_TESTS {
 	html_shadow_built: int // html_shadow_into calls
 	html_shadow_freed: int // html_shadow_free calls that freed a shadow
 	doc_type_resolve_count: int // doc_type_resolve calls (the shadow must make none)
+	html_main_converts: int // conversions on the main thread (the first-open prefix only)
+	html_main_bytes: int // ...and the most source bytes one of them read
+	html_jobs_started: int // worker jobs started
+	html_jobs_cancelled: int // atomic: jobs whose conversion stopped on `cancel`
+	html_jobs_finished: int // atomic: jobs whose conversion ran to the end
+	html_swaps_deferred: int // frames a finished result waited for a drag to end
+	html_outs_live: int // atomic: Html_Outs allocated and not yet freed
 }
 
 // THE ACCESSOR (spec §5.4): the Document the preview reads and writes -- the
@@ -63,6 +130,16 @@ md_pdoc :: proc(doc: ^Document) -> ^Document {
 		assert(a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3, "md_pdoc: the shadow's pane is not the tab's")
 	}
 	return s
+}
+
+// Spec §5.4: a tab with the HTML reader whose shadow has not landed. md_pdoc
+// gives the tab itself then, and the preview's two entries (md_pass, which draws
+// and hit-tests, and md_scroll_ctx, which every scroll and sync goes through)
+// treat it as an empty pane -- never as Markdown, which would draw the HTML
+// source. html_view_frame converts the first-open prefix before the first draw,
+// so this lasts at most until then (a resize repaint that runs before the frame).
+html_unready :: proc(doc: ^Document) -> bool {
+	return doc.html_out == nil && (doc.html == nil || doc.html.shadow == nil) && doc.kind == .Text && doc_reader(doc) == .Html
 }
 
 // The tab's Preview_Target generation: 0 for every tab without a shadow.
@@ -126,21 +203,36 @@ html_shadow_free :: proc(s: ^^Document) {
 	if d == nil {return}
 	out := d.html_out
 	doc_close(d)
-	if out != nil {
-		base.html_out_destroy(out)
-		free(out)
-	}
+	if out != nil {html_out_free(out)}
 	free(d)
 	s^ = nil
 	when NEWTPAD_TESTS {html_shadow_freed += 1}
 }
 
-// The tab's reader state, all of it. From doc_close (the tab closes or reloads)
-// and doc_type_set (the type stops being Html).
+@(optimization_mode = "favor_size")
+html_out_free :: proc(out: ^base.Html_Out) {
+	base.html_out_destroy(out)
+	free(out)
+	when NEWTPAD_TESTS {intrinsics.atomic_sub(&html_outs_live, 1)}
+}
+
+@(optimization_mode = "favor_size")
+html_out_new :: proc() -> ^base.Html_Out {
+	when NEWTPAD_TESTS {intrinsics.atomic_add(&html_outs_live, 1)}
+	return new(base.Html_Out)
+}
+
+// The tab's reader state, all of it. From doc_close (the tab closes or reloads,
+// and every tab at exit) and doc_type_set (the type stops being Html). The job
+// first: it is cancelled and joined, and a result it finished but no frame merged
+// is freed with it (spec §3.7). The join is short -- the worker polls `cancel`
+// once per 64 KB block -- so a close or the exit's teardown never waits on a
+// conversion.
 @(optimization_mode = "favor_size")
 html_view_free :: proc(doc: ^Document) {
 	v := doc.html
 	if v == nil {return}
+	html_job_stop(&v.job)
 	html_shadow_free(&v.shadow)
 	free(v)
 	doc.html = nil
@@ -150,13 +242,31 @@ html_view_free :: proc(doc: ^Document) {
 	doc.md_sync_top = -1
 }
 
-// Put `out` on screen as the tab's new shadow (spec §5.2's swap, the part T3
-// needs): build it against the old one, bump gen, free the old one. The reader's
-// place is re-derived from the editor on the next frame (md_sync_top no longer
-// matches doc.top), which is the spec's rule for a partial shadow; T6 adds the
-// px-preserving rule and the drag deferral. Takes ownership of `out`.
+// What one swap installs: the revision its text came from, whether it is the
+// first-open prefix, the edits between the old shadow's revision and `rev`
+// (`carry`: the reader's place moves across them), and the edits since `rev`
+// (`rest`: the next swap's carry).
+Html_Swap :: struct {
+	rev:         u64,
+	partial:     bool,
+	carry, rest: Html_Edits,
+}
+
+// Put `out` on screen as the tab's new shadow (spec §5.2's swap, steps 2-4):
+// build it against the old one (revision and epoch carried), place the reader,
+// bump gen, free the old one. Takes ownership of `out`. The caller has already
+// refused a swap during a preview drag (step 1).
+//
+// THE PLACE (step 3). From a partial shadow -- the first-open prefix, or a
+// session restore of a large tab -- the place is re-derived from the editor's top
+// (md_sync_top = -1: the frame's sync does it), because the prefix's own md_top is
+// clamped to the prefix and would lose a restored position. Otherwise the old
+// shadow's top block maps to its source offset, which moves by the edits' delta
+// when they lie before it; the new top is the block holding that offset in the
+// new shadow, and keeps the old px when that block starts at the same source
+// offset, so typing in Split does not snap the preview to the block's top.
 @(optimization_mode = "favor_size")
-html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out) {
+html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out, sw: Html_Swap, place: ^Html_Place = nil) {
 	if doc.html == nil {doc.html = new(Html_View)}
 	v := doc.html
 	old := v.shadow
@@ -167,9 +277,194 @@ html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out) {
 	v.shadow = s
 	g_html_gen += 1
 	v.gen = g_html_gen
-	v.built_rev = doc.revision
+	v.built_rev = sw.rev
+	v.since_built = sw.rest
+	placed := false
+	if old != nil && !v.partial && !sw.carry.whole && place != nil && doc.md_mode != .Off {
+		placed = html_place(doc, old, s, sw.carry, place)
+	}
+	v.partial = sw.partial
 	html_shadow_free(&old)
-	doc.md_sync_top = -1
+	if !placed {doc.md_sync_top = -1}
+}
+
+// A source offset of the old shadow, carried across `e` (spec §5.2 step 3).
+@(optimization_mode = "favor_size")
+html_edits_shift :: proc(e: Html_Edits, src: int) -> int {
+	if !e.any || src < e.lo {return src}
+	// Every edit lies before `src`: it moves by their net delta.
+	if src + e.delta >= e.hi {return src + e.delta}
+	// An edit reaches into it: the edited span's start is the nearest place that
+	// still names the same text.
+	return e.lo
+}
+
+@(optimization_mode = "favor_size")
+html_edits_add :: proc(e: ^Html_Edits, at, removed, added: int) {
+	if !e.any {
+		e^ = {lo = at, hi = at + added, any = true}
+	} else {
+		e.lo = min(e.lo, at)
+		// The span so far, moved by this edit when the edit lies before its end.
+		if e.hi >= at + removed {e.hi += added - removed} else {e.hi = max(e.hi, at)}
+		e.hi = max(e.hi, at + added)
+	}
+	e.delta += added - removed
+}
+
+// The new shadow's top, from the old one's (step 3). False when there is no
+// pane to measure in (the view is Write): the frame's sync re-derives it then.
+@(private = "file")
+@(optimization_mode = "favor_size")
+html_place :: proc(doc, old, s: ^Document, carry: Html_Edits, p: ^Html_Place) -> bool {
+	c, ok := md_scroll_ctx(p.gfx, p.text, s, p.px, p.winw, p.winh, p.split)
+	if !ok {return false}
+	src := html_edits_shift(carry, base.html_md_to_src(old.html_out, old.md_top.block))
+	start, _, _ := md_block_at_byte(&c, base.html_src_to_md(s.html_out, src))
+	px := old.md_top.px if base.html_md_to_src(s.html_out, start) == src else 0
+	s.md_top = md_scroll_clamp(&c, {start, px})
+	return true
+}
+
+// --- the worker (T6, spec §5.2) ---------------------------------------------------
+
+@(private = "file")
+html_job_worker :: proc(data: rawptr) {
+	j := (^Html_Job)(data)
+	if j.fsrc != nil {plat.file_source_hold(j.fsrc)}
+	defer if j.fsrc != nil {plat.file_source_release(j.fsrc)}
+	out := html_out_new()
+	if base.html_to_md(base.html_source_pt(&j.view), {}, &j.cancel, out) {
+		j.out = out
+		when NEWTPAD_TESTS {intrinsics.atomic_add(&html_jobs_finished, 1)}
+	} else {
+		html_out_free(out)
+		when NEWTPAD_TESTS {intrinsics.atomic_add(&html_jobs_cancelled, 1)}
+	}
+	intrinsics.atomic_store(&j.done, true)
+}
+
+// Cancel and join the job, and free what it held: the view and a result no frame
+// merged. A no-op with no job.
+@(optimization_mode = "favor_size")
+html_job_stop :: proc(j: ^Html_Job) {
+	if j.th == nil {return}
+	intrinsics.atomic_store(&j.cancel, true)
+	thread.join(j.th)
+	thread.destroy(j.th)
+	base.pt_view_destroy(&j.view)
+	if j.out != nil {html_out_free(j.out)}
+	j^ = {}
+}
+
+// Start a conversion of the tab's buffer as it is now. A job already running is
+// stopped first (its result, if any, is not wanted: a newer revision is).
+@(optimization_mode = "favor_size")
+html_job_start :: proc(doc: ^Document) {
+	v := doc.html
+	html_job_stop(&v.job)
+	j := &v.job
+	j.view = base.pt_view(&doc.pt)
+	j.fsrc = doc.fsrc
+	j.rev = doc.revision
+	j.edits = v.since_built
+	v.since_job = {}
+	j.th = thread.create_and_start_with_data(j, html_job_worker)
+	when NEWTPAD_TESTS {html_jobs_started += 1}
+}
+
+// pt_edit_replace's hook (and apply_snapshot's, with `whole`): keep the edit
+// records the swap carries the reader's place across.
+@(optimization_mode = "favor_size")
+html_view_note_edit :: proc(doc: ^Document, at, removed, added: int, whole := false) {
+	v := doc.html
+	if whole {
+		v.since_built.whole = true
+		v.since_job.whole = true
+		return
+	}
+	html_edits_add(&v.since_built, at, removed, added)
+	html_edits_add(&v.since_job, at, removed, added)
+}
+
+// THE ONE POINT PER FRAME (spec §5.2), for the tab on screen, before the frame's
+// scroll sync and the draw:
+//
+//   1. A finished job is merged -- unless a preview selection drag is on, when
+//      the result waits (a swap would reset the drag) and no job is restarted.
+//   2. A tab in Split or Read with no shadow converts its first 64 KB here, and
+//      starts a worker for the rest when there is more.
+//   3. A stale shadow (an edit, or the prefix) gets a job HTML_DEBOUNCE_MS after
+//      the last edit; a running job for an older revision is cancelled at once.
+//
+// `now` is a parameter so the test modes can drive the clock.
+@(optimization_mode = "favor_size")
+html_view_frame :: proc(doc: ^Document, now: time.Tick, place: ^Html_Place) {
+	if doc == nil {return}
+	v := doc.html
+	if v != nil && v.job.th != nil && intrinsics.atomic_load(&v.job.done) {
+		if v.shadow != nil && v.shadow.md_sel_drag {
+			when NEWTPAD_TESTS {html_swaps_deferred += 1}
+			return
+		}
+		j := &v.job
+		thread.join(j.th)
+		thread.destroy(j.th)
+		base.pt_view_destroy(&j.view)
+		out, sw := j.out, Html_Swap{rev = j.rev, carry = j.edits, rest = v.since_job}
+		j^ = {}
+		if out != nil {html_view_swap(doc, out, sw, place)}
+	}
+	if doc.kind != .Text || doc_reader(doc) != .Html {return}
+	if v != nil && v.seen_rev != doc.revision {
+		v.seen_rev = doc.revision
+		v.seen_at = now
+	}
+	if doc.md_mode == .Off {return}
+	if v == nil || v.shadow == nil {
+		html_view_first(doc)
+		return
+	}
+	if !v.partial && v.built_rev == doc.revision {return}
+	j := &v.job
+	if j.th != nil {
+		if j.rev == doc.revision {return}
+		// A newer edit: the running job's text is already old. Cancelled now; it
+		// is joined when the next one starts, a block of work later at most.
+		intrinsics.atomic_store(&j.cancel, true)
+	}
+	if time.duration_milliseconds(time.tick_diff(v.seen_at, now)) < HTML_DEBOUNCE_MS {return}
+	html_job_start(doc)
+}
+
+// The first open (step 2): the main thread's only conversion, of the first
+// HTML_PREFIX bytes. A larger file's prefix ends with "Reading the rest of the
+// file…" and a worker converts the whole of it at once.
+@(private = "file")
+@(optimization_mode = "favor_size")
+html_view_first :: proc(doc: ^Document) {
+	out := html_out_new()
+	base.html_to_md(base.html_source_pt(&doc.pt), {src_cap = HTML_PREFIX, partial = true}, nil, out)
+	when NEWTPAD_TESTS {
+		html_main_converts += 1
+		html_main_bytes = max(html_main_bytes, min(doc.pt.length, HTML_PREFIX))
+	}
+	partial := doc.pt.length > HTML_PREFIX
+	html_view_swap(doc, out, {rev = doc.revision, partial = partial})
+	v := doc.html
+	v.seen_rev, v.since_built, v.since_job = doc.revision, {}, {}
+	if partial {html_job_start(doc)}
+}
+
+// How soon the frame loop must wake for this tab's reader: at once while a job
+// runs (its result merges on the next frame), else when the debounce ends.
+html_view_wait_ms :: proc(doc: ^Document, now: time.Tick) -> (ms: int, ok: bool) {
+	if doc == nil || doc.html == nil || doc.md_mode == .Off {return}
+	v := doc.html
+	if v.job.th != nil {return 5, true}
+	if v.shadow == nil || (!v.partial && v.built_rev == doc.revision) {return}
+	left := HTML_DEBOUNCE_MS - int(time.duration_milliseconds(time.tick_diff(v.seen_at, now)))
+	return max(1, left), true
 }
 
 // --- links, anchors, images (T5: hooks H5, H6, and the anchor click) -------------
@@ -300,16 +595,17 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 }
 
 when NEWTPAD_TESTS {
-	// Convert the whole tab now and swap: the synchronous build the test modes use
-	// until T6's worker exists. Never called by the product.
+	// Convert the whole tab now and swap: a synchronous build for the test modes
+	// that are about the shadow, not about how it gets built. Never called by the
+	// product, whose only conversions are html_view_frame's.
 	html_view_build_sync :: proc(doc: ^Document) -> bool {
-		out := new(base.Html_Out)
+		out := html_out_new()
 		if !base.html_to_md(base.html_source_pt(&doc.pt), {}, nil, out) {
-			base.html_out_destroy(out)
-			free(out)
+			html_out_free(out)
 			return false
 		}
-		html_view_swap(doc, out)
+		html_view_swap(doc, out, {rev = doc.revision})
+		if doc.html != nil {doc.html.since_built, doc.html.since_job = {}, {}}
 		return true
 	}
 }

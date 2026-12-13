@@ -508,6 +508,8 @@ main :: proc() {
 			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
 			// A tooltip due after the pointer's 500 ms rest (Hearth batch 9b).
 			if ms, ok := tooltip_wait_ms(&app); ok {idle = min(idle, ms)}
+			// The HTML reader's job and its debounce: no message arrives when either ends.
+			if ms, ok := html_view_wait_ms(d0, app_now()); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
 		plat.window_pump_events(window)
@@ -1638,6 +1640,10 @@ main :: proc() {
 		// Rebuild a lex index an edit made stale, once the buffer has been still
 		// for LEX_REBUILD_DEBOUNCE_MS (lex_index.odin). Never per keystroke.
 		lex_index_frame(doc, app_now())
+		// The HTML reader's one merge point (html_view.odin): a finished conversion
+		// becomes the shadow, a first open converts its prefix, a stale one gets a
+		// job. Before the scroll sync below, which places a re-derived reader.
+		html_view_frame(doc, app_now(), &Html_Place{&gfx, &text, px, f32(window.width), f32(window.height), app.settings.split_frac})
 
 		// Keep the caret on screen only when it moved on this tab this frame -- or
 		// when something asked to reveal it, which a Find in All Tabs step does on
@@ -1740,12 +1746,7 @@ main :: proc() {
 		// which phase the frame is in.
 		rc.caret_on = caret_blink_visible(time.duration_milliseconds(app_since(last_input)), caret_blinking(&app, window))
 
-		if doc.kind == .Text && doc.md_mode != .Off && doc.top != doc.md_sync_top {
-			if c, ok := md_scroll_ctx(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
-				c.doc.md_top = md_anchor_from_top(&c, md_sync_to_preview(doc, doc.top))
-				doc.md_sync_top = doc.top
-			}
-		}
+		md_preview_follow(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac)
 
 		render_frame(&rc)
 		if first_frame {
@@ -3063,6 +3064,18 @@ md_preview_scroll :: proc(doc: ^Document, c: ^Md_Scroll_Ctx, t: ^plat.Text, a: M
 	src, _ := md_sync_to_editor(doc, md_anchor_top_byte(c, a))
 	doc.top = min(src, doc_max_top(doc, t, rows))
 	doc.md_sync_top = doc.top
+}
+
+// The other direction, once per frame (the main loop's sync, in a procedure so the
+// HTML reader's test modes run the frame's own code): the editor moved since the
+// preview last mirrored it, so the preview re-anchors to the block holding the
+// editor's top line.
+md_preview_follow :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32) {
+	if doc.kind != .Text || doc.md_mode == .Off || doc.top == doc.md_sync_top {return}
+	if c, ok := md_scroll_ctx(gfx, text, md_pdoc(doc), px, winw, winh, split_frac); ok {
+		c.doc.md_top = md_anchor_from_top(&c, md_sync_to_preview(doc, doc.top))
+		doc.md_sync_top = doc.top
+	}
 }
 
 hscrollbar_pos_at :: proc(b: Hbar, thumb_x: f32, m: Hscroll) -> int {
