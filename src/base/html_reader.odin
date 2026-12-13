@@ -1922,17 +1922,22 @@ url_host :: proc(dst: ^[dynamic]u8, rest: string) -> (host: string, port: string
 	return string(dst[:]), port
 }
 
-// Strip a query and fragment, percent-decode, `/` -> `\`. "" for a UNC or
-// device result.
+// Strip a query and fragment, percent-decode, `/` -> `\`. "" for a device
+// result (`\\?\`, `\\.\`), and for a UNC one unless `unc` (an image source,
+// §6ey: the image door decides whether its server may be read; a link to a
+// share stays text here).
 @(private = "file")
 @(optimization_mode = "favor_size")
-local_path :: proc(c: ^Html_Conv, raw: string) -> string {
+local_path :: proc(c: ^Html_Conv, raw: string, unc := false) -> string {
 	cut := len(raw)
 	for i in 0 ..< len(raw) {if raw[i] == '?' || raw[i] == '#' {cut = i;break}}
 	d := pct_decode(&c.scratch, raw[:cut])
 	for &b in c.scratch {if b == '/' {b = '\\'}}
 	d = string(c.scratch[:])
-	if len(d) == 0 || has_ctl(d) || (len(d) >= 2 && d[0] == '\\' && d[1] == '\\') {return ""}
+	if len(d) == 0 || has_ctl(d) {return ""}
+	if len(d) >= 2 && d[0] == '\\' && d[1] == '\\' {
+		if !unc || len(d) < 3 || d[2] == '?' || d[2] == '.' || d[2] == '\\' {return ""}
+	}
 	return d
 }
 
@@ -2065,9 +2070,19 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 	case lower_prefix(d, "file:///"):
 		url = local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
 		if len(url) > 0 {kind = .Image_Local}
+	case lower_prefix(d, "file://"):
+		// `file://host/share/x.png` is `\\host\share\x.png` (§6ey): a local image
+		// resource, which the image door reads only on an allowed server.
+		src := raw[7:] if lower_prefix(raw, "file://") else d[7:]
+		if len(src) + 2 <= len(fbuf) {
+			copy(fbuf[:], "//")
+			copy(fbuf[2:], src)
+			url = local_path(c, string(fbuf[:len(src) + 2]), true)
+			if len(url) > 0 {kind = .Image_Local}
+		}
 	case has_scheme(d):
 	case:
-		url = local_path(c, raw)
+		url = local_path(c, raw, true)
 		if len(url) > 0 {kind = .Image_Local}
 	}
 	return res_add(c, kind, url, host, alt, w, h, fetch)

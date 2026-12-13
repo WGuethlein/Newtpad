@@ -224,9 +224,15 @@ html_conv_images :: proc(t: ^testing.T) {
 		{"https://example.com:5001/i.png", .Image_Refused, "https://example.com:5001/i.png", "example.com"},
 		{"https://127.1/i.png", .Image_Refused, "https://127.1/i.png", "127.1"},
 		{"https://localhost./i.png", .Image_Refused, "https://localhost./i.png", "localhost."},
-		{"file://host/share/i.png", .Image_Refused, "", ""},
-		{"\\\\server\\share\\i.png", .Image_Refused, "", ""},
-		{"%5C%5Cserver%5Cshare%5Ci.png", .Image_Refused, "", ""},
+		// A share is a local image resource (§6ey): the image door reads it only on
+		// an allowed server. Device paths stay refused.
+		{"file://host/share/i.png", .Image_Local, "\\\\host\\share\\i.png", ""},
+		{"file://host/share/a%20b.png?q#f", .Image_Local, "\\\\host\\share\\a b.png", ""},
+		{"\\\\server\\share\\i.png", .Image_Local, "\\\\server\\share\\i.png", ""},
+		{"%5C%5Cserver%5Cshare%5Ci.png", .Image_Local, "\\\\server\\share\\i.png", ""},
+		{"file://./pipe/x", .Image_Refused, "", ""},
+		{"file://?/C:/i.png", .Image_Refused, "", ""},
+		{"\\\\\\x\\i.png", .Image_Refused, "", ""},
 		{"\\\\?\\C:\\i.png", .Image_Refused, "", ""},
 		{"\\\\.\\pipe\\x", .Image_Refused, "", ""},
 		{"data:image/png;base64,AAAA", .Image_Data, "data:image/png;base64,AAAA", ""},
