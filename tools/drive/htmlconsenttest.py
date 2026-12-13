@@ -63,7 +63,12 @@ class Run:
         self.send("wait", frames=3)
 
     def actions(self):
-        return {n: w for n, w in nd.layout(self.ns).items() if n.startswith("preview.allow[")}
+        # Through self.send, not nd.layout: a reply carries the events since the
+        # last one, and a hop recorded while the layout was asked for must count.
+        rep = self.send("layout")
+        if not rep.get("ok"):
+            raise nd.DriveError("layout failed: %r" % rep.get("error"))
+        return {w["name"]: w for w in rep["widgets"] if w["name"].startswith("preview.allow[")}
 
     def hops(self):
         return [e for e in self.events if isinstance(e, dict) and "html_fake_hop" in str(e)]

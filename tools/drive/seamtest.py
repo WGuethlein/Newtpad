@@ -150,6 +150,12 @@ def _drag_name(effect):
     return effect.split(":", 1)[1]
 
 
+def _hops(rep):
+    """The fake image hops a reply reports (events.network, html_fake_hop)."""
+    ev = rep.get("events", {}) if isinstance(rep, dict) else {}
+    return [e.get("target", "") for e in ev.get("network", []) if isinstance(e, dict) and "html_fake_hop" in str(e)]
+
+
 def assert_click(S, w, label):
     """Click widget `w` and check the effect the layout names. Returns False when
     the instance has to be considered disturbed (the caller settles it)."""
@@ -312,6 +318,28 @@ def assert_click(S, w, label):
     if eff == "preview":
         check(st["doc"]["caret"]["offset"] == before["doc"]["caret"]["offset"], "%s %s: a click on the preview takes no caret" % (label, name))
         return True
+    if eff in ("html_allow", "html_retry"):
+        # An HTML image placeholder's action (HTML reader T8/T9): the click is the
+        # action's -- no command, no caret -- and the images are asked for, through
+        # the driven instance's fake hop only. Allow: every Ask box is gone after it.
+        # Try again: one more hop, for the one URL that failed.
+        hops = _hops(rep) + _hops(st)  # the state reply after the click carries events too
+        acts = []
+        for _ in range(60):
+            rep2 = S.send("layout")
+            hops += _hops(rep2)
+            acts = [x["effect"] for x in rep2["widgets"] if x["name"].startswith("preview.allow[")]
+            if "html_allow" not in acts and (eff == "html_allow" or hops):
+                break
+            hops += _hops(S.send("wait", ms=50))
+        hosts = sorted(set(h.split("/", 1)[0] for h in hops))
+        ok = disp == [] and st["doc"]["caret"]["offset"] == before["doc"]["caret"]["offset"] and "html_allow" not in acts and len(hops) >= 1 \
+            and all(h in ("img.example.com", "cdn.example.org") for h in hosts)
+        if eff == "html_retry":
+            ok = ok and len(hops) == 1
+        check(ok, "%s %s (%s): the action loads, through the fake hop only -- no command, %d hop(s) to %r, actions left %r" % (
+            label, name, eff, len(hops), hosts, acts))
+        return False
     check(False, "%s %s: no assertion for effect %r" % (label, name, eff))
     return True
 
@@ -475,13 +503,13 @@ def to_split(S):
     to_md(S, "split")
 
 
-ALL_PARTS = ("text", "edges", "menus", "find", "palette", "grid", "md", "close")
+ALL_PARTS = ("text", "edges", "menus", "find", "palette", "grid", "md", "html", "close")
 # The default for selftest (and so for tools\sweep.ps1): one size, and every part
 # except the menus -- every row of every menu runs a real command and most need a
 # restart after, so that part alone costs minutes. `seamtest.py --full` runs
 # everything at all three sizes (360x240 is where the producers' rects first run
 # past the window edge, and 1920x1150 where the menu bar shows every title).
-FAST_PARTS = ("text", "edges", "find", "palette", "grid", "md", "close")
+FAST_PARTS = ("text", "edges", "find", "palette", "grid", "md", "html", "close")
 FAST_SIZES = [(1280, 720)]
 
 
@@ -602,6 +630,33 @@ def run_size(exe, check, size, fx, parts=ALL_PARTS):
             check(S.state("doc")["doc"]["md_mode"] == "preview", "%s Ctrl+M reaches Read on the .md file" % label)
             total += each("status.", "the footer in Read")
             lap("markdown split")
+
+        # 5b. An HTML page (HTML reader T9): in Read, each image placeholder's action
+        # from a fresh instance (still Ask), then Try again on the one that fails,
+        # then the footer's Write / Split / Read on the .html tab in Read and Split.
+        if "html" in parts:
+            S.begin([fx["html"]], lambda: to_md(S, "preview"))
+            check(S.state("doc")["doc"]["md_mode"] == "preview", "%s Ctrl+M reaches Read on the .html file" % label)
+            pv = [w for w in S.layout() if w["name"].startswith("preview.")]
+            check(sum(1 for w in pv if w["effect"] == "html_allow") == 3,
+                  "%s the .html page in Read: 3 placeholders with the Ask action (%r)" % (label, [(w["name"], w["effect"]) for w in pv]))
+            for w0 in pv:
+                S.restart()
+                w = S.lmap().get(w0["name"])
+                if not check(w is not None, "%s %s: in the layout after a restart" % (label, w0["name"])):
+                    continue
+                assert_click(S, w, label)
+                total += 1
+            retry = [w for w in S.layout() if w["effect"] == "html_retry"]
+            if check(len(retry) == 1, "%s after Show images: one Try again, for the host that refuses (%d)" % (label, len(retry))):
+                assert_click(S, retry[0], label)
+                total += 1
+            S.restart()
+            total += each("status.", "the footer on an .html tab in Read")
+            S.begin([fx["html"]], lambda: to_split(S))
+            check(S.state("doc")["doc"]["md_mode"] == "split", "%s Ctrl+M reaches Split on the .html file" % label)
+            total += each("status.", "the footer on an .html tab in Split")
+            lap("html read")
 
         # 6. Close last: a fresh instance, its caption close button.
         if "close" in parts:
@@ -888,6 +943,12 @@ def fixtures():
     fx["csv"] = w("data.csv", "name,qty,city\npear,3,Oslo\napple,10,Lima\nfig,7,Rome\nkiwi,1,Nara\n")
     para = "Some paragraph text that runs long enough to wrap across the preview pane. " * 3
     fx["md"] = w("doc.md", "# Heading\n\n" + para + "\n\n## Second\n\n" + para + "\n\n- one\n- two\n- three\n\n" + "\n\n".join(para for _ in range(10)) + "\n")
+    # Images on the driven fake hop's two hosts: img.example.com answers, every
+    # other host (cdn.example.org) is refused. Nothing leaves the process.
+    fx["html"] = w("page.html", "<!doctype html><title>Seam</title><h1>Seam page</h1>\n<p>" + para + "</p>"
+                   + '<img src="https://img.example.com/a.png" alt="first">\n<p>between</p>\n'
+                   + '<img src="https://img.example.com/b.png" alt="second">\n<p>' + para + "</p>\n"
+                   + '<img src="https://cdn.example.org/c.png" alt="third"><p>end</p>\n')
     return fx
 
 

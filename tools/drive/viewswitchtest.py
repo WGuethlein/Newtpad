@@ -41,6 +41,8 @@ def fixtures(d):
         ("empty untitled", [], None),
         ("untitled with text", [], "alpha, beta\ngamma, delta\n"),
         (".md", [w("notes.md", "# Title\n\nSome *text*.\n\n- a\n- b\n")], None),
+        # The HTML reader (T9): the same three views as Markdown, opening in Write.
+        (".html", [w("page.html", "<!doctype html><title>T</title><h1>Title</h1><p>Some <em>text</em>.</p><ul><li>a<li>b</ul>\n")], None),
         (".csv", [w("data.csv", "a,b,c\n1,2,3\n4,5,6\n")], None),
         (".log", [w("server.log", "INFO start\nWARN slow\nERROR boom\n")], None),
     ]
@@ -123,6 +125,9 @@ def main():
                 R.start(files, text)
                 shown = sorted(R.segments())
                 print("  --   %s, %s: the footer shows %s" % (win, fname, " | ".join(shown) or "no view switches"), flush=True)
+                if fname in (".md", ".html"):
+                    check(shown == ["Read", "Split", "Write"] and R.view() == ("off", False),
+                          "%s, %s: opens in Write, and the footer offers Write | Split | Read (%r, %r)" % (win, fname, shown, R.view()))
                 # Every view the keybinds reach on this tab, and from it every segment.
                 froms = [lab for lab in ("Write", "Split", "Read", "Text", "Table") if lab in shown]
                 for frm in froms:

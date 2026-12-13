@@ -103,6 +103,8 @@ if (-not $NoSelftest) {
 	$runs += [pscustomobject]@{ Name = "drive:hcseam"; File = $py; Args = @((Join-Path $Root "tools\drive\hcseamtest.py")) }
 	# A closed instance is gone: the hard exit and the teardown watchdog (HANDOFF 6es).
 	$runs += [pscustomobject]@{ Name = "drive:exittest"; File = $py; Args = @((Join-Path $Root "tools\drive\exittest.py")) }
+	# An HTML page's remote images: a real press on the placeholder, the fake hop only (HANDOFF 6ev).
+	$runs += [pscustomobject]@{ Name = "drive:htmlconsent"; File = $py; Args = @((Join-Path $Root "tools\drive\htmlconsenttest.py")) }
 }
 
 if ($Parity) {

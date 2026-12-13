@@ -223,7 +223,16 @@ def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAUL
     bin_dir = os.path.join(inst, "bin")
     os.makedirs(bin_dir, exist_ok=True)
     run_exe = os.path.join(bin_dir, "newtpad.exe")
-    shutil.copy2(exe, run_exe)
+    # The image of an instance just stopped in this namespace can stay locked for a
+    # moment after its process is gone (a test that restarts, a picture loop).
+    for wait in (0.1, 0.2, 0.4, 0.8, 1.6, 0):
+        try:
+            shutil.copy2(exe, run_exe)
+            break
+        except PermissionError:
+            if not wait:
+                raise
+            time.sleep(wait)
     pdb = os.path.splitext(exe)[0] + ".pdb"
     if os.path.isfile(pdb):
         shutil.copy2(pdb, os.path.join(bin_dir, "newtpad.pdb"))
