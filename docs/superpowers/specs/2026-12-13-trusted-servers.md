@@ -26,6 +26,9 @@ list for links and pictures; the list is shown in Settings with a remove control
 - **Shares that are not folders** are refused: `pipe`, `mailslot`, `IPC$`. A `:` anywhere after
   the host (an alternate stream, a drive-looking share) is refused. A DOS device name in any
   component is refused (`path_has_dos_device`, as before).
+- **A component made only of dots and spaces** (`.`, `..`, `...`) anywhere after the host, or
+  after a mapped drive's root, is refused: Windows folds it away, and `\\a\s\..\..\b\s\x` is
+  `\\b\s\x` (added after the review, HANDOFF §6ey).
 - **A mapped drive** (`GetDriveTypeW` = `DRIVE_REMOTE`): its server is read with
   `QueryDosDeviceW("X:")`, an object-manager lookup in this machine's kernel, no I/O to the
   share. On this machine the owner's `S:` gives `\Device\LanmanRedirector\;S:00000000860c54ee\
@@ -130,7 +133,8 @@ All of them meet in `link_follow`; the decision is `link_net_route` there.
 
 - Title: **Open a link to {server}?** (the server is the name elided first)
 - Body: *{server} is another computer. To open the link, Windows sends it your sign-in. Open the
-  link only if you trust this computer.*
+  link only if you trust this computer. If you select Always open, Newtpad also shows pictures
+  from {server} with no question.* (Sentence two added after the review, HANDOFF §6ey.)
 - Buttons: **Open** · **Always open from {server}** · **Cancel**. Default and Esc: **Cancel**.
   Open and Always answer only to Alt+O / Alt+A (they send the sign-in), or Tab/arrows then
   Enter/Space, or a click; the 250 ms + key-up guard applies as to every question.

@@ -15647,7 +15647,7 @@ and Windows sends the user's NTLM sign-in to that computer.
   the link cache refresh on it.
 - **Pictures** (`markdown_images.odin`): an allowed server's picture is read on a SECOND worker,
   never the local one, so a dropped share cannot hold a local picture. A per-server down cache
-  (60 s after a failed read, 32 servers) and a watchdog (a network job past 10 s marks its server
+  (60 s after a read that failed with a NETWORK error, 32 servers; a missing file is not one) and a watchdog (a network job past 10 s marks its server
   down; queued jobs for it end with no I/O; the blocked read is not cancelled, because
   `CancelSynchronousIo` could cancel the NEXT job's read by race). A picture whose server's zone
   is `Pending` is an entry with no job (`wait_zone`); it is dropped when the answer lands, so the
@@ -15681,7 +15681,8 @@ still a reveal in Explorer, not a tab (a tab would read it on the UI thread): ow
 
 Title: "Open a link to {server}?" (the server elides like a file name). Body: "{server} is another
 computer. To open the link, Windows sends it your sign-in. Open the link only if you trust this
-computer." Buttons: "Open" (Alt+O), "Always open from {server}" (Alt+A), "Cancel" (focus, Esc).
+computer. If you select Always open, Newtpad also shows pictures from {server} with no question."
+Buttons: "Open" (Alt+O), "Always open from {server}" (Alt+A), "Cancel" (focus, Esc).
 Open and Always are marked destructive: their letter needs Alt and Enter reaches them only once
 focused. Oracle `confirm_network` = cancel / open / always / hold. The payload is POD (the tab by
 gen with its revision, epoch and length, and a seq); the link text is in ONE `app.net_link` slot.
@@ -15698,7 +15699,8 @@ list opens once and says so.
   worker); the zone answer arriving after the picture was asked; the list added and removed
   (pictures dropped both ways); links by shape with no stat; the question's continuation (Open,
   Always, a changed tab, a device path); a slow share (1.5 s fake read) that must not delay a
-  local picture (it loads in ms); the watchdog; a failed read marking the server down.
+  local picture (it loads in ms); the watchdog; a missing file keeping its server, a server that
+  is not there going down.
 - **No mode asks Windows for a zone**: `test_mode_dispatch` sets `plat.g_zone_fake =
   test_zone_fake` (`*.intranet.test` intranet, `*.trusted.test` trusted, else Internet) and
   `mode_zone_guard` fails any mode that made a real lookup. A driven instance uses the same fake
@@ -15758,6 +15760,47 @@ answered. This is why the code builds ONLY the three-component form, on a worker
   have its type looked up on the share).
 - The question's "Open" is drawn as the filled (primary) button although Cancel is the default;
   that is the role the dialog gives `.Primary`. Owner question below.
+
+### Red-team review (REVISE) and what changed
+
+An independent review of the branch returned REVISE. Fixed on the same branch:
+
+1. **HIGH: a `.` or `..` component swapped the server after the check.** `unc_server` judged
+   only the first component, and `link_target_path` keeps an absolute path as written, so
+   `[r](\\anything\share\..\..\attacker.example\s\x.txt)` (`anything` is dotless, so Local
+   intranet) went to `explorer.exe /select` with no question, and Explorer canonicalises it to
+   `\\attacker.example\s\x.txt`. The same with `\\?\UNC\anything\..\attacker.example\s\x` and
+   `smb://anything/share/../../attacker.example/s/x`. Now `path_classify` refuses a network path
+   (UNC, `\\?\UNC\`, and the tail after a mapped drive's root) with any component made only of
+   dots and spaces (`.`, `..`, `...`, `. .`: Win32 strips trailing dots and spaces). Refused
+   names no server, so the click neither reveals nor asks: "Could not find ...". trusttest: 13
+   spellings plus `smb://`, and three clicks asserting `shell_reveal_count == 0` and no question.
+2. **A missing file marked the whole server down**, so `![](\\nas\s\typo.png)` lost the real
+   picture after it. `plat.file_stamp_err` gives the stat's Win32 error and
+   `plat.file_error_is_network` lists the network ones (BAD_NETPATH, BAD_NET_NAME,
+   NETNAME_DELETED, SEM_TIMEOUT, UNEXP_NET_ERR, NETWORK_UNREACHABLE, LOGON_FAILURE and others);
+   only those and the watchdog mark a server down. FILE_NOT_FOUND, PATH_NOT_FOUND and
+   ACCESS_DENIED do not. The fake share's hook now returns that error too.
+3. **Nothing pinned the zone URL**: every test fakes the zone. The URL is built by
+   `base.zone_lookup_url` and `zone_url_test.odin` pins `\\host\newtpad\zone` for a plain
+   host, an IPv4 address, punycode and `_`, and "" (no lookup) for anything not in normal form.
+4. **"Always open" also loads that computer's pictures with no click**: the body now says so
+   (above).
+5. **Zone-cache eviction dropped in-flight answers** with more than 64 servers in view. An entry
+   whose lookup is in flight is not evicted; when all 64 are in flight, the new server stays
+   Pending (refused) with no lookup. Small change; no dedicated test (it needs 65 fake servers in
+   flight at once).
+
+Not changed, on purpose: dotless intranet names still load pictures with no click (the owner's
+decision; the coordinator asks him again).
+
+Review sabotages:
+
+| Sabotage | FAIL line |
+|---|---|
+| no dot-component check | `FAIL "\\\\anything\\share\\..\\..\\attacker.example\\s\\x.txt": no server (true "anything"), Network` and `FAIL "\\\\files.intranet.test\\share\\..\\..\\attacker.example\\s\\x.txt": no reveal, no question (reveals 1, asked 0)` (trusttest, 17) |
+| any missing picture marks the server down | `FAIL the real picture beside it, queued after it, loads (Missing)` (trusttest, 2) |
+| zone URL back to `file://host/x` | `zone_lookup_url("files") = "file://files/x", want "\\\\files\\newtpad\\zone"` (odin test src\base, 1 test) |
 
 ### Owner questions
 
