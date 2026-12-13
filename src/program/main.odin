@@ -1175,6 +1175,18 @@ main :: proc() {
 			// don't consume: let the read-only block below swallow it uniformly
 		}
 
+		// The HTML reader's placeholder action (spec §6.5): a plain click acts on the
+		// release over the same action, a Ctrl+click at once. Ahead of the read-only
+		// swallow below (frame_preview_select), which would eat the press: it takes
+		// the press itself, so the swallow, the Ctrl+click link path and the caret
+		// never see it, and its latch keeps the held button alive until the release.
+		// Outside the content gate, so a release over the tab strip still ends it.
+		// (tools/drive/htmlconsenttest.py is the check: placed after the swallow, the
+		// proc's own test still passed and no click ever reached it.)
+		if !doc.filter && !doc.table && (g_html_act.on || !app_content_overlay_active(&app)) {
+			html_action_frame(&gfx, &text, window, doc, px, app.settings.split_frac, plat.key_ctrl_down())
+		}
+
 		// Read-only content: the table grid, a full preview, and the preview half of
 		// a split take no caret. Swallow any press the scrollbars above did not claim
 		// (so the wheel still scrolls, and the bars still drag). After the scrollbars,
@@ -1391,11 +1403,6 @@ main :: proc() {
 			plat.window_set_cursor(window, want)
 		}
 
-		// The HTML reader's placeholder action (spec §6.5): a plain click acts on the
-		// release over the same action, a Ctrl+click at once. It takes the press, so
-		// the Ctrl+click link path below never follows it and no caret is placed.
-		if !doc.filter && !doc.table {html_action_frame(&gfx, &text, window, doc, px, app.settings.split_frac, plat.key_ctrl_down())}
-
 		// A plain click on a preview task checkbox toggles it in the buffer, through
 		// the command (one undo step; the read-only, table and filter refusals are
 		// the command's). Resolved by the same pass the draw runs.
@@ -1423,7 +1430,11 @@ main :: proc() {
 			// above: the preview pane's shaped rectangles first, the editor's
 			// grid only where the editor actually is.
 			if h, found := md_preview_link_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
-				if h.missing != "" {
+				if h.action != .None {
+					// The HTML reader's placeholder action is never followed as a link
+					// (spec §6.5). html_action_frame has already taken its press; this
+					// holds if that ever changes.
+				} else if h.missing != "" {
 					// A wikilink or embed with no note beside the file (P1): say so.
 					app_note(&app, fmt.tprintf("No note named %s beside this file.", h.missing))
 				} else if h.anchor != "" {
@@ -2744,7 +2755,9 @@ frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Win
 		// the action ran) cannot know about. Zeroing it there is MD-01.
 		window.mouse_pressed = false
 		window.mouse_middle_pressed = false
-		if !pd.md_sel_drag {window.mouse_down = false}
+		// Nor when the HTML reader's placeholder action holds it: its release is
+		// what does the action (html_action_frame).
+		if !pd.md_sel_drag && !g_html_act.on {window.mouse_down = false}
 	}
 }
 

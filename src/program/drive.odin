@@ -14,6 +14,7 @@
 package main
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -355,6 +356,13 @@ when NEWTPAD_TESTS {
 		if !plat.drive_enable(a.ns, a.hidden) {return fmt.tprintf("bad namespace %q", a.ns)}
 		d.on = true
 		d.args = a
+		// TEST-ONLY ROUTE (debug builds, a driven instance, an environment variable):
+		// the HTML reader on, and the one hop replaced by drive_fake_html_hop, so the
+		// reader's pictures are taken with no network. The shipped table is unchanged.
+		if os.get_env("NEWTPAD_DRIVE_HTML_READER", context.temp_allocator) == "1" {
+			FILE_TYPES[.Html].reader = .Html
+			plat.g_http_hop = drive_fake_html_hop
+		}
 		for &f in d.args.files {f = strings.clone(plat.drive_full_path(f))}
 		d.session_dir = strings.clone(plat.drive_full_path(sd))
 		drive_dir := fmt.tprintf("%s\\drive", d.session_dir)
@@ -374,6 +382,27 @@ when NEWTPAD_TESTS {
 			return fmt.tprintf("--parent-pid %d is not a running process", a.parent_pid)
 		}
 		return ""
+	}
+
+	// The driven HTML reader's network: `img.example.com` answers every path with a
+	// fixture PNG; every other host fails as a refused connect. Recorded, like every
+	// other side channel. Nothing leaves the process.
+	@(private = "file")
+	DRIVE_FAKE_PNG := #load("../../tools/obsidian-ref/fixtures/img-small.png", []u8)
+
+	@(private = "file")
+	drive_fake_html_hop :: proc(r: plat.Http_Request, allocator: runtime.Allocator) -> plat.Http_Hop {
+		h := plat.Http_Hop {
+			res     = .Network,
+			peer_ok = true,
+		}
+		if r.host == "img.example.com" {
+			h.status, h.res = 200, .Ok
+			h.body = make([]u8, len(DRIVE_FAKE_PNG), allocator)
+			copy(h.body, DRIVE_FAKE_PNG)
+		}
+		plat.drive_event(.Network, "html_fake_hop", strings.concatenate({r.host, r.path}, context.temp_allocator), "fixture" if h.res == .Ok else "refused")
+		return h
 	}
 
 	// Spin (skip the idle wait) while a command is in flight.
@@ -1330,7 +1359,7 @@ when NEWTPAD_TESTS {
 	DRIVE_NOT_EXPOSED := [?][2]string {
 		{"settings.ctl[k] (clipped)", "a Settings control partly scrolled out of the sheet's body is not listed: the chrome pass has no scissor, so the sheet draws only controls wholly inside the body, and the hit-test reaches only those (ui.Sheet_Part.inside). Scroll first"},
 		{"preview text", "not clickable widgets: the preview's glyph rects are listed by the `preview` command (md_preview_dump, from md_pass's own placement), not here. Drag across md.pane"},
-		{"preview links", "md_preview_link_at is pixel->link only; no list of link rects is produced"},
+		{"preview links", "md_preview_link_at is pixel->link only; no list of link rects is produced (the HTML reader's placeholder actions are the exception: `preview.allow[k]`)"},
 		{"table.edge[c]", "the resize grab zone is a predicate (table_edge_at, +-4px around a boundary) with no rect; drag from a header boundary by coordinates"},
 		{"vscroll.*.track", "only the thumb is exposed: a track press jumps by vbar_grab_at, whose landing depends on the thumb, so the track has no single effect"},
 		{"menu.vbar", "a BAR dropdown never overflows a usable window; a context menu's bar (the column filter's, past MENU_MAX_ROWS values) is `ctxmenu.vbar`, menu_layout's thumb"},
@@ -1763,6 +1792,21 @@ when NEWTPAD_TESTS {
 			add(&out, "caret", g_drive_caret.x, g_drive_caret.y, max(g_drive_caret.w, 1), g_drive_caret.h, "caret")
 		}
 
+		if doc.md_mode != .Off && !doc.filter && !doc.table {
+			// The HTML reader's placeholder actions (spec §6.5): md_preview_links' own
+			// rectangles, each listed only if md_preview_allow_at -- the producer the
+			// hand cursor, the press and the release ask -- resolves its centre to it.
+			pd := md_pdoc(doc)
+			k := 0
+			for h in md_preview_links(rc.gfx, text, pd, px, W, H, app.settings.split_frac) {
+				if h.action == .None {continue}
+				r := h.rect
+				got, gok := md_preview_allow_at(rc.gfx, text, pd, px, W, H, app.settings.split_frac, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
+				if !gok || got.url != h.url {continue}
+				add(&out, fmt.tprintf("preview.allow[%d]", k), r.pos.x, r.pos.y, r.size.x, r.size.y, "html_allow" if h.action == .Allow else "html_retry", slot = k)
+				k += 1
+			}
+		}
 		if doc.md_mode != .Off {
 			if x0, x1, ytop, ybot, ok := md_pane_box(doc, W, H, app.settings.split_frac); ok {
 				add(&out, "md.pane", x0, ytop, x1 - x0, ybot - ytop, "preview")
