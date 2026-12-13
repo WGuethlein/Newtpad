@@ -1608,16 +1608,17 @@ menu_open_target :: proc(app: ^App, items: []Menu_Item, x, y: f32, tg: Menu_Targ
 	app.menu.rows = 0
 }
 
-// The editor's menu on a Markdown tab carries Markdown view ▸ (spec §6.5). The
-// callers name the plain tables; the variant is chosen here, by the target's
-// document, so the four opening sites cannot disagree about which tab is
-// Markdown.
+// The editor's menu on a Markdown or HTML tab carries Markdown view ▸ (spec
+// §6.5; the HTML reader's views are the Markdown views, HTML reader spec §2.3, and
+// the title stays "Markdown view", Q5). The callers name the plain tables; the
+// variant is chosen here, by the target's document's TYPE (an untitled buffer
+// gets the plain menu), so the four opening sites cannot disagree.
 @(private = "file")
 menu_ctx_variant :: proc(app: ^App, items: []Menu_Item, tg: Menu_Target) -> []Menu_Item {
 	if tg.surface != .Editor || len(items) == 0 {return items}
 	d: ^Document
 	for x in app.docs {if x != nil && x.gen == tg.doc_gen {d = x;break}}
-	if d == nil || d.kind != .Text || FILE_TYPES[doc_file_type(d)].reader != .Markdown {return items}
+	if d == nil || d.kind != .Text || FILE_TYPES[doc_file_type(d)].reader == .None {return items}
 	if raw_data(items) == raw_data(editor_ctx_items) {return editor_md_ctx_items}
 	if raw_data(items) == raw_data(editor_link_ctx_items) {return editor_md_link_ctx_items}
 	return items

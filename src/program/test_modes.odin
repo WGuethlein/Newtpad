@@ -59399,6 +59399,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "htmlswaptest" {
 			return mode_done("htmlswaptest", html_swap_test_run())
 		}
+		// T9: the reader as shipped -- the types, Write on open, the views and
+		// menus, html_default apart from md_default (N2), reload and type change, a
+		// restore in Read with its place, and the external-link icon.
+		if os.args[1] == "htmlviewtest" {
+			return mode_done("htmlviewtest", html_view_test_run())
+		}
 		if os.args[1] == "htmlperftest" {
 			return mode_done("htmlperftest", html_perf_test_run())
 		}

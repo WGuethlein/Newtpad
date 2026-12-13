@@ -370,7 +370,8 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 		doc,
 		Doc_View {
 			wrap = doc.wrap,
-			md_mode = a.settings.md_default,
+			// The reader's own family default (HTML reader spec §2.2).
+			md_mode = a.settings.html_default if doc_reader(doc) == .Html else a.settings.md_default,
 			table = a.settings.table_default,
 			table_header_mode = a.settings.table_header_mode,
 			// Per TYPE, learned by the toggle (fields.odin); doc_view_apply drops it

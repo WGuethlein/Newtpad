@@ -265,7 +265,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 	case .General:
 		sm_row(m, "Restore session", "Reopen your tabs when Newtpad starts, with text that is not saved.")
 		sm_part(m, .Restore_Session, {kind = .Switch, on = s.restore_session})
-		sm_row(m, "Remember last view", "When you change the view of a Markdown or CSV file, use that view for the next one.")
+		sm_row(m, "Remember last view", "When you change the view of a Markdown, HTML or CSV file, use that view for the next one.")
 		sm_part(m, .Remember_Views, {kind = .Switch, on = s.remember_views})
 		sm_row(m, "Markdown files open in", "Write shows the text. Read shows it formatted. Split shows both.")
 		sm_part(m, .Md_Default, {kind = .Segments, labels = SEG_MD[:]}, md_seg(s.md_default))
@@ -295,7 +295,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 			l3[0], l3[1], l3[2] = "Sans", "Serif", third
 			rl = l3
 		}
-		sm_row(m, "Reading font", "For Markdown in Read and Split views. Code stays fixed-width.")
+		sm_row(m, "Reading font", "For Markdown and HTML in Read and Split views. Code stays fixed-width.")
 		sm_part(m, .Reading_Font, {kind = .Segments, labels = rl}, rsel)
 		sm_row(m, "Zoom", "Ctrl + plus and Ctrl + minus also work anywhere.")
 		sm_part(m, .Zoom, {kind = .Stepper, labels = one(fmt.tprintf("%d%%", s.zoom_pct))}, lo = s.zoom_pct <= ZOOM_STEPS[0], hi = s.zoom_pct >= ZOOM_STEPS[len(ZOOM_STEPS) - 1])

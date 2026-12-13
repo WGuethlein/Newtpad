@@ -16,9 +16,11 @@
 //   htmlimagetest   (T5) images through H6: the image door, data: bytes jobs, the
 //                   reader's formats, the tiny-image drop, nothing remote fetched.
 //
-// The product ships dark: FILE_TYPES[.Html].reader is .None, and every mode checks
-// that before it turns the reader on for itself (and back off at the end). The
-// table is a mutable global; langs_write_row writes only the rows of language
+// The reader ships (T9, v0.134.0): FILE_TYPES[.Html].reader is .Html in the
+// product table, and every mode checks that first. Built dark until T9, each mode
+// turned the reader on for itself; ht_reader_on still puts the row's value back at
+// the end, so a mode that takes the reader OFF to test that side cannot leak it.
+// The table is a mutable global; langs_write_row writes only the rows of language
 // definitions, and Html is not one, and writes no `reader` field in any row.
 //
 // The dispatch arms are in test_modes.odin (modeguardtest and the sweep read them there).
@@ -45,10 +47,10 @@ when NEWTPAD_TESTS {
 		fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", label)
 	}
 
-	// The test-only route to the reader. Returns the row's value to put back.
+	// The reader as the product ships it. Returns the row's value to put back.
 	ht_reader_on :: proc(bad: ^int) -> Reader_Kind {
 		was := FILE_TYPES[.Html].reader
-		ht_chk(bad, was == .None, fmt.tprintf("the product ships dark: FILE_TYPES[.Html].reader is %v before the mode sets it", was))
+		ht_chk(bad, was == .Html, fmt.tprintf("the product ships the reader: FILE_TYPES[.Html].reader is %v", was))
 		FILE_TYPES[.Html].reader = .Html
 		return was
 	}
@@ -893,7 +895,6 @@ when NEWTPAD_TESTS {
 				ht_tab_close(tab)
 			}
 		}
-
 		fmt.println("-- what is never read: refused and remote sources, and a door that refuses --")
 		Case :: struct {
 			name, src, want: string,
@@ -1524,6 +1525,247 @@ when NEWTPAD_TESTS {
 			free_all(context.temp_allocator)
 		}
 		return bad
+	}
+
+	// --- htmlviewtest (T9, spec §8.2) -------------------------------------------------
+	//
+	// The reader as shipped: .html, .htm and .xhtml are in it; an HTML file opens in
+	// Write; Ctrl+M and View > Markdown view walk it as they walk a .md; the family
+	// default is the READER's (html_default and md_default learn and apply apart:
+	// review item N2); the menus offer the views; a reload keeps the tab's consent
+	// and a type change drops the view; a session restore of a large tab in Read
+	// keeps Read and its place.
+	//
+	// Sabotages: learn into md_default from an HTML tab (the N2 bug: a Read .html
+	// opens the next .md in Read); apply md_default to an HTML file; derive a
+	// restored tab's place from the prefix's md_top.
+
+	html_view_test_run :: proc() -> int {
+		bad := 0
+		if os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
+			fmt.println("htmlviewtest: FAIL -- refusing to run without NEWTPAD_SESSION_DIR")
+			os.exit(2)
+		}
+		was := ht_reader_on(&bad)
+		defer FILE_TYPES[.Html].reader = was
+		W, H :: 1200, 800
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, W, H, "htmlviewtest") {
+			ht_chk(&bad, false, "an offscreen device came up")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		place := Html_Place{&h.gfx, &h.text, 16, W, H, 0.5, false}
+		dir := ht_dir("htmlviewtest")
+		defer delete(dir)
+		files := make([dynamic]string)
+		defer {
+			for f in files {os.remove(f);delete(f)}
+			delete(files)
+			os.remove(dir)
+		}
+		put :: proc(files: ^[dynamic]string, dir, name, body: string) -> string {
+			p := fmt.aprintf("%s\\%s", dir, name)
+			_ = os.write_entire_file(p, transmute([]u8)body)
+			append(files, p)
+			return p
+		}
+		PAGE :: "<!doctype html><title>T</title><h1>Title</h1><p>Some <b>bold</b> text and a <a href=\"https://example.com/\">link</a>.</p>\n"
+		html1 := put(&files, dir, "one.html", PAGE)
+		html2 := put(&files, dir, "two.html", PAGE)
+		html3 := put(&files, dir, "three.htm", PAGE)
+		html4 := put(&files, dir, "four.xhtml", PAGE)
+		md1 := put(&files, dir, "one.md", "# Heading\n\nbody\n")
+		md2 := put(&files, dir, "two.md", "# Heading\n\nbody\n")
+		md3 := put(&files, dir, "three.md", "# Heading\n\nbody\n")
+		sniffed := put(&files, dir, "page.txt", "<!DOCTYPE html>\n<html><head><title>x</title></head><body><p>hello</p></body></html>\n")
+		txt := put(&files, dir, "plain.txt", "just text\n")
+		cycle := proc(a: ^App, h: ^Headless_Gpu) -> Md_Mode {
+			dummy: plat.Window
+			command_dispatch(.Toggle_Preview, {}, a, &dummy, &h.text, 10)
+			return app_active(a).md_mode
+		}
+
+		fmt.println("-- the types: .html, .htm and .xhtml are in the reader and open in Write --")
+		for p in ([]string{html1, html3, html4}) {
+			a: App
+			a.settings = settings_default()
+			a.settings.md_default = .Preview // the MARKDOWN family reads in Read
+			ok := app_open_path(&a, p)
+			d := app_active(&a)
+			ht_chk(&bad, ok && d != nil && doc_file_type(d) == .Html && doc_reader(d) == .Html && doc_can_markdown(d) && d.md_mode == .Off, fmt.tprintf("%s: Html, the HTML reader, the views offered, and it opens in Write with md_default at Read (%v, %v)", filepath_base(p), doc_reader(d), d.md_mode if d != nil else Md_Mode.Off))
+			app_destroy(&a)
+		}
+		{
+			a: App
+			a.settings = settings_default()
+			a.settings.html_default = .Preview
+			app_open_path(&a, sniffed)
+			d := app_active(&a)
+			ht_chk(&bad, d != nil && doc_file_type(d) == .Html && d.type_src == .Sniffed && doc_can_markdown(d) && d.md_mode == .Off, fmt.tprintf("a .txt that sniffs as HTML is Html and can enter the views, but a guess opens in Write (%v, %v, %v)", doc_file_type(d), d.type_src, d.md_mode))
+			app_open_path(&a, txt)
+			ht_chk(&bad, !doc_can_markdown(app_active(&a)), "a plain .txt cannot enter them")
+			app_destroy(&a)
+		}
+
+		fmt.println("-- Ctrl+M and View > Markdown view walk an HTML tab as they walk a .md --")
+		{
+			a: App
+			a.settings = settings_default()
+			a.settings.remember_views = false
+			app_open_path(&a, html1)
+			hs := [3]Md_Mode{cycle(&a, &h), cycle(&a, &h), cycle(&a, &h)}
+			app_open_path(&a, md1)
+			ms := [3]Md_Mode{cycle(&a, &h), cycle(&a, &h), cycle(&a, &h)}
+			ht_chk(&bad, hs == ms && hs == [3]Md_Mode{.Preview, .Split, .Off}, fmt.tprintf("Ctrl+M three times: Read, Split, Write on both (html %v, md %v)", hs, ms))
+			a.active = 0
+			d := app_active(&a)
+			dummy: plat.Window
+			for m in ([]Md_Mode{.Split, .Preview, .Off}) {
+				a.menu.ctx_payload = int(m)
+				command_dispatch(.Md_View_Set, {}, &a, &dummy, &h.text, 10)
+				ht_chk(&bad, d.md_mode == m, fmt.tprintf("View > Markdown view > %v sets it (%v)", m, d.md_mode))
+			}
+			// Into Read, and a frame: the preview is the shadow.
+			a.menu.ctx_payload = int(Md_Mode.Preview)
+			command_dispatch(.Md_View_Set, {}, &a, &dummy, &h.text, 10)
+			ht_frame(d, time.tick_now(), &place)
+			ht_chk(&bad, d.html != nil && d.html.shadow != nil && md_pdoc(d) == d.html.shadow, "in Read the preview draws the shadow")
+			// The editor's context menu carries Markdown view on it, as on a .md.
+			menu_open_target(&a, editor_ctx_items, 10, 10, menu_editor_target(d, 0))
+			ht_chk(&bad, raw_data(a.menu.ctx_items) == raw_data(editor_md_ctx_items), "the editor's menu on an HTML tab is the Markdown one (Markdown view ▸)")
+			app_open_path(&a, txt)
+			menu_open_target(&a, editor_ctx_items, 10, 10, menu_editor_target(app_active(&a), 0))
+			ht_chk(&bad, raw_data(a.menu.ctx_items) == raw_data(editor_ctx_items), "...and on a .txt the plain one")
+			menu_close(&a)
+			app_destroy(&a)
+		}
+
+		fmt.println("-- the family default is the reader's: html_default and md_default apart (N2) --")
+		{
+			a: App
+			a.settings = settings_default()
+			a.settings.remember_views = true
+			app_open_path(&a, html1)
+			cycle(&a, &h) // Write -> Read
+			ht_chk(&bad, a.settings.html_default == .Preview && a.settings.md_default == .Off, fmt.tprintf("Ctrl+M to Read on an .html teaches html_default (%v), not md_default (%v)", a.settings.html_default, a.settings.md_default))
+			disk := settings_load()
+			ht_chk(&bad, disk.html_default == .Preview && disk.md_default == .Off, fmt.tprintf("...and settings.txt says the same (html_default %v, md_default %v)", disk.html_default, disk.md_default))
+			app_open_path(&a, md1)
+			ht_chk(&bad, app_active(&a).md_mode == .Off, fmt.tprintf("the next .md opens in Write (%v)", app_active(&a).md_mode))
+			app_open_path(&a, html2)
+			ht_chk(&bad, app_active(&a).md_mode == .Preview, fmt.tprintf("the next .html opens in Read (%v)", app_active(&a).md_mode))
+			app_open_path(&a, md1)
+			cycle(&a, &h)
+			cycle(&a, &h) // the .md: Write -> Read -> Split
+			ht_chk(&bad, a.settings.md_default == .Split && a.settings.html_default == .Preview, fmt.tprintf("Ctrl+M on a .md teaches md_default (%v) and leaves html_default (%v)", a.settings.md_default, a.settings.html_default))
+			app_open_path(&a, md2)
+			md2_mode := app_active(&a).md_mode
+			app_open_path(&a, html3)
+			ht_chk(&bad, md2_mode == .Split && app_active(&a).md_mode == .Preview, fmt.tprintf("the next .md opens in Split (%v), the next .htm in Read (%v)", md2_mode, app_active(&a).md_mode))
+			app_destroy(&a)
+			reread := settings_load()
+			ht_chk(&bad, reread.html_default == .Preview && reread.md_default == .Split, "both survive a reload of settings.txt")
+		}
+		{
+			a: App
+			a.settings = settings_default()
+			a.settings.remember_views = false
+			app_open_path(&a, html1)
+			cycle(&a, &h)
+			ht_chk(&bad, a.settings.html_default == .Off, "with Remember last view off, the toggle teaches nothing")
+			app_destroy(&a)
+			b: App
+			b.settings = settings_default()
+			b.settings.remember_views = true
+			app_new_scratch(&b)
+			cycle(&b, &h)
+			app_open_path(&b, sniffed)
+			cycle(&b, &h)
+			ht_chk(&bad, b.settings.html_default == .Off && b.settings.md_default == .Off, fmt.tprintf("an untitled buffer and a sniffed page teach neither default (%v, %v)", b.settings.html_default, b.settings.md_default))
+			app_destroy(&b)
+		}
+		{
+			raw := "newtpad-settings 1\nmd_default 1\nhtml_default 99\n"
+			if p, pok := settings_path(); pok {
+				plat.file_write_atomic(p, transmute([]u8)string(raw))
+				s := settings_load()
+				ht_chk(&bad, s.html_default == .Off && s.md_default == Md_Mode(1), fmt.tprintf("an out-of-range html_default degrades to Write (%v)", s.html_default))
+				settings_save(settings_default())
+			}
+		}
+
+		fmt.println("-- a reload keeps the tab's consent; a type change drops the view --")
+		{
+			tab := new(Document)
+			if doc_open_into(tab, html1) {
+				tab.md_mode = .Preview
+				ht_frame(tab, time.tick_now(), &place)
+				html_allow(tab)
+				ok := doc_reload(tab)
+				ht_chk(&bad, ok && tab.html != nil && tab.html.remote_ok, "a reload of the file keeps \"Show all images\" for the tab")
+				doc_type_set(tab, .Plain, .User)
+				ht_chk(&bad, tab.html == nil && tab.md_mode == .Off, fmt.tprintf("Set File Type > Plain Text frees the view and leaves Read (%v)", tab.md_mode))
+				doc_close(tab)
+			} else {
+				ht_chk(&bad, false, "fixture: the page opens")
+			}
+			free(tab)
+		}
+
+		fmt.println("-- a session restore of a large tab in Read: Read, and its place --")
+		{
+			page := ht_page(400)
+			defer delete(page)
+			p := put(&files, dir, "large.html", page)
+			saved_top := -1
+			{
+				w: App
+				w.settings = settings_default()
+				app_open_path(&w, p)
+				d := app_active(&w)
+				d.md_mode = .Preview
+				t0 := time.tick_now()
+				ht_frame(d, t0, &place)
+				ht_job_wait(d)
+				ht_frame(d, ht_ms(t0, 1), &place)
+				c, cok := md_scroll_ctx(&h.gfx, &h.text, md_pdoc(d), 16, W, H, 0.5)
+				b := ht_block(d, "paragraph 350 ")
+				if cok && b > 0 {md_preview_scroll(d, &c, &h.text, {b, 0}, 20)}
+				saved_top = d.top
+				ht_chk(&bad, cok && saved_top == strings.index(page, "<p>paragraph 350 ") && saved_top > HTML_PREFIX, fmt.tprintf("fixture: Read scrolled to paragraph 350, past the 64 KB prefix (top %d)", saved_top))
+				ht_chk(&bad, session_save(&w), "the session saves")
+				app_destroy(&w)
+			}
+			r: App
+			r.settings = settings_default()
+			r.settings.html_default = .Off // the restore wins over the family default
+			ok := session_restore(&r)
+			t := app_active(&r)
+			ht_chk(&bad, ok && t != nil && t.md_mode == .Preview && t.top == saved_top, fmt.tprintf("the restore brings back Read and the top (%v, top %d)", t.md_mode if t != nil else Md_Mode.Off, t.top if t != nil else -1))
+			if t != nil && t.md_mode == .Preview {
+				t0 := time.tick_now()
+				ht_frame(t, t0, &place)
+				ht_job_wait(t)
+				ht_frame(t, ht_ms(t0, 1), &place)
+				b := ht_block(t, "paragraph 350 ")
+				got := t.html.shadow.md_top if t.html != nil && t.html.shadow != nil else Md_Anchor{}
+				ht_chk(&bad, t.html != nil && !t.html.partial && b > 0 && got.block == b, fmt.tprintf("the whole page lands at the restored place, paragraph 350 (%v, want block %d)", got, b))
+			}
+			app_destroy(&r)
+			empty: App
+			app_new_scratch(&empty)
+			session_save(&empty)
+			app_destroy(&empty)
+		}
+
+		return bad
+	}
+
+	@(private = "file")
+	filepath_base :: proc(p: string) -> string {
+		k := strings.last_index_byte(p, '\\')
+		return p[k + 1:] if k >= 0 else p
 	}
 
 	// --- T6: the worker path (htmlswaptest, htmlperftest) ----------------------------

@@ -1886,9 +1886,20 @@ md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 	// coming from the EXTENSION: doc_is_markdownish is true for an untitled
 	// buffer, so without this an untitled Ctrl+M would teach the family a
 	// default from a buffer that was never actually markdown.
-	if app.settings.remember_views && doc.type_src == .Extension && doc_is_markdownish(doc) {
-		app.settings.md_default = doc.md_mode
-		settings_save(app.settings)
+	//
+	// The family is the READER (HTML reader spec §2.2): an HTML file teaches
+	// html_default and a Markdown file md_default, so a .html left in Read does not
+	// open the next .md in Read, nor the reverse.
+	if app.settings.remember_views && doc.type_src == .Extension {
+		switch doc_reader(doc) {
+		case .Html:
+			app.settings.html_default = doc.md_mode
+			settings_save(app.settings)
+		case .Markdown:
+			app.settings.md_default = doc.md_mode
+			settings_save(app.settings)
+		case .None:
+		}
 	}
 }
 

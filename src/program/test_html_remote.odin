@@ -768,16 +768,26 @@ when NEWTPAD_TESTS {
 		html_net_clear() // the cases after this one start from empty caches
 	}
 
-	// The shipped table (no type has the HTML reader): every type, every view, the
-	// Setting at Load -- the worst case -- and a page of remote images. Nothing is
-	// queued, no worker starts, no hop.
+	// Every type, every view, and a page of remote images, twice. (1) The table with
+	// NO type in the HTML reader (the dark build's; test-only now) and the Setting
+	// at Load, the worst case: nothing is queued, no worker starts, no hop. (2) The
+	// shipped table (T9) and the default Ask: the Html views exist, and still
+	// nothing is queued, no worker starts, no hop.
 	@(private = "file")
 	hr_dark_product_cases :: proc(bad: ^int, h: ^Headless_Gpu) {
-		fmt.println("-- T8 ships dark: the product table starts no fetch, for any type --")
-		hr_chk(bad, FILE_TYPES[.Html].reader == .None, "FILE_TYPES[.Html].reader is None (the shipped table)")
+		fmt.println("-- no fetch without consent: a table with no reader at Load, and the shipped table at Ask --")
+		hr_chk(bad, FILE_TYPES[.Html].reader == .Html, "FILE_TYPES[.Html].reader is Html (the shipped table)")
+		hr_dark_pass(bad, h, .None, true)
+		hr_dark_pass(bad, h, .Html, false)
+	}
+
+	@(private = "file")
+	hr_dark_pass :: proc(bad: ^int, h: ^Headless_Gpu, reader: Reader_Kind, load: bool) {
+		FILE_TYPES[.Html].reader = reader
+		defer FILE_TYPES[.Html].reader = .Html
 		a: App
 		a.settings = settings_default()
-		a.settings.html_remote_images = true
+		a.settings.html_remote_images = load
 		q0, t0, h0 := html_net_queued, html_net_threads, hr_hops()
 		views := 0
 		for ft in File_Type {
@@ -796,7 +806,8 @@ when NEWTPAD_TESTS {
 			}
 		}
 		html_net_settle(100)
-		hr_chk(bad, views == 0 && html_net_queued == q0 && html_net_threads == t0 && hr_hops() == h0, fmt.tprintf("%d types x %d views: 0 reader views, 0 queued, 0 threads started, 0 hops (%d, %d, %d, %d)", len(File_Type), len(Md_Mode), views, html_net_queued - q0, html_net_threads - t0, hr_hops() - h0))
+		want_views := 0 if reader == .None else 2 // the Html type in Split and in Read
+		hr_chk(bad, views == want_views && html_net_queued == q0 && html_net_threads == t0 && hr_hops() == h0, fmt.tprintf("reader %v, Setting %s: %d types x %d views: %d reader views (want %d), 0 queued, 0 threads started, 0 hops (%d, %d, %d)", reader, "Load" if load else "Ask", len(File_Type), len(Md_Mode), views, want_views, html_net_queued - q0, html_net_threads - t0, hr_hops() - h0))
 		a.settings.html_remote_images = false
 		hr_frame(h, &a, nil)
 	}

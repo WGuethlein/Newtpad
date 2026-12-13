@@ -68,6 +68,7 @@ when NEWTPAD_TESTS {
 		{"table_header_mode", "set from the table's own header menu, per file shape"},
 		{"md_column", "set from the Read view's column control"},
 		{"field_wrap_types", "learned per file type from View > Wrap fields"},
+		{"html_default", "learned from the view of the last HTML file, under Remember last view (HTML reader Q1: no row)"},
 	}
 
 	// settings.txt as key -> value.
@@ -168,12 +169,13 @@ when NEWTPAD_TESTS {
 		defer app_destroy(&a)
 
 		// 0. "Images from the internet" (HTML reader T8) is shown only while a file
-		// type has the reader: dark until T9, so the product has no row that sets
-		// something nothing reads. The rest of the test runs with the reader on (the
-		// test-only route), so the row is checked like every other one.
+		// type has the reader, so the sheet never has a row that sets something
+		// nothing reads. The reader ships (T9): the row is there, and with the
+		// reader taken off the table (test only) it is gone.
 		{
 			was := FILE_TYPES[.Html].reader
-			st_chk(&bad, was == .None, fmt.tprintf("the product ships dark: FILE_TYPES[.Html].reader is %v", was))
+			st_chk(&bad, was == .Html, fmt.tprintf("the product ships the reader: FILE_TYPES[.Html].reader is %v", was))
+			FILE_TYPES[.Html].reader = .None
 			_, _, found := st_find_anywhere(&a, .Remote_Images)
 			st_chk(&bad, !found, "with no type in the HTML reader, the sheet has no \"Images from the internet\" row")
 			FILE_TYPES[.Html].reader = .Html
@@ -191,7 +193,7 @@ when NEWTPAD_TESTS {
 				a.sheet.section = {}
 			}
 		}
-		defer FILE_TYPES[.Html].reader = .None
+		defer FILE_TYPES[.Html].reader = .Html
 
 		// 1. Every key has a control, or a reason.
 		{
@@ -206,7 +208,7 @@ when NEWTPAD_TESTS {
 					fmt.printfln("  FAIL key %q has no control on the sheet and is not listed as file-only", k)
 				}
 			}
-			st_chk(&bad, missing == 0 && len(keys) == 23, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
+			st_chk(&bad, missing == 0 && len(keys) == 24, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
 			absent := 0
 			for kc in SHEET_KEY_CTL {
 				if _, _, ok := st_find_anywhere(&a, kc.ctl); !ok {

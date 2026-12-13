@@ -356,13 +356,12 @@ when NEWTPAD_TESTS {
 		if !plat.drive_enable(a.ns, a.hidden) {return fmt.tprintf("bad namespace %q", a.ns)}
 		d.on = true
 		d.args = a
-		// TEST-ONLY ROUTE (debug builds, a driven instance, an environment variable):
-		// the HTML reader on, and the one hop replaced by drive_fake_html_hop, so the
-		// reader's pictures are taken with no network. The shipped table is unchanged.
-		if os.get_env("NEWTPAD_DRIVE_HTML_READER", context.temp_allocator) == "1" {
-			FILE_TYPES[.Html].reader = .Html
-			plat.g_http_hop = drive_fake_html_hop
-		}
+		// A driven instance never reaches the network for an HTML page's images: the
+		// one hop is ALWAYS drive_fake_html_hop here (debug builds, a driven
+		// instance), whatever the test does with the placeholder. Since the reader
+		// shipped (T9) a driven .html opens in it like any other, so this is not
+		// behind the NEWTPAD_DRIVE_HTML_READER variable the dark build used.
+		plat.g_http_hop = drive_fake_html_hop
 		for &f in d.args.files {f = strings.clone(plat.drive_full_path(f))}
 		d.session_dir = strings.clone(plat.drive_full_path(sd))
 		drive_dir := fmt.tprintf("%s\\drive", d.session_dir)

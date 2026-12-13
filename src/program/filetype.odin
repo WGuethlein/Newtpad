@@ -141,8 +141,8 @@ Type_Info :: struct {
 	delim:           u8, // 0 = not delimited; else the grid's AND the lexer's delimiter
 	// Which reader the Ctrl+M views use: .None (no Split/Read), .Markdown, or .Html
 	// (the HTML reader, html_view.odin). Read through doc_reader, the one place that
-	// turns a type into a reader. The Html row stays .None until the reader ships
-	// (HTML reader spec §2.1, T9).
+	// turns a type into a reader. .html, .htm and .xhtml (the Html row) have the HTML
+	// reader since v0.134.0 (spec §2.1, T9).
 	reader:          Reader_Kind,
 	formatter:       Format_Kind, // .None: Format Document falls back to the first-byte sniff
 	sniffable:       bool, // content sniffing can produce it (asserted by filetypeseamtest)

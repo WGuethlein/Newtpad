@@ -9,10 +9,10 @@ the main loop gives it them. The read-only swallow (frame_preview_select) eats
 every press over the Read pane and zeroes the held button, so an action wired
 after it is never reached -- a test of the proc alone cannot see that.
 
-The reader is dark in the product: the instance turns it on through the
-test-only route NEWTPAD_DRIVE_HTML_READER=1 (drive.odin), which also replaces
-the one network hop with a fake that serves a fixture PNG for img.example.com
-and refuses every other host. Nothing leaves the process.
+The reader ships (T9), so the .html opens in it as it does for the user. A
+driven instance always replaces the one network hop with a fake (drive.odin)
+that serves a fixture PNG for img.example.com and refuses every other host.
+Nothing leaves the process.
 """
 
 import argparse
@@ -92,7 +92,6 @@ def main():
         print("  %-4s %s" % ("ok" if cond else "FAIL", label), flush=True)
         return cond
 
-    os.environ["NEWTPAD_DRIVE_HTML_READER"] = "1"
     tmp = tempfile.mkdtemp(prefix="htmlconsent-")
     path = os.path.join(tmp, "notes.html")
     with open(path, "w", newline="") as f:
