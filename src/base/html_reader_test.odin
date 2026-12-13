@@ -584,3 +584,36 @@ html_tag_names_packed :: proc(t: ^testing.T) {
 	testing.expect_value(t, html_tag_name(.Unknown), "")
 	testing.expect_value(t, html_tag_of("nosuchtag"), Html_Tag.Unknown)
 }
+
+// Found by htmlfuzztest (§8.4). Each case was run against the converter
+// before its fix and failed there.
+@(test)
+html_conv_fuzz_regressions :: proc(t: ^testing.T) {
+	// A code span of three or more backticks first on a line opened a fence.
+	expect_md(t, "<p><code>a``</code></p>", "\t``` a`` ```\n")
+	// ...and right after a list marker the tab moves the item's content column:
+	// the marker gets a line of its own.
+	expect_md(t, "<ul><li><code>a``</code> b</li></ul>", "- \n  \t``` a`` ``` b\n")
+	// An item whose first block is not a paragraph: `- ## h` and `- ***` are text.
+	expect_md(t, "<ul><li><h2>h</h2>x</li></ul>", "- \n  ## h\n\n  x\n")
+	expect_md(t, "<ul><li><hr>x</li></ul>", "- \n  ***\n\n  x\n")
+	// A link label holding a code span: both shared one buffer, and the code
+	// flush overwrote the label being written.
+	// The same link also split the paragraph in two at the code span.
+	expect_md(t, "<code>x<a href=y>lab</a></code>", "`x`[lab](nwt:0)\n")
+	// Two markers on one line (`- - ` is a rule), a quote after a task box.
+	expect_md(t, "<ul><li><ul><li></li></ul></li></ul>", "- \n  - \n")
+	expect_md(t, "<ul><li><input type=checkbox><blockquote>q</blockquote></li></ul>", "- [ ] \n  > q\n")
+	// One task box per item, and only before its text.
+	expect_md(t, "<ul><li><input type=checkbox><input type=checkbox checked>a</li></ul>", "- [ ] a\n")
+	// A quoted item's indent stays on its blank line.
+	expect_md(t, "<blockquote><ul><li><p>a</p><p>b</p></li></ul></blockquote>", "> - a\n>   \n>   b\n")
+	// A table inside a list or quote: its cells are blocks.
+	expect_md(t, "<blockquote><table><tr><th>a</th><th>b</th></tr></table></blockquote>", "> a\n>\n> b\n")
+	// A verbatim `\|` in a cell kept the row from splitting only with one more `\`.
+	expect_md(t, "<table><tr><th><code>a\\|b</code></th><th>c</th></tr></table>", "| `a\\\\\\|b` | c |\n| --- | --- |\n")
+	// An ordered marker has at most nine digits.
+	expect_md(t, "<ol start=999999999><li>a<li>b</ol>", "999999999. a\n\n999999999. b\n")
+	// Two code spans in a heading get a space, not a merged backtick run.
+	expect_md(t, "<h2><code>a</code><code>b</code></h2>", "## `a` `b`\n")
+}

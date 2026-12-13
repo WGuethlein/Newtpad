@@ -115,6 +115,7 @@ Html_Intent_Block :: struct {
 	depth:             u8, // list items enclosing it
 	quote:             u8, // blockquotes enclosing it
 	run_lo, run_hi:    u32, // into intent_runs
+	cell:              i32, // while its table is open: the cell it was born in (-1 none)
 }
 
 Html_Sty :: enum u8 {
@@ -492,6 +493,7 @@ Html_Em :: struct {
 	w:            Html_Stys, // toggles open in the shadow
 	last_code:    bool, // the last piece was a code span (two would merge)
 	label_space:  bool, // a space came before the open label's first byte
+	marker_line:  bool, // the open line holds a list item's marker
 	after_br:     bool, // the last piece was <br>: a following space is dropped
 	label:        [dynamic]u8,
 	code:         [dynamic]u8,
@@ -551,6 +553,7 @@ Html_Table :: struct {
 	has_block:  bool,
 	src:        int,
 	stack_base: int, // +1 index of the <table> entry
+	intent_lo:  int, // test builds: len(out.intent) at <table>
 }
 
 @(private = "file")
@@ -586,7 +589,8 @@ Html_Conv :: struct {
 	scratch:     [dynamic]u8,
 	scratch2:    [dynamic]u8,
 	scratch3:    [dynamic]u8, // a URL's lowercased host
-	flushbuf:    [dynamic]u8,
+	flushbuf:    [dynamic]u8, // a link label being written
+	flushcode:   [dynamic]u8, // a code span being written (its own: a label's flush can flush a code span)
 	skip_text:   bool, // inside a <title> that is not the page title
 	pre_any:     bool, // some text reached this <pre> (for the first-LF rule)
 	src:         int, // the current token's source offset
@@ -732,14 +736,26 @@ em_line_len :: #force_inline proc(em: ^Html_Em) -> int {return len(em.buf) - em.
 @(optimization_mode = "favor_size")
 em_open_line :: proc(em: ^Html_Em) {
 	em.line_start = len(em.buf)
+	em.marker_line = false
+	box := false
 	for k in 0 ..< em.ncont {
 		ct := &em.cont[k]
+		// Two markers on one line (`- - ` is a rule to the preview), or a quote
+		// after a task box (`- [ ] > q` is text): the line ends at the first
+		// marker and the rest go on the next.
+		if em.marker_line && (ct.first || (ct.quote && box)) {
+			buf_byte(em.buf, '\n')
+			em_open_line(em)
+			return
+		}
 		switch {
 		case ct.quote:
 			put(em.buf, "> ")
 		case ct.first:
+			box = ct.mlen >= 4 && ct.marker[ct.mlen - 2] == ']'
 			buf_str(em.buf, string(ct.marker[:ct.mlen]))
 			ct.first = false
+			em.marker_line = true
 		case:
 			for _ in 0 ..< ct.width {buf_byte(em.buf, ' ')}
 		}
@@ -762,24 +778,46 @@ em_end_line :: proc(em: ^Html_Em) {
 @(private = "file")
 @(optimization_mode = "favor_size")
 em_sep_line :: proc(em: ^Html_Em) {
-	start := len(em.buf)
+	// An item's indent after a quote's `>` stays: the preview ends a quoted
+	// item at a bare `>` line (`> - a` / `>` / `>   b` draws b outside the item).
+	keep := len(em.buf)
+	quoted := false
 	for k in 0 ..< em.ncont {
 		ct := &em.cont[k]
 		if ct.fresh {break}
-		if ct.quote {put(em.buf, "> ")} else {for _ in 0 ..< ct.width {buf_byte(em.buf, ' ')}}
+		if ct.quote {
+			put(em.buf, "> ")
+			quoted = true
+		} else {
+			for _ in 0 ..< ct.width {buf_byte(em.buf, ' ')}
+			if quoted {keep = len(em.buf)}
+		}
 	}
 	n := len(em.buf)
-	for n > start && em.buf[n - 1] == ' ' {n -= 1}
+	for n > keep && em.buf[n - 1] == ' ' {n -= 1}
 	resize(em.buf, n, loc = HTML_LOC)
 	buf_byte(em.buf, '\n')
 }
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-em_begin_block :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Blk, level := 0) {
+em_begin_block :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Blk, level := 0, inline_ok := false) {
 	em_end_block(c, em)
 	if em.has_blocks {em_sep_line(em)}
 	for k in 0 ..< em.ncont {em.cont[k].fresh = false}
+	// The preview reads only a paragraph on a list item's marker line: `- ## h`,
+	// `- ***` and `- ```` are text there (a fence even opens on the wrong line).
+	// Any other first block of an item goes on the line after a marker line of
+	// its own, as an item's later blocks do.
+	if kind != .Para && !inline_ok {
+		for k in 0 ..< em.ncont {
+			if em.cont[k].first {
+				em_open_line(em)
+				em_end_line(em)
+				break
+			}
+		}
+	}
 	em_open_line(em)
 	em.blk_start = em.line_start
 	em.blk = kind
@@ -815,7 +853,8 @@ em_begin_block :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Blk, level := 0) 
 		case .Raw:
 			ik = .Rule // refined by the caller (intent_kind)
 		}
-		append(&c.out.intent, Html_Intent_Block{kind = ik, level = u8(level), depth = u8(c.item_depth), quote = u8(c.quote_depth), run_lo = u32(len(c.out.intent_runs)), run_hi = u32(len(c.out.intent_runs))}, loc = HTML_LOC)
+		cell := i32(len(em.tbl.cells)) - 1 if em.tbl != nil else -1
+		append(&c.out.intent, Html_Intent_Block{kind = ik, level = u8(min(level, 255)), depth = u8(min(c.item_depth, 255)), quote = u8(min(c.quote_depth, 255)), run_lo = u32(len(c.out.intent_runs)), run_hi = u32(len(c.out.intent_runs)), cell = cell}, loc = HTML_LOC)
 	}
 }
 
@@ -850,6 +889,81 @@ when HTML_INTENT {
 		}
 		append(&o.intent_runs, Html_Intent_Run{lo = lo, hi = hi, style = st}, loc = HTML_LOC)
 		b.run_hi += 1
+	}
+	// </table>: the blocks born in the table's cells, put in the order the table
+	// is WRITTEN -- caption and fostered content first; then a layout table's
+	// cells as their own blocks, or ONE Table block holding a data table's cell
+	// runs row by row, the header row first, an image as its italic alt (§3.6).
+	@(private = "file")
+	intent_table :: proc(c: ^Html_Conv, t: ^Html_Table, nborn: int, layout: bool, head: int) {
+		o := c.out
+		born := make([]Html_Intent_Block, nborn)
+		defer delete(born)
+		copy(born, o.intent[t.intent_lo:])
+		resize(&o.intent, t.intent_lo)
+		pcell := i32(len(c.tables[c.tdepth - 1].cells)) - 1 if c.tdepth > 0 else -1
+		// Cells are born in order, so born[first[ci]:first[ci + 1]] is cell ci's.
+		first := make([]int, len(t.cells) + 1)
+		defer delete(first)
+		k := 0
+		for ci in 0 ..= len(t.cells) {
+			for k < nborn && int(born[k].cell) < ci {k += 1}
+			first[ci] = k
+		}
+		for j in 0 ..< first[0] {append(&o.intent, born[j])} // none expected
+		for pass in 0 ..< 2 {
+			for cl, ci in t.cells {
+				if (cl.row < 0) != (pass == 0) {continue}
+				if pass == 1 && !layout {break}
+				for j in first[ci] ..< first[ci + 1] {
+					b := born[j]
+					b.cell = pcell
+					append(&o.intent, b)
+				}
+			}
+		}
+		if layout || head < 0 {return}
+		blk := Html_Intent_Block{kind = .Table, depth = u8(min(c.item_depth, 255)), quote = u8(min(c.quote_depth, 255)), cell = pcell, run_lo = u32(len(o.intent_runs))}
+		for ri := -1; ri < len(t.rows); ri += 1 {
+			r := head if ri < 0 else ri
+			if ri >= 0 && (ri == head || t.rows[ri].count == 0) {continue}
+			left := int(t.rows[r].count)
+			for ci := int(t.rows[r].first); ci < len(t.cells) && left > 0; ci += 1 {
+				if int(t.cells[ci].row) != r {continue}
+				left -= 1
+				for j in first[ci] ..< first[ci + 1] {
+					b := born[j]
+					for x in b.run_lo ..< b.run_hi {
+						run := o.intent_runs[x]
+						if b.kind == .Image {run.style = {.Ital}}
+						// A verbatim `\|` in a cell reads `\\|` (write_row keeps the
+						// row from splitting there).
+						if run.style & {.Code, .Link} != {} {
+							bs, need := 0, false
+							for i in run.lo ..< run.hi {
+								ch := o.intent_text[i]
+								if ch == '|' && bs % 2 == 1 {need = true}
+								bs = bs + 1 if ch == '\\' else 0
+							}
+							if need {
+								lo := u32(len(o.intent_text))
+								bs = 0
+								for i in run.lo ..< run.hi {
+									ch := o.intent_text[i]
+									if ch == '|' && bs % 2 == 1 {append(&o.intent_text, '\\')}
+									append(&o.intent_text, ch)
+									bs = bs + 1 if ch == '\\' else 0
+								}
+								run.lo, run.hi = lo, u32(len(o.intent_text))
+							}
+						}
+						append(&o.intent_runs, run)
+					}
+				}
+			}
+		}
+		blk.run_hi = u32(len(o.intent_runs))
+		append(&o.intent, blk)
 	}
 }
 
@@ -925,14 +1039,23 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 	space := em.space && em.line_content && !em.after_br
 	em.space = false
 	em.after_br = kind == .Raw
-	if em.blk != .Heading && em.line_content && (em_line_len(em) + n + 48 > HTML_MD_LINE || (kind == .Code && em.last_code && !space)) {
+	// A soft break draws as a space. At a pending space it costs nothing, so it
+	// comes early; with none (a word longer than the line, two code spans that
+	// would merge) the reader sees a space the source did not have (§3.5).
+	if em.blk != .Heading && em.line_content && (em_line_len(em) + n + (448 if space else 48) > HTML_MD_LINE || (kind == .Code && em.last_code && !space)) {
+		when HTML_INTENT {intent_run(c, " ", {})}
 		em_soft_break(c, em)
 		space = false
+	} else if kind == .Code && em.last_code && !space {
+		space = true // a heading has one line: two code spans that would merge get a space
 	}
+	at_start := !em.line_content
+	n0 := len(em.buf)
 	em_close(em, want)
 	if space {buf_byte(em.buf, ' ')}
 	space_st := em.w
 	em_open(em, want)
+	at_start = at_start && len(em.buf) == n0
 	st := want
 	switch kind {
 	case .Text:
@@ -962,6 +1085,17 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 		}
 		k += 1
 		pad := s[0] == '`' || s[len(s) - 1] == '`'
+		// Three backticks first on a line open a fence in the preview; a tab
+		// before them does not count as indent there, and is not drawn. Not
+		// after a list marker, where a tab moves the item's content column:
+		// there the marker gets a line of its own first.
+		if at_start && k >= 3 && em.blk != .Heading {
+			if em.marker_line {
+				em_end_line(em)
+				em_open_line(em)
+			}
+			buf_byte(em.buf, '\t')
+		}
 		for _ in 0 ..< k {buf_byte(em.buf, '`')}
 		if pad {buf_byte(em.buf, ' ')}
 		put_raw_pipe(em, s)
@@ -998,9 +1132,13 @@ put_raw_pipe :: proc(em: ^Html_Em, s: string) {
 @(optimization_mode = "favor_size")
 em_flush_label :: proc(c: ^Html_Conv, em: ^Html_Em) {
 	if len(em.label) == 0 {return}
+	// Both pending: a link inside a code span (a code span inside a label is
+	// label text), so the code came first. Flushed here, in the same block; else
+	// the label's em_piece begins a block, ending the one the code would begin.
 	clear(&c.flushbuf)
 	buf_str(&c.flushbuf, string(em.label[:]))
 	clear(&em.label)
+	if len(em.code) > 0 {em_flush_code(c, em)}
 	if em.label_space {em.space = true}
 	em.label_space = false
 	em_piece(c, em, .Link, string(c.flushbuf[:]))
@@ -1010,10 +1148,10 @@ em_flush_label :: proc(c: ^Html_Conv, em: ^Html_Em) {
 @(optimization_mode = "favor_size")
 em_flush_code :: proc(c: ^Html_Conv, em: ^Html_Em) {
 	if len(em.code) == 0 {return}
-	clear(&c.flushbuf)
-	buf_str(&c.flushbuf, string(em.code[:]))
+	clear(&c.flushcode)
+	buf_str(&c.flushcode, string(em.code[:]))
 	clear(&em.code)
-	em_piece(c, em, .Code, string(c.flushbuf[:]))
+	em_piece(c, em, .Code, string(c.flushcode[:]))
 }
 
 // One word of collapsed text (no whitespace in it), routed to the open link's
@@ -1107,7 +1245,8 @@ em_pop_cont :: proc(c: ^Html_Conv, em: ^Html_Em) {
 	if em.ncont == 0 {return}
 	if ct := &em.cont[em.ncont - 1]; ct.first {
 		// An empty item still shows its marker.
-		em_begin_block(c, em, .Raw)
+		em_begin_block(c, em, .Raw, 0, true)
+		when HTML_INTENT {intent_kind(c, .Para)}
 		em.line_content = true
 		em_end_block(c, em)
 	}
@@ -1406,6 +1545,7 @@ table_start :: proc(c: ^Html_Conv) {
 	t.stack_base = c.depth
 	t.em.buf = &t.buf
 	t.em.tbl = t
+	when HTML_INTENT {t.intent_lo = len(c.out.intent)}
 	c.tdepth += 1
 }
 
@@ -1438,9 +1578,13 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 		t.in_cell = false
 	}
 	c.tdepth -= 1
+	nborn := 0
+	when HTML_INTENT {nborn = len(c.out.intent) - t.intent_lo}
 	parent := cur_em(c)
 	ncols := 0
-	layout := t.has_block
+	// The preview draws a pipe table only outside lists and quotes: inside one
+	// its rows are text, so the cells are written as blocks there.
+	layout := t.has_block || parent.ncont + parent.base_depth > 0
 	for row in t.rows {
 		ncols = max(ncols, int(row.count))
 		w := 2
@@ -1453,6 +1597,11 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 		if w > HTML_ROW_CAP {layout = true}
 	}
 	ncols = min(ncols, HTML_MAX_COLS)
+	head := -1
+	for row, ri in t.rows {if row.head && row.count > 0 {head = ri;break}}
+	if head < 0 {for row, ri in t.rows {if row.all_th && row.count > 0 {head = ri;break}}}
+	if head < 0 {for row, ri in t.rows {if row.count > 0 {head = ri;break}}}
+	defer {when HTML_INTENT {intent_table(c, t, nborn, layout || ncols == 0, head)}}
 	// Caption and fostered content first, as blocks.
 	for cl, ci in t.cells {if cl.row < 0 {copy_blocks(c, parent, t, ci)}}
 	defer clear(&t.marks)
@@ -1461,16 +1610,11 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 		for cl, ci in t.cells {if cl.row >= 0 {copy_blocks(c, parent, t, ci)}}
 		return
 	}
-	head := -1
-	for row, ri in t.rows {if row.head && row.count > 0 {head = ri;break}}
-	if head < 0 {for row, ri in t.rows {if row.all_th && row.count > 0 {head = ri;break}}}
-	if head < 0 {for row, ri in t.rows {if row.count > 0 {head = ri;break}}}
 	saved_src := c.src
 	c.src = t.src
 	em_begin_block(c, parent, .Raw)
 	c.src = saved_src
 	block_start := parent.blk_start
-	when HTML_INTENT {intent_kind(c, .Table)}
 	write_row(c, parent, t, head, ncols)
 	// The delimiter row, aligned by the header's cells.
 	em_end_line(parent)
@@ -1537,6 +1681,11 @@ write_row :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, r, ncols: int) {
 				i = j
 				continue
 			case 0x02:
+				// A row splits at a `|` after an even run of backslashes: `a\|`
+				// verbatim would read `\\` then a bare `|`.
+				n := 0
+				for n < len(em.buf) && em.buf[len(em.buf) - 1 - n] == '\\' {n += 1}
+				if n % 2 == 1 {buf_byte(em.buf, '\\')}
 				put(em.buf, "\\|")
 			case 0x03:
 			case 0x04:
@@ -1574,9 +1723,12 @@ copy_blocks :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, ci: int) {
 	}
 	saved := c.src
 	c.src = int(cl.src)
-	em_begin_block(c, em, .Raw)
+	// Text is escaped, so only a block's own syntax starts a cell's first line
+	// with one of these: such a cell cannot sit on a list item's marker line.
+	f := s[0]
+	para := !(f == '#' || f == '`' || f == '|' || f == '!' || f == '>' || f == '*' || f == '-' || f == '~' || f == ' ' || f == 0x03 || (f >= '0' && f <= '9'))
+	em_begin_block(c, em, .Raw, 0, para)
 	c.src = saved
-	when HTML_INTENT {intent_kind(c, .Para)}
 	fence_off, fence_end := -1, -1
 	fence_mark: Html_Mark
 	i := 0
@@ -2140,7 +2292,9 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 		em := cur_em(c)
 		if len(tok.attrs[.Type]) == 8 && lower_prefix(tok.attrs[.Type], "checkbox") && em.ncont > 0 && em.blk == .None {
 			ct := &em.cont[em.ncont - 1]
-			if !ct.quote && ct.first && int(ct.mlen) + 4 <= len(ct.marker) {
+			// One box per item, and only before its text: a box after text, or a
+			// second box, is not the item's task state (the preview draws it as text).
+			if !ct.quote && ct.first && int(ct.mlen) + 4 <= len(ct.marker) && ct.marker[ct.mlen - 2] != ']' && len(em.code) == 0 && len(em.label) == 0 {
 				copy(ct.marker[ct.mlen:], "[x] " if .Checked in tok.has else "[ ] ")
 				ct.mlen += 4
 			}
@@ -2210,7 +2364,7 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 		n := 2
 		if c.list_top > 0 && c.stack[c.list_top - 1].ordered {
 			l := &c.stack[c.list_top - 1]
-			n = itoa(mk[:], int(l.num))
+			n = itoa(mk[:], min(int(l.num), 999_999_999)) // a marker has at most nine digits
 			mk[n] = '.'
 			mk[n + 1] = ' '
 			n += 2
@@ -2324,7 +2478,10 @@ out_bytes :: proc(c: ^Html_Conv) -> int {
 notice :: proc(c: ^Html_Conv, text: string) {
 	em := &c.em
 	em_begin_block(c, em, .Para)
-	when HTML_INTENT {intent_kind(c, .Notice)}
+	when HTML_INTENT {
+		intent_kind(c, .Notice)
+		intent_run(c, text, {})
+	}
 	put_esc(em.buf, text)
 	em.line_content = true
 	em_end_block(c, em)
@@ -2362,6 +2519,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		dyn_free(&c.scratch2)
 		dyn_free(&c.scratch3)
 		dyn_free(&c.flushbuf)
+		dyn_free(&c.flushcode)
 		free(c, loc = HTML_LOC)
 	}
 	c.out = out
@@ -2436,10 +2594,11 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 	if len(t) > 0 && !out.scripted_empty && !(c.first_head && string(c.first_text[:]) == t) {
 		clear(&c.scratch)
 		buf_str(&c.scratch, "# ")
-		for i := 0; i < len(t) && len(c.scratch) < HTML_MD_HEADING; {
-			_, sz := utf8.decode_rune(transmute([]u8)t[i:])
-			put_esc(&c.scratch, t[i:i + sz])
-			i += sz
+		held := 0
+		for held < len(t) && len(c.scratch) < HTML_MD_HEADING {
+			_, sz := utf8.decode_rune(transmute([]u8)t[held:])
+			put_esc(&c.scratch, t[held:held + sz])
+			held += sz
 		}
 		buf_str(&c.scratch, "\n\n" if body || len(out.md) > 0 else "\n")
 		bias := len(c.scratch)
@@ -2454,7 +2613,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		when HTML_INTENT {
 			inject_at(&out.intent, 0, Html_Intent_Block{kind = .Heading, level = 1, run_lo = u32(len(out.intent_runs)), run_hi = u32(len(out.intent_runs) + 1)}, loc = HTML_LOC)
 			lo := u32(len(out.intent_text))
-			append(&out.intent_text, t, loc = HTML_LOC)
+			append(&out.intent_text, t[:held], loc = HTML_LOC)
 			append(&out.intent_runs, Html_Intent_Run{lo = lo, hi = u32(len(out.intent_text))}, loc = HTML_LOC)
 		}
 	}
