@@ -68,6 +68,7 @@ when NEWTPAD_TESTS {
 		{"table_header_mode", "set from the table's own header menu, per file shape"},
 		{"md_column", "set from the Read view's column control"},
 		{"field_wrap_types", "learned per file type from View > Wrap fields"},
+		{"trusted_servers", "added by the network link question's Always open; Advanced lists it with a Remove per row (trustedtest)"},
 		{"html_default", "learned from the view of the last HTML file, under Remember last view (HTML reader Q1: no row)"},
 	}
 
@@ -208,7 +209,7 @@ when NEWTPAD_TESTS {
 					fmt.printfln("  FAIL key %q has no control on the sheet and is not listed as file-only", k)
 				}
 			}
-			st_chk(&bad, missing == 0 && len(keys) == 24, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
+			st_chk(&bad, missing == 0 && len(keys) == 25, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
 			absent := 0
 			for kc in SHEET_KEY_CTL {
 				if _, _, ok := st_find_anywhere(&a, kc.ctl); !ok {

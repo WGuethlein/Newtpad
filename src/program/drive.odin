@@ -409,13 +409,13 @@ when NEWTPAD_TESTS {
 		return h
 	}
 
-	// The driven share: any path on a server under `.test` answers with the fixture
+	// The driven share: any file on a server under `.test` answers with the fixture
 	// PNG; anything else is "not there". Recorded as a network event, so a test
 	// counts what reached the share. Called on the network image worker.
 	drive_fake_share :: proc(path: string) -> (data: []u8, ok: bool) {
 		buf: [plat.SERVER_BUF]u8
 		host, _ := plat.path_net_server(path, buf[:])
-		if strings.has_suffix(host, ".test") && strings.has_suffix(path, ".png") {
+		if strings.has_suffix(host, ".test") {
 			data = make([]u8, len(DRIVE_FAKE_PNG))
 			copy(data, DRIVE_FAKE_PNG)
 			ok = true

@@ -56,14 +56,15 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	TT_SLOW :: 1500 * time.Millisecond
 
-	// The fake share: a PNG for any `.png` on a `.test` or `.invalid` server; `slow.` sleeps first;
+	// The fake share: a PNG for any file on a `.test` or `.invalid` server; `slow.` sleeps first;
 	// anything else is not there. Runs on the network worker.
 	@(private = "file")
 	tt_share :: proc(path: string) -> (data: []u8, ok: bool) {
 		buf: [plat.SERVER_BUF]u8
 		host, _ := plat.path_net_server(path, buf[:])
 		if strings.has_prefix(host, "slow.") {time.sleep(TT_SLOW)}
-		if (strings.has_suffix(host, ".test") || strings.has_suffix(host, ".invalid")) && strings.has_suffix(path, ".png") && !strings.contains(path, "absent") {
+		absent := strings.contains(path, "absent")
+		if (strings.has_suffix(host, ".test") || strings.has_suffix(host, ".invalid")) && !absent {
 			data = make([]u8, len(TT_PNG))
 			copy(data, TT_PNG)
 			ok = true
