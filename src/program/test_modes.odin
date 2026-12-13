@@ -4762,7 +4762,9 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, strings.count(src_main, "filter_press_route(") == 1 && strings.count(src_main, "frame_filter_select(") == 1, "the loop routes the filter press through filter_press_route and frame_filter_select, once each")
 		// ...and, since Hearth batch 2, the chrome field latch (a drag-select in the
 		// find or palette field must not also drag-select the document).
-		li_chk(&bad, strings.contains(src_main, "!doc.md_sel_drag && !doc.fsel.drag && g_field_drag == .None {"), "the editor's drag branch excludes the filter latch and the field latch")
+		// (The preview latch is read through md_pdoc since the HTML reader, T3.)
+		// (And, since T8, the HTML reader's placeholder-action latch.)
+		li_chk(&bad, strings.contains(src_main, "!md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None && !g_html_act.on {"), "the editor's drag branch excludes the filter latch, the field latch and the placeholder action's latch")
 		li_chk(&bad, strings.contains(#load("app.odin", string), "prev.fsel.drag"), "app_activate drops the filter latch on the tab it leaves")
 		mode_done("filterseldragtest", bad)
 	}
@@ -20731,7 +20733,7 @@ when NEWTPAD_TESTS {
 		}
 		if (hn > 0) != (tn > 0) {append(&why, fmt.tprintf("highlight_row_spans coloured %d spans where the type's lexer finds %d tokens", hn, tn))}
 		if doc_can_table(d) != (info.delim != 0 || untitled) {append(&why, fmt.tprintf("doc_can_table %v", doc_can_table(d)))}
-		if doc_can_markdown(d) != (info.markdown || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
+		if doc_can_markdown(d) != (info.reader != .None || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
 		// The palette offers Table View exactly when the gate is open.
 		palette_open(a)
 		append(&a.palette.query, '>')
@@ -30835,7 +30837,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					pm_chk(&bad, copy_row.cmd == .Copy, "the first row is Copy")
 					// The row reads the menu's TARGET (what was right-clicked), so each
 					// probe captures the selection the way the right press does.
-					cap :: proc(a: ^App, d: ^Document) {a.menu.target = {surface = .Preview, doc_gen = d.gen, epoch = d.offset_epoch, v = Preview_Target{d.md_sel_a, d.md_sel_b, d.md_sel_on}}}
+					cap :: proc(a: ^App, d: ^Document) {a.menu.target = {surface = .Preview, doc_gen = d.gen, epoch = d.offset_epoch, v = Preview_Target{d.md_sel_a, d.md_sel_b, d.md_sel_on, html_gen(d)}}}
 					d.md_sel_on = false
 					cap(&a, d)
 					off := copy_row.enabled != nil && copy_row.enabled(&a)
@@ -55190,7 +55192,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// is still asserted, because it is still what the preview depends on.
 			md_ok := true
 			for info in FILE_TYPES {
-				if info.markdown && info.lexer != base.lex_markdown {md_ok = false}
+				if info.reader == .Markdown && info.lexer != base.lex_markdown {md_ok = false}
 			}
 			if !md_ok {fail = true}
 			fmt.printfln("  %-6s every markdown FILE_TYPES row lexes with base.lex_markdown", "ok" if md_ok else "FAIL")
@@ -59364,6 +59366,57 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "mdseldragtest" {
 			md_sel_drag_test_run()
 			return true
+		}
+
+		// The HTML reader, T3 (test_html.odin): one-argument, sweepable. The shadow
+		// Document's lifetime, the sync through the source map, and the shadow as
+		// the preview draws it. Each turns the dark reader on for itself.
+		if os.args[1] == "htmlshadowtest" {
+			return mode_done("htmlshadowtest", html_shadow_test_run())
+		}
+		if os.args[1] == "htmlsynctest" {
+			return mode_done("htmlsynctest", html_sync_test_run())
+		}
+		if os.args[1] == "htmlreadertest" {
+			return mode_done("htmlreadertest", html_reader_test_run())
+		}
+		// T4: generated and damaged documents, the preview against the converter's
+		// intent stream (fixed seed), then the hostile corpus.
+		if os.args[1] == "htmlfuzztest" {
+			return mode_done("htmlfuzztest", html_fuzz_test_run())
+		}
+		// T5: links and anchors through H5, the read-only rule (H7); images through
+		// H6 and the image door, the reader's formats, no read outside the mode's folder.
+		if os.args[1] == "htmllinktest" {
+			return mode_done("htmllinktest", html_link_test_run())
+		}
+		if os.args[1] == "htmlimagetest" {
+			return mode_done("htmlimagetest", html_image_test_run())
+		}
+		// T6: the worker path -- the first-open prefix, the debounce, the cancel, the
+		// swap's rules (drag, menu gen, place), the session restore, the lifetime with
+		// a job in flight; and its budgets (timings gated in an optimized build).
+		if os.args[1] == "htmlswaptest" {
+			return mode_done("htmlswaptest", html_swap_test_run())
+		}
+		// T9: the reader as shipped -- the types, Write on open, the views and
+		// menus, html_default apart from md_default (N2), reload and type change, a
+		// restore in Read with its place, and the external-link icon.
+		if os.args[1] == "htmlviewtest" {
+			return mode_done("htmlviewtest", html_view_test_run())
+		}
+		if os.args[1] == "htmlperftest" {
+			return mode_done("htmlperftest", html_perf_test_run())
+		}
+		// T7: the remote-image fetch layer (test_html_remote.odin). One hop faked,
+		// the policy real; the few real sockets are a listener on 127.0.0.1 only.
+		if os.args[1] == "htmlremotetest" {
+			return mode_done("htmlremotetest", html_remote_test_run())
+		}
+		// T8: the placeholder's action is clicked where it is drawn, and the gesture
+		// that does it (test_html_remote.odin). No fetch.
+		if os.args[1] == "htmlplaceholdertest" {
+			return mode_done("htmlplaceholdertest", html_placeholder_test_run())
 		}
 
 		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's

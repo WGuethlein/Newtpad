@@ -43,6 +43,7 @@ when NEWTPAD_TESTS {
 		{"remember_views", .Remember_Views},
 		{"md_default", .Md_Default},
 		{"table_default", .Table_Default},
+		{"html_remote_images", .Remote_Images},
 		{"theme_name", .Theme},
 		{"theme_name", .More_Themes},
 		{"menu_bar_row", .Menu_Bar},
@@ -67,6 +68,7 @@ when NEWTPAD_TESTS {
 		{"table_header_mode", "set from the table's own header menu, per file shape"},
 		{"md_column", "set from the Read view's column control"},
 		{"field_wrap_types", "learned per file type from View > Wrap fields"},
+		{"html_default", "learned from the view of the last HTML file, under Remember last view (HTML reader Q1: no row)"},
 	}
 
 	// settings.txt as key -> value.
@@ -166,6 +168,33 @@ when NEWTPAD_TESTS {
 		a.settings = settings_default()
 		defer app_destroy(&a)
 
+		// 0. "Images from the internet" (HTML reader T8) is shown only while a file
+		// type has the reader, so the sheet never has a row that sets something
+		// nothing reads. The reader ships (T9): the row is there, and with the
+		// reader taken off the table (test only) it is gone.
+		{
+			was := FILE_TYPES[.Html].reader
+			st_chk(&bad, was == .Html, fmt.tprintf("the product ships the reader: FILE_TYPES[.Html].reader is %v", was))
+			FILE_TYPES[.Html].reader = .None
+			_, _, found := st_find_anywhere(&a, .Remote_Images)
+			st_chk(&bad, !found, "with no type in the HTML reader, the sheet has no \"Images from the internet\" row")
+			FILE_TYPES[.Html].reader = .Html
+			sec, _, on := st_find_anywhere(&a, .Remote_Images)
+			st_chk(&bad, on && sec == .General, fmt.tprintf("with the reader on, the row is in General (%v %v)", on, sec))
+			if on && sec == .General {
+				a.sheet.section = .General
+				m: Sheet_Model
+				sheet_model(&a, &m)
+				r, k := sheet_find(&m, .Remote_Images)
+				row := m.rows[r]
+				p := row.parts[k]
+				ok := row.label == "Images from the internet" && row.desc == "For HTML files in Read and Split. Ask shows a box you click to load them. The sites can see that you opened the file." && len(p.labels) == 2 && p.labels[0] == "Ask" && p.labels[1] == "Load" && m.sel[r][k] == 0
+				st_chk(&bad, ok, fmt.tprintf("its title, description and segments are the spec's (§2.4), Ask picked by default (%q / %v / sel %d)", row.label, p.labels, m.sel[r][k]))
+				a.sheet.section = {}
+			}
+		}
+		defer FILE_TYPES[.Html].reader = .Html
+
 		// 1. Every key has a control, or a reason.
 		{
 			keys := st_kv(settings_serialize(settings_default()))
@@ -179,7 +208,7 @@ when NEWTPAD_TESTS {
 					fmt.printfln("  FAIL key %q has no control on the sheet and is not listed as file-only", k)
 				}
 			}
-			st_chk(&bad, missing == 0 && len(keys) == 22, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
+			st_chk(&bad, missing == 0 && len(keys) == 24, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
 			absent := 0
 			for kc in SHEET_KEY_CTL {
 				if _, _, ok := st_find_anywhere(&a, kc.ctl); !ok {
@@ -656,6 +685,11 @@ when NEWTPAD_TESTS {
 
 	sheet_test :: proc() -> (bad: int) {
 		font_choices_refresh()
+		// The HTML reader on (the test-only route), so its "Images from the internet"
+		// row is in the seam and gets a real press like every other control.
+		html_was := FILE_TYPES[.Html].reader
+		FILE_TYPES[.Html].reader = .Html
+		defer FILE_TYPES[.Html].reader = html_was
 		// --- 1. the seam -----------------------------------------------------------
 		{
 			fmt.println("-- the seam: drawn == clickable, 4 DPIs x 3 sizes, every page, 3 scrolls --")

@@ -27,6 +27,7 @@ package main
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import base "src:base"
 import plat "src:platform"
 
 MD_IMG_DECODE_CAP :: 64 * 1024 * 1024 // one image, decoded: 4096 x 4096 RGBA
@@ -56,9 +57,16 @@ Md_Img :: struct {
 	used:  u64, // g_md_img_tick when last drawn or laid out
 }
 
+// A job reads a FILE (path, as the Markdown preview always has) or decodes BYTES
+// it carries (the HTML reader's `data:` payload, still encoded: the worker decodes
+// it). `formats` is the decode's container allowlist; zero for Markdown.
 @(private = "file")
 Md_Img_Job :: struct {
-	key: string, // OWNED by the job until posted back
+	key:     string, // OWNED by the job until posted back
+	path:    string, // OWNED: the file to read; "" for a bytes job
+	data:    string, // OWNED: a `data:` url; "" for a file job
+	raw:     []u8, // OWNED: downloaded bytes (the HTML reader's remote image), still encoded
+	formats: plat.Image_Formats,
 }
 
 @(private = "file")
@@ -93,6 +101,8 @@ when NEWTPAD_TESTS {
 	// even with the door in md_img_request sabotaged. Empty outside that test.
 	md_img_test_root: string
 	md_img_test_foreign: int // atomic: written on the worker thread
+	md_img_test_decodes: int // atomic: image_decode calls (htmlshadowtest: a shadow swap decodes nothing)
+	md_img_test_reads: int // atomic: files the worker read (htmlimagetest: a data: image reads none)
 }
 
 @(private = "file")
@@ -108,27 +118,44 @@ md_img_worker :: proc(_: ^thread.Thread) {
 		sync.mutex_unlock(&g_md_img_q.mu)
 
 		res := Md_Img_Result{key = job.key, state = .Failed}
-		read := true
-		when NEWTPAD_TESTS {
-			if md_img_test_root != "" && !strings.has_prefix(job.key, md_img_test_root) {
-				read = false
-				sync.atomic_add(&md_img_test_foreign, 1)
+		data: []u8
+		got := false
+		if job.raw != nil {
+			// Downloaded bytes (html_net): decoded as they are, nothing is read.
+			data, got = job.raw, true
+		} else if job.path == "" {
+			// A bytes job: nothing is read, from disk or anywhere else.
+			data, got = base.html_data_url_bytes(job.data)
+			delete(job.data)
+			if !got {res.state = .Failed}
+		} else {
+			read := true
+			when NEWTPAD_TESTS {
+				// (`file`, not `job.path`, in the has_prefix: filetypeseamtest reads a
+				// has_prefix on a "path" as an extension test.)
+				file := job.path
+				if md_img_test_root != "" && !strings.has_prefix(file, md_img_test_root) {
+					read = false
+					sync.atomic_add(&md_img_test_foreign, 1)
+				}
 			}
-		}
-		st: plat.File_Stamp
-		if read {st = plat.file_stamp(job.key)}
-		switch {
-		case !read || !st.ok:
-			res.state = .Missing
-		case st.size > MD_IMG_FILE_CAP:
-			res.state = .Too_Large
-		case:
-			data, ok := plat.file_read_all(job.key)
-			if !ok {
+			st: plat.File_Stamp
+			if read {st = plat.file_stamp(job.path)}
+			switch {
+			case !read || !st.ok:
 				res.state = .Missing
-				break
+			case st.size > MD_IMG_FILE_CAP:
+				res.state = .Too_Large
+			case:
+				when NEWTPAD_TESTS {sync.atomic_add(&md_img_test_reads, 1)}
+				data, got = plat.file_read_all(job.path)
+				if !got {res.state = .Missing}
 			}
-			img, err := plat.image_decode(data, MD_IMG_DECODE_CAP)
+			delete(job.path)
+		}
+		if got {
+			when NEWTPAD_TESTS {sync.atomic_add(&md_img_test_decodes, 1)}
+			img, err := plat.image_decode(data, MD_IMG_DECODE_CAP, job.formats)
 			delete(data)
 			#partial switch err {
 			case .None:
@@ -152,14 +179,24 @@ md_img_find :: proc(key: string) -> int {
 	return -1
 }
 
+// Who owns an image `doc` asks for: the document itself, or for the HTML reader's
+// shadow the REAL tab (review #2). A shadow is replaced at every rebuild; its tab
+// is not, and the tab's doc_close forgets the images. So a rebuild keeps them Ready.
+md_img_owner :: proc(doc: ^Document) -> rawptr {
+	if doc.html_out != nil && doc.html_out.owner != nil {return doc.html_out.owner}
+	return rawptr(doc)
+}
+
 // The cache entry for `abs`, queueing a decode on a miss. Never blocks, never
 // reads the file.
-md_img_request :: proc(doc: ^Document, abs: string) -> ^Md_Img {
-	if i := md_img_find(abs); i >= 0 {
-		g_md_imgs[i].used = g_md_img_tick
-		return &g_md_imgs[i]
-	}
-	if len(g_md_imgs) >= MD_IMG_MAX_ENTRIES {md_img_evict_one(-1)}
+//
+// `formats` non-empty is the HTML reader's request (spec §4.2): the decode is held
+// to those containers, and the entry is keyed apart from the Markdown preview's
+// entry for the same file (md_img_reader_key), so an image decoded with any codec
+// for a note is never shown to the reader, nor the reverse.
+md_img_request :: proc(doc: ^Document, abs: string, formats: plat.Image_Formats = {}) -> ^Md_Img {
+	key := abs if formats == {} else md_img_reader_key(abs)
+	if e := md_img_hit(key); e != nil {return e}
 	// THE DOOR (HANDOFF §6eu): a path from the document's text that may not be
 	// read without a user action -- UNC, device, a mapped network drive -- is never
 	// queued. Opening `\\host\share\x.png` starts an SMB session that sends the
@@ -167,16 +204,63 @@ md_img_request :: proc(doc: ^Document, abs: string) -> ^Md_Img {
 	// an entry in the Missing state at once, so the block shows the same
 	// "could not be found" notice as a file that is not there.
 	if !plat.path_auto_readable(abs) {
-		append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = rawptr(doc), state = .Missing, used = g_md_img_tick})
+		append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Missing, used = g_md_img_tick})
 		return &g_md_imgs[len(g_md_imgs) - 1]
 	}
-	append(&g_md_imgs, Md_Img{key = strings.clone(abs), owner = rawptr(doc), state = .Pending, used = g_md_img_tick})
+	return md_img_queue(doc, key, Md_Img_Job{path = strings.clone(abs), formats = formats})
+}
+
+// The HTML reader's `data:` image (spec §4.2): a BYTES job, keyed by the
+// converter's hash of the url and its length -- never the payload, so a lookup
+// never compares megabytes. `url` is copied into the job: the shadow that holds it
+// may be freed before the worker runs. Nothing is read from any file.
+@(optimization_mode = "favor_size")
+md_img_request_data :: proc(doc: ^Document, key, url: string) -> ^Md_Img {
+	if e := md_img_hit(key); e != nil {return e}
+	return md_img_queue(doc, key, Md_Img_Job{data = strings.clone(url), formats = plat.IMAGE_FORMATS_READER})
+}
+
+// The HTML reader's remote image, downloaded (html_net.odin): a bytes job over a
+// COPY of `bytes` (the download cache may evict its own before the worker runs),
+// held to the reader's formats. Nothing is read, nothing is fetched here.
+@(optimization_mode = "favor_size")
+md_img_request_bytes :: proc(doc: ^Document, key: string, bytes: []u8) -> ^Md_Img {
+	if e := md_img_hit(key); e != nil {return e}
+	raw := make([]u8, len(bytes))
+	copy(raw, bytes)
+	return md_img_queue(doc, key, Md_Img_Job{raw = raw, formats = plat.IMAGE_FORMATS_READER})
+}
+
+// The reader's cache key for a local file: `|` is not a path character, so no
+// Markdown key can equal it.
+@(optimization_mode = "favor_size")
+md_img_reader_key :: proc(abs: string) -> string {
+	return strings.concatenate({"html|", abs}, context.temp_allocator)
+}
+
+// A cache hit, marked used; or nil, with room made for the entry the caller adds.
+@(private = "file")
+md_img_hit :: proc(key: string) -> ^Md_Img {
+	if i := md_img_find(key); i >= 0 {
+		g_md_imgs[i].used = g_md_img_tick
+		return &g_md_imgs[i]
+	}
+	if len(g_md_imgs) >= MD_IMG_MAX_ENTRIES {md_img_evict_one(-1)}
+	return nil
+}
+
+// Add a Pending entry for `key` and hand `job` (its strings owned) to the worker.
+@(private = "file")
+md_img_queue :: proc(doc: ^Document, key: string, job: Md_Img_Job) -> ^Md_Img {
+	job := job
+	append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Pending, used = g_md_img_tick})
 	if g_md_img_q.th == nil {
 		g_md_img_q.th = thread.create(md_img_worker)
 		thread.start(g_md_img_q.th)
 	}
+	job.key = strings.clone(key)
 	sync.mutex_lock(&g_md_img_q.mu)
-	append(&g_md_img_q.jobs, Md_Img_Job{key = strings.clone(abs)})
+	append(&g_md_img_q.jobs, job)
 	g_md_img_q.inflight += 1
 	sync.mutex_unlock(&g_md_img_q.mu)
 	sync.sema_post(&g_md_img_q.sema)
@@ -407,8 +491,14 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	}
 	name := emb.target
 	if emb.wiki && emb.kind == .Note {if k := strings.index_any(name, "#^"); k > 0 {name = name[:k]}}
-	msg := ""
+	msg, act, act_url := "", "", ""
 	switch {
+	case doc.html_out != nil:
+		// H6 (HTML reader spec §4.2): the shadow's `nwt:N` image, resolved through the
+		// converter's resource table. A shown, waiting or dropped image returns "";
+		// a remote one's placeholder may carry an action (§6.4), its own span below.
+		msg, act, act_url = html_embed(e, doc, emb, measure)
+		if msg == "" {return}
 	case emb.kind == .Note && aok && exists:
 		// P2: a box with an accent left border showing the target's name; Ctrl+click
 		// opens it (the span is .Wiki, so the link producer gives it md_wiki_hit). No
@@ -458,4 +548,14 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 		strings.write_string(sb, emb.target)
 	}
 	append(draft, d)
+	if act != "" {
+		// The action: one span in the link colour, after the message on its line.
+		// md_block_links makes its hit from this span's boxes and nothing else, so
+		// what is drawn and what a click reaches are one rectangle (spec §6.5).
+		aoff := strings.builder_len(sb^)
+		strings.write_string(sb, act)
+		uoff := strings.builder_len(sb^)
+		strings.write_string(sb, act_url)
+		append(draft, Md_Draft_Span{off = aoff, len = len(act), style = {.Allow}, color = g_theme[.Link], px = md_embed_px(m), set = .Body, url_off = uoff, url_len = len(act_url)})
+	}
 }

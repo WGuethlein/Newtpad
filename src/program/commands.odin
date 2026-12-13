@@ -294,6 +294,9 @@ Command_Id :: enum u8 {
 	Region_Item_Prev,
 	Region_Item_Next,
 	Region_Activate,
+	// HTML reader spec §6.1 (T8): what a click on a remote image's placeholder does,
+	// for the active tab: allow images from the internet for this session.
+	Html_Show_Remote_Images,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -519,6 +522,7 @@ command_table := [Command_Id]Command {
 	.Region_Item_Prev         = {"Focus: Previous Item", "View", .Active},
 	.Region_Item_Next         = {"Focus: Next Item", "View", .Active},
 	.Region_Activate          = {"Focus: Open Item", "View", .Active},
+	.Html_Show_Remote_Images  = {"Show Images from the Internet", "View", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl, alt) within a context. A
@@ -1882,9 +1886,20 @@ md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 	// coming from the EXTENSION: doc_is_markdownish is true for an untitled
 	// buffer, so without this an untitled Ctrl+M would teach the family a
 	// default from a buffer that was never actually markdown.
-	if app.settings.remember_views && doc.type_src == .Extension && doc_is_markdownish(doc) {
-		app.settings.md_default = doc.md_mode
-		settings_save(app.settings)
+	//
+	// The family is the READER (HTML reader spec §2.2): an HTML file teaches
+	// html_default and a Markdown file md_default, so a .html left in Read does not
+	// open the next .md in Read, nor the reverse.
+	if app.settings.remember_views && doc.type_src == .Extension {
+		switch doc_reader(doc) {
+		case .Html:
+			app.settings.html_default = doc.md_mode
+			settings_save(app.settings)
+		case .Markdown:
+			app.settings.md_default = doc.md_mode
+			settings_save(app.settings)
+		case .None:
+		}
 	}
 }
 
@@ -2018,6 +2033,9 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 		return .Pass
 	// View toggles: they move doc.top or the mode, never the caret or a byte.
 	case .Toggle_Wrap, .Toggle_Field_Wrap, .Toggle_Table, .Toggle_Preview, .Set_File_Type:
+		return .Pass
+	// The HTML reader's consent: view state of the tab, never the caret or a byte.
+	case .Html_Show_Remote_Images:
 		return .Pass
 	// File and encoding: what is saved or re-read, not where the caret is. A
 	// reload keeps the caret where it was (doc_reload_forced).
@@ -2373,8 +2391,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// Fixing that properly needs a pane-focus concept the product does not
 		// have, and a near-duplicate Command_Id for one menu row is the kind of
 		// option principle 3 exists to refuse.
-		if doc != nil && doc.kind == .Text && (doc.md_mode == .Preview || (doc.md_mode == .Split && doc.md_sel_on)) {
-			md_preview_select_all(doc)
+		if doc != nil && doc.kind == .Text && (doc.md_mode == .Preview || (doc.md_mode == .Split && md_pdoc(doc).md_sel_on)) {
+			md_preview_select_all(md_pdoc(doc))
 			doc.anchor = doc.cursor // drop the editor's, per the one-selection rule
 		} else {
 			doc_select_all(doc)
@@ -2383,16 +2401,16 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// A live PREVIEW selection takes priority, and can only be live when the
 		// editor's is not -- taking either one clears the other, so there is never
 		// a question of which highlight Ctrl+C meant (Wyatt, 2026-08-02).
-		if doc != nil && doc.md_sel_on {
+		if doc != nil && md_pdoc(doc).md_sel_on {
 			// A BARE CLICK in the preview sets md_sel_on with both ends equal. That
 			// is an empty selection, and copying it is a no-op that says nothing --
 			// it used to fall into the error below and report a zero-width
 			// selection as "too large for the clipboard" (audit 2026-12-09, MD-03).
 			// md_sel_ok is the one producer of "has width", the same question the
 			// context menu greys its Copy row on.
-			if !md_sel_ok(doc) {return}
+			if !md_sel_ok(md_pdoc(doc)) {return}
 			if rc := active_render_ctx; rc != nil && rc.window != nil {
-				if s, sok := md_preview_sel_text(rc.gfx, t, doc, rc.px, f32(rc.window.width), f32(rc.window.height), app.settings.split_frac); sok && s != "" {
+				if s, sok := md_preview_sel_text(rc.gfx, t, md_pdoc(doc), rc.px, f32(rc.window.width), f32(rc.window.height), app.settings.split_frac); sok && s != "" {
 					plat.clipboard_set_text(w.hwnd, s)
 				} else {
 					// Loud rather than a silent no-op: the only way this fails is
@@ -3481,6 +3499,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if doc != nil {doc.fsel.focus = false}
 	case .Md_Toggle_Task:
 		md_task_toggle_dispatch(app, doc, task_click, task_done)
+	case .Html_Show_Remote_Images:
+		html_allow(doc)
 	case .Find_Toggle_All_Tabs:
 		// From the palette or the menu with the bar shut, open it: the scope is
 		// state of the bar, and changing it where it cannot be seen is the hidden

@@ -39,7 +39,7 @@ WIC_Factory_VT :: struct {
 	CreateDecoderFromStream:     proc "system" (this: ^WIC_Factory, stream: rawptr, vendor: ^win.GUID, options: u32, out: ^^WIC_Decoder) -> win.HRESULT,
 	CreateDecoderFromFileHandle: rawptr,
 	CreateComponentInfo:         rawptr,
-	CreateDecoder:               rawptr,
+	CreateDecoder:               proc "system" (this: ^WIC_Factory, container, vendor: ^win.GUID, out: ^^WIC_Decoder) -> win.HRESULT,
 	CreateEncoder:               rawptr,
 	CreatePalette:               rawptr,
 	CreateFormatConverter:       rawptr,
@@ -81,7 +81,7 @@ WIC_Decoder_VT :: struct {
 	AddRef:                 rawptr,
 	Release:                proc "system" (this: rawptr) -> u32,
 	QueryCapability:        rawptr,
-	Initialize:             rawptr,
+	Initialize:             proc "system" (this: ^WIC_Decoder, stream: rawptr, options: u32) -> win.HRESULT,
 	GetContainerFormat:     rawptr,
 	GetDecoderInfo:         rawptr,
 	CopyPalette:            rawptr,
@@ -150,10 +150,56 @@ image_on_main_thread :: proc() -> bool {
 	return g_image_main_thread != 0 && win.GetCurrentThreadId() == g_image_main_thread
 }
 
+// The containers a caller may restrict a decode to (HTML reader spec §4.2). The
+// zero set is "any codec WIC has registered" -- the Markdown preview's decode,
+// unchanged.
+Image_Format :: enum u8 {
+	Png,
+	Jpeg,
+	Gif,
+	Webp,
+}
+Image_Formats :: bit_set[Image_Format;u8]
+IMAGE_FORMATS_READER :: Image_Formats{.Png, .Jpeg, .Gif, .Webp}
+
+// The GUIDs are wincodec.h's (SDK 10.0.28000), checked against the header.
+@(private = "file")
+GUID_VendorMicrosoftBuiltIn := win.GUID{0x257a30fd, 0x06b6, 0x462b, {0xae, 0xa4, 0x63, 0xf7, 0x0b, 0x86, 0xe5, 0x33}}
+@(private = "file")
+GUID_Container := [Image_Format]win.GUID {
+	.Png  = {0x1b7cfaf4, 0x713f, 0x473c, {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}},
+	.Jpeg = {0x19e4a5aa, 0x5662, 0x4fc5, {0xa0, 0xc0, 0x17, 0x58, 0x02, 0x8e, 0x10, 0x57}},
+	.Gif  = {0x1f8a5601, 0x7d4d, 0x4cbd, {0x9c, 0x82, 0x1b, 0xc8, 0xd4, 0xee, 0xb9, 0xa5}},
+	.Webp = {0xe094b0e2, 0x67f2, 0x45b3, {0xb0, 0xea, 0x11, 0x53, 0x37, 0xca, 0x7c, 0xf3}},
+}
+
+// The container `data` says it is, by its magic bytes alone.
+@(optimization_mode = "favor_size")
+image_magic :: proc(data: []u8) -> (f: Image_Format, ok: bool) {
+	s := string(data)
+	switch {
+	case len(s) >= 8 && s[:8] == "\x89PNG\r\n\x1a\n":
+		return .Png, true
+	case len(s) >= 3 && s[:3] == "\xff\xd8\xff":
+		return .Jpeg, true
+	case len(s) >= 6 && (s[:6] == "GIF87a" || s[:6] == "GIF89a"):
+		return .Gif, true
+	case len(s) >= 12 && s[:4] == "RIFF" && s[8:12] == "WEBP":
+		return .Webp, true
+	}
+	return
+}
+
 // Decode the first frame of `data`. `max_bytes` caps the DECODED size
 // (width * height * 4), checked from the header before a pixel is allocated, so a
 // 100 MB image is refused at the cost of reading its size.
-image_decode :: proc(data: []u8, max_bytes: int, allocator := context.allocator) -> (img: Image, err: Image_Error) {
+//
+// `formats` non-empty (the HTML reader): the bytes must be one of those containers
+// by their magic, and only that container's decoder is asked for, preferring the
+// built-in Microsoft one -- never a codec picked by sniffing the stream. WIC treats
+// the vendor as a PREFERENCE: with the built-in decoder present (always, for these
+// four) it is the one used.
+image_decode :: proc(data: []u8, max_bytes: int, formats: Image_Formats = {}, allocator := context.allocator) -> (img: Image, err: Image_Error) {
 	if image_on_main_thread() {return {}, .Main_Thread}
 	if len(data) == 0 || len(data) > int(max(u32)) {return {}, .Decode}
 	// Not `if ok {defer ...}`: a defer runs at the end of ITS block, which would
@@ -171,7 +217,17 @@ image_decode :: proc(data: []u8, max_bytes: int, allocator := context.allocator)
 	defer stream->Release()
 	if !win.SUCCEEDED(stream->InitializeFromMemory(raw_data(data), u32(len(data)))) {return {}, .Decode}
 	dec: ^WIC_Decoder
-	if !win.SUCCEEDED(factory->CreateDecoderFromStream(stream, nil, 0, &dec)) || dec == nil {return {}, .Decode}
+	if formats == {} {
+		if !win.SUCCEEDED(factory->CreateDecoderFromStream(stream, nil, 0, &dec)) || dec == nil {return {}, .Decode}
+	} else {
+		f, fok := image_magic(data)
+		if !fok || f not_in formats {return {}, .Decode}
+		if !win.SUCCEEDED(factory->CreateDecoder(&GUID_Container[f], &GUID_VendorMicrosoftBuiltIn, &dec)) || dec == nil {return {}, .Decode}
+		if !win.SUCCEEDED(dec->Initialize(stream, 0)) {
+			dec->Release()
+			return {}, .Decode
+		}
+	}
 	defer dec->Release()
 	frame: ^WIC_Source
 	if !win.SUCCEEDED(dec->GetFrame(0, &frame)) || frame == nil {return {}, .Decode}

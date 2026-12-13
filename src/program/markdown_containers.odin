@@ -961,7 +961,8 @@ md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: 
 	// number depends on every reference above it, so the block is revision-keyed;
 	// a paragraph that is only %%comments%% is not drawn at all.
 	if strings.contains(e.src, "[^") {e.multiline = true}
-	if e.cls.kind == .Para && md_cont_all_comment(e.cls.content) {
+	// H9: never for the HTML reader's shadow, whose `%%` is text (`%` cannot be escaped).
+	if e.cls.kind == .Para && (doc == nil || doc.html_out == nil) && md_cont_all_comment(e.cls.content) {
 		e.cls.kind = .Blank
 		e.h, e.above, e.below = 0, 0, 0
 	}
@@ -1793,6 +1794,7 @@ MD_DUMP_INLINE_TAG := [Md_Style]string {
 	.HSup      = "sup",
 	.Label     = "",
 	.Pill      = "", // inside the properties panel, which the comparer treats as one leaf
+	.Allow     = "", // the HTML reader's placeholder action; never in a Markdown note
 }
 MD_DUMP_INLINE_CLS := #partial [Md_Style]string {
 	.Link = "external-link",
@@ -1823,8 +1825,13 @@ MD_WIKI_UNRESOLVED_ALPHA :: f32(0.7) // `.is-unresolved { opacity: 0.7 }`
 md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 	out := make([dynamic]Md_Run, 0, len(runs) + 4, context.temp_allocator)
 	in_comment, in_mark := false, false
+	// H1: the HTML reader's shadow has no Obsidian syntax -- its `%%`, `==`, `#tag`,
+	// `[[` and `[^` are the page's text, which escapes cannot protect here (this runs
+	// after md_inline removed them). Its runs pass unchanged, and still get the
+	// leading-space trim below.
+	shadow := doc != nil && doc.html_out != nil
 	for r in runs {
-		if r.code || r.link {
+		if r.code || r.link || shadow {
 			if !in_comment {append(&out, r)}
 			continue
 		}
@@ -2078,6 +2085,9 @@ g_md_task_done := false
 // The task checkbox under (mx, my) in the preview pane, if any. A few pixels of
 // slack around the box, never beyond half the gap to the text.
 md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (line_start: int, done, ok: bool) {
+	// The HTML reader's shadow is read-only (H7, spec §4.5): its line starts are
+	// shadow offsets, and the toggle would write them into the HTML source.
+	if doc != nil && doc.html_out != nil {return}
 	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
 	if !pok || my < ytop || my >= ybot || mx < x0 || mx >= x1 {return}
 	d := Md_Dump {
@@ -2172,6 +2182,14 @@ md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: boo
 	// are here: a non-text document (hex, binary) has no tasks; the grid and the
 	// filter view are refused, as their own writers are.
 	if doc == nil || doc.kind != .Text {return}
+	// H7 (HTML reader spec §4.5): an HTML tab is read-only from its reader, and the
+	// palette route would act on the caret's line of the HTML SOURCE, where a
+	// `- [ ]` may be text. Refused for the shadow and for the tab alike -- also in
+	// Write, where the command is a Markdown command on a page that is not one.
+	if doc.html_out != nil || doc_reader(doc) == .Html {
+		app_note(app, "The task was not changed. An HTML file has no tasks to change.")
+		return
+	}
 	if doc.table || doc.filter {
 		app_note(app, "The task was not changed. This does not work from the table or the filter view.")
 		return
@@ -2275,6 +2293,18 @@ md_wiki_cache_reset :: proc() {
 	delete(md_wiki_cache.entries)
 	delete(md_wiki_cache.anchor)
 	md_wiki_cache = {}
+}
+
+when NEWTPAD_TESTS {
+	// htmlshadowtest's ABA check: would the footnote or the wikilink cache, as the
+	// last lookup left it, answer for `doc`? Each key is compared exactly as its
+	// lookup compares it.
+	md_caches_would_hit_for_test :: proc(doc: ^Document) -> (fn, wiki: bool) {
+		fn = g_md_fn.doc == doc && g_md_fn.rev == doc.revision && g_md_fn.length == doc.pt.length
+		c := &md_wiki_cache
+		wiki = c.doc == rawptr(doc) && c.revision == doc.revision && c.anchor == doc.path
+		return
+	}
 }
 
 // The absolute path of the target's file and whether it exists, or ok=false when

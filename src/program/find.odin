@@ -2672,7 +2672,7 @@ filter_return_apply :: proc(doc: ^Document) {
 		doc.fsel.anchor, doc.fsel.caret, doc.fsel.all = r.anchor, r.caret, r.all
 		doc.fsel.on, doc.fsel.gen = true, doc.filter_gen
 		doc.fsel.focus = r.focus
-		md_sel_clear(doc)
+		md_sel_clear(md_pdoc(doc))
 	} else {
 		filter_sel_clear(doc)
 	}

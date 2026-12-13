@@ -357,6 +357,10 @@ main :: proc() {
 		app_new_scratch(&app) // never fail to a closed window
 	}
 	defer app_destroy(&app)
+	// The HTML reader's download workers: told to stop and joined (bounded) before
+	// the tabs go. Inside the teardown watchdog; a worker still blocked in WinHTTP
+	// is ended by the hard exit at the top of main.
+	defer html_net_stop()
 	defer perf_mark("exit: watcher_stop done")
 	perf_mark("start: cmdline open + scratch")
 
@@ -508,6 +512,9 @@ main :: proc() {
 			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
 			// A tooltip due after the pointer's 500 ms rest (Hearth batch 9b).
 			if ms, ok := tooltip_wait_ms(&app); ok {idle = min(idle, ms)}
+			// The HTML reader's job, its debounce, its downloads and its typing
+			// throttle: no message arrives when any of them ends.
+			if ms, ok := html_view_wait_ms(d0, app_now()); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		}
 		plat.window_pump_events(window)
@@ -930,7 +937,7 @@ main :: proc() {
 				// The PREVIEW's own model: a fraction of md_max_anchor's range,
 				// inverted back to a pixel anchor. md_preview_scroll then carries
 				// the editor along by block (9.4).
-				if c, ok := md_scroll_ctx(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
+				if c, ok := md_scroll_ctx(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
 					f := vbar_frac_at(g_vbar_preview, f32(window.mouse_y), preview_grab)
 					md_preview_scroll(doc, &c, &text, md_scroll_to_fraction(&c, f), rows)
 				}
@@ -1168,6 +1175,18 @@ main :: proc() {
 			// don't consume: let the read-only block below swallow it uniformly
 		}
 
+		// The HTML reader's placeholder action (spec §6.5): a plain click acts on the
+		// release over the same action, a Ctrl+click at once. Ahead of the read-only
+		// swallow below (frame_preview_select), which would eat the press: it takes
+		// the press itself, so the swallow, the Ctrl+click link path and the caret
+		// never see it, and its latch keeps the held button alive until the release.
+		// Outside the content gate, so a release over the tab strip still ends it.
+		// (tools/drive/htmlconsenttest.py is the check: placed after the swallow, the
+		// proc's own test still passed and no click ever reached it.)
+		if !doc.filter && !doc.table && (g_html_act.on || !app_content_overlay_active(&app)) {
+			html_action_frame(&gfx, &text, window, doc, px, app.settings.split_frac, plat.key_ctrl_down())
+		}
+
 		// Read-only content: the table grid, a full preview, and the preview half of
 		// a split take no caret. Swallow any press the scrollbars above did not claim
 		// (so the wheel still scrolls, and the bars still drag). After the scrollbars,
@@ -1180,7 +1199,7 @@ main :: proc() {
 			// died one frame later -- *"clicking the bar works but not hold and drag"*
 			// (Wyatt, v0.53.0). The filter dropdown only ever opens over the grid, so
 			// this path was not an edge case for it, it was the only path.
-			drags := Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, doc.md_sel_drag, doc.fsel.drag}
+			drags := Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, md_pdoc(doc).md_sel_drag, doc.fsel.drag}
 			// THE COLUMN CONTROL takes its click first, before the read-only swallow
 			// below eats it. It is hit-tested unconditionally -- md_column_control is
 			// the same producer the draw reads, and the draw's own hover gate is
@@ -1230,7 +1249,7 @@ main :: proc() {
 			// DOUBLE press) is md_split_click_gate; the scroll it applies is
 			// md_split_click_sync -- see their comments for why neither is inlined.
 			if window.mouse_pressed && !plat.key_ctrl_down() {
-				if c, ok := md_scroll_ctx(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
+				if c, ok := md_scroll_ctx(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
 					md_split_click_sync(doc, &text, &c, ro, window.mouse_count, ed_right, f32(window.mouse_x), f32(window.mouse_y), rows)
 				}
 			}
@@ -1250,11 +1269,11 @@ main :: proc() {
 			if DIAG_PREVIEW && window.mouse_pressed && doc.md_mode != .Off {
 				xg := f32(ed_right if doc.md_mode == .Split else 0)
 				dres := false
-				if _, dok := md_preview_pos_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); dok {dres = true}
+				if _, dok := md_preview_pos_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); dok {dres = true}
 				diag_preview_press(
 					f32(window.mouse_x), f32(window.mouse_y), CHROME_TOP, ed_right, xg,
 					doc.md_mode, window.mouse_count, plat.key_ctrl_down(),
-					true, ro, f32(window.mouse_x) >= xg, window.mouse_count < 2, dres, doc.md_sel_on,
+					true, ro, f32(window.mouse_x) >= xg, window.mouse_count < 2, dres, md_pdoc(doc).md_sel_on,
 					drags.vscroll, drags.hscroll, drags.preview, drags.divider, drags.col_resize, drags.menu_scroll,
 				)
 			}
@@ -1348,16 +1367,18 @@ main :: proc() {
 				// the pointer is the same argument the find bar's buttons already
 				// carry two branches down: nothing on screen says it can be clicked.
 				want = .Hand
-			} else if _, _, over := md_preview_task_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
+			} else if _, over := md_preview_allow_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
+				want = .Hand // the HTML reader's placeholder action: a plain click does it
+			} else if _, _, over := md_preview_task_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
 				want = .Hand // a preview task checkbox: a click toggles it
-			} else if _, over := md_preview_fold_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
+			} else if _, over := md_preview_fold_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over && !doc.filter && !doc.table {
 				want = .Hand // a foldable callout's title: a click folds or unfolds it
 			} else if plat.key_ctrl_down() && !doc.filter {
 				if doc.table && doc.kind == .Text {
 					if _, over := table_link_hit(table_links(doc, &text, px, char_w, trows, f32(window.width)), f32(cx), f32(cy), px, table_row_h(px)); over {
 						want = .Hand
 					}
-				} else if _, over := md_preview_link_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over {
+				} else if _, over := md_preview_link_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(cx), f32(cy)); over {
 					// The preview pane's own links: rectangles from the shaper,
 					// not columns from the cell grid the preview does not have.
 					// false in every mode but Preview/Split, and its rectangles
@@ -1386,15 +1407,15 @@ main :: proc() {
 		// the command (one undo step; the read-only, table and filter refusals are
 		// the command's). Resolved by the same pass the draw runs.
 		if window.mouse_pressed && !plat.key_ctrl_down() && !doc.filter && !doc.table {
-			if ls, done, hit := md_preview_task_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); hit {
+			if ls, done, hit := md_preview_task_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); hit {
 				g_md_task_click, g_md_task_done = ls, done
 				doc = frame_command(.Md_Toggle_Task, {}, &app, window, &text, rows)
 				window.mouse_pressed = false
 				window.mouse_down = false
 				rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
-			} else if at, fhit := md_preview_fold_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); fhit {
+			} else if at, fhit := md_preview_fold_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x), f32(window.mouse_y)); fhit {
 				// A foldable callout's title: view state only, no write and no undo step.
-				md_fold_toggle(doc, at)
+				md_fold_toggle(md_pdoc(doc), at)
 				window.mouse_pressed = false
 				window.mouse_down = false
 			}
@@ -1408,10 +1429,20 @@ main :: proc() {
 			// Same dispatch, same producers, same order as the hover cursor
 			// above: the preview pane's shaped rectangles first, the editor's
 			// grid only where the editor actually is.
-			if h, found := md_preview_link_at(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
-				if h.missing != "" {
+			if h, found := md_preview_link_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
+				if h.action != .None {
+					// The HTML reader's placeholder action is never followed as a link
+					// (spec §6.5). html_action_frame has already taken its press; this
+					// holds if that ever changes.
+				} else if h.missing != "" {
 					// A wikilink or embed with no note beside the file (P1): say so.
 					app_note(&app, fmt.tprintf("No note named %s beside this file.", h.missing))
+				} else if h.anchor != "" {
+					// The HTML reader's `#id` (spec §4.3): scroll to it, open nothing.
+					c, cok := md_scroll_ctx(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac)
+					if !cok || !html_anchor_scroll(doc, &c, &text, h.anchor, rows) {
+						app_note(&app, fmt.tprintf("No part of this file is named #%s.", h.anchor))
+					}
 				} else {
 					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
 				}
@@ -1457,7 +1488,7 @@ main :: proc() {
 			// preview's highlight, exactly as taking a preview selection drops the
 			// editor's. Whichever one is on is the one Ctrl+C copies, so two live
 			// highlights must never be possible.
-			md_sel_clear(doc)
+			md_sel_clear(md_pdoc(doc))
 			mp := doc_pos_at(doc, &text, window.mouse_x, window.mouse_y, px, char_w, drawn)
 			switch window.mouse_count {
 			case 2:
@@ -1479,7 +1510,7 @@ main :: proc() {
 			press_x, press_y = window.mouse_x, window.mouse_y
 			sel_dragging = false // arm; a drag begins only once the pointer moves
 			window.mouse_pressed = false
-		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !doc.md_sel_drag && !doc.fsel.drag && g_field_drag == .None {
+		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None && !g_html_act.on {
 			// g_field_drag: a drag-select inside a chrome text field (Hearth batch
 			// 2) holds the button too, and must not also drag-select the document.
 			// doc.fsel.drag: the filter view's selection drag owns the held button
@@ -1632,6 +1663,10 @@ main :: proc() {
 		// Rebuild a lex index an edit made stale, once the buffer has been still
 		// for LEX_REBUILD_DEBOUNCE_MS (lex_index.odin). Never per keystroke.
 		lex_index_frame(doc, app_now())
+		// The HTML reader's one merge point (html_view.odin): a finished conversion
+		// becomes the shadow, a first open converts its prefix, a stale one gets a
+		// job. Before the scroll sync below, which places a re-derived reader.
+		html_reader_frame(&app, doc, app_now(), &Html_Place{&gfx, &text, px, f32(window.width), f32(window.height), app.settings.split_frac, md_preview_drag})
 
 		// Keep the caret on screen only when it moved on this tab this frame -- or
 		// when something asked to reveal it, which a Find in All Tabs step does on
@@ -1734,12 +1769,7 @@ main :: proc() {
 		// which phase the frame is in.
 		rc.caret_on = caret_blink_visible(time.duration_milliseconds(app_since(last_input)), caret_blinking(&app, window))
 
-		if doc.kind == .Text && doc.md_mode != .Off && doc.top != doc.md_sync_top {
-			if c, ok := md_scroll_ctx(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
-				doc.md_top = md_anchor_from_top(&c, doc.top)
-				doc.md_sync_top = doc.top
-			}
-		}
+		md_preview_follow(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac)
 
 		render_frame(&rc)
 		if first_frame {
@@ -1819,7 +1849,7 @@ main :: proc() {
 					divider     = divider_drag,
 					col_resize  = table_resize_col >= 0,
 					menu_scroll = app.menu.scroll_drag,
-					md_sel      = app_active(&app).md_sel_drag,
+					md_sel      = md_pdoc(app_active(&app)).md_sel_drag,
 					filter_sel  = app_active(&app).fsel.drag,
 				}
 				drive_frame_end(&g_driver, &rc, Drive_Frame{session_dirty = session_dirty, drags = fdrags, sel_dragging = sel_dragging, block_alt = block_drag.alt, drawn = drawn, trows = trows})
@@ -2052,18 +2082,21 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		menu_open_target(app, filter_link_ctx_items if tg.has_link else filter_ctx_items, mx, my, tg)
 	case .Preview:
 		// Inside the preview's selection: keep it. Outside: collapse to the press.
-		pos, pok := md_preview_pos_at(gfx, text, doc, px, W, H, app.settings.split_frac, mx, my)
+		pd := md_pdoc(doc) // the preview's Document: the HTML reader's shadow, or doc
+		pos, pok := md_preview_pos_at(gfx, text, pd, px, W, H, app.settings.split_frac, mx, my)
 		if !pok {break}
 		inside := false
-		if lo, hi, sok := md_sel_range(doc); sok {inside = !md_pos_less(pos, lo) && !md_pos_less(hi, pos)}
+		if lo, hi, sok := md_sel_range(pd); sok {inside = !md_pos_less(pos, lo) && !md_pos_less(hi, pos)}
 		if !inside {
-			md_sel_clear(doc)
-			doc.md_sel_a, doc.md_sel_b, doc.md_sel_on = pos, pos, true
+			md_sel_clear(pd)
+			pd.md_sel_a, pd.md_sel_b, pd.md_sel_on = pos, pos, true
 		}
-		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = doc.md_sel_a, b = doc.md_sel_b, on = doc.md_sel_on}}
+		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = pd.md_sel_a, b = pd.md_sel_b, on = pd.md_sel_on, html_gen = html_gen(doc)}}
 		// A link under the press: md_preview_link_at, the producer the underline,
 		// the hand cursor and the Ctrl+click read.
-		if h, found := md_preview_link_at(gfx, text, doc, px, W, H, app.settings.split_frac, mx, my); found {menu_target_link(app, &tg, h.text, h.link)}
+		// Not the HTML reader's placeholder action: it is no link, and has nothing to
+		// open or copy.
+		if h, found := md_preview_link_at(gfx, text, pd, px, W, H, app.settings.split_frac, mx, my); found && h.action == .None {menu_target_link(app, &tg, h.text, h.link)}
 		menu_open_target(app, preview_link_menu_items if tg.has_link else preview_menu_items, mx, my, tg)
 	case .Editor:
 		off := doc_pos_at(doc, text, i32(mx), i32(my), px, char_w, drawn)
@@ -2082,7 +2115,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		}
 		if !inside {
 			if block_active(doc) {block_clear(doc)}
-			md_sel_clear(doc)
+			md_sel_clear(md_pdoc(doc))
 			doc.cursor, doc.anchor = off, off
 		}
 		tg := menu_editor_target(doc, off)
@@ -2098,7 +2131,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		lo, hi := doc_sel_range(doc)
 		if block_active(doc) || !(lo < hi && lo <= ls && ls < hi) {
 			doc_select_line_at(doc, off)
-			md_sel_clear(doc)
+			md_sel_clear(md_pdoc(doc))
 			// Caret at the clicked line's START, the selection running to the next
 			// line: the same range doc_select_line_at chose, ending where a reader
 			// would say the line is.
@@ -2124,7 +2157,8 @@ context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
 	if doc.md_mode == .Preview {
 		x0, _, ytop, _, ok := md_pane_box(doc, W, H, app.settings.split_frac)
 		if !ok {return}
-		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = doc.md_sel_a, b = doc.md_sel_b, on = doc.md_sel_on}}
+		pd := md_pdoc(doc)
+		tg := Menu_Target{surface = .Preview, doc_gen = doc.gen, epoch = doc.offset_epoch, v = Preview_Target{a = pd.md_sel_a, b = pd.md_sel_b, on = pd.md_sel_on, html_gen = html_gen(doc)}}
 		menu_open_target(app, preview_menu_items, x0 + sx(8), ytop + sx(8), tg, true)
 		return
 	}
@@ -2295,8 +2329,8 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 		// rows and the wheel over the right half moves the preview's pixels,
 		// each carrying the other along by block.
 		if doc.kind == .Text && doc.md_mode != .Off && md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x)) {
-			if c, ok := md_scroll_ctx(gfx, text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
-				md_preview_scroll(doc, &c, text, md_scroll_px(&c, doc.md_top, f32(window.scroll_delta) * md_wheel_px(&c)), rows)
+			if c, ok := md_scroll_ctx(gfx, text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
+				md_preview_scroll(doc, &c, text, md_scroll_px(&c, c.doc.md_top, f32(window.scroll_delta) * md_wheel_px(&c)), rows)
 			}
 		} else if doc.table {
 			if doc.table_editing {table_edit_commit(doc)} // rows shift underfoot
@@ -2653,7 +2687,7 @@ frame_press_route :: proc(window: ^plat.Window, doc: ^Document, ed_right: f32, d
 		f32(window.mouse_y), CHROME_TOP,
 		f32(window.mouse_x), ed_right,
 		window.mouse_pressed, window.mouse_down, plat.key_ctrl_down(),
-		window.mouse_count, doc.md_sel_drag, drags,
+		window.mouse_count, md_pdoc(doc).md_sel_drag, drags,
 	)
 }
 
@@ -2680,7 +2714,7 @@ frame_press_route :: proc(window: ^plat.Window, doc: ^Document, ed_right: f32, d
 frame_sel_settle :: proc(window: ^plat.Window, doc: ^Document) {
 	if doc == nil {return}
 	if !window.mouse_down || window.mouse_pressed {
-		doc.md_sel_drag = false
+		md_pdoc(doc).md_sel_drag = false
 		doc.fsel.drag, doc.fsel.dragging = false, false
 	}
 }
@@ -2693,12 +2727,13 @@ frame_sel_settle :: proc(window: ^plat.Window, doc: ^Document) {
 // on the press frame, so frame 2 saw the button up and the selection was
 // zero-width). `mdseldragtest` drives this.
 frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Window, doc: ^Document, px, split_frac: f32, route: Press_Route) {
+	pd := md_pdoc(doc) // the selection lives on the preview's Document
 	switch route.action {
 	case .None:
 	case .Sel_Start:
-		if pos, pok := md_preview_pos_at(gfx, text, doc, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
-			doc.md_sel_a, doc.md_sel_b = pos, pos
-			doc.md_sel_on, doc.md_sel_drag = true, true
+		if pos, pok := md_preview_pos_at(gfx, text, pd, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
+			pd.md_sel_a, pd.md_sel_b = pos, pos
+			pd.md_sel_on, pd.md_sel_drag = true, true
 			// One live selection in the window (Wyatt, 2026-08-02): taking
 			// one here drops the editor's, so Ctrl+C is never ambiguous
 			// about which of two highlights it means. The filter view's
@@ -2708,11 +2743,11 @@ frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Win
 			filter_sel_clear(doc)
 		}
 	case .Sel_Extend:
-		if pos, pok := md_preview_pos_at(gfx, text, doc, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
-			doc.md_sel_b = pos
+		if pos, pok := md_preview_pos_at(gfx, text, pd, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
+			pd.md_sel_b = pos
 		}
 	}
-	if !window.mouse_down {doc.md_sel_drag = false}
+	if !window.mouse_down {pd.md_sel_drag = false}
 	if route.ro && (window.mouse_pressed || window.mouse_down) {
 		// The one-shot presses always go: nothing behind a read-only surface may
 		// act on them. The HELD button goes only when no selection owns it --
@@ -2720,7 +2755,9 @@ frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Win
 		// the action ran) cannot know about. Zeroing it there is MD-01.
 		window.mouse_pressed = false
 		window.mouse_middle_pressed = false
-		if !doc.md_sel_drag {window.mouse_down = false}
+		// Nor when the HTML reader's placeholder action holds it: its release is
+		// what does the action (html_action_frame).
+		if !pd.md_sel_drag && !g_html_act.on {window.mouse_down = false}
 	}
 }
 
@@ -2848,7 +2885,7 @@ frame_filter_select :: proc(text: ^plat.Text, window: ^plat.Window, doc: ^Docume
 // checks call this directly.
 md_split_click_gate :: proc(doc: ^Document, c: ^Md_Scroll_Ctx, ro: bool, clicks: int, ed_right, mx, my: f32) -> (blk: int, hit: bool) {
 	if !ro || doc.md_mode != .Split || mx < ed_right || clicks < 2 {return}
-	return md_block_at_y(c, doc.md_top, my)
+	return md_block_at_y(c, c.doc.md_top, my) // c.doc: the preview's Document (md_pdoc)
 }
 
 // The gesture's EFFECT, extracted from main()'s loop for the same reason the gate
@@ -2870,7 +2907,11 @@ md_split_click_sync :: proc(
 ) -> bool {
 	blk, hit := md_split_click_gate(doc, c, ro, clicks, ed_right, mx, my)
 	if !hit {return false}
-	doc.top = min(base.pt_line_start(&doc.pt, blk), doc_max_top(doc, t, rows))
+	// `blk` is a block of the preview's Document. For the HTML reader it maps to
+	// the source through the shadow, to a CAPPED line start (md_sync_to_editor).
+	src, html := md_sync_to_editor(doc, blk)
+	if !html {src = base.pt_line_start(&doc.pt, blk)}
+	doc.top = min(src, doc_max_top(doc, t, rows))
 	doc.md_sync_top = doc.top
 	return true
 }
@@ -3021,8 +3062,12 @@ vbar_drag_to :: proc(doc: ^Document, t: ^plat.Text, b: Vbar, my, grab: f32, rows
 // screen, so the thumb shrinks and grows with what is visible rather than
 // collapsing to a stub and popping.
 md_vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, shown_end: int, frac: f32) -> (b: Vbar) {
-	if doc == nil || doc.pt.length <= 0 {return}
-	return vbar_make(doc, x + SCROLLBAR_W, winh, f32(shown_end - doc.md_top.block) / f32(doc.pt.length), frac, false)
+	// `shown_end` and md_top are offsets in the preview's Document, so the length
+	// they are a share of is its length too (the shadow's, for the HTML reader).
+	if doc == nil {return}
+	pd := md_pdoc(doc)
+	if pd.pt.length <= 0 {return}
+	return vbar_make(doc, x + SCROLLBAR_W, winh, f32(shown_end - pd.md_top.block) / f32(pd.pt.length), frac, false)
 }
 
 // One movement of the preview, and 9.4's write-back to the editor.
@@ -3037,10 +3082,27 @@ md_vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, shown_end: int, frac: f3
 // of the block the preview is showing. By block and not by line deliberately --
 // a line-based map drifts the moment a heading or a fence changes height, which
 // is the usual reason split views feel broken.
+//
+// `c` is over the preview's Document (md_pdoc(doc)), which takes the anchor; the
+// editor's top goes on `doc`, the tab, through md_sync_to_editor (the identity
+// for Markdown; the source map and a capped line start for the HTML reader).
 md_preview_scroll :: proc(doc: ^Document, c: ^Md_Scroll_Ctx, t: ^plat.Text, a: Md_Anchor, rows: int) {
-	doc.md_top = a
-	doc.top = min(md_anchor_top_byte(c, a), doc_max_top(doc, t, rows))
+	c.doc.md_top = a
+	src, _ := md_sync_to_editor(doc, md_anchor_top_byte(c, a))
+	doc.top = min(src, doc_max_top(doc, t, rows))
 	doc.md_sync_top = doc.top
+}
+
+// The other direction, once per frame (the main loop's sync, in a procedure so the
+// HTML reader's test modes run the frame's own code): the editor moved since the
+// preview last mirrored it, so the preview re-anchors to the block holding the
+// editor's top line.
+md_preview_follow :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32) {
+	if doc.kind != .Text || doc.md_mode == .Off || doc.top == doc.md_sync_top {return}
+	if c, ok := md_scroll_ctx(gfx, text, md_pdoc(doc), px, winw, winh, split_frac); ok {
+		c.doc.md_top = md_anchor_from_top(&c, md_sync_to_preview(doc, doc.top))
+		doc.md_sync_top = doc.top
+	}
 }
 
 hscrollbar_pos_at :: proc(b: Hbar, thumb_x: f32, m: Hscroll) -> int {
@@ -3098,14 +3160,15 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	cx, cy: f32
 	caret := false
 	bottom := doc.top
-	shown := doc.md_top.block // markdown_draw's out-param; feeds md_vscrollbar_geo's thumb, not bottom (F1)
+	pd := md_pdoc(doc) // the preview's Document: the HTML reader's shadow, or doc
+	shown := pd.md_top.block // markdown_draw's out-param; feeds md_vscrollbar_geo's thumb, not bottom (F1)
 	if doc.kind == .Text && doc.md_mode == .Preview {
 		// Full-window rendered markdown (read-only) replaces the text pass.
 		// The pane box comes from md_pane_box, the SAME producer the link pass
 		// reads -- so what is clickable and what is drawn cannot be laid out in
 		// two different rectangles.
 		if mx0, mx1, mytop, mybot, mok := md_pane_box(doc, f32(window.width), f32(window.height), rc.app.settings.split_frac); mok {
-			bottom = markdown_draw(gfx, quad_pipe, text, doc, px, mx0, mx1, mytop, mybot, doc.md_top, &shown)
+			bottom = markdown_draw(gfx, quad_pipe, text, pd, px, mx0, mx1, mytop, mybot, pd.md_top, &shown)
 			// After the content, so it sits over it. Its geometry is
 			// md_column_control's, the same call the click reads.
 			// THE LIVE CURSOR, not window.mouse_x/y. WM_MOUSEMOVE updates those only
@@ -3116,7 +3179,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			chx, chy := plat.window_cursor_client(window)
 			md_column_control_draw(gfx, quad_pipe, text, doc, px, f32(window.width), f32(window.height), rc.app.settings.split_frac, f32(chx), f32(chy))
 			if plat.key_ctrl_down() || rc.app.settings.link_style != .Hover {
-				md_draw_links(gfx, quad_pipe, md_preview_links(gfx, text, doc, px, f32(window.width), f32(window.height), rc.app.settings.split_frac))
+				md_draw_links(gfx, quad_pipe, md_preview_links(gfx, text, pd, px, f32(window.width), f32(window.height), rc.app.settings.split_frac))
 			}
 			// The anchor block is routinely PARTLY above the pane -- that is what a
 			// pixel offset is -- and there is no scissor rect here. See
@@ -3383,7 +3446,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// edge is the PREVIEW's and maps the preview's own pixel range. It goes
 			// to g_vbar_preview, which is the latch the press hit-test reads for
 			// this mode (the editor branch there is disabled in Preview).
-			vb = md_vscrollbar_geo(doc, er - SCROLLBAR_W, h, shown, md_preview_frac(gfx, text, doc, px, w, h, rc.app.settings.split_frac))
+			vb = md_vscrollbar_geo(doc, er - SCROLLBAR_W, h, shown, md_preview_frac(gfx, text, md_pdoc(doc), px, w, h, rc.app.settings.split_frac))
 			g_vbar_preview = vb
 			vb_id = .V_Preview
 		} else {
@@ -3463,7 +3526,8 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// measure and a column of one glyph per line.
 		if mx0, mx1, mytop, mybot, mok := md_pane_box(doc, w, h, rc.app.settings.split_frac); mok {
 			pv_shown: int
-			markdown_draw(gfx, quad_pipe, text, doc, px, mx0, mx1, mytop, mybot, doc.md_top, &pv_shown)
+			pvd := md_pdoc(doc) // the preview's Document: the HTML reader's shadow, or doc
+			markdown_draw(gfx, quad_pipe, text, pvd, px, mx0, mx1, mytop, mybot, pvd.md_top, &pv_shown)
 			// THE LIVE CURSOR, not window.mouse_x/y. WM_MOUSEMOVE updates those only
 			// while a button is held (window.odin:1009), so a hover driven by them
 			// appears on PRESS and never on hover -- the §6j mistake the grid branch
@@ -3472,11 +3536,11 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			chx, chy := plat.window_cursor_client(window)
 			md_column_control_draw(gfx, quad_pipe, text, doc, px, f32(window.width), f32(window.height), rc.app.settings.split_frac, f32(chx), f32(chy))
 			if plat.key_ctrl_down() || rc.app.settings.link_style != .Hover {
-				md_draw_links(gfx, quad_pipe, md_preview_links(gfx, text, doc, px, w, h, rc.app.settings.split_frac))
+				md_draw_links(gfx, quad_pipe, md_preview_links(gfx, text, pvd, px, w, h, rc.app.settings.split_frac))
 			}
 			md_preview_clip(gfx, quad_pipe, doc, w, h, rc.app.settings.split_frac)
 			if total > 0 {
-				pvb := md_vscrollbar_geo(doc, w - SCROLLBAR_W, h, pv_shown, md_preview_frac(gfx, text, doc, px, w, h, rc.app.settings.split_frac))
+				pvb := md_vscrollbar_geo(doc, w - SCROLLBAR_W, h, pv_shown, md_preview_frac(gfx, text, pvd, px, w, h, rc.app.settings.split_frac))
 				g_vbar_preview = pvb
 				if pvb.shown {plat.quads_draw(gfx, quad_pipe, []plat.Quad{bar_thumb_quad(pvb.S, .V_Preview, bar_hot)})}
 			}

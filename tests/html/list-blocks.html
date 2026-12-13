@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Release checklist</title></head>
+<body>
+<h1>Release checklist</h1>
+<p>Each step below starts with something other than a sentence. This is what a lot of generated docs and wiki exports look like.</p>
+<ol>
+  <li><h3>Freeze the branch</h3><p>No merges after 17:00 on the day before.</p></li>
+  <li><h3>Build</h3>
+    <pre><code>./build.sh release --sign
+./verify.sh dist/</code></pre>
+    <p>Both must end with <code>OK</code>.</p>
+  </li>
+  <li><pre><code>git tag v4.2.0 &amp;&amp; git push --tags</code></pre></li>
+  <li><img src="img/dashboard.png" alt="The release dashboard, all green" width="320"><p>Check the dashboard is green.</p></li>
+  <li><table><tr><th>Channel</th><th>When</th></tr><tr><td>Beta</td><td>Day 1</td></tr><tr><td>Stable</td><td>Day 3</td></tr></table></li>
+  <li><ul><li>Post in #releases</li><li>Update the status page</li></ul></li>
+  <li><blockquote><p>If anything fails, stop and roll back. Do not fix forward on release day.</p></blockquote></li>
+  <li>Plain text item, for comparison.</li>
+</ol>
+<h2>Owners</h2>
+<ul>
+  <li><p><strong>Build:</strong> Ines</p></li>
+  <li><p><strong>Comms:</strong> Tomasz</p></li>
+</ul>
+</body>
+</html>

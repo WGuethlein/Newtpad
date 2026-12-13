@@ -629,7 +629,7 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
 		if !md_is_table_row(line) {break}
 		if !md_row_is_sep(line) {
-			cells := md_split_cells(line, context.temp_allocator)
+			cells := md_split_cells(line, context.temp_allocator, doc.html_out != nil)
 			for cell, i in cells {
 				if i >= MD_TABLE_MAX_COLS {break}
 				w := f32(0)
@@ -793,22 +793,57 @@ md_table_has_delim :: proc(doc: ^Document, p: int) -> bool {
 	if oversize {return true}
 	buf: [RENDER_LINE_CAP]u8
 	head, hend, _ := md_line_at(doc, start, buf[:])
-	hcells := len(md_split_cells(head))
+	hcells := len(md_split_cells(head, context.temp_allocator, doc.html_out != nil))
 	if hend >= end || hend + 1 > doc.pt.length {return false}
 	sep, _, _ := md_line_at(doc, hend + 1, buf[:]) // the header is counted; reuse
-	return md_row_is_sep(sep) && len(md_split_cells(sep)) == hcells
+	return md_row_is_sep(sep) && len(md_split_cells(sep, context.temp_allocator, doc.html_out != nil)) == hcells
 }
 
 // Split a row into cells, preserving empty ones. Strips at most one leading and
 // one trailing pipe rather than trimming a character set from both ends — the
 // old strings.trim(line, "| ") ate empty leading cells outright.
-md_split_cells :: proc(line: string, allocator := context.temp_allocator) -> []string {
+md_split_cells :: proc(line: string, allocator := context.temp_allocator, esc := false) -> []string {
 	s := strings.trim_right(line, " \t")
 	if strings.has_prefix(s, "|") {s = s[1:]}
+	if esc {return md_split_cells_esc(s, allocator)}
 	if strings.has_suffix(s, "|") {s = s[:len(s) - 1]}
 	parts := strings.split(s, "|", allocator)
 	for &p in parts {p = strings.trim_space(p)}
 	return parts
+}
+
+// H3, for the HTML reader's shadow only (`esc`, from doc.html_out != nil): GFM's
+// rule, a cell ends at an UNESCAPED pipe and `\|` is a pipe inside it. The
+// converter writes every text pipe as `\|`, a code span's too, so the split is
+// escape-aware and each cell's `\|` becomes `|` before md_inline sees it (md_inline
+// would keep the backslash inside a code span). `s` has its leading pipe gone.
+@(optimization_mode = "favor_size")
+md_split_cells_esc :: proc(s: string, allocator := context.temp_allocator) -> []string {
+	parts := make([dynamic]string, 0, 8, allocator)
+	cell := make([dynamic]u8, 0, len(s), allocator)
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' && i + 1 < len(s) {
+			if s[i + 1] != '|' {append(&cell, c)}
+			append(&cell, s[i + 1])
+			i += 2
+			continue
+		}
+		if c == '|' {
+			append(&parts, strings.trim_space(string(cell[:])))
+			cell = make([dynamic]u8, 0, len(s) - i, allocator)
+		} else {
+			append(&cell, c)
+		}
+		i += 1
+	}
+	// A trailing unescaped pipe closes the row and opens no cell: the cell is empty
+	// after a pipe only, since `s` has no trailing white space.
+	if len(cell) > 0 || len(parts) == 0 {
+		append(&parts, strings.trim_space(string(cell[:])))
+	}
+	return parts[:]
 }
 
 // Alignment markers on a separator cell: :--- / :--: / ---: / ---
@@ -1495,7 +1530,7 @@ md_table_measure :: proc(doc: ^Document, t: ^plat.Text, start, end: int, oversiz
 	for p := start; p <= end && p < doc.pt.length; {
 		line, lend, _ := md_line_at(doc, p, buf[:])
 		if !md_is_table_row(line) {break}
-		cells := md_split_cells(line, context.temp_allocator)
+		cells := md_split_cells(line, context.temp_allocator, doc.html_out != nil)
 		if len(cells) > c.ncols {c.ncols = min(len(cells), MD_TABLE_MAX_COLS)}
 		if md_row_is_sep(line) {
 			for cell, i in cells {
@@ -2211,7 +2246,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 		// path like C:\*.txt or a literal asterisk toggled italics and the rest
 		// of the line changed style -- CommonMark's escapes are not optional
 		// once a document contains any punctuation at all.
-		case c == '\\' && i + 1 < n && md_escapable(s[i + 1]):
+		case c == '\\' && i + 1 < n && base.md_escapable(s[i + 1]):
 			strings.write_byte(&sb, s[i + 1])
 			i += 2
 		case c == '`':
@@ -2541,18 +2576,6 @@ md_url_external :: proc(url: string) -> bool {
 	c := strings.index(url, "://")
 	if c > 1 {return true}
 	return strings.has_prefix(url, "mailto:")
-}
-
-// The punctuation CommonMark lets a backslash escape. Restricted to that set on
-// purpose: escaping a letter is not an escape, it is a backslash followed by a
-// letter, and treating it as one would eat backslashes out of Windows paths.
-@(private = "file")
-md_escapable :: proc(c: u8) -> bool {
-	switch c {
-	case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|', '~', '<', '>', '"', '$', '\'', ',', ':', ';', '=', '?', '@', '^':
-		return true
-	}
-	return false
 }
 
 // The lexer for a fence's info string, or nil when the tag names nothing known.
@@ -3352,6 +3375,7 @@ Md_Style :: enum u8 {
 	HSup, // <sup>: raised as a footnote reference is, in the text's own colour
 	Label, // a source block's "math"/"mermaid" label (P10): drawn, never selected or copied
 	Pill, // a list item in the properties panel (P7): an outlined pill, as Obsidian's multi-select
+	Allow, // the HTML reader's placeholder action (spec §6.5): "Show all images…", "Try again"
 }
 Md_Styles :: bit_set[Md_Style;u32]
 
@@ -3567,6 +3591,14 @@ Md_Link_Hit :: struct {
 	// reaches over its icon (clickable, as the <a>'s padding is), but the underline
 	// is the text's only, as CSS text-decoration is. 0 means the rect's width.
 	text_w:  f32,
+	// H8: the HTML reader's in-page link `#id` -- the id, with `link` zero. A click
+	// scrolls the preview to it (html_anchor_scroll); nothing is opened. Empty for
+	// every other link, and for every Markdown link.
+	anchor:  string,
+	// The HTML reader's placeholder action (spec §6.5): a plain click (press and
+	// release on it) or a Ctrl+click does it; it is never followed as a link
+	// (`link` is zero). .None for every link.
+	action:  Html_Action,
 }
 
 // Underline every placed link. The affordance, drawn from the SAME rectangles
@@ -3721,6 +3753,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // cached container seed (once per revision) and a click -- never per frame.
 md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
 	if doc == nil || top_byte <= 0 {return true}
+	if doc.html_out != nil {return true} // H4: the HTML reader's shadow knows its fences
 	lexer, anchor, validate, own := md_fence_lexing(doc)
 	if own && lex_index_live(doc) && top_byte <= doc.lex_idx.total {return true}
 	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return false}
@@ -3747,6 +3780,7 @@ md_fence_lexing :: proc(doc: ^Document) -> (lexer: Lexer_Proc, anchor: string, v
 
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
 	if doc == nil || top_byte <= 0 {return {}, nil}
+	if doc.html_out != nil {return html_fence_seed(doc, top_byte)} // H4: exact, from the converter
 	// Finding 4 (2026-07 review): in .Preview mode markdown_draw REPLACES the
 	// text pass (main.odin's .Preview branch), so doc_draw's bootstrap resync
 	// never runs and this doc_lex_state_at call is net-new per-frame work.
@@ -4029,6 +4063,9 @@ Md_Layout :: struct {
 	img_w, img_h: f32,
 	img_wait:    bool,
 	img_gen:     u64,
+	// The HTML reader's tiny image (spec §4.2: 2x2 px or less, a lazy-load spacer):
+	// a hairline's height, nothing drawn. Never set for a Markdown document.
+	img_drop:    bool,
 }
 
 // Does this block's layout depend on bytes outside its own `src`? Those take
@@ -4295,8 +4332,9 @@ md_run_styles :: proc(r: Md_Run) -> (s: Md_Styles) {
 // the reader sees, so a `*` that md_inline consumed as an emphasis marker
 // cannot end up inside a detected token.
 @(private = "file")
-md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text: string) {
-	if d.style & {.Code, .Link, .Kbd, .Math} != {} || d.raw || d.len <= 0 {
+md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text: string, bare := true) {
+	// `bare` false is H2: the HTML reader's shadow links only what the page linked.
+	if !bare || d.style & {.Code, .Link, .Kbd, .Math} != {} || d.raw || d.len <= 0 {
 		append(out, d)
 		return
 	}
@@ -4808,7 +4846,7 @@ md_layout_build :: proc(
 		// from the empty-block fallback at the end of this proc -- one mono row at
 		// m.table, which is what fallback_set is for.
 		if !e.cls.is_sep {
-			cells := md_split_cells(e.src, context.temp_allocator)
+			cells := md_split_cells(e.src, context.temp_allocator, doc.html_out != nil)
 			for ci in 0 ..< len(e.tcols) {
 				// A row with fewer cells than the block has columns contributes an
 				// EMPTY column, not a missing one: the columns are the block's, so
@@ -4836,7 +4874,7 @@ md_layout_build :: proc(
 						d.url_len = len(run.url)
 						strings.write_string(&sb, run.url)
 					}
-					md_split_bare_links(&draft, d, run.text)
+					md_split_bare_links(&draft, d, run.text, doc.html_out == nil)
 				}
 				append(&tcol_end, len(draft))
 			}
@@ -4962,7 +5000,7 @@ md_layout_build :: proc(
 				d.url_len = len(run.url)
 				strings.write_string(&sb, run.url)
 			}
-			md_split_bare_links(&draft, d, run.text)
+			md_split_bare_links(&draft, d, run.text, doc.html_out == nil)
 		}
 	}
 
@@ -5045,6 +5083,9 @@ md_layout_build :: proc(
 	// decode still in flight holds a notice-sized box until it lands.
 	if e.embed.kind == .Image && !e.embed_msg {
 		e.h = e.img_h + 6 if e.img_h > 0 else md_embed_px(m) * 1.5 + 2 * md_embed_pad(m)
+		// A dropped spacer (the HTML reader's 2 x 2 px or less) is a hairline, not 0,
+		// for the reason the table separator below is: every block advances > 0.
+		if e.img_drop {e.h = hairline()}
 	}
 	// FOOTGUN, not a bug today: shape_run's last argument is its PERSISTENT
 	// allocator (shape.odin:184), and this call passes context.temp_allocator for
@@ -6063,7 +6104,8 @@ md_pass :: proc(
 ) {
 	bottom = at.block
 	shown = at.block
-	if doc == nil {return}
+	// An HTML tab whose shadow has not landed draws as an empty pane (spec §5.4).
+	if doc == nil || html_unready(doc) {return}
 	md_layout_pass += 1 // see md_layout_slot: this pass's entries are not evictable
 	m := md_metrics(text, px)
 	cx, measure := md_content_span(&m, x0, x1)
@@ -6449,7 +6491,7 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 // a different measure would wrap differently and, for a table, fit a different
 // number of columns.
 md_preview_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32, allocator := context.temp_allocator) -> (string, bool) {
-	if doc == nil || !doc.md_sel_on {return "", false}
+	if doc == nil || !doc.md_sel_on || html_unready(doc) {return "", false}
 	x0, x1, _, _, ok := md_pane_box(doc, winw, winh, split_frac)
 	if !ok {return "", false}
 	m := md_metrics(text, px)
@@ -6847,6 +6889,7 @@ Md_Scroll_Ctx :: struct {
 }
 
 md_scroll_ctx :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32) -> (c: Md_Scroll_Ctx, ok: bool) {
+	if html_unready(doc) {return} // nothing to scroll or sync yet (spec §5.4)
 	x0, x1, ytop, ybot, box_ok := md_pane_box(doc, winw, winh, split_frac)
 	if !box_ok {return}
 	c = {gfx = gfx, text = text, doc = doc, m = md_metrics(text, px), ytop = ytop, pane = max(1, ybot - ytop)}
@@ -7445,9 +7488,26 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 			append(out, md_wiki_hit(doc, sp.url, {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}}, ytop + b.baseline))
 			continue
 		}
+		if .Allow in sp.style {
+			// H5 (spec §6.5): the placeholder's action, from the SAME box the glyphs
+			// are drawn in. Only a shadow lays one out (html_embed).
+			if act := html_action_of(doc, sp.url); act != .None {
+				append(out, Md_Link_Hit{rect = {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}}, base_y = ytop + b.baseline, url = sp.url, text = sp.url, action = act})
+			}
+			continue
+		}
 		if .Link not_in sp.style || len(sp.url) == 0 {continue}
-		l, lok := link_whole(sp.url)
-		if !lok || !link_gate_visible(doc, sp.url, l) {continue}
+		url, anchor := sp.url, ""
+		l: Link
+		lok: bool
+		if doc.html_out != nil {
+			// H5: the HTML reader's shadow names its targets `nwt:N` (or `#id`);
+			// resolved HERE, the one producer every consumer of these hits reads.
+			url, l, anchor, lok = html_link_target(doc, sp.url)
+		} else {
+			l, lok = link_whole(sp.url)
+		}
+		if !lok || (anchor == "" && !link_gate_visible(doc, url, l)) {continue}
 		w := b.w
 		// The external-link icon is part of the link (it sits in the <a>'s padding):
 		// the span's LAST box reaches over it, from the icon's own rectangle.
@@ -7459,9 +7519,10 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 			text_w = b.w,
 			rect   = {pos = {x + b.x, ytop + b.y}, size = {w, b.h}},
 			base_y = ytop + b.baseline,
-			url    = sp.url,
-			text   = sp.url,
+			url    = url,
+			text   = url,
 			link   = l,
+			anchor = anchor,
 		})
 	}
 }

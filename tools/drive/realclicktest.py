@@ -283,7 +283,7 @@ class Pass:
 
 
 def surfaces(P, fx, only):
-    txt, other, csv, md = fx["txt"], fx["other"], fx["csv"], fx["md"]
+    txt, other, csv, md, html = fx["txt"], fx["other"], fx["csv"], fx["md"], fx["html"]
     four = [txt, other, md, csv]
 
     def want(tag):
@@ -465,6 +465,11 @@ def surfaces(P, fx, only):
         ("footer-read", [md], md_mode("preview"), ("status.",)),
         ("grid", [csv], grid, ("table.",)),
         ("md-split", [md], md_mode("split"), ("md.", "vscroll.")),
+        # The HTML reader (T9): its footer in Read, View > Markdown view and the
+        # editor's menu on an .html tab, as for a .md.
+        ("footer-html", [html], md_mode("preview"), ("status.",)),
+        ("sub-mdview-html", [html], submenu("view", "Markdown view"), ("menu.sub[",)),
+        ("ctx-editor-html", [html], ctx_editor, ("ctxmenu.item[",)),
         ("flyout-enc", [txt], flyout("UTF-8"), ("ctxmenu.item[",)),
         ("flyout-eol", [txt], flyout("LF"), ("ctxmenu.item[",)),
         ("flyout-tab", [txt], flyout("Tab size"), ("ctxmenu.item[",)),

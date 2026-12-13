@@ -357,6 +357,30 @@ Ctrl+clickable.
   replaced; and a blockquote written with `>` on **every** line still renders as several stacked blocks
   with a segmented bar, while the lazily-continued form renders as one.
 
+### HTML reader — `Ctrl+M` (v0.134.0)
+
+`.html .htm .xhtml` (and a file whose content sniffs as HTML, by `Ctrl+M` only) get the same
+**Write / Split / Read** views as Markdown. An HTML file opens in **Write** (its source). Read shows
+the page's structure through the Markdown preview: headings, paragraphs, lists, quotes, code blocks,
+tables, links and images, in the preview's own look. It is a **reader, not a browser**: no CSS, no
+scripts, no forms. A page built only by scripts says so ("This page is built by scripts…").
+
+- **Remember last view** learns the HTML view apart from the Markdown one: a `.html` left in Read
+  opens the next `.html` in Read, and does not change how a `.md` opens. There is no Settings row
+  for it.
+- Links work as in the Markdown preview (Ctrl+click): `#id` goes to the anchor, a web link opens
+  the browser and has the external-link icon, a relative link opens the file.
+- **Images:** local and `data:` images show. **Images from the internet do not load by default**
+  (Settings ▸ General ▸ *Images from the internet*: **Ask** / Load). In Ask each one is a box with
+  its host and alt text, and one click on *Show all images from the internet in this file* loads
+  them for that tab until it closes. Only `https` on port 443, never a local or private address,
+  no cookies, no referrer, nothing written to disk. Allowing them tells each server that the file
+  was opened.
+- *Limits:* the whole page shows, navigation and footer included. A list item that starts with a
+  heading, code or an image has its number on a line of its own; a table inside a list item is
+  written as one paragraph per cell. Images with a root-relative path (`/static/x.png`) are not
+  found. Find does not search Read (as for Markdown).
+
 ### Table view (CSV/TSV) — `Ctrl+T`
 
 A grid over `.csv .tsv .tab .psv`, with a sticky header row, a delimiter chosen automatically on first
@@ -540,6 +564,7 @@ choose, `Enter` toggles or resets, `←`/`→` step. Ten rows, deliberately:
 | Markdown default view | Off / Preview / Split — applied when a `.md` opens fresh |
 | Table default view | Off / Table — applied when a `.csv`/`.tsv` opens fresh |
 | Remember last view used | On makes the two rows above learn from what you last did; Off pins them |
+| Images from the internet | Ask / Load — for HTML files in Read and Split (v0.134.0) |
 | Theme | Dark, Light, or any `.theme` file |
 | Tab width | 1–16, `Enter` resets to 4 |
 | Interface font | any installed family from the curated list |

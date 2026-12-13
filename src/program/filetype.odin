@@ -139,7 +139,11 @@ Type_Info :: struct {
 	resync_anchor:   string, // "" when stateful is false (never consulted)
 	resync_validate: Resync_Validate_Proc, // nil: trust resync_anchor's last occurrence (see FILE_TYPES)
 	delim:           u8, // 0 = not delimited; else the grid's AND the lexer's delimiter
-	markdown:        bool, // the Ctrl+M views fit it
+	// Which reader the Ctrl+M views use: .None (no Split/Read), .Markdown, or .Html
+	// (the HTML reader, html_view.odin). Read through doc_reader, the one place that
+	// turns a type into a reader. .html, .htm and .xhtml (the Html row) have the HTML
+	// reader since v0.134.0 (spec §2.1, T9).
+	reader:          Reader_Kind,
 	formatter:       Format_Kind, // .None: Format Document falls back to the first-byte sniff
 	sniffable:       bool, // content sniffing can produce it (asserted by filetypeseamtest)
 	// What Toggle Line Comment (Ctrl+/) inserts and removes, "" when the language
@@ -345,6 +349,7 @@ Resolve_Why :: enum u8 {
 // content be called Markdown, and `md` reports that it was, so the caller can say
 // so (HANDOFF §6ee).
 doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (md: bool) {
+	when NEWTPAD_TESTS {doc_type_resolve_count += 1} // htmlshadowtest: the shadow never resolves
 	if doc == nil || doc.kind != .Text {return}
 	// 1. The user's answer (or a remembered one) stands, across a reload and an
 	//    append. A Save As to an extension that names a DIFFERENT type drops it:
@@ -442,7 +447,7 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (m
 doc_type_view_blocks :: proc(doc: ^Document, t: File_Type) -> bool {
 	if doc.path == "" {return false}
 	info := &FILE_TYPES[t]
-	return (doc.table && info.delim == 0) || (doc.md_mode != .Off && !info.markdown)
+	return (doc.table && info.delim == 0) || (doc.md_mode != .Off && info.reader == .None)
 }
 
 // The user's answer: Set File Type. It outranks everything until they pick
@@ -578,10 +583,12 @@ doc_type_set :: proc(doc: ^Document, t: File_Type, src: Type_Source) -> (changed
 			table_user_widths_clear(doc)
 		}
 	}
-	if doc.md_mode != .Off && !ni.markdown && doc.path != "" {
+	if doc.md_mode != .Off && ni.reader == .None && doc.path != "" {
 		doc.md_mode = .Off
 		if block_active(doc) {block_clear(doc)}
 	}
+	// The HTML reader's state belongs to the Html reader only (spec §5.1).
+	if doc.html != nil && ni.reader != .Html {html_view_free(doc)}
 	return true
 }
 
@@ -616,9 +623,24 @@ doc_is_tabular :: proc(doc: ^Document) -> bool {
 	return doc != nil && (doc.path == "" || FILE_TYPES[doc.file_type].delim != 0)
 }
 
+Reader_Kind :: enum u8 {
+	None,
+	Markdown,
+	Html,
+}
+
+// THE ONE place a type becomes a reader (HTML reader spec §2.1). An untitled
+// buffer whose row has none reads as Markdown: you don't know what it will become.
+doc_reader :: proc(doc: ^Document) -> Reader_Kind {
+	if doc == nil {return .None}
+	r := FILE_TYPES[doc.file_type].reader
+	if r == .None && doc.path == "" {return .Markdown}
+	return r
+}
+
 // Do the markdown views fit it? Untitled buffers, as above.
 doc_is_markdownish :: proc(doc: ^Document) -> bool {
-	return doc != nil && (doc.path == "" || FILE_TYPES[doc.file_type].markdown)
+	return doc_reader(doc) != .None
 }
 
 // The formatter Format Document runs: the TYPE's, and when the type has none, the
