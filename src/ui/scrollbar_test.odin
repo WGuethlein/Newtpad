@@ -26,6 +26,33 @@ scrollbar_thumb_is_8_wide_3_from_the_edge :: proc(t: ^testing.T) {
 	testing.expect_value(t, H.thumb, Rect{474, 689, 450, 8})
 }
 
+// H15: with `ends`, the thumb's run stops 3 px short of both ends of the lane;
+// the lane (the target) is unchanged and the drag is still the exact inverse.
+@(test)
+scrollbar_run_is_inset_from_the_lane_ends :: proc(t: ^testing.T) {
+	SE := SM
+	SE.ends = 3
+	S := scrollbar_layout({lane = {986, 40, 14, 600}, edge = 1000, size = 0.25, frac = 0}, SE)
+	testing.expect_value(t, S.lane, Rect{986, 40, 14, 600})
+	testing.expect_value(t, S.thumb, Rect{989, 43, 8, 148.5})
+	E := scrollbar_layout({lane = {986, 40, 14, 600}, edge = 1000, size = 0.25, frac = 1}, SE)
+	testing.expect_value(t, E.thumb.y + E.thumb.h, f32(637))
+	H := scrollbar_layout({horizontal = true, lane = {24, 686, 900, 14}, edge = 700, size = 0.5, frac = 1}, SE)
+	testing.expect_value(t, H.thumb, Rect{474, 689, 447, 8})
+	testing.expect_value(t, H.thumb.x + H.thumb.w, f32(921))
+	for want in ([]f32{0, 0.5, 1}) {
+		D := scrollbar_layout({lane = {986, 40, 14, 600}, edge = 1000, size = 0.2, frac = want}, SE)
+		p := D.thumb_lo + 5
+		testing.expect(t, abs(scrollbar_frac_at(D, p, scrollbar_grab(D, p, 0)) - want) < 1e-5)
+	}
+	// The run's ends are still the lane's for the hit-test: the 3 px above the
+	// thumb at the top is lane, not outside it.
+	testing.expect_value(t, scrollbar_hit(S, 990, 40), Scrollbar_Part.Lane)
+	// A lane with no room for the ends keeps the whole lane as its run.
+	T := scrollbar_layout({lane = {0, 0, 14, 28}, edge = 14, size = 0.001, frac = 0}, SE)
+	testing.expect_value(t, T.thumb_lo, f32(0))
+}
+
 @(test)
 scrollbar_min_thumb_and_short_lanes :: proc(t: ^testing.T) {
 	S := scrollbar_layout({lane = {0, 0, 14, 600}, edge = 14, size = 0.001, frac = 0.5}, SM)

@@ -15729,6 +15729,143 @@ Release exe **2,619,904 bytes**, +5,632 over main at 680c506 (2,614,272).
 - Parts R and S of the 2026-12-13 report: not answered; defaults stay.
 - D12 lands with `fix/titlebar-scrollbar`; the spec note is here already.
 
+## 6ex. Title row (snap layouts, system menu) and the scrollbar faults of 2026-12-13 (v0.136.0, branch `fix/titlebar-scrollbar`)
+
+The owner's hand checks of v0.134.0 (`docs/ui-redesign/decisions/answers-2026-12-13.md`, Part 3)
+failed H03, H04 and part of H15; D12 asked for no scrollbar when the document fits.
+
+### H03: no snap layouts flyout on the maximize button
+
+**Cause: a Windows setting on the owner's machine, not the code.**
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\EnableSnapAssistFlyout` is
+**0** there (read 2026-12-13). That is Settings > System > Multitasking > Snap windows > "Show
+snap layouts when I hover over a window's maximize button", and with it off no window shows the
+flyout -- Notepad and Explorer included. The code path was audited and is what Windows needs:
+`window_nc_hit` answers `HTMAXBUTTON` over the button from the platform's own width at the
+window's DPI, restored and maximized (window.odin, `window_nc_hit`); `WM_NCMOUSEMOVE`,
+`WM_NCMOUSEHOVER` and `WM_NCMOUSELEAVE` have no case in `wnd_proc` and reach `DefWindowProc`
+untouched; `WM_NCLBUTTONDOWN` on `HTMAXBUTTON` is the app's (so the old caption button is never
+drawn); there is no child window, no `TrackMouseEvent` and no capture on hover; the drawn hover
+state reads `GetCursorPos` every frame, so it does not depend on client mouse messages.
+`captionseamtest` compared every column at `zoomed = true` only, through the pure proc. NEW
+`sysmenutest` sends REAL `WM_NCHITTEST` messages through `wnd_proc` on a hidden window for every
+pixel of the maximize button the row draws (`title_bar`'s `caps[1]`), at 100/125/150 %, restored
+and maximized (the `WS_MAXIMIZE` style bit set on the hidden window, so `IsZoomed` is true with
+nothing shown), and the pixels either side (`HTMINBUTTON`, `HTCLOSE`).
+
+### H04: right-click on the title row did nothing; Alt+Space did nothing
+
+- **Right-click.** The drag area answers `HTCAPTION`; the program left `WM_NCRBUTTONUP` to
+  `DefWindowProc`, whose `WM_CONTEXTMENU` path opens nothing on this captionless window. Now
+  `WM_NCRBUTTONUP` over `HTCAPTION` calls `window_system_menu` at the pointer (and the matching
+  `WM_NCRBUTTONDOWN` is taken). Tabs, menu titles, `+`, search are `HTCLIENT`: their right-click is
+  a `WM_RBUTTONDOWN` and stays theirs (the tab's context menu). Caption buttons fall through.
+- **Alt+Space.** `WM_SYSCHAR` swallowed every Alt character for the mnemonics, the space too, so
+  `DefWindowProc` never raised `SC_KEYMENU` (window.odin, `WM_SYSCHAR`). The space now opens the
+  same menu under the row's left end.
+- `window_system_menu` (platform) is the one path: `GetSystemMenu`, the items enabled as Windows
+  enables them (`system_menu_enabled`: maximized greys Move, Size, Maximize; restored greys
+  Restore), `TrackPopupMenu(TPM_RETURNCMD)`, and a pick posted back as `WM_SYSCOMMAND`, so
+  `DefWindowProc` moves, sizes, minimises, maximises or closes. It forgets a held Alt (the menu's
+  loop eats its key-up). `plat.g_sysmenu_probe` (tests only) counts the request and keeps its point
+  instead of opening the menu, and a driven window always takes that path: no test enters a modal
+  menu loop or shows anything.
+
+### H15: "the vertical goes into the header bar"
+
+Reproduced in a hidden driven instance (`docs/audits/2026-12-09/03-language.md`, Split and Read):
+every vertical thumb's run began at `CHROME_TOP`, so at scroll 0 the thumb sat flush on the title
+row's 1 px border (y 40 under a border at y 39, 100 %) and at the end flush on the footer -- it read
+as part of the header. The lane and the 3 px side inset were right; the run had no inset at its
+ends. **Fix, in the one producer:** `ui.Scrollbar_Metrics.ends` -- the thumb's run stops `ends`
+short of both ends of the lane (the lane, the hit area, keeps its length; the drag inverse is
+unchanged). `scrollbar_metrics()` sets it to the spec's 3 px (§8, "inset 3 from the edge") for
+the editor, preview and horizontal bars; menu and palette panels pass 0 (their lane is already
+inside the panel's padding). The find-match ticks follow the run (`vb.track_y`, not `CHROME_TOP`).
+
+### D12: no bar when the document fits
+
+`vscrollbar_geo` returns no bar when `doc_max_top` is 0 and the view is at its start;
+`md_vscrollbar_geo` takes `fits` from `md_preview_fits` (the preview's `md_max_anchor` is zero and
+it is at its start). Both are asked every frame from the frame's rows, so wrap, zoom and resize
+apply on the next frame. `bar_at` gives a vertical bar a target only when the last frame drew it
+(the `g_vbar_*` latches, the same one-frame staleness the press already had), so a press where
+the bar would be goes to the content. The horizontal bar (`hscroll_model` max 0) and the menu and
+palette panels (`count < len(rows)`) already showed nothing when everything fits.
+
+### Tests and sabotages
+
+`bartest` gains: (1) the real frame's thumb pixels, the whole window high, lie inside the pane
+(`CHROME_TOP` .. the footer) kept 3 px clear of its ends -- 96/120/144, Text/Split/Read, scroll 0
+and the end; (2) D12 -- a short document draws no thumb in either lane, `bar_at` 9 px inside the
+lane is not a bar, nothing is latched; it grows and the bar is back on the next frame; twelve
+500-character lines have no bar unwrapped, a bar on the frame wrap turns on, none when it is off.
+The Long_Line case (two lines) now expects no vertical bar.
+
+| Check / sabotage | Result |
+|---|---|
+| new box check on main's producer (`ends = 0`) | `FAIL 1280x720 @96 Text top editor bar: thumb pixels y 40..73 inside the pane 40..692 kept 3 px clear of its ends (43..689)` (24 such) |
+| `bar_at` without the latch gate | `FAIL 1280x720 @96 Text fits: a press where the editor bar would be is not a bar press (V_Editor)` |
+| `vscrollbar_geo` without the fits return | `FAIL 1280x720 @96 Text fits: no thumb drawn at the editor edge (3766 px)` |
+| `md_vscrollbar_geo` ignoring `fits` | `FAIL 1280x720 @96 Split fits: no thumb drawn at the window edge (3766 px)` |
+| `sysmenutest`: max button's range 3 px right | `FAIL @100% restored 800 px: the drawn maximize button (x 708..754, y 0..40) answers HTMAXBUTTON at all 80 probes (3 wrong) -- first (708,20) answers 8` |
+| `sysmenutest`: no `WM_NCRBUTTONUP` case (main) | `FAIL a right-click there opens the system menu once, at the pointer (count 0, at 0,0, pointer 3359,52)` |
+| `sysmenutest`: no Alt+Space case (main) | `FAIL Alt+Space opens the system menu once, at the row's bottom-left (count 0, at 0,0, want 2560,72)` |
+
+`sysmenutest` (NEW, ~0.05 s, hidden window at 2560,32, never shown): the real `WM_NCHITTEST`
+over the drawn maximize button (36 checks), then the system menu: drag area and app mark open it
+at the pointer; a tab is a client right press with no system menu; the maximize button opens
+none; Alt+Space opens it at the row's bottom-left and queues no key, character or mnemonic; the
+item states; a picked Close reaches `WM_CLOSE` through `WM_SYSCOMMAND`.
+
+Driven check (hidden, `03-language.md` Split and Read, `tests/html/article-divsoup.html` Read):
+the thumbs start at y 43 under the border at y 39 (100 %); the HTML Read bar scrolled to its end
+stops at 689 (footer at 692).
+
+### What only the owner's hand can confirm
+
+The tests prove the codes and messages this window answers and sends. They cannot prove what
+Windows' shell then does with them (the flyout, the real menu, a real pointer, a real monitor).
+
+1. **H03.** First turn the setting on: Settings > System > Multitasking > Snap windows > tick
+   "Show snap layouts when I hover over a window's maximize button". Hover Windows Notepad's
+   maximize button: the flyout must open (if it does not, the setting is still off). Then hover
+   Newtpad's maximize button for about one second, restored and maximized, on each monitor: the
+   flyout must open under it. Pick a layout: the window must snap.
+2. **H04.** Right-click the empty part of the title row (right of the `+`, left of search), the app
+   mark, and a gap between two tabs: the system menu must open at the pointer. Restored: Restore is
+   grey. Maximized: Move, Size and Maximize are grey. Pick Minimize, Maximize/Restore, Move (then
+   the arrow keys), Size and Close: each must act. Right-click a tab: the tab's own menu, not the
+   system menu. Press Alt+Space: the system menu opens at the window's top-left under the title
+   row; Esc closes it, and a single Alt tap after that still opens the File menu.
+3. **H15.** Open a long Markdown file in Split and Read at the top and at the end: no thumb
+   touches the title row's line or the footer (a 3 px gap at 100 %).
+4. **D12.** Open a short file (a few lines): no scrollbar in Write, Split or Read; click where the
+   bar was: the caret moves there. Make the window smaller (or turn on wrap on long lines) until
+   the text no longer fits: the bar appears at once.
+
+**`main.odin` hunks** (all scrollbar): (1) `vscrollbar_geo` returns no bar when the document fits
+(D12); (2) its `max_top` reads the value it just computed; (3) `md_vscrollbar_geo` takes `fits`;
+(4) NEW `md_preview_fits`; (5)-(6) `render_frame` passes `md_preview_fits` to both preview bars;
+(7) the find-match ticks start at the bar's run (`vb.track_y`), not `CHROME_TOP`.
+
+**Exe size:** release **2,620,416** bytes, **+2,048** on §6ev's 2,618,368.
+
+Sweep (`-Parity`): 202 rows, red 0; parity 0 new, 0 fixed-but-ledgered, 0 errors (both configs);
+`selftest: all ok`. `odin test src\base` and `src\ui` (78, one new) ok. `seamtest.py`: all ok.
+`realclicktest.py --surfaces md-split,footer-split,footer-read,footer-html,ctx-tab`: all ok, 156
+comparisons.
+
+### Not done / owed
+
+- The hover state of the drawn caption buttons can stay lit after the pointer leaves the window
+  straight from a caption button: nothing asks for `WM_NCMOUSELEAVE` (`TrackMouseEvent` with
+  `TME_NONCLIENT`), so no frame runs until the next message. Not reported; not changed.
+- `WM_NCLBUTTONDOWN` on `HTMAXBUTTON` maximizes on the press, not on the release as a standard
+  caption button does. Left as it was.
+- The find-match ticks are not drawn when the document fits (there is no bar to carry them);
+  every match is on screen then.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
