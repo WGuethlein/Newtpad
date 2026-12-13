@@ -108,6 +108,12 @@ html_in_peek :: #force_inline proc(r: ^Html_In, k: int) -> int {
 	return int(r.buf[r.p + k])
 }
 
+// The same, out of line: for the paths that run once per `<` or `&`, not once
+// per byte (references, comments, raw-text ends, tag starts).
+@(private = "file")
+@(optimization_mode = "favor_size")
+peek_cold :: #force_no_inline proc(r: ^Html_In, k: int) -> int {return html_in_peek(r, k)}
+
 html_in_pos :: #force_inline proc(r: ^Html_In) -> int {return r.base + r.p}
 
 Html_Tok_Kind :: enum u8 {
@@ -266,7 +272,7 @@ put_char :: proc(t: ^Html_Tokenizer, b: ^[dynamic]u8) {
 		case c < 0x20 && c != '\t' && c != '\n' && c != '\f':
 			put_rune(b, utf8.RUNE_ERROR)
 		case:
-			buf_byte(b, c)
+			append(b, c, loc = HTML_LOC) // inline: this is the per-byte path
 		}
 		return
 	}
@@ -290,14 +296,14 @@ WIN1252 := [32]u16{0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x
 @(optimization_mode = "favor_size")
 html_ref :: proc(r: ^Html_In, in_attr: bool) -> (cp: rune, ok: bool) {
 	html_in_fill(r, 40)
-	if html_in_peek(r, 1) == '#' {
+	if peek_cold(r, 1) == '#' {
 		k := 2
 		hex := false
-		if c := html_in_peek(r, 2); c == 'x' || c == 'X' {hex, k = true, 3}
+		if c := peek_cold(r, 2); c == 'x' || c == 'X' {hex, k = true, 3}
 		v, digits := 0, 0
 		any := false
 		for {
-			c := html_in_peek(r, k)
+			c := peek_cold(r, k)
 			d := -1
 			switch {
 			case c >= '0' && c <= '9':
@@ -320,7 +326,7 @@ html_ref :: proc(r: ^Html_In, in_attr: bool) -> (cp: rune, ok: bool) {
 			}
 		}
 		if !any {return 0, false}
-		if html_in_peek(r, k) == ';' {k += 1}
+		if peek_cold(r, k) == ';' {k += 1}
 		r.p += k
 		switch {
 		case digits > 8, v == 0, v > 0x10FFFF, v >= 0xD800 && v <= 0xDFFF:
@@ -335,14 +341,14 @@ html_ref :: proc(r: ^Html_In, in_attr: bool) -> (cp: rune, ok: bool) {
 	name: [32]u8
 	k := 1
 	for k <= 32 {
-		c := html_in_peek(r, k)
+		c := peek_cold(r, k)
 		if !is_alnum(c) {break}
 		name[k - 1] = u8(c)
 		k += 1
 	}
 	if k == 1 || k > 32 {return 0, false}
 	s := string(name[:k - 1])
-	next := html_in_peek(r, k)
+	next := peek_cold(r, k)
 	v := html_entity_lookup(s)
 	if next == ';' {
 		if v < 0 {return 0, false}
@@ -533,8 +539,8 @@ ascii_lower_prefix :: proc(b: []u8, prefix: string) -> bool {
 skip_comment :: proc(r: ^Html_In, dash: bool) {
 	dashes := 0
 	if dash {
-		if html_in_peek(r, 0) == '>' {r.p += 1;return}
-		if html_in_peek(r, 0) == '-' && html_in_peek(r, 1) == '>' {r.p += 2;return}
+		if peek_cold(r, 0) == '>' {r.p += 1;return}
+		if peek_cold(r, 0) == '-' && peek_cold(r, 1) == '>' {r.p += 2;return}
 	}
 	for {
 		if r.p >= r.n && !html_in_fill(r, 1) {return}
@@ -549,14 +555,14 @@ skip_comment :: proc(r: ^Html_In, dash: bool) {
 @(private = "file")
 @(optimization_mode = "favor_size")
 at_end_tag :: proc(r: ^Html_In, name: string) -> bool {
-	if html_in_peek(r, 1) != '/' {return false}
+	if peek_cold(r, 1) != '/' {return false}
 	html_in_fill(r, len(name) + 3)
 	for i in 0 ..< len(name) {
-		c := html_in_peek(r, 2 + i)
+		c := peek_cold(r, 2 + i)
 		if c >= 'A' && c <= 'Z' {c += 32}
 		if c != int(name[i]) {return false}
 	}
-	c := html_in_peek(r, 2 + len(name))
+	c := peek_cold(r, 2 + len(name))
 	return is_ws(c) || c == '/' || c == '>'
 }
 
@@ -605,7 +611,7 @@ html_next :: #force_no_inline proc(t: ^Html_Tokenizer) -> bool {
 		}
 		c := r.buf[r.p]
 		if c == '<' {
-			c1 := html_in_peek(r, 1)
+			c1 := peek_cold(r, 1)
 			switch {
 			case tag_open(c1):
 				r.p += 1
@@ -628,7 +634,7 @@ html_next :: #force_no_inline proc(t: ^Html_Tokenizer) -> bool {
 				}
 				return true
 			case c1 == '/':
-				c2 := html_in_peek(r, 2)
+				c2 := peek_cold(r, 2)
 				switch {
 				case is_alpha(c2):
 					r.p += 2
@@ -649,7 +655,7 @@ html_next :: #force_no_inline proc(t: ^Html_Tokenizer) -> bool {
 					continue
 				}
 			case c1 == '!':
-				if html_in_peek(r, 2) == '-' && html_in_peek(r, 3) == '-' {
+				if peek_cold(r, 2) == '-' && peek_cold(r, 3) == '-' {
 					r.p += 4
 					skip_comment(r, true)
 				} else {
@@ -669,7 +675,7 @@ html_next :: #force_no_inline proc(t: ^Html_Tokenizer) -> bool {
 			if r.p >= r.n && !html_in_fill(r, 1) {break}
 			c = r.buf[r.p]
 			if c == '<' && len(t.text) > 0 {
-				c1 := html_in_peek(r, 1)
+				c1 := peek_cold(r, 1)
 				if tag_open(c1) || c1 == '/' || c1 == '!' || c1 == '?' {break}
 			}
 			if c == '&' {

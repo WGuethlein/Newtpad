@@ -372,7 +372,7 @@ HTML_TAG_OFFS := [len(Html_Tag) + 1]u16 {
 
 // The lowercase name of a tag ("" for Unknown).
 @(private)
-html_tag_name :: proc(t: Html_Tag) -> string {
+html_tag_name :: #force_inline proc(t: Html_Tag) -> string {
 	return HTML_TAG_TEXT[HTML_TAG_OFFS[int(t)]:HTML_TAG_OFFS[int(t) + 1]]
 }
 
@@ -559,7 +559,7 @@ Html_Conv :: struct {
 	stack:       [HTML_MAX_DEPTH]Html_Open,
 	depth:       int,
 	overflow:    int,
-	top:         [Html_Tag]i32, // +1 index of the innermost open element of each tag
+	top:         [256]i32, // +1 index of the innermost open element of each tag (by u8: no bounds check)
 	list_top:    i32,
 	inl:         Html_Inl,
 	em:          Html_Em, // the top level
@@ -606,10 +606,16 @@ put :: #force_inline proc(b: ^[dynamic]u8, s: string) {buf_str(b, s)}
 @(private = "file")
 @(optimization_mode = "favor_size")
 put_esc :: proc(b: ^[dynamic]u8, s: string) {
-	for c in transmute([]u8)s {
-		if md_escapable(c) {buf_byte(b, '\\')}
-		buf_byte(b, c)
+	// Runs between escapes go in whole: one call per run, not one per byte.
+	i := 0
+	for j in 0 ..< len(s) {
+		if md_escapable(s[j]) {
+			buf_str(b, s[i:j])
+			buf_byte(b, '\\')
+			i = j
+		}
 	}
+	buf_str(b, s[i:])
 }
 
 @(private = "file")
@@ -1159,7 +1165,7 @@ table_base :: #force_inline proc(c: ^Html_Conv) -> i32 {
 // Is `tag` open in the current scope (not behind a table boundary)? O(1).
 @(private = "file")
 open_in_scope :: #force_inline proc(c: ^Html_Conv, tag: Html_Tag) -> i32 {
-	t := c.top[tag]
+	t := c.top[u8(tag)]
 	return t if t > table_base(c) else 0
 }
 
@@ -1171,9 +1177,9 @@ push :: proc(c: ^Html_Conv, tag: Html_Tag) -> ^Html_Open {
 		return nil
 	}
 	e := &c.stack[c.depth]
-	e^ = {tag = tag, prev = c.top[tag]}
+	e^ = {tag = tag, prev = c.top[u8(tag)]}
 	c.depth += 1
-	c.top[tag] = i32(c.depth)
+	c.top[u8(tag)] = i32(c.depth)
 	return e
 }
 
@@ -1189,7 +1195,7 @@ pop_to :: proc(c: ^Html_Conv, idx: i32) {
 pop :: #force_no_inline proc(c: ^Html_Conv) {
 	c.depth -= 1
 	e := c.stack[c.depth]
-	c.top[e.tag] = e.prev
+	c.top[u8(e.tag)] = e.prev
 	em := cur_em(c)
 	#partial switch e.tag {
 	case .Ul, .Ol, .Menu:
@@ -2251,7 +2257,7 @@ on_end :: #force_no_inline proc(c: ^Html_Conv) {
 	}
 	if c.pre && tag != .Pre && tag != .Xmp && tag != .Listing {
 		// end tags of other elements inside <pre>: only those that close it matter
-		if c.top[tag] == 0 {return}
+		if c.top[u8(tag)] == 0 {return}
 	}
 	#partial switch tag {
 	case .Table, .Caption, .Tr, .Td, .Th, .Thead, .Tbody, .Tfoot:
