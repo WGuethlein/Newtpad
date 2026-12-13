@@ -239,6 +239,10 @@ when NEWTPAD_TESTS {
 				{"https://img.example.com@127.0.0.1/a.png", .Local},
 				{"https://ｌｏｃａｌｈｏｓｔ/a.png", .Local}, // fullwidth: IDN maps it to localhost
 				{"https://１２７。０。０。１/a.png", .Local}, // fullwidth digits, ideographic dots
+				// These two pass the rules as written and are refused only as what IDN
+				// makes of them: the rules must run on the punycode result.
+				{"https://１２７.０.０.１/a.png", .Local}, // -> 127.0.0.1
+				{"https://a.ｌｏｃａｌｈｏｓｔ/a.png", .Local}, // -> a.localhost
 				{"https:///a.png", .Bad_Url},
 				{"https://img%2Eexample.com/a.png", .Bad_Url},
 			}) {
