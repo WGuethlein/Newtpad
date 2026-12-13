@@ -27,13 +27,15 @@
 //      both type an "a" and quit -- every time. That is not a binding the user
 //      can be assumed to have wanted.
 //
-//   4. Shift is NOT part of a chord IN THIS FILE. The actions that care read
-//      ev.shift themselves (selection extend, search direction). So
-//      `ctrl+shift+k` is REFUSED rather than silently bound to ctrl+k -- binding
-//      a chord the user did not write is worse than binding nothing. (`Binding`
-//      has had a Shift bit since Hearth batch 9b, for the defaults; no default
-//      row sets it yet, and whether this file may name shift waits on the same
-//      owner decision.)
+//   4. A chord here means EXACTLY what it says, Shift included. Until the
+//      owner's D14 (2026-12-13) this file refused any chord that named shift,
+//      because a Binding had no Shift bit and `ctrl+shift+k` would have bound
+//      ctrl+k behind the user's back. Now `ctrl+shift+k = Delete_Line` binds
+//      Ctrl+Shift+K and nothing else, and `ctrl+k = X` binds Ctrl+K -- which
+//      still answers with Shift held when no Shift row claims the chord, as
+//      every row does (lookup_binding's step 2), so `alt+up = X` keeps
+//      Alt+Shift+Up reaching X. A line naming shift on an unmodified letter
+//      (`shift+k`) is refused by rule 3: it types a capital K.
 //
 // One thing the file DOES let you do is worth stating in the same breath,
 // because it is a surprise rather than a refusal: `alt+<letter>` takes the
@@ -203,10 +205,14 @@ key_is_printable :: proc(k: plat.Key) -> bool {
 // them is a legitimate (if strange) choice; the menu bar is opened by a bare
 // Alt tap in main.odin, not by a Binding, so it cannot be taken away by this
 // file at all.
-keymap_chord_reserved :: proc(key: plat.Key, ctrl, alt: bool) -> bool {
+//
+// With Shift (D14): Shift+Esc is still Esc's way out, so it is reserved too.
+// Ctrl+Shift+S (Save As) and Ctrl+Shift+P are other chords and are bindable --
+// Ctrl+S and Ctrl+P themselves stay put whatever those are bound to.
+keymap_chord_reserved :: proc(key: plat.Key, ctrl, alt: bool, shift := false) -> bool {
 	if alt {return false}
 	if key == .Escape && !ctrl {return true}
-	if ctrl && (key == .S || key == .P) {return true}
+	if ctrl && !shift && (key == .S || key == .P) {return true}
 	return false
 }
 
@@ -218,7 +224,10 @@ keymap_chord_reserved :: proc(key: plat.Key, ctrl, alt: bool) -> bool {
 Keymap_Reject :: enum u8 {
 	Malformed, // no '=', an empty chord, or modifiers with no key ("ctrl+")
 	Unknown_Key, // "ctrl+foo"
-	Shift, // "ctrl+shift+k" -- see rule 4 in the file header
+	// "ctrl+shift+k" -- refused until the owner's D14 (2026-12-13). The reason
+	// stays so the counts keep their shape; nothing increments it now
+	// (keymaptest asserts it stays 0).
+	Shift,
 	Unmodified, // "k" -- see rule 3
 	Reserved, // "ctrl+s" -- see keymap_chord_reserved
 	Os_Owned, // "alt+f4", "f10" -- see plat.key_chord_belongs_to_windows
@@ -266,12 +275,16 @@ keymap_reset :: proc() {
 // file is that a later line corrects an earlier one.
 //
 // Non-.Editor contexts are never touched (rule 1).
-keymap_lookup :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx) -> (Command_Id, bool) {
+//
+// Shift is matched exactly: a `ctrl+k` line answers Ctrl+K, a `ctrl+shift+k`
+// line Ctrl+Shift+K. Whether Ctrl+Shift+K may then fall back to the `ctrl+k`
+// line is lookup_binding's decision (commands.odin), not this one's.
+keymap_lookup :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> (Command_Id, bool) {
 	if ctx != .Editor || len(g_keymap.entries) == 0 {
 		return .None, false
 	}
 	#reverse for e in g_keymap.entries {
-		if e.key == key && e.ctrl == ctrl && e.alt == alt {
+		if e.key == key && e.ctrl == ctrl && e.alt == alt && e.shift == shift {
 			return e.cmd, true
 		}
 	}
@@ -303,10 +316,8 @@ command_from_name :: proc(s: string) -> (Command_Id, bool) {
 }
 
 // Drop the whitespace that only pads a '+'. "ctrl + shift + k" is the same
-// chord a user means by "ctrl+shift+k", and it should get the same answer --
-// "shift is not part of a chord" -- rather than being blamed on an unknown key
-// named "ctrl + shift + k". Both are refusals; only one of them tells the user
-// what to change.
+// chord a user means by "ctrl+shift+k", and it should get the same answer
+// rather than being blamed on an unknown key named "ctrl + shift + k".
 //
 // Only whitespace ADJACENT to a '+' is dropped, not all of it. Key names come
 // from key_names, the one table the seed writer also formats with, and a name
@@ -391,24 +402,11 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 			break
 		}
 
-		// Modifiers and nothing else. Malformed rather than Shift even when
-		// shift was one of them: the line has no key at all, which is the more
-		// basic thing to say, and it is the same fault as the empty chord above.
+		// Modifiers and nothing else: the line has no key at all, the same
+		// fault as the empty chord above.
 		if rest == "" {
 			km.rejects[.Malformed] += 1
 			base.log_warn("keys.txt:%d: %q refused -- there is no key after the modifiers", line_no + 1, lhs)
-			continue
-		}
-
-		// Checked before the key name, so `ctrl+shift+k` reports the real
-		// problem (shift is not bindable) instead of blaming the key.
-		if shift {
-			km.rejects[.Shift] += 1
-			base.log_warn(
-				"keys.txt:%d: %q refused -- shift is not part of a chord in Newtpad; commands that care about shift read it themselves",
-				line_no + 1,
-				lhs,
-			)
 			continue
 		}
 
@@ -418,19 +416,20 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 			base.log_warn("keys.txt:%d: unknown key %q in %q", line_no + 1, rest, lhs)
 			continue
 		}
+		// Shift alone does not count as a modifier here: Shift+K types a K.
 		if !ctrl && !alt && key_is_printable(key) {
 			km.rejects[.Unmodified] += 1
 			base.log_warn(
-				"keys.txt:%d: %q refused -- an unmodified %q also types that character, so the command would run every time you typed it",
+				"keys.txt:%d: %q refused -- %q without Ctrl or Alt also types a character, so the command would run every time you typed it",
 				line_no + 1,
 				lhs,
 				key_name(key),
 			)
 			continue
 		}
-		if keymap_chord_reserved(key, ctrl, alt) {
+		if keymap_chord_reserved(key, ctrl, alt, shift) {
 			km.rejects[.Reserved] += 1
-			base.log_warn("keys.txt:%d: %q refused -- Esc, Ctrl+S and Ctrl+P are reserved as the way back from a broken keymap", line_no + 1, lhs)
+			base.log_warn("keys.txt:%d: %q refused -- Esc (with or without Shift), Ctrl+S and Ctrl+P are reserved as the way back from a broken keymap", line_no + 1, lhs)
 			continue
 		}
 		// Windows takes these before the pump can queue them, so the binding
@@ -450,7 +449,7 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 		// Empty right-hand side unbinds. Recorded as an entry with .None so the
 		// lookup can tell it apart from a chord the file never mentions.
 		if rhs == "" {
-			append(&km.entries, Binding{key, ctrl, alt, .Editor, .None, false})
+			append(&km.entries, Binding{key, ctrl, alt, .Editor, .None, shift})
 			continue
 		}
 		cmd, cok := command_from_name(rhs)
@@ -459,7 +458,7 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 			base.log_warn("keys.txt:%d: unknown command %q", line_no + 1, rhs)
 			continue
 		}
-		append(&km.entries, Binding{key, ctrl, alt, .Editor, cmd, false})
+		append(&km.entries, Binding{key, ctrl, alt, .Editor, cmd, shift})
 	}
 	return km
 }
@@ -521,8 +520,8 @@ keymap_load :: proc() -> (bound: int, refused: int) {
 //
 // A refused line is REPORTED here, and only here. Everywhere else in the app a
 // bad line is a log entry, which is the right weight for a file read at
-// startup -- but this is the try-it loop: the user wrote `ctrl+shift+k =
-// Duplicate_Line`, pressed Ctrl+S, and is about to press the chord and get
+// startup -- but this is the try-it loop: the user wrote `ctrl+k =
+// Duplicte_Line`, pressed Ctrl+S, and is about to press the chord and get
 // nothing, with no way to tell a rejected line from a mistyped one. A note in
 // the status bar is the same channel a failed theme write and a skipped folder
 // use ([BRACKETED CAPS], four seconds); the log still has the per-line reason,
@@ -546,13 +545,16 @@ keymap_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	return true
 }
 
-// The chord half of a keys.txt line, lowercased: "ctrl+alt+s", "alt+up", "-".
+// The chord half of a keys.txt line, lowercased: "ctrl+shift+s", "alt+up", "-".
+// The modifiers in command_chord's order (Ctrl, Alt, Shift), so the file and
+// the menus spell a chord the same way.
 @(private = "file")
 keymap_chord_text :: proc(b: Binding, allocator := context.temp_allocator) -> string {
-	parts: [3]string
+	parts: [4]string
 	n := 0
 	if b.ctrl {parts[n] = "ctrl+";n += 1}
 	if b.alt {parts[n] = "alt+";n += 1}
+	if b.shift {parts[n] = "shift+";n += 1}
 	parts[n] = strings.to_lower(key_name(b.key), context.temp_allocator)
 	n += 1
 	return strings.concatenate(parts[:n], allocator)
@@ -576,7 +578,7 @@ keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "#\n")
 	w(&b, "#     chord = Command\n")
 	w(&b, "#\n")
-	w(&b, "#   chord    [ctrl+][alt+]key   e.g.  ctrl+k   alt+up   ctrl+alt+s   pgdn\n")
+	w(&b, "#   chord    [ctrl+][alt+][shift+]key   e.g.  ctrl+k   alt+up   ctrl+shift+k   pgdn\n")
 	w(&b, "#   Command  one of the names listed below. Leave it EMPTY to unbind the\n")
 	w(&b, "#            chord entirely:   alt+up =\n")
 	w(&b, "#\n")
@@ -585,26 +587,27 @@ keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "# A line that cannot be understood is ignored and noted in the log\n")
 	w(&b, "# (View > Open Logs Folder). Nothing in this file is ever fatal.\n")
 	w(&b, "#\n")
-	w(&b, "# --- four things this file deliberately will not let you do ---------------\n")
+	w(&b, "# SHIFT.  A chord means exactly what it names: `ctrl+shift+k` binds\n")
+	w(&b, "# Ctrl+Shift+K, and `ctrl+k` binds Ctrl+K. When no line and no built-in\n")
+	w(&b, "# key names the Shift chord, Shift+chord does what the chord does\n")
+	w(&b, "# (shift+arrow extends a selection, ctrl+shift+tab goes back a tab).\n")
 	w(&b, "#\n")
-	w(&b, "# 1. SHIFT IS NOT PART OF A CHORD.  `ctrl+shift+k = ...` is refused, not\n")
-	w(&b, "#    quietly turned into ctrl+k. Commands that care about shift read it\n")
-	w(&b, "#    themselves -- shift+arrow extends a selection, shift+Enter searches\n")
-	w(&b, "#    backwards -- so there is nothing to bind.\n")
+	w(&b, "# --- three things this file deliberately will not let you do --------------\n")
 	w(&b, "#\n")
-	w(&b, "# 2. THIS FILE BINDS THE EDITOR ONLY.  The find bar, the command palette,\n")
+	w(&b, "# 1. THIS FILE BINDS THE EDITOR ONLY.  The find bar, the command palette,\n")
 	w(&b, "#    the menus, the settings page and the font page keep their own keys, so\n")
 	w(&b, "#    nothing you write here can trap you inside one of them with unsaved\n")
 	w(&b, "#    work and no way to reach Save.\n")
 	w(&b, "#\n")
-	w(&b, "# 3. RESERVED CHORDS.  Esc, Ctrl+S and Ctrl+P cannot be rebound or unbound.\n")
+	w(&b, "# 2. RESERVED CHORDS.  Esc, Ctrl+S and Ctrl+P cannot be rebound or unbound.\n")
 	w(&b, "#    They are the way back from a keymap you did not mean: cancel, save your\n")
 	w(&b, "#    work, and open the command palette -- which can still run every command\n")
 	w(&b, "#    including View > Edit Keybindings...\n")
 	w(&b, "#\n")
-	w(&b, "# 4. NO UNMODIFIED LETTERS, DIGITS, + OR -.  `k = Undo` is refused: the\n")
-	w(&b, "#    character is typed independently of the keymap, so the command would\n")
-	w(&b, "#    also run every time you typed a k. Add ctrl+ or alt+.\n")
+	w(&b, "# 3. NO LETTERS, DIGITS, + OR - WITHOUT CTRL OR ALT.  `k = Undo` and\n")
+	w(&b, "#    `shift+k = Undo` are refused: the character is typed independently of\n")
+	w(&b, "#    the keymap, so the command would also run every time you typed it.\n")
+	w(&b, "#    Add ctrl+ or alt+.\n")
 	w(&b, "#\n")
 	w(&b, "# --- and one thing it WILL let you do, which may surprise you --------------\n")
 	w(&b, "#\n")
@@ -623,7 +626,7 @@ keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "#\n")
 	for bind in default_bindings {
 		if bind.ctx != .Editor {continue}
-		if keymap_chord_reserved(bind.key, bind.ctrl, bind.alt) {continue}
+		if keymap_chord_reserved(bind.key, bind.ctrl, bind.alt, bind.shift) {continue}
 		strings.write_string(&b, fmt.tprintf("# %-14s = %v\n", keymap_chord_text(bind), bind.cmd))
 	}
 	w(&b, "#\n")

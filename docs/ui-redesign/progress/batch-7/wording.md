@@ -1,5 +1,7 @@
 # Hearth batch 7: every question, old and new
 
+**Approved by the owner, 2026-12-13** (wording review W01 in `docs/ui-redesign/decisions/answers-2026-12-13.md`). No row was changed.
+
 Every Win32 message box that asked a question at v0.123.0, and the in-app question that
 replaced it (UI spec §11.5). "Default" is the button Enter answers. "Esc" is what Esc and
 the caption's close answer. The source of the new words is `question_view` in

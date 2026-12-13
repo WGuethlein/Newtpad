@@ -29,6 +29,9 @@ import newtpad_drive as nd  # noqa: E402
 # Text is the grid off; Table is the grid on (md off: the two exclude each other).
 SEG = {"Write": ("off", False), "Split": ("split", False), "Read": ("preview", False),
        "Text": (None, False), "Table": ("off", True)}
+# The switches each fixture's footer shows when it opens (owner decision D09).
+WANT = {"empty untitled": [], "untitled with text": [], ".md": ["Read", "Split", "Write"],
+        ".html": ["Read", "Split", "Write"], ".csv": ["Table", "Text"], ".log": []}
 
 
 def fixtures(d):
@@ -128,6 +131,22 @@ def main():
                 if fname in (".md", ".html"):
                     check(shown == ["Read", "Split", "Write"] and R.view() == ("off", False),
                           "%s, %s: opens in Write, and the footer offers Write | Split | Read (%r, %r)" % (win, fname, shown, R.view()))
+                # Owner decision D09 (2026-12-13): a switch only on a type that has
+                # the views -- Write | Split | Read on .md and .html, Text | Table on
+                # .csv, neither on an untitled tab or a .log.
+                check(shown == WANT[fname], "%s, %s: D09, the footer shows %r (want %r)" % (win, fname, shown, WANT[fname]))
+                if not files:
+                    # ...but the KEYS still reach both views on an untitled tab, and
+                    # a tab in a view shows the switch that leads back out.
+                    for chord, want_view, want_segs in (("ctrl+m", ("preview", False), ["Read", "Split", "Write"]),
+                                                        ("ctrl+t", ("off", True), ["Table", "Text"])):
+                        R.start(files, text)
+                        R.send("key", chord=chord)
+                        R.send("wait", frames=1)
+                        got, segs = R.view(), sorted(R.segments())
+                        check(got == want_view and segs == want_segs,
+                              "%s, %s: %s still reaches %r (got %r), and the footer then shows %r (want %r)" % (
+                                  win, fname, chord, want_view, got, segs, want_segs))
                 # Every view the keybinds reach on this tab, and from it every segment.
                 froms = [lab for lab in ("Write", "Split", "Read", "Text", "Table") if lab in shown]
                 for frm in froms:

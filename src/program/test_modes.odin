@@ -743,6 +743,119 @@ when NEWTPAD_TESTS {
 		mode_done("windowshowtest", bad)
 	}
 
+	// SHIFT HELD (owner decisions D13/D15, 2026-12-13; lookup_binding). Every
+	// default row without the Shift bit, pressed with Shift held: it answers as it
+	// always did -- the action reads ev.shift -- except where a Shift row now claims
+	// the chord, or the command is one shift_fallback_refused names. The table is
+	// printed, so the report can quote it; `changed` is the complete list of rows
+	// whose Shift chord does something new, and any other row that moves fails.
+	@(private = "file")
+	key_test_shift_held :: proc(bad: ^int) {
+		Changed :: struct {
+			key:       plat.Key,
+			ctrl, alt: bool,
+			ctx:       Ctx,
+			after:     Command_Id,
+		}
+		changed := []Changed {
+			{.S, true, false, .Editor, .Save_As}, // Ctrl+Shift+S: Save -> Save As
+			{.D, true, false, .Editor, .Duplicate_Line}, // Ctrl+Shift+D: Select Next -> Duplicate Line
+			{.T, true, false, .Editor, .Reopen_Closed_Tab}, // Ctrl+Shift+T: Table view -> Reopen
+			{.Z, false, true, .Editor, .Toggle_Field_Wrap}, // Alt+Shift+Z: word wrap -> field wrap
+			{.Z, true, false, .Editor, .None}, // Ctrl+Shift+Z: Undo -> nothing
+		}
+		name :: proc(key: plat.Key, ctrl, alt, shift: bool) -> string {
+			return fmt.tprintf("%s%s%s%s", "Ctrl+" if ctrl else "", "Alt+" if alt else "", "Shift+" if shift else "", key_name(key))
+		}
+		keymap_reset()
+		fmt.println("--- Shift held on every default row: chord / context / without Shift / with Shift ---")
+		moved := 0
+		for b in default_bindings {
+			if b.shift {continue}
+			want := b.cmd
+			for c in changed {
+				if c.key == b.key && c.ctrl == b.ctrl && c.alt == b.alt && c.ctx == b.ctx {want = c.after}
+			}
+			got := resolve_key(b.key, b.ctrl, b.alt, b.ctx, true)
+			mark := "" if want == b.cmd else "  <- changed"
+			fmt.printfln("  %-18s %-11v %-26v %v%s", name(b.key, b.ctrl, b.alt, true), b.ctx, b.cmd, got, mark)
+			if got != want {
+				moved += 1
+				fmt.printfln("    FAIL want %v", want)
+			}
+		}
+		if moved != 0 {bad^ += 1}
+		fmt.printfln("%-22s -> %-16d %s", "Shift held, rows off", moved, "OK" if moved == 0 else "FAIL want=0")
+		for c in changed {
+			key_chk(bad, resolve_key(c.key, c.ctrl, c.alt, c.ctx, true), c.after, name(c.key, c.ctrl, c.alt, true))
+		}
+		// The six Shift rows, and that none answers WITHOUT Shift.
+		key_chk(bad, resolve_key(.K, true, false, .Editor, true), .Delete_Line, "Ctrl+Shift+K (D13)")
+		key_chk(bad, resolve_key(.K, true, false, .Editor, false), .None, "Ctrl+K (still free)")
+		key_chk(bad, resolve_key(.F, false, true, .Editor, true), .Format_Document, "Alt+Shift+F (D15)")
+		key_chk(bad, resolve_key(.F, false, true, .Editor, false), .None, "Alt+F (the File menu's)")
+		key_chk(bad, resolve_key(.D, true, false, .Editor, false), .Select_Next_Occurrence, "Ctrl+D (unchanged)")
+		key_chk(bad, resolve_key(.T, true, false, .Editor, false), .Toggle_Table, "Ctrl+T (unchanged)")
+		key_chk(bad, resolve_key(.S, true, false, .Editor, false), .Save, "Ctrl+S (unchanged)")
+		key_chk(bad, resolve_key(.Z, false, true, .Editor, false), .Toggle_Wrap, "Alt+Z (unchanged)")
+		// The old Ctrl+Alt chords are gone, with or without Shift: no duplicates.
+		for k in ([]plat.Key{.D, .K, .T, .S, .F, .Z}) {
+			key_chk(bad, resolve_key(k, true, true, .Editor, false), .None, fmt.tprintf("Ctrl+Alt+%v (removed)", k))
+			key_chk(bad, resolve_key(k, true, true, .Editor, true), .None, fmt.tprintf("Ctrl+Alt+Shift+%v", k))
+		}
+		// The ones the action reads Shift for, by name.
+		key_chk(bad, resolve_key(.Left, false, false, .Editor, true), .Cursor_Left, "Shift+Left")
+		key_chk(bad, resolve_key(.End, true, false, .Editor, true), .Doc_End, "Ctrl+Shift+End")
+		key_chk(bad, resolve_key(.Tab, false, false, .Editor, true), .Insert_Tab, "Shift+Tab / Editor")
+		key_chk(bad, resolve_key(.Tab, true, false, .Editor, true), .Tab_Next, "Ctrl+Shift+Tab")
+		key_chk(bad, resolve_key(.Tab, false, false, .Footer, true), .Footer_Next, "Shift+Tab / Footer")
+		key_chk(bad, resolve_key(.Tab, false, false, .Region, true), .Region_Item_Next, "Shift+Tab / Region")
+		key_chk(bad, resolve_key(.Tab, false, false, .Find, true), .Find_Field_Toggle, "Shift+Tab / Find")
+		key_chk(bad, resolve_key(.Enter, false, false, .Find, true), .Find_Confirm, "Shift+Enter / Find")
+		key_chk(bad, resolve_key(.F3, false, false, .Find, true), .Find_Step_Next, "Shift+F3 / Find")
+		key_chk(bad, resolve_key(.F2, false, false, .Editor, true), .Bookmark_Cycle, "Shift+F2")
+		key_chk(bad, resolve_key(.F6, false, false, .Editor, true), .Region_Next, "Shift+F6")
+		key_chk(bad, resolve_key(.Up, false, true, .Editor, true), .Move_Line_Up, "Alt+Shift+Up")
+		key_chk(bad, resolve_key(.Right, false, true, .Editor, true), .Block_Extend_Right, "Alt+Shift+Right")
+		key_chk(bad, resolve_key(.Plus, true, false, .Editor, true), .Zoom_In, "Ctrl+Shift+= (Ctrl++)")
+		key_chk(bad, resolve_key(.Enter, false, false, .Editor, true), .Insert_Newline, "Shift+Enter / Editor")
+		// The find card reaches the editor's Shift rows through its fallback.
+		key_chk(bad, resolve_key(.S, true, false, .Find, true), .Save_As, "Ctrl+Shift+S / Find")
+		key_chk(bad, resolve_key(.S, true, false, .Find, false), .Save, "Ctrl+S / Find")
+		key_chk(bad, resolve_key(.Z, true, false, .Find, true), .None, "Ctrl+Shift+Z / Find")
+		// The key route carries Shift to the lookup.
+		{
+			ka: App
+			menu_init(&ka.menu)
+			kd := new(Document)
+			kd^ = doc_from_content(make([]u8, 0), "", .UTF8)
+			app_activate(&ka, app_add(&ka, kd))
+			r := key_route(&ka, kd, plat.Key_Event{key = .S, ctrl = true, shift = true}, 20)
+			r2 := key_route(&ka, kd, plat.Key_Event{key = .S, ctrl = true}, 20)
+			app_destroy(&ka)
+			key_chk(bad, r.cmd, .Save_As, "key_route Ctrl+Shift+S")
+			key_chk(bad, r2.cmd, .Save, "key_route Ctrl+S")
+		}
+		// The menu mnemonic loop (main.odin) leaves a Shift+Alt letter a row owns.
+		no_ev := []plat.Key_Event{}
+		f_ev := []plat.Key_Event{{key = .F, alt = true, shift = true}}
+		e_ev := []plat.Key_Event{{key = .E, alt = true, shift = true}}
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.F, f_ev) else .None, .Save, "Shift+Alt+F claims its F (no File menu)")
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.F, no_ev) else .None, .None, "Alt+F leaves F to the File menu")
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.E, e_ev) else .None, .None, "Shift+Alt+E leaves E to the Edit menu")
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.Z, no_ev) else .None, .Save, "Alt+Z claims its Z")
+		// What the menus and the palette teach.
+		for p in ([]struct {
+				cmd:   Command_Id,
+				chord: string,
+			}{{.Duplicate_Line, "Ctrl+Shift+D"}, {.Delete_Line, "Ctrl+Shift+K"}, {.Reopen_Closed_Tab, "Ctrl+Shift+T"}, {.Save_As, "Ctrl+Shift+S"}, {.Format_Document, "Alt+Shift+F"}, {.Toggle_Field_Wrap, "Alt+Shift+Z"}}) {
+			got := command_chord(p.cmd)
+			ok := got == p.chord
+			if !ok {bad^ += 1}
+			fmt.printfln("%-22s -> %-16s %s", fmt.tprintf("chord %v", p.cmd), got, "OK" if ok else fmt.tprintf("FAIL want=%s", p.chord))
+		}
+	}
+
 	@(private = "file")
 	keytest_run :: proc(path: string) {
 		if !require_scratch_session("keytest") {return}
@@ -757,8 +870,9 @@ when NEWTPAD_TESTS {
 		key_chk(&bad, resolve_key(.Up, false, true, .Editor), .Move_Line_Up, "Alt+Up / Editor")
 		key_chk(&bad, resolve_key(.Down, false, true, .Editor), .Move_Line_Down, "Alt+Down / Editor")
 		key_chk(&bad, resolve_key(.Z, false, true, .Editor), .Toggle_Wrap, "Alt+Z / Editor")
-		key_chk(&bad, resolve_key(.Z, true, true, .Editor), .Toggle_Field_Wrap, "Ctrl+Alt+Z / Editor")
-		key_chk(&bad, resolve_key(.Z, true, false, .Editor), .Undo, "Ctrl+Z / Editor (not taken by Ctrl+Alt+Z)")
+		key_chk(&bad, resolve_key(.Z, false, true, .Editor, true), .Toggle_Field_Wrap, "Alt+Shift+Z / Editor (D15)")
+		key_chk(&bad, resolve_key(.Z, true, false, .Editor), .Undo, "Ctrl+Z / Editor (not taken by Alt+Shift+Z)")
+		key_test_shift_held(&bad)
 		key_chk(&bad, resolve_key(.Enter, false, false, .Editor), .Insert_Newline, "Enter / Editor")
 		key_chk(&bad, resolve_key(.Enter, false, false, .Find), .Find_Confirm, "Enter / Find")
 		key_chk(&bad, resolve_key(.Escape, false, false, .Find), .Find_Close, "Esc / Find")
@@ -2683,7 +2797,7 @@ when NEWTPAD_TESTS {
 		for s in spec {
 			chk(&fail, l[s.role] == hx(s.light) && d[s.role] == hx(s.dark), fmt.tprintf("%v is the spec's #%06X / #%06X", s.role, s.light, s.dark))
 		}
-		chk(&fail, l[.Lift] == hxa(0x3C2C1C12) && d[.Lift] == hxa(0x00000047) && l[.Scrim] == hxa(0x3B2A1A33) && d[.Scrim] == hxa(0x00000080), "Lift and Scrim are the spec's, alpha included")
+		chk(&fail, l[.Lift] == hxa(0x3C2C1C2E) && d[.Lift] == hxa(0x0000008C) && l[.Scrim] == hxa(0x30241845) && d[.Scrim] == hxa(0x000000B3), fmt.tprintf("Lift and Scrim are the owner's D06/D07/D08 values, alpha included (light %v / %v, dark %v / %v)", l[.Lift], l[.Scrim], d[.Lift], d[.Scrim]))
 		chk(&fail, l[.Text_Muted] == hx(HEARTH_QUIET_LIGHT) && d[.Text_Muted] == hx(HEARTH_QUIET_DARK), "the quiet grey is the one HEARTH_QUIET_* token (S1)")
 
 		// 2. Every Hearth role resolves in every built-in: set, and opaque unless
@@ -6891,8 +7005,8 @@ when NEWTPAD_TESTS {
 			delete(c)
 			defer app_destroy(&k.app)
 			d := k.doc
-			fk_key(&k, t, .Z, ctrl = true, alt = true)
-			li_chk(&bad, d.field_wrap, "Ctrl+Alt+Z turns field wrap on")
+			fk_key(&k, t, .Z, alt = true, shift = true)
+			li_chk(&bad, d.field_wrap, "Alt+Shift+Z turns field wrap on")
 			worst, worst_b, total := 0.0, 0, 0.0
 			why := ""
 			frame :: proc(h: ^Headless_Gpu, d: ^Document) -> (us: f64, bytes, fills, rows: int) {
@@ -7077,9 +7191,9 @@ when NEWTPAD_TESTS {
 		dummy: plat.Window
 		t: plat.Text
 		d.top = fx.normal[3] + 5
-		command_dispatch(resolve_key(.Z, true, true, .Editor), {.Z, true, true, false}, &a, &dummy, &t, 10)
-		li_chk(bad, d.field_wrap && !d.wrap && d.top == fx.normal[3], fmt.tprintf("Ctrl+Alt+Z turns field wrap on, leaves word wrap alone, re-anchors top (field %v wrap %v top %d)", d.field_wrap, d.wrap, d.top))
-		li_chk(bad, field_wrap_label(d) == "    Field Wrap (Ctrl+Alt+Z)", fmt.tprintf("the status label names it (%q)", field_wrap_label(d)))
+		command_dispatch(resolve_key(.Z, false, true, .Editor, true), {.Z, false, true, true}, &a, &dummy, &t, 10)
+		li_chk(bad, d.field_wrap && !d.wrap && d.top == fx.normal[3], fmt.tprintf("Alt+Shift+Z turns field wrap on, leaves word wrap alone, re-anchors top (field %v wrap %v top %d)", d.field_wrap, d.wrap, d.top))
+		li_chk(bad, field_wrap_label(d) == "    Field Wrap (Alt+Shift+Z)", fmt.tprintf("the status label names it (%q)", field_wrap_label(d)))
 		command_dispatch(.Toggle_Wrap, {}, &a, &dummy, &t, 10)
 		li_chk(bad, !d.field_wrap && d.wrap, fmt.tprintf("Alt+Z from field wrap gives word wrap (field %v wrap %v)", d.field_wrap, d.wrap))
 		command_dispatch(.Toggle_Wrap, {}, &a, &dummy, &t, 10)
@@ -7109,11 +7223,11 @@ when NEWTPAD_TESTS {
 		// from here switches to word wrap, which refuses again.
 		a.notice = ""
 		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
-		li_chk(bad, a.notice == "Column selection needs field wrap off. Press Ctrl+Alt+Z.", fmt.tprintf("the refusal note names Ctrl+Alt+Z (%q)", a.notice))
+		li_chk(bad, a.notice == "Column selection needs field wrap off. Press Alt+Shift+Z.", fmt.tprintf("the refusal note names Alt+Shift+Z (%q)", a.notice))
 		d.wrap = true
 		a.notice = ""
 		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
-		li_chk(bad, a.notice == "Column selection needs field wrap and word wrap off. Press Ctrl+Alt+Z, then Alt+Z." && !d.block, fmt.tprintf("with word wrap underneath, it names both keys (%q)", a.notice))
+		li_chk(bad, a.notice == "Column selection needs field wrap and word wrap off. Press Alt+Shift+Z, then Alt+Z." && !d.block, fmt.tprintf("with word wrap underneath, it names both keys (%q)", a.notice))
 		d.wrap = false
 		// The View menu: both rows, never both checked.
 		fwrow, wrow: Menu_Item
@@ -7128,7 +7242,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, fwrow.cmd == .Toggle_Field_Wrap && fwrow.checked(&a, fwrow) && !wrow.checked(&a, wrow), "View > Field Wrap is checked and Word Wrap is not, while field wrap rides on word wrap")
 		lbl := menu_item_label(&a, fwrow)
 		if lbl == "" {lbl = command_table[.Toggle_Field_Wrap].title} // "" = the static title
-		li_chk(bad, lbl == "Wrap log lines at fields" && command_chord(.Toggle_Field_Wrap) == "Ctrl+Alt+Z", fmt.tprintf("...labelled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
+		li_chk(bad, lbl == "Wrap log lines at fields" && command_chord(.Toggle_Field_Wrap) == "Alt+Shift+Z", fmt.tprintf("...labelled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
 		// Prose: the label says why nothing broke.
 		p := new(Document)
 		pc := make([]u8, 200)
@@ -7136,7 +7250,7 @@ when NEWTPAD_TESTS {
 		p^ = doc_from_content(pc, "notes.txt", .UTF8)
 		app_activate(&a, app_add(&a, p))
 		command_dispatch(.Toggle_Field_Wrap, {}, &a, &dummy, &t, 10)
-		li_chk(bad, p.field_wrap && field_wrap_label(p) == "    Field Wrap - no fields found (Ctrl+Alt+Z)", fmt.tprintf("prose: \"no fields found\" (%q)", field_wrap_label(p)))
+		li_chk(bad, p.field_wrap && field_wrap_label(p) == "    Field Wrap - no fields found (Alt+Shift+Z)", fmt.tprintf("prose: \"no fields found\" (%q)", field_wrap_label(p)))
 	}
 
 	@(private = "file")
@@ -16079,11 +16193,11 @@ when NEWTPAD_TESTS {
 
 		fmt.println("-- who is offered the command, and the keybind --")
 		{
-			// Ctrl+Alt+F resolves to it, and Ctrl+F still means Find. VS Code's
-			// Shift+Alt+F cannot be expressed here (Binding has no shift field, the
-			// same reason Save As is Ctrl+Alt+S), so this is the nearest neighbour --
-			// and a chord that silently shadowed Find would be the worst outcome.
-			chk(&bad, resolve_key(.F, true, true, .Editor) == .Format_Document, fmt.tprintf("Ctrl+Alt+F formats (%v)", resolve_key(.F, true, true, .Editor)))
+			// VS Code's Shift+Alt+F resolves to it since the owner's D15 (it was
+			// Ctrl+Alt+F while a Binding had no Shift bit), Ctrl+F still means Find,
+			// and Alt+F without Shift is still free for the File menu's mnemonic.
+			chk(&bad, resolve_key(.F, false, true, .Editor, true) == .Format_Document, fmt.tprintf("Alt+Shift+F formats (%v)", resolve_key(.F, false, true, .Editor, true)))
+			chk(&bad, resolve_key(.F, false, true, .Editor) == .None && resolve_key(.F, true, true, .Editor) == .None, "...Alt+F stays the File menu's, and Ctrl+Alt+F is gone")
 			chk(&bad, resolve_key(.F, true, false, .Editor) == .Find_Open, fmt.tprintf("...and Ctrl+F is still Find (%v)", resolve_key(.F, true, false, .Editor)))
 		}
 		{
@@ -30429,6 +30543,55 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				got := resolve_key(k, true, false, .Menu)
 				if got == .None {bad += 1}
 				fmt.printfln("  Ctrl+%v / Menu -> %-12v %s", k, got, "OK" if got != .None else "FAIL")
+			}
+			// The Shift chords (owner D13/D15) work from an open menu too, and are
+			// not their Shift-less neighbours.
+			{
+				ss, st := resolve_key(.S, true, false, .Menu, true), resolve_key(.T, true, false, .Menu, true)
+				ok := ss == .Save_As && st == .Reopen_Closed_Tab
+				if !ok {bad += 1}
+				fmt.printfln("  Ctrl+Shift+S / Menu -> %v, Ctrl+Shift+T / Menu -> %v %s", ss, st, "OK" if ok else "FAIL")
+			}
+			// THE ROWS TEACH THE NEW CHORDS (D13/D15). Every menu row, one and two
+			// submenus deep, that names one of the six commands shows its new chord
+			// as its trailing text (the draw's `trailing := command_chord(it.cmd)`),
+			// and every one of the six is on some row.
+			{
+				Want :: struct {
+					cmd:   Command_Id,
+					chord: string,
+				}
+				wants := []Want{{.Duplicate_Line, "Ctrl+Shift+D"}, {.Delete_Line, "Ctrl+Shift+K"}, {.Reopen_Closed_Tab, "Ctrl+Shift+T"}, {.Save_As, "Ctrl+Shift+S"}, {.Format_Document, "Alt+Shift+F"}, {.Toggle_Field_Wrap, "Alt+Shift+Z"}}
+				seen: [Command_Id]bool
+				wrong := 0
+				visit :: proc(items: []Menu_Item, wants: []Want, seen: ^[Command_Id]bool, wrong: ^int) {
+					for it in items {
+						for w in wants {
+							if it.cmd != w.cmd {continue}
+							seen[w.cmd] = true
+							if command_chord(it.cmd) != w.chord {
+								wrong^ += 1
+								fmt.printfln("    FAIL %q shows %q, want %q", it.text, command_chord(it.cmd), w.chord)
+							}
+						}
+					}
+				}
+				for m in menus {
+					visit(m.items, wants, &seen, &wrong)
+					for it in m.items {
+						if it.cmd != .Menu_Sub {continue}
+						sub := menu_sub_items(&a, it.sub)
+						visit(sub, wants, &seen, &wrong)
+						for it2 in sub {
+							if it2.cmd == .Menu_Sub {visit(menu_sub_items(&a, it2.sub), wants, &seen, &wrong)}
+						}
+					}
+				}
+				missing := 0
+				for w in wants {if !seen[w.cmd] {missing += 1;fmt.printfln("    FAIL %v is on no menu row", w.cmd)}}
+				ok := wrong == 0 && missing == 0
+				if !ok {bad += 1}
+				fmt.printfln("  %-6s the menus show Ctrl+Shift+D/K/T/S, Alt+Shift+F and Alt+Shift+Z (%d wrong, %d missing)", "ok" if ok else "FAIL", wrong, missing)
 			}
 			// ...but unmodified keys belong to the menu.
 			un := resolve_key(.Down, false, false, .Menu)
@@ -52282,6 +52445,74 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 				}
 
+				// -- 10b. WHICH TABS SHOW THE VIEW SWITCHES (owner decision D09) -------
+				//
+				// Write | Split | Read only on a type with a reader (Markdown, HTML);
+				// Text | Table only on delimited data; an untitled or plain tab shows
+				// neither -- while the commands still reach every one of them, and a
+				// tab already IN a view keeps the switch that leads back out.
+				{
+					D09_Case :: struct {
+						name, path, body: string,
+						md, tbl:          bool,
+					}
+					cases := []D09_Case {
+						{"an empty untitled tab", "", "", false, false},
+						{"an untitled tab with text", "", "alpha, beta\ngamma, delta\n", false, false},
+						{"a .txt", "notes.txt", "Some prose.\n", false, false},
+						{"a .log", "server.log", "INFO start\nERROR boom\n", false, false},
+						{"a .md", "notes.md", "# Title\n\nSome *text*.\n", true, false},
+						{"an .html", "page.html", "<!doctype html><title>T</title><p>Hi</p>\n", true, false},
+						{"a .csv", "data.csv", "a,b\n1,2\n", false, true},
+						{"a .tsv", "data.tsv", "a\tb\n1\t2\n", false, true},
+					}
+					wrong := 0
+					for c in cases {
+						b := transmute([]u8)strings.clone(c.body)
+						d := doc_from_content(b, c.path, .UTF8)
+						defer doc_close(&d)
+						a.footer.over = true
+						F := doc_footer_layout(&a, &d, &mt, W, H)
+						a.footer.over = false
+						md, tbl := footer_cell_of(&F, .Md_View) != nil, footer_cell_of(&F, .Table_View) != nil
+						ok := md == c.md && tbl == c.tbl
+						if !ok {wrong += 1}
+						sb_chk(&bad, ok, fmt.tprintf("D09: %s shows Write | Split | Read %v, Text | Table %v (want %v, %v)", c.name, md, tbl, c.md, c.tbl))
+						if c.path == "" {
+							// The commands are not gated by the footer: an untitled tab
+							// still enters both views by Ctrl+M / Ctrl+T, the View menu
+							// and the palette (they all ask these two).
+							sb_chk(&bad, doc_can_markdown(&d) && doc_can_table(&d), fmt.tprintf("D09: %s still enters both views by the keys and menus", c.name))
+						}
+					}
+					// Set File Type to Markdown on an untitled tab: the switch appears.
+					{
+						d := doc_from_content(transmute([]u8)strings.clone("# Draft\n"), "", .UTF8)
+						defer doc_close(&d)
+						doc_type_set(&d, .Markdown, .User)
+						F := doc_footer_layout(&a, &d, &mt, W, H)
+						sb_chk(&bad, footer_cell_of(&F, .Md_View) != nil && footer_cell_of(&F, .Table_View) == nil, "D09: an untitled tab set to Markdown shows Write | Split | Read, and no Text | Table")
+						doc_type_set(&d, .Csv, .User)
+						F = doc_footer_layout(&a, &d, &mt, W, H)
+						sb_chk(&bad, footer_cell_of(&F, .Md_View) == nil && footer_cell_of(&F, .Table_View) != nil, "D09: ...and set to CSV, Text | Table and no Write | Split | Read")
+					}
+					// An untitled tab put in a view by the keys keeps the switch back.
+					{
+						d := doc_from_content(transmute([]u8)strings.clone("text\n"), "", .UTF8)
+						defer doc_close(&d)
+						d.md_mode = .Split
+						F := doc_footer_layout(&a, &d, &mt, W, H)
+						sw := footer_cell_of(&F, .Md_View)
+						sb_chk(&bad, sw != nil && sw.segs[sw.seg_on] == "Split", "D09: an untitled tab in Split (Ctrl+M) shows Write | Split | Read, on Split")
+						d.md_mode = .Off
+						d.table = true
+						F = doc_footer_layout(&a, &d, &mt, W, H)
+						tw := footer_cell_of(&F, .Table_View)
+						sb_chk(&bad, tw != nil && tw.seg_on == 1, "D09: an untitled tab in Table (Ctrl+T) shows Text | Table, on Table")
+						d.table = false
+					}
+				}
+
 				// -- 11. the type cell names the file TYPE, and a longer name moves only
 				// what sits LEFT of it (position, right of it, keeps its box) ------------
 				{
@@ -55282,27 +55513,74 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, len(k.entries) == 0, fmt.tprintf("nothing bound (%d entries)", len(k.entries)))
 				// Spaces around the '+' are tolerated, so a spaced-out chord gets
 				// the diagnosis its compact spelling would get.
-				k = load("ctrl + shift + k = Undo\n")
-				chk(&bad, k.rejects[.Shift] == 1 && k.rejects[.Unknown_Key] == 0, fmt.tprintf("`ctrl + shift + k` is refused for naming shift, not for the key (shift=%d key=%d)", k.rejects[.Shift], k.rejects[.Unknown_Key]))
+				k = load("ctrl + shift + j = Undo\n")
+				chk(&bad, len(k.entries) == 1 && keymap_reject_total(k) == 0 && resolve_key(.J, true, false, .Editor, true) == .Undo, fmt.tprintf("`ctrl + shift + j` binds like `ctrl+shift+j` (%d entries, %d refusals, -> %v)", len(k.entries), keymap_reject_total(k), resolve_key(.J, true, false, .Editor, true)))
 				k = load("ctrl + t = Undo\nctrl + + = Redo\n")
 				chk(&bad, len(k.entries) == 2 && keymap_reject_total(k) == 0, fmt.tprintf("a spaced chord binds like the compact one (%d entries, %d refusals)", len(k.entries), keymap_reject_total(k)))
 				chk(&bad, resolve_key(.T, true, false, .Editor) == .Undo, fmt.tprintf("`ctrl + t` -> %v (want Undo)", resolve_key(.T, true, false, .Editor)))
 				chk(&bad, resolve_key(.Plus, true, false, .Editor) == .Redo, fmt.tprintf("...including when the key IS '+': `ctrl + +` -> %v (want Redo; the default is Zoom_In)", resolve_key(.Plus, true, false, .Editor)))
 
-				// --- shift is not part of a chord -----------------------------------
-				// The load-bearing one. commands.odin:252-254 and :294 both say a
-				// Binding is (key, ctrl, alt, ctx); dropping the shift and binding
-				// ctrl+k would give the user a chord they never asked for on a key
-				// they are still using for something else.
-				fmt.println("--- a shift+ chord is refused, not silently downgraded ---")
-				k = load("ctrl+shift+k = Undo\nshift+f5 = Undo\n")
-				chk(&bad, k.rejects[.Shift] == 2, fmt.tprintf("2 shift refusals (got %d)", k.rejects[.Shift]))
-				chk(&bad, len(k.entries) == 0, fmt.tprintf("no binding made (%d entries)", len(k.entries)))
+				// --- a shift+ chord binds exactly that chord (owner D14) -------------
+				// It was refused until 2026-12-13. Now it binds the Shift chord and
+				// NOTHING else: binding ctrl+k from a `ctrl+shift+k` line would give
+				// the user a chord they never asked for on a key they still use.
+				fmt.println("--- a shift+ chord binds the Shift chord, and only it (D14) ---")
+				k = load("ctrl+shift+k = Undo\nshift+f5 = Redo\nalt+shift+j = Join_Lines\n")
+				chk(&bad, len(k.entries) == 3 && keymap_reject_total(k) == 0 && k.rejects[.Shift] == 0, fmt.tprintf("3 bindings, 0 refusals, 0 shift refusals (got %d / %d / %d)", len(k.entries), keymap_reject_total(k), k.rejects[.Shift]))
+				chk(&bad, resolve_key(.K, true, false, .Editor, true) == .Undo, fmt.tprintf("ctrl+shift+k -> %v (want Undo; the default is Delete_Line)", resolve_key(.K, true, false, .Editor, true)))
 				chk(&bad, resolve_key(.K, true, false, .Editor) == .None, fmt.tprintf("ctrl+k is NOT bound behind the user's back -> %v (want None)", resolve_key(.K, true, false, .Editor)))
-				// And shift wins the diagnosis even when the key is also bad, so the
-				// warning names the real problem.
+				chk(&bad, resolve_key(.F5, false, false, .Editor, true) == .Redo && resolve_key(.F5, false, false, .Editor) == .None, "shift+f5 binds Shift+F5, and bare F5 stays free")
+				chk(&bad, resolve_key(.J, false, true, .Editor, true) == .Join_Lines && command_chord(.Join_Lines) == "Ctrl+J", fmt.tprintf("alt+shift+j binds; the menus keep teaching Ctrl+J (%q)", command_chord(.Join_Lines)))
+				chk(&bad, command_chord(.Delete_Line) == "", fmt.tprintf("Delete Line lost its only chord to the line, so it teaches none (%q)", command_chord(.Delete_Line)))
+				// The order of the modifiers is free, and shift counts as one only with
+				// Ctrl or Alt: `shift+k` types a K and is refused (rule 3).
+				k = load("shift+ctrl+k = Redo\nshift+k = Undo\nshift+5 = Undo\n")
+				chk(&bad, len(k.entries) == 1 && k.rejects[.Unmodified] == 2 && resolve_key(.K, true, false, .Editor, true) == .Redo, fmt.tprintf("shift+ctrl+k binds Ctrl+Shift+K; shift+k and shift+5 are refused as typing keys (%d entries, %d unmodified)", len(k.entries), k.rejects[.Unmodified]))
+				// A bad key is named as the bad key, Shift or not.
 				k = load("ctrl+shift+nope = Undo\n")
-				chk(&bad, k.rejects[.Shift] == 1 && k.rejects[.Unknown_Key] == 0, fmt.tprintf("shift is diagnosed before the key name (shift=%d key=%d)", k.rejects[.Shift], k.rejects[.Unknown_Key]))
+				chk(&bad, k.rejects[.Shift] == 0 && k.rejects[.Unknown_Key] == 1, fmt.tprintf("ctrl+shift+nope is an unknown key (shift=%d key=%d)", k.rejects[.Shift], k.rejects[.Unknown_Key]))
+				// Shift+Esc is Esc's way out too; Ctrl+Shift+S and Ctrl+Shift+P are not
+				// the reserved chords and are bindable.
+				k = load("shift+esc = Undo\nctrl+shift+s = Redo\nctrl+shift+p = Join_Lines\n")
+				chk(&bad, k.rejects[.Reserved] == 1 && len(k.entries) == 2, fmt.tprintf("shift+esc is reserved, ctrl+shift+s / ctrl+shift+p bind (%d reserved, %d entries)", k.rejects[.Reserved], len(k.entries)))
+				chk(&bad, resolve_key(.S, true, false, .Editor, true) == .Redo && resolve_key(.S, true, false, .Editor) == .Save && resolve_key(.P, true, false, .Editor) == .Palette_Open, "...and Ctrl+S and Ctrl+P themselves are untouched")
+				chk(&bad, resolve_key(.Escape, false, false, .Editor, true) == .Clear_Selection, "Shift+Esc still clears")
+
+				// --- THE OWNER'S RISK: a keys.txt written for the old chords ----------
+				// The Ctrl+Alt defaults are gone (D13/D15). A keys.txt that names a
+				// command keeps winning: its own chord still runs it, the new default
+				// works beside it, and a keys.txt that unbinds or rebinds the new
+				// Shift chord is obeyed -- never a fall back to the Shift-less command.
+				fmt.println("--- a keys.txt written for the old Ctrl+Alt chords ---")
+				k = load("ctrl+alt+d = Duplicate_Line\nctrl+alt+k = Delete_Line\nctrl+alt+t = Reopen_Closed_Tab\nctrl+alt+s = Save_As\nctrl+alt+f = Format_Document\nctrl+alt+z = Toggle_Field_Wrap\n")
+				{
+					old := []struct {
+						key: plat.Key,
+						cmd: Command_Id,
+					}{{.D, .Duplicate_Line}, {.K, .Delete_Line}, {.T, .Reopen_Closed_Tab}, {.S, .Save_As}, {.F, .Format_Document}, {.Z, .Toggle_Field_Wrap}}
+					all_ok := len(k.entries) == 6 && keymap_reject_total(k) == 0
+					for o in old {
+						if resolve_key(o.key, true, true, .Editor) != o.cmd {
+							all_ok = false
+							fmt.printfln("    Ctrl+Alt+%v -> %v (want %v)", o.key, resolve_key(o.key, true, true, .Editor), o.cmd)
+						}
+					}
+					chk(&bad, all_ok, "every old Ctrl+Alt chord written in keys.txt still runs its command")
+				}
+				chk(&bad, resolve_key(.D, true, false, .Editor, true) == .Duplicate_Line && resolve_key(.S, true, false, .Editor, true) == .Save_As, "...and the new Ctrl+Shift chords work beside them")
+				chk(&bad, command_chord(.Duplicate_Line) == "Ctrl+Shift+D" && command_chord(.Save_As) == "Ctrl+Shift+S", fmt.tprintf("...and the menus teach the new default (%q, %q)", command_chord(.Duplicate_Line), command_chord(.Save_As)))
+				load("ctrl+shift+s =\nctrl+shift+d = Join_Lines\nctrl+k = Undo\n")
+				chk(&bad, resolve_key(.S, true, false, .Editor, true) == .None, fmt.tprintf("`ctrl+shift+s =` unbinds Save As, and Ctrl+Shift+S does NOT fall to Save (%v)", resolve_key(.S, true, false, .Editor, true)))
+				chk(&bad, resolve_key(.D, true, false, .Editor, true) == .Join_Lines, fmt.tprintf("`ctrl+shift+d = Join_Lines` beats the default Duplicate Line (%v)", resolve_key(.D, true, false, .Editor, true)))
+				chk(&bad, resolve_key(.K, true, false, .Editor, true) == .Delete_Line && resolve_key(.K, true, false, .Editor) == .Undo, "`ctrl+k = Undo` leaves Ctrl+Shift+K to its own row (Delete Line)")
+				// The fallback reads the overlay too: `ctrl+j = Bookmark_Toggle` answers
+				// Ctrl+Shift+J, as a default row would; an unbound chord stays unbound
+				// with Shift held; a refused command does not come back through it.
+				load("ctrl+j = Bookmark_Toggle\nctrl+tab =\nalt+u = Undo\n")
+				chk(&bad, resolve_key(.J, true, false, .Editor, true) == .Bookmark_Toggle, "an overlay line answers its Shift chord when nothing claims it")
+				chk(&bad, resolve_key(.Tab, true, false, .Editor, true) == .None, "`ctrl+tab =` unbinds Ctrl+Shift+Tab too, as it always did")
+				chk(&bad, resolve_key(.U, false, true, .Editor) == .Undo && resolve_key(.U, false, true, .Editor, true) == .None, "an overlaid Undo is not reached by its Shift chord either")
+				keymap_reset()
 
 				// --- an empty command unbinds a default -----------------------------
 				fmt.println("--- an empty command unbinds ---")
@@ -55363,13 +55641,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// --- the Shift bit (Hearth batch 9b) ----------------------------------
 				// A row with the bit answers only with Shift and wins there; a row
 				// without it answers with or without Shift, as every row always did.
-				// NO DEFAULT ROW SETS IT: which commands move to a Shift chord is the
-				// owner's decision, and this is what holds the table until then.
+				// Which commands are on a Shift chord is the owner's decision: exactly
+				// the six of D13/D15 (2026-12-13), and this holds the table to them.
 				fmt.println("--- the Shift bit ---")
 				keymap_reset()
 				with_bit := 0
-				for b in default_bindings {if b.shift {with_bit += 1}}
-				chk(&bad, with_bit == 0, fmt.tprintf("no default row sets the Shift bit yet (%d do)", with_bit))
+				for b in default_bindings {
+					if !b.shift {continue}
+					with_bit += 1
+					#partial switch b.cmd {
+					case .Duplicate_Line, .Delete_Line, .Reopen_Closed_Tab, .Save_As, .Format_Document, .Toggle_Field_Wrap:
+					case:
+						with_bit += 100 // a Shift row the owner did not decide
+					}
+				}
+				chk(&bad, with_bit == 6, fmt.tprintf("exactly the owner's six default rows set the Shift bit (%d)", with_bit))
 				chk(&bad, resolve_key(.Tab, true, false, .Editor, true) == .Tab_Next && resolve_key(.Tab, true, false, .Editor, false) == .Tab_Next, "a row without the bit answers with and without Shift (Ctrl+Shift+Tab is still Tab_Next)")
 				{
 					saved := default_bindings
@@ -55411,8 +55697,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, resolve_key(.Escape, false, false, .Editor) == .Clear_Selection, fmt.tprintf("Esc still cancels -> %v", resolve_key(.Escape, false, false, .Editor)))
 				chk(&bad, resolve_key(.S, true, false, .Editor) == .Save, fmt.tprintf("Ctrl+S still saves -> %v", resolve_key(.S, true, false, .Editor)))
 				chk(&bad, resolve_key(.P, true, false, .Editor) == .Palette_Open, fmt.tprintf("Ctrl+P still opens the palette -> %v", resolve_key(.P, true, false, .Editor)))
-				// Ctrl+Alt+S is Save_As and is NOT reserved -- the reservation is on
-				// the exact chord, not on the key.
+				// Ctrl+Alt+S (Save As until D15) is NOT reserved -- the reservation is
+				// on the exact chord, not on the key.
 				k = load("ctrl+alt+s = Undo\n")
 				chk(&bad, k.rejects[.Reserved] == 0 && resolve_key(.S, true, true, .Editor) == .Undo, fmt.tprintf("ctrl+alt+s is a different chord and is bindable -> %v", resolve_key(.S, true, true, .Editor)))
 				chk(&bad, resolve_key(.S, true, false, .Editor) == .Save, "...and Ctrl+S is untouched by it")
@@ -55506,7 +55792,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, keymap_reject_total(k) > 0, fmt.tprintf("and it complained (%d refusals)", keymap_reject_total(k)))
 				intact := true
 				for b in default_bindings {
-					if resolve_key(b.key, b.ctrl, b.alt, b.ctx) == .None {intact = false}
+					if resolve_key(b.key, b.ctrl, b.alt, b.ctx, b.shift) == .None {intact = false}
 				}
 				chk(&bad, intact, "every default binding still resolves")
 				// Spot-checks in the actual currency the user cares about.
@@ -55524,7 +55810,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, len(k.entries) == 0 && keymap_reject_total(k) == 0, fmt.tprintf("a fresh seed parses to nothing: %d entries, %d refusals", len(k.entries), keymap_reject_total(k)))
 				chk(&bad, strings.contains(seed, "DELETE THIS FILE"), "the escape hatch is in the header")
 				chk(&bad, strings.contains(seed, "THE LAST LINE WINS"), "last-wins is stated in the header")
-				chk(&bad, strings.contains(seed, "SHIFT IS NOT PART OF A CHORD"), "the shift rule is stated in the header")
+				chk(&bad, strings.contains(seed, "`ctrl+shift+k` binds") && strings.contains(seed, "[shift+]") && !strings.contains(seed, "SHIFT IS NOT PART OF A CHORD"), "the header says a chord may name shift (D14), and no longer that it may not")
+				chk(&bad, strings.contains(seed, "# ctrl+shift+d") && strings.contains(seed, "= Duplicate_Line\n") && strings.contains(seed, "# alt+shift+f") && strings.contains(seed, "# ctrl+shift+s"), "the seeded list spells the Shift rows with shift+")
 				chk(&bad, strings.contains(seed, "EDITOR ONLY"), "the editor-only scope is stated in the header")
 				// The one surprise the file does not refuse: an alt+<letter> binding
 				// shadows the menu bar's mnemonic for that letter. A header that
@@ -55549,7 +55836,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				live := strings.builder_make(context.temp_allocator)
 				want := 0
 				for b in default_bindings {
-					if b.ctx == .Editor && !keymap_chord_reserved(b.key, b.ctrl, b.alt) {want += 1}
+					if b.ctx == .Editor && !keymap_chord_reserved(b.key, b.ctrl, b.alt, b.shift) {want += 1}
 				}
 				in_block := false
 				for ln in strings.split_lines(seed, context.temp_allocator) {
@@ -55594,7 +55881,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					menu_init(&app_t.menu)
 					defer app_destroy(&app_t)
 					app_t.settings = settings_default()
-					_ = os.write_entire_file(path, transmute([]u8)string("ctrl+t = Redo\nctrl+shift+k = Undo\nnonsense\n"))
+					_ = os.write_entire_file(path, transmute([]u8)string("ctrl+t = Redo\nshift+k = Undo\nnonsense\n"))
 					reloaded := keymap_reload_if_active(&app_t, path)
 					chk(&bad, reloaded && resolve_key(.T, true, false, .Editor) == .Redo, fmt.tprintf("the good lines still take effect alongside the bad -> %v (want Redo)", resolve_key(.T, true, false, .Editor)))
 					chk(&bad, app_notice_active(&app_t) && strings.contains(app_t.notice, "2 lines refused"), fmt.tprintf("the refusals are reported in the app, not just the log: %q", app_t.notice))

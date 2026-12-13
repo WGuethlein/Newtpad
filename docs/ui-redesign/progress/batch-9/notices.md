@@ -1,5 +1,7 @@
 # Notices: the old wording and the new
 
+**Approved by the owner, 2026-12-13** (wording review W02 in `docs/ui-redesign/decisions/answers-2026-12-13.md`). No row was changed.
+
 Hearth batch 9b, part D. UI spec §11.6: a notice is one or two sentences in sentence
 case, with no `[BRACKET CAPS]` prefix and no "Error:" label. When a notice has two
 sentences, the first says what happened and the second says what to do; the card

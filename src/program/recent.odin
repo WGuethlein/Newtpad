@@ -3,7 +3,7 @@
 //
 // THE CLOSED-TAB STACK. A file-backed tab the USER closes (request_close_tab --
 // not a tab torn off into another window, which is not closed) is pushed with its
-// caret, selection, scroll and view. Ctrl+Alt+T pops the newest and reopens the
+// caret, selection, scroll and view. Ctrl+Shift+T pops the newest and reopens the
 // file FROM DISK: an untitled tab, or the unsaved edits of one the user chose to
 // discard, are gone on purpose -- keeping discarded text would make "Don't Save"
 // a lie. CLOSED_MAX entries, per window.
@@ -138,7 +138,7 @@ closed_file :: proc() -> (string, bool) {
 	return strings.concatenate({dir, "\\closed.txt"}, context.temp_allocator), true
 }
 
-// Write the stack, oldest first (so the last line is the next Ctrl+Alt+T).
+// Write the stack, oldest first (so the last line is the next Ctrl+Shift+T).
 closed_save :: proc(a: ^App) -> bool {
 	f, ok := closed_file()
 	if !ok {return false}

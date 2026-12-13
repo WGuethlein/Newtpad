@@ -119,11 +119,27 @@ def t2(exe):
         # (HANDOFF 6dy owed): on an empty tab it says no fields were found.
         st = nd.send(ns, "state", sections=["doc"])
         check(st["doc"].get("field_wrap") is False and st["doc"].get("field_wrap_label") == "", "field wrap off: state's field_wrap_label is empty -- got %r" % st["doc"].get("field_wrap_label"))
-        nd.send(ns, "key", chord="ctrl+alt+z")
+        nd.send(ns, "key", chord="alt+shift+z")
         st = nd.send(ns, "state")
         lbl = st["doc"].get("field_wrap_label")
-        check(st["doc"].get("field_wrap") is True and lbl == "Field Wrap - no fields found (Ctrl+Alt+Z)", "Ctrl+Alt+Z: state names the field-wrap label -- got %r" % lbl)
-        nd.send(ns, "key", chord="ctrl+alt+z")
+        check(st["doc"].get("field_wrap") is True and lbl == "Field Wrap - no fields found (Alt+Shift+Z)", "Alt+Shift+Z: state names the field-wrap label -- got %r" % lbl)
+        check(st["doc"].get("wrap") is not True, "...and Alt+Shift+Z is not Alt+Z: word wrap stays off -- got %r" % st["doc"].get("wrap"))
+        nd.send(ns, "key", chord="alt+shift+z")
+        # Shift+Alt+F (owner D15) is Format Document: a real WM_SYSKEYDOWN and
+        # WM_SYSCHAR pair, so the File menu's Alt+F mnemonic must not ALSO open.
+        nd.send(ns, "key", chord="shift+alt+f")
+        nd.send(ns, "wait", frames=2)
+        st = nd.send(ns, "state")
+        check(not st["overlay"]["menu"]["active"] and st["overlay"]["menu"]["open"] < 0,
+              "Shift+Alt+F opens no menu -- got %r" % st["overlay"]["menu"])
+        nd.send(ns, "key", chord="esc")
+        # ...while Alt+F alone still opens the File menu (the check above can fail).
+        nd.send(ns, "key", chord="alt+f")
+        nd.send(ns, "wait", frames=2)
+        st = nd.send(ns, "state")
+        check(st["overlay"]["menu"]["open"] == 0, "Alt+F still opens the File menu -- got %r" % st["overlay"]["menu"])
+        nd.send(ns, "key", chord="esc")
+        nd.send(ns, "key", chord="esc")
 
         tr = os.path.join(hello["session_dir"], "drive", "transcript.jsonl")
         with open(tr, "r", encoding="utf-8") as f:

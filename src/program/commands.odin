@@ -530,12 +530,15 @@ command_table := [Command_Id]Command {
 //
 // THE SHIFT BIT (Hearth batch 9b). Until it existed shift was never part of a
 // chord: a row answered with or without Shift, and the action read ev.shift
-// (selection extend, search direction, Ctrl+Shift+Tab). A row WITHOUT the bit
-// still does exactly that. A row WITH it answers only while Shift is held, and
-// wins over a row without it on the same key -- so Ctrl+Shift+K can be a command
-// of its own beside Ctrl+K (lookup_binding). No default row sets it yet: which
-// commands move to a Shift chord is the owner's decision (keymaptest holds the
-// table to that), and keys.txt still refuses a chord that names shift.
+// (selection extend, search direction, Ctrl+Shift+Tab). A row WITH the bit
+// answers only while Shift is held, and a chord with Shift held matches its own
+// row FIRST -- so Ctrl+Shift+S is Save As beside Ctrl+S's Save (lookup_binding).
+// A row WITHOUT the bit still answers with Shift held when no Shift row claims
+// the chord, which is what keeps Shift+arrow, Shift+Tab, Ctrl+Shift+Tab,
+// Shift+F3 and Ctrl+Shift+= working exactly as before -- except for the few
+// commands in shift_fallback_refused, whose Shift chord means something else
+// elsewhere. Six default rows set it since the owner's D13/D15 (2026-12-13), and
+// keys.txt may name shift since D14.
 Binding :: struct {
 	key:   plat.Key,
 	ctrl:  bool,
@@ -577,12 +580,15 @@ default_bindings := []Binding {
 	{.H, true, false, .Editor, .Replace_Open, false},
 	{.L, true, false, .Editor, .Filter_Open, false}, // Ctrl+L opens find with the filter armed
 	{.G, true, false, .Editor, .Goto_Line, false}, // Ctrl+G
-	{.S, true, true, .Editor, .Save_As, false}, // Ctrl+Alt+S (Ctrl+Shift+S can't be expressed: shift isn't part of a chord)
-	// Ctrl+Alt+F. VS Code's Format Document is Shift+Alt+F and that cannot be
-	// expressed here -- Binding has no `shift` field, the same reason Save As is
-	// Ctrl+Alt+S rather than Ctrl+Shift+S -- so this is its nearest expressible
-	// neighbour, and it keeps the F. Ctrl+F is Find and stays that way.
-	{.F, true, true, .Editor, .Format_Document, false},
+	// The Shift chords (owner decisions D13 and D15, 2026-12-13, HANDOFF §6ew).
+	// Each was a Ctrl+Alt substitute until then, only because a Binding had no
+	// Shift bit; the Ctrl+Alt rows are gone, not kept as second chords. A
+	// keys.txt line still binds any chord to them (keymap.odin).
+	{.S, true, false, .Editor, .Save_As, true}, // Ctrl+Shift+S (was Ctrl+Alt+S)
+	// VS Code's Shift+Alt+F, shown as Alt+Shift+F: command_chord writes the
+	// modifiers in one order everywhere (Ctrl, Alt, Shift). Alt+F alone is still
+	// the File menu's mnemonic (main.odin's mnemonic loop asks alt_char_claimed).
+	{.F, false, true, .Editor, .Format_Document, true}, // was Ctrl+Alt+F
 	// The two replace verbs, declared in .Editor and NOT in .Find, deliberately.
 	// resolve_key falls the Find context back to the editor keymap for modified
 	// chords (see its comment), so one row here binds the chord in both places --
@@ -603,10 +609,9 @@ default_bindings := []Binding {
 	{.Left, false, true, .Editor, .Block_Extend_Left, false}, // Alt+Left / Alt+Shift+Left
 	{.Right, false, true, .Editor, .Block_Extend_Right, false}, // Alt+Right / Alt+Shift+Right
 	{.Z, false, true, .Editor, .Toggle_Wrap, false}, // Alt+Z
-	// Ctrl+Alt+Z, not Alt+Shift+Z: a Binding has no shift bit, and a shift read in
-	// the action could not show in the menu or the palette (spec D4). Ctrl+Alt is
-	// the existing "variant of" pattern (Ctrl+Alt+S Save As).
-	{.Z, true, true, .Editor, .Toggle_Field_Wrap, false}, // Ctrl+Alt+Z
+	// Alt+Shift+Z beside Alt+Z (owner D15): a row of its own, so the menu and the
+	// palette can show it (spec D4 is why it was never a shift read in the action).
+	{.Z, false, true, .Editor, .Toggle_Field_Wrap, true}, // Alt+Shift+Z (was Ctrl+Alt+Z)
 	{.T, true, false, .Editor, .Toggle_Table, false}, // Ctrl+T: CSV/TSV table view
 	{.M, true, false, .Editor, .Toggle_Preview, false}, // Ctrl+M: markdown preview -> split -> off
 	{.Plus, true, false, .Editor, .Zoom_In, false}, // Ctrl+= / Ctrl+numpad+
@@ -712,16 +717,16 @@ default_bindings := []Binding {
 	{.Page_Up, false, false, .Filter_List, .Page_Up, false},
 	{.Page_Down, false, false, .Filter_List, .Page_Down, false},
 	// --- HANDOFF §6ed: line editing, select next, reopen (one block, last) ---
-	// Sublime's Ctrl+Shift+D / Ctrl+Shift+K / Ctrl+Shift+T cannot be expressed: a
-	// Binding has no shift bit (see Binding). Ctrl+Alt is the house "variant of"
-	// pattern (Ctrl+Alt+S Save As, Ctrl+Alt+F Format), and it keeps each letter.
-	// Ctrl+D (Duplicate in Notepad++) goes to Select Next, as in Sublime and VS Code.
-	{.D, true, true, .Editor, .Duplicate_Line, false}, // Ctrl+Alt+D
-	{.K, true, true, .Editor, .Delete_Line, false}, // Ctrl+Alt+K
+	// Sublime's and VS Code's Ctrl+Shift+D / Ctrl+Shift+K, and every browser's
+	// Ctrl+Shift+T (owner D13, 2026-12-13). They were Ctrl+Alt+D/K/T until the
+	// Shift bit could express them. Ctrl+D (Duplicate in Notepad++) goes to
+	// Select Next, as in Sublime and VS Code.
+	{.D, true, false, .Editor, .Duplicate_Line, true}, // Ctrl+Shift+D
+	{.K, true, false, .Editor, .Delete_Line, true}, // Ctrl+Shift+K
 	{.J, true, false, .Editor, .Join_Lines, false}, // Ctrl+J
 	{.Slash, true, false, .Editor, .Toggle_Line_Comment, false}, // Ctrl+/
 	{.D, true, false, .Editor, .Select_Next_Occurrence, false}, // Ctrl+D
-	{.T, true, true, .Editor, .Reopen_Closed_Tab, false}, // Ctrl+Alt+T
+	{.T, true, false, .Editor, .Reopen_Closed_Tab, true}, // Ctrl+Shift+T
 	// --- Find in All Tabs (HANDOFF §6ee) ---
 	// Alt+A for All, beside Alt+C/W/R; A is no menu mnemonic (F/E/V/N/H).
 	{.A, false, true, .Find, .Find_Toggle_All_Tabs, false},
@@ -1112,27 +1117,72 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 //
 // keymap_lookup answers only for .Editor, so every other context reaches the
 // defaults untouched by design (keymap.odin, rule 1).
+//
+// THE SHIFT ORDER (owner decision D13, 2026-12-13; see Binding):
+//   1. the chord exactly as pressed, Shift included -- the overlay's line for it,
+//      then a default row. So Ctrl+Shift+K is Delete Line even when keys.txt
+//      rebinds Ctrl+K, and `ctrl+shift+s =` in keys.txt unbinds Save As rather
+//      than letting Ctrl+Shift+S fall to Save.
+//   2. only with Shift held and nothing in step 1: the same chord WITHOUT Shift,
+//      the overlay's then the defaults' -- every row answered that way before
+//      the bit existed, and the action reads ev.shift (Shift+arrow, Shift+Tab,
+//      Ctrl+Shift+Tab, Shift+F3, Alt+Shift+Up). Unless that command is one whose
+//      Shift chord means something else (shift_fallback_refused): then nothing.
+// A row with the bit never answers without Shift.
 @(private = "file")
 lookup_binding :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> Command_Id {
-	if cmd, found := keymap_lookup(key, ctrl, alt, ctx); found {
+	if cmd, found := keymap_lookup(key, ctrl, alt, ctx, shift); found {
 		return cmd
 	}
-	// The Shift bit (see Binding): with Shift held, a row that asks for it wins.
-	if shift {
-		for b in default_bindings {
-			if b.shift && b.key == key && b.ctrl == ctrl && b.alt == alt && b.ctx == ctx {
-				return b.cmd
-			}
-		}
-	}
-	// A row without the bit answers with or without Shift, as every row did
-	// before the bit existed; a row with it never answers without Shift.
 	for b in default_bindings {
-		if !b.shift && b.key == key && b.ctrl == ctrl && b.alt == alt && b.ctx == ctx {
+		if b.shift == shift && b.key == key && b.ctrl == ctrl && b.alt == alt && b.ctx == ctx {
 			return b.cmd
 		}
 	}
-	return .None
+	if !shift {return .None}
+	cmd, found := keymap_lookup(key, ctrl, alt, ctx, false)
+	if !found {
+		for b in default_bindings {
+			if !b.shift && b.key == key && b.ctrl == ctrl && b.alt == alt && b.ctx == ctx {
+				cmd, found = b.cmd, true
+				break
+			}
+		}
+	}
+	if !found || shift_fallback_refused(cmd) {return .None}
+	return cmd
+}
+
+// Commands a Shift chord must NOT reach by falling back to their Shift-less row
+// (lookup_binding, step 2), because the Shift chord means something else in the
+// editors people know, and running this command instead would surprise them:
+//   Undo  Ctrl+Shift+Z is Redo in Sublime, VS Code and most of Windows. Falling
+//         back made it UNDO -- the opposite of what was asked. It now does
+//         nothing; whether it should be Redo is the owner's call (HANDOFF §6ew).
+//   Save  Ctrl+Shift+S is Save As (its own row since D15, so today this never
+//         triggers). Listed so that if that row ever goes, Ctrl+Shift+S does
+//         nothing instead of a plain Save over the file the user meant to save
+//         under a new name -- the owner's "never Save" rule, held by the code.
+// Every other row keeps answering with Shift held, as before the Shift bit.
+shift_fallback_refused :: proc(cmd: Command_Id) -> bool {
+	#partial switch cmd {
+	case .Undo, .Save:
+		return true
+	}
+	return false
+}
+
+// Is an Alt+<letter> character (WM_SYSCHAR) already a key binding, so main.odin's
+// menu mnemonic loop must leave it alone? The character carries no Shift state,
+// so the key events of the same frame are asked: Shift+Alt+F is Format Document
+// (D15), and the File menu must not ALSO open on it. A plain Alt+F, with no key
+// event that resolves, still opens the File menu.
+alt_char_claimed :: proc(k: plat.Key, events: []plat.Key_Event) -> bool {
+	if resolve_key(k, false, true, .Editor) != .None {return true}
+	for ev in events {
+		if ev.key == k && ev.alt && !ev.ctrl && resolve_key(ev.key, false, true, .Editor, ev.shift) != .None {return true}
+	}
+	return false
 }
 
 // May a chord the FIND context did not claim reach the editor keymap? Composed
@@ -1454,9 +1504,9 @@ block_refusal_note :: proc(r: Block_Refusal) -> string {
 	case .Wrap_On:
 		return "Column selection needs word wrap off. Press Alt+Z."
 	case .Field_Wrap_On:
-		return "Column selection needs field wrap off. Press Ctrl+Alt+Z."
+		return "Column selection needs field wrap off. Press Alt+Shift+Z."
 	case .Field_And_Word_Wrap_On:
-		return "Column selection needs field wrap and word wrap off. Press Ctrl+Alt+Z, then Alt+Z."
+		return "Column selection needs field wrap and word wrap off. Press Alt+Shift+Z, then Alt+Z."
 	case .Split_On:
 		return "Column selection does not work in Split. Press Ctrl+M to leave it."
 	case .Filter_On:

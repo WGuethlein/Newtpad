@@ -96,7 +96,7 @@ App :: struct {
 	// app_destroy below, because a network worker that outlives the window
 	// writes into freed memory.
 	update:         Update_Check,
-	// File-backed tabs the user closed, oldest first (recent.odin): Ctrl+Alt+T
+	// File-backed tabs the user closed, oldest first (recent.odin): Ctrl+Shift+T
 	// pops the newest. Persisted beside session.txt as closed.txt.
 	closed:         [dynamic]Closed_Tab,
 }

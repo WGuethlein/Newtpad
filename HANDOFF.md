@@ -234,6 +234,11 @@ code); plugins post-V1 (narrow C-ABI). Refuted claims recorded in `research/`.
 Markdown text shown by the Markdown preview: a reader, not a browser (no CSS, no scripts). Remote
 images: Ask by default, per tab, per session, https only, a peer-address check on every hop.
 
+**Owner decisions of 2026-12-13 (v0.135.0, §6ew):** the Ctrl+Alt chords became Shift chords
+(Ctrl+Shift+D/K/T/S, Alt+Shift+F, Alt+Shift+Z) and `keys.txt` may name Shift; the footer's view
+switches show only on types that have the views; stronger Lift and Scrims. Each is an
+"Amended 2026-12-13" note in the UI spec (§0.3 lists all twenty).
+
 ## 5. Debt register (from the 2026-07-18 audit)
 
 **Status: P0 and P1 below are DONE** (see §6 items 1–2 for how, and §6k for a second, larger sweep
@@ -15603,6 +15608,126 @@ pass was needed at T9; the converter and the cold procedures already have it.
 - The proxy is fail-closed (above).
 - `odin test src\base` prints 24 `+++ leak` warnings; they were there before T9 (same count on
   the T8 tree).
+
+## 6ew. The owner's look-and-feel decisions of 2026-12-13 (v0.135.0, branch `ui/decisions-1213`)
+
+Wyatt answered part 1 (D01–D21) and part 2 (W01–W03) of `docs/ui-redesign/decisions/decisions-2026-12-13.md`
+on 2026-12-13; his answers are `answers-2026-12-13.md` beside it. This entry builds the items that
+change code (D06–D09, D13–D15) and writes the rest into the UI spec. **D12** (no scrollbar when the
+file fits) is built on another branch (`fix/titlebar-scrollbar`, with the H15 scrollbar bug); this
+branch writes only its spec note. **Parts R (HTML reader) and S (security) are not answered**; their
+defaults stay. Part 3 (hand checks) and part 4 (product) are not in this entry.
+
+### Who decided what
+
+- **Wyatt**: every D and W answer (table in `answers-2026-12-13.md`).
+- **Claude, inside the brief** (each one is an owner question below if he wants it different):
+  1. **Ctrl+Shift+Z does nothing.** Before, a Shift chord with no row of its own fell back to the
+     chord without Shift, so Ctrl+Shift+Z was a second Undo. Most editors make it Redo; doing Undo is
+     the opposite of what the hand expects, and a silent no-op is safer than a guess. Ctrl+Shift+S is
+     refused the same way, so it can never be a plain Save if a keys.txt unbinds Save As.
+  2. **Every other unbound Shift chord keeps the fallback**, so Shift+arrow, Shift+Tab,
+     Ctrl+Shift+Tab, Shift+Enter, Shift+F3, Shift+F2 and Shift+F6 are unchanged (the full table is in
+     `keytest`, section "Shift held").
+  3. **Text | Table shows on every delimited type** (CSV, TSV, CSV with `;`, PSV), not only CSV and
+     TSV: they are the types `doc_can_table` already opens in Table by default.
+  4. **A tab that is in a view keeps its switch**, even if its type has none (an untitled tab put in
+     Split by Ctrl+M shows Write | Split | Read on Split). Without it the way back would be keys only.
+  5. Chords are written Ctrl, Alt, Shift in that order everywhere, so the owner's "Shift+Alt+F" shows
+     as **Alt+Shift+F**. `keys.txt` reads either order.
+
+### What was built
+
+- **D06–D08, Lift and Scrim** (`theme.odin`): light Lift `#3C2C1C2E`, dark Lift `#0000008C`, dark
+  Scrim `#000000B3`, light Scrim `#30241845`. The derived values for a theme file that does not set
+  the roles (`#00000018`, `#00000066`) and high contrast (transparent) are unchanged. `themetest`
+  asserts all four with alpha.
+- **D09, footer view switches** (`footer.odin`): `footer_offers_md_views` and `footer_offers_table`
+  decide; `doc_footer_layout`, the one producer, calls them, so the draw, the hit, the keyboard
+  focus (F6) and the driver's `status.cell[k]` follow. The commands are not gated: Ctrl+M, Ctrl+T,
+  View ▸ Markdown view / Table view and the palette still reach the views on any tab
+  (`doc_can_markdown` / `doc_can_table` unchanged). Set File Type ▸ Markdown on an untitled tab shows
+  the switch; ▸ CSV shows Text | Table.
+- **D13, D15, chords** (`commands.odin` `default_bindings`): Duplicate Line Ctrl+Shift+D, Delete Line
+  Ctrl+Shift+K, Reopen Closed Tab Ctrl+Shift+T, Save As Ctrl+Shift+S, Format Document Alt+Shift+F,
+  Wrap log lines at fields Alt+Shift+Z. The Ctrl+Alt rows are removed (no second chord).
+  `lookup_binding` now matches a Shift chord against its own row first (user overlay, then
+  defaults), then the fallback above. The menus, tooltips, palette, the block-refusal notes
+  (`block.odin`), the field-wrap label (`fields.odin`) and `docs/features.md` show the new chords.
+- **The File menu mnemonic** (`main.odin`, one hunk): the Alt+letter loop asked "does a binding own
+  Alt+F?" without Shift, so Alt+Shift+F also opened the File menu in the frame Format ran (key_route
+  then closed it). `alt_char_claimed` asks with the Shift bit of that frame's key events. Honest
+  limit: the driver check "Shift+Alt+F opens no menu" passed even with this hunk reverted, because
+  the same-frame close hides it; only `keytest`'s unit check fails without it.
+- **D14, Shift in keys.txt** (`keymap.odin`): `ctrl+shift+k = Delete_Line` binds Ctrl+Shift+K only.
+  `shift+k` alone is refused as a typed character (rule 3). `shift+esc` is reserved; `ctrl+shift+s`
+  and `ctrl+shift+p` are bindable. A user line still wins over every default, so a keys.txt that
+  rebinds the old Ctrl+Alt chords keeps working. A fresh keys.txt has a new header (a SHIFT paragraph,
+  three rules instead of four); **an existing keys.txt is never rewritten**.
+- **Spec and docs**: `docs/ui-spec/newtpad-ui-spec-v1.md` has a new §0.3 (all 20 decisions) and an
+  "Amended 2026-12-13" note at §1.2 (D06–D08 values), §4.5 and §16 (D01, D02 radius 3), §6.4 (D13–D15
+  chords table and the Shift rule), §8 (D03 no 76-column measure; D12), §9.2 row 8 (D19 not built),
+  §9.4 (D04, preview 16 px in Split), §11.3 (D17 Write and Text, D18 Consolas, D20), §12.1 and §18.2
+  (D05 fields first), §13.1 (D09). The `.html` companion's Lift and Scrim chips have the new values.
+  W01–W03 are marked approved at the top of `batch-7/wording.md`, `batch-9/notices.md` and
+  `batch-8/settings.md`.
+- Picture: `docs/ui-redesign/progress/decisions-1213/board-1.png` (light and dark: File and Edit
+  menus with the new chords over the new Lift, Settings over the new Scrim, the footer on a plain,
+  untitled, Markdown, CSV and HTML tab).
+
+### Shift held: before and after
+
+Only these chords changed; every other default chord does with Shift what it did before.
+
+| Chord | Before | After |
+|---|---|---|
+| Ctrl+Shift+D | Select Next Occurrence (fallback) | Duplicate Line |
+| Ctrl+Shift+K | nothing | Delete Line |
+| Ctrl+Shift+T | Table view (fallback) | Reopen Closed Tab |
+| Ctrl+Shift+S | Save (fallback) | Save As |
+| Ctrl+Shift+Z | Undo (fallback) | nothing |
+| Alt+Shift+Z | Word wrap (fallback) | Wrap log lines at fields |
+| Alt+Shift+F | the File menu (mnemonic) | Format Document |
+| Ctrl+Alt+D / K / T / S / F / Z | the six commands | nothing |
+
+### Checks
+
+- Headless, all ok: `themetest`, `hctest`, `statusbartest`, `keytest`, `keymaptest`, `menutest`,
+  `linecmdtest`, `jsontest`, `fieldfiltertest`, `fieldperftest`, `fieldnavtest`, `fieldseamtest`,
+  `tooltiptest`. Driven: `selftest.py`, `viewswitchtest.py`, `seamtest.py`, the `realclicktest.py`
+  slices for the footer and the menus; `odin test` for `src\base` and `src\ui`; the sweep with
+  parity after the last change (the branch report has the counts).
+- Sabotages, each FAIL seen, then restored:
+  - light Scrim back to `#3B2A1A33`: `themetest` `FAIL Lift and Scrim are the owner's D06/D07/D08
+    values, alpha included (...)`.
+  - `footer_offers_md_views` returns `doc_can_markdown`: `statusbartest` 3 failures, first
+    `FAIL D09: an empty untitled tab shows Write | Split | Read true, Text | Table false (want false,
+    false)`; `viewswitchtest` 4 failures, first `FAIL 1280x720, empty untitled: D09, the footer shows
+    ['Read', 'Split', 'Write'] (want [])`.
+  - the `md_mode != .Off` rule dropped: `statusbartest` `FAIL D09: an untitled tab in Split (Ctrl+M)
+    shows Write | Split | Read, on Split`.
+  - `shift_fallback_refused` removed: `keytest` `Ctrl+Shift+Z -> Undo FAIL want=None`; `keymaptest`
+    `FAIL an overlaid Undo is not reached by its Shift chord either`.
+  - `keymap_lookup` ignores the Shift bit: `keymaptest` 5 failures, first `FAIL ctrl+k is NOT bound
+    behind the user's back -> Undo (want None)`.
+  - the parser refuses `shift+` again: `keymaptest` 12 failures, first `FAIL 3 bindings, 0 refusals,
+    0 shift refusals (got 0 / 3 / 3)`.
+  - `alt_char_claimed` ignores the frame's key events: `keytest` `Shift+Alt+F claims its F (no File
+    menu) -> None FAIL want=Save` (the driver check passed; see above).
+  - `command_chord` drops "Shift+": `menutest` 6 rows, then `FAIL the menus show Ctrl+Shift+D/K/T/S,
+    Alt+Shift+F and Alt+Shift+Z (6 wrong, 0 missing)`.
+
+### Size
+
+Release exe **2,619,904 bytes**, +5,632 over main at 680c506 (2,614,272).
+
+### Still owed
+
+- **Owner questions**: (1) Ctrl+Shift+Z: nothing (as built) or Redo? (2) Text | Table on PSV and
+  CSV-with-`;` too (as built) or CSV and TSV only? (3) an untitled tab in a view keeps its switch (as
+  built)? (4) "Alt+Shift+F" (Newtpad's order) or "Shift+Alt+F" (VS Code's) in the menus?
+- Parts R and S of the 2026-12-13 report: not answered; defaults stay.
+- D12 lands with `fix/titlebar-scrollbar`; the spec note is here already.
 
 ## 7. Build environment (Windows, this machine)
 

@@ -178,7 +178,7 @@ ships with samples, and Newtpad's tests run them.
 
 ### `[fields]`: where field wrap breaks a line
 
-**Field wrap** (View > Field Wrap, Ctrl+Alt+Z) breaks a long log line into
+**Field wrap** (View > Field Wrap, Alt+Shift+Z) breaks a long log line into
 rows at its fields: the first few fields stay on the first row, each later
 field starts its own indented row, and the message comes last. `[fields]` says
 where the fields are. It changes nothing else: the type, the detection and the

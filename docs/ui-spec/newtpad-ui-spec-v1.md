@@ -76,6 +76,38 @@ and each changes what gets built.
 | S3 | Obsidian Dark / Light and `.theme` files: a "More themes" list beside the three segments, or one list for everything? | `s3-theme-list.png` | **A**, segments + list |
 | S4 | In a narrow window, do the tabs or File / Edit / View give way first? | `s4-narrow-window.png` | **A**, tabs first, menus last |
 
+### 0.3 The owner's decisions of 2026-12-13
+
+From `docs/ui-redesign/decisions/answers-2026-12-13.md` (questions and pictures in
+`decisions-2026-12-13.md`). Each one is also an "Amended 2026-12-13" note in the section it changes.
+Where this list and older text below disagree, this list wins.
+
+| # | Decision | Section |
+|---|---|---|
+| D01 | The app icon is §16a's (as built in v0.130.0). | §16 |
+| D02 | The app mark and the icon use **radius 3**, not 2. | §4.5, §16 |
+| D03 | **No 76-column prose measure.** Wrapped text uses the window width. | §8 |
+| D04 | In Split, the preview's first line stays **16 px** below the title row (the editor's is 20). | §9.4 |
+| D05 | The find card's Tab order is **fields first** (Find, then Replace), then buttons and chips. | §12.1, §18.2 |
+| D06 | **Lift** light `#3C2C1C2E`, dark `#0000008C`. | §1.2 |
+| D07 | **Scrim**, dark: `#000000B3`. | §1.2 |
+| D08 | **Scrim**, light: `#30241845`. | §1.2 |
+| D09 | The footer's **Write · Split · Read** shows only on a tab whose type has a reader (Markdown, HTML); **Text · Table** only on CSV / TSV (delimited) tabs. | §13.1 |
+| D10 | The Font screen keeps the preview first. | §11.7 |
+| D11 | Tabs shrink to 96 px before "+N". | §4.4 |
+| D12 | **No scrollbar when the whole file fits.** | §8 |
+| D13 | Duplicate line **Ctrl+Shift+D**, Delete line **Ctrl+Shift+K**, Reopen closed tab **Ctrl+Shift+T**. | §6.4 |
+| D14 | `keys.txt` may name Shift (`ctrl+shift+k = Delete_Line`). | §6.4 |
+| D15 | Save as **Ctrl+Shift+S**, Format document **Alt+Shift+F** (VS Code's Shift+Alt+F), Wrap log lines at fields **Alt+Shift+Z**. | §6.4 |
+| D16 | The tooltip words as built are accepted. | — |
+| D17 | Markdown opens in **Write** and CSV / TSV in **Text** by default; the Settings rows change it. | §11.3 |
+| D18 | The default text font is **Consolas**. | §11.3 |
+| D19 | Link titles as tooltips in the preview: **not built**. | §9.2 |
+| D20 | The Settings font list does not change while the sheet is open. | §11.3, §11.7 |
+
+The wording reviews W01 (question dialogs), W02 (notices) and W03 (Settings labels) are approved
+as written.
+
 ---
 
 ## 1. Theme files
@@ -142,8 +174,15 @@ the README and this text can be read side by side. Ratios are WCAG contrast, com
 | `mark-cur` | `Find_Match_Current` | `#E5A245` | `#C08A2E` | `Find_Match_Bg` 40 % toward `Accent` | The current find hit's fill, plus a 1 px `Accent` ring. |
 | — | `On_Match_Current` | `#1C1B1A` | `#1C1B1A` | `#1C1B1A` | Text on the current hit (7.9 / 5.7). Dark `text` on `#C08A2E` would be 2.6. |
 | `log-row` | `Log_Error_Row` | `#FBEDE9` | `#2B201D` | `Danger` at 8 % over `Bg_Base` | Full-width tint behind a log line whose level token is ERROR, FATAL or CRITICAL (Log types only; §8). |
-| `lift` | `Lift` | `#3C2C1C12` | `#00000047` | `#00000018` | The flat 3 px offset rect under a floating surface (§19). |
-| `scrim` | `Scrim` | `#3B2A1A33` | `#00000080` | `#00000066` | Full-window dim behind the Settings sheet, the question dialog and the palette. |
+| `lift` | `Lift` | `#3C2C1C2E` | `#0000008C` | `#00000018` | The flat 3 px offset rect under a floating surface (§19). |
+| `scrim` | `Scrim` | `#30241845` | `#000000B3` | `#00000066` | Full-window dim behind the Settings sheet, the question dialog and the palette. |
+
+> **Amended 2026-12-13 (owner decisions D06, D07, D08; HANDOFF §6ew).** `Lift` was `#3C2C1C12` /
+> `#00000047` and was almost not visible in either theme; the dark `Scrim` was `#00000080` and
+> separated the sheet from a dark editor very little; the light `Scrim` was `#3B2A1A33` and almost
+> did not separate the sheet from the editor (the heavier option, `#261E1657`, looked heavy behind
+> a sheet that covers most of the window). The derived column (a theme file that does not set the
+> role) is unchanged. High contrast keeps both transparent (§17.2).
 
 Existing state roles, new values:
 
@@ -574,10 +613,13 @@ hairline (5 px above and below).
 ### 4.5 The app mark
 
 16 × 16, drawn from rects (§16a, the same drawing as the app icon at 16 px): paper
-`#F2EBE0` rounded 2 with a 1 px `#B9B0A2` border, two text lines `#8A8076` (7 × 1.2 and 5 × 1.2),
+`#F2EBE0` rounded 3 with a 1 px `#B9B0A2` border, two text lines `#8A8076` (7 × 1.2 and 5 × 1.2),
 and a 1.6 × 3 caret in the live `Accent`. The paper, border and lines are constants in every theme
 (it is the product's mark); only the caret follows the accent. Not clickable (HTCAPTION). It
 replaces today's `>_` button.
+
+> **Amended 2026-12-13 (owner decision D02; HANDOFF §6ew).** Radius **3**, as built since Hearth batch 2; this section said 2.
+> At 16 px, radius 2 looks almost square (HANDOFF §6eh). The icon (§16) uses the same radius.
 
 ### 4.6 Menu bar position — the "Own row" option
 
@@ -724,6 +766,16 @@ Theme, Lines and Change case.
 
 ### 6.4 The three menus
 
+> **Amended 2026-12-13 (owner decisions D13, D14, D15; HANDOFF §6ew).** The chords that were Ctrl+Alt only because a key binding
+> had no Shift bit move to the Shift chords other editors use: Reopen closed tab Ctrl+Shift+T,
+> Save as Ctrl+Shift+S, Duplicate line Ctrl+Shift+D and Delete line Ctrl+Shift+K (Edit ▸ Lines),
+> Format document Alt+Shift+F (VS Code's Shift+Alt+F; Newtpad writes every chord's modifiers in
+> one order, Ctrl, Alt, Shift), Wrap log lines at fields Alt+Shift+Z. The Ctrl+Alt chords are
+> removed, not kept as second chords. A chord with Shift held matches its own row first; with no
+> Shift row it does what the chord without Shift does (Shift+arrow, Shift+Tab, Ctrl+Shift+Tab are
+> unchanged), except that Ctrl+Shift+Z does nothing and Ctrl+Shift+S is never a plain Save.
+> `keys.txt` may name Shift (D14), and a `keys.txt` line still wins over every default.
+
 **Groups of at most four rows; no menu taller than 15 rows plus separators** (it must fit a
 720 px window without scrolling); anything more goes into a submenu. Every row is an existing
 `Command_Id`, or a submenu of them. Icons in brackets.
@@ -735,10 +787,10 @@ Theme, Lines and Change case.
 | (plus) New tab | `Tab_New` | Ctrl+N |
 | (open) Open… | `Tab_Open` | Ctrl+O |
 | Open recent… | `Open_Recent` (palette pick, §7.3) | |
-| Reopen closed tab | `Reopen_Closed_Tab` | Ctrl+Alt+T |
+| Reopen closed tab | `Reopen_Closed_Tab` | Ctrl+Shift+T |
 | — | | |
 | (save) Save | `Save` | Ctrl+S |
-| Save as… | `Save_As` | Ctrl+Alt+S |
+| Save as… | `Save_As` | Ctrl+Shift+S |
 | Reload from disk | `Reload` | |
 | — | | |
 | Show in File Explorer | `Tab_Reveal` | |
@@ -767,7 +819,7 @@ Theme, Lines and Change case.
 | Lines ▸ | Sort lines, Sort lines Z to A, Remove duplicate lines — Duplicate line, Delete line, Join lines, Move line up, Move line down — Unwrap lines, Reflow paragraph, Trim trailing whitespace | |
 | Change case ▸ | UPPER CASE, lower case, Title Case | |
 | Toggle line comment | `Toggle_Line_Comment` | Ctrl+/ |
-| Format document | `Format_Document` (disabled: "JSON files only") | Ctrl+Alt+F |
+| Format document | `Format_Document` (disabled: "JSON files only") | Alt+Shift+F |
 
 `Find_Replace_All` leaves the menu: it is a button in the find card and a palette command.
 `Font_Open` leaves Edit: it is Settings ▸ Appearance ▸ Text font.
@@ -779,7 +831,7 @@ Theme, Lines and Change case.
 | (search) Search commands… | `Palette_Open` | Ctrl+P |
 | — | | |
 | (wrap) Word wrap | `Toggle_Wrap` ✓ | Alt+Z |
-| Wrap log lines at fields | `Toggle_Field_Wrap` ✓ (disabled: "Log files only") | Ctrl+Alt+Z |
+| Wrap log lines at fields | `Toggle_Field_Wrap` ✓ (disabled: "Log files only") | Alt+Shift+Z |
 | Markdown view ▸ | Write / Split / Read ✓ (disabled: "Markdown files only") | Ctrl+M cycles |
 | Table view | `Toggle_Table` ✓ (disabled: "CSV and TSV files only") | Ctrl+T |
 | — | | |
@@ -898,10 +950,17 @@ The `>_` button and the "Commands Ctrl+P" menu-bar item are removed.
   code and data keep full width. Word wrap off: no cap. This is a geometry change in the wrap
   producer (`wrap_row_end` and the row x-origin), so every consumer (caret, hit, selection,
   gutter) follows it by construction.
+
+  > **Amended 2026-12-13 (owner decision D03; HANDOFF §6ew).** **Not built: no 76-column measure.** Wrapped text uses the
+  > width of the window, as the owner asked on 2026-08-05 (HANDOFF §6cw). A measure can come later
+  > as a setting if he asks for one.
 - **Scrollbars** (vertical and horizontal): thumb 8 wide (or tall), radius 4, `Scrollbar_Thumb`;
   hover `Text_Muted`; dragged `Text_Secondary`. No track fill, no arrows. Inset 3 from the edge
   in a 14 px lane (the lane is the hit area, today's `vscrollbar_geo` / `hscrollbar_geo`). Min
   thumb 24. Tick marks 3 × 2 in `Match_Mark` (find hits) and `Bookmark`, unchanged.
+
+  > **Amended 2026-12-13 (owner decision D12; HANDOFF §6ew).** **No scrollbar when the whole file fits**; the text above
+  > said "always visible", which drew a thumb of full height that told the user nothing.
 - **Links:** `Link` + a 1 px underline at 35 % alpha, 100 % on Ctrl-hover (unchanged).
 - **Drop target:** dragging a file over the window draws a 2 px `Accent` inset ring on the editor
   area only (radius 0).
@@ -966,7 +1025,7 @@ people actually type, ordered by how often the absence is noticed.
 | 5 | lists, nested, ordered | `md_list_mark`, indent guides off | hanging indent, real bullets, 24px per level |
 | 6 | tables + alignment | `syn_punct` pipes, aligned columns | real table, `md_rule` borders, zebra |
 | 7 | blockquote, nested | `md_quote` text, 2px accent bar | 2px bar + 16px inset per level |
-| 8 | links, autolinks, refs | `link` + underline, target dimmed | text only, Ctrl+click opens, title tooltip |
+| 8 | links, autolinks, refs | `link` + underline, target dimmed | text only, Ctrl+click opens, ~~title tooltip~~ (not built, D19) |
 | 9 | task list items | accent `[x]`, `text_muted` `[ ]` | 14px box, accent tick, done text dimmed |
 | 10 | thematic break `---` | `md_rule`, as typed | 1px `md_rule`, 24px above and below |
 | 11 | strikethrough | `text_muted` + 1px line | 1px line at x-height centre |
@@ -976,6 +1035,10 @@ people actually type, ordered by how often the absence is noticed.
 | — | footnotes | `link` colour | superscript + a list at the end |
 | — | raw HTML | `syn_xml_tag` | show the source verbatim, never render it |
 | — | setext headings | `md_heading` | treat as h1/h2 — cheap, rarely typed |
+
+> **Amended 2026-12-13 (owner decision D19; HANDOFF §6ew).** A link's title (`[text](url "title")`) is **not** shown as a
+> tooltip (row 8): few files use titles, and the change touches the parser the Obsidian parity
+> tests guard.
 
 ### 9.3 Preview type scale
 
@@ -1006,6 +1069,10 @@ v1's rules stand, with today's facts:
   panes, the divider line and its hit band): a 1 px `Border_Subtle` line, an 8 px hit band
   centred on it, cursor `IDC_SIZEWE`. Hover and drag: the line becomes 2 px `Border_Strong`.
   Min 320 px each side; double-click resets to 50 / 50. Drag follows the pointer with no motion.
+- **The top of the two panes.** *Amended 2026-12-13 (owner decision D04; HANDOFF §6ew); this section
+  was silent.* The editor's first line is 20 px below the title row (§8); the preview's stays at
+  **16 px**, Obsidian's value, so in Split the preview's first line is 4 px higher than the
+  editor's. The preview is measured against Obsidian pixel for pixel (§1.4).
 
 ### 9.5 The preview's chrome
 
@@ -1107,14 +1174,23 @@ The focus ring is §18.2's, on keyboard focus only.
 
 Existing settings keep their storage keys in `settings.txt`. NEW and CHANGED are marked.
 
+> **Amended 2026-12-13 (owner decisions D17, D18, D20; HANDOFF §6ew).** Markdown files open in **Write** and CSV / TSV files in
+> **Text** by default (this table had Split and Table in bold); each user changes it in the two
+> General rows, and "Remember last view" keeps the view a user picks. The default text font is
+> **Consolas** (this table had Cascadia Mono): it is on every Windows version, so the default never
+> falls back. The font list is built when the sheet opens and **does not change while it is open**:
+> a family the background scan finds later joins at the next open (the list that changed while
+> open was the cause of a row setting a different font, HANDOFF §6eo A1). The labels are W03's,
+> approved.
+
 **General**
 
 | Setting | Control | Values (default **bold**) | Description |
 |---|---|---|---|
 | Restore session | switch | **On** / Off | Reopen your tabs when Newtpad starts, with text that is not saved. |
 | Remember last view | switch | **On** / Off | When you change the view of a Markdown or CSV file, use that view for the next one. |
-| Markdown files open in | segmented | Write / **Split** / Read | (`md_default`; today's default kept) |
-| CSV and TSV files open in | segmented | Text / **Table** | (`table_default`) |
+| Markdown files open in | segmented | **Write** / Split / Read | (`md_default`; today's default kept, D17) |
+| CSV and TSV files open in | segmented | **Text** / Table | (`table_default`, D17) |
 
 **Appearance**
 
@@ -1122,7 +1198,7 @@ Existing settings keep their storage keys in `settings.txt`. NEW and CHANGED are
 |---|---|---|---|
 | Theme — CHANGED | segmented + select (S3 = A) | **Follow Windows** / Light / Dark; "More themes" lists Obsidian Dark, Obsidian Light and every `.theme` file | Follow Windows changes with your Windows light or dark setting. |
 | Menu bar — NEW | segmented | **In title bar** / Own row | Where File, Edit and View go. |
-| Text font | select + link button "Font options…" | the monospace families (`font_family`), **Cascadia Mono** | Font for the text you edit. |
+| Text font | select + link button "Font options…" | the monospace families (`font_family`), **Consolas** (D18) | Font for the text you edit. |
 | Reading font — NEW | segmented | **Sans** / Serif | Font for Markdown in Read and Split views. Code stays monospace. |
 | Zoom | stepper | today's range and steps, **100 %** | Ctrl+= and Ctrl+- also change it. |
 
@@ -1246,6 +1322,10 @@ gone; the reading font is §11.3's segmented control).
 
 ### 12.1 The find card
 
+> **Amended 2026-12-13 (owner decision D05; HANDOFF §6ew).** **Tab order is fields first:** Tab goes from Find to Replace,
+> as it always did, then to the buttons and the chips; Tab from the query into the filter list is
+> kept. §18.2's "visual order" does not apply inside the find card.
+
 **Producer: `find_card_layout` (NEW, `src/ui/find.odin`)**, replacing `find_controls`,
 `find_actions` and `find_input_box` (`find.odin`). Output: card rect; per row the field, its
 text box (from `field_layout`), the chip rects, the count, and every button. Consumers: draw,
@@ -1332,8 +1412,8 @@ cell     22 tall, radius 6, padding 0 8, gap 2; 12 px Text_Muted
 | left | "18 of 340 lines" | while the filter is on | focuses the band |
 | left | "42 selected" (and ", 3 lines") | with a selection | — |
 | left | "Following" | while tailing a growing file | stops following |
-| right | Write · Split · Read | Markdown tabs; segmented, 20 tall | sets the view |
-| right | Text · Table | CSV / TSV tabs | sets the view |
+| right | Write · Split · Read | tabs whose type has a reader (Markdown, HTML), and a tab in Split or Read; segmented, 20 tall | sets the view |
+| right | Text · Table | CSV / TSV and other delimited tabs, and a tab in Table | sets the view |
 | right | "125 %" | zoom ≠ 100 % | back to 100 % |
 | right | "Tab size: 4" | on hover | indent flyout |
 | right | "CRLF" / "LF" / "Mixed" | on hover, or always when Mixed (`Warning` text) | line endings flyout |
@@ -1347,6 +1427,14 @@ cell     22 tall, radius 6, padding 0 8, gap 2; 12 px Text_Muted
 - Order from the right edge: position, file type, encoding, line endings, tab size, zoom, the
   view switch. At narrow widths cells drop from the left end of that list (§5).
 - **Errors** are not drawn in the footer any more; the "Danger fills the bar" state is gone.
+
+> **Amended 2026-12-13 (owner decision D09; HANDOFF §6ew).** The two view switches show **only** on a tab whose type has
+> the views: Write · Split · Read on a type with a reader (Markdown; HTML since v0.134.0), Text ·
+> Table on delimited data. An untitled or Plain Text tab shows neither — this section named the
+> tabs but did not say others must not show them, and an untitled tab showed both. The commands
+> are not gated: Ctrl+M, Ctrl+T, View ▸ Markdown view, View ▸ Table view and the palette still put
+> an untitled tab in those views, and a tab that is in one shows its switch, so the way back is
+> on screen. Set File Type to Markdown on an untitled tab and the switch appears.
 
 ### 13.2 Flyouts
 
@@ -1413,6 +1501,8 @@ and the existing line-index and filter workers. The UI rules:
   clay caret `#B0542A`. One `.ico` with 16, 20, 24, 32, 48, 64, 256, each drawn for its size
   (`tools/gen_icon`; batch 2 checks its output against this description and the 16 px app mark).
 - The icon does **not** change with the theme. The in-window mark's caret does (it is `Accent`).
+- *Amended 2026-12-13 (owner decisions D01, D02; HANDOFF §6ew):* 16a is the icon (as built in
+  v0.130.0), and its paper's corner radius is **3** units, the same as the app mark (§4.5).
 - Still owed for a product: a document icon per associated extension and a monochrome
   notification-area variant.
 
@@ -1489,7 +1579,8 @@ everything else                                       0 ms: caret, scroll, typin
 
 - **Regions, in F6 order:** title bar (menus, tabs, `+`, search) → editor → find card → band →
   footer. Shift+F6 goes back. A region that is not shown is skipped. F6 is a new binding.
-- **Inside a region:** Tab / Shift+Tab move between controls in visual order; ← → move along the
+- **Inside a region:** Tab / Shift+Tab move between controls in visual order (the find card
+  is the exception: fields first, §12.1, D05); ← → move along the
   title bar and the footer; Enter or Space activates. In the editor, Tab types a tab (it does not
   move focus) — F6 is the way out.
 - **Floating surfaces trap focus** (menus, palette, flyouts, sheet, dialog) and return it to the

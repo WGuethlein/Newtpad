@@ -244,18 +244,24 @@ when NEWTPAD_TESTS {
 		a.notice = ""
 		command_dispatch(.Duplicate_Line, {}, &a, &dummy, &t, 10)
 		ec_chk(bad, ec_text(ad) == "# t\n# t\n\nb\n", fmt.tprintf("Duplicate through dispatch: %q", ec_text(ad)))
-		// The chords as shipped.
+		// The chords as shipped. Duplicate, Delete and Reopen are Ctrl+Shift since
+		// the owner's D13 (2026-12-13); they were Ctrl+Alt only because a Binding had
+		// no Shift bit, and the Ctrl+Alt rows are gone.
 		chords := [?]struct {
-			k:         plat.Key,
-			ctrl, alt: bool,
-			cmd:       Command_Id,
-		}{{.D, true, true, .Duplicate_Line}, {.K, true, true, .Delete_Line}, {.J, true, false, .Join_Lines}, {.Slash, true, false, .Toggle_Line_Comment}, {.D, true, false, .Select_Next_Occurrence}, {.T, true, true, .Reopen_Closed_Tab}}
+			k:                 plat.Key,
+			ctrl, alt, shift: bool,
+			cmd:              Command_Id,
+		}{{.D, true, false, true, .Duplicate_Line}, {.K, true, false, true, .Delete_Line}, {.J, true, false, false, .Join_Lines}, {.Slash, true, false, false, .Toggle_Line_Comment}, {.D, true, false, false, .Select_Next_Occurrence}, {.T, true, false, true, .Reopen_Closed_Tab}}
 		for c in chords {
 			found := false
 			for b in default_bindings {
-				if b.key == c.k && b.ctrl == c.ctrl && b.alt == c.alt && b.ctx == .Editor && b.cmd == c.cmd {found = true}
+				if b.key == c.k && b.ctrl == c.ctrl && b.alt == c.alt && b.shift == c.shift && b.ctx == .Editor && b.cmd == c.cmd {found = true}
 			}
-			ec_chk(bad, found, fmt.tprintf("%v is bound in the editor (%v ctrl=%v alt=%v)", c.cmd, c.k, c.ctrl, c.alt))
+			ec_chk(bad, found, fmt.tprintf("%v is bound in the editor (%v ctrl=%v alt=%v shift=%v)", c.cmd, c.k, c.ctrl, c.alt, c.shift))
+			ec_chk(bad, resolve_key(c.k, c.ctrl, c.alt, .Editor, c.shift) == c.cmd, fmt.tprintf("...and the chord runs it (%v)", resolve_key(c.k, c.ctrl, c.alt, .Editor, c.shift)))
+		}
+		for k in ([]plat.Key{.D, .K, .T}) {
+			ec_chk(bad, resolve_key(k, true, true, .Editor) == .None, fmt.tprintf("Ctrl+Alt+%v is no longer bound (%v)", k, resolve_key(k, true, true, .Editor)))
 		}
 	}
 

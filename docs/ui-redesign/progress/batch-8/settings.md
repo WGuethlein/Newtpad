@@ -1,5 +1,7 @@
 # Batch 8: every setting, and where it went
 
+**Approved by the owner, 2026-12-13** (wording review W03 in `docs/ui-redesign/decisions/answers-2026-12-13.md`). No row was changed.
+
 The Settings sheet (UI spec §11) replaced the Settings tab and the Font tab.
 Every key in `settings.txt` has a control here, or a reason it is file-only.
 `settingstest` checks this list against the file and fails on a key with
