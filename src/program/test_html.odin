@@ -10,6 +10,11 @@
 //                   run styles against a hand-checked expectation (H1, H2, H3, H9
 //                   among them), H4's fence state past the resync window, and the
 //                   pane geometry of tab and shadow.
+//   htmlfuzztest    (T4) generated documents against the converter's intent stream.
+//   htmllinktest    (T5) links and anchors resolved in md_block_links (H5), the
+//                   anchor scroll, and the read-only task toggle (H7).
+//   htmlimagetest   (T5) images through H6: the image door, data: bytes jobs, the
+//                   reader's formats, the tiny-image drop, nothing remote fetched.
 //
 // The product ships dark: FILE_TYPES[.Html].reader is .None, and every mode checks
 // that before it turns the reader on for itself (and back off at the end). The
@@ -19,6 +24,7 @@
 // The dispatch arms are in test_modes.odin (modeguardtest and the sweep read them there).
 package main
 
+import "core:encoding/base64"
 import "core:fmt"
 import "core:math/rand"
 import "core:os"
@@ -63,8 +69,8 @@ when NEWTPAD_TESTS {
 	}
 
 	// A hand-made converter result: the shadow text `md` and its map. For the cases
-	// that need a shadow text the converter does not write yet (an image by plain
-	// path: `nwt:N` resolves in T5), or a map over a source it never read.
+	// that need a shadow text the converter never writes (an image by a plain path
+	// rather than an `nwt:N` token), or a map over a source it never read.
 	@(private = "file")
 	ht_out :: proc(md: string, pairs: []base.Html_Map = nil) -> ^base.Html_Out {
 		o := new(base.Html_Out)
@@ -174,11 +180,12 @@ when NEWTPAD_TESTS {
 			PNG := #load("../../tools/obsidian-ref/fixtures/img-small.png", []u8)
 			_ = os.write_entire_file(at(dir, "pic.png"), PNG)
 			defer os.remove(at(dir, "pic.png"))
-			abs := strings.clone(at(dir, "pic.png"), context.temp_allocator)
+			// The reader's key for the file (H6 asks with the reader's formats).
+			abs := strings.clone(md_img_reader_key(at(dir, "pic.png")), context.temp_allocator)
 			bytes0 := md_images_bytes()
 			m := md_metrics(&h.text, 16)
-			tab := ht_tab("<p>x</p>", at(dir, "img.html"))
-			html_view_swap(tab, ht_out("![p](pic.png)\n"))
+			tab := ht_tab("<img src=\"pic.png\" alt=\"p\">", at(dir, "img.html"))
+			html_view_build_sync(tab)
 			_ = md_layout_ensure_for_test(&h.gfx, &h.text, tab.html.shadow, &m, 0, 700)
 			ht_chk(&bad, ht_settle(&h.gfx), "the first decode lands")
 			e := md_img_peek(abs)
@@ -186,7 +193,7 @@ when NEWTPAD_TESTS {
 			d0 := sync.atomic_load(&md_img_test_decodes)
 			ready := 0
 			for _ in 0 ..< 10 {
-				html_view_swap(tab, ht_out("![p](pic.png)\n"))
+				html_view_build_sync(tab)
 				l := md_layout_ensure_for_test(&h.gfx, &h.text, tab.html.shadow, &m, 0, 700)
 				ht_settle(&h.gfx)
 				if l.img_key != "" && !l.img_wait {ready += 1}
@@ -521,6 +528,421 @@ when NEWTPAD_TESTS {
 		return bad
 	}
 
+	// --- htmllinktest --------------------------------------------------------------
+	//
+	// T5, spec §4.1, §4.3, §4.5. Links: every kind the converter makes resolves to
+	// its real target in md_block_links (H5), so the underline, the hand cursor,
+	// the Ctrl+click and the context menu read ONE list of hits; a relative path is
+	// anchored to the page's folder and found (or not) through the same gate a
+	// Markdown link's target is; `..`, a missing file, `javascript:` and
+	// `file://host` give no link. Anchors: `#id` scrolls the preview, and in Split
+	// the editor, to the element; an unknown id moves nothing. Read-only (H7): the
+	// task toggle refuses an HTML tab by its click route and its palette route.
+
+	html_link_test_run :: proc() -> int {
+		bad := 0
+		was := ht_reader_on(&bad)
+		defer FILE_TYPES[.Html].reader = was
+		W, H :: f32(1000), f32(800)
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, i32(W), i32(H), "htmllinktest") {
+			ht_chk(&bad, false, "an offscreen device came up")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+		px := f32(16)
+		rows := 30
+
+		// The page lives in dir\inner; dir\up.html exists, so `../up.html` is refused
+		// by the parent-walk rule and not because nothing is there.
+		dir := ht_dir("htmllinktest")
+		defer delete(dir)
+		at :: proc(dir, name: string) -> string {return fmt.tprintf("%s\\%s", dir, name)}
+		inner := at(dir, "inner")
+		os.make_directory(inner)
+		os.make_directory(at(inner, "sub"))
+		files := []string{at(dir, "up.html"), at(inner, "page2.html"), at(inner, "photo.jpg"), at(inner, "sub\\a b.md")}
+		for f in files {_ = os.write_entire_file(f, transmute([]u8)string("x"))}
+		defer {
+			for f in files {os.remove(f)}
+			os.remove(at(inner, "sub"))
+			os.remove(inner)
+			os.remove(dir)
+		}
+		md_img_test_root = strings.concatenate({dir, "\\"})
+		defer {delete(md_img_test_root);md_img_test_root = ""}
+
+		fileurl, _ := strings.replace_all(at(inner, "page2.html"), "\\", "/", context.temp_allocator)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "<h1 id=top>Top</h1>\n")
+		strings.write_string(&sb, "<p><a href=\"https://example.com/x\">ext</a> and <a href=\"mailto:a@b.co\">mail</a> and <a href=\"//host.example/p\">schemeless</a></p>\n")
+		fmt.sbprintf(&sb, "<p><a href=\"page2.html\">rel</a> and <a href=\"sub/a%%20b.md\">space</a> and <a href=\"photo.jpg\">photo</a> and <a href=\"file:///%s\">abs</a></p>\n", fileurl)
+		strings.write_string(&sb, "<p><a href=\"../up.html\">up</a> and <a href=\"missing.html\">gone</a> and <a href=\"javascript:alert(1)\">js</a> and <a href=\"file://host/x.txt\">unc</a></p>\n")
+		strings.write_string(&sb, "<p><a href=\"#sec\">jump</a> and <a href=\"#nosuch\">nowhere</a></p>\n")
+		for k in 0 ..< 80 {fmt.sbprintf(&sb, "<p>filler paragraph %d, long enough to take a line of its own in the pane</p>\n", k)}
+		strings.write_string(&sb, "<h2 id=sec>Section</h2>\n")
+		for k in 0 ..< 80 {fmt.sbprintf(&sb, "<p>after paragraph %d, so the heading can reach the top of the pane</p>\n", k)}
+		src := strings.to_string(sb)
+		tab := ht_tab(src, at(inner, "page.html"))
+		defer ht_tab_close(tab)
+		tab.md_mode = .Preview
+		html_view_build_sync(tab)
+		s := tab.html.shadow
+
+		fmt.println("-- links: one resolution, read by the underline and the pointer alike --")
+		hits := md_preview_links(&h.gfx, &h.text, md_pdoc(tab), px, W, H, 0.5)
+		find :: proc(hits: []Md_Link_Hit, text, anchor: string) -> (Md_Link_Hit, bool) {
+			for x in hits {if x.text == text && x.anchor == anchor {return x, true}}
+			return {}, false
+		}
+		Want :: struct {
+			label, text, anchor: string,
+			kind:                Link_Kind,
+			path:                string, // what a Ctrl+click opens: the resolved file
+		}
+		wants := []Want {
+			{"https", "https://example.com/x", "", .URL, ""},
+			{"mailto", "mailto:a@b.co", "", .URL, ""},
+			{"//host -> https", "https://host.example/p", "", .URL, ""},
+			{"relative", "page2.html", "", .Path, at(inner, "page2.html")},
+			{"relative, %20 decoded, / -> \\", "sub\\a b.md", "", .Path, at(inner, "sub\\a b.md")},
+			{"relative, not a text file (revealed, not run)", "photo.jpg", "", .Path, at(inner, "photo.jpg")},
+			{"file:///", at(inner, "page2.html"), "", .Path, at(inner, "page2.html")},
+			{"#sec", "#sec", "sec", .URL, ""},
+			{"#nosuch (no such id: still a link, the click says so)", "#nosuch", "nosuch", .URL, ""},
+		}
+		under_bad := 0
+		for w in wants {
+			x, ok := find(hits, w.text, w.anchor)
+			if !ok {
+				ht_chk(&bad, false, fmt.tprintf("%s: a link with target %q", w.label, w.text))
+				under_bad += 1
+				continue
+			}
+			// The pointer: md_preview_link_at at the centre of the drawn rectangle is
+			// the hover cursor's and the Ctrl+click's producer.
+			r := x.rect
+			ptr, pok := md_preview_link_at(&h.gfx, &h.text, md_pdoc(tab), px, W, H, 0.5, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
+			same := pok && ptr.text == x.text && ptr.anchor == x.anchor && ptr.link == x.link
+			if w.anchor != "" {
+				ht_chk(&bad, same && x.link.len == 0, fmt.tprintf("%s: an anchor hit (%q), the same under the pointer (%v)", w.label, x.anchor, same))
+				continue
+			}
+			ok2 := same && x.link.kind == w.kind
+			msg := ""
+			if w.kind == .Path {
+				// What a Ctrl+click does: link_follow on the TAB (frame_link_follow is
+				// handed the tab): no reveal-instead branch, link_resolve finds the file.
+				_, reveal := link_bare_reveal_target(tab, x.text, x.link)
+				t, rok := link_resolve(tab, x.text, x.link)
+				ok2 = ok2 && !reveal && rok && t.path == w.path
+				msg = fmt.tprintf(" -> %q", t.path)
+			} else {
+				t, rok := link_resolve(tab, x.text, x.link)
+				ok2 = ok2 && rok && t.is_url && t.url == w.text
+			}
+			ht_chk(&bad, ok2, fmt.tprintf("%s: %v link %q%s, the same under the pointer (%v)", w.label, x.link.kind, x.text, msg, same))
+		}
+		for x in hits {
+			if strings.contains(x.text, "up.html") || strings.contains(x.text, "missing") || strings.contains(x.text, "javascript") || strings.contains(x.text, "host/x") {
+				ht_chk(&bad, false, fmt.tprintf("no link may be made for %q", x.text))
+			}
+		}
+		ht_chk(&bad, len(hits) == len(wants), fmt.tprintf("`..` (refused), a missing file, javascript: and file://host make no link: %d hits, want %d", len(hits), len(wants)))
+		{
+			// The same target written as a Markdown link beside the page resolves to
+			// the same file: "a click does what a Markdown link does".
+			note := ht_tab("[rel](page2.html)\n", at(inner, "note.md"))
+			defer ht_tab_close(note)
+			note.md_mode = .Preview
+			mh := md_preview_links(&h.gfx, &h.text, note, px, W, H, 0.5)
+			x, xok := find(hits, "page2.html", "")
+			mt: Link_Target
+			mok := false
+			if len(mh) == 1 {mt, mok = link_resolve(note, mh[0].text, mh[0].link)}
+			ht_t, hok := link_resolve(tab, x.text, x.link)
+			ht_chk(&bad, len(mh) == 1 && mok && xok && hok && mt.path == ht_t.path, fmt.tprintf("the HTML link and the Markdown link to page2.html open one file (%q, %q)", mt.path, ht_t.path))
+		}
+
+		fmt.println("-- anchors: #id scrolls the preview, and the editor in Split --")
+		{
+			tab.md_mode = .Split
+			tab.top, tab.md_sync_top = 0, 0
+			c, cok := md_scroll_ctx(&h.gfx, &h.text, md_pdoc(tab), px, W, H, 0.5)
+			off, found := s.html_out.anchors["sec"]
+			md := string(s.html_out.md[:])
+			ht_chk(&bad, cok && found && strings.has_prefix(md[off:], "## Section"), fmt.tprintf("fixture: the anchor table names the heading's block (%d)", off))
+			before := s.md_top
+			ok := cok && html_anchor_scroll(tab, &c, &h.text, "sec", rows)
+			src_h := strings.index(src, "<h2 id=sec>")
+			ht_chk(&bad, ok && s.md_top.block == int(off), fmt.tprintf("#sec puts its block at the preview's top (block %d, want %d; was %d)", s.md_top.block, off, before.block))
+			ht_chk(&bad, tab.top == src_h && tab.md_sync_top == tab.top, fmt.tprintf("...and the editor's top on the heading's source line (%d, want %d)", tab.top, src_h))
+			now, top := s.md_top, tab.top
+			miss := html_anchor_scroll(tab, &c, &h.text, "nosuch", rows)
+			ht_chk(&bad, !miss && s.md_top == now && tab.top == top, "an unknown id moves nothing (the click shows a notice)")
+			// The anchor hits, with the preview scrolled: still one producer.
+			tab.md_mode = .Preview
+		}
+
+		fmt.println("-- read-only: the task toggle refuses an HTML tab (H7) --")
+		{
+			// The HTML SOURCE holds a task-shaped line; the shadow a real task box.
+			hsrc := "- [ ] x\n<ul><li><input type=checkbox>task</li></ul>\n"
+			a: App
+			menu_init(&a.menu)
+			d := new(Document)
+			doc_from_content_into(d, transmute([]u8)strings.clone(hsrc), at(inner, "tasks.html"), .UTF8)
+			d.md_mode = .Split
+			app_activate(&a, app_add(&a, d))
+			defer app_destroy(&a)
+			html_view_build_sync(d)
+			t: plat.Text
+			bytes_of :: proc(d: ^Document) -> string {
+				buf := make([]u8, d.pt.length, context.temp_allocator)
+				n := base.pt_read(&d.pt, 0, buf)
+				return string(buf[:n])
+			}
+			// The palette route: the caret's line, in Split.
+			d.cursor, d.anchor = 0, 0
+			g_md_task_click = -1
+			command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+			ht_chk(&bad, bytes_of(d) == hsrc, fmt.tprintf("the palette's toggle on the caret's `- [ ]` line of the HTML source writes nothing (%q)", bytes_of(d)))
+			// The click route, as if a box had been hit at byte 0.
+			g_md_task_click, g_md_task_done = 0, false
+			command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+			ht_chk(&bad, bytes_of(d) == hsrc, "a click's toggle writes nothing")
+			// The shadow's own box is not clickable at all.
+			sh := d.html.shadow
+			x0, x1, ytop, ybot, _ := md_pane_box(sh, W, H, 0.5)
+			dm := Md_Dump{blocks = make([dynamic]Md_Dump_Block, 0, 16, context.temp_allocator)}
+			md_pass(&h.gfx, nil, &h.text, sh, px, x0, x1, ytop, ybot, sh.md_top, nil, nil, &dm)
+			boxes, hit := 0, false
+			for b in dm.blocks {
+				if b.kind != .List || !b.task {continue}
+				boxes += 1
+				_, _, over := md_preview_task_at(&h.gfx, &h.text, sh, px, W, H, 0.5, b.marker[0] + b.marker[2] * 0.5, b.marker[1] + b.marker[3] * 0.5)
+				hit = hit || over
+			}
+			ht_chk(&bad, boxes == 1 && !hit, fmt.tprintf("the shadow draws the task box and gives it no hit (%d boxes, hit %v)", boxes, hit))
+			// The control: a Markdown note with the same line IS toggled by the same route.
+			m := new(Document)
+			doc_from_content_into(m, transmute([]u8)strings.clone("- [ ] x\n"), at(inner, "tasks.md"), .UTF8)
+			m.md_mode = .Split
+			app_activate(&a, app_add(&a, m))
+			m.cursor, m.anchor = 0, 0
+			g_md_task_click = -1
+			command_dispatch(.Md_Toggle_Task, {}, &a, nil, &t, 10)
+			ht_chk(&bad, bytes_of(m) == "- [x] x\n", fmt.tprintf("control: the same palette route toggles a Markdown note (%q)", bytes_of(m)))
+		}
+		return bad
+	}
+
+	// --- htmlimagetest -------------------------------------------------------------
+	//
+	// T5, spec §4.2 (H6). Every image the reader shows goes through the existing
+	// image door: a local file through md_img_request (plat.path_auto_readable
+	// inside it) with the reader's formats, a `data:` payload as a bytes job keyed by
+	// its hash, decoded on the worker. Only PNG, JPEG, GIF and WebP by their magic
+	// bytes, with the built-in decoder; 2 x 2 px or less is dropped. A remote image
+	// is never fetched: it waits for consent (T8 draws the action). The worker reads
+	// nothing outside this mode's folder (md_img_test_root counts a foreign key and
+	// skips it), so no case here can reach the network even with a door sabotaged.
+
+	// An 8 x 8 grayscale TIFF, uncompressed: a real image WIC decodes, in a
+	// container the reader does not allow.
+	@(private = "file")
+	ht_tiff :: proc() -> []u8 {
+		b := make([dynamic]u8, context.temp_allocator)
+		le16 :: proc(b: ^[dynamic]u8, v: u16) {append(b, u8(v), u8(v >> 8))}
+		le32 :: proc(b: ^[dynamic]u8, v: u32) {append(b, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))}
+		append(&b, 'I', 'I', 42, 0)
+		le32(&b, 8)
+		Ent :: struct {
+			tag, typ: u16,
+			val:      u32,
+		}
+		ents := []Ent{{256, 3, 8}, {257, 3, 8}, {258, 3, 8}, {259, 3, 1}, {262, 3, 1}, {273, 4, 0}, {278, 3, 8}, {279, 4, 64}}
+		data_at := u32(8 + 2 + len(ents) * 12 + 4)
+		le16(&b, u16(len(ents)))
+		for e in ents {
+			le16(&b, e.tag)
+			le16(&b, e.typ)
+			le32(&b, 1)
+			v := data_at if e.tag == 273 else e.val
+			if e.typ == 3 {le16(&b, u16(v));le16(&b, 0)} else {le32(&b, v)}
+		}
+		le32(&b, 0)
+		for i in 0 ..< 64 {append(&b, u8(i * 4))}
+		return b[:]
+	}
+
+	html_image_test_run :: proc() -> int {
+		bad := 0
+		was := ht_reader_on(&bad)
+		defer FILE_TYPES[.Html].reader = was
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, 1000, 700, "htmlimagetest") {
+			ht_chk(&bad, false, "an offscreen device came up")
+			return bad
+		}
+		defer headless_gpu_destroy(&h)
+		saved_theme, saved_scale, saved_col := g_theme, UI_SCALE, g_md_column
+		g_theme, UI_SCALE, g_md_column = theme_dark(), 1, .Full
+		defer {g_theme, UI_SCALE, g_md_column = saved_theme, saved_scale, saved_col}
+		PNG := #load("../../tools/obsidian-ref/fixtures/img-small.png", []u8)
+		JPG := #load("../../tools/obsidian-ref/fixtures/img-photo.jpg", []u8)
+		GIF1 :: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" // 1 x 1, transparent
+		dir := ht_dir("htmlimagetest")
+		defer delete(dir)
+		at :: proc(dir, name: string) -> string {return fmt.tprintf("%s\\%s", dir, name)}
+		_ = os.write_entire_file(at(dir, "pic.png"), PNG)
+		_ = os.write_entire_file(at(dir, "photo.jpg"), JPG)
+		defer {
+			os.remove(at(dir, "pic.png"))
+			os.remove(at(dir, "photo.jpg"))
+			os.remove(dir)
+		}
+		md_img_test_root = strings.concatenate({dir, "\\"})
+		defer {delete(md_img_test_root);md_img_test_root = ""}
+		m := md_metrics(&h.text, 16)
+
+		// One page holding one <img>: its block laid out, the worker settled, laid out
+		// again. Returns the second layout, whether the first queued a job, and the
+		// file reads and foreign keys the worker counted in between.
+		Shot :: struct {
+			l:              ^Md_Layout,
+			queued:         bool,
+			reads, alien:   int,
+			md:             string,
+		}
+		shot :: proc(h: ^Headless_Gpu, m: ^Md_Metrics, tab: ^Document) -> (r: Shot) {
+			r0, f0 := sync.atomic_load(&md_img_test_reads), sync.atomic_load(&md_img_test_foreign)
+			html_view_build_sync(tab)
+			s := tab.html.shadow
+			r.md = string(s.html_out.md[:])
+			p := max(0, strings.index(r.md, "!["))
+			_ = md_layout_ensure_for_test(&h.gfx, &h.text, s, m, p, 700)
+			r.queued = md_images_pending()
+			ht_settle(&h.gfx)
+			r.l = md_layout_ensure_for_test(&h.gfx, &h.text, s, m, p, 700)
+			r.reads = sync.atomic_load(&md_img_test_reads) - r0
+			r.alien = sync.atomic_load(&md_img_test_foreign) - f0
+			return
+		}
+		page :: proc(dir, body: string) -> ^Document {
+			t := ht_tab(body, fmt.tprintf("%s\\page.html", dir))
+			t.md_mode = .Preview
+			return t
+		}
+		b64 :: proc(b: []u8) -> string {
+			s, _ := base64.encode(b, allocator = context.temp_allocator)
+			return s
+		}
+
+		fmt.println("-- local images: beside the page, through the door, decoded by the reader's rules --")
+		for c in ([]struct {
+				src:  string,
+				w, h: f32,
+			}{{"pic.png", 120, 80}, {"photo.jpg", 0, 0}}) {
+			tab := page(dir, fmt.tprintf("<p><img src=\"%s\" alt=\"a\"></p>", c.src))
+			r := shot(&h, &m, tab)
+			key := md_img_reader_key(at(dir, c.src))
+			e := md_img_peek(key)
+			ok := r.queued && r.reads == 1 && r.alien == 0 && e != nil && e.state == .Ready && e.owner == rawptr(tab) && r.l.img_key == key && !r.l.embed_msg
+			if c.w > 0 {ok = ok && r.l.img_w == c.w && r.l.img_h == c.h}
+			ht_chk(&bad, ok, fmt.tprintf("%s: read once, Ready, owned by the tab, keyed apart from Markdown's (%v, %v x %v, key %q)", c.src, e.state if e != nil else Md_Img_State.Missing, r.l.img_w, r.l.img_h, r.l.img_key))
+			ht_chk(&bad, md_img_peek(at(dir, c.src)) == nil, fmt.tprintf("%s: no entry under the plain path a Markdown note would use", c.src))
+			ht_tab_close(tab)
+		}
+
+		fmt.println("-- data: images: a bytes job, no file read, the hash as the key --")
+		{
+			url := strings.concatenate({"data:image/png;base64,", b64(PNG)}, context.temp_allocator)
+			tab := page(dir, fmt.tprintf("<p><img src=\"%s\" alt=\"d\"></p>", url))
+			r := shot(&h, &m, tab)
+			res := tab.html.shadow.html_out.res[0]
+			key := fmt.tprintf("data|%x|%d", res.hash, len(res.url))
+			e := md_img_peek(key)
+			ht_chk(&bad, res.kind == .Image_Data && r.queued && r.reads == 0 && r.alien == 0, fmt.tprintf("a data: PNG is queued and no file is read (reads %d, foreign %d); there is no network code in this path", r.reads, r.alien))
+			ht_chk(&bad, e != nil && e.state == .Ready && r.l.img_key == key && r.l.img_w == 120 && r.l.img_h == 80 && len(key) < 48, fmt.tprintf("...it shows at its natural size under a short hashed key (%q, %v x %v)", key, r.l.img_w, r.l.img_h))
+			ht_tab_close(tab)
+		}
+		{
+			tab := page(dir, "<p>a</p><img src=\"data:image/gif;base64," + GIF1 + "\" width=600><p>b</p>")
+			r := shot(&h, &m, tab)
+			e := md_img_peek(fmt.tprintf("data|%x|%d", tab.html.shadow.html_out.res[0].hash, len(tab.html.shadow.html_out.res[0].url)))
+			ht_chk(&bad, e != nil && e.state == .Ready && e.w == 1 && e.h == 1, fmt.tprintf("fixture: the 1 x 1 GIF decodes (%v)", e.state if e != nil else Md_Img_State.Missing))
+			ht_chk(&bad, r.l.h <= hairline() && r.l.img_key == "" && !r.l.embed_msg && r.l.img_drop, fmt.tprintf("a 1 x 1 data: GIF with width=600 draws nothing: a hairline's height (every block advances > 0), no image, no notice (h %v, key %q)", r.l.h, r.l.img_key))
+			ht_tab_close(tab)
+		}
+		{
+			tiff := ht_tiff()
+			_, any_err := plat.image_decode(tiff, MD_IMG_DECODE_CAP)
+			ht_chk(&bad, any_err == .None, fmt.tprintf("fixture: the TIFF is a real image (any codec: %v)", any_err))
+			_, rd_err := plat.image_decode(tiff, MD_IMG_DECODE_CAP, plat.IMAGE_FORMATS_READER)
+			ht_chk(&bad, rd_err == .Decode, fmt.tprintf("the reader's decode refuses it (%v)", rd_err))
+			fake := make([dynamic]u8, context.temp_allocator)
+			append(&fake, ..PNG[:8])
+			append(&fake, ..JPG)
+			for c in ([]struct {
+					name: string,
+					b:    []u8,
+				}{{"a data: TIFF", tiff}, {"a data: JPEG with a PNG header", fake[:]}}) {
+				tab := page(dir, fmt.tprintf("<p><img src=\"data:image/png;base64,%s\" alt=\"t\"></p>", b64(c.b)))
+				r := shot(&h, &m, tab)
+				ht_chk(&bad, r.l.embed_msg && strings.contains(r.l.store, "could not be shown") && r.l.img_key == "", fmt.tprintf("%s -> %q", c.name, r.l.store if r.l.embed_msg else ""))
+				ht_tab_close(tab)
+			}
+		}
+
+		fmt.println("-- what is never read: refused and remote sources, and a door that refuses --")
+		Case :: struct {
+			name, src, want: string,
+		}
+		cases := []Case {
+			{"a pipe", `\\.\pipe\newtpad-htmlimagetest`, "on another computer"},
+			{"a UNC share", `\\host.example\share\x.png`, "on another computer"},
+			{"\\\\?\\", `\\?\C:\x.png`, "on another computer"},
+			{"file://host", "file://host.example/x.png", "on another computer"},
+			{"//host (scheme-relative: remote, waits for consent)", "//host.example/x.png", "Image from host.example: r"},
+			{"%2F%2Fhost (decoded first: remote)", "%2F%2Fhost.example/x.png", "Image from host.example: r"},
+			{"https (waits for consent)", "https://host.example/x.png", "Image from host.example: r"},
+			{"http:// (refused)", "http://host.example/x.png", "host.example does not use a secure address"},
+			{"https to a local host (refused)", "https://127.1/x.png", "is on this computer or network"},
+			// A local-looking path the door refuses: a DOS device name, in a folder
+			// outside this mode's root, so a sabotaged door is counted, never opened.
+			{"file:/// naming a device (the door)", "file:///C:/newtpad-nowhere/COM1.png", "on another computer"},
+		}
+		for c in cases {
+			tab := page(dir, fmt.tprintf("<p><img src=\"%s\" alt=\"r\"></p>", c.src))
+			n0 := len(g_md_imgs)
+			r := shot(&h, &m, tab)
+			txt := r.l.store if r.l.embed_msg else ""
+			ok := !r.queued && r.reads == 0 && r.alien == 0 && strings.contains(txt, c.want)
+			ht_chk(&bad, ok, fmt.tprintf("%s: nothing queued (%v), nothing read (%d, foreign %d): %q", c.name, r.queued, r.reads, r.alien, txt))
+			if strings.contains(c.want, "Image from") {
+				ht_chk(&bad, len(g_md_imgs) == n0, "...and no cache entry is made for a remote url")
+			}
+			ht_tab_close(tab)
+		}
+		{
+			// H6 never treats a destination that is not `nwt:N` as a path.
+			tab := ht_tab("<p>x</p>", at(dir, "raw.html"))
+			tab.md_mode = .Preview
+			html_view_swap(tab, ht_out("![x](\\\\.\\pipe\\newtpad-htmlimagetest)\n"))
+			f0 := sync.atomic_load(&md_img_test_foreign)
+			l := md_layout_ensure_for_test(&h.gfx, &h.text, tab.html.shadow, &m, 0, 700)
+			q := md_images_pending()
+			ht_settle(&h.gfx)
+			ht_chk(&bad, !q && sync.atomic_load(&md_img_test_foreign) == f0 && l.embed_msg, fmt.tprintf("a shadow image whose target is a raw device path: not queued, a notice (%q)", l.store if l.embed_msg else ""))
+			ht_tab_close(tab)
+		}
+		return bad
+	}
+
 	// --- htmlfuzztest --------------------------------------------------------------
 	//
 	// Spec §8.4. Generated documents (base.html_fuzz_doc) and damaged fixtures go
@@ -649,9 +1071,9 @@ when NEWTPAD_TESTS {
 			}
 			hf_finish(&b)
 			if b.kind == .Text && len(b.text) == 0 {continue}
-			// An image block is not compared yet: until T5 resolves `nwt:N` (H6)
-			// the preview draws nothing for it.
-			if b.kind == .Image {continue}
+			// An image block: its kind and place (its alt is not what the preview
+			// draws -- see hf_from_dump).
+			if b.kind == .Image {clear(&b.text)}
 			append(&out, b)
 		}
 		return out
@@ -712,21 +1134,30 @@ when NEWTPAD_TESTS {
 				b.kind = .Other
 			}
 			// An image block (`![alt](nwt:N)`, alone on its line after any container
-			// prefix): not compared until T5, as on the intent side.
+			// prefix): compared by kind and place only. What it shows -- the image, a
+			// box while it decodes, or a notice saying why not -- is the image
+			// worker's state, not the converter's intent (htmlimagetest checks that).
 			if db.start >= 0 && db.start < len(md) {
 				// An item whose first block is an image has a marker line of its own
 				// (`- [ ] `), and the preview reads the image as that item's text.
 				line := md[db.start:]
+				at := db.start
 				for {
 					e := strings.index_byte(line, '\n')
 					if e < 0 {break}
 					t := strings.trim_right(line[:e], " ")
 					if !(strings.has_suffix(t, "- [ ]") || strings.has_suffix(t, "- [x]") || strings.trim_left(t, " >") == "-") {break}
 					line = line[e + 1:]
+					at += e + 1
 				}
 				if e := strings.index_byte(line, '\n'); e >= 0 {line = line[:e]}
 				line = strings.trim_left(line, " \t>-*+0123456789.)")
-				if strings.has_prefix(line, "![") && strings.contains(line, "](nwt:") && strings.has_suffix(line, ")") {continue}
+				// A block that ENDS on the marker line is the item's marker alone (no
+				// text: dropped below); the image is the next block.
+				if (at == db.start || db.end > at) && strings.has_prefix(line, "![") && strings.contains(line, "](nwt:") && strings.has_suffix(line, ")") {
+					append(&out, Hf_Block{kind = .Image, text = make([dynamic]Hf_Ch, context.temp_allocator)})
+					continue
+				}
 			}
 			for k in 0 ..< int(db.path.n) {
 				#partial switch db.path.e[k].kind {
@@ -892,6 +1323,13 @@ when NEWTPAD_TESTS {
 		fmt.printfln("-- %d documents from seed %x: the preview against the intent stream --", ndocs, seed)
 		r := rand.create(seed)
 		context.random_generator = rand.default_random_generator(&r)
+		// Since T5 the preview asks the image worker for the pages' images: it reads
+		// nothing outside this folder (a foreign key is counted and skipped), and the
+		// generator's relative sources resolve beside a page that is not there.
+		img_dir := ht_dir("htmlfuzztest")
+		defer {os.remove(img_dir);delete(img_dir)}
+		md_img_test_root = strings.concatenate({img_dir, "\\"})
+		defer {delete(md_img_test_root);md_img_test_root = ""}
 		shown, oracle_bad, struct_bad, slow, known := 0, 0, 0, 0, 0
 		// NEWTPAD_HF_SHOW=N prints the first N failing documents (default 6).
 		show := 6
@@ -906,7 +1344,7 @@ when NEWTPAD_TESTS {
 				base.html_fuzz_doc(&sb)
 			}
 			src := strings.to_string(sb)
-			tab := ht_tab(src, "C:\\nowhere\\fuzz.html")
+			tab := ht_tab(src, fmt.tprintf("%s\\fuzz.html", img_dir))
 			tab.md_mode = .Preview
 			t0 := time.tick_now()
 			html_view_build_sync(tab)
@@ -938,8 +1376,10 @@ when NEWTPAD_TESTS {
 				fmt.printfln("       shadow: %q", string(o.md[:]))
 			}
 			ht_tab_close(tab)
+			md_images_merge(&h.gfx) // the worker's results, so none piles up
 			free_all(context.temp_allocator)
 		}
+		ht_settle(&h.gfx)
 		total := time.duration_seconds(time.tick_since(t_all))
 		ht_chk(&bad, struct_bad == 0, fmt.tprintf("UTF-8, no CR, the line rules, the map and nwt:N hold in every document (%d failed)", struct_bad))
 		ht_chk(&bad, oracle_bad == 0, fmt.tprintf("the preview opens the listed fences and shows every document's blocks with the intended kind, text and styles (%d differ; %d more differ only at a known preview limit)", oracle_bad, known))

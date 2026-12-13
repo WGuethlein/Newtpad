@@ -117,6 +117,34 @@ fz_open :: proc(sb: ^strings.Builder, tag: string) {
 	strings.write_byte(sb, '>')
 }
 
+// A small table whose cells hold a code span or a link label with a `|` in it:
+// raw in the shadow, those must still not split the row (the converter writes
+// them `\|` in a data table). Random tags rarely meet in this shape on their own.
+@(private = "file")
+fz_pipe_table :: proc(sb: ^strings.Builder) {
+	PIPES := []string{"a|b", "|", "x||y", "| lead", "trail |"}
+	strings.write_string(sb, "<table><tr>")
+	for _ in 0 ..< 1 + rand.int_max(3) {
+		strings.write_string(sb, "<th>" if rand.int_max(3) == 0 else "<td>")
+		switch rand.int_max(3) {
+		case 0:
+			strings.write_string(sb, "<code>")
+			strings.write_string(sb, fz_pick(PIPES))
+			strings.write_string(sb, "</code>")
+		case 1:
+			strings.write_string(sb, "<a href=\"")
+			strings.write_string(sb, fz_pick(FZ_HREF))
+			strings.write_string(sb, "\">")
+			strings.write_string(sb, fz_pick(PIPES))
+			strings.write_string(sb, "</a>")
+		case:
+			fz_text(sb)
+		}
+	}
+	if rand.int_max(2) == 0 {strings.write_string(sb, "<tr><td>c|d<td><code>e|f</code>")}
+	strings.write_string(sb, "</table>")
+}
+
 // One random document into sb.
 html_fuzz_doc :: proc(sb: ^strings.Builder) {
 	stack: [64]string
@@ -147,8 +175,10 @@ html_fuzz_doc :: proc(sb: ^strings.Builder) {
 			n -= 1
 		case r < 89:
 			fz_open(sb, fz_pick(FZ_VOID))
-		case r < 94:
+		case r < 92:
 			strings.write_string(sb, fz_pick(FZ_JUNK))
+		case r < 95:
+			fz_pipe_table(sb)
 		case:
 			tag := fz_pick(FZ_DROP)
 			fz_open(sb, tag)

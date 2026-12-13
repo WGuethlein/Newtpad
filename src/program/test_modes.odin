@@ -59384,6 +59384,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "htmlfuzztest" {
 			return mode_done("htmlfuzztest", html_fuzz_test_run())
 		}
+		// T5: links and anchors through H5, the read-only rule (H7); images through
+		// H6 and the image door, the reader's formats, no read outside the mode's folder.
+		if os.args[1] == "htmllinktest" {
+			return mode_done("htmllinktest", html_link_test_run())
+		}
+		if os.args[1] == "htmlimagetest" {
+			return mode_done("htmlimagetest", html_image_test_run())
+		}
 
 		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
 		// draw, gutter, hit-test, caret and selection from one row walk.
