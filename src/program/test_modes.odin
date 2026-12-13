@@ -59367,6 +59367,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
+		// The HTML reader, T3 (test_html.odin): one-argument, sweepable. The shadow
+		// Document's lifetime, the sync through the source map, and the shadow as
+		// the preview draws it. Each turns the dark reader on for itself.
+		if os.args[1] == "htmlshadowtest" {
+			return mode_done("htmlshadowtest", html_shadow_test_run())
+		}
+		if os.args[1] == "htmlsynctest" {
+			return mode_done("htmlsynctest", html_sync_test_run())
+		}
+		if os.args[1] == "htmlreadertest" {
+			return mode_done("htmlreadertest", html_reader_test_run())
+		}
+
 		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
 		// draw, gutter, hit-test, caret and selection from one row walk.
 		if os.args[1] == "filterseamtest" {
