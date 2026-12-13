@@ -36,6 +36,7 @@ Html_Reader_Source :: struct {
 }
 
 // A source over bytes in memory. `b` must outlive the conversion.
+@(optimization_mode = "favor_size")
 html_source_bytes :: proc(b: ^[]u8) -> Html_Reader_Source {
 	rd :: proc(data: rawptr, pos: int, dst: []u8) -> int {
 		s := (^[]u8)(data)^
@@ -47,6 +48,7 @@ html_source_bytes :: proc(b: ^[]u8) -> Html_Reader_Source {
 
 // A source over a piece table -- a worker's pt_view. A refused read (pt.fault)
 // comes back short, which Html_In reports as a fault.
+@(optimization_mode = "favor_size")
 html_source_pt :: proc(pt: ^Piece_Table) -> Html_Reader_Source {
 	rd :: proc(data: rawptr, pos: int, dst: []u8) -> int {
 		pt := (^Piece_Table)(data)
@@ -182,12 +184,14 @@ Html_Tokenizer :: struct {
 	cr:       bool, // the last text byte was a CR written as LF (CRLF across chunks)
 }
 
+@(optimization_mode = "favor_size")
 html_tokenizer_init :: proc(t: ^Html_Tokenizer, src: Html_Reader_Source, limit: int, cancel: ^bool) {
 	t.inp.src = src
 	t.inp.limit = min(limit, src.length)
 	t.inp.cancel = cancel
 }
 
+@(optimization_mode = "favor_size")
 html_tokenizer_destroy :: proc(t: ^Html_Tokenizer) {
 	delete(t.text)
 	for &b in t.abuf {delete(b)}
@@ -206,6 +210,7 @@ is_alnum :: #force_inline proc(c: int) -> bool {return is_alpha(c) || (c >= '0' 
 
 // Append rune `r` to `b` as UTF-8, with the tokenizer's normalisation.
 @(private = "file")
+@(optimization_mode = "favor_size")
 put_rune :: proc(b: ^[dynamic]u8, r: rune) {
 	r := r
 	if r == 0 || r > 0x10FFFF || (r >= 0xD800 && r <= 0xDFFF) {r = utf8.RUNE_ERROR}
@@ -325,6 +330,7 @@ html_ref :: proc(r: ^Html_In, in_attr: bool) -> (cp: rune, ok: bool) {
 // whitespace, `/`, `>` (and, for an attribute after its first byte, `=`).
 // Returns false at EOF.
 @(private = "file")
+@(optimization_mode = "favor_size")
 read_name :: proc(t: ^Html_Tokenizer, attr: bool, buf: []u8) -> (s: string, long: bool, ok: bool) {
 	r := &t.inp
 	n := 0
@@ -342,6 +348,7 @@ read_name :: proc(t: ^Html_Tokenizer, attr: bool, buf: []u8) -> (s: string, long
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 skip_ws :: proc(r: ^Html_In) -> int {
 	for {
 		c := html_in_peek(r, 0)
@@ -458,7 +465,12 @@ read_attrs :: proc(t: ^Html_Tokenizer, store: bool) -> bool {
 			}
 		}
 		if quote != 0 {r.p += 1}
-		if over && a != .Alt && a != .Title {
+		if over && a == .Src && lim == HTML_DATA_SRC_CAP {
+			// A data: image over 8 MB: keep just "data:", which the converter
+			// reads as "too large to show" rather than as a missing image.
+			resize(b, 5)
+			t.tok.has += {a}
+		} else if over && a != .Alt && a != .Title {
 			t.tok.over += {a}
 			clear(b)
 		} else {
@@ -467,6 +479,7 @@ read_attrs :: proc(t: ^Html_Tokenizer, store: bool) -> bool {
 	}
 }
 
+@(optimization_mode = "favor_size")
 ascii_lower_prefix :: proc(b: []u8, prefix: string) -> bool {
 	if len(b) < len(prefix) {return false}
 	for i in 0 ..< len(prefix) {
@@ -481,6 +494,7 @@ ascii_lower_prefix :: proc(b: []u8, prefix: string) -> bool {
 // at `-->`, or `<!-->` / `<!--->`); otherwise it ends at the next `>`. Unclosed:
 // to the end of the file, as the standard has it.
 @(private = "file")
+@(optimization_mode = "favor_size")
 skip_comment :: proc(r: ^Html_In, dash: bool) {
 	dashes := 0
 	if dash {
@@ -498,6 +512,7 @@ skip_comment :: proc(r: ^Html_In, dash: bool) {
 
 // Does the cursor (on `<`) start `</name` followed by whitespace, `/` or `>`?
 @(private = "file")
+@(optimization_mode = "favor_size")
 at_end_tag :: proc(r: ^Html_In, name: string) -> bool {
 	if html_in_peek(r, 1) != '/' {return false}
 	html_in_fill(r, len(name) + 3)
@@ -647,6 +662,7 @@ html_next :: proc(t: ^Html_Tokenizer) -> bool {
 // The static spelling of a raw-text element's name, so it survives the next
 // token overwriting namebuf.
 @(private = "file")
+@(optimization_mode = "favor_size")
 raw_name_static :: proc(name: string) -> string {
 	switch name {
 	case "script":
