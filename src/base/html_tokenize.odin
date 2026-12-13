@@ -332,6 +332,11 @@ html_ref :: proc(r: ^Html_In, in_attr: bool) -> (cp: rune, ok: bool) {
 		switch {
 		case digits > 8, v == 0, v > 0x10FFFF, v >= 0xD800 && v <= 0xDFFF:
 			return utf8.RUNE_ERROR, true
+		case v < 0x20 && v != '\t' && v != '\n' && v != '\f':
+			// As a raw C0 byte is (put_char): the converter's private markers
+			// (0x02 0x03 0x04 in a cell buffer) must never come from the document.
+			// `&#2;` in a table cell was written as `\|` (htmlfuzztest, T5).
+			return utf8.RUNE_ERROR, true
 		case v >= 0x80 && v <= 0x9F:
 			w := WIN1252[v - 0x80]
 			return w == 0 ? utf8.RUNE_ERROR : rune(w), true

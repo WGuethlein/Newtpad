@@ -617,3 +617,16 @@ html_conv_fuzz_regressions :: proc(t: ^testing.T) {
 	// Two code spans in a heading get a space, not a merged backtick run.
 	expect_md(t, "<h2><code>a</code><code>b</code></h2>", "## `a` `b`\n")
 }
+
+// Found by htmlfuzztest once its generator put more into table cells (T5): a
+// numeric reference to a C0 control (`&#2;`) reached the cell buffer as 0x02,
+// the converter's own raw-pipe marker, and was written as `\|`. A reference to a
+// C0 control is U+FFFD, as a raw C0 byte is. Sabotage: drop that case in html_ref.
+@(test)
+html_conv_c0_reference :: proc(t: ^testing.T) {
+	md := conv("<table><tr><th>&#2;a</th><th>&#x3;b&#4;</th></tr></table><p>&#1;c&#9;d</p>")
+	bad := false
+	for b in transmute([]u8)md {if b >= 1 && b <= 4 {bad = true}}
+	testing.expectf(t, !bad && !strings.contains(md, "\\|"), "a C0 reference leaked: %q", md)
+	testing.expectf(t, strings.contains(md, "�a") && strings.contains(md, "�c"), "a C0 reference is U+FFFD: %q", md)
+}
