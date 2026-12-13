@@ -2181,6 +2181,14 @@ md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: boo
 	// are here: a non-text document (hex, binary) has no tasks; the grid and the
 	// filter view are refused, as their own writers are.
 	if doc == nil || doc.kind != .Text {return}
+	// H7 (HTML reader spec §4.5): an HTML tab is read-only from its reader, and the
+	// palette route would act on the caret's line of the HTML SOURCE, where a
+	// `- [ ]` may be text. Refused for the shadow and for the tab alike -- also in
+	// Write, where the command is a Markdown command on a page that is not one.
+	if doc.html_out != nil || doc_reader(doc) == .Html {
+		app_note(app, "The task was not changed. An HTML file has no tasks to change.")
+		return
+	}
 	if doc.table || doc.filter {
 		app_note(app, "The task was not changed. This does not work from the table or the filter view.")
 		return

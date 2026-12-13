@@ -3590,6 +3590,10 @@ Md_Link_Hit :: struct {
 	// reaches over its icon (clickable, as the <a>'s padding is), but the underline
 	// is the text's only, as CSS text-decoration is. 0 means the rect's width.
 	text_w:  f32,
+	// H8: the HTML reader's in-page link `#id` -- the id, with `link` zero. A click
+	// scrolls the preview to it (html_anchor_scroll); nothing is opened. Empty for
+	// every other link, and for every Markdown link.
+	anchor:  string,
 }
 
 // Underline every placed link. The affordance, drawn from the SAME rectangles
@@ -4054,6 +4058,9 @@ Md_Layout :: struct {
 	img_w, img_h: f32,
 	img_wait:    bool,
 	img_gen:     u64,
+	// The HTML reader's tiny image (spec §4.2: 2x2 px or less, a lazy-load spacer):
+	// a hairline's height, nothing drawn. Never set for a Markdown document.
+	img_drop:    bool,
 }
 
 // Does this block's layout depend on bytes outside its own `src`? Those take
@@ -5071,6 +5078,9 @@ md_layout_build :: proc(
 	// decode still in flight holds a notice-sized box until it lands.
 	if e.embed.kind == .Image && !e.embed_msg {
 		e.h = e.img_h + 6 if e.img_h > 0 else md_embed_px(m) * 1.5 + 2 * md_embed_pad(m)
+		// A dropped spacer (the HTML reader's 2 x 2 px or less) is a hairline, not 0,
+		// for the reason the table separator below is: every block advances > 0.
+		if e.img_drop {e.h = hairline()}
 	}
 	// FOOTGUN, not a bug today: shape_run's last argument is its PERSISTENT
 	// allocator (shape.odin:184), and this call passes context.temp_allocator for
@@ -7472,8 +7482,17 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 			continue
 		}
 		if .Link not_in sp.style || len(sp.url) == 0 {continue}
-		l, lok := link_whole(sp.url)
-		if !lok || !link_gate_visible(doc, sp.url, l) {continue}
+		url, anchor := sp.url, ""
+		l: Link
+		lok: bool
+		if doc.html_out != nil {
+			// H5: the HTML reader's shadow names its targets `nwt:N` (or `#id`);
+			// resolved HERE, the one producer every consumer of these hits reads.
+			url, l, anchor, lok = html_link_target(doc, sp.url)
+		} else {
+			l, lok = link_whole(sp.url)
+		}
+		if !lok || (anchor == "" && !link_gate_visible(doc, url, l)) {continue}
 		w := b.w
 		// The external-link icon is part of the link (it sits in the <a>'s padding):
 		// the span's LAST box reaches over it, from the icon's own rectangle.
@@ -7485,9 +7504,10 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 			text_w = b.w,
 			rect   = {pos = {x + b.x, ytop + b.y}, size = {w, b.h}},
 			base_y = ytop + b.baseline,
-			url    = sp.url,
-			text   = sp.url,
+			url    = url,
+			text   = url,
 			link   = l,
+			anchor = anchor,
 		})
 	}
 }

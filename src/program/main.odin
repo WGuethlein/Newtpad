@@ -1412,6 +1412,12 @@ main :: proc() {
 				if h.missing != "" {
 					// A wikilink or embed with no note beside the file (P1): say so.
 					app_note(&app, fmt.tprintf("No note named %s beside this file.", h.missing))
+				} else if h.anchor != "" {
+					// The HTML reader's `#id` (spec §4.3): scroll to it, open nothing.
+					c, cok := md_scroll_ctx(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac)
+					if !cok || !html_anchor_scroll(doc, &c, &text, h.anchor, rows) {
+						app_note(&app, fmt.tprintf("No part of this file is named #%s.", h.anchor))
+					}
 				} else {
 					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
 				}

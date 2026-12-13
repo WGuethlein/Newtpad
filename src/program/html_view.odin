@@ -12,8 +12,10 @@
 // and only the test modes call html_view_build_sync.
 package main
 
+import "core:fmt"
 import "core:strings"
 import base "src:base"
+import plat "src:platform"
 
 // On the real tab (Document.html). Only the fields T3 uses.
 Html_View :: struct {
@@ -168,6 +170,133 @@ html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out) {
 	v.built_rev = doc.revision
 	html_shadow_free(&old)
 	doc.md_sync_top = -1
+}
+
+// --- links, anchors, images (T5: hooks H5, H6, and the anchor click) -------------
+
+// The resource a shadow destination `nwt:N` names, or ok false for anything else
+// (the converter writes no other destination but `#id`).
+@(optimization_mode = "favor_size")
+html_res_of :: proc(doc: ^Document, url: string) -> (r: ^base.Html_Res, ok: bool) {
+	if doc.html_out == nil || !strings.has_prefix(url, "nwt:") || len(url) == 4 || len(url) > 12 {return}
+	n := 0
+	for c in transmute([]u8)url[4:] {
+		if c < '0' || c > '9' {return}
+		n = n * 10 + int(c - '0')
+	}
+	if n >= len(doc.html_out.res) {return}
+	return &doc.html_out.res[n], true
+}
+
+// H5 (spec §4.1, §4.3): what a shadow link span's destination stands for, as
+// md_block_links hands it on -- the real target and its Link, or for `#id` the
+// anchor. The ONE resolution: the underline, the hand cursor, the Ctrl+click and
+// the context menu all read md_preview_link_at's hits, which come from here.
+//
+// A .Link_Url goes through link_whole (url_is_openable: the schemes a Markdown
+// link may open). A .Link_Path is a path by the converter's classification -- not
+// by looks_like_path's guess at a bare token -- so `photo.jpg` is a link here as
+// `<a href>` made it one; link_resolve anchors it to the file's folder (the
+// shadow's path is the tab's), refuses `..`, and stats it only through link_stat
+// (plat.path_auto_readable), exactly as a Markdown link's target.
+@(optimization_mode = "favor_size")
+html_link_target :: proc(doc: ^Document, url: string) -> (target: string, l: Link, anchor: string, ok: bool) {
+	if len(url) > 1 && url[0] == '#' {return url, {}, url[1:], true}
+	r, rok := html_res_of(doc, url)
+	if !rok {return}
+	#partial switch r.kind {
+	case .Link_Url:
+		l, ok = link_whole(r.url)
+		ok = ok && l.kind == .URL
+	case .Link_Path:
+		l, ok = Link{len = len(r.url), kind = .Path, target_len = len(r.url)}, len(r.url) > 0
+	}
+	return r.url, l, "", ok
+}
+
+// The anchor click (spec §4.3): the block that holds `id`, put at the top of the
+// preview through md_preview_scroll, so in Split the editor follows. False when
+// no element of the page is named `id`.
+@(optimization_mode = "favor_size")
+html_anchor_scroll :: proc(doc: ^Document, c: ^Md_Scroll_Ctx, t: ^plat.Text, id: string, rows: int) -> bool {
+	pd := md_pdoc(doc)
+	if pd.html_out == nil || c.doc != pd {return false}
+	off, found := pd.html_out.anchors[id]
+	if !found {return false}
+	md_preview_scroll(doc, c, t, md_anchor_from_top(c, int(off)), rows)
+	return true
+}
+
+// H6 (spec §4.2): lay out the shadow's image block `![alt|w](nwt:N)`. Sets e's
+// image fields as md_embed_layout's Markdown branch does and returns "", or
+// returns the notice the block shows instead.
+//
+//   Image_Local   -> beside the file (link_target_path), then md_img_request with
+//                    the reader's formats: THE DOOR (plat.path_auto_readable) is
+//                    inside it, so a refused path is never queued, never read.
+//   Image_Data    -> a bytes job keyed by the converter's hash (md_img_request_data).
+//   Image_Remote  -> never fetched here: the "waiting for consent" notice (T8 adds
+//                    the action that gives the consent).
+//   Image_Refused -> the reason, from the url the converter kept.
+//
+// A decoded image of 2 x 2 px or less (a lazy-load spacer) is dropped: no image,
+// no notice, and a hairline's height -- not the spec's zero, because every block
+// must advance the walk by more than 0 (md_layout_build's table separator rule).
+@(optimization_mode = "favor_size")
+html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -> string {
+	r, ok := html_res_of(doc, emb.target)
+	if !ok {return "This image could not be shown."}
+	name := r.alt
+	if name == "" {
+		name = r.url
+		if k := strings.last_index_any(name, "\\/"); k >= 0 {name = name[k + 1:]}
+	}
+	tp :: proc(parts: ..string) -> string {return strings.concatenate(parts, context.temp_allocator)}
+	img: ^Md_Img
+	abs := ""
+	#partial switch r.kind {
+	case .Image_Local:
+		a, aok := link_target_path(doc, r.url)
+		if !aok {return tp("“", name, "” could not be found.")}
+		abs = a
+		img = md_img_request(doc, abs, plat.IMAGE_FORMATS_READER)
+	case .Image_Data:
+		if r.alt == "" {name = ""}
+		img = md_img_request_data(doc, fmt.tprintf("data|%x|%d", r.hash, len(r.url)), r.url)
+	case .Image_Remote:
+		return tp("Image from ", r.host, ": ", name)
+	case:
+		switch {
+		case r.url == "data:":
+			return "The image in this file is too large to show."
+		case len(r.url) >= 7 && strings.equal_fold(r.url[:7], "http://"):
+			return tp("Not loaded: ", r.host, " does not use a secure address.")
+		case len(r.url) >= 8 && strings.equal_fold(r.url[:8], "https://"):
+			return tp("Not loaded: ", r.host, " is on this computer or network.")
+		}
+		return "Not loaded: this image is on another computer."
+	}
+	what := tp("“", name, "”") if name != "" else "The image in this file"
+	e.img_gen = g_md_img_gen
+	switch img.state {
+	case .Pending:
+		e.img_wait = true
+	case .Ready:
+		if img.w <= 2 && img.h <= 2 {
+			e.img_drop = true
+			return ""
+		}
+		e.img_key = strings.clone(img.key)
+		e.img_w, e.img_h = md_image_size(img.w, img.h, emb.sw, emb.sh, max(1, measure - e.indent))
+	case .Missing:
+		if abs != "" && !plat.path_auto_readable(abs) {return "Not loaded: this image is on another computer."}
+		return tp(what, " could not be found.")
+	case .Failed:
+		return tp(what, " could not be shown.")
+	case .Too_Large:
+		return tp(what, " is too large to show.")
+	}
+	return ""
 }
 
 when NEWTPAD_TESTS {
