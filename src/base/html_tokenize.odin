@@ -173,6 +173,11 @@ Html_Raw :: enum u8 {
 	Plaintext, // the rest of the file is text
 }
 
+// The raw-text elements, in Html_Raw order after the six Skip ones: RAW_NAMES[6:]
+// are Rcdata, Rawtext, Plaintext.
+@(rodata, private = "file")
+RAW_NAMES := [9]string{"script", "style", "iframe", "noembed", "noframes", "textarea", "title", "xmp", "plaintext"}
+
 Html_Tokenizer :: struct {
 	inp:      Html_In,
 	tok:      Html_Token,
@@ -191,12 +196,26 @@ Html_Tokenizer :: struct {
 @(private)
 buf_byte :: proc(b: ^[dynamic]u8, c: u8) {append(b, c, loc = HTML_LOC)}
 @(private)
-buf_str :: proc(b: ^[dynamic]u8, s: string) {append(b, s, loc = HTML_LOC)}
+buf_str :: #force_no_inline proc(b: ^[dynamic]u8, s: string) {append(b, s, loc = HTML_LOC)}
 
 // The one location every allocator call of the reader reports. A global, so each
 // call passes its address: a constant would be one more 48-byte record per site.
 @(private, rodata)
 HTML_LOC := runtime.Source_Code_Location{file_path = #file, procedure = "html reader"}
+
+// `delete`, out of line: one call per site, not an inlined free and its record.
+@(private)
+dyn_free :: #force_inline proc(a: ^[dynamic]$T) {dyn_free_raw((^runtime.Raw_Dynamic_Array)(a), size_of(T))}
+
+@(private)
+dyn_free_raw :: #force_no_inline proc(a: ^runtime.Raw_Dynamic_Array, elem: int) {
+	runtime.mem_free_with_size(a.data, a.cap * elem, a.allocator, HTML_LOC)
+}
+
+@(private)
+str_free :: #force_no_inline proc(s: string) {
+	runtime.mem_free_with_size(raw_data(s), len(s), context.allocator, HTML_LOC)
+}
 
 @(optimization_mode = "favor_size")
 html_tokenizer_init :: proc(t: ^Html_Tokenizer, src: Html_Reader_Source, limit: int, cancel: ^bool) {
@@ -207,8 +226,8 @@ html_tokenizer_init :: proc(t: ^Html_Tokenizer, src: Html_Reader_Source, limit: 
 
 @(optimization_mode = "favor_size")
 html_tokenizer_destroy :: proc(t: ^Html_Tokenizer) {
-	delete(t.text, loc = HTML_LOC)
-	for &b in t.abuf {delete(b, loc = HTML_LOC)}
+	dyn_free(&t.text)
+	for &b in t.abuf {dyn_free(&b)}
 }
 
 @(private = "file")
@@ -542,7 +561,7 @@ at_end_tag :: proc(r: ^Html_In, name: string) -> bool {
 
 // Fill the next token into t.tok. False only at the end of the input.
 @(optimization_mode = "favor_size")
-html_next :: proc(t: ^Html_Tokenizer) -> bool {
+html_next :: #force_no_inline proc(t: ^Html_Tokenizer) -> bool {
 	r := &t.inp
 	tok := &t.tok
 	for {
@@ -599,17 +618,13 @@ html_next :: proc(t: ^Html_Tokenizer) -> bool {
 					if a in tok.has {tok.attrs[a] = string(t.abuf[a][:])}
 				}
 				t.raw = .None
-				switch tok.name {
-				case "script", "style", "iframe", "noembed", "noframes", "textarea":
-					t.raw = .Skip
-				case "title":
-					t.raw = .Rcdata
-				case "xmp":
-					t.raw = .Rawtext
-				case "plaintext":
-					t.raw = .Plaintext
+				for n, i in RAW_NAMES {
+					if tok.name == n {
+						t.raw = .Skip if i < 6 else Html_Raw(i - 4)
+						t.raw_name = n // static: it survives the next token overwriting tagbuf
+						break
+					}
 				}
-				if t.raw != .None {t.raw_name = raw_name_static(tok.name)}
 				return true
 			case c1 == '/':
 				c2 := html_in_peek(r, 2)
@@ -673,30 +688,4 @@ html_next :: proc(t: ^Html_Tokenizer) -> bool {
 		tok.text = string(t.text[:])
 		return true
 	}
-}
-
-// The static spelling of a raw-text element's name, so it survives the next
-// token overwriting namebuf.
-@(private = "file")
-@(optimization_mode = "favor_size")
-raw_name_static :: proc(name: string) -> string {
-	switch name {
-	case "script":
-		return "script"
-	case "style":
-		return "style"
-	case "iframe":
-		return "iframe"
-	case "noembed":
-		return "noembed"
-	case "noframes":
-		return "noframes"
-	case "textarea":
-		return "textarea"
-	case "title":
-		return "title"
-	case "xmp":
-		return "xmp"
-	}
-	return "plaintext"
 }

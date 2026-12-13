@@ -165,22 +165,22 @@ Html_Limits :: struct {
 
 @(optimization_mode = "favor_size")
 html_out_destroy :: proc(o: ^Html_Out) {
-	delete(o.md, loc = HTML_LOC)
-	delete(o.smap, loc = HTML_LOC)
-	for k in o.anchors {delete(k, loc = HTML_LOC)}
+	dyn_free(&o.md)
+	dyn_free(&o.smap)
+	for k in o.anchors {str_free(k)}
 	delete(o.anchors, loc = HTML_LOC)
 	for r in o.res {
-		delete(r.url, loc = HTML_LOC)
-		delete(r.host, loc = HTML_LOC)
-		delete(r.alt, loc = HTML_LOC)
+		str_free(r.url)
+		str_free(r.host)
+		str_free(r.alt)
 	}
-	delete(o.res, loc = HTML_LOC)
-	for f in o.fences {delete(f.info, loc = HTML_LOC)}
-	delete(o.fences, loc = HTML_LOC)
-	delete(o.title, loc = HTML_LOC)
-	delete(o.intent, loc = HTML_LOC)
-	delete(o.intent_runs, loc = HTML_LOC)
-	delete(o.intent_text, loc = HTML_LOC)
+	dyn_free(&o.res)
+	for f in o.fences {str_free(f.info)}
+	dyn_free(&o.fences)
+	str_free(o.title)
+	dyn_free(&o.intent)
+	dyn_free(&o.intent_runs)
+	dyn_free(&o.intent_text)
 	o^ = {}
 }
 
@@ -213,7 +213,7 @@ html_src_to_md :: proc(o: ^Html_Out, src: int) -> int {
 
 // --- tags -----------------------------------------------------------------------
 
-// Alphabetical, so a binary search over HTML_TAG_NAMES gives the tag directly.
+// Alphabetical, so a binary search over the names gives the tag directly.
 Html_Tag :: enum u8 {
 	Unknown,
 	A,
@@ -348,139 +348,32 @@ Html_Tag :: enum u8 {
 	Xmp,
 }
 
+// The tag names, packed for size as the entity names are: every name back to
+// back (generated from Html_Tag: each member lowercased) and where each starts.
 @(rodata, private = "file")
-HTML_TAG_NAMES := [Html_Tag]string {
-	.Unknown    = "",
-	.A          = "a",
-	.Abbr       = "abbr",
-	.Address    = "address",
-	.Applet     = "applet",
-	.Area       = "area",
-	.Article    = "article",
-	.Aside      = "aside",
-	.Audio      = "audio",
-	.B          = "b",
-	.Base       = "base",
-	.Basefont   = "basefont",
-	.Bdi        = "bdi",
-	.Bdo        = "bdo",
-	.Bgsound    = "bgsound",
-	.Big        = "big",
-	.Blockquote = "blockquote",
-	.Body       = "body",
-	.Br         = "br",
-	.Button     = "button",
-	.Canvas     = "canvas",
-	.Caption    = "caption",
-	.Center     = "center",
-	.Cite       = "cite",
-	.Code       = "code",
-	.Col        = "col",
-	.Colgroup   = "colgroup",
-	.Data       = "data",
-	.Datalist   = "datalist",
-	.Dd         = "dd",
-	.Del        = "del",
-	.Details    = "details",
-	.Dfn        = "dfn",
-	.Dialog     = "dialog",
-	.Div        = "div",
-	.Dl         = "dl",
-	.Dt         = "dt",
-	.Em         = "em",
-	.Embed      = "embed",
-	.Fieldset   = "fieldset",
-	.Figcaption = "figcaption",
-	.Figure     = "figure",
-	.Font       = "font",
-	.Footer     = "footer",
-	.Form       = "form",
-	.Frame      = "frame",
-	.Frameset   = "frameset",
-	.H1         = "h1",
-	.H2         = "h2",
-	.H3         = "h3",
-	.H4         = "h4",
-	.H5         = "h5",
-	.H6         = "h6",
-	.Head       = "head",
-	.Header     = "header",
-	.Hgroup     = "hgroup",
-	.Hr         = "hr",
-	.Html       = "html",
-	.I          = "i",
-	.Iframe     = "iframe",
-	.Img        = "img",
-	.Input      = "input",
-	.Ins        = "ins",
-	.Kbd        = "kbd",
-	.Keygen     = "keygen",
-	.Label      = "label",
-	.Legend     = "legend",
-	.Li         = "li",
-	.Link       = "link",
-	.Listing    = "listing",
-	.Main       = "main",
-	.Mark       = "mark",
-	.Math       = "math",
-	.Menu       = "menu",
-	.Meta       = "meta",
-	.Meter      = "meter",
-	.Nav        = "nav",
-	.Noembed    = "noembed",
-	.Noframes   = "noframes",
-	.Noscript   = "noscript",
-	.Object     = "object",
-	.Ol         = "ol",
-	.Optgroup   = "optgroup",
-	.Option     = "option",
-	.Output     = "output",
-	.P          = "p",
-	.Param      = "param",
-	.Picture    = "picture",
-	.Plaintext  = "plaintext",
-	.Pre        = "pre",
-	.Progress   = "progress",
-	.Q          = "q",
-	.Rb         = "rb",
-	.Rp         = "rp",
-	.Rt         = "rt",
-	.Ruby       = "ruby",
-	.S          = "s",
-	.Samp       = "samp",
-	.Script     = "script",
-	.Search     = "search",
-	.Section    = "section",
-	.Select     = "select",
-	.Small      = "small",
-	.Source     = "source",
-	.Span       = "span",
-	.Strike     = "strike",
-	.Strong     = "strong",
-	.Style      = "style",
-	.Sub        = "sub",
-	.Summary    = "summary",
-	.Sup        = "sup",
-	.Svg        = "svg",
-	.Table      = "table",
-	.Tbody      = "tbody",
-	.Td         = "td",
-	.Template   = "template",
-	.Textarea   = "textarea",
-	.Tfoot      = "tfoot",
-	.Th         = "th",
-	.Thead      = "thead",
-	.Time       = "time",
-	.Title      = "title",
-	.Tr         = "tr",
-	.Track      = "track",
-	.Tt         = "tt",
-	.U          = "u",
-	.Ul         = "ul",
-	.Var        = "var",
-	.Video      = "video",
-	.Wbr        = "wbr",
-	.Xmp        = "xmp",
+HTML_TAG_TEXT := "aabbraddressappletareaarticleasideaudiobbasebasefontbdibdobgsoundbigblockquotebodybrbutt" +
+	"oncanvascaptioncentercitecodecolcolgroupdatadatalistdddeldetailsdfndialogdivdldtemembedf" +
+	"ieldsetfigcaptionfigurefontfooterformframeframeseth1h2h3h4h5h6headheaderhgrouphrhtmliifr" +
+	"ameimginputinskbdkeygenlabellegendlilinklistingmainmarkmathmenumetameternavnoembednofram" +
+	"esnoscriptobjectoloptgroupoptionoutputpparampictureplaintextpreprogressqrbrprtrubyssamps" +
+	"criptsearchsectionselectsmallsourcespanstrikestrongstylesubsummarysupsvgtabletbodytdtemp" +
+	"latetextareatfootththeadtimetitletrtrackttuulvarvideowbrxmp"
+
+@(rodata, private = "file")
+HTML_TAG_OFFS := [len(Html_Tag) + 1]u16 {
+	0, 0, 1, 5, 12, 18, 22, 29, 34, 39, 40, 44, 52, 55, 58, 65, 68, 78, 82, 84, 90, 96, 103, 109, 113,
+	117, 120, 128, 132, 140, 142, 145, 152, 155, 161, 164, 166, 168, 170, 175, 183, 193, 199, 203,
+	209, 213, 218, 226, 228, 230, 232, 234, 236, 238, 242, 248, 254, 256, 260, 261, 267, 270, 275,
+	278, 281, 287, 292, 298, 300, 304, 311, 315, 319, 323, 327, 331, 336, 339, 346, 354, 362, 368,
+	370, 378, 384, 390, 391, 396, 403, 412, 415, 423, 424, 426, 428, 430, 434, 435, 439, 445, 451,
+	458, 464, 469, 475, 479, 485, 491, 496, 499, 506, 509, 512, 517, 522, 524, 532, 540, 545, 547,
+	552, 556, 561, 563, 568, 570, 571, 573, 576, 581, 584, 587,
+}
+
+// The lowercase name of a tag ("" for Unknown).
+@(private)
+html_tag_name :: proc(t: Html_Tag) -> string {
+	return HTML_TAG_TEXT[HTML_TAG_OFFS[int(t)]:HTML_TAG_OFFS[int(t) + 1]]
 }
 
 @(optimization_mode = "favor_size")
@@ -488,7 +381,7 @@ html_tag_of :: proc(name: string) -> Html_Tag {
 	lo, hi := 1, len(Html_Tag)
 	for lo < hi {
 		mid := (lo + hi) / 2
-		cand := HTML_TAG_NAMES[Html_Tag(mid)]
+		cand := html_tag_name(Html_Tag(mid))
 		if cand == name {return Html_Tag(mid)}
 		if cand < name {lo = mid + 1} else {hi = mid}
 	}
@@ -947,7 +840,7 @@ when HTML_INTENT {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-em_end_block :: proc(c: ^Html_Conv, em: ^Html_Em) {
+em_end_block :: #force_no_inline proc(c: ^Html_Conv, em: ^Html_Em) {
 	// A label or code span can be pending with no block begun yet (a link
 	// whose first text is inside a heading): flushing it begins the block.
 	if len(em.label) > 0 {em_flush_label(c, em)}
@@ -1153,7 +1046,7 @@ em_word :: proc(c: ^Html_Conv, em: ^Html_Em, w: string) {
 // or a CRLF came before it in the chunk), so soft-break pairs stay distinct.
 @(private = "file")
 @(optimization_mode = "favor_size")
-em_text :: proc(c: ^Html_Conv, em: ^Html_Em, s: string) {
+em_text :: #force_no_inline proc(c: ^Html_Conv, em: ^Html_Em, s: string) {
 	tok_src := c.src
 	defer c.src = tok_src
 	i := 0
@@ -1225,7 +1118,7 @@ commit :: proc(c: ^Html_Conv, kind: Html_Mark_Kind, off, end, src: int, s: strin
 	case .Anchor:
 		if _, dup := o.anchors[s]; dup || len(o.anchors) >= HTML_MAX_ANCHORS {
 			o.str_bytes -= len(s)
-			delete(s, loc = HTML_LOC)
+			str_free(s)
 			return
 		}
 		o.anchors[s] = u32(off)
@@ -1292,7 +1185,7 @@ pop_to :: proc(c: ^Html_Conv, idx: i32) {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-pop :: proc(c: ^Html_Conv) {
+pop :: #force_no_inline proc(c: ^Html_Conv) {
 	c.depth -= 1
 	e := c.stack[c.depth]
 	c.top[e.tag] = e.prev
@@ -1334,7 +1227,7 @@ cur_em :: proc(c: ^Html_Conv) -> ^Html_Em {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-need_cell :: proc(c: ^Html_Conv) -> ^Html_Em {
+need_cell :: #force_no_inline proc(c: ^Html_Conv) -> ^Html_Em {
 	if c.tdepth > 0 {
 		t := &c.tables[c.tdepth - 1]
 		if !t.in_cell {cell_open(c, t, -1, {.Foster}, 0)}
@@ -1346,7 +1239,7 @@ need_cell :: proc(c: ^Html_Conv) -> ^Html_Em {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-pre_finish :: proc(c: ^Html_Conv, em: ^Html_Em) {
+pre_finish :: #force_no_inline proc(c: ^Html_Conv, em: ^Html_Em) {
 	c.pre = false
 	body := string(c.pre_buf[:])
 	if len(body) > 0 && body[len(body) - 1] == '\n' {body = body[:len(body) - 1]}
@@ -1508,7 +1401,7 @@ mark_at :: proc(t: ^Html_Table, off: int) -> int {
 // each cell's blocks in order (a layout table).
 @(private = "file")
 @(optimization_mode = "favor_size")
-table_finish :: proc(c: ^Html_Conv) {
+table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 	t := &c.tables[c.tdepth - 1]
 	if t.in_cell {
 		em := &t.em
@@ -1583,7 +1476,7 @@ table_finish :: proc(c: ^Html_Conv) {
 		if cl.row < 0 {continue}
 		for mi := mark_at(t, int(cl.start)); mi < len(t.marks) && int(t.marks[mi].off) < int(cl.start + cl.len); mi += 1 {
 			m := t.marks[mi]
-			if m.kind == .Anchor {mark(c, parent, .Anchor, block_start, 0, m.s)} else {delete(m.s, loc = HTML_LOC)}
+			if m.kind == .Anchor {mark(c, parent, .Anchor, block_start, 0, m.s)} else {str_free(m.s)}
 		}
 	}
 }
@@ -1651,7 +1544,7 @@ copy_blocks :: proc(c: ^Html_Conv, em: ^Html_Em, t: ^Html_Table, ci: int) {
 	mi := mark_at(t, base)
 	mend := base + int(cl.len)
 	if len(s) == 0 {
-		for ; mi < len(t.marks) && int(t.marks[mi].off) < mend; mi += 1 {delete(t.marks[mi].s, loc = HTML_LOC)}
+		for ; mi < len(t.marks) && int(t.marks[mi].off) < mend; mi += 1 {str_free(t.marks[mi].s)}
 		return
 	}
 	saved := c.src
@@ -1906,7 +1799,7 @@ link_target :: proc(c: ^Html_Conv, raw: string) -> (idx: i32, frag: string) {
 		if has_ctl(d) {return -1, ""}
 		host, _ := url_host(&c.scratch, d[2:])
 		hs := clone(c, host)
-		defer delete(hs, loc = HTML_LOC)
+		defer str_free(hs)
 		clear(&c.scratch)
 		buf_str(&c.scratch, "https:")
 		buf_str(&c.scratch, d)
@@ -1939,7 +1832,7 @@ has_scheme :: proc(d: string) -> bool {
 // the caps are hit.
 @(private = "file")
 @(optimization_mode = "favor_size")
-image_res :: proc(c: ^Html_Conv, raw, alt: string, w, h: int) -> i32 {
+image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -> i32 {
 	raw := trim_ws(raw)
 	d := pct_decode(&c.scratch2, raw)
 	switch {
@@ -1951,7 +1844,7 @@ image_res :: proc(c: ^Html_Conv, raw, alt: string, w, h: int) -> i32 {
 		rest := d[8:] if d[0] != '/' else d[2:]
 		host, port := url_host(&c.scratch, rest)
 		hs := clone(c, host)
-		defer delete(hs, loc = HTML_LOC)
+		defer str_free(hs)
 		clear(&c.scratch)
 		if d[0] == '/' {buf_str(&c.scratch, "https:")}
 		buf_str(&c.scratch, d)
@@ -1999,7 +1892,7 @@ on_img :: proc(c: ^Html_Conv) {
 	clear(&c.scratch)
 	for b in transmute([]u8)tok.attrs[.Alt] {buf_byte(&c.scratch, ' ' if b == ']' || b == '|' || b == '\n' || b == '[' else b)}
 	alt := clone(c, string(c.scratch[:]))
-	defer delete(alt, loc = HTML_LOC)
+	defer str_free(alt)
 	em := need_cell(c)
 	if len(src) == 0 {
 		em_text(c, em, alt)
@@ -2105,7 +1998,7 @@ fmt_counter :: proc(c: ^Html_Conv, t: Html_Tag) -> ^u8 {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-on_text :: proc(c: ^Html_Conv, s: string) {
+on_text :: #force_no_inline proc(c: ^Html_Conv, s: string) {
 	if c.skip_text {return}
 	if c.in_title {
 		for b in transmute([]u8)s {
@@ -2135,7 +2028,7 @@ on_text :: proc(c: ^Html_Conv, s: string) {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-on_start :: proc(c: ^Html_Conv) {
+on_start :: #force_no_inline proc(c: ^Html_Conv) {
 	tok := &c.tz.tok
 	tag := html_tag_of(tok.name)
 	cls := tag_class(tag)
@@ -2316,7 +2209,7 @@ on_start :: proc(c: ^Html_Conv) {
 
 @(private = "file")
 @(optimization_mode = "favor_size")
-on_end :: proc(c: ^Html_Conv) {
+on_end :: #force_no_inline proc(c: ^Html_Conv) {
 	tok := &c.tz.tok
 	tag := html_tag_of(tok.name)
 	cls := tag_class(tag)
@@ -2418,26 +2311,26 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 	defer {
 		html_tokenizer_destroy(&c.tz)
 		for &t in c.tables {
-			for m in t.marks {delete(m.s, loc = HTML_LOC)} // a cancelled run leaves marks uncommitted
-			delete(t.buf, loc = HTML_LOC)
-			delete(t.cells, loc = HTML_LOC)
-			delete(t.rows, loc = HTML_LOC)
-			delete(t.marks, loc = HTML_LOC)
-			delete(t.em.label, loc = HTML_LOC)
-			delete(t.em.code, loc = HTML_LOC)
+			for m in t.marks {str_free(m.s)} // a cancelled run leaves marks uncommitted
+			dyn_free(&t.buf)
+			dyn_free(&t.cells)
+			dyn_free(&t.rows)
+			dyn_free(&t.marks)
+			dyn_free(&t.em.label)
+			dyn_free(&t.em.code)
 		}
-		delete(c.em.label, loc = HTML_LOC)
-		delete(c.em.code, loc = HTML_LOC)
-		delete(c.pre_buf, loc = HTML_LOC)
-		delete(c.title, loc = HTML_LOC)
-		delete(c.first_text, loc = HTML_LOC)
-		for s in c.pending {delete(s, loc = HTML_LOC)}
-		delete(c.pending, loc = HTML_LOC)
-		for s in c.frags {delete(s, loc = HTML_LOC)}
-		delete(c.frags, loc = HTML_LOC)
-		delete(c.scratch, loc = HTML_LOC)
-		delete(c.scratch2, loc = HTML_LOC)
-		delete(c.flushbuf, loc = HTML_LOC)
+		dyn_free(&c.em.label)
+		dyn_free(&c.em.code)
+		dyn_free(&c.pre_buf)
+		dyn_free(&c.title)
+		dyn_free(&c.first_text)
+		for s in c.pending {str_free(s)}
+		dyn_free(&c.pending)
+		for s in c.frags {str_free(s)}
+		dyn_free(&c.frags)
+		dyn_free(&c.scratch)
+		dyn_free(&c.scratch2)
+		dyn_free(&c.flushbuf)
 		free(c, loc = HTML_LOC)
 	}
 	c.out = out
@@ -2452,7 +2345,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		tok := &tz.tok
 		c.src = tok.src
 		if c.drop_nest > 0 {
-			if tok.name == HTML_TAG_NAMES[c.drop_tag] {
+			if tok.name == html_tag_name(c.drop_tag) {
 				if tok.kind == .Start && !tok.self_closing {c.drop_nest += 1}
 				if tok.kind == .End {c.drop_nest -= 1}
 			}

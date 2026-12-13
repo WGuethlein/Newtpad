@@ -542,3 +542,20 @@ html_conv_intent :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The packed tag-name table (html_tag_name): each name is its Html_Tag member
+// lowercased, the names are sorted (html_tag_of binary-searches them), and each
+// finds its own tag. Sabotage: swap two offsets in HTML_TAG_OFFS.
+@(test)
+html_tag_names_packed :: proc(t: ^testing.T) {
+	for i in 1 ..< len(Html_Tag) {
+		tag := Html_Tag(i)
+		n := html_tag_name(tag)
+		want := strings.to_lower(fmt.tprint(tag), context.temp_allocator)
+		testing.expectf(t, n == want, "tag %v is named %q", tag, n)
+		if i > 1 {testing.expectf(t, html_tag_name(Html_Tag(i - 1)) < n, "tag names not sorted at %s", n)}
+		testing.expectf(t, html_tag_of(n) == tag, "html_tag_of(%q) = %v", n, html_tag_of(n))
+	}
+	testing.expect_value(t, html_tag_name(.Unknown), "")
+	testing.expect_value(t, html_tag_of("nosuchtag"), Html_Tag.Unknown)
+}
