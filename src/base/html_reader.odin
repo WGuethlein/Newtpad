@@ -2043,6 +2043,86 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 	return res_add(c, kind, url, host, alt, w, h)
 }
 
+// The payload of an Image_Data url (`data:image/...[;base64],...`), decoded: the
+// URL standard's forgiving base64 when the header ends `;base64` (ASCII whitespace
+// skipped, at most two `=` at the end), percent-decoding otherwise. ok false on a
+// malformed payload. Pure; the image worker calls it (HTML reader spec §4.2), so a
+// payload is never decoded on the main thread.
+@(optimization_mode = "favor_size")
+html_data_url_bytes :: proc(url: string, allocator := context.allocator) -> (b: []u8, ok: bool) {
+	comma := -1
+	for i in 0 ..< len(url) {if url[i] == ',' {comma = i;break}}
+	if comma < 0 || !ascii_lower_prefix(transmute([]u8)url, "data:") {return nil, false}
+	head, body := url[:comma], url[comma + 1:]
+	out := make([dynamic]u8, 0, len(body), allocator)
+	if len(head) >= 7 && ascii_lower_prefix(transmute([]u8)head[len(head) - 7:], ";base64") {
+		acc, n, pad := u32(0), 0, 0
+		for c in transmute([]u8)body {
+			v: u32
+			switch {
+			case is_space(c):
+				continue
+			case c == '=':
+				pad += 1
+				continue
+			case pad > 0:
+				delete(out)
+				return nil, false // data after the padding
+			case c >= 'A' && c <= 'Z':
+				v = u32(c - 'A')
+			case c >= 'a' && c <= 'z':
+				v = u32(c - 'a' + 26)
+			case c >= '0' && c <= '9':
+				v = u32(c - '0' + 52)
+			case c == '+':
+				v = 62
+			case c == '/':
+				v = 63
+			case:
+				delete(out)
+				return nil, false
+			}
+			acc = acc << 6 | v
+			n += 1
+			if n % 4 == 0 {append(&out, u8(acc >> 16), u8(acc >> 8), u8(acc))}
+		}
+		switch n % 4 {
+		case 1:
+			delete(out)
+			return nil, false
+		case 2:
+			append(&out, u8(acc >> 4))
+		case 3:
+			append(&out, u8(acc >> 10), u8(acc >> 2))
+		}
+		if pad > 2 || (pad > 0 && (n + pad) % 4 != 0) {
+			delete(out)
+			return nil, false
+		}
+	} else {
+		hexv :: proc(b: u8) -> int {
+			switch {
+			case b >= '0' && b <= '9':
+				return int(b - '0')
+			case (b | 32) >= 'a' && (b | 32) <= 'f':
+				return int((b | 32) - 'a' + 10)
+			}
+			return -1
+		}
+		for i := 0; i < len(body); i += 1 {
+			if body[i] == '%' && i + 2 < len(body) {
+				if h, l := hexv(body[i + 1]), hexv(body[i + 2]); h >= 0 && l >= 0 {
+					append(&out, u8(h * 16 + l))
+					i += 2
+					continue
+				}
+			}
+			append(&out, body[i])
+		}
+	}
+	return out[:], true
+}
+
 @(private = "file")
 @(optimization_mode = "favor_size")
 dim :: proc(s: string) -> int {

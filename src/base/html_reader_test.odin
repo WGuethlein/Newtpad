@@ -618,6 +618,35 @@ html_conv_fuzz_regressions :: proc(t: ^testing.T) {
 	expect_md(t, "<h2><code>a</code><code>b</code></h2>", "## `a` `b`\n")
 }
 
+// html_data_url_bytes (T5): the worker's decode of a `data:` image payload.
+// Sabotage: drop the whitespace skip -> the wrapped payload fails.
+@(test)
+html_data_url_decode :: proc(t: ^testing.T) {
+	Case :: struct {
+		url:  string,
+		want: string,
+		ok:   bool,
+	}
+	cases := []Case {
+		{"data:image/png;base64,SGVsbG8=", "Hello", true},
+		{"data:image/png;base64,SGVsbG8", "Hello", true},
+		{"data:image/png;base64,SGVs\n bG8h", "Hello!", true}, // whitespace in the payload is skipped
+		{"DATA:image/gif;BASE64,AAEC", "\x00\x01\x02", true},
+		{"data:image/png;base64,SGVsbG8===", "", false},
+		{"data:image/png;base64,SG=Vs", "", false},
+		{"data:image/png;base64,S", "", false},
+		{"data:image/png;base64,SG?s", "", false},
+		{"data:image/svg+xml,%3Csvg%3E", "<svg>", true},
+		{"data:image/png;base64", "", false},
+		{"https://e.com/x.png", "", false},
+	}
+	for c in cases {
+		b, ok := html_data_url_bytes(c.url)
+		defer delete(b)
+		testing.expectf(t, ok == c.ok && (!ok || string(b) == c.want), "%q -> %q %v (want %q %v)", c.url, string(b), ok, c.want, c.ok)
+	}
+}
+
 // Found by htmlfuzztest once its generator put more into table cells (T5): a
 // numeric reference to a C0 control (`&#2;`) reached the cell buffer as 0x02,
 // the converter's own raw-pipe marker, and was written as `\|`. A reference to a
