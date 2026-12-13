@@ -712,12 +712,12 @@ g_http_hop := http_hop   // NEWTPAD_TESTS only: a mode may replace ONE HOP, neve
 | Property | Value |
 |---|---|
 | Scheme / port | **https, port 443 only**. `http://` and other ports are refused before any hop (so `https://localhost.:5001/` is refused by the port rule alone). |
-| Host, before connect | ASCII after IDN → punycode (`IdnToAscii`; unverified which DLL exports it — `normaliz.dll` or kernel32 — check in T7). `http_host_ok` (`http.odin:122`, verified), plus refuse: `localhost` and `localhost.`, any name ending `.localhost`, names with no dot, and **any host that parses as an IPv4 address in any form `inet_aton` accepts** (`127.1`, `0x7f.1`, `0177.0.0.1`, `2130706433`) or as IPv6. One pure classifier, `base.host_is_literal_or_local`, with a table test. |
-| **Peer address, after connect** (review #11) | `WinHttpSetStatusCallback` for `WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER`; the callback receives the peer IP string. If it is loopback, unspecified, private (10/8, 172.16/12, 192.168/16), link-local (169.254/16, fe80::/10), CGNAT (100.64/10), ULA (fc00::/7), or an IPv4-mapped form of one of these, the callback closes the request handle, and the hop returns `.Network` with `peer_ok = false`. This runs **on every hop**, so DNS names that resolve inward (`nip.io`, rebinding) are caught where they connect. The TLS handshake has not sent the request yet at that point (unverified whether WinHTTP sends nothing before the callback returns — T7 checks with a local test server that logs requests). Same classifier as above, over parsed addresses. |
+| Host, before connect | ASCII after IDN → punycode (`IdnToAscii`, linked from `normaliz.lib`: the SDK's `kernel32.lib` does not list it; at run time `normaliz.dll` and `kernel32.dll` both resolve it to `kernelbase.dll` — verified at T7, §14.2). The rules below run on the IDN **result** (`１２７.０.０.１` → `127.0.0.1` is refused). `http_host_ok` (`http.odin:122`, verified), plus refuse: `localhost` and `localhost.`, any name ending `.localhost`, names with no dot, and **any host that parses as an IPv4 address in any form `inet_aton` accepts** (`127.1`, `0x7f.1`, `0177.0.0.1`, `2130706433`) or as IPv6. One pure classifier, `base.host_is_literal_or_local`, with a table test. |
+| **Peer address, after connect** (review #11) | `WinHttpSetStatusCallback` for `WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER`; the callback receives the peer IP string. If it is loopback, unspecified, private (10/8, 172.16/12, 192.168/16), link-local (169.254/16, fe80::/10), CGNAT (100.64/10), ULA (fc00::/7), or an IPv4-mapped form of one of these, the callback closes the request handle, and the hop returns `.Network` with `peer_ok = false`. This runs **on every hop**, so DNS names that resolve inward (`nip.io`, rebinding) are caught where they connect. **Verified at T7** (§14.2): a listener on 127.0.0.1 that records every byte receives **none** — no request line over plain HTTP, no ClientHello over TLS — when the callback refuses; keep-alive is off so every hop makes its own connection and the callback fires on every hop, and a hop whose request went out with no callback is refused (fail closed). Same classifier as above, over parsed addresses. |
 | Method, headers | GET; User-Agent `Newtpad` (`http.odin:81`, verified: no version, OS or id); `Accept: image/png,image/jpeg,image/gif,image/webp;q=0.9,*/*;q=0.1` — a constant |
 | Cookies, auth, referrer | off (`WINHTTP_DISABLE_COOKIES`/`AUTHENTICATION` on the request handle, `http.odin:273`, verified); no Referer is ever set |
 | Redirects | WinHTTP's off; followed by `http_fetch`, at most **3**, from `WINHTTP_QUERY_LOCATION`; each target re-checked by scheme, port, host rules and the peer check; https → http refused |
-| Timeouts | 5,000 ms per WinHTTP phase; 15 s wall cap per image, checked between reads |
+| Timeouts | 5,000 ms per WinHTTP phase; 15 s wall cap per image, checked between reads. One receive wait can run past the cap (§14.2), so the worst case is 15 + 5 s |
 | Size | `HTML_IMG_NET_CAP` 8 MB inside the read loop (`Http_Sink`, `http.odin:95-114`) |
 | Decode | §4.2's magic-byte allowlist and built-in Microsoft codecs only; `MD_IMG_DECODE_CAP` 64 MB |
 | TLS, proxy | system certificate checks, never relaxed; system proxy as `http_get` |
@@ -735,8 +735,9 @@ g_http_hop := http_hop   // NEWTPAD_TESTS only: a mode may replace ONE HOP, neve
    one fetch. No automatic retry.
 4. Duplicate pending requests are joined by hash.
 
-**Nothing is written to disk.** WinHTTP does not use the WinINet cache (unverified for every Windows
-version; T7 lists the INetCache folder before and after a fetch).
+**Nothing is written to disk.** WinHTTP does not use the WinINet cache (checked at T7 on Windows 11
+26300: a local fetch with `Cache-Control: max-age=86400` left `INetCache` at 283 files before and
+after, none written during the run; not checked on other Windows versions).
 
 ### 6.4 Placeholder text
 
@@ -1024,7 +1025,8 @@ per-host state. *Default: the all-sites wording above.*
    request bytes before the callback can abort, the check still stops the body being used but not
    the GET reaching the inward host. T7 must test this with a local server; if it fails, fall back
    to resolving with `GetAddrInfoW` first, refusing on any inward address, and accepting the
-   rebinding window as a residual risk recorded in HANDOFF.
+   rebinding window as a residual risk recorded in HANDOFF. **Closed at T7:** the callback runs
+   before any byte is written (§14.2); no fallback, no rebinding window.
 5. **Size.** The naive estimate is over budget; the levers in §9 are real but must be measured.
 6. **Real pages may read poorly** (div soup). Decision 1's trade; Q6.
 7. **WIC on untrusted bytes.** Narrowed to four built-in Microsoft codecs by magic bytes, behind
@@ -1070,3 +1072,44 @@ Two §8.6 budgets were measured at T6 and missed. The owner changed the budgets,
   every anchor producer ends in `md_scroll_clamp` stays.
 
 `htmlperftest` gates on the new numbers.
+
+### 14.2 T7 findings (the fetch)
+
+- **The peer check runs before any byte is sent (risk 4: closed).** WinHTTP calls the status
+  callback with `CONNECTED_TO_SERVER` after the TCP connect and before it writes to the socket.
+  `htmlremotetest` binds a listener on 127.0.0.1 and points a test-only hop at it: with the check
+  on, the listener accepts the connection and receives 0 bytes over plain HTTP and 0 over TLS (no
+  ClientHello). With the check removed it receives 168 and 156 bytes. So the `GetAddrInfoW`
+  fallback is not needed, and there is no DNS-rebinding window: the address checked is the address
+  connected to, on every hop.
+- **Keep-alive is off** (`WINHTTP_DISABLE_KEEP_ALIVE`): a reused connection would make no
+  callback. Each hop costs its own TCP and TLS handshake. A request that went out with no callback
+  is refused.
+- **One request sends exactly** `GET <path> HTTP/1.1`, `Connection: Close`, the fixed `Accept`,
+  `User-Agent: Newtpad`, `Host` — recorded from the wire by the listener.
+- **`WinHttpReadData` in synchronous mode waits to fill its buffer** (measured: a server sending a
+  byte per 100 ms held one read for the whole body). The hop asks `WinHttpQueryDataAvailable` first
+  and reads only that. Setting `WINHTTP_OPTION_RECEIVE_TIMEOUT` mid-response did not shorten a
+  wait already set, so one receive phase can run past the wall cap.
+- **Interface, as built:** `http_fetch(url, max_bytes, timeout_ms, cancel, session, allocator)`;
+  `Http_Request` carries `phase_ms`, `deadline` and `session`; `Http_Hop` adds `refused`
+  (`Not_Https`, `Local`, `Redirects`, `Bad_Url`: the placeholder's reason) and `hops`. A test may
+  replace `plat.g_http_hop` (test builds only); a test-only `http_hop_test` reaches another port,
+  plain HTTP, or the check off, for the listener only.
+- **The typing throttle is `base.Html_Seen`** (pure, the clock a parameter). T7 has the logic and
+  its tests; wiring it into the swap is T8.
+- **Open for T8 (needs a decision):** an `Image_Remote` resource's `url` is the
+  **percent-decoded** form (§4.2 classifies after decoding). The fetch re-encodes only bytes
+  outside printable ASCII, so `%25`, `%2F`, `%3F`, `%23` in a source URL reach the server as `%`,
+  `/`, `?`, `#`. The fetch should be given the raw URL (with the decoded one kept for the rules).
+- **Open (needs a decision): a proxy.** Behind the system proxy the connected address is the
+  proxy's. A proxy on a private address (the usual corporate case) therefore refuses every image;
+  a public proxy is checked instead of the image host. Fail-closed both ways, as built.
+- **Size (§9 stop rule).** T7 ships dark, so the release links almost none of it: +512 bytes over
+  T6 (the image worker's bytes-job branch). With a temporary, uncommitted probe that calls
+  everything T8 will (`html_net_image`, merge, retry, state, pending, the throttle), it links
+  **+24,064 bytes** over T6 (the worker with the inlined fetch, hop, URL split and join is 12.3 KB;
+  the callback with the inlined address classifier 2.4 KB). §9 estimated 13–17 KB. Release sizes:
+  main at 10e32e6 2,500,608; T6 (ef81cc5) 2,578,944 (+78,336); T7 2,579,456; T7 linked 2,603,008
+  (+102,400 over main). The stop rule's 55 KB is passed already at T6; lever 4 cannot close a
+  gap of this size, so the decision is the owner's.
