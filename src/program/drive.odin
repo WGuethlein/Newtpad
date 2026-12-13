@@ -365,7 +365,7 @@ when NEWTPAD_TESTS {
 		// Nor for a network path (§6ey): the zone of a server is drive_fake_zone's
 		// answer, never the security manager's, and a picture on an allowed server is
 		// drive_fake_share's bytes, never a read of the share.
-		plat.g_zone_fake = drive_fake_zone
+		plat.g_zone_fake = test_zone_fake
 		md_img_net_fake = drive_fake_share
 		for &f in d.args.files {f = strings.clone(plat.drive_full_path(f))}
 		d.session_dir = strings.clone(plat.drive_full_path(sd))
@@ -407,14 +407,6 @@ when NEWTPAD_TESTS {
 		}
 		plat.drive_event(.Network, "html_fake_hop", strings.concatenate({r.host, r.path}, context.temp_allocator), "fixture" if h.res == .Ok else "refused")
 		return h
-	}
-
-	// The driven zone map: `*.intranet.test` is Local intranet, `*.trusted.test`
-	// Trusted sites, anything else Internet. Called on the zone worker.
-	drive_fake_zone :: proc(host: string) -> int {
-		if strings.has_suffix(host, ".intranet.test") {return plat.ZONE_INTRANET}
-		if strings.has_suffix(host, ".trusted.test") {return plat.ZONE_TRUSTED}
-		return plat.ZONE_INTERNET
 	}
 
 	// The driven share: any path on a server under `.test` answers with the fixture

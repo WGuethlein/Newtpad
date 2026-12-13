@@ -86,6 +86,7 @@ when NEWTPAD_TESTS {
 	}
 
 	ht_settle :: proc(gfx: ^plat.Gfx) -> bool {
+		trust_settle_for_test() // a picture on a share waits on its zone answer (§6ey)
 		start := time.tick_now()
 		for md_images_pending() {
 			md_images_merge(gfx)

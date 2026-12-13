@@ -56,7 +56,7 @@ when NEWTPAD_TESTS {
 	// replace one. `modeguardtest` enforces that every mode ends here.
 	@(private = "file")
 	mode_done :: proc(name: string, bad: int) -> bool {
-		bad := bad + mode_store_leaks(name) + mode_clip_guard(name)
+		bad := bad + mode_store_leaks(name) + mode_clip_guard(name) + mode_zone_guard(name)
 		if bad > 0 {
 			fmt.printfln("%s: FAIL -- %d failure(s)", name, bad)
 			os.exit(1)
@@ -71,7 +71,7 @@ when NEWTPAD_TESTS {
 	// the kind of comment-claiming-evidence-it-lacks that §6bc caught eleven of.
 	@(private = "file")
 	mode_done_flag :: proc(name: string, fail: bool) -> bool {
-		fail := fail || mode_store_leaks(name) + mode_clip_guard(name) > 0
+		fail := fail || mode_store_leaks(name) + mode_clip_guard(name) + mode_zone_guard(name) > 0
 		if fail {
 			fmt.printfln("%s: FAIL", name)
 			os.exit(1)
@@ -22342,8 +22342,10 @@ if __name__ == "__main__":
 			os.remove(dir)
 		}
 
-		// Merge until every decode has landed (or 5 s).
+		// Merge until every decode has landed (or 5 s). A server's zone answer first
+		// (§6ey): a picture on a share waits on it, with no job queued.
 		settle :: proc(gfx: ^plat.Gfx) -> bool {
+			trust_settle_for_test()
 			start := time.tick_now()
 			for md_images_pending() {
 				md_images_merge(gfx)
@@ -22514,6 +22516,7 @@ if __name__ == "__main__":
 				e := md_img_request(&d, abs)
 				queued := md_images_pending()
 				settle(&h.gfx)
+				e = md_img_request(&d, abs) // the zone's answer may have dropped the waiting entry
 				reached := sync.atomic_load(&md_img_test_foreign) - before
 				ck(&bad, !queued && reached == 0 && e.state == .Missing, fmt.tprintf("...and is refused at the door (queued %v, reached %d, %v)", queued, reached, e.state))
 				md_images_forget(&d)
@@ -27201,10 +27204,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		mode_precheck_run()
 		g_mode_clip_virtual = os.args[1] != "clipboardrealtest"
 		plat.clipboard_set_virtual(g_mode_clip_virtual)
+		// THE ZONE SWITCH (§6ey), for the same reason: no mode asks Windows which
+		// zone a name is in. mode_zone_guard proves it at the shared exit.
+		plat.g_zone_fake = test_zone_fake
 		handled = test_mode_dispatch_modes()
 		if !handled {
 			g_mode_clip_virtual = false
 			plat.clipboard_set_virtual(false)
+			plat.g_zone_fake = nil
 		}
 		return
 	}
@@ -27213,6 +27220,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// platform: a broken `clipboard_is_virtual` must not be able to excuse itself.
 	@(private = "file")
 	g_mode_clip_virtual: bool
+
+	// The zone switch held: no mode made a real MapUrlToZone call.
+	@(private = "file")
+	mode_zone_guard :: proc(name: string) -> int {
+		n := plat.zone_real_lookups()
+		if n == 0 {return 0}
+		fmt.printfln("  FAIL %s asked Windows for %d zone(s): a mode must use the fake", name, n)
+		return 1
+	}
 
 	// The proof that the switch held, at every mode's shared exit: a mode run on
 	// the virtual clipboard must never have reached OpenClipboard. In-process,
@@ -46265,17 +46281,27 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				d.wrap = false
 				d.view_cols = 400
 				d.view_rows = 10
+				// §6ey: a network target is decorated by its SHAPE (Ctrl+click asks or
+				// reveals), never stat'd; an unmapped letter is not a network path and
+				// stays text. Only the local target is stat'd.
 				link_stat_count = 0
 				hits := links_layout(&d, &tt, 10)
 				stats := link_stat_count
-				kept := ""
-				if len(hits) == 1 {
-					kept = hits[0].text[hits[0].link.start:hits[0].link.start + hits[0].link.target_len]
+				kept := make([dynamic]string, context.temp_allocator)
+				for hh in hits {append(&kept, hh.text[hh.link.start:hh.link.start + hh.link.target_len])}
+				want_kept := []string{"\\\\localhost\\newtpad_no_such_share_zz\\out.log", "smb://localhost/newtpad_no_such_share_zz/x.log", "./newtpad_lk_real.txt"}
+				nb: [plat.SERVER_BUF]u8
+				_, nonfixed_net := plat.path_net_server(nonfixed, nb[:])
+				same := len(kept) == len(want_kept) || nonfixed_net && len(kept) == len(want_kept) + 1
+				for w in want_kept {
+					found := false
+					for k in kept {if k == w {found = true}}
+					if !found {same = false}
 				}
 				lk_chk(
 					bad,
-					kept == "./newtpad_lk_real.txt",
-					fmt.tprintf("only the local target is decorated (%d hits, kept %q)", len(hits), kept),
+					same,
+					fmt.tprintf("the network targets and the local one are decorated, the unmapped letter is not (%d hits, %v)", len(hits), kept[:]),
 				)
 				lk_chk(bad, stats == 1, fmt.tprintf("only the local target was stat'd (%d stats, want 1)", stats))
 
@@ -46290,11 +46316,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return
 				}
 				link_stat_count = 0
-				_, rok := link_resolve(&d, unc, ul[0])
+				rt, rok := link_resolve(&d, unc, ul[0])
 				lk_chk(
 					bad,
-					!rok && link_stat_count == 0,
-					fmt.tprintf("link_resolve refuses a UNC target without a stat (ok=%v stats=%d)", rok, link_stat_count),
+					rok && rt.net && link_stat_count == 0,
+					fmt.tprintf("link_resolve resolves a UNC target by its shape, without a stat (ok=%v net=%v stats=%d)", rok, rt.net, link_stat_count),
 				)
 			}
 
@@ -46342,12 +46368,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				d.wrap = false
 				d.view_cols = 200
 				d.view_rows = 10
+				// §6ey: the relative link lands on the share, so it is a network target:
+				// decorated by shape, never stat'd.
 				link_stat_count = 0
 				n := len(links_layout(&d, &tt, 10))
 				lk_chk(
 					bad,
-					n == 0 && link_stat_count == 0,
-					fmt.tprintf("a UNC-anchored document refuses a plain relative link (%d hits, %d stats)", n, link_stat_count),
+					n == 1 && link_stat_count == 0,
+					fmt.tprintf("a UNC-anchored document's relative link is a network target: decorated, no stat (%d hits, %d stats)", n, link_stat_count),
 				)
 			}
 
@@ -46403,7 +46431,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !dok {return}
 				defer doc_close(&d)
 
-				// 1. A UNC target routes to reveal, without a stat.
+				// 1. A UNC target is not bare reveal's any more (§6ey): it goes through
+				//    link_net_route (allowed: reveal; else the question). No stat.
 				unc := "\\\\localhost\\newtpad_no_such_share_zz\\out.log"
 				ul := links_scan(unc)
 				lk_chk(bad, len(ul) == 1, fmt.tprintf("the UNC fixture scans as one link (got %d)", len(ul)))
@@ -46412,8 +46441,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					abs, want := link_bare_reveal_target(&d, unc, ul[0])
 					lk_chk(
 						bad,
-						want && abs == unc && link_stat_count == 0,
-						fmt.tprintf("1. UNC target routes to bare reveal without a stat (want=%v abs=%q stats=%d)", want, abs, link_stat_count),
+						!want && link_stat_count == 0,
+						fmt.tprintf("1. a UNC target does not route to bare reveal, and is not stat'd (want=%v abs=%q stats=%d)", want, abs, link_stat_count),
 					)
 				}
 
@@ -46457,19 +46486,23 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_new_scratch(&a)
 				defer app_destroy(&a)
 
-				// 4. link_follow on the UNC target reaches shell_reveal exactly once
-				//    and never reaches link_stat -- the seam H1 exists to close.
+				// 4. link_follow on the UNC target of a server that is not allowed
+				//    (`localhost` is Internet in the test zone map) asks first (§6ey):
+				//    no reveal, no stat, one Open_Network question naming the server.
+				//    trusttest covers the allowed side and the answers.
 				if len(ul) == 1 {
 					plat.shell_reveal_count = 0
 					link_stat_count = 0
 					link_follow(&a, nil, nil, &d, unc, ul[0])
+					asked := len(a.question.queue) == 1 && a.question.queue[0].kind == .Open_Network && net_link_host(&a) == "localhost"
 					lk_chk(
 						bad,
-						plat.shell_reveal_count == 1 && link_stat_count == 0,
+						plat.shell_reveal_count == 0 && link_stat_count == 0 && asked,
 						fmt.tprintf(
-							"4. link_follow reaches shell_reveal for a UNC target without a stat (reveals=%d stats=%d)",
+							"4. link_follow on a UNC target asks first, with no reveal and no stat (reveals=%d stats=%d asked=%v)",
 							plat.shell_reveal_count,
 							link_stat_count,
+							asked,
 						),
 					)
 				}
@@ -60064,6 +60097,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `newtpad mdimagetest` -- local images in the preview (batch 4 item 1).
 		if os.args[1] == "mdimagetest" {
 			return mode_done("mdimagetest", md_image_test_run())
+		}
+		// §6ey: trusted servers -- the producer, the list, network pictures on their
+		// own worker, links by shape, the link question's answers. No network.
+		if os.args[1] == "trusttest" {
+			return mode_done("trusttest", trust_test_run())
 		}
 		if os.args[1] == "mdcontdump" {
 			if mc_dump_run() != 0 {os.exit(1)}

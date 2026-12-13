@@ -95,6 +95,31 @@ trust_frame :: proc(app: ^App, w: ^plat.Window) {
 	}
 }
 
+when NEWTPAD_TESTS {
+	// The zone map of every test mode and driven instance (test_mode_dispatch,
+	// drive_begin): `*.intranet.test` is Local intranet, `*.trusted.test` Trusted
+	// sites, anything else Internet. Called on the zone worker. With it set, the
+	// real security manager is never asked about a name (zone_real_lookups stays 0,
+	// and mode_done fails a mode where it moved).
+	test_zone_fake :: proc(host: string) -> int {
+		if strings.has_suffix(host, ".intranet.test") {return plat.ZONE_INTRANET}
+		if strings.has_suffix(host, ".trusted.test") {return plat.ZONE_TRUSTED}
+		return plat.ZONE_INTERNET
+	}
+
+	// What trust_frame does for the pictures, until every zone question is
+	// answered (or 2 s): a test without a frame loop calls it before it settles.
+	trust_settle_for_test :: proc() {
+		t0 := time.tick_now()
+		for plat.trust_zone_pending() > 0 && time.tick_since(t0) < 2 * time.Second {
+			if plat.trust_zone_merge() {md_images_trust_changed()}
+			time.sleep(1 * time.Millisecond)
+		}
+		if plat.trust_zone_merge() {md_images_trust_changed()}
+		md_images_trust_changed()
+	}
+}
+
 // --- the link question ------------------------------------------------------------
 
 // The link a network question is about. ONE slot, App-owned like the context

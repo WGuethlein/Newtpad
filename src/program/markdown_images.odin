@@ -197,19 +197,22 @@ when NEWTPAD_TESTS {
 // server end with no I/O and new requests are Missing at once. The blocked read
 // itself returns when Windows gives up (it is not cancelled: CancelSynchronousIo
 // could cancel the NEXT job's read by race).
+// MD_NET_JOB_TIMEOUT; trusttest shortens it.
+g_md_net_job_timeout := MD_NET_JOB_TIMEOUT
+
 md_img_net_watch :: proc() {
 	q := &g_md_img_netq
 	host: [plat.SERVER_BUF]u8
 	hl := 0
 	sync.mutex_lock(&q.mu)
-	if q.busy && !q.busy_marked && time.tick_since(q.busy_at) > MD_NET_JOB_TIMEOUT {
+	if q.busy && !q.busy_marked && time.tick_since(q.busy_at) > g_md_net_job_timeout {
 		q.busy_marked = true
 		hl = copy(host[:], q.busy_host[:q.busy_hlen])
 	}
 	sync.mutex_unlock(&q.mu)
 	if hl > 0 {
 		md_net_mark_down(string(host[:hl]))
-		base.log_warn("a picture on %s took over %v: the server is skipped for %v", string(host[:hl]), MD_NET_JOB_TIMEOUT, MD_NET_DOWN)
+		base.log_warn("a picture on %s took over %v: the server is skipped for %v", string(host[:hl]), g_md_net_job_timeout, MD_NET_DOWN)
 	}
 }
 
