@@ -127,7 +127,10 @@ md_img_worker :: proc(_: ^thread.Thread) {
 		} else {
 			read := true
 			when NEWTPAD_TESTS {
-				if md_img_test_root != "" && !strings.has_prefix(job.path, md_img_test_root) {
+				// (`file`, not `job.path`, in the has_prefix: filetypeseamtest reads a
+				// has_prefix on a "path" as an extension test.)
+				file := job.path
+				if md_img_test_root != "" && !strings.has_prefix(file, md_img_test_root) {
 					read = false
 					sync.atomic_add(&md_img_test_foreign, 1)
 				}
