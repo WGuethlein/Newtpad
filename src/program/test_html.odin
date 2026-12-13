@@ -140,7 +140,7 @@ when NEWTPAD_TESTS {
 			// would, then swaps twice and asks whether a shadow at that address hits.
 			html_view_build_sync(tab)
 			reused, rise_bad, hit_bad, count_bad := 0, 0, 0, 0
-			prev_rev, prev_ep := tab.html.shadow.revision, tab.html.shadow.offset_epoch
+			prev_rev, prev_ep, prev_gen := tab.html.shadow.revision, tab.html.shadow.offset_epoch, tab.html.gen
 			for _ in 0 ..< 10 {
 				primed := tab.html.shadow
 				_, _ = md_cont_fn_number(primed, "x")
@@ -150,8 +150,8 @@ when NEWTPAD_TESTS {
 					html_view_build_sync(tab)
 					s := tab.html.shadow
 					if html_shadow_built != b + 1 || html_shadow_freed != f + 1 {count_bad += 1}
-					if s.revision <= prev_rev || s.offset_epoch <= prev_ep {rise_bad += 1}
-					prev_rev, prev_ep = s.revision, s.offset_epoch
+					if s.revision <= prev_rev || s.offset_epoch <= prev_ep || tab.html.gen <= prev_gen {rise_bad += 1}
+					prev_rev, prev_ep, prev_gen = s.revision, s.offset_epoch, tab.html.gen
 					if s == primed {
 						reused += 1
 						fn, wiki := md_caches_would_hit_for_test(s)
@@ -160,8 +160,7 @@ when NEWTPAD_TESTS {
 				}
 			}
 			ht_chk(&bad, count_bad == 0, fmt.tprintf("each swap builds one shadow and frees the one before (%d wrong)", count_bad))
-			ht_chk(&bad, rise_bad == 0, fmt.tprintf("revision and offset_epoch rise at every swap (%d wrong)", rise_bad))
-			ht_chk(&bad, tab.html.gen == 21, fmt.tprintf("gen counts the swaps (%d)", tab.html.gen))
+			ht_chk(&bad, rise_bad == 0, fmt.tprintf("revision, offset_epoch and gen rise at every swap (%d wrong)", rise_bad))
 			ht_chk(&bad, reused > 0, fmt.tprintf("a primed shadow's address came back %d times in 10 rounds (else the next line proves nothing)", reused))
 			ht_chk(&bad, hit_bad == 0, fmt.tprintf("a new shadow at a freed shadow's address hits neither g_md_fn nor md_wiki_cache (%d hits)", hit_bad))
 		}
@@ -206,13 +205,21 @@ when NEWTPAD_TESTS {
 			if ok {
 				html_view_build_sync(tab)
 				s := tab.html.shadow
+				gen0 := tab.html.gen
 				f := html_shadow_freed
+				// The tab is in Split and the frame has synced: md_sync_top is a
+				// SHADOW offset. Freeing the reader must not leave it for the tab.
+				tab.md_mode = .Split
+				tab.top, tab.md_sync_top = 0, 5
 				doc_type_set(tab, .Plain, .User)
 				ht_chk(&bad, tab.html == nil && html_shadow_freed == f + 1, "a type change away from Html frees the reader (doc.html nil, one shadow freed)")
+				ht_chk(&bad, tab.md_sync_top == -1, fmt.tprintf("...and resets md_sync_top, so the next frame re-derives the preview's top (%d)", tab.md_sync_top))
 				doc_type_set(tab, .Html, .User)
 				html_view_build_sync(tab)
 				s2 := tab.html.shadow
-				ht_chk(&bad, s2 != nil && tab.html.gen == 1, "a new reader after it starts at gen 1")
+				// A Preview_Target taken before the free carries gen0: a new reader
+				// must never reuse it, or the target would validate against it.
+				ht_chk(&bad, s2 != nil && tab.html.gen > gen0, fmt.tprintf("a new reader after it never reuses a gen (%d after %d)", tab.html.gen, gen0))
 				_ = s
 				f = html_shadow_freed
 				rok := doc_reload(tab)

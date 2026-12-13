@@ -30,6 +30,12 @@ Html_View :: struct {
 @(private = "file")
 g_html_rev: u64 = 1 << 48
 
+// Every swap's gen, process-wide. Per view it would restart at 1 after a free and
+// a rebuild (a type change away and back), and a Preview_Target taken before the
+// free would match the new view's gen and be accepted against a different shadow.
+@(private = "file")
+g_html_gen: u64
+
 when NEWTPAD_TESTS {
 	html_shadow_built: int // html_shadow_into calls
 	html_shadow_freed: int // html_shadow_free calls that freed a shadow
@@ -136,6 +142,10 @@ html_view_free :: proc(doc: ^Document) {
 	html_shadow_free(&v.shadow)
 	free(v)
 	doc.html = nil
+	// md_sync_top held a shadow offset; as a Markdown (or plain) tab it would be
+	// read as the tab's own, and the preview would keep a stale top until the
+	// editor scrolls. -1 makes the next frame re-derive it.
+	doc.md_sync_top = -1
 }
 
 // Put `out` on screen as the tab's new shadow (spec §5.2's swap, the part T3
@@ -153,7 +163,8 @@ html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out) {
 	g_html_rev = max(g_html_rev, s.revision) + 1
 	s.revision = g_html_rev
 	v.shadow = s
-	v.gen += 1
+	g_html_gen += 1
+	v.gen = g_html_gen
 	v.built_rev = doc.revision
 	html_shadow_free(&old)
 	doc.md_sync_top = -1
