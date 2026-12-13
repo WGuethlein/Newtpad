@@ -230,11 +230,20 @@ quads; handmade immediate-mode UI; **buffer = piece tree over copy-small / mmap-
 (benchmark-validated, `bench/RESULTS.md`; treap chosen over red-black — same O(log n), less
 code); plugins post-V1 (narrow C-ABI). Refuted claims recorded in `research/`.
 
+**HTML reader (v0.134.0, §6ev):** `.html`/`.htm`/`.xhtml` get Write / Split / Read through a shadow
+Markdown text shown by the Markdown preview: a reader, not a browser (no CSS, no scripts). Remote
+images: Ask by default, per tab, per session, https only, a peer-address check on every hop.
+
 ## 5. Debt register (from the 2026-07-18 audit)
 
 **Status: P0 and P1 below are DONE** (see §6 items 1–2 for how, and §6k for a second, larger sweep
 on 2026-07-19). The list is kept because the reasoning is still the best statement of *why* these
 were the priorities. Read P2 as the live list, with these amendments:
+
+- **HTML reader, owed (§6ev).** Owner questions Q1–Q7 and two new ones (the empty number line
+  before a heading in a list item; the action text on every image box) run on their defaults. A
+  table inside a list item is one paragraph per cell; root-relative image paths are not found; the
+  proxy case is fail-closed (every image refused behind a private proxy).
 
 - **Ctrl+click on a UNC link sends the user's NTLM credentials to that host (§6eu, open).**
   Automatic reads of document paths are closed (`plat.path_auto_readable`); the click path
@@ -15418,6 +15427,182 @@ Sabotages, each built and run (build exit 0, exe time moved), then restored:
   "local" until restart. `drive_is_fixed_live` exists if this matters.
 - **Recent Files** stats each recorded path on the UI thread (`palette_open_recent`). Those are
   paths the user opened, not document text, but a dropped share there can still freeze a frame.
+
+## 6ev. The HTML reader: `.html` gets Write / Split / Read (2026-12-13, v0.134.0, branch `feat/html-reader`)
+
+An `.html`, `.htm` or `.xhtml` file now has the Markdown views. It opens in **Write** (the source);
+`Ctrl+M`, the footer's Write / Split / Read, View ▸ Markdown view and the editor's menu reach Split
+and Read. Read shows the page's structure in the Markdown preview's own look: headings,
+paragraphs, lists, quotes, code, tables, links, images. It is a **reader, not a browser**: no CSS,
+no scripts, no forms. The design is `docs/superpowers/specs/2026-12-12-html-reader.md` (revision
+2, after a 19-attack red-team review; §14 is the review response and the per-task findings). Built
+in nine tasks, T1–T9, each shipped dark until T9 turned the type row on.
+
+### Architecture, in short, and why
+
+- **A shadow Markdown text, not a second renderer.** `base.html_to_md` (pure, `src/base`,
+  `html_tokenize.odin` + `html_reader.odin`) converts the page on a worker into Markdown plus side
+  tables (source map, anchors, resources, fences). The text lives in a hidden shadow `Document`
+  owned by the tab (`doc.html`, `html_view.odin`); `md_pdoc(doc)` hands it to every preview
+  procedure. The preview has no block model to feed (it lays out from source bytes), so a second
+  layout path would have meant a second selection, scroll and copy model too. The shadow reuses
+  all of it. The cost is that the converter must write text the preview reads back exactly
+  (spec §3.9); `htmlfuzztest` compares text, run styles and block kinds on every run.
+- **Hooks, each gated on `doc.html_out != nil`.** Every Markdown document has it nil, so with the
+  gate off each hooked procedure runs the code it ran before. The Obsidian parity run is the proof
+  (0 new, every task).
+- **The type decides.** `Type_Info.reader: Reader_Kind {None, Markdown, Html}` replaced
+  `markdown: bool`; `doc_reader(doc)` in `filetype.odin` is the only producer. An untitled buffer
+  answers `.Markdown` as before. A `.txt` that sniffs as HTML can enter the views by `Ctrl+M`; a
+  guess never changes the view by itself.
+- **The family default is learned apart (review item N2, T9).** `md_view_set` writes
+  `settings.html_default` from an HTML tab and `md_default` from a Markdown tab;
+  `app_apply_view_defaults` reads the one for the tab's reader. Before T9 one value would have
+  carried a Read on an `.html` into the next `.md`. No Settings row (Q1).
+- **Conversion runs on a worker; the swap is once per frame**, keeping the reading place
+  (`Md_Anchor` mapped through the source map). A refused read of a large file is retried (1, 2, 4,
+  8 s) and shows what was read.
+
+### Decisions, and who made them
+
+- Wyatt (spec §0): a reader, not a browser; the Markdown views; opens in Write; local images show,
+  remote images do not load by default; the Markdown preview's look does not change; size
+  budget +60 KB, later amended (spec §14.1: worker ≥ 60 MB/s, swap frame ≤ 2 ms; T7: the size gap
+  is the owner's, accepted at about +115 KB for T9).
+- Claude, on the spec's defaults, unless Wyatt answers Q1–Q7 below: no Settings row for the HTML
+  view; Ask by default, per tab, per session; `http://` never fetched; `../` links refused as in
+  Markdown; the menu title stays "Markdown view"; show the whole page.
+- T9 (Claude, inside the brief): converter fixes that change no Markdown (below); the driven
+  instance always uses the fake image hop.
+
+### Review findings and what they changed
+
+The red-team review of revision 1 (spec §14, all 19 accepted) moved the remote-image fetch behind
+a peer-address check on every hop, made the placeholder action a span of the block's own layout
+(one producer for draw, hit, cursor and the driver), made a press-and-release on the same action
+the only click that loads, joined duplicate fetches, bounded every cache, and kept typing in Split
+from fetching per keystroke (a URL must be in the unedited shadow, or present for 1 s). The T6 and
+T8 reviews (spec §14.3–14.4) added the read retry, the place re-derive for edits on both sides of
+it, and moved the placeholder click before the read-only swallow (only the driven test could see
+that the first wiring lost the press). T9's own review item N2 is the separate default above.
+
+### Security model for remote images
+
+- **Ask (default) / Load**, Settings ▸ General ▸ *Images from the internet*. In Ask a remote image
+  is a box with its host (punycode) and alt text; one click on *Show all images from the internet
+  in this file (N sites)*, or the palette's *Show Images from the Internet*, allows that tab until
+  it closes. Kept across a reload, never saved.
+- **In Ask nothing reaches the network**: no DNS, no TCP, no worker thread. `html_remote_embed` is
+  the only caller of `html_net_image`, and `htmlremotetest` counts queued fetches, threads and hops
+  (all 0) over open, Split, Read and a restore.
+- **The fetch** (`platform/http.odin`, `http_fetch` → `http_hop`): https on port 443 only; host
+  rules on the IDN result (no `localhost`, dotless names, IP literals in any form); a peer-address
+  check on every hop, before any byte is sent (loopback, private, link-local, CGNAT, ULA refused;
+  measured at T7: a local listener receives 0 bytes); keep-alive off so every hop is checked; at
+  most 3 redirects, each re-checked, https → http refused; no cookies, auth or referrer;
+  `User-Agent: Newtpad`; 8 MB cap, 15 s wall cap; built-in decoders for PNG, JPEG, GIF, WebP only;
+  nothing written to disk.
+- **What the user gives away by allowing:** each server sees the IP address, the time and that
+  this file was opened (tracking pixels exist). This is accepted by design, hence Ask per tab.
+- **Proxy: fail-closed.** Behind a system proxy the peer is the proxy, so a proxy on a private
+  address refuses every image. Changing it needs an owner decision.
+- **Tests never use the network.** Headless modes replace one hop (`plat.g_http_hop`, test builds
+  only); a driven instance always uses `drive_fake_html_hop` (img.example.com answers with a
+  fixture PNG, every other host is refused, every hop is a `network` event). The T7 listener is on
+  127.0.0.1.
+
+### T9 as built
+
+- `highlight.odin`: the Html row has `reader = .Html`. `settings.odin`: `html_default`, read
+  range-checked and written. `commands.odin` (`md_view_set`) and `app.odin`
+  (`app_apply_view_defaults`): the default per reader. `settings_sheet.odin`: "Remember last view"
+  and the reading-font row name HTML. `menu.odin` (`menu_ctx_variant`): an HTML tab's editor menu
+  has Markdown view ▸. `drive.odin`: the fake hop always, with no environment variable.
+- `data:` refusals are told apart: an image over 8 MB says "too large", anything else "could not be
+  shown" (`HTML_DATA_LARGE`, a tokenizer marker for the cut).
+- Web links in a page get the external-link icon: the converter writes `nwt://N` for a URL
+  resource, `nwt:N` for a path, and `html_res_of` reads both.
+- Converter fixes from the six real-world pages (below): touching links are two words, a
+  `<button>`'s label does not run into its neighbours ("AcceptReject"), a quote that starts a list
+  item goes under its number (the preview drew `7. > q` with no `7.`), and a permalink mark (`¶`,
+  `#`, `§`, `🔗` as the whole label of a `#fragment` link) is dropped.
+
+### The markdownish call sites (T9 audit)
+
+Both readers: `doc_can_markdown` and everything gated on it (footer switch, palette, View menu,
+`view.odin`), `doc_type_view_blocks`, `doc_type_set`, the editor menu variant (changed), Copy in
+the preview (`md_pdoc`), find off in Read. Per reader: the learned default and its apply.
+Markdown only: task toggles (H7 refuses Html), wikilinks, footnotes and `%%` comments (the
+converter escapes them), the Settings row "Markdown files open in". By type formatter, unchanged:
+Format Document formats the HTML source. Labels unchanged (Q5): "Markdown view", the palette's
+"Markdown Preview / Split". There is no Export or Copy As command.
+
+### Real-world pages
+
+`tests/html/` holds six hand-written pages (no real site's content or branding): a news article
+in div soup with the navigation first, a documentation page, list items that start with blocks, an
+email layout-table page, a minified one-line page, and a script-only page. Pictures in Read, light
+and dark: `docs/ui-redesign/progress/html-reader/board-html-2.png` (top of each) and
+`board-html-3.png` (scrolled). The docs page, the email and the minified page read well; the
+script-only page shows its notice. Fixed: the four converter items above. Left as owner questions,
+with pictures: Q6 (`q-html-reader-mode.png`), the empty number line (`q-html-list-items.png`), and
+the placeholder text (`q-html-placeholder-text.png`).
+
+### Tests
+
+- `odin test src\base`: the converter, tokenizer, host rules, `Html_Seen`; T9 adds the cases for
+  the four converter fixes and the `data:` values.
+- Headless modes: `htmlreadertest`, `htmlshadowtest`, `htmlsynctest`, `htmllinktest`,
+  `htmlimagetest`, `htmlswaptest`, `htmlperftest`, `htmlfuzztest`, `htmlremotetest`,
+  `htmlplaceholdertest`, and T9's `htmlviewtest` (opens in Write for .html/.htm/.xhtml, the
+  `Ctrl+M` cycle, N2 learning and settings.txt, remember off, untitled and sniffed teach nothing,
+  a bad value degrades, a reload keeps consent, a type change frees the view, a restore of a large
+  tab in Read keeps Read and its place, web links have the icon). `settingstest` and
+  `hr_dark_product_cases` now assert the shipped row.
+- Driven: `htmlconsenttest.py` (now in the sweep as `drive:htmlconsent`; its event capture went
+  through `nd.layout`, which drops a reply's events, so it was flaky: fixed), `seamtest.py`'s new
+  `html` part (each placeholder action and Try again through the fake hop, the footer on an .html
+  tab in Read and Split), `viewswitchtest.py`'s `.html` fixture, and three `realclicktest.py`
+  surfaces (`footer-html`, `sub-mdview-html`, `ctx-editor-html`).
+- Sabotages run at T9, each FAIL seen, then restored: the converter writes `nwt:` for every link
+  (`FAIL https and mailto links have the icon, a path link has none, as in Markdown ([0, 0, 0])`);
+  learning into `md_default` from an HTML tab (7 failures, first
+  `FAIL Ctrl+M to Read on an .html teaches html_default (Off), not md_default (Preview)`);
+  `md_default` applied to an HTML tab (5 failures); the swap placed from the prefix
+  (`FAIL the whole page lands at the restored place, paragraph 350 (...)`); the tokenizer's
+  `data:` cut marker off (`odin test`: `-> "data:", want "data:large"`; `htmlimagetest`:
+  `FAIL a data: image over 8 MB says "The image in this file is too large to show."`); a quote
+  back on the marker line, no space for touching links or buttons, the permalink mark kept (each
+  an `odin test` got/want, e.g. `got "Cookies\\.AcceptRejectThanks"`); `html_allow` removed from
+  `html_act_do` (`seamtest --parts html`: 4 failures, first `FAIL 1280x720 preview.allow[0]
+  (html_allow): the action loads ... 0 hop(s) ... actions left ['html_allow', ...]`); the Html row
+  back to `.None` (`viewswitchtest`: `FAIL 1280x720, .html: opens in Write, and the footer offers
+  Write | Split | Read ([], ('off', False))`).
+
+### Size
+
+Release exe **2,618,368 bytes**: **+117,760** over main at 10e32e6 (2,500,608), +512 over the
+branch before T9 (2,617,856). Under the +125 KB line the orchestrator set, so no `favor_size`
+pass was needed at T9; the converter and the cold procedures already have it.
+
+### Still owed
+
+- **Owner questions** (each has a default the build follows):
+  Q1 a Settings row "HTML files open in" (default: none, learned only);
+  Q2 remote images in the Markdown preview too (default: no);
+  Q3 `http://` images (default: never fetched);
+  Q4 `../` links (default: refused, as in Markdown);
+  Q5 the "Markdown view" title on an HTML tab (default: unchanged);
+  Q6 drop nav/aside/footer like a reader mode (default: show everything; `q-html-reader-mode.png`);
+  Q7 the consent wording (default: as built).
+  New at T9: the empty number line before a heading in a list item (`q-html-list-items.png`,
+  default A) and the action text on every image box (`q-html-placeholder-text.png`, default A).
+- A table inside a list item is written as one paragraph per cell (the preview draws a pipe table
+  only outside lists and quotes).
+- Root-relative image paths (`/static/x.png`) are "could not be found"; there is no site root.
+- The proxy is fail-closed (above).
+- `odin test src\base` prints 24 `+++ leak` warnings; they were there before T9 (same count on
+  the T8 tree).
 
 ## 7. Build environment (Windows, this machine)
 
