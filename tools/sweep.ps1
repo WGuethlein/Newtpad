@@ -101,6 +101,8 @@ if (-not $NoSelftest) {
 	$runs += [pscustomobject]@{ Name = "drive:selftest"; File = $py; Args = @((Join-Path $Root "tools\drive\selftest.py")) }
 	# High contrast, read from the pixels of hidden driven frames (HANDOFF 6ep).
 	$runs += [pscustomobject]@{ Name = "drive:hcseam"; File = $py; Args = @((Join-Path $Root "tools\drive\hcseamtest.py")) }
+	# A closed instance is gone: the hard exit and the teardown watchdog (HANDOFF 6es).
+	$runs += [pscustomobject]@{ Name = "drive:exittest"; File = $py; Args = @((Join-Path $Root "tools\drive\exittest.py")) }
 }
 
 if ($Parity) {

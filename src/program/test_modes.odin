@@ -5342,6 +5342,24 @@ when NEWTPAD_TESTS {
 		return
 	}
 
+	// A primary-marked window whose thread does not pump: created here, held
+	// `hold_ms` without one message read, then destroyed by this same thread.
+	@(private = "file")
+	Inst_Hung :: struct {
+		cls:     string,
+		hold_ms: int,
+		ready:   bool, // atomic
+	}
+
+	@(private = "file")
+	inst_hung_thread :: proc(data: rawptr) {
+		h := (^Inst_Hung)(data)
+		w := plat.instance_test_window(h.cls, true)
+		intrinsics.atomic_store(&h.ready, true)
+		time.sleep(time.Duration(h.hold_ms) * time.Millisecond)
+		plat.instance_test_window_destroy(w)
+	}
+
 	instance_test_run :: proc() {
 		if len(os.args) > 5 && os.args[2] == "child" {
 			inst_child_run(os.args[3], os.args[4], os.args[5])
@@ -5381,12 +5399,49 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, got == nil, fmt.tprintf("with no primary window, the hand-off finds none rather than a torn-off one (%v)", got))
 		}
 
+		// HANDOFF 6es: a primary that is going away, or that is hung, never takes
+		// a hand-over. Its window is hidden, not destroyed, so only the mark and
+		// the timeout stand between a ghost process and every later launch.
+		fmt.println("-- the hand-off: not to a primary that is shutting down, not to one that is hung --")
+		{
+			cls := fmt.tprintf("NewtpadInstGhost.%d", plat.drive_pid())
+			prim := plat.instance_test_window(cls, true)
+			got := plat.instance_find_primary_for_test(cls)
+			li_chk(&bad, prim != nil && got == prim, fmt.tprintf("precondition: the marked window is found (%v, want %v)", got, prim))
+			// Control for the timeout below: a window whose thread answers.
+			found, answered := plat.instance_ask_for_test(cls, "x", 500)
+			li_chk(&bad, found && answered, fmt.tprintf("control: a primary that answers takes the hand-over (found %v, answered %v)", found, answered))
+			plat.instance_unmark_for_test(prim) // what main does right after window_hide
+			got = plat.instance_find_primary_for_test(cls)
+			li_chk(&bad, got == nil, fmt.tprintf("after the unmark at shutdown, the window (still alive) is not found (%v)", got))
+			plat.instance_test_window_destroy(prim)
+		}
+		{
+			// A marked window on a thread that does not pump for 3 s -- then the
+			// thread destroys it, so a hand-over that DOES block (SendMessageW)
+			// comes back and is reported as a failure, instead of hanging the mode.
+			h := Inst_Hung{cls = fmt.tprintf("NewtpadInstHung.%d", plat.drive_pid()), hold_ms = 3000}
+			th := thread.create_and_start_with_data(&h, inst_hung_thread)
+			for i := 0; i < 500 && !intrinsics.atomic_load(&h.ready); i += 1 {time.sleep(10 * time.Millisecond)}
+			t0 := time.tick_now()
+			found, answered := plat.instance_ask_for_test(h.cls, "x", 300)
+			ms := time.duration_milliseconds(time.tick_since(t0))
+			li_chk(&bad, found && !answered, fmt.tprintf("a primary whose thread does not pump does not take the hand-over (found %v, answered %v)", found, answered))
+			li_chk(&bad, ms >= 250 && ms < 1500, fmt.tprintf("...and the launch waits the 300 ms it was given, not for the window (%.0f ms)", ms))
+			thread.join(th)
+			thread.destroy(th)
+		}
+
 		// main's call sites, by source: the claim goes through the proc the test
 		// runs, and the primary marks its window.
 		{
 			src := #load("main.odin", string)
 			li_chk(&bad, strings.contains(src, "primary := instance_startup_claim(detach)"), "main.odin claims through instance_startup_claim")
 			li_chk(&bad, strings.contains(src, "if primary {plat.instance_mark_primary(window)}"), "main.odin marks the primary's window")
+			hide := strings.index(src, "plat.window_hide(window)")
+			unmark := strings.index(src, "plat.instance_unmark_primary(window)")
+			save := strings.index(src, "session_save(&app, session_can_sweep) // hot-exit")
+			li_chk(&bad, hide >= 0 && unmark > hide && save > unmark, fmt.tprintf("main.odin takes the mark off at the start of shutdown: after window_hide, before the exit save (%d, %d, %d)", hide, unmark, save))
 		}
 		mode_done("instancetest", bad)
 	}

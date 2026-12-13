@@ -616,6 +616,10 @@ tracked.
 - **Precompiled `.cso` shaders** (drop the `d3dcompiler_47.dll` runtime dep) — before ship.
 - **Per-frame allocations** in `text_draw` (make/delete per line) — reuse a scratch buffer.
 - **`renderer`/`ui` layer extraction** — do it during the planned V1 UI rewrite, not before.
+- **Process exit (§6es, 2026-12-12):** the cause of the 21-hour exit hang is not known (which DLL
+  detach); the hard exit hides it. The teardown watchdog writes no log line when it fires. The
+  single-instance mutex is held until the process ends, so a start during a hung teardown (at
+  most 10 s) runs as a non-primary with no session. `os.exit` paths still use `ExitProcess`.
 
 ## 6. Roadmap (prioritized)
 
@@ -15131,6 +15135,119 @@ frames are from a build with one constant changed, not committed.
 - **Tooltips:** link titles in the preview (a preview change; it waits for the owner).
 - **Log rows:** weight 700 on the level token; the language-definition logs.
 - **Size, optional:** as §6eo.
+## 6es. A closed Newtpad stayed as a ghost process and blocked every later start (2026-12-12, v0.131.0, branch `fix/exit-ghost`)
+
+A product-stopping bug, found on the owner's machine. Three small guards and their tests.
+
+### The diagnosis (from the owner's process; the evidence is gone)
+
+- The installed release v0.124.0 was closed at 8:47 PM. The log shows "Newtpad exiting"
+  (`diag_shutdown`, the last defer in `main` but one) and `session.txt` was saved.
+- The PROCESS stayed for 21 hours: 1 thread, state Wait/UserRequest, about 1000 handles, no
+  visible window. `ExitProcess` had already ended the other threads.
+- So the hang was AFTER `main`'s teardown: in the C runtime's exit, `ExitProcess` or a DLL
+  detach. `window_hide`'s comment already said that the D3D11 and DXGI unload is in that phase.
+- On close the window is only hidden (`plat.window_hide`), not destroyed, and it kept the
+  primary mark (the window property "NewtpadPrimary"). Each later start found the mutex taken,
+  found the hidden primary window, called `SetForegroundWindow` on it and exited (log: "starting",
+  then "exiting" 1 s later). **Newtpad could not be opened until the ghost was ended by hand.** A
+  start WITH a file path would have blocked for ever in `SendMessageW(WM_COPYDATA)`.
+
+**Not known: which DLL or which call hung.** No dump was taken. The hard exit below makes the
+question unnecessary for the product, and it also hides the answer: if a ghost is seen again on
+an old build, take a full dump (`procdump -ma <pid>`) BEFORE it is ended.
+
+### The fix, three parts
+
+- **A. Hard exit** (`src/platform/exit.odin`, `process_exit_hard`; `main.odin:148`, `:179`). The
+  GUI run does not return from `main`. A defer registered before every other defer (so it runs
+  after `diag_shutdown` and after `perf_dump`) calls `TerminateProcess(GetCurrentProcess(), 0)`.
+  This skips the C runtime's atexit, every `DLL_PROCESS_DETACH` and Odin's `@(fini)` on purpose.
+  All user data is on disk by then: the session is saved, the log is flushed and closed. The flag
+  `gui_run` is set after `diag_init`, so `--version` and the headless modes return as before.
+  Driven instances take the same path (exit code 0; the driver's pipe is closed by `drive_end`
+  before the teardown).
+- **B. Teardown watchdog** (`exit_watchdog_start`; `main.odin:1857`). Started right after the
+  exit-path `session_save` / `session_release_window_store`. A raw thread that sleeps 10 s
+  (`EXIT_WATCHDOG_MS`) and then ends the process with `EXIT_WATCHDOG_CODE` (0x4E570D06). It
+  covers a hang INSIDE the teardown defers (thread joins in `app_destroy`, `watcher_stop`, the
+  device), which part A cannot reach. Measured teardown in `main` is 46 to 80 ms.
+- **C. A dying or hung instance takes no hand-over** (`src/platform/instance.odin`).
+  (1) `instance_unmark_primary(window)` removes the mark (`RemovePropW`) right after
+  `window_hide` (`main.odin:1837`). The search does NOT test `IsWindowVisible`: the window is
+  hidden during startup too, and a multi-file open from Explorer must find it then.
+  (2) `instance_send_open` uses `SendMessageTimeoutW` (`SMTO_ABORTIFHUNG`, 3000 ms) through
+  `instance_ask`. No answer: it returns false and the caller runs normally. A start with NO path
+  asks too (`WM_NULL`), so it cannot "focus" a hung primary and exit.
+
+**What a non-primary normal run does with the session store** (read from `main.odin`, not
+changed): `restored := primary && ...` so it restores nothing; `owns_store := primary || detach`
+is false, so it never writes `session.txt` or a backup, in the loop or at exit, and
+`diag_bind_app` gets `owns = false` so the crash handler does not write the store either. It
+opens the path it was given (or one empty tab). Its tabs are outside hot-exit.
+
+### Tests (each sabotage was run; the FAIL lines are from those runs)
+
+- **`python tools\drive\exittest.py`** (new; `sweep.ps1` runs it as `drive:exittest`, about 20 s,
+  hidden driven instances). A debug exe can make both hangs on an environment variable
+  (`exit.odin`, `when NEWTPAD_TESTS`): `NEWTPAD_TEST_EXIT_HANG=after_main` is an `@(fini)` that
+  never returns (it runs after `main` has returned); `=teardown` hangs right after the watchdog
+  starts. Each case has a CONTROL in the test itself: with the guard off
+  (`NEWTPAD_TEST_EXIT_SOFT=1`) or far away (10 s), the process must still be alive after 3 s.
+  Then the case: gone in time, by the exit code that names the guard, `session.txt` present.
+  - Sabotage A (the defer made a no-op): `FAIL the hard exit: the process is gone within 5 s,
+    exit code 0, session saved (gone False, 5.01 s, code 0xFFFFFFFF, saved True)`.
+  - Sabotage B (no `exit_watchdog_start`): `FAIL the watchdog: the process is gone within 6 s, by
+    the watchdog's exit code, session saved (gone False, 6.01 s, code 0xFFFFFFFF, saved True)`.
+- **`instancetest`** (extended, `test_modes.odin:5307`). After the unmark the window, still
+  alive, is not found. A marked window on a thread that does not pump for 3 s does not answer,
+  and the ask returns after the 300 ms it was given. A control window that answers. `main.odin`
+  by source: the unmark is after `window_hide` and before the exit save.
+  - Sabotage C1 (`RemovePropW` removed): `FAIL after the unmark at shutdown, the window (still
+    alive) is not found (0xD80096)`.
+  - Sabotage C2 (`SendMessageW` again): `FAIL a primary whose thread does not pump does not take
+    the hand-over (found true, answered true)` and `FAIL ...and the launch waits the 300 ms it was
+    given, not for the window (2991 ms)`.
+
+### Not known, not done
+
+- Which DLL hung (above).
+- **The watchdog writes no log line when it fires.** The log's mutex can be held by the hung
+  thread, so a safe line needs its own path. Only the exit code tells.
+- **The mutex is held until the process ends.** A start during a slow or hung teardown (at most
+  10 s now) finds no primary window and runs as a non-primary: no session restore, no hot-exit.
+  This was so before (the "owner is shutting down" case); the window of time is not larger for
+  a normal close. Releasing the mutex after the exit save would close it; not done here.
+- **`os.exit` paths still go through `ExitProcess`:** the driver's `quit` with `mode=kill`
+  (`drive.odin`), `drive_refuse_second`, the bad drive line, the release exe's `drive` arm. All
+  are before the device exists or are test-only.
+- `instance_send_open`'s own lines after the ask (`SW_RESTORE`, `SetForegroundWindow`) have no
+  test: a test must not take the focus. The test drives `instance_ask`, the part that changed.
+- A primary that is busy on its main thread for more than 3 s (no modal loop) now makes a second
+  start run as a non-primary instead of waiting. No such stall is known.
+
+### Size, checks
+
+Release 2,492,416 bytes (2,490,880 before; +1,536; limit 2,540,000). Checks on the final build:
+`tools\sweep.ps1`, 187 rows: `drive:selftest` ok, `drive:hcseam` ok (197 checks),
+`drive:exittest` ok, every headless mode ok but ONE: **`diskmergetest` was red, and it is not
+this branch.** It fails in its 20 MB tail loop some of the time when the exe runs from the
+worktree on E: (`first difference at <end of file>`, or the byte changed at 1 MB not caught).
+Measured with one build flag set: the exe of `main` (13ae4a1) copied into this worktree's
+`build\` failed 6 runs of 10; this branch's exe copied to a directory on C: passed 10 of 10; in
+place, this branch's exe failed 8 of 27 and `main`'s on C: 0 of 24. So the result follows where
+the exe is, not the code. The cause is not known (the fixture directory is the same in each
+case). It is a flaky mode or a real race in the tail merge; it needs its own look.
+`seamtest.py` all ok; `odin test src\base` 308 ok.
+
+### main.odin hunks
+
+1. The top of `main` (148): `gui_run := false` and `defer if gui_run {plat.process_exit_hard(0)}`,
+   before `perf_init` / `defer perf_dump()`.
+2. After `defer diag_shutdown()` (179): `gui_run = true`.
+3. After `plat.window_hide(window)` (1837): `plat.instance_unmark_primary(window)`.
+4. After `session_release_window_store()` and its perf mark (1857): `plat.exit_watchdog_start()`
+   and, in a test build only, `plat.exit_test_hang("teardown")`.
 
 ## 7. Build environment (Windows, this machine)
 
@@ -15242,6 +15359,9 @@ frames are from a build with one constant changed, not committed.
     word's colour), `padtest` (the editor's padding; the preview pane must not move).
     `hcseamtest.py` gains the block selection, the preview's selection, the grid's header and the
     sheet's hover; `seamtest.py` gains the column control's card (`--parts md`).
+  - Process exit (§6es): `python tools\drive\exittest.py` (a closed instance is GONE: the hard
+    exit and the teardown watchdog, each against a hang made on purpose; `sweep.ps1` runs it as
+    `drive:exittest`). `instancetest` gains the unmark at shutdown and the hand-over's timeout.
   - Document / editing: `vnavtest`, `wraptest`, `wraplongtest`, `colperftest <mb>`,
     `scrollperftest <mb>`, `hscrolltest`, `csvtest`, `tablecellstest`, `tablereadonlytest`,
     `tablegridtest`,
