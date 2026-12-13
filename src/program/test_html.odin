@@ -46,7 +46,6 @@ when NEWTPAD_TESTS {
 	}
 
 	// The test-only route to the reader. Returns the row's value to put back.
-	@(private = "file")
 	ht_reader_on :: proc(bad: ^int) -> Reader_Kind {
 		was := FILE_TYPES[.Html].reader
 		ht_chk(bad, was == .None, fmt.tprintf("the product ships dark: FILE_TYPES[.Html].reader is %v before the mode sets it", was))
@@ -55,14 +54,12 @@ when NEWTPAD_TESTS {
 	}
 
 	// A heap tab over `src`, built in place (no Document by value).
-	@(private = "file")
 	ht_tab :: proc(src, path: string) -> ^Document {
 		d := new(Document)
 		doc_from_content_into(d, transmute([]u8)strings.clone(src), path, .UTF8)
 		return d
 	}
 
-	@(private = "file")
 	ht_tab_close :: proc(d: ^Document) {
 		doc_close(d)
 		free(d)
@@ -86,7 +83,6 @@ when NEWTPAD_TESTS {
 		return dir
 	}
 
-	@(private = "file")
 	ht_settle :: proc(gfx: ^plat.Gfx) -> bool {
 		start := time.tick_now()
 		for md_images_pending() {
@@ -753,7 +749,6 @@ when NEWTPAD_TESTS {
 
 	// An 8 x 8 grayscale TIFF, uncompressed: a real image WIC decodes, in a
 	// container the reader does not allow.
-	@(private = "file")
 	ht_tiff :: proc() -> []u8 {
 		b := make([dynamic]u8, context.temp_allocator)
 		le16 :: proc(b: ^[dynamic]u8, v: u16) {append(b, u8(v), u8(v >> 8))}

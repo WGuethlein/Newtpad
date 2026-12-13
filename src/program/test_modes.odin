@@ -59401,6 +59401,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "htmlperftest" {
 			return mode_done("htmlperftest", html_perf_test_run())
 		}
+		// T7: the remote-image fetch layer (test_html_remote.odin). One hop faked,
+		// the policy real; the few real sockets are a listener on 127.0.0.1 only.
+		if os.args[1] == "htmlremotetest" {
+			return mode_done("htmlremotetest", html_remote_test_run())
+		}
 
 		// `newtpad filterseamtest` -- one-argument, sweepable. The filter view's
 		// draw, gutter, hit-test, caret and selection from one row walk.
