@@ -19,6 +19,13 @@ Scrollbar_Metrics :: struct {
 	thumb:     f32, // 8: the thumb's thickness
 	inset:     f32, // 3: from the pane's edge to the thumb
 	min_thumb: f32, // 24: the thumb's least length
+	// 3 for the document's bars, 0 for a menu or palette panel (its lane is
+	// already inside the panel's padding): how far the thumb's RUN stops short of
+	// each end of the lane. Without it a thumb at the top of the range sat flush
+	// on the title row's border and read as part of it (owner, 2026-12-13, H15:
+	// "the vertical goes into the header bar"). The lane -- the hit area -- keeps
+	// its full length; only the thumb's travel is shorter.
+	ends:      f32,
 }
 
 Scrollbar_In :: struct {
@@ -56,6 +63,12 @@ scrollbar_layout :: proc(in_: Scrollbar_In, m: Scrollbar_Metrics) -> (S: Scrollb
 	S.shown = true
 	S.horizontal = in_.horizontal
 	S.lane = in_.lane
+	// The run, `ends` in from both ends of the lane -- unless that would leave it
+	// shorter than the least thumb, when the run is the whole lane as before.
+	if e := max(0, m.ends); e > 0 && length - 2 * e >= m.min_thumb {
+		lo += e
+		length -= 2 * e
+	}
 	S.track_lo, S.track_len = lo, length
 	S.thumb_len = clamp(clamp(in_.size, 0, 1) * length, min(m.min_thumb, length), length)
 	// The thumb travels the track MINUS its own length: at the end of the range

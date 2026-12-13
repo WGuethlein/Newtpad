@@ -2983,10 +2983,17 @@ vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, bottom: int, t: ^plat.Text,
 	// may sit before the first's), which the clamp would have quietly turned into a
 	// 24px thumb that never grew. table_sort_thumb is doc_scroll_to_fraction's exact
 	// inverse for the same reason the byte pair below are each other's.
+	// D12 (owner, 2026-12-13): the whole document fits its pane -- there is no
+	// scrollable range and the view is at its start -- so there is NO bar: not
+	// drawn, not latched, not a target (bar_at reads the latch). Asked every
+	// frame from the frame's own rows, so wrap, a zoom or a resize that makes it
+	// fit (or stop fitting) shows on the next frame.
+	mt := doc_max_top(doc, t, rows)
+	if mt <= 0 && doc.top <= 0 {return}
 	if frac, size, ok := table_sort_thumb(doc, rows); ok {
 		return vbar_make(doc, edge, winh, size, frac, true)
 	}
-	max_top := f32(max(1, doc_max_top(doc, t, rows)))
+	max_top := f32(max(1, mt))
 	return vbar_make(doc, edge, winh, f32(bottom - doc.top) / total, f32(doc.top) / max_top, true)
 }
 
@@ -3061,13 +3068,24 @@ vbar_drag_to :: proc(doc: ^Document, t: ^plat.Text, b: Vbar, my, grab: f32, rows
 // instead credits a partial block with the fraction of its span actually put on
 // screen, so the thumb shrinks and grows with what is visible rather than
 // collapsing to a stub and popping.
-md_vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, shown_end: int, frac: f32) -> (b: Vbar) {
+md_vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, shown_end: int, frac: f32, fits := false) -> (b: Vbar) {
 	// `shown_end` and md_top are offsets in the preview's Document, so the length
 	// they are a share of is its length too (the shadow's, for the HTML reader).
-	if doc == nil {return}
+	// `fits` (md_preview_fits): D12, the whole preview is on screen -- no bar.
+	if doc == nil || fits {return}
 	pd := md_pdoc(doc)
 	if pd.pt.length <= 0 {return}
 	return vbar_make(doc, x + SCROLLBAR_W, winh, f32(shown_end - pd.md_top.block) / f32(pd.pt.length), frac, false)
+}
+
+// D12 for the preview: the whole preview fits its pane when its scrollable
+// range is empty (md_max_anchor, cached per layout key) and it sits at its start.
+// `doc` is the tab; the preview's Document is md_pdoc(doc).
+md_preview_fits :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32) -> bool {
+	pd := md_pdoc(doc)
+	c, ok := md_scroll_ctx(gfx, text, pd, px, winw, winh, split_frac)
+	if !ok {return false}
+	return md_max_anchor(&c) == {} && pd.md_top == {}
 }
 
 // One movement of the preview, and 9.4's write-back to the editor.
@@ -3446,7 +3464,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// edge is the PREVIEW's and maps the preview's own pixel range. It goes
 			// to g_vbar_preview, which is the latch the press hit-test reads for
 			// this mode (the editor branch there is disabled in Preview).
-			vb = md_vscrollbar_geo(doc, er - SCROLLBAR_W, h, shown, md_preview_frac(gfx, text, md_pdoc(doc), px, w, h, rc.app.settings.split_frac))
+			vb = md_vscrollbar_geo(doc, er - SCROLLBAR_W, h, shown, md_preview_frac(gfx, text, md_pdoc(doc), px, w, h, rc.app.settings.split_frac), md_preview_fits(gfx, text, doc, px, w, h, rc.app.settings.split_frac))
 			g_vbar_preview = vb
 			vb_id = .V_Preview
 		} else {
@@ -3475,7 +3493,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// open and 4 with it shut, which is what it was before this existed.
 		if mc := find_mark_cap(doc, sb_h); mc > 0 {
 			marks := make([]plat.Quad, mc, context.temp_allocator)
-			nmk, _ := find_mark_rects(doc, vb.thumb.x, vb.thumb.w, CHROME_TOP, sb_h, marks)
+			nmk, _ := find_mark_rects(doc, vb.thumb.x, vb.thumb.w, vb.track_y, sb_h, marks)
 			if nmk > 0 {plat.quads_draw(gfx, quad_pipe, marks[:nmk])}
 		}
 		if vb.shown {bars[nb] = bar_thumb_quad(vb.S, vb_id, bar_hot);nb += 1}
@@ -3540,7 +3558,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			}
 			md_preview_clip(gfx, quad_pipe, doc, w, h, rc.app.settings.split_frac)
 			if total > 0 {
-				pvb := md_vscrollbar_geo(doc, w - SCROLLBAR_W, h, pv_shown, md_preview_frac(gfx, text, pvd, px, w, h, rc.app.settings.split_frac))
+				pvb := md_vscrollbar_geo(doc, w - SCROLLBAR_W, h, pv_shown, md_preview_frac(gfx, text, pvd, px, w, h, rc.app.settings.split_frac), md_preview_fits(gfx, text, doc, px, w, h, rc.app.settings.split_frac))
 				g_vbar_preview = pvb
 				if pvb.shown {plat.quads_draw(gfx, quad_pipe, []plat.Quad{bar_thumb_quad(pvb.S, .V_Preview, bar_hot)})}
 			}

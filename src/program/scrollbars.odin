@@ -20,7 +20,9 @@ SCROLLBAR_INSET_96 :: f32(3) // from the pane's edge to the thumb (spec §2.3)
 SCROLLBAR_MIN_THUMB_96 :: f32(24)
 
 scrollbar_metrics :: proc() -> ui.Scrollbar_Metrics {
-	return {thumb = SCROLLBAR_TRACK_W, inset = sx(SCROLLBAR_INSET_96), min_thumb = sx(SCROLLBAR_MIN_THUMB_96)}
+	// `ends`: the run stops the same 3 px short of the title row and the footer
+	// (H15), so the thumb never sits on the header's border.
+	return {thumb = SCROLLBAR_TRACK_W, inset = sx(SCROLLBAR_INSET_96), min_thumb = sx(SCROLLBAR_MIN_THUMB_96), ends = sx(SCROLLBAR_INSET_96)}
 }
 
 split_metrics :: proc() -> ui.Split_Metrics {
@@ -83,8 +85,11 @@ bar_at :: proc(doc: ^Document, t: ^plat.Text, W, H, split_frac, char_w, x, y: f3
 	shown := doc.pt.length > 0 && !doc.filter
 	// In full Preview there is no editor pane: the one bar at the window edge is
 	// the preview's.
-	if shown && doc.md_mode != .Preview && ui.rect_hit(vbar_lane(doc, er, H, true), x, y) {return .V_Editor}
-	if shown && doc.md_mode != .Off && ui.rect_hit(vbar_lane(doc, W, H, false), x, y) {return .V_Preview}
+	// D12: a bar the last frame did not draw (the document fits its pane) is not a
+	// target either -- the latch render_frame wrote is the "was it drawn" answer,
+	// the same one-frame staleness the press already runs on (g_vbar_editor).
+	if shown && doc.md_mode != .Preview && g_vbar_editor.shown && ui.rect_hit(vbar_lane(doc, er, H, true), x, y) {return .V_Editor}
+	if shown && doc.md_mode != .Off && g_vbar_preview.shown && ui.rect_hit(vbar_lane(doc, W, H, false), x, y) {return .V_Preview}
 	if ui.split_hit(md_split(doc, W, H, split_frac), x, y) {return .Divider}
 	if hb := hscrollbar_geo(doc, er, H, hscroll_model(doc, t, er, char_w)); hb.shown && ui.rect_hit(hb.lane, x, y) {return .H}
 	return .None

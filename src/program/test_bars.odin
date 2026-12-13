@@ -193,8 +193,177 @@ when NEWTPAD_TESTS {
 				}
 			}
 		}
+		for dpi in ([]u32{96, 120, 144}) {
+			for c in ([]Bt_Case{.Text, .Split, .Read}) {
+				for at_end in ([]bool{false, true}) {
+					bad += bt_box_run(1280, 720, dpi, c, at_end)
+				}
+			}
+			bad += bt_fits_run(1280, 720, dpi)
+		}
 		g_bar_drag = .None
 		return bad
+	}
+
+	// H15 (owner, 2026-12-13: "the vertical goes into the header bar"): every
+	// thumb pixel in the REAL FRAME lies inside its pane's content box, kept the
+	// spec's 3 px inset (§8) clear of the box's ends -- the title row's border
+	// above and the footer below. Read from the presented pixels, not from the
+	// layout, at scroll 0 and at the end, so a thumb glued to the header (or a
+	// draw that leaves the layout's rect) fails here.
+	@(private = "file")
+	bt_box_run :: proc(width, height: i32, dpi: u32, c: Bt_Case, at_end: bool) -> (bad: int) {
+		free_all(context.temp_allocator)
+		tag := fmt.tprintf("%dx%d @%d %v %s", width, height, dpi, c, "end" if at_end else "top")
+		saved_scale := UI_SCALE
+		defer UI_SCALE = saved_scale
+		h: Headless_Gpu
+		if !headless_gpu_init(&h, width, height, "bartest") {return 1}
+		defer headless_gpu_destroy(&h)
+		h.window.dpi = dpi
+		app: App
+		menu_init(&app.menu)
+		app.settings = settings_default()
+		defer app_destroy(&app)
+		rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
+		active_render_ctx = &rc
+		defer active_render_ctx = nil
+		BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+		metrics_recompute(&rc)
+		W, H := f32(width), f32(height)
+		t := &h.text
+		d := bt_doc(&app, c)
+		menu_bar_apply(&app, W)
+		g_bar_drag = .None
+		doc_update_top_inset(d)
+		if at_end {
+			rows := doc_scroll_rows(d, H, rc.line_h, rc.px)
+			d.top = doc_max_top(d, t, rows)
+			d.md_sync_top = d.top
+			if c != .Text {
+				if mc, ok := md_scroll_ctx(&h.gfx, t, md_pdoc(d), rc.px, W, H, app.settings.split_frac); ok {
+					md_pdoc(d).md_top = md_max_anchor(&mc)
+				}
+			}
+		}
+		f := bt_frame(&rc, &h)
+		// The pane: from the chrome's bottom edge (the title row's border) to the
+		// footer's top, in Text, Split and Read alike (md_split's area).
+		_, bot := doc_content_box(d, H)
+		top := CHROME_TOP
+		inset := scrollbar_metrics().inset
+		check :: proc(bad: ^int, f: Bt_Frame, tag, name: string, S: ui.Scrollbar, top, bot, inset: f32) {
+			if !S.shown {
+				bt_chk(bad, false, fmt.tprintf("%s %s: the bar is drawn (a long document)", tag, name))
+				return
+			}
+			// The column the thumb is drawn in, the whole window high: every pixel that
+			// is the thumb's (more than a third of the way from the canvas to its colour).
+			col := ui.Rect{S.thumb.x, 0, S.thumb.w, f32(f.h)}
+			box, n := bt_box(f, col, g_theme[.Scrollbar_Thumb])
+			lo, hi := top + inset, bot - inset
+			ok := n > 0 && box.y >= lo && box.y + box.h <= hi
+			bt_chk(bad, ok, fmt.tprintf("%s %s: thumb pixels y %.0f..%.0f inside the pane %.0f..%.0f kept %.0f px clear of its ends (%.0f..%.0f)", tag, name, box.y, box.y + box.h, top, bot, inset, lo, hi))
+		}
+		if c != .Read {check(&bad, f, tag, "editor bar", g_vbar_editor.S, top, bot, inset)}
+		if c != .Text {check(&bad, f, tag, "preview bar", g_vbar_preview.S, top, bot, inset)}
+		return
+	}
+
+	// D12 (owner, 2026-12-13): a document that fits its pane draws NO bar and has
+	// no bar target -- a press where the bar would be goes to the content. Then
+	// the same document grows past the pane (and a narrower window wraps it past
+	// the pane): the bar comes back on the next frame.
+	@(private = "file")
+	bt_fits_run :: proc(width, height: i32, dpi: u32) -> (bad: int) {
+		for c in ([]Bt_Case{.Text, .Split, .Read}) {
+			free_all(context.temp_allocator)
+			tag := fmt.tprintf("%dx%d @%d %v fits", width, height, dpi, c)
+			saved_scale := UI_SCALE
+			h: Headless_Gpu
+			if !headless_gpu_init(&h, width, height, "bartest") {return bad + 1}
+			h.window.dpi = dpi
+			app: App
+			menu_init(&app.menu)
+			app.settings = settings_default()
+			rc := Render_Ctx{&h.gfx, &h.text, &h.quads, &app, &h.window, 0, 0, 0, true}
+			active_render_ctx = &rc
+			BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
+			metrics_recompute(&rc)
+			W, H := f32(width), f32(height)
+			t := &h.text
+			short := "a.md" if c != .Text else "a.txt"
+			src := "# short\n\nfits\n"
+			buf := make([]u8, len(src))
+			copy(buf, src)
+			d := new(Document)
+			d^ = doc_from_content(buf, short, .UTF8)
+			d.wrap = c != .Text
+			app_activate(&app, app_add(&app, d))
+			for !doc_index_done(d) {time.sleep(time.Millisecond)}
+			if c == .Split {d.md_mode = .Split}
+			if c == .Read {d.md_mode = .Preview}
+			menu_bar_apply(&app, W)
+			g_bar_drag = .None
+			f := bt_frame(&rc, &h)
+			er := doc_editor_right(d, W, app.settings.split_frac)
+			top, bot := doc_content_box(d, H)
+			mid := (top + bot) * 0.5
+			// Nothing drawn in either lane's column, nothing latched, nothing to press.
+			lanes := [2]f32{er, W}
+			for edge, i in lanes {
+				if c == .Read && i == 0 {continue}
+				if c == .Text && i == 1 {continue}
+				_, n := bt_box(f, {edge - SCROLLBAR_W, top, SCROLLBAR_W, bot - top}, g_theme[.Scrollbar_Thumb])
+				bt_chk(&bad, n == 0, fmt.tprintf("%s: no thumb drawn at the %s edge (%d px)", tag, "editor" if i == 0 else "window", n))
+				// 9 px in: inside the editor's lane in Text and in Split (where its
+				// last 4 px are the divider's band), and inside the preview's.
+				id := bar_at(d, t, W, H, app.settings.split_frac, rc.char_w, edge - sx(9), mid)
+				bt_chk(&bad, id != .V_Editor && id != .V_Preview, fmt.tprintf("%s: a press where the %s bar would be is not a bar press (%v)", tag, "editor" if i == 0 else "preview", id))
+			}
+			bt_chk(&bad, !g_vbar_editor.shown && !g_vbar_preview.shown, fmt.tprintf("%s: no bar is latched for the press", tag))
+			// It grows: the bar is back at once.
+			more := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< 200 {fmt.sbprintf(&more, "line %d\n\n", i)}
+			d.cursor = d.pt.length
+			d.anchor = d.cursor
+			doc_insert_text(d, transmute([]u8)strings.to_string(more))
+			for !doc_index_done(d) {time.sleep(time.Millisecond)}
+			d.top, d.md_sync_top = 0, 0
+			_ = bt_frame(&rc, &h)
+			want_e, want_p := c != .Read, c != .Text
+			bt_chk(&bad, g_vbar_editor.shown == want_e && g_vbar_preview.shown == want_p, fmt.tprintf("%s: once it is longer than the pane the bar is back (editor %v, preview %v)", tag, g_vbar_editor.shown, g_vbar_preview.shown))
+			if c == .Text {
+				// Wrap: long lines fit as one row each; wrapped they are many rows, and the
+				// bar comes on the very frame wrap does (and goes when it is turned off).
+				long := strings.builder_make(context.temp_allocator)
+				// Twelve lines of 500 characters: twelve rows unwrapped, ~50+ wrapped.
+				for _ in 0 ..< 12 {
+					for _ in 0 ..< 100 {strings.write_string(&long, "word ")}
+					strings.write_string(&long, "\n")
+				}
+				lbuf := make([]u8, strings.builder_len(long))
+				copy(lbuf, strings.to_string(long))
+				d = new(Document)
+				d^ = doc_from_content(lbuf, "long.txt", .UTF8)
+				app_activate(&app, app_add(&app, d))
+				for !doc_index_done(d) {time.sleep(time.Millisecond)}
+				d.wrap = false
+				_ = bt_frame(&rc, &h)
+				off := g_vbar_editor.shown
+				d.wrap = true
+				_ = bt_frame(&rc, &h)
+				on := g_vbar_editor.shown
+				d.wrap = false
+				_ = bt_frame(&rc, &h)
+				bt_chk(&bad, !off && on && !g_vbar_editor.shown, fmt.tprintf("%s: twelve long lines -- no bar unwrapped, a bar the frame wrap turns on, none again when it is off (%v %v %v)", tag, off, on, g_vbar_editor.shown))
+			}
+			active_render_ctx = nil
+			app_destroy(&app)
+			headless_gpu_destroy(&h)
+			UI_SCALE = saved_scale
+		}
+		return
 	}
 
 	@(private = "file")
@@ -228,8 +397,8 @@ when NEWTPAD_TESTS {
 
 		// --- the vertical bars ---------------------------------------------------
 		if c == .Long_Line {
-			// (The long line's own glyphs run under the lane: no pixel test here.)
-			bt_chk(&bad, g_vbar_editor.shown, fmt.tprintf("%s: the editor's bar is drawn", tag))
+			// Two lines: the document fits, so there is no vertical bar (D12).
+			bt_chk(&bad, !g_vbar_editor.shown, fmt.tprintf("%s: two lines fit -- no editor bar (D12)", tag))
 		} else if c != .Read {
 			bt_chk(&bad, g_vbar_editor.shown, fmt.tprintf("%s: the editor's bar is drawn", tag))
 			bt_bar(&bad, f, &app, d, t, rc.char_w, fmt.tprintf("%s editor bar", tag), g_vbar_editor.S, .V_Editor)
