@@ -22308,6 +22308,9 @@ if __name__ == "__main__":
 		dir := fmt.tprintf("%s\\newtpad-mdimagetest-%d", os.get_env("TEMP", context.temp_allocator), time.tick_now()._nsec % 1000000007)
 		os.make_directory(dir)
 		path :: proc(dir, name: string) -> string {return fmt.tprintf("%s\\%s", dir, name)}
+		// The worker opens nothing outside this folder for the whole mode (§6eu).
+		md_img_test_root = strings.concatenate({dir, "\\"})
+		defer {delete(md_img_test_root);md_img_test_root = ""}
 		// A PNG whose header claims 5120 x 5120 RGBA -- 100 MiB decoded -- in 70 bytes
 		// of file (an empty IDAT): the cap must refuse it from the header, before any
 		// pixel is allocated or inflated.
@@ -22424,6 +22427,120 @@ if __name__ == "__main__":
 			ck(&bad, md_img_peek(path(dir, "ok.png")) == nil && md_img_peek(path(dir, "photo.jpg")) != nil, "the older image went, the newer stayed")
 			md_layout_reset(&d)
 			ck(&bad, md_img_peek(path(dir, "photo.jpg")) == nil, "closing the tab forgets its images")
+		}
+
+		// HANDOFF §6eu. `![x](\\host\share\x.png)` made the worker open the UNC path
+		// when the note was only previewed: an SMB session to `host`, which answers
+		// its challenge with the user's NTLM credentials. No network is touched here,
+		// even with the door sabotaged: md_img_test_root (set above) makes the worker
+		// count a key outside this test's folder and skip it instead of opening it.
+		fmt.println("-- a path from the text that may not be read unasked is never read --")
+		{
+			// The producer, one row at a time. Pure: no row here is opened.
+			Row :: struct {
+				p:  string,
+				ok: bool,
+			}
+			rows := []Row {
+				{`\\host\share\x.png`, false},
+				{`//host/share/x.png`, false},
+				{`\/host/share/x.png`, false},
+				{`\\?\UNC\host\share\x.png`, false},
+				{`//?/UNC/host/share/x.png`, false},
+				{`\\.\pipe\newtpad-mdimagetest`, false},
+				{fmt.tprintf(`\\.\%s\ok.png`, dir), false},
+				{`\\?\GLOBALROOT\Device\HarddiskVolume1\x.png`, false},
+				{`\\?\Volume{00000000-0000-0000-0000-000000000000}\x.png`, false},
+				{fmt.tprintf(`%s\COM1`, dir), false},
+				{fmt.tprintf(`%s\con.png`, dir), false},
+				{fmt.tprintf(`%s\NUL\x.png`, dir), false},
+				{fmt.tprintf(`%s\lpt3 .png`, dir), false},
+				{fmt.tprintf(`%s\CONIN$`, dir), false},
+				{`x.png`, false},
+				{`C:x.png`, false},
+				{path(dir, "ok.png"), true},
+				{fmt.tprintf(`\\?\%s\ok.png`, dir), true},
+				{fmt.tprintf(`%s/COM10.png`, dir), true},
+				{fmt.tprintf(`%s\console.png`, dir), true},
+			}
+			for r in rows {
+				got := plat.path_auto_readable(r.p)
+				ck(&bad, got == r.ok, fmt.tprintf("path_auto_readable(%q) = %v (want %v)", r.p, got, r.ok))
+			}
+
+			// THE SEAM: the document's text through layout to the worker. A refused
+			// target queues nothing, reaches no read, and says "could not be found".
+			Case :: struct {
+				src, key: string,
+			}
+			cases := []Case {
+				{"![x](\\\\host\\share\\x.png)\n", `\\host\share\x.png`},
+				{"![x](\\\\?\\UNC\\host\\share\\x.png)\n", `\\?\UNC\host\share\x.png`},
+				{"![x](\\\\.\\pipe\\newtpad-mdimagetest)\n", `\\.\pipe\newtpad-mdimagetest`},
+				{fmt.tprintf("![x](\\\\.\\%s\\ok.png)\n", dir), fmt.tprintf(`\\.\%s\ok.png`, dir)},
+				{fmt.tprintf("![x](%s\\COM1)\n", dir), fmt.tprintf(`%s\COM1`, dir)},
+			}
+			for c in cases {
+				note := fmt.tprintf("%s\\note.md", dir)
+				content := transmute([]u8)strings.clone(c.src)
+				d := doc_from_content(content, note, .UTF8)
+				d.md_mode = .Preview
+				defer doc_close(&d)
+				before := sync.atomic_load(&md_img_test_foreign)
+				_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+				queued := md_images_pending()
+				settle(&h.gfx)
+				reached := sync.atomic_load(&md_img_test_foreign) - before
+				l := md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+				txt := l.store if l.embed_msg else ""
+				e := md_img_peek(c.key)
+				label := strings.trim_space(c.src)
+				ck(&bad, !queued && reached == 0, fmt.tprintf("%s: nothing queued (%v), nothing reached the read (%d)", label, queued, reached))
+				ck(&bad, e != nil && e.state == .Missing, fmt.tprintf("%s: the entry is Missing (%v)", label, e.state if e != nil else Md_Img_State.Pending))
+				ck(&bad, l.embed_msg && strings.contains(txt, "could not be found") && l.img_key == "", fmt.tprintf("%s: the missing-image notice (%q)", label, txt))
+			}
+			// A relative image in a note opened from a share resolves onto that share.
+			// Driven from the resolved path into md_img_request, not through a whole
+			// Document: a document named on a share would have its type store look the
+			// path up, which is a network call this test must never make.
+			{
+				d: Document
+				d.path = `\\host\share\note.md`
+				abs, aok := link_target_path(&d, "a.png")
+				ck(&bad, aok && abs == `\\host\share\a.png`, fmt.tprintf("a relative image under a share note resolves onto the share (%q)", abs))
+				before := sync.atomic_load(&md_img_test_foreign)
+				e := md_img_request(&d, abs)
+				queued := md_images_pending()
+				settle(&h.gfx)
+				reached := sync.atomic_load(&md_img_test_foreign) - before
+				ck(&bad, !queued && reached == 0 && e.state == .Missing, fmt.tprintf("...and is refused at the door (queued %v, reached %d, %v)", queued, reached, e.state))
+				md_images_forget(&d)
+			}
+			// The control: the same door lets a local file through.
+			{
+				d := mk(dir, "![s](ok.png)\n")
+				defer doc_close(&d)
+				_ = md_layout_ensure_for_test(&h.gfx, &h.text, &d, &m, 0, 700)
+				queued := md_images_pending()
+				settle(&h.gfx)
+				e := md_img_peek(path(dir, "ok.png"))
+				ck(&bad, queued && e != nil && e.state == .Ready, fmt.tprintf("a local image is still queued and decoded (queued %v, %v)", queued, e.state if e != nil else Md_Img_State.Missing))
+			}
+
+			// link_stat (decoration, wikilinks, embeds) asks the same producer: the
+			// device-namespace spelling of a real local file is refused without a stat.
+			{
+				d := mk(dir, "x\n")
+				defer doc_close(&d)
+				plain := path(dir, "ok.png")
+				dev := fmt.tprintf(`\\.\%s`, plain)
+				link_stat_count = 0
+				_, pok := link_resolve(&d, plain, Link{len = len(plain), kind = .Path, target_len = len(plain)})
+				ck(&bad, pok && link_stat_count == 1, fmt.tprintf("control: a local link is stat'd and resolves (%v, %d stat)", pok, link_stat_count))
+				link_stat_count = 0
+				_, dok := link_resolve(&d, dev, Link{len = len(dev), kind = .Path, target_len = len(dev)})
+				ck(&bad, !dok && link_stat_count == 0, fmt.tprintf("a \\\\.\\ link is refused without a stat (%v, %d stats)", dok, link_stat_count))
+			}
 		}
 		return bad
 	}

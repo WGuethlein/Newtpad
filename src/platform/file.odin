@@ -142,6 +142,71 @@ path_is_local :: proc(path: string) -> bool {
 	return drive_type_is_local(drive_type_cached(p[0]))
 }
 
+// May a path taken from a document's TEXT be touched (stat'd, opened, read)
+// without the user asking for it? The one producer of that answer: every
+// automatic reader -- the preview's image worker (md_img_request), link
+// decoration and the wikilink/embed existence check (link_stat) -- asks here.
+// A Ctrl+click is a user action and does not.
+//
+// Narrower than path_is_local, which answers "would a stat block this thread":
+//
+//   - A UNC path in any spelling (`\\host\s`, `//host/s`, `\\?\UNC\host\s`) is
+//     refused, because opening one starts an SMB session with `host`, and Windows
+//     answers that host's challenge with the user's NTLM credentials. A document
+//     is attacker-controllable text; merely previewing it must not send them.
+//   - The device namespace is refused whole: `\\.\anything` (pipes, volumes,
+//     serial ports) and `\\?\` followed by anything but `X:\` (`GLOBALROOT`,
+//     `Volume{...}`). Opening `\\.\pipe\x` connects to that pipe's server.
+//   - A DOS device name in any component (`C:\x\COM1`, `C:\x\con.png` on older
+//     Windows) is refused: Win32 maps it to the device whatever folder it is in.
+//   - What is left is `X:\...` (or `\\?\X:\...`) on a letter path_is_local
+//     accepts: fixed, removable or RAM disk. A mapped network drive is
+//     DRIVE_REMOTE and refused (the session to that server already exists, but
+//     a dropped share still blocks the reader for the redirector timeout).
+//
+// Pure apart from path_is_local's cached GetDriveTypeW: never touches the path.
+path_auto_readable :: proc(path: string) -> bool {
+	p := path
+	if len(p) >= 4 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') && (p[2] == '?' || p[2] == '.') && (p[3] == '\\' || p[3] == '/') {
+		if p[2] == '.' {return false} // the device namespace
+		p = p[4:]
+	}
+	if len(p) < 3 || !(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z') || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
+		return false // UNC, relative, drive-relative, GLOBALROOT, Volume{...}
+	}
+	if path_has_dos_device(p[3:]) {return false}
+	return path_is_local(p)
+}
+
+// Does any component of `rest` name a DOS device (CON, PRN, AUX, NUL, COM0-9,
+// LPT0-9, CONIN$, CONOUT$)? Judged on the part before the first `.` or `:`
+// with trailing spaces dropped, case folded -- the widest of the rules Windows
+// has used, so `con.png` is refused even where Windows 11 would call it a file.
+@(private = "file")
+path_has_dos_device :: proc(rest: string) -> bool {
+	s := rest
+	for len(s) > 0 {
+		j := 0
+		for j < len(s) && s[j] != '\\' && s[j] != '/' {j += 1}
+		c := s[:j]
+		s = s[j + 1:] if j < len(s) else ""
+		if k := strings.index_any(c, ".:"); k >= 0 {c = c[:k]}
+		c = strings.trim_right(c, " ")
+		switch {
+		case strings.equal_fold(c, "CON"), strings.equal_fold(c, "PRN"), strings.equal_fold(c, "AUX"), strings.equal_fold(c, "NUL"):
+			return true
+		case strings.equal_fold(c, "CONIN$"), strings.equal_fold(c, "CONOUT$"):
+			return true
+		case len(c) >= 4 && (strings.equal_fold(c[:3], "COM") || strings.equal_fold(c[:3], "LPT")):
+			// COM1, and the superscript-digit spellings Windows also reserves (COM¹).
+			d := c[3:]
+			if len(d) == 1 && d[0] >= '0' && d[0] <= '9' {return true}
+			if d == "¹" || d == "²" || d == "³" {return true}
+		}
+	}
+	return false
+}
+
 // Pure classification of a GetDriveTypeW answer, no syscall: is this KIND of
 // drive safe to treat as local? Split out from path_is_local above so the
 // DRIVE_* -> local/non-local mapping can be asserted directly, one constant at
