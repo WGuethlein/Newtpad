@@ -2020,7 +2020,9 @@ when NEWTPAD_TESTS {
 			for i := 0; i < N; i += len(UNIT) {copy(mb[i:], UNIT)}
 			ms, out_len := job_ms(&place, string(mb))
 			ht_chk(&bad, out_len > 0 && out_len < base.HTML_OUT_CAP, fmt.tprintf("fixture: the 100 MB page converts whole (%d MB of shadow)", out_len >> 20))
-			gate(&bad, "100 MB minified, throughput", f64(N) / (1 << 20) / (ms / 1000), 100, "MB/s", below = false)
+			// 60 MB/s, not the spec's first 100: the owner's decision at T7 (spec §14,
+			// "Budgets amended"), after 72 MB/s measured with favor_size kept.
+			gate(&bad, "100 MB minified, throughput", f64(N) / (1 << 20) / (ms / 1000), 60, "MB/s", below = false)
 			// The same bytes through html_to_md alone, with no view and no thread: says
 			// whether a miss above is the converter's or the job's.
 			{
@@ -2063,7 +2065,9 @@ when NEWTPAD_TESTS {
 			}
 			gate(&bad, "keystroke to preview updated, 200 KB page, worst of 5", wall, 100, "ms")
 			gate(&bad, "main-thread work in a frame that does not swap, worst", worst_frame, 1, "ms")
-			gate(&bad, "the swap frame (constructor + place), worst", swap_ms, 0.5, "ms")
+			// 2 ms, not the spec's first 0.5: the owner's decision at T7 (spec §14), after
+			// 0.78-1.27 ms measured; every anchor producer still ends in md_scroll_clamp.
+			gate(&bad, "the swap frame (constructor + place), worst", swap_ms, 2, "ms")
 		}
 
 		fmt.println("-- a Read scroll frame on a converted 10 MB page (mdperftest's frame gate) --")

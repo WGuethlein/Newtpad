@@ -907,9 +907,9 @@ inside §3.7's bound.
 |---|---|
 | first-open prefix: 64 KB typical page, and 64 KB of §8.5's unmatched-tag input (main thread) | ≤ 2 ms each |
 | worker: 256 KB page | ≤ 5 ms |
-| worker throughput, 100 MB minified, **with `favor_size`** | ≥ 100 MB/s |
+| worker throughput, 100 MB minified, **with `favor_size`** | ≥ 60 MB/s (amended at T7, §14) |
 | Split keystroke → preview updated (200 KB page) | ≤ 100 ms wall; ≤ 1 ms main-thread work per frame over Markdown Split |
-| swap on the main thread (constructor + place) | ≤ 0.5 ms |
+| swap on the main thread (constructor + place) | ≤ 2 ms (amended at T7, §14) |
 | Read scroll frame, converted 10 MB page | inside `mdperftest`'s frame budget |
 | release exe growth | ≤ 60 KB (61,440 bytes) |
 
@@ -1058,3 +1058,15 @@ was accepted. All 19 are accepted; none is rejected.
 | 17 | Fuzz oracle compares text against the same converter | **Accepted** | revision 1 §8.4 | §8.4 intent stream (kind + text + style), `htmlreadertest` hand-written expectations |
 | 18 | No aggregate cap on resource strings | **Accepted** | revision 1 caps counts and per-string sizes only | §3.7 `HTML_STR_CAP` 16 MB, `HTML_DATA_CAP` 32 MB, peak-memory bound, unmerged result freed in `doc_close`, test 17 |
 | 19 | Consent wording; Ctrl+click on the action; press/release; punycode; empty scripted page; md_mode per call; H7 on the real doc | **Accepted** | Ctrl+click path `main.odin:1411` follows any hit; palette task route acts on the caret line of the given doc (`markdown_containers.odin:2180-2208`) | §6.1 + Q7, §6.4, §6.5, §3.10, §5.4, §4.5 |
+
+### 14.1 Budgets amended (owner decision, at T7)
+
+Two §8.6 budgets were measured at T6 and missed. The owner changed the budgets, not the design:
+
+- **Worker throughput: ≥ 100 MB/s → ≥ 60 MB/s.** Measured 72 MB/s on the 100 MB minified page in
+  the optimized build. `favor_size` on the converter stays (§9 lever 1); the size budget is the
+  harder limit.
+- **Swap frame: ≤ 0.5 ms → ≤ 2 ms.** Measured 0.78–1.27 ms (constructor + place). The rule that
+  every anchor producer ends in `md_scroll_clamp` stays.
+
+`htmlperftest` gates on the new numbers.
