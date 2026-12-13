@@ -1136,3 +1136,45 @@ Two §8.6 budgets were measured at T6 and missed. The owner changed the budgets,
   four bytes makes two callout titles appear). The swap therefore has no fold to lose. If the
   converter ever writes callouts (`<details>`?), carry the flips md → src → shift → md then.
 - A swap also waits while the preview's scrollbar thumb is dragged, as during a selection drag.
+
+### 14.4 T8 as built (consent, placeholders, the fetch wired)
+
+- **The gate.** `html_remote_embed` (`html_view.odin`) is the only caller of `html_net_image`,
+  so the only way into the network. It runs for a remote image's block in the layout, and asks
+  only when the tab is allowed (`remote_ok`, or the Setting is Load) **and** the typing throttle
+  says the URL may go. In Ask nothing is queued and no worker thread is made: `htmlremotetest`
+  counts queued fetches, threads started and hops, all 0, over open, Split, Read and a second open
+  as a restore makes it.
+- **The raw URL is fetched (closes §14.2's open item).** `Html_Res.fetch` keeps an
+  `Image_Remote`'s URL as written (`//host/…` gets `https:` in front); `url` stays the decoded form
+  the rules classified. A source written with an encoded scheme (`%2F%2Fhost/…`) has no raw URL
+  to give, and its decoded one is fetched. `http_fetch` runs every host rule on what it is given,
+  so this widens nothing.
+- **Consent per tab, for the session.** `remote_ok` lives on the tab's `Html_View`: never saved,
+  kept across a reload of the file (`Reload_Carry.remote_ok`, as §6.1 says), and dropped with the
+  view when the type stops being HTML. Setting Ask → Load applies to open tabs on the next frame
+  (`g_md_img_gen`).
+- **`Md_Link_Hit.action`** (`.Allow`, `.Retry`), not §6.5's `allow: bool`: "Try again" is the same
+  kind of span, and it is never a link either.
+- **The click.** `html_action_frame` runs in the main loop **before** the read-only swallow
+  (`frame_preview_select`), which eats every press over the Read pane; it takes the press itself
+  and latches it, and the swallow keeps the held button while the latch is on. A press on the
+  action does nothing until the release, and the release acts only over the same action. A
+  Ctrl+click acts on the press. `htmlplaceholdertest` checks the proc and the geometry;
+  `tools/drive/htmlconsenttest.py` checks the real loop (the first wiring put the call after the
+  swallow, and only the driven test could see that).
+- **Stopping.** When the last reader tab closes, queued fetches are dropped and running ones are
+  cancelled (an epoch and a per-worker flag; `http_fetch` polls the flag). At exit `html_net_stop`
+  joins the workers for at most 1.5 s, inside the 10 s teardown watchdog; a worker still inside
+  one blocking WinHTTP phase is ended by the hard exit (HANDOFF §6es).
+- **The frame loop** wakes every 100 ms while a download is out, and once when the throttle's
+  next URL may go.
+- **The Settings row is hidden while no file type has the HTML reader** (dark until T9), so the
+  product never shows a choice that nothing reads. `settingstest` checks both sides.
+- **Proxy: fail-closed, as built.** The peer check runs on the address WinHTTP connects to. Behind
+  a system proxy that is the proxy's: one on a private address (the usual company network)
+  refuses every image ("Could not load the image from {host}. Try again"); a public proxy is
+  checked instead of the image host. No proxy-specific code. Changing this needs an owner
+  decision.
+- **A wrapped line's last space** is part of the action's box (the shaper gives it its width), so
+  the action can be clicked on the space after its last word at a wrap. Links behave the same.
