@@ -320,7 +320,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		host := net_link_host(app)
 		v.name = host
 		v.title = fmt.tprintf("Open a link to %s?", host)
-		v.body = fmt.tprintf("%s is another computer. To open the link, Windows sends it your sign-in. Open the link only if you trust this computer.", host)
+		v.body = fmt.tprintf("%s is another computer. To open the link, Windows sends it your sign-in. Open the link only if you trust this computer. If you select Always open, Newtpad also shows pictures from %s with no question.", host, host)
 		set(&v, {"Open", fmt.tprintf("Always open from %s", host), "Cancel"}, {.Primary, .Other, .Cancel}, {'o', 'a', 'c'}, {true, true, false})
 		v.focus = 2
 	}
