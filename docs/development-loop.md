@@ -164,6 +164,15 @@ The syntax-highlighting fix applied this to a non-widget and it worked: `doc_row
 the extent decision once, and both the span builder and `doc_draw`'s state bootstrap ask it, rather
 than each deriving it and diverging.
 
+**Shape C — a path from the document's text is touched with no user action.** A document is
+attacker-controllable text. Every automatic reader (a decoration, an existence check, a preview
+image, anything a worker fetches) asks `plat.path_auto_readable` before it stats or opens a path
+it got from the text — never `path_is_local` alone, never nothing. The image worker shipped for
+24 releases with no guard while `link_stat` beside it had one, and `![x](\\host\share\x.png)`
+sent the user's NTLM credentials to `host` on preview (HANDOFF §6eu). When you add a reader, add
+it to that producer's caller list, and test it with a root that counts foreign keys instead of
+opening them, so a sabotage cannot reach the network.
+
 ---
 
 ## 5. Landing the work
