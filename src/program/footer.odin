@@ -332,6 +332,27 @@ FOOTER_MD_SEGS :: [3]string{"Write", "Split", "Read"}
 FOOTER_MD_MODES :: [3]Md_Mode{.Off, .Split, .Preview}
 FOOTER_TABLE_SEGS :: [2]string{"Text", "Table"}
 
+// WHICH TABS SHOW THE VIEW SWITCHES (owner decision D09, 2026-12-13, HANDOFF
+// §6ew; spec §13.1). Only a tab whose TYPE has the views: Write | Split | Read
+// on a type with a reader (Markdown, and HTML since v0.134.0), Text | Table on
+// delimited data (CSV, TSV, CSV with semicolons, PSV). An untitled or plain tab
+// shows neither -- on it the switches were of little use, and on an untitled tab
+// Text | Table dropped out below about 480 px.
+//
+// The COMMANDS are not gated here. doc_can_markdown and doc_can_table still let
+// an untitled buffer into any view (you do not know what it will become), so
+// Ctrl+M, Ctrl+T, the View menu and the palette work where they did. And a tab
+// that is IN a view keeps its switch whatever its type: an untitled tab put in
+// Split by Ctrl+M shows Write | Split | Read, so the way back is on screen.
+footer_offers_md_views :: proc(doc: ^Document) -> bool {
+	if !doc_can_markdown(doc) {return false}
+	return doc.md_mode != .Off || FILE_TYPES[doc_file_type(doc)].reader != .None
+}
+footer_offers_table :: proc(doc: ^Document) -> bool {
+	if !doc_can_table(doc) {return false}
+	return doc.table || FILE_TYPES[doc_file_type(doc)].delim != 0
+}
+
 // THE PRODUCER.
 @(optimization_mode = "favor_size")
 doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, winh: f32) -> (F: Footer) {
@@ -407,7 +428,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	if app != nil && app.settings.zoom_pct > 0 && app.settings.zoom_pct != ZOOM_DEFAULT {
 		add(&cells, &ins, text, {kind = .Zoom, label = fmt.tprintf("%d %%", app.settings.zoom_pct), role = .Text_Muted, cmd = .Zoom_Reset}, .Right, false, false)
 	}
-	if doc_can_markdown(doc) {
+	if footer_offers_md_views(doc) {
 		c := Footer_Cell{kind = .Md_View, role = .Text_Muted, nseg = 3}
 		segs, modes := FOOTER_MD_SEGS, FOOTER_MD_MODES
 		for k in 0 ..< 3 {
@@ -416,7 +437,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 		}
 		add(&cells, &ins, text, c, .Right, false, true)
 	}
-	if doc_can_table(doc) {
+	if footer_offers_table(doc) {
 		c := Footer_Cell{kind = .Table_View, role = .Text_Muted, nseg = 2, seg_on = 1 if doc.table else 0}
 		segs := FOOTER_TABLE_SEGS
 		c.segs[0], c.segs[1] = segs[0], segs[1]

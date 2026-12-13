@@ -52282,6 +52282,74 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 				}
 
+				// -- 10b. WHICH TABS SHOW THE VIEW SWITCHES (owner decision D09) -------
+				//
+				// Write | Split | Read only on a type with a reader (Markdown, HTML);
+				// Text | Table only on delimited data; an untitled or plain tab shows
+				// neither -- while the commands still reach every one of them, and a
+				// tab already IN a view keeps the switch that leads back out.
+				{
+					D09_Case :: struct {
+						name, path, body: string,
+						md, tbl:          bool,
+					}
+					cases := []D09_Case {
+						{"an empty untitled tab", "", "", false, false},
+						{"an untitled tab with text", "", "alpha, beta\ngamma, delta\n", false, false},
+						{"a .txt", "notes.txt", "Some prose.\n", false, false},
+						{"a .log", "server.log", "INFO start\nERROR boom\n", false, false},
+						{"a .md", "notes.md", "# Title\n\nSome *text*.\n", true, false},
+						{"an .html", "page.html", "<!doctype html><title>T</title><p>Hi</p>\n", true, false},
+						{"a .csv", "data.csv", "a,b\n1,2\n", false, true},
+						{"a .tsv", "data.tsv", "a\tb\n1\t2\n", false, true},
+					}
+					wrong := 0
+					for c in cases {
+						b := transmute([]u8)strings.clone(c.body)
+						d := doc_from_content(b, c.path, .UTF8)
+						defer doc_close(&d)
+						a.footer.over = true
+						F := doc_footer_layout(&a, &d, &mt, W, H)
+						a.footer.over = false
+						md, tbl := footer_cell_of(&F, .Md_View) != nil, footer_cell_of(&F, .Table_View) != nil
+						ok := md == c.md && tbl == c.tbl
+						if !ok {wrong += 1}
+						sb_chk(&bad, ok, fmt.tprintf("D09: %s shows Write | Split | Read %v, Text | Table %v (want %v, %v)", c.name, md, tbl, c.md, c.tbl))
+						if c.path == "" {
+							// The commands are not gated by the footer: an untitled tab
+							// still enters both views by Ctrl+M / Ctrl+T, the View menu
+							// and the palette (they all ask these two).
+							sb_chk(&bad, doc_can_markdown(&d) && doc_can_table(&d), fmt.tprintf("D09: %s still enters both views by the keys and menus", c.name))
+						}
+					}
+					// Set File Type to Markdown on an untitled tab: the switch appears.
+					{
+						d := doc_from_content(transmute([]u8)strings.clone("# Draft\n"), "", .UTF8)
+						defer doc_close(&d)
+						doc_type_set(&d, .Markdown, .User)
+						F := doc_footer_layout(&a, &d, &mt, W, H)
+						sb_chk(&bad, footer_cell_of(&F, .Md_View) != nil && footer_cell_of(&F, .Table_View) == nil, "D09: an untitled tab set to Markdown shows Write | Split | Read, and no Text | Table")
+						doc_type_set(&d, .Csv, .User)
+						F = doc_footer_layout(&a, &d, &mt, W, H)
+						sb_chk(&bad, footer_cell_of(&F, .Md_View) == nil && footer_cell_of(&F, .Table_View) != nil, "D09: ...and set to CSV, Text | Table and no Write | Split | Read")
+					}
+					// An untitled tab put in a view by the keys keeps the switch back.
+					{
+						d := doc_from_content(transmute([]u8)strings.clone("text\n"), "", .UTF8)
+						defer doc_close(&d)
+						d.md_mode = .Split
+						F := doc_footer_layout(&a, &d, &mt, W, H)
+						sw := footer_cell_of(&F, .Md_View)
+						sb_chk(&bad, sw != nil && sw.segs[sw.seg_on] == "Split", "D09: an untitled tab in Split (Ctrl+M) shows Write | Split | Read, on Split")
+						d.md_mode = .Off
+						d.table = true
+						F = doc_footer_layout(&a, &d, &mt, W, H)
+						tw := footer_cell_of(&F, .Table_View)
+						sb_chk(&bad, tw != nil && tw.seg_on == 1, "D09: an untitled tab in Table (Ctrl+T) shows Text | Table, on Table")
+						d.table = false
+					}
+				}
+
 				// -- 11. the type cell names the file TYPE, and a longer name moves only
 				// what sits LEFT of it (position, right of it, keeps its box) ------------
 				{
