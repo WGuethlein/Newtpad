@@ -236,6 +236,11 @@ code); plugins post-V1 (narrow C-ABI). Refuted claims recorded in `research/`.
 on 2026-07-19). The list is kept because the reasoning is still the best statement of *why* these
 were the priorities. Read P2 as the live list, with these amendments:
 
+- **Ctrl+click on a UNC link sends the user's NTLM credentials to that host (§6eu, open).**
+  Automatic reads of document paths are closed (`plat.path_auto_readable`); the click path
+  (`link_bare_reveal_target` -> Explorer) is not. Also open from §6eu: a local reparse point to a
+  share, and the per-process drive-type cache.
+
 - ~~**60 of 86 headless mode entry points print `FAIL` with no `os.exit` on any path.**~~ **DONE
   2026-08-02 (§6bv), and the pass was smaller than this entry made it sound.** The scan was right
   about the count and wrong about the shape: **396 of the 403 `FAIL` lines were correctness
@@ -15325,6 +15330,94 @@ The mode takes ~26 s (was ~23 s).
 - **`%TEMP%\newtpad-diskmerge` is one fixed directory.** Two `diskmergetest` runs at the same
   time (two agents, two sweeps) use the same files. It was not the cause here (one run at a time
   reproduced it), but it will be one day. The same is probably true of other modes.
+
+## 6eu. A previewed note could send the user's NTLM credentials: image paths had no guard (2026-12-12, v0.133.0, branch `fix/image-path-local`)
+
+A design review read it from the code; this entry confirms it and closes it. **Exposed since
+v0.109.0** (`b1b5098`, §6dv, the first local images in the preview) through v0.132.0.
+
+### What was exposed
+
+`md_embed_layout` gave any `![alt](path)` target that `link_target_path` accepted to
+`md_img_request`, and the image worker called `plat.file_stamp` and `plat.file_read_all` on it.
+`link_target_path` takes any `\\...` as absolute. So, with no click:
+
+- `![x](\\host\share\x.png)` (and `\\?\UNC\host\...`, and `\\host\pipe\x`) in a note opened in
+  Read or Split made the worker open a UNC path: an SMB session to `host`. Windows answers the
+  server's challenge with the user's NTLM credentials, which an attacker's server can keep and
+  crack or relay. A downloaded README is enough.
+- A relative image in a note opened from a share or a mapped network drive was read from there,
+  and a dropped share holds the ONE image worker for the redirector timeout (over 100 s for a
+  stat, measured on this machine, `path_is_local`'s header) per image. No image in any tab loads
+  while it waits.
+- `\\.\pipe\name`, `\\.\C:\...`, `\\?\GLOBALROOT\...` and DOS device names (`C:\x\COM1`) went to
+  the read too.
+
+**The "worker blocks forever on a pipe" part of the claim is not what happens here.** A probe
+(scratch program, a local pipe it created) showed `GetFileAttributesExW` on `\\.\pipe\x`
+succeeds with size 0 and takes the pipe's only instance; `file_read_all` returns at size 0 and
+never calls `ReadFile`. So a local pipe gets a connection it did not ask for, and the worker goes
+on. The real long block is the remote case above.
+
+Everything else that touches a path from document text without a user action already had a
+guard: link decoration (`links_layout` -> `link_gate` -> `link_resolve` -> `link_stat`),
+wikilinks and note/image embeds (`md_wiki_abs` -> `link_resolve`), the preview's link hits
+(`link_gate_visible`). Footnotes touch no path. `file://` and `smb://` images are "remote"
+(`md_url_external`) and never fetched. A forward-slash target (`//host/share/x.png`) is not
+absolute to `link_target_path`, so it is anchored under the note's own folder: local. Nothing in
+the preview decodes `%XX`, so a percent-encoded `\\` is a literal local file name.
+
+### The fix
+
+- **`plat.path_auto_readable`** (`src/platform/file.odin`) is the one producer of "may a path
+  from the text be touched without a user action". It refuses UNC in every spelling, the whole
+  `\\.\` namespace, `\\?\` followed by anything but `X:\`, a DOS device name in any component,
+  and every letter `path_is_local` refuses (network, unmapped, unknown, optical). Pure apart from
+  `path_is_local`'s cached `GetDriveTypeW`.
+- **`md_img_request`** (`markdown_images.odin`) is the door to the worker. A refused path is an
+  entry in the `Missing` state at once and no job is queued, so the block shows the same
+  "could not be found" notice as an absent file. No new UI.
+- **`link_stat`** (`links.odin`) asks the same producer instead of `path_is_local`. It now also
+  refuses `\\.\C:\...` and device names, which it used to stat.
+- **What a mapped network drive does:** `GetDriveTypeW` says `DRIVE_REMOTE`, `path_is_local`
+  refuses it, so its images are "could not be found" and its links are plain text, as links
+  already were. The session to that server already exists, so this is about the block, not about
+  credentials. **This is a visible cost:** a note kept on a share or a mapped drive no longer
+  shows its images in the preview.
+
+### Tests (`mdimagetest`)
+
+The worker has a test-only root (`md_img_test_root`): while it is set, a key outside the test's
+folder that reaches the read is counted in `md_img_test_foreign` and NOT opened. So the seam is
+asserted with no network traffic even when the door is sabotaged. 20 rows of the producer, five
+document sources through layout to the worker (nothing queued, nothing reached the read, entry
+`Missing`, the notice), a relative image under a share note, a local control that is still
+decoded, and a `\\.\` link refused by `link_stat` with zero stats (`link_stat_count`).
+
+Sabotages, each built and run (build exit 0, exe time moved), then restored:
+
+- Door removed (`if false && ...` in `md_img_request`): 6 failures, first
+  `FAIL ![x](\\host\share\x.png): nothing queued (true), nothing reached the read (1)`.
+- `\\.\` refusal removed in the producer: 3 failures, first
+  `FAIL path_auto_readable("\\\\.\\C:\\...\\ok.png") = true (want false)`.
+- DOS device check removed: 6 failures, first
+  `FAIL path_auto_readable("C:\\...\\COM1") = true (want false)`.
+- `link_stat` back on `path_is_local`: 1 failure,
+  `FAIL a \\.\ link is refused without a stat (true, 1 stats)`.
+
+### Still open
+
+- **Ctrl+click on a UNC link still sends the credentials.** `link_bare_reveal_target` hands a
+  non-local path to `explorer.exe /select`, and Explorer opens the session. It is a user action
+  and out of this fix's scope, but a click on a link in an untrusted file is how this attack is
+  usually delivered. Decide: confirm first, or refuse UNC hosts that are not already connected.
+- **A reparse point on a local drive that points at a share** (a directory symlink or junction)
+  still reaches SMB: the producer judges the path's text, not where it leads (same limit as
+  `path_is_local`).
+- **The drive-type cache is per process.** A letter seen as fixed and later `net use`d stays
+  "local" until restart. `drive_is_fixed_live` exists if this matters.
+- **Recent Files** stats each recorded path on the UI thread (`palette_open_recent`). Those are
+  paths the user opened, not document text, but a dropped share there can still freeze a frame.
 
 ## 7. Build environment (Windows, this machine)
 
