@@ -9953,13 +9953,32 @@ when NEWTPAD_TESTS {
 	// writer THREAD appends CRLF lines to the file through its own handle, a few
 	// at a time, the whole time; the main thread polls the stamp the watcher's way
 	// and, when it moved, runs doc_take_disk_change (settle, detach, merge) --
-	// faster than the product's 1 s poll, so a run covers ~100 growths. Every
-	// growth must be an absorb, never a reload (doc_reload_count), and when the
-	// writer stops, the buffer must be the file byte for byte. With `poke` set,
-	// one byte at 1 MB is changed in place partway through (same ID, same size --
-	// only the stride hashes can see it), while the appends go on: that must be
-	// EXACTLY one reload -- the sweep reaches the changed stride within `step`
-	// growths -- and the buffer must still end equal to the file.
+	// faster than the product's 1 s poll. Every growth must be an absorb, never a
+	// reload (doc_reload_count), and when the writer stops, the buffer must be the
+	// file byte for byte. With `poke` set, one byte at 1 MB is changed in place
+	// partway through (same ID, same size -- only the stride hashes can see it),
+	// while the appends go on: that must be EXACTLY one reload, made by the first
+	// sweep after the change whose share holds that stride (verify_sweep_hits
+	// names it; no later than `step` sweeps on), and the buffer must still end
+	// equal to the file.
+	//
+	// THE LOOP ENDS ON WHAT IT HAS SEEN, NOT ON A CLOCK (HANDOFF 6et). It used to
+	// run 1.5 s whatever happened in them, and the poked run needs 16 growths:
+	// ten before the change, then the sweep's share reaches stride 16 on the
+	// sixth. Each growth costs one open of the file after another program wrote
+	// it, which is the virus scanner's time, not ours: ~52 ms at 20 MB with the
+	// exe on C:, ~95 ms with the same exe on E: (measured in file_reader_open's
+	// CreateFileW, nothing of ours on either side of it). So a run got 23-25
+	// growths from C: and 14-16 from a worktree on E:, and at 14 the sweep had
+	// not come round yet ("exactly one reload (0)"), or came round on the last
+	// growth and the loop ended with the reload's index still hashing, which a
+	// growth waits for ("first difference at <end of file>"). Now: the plain run
+	// goes on until `secs` have passed AND two growths were merged; the poked run
+	// until the change was caught and two more growths were absorbed after the
+	// reload, or until the sweep that must catch it has gone by without one.
+	// DM_TAIL_CAP_S only ends a run that makes no progress, and that is a
+	// failure. `drag_ms` holds every growth back by that much: the slow machine,
+	// on any machine (the old loop fails under it every time).
 	@(private = "file")
 	Dm_Writer :: struct {
 		path:  string,
@@ -10042,8 +10061,11 @@ when NEWTPAD_TESTS {
 	}
 
 	@(private = "file")
-	dm_tail_loop_part :: proc(bad: ^int, mb: int, poke: bool, secs: f64) {
-		fmt.printfln("-- tail loop, mapped, %d MB, CRLF, a writer appending throughout%s --", mb, ", one byte changed at 1 MB partway" if poke else "")
+	DM_TAIL_CAP_S :: 120.0
+
+	@(private = "file")
+	dm_tail_loop_part :: proc(bad: ^int, mb: int, poke: bool, secs: f64, drag_ms := 0) {
+		fmt.printfln("-- tail loop, mapped, %d MB, CRLF, a writer appending throughout%s%s --", mb, ", one byte changed at 1 MB partway" if poke else "", fmt.tprintf(", every growth held back %d ms", drag_ms) if drag_ms > 0 else "")
 		path := strings.clone(dm_path(fmt.tprintf("tail-loop-%d%s.log", mb, "-poke" if poke else "")))
 		defer {_ = os.remove(path);delete(path)}
 		if !dm_write_crlf_fixture(path, mb) {
@@ -10062,38 +10084,70 @@ when NEWTPAD_TESTS {
 		th := thread.create_and_start_with_data(&w, dm_writer_run)
 		reloads0 := doc_reload_count
 		growths, poked_at := 0, -1
+		// The poked stride, and the sweeps (doc.verify_sweep, the number
+		// verify_against_hashes rotates by): the last one before the change, the
+		// one that must catch it, and the one whose merge reloaded.
+		POKE_AT :: 1 << 20
+		poke_k := POKE_AT / base.SRC_BLOCK
+		n_strides := base.stride_count(d.pt.src.len)
+		poke_sweep, want_sweep, caught_sweep := -1, -1, -1
+		sweep_now, after_reload := 0, 0
 		costs := make([dynamic]f64)
 		defer delete(costs)
 		first_ms := 0.0
 		t: plat.Text
 		t0 := time.tick_now()
-		for time.duration_seconds(time.tick_since(t0)) < secs {
+		for {
+			el := time.duration_seconds(time.tick_since(t0))
+			if el >= DM_TAIL_CAP_S {break}
+			if poke {
+				if caught_sweep >= 0 && after_reload >= 2 {break}
+				// Not caught by the sweep that had to: stop, the checks below say so.
+				if caught_sweep < 0 && want_sweep >= 0 && sweep_now >= want_sweep {break}
+			} else if el >= secs && growths >= 2 {
+				break
+			}
 			time.sleep(time.Millisecond)
 			if poke && poked_at < 0 && growths >= 10 {
 				// One byte, in place, through its own handle: same ID, same size.
 				if f, err := os.open(path, os.O_WRONLY); err == nil {
-					os.write_at(f, transmute([]u8)string("#"), 1 << 20)
+					os.write_at(f, transmute([]u8)string("#"), POKE_AT)
 					os.close(f)
 					poked_at = growths
+					poke_sweep = d.verify_sweep
+					want_sweep = poke_sweep + 1
+					for !verify_sweep_hits(n_strides, want_sweep, poke_k) {want_sweep += 1}
 				}
 			}
 			now, changed := watch_poll(d.path, d.disk_stamp)
 			if !changed {continue}
-			before := d.pt.length
+			before, rl, sw := d.pt.length, doc_reload_count, d.verify_sweep + 1
 			c0 := time.tick_now()
 			doc_take_disk_change(&d, now, &t)
 			ms := time.duration_milliseconds(time.tick_since(c0))
+			if doc_reload_count != rl {
+				// A reload: a new Document, whose own sweep count starts again.
+				if caught_sweep < 0 {caught_sweep = sw}
+			} else {
+				sweep_now = d.verify_sweep
+			}
 			if d.pt.length == before {continue}
 			growths += 1
+			if caught_sweep >= 0 && doc_reload_count == rl {after_reload += 1}
 			// The first growth detaches the mapping (a copy of the whole file,
 			// v0.104.0's cost, not this check's); the rest are the steady state.
 			if growths == 1 {first_ms = ms} else {append(&costs, ms)}
 			free_all(context.temp_allocator)
+			if drag_ms > 0 {time.sleep(time.Duration(drag_ms) * time.Millisecond)}
 		}
+		loop_s := time.duration_seconds(time.tick_since(t0))
 		intrinsics.atomic_store(&w.stop, true)
 		thread.join(th)
 		thread.destroy(th)
 		// The writer has stopped: merge what is left, then the buffer is the file.
+		// (After a reload the index runs again and a growth waits for its hash
+		// pass, doc_hashes_pending; the poked loop ended only once growths were
+		// absorbed again, so that pass is done.)
 		for _ in 0 ..< 20 {
 			now, changed := watch_poll(d.path, d.disk_stamp)
 			if !changed {break}
@@ -10102,10 +10156,13 @@ when NEWTPAD_TESTS {
 		reloads := doc_reload_count - reloads0
 		slice.sort(costs[:])
 		p50 := costs[len(costs) / 2] if len(costs) > 0 else 0
-		fmt.printfln("  loop: %d growths, %d lines appended; merge p50 %.2f ms with the open; the first (the detach) %.1f ms", growths, w.lines, p50, first_ms)
+		fmt.printfln("  loop: %d growths in %.1f s, %d lines appended; merge p50 %.2f ms with the open; the first (the detach) %.1f ms", growths, loop_s, w.lines, p50, first_ms)
 		same, at := dm_buffer_is_file(&d, path)
 		if poke {
-			dm_chk(bad, poked_at >= 0 && reloads == 1, fmt.tprintf("the byte changed at 1 MB after growth %d is caught by the sweep: exactly one reload (%d)", poked_at, reloads))
+			step := (n_strides + VERIFY_HASH_SAMPLES - 1) / VERIFY_HASH_SAMPLES
+			dm_chk(bad, poked_at >= 0 && n_strides > VERIFY_HASH_SAMPLES && want_sweep - poke_sweep <= step, fmt.tprintf("precondition: the byte at 1 MB (stride %d of %d) was changed after growth %d, sweep %d, and a sweep is not every stride (step %d)", poke_k, n_strides, poked_at, poke_sweep, step))
+			dm_chk(bad, poked_at >= 0 && caught_sweep == want_sweep && reloads == 1, fmt.tprintf("...and is caught by the first sweep that holds its stride, sweep %d (%d): exactly one reload (%d)", want_sweep, caught_sweep, reloads))
+			dm_chk(bad, after_reload >= 2, fmt.tprintf("...and the tail goes on after the reload: growths absorbed again (%d)", after_reload))
 		} else {
 			// Few at 200 MB: the first open after each write costs ~2 ms/MB here
 			// (below), so a 2 s run gets 3-6 growths there and ~30-50 at 20 MB;
@@ -10300,6 +10357,8 @@ when NEWTPAD_TESTS {
 			for mb in sizes {dm_tail_loop_part(&bad, mb, false, max(1.5, f64(mb) / 100));free_all(context.temp_allocator)}
 		}
 		dm_tail_loop_part(&bad, 20, true, 1.5);free_all(context.temp_allocator)
+		// The same, slow: the count of growths a run gets must not decide it.
+		dm_tail_loop_part(&bad, 20, true, 1.5, 60);free_all(context.temp_allocator)
 		dm_tail_refresh_part(&bad);free_all(context.temp_allocator)
 		dm_save_abort_part(&bad);free_all(context.temp_allocator)
 		dm_backup_keep_part(&bad);free_all(context.temp_allocator)
