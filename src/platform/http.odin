@@ -553,7 +553,14 @@ hop_at :: proc(r: Http_Request, port: u16, secure, check: bool, allocator: runti
 			return
 		}
 	}
-	if sent == win.FALSE || WinHttpReceiveResponse(req, nil) == win.FALSE {
+	recv_ok := sent != win.FALSE && WinHttpReceiveResponse(req, nil) != win.FALSE
+	if check && peer.inward {
+		// A connection WinHTTP made again while receiving (it may retry a
+		// dropped one): the callback refused that one too.
+		h.peer_ok = false
+		return
+	}
+	if !recv_ok {
 		h.res = http_result_for_error(err if sent == win.FALSE else u32(win.GetLastError()))
 		return
 	}
