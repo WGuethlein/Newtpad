@@ -359,6 +359,7 @@ skip_ws :: proc(r: ^Html_In) -> int {
 
 // Parse attributes up to and including `>`. Stores only the Html_Attr set, the
 // first of each, capped. False when the file ends inside the tag.
+@(private = "file")
 @(optimization_mode = "favor_size")
 read_attrs :: proc(t: ^Html_Tokenizer, store: bool) -> bool {
 	r := &t.inp

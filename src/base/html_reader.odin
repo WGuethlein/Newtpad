@@ -1881,6 +1881,7 @@ res_add :: proc(c: ^Html_Conv, kind: Html_Res_Kind, url, host, alt: string, w, h
 }
 
 // An href: a resource index, -2 for a `#id` fragment (in c.inl.frag), or -1.
+@(private = "file")
 @(optimization_mode = "favor_size")
 link_target :: proc(c: ^Html_Conv, raw: string) -> (idx: i32, frag: string) {
 	raw := trim_ws(raw)
@@ -1939,6 +1940,7 @@ has_scheme :: proc(d: string) -> bool {
 
 // An image source: always a resource (so the placeholder can say why), unless
 // the caps are hit.
+@(private = "file")
 @(optimization_mode = "favor_size")
 image_res :: proc(c: ^Html_Conv, raw, alt: string, w, h: int) -> i32 {
 	raw := trim_ws(raw)
