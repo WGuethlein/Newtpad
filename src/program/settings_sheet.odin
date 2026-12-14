@@ -100,6 +100,8 @@ Sheet_Ctl :: enum u8 {
 	Trusted_Remove_15,
 	// About
 	Check_Updates,
+	Update_Auto,
+	Install_Here,
 	About_Logs,
 	// The Font screen
 	Font_Search,
@@ -360,14 +362,18 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		}
 	case .About:
 		sm_row(m, "Newtpad " + NEWTPAD_VERSION, fmt.tprintf("A fast text editor for Windows. Built %s.", build_date()))
-		note := "Newtpad asks GitHub if there is a newer version."
-		if update_running(&app.update) {
-			note = "Checking…"
-		} else if st.update_len > 0 {
-			note = string(st.update_note[:st.update_len])
-		}
+		// The Updates row says where the updater is (update_about): checking,
+		// available, downloading, installed and waiting for a restart.
+		note, label, _ := update_about(app)
 		sm_row(m, "Updates", note)
-		sm_part(m, .Check_Updates, {kind = .Primary, labels = one("Check for updates")})
+		sm_part(m, .Check_Updates, {kind = .Primary, labels = one(label)})
+		sm_row(m, "Check at start", "Once a day, when Newtpad starts. Only the version number is asked for. Nothing about you or your files is sent.")
+		sm_part(m, .Update_Auto, {kind = .Switch, on = s.update_auto})
+		// Only on a copy that is not the installed one (a portable copy, a download).
+		if install_offerable() {
+			sm_row(m, "Install", "Adds Newtpad to the Start menu and to Open with. Your settings stay where they are.")
+			sm_part(m, .Install_Here, {kind = .Button, labels = one("Install Newtpad on this PC")})
+		}
 		sm_row(m, "Licence", "Sustainable Use License 1.0. Copyright 2026 Wyatt Guethlein.")
 		sm_row(m, "Logs", "What Newtpad wrote about problems it found.")
 		sm_part(m, .About_Logs, {kind = .Link, labels = one("Open logs folder")})
@@ -533,6 +539,8 @@ sheet_toggle :: proc(app: ^App, ctl: Sheet_Ctl) {
 	#partial switch ctl {
 	case .Restore_Session:
 		s.restore_session = !s.restore_session
+	case .Update_Auto:
+		s.update_auto = !s.update_auto
 	case .Remember_Views:
 		s.remember_views = !s.remember_views
 	case .Wrap_Default:
@@ -647,8 +655,12 @@ sheet_button :: proc(app: ^App, ctl: Sheet_Ctl) -> Command_Id {
 	case .Folder_Languages:
 		return .Open_Languages_Folder
 	case .Check_Updates:
-		app.sheet.update_len = 0
-		return .Check_For_Updates
+		// One button, three verbs: check, update, restart (update_about).
+		_, _, cmd := update_about(app)
+		if cmd == .Check_For_Updates {app.sheet.update_len = 0}
+		return cmd
+	case .Install_Here:
+		return .Install_Newtpad
 	case .Font_Options:
 		app.sheet.font = true
 		app.sheet.scroll = 0
@@ -975,9 +987,9 @@ sheet_char :: proc(app: ^App, r: rune) -> Command_Id {
 	if r != ' ' {return .None}
 	st.kbd, st.ptr_moved = true, false
 	#partial switch st.focus {
-	case .Restore_Session, .Remember_Views, .Wrap_Default, .Gutter, .Caret_Blink, .Current_Line:
+	case .Restore_Session, .Remember_Views, .Wrap_Default, .Gutter, .Caret_Blink, .Current_Line, .Update_Auto:
 		sheet_toggle(app, st.focus)
-	case .Theme_File, .Keys_File, .Rules_File, .Settings_File, .Folder_Themes, .Folder_Logs, .Folder_Languages, .Check_Updates, .About_Logs, .Font_Options, .Close, .Crumb:
+	case .Theme_File, .Keys_File, .Rules_File, .Settings_File, .Folder_Themes, .Folder_Logs, .Folder_Languages, .Check_Updates, .Install_Here, .About_Logs, .Font_Options, .Close, .Crumb:
 		return sheet_button(app, st.focus)
 	}
 	return .None

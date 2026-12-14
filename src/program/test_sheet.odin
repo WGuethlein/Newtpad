@@ -60,6 +60,7 @@ when NEWTPAD_TESTS {
 		{"link_style", .Links},
 		{"font_style", .Font_Style},
 		{"font_size", .Font_Size},
+		{"update_auto", .Update_Auto},
 	}
 	// Keys with no control, and why (settings.md lists them too).
 	@(private = "file")
