@@ -113,12 +113,12 @@ MD-12.
 | MD-06 | MEDIUM | VERIFIED | Any fence line closes any open fence: no char or length match, and an info string is allowed. A `~~~` or ```` ```` ```` fence that shows ``` breaks. |
 | MD-07 | MEDIUM | VERIFIED, REGISTERED | Any line with two or more `\|` is a table row: prose, and inline code containing pipes (`` `a \| b \| c` ``). |
 | MD-08 | LOW | VERIFIED, REGISTERED (part) | Link destination parsing: stops at the first `)` (registered); the `"title"` is kept as part of the URL (new). |
-| MD-09 | LOW | VERIFIED | Fence-language aliases are stale or missing. `js`/`ts` use the C lexer although JS and TS lexers exist; `rust`, `golang`, `cmd`, `htm` and `python` get no colouring. |
+| MD-09 | LOW | VERIFIED | Fence-language aliases are stale or missing. `js`/`ts` use the C lexer although JS and TS lexers exist; `rust`, `golang`, `cmd`, `htm` and `python` get no coloring. |
 | MD-10 | LOW | VERIFIED | Unclosed `` ` ``, `*` and `~~` style the rest of the line. `*` has no flanking test (`2 * 3 = 6 and 4 * 5` turns italic). Double-backtick spans are broken. |
 | MD-11 | LOW | VERIFIED (code) | A preview selection is never adjusted or cleared on edit. In Split, typing leaves byte-keyed endpoints stale; the block-start comment claims otherwise. |
 | MD-12 | LOW | VERIFIED, REGISTERED (part) | Copy format: tab per span, not per column (registered); the separator row adds an empty line; front matter is dropped; task state is lost. |
 | MD-13 | LOW | VERIFIED | `%%comment%%` and `<!-- -->` render visibly and are copied. Obsidian hides both. |
-| MD-14 | LOW | VERIFIED | `![alt](src)` renders as a literal `!` followed by a link labelled `alt`. |
+| MD-14 | LOW | VERIFIED | `![alt](src)` renders as a literal `!` followed by a link labeled `alt`. |
 | MD-15 | LOW | VERIFIED, REGISTERED | Escaped `\|` inside a table cell splits the cell. |
 
 ## Finding details
@@ -237,7 +237,7 @@ prose) until the next fence line. The same happens when ` ``` ` sits inside a `~
   length must join the key.
 
 **Test.** Add the fixture above to mdfencetest and assert the inner lines are `.Fence_Body`.
-`base/lex_markdown` (the editor colouring) was not checked for the same flaw; slice 05 owns it.
+`base/lex_markdown` (the editor coloring) was not checked for the same flaw; slice 05 owns it.
 
 ### MD-07: two pipes make a table row (MEDIUM, VERIFIED, REGISTERED)
 **Where.** `md_is_table_row` (`:684-686`) is just `count("|") >= 2`. It needs no delimiter row and is
@@ -268,10 +268,10 @@ blocks Obsidian parity. GFM requires a header row followed by a delimiter row.
   tried as `.rust` and finds nothing. The same goes for `golang`, `cmd`, `htm`, `jsonc`, `jsx` and
   `tsx`. Python has no lexer at all.
 
-**Colouring today.** Fences are coloured for c, h, cpp/c++, hpp, cs/csharp/c#, java, go, rs, odin,
+**Coloring today.** Fences are colored for c, h, cpp/c++, hpp, cs/csharp/c#, java, go, rs, odin,
 css, sql, json, xml, html, md/markdown, yaml/yml, ini, cfg, conf, env, toml, gitignore,
-sh/shell/bash/zsh/console, bat, ps1/powershell/pwsh/posh, log, csv and tsv. js/ts are coloured, but
-with the C lexer. Everything else is mono and uncoloured.
+sh/shell/bash/zsh/console, bat, ps1/powershell/pwsh/posh, log, csv and tsv. js/ts are colored, but
+with the C lexer. Everything else is mono and uncolored.
 
 **Fix.** Add aliases `js→js`, `ts→ts`, `rust→rs`, `golang→go`, `cmd→bat`, `htm→html`.
 
@@ -282,7 +282,7 @@ with the C lexer. Everything else is mono and uncoloured.
 
 - an unclosed `` ` `` makes the rest of the line code;
 - an unclosed `~~` strikes the rest of the line;
-- `*` has no flanking test, so `2 * 3 = 6 and 4 * 5 = 20` italicises ` 3 = 6 and 4 `;
+- `*` has no flanking test, so `2 * 3 = 6 and 4 * 5 = 20` italicizes ` 3 = 6 and 4 `;
 - a double-backtick span `` ``a`b`` `` breaks.
 
 The `_` variant is documented as a known limitation (`:146-153`); `*`, `~~` and `` ` `` are not.
@@ -329,7 +329,7 @@ The tab-per-span problem (prior audit 04, HIGH) is still present at `:5328`.
 ### MD-13 / MD-14 / MD-15
 - **MD-13.** `%%…%%` and `<!-- … -->` show as text. Obsidian's comment syntax exists so that content
   is hidden from the reading view, and this preview displays it and copies it.
-- **MD-14.** An image renders as `!` followed by a link run labelled with the alt text (probe).
+- **MD-14.** An image renders as `!` followed by a link run labeled with the alt text (probe).
 - **MD-15.** `| a \| b | c |` produces the cells `a \`, `b`, `c` (`md_split_cells` `:691-698`
   splits before escapes are processed). This is registered as prior audit 04 HIGH.
 
@@ -361,7 +361,7 @@ Status values: **ok** = correct, **approx** = approximate, **raw** = the source 
 | GFM tables + alignment | approx | `md_cell_align` `:702`. False positives (MD-07), escaped pipe (MD-15). |
 | Thematic break (`---` `***` `* * *`) | ok | `md_is_rule` `:6486` |
 | Fenced code (``` and ~~~) | approx | Close matching is wrong (MD-06). |
-| Code-fence syntax colouring | approx | Colouring for ~30 tags through `md_fence_lexer`. js/ts use the C lexer; rust, golang, python, etc. get none (MD-09). |
+| Code-fence syntax coloring | approx | Coloring for ~30 tags through `md_fence_lexer`. js/ts use the C lexer; rust, golang, python, etc. get none (MD-09). |
 | Indented code (4 spaces) | wrong | Rendered as a paragraph (probe). |
 | Front matter (YAML) | approx | A card, delimiters drawn as text (by design). Not copied. |
 | Callouts `> [!note]` | raw | A plain quote with the literal `[!note] Title` |
@@ -371,7 +371,7 @@ Status values: **ok** = correct, **approx** = approximate, **raw** = the source 
 | Footnotes `[^1]` | raw | Listed as a §9.2 gap |
 | `%%comments%%` | raw (visible) | MD-13 |
 | Math `$…$`, `$$…$$` | raw | |
-| Mermaid | approx | A mono, uncoloured code block, not a diagram |
+| Mermaid | approx | A mono, uncolored code block, not a diagram |
 | Definition lists | n/a | Obsidian does not render them either. |
 
 ## General hunt: areas checked and clean, briefly

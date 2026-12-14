@@ -41,7 +41,7 @@ CommonMark's paragraph model, in the preview only. Wyatt's decisions, 2026-08-01
    block — inheriting its indent and marker — rather than becoming a stray un-indented paragraph.
 3. **Setext headings.** `Text` over `===` is an H1, over `---` is an H2.
 
-Hard breaks are honoured: a line ending in two or more spaces, or in a backslash, keeps its break.
+Hard breaks are honored: a line ending in two or more spaces, or in a backslash, keeps its break.
 That is not a decision, it is a consequence — see §4.3.
 
 **Out of scope, deliberately:** everything else CommonMark specifies. This is a fix to the paragraph
@@ -88,7 +88,7 @@ that property, and unlike front matter it occurs in every document.
 **This is CLAUDE.md's one-layout rule applied to a block instead of a widget**, and the fix is the one
 this file already uses for the same problem: `md_table_bounds` (markdown.odin:664).
 
-`md_para_bounds(doc, p) -> (start, end, capped, ok)` is modelled directly on it, including its three
+`md_para_bounds(doc, p) -> (start, end, capped, ok)` is modeled directly on it, including its three
 documented traps, each of which shipped once:
 
 - **Both bounds measured from the entry point `p`, never from the moving `start`.** `start - q` is
@@ -107,7 +107,7 @@ can land mid-line — so `pt_line_start_cap`'s `exact` flag seeds the truncation
 `start = p` being trusted.
 
 **Budget.** `MD_PARA_BUDGET :: 256 * 1024` with `#assert(MD_PARA_BUDGET > RENDER_LINE_CAP)`, plus
-`MD_PARA_MAX_LINES` as the row-count analogue, mirroring `MD_TABLE_BUDGET`/`MD_TABLE_MAX_ROWS`
+`MD_PARA_MAX_LINES` as the row-count analog, mirroring `MD_TABLE_BUDGET`/`MD_TABLE_MAX_ROWS`
 exactly. Both get the **runtime-copy pattern** (`md_para_budget := MD_PARA_BUDGET`,
 markdown.odin:576) so a test can lower them and drive the truncation path on a small fixture instead
 of building a 256 KB one. That pattern exists because two Criticals once hid behind a test that
@@ -133,7 +133,7 @@ is CommonMark's rule and it falls out of reusing the classifier rather than need
 ### 4.3 Hard breaks
 
 A line ending in two or more spaces, or in a backslash, ends with a hard break. Since we now join, not
-honouring these would *destroy* breaks the author asked for — so this is required by the join, not an
+honoring these would *destroy* breaks the author asked for — so this is required by the join, not an
 extra feature. The joined string gets `\n` at that point instead of a space, and the shaper does the
 rest (shape.odin:287). The trailing spaces or backslash are stripped from the emitted text.
 

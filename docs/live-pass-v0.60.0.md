@@ -39,12 +39,12 @@ both the draw and the click hit-test add, so this is the seam sixteen bugs have 
 
 ## 2. ⚠ Wrapped text now stops at 100 columns (v0.57.0)
 
-`Alt+Z`, on a **maximised** window. Not a setting.
+`Alt+Z`, on a **maximized** window. Not a setting.
 
 - [ ] Wrapped lines stop at ~100 characters instead of running the full window width
-- [ ] Text stays **left-aligned** — it should get shorter, not centred
+- [ ] Text stays **left-aligned** — it should get shorter, not centered
 - [ ] **Does it look right, or does it look broken?** A big empty right half on a wide monitor is the
-      risk here, and it is a judgement call I cannot make from source
+      risk here, and it is a judgment call I cannot make from source
 - [ ] Unwrapped (`Alt+Z` off) horizontal scrolling still uses the **full** window width
 - [ ] Wrap + line numbers together: the cap and the gutter do not fight
 
@@ -52,11 +52,11 @@ both the draw and the click hit-test add, so this is the seam sixteen bugs have 
 
 Open a `.md` in the **normal editor view** (not Ctrl+M preview).
 
-- [ ] `#`/`##` on headings draw **muted**, the heading text keeps its colour
+- [ ] `#`/`##` on headings draw **muted**, the heading text keeps its color
 - [ ] `**bold**` and `_italic_` — the marks are muted, the text is not
-- [ ] **Is it too dim?** They are `Syn_Punct`, the same colour as braces and commas. If they vanish
+- [ ] **Is it too dim?** They are `Syn_Punct`, the same color as braces and commas. If they vanish
       into the background that is a number worth changing
-- [ ] Nothing else changed colour by accident — lists, quotes, code spans, links
+- [ ] Nothing else changed color by accident — lists, quotes, code spans, links
 - [ ] Backticks around `` `code` `` are **not** dimmed. Deliberate (the spec names only headings and
       emphasis) — **does that look inconsistent to you?** Easy to extend
 

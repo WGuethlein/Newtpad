@@ -1,4 +1,4 @@
-# Audit 09 — find, filter view, colouring, file type
+# Audit 09 — find, filter view, coloring, file type
 
 Read-only pass, 2026-12-09, against HEAD `47bd825` (v0.91.0). Debug exe:
 `%TEMP%\newtpad-audit\newtpad-debug.exe`. Scratch, fixtures and every command's output:
@@ -35,9 +35,9 @@ is the per-tab *view* (`md_mode`, `table`), and it is gated by the same extensio
 
 | Feature | Gate (file:line) | Expression | Untitled buffer | Content sniff |
 |---|---|---|---|---|
-| Lexer (syntax colour), all languages | `highlight.odin:367-376` `highlight_lexer_for(path)`, table `EXT_LEXERS` `highlight.odin:233-278` | last `.` of the **whole path**, `equal_fold` against 40 entries | no lexer | none |
+| Lexer (syntax color), all languages | `highlight.odin:367-376` `highlight_lexer_for(path)`, table `EXT_LEXERS` `highlight.odin:233-278` | last `.` of the **whole path**, `equal_fold` against 40 entries | no lexer | none |
 | ...callers of the same | `doc.odin:5345` (doc_draw), `highlight.odin:692` (per row), `lex_index.odin:135,168,356` (state index + resync), `markdown.odin:2212` (fence tag via pseudo-path `"x."+tag`) | | | |
-| Log colouring | `EXT_LEXERS` row `{".log", lex_log_adapt}` `highlight.odin:240` | `.log` only. `app.log.1`, `app.log.2026-12-09`, `x.txt` and extensionless files get nothing | none | none |
+| Log coloring | `EXT_LEXERS` row `{".log", lex_log_adapt}` `highlight.odin:240` | `.log` only. `app.log.1`, `app.log.2026-12-09`, `x.txt` and extensionless files get nothing | none | none |
 | Table view (Ctrl+T) allowed | `doc.odin:455-457` `doc_is_tabular` → `doc_can_table` `doc.odin:600-602` | `path_has_ext(path, {".csv",".tsv",".tab",".psv"})` (lower-cased suffix) | **allowed** (`path_has_ext` returns true for `""`, `doc.odin:444`) | none |
 | ...menu / palette / restore | `menu.odin:198,1176`, `palette.odin:242`, `view.odin:63`, `commands.odin:1946,2007` (remember_views) | same predicate | | |
 | Table delimiter | `table.odin:3645-3661` `table_choose_delim` | `has_suffix(doc.path, ".tsv")` (**case-sensitive**), else tab-vs-comma count on line 1 | sniff | **yes**: tab vs comma only. Never `;` or `\|`, so `.psv` enters the grid as one column |
@@ -46,13 +46,13 @@ is the per-tab *view* (`md_mode`, `table`), and it is gated by the same extensio
 | Format Document | `doc.odin:538-568` `format_kind_for` | extension first (`.json`; `.css/.scss/.sass`; 11 XML exts; 5 HTML exts) | sniff | **yes**: the first non-space byte of 64 is `{`/`[` → JSON, `<` → XML |
 | Format JSON row enabled | `doc.odin:596-598` `doc_can_json` | any `.Text` doc (deliberately ungated, §6bm) | yes | n/a |
 | Status-bar language cell | `highlight.odin:393-443` `LANG_NAMES` + uppercase fallback; drawn `doc.odin:1356` | basename extension. Click → `.Settings_Open`, not a type picker | "Plain Text" | none |
-| Colour rules (`rules.txt`) | `doc.odin:5537` | **not gated**: applies to every file | yes | n/a |
+| Color rules (`rules.txt`) | `doc.odin:5537` | **not gated**: applies to every file | yes | n/a |
 | Link "is this a text file" | `links.odin:180` `link_is_text_ext` via `text_exts.txt` | about the link *target*, not the document | | |
 
 **The tables disagree with each other**, and that is a finding in its own right (09-12): `.svg`,
 `.xaml`, `.csproj`, `.props`, `.targets`, `.resx`, `.plist` and `.xsd` are formatted as XML but get
-no XML colouring. `.htm`, `.xhtml`, `.cc` and `.cmd` have a language name but no lexer. `.tab` and
-`.psv` open the grid but get no delimited colouring. `.jsonc`, `.ndjson` and `.jsonl` get nothing.
+no XML coloring. `.htm`, `.xhtml`, `.cc` and `.cmd` have a language name but no lexer. `.tab` and
+`.psv` open the grid but get no delimited coloring. `.jsonc`, `.ndjson` and `.jsonl` get nothing.
 
 **Design input: the smallest change that gives (a), (b) and (c)**
 
@@ -85,7 +85,7 @@ no XML colouring. `.htm`, `.xhtml`, `.cc` and `.cmd` have a language name but no
      `lg_scan_bracketed`, or `lg_scan_level` within the first ~40 bytes. These scanners already exist
      in `src/base/lex_log.odin:26,64,90`.
    - CSV/TSV/PSV/SSV: the same non-zero count of one candidate delimiter (`,` `\t` `;` `|`) on at
-     least 5 of the first 10 lines, quotes honoured. The *same* function should then supply the
+     least 5 of the first 10 lines, quotes honored. The *same* function should then supply the
      table delimiter, which also fixes `.psv` and semicolon CSVs (09-11).
    - JSON/XML: reuse `format_kind_for`'s first-byte rule. JSON should additionally require that the
      head parses up to the read boundary, or a `[INFO]` log line sniffs as JSON.
@@ -97,7 +97,7 @@ no XML colouring. `.htm`, `.xhtml`, `.cc` and `.cmd` have a language name but no
    - `md_fence_seed` needs a markdown lexer for every markdown-able doc. The startup guard
      `highlight_check_ext_tables` (`highlight.odin:308`) must move to the new table.
    - `lexcoveragetest`/`DELIBERATELY_PLAIN_EXTS` assert against `text_exts.txt` and need re-pointing.
-   - A sniffed `.txt` that becomes `.Log` loses nothing to colour rules: rules sit below the lexer only
+   - A sniffed `.txt` that becomes `.Log` loses nothing to color rules: rules sit below the lexer only
      where both match (`rules.odin:22-29`). But the seeded `rules.txt` text tells users the log
      keywords only show on `.txt` (`rules.odin:525-569`), and that would become wrong.
    - `remember_views` currently persists a table/markdown view only for tabular/markdownish
@@ -129,14 +129,14 @@ that would build one.**
   a log line wider than the window is truncated and unreachable.
 
 **Why no test caught it:** `findtest`'s filter sections assert that a click *jumps* (the designed
-behaviour, HANDOFF §6h item 2). No test asserts anything about copy in the filter view.
+behavior, HANDOFF §6h item 2). No test asserts anything about copy in the filter view.
 
 **What is needed** (not a one-liner): a filter-space selection, `{row_index, byte_in_row}` × 2, built
 by drag/shift-click/shift-arrows through `doc_filter_line_at`'s walk (one producer, `doc.odin:1549`)
 and drawn by a filter branch of `doc_selection_rects`. `.Copy` and `.Select_All` then need a
 `doc_filtering` arm: copy = the selected parts of `filter_lines[i]` joined with `\n` (bounded, like
 `MD_COPY_MAX`), and Select All = every filtered line. Moving click-to-jump to **double-click** or
-Enter frees the single press for selection. That is a behaviour decision for Wyatt, because today a
+Enter frees the single press for selection. That is a behavior decision for Wyatt, because today a
 single click is the jump.
 
 ### #5 (filter/find half) — refresh and tail-follow with the find bar or filter open
@@ -169,7 +169,7 @@ UTF-16 log, which `doc_absorb_append` refuses at `doc.odin:3470`, therefore neve
 | 09-09 | MEDIUM | VERIFIED (trace) | The filter view has no horizontal scroll and no wrap: a matching line's tail past the window is unreadable |
 | 09-10 | LOW | VERIFIED (trace) | `.Filter_Open` spends the jump AFTER `find_open` has already fired it, so the caret moves invisibly to a match |
 | 09-11 | LOW | VERIFIED (trace) | `.psv` and semicolon CSVs enter the grid as one column, and the `.tsv` delimiter check is case-sensitive |
-| 09-12 | LOW | VERIFIED (trace) | Five extension tables disagree (XML formatted but uncoloured, `.htm` named but uncoloured, `.tab` grid but uncoloured) |
+| 09-12 | LOW | VERIFIED (trace) | Five extension tables disagree (XML formatted but uncolored, `.htm` named but uncolored, `.tab` grid but uncolored) |
 | 09-13 | LOW | VERIFIED (trace) | `find_select_current` in filter mode does an uncapped `pt_line_start` and a linear `filter_lines` scan per Enter |
 | 09-14 | LOW | SUSPECTED | `links_layout`'s whole-line path treats `LINK_SCAN_CAP` as end of line: a URL straddling byte 4096 of a wrapped line underlines truncated |
 | 09-15 | NIT | VERIFIED (trace) | The filter view never highlights the matched term in its rows |
@@ -249,7 +249,7 @@ with no selection, each append instead selects the next match below it.
 while a writer appends. The view leaves the tail and lands on the first `ERROR` near byte 0.
 
 **Fix direction:** an invalidation that is not a query change must not re-arm the jump. Either
-`find_invalidate` sets a flag that `search_reset` honours (keep `jumped`), or `find_recompute` takes a
+`find_invalidate` sets a flag that `search_reset` honors (keep `jumped`), or `find_recompute` takes a
 `requery: bool`. `find_query_changed` already exists as the query-change entry point, so the split is
 natural.
 
@@ -292,7 +292,7 @@ stays true across the restart.
 **Where:** `doc.odin:3535-3536` (`doc_close(doc); doc^ = fresh`); `view.odin:14-36` (`Doc_View`
 carries wrap/markdown/table, not find); `main.odin:1556-1561`.
 
-**Mechanism:** any change that is not a pure append goes through `doc_reload`, which zero-initialises
+**Mechanism:** any change that is not a pure append goes through `doc_reload`, which zero-initializes
 `doc.find`: active, query, replace, toggles and `doc.filter`. Examples are a rotated or truncated log,
 an in-place rewrite, and *every* change to a BOM or UTF-16 file (`doc.odin:3470`). The bar vanishes
 mid-use, and the filtered view drops back to the whole file. Not a crash: no stale offsets survive.
@@ -387,8 +387,8 @@ the row start).
 matching line is unreachable from the filter view. The only way to read it is to click, which leaves
 the view.
 
-**Fix direction:** honour `doc.h_scroll` in filter mode (the iterator is row-local, so `col_x`'s pan
-works), or honour word wrap per filtered row. **Test:** `hscrolltest`-style. Filter view with a
+**Fix direction:** honor `doc.h_scroll` in filter mode (the iterator is row-local, so `col_x`'s pan
+works), or honor word wrap per filtered row. **Test:** `hscrolltest`-style. Filter view with a
 3000-column match, `h_scroll = 2500`, and assert that `H_SCROLL` is 2500 after
 `doc_update_hscroll`.
 
@@ -415,7 +415,7 @@ overlaps slice 11. It is listed here because it is the delimiter half of the typ
 **Where:** `EXT_LEXERS` (`highlight.odin:233`), `MARKDOWN_EXTS` (`doc.odin:465`), `LANG_NAMES`
 (`highlight.odin:393`), the tabular list (`doc.odin:456`) and the formatter lists
 (`doc.odin:540-549`). Examples are in §#6. Rotated logs (`app.log.1`) and `.env.local` get no
-colouring, because `highlight_lexer_for` takes the last dot of the path. **Fix:** the single
+coloring, because `highlight_lexer_for` takes the last dot of the path. **Fix:** the single
 `[File_Type]` table proposed in §#6.
 
 ### 09-13 [LOW, VERIFIED by trace] Uncapped main-thread scan on Enter in filter mode
@@ -496,7 +496,7 @@ the same order as `filter_lines`, so it would mostly work as-is. Its `doc.top` p
 ## Not covered
 
 - `src/base` lexers (slice 05).
-- The highlight window-edge and stale-span behaviour beyond re-reading `doc_draw`'s bootstrap. The
+- The highlight window-edge and stale-span behavior beyond re-reading `doc_draw`'s bootstrap. The
   registered lex-index HIGH dominates it.
 - Non-ASCII case folding. It is unchanged since 2026-08-04 (ASCII-only by design), and command-line
   arguments mangled `é`, so it was not re-run.

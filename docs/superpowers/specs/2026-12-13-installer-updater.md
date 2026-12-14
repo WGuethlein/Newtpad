@@ -34,7 +34,7 @@ Status: design. Every claim about existing code was read at the base commit unle
    **Until the real key exists, release.ps1 says it did not sign, and the updater refuses
    everything.** Claude does not make the real key.
 
-Later (licence work, not now): paid updates for a 3-year window. This branch leaves one seam: a
+Later (license work, not now): paid updates for a 3-year window. This branch leaves one seam: a
 check that can refuse an update by its signed release date (§4.4).
 
 **Checked, not assumed:** the installed Odin (`dev-2026-07-nightly:819fdc7`) ships
@@ -146,9 +146,9 @@ signature 4 KB, exe 64 MB. Wall deadline 120 s for the exe, 30 s for the signatu
 | Has code execution as the same user | out of scope (they already own the account) |
 | Hides updates (freeze) | out of scope; the user can still download by hand |
 
-### 4.4 The licence seam
+### 4.4 The license seam
 
-`update_licence_allows(release_date) -> bool`, in `update_apply.odin`, called after `.Ok`. Today it
+`update_license_allows(release_date) -> bool`, in `update_apply.odin`, called after `.Ok`. Today it
 returns `true`. The paid-update window ("updates for 3 years from purchase") becomes a compare
 against the signed `date` — signed, so a release cannot lie about its date.
 
@@ -236,7 +236,7 @@ About, in this order:
 - **Install** (NEW, only when this exe is not the installed one) — "Install Newtpad on this PC"
   button; description "Adds Newtpad to the Start menu and to Open with. Your settings stay where
   they are." When installed: no row.
-- Licence, Logs (as today).
+- License, Logs (as today).
 
 Notices: Info for "available" (hides after 7 s like every Info; About keeps the state), Success for
 "installed", Error for a failure (stays until closed). Never a question at start.

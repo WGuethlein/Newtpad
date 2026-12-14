@@ -39,7 +39,7 @@ you verified versus what you suspect.**
 For each one:
 
 - **ID** (`<SLICE>-NN`), **severity**: CRITICAL (data loss / crash on common path), HIGH (wrong
-  behaviour a user will hit), MEDIUM, LOW, NIT.
+  behavior a user will hit), MEDIUM, LOW, NIT.
 - **Status**: `VERIFIED` (you ran something or the code path is unambiguous and you traced it end to
   end) or `SUSPECTED` (plausible from reading; say what would confirm it).
 - `file:line` references, the mechanism in 2–6 sentences, a concrete trigger (inputs/state → wrong
@@ -77,7 +77,7 @@ Do not fix it.
 - Right-click in the Ctrl+L filter view to inspect surrounding lines without losing the filter.
 - A full right-click context menu.
 - Markdown preview identical to Obsidian's, including code highlighting.
-- More highlighting formats ("linting" in Wyatt's words = colouring, not checking) and a way for
+- More highlighting formats ("linting" in Wyatt's words = coloring, not checking) and a way for
   users to add their own.
 
 ## Deliverable

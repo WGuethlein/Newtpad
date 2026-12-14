@@ -7,7 +7,7 @@ not. It exists because Wyatt asked that a new chat behave exactly like the one t
 
 This is not process for its own sake. Every rule below is here because skipping it shipped a bug.
 Where that's true the incident is named, because a rule with its incident attached survives and a
-rule without one gets optimised away by the next session that's in a hurry.
+rule without one gets optimized away by the next session that's in a hurry.
 
 ---
 
@@ -28,7 +28,7 @@ Real examples that changed the outcome:
   renderer?"* → it was the renderer, and the answer redirected the whole markdown-table task.
 - *"Should Ctrl+D be part of column editing?"* → no, and that removed a task.
 - *"Surely those 44 roles can drop to 3–5"* → Wyatt's own push-back, which turned 66 proposed
-  colour roles into 25 and made the theme model something a human would actually author.
+  color roles into 25 and made the theme model something a human would actually author.
 
 Never rubber-stamp. If the request has an obvious problem, say so in a sentence or two and then
 build the thing anyway under a stated assumption — scaling the work down is Wyatt's call, not
@@ -69,14 +69,14 @@ before the code. A sample of what got through plan self-review and was caught do
 Follow `superpowers:subagent-driven-development`. The parts that matter most here:
 
 **A fresh implementer per task.** It gets a task brief file, a report file path, and the interfaces
-from neighbouring tasks — not the session's history. Pasted history is the single biggest waste;
+from neighboring tasks — not the session's history. Pasted history is the single biggest waste;
 one observed dispatch hit 42k characters of which 99% was prior-task summaries.
 
 **A reviewer after every task, without exception.** Two verdicts required: spec compliance *and*
 code quality. The reviewer prompt must say, in substance:
 
 > Do not trust the implementer's report. Re-derive its claims independently from the code.
-> Here are the specific risks this task carries: […]. Categorise findings by actual severity and
+> Here are the specific risks this task carries: […]. Categorize findings by actual severity and
 > acknowledge what was done well before listing issues.
 
 Naming the risks is what makes the difference. A reviewer told "review this diff" finds style; a
@@ -94,7 +94,7 @@ batch made the planned `renderer`/`ui` extraction harder. Hand it every finding 
 deliberately and make it triage each one: carry, or block?
 
 Batch 3's whole-branch review is the argument for this stage. `main.odin` passed the document
-canvas clear colour to `gfx_begin_frame` as three loose `f32` arguments rather than a `[4]f32`.
+canvas clear color to `gfx_begin_frame` as three loose `f32` arguments rather than a `[4]f32`.
 Every migration grep in the batch matched `{r, g, b, a}`, so it was invisible to all five task
 reviews. Under the new Light theme that was near-black text on a near-black canvas across the
 entire document body, with correct chrome around it.
@@ -393,7 +393,7 @@ Each of these cost real time at least once.
   Release. Recovering means pushing the tag and running `gh release create` by hand, and
   `release.ps1` cannot simply be re-run because it refuses an existing tag. Run it bare.
 - **The `Write`/`Edit` tools can silently rewrite a whole file from CRLF to LF.** It happened twice
-  on one branch. `.gitattributes` normalises storage so nothing corrupts, but the working tree ends up
+  on one branch. `.gitattributes` normalizes storage so nothing corrupts, but the working tree ends up
   inconsistent and the diff balloons. Check `git diff --stat` before committing and confirm the line
   count matches what you actually changed.
 - Bash working directory persists between calls; shell variables do not.
@@ -415,13 +415,13 @@ Both of these cost several failed builds in one session (2026-09-03) and neither
 - **A `\n` inside a bash heredoc does not survive.** Writing an Odin string literal such as
   `src := "***\n"` through a `python - <<'PY'` heredoc — even a quoted one — arrives as a REAL
   newline, which is a `Syntax Error: Invalid string literal` and an unterminated string. It happened
-  four times before the pattern was recognised, twice producing a broken file that then had to be
+  four times before the pattern was recognized, twice producing a broken file that then had to be
   found by eye. **Anything containing a backslash escape goes through the Edit/Write tool, not a
   heredoc.** The failure is silent at write time and only shows up at the compiler.
 - **The tree has MIXED line endings.** `src/program/markdown.odin` and `test_modes.odin` are CRLF;
   `src/program/settings.odin` is LF. A script that matches on `"...\n"` therefore finds nothing in
   half the files and reports a missing anchor, which reads as "the code moved" rather than "the
-  newline is wrong". `cat -A` in Git Bash normalises the endings and will tell you the file is LF
+  newline is wrong". `cat -A` in Git Bash normalizes the endings and will tell you the file is LF
   when it is not — read the bytes in Python if it matters. Detect per file
   (`NL = '\r\n' if '\r\n' in s else '\n'`) or, better, use the Edit tool, which handles it.
 
@@ -487,7 +487,7 @@ that cost the most:
   stray `newtpad` holding the exe makes a "rebuild" test the old binary.
 
 And one rule that session added, from four separate instances: **an assertion with slack is one that
-something eventually drifts into.** A 1px centring tolerance that admitted the defect it was written
+something eventually drifts into.** A 1px centering tolerance that admitted the defect it was written
 for; a gap check that reduced to `trow <= trow * 1.5`; a probe that measured glyph ink instead of the
 fill it named; and "label and chord sit inside the box", which absorbed a 6px drift. **Where a value is
 derivable, assert the value, not a bound.**

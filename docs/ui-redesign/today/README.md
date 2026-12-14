@@ -17,16 +17,16 @@ font: Consolas 16 px.
 shell prompt, which tells a Notepad user "this is a terminal tool" before they read a word. Every
 piece of chrome (tab labels, menu titles, status bar) is set in Cascadia Mono, so the frame has the
 same voice as the log inside it and there is no line between "app" and "document". The tabs are
-flat grey slabs with no file-type cue. The status bar is seven fixed-width cells (`Ln 1, Col 1 |
+flat gray slabs with no file-type cue. The status bar is seven fixed-width cells (`Ln 1, Col 1 |
 341 lines | 50.4 KB | … | Log | UTF-8 | LF | Tab 4`) with numbers padded with spaces so they do not
 jitter; that padding reads as a terminal column. `LF` and `Tab 4` are facts a general user has no
 model for, and they are always visible. The dark warm-brown surface with amber accent is pleasant
-but is the colour of a code editor theme, and it is the default.
+but is the color of a code editor theme, and it is the default.
 
 **02 Menus (`02-menu-{file,edit,view,encoding,help}-*.png`).** A five-title bar — File, Edit, View,
 Encoding, Help — under a separate tab rail, plus "Commands Ctrl+P" at the right: two rows of chrome
 before any text. The dropdowns are long (Edit has 18 rows, View 16) and mix kinds: View holds Zoom,
-the palette, Settings, *Edit Current Theme…*, *Edit Keybindings…*, *Edit Colour Rules…* and *Open
+the palette, Settings, *Edit Current Theme…*, *Edit Keybindings…*, *Edit Color Rules…* and *Open
 Logs Folder* — developer surface area in the menu a Notepad user opens to find Word Wrap. Disabled
 rows explain themselves in a monospace sentence (*delimited text only — File Type…*), which is
 honest but reads like a compiler message. Encoding is a top-level menu: the only Windows editor
@@ -58,7 +58,7 @@ chord in one cell. (On this log the field detector found no fields, so it fell b
 
 **07 Markdown (`07-md-{source,preview,split}-*.png`).** The preview is the least coder-y screen in
 the product: Segoe UI body, amber headings, real checkboxes, a quote bar. The source side is
-Consolas with mauve `#` headings and a blue italic — the colours of a syntax theme. The status bar
+Consolas with mauve `#` headings and a blue italic — the colors of a syntax theme. The status bar
 names the mode with its key: `Markdown Preview (Ctrl+M)`, `Markdown Split (Ctrl+M)`. There is no
 visible control to switch views; you must know Ctrl+M or find it in View.
 
@@ -81,6 +81,6 @@ it looks foreign.
 
 **Light (`*-light.png`).** The light theme is the same design on warm paper (`#FAF8F3`-ish) with a
 rust accent. It is calmer, but every coder-y element above survives, because they come from the
-type and the controls, not the colour. That is the main finding of this pass: **changing the theme
+type and the controls, not the color. That is the main finding of this pass: **changing the theme
 does not fix it; the chrome's font, the key hints, the `>_`, the five-title menu bar and the
 seven-cell status bar do.**

@@ -27,7 +27,7 @@ The brief proposed seven batches. This plan has nine, for two reasons:
 
 | # | Batch | Size | Ships as |
 |---|---|---|---|
-| 1 | Palette, theme roles, Follow Windows, rect stroke, draw list | M | new colours on today's shapes |
+| 1 | Palette, theme roles, Follow Windows, rect stroke, draw list | M | new colors on today's shapes |
 | 2 | Chrome text (Segoe UI Variable, proportional) and icons | L | today's shapes in the new face |
 | 3 | The title-bar row: menus + card tabs + captions + narrow rule | L | D's top of the window |
 | 4 | Menus, submenus, context menus, palette | L | D's menus |
@@ -43,12 +43,12 @@ These cannot be avoided; each is listed with how the batch hides it.
 
 | After batch | What is mixed | How it is hidden |
 |---|---|---|
-| 1 | D's colours on v0.117.0 shapes (square menus, pill tabs, status bar) | The roles change everywhere at once; old shapes in new colours read as one app. The status bar keeps `Bg_Panel` (now D's `frame`), so it still has a fill until batch 5. |
+| 1 | D's colors on v0.117.0 shapes (square menus, pill tabs, status bar) | The roles change everywhere at once; old shapes in new colors read as one app. The status bar keeps `Bg_Panel` (now D's `frame`), so it still has a fill until batch 5. |
 | 2 | Segoe UI chrome on old shapes; old Settings page | All chrome text changes in one release. The Settings page, Font page and history panel switch face too. |
-| 3 | D's title bar over the old status bar, old menus | The new row's menus open today's dropdown (restyled by batch 1's colours). The `Menu bar` setting is added as a row in today's Settings page. |
+| 3 | D's title bar over the old status bar, old menus | The new row's menus open today's dropdown (restyled by batch 1's colors). The `Menu bar` setting is added as a row in today's Settings page. |
 | 3–6 | Notices still in the status bar line | They already are today; batch 7 moves them. |
 | 1–6 | Win32 message boxes | Batch 1 sets `DWMWA_USE_IMMERSIVE_DARK_MODE`; the boxes look as they do today. |
-| 1–7 | Keyboard-only Settings page | It takes D's colours, face and rows (batch 2); batch 8 replaces it. |
+| 1–7 | Keyboard-only Settings page | It takes D's colors, face and rows (batch 2); batch 8 replaces it. |
 
 ## The renderer extraction
 
@@ -94,9 +94,9 @@ only), `platform/quads.odin` (struct, HLSL), `platform/window.odin` (DWM attribu
 - NEW `follow_windows_test`: `theme_resolve` with a fake registry value 0 / 1 / missing; a
   settings file with `theme_name=Dark` stays Dark; a missing settings file resolves Follow
   Windows.
-- `mdparitytest` + `mdcontshot`: preview pixels before and after, with the page colour masked,
+- `mdparitytest` + `mdcontshot`: preview pixels before and after, with the page color masked,
   are identical in Dark and Light. **This is the proof of §1.4.**
-- `quadsdftest` extended: a stroke instance's coverage at the centre is 0 and at the ring is
+- `quadsdftest` extended: a stroke instance's coverage at the center is 0 and at the ring is
   ~1, on the headless GPU; a 64-byte `size_of(Quad)` assert.
 - `drawcount`: the chrome's draw calls fall (the number is recorded in HANDOFF, then asserted ≤ in
   every later batch).
@@ -142,8 +142,8 @@ the same).
   proportional widths.
 - NEW `fieldseamtest`: for strings with i / W / CJK / an emoji, a click at each glyph stop puts
   the caret at that index, and the drawn caret x equals the stop.
-- NEW `icontest`: each icon rasterised at 16, 20, 24, 28 px has coverage inside its bounding box
-  only, and a stroke's centre pixel ≥ 0.9; the atlas key differs per px.
+- NEW `icontest`: each icon rasterized at 16, 20, 24, 28 px has coverage inside its bounding box
+  only, and a stroke's center pixel ≥ 0.9; the atlas key differs per px.
 - Exe size: `tools\exe_kind.ps1` release size recorded; growth ≤ 16 KB.
 
 **Sabotages:** leave one producer on a fixed advance → its seam test must fail on a string with
@@ -160,7 +160,7 @@ forcing it; proportional text costs more per frame (measure with `drawcount` tim
 
 **Scope (§4, §5, §16):** `title_bar_layout` with merged and own-row modes; card tabs with the dirty
 dot, close slot, overflow `+N ▾`, `+`, drag reorder and tear-off restyled; the app mark; search
-button; caption buttons with icon glyphs; inactive-window colours; the narrow rule and the
+button; caption buttons with icon glyphs; inactive-window colors; the narrow rule and the
 360 × 240 floor; caption holes published to `window_nc_hit`; the `Menu bar` setting (added as a
 row in today's Settings page); `show_menu_bar=0` migrates; the `>_` button and the "Commands"
 item go. Dropdowns are today's (restyled by batches 1–2).
@@ -181,7 +181,7 @@ published rects; `window_min_size`), `program/settings.odin`, `tools/gen_icon` (
   overlaps, the active tab is always visible, items drop only in the listed order, the drag area
   ≥ its minimum.
 - Driver walk (`tools/drive`): open 12 files, drag a tab, tear one off, close a dirty one
-  (today's inline prompt stays until batch 7), maximise by double-clicking the drag area,
+  (today's inline prompt stays until batch 7), maximize by double-clicking the drag area,
   `layout` dump checked.
 - `menutest`: Alt, Alt+F, ← → still reach every menu in both modes.
 
@@ -252,7 +252,7 @@ open — light and dark.
 **Scope (§12, §14):** `find_card_layout`; the Options menu and active chips (S2 = A); All tabs as a
 chip; no-results and regex-error states; replace row; ensure-visible obstruction;
 `filter_band_layout` with the sentence, nearby-lines switch, Show all lines, progress hairline;
-gap rows; current-hit colours (`Find_Match_Current`, `On_Match_Current`, ring).
+gap rows; current-hit colors (`Find_Match_Current`, `On_Match_Current`, ring).
 
 **Files:** NEW `ui/find.odin`, `program/find.odin`, `program/doc.odin` (`filter_banner_band`,
 `filter_gap_label`), `program/main.odin` (inline find and banner draws go).
@@ -288,7 +288,7 @@ notice strings to sentences; tests that grep notice text move to `notice.id`; th
 **Producers:** NEW `question_layout`, `notice_layout`.
 
 **Tests:** for every former call site, a headless mode drives each answer and checks the outcome
-(saved / discarded / cancelled, file bytes on disk); closing the window or the session saving
+(saved / discarded / canceled, file bytes on disk); closing the window or the session saving
 while a dialog is up loses nothing (the dirty tab survives in the session store); Esc = Cancel;
 focus starts on Cancel when the primary loses data; notice timers pause on hover.
 
@@ -345,7 +345,7 @@ measure on; `splittest` on `split_layout`.
 
 **Sabotages:** draw the ring from a recomputed rect → `focustest` must fail.
 
-**Picture gate:** the full window in high contrast (Windows' "Night sky" colours); a Markdown file
+**Picture gate:** the full window in high contrast (Windows' "Night sky" colors); a Markdown file
 with the 76-column measure; the empty tab; keyboard focus on a tab, a footer cell and a find chip.
 
 ---
@@ -360,8 +360,8 @@ with the 76-column measure; the empty tab; keyboard focus on a tab, a footer cel
 | 4 | **Per-monitor DPI**: icon raster sizes, stroke widths, lift offset, caption holes after `WM_DPICHANGED`. | 2, 3 | Rasters keyed by px and rebuilt with the atlas; `dpitest` + `captionseamtest` at 5 scales; a 1440p ↔ 1080p drag in Wyatt's pass. |
 | 5 | **Perf**: D adds many rects; draws are unbatched today. | 1 | Draw list in batch 1; `drawcount` ceiling asserted in every batch; ≤ 1 ms chrome build at 4K. |
 | 6 | **Segoe UI Variable on Windows 10** and the DirectWrite named-instance lookup. | 2 | Fallback to Segoe UI / Semibold; a forced-fallback test; a Windows 10 VM check before release. |
-| 7 | **The preview moves** when chrome roles change. | 1 | `Md_*` twins; pixel comparison with the page colour masked. |
-| 8 | **Exe size**: icons, rasteriser, new widgets. | 2–9 | ≤ 8 KB for icons; size recorded each batch via `tools\exe_kind.ps1`; limit 3 MB (2.31 MB now). |
+| 7 | **The preview moves** when chrome roles change. | 1 | `Md_*` twins; pixel comparison with the page color masked. |
+| 8 | **Exe size**: icons, rasterizer, new widgets. | 2–9 | ≤ 8 KB for icons; size recorded each batch via `tools\exe_kind.ps1`; limit 3 MB (2.31 MB now). |
 | 9 | **Notice-string tests** break when wording changes. | 7 | Tests match `notice.id`, not English. |
 | 10 | **`Command_Id` is `u8`** (~185 used). | 4 | Submenu choices are payloads; no new ids without need. |
 | 11 | **User theme files** change look through `base` inheritance. | 1 | Intended (§1.5); one line in the release notes. |
@@ -375,7 +375,7 @@ with the 76-column measure; the empty tab; keyboard focus on a tab, a footer cel
 - New commands that do not exist today: New window, Save all, defaults for new files' encoding and
   line endings.
 - Mica, acrylic, blur, any animation not in §18.1.
-- Retuning syntax colours to the prototype's.
+- Retuning syntax colors to the prototype's.
 - The crash reporter's dialog (it stays a Win32 box).
 - Per-extension document icons and a tray icon (§16, owed separately).
 - The full renderer extraction (batch 10, after D).

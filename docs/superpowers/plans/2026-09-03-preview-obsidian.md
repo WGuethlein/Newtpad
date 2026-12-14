@@ -124,7 +124,7 @@ collapse is implemented in `md_pass` around line 4278). The pair rule is therefo
 a second mechanism: **a heading's `above` becomes 2.5 S when the previous block is content.**
 
 Implement it where the collapse already happens, not in `md_layout_build` — `md_layout_build` sees one
-block and cannot know its predecessor, and a cached entry must not bake in a neighbour. Concretely, at
+block and cannot know its predecessor, and a cached entry must not bake in a neighbor. Concretely, at
 the collapse site, when `next.kind == .Heading` and `prev.kind` is one of
 `.Para .Fence_Close .Table .List .Quote .Rule`, use `md_scale(m.s, 2.50)` in place of `next.above`.
 
@@ -215,7 +215,7 @@ m.table_pad_y  = sx(4)    // NEW -- --size-2-2
 m.task_box     = sx(14)   // unchanged
 ```
 
-**The list indent is the one judgement call in this task.** Obsidian uses `3ch` at the first level and
+**The list indent is the one judgment call in this task.** Obsidian uses `3ch` at the first level and
 `2.25em` deeper. `ch` in a proportional face is the advance of `0`, which we can measure
 (`plat.text_advance(nil, t, '0', m.body, .Body)` — `md_metrics` already calls exactly this for
 `m.measure` at line 1852). Prefer the measured `3ch` over keeping 24px: the first level is the one the
@@ -278,7 +278,7 @@ not the look, (iii) the label renders for a known and an unknown language alike.
 // Full and Left share an ORIGIN and differ in WIDTH -- Full stretches to the
 // pane, Left caps at the measure. They are not the same state and must not be
 // folded into one.
-Md_Align :: enum u8 { Full, Left, Centre, Right }
+Md_Align :: enum u8 { Full, Left, Center, Right }
 ```
 
 `Md_Align` is already taken by the table's cell alignment (line 660) — **pick a different name**
@@ -300,9 +300,9 @@ applied per-kind downstream exactly as it is today.
 
 ### 5c — the cache key, and this is the part that would ship a bug
 
-Switching Full → Centre at an unchanged window moves **none** of `Md_Slot_Key`'s terms
+Switching Full → Center at an unchanged window moves **none** of `Md_Slot_Key`'s terms
 (`{block, rev, measure, px, ui_scale, faces}`) while changing the wrap width, so the cache returns the
-Full layout for the Centre state.
+Full layout for the Center state.
 
 Add the column state to `Md_Metrics`' **last section** — the one whose header already says *"the state
 OUTSIDE this struct that a block's layout also depends on, sampled ONCE per pass here… All three are
@@ -319,10 +319,10 @@ changes every one of them.
    assert the x the draw uses equals the x the hit-test resolves from, **and that the wrap widths
    agree**. Both terms: Full and Left share an `x` and differ only in width, so an assertion on `x`
    alone passes with the two states confused.
-2. **Cache.** Build at pane `P` in Full, then the same `P` in Centre; assert the second did **not**
+2. **Cache.** Build at pane `P` in Full, then the same `P` in Center; assert the second did **not**
    reuse the first's entry — **by pointer identity**, not by comparing content. The bug is stale reuse
    and content comparison can pass with it present.
-3. **Table invalidation.** A table at Centre must re-layout when the pane grows 100ch → 140ch, because
+3. **Table invalidation.** A table at Center must re-layout when the pane grows 100ch → 140ch, because
    a table ignores the cap. This goes red against the "pass the capped column as the pane" fix that
    §3.5.1 rejects, which is why it is written down rather than assumed.
 
@@ -331,7 +331,7 @@ the new key term. Three separate reds.
 
 ---
 
-## Task 6 — W4: the Full/Left/Centre/Right control
+## Task 6 — W4: the Full/Left/Center/Right control
 
 **Geometry in `src/ui`, appearance in `program`** — the split that makes `ui` testable without a
 device (`src/ui/control.odin` is 209 lines, `control_test.odin` 217, and `odin test src\ui` runs today).
@@ -363,7 +363,7 @@ HANDOFF §6cz: the whole per-event keyboard decision became `key_route` in `comm
 gates — `md_mode`, `ro_surface_swallows`'s inputs, the drag latches, the x-gate, `mouse_count`, ctrl —
 returning what the press *means*, with `main.odin` and a new test mode both calling it.
 
-Extract **first, with no behaviour change**, and prove that: the suite must be green before the fix.
+Extract **first, with no behavior change**, and prove that: the suite must be green before the fix.
 
 ### 7b — the fix
 
@@ -396,7 +396,7 @@ that lands on the canvas must not still be pending next frame. Read it before mo
 pixel delta instead. `Md_Anchor` already carries a sub-block `px`, so the model expresses this already;
 `md_scroll_px` is the consumer (`main.odin:1406`).
 
-Match Windows: `SPI_GETWHEELSCROLLLINES` × the line height is the OS-sanctioned delta, and honouring it
+Match Windows: `SPI_GETWHEELSCROLLLINES` × the line height is the OS-sanctioned delta, and honoring it
 is why a wheel feels right rather than merely smooth.
 
 ### 8b — the sync, and here is the constraint that scopes it honestly
@@ -429,7 +429,7 @@ pane is pixel-smooth. Whether that reads as smooth enough is Wyatt's call, and i
 
 - Wheel: a delta of *n* pixels moves the anchor by exactly *n* pixels.
 - Sync: assert the editor lands on a row that is **not** the block's first row for an anchor scrolled
-  into the middle of a tall block. **That assertion cannot pass with block quantisation present**,
+  into the middle of a tall block. **That assertion cannot pass with block quantization present**,
   which is the property to aim for over comparing content.
 
 **Sabotage:** restore `md_wheel_px`'s `body_lead`; drop `a.px` from the sync. Both red.

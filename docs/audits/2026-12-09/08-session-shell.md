@@ -11,8 +11,8 @@ The session format, its atomic writes and the version ladder hold up. The bugs a
 around** the session. **Known bug #3 has one root cause, verified:** `session_restore` adds every tab
 but activates only one, so `App.mru` holds a single slot. Closing that tab empties the MRU, and
 `app_close` then creates a new untitled tab even though other restored tabs are still open. That new
-tab respawns every time you close it. HANDOFF §6bj found this exact behaviour, labelled it "an
-artefact of the fixture", and wrote "every real tab has been activated by the path that opened it" —
+tab respawns every time you close it. HANDOFF §6bj found this exact behavior, labeled it "an
+artifact of the fixture", and wrote "every real tab has been activated by the path that opened it" —
 which is false for restore. **Known bug #5 is two program-side defects layered together.** (1)
 Tail-follow is keyed only on the caret sitting at EOF, never on the viewport, so scrolling to the
 bottom with the wheel or scrollbar follows nothing. (2) Any change that falls back to `doc_reload`
@@ -46,7 +46,7 @@ pass, and none of them can see these bugs.
   tab, which is correct.
 - **Why the tests miss it:** `sessiontest` and `sessionlosstest` restore and then never close a tab.
   `teartest`, `tabseamtest` and `tabreordertest` build their fixtures by activating every tab by hand.
-  `test_modes.odin:4853-4858` says so explicitly and calls the respawn "an artefact of the fixture".
+  `test_modes.odin:4853-4858` says so explicitly and calls the respawn "an artifact of the fixture".
 - **Minimal fix:** Either (a) make `session_restore` append every restored slot to the end of
   `a.mru` (display order), or (b) have `app_close` fall back to the nearest live slot via
   `app_activate` (not a raw `a.active =`, or the lazy index never starts) before it creates a scratch.
@@ -79,7 +79,7 @@ The chain, in order:
    window gets a stamp larger than the buffer, absorb is refused, and a reload runs → **08-04**.
 
 There is a manual `.Reload` command (`commands.odin:2217-2227`). It works on an unmodified file, but it
-has the same caret-at-old-offset and state-wipe behaviour.
+has the same caret-at-old-offset and state-wipe behavior.
 
 **Why `watchtest` and `diskstamptest` pass:** `watchtest` sets `doc.cursor = doc.pt.length` itself
 (`test_modes.odin` ~10424, "pretend the caret was at EOF") and calls `doc_absorb_append` directly. It

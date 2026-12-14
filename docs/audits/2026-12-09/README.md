@@ -22,7 +22,7 @@ How to read the words in this file:
 5. GitHub issue #1 most likely comes from a use-after-free of a closed tab ([CRASH-01](13-crash-issue.md)). 14 confirmed the use-after-free in code. Nobody has proved that it caused issue #1. The `.dmp` file on the other machine can settle this.
 6. All seven known bugs now have a root cause with file and line. None of them comes from the language.
 7. Three headline sales claims are false today: "never locks your file", "a live log tails itself", and "works by what the file is". They match known bugs 4, 5 and 6 ([01](01-vision.md)).
-8. Nothing on the commerce and distribution path moved since the 2026-08-04 audit. There is no signing, no licence code, no landing page and no installer test.
+8. Nothing on the commerce and distribution path moved since the 2026-08-04 audit. There is no signing, no license code, no landing page and no installer test.
 9. On the language question, the answer is: stay on Odin, with mitigations. Confidence is about 80% ([03](03-language.md)).
 10. The test suite is mostly real. `odin test` passes 238 base tests and 20 ui tests, and 110 headless runs are all green ([12](12-test-suite.md)).
 11. But 7 of 19 deliberate one-line breaks of important rules did not turn the suite red. Whole areas have no test: outside writers on an open file, tab-close activation, and the drawn gutter.
@@ -176,12 +176,12 @@ Total by verified severity: **CRITICAL 3, HIGH 30, MEDIUM 56, LOW 53, NIT 11.**
 | Session, windows, frame loop | [08-08](08-session-shell.md) | Tabs past the 64th are not saved. Their unsaved text is lost on hot exit. |
 | Session, windows, frame loop | [08-09](08-session-shell.md) | The GPU-lost save skips torn-off windows. |
 | Session, windows, frame loop | [08-10](08-session-shell.md) | A growing log rewrites the session and every dirty backup about once a second. |
-| Find, filter, colour | [09-04](09-find-filter-highlight.md) | Any non-append disk change closes the find bar and drops the query and filter. |
-| Find, filter, colour | [09-05](09-find-filter-highlight.md) | A zero-width regex match ends the block. `b*` misses `bbb`. |
-| Find, filter, colour | [09-06](09-find-filter-highlight.md) | Regex `.` splits a UTF-8 character. Replace can write invalid UTF-8. |
-| Find, filter, colour | [09-07](09-find-filter-highlight.md) | The filter banner hides truncation at 100,000 matches. |
-| Find, filter, colour | [09-08](09-find-filter-highlight.md) | The auto-select cap can select match 0 at the top when the caret is past 256 KB. |
-| Find, filter, colour | [09-09](09-find-filter-highlight.md) | The filter view has no horizontal scroll and no wrap. The tail of a long line is unreadable. |
+| Find, filter, color | [09-04](09-find-filter-highlight.md) | Any non-append disk change closes the find bar and drops the query and filter. |
+| Find, filter, color | [09-05](09-find-filter-highlight.md) | A zero-width regex match ends the block. `b*` misses `bbb`. |
+| Find, filter, color | [09-06](09-find-filter-highlight.md) | Regex `.` splits a UTF-8 character. Replace can write invalid UTF-8. |
+| Find, filter, color | [09-07](09-find-filter-highlight.md) | The filter banner hides truncation at 100,000 matches. |
+| Find, filter, color | [09-08](09-find-filter-highlight.md) | The auto-select cap can select match 0 at the top when the caret is past 256 KB. |
+| Find, filter, color | [09-09](09-find-filter-highlight.md) | The filter view has no horizontal scroll and no wrap. The tail of a long line is unreadable. |
 | Markdown | [MD-03](10-markdown.md) | Ctrl+C after a bare click in the preview shows a false "too large" error. Skipped by 14. |
 | Markdown | [MD-05](10-markdown.md) | Heading level 6 is uppercased before parsing. Link URLs become uppercase. |
 | Markdown | [MD-06](10-markdown.md) | Any fence line closes any open fence. A README that shows fences renders wrong. |
@@ -428,7 +428,7 @@ All are unchanged since 2026-08-04 ([01](01-vision.md), table 2c).
 | Updater | Shipped. One HTTPS check, no download-and-run. |
 | Crash reporting | Shipped. Issue #1 came through it. See [CRASH-02 to CRASH-07](13-crash-issue.md) for gaps. |
 | Landing page, download page, published price | Missing. The market research proposed $39 launch and $49 standard, but this was not accepted on record. |
-| Trial, offline licence key, storefront | Missing. No licence or trial code in `src/`. |
+| Trial, offline license key, storefront | Missing. No license or trial code in `src/`. |
 | Planned launch date | 2026-10-06. It passed two months ago. No commit after 2026-09-04. |
 | Two live passes that gate the beta | Owed. |
 | Release tooling | [04-05](04-code-quality.md) and [04-06](04-code-quality.md): stale-exe hazard and no test gate before release. |
@@ -458,14 +458,14 @@ Source: [02](02-competitors.md). The "who has it" facts are mostly [RECALL] (fro
 | 4 | Content-based type detection plus manual override, remembered per file | M | Bug 6. |
 | 5 | Line-edit basics: duplicate, delete, join line, toggle comment, outdent | S | Only Move Line Up and Down exist today. |
 | 6 | Trim trailing whitespace, tabs and spaces, case change | S | |
-| 7 | User-defined colouring format (declarative file) | M | Owner asked. |
+| 7 | User-defined coloring format (declarative file) | M | Owner asked. |
 | 8 | Select next occurrence and mark all occurrences of the word | S for highlight, L for multi-cursor | |
 | 9 | Show whitespace and line-end marks | S | |
 | 10 | Matching bracket highlight and jump | S | |
 | 11 | Find in all open tabs | M | |
 | 12 | Paste as plain text and paste history | S | |
 | 13 | Column statistics in the grid | M | Do not become a spreadsheet. |
-| 14 | Persistent coloured line marks and filter by mark | M | Extends bookmarks. |
+| 14 | Persistent colored line marks and filter by mark | M | Extends bookmarks. |
 | 15 | Timestamp-aware log features (time range, jump to time) | L | Needs type detection first. |
 | 16 | Split the same file in two views | L | Only if the filter context uses a split pane. |
 | 17 | Recover list for sessions and snapshots | S | Hot exit exists. |
@@ -483,10 +483,10 @@ Source: [02](02-competitors.md). The "who has it" facts are mostly [RECALL] (fro
 | Surrounding lines in the filter view | Primary: inline context radius (grep -C style). Dimmed context lines, a `--` gap marker, a banner chip, and "Show Context Here" on right-click. Secondary: jump-and-return, so a click opens the line and Esc returns to the same filter position. A peek overlay is the smaller change. Do not build a klogg-style split now. | Do bug 7b first. The filter view has no selection model, and a click leaves the view. Inline expansion changes the `visible_next` filter branch, which every consumer uses. Re-entering the filter resets `filter_top`. | [02 B2](02-competitors.md), [09 feature input](09-find-filter-highlight.md), [01](01-vision.md) |
 | Tail-follow | Derive "pinned" from the view, not the caret. Scrolling up un-pins. End or Ctrl+End pins. Show a `FOLLOWING` chip. Treat a shrink as a rotate. Poll the stamp at about 1 Hz. Prefer small private reads of the appended range over remapping. | Fix the root causes in section 2 (bug 5) first. Cover filter view, table view and background tabs. A background tab view does not follow today ([06](06-platform.md)). | [02 B3](02-competitors.md), [08](08-session-shell.md), [09](09-find-filter-highlight.md) |
 | File type detection and override | Add a per-document file type, zero value = auto. One resolver reads override, then a cached sniff, then the extension. Fold the five extension tables into one `[File_Type]Type_Info` table. Add a "Set File Type" command and make the status bar language cell a picker. Save the type in `session.txt`. Sniff only when the extension says nothing (`.txt`, none, `.log.N`). Sniff once at open and never on edit. | `lex_index_valid` kills the index on a type change, so restart it. Tests assert today that `.txt` refuses the grid, so rewrite them on purpose. Do not widen the table gate before T-01 and T-02 are fixed. The learned table default must stay keyed on the extension. | [02 B4](02-competitors.md), [09](09-find-filter-highlight.md), [05](05-base.md), [11](11-table-ui.md) |
-| User colouring rules | The reports agree on a declarative data file with theme role names, hot reload and no code. They disagree on the shape, see below. | Needs an owner decision on the plugin-lock wording. The hard part is resync after a jump into a 4 GB file. A user grammar must derive it from its comment and string rules, or it will mis-colour past 64 KiB. | [02 B5](02-competitors.md), [01 section 5](01-vision.md), [05](05-base.md) |
+| User coloring rules | The reports agree on a declarative data file with theme role names, hot reload and no code. They disagree on the shape, see below. | Needs an owner decision on the plugin-lock wording. The hard part is resync after a jump into a 4 GB file. A user grammar must derive it from its comment and string rules, or it will mis-color past 64 KiB. | [02 B5](02-competitors.md), [01 section 5](01-vision.md), [05](05-base.md) |
 | Obsidian parity, remaining items | See 9.3. | Write the finite definition of "identical" first. | [02 B6](02-competitors.md), [10](10-markdown.md), [01](01-vision.md) |
 
-CONFLICT on the shape of user colouring:
+CONFLICT on the shape of user coloring:
 
 | Report | Proposal |
 |---|---|
@@ -508,7 +508,7 @@ From [02 B6](02-competitors.md) (values read from the installed Obsidian stylesh
 
 | Item | State today | Cost or note |
 |---|---|---|
-| Code token colours for fences (keyword `#fa99cd`, string `#44cf6e`, function `#e0de71`, number `#a882ff`, comment `#666666`, operator `#fb464c`, property `#53dfdd` in the dark theme) | Not mapped to Obsidian roles | The reports call this priority 1. |
+| Code token colors for fences (keyword `#fa99cd`, string `#44cf6e`, function `#e0de71`, number `#a882ff`, comment `#666666`, operator `#fb464c`, property `#53dfdd` in the dark theme) | Not mapped to Obsidian roles | The reports call this priority 1. |
 | Fence language aliases: `js`, `ts` use the C lexer. `rust`, `golang`, `cmd`, `htm`, `python` get none | [MD-09](10-markdown.md) | Add aliases. Python has no lexer. |
 | A generic fallback lexer so any fence gets strings, numbers and comments | Missing | Same piece of work as "more highlighting formats" ([01](01-vision.md)). |
 | Callouts | Plain quote with literal `[!note]` | S-M. |
@@ -559,13 +559,13 @@ Sizes use section 2's scale. "(est.)" means this merge estimated it.
    - Crash reporting: [CRASH-02](13-crash-issue.md) (PDB per tag, module base in the report), [CRASH-03](13-crash-issue.md), [CRASH-04](13-crash-issue.md), [CRASH-05](13-crash-issue.md), [CRASH-06](13-crash-issue.md), [CRASH-07](13-crash-issue.md). Medium.
    - Ask the owner to copy `crash-413204031.dmp` from the other machine. It settles whether CRASH-01 is issue #1.
 9. **Structural debt.** Items 2, 5, 6 and 8 of section 6.1. Do the HANDOFF split and the CLAUDE.md fixes. Medium.
-10. **Ship-readiness.** These need the owner. Buy a signing certificate. File the Defender submission. Run the installer. Decide the price. Build the landing page. Build the trial and licence key (large). Time the 5-second rebuild rule and measure the 4 GB open against competitors ([GAP-07](01-vision.md)). Start items that wait on the owner early, because the SmartScreen clock cannot be bought.
+10. **Ship-readiness.** These need the owner. Buy a signing certificate. File the Defender submission. Run the installer. Decide the price. Build the landing page. Build the trial and license key (large). Time the 5-second rebuild rule and measure the 4 GB open against competitors ([GAP-07](01-vision.md)). Start items that wait on the owner early, because the SmartScreen clock cannot be bought.
 11. **Features, in this order.**
     - Editor context menu, then filter, gutter, preview and grid menus (medium).
     - Filter-view context lines and jump-and-return (small to medium; needs 3 and its selection model).
     - Line-edit basics and text tools: duplicate, delete, join, toggle comment, outdent, trim, case (small).
     - Show whitespace, bracket match, mark occurrences (small).
-    - User-defined colouring (medium). Needs the owner's decision on shape and on the plugin-lock wording.
+    - User-defined coloring (medium). Needs the owner's decision on shape and on the plugin-lock wording.
     - Obsidian parity items in 9.3. Needs the owner's finite definition first.
     - The rest of the top 20.
 
@@ -638,7 +638,7 @@ Sizes use section 2's scale. "(est.)" means this merge estimated it.
 - `key_route` beyond the two test modes. Tab-overflow geometry. Live idle CPU.
 - Anything that needs real GUI input: the tear-off gesture and two-process races.
 
-**[09 find, filter, colour](09-find-filter-highlight.md)**
+**[09 find, filter, color](09-find-filter-highlight.md)**
 
 - `src/base` lexers (report 05).
 - Highlight window-edge and stale-span behavior beyond `doc_draw`'s bootstrap.

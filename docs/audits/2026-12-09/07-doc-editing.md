@@ -11,7 +11,7 @@ would have caught all three. `gutterseamtest` never calls `doc_draw`, never read
 and pins `H_SCROLL = 0`. Outside the gutter: **Reflow/Unwrap crashes the process on any CRLF file
 when nothing is selected**, and it writes bare LFs into CRLF files when something is. The wrap-aware
 row stepper also drops the hanging indent, so wheel scrolling and Down-arrow in word-wrapped text
-leave the drawn row grid. Undo grouping, column editing, clipboard normalisation on paste, and the
+leave the drawn row grid. Undo grouping, column editing, clipboard normalization on paste, and the
 scrollbar math all look sound. Every listed headless mode is green, and that is part of the problem:
 none of them exercises the states below.
 
@@ -36,7 +36,7 @@ screen gets a number**. Scroll down one line and `ln == 1`, so the gutter appear
 top and it vanishes again. The guard was copied from `table_abs_rows` (`table.odin:925`). It is
 correct there, because the header is line 0 and that procedure subtracts 1 (`out[i] = line - 1`).
 The editing gutter copied the guard without the matching offset, so **every number it does draw is
-one too low**: the second line of the file is labelled "1". Probe output:
+one too low**: the second line of the file is labeled "1". Probe output:
 `line_no_at(0) = 0 exact=true … seed condition at top = false; label drawn for 2nd line … = "1"`.
 Pixels in the gutter box with top=0: **0**. With top on line 2: **1403**.
 
@@ -151,7 +151,7 @@ with `NL :: "\r\n"`.
 ### 07-05 HIGH VERIFIED: reflow writes bare LF into CRLF files (`reflow.odin:111, 163, 263, 275`)
 `reflow_trim` strips `\r`, and the join, flush and copy-through paths append `'\n'` only. Probe:
 a CRLF paragraph pair, reflowed with a selection at 40 cols, produces **3 CRLF and 4 bare LF**
-terminators while `doc.eol` still says CRLF. Paste normalises through `convert_line_endings`
+terminators while `doc.eol` still says CRLF. Paste normalizes through `convert_line_endings`
 (`commands.odin:1674`); reflow does not. Fix: emit `doc.eol`'s terminator, or run the output
 through `convert_line_endings` before `doc_replace_range`. Test: the same CRLF fixture asserts zero
 bare LFs.

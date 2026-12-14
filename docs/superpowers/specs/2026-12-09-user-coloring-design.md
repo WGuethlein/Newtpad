@@ -1,4 +1,4 @@
-# SPEC 1: More built-in colouring, and user-definable colouring ("linting")
+# SPEC 1: More built-in coloring, and user-definable coloring ("linting")
 
 Status: design spec for owner review. It assumes `feat/file-type` (v0.99.0, worktree `agent-ac270dfd…`) is merged first. In the citations, `ft:` means a file:line on that branch and `main:` means v0.96.0.
 
@@ -23,7 +23,7 @@ Status: design spec for owner review. It assumes `feat/file-type` (v0.99.0, work
 - `doc_draw` (main:`doc.odin:5822/5850`) gets the row's starting state from `doc_lex_state_at`.
 - `highlight_row_spans` (ft:`highlight.odin:556`) runs `doc_lexer(doc)`.
 - Each `Token{start,len,kind}` (main:`lex.odin:66`) becomes a `Text_Span` through `TOKEN_KIND_ROLE` (ft:`highlight.odin:329`) and `g_theme`.
-- At main:`doc.odin:5865-5871` the row merges three producers with **links > lexer > rules** (`highlight_merge_row`, ft:`highlight.odin:524`). The merge is capped at `HL_MERGE_MAX_PRODUCERS = 3` and `HL_MAX_ROW_TOKENS = 512`. Past the cap, colouring stops but the row still draws.
+- At main:`doc.odin:5865-5871` the row merges three producers with **links > lexer > rules** (`highlight_merge_row`, ft:`highlight.odin:524`). The merge is capped at `HL_MERGE_MAX_PRODUCERS = 3` and `HL_MAX_ROW_TOKENS = 512`. Past the cap, coloring stops but the row still draws.
 
 **Per-line state model.**
 - `Lex_State` is exactly one byte (main:`lex.odin:55-59`, `#assert`). Lexers can treat the raw byte as a small integer; `lex_c` keeps nesting depth there.
@@ -35,7 +35,7 @@ Status: design spec for owner review. It assumes `feat/file-type` (v0.99.0, work
 - **Can express:** a literal, case-sensitive substring mapped to a `Color_Role` name.
   - Matched anywhere in every visible row of every file type.
   - Longest match at a position wins; the last duplicate line wins.
-- **Cannot express:** anchors, wildcards, character classes, case folding, captures, per-file-type scoping, multi-line constructs, or colouring a word that a lexer already coloured (rules sit below the lexer).
+- **Cannot express:** anchors, wildcards, character classes, case folding, captures, per-file-type scoping, multi-line constructs, or coloring a word that a lexer already colored (rules sit below the lexer).
 - **Caps:**
   - `RULES_MAX` 64 rules (one u64 mask), `:65`.
   - `RULES_PATTERN_MAX` 64 bytes, `:71`.
@@ -57,7 +57,7 @@ The ranking therefore weighs that audience over language popularity. There are t
 
 | Rank | Format | Vehicle | Notes |
 |---|---|---|---|
-| 1 | **Python** `.py .pyw .pyi`, shebang | DATA | Triple-quoted strings are toggle regions (§1.3.6). f-string interpolation stays string-coloured (an honest gap). |
+| 1 | **Python** `.py .pyw .pyi`, shebang | DATA | Triple-quoted strings are toggle regions (§1.3.6). f-string interpolation stays string-colored (an honest gap). |
 | 2 | **JSON Lines** `.jsonl .ndjson` | EXT → Json | `lex_json` is line-local, so it is exactly right. High value for log users. |
 | 3 | JSONC `.jsonc`, `tsconfig.json`-style comments | DATA | `//` and `/* */` plus JSON keys via a match. |
 | 4 | **diff/patch** `.diff .patch` | DATA | Line-start matches only: `+` Success, `-` Danger, `@@` Accent, headers Md_Heading. |
@@ -67,7 +67,7 @@ The ranking therefore weighs that audience over language popularity. There are t
 | 8 | Dockerfile (`Dockerfile`, `*.dockerfile`) | DATA | Filename claim; case-insensitive instructions at line start. |
 | 9 | nginx conf (`nginx.conf`, by content) | DATA | `.conf` stays Config unless content detection matches. |
 | 10 | Makefile (`Makefile`, `GNUmakefile`, `*.mk`) | DATA | Targets via `^[\w.-]+:`, `$(VAR)`. |
-| 11 | `.jsx .tsx .mjs .cjs` / `.psm1 .psd1` / `.bash .zsh` | EXT → JS/TS / PowerShell / Shell | Zero cost. JSX tags are not coloured. |
+| 11 | `.jsx .tsx .mjs .cjs` / `.psm1 .psd1` / `.bash .zsh` | EXT → JS/TS / PowerShell / Shell | Zero cost. JSX tags are not colored. |
 | 12 | Lua | DATA | `--[[ ]]`, `[[ ]]`; both end in `]]`, which gives one anchor. |
 | 13 | CMake (`CMakeLists.txt`, `.cmake`) | DATA | |
 | 14 | Ruby | DATA (partial) | Heredocs and `%w[]` are not expressible. The gaps are stated in the file header. |
@@ -156,8 +156,8 @@ array    := '[' WS_NL* ( value ( WS_NL* ',' WS_NL* value )* ( WS_NL* ',' )? )? W
 | `line_comment_at_start` | false | Only after leading whitespace (batch `REM`/`::` style). |
 | `numbers` | true | Use the shared number scanner. |
 | `number_separator` | `""` | One byte, for example `"_"`. |
-| `operators` | `""` | Byte set coloured `Syn_Punct`. Becomes `Syn_Operator` once SPEC 2 batch 3 adds that role. |
-| `punctuation` | `""` | Byte set coloured `Syn_Punct`. |
+| `operators` | `""` | Byte set colored `Syn_Punct`. Becomes `Syn_Operator` once SPEC 2 batch 3 adds that role. |
+| `punctuation` | `""` | Byte set colored `Syn_Punct`. |
 
 **`[[keywords]]`** (≤ 16 groups, ≤ 2048 words in total, each word ≤ 48 bytes)
 - `role = "Role_Name"`
@@ -171,15 +171,15 @@ array    := '[' WS_NL* ( value ( WS_NL* ',' WS_NL* value )* ( WS_NL* ',' )? )? W
 - `escape`, one byte or `""`.
 - `multiline` (default false; a non-multiline region also ends at EOL when unterminated).
 - `nest` (default false; only meaningful when begin ≠ end).
-- `prefix` (default `""`): up to 2 bytes from this set may immediately precede `begin` and are coloured with the region (Python's `rb"…"`).
+- `prefix` (default `""`): up to 2 bytes from this set may immediately precede `begin` and are colored with the region (Python's `rb"…"`).
 
 **`[[match]]`** (≤ 32)
 - `pattern = '…'`
-- Either `role = "Role"` (the whole match) or `roles = ["", "Role", "@level", …]` (index *i* = capture group *i*; `""` = uncoloured; `roles[0]` = the whole match).
+- Either `role = "Role"` (the whole match) or `roles = ["", "Role", "@level", …]` (index *i* = capture group *i*; `""` = uncolored; `roles[0]` = the whole match).
 - `case = "insensitive"`
-- `to_eol = true` (the span runs from the match start to the end of the line, for "colour the whole line" log rules).
+- `to_eol = true` (the span runs from the match start to the end of the line, for "color the whole line" log rules).
 
-**`[levels]`** (≤ 64): `WORD = "Role"`, matched case-insensitively against a capture whose role is `"@level"`. Unknown words stay uncoloured.
+**`[levels]`** (≤ 64): `WORD = "Role"`, matched case-insensitively against a capture whose role is `"@level"`. Unknown words stay uncolored.
 
 **`[[sample]]`** (≤ 16)
 - `line = '…'`
@@ -189,7 +189,7 @@ array    := '[' WS_NL* ( value ( WS_NL* ',' WS_NL* value )* ( WS_NL* ',' )? )? W
 **Role names.** Accepted case-insensitively, through `theme_role_keys` (main:`theme.odin:578`):
 - **Foreground roles only:** the nine `Syn_*`, `Text_Primary`, `Text_Secondary`, `Text_Muted`, `Text_Dim`, `Text_Bright`, `Accent`, `Link`, `Warning`, `Danger`, `Success`, `Md_Heading`, `Md_Code`, `Md_Italic`, `Md_Quote`, `Bookmark`.
 - Fill roles (`Bg_*`, `Border_*`, `Selection_*`, `Caret`, `Focus_Ring`, `Scrollbar_Thumb`, `Table_Zebra`, `Find_Match_Bg`, `Match_Mark`, `Accent_Wash`, `Md_Code_Bg`, `Md_Rule`) are **errors** (ui-spec §17.1).
-- A value starting with `#` is the error "roles, not colours".
+- A value starting with `#` is the error "roles, not colors".
 
 **Engine precedence at each byte position, outside a region:**
 1. Line comment marker.
@@ -200,7 +200,7 @@ array    := '[' WS_NL* ( value ( WS_NL* ',' WS_NL* value )* ( WS_NL* ',' )? )? W
 6. Operator or punctuation byte.
 7. Otherwise advance.
 
-Inside a region, only its `escape`, its `end` and (when `nest`) its `begin` are recognised. Consequence: a match can never start inside a string or comment, which is the same as the built-in lexers.
+Inside a region, only its `escape`, its `end` and (when `nest`) its `begin` are recognized. Consequence: a match can never start inside a string or comment, which is the same as the built-in lexers.
 
 ### 1.3.4 Patterns: no regex on the draw path
 
@@ -253,15 +253,15 @@ metachars := \ . [ ] ( ) | ? * + { } ^
   - The engine emits no more match spans for the rest of that call.
   - It keeps the structural scan (comments, regions, words), so `state_out` is always correct: matches never change state.
   - It increments `def.budget_hits` atomically.
-- **Making the cut-off visible (Shape A):** the first hit per definition per session raises one note: `[python.lang:41: a [[match]] rule is too slow for some lines — those lines are drawn partly uncoloured]`. The rule named is the one that spent the most steps. Its line is recorded at compile time.
+- **Making the cut-off visible (Shape A):** the first hit per definition per session raises one note: `[python.lang:41: a [[match]] rule is too slow for some lines — those lines are drawn partly uncolored]`. The rule named is the one that spent the most steps. Its line is recorded at compile time.
 - **Worst case:** 8192 steps × (rows per frame), the same shape as `RULES_MAX_ROW_PROBES` (main:`rules.odin:115`). The gate in §1.7 holds a definition at its caps to ≤ 1 ms per frame in release.
 
 ### 1.3.5 Log formats: unify with `rules.txt`?
 
 **Decision: no. `rules.txt` stays the simple, global, literal, lowest-priority layer.**
-- **Different scope.** `rules.txt` applies to every file regardless of type. That is what "colour TODO everywhere" users want, and it is the "disproportionately loved" feature. A definition is per type.
+- **Different scope.** `rules.txt` applies to every file regardless of type. That is what "color TODO everywhere" users want, and it is the "disproportionately loved" feature. A definition is per type.
 - **Different cost model.** Literal multi-pattern matching with two index tables; nothing to learn.
-- **Merging is worse either way.** It would force users to write a definition to colour one word, or give `rules.txt` a second syntax.
+- **Merging is worse either way.** It would force users to write a definition to color one word, or give `rules.txt` a second syntax.
 
 Log formats are `.lang` files with `[[match]]` + `[levels]` + `[detect]`. `rules.txt` keeps working on top of them (lexer > rules), and the seed header's rule 3 already explains that. Make the merge cap explicit: `HL_MERGE_MAX_PRODUCERS` stays 3, because a definition is the lexer producer, not a fourth producer.
 
@@ -283,9 +283,9 @@ Log formats are `.lang` files with `[[match]]` + `[levels]` + `[detect]`. `rules
   - Small unedited files stay exact.
   - Huge files, and any file over 64 KiB after its first edit, cap-hit to Normal.
   - Stated in the seed file and in HANDOFF.
-- **More than one distinct anchor:** generalise `lex_resync_state(…, anchor: string, …)` (main:`lex_index.odin:437`) to `anchors: []string` (scan for any). `Type_Info.resync_anchor` becomes `resync_anchors: []string`. Built-in rows keep one-element lists.
+- **More than one distinct anchor:** generalize `lex_resync_state(…, anchor: string, …)` (main:`lex_index.odin:437`) to `anchors: []string` (scan for any). `Type_Info.resync_anchor` becomes `resync_anchors: []string`. Built-in rows keep one-element lists.
 
-**Cost guarantee:** the resync stays bounded by the same three-window term (`lex_index.odin:402-406`). No user construct can make scrolling O(file): the worst case is a disclosed mis-colour, never a scan.
+**Cost guarantee:** the resync stays bounded by the same three-window term (`lex_index.odin:402-406`). No user construct can make scrolling O(file): the worst case is a disclosed mis-color, never a scan.
 
 **Risk to fix separately:** "any edit permanently kills the lex index" (05, prior-03, unchanged). It turns every edited Python file over 64 KiB into the cap-hit case. Recommend a debounced index restart after edits, which also helps markdown and YAML. It is outside this spec.
 
@@ -313,7 +313,7 @@ Log formats are `.lang` files with `[[match]]` + `[levels]` + `[detect]`. `rules
   - `Token_Kind` (main:`lex.odin:20`) gains `.Lang`.
   - `Token` gains `role: u8` in existing padding. `size_of(Token)` stays 24; assert it.
   - `highlight_row_spans` resolves `.Lang` through `g_langs[slot].palette[tok.role]`: role names are resolved to `Color_Role` at load in the program layer, so base never sees `Color_Role`.
-  - The markdown fence colouring path must use the same helper, `token_color(info, tok)`. That is one producer.
+  - The markdown fence coloring path must use the same helper, `token_color(info, tok)`. That is one producer.
 - **Type memory.** `type_memory_read` drops lines with unknown keys (ft:`filetype.odin:602-603`), so a temporarily broken definition would erase remembered choices on the next write. Change it to **preserve unknown `lang:` lines verbatim** (overlap with the branch's fix round).
 
 ### 1.3.8 How a definition claims files (precedence, in `doc_type_resolve`, ft:`filetype.odin:261`)
@@ -331,7 +331,7 @@ Detection runs only at the resolve events (never on an edit, never per frame), a
 ### 1.3.9 Errors and security
 
 **Errors: all or nothing per definition.**
-- Any parse, compile, cap or role error skips the whole definition. A half-loaded grammar (for example a missing region) mis-colours a whole file silently, which is why this is stricter than `rules.txt`'s per-line tolerance.
+- Any parse, compile, cap or role error skips the whole definition. A half-loaded grammar (for example a missing region) mis-colors a whole file silently, which is why this is stricter than `rules.txt`'s per-line tolerance.
 - **On save inside Newtpad:** `[python.lang:14: unknown role "Syn_Keywrd" — this language was not loaded]`, naming the first error; the rest go to the log.
 - **At startup:** one note `[1 LANGUAGE FILE NOT LOADED — see the log]`, plus a log line per error with `file:line`.
 - Sample mismatches are warnings and do not block loading.
@@ -512,8 +512,8 @@ roles = ["", "Syn_Keyword", "Syn_Type"]
 ```
 
 Honest gaps:
-- f-string `{…}` is string-coloured.
-- `match`/`case` are coloured as keywords even when used as identifiers.
+- f-string `{…}` is string-colored.
+- `match`/`case` are colored as keywords even when used as identifiers.
 - Triple-quoted strings are toggle regions (§1.3.6).
 
 **(d) A `key = value` config:**
@@ -608,7 +608,7 @@ A declarative data file is not a plugin:
 
 **Exact replacement text for CLAUDE.md's Plugins row:**
 
-> Post-V1 only; **narrow C-ABI** (formatters + viewers), worker threads, timeouts, never generic scripting. *Amended 2026-12-xx (SPEC user-colouring):* user-supplied **data** — themes, keys, colour rules and **language definitions** (`languages\*.lang`: a declarative, versioned, size-capped format whose only effect is token→theme-role colouring, interpreted by one built-in engine with a fixed per-row step budget) — is core personalization, not a plugin, and ships before V1. It cannot read files, run code, allocate past fixed caps, or make a frame wait past its budget. User-supplied **code** — DLLs, scripts, any lexer that is not data — is the plugin system and stays post-V1. A native lexer plugin is ruled out entirely: it would run per visible row on the frame path.
+> Post-V1 only; **narrow C-ABI** (formatters + viewers), worker threads, timeouts, never generic scripting. *Amended 2026-12-xx (SPEC user-coloring):* user-supplied **data** — themes, keys, color rules and **language definitions** (`languages\*.lang`: a declarative, versioned, size-capped format whose only effect is token→theme-role coloring, interpreted by one built-in engine with a fixed per-row step budget) — is core personalization, not a plugin, and ships before V1. It cannot read files, run code, allocate past fixed caps, or make a frame wait past its budget. User-supplied **code** — DLLs, scripts, any lexer that is not data — is the plugin system and stays post-V1. A native lexer plugin is ruled out entirely: it would run per visible row on the frame path.
 
 **Still post-V1:** the C-ABI for formatters and viewers, worker-thread hosting with timeouts, and any scripting.
 
@@ -682,7 +682,7 @@ SPEC 2 batch 3 adds exactly **three** (`Syn_Function`, `Syn_Operator`, `Syn_Impo
 ## 1.8 Tasks in dependency order
 
 0. **Prerequisite:** `feat/file-type` merged.
-1. **Slice 1 (acceptance: "keywords + line comments + strings from a definition file colour a `.txt` set to that type"):**
+1. **Slice 1 (acceptance: "keywords + line comments + strings from a definition file color a `.txt` set to that type"):**
    - Base: parser for top-level keys, `[files]`, `[syntax]` (comments, numbers, operators), `[[keywords]]` and non-multiline `[[region]]`; `lex_lang`.
    - Program: slots and trampolines, `languages` folder loading at startup, `User_xx` rows written into `FILE_TYPES`, the picker listing them, `.Lang` and `Token.role` with the palette, hot reload on save, error notices.
    - Tests: base unit tests and a `langslicetest` seam mode.

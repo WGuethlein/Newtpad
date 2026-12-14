@@ -13,17 +13,17 @@ Obsidian, and every difference is either fixed or a row in `known-diffs.json`.
 | `run.py` | the suite: drives a hidden Newtpad per fixture, compares, checks the ledger |
 | `known-diffs.json` | the ledger of KNOWN differences, each classified (A/B/C) and owned by a batch |
 
-Configs: `dark-r700` (Obsidian dark, readable line length on -- 700px centred column)
+Configs: `dark-r700` (Obsidian dark, readable line length on -- 700px centered column)
 and `light-r700`. The suite runs BOTH (HANDOFF 6dt): `dark-r700` with Newtpad on the
 built-in `Obsidian Dark` theme and `light-r700` on `Obsidian Light`, chosen through
-the scratch session's `settings.txt`. A run refuses a dump whose page colour is not
+the scratch session's `settings.txt`. A run refuses a dump whose page color is not
 the reference's `--background-primary`, so a config cannot silently run under the
 wrong theme. Structure, geometry and typography are theme-independent (the two
-configs ledger the same rows); colours are compared as VALUES (rgb within 1/255):
-each leaf's text and inline-run colours, plus the decorations `md_palette()` paints --
+configs ledger the same rows); colors are compared as VALUES (rgb within 1/255):
+each leaf's text and inline-run colors, plus the decorations `md_palette()` paints --
 code backgrounds, the hr and table rules, table header and band fills, the quote bar,
 list markers and the checkbox (border, fill, tick). `compare.py` without `exact=True`
-still compares colour ROLES, for a dump taken under any other theme.
+still compares color ROLES, for a dump taken under any other theme.
 
 ## Running
 
@@ -73,7 +73,7 @@ class/task/note of rows that still match and marks new rows `?`.
   by process name.
 - It may be launched, relaunched, closed, and its window bounds set as the work needs
   (prefer CDP; if a window is placed, put it on the right monitor, x=2560 y=32,
-  1920x1200, and do not activate it). Never synthesise real input (no SendInput, no
+  1920x1200, and do not activate it). Never synthesize real input (no SendInput, no
   computer-use; `refresh.mjs` refuses to run if any script here contains an
   Input-domain CDP call).
 - **The owner's real vault "Main" and his real Obsidian configuration
@@ -118,7 +118,7 @@ node tools\obsidian-ref\refresh.mjs --only tasks --configs dark-r700
 
 Per capture: fixtures are copied to `<vault>\parity\`; the viewport is fixed with
 `Emulation.setDeviceMetricsOverride` at 1280x4000, device scale 1 (tall so the
-virtualised reading view renders every section) and cleared afterwards; sidebars are
+virtualized reading view renders every section) and cleared afterwards; sidebars are
 collapsed; the theme is `app.changeTheme('obsidian'|'moonstone')`; the note opens in
 reading view; the dump waits for `document.fonts.ready`, every `code.language-*` to be
 `is-loaded` and two animation frames; it asserts the viewport, dpr 1, the theme and a

@@ -5,7 +5,7 @@
 Hearth batch 9b, part D. UI spec §11.6: a notice is one or two sentences in sentence
 case, with no `[BRACKET CAPS]` prefix and no "Error:" label. When a notice has two
 sentences, the first says what happened and the second says what to do; the card
-draws the first one in the stronger colour.
+draws the first one in the stronger color.
 
 `%d` and `%s` are filled in when the notice shows. Where a command or a file type is
 named, it is written as the menus write it ("Sort Lines", "Plain Text"), not in
@@ -93,7 +93,7 @@ the save and reload errors, the update notices) did not change and are not liste
 | 74 | `[KEYS.TXT: %d LINE%s REFUSED - see the log (View > Open Logs Folder)]` | keys.txt: %d line%s refused. See the log (View > Open Logs Folder). | Saving keys.txt |
 | 75 | `[KEYS.TXT NOT AVAILABLE - the settings folder could not be found]` | keys.txt is not available. The settings folder could not be found. | Edit Keybindings |
 | 76 | `[RULES.TXT: %d LINE%s REFUSED - see the log (View > Open Logs Folder)]` | rules.txt: %d line%s refused. See the log (View > Open Logs Folder). | Saving rules.txt |
-| 77 | `[RULES.TXT NOT AVAILABLE - the settings folder could not be found]` | rules.txt is not available. The settings folder could not be found. | Edit Colour Rules |
+| 77 | `[RULES.TXT NOT AVAILABLE - the settings folder could not be found]` | rules.txt is not available. The settings folder could not be found. | Edit Color Rules |
 | 78 | `[SETTINGS.TXT NOT AVAILABLE - the settings folder could not be found]` | settings.txt is not available. The settings folder could not be found. | Settings > Advanced |
 | 79 | `[LANGUAGES RELOADED - %d warning%s, see the log]` | Languages reloaded with %d warning%s. See the log (View > Open Logs Folder). | Saving a .lang file |
 | 80 | `[LANGUAGES RELOADED - %d user definition%s]` | Languages reloaded: %d user definition%s. | Saving a .lang file |
@@ -101,7 +101,7 @@ the save and reload errors, the update notices) did not change and are not liste
 | 82 | `[%d LANGUAGE FILE%s SKIPPED - at most %d are loaded]` | %d language file%s skipped. At most %d are loaded. | Start |
 | 83 | `[%s -- not applied; its last good version stays in use]` | %s. It was not applied, and its last good version stays in use. | Saving a .lang file |
 | 84 | `[%s:%d: the [fields] pattern is too slow for some lines - those lines are not field-wrapped]` | %s:%d: the [fields] pattern is too slow for some lines. Those lines are not field-wrapped. | A language definition |
-| 85 | `[%s:%d: a [[match]] rule is too slow for some lines - those lines are drawn partly uncoloured]` | %s:%d: a [[match]] rule is too slow for some lines. Those lines are drawn partly uncoloured. | A language definition |
+| 85 | `[%s:%d: a [[match]] rule is too slow for some lines - those lines are drawn partly uncolored]` | %s:%d: a [[match]] rule is too slow for some lines. Those lines are drawn partly uncolored. | A language definition |
 | 86 | `[TASK NOT TOGGLED - not from the table or filter view]` | The task was not changed. This does not work from the table or the filter view. | Toggle Task |
 | 87 | `[NO TASK HERE - click a checkbox in the preview, or use Split]` | No task here. Click a checkbox in Read, or use Split. | Toggle Task |
 | 88 | `[NO TASK HERE - the line is not a task item]` | No task here. The line is not a task item. | Toggle Task |

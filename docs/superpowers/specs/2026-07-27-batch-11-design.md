@@ -12,7 +12,7 @@ Decisions taken with Wyatt, 2026-07-27. **Do not relitigate.**
    §D lists telemetry and phoning home as things this audience actively rejects.
 3. **Crash reports: open the folder, and offer a prefilled GitHub issue.** Nothing leaves the machine
    unless the user attaches it deliberately.
-4. **No beta expiry.** Honour-system, per `research/newtpad-research-report.md:117` — no DRM, no
+4. **No beta expiry.** Honor-system, per `research/newtpad-research-report.md:117` — no DRM, no
    online checks. The binary enforces nothing. This also removes the worst failure mode: a time bomb
    that bricks every tester's editor if V1 slips.
 

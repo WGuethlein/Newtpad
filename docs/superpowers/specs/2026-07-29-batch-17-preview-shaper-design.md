@@ -36,11 +36,11 @@ Four things, per §9.1:
 
 ```
 Block :: struct { kind, level, spans: []Span, indent }
-Span  :: struct { text, style_flags, colour_role }
+Span  :: struct { text, style_flags, color_role }
 ```
 
 1. **A block list.** Source lines classify into blocks once, not per frame.
-2. **A span list per block**, carrying style flags and colour role.
+2. **A span list per block**, carrying style flags and color role.
 3. **One text shaper** — given a face and a max width, emit positioned glyphs and a height. **This is
    the only genuinely new code.** Per-glyph advances come from `IDWriteFontFace::GetDesignGlyphMetrics`,
    cached in the same atlas map the grid already uses. Line breaking is **greedy**: accumulate advances,
@@ -78,7 +78,7 @@ over the document.
 Sizes are multiples of the base document size `S`, so the preview scales with Ctrl+= for free.
 **Compute every size as `round(k * S)` into the metrics struct once** — not per draw.
 
-| | size | weight | face | colour | space above / below |
+| | size | weight | face | color | space above / below |
 |---|---|---|---|---|---|
 | h1 | 1.85 S | 700 | body | `md_heading` | 0 / 0.6 S + `md_rule` |
 | h2 | 1.50 S | 700 | body | `md_heading` | 1.6 S / 0.5 S + `md_rule` |
@@ -131,14 +131,14 @@ The preview loop has been touched three times in a week. Being honest about what
 ## Part two — the app icon (§16)
 
 **16a Caret on paper**, Wyatt's choice. §16's rationale: it says "type here" with no letterform, so it
-needs no localisation and reads at 16px where a letter would mush, and it reuses the app's own warm
+needs no localization and reads at 16px where a letter would mush, and it reuses the app's own warm
 white and accent — *"which is what makes an icon feel like it belongs to its window."*
 
 ### The artwork is rectangles, which is why this is cheap
 
 The spec encodes it geometrically. Ratios, taken from the spec's own 96px rendering:
 
-| Element | Colour | x | y | w | h |
+| Element | Color | x | y | w | h |
 |---|---|---|---|---|---|
 | paper | `#F2EBE0` | 0 | 0 | 96 | 96, radius 14 |
 | caret | `#D99B62` | 26 | 24 | 6 | 48 |

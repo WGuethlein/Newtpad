@@ -67,7 +67,7 @@ A background worker polls each open file's timestamp and size once a second (nev
 Once a frame the main thread acts on what it saw:
 
 - **A clean tab reloads silently**, keeping its view mode, wrap state and scroll position.
-- **A file that only grew is absorbed as an append** — `tail -f` behaviour for live logs, with the
+- **A file that only grew is absorbed as an append** — `tail -f` behavior for live logs, with the
   view following the tail if the caret was already at the end. Caret, selection, search results and
   bookmarks all keep their meaning. (UTF-8, BOM-less, unmodified buffers only.)
 - **A dirty tab is never overwritten.** The status bar says
@@ -102,7 +102,7 @@ Once a frame the main thread acts on what it saw:
   *Limits:* the session restores at most **64** tabs, and only the first **32** open files are watched
   for external changes.
 - **The tab strip is the title bar.** The OS frame is removed; the strip carries `☰`, the tabs, `+`,
-  and the minimise/maximise/close buttons.
+  and the minimize/maximize/close buttons.
   - Clicking `☰` opens the command palette in command mode.
   - Clicking `+` opens a new scratch tab.
   - **Middle-click closes a tab**; so does the `×` on it.
@@ -111,7 +111,7 @@ Once a frame the main thread acts on what it saw:
     list, which can reach any tab.
   - Tabs size to their label between a floor and a ceiling, and reserve a fixed slot for the dirty
     `*` so a file going dirty never shifts its own name.
-- **Closing a dirty tab prompts** to save / discard / cancel. Cancelling or a failed save aborts the
+- **Closing a dirty tab prompts** to save / discard / cancel. Canceling or a failed save aborts the
   close.
 - **Hot exit.** Closing the window — or `File ▸ Exit` — does *not* prompt. Open tabs are recorded in
   `%APPDATA%\Newtpad\session.txt` and unsaved buffers are written to per-tab backups, restored on next
@@ -291,9 +291,9 @@ two columns, so wrapped prose stays visually distinct from a new line — an ind
 pasted stack trace still reads as one block. A deeply indented line clamps the hang to a quarter of the
 text width, so it can never squeeze the text into a narrow ribbon.
 
-**Wrapped text is capped at 100 columns** even on a wide window — an uncapped wrap on a maximised
+**Wrapped text is capped at 100 columns** even on a wide window — an uncapped wrap on a maximized
 1440p display gives 200-character lines, which is past what anyone reads comfortably. The text stays
-left-aligned; the cap shortens the line rather than centring it. Not a setting. An **unwrapped**
+left-aligned; the cap shortens the line rather than centering it. Not a setting. An **unwrapped**
 document is unaffected: horizontal scrolling still reports the window's real width.
 
 ### Line numbers — Settings ▸ Line numbers
@@ -350,13 +350,13 @@ Ctrl+clickable.
   the pane is clipped with no way to reach the rest. Lists do not nest visually beyond their indent.
 - **Paragraphs follow CommonMark (v0.37.0).** Consecutive prose lines join into one paragraph re-flowed
   to the pane width, so a hard-wrapped document reads as prose rather than as one paragraph per source
-  line; a blank line is the separator. **Hard breaks are honoured** — a line ending in two or more
+  line; a blank line is the separator. **Hard breaks are honored** — a line ending in two or more
   spaces, or in a backslash, keeps its break. An unmarked line after a list item or a blockquote
   **continues that block** with its indent and marker (CommonMark lazy continuation) instead of
   becoming a stray un-indented paragraph. **Setext headings** work: prose over `===` is an h1, over
   `---` an h2.
 - *Two consequences worth knowing:* Split's scroll sync over a long hard-wrapped paragraph is **per
-  block**, which is what `ui-spec` §9.4 asks for but coarser than the accidental per-line behaviour it
+  block**, which is what `ui-spec` §9.4 asks for but coarser than the accidental per-line behavior it
   replaced; and a blockquote written with `>` on **every** line still renders as several stacked blocks
   with a segmented bar, while the lazily-continued form renders as one.
 
@@ -404,7 +404,7 @@ file.
   and cycles that key asc → desc → removed; a plain click still means "this column alone". **A header
   menu** — hover the header for a chevron, or right-click anywhere in it — carries Sort ascending /
   descending, *Then by* ascending / descending, Remove from sort and Clear sort, with the rows that
-  cannot apply greyed rather than hidden. Each sorted column draws its own arrow, with a precedence
+  cannot apply grayed rather than hidden. Each sorted column draws its own arrow, with a precedence
   digit once there are two. The limit is two keys, and the summary row says so when you reach it.
 - **Filter a column by its values.** The same header menu carries *Filter by this column*, which opens a
   checkbox list of the column's distinct values, Excel-style: untick a value to hide its rows, `(Select
@@ -464,23 +464,23 @@ across a wide row; the header and the separator never do, and the first data row
 so the band is what separates it from the next.
 
 **Markdown source shows its marks dimmed.** In a `.md` file the `#` of a heading and the `**`/`_` around
-emphasis draw in the muted punctuation colour while the text they mark keeps its own, so the marks stay
+emphasis draw in the muted punctuation color while the text they mark keeps its own, so the marks stay
 readable without being the loudest thing on the line. They are still real characters -- nothing is
 hidden and every column is where it looks.
 
 **`.txt` is deliberately plain** — there is no grammar to find. **`.py` has no lexer** and is a known
 gap, left plain rather than forced through a lexer that would only get comments right.
 
-### Colour rules — `View ▸ Edit Colour Rules...`
+### Color rules — `View ▸ Edit Color Rules...`
 
 `%APPDATA%\Newtpad\rules.txt`: one `pattern = Role_Name` per line, matched as a **literal substring**
-against every visible row. Rules name a theme colour role rather than an RGB value, so the same file
-reads correctly in Dark and Light and re-colours instantly when you switch theme. Up to 64 rules,
+against every visible row. Rules name a theme color role rather than an RGB value, so the same file
+reads correctly in Dark and Light and re-colors instantly when you switch theme. Up to 64 rules,
 patterns up to 64 characters. Saving the file applies it on the next frame.
 
 *Limits:* literal substrings only — `^ERROR` matches the six characters, it is not an anchor. Matching
 is case-sensitive, a pattern cannot start with `#`, and precedence is **links > lexer > rules**, so a
-rule for a word the lexer already colours (`ERROR` on a `.log`) changes nothing there — the seeded file
+rule for a word the lexer already colors (`ERROR` on a `.log`) changes nothing there — the seeded file
 says which words those are. Rules do not reach the markdown preview or the grid.
 
 ---
@@ -529,7 +529,7 @@ is viewport-scoped — only visible lines, capped at 4096 bytes per line.
   **re-applies it every time you save** — a live tuning loop with no rebuild. The format is one
   `role #rrggbb` per line over a fixed set of semantic roles, grouped into neutrals / accents / syntax,
   with a `base dark` or `base light` line to inherit from. Deleting a line falls back to the base
-  theme's value; an unknown role or a malformed colour is skipped and logged, never fatal. An existing
+  theme's value; an unknown role or a malformed color is skipped and logged, never fatal. An existing
   file is never clobbered.
 - **Document font**: `Edit ▸ Font` — family, style and size (8–72 pt), stepped with `←`/`→`. The list is
   a curated set of **monospace** families, filtered to what is actually installed: Consolas, Cascadia
@@ -591,7 +591,7 @@ so an older build reading a newer file degrades rather than failing.
 Fuzzy matching with fzf-style bonuses, an exact-prefix boost, and a **recency tie-break** — two
 commands that score the same are ordered by which you ran more recently, and a command run from a
 *menu* teaches the palette exactly as one run from the palette does. Matched characters light up in
-the accent colour. Rows are clickable and hoverable; clicking outside dismisses.
+the accent color. Rows are clickable and hoverable; clicking outside dismisses.
 
 ### Menu bar
 
@@ -599,7 +599,7 @@ the accent colour. Rows are clickable and hoverable; clicking outside dismisses.
 `Alt+F` / `Alt+E` / `Alt+V` / `Alt+N` / `Alt+H`. Arrows and `Enter` walk it; `Esc` unwinds one level.
 Rows show their shortcut, carry a check mark for the toggles, and scroll when the window is too short
 for the dropdown — by wheel, by arrow key, or by dragging the scrollbar that appears down the right
-edge whenever there is more list than box. A row that does not apply is greyed out and — where there
+edge whenever there is more list than box. A row that does not apply is grayed out and — where there
 is a reason worth giving — replaces its shortcut with that reason.
 
 ### Rebindable keys — `View ▸ Edit Keybindings...`
@@ -662,7 +662,7 @@ Two groups with fixed homes, so the eye learns where to look.
   views — and while it is in one, its switch shows, so the way back is on screen.
 - **Cells drop right-to-left as the window narrows** — measured against what the left group actually
   needs, so it holds at any DPI and font. `Ln/Col` and the line count never drop.
-- Transient notices (`[SAVED]`, refusals, `[REPLACED n OCCURRENCE(S)]`) appear centred for a few
+- Transient notices (`[SAVED]`, refusals, `[REPLACED n OCCURRENCE(S)]`) appear centered for a few
   seconds, green for confirmations and amber otherwise.
 
 ---
@@ -767,11 +767,11 @@ Reachable from the palette (`Ctrl+P`, then `>`), from a menu, or by binding them
 - **Palette-only, no menu row:** Sort Lines · Sort Lines Descending · Remove Duplicate Lines ·
   Open Link Under Cursor · Extend Column Selection Up / Down.
 - **Menu + palette:** Reload from Disk · Exit · Settings · Font... · Undo History · Edit Current
-  Theme... · Edit Keybindings... · Edit Colour Rules... · Open Logs Folder · Check for Updates ·
+  Theme... · Edit Keybindings... · Edit Color Rules... · Open Logs Folder · Check for Updates ·
   Reopen as UTF-8 / UTF-16 LE / Windows-1252 · Save as UTF-8 / UTF-16 LE / Windows-1252 ·
   Line Endings: LF / CRLF.
 
 *Known dead entries:* **Extend Column Selection Left** and **Extend Column Selection Right** appear in
 the palette but do nothing when run from it — they read the `Shift` state of the key event that
 invoked them, and the palette supplies none. Their `Up`/`Down` siblings work, because they have no bare-key
-behaviour to preserve.
+behavior to preserve.

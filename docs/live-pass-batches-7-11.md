@@ -69,7 +69,7 @@ Each of these is a fix that *nearly shipped inverted*, or a path where the failu
   Explorer, edit, save, `Save As` into the same place, and drag-drop it onto the window. Then check
   the file on disk actually changed.
 - [ ] **2.6 A `.sql` file** with `-- a comment mentioning SELECT`. The whole line should be comment
-  coloured, and `SELECT` inside it must **not** be keyword coloured.
+  colored, and `SELECT` inside it must **not** be keyword colored.
 - [ ] **2.7 A `.css` file** containing `url(https://example.com/x.png)`. Nothing after the `//`
   should turn into a comment.
 - [ ] **2.8 Settings ▸ `Ctrl+P` ▸ `>Paste` ▸ Enter, then close the tab.** It must close **silently** —
@@ -128,7 +128,7 @@ Each of these is a fix that *nearly shipped inverted*, or a path where the failu
   up to date. Either way it must never hang the window — the menu row says it contacts GitHub.
 - [ ] **5.2 Offline.** Turn off networking and check again. It must say it could not check, and the
   window must stay responsive. **Then close the app while a check is in flight** — exit may stall for
-  several seconds and the window may grey out. That is a known defect with a written fix; tell me how
+  several seconds and the window may gray out. That is a known defect with a written fix; tell me how
   bad it feels in practice.
 - [ ] **5.3 Crash dialog.** `newtpad crashtest panic` from a terminal (set `NEWTPAD_SESSION_DIR`
   first if you do not want it writing to the real store). The dialog should offer to open the crashes

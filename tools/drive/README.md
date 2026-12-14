@@ -125,7 +125,7 @@ come from the producers the frame itself uses. Notes:
   status bar's cap); never 0.
 - `status.cells` are the status bar's cell labels with their padding trimmed: the bar
   pads labels to fixed widths so numbers do not jitter, and the dump strips that.
-  Compare with whitespace normalised (`" ".join(s.split())`).
+  Compare with whitespace normalized (`" ".join(s.split())`).
 - `window.w/h` are client pixels. **`--size W,H` is at 96 DPI**: `window_create`
   scales it by the DPI of the monitor the window is *placed* on (`--pos`, default
   2560,32 — hidden or not, a window has its monitor's DPI) and clamps it to that
@@ -205,7 +205,7 @@ only a hit-test predicate (a dropdown's rows: `menu_item_at`; the history panel:
 along a line and its runs become the rects — so the table can only say what a
 click would reach. Every rect is clipped to the part of the window the window's own
 hit-test calls client, and one that clips to nothing is not listed (at small sizes
-the producers lay out past the edges). Each widget has `name`, `x/y/w/h`, `centre`, `effect` (what a
+the producers lay out past the edges). Each widget has `name`, `x/y/w/h`, `center`, `effect` (what a
 plain click does), and `cmd` / `slot` / `label` where they apply (a palette row also
 has `pick_cmd` or `pick_slot`: what Palette_Confirm picks from it). `not_exposed`
 lists what has no producer and why (Settings rows — the product itself takes no
@@ -239,7 +239,7 @@ a real mouse button is down for several frames, and a click whose press and rele
 were one frame apart never showed the product a held button: §6en. `hold` 0 is the
 old same-frame shape, `--same-frame` on the CLI, `--hold N` up to 120), `drag` (`to:[x,y]`, `to_on` or `to_at`, `steps`
 interpolated moves one per frame), `wheel` (`dy` > 0 is up; `dx` is a tilt). The
-point is `x,y` (client px), `on:"<name>"` (the rect's centre), `at:{"offset":N}` or
+point is `x,y` (client px), `on:"<name>"` (the rect's center), `at:{"offset":N}` or
 `at:{"line":L,"col":C}` (a text position, as `state.doc.caret` states it), or nothing
 (where the virtual pointer is). **`at` is found by probing `doc_pos_at`** — the
 predicate the editor's press itself asks — row by row and then by binary search
@@ -278,7 +278,7 @@ is held); `state.doc` gains `block`,
 `table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`,
 `table_sorted`, `table_sort_cols` (the live sort's key columns, primary first).
 
-`seamtest.py` clicks the centre of every widget and asserts each effect, plus
+`seamtest.py` clicks the center of every widget and asserts each effect, plus
 Shift+click, multi-click, Alt+drag column blocks, the wheel, a preview drag, a
 release above the window, the refusals and `at`. A status cell whose own click does
 nothing is checked at its **edges** instead (the columns just inside and just outside

@@ -59,7 +59,7 @@ Items 1–3 are the data-loss set and should lead the next batch. Item 5 is a on
 
 ### HIGH, still open — 20 items
 
-Summarised by area; the reports carry each one.
+Summarized by area; the reports carry each one.
 
 - **Save / session** (6) — unbounded `doc_absorb_append` read; a silent backup-write failure that
   loses unsaved edits at restore; BOM-less UTF-16 gaining a BOM on save; orphan-store deletion
@@ -284,9 +284,9 @@ Every one of these passes on a 3-link fixture:
 - **5 points along every drawn underline hit-test**, and **3 points through every link's glyph box** —
   so `table_link_hit` does *not* return false at the pixels a person clicks. The suspected band
   mismatch (`[l.y - px, l.y - px + row_h]` against the underline at `tl.y + sx(2)`) is real in the
-  sense that the band is offset down by the row's centring pad, but it still **covers** both the rule
+  sense that the band is offset down by the row's centering pad, but it still **covers** both the rule
   and the glyphs.
-- **No link is clickable from another row's middle**, so the offset does not bleed into a neighbour.
+- **No link is clickable from another row's middle**, so the offset does not bleed into a neighbor.
 - **`tl.text` is still a valid http(s) URL after `table_links` returns** — it is `strings.clone`d into
   the frame allocator, so the dangling-stack-slice theory is dead too.
 - **All three links `link_resolve` successfully, to `is_url` http targets**, and **none is mistaken by
@@ -330,7 +330,7 @@ Do not guess at a fix from this. What it needs is a session where he drives and 
 focused live pass on focus transitions specifically: what has keyboard focus after opening and closing
 the find bar, after Esc, after a menu opens over the find bar, and what happens to the caret and to the
 selection at each of those. The find bar moved to the top in batch 12 and twelve call sites read its
-inset (HANDOFF §6aq), and CLAUDE.md's own event rule is only *partially* honoured — "input is drained
+inset (HANDOFF §6aq), and CLAUDE.md's own event rule is only *partially* honored — "input is drained
 from the platform queue but acted on at several points in the frame, and some widgets still resolve
 state during the draw" — so there is a plausible structural cause here, which is a reason to look
 properly rather than to patch a symptom.

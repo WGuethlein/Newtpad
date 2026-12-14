@@ -16,7 +16,7 @@ His four decisions bind this spec:
    - the leading fields stay on the first visual row;
    - each later field starts its own indented row;
    - the message comes last;
-   - each field gets its own colour role;
+   - each field gets its own color role;
    - it is the same model as word wrap, so selection, copy, find and filter are unchanged.
 2. **Field source.** A `.lang` log definition supplies the fields. When none applies, an automatic delimiter fallback does. The user can correct it with his own `.lang`.
 3. **Trigger.** A per-tab toggle (View menu, palette, status bar, a chord), remembered per file type like the md/table defaults. No settings row.
@@ -127,7 +127,7 @@ field_line_split :: proc(doc: ^Document, ls: int) -> (s: ^base.Field_Split, ok: 
 - `fields: Field_Source` (§2.3)
 - `field_cache: [FIELD_CACHE_N]Field_Cache_Entry`
 
-All three are zero-initialised. `doc^ = fresh` on reload zeroes the cache and the source; `field_wrap` is carried by `Doc_View` (§4.5).
+All three are zero-initialized. `doc^ = fresh` on reload zeroes the cache and the source; `field_wrap` is carried by `Doc_View` (§4.5).
 
 ### 1.2 The Shape A trap this must not fall into
 
@@ -226,7 +226,7 @@ This is a new single table in `lang.odin`:
 |---|---|---|
 | `pattern` | string | **Must start with `^`** (error otherwise). Compiled by `pat_compile` (`lang_pat.odin:167`), case-sensitive. Each capture group is one field, numbered by `(` position (`lang_pat.odin:31`). The **end of the whole match** is where the message begins, so put the separator before the message in the pattern (`,\s*`). The rest of the line is the message. Never capture the message: `(.*)` would cost one step per byte. |
 | `names` | string array | One name per group, in order; 1..`PAT_MAX_GROUPS`; names unique, `[a-z0-9_-]`, ≤ 16 bytes. Error if the count ≠ the pattern's group count. |
-| `roles` | string array | One per group, like `[[match]] roles`: a foreground role name (`LANG_FG_ROLES`, `langs.odin:71`), `""` = uncoloured (the document's lexer and `rules.txt` show through), or `"@level"` = look the field up in `[levels]` (`LANG_ROLE_LEVEL`, `lang.odin:68`). For a field, the lookup key is the capture trimmed of blanks and **one enclosing pair** of `<>`, `[]`, `()`, `""` or `''`, so `<debug>` finds `debug`. Case-insensitive, as `[levels]` is. Not found = uncoloured. |
+| `roles` | string array | One per group, like `[[match]] roles`: a foreground role name (`LANG_FG_ROLES`, `langs.odin:71`), `""` = uncolored (the document's lexer and `rules.txt` show through), or `"@level"` = look the field up in `[levels]` (`LANG_ROLE_LEVEL`, `lang.odin:68`). For a field, the lookup key is the capture trimmed of blanks and **one enclosing pair** of `<>`, `[]`, `()`, `""` or `''`, so `<debug>` finds `debug`. Case-insensitive, as `[levels]` is. Not found = uncolored. |
 | `header` | string | Name of the last field on the first row. Default: the first field. |
 | `indent` | int | Field hang in cells, 2..8. Default `FIELD_INDENT` (4). |
 
@@ -235,7 +235,7 @@ Two further changes:
 - **Groups must not nest.** A nested group is a compile error: "fields are flat -- one group per field". This is checked from each group node's `g_lo/g_hi` (`lang_pat.odin:64`).
 - **`[[sample]]` gains `fields`.** A string array of the expected field texts in order (`""` = absent). `lang_check_samples` (`lex_lang.odin:780`) splits the sample line with `[fields]` and **warns** on a mismatch, like spans. Every built-in with `[fields]` ships one, and `langtest` holds it.
 
-`[fields]` never changes a definition's type, detection or colouring when field wrap is off. Its roles are drawn **only** under field wrap (§3).
+`[fields]` never changes a definition's type, detection or coloring when field wrap is off. Its roles are drawn **only** under field wrap (§3).
 
 ### 2.3 Which source a document uses
 
@@ -262,9 +262,9 @@ doc_field_source :: proc(doc: ^Document) -> ^Field_Source // lazy: re-resolves w
 
 **Recommendation (decision D2): the field split may come from a definition whose `[detect]` matches while the type stays `Log`.**
 
-- v0.102.0's rule (§6dq review round 2, `filetype.odin:360-372`) is that built-in log formats never **re-type** a file, because re-typing lost Log's level and number colours and outranked `rules.txt`.
-- Taking only the **boundaries** changes neither the lexer nor the precedence. The owner keeps type `Log`, `lex_log` colouring and `rules.txt`; field wrap borrows the split.
-- Step 1 still lets him pick the type himself (Set File Type → Angle-Field Log) for the definition's own `[[match]]` colouring.
+- v0.102.0's rule (§6dq review round 2, `filetype.odin:360-372`) is that built-in log formats never **re-type** a file, because re-typing lost Log's level and number colors and outranked `rules.txt`.
+- Taking only the **boundaries** changes neither the lexer nor the precedence. The owner keeps type `Log`, `lex_log` coloring and `rules.txt`; field wrap borrows the split.
+- Step 1 still lets him pick the type himself (Set File Type → Angle-Field Log) for the definition's own `[[match]]` coloring.
 
 **Why not other types:**
 
@@ -319,7 +319,7 @@ For Tab and Pipe, the line splits at its first `count` separators and the rest i
 - So is field 1 when field 0 is a timestamp (`lg_scan_iso`/`lg_scan_bracketed` on its inner text, `lex_log.odin`) and field 1's inner text is a level word (the sniffer's `sniff_level_at`).
 - Otherwise header = 1.
 
-Auto fields carry **no roles** (all `LANG_ROLE_NONE`) except a level field, which gets the Log lexer's own level colour through the lexer slot (§3). The auto path gives layout, not invented colour.
+Auto fields carry **no roles** (all `LANG_ROLE_NONE`) except a level field, which gets the Log lexer's own level color through the lexer slot (§3). The auto path gives layout, not invented color.
 
 **Not in the fallback:**
 
@@ -375,7 +375,7 @@ roles = ["Text_Muted", "Syn_Number", "Syn_Xml_Tag", "Syn_String", "Syn_Type", "S
 header = "exe"
 indent = 4
 
-# Colouring when this IS the file's type (field wrap off or on):
+# Coloring when this IS the file's type (field wrap off or on):
 [[match]]
 pattern = '^<[^>]*>'
 role = "Text_Muted"
@@ -411,7 +411,7 @@ Notes on this definition:
 - **Pattern size.** About 105 bytes and about 45 nodes, under `PAT_MAX_SRC` 200 and `PAT_MAX_NODES` 128.
 - **Cost.** About 1 step per prefix byte, so a 250-byte prefix costs about 260 steps against a 2048 budget.
 - **Known limit (stated in `docs/languages.md`).** A C++ function field holding `>` (`Foo<int>::Bar`) ends the `[^>]*` early, and the line **does not split**: it word-wraps. Honest, and the user can write a looser `.lang`.
-- **The `''` inside a single-quoted string.** The implementer checks `p_string`'s literal rules (`lang.odin:369`). If a doubled quote is not supported, the value alternative is written `"[^"]*"|\d+\b|\S+` and the quoted-path case colours as `\S+`.
+- **The `''` inside a single-quoted string.** The implementer checks `p_string`'s literal rules (`lang.odin:369`). If a doubled quote is not supported, the value alternative is written `"[^"]*"|\d+\b|\S+` and the quoted-path case colors as `\S+`.
 - **Role choices.** `Syn_Function` is avoided because `lang_role_legacy` (`highlight.odin:421-429`) draws it **plain** under the legacy Dark/Light themes. The function field uses `Syn_Type`, which every theme draws.
 
 **Fields added to the shipped log definitions:**
@@ -426,7 +426,7 @@ Notes on this definition:
   header = "program"
   ```
 
-- **`access-log.lang`**: status and bytes stay one field, uncoloured, so the definition's 2xx/4xx/5xx `[[match]]` colours or `lex_log` still show through.
+- **`access-log.lang`**: status and bytes stay one field, uncolored, so the definition's 2xx/4xx/5xx `[[match]]` colors or `lex_log` still show through.
 
   ```toml
   [fields]
@@ -447,30 +447,30 @@ Notes on this definition:
 
 ---
 
-## 3. Colouring
+## 3. Coloring
 
 ### 3.1 Where field spans enter
 
 In `doc_draw`'s lex slot (7171-7179), after `doc_row_lex_spans`. Under field wrap, with `field_line_split(it.line_st)` ok and a row kind that is not `Context` or `Gap`, the slot's spans become:
 
 ```odin
-// Field roles over the row, then the lexer's spans only where no coloured field is.
+// Field roles over the row, then the lexer's spans only where no colored field is.
 // One producer for the merge: highlight_merge_row's three slots stay links > lexer > rules.
 doc_row_field_spans :: proc(doc: ^Document, s: ^base.Field_Split, ls, start, end: int,
                             lex: []plat.Text_Span, out: []plat.Text_Span) -> int
 ```
 
-1. Emit one span per **coloured** field (role ≠ NONE, and `@level` found), clipped to the row `[start, end)` and rebased to row-relative.
+1. Emit one span per **colored** field (role ≠ NONE, and `@level` found), clipped to the row `[start, end)` and rebased to row-relative.
 2. Keep each lexer span that does not intersect an emitted field span.
 3. Merge the two by start. Both are already sorted.
 
 So:
 
 - **The message**, and any field with role `""` or an unmatched `@level`, keeps the document's lexer (`lex_log` for type `Log`: levels, numbers, strings).
-- **`rules.txt`** stays the lowest producer (`highlight_merge_spans_n`, `highlight.odin:581`; precedence comment `rules.odin:22-29`). It colours inside the message and inside uncoloured fields. It loses to a coloured field exactly as it loses to a lexer token today, by being dropped whole.
-- **This is decision D3.** The recommendation is "rules colour the message and uncoloured fields; field roles win on the fields they colour". It mirrors the existing lexer-over-rules decision. The other answer, rules over fields, would need a fourth producer and `HL_MERGE_MAX_PRODUCERS` raised (`highlight.odin:533`).
+- **`rules.txt`** stays the lowest producer (`highlight_merge_spans_n`, `highlight.odin:581`; precedence comment `rules.odin:22-29`). It colors inside the message and inside uncolored fields. It loses to a colored field exactly as it loses to a lexer token today, by being dropped whole.
+- **This is decision D3.** The recommendation is "rules color the message and uncolored fields; field roles win on the fields they color". It mirrors the existing lexer-over-rules decision. The other answer, rules over fields, would need a fourth producer and `HL_MERGE_MAX_PRODUCERS` raised (`highlight.odin:533`).
 - **Context rows** draw `Text_Muted` with no lexer (context spec §4), so they get no field spans either. They keep the field **layout**. This is coordination point C1.
-- **Under field wrap only.** With field wrap off, nothing here runs and colouring is byte-for-byte today's.
+- **Under field wrap only.** With field wrap off, nothing here runs and coloring is byte-for-byte today's.
 
 ### 3.2 Roles: no new theme roles
 
@@ -485,13 +485,13 @@ All fields map onto existing `LANG_FG_ROLES` (`langs.odin:71`):
 - level → `[levels]` (`Text_Muted`/`Text_Secondary`/`Warning`/`Danger`)
 - message → the document's lexer
 
-§6v's budget is untouched. This is one table, `LANG_FG_ROLES`, read through `token_role`'s rules. The implementer converts a field role index to a colour through the same `LANG_FG_ROLES[r]` and `lang_role_legacy` path `token_role` (`highlight.odin:444`) uses, by building a `base.Token{kind = .Lang, role = r}` and calling `token_role`. No second mapping.
+§6v's budget is untouched. This is one table, `LANG_FG_ROLES`, read through `token_role`'s rules. The implementer converts a field role index to a color through the same `LANG_FG_ROLES[r]` and `lang_role_legacy` path `token_role` (`highlight.odin:444`) uses, by building a `base.Token{kind = .Lang, role = r}` and calling `token_role`. No second mapping.
 
-**`key=value` in the message.** It is expressible in the mini-language within budget: the `[[match]]` rule above costs about 3 steps per byte of a `key=value` and 1 per non-candidate byte through `match_first`. It colours only when the type **is** Angle-Field Log (that definition's lexer). Under type `Log` with a borrowed split, the message is `lex_log`'s. **Decision D5: V1 ships it this way**, with no mechanism to run a borrowed definition's `[[match]]` over a `Log` message.
+**`key=value` in the message.** It is expressible in the mini-language within budget: the `[[match]]` rule above costs about 3 steps per byte of a `key=value` and 1 per non-candidate byte through `match_first`. It colors only when the type **is** Angle-Field Log (that definition's lexer). Under type `Log` with a borrowed split, the message is `lex_log`'s. **Decision D5: V1 ships it this way**, with no mechanism to run a borrowed definition's `[[match]]` over a `Log` message.
 
 ### 3.3 No indent guide
 
-ui-spec §8 (opened) specifies the hang ("original indent + 2 columns") and warns against stripes ("more turns a wrapped paragraph into stripes"). It specifies no guide line. Field wrap draws none. The hang plus the field colours separate rows.
+ui-spec §8 (opened) specifies the hang ("original indent + 2 columns") and warns against stripes ("more turns a wrapped paragraph into stripes"). It specifies no guide line. Field wrap draws none. The hang plus the field colors separate rows.
 
 ---
 
@@ -571,7 +571,7 @@ The md/table defaults (`settings.odin:76-94`; learned at `commands.odin:2400` an
 
 ### 4.6 Interactions
 
-| With | Behaviour |
+| With | Behavior |
 |---|---|
 | Word wrap | Radio-like (§4.1). Field wrap implies wrapping; `doc.wrap` is preserved underneath. |
 | Reflow / Unwrap | Allowed; they rewrite source paragraphs (`reflow.odin`) and read no wrap state. A field-wrapped log line is one line to them. |
@@ -590,7 +590,7 @@ The md/table defaults (`settings.odin:76-94`; learned at `commands.odin:2400` an
 
 ## 5. Tests and sabotages
 
-Every test is run green, then sabotaged with the FAIL lines recorded, then restored (development-loop §3). The fixtures are synthesised from invented names: `vendor.log` with 2,000 lines, mixed levels, 3 lines over 8 KiB, 2 lines with `Foo<int>` functions, and 1 stack-trace continuation line.
+Every test is run green, then sabotaged with the FAIL lines recorded, then restored (development-loop §3). The fixtures are synthesized from invented names: `vendor.log` with 2,000 lines, mixed levels, 3 lines over 8 KiB, 2 lines with `Foo<int>` functions, and 1 stack-trace continuation line.
 
 1. **`base/fields_test.odin`** (`odin test src\base`).
    - `lang_fields_split` on the fixture gives the exact field texts and `breaks`. A `Foo<int>` line gives no split. An absent optional group gives no break.
@@ -666,12 +666,12 @@ Every test is run green, then sabotaged with the FAIL lines recorded, then resto
    | empty log | undecided; after 6 appended lines, Auto |
 
    Sabotages: built-ins skipped in `langs_detect_fields`; no re-resolve on `g_lang_gen`; type changed by step 2.
-6. **`fieldcolourtest`** (headless, like `highlighttest`).
-   - Field spans appear on coloured fields with the `[levels]` colour for `<error>`.
+6. **`fieldcolortest`** (headless, like `highlighttest`).
+   - Field spans appear on colored fields with the `[levels]` color for `<error>`.
    - The message keeps `lex_log` spans.
-   - A `rules.txt` rule `pid=` colours inside the message; a rule matching inside `<TASK_BROKER>` (coloured) is dropped whole.
+   - A `rules.txt` rule `pid=` colors inside the message; a rule matching inside `<TASK_BROKER>` (colored) is dropped whole.
    - Field wrap off gives spans byte-identical to today's.
-   - Sabotages: lexer spans kept inside coloured fields (overlap; the merge precondition fails); field spans drawn with field wrap off.
+   - Sabotages: lexer spans kept inside colored fields (overlap; the merge precondition fails); field spans drawn with field wrap off.
 7. **`fieldperftest`** (gated like `langperftest`).
    - A 60-row frame of 8 KiB lines whose prefix is near-miss `<<<<…` under a definition: worst cold frame < 1000 µs release (12 ms debug); `field_split_fills` ≤ visible logical lines.
    - A **100 MB single-line file**: open, field wrap on, Ctrl+End, Ctrl+Home, 50 wheel frames. Bounded time, and bytes read per frame ≤ viewport × `RENDER_LINE_CAP`.
@@ -697,7 +697,7 @@ Every test is run green, then sabotaged with the FAIL lines recorded, then resto
     - `langtest`: the built-in `fields` samples.
     - `lexcoveragetest`/`filetypeseamtest`: the new type row, and a negative `[detect]` per built-in (a note with `<b>`-like angle text is not angle-field-log).
 11. **Driver walk** (hidden, namespace `field`, `scratchpad\field\walk`). Look at each step:
-    1. Open the synthesised `vendor.log`. Then Ctrl+Alt+Z, and screenshot at 1400 px and at 700 px (in-field wraps).
+    1. Open the synthesized `vendor.log`. Then Ctrl+Alt+Z, and screenshot at 1400 px and at 700 px (in-field wraps).
     2. Check the `state` JSON: `field_wrap`, `fields:"angle-field-log"`.
     3. Ctrl+L `error`, screenshot, then Down×2, Shift+Down×2, Ctrl+C: the virtual clipboard equals the source bytes.
     4. Alt+Z, which shows word wrap. Ctrl+Alt+Z.
@@ -727,7 +727,7 @@ Each task is reviewable alone.
   - `Field_Source`, `doc_field_source`, `langs_detect_fields`, the cache key `gen`.
   - F1's fixed splitter is deleted.
   - Tests 1 (auto half) and 5.
-- **F4. Colouring.** `doc_row_field_spans` in `doc_draw`'s lex slot, `@level` with bracket trim, Context-row exemption. Test 6.
+- **F4. Coloring.** `doc_row_field_spans` in `doc_draw`'s lex slot, `@level` with bracket trim, Context-row exemption. Test 6.
 - **F5. The toggle.**
   - The command, Ctrl+Alt+Z, the View row, `is_wrapped`, refusals, `Toggle_Wrap` radio, `filter_cmd_class`.
   - The mode label (or D6's cell).
@@ -743,11 +743,11 @@ Each task is reviewable alone.
 
 | # | Question | Recommendation | Alternatives and cost |
 |---|---|---|---|
-| D1 | Which fields share the first row for the vendor format | Header through `exe` (stamp, ids, exe: about 60 cells); the level gets its own row with its `[levels]` colour | Header through `time` only; or through `level` (about 200 cells, so it word-wraps anyway and defeats the purpose). Fields cannot be reordered (rows are source bytes), so stamp and level cannot share a row unless everything between them does. |
+| D1 | Which fields share the first row for the vendor format | Header through `exe` (stamp, ids, exe: about 60 cells); the level gets its own row with its `[levels]` color | Header through `time` only; or through `level` (about 200 cells, so it word-wraps anyway and defeats the purpose). Fields cannot be reordered (rows are source bytes), so stamp and level cannot share a row unless everything between them does. |
 | D2 | May a definition's `[fields]` apply while the type stays `Log`? | Yes: the split is borrowed, the type, lexer and `rules.txt` stay (§2.3) | Only when the user picks the type: safer, but his `.log` would get only the auto fallback. |
-| D3 | `rules.txt` versus field roles | Field roles win on the fields they colour; rules colour the message and uncoloured fields (mirrors lexer > rules) | Rules over everything: needs a 4th merge producer. Or no field roles under `rules.txt`. |
+| D3 | `rules.txt` versus field roles | Field roles win on the fields they color; rules color the message and uncolored fields (mirrors lexer > rules) | Rules over everything: needs a 4th merge producer. Or no field roles under `rules.txt`. |
 | D4 | Chord | **Ctrl+Alt+Z** | Alt+Shift+Z read in the action (cannot show in the menus); a cycle on Alt+Z (changes a daily chord). |
-| D5 | `key=value` colouring in V1 | Only when the type **is** Angle-Field Log (its `[[match]]` rule); a borrowed split keeps `lex_log`'s message | Run the borrowed definition's `[[match]]` over the message: a second lexer on one row, more design. |
+| D5 | `key=value` coloring in V1 | Only when the type **is** Angle-Field Log (its `[[match]]` rule); a borrowed split keeps `lex_log`'s message | Run the borrowed definition's `[[match]]` over the message: a second lexer on one row, more design. |
 | D6 | Status bar | The existing view-name slot: `Field Wrap (Ctrl+Alt+Z)` / `… - no fields found` | A clickable transient cell left of the language cell (`STATUS_CELL_MAX` 10). |
 | D7 | A sniffed `.txt` log is never remembered (v0.98.0 rule) | Keep the rule, plus F8 so the vendor `.txt` sniffs as Log; he can also set File Type → Log once | Let a sniffed Log apply and teach: contradicts "a guess never changes the view". |
 | D8 | Indent width | 4 cells (`FIELD_INDENT`), +2 inside a field (§8's continuation rule); per-definition `indent` 2..8 | Align field rows under the second field's column: wider and fragile at narrow widths. |
@@ -759,7 +759,7 @@ Each task is reviewable alone.
 - **Filter-context-lines (built first).**
   - It owns `visible_next`'s filter branch (the Gap rule), `filter_row_*`, `doc_selection_rects`'s Gap skip and `doc_draw`'s per-kind style. Field wrap edits none of those.
   - It composes through `wrap_row_end(…, r.line_start)`, which a `Context` row passes like a match.
-  - **C1:** context rows get the field layout but no field colour (muted, no lexer). F4's `doc_row_field_spans` is skipped when `it.kind != .Match`.
+  - **C1:** context rows get the field layout but no field color (muted, no lexer). F4's `doc_row_field_spans` is skipped when `it.kind != .Match`.
   - **C2:** the context spec's `filter_ctx_line_start` cache and this spec's field cache are independent (different keys).
   - **C3:** both specs extend `filterseamtest` and `tailfollowtest`. Field wrap's extension is written against the merged context version.
 - **`feat/obsidian-parity-4`**: markdown only. No overlap: field wrap is refused in Preview and Split, and `doc_wraps` already includes Split.
@@ -780,5 +780,5 @@ Each task is reviewable alone.
 
 - D1: the header row holds the timestamp, the ids and the exe; the level gets its own row.
 - D4: the chord is Ctrl+Alt+Z.
-- D5: `key=value` colouring in the message only when the file type IS the vendor format; a borrowed split keeps the `Log` type's message colouring.
+- D5: `key=value` coloring in the message only when the file type IS the vendor format; a borrowed split keeps the `Log` type's message coloring.
 - D2, D3, D6, D7, D8 stand as recommended.

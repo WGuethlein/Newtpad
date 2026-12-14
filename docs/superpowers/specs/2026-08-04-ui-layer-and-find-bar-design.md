@@ -25,7 +25,7 @@ arithmetic over f32 and strings**: no COM, no device, no theme, no `Document`. W
 
 - It satisfies "never calls Win32/COM directly" by construction rather than by discipline.
 - It is testable with `odin test src/ui` — the first layer besides `base` that can be.
-- `program` keeps the draw, and passes colours it already owns.
+- `program` keeps the draw, and passes colors it already owns.
 
 The layer boundary this establishes is worth stating plainly, because the next batch will want to know
 where the line is: **`ui` decides where things are; `program` decides what they look like.**
@@ -33,7 +33,7 @@ where the line is: **`ui` decides where things are; `program` decides what they 
 ## What goes in it
 
 ```odin
-// A labelled control: a box with its label and optional chord already placed.
+// A labeled control: a box with its label and optional chord already placed.
 Button :: struct {
 	x, y, w, h:   f32, // the box -- hover fill and hit-test read exactly this
 	tx, ty:       f32, // label origin; ty is the baseline
@@ -80,7 +80,7 @@ Per §12's mockup, at the metrics the DOM extraction gives:
 | Replace row | second 38px row; `Replace` and `All 349` as buttons, `#34302c`, radius 6, h 26 |
 
 **Already correct, do not touch:** the bar is already 38px (`FIND_BAR_H_96`), the chips already take an
-accent fill when active, the count already exists and already colours `danger` at zero, and the replace
+accent fill when active, the count already exists and already colors `danger` at zero, and the replace
 row already has two real buttons with hover, a hand cursor and a narrow-window drop. §12's gap was
 never as wide as the first draft of the sweep claimed.
 

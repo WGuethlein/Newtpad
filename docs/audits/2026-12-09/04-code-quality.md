@@ -8,7 +8,7 @@ Evidence tags: VERIFIED = ran or traced end to end. SUSPECTED = plausible from r
 The code is far more disciplined than its size suggests. Layering is clean (no upward import; no Win32 or COM
 type above `platform`; only 8 procs in 1,418 are unreferenced). Nearly every cap carries a "can the caller
 tell" flag, the command table really is the single source, error handling on file and COM calls is thorough,
-and the layout rule is honoured on almost every widget. The structural debt is concentrated in four places:
+and the layout rule is honored on almost every widget. The structural debt is concentrated in four places:
 
 1. **Test code is the largest thing in the repo.** `test_modes.odin` is 41,137 lines, 52% of the `program`
    package, and `test_mode_dispatch` is one 32,864-line proc. It ships in every debug build and forces an
@@ -76,7 +76,7 @@ None of Wyatt's seven live-use bugs is primarily a structure bug. Two structural
   `plat.quads_draw` 89 call sites, `plat.text_*` 194, `plat.shape_*` 11, `plat.gfx_*` 7.
   `text.odin` is the hard part: it interleaves D3D resource creation (`gfx`) with DirectWrite (`dwrite`).
   The natural cut is `renderer` = quads + text + shape + atlas, importing `platform` for `Gfx` and the DWrite
-  factory. Estimate: 2 to 3 days, no behaviour change.
+  factory. Estimate: 2 to 3 days, no behavior change.
 - The vertex-shader NDC transform is copy-pasted between `quads.odin:90` and `text.odin:459` (HLSL strings),
   worth fixing when the renderer is extracted.
 
@@ -159,7 +159,7 @@ Draw procs that write state, found by scanning `*draw*`, `*layout*` and `*_geo` 
   ("table_draw sets this, but not before frame 1").
 - `render_frame` re-runs `menu_bar_apply`, `doc_update_top_inset`, `doc_update_gutter`, the `doc.view_cols`
   assignment and `doc_update_hscroll`. The main loop runs the same five at main.odin:458-512. The reason is
-  legitimate (a WM_SIZE repaint bypasses the loop), but it is two hand-synchronised producers; comments at
+  legitimate (a WM_SIZE repaint bypasses the loop), but it is two hand-synchronized producers; comments at
   main.odin:2272-2289 record the bug where they disagreed. `rows` computed at main.odin:2274 is unused (vet).
   A single `frame_prepare(rc)` called by both would remove the duplication.
 - `g_vbar_editor` / `g_vbar_preview` are written by the draw and read by the next frame's press test. Deliberate and documented.
@@ -175,7 +175,7 @@ Input acted on during draw: none found. The draw procs consume cursor positions
    `doc_current_line_rect` doc.odin:4765, and `links_layout` links.odin:636. The iterator is shared (10 callers); the per-row walk around it is not.
 3. `lex_c_resync_valid` (lex_c.odin:869), `lex_shell_resync_valid` (lex_shell.odin:403), and the yaml and
    markdown siblings: the same token-vs-candidate check, with the same `n == len(toks)` bail-out.
-4. `*_reload_if_active` with a nested `norm :: proc` path normaliser repeated verbatim: keymap.odin:523-534,
+4. `*_reload_if_active` with a nested `norm :: proc` path normalizer repeated verbatim: keymap.odin:523-534,
    rules.odin:471-480, theme.odin:922-934.
 5. The mmap-to-private copy: doc.odin:2498 (fault recovery) and doc.odin:3446 (unmap before save).
 6. `encode_from_utf8` and `decode` UTF-16 and CP1252 loops, encoding.odin:348-366 and 393-413.
@@ -255,10 +255,10 @@ handled (gfx.odin:69-75, 290, 373). Ignored results that remain, all low value:
 | `BLOCK_EDIT_MAX_LINES` | block.odin:902 | 300 | refuses | Yes (return false) |
 | `LINK_SCAN_CAP` | links.odin:82 | 4,096 | links past it on a huge line are not detected | **No** (silent by design) |
 | `LINK_RESOLVE_BUDGET` | links.odin:481 | 256 / generation | resolves over several frames | n/a |
-| `HL_MAX_ROW_TOKENS` | highlight.odin:530 | 512 | later rows of a dense line are uncoloured; state stays correct | **No** (HANDOFF §5, REGISTERED) |
+| `HL_MAX_ROW_TOKENS` | highlight.odin:530 | 512 | later rows of a dense line are uncolored; state stays correct | **No** (HANDOFF §5, REGISTERED) |
 | `HL_MERGE_MAX_PRODUCERS` | highlight.odin:544 | 3 | fixed array | n/a |
 | `RULES_MAX` / `RULES_PATTERN_MAX` | rules.odin:65, 71 | 64 / 64 B | excess ignored with `log_warn` and in the seeded header | Partly (log only) |
-| `RULES_MAX_ROW_SPANS` / `_PROBES` | rules.odin:83, 115 | 256 / 4,096 | row colouring stops | **No** |
+| `RULES_MAX_ROW_SPANS` / `_PROBES` | rules.odin:83, 115 | 256 / 4,096 | row coloring stops | **No** |
 | `LEX_RESYNC_MAX_CANDIDATES` / `_VALIDATE_BYTES` | lex_index.odin:292, 302 | 256 / 64 KiB | resync gives up, falls back | Internal |
 | `TABLE_SORT_MAX` | table.odin:1081 | 100,000 | "too large to sort" in the summary; filter refuses | Yes |
 | `TABLE_SORT_KEYS_MAX` | table.odin:1133 | 2 | 3rd key replaces | Not traced |
@@ -285,7 +285,7 @@ handled (gfx.odin:69-75, 290, 373). Ignored results that remain, all low value:
 | `PALETTE_MAX_ROWS`, `MENU_MAX_ROWS` | palette.odin:264, menu.odin:55 | 12 | list scrolls | Yes |
 | `FONT_SIZE_MAX`, `SPLIT_MAX`, `REFLOW_COL_MAX`, `REFLOW_MAX_BYTES` | settings.odin:21, 27, reflow.odin:20, 34 | 72 / 0.85 / 200 / 16 MiB | clamp / refuse | Yes for reflow (refuses) |
 | `*_MAX_DEPTH` | css_format 18, json_format 36, xml_format 32, lex_c 191, lex_yaml 185 | 128/256/256/255/254 | formatter refuses or lexer stops nesting | Formatters report; lexers silent |
-| `LX_ENTITY_SCAN_CAP` | lex_xml.odin:73 | 32 | entity not recognised | **No** |
+| `LX_ENTITY_SCAN_CAP` | lex_xml.odin:73 | 32 | entity not recognized | **No** |
 | `ADD_CHUNK_MAX` | piecetable.odin:35 | 1 MiB | chunk growth ceiling, not a limit | n/a |
 | `STATUS_CELL_MAX`, `STATUS_LEFT_MAX`, `STATUS_RIGHT_MAX` | doc.odin:1082-1089 | 8 / 3 / 5 | fixed arrays | n/a |
 
@@ -297,7 +297,7 @@ validators and `hl` rows return "cannot say" on a full buffer (conservative, cor
 
 `command_table := [Command_Id]Command` (commands.odin:224) is total over a `u8` enum of 134 ids, so a missing
 row is a compile error; headroom is 121 more ids before the enum must widen. `command_dispatch` is the single
-behaviour switch (all 134 ids have a `case`), and the key path goes through `default_bindings` (only one raw
+behavior switch (all 134 ids have a `case`), and the key path goes through `default_bindings` (only one raw
 `ev.key ==` test remained in main.odin and commands.odin combined). Script result:
 - 90 ids have a default binding, 72 appear in a menu row, 4 are reachable from neither: `Block_Extend_Up`,
   `Block_Extend_Down`, `Find_Step_Next`, `Find_Step_Prev` (palette-only; the find bar buttons dispatch the
@@ -393,7 +393,7 @@ behaviour switch (all 134 ids have a `case`), and the key path goes through `def
 | # | Debt | Why it ranks | First step that can ship alone |
 |---|---|---|---|
 | 1 | Watcher-thread temp leak (04-01) | Certain, measurable, daily-driver; 10-minute fix | `defer free_all(context.temp_allocator)` per iteration in `watch_worker`, plus a test over `total_used` |
-| 2 | Two hand-synchronised per-frame preludes and mutable layout globals (04-04) | The gutter-shift and wrap bugs come from here; each past fix is a comment that "must match the main loop" | `frame_prepare(rc)` called from both the loop and `render_frame`; no behaviour change |
+| 2 | Two hand-synchronized per-frame preludes and mutable layout globals (04-04) | The gutter-shift and wrap bugs come from here; each past fix is a comment that "must match the main loop" | `frame_prepare(rc)` called from both the loop and `render_frame`; no behavior change |
 | 3 | Stale exe in `build\` shared by debug and release (04-05) | Can ship a debug build to the daily driver or a customer | Output release to `build\release\`; `install.ps1` refuses otherwise |
 | 4 | `test_mode_dispatch` 32,864-line proc (04-02) | Blocks `odin test`, forced the stack flag, makes any edit to tests a 41k-line compile unit | Convert to `[]Mode{name, proc}` in place; `modeguardtest` becomes a table check |
 | 5 | `main` / `command_dispatch` / `render_frame` god procs (04-03) | Every UI change lands in them; 5 `ok` shadowings in `main` | Peel "events to commands" out of `main`; split `command_dispatch` by `Ctx` |
@@ -466,7 +466,7 @@ of draw calls where one would do. SUSPECTED perf only; `draw_trace` can measure 
 - I did not build, and did not run any headless mode, so every "VERIFIED" here is by reading or by the scratch
   leak program, not by a running Newtpad. The one measurement (04-01) compiled `platform` into a scratch exe
   outside the repo.
-- Caps marked "Not traced" in section 8 were enumerated but not followed to the user-visible behaviour.
+- Caps marked "Not traced" in section 8 were enumerated but not followed to the user-visible behavior.
 - I did not audit `base` lexers beyond their caps and the resync duplicates, the test suite's validity (slice 12),
   or any of Wyatt's seven bugs beyond the structural pointers above.
 - Duplicate detection was a 4-line-window text match plus manual review of the top hits; semantic duplicates

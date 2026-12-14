@@ -15,12 +15,12 @@ and the caption buttons, and there is no menu bar. Everything a menu bar did is 
 short, grouped list) and in the command palette, which also switches tabs and goes to a line. The
 footer is one quiet line that says only what a person needs (words or lines, file type, position)
 and shows encoding and line endings only on hover or when they are unusual. Prose files sit in a
-centred 76-column measure, the Markdown reading view is set in a serif, and colour is kept for state
-(error, warning, found, selected), so code colouring is present but never sets the look.
+centered 76-column measure, the Markdown reading view is set in a serif, and color is kept for state
+(error, warning, found, selected), so code coloring is present but never sets the look.
 
 ## Type scale
 
-| Use | Face | Size / weight | Colour |
+| Use | Face | Size / weight | Color |
 |---|---|---|---|
 | Chrome: tabs, menus, buttons, dialogs | Segoe UI Variable Text (Segoe UI fallback) | 13 px / 400; active tab 600 | text, text-2 |
 | Footer, menu shortcuts, descriptions | Segoe UI Variable Text | 12 px / 400 | text-3 |
@@ -36,7 +36,7 @@ does not shift the row. The editor stays monospace in every direction: the edito
 grid (CLAUDE.md, ui-spec §9.1), and A does not change that. The serif lives where the grid does not:
 the reading view.
 
-## Colour tokens
+## Color tokens
 
 | Token | Light (default) | Dark | Use |
 |---|---|---|---|
@@ -62,7 +62,7 @@ The neutrals are warm, as in ui-spec §1.2. Light is the default; dark is the sa
 ## Spacing and radius
 
 - 4 px base unit. Title bar 40, tab 28, footer 28, menu row 30, palette row 34, find card 34-px rows.
-- Document padding 28 top, 32 sides. Prose files (Markdown, plain text) cap at 76 columns, centred.
+- Document padding 28 top, 32 sides. Prose files (Markdown, plain text) cap at 76 columns, centered.
   Logs, JSON and code use the full width.
 - Radii: 5 for rows and small buttons, 7 for tabs, fields and segmented controls, 10 for floating
   surfaces (menus, palette, find card, dialogs, settings). Nothing larger.
@@ -76,18 +76,18 @@ The neutrals are warm, as in ui-spec §1.2. Light is the default; dark is the sa
 | Menu bar File / Edit / View / Encoding / Help | **Dropped.** The **More** button (⋯, top right) opens one grouped menu: search field → New/Open/Save/Save as → Find/Replace/Matching lines/Go to line → Wrap, Field wrap, Markdown view, Text size − 100% + → Theme, Settings, Help. A lone Alt opens it. Every command is also in the palette. |
 | "Commands Ctrl+P" item | **Dropped as a menu-bar item.** It becomes the search row at the top of the More menu. |
 | `>_` tab-rail glyph | **Dropped.** The rail holds only tabs and **+**. |
-| Seven status cells | **Replaced by a footer** of three to five quiet words: `340 lines` (or `135 words` for prose), `Not saved` when dirty, the file type, `Ln 1, Col 1`. Encoding and line endings appear on hover. A non-UTF-8 encoding shows always, in the warning colour. `Tab 4` and `50.4 KB` go (tab width lives in Settings; the size is in the tab tooltip). |
+| Seven status cells | **Replaced by a footer** of three to five quiet words: `340 lines` (or `135 words` for prose), `Not saved` when dirty, the file type, `Ln 1, Col 1`. Encoding and line endings appear on hover. A non-UTF-8 encoding shows always, in the warning color. `Tab 4` and `50.4 KB` go (tab width lives in Settings; the size is in the tab tooltip). |
 | Key hints everywhere | **Only where you learn keys:** right-aligned in menus and the palette, and in tooltips. None in the find card, none in the footer, none in banners. |
-| Find bar buttons `Aa` `ab|` `.*` `↑` `↓` `Filter Ctrl+L` `✕` | A floating find card at the top right. Field with icon and `3 of 18`; up, down, an **Options** button, close. Options shows three labelled checkboxes: Match case, Whole words, Pattern (regex). A link under the field: *Show only lines with this text*. Replace adds one row: field, **Replace**, **All**. |
+| Find bar buttons `Aa` `ab|` `.*` `↑` `↓` `Filter Ctrl+L` `✕` | A floating find card at the top right. Field with icon and `3 of 18`; up, down, an **Options** button, close. Options shows three labeled checkboxes: Match case, Whole words, Pattern (regex). A link under the field: *Show only lines with this text*. Replace adds one row: field, **Replace**, **All**. |
 | Filter banner `FILTER 18 matching lines · context ±3 — Ctrl+L …` | A band in the accent wash: *Showing **18** of 340 lines that contain “**ERROR**”*, a **Show nearby lines** switch, and a **Show all lines** link. Original line numbers stay. Gaps read *21 lines hidden* on a hairline, not `-- 21 lines --`. |
 | Markdown preview toggle (Ctrl+M only, mode in the status bar) | A visible three-way switch in the footer for Markdown files: **Write · Split · Read**. Ctrl+M still cycles. |
 | Settings tab (keyboard only, mono, `< >`) | A settings **sheet** over the window, Typora-style: sections on the left (General, Appearance, Editor, Files, Advanced, About), rows with real switches, segmented buttons, selects and steppers. Mouse works everywhere. Changes apply at once. |
-| Edit Theme / Keybindings / Colour Rules, Open … Folder (View menu) | Moved to **Settings → Advanced**. They still open as tabs. |
+| Edit Theme / Keybindings / Color Rules, Open … Folder (View menu) | Moved to **Settings → Advanced**. They still open as tabs. |
 | File Type picker (palette-shaped, mono) | A small popover over the footer's file-type word: search field, *Detect automatically* (showing what it detects), then the list with a check on the current type. |
 | Encoding menu | Click the encoding in the footer (hover shows it) → the same popover with the encodings. Line endings the same way. |
 | Right-click menu | Same items, Paper style; when the click is on a word, *Find “ERROR”* and *Show only lines with “ERROR”* name it. |
 | Save/discard question (Win32 message box) | An in-app dialog: *Save changes to Untitled?* — **Save…**, **Don’t save**, **Cancel**. |
-| Status-bar notices | A toast at the bottom centre, with one action and a close button, for six seconds. |
+| Status-bar notices | A toast at the bottom center, with one action and a close button, for six seconds. |
 
 ## Interactions
 
@@ -130,7 +130,7 @@ S = a day or less, M = 2–4 days, L = a week or more. Estimates subtract what e
 | Write / Split / Read switch | S | Three rects and text that call the existing Ctrl+M states. |
 | Find card with Options | M | New floating geometry and its layout producer; checkboxes are small rects. |
 | Matching-lines band, switch, gap rows | S | Text and rects; the §6dx row model does not change. |
-| Prose measure (76 columns, centred) | S | A left offset on the grid; wrap column cap is already §8. |
+| Prose measure (76 columns, centered) | S | A left offset on the grid; wrap column cap is already §8. |
 | Reading view in a serif | S–M | The preview already shapes proportional text; it needs a third font family (Cambria is on every Windows install) and the size values. |
 | Settings sheet with real controls | L | The settings tab takes no mouse today. Switches, segments, selects and steppers are new widgets, each needing a hit-test from one layout producer (§6j). A modal surface over the window is new. |
 | Popover pickers (file type, encoding, line endings) | S | The File Type picker exists; anchor it to the footer word. |

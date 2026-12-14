@@ -28,14 +28,14 @@ Same class as the `doc_delete_fwd` corruption batch 1 fixed, and it is priority-
 ordering, so it goes in ahead of the features.
 
 It is also a prerequisite rather than a digression: feature 1 must decide what terminator to
-synthesise when moving a line into or out of the final position. If Enter writes LF, an `doc.eol`-aware
+synthesize when moving a line into or out of the final position. If Enter writes LF, an `doc.eol`-aware
 line move contradicts it; if line move writes LF to match, the bug spreads. Settling Enter first makes
 feature 1's rule simply "use `doc.eol`", consistently.
 
 `.Mixed` falls through to LF: the file already disagrees with itself, so there is no correct answer,
 and LF is the harmless default `detect_line_ending` already returns.
 
-**Scope note.** This widens the batch beyond the four requested features. It is one line of behaviour
+**Scope note.** This widens the batch beyond the four requested features. It is one line of behavior
 plus a test, it shares feature 1's fixtures and concern exactly, and leaving it would mean shipping a
 line-move that is careful about terminators next to an Enter that is not. Flagged for Wyatt rather
 than assumed.
@@ -63,13 +63,13 @@ Take the logical span the selection touches — `pt_line_start` of `min(anchor, 
 `doc_batch_begin`/`doc_batch_end` so a press is one undo entry, and shift `anchor` and `cursor` by the
 byte delta so the selection follows and the keys can repeat.
 
-Uses *logical* lines, not visual rows, so behaviour is identical with word wrap on. `revision` bumps
+Uses *logical* lines, not visual rows, so behavior is identical with word wrap on. `revision` bumps
 for free, since the edit routes through `push_undo`.
 
 ### The hazard — this is the priority-1 part
 
 **Line terminators sit between lines, not inside them, and the last line usually has none.** A naive
-"cut the span, paste it after the neighbour" either duplicates a terminator or loses one. Two ways
+"cut the span, paste it after the neighbor" either duplicates a terminator or loses one. Two ways
 that becomes real damage:
 
 - On a CRLF file, dropping or splitting a terminator leaves a bare LF — the exact silent
@@ -79,7 +79,7 @@ that becomes real damage:
 
 So the implementation reasons in terms of "line with its following terminator", and the final line is
 an explicit special case rather than something the general path is assumed to cover. The document's
-`doc.eol` is the terminator to write when one must be synthesised — never a hardcoded `"\n"`.
+`doc.eol` is the terminator to write when one must be synthesized — never a hardcoded `"\n"`.
 
 ### Testing
 
@@ -89,7 +89,7 @@ terminator in the wrong place and a cursor check cannot see it:
 
 - move up / move down in the middle of a file;
 - no-op at the first line (up) and the last line (down), buffer byte-identical;
-- the last line **with** and **without** a trailing newline, moved up, and its neighbour moved down
+- the last line **with** and **without** a trailing newline, moved up, and its neighbor moved down
   into last position — on **both** LF and CRLF fixtures;
 - a multi-line selection moved both directions, asserting the selection still covers the same text;
 - one press is one undo: `doc_undo` restores the original bytes exactly.
@@ -119,7 +119,7 @@ comment already anticipates multiple files: *"files in Explorer sends one per fi
 contract, `OPEN_QUEUE` cap, `OPEN_PATH_MAX` truncation and the `window_take_open_paths` consumer are
 all in place. A second parallel path would be two things to keep in sync for no gain.
 
-Overflow past `OPEN_QUEUE` is dropped, not truncated — matching the existing documented behaviour.
+Overflow past `OPEN_QUEUE` is dropped, not truncated — matching the existing documented behavior.
 
 ### Where the folder check lives
 
@@ -133,7 +133,7 @@ A drop cannot be injected, but **the handler can**: the program-side path consum
 Headless mode `droptest` pushes a mix — two real files, a directory, a nonexistent path — through the
 same consumer and asserts which tabs exist afterwards, that focus is on the first opened file, that
 the directory produced a note and no tab, and that a duplicate path activates the existing tab rather
-than opening a second one (whatever the existing single-instance behaviour already is — the test
+than opening a second one (whatever the existing single-instance behavior already is — the test
 pins it rather than changing it).
 
 ## 3. Resizable split

@@ -8,7 +8,7 @@
 **Not covered (other auditors):** buffer, doc/session/watch, find/lex/highlight/rules, markdown/table/links/block.
 
 Checked against `HANDOFF.md` (7471+ lines), `docs/reported-bugs.md`, `docs/requested-features.md`,
-`docs/features.md`. None of the findings below is recorded there; where a *neighbouring* item is recorded
+`docs/features.md`. None of the findings below is recorded there; where a *neighboring* item is recorded
 I say so and name it.
 
 ---
@@ -77,7 +77,7 @@ for len(cells) > 0 && cells[len(cells) - 1].x < need {
 `status_cell_at` re-calls `status_cells` and walks **all** of them with no `need` term. So a dropped cell is
 invisible and still clickable, at pixels now occupied by the left group's own text. This is exactly the
 "one layout, consumed by the draw *and* the hit-test" rule; the drop is a second geometry decision made
-inside `render_frame`. `docs/features.md:612` documents the drop as a shipped behaviour; nothing records
+inside `render_frame`. `docs/features.md:612` documents the drop as a shipped behavior; nothing records
 that the click side does not participate.
 
 **Failure scenario:** Window narrowed toward the `WM_GETMINMAXINFO` floor (HANDOFF §6bz records the floor as
@@ -117,7 +117,7 @@ records the `keys.txt` closure; the palette route was not closed.
 
 Aggravating: `command_table` gives `.Tab_Close_This` the title `"Close Tab"` (`commands.odin:283`) and
 `.Tab_Close` the title `"Close Tab"` (`commands.odin:293`). Typing `>close tab` in the palette shows **two
-identically-labelled rows**, distinguished only by the category column (`Tab` vs `Tabs`).
+identically-labeled rows**, distinguished only by the category column (`Tab` vs `Tabs`).
 
 **Failure scenario:** Fresh launch, 8 files opened, active tab is slot 5. Ctrl+P, type `>close`, pick the
 `Tab`-category "Close Tab", Enter. `command_dispatch` runs
@@ -177,7 +177,7 @@ the pointer having moved. It runs after the key loop in the same frame, so `.Pal
 `.Palette_Prev` (`commands.odin:1964–1967`) are applied and then immediately overwritten.
 
 **Failure scenario:** 1280×720. The palette box is `x ∈ [280, 1000)`, `y ∈ [44, 44 + 34 + 26·nres)` — with 8
-results that is `y ∈ [44, 286)`, a large slab across the top-centre of the window. Leave the mouse anywhere
+results that is `y ∈ [44, 286)`, a large slab across the top-center of the window. Leave the mouse anywhere
 in it (very likely: Ctrl+P is a keyboard gesture and the pointer is wherever it was left). Type `>sav`,
 press Down to move from "Save" to "Save As…". The selection snaps back to whatever row is under the
 stationary pointer on the very same frame. **The arrow keys are inert** and Enter runs the hovered row.
@@ -194,7 +194,7 @@ the same edge-vs-level distinction `menu_scroll_to_item` (`menu.odin:1619–1648
 test `app.menu.open < 0`), `commands.odin:2192–2200` (`.Menu_Activate` requires `app.menu.open >= 0`),
 `src/program/menu.odin:1063–1086` (`menu_open_ctx` sets `open = -1`, `ctx = true`)
 **Confidence:** CONFIRMED
-**Fix risk:** RISKY (behavioural — needs a decision about what Left/Right mean on a context menu)
+**Fix risk:** RISKY (behavioral — needs a decision about what Left/Right mean on a context menu)
 
 **Mechanism:** A context menu is `ctx == true, open == -1`. `menu_is_active` (`menu.odin:783`) is true, so
 `main.odin:643` routes keys to `Ctx.Menu` and the four navigation commands resolve. Each of them branches on
@@ -297,7 +297,7 @@ loop); producers `src/platform/window.odin:894` (`w.chars`) and `:956` (`w.key_e
 **Confidence:** CONFIRMED (ordering inversion is unconditional in the code) / PLAUSIBLE (reachability needs
 two input events inside one frame)
 **Fix risk:** RISKY (this is the "events queue to the frame arena" refactor CLAUDE.md already flags as
-partially honoured)
+partially honored)
 
 **Mechanism:** `Window` keeps `chars: []rune` and `key_events: []Key_Event` as two independent arrays with
 independent counts. `window_pump_events` drains the whole OS queue, so both fill with interleaved input;
@@ -409,7 +409,7 @@ nowhere
 **Fix risk:** SAFE
 
 **Mechanism:** `menu_filter_items` `clear`s and `append`s into `app.filter_items` for the life of the
-process; the backing store is heap-allocated and never released. `app_destroy`'s neighbours are all freed
+process; the backing store is heap-allocated and never released. `app_destroy`'s neighbors are all freed
 explicitly, so this is an omission rather than a policy. `Menu_State.rows` was superseded when
 `menu_item_at:1677` started recomputing `rows_fitting` itself (correctly — that is what makes the draw and
 the hit-test agree); the field survived as a write-only assignment that reads like live state.
@@ -514,7 +514,7 @@ Counts are exact, from the source, not estimated.
    (`commands.odin:546–573`), so a rebind re-teaches itself everywhere. **Limits:** editor context only, by
    design; Shift genuinely cannot be part of a chord.
 
-4. **Themes you can edit while the app is running.** `theme.odin` (934 lines) defines a closed set of colour
+4. **Themes you can edit while the app is running.** `theme.odin` (934 lines) defines a closed set of color
    roles; the built-in Dark and Light are joined by any `*.theme` file dropped in the themes folder, which
    the Settings row cycles by name (`settings.odin:562–573`). Edit Current Theme… opens the active theme as
    a tab and **saving it repaints the next frame** (`commands.odin:624`, `main.odin:1472`) — the same live

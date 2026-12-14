@@ -13,7 +13,7 @@ palette. **It is not the `renderer`/`ui` extraction**, and it must not make that
 ## What this batch is for
 
 The menus behave correctly and read as unfinished. §6's own framing predicts that: its four numbered
-problems are all appearance, and three of the four are already fixed. What is left is inset, colour,
+problems are all appearance, and three of the four are already fixed. What is left is inset, color,
 placement and live values — small things whose absence is what Wyatt sees.
 
 **The one-sentence goal:** make the menus look finished without touching how they work, and fix the
@@ -38,7 +38,7 @@ Three titles are sentences rather than labels:
 wider than the whole menu bar. The parentheticals were affordable while the palette was the only
 route; a menu row is where they stop being.
 
-**Where the information goes, because it is real:** the "selection, or whole file" behaviour is
+**Where the information goes, because it is real:** the "selection, or whole file" behavior is
 already documented in `features.md`, and §6.4's disabled-reason column carries the case that actually
 needs explaining (these commands refuse over 16 MB / 1,000,000 lines and say so). Nothing the user
 needs at the moment of choosing is lost.
@@ -66,10 +66,10 @@ earned.
 ### D4. One state field becomes two, in both the menu and the palette
 
 Today `app.menu.item` and `app.palette.selected` each mean *both* "the mouse is over this" and "the
-keyboard cursor is here", and both draw `Selection_List` either way. §6 asks for two colours in
+keyboard cursor is here", and both draw `Selection_List` either way. §6 asks for two colors in
 menus: hover is `bg_hover`, the keyboard cursor is the accent fill with `bg_base` text.
 
-**This is the only behavioural change in the batch**, and it is also the fix for the audit's finding
+**This is the only behavioral change in the batch**, and it is also the fix for the audit's finding
 that `palette_hover` overwrites keyboard selection every frame, making arrow keys inert
 ([06-ui-shell.md](../../audits/2026-08-04/06-ui-shell.md)).
 
@@ -84,10 +84,10 @@ beneath the comment citing the rule. Prose does not defend itself. `menutest` al
 dropdown is wide enough for its widest row; it gains a second assertion that no run between dividers
 exceeds four rows.
 
-**The fix for the View menu itself is Wyatt's to pick** — the five-row customisation group can either
+**The fix for the View menu itself is Wyatt's to pick** — the five-row customization group can either
 split (a sixth group, against "five groups") or shed a row (`Open_Themes_Folder` and
 `Open_Logs_Folder` are both "where files live"). **Defaulting to: move `Open_Logs_Folder` up beside
-`Settings`**, since a log folder is diagnostics rather than customisation, giving 3 + 3.
+`Settings`**, since a log folder is diagnostics rather than customization, giving 3 + 3.
 
 ### D7. No submenu — a flat group in `Edit` instead
 
@@ -141,7 +141,7 @@ Ordered so each task builds and passes on its own — the branch must be bisecta
 | 3 | **Conditional 26px check gutter** (D3) | `menu.odin` | Low |
 | 4 | **Real pixel width budget** — replace the `+8` character-cell approximation with §6's `label + 26 + 24 + accel + 20` | `menu.odin` | Low, and it makes task 3's 26 real |
 | 5 | **Highlight inset — 5px panel padding** (§6 M1) | `menu.odin` | Low, highest visible payoff |
-| 6 | **Two selection colours + the state split** (D4), menu *and* palette | `menu.odin`, `palette.odin`, `app.odin` | **Highest risk in the batch.** Behavioural. |
+| 6 | **Two selection colors + the state split** (D4), menu *and* palette | `menu.odin`, `palette.odin`, `app.odin` | **Highest risk in the batch.** Behavioral. |
 | 7 | **2px gap below the bar; horizontal clamp to the work area** | `menu.odin` | Low. The clamp matters for context menus, not bar menus. |
 | 8 | **Live values in labels** — `Reset Zoom (125%)`, `Tab Width (4)` | `menu.odin` | Low. `menu_item_label` is the existing hook. |
 | 9 | **Palette geometry 560/88** (D2) + **the four-row assertion** (D5) | `palette.odin`, `menu.odin`, `test_modes.odin` | Low |

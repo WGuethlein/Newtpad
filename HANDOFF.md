@@ -113,7 +113,7 @@ download or execute anything; both were verified. Details in `requested-features
 **Where the roadmap stands.** §6aa is still the plan of record: the V1 feature list is done, the UI
 overhaul and the `renderer`/`ui` extraction are V2, and a free public beta precedes the paid V1. Two
 things still block a beta and both are Wyatt's: **code signing** (the pipeline is signing-*ready*;
-never handle a certificate or its password) and a licence that grants a tester something.
+never handle a certificate or its password) and a license that grants a tester something.
 
 **The `renderer`/`ui` extraction got measurably harder today and this is the moment to know it.**
 `doc.odin` → `table.odin` went from **1 call site to 8**, all pointing upward under the planned
@@ -278,13 +278,13 @@ were the priorities. Read P2 as the live list, with these amendments:
   (*"bounds() trips oversize with a bounded window"*) has existed since **2026-07-25**, six days
   before this entry said it was missing. Deleting `if r - p > md_table_budget` today fails
   `mdtabletest` on exactly that assertion.
-  **The entry is an artefact of the bug §6bv fixed.** On 2026-08-01 `mdtabletest` ended
+  **The entry is an artifact of the bug §6bv fixed.** On 2026-08-01 `mdtabletest` ended
   `fmt.println("mdtabletest: FAILURES" …)` / `return true` — no exit code. Reproduced at that commit
   in a worktree: with the guard deleted the assertion **fired and printed FAIL, and the process
   exited 0**. A reviewer sabotaging the guard and reading the exit code saw 0 and concluded "not
   covered". The method was broken, not the coverage, and the conclusion was recorded here as
   *verified*.
-  **The generalisation, which is the reason to keep this text rather than delete the entry: any
+  **The generalization, which is the reason to keep this text rather than delete the entry: any
   "X is not covered, confirmed by sabotage" reached before 2026-08-02 was reached with an instrument
   that could not read.** Re-verify such a claim before scheduling work off it — the whole cost of
   this one was two days of a debt register carrying an item that never existed.
@@ -316,7 +316,7 @@ were the priorities. Read P2 as the live list, with these amendments:
   `longPathAware` manifest entry we deliberately do not ship. Not urgent: every one of those paths
   is under `%APPDATA%\Newtpad` and short. **It was reachable, though** — `NEWTPAD_SESSION_DIR`
   redirects the whole store, so a long override lost the session, the settings, the log and the crash
-  artefacts, each silently.
+  artifacts, each silently.
 
   **DONE 2026-07-29 (§6an).** `plat.file_read_all` was added, because `core:os`'s `read_entire_file`
   goes through `_fix_long_path`, which returns the path unchanged without the HKLM opt-in — so every
@@ -411,7 +411,7 @@ were the priorities. Read P2 as the live list, with these amendments:
 - **`Highlight_Row_Cache.cur_buf` is a row-sized token budget filled from a whole line.** On
   `doc_row_lex_spans`'s whole-line path the 512-span array covers a logical line of up to
   `RENDER_LINE_CAP` (8192) bytes, so a dense enough wrapped line — measured: a 4.5 KB minified-JS
-  line at 200 columns — colours its first four visual rows and leaves the next nineteen bare.
+  line at 200 columns — colors its first four visual rows and leaves the next nineteen bare.
   `state_out` stays correct (every lexer keeps scanning past a full `out`), so this is visual only,
   and it is 4x better than v0.12.0's 64-token budget. **The obvious fix is wrong:** setting
   `whole_line = false` on saturation makes the fall-through lex `[start,end)` with a `state_in`
@@ -478,7 +478,7 @@ were the priorities. Read P2 as the live list, with these amendments:
   whoever builds them finds a reason the dash's argument doesn't transfer. Overturn here, in one place,
   rather than re-litigating per site.
 - ~~**Carried from batch 18 review (F4): scrolling or resizing while a table cell edit is open
-  desynchronises the edit box from the bytes it writes.**~~ **FIXED** in batch 18 (`table_edit_hold` /
+  desynchronizes the edit box from the bytes it writes.**~~ **FIXED** in batch 18 (`table_edit_hold` /
   `table_edit_anchored`, `table.odin`; one call per frame in `main.odin`). One guard rather than a
   commit bolted onto each scroll route: it asks the seam directly — does the drawn row still name the
   line the captured span lies on, and does that row still fit under the sticky header — so the
@@ -560,13 +560,13 @@ were the priorities. Read P2 as the live list, with these amendments:
 - **Carried from batch 18 review (F10): a header line longer than `RENDER_LINE_CAP` puts
   `table_data_start` inside line 0**, so "data row 0" becomes the header's own tail instead of the
   first real data line. The draw and the hit-test still agree (both read through `table_data_start`), so
-  this is not a wrong-row write — but `table_data_start` is the single normalisation point the wheel
+  this is not a wrong-row write — but `table_data_start` is the single normalization point the wheel
   routes `doc.top` through on both sides of a scroll (§10's group A design), so a capped offset becomes
   a *persisted* scroll position rather than a one-frame glitch. Not fixed: `RENDER_LINE_CAP` headers are
   not a real CSV shape, and the fix (an `exact` flag on `pt_line_end_cap`, matching the `line_cell_col`
   entry above) is shared infrastructure, not table-specific.
 - **Two brittle assertions from batch 18's `tablegridtest`, flagged in review for whoever touches
-  their neighbourhood next:** `nnorm == 2` (the wheel-normalisation check) counts occurrences of the
+  their neighborhood next:** `nnorm == 2` (the wheel-normalization check) counts occurrences of the
   literal substring `"table_data_start(doc)"` across the whole of `main.odin`, so any unrelated third
   call site — added for any reason — fails the test with no connection to what it is meant to guard.
   `nsep == 0` rejects *any* `Border_Subtle` use in `table.odin` on the theory that the column rules are
@@ -908,9 +908,9 @@ single-instance hand-off masked it whenever an instance was already running, so 
 *intermittent*. Now: restore first, then open the argument as an extra tab (matching what the
 hand-off path always did). A session that exists but fails to load also suppresses the backup
 sweep — those backups belong to tabs we never adopted. `newtpad sessionlosstest <file> [old]`
-reproduces both behaviours.
+reproduces both behaviors.
 
-**Tests no longer stomp the real session.** `session_dir` honours `NEWTPAD_SESSION_DIR`; without it
+**Tests no longer stomp the real session.** `session_dir` honors `NEWTPAD_SESSION_DIR`; without it
 `sessiontest` wrote to, and then reset, `%APPDATA%\Newtpad` — i.e. a daily driver's live tabs.
 
 **Find swallowed every editor chord.** `resolve_key` had no context fallback, so with the find bar
@@ -956,7 +956,7 @@ code — the second time that has paid for itself):
 manifest sets it. `build.bat` builds the `.res` beside the SEH shim under one vcvars call.
 **A bare `odin build` skips `-resource:` and produces a DPI-unaware exe** — fine for headless
 modes, wrong for anything you look at. `WM_DPICHANGED` updates the DPI and runs the program
-callback *before* honouring the suggested rect, because that `SetWindowPos` sends a nested
+callback *before* honoring the suggested rect, because that `SetWindowPos` sends a nested
 `WM_SIZE` that repaints; ignoring the suggested rect breaks cursor-relative drag and risks a
 recursive DPI-change cycle. Non-client metrics are computed in the platform from `w.dpi` rather
 than mirrored from the program, so they're right during window creation instead of zero for a
@@ -1055,7 +1055,7 @@ requests from live use, none urgent:
 1. ~~**Line numbers in a gutter.**~~ **DONE (2026-07-19).** The search worker counts newlines during
    the pass it already makes, so the numbers are free; `filter_line_nos` parallels `filter_lines`.
    `GUTTER_W` is one value added by both `col_x` and `col_at_x`, so the drawn column and the
-   hit-tested column cannot disagree. Generalising it to normal editing is now a small step.
+   hit-tested column cannot disagree. Generalizing it to normal editing is now a small step.
 2. **Select a line to jump to it** in the unfiltered document. Cheap: `filter_lines[i]` is already
    the byte offset of the line start, so it is a click-to-`set_cursor` plus leaving filter mode.
 3. **Edit text while filtered.** Genuinely harder: edits shift every offset after them, so
@@ -1079,7 +1079,7 @@ jump-to-state, driven by `doc_history_len`/`doc_history_current`/`doc_history_go
 `historytest`.
 
 The buffer supported this better than most editors would: `doc.undo` is a `[dynamic]Snapshot` and
-each holds a **cloned piece tree**, so every past state was already materialised — jumping to state
+each holds a **cloned piece tree**, so every past state was already materialized — jumping to state
 *n* is `apply_snapshot` plus moving everything after it to the redo stack.
 
 The two hygiene problems this exposed:
@@ -1180,7 +1180,7 @@ mode the test was verified by reintroducing the bug and watching it fail:
   `App`, so a tab switch pointed it at the wrong buffer; `text_draw` classified cell widths against
   the UI font while drawing document text; `view_cols` had two definitions in one frame.
 
-### What the audit got wrong, and the lesson that generalises
+### What the audit got wrong, and the lesson that generalizes
 
 16 findings were refuted, including one that mattered: **"no IME support, CJK users cannot type" is
 false** — `window.odin` falls through to `DefWindowProcW`, so IMM32 handles composition and commit.
@@ -1188,14 +1188,14 @@ The real gap is only composition-window positioning. Others: the `HWND` "leak" i
 layer is a disclosed, deliberate seam; the atlas-warning-latches finding had accurate mechanics but
 a false premise.
 
-The generalisable lesson is the atlas: **a fix can exist in the commit message and not in the
+The generalizable lesson is the atlas: **a fix can exist in the commit message and not in the
 binary, and a passing test suite will not tell you.** `atlastest` exercised arithmetic that assumed
 growth worked. Prefer a check that cannot pass with the bug present.
 
 ### Deferred, with reasons
 
-- **High-contrast support** is blocked on the colour token layer, not on effort. There are ~51
-  hardcoded colour literals; routing them through `GetSysColor` *is* the UI overhaul's token work.
+- **High-contrast support** is blocked on the color token layer, not on effort. There are ~51
+  hardcoded color literals; routing them through `GetSysColor` *is* the UI overhaul's token work.
   A partial job would leave some elements readable and others not, which for an accessibility
   feature is worse than none because it claims support it does not deliver. It should land as the
   first consumer of the token layer.
@@ -1221,8 +1221,8 @@ palette by name — deliberately left unbound, because Shift cannot currently be
 Detected: URLs (`http`, `https`, `mailto`), absolute drive paths, UNC paths, relative paths, and
 any of those with a `:123` or `:123:45` suffix.
 
-**The prerequisite, `text_draw_spans`.** `text_draw` took one flat colour per call, so no part of a
-line could be recoloured or underlined. The new primitive walks the runes and a sorted span list
+**The prerequisite, `text_draw_spans`.** `text_draw` took one flat color per call, so no part of a
+line could be recolored or underlined. The new primitive walks the runes and a sorted span list
 together — one pass, no per-rune search — and `text_draw` is now a wrapper that passes no spans.
 **Syntax highlighting (audit finding F1) wants exactly this primitive**, and should be its second
 consumer. `text_span_cells` gives a byte range's cell range, for placing decorations on the same
@@ -1255,7 +1255,7 @@ plumbing is there and only the policy is missing.
 
 ### The seam this produced, and what caught it
 
-`links_layout` is the single producer of link geometry: the underline, the glyph colouring, the
+`links_layout` is the single producer of link geometry: the underline, the glyph coloring, the
 hover and the click all read the same `Link_Hit`. That is supposed to make divergence impossible —
 and it still shipped a bug, until the test caught it.
 
@@ -1314,11 +1314,11 @@ than shipped blind. Three feature requests are captured at the end.
   count — all add it, so the document shifts down together and the banner gets a clean strip below
   the menu. Set once per frame in both layout sites (main loop + `render_frame`) so draw and
   hit-test agree. Zero unless filtering, so nothing else moves.
-- **Markdown `[label](target)` not recognised.** `links_scan` took the whole run as one bogus
+- **Markdown `[label](target)` not recognized.** `links_scan` took the whole run as one bogus
   relative path (parens are not delimiters — that is deliberate, so wiki URLs like `/a_(b)`
   survive). Added a markdown branch that pulls the target out of the parens; only it underlines and
   resolves. `linktest` covers URL, path-with-`:line`, and the negative (`[plain](word)`).
-- **`smb://host/share/path` not recognised.** Rejected by `has_uri_scheme` (correctly — it is a
+- **`smb://host/share/path` not recognized.** Rejected by `has_uri_scheme` (correctly — it is a
   URI, not a path), so it fell through every branch. Detect it explicitly and, in `link_resolve`,
   rewrite to the Windows UNC form `\\host\share\path` (Windows has no `smb:` handler), which then
   flows through the same stat-first path safety as any other path — text-ish opens in a tab,
@@ -1351,7 +1351,7 @@ on both the mmap and copy paths — no crash, no integer overflow; the build is 
    the non-wrap scroll path is exactly the uncapped one (the wrap path already bounds by view width).
    **Fix (proposed): make `doc_scroll`/`doc_max_top`/`doc_ensure_cursor_visible`/`scroll_to_fraction`
    step by capped visual rows, the same way `doc_draw`'s `Visible_Iter` already does** — for
-   short-line files behaviour is identical; on long lines scrolling then matches what is actually
+   short-line files behavior is identical; on long lines scrolling then matches what is actually
    drawn (today the renderer shows a long line as capped 8192-byte rows while scroll steps a whole
    logical line, so they already disagree). This is a **navigation-semantics change on pathological
    lines** and touches the one-layout viewport core, which is why it wants sign-off + a headless
@@ -1436,7 +1436,7 @@ rows are handled correctly as of v0.5.0 — see below.)
 ## 6n. Second pass — Wyatt's answers acted on (2026-07-20)
 
 Wyatt answered the §6m open questions and the §6l link questions and said to use my
-judgement on the huge-file fixes and the scrollbar. Cut as two releases:
+judgment on the huge-file fixes and the scrollbar. Cut as two releases:
 **v0.2.0** (correctness + huge-file P0 + versioning) and **v0.3.0** (horizontal scroll +
 remaining link work). Versioning is now real: `src/program/version.odin` is the single
 source (`NEWTPAD_VERSION`), shown on the Settings page and by `newtpad --version`;
@@ -1481,7 +1481,7 @@ the exe attached needs `gh`, which isn't installed — the exe upload is manual 
   `links.odin` `#load`s it at compile time, `install.ps1` reads it at run time. The two
   hand-maintained copies that had drifted are gone.
 - **Show-links setting (§6l Q3) — DONE.** Settings > Show links: On Ctrl (default) / Always
-  underlined / Always tinted (colour, no underline). Activation stays Ctrl+click. Persisted.
+  underlined / Always tinted (color, no underline). Activation stays Ctrl+click. Persisted.
 - **Markdown + smb links, filter banner, drag-select** — from the first pass, all in v0.2.0.
 
 ### Still open (Wyatt wants these; deferred with a plan, not code)
@@ -1494,7 +1494,7 @@ the exe attached needs `gh`, which isn't installed — the exe upload is manual 
   wrapped rows and checks the segments cover it and each resolves whole. Live pass still worth it.
 - **Blurry text at high *zoom* — FIXED (v0.6.0).** It was ClearType subpixel fringing magnified:
   the swapchain is `SCALING_NONE` (1:1) and glyphs rasterize at the exact px, so it was never
-  scaling blur — the 3-channel `CLEARTYPE_3x1` coverage's coloured subpixels read as soft/chromatic
+  scaling blur — the 3-channel `CLEARTYPE_3x1` coverage's colored subpixels read as soft/chromatic
   when a glyph is large. Now the same ClearType coverage is **averaged to one grayscale value**
   (`glyph_get`), the shader samples one channel and straight-alpha-blends (was dual-source), and the
   rendering mode is `NATURAL_SYMMETRIC`. Note: asking DirectWrite for an `ALIASED_1x1` texture under
@@ -1517,7 +1517,7 @@ in v0.7.0; the two GUI-feel ones want a live pass (headless can't inject drags o
   now a one-chunk wrapper, same `ReplaceFileW` durability); `encode_body_from_utf8` / `encoding_bom`
   / `utf8_complete_len` in `base`. `savestreamtest` proves byte-identical output vs the whole-buffer
   encoder across the 1 MB boundary for UTF-8/16LE/16BE/CP1252 with multibyte runes straddling it.
-- **Tab drag to reorder — DONE (live pass owed).** Press a tab and drag; it bubbles past neighbours
+- **Tab drag to reorder — DONE (live pass owed).** Press a tab and drag; it bubbles past neighbors
   (adjacent swaps) so the active/highlighted tab follows the cursor, no floating render. `app_swap_tabs`
   swaps two slots' docs and remaps `active` + `mru` (both slot indices; the watcher's per-doc gen
   check discards a stale in-flight result). `tabreordertest` covers the bookkeeping. Tear-off-to-a-
@@ -1591,8 +1591,8 @@ Wyatt drove the 0.8.0 build and reported three things the same evening; all fixe
   files (`.csv/.tsv/.tab/.psv`), a markdown view only on markdown files (`.md` family) — but a
   new/**untitled** buffer (empty path) is allowed into either, since its type isn't decided yet
   (`doc_is_tabular` / `doc_is_markdownish` / `doc_can_table` / `doc_can_markdown` in doc.odin). The
-  gate is in `command_dispatch`, so the hotkey, palette, and menu click all honour it; the menu rows
-  grey out and the palette hides the command. **Toggling a mode OFF is always allowed**, so a file
+  gate is in `command_dispatch`, so the hotkey, palette, and menu click all honor it; the menu rows
+  gray out and the palette hides the command. **Toggling a mode OFF is always allowed**, so a file
   saved to a new extension while in a view can never get stuck in it.
 
 ### Red-team of the 0.8.x view features (2026-07-20)
@@ -1610,8 +1610,8 @@ tagging 0.8.1. The other two verdicts were SURVIVES.
   at the top of `command_dispatch` that drops every mutating command while `doc.table` is set
   (the grid's only write is `table_edit_commit`'s single-field splice). This also closes the
   mid-edit hazard where an Undo/Paste shrank the buffer under an open cell edit and staled its
-  captured span. `doc_replace_range` also clamps its range now (defence in depth — the piece tree
-  already guards out-of-range `pt_delete`/`pt_insert` internally, so the hypothesised *crash* was
+  captured span. `doc_replace_range` also clamps its range now (defense in depth — the piece tree
+  already guards out-of-range `pt_delete`/`pt_insert` internally, so the hypothesized *crash* was
   not actually reachable, but a misplaced splice would have been). `tablereadonlytest` guards the
   classification and the clamp; falsified by removing `.Backspace` from the set and watching it fail.
 - **Split hscrollbar bled over the preview. FIXED.** `hscrollbar_geo` was built from the full window
@@ -1876,19 +1876,19 @@ leaves a TODO for work they never began. Reading `research/demand-side-feature-r
 CLAUDE.md's product principles *as commitments* is what actually surfaced the gaps. The largest:
 
 - **There is no syntax highlighting at all.** Zero lexers; every "highlight" in the tree is a
-  find-match or selection rectangle; `doc_draw` paints every byte of every file one colour. CLAUDE.md
+  find-match or selection rectangle; `doc_draw` paints every byte of every file one color. CLAUDE.md
   states lex/highlight as a hard rule and the viewport-first machinery was built to serve it.
 - **Column/block editing was V1 decision #1** (research §G, the "consensus #1 gap" flagged by 4 of 6
   research lenses) and was never started.
 - **Themes, rebindable keys and an embedded installer** are all named in CLAUDE.md's product
-  principles and none exist. 107 hardcoded colour literals across 14 files.
+  principles and none exist. 107 hardcoded color literals across 14 files.
 - Logging *is* real (`%APPDATA%\Newtpad\logs\newtpad.log`, on by default since 0.9.0) — it is simply
   undiscoverable, with no command or menu entry.
 
 ### Decisions taken with Wyatt, 2026-07-25 — do not relitigate
 
-1. **Theme model first, then syntax highlighting.** Highlighting introduces ~5 new colour roles per
-   format; if themes come after, every one is hardcoded and then migrated. The colour model lands
+1. **Theme model first, then syntax highlighting.** Highlighting introduces ~5 new color roles per
+   format; if themes come after, every one is hardcoded and then migrated. The color model lands
    first so lexers emit *role names*, never RGB. (The audit's own suggested order had this backwards;
    this supersedes it.)
 2. **Column editing = rectangular select + edit.** Alt+drag or Ctrl+Shift+arrows makes a rectangle;
@@ -1906,12 +1906,12 @@ CLAUDE.md's product principles *as commitments* is what actually surfaced the ga
 
 | Batch | Contents |
 |---|---|
-| **3** | Colour model + themes — the foundation; must precede highlighting |
+| **3** | Color model + themes — the foundation; must precede highlighting |
 | **4** | Syntax highlighting — lexers emitting theme roles |
 | **5** | Column/block editing |
 | **6** | Session persists `md_mode`/`table`; `doc_reload` keeps the view; the `on_resize`/`on_dpi` crash-reporter fix; an "Open Logs Folder" command; encoding commands in the menus |
 | **7** | Ship-readiness: real installer, signing pipeline, gate `test_modes.odin` behind a build flag, glyph-atlas eviction |
-| **8** | Tier-3 wins: rebindable keys, tab stops, sort/dedupe lines, keyword→colour rules, bookmarks, scrollbar match marks |
+| **8** | Tier-3 wins: rebindable keys, tab stops, sort/dedupe lines, keyword→color rules, bookmarks, scrollbar match marks |
 
 Each batch: spec in `docs/superpowers/specs/`, plan in `docs/superpowers/plans/`, executed one task at
 a time with a fresh implementer and a review per task, then Wyatt's live pass. That loop caught a
@@ -1928,15 +1928,15 @@ data-integrity regression in each of the last two batches; do not skip the revie
   divider) **plus the syntax roles batch 4 will need** — keyword, string, number, comment, type,
   punctuation. Declaring those now is the entire reason this batch goes first.
 - `markdown.odin` already has the right shape (`MD_TEXT`, `MD_HEAD`, `MD_CODE`…) — named roles, just
-  compile-time and per-file. Generalise that; do not invent a second pattern.
+  compile-time and per-file. Generalize that; do not invent a second pattern.
 - **Theme files** at `%APPDATA%\Newtpad\themes\*.theme`, `role #rrggbb` lines — the same key/value
   shape as `settings.txt`, unknown keys ignored, so old and new builds interoperate. One Settings row
-  to pick a theme. **Not** a colour picker per role; that is the "fight options" line.
+  to pick a theme. **Not** a color picker per role; that is the "fight options" line.
 - **Ship a light theme, not only the current dark one.** Building dark alone proves nothing — a light
-  background is what exposes every colour that silently assumed dark (muted greys that vanish,
+  background is what exposes every color that silently assumed dark (muted grays that vanish,
   overlays tuned against a dark base). It is the test that can actually fail.
 - **Testing:** headless `themetest` — every role set in every built-in theme (no zero-value black
-  holes), file round-trip, unknown role ignored, malformed colour degrades rather than corrupting.
+  holes), file round-trip, unknown role ignored, malformed color degrades rather than corrupting.
   Plus the compile-time `#assert` on the array length.
 
 ### Repo state at handoff
@@ -1951,15 +1951,15 @@ files and of a folder, dragging the split divider and confirming it survives a r
 `.md` after leaving the previous one in Split. This environment cannot inject GUI input, so those are
 Wyatt's to confirm.
 
-## 6v. Colour model and themes (2026-07-25, v0.12.0, branch `feat/theme-model`)
+## 6v. Color model and themes (2026-07-25, v0.12.0, branch `feat/theme-model`)
 
 Batch 3 of the six in §6u, and the first of them to ship. Themes are named in CLAUDE.md principle 4 and
-had never existed: 107 hardcoded colour literals across 14 files, zero occurrences of "theme".
+had never existed: 107 hardcoded color literals across 14 files, zero occurrences of "theme".
 
 Design in `docs/superpowers/specs/2026-07-25-theme-model-design.md`, plan in
 `docs/superpowers/plans/2026-07-25-theme-model.md`.
 
-**Why this went before syntax highlighting.** Highlighting introduces ~5 colour roles per format; if
+**Why this went before syntax highlighting.** Highlighting introduces ~5 color roles per format; if
 the model landed after it, every one would be written as RGB and migrated immediately. Batch 4's
 lexers can now emit role names from their first line. Nine `Syn_*` roles are already declared and
 deliberately unused — magenta in Dark as a "missing texture" marker, real values in Light. **Do not
@@ -1978,7 +1978,7 @@ hand-rolled to a fixed size); the comment there says so.
 
 A faithful one-role-per-literal model came to 66 — a theme nobody would author. Clustering the 61
 distinct values by chroma and luminance found the real structure: **ten neutral tiers absorbing 42
-near-duplicate greys across 81 sites**, plus **fifteen semantic accents**. `Text_Muted` alone was seven
+near-duplicate grays across 81 sites**, plus **fifteen semantic accents**. `Text_Muted` alone was seven
 shades doing one job across 18 sites.
 
 Consequence: **Dark is deliberately not pixel-identical to v0.11.0** — roughly 50 sites shift slightly.
@@ -1993,7 +1993,7 @@ no longer themeable independently of chrome text**. Each dissolved role is trace
 
 ### The light theme is what made this worth doing
 
-Every colour in the tree was chosen against a dark background over months. A dark-only model is
+Every color in the tree was chosen against a dark background over months. A dark-only model is
 indistinguishable from a rename. Light, judged by arithmetic since nothing here can see a screen,
 found four real defects that would otherwise have shipped:
 
@@ -2015,11 +2015,11 @@ mechanism defaults to "must differ", so a role that accidentally matches fails l
 ### Theme files
 
 `%APPDATA%\Newtpad\themes\*.theme`, `role #rrggbb` lines, mirroring `settings_load` — unknown keys
-ignored, so old and new builds interoperate. A partial file overlays a built-in; a malformed colour
+ignored, so old and new builds interoperate. A partial file overlays a built-in; a malformed color
 (`#zzz`, `#12`, no `#`, wrong length, empty, trailing garbage) leaves that role at its built-in value
 and **never** at black, which would be an invisible hole rather than an obvious error.
 
-A `base dark|light` key, recognised **anywhere in the file**, says which built-in a custom theme
+A `base dark|light` key, recognized **anywhere in the file**, says which built-in a custom theme
 extends. Without it a light-based custom theme was inexpressible at any level of partiality, and a
 Light user selecting any partial custom theme silently got Dark's entire scheme back.
 
@@ -2030,7 +2030,7 @@ keyboard-selectable off-screen.
 ### Two things the batch got wrong that are worth remembering
 
 - **The document canvas survived all five task reviews.** `main.odin`'s `gfx_begin_frame` passed the
-  clear colour as three loose `f32` arguments, not a `[4]f32` composite — invisible to every grep in
+  clear color as three loose `f32` arguments, not a `[4]f32` composite — invisible to every grep in
   the batch, all of which matched `{r, g, b, a}`. Under Light that was near-black text on a near-black
   canvas across the whole document body, with correct chrome around it. Caught only by the
   whole-branch review. **A migration grep is only as good as the shapes it looks for.**
@@ -2044,7 +2044,7 @@ keyboard-selectable off-screen.
 - **Wyatt's live pass.** Ranked in the review; the top three: switch to Light and confirm the document
   body is actually white with readable text; open a menu and History in Light and confirm the selected
   row is visible; check Settings at 150% DPI on the 1366×768 laptop. Then the Dark regression sites that
-  actually moved — disabled menu items (now brighter, may not read as greyed out), inactive tabs,
+  actually moved — disabled menu items (now brighter, may not read as grayed out), inactive tabs,
   the scrollbar thumb, markdown bullets.
 - **Two role splits, deferred for Wyatt's decision.** `Border_Subtle` serves a table hairline *and* the
   active-tab elevated fill; on light, `Bg_Base` is `#FFFFFF` so nothing can be lighter and both jobs are
@@ -2065,9 +2065,9 @@ keyboard-selectable off-screen.
 
 ## 6w. Syntax highlighting (2026-07-26, v0.13.0, branch `feat/syntax-highlighting`)
 
-Batch 4 of the six in §6u, following §6v's colour model. There was **no syntax highlighting at all**
+Batch 4 of the six in §6u, following §6v's color model. There was **no syntax highlighting at all**
 before this batch — every "highlight" in the tree was a find-match or selection rectangle, and
-`doc_draw` painted every byte of every file one colour. Design in
+`doc_draw` painted every byte of every file one color. Design in
 `docs/superpowers/specs/2026-07-25-syntax-highlighting-design.md`, five tasks executed one lexer-family
 at a time with a review per task (`.superpowers/sdd/task-{1..5}-report.md`).
 
@@ -2079,7 +2079,7 @@ mapped to a `Color_Role` only in `program/highlight.odin`, which is what keeps e
 
 ### The state strategy, and its documented failure mode
 
-Colouring the row at `doc.top` needs the lexer's state *there* (inside a block comment? a block
+Coloring the row at `doc.top` needs the lexer's state *there* (inside a block comment? a block
 scalar?), and `doc.top` can be any byte offset in a multi-GB file. Two paths, mirroring the existing
 copy-small/mmap-large split:
 
@@ -2087,14 +2087,14 @@ copy-small/mmap-large split:
   always exact — mirrors `Line_Index` field-for-field.
 - **Huge (mapped) files**: a bounded backward resync — scan back up to a window (64 KiB, 4 KiB while
   filtering) for a position unambiguously `.Normal`, then lex forward. **Documented failure mode**: a
-  construct longer than the window mis-colours until scrolled to its start.
+  construct longer than the window mis-colors until scrolled to its start.
 
 Two lessons this batch paid for more than once and are worth restating for whoever adds an eighth
 lexer: **(1)** a stateful lexer must keep *scanning* for state past its token-buffer cap even once it
 stops *emitting* — shipped wrong twice (Task 3's `lex_xml`, Task 4's C-family resync validator) before
 every stateful lexer got a small-`out` test proving it. **(2)** a keyword table nobody tests for a
 *specific* word is a table with a hole in it — Task 4's Go table shipped missing `func` (the language's
-single most common keyword) because its only fixture reached every coloured word through `type_intro`.
+single most common keyword) because its only fixture reached every colored word through `type_intro`.
 Every keyword table added since asserts at least one real word from the plain `keywords` list, not just
 `type_intro`.
 
@@ -2115,15 +2115,15 @@ Every keyword table added since asserts at least one real word from the plain `k
 **`.css` and `.sql` fold into the C-family grammar** rather than earning their own lexers (one more
 `Keyword_Set` each, `CSS_KW`/`SQL_KW` in `lex_c.odin`) — both disclose a real, bounded gap from reusing
 the grammar unmodified rather than teaching it a new comment marker: CSS has no `//` line comment at
-all, so a stylesheet's `url(https://...)` mis-colours everything after the `//` to end-of-line (bounded
+all, so a stylesheet's `url(https://...)` mis-colors everything after the `//` to end-of-line (bounded
 to that one line, self-correcting on the next); SQL's real line comment is `--`, which this grammar
-doesn't recognize either, so a `-- SELECT the right index` comment has `SELECT` colour as a Keyword
+doesn't recognize either, so a `-- SELECT the right index` comment has `SELECT` color as a Keyword
 *inside* the comment — the sharper of the two, since SQL comments routinely contain real SQL words.
 Both are stated as a deliberate trade (fixing them means teaching the shared C-family matcher a
 second, per-language line-comment marker — a change to reviewed matching logic, not a new data table)
 rather than fixed unilaterally; a real follow-up candidate if it bites in practice.
 
-**Markdown colours the SOURCE view.** `markdown.odin`'s Ctrl+M styled preview is a completely separate
+**Markdown colors the SOURCE view.** `markdown.odin`'s Ctrl+M styled preview is a completely separate
 feature, untouched.
 
 **One config lexer honestly serves six of the eight `.ini`-family extensions** (`.ini .toml .cfg .conf
@@ -2247,31 +2247,31 @@ Two things worth keeping from how that landed:
 
 ### What only Wyatt can check, ranked
 
-Nothing in this environment can see a screen, and the nine `Syn_*` colours were chosen by arithmetic
+Nothing in this environment can see a screen, and the nine `Syn_*` colors were chosen by arithmetic
 in §6v and have never been rendered against real code.
 
-1. **The `Syn_*` colours against real code, in Light and Dark.** Sharpest pairs: `Syn_Comment` vs
+1. **The `Syn_*` colors against real code, in Light and Dark.** Sharpest pairs: `Syn_Comment` vs
    `Text_Muted` (the gutter line numbers sit right beside it), `Syn_Punct` vs `Text_Primary` (if
    punctuation reads as body text, every `.Punct` token in this batch is wasted work), and
    `Syn_Json_Key`/`Syn_Xml_Attr`, two roles with no precedent in any editor's default theme.
 2. **A minified `.json`, `.css` or `.xml` with word wrap on.** Where the `cur_buf` limit above shows:
-   colour stops partway down the line. Confirm whether that reads as "unfinished" or just "long
+   color stops partway down the line. Confirm whether that reads as "unfinished" or just "long
    line."
 3. **Scroll a large `.c` or `.xml` fast.** The documented resync failure mode looks, on screen, like
-   *colour changing while you scroll* — the same byte coloured differently at different `doc.top`.
+   *color changing while you scroll* — the same byte colored differently at different `doc.top`.
    Correct by design; only Wyatt can say whether it's tolerable or the 64 KiB window needs raising.
 4. **Filter mode on a large `.c`/`.xml`/`.md`, typing live.** Per-row resync on every keystroke, and
    filter-as-you-type is a stated speed promise. The one path here that could break it.
 5. **Ctrl-hover a URL inside a comment.** Links win by dropping the intersecting syntax span
-   *whole*, so the entire comment loses its colour, not just the URL's bytes. Tested and correct;
+   *whole*, so the entire comment loses its color, not just the URL's bytes. Tested and correct;
    confirm it doesn't look like a glitch.
-6. **A `.md` file in source view, then Ctrl+M.** Two features colouring one file — confirm they read
+6. **A `.md` file in source view, then Ctrl+M.** Two features coloring one file — confirm they read
    as deliberate.
 
 ## 6x. Theme tuning loop (2026-07-26, v0.14.0, branch `feat/theme-tuning-loop`)
 
 Wyatt's live pass on batch 4 found it in about a minute: **every syntax-highlighted file rendered
-identically magenta in Dark** — JSON, YAML, CSV and Markdown all the same colour. Not a bad palette.
+identically magenta in Dark** — JSON, YAML, CSV and Markdown all the same color. Not a bad palette.
 Dark's nine `Syn_*` roles were still literally `{1, 0, 1, 1}`, the "missing texture" marker §6v
 planted for roles nothing consumed yet. Batch 4 shipped the lexers that consume them and **filled in
 Light only**. It went out in v0.13.0 and was tagged, released and installed that way.
@@ -2284,7 +2284,7 @@ Design in `docs/superpowers/specs/2026-07-26-theme-tuning-loop-design.md`, plan 
 Filling in nine values is trivial. What is not trivial is that the nine values were **chosen by
 arithmetic and had never been seen by a human eye** — the same condition that produced the bug. Asked
 how he wanted to tune them, Wyatt chose live-reloading a theme file over per-role inputs in Settings.
-That is also the answer CLAUDE.md principle 3 wants: 34 colour pickers is precisely the chrome that
+That is also the answer CLAUDE.md principle 3 wants: 34 color pickers is precisely the chrome that
 signals leakage in core design.
 
 Two facts found while exploring turned that into real work:
@@ -2297,7 +2297,7 @@ Two facts found while exploring turned that into real work:
 
 So the batch had to *supply* the file before it could watch it. **Edit Current Theme** exports the
 active theme to `themes\Dark Custom.theme` (all 34 roles, with section comments), switches to it, and
-opens it as a tab. Edit a colour, Ctrl+S, the window updates. Newtpad became the editor of its own
+opens it as a tab. Edit a color, Ctrl+S, the window updates. Newtpad became the editor of its own
 theme, which is the right shape for this product.
 
 ### What made the parser change worth doing
@@ -2339,7 +2339,7 @@ agreed with it.** Sabotage caught one, a reviewer with the whole branch in view 
 
 ### Also in this batch
 
-- Dark's nine syntax colours mirror Light's hue families (indigo→periwinkle, teal→cyan, rust→salmon…),
+- Dark's nine syntax colors mirror Light's hue families (indigo→periwinkle, teal→cyan, rust→salmon…),
   ratios computed against `Bg_Base` rather than eyeballed. Two pairs are now **asserted** rather than
   left to Wyatt's eye: `Syn_Comment` must stay clear of `Text_Muted` (the gutter numbers sit right
   beside comments) and `Syn_Punct` clear of `Text_Primary`. Both were items 1 on §6w's
@@ -2364,11 +2364,11 @@ agreed with it.** Sabotage caught one, a reviewer with the whole branch in view 
   `dark` for any non-`Light` name (unreachable via no-overwrite, and cosmetic since all 34 roles are
   written); the Settings theme cycle still leaks a `theme_name` clone per press (§6v already recorded
   it — now consistent with the export site rather than divergent); `themes_dir_ensure` swallows every
-  `make_directory` error, not just "already exists"; and `theme_reapply_if_active` normalises case and
+  `make_directory` error, not just "already exists"; and `theme_reapply_if_active` normalizes case and
   separators but not relative or `..` paths.
-- **`app_open_path` dedupes on a raw path compare** while this batch's theme comparison normalises. A
+- **`app_open_path` dedupes on a raw path compare** while this batch's theme comparison normalizes. A
   theme file opened once by drop and once by the command can land in two tabs. Pre-existing dedupe
-  behaviour, no data loss (the watcher marks the stale one), noted because the two comparisons are now
+  behavior, no data loss (the watcher marks the stale one), noted because the two comparisons are now
   visibly inconsistent.
 - **For the `renderer`/`ui` extraction:** this made the split *easier* — replacing the switch with a
   data table removed a `program`-only dependency, and the App-coupled procs are grouped at the file
@@ -2418,7 +2418,7 @@ byte 0.
 
 Re-anchoring by byte offset took it to **0.079 ms**, and deleted `doc_line_start_of_index`,
 `DOC_LINE_INDEX_CAP`, `block_lines_forward` and `caret_line_cell` outright. Doing it at task 4,
-before copy and edit were written, is the only reason it was cheap. **The lesson generalises: a
+before copy and edit were written, is the only reason it was cheap. **The lesson generalizes: a
 coordinate that is cheap in one representation is not automatically cheap in this buffer, and the
 piece tree makes byte offsets the natural currency.**
 
@@ -2492,7 +2492,7 @@ workaround.
   8. **Ctrl+C from a CRLF file, pasted into another app.**
 - **Padding applies to width-replaces**, so a rectangle dragged past a ragged right edge lengthens
   short rows on the first keystroke. Matches Sublime and VS Code, deliberate, one undo recovers — but
-  it is the behaviour most likely to surprise.
+  it is the behavior most likely to surprise.
 - **Bisecting into this branch hits real runtime bugs.** All 16 commits compile, but commits before
   `d69d85e` ship the 48 ms freeze and undrawable rectangles, and before `88414e9` the phantom-undo Cut.
 - **For the `renderer`/`ui` extraction:** `block.odin` never imports `App` and returns `[]plat.Quad`
@@ -2554,7 +2554,7 @@ external-change reload; a mis-detected file can be reopened under a chosen encod
 encoding commands are in a new top-level `Encoding` menu instead of palette-only; `Open Logs
 Folder` makes the log discoverable after seven months of it being written and unreachable; the
 crash reporter stays armed inside `on_resize`/`on_dpi`; a held column edit is one undo step; paste
-normalises line endings; and the headless harness no longer ships in the release exe.
+normalizes line endings; and the headless harness no longer ships in the release exe.
 
 ### One value, one validator — and the spec was wrong about why
 
@@ -2640,7 +2640,7 @@ release-build measurement and gating without that row would have made it impossi
 ### Owed
 
 - **Wyatt's live pass**, ranked: (1) the `Encoding` menu on a real window — four titles in the
-  caption, the check mark tracking the active document, Reopen greyed on an untitled buffer;
+  caption, the check mark tracking the active document, Reopen grayed on an untitled buffer;
   (2) Reopen as Windows-1252 on a mis-detected file, and the confirm on a dirty tab defaulting to
   Cancel; (3) a `.md` left in Split and a `.csv` left in Table, closed and reopened — the whole point
   of the batch; (4) a held character over a ~300-row rectangle, then **one** Ctrl+Z; (5) Ctrl+T then
@@ -2690,7 +2690,7 @@ misread the state.
 3. **Rebindable keys are in V1.** Named in CLAUDE.md principle 4; the hard half — the data-declared
    `[Command_Id]Command` table with its `#assert` — has existed since the tabs batch. Only the user
    overlay is missing.
-4. **Accessibility rides with the UI refresh, i.e. V2.** High-contrast is blocked on the colour-token
+4. **Accessibility rides with the UI refresh, i.e. V2.** High-contrast is blocked on the color-token
    layer rather than on effort (§6k), and a UIA provider written against a UI about to be rewritten
    is work done twice. Note what this decides: **the beta and the paid V1 both ship with no
    screen-reader support.** A deliberate, dated choice — not an oversight to rediscover.
@@ -2702,7 +2702,7 @@ misread the state.
 | **7** | Silent failures | Glyph-atlas eviction · `\\?\` long paths · tab stops · CSS `//` + SQL `--` comment markers · the §5 findings carried out of batch 6 |
 | **8** | Engine debt | Release build time back under the ~5 s rule · precompiled `.cso` shaders · batch the text pipeline · settle the VirtualAlloc-arena decision |
 | **9** | Keys and navigation | Rebindable-key overlay · bookmarks · scrollbar match marks · filter click-to-jump · filter's first paint |
-| **10** | Text operations | Sort lines / remove duplicates · keyword→colour rules · whatever live use has surfaced by then |
+| **10** | Text operations | Sort lines / remove duplicates · keyword→color rules · whatever live use has surfaced by then |
 | **11** | Distribution | Real self-contained installer · signing pipeline built signing-*ready* · updater · LICENSE/EULA · a way for a beta tester to send a crash |
 | — | **BETA** | Landing page, download, publish the price early and hold it (File Pilot precedent) |
 | **12** | Commerce | Trial · offline license key · storefront — informed by beta feedback |
@@ -2712,9 +2712,9 @@ Batches 9 and 10 are one body of work split on a guess; the split is provisional
 whoever plans them.
 
 **Batch 7 is the one to spec next.** Its four items are independent of each other, which makes it
-the cleanest fan-out on the list, and every one of them is a wrong behaviour a user can hit today:
+the cleanest fan-out on the list, and every one of them is a wrong behavior a user can hit today:
 the atlas silently drops glyphs while the pen advances, a path over ~260 characters simply fails to
-open, tabs render as one cell so indented code and `.tsv` are wrong, and a `--` SQL comment colours
+open, tabs render as one cell so indented code and `.tsv` are wrong, and a `--` SQL comment colors
 its own contents as keywords.
 
 **Batch 8's arena row is a decision, not an implementation.** CLAUDE.md's memory rule describes
@@ -2734,7 +2734,7 @@ reformat, full multi-cursor, and plugins (all V2), and the container/archive tre
 
 **Wyatt's live passes are now on the critical path, not beside it.** Nothing in this codebase has
 ever been verified against real GUI input except by Wyatt — this environment cannot inject any. Two
-are owed before strangers see the product: **§6x's theme-tuning pass** (Dark's syntax colours were
+are owed before strangers see the product: **§6x's theme-tuning pass** (Dark's syntax colors were
 chosen by arithmetic and have been looked at once, and they are the first thing every beta tester
 will see) and **§6z's list** on batch 6. A public beta is the mechanism that finally converts this
 debt into other people's testing, which is an argument for reaching it sooner rather than for
@@ -2777,7 +2777,7 @@ found by running a measurement rather than reading a comment.
   `text.odin` carried the stale claim *directly above* the live constant. The real gap was
   fixed-width vs true stops, which is what shipped.
 
-**The generalisable lesson, and it is the most useful thing this batch produced: a claim of presence
+**The generalizable lesson, and it is the most useful thing this batch produced: a claim of presence
 is exercised by every build; a claim of absence is never re-tested.** Three sections of this file and
 a whole audit document inherited two false beliefs from two comments, and no test could have caught
 either, because nothing tests a sentence. When a doc says a thing is missing, the cheap move is to go
@@ -2792,14 +2792,14 @@ fed the wrong input*).
 
 **The technique that made it safe was making the parameter required, not defaulted, and letting the
 compiler enumerate the sites.** A defaulted `col := 0` would have compiled everywhere unchanged and
-left the wrong behaviour at precisely the sites the task existed to find. Done twice: task 1 for
+left the wrong behavior at precisely the sites the task existed to find. Done twice: task 1 for
 `text_cell_width_at`, task 2 for the three wrappers.
 
 **Tab stops are measured from the visual row start.** With wrap off — the normal case, the only case
 for `.tsv`, and the only case column editing permits (§6y) — a visual row *is* its logical line, so
 this is exactly right. With wrap on, a tab on a *continuation* row aligns to that row rather than to
 the logical line: bounded, rare (leading indentation lives on the first visual row), and now the one
-behaviour in the tree with a test that can actually see it.
+behavior in the tree with a test that can actually see it.
 
 ### What this batch got wrong
 
@@ -2831,7 +2831,7 @@ behaviour in the tree with a test that can actually see it.
 - Task 1's acceptance criterion — "all ten suites pass unchanged" — was *met and nearly worthless*.
   Sabotaging the tab branch to true tab stops moved **two non-timing lines in the entire corpus**,
   both in `celltest`, because every tab in every fixture is a *leading* tab and a tab at column 0 is
-  4 cells under both behaviours. Measured independently by the implementer and the reviewer. That
+  4 cells under both behaviors. Measured independently by the implementer and the reviewer. That
   finding is why task 2 added a fixture per uncovered consumer instead of trusting green.
 - The controller's own seam test in `hscrolltest` passed under sabotage: `line_cell_col` and
   `line_offset_at_cell` are inverses *whatever a tab measures*, so a round-trip cannot see tab stops
@@ -2842,7 +2842,7 @@ behaviour in the tree with a test that can actually see it.
 
 **And the evidence itself was broken.** `ctok_eq`/`tok_eq` in eight `src/base` test files formatted
 failures as `"got {%d,%d,%v}"`. Odin's `fmt` reads a literal `{` as a brace-index verb, so it printed
-`%!(MISSING CLOSE BRACE)` *and desynchronised the rest of the argument list*, mis-binding the `want`
+`%!(MISSING CLOSE BRACE)` *and desynchronized the rest of the argument list*, mis-binding the `want`
 triple too. **131 assertion sites across 109 tests have had unreadable failure output since each file
 was written** — which is precisely the output the sabotage step depends on reading, and three of
 those files' headers cite recorded sabotage transcripts that were garbled when recorded.
@@ -2855,7 +2855,7 @@ those files' headers cite recorded sabotage transcripts that were garbled when r
   recorded fix is an `exact` flag plus a refusal; widening one of two identical bounds would be the
   actual bug.
 - ~21 `os.*` filesystem calls in the program layer are unconverted and inherit `core:os`'s
-  registry-dependent long-path behaviour. All under `%APPDATA%\Newtpad`; reachable only via a long
+  registry-dependent long-path behavior. All under `%APPDATA%\Newtpad`; reachable only via a long
   `NEWTPAD_SESSION_DIR`. Needs a `plat` read/write pair that does not exist yet.
 - `zoom_pct` **and** `split_frac` carry the same save/load 0-handling asymmetry that `tab_width` just
   fixed — a hand-edited `settings.txt` with a `0` loads as the minimum but saves as the default.
@@ -2863,7 +2863,7 @@ those files' headers cite recorded sabotage transcripts that were garbled when r
 - CSS `url(https://x/a/*/b)` can now open a real block comment persisting to the next `*/`, because
   the old `//` swallow was accidentally shielding it. Judged worth it (a `/*` inside an unquoted URL
   path is essentially unheard of; quoted URLs are immune) and **pinned by a test asserting the losing
-  behaviour**, so closing it later must be deliberate.
+  behavior**, so closing it later must be deliberate.
 - `lex_yaml` has a Shape-A-*shaped* loop that is not a live bug — every `state_out` write happens
   above the capped loop and returns immediately. One edit from becoming real.
 - 17 source comments across 8 files cite `.superpowers/sdd/task-N-report.md` paths, which are
@@ -2878,7 +2878,7 @@ those files' headers cite recorded sabotage transcripts that were garbled when r
   silently; (4) opening, saving and Save-As on a path over 260 characters, including from Explorer
   and by drag-drop; (5) Encoding ▸ Reopen on a mis-detected file.
 - **Then `install.ps1`**, which this batch deliberately did not run.
-- The two live passes still owed from before: §6x's theme tuning (Dark's syntax colours have been
+- The two live passes still owed from before: §6x's theme tuning (Dark's syntax colors have been
   seen once) and §6z's batch-6 list.
 
 ### Unplanned finding: the release build time is no longer over the rule
@@ -3024,7 +3024,7 @@ an accident of the key set rather than a decision. Caught by the implementer, fi
 `key_belongs_to_windows`, and rebased into the F-key commit so no commit in history carries the
 regression.
 
-### The lesson that generalises: what the compiler does and does not enforce
+### The lesson that generalizes: what the compiler does and does not enforce
 
 The implementer's first write-up said *"growing an enum puts zero pressure on code that switches on
 values."* The reviewer tested Odin directly and that is **too strong** — a plain `switch` over an
@@ -3036,7 +3036,7 @@ to build until twelve rows were added). The accurate version, which is worth kee
 > specially. And none at all at the three sites that opt out: `#partial switch`, a `case:` default,
 > and a **value comparison**, which is not a switch at all. `wnd_proc`'s `if key == .None` was the
 > third kind, and `vk_to_key`'s switch is over `win.WPARAM`, not over `Key`. Growing an enum is a
-> behavioural change at every `==`/`!=` site against it, and those are invisible by construction.
+> behavioral change at every `==`/`!=` site against it, and those are invisible by construction.
 
 ### The bound, and the plan's number being wrong
 
@@ -3077,13 +3077,13 @@ assertions saw nothing. Fixed by collapsing the two procs into **one** rule over
 (`pt_edit_replace`), so no pair of calls can express the old composition.
 
 **Two draw-order defects that no per-task review could see**, both the batch-3 shape at a different
-seam: every task reasoned about *one* neighbour in `render_frame` and none asked what runs *after* its
+seam: every task reasoned about *one* neighbor in `render_frame` and none asked what runs *after* its
 block or what else replaces the text pass. The bottom bar painted over the last 2.5% of the match
 track — exactly the off-screen matches the ticks exist to show — and bookmark marks were drawn in
 full Markdown Preview at source-line positions, pointing at nothing. Fixing the first meant collapsing
 **five** copies of `h - CHROME_TOP` into one `scrollbar_track`.
 
-**A test that asserted something the app did not honour.** `find_filter_click` set
+**A test that asserted something the app did not honor.** `find_filter_click` set
 `cursor == anchor` and the test agreed — but `find_merge` ran later in the same frame and converted
 it into a selection, so clicking a filtered row and typing one character **overwrote the matched
 word.** CLAUDE.md §6j's shape with the test on the wrong side of it.
@@ -3096,7 +3096,7 @@ release gate is the only real one and it sits at 67% used. `.Find_Open`/`.Filter
 `doc.filter` directly, so "one path in and out" is not literally true. `doc_close` frees six other
 `[dynamic]` fields without nilling them. `keys.txt` accepts plumbing commands the palette hides. No
 marks on the Split preview bar and no bookmark marks on the scrollbar — the second mark kind is a
-precedence-and-colour question, not free. §6d's block-boundary limitation gained one more instance.
+precedence-and-color question, not free. §6d's block-boundary limitation gained one more instance.
 
 ### Owed
 
@@ -3105,37 +3105,37 @@ press. Wyatt's pass, ranked: (1) **Alt+F4 still closes the window** — the regr
 shipped; (2) `Ctrl+F2` / `F2` / `Shift+F2`, and a bookmark mark surviving a horizontal scroll;
 (3) a refused `keys.txt` line showing `[KEYS.TXT: n LINES REFUSED ...]`, and `alt+f4 = Save_File`
 being refused; (4) whether a 2 px amber tick reads on both the Dark and Light tracks, and whether a
-dense set is informative or noise — if noise the fix is a taller bucket, not a dimmer colour;
+dense set is informative or noise — if noise the fix is a taller bucket, not a dimmer color;
 (5) whether ~48 KB regex / 64 KB literal first paint is enough on his real logs; (6) click a filtered
 row, then type.
 
 ## 6ae. Text operations (2026-07-27, v0.19.0, branch `feat/batch-10`)
 
-Batch 10 of §6aa — **the last feature batch before the beta.** Three commands and a colour-rule file,
+Batch 10 of §6aa — **the last feature batch before the beta.** Three commands and a color-rule file,
 all from research §C's secondary list, all aimed at the log-and-data audience Newtpad courts.
 
 **Shipped:** `Sort Lines` / `Sort Lines (descending)` / `Remove Duplicate Lines`, and
-`%APPDATA%\Newtpad\rules.txt` keyword→colour rules.
+`%APPDATA%\Newtpad\rules.txt` keyword→color rules.
 
 ### Decisions taken with Wyatt, 2026-07-27
 
 Sort acts on the selected lines expanded to whole lines, or the whole document; ascending with a
 descending variant; **no case-sensitivity or numeric-order options** (principle 3). Dedupe removes
 **all** duplicates keeping the first, not `uniq`-style adjacent-only, which silently leaves
-duplicates on unsorted input and reads as broken. Colour rules live in a file, global, naming
-`Color_Role`s so a rule cannot invent a colour and reads correctly in both themes.
+duplicates on unsorted input and reads as broken. Color rules live in a file, global, naming
+`Color_Role`s so a rule cannot invent a color and reads correctly in both themes.
 
 **Precedence was decided in the plan rather than at the keyboard: links > lexer > rules.** Rules are
-lowest so they can never punch holes in real syntax colouring — a rule matching `error` inside a JSON
-string would recolour part of a token and make correct code look broken, which is worse than a rule
+lowest so they can never punch holes in real syntax coloring — a rule matching `error` inside a JSON
+string would recolor part of a token and make correct code look broken, which is worse than a rule
 not showing.
 
 ### The consequence of that precedence, and the honest fix
 
 **On a `.log`, six of the nine rules the seeded file shipped as its own starter block did nothing.**
-`lex_log` already colours `ERROR WARNING WARN INFO DEBUG TRACE`, so a rule for any of them is dropped
+`lex_log` already colors `ERROR WARNING WARN INFO DEBUG TRACE`, so a rule for any of them is dropped
 — measured one at a time against `drawcount`'s frame digest, six of nine byte-identical. The user's
-first act after *Edit Colour Rules...* is to uncomment that block, and the file itself supplied the
+first act after *Edit Color Rules...* is to uncomment that block, and the file itself supplied the
 expectation that then reads as broken.
 
 The whole-branch review blocked the merge on it. **The precedence did not change** — it is right —
@@ -3186,7 +3186,7 @@ The sort folds **ASCII case only**; non-ASCII compares by UTF-8 byte order, so `
 defensible under principle 3, and bytewise UTF-8 *is* codepoint order so ordering stays sensible
 within a script. A live column rectangle **refuses** rather than sorting the rectangle's row span
 (sorting cells has two honest readings and principle 3 says offer neither). A rule pattern cannot
-start with `#`; matching is case-sensitive; a match straddling a wrap boundary is not coloured; rules
+start with `#`; matching is case-sensitive; a match straddling a wrap boundary is not colored; rules
 do not reach Markdown preview or the grid. The per-row probe budget is a silent truncation, not a
 refusal — the same shape as `HL_MAX_ROW_TOKENS`, with 10× headroom on the worst realistic row.
 
@@ -3205,8 +3205,8 @@ timing yet — that is the natural next thing for it.
 
 Nothing was verified against real GUI input. Wyatt's pass: sort and dedupe on a real selection and on
 a whole file (and confirm one Ctrl+Z restores it); the refusal when a column rectangle is live; and
-*Edit Colour Rules...* — write `FATAL = Danger` on a `.log` and confirm it shows, then `ERROR` and
-confirm it does not, which is the behaviour the header now explains rather than the bug it looks like.
+*Edit Color Rules...* — write `FATAL = Danger` on a `.log` and confirm it shows, then `ERROR` and
+confirm it does not, which is the behavior the header now explains rather than the bug it looks like.
 
 ## 6af. Ship-readiness (2026-07-27, v0.20.0, branch `feat/batch-11`)
 
@@ -3224,7 +3224,7 @@ Installer: **Inno Setup**. Updater: **manual check only**, GitHub Releases API, 
 — research §D lists phoning home as something this audience actively rejects. *Superseded
 2026-12-13 (§6ez):* the installer is built into newtpad.exe, and the updater checks once a day at
 start (a Setting turns it off) and installs a signed release in one click. Crash reports: **open
-the folder, offer a prefilled issue**, nothing sent automatically. **No beta expiry** — honour-system
+the folder, offer a prefilled issue**, nothing sent automatically. **No beta expiry** — honor-system
 per `research/newtpad-research-report.md:117`, which also removes the worst failure mode: a time bomb
 that bricks every tester's editor if V1 slips.
 
@@ -3367,7 +3367,7 @@ repaint that hides it is still there and is now genuinely just a scissor stand-i
 ### Preview: documented read-only, enforced nowhere
 
 `markdown.odin` has called `.Preview` a *"full-window rendered view (read-only)"* since it was written.
-The mouse honoured it (`ro_surface_swallows`); the keyboard never did. Typing ran `editor_input_rune`,
+The mouse honored it (`ro_surface_swallows`); the keyboard never did. Typing ran `editor_input_rune`,
 and Backspace, Delete, Enter, Tab, Paste, Cut, Undo, the sort commands and the whole-buffer line-ending
 rewrite all reached the buffer through `command_dispatch` — every one of them editing at a caret that is
 not drawn. `doc_read_only_view` (`doc.odin`) is now the single answer, consumed by the typed-character
@@ -3416,7 +3416,7 @@ specification produced with Claude Design, plus an HTML visual reference with th
 rendered. Spec: `docs/superpowers/specs/2026-07-28-batch-12-ui-foundation-design.md`. Plan:
 `docs/superpowers/plans/2026-07-28-batch-12-ui-foundation.md`.
 
-**Shipped:** six new colour roles and both built-ins repainted warm · `hairline()` and `ui_px_even()`
+**Shipped:** six new color roles and both built-ins repainted warm · `hairline()` and `ui_px_even()`
 · the §2 chrome metrics · a rounded-box SDF in the quad pipeline with a real-device readback test ·
 the interface font separated from the document font.
 
@@ -3425,7 +3425,7 @@ the interface font separated from the document font.
 It says so itself, and it earns the caveat:
 
 > This is a target state, not an audit of the codebase. It was written from screenshots,
-> `Light Custom.theme`, and the colour-rules file — nothing else. **If the code and this document
+> `Light Custom.theme`, and the color-rules file — nothing else. **If the code and this document
 > conflict on a fact, the code wins.**
 
 Auditing it first is most of the value this batch produced, because **three of its sections describe
@@ -3478,14 +3478,14 @@ would exercise. It earned that:
 
 1. **The pass bound no blend state at all** (*"opaque; don't inherit the text pass's blend"*), which
    was correct while every edge was hard. A distance field resolves its edge *in alpha*, so without
-   blending every antialiased boundary wrote partial coverage as an opaque colour.
+   blending every antialiased boundary wrote partial coverage as an opaque color.
 2. **A shadow's falloff lies outside the rectangle, and the pixel shader only runs where there is
    geometry.** Shadows rendered as *nothing whatsoever* until the vertex shader grew the quad by the
    blur radius.
 3. **`fwidth` ramps coverage over the last pixel or two inside *any* edge**, so routing every quad
    through the field would have softened the border of every existing piece of chrome — measured at
-   r=244 where it had been 255. `radius == 0 && softness == 0` therefore returns the colour and never
-   touches the field. That bypass is the compatibility contract, not an optimisation, and it is what
+   r=244 where it had been 255. `radius == 0 && softness == 0` therefore returns the color and never
+   touches the field. That bypass is the compatibility contract, not an optimization, and it is what
    lets this land under the whole UI at once.
 
 ### Two things this batch got wrong
@@ -3500,7 +3500,7 @@ would exercise. It earned that:
   characteristic plan failure.
 - **The first `quadsdftest` read the wrong channel.** It asserted coverage on alpha, but the frame is
   cleared to *opaque* black, so every pixel returns `a=255` whether drawn over or not — three checks
-  failed for that reason rather than for a defect in the shader. Coverage is the colour channel.
+  failed for that reason rather than for a defect in the shader. Coverage is the color channel.
 
 ### Owed
 
@@ -3524,7 +3524,7 @@ would exercise. It earned that:
 
 ## 6ai. Wyatt's first live pass on batch 12 (2026-07-28, v0.21.1)
 
-Three reports, on branches `fix/scrollbar-grab` and the colour work merged with it. All three turned
+Three reports, on branches `fix/scrollbar-grab` and the color work merged with it. All three turned
 out to be measurable defects rather than taste, which is the useful pattern: a live pass finds things
 a headless suite is not looking for, and then the suite can be taught to look.
 
@@ -3546,8 +3546,8 @@ Two things had to change for the fix to be exact rather than approximate:
   moved the document by ~3% of its length. A thumb travels the track minus its own height.
 
 `hscrolltest` had a thumb round-trip and it passed throughout, because it round-tripped the thumb
-**centre** through a `pos_at` that took a pointer and subtracted half a thumb — so it round-tripped
-through the centring rather than through the geometry. **No test on either axis ever compared a drawn
+**center** through a `pos_at` that took a pointer and subtracted half a thumb — so it round-tripped
+through the centering rather than through the geometry. **No test on either axis ever compared a drawn
 thumb position against the position a drag recovers from it.** That is the gap, not the arithmetic.
 
 ### "as an orange/green colorblind person… not enough of a difference between the text and comments and strings"
@@ -3653,7 +3653,7 @@ anything that moved on screen was a bug; variable width came second, on top of i
   pipeline resolves a *filled* rounded box and has no annular term, and adding one changes every quad's
   shader for a shape a handful of widgets use. Recorded rather than silently substituted — swap it if
   the ring ever needs a radius that reads.
-- **The `×` in the close button and the `>_` are still glyphs**, while minimise/maximise/close became
+- **The `×` in the close button and the `>_` are still glyphs**, while minimize/maximize/close became
   geometry. The caption buttons had to change because they sit in the non-client strip and had to
   follow §2.1's sizing; the rest can wait for a reason.
 
@@ -3677,7 +3677,7 @@ bug he had been chasing for days.
 - **The tabs were never pills.** `TAB_H_96` was written into the batch-12 plan and never into the
   code, so a tab stayed `TAB_STRIP_H - sx(4)` — 36 tall in a 40 rail, hard against the bottom, rounded
   on its top two corners. **The radius was drawing the whole time; the shape was the browser tab it had
-  always been.** Now 30 tall, centred with 5px above and below, rounded on all four, and `TAB_GAP` is
+  always been.** Now 30 tall, centered with 5px above and below, rounded on all four, and `TAB_GAP` is
   the specified 3 rather than 1 (at 1px the pills read as one bar).
 - **The orange line under the active tab was the focus ring escaping the rail.** It draws *outside* its
   element, so an element flush against its container pushes it past — bottom edge at y=43 in a 40px
@@ -3740,7 +3740,7 @@ bar, so File was as wide as View's longest item.
 
 ### Text_Dim again
 
-The status bar was drawn in `Text_Dim` — the disabled-only tier at 2.9:1, labelled *"never live text"*
+The status bar was drawn in `Text_Dim` — the disabled-only tier at 2.9:1, labeled *"never live text"*
 in `theme.odin` — on every frame. That is the third surface carrying it (tab labels and the accelerator
 chords were the first two, §6ai). **The role still has no guard**, and this is the evidence that a
 comment is not one.
@@ -3822,7 +3822,7 @@ never live text"* on that role the entire time. **A comment is not a mechanism.*
 
 `themetest` now `#load`s the program sources at compile time and counts `g_theme[.Text_Dim]` against a
 per-file allowlist. That is the only mechanism available: Odin cannot introspect a package, and the
-draw call takes a *colour*, not a role, so nothing at runtime can know which tier it was handed.
+draw call takes a *color*, not a role, so nothing at runtime can know which tier it was handed.
 
 Seven of the eight remaining uses were misuse and are fixed (markdown bullets → `Accent`, the quote bar
 → `Md_Quote`, four "there is more" indicators and a palette hint → `Text_Muted`). **One survives and is
@@ -3882,7 +3882,7 @@ Text was composited as `text*cov + dst*(1-cov)` on **gamma-encoded** values. Tha
 partially-covered pixels wrongly and thins light glyphs on a dark page — §19 says so outright, and it
 is one honest candidate for the chrome text Wyatt reported as hard to read.
 
-The render-target **view** is sRGB-typed and both pixel shaders decode their colour. Two properties
+The render-target **view** is sRGB-typed and both pixel shaders decode their color. Two properties
 make this safe to land under everything at once:
 
 - **Opaque fills are unchanged by construction.** The shader decodes, the hardware encodes, so a solid
@@ -3923,21 +3923,21 @@ that does not exist, and it is the least damaging of the set to lose.
 
 Wyatt, within minutes of v0.26.0, with a screenshot: *"all washed out"*.
 
-`ClearRenderTargetView` on an sRGB-typed view treats its colour as **linear** and encodes it on write —
+`ClearRenderTargetView` on an sRGB-typed view treats its color as **linear** and encodes it on write —
 exactly as a shader return value is treated. The caller hands it an sRGB value, because a theme file
 says `#221F1C`. So the canvas came out a full gamma stop bright while everything drawn *on top of it*
 was correct. Measured: `#221F1C` landed as `#66625D`.
 
 **I asserted "opaque fills are unchanged by construction" in §6an and it was false.** It held for the
-two shaders, and I never looked at the clear. That is the failure mode of moving a pipeline's colour
+two shaders, and I never looked at the clear. That is the failure mode of moving a pipeline's color
 space: every producer has to move, and the one that is not a shader is the one you forget.
 
 `quadsdftest` now reads the cleared canvas back and requires the bytes the theme asked for. It asserts
-the **round trip** rather than a computed constant, because the property is that an opaque colour
+the **round trip** rather than a computed constant, because the property is that an opaque color
 survives the pipeline unchanged — which is what makes an authored hex the hex you see. Sabotage
 reproduces `#66625D`.
 
-It is the only such producer; every other colour reaches the target through a shader.
+It is the only such producer; every other color reaches the target through a shader.
 
 ## 6ap. Markdown, part one (2026-07-29, v0.27.0, branch `feat/batch-16-markdown` + `feat/batch-16-rest`)
 
@@ -3947,7 +3947,7 @@ the 13 numbered items and skipped the four dashed ones (images, footnotes, raw H
 ### What landed
 
 **Inline:** strikethrough (`~~`), backslash escapes, task list items, YAML front matter.
-**Block:** nested blockquotes, fenced code coloured by its language tag.
+**Block:** nested blockquotes, fenced code colored by its language tag.
 
 **The escape fix reaches past markdown.** `C:	empile.txt` used to toggle italics and restyle the
 rest of the line, and `\*` never produced a literal asterisk. The escapable set is restricted to
@@ -4043,7 +4043,7 @@ window, and locked the exe against the next build. Verify a mode before citing i
 
 ### Found on the way, unreported by anyone
 
-- **The markdown lexer never recognised `~~~` fences** — only backticks. Seeding the preview from the
+- **The markdown lexer never recognized `~~~` fences** — only backticks. Seeding the preview from the
   lexer is sound only if both agree what a fence is, so tilde fences would have kept the bug intact.
 - **Six of the eight extensions `doc_is_markdownish` admits had no lexer registered.** `.mkd`, `.mdx`,
   `.mdown`, `.mdwn`, `.mdtext` and `.mtext` reach Ctrl+M preview but resolved to a nil lexer, so the
@@ -4062,7 +4062,7 @@ window, and locked the exe against the next build. Verify a mode before citing i
 - **Keyboard navigation past the drawn boundary is untested.** Correct by inspection (the landing
   calculation is unchanged), but no assertion covers "cursor moves beyond `drawn` → view scrolls".
 - **`fence_state` is not seeded**, so scrolling into the middle of a `json`/`c` fence whose content has
-  an open `/* */` colours the visible remainder wrong. Bounded to the viewport; better than pre-fix.
+  an open `/* */` colors the visible remainder wrong. Bounded to the viewport; better than pre-fix.
 - **Markdown headings can still overhang** the content box and are now clipped mid-glyph. Better than
   painting over the status bar, but the loop needs per-row height measurement to do properly.
 - **The grid/CSV view still wastes its last row** — it stayed wholly on `doc_visible_rows`.
@@ -4111,28 +4111,28 @@ window, and locked the exe against the next build. Verify a mode before citing i
   document with 200 missing local targets. Nothing in the tree makes that impossible; only the async
   resolver does, because it is the only design where a slow stat cannot be on the frame path at all.
 
-### Part two: tasks 10–13 — checkbox tick, done-item colour, quote markers, front matter (2026-07-29, branch `fix/live-pass-0.27`)
+### Part two: tasks 10–13 — checkbox tick, done-item color, quote markers, front matter (2026-07-29, branch `fix/live-pass-0.27`)
 
 Four more items off [the v0.27.0 checklist](docs/live-pass-v0.27.0.md), each its own commit
 (`.superpowers/sdd/task-10-13-report.md` has the full per-task writeup: what the brief got wrong, the
 test, the sabotage).
 
 **What landed:**
-- **Task 10 — the task-list checkbox's tick is centred on the box**, not low-and-right. It is now
-  geometry (`md_tick_quads`, a stepped X of small quads) rather than a glyph, so the centring is exact
+- **Task 10 — the task-list checkbox's tick is centered on the box**, not low-and-right. It is now
+  geometry (`md_tick_quads`, a stepped X of small quads) rather than a glyph, so the centering is exact
   by construction and mdtest asserts it to 0.05px.
-- **Task 11 — a completed task item mutes every colour, not just the base-coloured prose.** Themed runs
+- **Task 11 — a completed task item mutes every color, not just the base-colored prose.** Themed runs
   (bold, code, links, italics) used to ignore the mute entirely; `md_run_color` now applies it after role
   resolution, and `MD_DONE_MUTE :: 0.26` is a *derived* placeholder (solves `mute(Text_Primary) ==
   Text_Muted` for both themes, doesn't land exactly on either).
-- **Task 12 — every `>` in a nested blockquote gets the same syntax-colour role**, not just the first
+- **Task 12 — every `>` in a nested blockquote gets the same syntax-color role**, not just the first
   marker (`src/base/lex_markdown.odin`).
 - **Task 13 — YAML front matter draws as one card**, not a 2px bar per line (the old bar was the
   blockquote's own decoration, borrowed by accident).
 
 **A 2026-07 review found eight defects in that landing**, fixed in the same branch:
 
-- **A done item's prose was muted TWICE.** The done branch set the base colour to `Text_Muted` *and*
+- **A done item's prose was muted TWICE.** The done branch set the base color to `Text_Muted` *and*
   handed it to `md_run_color`'s mute step, which lerps toward the page a second time — contrast against
   `Bg_Base` measured 5.4:1 → 3.58:1 in Dark and 6.0:1 → 3.28:1 in Light, both under the 4.5:1 floor every
   text role in `theme.odin` is annotated against. Fixed by keeping the base at `Text_Primary` and letting
@@ -4143,23 +4143,23 @@ test, the sabotage).
   ways: `md_task_prose_style` is now the ONE procedure both the draw and mdtest call, and `mdtest` gained
   a draw-level pass (`md_draw_selftest`, `test_modes.odin`) that renders through a real offscreen D3D11
   device (the `quadsdftest`/`Headless_Gpu` precedent) and reads back actual pixels — the done-item prose
-  colour and the front-matter card's row-advance are both verified against a REAL render, not a copy of
+  color and the front-matter card's row-advance are both verified against a REAL render, not a copy of
   the logic. **That claim originally read "sabotaging either call site now fails a test", and it was
   false in one direction** — the whole-branch review restored the *original* Task 11 defect
   (`task_col = g_theme[.Text_Muted]` with `task_mute` left at 0) and the whole suite still printed
   `mdtest: 0 failures`. The draw-level pass sampled only the **plain prose** glyph, and asserted
   `near(mute(Text_Primary, 0.26))` — which, by `MD_DONE_MUTE`'s own derivation, *is* ≈ `Text_Muted`,
-  i.e. the pre-fix colour. It rejected "muted twice" and could not tell "muted once" from "not muted at
+  i.e. the pre-fix color. It rejected "muted twice" and could not tell "muted once" from "not muted at
   all". Closed 2026-07-29 by sampling a **styled** run as well: the fixture is now ``- [x] IIII `II` ``
   and its undone twin, and the code span is asserted muted relative to the undone item's identical
-  span. A styled run's colour does not depend on the base at all, so only the mute step can move it.
+  span. A styled run's color does not depend on the base at all, so only the mute step can move it.
   Verified by re-running the sabotage: **2 failures**. The front-matter call site was already covered
   and still is.
 - **The `MD_DONE_MUTE` self-test pinned an exact tier** (0.05 per channel) when the true dual-theme
   intersection is roughly [0.232, 0.264] — 0.003 from the shipped value, so a plausible eye-tune (0.30)
   already failed it with a message that said nothing about the constant being tunable. Reframed as
   direction/ordering assertions (mutes strictly toward the page, lands in the ballpark of `Text_Muted`,
-  widened and explicitly labelled as bounding a placeholder) plus a new assertion on the PLAIN prose run
+  widened and explicitly labeled as bounding a placeholder) plus a new assertion on the PLAIN prose run
   specifically, which is the one the double-mute bug actually broke and the old test never reached.
 - **The checkbox tick could leave a sub-pixel gap along its diagonal** (spacing `span/(steps-1)` came out
   to 1.15px against a 1px square) and, at a small enough box (`bs < 4·st`), **could escape the box
@@ -4199,7 +4199,7 @@ more than the fixes:
   inside `.Find_Confirm`, but `lookup_binding` matches `(key, ctrl, alt, ctx)` exactly and every `.Enter`
   row is `ctrl=false`, so the branch was unreachable from every route. The symptom is fully explained.
 - **"The first `>` is green"** was not the table-separator role drift the plan suspected; `lex_markdown`
-  tokenised only the first marker. And `Md_Quote` is unreachable from a lexer at all — it is a
+  tokenized only the first marker. And `Md_Quote` is unreachable from a lexer at all — it is a
   program-layer `Color_Role`, and lexers emit `Token_Kind`.
 - **Tabs appearing mid-rail** was `app_add` reusing the first nil slot. The plan's premise that session
   restore stored slot indices was wrong — it already stored display order — but restore was still a
@@ -4230,7 +4230,7 @@ more than the fixes:
 - measured an **empty list** (a device-less `Text` reports its atlas full, so nothing was recorded and
   "all positions are integral" was vacuously true);
 - asserted **integrality** when the bug was a 1px shift *between* integers;
-- **subtracted the same global** production added, so a wrong value cancelled out of both sides;
+- **subtracted the same global** production added, so a wrong value canceled out of both sides;
 - asserted a property **the bug also satisfies**;
 - used a tolerance **loose enough to admit the defect** (1px, where the error was 0.34px);
 - was verified only by **the number the function chose to report**;
@@ -4239,7 +4239,7 @@ more than the fixes:
   derivation of `MD_DONE_MUTE`: the real factors are 0.298/0.220, not 0.28/0.24).
 
 Two survived to the whole-branch review and were caught only there: `mdtest` could not reject the
-done-item colour defect, and `tabseamtest` could not reject the tab-gap defect — **the exact bugs Wyatt
+done-item color defect, and `tabseamtest` could not reject the tab-gap defect — **the exact bugs Wyatt
 reported, reintroducible with the whole suite green.** Worse, HANDOFF affirmatively claimed the coverage
 existed. Both are fixed and both now bite under sabotage.
 
@@ -4322,7 +4322,7 @@ end-of-window from end-of-string, which `core:text/regex` cannot express.
 
 ### The other five
 
-- **Mutating menu rows now grey out in table view and Preview.** `item_enabled` consulted
+- **Mutating menu rows now gray out in table view and Preview.** `item_enabled` consulted
   `command_allowed_on` but not `doc_read_only_view`, so `Replace All` painted live and no-opped — *the
   same defect the Replace All task had deliberately fixed for the buttons*, in the commit that added the
   row. `.Paste` had the identical hole; fixing the predicate fixed both.
@@ -4352,7 +4352,7 @@ the suite stay green:
   `.Find_Replace_All` from `command_mutates_doc` — the exact command the bug was reported for — broke
   nothing.
 
-**An implementer caught themselves writing a third**, and their generalisation is the useful artifact:
+**An implementer caught themselves writing a third**, and their generalization is the useful artifact:
 *any test expression that calls the code under test is suspect.* Theirs located a row via the same
 procedure that sized the card, so shrinking the card moved the expectation with it.
 
@@ -4396,7 +4396,7 @@ selection anchor, no column and no editing. So it now has a block list, a span l
 proportional shaper, a layout cache, and a scroll offset in **pixels**.
 
 **§9.3's type scale in full** — all seven heading sizes as `round(k * S)`, weight 700 from **real Georgia
-bold** rather than the synthetic double-draw, the colour roles, body-vs-mono faces, all eleven
+bold** rather than the synthetic double-draw, the color roles, body-vs-mono faces, all eleven
 space-above/below values, 1.65 line height, the 72ch measure and 40px padding. Georgia because §9.3 says
 serif deliberately — *"it is what separates 'document' from 'UI'"* — and because Wyatt chose not to embed
 a face this batch. Source Serif 4 and Monaspace Neon ride with batch 20's in-memory font path.
@@ -4466,7 +4466,7 @@ product principle 5. A hand-rolled DEFLATE took that entry 262 KB → 3.1 KB, an
 - **§9.3:** h6 caps and tracking (h6 is currently identical to h5); the *Preview font* setting §9.3 asks
   for; the caption/meta row (computed, deliberately unread).
 - **§9.4:** preview selection and copy — **a silent omission, not a recorded deferral**; the heading
-  tick-mark rail; the divider's `border_subtle` colour and 320px minimum pane.
+  tick-mark rail; the divider's `border_subtle` color and 320px minimum pane.
 - **§9.1:** the screen *below* the viewport is laid out; the screen *above* only on the scroll-up gesture.
   Disclosed and defensible — three screens per pass, three passes a frame, thrashes the cache — but not
   what §9.1 says.
@@ -4659,7 +4659,7 @@ its own precondition that the sweep covers the broken side.
 ### Found on the way
 
 **An `_` inside a word opened emphasis and ate itself.** `(stb_sprintf aside)` drew as
-`(stbsprintf aside)` and italicised the rest of the block. CommonMark specifies that `_` cannot open or
+`(stbsprintf aside)` and italicized the rest of the block. CommonMark specifies that `_` cannot open or
 close emphasis intraword — the asymmetry with `*` exists so identifiers survive — and this repo's own docs
 are full of snake_case. Fixed with a flanking test at the two `_` branches.
 
@@ -4722,14 +4722,14 @@ the summary row are still owed, along with §15's empty tab and §8's editor det
 Wyatt asked directly whether the CSV work had shipped. It had not — the view had cell machinery, editing
 and links, but none of §10's treatment.
 
-**A `table_zebra` colour role had to exist first.** `grep Table src/program/theme.odin` returned nothing,
+**A `table_zebra` color role had to exist first.** `grep Table src/program/theme.odin` returned nothing,
 and §10's central claim is *"Column rules are gone. `table_zebra` carries the eye instead."* Then: column
-rules deleted in favour of zebra banding (§10 — a line per column is *"8 extra quads per screen and it
+rules deleted in favor of zebra banding (§10 — a line per column is *"8 extra quads per screen and it
 makes the grid louder than the data"*), an em dash in empty cells so a blank column stops reading as
 broken parsing, a real sticky header (`bg_raised` + a 1px `border_strong` rule), and §10's metrics —
 header 30px, rows 26px, padding `0 10`.
 
-**§10 was overruled on one colour, deliberately.** It names `text_dim` for the em dash, but `theme.odin`
+**§10 was overruled on one color, deliberately.** It names `text_dim` for the em dash, but `theme.odin`
 labels that role "DISABLED ONLY — never live text" at 2.8:1, below the AA floor, and §18 justifies the
 exemption as WCAG's *disabled-control* exemption. The em dash is live content whose entire job is
 distinguishing "empty, and we parsed it" from "missing". `Text_Muted` (4.9/5.4) instead. **That one
@@ -4766,14 +4766,14 @@ generation counter was rejected because the sort's author has to remember to bum
 miss the one-guard design closes.
 
 **A mode whose assertions could not fail, running nowhere.** `keytest` had the find-bar hole *asserted as
-correct behaviour*, and its `key_chk` neither counted failures nor set an exit code — so it printed `FAIL`
+correct behavior*, and its `key_chk` neither counted failures nor set an exit code — so it printed `FAIL`
 and exited 0. It was also a two-argument mode, so no sweep ran it. All three fixed. The question it
 raises is the useful one: **what else does the suite pin that nobody decided?**
 
 **Two more tests that rejected nothing**, both proven by sabotage rather than argument: the grid had two y
 producers — `table_row_rect_y` for the band, `table_row_baseline_y` for the glyphs — and `tablegridtest`
 probed only the band, so a **full-row** divergence between drawn and clickable passed every suite. And
-§10's colours, the rule's thickness and the band's parity were entirely unasserted; changing all three at
+§10's colors, the rule's thickness and the band's parity were entirely unasserted; changing all three at
 once left everything green. **That is nine batches running where the draft test code was wrong**, and the
 shape is the same every time: an assertion whose fixture never reaches the condition it names.
 
@@ -4792,7 +4792,7 @@ to hold the same number." There were four; the page keys got the editor's count.
   view by `doc_read_only_view && command_mutates_doc`, so enabling it means loosening that guard.
 - **`keytest`, `palettetest`, `lineidxtest` and `resavetest` exit non-zero; nothing else does** — notably
   not `tablegridtest`, which asserts a hundred things about a data-loss seam and still only prints them.
-  Correct in each case that has one, but the suite's failure signalling is inconsistent and a sweep that
+  Correct in each case that has one, but the suite's failure signaling is inconsistent and a sweep that
   greps for `FAIL` case-insensitively matches "0 failures"; worth deciding once for all modes.
 - Two asymmetries left by the find-bar fix: `Alt+Shift+Left/Right` still extends a column rectangle from
   the find bar while `Alt+Shift+Up/Down` no longer does, and `Ctrl+C`/`Ctrl+A` still act on the document.
@@ -4956,8 +4956,8 @@ a rule the file no longer follows is worse than no procedure.
 **The sort reset already existed.** `table_sort_click` has always cycled ascending → descending → the
 file's own order. The defect was that nothing said so. Three affordances were proposed and Wyatt
 rejected all three with the question that actually matters: *"how will the person know what to click
-and where to reset."* **The generalisable answer: a bare 3-click cycle cannot be made discoverable,
-only labelled** — either the interface says the words, or the user must already know. So it split into
+and where to reset."* **The generalizable answer: a bare 3-click cycle cannot be made discoverable,
+only labeled** — either the interface says the words, or the user must already know. So it split into
 the two questions a first-time user has: *"can I click this?"* is answered by a header hover state with
 a 45%-alpha ghost arrow in the slot the solid one will occupy, and *"how do I undo it?"* is answered by
 the summary row reading `sorted by Date desc · click to clear`, with those words as the hit target.
@@ -4976,7 +4976,7 @@ v0.34.0**: under the stretching layout no header ever filled its column, so an a
 a label no matter what. The precondition is now asserted rather than assumed. That is the eleventh
 consecutive batch in which draft test code could not fail, and the shape has not changed.
 
-**The header now carries three behaviours on one rect** — sort click, resize drag, hover — in a surface
+**The header now carries three behaviors on one rect** — sort click, resize drag, hover — in a surface
 whose hit-testing is a data-loss seam. Precedence is explicit (resize edge ±4px beats hover beats
 nothing) and swept every 3px across the header band at 100/125/150% asserting `hover == (!edge &&
 header_cell)`, 0 disagreements. At the bottom the h-scrollbar wins the shared pixel with the summary
@@ -4990,7 +4990,7 @@ row, on the grounds that a drag lost mid-motion is unrecoverable while a missed 
   were not individually enumerated back, so treat them as passing in Dark at 96 DPI and no more than
   that.
 - **The per-column dropdown supersedes the item-3 fix.** Wyatt asked for multi-column sort and
-  Excel-style column filtering in the same message; a labelled dropdown (Sort ascending / Sort
+  Excel-style column filtering in the same message; a labeled dropdown (Sort ascending / Sort
   descending / Clear sort / Filter) is the real answer to discoverability rather than a patch. The
   hover state survives it; the summary-row wording would become redundant. See `requested-features.md`,
   which also flags that a distinct-value list is **the first UI here that cannot be viewport-bounded**.
@@ -5017,7 +5017,7 @@ the fix: *"i'm not sure the horizontal scroll should snap at all, maybe just act
 `doc.table_col` → `doc.table_hscroll_px`; `table_start_col`, `table_max_col` and `table_cols_fitting`
 deleted rather than adapted; `table_cols_layout` **no longer takes a scroll parameter at all** — it
 reads it from the document, so no caller can lay out a different axis than the hit-test beside it. That
-is the seam defence, and it is stronger than the old signature was.
+is the seam defense, and it is stronger than the old signature was.
 
 Two side effects worth knowing: the old `max = table_cols - 1` gave *any* table with 2+ columns a
 scrollbar even when it fit — now shown only on real overflow. And session migration turned out to be a
@@ -5174,7 +5174,7 @@ assertion, rather than a fixed threshold that would drift with the machine.
 ### What this found on the way
 
 **`doc_sort_lines` IS selection-scoped**, correcting the investigation's own "not affected" list. So
-`Ctrl+A` then Sort changed behaviour: `"b\na\n\n\n"` now sorts to `"a\nb\n\n\n"` where it previously
+`Ctrl+A` then Sort changed behavior: `"b\na\n\n\n"` now sorts to `"a\nb\n\n\n"` where it previously
 gave `"\n\na\nb\n"` with the blank rows floating to the top. An improvement, and now pinned by a test
 rather than left to be rediscovered.
 
@@ -5189,7 +5189,7 @@ development-loop §6.
 ### Owed
 
 - ~~**No live GUI pass.**~~ **CONFIRMED by Wyatt, 2026-07-31: *"ctrl+a wworks"*.** Closed.
-- The 1 MiB cap is judgement matched to an existing constant, not a measurement of what users have.
+- The 1 MiB cap is judgment matched to an existing constant, not a measurement of what users have.
 - Wrapped documents are not covered by the selection-rect and scroll assertions.
 
 ## 6bc. Multi-column sort (2026-08-01, v0.36.0, branch `feat/batch-19-multi-sort`)
@@ -5238,7 +5238,7 @@ constant was right.
 
 `menu_close` zeroed `ctx_col` **before** the picked command read it, so all six commands would have acted
 on **column 0** whatever column opened the menu — while `item_enabled` was still evaluated *before* the
-close and so greyed correctly for the real column. **Draw and effect disagreeing**, which is the exact
+close and so grayed correctly for the real column. **Draw and effect disagreeing**, which is the exact
 thing `Menu_Item.enabled`'s own comment and CLAUDE.md's one-layout rule exist to prevent.
 
 It was caught in task 5's review, in the task that *chose* the read, while nothing could yet reach it.
@@ -5254,7 +5254,7 @@ sort whatever column was last touched.
 caught by a reviewer. They were: a cap presented as measured before the comparator that would produce the
 measurement existed; a 205 ms figure left standing 37 lines from a directly-measured 258 ms for the same
 quantity; a ratio quoted "over five runs" with three written down; a lifetime rule stated as a fact about
-what an unwritten task *would* do; a Win32 claim that `DefWindowProc` synthesises `WM_CONTEXTMENU` from
+what an unwritten task *would* do; a Win32 claim that `DefWindowProc` synthesizes `WM_CONTEXTMENU` from
 `WM_RBUTTONDOWN` (it is `WM_RBUTTONUP`); a comment naming `table_header_col_at` where the code calls
 `table_header_cell_at`; a "the one menu whose widest row is a reason" contradicted by output the same test
 prints two lines above; a claim that a predicate was the single definition of the key cap while a second
@@ -5264,7 +5264,7 @@ and a `tg_sort's C4` pointer that now resolves to a real but wrong test case.
 
 **This is the same shape as the CLAUDE.md rows that had to be amended twice, and it is a review-only
 defect class.** The countermeasure that worked was naming it in every reviewer prompt with a running
-count. Worth carrying forward: **a comment asserting a number, an API's behaviour, or another
+count. Worth carrying forward: **a comment asserting a number, an API's behavior, or another
 procedure's name is a claim, and this codebase gets those wrong roughly once per task.**
 
 **Two test modes printed their failure counts and exited 0** — `menutest` and `settingstest`, the same
@@ -5284,11 +5284,11 @@ commits pass it.
 — so the task had to add it to `src/platform/window.odin`, outside its stated file list. And task 7's
 brief simultaneously required the arrows to come out of `table_header_layout` and forbade changing what
 `table_header_layout` produces; the arrow was never in it. Both were reported rather than papered over,
-which is the behaviour the "a cited procedure that does not exist is a plan defect" rule was written for.
+which is the behavior the "a cited procedure that does not exist is a plan defect" rule was written for.
 
 ### What the sabotage caught that review did not
 
-**The arena sabotage crashes the process.** Materialising a sort key's string inside the row loop instead
+**The arena sabotage crashes the process.** Materializing a sort key's string inside the row loop instead
 of after the arena stops growing kills it with an access violation on the 100,000-row fixture. Strong
 evidence the rule is load-bearing — with a caveat worth keeping: the crash is incidental to heap layout,
 and the same bug on a smaller fixture would be **silent wrong-order corruption** instead.
@@ -5336,7 +5336,7 @@ Same direction as batch 18, roughly double the volume. **Design the observer lis
 - The precedence digit is drawn as a glyph rather than quads. The quads rule is about U+25B2/U+25BC not
   being guaranteed in an arbitrary monospace face; a face that cannot draw `'1'` cannot draw the CSV
   either.
-- **If the active tab changes while a context menu is open**, a row greyed for document A dispatches
+- **If the active tab changes while a context menu is open**, a row grayed for document A dispatches
   against document B. Pre-existing for every menu in the app, not introduced here, and not fixed here.
 - Release timings are converted from debug, never measured.
 
@@ -5364,7 +5364,7 @@ joins two lines of a paragraph, and there was no join for a space to be inserted
 ### What it does now
 
 CommonMark's paragraph model in the preview: consecutive prose lines join into one paragraph re-flowed
-to the pane width, blank lines are the real separator, and **hard breaks are honoured** (two or more
+to the pane width, blank lines are the real separator, and **hard breaks are honored** (two or more
 trailing spaces, or a trailing backslash → `'\n'`, which the shaper already broke on). Wyatt also chose
 two additions: **lazy continuation** — an unmarked line after a list item or blockquote continues *that*
 block with its indent and marker instead of becoming a stray un-indented paragraph — and **setext
@@ -5399,7 +5399,7 @@ exception to strict, and removing only that branch reverts them byte-for-byte.
 
 **A sibling is still open:** a collapsed blank run longer than 24 lines is the same defect class. Its
 block is chunked at `MD_BLANK_RUN_MAX`, so "the run's first blank line" is not the containing block's
-start, and answering properly means modelling the chunking. Bounded, unmeasured, and named in
+start, and answering properly means modeling the chunking. Bounded, unmeasured, and named in
 `md_block_start_at`'s comment rather than left silent.
 
 ### The performance regression, and the fixture that could not see it
@@ -5477,8 +5477,8 @@ stand" section already records.
   whether the paragraph gaps are now right, and whether a wrapped bullet looks correct are all
   inferences from source. **A live pass is required before this is called done.**
 - **Split sync over a long hard-wrapped paragraph is now coarse** — the preview pins to the paragraph's
-  top. This is `docs/ui-spec` §9.4 (*"scroll sync by block, not by line"*) being honoured for the first
-  time; the finer old behaviour was an artefact of every line accidentally being its own block.
+  top. This is `docs/ui-spec` §9.4 (*"scroll sync by block, not by line"*) being honored for the first
+  time; the finer old behavior was an artifact of every line accidentally being its own block.
   Sub-block sync is achievable — `Md_Anchor` already carries a within-block pixel offset and
   `lay.sh.line_boxes` already gives per-visual-line geometry. The missing piece is a map from a source
   byte to an offset in `e.joined`, and **the hard half is the inverse**, which `md_scroll_scalar`'s own
@@ -5600,7 +5600,7 @@ Three things about it are worth carrying forward:
 - **The comparator is not restated.** The search calls `sort_less_keys`, the same procedure the sort
   itself calls. A second comparison written out for the search would have been the fifth copy of the
   empty-and-direction rules.
-- **Probe keys come from the temp allocator, not a shared arena.** `table_sort_build` materialises its
+- **Probe keys come from the temp allocator, not a shared arena.** `table_sort_build` materializes its
   keys only after its arena stops growing, because a realloc leaves earlier keys pointing into freed
   blocks — the ACCESS VIOLATION recorded in its own comment. A binary search compares each probe
   immediately, so it would meet that hazard on *every* probe.
@@ -5723,11 +5723,11 @@ from the one-producer discipline the sort work has been paying into.
 **The heuristic answers only on positive evidence.** A column is numeric-consistent when every
 non-empty cell *below* line 0 parses as a number and there is at least one; if any such column also
 has a number on line 0, line 0 is data, because a title is a name and a name is not a number. It
-cannot recognise an all-text headerless file and says so rather than guessing. **Three of its five
+cannot recognize an all-text headerless file and says so rather than guessing. **Three of its five
 test cases exist to pin that it stays quiet** — a detector that fired too eagerly would take the
 titles off every ordinary CSV, which is far worse than the bug being fixed.
 
-Columns are labelled `A`, `B`, `C` when there is no header — **not `1`, `2`, `3`**, because a bare
+Columns are labeled `A`, `B`, `C` when there is no header — **not `1`, `2`, `3`**, because a bare
 digit in that band is ambiguous with the precedence digits v0.36.0 draws in the same cell, and the two
 can appear together. One producer (`table_col_label`) so the summary row's prose and the band agree by
 construction.
@@ -5903,7 +5903,7 @@ earns its place against principle 3.
 ### Current-line tint (§8), off by default
 
 `Text_Primary` at 3% rather than a new theme role: a role would have to be authored into every theme
-file for a surface whose entire definition is "the text colour, nearly invisible", and deriving it
+file for a surface whose entire definition is "the text color, nearly invisible", and deriving it
 follows the theme into Light automatically.
 
 **The caret's visual row, not its logical line.** §8's warning — *"more turns a wrapped paragraph into
@@ -5915,7 +5915,7 @@ marks it sits over, and those are the ones the reader is looking for.
 
 ### The split divider (§9.4): `Border_Subtle`, and a real 320px minimum
 
-The colour was `Border_Strong`, which is what the table header's rule and the menu borders use — at
+The color was `Border_Strong`, which is what the table header's rule and the menu borders use — at
 that weight the split reads as two windows rather than two halves of one document.
 
 **The 320px minimum pane could not be a fraction, and that is the interesting half.** `SPLIT_MIN`/
@@ -5983,7 +5983,7 @@ advice found nothing there and could not tell a wrong path from an empty right o
 
 So the fix is `themes_dir_**ensure**`, not `themes_dir`: asking for the folder is exactly the moment
 it should come into existence, which is the distinction those two procedures were split over. This is
-their first caller that is a user action rather than a write. Modelled on `Open_Logs_Folder`, which
+their first caller that is a user action rather than a write. Modeled on `Open_Logs_Folder`, which
 exists for the same reason — the 2026-07-25 audit found logging on by default with no way to reach it.
 
 Placed next to `Theme_Edit` in the View menu rather than at the end: someone who has just edited a
@@ -6002,7 +6002,7 @@ pin is real state with its own ordering rules, not another row.
 
 **The target is the whole design.** A right-click does **not** activate the tab it opens on, so every
 row and every command resolves through `app.menu.ctx_tab` and never through the active document. A
-menu that read the active document would explain, grey out and act on the wrong file whenever the two
+menu that read the active document would explain, gray out and act on the wrong file whenever the two
 differ — and closing the wrong tab is the version of that mistake that costs something. `ctx_tab` is a
 **slot**, not a display index, because two of the four rows close tabs and a display index does not
 survive that.
@@ -6011,16 +6011,16 @@ survive that.
 different tabs. Both are in `command_needs_menu_target`, so a keymap line naming one is refused for
 having no target — the same rule the six sort commands follow.
 
-The file rows are **greyed with a reason** rather than hidden. A menu that changes shape per tab
+The file rows are **grayed with a reason** rather than hidden. A menu that changes shape per tab
 defeats muscle memory, and the disabled-reason column already existed for exactly this.
 
 ### A latent crash found by the test, not by the feature
 
-`request_close_tab` dereferenced `w.hwnd` with no nil guard, while its neighbours in the same file
+`request_close_tab` dereferenced `w.hwnd` with no nil guard, while its neighbors in the same file
 (the lossy-encoding confirm, the reopen confirm) all use `w.hwnd if w != nil else nil`. Every
 production caller passes a window so it was unreachable in the product — and driving it from a test
 mode with a dirty tab is an **access violation**, which is how it surfaced. Fixed to match its
-neighbours.
+neighbors.
 
 Two fixture lessons came with it, both recorded because they will recur: a test that closes tabs must
 **activate** them first (`app_close` picks the next tab off the MRU and opens a fresh scratch when
@@ -6065,13 +6065,13 @@ whitespace.
 
 **It shares the lexer's scanners.** `lj_scan_string`, `lj_scan_number` and `lj_scan_keyword` went
 package-visible for this and nothing else. The highlighter and the formatter must agree byte for byte
-about where a string ends — an escape rule differing by one byte is enough to colour one span and
+about where a string ends — an escape rule differing by one byte is enough to color one span and
 rewrite another. That is what makes *"do not write a second JSON parser"* true rather than
 aspirational, and the test that pins it is `{"a":"{\"b\":1}"}`: structure inside a string is text.
 
-**Unlike the lexer, it validates.** `lex_json`'s header says it *"colours, it does not validate"* —
-an unterminated string colours to the line's end, an unbalanced brace is just punctuation. Right for
-colouring, wrong when the output replaces the user's file.
+**Unlike the lexer, it validates.** `lex_json`'s header says it *"colors, it does not validate"* —
+an unterminated string colors to the line's end, an unbalanced brace is just punctuation. Right for
+coloring, wrong when the output replaces the user's file.
 
 **Four positions, not a bool.** The state is `Value | Key | Colon | Sep`, because an object has four
 and a bool cannot tell a key from a value — with a bool, `{"a" 1}` reads as two values in a row and
@@ -6112,7 +6112,7 @@ key order, escapes, idempotence, every refusal, the depth bound, error offsets) 
 `jsontest` covers only what those cannot see: that the command writes the buffer, that it undoes, that
 an invalid file survives with the caret on the fault, and that the ceiling refuses.
 
-One behaviour worth knowing: an **untitled** buffer is offered the command. `path_has_ext` answers
+One behavior worth knowing: an **untitled** buffer is offered the command. `path_has_ext` answers
 true for an empty path on the stated rule that a new buffer *"is allowed into any view — you don't
 know what it will become"*, and JSON pasted into a scratch tab is exactly when someone reaches for
 this. `.jsonc` is deliberately excluded: it permits comments the formatter refuses.
@@ -6189,7 +6189,7 @@ sabotage result is only evidence if the binary is known to be new.
 
 VS Code's Format Document is Shift+Alt+F and **that cannot be expressed here**: `Binding` has no
 `shift` field, which is the same reason Save As is Ctrl+Alt+S rather than Ctrl+Shift+S. Ctrl+Alt+F is
-its nearest expressible neighbour and keeps the F. Only Ctrl+Alt+Enter and Ctrl+Alt+S were taken.
+its nearest expressible neighbor and keeps the F. Only Ctrl+Alt+Enter and Ctrl+Alt+S were taken.
 
 ### The extension gate was wrong, and the request said so
 
@@ -6239,7 +6239,7 @@ there a selector and a declaration live in the same block. Similarly `,` breaks 
 separate lines but must stay inline inside `rgba(0, 0, 0, .5)` — paren depth answers that one.
 
 **Only comments read the source's newlines.** Everything else is deliberately reflowed, but a
-comment's placement is authorship: a licence header sits on its own line because someone put it
+comment's placement is authorship: a license header sits on its own line because someone put it
 there, and `color: /* was blue */ red` is inline for the same reason.
 
 ### XML: the rule is narrower on purpose
@@ -6254,7 +6254,7 @@ and completely useless. Laying an element out inserts whitespace *into that elem
 nowhere else*, so only text directly inside it can be harmed; text three levels down is protected by
 the same question being asked about its own parent.
 
-The rejected alternatives are recorded in the file: honouring `xml:space="preserve"` amounts to
+The rejected alternatives are recorded in the file: honoring `xml:space="preserve"` amounts to
 rewriting significant whitespace in the ~all documents that never set it, and a hardcoded
 `pre`/`textarea` list works for HTML and guesses wrong on every other vocabulary.
 
@@ -6285,7 +6285,7 @@ together for that reason.
 
 The gesture was "the pointer left the window", chosen at scoping over "drag below the strip by a
 clear margin". In use it is the wrong one: dragging a tab down into the document is what every
-browser treats as a tear-off, and **on a maximised window there is barely anywhere to go that IS
+browser treats as a tear-off, and **on a maximized window there is barely anywhere to go that IS
 outside**. Both rules are live now — the window one still catches a drag onto another monitor.
 
 The threshold is one tab's height below the strip: far enough that a sloppy reorder cannot reach it,
@@ -6508,7 +6508,7 @@ filter past 100,000 rows, and a 100,000-row file has at most 100,000 distinct va
 unbounded case to defend.
 
 Wyatt proposed PowerBI's "5k then Load more" and was talked out of it, which is worth recording
-because the argument generalises: **load-more would have reintroduced this exact defect as a design
+because the argument generalizes: **load-more would have reintroduced this exact defect as a design
 feature.** A partial load is a value with no checkbox, and `(Select All)` becomes ambiguous about
 whether it means the loaded 5,000 or all 40,000. PowerBI needs paging because its list is a remote
 query over a dataset it does not hold; ours is a local scan of a file already mapped, so the pattern
@@ -6592,7 +6592,7 @@ for asserting more than one point on a scroll range.
 - **The filter is still not persisted in the session**, unchanged from §6bq.
 - `dropdown_w` and `menu_dropdown_rect` walk every item to find the widest row, and are called several
   times a frame. At the old 512 cap that was invisible; at 100,000 values it is ~1 ms/frame of pure
-  measurement. Not measured under load yet, and the fix if it bites is a width memoised on
+  measurement. Not measured under load yet, and the fix if it bites is a width memoized on
   `menu.ctx_items` (the only two places it changes are `menu_open_ctx` and `menu_filter_requery`).
 
 ## 6bs. The dropdown's scrollbar becomes a control (2026-08-02, v0.52.0)
@@ -6660,7 +6660,7 @@ end it: Escape mid-drag would otherwise leave it set with no dropdown under it.
   hit-test, and each drag step), joining `dropdown_w`'s existing per-frame walk. At Wyatt's 536-value
   list that is ~28k operations a frame — nothing. At the 100,000-value ceiling the filter now permits
   it is several milliseconds, and it would be the first thing to fix if a huge column ever feels
-  sticky. Both are the same fix: memoise on `menu.ctx_items`, which changes in exactly two places
+  sticky. Both are the same fix: memoize on `menu.ctx_items`, which changes in exactly two places
   (`menu_open_ctx` and `menu_filter_requery`). Not done now because nothing has measured it.
 - The `▲`/`▼` arrows still hit-test to the row behind them, unchanged from §6br and for the same
   reason.
@@ -6842,7 +6842,7 @@ mode, only that each mode names itself to it. That is the shape of the regressio
 60.
 
 **The guard found two things on its first run**, which is the argument for it existing:
-`mdtabletest` and `splittest` used `if fail {os.exit(1)}` and so were behaviourally correct but
+`mdtabletest` and `splittest` used `if fail {os.exit(1)}` and so were behaviorally correct but
 outside the invariant, and `raw`/`live` had been put in the exemption list by hand — except they are
 two-argument modes (`newtpad <file> raw`) that no `os.args[1]` arm dispatches, so the entries read as
 coverage and were not. The stale-exemption check caught the exemption list I had just written.
@@ -6910,7 +6910,7 @@ Sabotaged by dropping the key check: `mdtabletest` fails in **three** places, on
 It does not: it fails on the assertion *"bounds() trips oversize with a bounded window"*, which
 `git log -S` dates to **2026-07-25**, six days before the entry claimed the coverage was missing.
 
-**The entry is an artefact of the bug §6bv fixed the day before.** On 2026-08-01 `mdtabletest` ended
+**The entry is an artifact of the bug §6bv fixed the day before.** On 2026-08-01 `mdtabletest` ended
 with `fmt.println("mdtabletest: FAILURES" …)` and `return true`. Checked out that commit in a
 worktree, deleted the same guard, built and ran it: **the assertion fired and printed FAIL, and the
 process exited 0.** A reviewer who sabotaged and read the exit code saw exactly what the entry
@@ -6918,7 +6918,7 @@ records, and drew the only conclusion that reading was consistent with.
 
 So a broken instrument did not merely hide defects — **it manufactured one**, and the false item then
 sat in the debt register for two days with "verified" attached to it, which is the thing that makes
-it expensive rather than merely wrong. §5 now carries the generalisation: **any "not covered,
+it expensive rather than merely wrong. §5 now carries the generalization: **any "not covered,
 confirmed by sabotage" conclusion reached before 2026-08-02 was reached with an instrument that could
 not read.** Re-verify before scheduling work off one.
 
@@ -6951,7 +6951,7 @@ filter-view-only today; it goes live the moment the gutter generalizes to normal
 was a setting, a width rule, and a draw — not a geometry change.
 
 **Width: 44px minimum, growing past four digits.** §8 says "44px right-aligned + 12px gap"; §14 opens
-10 GB logs, where a hundred-million-line file needs nine digits. Wyatt's call: honour the spec at normal
+10 GB logs, where a hundred-million-line file needs nine digits. Wyatt's call: honor the spec at normal
 sizes, widen only when the digits demand it. Sized from `doc_line_count` and **not** from the largest
 number on screen — a width that tracked the viewport would change while scrolling, and since `col_x`
 adds it, the whole text column would slide under the caret as the wheel turned.
@@ -7023,7 +7023,7 @@ JavaScript formatter was refused outright, so shipping the plain reuse would hav
 standard the JS entry set.
 
 `html_format` adds one rule — lay an element out only when every element directly inside it is
-block-level — sharing `xml_format`'s tokeniser through one `html` flag rather than forking it. Self-
+block-level — sharing `xml_format`'s tokenizer through one `html` flag rather than forking it. Self-
 closing inline children (`<br/>`, `<img/>`) need their own case; they never reach the `.Open` branch.
 
 **The inline table IS the "hardcoded list of text-ish element names" `xml_format`'s header rejects, and
@@ -7105,8 +7105,8 @@ refresh fails rows 10 and 09 respectively, each naming itself.
 
 A row that draws a label and a value but answers no key **looks identical to a working one in a
 screenshot**, and this environment cannot press a key at it — so the only thing that could ever have
-caught either row is a check that drives the dispatch. The generalisable form: *when a table drives
-behaviour by index, test every index, not the one just added.* Both defects here predate the batch
+caught either row is a check that drives the dispatch. The generalizable form: *when a table drives
+behavior by index, test every index, not the one just added.* Both defects here predate the batch
 that got blamed for them.
 
 ## 6bz. Markdown marks draw dimmer — and "concealment" is not what §9 asks for (2026-08-02, v0.60.0, branch `feat/md-mark-dimming`)
@@ -7133,7 +7133,7 @@ wrap width and Home/End all have to learn about hidden runs, and a line's geomet
 caret-dependent, which nothing in the editor currently is.
 
 **Neither was built.** `# Heading` was emitted as ONE `.Keyword` token over the whole line and
-`**bold**` as one over the whole span, so the marks drew in the *heading's own colour* — the loudest
+`**bold**` as one over the whole span, so the marks drew in the *heading's own color* — the loudest
 thing on the line, which is the opposite of the spec. Presented to Wyatt as a fork; he took the
 dimming.
 
@@ -7155,7 +7155,7 @@ Wyatt to ask for rather than smuggled in.
 ### Tested at both layers, sabotaged at both
 
 The token shape is unit-tested (`lex_markdown_test.odin`, five existing tests updated because they
-encoded the one-token shape, plus a new marks-only case for a bare `###`). The **colour** claim is
+encoded the one-token shape, plus a new marks-only case for a bare `###`). The **color** claim is
 tested in `highlighttest` through `highlight_row_spans` — the procedure the draw actually calls —
 rather than by re-reading `TOKEN_KIND_ROLE`, so it cannot pass by agreeing with a mapping the draw
 does not use.
@@ -7165,7 +7165,7 @@ tests fail with it.
 
 ### What is still owed
 
-Concealment proper is **not** cancelled — it is now correctly described as an extra-spec feature with
+Concealment proper is **not** canceled — it is now correctly described as an extra-spec feature with
 a real cost, waiting on Wyatt having seen the dimming. If he still wants it, it needs its own spec
 enumerating the seam decisions before any code.
 
@@ -7261,14 +7261,14 @@ its label. That is what this produces. The list bullet needed explicit handling:
 `cls.bullet` at an offset rather than being one of the shaped spans, so a copy that only walked spans
 would have lost it and a bulleted list would paste as a run of fragments.
 
-**Not done, and named rather than left to be discovered:** Obsidian also puts a **rich-text** flavour
+**Not done, and named rather than left to be discovered:** Obsidian also puts a **rich-text** flavor
 on the clipboard, which is why pasting into Word keeps bold and headings. That is `CF_HTML` — a second
 clipboard format and a second serializer.
 
 `MD_COPY_MAX` (4 MB of source) bounds it and refuses loudly, the `JSON_FORMAT_MAX` / `TABLE_SORT_MAX`
 idiom rather than a new one. The number is a starting point, not a measurement, and says so.
 
-### Two behaviours changed, both worth Wyatt's eye
+### Two behaviors changed, both worth Wyatt's eye
 
 - **Ctrl+A in full Preview now selects the RENDERED text, not the document.** `selalltest` pinned the
   old meaning and failed — correctly. That assertion was right while the preview had no selection of
@@ -7347,7 +7347,7 @@ columns 1/3/7 must be +1/+3/+7 so the test is not satisfied by everything collap
 
 **Every wrap-sensitive mode passed BEFORE the test existed** — `wraptest`, `wraplongtest`, `vnavtest`,
 `rowtest`, `splittest`, `tabstoptest` — because none of them asserts anything about the indent. Green
-neighbours are not coverage.
+neighbors are not coverage.
 
 ## 6cd. Zebra rows in the preview's tables (2026-08-02, v0.64.0, branch `feat/preview-zebra`)
 
@@ -7387,7 +7387,7 @@ Two rounds, and the second is the point:
 
 - Removing the band is caught by a **differential pixel test** on a real offscreen render — an 8-row
   table paints 9,216 `Table_Zebra` pixels and a **one-row** table paints **0**, so "found some
-  zebra-coloured pixels" cannot pass by accident.
+  zebra-colored pixels" cannot pass by accident.
 - **Counting parity from the first visible row instead of the table's start was NOT caught**, because
   the test rendered at anchor 0, where those two are the same number. The scroll-invariance property —
   the entire reason for the design — was untested by a test written to check it.
@@ -7614,7 +7614,7 @@ and [-palette.md](../docs/ui-spec-gaps/2026-08-04-palette.md), which enumerate �
   off the *live* cursor and wrote `palette.selected`, so a pointer resting anywhere over the list
   overwrote the arrow keys before the next frame drew them — the keys read as inert and **Enter ran
   whatever the mouse was lying on.** Split into `selected` (keyboard, authoritative, what Enter
-  reads) and `hover` (pointer, visual only). That split is also §6's *"two selection colours"*, so
+  reads) and `hover` (pointer, visual only). That split is also §6's *"two selection colors"*, so
   the palette now draws the accent fill for the keyboard cursor and `bg_hover` for the pointer.
 - **The palette's top edge is 88**, per §7. `CHROME_TOP` is 70, so 88 clears it by 18; at the old 44
   the palette's top edge was **inside the menu bar and drew over it**. A bug wearing a preference's
@@ -7625,7 +7625,7 @@ and [-palette.md](../docs/ui-spec-gaps/2026-08-04-palette.md), which enumerate �
 **`ui-spec-gaps` M5 ("no horizontal flip") was never a gap.** `menu_dropdown_rect` already ends
 `x0 = min(ox, max(0, width - w))`, which clamps the panel inside the window. The gap list was built
 by searching for the spec's vocabulary, and a correct implementation using different vocabulary read
-as absent. **Grep for the behaviour, not the word.** Corrected in place rather than deleted, because
+as absent. **Grep for the behavior, not the word.** Corrected in place rather than deleted, because
 the failure mode is the durable part.
 
 **Two assertions had to be checked for vacuity, and one nearly was.** `menutest`'s "every dropdown
@@ -7642,7 +7642,7 @@ so it cannot go vacuous if every menu ever grows a checkable row.
 - **The palette's 560px width.** The titles that made it unreachable are gone, but a row carries
   label + category + accelerator and nobody has measured the new worst case. A clipped palette is
   worse than a wide one.
-- **§6.2's four-row cap assertion**, and the View menu's five-row customisation group with it. The
+- **§6.2's four-row cap assertion**, and the View menu's five-row customization group with it. The
   assertion is the part that matters; without it this regresses a third time.
 - **Live values for Zoom / Tab width.** The hook exists now and the text operations use it.
 - **Motion (§6's 50ms opacity)**, with the reduce-motion setting it depends on. An animation with no
@@ -7796,7 +7796,7 @@ worth noticing: **the prose states a reason, the mockup only shows a result.**
 
 1. **The `Toggle` verb** — *"keep toggle off"*. `Word Wrap`, not `Toggle Word Wrap`, against a mockup
    that shows the verb on all three toggles.
-2. **The disabled row** — a greyed row shows *why* (`CSV and TSV only`), not its accelerator, against
+2. **The disabled row** — a grayed row shows *why* (`CSV and TSV only`), not its accelerator, against
    a mockup that keeps `Ctrl+T` and explains nothing. A both-columns variant was offered and rejected
    on width: `dropdown_w` sizes a panel from its widest row.
 
@@ -7835,9 +7835,9 @@ Then the status bar (above), the font screen (breadcrumb, bracketed right-aligne
 Second pass under the mockup-wins rule (§6ck). **The font screen now matches §11.1**: a
 `Settings › Editor font` breadcrumb instead of a bare title (with `Esc goes back` to match the trail
 it now promises), values right-aligned and bracketed by their chevrons instead of floating mid-row
-with the arrows stranded 260px away, `PREVIEW`, and the mockup's syntax-coloured code sample.
+with the arrows stranded 260px away, `PREVIEW`, and the mockup's syntax-colored code sample.
 
-The sample is coloured by the **real** json lexer through the **real** `Token_Kind → Color_Role`
+The sample is colored by the **real** json lexer through the **real** `Token_Kind → Color_Role`
 map, so it cannot drift from what the editor draws for the same bytes. That map was file-private in
 `highlight.odin` and is now reachable through `token_kind_role`; the table itself stays private, so
 it keeps one definition.
@@ -8009,7 +8009,7 @@ so *every* collection family silently gave you a different font than the one you
 ### Process lessons, each of which recurred
 
 - **An assertion with slack is one that something eventually drifts into.** Four times this session: a 1px
-  centring tolerance that admitted the defect; a gap check that reduced to `trow <= trow * 1.5`; a
+  centering tolerance that admitted the defect; a gap check that reduced to `trow <= trow * 1.5`; a
   header-band probe that measured glyph ink; and "label and chord sit inside the box", which absorbed a
   6px drift. **Where a value is derivable, assert the value, not a bound.**
 - **Sweep the modes the CHANGE can reach, not the list your batch wrote down.** `gutterseamtest` and
@@ -8073,10 +8073,10 @@ buys work nobody needed.
 Four corrections, each load-bearing for the queue:
 
 1. **`find.odin` has had a button primitive since 2026-07-28** (`cf6d711`). `Find_Action` is a
-   labelled box with its chord, one producer feeding draw, hover, cursor and hit-test, seam-tested,
+   labeled box with its chord, one producer feeding draw, hover, cursor and hit-test, seam-tested,
    and it drops rather than clips when narrow. Both README and the gap doc said *"nothing in Newtpad
    has ever drawn a button"*. The find bar is therefore a promotion job, not greenfield.
-2. **The find bar's chips and live count already ship**, styled and danger-coloured at zero.
+2. **The find bar's chips and live count already ship**, styled and danger-colored at zero.
 3. **§9 markdown is nearly done**, not the large hole it was billed as.
 4. **`scrollbar_thumb`'s deviation was already decided** in `theme.odin` on a measurement (the spec's
    `#3E3833` claims 3.0:1 and computes 1.42:1). It is now **C3**, beside C1 and C2.
@@ -8143,7 +8143,7 @@ recommendation that the queue be reordered around a non-bug.
 
 - The ticked checkbox outlines its box and draws an `✕`; §9.4 fills it and draws `✓`. Not done because
   `md_tick_quads` is deliberately a hand-built stepped X (quads, not a glyph — "a glyph is one font
-  substitution away from being a box") with a centring assertion in `mdtest`. Both the fill and the
+  substitution away from being a box") with a centering assertion in `mdtest`. Both the fill and the
   glyph must change together or the tick goes invisible.
 - The preview's table is text-with-rules, not §9.4's bordered card.
 - Phase 4, **font enumeration**: off-thread, excluding symbol charsets, merged with the curated table
@@ -8202,12 +8202,12 @@ its column instead of changing width and shoving the chips sideways as you type.
 ### The bug this batch would not have found by reading
 
 **`ui` measured labels in bytes.** Odin's `len()` on a string is bytes, and every glyph the row
-actually uses — `↑ ↓ ✕` — is multi-byte UTF-8, so a 3-byte arrow centred as though it were three cells
+actually uses — `↑ ↓ ✕` — is multi-byte UTF-8, so a 3-byte arrow centered as though it were three cells
 and landed a cell and a half left. It was invisible in the pure tests because those used ASCII, and it
 only appeared when the real glyphs went in. `cells()` counts runes now; the test is pinned and was
 sabotaged back to bytes to watch it fail.
 
-The generalisable bit: **a pure layer's tests are only as honest as the data they use.** ASCII fixtures
+The generalizable bit: **a pure layer's tests are only as honest as the data they use.** ASCII fixtures
 in a package whose entire job is measuring chrome glyphs tested the arithmetic and not the domain.
 
 ### Owed
@@ -8260,7 +8260,7 @@ away and `☰` returns.
 
 - **§5's 360px collapse is still not wired.** The narrow-window case and the *setting* case now share
   the mechanism (`MENU_BAR_SHOWN`), so it is one condition away — but nothing sets it from width yet,
-  and the two want different reveal behaviour (a setting is a preference; a width collapse is not).
+  and the two want different reveal behavior (a setting is a preference; a width collapse is not).
 - `menu_bar_apply` runs per frame and is idempotent. If a future pass wants it edge-triggered, the flag
   is the thing to watch, not the callers.
 
@@ -8285,8 +8285,8 @@ with an X in it, which reads as "rejected" rather than "done". Now filled, with 
 `mdtest`'s degenerate case — a checkbox smaller than `4*st`, which is there because of Finding 5. The
 endpoints span `(w - st, h - st)` now.
 
-Worth recording: the 0.05px centring assertion **still means what it meant**. A check leans, so its ink
-is not symmetric — but the *span* it occupies is centred by construction (first stroke starts at the
+Worth recording: the 0.05px centering assertion **still means what it meant**. A check leans, so its ink
+is not symmetric — but the *span* it occupies is centered by construction (first stroke starts at the
 left edge, second ends at the right, vertex touches the bottom, second stroke's end touches the top).
 The assertion was always about the span, so a shape change did not require weakening it. Changing a
 drawing and then loosening the test that measured it is how a tolerance ends up admitting the defect,
@@ -8329,7 +8329,7 @@ no EDITOR because it does not carry Newtpad's editor rows.
 every later row someone else's value and someone else's toggle. Grouping requires *reordering*, so the
 headers were blocked behind converting **30 cases across two procs** onto a `Setting_Id`.
 
-Worth it beyond the headers: a row's behaviour now follows it wherever it moves, and the compiler
+Worth it beyond the headers: a row's behavior now follows it wherever it moves, and the compiler
 checks both switches are total. Verified by swapping two rows and watching nothing change.
 
 `settings_row_h` is the single producer of a row's full height, header included, consumed by the
@@ -8410,7 +8410,7 @@ one you picked. The container kind comes from the extension now, and `Font_Famil
 per style slot.
 
 `fontscantest` deliberately **prefers a `.ttc` family**, because picking any non-curated one exercised a
-`.ttf` and missed this. That is the generalisable bit: a test that picks an arbitrary member of a set
+`.ttf` and missed this. That is the generalizable bit: a test that picks an arbitrary member of a set
 tests an arbitrary member of a set. Pick the case that broke.
 
 ### `text.odin`'s comment against enumeration
@@ -8556,7 +8556,7 @@ does this table begin", and a frame where the two disagreed would draw a card wi
 
 Collapsed to a hairline, drawing nothing. It used to take a full mono line from the empty-block fallback
 — a band between header and body wide enough to read as a missing row — and to draw its own `md_rule`,
-which was correct before the card and is now a second answer to a boundary the header band's colour
+which was correct before the card and is now a second answer to a boundary the header band's color
 change already makes. §9.4 has no separator row at all.
 
 **A named exception:** the column rules **stay**, against the mockup (Wyatt's call). Unlike §10's grid,
@@ -8607,7 +8607,7 @@ leading for the vertical half.
 Wyatt: *"word wrap doesn't wrap on every width, it wraps to an extent then stops, it should be
 reflective of the width, same with markdown preview."*
 
-Two deliberate spec rules were doing it: the editor's 100-character `WRAP_COL_CAP` (§8, *"on a maximised
+Two deliberate spec rules were doing it: the editor's 100-character `WRAP_COL_CAP` (§8, *"on a maximized
 1440p window an uncapped wrap gives 200-character lines"*) and the preview's 72ch measure (§9.3). Both
 arguments are sound in the abstract. On a ~120-column pane both left a band of dead space that reads as
 **broken layout, not as a typographic choice**.
@@ -8642,9 +8642,9 @@ records the effective measure; `measure` answers "has the pane changed".
   differs with scaled padding. It pins what still holds and still serves the assertions beneath it.
 
 Recorded because the distinction matters: **a failing assertion whose premise a decision made false is
-not a regression, and is not licence to loosen a bound.** Relaxing until green is how a test stops
+not a regression, and is not license to loosen a bound.** Relaxing until green is how a test stops
 rejecting the bug it was written for — which this file has already recorded happening once, to the
-checkbox centring tolerance.
+checkbox centering tolerance.
 
 ## 6cx. Two assertions the sweeps kept missing (2026-08-05, v0.84.0, branch `fix/wrap-cap-assertion`)
 
@@ -8655,7 +8655,7 @@ from the change.
   cap. Rewritten to pin the new rule as an **equality between the wrapped and unwrapped answers**,
   rather than `> WRAP_COL_CAP` — a bound above the old cap would also pass if some new, larger cap
   appeared.
-- **`rulestest`** expected `"Edit Colour Rules..."`. The label took a real ellipsis in **v0.74.0**, so
+- **`rulestest`** expected `"Edit Color Rules..."`. The label took a real ellipsis in **v0.74.0**, so
   it had been failing for **nine releases** with nothing noticing.
 
 ### Why they were missed, which is the actual finding
@@ -8688,7 +8688,7 @@ ewtpad.exe` was the **release** build at the time, GUI subsystem,
 
 `find_actions` and `menu_bar_command` each computed a box, a label origin and a chord origin by hand —
 which is `ui.button_layout`'s job, written a second and third time. Both are `ui.Button` now, and their
-hit-tests read `ui.button_hit`. No behaviour change; verified live with both on screen at once.
+hit-tests read `ui.button_hit`. No behavior change; verified live with both on screen at once.
 
 ### `ui.Metrics.snap`
 
@@ -8698,8 +8698,8 @@ atlas"*.
 
 Rounding belongs in the **producer**, not the draw. The alternative is a draw that rounds and a
 hit-test that does not — and half a pixel of divergence between them is the same seam bug as thirty,
-only harder to see. Opt-in because it is not free: rounding a *centred* glyph moves it up to half a
-pixel off centre, which is right for chrome text and wrong for a test asserting exact symmetry.
+only harder to see. Opt-in because it is not free: rounding a *centered* glyph moves it up to half a
+pixel off center, which is right for chrome text and wrong for a test asserting exact symmetry.
 
 `menu_bar_command_at` still checks x only, and now records why: `menu_hit_test` has already established
 the click is inside the bar row, and `button_hit`'s vertical bounds are the 22px item box inside a 30px
@@ -8713,7 +8713,7 @@ chord sit inside the box" has slack a 6px drift fits inside. The chord's offset 
 exactly now.
 
 **That is the fourth assertion this session that passed with room to spare until something moved into
-it** — after the checkbox centring tolerance, the palette's tautological gap check, and the table
+it** — after the checkbox centering tolerance, the palette's tautological gap check, and the table
 header-band probe that measured glyph ink. The pattern is worth naming: *an assertion written as "inside
 the box" or "within N" is measuring a bound, not a position, and a bound with slack is a bound something
 will eventually drift into.* Where a value is derivable, assert the value.
@@ -8822,7 +8822,7 @@ shape as the four slack assertions §6cy names, caught before it shipped rather 
 
 ### What the sweep found, which is the point of sweeping the whole list
 
-`tablegridtest` went red. Not a behaviour regression: its **F1** check counts the literal string
+`tablegridtest` went red. Not a behavior regression: its **F1** check counts the literal string
 `command_dispatch(cmd, ev, &app, window, &text, srows)` in `main.odin`'s source, because the frame loop
 has no message pump under test and a source count was all that was left. `cmd` became `r.cmd` and the
 count went to zero.
@@ -8886,7 +8886,7 @@ is measured against the left group's width, so while the left was a string the d
 characters against a box in pixels.
 
 `status_bar_layout` now produces both groups as `ui.Button`s, and the draw, the click and the cursor all
-consume that one list. `Status_Cell` is gone — a labelled box with its label already placed IS
+consume that one list. `Status_Cell` is gone — a labeled box with its label already placed IS
 `button_layout`'s job, and `tag` carries the `Command_Id` as an `int`, so `ui` still names nothing that
 lives above it.
 
@@ -8913,7 +8913,7 @@ keystroke just produced and the failure would flash for zero frames.
 
 Only the save failure converts in this batch. The other `[BRACKETED CAPS]` notes stay `.Info` — a sticky
 red bar for `[NO MATCHES TO REPLACE]` would be worse than what ships. Converting the rest is owed, one
-judgement per message.
+judgment per message.
 
 ### Decisions taken
 
@@ -8967,17 +8967,17 @@ string.**
 **3. A one-pixel seam, at every scale but the one the test ran at.** The right group stepped by the
 UNROUNDED width while `button_layout` laid the box out at the ROUNDED one, and `rnd(a) + rnd(b) ≠
 rnd(a+b)`. Since `status_cell_at` returns the first cell containing the point, an overlap makes a
-cell's leftmost pixel column dispatch its **left neighbour's** command — on this row that includes a
+cell's leftmost pixel column dispatch its **left neighbor's** command — on this row that includes a
 whole-buffer re-decode and a whole-buffer line-ending rewrite. **Exactly the accident the drop was
 moved into the producer to prevent, one pixel wide.** Invisible at `UI_SCALE 1` with an integer
 advance, which is where the first version of `statusbartest` ran. Fixed with `ui.snap_w`, and the mode
 now sweeps five scales × five fractional advances × every width from 320 to 1600.
 
-**4. A 4 MiB scan back on the drag path, inside the draw.** `doc_sel_line_count` memoised on the range,
+**4. A 4 MiB scan back on the drag path, inside the draw.** `doc_sel_line_count` memoized on the range,
 and a drag-select changes `hi` every frame — so it missed every frame at up to `STATUS_LINE_CAP`.
 `block.odin:709` records that exact scan being **measured at ~3 ms** and removed from that exact path.
 Its own `SEL_LINE_CAP` is 256 KiB now, and a selection past it reports bytes and no line count, which
-is `doc_cursor_line`'s contract. The memo also gained the buffer length, which its neighbour
+is `doc_cursor_line`'s contract. The memo also gained the buffer length, which its neighbor
 `doc_cursor_col` carries and `doc_cursor_line` does not — without it an undo restoring both endpoints
 leaves a stale count.
 
@@ -8993,7 +8993,7 @@ the deleted warnings (2 FAIL), the kind gate ahead of the error check (2 FAIL).
 
 **The bar has not been seen at 1:1.** The geometry is asserted at the value level and a real offscreen
 frame renders clean through `drawcount`, but the computer-use app resolver does not find Newtpad (no
-Start-menu entry), so no capture was taken. Colours, the divider's height and whether the bar reads as
+Start-menu entry), so no capture was taken. Colors, the divider's height and whether the bar reads as
 crowded are owed to a live pass.
 
 ### Owed
@@ -9045,7 +9045,7 @@ the dangerous case), and `keys.txt` / `rules.txt` / a theme that could not be wr
 `[ALREADY FORMATTED]` would be worse than what ships. The distinction is failure versus refusal or
 report, and it has to be made one message at a time — a class rule would sweep up the twenty that are
 guidance. The six were rewritten from `[BRACKETED CAPS]` into sentences, matching
-`plat.write_error_text`, because the bar is a different surface from the centred transient.
+`plat.write_error_text`, because the bar is a different surface from the centered transient.
 
 `Tab_Close_Others` reported **one** failure when several tabs refused to close: the App holds one message
 and each overwrote the last. It counts them now — and it clones the reason rather than aliasing
@@ -9156,7 +9156,7 @@ the opposite.
 
 `menutest` — adding two rows made Edit's longest unbroken run six against §6's cap of four. They got
 their own divider, which they earn anyway: sort and dedupe **reorder** lines, these two **rewrap** them.
-`settingstest` — the round-trip fixture left `reflow_col` at zero, which the normaliser turns into the
+`settingstest` — the round-trip fixture left `reflow_col` at zero, which the normalizer turns into the
 default on load; and its row loop moves the reset-style rows off their defaults so Enter is observable,
 with a comment saying *"Two rows"* that is now three. **The count in that comment was load-bearing.**
 
@@ -9249,8 +9249,8 @@ constant below was read from the stylesheet that draws the thing we are compared
 
 **And the target is WYATT's Obsidian, not stock.** His vault's `app.json` has
 **`readableLineLength: false`**, so the reading view he put beside ours has no 700px column and no
-centring — text fills the pane. A spec written against stock defaults would have specced a narrow
-centred column as "matching Obsidian" while the thing being matched was full-bleed. His theme is
+centering — text fills the pane. A spec written against stock defaults would have specced a narrow
+centered column as "matching Obsidian" while the thing being matched was full-bleed. His theme is
 `"obsidian"` (dark, stock, no snippets, no font override), so `--font-default` resolves to **Segoe
 UI** and the comparison is like-for-like against our own Dark.
 
@@ -9261,7 +9261,7 @@ UI** and the comparison is like-for-like against our own Dark.
 | Type scale | Obsidian's 1.618 / 1.462 / 1.318 / 1.188 / 1.076 / 1.0. Ours was 1.85 at the top and 1.0 by h5 — far more contrasty. |
 | Heading leading | **Per level** (1.2 → 1.5). It was `line_height()`, the editor GRID's 1.5, so all six sat at one ratio. Tight headings over loose body is most of Obsidian's texture. |
 | Rhythm | **Flat**, with one pair rule: 1.0 S either side of every heading, 2.5 S only when it FOLLOWS content. Ours was a graduated ladder per level. |
-| First block | No space above it, whatever kind. That generalises what `head_above[1]` hardcoded for h1 alone. |
+| First block | No space above it, whatever kind. That generalizes what `head_above[1]` hardcoded for h1 alone. |
 | Body face | **Segoe UI.** §9.3's serif overruled — C7's named exception. |
 | Code | 0.80 S, tables at full body size, both from Obsidian's tokens. |
 | Block geometry | One `--radius-s` for both radii (ours were 3 and 6), 24px quote inset, 2px bar and rule, non-square fence padding, real inline-code padding. |
@@ -9317,7 +9317,7 @@ list indent, which stopped moving with DPI. Each was fixed by strengthening the 
 
 **Two test-harness bugs passed for the wrong reason.** `md_layout_build_for_test` hands
 `in_fence = false` unconditionally, so a test asking for a fence body got a paragraph; and
-`mdfencetest` never set `g_theme`, so eight tokens counted as "one colour" — which read as broken
+`mdfencetest` never set `g_theme`, so eight tokens counted as "one color" — which read as broken
 highlighting and was an unpainted palette.
 
 ### The whole-branch review found three blockers, and all three were mine
@@ -9386,9 +9386,9 @@ decisions into procs a headless mode can drive in the loop's own order.
 and activated one, so the MRU held one slot. `app_close` read "the MRU is empty" as "the strip is
 empty" and opened a scratch with N-1 restored tabs still live — and that scratch, now the only MRU
 entry, came back on every close. Fixed on both sides, deliberately: restore seeds the MRU with every
-restored tab, and `app_close` falls back to a live display neighbour (right, then left) through
+restored tab, and `app_close` falls back to a live display neighbor (right, then left) through
 `app_activate` before it ever opens a scratch. The MRU is a preference order; the live slots are the
-truth. **The seeded order is distance from the active tab, right neighbour first** (active, +1, -1,
+truth. **The seeded order is distance from the active tab, right neighbor first** (active, +1, -1,
 +2, …). The first version used display order, so closing tab 7 of 10 after a relaunch jumped to tab
 1; distance order makes the first close land where `app_close`'s own fallback would.
 
@@ -9599,7 +9599,7 @@ was the one that fell behind. `GUTTER` is the frame's answer, and every consumer
 to `hi + 1`, which on a CRLF line is the `'\n'` of the pair; the next span then ended one byte before
 its own start and `make` was handed `-1`. It steps by the terminator's length now, lines carry their
 own terminator through the rewrite, and a caret on a blank or structural line is refused rather than
-grown into both neighbours. Reflow on an empty document says *not in a paragraph*, not *already like
+grown into both neighbors. Reflow on an empty document says *not in a paragraph*, not *already like
 that*.
 
 **Tail-follow was gated on the caret.** `doc_absorb_append` moved a caret that sat at EOF and the frame
@@ -9609,7 +9609,7 @@ every append. **Wyatt's decision: follow when the view is scrolled to the bottom
 scroll model the scrollbar uses (`doc_max_top`, `doc_filter_max_top`), so it holds with wrap on and in
 the filter view. **And his second: a `Following` cell** in the status bar while that is happening, so a
 view that moves on its own has a visible reason. It shows only on a grown file taller than the view,
-in the ordinary cells' colour (§13 gives colour to the selection count and `Saved` only), and a click
+in the ordinary cells' color (§13 gives color to the selection count and `Saved` only), and a click
 scrolls one page up — the same command Page Up runs in that view — which unpins and so is the "stop
 following" control without a mode of its own. Neither §13 nor §6da/§6db names a better verb.
 
@@ -9626,7 +9626,7 @@ unfiltered document until the worker caught up. Now:
 - **Literal**, query without a `'\n'`: drop the matches on the old last line and resume from its start.
   That equals a fresh search by argument — the literal scan does not depend on block boundaries, a
   match that cannot span a newline and was not found before lies wholly on that line, and every
-  whole-word judgement the append can change is for a match on it — and `tailfollowtest` asserts the
+  whole-word judgment the append can change is for a match on it — and `tailfollowtest` asserts the
   equality, list, count and cap flag, at the seam.
 - **Regex, or a literal query holding a `'\n'`** (`find_open` seeds the query from a selection): the
   argument fails — `o\nb` starts lines above the resume point, and regex results depend on where its
@@ -9715,10 +9715,10 @@ it. Agreement is not checked into being; there is nothing left to disagree.
 **The no-op commit (T-02).** Every click-away used to commit: modified flag, undo step, quoting
 stripped. `table_edit_commit` now compares the edit buffer to `table_edit_orig` and writes nothing —
 no modified flag, no undo step, no revision bump — when they match. **Quoting is preserved**: a field
-that was quoted is written back quoted (`force_quote`). Re-serialising an *unedited* value does not
+that was quoted is written back quoted (`force_quote`). Re-serializing an *unedited* value does not
 always reproduce its raw bytes, in two cases: trailing bytes after a closing quote (`"b"x` has value
-`bx` and re-serialises as `"bx"`), and a stray quote in an unquoted field (`5" pipe` re-serialises as
-`"5"" pipe"`). Both are safe only because the no-op guard never re-serialises an unedited cell; an
+`bx` and re-serializes as `"bx"`), and a stray quote in an unquoted field (`5" pipe` re-serializes as
+`"5"" pipe"`). Both are safe only because the no-op guard never re-serializes an unedited cell; an
 edited one is rewritten in canonical form, which is the user's change.
 
 **T-03's real extent.** The spec's one-liner (run `table_sort_shift` when a filter is live, not only a
@@ -9747,7 +9747,7 @@ state machine over the same grammar (`csv_line_ends_in_quote` is the reference b
 point). `Table_Quote_Scan` caches the state at 256 KiB checkpoints plus a front; a write at `at` drops
 everything past `at` (`table_quote_invalidate`, called from `pt_edit_replace`, `apply_snapshot` and
 `doc_index_start`, so edits, undo, redo, reload and append all reach it). **The bound is Shape A
-honoured**: one click may extend the scan by at most 16 MiB (`table_quote_step`) and answers
+honored**: one click may extend the scan by at most 16 MiB (`table_quote_step`) and answers
 `Pending` (`STILL CHECKING`) if it does not reach the row; past 256 MiB (`table_quote_cap`) it answers
 `Unknown` and refuses. It never guesses "not in a quote". **Measured** (csvedittest's cost line, 32 MiB):
 755 MiB/s in an `-o:speed` build, so a step is ~21 ms of a click; 156 MiB/s in debug (~103 ms). An ask
@@ -9763,7 +9763,7 @@ wheel already committed. **An external change to the file commits too** (`doc_ta
 before the detach and the merge): typed text makes the tab modified, so the merge takes its modified
 branch — the buffer is left alone, an append is *not* absorbed, `disk_changed` is set and the user
 chooses; an untouched cell just closes and the append is absorbed or the rewrite reloaded as before.
-(The first version of this batch *cancelled* here on an unmodified tab, which threw typed text away
+(The first version of this batch *canceled* here on an unmodified tab, which threw typed text away
 on every append to a growing CSV — the second review's blocker.) Escape is the only cancel. The idle
 session autosave deliberately does not settle: it would close a cell under the user's typing. Before,
 Ctrl+S saved without the edit and closing a clean tab dropped it.
@@ -9808,7 +9808,7 @@ on test memory (`plat.seh_test_region*`, test-only), not a simulated one.
 ### Owed
 
 - **T-05**: the column count is still sampled from 500 lines; wider later rows are not drawn or editable.
-- **`lex_delimited` still has its own quote handling** — a third encoding of the grammar, for colouring.
+- **`lex_delimited` still has its own quote handling** — a third encoding of the grammar, for coloring.
 - **Grid row grouping for multi-line records**: continuation rows refuse but still draw as rows, and
   sort/filter treat each physical line as a row.
 - Records past 256 MiB cannot be edited in the grid at all; a background scan could lift that.
@@ -10089,7 +10089,7 @@ has only a predicate (dropdown rows: `menu_item_at`; history rows: `history_row_
 is probed and its runs become the rects, so the table cannot name a spot the click would not reach.
 `caret` is the quad `render_frame` drew that frame (one gated assignment in the draw). `mouse
 on:"<name>"` resolves the name against the table built at the *previous* frame end and clicks the
-floor of its centre. The palette is modal: while it is up the table is the palette plus the caption.
+floor of its center. The palette is modal: while it is up the table is the palette plus the caption.
 Each reply also carries `dispatched` — every command `frame_command` ran while it was in flight,
 with the palette's pick — so a click's effect is named by the product, not guessed by the test.
 
@@ -10121,7 +10121,7 @@ needs `mouse_down`), so the dump reports them only while the button is held. `st
 `block`, `table_edit`, `md_sel` (with the text Ctrl+C would copy), `md_column`, `table_sorted`,
 `table_sort_cols`. The frame-end hook builds `Drag_Latches` with **named** fields and an `#assert`
 on its size beside the list (review fix: every latch is a bool, so the positional literal mapped by
-order alone — a latch inserted mid-struct but appended there would have read its neighbour's value;
+order alone — a latch inserted mid-struct but appended there would have read its neighbor's value;
 a named literal zeroes an omitted field silently, hence the assert). §6dl's `filter_sel` is the
 eighth latch and is reported as `drags.filter_sel`. The rebase onto §6dl is what showed the
 positional form's one saving grace: Odin rejects a positional literal with too *few* values, so
@@ -10129,7 +10129,7 @@ the old hook stopped building rather than misreporting.
 
 ### The seam test (`tools/drive/seamtest.py`, selftest group `t4`)
 
-At **318×240, 1280×720 and 1920×1150** it clicks the centre of every `layout` widget across five
+At **318×240, 1280×720 and 1920×1150** it clicks the center of every `layout` widget across five
 surfaces (text + second tab, every menu row, the find bar, the palette, a CSV grid, a Split .md)
 and asserts each widget's named effect against the state change and `dispatched` — then, at
 1280×720, Shift+click, double/triple click, an Alt+drag column block, wheel ±3 round trip,
@@ -10149,7 +10149,7 @@ should stay reachable at that width is a product question, recorded here, not ch
 the dump only (`drive_layout`'s `add`), so `on:` resolves to the wrong spot — at 800×600:
 `FAIL 800x600 tab[0].close: closes slot 0 (2 -> 2 tabs)` and
 `FAIL 800x600 tab[1].close: closes slot 1 (2 -> 3 tabs)` (the click landed on the next tab and the
-plus). The same offset on *every* rect pressed `caption.max`'s shifted centre onto close and killed
+plus). The same offset on *every* rect pressed `caption.max`'s shifted center onto close and killed
 the instance — a louder version of the same miss. The offset on `status.cell[*]` did **not** fail at
 318×240: the cells are wider than 37 px and two of them have effect `none`, which a miss cannot
 violate. (2) `window_nc_hit` answers `HT_MAXBUTTON` for the close strip: `FAIL 318x240
@@ -10157,14 +10157,14 @@ caption.close is in the layout`. Both restored and re-run green.
 
 **Review fixes to the seam test.** The effect-`none` hole above is closed: each `none` status cell
 is now clicked just inside and just outside both of its edges, and each of those points must
-dispatch exactly what the layout says is there (the neighbour's command, or nothing). The same
+dispatch exactly what the layout says is there (the neighbor's command, or nothing). The same
 +37 px status sabotage now fails at both sizes: `FAIL 1280x720 status.cell[1] (301 lines) column
 left of it, x=188: dispatches ['Goto_Line'] as the layout says (status.cell[0]) -- got []`. Palette
 rows carry `pick_cmd`/`pick_slot` and the click must pick *that* (sabotage: rows shifted one row
 down → `FAIL 1280x720 palette.row[0] (Go to Start of File): Palette_Confirm picks {'pick_cmd':
 'Doc_Start'} -- [... 'Doc_End']`, eleven more); a header click must sort *that* column (sabotage:
 headers shifted one column → `FAIL 1280x720 table.header[0]: sorts the grid by column 0 (sort
-columns [1])`); `link[k]` rects are kept only where `links_hit` resolves their centre to the same
+columns [1])`); `link[k]` rects are kept only where `links_hit` resolves their center to the same
 link. `at` was sabotaged by one column (`FAIL mouse at:{line 5, col 10} puts the caret there (got
 line 5 col 11, None)`, seven FAILs). **Still weakly checked:** `palette`/`palette.query` and
 `menu.dropdown` (stays open), `md.pane` (a click leaves the caret alone), disabled `menu.item`s
@@ -10350,7 +10350,7 @@ Findings it answers: `docs/audits/2026-12-09/README.md`, chiefly 09-07, 09-09 an
     now one predicate, `find_list_has_keys`); the status bar's Ln/Col and §13 selection count came from
     the hidden caret (now the filter caret and the copy's own measure, `filter_sel_measure`); the
     driver gained a `state.filter` section. The redone walk then caught one more: the status bar's
-    centred `[NOTE]` was never clamped against the left cell group, and a selection widens that
+    centered `[NOTE]` was never clamped against the left cell group, and a selection widens that
     group, so the read-only note overprinted `124 selected` and the size cell. The note is clamped
     past the group's end now (pre-existing for every note), and the read-only wording is short.
   - **Audit 07-06, fixed in its own commit:** the editor's `eff_next_row` called `next_visual_row`
@@ -10378,7 +10378,7 @@ New modes, all one-argument and in §7: `filterseamtest`, `filterseldragtest`, `
 ## 6dm. One file type per document, detected for generic files (2026-12-09, v0.98.0, branch `feat/file-type`)
 
 Tasks S2–S7 of `docs/superpowers/specs/2026-12-09-file-type-design.md` (S1 is §6di): known bug 6, "Ctrl+T
-only works on .csv/.tsv", and the colouring half of the same problem — a `.txt` log was never coloured
+only works on .csv/.tsv", and the coloring half of the same problem — a `.txt` log was never colored
 because an extension was the only input anything had. Audit context: `docs/audits/2026-12-09/README.md`
 (09-12, T-04, U-04).
 
@@ -10387,9 +10387,9 @@ because an extension was the only input anything had. Audit context: `docs/audit
 A document's type is a field, `doc.file_type` (with `type_src` and the last `type_sniff`), resolved at a
 handful of events and then read. `doc_file_type` is the only reader, `doc_type_set` the only writer,
 `doc_type_resolve` the only place the precedence lives (`src/program/filetype.odin`). It replaced **five
-extension lists**, each consulted by its own consumer on every call: `EXT_LEXERS` (colouring),
+extension lists**, each consulted by its own consumer on every call: `EXT_LEXERS` (coloring),
 `LANG_NAMES` (the status cell, which uppercased unknown extensions), the grid's four tabular extensions,
-`MARKDOWN_EXTS`, and the formatter's lists. They disagreed (09-12): `.svg` coloured as nothing but
+`MARKDOWN_EXTS`, and the formatter's lists. They disagreed (09-12): `.svg` colored as nothing but
 formatted as XML, `.sass` was sent to the CSS formatter (05-02), `.psv`/`;` files opened as one column
 (T-04). Now `FILE_TYPES: [File_Type]Type_Info` (highlight.odin, beside the lexer adapters) is the one
 table — name, store key, lexer, stateful/resync, delimiter, markdown, formatter, sniffable — and every
@@ -10429,7 +10429,7 @@ preamble stays Plain Text (the first 50 lines are mostly prose); Set File Type i
 
 ### Remembered choices
 
-`filetypes.txt` under the session **root** (honours `NEWTPAD_SESSION_DIR`; shared by a torn-off
+`filetypes.txt` under the session **root** (honors `NEWTPAD_SESSION_DIR`; shared by a torn-off
 window rather than split per window): `newtpad-filetypes 1`, then `<key> <path>` most recently set
 first, 512 kept. Types are stored by key, never by enum integer. A lookup re-reads the file whenever
 its stamp has moved since the last read (so another window's choice counts at the next open, not the
@@ -10454,23 +10454,23 @@ the session and says so (`app_error`). **The session format was not bumped** (a 
   generation — U-04's targetless-command shape does not apply to it. The pick list draws no `>`
   (that is the Commands prefix, and typed there it is matched as text) and shows "Type to filter
   file types" while the query is empty.
-- A `.txt` log is coloured as a log; a `.txt` CSV is coloured and Ctrl+T opens the grid; `.psv` and
+- A `.txt` log is colored as a log; a `.txt` CSV is colored and Ctrl+T opens the grid; `.psv` and
   semicolon CSVs open with the right delimiter. Table View's disabled hint reads "delimited text only —
   File Type…"; Ctrl+T on a type without a delimiter says `[NO TABLE FOR PLAIN TEXT - set View > File
   Type… to CSV or TSV]`, and Ctrl+M on a non-markdown type `[NO PREVIEW FOR … - … to Markdown]`.
 
-**What a SNIFFED type enables, and what it does not.** Colouring, the status cell's name, and the
+**What a SNIFFED type enables, and what it does not.** Coloring, the status cell's name, and the
 gates — Ctrl+T on a sniffed CSV, Ctrl+M on nothing (Markdown is never sniffed). It **never changes the
 view by itself**: no sniffed file opens in the grid, a re-sniff on reload or append can never take an
 open grid or preview away (resolve step 6, below), and the learned grid/preview defaults are neither
 applied to nor taught by a sniffed type. Format Document runs only for JSON / XML / HTML, as before.
 
-**Behaviour changes for files with KNOWN extensions** (everything here was decided by one of the five
+**Behavior changes for files with KNOWN extensions** (everything here was decided by one of the five
 old lists, which disagreed):
 
 | Files | Now |
 |---|---|
-| `.svg .xaml .xsd .xsl .xslt .plist .csproj .props .targets .resx` | XML lexer and status `XML` (`.svg` was formatted as XML but coloured as nothing) |
+| `.svg .xaml .xsd .xsl .xslt .plist .csproj .props .targets .resx` | XML lexer and status `XML` (`.svg` was formatted as XML but colored as nothing) |
 | `.htm .xhtml .vue .svelte` | HTML lexer, status `HTML` |
 | `.scss` / `.cc` / `.cmd` | CSS / C++ / Batch |
 | `.tab` / `.psv` | TSV / PSV, the grid's delimiter fixed (`\t` / `\|`; `.psv` used to open as one column, T-04) |
@@ -10570,8 +10570,8 @@ Text then Ctrl+T shows the notice; after a restart the file is still Plain Text.
 - **T-05**: the grid's column count is still sampled from the first 500 lines.
 - A user's manual column width is not refitted when zoom changes the header reserve (it is the
   user's width).
-- **`lex_delimited` keeps its own quote handling** — a third encoding of the CSV grammar, for colour.
-- **User-definable colouring rules** are a separate feature, and this table is where their types
+- **`lex_delimited` keeps its own quote handling** — a third encoding of the CSV grammar, for color.
+- **User-definable coloring rules** are a separate feature, and this table is where their types
   register: `File_Type` is a compile-time enum, so a user grammar needs a runtime tail on `FILE_TYPES`
   (types past a `User_First` sentinel indexing a loaded slice of `Type_Info`, name and key from the
   rules file, the lexer an interpreter over the grammar, the resync anchor derived from its comment
@@ -10582,7 +10582,7 @@ Text then Ctrl+T shows the notice; after a restart the file is still Plain Text.
 ## 6dn. The piece tree reads through a Source, and the file source exists (2026-12-09, v0.99.0, branch `feat/block-read-source`)
 
 The block-read spec's **T4 and T5 only** (`docs/superpowers/specs/2026-12-09-block-read-source-design.md`,
-including **Amendment 1**). **No user-visible behaviour changed:** every document still maps a file of
+including **Amendment 1**). **No user-visible behavior changed:** every document still maps a file of
 16 MB or more exactly as in v0.96.0, and nothing in the product calls the new file source yet.
 
 ### T4 — `base.Source`, and why the piece tree reads through it
@@ -10621,7 +10621,7 @@ Overlapped positioned reads; a 64 KB × 128-slot cache (8 MB, slots allocated as
 tick with a linear scan, a one-entry memo; owner-thread only, no lock, and a debug check of the thread
 on every cached read. Stream reads, and cached-path reads of at least `SRC_BULK` (256 KB), go straight
 to the file and never touch the cache. States `Ok`/`Grown` (soft) and `Changed`/`Io_Error`/`Frozen`
-(hard; `Frozen` is the owner's acknowledgement, `file_source_freeze`). `file_source_trim`, and stats
+(hard; `Frozen` is the owner's acknowledgment, `file_source_freeze`). `file_source_trim`, and stats
 (hits, misses, memo hits, backend reads, opens, closes).
 
 **Amendment 1's handle policy, as built.** No handle while idle: the file is opened (share R|W|D,
@@ -10730,7 +10730,7 @@ refusing source. **`srctest`** (one argument, ~7 s, spawns `fsmutate`) covers th
 4. **Every burst after an idle second pays an open plus an identity stamp**, and §6dj measured the first
    data-access open after another program wrote the file at 36–44 ms (AV). Whether 250 ms is right is
    T8's measurement (`bigfileperf` with scroll pauses); nothing here measured the reopen cost.
-5. **"Changed, then Frozen"** did not say who moves it; here `Frozen` is the owner's acknowledgement,
+5. **"Changed, then Frozen"** did not say who moves it; here `Frozen` is the owner's acknowledgment,
    and every hard state refuses alike.
 
 ### Owed
@@ -10749,7 +10749,7 @@ Amendment 1's text.
 (0.106.0) merged while this branch was in review; rebased onto `main` 7a4f435.*
 
 The block-read spec's **T0, the T5 carry-overs (Amendment 2), T6 and T7**
-(`docs/superpowers/specs/2026-12-09-block-read-source-design.md`). **No user-visible behaviour
+(`docs/superpowers/specs/2026-12-09-block-read-source-design.md`). **No user-visible behavior
 changed for any real document** except two: a mapped document (16 MB or more) now gets its prefix
 verified against stride hashes on every growth, and every save's commit now retries a brief sharing
 error. Documents still map their file; the file source, the pin and `src_damaged` run only under the
@@ -10937,7 +10937,7 @@ the hash of the FIRST read of each stride by anyone (a cache fill, the index, th
 `u64` per stride); a refill, the pin's copy and the index's scan must agree with it or the source
 goes hard. The pin also **publishes** its hashes (`stride_hash_offer`), so later fills and absorbs
 are held to the spool, and the index compares every stride it scans rather than skipping published
-ones. `stride_hash_publish` now serialises its writers (the index and the pin can reach the same k
+ones. `stride_hash_publish` now serializes its writers (the index and the pin can reach the same k
 together). Result: the repro is `src_damaged`, never pinned, the cached old byte on screen, no byte
 of the new file. **The window that is left, stated plainly:** an in-place, same-size change to a
 stride that nothing has read or hashed yet, made before the first edit's pin reaches it, is
@@ -11050,7 +11050,7 @@ press outside an open menu closes it and reopens at the new point. Typed charact
 while a context menu is open; a right press while the left button is held is ignored.
 
 **Ctrl chords while a context menu is open close it and do nothing else** (Ctrl+C, Ctrl+W…). ui-spec
-§6 says nothing about dismissal, so this is recorded as the decided behaviour rather than changed:
+§6 says nothing about dismissal, so this is recorded as the decided behavior rather than changed:
 Esc and a click outside close without acting, and so does any other chord. Revisit only if the owner
 asks for chords to fall through.
 
@@ -11116,7 +11116,7 @@ and does the typography and spacing. Batches 2–4 below own the rest.
 - **The Newtpad side.** The debug driver's `preview` command dumps the same tree from the real
   layout pass (`md_pass(..., dump)`, grouped into Obsidian-like containers by `md_dump_nodes`).
 - **The comparer.** `compare.py` works in order: structure, then geometry (±1.5 px), then style.
-  Colours compare as sets of theme roles, and markers compare as kinds.
+  Colors compare as sets of theme roles, and markers compare as kinds.
 - **The ledger.** `known-diffs.json` holds one row per known difference, each with a class and an
   owning task:
   - **A**: we are wrong and a batch owns the fix.
@@ -11154,7 +11154,7 @@ ledger is that one fact:
 
 Batch 2 adds a container path; patching the flat list further would be the sixteen-bug shape again.
 
-### What changed in behaviour
+### What changed in behavior
 
 - **Every source line break renders as a break.** This is Obsidian's default (strictLineBreaks
   off). It was CommonMark's space-join. mdjointest changed deliberately:
@@ -11181,7 +11181,7 @@ Batch 2 adds a container path; patching the flat list further would be the sixte
   - Done tasks are struck through.
 - **Rules** have 32 px margins.
 - **Links** are always underlined in the preview.
-- **`md_column` defaults to Centre**, Obsidian's readable width (`settings.odin:312`). It is
+- **`md_column` defaults to Center**, Obsidian's readable width (`settings.odin:312`). It is
   persisted, so an existing settings.txt keeps its value.
 - **`Glyph_Key.px` is 1/64 px**, not a truncated u16, so fractional sizes no longer share atlas
   entries.
@@ -11218,7 +11218,7 @@ Treat any parity statement older than this section as unverified.
 | after T5 | 261 | | |
 | after T6 | **107** (A 90, B 5, C 12) | geometry 43, style 32, structure 13, text 12, lines 7 | quote 33, paragraph 22, heading 18, list 15, code 12, table 5, callout 1, rule 1 |
 
-The 107 remaining rows by owner: b2-containers 39, b4-colour 27, b3-code 15, b3-substitutes 12,
+The 107 remaining rows by owner: b2-containers 39, b4-color 27, b3-code 15, b3-substitutes 12,
 b2-syntax 6, b2-table 6, T6-code 2 (B, a Chromium platform-font artifact).
 
 ### Verification
@@ -11234,7 +11234,7 @@ all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages 
 
 - **The first reference capture failed its own viewport assertion** (dpr 0.913, from the
   instance's zoom level).
-- **The ledger compared markers as booleans and colours as single roles.** Both were wrong for
+- **The ledger compared markers as booleans and colors as single roles.** Both were wrong for
   Chromium (`::marker` has no element; `--code-normal` equals `--text-normal`).
 - **A -U0 patch split misplaced hunks.** -U3 per-hunk splitting replaced it.
 - **One build ran before the coordinator's gate.** It was disclosed at the time.
@@ -11242,7 +11242,7 @@ all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages 
 - **Spec errors the measurements exposed:**
   - heading weights
   - bold weight
-  - `*` flanking (Obsidian italicises `2 * 3 = 6 and 4 * 5`)
+  - `*` flanking (Obsidian italicizes `2 * 3 = 6 and 4 * 5`)
   - pipes inside code spans still split GFM table cells
 
 ### Owed
@@ -11250,9 +11250,9 @@ all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages 
 - **Batch 2: containers.** Blockquote paragraphs, nested `<li>` boxes, indentation guides,
   callouts, table wrapper and font. Also Obsidian syntax: highlight, tags, wikilinks, footnotes,
   comments, closing `##` hashes.
-- **Batch 3: code and substitutes.** Fence syntax colours, indented code, labelled source for
+- **Batch 3: code and substitutes.** Fence syntax colors, indented code, labeled source for
   math and Mermaid, local images.
-- **Batch 4: Obsidian Dark/Light themes.** Heading, link, marker and done-task colours, then turn
+- **Batch 4: Obsidian Dark/Light themes.** Heading, link, marker and done-task colors, then turn
   on the light config.
 - **Not caught by the comparer** (no box to compare; seen in the side-by-sides):
   - inline-code padding should advance the text (Obsidian shifts the following text 8.4 px)
@@ -11261,12 +11261,12 @@ all ledgered. `odin test src\base` 260/260, `odin test src\ui` 20/20. Sabotages 
 
 ## 6dq. Language definitions: one `.lang` file per language (2026-12-09, v0.102.0, branch `feat/lang-definitions`)
 
-"Linting" in the owner's request means **colouring**. Newtpad now colours a language from a
+"Linting" in the owner's request means **coloring**. Newtpad now colors a language from a
 declarative definition. A definition is either a built-in embedded from `src/program/langs/*.lang`
-or a user file in `<session root>\languages\` (honours `NEWTPAD_SESSION_DIR`). The first wave of
+or a user file in `<session root>\languages\` (honors `NEWTPAD_SESSION_DIR`). The first wave of
 built-ins is in that format. Three hand lexers (PowerShell, cmd, C#) learned their languages'
 real shapes. The user reference is `docs/languages.md`. The design spec is
-`docs/superpowers/specs/2026-12-09-user-colouring-design.md` (§1).
+`docs/superpowers/specs/2026-12-09-user-coloring-design.md` (§1).
 
 ### The format, and why
 
@@ -11276,14 +11276,14 @@ The three audit proposals were:
 2. a Lua-ish scripting hook;
 3. a declarative table.
 
-Owner decisions picked the third: **a strict TOML subset**, so the file colours as TOML in
+Owner decisions picked the third: **a strict TOML subset**, so the file colors as TOML in
 Newtpad itself.
 
 - **Inert data only.** The file holds keys, strings, integers, bools and string arrays. It has
   no includes, paths, commands or inline tables. It cannot read or run anything.
 - **All or nothing.** Any error rejects the whole file, and the last good version stays in use.
   The notice reads `[name.lang:LINE: msg -- not applied; its last good version stays in use]`.
-  A half-loaded grammar would mis-colour a file with nothing to say why.
+  A half-loaded grammar would mis-color a file with nothing to say why.
 - **Warnings still load.** Unknown keys and tables, and `[[sample]]` mismatches, are warnings.
 - **Roles, never RGB.** Only the 24 foreground roles in `LANG_FG_ROLES` are allowed. Fill roles
   are refused by name.
@@ -11328,8 +11328,8 @@ is set when any of these holds:
 
 The validator then refuses every candidate. *Round 2 changed what happens next, and round 3
 narrowed it:* for these definitions only, a window that cannot be resolved (`cap_hit`) does not
-guess `.Normal` while an index is building or owed -- the rows are drawn uncoloured until it lands,
-then repainted. Everywhere else a cap hit colours from `.Normal`, as on `main` (see "Round 3"
+guess `.Normal` while an index is building or owed -- the rows are drawn uncolored until it lands,
+then repainted. Everywhere else a cap hit colors from `.Normal`, as on `main` (see "Round 3"
 below).
 
 ### The budget
@@ -11337,7 +11337,7 @@ below).
 `LANG_ROW_STEPS :: 2048` pattern steps per line, shared by all `[[match]]` rules. When the budget
 runs out:
 
-- the rest of the line gets no match spans (it is never coloured by a guess);
+- the rest of the line gets no match spans (it is never colored by a guess);
 - the structure scan still runs;
 - `budget_hits` and `hot_rule` feed one notice naming `file:line` (`langs_frame`).
 
@@ -11367,14 +11367,14 @@ see below; every loop is now charged and the worst frame is **925 µs**.
 
 Recorded limits per built-in:
 
-- **jsonc:** keys colour as strings.
+- **jsonc:** keys color as strings.
 - **lua:** only level-0 long brackets.
 - **ruby:** no heredocs, `%w` or regex literals.
 - **php:** PHP only, no HTML.
 - **vue/svelte:** the `<script>`/`<style>` bodies are not lexed, and an apostrophe in text opens
   a one-line string.
 - **handlebars:** the HTML is not lexed.
-- **JSX:** tags are not coloured.
+- **JSX:** tags are not colored.
 
 ### Hand-lexer improvements
 
@@ -11383,27 +11383,27 @@ The goldens are in `lang_handlex_test.odin`.
 - **PowerShell:**
   - Verb-Noun cmdlets become `.Function`.
   - `-Name` parameters become `.Param` (after whitespace, `(` or `{`).
-  - Scoped variables like `$env:X` are recognised.
-  - Aliases are coloured only in command position.
+  - Scoped variables like `$env:X` are recognized.
+  - Aliases are colored only in command position.
   - Backtick escapes and the doubled `""` replace the backslash approximation, which closed
     `"C:\temp\"` late.
   - `@"`/`@'` here-strings are line state: they open only at end of line and close only at
     column 0.
   - `<# #>` block comments are handled.
 - **cmd:**
-  - Built-in commands are coloured in command position.
-  - `REM` and `::` comments are recognised.
-  - `:labels` are recognised.
-  - `/switches` are coloured, but only after whitespace.
-  - `%VAR%`, `%~dp0`, `%%i`, `%%~nxf` and `!delayed!` variables are recognised.
+  - Built-in commands are colored in command position.
+  - `REM` and `::` comments are recognized.
+  - `:labels` are recognized.
+  - `/switches` are colored, but only after whitespace.
+  - `%VAR%`, `%~dp0`, `%%i`, `%%~nxf` and `!delayed!` variables are recognized.
   - Echo text stays text.
 - **C#:**
   - Verbatim `@""`, interpolated `$""`/`$@""` (holes may nest strings) and raw `"""` strings are
-    recognised. These are same-line only.
+    recognized. These are same-line only.
   - Attributes at line start are handled, including dotted names, `return:`/`assembly:` targets
     and comma lists.
-  - `@identifier` is recognised.
-  - `#region` labels are coloured as comments.
+  - `@identifier` is recognized.
+  - `#region` labels are colored as comments.
   - Contextual keywords were already in `CS_KW`.
 
 There are two new `Token_Kind`s:
@@ -11491,7 +11491,7 @@ inside the 2–3 MB target. The 17 embedded sources plus the engine account for 
   log format.
 - That definition was edited and saved from inside Newtpad. `DELAYED` turned from Warning to
   Danger at once, with the notice `[LANGUAGES RELOADED - 1 user definition]`.
-- A broken save showed the file:line error and kept the old colours.
+- A broken save showed the file:line error and kept the old colors.
 
 ### What went wrong
 
@@ -11520,23 +11520,23 @@ Five findings, all real except half of one.
    re-checks, the comment scan, keyword lookups and numbers were free. The reviewer's 8 KB row
    (16 near-miss begins + `a{1,255}`) cost **9.3 ms** a frame. `lex_lang` is now two passes: a
    skeleton walk (shift-and over all region begins and comment markers, 64 positions per block,
-   bit-scan run skipping) decides structure, and `lx_colour` colours each gap between structural
+   bit-scan run skipping) decides structure, and `lx_color` colors each gap between structural
    events, charging matches, keywords (4) and numbers (2). Worst 60-row frame of four adversarial
    8 KB shapes, `-o:speed`: **925 µs** (operator near misses); the reviewer's is 306 µs. Gate
    1000 µs, debug gate 12 ms (measured debug multiplier 8-10x). The fuzzer makes every 8th
    definition adversarial on 8 KB lines and bounds each row's time. Budget out now leaves the
-   *whole rest* of the row uncoloured and sets `lang_last_budget_hit`.
+   *whole rest* of the row uncolored and sets `lang_last_budget_hit`.
    Sabotage (an uncharged re-check of every begin after each match): `FAIL near-miss begins +
    a{1,255}: a 60-row frame of 8 KB rows costs 80759 us (gate 12000 us, debug build)` and the fuzzer
    `FAIL a 8192-byte row took 1306200 ns (bound 898720 ns, 2048 steps)`. Removing the keyword and
    number charges: `FAIL a keyword and a number every two bytes: ... 13983 us (gate 12000 us)`.
 2. **Huge-file resync guessed for toggle/nest definitions.** When the 64 KB lookback cannot
-   resolve the state (`cap_hit`), the rows are now drawn **uncoloured** (`hl_rows_unknown`) until
+   resolve the state (`cap_hit`), the rows are now drawn **uncolored** (`hl_rows_unknown`) until
    the background lex index covers them, then repainted (`lex_index_pending` keeps the frame loop
    polling). ~~The hand lexers keep their resync but stop guessing the same way: XML/HTML, Markdown,
    YAML, PowerShell, C-family, CSS, SQL.~~ **Wrong, and reverted in round 3:** applied to the hand
    lexers, with an index that was never rebuilt after an edit, one keystroke in a 150 KB C# or
-   PowerShell file greyed out every row past 64 KB with no block comment in reach, until the file
+   PowerShell file grayed out every row past 64 KB with no block comment in reach, until the file
    was reopened. Sabotage (lex anyway): `FAIL no index yet: 12 rows drawn, 28 syntax spans on them
    -- none, not a guess`. The markdown preview's fence check (`markdown.odin`) still treats unknown
    as Normal.
@@ -11554,8 +11554,8 @@ Five findings, all real except half of one.
    an append re-sniffs nothing decided. Now proved: `tail.log`/`tail.txt` -- 1 detect pass on
    open, 0 over 20 appends; letting `.log` re-detect on append gives `FAIL tail.log: ... 20 appends
    ran it 20 times`. (c) Screenshots of syslog, access and IIS samples under v0.100.0's `Log` and
-   under the definitions: Syslog lost INFO/DEBUG level colours, numbers and strings; all three
-   outranked `rules.txt` (POST, favicon, sshd went to the definition's colour). **Decision: the
+   under the definitions: Syslog lost INFO/DEBUG level colors, numbers and strings; all three
+   outranked `rules.txt` (POST, favicon, sshd went to the definition's color). **Decision: the
    built-in log formats never re-type a `.log` or a log-shaped `.txt`;** only the user's own
    definitions may. They are a Set File Type choice (rules.txt still applies on top -- checked
    live with Syslog picked). `auth.log`/`kern.log`/`daemon.log`/`access.log` are no longer claimed
@@ -11563,10 +11563,10 @@ Five findings, all real except half of one.
    ISO-timestamped log). Sabotage: `FAIL w3c.log -> IIS Log want Log` and the same for syslog and
    access.
 5. **NITs.** `.lang` files are stat'ed before reading; `name` refuses control bytes and invalid
-   UTF-8; PowerShell colours a hyphenated bareword as a cmdlet only in command position (now also
+   UTF-8; PowerShell colors a hyphenated bareword as a cmdlet only in command position (now also
    after `=` and a closing `#>`) with an approved verb or a following `-Parameter` (`npm run
-   build-prod`, `yyyy-MM-dd` in `$()` stay plain); cmd echo text honours quotes; Vue/Svelte take
-   `'...'` as a match, so prose apostrophes colour nothing; the docs list five value kinds, say
+   build-prod`, `yyyy-MM-dd` in `$()` stay plain); cmd echo text honors quotes; Vue/Svelte take
+   `'...'` as a match, so prose apostrophes color nothing; the docs list five value kinds, say
    `[levels]` is case-insensitive, and define `\w` (ASCII word bytes plus every non-ASCII byte,
    never `word_chars`), `\s` (space, tab, CR, VT, FF) and `\b` (the definition's word set).
 
@@ -11577,7 +11577,7 @@ branch onto `9f80f05`* and resolved the three conflicts there: `version.odin` (0
 `cset` argument and this branch replaced `highlight_kind_role(tk.kind)` -- the resolution is
 `g_theme[token_role(tk)], px, cset`. Every commit passes `odin check` after the rebase. The
 Obsidian parity suite (namespace `obslang`) passes on the rebased branch: 31 fixtures, 107 ledger
-rows before and after, 0 new, 0 fixed-but-ledgered -- the Python fence colouring moved no
+rows before and after, 0 new, 0 fixed-but-ledgered -- the Python fence coloring moved no
 `b3-code` row, so the ledger was not rewritten. **Round-3 sweep** (`-Parity`, rebased HEAD): 138
 modes, 1 red -- `tablesorttest`, whose sweep row read 42 failures while the log beside it showed
 only the 1.80x timing gate (the default `%TEMP%\newtpad-sweep` is shared with any other worktree
@@ -11586,20 +11586,20 @@ sweeping at the time). Alone it ran green, green, then red on that gate alone (1
 
 **Release exe after round 2:** 1,835,520 bytes (+15 KB on round 1). **Sweep:** 136 modes, 0 red.
 
-### Round 3 (2026-12-10): the uncoloured-rows regression, and the index rebuild
+### Round 3 (2026-12-10): the uncolored-rows regression, and the index rebuild
 
 **What round 2 broke.** Finding 2's fix (24bf963) was applied, on an over-broad instruction, to
 every stateful lexer, while the lex index was never rebuilt after an edit. Open a 150 KB C# or
 PowerShell file, type one character, and every row past the first 64 KB with no `*/` / `#>` in
-reach drew with no syntax colour until the file was reopened. On `main` those rows coloured from
+reach drew with no syntax color until the file was reopened. On `main` those rows colored from
 `.Normal`, which is right for almost all code.
 
 **1. The hand lexers are back to `main`.** `doc_lex_state_known` (lex_index.odin) reports "unknown"
 in one case only: a cap hit, for a `.lang` definition with `resync_reject_all`
 (`lex_resync_untrusted`), while `lex_index_pending` -- an index building or owed. Every other cap
-hit colours from `.Normal`: the hand lexers, definitions with a validated anchor, and a toggle
+hit colors from `.Normal`: the hand lexers, definitions with a validated anchor, and a toggle
 definition in a file no index will ever cover (mapped, or >= `FILE_MMAP_THRESHOLD`, 16 MB --
-there "uncoloured until the index lands" would mean forever, so it takes `main`'s guess and its
+there "uncolored until the index lands" would mean forever, so it takes `main`'s guess and its
 documented failure mode).
 
 **2. The index is rebuilt after edits.** Not a structural problem: the piece tree's add arena is
@@ -11622,12 +11622,12 @@ document's at the same offset (12 rows, 132 and 60 spans). A 216 KB Python file 
 docstring: twenty keystrokes 10 ms apart above it and twenty inside it, a frame after each --
 every frame draws no syntax span past the window and none from the inverted state, no rebuild
 starts during the burst, none 100 ms after, exactly one at 350 ms, and the frame after it lands
-is coloured right with no unknown row. `langtest`'s round-2 case now asserts the unknown is owed.
+is colored right with no unknown row. `langtest`'s round-2 case now asserts the unknown is owed.
 
 | Sabotage | FAIL lines |
 |---|---|
-| the blanket rule back (`if cap_hit {return state, false}`) | `FAIL big.cs: an edited file past 64 KB with no block comment in reach draws main's colours (12 rows differ of 12)`, same for `big.ps1`, and `...no row is unknown after the edit (12)` |
-| "owed" not pending | `FAIL edit outside, keystroke 1: no row is coloured from the inverted state (11)`; `...12 rows drawn, 28 syntax spans on them -- none, not a guess` |
+| the blanket rule back (`if cap_hit {return state, false}`) | `FAIL big.cs: an edited file past 64 KB with no block comment in reach draws main's colors (12 rows differ of 12)`, same for `big.ps1`, and `...no row is unknown after the edit (12)` |
+| "owed" not pending | `FAIL edit outside, keystroke 1: no row is colored from the inverted state (11)`; `...12 rows drawn, 28 syntax spans on them -- none, not a guess` |
 | no debounce (rebuild on first sight of a revision) | `FAIL edit outside: 20 keystrokes 10 ms apart started no rebuild (20)` |
 | no rebuild | `FAIL edit outside: 350 ms after it, exactly one rebuild started (0)`; `FAIL edit outside: no row is unknown after the rebuild (12)` |
 
@@ -11637,7 +11637,7 @@ is coloured right with no unknown row. `langtest`'s round-2 case now asserts the
 
 Replace the Plugins row with:
 
-> | Plugins | Post-V1 only; **narrow C-ABI** (formatters + viewers), worker threads, timeouts, never generic scripting. *Amended 2026-12-09 (HANDOFF §6dq):* **colouring is not a plugin.** A language is added by a declarative `languages\*.lang` file (strict TOML subset, possessive no-backtracking patterns, theme roles only; docs/languages.md). It is inert data, not code: it cannot read, run or allocate past fixed caps, a per-row step budget bounds its cost on the frame path, and a file with any error is rejected whole while its last good version stays in use. Built-ins ship in the same format, embedded. This does not open the door to scripting: anything a `.lang` file cannot express stays a hand lexer in `base`. |
+> | Plugins | Post-V1 only; **narrow C-ABI** (formatters + viewers), worker threads, timeouts, never generic scripting. *Amended 2026-12-09 (HANDOFF §6dq):* **coloring is not a plugin.** A language is added by a declarative `languages\*.lang` file (strict TOML subset, possessive no-backtracking patterns, theme roles only; docs/languages.md). It is inert data, not code: it cannot read, run or allocate past fixed caps, a per-row step budget bounds its cost on the frame path, and a file with any error is rejected whole while its last good version stays in use. Built-ins ship in the same format, embedded. This does not open the door to scripting: anything a `.lang` file cannot express stays a hand lexer in `base`. |
 
 ### Owed
 
@@ -11658,7 +11658,7 @@ Replace the Plugins row with:
   pause in typing, and copies it once on the worker to do so. That is cheap at the sizes it runs
   at; an incremental rebuild from the edit point is the next step if a measurement asks for one.
 - **Only the active document is ticked.** A toggle definition's rows in a document that is drawn
-  but not active would stay uncoloured until it becomes active -- moot while only the active
+  but not active would stay uncolored until it becomes active -- moot while only the active
   document's text is drawn, but a two-document split would need `lex_index_frame` per pane.
 - **Watcher reload:** happens only for `.lang` files open in a tab. An edit in another editor to a
   file that is not open applies at the next start.
@@ -11683,7 +11683,7 @@ Spec: `docs/superpowers/specs/2026-12-09-obsidian-parity-design.md`, batch 2. Re
 - hidden `%%comments%%`, including whole comment-only paragraphs
 - footnote references, numbered by first reference, with the definitions section below its rule
 
-Obsidian **strikes through done tasks and mutes them**: the reference dump shows `line-through` and `--text-muted` on a checked item. *(Corrected 2026-12-10: this line used to say Obsidian does not strike them, which the dump contradicts.)* Newtpad strikes and mutes them too; the mute colour is batch 4's.
+Obsidian **strikes through done tasks and mutes them**: the reference dump shows `line-through` and `--text-muted` on a checked item. *(Corrected 2026-12-10: this line used to say Obsidian does not strike them, which the dump contradicts.)* Newtpad strikes and mutes them too; the mute color is batch 4's.
 
 **The task toggle.** There are two routes, and both go through the `Md_Toggle_Task` command, so the write is one byte and one undo step:
 - **A click** on a preview checkbox. `md_preview_task_at` hit-tests with the same `md_pass` the draw runs; the dump's marker rectangle is the draw's expression, and a seam test compares the drawn ink against it.
@@ -11721,8 +11721,8 @@ Most of the list growth is new fixtures. Classes: A 70, B 15, C 14.
 **The finishing pass (review + completion, same branch).**
 
 - **The toggle, reviewed.** The palette route is refused in the full Preview, where no caret is drawn. A click refused by a guard no longer leaves its line pending for the next palette run (`command_dispatch` consumes it on entry). The write also refuses an offset that is not a line start, and a context seed that hit its look-back bound. Sabotaged six ways; each FAILs.
-- **The seed, cached.** `md_ctx_seed` ran per walk and cost `hardwrap 20x100` 3.87 ms a frame against main's 2.27. Containers now record the line they opened on (`Md_Container.at`), and the seed is memoised per document, keyed on the entry byte and `doc.revision`; an entry below a cached one joins its scan. The branch is back to main's numbers (debug whole frame, branch / main: mixed 3.40 / 3.44 ms, 20x100 2.31 / 2.27, 1x4000 1.35 / 1.34). `mdperftest` gates a 51k-line container fixture at 20 seed lines a frame (it reads 2.3), and `mdconttest` compares cached and uncached seeds at every line start in three orders.
-- **Colours** go through `md_palette()` and the theme roles of §6dt; the ledger has no colour rows.
+- **The seed, cached.** `md_ctx_seed` ran per walk and cost `hardwrap 20x100` 3.87 ms a frame against main's 2.27. Containers now record the line they opened on (`Md_Container.at`), and the seed is memoized per document, keyed on the entry byte and `doc.revision`; an entry below a cached one joins its scan. The branch is back to main's numbers (debug whole frame, branch / main: mixed 3.40 / 3.44 ms, 20x100 2.31 / 2.27, 1x4000 1.35 / 1.34). `mdperftest` gates a 51k-line container fixture at 20 seed lines a frame (it reads 2.3), and `mdconttest` compares cached and uncached seeds at every line start in three orders.
+- **Colors** go through `md_palette()` and the theme roles of §6dt; the ledger has no color rows.
 - **Lists.** An item is padded once, below everything it holds, not once per block (the "10 rows of 1.2 px" owed above). `mdjointest` pins the gap, the exit, and the one-padding item.
 - **`[!x]-` collapses**, as Obsidian does, and a click on the title flips it. Flips live on the document (`md_fold_flips`, 16 slots keyed on the title's offset) and are dropped when `offset_epoch` moves, so an edit or reload never flips the wrong callout. A collapsed body is skipped by `md_fold_skip` (a 4-slot memo), and a walk that enters inside one jumps to its end. The "2 px band under a folded title" was not reproduced and needed no fix.
 - **Fills composite in sRGB.** The render target blends in linear light, so a 10% wash drew like 25%. `md_over` composites a callout's wash (and a nested one's, through its parent) before drawing it.
@@ -11731,12 +11731,12 @@ Most of the list growth is new fixtures. Classes: A 70, B 15, C 14.
 
 **Ledger after the finishing pass (dark-r700), regenerated on main v0.105.0:** 112 rows on main → 72 (non-token rows 72 → 32; the 40 token rows are batch 3's, unchanged). By task: b3-code 47, b3-substitutes 12, b2-syntax 6, b2-containers 4 (from 39), T6-code 2, T6-lists 1; b2-table is gone (from 6). Classes A 19, B 13, C 40. The B rows are reasoned in `known-diffs.json`: Chrome's sub-pixel list and footnote heights, and the callout code block's 3 px (a b3-code row).
 
-## 6dt. Obsidian Dark and Obsidian Light: the preview's colours, exactly (2026-12-10, v0.103.0, branch `feat/obsidian-themes`)
+## 6dt. Obsidian Dark and Obsidian Light: the preview's colors, exactly (2026-12-10, v0.103.0, branch `feat/obsidian-themes`)
 
 Owner decision P11 (spec `2026-12-09-obsidian-parity-design.md`): structure, geometry and
-typography match Obsidian under every theme; **Obsidian's colours come only with two new built-in
-themes**, and with one of them selected the preview's colours must be Obsidian's default theme's.
-This is the colour half of batch 4 (the 27 `b4-colour` ledger rows). Version 0.104.0, not 0.102.0:
+typography match Obsidian under every theme; **Obsidian's colors come only with two new built-in
+themes**, and with one of them selected the preview's colors must be Obsidian's default theme's.
+This is the color half of batch 4 (the 27 `b4-color` ledger rows). Version 0.104.0, not 0.102.0:
 `feat/lang-definitions` already claims 0.102.0 and `feat/obsidian-parity-1` carried 0.103.0.
 
 ### What was built
@@ -11758,26 +11758,26 @@ This is the colour half of batch 4 (the 27 `b4-colour` ledger rows). Version 0.1
   Dark and Light **derive** them (`theme_derive`, `THEME_DERIVED`), so neither changes: before/after
   screenshots of 8 fixtures under Dark and under Light are **byte-identical** (driver PNGs, SHA-256).
   A file theme on a Dark/Light base re-derives any of the four it does not name, so retuning
-  `text_primary` still moves the done colour; a file that names one pins it; an Obsidian base
+  `text_primary` still moves the done color; a file that names one pins it; an Obsidian base
   re-derives nothing. No other role was added: everything else Obsidian draws maps onto an existing
   role (table below), including the quote bar and the checked box (`Accent` = `--interactive-accent`
   = `--blockquote-border-color` = `--checkbox-color`), the tick (`Bg_Base` = `--checkbox-marker-color`)
   and inline-code vs code-block backgrounds (one variable in Obsidian).
-- **`md_palette()`** (`markdown.odin`): every non-text colour the preview paints, resolved once.
-  `md_block_draw` paints from it and the preview dump reports from it, so the colour the comparer
+- **`md_palette()`** (`markdown.odin`): every non-text color the preview paints, resolved once.
+  `md_block_draw` paints from it and the preview dump reports from it, so the color the comparer
   checks is the one on screen. The markdown edits are otherwise line-level: two draw lookups moved
   to the new roles, `md_task_prose_style` returns `Md_Done`, and `md_run_color` mutes only a run that
   took a role of its own (so done prose is muted once, as before).
-- **The comparer compares colours as values.** `run.py` runs `dark-r700` under Obsidian Dark and
+- **The comparer compares colors as values.** `run.py` runs `dark-r700` under Obsidian Dark and
   `light-r700` under Obsidian Light (a fresh scratch `settings.txt`), and refuses a dump whose page
-  colour is not the reference's `--background-primary` -- the proof that light is really exercised.
-  `compare.py`'s `exact` mode checks each leaf's text colour, inline-run colours, and the decorations:
+  color is not the reference's `--background-primary` -- the proof that light is really exercised.
+  `compare.py`'s `exact` mode checks each leaf's text color, inline-run colors, and the decorations:
   `bg` (pre), `code-bg`, `border` (hr), `cell-border`, `head-bg`, `zebra-bg`, `quote-bar`, `marker`,
   `box-border`, `box-fill`, `box-tick`. Transparent reference fills compare as the page. Where the
   reference has no element (a `::marker`, the tick's `::after` mask) the variable stands in. The
   comparer's self-test gained four exact-mode sabotages.
 
-### Where every colour came from
+### Where every color came from
 
 Values are Obsidian 1.12.7's. **Dump** = the reference dumps (`ref/*/head.vars` and computed
 styles). **CSS** = read over CDP from the isolated instance (port 9333) on a detached probe
@@ -11815,7 +11815,7 @@ stored composited over the surface noted, because a role is opaque.
 | Md_Quote | blockquote text is `--text-normal` | 218 | 34 | dump |
 | Md_Rule | `--hr-color` = `--table-border-color` | 54 | 224 | dump |
 | Md_Done | `--checklist-done-color` | 179 | 92 | dump |
-| Md_Strike | `del` colour, `--text-normal` | 218 | 34 | dump |
+| Md_Strike | `del` color, `--text-normal` | 218 | 34 | dump |
 | Md_Table_Head, Md_Table_Zebra | transparent: the page | 30 | 255 | dump |
 | Bookmark | `--text-accent` | 166,138,249 | 138,92,245 | CSS |
 | Match_Mark | `--color-orange` | 233,151,63 | 236,117,0 | CSS |
@@ -11829,7 +11829,7 @@ stored composited over the surface noted, because a role is opaque.
 | Syn_Xml_Tag | `--code-tag` | 251,70,76 | 233,49,71 | CSS |
 
 The chrome rows (panel, hover, borders, selection list, wash, thumb, bookmark, match mark) are
-Obsidian's app colours, so the whole window is coherent. They are **not** checked by the comparer,
+Obsidian's app colors, so the whole window is coherent. They are **not** checked by the comparer,
 which sees only the preview.
 
 **Obsidian's palette fails four of the model's rules.** themetest records each as a documented
@@ -11840,7 +11840,7 @@ exception that must keep failing, so the list cannot go stale. They are Obsidian
 - `Scrollbar_Thumb`: 1.36 / 1.25
 - `Syn_Comment == Text_Muted` (`--code-comment` is `--text-faint`)
 
-The colourblind-separation floor is not asserted for these two themes.
+The colorblind-separation floor is not asserted for these two themes.
 
 ### For batch 2 (callouts, highlight, tags, wikilinks)
 
@@ -11851,7 +11851,7 @@ Use these existing roles; under the Obsidian themes they already hold Obsidian's
 - Resolved wikilink: **`Link`**.
 
 Roles are needed only for what has no value yet: the tag pill's border (rgba(accent, 0.15)), an
-unresolved link's 0.7 opacity, and the callout colours (`--callout-*`). Add them the 6dt way: one
+unresolved link's 0.7 opacity, and the callout colors (`--callout-*`). Add them the 6dt way: one
 line of justification each, a derived default in Dark and Light (`theme_derive`) so those themes
 do not move, and an explicit value in both Obsidian themes. Then paint and dump them through
 `md_palette()`.
@@ -11860,12 +11860,12 @@ do not move, and an explicit value in both Obsidian themes. Then paint and dump 
 
 | | dark-r700 | light-r700 |
 |---|---|---|
-| before (role comparison, dark only) | 107 rows, 27 `b4-colour` | not run |
-| after (exact values, Obsidian themes) | 81 rows, **0 `b4-colour`** | 81 rows, **0 `b4-colour`** |
-| after rebase onto v0.102.0 (`.lang` Python) | 79 rows, **0 `b4-colour`** | 79 rows, **0 `b4-colour`** |
+| before (role comparison, dark only) | 107 rows, 27 `b4-color` | not run |
+| after (exact values, Obsidian themes) | 81 rows, **0 `b4-color`** | 81 rows, **0 `b4-color`** |
+| after rebase onto v0.102.0 (`.lang` Python) | 79 rows, **0 `b4-color`** | 79 rows, **0 `b4-color`** |
 
-The 29 rows that went (27 `b4-colour`, plus a fence and an image row whose colour-role reading had
-gone stale) were all colour rows. The exact comparison then found colour rows the role mapping
+The 29 rows that went (27 `b4-color`, plus a fence and an image row whose color-role reading had
+gone stale) were all color rows. The exact comparison then found color rows the role mapping
 could not express:
 - the Python fence's first token (`fence-python` and `structure`): Prism `keyword`, but main had no
   Python lexer. **Closed by the rebase:** `python.lang` classes `def` as Keyword, and `Syn_Keyword`
@@ -11884,24 +11884,24 @@ differently):
 - `function`/`builtin` (`--code-function`): function names render plain. Only class names reach
   it, through `Syn_Type`.
 - `operator` (`--code-operator`): emitted as Punct, so it takes `--code-punctuation`.
-- `boolean` (`--code-value`): coloured as Keyword.
+- `boolean` (`--code-value`): colored as Keyword.
 - `attr-value` (`--code-function`): emitted as String, green instead of yellow.
 - `property`/`variable`/`parameter` (`--code-property`): only JSON keys reach it.
 - `regex`/`important` (`--code-important`): none.
 - `interpolation`: none.
-- Python: `python.lang` (v0.102.0) now colours keywords exactly; its other classes go through the
+- Python: `python.lang` (v0.102.0) now colors keywords exactly; its other classes go through the
   same `Token_Kind`s and so share the gaps above.
 
 `highlight_kind_role(tk.kind)` was not touched, for `feat/lang-definitions`.
 
 ### Side by side (Obsidian left, Newtpad right; dark 9 fixtures, light 4)
 
-Every measured colour matches. Checked by eye and by pixel probe:
+Every measured color matches. Checked by eye and by pixel probe:
 - the hr is 54,54,54, two rows in both
-- the link underline is 1px, link-coloured, 13px below the ink top in both
-- strike, done, marker, quote-bar, checkbox and code colours all match
+- the link underline is 1px, link-colored, 13px below the ink top in both
+- strike, done, marker, quote-bar, checkbox and code colors all match
 
-What still differs is not colour:
+What still differs is not color:
 - the external-link icon
 - inline-code padding
 - the quote and callout containers, highlight, tags and wikilinks (batch 2)
@@ -11913,19 +11913,19 @@ What still differs is not colour:
 
 ### The external-link icon: decided, not built
 
-Obsidian draws a ~11px grey box-and-arrow (peak ~136/255 in dark) inside the link's
+Obsidian draws a ~11px gray box-and-arrow (peak ~136/255 in dark) inside the link's
 `padding-right: 14.4px` (0.9 em). The underline stops at the text.
 
-Building it is a layout change, not a colour one. The run needs 0.9 em of advance after
+Building it is a layout change, not a color one. The run needs 0.9 em of advance after
 `.external-link`, which moves every following glyph under every theme. That is the structure
-batch's span work, and it is outside this batch's "colour lookups only" brief while
+batch's span work, and it is outside this batch's "color lookups only" brief while
 `feat/obsidian-parity-2` is editing the layout.
 
 The design when it is built:
 - A padded tail on a Link span in `md_layout_build`.
 - Drawn as quads, not a font glyph: the open box is 3 rects and the arrow is a `md_tick_quads`-style
   diagonal staircase plus a 2-rect head.
-- Coloured by a new derived role (Obsidian's grey is `--icon-color`-like; measure it first).
+- Colored by a new derived role (Obsidian's gray is `--icon-color`-like; measure it first).
 - Fidelity: pixel-close at 100%, not path-exact.
 - The fallback is Segoe Fluent Icons U+E8A7, then Segoe MDL2 Assets. It needs a new font set and
   draws a different arrow, so it is second choice.
@@ -11938,20 +11938,20 @@ The design when it is built:
   is what caught it, and copying `body`'s declarations onto the probe fixed it.
 - **themetest's passing exception lines first said "FAILS if it starts passing".** The sweep's
   case-sensitive `FAIL` grep would have marked a green themetest red. Reworded before the sweep.
-- **The role comparison had been hiding two colour rows per config.** Prism's colours are in no
-  `ROLE_MAP` entry, so the fence's first token was never compared. "0 colour rows" under the old
+- **The role comparison had been hiding two color rows per config.** Prism's colors are in no
+  `ROLE_MAP` entry, so the fence's first token was never compared. "0 color rows" under the old
   comparer was partly vacuous.
 
 ### Owed
 
 - **The external-link icon**: the design is above.
 - **Styled runs inside a done task** still mute `MD_DONE_MUTE` toward the page (bold, italic, link,
-  code). Obsidian inherits the done colour for bold and italic and keeps link and code colours. The
+  code). Obsidian inherits the done color for bold and italic and keeps link and code colors. The
   comparer cannot see it: it checks a leaf's first run, and no fixture puts emphasis in a done item.
 - **`theme_export` writes the four derived roles explicitly**, so an exported "Dark Custom" pins
   them: retuning `text_primary` there no longer moves `md_done`. Write them commented out.
-- **The colourblind-separation check** for the Obsidian themes, as a report.
-- **Selection, hover and the chrome rows** are composites of translucent Obsidian colours over an
+- **The colorblind-separation check** for the Obsidian themes, as a report.
+- **Selection, hover and the chrome rows** are composites of translucent Obsidian colors over an
   assumed surface. The comparer measures none of them.
 
 ### Verification
@@ -11982,16 +11982,16 @@ Recorded at land time, rebased onto `main` at v0.102.0 (`e998a56`):
   - With `theme_derive`'s Md_Strike set to Text_Primary, themetest exits 1 with
     `FAIL Dark Md_Strike is Text_Muted` and `FAIL ...and text_muted moves Md_Strike`.
 
-## 6du. Obsidian parity, batch 3: code fences coloured as Prism colours them (2026-12-10, v0.105.0, branch `feat/obsidian-code-tokens`)
+## 6du. Obsidian parity, batch 3: code fences colored as Prism colors them (2026-12-10, v0.105.0, branch `feat/obsidian-code-tokens`)
 
-**Goal.** Fence bodies in the preview should colour exactly as Obsidian's reading view does
+**Goal.** Fence bodies in the preview should color exactly as Obsidian's reading view does
 (Prism, under Obsidian Dark and Obsidian Light), and they should do so without changing one
 pixel of the editor under Dark or Light. The 14 `b3-code` ledger rows per config were the
 starting point. All 14 were geometry or structure rows.
 
 **Measurement.** There are 23 new `code-*` fixtures, one per language plus aliases, with
 references captured from the isolated Obsidian 1.12.7. `compare.py` diffs tokens per byte
-range: Prism class against the drawn colour. Its `retoken` selftest is the sabotage. The
+range: Prism class against the drawn color. Its `retoken` selftest is the sabotage. The
 baseline was **850 mismatched ranges** under dark-r700.
 
 ### Kinds and roles (the minimum)
@@ -12001,8 +12001,8 @@ Five new `Token_Kind`s: `Operator`, `Important`, `Property` (→ `Syn_Json_Key`)
 `Syn_Important`. They are set only in the two Obsidian themes, and `theme_extended(t)` is what
 tells those themes apart.
 
-The other Prism colours already had a role. Prism needs ten colours in all: the three new roles
-plus the existing ones. Adding fewer would have merged two Prism colours into one; adding more
+The other Prism colors already had a role. Prism needs ten colors in all: the three new roles
+plus the existing ones. Adding fewer would have merged two Prism colors into one; adding more
 would have created roles no theme sets.
 
 Every token also carries `legacy`, the kind the pre-6du lexer gave those bytes:
@@ -12010,7 +12010,7 @@ Every token also carries `legacy`, the kind the pre-6du lexer gave those bytes:
   under an extended one.
 - An `Unstyled` token is plain under extended themes and keeps its old kind under legacy ones.
 
-When a pre-6du token is split for colour, its pieces carry `TOKEN_PIECE` in the role byte
+When a pre-6du token is split for color, its pieces carry `TOKEN_PIECE` in the role byte
 (`#include` becomes `#` + `include`; an overlay can also cut a string at an interpolation). Only
 `.Lang` tokens otherwise use that byte.
 
@@ -12106,13 +12106,13 @@ These need a parser:
   `feat/obsidian-parity-2` is editing.
 - **Bold for `important` and `bold` tokens in fences.** Prism draws them bold; the preview draws a
   fence run in one weight.
-- **Rust `#[...]` attributes.** Prism colours the whole attribute as one attr-name.
+- **Rust `#[...]` attributes.** Prism colors the whole attribute as one attr-name.
 - **The YAML sequence `-`.**
-- **A nested fence inside ` ```md`**, coloured by its own language.
+- **A nested fence inside ` ```md`**, colored by its own language.
 - **A per-theme alternate role in `.lang`.** Python's `print`/`len`/`self`/decorator need it, and
   so do diff's headers and coords.
 - **```ps1 and ```c++ (class B, a decision for Wyatt).** Prism has no such alias, so Obsidian
-  draws them plain. Newtpad colours them.
+  draws them plain. Newtpad colors them.
 
 **Performance.** Measured on the debug build, base → new:
 - langperftest Python 60-row: 28.3 → 29.0 µs.
@@ -12142,7 +12142,7 @@ classed B/C with a one-line reason. 19 new fixtures carry the measurement
   `![[x.png]]`, `|300` and `|300x200`, are a block at the image's natural size, capped to the
   column, with Obsidian's 6 px baseline gap under it (a 120x80 image's p is 86 high). Paths
   resolve beside the document. `![[x]]` is a sibling lookup. Missing, undecodable, oversized
-  and remote images show a centred muted notice (37 px at 14 px, as Obsidian's
+  and remote images show a centered muted notice (37 px at 14 px, as Obsidian's
   `mod-empty`). **Nothing is ever fetched**: a remote URL is never queued.
 - **Note embeds (P2).** `![[note]]` is a box with a 2 px accent bar and the note's name, which
   Ctrl+click opens through the same `md_wiki_hit` a `[[link]]` uses. There is no
@@ -12152,8 +12152,8 @@ classed B/C with a one-line reason. 19 new fixtures carry the measurement
 - **Autolinks and the external-link icon.** The icon is measured into the run (the span's
   `pad_r`), so it wraps with the link and is part of its hit rect.
 - **Inline box padding.** `Shape_Span.pad_l`/`pad_r` replace drawing code and kbd chips
-  over their neighbours. The shaper's wrap test includes the trailing pad.
-- **Math and mermaid (P10)** are labelled source blocks on the code surface. The dump emits
+  over their neighbors. The shaper's wrap test includes the trailing pad.
+- **Math and mermaid (P10)** are labeled source blocks on the code surface. The dump emits
   them as Obsidian's `div.math-block` / `div.mermaid`, so what follows still pairs.
 - The four SHOULD-FIX items from the v0.106 whole-Obsidian review, as their own commits:
   - A task toggle refuses a guessed fence state.
@@ -12378,16 +12378,16 @@ Spec: `docs/superpowers/specs/2026-12-09-filter-context-lines-design.md`, tasks 
 *"I want to be able to right-click and inspect the surrounding lines without losing the ctrl+L
 page."* Decided: ONE global switch at ±3 (no radius stepping, no per-row expand); Alt+X in the find
 bar and list, "Show Context Lines" in the palette, and a checkable row in the filter view's menu;
-context rows in `Text_Muted` with no syntax or rule colour; a copy across a gap puts `--` on its own
+context rows in `Text_Muted` with no syntax or rule color; a copy across a gap puts `--` on its own
 line; a gap is never selectable; the toggle keeps the clicked (or caret, or top) row on the same
 screen row; the switch survives a query change, growth, Enter-and-Ctrl+L and a reload.
 
 ### The model
 
-Rows are arithmetic over the match list, never materialised. `Filter_Ctx` holds `base[i]`, the
+Rows are arithmetic over the match list, never materialized. `Filter_Ctx` holds `base[i]`, the
 first row of match i's group (a prefix sum), plus the last match's `tail_after` and a 256-entry
 cache of context line starts. Match i's group is `[Gap] before… Match after…`; `before`/`after`
-are clipped by the neighbours (`after = min(N, L[i+1]-1-L[i])`), and a gap exists iff the groups do
+are clipped by the neighbors (`after = min(N, L[i+1]-1-L[i])`), and a gap exists iff the groups do
 not touch. `filter_row_at` is a binary search on `base`; `filter_row_of` is a binary search on the
 matches, then a short walk. Line starts come from bounded walks (`FILTER_CTX_SCAN_CAP`, 64 KB):
 a line the walk cannot cross is an honest `.Unread` gap row ("-- line too long to show --"), never a
@@ -12421,16 +12421,16 @@ build. Live: the appended match merged into the bottom group and the selection s
 
 ### Sabotages (each restored)
 
-`>`→`>=` in the gap test (221 random cases differ), no neighbour clip (duplicate lines), the Unread
+`>`→`>=` in the gap test (221 random cases differ), no neighbor clip (duplicate lines), the Unread
 step without its `'\n'` check, `doc_selection_rects` without the Gap skip (3 rects, one at the gap),
 `visible_next` reading a Gap's bytes (8 FAILs: the next line drawn twice), the caret-row Gap skip
 (the caret sticks), the anchor not set (8 FAILs), the label panned with `H_SCROLL`, context rows in
-the primary colour, the lexer run on context rows, and `menu_run_pick` without its pressed-row hunk.
+the primary color, the lexer run on context rows, and `menu_run_pick` without its pressed-row hunk.
 
 ### What the batch got wrong
 
 - `filterctxtest`'s first pixel check compared two black images: the mode never set `g_theme`, so
-  every colour was zero and the panned-label sabotage passed. It now sets the theme and asserts both
+  every color was zero and the panned-label sabotage passed. It now sets the theme and asserts both
   images have ink.
 - The X5 commit skipped match highlights on Context rows; spec §4 keeps a multi-line match's tail
   highlighted there. Reverted in the X6 commit.
@@ -12470,10 +12470,10 @@ lines without scrolling sideways or getting a word-wrapped smear. The view mode 
 word wrap: none / Word Wrap (Alt+Z) / Field Wrap (**Ctrl+Alt+Z**, D4). The owner's decisions:
 
 - **D1:** the header row holds stamp, ids and exe, and the level gets its own row.
-- **D5:** key=value colouring applies only when the type IS Angle-Field Log.
+- **D5:** key=value coloring applies only when the type IS Angle-Field Log.
 - **D2, D3, D6, D7, D8** stand as the spec recommends:
   - D2: a definition's split is borrowed while the type stays Log.
-  - D3: field roles beat `rules.txt` on the fields they colour; rules keep the message.
+  - D3: field roles beat `rules.txt` on the fields they color; rules keep the message.
   - D6: the status label goes in the existing view-name slot.
   - D7: a sniffed type is never remembered.
   - D8: indent is 4, plus 2 inside a field.
@@ -12486,7 +12486,7 @@ caret, Up/Down, selection rects, copy, the gutter, `doc_max_top`, the scrollbar,
 `filter_line_rows`, and tail-follow.
 
 `row_hang_cells` is the one hang producer: the header row has none, field rows get `indent`, and
-continuations inside a field get `indent + 2`. Breaks are honoured only on a true line start
+continuations inside a field get `indent + 2`. Breaks are honored only on a true line start
 ("the byte before `ls` is a newline", Shape A). A row start deep inside a long line costs one
 predicate byte and never a split. The split reads at most `FIELD_LINE_CAP + 1` bytes
 (`FIELD_LINE_CAP == WRAP_START_CAP`, 8192). Longer lines word-wrap as before.
@@ -12500,7 +12500,7 @@ revision, source gen). `field_split_fills`/`field_split_bytes` count the misses 
 [fields]
 pattern = '^(<[^>]*>),(<[^>]*>),...\s*'   # must start with ^; case-sensitive; one flat group per field
 names   = ["time", "ids", ...]            # one per group; [a-z0-9_-], <= 16 bytes, unique
-roles   = ["Text_Muted", "", "@level"]    # optional; a role name, "" (uncoloured) or "@level" ([levels])
+roles   = ["Text_Muted", "", "@level"]    # optional; a role name, "" (uncolored) or "@level" ([levels])
 header  = "exe"                           # last field on the first row; default the first field
 indent  = 4                               # 2..8
 ```
@@ -12542,11 +12542,11 @@ The **automatic fallback** (`fields_auto_detect`):
 mixed file), the status reads `Field Wrap - no fields found (Ctrl+Alt+Z)` and the rows word-wrap,
 so the user learns the mode is on and why nothing broke.
 
-### Colour (D3, D5)
+### Color (D3, D5)
 
 `doc_row_field_spans` puts each field's role span into the lexer's slot of the merge. It drops
-lexer spans that intersect a coloured field, so the rules still colour the message and any
-uncoloured fields. Context rows in the filter view take no field spans, like everything else
+lexer spans that intersect a colored field, so the rules still color the message and any
+uncolored fields. Context rows in the filter view take no field spans, like everything else
 there. With field wrap off, no field spans are produced.
 
 ### The toggle and its memory
@@ -12572,7 +12572,7 @@ there. With field wrap off, no field spans are produced.
 - `fieldseamtest`, `fieldnavtest` (F1): drawn == clickable == caret at boundary widths, and
   Up/Down/Home/End/copy.
 - `fieldsourcetest`: resolution, the fallback corpus, re-resolve.
-- `fieldcolourtest`: spans, merge, D3/D5, real pixels.
+- `fieldcolortest`: spans, merge, D3/D5, real pixels.
 - `fieldfiltertest`: the filter view, context rows, the toggle, refusals, and a source guard over
   the main/menu/drive/block hunks.
 - `fieldmemtest`: settings, session, `Doc_View`.
@@ -12594,7 +12594,7 @@ view, where the bottom is `(filter_top, filter_top_off)`), `langtest`, `keytest`
   that changes the type.
 - F4: lexer spans kept inside fields, spans with field wrap off.
 - F5: `filter_line_rows` without field breaks, spans on Context rows, no block guard, no radio
-  behaviour.
+  behavior.
 - F6: learning or applying on Sniffed, the session writing 1.
 - F7: `FIELD_SPLIT_STEPS` 1<<30 (`81266 us`), no cache (`130 fills, 1 lines`), no Shape A
   predicate (`reads 8193 bytes`), no read cap (`65538 bytes, 1 fills`).
@@ -12608,7 +12608,7 @@ view, where the bottom is `(filter_top, filter_top_off)`), `langtest`, `keytest`
 
 ### What this batch got wrong (and fixed)
 
-- `fieldcolourtest`'s first colour checks compared zeros: the headless `g_theme` was unset, the
+- `fieldcolortest`'s first color checks compared zeros: the headless `g_theme` was unset, the
   same trap as §6dx. It now sets `theme_dark()` and asserts the fixture's roles really differ.
 - An inline `Pat_Prog` grew every `Lang_Def` by ~8 KB. It is now a heap pointer allocated only
   for `[fields]`. (The `[32]Lang_Def` stack warning predates the branch: 951,808 bytes on main,
@@ -12648,7 +12648,7 @@ view, where the bottom is `(filter_top, filter_top_off)`), `langtest`, `keytest`
   main; likely pre-existing.
 - **The field-wrap view name is not in the driver state.** It rides in the mode slot, not a
   `status.cells` entry; the walk verified it from screenshots.
-- **Not shipped:** key=value colouring on a borrowed split, and field-aware Home/End.
+- **Not shipped:** key=value coloring on a borrowed split, and field-aware Home/End.
 
 
 ## 6dz. Copying out of preview blocks, the properties panel, and the filter's bottom row (2026-12-10, v0.112.0, branch `fix/preview-copy-and-properties`)
@@ -12888,7 +12888,7 @@ is quoted). `docs/audits/2026-12-09/14-verification.md` has a "Fix status" table
   substitution window in `find_subst_one` is the same line.
 - **Test.** New `regexlinetest`; findtest and tailfollowtest expectations moved to line semantics.
   Sabotage: `FAIL ^ERROR matches the two lines that start with it (0+5; want 0+5 15+5)`.
-- **Changed behaviour.** A regex that spans lines (`o\nb`) now finds nothing. A multi-line opt-in is a
+- **Changed behavior.** A regex that spans lines (`o\nb`) now finds nothing. A multi-line opt-in is a
   decision for Wyatt. Regex over 64 MB in debug: ~1085 ms before, ~1220 ms after.
 - **Owed.** A line longer than SEARCH_BLOCK + slack is still split, so `^`/`$` can be wrong there.
 
@@ -12897,7 +12897,7 @@ is quoted). `docs/audits/2026-12-09/14-verification.md` has a "Fix status" table
 - **CSS.** `:not(:last-child)` got a space after the colon. Colons inside parens, `url(` and `#{}` are
   now copied as written, and a tokenizer backstop (`css_same`) refuses with `.Changes_Meaning`.
 - **XML.** `<?php "a>b" ?>` and a DOCTYPE internal subset were cut; empty elements were expanded.
-  PIs end at `?>`, `<!` honours quotes and `[]`, stray top-level text is refused, and an event-stream
+  PIs end at `?>`, `<!` honors quotes and `[]`, stray top-level text is refused, and an event-stream
   backstop (`xml_same`) refuses anything else that would change.
 - **Tests.** Base tests `test_css_format_audit_inputs`, `test_xml_format_audit_inputs`, `test_css_same`,
   `test_xml_same`. Without the backstops: `got "li:not(: last-child) {...}"`, `got "<r>\n  <a>\n  </a>..."`.
@@ -13069,7 +13069,7 @@ Markdown is never sniffed) and is listed below.
 ### H3: the math section
 
 From the drive screenshot after the fix: `\$5 and \$10` render as `$5 and $10`, inline `$...$` as
-code-face spans, and the `\int`, `vmatrix` and `aligned` blocks as labelled "math" source blocks.
+code-face spans, and the `\int`, `vmatrix` and `aligned` blocks as labeled "math" source blocks.
 Two defects:
 
 1. **Fixed: a line-final `\\` lost a backslash.** The paragraph join strips a trailing `\` as a
@@ -13124,7 +13124,7 @@ are `feat/find-all-tabs`). New files: `linecmd.odin`, `wordhi.odin`, `recent.odi
   (= `SORT_MAX_BYTES`, 16 MB); a 100 MB single line costs one capped scan and a notice.
 - **Region rule:** the caret's line, or every line the selection touches, **except a selection
   ending at column 0 of a line does not take that line** (VS Code). `doc_move_lines` now follows the
-  same rule -- a behaviour change for Alt+Up/Down.
+  same rule -- a behavior change for Alt+Up/Down.
 - Terminators are positional: Duplicate copies the region's own break (or the doc's EOL on an
   unterminated last line); Delete on the last line takes the break *before* it. A file without a
   final newline keeps none; CRLF stays CRLF.
@@ -13310,14 +13310,14 @@ script, CSV, typed-then-emptied, a second paste, a named empty file.
 `find_all_running(&app)`; (2) the find bar click passes `find_scope(&app)` to `find_control_at`;
 (3) `find_all_tick(&app)` after `find_merge`, and the ensure-visible condition also runs when
 `fsel.reveal` is set on a tab switch; (4) `render_frame` computes `scope` once and hands it to the
-hover and `find_input_box`; (5) the count text and its colour come from `find_bar_count`;
+hover and `find_input_box`; (5) the count text and its color come from `find_bar_count`;
 (6) `find_controls` gets `scope`. `stalefocustest` green.
 
 
 ## 6ef. Hearth batch 1: palette, roles, Follow Windows, rect stroke, draw list (2026-12-11, v0.118.0, branch `ui/hearth-1`)
 
 Batch 1 of `docs/superpowers/specs/2026-12-11-ui-hearth-plan.md`, against `docs/ui-spec/` §1, §19.
-Colours only: no layout, no proportional chrome text, no title-row merge. Pictures:
+Colors only: no layout, no proportional chrome text, no title-row merge. Pictures:
 `docs/ui-redesign/progress/batch-1/` (`board-batch-1.png` is v0.117.0 against this build).
 
 ### 1. The draw list (`src/renderer/renderer.odin`)
@@ -13341,7 +13341,7 @@ a `render_frame CPU` median over 200 frames). `server.log`, 1280x720, debug buil
 | `--palette` | 74 | 1186 µs | 50 (22) | 1160 µs |
 | `--find ERROR` | 85 | 1459 µs | 56 (25) | 1478 µs |
 
-With the draw list alone (before any colour moved) the frame digests were IDENTICAL to v0.117.0's
+With the draw list alone (before any color moved) the frame digests were IDENTICAL to v0.117.0's
 on all four: the stream did not change, only its submission. CPU is inside run-to-run noise.
 **These are the numbers later batches
 assert ≤ against.** The spec's §19.3 budget (≤ 24 draws with a menu open) is NOT met: about 28 of
@@ -13372,7 +13372,7 @@ lists 13): `Bg_Sunk Bg_Press Segment_On Control_Border Accent_Hover Accent_Press
 Accent_Text Find_Match_Current On_Match_Current Log_Error_Row Lift Scrim`, plus **8 `Md_*` twins**
 (the spec expected five): `Md_Text Md_Bold Md_Secondary Md_Muted Md_Accent Md_Accent_Wash Md_Mark
 Md_Border` — `Text_Bright` (bold), `Find_Match_Bg` (==mark==) and `Border_Subtle` (the property
-pill) were the three reads it did not list. 56 → 77 roles. The quiet grey (S1) is ONE constant per
+pill) were the three reads it did not list. 56 → 77 roles. The quiet gray (S1) is ONE constant per
 theme, `HEARTH_QUIET_LIGHT` / `HEARTH_QUIET_DARK` (`#6F675B` / `#A09B93`).
 
 `theme_parse_hex` accepts `#rrggbbaa`; export writes the alpha when it is below 1. `Lift` and
@@ -13382,7 +13382,7 @@ clamped.
 **The derive rule** (`THEME_DERIVATIONS`, replacing `THEME_DERIVED` / `theme_derive`): a role a file
 did not set is re-derived ONLY when the file changed one of its sources (in dependency order, so a
 derived role counts as changed for the rows below it); otherwise it keeps the base's value. So a
-v0.117.0 export (it names all 56 old roles) derives every new role from its own colours and every
+v0.117.0 export (it names all 56 old roles) derives every new role from its own colors and every
 twin equals the chrome role it set — its preview is v0.117.0's — while `base dark` + `accent
 #00ff00` re-derives only the accent family and `Md_Accent`. The three constant roles
 (`On_Match_Current`, `Lift`, `Scrim`) re-derive when the file sets `bg_base`. On an Obsidian base
@@ -13398,7 +13398,7 @@ allows menu.odin one use); separators `Border_Subtle`; menu titles `Text_Seconda
 search row and the find field interior `Bg_Sunk`; text on accent chips `On_Accent`; small accent
 text (palette matches, prefixes, lit find hints, Settings "On", the history's current row)
 `Accent_Text`; the tab strip is `Bg_Panel` (frame); the caption close hover is Windows' `#C42B1C`
-with a white glyph, a constant, not `Danger`. No literal colours remain in chrome draw code except
+with a white glyph, a constant, not `Danger`. No literal colors remain in chrome draw code except
 that one, which the spec requires.
 
 ### 4. Follow Windows
@@ -13415,12 +13415,12 @@ theme line stays Dark. A driven instance never reads the registry: `--system-the
 
 ### 5. The preview freeze, proved
 
-`mdparitytest` renders a fixture with every coloured construct under Dark and Light, then again
-with all 36 roles the preview must not read scrambled to loud colours (only `Bg_Base`,
+`mdparitytest` renders a fixture with every colored construct under Dark and Light, then again
+with all 36 roles the preview must not read scrambled to loud colors (only `Bg_Base`,
 `Selection_Doc`, `Link`, `Md_*`, `Syn_*` kept): 0 bytes differ. `themetest` holds each twin and
 `Md_Done/Strike/Table_*/Link_Icon` against `tools/theme-fixtures/{dark,light}-v0117.theme` within
 half an 8-bit step. The parity harness (`NEWTPAD_OBSREF_NS=hearth1`): 0 new, 0 fixed, both configs.
-The page colour and selection change on purpose (§1.4).
+The page color and selection change on purpose (§1.4).
 
 ### 6. Tests and sabotages
 
@@ -13435,7 +13435,7 @@ contrast pairs (4.5 text, 3.0 for `Control_Border`, caret, focus ring). NEW `fol
 | stroke with the fill's smoothstep | `FAIL stroke 1 @100%: corner coverage 11.51 px^2 = quarter annulus 11.78 (within 2%)` |
 | `quote_bar = g_theme[.Accent]` | `FAIL Dark: 36 chrome roles scrambled, preview pixels identical (528 bytes differ, first at px 40,459)` (and Light) |
 | `base_col := g_theme[.Text_Primary]` | `FAIL Dark: ... (8238 bytes differ, first at px 50,245)` |
-| light quiet grey `#8F877B` | `FAIL Light Text_Muted on Bg_Base: 3.43:1 (need 4.5)` (+4 more) |
+| light quiet gray `#8F877B` | `FAIL Light Text_Muted on Bg_Base: 3.43:1 (need 4.5)` (+4 more) |
 | the derive rule never derives | `FAIL Dark v0.117.0 file: Bg_Sunk derives from its own Bg_Panel, not D's` (and the other new roles) |
 | Follow Windows re-themes an explicit choice | `FAIL explicit Dark: a system flip leaves it Dark` (and Light) |
 
@@ -13477,12 +13477,12 @@ with the face's DESIGN-METRIC advances (`advance_get` / `prop_advance`, scaled t
 (set, glyph, px). **Deviation from the spec:** no `shape_run`, so no kerning and no ligatures; it is
 the same walk the measure uses, so draw and hit test agree by construction. Segoe UI Variable's
 digits are proportional, so counts and the status bar use emulated tabular figures
-(`figures`: every digit on the widest digit's advance, centred) and pad with U+2007.
+(`figures`: every digit on the widest digit's advance, centered) and pad with U+2007.
 
 `program/chrome_text.odin` is the one producer: `chrome_size`, `chrome_text_w` (a two-generation
 width map, `CHROME_W_CAP` 1024 entries, rotated not cleared), `chrome_measure` (a
 `ui.Metrics.measure`, which every `ui` producer now calls in place of `len * cw`),
-`chrome_metrics`, `chrome_baseline(_off)` (centred on the face's cap height), `chrome_text`, and
+`chrome_metrics`, `chrome_baseline(_off)` (centered on the face's cap height), `chrome_text`, and
 `chrome_text_fit` (`Fit_Mode` `.End` / `.Middle` / `.Start`, all measured). Sizes from
 `metrics_recompute`, dp-rounded: `UI_TITLE_PX` 18, `UI_HEAD_PX` 16 semibold, `UI_QUERY_PX` 15,
 `UI_ROW_PX` 14, `UI_PX` 13, `UI_SMALL_PX` 12; `dpitest` holds all six at 96–192 dpi.
@@ -13496,7 +13496,7 @@ so a width cannot tell them apart; the test tells them apart by raster coverage 
 ### 2. Line icons
 
 `ui/icons.odin`: 22 icons (§2.6) plus four caption glyphs (min, max, restore, close) as stroke lists on a 16-unit grid;
-`text_icon_cached` / `text_icon_put` rasterise one into the glyph atlas under `Font_Set.Icon` per
+`text_icon_cached` / `text_icon_put` rasterize one into the glyph atlas under `Font_Set.Icon` per
 (id, px), CPU-side, whole-pixel quads. 22 at 16 px = **5,632 bytes** of atlas. Batch 2 places them
 only as the caption buttons (`ui_tabs.odin`, which drew a staircase of 1 px quads for the X). The
 picture is `icons-16px.png` (both themes, Text_Primary and Text_Muted rows).
@@ -13544,7 +13544,7 @@ first came out at 24 chrome runs: the caret drawn after the query text split a r
 `chrome_field_draw_marks` draws the caret and selection with the panel's rects (22). CPU is 1–5 %
 up, inside the run-to-run spread seen across two runs. Steady frame: **the width cache hits 100 %**
 (1,460 hits / 0 misses over 20 frames plain, 3,060 / 0 with the find bar), 0 rotations; atlas use
-plain 56 `.UI` glyphs, 3 icons, 70 `.Doc`; a steady frame rasterises nothing.
+plain 56 `.UI` glyphs, 3 icons, 70 `.Doc`; a steady frame rasterizes nothing.
 
 ### 6. Tests and sabotages
 
@@ -13556,7 +13556,7 @@ and any loose elision. NEW `chromefieldtest` (field carets, boundary and half-gl
 glyphs against the probe, at 4 scales; find rows 0/1; palette press/drag/insert). NEW
 `lineicontest`. `dpitest` gains sizes and the fallback; `drawcount` gains the cache and atlas lines.
 `findtest`, `fonttest`, `menutest`, `keymaptest`, `keytest`, `filterseldragtest`, `statusbartest`
-held the old behaviour or source text and were updated (the field keys exist now; Bold maps to
+held the old behavior or source text and were updated (the field keys exist now; Bold maps to
 `.UI_Semibold` in the chrome).
 
 | Sabotage | Result |
@@ -13586,7 +13586,7 @@ chrome producers that `-o:speed` copies into each caller.
 - No shaping or kerning (above). Owed if a chrome string ever needs it (Arabic, Devanagari).
 - The plan named the new tests `fieldseamtest` and `icontest`; both names were taken (the find
   bar's field seam and the app icon), hence `chromefieldtest` and `lineicontest`.
-- Six old-behaviour assertions were found by the sweep, not before it; source-text needles again.
+- Six old-behavior assertions were found by the sweep, not before it; source-text needles again.
 - The picture gate found the Settings restore-off note drawn over "more below" whenever the list
   scrolls (§6ef listed it as owed). The note now follows the version on its line.
 - The driver gains `--dpi N` (and `start(dpi=)`): this machine's monitors are all 100 %, and the
@@ -13640,7 +13640,7 @@ and a DPI change publish before any draw) copies them into `Window.caption_contr
 HTTOP while restored); then, above `titlebar_h`, the caption buttons (only inside the 40 px row,
 `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` from the platform's own width), then a published rect →
 `HTCLIENT`, else `HTCAPTION`. So the mark, the divider, the gaps between cards, the 5 px above and
-below a card and the drag area all drag the window, double-click maximise and right-click the
+below a card and the drag area all drag the window, double-click maximize and right-click the
 system menu — the OS's own handling, nothing new in the program. `ui.title_hit(L, x, y)` answers
 the same question from the layout (Caption, Title, Menu_Button, Menu_Row, Tab, Tab_Close,
 Overflow, Plus, Search, Cap_*); the seam test holds the two equal.
@@ -13671,7 +13671,7 @@ The `>_` mark slot now holds the §16a app mark (paper, two lines, an `Accent` c
 NEW `captionseamtest` (~1 s): 4 scales × 2 modes × {1,4,12,40} tabs × 13 widths, 2,509,668 pixel
 columns at three heights in the row (six in own-row mode). Per column: `window_nc_hit` equals what
 `title_hit` says; "painted as a control" (the active card's border and `+N`'s fill at rest, plus
-whatever the draw adds when each control in turn is hovered at its centre) ⇔ not `HTCAPTION`;
+whatever the draw adds when each control in turn is hovered at its center) ⇔ not `HTCAPTION`;
 the restored top edge is a resize edge; every glyph in the row is inside a control or a caption
 button and every control holds a glyph; the drag area keeps its minimum. NEW `narrowtest`
 (1600 → 360 by 8, 2 scales × 2 modes × 4/12 tabs: no overlap, the active tab shown, steps only in
@@ -13694,10 +13694,10 @@ and `menubar.commands` are gone, `titlebar.search|menu|drag` are new.
 | tab minimum 80 | `narrowtest`: `FAIL @100% Merged 04 tabs: ... 33 bad widths -- first 912: a tab is 94, below 96` |
 | `HTSYSMENU` for the mark | `FAIL @100% Merged 01 tabs: ... 624 mismatches -- first: 360 px: (12,1) WM_NCHITTEST 3, layout Caption` |
 
-**Verified by hit-test only, not by a real pointer:** that Windows drags, maximises on
-double-click, shows the system menu on right-click and shows snap layouts over maximise — all
+**Verified by hit-test only, not by a real pointer:** that Windows drags, maximizes on
+double-click, shows the system menu on right-click and shows snap layouts over maximize — all
 follow from the HT codes, which are tested; the driver refuses non-client presses by design.
-Maximised, snapped and mixed-DPI moves are the same code path (`titlebar_h` and the controls are
+Maximized, snapped and mixed-DPI moves are the same code path (`titlebar_h` and the controls are
 republished on every resize and DPI change) but were not exercised on a real monitor.
 
 Sweep (`-Parity`, `NEWTPAD_OBSREF_NS=hearth3`): 174 modes, `selftest: all ok` (no expected value
@@ -13778,7 +13778,7 @@ pointer's while it moves, else the keyboard's. Geometry in `ui.palette_panel_lay
 glyph is gone; `>`, `:` and `?` still work.
 
 **Deviations from the spec, on purpose:** Format document stays live on every text file (spec:
-JSON only); Field wrap is not greyed to "Log files only"; the app mark's radius is 3 units, not 2
+JSON only); Field wrap is not grayed to "Log files only"; the app mark's radius is 3 units, not 2
 (at 16 px 2 read as square). `gen_icon` is batch 2's (§16) and is untouched.
 
 **Tests.** New `submenutest`: rest timer, the diagonal path (crosses Change case for several 40 ms
@@ -13796,7 +13796,7 @@ separators → `FAIL File 360x240 @1.00: panel 0 row 4 hit-tests as 4`; palette 
 used (2), then the OTHER tabs (2)`.
 
 **Pictures:** `docs/ui-redesign/progress/batch-4/` (41 shots, `board-batch-4a/b/c.png`,
-`q-batch4-scrim.png`). **Still wrong / open:** the light Scrim (spec `#261E1657`) reads grey —
+`q-batch4-scrim.png`). **Still wrong / open:** the light Scrim (spec `#261E1657`) reads gray —
 `q-batch4-scrim.png` proposes `#3B2A1A33`, Wyatt to choose; the Lift is barely visible in both
 themes; at 480 px a third level covers its parent's label (the second stays readable); the
 palette list keeps its full 400 px when a pick list ends mid-row.
@@ -13820,7 +13820,7 @@ CRLF is not unusual on Windows. Below 300 px of window height the hover cells ne
 left side carries `Saved` (1.5 s, Success), the filter count ("18 of 340 lines", focuses the list),
 the selection (Accent), `Following` (a page up stops it), and on hover "340 lines · 12.4 KB".
 Zoom shows when it is not 100 % (click: back to 100 %). Markdown tabs get Write · Split · Read,
-CSV/TSV tabs Text · Table, as segmented switches. The warnings run and the centred Info notice stay
+CSV/TSV tabs Text · Table, as segmented switches. The warnings run and the centered Info notice stay
 in the room between the sides; an error still holds the whole bar until batch 7 makes it a notice.
 
 - **No jump.** `ui.footer_layout` (`src/ui/footer.odin`, unit-tested) lays the right side out from
@@ -13984,7 +13984,7 @@ plan's ~21 (the plan counted `app_note` callers too).
 
 | # | Site | Old box (buttons, default, Esc / ×) | Old answers did | Now |
 |---|---|---|---|---|
-| 1 | `request_close_tab` (Ctrl+W, close glyph, middle click, tab menu Close, Close Others per tab) — `confirm_discard` | "Save changes to {name}?" Yes / No / Cancel, default Yes, Esc / × = Cancel | Yes: save (untitled: Save As dialog first), then close; a cancelled dialog or a failed save keeps the tab. No: close (path pushed to the closed stack, text gone). Cancel: nothing | `Close_Tab` question |
+| 1 | `request_close_tab` (Ctrl+W, close glyph, middle click, tab menu Close, Close Others per tab) — `confirm_discard` | "Save changes to {name}?" Yes / No / Cancel, default Yes, Esc / × = Cancel | Yes: save (untitled: Save As dialog first), then close; a canceled dialog or a failed save keeps the tab. No: close (path pushed to the closed stack, text gone). Cancel: nothing | `Close_Tab` question |
 | 2 | `.Reload` on a dirty tab — `confirm_discard` | same box, "Save changes to {name}?" | **only No reloaded; Yes did nothing at all** (it did not save) | `Reload` question: Reload / Cancel, Cancel focused |
 | 3 | `reopen_with_encoding` on a dirty tab — `confirm_reopen` | "Reopen X as ENC? … unsaved changes will be lost." Yes / No, default No, Esc = No | Yes: re-read under ENC. No: nothing | `Reopen_Encoding`: Reopen / Cancel, Cancel focused |
 | 4 | `save_checked` CP1252 with unencodable characters — `confirm_lossy_encoding` | Yes (save as UTF-8) / No (save as CP1252 anyway) / Cancel, default Yes | as named | `Lossy_Encoding`: Save as UTF-8 / Save as Windows-1252 / Cancel, primary focused |
@@ -14106,7 +14106,7 @@ the real router; `keytest`'s "by decision" line now names the table half only.
   still match those strings; moving them to `Notice_Id` is owed with the rewording.
 - **One notice at a time** (spec §11.6), so the brief's "two stacked notices" picture shows an Error
   with one waiting (`state.notice.waiting`), not two cards.
-- The spec's semibold first sentence: drawn in Text_Primary colour only — the layout wraps with the
+- The spec's semibold first sentence: drawn in Text_Primary color only — the layout wraps with the
   regular face and semibold overran the line (§ notice.odin comment).
 - No question exists for closing the window with dirty tabs (hot exit) or for an external delete, so
   those two pictures from the brief do not exist; the "12 dirty files list scrolls" seam does not
@@ -14148,7 +14148,7 @@ Each fix is its own commit with a test that failed first; FAIL lines are from th
 thread in the worst case; the 100× stretch holds that for anything slower.
 
 **The test gaps.** `questionparity.py` now compares every tab's text (virtual clipboard) and the
-session store (`session.txt`, `closed.txt`, the backups; times and the instance dir normalised) as
+session store (`session.txt`, `closed.txt`, the backups; times and the instance dir normalized) as
 well as the tabs and the disk; adds `letters` (bare `w`, Alt+W, bare `o`, Enter and Alt+O inside the
 guard all equal the old Cancel; Alt+O and Tab+Enter after it equal the old discard), `longpath` (a
 306-byte path, both answers: saved to the file itself, nothing else written, the tab closed),
@@ -14158,9 +14158,9 @@ while Reopen was asked …`. Save_Damaged still has no driver row (a ≥16 MB fi
 pin); `questiontest` covers it, the long path included. The reviewer's four passing sabotages
 (read as: the 64-byte name, the dropped re-check, the bare `w`, the gen patch) now fail as above.
 
-**Checked, not found by the reviewer.** Resize, DPI change and minimise with a question up: the layout
+**Checked, not found by the reviewer.** Resize, DPI change and minimize with a question up: the layout
 is a function of the current size each frame; `questiontest` presses each button where drawn after
-700 × 500, 200 % at the minimum size, 1920 × 1080 at 150 %, a 0 × 0 minimise (answers nothing) and a
+700 × 500, 200 % at the minimum size, 1920 × 1080 at 150 %, a 0 × 0 minimize (answers nothing) and a
 restore — pinning `question_mouse` to the opening size fails 20 rows. Tear-off: fixed above. **IME:
 not tested.** Newtpad handles no `WM_IME_*` message; a committed string arrives as `WM_CHAR`, under the
 same guard and letter rules, so a commit cannot reach a destructive answer. Composition while a
@@ -14174,7 +14174,7 @@ Explorer double-click on such a file as the first instance would hit it. Pre-exi
 ## 6em. Hearth batch 8: the Settings sheet and the Font screen (2026-12-11, v0.125.0, branch `ui/hearth-8`)
 
 Scope as the Hearth plan gives batch 8 ("Settings sheet and Font screen (M)"), against spec §11.1–§11.3
-and §11.7, with the owner's decisions: a centred sheet over the dimmed editor, not a tab; Theme =
+and §11.7, with the owner's decisions: a centered sheet over the dimmed editor, not a tab; Theme =
 Follow Windows / Light / Dark segments plus a **More themes** select (S3 option A); Menu bar = In
 title bar / Own row; Reading font = Sans (default) / Serif, never serif on Markdown by default; no
 accent setting; the Interface font setting stays gone; the settings file keeps its values; every
@@ -14215,8 +14215,8 @@ Sabotage (os.args left as the CRT's): `FAIL a child started with "тест 文�
 - **Sections:** General (Restore session, Remember last view, Markdown / CSV default views),
   Appearance (Theme, More themes, Menu bar, Text font + Font options…, Reading font, Zoom), Editor
   (Word wrap for new tabs, Tab size, Reflow column, Line numbers, Blink the caret, Highlight the
-  current line, Links), Advanced (Theme file / Keyboard shortcuts / Colour rules Edit…, the three
-  folders, Open settings file), About (version, Check for updates with its answer, licence, logs).
+  current line, Links), Advanced (Theme file / Keyboard shortcuts / Color rules Edit…, the three
+  folders, Open settings file), About (version, Check for updates with its answer, license, logs).
   The full list with defaults and the old place of each: `docs/ui-redesign/progress/batch-8/settings.md`.
 - **File-only keys, with reasons:** `split_frac` (the divider drag), `table_header_mode` (the
   table's header menu), `md_column` (the Read view's column control), `field_wrap_types` (learned
@@ -14262,7 +14262,7 @@ DRIVE_NOT_EXPOSED's `settings.*` entry is replaced by one for a control scrolled
 ### Tests
 
 - `odin test src\ui` (65): the producer at six window sizes × five scrolls — every shown control
-  inside the body, hit at its centre, never under ×; every hidden one never hit; every row reachable
+  inside the body, hit at its center, never under ×; every hidden one never hit; every row reachable
   by scrolling; nav, close, segments, stepper cells, the scrollbar.
 - `settingstest` (store half, `test_sheet.odin`): 22 keys = 20 controls + 4 file-only; each control
   moves exactly its own key and saves it; 18 settings moved through the sheet come back unchanged
@@ -14297,7 +14297,7 @@ that covers most of the window. The token was not changed.
 ### Owed
 
 - `Tab_Kind` is now a one-value enum: removing the field and its ~120 `kind != .Text` guards is
-  cleanup (no behaviour).
+  cleanup (no behavior).
 - The select's panel is a normal menu panel: it can be wider than its box and run past the sheet's
   edge (Links); spec §11.2 does not say it must match the box.
 - Spec §11.3 shows Split and Table in bold as defaults; today's defaults (Write, Text) were kept.
@@ -14492,7 +14492,7 @@ is left that can go. Below that, only the checks above. `.rdata` is 496 KB, of w
 printable strings and 150 KB type info.
 
 **Build time:** release 21.5 s before, 14.0 s after (LLVM code generation is 98% of it, per
-`-show-timings`; the favor_size procedures are cheaper to optimise). Debug 4.9 s (LLVM 4.3 s).
+`-show-timings`; the favor_size procedures are cheaper to optimize). Debug 4.9 s (LLVM 4.3 s).
 **Test code in release:** absent: no test or drive symbol in the release map.
 
 ### C. High contrast (spec §17.2), as built
@@ -14500,12 +14500,12 @@ printable strings and 150 KB type info.
 `plat.system_high_contrast` reads `SPI_GETHIGHCONTRAST` and six `GetSysColor` values; main reads it
 at start and `theme_contrast_sync` re-reads it whenever `Window.contrast_changed` is set (any
 `WM_SETTINGCHANGE`, `WM_SYSCOLORCHANGE`). When on, `theme_resolve` returns `theme_high_contrast`
-whatever the chosen theme: every role is one of the six colours per the spec's table, Lift and
+whatever the chosen theme: every role is one of the six colors per the spec's table, Lift and
 Scrim are transparent, and `float_border` makes the border of every floating surface (menus,
 palette, find card, notice, question, the sheet) 2 px. `on_hover` gives text on a hovered row
 COLOR_HIGHLIGHTTEXT in the menus, the palette, the title row, the find card's buttons, the notice
 and the sheet's nav, close and select. A driven instance never reads the system:
-`--high-contrast` / `{"cmd":"high_contrast","on":B}` use Windows 11's Night sky colours
+`--high-contrast` / `{"cmd":"high_contrast","on":B}` use Windows 11's Night sky colors
 (`HC_NIGHT_SKY`). `hctest`: FAIL lines with the override removed from `theme_resolve`: `FAIL on:
 every theme name resolves to the high-contrast theme` and `FAIL the message: the same frame draws
 high contrast, and the flag is consumed`. Pictures: `hc-editor.png`, `hc-menu.png`,
@@ -14530,8 +14530,8 @@ high contrast, and the flag is consumed`. Pictures: `hc-editor.png`, `hc-menu.pn
 - **The rest of plan batch 9:** scrollbars on `scrollbar_layout`, `split_layout`, the column control
   restyle, editor padding 20/24, the 76-column prose measure, log error rows, the empty-tab hint
   (§15).
-- **High contrast, not finished:** selected editor text is not recoloured to HighlightText (the
-  renderer has no per-run selected-text colour); the tab close ×, the caption buttons (close should
+- **High contrast, not finished:** selected editor text is not recolored to HighlightText (the
+  renderer has no per-run selected-text color); the tab close ×, the caption buttons (close should
   use COLOR_HIGHLIGHT, not red), the footer, the find card's switch and chips, the question's
   secondary buttons and the sheet's steppers, buttons and pick list still draw normal text on a
   Highlight hover.
@@ -14558,14 +14558,14 @@ started.
 
 `hctest` checks the role table. It cannot see a draw site that passes `Text_Primary` on a hovered
 row, and that was every bug here. The new test reads PIXELS: `tools/drive/hcseamtest.py` starts
-hidden driven instances with the Night sky colours, puts the pointer on every widget the `layout`
+hidden driven instances with the Night sky colors, puts the pointer on every widget the `layout`
 command names on every surface (title row, footer, flyout, find card, band, menu, palette, the
 five Settings groups, their select panels, the Font screen, the question), and reads the widget's
 rect from the presented frame. Where the rect holds a Highlight fill, no pixel in it may be near
 WindowText. `sweep.ps1` runs it as `drive:hcseam` (about 5 minutes, 183 checks).
 
 Fixed: selected editor text (`doc.odin:7256`, the selection's range rides the span producer that
-already recoloured the current find hit, with the same guard as `doc_selection_rects`); selected
+already recolored the current find hit, with the same guard as `doc_selection_rects`); selected
 text in the chrome fields (`chrome_field_draw_text`); a hovered tab, its close slot and its dot;
 the three caption buttons, and the close button uses Highlight, not the red (`ui_tabs.odin:482`);
 the overflow button; the footer's cells and segments; the find card's four icon buttons and a
@@ -14586,7 +14586,7 @@ found)`, `FAIL title: caption.max hovered, a Highlight fill (96% of it) holds no
 found)`, `FAIL title: a hovered caption.close shows a Highlight fill at all`, `FAIL footer:
 status.cell[1] hovered ... (115 found)`, `FAIL footer-md: status.cell[4].seg[1] hovered ... (63
 found)`, `FAIL find: find.prev hovered ... (28 found)`, `FAIL filter: band.switch hovered ... (366
-found)`. With the sheet's and the question's colours put back: `FAIL sheet-0:
+found)`. With the sheet's and the question's colors put back: `FAIL sheet-0:
 settings.ctl[2].seg[1] hovered, a Highlight fill (83% of it) holds no WindowText pixel (81 found)`,
 `FAIL sheet-1: settings.ctl[4].minus hovered ... (6 found)`, `FAIL sheet-font: the selected font's
 row (a Highlight fill) holds no WindowText pixel (987 found; -1 = no such row)`, `FAIL question:
@@ -14645,7 +14645,7 @@ A press clearing the focus and Space are in the frame loop and have no headless 
 ### 3. Tooltips (spec §2.2, §4.2, §4.4, §5, §12.1)
 
 - `ui.tooltip_layout` (`src/ui/tooltip.odin`) is the one geometry producer: the box under its
-  anchor, one gap (6) below it, centred, pushed sideways to stay 8 inside the window, above the
+  anchor, one gap (6) below it, centered, pushed sideways to stay 8 inside the window, above the
   anchor when there is no room below (the footer). 24 tall, padding 0 8, radius 6, 12 px,
   `Bg_Raised` + `Border_Strong`.
 - `tooltip_target` (`src/program/tooltip.odin:100`) is the one target producer: which control
@@ -14654,7 +14654,7 @@ A press clearing the focus and Space are in the frame loop and have no headless 
 - 500 ms after the pointer comes to rest (`TOOLTIP_DELAY_MS`); the idle wait is woken for it. A
   key, a press or the wheel hides it until the pointer goes to another control. Nothing while a
   menu, the palette, the sheet or a question is up, or with a button held. It takes no input.
-- Words: a tab's full path (middle-ellipsised when the window is narrower); "Not saved. Close
+- Words: a tab's full path (middle-ellipsized when the window is narrower); "Not saved. Close
   tab" on a dirty tab's slot; "Search commands and tabs (Ctrl+P)"; "Menu (Alt)"; the find count
   when its box cut it. **Not in the spec, added:** "Close tab (Ctrl+W)" on a clean tab's slot,
   "New tab (Ctrl+N)", "N more tabs" on the overflow button, and one line per footer cell saying
@@ -14667,7 +14667,7 @@ label box: `FAIL the active tab: the anchor is the control's own rect (Tab Rect{
 nothing yet`; the box over its control: `FAIL the search button: it does not cover its control,
 and sits 6 px from it (gap -6, above false)`; a key that does not hide it: `FAIL a key or a press
 hides it`; shown under a menu: `FAIL with a menu open: none`. One real bug on the way: the box
-was the text's width rounded to NEAREST, so a label 0.4 px wider than its box was ellipsised with
+was the text's width rounded to NEAREST, so a label 0.4 px wider than its box was ellipsized with
 the whole window free (`FAIL the footer's Position cell: the window has room, so the label is not
 cut ("Go to line (Ctrl+…")`).
 
@@ -14800,7 +14800,7 @@ Item 5 (the rest of part D) is done in part. The list of what is still owed is a
   band. `split_x` is the 320 px rule; `doc_editor_right` calls it. `md_divider_rect` is the band
   under its old name.
 - `src/program/scrollbars.odin`: **`bar_at` is the one hit-test.** The press (frame loop), the
-  pointer shape and the hover colour (`bar_hover`, read by `render_frame`) ask it. It tests the
+  pointer shape and the hover color (`bar_hover`, read by `render_frame`) ask it. It tests the
   lanes the layouts were given. The paint is `bar_thumb_quad` (`Scrollbar_Thumb`; hover
   `Text_Muted`; dragged `Text_Secondary`; no track fill) and `split_line_quad` (`Border_Subtle`;
   hot `Border_Strong`).
@@ -14866,7 +14866,7 @@ Item 5 (the rest of part D) is done in part. The list of what is still owed is a
   below the chrome (56, chrome 40)`.
 - **The 76-column prose measure is NOT built.** §6cw records the owner, 2026-08-05, on a wrap cap:
   *"it should be reflective of the width"*; the 100-column cap was removed for that. The Hearth
-  spec (§8) puts a cap back, at 76 columns and centred. The brief did not name §6cw. It is the
+  spec (§8) puts a cap back, at 76 columns and centered. The brief did not name §6cw. It is the
   owner's choice: `q-batch9c-measure.png` (A is a drawing made from a narrow window's frame). If
   the answer is A, the work is in the wrap producer (`wrap_row_end` and the row's x origin).
 
@@ -14990,7 +14990,7 @@ It is still a debug-exe guard. A release exe has no modes and no guard; never gi
   its place is `top` over the last top. `Menu_Vbar` is gone; `Menu_Panel.vbar` and
   `Palette_Panel.vbar` are `ui.Scrollbar`.
 - `menu_bar_at` (`menu.odin:2814`) is the one hit-test: the press (`menu_scroll_mouse`) and the
-  hover colour (the draw) ask it. `panel_thumb_quad` (`:3004`) is the paint: §8's colours (rest,
+  hover color (the draw) ask it. `panel_thumb_quad` (`:3004`) is the paint: §8's colors (rest,
   hover `Text_Muted`, dragged `Text_Secondary`) and the 24 px least thumb (it was 15).
 - **New:** a submenu's bar can be dragged (`Menu_State.scroll_lv`). It was drawn, and only level
   0's took a press. The palette's bar is still drawn only.
@@ -15002,7 +15002,7 @@ It is still a debug-exe guard. A release exe has no modes and no guard; never gi
   list, the palette): the thumb's PIXELS are the layout's thumb; every drawn pixel and the lane to
   its last pixel are the bar's to `menu_bar_at`, and no pixel more; no row answers in the lane; a
   press on the drawn thumb, held still, moves nothing, and a drag reaches the last top; the hover
-  and dragged colours are on the same rect; nothing is drawn over the panel's bottom padding.
+  and dragged colors are on the same rect; nothing is drawn over the panel's bottom padding.
   `NEWTPAD_MENUBAR_SHOTS=<dir>` writes every frame it reads. `ui.menu_panel_bar_is_the_scrollbar_producers`.
 - FAIL lines. The thumb at the lane's left: `FAIL 480x260 @96 Bar_Menu: the thumb drawn Rect{x =
   370, y = 44, w = 8, h = 78} is the layout's thumb Rect{x = 371, y = 44, w = 8, h = 78.16667} (452
@@ -15530,7 +15530,7 @@ that the first wiring lost the press). T9's own review item N2 is the separate d
 - Web links in a page get the external-link icon: the converter writes `nwt://N` for a URL
   resource, `nwt:N` for a path, and `html_res_of` reads both.
 - Converter fixes from the six real-world pages (below): touching links are two words, a
-  `<button>`'s label does not run into its neighbours ("AcceptReject"), a quote that starts a list
+  `<button>`'s label does not run into its neighbors ("AcceptReject"), a quote that starts a list
   item goes under its number (the preview drew `7. > q` with no `7.`), and a permalink mark (`¶`,
   `#`, `§`, `🔗` as the whole label of a `#fragment` link) is dropped.
 
@@ -15766,9 +15766,9 @@ nothing shown), and the pixels either side (`HTMINBUTTON`, `HTCLOSE`).
   `DefWindowProc` never raised `SC_KEYMENU` (window.odin, `WM_SYSCHAR`). The space now opens the
   same menu under the row's left end.
 - `window_system_menu` (platform) is the one path: `GetSystemMenu`, the items enabled as Windows
-  enables them (`system_menu_enabled`: maximized greys Move, Size, Maximize; restored greys
+  enables them (`system_menu_enabled`: maximized grays Move, Size, Maximize; restored grays
   Restore), `TrackPopupMenu(TPM_RETURNCMD)`, and a pick posted back as `WM_SYSCOMMAND`, so
-  `DefWindowProc` moves, sizes, minimises, maximises or closes. It forgets a held Alt (the menu's
+  `DefWindowProc` moves, sizes, minimizes, maximizes or closes. It forgets a held Alt (the menu's
   loop eats its key-up). `plat.g_sysmenu_probe` (tests only) counts the request and keeps its point
   instead of opening the menu, and a driven window always takes that path: no test enters a modal
   menu loop or shows anything.
@@ -15836,7 +15836,7 @@ Windows' shell then does with them (the flyout, the real menu, a real pointer, a
    flyout must open under it. Pick a layout: the window must snap.
 2. **H04.** Right-click the empty part of the title row (right of the `+`, left of search), the app
    mark, and a gap between two tabs: the system menu must open at the pointer. Restored: Restore is
-   grey. Maximized: Move, Size and Maximize are grey. Pick Minimize, Maximize/Restore, Move (then
+   gray. Maximized: Move, Size and Maximize are gray. Pick Minimize, Maximize/Restore, Move (then
    the arrow keys), Size and Close: each must act. Right-click a tab: the tab's own menu, not the
    system menu. Press Alt+Space: the system menu opens at the window's top-left under the title
    row; Esc closes it, and a single Alt tap after that still opens the File menu.
@@ -15886,7 +15886,7 @@ and Windows sends the user's NTLM sign-in to that computer.
 
 ### The design
 
-- **Server identity** (`plat.server_normalise`, `src/platform/trust.odin`): lower-case ASCII;
+- **Server identity** (`plat.server_normalize`, `src/platform/trust.odin`): lower-case ASCII;
   IDN through `IdnToAscii`; `@SSL`, `@port`, `@SSL@port` stripped by a strict grammar; only
   `[a-z0-9.-_]`; no leading or trailing dot, no `..`; IPv4 in any inet_aton spelling made
   canonical `a.b.c.d` (`base.ip4_parse`), a numeric name that is not valid IPv4 refused. Shares
@@ -15916,7 +15916,7 @@ and Windows sends the user's NTLM sign-in to that computer.
 - **Pictures** (`markdown_images.odin`): an allowed server's picture is read on a SECOND worker,
   never the local one, so a dropped share cannot hold a local picture. A per-server down cache
   (60 s after a read that failed with a NETWORK error, 32 servers; a missing file is not one) and a watchdog (a network job past 10 s marks its server
-  down; queued jobs for it end with no I/O; the blocked read is not cancelled, because
+  down; queued jobs for it end with no I/O; the blocked read is not canceled, because
   `CancelSynchronousIo` could cancel the NEXT job's read by race). `![[x.png]]` in a note on a
   share goes to the door too.
 - **Links** (`links.odin`): a network target resolves BY ITS SHAPE (`Link_Target.net`), with no
@@ -16035,7 +16035,7 @@ An independent review of the branch returned REVISE. Fixed on the same branch:
 1. **HIGH: a `.` or `..` component swapped the server after the check.** `unc_server` judged
    only the first component, and `link_target_path` keeps an absolute path as written, so
    `[r](\\anything\share\..\..\attacker.example\s\x.txt)` (`anything` is dotless, so Local
-   intranet) went to `explorer.exe /select` with no question, and Explorer canonicalises it to
+   intranet) went to `explorer.exe /select` with no question, and Explorer canonicalizes it to
    `\\attacker.example\s\x.txt`. The same with `\\?\UNC\anything\..\attacker.example\s\x` and
    `smb://anything/share/../../attacker.example/s/x`. Now `path_classify` refuses a network path
    (UNC, `\\?\UNC\`, and the tail after a mapped drive's root) with any component made only of
@@ -16203,8 +16203,8 @@ Recycle Bin, never a hard delete. The running exe is moved to `%TEMP%`. Only the
 in the install folder are deleted, and the folder only when empty. An Inno Apps entry for the same
 folder is taken over (deleted) at install, so Settings > Apps lists Newtpad once.
 
-**Paid updates seam.** `update_licence_allows(date)` sits in the trust path after the signature
-check and returns true. It receives the signed release date. No licence code was written.
+**Paid updates seam.** `update_license_allows(date)` sits in the trust path after the signature
+check and returns true. It receives the signed release date. No license code was written.
 
 ### What a test build can and cannot touch
 
@@ -16865,10 +16865,10 @@ The merge sweep had one red: `updateapplytest`, "exe_replace on the running exe:
     untitled tab, an untitled tab with text, .md, .csv, .log, at 1280×720, 1920×1080 and 150 %.
     `wordhitest` gains the line-break widths (`wh_eol`), `mdseldragtest` the selection's pixels per
     block kind, `menutest` Write from the grid.
-  - Hearth batch 9 (§6eo): `hctest` — high contrast (spec §17.2) from the six system colours,
+  - Hearth batch 9 (§6eo): `hctest` — high contrast (spec §17.2) from the six system colors,
     the override over every theme name, the 2 px floating border, and WM_SETTINGCHANGE /
     WM_SYSCOLORCHANGE through a hidden window. The driver takes `--high-contrast` and
-    `{"cmd":"high_contrast","on":B}` (Night sky colours). `sheettest` now also presses every
+    `{"cmd":"high_contrast","on":B}` (Night sky colors). `sheettest` now also presses every
     Text font row (the label is what gets set), checks two scans give one order, and that the
     list is not rebuilt while the sheet is open. `realclicktest.py` now real-clicks the submenus
     (`sub-*`) and the menu button at 480 px with four tabs (`ham-*`); a right press on a footer
@@ -16880,7 +16880,7 @@ The merge sweep had one red: `updateapplytest`, "exe_replace on the running exe:
     `drive:hcseam`, about 5 minutes). `keymaptest` gains the Shift bit.
   - Hearth batch 9c (§6eq): `bartest` (the scrollbars and the Split divider, drawn against
     clickable, from the pixels of real frames), `logrowtest` (log error rows: the tint, the level
-    word's colour), `padtest` (the editor's padding; the preview pane must not move).
+    word's color), `padtest` (the editor's padding; the preview pane must not move).
     `hcseamtest.py` gains the block selection, the preview's selection, the grid's header and the
     sheet's hover; `seamtest.py` gains the column control's card (`--parts md`).
   - Process exit (§6es): `python tools\drive\exittest.py` (a closed instance is GONE: the hard
@@ -16935,7 +16935,7 @@ The merge sweep had one red: `updateapplytest`, "exe_replace on the running exe:
     drawn == clickable with gaps, copy, keys, the toggle's anchor, the muted draw off real pixels),
     `filterctxgrowtest` (append, merge, pop-and-re-append, held re-run, reload), and `filterctxperf`
     (printed, not gated)
-  - Field wrap (§6dy): `fieldseamtest`, `fieldnavtest`, `fieldsourcetest`, `fieldcolourtest`,
+  - Field wrap (§6dy): `fieldseamtest`, `fieldnavtest`, `fieldsourcetest`, `fieldcolortest`,
     `fieldfiltertest` (with a source guard over its main/menu/drive/block hunks), `fieldmemtest`
     and `fieldperftest` (gated, debug ×12; makes a 100 MB single line in memory). All
     one-argument; `fieldsourcetest`, `fieldmemtest` and `fieldperftest` need `NEWTPAD_SESSION_DIR`
@@ -17025,7 +17025,7 @@ The merge sweep had one red: `updateapplytest`, "exe_replace on the running exe:
     A fourth, `move_over_retry <path> <ms>`, is `move_over` retried back to back for up to `ms`
     (exit = the last error) — `srctest`/`pintest`'s rename-over between two slices (§6do).
   - Two are **falsifiers**, not regression tests — they measure a claim rather than guard a
-    behaviour: `menuseam` (does resolving scroll twice in one frame diverge? yes, in every case
+    behavior: `menuseam` (does resolving scroll twice in one frame diverge? yes, in every case
     where the dropdown does not fit) and `drawcount` (what does a frame actually cost? 26 rows,
     38 `text_draw`, 4 `quads_draw`).
 - **Odin** `dev-2026-07a` at `C:\Users\Wyatt\odin\dist`, on user PATH. **MSVC** from VS Community
@@ -17039,7 +17039,7 @@ The merge sweep had one red: `updateapplytest`, "exe_replace on the running exe:
   can now be executed rather than inferred. **Tear-off** is still not drivable (T6 owed), real OS
   input is still not injected (the driver posts to its own window; it never moves the pointer), and
   a driven instance stubs the clipboard, dialogs, shell and network — so anything *through* those is
-  still unverified end to end. Otherwise interactive behaviour is verified by headless modes plus
+  still unverified end to end. Otherwise interactive behavior is verified by headless modes plus
   screenshots, and every claim about what happens when you click something is an inference from
   source. A live pass by Wyatt is still worth it per feature. Two fixes
   currently rest on reasoning rather than an executed test: non-BMP input (`WM_CHAR` surrogate

@@ -61,7 +61,7 @@ The spec's own values are deliberately quiet. `md_code_bg` is **eight units** of
 | **C5** | `Open Themes Folder` stays, though the mockup omits it. |
 | **C6** | Regex keeps `Alt+R` (all three find toggles are Alt, matching VS Code); only the label shortened. |
 | **C7** | **The markdown preview is measured against OBSIDIAN, and Obsidian wins where it and §9 conflict.** Wyatt, 2026-08-06, after comparing them: *"it deviates a lot compared to Obsidian's markdown previewer. it look horrendous compared to it. It definitely needs to be redone before the release."* This is the first exception that overrules a whole section's design rather than one row of it, and **§9.3's serif body is explicitly in scope** — the register records that serif as something we got right, and it is now something to re-judge rather than defend. **Executed v0.91.0** (HANDOFF §6de) — the serif went, and what replaced it is Segoe UI, which is the face Obsidian resolves to on Windows. |
-| **C8** | **UI spec §17's motion table gives `scroll` a budget of 0ms, and that stands.** Wyatt asked for eased scrolling (2026-09-03); the devil's advocate found it contradicts that row *and* `main.odin:415`'s "the caret blink is the ONE timer in this app". The complaint was quantisation, not the absence of animation, and pixels fix that at 0ms — so easing is **deferred, not refused**, and buying it means amending §17 in writing and building §11's Reduce motion setting first. Revisit only if the pixel sync still reads as blocky. |
+| **C8** | **UI spec §17's motion table gives `scroll` a budget of 0ms, and that stands.** Wyatt asked for eased scrolling (2026-09-03); the devil's advocate found it contradicts that row *and* `main.odin:415`'s "the caret blink is the ONE timer in this app". The complaint was quantization, not the absence of animation, and pixels fix that at 0ms — so easing is **deferred, not refused**, and buying it means amending §17 in writing and building §11's Reduce motion setting first. Revisit only if the pixel sync still reads as blocky. |
 | **C9** | **§9.4's "scroll sync by block, not by line" is overruled in its EFFECT and kept in its REASON.** The rule's stated reason — *"line-based sync drifts the moment a heading or a code fence changes height"* — is still true, so the anchor is still a block and nothing counts lines from the top of the document; the pixels are interpolated only *within* that block, where the two views describe the same bytes. Shipped v0.91.0. |
 
 **C7 also reclassifies the work.** It was deferred on 2026-08-05 as a retouch, and I costed it at "two
@@ -79,7 +79,7 @@ Two more overrules of the spec, from live use on 2026-08-05:
 
 - **The editor's 100-column wrap cap (§8) is gone.** Wrap follows the window.
 - ~~**§9.3's 72ch measure is PROSE-only.**~~ **SUPERSEDED by C7, v0.91.0.** The measure is a four-state
-  reader choice now (Full / Left / Centre / Right), defaulting to **Full** — no cap at all, which is
+  reader choice now (Full / Left / Center / Right), defaulting to **Full** — no cap at all, which is
   what Wyatt's own Obsidian does. The prose-only carve-out existed because a 72ch cap applied to a
   table made its cells wrap *more*; under Full nothing is capped, and under a chosen column everything
   inside it belongs inside it, so the exemption has nothing left to protect. See `md_content_span`.
@@ -127,7 +127,7 @@ Two more overrules of the spec, from live use on 2026-08-05:
 
 - **A test can encode a bug as intent and stay green.** The status bar's own assertion once read
   *"status_cells itself does not drop — the caller does"*, which was backwards, and passed vacuously.
-- **An assertion with slack is one something drifts into.** Four times in one session: a 1px centring
+- **An assertion with slack is one something drifts into.** Four times in one session: a 1px centering
   tolerance that admitted the defect; a gap check that reduced to `trow <= trow * 1.5`; a header-band
   probe that measured glyph ink; and "label and chord sit inside the box", which absorbed a 6px drift.
   **Three more in v0.91.0, each the exact size of the defect**: the gap table compares with ±1px while
@@ -144,7 +144,7 @@ Two more overrules of the spec, from live use on 2026-08-05:
 - **A test can pass for the wrong reason and look identical to one that passes.** Two harnesses in
   v0.91.0: `md_layout_build_for_test` hands `in_fence = false` unconditionally, so a test asking for a
   fence body got a paragraph and asserted happily about it; and `mdfencetest` never set `g_theme`, so
-  every syntax role resolved to the zero value and eight tokens counted as "one colour". The tell in
+  every syntax role resolved to the zero value and eight tokens counted as "one color". The tell in
   both cases was a CONTROL case failing — the thing already known to work.
 - **Sweep the modes the CHANGE can reach, not the list your batch wrote down.** Twice this session:
   `gutterseamtest` and `rulestest` both went red for releases. The second had been failing for **nine**.

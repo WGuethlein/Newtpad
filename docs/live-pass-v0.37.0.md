@@ -23,7 +23,7 @@ paragraph gap under it, and the blank line between real paragraphs added nothing
       paragraph break (a gap)?
 - [X] Does the text **re-flow when you resize the window**, rather than staying wrapped at the source's
       column?
-- [X] Are the paragraph gaps the right *size* — not too tight, not too airy? This is a judgement call
+- [X] Are the paragraph gaps the right *size* — not too tight, not too airy? This is a judgment call
       and the number (0.80 × font size) is easy to change if it reads wrong.
 - [X] **Is anything worse than before?** That is the question that matters most.
 	- No

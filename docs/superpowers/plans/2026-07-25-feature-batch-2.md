@@ -33,7 +33,7 @@
 ## File Structure
 
 **Modified:**
-- `src/program/commands.odin` — `.Insert_Newline` honours `doc.eol`; two new line-move commands, their table rows and bindings; view-toggle handlers learn the family default.
+- `src/program/commands.odin` — `.Insert_Newline` honors `doc.eol`; two new line-move commands, their table rows and bindings; view-toggle handlers learn the family default.
 - `src/program/doc.odin` — `doc_move_lines`; `doc_editor_right` reads the split fraction.
 - `src/program/main.odin` — drop-path consumer gains folder skipping and first-tab focus; divider hover/drag; the transient notice in the status bar.
 - `src/program/settings.odin` — four new fields, their load/save keys, and their settings-page rows.
@@ -48,7 +48,7 @@
 
 ---
 
-## Task 1: Make Enter honour the document's line ending
+## Task 1: Make Enter honor the document's line ending
 
 Found while designing Task 2, not in the original report. `commands.odin:571` is `doc_insert_rune(doc, '\n')` — a bare LF regardless of `doc.eol`. So **every Enter pressed in a CRLF file writes an LF-only line**, silently mixing line endings in the file. `doc.eol` is detected once at open and never recomputed, so the status bar keeps reporting CRLF and nothing tells the user.
 
@@ -130,7 +130,7 @@ build.bat && build\newtpad.exe some.txt edittest && build\newtpad.exe crlftest &
 
 Expected: both new cases `ok`, `crlftest` still `all ok`, unit tests pass.
 
-Then grep for other places that insert a line break with a hardcoded `'\n'` (`doc_insert_rune(doc, '\n')`, `"\n"` literals in edit paths — **not** in the renderer or the line-scanners, which correctly look for LF). Report each with a judgement: is it an edit that should honour `doc.eol`, or a scan that should not? Fix the edits; leave the scans.
+Then grep for other places that insert a line break with a hardcoded `'\n'` (`doc_insert_rune(doc, '\n')`, `"\n"` literals in edit paths — **not** in the renderer or the line-scanners, which correctly look for LF). Report each with a judgment: is it an edit that should honor `doc.eol`, or a scan that should not? Fix the edits; leave the scans.
 
 - [ ] **Step 6: Re-verify it can fail, then commit**
 
@@ -218,7 +218,7 @@ Expected: compile error (`doc_move_lines` undefined).
 In `src/program/doc.odin`, near the other line operations. Shape, not verbatim code — the terminator bookkeeping is the substance of this task and must be reasoned through, not transcribed:
 
 - Compute the moving span as **logical** lines: `lo = pt_line_start(min(anchor, cursor))`, `hi = pt_line_end(max(anchor, cursor))`. Logical, not visual, so wrap changes nothing.
-- Bail early (no edit at all, so no undo entry) when there is no neighbour. Upward that is `lo == 0`. Downward it is **not** `hi >= pt.length`: on a buffer ending with a newline, the last content line's `pt_line_end` is strictly less than `length`, so that test lets the move swap with the phantom empty final row instead of doing nothing. Test the span *including its terminator* against the buffer end — the line is last when nothing follows its own break.
+- Bail early (no edit at all, so no undo entry) when there is no neighbor. Upward that is `lo == 0`. Downward it is **not** `hi >= pt.length`: on a buffer ending with a newline, the last content line's `pt_line_end` is strictly less than `length`, so that test lets the move swap with the phantom empty final row instead of doing nothing. Test the span *including its terminator* against the buffer end — the line is last when nothing follows its own break.
 - Register the two commands in `command_mutates_doc` as well. Table view is read-only (a silent CSV corruption was fixed by making it so), and a command that edits without being listed there bypasses that guard.
 - **Terminators keep their positions; the lines swap between them.** Do *not* move each line together with its own terminator — that model has to invent a terminator whenever the piece landing first is the unterminated last line, and inventing one means writing `doc.eol` over a break the user never touched. On a `.Mixed` document that silently converts a CRLF to an LF somewhere the user did not edit.
   Under the position-preserving model the separator between the two pieces is *always the one that already separated them*, which always exists, and the terminator after the region is empty exactly when the region ends the buffer unterminated. **No synthesis, ever** — so the operation is a pure relocation of bytes and cannot alter any line ending. A `.Mixed` fixture is the test that distinguishes the two models; on a uniform LF or CRLF document they are byte-identical, which is why nothing else catches it.
@@ -267,7 +267,7 @@ Also confirm in `keytest` that `Alt+Z` still resolves to `.Toggle_Wrap` — the 
 - [ ] **Step 6: Re-verify it can fail, then commit**
 
 Two sabotages, because two different things can be wrong:
-1. Make the synthesised terminator a hardcoded `"\n"` — the three CRLF cases must fail.
+1. Make the synthesized terminator a hardcoded `"\n"` — the three CRLF cases must fail.
 2. Remove the `hi >= pt.length` bail — the "last line down is a no-op" case must fail.
 
 Restore after each and report both outputs.
@@ -400,7 +400,7 @@ Check `app_activate`'s real name and the field that holds the active index (grep
 
 - [ ] **Step 5: Write the mode**
 
-`droptest` cannot inject a drop, but the consumer is ordinary code. It creates two real temp files and a temp directory, pushes all three plus a nonexistent path through the same logic, and asserts: two tabs opened, focus on the first, the directory produced no tab, `skipped == 2`, and a notice was set. Then push one of the same paths again and assert it activates the existing tab rather than opening a second — pinning `app_open_path`'s existing behaviour rather than changing it.
+`droptest` cannot inject a drop, but the consumer is ordinary code. It creates two real temp files and a temp directory, pushes all three plus a nonexistent path through the same logic, and asserts: two tabs opened, focus on the first, the directory produced no tab, `skipped == 2`, and a notice was set. Then push one of the same paths again and assert it activates the existing tab rather than opening a second — pinning `app_open_path`'s existing behavior rather than changing it.
 
 Because this writes real files, it must use a temp directory and clean up after itself.
 

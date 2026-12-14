@@ -8,7 +8,7 @@
 ## Why
 
 Wyatt's live pass on batch 4 found every syntax-highlighted file rendering the same
-magenta in Dark — JSON, YAML, CSV and Markdown all identical. That is not a colour
+magenta in Dark — JSON, YAML, CSV and Markdown all identical. That is not a color
 choice gone wrong. Dark's nine `Syn_*` roles are literally `{1, 0, 1, 1}`
 (`theme.odin:227`): batch 3 planted pure magenta as a deliberate "missing texture"
 marker, batch 4 shipped the lexers that consume those roles, and **only Light was
@@ -21,10 +21,10 @@ the lexers render against had values. The countermeasure is in this batch: a tes
 that fails if any role in any built-in is still the placeholder.
 
 Wyatt's second request is the reason this is a batch rather than a one-line fix.
-He wants to tune the colours himself rather than round-trip through a rebuild for
+He wants to tune the colors himself rather than round-trip through a rebuild for
 every adjustment. Asked how, he chose **live-reloading a theme file** over per-role
 inputs in Settings — which is also the answer that respects CLAUDE.md principle 3
-(fight options): 34 colour pickers is exactly the chrome that signals leakage in
+(fight options): 34 color pickers is exactly the chrome that signals leakage in
 core design.
 
 ## The obstacle that shaped the design
@@ -50,7 +50,7 @@ So the batch has to supply the file before it can watch it.
 2. **Re-apply on save and on external-change reload** — not a dedicated poller. The
    theme file is an open tab, so both events already exist. No new thread, no new
    polling, no idle cost.
-3. **Dark's syntax colours mirror Light's hue families**, re-tuned for a dark
+3. **Dark's syntax colors mirror Light's hue families**, re-tuned for a dark
    background, so a role means the same thing in both themes and Light's already-
    reasoned hue choices are not thrown away.
 4. **Dropped folders keep being skipped**, but the status note becomes obvious, so it
@@ -60,7 +60,7 @@ So the batch has to supply the file before it can watch it.
 
 ### A. `theme_export` and the Edit Current Theme command
 
-Behaviour, in order:
+Behavior, in order:
 
 1. Determine the target name. On `Dark` → `Dark Custom`; on `Light` → `Light Custom`.
    On a custom theme, the target is that theme itself.
@@ -80,7 +80,7 @@ batch additionally excludes those two stems in `theme_available_names`, so a str
 `Dark.theme` cannot appear in the Settings cycle offering something that cannot work.
 
 **Comments in the format.** `#`-leading lines already survive `theme_load_file`: they
-parse as an unrecognised key and are skipped by the existing "unknown keys ignored"
+parse as an unrecognized key and are skipped by the existing "unknown keys ignored"
 contract. This batch makes that explicit rather than incidental, and tests it, because
 the exported file leans on it heavily.
 
@@ -95,7 +95,7 @@ re-resolves `g_theme` on a match.
 component, and a correct comparison fed the wrong input is the bug class this codebase
 keeps producing. `doc.path` can differ from `themes_dir()`'s path in case and in
 separator — most easily by dragging the theme file in from Explorer rather than using
-the command. The compare is therefore case-insensitive with separators normalised, and
+the command. The compare is therefore case-insensitive with separators normalized, and
 the test feeds it a deliberately differently-cased path rather than the path the
 command itself produced.
 
@@ -125,7 +125,7 @@ typo'd or duplicated key.
 The enum's own comment ("deliberately unused until batch 4 … do not delete these as
 dead code") is now false and gets corrected in the same change.
 
-### D. Dark's nine syntax colours
+### D. Dark's nine syntax colors
 
 Method, not taste. Each role keeps Light's hue family and is re-tuned for `Bg_Base`
 (`#1A1F29`), with contrast ratios computed rather than eyeballed — the standard batch 3
@@ -160,8 +160,8 @@ against the two roles being set equal or near-equal, not a claim that 0.10 is
 perceptually sufficient — only Wyatt's eye settles that, which is what the tuning loop
 is for.
 
-Every token colour targets at least 4.5:1 against `Bg_Base`, except `Syn_Comment` and
-`Syn_Punct`, which are deliberately de-emphasised and target at least 3:1 — a comment
+Every token color targets at least 4.5:1 against `Bg_Base`, except `Syn_Comment` and
+`Syn_Punct`, which are deliberately de-emphasized and target at least 3:1 — a comment
 that shouts is a worse outcome than a comment that is slightly dim.
 
 ### E. The dropped-folder note
@@ -170,15 +170,15 @@ that shouts is a worse outcome than a comment that is slightly dim.
 per CLAUDE.md, and that has not changed.
 
 Why the current note is invisible, confirmed in the code rather than guessed: the notice
-is **appended to the end of the status line** and drawn in one colour with the rest of it
-(`main.odin:1121`), and that colour is `Text_Dim` unless `warn` is set — which a notice
-does not set (`main.odin:1122`). So a dropped folder produces dim grey text at the far
+is **appended to the end of the status line** and drawn in one color with the rest of it
+(`main.odin:1121`), and that color is `Text_Dim` unless `warn` is set — which a notice
+does not set (`main.odin:1122`). So a dropped folder produces dim gray text at the far
 right of a line that already carries line/column, encoding, line-ending and line count.
 
 Two changes, both matching what the status line already does:
 
 1. `warn` includes "a notice is live", so the line goes amber for the notice's four
-   seconds. Drawing the notice separately in its own colour was rejected: it requires
+   seconds. Drawing the notice separately in its own color was rejected: it requires
    measuring the status prefix to place the notice's x, which is a new seam of exactly
    the Shape B kind (a coordinate computed in one place and consumed in another) bought
    for a four-second highlight.
@@ -212,7 +212,7 @@ the difference. Two requirements follow:
 2. **Test the fixed point.** Export → parse → export must be byte-identical on the
    second pass, and every channel must land within 1/255 of the original.
 
-This is a real, documented behavioural difference — "Dark" and "Dark Custom" are not
+This is a real, documented behavioral difference — "Dark" and "Dark Custom" are not
 bit-identical — and it is acceptable. Recording it here so a future session does not
 read it as a bug.
 
@@ -241,7 +241,7 @@ theme files, and without it they write to the real store under `%APPDATA%\Newtpa
 
 ## Out of scope
 
-- **Per-role colour inputs in Settings.** Wyatt asked about these and then chose the file
+- **Per-role color inputs in Settings.** Wyatt asked about these and then chose the file
   loop instead. CLAUDE.md principle 3.
 - **Polling a theme file that is not open as a tab.** Only matters while tuning in a
   second editor; costs a stat per second forever.

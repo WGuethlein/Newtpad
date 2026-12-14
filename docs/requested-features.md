@@ -39,7 +39,7 @@ It is registered per extension under the preview-handler shell-extension CLSID
   thing in this product that genuinely cannot work without an installer. That is the decision to take
   first, and it is Wyatt's: is the Explorer integration worth ending "no install required"?
 - **Our renderer would be running in someone else's process, in a window we do not own.** The handler
-  is handed a parent `HWND` and a rect and must draw inside it, resize with it, and honour
+  is handed a parent `HWND` and a rect and must draw inside it, resize with it, and honor
   `IPreviewHandlerVisuals` for background and font. D3D11 + DXGI flip-model in a host-supplied child
   window inside a restricted surrogate is plausible but unproven here, and `prevhost.exe` runs at
   reduced integrity — worth checking early whether device creation even succeeds there.
@@ -146,13 +146,13 @@ product's own priority — small, but present every time.
 are separate decisions with different deadlines:
 
 - **"DLC" is a packaging decision and can be made late.** Selling it separately needs a build flag, a
-  licence tier, or a second binary — none of which require the C-ABI to exist. Do not let a pricing
+  license tier, or a second binary — none of which require the C-ABI to exist. Do not let a pricing
   question dictate the architecture.
 - **"Plugin" is an architecture decision**, and with mermaid ruled out of core it is the natural home:
   a separate binary, separately licensed, loaded on demand, is exactly what an out-of-scope-for-core
   feature that someone still wants should be. **This becomes the plugin system's motivating example**,
   which is a better one than the JSON formatter because it is genuinely too big for core rather than
-  merely convenient to externalise.
+  merely convenient to externalize.
 
 **The remaining tension is timing, and it is worth naming rather than discovering later.** Plugins are
 V2, and the stated need — spec work on new projects — is now. Two honest options, and this is Wyatt's
@@ -198,7 +198,7 @@ and `erDiagram` are a later, separate decision.
 
 **The hard part is layout, not drawing.** This is the thing to be clear-eyed about before scheduling
 it: drawing is quads and glyphs, which this codebase already has from batch 17's preview shaper. The
-work is a **layered (Sugiyama/dagre-style) graph layout** — rank assignment, crossing minimisation,
+work is a **layered (Sugiyama/dagre-style) graph layout** — rank assignment, crossing minimization,
 coordinate assignment, then edge routing — and that is on the order of 1,500–2,500 lines by itself,
 independent of any parsing. A naive layout produces diagrams so ugly they are worse than the fenced
 source, so this cannot be half-done and still be worth having. **Budget it as several batches, not
@@ -292,7 +292,7 @@ than nothing. Two things it left behind, both new:
   fixture set that asserts entry-independence from several bytes of one run.**
 - **Split scroll sync over a long hard-wrapped paragraph is per BLOCK**, so the preview pins to the
   paragraph's top rather than tracking the editor's line. This is `ui-spec` §9.4 (*"scroll sync by
-  block, not by line"*) being honoured for the first time — the finer old behaviour was an artefact of
+  block, not by line"*) being honored for the first time — the finer old behavior was an artifact of
   every source line accidentally being its own block — so it is **not a regression against spec**.
   Sub-block sync is achievable and two of three pieces exist: `Md_Anchor` already carries a
   within-block pixel offset, and `lay.sh.line_boxes` already gives per-visual-line geometry. Missing is
@@ -302,7 +302,7 @@ than nothing. Two things it left behind, both new:
 
 - **Marks dimmed in the editor pane — DONE (v0.60.0, HANDOFF §6bz).** `#`, `**`/`__` and `*`/`_` now
   emit their own `.Punct` tokens, so they draw in `Syn_Punct` while the text they mark keeps its
-  colour. This is what §9.2 rows 1–2 ask the EDITOR for. Inline-code backticks and `~~strikethrough~~`
+  color. This is what §9.2 rows 1–2 ask the EDITOR for. Inline-code backticks and `~~strikethrough~~`
   are deliberately not included — §9.2 names marks only for those two rows.
 - **Concealment** — hide `#`/`**` on non-caret lines, Obsidian-style. **NOT in the UI spec**, which was
   discovered while scoping it (§6bz): §9.2's "marks hidden" is the **preview** column, and the editor
@@ -326,7 +326,7 @@ than nothing. Two things it left behind, both new:
 - ~~**Preview selection and copy** (§9.4)~~ **DONE (v0.62.0, HANDOFF §6cb)** — drag to select, Ctrl+A,
   Ctrl+C. Copy yields the rendered text in Obsidian's plain-text shape: bullets kept, table cells
   tab-separated, links as their label.
-  **Owed follow-ups, both named rather than discovered later:** Obsidian also puts a RICH-TEXT flavour
+  **Owed follow-ups, both named rather than discovered later:** Obsidian also puts a RICH-TEXT flavor
   on the clipboard (`CF_HTML`), which is why pasting into Word keeps bold and headings — that is a
   second clipboard format and a second serializer, not built. And **double-click-to-select-a-word is
   not offered**, because the second press of a cluster is already Split's click-to-sync-scroll gesture
@@ -353,7 +353,7 @@ Worth Wyatt's ruling if he wants them dimmer.
 - **A monochrome variant** for the notification area.
 
 ### §17 Themes
-- **Theme warnings** and **Follow Windows**; high contrast is blocked on the colour-token layer.
+- **Theme warnings** and **Follow Windows**; high contrast is blocked on the color-token layer.
 
 ### §18 Accessibility
 - **A UIA provider / screen-reader support.** §6aa decided this rides with the V2 UI refresh — *"the
@@ -388,7 +388,7 @@ From HANDOFF §6aa, which is the plan of record.
   Verified locally at the same time: nothing is vendored (every binary in `build/` is produced by
   `build.bat` from our own sources), and `update.odin` does one HTTPS GET for a version string with
   no `CreateProcess`, no `ShellExecute` of a downloaded file and no `MoveFileEx` self-replacement —
-  so Newtpad cannot download and run anything, which is the behaviour a dropper heuristic looks for.
+  so Newtpad cannot download and run anything, which is the behavior a dropper heuristic looks for.
 
   **One of the two reputation signals is already gone:** the exe had *no version resource at all*
   until 2026-07-31 (empty `FileVersion`, `CompanyName`, `ProductName`, `FileDescription`), now fixed.
@@ -432,7 +432,7 @@ The three that remain are the ones the "second window" wedge argues *for* rather
 
 ### The open plugin question — what a plugin IS (2026-08-04)
 
-**DECIDED 2026-08-04 by Wyatt: PARKED until after the free public beta.** Plugins are not cancelled
+**DECIDED 2026-08-04 by Wyatt: PARKED until after the free public beta.** Plugins are not canceled
 and the ambition below is not withdrawn — the *timing* is settled and nothing else is. Two reasons it
 is the right park rather than a stall: the beta produces real users, and real users name their own
 extension points (which is exactly what this entry says is missing — a use case chosen before the
@@ -448,7 +448,7 @@ feature, i don't want to limit people, i also think this leads to a healthier co
 is the wrong way forward since we aren't going to make the source code public."*
 
 **The closed-source worry is unfounded and should not drive this.** Closed source and a healthy plugin
-ecosystem are orthogonal: **Obsidian** is the near-exact analogue — closed source, commercial, a
+ecosystem are orthogonal: **Obsidian** is the near-exact analog — closed source, commercial, a
 notes/text tool, one of the largest plugin communities in software. **Sublime Text** (closed, Package
 Control) and **IDA Pro** are the same story. A community needs a stable documented extension point and
 a way to share, not the ability to read the renderer.
@@ -513,9 +513,9 @@ Also never decided, from HANDOFF §6:
   fractional advances and no grid, and `shape.odin`'s own header names `IDWriteTextAnalyzer` as the
   missing piece. Shaping there touches no locked decision.
 
-  **Colour emoji stay ruled out** — Wyatt, 2026-08-02: "don't put color emoji only the basic ones
+  **Color emoji stay ruled out** — Wyatt, 2026-08-02: "don't put color emoji only the basic ones
   supported". Monochrome outlines only; no COLR/CPAL layer compositing.
-- **Colour emoji** — needs a colour-glyph path.
+- **Color emoji** — needs a color-glyph path.
 - **A container/archive tree viewer** — parked, edges toward scope creep.
 - **Directories opening as a tab** listing contents rather than revealing in Explorer.
 
@@ -562,7 +562,7 @@ feature": *would they use Newtpad for this, or Alt-Tab to the IDE that is alread
 - **Container / archive tree viewer (JAR/ZIP/tar/.docx → tree of entries).** Was E8, parked in
   HANDOFF §6. Two reasons: it introduces Newtpad's **first side panel**, against Principle #2
   ("content owns the screen"), and browsing archives is **File Pilot's job** — the product Newtpad is
-  modelled on. Duplicating the file manager sitting next to it is not scope, it is competition with
+  modeled on. Duplicating the file manager sitting next to it is not scope, it is competition with
   your own other tool.
 - **Embedding Monaspace Neon + Argon.** Was ui-spec §2.5/§20 step 3. It needs hand-written
   `IDWriteFontFileLoader`/`IDWriteFontFileStream` vtables **and a rewrite of
@@ -600,7 +600,7 @@ to limit people, i also think this leads to a healthier community."*
   glyphs at 16px. Do not re-add without a measurement contradicting that.
 - **Arenas on VirtualAlloc with grouped lifetimes** — the CLAUDE.md row was amended twice; build an arena
   only when a measurement asks, and amend the row again when you do.
-- **Beta expiry / DRM / online checks** — honour-system, per research.
+- **Beta expiry / DRM / online checks** — honor-system, per research.
 - **Mermaid in the core exe** — **deferred on cost, and deliberately NOT filed as ruled out.** The
   first framing was "it is an IDE feature"; that test was withdrawn on review because it would equally
   have cut the markdown preview and the table view (see §1). What stands is the price: a layout engine

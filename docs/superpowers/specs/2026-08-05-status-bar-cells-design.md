@@ -49,7 +49,7 @@ Notice_Kind :: enum u8 { Info, Success, Error }
 
 | Kind | Lifetime | Drawn as |
 |---|---|---|
-| `Info` | `NOTICE_SECONDS` (4.0), unchanged | centred, `Warning` — every existing `[BRACKETED CAPS]` note |
+| `Info` | `NOTICE_SECONDS` (4.0), unchanged | centered, `Warning` — every existing `[BRACKETED CAPS]` note |
 | `Success` | **`SAVED_SECONDS` (1.5)**, per §13 | the **head cell of the right group**, in `Success` |
 | `Error` | **none — until dismissed** | **the whole bar**, in `Danger`, cells suppressed |
 
@@ -58,7 +58,7 @@ which is the point of the rule: §13 names the modal it is replacing.
 
 **Only the save failure converts in this batch.** The other `[BRACKETED CAPS]` notes stay `Info` —
 a sticky red bar for `[NO MATCHES TO REPLACE]` would be worse than what ships. The mechanism is there
-for the rest; converting them is owed work, one judgement per message.
+for the rest; converting them is owed work, one judgment per message.
 
 **`Saved` drops last of all**, ahead even of the language, which §5 makes the longest-lived cell. §5
 never ranked it because it did not exist. The reasoning: it is transient and self-clearing, so keeping
@@ -74,7 +74,7 @@ padding, so the box and the divider both derive from one metric.
 **One producer for the whole bar,** left group and right group together, because the divider rule
 ("every cell except the bar's first") spans both and the drop rule needs the left group's true width.
 The draw, the hit-test, the hover and the cursor all consume that one list — CLAUDE.md's one-layout
-rule, which the right group already honoured and the left group could not, being a single text run.
+rule, which the right group already honored and the left group could not, being a single text run.
 
 The drop stays where §6cq put it: **decide survival first, place second**, so the right group stays
 flush and a dropped cell leaves no hole.

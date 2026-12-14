@@ -101,7 +101,7 @@ doc_view_caret     :: proc(doc: ^Document) -> (off: int, show: bool) // filter c
 
 - **Caret.** `doc_draw`'s caret block (`doc.odin:5559`) tests `doc_view_caret(doc)` instead of `doc.cursor`. That fixes the hidden-caret leak, and it gives the same 2px caret, the same `caret_on` blink phase (`Render_Ctx.caret_on`, `main.odin:1830`) and the same `col_x`/`rhs`/`ind_x` origin as the glyphs (§8 metrics). The filter caret is shown only with list focus.
 - **Selection.** `doc_selection_rects` reads `doc_view_sel_range`. `main.odin:2540`'s `!doc.filter` gate becomes `!doc.filter || filter_list_owns(doc)`, so the selection draws in the filter view. Use `!doc_filtering` for the unfiltered fallback state, so a document selection shows there too.
-- **Hit-test.** Press, drag and shift-click all use `doc_pos_at` unchanged. It already walks the filter rows, honours `H_SCROLL` and the hanging indent, and clamps below the last row to the last row's end, which is the editor's convention for a click on empty space.
+- **Hit-test.** Press, drag and shift-click all use `doc_pos_at` unchanged. It already walks the filter rows, honors `H_SCROLL` and the hanging indent, and clamps below the last row to the last row's end, which is the editor's convention for a click on empty space.
 - `doc_filter_line_at` stays for the gutter, row-only.
 - **Horizontal scroll (09-09, non-wrap half).**
   - Remove the `doc.filter` exclusions at `doc.odin:259`, `:4929`, `:4956`, `:5054` and `main.odin:1890`.
@@ -237,7 +237,7 @@ The future right-click reads `mouse_right_pressed` beside `main.odin:919`/`:945`
   - 09-15: draw `find_match_rects` in the filter view too. Replace its `doc.top` pre-skip (`find.odin:1760`) with a binary search for the first match at or after `filter_row_at(filter_top).line_start`.
 - **Bookmarks.** `doc_bookmark_rects` already works on filter rows (`doc.odin:4802-4805`). The bookmark-toggle command gets a filter arm that acts on the caret's line. Bookmark *navigation* in the filter view is out of scope.
 - **Links.** Remove the `!doc.filter` gates at `main.odin:1215`, `:1248`, `:2564`. `links_layout` walks the same rows, and the Ctrl+click block (`:1248`) already runs before the filter press block (`:1278`), so precedence is right. 09-14 (`LINK_SCAN_CAP` straddle) is inherited, not fixed.
-- **Rules colouring** is unchanged. It is drawn per row by `doc_draw` (`:5536-5539`), over the selection rects, as in the editor.
+- **Rules coloring** is unchanged. It is drawn per row by `doc_draw` (`:5536-5539`), over the selection rects, as in the editor.
 - **Split and Preview.**
   - The filter view exists wherever the text pass draws: the plain view and Split's editor half.
   - In the grid and full Preview, `filter_list_owns` is false (`doc_read_only_view`), so the model is inert.
@@ -364,7 +364,7 @@ It replaces `main.odin:1278-1282`:
 - A restore while still searching resolves once published. This needs a fixture larger than `SEARCH_SYNC_MAX` so the worker path runs; the "fixture below the threshold" trap is in development-loop §1.
 - Esc, then Ctrl+L, restores through `.Filter_Open`.
 
-**`findtest`:** its existing "a single click jumps" assertions must be **intentionally** rewritten: a single click places the caret, a double-click jumps. The rewrite must be reviewed as a behaviour change, not a test fix.
+**`findtest`:** its existing "a single click jumps" assertions must be **intentionally** rewritten: a single click places the caret, a double-click jumps. The rewrite must be reviewed as a behavior change, not a test fix.
 
 ## 10. Tasks, in dependency order
 
@@ -396,7 +396,7 @@ It replaces `main.odin:1278-1282`:
 - Both add `Command_Id` rows (`commands.odin:29+`, `command_table :224+`, bindings `:426-532`). Land them in sequence.
 - Both edit the `Document` struct and `test_modes.odin`.
 - Both edit `doc_draw` (Spec 1 at `:5345`; Spec 2 at the caret `:5559` and the gutter `:5455`).
-- Spec 1's lexer source change automatically drives the filter rows' colouring through `doc_lex_state_at` (`doc.odin:5495`).
+- Spec 1's lexer source change automatically drives the filter rows' coloring through `doc_lex_state_at` (`doc.odin:5495`).
 - Spec 1's palette Pick mode and Spec 2's `Ctx` change are independent.
 
 ## 12. Risks and open decisions (recommendation first)

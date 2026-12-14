@@ -139,7 +139,7 @@ one wrong.
 |---|---|---|
 | **Markdown preview / split** (`Ctrl+M`) | Real proportional body type, headings, tables, task lists, fenced code **syntax-highlighted by language tag**, Ctrl+clickable links. Split has a draggable divider and double-click-to-sync-scroll. | Only `[a](b)` links — no autolinks or reference links. A table wider than the pane is clipped. Lists do not nest visually beyond their indent. |
 | **CSV/TSV as a real grid** (`Ctrl+T`) | Sticky header, auto-detected delimiter, **editable cells**, **click-to-sort up to two columns as a view that never rewrites the file**, **Excel-style filter-by-column-value with type-to-search**, numeric/date right-align, malformed rows marked not hidden. Only visible rows are parsed, so a multi-GB CSV scrolls like any other file. | A quoted field spanning a newline is not handled. Sorting is not persisted across a session. Sort/filter refuse past 100,000 data rows, and say why. |
-| **Word wrap** (`Alt+Z`) | Wrapped lines keep their indent plus two columns, so a wrapped stack trace still reads as one block. Capped at 100 columns so a maximised 1440p display does not give 200-character lines. | — |
+| **Word wrap** (`Alt+Z`) | Wrapped lines keep their indent plus two columns, so a wrapped stack trace still reads as one block. Capped at 100 columns so a maximized 1440p display does not give 200-character lines. | — |
 | **Zoom** | 14 steps, 50–400%, and it scales the **document only** — chrome keeps its size, so zooming in never makes the menus unreadable. | — |
 
 The sort-is-a-view property is the strongest single sentence available about the grid: *"sorting a
@@ -170,9 +170,9 @@ that would only get comments right. For a product sold to developers this is the
 objection in a launch thread — better to name it as a deliberate choice with a date attached than to
 be caught.
 
-**Colour rules** (`rules.txt`) are a genuinely differentiated feature: `pattern = Role_Name` per line,
+**Color rules** (`rules.txt`) are a genuinely differentiated feature: `pattern = Role_Name` per line,
 naming a *theme role* rather than an RGB value, so the same file reads correctly in Dark and Light and
-re-colours instantly on a theme switch. Saving the file applies it on the next frame.
+re-colors instantly on a theme switch. Saving the file applies it on the next frame.
 
 ### Links and paths — the underrated one
 
@@ -197,7 +197,7 @@ fails the same way, including relative ones.
   verified by `emojitest` at v0.66.0, which measures `A<emoji>B` as 4 cells and puts the caret on the
   far side of the surrogate pair rather than inside it.
 - **Limit:** no complex-script shaping — Arabic contextual forms, RTL and Indic reordering cannot work
-  on a fixed cell grid, which is a locked architectural decision, not a to-do. No colour emoji (that
+  on a fixed cell grid, which is a locked architectural decision, not a to-do. No color emoji (that
   one was a deliberate choice, not a gap).
 
 ### The keyboard and the interface
@@ -271,7 +271,7 @@ Keep this section current. Anything here that gets written into copy is a lie wi
 | "Installer" | `installer/newtpad.iss` exists but **has never been compiled or run** | `../features.md` "Opening files" |
 | "Python highlighting" | `.py` has no lexer | `../features.md` "Syntax highlighting" |
 | "Handles any language" | No complex-script shaping; RTL/Indic are architecturally out | `../requested-features.md` §4 |
-| "Colour emoji" | Deliberately monochrome | as above |
+| "Color emoji" | Deliberately monochrome | as above |
 | "Works over the network" | Non-local paths are never resolved, and mapping is local-drive-only | `../features.md` "Links and paths" |
 | "Idles at zero CPU" | The app redraws at vsync when idle — no `WaitMessage` | HANDOFF §5 debt register |
 

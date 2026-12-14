@@ -105,7 +105,7 @@ extent. It returns both:
 Delete the special case at `:1873`. Route the caret, the selection quads, `wrap_row_end`, the
 click hit-test, and `line_cell_col` through `vis_end`.
 
-**Approved behaviour change (Wyatt, 2026-07-24): CRLF becomes atomic for the caret.** The caret can
+**Approved behavior change (Wyatt, 2026-07-24): CRLF becomes atomic for the caret.** The caret can
 never sit between CR and LF. `End` lands before the `'\r'`; Left-arrow from a line start crosses
 both bytes in one step; shift-selection to end of line selects to `vis_end`. This is visible on
 every Windows file, which is why it was raised explicitly rather than assumed.
@@ -155,8 +155,8 @@ separator row is skipped entirely (`markdown.odin:275`) so no header rule is dra
 **Fix.** Replace the streaming per-row draw with two passes over a contiguous table block:
 
 1. **Measure** — walk the block, split each row into cells, take the per-column maximum cell width.
-2. **Draw** — draw every row at fixed column x positions; honour the separator row's alignment
-   markers (`:--` left, `:-:` centre, `--:` right); draw a real header rule where the separator row
+2. **Draw** — draw every row at fixed column x positions; honor the separator row's alignment
+   markers (`:--` left, `:-:` center, `--:` right); draw a real header rule where the separator row
    was; clip to `x1`.
 
 Empty cells are preserved: split on `|` after stripping at most one leading and one trailing
@@ -217,7 +217,7 @@ Wyatt's `"blender-mcp"` walk: rightward stops differ from leftward stops for the
 **Fix.** Replace the two-class `is_word` with three classes — word / punctuation / whitespace — and
 stop at every class transition, with both directions landing on token **starts**. A line break is
 whitespace, so a walk crosses it to the next token rather than stopping on it — matching the
-previous behaviour and other editors. `"blender-mcp"` then yields the same stops in both directions:
+previous behavior and other editors. `"blender-mcp"` then yields the same stops in both directions:
 `| " | blender | - | mcp | " |`.
 
 `doc_delete_word_back` (Ctrl+Backspace) shares `word_left_of` and inherits the new classifier;

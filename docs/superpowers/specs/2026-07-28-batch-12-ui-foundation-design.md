@@ -7,7 +7,7 @@ reference with the same content rendered).
 That document states its own status plainly and it governs how this batch reads it:
 
 > This is a target state, not an audit of the codebase. It was written from screenshots,
-> `Light Custom.theme`, and the colour-rules file — nothing else. **If the code and this document
+> `Light Custom.theme`, and the color-rules file — nothing else. **If the code and this document
 > conflict on a fact, the code wins.** If they conflict on a value, this document is the intended
 > value.
 
@@ -46,7 +46,7 @@ that document as a defect:
 **Two findings changed this batch's content:**
 
 - **`scrollbar_thumb` goes back in.** It was dropped from the recommended set, then restored on
-  evidence: `theme.odin:63` already records the split as owed — *"this role is both a text colour
+  evidence: `theme.odin:63` already records the split as owed — *"this role is both a text color
   (gutter numbers, every hint line) AND a fill (the scrollbar thumb). An author darkening it for
   gutter legibility unavoidably darkens the thumb too; Light already shows this as a heavy near-black
   bar on a pale track. Not split here … but recorded so the next batch finds both candidates
@@ -72,7 +72,7 @@ every theme file:
 | Dropped | Resolves to | Why it needs no key |
 |---|---|---|
 | `table_zebra` | derived from `Bg_Base` | An alternating row fill is a fixed delta from the surface it alternates on. A themer who changes `Bg_Base` wants the zebra to follow, not to re-pick it. |
-| `md_bold` | `Text_Bright` | The spec's own rule is *"weight does the work, colour assists."* Both its files give `md_bold` a value already used by `text_bright`. |
+| `md_bold` | `Text_Bright` | The spec's own rule is *"weight does the work, color assists."* Both its files give `md_bold` a value already used by `text_bright`. |
 | `md_list_mark` | `Accent` | Both spec files set it to exactly the accent value. A role whose only value is another role's value is an alias. |
 
 `Md_Rule` is **kept** despite looking similar, because `markdown.odin` currently draws rules with
@@ -102,7 +102,7 @@ Two rounding rules the current code gets wrong, both from §3:
 - **Hairlines are `max(1, floor(s))`, never `round`.** At 125% a rounded hairline lands at an offset
   straddling two device pixels and renders as two half-alpha lines. `sx()` rounds.
 - **Font pixel size rounds to even, then everything derives from it.** An odd line height makes
-  vertical centring inside a 30px row land on a half pixel.
+  vertical centering inside a 30px row land on a half pixel.
 
 **Verification.** A new `metricstest` asserts the struct at 100/125/150/175/200%: every field a whole
 number, hairlines exactly 1 at 100–125%, font px even at every scale, and the four alignment pairs

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give Dark real syntax colours, and give Wyatt a loop where he edits a theme file inside Newtpad, saves, and sees the colours change without a rebuild.
+**Goal:** Give Dark real syntax colors, and give Wyatt a loop where he edits a theme file inside Newtpad, saves, and sees the colors change without a rebuild.
 
 **Architecture:** One `[Color_Role]string` total array becomes the single source of truth for role↔key naming, so the file writer and the file parser cannot drift. An "Edit Current Theme" command exports the active theme to `%APPDATA%\Newtpad\themes\<name>.theme`, switches to it, and opens it as a tab. A single `theme_reapply_if_active` helper, called after a successful save and after an external-change reload, re-resolves `g_theme` when the written path is that file.
 
@@ -29,7 +29,7 @@ Spec: [`docs/superpowers/specs/2026-07-26-theme-tuning-loop-design.md`](../specs
 
 | File | Responsibility | Change |
 |---|---|---|
-| `src/program/theme.odin` | Colour model, role↔key naming, theme files, export | Modify — Dark's 9 `Syn_*` values, `theme_role_keys`, `theme_role_from_key` rewrite, `theme_key_from_role`, `theme_export`, `theme_active_file_path`, `theme_reapply_if_active`, `theme_available_names` guard |
+| `src/program/theme.odin` | Color model, role↔key naming, theme files, export | Modify — Dark's 9 `Syn_*` values, `theme_role_keys`, `theme_role_from_key` rewrite, `theme_key_from_role`, `theme_export`, `theme_active_file_path`, `theme_reapply_if_active`, `theme_available_names` guard |
 | `src/program/commands.odin` | Command table, keymap, dispatch | Modify — `Theme_Edit` command id, table entry, dispatch case, `save_checked` re-apply hook |
 | `src/program/menu.odin` | Menu bar | Modify — View menu entry |
 | `src/program/main.odin` | Frame loop, status bar, drop consumer | Modify — reload re-apply hook, `warn` includes a live notice, folder-note wording |
@@ -37,7 +37,7 @@ Spec: [`docs/superpowers/specs/2026-07-26-theme-tuning-loop-design.md`](../specs
 
 ---
 
-## Task 1: Dark's nine syntax colours
+## Task 1: Dark's nine syntax colors
 
 **Files:**
 - Modify: `src/program/theme.odin:227-235` (the nine placeholder values), `src/program/theme.odin:138-144` (the stale enum comment)
@@ -65,7 +65,7 @@ Add to `themetest` in `src/program/test_modes.odin`, immediately after the exist
 		// because the same omission is available to either one.
 		//
 		// Note this deliberately tests theme_dark()/theme_light() only, never a
-		// theme loaded from a file: `caret #ff00ff` is a legitimate colour for
+		// theme loaded from a file: `caret #ff00ff` is a legitimate color for
 		// a user to write, and the file round-trip test below uses exactly that
 		// value.
 		{
@@ -85,7 +85,7 @@ Add to `themetest` in `src/program/test_modes.odin`, immediately after the exist
 		}
 
 		// Two role pairs sit next to each other on screen and must not read as
-		// the same colour. Both are lifted from HANDOFF 6w's "what only Wyatt
+		// the same color. Both are lifted from HANDOFF 6w's "what only Wyatt
 		// can check" list, so they stop depending on someone noticing:
 		//
 		//   Syn_Comment vs Text_Muted -- the gutter line numbers are Text_Muted
@@ -141,8 +141,8 @@ In `src/program/theme.odin`, replace lines 227-235 with:
 		// (#1A1F29). Ratios are WCAG relative luminance against Bg_Base,
 		// computed rather than eyeballed -- this environment cannot render a
 		// frame, and computation is the standard theme_light already used.
-		// Every token colour clears 4.5:1 except Syn_Comment, which is
-		// deliberately de-emphasised and clears 3:1: a comment that shouts is
+		// Every token color clears 4.5:1 except Syn_Comment, which is
+		// deliberately de-emphasized and clears 3:1: a comment that shouts is
 		// a worse outcome than a comment that is slightly dim.
 		//
 		// Syn_Comment is pulled away from Text_Muted (#808CA3) on purpose --
@@ -154,7 +154,7 @@ In `src/program/theme.odin`, replace lines 227-235 with:
 		.Syn_Keyword    = {0.56, 0.66, 1.00, 1}, // #8FA8FF -- periwinkle (Light: indigo #3B5BDB), 7.4:1
 		.Syn_String     = {0.56, 0.85, 0.66, 1}, // #8FD9A8 -- soft green (Light: green #17824E), 10.1:1
 		.Syn_Number     = {0.96, 0.72, 0.48, 1}, // #F5B87A -- peach (Light: burnt orange #B5560A), 9.5:1
-		.Syn_Comment    = {0.43, 0.52, 0.47, 1}, // #6E8578 -- sage grey (Light: slate #707A88), 4.2:1
+		.Syn_Comment    = {0.43, 0.52, 0.47, 1}, // #6E8578 -- sage gray (Light: slate #707A88), 4.2:1
 		.Syn_Type       = {0.44, 0.83, 0.88, 1}, // #70D4E0 -- cyan (Light: teal #0B7285), 9.5:1
 		.Syn_Punct      = {0.60, 0.65, 0.74, 1}, // #99A6BD -- mid neutral (Light: #444B58), 6.7:1
 		.Syn_Json_Key   = {0.94, 0.63, 0.54, 1}, // #F0A18A -- salmon (Light: rust #9C4221), 8.0:1
@@ -361,7 +361,7 @@ build.bat
 set NEWTPAD_SESSION_DIR=%TEMP%\np_t2 && build\newtpad.exe themetest
 ```
 
-Expected: `ok     all 34 role keys are non-empty, unique and round-trip` and `ok     "base" is not a role key`. The pre-existing file round-trip, partial-file, unknown-role and malformed-colour cases must all still print `ok` — they exercise the same parser through a different door.
+Expected: `ok     all 34 role keys are non-empty, unique and round-trip` and `ok     "base" is not a role key`. The pre-existing file round-trip, partial-file, unknown-role and malformed-color cases must all still print `ok` — they exercise the same parser through a different door.
 
 - [ ] **Step 5: Sabotage-verify, and record the output**
 
@@ -391,11 +391,11 @@ git commit -m "Derive theme file keys from one total array over Color_Role"
   - `theme_export_target :: proc(name: string) -> string` — the theme name to export the current theme *as*: `"Dark Custom"` for `"Dark"`, `"Light Custom"` for `"Light"`, otherwise `name` unchanged. Temp-allocated or a literal.
   - `theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: string, ok: bool)` — writes `t`'s values to the file if it does not exist, never overwrites; returns the target theme name and the file path. `ok=false` only when the directory or the write fails.
 
-**Why `t` is a parameter and not a read of `g_theme`.** Headless test modes dispatch at `main.odin:50`, before `g_theme` is assigned at `main.odin:131`, so a global read would export the zero value — all-transparent-black — under every test in this file, and the round-trip test would fail for a reason that has nothing to do with the code under test. Taking the theme explicitly also removes a hidden dependency from a procedure whose entire contract is "serialise this theme".
+**Why `t` is a parameter and not a read of `g_theme`.** Headless test modes dispatch at `main.odin:50`, before `g_theme` is assigned at `main.odin:131`, so a global read would export the zero value — all-transparent-black — under every test in this file, and the round-trip test would fail for a reason that has nothing to do with the code under test. Taking the theme explicitly also removes a hidden dependency from a procedure whose entire contract is "serialize this theme".
 
 - [ ] **Step 1: Write the failing tests**
 
-Add to `themetest`, inside the existing `else` branch that has `tdir` in scope (after the malformed-colour block, before that branch closes):
+Add to `themetest`, inside the existing `else` branch that has `tdir` in scope (after the malformed-color block, before that branch closes):
 
 ```odin
 			// Export writes every role, and what it writes parses back to the
@@ -465,7 +465,7 @@ Add to `themetest`, inside the existing `else` branch that has `tdir` in scope (
 			// A '#' comment line is ignored, including one whose text contains
 			// a role name -- the exported file is full of both.
 			{
-				path := write_theme_file(tdir, "comments", "# caret #ffffff is the caret colour\n#link #ffffff\nlink #112233\n")
+				path := write_theme_file(tdir, "comments", "# caret #ffffff is the caret color\n#link #ffffff\nlink #112233\n")
 				got := theme_load_file(path, d)
 				ok := got[.Link] == [4]f32{f32(0x11) / 255, f32(0x22) / 255, f32(0x33) / 255, 1} && got[.Caret] == d[.Caret]
 				if !ok {fail = true}
@@ -571,10 +571,10 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "# Newtpad theme -- %s\n", target)
 	fmt.sbprint(&b, "#\n")
-	fmt.sbprint(&b, "# Edit a colour and save (Ctrl+S). The window updates immediately.\n")
+	fmt.sbprint(&b, "# Edit a color and save (Ctrl+S). The window updates immediately.\n")
 	fmt.sbprint(&b, "# Each line is `role #rrggbb`. Lines starting with # are comments.\n")
 	fmt.sbprint(&b, "# Delete a line to fall back to the base theme's value for that role.\n")
-	fmt.sbprint(&b, "# An unknown role or a malformed colour is skipped, never fatal.\n")
+	fmt.sbprint(&b, "# An unknown role or a malformed color is skipped, never fatal.\n")
 	fmt.sbprint(&b, "#\n")
 	fmt.sbprintf(&b, "base %s\n\n", base_name)
 
@@ -906,7 +906,7 @@ Append to `src/program/theme.odin`:
 // places: doc.path can arrive from the Save dialog, from argv, or from an
 // Explorer drop, while the theme path is constructed from themes_dir(). Those
 // can name the same file in different case and with different separators, so
-// the compare normalises both. A built-in theme has no file at all, which
+// the compare normalizes both. A built-in theme has no file at all, which
 // theme_active_file_path reports as ok=false -- without that early out, every
 // save on Dark would fall through to a string compare against nothing.
 theme_reapply_if_active :: proc(app: ^App, path: string) -> bool {
@@ -990,9 +990,9 @@ git commit -m "Re-apply the theme when its own file is saved or changes"
 - Consumes: `app_notice_active(app) -> bool` (existing, `app.odin:64`).
 - Produces: nothing other tasks depend on.
 
-**Context.** Dropping a folder already skips it deliberately (`main.odin:25`, "a folder is not a document; project trees are out of scope") and posts a note. Wyatt reported it as "folders do nothing". The reason, confirmed in the code: the notice is appended to the *end* of the status line and drawn in one colour with the rest of it (`main.odin:1121`), and that colour is `Text_Dim` unless `warn` is set — which a notice does not set (`main.odin:1122`). So it is dim grey text at the far right of a line already carrying line/column, encoding, line-ending and line count.
+**Context.** Dropping a folder already skips it deliberately (`main.odin:25`, "a folder is not a document; project trees are out of scope") and posts a note. Wyatt reported it as "folders do nothing". The reason, confirmed in the code: the notice is appended to the *end* of the status line and drawn in one color with the rest of it (`main.odin:1121`), and that color is `Text_Dim` unless `warn` is set — which a notice does not set (`main.odin:1122`). So it is dim gray text at the far right of a line already carrying line/column, encoding, line-ending and line count.
 
-Drawing the notice separately in its own colour was considered and rejected in the spec: it needs the status prefix measured to place the notice's x, which is a new seam of exactly the Shape B kind, bought for a four-second highlight.
+Drawing the notice separately in its own color was considered and rejected in the spec: it needs the status prefix measured to place the notice's x, which is a new seam of exactly the Shape B kind, bought for a four-second highlight.
 
 - [ ] **Step 1: Rewrite the existing assertion**
 
@@ -1002,7 +1002,7 @@ Drawing the notice separately in its own colour was considered and rejected in t
 
 ```odin
 		// The note has to be findable, which is a wording property as much as a
-		// colour one: it rides at the end of a status line that already carries
+		// color one: it rides at the end of a status line that already carries
 		// line/column, encoding, line ending and line count. The loud
 		// conditions on that line use a [BRACKETED CAPS] idiom ([CHANGED ON
 		// DISK ...], [GLYPH CACHE FULL ...]); this asserts the folder note

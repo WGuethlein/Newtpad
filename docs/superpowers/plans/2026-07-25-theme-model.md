@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give Newtpad a colour model and two themes, so batch 4's syntax highlighting can emit role names instead of RGB.
+**Goal:** Give Newtpad a color model and two themes, so batch 4's syntax highlighting can emit role names instead of RGB.
 
-**Architecture:** A `Color_Role` enum plus `Theme :: [Color_Role][4]f32` — a total array over the enum, so a new role cannot be added without every theme being forced to supply it. One global `g_theme`, read by array index in the per-frame path. The 107 existing colour literals collapse onto 25 roles per the spec's merge table; the check is that every role holds a colour that genuinely appeared in the pre-migration UI, so only the enumerated merges can move a pixel.
+**Architecture:** A `Color_Role` enum plus `Theme :: [Color_Role][4]f32` — a total array over the enum, so a new role cannot be added without every theme being forced to supply it. One global `g_theme`, read by array index in the per-frame path. The 107 existing color literals collapse onto 25 roles per the spec's merge table; the check is that every role holds a color that genuinely appeared in the pre-migration UI, so only the enumerated merges can move a pixel.
 
-**Tech Stack:** Odin; `src/program` only (the two literals in `src/platform` are a window-frame colour and an atlas clear value, not themeable surfaces); headless modes in `test_modes.odin`.
+**Tech Stack:** Odin; `src/program` only (the two literals in `src/platform` are a window-frame color and an atlas clear value, not themeable surfaces); headless modes in `test_modes.odin`.
 
 **Spec:** [docs/superpowers/specs/2026-07-25-theme-model-design.md](../specs/2026-07-25-theme-model-design.md)
 
@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - **Layer boundaries:** `base` → `platform` → `program`. The theme is a `program` concern; do not put it in `base` or `platform`.
-- **Fight options.** One Settings row picks a theme. **No per-role colour pickers** — that is the option-count leakage CLAUDE.md principle 3 exists to stop.
+- **Fight options.** One Settings row picks a theme. **No per-role color pickers** — that is the option-count leakage CLAUDE.md principle 3 exists to stop.
 - **Hot path:** `g_theme` is read per visible row and per chrome element every frame. Array index on a global only — no allocation, no hashing, no procedure call that can fail.
 - **Zero-is-initialization** (Odin default). Note the consequence here: an unfilled role is `{0,0,0,0}` — transparent black, which renders as an invisible hole rather than an obvious error. The array type guarantees the slot exists; it cannot guarantee somebody filled it.
 - **A test that has never failed proves nothing.** Reintroduce the bug, watch it fail, restore.
@@ -31,7 +31,7 @@
 
 **Modified:** `doc.odin`, `main.odin` (the document and chrome draw — the hot path); `ui_tabs.odin`, `palette.odin`, `menu.odin`, `settings.odin`, `fontpage.odin`, `history.odin`, `table.odin`, `markdown.odin`, `find.odin`, `links.odin` (UI surfaces); `test_modes.odin` (the new mode).
 
-**Task order.** The type and Dark first, so the migration is a mechanical collapse onto a fixed table rather than a redesign. Light comes *after* the migration, so its findings are about colour choices rather than tangled up with the collapse. Files and the Settings row last.
+**Task order.** The type and Dark first, so the migration is a mechanical collapse onto a fixed table rather than a redesign. Light comes *after* the migration, so its findings are about color choices rather than tangled up with the collapse. Files and the Settings row last.
 
 ---
 
@@ -51,7 +51,7 @@ No migration in this task. Nothing changes on screen.
 
 **The role list is already decided — do not re-derive it.** The spec's "role table" section fixes 25 roles and names exactly which literals each absorbs. It came from clustering all 61 distinct values by chroma and luminance, and a faithful one-role-per-literal alternative (66 roles) was measured and rejected as unauthorable.
 
-Your job in this step is to turn that table into the enum and record, per role, **which member of the merged set becomes its value** — generally the one with the most call sites, so the fewest pixels move. Record that choice per role in your report; it is the one judgement left in this step.
+Your job in this step is to turn that table into the enum and record, per role, **which member of the merged set becomes its value** — generally the one with the most call sites, so the fewest pixels move. Record that choice per role in your report; it is the one judgment left in this step.
 
 Where the spec's table and the code disagree — a literal in the tree that appears in no row — stop and report it rather than inventing a home for it.
 
@@ -62,7 +62,7 @@ Report the full role list in your report with the literal each came from.
 - [ ] **Step 2: Write the type and the `#assert`**
 
 ```odin
-// Layer: program — the colour model. One role per semantic slot; a Theme is a
+// Layer: program — the color model. One role per semantic slot; a Theme is a
 // TOTAL array over the enum, so adding a role forces every theme to supply a
 // value rather than silently inheriting a zero (which is transparent black, an
 // invisible hole rather than an obvious error).
@@ -86,7 +86,7 @@ Each role takes the value you chose in Step 1. **This transcription is the whole
 Path-less mode beside `rowtest`. Assert:
 
 - every role in Dark is non-zero (catches an unfilled slot — see the zero-is-initialization note);
-- **every role's Dark value is one of the literals the spec's table says that role absorbs.** Encode the absorbed sets as data in the test and check membership. This is the replacement for the old pixel-identical guard: a role can only ever hold a colour that genuinely appeared in the pre-migration UI, so a typo'd digit produces a value on no list and fails, while an intended merge passes. Transcribe the absorbed sets from the **spec table**, not from `theme_dark` — copying from the theme would make the test agree with a typo instead of catching it.
+- **every role's Dark value is one of the literals the spec's table says that role absorbs.** Encode the absorbed sets as data in the test and check membership. This is the replacement for the old pixel-identical guard: a role can only ever hold a color that genuinely appeared in the pre-migration UI, so a typo'd digit produces a value on no list and fails, while an intended merge passes. Transcribe the absorbed sets from the **spec table**, not from `theme_dark` — copying from the theme would make the test agree with a typo instead of catching it.
 
 - [ ] **Step 5: Verify and commit**
 
@@ -107,7 +107,7 @@ git commit -m "Add a colour role model and the current theme"
 
 The hot path. `doc.odin` and `main.odin`, ~23 literals.
 
-- [ ] **Step 0: Initialise `g_theme` at startup, before migrating anything**
+- [ ] **Step 0: Initialize `g_theme` at startup, before migrating anything**
 
 `g_theme = theme_dark()` during `main`'s init, beside the other one-time setup. **This must land in the same commit as the first migrated call site**, or every migrated surface renders as transparent black — a zero-value `Theme` is `{0,0,0,0}` — until theme loading arrives in Task 5.
 
@@ -123,9 +123,9 @@ The property worth protecting: **the app runs correctly at every commit on this 
 build.bat && build\newtpad.exe themetest && build\newtpad.exe rowtest && build\newtpad.exe crlftest && build\newtpad.exe mdtabletest && build\newtpad.exe splittest
 ```
 
-`themetest` proves every role still holds a colour that genuinely appeared in the pre-migration UI. The others prove the geometry still works.
+`themetest` proves every role still holds a color that genuinely appeared in the pre-migration UI. The others prove the geometry still works.
 
-**Confirm no literal was missed:** after this task `grep -cE '\{[01]?\.?[0-9]*, *[01]?\.?[0-9]*, *[01]?\.?[0-9]*, *[01](\.[0-9]+)?\}' src/program/doc.odin src/program/main.odin` should be 0 for colours. Report any remaining match and why it is not a colour.
+**Confirm no literal was missed:** after this task `grep -cE '\{[01]?\.?[0-9]*, *[01]?\.?[0-9]*, *[01]?\.?[0-9]*, *[01](\.[0-9]+)?\}' src/program/doc.odin src/program/main.odin` should be 0 for colors. Report any remaining match and why it is not a color.
 
 - [ ] **Step 3: Commit**
 
@@ -147,7 +147,7 @@ One file at a time, rebuilding between, so a mistake is attributable.
 
 - [ ] **Step 2: Verify**
 
-Every headless mode plus `themetest`. Then confirm the colour-literal count in `src/program/` is zero apart from `test_modes.odin` (test fixtures may legitimately hold literals — say which and why).
+Every headless mode plus `themetest`. Then confirm the color-literal count in `src/program/` is zero apart from `test_modes.odin` (test fixtures may legitimately hold literals — say which and why).
 
 - [ ] **Step 3: Commit**
 
@@ -172,7 +172,7 @@ A genuine light scheme — light background, dark text — not an inversion. Eve
 
 - [ ] **Step 3: Report what Light exposed**
 
-Every colour in this tree was chosen against a dark background. Expect to find roles that cannot simply be lightened: muted greys that vanish on white, an overlay tuned for a dark base, a caret that disappears, a selection that swallows its text.
+Every color in this tree was chosen against a dark background. Expect to find roles that cannot simply be lightened: muted grays that vanish on white, an overlay tuned for a dark base, a caret that disappears, a selection that swallows its text.
 
 **Report these; do not quietly adjust them.** They are the finding this batch exists to produce, and some may indicate a role that should be split in two. If you split one, say so.
 
@@ -186,13 +186,13 @@ git commit -m "Add a light theme"
 
 ## Task 5: Theme files and the Settings row
 
-Note `g_theme` is already initialised to Dark at startup (Task 2 Step 0); this step replaces that assignment with a load, it does not introduce the first one.
+Note `g_theme` is already initialized to Dark at startup (Task 2 Step 0); this step replaces that assignment with a load, it does not introduce the first one.
 
 - [ ] **Step 1: The loader**
 
 `%APPDATA%\Newtpad\themes\*.theme`, one `role #rrggbb` per line. Follow `settings_load`'s shape exactly — same key/value parse, and **unknown keys ignored** so an older build reading a newer file degrades instead of failing.
 
-Start from the built-in theme and overlay what the file supplies, so a partial file is valid. A malformed colour (`#zzz`, `#12`, no `#`) leaves that role at its built-in value — **never black**, which would be an invisible hole.
+Start from the built-in theme and overlay what the file supplies, so a partial file is valid. A malformed color (`#zzz`, `#12`, no `#`) leaves that role at its built-in value — **never black**, which would be an invisible hole.
 
 - [ ] **Step 2: The Settings row**
 
@@ -202,13 +202,13 @@ One row, cycling through the available themes by name. `SETTINGS_ROWS` is an ind
 
 - a file round-trips;
 - an unknown role name is ignored, not fatal;
-- each malformed-colour form falls back to the built-in rather than to black;
+- each malformed-color form falls back to the built-in rather than to black;
 - a partial file leaves unmentioned roles at their built-in values;
 - an unknown theme name in `settings.txt` falls back to Dark.
 
 - [ ] **Step 4: Sabotage, verify, commit**
 
-Make the malformed-colour path fall back to `{0,0,0,1}` instead of the built-in; confirm the test fails; restore.
+Make the malformed-color path fall back to `{0,0,0,1}` instead of the built-in; confirm the test fails; restore.
 
 ```bash
 git commit -m "Load themes from disk and pick one in Settings"

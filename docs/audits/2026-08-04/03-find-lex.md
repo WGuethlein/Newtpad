@@ -17,7 +17,7 @@ out as such.
 **Confidence:** CONFIRMED
 **Fix risk:** RISKY
 
-**Mechanism:** three independent facts compose into a wrong colour.
+**Mechanism:** three independent facts compose into a wrong color.
 
 1. `lex_index_valid` returns false the moment `doc.revision != idx.built_for_revision` — i.e. after
    the first keystroke in the document.
@@ -45,13 +45,13 @@ keystroke drops every small file into the same regime.
     ```
 ```
 
-Scroll to it — fence colouring is correct (background index is valid). Now type one character
+Scroll to it — fence coloring is correct (background index is valid). Now type one character
 anywhere in the file, then scroll back. `doc.revision` has moved, `lex_index_valid` is false, and
 `doc_lex_state_at(doc, 150000, 64<<10)` cap-hits to `.Normal`. `lex_markdown` is now entered at
-`.Normal` inside the fence body, so `## Setup` inside the code block colours as a heading, `_x_`
-colours as italic, and the `[text](url)` bracket scan fires on JSON. Same shape on a >64 KB YAML
+`.Normal` inside the fence body, so `## Setup` inside the code block colors as a heading, `_x_`
+colors as italic, and the `[text](url)` bracket scan fires on JSON. Same shape on a >64 KB YAML
 after an edit: the body of a `|` block scalar is re-parsed as mappings, so every `key:` inside a
-literal scalar colours as `Json_Key`.
+literal scalar colors as `Json_Key`.
 
 **Fix:** restart the index instead of abandoning it — on a revision change, `lex_index_stop`,
 `clear` the three arrays, re-`lex_index_start` with the new revision, debounced (an idle timer, or
@@ -144,12 +144,12 @@ surfaced anywhere.
 **Failure scenario:** open a 2 GB `.log`, Ctrl+F `timeout`, press Enter repeatedly. After ~8
 presses the caret jumps back to the first match near the top of the file, while the scrollbar
 match marks keep growing further down. Matches between the wrap point and end-of-file are skipped
-on that pass; a second pass a few seconds later reaches them, so the behaviour is non-deterministic
+on that pass; a second pass a few seconds later reaches them, so the behavior is non-deterministic
 from the user's side.
 
 **Fix:** refuse the wrap while `search_running(doc)` — stay on the last match (or say "searching…"
 in the status text) rather than looping. `search_running` already exists and is already what the
-main loop polls on. Behavioural, so it wants a decision on what the last-match keypress should do.
+main loop polls on. Behavioral, so it wants a decision on what the last-match keypress should do.
 
 ---
 
@@ -161,7 +161,7 @@ main loop polls on. Behavioural, so it wants a decision on what the last-match k
 **Mechanism:** `find_query_changed` → `find_recompute` → `scan_all` runs the inline pass on the
 **main thread** on every keystroke. `scan_literal` unconditionally allocates a full `SEARCH_BLOCK`
 (256 KiB) buffer even when the budget is `SEARCH_FIRST_PAINT` (64 KiB) or the whole document is
-100 bytes. `scan_regex` allocates 320 KiB plus initialises and destroys a `mem.Dynamic_Arena`.
+100 bytes. `scan_regex` allocates 320 KiB plus initializes and destroys a `mem.Dynamic_Arena`.
 Then the worker path allocates the same again on its own thread. The block buffer's *size* is
 never a function of `upto` or `pt.length`, only of the constant.
 
@@ -225,14 +225,14 @@ stated per-file convention. They have diverged on three axes with no comment ack
 
 **Failure scenario:** `timeout: 1e-9` in a `.yaml`. `ym_scan_number` consumes only `1`, emitting a
 one-byte Number token; `e` then falls into the alpha branch (`lex_yaml.odin:309-319`), forms the
-word `e`, fails the keyword list, and emits nothing. On screen: the `1` is coloured as a number and
-`e-9` is plain text on the same literal. Same value in a `.toml` colours whole. In `.csv`,
+word `e`, fails the keyword list, and emits nothing. On screen: the `1` is colored as a number and
+`e-9` is plain text on the same literal. Same value in a `.toml` colors whole. In `.csv`,
 `ld_field_is_number` returns false for the whole field `1.5e3`, so a scientific-notation column
-gets no Number colour at all while the integer column beside it does.
+gets no Number color at all while the integer column beside it does.
 
 **Fix:** give `ym_scan_number` and `ld_field_is_number` the exponent clause `cf_scan_number`
 already has (six lines each), or promote one lenient scanner to a shared `base` helper and
-parameterise the three flags. Either is mechanical; the table above is the test matrix.
+parameterize the three flags. Either is mechanical; the table above is the test matrix.
 
 ---
 
@@ -262,7 +262,7 @@ inconsistent about it too.
 
 **Fix:** decide one way and make the comment match. Either count `\t` in `mk_leading_spaces`
 (matching the comment and the rest of the file) or delete the claim and state that a tab-indented
-block marker is not recognised.
+block marker is not recognized.
 
 ---
 
@@ -274,13 +274,13 @@ block marker is not recognised.
 **Mechanism:** both scanners take `q := line[i]` and then run one escape rule — `\` + any byte —
 for both quote characters. TOML *literal* strings (`'…'`) define no escape at all; YAML
 single-quoted scalars escape a quote by doubling it (`''`), not with a backslash. `lex_shell.odin`
-gets this right and parameterises it (`Shell_Set.sq_doubled_escape`, `dq_backslash_escape`); these
+gets this right and parameterizes it (`Shell_Set.sq_doubled_escape`, `dq_backslash_escape`); these
 two do not.
 
 **Failure scenario:** `.env` / `.toml` line `TOOLS = 'C:\build\tools\'`. `cf_scan_quoted` sees
 `\b`, `\t`, and then `\'` — consuming the closing quote — runs off the end, returns 0, and the
-caller colours `len(line) - i` bytes to end-of-line (`lex_config.odin:227`). Everything after the
-value on that line, including a trailing `# comment`, colours as string. Bounded to the one line
+caller colors `len(line) - i` bytes to end-of-line (`lex_config.odin:227`). Everything after the
+value on that line, including a trailing `# comment`, colors as string. Bounded to the one line
 (these lexers are line-local), which is why it is LOW.
 
 **Fix:** give `cf_scan_quoted`/`ym_scan_quoted` the same two-flag shape `sh_scan_dquote`/
@@ -369,7 +369,7 @@ Six things that are real, verified in the tree, with their honest limit stated.
    *Limit:* regex uses a backtracking engine, so a deliberately pathological pattern costs ~11 ms
    for that same first paint (`find.odin:88-93`) — stated in the code, not hidden.
 
-3. **Syntax colouring for 38 file extensions out of the box, no plugins, no config.**
+3. **Syntax coloring for 38 file extensions out of the box, no plugins, no config.**
    Nine hand-written lexers cover them: 11 separate C-family keyword vocabularies (C, C++, C#,
    Java, JavaScript, TypeScript, Go, Rust, Odin, CSS, SQL), 3 shell dialects (bash, Windows batch,
    PowerShell), plus JSON, XML/HTML, Markdown, YAML, CSV/TSV, six config formats
@@ -401,12 +401,12 @@ Six things that are real, verified in the tree, with their honest limit stated.
    *Limit:* the mark set is whatever the scan has published; a truncated set is reported once, in
    the `+` on the counter, and not a second time on the track.
 
-6. **Colour your own keywords in any file, themed, without restarting.**
-   `rules.txt` — one `pattern = Role_Name` per line — colours your service names, request ids or
-   `FATAL` in files that have no lexer at all. Save the file and the next frame is recoloured;
-   switch theme and the rules follow, because a rule names a colour *role*, not an RGB.
+6. **Color your own keywords in any file, themed, without restarting.**
+   `rules.txt` — one `pattern = Role_Name` per line — colors your service names, request ids or
+   `FATAL` in files that have no lexer at all. Save the file and the next frame is recolored;
+   switch theme and the rules follow, because a rule names a color *role*, not an RGB.
    *Evidence:* `rules.odin:354-417` (the scan), `rules.odin:469-486` (save-to-reload),
    `rules.odin:16-21` (role, not RGB).
    *Limit:* patterns are literal text, not regex, and matching is case-sensitive — both stated in
    the file Newtpad seeds for you (`rules.odin:510-518`). At most 64 rules of ≤64 bytes, and a
-   real lexer's colours win over a rule where the two overlap (`highlight.odin:481-487`).
+   real lexer's colors win over a rule where the two overlap (`highlight.odin:481-487`).

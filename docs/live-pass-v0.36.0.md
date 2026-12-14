@@ -73,23 +73,23 @@ on column 0; it was caught in review, but only reasoning says the fix works.
 	- the last column ends the screen, there is no edge padding
 - [X] Right-click in the **row-number gutter** → nothing opens
 
-**The six rows and their greyed states.** With nothing sorted:
+**The six rows and their grayed states.** With nothing sorted:
 
 - [X] `Sort Ascending` / `Sort Descending` — enabled
-- [X] `Then by Ascending` / `Then by Descending` — **greyed** (nothing to be "then" after)
-- [X] `Remove from Sort` — **greyed**
-- [X] `Clear Sort` — **greyed**
+- [X] `Then by Ascending` / `Then by Descending` — **grayed** (nothing to be "then" after)
+- [X] `Remove from Sort` — **grayed**
+- [X] `Clear Sort` — **grayed**
 
 With column A sorted, opening the menu **on column B**:
 
 - [X] `Then by Ascending` / `Descending` — enabled
-- [X] `Remove from Sort` — **greyed** (B is not a key)
+- [X] `Remove from Sort` — **grayed** (B is not a key)
 - [X] `Clear Sort` — enabled
 
 With A+B both keys, opening the menu **on B**:
 
 - [X] `Remove from Sort` — enabled, and removing B leaves A sorted
-- [X] `Then by …` — **greyed** (the 2-key cap is reached)
+- [X] `Then by …` — **grayed** (the 2-key cap is reached)
 
 **⚠ Placement against a window edge.** The menu is clamped to the window; nothing verifies that live.
 

@@ -1,16 +1,16 @@
-# Batch 3 — colour model and themes
+# Batch 3 — color model and themes
 
 Date: 2026-07-25. Branch `feat/theme-model`, on top of v0.11.0.
 
 First of the six batches in HANDOFF §6u. Themes are named in CLAUDE.md principle 4 (*"Personalization
 only at the edges — fonts, theme, hotkeys, animations"*) and have never existed: there are **107
-hardcoded colour literals across 14 files** and zero occurrences of "theme" in the tree.
+hardcoded color literals across 14 files** and zero occurrences of "theme" in the tree.
 
 ## Why this goes before syntax highlighting
 
-**Decided with Wyatt, 2026-07-25.** Syntax highlighting introduces roughly five new colour roles per
+**Decided with Wyatt, 2026-07-25.** Syntax highlighting introduces roughly five new color roles per
 format. If the theme model lands after it, every one of those is written as RGB and then migrated —
-paying twice on the newest and largest chunk of code in the project. Building the colour model first
+paying twice on the newest and largest chunk of code in the project. Building the color model first
 means batch 4's lexers emit *role names* and are theme-aware from their first line.
 
 The audit's own suggested order had this backwards; this supersedes it.
@@ -37,7 +37,7 @@ Not invented. Derived from the 107 existing literals, which already show the rol
 `{0.16, 0.18, 0.22}` is the scrollbar track in three separate files, `{0.42, 0.48, 0.60}` the thumb in
 three, `{0.95, 0.88, 0.55}` the find-bar accent in three. `ui_tabs.odin:27-29` is already a small
 theme array with `// strip background` / `// inactive tab` / `// active tab` comments, and
-`markdown.odin` already names ten roles (`MD_TEXT`, `MD_HEAD`, `MD_CODE`…). **Generalise that
+`markdown.odin` already names ten roles (`MD_TEXT`, `MD_HEAD`, `MD_CODE`…). **Generalize that
 pattern; do not invent a second one.**
 
 Categories: document (text, caret, selection, find match, find current, gutter, gutter text), chrome
@@ -55,9 +55,9 @@ should be commented as such so nobody deletes them as dead.
 should look *wrong*, but deliberately not pixel-identical. **Light** is the second, and it is not a
 bonus — it is the test that can fail.
 
-Building only a dark theme proves nothing: every colour in the tree was chosen against a dark
+Building only a dark theme proves nothing: every color in the tree was chosen against a dark
 background, so a dark-only theme model is indistinguishable from a rename. A light background is what
-exposes the colours that silently assumed dark — muted greys that vanish against white, overlays
+exposes the colors that silently assumed dark — muted grays that vanish against white, overlays
 tuned for a dark base, a caret that disappears. Those discoveries are the value of this batch, and
 they should be reported as they surface rather than quietly adjusted.
 
@@ -66,9 +66,9 @@ they should be reported as they surface rather than quietly adjusted.
 `%APPDATA%\Newtpad\themes\*.theme`, one `role #rrggbb` per line. Deliberately the same key/value
 shape as `settings.txt`, which already ignores unknown keys so *"an older build reading a newer file
 degrades instead of failing"*. Same property here: an unknown role name is skipped, a malformed
-colour falls back to the built-in value for that role rather than producing black.
+color falls back to the built-in value for that role rather than producing black.
 
-One Settings row selects the theme by name. **Not a colour picker per role** — that is exactly the
+One Settings row selects the theme by name. **Not a color picker per role** — that is exactly the
 option-count leakage CLAUDE.md principle 3 warns about. Editing a `.theme` file is the power-user
 path; the UI stays one choice.
 
@@ -84,23 +84,23 @@ accents are genuinely semantic.
   indistinguishable side by side.
 - **Accents: 19 values to 15 roles.** These carry meaning; merging them loses information.
   (An earlier draft said 23 — that count came from the clustering script's chroma split, which filed
-  several blue-tinted greys as accents before they were reassigned to the neutral ramp. The table
+  several blue-tinted grays as accents before they were reassigned to the neutral ramp. The table
   below is authoritative.)
 
 **Total: 25 roles**, plus the 9 syntax placeholders.
 
 ### The cost, and what the guard becomes
 
-Consolidation changes rendered colour at roughly 50 sites. Each shift is small — `#6B758A` becoming
+Consolidation changes rendered color at roughly 50 sites. Each shift is small — `#6B758A` becoming
 `#737D91` is imperceptible in isolation — but **Dark is therefore no longer pixel-identical to
 v0.11.0**, which forfeits the original mechanical guard ("if any pixel changes, the migration is
 wrong").
 
 That guard was a means, not the goal. It is replaced by a weaker but still mechanical one:
 
-> **Every colour change is an intended merge, enumerated in advance.** The role table below lists
-> exactly which literals collapse into which role. A site whose colour changes to something *not* on
-> that list is a bug; a site whose colour is unchanged when the table says it should merge is also a
+> **Every color change is an intended merge, enumerated in advance.** The role table below lists
+> exactly which literals collapse into which role. A site whose color changes to something *not* on
+> that list is a bug; a site whose color is unchanged when the table says it should merge is also a
 > bug.
 
 So the migration's check moves from "prove nothing changed" to "prove only the listed merges
@@ -129,7 +129,7 @@ Accents (15): `selection_doc` (`#334C7A`), `selection_list` (`#33476B` `#334C73`
 `filter_text` (`#B2E6BD`), `md_heading` (`#B8D9FF`), `md_code` (`#F2CCA6`), `md_italic` (`#CCDBC7`),
 `md_quote` (`#A8B89E`).
 
-**Which member of a merged set becomes the role's value** is a judgement call to make and record per
+**Which member of a merged set becomes the role's value** is a judgment call to make and record per
 role — generally the one with the most sites, so the fewest pixels move.
 
 ## Testing
@@ -140,11 +140,11 @@ Headless `themetest`:
   black, which would render as an invisible hole rather than an obvious error. The total-array type
   guarantees a slot exists; it cannot guarantee somebody filled it in;
 - Dark's value for each role is one of the literals the merge table says that role absorbs — so a
-  role can only ever hold a colour that genuinely appeared in the pre-migration UI, and a typo'd
+  role can only ever hold a color that genuinely appeared in the pre-migration UI, and a typo'd
   digit produces a value on no list and fails;
 - a `.theme` file round-trips;
 - an unknown role name in a file is ignored, not fatal;
-- a malformed colour (`#zzz`, `#12`, missing `#`) falls back to the built-in rather than to black;
+- a malformed color (`#zzz`, `#12`, missing `#`) falls back to the built-in rather than to black;
 - Light differs from Dark in every role that is not deliberately shared — a light theme that
   accidentally inherits a dark value is the failure this catches.
 
@@ -152,12 +152,12 @@ Plus the compile-time `#assert` on the array length.
 
 ## Out of scope
 
-- Per-role colour pickers in Settings.
+- Per-role color pickers in Settings.
 - Animations and rebindable keys — the other two items in CLAUDE.md principle 4. Rebindable keys are
   batch 8; animations are not planned.
 - Theme hot-reload on file change.
-- Anything in `src/platform` — the two colour literals there (`window.odin`, `text.odin`) are a
-  window-frame colour and a glyph-atlas clear value, neither of which is a themeable UI surface.
+- Anything in `src/platform` — the two color literals there (`window.odin`, `text.odin`) are a
+  window-frame color and a glyph-atlas clear value, neither of which is a themeable UI surface.
   Leave them.
 
 ## Verification owed to Wyatt

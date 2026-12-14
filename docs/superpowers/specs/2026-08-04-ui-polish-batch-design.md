@@ -3,7 +3,7 @@
 From [the full sweep](../../ui-spec-gaps/2026-08-04-full-sweep.md). Wyatt, 2026-08-04: polish batch
 first, then status-bar cells → find bar → Show Menu Bar.
 
-This batch is the ~20 single-surface items the sweep found: labels, colours, glyphs, two small
+This batch is the ~20 single-surface items the sweep found: labels, colors, glyphs, two small
 controls. It deliberately excludes anything structural — the status-bar cells, the find bar's missing
 controls, Show Menu Bar and markdown table *rendering* are their own jobs.
 
@@ -35,7 +35,7 @@ Taken with Wyatt during the sweep; reasoning lives in the sweep doc under "Decis
 |---|---|---|
 | P1 | `Find: Regular Expression` → `Find: Regex` | `commands.odin:359` |
 | P2 | Zoom In accelerator renders `Ctrl++`; mockup shows `Ctrl+=`. The binding already accepts both (`keymap` row `{.Plus, true, false…}`) — this is display only | chord formatter |
-| P3 | `...` → `…` in six labels (`Save As`, `Go to Line`, `Open File`, `Edit Current Theme`, `Edit Keybindings`, `Edit Colour Rules`) | `commands.odin:240,244,303,331-333` |
+| P3 | `...` → `…` in six labels (`Save As`, `Go to Line`, `Open File`, `Edit Current Theme`, `Edit Keybindings`, `Edit Color Rules`) | `commands.odin:240,244,303,331-333` |
 | P4 | Palette footer → the mockup's `:  124   go to line · type a number` form | `palette.odin:460` |
 
 **Risk:** low. P3 is the one to watch — a wider glyph in a label feeds `dropdown_w`, which sizes a
@@ -57,7 +57,7 @@ layout per widget, and §6j's whole bug class. Do not compute the `Commands` box
 **Seam test required.** Compare the drawn box against the clickable box at boundary widths, then
 sabotage it (shift one by a few px) and watch the test fail before restoring.
 
-## Phase 3 — colour and glyph polish (markdown + table + settings)
+## Phase 3 — color and glyph polish (markdown + table + settings)
 
 | # | Item | Site |
 |---|---|---|

@@ -48,7 +48,7 @@ U+FFFD) so the user still gets their text. The nil guard alone is the one-line s
 **Where:** `src/platform/clipboard.odin:6-9` (signature + `OpenClipboard` early return);
 consumed at `src/program/commands.odin:1456-1458`
 **Confidence:** CONFIRMED
-**Fix risk:** SAFE (platform half) / RISKY (gating the delete is behavioural)
+**Fix risk:** SAFE (platform half) / RISKY (gating the delete is behavioral)
 **Mechanism:** `clipboard_set_text :: proc(owner, s) { if !win.OpenClipboard(owner) { return } ... }`
 returns **nothing**. `OpenClipboard` fails whenever another process currently holds the clipboard —
 this is the normal, documented, frequent condition on Windows (clipboard-history apps, Ditto,
@@ -263,7 +263,7 @@ or re-opened by another process between `EmptyClipboard` and here — the same r
 real. Every failed Copy on a large selection leaks (selection bytes × 2) of `GMEM_MOVEABLE` memory,
 permanently, with no way to reclaim it. A user repeatedly Ctrl+C-ing a 10 MB selection against a busy
 clipboard manager leaks 20 MB per attempt.
-**Fix:** `defer` a `GlobalFree(h)` that is cancelled only after `SetClipboardData` returns non-nil.
+**Fix:** `defer` a `GlobalFree(h)` that is canceled only after `SetClipboardData` returns non-nil.
 
 ---
 
@@ -294,7 +294,7 @@ with `atlasgrowtest` against a real device, per CLAUDE.md's "a real device over 
 **Confidence:** CONFIRMED (dropped) / PLAUSIBLE (the consequence)
 **Fix risk:** SAFE
 **Mechanism:** Both are `-> win.HRESULT` in `dwrite.odin:139-140` and neither result is tested at any
-of the five call sites. Odin zero-initialises `gm: GLYPH_METRICS` and `gi: u16`, so a failure yields
+of the five call sites. Odin zero-initializes `gm: GLYPH_METRICS` and `gi: u16`, so a failure yields
 `advanceWidth = 0` / glyph index 0 rather than garbage — but silently.
 **Failure scenario:** `face_char_em` is the one that matters. It computes
 `f32(gm.advanceWidth) / units` for `'x'`. If `GetDesignGlyphMetrics` fails (a bitmap-only or
@@ -362,7 +362,7 @@ violated at `src/program/fontpage.odin:49`, `src/program/settings.odin:662` (`UI
 **Mechanism:** The key truncates rather than rounds, so any two `px` values in the same integer
 bucket share one cache entry — and that entry carries whichever advance and bitmap arrived first.
 `markdown.odin:1680-1688` documents this hazard at length and defends against it by pre-rounding
-every preview size into `Md_Metrics`. But the defence is local to markdown: three chrome sites
+every preview size into `Md_Metrics`. But the defense is local to markdown: three chrome sites
 multiply `UI_PX` by a ratio at the draw site and hand the fractional result straight to `glyph_get`
 (at 125% DPI, `UI_PX = 19` → `UI_PX * 1.35 = 25.65` → key 25).
 **Failure scenario:** I enumerated the four `.UI` sizes in play (`UI_PX`, `UI_SMALL_PX`, `UI_PX*1.35`,
@@ -404,13 +404,13 @@ still a load-time dependency — `quads.odin:6-8` flags precompiling it before V
 **3. No launch flash — the window is not shown until real pixels exist.** The window is created
 without `WS_VISIBLE` and shown only after the first frame has been presented
 (`window.odin:404-415`, `window_show:480-484`). This was measured on real desktop pixels: the
-previous behaviour produced a **196 ms white box** on every build back to v0.32.0, of which 132–145 ms
+previous behavior produced a **196 ms white box** on every build back to v0.32.0, of which 132–145 ms
 was D3D11 device and swapchain creation. **Limit:** the startup cost itself is unchanged — it is
 hidden, not removed.
 
 **4. Genuine per-monitor v2 DPI, including the parts most apps get wrong.** Declared by manifest
 (`newtpad.manifest` → `.rc` → `-resource:`), not by API, so it applies before the loader.
-`WM_DPICHANGED` updates the scale and re-runs the program's layout **before** honouring the OS's
+`WM_DPICHANGED` updates the scale and re-runs the program's layout **before** honoring the OS's
 suggested rect, so the nested `WM_SIZE` repaint already draws at the new scale
 (`window.odin:773-798`). Non-client insets use `GetSystemMetricsForDpi`, not the plain call
 (`window.odin:757-758`) — the plain one returns primary-monitor values once a process is per-monitor

@@ -23,7 +23,7 @@ Spec: [`docs/superpowers/specs/2026-07-26-column-editing-design.md`](../specs/20
 - **Odin comments use `--`, never em dashes.** User-visible strings are ASCII only.
 - **Columns are CELLS, not bytes and not codepoints.** `plat.text_cell_width(t, r, .Doc)` classifies a rune as 0, 1 or 2 cells. A tab and a CJK character make byte↔cell differ per row. Every conversion goes through `block_row_range`.
 - **Lines are LOGICAL line indices**, never visual rows. Column select requires word wrap off (spec, Option A).
-- **`base.pt_line_start` is an UNCAPPED backward scan** and must never be called with an unbounded position on a large file — see `doc.odin:1853`. Use `base.pt_line_start_cap` and honour its `exact` flag; discarding that flag is a bug this codebase has shipped five times (HANDOFF §6w, Shape A).
+- **`base.pt_line_start` is an UNCAPPED backward scan** and must never be called with an unbounded position on a large file — see `doc.odin:1853`. Use `base.pt_line_start_cap` and honor its `exact` flag; discarding that flag is a bug this codebase has shipped five times (HANDOFF §6w, Shape A).
 
 ---
 
@@ -55,7 +55,7 @@ A new file rather than more of `doc.odin`: `doc.odin` is already the largest fil
   - `Document.block: bool`, `.block_anchor_line`, `.block_anchor_cell`, `.block_cursor_line`, `.block_cursor_cell` (all `int`)
   - `block_active :: proc(doc: ^Document) -> bool`
   - `block_clear :: proc(doc: ^Document)`
-  - `block_bounds :: proc(doc: ^Document) -> (line_lo, line_hi, cell_lo, cell_hi: int)` — normalised so `lo <= hi` on both axes
+  - `block_bounds :: proc(doc: ^Document) -> (line_lo, line_hi, cell_lo, cell_hi: int)` — normalized so `lo <= hi` on both axes
   - `block_row_range :: proc(doc: ^Document, t: ^plat.Text, line_start: int, cell_lo, cell_hi: int) -> (byte_lo, byte_hi, pad_cells: int, ok: bool)`
 
 **The procedure that matters.** `block_row_range` takes a row's *byte offset of its line start* and the rectangle's cell range, and answers three things: the byte range that cell range covers on this row, how many spaces the row would need to reach `cell_lo` if it is too short (`pad_cells`), and whether the answer is trustworthy (`ok`). It is the only place cells become bytes. The draw, the copy and the edit all call it; **no other procedure may walk a row counting cells.**
@@ -114,7 +114,7 @@ The fixture must contain a tab and a CJK character, because those are what make 
 		fmt.printfln("  %-6s cjk row: bytes [%d,%d) differ from cells [2,6)", "ok" if c2 else "FAIL", b2lo, b2hi)
 ```
 
-Add `block_bounds` normalisation cases (drag up-and-left must give the same rectangle as drag down-and-right) and a `block_clear` case in the same mode.
+Add `block_bounds` normalization cases (drag up-and-left must give the same rectangle as drag down-and-right) and a `block_clear` case in the same mode.
 
 If `doc_open_from_bytes`, `doc_line_start_of_index` or `plat.text_init_headless` are not the actual names in this tree, grep `test_modes.odin` for how existing modes stand up a `Document` and a `plat.Text` headlessly and copy that idiom exactly. **Do not invent a helper**; if a line-index→offset helper genuinely does not exist, add one to `block.odin` and name it in your report so later tasks can use it.
 
@@ -155,7 +155,7 @@ Create `src/program/block.odin` with the package header comment (matching the ho
 
 `block_row_range`'s body must:
 
-1. Find the row's end with `base.pt_line_end_cap`, honouring its cap — the row may be arbitrarily long. If the scan was truncated before reaching `cell_hi`, **return `ok=false`**. Do not return a partial answer.
+1. Find the row's end with `base.pt_line_end_cap`, honoring its cap — the row may be arbitrarily long. If the scan was truncated before reaching `cell_hi`, **return `ok=false`**. Do not return a partial answer.
 2. Walk the row's runes from `line_start`, accumulating `plat.text_cell_width(t, r, .Doc)`, recording the byte offset at which the accumulated cell count first reaches `cell_lo` and then `cell_hi`.
 3. A rune straddling the boundary (a 2-cell CJK char half-inside the rectangle) is **included whole**. Record that choice in a comment: partial glyphs cannot be represented in the buffer, and including is the only option that round-trips.
 4. If the row ends before `cell_lo`, return `byte_lo == byte_hi == row_end` and `pad_cells = cell_lo - row_cells`.
@@ -213,7 +213,7 @@ Expected: compile error, `undefined name 'block_extend'`.
 
 - [ ] **Step 3: Add the commands**
 
-Four `Command_Id` members after `.Move_Line_Down`, four `command_table` entries labelled `{"Extend Column Selection Left", "Edit"}` (and Right/Up/Down), and two `default_bindings` rows:
+Four `Command_Id` members after `.Move_Line_Down`, four `command_table` entries labeled `{"Extend Column Selection Left", "Edit"}` (and Right/Up/Down), and two `default_bindings` rows:
 
 ```odin
 	{.Left, false, true, .Editor, .Block_Extend_Left},   // Alt+Left  (Shift read in the action)
@@ -256,7 +256,7 @@ The existing drag path sets `doc.cursor = doc_pos_at(...)` while `sel_dragging`.
 
 - [ ] **Step 1–7**
 
-Test `block_set_from_points` normalisation headlessly (the drag itself cannot be tested — this environment cannot inject mouse input, and the report must say so plainly rather than implying the gesture was exercised). Sabotage: sample Alt per frame instead of latching at press, and assert a test that releasing Alt mid-drag preserves the block. Commit:
+Test `block_set_from_points` normalization headlessly (the drag itself cannot be tested — this environment cannot inject mouse input, and the report must say so plainly rather than implying the gesture was exercised). Sabotage: sample Alt per frame instead of latching at press, and assert a test that releasing Alt mid-drag preserves the block. Commit:
 
 ```bash
 git commit -m "Start a column selection with Alt+drag"
@@ -274,7 +274,7 @@ git commit -m "Start a column selection with Alt+drag"
 - Consumes from Task 1: `block_row_range`, `block_bounds`.
 - Produces: `block_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int` — same shape as `doc_selection_rects` (`doc.odin:2000`), so the call site swaps between them on `block_active`.
 
-**Context.** Rows are already clipped to the viewport by the existing `Visible_Iter`; use it rather than walking lines. Fill colour is `g_theme[.Selection_Doc]`, the same role the linear selection uses — a rectangle is still a selection.
+**Context.** Rows are already clipped to the viewport by the existing `Visible_Iter`; use it rather than walking lines. Fill color is `g_theme[.Selection_Doc]`, the same role the linear selection uses — a rectangle is still a selection.
 
 A zero-width rectangle must draw a **caret-width bar on every spanned row**, not nothing: that is the N-carets affordance, and with no visible cue the feature looks broken.
 
