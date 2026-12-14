@@ -7,7 +7,9 @@
 #
 # Everything happens in a temp folder with throwaway keys made by keygen there.
 # The real key file and src\program\release_pubkey.txt are never read or written:
-# NEWTPAD_RELEASE_KEY points into the temp folder for every call.
+# NEWTPAD_RELEASE_KEY points into the temp folder for every call, and both key
+# variables are put back as they were in a `finally`, whatever happens. The keys
+# made here are in %TEMP%, so every keygen call passes --allow-temp.
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $signer = Join-Path $root 'build\newtpad-sign.exe'
@@ -18,6 +20,9 @@ $gate = Join-Path $PSScriptRoot 'sign-release.ps1'
 $d = Join-Path $env:TEMP "newtpad-signtest-$PID"
 Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue
 $bad = 0
+$oldRelease = $env:NEWTPAD_RELEASE_KEY
+$oldLicense = $env:NEWTPAD_LICENSE_KEY
+try {
 function Chk([bool]$ok, [string]$label) {
     if ($ok) { Write-Host "  ok   $label" } else { Write-Host "  FAIL $label"; $script:bad++ }
 }
@@ -42,12 +47,14 @@ Write-Host '-- keygen --'
 $a = New-Fixture 'a' 'none'
 $env:NEWTPAD_RELEASE_KEY = Join-Path $d 'a.key'
 Push-Location $a; & $signer keygen *> $null; $c = $LASTEXITCODE; Pop-Location
+Chk ($c -ne 0 -and -not (Test-Path $env:NEWTPAD_RELEASE_KEY) -and (Pub $a) -eq 'none') 'keygen with the key path in %TEMP%: refused, nothing written'
+Push-Location $a; & $signer keygen --allow-temp *> $null; $c = $LASTEXITCODE; Pop-Location
 Chk ($c -eq 0 -and (Test-Path $env:NEWTPAD_RELEASE_KEY) -and (Pub $a) -ne 'none') 'keygen from none: makes the key and writes the public key'
 $trustedA = Pub $a
 Remove-Item $env:NEWTPAD_RELEASE_KEY # the private key is lost
-Push-Location $a; & $signer keygen *> $null; $c = $LASTEXITCODE; Pop-Location
+Push-Location $a; & $signer keygen --allow-temp *> $null; $c = $LASTEXITCODE; Pop-Location
 Chk ($c -ne 0 -and (Pub $a) -eq $trustedA -and -not (Test-Path $env:NEWTPAD_RELEASE_KEY)) 'keygen while release_pubkey.txt holds a key (private key lost): refused, the trusted key unchanged'
-Push-Location $a; $out = & $signer keygen --rotate 2>&1 | Out-String; $c = $LASTEXITCODE; Pop-Location
+Push-Location $a; $out = & $signer keygen --rotate --allow-temp 2>&1 | Out-String; $c = $LASTEXITCODE; Pop-Location
 Chk ($c -eq 0 -and (Pub $a) -ne $trustedA -and $out -match 'REFUSE every later update') 'keygen --rotate: replaces it, and warns that installed copies refuse later updates'
 
 Write-Host '-- sign-release.ps1, the step before git tag --'
@@ -67,7 +74,7 @@ Push-Location $a; & $signer verify (Join-Path $a 'newtpad.exe') $sig *> $null; $
 Chk ($c -eq 0 -and (Test-Path $sig) -and $v -eq 0) "the matching key: signed and verified, exit 0 (got $c, verify $v)"
 $b = New-Fixture 'b' 'none'
 $env:NEWTPAD_RELEASE_KEY = Join-Path $d 'b.key'
-Push-Location $b; & $signer keygen *> $null; Pop-Location
+Push-Location $b; & $signer keygen --allow-temp *> $null; Pop-Location
 $c = Gate $a # $a trusts the a key; b.key is another
 Chk ($c -eq 1 -and -not (Test-Path $sig)) "another key: STOP, exit 1, no .sig left (got $c)"
 
@@ -94,15 +101,19 @@ function Sign-Lic([string]$f, [string[]]$a) {
 $L = New-LicFixture 'lic'
 $env:NEWTPAD_LICENSE_KEY = Join-Path $d 'lic.key'
 $o = Sign-Lic $L @('license-keygen')
+Chk ($lc -ne 0 -and -not (Test-Path $env:NEWTPAD_LICENSE_KEY) -and (LicPub $L).Trim() -eq 'none' -and $o -match 'temp') 'license-keygen with the key path in %TEMP%: refused, nothing written'
+$o = Sign-Lic $L @('license-keygen', '--allow-temp')
 $p1 = LicPub $L
 Chk ($lc -eq 0 -and (Test-Path $env:NEWTPAD_LICENSE_KEY) -and $p1 -match '(?m)^k1 [0-9a-f]{64}$' -and $o -notmatch '[0-9a-f]{64}') 'license-keygen from none: k1 in the public file, the private key in the key file, never printed'
 $keyText = (Get-Content $env:NEWTPAD_LICENSE_KEY -Raw)
 Chk ($keyText -match '^k1 [0-9a-f]{64}\s*$') 'the key file is "<key-id> <64 hex>"'
-$o = Sign-Lic $L @('license-keygen')
+$o = Sign-Lic $L @('license-keygen', '--allow-temp')
 Chk ($lc -ne 0 -and (LicPub $L) -eq $p1) 'license-keygen with the key file there: refused, the public file unchanged'
 $o = Sign-Lic $L @('license', '--name', 'Jane  Example', '--order', 'txn_01test', '--date', '2026-12-20')
 $block = $o
 Chk ($lc -eq 0 -and $o -match 'BEGIN NEWTPAD LICENSE' -and $o -match '(?m)^name Jane Example\r?$' -and $o -match '(?m)^updates-until 2029-12-20\r?$' -and $o -notmatch 'email|@') "license prints a block: name folded, 3 years, no email"
+$widest = ($o -split "`r?`n" | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+Chk ($o -match '(?m)^ed25519\r?$' -and $widest -le 76) "the block: ed25519 on its own line, no line over 76 columns (widest $widest)"
 $bf = Join-Path $d 'block.txt'
 Set-Content -Encoding utf8 $bf $block
 $o = Sign-Lic $L @('license-verify', $bf)
@@ -120,25 +131,41 @@ $o = Sign-Lic $L @('license', '--name', ("Bad" + [char]1 + "Name"), '--order', '
 Chk ($lc -ne 0) 'a control character in the name: refused'
 # Lost key file, trusted key in place: keygen refuses (the trusted key stays).
 Remove-Item $env:NEWTPAD_LICENSE_KEY
-$o = Sign-Lic $L @('license-keygen')
+$o = Sign-Lic $L @('license-keygen', '--allow-temp')
 Chk ($lc -ne 0 -and (LicPub $L) -eq $p1 -and -not (Test-Path $env:NEWTPAD_LICENSE_KEY)) 'license-keygen while the public file trusts a key: refused, unchanged'
-$o = Sign-Lic $L @('license-keygen', '--rotate')
+$o = Sign-Lic $L @('license-keygen', '--rotate', '--allow-temp')
 $p2 = LicPub $L
 Chk ($lc -eq 0 -and $p2 -match '(?m)^k1 ' -and $p2 -match '(?m)^k2 [0-9a-f]{64}' -and $o -match 'stay trusted') 'license-keygen --rotate: k2 ADDED, k1 still trusted'
 # A key file whose key the public file does not trust: license refuses.
 $other = New-LicFixture 'lic2'
 $env:NEWTPAD_LICENSE_KEY = Join-Path $d 'lic2.key'
-Sign-Lic $other @('license-keygen') | Out-Null
+Sign-Lic $other @('license-keygen', '--allow-temp') | Out-Null
 $o = Sign-Lic $L @('license', '--name', 'X', '--order', 'txn_04')
 Chk ($lc -ne 0 -and $o -match 'not in') "a key file the public file does not trust: refused (got $lc)"
 # The release key commands never read the license key, and the other way round.
 $env:NEWTPAD_RELEASE_KEY = Join-Path $d 'lic2.key'
 Push-Location $a; & $signer check *> $null; $c = $LASTEXITCODE; Pop-Location
 Chk ($c -ne 0) 'a license key file is not a release key (check refuses it)'
-Remove-Item Env:\NEWTPAD_RELEASE_KEY
-Remove-Item Env:\NEWTPAD_LICENSE_KEY
 
-Remove-Item -Recurse -Force $d
+Write-Host '-- revoked-lint --'
+$rf = Join-Path $d 'revoked.txt'
+Set-Content -Encoding ascii $rf "# refunds`r`norder txn_01abc`r`n`r`nkey k1"
+$o = Sign-Lic $L @('revoked-lint', $rf)
+Chk ($lc -eq 0) 'revoked-lint: comments, blanks, order and key lines pass'
+foreach ($badLine in @('orders txn_02', 'order  txn_02', 'order txn_02 # refund', 'txn_02', 'key K1')) {
+    Set-Content -Encoding ascii $rf "order txn_01abc`r`n$badLine"
+    $o = Sign-Lic $L @('revoked-lint', $rf)
+    Chk ($lc -ne 0 -and $o -match 'line 2') "revoked-lint refuses '$badLine' (line 2)"
+}
+Push-Location $root; $o = & $signer revoked-lint 'src\program\license_revoked.txt' 2>&1 | Out-String; $c = $LASTEXITCODE; Pop-Location
+Chk ($c -eq 0) "revoked-lint passes the repo's own src\program\license_revoked.txt"
+
+} finally {
+    # Put the key variables back as they were, and clean up, whatever happened.
+    if ($null -eq $oldRelease) { Remove-Item Env:\NEWTPAD_RELEASE_KEY -ErrorAction SilentlyContinue } else { $env:NEWTPAD_RELEASE_KEY = $oldRelease }
+    if ($null -eq $oldLicense) { Remove-Item Env:\NEWTPAD_LICENSE_KEY -ErrorAction SilentlyContinue } else { $env:NEWTPAD_LICENSE_KEY = $oldLicense }
+    Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue
+}
 if ($bad) { Write-Host "signtest: FAIL -- $bad failure(s)"; exit 1 }
 Write-Host 'signtest: all ok'
 exit 0

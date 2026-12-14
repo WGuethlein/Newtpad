@@ -58,10 +58,51 @@ license_read_seed :: proc(path: string) -> (id: string, seed: [32]u8) {
 	return strings.clone(line[:sp]), seed
 }
 
+// Whether `path` is inside %TEMP% / %TMP%. A key made there is lost to the next
+// clean-up, and every key it signed can then never be renewed: keygen refuses it
+// unless --allow-temp (the tests) says so.
+key_path_in_temp :: proc(path: string) -> bool {
+	norm :: proc(s: string) -> string {
+		fwd, _ := strings.replace_all(s, "/", "\\", context.temp_allocator)
+		full, aerr := filepath.abs(fwd, context.temp_allocator)
+		p := full if aerr == nil else fwd
+		return strings.to_lower(strings.trim_right(p, "\\"), context.temp_allocator)
+	}
+	p := norm(path)
+	for name in ([]string{"TEMP", "TMP"}) {
+		t := os.get_env(name, context.temp_allocator)
+		if t == "" {continue}
+		tn := norm(t)
+		if p == tn || strings.has_prefix(p, strings.concatenate({tn, "\\"}, context.temp_allocator)) {return true}
+	}
+	return false
+}
+
+// keygen's and license-keygen's flags: --rotate and --allow-temp, in any order.
+keygen_flags :: proc(args: []string, usage: string) -> (rotate, allow_temp: bool) {
+	for a in args[2:] {
+		switch a {
+		case "--rotate":
+			rotate = true
+		case "--allow-temp":
+			allow_temp = true
+		case:
+			die("usage: %s", usage)
+		}
+	}
+	return
+}
+
+keygen_refuse_temp :: proc(kp: string, allow_temp: bool) {
+	if !allow_temp && key_path_in_temp(kp) {
+		die("newtpad-sign: %s is in the temp folder, which Windows cleans. Refusing to put a key there.\nPoint the key path somewhere kept and backed up (tests: add --allow-temp).", kp)
+	}
+}
+
 license_keygen :: proc(args: []string) {
-	rotate := len(args) >= 3 && args[2] == "--rotate"
-	if len(args) >= 3 && !rotate {die("usage: newtpad-sign license-keygen [--rotate]")}
+	rotate, allow_temp := keygen_flags(args, "newtpad-sign license-keygen [--rotate] [--allow-temp]")
 	kp := license_key_path()
+	keygen_refuse_temp(kp, allow_temp)
 	if os.exists(kp) {die("newtpad-sign: %s already exists. Refusing to replace a license key.\nTo rotate, move that file somewhere safe first, then run: newtpad-sign license-keygen --rotate", kp)}
 	text, ks := license_read_pubkeys()
 	if ks.n > 0 && !rotate {
@@ -157,13 +198,27 @@ license_issue :: proc(args: []string) {
 	}
 	if !trusted {die("newtpad-sign: the key file's key %q is not in %s with the same public key -- a build would refuse what it signs", id, LICENSE_PUBKEY_FILE)}
 	l, ok := base.license_sign(seed[:], id, name, order, issued, until)
-	if !ok {die("newtpad-sign: a field is not allowed. The name: 1 to 100 bytes, no control characters. The order: 1 to 64 of A-Z a-z 0-9 _ - . :")}
+	if !ok {die("newtpad-sign: a field is not allowed. The name: 1 to 70 bytes, no control characters. The order: 1 to 64 of A-Z a-z 0-9 _ - . :")}
 	block := base.license_block(&l)
 	// Checked as the product checks it, before it is printed.
 	v, back := base.license_check(&ks, revoked, block)
 	if v != .Ok {die("newtpad-sign: the signed block does NOT check: %v", v)}
 	if v == .Ok && base.license_name(&back) != base.license_name(&l) {die("newtpad-sign: the block does not read back")}
 	fmt.print(block)
+}
+
+// revoked-lint <file>: every line not a comment or blank must be EXACTLY
+// "order <id>" or "key <key-id>". The product ignores any other line (a typo
+// must not withdraw every key), so a typo would silently revoke nothing: this
+// refuses it before a release.
+license_revoked_lint_cmd :: proc(args: []string) {
+	if len(args) != 3 {die("usage: newtpad-sign revoked-lint <file>")}
+	data, err := os.read_entire_file(args[2], context.allocator)
+	if err != nil {die("newtpad-sign: cannot read %s", args[2])}
+	if n := base.license_revoked_lint(string(data)); n > 0 {
+		die("newtpad-sign: %s line %d is not \"order <id>\" or \"key <key-id>\" (one space, nothing else). Fix it: the product would ignore it.", args[2], n)
+	}
+	fmt.printfln("ok: %s", args[2])
 }
 
 license_verify :: proc(args: []string) {
