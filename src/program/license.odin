@@ -344,7 +344,7 @@ license_update_refused_notice :: proc(app: ^App, until: [3]int) {
 // About > License (spec §5.1): the description.
 license_about :: proc(app: ^App) -> string {
 	if app.license.have {return license_summary(&app.license)}
-	return fmt.tprintf("Not licensed. Newtpad is free to evaluate. A license is %s, with 3 years of updates. To enter a key, copy it from the email, then click Paste license key.", LICENSE_PRICE)
+	return fmt.tprintf("Not licensed. A license is %s, with 3 years of updates. Copy your key, then click Paste license key.", LICENSE_PRICE)
 }
 
 // For the worker (update_spawn): the window, copied.
