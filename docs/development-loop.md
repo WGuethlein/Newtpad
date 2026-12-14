@@ -181,8 +181,13 @@ opening them, so a sabotage cannot reach the network.
    built that way, what it got wrong, and what is owed. The "two things this batch got wrong"
    sections have been more useful to later sessions than any of the success descriptions.
 2. **Version bump** — `src/program/version.odin`, in the same commit as the HANDOFF entry.
-   SemVer-ish while pre-1.0: a feature batch is a minor bump. `release.ps1` greps this file, so the
-   tag and the binary cannot disagree.
+   `release.ps1` greps this file, so the tag and the binary cannot disagree. *The rule (owner's
+   decision, 2026-12-14; before it, nearly every batch was a minor bump, which is how 0.142 happened):*
+   - **Last number (0.142.0 → 0.142.1):** fixes, polish, small features, tests, docs. Most releases.
+   - **Middle number (0.142.x → 0.143.0):** a new feature area (license, installer, HTML reader) or a
+     UI redesign. Resets the last number to 0.
+   - **First number:** 1.0.0 is the first version sold to the public. After that, only a major change.
+   - Parallel branches: each takes the next free number at merge, not when the branch starts.
 3. **Verify every commit builds.** If the branch changed a signature in one commit and its callers
    in another, it is not bisectable. Batch 4 shipped two such commits and they were squashed before
    merge. To check without mutating anything:
