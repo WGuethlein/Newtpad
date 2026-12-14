@@ -59159,15 +59159,42 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				intrinsics.atomic_store(&app.update.done, true)
 				update_poll(&app, nil)
 				up_chk(&bad, !question_active(&app), "no question is raised: the keyboard stays the user's")
-				up_chk(&bad, app.notice_id == .Update_Available && strings.contains(app.notice, "v9.9.9") && app.notice_kind == .Info, fmt.tprintf("an Info notice names the release: %q", app.notice))
-				acts_ok := app.notice_n_acts == 2 && app.notice_acts[0].label == "Open releases page" && app.notice_acts[0].url == UPDATE_RELEASES_URL && app.notice_acts[1].label == "Not now" && app.notice_acts[1].url == "" && app.notice_acts[1].cmd == .None
-				up_chk(&bad, acts_ok, "its actions: Open releases page (the constant URL) and Not now (only closes)")
+				up_chk(&bad, app.notice_id == .Update_Available && strings.contains(app.notice, "Newtpad 9.9.9 is available") && app.notice_kind == .Info, fmt.tprintf("an Info notice names the release: %q", app.notice))
+				acts_ok := app.notice_n_acts == 2 && app.notice_acts[0].label == "Update" && app.notice_acts[0].cmd == .Update_Install && app.notice_acts[0].url == "" && app.notice_acts[1].label == "Not now" && app.notice_acts[1].url == "" && app.notice_acts[1].cmd == .None
+				up_chk(&bad, acts_ok, "its actions: Update (the download, Update_Install) and Not now (only closes)")
+				up_chk(&bad, app.update.stage == .Available && app.update.avail == {9, 9, 9}, fmt.tprintf("About now offers 9.9.9 (stage %v, avail %v)", app.update.stage, app.update.avail))
+				_, lbl, cmd := update_about(&app)
+				up_chk(&bad, cmd == .Update_Install && lbl == "Update to 9.9.9", fmt.tprintf("About's button is %q -> %v", lbl, cmd))
 				// Typing goes on: the frame's input is not taken (main.odin's modal gate).
 				win: plat.Window
 				win.chars[0] = 'x'
 				win.char_count = 1
 				question_take_input(&app, &win, nil)
 				up_chk(&bad, win.char_count == 1, "a typed character is left for the text with the notice up")
+				app_destroy(&app)
+			}
+			{
+				// The check at start (installer/updater spec §6.1): once a day, the
+				// setting obeyed, a clock that went back counts as due.
+				fmt.println("--- the check at start ---")
+				D :: i64(UPDATE_AUTO_SECONDS)
+				now := i64(1_800_000_000)
+				up_chk(&bad, update_auto_due(true, now, 0), "never checked: due")
+				up_chk(&bad, !update_auto_due(false, now, 0), "the setting off: never due")
+				up_chk(&bad, !update_auto_due(true, now, now - D + 1), "one second short of 24 h: not due")
+				up_chk(&bad, update_auto_due(true, now, now - D), "24 h exactly: due")
+				up_chk(&bad, update_auto_due(true, now, now + 3600), "a last check in the future (the clock went back): due")
+				up_chk(&bad, settings_default().update_auto, "on by default (owner decision 2)")
+				// The download URLs: built from three integers and constants only.
+				u := update_asset_url({0, 139, 2}, UPDATE_ASSET_EXE)
+				up_chk(&bad, u == "https://github.com/WGuethlein/Newtpad/releases/download/v0.139.2/newtpad.exe", fmt.tprintf("the asset URL: %q", u))
+				up_chk(&bad, strings.has_prefix(update_asset_url({1, 2, 3}, UPDATE_ASSET_SIG), UPDATE_DOWNLOAD_BASE) && strings.has_suffix(update_asset_url({1, 2, 3}, UPDATE_ASSET_SIG), "/v1.2.3/newtpad.exe.sig"), "the signature's URL")
+				// A test build never checks at start: no network from a harness.
+				app: App
+				menu_init(&app.menu)
+				app.settings = settings_default()
+				update_start_auto(&app)
+				up_chk(&bad, app.update.th == nil, "update_start_auto starts nothing in a test build")
 				app_destroy(&app)
 			}
 			// Opt-in, exactly like httptest's live case: this one starts the REAL
@@ -59740,6 +59767,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// the policy real; the few real sockets are a listener on 127.0.0.1 only.
 		if os.args[1] == "htmlremotetest" {
 			return mode_done("htmlremotetest", html_remote_test_run())
+		}
+		// The updater's trust path, end to end, with one hop faked and a test key
+		// (test_update_apply.odin). `updateapplytest hold` is its own child.
+		if os.args[1] == "updateapplytest" {
+			return mode_done("updateapplytest", update_apply_test_run())
+		}
+		// The built-in installer against a fake registry root and temp folders
+		// (test_install.odin).
+		if os.args[1] == "installtest" {
+			return mode_done("installtest", install_test_run())
 		}
 		// T8: the placeholder's action is clicked where it is drawn, and the gesture
 		// that does it (test_html_remote.odin). No fetch.
