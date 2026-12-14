@@ -1220,6 +1220,11 @@ shortcuts "Edit…" (`Keys_Edit`), Colour rules "Edit…" (`Rules_Edit`), Folder
 
 **About** — "Newtpad {version}", the build date, "Check for updates" (`Check_For_Updates`,
 primary button) and the result in the row's description, the licence line, the logs folder link.
+*Amended 2026-12-13 (HANDOFF §6ez):* the Updates button is one button with three verbs: "Check
+for updates", "Update to {version}" once a newer release is found (`Update_Install`), "Restart
+now" once it is installed (`Update_Restart`). A switch row "Check at start" (`update_auto`, on
+by default): once a day, at start, on a worker. On a copy that is not the installed one, a row
+"Install" with a secondary button "Install Newtpad on this PC" (`Install_Newtpad`).
 
 **Removed settings** (principle 3):
 
@@ -1486,7 +1491,12 @@ and the existing line-index and filter workers. The UI rules:
   13 px `Text_Muted` chrome text: "Type, or drop a file here · Ctrl+O to open". It goes on the first
   keystroke or drop, never fades.
 - **First run** (no settings file): one empty tab, Follow Windows, menus in the title bar. No
-  welcome screen, no tour, no notice.
+  welcome screen, no tour. *Amended 2026-12-13 (owner decision, HANDOFF §6ez):* "no notice"
+  has one exception. A copy that is not the installed one (a download, a portable copy) shows
+  one Info notice at start: "Install Newtpad on this PC? It adds Newtpad to the Start menu and
+  to Open with." with **Install** and **Don't ask again**. It is a notice (§11.6), never a
+  modal, and it shows at every start until the user installs or says no. The installed copy
+  never shows it.
 - **Drop target:** §8.
 
 ---
