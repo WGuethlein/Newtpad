@@ -40727,8 +40727,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			base.log_info("breadcrumb: pretend the user opened a file and typed")
 			switch kind {
 			case "null":
+				// Volatile: a plain store through null is undefined behavior, and under
+				// -o:speed LLVM replaced it with ud2, so the optimized build died of an
+				// ILLEGAL_INSTRUCTION and crashreporttest failed there (HANDOFF 6fa).
 				p := cast(^int)(uintptr(0))
-				p^ = 42 // access violation -> SEH filter
+				intrinsics.volatile_store(p, 42) // access violation -> SEH filter
 			case "oob":
 				s := make([]int, 2)
 				i := len(os.args) + 5 // opaque index so it isn't folded out
