@@ -149,8 +149,17 @@ if ($NoPush) { Write-Host "Tagged $tag locally (-NoPush)."; exit 0 }
 
 # --- push branch + tag ---
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
-git push origin $branch
-git push origin $tag
+# git writes progress and "Everything up-to-date" to stderr. Under
+# $ErrorActionPreference = 'Stop' that stderr is a terminating error, so a branch
+# that was already pushed stopped the script after the tag and before the
+# Release (v0.139.0 and v0.140.0 were finished by hand). Judge by the exit code.
+$eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+git push origin $branch 2>&1 | ForEach-Object { "$_" }
+$pushBranch = $LASTEXITCODE
+git push origin $tag 2>&1 | ForEach-Object { "$_" }
+$pushTag = $LASTEXITCODE
+$ErrorActionPreference = $eap
+if ($pushBranch -ne 0 -or $pushTag -ne 0) { Write-Error "git push failed (branch $pushBranch, tag $pushTag)."; exit 1 }
 
 # --- GitHub Release (needs gh) ---
 # A shell opened before gh was installed does not have it on PATH, so look in the
