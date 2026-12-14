@@ -585,6 +585,9 @@ default_bindings := []Binding {
 	// Shift bit; the Ctrl+Alt rows are gone, not kept as second chords. A
 	// keys.txt line still binds any chord to them (keymap.odin).
 	{.S, true, false, .Editor, .Save_As, true}, // Ctrl+Shift+S (was Ctrl+Alt+S)
+	// Redo's second chord, as in Sublime, VS Code and most of Windows (owner's
+	// answer Q01, 2026-12-13). Ctrl+Y stays first, so the menus still teach it.
+	{.Z, true, false, .Editor, .Redo, true}, // Ctrl+Shift+Z
 	// VS Code's Shift+Alt+F, shown as Alt+Shift+F: command_chord writes the
 	// modifiers in one order everywhere (Ctrl, Alt, Shift). Alt+F alone is still
 	// the File menu's mnemonic (main.odin's mnemonic loop asks alt_char_claimed).
@@ -1157,8 +1160,10 @@ lookup_binding :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false)
 // (lookup_binding, step 2), because the Shift chord means something else in the
 // editors people know, and running this command instead would surprise them:
 //   Undo  Ctrl+Shift+Z is Redo in Sublime, VS Code and most of Windows. Falling
-//         back made it UNDO -- the opposite of what was asked. It now does
-//         nothing; whether it should be Redo is the owner's call (HANDOFF §6ew).
+//         back made it UNDO -- the opposite of what was asked. It is Redo's own
+//         row since the owner's Q01 (2026-12-13), so today this never triggers;
+//         listed so that if that row ever goes, Ctrl+Shift+Z does nothing
+//         rather than undo.
 //   Save  Ctrl+Shift+S is Save As (its own row since D15, so today this never
 //         triggers). Listed so that if that row ever goes, Ctrl+Shift+S does
 //         nothing instead of a plain Save over the file the user meant to save

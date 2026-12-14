@@ -153,8 +153,9 @@ Once a frame the main thread acts on what it saw:
 
 ## Editing
 
-- Piece-tree buffer with full **undo (`Ctrl+Z`) / redo (`Ctrl+Y`)**. `Ctrl+Shift+Z` does nothing
-  (until v0.135.0 it was a second Undo, the opposite of what most editors do with it).
+- Piece-tree buffer with full **undo (`Ctrl+Z`) / redo (`Ctrl+Y` or `Ctrl+Shift+Z`)**. Until
+  v0.135.0 `Ctrl+Shift+Z` was a second Undo, the opposite of what most editors do with it; it did
+  nothing in v0.135.0 to v0.137.0, and is Redo since v0.137.1.
 - **Selection**: `Shift`+any movement key, mouse drag, **double-click for a word**, **triple-click for
   a line**, `Ctrl+A` for all, `Esc` to clear.
 - **`Ctrl+A` skips the blank tail, and a second press takes everything.** A run of blank rows *after*
@@ -699,7 +700,7 @@ Everything with a default chord. Contexts other than the editor are noted.
 | `Ctrl+Backspace` | Delete word backward |
 | `Enter` | Insert newline |
 | `Tab` | Insert tab (indents a live column rectangle) |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`) | Undo / Redo |
 | `Ctrl+A` | Select All |
 | `Ctrl+C` `Ctrl+X` `Ctrl+V` | Copy / Cut / Paste |
 | `Esc` | Clear selection (and any column rectangle) |

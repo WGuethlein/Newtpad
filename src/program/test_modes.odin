@@ -762,7 +762,7 @@ when NEWTPAD_TESTS {
 			{.D, true, false, .Editor, .Duplicate_Line}, // Ctrl+Shift+D: Select Next -> Duplicate Line
 			{.T, true, false, .Editor, .Reopen_Closed_Tab}, // Ctrl+Shift+T: Table view -> Reopen
 			{.Z, false, true, .Editor, .Toggle_Field_Wrap}, // Alt+Shift+Z: word wrap -> field wrap
-			{.Z, true, false, .Editor, .None}, // Ctrl+Shift+Z: Undo -> nothing
+			{.Z, true, false, .Editor, .Redo}, // Ctrl+Shift+Z: Undo -> Redo (owner Q01)
 		}
 		name :: proc(key: plat.Key, ctrl, alt, shift: bool) -> string {
 			return fmt.tprintf("%s%s%s%s", "Ctrl+" if ctrl else "", "Alt+" if alt else "", "Shift+" if shift else "", key_name(key))
@@ -822,7 +822,9 @@ when NEWTPAD_TESTS {
 		// The find card reaches the editor's Shift rows through its fallback.
 		key_chk(bad, resolve_key(.S, true, false, .Find, true), .Save_As, "Ctrl+Shift+S / Find")
 		key_chk(bad, resolve_key(.S, true, false, .Find, false), .Save, "Ctrl+S / Find")
-		key_chk(bad, resolve_key(.Z, true, false, .Find, true), .None, "Ctrl+Shift+Z / Find")
+		// Redo writes to the document, so the find card refuses it like Ctrl+Y.
+		key_chk(bad, resolve_key(.Z, true, false, .Find, true), .None, "Ctrl+Shift+Z / Find (a writer)")
+		key_chk(bad, resolve_key(.Z, true, false, .Editor, false), .Undo, "Ctrl+Z (unchanged)")
 		// The key route carries Shift to the lookup.
 		{
 			ka: App
@@ -55680,7 +55682,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// A row with the bit answers only with Shift and wins there; a row
 				// without it answers with or without Shift, as every row always did.
 				// Which commands are on a Shift chord is the owner's decision: exactly
-				// the six of D13/D15 (2026-12-13), and this holds the table to them.
+				// the six of D13/D15 plus Redo's Ctrl+Shift+Z (Q01), all 2026-12-13,
+				// and this holds the table to them.
 				fmt.println("--- the Shift bit ---")
 				keymap_reset()
 				with_bit := 0
@@ -55688,12 +55691,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					if !b.shift {continue}
 					with_bit += 1
 					#partial switch b.cmd {
-					case .Duplicate_Line, .Delete_Line, .Reopen_Closed_Tab, .Save_As, .Format_Document, .Toggle_Field_Wrap:
+					case .Duplicate_Line, .Delete_Line, .Reopen_Closed_Tab, .Save_As, .Format_Document, .Toggle_Field_Wrap, .Redo:
 					case:
 						with_bit += 100 // a Shift row the owner did not decide
 					}
 				}
-				chk(&bad, with_bit == 6, fmt.tprintf("exactly the owner's six default rows set the Shift bit (%d)", with_bit))
+				chk(&bad, with_bit == 7, fmt.tprintf("exactly the owner's seven default rows set the Shift bit (%d)", with_bit))
 				chk(&bad, resolve_key(.Tab, true, false, .Editor, true) == .Tab_Next && resolve_key(.Tab, true, false, .Editor, false) == .Tab_Next, "a row without the bit answers with and without Shift (Ctrl+Shift+Tab is still Tab_Next)")
 				{
 					saved := default_bindings
