@@ -100,7 +100,7 @@ update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool, lic: U
 	sig := plat.http_fetch(update_asset_url(expected, UPDATE_ASSET_SIG), UPDATE_SIG_MAX, UPDATE_SIG_WALL_MS, cancel, nil, context.allocator, UPDATE_ACCEPT)
 	defer plat.http_hop_free(&sig)
 	if sig.res != .Ok || sig.body == nil {return false, update_fetch_reason(sig, "the signature"), .Ok}
-	if intrinsics.atomic_load(cancel) {return false, "the update was cancelled", .Ok}
+	if intrinsics.atomic_load(cancel) {return false, "the update was canceled", .Ok}
 	exe := plat.http_fetch(update_asset_url(expected, UPDATE_ASSET_EXE), UPDATE_EXE_MAX, UPDATE_EXE_WALL_MS, cancel, nil, context.allocator, UPDATE_ACCEPT)
 	defer plat.http_hop_free(&exe)
 	if exe.res != .Ok || exe.body == nil {return false, update_fetch_reason(exe, "the update"), .Ok}
@@ -119,7 +119,7 @@ update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool, lic: U
 	}
 	// 4. Last chance to stop before the disk. The swap below runs to the end once
 	// begun (four renames): a half-swapped exe is never left by a cancel.
-	if intrinsics.atomic_load(cancel) {return false, "the update was cancelled", .Ok}
+	if intrinsics.atomic_load(cancel) {return false, "the update was canceled", .Ok}
 	rr = plat.exe_replace(target, exe.body)
 	switch rr {
 	case .Ok:

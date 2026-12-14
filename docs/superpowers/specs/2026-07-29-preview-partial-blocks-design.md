@@ -46,7 +46,7 @@ the first line that does not fit. No new measurement, and no scissor.
    scroll ceiling.
 3. **`forced`.** The first block waives the fit test so a pane too short for its first block still shows
    something. With per-line admission the waiver narrows to the first *line*, which is strictly better —
-   but it is behaviour change and needs stating.
+   but it is behavior change and needs stating.
 4. **The cover strip stays.** It is still the backstop for a block whose own last line overshoots by a
    sub-pixel, and for the front-matter card, which draws whole.
 

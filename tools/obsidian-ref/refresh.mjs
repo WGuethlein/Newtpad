@@ -14,7 +14,7 @@
 // Rules (owner, 2026-12-09; README.md beside this file has the full text): only the
 // isolated instance is driven; the owner's real Obsidian, its config under
 // %APPDATA%\obsidian and his vault "Main" are never read, written or opened; no real
-// input is ever synthesised (the self-check below fails the tool if this directory's
+// input is ever synthesized (the self-check below fails the tool if this directory's
 // scripts contain an Input-domain CDP call).
 //
 // Node 24, no dependencies (global fetch and WebSocket).
@@ -142,7 +142,7 @@ const DUMPER = String.raw`(async (rel) => {
 	const textLines = node => {
 		const rg = document.createRange(); rg.selectNodeContents(node);
 		const rs = [...rg.getClientRects()].filter(r => r.width > 0 && r.height > 0);
-		// One entry per line box: merge rects whose vertical centres agree.
+		// One entry per line box: merge rects whose vertical centers agree.
 		const lines = [];
 		for (const r of rs) {
 			const cy = r.y + r.height / 2;
@@ -216,8 +216,8 @@ const DUMPER = String.raw`(async (rel) => {
 	walk(sizer, 0);
 	const body = getComputedStyle(document.body);
 	const VARS = ['--text-normal','--text-muted','--text-faint','--text-accent','--text-accent-hover','--interactive-accent','--text-highlight-bg','--background-primary','--background-primary-alt','--background-secondary','--code-normal','--code-background','--blockquote-border-color','--hr-color','--list-marker-color','--checkbox-color','--tag-color','--link-color','--link-external-color','--h1-color','--h2-color','--bold-color','--italic-color','--checklist-done-color'];
-	// Resolved to the same rgb() form computed colours take, so the comparer can map
-	// an element's colour back to the variable (the ROLE) it was drawn in.
+	// Resolved to the same rgb() form computed colors take, so the comparer can map
+	// an element's color back to the variable (the ROLE) it was drawn in.
 	const probe = document.createElement('div'); document.body.appendChild(probe);
 	const vars = {};
 	for (const v of VARS) { probe.style.color = ''; probe.style.color = 'var(' + v + ')'; vars[v] = body.getPropertyValue(v).trim() ? getComputedStyle(probe).color : ''; }

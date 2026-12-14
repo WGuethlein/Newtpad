@@ -32,12 +32,12 @@ neither.
 | Font screen | Preview | the real face at the real size | - | - | Font tab, preview |
 | Advanced | Theme file | button "Edit…" | - | - | View menu / palette only |
 | Advanced | Keyboard shortcuts | button "Edit…" | - | - | View menu / palette only |
-| Advanced | Colour rules | button "Edit…" | - | - | View menu / palette only |
+| Advanced | Color rules | button "Edit…" | - | - | View menu / palette only |
 | Advanced | Folders | buttons Themes / Logs / Languages | - | - | palette only |
 | Advanced | Settings file | link "Open settings file" | - | - | not reachable in the app |
 | About | Newtpad version | text | - | - | Settings tab footer |
 | About | Updates | primary button "Check for updates", with the answer | - | - | Help menu / palette |
-| About | Licence | text | - | - | - |
+| About | License | text | - | - | - |
 | About | Logs | link "Open logs folder" | - | - | palette only |
 
 ## File-only keys
@@ -58,7 +58,7 @@ neither.
 ## Notes
 
 - `md_default` and `table_default` keep today's defaults (Write, Text). Spec
-  §11.3 shows Split and Table in bold; changing a default changes behaviour for
+  §11.3 shows Split and Table in bold; changing a default changes behavior for
   every user, so it is left for the owner.
 - Spec §11.7 calls the family a select; the batch asked for a list with search,
   which is what the Font screen has. The Appearance page's Text font is the

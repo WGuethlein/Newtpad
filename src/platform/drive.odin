@@ -7,7 +7,7 @@
 // file exists to keep, all of them safety rules because the owner is using the
 // same machine while it runs:
 //
-//   * Input is INJECTED, never synthesised at the OS: a same-thread SendMessageW
+//   * Input is INJECTED, never synthesized at the OS: a same-thread SendMessageW
 //     into the real wnd_proc, under `g_drive.injecting`. No SendInput, no
 //     SetCursorPos, no PostMessage (a posted key reads the real modifier state
 //     and TranslateMessage would type the wrong character).
@@ -1291,7 +1291,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// A short (8.3) spelling of an existing path, or "" if the volume has none.
-	// For drivetest: the guard must refuse the real store however it is spelt.
+	// For drivetest: the guard must refuse the real store however it is spelled.
 	drive_short_path :: proc(path: string) -> string {
 		buf: [4096]u16
 		n := win.GetShortPathNameW(win.utf8_to_wstring(path, context.temp_allocator), win.LPCWSTR(&buf[0]), u32(len(buf)))

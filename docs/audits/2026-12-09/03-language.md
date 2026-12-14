@@ -56,7 +56,7 @@ https://newreleases.io/project/github/odin-lang/Odin/release/dev-2026-11).
 
 Consequences: a second machine (Wyatt uses more than one) or a reinstall will silently build with a
 different compiler; the regex workaround's dependence on VM internals (LANG-02) and the `fmt`
-behaviour the harness prints through are both version-sensitive; and fixes are being missed
+behavior the harness prints through are both version-sensitive; and fixes are being missed
 (LANG-03). `dev-2026-11` alone carries two changes this tree would notice: BREAKING `core:fmt`
 width padding (#7724 — the tree has ~450 width verbs, nearly all in `test_modes.odin`, plus
 `crash.odin:345`, `diag.odin:99`, `keymap.odin:618`) and `wmain`/UTF-8 `os.args` (#8124). It also
@@ -76,7 +76,7 @@ compiler, still prints `x(y)?(z)` on `"xz"` → `len(groups) = 2`, `groups[1] = 
 loop is at `core/text/regex/regex.odin:338-359` and `:418-426` in the installed toolchain. CITED:
 upstream `master` still has the same `continue` / `n += 1` loop
 (https://raw.githubusercontent.com/odin-lang/Odin/master/core/text/regex/regex.odin, fetched today,
-read through a summarising fetch — worth one direct look before filing). The repo's write-up says
+read through a summarizing fetch — worth one direct look before filing). The repo's write-up says
 "Ready to file upstream as-is" (`docs/odin-regex-capture-bug.md:8`); I found no sign it was filed.
 
 The product therefore imports `core:text/regex/virtual_machine` and `core:text/regex/common`
@@ -96,7 +96,7 @@ Fix direction: file the bug (it is written). Longer term, a regex engine is the 
 `src/base` is ~600 lines and would be `odin test`-able) beats depending on `core:`. Test that fails
 with the bug present: the existing `${9}` / `\B` cases in `findtest`/`linktest`, plus a new
 compile-time canary that runs the upstream public API on `x(y)?(z)` and fails loudly the day
-upstream changes behaviour in either direction.
+upstream changes behavior in either direction.
 
 ### LANG-03 — `parse_int` reports success on overflow (LOW, VERIFIED)
 
@@ -124,7 +124,7 @@ error is silently discarded, yielding a zero-length slice that the next line ind
 mechanism of the v0.31.0 Split-resize crash (§6au). It is a genuine Odin design footgun — C returns
 NULL (equally ignorable), Zig forces `try`, Rust aborts. Note what happened next, though: Odin's
 bounds check turned it into a deterministic `STATUS_ARRAY_BOUNDS_EXCEEDED` at `shape.odin:246` with
-a symbolised frame, not heap corruption. In C that line is a silent out-of-bounds write. Not counted
+a symbolized frame, not heap corruption. In C that line is a silent out-of-bounds write. Not counted
 as new.
 
 ### LANG-05 — AddressSanitizer has never been used (LOW)
@@ -166,12 +166,12 @@ Related NIT: `HANDOFF.md:9361` says "20 cases" for `odin test src\base`; the run
 
 ### LANG-08 — agents hold wrong beliefs about Odin (LOW, VERIFIED)
 
-Catalogued from the record; each cost a review round or shipped:
+Catalogd from the record; each cost a review round or shipped:
 
 | Incident | Where | Odin-specific? |
 |---|---|---|
 | `"{%d,%d,%v}"` in 131 assertion sites: `fmt` reads `{` as a verb, so failure output was garbage for the life of eight test files | `HANDOFF.md:2820` | Yes |
-| `len(string)` used as a cell count; arrows mis-centred | `HANDOFF.md:8175` | Partly (Go has the same rule) |
+| `len(string)` used as a cell count; arrows mis-centered | `HANDOFF.md:8175` | Partly (Go has the same rule) |
 | "Growing an enum puts zero pressure on code that switches on values" — false, plain `switch` is exhaustive | `HANDOFF.md:3006` | Yes |
 | Zero value `0` is a valid column, so an unset sort key meant "column 0" | `table.odin:1136,1292,1428,1824` | Yes (zero-is-init) |
 | f32 `+Inf` → int cast feeding a row count | `HANDOFF.md:919` | No (UB in C too) |
@@ -192,7 +192,7 @@ already trusts.
 
 ## Evidence: what Odin cost and gave
 
-### Incident catalogue (language/toolchain only)
+### Incident catalog (language/toolchain only)
 
 | # | Incident | Cost | Avoided in another language? |
 |---|---|---|---|
@@ -232,7 +232,7 @@ defect documented is #1).
   encodings, 10 lexers, JSON/CSS/XML/HTML formatters, SFNT name-table reader, WinHTTP client,
   minidump crash handler, shaping glue. JUDGMENT: the product principle ("when in doubt, hand-roll")
   means the thin ecosystem bites less here than it would on a project that wanted crates.
-- **Crash symbolication works**: minidump + PDB-symbolised report + breadcrumb ring, with Odin
+- **Crash symbolication works**: minidump + PDB-symbolized report + breadcrumb ring, with Odin
   panics routed through the same filter (§6r). Release PDBs are not archived per version
   (REGISTERED in §6r as owed) — that, not the language, is why issue #1's address is hard to resolve.
 
@@ -302,7 +302,7 @@ All seven of Wyatt's current live bugs read as this class.
 | Signing, updater, crash reports | Win32 calls — language-neutral | Same | Same | Crates exist | Same as Odin |
 | Stability | Pre-1.0, monthly, announced breaks | Frozen | Stable | Stable, editions | Pre-1.0, larger breaks (0.16 rewrote I/O: https://ziglang.org/download/0.16.0/release-notes.html) |
 | LLM proficiency | Lowest of the five, unmeasured | High | High | High | Low and churned by breaking releases |
-| Precedent | EmberGen | File Pilot is C (https://filepilot.tech/) | Sublime, Notepad++ | Zed — whose Windows port took a D3D11 backend, a DirectWrite rasteriser and well over a year (https://zed.dev/blog/windows-progress-report, https://zed.dev/blog/zed-for-windows-is-here) | Ghostty (not Windows) |
+| Precedent | EmberGen | File Pilot is C (https://filepilot.tech/) | Sublime, Notepad++ | Zed — whose Windows port took a D3D11 backend, a DirectWrite rasterizer and well over a year (https://zed.dev/blog/windows-progress-report, https://zed.dev/blog/zed-for-windows-is-here) | Ghostty (not Windows) |
 
 Zig is strictly worse than Odin on the two axes where Odin is weak (stability, LLM data). C++ gains
 COM and library access and loses compile speed and the exhaustiveness/bounds guarantees the repo
@@ -315,7 +315,7 @@ catches the majority class.
 ### Rewrite economics (JUDGMENT)
 
 - **Cost.** 57k product lines + 41k harness. The harness is the expensive half: it is the only
-  record of what "correct" means for interactive behaviour, and each mode was validated by sabotage
+  record of what "correct" means for interactive behavior, and each mode was validated by sabotage
   against the Odin code. A port invalidates every one of those validations. Even with agents doing
   the typing, expect 2–4 months before the port is as trusted as today's build, during which the
   seven live bugs and the UI rework wait.
@@ -370,7 +370,7 @@ catches the majority class.
 1. **Pin and verify the compiler** (LANG-01): tagged release, version string checked by `build.bat`,
    toolchain zip archived with each release alongside the PDB. Then upgrade once to `dev-2026-11`
    or later on a branch.
-2. **File the regex bug** (LANG-02) and add the upstream-behaviour canary.
+2. **File the regex bug** (LANG-02) and add the upstream-behavior canary.
 3. **Run the ASan experiment** (LANG-05); adopt a sanitizer sweep if it fires on the known UAF.
 4. **Write `docs/odin-traps.md`** from LANG-08 and point CLAUDE.md at it.
 5. **Turn on `-vet-shadowing -vet-unused`** (LANG-06).
@@ -387,7 +387,7 @@ catches the majority class.
   headless modes.
 - I did not inspect the 14 `-vet` shadowing hits for live bugs.
 - I did not read the Odin issue tracker directly to confirm the regex bug is unreported; the
-  "still present on master" claim rests on one summarised fetch of the source file.
+  "still present on master" claim rests on one summarized fetch of the source file.
 - I could not find an Odin-specific LLM benchmark, a contributor-concentration number, or a stated
   1.0 timeline; statements about each are absence-of-evidence.
 - The RAD Debugger / RemedyBG / OLS experience is untested here — no one debugs this project

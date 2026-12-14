@@ -1,7 +1,7 @@
 # Makefile -- a built-in language definition (docs/languages.md).
 #
-# Recipe lines (tab-indented) are coloured by the same rules as the rest: their
-# shell is not lexed as shell. Targets are coloured at the start of a line.
+# Recipe lines (tab-indented) are colored by the same rules as the rest: their
+# shell is not lexed as shell. Targets are colored at the start of a line.
 format = 1
 id = "makefile"
 name = "Makefile"

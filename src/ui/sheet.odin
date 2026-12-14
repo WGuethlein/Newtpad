@@ -56,7 +56,7 @@ Sheet_Part_In :: struct {
 
 Sheet_Row_In :: struct {
 	label: string,
-	desc:  string, // wraps, at most SHEET_DESC_LINES (the last ellipsised when cut)
+	desc:  string, // wraps, at most SHEET_DESC_LINES (the last ellipsized when cut)
 	parts: [SHEET_PARTS_MAX]Sheet_Part_In,
 	n:     int,
 }
@@ -387,7 +387,7 @@ sheet_layout_pass :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics, list_cut
 			ty := top + (content - tb) * 0.5
 			if rin.label != "" {row.label = srect(x0, ty, lw, m.label_h); ty += m.label_h}
 			for k in 0 ..< nd {row.desc[k] = srect(x0, ty, lw, m.desc_h); ty += m.desc_h}
-			// Right-aligned, in order, each centred on the row.
+			// Right-aligned, in order, each centered on the row.
 			cx := x0 + iw - ctl_w
 			for k in 0 ..< np {
 				sheet_place_part(&row.parts[k], rin.parts[k], cx, top + (content - ph[k]) * 0.5, pw[k], ph[k], m, mm)

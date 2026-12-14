@@ -248,7 +248,7 @@ The existing `main.odin:1704` hook stays: `doc_fault_pending` (`doc.odin:2518`) 
   - the status bar shows `[ORIGINAL CHANGED ON DISK — parts of this document may be lost]`;
   - Save to the same path asks through `confirm_question` (Save As is offered);
   - the session backup keeps its previous good copy (§5).
-- **Memory-backed** (transitional mapped document): today's behaviour until T9.
+- **Memory-backed** (transitional mapped document): today's behavior until T9.
 
 ### The watcher merge, extracted
 
@@ -536,7 +536,7 @@ Verify each commit builds with the `git archive` loop in development-loop §5.3.
 - Also fixes the 06-09 line (`detect_line_ending(head[:n])`).
 - `watchtest` cases.
 
-**T4 — `base.Source` over the existing mapping (no behaviour change).**
+**T4 — `base.Source` over the existing mapping (no behavior change).**
 - `Source`, `src_read` with a memory backend; `guarded` → `safe_copy`.
 - `Piece_Table.src`, `pt_init_src`, `pt_view(stream)`, `pt_read_ex`; `read_rec` zero-fill and fault.
 - `Line_Index.content` → `src` (the worker always copies when guarded; `idx.guard` removed); `doc_set_line_ending` (`:3424`); `doc_line_no_at` uses `idx.total`.
@@ -644,7 +644,7 @@ everywhere in this spec:
 - **Identity on every open.** Each open compares the handle's file ID, volume and size against the
   source's recorded identity before any byte is served. A different ID, or a size below
   `skip + len`, is a hard change (`Changed`, then `Frozen`): no byte of the new file is ever served
-  at an old offset. This removes the "stale but consistent old file object" behaviour in section 3's
+  at an old offset. This removes the "stale but consistent old file object" behavior in section 3's
   table: after a replace or delete the old bytes are gone.
   - Clean document: reload (as before).
   - Dirty and pinned: unaffected; reads come from the spool, and the original is not opened again.
@@ -674,7 +674,7 @@ reading"):
   handle: open the volume root (or the parent directory) only for the call, never hold it.
 - **(b) Frozen document.** Clean: reload at once. Dirty and pinned: read the spool. Dirty and not
   yet pinned: `src_damaged` (read-only, save refused, a warning). The save abort on `pt_faulted`
-  (v0.96.0) stays the last line of defence.
+  (v0.96.0) stays the last line of defense.
 - **(c) Sliced holds.** A background job (index, search, pin) never holds the handle longer than
   about 50 ms: it releases and re-acquires between slices; each re-acquire repeats the identity
   check. Measured reopen cost on an unchanged warm file: 77 / 127 / 1649 µs (min / median / max),

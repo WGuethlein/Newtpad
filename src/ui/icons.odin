@@ -1,17 +1,17 @@
-// Layer: ui -- the line icons (UI spec §2.6) as geometry, and their rasteriser.
+// Layer: ui -- the line icons (UI spec §2.6) as geometry, and their rasterizer.
 //
 // WHY HERE AND NOT IN program/icons.odin, where the plan put them: an icon is
 // pure geometry -- lines, arcs, circles in grid units -- and its raster is pure
 // arithmetic over that, with no device, no theme and no font. That is exactly
-// what `ui` is for, and it puts the rasteriser where `odin test src\ui` reaches
+// what `ui` is for, and it puts the rasterizer where `odin test src\ui` reaches
 // it. program uploads the bytes into the platform atlas (plat.text_icon_put) and
-// draws the glyph quad in a theme colour; this file never sees either.
+// draws the glyph quad in a theme color; this file never sees either.
 //
 // THE TABLE IS HAND-TRANSLATED from the spec's SVG paths, not parsed. Every `a`
 // in those paths is a quarter or half circle of radius 1-3.5 on whole or half
-// grid units, so each became one Arc with its centre and angle range written out;
+// grid units, so each became one Arc with its center and angle range written out;
 // a path parser would be more code than the paths. Angles are in degrees with y
-// DOWN (screen space): 0 = +x, 90 = +y (below the centre), 270 = above. An arc
+// DOWN (screen space): 0 = +x, 90 = +y (below the center), 270 = above. An arc
 // runs from `a0` to `a1` increasing; a counter-clockwise SVG sweep is written as
 // the same points traversed the other way.
 package ui
@@ -59,8 +59,8 @@ ICON_SPEC_COUNT :: 22
 
 Prim_Kind :: enum u8 {
 	Line, // a to b, round caps (a == b is a dot)
-	Arc, // centre c, radius r, angles a0..a1 (degrees, y down)
-	Circle, // centre c, radius r
+	Arc, // center c, radius r, angles a0..a1 (degrees, y down)
+	Circle, // center c, radius r
 	Rrect, // stroked rounded box: top-left a, size b, radius r
 	Half, // FILLED left half of the disc at c, radius r
 }
@@ -185,7 +185,7 @@ seg_dist :: proc(p, a, b: [2]f32) -> f32 {
 @(private = "file")
 len2 :: proc(v: [2]f32) -> f32 {return math.sqrt(v.x * v.x + v.y * v.y)}
 
-// Distance from p to the primitive's CENTRE LINE (strokes), and the signed
+// Distance from p to the primitive's CENTER LINE (strokes), and the signed
 // distance into its filled region (Half only; +inf for the rest), in grid units.
 @(private = "file")
 prim_dist :: proc(pr: Prim, p: [2]f32) -> (stroke_d: f32, fill_sd: f32) {
@@ -224,9 +224,9 @@ prim_dist :: proc(pr: Prim, p: [2]f32) -> (stroke_d: f32, fill_sd: f32) {
 	return
 }
 
-// Rasterise `id` into a `px` x `px` coverage bitmap (row-major, 0..255).
+// Rasterize `id` into a `px` x `px` coverage bitmap (row-major, 0..255).
 //
-// Per pixel, the distance from its centre to the nearest primitive, in PIXELS,
+// Per pixel, the distance from its center to the nearest primitive, in PIXELS,
 // and coverage = clamp(0.5 + stroke/2 - d, 0, 1): the same one-pixel analytic edge
 // the rect shader uses for its stroke (spec §2.6, §19). A filled region uses
 // clamp(0.5 - sd, 0, 1). Round caps and joins fall out of the distance itself --

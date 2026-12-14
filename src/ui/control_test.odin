@@ -109,7 +109,7 @@ button_width_is_the_measured_width :: proc(t: ^testing.T) {
 	b := button_layout(0, 0, "Wi", "Ctrl+L", m)
 	testing.expect_value(t, b.cx, b.tx + 14 + m.gap)
 	testing.expect_value(t, b.w, f32(8 + 14 + 6) + prop_measure(nil, "Ctrl+L", .Caption) + 8)
-	// A square centres the measured ink: 'W' is 11 wide in a 24 box.
+	// A square centers the measured ink: 'W' is 11 wide in a 24 box.
 	sq := button_square(0, 0, 24, "W", m)
 	testing.expect_value(t, sq.tx, f32(24 - 11) * 0.5)
 }
@@ -125,7 +125,7 @@ metrics_without_measure_measure_zero :: proc(t: ^testing.T) {
 
 // Odin's len() on a string is BYTES. Every glyph these controls actually use is
 // multi-byte UTF-8 -- the find bar's ↑ ↓ ✕, the menu's ‹ ›. Measuring in bytes
-// centres a 3-byte arrow as though it were three cells, which lands it a cell
+// centers a 3-byte arrow as though it were three cells, which lands it a cell
 // and a half off and reads as a wonky icon rather than as bad arithmetic.
 @(test)
 multibyte_glyphs_measure_as_one_cell :: proc(t: ^testing.T) {
@@ -133,7 +133,7 @@ multibyte_glyphs_measure_as_one_cell :: proc(t: ^testing.T) {
 	ascii := button_square(0, 0, 24, "x", M)
 	testing.expect_value(t, arrow.tx, ascii.tx)
 
-	// And in a labelled button, where the width is what drifts.
+	// And in a labeled button, where the width is what drifts.
 	testing.expect_value(t, button_width("✕", "", M), button_width("x", "", M))
 	testing.expect_value(t, button_width("Filter", "Ctrl+L", M), f32(100))
 }
@@ -156,17 +156,17 @@ snap_rounds_every_coordinate :: proc(t: ^testing.T) {
 	testing.expect(t, whole(b.tx) && whole(b.ty), "label origin is whole")
 	testing.expect(t, whole(b.cx), "chord origin is whole")
 	// The seam still holds after rounding: both drawn edges hit, neither
-	// neighbour pixel does.
+	// neighbor pixel does.
 	testing.expect(t, button_hit(b, b.x, b.y), "and the snapped box still hit-tests")
 	testing.expect(t, !button_hit(b, b.x - 1, b.y), "...with its left edge exclusive below")
 
-	// Off by default, or the centring test above would be asserting rounded values.
+	// Off by default, or the centering test above would be asserting rounded values.
 	u := button_layout(10.3, 20.7, "Filter", "Ctrl+L", M)
 	testing.expect(t, u.x == 10.3, "snap is opt-in: unset leaves the origin alone")
 }
 
 @(test)
-square_centres_its_glyph :: proc(t: ^testing.T) {
+square_centers_its_glyph :: proc(t: ^testing.T) {
 	b := button_square(0, 0, 24, "x", M)
 	testing.expect_value(t, b.w, f32(24))
 	// Ink is one 7-wide cell in a 24 box: (24-7)/2 = 8.5 either side.

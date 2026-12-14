@@ -1,6 +1,6 @@
 // Layer: program -- the Settings sheet (UI spec §11.1-§11.3, §11.7; Hearth batch 8).
 //
-// Settings is a centred sheet over the dimmed editor, not a tab. It is modal to
+// Settings is a centered sheet over the dimmed editor, not a tab. It is modal to
 // the editor (it takes every key, character and press while it shows) but it is
 // NOT a question: a question raised while it is open draws over it, and the
 // question's input guard runs first (question_take_input), so the sheet sees
@@ -230,7 +230,7 @@ sheet_more_themes :: proc(allocator := context.temp_allocator) -> []string {
 
 // The Reading font's lit segment: Sans for no preference (or Segoe UI, Sans's
 // own first face), Serif for Georgia, and a third segment naming any other
-// family an older build saved (spec §9.3: honoured until Sans or Serif is picked).
+// family an older build saved (spec §9.3: honored until Sans or Serif is picked).
 sheet_reading_seg :: proc(pf: string) -> (sel: int, third: string) {
 	if pf == "" || strings.equal_fold(pf, "Segoe UI") {return 0, ""}
 	if strings.equal_fold(pf, SHEET_SERIF) {return 1, ""}
@@ -338,11 +338,11 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_row(m, "Links", "How links in text look. Ctrl+click opens one.")
 		sm_part(m, .Links, {kind = .Select, labels = one(SHEET_LINK_NAMES[int(s.link_style)]), options = SHEET_LINK_NAMES[:]})
 	case .Advanced:
-		sm_row(m, "Theme file", "The colours of the theme in use, as a file you can change. A built-in theme is copied first.")
+		sm_row(m, "Theme file", "The colors of the theme in use, as a file you can change. A built-in theme is copied first.")
 		sm_part(m, .Theme_File, {kind = .Button, labels = one("Edit…")})
 		sm_row(m, "Keyboard shortcuts", "keys.txt: your own key bindings.")
 		sm_part(m, .Keys_File, {kind = .Button, labels = one("Edit…")})
-		sm_row(m, "Colour rules", "rules.txt: colours for lines that match a pattern.")
+		sm_row(m, "Color rules", "rules.txt: colors for lines that match a pattern.")
 		sm_part(m, .Rules_File, {kind = .Button, labels = one("Edit…")})
 		sm_row(m, "Folders", "Where theme files, logs and language files are kept.")
 		sm_part(m, .Folder_Themes, {kind = .Button, labels = one("Themes")})
@@ -1487,7 +1487,7 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 				rr(dl, {it.x + sx(2), it.y + sx(1), it.w - sx(4), it.h - sx(2)}, g_theme[.Bg_Hover], sx(4))
 			}
 			// Both fills are COLOR_HIGHLIGHT in high contrast: the name and the check
-			// (Accent, the same colour as the fill there) go to HighlightText.
+			// (Accent, the same color as the fill there) go to HighlightText.
 			col := on_hover(on || (hot && cell == i), g_theme[.Text_Primary])
 			if on {icon_draw(dl, .Check, it.x + sx(10), it.y + (it.h - sx(16)) * 0.5, sx(16), on_hover(true, g_theme[.Accent]))}
 			chrome_text(dl, chrome_text_fit(t, name, it.w - sx(44), UI_PX), it.x + sx(34), chrome_baseline(t, it.y, it.h, UI_PX), UI_PX, col)
@@ -1521,7 +1521,7 @@ sheet_preview_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, r: ui.Re
 	y += px * 1.6
 	if y < bottom {rd.text(dl, fit_doc(t, FONT_PREVIEW_GLYPHS, r.w - sx(24), px), x, y, px, g_theme[.Text_Secondary], .Doc)}
 	y += px * 1.9
-	// A real code sample, coloured by the real JSON lexer (the old page's rule:
+	// A real code sample, colored by the real JSON lexer (the old page's rule:
 	// the sample cannot drift from what the editor would draw for the bytes).
 	panh := px * 1.5 * f32(len(FONT_PREVIEW_SAMPLE)) + px * 0.6
 	if y - px + panh <= bottom {

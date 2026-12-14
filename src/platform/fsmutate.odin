@@ -116,7 +116,7 @@ when NEWTPAD_TESTS {
 
 	// Perform ONE filesystem operation on `path` with raw Win32 calls, the way a
 	// log rotator or another editor would, and return 0 or the Win32 error of the
-	// first call that failed. `known` is false for an unrecognised operation.
+	// first call that failed. `known` is false for an unrecognized operation.
 	//
 	// `sleep` is the harness's own: it sleeps `arg` milliseconds (default 60 s)
 	// and THEN creates `path`. A run that was killed on timeout therefore leaves

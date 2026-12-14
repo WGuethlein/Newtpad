@@ -3,7 +3,7 @@
 // A lexer here is a function from bytes to Tokens, nothing else. It must not
 // import, reference, or otherwise know about Color_Role (program/theme.odin)
 // or plat.Text_Span (platform/text.odin) — those live above base, and the
-// mapping from a Token_Kind to a colour, and from a colour to a drawn span,
+// mapping from a Token_Kind to a color, and from a color to a drawn span,
 // is program's job (see src/program/highlight.odin). A lexer that reaches
 // upward for either has crossed the base -> platform -> program boundary
 // backward.
@@ -14,7 +14,7 @@
 // Keep this constraint in mind before adding an import here.
 package base
 
-// The vocabulary every lexer speaks. Mirrors the nine Syn_* colour roles
+// The vocabulary every lexer speaks. Mirrors the nine Syn_* color roles
 // theme.odin declared for this batch, plus None for "not part of any
 // construct" (never emitted as a token; see each lexer's own contract).
 Token_Kind :: enum u8 {
@@ -28,31 +28,31 @@ Token_Kind :: enum u8 {
 	Json_Key,
 	Xml_Tag,
 	Xml_Attr,
-	// A command or function NAME the hand lexers can recognise by shape alone:
+	// A command or function NAME the hand lexers can recognize by shape alone:
 	// a PowerShell cmdlet (Verb-Noun), a cmd built-in. Its own kind so the
 	// program can give it the Syn_Function role when SPEC 2 batch 3 adds one;
 	// until then the program maps it onto an existing role (highlight.odin).
 	Function,
 	// A named argument: PowerShell's `-Name`, cmd's `/Q`. Same reasoning.
 	Param,
-	// A token from a language DEFINITION (lex_lang.odin): its colour is
+	// A token from a language DEFINITION (lex_lang.odin): its color is
 	// `Token.role`, an index into the role list the definition was parsed
 	// against (Lang_Roles.fg), not a fixed mapping from the kind.
 	Lang,
 	// --- Prism's classes (HANDOFF 6du): what the markdown preview needs to
-	// colour a code fence the way Obsidian's reading view does. Each maps to
+	// color a code fence the way Obsidian's reading view does. Each maps to
 	// one theme role (program/highlight.odin); several Prism classes share one
-	// where Obsidian gives them one colour.
+	// where Obsidian gives them one color.
 	// Prism `operator` (+ = -> && ...): its own role, Syn_Operator.
 	Operator,
 	// Prism `regex` / `important` (a JS regex, a shebang, CSS !important):
 	// Syn_Important.
 	Important,
 	// Prism `property` / `variable` / `parameter` (a key, $var, a param name):
-	// Obsidian draws them in --code-property, the colour Syn_Json_Key holds.
+	// Obsidian draws them in --code-property, the color Syn_Json_Key holds.
 	Property,
 	// Prism `constant` / `symbol` / `tag`-red things (NULL, ALL_CAPS, $HOME):
-	// --code-tag, the colour Syn_Xml_Tag holds.
+	// --code-tag, the color Syn_Xml_Tag holds.
 	Constant,
 	// Only ever a Token.legacy value: "before 6du this token was not drawn at
 	// all", so a theme without the extended roles draws it as plain text.
@@ -60,7 +60,7 @@ Token_Kind :: enum u8 {
 }
 
 // Before 6du every lexer had ONE vocabulary and every theme drew it. Matching
-// Prism needed finer classes than Dark and Light ever coloured -- function
+// Prism needed finer classes than Dark and Light ever colored -- function
 // names, operators and properties were plain text there -- and those themes
 // must not change. So a token carries both: `kind` is the class an extended
 // theme (one that sets Syn_Function/Syn_Operator/Syn_Important: the Obsidian
@@ -68,9 +68,9 @@ Token_Kind :: enum u8 {
 // theme draws (.None = the same as `kind`; .Unstyled = nothing). Anything that
 // reasons about STRUCTURE (a resync validator asking "is this inside a
 // string?") must ask token_legacy, never `kind`: a string split into pieces
-// for colouring is still one string.
+// for coloring is still one string.
 // A non-.Lang token's `role` is TOKEN_PIECE when it continues the token before it:
-// one pre-6du token split for colour (`#include` into `#` and `include`, an
+// one pre-6du token split for color (`#include` into `#` and `include`, an
 // overlay cutting a string at an interpolation). Structure-minded code and the
 // legacy view of the tests join such pieces back; drawing ignores it.
 TOKEN_PIECE :: u8(1)

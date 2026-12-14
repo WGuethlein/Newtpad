@@ -20,17 +20,17 @@
 // bounded resync (program/lex_index.odin) work unchanged on it.
 //
 // Two passes in one walk: a SKELETON (lx_run) that sees only comment markers and
-// region begins and steps over numbers and words whole, and lx_colour, which
-// colours each Normal gap between two structural events with steps 3-6 and can
-// never colour past the gap's end.
+// region begins and steps over numbers and words whole, and lx_color, which
+// colors each Normal gap between two structural events with steps 3-6 and can
+// never color past the gap's end.
 //
 // THREE GUARANTEES the tests hold this to:
 //   - MATCHES NEVER CHANGE STATE -- by construction: the skeleton's walk does not
 //     consult them, so state is the same with every rule, none, or no budget.
 //   - THE BUDGET BOUNDS THE ROW. Every match attempt's pattern steps, every
 //     number and every keyword lookup draw on LANG_ROW_STEPS. When it runs out
-//     nothing more on the line is coloured (it is drawn uncoloured, never
-//     coloured by a guess), and `budget_hits` is bumped so the program can say
+//     nothing more on the line is colored (it is drawn uncolored, never
+//     colored by a guess), and `budget_hits` is bumped so the program can say
 //     so once. What is not charged is linear in the line with no per-definition
 //     factor: the skeleton's region and comment tests are one shift-and step
 //     (three word operations) per byte however many begins share a prefix, a
@@ -48,7 +48,7 @@ import "core:strings"
 // Sized from a measurement, not a guess (langperftest): 2048 steps of the worst
 // rule set cost ~14 us a row in a debug build, ~2.5 us at -o:speed. Real
 // definitions spend a few hundred steps on a typical line;
-// only a long line meets the budget, and then it is drawn partly uncoloured and
+// only a long line meets the budget, and then it is drawn partly uncolored and
 // the definition is named in a notice -- never a slow frame.
 LANG_ROW_STEPS :: 2048
 // What a keyword lookup and a number scan are charged, in pattern steps: their
@@ -343,7 +343,7 @@ lx_emit_match :: proc(x: ^Lx, m: ^Lang_Match, caps: ^Pat_Caps, groups: int, end:
 		}
 		return LANG_ROLE_NONE
 	}
-	// Boundaries of every coloured group, then paint each elementary segment.
+	// Boundaries of every colored group, then paint each elementary segment.
 	pts: [2 * (PAT_MAX_GROUPS + 1) + 2]int
 	np := 0
 	start := int(caps[0][0])
@@ -422,7 +422,7 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 	// region begins, and steps over numbers and words exactly as it would with no
 	// rules at all -- so state is a function of the bytes and the definition's
 	// structure, never of the rules or the budget. The Normal text between two
-	// structural events (a "gap") is coloured by lx_colour, which cannot see past
+	// structural events (a "gap") is colored by lx_color, which cannot see past
 	// the gap's end.
 	gap := i
 	n := len(line)
@@ -454,7 +454,7 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 
 		// 1. Line comment.
 		if k & LANG_K_COMMENT != 0 && (!d.lc_at_start || (i == lead && !carried)) && lx_comment_at(x, i) {
-			lx_colour(x, gap, i)
+			lx_color(x, gap, i)
 			lx_emit(x, i, len(line) - i, d.role_comment)
 			lx_span(x, i, len(line), -1)
 			return .Normal
@@ -464,7 +464,7 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 		if k & LANG_K_REGION != 0 {
 			if ri, p := lx_region_open(x, i); ri >= 0 {
 				r := &d.regions[ri]
-				lx_colour(x, gap, i)
+				lx_color(x, gap, i)
 				end, depth, closed := lx_region_scan(r, line, p, 1)
 				lx_emit(x, i, end - i, r.role)
 				lx_span(x, i, end, ri)
@@ -491,26 +491,26 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 		}
 		i += 1
 	}
-	lx_colour(x, gap, len(line))
+	lx_color(x, gap, len(line))
 	return .Normal
 }
 
-// The budget ran out at the current position: nothing more is coloured on this
+// The budget ran out at the current position: nothing more is colored on this
 // line -- no match, keyword, number, operator, string or comment span -- so the
-// row never shows a colour that stops making sense partway.
+// row never shows a color that stops making sense partway.
 @(private = "file")
 lx_out_of_budget :: proc(x: ^Lx) {
 	x.budget = true
 	x.quiet = true
 }
 
-// Colour the Normal gap [a, b): rules in file order, then a number, a keyword,
+// Color the Normal gap [a, b): rules in file order, then a number, a keyword,
 // an operator. Every iteration is charged to the budget before it does any work
 // (a match attempt by its pattern steps, a number or keyword lookup one step),
-// so a row's colouring costs at most LANG_ROW_STEPS of them; the byte walk
+// so a row's coloring costs at most LANG_ROW_STEPS of them; the byte walk
 // between them is linear in the gap with no per-definition factor.
 @(private = "file")
-lx_colour :: proc(x: ^Lx, a, b: int) {
+lx_color :: proc(x: ^Lx, a, b: int) {
 	if x.quiet || a >= b {return}
 	d := x.d
 	line := x.line
@@ -527,7 +527,7 @@ lx_colour :: proc(x: ^Lx, a, b: int) {
 		}
 
 		// 3. [[match]] rules. A match may look past `b` (\b, a class) but never
-		// colours past it.
+		// colors past it.
 		if len(d.matches) > 0 {
 			mask := d.match_first[c]
 			if i == 0 {mask |= d.match_anchored[c]}
@@ -634,7 +634,7 @@ lex_lang_limit :: proc(d: ^Lang_Def, line_in: []u8, state_in: Lex_State, out: []
 	}
 	state_out = lx_run(&x, state_in)
 	lang_last_steps = x.steps
-	// limit 0 is the tests' "no colouring at all", not a hit.
+	// limit 0 is the tests' "no coloring at all", not a hit.
 	lang_last_budget_hit = x.budget && limit > 0
 	if lang_last_budget_hit {
 		intrinsics.atomic_add(&d.budget_hits, 1)
@@ -790,9 +790,9 @@ lang_check_samples :: proc(d: ^Lang_Def, roles: Lang_Roles, warns: ^[dynamic]Lan
 			}
 			got := lang_role_at(toks[:n], at, len(e.sub))
 			if got != e.role {
-				name := "uncoloured"
+				name := "uncolored"
 				if got != LANG_ROLE_NONE && int(got) < len(roles.fg) {name = roles.fg[got]}
-				if got == 0xFD {name = "more than one colour"}
+				if got == 0xFD {name = "more than one color"}
 				want := roles.fg[e.role] if int(e.role) < len(roles.fg) else "?"
 				append(warns, Lang_Error{s.line, strings.concatenate({"sample: \"", e.sub, "\" is drawn as ", name, ", expected ", want}, context.temp_allocator)})
 				failed += 1
@@ -803,7 +803,7 @@ lang_check_samples :: proc(d: ^Lang_Def, roles: Lang_Roles, warns: ^[dynamic]Lan
 }
 
 // The single role covering every byte of [at, at+n) in `toks`: LANG_ROLE_NONE
-// when some byte is uncoloured, 0xFD when the bytes disagree.
+// when some byte is uncolored, 0xFD when the bytes disagree.
 lang_role_at :: proc(toks: []Token, at, n: int) -> u8 {
 	role: u8 = LANG_ROLE_NONE
 	for b in at ..< at + n {

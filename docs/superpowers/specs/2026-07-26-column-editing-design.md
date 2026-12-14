@@ -65,7 +65,7 @@ visual rows, and "the rectangle spans rows 10–13" can mean two irreconcilable 
 
 Neither is defensible as a silent default. The three real options:
 
-| Option | Behaviour | Cost |
+| Option | Behavior | Cost |
 |---|---|---|
 | **A. Require wrap off (recommended)** | Alt+drag while wrapped posts a status note saying column select needs wrap off. | Honest and unambiguous; costs Wyatt a Alt+Z when he wants both. |
 | **B. Auto-disable wrap** | Entering block mode turns wrap off for that document. | No dead gesture, but silently changes the view out from under the user — and the view is a persisted per-document setting. |

@@ -131,7 +131,7 @@ line already in memory, not *k* passes over the piece tree.
 
 **Key storage.** `Sort_Item` grows from one `{ks, kl, num, empty}` to a fixed array of *k* of them. The
 arena discipline is unchanged and is the part most likely to be got wrong by someone who has not read the
-existing comment: **`ks`/`kl` are offsets into the arena, and every `key` string is materialised in one
+existing comment: **`ks`/`kl` are offsets into the arena, and every `key` string is materialized in one
 pass only after the arena has stopped growing.** A `[dynamic]u8` reallocates; a string captured before a
 growth points into freed memory, the comparator reads plausible garbage, and the result is a plausible
 wrong order. With two keys there are twice as many chances to make that mistake.
@@ -197,7 +197,7 @@ pass, so anything that changes the pass (a background index, a different key ext
 
 - **Plain click on a header — unchanged.** Sort by this column *alone*: ascending → descending → the
   file's own order. It stays one click because it is the most common action in the view, and it stays a
-  three-state cycle because that behaviour shipped and works. Clicking any header replaces the whole key
+  three-state cycle because that behavior shipped and works. Clicking any header replaces the whole key
   vector, which is what Windows Explorer does.
 - **Ctrl+click — asc → desc → removed from the key vector.** The same three-state shape as the plain
   click, applied to one key instead of the whole sort. If the column is not yet a key it is **appended**
@@ -225,7 +225,7 @@ vector it sets that key's direction **in place, without changing its precedence*
 (remove and re-append) would silently demote a primary key to last, which is the kind of quiet reordering
 a user cannot see happen.
 
-**Disabled rows are greyed, not hidden.** `Menu_Item.enabled` already exists for exactly this, and the
+**Disabled rows are grayed, not hidden.** `Menu_Item.enabled` already exists for exactly this, and the
 comment on it states the reason: a menu that offers commands which silently no-op is lying about what it
 does. `item_disabled_reason` carries the explanation where one helps — notably the full-vector case, which
 otherwise looks like a broken row.
@@ -240,9 +240,9 @@ already does it. It is in because discoverability was the entire reason for buil
 
 `reported-bugs.md` carried *"there is no discoverable way to reset the sort"*. v0.34.0's answer was to say
 it in words in the summary row (`sorted by Date desc · click to clear`), which Wyatt accepted after
-rejecting three proposals that added another unlabelled target — *"how will the person know what to click
+rejecting three proposals that added another unlabeled target — *"how will the person know what to click
 and where to reset."* **The menu is the real answer**, and the summary row's clickable run stays as well:
-they are two labelled routes to one command, not two mechanisms.
+they are two labeled routes to one command, not two mechanisms.
 
 ---
 
@@ -309,7 +309,7 @@ The refusal wording (`too large to sort (over 100,000 rows)`) is unchanged.
 that *"a header that does nothing when clicked is indistinguishable from a broken build"* — which is
 exactly why the row-ceiling refusal surfaces here rather than staying silent. The cap had no equivalent.
 So when the vector is full, the summary row says so, in the same place and the same register. Wyatt's
-call; the alternatives considered were leaving it silent (the menu's greyed "Then by" rows already answer
+call; the alternatives considered were leaving it silent (the menu's grayed "Then by" rows already answer
 it for anyone who opens the menu), a sliding window that pushes out the oldest key, and feedback on the
 header itself — the last rejected because §10 deliberately keeps the header quiet.
 
@@ -335,12 +335,12 @@ inventing a current-column concept that the view does not have, for one entry po
 
 ---
 
-## 9. The menu surface — generalise `Menu_State`, do not write a second one
+## 9. The menu surface — generalize `Menu_State`, do not write a second one
 
 `Menu_State` today is anchored to the menu bar: `open` indexes `menus`, and the dropdown's x comes from
 `menu_title_rect`. A header menu is the same dropdown at an arbitrary anchor.
 
-**Add an anchor and an item source to `Menu_State`; keep the bar as one caller.** The bar's behaviour must
+**Add an anchor and an item source to `Menu_State`; keep the bar as one caller.** The bar's behavior must
 not change.
 
 The alternative — a private popup inside `table.odin` — duplicates the dropdown draw, the hit-test, the
@@ -422,7 +422,7 @@ proves otherwise.
 ## 12. Owed, expected to be carried out of this batch
 
 - **No live GUI pass.** This environment cannot inject GUI keyboard or mouse input, so the chevron's hover
-  behaviour, the right-click, Ctrl+click and the menu's placement against a window edge are all
+  behavior, the right-click, Ctrl+click and the menu's placement against a window edge are all
   inferences from source until Wyatt uses them. A live pass is worth one.
-- The 2-key cap is a measurement plus a judgement call, not evidence about what users want. Nobody has
+- The 2-key cap is a measurement plus a judgment call, not evidence about what users want. Nobody has
   asked for a third key; if anyone does, §3 says what re-opening it costs.

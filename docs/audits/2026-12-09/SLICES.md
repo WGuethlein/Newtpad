@@ -8,7 +8,7 @@ Read `BRIEF.md` first. Then read ONLY your own slice below. Your report file is
 ## 02-competitors  (research, web)
 
 Newtpad is "Notepad-first, not an IDE": tabs, session restore, find/replace, a filter-lines view
-(Ctrl+L), command palette, markdown preview, CSV table view (Ctrl+T), syntax colouring, multi-GB
+(Ctrl+L), command palette, markdown preview, CSV table view (Ctrl+T), syntax coloring, multi-GB
 files. Read `docs/features.md`, `docs/requested-features.md`,
 `research/demand-side-feature-research.md`, `docs/audits/2026-08-04/08-market-research.md` so you
 extend that work and do not repeat it. Use web search/fetch on primary sources (official docs,
@@ -35,23 +35,23 @@ mechanically, and what Newtpad should copy.
    locking the file.
 4. **Content-type detection and manual override**: Notepad++, Sublime (`first_line_match`), VS Code
    (`files.associations`, auto-detect, "Change Language Mode"), Kate (mime/magic), Vim (ftdetect).
-   How CSV-in-.txt and log-in-.txt get recognised; the override UI; is it remembered per file.
-5. **User-definable syntax colouring**: Notepad++ UDL, `.sublime-syntax`, TextMate grammars,
+   How CSV-in-.txt and log-in-.txt get recognized; the override UI; is it remembered per file.
+5. **User-definable syntax coloring**: Notepad++ UDL, `.sublime-syntax`, TextMate grammars,
    Tree-sitter queries, Kate XML, Vim syntax, lnav log formats (JSON), klogg highlighter sets,
    EmEditor. Compare: author effort, power, performance on huge files and long lines,
    implementation cost for a handmade editor with hand-written lexers and no dependencies, security.
    Newtpad's lock: "plugins post-V1; narrow C-ABI; never generic scripting" — a declarative data
    format is allowed. Recommend a format; sketch a user file for (a) a log format with
-   timestamp/level/thread colouring and (b) a simple keyword language.
+   timestamp/level/thread coloring and (b) a simple keyword language.
 6. **Obsidian reading-view fidelity**: list what Obsidian's default theme renders that a CommonMark
    renderer misses (callouts, wikilinks, embeds, tags, `==highlight==`, footnotes, task lists,
    table alignment, math, mermaid, frontmatter/properties, `%%comments%%`, code-block syntax
-   highlighting — which highlighter (Prism) and which token colours the default theme assigns,
+   highlighting — which highlighter (Prism) and which token colors the default theme assigns,
    heading sizes/spacing/weights, list bullets and indent guides, blockquote, hr, link and inline
    code styles). Give concrete CSS values from Obsidian's default theme where you can find them.
    `docs/preview-compare.md` and HANDOFF §6de say what v0.91.0 already matched; list what remains.
 
-End with a prioritised recommendation list.
+End with a prioritized recommendation list.
 
 ---
 
@@ -66,7 +66,7 @@ harness exist.
 **From the repo:**
 - Every place Odin itself cost time: `docs/odin-regex-capture-bug.md` and its dir; grep HANDOFF.md
   for "Odin", "compiler", "core:", "vendor:", "workaround", "miscompil", "STATUS_STACK_OVERFLOW",
-  "odin test"; grep src/ for comments with "Odin" / "compiler bug" / "workaround". Catalogue each
+  "odin test"; grep src/ for comments with "Odin" / "compiler bug" / "workaround". Catalog each
   incident: what happened, cost, would another language have avoided it.
 - What the standard library gave vs. what was hand-rolled (regex, unicode, json, http — see
   `src/platform/http.odin`, `src/base/*`). How painful is COM/DirectWrite/D3D11 from Odin (vtable
@@ -114,7 +114,7 @@ If you trip over a bug, record it briefly and move on.
    bug class — report as findings); alloc/free pairing in `doc_close` and friends; any arena not
    recorded in CLAUDE.md's Memory row.
 7. **Error handling**: ignored results on file/COM calls.
-8. **Caps**: EVERY `*_CAP` / `*_MAX` / `MAX_*` constant: file:line, value, behaviour at the cap,
+8. **Caps**: EVERY `*_CAP` / `*_MAX` / `MAX_*` constant: file:line, value, behavior at the cap,
    can the caller tell. This is the seed list for Shape A; make it complete.
 9. **Commands table**: is `[Command_Id]Command` the single source for menus, palette, keymap? Dead
    or key-only commands?
@@ -212,7 +212,7 @@ wrap row↔offset round trips, wrap-indent, scroll anchor on resize/zoom/toggle,
 on every edit path (undo, replace-all, reload, column edits); scroll clamps, scrollbar thumb vs
 drag math; undo/redo grouping, selection restore, undo after save/reload/encoding change, memory
 growth; column-edit undo atomicity; edit paths that scan a whole huge file on the main thread;
-clipboard with huge selections, paste line-ending normalisation; state mutated inside draw procs.
+clipboard with huge selections, paste line-ending normalization; state mutated inside draw procs.
 Run with timeouts and correct argument order: `gutterseamtest`, `vnavtest`, `wraptest`,
 `wraplongtest`, `hscrolltest`, `selalltest`, `blocktest`, `reflowtest`, `metricstest`,
 `scrollgrabtest`, and `<file> edittest` / `<file> seltest` / `<file> keytest` on a small fixture.
@@ -256,7 +256,7 @@ drag reorder, close-while-dragging, tear-off edges, updater safety. Run with tim
 
 ---
 
-## 09-find-filter-highlight  (bug hunt: find, filter view, colouring, file type)
+## 09-find-filter-highlight  (bug hunt: find, filter view, coloring, file type)
 
 Scope: `src/program/find.odin` (find/replace, regex, search worker, the Ctrl+L **filter view**),
 `rules.odin`, `highlight.odin`, `lex_index.odin`, `links.odin`, and every place file TYPE is
@@ -277,7 +277,7 @@ filter mode. What does Ctrl+C do there today? Root-cause with file:line; say wha
 Precedent: HANDOFF §6ag, §6cb.
 
 **Known bug #5, filter half.** After a reload or growth of the file, do the filter result set, the
-find match list, the rules colouring and the lex index refresh, or keep stale offsets (possible
+find match list, the rules coloring and the lex index refresh, or keep stale offsets (possible
 crash on a shrunk document)? Trace it.
 
 **Feature input — inspect surrounding lines from a filtered row without losing the filter.**
@@ -318,7 +318,7 @@ table: every markdown construct (CommonMark + GFM + Obsidian extensions: callout
 embeds, tags, `==highlight==`, footnotes, task lists, `%%comments%%`, frontmatter, math, mermaid,
 nested lists/quotes, tables with alignment, hr, html inline/blocks, images, code fences with
 language) → Newtpad preview status (correct / approximate / raw / wrong) with file:line. For code
-fences: is there syntax colouring inside the preview, and for which languages? Do not research
+fences: is there syntax coloring inside the preview, and for which languages? Do not research
 Obsidian's CSS — slice 02 does that.
 
 General hunt: paragraph join (`md_para_bounds` budgets — Shape A), fence/table/list parsing at
@@ -386,7 +386,7 @@ for sabotage runs, create a git worktree in your scratch area
 5. **Missing kinds of test.** Fuzz/property tests (piece tree vs model, CSV round-trip, encoding
    round-trip, lexer never-crash), multi-step workflow tests (open → edit → filter → reload →
    undo), multi-window/session tests, external-process tests (file locking, growth). Propose a
-   prioritised list of 15 tests to add, each one sentence + the bug class it kills.
+   prioritized list of 15 tests to add, each one sentence + the bug class it kills.
 
 ---
 

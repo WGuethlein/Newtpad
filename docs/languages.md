@@ -1,21 +1,21 @@
 # Language definitions (`*.lang`)
 
 A language definition tells Newtpad which files a language is for and how to
-colour them. It is a small text file in your **languages folder**: run **Open
+color them. It is a small text file in your **languages folder**: run **Open
 Languages Folder** from the command palette. That folder is
 `%APPDATA%\Newtpad\languages`, or `<NEWTPAD_SESSION_DIR>\languages` when that
 variable is set. If the folder has no `.lang` file yet, Newtpad writes a
 commented `example.lang` there.
 
 - **Save to apply.** Saving a `.lang` file from Newtpad reloads every
-  definition, and every open tab of that type recolours at once. An edit made
+  definition, and every open tab of that type recolors at once. An edit made
   in another editor is picked up the same way, provided the file is open in a
   Newtpad tab (the file watcher reloads it).
-- **Mistakes never break colouring.** If a file has an error, Newtpad shows
+- **Mistakes never break coloring.** If a file has an error, Newtpad shows
   `[name.lang:LINE: message -- not applied; its last good version stays in use]`
   and leaves that language exactly as it was. Nothing in the file is applied
   until the whole file is valid.
-- **Colours are theme roles, never RGB.** The theme decides what `Syn_Keyword`
+- **Colors are theme roles, never RGB.** The theme decides what `Syn_Keyword`
   or `Warning` looks like, so one definition works in every theme.
 - **Up to 32 files** are loaded, in name order. A further file is skipped, and
   a notice says so.
@@ -28,7 +28,7 @@ definitions are asked first.
 
 ## The file format
 
-The format is a strict subset of TOML, so the file itself colours as TOML. A
+The format is a strict subset of TOML, so the file itself colors as TOML. A
 file may hold only these things:
 
 - `key = value` lines
@@ -63,9 +63,9 @@ still loads. This lets an older Newtpad read a file written for a newer one.
 |---|---|
 | `extensions` | Up to 16 extensions, each starting with a dot, for example `[".py", ".pyw"]`. Matched case-insensitively. |
 | `filenames` | Up to 16 whole file names, for example `["Dockerfile", "Containerfile"]`. These are checked before extensions. |
-| `fence` | Up to 8 Markdown fence tags, so a ```` ```py ```` block is coloured by this definition. |
+| `fence` | Up to 8 Markdown fence tags, so a ```` ```py ```` block is colored by this definition. |
 
-### `[detect]`: recognising content
+### `[detect]`: recognizing content
 
 Detection is used for a file whose name no type claims, and for a `.log`
 file. Newtpad reads the start of the file and offers it to each definition in
@@ -90,7 +90,7 @@ Two rules keep detection cheap and unsurprising:
 - **A log stays a log.** A `.log` file, or a `.txt` file whose content is a
   log, is re-typed only by a definition **you** wrote. The built-in IIS Log,
   Access Log and Syslog are chosen from Set File Type: beside the built-in
-  Log type they lack its level and number colours, and their colours
+  Log type they lack its level and number colors, and their colors
   outrank `rules.txt`. Detection never runs again on an append once a file's
   type is decided.
 
@@ -100,11 +100,11 @@ Two rules keep detection cheap and unsurprising:
 |---|---|---|
 | `line_comment` | none | Up to 4 markers, each 1–8 bytes, for example `["#", "//"]`. Everything from the marker to the end of the line is `Syn_Comment`. The FIRST marker is also what Edit > Toggle Line Comment (Ctrl+/) inserts and removes for this type; with no marker, the command says the type has no line comment. |
 | `line_comment_at_start` | `false` | When `true`, a marker counts only as the first non-blank thing on its line. Use it for INI-style `;` comments. |
-| `numbers` | `true` | Colours numbers as `Syn_Number`, using the same number scanner as the built-in lexers. |
+| `numbers` | `true` | Colors numbers as `Syn_Number`, using the same number scanner as the built-in lexers. |
 | `number_separator` | `""` | One digit-group character, for example `"_"`. |
 | `word_chars` | none | Extra characters that continue a word, besides letters, digits and `_`. For example, `"-"` lets `background-color` be a single keyword. |
-| `operators` | none | Characters coloured `Syn_Punct`, for example `"+-*/=<>!"`. |
-| `punctuation` | none | Characters coloured `Syn_Punct`, for example `"()[]{},;"`. |
+| `operators` | none | Characters colored `Syn_Punct`, for example `"+-*/=<>!"`. |
+| `punctuation` | none | Characters colored `Syn_Punct`, for example `"()[]{},;"`. |
 
 ### `[[keywords]]`: word lists (up to 16 groups)
 
@@ -114,7 +114,7 @@ Two rules keep detection cheap and unsurprising:
 | `words` | Required. In total, up to 2048 words, each at most 48 bytes. |
 | `case` | `"sensitive"` (the default) or `"insensitive"`. |
 
-A word is coloured only when it stands alone. A keyword `in` does not colour
+A word is colored only when it stands alone. A keyword `in` does not color
 the `in` inside `print`. When two groups list the same word, the first group
 wins.
 
@@ -126,7 +126,7 @@ wins.
 | `begin` | Required. 1–8 bytes, matched literally. |
 | `end` | 1–8 bytes. Leave it out to mean "to the end of the line". |
 | `escape` | One character that hides the next byte from `end`, for example `'\'`. |
-| `prefix` | Up to 16 characters that may come before `begin` (at most 2 of them) and are coloured with it. For example, `prefix = "rbfRBF"` covers Python's `rb"..."`. |
+| `prefix` | Up to 16 characters that may come before `begin` (at most 2 of them) and are colored with it. For example, `prefix = "rbfRBF"` covers Python's `rb"..."`. |
 | `multiline` | `true` lets the region continue onto the next lines. At most 15 regions per file may set this. Requires an `end`. |
 | `nest` | `true` lets `begin` open a deeper level inside the region, as in Lua `--[[ ]]` or Swift `/* /* */ */`. Requires `multiline` and an `end` different from `begin`. Depth is tracked up to 16. |
 
@@ -140,10 +140,10 @@ string or a comment.
 | Key | Meaning |
 |---|---|
 | `pattern` | Required. See [Patterns](#patterns). |
-| `role` | Colours the whole match. |
-| `roles` | Colours by group: `roles[0]` is the whole match and `roles[1]` is group 1. `""` leaves that part uncoloured, and `"@level"` looks the matched word up in `[levels]`. A definition gives exactly one of `role` or `roles`. |
+| `role` | Colors the whole match. |
+| `roles` | Colors by group: `roles[0]` is the whole match and `roles[1]` is group 1. `""` leaves that part uncolored, and `"@level"` looks the matched word up in `[levels]`. A definition gives exactly one of `role` or `roles`. |
 | `case` | `"sensitive"` (default) or `"insensitive"` (ASCII only). |
-| `to_eol` | `true` colours everything from the match to the end of the line with `roles[0]`. |
+| `to_eol` | `true` colors everything from the match to the end of the line with `roles[0]`. |
 
 Rules are tried in file order at every position, and the first one that
 matches wins. A match:
@@ -152,7 +152,7 @@ matches wins. A match:
   and other region starts and ends on the line, and only then runs the rules
   in the plain text between them. A match is cut short where the next region
   begins, so a rule can never stop a string or comment from opening, never
-  colours inside one, and never changes how the next line is coloured.
+  colors inside one, and never changes how the next line is colored.
 - **comes before numbers and keywords.** A rule that matches `v1.2.3` takes it
   before the number scanner can.
 - **never starts at whitespace.** The scanner steps over spaces and tabs
@@ -161,15 +161,15 @@ matches wins. A match:
 ### `[levels]`: words for `@level`
 
 Each entry is `WORD = "Role"`, with up to 64 entries. Matching is
-**case-insensitive** (ASCII): `ERROR = "Danger"` also colours `error` and
-`Error`. A word that is not listed stays uncoloured.
+**case-insensitive** (ASCII): `ERROR = "Danger"` also colors `error` and
+`Error`. A word that is not listed stays uncolored.
 
 ### `[[sample]]`: a self-test (up to 16)
 
 | Key | Meaning |
 |---|---|
 | `line` | A line of the language. |
-| `expect` | Entries of the form `"text=Role"`. Each one says that the first occurrence of `text` in `line` is coloured with `Role` throughout. |
+| `expect` | Entries of the form `"text=Role"`. Each one says that the first occurrence of `text` in `line` is colored with `Role` throughout. |
 | `fields` | Only with `[fields]`: the text of each field in order, `""` for one that is absent. Checked by splitting `line` with `[fields]`. |
 
 Samples are checked every time the file loads. A mismatch is a **warning**
@@ -182,25 +182,25 @@ ships with samples, and Newtpad's tests run them.
 rows at its fields: the first few fields stay on the first row, each later
 field starts its own indented row, and the message comes last. `[fields]` says
 where the fields are. It changes nothing else: the type, the detection and the
-colouring with field wrap off are exactly as if it were not there.
+coloring with field wrap off are exactly as if it were not there.
 
 | Key | Type | Meaning |
 |---|---|---|
 | `pattern` | string | Must start with `^`. Each `(group)` is one field, numbered by its `(`. The **end of the whole match** is where the message begins, so end the pattern with the separator before the message (`,\s*`). Never capture the message: `(.*)` costs a step per byte. Groups may not nest. |
 | `names` | array | One name per group, in order: `a-z`, `0-9`, `_`, `-`, at most 16 characters, each different. |
-| `roles` | array | Optional. One per group: a text role, `""` (uncoloured, so the file's own colouring shows), or `"@level"` (look the field up in `[levels]`, ignoring one pair of `<>`, `[]`, `()` or quotes around it). Drawn only under field wrap. |
+| `roles` | array | Optional. One per group: a text role, `""` (uncolored, so the file's own coloring shows), or `"@level"` (look the field up in `[levels]`, ignoring one pair of `<>`, `[]`, `()` or quotes around it). Drawn only under field wrap. |
 | `header` | string | The name of the last field on the first row. Default: the first field. |
 | `indent` | number | The indent of a field row, 2 to 8 cells. Default 4. A field too long for the window wraps inside itself 2 cells further in. |
 
 A line the pattern does not match, or that it gives up on (the same per-line
-budget as colouring), is not split at all, never split partway: it wraps like
+budget as coloring), is not split at all, never split partway: it wraps like
 any other line. Known limit: a pattern like `<[^>]*>` stops early on a field
 that itself holds `>` (a C++ name such as `Foo<int>::Bar`), so that line does
 not split; write a looser pattern if your logs have them.
 
 A `.log` file stays the Log type under field wrap. If one of your definitions
 (or a built-in log format) has `[fields]` and its `[detect]` matches the file,
-field wrap borrows its fields without changing the type, so the Log colouring
+field wrap borrows its fields without changing the type, so the Log coloring
 and your `rules.txt` stay. With no definition, Newtpad looks for bracketed,
 tab-separated or ` | `-separated fields on its own, and when it is not sure it
 does not guess: the status bar says "no fields found" and the lines word-wrap.
@@ -232,7 +232,7 @@ fields = ["[2026-12-02 10:20:02]", "[error]", "[net]"]
 ## Patterns
 
 Patterns are not regular expressions. They are a small language in which
-**nothing ever backtracks**, which is what keeps colouring fast on every
+**nothing ever backtracks**, which is what keeps coloring fast on every
 frame:
 
 - **Every quantifier is possessive.** `\w+` takes every word character it can
@@ -270,8 +270,8 @@ A definition can use only text (foreground) roles:
 `Success` `Md_Heading` `Md_Code` `Md_Italic` `Md_Quote` `Bookmark`
 
 Role names are case-insensitive. Background roles (`Bg_*`, selection, and
-so on) are refused with a message of their own, because a token coloured with
-a fill would be invisible. A `#rrggbb` colour is refused for the same reason:
+so on) are refused with a message of their own, because a token colored with
+a fill would be invisible. A `#rrggbb` color is refused for the same reason:
 roles keep a definition working in every theme.
 
 ## Limits
@@ -282,7 +282,7 @@ These limits are deliberate, and each one names what it costs.
   steps: each `[[match]]` attempt costs its pattern steps, each keyword lookup
   4 and each number 2. Real definitions spend a few hundred on a typical
   line. A pathological definition on a very long line runs out, and then the
-  **whole rest of that line** is drawn uncoloured (never coloured by a guess),
+  **whole rest of that line** is drawn uncolored (never colored by a guess),
   while strings and comments are still tracked so the next line starts right.
   Newtpad says once which rule ran out (`name.lang:LINE`). The worst case
   measured, a 60-row frame of 8 KB lines built to defeat the engine, is
@@ -292,7 +292,7 @@ These limits are deliberate, and each one names what it costs.
   or a C# raw string with an arbitrary number of quotes, cannot be expressed.
 - **One line of context.** Only "inside which multiline region, how deep" is
   carried from one line to the next.
-- **Large files and toggles.** A file under 16 MB is coloured from the top
+- **Large files and toggles.** A file under 16 MB is colored from the top
   by a background index. The index is built when the file is first shown,
   and rebuilt in the background 0.3 s after you stop typing (never while you
   type). Until it is ready, and always in a file of 16 MB or more, the view
@@ -310,16 +310,16 @@ These limits are deliberate, and each one names what it costs.
 
   The same goes for a definition whose multiline regions end differently.
   For such a language, "ordinary code" is a coin flip: inside a long
-  docstring it would colour the prose as code. So while an index is being
+  docstring it would color the prose as code. So while an index is being
   built (just after opening, or for the 0.3 s after an edit plus the build
   itself), rows more than 64 KB below such a region's start are drawn
-  **without syntax colour** (links and colour rules still show), and repaint
+  **without syntax color** (links and color rules still show), and repaint
   as soon as the index lands. In a file of 16 MB or more no index is ever
   built, so there the view assumes ordinary code like the built-ins do, and
-  a docstring longer than 64 KB can show inverted colours until you scroll
+  a docstring longer than 64 KB can show inverted colors until you scroll
   to its start.
-- **No embedded languages.** A definition colours one language. Vue, Svelte
-  and Handlebars templates colour their own syntax, but not the HTML, script
+- **No embedded languages.** A definition colors one language. Vue, Svelte
+  and Handlebars templates color their own syntax, but not the HTML, script
   or style inside.
 
 ## Error messages
@@ -338,7 +338,7 @@ the last good version stays in use.
 | `unterminated array (missing ']')` | The error names the line where the array opened. |
 | `extensions start with a dot, e.g. ".py"` | |
 | `unknown role "X"` | Use a role name from [Roles](#roles). |
-| `X is a background role -- a definition can only use text colours` | Pick a text role. |
+| `X is a background role -- a definition can only use text colors` | Pick a text role. |
 | `[[keywords]] needs a role` / `needs words = [...]` | |
 | `[[region]] needs a role` / `needs begin` | |
 | `a multiline region needs an end` | |
@@ -347,7 +347,7 @@ the last good version stays in use.
 | `[[match]] needs a pattern` / `needs exactly one of role or roles` | |
 | `pattern: ...` | The pattern error itself, for example `unbalanced ')'`, `^ only at the start of a pattern`, `more than 9 groups`, `(more than 128 parts)`. |
 | `roles lists N entries but the pattern has only M group(s)` | `roles[0]` is the whole match, so a pattern with 2 groups takes at most 3 roles. |
-| `to_eol colours the rest of the line with roles[0] -- give the whole match a role` | |
+| `to_eol colors the rest of the line with roles[0] -- give the whole match a role` | |
 | `min_matches needs sample_line` | |
 | `expect entries are "text=Role"` | |
 | `id "X" is already used by another file` | Two user files share an id. The later file, in name order, is not loaded. |
@@ -361,7 +361,7 @@ goes to the log; a notice reports the count.
 
 ## Example 1: a log format
 
-This example colours an invented application log:
+This example colors an invented application log:
 
 ```
 2026-12-09T14:03:21.004Z [dock-7] INBOUND  crate=CR-1182 weight=412kg

@@ -119,7 +119,7 @@ def do_click(S, name, hold, move, button="left"):
     if not move:
         return [S.send("mouse", op="click", on=name, hold=hold, button=button)]
     w = S.lmap()[name]
-    x, y = w["centre"]
+    x, y = w["center"]
     reps = [S.send("mouse", op="press", on=name, button=button)]
     if hold > 1:
         reps.append(S.send("wait", frames=hold - 1))

@@ -383,7 +383,7 @@ verify_against_buffer :: proc(doc: ^Document, r: ^plat.File_Reader, regs: []Veri
 // runs rather than a copy of it.
 //
 //  1. AN OPEN GRID CELL IS SETTLED FIRST -- committed if its text changed, closed
-//     if not (table_edit_settle). It used to be CANCELLED here whenever the tab was
+//     if not (table_edit_settle). It used to be CANCELED here whenever the tab was
 //     unmodified, on the grounds that the absorb or reload below rebuilds the
 //     buffer under the edit's captured span. But the tab is unmodified BECAUSE the
 //     typed text lives only in table_edit_buf, so the cancel threw it away with no

@@ -11,17 +11,17 @@
 // preserved**, and parse-to-map-and-re-emit loses it (Odin's map has no insertion
 // order, and neither does anyone else's). It also means a number is re-emitted as
 // the bytes the file had, so `1.50` and `1e3` survive as written rather than being
-// normalised through a float.
+// normalized through a float.
 //
 // IT SHARES THE LEXER'S SCANNERS (lj_scan_string, lj_scan_number,
 // lj_scan_keyword). The highlighter and the formatter must agree byte for byte
-// about where a string ends, or one would colour a span the other rewrote — an
+// about where a string ends, or one would color a span the other rewrote — an
 // escape rule differing by a single byte is enough. Those three procedures went
 // package-visible for this and nothing else.
 //
-// UNLIKE THE LEXER, THIS VALIDATES. lex_json's own header says it "colours, it
-// does not validate": an unterminated string colours to the line's end, an
-// unbalanced brace is just punctuation. That is right for colouring and wrong
+// UNLIKE THE LEXER, THIS VALIDATES. lex_json's own header says it "colors, it
+// does not validate": an unterminated string colors to the line's end, an
+// unbalanced brace is just punctuation. That is right for coloring and wrong
 // here, because the output replaces the user's file. Every malformed shape the
 // lexer shrugs at is a refusal with a byte offset here.
 package base

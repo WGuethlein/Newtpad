@@ -29,7 +29,7 @@ mitigated by Reopen As (HANDOFF:2621).
 (`pt_word_left`); consumed at `src/program/doc.odin:4092` and `:4097`
 **Confidence:** CONFIRMED (mechanism traced end to end; the timing figure is an estimate, derived
 below from HANDOFF's own measurement of `pt_line_start`)
-**Fix risk:** RISKY (needs a cap + an `exact`-style contract, i.e. a caller-visible behaviour change)
+**Fix risk:** RISKY (needs a cap + an `exact`-style contract, i.e. a caller-visible behavior change)
 
 **Mechanism:** `class_at` issues a **one-byte `pt_read`** per byte examined. Each such call is a full
 `read_rec` descent from the root, and — for any byte still living in the original — an indirect call
@@ -41,7 +41,7 @@ Odin→C foreign call into an SEH `__try/__except` frame, per byte. Both `pt_wor
 This is *not* the item HANDOFF:1320 records. That entry names `doc_scroll`, `doc_max_top`,
 `doc_ensure_cursor_visible`, `doc_scroll_to_fraction` "and the cursor-movement helpers" calling the
 uncapped `pt_line_start`/`pt_line_end`. Word nav calls neither, and its **constant is two to three
-orders of magnitude worse**: `pt_line_start` amortises one tree descent and one `safe_copy` over a
+orders of magnitude worse**: `pt_line_start` amortizes one tree descent and one `safe_copy` over a
 4096-byte block (`piecetable.odin:336-341`), and HANDOFF measured it at 350 ms/GB ≈ 0.35 ns/byte.
 `class_at` pays a descent *and* an SEH foreign call *per byte* — realistically 50–100 ns/byte.
 
@@ -60,7 +60,7 @@ makes it multi-second.
 **Fix:** give both a byte cap (`WORD_NAV_CAP`, the same shape as `RENDER_LINE_CAP`) and stop at it,
 returning `exact=false` so the caller can decline rather than present a wrong offset — matching the
 contract `pt_line_start_cap` already has. Independently, and worth doing anyway: have `class_at` read
-a 256-byte block into a stack buffer and classify from it, so the descent and the SEH call amortise
+a 256-byte block into a stack buffer and classify from it, so the descent and the SEH call amortize
 the way `pt_line_start`'s already do. That alone is a ~100× constant-factor win and is SAFE.
 
 ---
@@ -91,7 +91,7 @@ splice, a corrupted `Snapshot.length`) turns Ctrl+End, Down-arrow, `pt_next_line
 no breadcrumb, just a hung window the user has to kill. The bounded twin returns cleanly from the
 identical state, so the same document is navigable by one code path and lethal by another.
 
-**Fix:** add `if n == 0 { break }` to `pt_line_end` (two lines, no behaviour change on any reachable
+**Fix:** add `if n == 0 { break }` to `pt_line_end` (two lines, no behavior change on any reachable
 state). Separately add a debug `assert(pt.length == subbytes(pt.root))` in `pt_restore` and a base
 test for the invariant (see test gaps).
 
@@ -185,7 +185,7 @@ instead, the loop should be `i := pos - 1; if i >= 0 && i < len(b) && b[i] == '\
 **Confidence:** CONFIRMED (latent — no current caller passes a non-default allocator)
 **Fix risk:** SAFE
 
-**Mechanism:** `pt_view` takes `allocator := context.allocator` and honours it for `add_chunks`
+**Mechanism:** `pt_view` takes `allocator := context.allocator` and honors it for `add_chunks`
 (`:307`) but not for the node clone, which goes through `new(Node)` → `context.allocator`.
 `pt_view_destroy` symmetrically frees the headers via the dynamic array's recorded allocator and the
 nodes via `context.allocator`. The signature therefore promises something it does not deliver.
@@ -232,7 +232,7 @@ than as a live crash.
 **Fix risk:** SAFE
 
 **Mechanism:** the file's header explicitly claims `log()` "is safe to call from the worker threads
-(search, watcher) as well as the main loop". Two of its reads are unsynchronised loads of fields that
+(search, watcher) as well as the main loop". Two of its reads are unsynchronized loads of fields that
 `log_init`/`log_set_level` write under the lock. This is a data race by the language's rules; on x86 a
 byte load is atomic in practice, but nothing stops LLVM hoisting the `min_level` load out of a caller's
 loop, and `g_log.start` (a `time.Tick`, 8 bytes) is read at `:94` while `log_init` writes it at `:60`.
@@ -313,7 +313,7 @@ type becomes idempotent-safe). In `find.odin`, destroy the view when the thread 
 The base suite is 23 `@(test)` cases in `piecetable_test.odin` plus 6 each in `base_test.odin` and
 `words_test.odin`. The gaps below are the ones where a bug would be silent data corruption.
 
-1. **No randomised model test.** Nothing compares the piece tree against a naive `[dynamic]u8`
+1. **No randomized model test.** Nothing compares the piece tree against a naive `[dynamic]u8`
    oracle over thousands of random `pt_insert`/`pt_delete`/`pt_read` operations with a fixed seed.
    For a data structure whose failure mode is silent corruption of the user's file, this is the single
    highest-value missing test — and the one that would have made my "the treap is correct" conclusion
@@ -346,7 +346,7 @@ The base suite is 23 `@(test)` cases in `piecetable_test.odin` plus 6 each in `b
    offers no rune-boundary guard and no assertion; the program layer's `prev_rune`/`next_rune`/
    `pt_crlf_at` are the only protection. Worth at least a documented contract in `piecetable.odin`.
 8. **`pt_content_end_cap` is untested against a NUL byte**, which `blank_byte` (`:459-461`)
-   deliberately excludes — the behaviour finding #3 above depends on.
+   deliberately excludes — the behavior finding #3 above depends on.
 9. **`log.odin` has no tests at all**, including the two properties its header asserts: ring
    wraparound ordering in `log_each`, and allocation-freedom of `log()`.
 

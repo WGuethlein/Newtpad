@@ -390,7 +390,7 @@ command_table := [Command_Id]Command {
 	// wider than the whole menu bar. They also set the palette's width floor at
 	// ~700px, which is why it is 720 against ui-spec 7's 560.
 	//
-	// The behaviour they described is not lost: it is in features.md, and the case
+	// The behavior they described is not lost: it is in features.md, and the case
 	// that actually needs saying at the moment of choosing -- the 16 MB / 1,000,000
 	// line refusal -- is what command_disabled_hint puts in the accelerator column.
 	.Unwrap_Lines             = {"Unwrap Selected Lines", "Edit", .Active},
@@ -446,7 +446,7 @@ command_table := [Command_Id]Command {
 	.Settings_File_Edit       = {"Open Settings File", "View", .Active},
 	.Theme_Edit               = {"Edit Current Theme…", "View", .Active},
 	.Keys_Edit                = {"Edit Keybindings…", "View", .Active},
-	.Rules_Edit               = {"Edit Colour Rules…", "View", .Active},
+	.Rules_Edit               = {"Edit Color Rules…", "View", .Active},
 	.Open_Logs_Folder         = {"Open Logs Folder", "View", .Active},
 	.Open_Themes_Folder       = {"Open Themes Folder", "View", .Active},
 	.Open_Languages_Folder    = {"Open Languages Folder", "View", .Active},
@@ -973,10 +973,10 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		// be tried without restarting. All three are called unconditionally and
 		// each checks the path itself.
 		keymap_reload_if_active(app, path)
-		// And for the colour rules: saving rules.txt recolours the next frame.
+		// And for the color rules: saving rules.txt recolors the next frame.
 		rules_reload_if_active(app, path)
 		// And for language definitions: saving a .lang in the languages folder
-		// reloads every definition and recolours every open tab (langs.odin).
+		// reloads every definition and recolors every open tab (langs.odin).
 		langs_reload_if_active(app, path)
 		// And settings.txt, opened from Settings ▸ Advanced.
 		settings_reload_if_active(app, path)
@@ -1003,7 +1003,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 // How large a file may be and still be re-decoded under a forced encoding.
 //
 // Reopening as anything but UTF-8 transcodes, and doc_open's transcode branch
-// materialises the whole file on the UI thread: a private copy of the bytes,
+// materializes the whole file on the UI thread: a private copy of the bytes,
 // then decode_to_utf8 into a second allocation. Above
 // plat.FILE_SOURCE_THRESHOLD (16 MB) the file is read in blocks precisely so that none of
 // that happens at open time, and one menu click would undo it -- on a 500 MB log
@@ -1121,7 +1121,7 @@ close_needs_prompt :: proc(d: ^Document) -> bool {
 // 7 the asking is the question queue's: a dirty tab queues a Close_Tab question
 // and this returns with the tab still open; the answer closes it (or saves and
 // then closes it, or does nothing) in question_run. A second request for the same
-// tab while its question is queued queues nothing. A Save cancelled in the file
+// tab while its question is queued queues nothing. A Save canceled in the file
 // dialog or a save that fails keeps the tab (save_request).
 request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {
@@ -1869,7 +1869,7 @@ command_needs_menu_target :: proc(cmd: Command_Id) -> bool {
 }
 
 // May `cmd` run against `doc`? The single answer to that question, and both
-// routes to a command consult it: the menu greys the row out (item_enabled,
+// routes to a command consult it: the menu grays the row out (item_enabled,
 // menu.odin) and command_dispatch refuses outright.
 //
 // One predicate rather than one per route, because the routes are not equal.
@@ -2187,7 +2187,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 // The notice a refused writer shows, from a key, the menu or the palette alike:
 // ui-spec's bracketed-caps notice, naming the way out. A key used to be silent, so
 // Delete or Ctrl+Z with list focus looked like a dead key. SHORT because it now
-// fires on every refused keystroke and the centred notice is not clamped against
+// fires on every refused keystroke and the centered notice is not clamped against
 // the status bar's cells: the batch's 66-character wording overprinted `N
 // selected` and the size cell in the live walk at 1100 px.
 FILTER_READ_ONLY_NOTE :: "The filter view is read-only. Press Enter to edit the line."
@@ -2284,7 +2284,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	g_md_task_click = -1
 	// The document-kind gate, ahead of every other guard: it is the one rule the
 	// menu and the palette have to agree on, and this is the point both of them
-	// reach. Silent, exactly like the greyed-out menu row it mirrors -- there is
+	// reach. Silent, exactly like the grayed-out menu row it mirrors -- there is
 	// no note to show, because on a pseudo-tab there is no document the user
 	// meant this for.
 	if !command_allowed_on(cmd, doc) {return}
@@ -2431,7 +2431,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// BLOCK_EDIT_MAX_LINES row cap, and virtual-space padding on rows
 		// shorter than the rectangle's left edge. Wyatt's call (asked and
 		// answered): this is what VS Code and Sublime do, and it is the
-		// natural companion to the existing prefix-typing behaviour.
+		// natural companion to the existing prefix-typing behavior.
 		if block_active(doc) {
 			if !block_replace(doc, t, []u8{'\t'}) {block_edit_note(app)}
 		} else {
@@ -2485,7 +2485,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// it used to fall into the error below and report a zero-width
 			// selection as "too large for the clipboard" (audit 2026-12-09, MD-03).
 			// md_sel_ok is the one producer of "has width", the same question the
-			// context menu greys its Copy row on.
+			// context menu grays its Copy row on.
 			if !md_sel_ok(md_pdoc(doc)) {return}
 			if rc := active_render_ctx; rc != nil && rc.window != nil {
 				if s, sok := md_preview_sel_text(rc.gfx, t, md_pdoc(doc), rc.px, f32(rc.window.width), f32(rc.window.height), app.settings.split_frac); sok && s != "" {
@@ -2681,7 +2681,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Block_Extend_Up:
 		// Unreachable from the default keymap (Alt+Up already means
 		// Move_Line_Up, handled above) -- reachable only from the palette or
-		// a future user rebind. There is no bare-key behaviour to preserve
+		// a future user rebind. There is no bare-key behavior to preserve
 		// here, unlike Left/Right, so no shift check is needed.
 		block_extend_dispatch(app, doc, t, -1, 0)
 	case .Block_Extend_Down:
@@ -3562,7 +3562,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Filter_Context_Toggle:
 		// Anchored on the filter caret's row (a right-click has just placed it),
 		// else the top row: that row stays where it is on screen and its
-		// neighbours open around it. The menu's pick anchors on the pressed row
+		// neighbors open around it. The menu's pick anchors on the pressed row
 		// instead (menu_run_pick).
 		filter_context_toggle(doc, t, rows)
 		if !doc_filtering(doc) {app_note(app, "Nearby lines are on. They show in the filter view." if doc.find.show_context else "Nearby lines are off.")}

@@ -15,7 +15,7 @@
 //   3. The safe list: the servers the user chose "Always open" for. Set from the
 //      settings (program), read here.
 //
-// path_auto_read (file.odin's neighbour below) is the ONE producer of "may this
+// path_auto_read (file.odin's neighbor below) is the ONE producer of "may this
 // path from the text be read without a user action", and it reads all three.
 // Everything here except the zone worker runs on the main thread.
 package platform
@@ -85,7 +85,7 @@ is_sep :: proc(b: u8) -> bool {return b == '\\' || b == '/'}
 
 // One server name, as written in a path, to its normal form in `out`. ok=false
 // for anything that is not plainly a name (fail closed): see the design §1.
-server_normalise :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
+server_normalize :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 	h := raw
 	if at := strings.index_byte(h, '@'); at >= 0 {
 		suf := h[at + 1:]
@@ -147,7 +147,7 @@ server_normalise :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 // Has the path a component that Windows folds away -- `.`, `..`, or any run of
 // dots and spaces (`...`, `. .`, Win32 strips trailing dots and spaces)? On a
 // network path such a component can walk out of the share and onto ANOTHER
-// server after the check: `\\intranet\s\..\..\attacker\s\x` canonicalises to
+// server after the check: `\\intranet\s\..\..\attacker\s\x` canonicalizes to
 // `\\attacker\s\x` (PathCchCanonicalizeEx, explorer.exe). Refused whole (§6ey review).
 has_fold_component :: proc(s: string) -> bool {
 	i := 0
@@ -181,7 +181,7 @@ unc_server :: proc(rest: string, out: []u8) -> (host: string, ok: bool) {
 	if strings.equal_fold(share, "pipe") || strings.equal_fold(share, "mailslot") || strings.equal_fold(share, "IPC$") {return}
 	if strings.index_byte(tail, ':') >= 0 {return} // a stream, or a drive-looking share
 	if path_has_dos_device(tail) {return}
-	return server_normalise(raw, out)
+	return server_normalize(raw, out)
 }
 
 // What a path names: a refused shape, a local volume, or a server (in `out`).
@@ -234,7 +234,7 @@ drive_target_server :: proc(target: string, out: []u8) -> string {
 			j := 0
 			for j < len(s) && s[j] != '\\' {j += 1}
 			if j == 0 {return ""}
-			h, ok := server_normalise(s[:j], out)
+			h, ok := server_normalize(s[:j], out)
 			return h if ok else ""
 		}
 	}
@@ -549,7 +549,7 @@ g_safe: struct {
 	gen:   u64,
 }
 
-// Replace the safe list (the settings' `trusted_servers`, already normalised).
+// Replace the safe list (the settings' `trusted_servers`, already normalized).
 trust_safe_set :: proc(hosts: []string) {
 	same := len(hosts) == len(g_safe.hosts)
 	if same {for h, i in hosts {if h != g_safe.hosts[i] {same = false}}}

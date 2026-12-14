@@ -7,7 +7,7 @@ import "core:testing"
 // before 6du dropped. Compacts `toks` in place.
 //
 // The pre-6du goldens are asserted against THIS view: that is the proof Dark and
-// Light lex as they did. A token 6du split for colour (`#include` into `#` and
+// Light lex as they did. A token 6du split for color (`#include` into `#` and
 // `include`) is joined back through TOKEN_PIECE. Bytes are the real claim, and
 // same_legacy_bytes below checks those.
 legacy_view :: proc(toks: []Token) -> int {
@@ -89,7 +89,7 @@ same_legacy_bytes :: proc(got, base: []Token, n: int) -> bool {
 	return a == b
 }
 
-// An overlay lexer's legacy colours ARE its base lexer's, byte for byte:
+// An overlay lexer's legacy colors ARE its base lexer's, byte for byte:
 // lex_overlay's guarantee, checked over lines that exercise every branch.
 @(test)
 test_overlay_lexers_are_their_base_under_legacy :: proc(t: ^testing.T) {

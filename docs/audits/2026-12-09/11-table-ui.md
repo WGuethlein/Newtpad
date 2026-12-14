@@ -16,7 +16,7 @@ or not anything was typed. Take a row with a stray quote (`5" pipe,steel,3`): cl
 click anywhere else, and the rest of the row is replaced by that one cell (T-01, reproduced on
 verbatim copies of the parsers). Even in well-formed files, clicking through cells marks the document
 modified and silently strips quoting (T-02). The previous audit's CRITICAL (a filter with no sort
-desynchronises row offsets) is **still unfixed at HEAD** (T-03). In the chrome, one real bug is new.
+desynchronizes row offsets) is **still unfixed at HEAD** (T-03). In the chrome, one real bug is new.
 The palette offers the tab-context-menu commands with no tab to act on. At startup that makes
 "Close Other Tabs" close everything except slot 0, and makes the second "Close Tab" row close slot 0
 (U-04). The previous audit fixed this for `keys.txt` but not for the palette. Menus, settings, keymap,
@@ -36,7 +36,7 @@ theme and `src/ui` are otherwise clean apart from LOW and NIT items. All 15 head
   - The palette hides the row (`palette.odin:242`).
   - Session restore and the family default (`view.odin:63`).
   - Family-default learning (`commands.odin:2007`).
-- **Why tests miss it:** this is the specified behaviour, and `menutest`/`palettetest` assert the
+- **Why tests miss it:** this is the specified behavior, and `menutest`/`palettetest` assert the
   gate.
 - **Minimal fix:** make `doc_can_table` true for any `.Text` document (the manual toggle). Keep
   `doc_is_tabular` (extension, or a content sniff) for the *automatic* paths only.
@@ -101,7 +101,7 @@ preview or the filter view".
 | T-07 | MEDIUM | VERIFIED (reading) | Nothing can be copied out of the grid; inside a cell edit Ctrl+C/V/A/Z bypass the editor |
 | T-08 | MEDIUM | VERIFIED (reading) | Undo is refused in table view, so a cell edit (including T-01's) cannot be undone without leaving the grid |
 | T-13 | LOW | VERIFIED (reading) | Lines over 8 KiB: the cell crossing the cap is edited as if it ended there; a commit leaves the old tail glued on |
-| T-09 | LOW | SUSPECTED | The edit box draws its text unclipped over neighbouring cells; no in-cell scroll |
+| T-09 | LOW | SUSPECTED | The edit box draws its text unclipped over neighboring cells; no in-cell scroll |
 | T-10 | LOW | VERIFIED (reading) | The sort, filter and width passes step `end + 1` on a cap-split line, while the grid steps `end`: two row models for lines over 8 KiB |
 | T-11 | LOW | VERIFIED (reading) | Under filter + sort an edited row is not re-placed (`view` not rebuilt); text sort is case-sensitive while the filter list is not |
 | U-01 | LOW | VERIFIED (reading) | A UTF-8 BOM on `keys.txt` or a theme file makes line 1 unparseable (a BOM'd `base light` loads the dark base) |
@@ -251,7 +251,7 @@ command palette…", `2026-08-04/06-ui-shell.md:98`). It was **fixed for the six
 HANDOFF line 5986 states the keymap half of the rule only.
 
 **Fix.** Make `command_in_palette` return false when `command_needs_menu_target(cmd)`, so one
-predicate closes both routes. Optionally, initialise `ctx_tab = -1` in the reset.
+predicate closes both routes. Optionally, initialize `ctx_tab = -1` in the reset.
 
 **Test that fails.** In `palettetest`: for every `Command_Id`, assert
 `!(command_in_palette(c) && command_needs_menu_target(c))`. That fails today on 8 commands.
@@ -335,7 +335,7 @@ open, make Ctrl+C copy the last-clicked cell (or the row, tab-separated).
 - `command_mutates_doc` lists `.Undo, .Redo` (`commands.odin:1239`).
 - `doc_read_only_view` is true for `doc.table` (`doc.odin:734-736`).
 - The guard returns early (`commands.odin:1449`).
-- `tablereadonlytest` pins this behaviour.
+- `tablereadonlytest` pins this behavior.
 
 `table_edit_commit`'s comment says the write goes through the document's undo, and it does. But
 Ctrl+Z is refused while `doc.table` is set. The user must press Ctrl+T to leave the grid, Ctrl+Z,
@@ -354,7 +354,7 @@ already clears sort and filter. Fixing this greatly reduces the cost of T-01 and
 On a line longer than 8 KiB, the field that straddles byte 8192 gets `fe = p + 8192`. The edit box
 shows only the part before the cap, and the commit splices `[fs, p+8192)`. The rest of the original
 field survives after the new value. If the cap falls inside a quoted field, the new value is
-serialised with quotes, followed by the original's tail and closing quote, which makes the record
+serialized with quotes, followed by the original's tail and closing quote, which makes the record
 malformed. This is the same Shape A as T-10 seen from the write side: a capped read used as though it
 were the whole field. Long lines are rare in CSV, but a JSON-blob column is a realistic trigger.
 
@@ -365,7 +365,7 @@ were the whole field. Long lines are rare in CSV, but a JSON-blob column is a re
 
 **Where:** `table.odin:4031-4036`. The box quad is `min(col.w, right - col.x)` wide, but the buffer
 is drawn whole with `plat.text_draw`, and the caret at `tx + caret_cells*char_w`. A value wider than
-its column paints over the neighbouring cells and can put the caret past the window edge. This was
+its column paints over the neighboring cells and can put the caret past the window edge. This was
 not rendered here. Confirm it with an offscreen frame or by eye.
 
 ### T-10 — LOW — two row models for lines longer than `RENDER_LINE_CAP`
@@ -483,7 +483,7 @@ filter view.** Three context menus exist:
   (except NaN).
 - **Keymap parse:** every refusal is counted and logged; reserved and OS-owned chords are refused;
   the last line wins (`#reverse`, `keymap.odin:265`).
-- **Theme parse:** unknown roles and malformed colours keep the base value.
+- **Theme parse:** unknown roles and malformed colors keep the base value.
 - **`src/ui`:** `pack` terminates, its tie rule is tested, and the snapped segmented path is tested.
   The 20 tests assert values, not bounds.
 
@@ -509,7 +509,7 @@ Two modes need explanation:
 - U-04 was verified by reading only; the `palettetest` assertion above would confirm it headlessly.
 - `table_draw`'s header, arrow and chevron geometry and the summary row were skimmed, not audited.
   `tablegridtest` and `tablesorttest` cover them heavily.
-- Filter-dropdown performance at ~100k distinct values, and grid behaviour on huge (multi-GB) files,
+- Filter-dropdown performance at ~100k distinct values, and grid behavior on huge (multi-GB) files,
   were not measured.
 - The pixel output of `settings_draw`, `fontpage.odin`, `palette_draw` and `menu_draw_dropdown` was
   not checked.

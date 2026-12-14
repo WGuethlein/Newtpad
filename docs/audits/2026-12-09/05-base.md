@@ -43,7 +43,7 @@
   - A C-family language is a `Keyword_Set` literal (~60–120 lines in `lex_c.odin`) + a 3-line adapter + a validator wrapper + one `EXT_LEXERS` row.
   - A new grammar is a whole file: 127 (`lex_delimited`) to 503 (`lex_shell`) lines, ~350 typical. Each file duplicates its own number/quote scanners, and the 2026-08-04 audit (03) found five of them have drifted.
   - There are no shared helpers, and `lex_c.odin` alone is 1,877 lines.
-  - The cheapest user-definable path is **data, not code**: let users supply a `Keyword_Set`-shaped table (keywords/types/comment markers/string quotes) for the generic `lex_c` engine. That covers most "colour my config/DSL" requests without a plugin ABI.
+  - The cheapest user-definable path is **data, not code**: let users supply a `Keyword_Set`-shaped table (keywords/types/comment markers/string quotes) for the generic `lex_c` engine. That covers most "color my config/DSL" requests without a plugin ABI.
 
 **#1–#5, #7** are outside this slice. One tangential note on #7: if Wyatt's copy failures were on a file whose accented characters appear only after the first 4 KB, finding 05-05 would make Copy fail there in *every* view. That is speculative and not traced into the filter or preview copy paths.
 
@@ -55,14 +55,14 @@
 | 05-02 | HIGH | VERIFIED | `.sass` (indented syntax) is routed to `css_format`, which collapses the whole file onto one line |
 | 05-03 | HIGH | VERIFIED | `xml_format` ends `<!…>`/`<?…?>` at the first `>`; DOCTYPE internal subsets lose `]>` and PIs are truncated |
 | 05-04 | HIGH | VERIFIED | Encoding sniff reads 4 KB only: a Windows-1252 file that is ASCII for 4 KB opens as UTF-8 → mojibake + Copy/Cut refuse |
-| 05-05 | MEDIUM | VERIFIED | YAML lexer treats `\r` as content: on CRLF YAML, parent keys, `---` and block scalars are mis-coloured (11/19 probe lines) |
+| 05-05 | MEDIUM | VERIFIED | YAML lexer treats `\r` as content: on CRLF YAML, parent keys, `---` and block scalars are mis-colored (11/19 probe lines) |
 | 05-06 | MEDIUM | VERIFIED | Format Document emits LF into a CRLF document (mixed for XML/CSS verbatim parts); `doc.eol` still says CRLF |
 | 05-07 | MEDIUM | VERIFIED | `xml_format` inserts whitespace into empty elements and replaces whitespace-only content |
 | 05-08 | MEDIUM | VERIFIED | SCSS `#{…}` interpolation is formatted as nested blocks — output is not the same stylesheet |
-| 05-09 | LOW | VERIFIED | CSV/TSV: the last column's numbers are never coloured on a CRLF file |
+| 05-09 | LOW | VERIFIED | CSV/TSV: the last column's numbers are never colored on a CRLF file |
 | 05-10 | LOW | VERIFIED | Treap heap order is violated after every mid-piece split (~12% of nodes); fix verified |
 | 05-11 | LOW | VERIFIED | UTF-16 lone surrogates become U+FFFD on open and are rewritten on save without notice |
-| 05-12 | LOW | VERIFIED | Markdown lexer colours intraword `_` and spaced `*` as emphasis (`my_var_name`, `2 * 3 * 4`) |
+| 05-12 | LOW | VERIFIED | Markdown lexer colors intraword `_` and spaced `*` as emphasis (`my_var_name`, `2 * 3 * 4`) |
 | 05-13 | LOW | VERIFIED | Rust lifetimes (`<'a>`, `&'a`) are lexed as char literals spanning to the next `'` |
 | 05-14 | NIT | VERIFIED | A UTF-32LE BOM is detected as UTF-16LE (displays NULs; the bytes still round-trip on save) |
 | 05-15 | NIT | VERIFIED | The base test suite leaks `pt_collect` buffers; the tracker's leak warnings are ignored, so a real leak would also pass |
@@ -121,7 +121,7 @@
   - (b) `clipboard_set_text` refuses any selection containing one (`platform/clipboard.odin:18-25`, `MB_ERR_INVALID_CHARS`). Copy fails, and Cut refuses (`commands.odin:1661-1665`), including Ctrl+A, Ctrl+C.
   - (c) If the user types a non-ASCII character and saves, the file ends up mixing CP1252 and UTF-8.
 - **Trigger:** an Excel "CSV (Comma delimited)" export (ANSI) whose first accented name is past row ~60. Probe: 5,000 bytes of `a` with `0xE9` at offset 4500 → `.UTF8`.
-- The status bar says "UTF-8" with no hint. Encoding ▸ Reopen As is the escape hatch, but only once the user realises.
+- The status bar says "UTF-8" with no hint. Encoding ▸ Reopen As is the escape hatch, but only once the user realizes.
 - **Fix direction:**
   - For files under `FILE_MMAP_THRESHOLD`, which are copied into private memory anyway, validate the whole buffer (a 16 MB UTF-8 validation is a few ms).
   - Above it, validate a bounded number of additional samples (middle, tail) and report `exact=false`, so the UI can say "UTF-8 (guessed)".
@@ -137,7 +137,7 @@
 - **Production passes the `\r`:** `lex_index.odin:104-113` lexes `c[pos:nl]`, and the draw path's `doc_row_lex_extent` (`doc.odin:5182`) uses `pt_line_end_cap`, which also stops at `\n`.
 - **Effect on CRLF YAML** (probe, LF vs CRLF diff):
   - Every mapping key with no inline value (`services:\r`, `ports:\r`) gets no tokens.
-  - `---\r` is uncoloured.
+  - `---\r` is uncolored.
   - `script: |\r` never opens the block scalar, so its body is lexed as YAML.
   - A blank `\r` line inside a scalar ends it.
 - Result: 11 of 19 lines differ.
@@ -169,7 +169,7 @@
 - **Fix:** copy `#{…}` verbatim, as is done for strings.
 - **Failing test:** the input above round-trips its interpolations.
 
-### 05-09 [LOW, VERIFIED] CSV/TSV: the last column is never coloured as a number on CRLF files
+### 05-09 [LOW, VERIFIED] CSV/TSV: the last column is never colored as a number on CRLF files
 
 - **Where:** `lex_delimited.odin:117-120`. The field ends at the line end, so a field reading `4.5\r` fails `ld_field_is_number`.
 - Excel's CSVs are CRLF, so the last numeric column is always plain.
@@ -191,11 +191,11 @@
 
 ### 05-12 [LOW, VERIFIED] Markdown emphasis false positives
 
-- **Probe:** `my_var_name and file_name_here.txt` colours `_var_` and `_here.` as emphasis, and `2 * 3 * 4` colours ` 3 `.
+- **Probe:** `my_var_name and file_name_here.txt` colors `_var_` and `_here.` as emphasis, and `2 * 3 * 4` colors ` 3 `.
 - CommonMark forbids intraword `_` emphasis and requires left-flanking delimiters. Every snake_case identifier in prose is tinted.
 - **Fix:** apply the flanking rules (no `_` opener/closer adjacent to alphanumerics; no `*` opener followed by whitespace).
 
-### 05-13 [LOW, VERIFIED] Rust lifetimes mis-coloured
+### 05-13 [LOW, VERIFIED] Rust lifetimes mis-colored
 
 - **Probe:** `impl<'a> Foo<'a>` → `'a> Foo<'` is a String token.
 - The cross-line state stayed correct in all five probe lines, so this is visual only. Every generic Rust signature is affected.
@@ -209,7 +209,7 @@
 
 `odin test src\base` prints `+++ leak` warnings from `pt_collect` in several `test_pt_*` cases and still reports success. A real leak in base code would be equally invisible. Free the buffers or fail on tracker leaks.
 
-## Test-suite judgement (key invariants)
+## Test-suite judgment (key invariants)
 
 1. **Buffer equals a byte model after arbitrary edits:** no randomized test in the repo; the example tests could miss most split bugs. A model test now exists in the scratch dir (proven to fail under sabotage) and should be moved in.
 2. **Treap heap order / `sub` sums:** never asserted in the repo. Heap order is violated (05-10).

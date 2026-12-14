@@ -65,7 +65,7 @@ SNIFF_CASES := []Sniff_Case {
 	{"csv preamble of 20 lines", "", true, .Unknown, 0}, // built below
 	{"binary-ish", "abc\x00def\x01\x02\x03\n", true, .Unknown, 0},
 	// Ordinary notes the first version mis-called (review round 1, 2026-12-09).
-	// Each costs only colouring and an offered Ctrl+T, but a notepad must not look
+	// Each costs only coloring and an offered Ctrl+T, but a notepad must not look
 	// confused by a shopping list.
 	{"thousands-separated amounts", "1,234\n5,678\n12,345\n987,654\n1,000\n2,500\n", true, .Unknown, 0},
 	{"millions with thousands separators", "1,234,567\n2,345,678\n12,345,678\n987,654,321\n1,000,000\n", true, .Unknown, 0},
@@ -207,7 +207,7 @@ MD_CASES := []Md_Case {
 	{"unclosed fence gives nothing after it", "```\n# a\n- b\n- c\n", {}},
 	{"a heading inside a fence is no heading", "```\n# comment\n```\n", {.Fence}},
 	{"regex with brackets and parens", "match [a-z](foo|bar) here\n", {}},
-	{"hashtag is no heading", "#todo call mum\n#work\n", {}},
+	{"hashtag is no heading", "#todo call mom\n#work\n", {}},
 }
 
 @(test)

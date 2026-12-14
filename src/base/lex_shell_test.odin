@@ -15,7 +15,7 @@ shtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind
 		got.start == want_start && got.len == want_len && got.kind == want_kind,
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
-		// desynchronises the whole argument list -- so the want triple was
+		// desynchronizes the whole argument list -- so the want triple was
 		// mis-bound too. That garbles the one output sabotage discipline
 		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
@@ -33,7 +33,7 @@ shtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind
 
 // --- bash (.sh) --------------------------------------------------------
 
-// "if" is the representative keyword this table must colour -- lesson from
+// "if" is the representative keyword this table must color -- lesson from
 // task 4's missing "func": assert a real value from the table, not just
 // structure.
 @(test)
@@ -59,7 +59,7 @@ test_lex_shell_bash_variable_forms :: proc(t: ^testing.T) {
 	shtok_eq(t, out[1], strings.index(line, "${USER}"), len("${USER}"), .Type, "${USER}")
 }
 
-// Double-quoted strings honour backslash escapes; single-quoted strings do
+// Double-quoted strings honor backslash escapes; single-quoted strings do
 // NOT (real bash: nothing, not even a backslash, ends a single-quoted
 // string early except the next literal quote).
 @(test)
@@ -70,7 +70,7 @@ test_lex_shell_bash_quotes :: proc(t: ^testing.T) {
 	n, _ := lex_shell_legacy(bytes, .Normal, &BASH_SH, out[:])
 	testing.expectf(t, n == 2, "want 2 tokens, got %d", n)
 	if n != 2 {return}
-	shtok_eq(t, out[0], strings.index(line, `"a\"b"`), len(`"a\"b"`), .String, `double-quoted, backslash escape honoured`)
+	shtok_eq(t, out[0], strings.index(line, `"a\"b"`), len(`"a\"b"`), .String, `double-quoted, backslash escape honored`)
 	// The single-quoted field ends at the very first "'" after the opener --
 	// bash gives single quotes no escape mechanism at all.
 	sq_start := strings.index(line, `'c\'`)
@@ -90,7 +90,7 @@ test_lex_shell_bash_hash_comment :: proc(t: ^testing.T) {
 
 // --- batch (.bat) --------------------------------------------------------
 
-// Batch is fully case-insensitive; "GOTO" (uppercase) must still colour as
+// Batch is fully case-insensitive; "GOTO" (uppercase) must still color as
 // the same keyword as lowercase "goto".
 @(test)
 test_lex_shell_batch_keyword_case_insensitive :: proc(t: ^testing.T) {
@@ -165,7 +165,7 @@ test_lex_shell_ps1_keyword :: proc(t: ^testing.T) {
 }
 
 // PowerShell's dash-prefixed comparison operators (-eq, -and, ...) are a
-// distinctive real feature -- coloured Keyword as a whole "-xxx" run.
+// distinctive real feature -- colored Keyword as a whole "-xxx" run.
 @(test)
 test_lex_shell_ps1_dash_operator :: proc(t: ^testing.T) {
 	line := `if ($a -eq $b) { }`
@@ -177,7 +177,7 @@ test_lex_shell_ps1_dash_operator :: proc(t: ^testing.T) {
 	for i in 0 ..< n {
 		if out[i].start == op_start && out[i].len == len("-eq") && out[i].kind == .Keyword {found = true}
 	}
-	testing.expectf(t, found, "want '-eq' coloured as a Keyword operator among %d tokens", n)
+	testing.expectf(t, found, "want '-eq' colored as a Keyword operator among %d tokens", n)
 }
 
 @(test)
@@ -208,7 +208,7 @@ test_lex_shell_ps1_block_comment_single_line :: proc(t: ^testing.T) {
 	for i in 0 ..< n {
 		if out[i].start == c_start && out[i].len == c_end - c_start && out[i].kind == .Comment {found = true}
 	}
-	testing.expectf(t, found, "want the whole <# ... #> run coloured Comment")
+	testing.expectf(t, found, "want the whole <# ... #> run colored Comment")
 }
 
 // THE multi-line case: a block comment opened on one line, continuing

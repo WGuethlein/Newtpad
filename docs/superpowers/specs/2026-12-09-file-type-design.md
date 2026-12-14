@@ -22,7 +22,7 @@ Each document gets one resolved type field: `doc.file_type: File_Type`, plus `do
 | 5b | `table_choose_delim` `table.odin:3645-3661` (case-sensitive `has_suffix(doc.path,".tsv")`, then tab-vs-comma on line 1) | `commands.odin:1983`, `view.odin:69` | Use `FILE_TYPES[t].delim`. Otherwise (untitled or user-forced) use `doc.type_sniff.delim`. Otherwise count all four delimiters on the first record. No path is read. This fixes 09-11/T-04 (`;` and `\|`). |
 | guards | `highlight_ext_tables_ok`/`highlight_markdown_exts_ok`/`highlight_check_ext_tables` `highlight.odin:293-336`, called from `diag.odin:67`; `DELIBERATELY_PLAIN_EXTS` `highlight.odin:361` | lexcoveragetest | `file_types_check()` keeps only the rule "stateful ⇒ anchor". The markdown-drift check becomes structurally impossible, because preview availability is now a column on the same row as the lexer. lexcoveragetest re-points: every extension in `text_exts.txt` resolves through `file_type_for_ext` to a type that has a lexer or is in the plain list. |
 | not migrated | `links.odin:180` `link_is_text_ext` | — | This is about a link's target, not the document. State that in the HANDOFF entry. |
-| text | rules seed text `rules.odin:534,562` ("On a .txt…") | — | Reword: "on a file with no syntax colouring". |
+| text | rules seed text `rules.odin:534,562` ("On a .txt…") | — | Reword: "on a file with no syntax coloring". |
 
 ## 2. The model
 
@@ -85,11 +85,11 @@ type_sniff: base.Sniff_Result,
 - `.log` is Known (Log). `.txt` is Generic.
 
 **Mapping decisions the table forces**, all visible changes for the owner (09-12):
-- `.svg .xaml .xsd .xsl .xslt .plist .csproj .props .targets .resx` → Xml (they gain XML colouring).
+- `.svg .xaml .xsd .xsl .xslt .plist .csproj .props .targets .resx` → Xml (they gain XML coloring).
 - `.htm .xhtml .vue .svelte` → Html (they gain `lex_xml`).
-- `.scss` → Css (gains colouring).
+- `.scss` → Css (gains coloring).
 - `.cc` → Cpp, `.cmd` → Batch (both gain a lexer).
-- `.tab` → Tsv, `.psv` → Psv (they gain delimited colouring). That needs two one-line adapters, `lex_delimited_ssv_adapt` and `lex_delimited_psv_adapt`, beside `highlight.odin:142-148`.
+- `.tab` → Tsv, `.psv` → Psv (they gain delimited coloring). That needs two one-line adapters, `lex_delimited_ssv_adapt` and `lex_delimited_psv_adapt`, beside `highlight.odin:142-148`.
 - `.sass` → Sass, which has formatter `.None` (fixes 05-02).
 - `.jsonc` stays unmapped. It becomes Generic, so it is sniffed as JSON. Format Document behaves exactly as today: the first-byte sniff already picks JSON for it.
 - `.theme` → Plain. The status cell then reads "Plain Text" instead of "Theme".
@@ -185,20 +185,20 @@ The sniffers run in this order; the first decided verdict wins, except where not
 
 5. **YAML**, only with a marker: first non-comment line `%YAML…` or `---`, and at least 2 of the next 10 non-blank lines match `^\s*[A-Za-z_][\w.-]*:(\s|$)` or `^\s*- `. Without a marker, YAML is indistinguishable from prose like `Note: …` and email headers.
 
-6. **INI**: first non-blank non-comment (`;` `#`) line matches `^\[[^\]]+\]\s*$`, and at least 60% of the following non-blank non-comment lines are `key = value` or `[section]`, with at least 3 such lines. `[INFO] msg` fails because content follows the `]`. TOML-style files sniff as Ini; the same config lexer colours both.
+6. **INI**: first non-blank non-comment (`;` `#`) line matches `^\[[^\]]+\]\s*$`, and at least 60% of the following non-blank non-comment lines are `key = value` or `[section]`, with at least 3 such lines. `[INFO] msg` fails because content follows the `]`. TOML-style files sniff as Ini; the same config lexer colors both.
 
 7. **Otherwise Unknown.** `undecided = !whole && lines < 5`.
 
 **Markdown is never sniffed.**
 - Markdown is prose with optional punctuation. Any threshold low enough to catch real notes also catches ordinary text.
-- A false positive is expensive. It turns on emphasis colouring of `my_var_name` (05-12). It also offers Ctrl+M, and if the family default view is ever allowed for sniffed types, a `.txt` would open in Split.
+- A false positive is expensive. It turns on emphasis coloring of `my_var_name` (05-12). It also offers Ctrl+M, and if the family default view is ever allowed for sniffed types, a `.txt` would open in Split.
 - Users already name markdown `.md`. The picker covers the rest in one step.
 - CSS, SQL and the C family are not sniffable either: no first-line signature. `sniffable` is `false` in their rows.
 
 **Shape A: how a confident wrong answer is avoided, seen, and corrected.**
 - Sniffing never runs on a Known extension.
 - Each verdict needs a minimum number of supporting records, and a short non-whole sample yields `undecided` rather than a guess. That is 05-base's "report `exact=false` when out of sample", stated as a field.
-- A wrong sniff costs colouring and an offered Ctrl+T, nothing more. A sniff never enters a view by itself (§2).
+- A wrong sniff costs coloring and an offered Ctrl+T, nothing more. A sniff never enters a view by itself (§2).
 - The verdict is visible: the status cell shows the type name, and the picker's first row states the evidence ("Detected: CSV (semicolon) · 6 columns in 20 of 20 lines").
 - Correction is one click or `Set File Type`, and it is remembered.
 
@@ -274,7 +274,7 @@ cands[rn] = {FILE_TYPES[doc_file_type(doc)].name, .Set_File_Type, 1, false}
 and rewrite the `:1339-1343` comment. ui-spec §13 asks for exactly this ("the language opens the lexer list").
 - Drop priority 1 is unchanged.
 - The right group is placed right to left (`doc.odin:1400-1407`) and the language cell is its leftmost cell after `Saved`. A wider or narrower label therefore moves only itself and `Saved`; Encoding, LF and Tab stay put. The left group is unaffected.
-- The label changes only on a resolution event, never per keystroke, which honours §6db's fixed home.
+- The label changes only on a resolution event, never per keystroke, which honors §6db's fixed home.
 
 **Command and palette.**
 - New `Command_Id.Set_File_Type`, with `command_table` row `{"File Type…", "View"}`.
@@ -292,7 +292,7 @@ and rewrite the `:1339-1343` comment. ui-spec §13 asks for exactly this ("the l
 
 - `palette_recompute` (`:209-262`) checks `pick != .None` first and ignores prefixes in that case.
 - Rows: "Detect from content", with the current verdict and evidence in the right-aligned category column (§7), then every type.
-- The active type and the detected type are marked in the category column. No second colour (§7: "no second colour").
+- The active type and the detected type are marked in the category column. No second color (§7: "no second color").
 - Matching uses the type name plus its `EXT_TYPES` aliases, so `yml` finds YAML.
 - `.Palette_Confirm` in pick mode calls `doc_type_set_user(app_active(app), …)`. `palette_close` clears `pick`.
 
@@ -315,7 +315,7 @@ type_memory_set    :: proc(path: string, t: Maybe(File_Type)) -> bool
 type_memory_key    :: proc(path: string, allocator := context.temp_allocator) -> string // '/'→'\', ASCII case-fold
 ```
 
-- **Where:** `session_dir()\filetypes.txt`, so it honours `NEWTPAD_SESSION_DIR` for tests.
+- **Where:** `session_dir()\filetypes.txt`, so it honors `NEWTPAD_SESSION_DIR` for tests.
 - **Format:**
 
   ```
@@ -468,7 +468,7 @@ Also: a CRLF twin of every fixture gives the same verdict.
 - **S2. Sniffer in `base`.** `sniff.odin` and `sniff_test.odin`; lift the `lg_*` scanners to package-private. No wiring yet.
 - **S3. Type table, field and migration (extension only).**
   - `file_type.odin`; the `Document` fields; resolution inside the constructors and at the save path change; every row of §1 migrated; `file_types_check`; lexcoveragetest re-pointed; the two delimiter adapters; the rules seed text.
-  - The only behaviour change is the documented consolidation list.
+  - The only behavior change is the documented consolidation list.
   - Test: `filetypeseamtest` with the extension rows and the source guard.
 - **S4. Sniff wiring and the type-change machinery.**
   - Generic extensions are sniffed; `doc_type_set` side effects; `Doc_View` carry for reload; re-sniff hooks (reload, append-undecided, paste-into-empty, restore); family default and learning gated on source.
@@ -488,7 +488,7 @@ Also: a CRLF twin of every fixture gives the same verdict.
 - Both add `Command_Id`s, `command_table` rows and binding rows (`commands.odin` enums and tables). These are mechanical conflicts; land the specs in sequence.
 - Both edit the `Document` struct and `test_modes.odin`.
 - Both edit `doc_draw`, on different lines.
-- `doc_lex_state_at` serves the filter rows' per-row state (`doc.odin:5495`), and S3 changes its lexer source. The filter view's colouring follows the type with no Spec 2 work.
+- `doc_lex_state_at` serves the filter rows' per-row state (`doc.odin:5495`), and S3 changes its lexer source. The filter view's coloring follows the type with no Spec 2 work.
 
 ## 11. Risks and open decisions (recommendation first)
 
@@ -496,13 +496,13 @@ Also: a CRLF twin of every fixture gives the same verdict.
 2. **Label for a sniffed type?** The plain name, with the evidence in the picker. "CSV (auto)" costs width in a drop-priority group and adds a second convention.
 3. **Family default views on sniffed types?** Never. A guess must not change the view.
 4. **Save As with a user override to a different Known extension?** Drop the override. Keep it if the new extension is Generic or maps to the same type.
-5. **Unknown extensions now read "Plain Text", not the uppercased extension?** Accept. The cell names what drives colouring. Alternative: keep the old fallback only for Plain + unknown extension.
-6. **Accept the consolidation changes in §2** (XML/HTML colouring on more extensions; `.scss`, `.cc`, `.cmd`, `.tab`, `.psv` gain lexers; `.sass` stops being formatted)? Accept. The table forces a decision per row anyway.
+5. **Unknown extensions now read "Plain Text", not the uppercased extension?** Accept. The cell names what drives coloring. Alternative: keep the old fallback only for Plain + unknown extension.
+6. **Accept the consolidation changes in §2** (XML/HTML coloring on more extensions; `.scss`, `.cc`, `.cmd`, `.tab`, `.psv` gain lexers; `.sass` stops being formatted)? Accept. The table forces a decision per row anyway.
 7. **Memory store:** 512 entries, LRU by set time, path-keyed (moves lose it). Accept.
 8. **YAML and INI only with strong markers; Markdown never sniffed.** Accept.
 9. **Untitled sniff on the first paste into an empty buffer?** Yes. It is a deliberate act and lands once.
 10. **Risk: T-05.** The column count is sampled from 500 lines, and logs-as-CSV will hit it more often. File it; do not fix it here.
-11. **Risk:** `lex_delimited` (`base/lex_delimited.odin:95`) has its own quote handling. Colouring can still disagree with the grid on malformed rows. It is cosmetic; recommended follow-up: drive it from `csv_next_field`.
+11. **Risk:** `lex_delimited` (`base/lex_delimited.odin:95`) has its own quote handling. Coloring can still disagree with the grid on malformed rows. It is cosmetic; recommended follow-up: drive it from `csv_next_field`.
 12. **Risk:** U-04 (the palette runs targetless tab commands). The new Pick mode must not inherit that path. `Set_File_Type` always targets the active document, which is correct for both the cell and the palette.
 
 ### Critical Files for Implementation (Spec 1)

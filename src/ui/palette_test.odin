@@ -20,7 +20,7 @@ palette_geometry_is_the_spec :: proc(t: ^testing.T) {
 	testing.expect_value(t, P.view.y, 64 + 1 + 48 + 6)
 	testing.expect_value(t, P.count, 5)
 	testing.expect_value(t, P.box.h, 2 + 48 + (28 + 34 + 34 + 28 + 34) + 12 + 32)
-	// Headings pick nothing; items pick themselves at their centres.
+	// Headings pick nothing; items pick themselves at their centers.
 	for o in P.rows {
 		got := palette_panel_row_at(P, o.r.x + o.r.w * 0.5, o.r.y + o.r.h * 0.5)
 		testing.expect_value(t, got, o.i if o.kind == .Item else -1)

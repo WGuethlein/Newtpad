@@ -141,7 +141,7 @@ chrome_apply :: proc() {
 }
 
 // Content-area top edge. Derived, so it is recomputed with the rest; the
-// initialiser here must stay in step with metrics_recompute, since the headless
+// initializer here must stay in step with metrics_recompute, since the headless
 // test modes never call that.
 CONTENT_TOP := TAB_STRIP_H_96 + TEXT_MARGIN_Y_96
 
@@ -208,7 +208,7 @@ sx :: #force_inline proc(v: f32) -> f32 {
 // from sx(1). At 125% `sx(1)` rounds 1.25 up to 2, and at 150% to 2, so a
 // hairline that should stay a hairline thickens; worse, at scales where the
 // rounded width and the (unrounded) position disagree, the line lands straddling
-// two device pixels and the rasteriser splits it into two half-alpha lines. That
+// two device pixels and the rasterizer splits it into two half-alpha lines. That
 // is the "the menu separator looks blurry at 125%" class of defect, and it is
 // the one thing about hairlines the UI spec calls a hard rule (§3 item 4).
 //
@@ -238,15 +238,15 @@ lift_px :: #force_inline proc() -> f32 {return sx(3)}
 // wonky again."
 //
 // Rounds rather than floors: a panel one pixel narrower on odd widths is
-// invisible, whereas floor would bias every centred thing left by half a pixel
+// invisible, whereas floor would bias every centered thing left by half a pixel
 // at every size.
 snap :: #force_inline proc(v: f32) -> f32 {return f32(int(v + 0.5))}
 
 // A chrome font size rounded to an even whole pixel.
 //
 // Even, not merely whole: line_height multiplies by LINE_SPACING and truncates,
-// and vertical centring inside a row divides by two. An odd px therefore puts
-// the centred baseline of a menu row or a tab label on a half pixel, which is
+// and vertical centering inside a row divides by two. An odd px therefore puts
+// the centered baseline of a menu row or a tab label on a half pixel, which is
 // the difference between crisp chrome text and slightly soft chrome text at
 // 125% and 175% (UI spec §3 item 6). The document's own px is deliberately NOT
 // forced even -- it is the user's chosen size and line_height already rounds it
@@ -287,7 +287,7 @@ H_SCROLL: int = 0
 // two reads H_SCROLL -- table_draw pans doc.table_hscroll_px instead and Preview lays out
 // to the pane -- but doc.h_scroll survives a view toggle, so a document panned in
 // text view and then switched to the grid left H_SCROLL non-zero with nothing
-// honouring it. The visible consequence was render_frame's left-margin cover strip
+// honoring it. The visible consequence was render_frame's left-margin cover strip
 // (drawn whenever H_SCROLL > 0, to hide glyphs panned off the left edge) painting
 // Bg_Base over the first TEXT_MARGIN_X of a view that had not panned anything.
 // That was latent while the grid's first column started at TEXT_MARGIN_X and went
@@ -405,7 +405,7 @@ gutter_box_w :: proc(doc: ^Document, char_w: f32) -> f32 {
 // REMOVED (Wyatt, live use 2026-08-05): wrap follows the window width.
 //
 // This was §8's rule -- "in wrap mode cap the text column at 100 characters and
-// left-align. On a maximised 1440p window an uncapped wrap gives 200-character
+// left-align. On a maximized 1440p window an uncapped wrap gives 200-character
 // lines" -- and the reasoning is sound in the abstract. What it looked like in
 // practice was a bug: "word wrap doesn't wrap on every width, it wraps to an
 // extent then stops, it should be reflective of the width". On a split-pane
@@ -478,7 +478,7 @@ MD_PANE_MIN_96 :: f32(320)
 // The draggable divider between the editor and the preview. Produced here and
 // consumed by the draw, the hover cursor and the drag hit-test -- one layout per
 // widget, so what is drawn is exactly what is grabbable. Zero-size when the
-// document is not in Split, so callers need no second condition. Centred on
+// document is not in Split, so callers need no second condition. Centered on
 // doc_editor_right's x -- never computed independently, or the grab band could
 // drift from the pane it is supposed to divide. Stops above the find/status bar
 // (doc_bottom_bar_h) -- that strip owns its own presses (main.odin), and before
@@ -818,7 +818,7 @@ row_indent_cells :: proc(doc: ^Document, t: ^plat.Text, row_start, cols: int) ->
 
 // `line_start` is the LOGICAL line's start, so this can tell a continuation row
 // from a first one and shorten the budget by the hanging indent. -1 means "the
-// caller does not know", which is the pre-indent behaviour and is what every
+// caller does not know", which is the pre-indent behavior and is what every
 // non-wrapping consumer wants.
 wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := -1) -> (end: int, line_end: bool) {
 	c := max(cols, 1)
@@ -1401,7 +1401,7 @@ filter_screen_row_of :: proc(doc: ^Document, t: ^plat.Text, off, rows: int) -> i
 
 // Context lines on or off (HANDOFF §6dx), keeping `anchor_off`'s row at screen
 // row `anchor_screen_row`: the owner's "right-click and inspect the surrounding
-// lines" is met by the clicked row staying put while its neighbours open around
+// lines" is met by the clicked row staying put while its neighbors open around
 // it. Turning context off re-checks the filter selection, which drops one whose
 // end sat on a context row (the line is no longer listed).
 filter_context_set :: proc(doc: ^Document, t: ^plat.Text, on: bool, anchor_off, anchor_screen_row: int) {
@@ -1655,7 +1655,7 @@ filter_ctx_rows_of :: proc(doc: ^Document, i: int) -> int {
 }
 
 // The line start of match i's context line at distance `d` (d < 0 before, d > 0
-// after), whose row index is `ri`: one bounded step from its neighbour toward
+// after), whose row index is `ri`: one bounded step from its neighbor toward
 // the match, which is itself cached, so a drawn group costs each line once.
 // ok=false = .Unread: that line, or one between it and the match, has no break
 // within the cap.
@@ -2371,12 +2371,12 @@ LINE_CKPT_STRIDE :: 64 * 1024
 // repaired into document coordinates (Line_Index.ckpt_doc) it is NOT: an insert
 // widens the gap between two surviving checkpoints by exactly the inserted
 // length, and a delete that swallows whole strides removes the entries between
-// them, so a large paste or a large cut can leave two neighbours arbitrarily far
+// them, so a large paste or a large cut can leave two neighbors arbitrarily far
 // apart. The grid is what USED to make "bounded" true for free; with the grid
 // gone the bound has to be stated, and this is it.
 //
 // Two strides rather than one, so an ordinary edit -- a typed character, a table
-// cell rewritten, a pasted line -- never pushes a neighbouring row over the edge
+// cell rewritten, a pasted line -- never pushes a neighboring row over the edge
 // and blanks it. Beyond this the answer is refused, which degrades a huge paste
 // to a blank number for the rows near it rather than for the whole file. That is
 // the trade the whole repair exists to make: bounded work per call, and a refusal
@@ -3038,7 +3038,7 @@ Find :: struct {
 	regex:        bool, // regex vs literal substring
 	// Search has always been case-FOLDED with no way to ask for exact case, and
 	// has never had a whole-word mode at all. UI spec 12 wants all three shown as
-	// labelled toggles, which only means anything once all three exist.
+	// labeled toggles, which only means anything once all three exist.
 	case_sens:    bool, // match case exactly
 	whole_word:   bool, // the match must not be flanked by word characters
 	// The filter view shows FILTER_CONTEXT_LINES around each match (HANDOFF §6dx).
@@ -3331,7 +3331,7 @@ doc_index_stop :: proc(doc: ^Document) {
 // The reset used to be copy-pasted at each restart site, and doc_set_line_ending
 // simply didn't have it -- so a rewrite of the line endings restarted the worker
 // with `done` still true from the previous run, and doc_line_count added nl_delta
-// to a count that was mid-rebuild. Centralising it also means the one thing that
+// to a count that was mid-rebuild. Centralizing it also means the one thing that
 // MUST be re-done on every restart and is easy to miss -- resizing the checkpoint
 // array to the new content -- cannot be missed: a reused Document would otherwise
 // answer doc_line_no_at from the previous file's offsets.
@@ -3709,7 +3709,7 @@ doc_pin_poll :: proc(d: ^Document) {
 			}
 		case .No_Space, .Spool, .Write:
 			doc_pin_retry(d, why)
-		case .None, .Cancelled:
+		case .None, .Canceled:
 		}
 	case .Running, .Done:
 	}
@@ -3790,7 +3790,7 @@ doc_pin_progress :: proc(d: ^Document) -> (running: bool, done, total: i64) {
 doc_pin_refused :: proc(d: ^Document) -> (refused: bool, why: plat.Pin_Fail) {
 	if d.fsrc == nil || !d.modified || d.src_damaged {return}
 	st, _, _, w := plat.file_source_pin_poll(d.fsrc)
-	return st == .Failed && w != .Source_Changed && w != .Cancelled, w
+	return st == .Failed && w != .Source_Changed && w != .Canceled, w
 }
 
 // Save the buffer to `path`, re-encoded to the file's original encoding
@@ -3939,7 +3939,7 @@ doc_line_count :: proc(doc: ^Document) -> int {
 // delete that swallows one removes it. Sortedness is what survives, and it
 // survives by construction -- ckpt_repair's three cases are each monotone in
 // `offset`, exactly as bookmarks_shift_replace's are, so no entry can overtake
-// its neighbour and no re-sort is needed.
+// its neighbor and no re-sort is needed.
 //
 // Deliberately the same lower-bound shape as bookmark_find rather than a second
 // idiom for the same job.
@@ -4738,7 +4738,7 @@ push_undo :: proc(doc: ^Document, kind: Edit_Kind = .Type) {
 		return
 	}
 
-	// The snapshot holds the state we are leaving, labelled with whatever
+	// The snapshot holds the state we are leaving, labeled with whatever
 	// produced it. The edit now happening labels the state we are moving to.
 	s := snapshot(doc)
 	s.kind = doc.state_kind
@@ -4796,7 +4796,7 @@ doc_batch_begin_run :: proc(doc: ^Document, kind: Edit_Kind, run: int) {
 // before this runs (see push_undo's comment -- that ordering is what makes the
 // break condition complete), so by the time we get here the token this batch
 // began with never survives to be compared against. A coalesced run is
-// therefore labelled by its last press -- "x3" for a held key over a 3-row
+// therefore labeled by its last press -- "x3" for a held key over a 3-row
 // rectangle, not an accumulated "x60" -- which is also the more truthful
 // number: the entry restores three columns, not sixty rows.
 doc_batch_end_run :: proc(doc: ^Document, count, run: int) {
@@ -5083,7 +5083,7 @@ doc_history_current :: proc(doc: ^Document) -> int {return len(doc.undo)}
 
 // Label for history entry `i`: what produced that state. Every entry carries its
 // own description, so a state keeps its label as it moves between the undo and
-// redo stacks — deriving it from a neighbour made states rename themselves to
+// redo stacks — deriving it from a neighbor made states rename themselves to
 // "Opened" the moment you jumped to one.
 doc_history_label :: proc(doc: ^Document, i: int) -> string {
 	kind: Edit_Kind
@@ -5226,7 +5226,7 @@ doc_replace_sel :: proc(doc: ^Document, text: []u8, kind: Edit_Kind = .Replace) 
 doc_replace_range :: proc(doc: ^Document, at, count: int, text: []u8, kind: Edit_Kind = .Replace) {
 	// Clamp to the buffer: a caller's range may have been captured before some
 	// other edit shrank the document (a table cell edit holds byte offsets), and
-	// an out-of-range pt_delete would fault. Defence in depth -- table view also
+	// an out-of-range pt_delete would fault. Defense in depth -- table view also
 	// blocks the commands that could shrink it mid-edit.
 	at := clamp(at, 0, doc.pt.length)
 	count := clamp(count, 0, doc.pt.length - at)
@@ -5358,7 +5358,7 @@ read_range :: proc(pt: ^base.Piece_Table, pos, n: int) -> []u8 {
 }
 
 // Alt+Up / Alt+Down: move every logical line the selection touches up or down
-// past its neighbour, keeping the selection so the key can be held and the
+// past its neighbor, keeping the selection so the key can be held and the
 // move repeated. One undo entry per press; no wraparound -- the first line
 // has nothing above it and the last has nothing below, so those are a no-op
 // rather than a rotation. (Declined: duplicating the line instead of moving
@@ -5370,7 +5370,7 @@ read_range :: proc(pt: ^base.Piece_Table, pos, n: int) -> []u8 {
 // one that already separated them before the swap (physically A's own, when A
 // sat first and moved down past `other`; physically `other`'s own, when
 // `other` sat first and A moved up past it) -- and it always exists, by the
-// same reasoning that makes the no-neighbour cases below a bail rather than
+// same reasoning that makes the no-neighbor cases below a bail rather than
 // an edit. The separator after the pair is whichever one already followed the
 // physically-second piece, carried over unchanged -- so it is empty exactly
 // when that piece was the buffer's true unterminated last line, with no
@@ -5409,7 +5409,7 @@ doc_move_lines :: proc(doc: ^Document, delta: int) {
 	// exactly that case (see the report's arithmetic on "last line down").
 	if delta > 0 && end_a + term_a >= doc.pt.length {return} // last line: no line below
 
-	// `other` is the neighbour A swaps with -- the next line moving down, the
+	// `other` is the neighbor A swaps with -- the next line moving down, the
 	// previous line moving up -- and `a_first` says which of A/other lands
 	// first in the new byte order.
 	other_start, other_end, other_term: int
@@ -5440,7 +5440,7 @@ doc_move_lines :: proc(doc: ^Document, delta: int) {
 	// line 2, Ctrl+Shift+End, Alt+Up) sailed through every _cap check while
 	// read_range below allocated and copied the whole remainder of the file on
 	// the input thread. Bail here, once both region ends are known, so the
-	// neighbour's size counts against the budget too, not just the selection's.
+	// neighbor's size counts against the budget too, not just the selection's.
 	if region_hi - region_lo > MOVE_LINE_BUDGET {return}
 
 	a_bytes := read_range(&doc.pt, lo, end_a - lo)
@@ -5569,7 +5569,7 @@ sort_lower :: proc(b: u8) -> u8 {return b + 32 if b >= 'A' && b <= 'Z' else b}
 //
 // The limitation, stated rather than left to be discovered: sort_lower folds
 // A-Z and nothing else, so a-umlaut and A-umlaut do NOT fold and a mixed-case
-// German list is not alphabetised the way a German speaker would write it.
+// German list is not alphabetized the way a German speaker would write it.
 // Carried deliberately -- a Unicode case-folding table is a dependency and a
 // size cost a notepad's sort does not earn. It has one property worth knowing
 // though: comparing UTF-8 BYTEWISE is codepoint order, so non-ASCII lines still
@@ -5610,7 +5610,7 @@ sort_cmp_ci :: proc(a, b: []u8) -> int {
 // doc.eol: a CRLF file comes back CRLF and an LF file LF, but so does a region
 // that disagrees with doc.eol -- which is reachable, because detect_line_ending
 // only sniffs the head of the file (§6ab) while the region can be anywhere in
-// it. Nothing is normalised, invented or discarded; the same terminator bytes
+// it. Nothing is normalized, invented or discarded; the same terminator bytes
 // come back in the same places.
 @(private = "file")
 sort_split_lines :: proc(buf: []u8, lines: ^[dynamic]Sort_Line, terms: ^[dynamic]u8) {
@@ -6684,7 +6684,7 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 //
 // Text_Primary at 3% rather than a theme role of its own. A role would have to be
 // authored in every theme file that exists, for a surface whose whole definition
-// is "the text colour, nearly invisible"; deriving it means it follows the theme's
+// is "the text color, nearly invisible"; deriving it means it follows the theme's
 // own foreground into Light, where a white-ish tint would be invisible and a
 // dark one is correct.
 CURRENT_LINE_ALPHA :: f32(0.03)
@@ -7016,7 +7016,7 @@ doc_ensure_cursor_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: in
 	// cap back, so the column measured from it was ~8000 -- and a mere click flung
 	// h_scroll to the far right. A line that long is rendered as capped segments
 	// anyway (its column relative to the logical start is not what the draw uses),
-	// so leaving h_scroll put is the right behaviour, not a compromise.
+	// so leaving h_scroll put is the right behavior, not a compromise.
 	// Skip it when the caret sits on a wrapped line (its rows fit the window, so
 	// h_scroll never hides it) or a too-long line (start past the cap) — leaving
 	// h_scroll put for whatever non-wrapped lines are being panned.
@@ -7109,7 +7109,7 @@ Highlight_Row_Cache :: struct {
 // (There is a THIRD bound on this path that this proc does not decide and
 // does not guard: cur_buf holds HL_MAX_ROW_TOKENS spans, a budget sized for
 // a ROW, while the whole-line path fills it from a LINE of up to
-// RENDER_LINE_CAP bytes. A line dense enough to saturate it colours its
+// RENDER_LINE_CAP bytes. A line dense enough to saturate it colors its
 // first rows and leaves the rest bare. state_out stays correct — every lexer
 // keeps scanning for state after its token slice fills — so this is a visual
 // limit, not a state bug, and it is recorded in HANDOFF §5 rather than fixed
@@ -7239,7 +7239,7 @@ doc_row_lex_spans :: proc(
 				hi := min(sp.start + sp.len, row_end_off)
 				if lo >= hi {continue} // this token doesn't touch this row
 				if n >= len(out) {break}
-				// Rebased onto this row: "a wrapped link only colours its part here"
+				// Rebased onto this row: "a wrapped link only colors its part here"
 				// (links.odin) applies identically to a syntax span.
 				out[n] = plat.Text_Span{start = lo - row_off, len = hi - lo, color = sp.color}
 				n += 1
@@ -7312,9 +7312,9 @@ doc_draw :: proc(
 		cur_hit_lo, cur_hit_hi = doc_sel_range(doc)
 	} else if g_high_contrast && !block_active(doc) && (!doc_filtering(doc) || filter_list_owns(doc)) {
 		// High contrast (§17.2): the selection is COLOR_HIGHLIGHT, so the text on it
-		// is COLOR_HIGHLIGHTTEXT -- On_Match_Current is that colour there. The same
+		// is COLOR_HIGHLIGHTTEXT -- On_Match_Current is that color there. The same
 		// range and the same guard as the selection's rects (doc_selection_rects,
-		// main.odin's selection pass), so the recoloured run is the painted one.
+		// main.odin's selection pass), so the recolored run is the painted one.
 		cur_hit_lo, cur_hit_hi = doc_view_sel_range(doc)
 	}
 	// ...and the column (block) selection in high contrast: each row has its own
@@ -7327,8 +7327,8 @@ doc_draw :: proc(
 	// scroll is a follow-up).
 	line_buf: [VISIBLE_COLS]u8
 	// Span buffers for the row being drawn: syntax spans (highlight.odin) and
-	// colour-rule spans (rules.odin). Declared HERE rather than inside the row
-	// loop: Odin zero-initialises a declared array, so a per-row declaration is
+	// color-rule spans (rules.odin). Declared HERE rather than inside the row
+	// loop: Odin zero-initializes a declared array, so a per-row declaration is
 	// a 16 KB memset for hl_buf plus an 8 KB one for rules_buf EVERY row -- 960
 	// KB a frame on a 40-row viewport, spent to clear buffers that are written
 	// before they are read. Each row consumes only the [:hl_n] / [:rules_n]
@@ -7358,12 +7358,12 @@ doc_draw :: proc(
 	hl_state: base.Lex_State
 	hl_state_ready := false
 	// The state could not be known (the resync found no trustworthy anchor in
-	// its window and no index covers it yet): draw NO syntax colour rather than
-	// colour from a guess, which for a toggle like Python's """ is exactly
+	// its window and no index covers it yet): draw NO syntax color rather than
+	// color from a guess, which for a toggle like Python's """ is exactly
 	// inverted -- the docstring as code, the code between as string. In the
 	// contiguous viewport one unknown top row leaves every row below it unknown
 	// too (their state flows from it). main's loop keeps polling while an
-	// index is still building, so the frame after it lands repaints coloured.
+	// index is still building, so the frame after it lands repaints colored.
 	hl_unknown := false
 	// The line-number gutter is NOT drawn here any more -- see doc_draw_gutter.
 	// It was, before the row's text, and that ordering is what let horizontally
@@ -7390,11 +7390,11 @@ doc_draw :: proc(
 		// bytes, drawn at the text's left edge and NOT panned -- it says what is
 		// missing, which does not move with the columns -- and a context row is
 		// muted text with no lexer, no rules and no lex-state resync (it is there
-		// for its neighbourhood; colouring it would make it compete with the hit).
+		// for its neighborhood; coloring it would make it compete with the hit).
 		if it.kind == .Gap {
 			// Hearth batch 6 (spec §12.2): the quiet style -- a Bg_Sunk band with
 			// hairlines (filter_gap_rects, drawn with the selection pass) and the
-			// label in the 12 px chrome face, centred on the row.
+			// label in the 12 px chrome face, centered on the row.
 			gy := row_rect_y(px, row) + chrome_baseline_off(t, line_height(px), UI_SMALL_PX)
 			plat.text_draw(gfx, t, filter_gap_label(it.gap, it.hidden), col_x(char_w, 0, 0), gy, UI_SMALL_PX, g_theme[.Text_Muted], .UI)
 			continue
@@ -7421,7 +7421,7 @@ doc_draw :: proc(
 		// say — breaks that agreement here rather than in itself, and would
 		// need this guard restructured so the lexer still sees the row.
 		if n > 0 {
-			// Links on this row, if Ctrl is held. Colour comes from the same
+			// Links on this row, if Ctrl is held. Color comes from the same
 			// Link_Hit list the hover and the click consume, so what is highlighted
 			// is exactly what is clickable. The underlines are drawn by
 			// render_frame, which owns the quad pipeline — from this same list.
@@ -7429,14 +7429,14 @@ doc_draw :: proc(
 			for h in links {
 				if h.row != row {continue}
 				link_spans = link_spans if link_spans != nil else make([dynamic]plat.Text_Span, 0, 4, context.temp_allocator)
-				// The row-relative segment (a wrapped link only colours its part here).
+				// The row-relative segment (a wrapped link only colors its part here).
 				append(&link_spans, plat.Text_Span{start = h.span_start, len = h.span_len, color = g_theme[.Link]})
 			}
 			// The current hit's text (Hearth batch 6): On_Match_Current over the
 			// Find_Match_Current fill the selection draw paints, on exactly the
 			// rows find_sel_is_current says that fill is on. It rides the first
 			// producer, so it wins over syntax and rules; a Ctrl-held link over
-			// the same bytes keeps its own colour (the first producer's spans
+			// the same bytes keeps its own color (the first producer's spans
 			// must not overlap).
 			if blk_hc {
 				cur_hit_lo, cur_hit_hi = 0, 0
@@ -7455,7 +7455,7 @@ doc_draw :: proc(
 
 			// Syntax spans on this row (nil hl_lexer -> zero cost). A URL inside a
 			// log line can be both a link and a lexer span on the same bytes, and
-			// text_draw_spans has no defined behaviour for overlapping input (see
+			// text_draw_spans has no defined behavior for overlapping input (see
 			// its own doc comment in platform/text.odin) — so the drop-then-merge
 			// precedence that resolves this lives in highlight_merge_spans
 			// (highlight.odin), not inlined here, so highlighttest can exercise
@@ -7510,7 +7510,7 @@ doc_draw :: proc(
 					trace.rows[len(trace.rows) - 1].hl = slice.clone(hl_buf[:hl_n], context.temp_allocator)
 				}
 			}
-			// Field wrap's field colours (fields.odin) go into the lexer's slot, so
+			// Field wrap's field colors (fields.odin) go into the lexer's slot, so
 			// highlight_merge_row's three producers stay links > lexer > rules. Not
 			// on a Context row (`plain`: muted, no lexer -- C1); a Gap never gets
 			// here. Outside the hl_lexer block: a Plain document borrowing a
@@ -7526,7 +7526,7 @@ doc_draw :: proc(
 				}
 			}
 
-			// Colour rules (rules.odin) are the THIRD span producer and the
+			// Color rules (rules.odin) are the THIRD span producer and the
 			// lowest-priority one: links > lexer > rules, fixed here and
 			// nowhere else. They are independent of hl_lexer on purpose —
 			// their whole audience is the .txt and .log files that have no

@@ -1,6 +1,6 @@
 # IIS / W3C extended log -- a built-in language definition.
 #
-# The field ORDER is whatever the file's #Fields: line says, so this colours by
+# The field ORDER is whatever the file's #Fields: line says, so this colors by
 # shape, not by column: the date and time at the start, the method, the status
 # code (3xx/4xx/5xx by severity), IP addresses and the URI.
 format = 1

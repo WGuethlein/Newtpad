@@ -6,7 +6,7 @@
   can read and grep. Since 2026-12-11 it describes **direction D, "Hearth"**. The file name and the
   section numbers stay as they were, so old citations ("ui-spec §9.3") still land on the section
   that now answers them.
-- [`newtpad-ui-spec-v1.html`](newtpad-ui-spec-v1.html) — a visual companion: the colour tokens
+- [`newtpad-ui-spec-v1.html`](newtpad-ui-spec-v1.html) — a visual companion: the color tokens
   for light and dark, the type scale, radii, the icon set and the open-question pictures. It is
   self-contained; open it in a browser.
 - [`../superpowers/specs/2026-12-11-ui-hearth-plan.md`](../superpowers/specs/2026-12-11-ui-hearth-plan.md)

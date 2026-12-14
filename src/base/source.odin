@@ -126,7 +126,7 @@ stride_hash :: proc(b: []u8) -> u64 {
 Stride_Hashes :: struct {
 	h:     []u64,
 	n:     int, // atomic
-	// Writers serialise on this (readers never take it): two of them -- the index
+	// Writers serialize on this (readers never take it): two of them -- the index
 	// worker and the pin, which both scan from stride 0 -- can reach the same k
 	// together, and an unguarded "is k next? store, bump" lets both store.
 	wlock: bool, // atomic

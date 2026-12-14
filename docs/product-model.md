@@ -1,4 +1,4 @@
-# Newtpad product model: free, paid, licence, price
+# Newtpad product model: free, paid, license, price
 
 Status: proposal for Wyatt, 2026-12-10. Nothing here is decided. Section 8 has the questions.
 Prices change. Each number has a source in "Sources" at the end (all fetched 2026-12-10).
@@ -6,7 +6,7 @@ Prices change. Each number has a source in "Sources" at the end (all fetched 202
 ## 1. The question and the constraints
 
 **The question.** How does Newtpad earn money? What is free, what is paid, how much, and how does
-the licence work?
+the license work?
 
 **Already decided** (HANDOFF §6aa, fork 2): a free public beta comes first, then the paid V1.
 Commerce (trial, offline key, storefront) is batch 12, after the beta. The price is published early
@@ -23,7 +23,7 @@ and held, as File Pilot did.
 - **Paid must not make free worse.** No feature moves from free to paid. The large-file and log tools
   (block read, tail, field wrap, filter context) are built and free today. They are the Notepad
   promise. They stay free in every model.
-- **Never lose data.** A licence problem never blocks a save, closes a tab or hides a file.
+- **Never lose data.** A license problem never blocks a save, closes a tab or hides a file.
 
 ## 2. The field
 
@@ -32,10 +32,10 @@ and held, as File Pilot did.
 | **File Pilot** | Not shown on the page ("--"). Third-party: ~$50 Essential, ~$250 Pro (unconfirmed) | Perpetual. Essential: 1 year of updates. Pro: all updates, insider builds, support | Free during beta | **Nothing.** Every tier: "All program features" | Author: no DRM, offline, no checks; trial + nag planned | Premium, priced high on purpose |
 | **Sublime Text** | $99; business $65/seat/year | Perpetual, 3 years of updates, per user, all machines | Unlimited evaluation | Nothing | "UNREGISTERED" title + occasional dialog on save (user reports) | The "nag, not block" reference |
 | **Notepad++** | $0 | Donations | All | Nothing | None | Free default |
-| **EmEditor** | $60 first year, $45 renewal, or $6/month. Lifetime ended Aug 2024 | Subscription | "Free" edition, personal use only, same exe | Pro features; all work use | Licence selects the edition | Subscription treadmill |
+| **EmEditor** | $60 first year, $45 renewal, or $6/month. Lifetime ended Aug 2024 | Subscription | "Free" edition, personal use only, same exe | Pro features; all work use | License selects the edition | Subscription treadmill |
 | **UltraEdit** | $99.95–119.95/year | Subscription | 7-day trial | All, after 7 days | 5 activations | Enterprise |
 | **Typora** | $14.99 | One-time, 3 devices | 15-day trial | All, after the trial | Device activation; major versions may cost extra | Cheap, clean |
-| **Obsidian** | App $0; Commercial $50/user/year; Sync $4–5/mo; Publish $8–10/mo; Catalyst $25 | Free app, paid services | All, no sign-up | Hosted services only | Commercial licence "not *required*" | Generous; money from services |
+| **Obsidian** | App $0; Commercial $50/user/year; Sync $4–5/mo; Publish $8–10/mo; Catalyst $25 | Free app, paid services | All, no sign-up | Hosted services only | Commercial license "not *required*" | Generous; money from services |
 | **Everything** | $0 | Freeware, donations | All | Nothing | None | Free utility |
 | **Total Commander** | EUR 42 + VAT | Shareware, free updates "until further notice" | 30-day demo | Nothing (buy or delete) | Start-up nag (well known; not on the order page) | Loved, slightly annoying |
 | **4coder** | Was $12–24; now pay-what-you-want, BSD-2 | One-time, now free | All | Nothing | None | Handmade editor that did not stay paid |
@@ -43,12 +43,12 @@ and held, as File Pilot did.
 
 **Three facts that change the brief.**
 
-1. **File Pilot has no free tier.** Every licence has "All program features". The author said V1 is
+1. **File Pilot has no free tier.** Every license has "All program features". The author said V1 is
    "fully paid, free trial, perpetual licenses, no subscriptions, no feature-gating"
    (`research/filepilot-wookash-interview-notes.md`). The beta is free; the product is not. Its tiers
    sell updates and closeness to the author, not features.
 2. **Sublime has no free tier either.** It has an unlimited evaluation with a reminder. The store
-   says a licence "must be purchased for continued use". The honour system does the rest.
+   says a license "must be purchased for continued use". The honor system does the rest.
 3. **Feature-split editions appear where the buyer is a business** (EmEditor, UltraEdit). The tools
    this audience loves (Sublime, File Pilot, Total Commander, Everything, Obsidian) do not split the
    program.
@@ -59,7 +59,7 @@ free for individuals (Sep 2025) and companies (May 2026). Lemon Squeezy closed s
 
 ## 3. Three candidate models
 
-### A. Free core + one-time "Pro" licence for a feature set
+### A. Free core + one-time "Pro" license for a feature set
 
 The free exe is the full Notepad. A key unlocks extra features (for example math and Mermaid).
 
@@ -70,7 +70,7 @@ The free exe is the full Notepad. A key unlocks extra features (for example math
   edition to the core design. And it is *not* what File Pilot or Sublime do.
 - **Revenue:** Only users who want the Pro features pay.
 
-### B. Free for personal use + paid commercial licence (Obsidian style)
+### B. Free for personal use + paid commercial license (Obsidian style)
 
 Everything is free. Work users are asked to buy. Nothing in the exe checks.
 
@@ -120,8 +120,8 @@ maintain? (3) Would a user pay for it alone?
 | **Math and Mermaid rendering** | Yes | **High.** KaTeX and Mermaid are JavaScript. Native math layout is months of work. A WebView2 host avoids exe size (the runtime ships with Windows 11) but adds a COM host, a process and start-up cost | A few Obsidian / Typora users | Not a gate. If built, share one WebView2 host with the HTML view |
 | **HTML reader view** | Yes | Medium with WebView2; very high handmade | Few: every browser does it | Same host as math. In the product, not gated |
 | **Obsidian-parity preview, whole** | Yes | Built (v0.109.0) | No. Typora and Obsidian price a preview at $0–15 | Free |
-| **User colour rules** | Yes | Built | No | Free |
-| **Themes** | Yes | Built | Rarely. Personalisation at the edges is a principle | Free |
+| **User color rules** | Yes | Built | No | Free |
+| **Themes** | Yes | Built | Rarely. Personalization at the edges is a principle | Free |
 | **Live driver / MCP** | Yes | Built, but **test builds only** (`when NEWTPAD_TESTS`). Shipping it needs a security review: it types into a real editor | A few automation users | Not now. If shipped, free |
 | **Second product: live HTML/CSS editor** | Yes. Newtpad does not change | **Very high.** A new app: WebView2 beside the editor, caret-to-element link, CSS/JS support | Possibly. Phoenix Code, VS Code Live Preview and Pinegrow set the frame; I did not research their prices | The only clean premium, but a new product, not a tier |
 
@@ -137,7 +137,7 @@ audience pays at all.
 **What the recommendation costs to build** (batch 12; my estimate, not measured):
 
 - Ed25519 verify: small. `core:crypto/ed25519` is in the Odin toolchain. No new dependency.
-- The reminder, "Enter Licence…" (palette and Help menu), "Licensed to …" in About: small to medium.
+- The reminder, "Enter License…" (palette and Help menu), "Licensed to …" in About: small to medium.
 - Key issue: a small serverless webhook that signs and e-mails a key; the private key lives only
   there. At beta volume, Wyatt can sign keys by hand with a local tool instead.
 - Tests: a headless mode for a good key, a bad key, a key outside its update window, and a save that
@@ -155,15 +155,15 @@ audience pays at all.
 - **The "I'd pay for a Notepad" test.** The buyer already has a free Notepad. The price must feel like
   a good lunch, not a tool budget. $29 passes. $49 is a decision. $19 says "small".
 - **Fee.** Paddle takes 5% + $0.50 = $1.95 of $29.
-- **No team price at launch.** Per-user licences cover work use, as Sublime and File Pilot do.
+- **No team price at launch.** Per-user licenses cover work use, as Sublime and File Pilot do.
 
 **Regional pricing: not at launch.** One USD price; the merchant adds local tax. Merchants of record
-generally let you localise prices later; I did not verify Paddle's exact feature. Revisit with sales
+generally let you localize prices later; I did not verify Paddle's exact feature. Revisit with sales
 data.
 
 **Upgrades: Sublime's window, not lifetime.**
 
-- A licence covers one user, every machine, forever, for **every build released within 3 years of
+- A license covers one user, every machine, forever, for **every build released within 3 years of
   purchase**.
 - After 3 years the user keeps every build they had. A newer build shows "Unregistered" (the same
   reminder, never a block). Renewal costs less than new (suggest $15).
@@ -172,15 +172,15 @@ data.
 - Not paid major versions: they reward a fake "2.0". A time window is honest and easy to check
   offline: the key holds the purchase date, the exe holds its build date.
 
-## 6. Licence mechanics
+## 6. License mechanics
 
 **Key format.** A small payload plus an Ed25519 signature, as text.
 
-- Payload: format version, licence id, the buyer's name as typed, purchase date (about 40 bytes). No
+- Payload: format version, license id, the buyer's name as typed, purchase date (about 40 bytes). No
   e-mail, no machine id.
 - Signature: 64 bytes. The public key is compiled into the exe. The private key is never in the repo.
-- Text: base32 in groups, about 170 characters. Paste it into "Enter Licence…" or drop a
-  `.newtpad-licence` file on the window.
+- Text: base32 in groups, about 170 characters. Paste it into "Enter License…" or drop a
+  `.newtpad-license` file on the window.
 - About shows "Licensed to <name>". That is the only anti-sharing measure. Sublime and File Pilot use
   the same social pressure.
 
@@ -188,11 +188,11 @@ data.
 build date. No network, no activation, no machine count (Keygen's "signed key" pattern, without
 Keygen). **Machines: unlimited, one user.**
 
-**Revocation.** Only for refunds and leaked keys: a short list of licence ids inside the next build.
+**Revocation.** Only for refunds and leaked keys: a short list of license ids inside the next build.
 
 **When anything fails** (bad, revoked or damaged key, odd clock): the copy is "Unregistered", which
 means the title text and the reminder. Saving, opening, sessions and every feature work the same. A
-licence error is never a start-up modal and never stops a save.
+license error is never a start-up modal and never stops a save.
 
 **Piracy.** A keygen or patched exe will appear within weeks, as for every offline-checked tool. Do
 not spend code on it. People who crack a $29 Notepad were not going to pay. The File Pilot author said
@@ -208,7 +208,7 @@ trial, refunds will be rare, and a generous window reads as confidence. The merc
 - **Privacy statement**: "Newtpad sends nothing. No telemetry, no account. It contacts GitHub only when
   you choose Check for Updates. Crash reports stay on your disk until you send one." Plus the
   merchant's policy for the purchase.
-- **Third-party notices** for what the exe ships (check the Odin runtime's licence).
+- **Third-party notices** for what the exe ships (check the Odin runtime's license).
 - I am not a lawyer. One hour of a lawyer's review of the EULA is worth it.
 
 **Merchant of record (MoR).** An MoR sells in its own name and collects and pays VAT and sales tax in
@@ -242,7 +242,7 @@ false positive (HANDOFF top section). From Microsoft's own table:
 - Wyatt handles the certificate and its password. Code never touches them.
 
 **Updater.** It exists: manual "Check for Updates" against GitHub Releases, no background traffic
-(HANDOFF §6af). Enough for V1. It must learn one fact: whether a newer build is inside the licence's
+(HANDOFF §6af). Enough for V1. It must learn one fact: whether a newer build is inside the license's
 3-year window, and say so before the user installs it.
 
 **Crash reports.** HANDOFF §6eb (v0.113.0): the `.txt` has the image base, PE timestamp, fault RVA,
@@ -263,7 +263,7 @@ level, and `release.ps1` archives the PDB per tag (never shipped).
 3. The release PDB, archived per tag.
 4. EULA, privacy statement, third-party notices.
 5. Public beta, price published and held.
-6. Batch 12: key verify, reminder, "Enter Licence…", revocation list, headless tests.
+6. Batch 12: key verify, reminder, "Enter License…", revocation list, headless tests.
 7. MoR account, product, key-signing webhook.
 8. V1.
 
@@ -293,9 +293,9 @@ level, and `release.ps1` archives the PDB per tag (never shipped).
 - File Pilot author on the model: `research/filepilot-wookash-interview-notes.md`, `research/filepilot-engine-talk-notes.md`
 - Sublime Text store: https://www.sublimehq.com/store/text — sales FAQ (30-day refund, per user): https://www.sublimetext.com/sales_faq — reminder reports: https://forum.sublimetext.com/t/license-reminder/4098
 - Notepad++ donations: https://notepad-plus-plus.org/donate/
-- EmEditor: https://www.emeditor.com/buy/ — end of lifetime licences: https://emeditor.com/?p=29317
+- EmEditor: https://www.emeditor.com/buy/ — end of lifetime licenses: https://emeditor.com/?p=29317
 - UltraEdit: https://www.ultraedit.com/pricing/
-- Typora: https://typora.io/ — licence: https://support.typora.io/License-Agreement/
+- Typora: https://typora.io/ — license: https://support.typora.io/License-Agreement/
 - Obsidian: https://obsidian.md/pricing
 - Everything: https://www.voidtools.com/faq/ , https://www.voidtools.com/donate/
 - Total Commander: https://www.ghisler.com/order.htm
@@ -308,5 +308,5 @@ level, and `release.ps1` archives the PDB per tag (never shipped).
 - Microsoft Store registration: https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/ , https://blogs.windows.com/windowsdeveloper/2026/05/07/publish-to-microsoft-store-as-a-company-now-with-free-registration-and-faster-onboarding/
 - Store MSI/EXE requirements: https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/app-package-requirements
 - Code signing options: https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options
-- Offline licence pattern: https://keygen.sh/docs/choosing-a-licensing-model/offline-licenses/
+- Offline license pattern: https://keygen.sh/docs/choosing-a-licensing-model/offline-licenses/
 - Ed25519 in Odin: `core:crypto/ed25519` (present in the local Odin `dist/core/crypto`)

@@ -122,7 +122,7 @@ and REFUTED**, the rest stand as needs-mitigation:
   needs an explicit remap-on-grow protocol (feeds the V2 tail feature).
 - **[valid]** 1 GB single-line file: the buffer open is O(1), but the **line-index**
   (scrollbar extent, go-to-line, viewport line layout) is the hidden O(n) cost —
-  a separate background/cancellable subsystem, not a buffer concern. Its acceptance
+  a separate background/cancelable subsystem, not a buffer concern. Its acceptance
   test is the single-line file.
 - **[valid]** Empty/zero-byte file: `CreateFileMapping` fails on 0 bytes → need a
   floor case (copy/empty-buffer path).

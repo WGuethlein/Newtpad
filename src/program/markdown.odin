@@ -105,13 +105,13 @@ md_selftest :: proc() -> (bad: int) {
 	// --- `_` cannot open/close emphasis intraword; `*` still can (found
 	// 2026-07-30 in research/newtpad-research-report.md itself: the source's
 	// "(stb_sprintf aside)" drew as "(stbsprintf aside)" with everything after
-	// it italicised, because md_inline treated every `_` as a toggle). These
+	// it italicized, because md_inline treated every `_` as a toggle). These
 	// assert on the RENDERED RUNS (Md_Run, what markdown_draw actually draws),
 	// not just that classification changed, so a fix that reclassifies but
 	// still eats the byte would still fail here.
 	{
 		// The reported defect itself, first: the underscore must survive
-		// AND nothing past it may end up italicised.
+		// AND nothing past it may end up italicized.
 		runs := md_inline("(stb_sprintf aside)")
 		joined := ""
 		any_ital := false
@@ -120,7 +120,7 @@ md_selftest :: proc() -> (bad: int) {
 			if r.ital {any_ital = true}
 		}
 		chk(&bad, joined == "(stb_sprintf aside)", "stb_sprintf keeps its underscore")
-		chk(&bad, !any_ital, "...and nothing after it is italicised")
+		chk(&bad, !any_ital, "...and nothing after it is italicized")
 	}
 	{
 		// Multiple intraword underscores on one identifier: every one of them
@@ -171,10 +171,10 @@ md_selftest :: proc() -> (bad: int) {
 			chk(&bad, s == "Unclosed `backtick here" && code == 0, "an unclosed ` is a literal backtick (MD-10)")
 		}
 		{
-			// Obsidian italicises " 3 = 6 and 4 " here (no flanking for `*`), and
+			// Obsidian italicizes " 3 = 6 and 4 " here (no flanking for `*`), and
 			// the preview matches Obsidian, not CommonMark. One `*` alone stays.
 			s, _, ital, _, _ := flat(md_inline("2 * 3 = 6 and 4 * 5 = 20"))
-			chk(&bad, s == "2  3 = 6 and 4  5 = 20" && ital == 1, "2 * 3 ... 4 * 5 italicises the middle, as Obsidian does")
+			chk(&bad, s == "2  3 = 6 and 4  5 = 20" && ital == 1, "2 * 3 ... 4 * 5 italicizes the middle, as Obsidian does")
 			s2, _, ital2, _, _ := flat(md_inline("a lone * star"))
 			chk(&bad, s2 == "a lone * star" && ital2 == 0, "an unclosed * is literal (MD-10)")
 		}
@@ -221,7 +221,7 @@ md_selftest :: proc() -> (bad: int) {
 			if r.bold {saw_bold = true}
 		}
 		chk(&bad, joined == "word midbold", "*/** still toggle intraword (asterisks consumed)")
-		chk(&bad, saw_ital, "...*rd* still italicised")
+		chk(&bad, saw_ital, "...*rd* still italicized")
 		chk(&bad, saw_bold, "...**bo** still bold")
 	}
 	{
@@ -305,7 +305,7 @@ md_selftest :: proc() -> (bad: int) {
 		}
 	}
 
-	// --- a done task item mutes EVERY colour, not just the prose (live pass 0.27) ---
+	// --- a done task item mutes EVERY color, not just the prose (live pass 0.27) ---
 	//
 	// Two halves, and only the second one is about the defect.
 	//
@@ -370,7 +370,7 @@ md_selftest :: proc() -> (bad: int) {
 			// It moved at all -- this is the assertion the old code fails: it
 			// returned `lit` for every themed run regardless of the mute.
 			moved := lit != dim
-			// ...and it moved TOWARD the page, not to some unrelated colour.
+			// ...and it moved TOWARD the page, not to some unrelated color.
 			toward := true
 			for i in 0 ..< 3 {
 				if abs(dim[i] - bg[i]) > abs(lit[i] - bg[i]) {toward = false}
@@ -398,14 +398,14 @@ md_selftest :: proc() -> (bad: int) {
 		chk(&bad, plain_checked, "...and the fixture produced a plain run to check")
 	}
 
-	// --- the ticked checkbox's tick is centred on the BOX (live pass 0.27) ---
+	// --- the ticked checkbox's tick is centered on the BOX (live pass 0.27) ---
 	//
 	// Wyatt: "the X is at the bottom right of the box, not in the center". The
 	// tick is now geometry, so its placement is measurable without a device:
 	// take the union bounding box of the quads md_tick_quads emits and compare
-	// its centre against the box's. Run at three UI scales, because the
+	// its center against the box's. Run at three UI scales, because the
 	// stroke width is hairline() (scale-dependent) while the box size is not,
-	// and an off-by-one-stroke centring error only shows up when they differ.
+	// and an off-by-one-stroke centering error only shows up when they differ.
 	{
 		old_scale := UI_SCALE
 		defer UI_SCALE = old_scale
@@ -425,15 +425,15 @@ md_selftest :: proc() -> (bad: int) {
 			cx, cy := (lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5
 			bcx, bcy := bx + bs * 0.5, by + bs * 0.5
 			// The tolerance is 0.05px, not the "within one pixel" the task
-			// asked for, and deliberately: md_tick_quads centres EXACTLY by
+			// asked for, and deliberately: md_tick_quads centers EXACTLY by
 			// construction (each diagonal's f runs 0 ..= arm-st and a step is
 			// st wide, so the union spans exactly arm), leaving only float
 			// error. A 1px tolerance was measured to ADMIT the defect -- the
-			// shipped `bx + bs*0.28` origin offset is 0.34px off centre at
+			// shipped `bx + bs*0.28` origin offset is 0.34px off center at
 			// scale 1, so it passed a 1px bound and the assertion proved
 			// nothing. A bound that cannot reject the bug is not a test.
-			chk(&bad, abs(cx - bcx) <= 0.05 && abs(cy - bcy) <= 0.05, fmt.tprintf("scale %.1f: tick centre (%.2f,%.2f) is the box centre (%.2f,%.2f)", scale, cx, cy, bcx, bcy))
-			// ...and it stays inside the box, or "centred" could be satisfied by
+			chk(&bad, abs(cx - bcx) <= 0.05 && abs(cy - bcy) <= 0.05, fmt.tprintf("scale %.1f: tick center (%.2f,%.2f) is the box center (%.2f,%.2f)", scale, cx, cy, bcx, bcy))
+			// ...and it stays inside the box, or "centered" could be satisfied by
 			// a tick that overhangs symmetrically.
 			chk(&bad, lo.x >= bx && lo.y >= by && hi.x <= bx + bs && hi.y <= by + bs, fmt.tprintf("scale %.1f: tick stays inside the box", scale))
 		}
@@ -587,7 +587,7 @@ md_table_lead :: proc(m: ^Md_Metrics) -> f32 {
 md_table_line :: proc(m: ^Md_Metrics) -> f32 {return m.s * 1.3}
 
 // Obsidian's cell: 8 px of padding each side of the text, inside a 1 px border
-// that collapses with its neighbour's (--table-cell-padding, --table-border-width).
+// that collapses with its neighbor's (--table-cell-padding, --table-border-width).
 MD_TABLE_CELL_PAD_96 :: f32(8)
 md_table_cell_pad :: #force_inline proc() -> f32 {return sx(MD_TABLE_CELL_PAD_96)}
 md_table_border :: #force_inline proc() -> f32 {return sx(1)}
@@ -695,7 +695,7 @@ MD_TABLE_MAX_ROWS :: 1024
 // together (see the entry-dependence comment in md_table_bounds). If the budget
 // were not comfortably larger than one capped line, the forward scan's very
 // first guard check (against the entry row's own length) could trip before a
-// single neighbour row is examined, collapsing the cache window to one row
+// single neighbor row is examined, collapsing the cache window to one row
 // regardless of the true block size.
 #assert(MD_TABLE_BUDGET > RENDER_LINE_CAP)
 
@@ -709,7 +709,7 @@ md_table_budget := MD_TABLE_BUDGET
 // normal-sized fixture instead of needing thousands of rows built and scanned.
 md_table_max_rows := MD_TABLE_MAX_ROWS
 
-// A paragraph's join budget, in bytes, and its line-count analogue. Mirrors
+// A paragraph's join budget, in bytes, and its line-count analog. Mirrors
 // MD_TABLE_BUDGET/MD_TABLE_MAX_ROWS and exists for the same reason: joining
 // stops at the first blank or non-Para line, so a file with no blank line in it
 // would otherwise be walked to EOF on the UI thread by the first block.
@@ -722,7 +722,7 @@ MD_PARA_MAX_LINES :: 4096
 
 // Required by the forward scan's guard, exactly as MD_TABLE_BUDGET's own assert
 // requires: without it the first check could trip on the entry line's length
-// alone, before a single neighbour line is examined, collapsing every paragraph
+// alone, before a single neighbor line is examined, collapsing every paragraph
 // to one line and making the whole join invisible.
 #assert(MD_PARA_BUDGET > RENDER_LINE_CAP)
 
@@ -1005,7 +1005,7 @@ md_table_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, oversize, o
 
 	// Forward. Requires MD_TABLE_BUDGET > RENDER_LINE_CAP (asserted at the
 	// constant) — otherwise this first check could trip on the entry row's own
-	// length alone, before a single neighbour row is scanned, reproducing the
+	// length alone, before a single neighbor row is scanned, reproducing the
 	// one-row cache window the comment above already names.
 	r := lend
 	fwd_rows := 0
@@ -1022,7 +1022,7 @@ md_table_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, oversize, o
 		if fwd_rows > md_table_max_rows {trunc_fwd = true;break}
 	}
 
-	// A row-count analogue of the same entry-dependence trap: if neither
+	// A row-count analog of the same entry-dependence trap: if neither
 	// direction's row cap trips, both scans ran to the block's true edges, so
 	// `back_rows + fwd_rows + 1` IS the block's real total row count — entry-
 	// independent — and must be checked against the cap too. Without this, a
@@ -1155,7 +1155,7 @@ md_is_continuable :: proc(line: string) -> bool {
 //     before any resolver may hand it to a walk as a block key.
 //
 // Neither reaches this procedure directly. Both go through md_para_run, which
-// memoises it and, more importantly, applies the `capped` refusal once on their
+// memoizes it and, more importantly, applies the `capped` refusal once on their
 // behalf -- so the snap and the join agree by construction rather than by two
 // readings of the same flag that have to be kept matching.
 //
@@ -1210,7 +1210,7 @@ md_is_continuable :: proc(line: string) -> bool {
 // md_block_start_at wants only `start`, and md_layout_build reads the kind off the
 // line it was entered at.
 //
-// SETEXT is the second construct whose KIND depends on a neighbour, and it is the
+// SETEXT is the second construct whose KIND depends on a neighbor, and it is the
 // one case where the extent alone is not enough -- the deciding line is BELOW the
 // run, not above it, so entering at `start` cannot see it. Hence the `setext`
 // return: the extent and the level come out of this one answer together, and
@@ -1398,7 +1398,7 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 		}
 	}
 
-	// The line-count analogue of trap 3: if neither direction's cap tripped, both
+	// The line-count analog of trap 3: if neither direction's cap tripped, both
 	// scans reached the run's true edges, so back+fwd+1 IS the run's real line count
 	// and must be checked too. The owner is one of those lines now (it is the run's
 	// head), and the underline is counted in `fwd_lines` from a prose entry and as
@@ -1411,7 +1411,7 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 // Package-visible so mdjointest can drive the bounds function directly.
 // md_para_bounds is `private = "file"`, so this shim is the only way outside
 // this file to call it directly -- but it is not the only CALLER: md_para_run
-// below memoises it for the two production call sites, so this shim and those
+// below memoizes it for the two production call sites, so this shim and those
 // two all bottom out in the same single producer.
 //
 // It DROPS the `setext` return rather than widening the 34 call sites that
@@ -1452,7 +1452,7 @@ Md_Para_Cache :: struct {
 
 // THE production question: is there a JOINABLE run containing `p` -- a paragraph
 // run, or one lazily continuing the list item or blockquote above it -- and where
-// does it begin and end? Memoised over md_para_bounds.
+// does it begin and end? Memoized over md_para_bounds.
 //
 // Two things happen here, and both are the point.
 //
@@ -1498,7 +1498,7 @@ Md_Para_Cache :: struct {
 // every real line start in it. Caching that answer would poison the whole window
 // with a verdict that was about the entry and not about the run. So a mid-line
 // entry neither reads the cache nor writes it; it pays the scan and gets the
-// unmemoised answer, which is what it asked for.
+// unmemoized answer, which is what it asked for.
 @(private = "file")
 md_para_run :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int, ok: bool) {
 	ls, exact := base.pt_line_start_cap(&doc.pt, p, RENDER_LINE_CAP)
@@ -1905,11 +1905,11 @@ Md_Run :: struct {
 	mark, tag, sup, wiki:    bool, // Obsidian ==x==, #tag, [^n], [[x]] (md_cont_inline)
 	// Batch 4 (P1, P8, P10): an [[x]] with no x.md beside the file; the inline-HTML
 	// whitelist's <u> <kbd> <sub>; a tag outside the whitelist, drawn as muted
-	// source; an inline $math$ chip (labelled source, P10: a renderer may replace
+	// source; an inline $math$ chip (labeled source, P10: a renderer may replace
 	// it later, so it stays a kind of its own rather than becoming code).
 	unresolved, under, kbd:  bool,
 	sub, html_src, math:     bool,
-	hsup:                    bool, // <sup> (raised, in the text's own colour; `sup` is a footnote ref)
+	hsup:                    bool, // <sup> (raised, in the text's own color; `sup` is a footnote ref)
 }
 
 // --- UI spec 9.3, the preview type scale ------------------------------------
@@ -1928,8 +1928,8 @@ Md_Run :: struct {
 // a field of this struct, which was rounded when the struct was built.
 // Where the preview's readable column sits in its pane, and whether there is one.
 //
-// CENTRE IS THE DEFAULT since 6dr, because it is OBSIDIAN'S default
-// (readableLineLength: true, a 700px column centred in the pane) and the preview
+// CENTER IS THE DEFAULT since 6dr, because it is OBSIDIAN'S default
+// (readableLineLength: true, a 700px column centered in the pane) and the preview
 // now matches Obsidian as it ships. It used to be .Full, because Wyatt's own vault
 // turns readable line length off; the setting is persisted, so an existing
 // settings.txt keeps whatever it says and only a fresh install sees the change.
@@ -1944,7 +1944,7 @@ Md_Run :: struct {
 Md_Column :: enum u8 {
 	Full, // no readable-width cap: the column IS the pane
 	Left,
-	Centre,
+	Center,
 	Right,
 }
 
@@ -1995,7 +1995,7 @@ Md_Metrics :: struct {
 	// 2.5 S -- Obsidian's --heading-spacing, the space above a heading that FOLLOWS
 	// CONTENT. A pair rule, not a block's own property, so it is applied by the
 	// walk's collapse and never by md_layout_build: a cached entry cannot see its
-	// predecessor, and baking a neighbour into one is how a cache serves the wrong
+	// predecessor, and baking a neighbor into one is how a cache serves the wrong
 	// geometry after an edit above it. A heading after another heading, and the
 	// document's first block, do not get it.
 	head_pair:    f32,
@@ -2090,7 +2090,7 @@ Md_Metrics :: struct {
 	// Which faces are loaded (plat.text_face_gen). Sits in exactly the position
 	// `theme` does and for the same mechanism -- a layout bakes something that a
 	// global can move underneath it -- but what it protects is GEOMETRY, not
-	// colour: every glyph position, every soft-wrap point and every block height
+	// color: every glyph position, every soft-wrap point and every block height
 	// in a cached entry came out of the shaper at the advances of whichever
 	// families were loaded when it was built. Settings > Font reloads the .Doc
 	// chain (settings_apply_font), which is what inline code and fenced blocks
@@ -2109,7 +2109,7 @@ Md_Metrics :: struct {
 // cycle, theme_edit_current, theme_reapply_if_active and a dozen test modes, and
 // "every future assignment remembers to bump the counter" is exactly the promise
 // CLAUDE.md's one-producer rule exists to stop making -- a missed site is a
-// silent stale-colour bug, not a compile error.
+// silent stale-color bug, not a compile error.
 //
 // It also makes the test honest. A probe switches themes by assigning g_theme,
 // which is what the reviewer's probe did and what every existing themetest does;
@@ -2122,7 +2122,7 @@ Md_Metrics :: struct {
 @(private = "file")
 md_theme_gen :: proc() -> u64 {
 	h := u64(0xcbf29ce484222325) // FNV-1a
-	// The language definitions are part of what a fence's colours were baked
+	// The language definitions are part of what a fence's colors were baked
 	// from: a reload keeps every fence lexer's POINTER and changes what it does
 	// (langs.odin), so it must change this key too.
 	h = (h ~ g_lang_gen) * 0x100000001b3
@@ -2169,7 +2169,7 @@ md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	// so what a heading carries ON ITS OWN is 1.0 S either side, and the 2.5 S is a
 	// property of the PAIR (content, then heading). The pair half is applied in
 	// md_walk's collapse, where the previous block is known -- a cached layout must
-	// not bake in a neighbour it cannot see.
+	// not bake in a neighbor it cannot see.
 	//
 	// h1's space-above used to be 0 here, commented "it is the document's opening
 	// element". That intent is right and is now expressed properly: Obsidian's
@@ -2294,8 +2294,8 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 	// a lookahead per opener, line-local and cheap.
 	//
 	// `*` deliberately has NO flanking test, and that is Obsidian, not CommonMark:
-	// the audit asked for one (`2 * 3 = 6 and 4 * 5` italicises), but Obsidian's
-	// reading view italicises exactly that span (tools/obsidian-ref inline-mix), and
+	// the audit asked for one (`2 * 3 = 6 and 4 * 5` italicizes), but Obsidian's
+	// reading view italicizes exactly that span (tools/obsidian-ref inline-mix), and
 	// parity is the bar. `_` keeps its intraword rule, which Obsidian also keeps.
 	i, n := 0, len(s)
 	for i < n {
@@ -2669,7 +2669,7 @@ md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	// POWERSHELL, and it is the one that mattered most in practice: EXT_LEXERS has
 	// carried a real PowerShell lexer at .ps1 (lex_shell_ps1_adapt, stateful, `#>`
 	// resync) the whole time, and with no alias here every ```powershell fence
-	// resolved nothing -- so it got neither the mono face nor the colours that were
+	// resolved nothing -- so it got neither the mono face nor the colors that were
 	// already implemented and already tested. Most of Wyatt's deploy notes are
 	// PowerShell, which is why his screenshots of our preview looked worst exactly
 	// where ours should have looked best.
@@ -2709,7 +2709,7 @@ md_task :: proc(content: string) -> (rest: string, done, is_task: bool) {
 // needs is twice this, since the X has two of them.
 MD_TICK_STEPS :: 32
 
-// The tick inside a ticked task checkbox, as geometry, CENTRED on the box.
+// The tick inside a ticked task checkbox, as geometry, CENTERED on the box.
 //
 // Two things were wrong with drawing it as `text_draw(.., "x", bx + bs*0.28,
 // y, ..)`. The one Wyatt saw -- "the X is at the bottom right of the box, not
@@ -2721,7 +2721,7 @@ MD_TICK_STEPS :: 32
 // draws its X as a stepped stack of quads: batch 12 moved the chrome onto
 // Cascadia Mono, so a glyph is one font substitution away from being a box.
 //
-// Centring is on the box's CENTRE, not its origin: the returned quads' union
+// Centering is on the box's CENTER, not its origin: the returned quads' union
 // bounding box is exactly [cx-arm/2, cx+arm/2] x [cy-arm/2, cy+arm/2] by
 // construction (each diagonal's f runs 0 ..= arm-st, and a step is st wide),
 // which is what the mdtest assertion checks.
@@ -2746,10 +2746,10 @@ md_tick_quads :: proc(bx, by, bs: f32, col: [4]f32, out: []plat.Quad) -> (n: int
 	//
 	// The bounding box is EXACTLY w x h by construction -- the first stroke starts
 	// at the left edge, the second ends at the right, the vertex touches the bottom
-	// and the second stroke's end touches the top -- and that box is centred in the
-	// checkbox. That is what keeps mdtest's 0.05px centring assertion meaningful: a
+	// and the second stroke's end touches the top -- and that box is centered in the
+	// checkbox. That is what keeps mdtest's 0.05px centering assertion meaningful: a
 	// check leans, so its ink is not symmetric, but the SPAN it occupies still is,
-	// and centring the span is the claim that assertion was making about the X.
+	// and centering the span is the claim that assertion was making about the X.
 	w := arm
 	h := max(st, arm * 0.72)
 	x0 := bx + (bs - w) * 0.5
@@ -2954,7 +2954,7 @@ md_fm_geom :: proc(m: ^Md_Metrics) -> Md_Fm_Geom {
 	}
 }
 
-// A list item's outlined pill: 18.2 px at 16, centred on its 21 px line.
+// A list item's outlined pill: 18.2 px at 16, centered on its 21 px line.
 md_fm_pill_h :: proc(m: ^Md_Metrics) -> f32 {return 18.2 * m.s / 16}
 
 // Lay the panel out into `e`: spans, the Shaped every consumer reads, its boxes and
@@ -3104,9 +3104,9 @@ md_fm_layout :: proc(e: ^Md_Layout, gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Documen
 	e.h = e.sh.height
 }
 
-// Lerp a colour toward the page background, for muting a completed task item.
+// Lerp a color toward the page background, for muting a completed task item.
 //
-// A TRANSFORM applied per run, not a base colour substituted for the whole
+// A TRANSFORM applied per run, not a base color substituted for the whole
 // line. The bug it replaces: task_col was set to Text_Muted and handed to
 // md_draw_inline as `base_col`, but every run that carries its own role --
 // code, links, emphasis, bold -- resolves that role and ignores the base
@@ -3139,9 +3139,9 @@ md_mute :: proc(c: [4]f32, k: f32) -> [4]f32 {
 // already accepts rather than being picked by eye.
 MD_DONE_MUTE :: f32(0.26)
 
-// The prose base colour and mute fraction for a task item's inline content,
+// The prose base color and mute fraction for a task item's inline content,
 // given whether it is done. Pulled out of markdown_draw's task branch (which
-// used to set both as two inline assignments) so mdtest can ask "what colour
+// used to set both as two inline assignments) so mdtest can ask "what color
 // does a done item's prose actually get" by calling the EXACT procedure the
 // draw calls, with the exact argument the draw passes -- not a copy of the
 // logic and not a hand-picked MD_DONE_MUTE disconnected from the call site.
@@ -3166,12 +3166,12 @@ md_task_prose_style :: proc(done: bool) -> (col: [4]f32, mute: f32) {
 	return g_theme[.Md_Done], MD_DONE_MUTE
 }
 
-// One inline run's colour: its role, then the done-item mute.
+// One inline run's color: its role, then the done-item mute.
 //
 // Split out of md_draw_inline so mdtest can assert the thing that actually
-// broke -- that a THEMED run mutes, not just the base-coloured prose -- without
+// broke -- that a THEMED run mutes, not just the base-colored prose -- without
 // a device. Asserting md_mute alone would prove nothing: "the lerp moves a
-// colour toward the background" is a property of any lerp, and the pre-fix code
+// color toward the background" is a property of any lerp, and the pre-fix code
 // would satisfy it too.
 @(private = "file")
 md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
@@ -3181,19 +3181,19 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	if run.link {col = g_theme[.Link]}
 	if run.bold && !run.code && !run.link {col = g_theme[.Md_Bold]}
 	// Struck text drops to muted as well as getting its line. UI spec 18's
-	// "never colour alone" runs both ways: the LINE is the primary cue, so a
+	// "never color alone" runs both ways: the LINE is the primary cue, so a
 	// reader who cannot see the tone still gets it, and the tone stops struck
 	// text competing with live text for attention.
 	if run.strike {col = g_theme[.Md_Strike]}
-	// <kbd> and an inline $math$ chip draw in the code colour; a tag outside the
+	// <kbd> and an inline $math$ chip draw in the code color; a tag outside the
 	// inline-HTML whitelist is muted source (P8).
 	if run.kbd || run.math {col = g_theme[.Md_Code]}
 	if run.html_src {col = g_theme[.Md_Muted]}
 	// Only a run that took a role of its own is muted: the base is already the
-	// done colour (md_task_prose_style returns Md_Done), and muting it again is
+	// done color (md_task_prose_style returns Md_Done), and muting it again is
 	// Finding 1's double mute.
 	own := run.code || run.ital || run.link || run.bold || run.strike
-	// Emphasis inside a done item is the done colour itself: Obsidian's
+	// Emphasis inside a done item is the done color itself: Obsidian's
 	// --checklist-done-color covers `strong`, `em` and `del` there (task-in-quote
 	// reference: 179 on bold and struck runs under Obsidian Dark), so only code
 	// and links keep a role of their own to mute.
@@ -3202,9 +3202,9 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	return col
 }
 
-// Every NON-text colour the preview draws, resolved from the theme in one place
+// Every NON-text color the preview draws, resolved from the theme in one place
 // (6dt). md_block_draw paints from it and md_dump_nodes reports from it, so the
-// colour the comparer checks against Obsidian is the colour on screen: change a
+// color the comparer checks against Obsidian is the color on screen: change a
 // role's value and both move; route a draw to another role and this is the line
 // that changes. Each field names the Obsidian variable it is matched to under
 // the Obsidian themes.
@@ -3267,7 +3267,7 @@ md_palette :: proc() -> Md_Palette {
 // So the question is now asked once per LINE, `h` is md_line_bottom's answer,
 // and md_block_admit is the only place that asks it. A single-line block, and
 // every kind the shaper did not place, reduces to exactly the old call (see
-// md_block_lines), which is why no other kind's behaviour moved.
+// md_block_lines), which is why no other kind's behavior moved.
 md_block_fits :: #force_inline proc(ytop, h, ybot: f32) -> bool {
 	return ytop + h <= ybot
 }
@@ -3386,7 +3386,7 @@ md_block_admit :: proc(lay: ^Md_Layout, y, ybot: f32, forced: bool) -> (a: Md_Ad
 // --- UI spec 9.1, the block/span model --------------------------------------
 //
 //	Block :: struct { kind, level, spans: []Span, indent }
-//	Span  :: struct { text, style_flags, colour_role }
+//	Span  :: struct { text, style_flags, color_role }
 //
 // A block is derived from a RUN of source lines. It used to be one line, with a
 // blank run, front matter and a table's column measure as the bounded exceptions;
@@ -3431,7 +3431,7 @@ Md_Style :: enum u8 {
 	Sub, // <sub>: lowered as Sup is raised
 	Math, // inline $math$, shown as a mono chip of its source (P10)
 	Ext, // a link to a URL with a scheme: Obsidian's .external-link, with its icon
-	HSup, // <sup>: raised as a footnote reference is, in the text's own colour
+	HSup, // <sup>: raised as a footnote reference is, in the text's own color
 	Label, // a source block's "math"/"mermaid" label (P10): drawn, never selected or copied
 	Pill, // a list item in the properties panel (P7): an outlined pill, as Obsidian's multi-select
 	Allow, // the HTML reader's placeholder action (spec §6.5): "Show all images…", "Try again"
@@ -3487,7 +3487,7 @@ md_kind_is_content :: #force_inline proc(k: Md_Kind) -> bool {
 //
 // Split in two rather than carried as one struct because the shaper's input is
 // deliberately (text, px, set) and nothing else -- it needs a face and a size to
-// lay out, and colour is not its business. `span` on every Shaped_Glyph is the
+// lay out, and color is not its business. `span` on every Shaped_Glyph is the
 // join key between the two.
 Md_Span :: struct {
 	style: Md_Styles,
@@ -3638,7 +3638,7 @@ md_span_boxes :: proc(gfx: ^plat.Gfx, t: ^plat.Text, sh: ^plat.Shaped, shape: []
 // draws, md_link_at's hit-test and the hand cursor -- consumes the `rect` this
 // carries and never re-derives it from a column.
 Md_Link_Hit :: struct {
-	rect:   plat.Quad, // pos/size only; colour is the consumer's business
+	rect:   plat.Quad, // pos/size only; color is the consumer's business
 	base_y: f32, // the baseline the link's glyphs sit on, for the underline
 	url:    string, // the raw target text, as written in the document
 	text:   string, // the text `link`'s offsets index into
@@ -3723,7 +3723,7 @@ md_is_fence_line :: proc(line: string) -> bool {
 }
 
 // The fence a block is inside: the opener's marker character and run length.
-// Zero is "not in a fence" (CLAUDE.md's zero-is-initialisation).
+// Zero is "not in a fence" (CLAUDE.md's zero-is-initialization).
 //
 // MD-06 (audit 2026-12-09): the preview used to carry a bool, so ANY fence-shaped
 // line closed ANY fence. A ```` block quoting a ``` block -- the way every
@@ -3782,7 +3782,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // Lex_State is a scalar. lex_index_fence_open finds the fence-open LINE through
 // the index in O(log n) and the tag is read off it. When that lookup declines
 // (huge file-backed file, or an index stale against the current revision) the block
-// draws UNCOLOURED: still correctly a fence, just without syntax colours.
+// draws UNCOLORED: still correctly a fence, just without syntax colors.
 //
 // Ways this seeds `false` where a draw from byte 0 would have been inside a fence:
 //   - a document whose type is not Markdown (an untitled buffer is Plain Text)
@@ -3857,7 +3857,7 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	// .Normal -- bought at a 64 KiB pt_read plus the candidate-validation loop
 	// (up to LEX_RESYNC_MAX_VALIDATE_BYTES), every frame, for a constant.
 	// Skipping straight to that constant in exactly this case is a pure cost
-	// cut, not a behaviour change.
+	// cut, not a behavior change.
 	//
 	// Deliberately NOT "if doc_is_file_backed(doc) {return false, nil}" unconditionally:
 	// when top_byte <= LEX_RESYNC_WINDOW the backward scan DOES reach byte 0
@@ -3937,14 +3937,14 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 //	             is wide enough for the 72ch cap to bind, `measure` is a function
 //	             of S alone -- so a monitor change with no window-size change
 //	             moves every inset while nothing else in the key moves.
-//	theme        the palette the spans' colours were BAKED from. Md_Span.color is
+//	theme        the palette the spans' colors were BAKED from. Md_Span.color is
 //	             resolved at build time now (the old code called md_run_color per
 //	             draw), so without this a theme switch leaves warm-white body text
 //	             and amber headings on a light background until the entries are
 //	             evicted. See md_theme_gen for why it is a hash and not a counter.
 //	faces        which font families were loaded when the entry was SHAPED. The
 //	             same mechanism as `theme` one row up, for geometry instead of
-//	             colour: glyph positions, soft-wrap points and the block's height
+//	             color: glyph positions, soft-wrap points and the block's height
 //	             all come out of the shaper at the loaded faces' advances.
 //	             Settings > Font reloads the .Doc chain, which inline code and
 //	             fenced blocks draw on, and text_reset_atlas drops the rasterized
@@ -3953,7 +3953,7 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 //	             spacing, wrap points, code backgrounds and link rects. Every
 //	             other term is invariant under it, `measure` included: that is 72
 //	             advances of the BODY face, which a .Doc change does not move.
-//	fence in/out the lexer state it was coloured under; the SAME line is prose or
+//	fence in/out the lexer state it was colored under; the SAME line is prose or
 //	             code depending on it, so it is part of the key and not a result
 //	revision     for kinds whose layout depends on bytes OUTSIDE their own src:
 //	             a table row (its columns are measured across the whole block), a
@@ -4044,7 +4044,7 @@ Md_Layout :: struct {
 	wrap_w:      f32,
 	px:          f32,
 	ui_scale:    f32, // sx()'s scale: `indent` is baked from it
-	theme:       u64, // md_theme_gen: the palette every span colour was baked from
+	theme:       u64, // md_theme_gen: the palette every span color was baked from
 	faces:       u64, // plat.text_face_gen: the faces every advance was baked from
 	revision:    u64, // consulted only for the kinds md_layout_extern_dep names
 	// --- the value, except `end` which is BOTH (see MD_LAYOUT_SLOTS) ---
@@ -4110,11 +4110,11 @@ Md_Layout :: struct {
 	cont_off:    int, // where the line's own text starts after its container prefix
 	ccloses:     u8, // callouts this block is the last block of
 	ctail:       f32, // the closing callouts' margin + padding included in h
-	// P10: a block shown as labelled SOURCE ("math" for a `$$` paragraph, "mermaid"
+	// P10: a block shown as labeled SOURCE ("math" for a `$$` paragraph, "mermaid"
 	// for its fence's opener), so a renderer can take the kind over later. Static.
 	label:       string,
 	// A standalone embed (markdown_images.odin): what it is, whether the block shows
-	// a centred notice instead, and for a decoded image its OWNED cache key and the
+	// a centered notice instead, and for a decoded image its OWNED cache key and the
 	// size it is drawn at. `img_wait` keys the block on g_md_img_gen until it lands.
 	embed:       Md_Embed,
 	embed_msg:   bool,
@@ -4269,7 +4269,7 @@ md_marker_line :: proc(lay: ^Md_Layout, asc: f32) -> (top, baseline, h: f32) {
 	return lb.top, lb.y, lb.h
 }
 
-// The checkbox's top, block-relative: centred on the first line box, which is
+// The checkbox's top, block-relative: centered on the first line box, which is
 // where Chromium's middle-aligned checkbox lands. The draw and the dump both ask.
 md_task_box_dy :: #force_inline proc(ltop, lh, bs: f32) -> f32 {return ltop + max(0, (lh - bs) * 0.5)}
 
@@ -4291,7 +4291,7 @@ md_inline_box :: proc(d: ^Md_Draft_Span, m: ^Md_Metrics) {
 		d.box = d.px * (m.body_lead / m.body)
 	}
 	if .HSup in d.style {
-		// <sup>: as a footnote reference is raised (md_cont_span), in the text's colour.
+		// <sup>: as a footnote reference is raised (md_cont_span), in the text's color.
 		d.px = m.s / 1.2
 		d.rise = m.s / 3 + m.s / 16
 		d.box = d.px * (m.body_lead / m.body)
@@ -4461,7 +4461,7 @@ md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text
 // The two guards are individually sufficient against a re-draw, and each was being
 // credited here with the other's work.
 //
-// `ps == p` is therefore load-bearing in its own right, not only "defence in
+// `ps == p` is therefore load-bearing in its own right, not only "defense in
 // depth": it is what stops a block from claiming to start at `p` while holding
 // text from `ps` -- the regression md_block_start_at exists to remove, in which
 // the preview drew from line 0 while the editor sat at line 100. With the snap in
@@ -4485,7 +4485,7 @@ md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text
 // not the document" went from 1 to 4, because an edit anywhere invalidated every
 // paragraph on screen. Asking for the block's actual extent keeps that property --
 // only a block whose own run moved rebuilds -- and costs one md_para_run call,
-// which is memoised.
+// which is memoized.
 //
 // It also carries the SETEXT level, and that is what makes the promotion a single
 // decision rather than two agreeing ones: md_layout_build asks this before its kind
@@ -4607,7 +4607,7 @@ md_layout_build :: proc(
 	// 72ch makes every cell wrap MORE, which is the opposite of what a measure is
 	// for (Wyatt, live use 2026-08-05). C7 dissolves the problem rather than
 	// solving it again: under .Full there is no column, so a table gets the whole
-	// pane exactly as that fix intended, and under .Left/.Centre/.Right the reader
+	// pane exactly as that fix intended, and under .Left/.Center/.Right the reader
 	// asked for a column and everything in it belongs inside it -- which is what a
 	// browser does with a max-width container and what Obsidian does with
 	// `.is-readable-line-width`.
@@ -4632,7 +4632,7 @@ md_layout_build :: proc(
 
 	// THE SETEXT PROMOTION, and it sits HERE -- above the kind switch, not inside
 	// the `.Para` case -- for one reason: the `.Heading` branch below owns the
-	// heading's type size, its space above and below, its colour and its h1/h2 rule,
+	// heading's type size, its space above and below, its color and its h1/h2 rule,
 	// and promoting into it means this block gets all five from the same code an ATX
 	// heading does. Copying that branch into a `.Para` case would be a second
 	// producer of every one of those numbers.
@@ -4643,7 +4643,7 @@ md_layout_build :: proc(
 	// so the `.Heading` case knows to call the join at all. md_join_run asks
 	// md_join_end for itself and gets the same level from the same memo, which is why
 	// the underline can be dropped from the TEXT there while staying in the EXTENT
-	// without a second decision travelling between the two.
+	// without a second decision traveling between the two.
 	//
 	// Only a `.Para` line is ever promoted, and that is an invariant of the bounds
 	// layer rather than a narrowing applied here: md_para_bounds promotes only a run
@@ -4708,7 +4708,7 @@ md_layout_build :: proc(
 		e.out_fence = md_fence_of(e.src[e.cont_off:]) // past a container prefix
 		e.out_lex, e.out_state = md_fence_lexer(trimmed), .Normal
 		e.h = m.fence_pad
-		// P10: a mermaid diagram is shown as its labelled source; the band grows by the
+		// P10: a mermaid diagram is shown as its labeled source; the band grows by the
 		// label's line, and md_block_draw writes the label into it.
 		if md_fence_info_word(trimmed) == "mermaid" {
 			e.label = "mermaid"
@@ -4774,11 +4774,11 @@ md_layout_build :: proc(
 		// THE MONO FACE, and its absence was a real bug rather than an omission.
 		// `fallback_set` defaults to .Body at the top of this proc and only .Table
 		// overrode it, so a fence body fell back to the PROPORTIONAL body face. The
-		// mono, syntax-coloured path below is gated on `fence_lex != nil`, so the
+		// mono, syntax-colored path below is gated on `fence_lex != nil`, so the
 		// split was:
 		//
-		//   a fence whose language HAS a lexer -> mono, coloured, correct;
-		//   a fence whose language does not    -> proportional, one flat colour.
+		//   a fence whose language HAS a lexer -> mono, colored, correct;
+		//   a fence whose language does not    -> proportional, one flat color.
 		//
 		// Inline code was unaffected (correctly mono), which is why the two
 		// disagreed inside the same paragraph. Code set in a proportional face is
@@ -4940,7 +4940,7 @@ md_layout_build :: proc(
 		}
 	} else if e.cls.kind == .Fence_Body && fence_lex != nil {
 		fsrc := e.src[e.cont_off:] // a fence inside a container starts after its prefix
-		// Syntax colours inside a fenced block: one span per token, all on the
+		// Syntax colors inside a fenced block: one span per token, all on the
 		// mono face at the code size. The lexer's outgoing state is carried to
 		// the next block, and is part of that block's cache key.
 		toks: [128]base.Token
@@ -4976,7 +4976,7 @@ md_layout_build :: proc(
 		// PROPORTIONAL body face. Inline code was unaffected (md_run_set answers
 		// .Doc for .Code), which is why the two disagreed inside one document.
 		//
-		// So the split was: a fence whose language HAS a lexer -> mono and coloured,
+		// So the split was: a fence whose language HAS a lexer -> mono and colored,
 		// because the branch above emits .Doc per token; a fence whose language does
 		// not -> proportional, and quietly re-parsed as prose.
 		//
@@ -4994,7 +4994,7 @@ md_layout_build :: proc(
 		append(&draft, Md_Draft_Span{off = off, len = len(fsrc), color = base_col, px = px, set = md_code_set(t)})
 	} else if emb, is_emb := md_embed_of(e.cls.content); is_emb && e.cls.kind == .Para {
 		// A standalone embed (P2 notes, item 1 images): md_embed_layout drafts what
-		// the block shows -- nothing for an image (the texture is drawn), a centred
+		// the block shows -- nothing for an image (the texture is drawn), a centered
 		// muted notice for a missing/remote/undecodable one, the note's name for a
 		// note -- and sets the geometry fields md_block_draw and the height read.
 		md_embed_layout(&e, doc, m, emb, &sb, &draft, measure)
@@ -5027,16 +5027,16 @@ md_layout_build :: proc(
 			st := md_run_styles(run)
 			if e.cls.kind == .Heading || e.cls.ctitle {st += {.Bold}} // a heading (or callout title) is never regular weight
 			col := md_run_color(run, base_col, mute)
-			// A heading keeps its OWN colour through emphasis (2026-07-29 review,
+			// A heading keeps its OWN color through emphasis (2026-07-29 review,
 			// L7). md_run_color repaints a bold run Text_Bright and an italic run
-			// Md_Italic, which is the exact base-colour override batch 17 removed
+			// Md_Italic, which is the exact base-color override batch 17 removed
 			// from headings -- it survived in this sub-case because the run is
 			// handed to md_run_color unmodified, so `run.bold` still wins over the
 			// Md_Heading base. Deliberate, not incidental: a heading is already at
 			// weight 700 at every level, so `**bold**` inside one has no face
-			// change left to make and the colour was carrying emphasis on its own,
-			// which is the "colour alone" the UI spec's item 18 rejects. Browsers
-			// do the same -- <strong> inside <h1> inherits the heading's colour and
+			// change left to make and the color was carrying emphasis on its own,
+			// which is the "color alone" the UI spec's item 18 rejects. Browsers
+			// do the same -- <strong> inside <h1> inherits the heading's color and
 			// its weight. Code, links and strikethrough still override, because
 			// each of those is saying something a heading is not: a code face, an
 			// affordance, a deletion.
@@ -5116,7 +5116,7 @@ md_layout_build :: proc(
 		rpad := (lead - line) * 0.5
 		md_shaped_pad(&e.sh, rpad, rpad)
 	} else if e.embed_msg {
-		// A notice is CENTRED in the column (Obsidian's .file-embed.mod-empty*), at
+		// A notice is CENTERED in the column (Obsidian's .file-embed.mod-empty*), at
 		// 1.5 of its own size, inside 8 px of padding above and below: 37 px at 14.
 		cols := [1]plat.Shape_Column{{spans = e.shape, x = 0, w = max(1, measure - e.indent), align = .Center}}
 		e.sh = plat.shape_columns(gfx, t, cols[:], md_embed_px(m) * 1.5, css_leading = true)
@@ -5174,7 +5174,7 @@ md_layout_build :: proc(
 	// It drafts no text, so it fell to the empty-block fallback and took a whole
 	// mono line -- an empty band between the header and the body wide enough to
 	// read as a missing row. §9.4's card has no separator row at all: the body
-	// starts directly under the header band, and the band's own colour change is
+	// starts directly under the header band, and the band's own color change is
 	// the boundary.
 	//
 	// A hairline rather than 0: this height feeds the scroll/admit arithmetic, and
@@ -5360,7 +5360,7 @@ md_layout_ensure_for_test :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document,
 // slot round; if that slot holds a live entry for a block FURTHER DOWN THE SAME
 // PASS, that block then misses too, rebuilds, and takes the slot after it.
 // Measured on a six-block fixture with 128 slots: a one-byte edit to one line
-// rebuilt TWO blocks, the edited one and whichever neighbour its replacement
+// rebuilt TWO blocks, the edited one and whichever neighbor its replacement
 // landed on. LRU picks a stale entry from an old width or zoom instead, which
 // is exactly what should go.
 //
@@ -5464,7 +5464,7 @@ md_pane_owns :: proc(doc: ^Document, winw, winh, split_frac, mx: f32) -> bool {
 // So no new cache-key term is needed, and that is worth stating because it looks
 // like one would be: .Full and .Left at a pane narrower than `measure` produce
 // the same origin AND the same width, which means they are the same layout and
-// SHOULD share an entry. .Left and .Centre at a wide pane produce the same width
+// SHOULD share an entry. .Left and .Center at a wide pane produce the same width
 // and different origins -- also the same layout, since an origin cannot change
 // where text wraps, and the origin is not baked into one.
 // THE COLUMN CONTROL'S GEOMETRY -- one producer, read by the draw, the hover and
@@ -5511,12 +5511,12 @@ md_column_card :: proc(seg: ui.Segmented) -> (track, card: ui.Rect) {
 // Three are Block Elements (U+2588, U+258C, U+2590) and U+25AE is Geometric
 // Shapes; all four are present in
 // Consolas and Cascadia Mono -- the two faces the chrome ever uses. `≡` for all
-// three alignments was the first draft and made Left, Centre and Right
+// three alignments was the first draft and made Left, Center and Right
 // indistinguishable, which is a control that cannot be used without trying it.
 md_column_glyphs := [4]string{"█", "▌", "▮", "▐"}
 
 md_column_control :: proc(m: ^Md_Metrics, text: ^plat.Text, x0, x1, ytop: f32, out: []ui.Button) -> ui.Segmented {
-	// The glyphs are measured (centred on their real advance) in the DOCUMENT face:
+	// The glyphs are measured (centered on their real advance) in the DOCUMENT face:
 	// Segoe UI has no Block Elements, and these four are pictures, not words. They
 	// stay Consolas until they become line icons (Hearth batch 2 left them).
 	h := sx(MD_COL_CELL_96)
@@ -5555,7 +5555,7 @@ md_content_span :: proc(m: ^Md_Metrics, x0, x1: f32) -> (cx, pane: f32) {
 	off := f32(0)
 	switch m.column {
 	case .Full, .Left:
-	case .Centre:
+	case .Center:
 		off = slack * 0.5
 	case .Right:
 		off = slack
@@ -5608,7 +5608,7 @@ Md_Max_Key :: struct {
 	// last block ends at the pane's bottom edge", so it is a function of block
 	// HEIGHTS -- and a family change moves every one of them. The layout cache's
 	// `theme` term has no counterpart here for the opposite reason: a palette
-	// changes colour and no height at all.
+	// changes color and no height at all.
 	faces:    u64,
 	valid:    bool,
 }
@@ -5702,7 +5702,7 @@ md_sel_range :: proc(doc: ^Document) -> (lo, hi: Md_Pos, ok: bool) {
 
 // Does the preview hold a selection with any WIDTH? `doc.md_sel_on` alone does
 // not answer that: a bare click sets it with both ends equal, which md_sel_range
-// then refuses. Exposed because the context menu has to grey Copy out for exactly
+// then refuses. Exposed because the context menu has to gray Copy out for exactly
 // that state, and asking md_sel_range for its `ok` is asking the one producer
 // rather than re-deriving the emptiness test beside it.
 md_sel_ok :: proc(doc: ^Document) -> bool {
@@ -5907,7 +5907,7 @@ md_walk :: proc(
 		// FIRST block has no space above it, whatever kind it is. The top inset is
 		// the pane's padding's job, not a block's.
 		//
-		// This generalises what m.head_above[1] used to hardcode as 0 for h1 alone,
+		// This generalizes what m.head_above[1] used to hardcode as 0 for h1 alone,
 		// commented "it is the document's opening element". It was right about the
 		// intent and wrong about the mechanism: a document opening with a paragraph
 		// or a fence got no such treatment, and an h1 in the MIDDLE of a document,
@@ -5960,7 +5960,7 @@ md_walk :: proc(
 		// exception of h1, "whose space-above is 0 ON PURPOSE (it is the document's
 		// opening element)". C7 replaced the graduated per-level rhythm with
 		// Obsidian's flat one, so those three numbers are gone; the h1 exception is
-		// gone with them, generalised into the first-block rule above, which is what
+		// gone with them, generalized into the first-block rule above, which is what
 		// it was always trying to say. A paragraph's space-above is still 0, which
 		// is still exactly the reported case, which is still why the gap has to come
 		// from the list's side.
@@ -6029,7 +6029,7 @@ md_walk :: proc(
 }
 
 // The walk that RESOLVES an anchor: MD_RUNUP_LINES of run-up before it, so the
-// anchor block's collapsed gap is the document's and not an artefact of where
+// anchor block's collapsed gap is the document's and not an artifact of where
 // the walk began (see MD_RUNUP_LINES), plus the index of the block the anchor
 // falls in.
 //
@@ -6385,7 +6385,7 @@ md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^p
 		// broke that guard -- the role is "DISABLED ONLY" and measures 2.9:1 in Dark,
 		// under the AA floor. An idle cell here is live information, not a disabled
 		// control, so it does not qualify for the one exemption that exists.
-		// §11.2's segmented colours: the selected label Text_Primary, the others
+		// §11.2's segmented colors: the selected label Text_Primary, the others
 		// Text_Secondary, Text_Primary under the pointer (HighlightText on the
 		// Highlight fill in high contrast).
 		col := g_theme[.Text_Primary] if on else (on_hover(true, g_theme[.Text_Primary]) if hot else g_theme[.Text_Secondary])
@@ -6492,7 +6492,7 @@ MD_COPY_MAX :: 4 * 1024 * 1024
 // is what makes a pasted table land in a spreadsheet's columns) and copies a link
 // as its label. That is what this produces.
 //
-// What it deliberately does NOT do, and Obsidian does: put a RICH-TEXT flavour on
+// What it deliberately does NOT do, and Obsidian does: put a RICH-TEXT flavor on
 // the clipboard as well, so pasting into Word keeps the bold and the headings.
 // That is a second clipboard format (CF_HTML) and a second serializer; recorded
 // in requested-features.md rather than half-done here.
@@ -6679,7 +6679,7 @@ md_glyph_selected :: proc(blk_start: int, g: plat.Shaped_Glyph, lo, hi: Md_Pos) 
 
 // Which glyphs of this block the selection holds, one bool per glyph of
 // lay.sh.glyphs; nil when none can be. The SAME predicate and the same block
-// test as md_draw_selection's bands below (high contrast recolours these).
+// test as md_draw_selection's bands below (high contrast recolors these).
 @(private = "file")
 md_sel_glyphs :: proc(doc: ^Document, lay: ^Md_Layout, blk_start: int) -> []bool {
 	lo, hi, ok := md_sel_range(doc)
@@ -7022,7 +7022,7 @@ md_line_start_back :: proc(doc: ^Document, p, k: int) -> int {
 //   * a COLLAPSED BLANK RUN is NOT handled, and that is a decision rather than an
 //     oversight. Its block is chunked at MD_BLANK_RUN_MAX, so "the run's first
 //     blank line" is not in general the containing block's start, and answering
-//     properly means modelling the chunking. The MD_RUNUP_LINES run-up still
+//     properly means modeling the chunking. The MD_RUNUP_LINES run-up still
 //     covers runs up to 24 lines, which is every run in mdtest's fixtures;
 //     nothing has yet measured a longer one misbehaving. Recorded as known.
 //
@@ -7467,7 +7467,7 @@ md_block_at_y :: proc(c: ^Md_Scroll_Ctx, a: Md_Anchor, y: f32) -> (start: int, o
 	// This is the ONLY copy of that predicate now. md_split_click_gate carried a
 	// second one and no longer does (see its comment): it called nothing but this
 	// procedure, so its copy could never refuse a press this one would accept.
-	// MEASURED, so the division of labour is on the record rather than assumed:
+	// MEASURED, so the division of labor is on the record rather than assumed:
 	// of the three "gate:" cases that read as pane-bound checks, only the FIND BAR
 	// is actually refused by this line. The status bar and the empty strip below
 	// the last drawn block are both inside or below the pane's rows and are
@@ -7522,7 +7522,7 @@ md_block_at_y :: proc(c: ^Md_Scroll_Ctx, a: Md_Anchor, y: f32) -> (start: int, o
 }
 
 // Collect one block's link rectangles, gated exactly as the editor pane's are:
-// underlined implies openable. The colour a link's TEXT draws in is not gated
+// underlined implies openable. The color a link's TEXT draws in is not gated
 // -- a markdown link is a link in the document whether or not the target
 // resolves -- but the affordance and the click are, which is the invariant
 // links.odin's header states.
@@ -7613,7 +7613,7 @@ md_span_last_box :: proc(lay: ^Md_Layout, b: Md_Span_Box) -> bool {
 // reader's column stops.
 //
 // It used to be the pane's own x1, which was harmless while the column was always
-// the pane. C7 made the column a choice, and under .Centre at a wide window the
+// the pane. C7 made the column a choice, and under .Center at a wide window the
 // difference is 222px: a fenced block's background, a thematic break and a
 // front-matter card all painted a fifth of the pane past the text they belong to,
 // and past the right margin as well. The whole-branch review caught it; the seam
@@ -7705,7 +7705,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		// admit is the overhang the admit test exists to prevent (same reason as
 		// Fence_Body's band).
 		// OBSIDIAN'S GRID: every cell in a 1 px --table-border-color border that
-		// collapses with its neighbours' -- so a rule at the top of every row, one at
+		// collapses with its neighbors' -- so a rule at the top of every row, one at
 		// each column boundary, the two outer edges, and the bottom only on the last
 		// row. Square corners, and the header row on --table-header-background.
 		// Built per row, because a table arrives as one block per row.
@@ -7740,14 +7740,14 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			}
 		}
 		if lay.cls.is_sep {
-			// NOTHING. The separator used to draw its own md_rule, centred in a
+			// NOTHING. The separator used to draw its own md_rule, centered in a
 			// full-height row -- which was right when the table had no card around
 			// it. §9.4 draws the header on bg_raised with the body plain beneath and
-			// NO line between them: the band's colour change is the boundary, and a
+			// NO line between them: the band's color change is the boundary, and a
 			// rule on top of it is a second answer to the same question.
 			//
 			// The row is a hairline tall now (see md_layout_build), so there is also
-			// nowhere left to centre anything in.
+			// nowhere left to center anything in.
 		}
 		// The column rules are the grid's above (one producer: each column's left
 		// border from lay.tcols), not a second set down the middle of a gutter.
@@ -7787,7 +7787,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		lx := cx + lay.marker // md_layout_build's own number, not a second copy
 		if lay.cls.task {
 			// A real box, not literal brackets, and the TICK carries the state as
-			// well as the tone -- never colour alone (UI spec 18).
+			// well as the tone -- never color alone (UI spec 18).
 			bs := m.task_box
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
 			ltop, _, lh := md_marker_line(lay, asc)
@@ -7796,7 +7796,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			bq: [4 + MD_TICK_STEPS * 2]plat.Quad
 			nq := 0
 			if lay.cls.task_done {
-				// FILLED, with the tick knocked out in the page colour -- §9.4's mockup
+				// FILLED, with the tick knocked out in the page color -- §9.4's mockup
 				// is `bg=#d99b62 fg=#221f1c r=3px`. A done item should read as done from
 				// across the pane; an outline reads as a control nobody has touched.
 				r := edge * 3
@@ -7862,14 +7862,14 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	reached_shaped = true // the pairing guard's flag -- see the defer above
 	// High contrast (spec §17.2): the selection band is COLOR_HIGHLIGHT, so the
 	// glyphs on it are COLOR_HIGHLIGHTTEXT. md_sel_glyphs is the band's own
-	// predicate (md_glyph_selected), so the recoloured glyphs are the banded
+	// predicate (md_glyph_selected), so the recolored glyphs are the banded
 	// ones. nil in every other theme: the preview's look does not move.
 	sel_on := md_sel_glyphs(doc, lay, blk_start) if g_high_contrast && qp != nil && blk_start >= 0 else nil
 	plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x, ytop, g_theme[.Md_Text], colors, ad.lines, sel_on, g_theme[.On_Match_Current])
 	// Synthetic emphasis, only where a real face is missing. With Georgia loaded
 	// this never runs; on a machine whose body family ships no bold it is what
 	// keeps a heading from rendering at weight 400. The second pass draws ONLY
-	// the emphasised spans -- shaped_draw skips a glyph whose colour is fully
+	// the emphasized spans -- shaped_draw skips a glyph whose color is fully
 	// transparent -- so it cannot embolden the prose around them.
 	if !plat.text_has_style(text, .Body, .Bold) {
 		any := false
@@ -7906,7 +7906,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		// (Not through a code span: its own background already sets it apart, and a
 		// line across a code chip reads as a rendering fault.)
 		if .Strike not_in sp.style && !(lay.cls.kind == .List && lay.cls.task_done && .Code not_in sp.style) {continue}
-		// At the x-height centre per UI spec 9.2 -- through the middle of the
+		// At the x-height center per UI spec 9.2 -- through the middle of the
 		// lowercase, not through the baseline, or it reads as a slipped
 		// underline.
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x + b.x, ytop + b.baseline - spx * 0.28}, size = {b.w, hairline()}, color = sp.color}})
@@ -8034,7 +8034,7 @@ md_row_is_sep :: proc(line: string) -> bool {
 //                    here that the draw did not already use (Shape B).
 //   md_dump_tree     is pure over those copies: it groups the flat per-line blocks
 //                    into the containers they imply (blockquote, ul/ol > li, pre,
-//                    table) and serialises. Unit-tested by `mddumptest`.
+//                    table) and serializes. Unit-tested by `mddumptest`.
 //
 // The grouping is the dump's, not the preview's: the preview has no containers
 // (that is batch 2's container path), and the dump states what the flat model
@@ -8118,7 +8118,7 @@ md_dump_base :: proc(text: ^plat.Text, m: ^Md_Metrics, lay: ^Md_Layout) -> (px, 
 		col = g_theme[.Md_Quote]
 	}
 	if len(lay.spans) > 0 && lay.cls.kind != .Fence_Body && lay.cls.kind != .Table {
-		// The first prose span's colour is what the leaf's own text is drawn in.
+		// The first prose span's color is what the leaf's own text is drawn in.
 		for sp in lay.spans {
 			if sp.style == {} || sp.style == {.Bold} {col = sp.color;break}
 		}
@@ -8192,7 +8192,7 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 				// A raised or lowered span (a footnote ref, <sup>, <sub>) reports its OWN
 				// text box, as Chromium's getClientRects does: the face's ascent+descent
 				// (Segoe UI: 1.079 + 0.251 em) about the shifted baseline. The line box
-				// would put it on the line's centre, which is not where its ink is.
+				// would put it on the line's center, which is not where its ink is.
 				// Reported in the SAME convention as the line's plain text, whose box top
 				// stands for its text top: offset by the difference of the two text tops
 				// (the raised face is 1/1.2 of the line's, md_inline_box).
@@ -8260,7 +8260,7 @@ md_hit_roundtrip_for_test :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Docume
 	return
 }
 
-// One node of the serialised tree. `parent` is an index into the same list.
+// One node of the serialized tree. `parent` is an index into the same list.
 Md_Dump_Node :: struct {
 	d, parent:  int,
 	tag, cls:   string,
@@ -8273,8 +8273,8 @@ Md_Dump_Node :: struct {
 	family:     string,
 	color:      [4]f32,
 	weight:     int, // the CSS weight asked for, where it is not the face's own (a heading)
-	// The decoration colours md_block_draw paints for this element, from the same
-	// md_palette() (6dt); alpha 0 = not painted. `fg` is a marker glyph's colour,
+	// The decoration colors md_block_draw paints for this element, from the same
+	// md_palette() (6dt); alpha 0 = not painted. `fg` is a marker glyph's color,
 	// `tick` a checked box's tick.
 	deco:       bool,
 	fg, bg:     [4]f32,
@@ -8297,7 +8297,7 @@ md_dump_weight :: proc(n: Md_Dump_Node) -> int {
 }
 
 @(private = "file")
-// EVERY role whose colour this is, joined by '|'. A colour carries no role of its
+// EVERY role whose color this is, joined by '|'. A color carries no role of its
 // own once it is baked into a span, and several roles share a value (a plain fence
 // and a link can both be one hue), so naming only the first would report a role
 // that was never asked for. compare.py treats the field as a set.
@@ -8353,7 +8353,7 @@ md_dump_rgb :: proc(c: [4]f32) -> string {
 	return fmt.tprintf("rgb(%d, %d, %d)", ch(c[0]), ch(c[1]), ch(c[2]))
 }
 
-// A node's decoration colours as css keys (no braces, no trailing comma). A
+// A node's decoration colors as css keys (no braces, no trailing comma). A
 // background that is not painted is `transparent`, as Chromium reports it.
 @(private = "file")
 md_dump_deco :: proc(sb: ^strings.Builder, n: Md_Dump_Node) {
@@ -8382,7 +8382,7 @@ md_dump_tree :: proc(d: ^Md_Dump, sb: ^strings.Builder) {
 		strings.write_byte(sb, '{')
 		if n.deco && !n.css {
 			// A decoration-only element (pre, blockquote, a marker): its painted
-			// colours and nothing else.
+			// colors and nothing else.
 			strings.write_string(sb, "\"css\":{")
 			md_dump_deco(sb, n)
 			strings.write_string(sb, "},")
@@ -8479,7 +8479,7 @@ md_preview_dump :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, wi
 	fmt.sbprintf(sb, "],\"md_column\":%q,\"px\":", fmt.tprintf("%v", d.m.column))
 	md_dump_num(sb, d.m.s)
 	fmt.sbprintf(sb, ",\"ui_scale\":%v,\"blocks\":%d", UI_SCALE, len(d.blocks))
-	// The page colour, so a caller can tell which theme drew this (run.py refuses a
+	// The page color, so a caller can tell which theme drew this (run.py refuses a
 	// dump whose page is not the reference's --background-primary, 6dt).
 	strings.write_string(sb, ",\"page\":")
 	md_dump_str(sb, md_dump_rgb(doc_canvas_clear()))

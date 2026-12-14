@@ -4,7 +4,7 @@ Date: 2026-07-25. Branch `feat/syntax-highlighting`, on top of v0.12.0.
 
 Second of the six batches in HANDOFF §6u. There is currently **no syntax highlighting at all** —
 zero lexers, and every "highlight" in the tree is a find-match or selection rectangle. `doc_draw`
-paints every byte of every file one colour. CLAUDE.md states lex/highlight as a hard rule and the
+paints every byte of every file one color. CLAUDE.md states lex/highlight as a hard rule and the
 viewport-first machinery was built to serve it.
 
 Decisions taken with Wyatt before design are marked **Decided:**.
@@ -20,14 +20,14 @@ the temp allocator and passes them through (`doc.odin:2202-2209`).
 
 So syntax highlighting is **a second span producer plugged into a seam that is already load-bearing**,
 not a rendering feature. No platform work, no new draw path, no change to how text reaches the GPU.
-Batch 3 supplied the colours: the nine `Syn_*` roles are already declared and deliberately unused.
+Batch 3 supplied the colors: the nine `Syn_*` roles are already declared and deliberately unused.
 
 That also sets the shape of every lexer's output: **spans are row-relative** (`start` is a byte offset
 within the row's drawn text), because that is what the existing consumer expects.
 
 ## The hard problem: lexer state at an arbitrary viewport
 
-To colour the rows at `doc.top`, the lexer must know its state *there* — inside a block comment?
+To color the rows at `doc.top`, the lexer must know its state *there* — inside a block comment?
 inside a multi-line string? `doc.top` can be any byte offset in a multi-GB file, and lexing from byte
 0 to find out would break the never-freeze rule outright.
 
@@ -41,7 +41,7 @@ inside a multi-line string? `doc.top` can be any byte offset in a multi-GB file,
   whose state is unambiguous, then lex forward from there.
 
 The huge-file path has a **documented failure mode**: a block comment or multi-line string longer than
-the resync window may colour wrongly until you scroll to its start. That is the honest cost of not
+the resync window may color wrongly until you scroll to its start. That is the honest cost of not
 scanning a multi-GB file, and it must be written next to the code rather than discovered later.
 
 **Mirror `Line_Index`; do not invent a second background-job pattern.** The codebase has exactly one,
@@ -51,8 +51,8 @@ it is battle-tested, and HANDOFF §6 already says so about the indexer.
 
 **1. Word wrap.** A visual row is a *segment* of a logical line, and spans are row-relative. A lexer
 that produces spans per logical line must have them split and rebased per visual row, or every wrapped
-line after the first will be coloured at the wrong offsets. `links.odin` already solves this shape —
-its comment says *"a wrapped link only colours its part here"* — so follow it.
+line after the first will be colored at the wrong offsets. `links.odin` already solves this shape —
+its comment says *"a wrapped link only colors its part here"* — so follow it.
 
 **2. The filter view.** In filter mode the visible rows are **non-contiguous logical lines** scattered
 through the file. Sequential lexing is meaningless there: row N+1 may be 10,000 lines below row N. Each
@@ -61,8 +61,8 @@ huge-file resync must handle per row rather than once per viewport.
 
 **3. Links.** A URL inside a comment is both a link span and a comment span, on the same bytes. They
 must not both be appended blindly — the result would depend on ordering inside `text_draw_spans`.
-**Links win**, because a link is interactive (Ctrl-hover, Ctrl-click) and its colour is the affordance;
-a comment's colour is decoration. Whatever the mechanism, the rule needs stating and testing.
+**Links win**, because a link is interactive (Ctrl-hover, Ctrl-click) and its color is the affordance;
+a comment's color is decoration. Whatever the mechanism, the rule needs stating and testing.
 
 ## Coverage — seven lexers, 34 extensions
 
@@ -87,15 +87,15 @@ double-quoted strings, numbers and identifiers. Only the keyword set differs, wh
 
 ## The log lexer is different in kind
 
-**Decided:** include it. Logs are the audience the large-file research centred on, and *"keyword
-colouring is disproportionately loved by log users"*.
+**Decided:** include it. Logs are the audience the large-file research centered on, and *"keyword
+coloring is disproportionately loved by log users"*.
 
-But it has no grammar — highlighting a log means recognising **patterns**: an ISO or bracketed
+But it has no grammar — highlighting a log means recognizing **patterns**: an ISO or bracketed
 timestamp, a level word (`ERROR` `WARN` `INFO` `DEBUG` `TRACE`), a quoted string, a number. That makes
 it line-local with no multi-line state at all, so it sidesteps the whole state problem — worth building
 early as a result.
 
-It also deliberately overlaps the user-configurable keyword→colour rules on the batch-8 list. Building
+It also deliberately overlaps the user-configurable keyword→color rules on the batch-8 list. Building
 the pattern lexer now means that later feature becomes "let the user add rules to a mechanism that
 already exists", not a second system.
 
@@ -118,7 +118,7 @@ quietly broken by a lexer that "just needs a bit more context".
 
 ## Testing
 
-`odin test src\base` for anything pure — the tokenisers themselves should be pure functions over a byte
+`odin test src\base` for anything pure — the tokenizers themselves should be pure functions over a byte
 slice returning spans, which makes them unit-testable without a `Document`. Push as much as possible
 into that shape.
 
@@ -128,8 +128,8 @@ Headless modes for the rest:
   spans on both visual rows;
 - **the filter interaction**: non-contiguous rows each resolve their own state;
 - **link precedence**: a URL inside a comment renders as a link, not a comment;
-- **the resync failure mode is bounded**: a block comment longer than the window mis-colours, and the
-  test asserts *that specific documented behaviour* rather than pretending it does not happen;
+- **the resync failure mode is bounded**: a block comment longer than the window mis-colors, and the
+  test asserts *that specific documented behavior* rather than pretending it does not happen;
 - **per-frame work is viewport-proportional**: lexing a 1 GB file's viewport costs the same as a 1 KB
   file's.
 
@@ -138,10 +138,10 @@ whole batch is a lexer that is correct and quietly O(file).
 
 ## Out of scope
 
-- User-configurable keyword→colour rules (batch 8, and deliberately built on this batch's log lexer).
+- User-configurable keyword→color rules (batch 8, and deliberately built on this batch's log lexer).
 - Code folding, bracket matching, indent guides — none were asked for.
 - Semantic highlighting of any kind. These are lexers, not parsers: no symbol tables, no type
-  resolution, no cross-file anything. `Syn_Type` is coloured by lexical shape only.
+  resolution, no cross-file anything. `Syn_Type` is colored by lexical shape only.
 - Language-server anything. CLAUDE.md's scope rule: *"No LSP, no project trees, no terminal."*
 
 ## Verification owed to Wyatt

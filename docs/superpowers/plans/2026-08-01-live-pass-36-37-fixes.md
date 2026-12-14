@@ -4,7 +4,7 @@ Wyatt completed both live-pass checklists on 2026-08-01. This plan covers the th
 defects he confirmed (A, B, C) plus the two design calls he settled in the same pass (D, E).
 
 Scope decided with him: **A, B, C first**, then D, then E. D and E are decisions, not reports —
-the behaviour they change is working as written today.
+the behavior they change is working as written today.
 
 Root causes below were derived by reading, before any fix (`systematic-debugging` phase 1). Two of
 the three are already named in the code as unfinished, which is corroboration rather than a guess.
@@ -99,7 +99,7 @@ position. Hence bottom, middle, or anywhere, depending on the row.
 
 **Fix (his call): top of the file.** Both clear paths set `doc.top` to the first data row, matching
 every other transition. Rewrite the block comment at `table.odin:1439-1446`, which currently argues
-for the behaviour being removed.
+for the behavior being removed.
 
 **Test.** `tablesorttest`. Scroll a fixture deep, clear via the third click, assert `doc.top` is the
 first data row; same via `table_sort_drop` of the last key.

@@ -12,7 +12,7 @@
 //   - Every verdict needs a minimum amount of supporting evidence, stated as a
 //     constant next to the rule, and when the evidence is short the answer is
 //     Unknown -- which the program shows as Plain Text. Unknown is always safe;
-//     a wrong CSV verdict costs colouring and an offered Ctrl+T, and a wrong
+//     a wrong CSV verdict costs coloring and an offered Ctrl+T, and a wrong
 //     Markdown verdict would cost much more (which is why Markdown is never
 //     sniffed at all -- see the program side).
 //   - A sample that is NOT the whole file and holds too few lines to judge says
@@ -26,7 +26,7 @@
 // The CSV verdict reads fields through csv_next_field, the grid's own grammar
 // (csv.odin): what the sniffer counts as a column is what the grid will draw.
 // The log verdict reads timestamps and level words through lex_log's scanners,
-// so a file the sniffer calls a log is one the log lexer colours.
+// so a file the sniffer calls a log is one the log lexer colors.
 package base
 
 import "core:slice"
@@ -566,7 +566,7 @@ sniff_hms :: proc(l: string) -> int {
 }
 
 // A whole-word level at exactly l[i]: lex_log's words, plus FATAL and CRITICAL,
-// which the lexer does not colour but which mark a log line just as surely.
+// which the lexer does not color but which mark a log line just as surely.
 @(private = "file")
 sniff_level_at :: proc(l: string, i: int) -> bool {
 	if i >= len(l) || l[i] < 'A' || l[i] > 'Z' {return false}
@@ -849,7 +849,7 @@ sniff_delimited :: proc(L: []string, whole: bool) -> (r: Sniff_Result) {
 
 // The sensor-CSV shape `2026-01-01 10:00,temp,42`: the timestamp is a whole field,
 // directly followed by the delimiter. The scanners stop at the date when the time
-// has no seconds, so what may sit between the recognised stamp and the delimiter
+// has no seconds, so what may sit between the recognized stamp and the delimiter
 // is more of a time -- digits and `:.+-TZ ` -- but never a trailing space:
 // `2026-01-01 10:00:01 | INFO | x` is a log that happens to use pipes.
 // True when at least 90% of the timestamped records are that shape.

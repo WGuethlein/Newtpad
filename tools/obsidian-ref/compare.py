@@ -12,8 +12,8 @@ makes every geometry number below it meaningless:
                    line boxes, the first character of each, and the text.
   2. GEOMETRY   -- text indent, width, the gap to the previous matched block,
                    height, and the list marker's offset from the text.
-  3. STYLE      -- resolved font, size, weight, line height, and the COLOUR ROLE
-                   (theme-independent: Obsidian's colour mapped to the CSS variable
+  3. STYLE      -- resolved font, size, weight, line height, and the COLOR ROLE
+                   (theme-independent: Obsidian's color mapped to the CSS variable
                    it equals, Newtpad's to the Color_Role it was drawn in).
 
 Every mismatch is a dict with a stable `key` (fixture|kind|block|field) that the
@@ -37,7 +37,7 @@ CONTAINER = {"blockquote", "ul", "ol"}
 INLINE = {"strong": "B", "b": "B", "em": "I", "i": "I", "code": "C", "a": "L", "del": "S", "s": "S", "mark": "M",
           "span": "", "sup": "^", "sub": "_", "u": "U", "kbd": "K"}
 
-# Obsidian CSS variable -> the Newtpad roles that count as the same colour role.
+# Obsidian CSS variable -> the Newtpad roles that count as the same color role.
 ROLE_MAP = {
     "--text-normal": {"Text_Primary"},
     "--text-muted": {"Text_Dim", "Md_Quote"},
@@ -128,15 +128,15 @@ class Leaf:
 
 
 def color_roles(rgb, vars_):
-    """Every Obsidian variable the colour equals. Several often do (--text-normal and
-    --code-normal are both rgb(218,218,218) in the dark theme), so the colour names a
+    """Every Obsidian variable the color equals. Several often do (--text-normal and
+    --code-normal are both rgb(218,218,218) in the dark theme), so the color names a
     SET of candidate roles and Newtpad matches if its role is in any of them."""
     if not rgb or not vars_:
         return []
     return sorted(name for name in vars_ if vars_[name] == rgb)
 
 
-def normalise(dump):
+def normalize(dump):
     """The leaf blocks of a dump, in document order."""
     root = build_tree(dump["nodes"])
     leaves = []
@@ -274,7 +274,7 @@ def line_boxes(leaf):
 
 
 def merged_runs(leaf):
-    """(styles, text) with adjacent same-style runs merged and whitespace normalised."""
+    """(styles, text) with adjacent same-style runs merged and whitespace normalized."""
     out = []
     for st, t, *_ in leaf.runs:
         if out and out[-1][0] == st:
@@ -310,8 +310,8 @@ TOL_RGB = 1  # per 8-bit channel: Newtpad's f32 roles round to the nearest step
 
 
 def parse_rgb(s, page=None):
-    """(r, g, b) of a CSS colour; a fully transparent one is the PAGE it shows
-    (Obsidian's `transparent` header or zebra is the page colour on screen)."""
+    """(r, g, b) of a CSS color; a fully transparent one is the PAGE it shows
+    (Obsidian's `transparent` header or zebra is the page color on screen)."""
     m = RGB.match(str(s or ""))
     if not m:
         return None
@@ -334,8 +334,8 @@ def ancestor(n, tag):
 
 
 def decorations(leaf, vars_):
-    """The non-text colours a leaf is drawn with, as {name: (r,g,b)} -- each one
-    an element's computed colour in the reference and the md_palette() field the
+    """The non-text colors a leaf is drawn with, as {name: (r,g,b)} -- each one
+    an element's computed color in the reference and the md_palette() field the
     preview painted it from in a Newtpad dump (6dt). Variables stand in where the
     reference has no element: a ::marker and a checkbox's tick are pseudo-content."""
     page = vars_.get("--background-primary")
@@ -395,7 +395,7 @@ def code_chars(leaf):
     "template-string>interpolation>punctuation"), or "plain" for text outside every
     token. `token` numbers the #text node, so a token is one range however many
     characters it has. A Newtpad dump has no classes: every label is "plain".
-    The colour is the nearest element's computed colour, as Chromium paints it."""
+    The color is the nearest element's computed color, as Chromium paints it."""
     out = []
     tok = [0]
 
@@ -417,7 +417,7 @@ def code_chars(leaf):
 
 
 def code_token_diffs(o, n, page):
-    """Per Prism class: the reference's tokens whose colour Newtpad does not draw.
+    """Per Prism class: the reference's tokens whose color Newtpad does not draw.
 
     Character by character over the non-whitespace text (difflib-aligned if the
     texts differ, which the text rule reports on its own); a token counts once
@@ -453,14 +453,14 @@ def code_token_diffs(o, n, page):
     return bad
 
 
-def compare(ref, npd, fixture="?", colours=True, exact=False):
-    """`exact`: compare colours as VALUES (rgb within TOL_RGB) rather than roles --
+def compare(ref, npd, fixture="?", colors=True, exact=False):
+    """`exact`: compare colors as VALUES (rgb within TOL_RGB) rather than roles --
     the mode for a Newtpad dump taken under the Obsidian theme matching the
-    reference (6dt), where the preview must draw Obsidian's own colours. It also
+    reference (6dt), where the preview must draw Obsidian's own colors. It also
     compares the decorations (code and table backgrounds, rules, the quote bar,
     list markers, the checkbox), which a role comparison cannot express."""
-    obs = normalise(ref)
-    new = normalise(npd)
+    obs = normalize(ref)
+    new = normalize(npd)
     vars_ = (ref.get("head") or {}).get("vars") or {}
     out = []
     seen_o, seen_n = {}, {}
@@ -571,7 +571,7 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
         # --- style ---
         ost, ocss, ofont, _ = first_style(o)
         nst, ncss, nfont, nrole = first_style(n)
-        if colours and exact:
+        if colors and exact:
             # Decorations first: hr and table leaves have no text style to compare.
             page = vars_.get("--background-primary")
             od, nd = decorations(o, vars_), decorations(n, vars_)
@@ -582,7 +582,7 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
                     add("style", bid, name, "rgb%s" % (od[name],), "rgb%s" % (nd[name],), 30)
             for name in sorted(set(nd) - set(od)):
                 # A decoration Newtpad paints that the reference does not have, unless
-                # it is painted in the page colour (an invisible fill).
+                # it is painted in the page color (an invisible fill).
                 if not same_rgb(nd[name], parse_rgb(page)):
                     add("style", bid, name, "none", "rgb%s" % (nd[name],), 30)
         if o.tag in ("hr", "table", "div.metadata-container"):
@@ -598,20 +598,20 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
         olh, nlh = px(ocss.get("line-height")), px(ncss.get("line-height"))
         if olh is not None and nlh is not None and abs(olh - nlh) > TOL_LH:
             add("style", bid, "line-height", olh, nlh, abs(olh - nlh))
-        if colours and exact and o.tag == "pre":
-            # A code block's colours are its TOKENS (6du): every Prism class's
+        if colors and exact and o.tag == "pre":
+            # A code block's colors are its TOKENS (6du): every Prism class's
             # ranges, character by character, instead of the first run and the
             # run-count-gated inline check below, which saw one token at most.
             page = vars_.get("--background-primary")
             for lab, (cnt, ex, ocs, ncs) in sorted(code_token_diffs(o, n, page).items()):
                 add("token", bid, lab, "%d: %s %s" % (cnt, " ".join(repr(x) for x in ex), "/".join(sorted(ocs))),
                     "/".join(sorted(ncs)), 10 + cnt)
-        elif colours and exact:
+        elif colors and exact:
             page = vars_.get("--background-primary")
             oc, nc = parse_rgb(ocss.get("color"), page), parse_rgb(ncss.get("color"), page)
             if oc is not None and not same_rgb(oc, nc):
                 add("style", bid, "color", "rgb%s" % (oc,), "rgb%s" % (nc,) if nc else ncss.get("color"), 30)
-            # Inline runs: each text run's colour, where the run structure matches.
+            # Inline runs: each text run's color, where the run structure matches.
             orr3 = [r for r in o.runs if r[1].strip()]
             nrr3 = [r for r in n.runs if r[1].strip()]
             if len(orr3) == len(nrr3):
@@ -622,7 +622,7 @@ def compare(ref, npd, fixture="?", colours=True, exact=False):
                     bc = parse_rgb((b[2] or {}).get("color"), page)
                     if ac is not None and bc is not None and not same_rgb(ac, bc):
                         add("style", bid, "run%d-color" % k, "rgb%s" % (ac,), "rgb%s" % (bc,), 20)
-        elif colours:
+        elif colors:
             cands = [r for r in color_roles(ocss.get("color"), vars_) if r in ROLE_MAP]
             nroles = set(nrole.split("|")) if nrole else set()
             if cands and nroles and not any(nroles & ROLE_MAP[r] for r in cands):
@@ -705,7 +705,7 @@ def selftest(ref_path):
         i = first(d, tag)
         del nodes(d)[i:subtree_end(d, i)]
 
-    def recolour(d, tag):
+    def recolor(d, tag):
         v = d["head"]["vars"]
         other = next(c for k, c in v.items() if k in ROLE_MAP and c != v.get("--text-normal"))
         i = first(d, tag)
@@ -766,14 +766,14 @@ def selftest(ref_path):
         raise RuntimeError("no block with two text runs")
     check("a p's second run +3px", lambda d: shift_run(d, 3), "geometry", "run1-x")
     check("drop the first table", lambda d: drop(d, "table"), "structure", None)
-    check("swap the first p's colour", lambda d: recolour(d, "p"), "style", "color-role")
+    check("swap the first p's color", lambda d: recolor(d, "p"), "style", "color-role")
     check("h2 font-size 17px", lambda d: resize(d, "h2"), "style", "font-size")
     check("p text +' extra'", lambda d: retext(d, "p"), "text", "text")
     check("everything from the first pre down 3px", lambda d: regap(d, "pre"), "geometry", "gap-above")
     check("first two-line p made one line", lambda d: unbreak(d, "p"), "lines", "count")
     check("a done task un-checked", lambda d: untask(d, "li"), "structure", "task")
 
-    # Exact colours (6dt): one channel off by 2 on one element's property.
+    # Exact colors (6dt): one channel off by 2 on one element's property.
     def nudge(d, tag, prop):
         i = first(d, tag)
         n = nodes(d)[i]
@@ -783,12 +783,12 @@ def selftest(ref_path):
             if k["tag"] == "#text" and prop == "color" and k.get("css"):
                 k["css"] = dict(k["css"], color=n["css"]["color"])
     check("exact: identical", None, None, None, exact=True)
-    check("exact: the first p's text colour +2 blue", lambda d: nudge(d, "p", "color"), "style", "color", exact=True)
+    check("exact: the first p's text color +2 blue", lambda d: nudge(d, "p", "color"), "style", "color", exact=True)
     check("exact: the first pre's background +2 blue", lambda d: nudge(d, "pre", "background-color"), "style", "bg", exact=True)
     check("exact: the first blockquote's bar +2 blue", lambda d: nudge(d, "blockquote", "border-left-color"), "style",
           "quote-bar", exact=True)
 
-    # Code tokens (6du): recolour ONE token inside the first pre -- the first
+    # Code tokens (6du): recolor ONE token inside the first pre -- the first
     # keyword span -- and require the token rule to name its Prism class.
     def retoken(d, tag):
         i = first(d, "pre")
@@ -798,7 +798,7 @@ def selftest(ref_path):
                 k["css"] = dict(k["css"], color="rgb(%d, %d, %d)" % (c[0], max(0, c[1] - 9), c[2]))
                 return
         raise RuntimeError("no keyword token in the first pre")
-    check("exact: one keyword token in the first pre recoloured", lambda d: retoken(d, "pre"), "token", "keyword",
+    check("exact: one keyword token in the first pre recolored", lambda d: retoken(d, "pre"), "token", "keyword",
           exact=True)
     return bad
 

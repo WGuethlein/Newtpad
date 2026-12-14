@@ -41,7 +41,7 @@ when NEWTPAD_TESTS {
   Windows' app mode as Follow Windows sees it (default dark); a driven instance
   never reads the real one, and {"cmd":"system_theme","light":B} flips it live.
   --high-contrast and {"cmd":"high_contrast","on":B} do the same for Windows'
-  high contrast, with the Night sky colours.
+  high contrast, with the Night sky colors.
   --dpi pins the window's DPI (96..960) whatever monitor it is on, for pictures
   at a scale this machine's monitors do not have; --size stays physical pixels.`
 
@@ -54,7 +54,7 @@ when NEWTPAD_TESTS {
 		// Follow Windows' answer for this instance (UI spec 1.6). Never read from
 		// the registry in a driven instance, so a run does not depend on the machine.
 		system_light: bool,
-		// Windows' high contrast on, with Night sky's colours (UI spec 17.2). Never
+		// Windows' high contrast on, with Night sky's colors (UI spec 17.2). Never
 		// read from the system in a driven instance either.
 		high_contrast: bool,
 		// A pinned DPI (Hearth batch 2's 150% picture), 0 = the monitor's.
@@ -936,7 +936,7 @@ when NEWTPAD_TESTS {
 			w.theme_changed = true
 		case "high_contrast":
 			// Windows' high contrast switched (UI spec 17.2), with Night sky's
-			// colours: what WM_SETTINGCHANGE does in a real instance.
+			// colors: what WM_SETTINGCHANGE does in a real instance.
 			_, has := jget(obj, "on")
 			on, ok := jbool(obj, "on", false)
 			if !has || !ok {drive_fail(c, "bad_args", "high_contrast needs \"on\": true|false");break}
@@ -1000,7 +1000,7 @@ when NEWTPAD_TESTS {
 	// --- the mouse (T4) ---------------------------------------------------------------
 
 	// {"cmd":"mouse","op":..., point, ...}. The point is "x"/"y" (client px), or
-	// "on":"<layout name>" (the centre of that widget's rect, from the same table
+	// "on":"<layout name>" (the center of that widget's rect, from the same table
 	// `layout` returns), or neither (the virtual pointer where it is). "at":{line,
 	// col} is declined: see below.
 	//
@@ -1117,7 +1117,7 @@ when NEWTPAD_TESTS {
 				name, _ := jstring(obj, "to_on")
 				r, found := drive_layout_find(d, name)
 				if !found {drive_fail(c, "unknown_widget", fmt.tprintf("no widget %q in the current layout (see the layout command)", name));return}
-				x1, y1 = drive_rect_centre(r)
+				x1, y1 = drive_rect_center(r)
 				to_target = name
 			}
 		}
@@ -1187,7 +1187,7 @@ when NEWTPAD_TESTS {
 		c.extra = strings.clone(strings.to_string(b))
 	}
 
-	// The command's point: x/y, or the centre of `on`'s widget, or the text
+	// The command's point: x/y, or the center of `on`'s widget, or the text
 	// position `at` names, or the virtual pointer as it stands.
 	@(private = "file")
 	drive_mouse_point :: proc(d: ^Driver, c: ^Drive_Cmd, obj: json.Object, kx, ky, kon, kat: string) -> (x, y: i32, target: string, ok: bool) {
@@ -1203,7 +1203,7 @@ when NEWTPAD_TESTS {
 			name, _ := jstring(obj, kon)
 			r, found := drive_layout_find(d, name)
 			if !found {drive_fail(c, "unknown_widget", fmt.tprintf("no widget %q in the current layout (see the layout command)", name));return}
-			x, y = drive_rect_centre(r)
+			x, y = drive_rect_center(r)
 			return x, y, name, true
 		}
 		if hx != hy {drive_fail(c, "bad_args", "x and y go together");return}
@@ -1218,7 +1218,7 @@ when NEWTPAD_TESTS {
 		return px, py, "", true
 	}
 
-	drive_rect_centre :: proc(r: Drive_Rect) -> (x, y: i32) {
+	drive_rect_center :: proc(r: Drive_Rect) -> (x, y: i32) {
 		return i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
 	}
 
@@ -1366,7 +1366,7 @@ when NEWTPAD_TESTS {
 		label:      string, // temp; the visible text, where there is one
 		enabled:    bool,
 		// A palette row: what Palette_Confirm picks from it -- the command, or (the
-		// tab switcher) the tab slot. So a click that lands on the NEIGHBOURING row,
+		// tab switcher) the tab slot. So a click that lands on the NEIGHBORING row,
 		// which also dispatches Palette_Confirm, is told apart by what it picked.
 		pick_cmd:   Command_Id,
 		pick_slot:  int,
@@ -1801,7 +1801,7 @@ when NEWTPAD_TESTS {
 				ww := f32(h.cells) * char_w
 				// The x above is the cell->pixel inverse of links_hit's cell_at_x, so it
 				// is checked against links_hit itself -- the predicate the Ctrl+click
-				// asks -- and a rect whose centre that predicate does not resolve to
+				// asks -- and a rect whose center that predicate does not resolve to
 				// this very link is not listed.
 				got, gok := links_hit(hits[:], px, char_w, x + ww * 0.5, y + lh * 0.5)
 				if !gok || got.row != h.row || got.col != h.col {continue}
@@ -1817,7 +1817,7 @@ when NEWTPAD_TESTS {
 		if doc.md_mode != .Off && !doc.filter && !doc.table {
 			// The HTML reader's placeholder actions (spec §6.5): md_preview_links' own
 			// rectangles, each listed only if md_preview_allow_at -- the producer the
-			// hand cursor, the press and the release ask -- resolves its centre to it.
+			// hand cursor, the press and the release ask -- resolves its center to it.
 			pd := md_pdoc(doc)
 			k := 0
 			for h in md_preview_links(rc.gfx, text, pd, px, W, H, app.settings.split_frac) {
@@ -1854,8 +1854,8 @@ when NEWTPAD_TESTS {
 			n += 1
 			strings.write_string(b, "{\"name\":")
 			jstr(b, r.name)
-			cx, cy := drive_rect_centre(r)
-			fmt.sbprintf(b, ",\"x\":%v,\"y\":%v,\"w\":%v,\"h\":%v,\"centre\":[%d,%d]", r.x, r.y, r.w, r.h, cx, cy)
+			cx, cy := drive_rect_center(r)
+			fmt.sbprintf(b, ",\"x\":%v,\"y\":%v,\"w\":%v,\"h\":%v,\"center\":[%d,%d]", r.x, r.y, r.w, r.h, cx, cy)
 			jkv_s(b, "effect", r.effect)
 			if r.cmd != .None {jkv_s(b, "cmd", fmt.tprintf("%v", r.cmd))}
 			if r.slot >= 0 {fmt.sbprintf(b, ",\"slot\":%d", r.slot)}

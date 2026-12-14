@@ -1,5 +1,5 @@
 // Layer: program -- `sysmenutest` (owner's hand checks H03 and H04, 2026-12-13):
-// the title row's behaviour that Windows, not the program, carries out, tested
+// the title row's behavior that Windows, not the program, carries out, tested
 // at the seam on a REAL hidden window with real messages through wnd_proc.
 //
 //   1. H03, snap layouts: Windows 11 opens the flyout over a point that
@@ -82,7 +82,7 @@ when NEWTPAD_TESTS {
 					wrong, cols := 0, 0
 					first := ""
 					// Every column across the middle of the button, and every row down
-					// its centre (restored: below the top resize edge, which is the
+					// its center (restored: below the top resize edge, which is the
 					// window's own and is HTTOP by design).
 					for x := i32(mx.x); x < i32(mx.x + mx.w); x += 1 {
 						cols += 1
@@ -178,8 +178,8 @@ when NEWTPAD_TESTS {
 		{
 			r := plat.system_menu_enabled(false)
 			z := plat.system_menu_enabled(true)
-			sm_chk(&bad, !r[.Restore] && r[.Move] && r[.Size] && r[.Minimize] && r[.Maximize] && r[.Close], fmt.tprintf("restored: Restore greyed; Move, Size, Minimize, Maximize, Close live (%v)", r))
-			sm_chk(&bad, z[.Restore] && !z[.Move] && !z[.Size] && z[.Minimize] && !z[.Maximize] && z[.Close], fmt.tprintf("maximized: Restore, Minimize, Close live; Move, Size, Maximize greyed (%v)", z))
+			sm_chk(&bad, !r[.Restore] && r[.Move] && r[.Size] && r[.Minimize] && r[.Maximize] && r[.Close], fmt.tprintf("restored: Restore grayed; Move, Size, Minimize, Maximize, Close live (%v)", r))
+			sm_chk(&bad, z[.Restore] && !z[.Move] && !z[.Size] && z[.Minimize] && !z[.Maximize] && z[.Close], fmt.tprintf("maximized: Restore, Minimize, Close live; Move, Size, Maximize grayed (%v)", z))
 		}
 
 		// A pick acts: Close picked from the menu reaches WM_CLOSE through

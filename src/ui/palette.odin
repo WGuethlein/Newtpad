@@ -29,7 +29,7 @@ Palette_Metrics :: struct {
 	thumb_min: f32,
 	// A FOOTER FLYOUT (spec §13.2; the file-type list): a non-zero anchor is the
 	// footer cell's hit rect, and the panel hangs above it through picker_layout
-	// instead of sitting centred at `top`. `w` is then the flyout's 290 and
+	// instead of sitting centered at `top`. `w` is then the flyout's 290 and
 	// `list_max` its 330.
 	anchor:   Rect,
 	gap:      f32, // 6: the flyout's bottom edge above the footer

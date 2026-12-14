@@ -19,7 +19,7 @@ the grid itself.
 
 §10 gives the header band its appearance, its stickiness and its gestures, and says nothing at all
 about a table without one. So the band must keep existing when there is no header row — it carries
-sort, resize and the column menu — and what it is LABELLED with is a choice this plan makes.
+sort, resize and the column menu — and what it is LABELED with is a choice this plan makes.
 
 **Columns are named `A`, `B`, `C` … when there is no header row.** Spreadsheet convention, compact
 enough for a 30px band and an 8-cell column, and — the deciding reason — it cannot be confused with

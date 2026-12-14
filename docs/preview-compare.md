@@ -127,7 +127,7 @@ echo "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee ffffffffff gggggggg
 
 # 6 · Tables
 
-| Left | Centre | Right | Notes |
+| Left | Center | Right | Notes |
 |:---|:---:|---:|---|
 | first | 42 | 1.00 | short |
 | a longer value | 7 | 22.50 | wraps if the column is tight |

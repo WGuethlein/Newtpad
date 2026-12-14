@@ -1,7 +1,7 @@
 // Layer: base -- a LANGUAGE DEFINITION: the parsed, validated, compiled form of
 // one `languages\*.lang` file (or one of the built-ins embedded from
 // src/program/langs). The format is documented for users in docs/languages.md
-// and designed in docs/superpowers/specs/2026-12-09-user-colouring-design.md
+// and designed in docs/superpowers/specs/2026-12-09-user-coloring-design.md
 // §1.3; this file is its parser and compiler, lex_lang.odin its engine and
 // lang_pat.odin its pattern language.
 //
@@ -14,7 +14,7 @@
 //
 // ALL OR NOTHING. Any parse, compile, cap or role error rejects the whole
 // definition (ok=false) -- a half-loaded grammar (a missing region, say)
-// mis-colours a whole file with nothing to say why, which is why this is
+// mis-colors a whole file with nothing to say why, which is why this is
 // stricter than rules.txt's per-line tolerance. Sample mismatches and unknown
 // keys are WARNINGS: the definition still loads.
 //
@@ -64,7 +64,7 @@ LANG_K_REGION :: 16
 // lang_bp_build packs them into three words, wasting under 8 bits in each.
 #assert(LANG_AC_PATS * LANG_DELIM_MAX <= 3 * (64 - (LANG_DELIM_MAX - 1)))
 
-LANG_ROLE_NONE :: 0xFF // roles = ["", ...]: leave that capture uncoloured
+LANG_ROLE_NONE :: 0xFF // roles = ["", ...]: leave that capture uncolored
 LANG_ROLE_LEVEL :: 0xFE // roles = ["@level", ...]: look the capture up in [levels]
 
 Lang_Roles :: struct {
@@ -79,7 +79,7 @@ Lang_Error :: struct {
 
 Lang_Region :: struct {
 	begin, end: string, // end "" = to the end of the line
-	prefix:     [4]u64, // bytes that may precede `begin` (at most 2 of them) and are coloured with it
+	prefix:     [4]u64, // bytes that may precede `begin` (at most 2 of them) and are colored with it
 	has_prefix: bool,
 	escape:     u8, // 0 = none
 	multiline:  bool,
@@ -192,7 +192,7 @@ Lang_Def :: struct {
 
 	// [fields] (field wrap, base/fields.odin): one `^` pattern, one flat group
 	// per field; the end of the whole match is where the message begins. Never
-	// changes the type, detection or colouring -- read only under field wrap.
+	// changes the type, detection or coloring -- read only under field wrap.
 	// Heap-allocated (d.alloc) and only with [fields]: a Pat_Prog inline would grow
 	// every definition, and every one of g_langs' slots, by its size.
 	fields:            ^Pat_Prog,
@@ -1057,7 +1057,7 @@ lang_compile_fields :: proc(p: ^Parser) {
 		for rn, k in f.roles {
 			if rn == "" {continue}
 			if rn == "@level" {
-				if len(p.levels) == 0 {p_warn(p, f.roles_line, "\"@level\" is used but [levels] is empty -- that field stays uncoloured")}
+				if len(p.levels) == 0 {p_warn(p, f.roles_line, "\"@level\" is used but [levels] is empty -- that field stays uncolored")}
 				d.field_roles[k] = LANG_ROLE_LEVEL
 				continue
 			}
@@ -1103,13 +1103,14 @@ p_case :: proc(p: ^Parser, line: int, v: Val, ci: ^bool) -> bool {
 @(private = "file")
 p_role :: proc(p: ^Parser, line: int, name: string) -> (u8, bool) {
 	if len(name) > 0 && name[0] == '#' {
-		p_err(p, line, "roles, not colours: write a role name such as Syn_String, not %s (the theme decides the colour)", name)
+		p_err(p, line, "roles, not colors: write a role name such as Syn_String, not %s (the theme decides the color)", name)
 		return LANG_ROLE_NONE, false
 	}
 	if r, ok := lang_role_index(p.roles, name); ok {return r, true}
+	us, _ := us_spelling(name) // an old spelling of a fill role is still a fill role
 	for f in p.roles.fill {
-		if strings.equal_fold(f, name) {
-			p_err(p, line, "%s is a background role -- a definition can only use text colours (Syn_*, Text_*, Accent, Link, Warning, Danger, Success, Md_*, Bookmark)", name)
+		if strings.equal_fold(f, name) || strings.equal_fold(f, us) {
+			p_err(p, line, "%s is a background role -- a definition can only use text colors (Syn_*, Text_*, Accent, Link, Warning, Danger, Success, Md_*, Bookmark)", name)
 			return LANG_ROLE_NONE, false
 		}
 	}
@@ -1120,6 +1121,13 @@ p_role :: proc(p: ^Parser, line: int, name: string) -> (u8, bool) {
 lang_role_index :: proc(roles: Lang_Roles, name: string) -> (u8, bool) {
 	for f, k in roles.fg {
 		if strings.equal_fold(f, name) {return u8(k), true}
+	}
+	// A definition written before v0.142.0 may name a role in its old spelling
+	// (Md_Callout_Grey): it still lands (spelling.odin).
+	if us, changed := us_spelling(name); changed {
+		for f, k in roles.fg {
+			if strings.equal_fold(f, us) {return u8(k), true}
+		}
 	}
 	return LANG_ROLE_NONE, false
 }
@@ -1518,7 +1526,7 @@ lang_compile :: proc(p: ^Parser) {
 			for rn, g in m.roles {
 				if rn == "" {continue}
 				if rn == "@level" {
-					if len(d.levels) == 0 {p_warn(p, m.roles_line, "\"@level\" is used but [levels] is empty -- that capture stays uncoloured")}
+					if len(d.levels) == 0 {p_warn(p, m.roles_line, "\"@level\" is used but [levels] is empty -- that capture stays uncolored")}
 					dm.roles[g] = LANG_ROLE_LEVEL
 					continue
 				}
@@ -1528,7 +1536,7 @@ lang_compile :: proc(p: ^Parser) {
 			}
 		}
 		if m.to_eol && dm.roles[0] == LANG_ROLE_NONE {
-			p_err(p, m.line, "to_eol colours the rest of the line with roles[0] -- give the whole match a role")
+			p_err(p, m.line, "to_eol colors the rest of the line with roles[0] -- give the whole match a role")
 			continue
 		}
 		bit := u32(1) << u32(k)

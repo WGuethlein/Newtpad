@@ -14,7 +14,7 @@ is 1.45 MB, comfortably inside the 2–3 MB promise. But the three sentences the
 with after "it opens big files" — **never locks your file, tails a live log, works by what the file
 is** — are exactly Wyatt's live bugs 4, 5 and 6, and the product cannot honestly be sold on them
 today. Meanwhile **nothing on the commercial path has moved since the 2026-08-04 audit**: no
-certificate, no licence code, no trial, no landing page, an installer that has never been run, and
+certificate, no license code, no trial, no landing page, an installer that has never been run, and
 the market research's own launch date (2026-10-06) passed two months ago with zero commits after
 2026-09-04. The distance to V1 is no longer features. It is (1) making the headline claims true,
 (2) the commerce and distribution machinery, and (3) deciding whether "customize everything" amends
@@ -57,17 +57,17 @@ the scratch buffer — instantly, at any size, without locking the file."*
 - **The UI matching `docs/ui-spec/`** — moved to V2 on 2026-07-26, **moved back to a V1 gate by
   Wyatt on 2026-08-04**, with the markdown preview measured against Obsidian (C7, 2026-08-06).
 - **A free public beta precedes the paid V1** (fork 2): landing page, download, signed build, price
-  published early and held. Then commerce: trial, offline licence key, storefront.
+  published early and held. Then commerce: trial, offline license key, storefront.
 - Deliberately *not* in V1: accessibility/UIA (fork 4 — "the beta and the paid V1 both ship with no
   screen-reader support"; the 08-04 reversal explicitly did not re-decide this).
 
 **Explicitly out of scope.** LSP, project trees, terminal, git (CLAUDE.md scope row). Code folding,
 file diff, spellcheck, the archive tree viewer, embedded Monaspace, theme contrast warnings, the
-Explorer preview handler (cut 2026-08-04). Colour emoji, DRM/online checks, generic scripting.
+Explorer preview handler (cut 2026-08-04). Color emoji, DRM/online checks, generic scripting.
 Deferred to V2: plugins (narrow C-ABI), full multi-cursor, mermaid, complex-script shaping.
 
-**Commercial intent.** Closed source, paid, perpetual licence, no subscription, no DRM, offline
-honour-system key, unlimited no-signup trial. Recommended (not yet accepted on record) price:
+**Commercial intent.** Closed source, paid, perpetual license, no subscription, no DRM, offline
+honor-system key, unlimited no-signup trial. Recommended (not yet accepted on record) price:
 **$39 launch / $49 standard, 12 months of updates**, Paddle as merchant of record, Show HN as the
 launch lever, handmade/1.4 MB story as the distribution ticket rather than the pitch
 (`08-market-research.md` §1.4, §2.3, §3).
@@ -96,7 +96,7 @@ Source column is where the commitment was made. Evidence is `src/` unless marked
 | Column/block editing | §G1 | **Shipped** | `block.odin` (1,371 lines); `.Block_Extend_*` `commands.odin:65-68`. 08-04 market research said two of these palette rows were dead — not re-checked here |
 | Per-monitor DPI v2 | §G5 | **Shipped** | DOC HANDOFF §6g; `dpitest` |
 | First-party JSON/CSV/XML reformat **held to V2** | §G4, §6aa | **Contradicted — shipped in V1** | VERIFIED `base/{json,css,xml,html}_format.odin` (958 lines), `.Format_Document` `commands.odin:89,433`. See GAP-06 |
-| Sort lines / dedupe, bookmarks, keyword→colour rules, scrollbar match marks | §6aa batches 9–10 | **Shipped** | `commands.odin:72,84-85,1164`; `rules.odin` |
+| Sort lines / dedupe, bookmarks, keyword→color rules, scrollbar match marks | §6aa batches 9–10 | **Shipped** | `commands.odin:72,84-85,1164`; `rules.odin` |
 | Syntax highlighting viewport-first | CLAUDE.md hard rule | **Shipped** | DOC HANDOFF §6w; an open 08-04 HIGH says one keystroke permanently invalidates the lex index past 64 KiB for md/yaml/rust/odin — not re-checked |
 
 ### 2b. The gates added after the feature list
@@ -121,7 +121,7 @@ Source column is where the commitment was made. Evidence is `src/` unless marked
 | Crash reporting a tester can send | batch 11 | **Shipped, and it has produced its first report** | `platform/crash.odin`; GitHub issue #1 (2026-09-09, open) arrived through it |
 | LICENSE / EULA | batch 11 | **Shipped** | `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` at repo root |
 | Landing page, download page, published price | §6aa BETA row | **Missing** | Nothing in the tree; no HANDOFF entry after §6cg mentions one |
-| Trial, offline licence key, storefront | §6aa batch 12 | **Missing** | VERIFIED: no licence/trial/activation code in `src/` (the grep hits are comments and the word "trial" in unrelated text) |
+| Trial, offline license key, storefront | §6aa batch 12 | **Missing** | VERIFIED: no license/trial/activation code in `src/` (the grep hits are comments and the word "trial" in unrelated text) |
 | The two live passes that gate the beta (§6x theme tuning, §6z) | §6aa | **Unknown / owed** | DOC; `docs/live-pass-v0.60.0.md` covers 12 releases never walked |
 
 **Read across the three tables:** 2a is green with two contradictions; 2b is amber; **2c is almost
@@ -184,7 +184,7 @@ VERIFIED counts:
 | Font page rows | 3 (family, style, size) | `fontpage.odin:25` |
 | Persisted keys in `settings.txt` | 22 | `settings.odin:369-451` |
 | User-editable config files, live-reloaded | 3 (`.theme`, `keys.txt`, `rules.txt`) | `theme.odin`, `keymap.odin`, `rules.odin` |
-| In-content controls | 1 (preview column: Full/Left/Centre/Right) | §6de |
+| In-content controls | 1 (preview column: Full/Left/Center/Right) | §6de |
 | Commands | 134 enum members incl. `.None` | `commands.odin` |
 
 The UI spec's own target list is 13 rows, and it says "group headers earn their keep at ten". 16 is
@@ -198,7 +198,7 @@ has grown 13 → 16 in the same period the product has been *removing* scope els
 "customize everything… I don't want to limit people" (2026-08-04) — that sentence and Principle 3
 cannot both be the rule; see §5.
 
-Where the principle is being honoured well: themes are a file, not a colour picker; keys are a file;
+Where the principle is being honored well: themes are a file, not a color picker; keys are a file;
 there is no per-language settings page; zoom scales the document only.
 
 ### GAP-04 — "Small exe; size reflects absence of complexity" (severity: LOW for size, MEDIUM for what it reflects)
@@ -311,7 +311,7 @@ that some actions only make sense *at a location*, which a palette cannot expres
 
 | Rule (CLAUDE.md) | What CLAUDE.md says | Truth in code today |
 |---|---|---|
-| Long paths via `\\?\` | "**Unimplemented as of 2026-07-19 — there is not one `\\?\` in the tree.**" | **CLAUDE.md is wrong, in the product's favour.** VERIFIED: `platform/path.odin`, `file.odin`, `instance.odin`, `window.odin`, `text.odin` all carry it. **Residual gap, VERIFIED still open since the 08-04 audit flagged it:** `keymap.odin:488,656,658`, `rules.odin:440,597,599`, `perf.odin:80`, `diag.odin:87` use `core:os` directly and bypass the seam. Reachable only when the config dir itself is deep (`NEWTPAD_SESSION_DIR`). The CLAUDE.md sentence was flagged for Wyatt on 2026-08-04 and is unchanged |
+| Long paths via `\\?\` | "**Unimplemented as of 2026-07-19 — there is not one `\\?\` in the tree.**" | **CLAUDE.md is wrong, in the product's favor.** VERIFIED: `platform/path.odin`, `file.odin`, `instance.odin`, `window.odin`, `text.odin` all carry it. **Residual gap, VERIFIED still open since the 08-04 audit flagged it:** `keymap.odin:488,656,658`, `rules.odin:440,597,599`, `perf.odin:80`, `diag.odin:87` use `core:os` directly and bypass the seam. Reachable only when the config dir itself is deep (`NEWTPAD_SESSION_DIR`). The CLAUDE.md sentence was flagged for Wyatt on 2026-08-04 and is unchanged |
 | Layer boundaries: `renderer` (quads only) | "still an 8-line stub… extracting `renderer` is still planned work" | **Accurate.** VERIFIED `src/renderer/` is one 8-line file. The work lives in `platform/{quads,text}.odin` |
 | `src/ui` | "real — holds control geometry… `Status_Cell` has not been moved onto it yet" | **Accurate but generous.** VERIFIED 303 non-test lines in `control.odin`. It is a button/pack geometry library; the immediate-mode UI itself is ~38k lines in `program`. "Fully handmade immediate-mode UI" is true; "a `ui` layer" is 0.8% true |
 | Events queue to the frame arena, processed at one point per frame | "*Partially honoured*" | **Accurate; still partial.** VERIFIED: `links_layout` is called from the hit-test and the draw (`main.odin:1311,1332,2396`) and stats the filesystem; `doc_max_hscroll` mutates the document from the frame path (`main.odin:1514,1829`). `key_route`/`press_route` (§6cz, §6de) are real progress toward one decision point |
@@ -366,13 +366,13 @@ hand-written C-family vocabularies, which is the direction Principle 5 points.
 Three honest costs:
 
 - **It is a locked-decision amendment and should be recorded as one**, the way the arena row was.
-  Suggested wording: "user-defined *data* (themes, keys, colour rules, language definitions) is
+  Suggested wording: "user-defined *data* (themes, keys, color rules, language definitions) is
   core and declarative; user-supplied *code* is the plugin system and stays post-V1."
 - **The state machine is the hard part, not the keywords.** Every stateful built-in carries a
   hand-written `resync_anchor` + `resync_validate` pair (`highlight.odin:233-277`) so that
   highlighting is correct when you land in the middle of a 4 GB file. A user grammar needs that
   derived automatically from its block-comment/string declarations, or user languages silently
-  mis-colour past 64 KiB — the exact failure the 08-04 audit already found in four built-ins. A
+  mis-color past 64 KiB — the exact failure the 08-04 audit already found in four built-ins. A
   design that cannot answer this should not start.
 - **The moment it takes regexes, it inherits TextMate-grammar expectations** ("why can't I just
   drop in the VS Code grammar?") and a per-row regex cost on the frame path. Decide the ceiling up
@@ -398,14 +398,14 @@ until someone measures binary and startup impact.
 2. **An unreproduced crash in the released build, from the first external-channel report** (issue
    #1, open since 2026-09-09). One crash report in the first week of a tagged release, with a
    tester population of roughly one, is a rate that cannot go to strangers.
-3. **No commerce exists at all** — licence key, trial state, reminder, storefront, price decision.
+3. **No commerce exists at all** — license key, trial state, reminder, storefront, price decision.
    Net-new product code that must respect "no telemetry, no timers", plus Paddle verification lead
    time. Unchanged since 2026-08-04.
 4. **Unsigned, flagged by Defender, installer never run.** Signing is a stub; the false-positive
    submission is unfiled; the SmartScreen reputation clock (2–8 weeks, cannot be bought) has not
    started. All three are blocked on Wyatt personally, and each week they wait is a week added to
    the earliest possible launch.
-5. **Files are recognised by extension only, with no manual override** (GAP-02, bug 6). First-ten-
+5. **Files are recognized by extension only, with no manual override** (GAP-02, bug 6). First-ten-
    minutes failure for the target buyer; cheap relative to its visibility.
 6. **Basic editor conventions missing or broken**: no right-click menu in the text editor; cannot
    copy from the filter view or (per bug 7) the preview; the line-number gutter misdraws (bug 1);
@@ -420,7 +420,7 @@ until someone measures binary and startup impact.
    product's stylesheet, and "identical to Obsidian" was re-requested after the batch that was
    meant to deliver it. Without a written, finite definition of done for §9, this gate absorbs
    every future batch (GAP-05).
-9. **No measured proof of the speed claim, and no public artefact** — no benchmark of the 4 GB
+9. **No measured proof of the speed claim, and no public artifact** — no benchmark of the 4 GB
    open/scroll/filter against the named competitors, no landing page, no engineering post. The
    market research's nine-week plan assumed these; none exist, and its launch date has passed.
 10. **The constitution describes a different product** (GAP-04/05/06; §4). "~11k lines",

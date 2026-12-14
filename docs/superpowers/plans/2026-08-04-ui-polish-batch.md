@@ -51,7 +51,7 @@ restore. `keytest` is the mode (`newtpad keytest`, no path needed as of 2026-07-
 
 `src/program/commands.odin` lines 240, 244, 303, 331, 332, 333:
 `Save As…`, `Go to Line…`, `Open File…`, `Edit Current Theme…`, `Edit Keybindings…`,
-`Edit Colour Rules…`.
+`Edit Color Rules…`.
 
 Two hazards, both real:
 
@@ -113,9 +113,9 @@ fail, record the FAIL line, restore. Add to `menuseam` if it fits there, else `m
 
 ---
 
-## Phase 3 — colour and glyph polish
+## Phase 3 — color and glyph polish
 
-Each is small; the risk is in *where the rect comes from*, not the colour.
+Each is small; the risk is in *where the rect comes from*, not the color.
 
 | Task | Change | Watch for |
 |---|---|---|

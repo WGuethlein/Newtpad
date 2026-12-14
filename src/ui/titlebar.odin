@@ -147,7 +147,7 @@ Title_Layout :: struct {
 	menu_row_drag: Rect, // the empty right part of the own menu row (h = 0 in Merged)
 	search:        Rect,
 	search_on:     bool,
-	caps:          [3]Rect, // minimise, maximise, close
+	caps:          [3]Rect, // minimize, maximize, close
 	taken:         bit_set[Title_Step], // the narrow-rule steps the fit needed
 	fits:          bool, // false: even with every step taken the row does not hold its minimum
 }

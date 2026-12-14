@@ -8,11 +8,11 @@ fill is COLOR_HIGHLIGHT and the text and icons on it are COLOR_HIGHLIGHTTEXT.
 WindowText on Highlight can be 1.9 : 1. The unit test (`newtpad hctest`) checks
 the role table; it cannot see a draw site that passes Text_Primary on a hovered
 row. This reads the PIXELS of the presented frame instead: for every widget the
-`layout` command names, on every surface, the pointer goes to its centre and the
+`layout` command names, on every surface, the pointer goes to its center and the
 widget's rect is read back. Where that rect now holds a Highlight fill, no pixel
 in it may be near WindowText. The selected editor text is checked the same way.
 
-The driven instance uses the Night sky colours whatever the machine is set to.
+The driven instance uses the Night sky colors whatever the machine is set to.
 Standard library only. Every instance is HIDDEN.
 """
 
@@ -118,7 +118,7 @@ class Run:
             w = nd.layout(self.ns).get(name)
             if w is None:
                 continue
-            rep = self.send("mouse", op="move", x=w["centre"][0], y=w["centre"][1])
+            rep = self.send("mouse", op="move", x=w["center"][0], y=w["center"][1])
             if not rep.get("ok"):
                 continue
             self.settle()
@@ -189,7 +189,7 @@ def main():
             ok = check(wrong == 0, "editor: the selected text holds no WindowText pixel (%d found)" % wrong)
             if not ok and a.dump:
                 f.save(os.path.join(a.dump, "editor-selection.png"), ed["x"], ed["y"], 200, 72)
-            # And unselected text is still WindowText (the fix did not recolour everything).
+            # And unselected text is still WindowText (the fix did not recolor everything).
             R.key("left")
             R.settle()
             f = Frame(R.ns)
@@ -324,7 +324,7 @@ def main():
             # sheet looked dead after Ctrl+, and one more key.
             R.key("tab")
             w = nd.layout(R.ns)[navs[1]]
-            R.send("mouse", op="move", x=w["centre"][0], y=w["centre"][1])
+            R.send("mouse", op="move", x=w["center"][0], y=w["center"][1])
             R.settle()
             cnt, lit, wrong = Frame(R.ns).census(w["x"], w["y"], w["w"], w["h"])
             check(lit > cnt * LIT_SHARE and wrong == 0, "sheet: after a key, the pointer on %s shows the hover with no press (%d of %d px lit)" % (navs[1], lit, cnt))

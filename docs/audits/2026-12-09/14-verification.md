@@ -35,10 +35,10 @@ Skipped on instruction (fix branch in progress): 08-01, MD-01, MD-02, MD-03. Rep
 | 08-05 | HIGH | **CONFIRMED** → **FIXED** `0b07d65` (fix/audit-highs) | code-trace | `instance_claim()` runs before `!detach`; mutex handle never closed; nothing else ever releases or re-claims |
 | U-04 | HIGH | **CONFIRMED** | code-trace | Palette filters only by `command_in_palette`; `command_needs_menu_target` is consulted only by `keymap.odin:291`; `ctx_tab` is 0 at startup |
 | MD-04 | HIGH | **CONFIRMED** (REGISTERED) | code-trace | `md_block_pos_at` uses `cx + g.x`; draw/highlight/links use `md_block_origin` = `cx + lay.indent` |
-| 07-01 | HIGH | **CONFIRMED** | probe (real `doc_draw`, offscreen D3D11) | `line_no_at(0)=(0,true)` fails `ln >= 1`; gutter pixels at top=0: **0**; second line labelled "1" |
+| 07-01 | HIGH | **CONFIRMED** | probe (real `doc_draw`, offscreen D3D11) | `line_no_at(0)=(0,true)` fails `ln >= 1`; gutter pixels at top=0: **0**; second line labeled "1" |
 | 07-02 | HIGH | **CONFIRMED** | probe + trace | Cover strip is `TEXT_MARGIN_X` wide (`main.odin:2465`); gutter band 5558 vs 1403 lit px with H_SCROLL=4 |
 | 07-03 | HIGH | **CONFIRMED** | probe | New doc: `ckpt_n=0`, every line refuses; 14 B + 310 KB paste refuses from byte 131 088 |
-| 07-05 | HIGH | **CONFIRMED** | probe | CRLF paragraph reflowed → 3 CRLF + 4 bare LF; save does not normalise |
+| 07-05 | HIGH | **CONFIRMED** | probe | CRLF paragraph reflowed → 3 CRLF + 4 bare LF; save does not normalize |
 | 07-06 | HIGH | **CONFIRMED** | probe | `eff_next_row` drops `line_start`; 119/136 rows off-grid; 10/20 wheel notches off-grid; plain prose 3/10 Down misses |
 | 06-02 | HIGH | **CONFIRMED** (narrowed) | probe | 17 MB file via `doc_open`: TRUNCATE_EXISTING fails **1224**; append, `MoveFileEx(REPLACE_EXISTING)` and `DeleteFile` **succeed** |
 | 08-02 | HIGH | **CONFIRMED** | code-trace | `at_end := doc.cursor >= doc.pt.length` (`doc.odin:3491`) is the only follow rule; nothing view-based after the merge |
@@ -102,7 +102,7 @@ unchanged, so it passes; `doc_replace_range` has no equality short-circuit (only
 same `table_row_start`/`table_row_next` and the same stale `offs`, so visible row 2 is *drawn* as `b,2` and the
 edit lands on the bytes the user is looking at. The visible symptoms are a fragment row (`111`) and the last data
 row vanishing. An edit typed into the fragment row splices into the middle of a real line, which is wrong but
-visible. HIGH (wrong behaviour a user will hit, visibly corrupt grid), not silent loss. The one-line fix stands.
+visible. HIGH (wrong behavior a user will hit, visibly corrupt grid), not silent loss. The one-line fix stands.
 
 **06-01** (`doc.odin:3466-3506`, `main.odin:1556`). Probe `v14_absorb_prefix`: `doc_open` a 12-byte file, rewrite
 it to 17 bytes with an inserted middle line, call `doc_absorb_append(d, 17)` as the merge does → returns true, buffer
@@ -177,7 +177,7 @@ are `main.odin:170/178`; there is no `ReleaseMutex`, no `CloseHandle(instance_mu
 `instance_send_open` uses `FindWindowW(WINDOW_CLASS, nil)`, which cannot tell a torn-off window from the primary.
 The two-process experiment that would turn this into ran-code: start the debug exe as `--detach …` holding the
 mutex, then call `CreateMutexW` from a second process and observe `ERROR_ALREADY_EXISTS`. Named-mutex lifetime
-is documented Win32 behaviour, so I did not run it.
+is documented Win32 behavior, so I did not run it.
 
 **U-04**. `palette.odin:238` is the only filter on the command list (plus two view gates); `palette_execute`
 (`:639-641`) dispatches directly. `command_needs_menu_target` (`commands.odin:1317`) is read only by
@@ -209,7 +209,7 @@ The pixel probe draws through the real `doc_draw` on a real offscreen device; it
 `+= 1` per logical line (`doc.odin:5582`), so the seeded off-by-one carries to every number. `eff_next_row`
 (`doc.odin:926-929`) discards `eff_wrap_at`'s `ls` and calls `next_visual_row` with the default `line_start = -1`.
 For 07-05, `convert_line_endings` has exactly two product callers (paste, `doc_set_line_ending`); save does not
-normalise, so the mixed endings reach disk.
+normalize, so the mixed endings reach disk.
 
 **06-02**. Probe `v14_mapped_lock`: a 17 MB `.log` opened with `doc_open` (mapped=true). From the same process:
 `CreateFileW(TRUNCATE_EXISTING)` **fails 1224**; an append via `OPEN_EXISTING` + `WriteFile` **succeeds**;

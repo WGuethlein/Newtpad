@@ -37,7 +37,7 @@ precedent for reopening the rule.
 
 Both exceptions have the same shape, which is worth seeing: the prose states a *reason* and the
 mockup only shows a *result*. Where the prose is arguing rather than describing, it can still win —
-but that is a judgement per case, not a second rule.
+but that is a judgment per case, not a second rule.
 
 ## Two places the mockup and the prose contradict each other — BOTH DECIDED
 
@@ -58,7 +58,7 @@ The mockup is not simply the "before" picture — it also contains `Reset Zoom (
 
 ### C2. The disabled row's reason — DECIDED: prose. Keep showing the reason.
 
-Wyatt, 2026-08-04, choosing it against the mockup and against a both-columns variant: a greyed row
+Wyatt, 2026-08-04, choosing it against the mockup and against a both-columns variant: a grayed row
 shows **why**, not its shortcut — `Table View (CSV/TSV)    CSV and TSV only`. Built state is
 correct, and `menutest` already covers it. The "both" option was rejected on width: `dropdown_w`
 sizes a panel from its widest row, so carrying reason *and* accelerator widens every dropdown that
@@ -67,7 +67,7 @@ has a disabled row.
 
 - **Prose §6.4:** *"Disabled items give no reason… Show the reason in `text_muted` where the
   accelerator would be."*
-- **Mockup:** the greyed `Toggle Table View (CSV/TSV)` row **keeps its `Ctrl+T` accelerator** and
+- **Mockup:** the grayed `Toggle Table View (CSV/TSV)` row **keeps its `Ctrl+T` accelerator** and
   shows no reason.
 - **Built:** reason replaces the accelerator (`CSV and TSV only`), per the prose.
 
@@ -126,7 +126,7 @@ add cells. Sequencing recorded here so this is not discovered halfway through.
 |---|---|---|
 | Left | `Ln 124, Col 94` · `778 lines` · **`42.1 KB`** | `Ln 41, Col 544` · `155 lines` |
 | Right | **`Markdown`** · `UTF-8` · `LF` · **`Tab 4`** | `Markdown Split (Ctrl+M)` · `UTF-8` · `CRLF` |
-| Saved | a **cell** reading `Saved` | a centred transient notice |
+| Saved | a **cell** reading `Saved` | a centered transient notice |
 
 Two new findings beyond B19: **the file-size cell does not exist**, and the right group shows the
 **view name** where the mockup shows the **language**.

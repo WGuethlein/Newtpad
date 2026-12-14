@@ -254,7 +254,7 @@ tabs_hit_test :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) -> bool {
 	#partial switch h.kind {
 	case .Overflow:
 		// Opens the palette, which lists every tab whether or not the row has room
-		// to show it (UI spec §4.4: today's tabs.overflow behaviour).
+		// to show it (UI spec §4.4: today's tabs.overflow behavior).
 		if win.mouse_pressed {palette_open(app)}
 	case .Search:
 		// The row's search button (UI spec §4.2). It replaced the bar's
@@ -284,7 +284,7 @@ tabs_hit_test :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) -> bool {
 }
 
 // Reorder the dragged tab as the pointer moves along the row. Called each frame
-// while the drag is held. The tab bubbles past its neighbours (adjacent swaps),
+// while the drag is held. The tab bubbles past its neighbors (adjacent swaps),
 // so the card follows the cursor -- no floating render needed.
 //
 // Only SHOWN tabs are reorder targets: a tab behind "+N" has no card to drop
@@ -306,10 +306,10 @@ tabs_drag_update :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) {
 	target := title_tab_index_at(B, f32(win.mouse_x))
 	if target < 0 {return}
 	// A slot is a POSITION: app_swap_tabs moves the documents, the slots stay
-	// put, so the dragged document follows into the neighbour's slot. Shown tabs
+	// put, so the dragged document follows into the neighbor's slot. Shown tabs
 	// are in display order but need not be ADJACENT slots (the active tab can
 	// stand in the last shown slot with tabs hidden before it), so the swap walks
-	// shown neighbours, not slot + 1.
+	// shown neighbors, not slot + 1.
 	for di < target {
 		app_swap_tabs(app, B.views[di].slot, B.views[di + 1].slot)
 		app.tab_drag_slot = B.views[di + 1].slot
@@ -331,7 +331,7 @@ tabs_drag_update :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) {
 // chosen at scoping over "drag below the strip by a clear margin". In use it is
 // the wrong one: *"if you drag the tab into the viewport it doesn't open a new
 // tab"* (Wyatt, v0.43.0). Dragging a tab down into the document is what every
-// browser treats as a tear-off, and on a maximised window there is barely anywhere
+// browser treats as a tear-off, and on a maximized window there is barely anywhere
 // to go that IS outside. Both rules are live now -- the window one still catches a
 // drag onto another monitor.
 //
@@ -465,14 +465,14 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 
 @(private = "file")
 Caption_Kind :: enum {
-	Minimise,
-	Maximise,
+	Minimize,
+	Maximize,
 	Close,
 }
 
 // The close button's red is NOT a role (UI spec 1.2 / §4.3): Windows' own
 // #C42B1C with a white glyph (5.7:1), the same in every theme -- a themer
-// recolouring it is the bug.
+// recoloring it is the bug.
 CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
 
 caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, win_active: bool, restored := false) {
@@ -490,9 +490,9 @@ caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, 
 	box := sx(CAPTION_GLYPH_96)
 	id: ui.Icon_Id
 	switch kind {
-	case .Minimise:
+	case .Minimize:
 		id = .Caption_Min
-	case .Maximise:
+	case .Maximize:
 		id = .Caption_Restore if restored else .Caption_Max
 	case .Close:
 		id = .Caption_Close
@@ -673,7 +673,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	}
 
 	// The caption buttons: non-client, so drawn here and clicked by the platform.
-	caption_btn(dl, B.caps[0], .Minimise, hot.kind == .Cap_Min, act)
-	caption_btn(dl, B.caps[1], .Maximise, hot.kind == .Cap_Max, act, win.maximized)
+	caption_btn(dl, B.caps[0], .Minimize, hot.kind == .Cap_Min, act)
+	caption_btn(dl, B.caps[1], .Maximize, hot.kind == .Cap_Max, act, win.maximized)
 	caption_btn(dl, B.caps[2], .Close, hot.kind == .Cap_Close, act)
 }

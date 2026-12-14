@@ -1,5 +1,5 @@
 // Layer: program -- a document's FILE TYPE: what it is, which is what drives its
-// colouring, which views it is offered, what Format Document runs and what the
+// coloring, which views it is offered, what Format Document runs and what the
 // status bar's language cell says.
 //
 // ONE PRODUCER, ONE TABLE (docs/superpowers/specs/2026-12-09-file-type-design.md,
@@ -22,7 +22,7 @@
 // WHEN IT RUNS: open, reload, a path change (Save As), restore, the first paste
 // into an empty untitled buffer, and an append to a file whose sniff had too
 // little to go on. NEVER on an edit: a type that followed typing would flicker the
-// status cell, the menu rows and the colouring, and every lexer change rebuilds
+// status cell, the menu rows and the coloring, and every lexer change rebuilds
 // the lex index (lex_index_valid compares lexers).
 package main
 
@@ -149,7 +149,7 @@ Type_Info :: struct {
 	// What Toggle Line Comment (Ctrl+/) inserts and removes, "" when the language
 	// has no line comment (the command then says so). A definition's row takes the
 	// FIRST marker of its own `line_comment` list (langs_write_row), so the toggle
-	// and the colouring agree about what a comment is.
+	// and the coloring agree about what a comment is.
 	line_comment:    string,
 }
 
@@ -167,7 +167,7 @@ EXT_TYPES := [?]struct {
 	{".psv", .Psv},
 	{".json", .Json},
 	// JSON Lines: lex_json is line-local, so it is exactly right for one object
-	// per line (user-colouring spec §1.2 rank 2).
+	// per line (user-coloring spec §1.2 rank 2).
 	{".jsonl", .Json},
 	{".ndjson", .Json},
 	{".xml", .Xml},
@@ -218,7 +218,7 @@ EXT_TYPES := [?]struct {
 	{".js", .JavaScript},
 	{".mjs", .JavaScript},
 	{".cjs", .JavaScript},
-	{".jsx", .JavaScript}, // JSX tags are not coloured (spec §1.2 rank 11)
+	{".jsx", .JavaScript}, // JSX tags are not colored (spec §1.2 rank 11)
 	{".ts", .TypeScript},
 	{".tsx", .TypeScript},
 	{".go", .Go},
@@ -243,7 +243,7 @@ BASENAME_TYPES := [?]struct {
 GENERIC_EXTS := []string{"", ".txt", ".text", ".dat", ".out", ".tmp", ".bak", ".old", ".orig"}
 
 // The complete, EXPLICIT list of extensions in text_exts.txt that deliberately
-// resolve to no lexer: `.txt` is generic (a sniff may still colour one), and `.py`
+// resolve to no lexer: `.txt` is generic (a sniff may still color one), and `.py`
 // has a name and no grammar that fits it (see FILE_TYPES). lexcoveragetest
 // asserts every extension in text_exts.txt has a lexer or is listed here.
 DELIBERATELY_PLAIN_EXTS := []string{".txt"}
@@ -379,7 +379,7 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (m
 		// guess about the family, so it is recorded as Sniffed and never changes
 		// a view (logs have none). The built-in formats (IIS, access log, syslog)
 		// are NOT asked: side by side with the Log lexer they lost its level and
-		// number colours and outranked rules.txt (review round 2, HANDOFF §6dq),
+		// number colors and outranked rules.txt (review round 2, HANDOFF §6dq),
 		// so they are a Set File Type choice, never a silent re-type.
 		if t == .Log && why != .Appended {
 			if lt, lok := langs_detect(doc, user_only = true); lok {
@@ -683,7 +683,7 @@ format_kind_for :: proc(doc: ^Document) -> Format_Kind {
 // --- Remembered choices ----------------------------------------------------------
 //
 // A user's Set File Type, remembered per file in `filetypes.txt` beside the
-// session (session_root, so it honours NEWTPAD_SESSION_DIR and is SHARED by a
+// session (session_root, so it honors NEWTPAD_SESSION_DIR and is SHARED by a
 // torn-off window's process rather than split per window). Its own file, not a
 // session field: the session format is not bumped by this feature.
 //
@@ -697,7 +697,7 @@ format_kind_for :: proc(doc: ^Document) -> Format_Kind {
 // THE CACHE RULE: the in-memory copy is good only while the FILE is unchanged.
 // Every lookup (open, reload, restore) and every set first compares the file's
 // stamp with the one it was read at, and reads it again when they differ -- so a
-// choice made in another window is honoured here at the next open, not at the
+// choice made in another window is honored here at the next open, not at the
 // next restart. A set re-reads unconditionally, applies its one change, moves the
 // entry to the front, evicts past TYPE_MEMORY_MAX (oldest set first) and writes
 // atomically (plat.file_write_atomic: a temp file and a rename, never a torn
@@ -911,7 +911,7 @@ type_memory_set_in :: proc(m: ^Type_Memory, path: string, t: Maybe(File_Type)) -
 	}
 	wrote := plat.file_write_atomic(file, transmute([]u8)strings.to_string(b))
 	// The in-memory copy takes the change whether or not the write landed, so a
-	// failed write still honours the choice for this session. Its stamp is the
+	// failed write still honors the choice for this session. Its stamp is the
 	// file's as it now stands when the write landed (so the next lookup does not
 	// re-read our own write), and the pre-read one when it did not (so a later
 	// change by anyone else is still noticed).

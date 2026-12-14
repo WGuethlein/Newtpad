@@ -25,7 +25,7 @@ Filter_Band_View :: struct {
 
 // One piece of the band's sentence: the numbers are semibold Text_Primary, the
 // rest Text_Secondary (spec §12.2). `query` marks the quoted query, the one run
-// that ellipsises (at FILTER_BAND_QUERY_MAX of the band) when the sentence is long.
+// that ellipsizes (at FILTER_BAND_QUERY_MAX of the band) when the sentence is long.
 Band_Run :: struct {
 	s:      string,
 	strong: bool,
@@ -176,7 +176,7 @@ filter_band_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, doc: ^Document, wi
 	mx, my := plat.window_cursor_client(window)
 	hov := ui.filter_band_hit(B.L, f32(mx), f32(my))
 
-	// The sentence: measure, then ellipsise the query run (and only it) when the
+	// The sentence: measure, then ellipsize the query run (and only it) when the
 	// whole does not fit; anything still over is cut at the box.
 	base_y := chrome_baseline(text, b.y, b.h, UI_PX)
 	set :: proc(r: Band_Run) -> plat.Font_Set {return .UI_Semibold if r.strong else .UI}

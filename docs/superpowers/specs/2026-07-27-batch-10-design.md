@@ -11,7 +11,7 @@ Decisions taken with Wyatt, 2026-07-27, before any code. **Do not relitigate.**
    leakage in core design".
 2. **Remove duplicates: all duplicates, keeping the first occurrence.** Not `uniq`-style adjacent-only,
    which silently leaves duplicates on unsorted input and reads as broken.
-3. **Keyword→colour rules live in `%APPDATA%\Newtpad\rules.txt`**, global, reusing the theme's
+3. **Keyword→color rules live in `%APPDATA%\Newtpad\rules.txt`**, global, reusing the theme's
    `Color_Role` names — the same shape `keys.txt` (§6ad) and the theme files already use.
 
 ## Item 1+2 — sort lines, and remove duplicate lines
@@ -34,7 +34,7 @@ would corrupt them, and the user's selection almost never lands exactly on line 
   large sort would evict the pre-sort state entirely, which is a data-loss path.
 - **Bookmarks.** §6ad's bookmarks are byte offsets of line starts, shifted by `bookmarks_shift_replace`.
   **A sort reorders lines, so every bookmark's offset becomes meaningless** — the shift rule cannot
-  express "this line moved somewhere else". The honest behaviour is to **drop bookmarks inside the
+  express "this line moved somewhere else". The honest behavior is to **drop bookmarks inside the
   sorted region** and say so, exactly as `Reload from Disk` and EOL conversion already do. Silently
   leaving them pointing at whatever line landed on that offset is the §6ad Alt+Down bug again, and
   that one shipped.
@@ -45,7 +45,7 @@ cap, state it, and make exceeding it a **refusal** that changes nothing, which i
 `BLOCK_EDIT_MAX_LINES` and the reopen cap already use.
 
 **Line endings.** The document's `eol` is CRLF or LF and `detect_line_ending` counts only `\n`
-(§6ab). Sort must not silently normalise; a CRLF file must come back CRLF. The trailing line —
+(§6ab). Sort must not silently normalize; a CRLF file must come back CRLF. The trailing line —
 whether the document ends with a newline — must survive too, or every sort appends or eats one.
 
 **Testing:** `sortlinestest` — ascending, descending, selection-scoped, whole-document, stable for
@@ -54,7 +54,7 @@ bookmarks in the region dropped and bookmarks outside it kept, the cap refuses r
 Dedupe: first occurrence kept, later ones dropped regardless of distance, dedupe of an already-unique
 region is a no-op that still costs one undo entry or none at all (decide which and assert it).
 
-## Item 3 — keyword→colour rules (`rules.txt`)
+## Item 3 — keyword→color rules (`rules.txt`)
 
 Research §C: *"disproportionately loved by log users"* and cheap given the renderer. It is the poor
 man's highlighting that needs no lexer, and it is the one item on the list aimed squarely at the
@@ -62,9 +62,9 @@ audience Newtpad courts.
 
 **Format:** one `pattern = role` per line, `#` comments, unknown roles and malformed lines ignored
 with a logged warning, never fatal — the tolerance `settings.txt`, the themes and `keys.txt` all
-share. **Roles are `Color_Role` names**, so a rule cannot invent a colour and every rule is themeable
+share. **Roles are `Color_Role` names**, so a rule cannot invent a color and every rule is themeable
 for free: the same `rules.txt` reads correctly in Dark and Light because it names a role, not an RGB.
-A `View ▸ Edit Colour Rules...` row seeds and opens the file, mirroring *Edit Keybindings...* and
+A `View ▸ Edit Color Rules...` row seeds and opens the file, mirroring *Edit Keybindings...* and
 *Edit Current Theme...* including reload-on-save.
 
 **Literal substrings, not regex.** Regex costs 16–19 ms/MB (§6d) and this runs per visible row, per
@@ -74,16 +74,16 @@ header rather than letting someone discover it by writing `^ERROR`.
 **The real design question is precedence**, and it must be answered in the plan, not at the keyboard.
 `highlight_merge_spans` (`highlight.odin:455`) already merges two span producers — the lexer and
 links — with a documented survivor rule, and its contract is strict: *sorted ascending by start, no
-overlaps*, because `text_draw_spans` has no defined behaviour for overlapping input. Colour rules are
+overlaps*, because `text_draw_spans` has no defined behavior for overlapping input. Color rules are
 a **third** producer. Options, with the trade stated:
 
 - Rules **under** the lexer: a `.log` file has no lexer worth speaking of, so rules win where they
   matter and never fight real syntax. But in a `.json` a rule for `ERROR` loses to the string token.
-- Rules **over** the lexer: rules always show, at the cost of punching holes in syntax colouring.
+- Rules **over** the lexer: rules always show, at the cost of punching holes in syntax coloring.
 
 **Whichever is chosen, it must go through `highlight_merge_spans` rather than beside it** — a third
 producer merged by a second mechanism is how the "no overlaps" precondition gets violated, and the
-failure mode is undefined rendering, not a wrong colour. Extending it to N producers with one
+failure mode is undefined rendering, not a wrong color. Extending it to N producers with one
 precedence order is the change; a parallel path is not.
 
 **Cost per frame is the other constraint.** This runs for every visible row, every frame, inside the
@@ -91,7 +91,7 @@ same budget the lexer already spends. A naive "for each rule, scan the row" is O
 Bound it: cap the rule count, and state the measurement. `drawcount` is now headless and reports an
 instance-stream digest (§6ab), so the before/after is measurable rather than argued.
 
-**Testing:** `rulestest` — parse good/unknown-role/malformed/duplicate lines; a rule colours a match;
+**Testing:** `rulestest` — parse good/unknown-role/malformed/duplicate lines; a rule colors a match;
 overlapping rules resolve deterministically; precedence against a lexer token and against a link is
 asserted in both directions; an empty file changes nothing; the row-token cap is respected. Plus a
 `drawcount` before/after on a file with rules active.
@@ -110,5 +110,5 @@ one-undo-entry, CRLF and trailing-newline preservation, and the region cap being
 cost at the rule cap.
 
 **Nothing here can be verified against real GUI input.** Sort and dedupe are headless-testable end to
-end, which makes them the strongest-verified items in the batch; the colour rules' *appearance* is
+end, which makes them the strongest-verified items in the batch; the color rules' *appearance* is
 not, and Wyatt's pass is owed on whether the precedence reads correctly on a real log.

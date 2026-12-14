@@ -22,8 +22,8 @@ DirectWrite via `src/platform/dwrite.odin`.
   conflict on a fact, the code wins; where they conflict on a value, the spec's value is intended.**
 - **Do not impose the spec's code shapes.** Its §0 says: *"Do not refactor working code to match the
   structure implied here. Struct names, file layout and function boundaries … are illustrative —
-  including the `Rect_Instance` struct and the HLSL in §19 … The numbers, colours, role names and
-  behaviours are the deliverable; the code shape is not."* Task 3 keeps globals; Task 4 keeps `Quad`.
+  including the `Rect_Instance` struct and the HLSL in §19 … The numbers, colors, role names and
+  behaviors are the deliverable; the code shape is not."* Task 3 keeps globals; Task 4 keeps `Quad`.
 - **Build:** `build.bat` (debug, console) for headless modes. Never a bare `odin build` — it omits the
   DPI manifest.
 - **Tests:** `odin test src\base -collection:src=src` for pure logic; headless modes in
@@ -62,7 +62,7 @@ why it is not a reuse — matching the existing house style on `Bookmark` and `M
 	// today: every hover surface reaches for Selection_List or Border_Subtle,
 	// so an author cannot make hover quieter than keyboard selection -- which
 	// is the one distinction two-weight selection needs (spec §6, "two
-	// selection colours").
+	// selection colors").
 	Bg_Hover,
 ```
 
@@ -76,7 +76,7 @@ why it is not a reuse — matching the existing house style on `Bookmark` and `M
 	// focus ring (batch 13) through the pipeline Task 4 adds.
 	Focus_Ring,
 	// The scrollbar thumb. THE role this file already asked for: see the note
-	// on Text_Muted, which records that it is both a text colour (gutter
+	// on Text_Muted, which records that it is both a text color (gutter
 	// numbers, every hint line) and this fill, so darkening it for gutter
 	// legibility darkens the thumb too -- "Light already shows this as a heavy
 	// near-black bar on a pale track." That note ends "recorded so the next
@@ -86,7 +86,7 @@ why it is not a reuse — matching the existing house style on `Bookmark` and `M
 
 ```odin
 	// Code span and fenced-block fill. markdown.odin has a foreground (Md_Code)
-	// and no background, so a code span is coloured text on the page rather
+	// and no background, so a code span is colored text on the page rather
 	// than a block.
 	Md_Code_Bg,
 	// Thematic breaks, table borders, and the h1/h2 underline. markdown.odin
@@ -209,7 +209,7 @@ Expected: `themetest: all ok`, with twelve printed ratios (six per theme), each 
 
 - [ ] **Step 8: Sabotage the contrast check**
 
-Set `theme_dark`'s `.Text_Primary` to `{0.35, 0.33, 0.31, 1}` (a plausible-looking mid grey).
+Set `theme_dark`'s `.Text_Primary` to `{0.35, 0.33, 0.31, 1}` (a plausible-looking mid gray).
 Run: `newtpad.exe themetest`
 Expected: FAIL on `Text_Primary on Bg_Base`, printing a ratio near 2.2 against 4.5. **Record the exact
 line in the task report.** Then restore.
@@ -264,7 +264,7 @@ if os.args[1] == "metricstest" {
 		mt_chk(bad, h == f32(int(s)) || (s < 2 && h == 1), fmt.tprintf("scale %.2f: hairline=%.1f (floor(s), min 1)", s, h))
 		mt_chk(bad, h == f32(int(h)), fmt.tprintf("scale %.2f: hairline is a whole pixel", s))
 		// Rule 6: font px rounds to EVEN, so line_height and the vertical
-		// centring inside a row cannot land on a half pixel.
+		// centering inside a row cannot land on a half pixel.
 		p := ui_px_even(UI_PX_96 * s)
 		mt_chk(bad, int(p) % 2 == 0, fmt.tprintf("scale %.2f: ui px %.0f is even", s, p))
 		mt_chk(bad, line_height(p) == f32(int(line_height(p))), fmt.tprintf("scale %.2f: line height %.1f is whole", s, line_height(p)))
@@ -284,14 +284,14 @@ Expected: FAIL to compile — `hairline` and `ui_px_even` are undefined. That is
 ```odin
 // A 1-device-pixel line at the current scale. floor, never round -- spec §3
 // item 4: at 125% a rounded hairline is 1px positioned at a half-pixel offset
-// and the rasteriser splits it into two half-alpha lines, which is the "menu
+// and the rasterizer splits it into two half-alpha lines, which is the "menu
 // bar separator looks blurry" class of defect. Minimum 1: a hairline that
 // scales away is a missing boundary.
 hairline :: #force_inline proc() -> f32 {return max(1, f32(int(UI_SCALE)))}
 
 // A chrome font size rounded to an even whole pixel. Cell width and line
 // height both derive from it (line_height multiplies by LINE_SPACING and
-// truncates), and an ODD line height makes vertical centring inside a row of
+// truncates), and an ODD line height makes vertical centering inside a row of
 // even height land on a half pixel -- spec §3 item 6.
 ui_px_even :: #force_inline proc(v: f32) -> f32 {
 	n := int(v + 0.5)
@@ -531,7 +531,7 @@ Expected: `quadsdftest: 0 failures` — all 4096 pixels identical.
 
 - [ ] **Step 6: Add the cases that prove the new parameters do something**
 
-A quad with `radius = {8,8,8,8}` must have a **transparent** corner pixel at (0,0) and an opaque centre;
+A quad with `radius = {8,8,8,8}` must have a **transparent** corner pixel at (0,0) and an opaque center;
 a quad with `softness = 16` must have a non-zero alpha *outside* its rect bounds. Without these, Step 5
 passes for a shader that ignores both new fields entirely.
 
@@ -556,7 +556,7 @@ git commit -m "Draw quads through a rounded-box SDF"
 **Files:**
 - Modify: `src/program/settings.odin` — add `ui_font_family`; bump the settings format version
 - Modify: `src/platform/text.odin:266` — `text_load_faces`
-- Modify: `src/program/fontpage.odin` — parameterise the font screen by target
+- Modify: `src/program/fontpage.odin` — parameterize the font screen by target
 - Test: `src/program/test_modes.odin` — extend `fonttest`, `settingstest`
 
 **Interfaces:**
@@ -596,7 +596,7 @@ never fatal — the rule the document font already follows.
 - [ ] **Step 4: Add the Settings row**
 
 *Interface font* under APPEARANCE, between *Editor font* and *Zoom*, per spec §11. Reuse the existing
-font screen parameterised by target (spec §11.1, "one screen, three uses") rather than copying it.
+font screen parameterized by target (spec §11.1, "one screen, three uses") rather than copying it.
 
 - [ ] **Step 6: Run the tests**
 

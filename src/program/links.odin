@@ -486,7 +486,7 @@ LINK_RESOLVE_BUDGET :: 256
 //
 //   - link_resolve refuses non-local targets WITHOUT a syscall
 //     (plat.path_is_local), which is what bounds the worst case in TIME. The
-//     budget below bounds a count; a count is no defence when one call is
+//     budget below bounds a count; a count is no defense when one call is
 //     unbounded.
 //   - this cache bounds how often the local ones are paid for.
 //
@@ -590,7 +590,7 @@ Link_Hit :: struct {
 	col:   int, // starting cell on the row (underline + hit-test)
 	cells: int, // cell span on the row
 	// The visible portion of the link on THIS row, as a byte span within the row's
-	// drawn text — what doc_draw colours. For a link that wraps across rows this is
+	// drawn text — what doc_draw colors. For a link that wraps across rows this is
 	// only the segment on this row; the whole link still resolves via text+link.
 	span_start: int,
 	span_len:   int,
@@ -873,7 +873,7 @@ link_target_path :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool)
 	// "./x" and ".\x" are the same anchor, just drop the prefix.
 	if len(rel) > 2 && rel[0] == '.' && (rel[1] == '\\' || rel[1] == '/') {rel = rel[2:]}
 	// A parent walk is refused rather than resolved: the anchor is the
-	// document's folder, full stop.
+	// document's folder, period.
 	if strings.contains(rel, "..") {return "", false}
 	return strings.concatenate({dir, "\\", rel}, context.temp_allocator), true
 }

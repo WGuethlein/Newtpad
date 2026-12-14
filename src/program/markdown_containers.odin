@@ -24,7 +24,7 @@
 // marker). From the reset it steps forward to the entry. The scan is bounded by
 // MD_CTX_LOOKBACK lines and MD_CTX_BUDGET bytes. BEYOND THE BOUND the context is
 // UNKNOWN (exact = false) and the first block is read LOCALLY: quote markers from
-// its own prefix, and list ancestry synthesised from its own indentation (one
+// its own prefix, and list ancestry synthesized from its own indentation (one
 // bullet per two columns -- the pre-batch-2 reading). It never inherits a
 // container it could not see, so a callout further than the bound above the
 // entry renders its body as a plain quote until the walk passes a reset line;
@@ -139,7 +139,7 @@ MD_CALLOUT_NAMES := [?]struct {
 	{"cite", .Quote},
 }
 
-// Obsidian's --callout-* colours, as the theme role of each type's colour family
+// Obsidian's --callout-* colors, as the theme role of each type's color family
 // (theme.odin, Md_Callout_*). The Obsidian themes state Obsidian's values per
 // theme (they differ between dark and light); Dark and Light derive the values
 // batch 2 drew, so they do not change.
@@ -156,14 +156,14 @@ MD_CALLOUT_ROLE := [Md_Callout]Color_Role {
 	.Danger   = .Md_Callout_Red,
 	.Bug      = .Md_Callout_Red,
 	.Example  = .Md_Callout_Purple,
-	.Quote    = .Md_Callout_Grey,
+	.Quote    = .Md_Callout_Gray,
 }
 
 // THE ICON DECISION. Obsidian draws a Lucide SVG per type; Newtpad has no SVG
 // renderer and adds no dependency for one. Each type gets a symbol from Segoe UI
 // Symbol, which is already the first face of every Font_Set's fallback chain
 // (platform FALLBACK_FONTS), drawn at Obsidian's 18px icon box in the callout's
-// colour. Same box, same colour, same meaning; a different drawing (filled
+// color. Same box, same color, same meaning; a different drawing (filled
 // symbol glyphs, not 2px stroked outlines). Recorded in the ledger as class B.
 MD_CALLOUT_ICON := [Md_Callout]string {
 	.Note     = "✎", // pencil
@@ -800,7 +800,7 @@ md_cont_apply :: proc(doc: ^Document, e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_F
 			}
 		}
 	case .Table, .List, .Quote:
-		// A table inside a container is not modelled (md_table_bounds reads raw
+		// A table inside a container is not modeled (md_table_bounds reads raw
 		// lines); it renders as the container's paragraph text. Recorded in HANDOFF.
 		e.cls = Md_Class {
 			kind    = .Quote if md_cont_is_quote(inner.kind) else .Para,
@@ -931,7 +931,7 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead,
 		// A paragraph of a list item that is not its first (it follows a blank line
 		// inside the item -- a lazy line would have joined the block above): a
 		// loose item's later p keeps its 16 px top margin, and as the item's last
-		// child its bottom margin is cancelled, so the next item follows at li padding.
+		// child its bottom margin is canceled, so the next item follows at li padding.
 		if md_cont_in_item(e.cls.path) {
 			e.above = m.para_below
 			e.below = 0
@@ -1181,7 +1181,7 @@ md_fold_skip :: proc(doc: ^Document, from: int, ctx: Md_Ctx, fence: Md_Fence, ho
 		// keystroke for a collapsed callout of 400k lines. Past the budget the skip
 		// is refused (to == from), which both callers read as "not skipped": the body
 		// is walked like any other, viewport-first, and the callout shows expanded.
-		// The refusal is memoised like an answer, so it costs the budget once per
+		// The refusal is memoized like an answer, so it costs the budget once per
 		// revision, not per frame.
 		if lines >= MD_FOLD_SKIP_LINES || x - from > MD_FOLD_SKIP_BYTES {
 			x, c, f = from, ctx, fence
@@ -1607,7 +1607,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 		case .Fence_Open:
 			if b.label == "mermaid" {
 				// P10: Obsidian draws a diagram (div.mermaid > svg) where Newtpad shows
-				// the labelled source. Dumped as the div, one box over the whole fence,
+				// the labeled source. Dumped as the div, one box over the whole fence,
 				// so what follows still pairs with Obsidian's next element.
 				n := Md_Dump_Node{tag = "div", cls = "mermaid"}
 				block_css(&n, b)
@@ -1708,7 +1708,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			}
 			if b.label == "math" {
 				// P10: a `$$` block is Obsidian's div.math-block (MathJax inside); here
-				// the labelled TeX source. One box, no runs.
+				// the labeled TeX source. One box, no runs.
 				n := Md_Dump_Node{tag = "div", cls = "math math-block"}
 				block_css(&n, b)
 				leaf(&nodes, &stack, n)
@@ -1738,7 +1738,7 @@ md_cont_dump_build :: proc(d: ^Md_Dump, loose: ^[dynamic]bool, final: bool, allo
 			if b.marker[2] > 0 && (!in_loose || b.task) {
 				mk := Md_Dump_Node{tag = "input" if b.task else "span", cls = "task-list-item-checkbox" if b.task else "list-bullet"}
 				mk.x, mk.y, mk.w, mk.h = b.marker[0], b.marker[1], b.marker[2], b.marker[3]
-				// md_block_draw's marker colours: a done box filled with its tick
+				// md_block_draw's marker colors: a done box filled with its tick
 				// knocked out, an open box outlined, a bullet or number as text.
 				mk.deco = true
 				if !b.task {

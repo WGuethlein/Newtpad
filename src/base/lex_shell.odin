@@ -1,6 +1,6 @@
 // Layer: base — the shell lexer: .sh (POSIX/bash), .bat (Windows batch),
 // .ps1 (PowerShell). One parameterized grammar (Shell_Set), mirroring
-// lex_c's Keyword_Set shape — same judgement call the task brief asked for
+// lex_c's Keyword_Set shape — same judgment call the task brief asked for
 // with config: these three genuinely share almost nothing beyond "there is
 // a comment form, a variable-reference form, a quoted-string form, and some
 // reserved words," but that shared SHAPE is real, not a stretch, once each
@@ -29,7 +29,7 @@
 //     construct; a "$(: <<'EOF' ... EOF" heredoc-as-comment trick some bash
 //     scripts use is NOT recognized (see the general heredoc note below).
 //   - PowerShell's dash-prefixed comparison/logical operators (`-eq`,
-//     `-and`, `-not`, ...) are a distinctive, common real feature, coloured
+//     `-and`, `-not`, ...) are a distinctive, common real feature, colored
 //     as one Keyword token for the whole "-xxx" run.
 //
 // Heredocs (`bash <<EOF ... EOF`) are NOT tracked — the terminator is an
@@ -66,8 +66,8 @@ Shell_Set :: struct {
 	var_percent:        bool, // %name% / %1../%* (batch)
 	sq_doubled_escape:  bool, // '' escapes a quote inside '...' (PowerShell); false: no escape at all (bash)
 	dq_backslash_escape: bool, // "..." uses backslash escapes (bash, PowerShell approximation); false: no escape (batch)
-	dash_operators:     bool, // "-eq"/"-and"/... colour as one Keyword run (PowerShell)
-	// Command names coloured .Function in COMMAND POSITION only (the line's first
+	dash_operators:     bool, // "-eq"/"-and"/... color as one Keyword run (PowerShell)
+	// Command names colored .Function in COMMAND POSITION only (the line's first
 	// word, or the first after | ; & ( { or a batch `do`/`else`): cmd's built-ins,
 	// PowerShell's common aliases. Out of command position they are just words --
 	// `Select-Object -Property dir` names a property, not the alias.
@@ -140,7 +140,7 @@ sh_find_block_close :: proc(line: []u8, from: int) -> int {
 }
 
 // Length of a $name / ${name} / $1 / $? variable reference starting at
-// line[i] (line[i] == '$'), or 0. `${...}` left uncoloured to the line's end
+// line[i] (line[i] == '$'), or 0. `${...}` left uncolored to the line's end
 // when it never closes on this line -- the "leave it plain" contract every
 // other same-line-only construct in this batch uses (see lex_c.odin's
 // header), since an unclosed "${" is exactly as likely to be a genuinely
@@ -471,7 +471,7 @@ lex_shell_base :: proc(line: []u8, state_in: Lex_State, sh: ^Shell_Set, out: []T
 		}
 
 		if echo_text && b != '&' && b != '|' && b != '>' && b != '<' && b != ')' {
-			// cmd honours quotes in echo text: `echo "a & b" > out.txt` echoes
+			// cmd honors quotes in echo text: `echo "a & b" > out.txt` echoes
 			// the quoted & and redirects after it. The quotes are text too.
 			if b == '"' {
 				j := i + 1
@@ -642,7 +642,7 @@ lex_shell_resync_valid :: proc(sh: ^Shell_Set, line: []u8, candidate_end: int) -
 	if n == len(toks) {return false} // truncated: cannot know, see base.lex_c_resync_valid
 	for k in 0 ..< n {
 		tk := toks[k]
-		lk := token_legacy(tk) // a string split for colour is still one string (6du)
+		lk := token_legacy(tk) // a string split for color is still one string (6du)
 		if lk == .String {
 			if tk.start < candidate_end && candidate_end <= tk.start + tk.len {return false}
 		} else if lk == .Comment {
@@ -668,8 +668,8 @@ lex_shell_resync_valid :: proc(sh: ^Shell_Set, line: []u8, candidate_end: int) -
 // (if/then/elif/else/fi/do/done/case/esac/while/until/for/in/function) plus
 // bash's own extensions (select, time). declare/local/readonly/typeset/
 // export/unset are technically builtin commands, not reserved words, but
-// are control-flow/declaration-shaped enough that every real editor colours
-// them the same way a keyword is coloured; included on that basis.
+// are control-flow/declaration-shaped enough that every real editor colors
+// them the same way a keyword is colored; included on that basis.
 BASH_SH := Shell_Set {
 	keywords = {
 		"if", "then", "elif", "else", "fi",
@@ -725,7 +725,7 @@ BATCH := Shell_Set {
 // Reserved words from PowerShell's own language keyword set (the
 // control-flow/declaration words `about_Language_Keywords` documents), not
 // its enormous, ever-growing cmdlet (Verb-Noun) vocabulary, which is data
-// no lexer table could hope to stay current with -- same "colour the
+// no lexer table could hope to stay current with -- same "color the
 // language, not the standard library" line lex_c.odin draws for every
 // C-family language's own builtin functions. Fully case-insensitive, like
 // every other PowerShell identifier.

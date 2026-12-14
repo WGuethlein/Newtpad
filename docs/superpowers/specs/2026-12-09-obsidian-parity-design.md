@@ -1,6 +1,6 @@
 # SPEC 2: Markdown preview, Obsidian parity (structure first)
 
-Citations are main v0.96.0 unless marked. Reference artefacts live in `%TEMP%\newtpad-audit\obsidian\`:
+Citations are main v0.96.0 unless marked. Reference artifacts live in `%TEMP%\newtpad-audit\obsidian\`:
 - `cdp.mjs`
 - `ref-structure.json`
 - `ref-structure.png` and `ref-structure-2.png`
@@ -12,13 +12,13 @@ The isolated Obsidian instance is verified working (1.12.7; CDP on port 9333).
 ## 2.0 What "exact same in every situation" means here
 
 **Order of parity:**
-1. **Structure:** block model, containers and nesting, break behaviour, lazy continuation, tight vs loose.
+1. **Structure:** block model, containers and nesting, break behavior, lazy continuation, tight vs loose.
 2. **Geometry:** indents, gaps, heights, wrap width, line count per block.
-3. **Typography and colour.**
+3. **Typography and color.**
 
 **"Exact" is defined as the comparison suite in §2.3 passing against reference dumps from real Obsidian**, with tolerances per class:
 - **A:** pixel-level parity is expected.
-- **B:** look identical; behaviour differs by design because there is no vault.
+- **B:** look identical; behavior differs by design because there is no vault.
 - **C:** out of scope; Newtpad shows a defined substitute.
 
 Every known difference is either an open inventory row or an owner-approved B/C entry in a ledger. Nothing is "approximately fine".
@@ -43,16 +43,16 @@ Every known difference is either an open inventory row or an owner-approved B/C 
 | # | Construct | Structure: Obsidian | Structure: Newtpad now | Style deltas | Class | Size |
 |---|---|---|---|---|---|---|
 | 1 | Soft line break | `p` containing `<br>` (non-strict breaks are the default) | **wrong:** joined with a space in `md_join_run` (`:3475`; only hard breaks become newlines, `:3498`) | — | A | S |
-| 2 | Consecutive `>` lines | one `blockquote > p` (lines joined by `<br>`); `>` + empty line separates paragraphs; one continuous 2px bar; p at +26px (2px + 24px padding) | **wrong:** one `.Quote` block per line with gaps in the bar; an empty `>` is an empty barred row | Obs text = normal colour; Newtpad `Md_Quote` (`:3777`) | A | M (container path) |
+| 2 | Consecutive `>` lines | one `blockquote > p` (lines joined by `<br>`); `>` + empty line separates paragraphs; one continuous 2px bar; p at +26px (2px + 24px padding) | **wrong:** one `.Quote` block per line with gaps in the bar; an empty `>` is an empty barred row | Obs text = normal color; Newtpad `Md_Quote` (`:3777`) | A | M (container path) |
 | 3 | List inside a quote | `blockquote > ul > li`, margin-top 16 | **raw** `- list in quote` | — | A | M |
-| 4 | Nested lists | `ul > li > ul`; li content +25.9px at level 1, +36px per level (2.25em); vertical indent guides; grey markers (`--list-marker-color: text-faint`) | approx geometry; **no guides**; accent bullets | marker colour | A | M |
-| 5 | Done task | `li.is-checked`: colour text-muted (179) **and line-through** (`--checklist-done-decoration`) | dim only (`md_task_prose_style`, `:2510`) | strike missing | A | S |
-| 6 | Column | readable line width: max 700px, centred | `Md_Column.Full` default; Centre = 700 at S=16 (`:2002`) | — | A (config) | — (harness runs both) |
-| 7 | Headings | `h1` colour inherit (text), weights h1 700 / h2–h6 600, h2 margin-top 40 bottom 16 | colour `Md_Heading` (`:3767`); weight 700 at every level (`:3960`); gap after a paragraph larger than 40 | colour, weight, gap | A | S–M (needs a semibold face) |
-| 8 | External link | `a.external-link`: underline + external-link icon (::after) | plain coloured link | underline, icon | A | S |
+| 4 | Nested lists | `ul > li > ul`; li content +25.9px at level 1, +36px per level (2.25em); vertical indent guides; gray markers (`--list-marker-color: text-faint`) | approx geometry; **no guides**; accent bullets | marker color | A | M |
+| 5 | Done task | `li.is-checked`: color text-muted (179) **and line-through** (`--checklist-done-decoration`) | dim only (`md_task_prose_style`, `:2510`) | strike missing | A | S |
+| 6 | Column | readable line width: max 700px, centered | `Md_Column.Full` default; Center = 700 at S=16 (`:2002`) | — | A (config) | — (harness runs both) |
+| 7 | Headings | `h1` color inherit (text), weights h1 700 / h2–h6 600, h2 margin-top 40 bottom 16 | color `Md_Heading` (`:3767`); weight 700 at every level (`:3960`); gap after a paragraph larger than 40 | color, weight, gap | A | S–M (needs a semibold face) |
+| 8 | External link | `a.external-link`: underline + external-link icon (::after) | plain colored link | underline, icon | A | S |
 | 9 | Inline title | `div.inline-title` (filename) | none | — | **excluded** (decision P9) | — |
-| 10 | Callout `> [!note] T` | `div.callout` (radius, tint, padding 12 12 12 24), `.callout-title` (icon 18px + title, colour blue `rgb(2,122,255)`), `.callout-content > p` | **raw**: quote rows with literal `[!note]`. No callout code exists (0 hits for "callout" in `markdown.odin`); §6de never claimed it. | — | A | M |
-| 11 | Fence `python` | `pre.language-python > code` with Prism tokens (keyword, function, punctuation, string-interpolation, comment) | mono, one colour (no Python lexer) | see §2.2 | A (via SPEC 1) | M |
+| 10 | Callout `> [!note] T` | `div.callout` (radius, tint, padding 12 12 12 24), `.callout-title` (icon 18px + title, color blue `rgb(2,122,255)`), `.callout-content > p` | **raw**: quote rows with literal `[!note]`. No callout code exists (0 hits for "callout" in `markdown.odin`); §6de never claimed it. | — | A | M |
+| 11 | Fence `python` | `pre.language-python > code` with Prism tokens (keyword, function, punctuation, string-interpolation, comment) | mono, one color (no Python lexer) | see §2.2 | A (via SPEC 1) | M |
 | 12 | Table | `table` shrink-to-fit (110px wide), proportional font, `th` bold, rows 29.8px, margin 16 | full width, mono (§9.3 "always mono", `:1512`), regular header | font, weight, width, padding | A | M (decision P5) |
 | 13 | `==hl==` | `mark`, `--text-highlight-bg` | raw | — | A | S |
 | 14 | `#tag` | `a.tag` pill (radius 2em, padding-x 0.65em, bg accent 0.1) | raw | — | A look / B click | S |
@@ -68,12 +68,12 @@ Every known difference is either an open inventory row or an owner-approved B/C 
 | Setext headings | h1/h2 | ok | A | — |
 | Paragraph spacing | `p` margin 16/16, collapsed | approx; verify against the dump | A | S |
 | Lazy continuation in quote or list | continues the container | ok for list/quote, flat | A | (container path) |
-| Tight vs loose lists | loose: `li > p` with margins | not modelled | A | M |
+| Tight vs loose lists | loose: `li > p` with margins | not modeled | A | M |
 | Code block inside a list | `li > pre` indented to content | breaks the list | A | M |
 | Heading adjacent to a list | normal margins | approx | A | S |
 | Nested quotes `> >` | nested `blockquote`, bars at each level | per-line bars | A | (row 2) |
 | Ordered list | `ol` decimal, marker text-faint; marker right-aligned before content | `1.` with no gap (png) | A | S |
-| Bullets | `.list-bullet` 0.3em dot at content −12.8px | approx; accent colour | A | S |
+| Bullets | `.list-bullet` 0.3em dot at content −12.8px | approx; accent color | A | S |
 | Emphasis and strong | `em` / `strong` (weight +200) | approx (MD-10 flanking) | A | S |
 | Strikethrough | `del` | approx (unclosed strikes the rest of the line) | A | S |
 | Inline code | `code`, 0.875em mono, padding, radius | approx; cyan `Md_Code` | A | S |
@@ -87,19 +87,19 @@ Every known difference is either an open inventory row or an owner-approved B/C 
 | Front matter | `.metadata-container` properties panel (zero-size in the fixture: properties hidden when empty) | card (`:2399`) | B (P7) | M |
 | Math `$…$`, `$$…$$` | MathJax | raw | C | — |
 | Mermaid | diagram | mono block | C | — |
-| Inline HTML / HTML blocks | sanitised, rendered | raw | A for a whitelist, C for the rest (P8) | M |
-| Tables: alignment, escaped pipe, false positives | alignment honoured; GFM needs a delimiter row | approx; MD-15; MD-07 (`:684`) | A | S |
+| Inline HTML / HTML blocks | sanitized, rendered | raw | A for a whitelist, C for the rest (P8) | M |
+| Tables: alignment, escaped pipe, false positives | alignment honored; GFM needs a delimiter row | approx; MD-15; MD-07 (`:684`) | A | S |
 | Fenced code: matching close, `~~~` | CommonMark | MD-06 (`:2784`, `:2951`) | A | S |
 | Indented code (4 spaces) | `pre` | wrong (rendered as a paragraph) | A | S |
 | Line width / wrap | the 700px column, or the pane | ok via column states | A | — |
 | Heading and list fold arrows, copy-code button | hover chrome | none | excluded (P9) | — |
 | Task checkbox click | toggles the source | not clickable | B (P3) | S |
 
-### Owner decision table (B and C behaviours)
+### Owner decision table (B and C behaviors)
 
 | # | Item | Recommended answer |
 |---|---|---|
-| P1 | Wikilinks `[[x]]` / `\|alias` / `#h` | Render as `a.internal-link` (accent colour, no brackets, alias text, `x > h`). **Resolved** if `x.md` exists beside the file (case-insensitive); otherwise unresolved style (opacity 0.7). Ctrl+click opens the sibling in a tab, or notes "No note named x beside this file". |
+| P1 | Wikilinks `[[x]]` / `\|alias` / `#h` | Render as `a.internal-link` (accent color, no brackets, alias text, `x > h`). **Resolved** if `x.md` exists beside the file (case-insensitive); otherwise unresolved style (opacity 0.7). Ctrl+click opens the sibling in a tab, or notes "No note named x beside this file". |
 | P2 | Embeds `![[x]]` | Box with a 2px accent left border, padding 24, showing the target name. Ctrl+click opens it. **No transclusion** (B). An image target follows P4. |
 | P3 | Task checkbox click | Toggles `[ ]`/`[x]` in the buffer as one undo step (Obsidian does). Otherwise it is read-only. |
 | P4 | Images (local and remote) | **C:** a placeholder box with the alt text, the filename and an image glyph, sized to one line. No decoder now. WIC is the later path for local images; remote never (no network). |
@@ -108,14 +108,14 @@ Every known difference is either an open inventory row or an owner-approved B/C 
 | P7 | Front matter | Obsidian-style properties rows (key muted, value), no type icons. |
 | P8 | Inline HTML | A for `b i em strong code br kbd sub sup mark u s del`; everything else is C (shown as muted source). HTML comments are hidden. |
 | P9 | Inline title, fold arrows, copy button | Excluded from parity. The harness turns the inline title off. |
-| P10 | Math / mermaid | **C:** inline math as a mono chip; `$$`/mermaid as a code block labelled `math`/`mermaid`. |
-| P11 | Colours | Structure, geometry and typography are class A under **any** theme. Colours are class A **under the Obsidian fixture themes** (§2.3). Ship those as optional `Obsidian Dark/Light.theme` data. Keep Newtpad Dark as the default. |
+| P10 | Math / mermaid | **C:** inline math as a mono chip; `$$`/mermaid as a code block labeled `math`/`mermaid`. |
+| P11 | Colors | Structure, geometry and typography are class A under **any** theme. Colors are class A **under the Obsidian fixture themes** (§2.3). Ship those as optional `Obsidian Dark/Light.theme` data. Keep Newtpad Dark as the default. |
 
 ## 2.2 Code-block highlighting
 
 Read from the extracted `app.css` (02 scratch). The Obsidian palette is dark / light.
 
-| Prism classes | Obsidian var → colour | Newtpad today | Plan |
+| Prism classes | Obsidian var → color | Newtpad today | Plan |
 |---|---|---|---|
 | comment, prolog, doctype, cdata | `--code-comment` = text-faint `#666666` / `#ababab` | Comment → `Syn_Comment` | same |
 | keyword | `--code-keyword` pink `#fa99cd` / `#d53984` | Keyword → `Syn_Keyword` | same |
@@ -129,7 +129,7 @@ Read from the extracted `app.css` (02 scratch). The Obsidian palette is dark / l
 | regex, important | `--code-important` orange `#e9973f` / `#ec7500` | none (JS regex is String) | add **`Syn_Important`** |
 | normal text | `--code-normal` | — | — |
 
-**Where Newtpad tokenises differently** (visible differences, with the cost of closing each):
+**Where Newtpad tokenizes differently** (visible differences, with the cost of closing each):
 - Function names: S per lexer.
 - Python f-string interpolation (Prism `interpolation` punctuation inside a string): M, via a format-2 nested-region feature; leave it.
 - Template literals `${}`: M, leave.
@@ -138,9 +138,9 @@ Read from the extracted `app.css` (02 scratch). The Obsidian palette is dark / l
 - CSS selectors, property names and values: M.
 - Markdown-in-markdown: leave.
 
-**Preview palette.** Code tokens resolve through a **preview remap table** `(File_Type, Token_Kind) → Prism class → Color_Role`, in `markdown.odin` beside `md_fence_lexer`. Theme roles are used for everything, so a custom theme still recolours the preview (§6de's "respecting the theme"). Colour-exact parity is defined under the fixture Obsidian themes, whose `syn_*` values are the hues above.
+**Preview palette.** Code tokens resolve through a **preview remap table** `(File_Type, Token_Kind) → Prism class → Color_Role`, in `markdown.odin` beside `md_fence_lexer`. Theme roles are used for everything, so a custom theme still recolors the preview (§6de's "respecting the theme"). Color-exact parity is defined under the fixture Obsidian themes, whose `syn_*` values are the hues above.
 
-**Languages with no lexer:** Prism colours many languages Newtpad cannot. Coverage grows through SPEC 1's DATA definitions and `fence` keys. An unknown fence stays mono and plain, which is what Obsidian does for an unknown language too.
+**Languages with no lexer:** Prism colors many languages Newtpad cannot. Coverage grows through SPEC 1's DATA definitions and `fence` keys. An unknown fence stays mono and plain, which is what Obsidian does for an unknown language too.
 
 ## 2.3 Method: Obsidian versus Newtpad, box tree against box tree
 
@@ -156,7 +156,7 @@ Read from the extracted `app.css` (02 scratch). The Obsidian palette is dark / l
   - `refresh` therefore fails when the version differs from `test/preview-parity/ref/VERSION` unless `--accept-version` is passed, which rewrites every reference in one commit.
   - Also verify in the spike: whether an `updateDisabled`-style key in `obsidian.json` stops the download. Otherwise delete `userdata\obsidian-*.asar` before launch.
 - **Per capture:**
-  1. **Viewport through CDP only.** `Emulation.setDeviceMetricsOverride({width: 1280, height: 6000, deviceScaleFactor: 1, mobile: false})`. The tall height makes Obsidian's virtualised reading view render every section.
+  1. **Viewport through CDP only.** `Emulation.setDeviceMetricsOverride({width: 1280, height: 6000, deviceScaleFactor: 1, mobile: false})`. The tall height makes Obsidian's virtualized reading view render every section.
   2. Collapse the test instance's sidebars (`app.workspace.leftSplit.collapse()`, `rightSplit.collapse()`). This changes the test vault's UI, never the window.
   3. Set the theme. Verify `app.changeTheme('obsidian'|'moonstone')` or `app.vault.setConfig('theme', …)`.
   4. Set readable width with `app.vault.setConfig('readableLineLength', b)`.
@@ -172,16 +172,16 @@ Read from the extracted `app.css` (02 scratch). The Obsidian palette is dark / l
   - `line: [start, end]` per top-level `el-*` from the renderer's sections
   - nodes with `display:none` or zero size dropped
 - **Output:** `test/preview-parity/ref/<config>/<fixture>.json`, in exactly `ref-structure.json`'s shape (`version, theme, mode, viewport, dpr, sizerRect, sizerCss, tree{tag, cls, rect[x,y,w,h], text?, css{}, kids[]}`) plus `line` and `font`. Minified, one node per line.
-- **Configs:** `dark-r700`, `dark-full` (the owner's own setting is `readableLineLength:false`, §6de), `light-r700`. Light is for colour only.
+- **Configs:** `dark-r700`, `dark-full` (the owner's own setting is `readableLineLength:false`, §6de), `light-r700`. Light is for color only.
 
 **Newtpad side: the `preview` driver command** (on `feat/live-driver-mouse`'s protocol; today `DRIVE_NOT_EXPOSED` lists preview text, branch `drive.odin:1037-1041`).
 - **Request:** `{"cmd":"preview","measure_px":700}`.
-  - `measure_px` is test-only and sets Centre with that measure, so FULL can match the reference sizer width.
+  - `measure_px` is test-only and sets Center with that measure, so FULL can match the reference sizer width.
 - **Reply:** the **same shape and field names** as the reference.
   - `sizerRect = [cx, first block top, column width, total]`
   - `sizerCss` from `Md_Metrics`
   - `tree` with `tag/cls` drawn from the Obsidian vocabulary: `p`, `h1..6`, `ul/ol/li` (+`task-list-item`, `is-checked`), `blockquote`, `div.callout`, `pre > code.language-x > span.token.<prism class>`, `table/tr/th/td`, `hr`, `div.metadata-container`, inline `strong em code a.external-link a.internal-link a.tag mark del br #text`
-  - `css` values from the run's face, px, weight and role colour (rgb)
+  - `css` values from the run's face, px, weight and role color (rgb)
   - `src: [byte_start, byte_end]` and `line`
 - **Producer rule:** the geometry comes from **the real pass**. `md_pass` (`markdown.odin:4915`) gains an optional `dump: ^[dynamic]Md_Dump_Block` that rides the walk exactly as `sel_at` already does:
 
@@ -197,13 +197,13 @@ md_dump_tree  :: proc(blocks: []Md_Dump_Block, b: ^strings.Builder)   // pure: g
   - The driver runs at `--size 1280x6000`, hidden, at 96 dpi, with S = 16px and a fixture Obsidian theme in `NEWTPAD_SESSION_DIR`. It **errors** unless the pass reached `pt.length` (the fixture must fit).
 
 **Comparer: `tools/preview-parity/compare.py`** (Python, like the driver client).
-1. **Normalise both sides:**
+1. **Normalize both sides:**
    - Unwrap `div.el-*`.
    - Drop the ignore list: `mod-header`, `inline-title`, `*collapse-indicator*`, `copy-code-button`, `markdown-preview-pusher`, `mod-footer`, empty `metadata-container`.
    - Merge adjacent same-style text runs.
    - Make coordinates relative: x from the sizer's left; y as gaps.
 2. **Structure:**
-   - Linearise block nodes to a pre-order sequence of keys `(tag, class subset, container path)`.
+   - Linearize block nodes to a pre-order sequence of keys `(tag, class subset, container path)`.
    - Align with LCS (Myers), anchored by source `line`.
    - Report inserts, deletes and substitutions, for example: `L13-16: obs blockquote>p(2 line boxes)+ul>li | npad quote,quote,quote(empty),quote`.
    - Also compare the **line-box count** and the **first character of each line box** per block. That catches wrap-width and soft-break differences.
@@ -212,15 +212,15 @@ md_dump_tree  :: proc(blocks: []Md_Dump_Block, b: ^strings.Builder)   // pure: g
    - width ±1px
    - **gap to the previous matched block** ±1px (gaps, not absolute y, so one miss does not cascade)
    - height ±1px per line box
-   - inline runs: x and width ±(1px + 0.5%). Both sides rasterise through DirectWrite, so advances should agree closely.
+   - inline runs: x and width ±(1px + 0.5%). Both sides rasterize through DirectWrite, so advances should agree closely.
    - markers, checkboxes and bars ±1px
 4. **Style:**
    - font family (resolved) exact
    - size ±0.1px
    - weight exact
    - line-height ±0.5px
-   - colour exact under the fixture theme (ΔE2000 ≤ 1.5 for alpha blends)
-   - background, border-left width and colour, decoration, radius ±1px
+   - color exact under the fixture theme (ΔE2000 ≤ 1.5 for alpha blends)
+   - background, border-left width and color, decoration, radius ±1px
 
 **Report** (per fixture and config), as `.txt` plus `.json` in scratch:
 1. STRUCTURE mismatches.
@@ -322,8 +322,8 @@ MD-01/02/03 were fixed in §6df. Still open:
    - T3 `compare.py` plus the ledger plus `run.py` plus the sweep hook.
    - T4 fixtures v1 and the first references.
    - T5 MD-04, MD-05, MD-06, MD-07, MD-10.
-   - T6 typography and spacing: rows 1, 5, 7, 8, 16; ordered markers; bullet colour; headings 600; the h2 gap; code face.
-   - Tests: every comparer rule has a sabotage (shift an indent by 2px, drop a block, swap a colour); `md_dump_tree` unit tests.
+   - T6 typography and spacing: rows 1, 5, 7, 8, 16; ordered markers; bullet color; headings 600; the h2 gap; code face.
+   - Tests: every comparer rule has a sabotage (shift an indent by 2px, drop a block, swap a color); `md_dump_tree` unit tests.
 2. **Containers and Obsidian syntax.**
    - Container path (rows 2, 3, 4 with guides; tight and loose lists; code, quotes and lists nested).
    - Callouts (13 types, foldable, nested).
@@ -344,7 +344,7 @@ Every batch ends with the ledger shrinking and a sabotage pass (development-loop
 
 **Risks:**
 - The Obsidian version drifts (pinning above).
-- Reading-view virtualisation.
+- Reading-view virtualization.
 - Chromium and DirectWrite advances differ slightly; tolerances may need one calibration round on `structure.md`.
 - Container-path work touches the layout-cache key and `md_join_run`, so scroll-sync and selection modes must be re-run.
 - The owner's Obsidian window must never be moved; enforced by the source guard.
@@ -369,9 +369,9 @@ Every batch ends with the ledger shrinking and a sabotage pass (development-loop
 ## Owner decisions (Wyatt, 2026-12-09)
 
 - Parity is structural first (the owner's correction); the reference is a real, isolated Obsidian driven through CDP. The harness never moves, resizes, minimizes or activates the Obsidian window: the owner placed it (maximized, right monitor). Fix the viewport through CDP only.
-- P11: Obsidian colours only with the new `Obsidian Dark` / `Obsidian Light` themes; other themes keep their own colours. Structure, geometry and typography match under every theme.
+- P11: Obsidian colors only with the new `Obsidian Dark` / `Obsidian Light` themes; other themes keep their own colors. Structure, geometry and typography match under every theme.
 - P4 is changed: **local images are drawn** (Windows Imaging Component, no new library); remote images are a placeholder (no network use to draw a document).
-- P10: math and Mermaid show as labelled source blocks for now. The owner wants real rendering to be possible later, perhaps as a premium feature; the product/commerce model is an open discussion (not decided here). Keep the block kinds and the fixture rows so a renderer can be added without changing the model.
+- P10: math and Mermaid show as labeled source blocks for now. The owner wants real rendering to be possible later, perhaps as a premium feature; the product/commerce model is an open discussion (not decided here). Keep the block kinds and the fixture rows so a renderer can be added without changing the model.
 - P1, P3, P5, P6, P7, P8, P9 stand as recommended (wikilinks resolve to a sibling note; a task checkbox click toggles the mark in the buffer; proportional tables with a bold header; no h6 caps; properties rows; the inline-HTML whitelist; no inline title).
 
 ## Owner decision 2026-12-10: properties

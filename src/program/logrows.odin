@@ -6,8 +6,8 @@
 //
 // "Its level token" has ONE definition, base.log_error_level: the first level
 // word lex_log finds on the line, and whether it is one of the three. The tint
-// (log_error_rects) and the token's colour (highlight_row_spans) both ask it,
-// so a line cannot be tinted for a word that is not coloured, or the reverse.
+// (log_error_rects) and the token's color (highlight_row_spans) both ask it,
+// so a line cannot be tinted for a word that is not colored, or the reverse.
 //
 // Every visual row of a wrapped line is tinted: the unit is the line.
 //

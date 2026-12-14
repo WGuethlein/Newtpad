@@ -15,7 +15,7 @@ and on the scroll:
 > the feature
 
 So: **Obsidian owns the geometry — type scale, weights, leading, block rhythm, measure, indentation,
-padding. Newtpad's theme owns every colour.** Nothing in this document changes a colour role.
+padding. Newtpad's theme owns every color.** Nothing in this document changes a color role.
 
 ---
 
@@ -50,13 +50,13 @@ Read from the vault at `C:\Users\Wyatt\Documents\Main\.obsidian`:
 
 | Setting | Value | Consequence |
 |---|---|---|
-| `appearance.json` → `theme` | `"obsidian"` | **Dark mode.** Newtpad also defaults to Dark, so the comparison is like-for-like and D1's "colours stay ours" costs nothing here. |
+| `appearance.json` → `theme` | `"obsidian"` | **Dark mode.** Newtpad also defaults to Dark, so the comparison is like-for-like and D1's "colors stay ours" costs nothing here. |
 | `themes/`, `snippets/` | **empty** | Stock CSS. Every value in §3 is the one in force. |
 | no `textFontFamily` override | — | `--font-default` resolves through `ui-sans-serif` → **Segoe UI** on Windows. That is the face D2 should match. |
-| `app.json` → `readableLineLength` | **`false`** | **There is no 700 px column and no centring in the Obsidian he is looking at.** Text runs the full pane width with only the 20 px file margins. This is the single most consequential finding here and it rewrites §3.5. |
+| `app.json` → `readableLineLength` | **`false`** | **There is no 700 px column and no centering in the Obsidian he is looking at.** Text runs the full pane width with only the 20 px file margins. This is the single most consequential finding here and it rewrites §3.5. |
 
 Checking this was not optional: a spec written against stock defaults would have specced a narrow
-centred column as "matching Obsidian" when the thing being matched is full-bleed text.
+centered column as "matching Obsidian" when the thing being matched is full-bleed text.
 
 ---
 
@@ -64,9 +64,9 @@ centred column as "matching Obsidian" when the thing being matched is full-bleed
 
 | | Decision |
 |---|---|
-| **D1** | Obsidian's geometry, Newtpad's colours. The preview adopts type scale, weights, leading, rhythm, measure, indentation and padding; every colour continues to come from the theme. |
+| **D1** | Obsidian's geometry, Newtpad's colors. The preview adopts type scale, weights, leading, rhythm, measure, indentation and padding; every color continues to come from the theme. |
 | **D2** | **Body prose moves to a sans face — specifically Segoe UI.** §9.3's serif is overruled; this is C7's named exception, and it is the single largest reason the two applications look unlike each other. Segoe UI is not a guess: it is what `--font-default`'s `ui-sans-serif` resolves to on Windows, so it is literally the face Wyatt's Obsidian is drawing (§1.1). It is **already the fourth row of `BODY_FAMILIES`** with all four styles, so W2 is a reorder rather than a font-loading change. |
-| **D3** | **The column is a four-state user choice: Full / Left / Centre / Right**, offered as a segmented control in the preview pane's top-right corner. **Full is the default** — see §3.5, it is what Wyatt's Obsidian actually does. The other three apply the measure and place it. |
+| **D3** | **The column is a four-state user choice: Full / Left / Center / Right**, offered as a segmented control in the preview pane's top-right corner. **Full is the default** — see §3.5, it is what Wyatt's Obsidian actually does. The other three apply the measure and place it. |
 | **D4** | **Pixels everywhere** — the wheel moves a pixel delta rather than one body line, and Split's sync interpolates within a block rather than jumping between them. **Easing is split out and deferred** to `W7b`: see §4.1, the devil's advocate found it contradicts UI spec §17's `scroll → 0ms` row and the app's one-timer architecture. Wyatt asked for eased scrolling and it is not refused — it is sequenced behind the change that may make it unnecessary. |
 
 ---
@@ -109,7 +109,7 @@ full size.
 
 **The graduated weights are not reachable and will not be attempted.** `plat.Font_Set` loads four
 discrete faces per family (regular, bold, italic, bold-italic) — there is no variable weight axis — so
-every heading draws bold. That is the existing behaviour and §9.3 already specified weight 700 for
+every heading draws bold. That is the existing behavior and §9.3 already specified weight 700 for
 every heading. Recorded here so a future reader does not file the 680/660/640/620 ladder as missing:
 it is refused, not forgotten.
 
@@ -154,7 +154,7 @@ h1, h2, h3, h4, h5, h6 { margin-block-start: var(--p-spacing);   /* 1rem */
 
 A heading therefore gets **2.5 S above only when preceded by content**, and 1.0 S otherwise. That
 conditional is new to us — our `head_above` is a property of the heading alone. It falls out of the
-existing margin-collapse machinery *if* the space is modelled as the previous block's `below`, but it
+existing margin-collapse machinery *if* the space is modeled as the previous block's `below`, but it
 is genuinely a rule about the **pair**, and §5 W1 treats it as such rather than pretending otherwise.
 
 **Margin collapse itself is already correct.** `Md_Metrics`' header documents `max(prev.below,
@@ -165,7 +165,7 @@ next.above)`, which is what CSS does and what these numbers assume.
 | | Newtpad now | Obsidian, as Wyatt runs it | Obsidian with `readableLineLength: true` |
 |---|---|---|---|
 | measure | **72 ch** of the body face's `'0'` | **none — full pane width** | 700 px (`--file-line-width`) |
-| horizontal placement | **pinned left**, `pad_left` 40 px | fills the pane | centred (`margin-left: auto; margin-right: auto`) |
+| horizontal placement | **pinned left**, `pad_left` 40 px | fills the pane | centered (`margin-left: auto; margin-right: auto`) |
 | pane padding | 40 px left only | **20 px all round** (`--file-margins: var(--size-4-5)`) | 20 px all round |
 
 **§1.1 is what decides this: his `readableLineLength` is `false`, so full width is the target and the
@@ -185,7 +185,7 @@ column = avail                     if state == Full          <- the default
 
 Full:    x = pad
 Left:    x = pad
-Centre:  x = pad + (avail - column) / 2
+Center:  x = pad + (avail - column) / 2
 Right:   x = pad + (avail - column)
 ```
 
@@ -214,9 +214,9 @@ wrap width.** The wrap width is derived *inside* `md_layout_build` as `min(pane,
 sound today only because `m.measure` is itself a pure function of `px` and `faces` — both already key
 terms — so it cannot move without the key moving.
 
-**W3 breaks exactly that.** Switch Full → Centre at an unchanged window and `pane`, `rev`, `px`,
+**W3 breaks exactly that.** Switch Full → Center at an unchanged window and `pane`, `rev`, `px`,
 `ui_scale` and `faces` are all identical, while the wrap width changes. The cache would hand back **the
-Full layout for the Centre state**: stale wrap points, stale block heights, and a hit-test resolving
+Full layout for the Center state**: stale wrap points, stale block heights, and a hit-test resolving
 against geometry nothing drew. It is the failure `Md_Metrics.faces`' own comment describes — *"a layout
 bakes something that a global can move underneath it"* — one field over.
 
@@ -228,7 +228,7 @@ align state for free. `md_content_span`'s own comment (`markdown.odin:4010`) for
 > on the capped value, a table's layout would not invalidate when the pane grew from 100ch to 140ch,
 > because the key never moved.
 
-Passing a capped `column` as the pane reintroduces precisely that: with Centre selected, a pane growing
+Passing a capped `column` as the pane reintroduces precisely that: with Center selected, a pane growing
 from 100ch to 140ch leaves `column` pinned at `43.75 S`, the key never moves, and a **table** — which is
 exempt from the cap and lays out against the full pane — never re-wraps. That bug was found and fixed
 once already; the cap lives inside `md_layout_build`, where the block's *kind* is known, for that
@@ -246,7 +246,7 @@ so it is a draw-and-hit-test term only. `md_block_origin` (three call sites: `ma
 
 **W3's test asserts this by pointer identity of the cache entry, not by comparing content** — the bug
 is stale reuse, and CLAUDE.md's rule is that pointer identity is what cannot pass with it present.
-**Second assertion, against the failure the wrong fix would have caused:** a table at Centre must
+**Second assertion, against the failure the wrong fix would have caused:** a table at Center must
 re-layout when the pane grows, since it ignores the cap. That one goes red against the mitigation this
 section rejected, which is why it is written down rather than assumed.
 
@@ -332,7 +332,7 @@ The devil's advocate pass found two hard constraints that the first draft of D4 
 app (UI spec §10)."* The app sleeps 200–1000 ms inside `MsgWaitForMultipleObjectsEx` when idle. Easing
 needs a ~16 ms wake for the duration of every gesture — a second timer, running at 60 Hz.
 
-**But "blocky" is a complaint about quantisation, not about the absence of animation.** The blockiness
+**But "blocky" is a complaint about quantization, not about the absence of animation.** The blockiness
 is one body-line per notch plus whole-block sync quanta, and removing those produces smoothness *at
 0 ms latency*, which is what §17 wants and what UI spec line 530 already asks for outright:
 
@@ -382,7 +382,7 @@ after any item.
 | **W1** | Type scale, per-level heading leading, and the vertical rhythm of §3.1–3.4 | `md_metrics`, `md_layout_build`'s heading branch | yes |
 | **W2** | Body prose to Segoe UI (D2) — reorder `BODY_FAMILIES`, and re-read the leading floor of §3.3 against the new face's ascent+descent | `platform/text.odin`, `settings.odin`'s curated order | yes |
 | **W3** | Symmetric 20 px pad, the `43.75 S` measure, and the four-case column of §3.5 — **Full is the default** | `md_metrics`, `md_block_origin`, the draw and every hit-test that reads it | yes |
-| **W4** | The Full/Left/Centre/Right segmented control (D3), **revealed on hover** (§5.1), plus the setting it persists to | new `*_layout()` in `src/ui`, drawn by `program`, `settings.odin`, `session.odin` | yes |
+| **W4** | The Full/Left/Center/Right segmented control (D3), **revealed on hover** (§5.1), plus the setting it persists to | new `*_layout()` in `src/ui`, drawn by `program`, `settings.odin`, `session.odin` | yes |
 | **W5** | Block geometry of §3.6 — list indent and hang, quote inset, fence and inline-code padding and radius, rule thickness, table cell padding | `md_metrics` and the per-kind draws | yes |
 | **W6** | B1 — **extract `press_route`** the way `key_route` was extracted, drive it from a new mode, then fix what it names; plus a preview context menu | `main.odin` press routing, `menu.odin`, `test_modes.odin` | yes — §4 B1 |
 | **W7a** | B2 — pixel wheel, and Split sync interpolated within a block-to-block mapping (§4.2) | `md_wheel_px`, `md_preview_scroll`, `md_scroll_px`, the anchor arithmetic | yes |
@@ -422,7 +422,7 @@ checked by reintroducing the defect and watching it go red.
 - **W1, W3, W5 — `metricstest`.** It already asserts the whole scale is `round(k · S)` in one place,
   which is the right shape; the constants change and the structural assertion does not. Assert the
   *values*, never a tolerance — four assertions with slack admitted defects last session.
-- **W3 — a new seam assertion**, and it is the one that matters: for each of Full/Left/Centre/Right, at
+- **W3 — a new seam assertion**, and it is the one that matters: for each of Full/Left/Center/Right, at
   a pane wider than the measure and a pane narrower than it, compare the x the draw uses against the x
   the hit-test resolves from, **and the wrap width each used**. Both terms, because Full and Left share
   an `x` and differ only in `column` — an assertion on `x` alone passes with the two states confused.
@@ -430,13 +430,13 @@ checked by reintroducing the defect and watching it go red.
   measure.
 - **W4 — `odin test src\ui`.** The segmented control's geometry, with no device.
 - **W3 — and the cache-staleness assertion of §3.5.1, which is a separate check from the seam one:**
-  build at pane `P` in Full, then at the same `P` in Centre, and assert the second did not reuse the
+  build at pane `P` in Full, then at the same `P` in Center, and assert the second did not reuse the
   first's cache entry — **by pointer identity, not by comparing content.** The bug is stale reuse, and
   content comparison can pass with it present.
 - **W7a — extend `mdhittest`, or add a scroll mode**: assert that a wheel delta of *n* pixels moves the
   anchor by exactly *n* pixels, and that a Split sync lands the editor at a pixel offset that is **not
   a multiple of any block height**. The second is the assertion that cannot pass with block
-  quantisation present, which is the property to aim for over a content comparison.
+  quantization present, which is the property to aim for over a content comparison.
 - **W6 — `press_route` is the test.** Extracted first, driven by a new mode the way `keytest` drives
   `key_route`, with a case per gate. Sabotage by restoring whichever gate the fix moves and watching
   the mode go red. The live diagnostic (§7) confirms; it does not substitute.
@@ -491,7 +491,7 @@ belong in `docs/ui-spec-gaps/README.md`'s decisions table, not buried here:
 
 ## 8. Deliberately not in scope
 
-- **Colours.** D1. No theme role changes, no Obsidian palette.
+- **Colors.** D1. No theme role changes, no Obsidian palette.
 - **The graduated heading weights** (700/680/660/640/620/600). Refused in §3.2 — four discrete faces.
 - **Images and footnotes**, both in §9.2's unimplemented list and both in `preview-compare.md` §8 as
   known gaps. They stay gaps; this work is typography, spacing and the mouse.

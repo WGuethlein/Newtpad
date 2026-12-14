@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Colour every file type Newtpad claims to open, without breaking the never-freeze rule on huge files.
+**Goal:** Color every file type Newtpad claims to open, without breaking the never-freeze rule on huge files.
 
 **Architecture:** Lexers are **pure functions in `src/base`** over a byte slice, emitting `base.Token{start, len, kind}`. `program` maps `Token_Kind` → `Color_Role` → `plat.Text_Span` and hands them to `plat.text_draw_spans`, which already exists and which `links.odin` already uses. **The renderer needs no changes.** Multi-line state comes from a background per-line index for small files and a bounded backward resync for huge ones.
 
@@ -73,9 +73,9 @@ Write `lex_test.odin` cases **before** the implementation and watch them fail: a
 
 - [ ] **Step 4: Wire into `doc_draw` beside the links, and handle all three interactions**
 
-The link-span collection at `doc.odin:2202-2209` is the model and the neighbour. Three things must be right:
+The link-span collection at `doc.odin:2202-2209` is the model and the neighbor. Three things must be right:
 
-**Wrap.** Spans are row-relative. The row's drawn extent is `vis_end` from `visible_next` — use it, do not recompute. A construct crossing a wrap point must produce correctly rebased spans on both visual rows. `links.odin`'s comment (*"a wrapped link only colours its part here"*) marks where this is already solved; follow it rather than inventing a second approach.
+**Wrap.** Spans are row-relative. The row's drawn extent is `vis_end` from `visible_next` — use it, do not recompute. A construct crossing a wrap point must produce correctly rebased spans on both visual rows. `links.odin`'s comment (*"a wrapped link only colors its part here"*) marks where this is already solved; follow it rather than inventing a second approach.
 
 **Filter.** In filter mode the visible rows are non-contiguous logical lines. For a line-local lexer this is free — say so in a comment, because it stops being free in Task 3 and the next reader needs to know why.
 
@@ -101,11 +101,11 @@ git commit -m "Highlight log files, and the pipeline to do it"
 
 A second line-local lexer, to prove one drops into the pipeline cheaply and to exercise a format-specific role.
 
-JSON strings cannot span lines, so this still needs no state machinery. `Json_Key` distinguishes a string before a `:` from a string used as a value — the one thing that makes JSON highlighting worth having over generic string colouring.
+JSON strings cannot span lines, so this still needs no state machinery. `Json_Key` distinguishes a string before a `:` from a string used as a value — the one thing that makes JSON highlighting worth having over generic string coloring.
 
 - [ ] **Step 1: Unit tests first**, then `base.lex_json`: keys, string values, numbers (including negative, exponent, and `.5`-style malformed input that must not crash), `true`/`false`/`null` as `Keyword`, structural `{}[],:` as `Punct`.
 - [ ] **Step 2: Register the extension.** If nothing beyond registration is needed, that is the pipeline working — say so, it is evidence about Task 1's design.
-- [ ] **Step 3: A malformed-JSON fixture must not crash or hang** — the lexer colours, it does not validate. An unterminated string ends at the line end; an unbalanced brace is just a `Punct`.
+- [ ] **Step 3: A malformed-JSON fixture must not crash or hang** — the lexer colors, it does not validate. An unterminated string ends at the line end; an unbalanced brace is just a `Punct`.
 - [ ] **Step 4: Verify and commit.**
 
 ---
@@ -121,7 +121,7 @@ The architectural piece. No new file type is *required* here, but the XML/HTML l
 - [ ] **Step 3: The bounded resync for huge files.** Scan back a bounded window from the viewport for a position of unambiguous state, then lex forward. **A cap hit is a bail to `Normal`, not a truncation** — the documented failure mode, not a corrupted one.
 - [ ] **Step 4: `base.lex_xml`,** exercising `<!-- -->` across lines, plus tags, attributes and entity refs.
 - [ ] **Step 5: The filter interaction stops being free.** Non-contiguous rows each need their own state. With the index that is a lookup; with resync it is a resync *per row*, which could be O(rows × window). **Bound it** — and if the bound makes filtered highlighting wrong on huge files, that is a documented limitation, not something to hide.
-- [ ] **Step 6: Test the failure mode explicitly.** A block comment longer than the resync window mis-colours until scrolled to. Assert *that specific behaviour*. A test that pretends the limitation does not exist is worse than no test.
+- [ ] **Step 6: Test the failure mode explicitly.** A block comment longer than the resync window mis-colors until scrolled to. Assert *that specific behavior*. A test that pretends the limitation does not exist is worse than no test.
 - [ ] **Step 7: Verify, sabotage the resync bound, commit.**
 
 ---
@@ -133,7 +133,7 @@ Eleven extensions, one grammar, on machinery Task 3 proved. Where the leverage i
 - [ ] **Step 1: Unit tests first** — line comments, block comments (including nested-looking `/* /* */`, which in C is *not* nested), strings with escapes, char literals, raw/backtick strings where the language has them, numbers in every base, and preprocessor lines.
 - [ ] **Step 2: `base.lex_c`,** taking a keyword set as a parameter so the grammar is written once.
 - [ ] **Step 3: Keyword sets as data**, one per language. Report the source used for each — an invented keyword list is worse than none.
-- [ ] **Step 4: `Syn_Type` is lexical only.** No symbol table, no resolution. Colour by shape (e.g. an identifier after `struct`/`class`, or a known primitive). If a language makes this genuinely ambiguous, emit `None` rather than guessing — a wrong colour is worse than no colour.
+- [ ] **Step 4: `Syn_Type` is lexical only.** No symbol table, no resolution. Color by shape (e.g. an identifier after `struct`/`class`, or a known primitive). If a language makes this genuinely ambiguous, emit `None` rather than guessing — a wrong color is worse than no color.
 - [ ] **Step 5: Verify and commit.**
 
 ---
@@ -143,8 +143,8 @@ Eleven extensions, one grammar, on machinery Task 3 proved. Where the leverage i
 `markdown`, `delimited` (`.csv .tsv`), `config` (`.ini .toml .yaml .yml .cfg .conf .env .gitignore`), `shell` (`.sh .bat .ps1`). Plus `.sql` and `.css` folded into their nearest fit — **state which and why**.
 
 - [ ] **Step 1: Unit tests per lexer, then each implementation.** They are independent; do them one at a time with the tests first.
-- [ ] **Step 2: Markdown must not fight the existing preview.** `markdown.odin` already renders a *styled preview*; this lexer colours the *source* view. They are different features on the same file type and must not be confused for one another.
-- [ ] **Step 3: YAML's significant indentation and multi-line block scalars** (`|`, `>`) need Task 3's state. If that turns out not to fit, report rather than approximating — a YAML lexer that mis-colours block scalars is worse than one that leaves them plain.
+- [ ] **Step 2: Markdown must not fight the existing preview.** `markdown.odin` already renders a *styled preview*; this lexer colors the *source* view. They are different features on the same file type and must not be confused for one another.
+- [ ] **Step 3: YAML's significant indentation and multi-line block scalars** (`|`, `>`) need Task 3's state. If that turns out not to fit, report rather than approximating — a YAML lexer that mis-colors block scalars is worse than one that leaves them plain.
 - [ ] **Step 4: Verify every extension in `text_exts.txt` now resolves to a lexer or is deliberately plain.** Assert that as a test over the actual file, so adding an extension later without a lexer is caught.
 - [ ] **Step 5: Commit.**
 

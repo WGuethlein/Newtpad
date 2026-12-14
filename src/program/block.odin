@@ -104,7 +104,7 @@ block_press_clear :: proc(doc: ^Document) {
 // Is the current view one in which a live rectangle no longer describes what
 // the user can see? Belt and braces with the toggles that are supposed to
 // clear the block outright (.Find_Toggle_Filter, .Toggle_Wrap, .Toggle_Preview,
-// .Toggle_Table -- commands.odin), and the second line of defence for
+// .Toggle_Table -- commands.odin), and the second line of defense for
 // whichever of them ever fails to.
 //
 // doc.filter: the visible rows are a non-contiguous subset of the document's
@@ -153,7 +153,7 @@ block_stale_view :: proc(doc: ^Document) -> bool {
 // for exactly this reason -- a refusal there leaves doc.cursor untouched
 // too, rather than the pointer-tracking assignment main.odin used to make
 // unconditionally before the refusal was even checked. A live pass caught the
-// old mouse-side behaviour: Alt+drag under word wrap was refused as it should
+// old mouse-side behavior: Alt+drag under word wrap was refused as it should
 // be, but doc.cursor kept tracking the pointer anyway, leaving a full linear
 // selection behind that then outlived the gesture -- and even outlived
 // toggling wrap back off, because a real selection had been drawn.
@@ -161,11 +161,11 @@ block_collapse_linear :: proc(doc: ^Document) {
 	doc.anchor = doc.cursor
 }
 
-// The rectangle's four edges, normalised so lo <= hi on both axes regardless
+// The rectangle's four edges, normalized so lo <= hi on both axes regardless
 // of which corner the drag started from -- dragging up-and-left must describe
 // the identical rectangle as dragging down-and-right from the opposite
 // corner, because the draw, the copy and the edit only ever want the
-// normalised form. Both axes normalise independently, which is what makes a
+// normalized form. Both axes normalize independently, which is what makes a
 // rectangle a rectangle rather than a linear range.
 //
 // off_lo/off_hi, not line_lo/line_hi: the vertical coordinate is the BYTE
@@ -306,7 +306,7 @@ block_row_end :: proc(doc: ^Document, line_start: int) -> (row_end: int, truncat
 // The one procedure that turns a rectangle's cell range into bytes for one
 // row. `line_start` is the row's byte offset (from block_bounds, a visible-row
 // iterator, or block_line_start_at -- never derived here); `cell_lo`/`cell_hi` are the
-// rectangle's normalised cell edges (block_bounds). Returns:
+// rectangle's normalized cell edges (block_bounds). Returns:
 //
 //   - byte_lo, byte_hi: the byte range on this row the cell range covers.
 //   - pad_cells: how many spaces an edit would need to type to reach cell_lo,
@@ -315,7 +315,7 @@ block_row_end :: proc(doc: ^Document, line_start: int) -> (row_end: int, truncat
 //   - ok: false when the row could not be resolved within BLOCK_ROW_CAP. The
 //     caller must refuse the row, not guess from a partial scan.
 //
-// Precondition: cell_lo <= cell_hi (block_bounds' normalised form). A rune
+// Precondition: cell_lo <= cell_hi (block_bounds' normalized form). A rune
 // whose cell span straddles either edge is included whole rather than split
 // -- a partial glyph has no byte representation, and including it is the
 // only choice that round-trips through the buffer. The two edges are NOT
@@ -577,7 +577,7 @@ block_extend :: proc(doc: ^Document, t: ^plat.Text, dline, dcell: int) -> Block_
 	doc.block_cursor_line_start = stepped
 	// Clamp the cell axis at 0 -- there is no column left of the start of a
 	// row to extend into, and going negative would make block_bounds' min/max
-	// normalisation paper over an already-wrong value rather than the
+	// normalization paper over an already-wrong value rather than the
 	// rectangle simply stopping at the edge. The vertical axis needs no clamp
 	// of its own: block_step_lines stops at the first and last row of the
 	// document by construction, so it can never hand back an offset outside
@@ -775,7 +775,7 @@ block_drawn :: proc(doc: ^Document) -> bool {return block_active(doc) && !block_
 // One visible row's share of the rectangle: the bytes [byte_lo, byte_hi) of the
 // row starting at `start`, or ok = false when the row shows none (outside the
 // rectangle's lines, a continuation row, a refused cell walk, a row that never
-// reaches cell_lo). The rects below and, in high contrast, the recoloured text
+// reaches cell_lo). The rects below and, in high contrast, the recolored text
 // (doc_draw) both ask this, so the text that turns HighlightText is the text
 // under the Highlight fill. The comments on each test are in
 // block_selection_rects, its first reader.

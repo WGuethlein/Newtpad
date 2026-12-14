@@ -15,7 +15,7 @@ dtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 		got.start == want_start && got.len == want_len && got.kind == want_kind,
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
-		// desynchronises the whole argument list -- so the want triple was
+		// desynchronizes the whole argument list -- so the want triple was
 		// mis-bound too. That garbles the one output sabotage discipline
 		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
@@ -34,7 +34,7 @@ dtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 // A plain unquoted row: two text fields and one that looks like a number,
 // comma-delimited. The delimiter itself is Punct; a purely-numeric field is
 // Number; a text field gets no token at all (plain -- there is no generic
-// "this is a text cell" colour, and inventing one isn't worth a 10th Syn_*
+// "this is a text cell" color, and inventing one isn't worth a 10th Syn_*
 // role for this batch).
 @(test)
 test_lex_delimited_csv_basic_row :: proc(t: ^testing.T) {
@@ -93,7 +93,7 @@ test_lex_delimited_tsv_uses_tab :: proc(t: ^testing.T) {
 }
 
 // An unquoted field that is NOT purely numeric (e.g. "3rd") must not be
-// coloured Number at all -- coluring just the leading digits would assert a
+// colored Number at all -- coluring just the leading digits would assert a
 // number where the field is actually text.
 @(test)
 test_lex_delimited_partial_number_field_stays_plain :: proc(t: ^testing.T) {
@@ -106,15 +106,15 @@ test_lex_delimited_partial_number_field_stays_plain :: proc(t: ^testing.T) {
 	dtok_eq(t, out[0], 3, 1, .Punct, "comma")
 }
 
-// An unterminated quoted field colours to the line's end rather than
-// producing nothing -- same "colour, don't validate" contract as
+// An unterminated quoted field colors to the line's end rather than
+// producing nothing -- same "color, don't validate" contract as
 // lex_json/lex_c's unterminated strings, and the same documented scope cut as
 // lex_xml's unterminated tag: a quoted CSV field containing a literal
 // embedded newline (legal per RFC4180) is NOT tracked across physical lines;
 // it simply re-starts fresh, unquoted, on the next line. See this file's
 // header for why that trade was taken over adding Lex_State here.
 @(test)
-test_lex_delimited_unterminated_quote_colours_to_eol :: proc(t: ^testing.T) {
+test_lex_delimited_unterminated_quote_colors_to_eol :: proc(t: ^testing.T) {
 	line := `"open field, no close`
 	bytes := transmute([]u8)line
 	out: [8]Token

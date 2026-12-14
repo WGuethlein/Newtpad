@@ -23,7 +23,7 @@
 - A 0/1/3/5 control is an option the user must manage.
 - Global plus one bit gives an arithmetic row model (§2).
 
-**The owner's "right-click and inspect" is met by anchoring.** Toggling from the menu keeps the clicked row at the same screen row, so its neighbours open around it in place.
+**The owner's "right-click and inspect" is met by anchoring.** Toggling from the menu keeps the clicked row at the same screen row, so its neighbors open around it in place.
 
 ```odin
 filter_context_set :: proc(doc: ^Document, t: ^plat.Text, on: bool, anchor_off: int, anchor_screen_row: int)
@@ -123,7 +123,7 @@ Not yet Gap-aware on [FS]:
 
 ## 3. Selection and copy
 
-- **Context rows are selectable and copied.** Reading and copying the neighbourhood is the point.
+- **Context rows are selectable and copied.** Reading and copying the neighborhood is the point.
 - **A Gap is never selectable.** The caret skips it; the selection rects skip it.
 - **Copy across a Gap emits `--` plus the line terminator**, like grep. It is emitted only when the selection has bytes on both sides of the gap. A silently joined excerpt reads as contiguous text.
 - `filter_sel_text`'s `if r.kind == .Gap {continue}` (`doc.odin:≈5752`) becomes that emit.
@@ -132,9 +132,9 @@ Not yet Gap-aware on [FS]:
 
 ## 4. Drawing
 
-- **No new colour role.**
+- **No new color role.**
 - **Context rows:** `Text_Muted`, with no lexer and no rule spans.
-  - Muted-on-base is one of §17's six measured pairs. Alpha-dimmed syntax colours would be unmeasured pairs (§17: "measure the text on the highlight").
+  - Muted-on-base is one of §17's six measured pairs. Alpha-dimmed syntax colors would be unmeasured pairs (§17: "measure the text on the highlight").
   - Skipping `doc_lex_state_at(…, LEX_FILTER_RESYNC_WINDOW)` (`doc.odin:≈6820`) saves 4 KiB per row, on exactly the rows context multiplies.
   - Ctrl-held link spans stay.
 - **Match rows** are unchanged, and only they carry match highlighting. A multi-line match's bytes on a context row are still highlighted by offset (`find_match_rects` works on offsets); that is correct, not an exception.
@@ -197,7 +197,7 @@ Not yet Gap-aware on [FS]:
 ## 9. Owner decisions (my recommendation first)
 
 1. **Model:** one global toggle at ±3 (recommended), or stepping radius 0/1/3/5, or per-row.
-2. **Context look:** `Text_Muted` with no colouring (recommended), or full colours dimmed by alpha (unmeasured contrast).
+2. **Context look:** `Text_Muted` with no coloring (recommended), or full colors dimmed by alpha (unmeasured contrast).
 3. **Copy across a gap:** emit `--` (recommended), or join silently.
 4. **Chord:** Alt+X (recommended), or menu and palette only.
 

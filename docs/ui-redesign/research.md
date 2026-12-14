@@ -1,6 +1,6 @@
 # UI redesign research: reference apps and Windows conventions
 
-Research date: 2026-12-10. Scope: how the owner's reference apps (Obsidian, Typora, iA Writer, Zed, Linear, Raycast) and Windows 11 / Windows 11 Notepad handle frame, menus, status, find, settings, palette, type, colour, icons and spacing. Also what users dislike about Notepad++ and about the new Windows Notepad.
+Research date: 2026-12-10. Scope: how the owner's reference apps (Obsidian, Typora, iA Writer, Zed, Linear, Raycast) and Windows 11 / Windows 11 Notepad handle frame, menus, status, find, settings, palette, type, color, icons and spacing. Also what users dislike about Notepad++ and about the new Windows Notepad.
 
 Conventions:
 - A URL after a claim is the source that was read (fetched or a search-result summary of that page).
@@ -23,7 +23,7 @@ Conventions:
 
 **Implications for Newtpad**
 - Put tabs in a 32 px title bar (Notepad, Terminal, Obsidian pattern). Drop the separate title line. Keep three caption buttons right-anchored, about 46 epx each, full-bleed hover, red close.
-- Hit-test the maximize button as `HTMAXBUTTON` or Windows 11 users lose snap layouts; this is the one Windows behaviour users notice at once.
+- Hit-test the maximize button as `HTMAXBUTTON` or Windows 11 users lose snap layouts; this is the one Windows behavior users notice at once.
 - Show "dirty" as a dot on the tab (it swaps with the close "x" on hover, Notepad style). Do not put status text in the tab.
 - Dim title-bar content when the window is inactive.
 
@@ -72,7 +72,7 @@ Conventions:
 - **Obsidian:** settings open embedded (a modal) by default, optionally in a separate window. Sections: Options (General, Editor, Files and links, Appearance, Hotkeys...), Core plugins, Community plugins. Search exists on the Hotkeys and plugin pages, not globally. https://obsidian.md/help/settings . Left-sidebar layout **[from memory, page does not state it]**.
 - **Typora:** native Preferences window with sections including Markdown, Appearance (themes), Export, Image. https://support.typora.io/Images , https://support.typora.io/About-Themes/ (Full section list **[unverified]**.)
 - **Zed:** `settings.json` only until fall 2025; a graphical **Settings Editor** shipped then: "a window with categories on the left and controls on the right," in its own window because user settings are global. Reason: "impossible to make new settings discoverable with a simple JSON file." https://zed.dev/blog/settings-ui (2025-12-12)
-- **Windows 11 Notepad:** a settings page (gear) with App theme (Light / Dark / Use system setting, default system), Font (family, style, size, live preview), word wrap, startup behaviour, and later an "Advanced features" toggle for AI. https://www.windowscentral.com/software-apps/windows-11/10-features-you-probably-didnt-know-about-notepad-for-windows-11 , https://blogs.windows.com/windows-insider/2021/12/07/redesigned-notepad-for-windows-11-begins-rolling-out-to-windows-insiders/
+- **Windows 11 Notepad:** a settings page (gear) with App theme (Light / Dark / Use system setting, default system), Font (family, style, size, live preview), word wrap, startup behavior, and later an "Advanced features" toggle for AI. https://www.windowscentral.com/software-apps/windows-11/10-features-you-probably-didnt-know-about-notepad-for-windows-11 , https://blogs.windows.com/windows-insider/2021/12/07/redesigned-notepad-for-windows-11-begins-rolling-out-to-windows-insiders/
 
 **Implications for Newtpad**
 - A settings page with a left category list and right controls is the convention in all of Obsidian, Zed and Notepad. Keep it short: Notepad's page fits on one screen.
@@ -83,13 +83,13 @@ Conventions:
 - **Raycast:** one search bar on top, focused on open. Empty state shows Favorites first, then recent items. Fuzzy match ("msg" finds Messages); ranking: alias, fuzzy title score, subtitle/keywords, then frecency. Aliases show as a tag beside the name. https://manual.raycast.com/search-bar . Ctrl/Cmd+K opens an **Action Panel** for the selected item; the first action is primary and runs on Enter; actions are in named sections; each shows its shortcut on the right; searching flattens sections into one list. https://manual.raycast.com/action-panel . The bottom bar showing the primary action and "Actions ⌘K" **[unverified, from memory; the manual does not describe it]**. Raycast also ships on Windows (Ctrl+K) per the same manual.
 - **Linear:** Cmd/Ctrl+K, contextual to the current view/selection; `?` opens the full shortcut list. https://linear.app/changelog/2019-10-07-contextual-command-menu , https://linear.app/blog/invisible-details
 - **Obsidian:** Ctrl+P; recently used commands at top (since 1.8.3); once you type, shorter matches rank above recent ones; initial-letter fuzzy match ("scf" finds "Save current file"); pinned commands; hotkeys shown beside commands. https://obsidian.md/help/Plugins/Command+palette
-- **VS Code Quick Pick:** labelled separators for groups, icons, a description and a one-line detail per item, optional title with global buttons. https://code.visualstudio.com/api/ux-guidelines/quick-picks
+- **VS Code Quick Pick:** labeled separators for groups, icons, a description and a one-line detail per item, optional title with global buttons. https://code.visualstudio.com/api/ux-guidelines/quick-picks
 - **Zed:** Ctrl+Shift+P palette, hotkeys right-aligned **[unverified, from memory]**.
-- Match highlighting (bold or accent-coloured matched characters) is common to all of these **[unverified, from memory; no doc states it]**.
+- Match highlighting (bold or accent-colored matched characters) is common to all of these **[unverified, from memory; no doc states it]**.
 
 **Implications for Newtpad**
 - Empty state = recent commands and recent files (Raycast/Obsidian), not the full alphabetical list.
-- Rows: optional 16 px icon, name in UI font, matched letters emphasised, shortcut right-aligned in a muted keycap style. Groups by labelled separator only when the query is empty.
+- Rows: optional 16 px icon, name in UI font, matched letters emphasized, shortcut right-aligned in a muted keycap style. Groups by labeled separator only when the query is empty.
 - Replace the `>_` glyph with a plain search field placeholder ("Search commands and files").
 - Consider a footer line with the Enter action name; it teaches without hint clutter.
 
@@ -106,16 +106,16 @@ Conventions:
 - Monospace only inside the editor. For prose files a duospace/proportional option (iA) and the serif from the UI spec are the "writing-first" edge.
 - Semibold, not bold. Sentence case for every label.
 
-## 8. Colour
+## 8. Color
 
-- **Linear 2024:** theme generator in LCH from three inputs, "base color, accent color, and contrast" (was 98 variables); LCH gives even perceived lightness, also drives elevation levels; reduced blue in the chrome. https://linear.app/blog/how-we-redesigned-the-linear-ui . **2026 refresh:** moved from cool blue-ish grey to a "warmer gray"; sidebar dimmed so content leads; fewer, softer separators: "Structure should be felt not seen." https://linear.app/blog/behind-the-latest-design-refresh . The lavender/indigo accent itself **[unverified, from memory]**.
-- **Obsidian:** accent `--accent-h: 258; --accent-s: 88%; --accent-l: 66%`; purple `#7852ee` light, `#a882ff` dark; colours mixed in OKLCH since 1.13. https://docs.obsidian.md/Reference/CSS+variables/Foundations/Colors
-- **iA Writer:** light and dark themes, "invert colors" option, selectable highlight colour. https://ia.net/writer/support/basics/settings/settings-mac (search summary). Warm paper background and blue cursor **[unverified, from memory]**.
+- **Linear 2024:** theme generator in LCH from three inputs, "base color, accent color, and contrast" (was 98 variables); LCH gives even perceived lightness, also drives elevation levels; reduced blue in the chrome. https://linear.app/blog/how-we-redesigned-the-linear-ui . **2026 refresh:** moved from cool blue-ish gray to a "warmer gray"; sidebar dimmed so content leads; fewer, softer separators: "Structure should be felt not seen." https://linear.app/blog/behind-the-latest-design-refresh . The lavender/indigo accent itself **[unverified, from memory]**.
+- **Obsidian:** accent `--accent-h: 258; --accent-s: 88%; --accent-l: 66%`; purple `#7852ee` light, `#a882ff` dark; colors mixed in OKLCH since 1.13. https://docs.obsidian.md/Reference/CSS+variables/Foundations/Colors
+- **iA Writer:** light and dark themes, "invert colors" option, selectable highlight color. https://ia.net/writer/support/basics/settings/settings-mac (search summary). Warm paper background and blue cursor **[unverified, from memory]**.
 - **Windows 11:** system accent for selection, focus and primary buttons **[unverified here; no page fetched]**.
 
 **Implications for Newtpad**
 - Generate the palette from base + accent + contrast in OKLCH (Linear/Obsidian method). This also gives elevation steps for palette and menus without hand-tuning.
-- Use a slightly warm neutral, not blue-grey. Dim chrome relative to text; prefer background steps over 1 px lines.
+- Use a slightly warm neutral, not blue-gray. Dim chrome relative to text; prefer background steps over 1 px lines.
 - One accent, used for cursor, selection, focus ring and the active tab marker only. Offer "Windows accent" as the default accent so the app feels native.
 
 ## 9. Light vs dark defaults
@@ -135,13 +135,13 @@ Conventions:
 ## 10. Iconography
 
 - **Obsidian uses Lucide** (confirmed): https://docs.obsidian.md/Plugins/User+interface/Icons , https://docs.obsidian.md/Reference/CSS+variables/Foundations/Icons . Obsidian sizes: xs 14, s 16, m 18, l 18; stroke 2 px at 14/16, 1.75 px at 18. It ships most, not all, of Lucide.
-- **Lucide rules:** 24 x 24 canvas, 2 px stroke, round caps and joins, 1 px padding, 2 px corner radius (1 px under 8 px), at least 2 px between elements. ISC licence **[licence from memory]**. https://lucide.dev/guide/design/icon-design-guide . At 16 px that renders as a 1.33 px stroke.
-- **Fluent System Icons:** Regular, Filled, Light and Color sets; MIT licence. https://github.com/microsoft/fluentui-system-icons . Use Filled for selected states; regular for actions. https://fluent2.microsoft.design/iconography . Sizes 16/20/24/28/32/48 **[unverified, from memory]**.
+- **Lucide rules:** 24 x 24 canvas, 2 px stroke, round caps and joins, 1 px padding, 2 px corner radius (1 px under 8 px), at least 2 px between elements. ISC license **[license from memory]**. https://lucide.dev/guide/design/icon-design-guide . At 16 px that renders as a 1.33 px stroke.
+- **Fluent System Icons:** Regular, Filled, Light and Color sets; MIT license. https://github.com/microsoft/fluentui-system-icons . Use Filled for selected states; regular for actions. https://fluent2.microsoft.design/iconography . Sizes 16/20/24/28/32/48 **[unverified, from memory]**.
 - **Phosphor:** six weights (Thin, Light, Regular, Bold, Fill, Duotone), MIT **[unverified: phosphoricons.com refused the connection]**.
 - Windows menu icons are 16 x 16. https://learn.microsoft.com/en-us/windows/apps/design/controls/menus
 
 **Implications for Newtpad**
-- 16 px line icons at an effective 1.25-1.5 px stroke is consistent with both Lucide-at-16 and Obsidian. Fluent System Icons Regular is the most "native Windows" choice; Lucide is the Obsidian look. Both are permissive licences; draw a small handmade subset (about 20 glyphs) in one style rather than mixing.
+- 16 px line icons at an effective 1.25-1.5 px stroke is consistent with both Lucide-at-16 and Obsidian. Fluent System Icons Regular is the most "native Windows" choice; Lucide is the Obsidian look. Both are permissive licenses; draw a small handmade subset (about 20 glyphs) in one style rather than mixing.
 - Fewer icons (Linear 2026 cut icon use). Icons only where meaning is standard (search, settings, close, new tab).
 
 ## 11. Spacing and radii
@@ -153,14 +153,14 @@ Conventions:
 
 **Implications for Newtpad**
 - Adopt Fluent's numbers wholesale: 4 px grid, 4 px control radius, 8 px overlay radius (palette, menus, find bar if floating), 0 px for docked bars.
-- Row heights: 32 px title/tab bar, about 28-32 px palette and menu rows, 24 px status bar **[last two are judgement, not sourced]**.
+- Row heights: 32 px title/tab bar, about 28-32 px palette and menu rows, 24 px status bar **[last two are judgment, not sourced]**.
 
 ## 12. Windows 11 conventions users expect (summary)
 
 - 32 px title bar, tabs in it, right-anchored caption buttons with snap layouts on maximize hover (sections 1 and 11).
 - Context menus: 8 px radius, 16 px icons only for well-known commands, separators between groups, shortcuts right-aligned (menu doc above; accelerator alignment **[from memory]**).
 - Segoe UI Variable, Body 14/20, Caption 12/16, sentence case, semibold not bold (section 7).
-- Light/dark follows system; accent colour from the system (section 9).
+- Light/dark follows system; accent color from the system (section 9).
 - Mica is the default title-bar material, but Microsoft also says title bars should "blend with the rest of the window if possible" — a flat fill is within guidance. https://learn.microsoft.com/en-us/windows/apps/design/basics/titlebar-design
 
 ## 13. What users dislike: Notepad++ and the new Notepad
@@ -172,7 +172,7 @@ Conventions:
 - No Reddit or Hacker News threads surfaced in four searches; claims about those forums are **[not found]**.
 
 **Windows 11 Notepad (users who want plain Notepad)**
-- AI rewrite added (announced 2024-11-06; Copilot in Notepad 2025), criticised as out of place in a "quick and dirty" tool. https://www.theregister.com/2025/05/23/microsoft_ai_notepad , https://en.wikipedia.org/wiki/Windows_Notepad
+- AI rewrite added (announced 2024-11-06; Copilot in Notepad 2025), criticized as out of place in a "quick and dirty" tool. https://www.theregister.com/2025/05/23/microsoft_ai_notepad , https://en.wikipedia.org/wiki/Windows_Notepad
 - Markdown formatting (2025) and tables drew "what happened to the app we loved?" coverage. https://www.windowscentral.com/software-apps/microsoft-adds-tables-and-more-ai-to-notepad-what-happened-to-the-app-we-loved , https://it.slashdot.org/story/25/11/24/1512259/the-slow-transformation-of-notepad-into-something-else-entirely-continues
 - April 2026: Copilot button renamed to a pen "Writing tools"; "AI features" setting renamed "Advanced features"; critics call it cosmetic. https://www.techpowerup.com/348135/microsoft-starts-removing-copilot-from-notepad-snipping-tool-and-more-in-windows-11 , https://www.windowscentral.com/microsoft/windows-11/microsoft-finally-begins-removing-copilot-from-notepad-on-windows-11-but-the-ai-still-persists
 - Demand signal: an ex-Microsoft engineer's 2.5 KB "no bloat" Notepad got wide coverage. https://cybernews.com/news/microsoft-notepad-reimagined-tinyretropad/ , https://techradar.com/computing/windows/pure-old-school-windows-ex-microsoft-engineer-shrinks-down-notepad-to-2-5-kilobytes-with-no-bloat-no-telemetry-no-nonsense

@@ -41,7 +41,7 @@ Confidence: **D** = I verified it with the driver on 2026-12-10. **H** = I read 
 | Shell | Right-click menus | Editor: Cut, Copy, Paste, Select All, Find, Filter. Tab: Reveal, Copy Full Path, Close, Close Others | D |
 | Shell | Settings as a tab, keyboard driven | Sections Session, Appearance, Editor. Values change with Left/Right | D |
 | Shell | Themes | Dark and Light (switched live). Also custom `.theme` files and Obsidian Dark and Light | D (Dark/Light), H (others) |
-| Shell | Rebindable keys, colour rules, user `.lang` files | Present as editable files | H |
+| Shell | Rebindable keys, color rules, user `.lang` files | Present as editable files | H |
 | Shell | Check for updates, crash reports, installer | Present | H |
 | Text | Find, replace, replace all, case, whole word, regex | Works. Replace All changed the file | D |
 | Text | Block (column) selection, move line up/down | Present | H |
@@ -50,7 +50,7 @@ Confidence: **D** = I verified it with the driver on 2026-12-10. **H** = I read 
 | Text | Format Document (JSON, XML, CSS, HTML) | One-line JSON became 14 lines | D |
 | Text | Encodings | Detects and reopens as UTF-8, UTF-16LE and CP1252. Saves LF or CRLF. Shows "Mixed" line endings | D (Mixed), H (others) |
 | Type | File Type… picker with "Detect from content" | Picked "Log" for `big.log`, with "50 of 50 lines" as the evidence | D |
-| Logs | Opens a 200 MB log | Line count exact at once. Syntax colours for time, level and worker | D |
+| Logs | Opens a 200 MB log | Line count exact at once. Syntax colors for time, level and worker | D |
 | Logs | Ctrl+L filter | 40,192 ERROR lines out of 2,026,826, with true line numbers in the gutter | D |
 | Logs | Alt+X context lines | ±3 lines. The view grew from 40,192 to 299,744 rows. Alt+X again turns it off | D |
 | Logs | Tail-follow of a growing file | Stays at the bottom while the file grows | H (§6dh) |
@@ -59,7 +59,7 @@ Confidence: **D** = I verified it with the driver on 2026-12-10. **H** = I read 
 | CSV | Table grid (Ctrl+T) | 3 columns, 4 rows. The quoted "Paris, FR" stayed in one cell | D |
 | CSV | Sort, multi-column sort, filter by value | Present | H |
 | Markdown | Ctrl+M cycle: preview, split, source | All three worked | D |
-| Markdown | Tables, callouts, code colours in the preview | Rendered in Obsidian style | D |
+| Markdown | Tables, callouts, code colors in the preview | Rendered in Obsidian style | D |
 | Markdown | Images, embeds, inline HTML, math, Mermaid, properties panel | Present | H (§6dv, §6dz) |
 
 ### 1.3 Measurements
@@ -137,7 +137,7 @@ Do not compare them to the decimal place.
 | Notepad3 | free, BSD-3 | 4.65 MB installer [S16] | — | — | No limit. Warns above 4 MB [S76] | 7.26.602.1, 2026-06-02 [S16] |
 | Notepad4 | free, BSD-3 | ~1.1 MB zip [S18] | — | — | — | v26.10, 2026-10-18 [S18] |
 | Sublime Text 4 | $99 personal, 3 years of updates [S20] | — | ~20 MB rep. [S12] | — | No limit. A 2 GB JSON crashed, rep. (ST3 era) [S21] | build 4215, 2026-09-25 [S19] |
-| VS Code | free | — | ~322 MB rep. [S12] | ~1 s rep. | Syntax colour off above 20 MB or 300 K lines. Not synced to extensions above 50 MB [S22] | 1.150, Dec 2026 [S23] |
+| VS Code | free | — | ~322 MB rep. [S12] | ~1 s rep. | Syntax color off above 20 MB or 300 K lines. Not synced to extensions above 50 MB [S22] | 1.150, Dec 2026 [S23] |
 | EmEditor Pro | $60 first year, then $45/year, or $6/month [S26] | — | — | Vendor: "58% faster" in v25.1 [S27] | **16 TB** claimed [S24]. Edit while loading [S80] | v26.4, 2026-11-06. v26.5 preview 2026-12-08 [S27] |
 | EmEditor Free | free, personal use only [S25] | same exe | — | — | Large File Controller, CSV and Filter are Pro only [S25] | as above |
 | UltraEdit | $99.95/year subscription [S28] | — | — | — | "10 GB+" [S29]. 42 GB in >2 min, rep. [S66] | 2026.1, Oct 2026 [S30] |
@@ -154,7 +154,7 @@ Do not compare them to the decimal place.
 | V File Viewer | $20, 6 years of upgrades [S53] | 8.7 MB [S53] | — | — | "100 gigabytes" [S53] | V16 SR1, date UNVERIFIED |
 | Typora | $14.99, 3 devices [S54] | ~89–93 MB rep. [S56] | — | — | **~2 MB hard limit** [S55] | 1.14.18, date UNVERIFIED [S54] |
 | Obsidian | free, also for work since 2025-02 [S57] | 236 MB (v1.6.5) [S58] | 250–700 MB rep. [S59] | slow, rep. [S69] | Trouble above ~1 MB. Renderer crashes on 1–5 MB files, rep. [S60] | 1.15.1, 2026-11-12 [S62] |
-| File Pilot (model) | free in beta. Perpetual licence planned. ~$40–50 / ~$200–250 rep., UNVERIFIED [S63][S64] | 2.46 MB [S63] | ~17 MB rep. [S64] | "milliseconds" (vendor) [S63] | n/a (file manager) | beta v0.8.5, 2026-08-31 [S65] |
+| File Pilot (model) | free in beta. Perpetual license planned. ~$40–50 / ~$200–250 rep., UNVERIFIED [S63][S64] | 2.46 MB [S63] | ~17 MB rep. [S64] | "milliseconds" (vendor) [S63] | n/a (file manager) | beta v0.8.5, 2026-08-31 [S65] |
 
 ### 2.2 Each product in a few lines
 
@@ -174,7 +174,7 @@ users now distrust it for that reason [S10].
 **Notepad3 and Notepad4.** Small Scintilla notepads, classic Win32 UI, no log filter, no Markdown
 preview [S17][S18].
 
-**Sublime Text 4.** Native, fast, $99. Users complain about the licence nag [S70]. Preview, tail and
+**Sublime Text 4.** Native, fast, $99. Users complain about the license nag [S70]. Preview, tail and
 filter need packages.
 
 **VS Code.** Everything through extensions. The complaint is weight: ~322 MB idle [S12], 600 MB on
@@ -198,7 +198,7 @@ It is an IDE, not a notepad.
 under the main view, highlighter sets, follow [S42]. Read-only. Open regex-crash issues and no
 stable release since 2022 [S44].
 
-**BareTail and SnakeTail.** Tail-only viewers. BareTail has colour rules; filter-tail is in paid
+**BareTail and SnakeTail.** Tail-only viewers. BareTail has color rules; filter-tail is in paid
 Pro [S47]. SnakeTail follows rotating logs and Event Logs [S48].
 
 **LogExpert.** The most active free log tool. Tail, filter tab, highlighting, columnizers; needs
@@ -213,7 +213,7 @@ needs 250–700 MB of RAM [S59] and crashes on Markdown files of a few MB [S60].
 only since 1.14.2 (early access) [S61].
 
 **File Pilot.** The model, not an editor: a handmade 2.46 MB file manager with a palette [S63]. HN
-praised speed, size and the dark UI; it criticised closed source and price [S64][S74]. Still beta,
+praised speed, size and the dark UI; it criticized closed source and price [S64][S74]. Still beta,
 free until v1 [S65].
 
 ---
@@ -241,11 +241,11 @@ product, not from a source fetched today. Treat a starred cell as a lead.
 | Spellcheck | ✗ | ✓ | ~ plugin* | ✓* | ~ ext* | ✓* | ✗ | ✗ | ✓* |
 | AI / account prompts | ✗ none | AI needs account | ✗ | ✗ | Copilot* | ✗* | ✗ | ✗ | ✗* |
 | **Logs** | | | | | | | | | |
-| Files > 2 GB | ✓ (CLAUDE.md) | ✗ ~1 GB | ✗ 2 GB cap | ~ | ~ no colour >20 MB | ✓ 16 TB | ✓ 10+ GB | ~ slow | ✗ |
+| Files > 2 GB | ✓ (CLAUDE.md) | ✗ ~1 GB | ✗ 2 GB cap | ~ | ~ no color >20 MB | ✓ 16 TB | ✓ 10+ GB | ~ slow | ✗ |
 | Filter to matching lines | ✓ Ctrl+L | ✗ | ~ Mark* | ✗ package* | ✗ ext* | ✓ | ✓ pane | ✓ tab | ✗ |
 | Context lines around a hit | ✓ Alt+X ±3 | ✗ | ✗ | ✗ | ✗* | ✓* | ~ main pane | ~* | ✗ |
 | Tail-follow | ✓ (H) | ✗ | ~ no editing | ✗* | ~ reload* | ✓ | ✓ | ✓ | ✗ |
-| Colour rules / highlight sets | ✓ rules + `.lang` | ✗ | ~ UDL* | ✓ syntax | ✓ ext | ✓* | ✓ sets | ✓ | ✗ |
+| Color rules / highlight sets | ✓ rules + `.lang` | ✗ | ~ UDL* | ✓ syntax | ✓ ext | ✓* | ✓ sets | ✓ | ✗ |
 | Edit the log in place | ✓ | ✓ small | ✓ ≤2 GB | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | CSV grid | ✓ sort, filter | ✗ | ✗ plugin* | ✗ | ~ ext* | ✓ CSV mode | ✗ | ~ columnizer | ✗ |
 | **Markdown** | | | | | | | | | |
@@ -259,7 +259,7 @@ product, not from a source fetched today. Treat a starred cell as a lead.
 
 1. **Huge files in a small exe.** A 200 MB log reached its first frame in **5.4–7.6 ms** and had a full
    line index in **70 ms** warm and **140 ms** cold. Its scroll p99 stayed under 3 ms. The exe is **2.14
-   MiB**. Notepad++ stops at 2 GB [S13]. Typora stops at 2 MB [S55]. VS Code turns off syntax colour
+   MiB**. Notepad++ stops at 2 GB [S13]. Typora stops at 2 MB [S55]. VS Code turns off syntax color
    above 20 MB [S22]. Kate froze on 1 GB [S35]. Only EmEditor (subscription) and the read-only
    viewers go further.
 2. **Logs, CSV and Markdown in one editable tool.** Filter (40,192 hits in 2.03 M lines), ±3 context
@@ -281,7 +281,7 @@ product, not from a source fetched today. Treat a starred cell as a lead.
 | Find in files / in all tabs | Notepad++, Sublime, VS Code, EmEditor: a results list with click-to-jump |
 | Recent files, reopen closed tab | Every browser-style editor (VS Code, Sublime, Notepad++): Ctrl+Shift+T and a recent list |
 | Line number deep in big files | EmEditor and klogg show it everywhere. Newtpad shows no `Ln` past 4 MiB into the file |
-| Highlighter sets and marks for logs | klogg: switchable sets of regex → colour, plus marks that stay visible in the filtered view [S42] |
+| Highlighter sets and marks for logs | klogg: switchable sets of regex → color, plus marks that stay visible in the filtered view [S42] |
 | Spellcheck | Win11 Notepad (on by default [S1]), Sublime, EmEditor |
 | Memory | Reported idle RAM: Sublime ~20 MB and Notepad++ ~32 MB [S12]. Newtpad's harness: ~50 MB before a file opens |
 | Price against free | Notepad++, Notepad3, klogg and LogExpert are free and good. Newtpad must earn a price |

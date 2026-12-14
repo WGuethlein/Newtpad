@@ -11,7 +11,7 @@
 //   * The DIGEST answers "did the pixels move?". A draw-call count is exactly
 //     the kind of assertion that passes while the content is wrong — halving the
 //     count by dropping half the glyphs scores as a win. So the ordered stream of
-//     instances the GPU consumes (position, size, colour, UVs, per instance) is
+//     instances the GPU consumes (position, size, color, UVs, per instance) is
 //     hashed as well. Two runs that produce the same digest submitted the same
 //     geometry in the same order, whatever number of DrawInstanced calls it took
 //     to get there.
@@ -30,7 +30,7 @@
 package platform
 
 // The instance layouts are hashed as raw bytes, so any padding the compiler
-// inserted would be hashed too — uninitialised, and therefore different between
+// inserted would be hashed too — uninitialized, and therefore different between
 // two runs that drew identical frames. Both structs are all-f32 today and pack
 // exactly; these assert that nobody adds a field that breaks it.
 #assert(size_of(Text_Instance) == 12 * size_of(f32))
@@ -38,7 +38,7 @@ package platform
 // SDF, plus [3]f32 of explicit padding to keep the instance 16-byte aligned.
 // The padding is DECLARED rather than left to the compiler precisely because of
 // the note above -- these bytes are hashed, and implicit padding would be
-// uninitialised and differ between two runs that drew the same frame.
+// uninitialized and differ between two runs that drew the same frame.
 // Hearth batch 1 took `stroke` out of that padding ([2]f32 left): still 64 bytes,
 // which UI spec §19.1 requires and this asserts.
 #assert(size_of(Quad) == 16 * size_of(f32))

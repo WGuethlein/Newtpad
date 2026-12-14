@@ -46,7 +46,7 @@ import "core:unicode/utf8"
 //
 // `span` is the index into the Shape_Span slice the glyph came from, and is
 // always 0 for shape_run. The pair (span, off) is the glyph's address in the
-// caller's text; `span` alone is how the draw knows which colour and which face
+// caller's text; `span` alone is how the draw knows which color and which face
 // this glyph belongs to, and how an inline-code background finds its extent.
 Shaped_Glyph :: struct {
 	x, y: f32,
@@ -516,7 +516,7 @@ shape_spans :: proc(
 }
 
 // How a column's visual lines sit inside its own width. A table's separator row
-// says :--- / :--: / ---: and every one of a cell's wrapped lines has to honour
+// says :--- / :--: / ---: and every one of a cell's wrapped lines has to honor
 // it, which is why this is a per-line property of a COLUMN and not a one-off pad
 // applied to a cell.
 Shape_Align :: enum u8 {
@@ -533,7 +533,7 @@ Shape_Align :: enum u8 {
 // caller will later hand shaped_draw, and the columns must appear in that array's
 // own order. shape_columns re-bases every glyph's `span` onto the flat array by
 // accumulating the columns' lengths, so a column whose spans came from a separate
-// allocation would draw in another column's colour and face.
+// allocation would draw in another column's color and face.
 Shape_Column :: struct {
 	spans: []Shape_Span,
 	x:     f32, // left edge, in the row's coordinate space
@@ -665,8 +665,8 @@ shape_columns :: proc(
 //
 // `spans` must be the SAME slice the run was shaped from: each glyph's `span`
 // indexes it for the face and size to rasterize at. `colors` is parallel to it,
-// one colour per span; a short or nil `colors` falls back to `base` for the
-// spans it does not cover, which is what a single-colour block wants.
+// one color per span; a short or nil `colors` falls back to `base` for the
+// spans it does not cover, which is what a single-color block wants.
 //
 // `lines` draws only the run's FIRST `lines` visual lines; negative means all of
 // them, which is every caller that has no reason to care. It is expressed as a
@@ -697,7 +697,7 @@ shaped_draw :: proc(
 	on_color: [4]f32 = {},
 ) {
 	if s == nil || len(s.glyphs) == 0 {return}
-	// 2026-07-29 review, F6: behaviourally redundant with the per-glyph filter
+	// 2026-07-29 review, F6: behaviorally redundant with the per-glyph filter
 	// below (`lines >= 0 && int(sg.line) >= lines`, which already skips every
 	// glyph when lines == 0 -- verified by sabotage: deleting this line changes
 	// nothing shapetest can observe). Kept as the fast path that skips building
@@ -717,7 +717,7 @@ shaped_draw :: proc(
 		sp := spans[si]
 		color := base
 		if si < len(colors) {color = colors[si]}
-		// After the span's colour, so a span the caller made transparent (the
+		// After the span's color, so a span the caller made transparent (the
 		// synthetic-bold second pass) stays skipped.
 		if gi_ < len(on) && on[gi_] && color.a > 0 {color = on_color}
 		// A fully transparent span emits nothing at all. That is what lets a

@@ -14,7 +14,7 @@ still read `TABLE_SORT_KEYS_MAX` symbolically, so only the constant, the test ca
 **Architecture:** `Table_Sort.col`/`desc` become a fixed key vector (`keys[3]`, `nkeys`). `offs`/`perm`/
 `rank`, `doc.top`'s byte-offset invariant and both lifetime hooks are untouched — only *how `perm` is
 computed* changes. The header gains a second hit region (a chevron) produced by one `table_header_layout()`
-and consumed by draw, hit-test, hover and cursor. The existing menu-bar dropdown is generalised to take an
+and consumed by draw, hit-test, hover and cursor. The existing menu-bar dropdown is generalized to take an
 anchor and an item slice; no second dropdown is written.
 
 **Tech stack:** Odin `dev-2026-07a`, `core:slice` (`sort_by_with_data`), D3D11 via `src/platform`.
@@ -76,9 +76,9 @@ propose it in the HANDOFF entry if it becomes unwieldy, do not do it here.
 
 ---
 
-### Task 1: The key vector, with single-key behaviour unchanged
+### Task 1: The key vector, with single-key behavior unchanged
 
-A pure refactor. **No behaviour changes in this task at all** — `nkeys` is only ever 0 or 1 when it ends,
+A pure refactor. **No behavior changes in this task at all** — `nkeys` is only ever 0 or 1 when it ends,
 and every existing test must pass untouched. That is what makes it independently reviewable: a reviewer
 can reject Task 2's ordering logic while approving this.
 
@@ -144,7 +144,7 @@ table_sort_key :: proc(doc: ^Document, col: int) -> (k: int, ok: bool) {
 
 - [ ] **Step 3: Migrate the seven call sites, one at a time**
 
-Each keeps its behaviour exactly:
+Each keeps its behavior exactly:
 
 | Site | Was | Becomes |
 |---|---|---|
@@ -211,7 +211,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool
 //
 // ks/kl index the key arena rather than `key` being filled as the arena grows: a
 // [dynamic]u8 REALLOCATES, and a string captured before a growth points into freed
-// memory. Every key is spanned first and materialised in one pass once the arena
+// memory. Every key is spanned first and materialized in one pass once the arena
 // has stopped moving. That bug is silent -- the comparator reads plausible garbage
 // and produces a plausible ORDER -- and with two keys there are twice as many
 // chances to make it.
@@ -287,7 +287,7 @@ fail-closed check.
 
 - [ ] **Step 4: Settle `numeric` per key, then sort**
 
-After the arena stops growing: materialise every `f[i].key`, set each key's `numeric` from its own
+After the arena stops growing: materialize every `f[i].key`, set each key's `numeric` from its own
 accumulators, parse `num` for numeric keys only, fill a `Sort_Ctx`, then
 
 ```odin
@@ -438,9 +438,9 @@ git add src/program/table.odin src/program/main.odin src/program/test_modes.odin
 
 ---
 
-### Task 4: Generalise the dropdown to an anchor and an item slice
+### Task 4: Generalize the dropdown to an anchor and an item slice
 
-**No behaviour change to the menu bar.** This task ships with the bar working exactly as before and the
+**No behavior change to the menu bar.** This task ships with the bar working exactly as before and the
 new anchor unused.
 
 **Files:**
@@ -549,7 +549,7 @@ Remove from sort      enabled: table_sort_key(doc, c).ok
 Clear sort            enabled: table_sorted(doc)
 ```
 
-Disabled rows are **greyed, not hidden** — `Menu_Item.enabled`'s own comment gives the reason (a menu that
+Disabled rows are **grayed, not hidden** — `Menu_Item.enabled`'s own comment gives the reason (a menu that
 offers commands which silently no-op is lying about what it does). Give the full-vector case an
 `item_disabled_reason`, or it reads as a broken row.
 
@@ -673,7 +673,7 @@ clause start" from the finished string would name the wrong bytes the first time
 
 Measure the longest 2-key line
 (`120,000 rows · 8 columns · sorted by Department asc, Last Name desc · click to clear`)
-against the summary band at the narrowest supported window. **Decide the behaviour if it does not fit and
+against the summary band at the narrowest supported window. **Decide the behavior if it does not fit and
 implement that decision** — do not leave it to be discovered. The cap is already at 2 for a separate
 reason (Task 2's measurement), so lowering it further is not the answer here; if the line does not fit,
 the answer is in the wording or the band, and it goes to Wyatt.
@@ -785,7 +785,7 @@ never piped through `2>&1`, or the push "fails" after tagging and before the Rel
 - [ ] **Step 7: Update the queues**
 
 Delete the multi-column-sort half of `docs/requested-features.md` §1's entry (the filtering half stays for
-batch 20), and add the shipped behaviour to `docs/features.md`. These are queues, not histories.
+batch 20), and add the shipped behavior to `docs/features.md`. These are queues, not histories.
 
 ---
 
@@ -800,7 +800,7 @@ batch 20), and add the shipped behaviour to `docs/features.md`. These are queues
 | §6 one layout, chevron, edge precedence | 6 |
 | §7 summary row | 7 |
 | §8 commands, palette exclusion | 5 |
-| §9 generalise `Menu_State` | 4 |
+| §9 generalize `Menu_State` | 4 |
 | §10 tests 1–5, 8 / 6 / 7 / 9 / 10 | 2 / 3 / 5 / 6 / 7 |
 | §10 sabotage | every task, own step |
 | §11 out of scope | not implemented anywhere — verify in the whole-branch review |

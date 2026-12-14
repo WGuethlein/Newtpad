@@ -6,12 +6,12 @@ name = "Syslog"
 
 [files]
 # Not auth.log, kern.log or daemon.log: a .log file is the built-in Log type,
-# whose level and number colours this definition lacks -- Set File Type picks it.
+# whose level and number colors this definition lacks -- Set File Type picks it.
 filenames = ["syslog", "messages"]
 fence = ["syslog"]
 
 [detect]
-# A month name, not any capitalised three-letter word: `Mon 14 09:00:00` is a diary.
+# A month name, not any capitalized three-letter word: `Mon 14 09:00:00` is a diary.
 sample_line = '^(<\d+>)?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d\d:\d\d:\d\d \S+ [\w./-]+(\[\d+\])?:'
 min_matches = 2
 

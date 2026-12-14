@@ -184,7 +184,7 @@ the throughput budget.
 
 ### 3.1 Tokenizer
 
-A forgiving tokenizer modelled on the HTML Living Standard's states, cut down to what a reader
+A forgiving tokenizer modeled on the HTML Living Standard's states, cut down to what a reader
 needs. It never fails.
 
 | Input | Token |
@@ -259,7 +259,7 @@ Rules:
 | `li` | `- ` / `N. ` item; a stray `<li>` gets an implied list |
 | `li` whose first content is `<input type=checkbox [checked]>` | `- [ ] ` / `- [x] `, never toggleable (§4.5) |
 | `blockquote` | `> ` |
-| `pre` | fenced code: verbatim after decoding; inner tags ignored except `<br>`; first LF after `<pre>` dropped; fence length `max(3, longest backtick run + 1)`; info word from `class="language-X"`/`lang-X` on `pre` or its first `code`; coloured by `md_fence_lexer` (`markdown.odin:2563`). Fence body lines are not soft-broken (§3.5). |
+| `pre` | fenced code: verbatim after decoding; inner tags ignored except `<br>`; first LF after `<pre>` dropped; fence length `max(3, longest backtick run + 1)`; info word from `class="language-X"`/`lang-X` on `pre` or its first `code`; colored by `md_fence_lexer` (`markdown.odin:2563`). Fence body lines are not soft-broken (§3.5). |
 | `code`, `tt`, `samp` | inline code span (backtick run `k+1`; space padding when needed). Inner tags ignored. Split into consecutive spans at `HTML_MD_LINE` (§3.5). |
 | `b strong` → bold; `i em cite dfn var` → italic; `s strike del` → strike; `u ins` → `<u>`; `mark sub sup kbd` → `<mark>` `<sub>` `<sup>` `<kbd>` (whitelist, `markdown.odin:2495`, verified) | |
 | `q` | text in “ ” |
@@ -314,7 +314,7 @@ Rules:
   paragraph resumes with the same inline state. Shadow line `![ALT|W](nwt:N)` / `![ALT|WxH](nwt:N)`
   (`md_embed_size`, verified); `ALT` has `]`, `|`, newlines → spaces. In a data-table cell an image
   is its alt text in italics.
-- **An image-only link**: the image block, then a one-line link paragraph labelled with the alt
+- **An image-only link**: the image block, then a one-line link paragraph labeled with the alt
   text, else the host, else "Link".
 
 ### 3.6 Tables
@@ -389,7 +389,7 @@ Hostile inputs:
 
 ### 3.9 Writing Markdown the preview reads back exactly
 
-The preview's grammar is Obsidian-flavoured. The list below was built by grepping **every Obsidian
+The preview's grammar is Obsidian-flavored. The list below was built by grepping **every Obsidian
 construct detector** in `markdown*.odin` (`%%`, `==`, `#`, `[[`, `![[`, `[^`, `$$`, `$`, `[!`,
 `---`, bare URLs, `<!--`, mermaid), not only `md_inline` (review #5):
 
@@ -412,7 +412,7 @@ construct detector** in `markdown*.odin` (`%%`, `==`, `#`, `[[`, `![[`, `[^`, `$
    skips it for the shadow (review #5).
 6. **Bare URLs** are linked by `md_split_bare_links` (`markdown.odin:4839`, `:4965`). **H2** skips it.
 7. **Table cells split on every `|`** (`md_split_cells`, `markdown.odin:805-812`, verified), though
-   `md_is_table_row` honours `\|` (`:779`). **H3** honours `\|` for the shadow.
+   `md_is_table_row` honors `\|` (`:779`). **H3** honors `\|` for the shadow.
 8. **Front matter** at byte 0: hr is `***`, every text `-` is escaped; a test asserts the shadow
    never starts with `---`.
 9. **Fence state above the pane** is a guess past 64 KB (`md_fence_seed` `:3748`, `md_fence_known`
@@ -420,9 +420,9 @@ construct detector** in `markdown*.odin` (`%%`, `==`, `#`, `[[`, `![[`, `[^`, `$
 10. **Footnote multiline flag**: `strings.contains(e.src, "[^")` (`markdown_containers.odin:963`,
     verified) matches the escaped `\[^` too. Effect: the block is re-laid out per revision — a cost,
     not a wrong render. Accepted, no hook.
-11. **Mermaid**: a fence whose info word is `mermaid` draws as labelled source
+11. **Mermaid**: a fence whose info word is `mermaid` draws as labeled source
     (`markdown.odin:4616`, verified). The converter writes the `class="language-mermaid"` info word
-    as given; the reader then shows labelled source, as the Markdown preview does. Accepted.
+    as given; the reader then shows labeled source, as the Markdown preview does. Accepted.
 12. **Inline HTML** in the shadow is only the whitelist the converter writes; every text `<` is escaped.
 
 ### 3.10 A page built by scripts
@@ -491,10 +491,10 @@ registered codec. For every image the reader shows — local, `data:` and remote
 checks magic bytes (PNG `89 50 4E 47`, JPEG `FF D8 FF`, GIF `GIF87a`/`GIF89a`, WebP `RIFF....WEBP`)
 and then calls `CreateDecoder` with that container's GUID and the Microsoft built-in vendor GUID.
 Other bytes → "could not be shown". Markdown's image path keeps today's call (decision 4), via a
-`formats` parameter whose zero value is today's behaviour.
+`formats` parameter whose zero value is today's behavior.
 
 **Tiny images are dropped** (review #14): lazy-load pages use 1×1 transparent `data:` GIFs with
-`width`/`height`, and `md_image_size` honours `sw×sh` exactly (`markdown_images.odin:346-358`,
+`width`/`height`, and `md_image_size` honors `sw×sh` exactly (`markdown_images.odin:346-358`,
 verified), so they would draw as large blank boxes. In the reader, an image whose natural size is
 2×2 pixels or less gets zero height and no placeholder.
 
@@ -599,7 +599,7 @@ Document.html_out: ^base.Html_Out   // set ONLY on a shadow; the hook gate
 | Layout, draw, hit-test | main, viewport-first, unchanged |
 
 **Debounce.** A job starts `HTML_DEBOUNCE_MS` = **60 ms** after the last edit (Split typing), or at
-once when the view opens or the file reloads. A running job is cancelled first. A 256 KB page
+once when the view opens or the file reloads. A running job is canceled first. A 256 KB page
 converts in ~2–4 ms on the worker, so Split shows the edit ~65 ms after the last keystroke. Larger
 files show it when the job lands.
 
@@ -742,7 +742,7 @@ after, none written during the run; not checked on other Windows versions).
 ### 6.4 Placeholder text
 
 The existing embed-message block (`markdown_images.odin:421-432`, verified): same 14 px secondary
-text as Markdown's placeholders, plus one link-coloured action span.
+text as Markdown's placeholders, plus one link-colored action span.
 
 | State | Text | Action |
 |---|---|---|
@@ -923,7 +923,7 @@ Precedent: Hearth batch 2 planned 16 KB and measured **+35.8 KB** (HANDOFF §6eg
 §6eo records ~10 KB of code per by-value `Document` copy site (verified). Revision 1's +45 KB was a
 plan-style number; plans here have run at about 2×.
 
-| Part | Naive (default optimisation) |
+| Part | Naive (default optimization) |
 |---|---|
 | tokenizer + converter + tables + fuzz-free paths | 30–40 KB |
 | entity table (~260) | 4 KB |
@@ -955,7 +955,7 @@ before T3. After T7, if the total is over **55 KB**, apply lever 4 in order unti
 
 ## 10. Out of scope
 
-CSS (colours, fonts, `display`, `float`, `hidden`); JavaScript; forms; iframes; `<base href>`; video,
+CSS (colors, fonts, `display`, `float`, `hidden`); JavaScript; forms; iframes; `<base href>`; video,
 audio, canvas, SVG, MathML; image maps; `srcset`/`sizes` beyond the first URL; animation (first
 frame); `data-src` lazy attributes; editing in Read; find in Read (off today, `find.odin:544`,
 verified); printing; reader-mode extraction (Q6); the full entity table; remote images in the
@@ -990,7 +990,7 @@ task.
 *Default: no row.*
 
 **Q2. Remote images in the Markdown preview too?** It would close a parity row but changes Markdown
-behaviour. *Default: HTML only.*
+behavior. *Default: HTML only.*
 
 **Q3. `http://` images?** Recommendation: never fetched. *Default: refused, with a reason.*
 
@@ -1054,7 +1054,7 @@ was accepted. All 19 are accepted; none is rejected.
 | 11 | Host rules bypassable (`localhost.`, `127.1`, hex/octal, inward DNS) | **Accepted** | `http_host_ok` checks characters only (`http.odin:122-133`) | §6.2 (literal parser, per-hop peer-address check, port 443 only), `host_rules_test`, `htmlremotetest`, risk 4 |
 | 12 | Fetch per keystroke; failure cache unbounded | **Accepted** | follows from §5.3 of revision 1 (a new resource per edit) and "for the process" | §6.6 throttle, §6.3 failure LRU 512, `htmlremotetest` |
 | 13 | WIC picks any installed codec | **Accepted** | `CreateDecoderFromStream(stream, nil, 0, &dec)` (`image.odin:174`) | §4.2 Decoding, §6.2, `htmlimagetest` |
-| 14 | `data:`/remote don't fit the path-keyed worker; linear key compare; 1×1 spacers | **Accepted** | worker reads `job.key` as a path (`markdown_images.odin:101-108`); `md_img_find` compares strings (`:132-135`); `md_image_size` honours `sw×sh` (`:346-358`) | §4.2 job kinds, hashed keys, tiny drop; `htmlimagetest` |
+| 14 | `data:`/remote don't fit the path-keyed worker; linear key compare; 1×1 spacers | **Accepted** | worker reads `job.key` as a path (`markdown_images.odin:101-108`); `md_img_find` compares strings (`:132-135`); `md_image_size` honors `sw×sh` (`:346-358`) | §4.2 job kinds, hashed keys, tiny drop; `htmlimagetest` |
 | 15 | Plan not incremental; fake fetcher replaces the whole fetch; size optimistic | **Accepted** | precedent +35.8 KB vs 16 KB (HANDOFF §6eg); ~10 KB per by-value Document (§6eo) | §2.1 (row `.None` until T9), §11 (every task dark), §6.2 (`g_http_hop` replaces one hop), §9 |
 | 16 | Restore position lost; px dropped while typing | **Accepted** | revision 1's swap formula used only `md_top.block` | §5.2 swap step 3, `htmlviewtest`, `htmlswaptest` |
 | 17 | Fuzz oracle compares text against the same converter | **Accepted** | revision 1 §8.4 | §8.4 intent stream (kind + text + style), `htmlreadertest` hand-written expectations |
@@ -1124,7 +1124,7 @@ Two §8.6 budgets were measured at T6 and missed. The owner changed the budgets,
   move. Before, the preview jumped to the span's start (the top of the file for a line ending).
 - **The frame loop wakes every 25 ms while a job runs**, not every 5 ms. A result lands at most
   25 ms late.
-- **A job that has run for the debounce (60 ms) is not cancelled** by a newer edit. It lands,
+- **A job that has run for the debounce (60 ms) is not canceled** by a newer edit. It lands,
   and the next job follows. So a file appended to faster than it converts still shows more than
   its prefix. Residual: typing faster than one key per 60 ms with no pause still cancels each
   young job; the page updates at the first pause, as before.
@@ -1164,7 +1164,7 @@ Two §8.6 budgets were measured at T6 and missed. The owner changed the budgets,
   `tools/drive/htmlconsenttest.py` checks the real loop (the first wiring put the call after the
   swallow, and only the driven test could see that).
 - **Stopping.** When the last reader tab closes, queued fetches are dropped and running ones are
-  cancelled (an epoch and a per-worker flag; `http_fetch` polls the flag). At exit `html_net_stop`
+  canceled (an epoch and a per-worker flag; `http_fetch` polls the flag). At exit `html_net_stop`
   joins the workers for at most 1.5 s, inside the 10 s teardown watchdog; a worker still inside
   one blocking WinHTTP phase is ended by the hard exit (HANDOFF §6es).
 - **The frame loop** wakes every 100 ms while a download is out, and once when the throttle's

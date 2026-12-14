@@ -17,14 +17,14 @@ Use `install.ps1` output (already installed) or the release exe. Two files worth
 
 ## 1. The things most likely to be broken
 
-**⚠ Colours after the gamma change.** v0.26.0 shipped washed out and v0.26.1 fixed the canvas clear.
+**⚠ Colors after the gamma change.** v0.26.0 shipped washed out and v0.26.1 fixed the canvas clear.
 The clear is now verified byte-exact, but *blended* pixels are not.
-- [X] Dark theme: background is a warm near-black, not grey
+- [X] Dark theme: background is a warm near-black, not gray
 - [X] Light theme: page is warm off-white (`#FAF8F3`), not pure white
 - [X] Text does not look bloated or haloed — glyph edges got deliberately heavier
 - [X] Selection, find highlights and the filter band read as tints, not as solid blocks
 
-**⚠ Syntax colours, as the colourblind-safe palette.** Chosen by search against a deuteranopia and
+**⚠ Syntax colors, as the colorblind-safe palette.** Chosen by search against a deuteranopia and
 protanopia simulation, not by eye. The measurement says the worst adjacent pair went 6.4 → 15.7 (Dark)
 and → 10.9 (Light); whether that is *enough* is the thing only you can answer.
 - [X] Open a `.cs` or `.json`. Can you tell **strings** (teal) from **numbers** (amber)?
@@ -58,7 +58,7 @@ and → 10.9 (Light); whether that is *enough* is the thing only you can answer.
 - [X] Ctrl+Tab shows a focus ring on the tab; **clicking** a tab shows none
 
 **Caption buttons** — now drawn geometry, not font glyphs.
-- [X] Minimise / maximise / close look right, and maximise changes shape when maximised
+- [X] Minimize / maximize / close look right, and maximize changes shape when maximized
 - [X] At 150% display scaling the strokes thicken rather than staying hairlines
 
 **Window floor.**
@@ -78,11 +78,11 @@ Open a `.md`, press Ctrl+M until you reach Preview or Split.
 	- the base color text gets muted but the theme colors don't, maybe we just add a filter over all colors dropping them the same percent as the white/base color?
 - [ ] `>> nested` shows **two** quote bars, indented — not one
 	- This is correct, though in the edit view the first > is green, where the rest are white... slight change, not a huge priority
-- [ ] A ` ```json ` or ` ```cs ` block is **syntax coloured** inside the fence
+- [ ] A ` ```json ` or ` ```cs ` block is **syntax colored** inside the fence
 	- the trailing backticks don't get recognized, they're even a different color... it just makes the rest of the file a codeblock. Also, when the code block start goes off screen, the viewport stops rendering the whole codeblock
 - [ ] YAML front matter at the top of a file reads as a muted card, not as two rules
 	- i'm not exactly sure what this is supposed to look like... it shows as muted, i see the start and end ---, and i see like a quote bar on the side but it's thinner
-- [X] In the plain editor view, `C:\temp\file.txt` does **not** italicise the rest of the line
+- [X] In the plain editor view, `C:\temp\file.txt` does **not** italicize the rest of the line
 
 
 ---
@@ -90,7 +90,7 @@ Open a `.md`, press Ctrl+M until you reach Preview or Split.
 ## 4. Menus, palette, settings, status bar
 
 - [X] View menu: rows read "Word Wrap", not "Toggle Word Wrap"
-- [X] On a `.md`, **Table View** is greyed with `CSV and TSV only` where the shortcut goes
+- [X] On a `.md`, **Table View** is grayed with `CSV and TSV only` where the shortcut goes
 - [ ] Each dropdown is only as wide as **its own** longest row
 	- encoding is long
 - [X] Ctrl+P: category and accelerator columns **line up** and do not collide (this was your screenshot)
@@ -116,7 +116,7 @@ Open a `.md`, press Ctrl+M until you reach Preview or Split.
 	- Alt+C/W work, i'm not sure about having some be Alt and some be Ctrl. need to have some sort of standard to follow for the default set atleast
 - [X] Whole word on: `cat` does **not** match inside `cat_x` or `concat`
 - [X] Regex on with an invalid pattern like `cat(`: reads `(invalid pattern)`, not "no matches"
-- [X] Open a very large file — nothing above should have changed its behaviour
+- [X] Open a very large file — nothing above should have changed its behavior
 
 ---
 

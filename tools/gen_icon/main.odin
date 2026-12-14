@@ -47,7 +47,7 @@
 // PNG from 48px up, BMP for 16/20/24/32. CHANGED (2026-07-29 review, F8): this
 // was PNG for 256 only, which left 36 KB of the 39 KB resource as raw BGRA --
 // 44% of the whole batch's exe growth, in a file whose every entry is flat
-// colour and therefore almost pure run-length. DEFLATE of each stored entry
+// color and therefore almost pure run-length. DEFLATE of each stored entry
 // measured: 16 -> 94 bytes, 20 -> 102, 24 -> 114, 32 -> 139, 48 -> 205,
 // 64 -> 247. The two largest are where the bytes are (48*48*4 + 64*64*4 is
 // 25 KB of the 36), so those two move and the four smallest stay.
@@ -71,11 +71,11 @@
 //   1 where alpha==0 (transparent), 0 elsewhere.
 //
 // PNG blob layout: signature + IHDR + IDAT + IEND chunks, 8-bit RGBA
-// (colour type 6), no interlacing. The IDAT payload is a real zlib stream:
-// each scanline gets the PNG row filter (types 0-4) that minimises the
+// (color type 6), no interlacing. The IDAT payload is a real zlib stream:
+// each scanline gets the PNG row filter (types 0-4) that minimizes the
 // sum-of-absolute-differences heuristic, then the filtered bytes are
 // compressed with DEFLATE using fixed Huffman codes (RFC 1951 BTYPE=01) over
-// a hash-chain LZ77 match search. This image is five flat-colour rectangles
+// a hash-chain LZ77 match search. This image is five flat-color rectangles
 // on a flat background, so the Up filter turns most scanlines into runs of
 // zero and LZ77 collapses those runs hard -- no dynamic Huffman tables
 // needed to get from ~262 KB raw down to a few KB. See verify_png below:
@@ -124,7 +124,7 @@ inside_rect :: proc(fx, fy: f64, r: ui.Rect) -> bool {
 // Standard rounded-rect containment test, for the rect `r`: outside its box is
 // out; inside the "plus" formed by excluding the four radius x radius corner
 // squares is always in; inside a corner square is in only within `radius` of
-// that corner's centre.
+// that corner's center.
 inside_rounded_rect :: proc(fx, fy: f64, r: ui.Rect, radius: f64) -> bool {
 	x, y, w, h := fx - f64(r.x), fy - f64(r.y), f64(r.w), f64(r.h)
 	if x < 0 || x >= w || y < 0 || y >= h {
@@ -136,8 +136,8 @@ inside_rounded_rect :: proc(fx, fy: f64, r: ui.Rect, radius: f64) -> bool {
 }
 
 // Returns top-down RGBA8, size*size*4 bytes, straight (non-premultiplied)
-// alpha with colour taken only from covered sub-samples (so a fully
-// transparent pixel's RGB is deterministic paper colour, not garbage, even
+// alpha with color taken only from covered sub-samples (so a fully
+// transparent pixel's RGB is deterministic paper color, not garbage, even
 // though nothing should ever composite it visibly).
 render :: proc(size: int) -> []u8 {
 	M := ui.app_mark_layout({0, 0, f32(size), f32(size)}, ui.app_icon_border(size))
@@ -251,7 +251,7 @@ encode_bmp_entry :: proc(rgba: []u8, size: int) -> []u8 {
 	put_u32le(buf, &off, 0) // biClrUsed
 	put_u32le(buf, &off, 0) // biClrImportant
 
-	// XOR (colour) data, bottom-up, BGRA -- 4 bytes/pixel needs no row padding.
+	// XOR (color) data, bottom-up, BGRA -- 4 bytes/pixel needs no row padding.
 	for row := size - 1; row >= 0; row -= 1 {
 		for col := 0; col < size; col += 1 {
 			idx := (row * size + col) * 4
@@ -305,7 +305,7 @@ paeth_predictor :: proc(a, b, c: int) -> int {
 }
 
 // Applies each of PNG's five per-scanline filters (spec §9.2) to an RGBA8
-// image, bpp=4, and keeps whichever filter minimises the sum of the
+// image, bpp=4, and keeps whichever filter minimizes the sum of the
 // filtered bytes read as signed values -- the standard "minimum sum of
 // absolute differences" heuristic (libpng's default). The image is only
 // 256 rows even at its largest, so this is a full per-row search across all
@@ -913,7 +913,7 @@ png_encode :: proc(rgba: []u8, size: int) -> []u8 {
 	put_u32be(ihdr[:], &ioff, u32(size)) // width
 	put_u32be(ihdr[:], &ioff, u32(size)) // height
 	ihdr[8] = 8 // bit depth
-	ihdr[9] = 6 // colour type: RGBA
+	ihdr[9] = 6 // color type: RGBA
 	ihdr[10] = 0 // compression method
 	ihdr[11] = 0 // filter method
 	ihdr[12] = 0 // interlace method

@@ -303,7 +303,7 @@ keymap_lookup :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) 
 // hand-written chord naming one of them would fire with no menu behind it and no
 // target of its own to aim at -- at best a refusal, at worst whatever the last
 // context menu happened to leave behind. Refused
-// here, the same as any other name this loop does not recognise, rather than
+// here, the same as any other name this loop does not recognize, rather than
 // carved out by the caller: a name that matches no reachable command IS an
 // unknown command.
 command_from_name :: proc(s: string) -> (Command_Id, bool) {
@@ -513,7 +513,7 @@ keymap_load :: proc() -> (bound: int, refused: int) {
 // keystroke without a restart. That loop is the whole point of the menu row --
 // without it, testing a binding means restarting the app.
 //
-// The compare normalises both sides for the same reason theme's does: doc.path
+// The compare normalizes both sides for the same reason theme's does: doc.path
 // can arrive from the Save dialog, from argv or from an Explorer drop, and can
 // name the same file with different case and separators than the one built
 // from session_dir().

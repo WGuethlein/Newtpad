@@ -51,12 +51,12 @@ Each decision has this order: the question, the options, the picture, the recomm
 
 ### D03. Prose width
 
-**Question:** With word wrap on, do Markdown and plain text wrap at 76 columns, centred, or at the window width?
+**Question:** With word wrap on, do Markdown and plain text wrap at 76 columns, centered, or at the window width?
 
-- **A (the specification, §8):** at most 76 columns, centred in the pane. Logs, code and data keep the full width. Not built. The picture of A is a drawing.
+- **A (the specification, §8):** at most 76 columns, centered in the pane. Logs, code and data keep the full width. Not built. The picture of A is a drawing.
 - **B (as now):** the text wraps at the width of the window. This is your own request of 2026-08-05 (HANDOFF §6cw: "it should be reflective of the width"). The old 100-column cap was removed for it.
 
-![D03: 76 columns centred against the window width](../progress/batch-9/q-batch9c-measure.png)
+![D03: 76 columns centered against the window width](../progress/batch-9/q-batch9c-measure.png)
 
 **Recommendation:** B. It is what you asked for after live use. A 76-column width can come later as a setting, if you want one.
 
@@ -289,7 +289,7 @@ The footer cells Saved, Selection and Info have no tooltip.
 
 Batch 8 kept A and left this for you (HANDOFF §6em, `batch-8/settings.md`). It is in Settings > General for each user.
 
-**Recommendation:** A. A change of default changes behaviour for every user, and "Remember last view" already keeps the view a user picks.
+**Recommendation:** A. A change of default changes behavior for every user, and "Remember last view" already keeps the view a user picks.
 
 **If you do not answer:** A stays.
 
@@ -404,7 +404,7 @@ The rows most worth a look (labels that changed, defaults):
 | Editor | Word wrap for new tabs | switch | off | "Word wrap new documents" |
 | Editor | Reflow column | stepper 20-200, steps of 4 | 80 | "Reflow column" |
 | Editor | Links | On Ctrl / Always underlined / Always tinted | On Ctrl | "Show links" |
-| Advanced | Colour rules | button "Edit…" | - | View menu / palette only |
+| Advanced | Color rules | button "Edit…" | - | View menu / palette only |
 | About | Updates | "Check for updates" | - | Help menu / palette |
 
 <!-- FULL:batch-8/settings.md -->
@@ -552,7 +552,7 @@ Do this only if you use high contrast.
 1. Turn on a Windows contrast theme (Settings > Accessibility > Contrast themes).
 2. In Newtpad: select text, hover a tab, hover the caption buttons, open a menu, open Settings, close a tab with changes (the question).
 
-**Correct:** every hovered or selected item shows its text in the theme's highlight text colour, readable on the highlight. The close button uses the highlight colour, not red. Floating surfaces have a 2 px border. (The tests use only Windows' "Night sky" colours.)
+**Correct:** every hovered or selected item shows its text in the theme's highlight text color, readable on the highlight. The close button uses the highlight color, not red. Floating surfaces have a 2 px border. (The tests use only Windows' "Night sky" colors.)
 
 Result: __
 
@@ -563,7 +563,7 @@ Result: __
 3. Open a wide CSV file in Table view. Drag the horizontal bar.
 4. Open a menu in a short window so that it scrolls. Drag its bar.
 
-**Correct:** the thumb is 8 px wide with round ends and no track. It changes colour on hover, and again while you drag. Each drag follows the pointer. A click in the lane moves the view.
+**Correct:** the thumb is 8 px wide with round ends and no track. It changes color on hover, and again while you drag. Each drag follows the pointer. A click in the lane moves the view.
 
 Result: __
 
@@ -615,7 +615,7 @@ From `docs/product-model.md` §8. Each line has the recommendation of that docum
 | P11 | **Release PDB.** `-debug -o:speed` with a separate release log level? | Yes, and `release.ps1` archives the PDB for each tag. |
 | P12 | **Live driver / MCP.** Test-only, or a free shipped feature later? | Not now. If shipped, free, after a security review. |
 
-**If you do not answer:** nothing about commerce is built. Signing and the licence work wait for P01 and P06.
+**If you do not answer:** nothing about commerce is built. Signing and the license work wait for P01 and P06.
 
 ---
 

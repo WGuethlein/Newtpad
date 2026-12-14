@@ -173,7 +173,7 @@ test_pt_view_survives_edits :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(got), before)
 }
 
-// A Windows-1252 file must be recognised as such, not passed through as UTF-8.
+// A Windows-1252 file must be recognized as such, not passed through as UTF-8.
 // Read as UTF-8 its high bytes are invalid, so the text renders as garbage and —
 // worse — saving writes that garbage back, corrupting the user's file.
 @(test)
@@ -252,7 +252,7 @@ test_line_endings :: proc(t: ^testing.T) {
 	defer delete(to_lf)
 	testing.expect_value(t, string(to_lf), "a\nb\nc")
 
-	// Mixed input normalises cleanly. The lone CR in "c\rd" is NOT a break and
+	// Mixed input normalizes cleanly. The lone CR in "c\rd" is NOT a break and
 	// must survive byte-for-byte: Newtpad counts lines by '\n' alone, so a bare
 	// CR is content (a CSV field, terminal output), and paste routes through
 	// here. Written as an explicit \r in the expectation, not a copy of the
@@ -546,7 +546,7 @@ test_pt_content_end_cap_bounded :: proc(t: ^testing.T) {
 	testing.expect(t, !exact, "the cap was hit before any content byte")
 	// And what it returns when it gives up is today's whole-buffer answer, never
 	// a trimmed one: a caller that ignores `exact` still gets correct-if-untrimmed
-	// behaviour rather than a selection that stops in the middle of the tail.
+	// behavior rather than a selection that stops in the middle of the tail.
 	testing.expect_value(t, end, len(big))
 
 	// The exact boundary, one byte either side of it. `big` is "abc\n" + 9000

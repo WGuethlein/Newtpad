@@ -20,7 +20,7 @@
 // never drop. Any other right cell drops once the right side would leave the
 // left side less than `min_left`, and every cell after a dropped one in its
 // pass drops too, so cells drop from the left end of the list and never leave a
-// hole. The left side ellipsises first: a left cell is narrowed to what is left,
+// hole. The left side ellipsizes first: a left cell is narrowed to what is left,
 // and dropped only below `min_label`.
 //
 // Pure arithmetic over f32 in device pixels: the caller scales the metrics.
@@ -52,7 +52,7 @@ Footer_Metrics :: struct {
 	seg_gap:   f32, // 2
 	track_pad: f32, // 2: the segmented track around its segments
 	min_left:  f32, // the room the left side keeps before a right cell drops
-	min_label: f32, // a left label narrower than this drops instead of ellipsising
+	min_label: f32, // a left label narrower than this drops instead of ellipsizing
 }
 
 FOOTER_SEGS_MAX :: 4
@@ -62,7 +62,7 @@ Footer_Cell_Out :: struct {
 	box:     Rect, // what is drawn: the cell (cell_h tall) or the switch's track
 	hit:     Rect, // what is clicked: the box's columns, the footer's full height
 	tx:      f32, // the label's left
-	label_w: f32, // the room the label may draw in (narrower than its width when ellipsised)
+	label_w: f32, // the room the label may draw in (narrower than its width when ellipsized)
 	segs:    [FOOTER_SEGS_MAX]Rect,
 	nseg:    int,
 }
@@ -72,7 +72,7 @@ Footer_Layout :: struct {
 	cells: []Footer_Cell_Out, // left side left to right, then right side right to left
 	nleft: int, // cells[:nleft] are the left side's
 	// The room between the two sides: the message run (warnings, progress) and the
-	// centred notice draw in it and nowhere else.
+	// centered notice draw in it and nowhere else.
 	free:  Rect,
 }
 
@@ -172,7 +172,7 @@ footer_layout :: proc(cells: []Footer_Cell_In, bar: Rect, revealed: bool, m: Foo
 			w := footer_cell_w(c, m)
 			room := right_edge - lx
 			if w > room {
-				// Ellipsise first (spec §5): the label gets what is left.
+				// Ellipsize first (spec §5): the label gets what is left.
 				if room - 2 * m.cell_pad < m.min_label {
 					dropped = true
 					continue

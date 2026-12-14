@@ -23,7 +23,7 @@ happening.
 
 For a notepad whose entire pitch is that it is instant, 50ms of fade is the least valuable thing in the
 specification and the only one that costs an architectural property. Skipped deliberately, not
-forgotten. §18's *other* content — the focus ring, reduced-motion, hit-target sizes, never-colour-alone
+forgotten. §18's *other* content — the focus ring, reduced-motion, hit-target sizes, never-color-alone
 — is all in scope.
 
 The one piece of motion that carries information rather than polish, §13's 1.5s "Saved" flash, already
@@ -49,7 +49,7 @@ Audited, because §4.2 reads as a list of refinements and two of its items are a
 - **Tabs show no modified state at all.** Nothing in `ui_tabs.odin` reads `doc.modified`; only the
   window title gets the `*`. With several tabs open there is no way to see which have unsaved edits.
   The spec's "reserve an 8px slot so the truncation point never moves" is about layout stability — but
-  the marker it stabilises does not exist yet.
+  the marker it stabilizes does not exist yet.
 - **No ambiguous-name disambiguation.** Two tabs called `notes.md` are indistinguishable.
 - **Truncation is end-ellipsis**, so `2026-07-27-batch-11-sync.md` loses the extension — the part that
   identifies the file. §4.2 wants the middle elided.
@@ -63,7 +63,7 @@ Audited, because §4.2 reads as a list of refinements and two of its items are a
 ## The tasks
 
 1. **`tabs_layout()`** — one procedure producing every tab's rect, consumed by the draw, the hit-test,
-   the reorder, the overflow count and the scroll clamp. No behaviour change; fixed width retained, so
+   the reorder, the overflow count and the scroll clamp. No behavior change; fixed width retained, so
    any visual difference is a bug. This is the task whose test is a seam test: what is drawn against
    what is clickable, at the boundary sizes.
 2. **Variable width 132–220**, plus middle truncation, the dirty marker in a reserved slot, ambiguous
@@ -77,7 +77,7 @@ Audited, because §4.2 reads as a list of refinements and two of its items are a
 
 ## Verification
 
-The seam test is the batch's centre: **compare the drawn tab rect against the hit-tested one**, for
+The seam test is the batch's center: **compare the drawn tab rect against the hit-tested one**, for
 every tab, at boundary widths — one tab, tabs exactly filling the rail, tabs overflowing, and the
 narrow-window floor. Then sabotage by reintroducing a second x computation and watch it fail.
 

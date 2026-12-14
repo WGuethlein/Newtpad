@@ -4,7 +4,7 @@
 // (program's mark_draw) and every entry of the application icon
 // (tools/gen_icon, which imports this package). The spec asks that the window
 // and the icon match; they did not while each had its own table of rectangles
-// (the icon had its caret beside the lines, in another colour, and no border).
+// (the icon had its caret beside the lines, in another color, and no border).
 //
 // The drawing is 16 units square: paper from (2, 1), 12 x 14, with a border and
 // rounded corners; two text lines, 7 x 1.2 and 5 x 1.2; a 1.6 x 3 caret under
@@ -19,7 +19,7 @@ package ui
 // been 3 since Hearth batch 2. An owner question (q-owed-mark.png).
 APP_MARK_RADIUS_UNITS :: f32(3)
 
-// The colours that do not follow the theme (spec §16a). The caret is the live
+// The colors that do not follow the theme (spec §16a). The caret is the live
 // Accent in the window and APP_MARK_CARET in the icon, which never changes.
 APP_MARK_PAPER :: [3]u8{0xF2, 0xEB, 0xE0}
 APP_MARK_EDGE :: [3]u8{0xB9, 0xB0, 0xA2}

@@ -87,7 +87,7 @@ Find_Card :: struct {
 	acts:       [2]Rect, // Replace, Replace all (w == 0 when dropped)
 	link:       Rect, // the filter link's hit box
 	link_tx:    f32,
-	row_y:      [4]f32, // each row's top: find, chips, replace, link (for the draw's centring)
+	row_y:      [4]f32, // each row's top: find, chips, replace, link (for the draw's centering)
 }
 
 @(private = "file")
@@ -128,7 +128,7 @@ find_card_layout :: proc(in_: Find_Card_In, m: Find_Card_Metrics) -> (C: Find_Ca
 	fend := f.x + f.w - m.field_pad
 	// The query keeps at least text_min to type into. A field too narrow for the
 	// icon, the count and that drops the icon first, then shrinks the count (the
-	// draw ellipsises it), then drops the count: what you type wins.
+	// draw ellipsizes it), then drops the count: what you type wins.
 	reserve := (max(m.count_min, 0) + m.count_gap) if in_.count_w > 0 else 0
 	tl := f.x + m.field_pad
 	if fend - tl - m.icon - m.icon_gap - reserve >= m.text_min {
@@ -136,7 +136,7 @@ find_card_layout :: proc(in_: Find_Card_In, m: Find_Card_Metrics) -> (C: Find_Ca
 		tl = C.icon.x + C.icon.w + m.icon_gap
 	}
 	// The count keeps a fixed minimum so it does not jump as digits change, and
-	// never takes more than about half the text area (an error message ellipsises).
+	// never takes more than about half the text area (an error message ellipsizes).
 	cw := f32(0)
 	if in_.count_w > 0 {
 		// 0.65: a pattern's reason ("Pattern: a ( or [ is not closed") fits at
@@ -202,7 +202,7 @@ find_card_layout :: proc(in_: Find_Card_In, m: Find_Card_Metrics) -> (C: Find_Ca
 	C.row_y[3] = ry
 	C.link_tx = fw(inner_l + m.field_pad)
 	// Rounded UP to a whole pixel: fr rounds to nearest, and a box that rounds
-	// below the label's width makes the draw ellipsise a label that fits.
+	// below the label's width makes the draw ellipsize a label that fits.
 	lw := min(f32(int(in_.link_w)) + 1, iw - m.field_pad)
 	C.link = fr(C.link_tx - m.link_pad, ry + 2, lw + 2 * m.link_pad, m.link_h - 4)
 	ry += m.link_h
@@ -311,7 +311,7 @@ Filter_Band_Metrics :: struct {
 	btn:      f32, // 28: close
 	link_pad: f32, // 4: around the link's text (its hit box)
 	bar:      f32, // 2: the progress hairline
-	text_max: f32, // 0.4: the query's quoted part ellipsises at this share of the band
+	text_max: f32, // 0.4: the query's quoted part ellipsizes at this share of the band
 }
 
 Filter_Band_In :: struct {

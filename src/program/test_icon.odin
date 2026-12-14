@@ -10,7 +10,7 @@
 // with its own idea of a rectangle.
 //
 // icon_mark_frame_check then draws the window's mark (mark_draw) into a real
-// frame at 100 % in the Light theme, whose Accent is the icon's caret colour,
+// frame at 100 % in the Light theme, whose Accent is the icon's caret color,
 // and compares it with the 16 px entry, pixel for pixel.
 package main
 
@@ -100,7 +100,7 @@ when NEWTPAD_TESTS {
 		defer {g_theme = saved_theme;UI_SCALE = saved_scale}
 		g_theme = theme_light()
 		UI_SCALE = 1
-		BG :: [3]f32{0.2, 0.3, 0.9} // a colour the mark does not hold
+		BG :: [3]f32{0.2, 0.3, 0.9} // a color the mark does not hold
 		plat.text_frame_begin(&h.gfx, &h.text)
 		plat.gfx_begin_frame(&h.gfx, BG.r, BG.g, BG.b)
 		dl: rd.Draw_List
@@ -110,9 +110,9 @@ when NEWTPAD_TESTS {
 		rd.flush(&dl)
 		plat.gfx_end_frame(&h.gfx, 0)
 		px, _ := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
-		ic_chk(bad, g_theme[.Accent] == [4]f32{f32(ui.APP_MARK_CARET.r) / 255, f32(ui.APP_MARK_CARET.g) / 255, f32(ui.APP_MARK_CARET.b) / 255, 1}, "the Light theme's Accent is the icon's caret colour #B0542A")
-		// Every pixel of the entry that is one whole colour (not a blended corner)
-		// is that colour in the frame; every transparent one is the background.
+		ic_chk(bad, g_theme[.Accent] == [4]f32{f32(ui.APP_MARK_CARET.r) / 255, f32(ui.APP_MARK_CARET.g) / 255, f32(ui.APP_MARK_CARET.b) / 255, 1}, "the Light theme's Accent is the icon's caret color #B0542A")
+		// Every pixel of the entry that is one whole color (not a blended corner)
+		// is that color in the frame; every transparent one is the background.
 		same, differ, first := 0, 0, ""
 		for y in 0 ..< 16 {
 			for x in 0 ..< 16 {
@@ -135,7 +135,7 @@ when NEWTPAD_TESTS {
 				cy := f32(y) < M.paper.y + M.radius || f32(y) >= M.paper.y + M.paper.h - M.radius
 				// The paper's outermost ring: the GPU's rounded rect is anti-aliased
 				// along its straight sides too (about 90 % cover), the icon's is not.
-				// Still the border's colour, not the paper's (178 away) or nothing.
+				// Still the border's color, not the paper's (178 away) or nothing.
 				// The ring inside it is the fill's own edge: the same, over the border
 				// (up to about 32 away from the paper; the border itself is 178 away).
 				ring := f32(x) == M.paper.x || f32(x) == M.paper.x + M.paper.w - 1 || f32(y) == M.paper.y || f32(y) == M.paper.y + M.paper.h - 1

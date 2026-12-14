@@ -53,8 +53,8 @@ as `url(data: image/png;` + newline + `base64, iVBORw0K...)` — the data URI is
 space, the injected newline and the injected comma-space. A third shape refuses outright rather
 than corrupting (`.btn { background: url(http://x/a.png); }` all on one line ends `.Truncated`,
 because the `}` is eaten as comment text) — which is the *lucky* case.
-Not recorded. HANDOFF §6 records the **lexer's** `//`-in-`url()` colouring gap (HANDOFF:2095, 2212)
-and the `url(https://x/a/*/b)` block-comment gap (HANDOFF:2830) — both about *colour*, both
+Not recorded. HANDOFF §6 records the **lexer's** `//`-in-`url()` coloring gap (HANDOFF:2095, 2212)
+and the `url(https://x/a/*/b)` block-comment gap (HANDOFF:2830) — both about *color*, both
 explicitly "bounded to that one line, self-correcting". This is the same character sequence in the
 **formatter**, where the output replaces the user's file and the damage is not bounded to the line.
 `css_format_test.odin:49` is the only `url()` test and it uses `url(a b.png)` — no `:`, no `;`, no
@@ -66,7 +66,7 @@ and do not touch `paren`. Add `test_css_format_preserves_content` rows for `url(
 
 ---
 
-### [CRITICAL] A live **filter with no sort** leaves `table_sort_shift` disabled, so one cell edit desynchronises every row offset below it
+### [CRITICAL] A live **filter with no sort** leaves `table_sort_shift` disabled, so one cell edit desynchronizes every row offset below it
 **Where:** `src/program/table.odin:2430-2432` (`if s.nkeys == 0 || len(s.offs) == 0 {return}`), fed from `src/program/doc.odin:2668`
 **Confidence:** CONFIRMED
 **Fix risk:** SAFE (widen one predicate)
@@ -84,7 +84,7 @@ the previous line's tail. `table_row_start` → `table_sort_row_at` → `offs[j]
 `pt_line_end_cap` from there stops at the *previous* line's newline: the grid draws near-empty
 1–2 byte rows for the rest of the screen. Click one of those rows and commit an edit and
 `table_field_at` computes `fs/fe` from the stale offset, so the splice lands two bytes off the
-true field — writing over a delimiter and the tail of the neighbouring field.
+true field — writing over a delimiter and the tail of the neighboring field.
 `table_edit_line_intact` cannot catch it: the snapshot is taken at the *same* stale offset, so it
 compares equal.
 Not recorded. HANDOFF:6316 records a *different* filter/`offs` lifetime bug ("the filter outlived
@@ -133,10 +133,10 @@ returned `Md_Pos.off == 0`. Verify it by reintroducing `cx + g.x` and watching i
 **Where:** `src/base/html_format.odin:119` → `src/base/xml_format.odin:154` (`xml_elem_extent`), `xml_format.odin:98` (`self` detection)
 **Confidence:** CONFIRMED
 **Fix risk:** RISKY (needs a second element table and a matching rule in the extent scan)
-**Mechanism:** `html_format` is `xml_format_impl(..., html = true)`. The tokeniser only calls a tag
+**Mechanism:** `html_format` is `xml_format_impl(..., html = true)`. The tokenizer only calls a tag
 self-closing when the byte before `>` is `/` (`xml_format.odin:98`). HTML's **void elements** —
 `meta`, `link`, `br`, `hr`, `img`, `input`, `source`, `col`, `area`, `base`, `embed`, `param`,
-`track`, `wbr` — are legally written without the slash, so each is tokenised as `.Open`.
+`track`, `wbr` — are legally written without the slash, so each is tokenized as `.Open`.
 `xml_elem_extent` then hunts for a matching `</meta>` that does not exist, finds the enclosing
 `</head>` instead, and returns `.Unbalanced`. There is **no void-element table anywhere in the
 tree** (`grep` for `void` in `src/base` returns nothing).
@@ -194,10 +194,10 @@ the fixture above and assert the field count per row equals `len(lay.tcols)`.
 ### [HIGH] Markdown tables split on escaped pipes — `\|` inside a cell creates a phantom column
 **Where:** `src/program/markdown.odin:664` (`md_split_cells`, `strings.split(s, "|")`), consumed by `md_table_measure:1397` and `md_layout_build:3505`
 **Confidence:** CONFIRMED
-**Fix risk:** SAFE (a hand-rolled split that honours `\|`)
+**Fix risk:** SAFE (a hand-rolled split that honors `\|`)
 **Mechanism:** GFM's one table-specific escape is `\|`, which means a literal pipe inside a cell.
 `md_split_cells` splits on every `|` unconditionally and only then hands each part to `md_inline`,
-which un-escapes what is left. So the escape is honoured *after* the cell boundaries have already
+which un-escapes what is left. So the escape is honored *after* the cell boundaries have already
 been decided from it.
 **Failure scenario:**
 ```markdown
@@ -235,7 +235,7 @@ Line 2 has two pipes → `.Table`. In the preview it is laid out as a three-colu
 because the join stops at it from both sides. The prose reflow the paragraph model exists to give
 is lost for the whole paragraph. Same for any line mentioning `a || b`, an ASCII box drawing, or a
 shell pipeline written outside a code span.
-Not recorded; HANDOFF §6be/§9 discuss table *rendering* but not the recogniser.
+Not recorded; HANDOFF §6be/§9 discuss table *rendering* but not the recognizer.
 **Fix:** require that the line, or the line directly above/below it, participates in a header +
 `md_row_is_sep` pair before classifying `.Table`. That is a two-line lookaround and therefore
 belongs in `md_para_bounds`'s layer (which already looks back and forward) rather than in the pure
@@ -383,7 +383,7 @@ Six things in this subsystem that are genuinely sellable, each with the honest l
    (`md_block_pos_at:4800`). **Limit (measured, not marketing):** finding 3 above means the click
    point is off by the block indent inside lists, quotes and code blocks, and finding 5 means a
    table with formatted or empty cells pastes into the wrong columns. Both are fixable and both are
-   real today. There is no rich-text (CF_HTML) clipboard flavour, and `Ctrl+A` refuses past 4 MB
+   real today. There is no rich-text (CF_HTML) clipboard flavor, and `Ctrl+A` refuses past 4 MB
    (`MD_COPY_MAX:4563`).
 
 5. **CSV and TSV rendered as a real, editable grid over a multi-GB file.** `Ctrl+T`

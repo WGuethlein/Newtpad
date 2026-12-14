@@ -192,7 +192,7 @@ when NEWTPAD_TESTS {
 
 		// §6ey review, attack 1: a `.` or `..` component lets a path walk out of an
 		// allowed server's share onto ANOTHER server after the check
-		// (`\\anything\share\..\..\attacker.example\s\x.txt` canonicalises to
+		// (`\\anything\share\..\..\attacker.example\s\x.txt` canonicalizes to
 		// `\\attacker.example\s\x.txt`). Every spelling names NO server: refused.
 		fmt.println("-- a `.` or `..` component on a network path is refused, and names no server --")
 		{
@@ -259,12 +259,12 @@ when NEWTPAD_TESTS {
 
 		fmt.println("-- the list's normal form and its settings round trip --")
 		{
-			n := trusted_normalise(" FILES.Intranet.Test, files.intranet.test,bad host,10.1.2.3,,0x0a010203,münchen.example,a..b,\\\\x,evil.invalid@SSL")
+			n := trusted_normalize(" FILES.Intranet.Test, files.intranet.test,bad host,10.1.2.3,,0x0a010203,münchen.example,a..b,\\\\x,evil.invalid@SSL")
 			want := "files.intranet.test,10.1.2.3,xn--mnchen-3ya.example,evil.invalid"
-			tt_chk(&bad, n == want, fmt.tprintf("trusted_normalise -> %q (want %q)", n, want))
+			tt_chk(&bad, n == want, fmt.tprintf("trusted_normalize -> %q (want %q)", n, want))
 			many := make([dynamic]string, context.temp_allocator)
 			for i in 0 ..< 20 {append(&many, fmt.tprintf("h%d.test", i))}
-			capped := trusted_list(trusted_normalise(strings.join(many[:], ",", context.temp_allocator)))
+			capped := trusted_list(trusted_normalize(strings.join(many[:], ",", context.temp_allocator)))
 			tt_chk(&bad, len(capped) == TRUSTED_SERVERS_MAX, fmt.tprintf("at most %d servers (%d)", TRUSTED_SERVERS_MAX, len(capped)))
 			s := settings_default()
 			s.trusted_servers = n

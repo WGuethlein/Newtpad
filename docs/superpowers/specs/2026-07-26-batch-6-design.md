@@ -16,7 +16,7 @@ this is nine tasks — but seven of them are small, and two pairs share one mech
 | 6 | `on_resize`/`on_dpi` crash-reporter context | §6u, §6t task-3 finding |
 | 7 | Block-edit undo coalescing | §5 debt register |
 | 8 | Gate `test_modes.odin` behind a build flag | §5 debt register, §6t |
-| 9 | Paste line-ending normalisation | §6t whole-branch review |
+| 9 | Paste line-ending normalization | §6t whole-branch review |
 
 **One correction to the framing.** §6u's "encoding commands in the menus" reads as new work; it is
 not. `.Enc_UTF8`, `.Enc_UTF16LE`, `.Enc_CP1252`, `.Eol_LF` and `.Eol_CRLF` already exist in the
@@ -124,7 +124,7 @@ repeatedly on a file the user is watching, and today every one of those silently
 validation is along for the ride rather than doing work here: the path does not change across a
 reload, so the gates always say yes.
 
-`block_*` state deliberately keeps its current behaviour — `doc^ = fresh` zeroes it, so a rectangle
+`block_*` state deliberately keeps its current behavior — `doc^ = fresh` zeroes it, so a rectangle
 cannot survive a reload, and `doc_view_apply` must not resurrect one.
 
 ---
@@ -297,23 +297,23 @@ Release size before and after gets **measured and recorded in the HANDOFF entry*
 §6j's glyph atlas is the standing warning here: a size win that exists only in the commit message.
 
 Known consequence: in a gated release build, `newtpad blocktest` is a request to open a file named
-`blocktest`. That is correct behaviour for a shipped text editor and needs no special case.
+`blocktest`. That is correct behavior for a shipped text editor and needs no special case.
 
 ---
 
-## 9. Paste line-ending normalisation
+## 9. Paste line-ending normalization
 
 Recorded in §6t's whole-branch review and deliberately not fixed then: `.Paste` writes clipboard
 bytes verbatim (`commands.odin:781`). The Windows clipboard is CRLF by convention, so pasting
 multi-line text into an LF file mixes line endings silently — through the most common way multi-line
 text enters a buffer, and it is the exact harm the line-ending work was justified by.
 
-Paste normalises the clipboard text to `doc.eol` at that one call site. Mixed input normalises
+Paste normalizes the clipboard text to `doc.eol` at that one call site. Mixed input normalizes
 wholly. **Copy and Cut are not touched**: what leaves the document is what the document contains,
 and rewriting on the way out would corrupt a deliberate paste into a different editor.
 
 Placed in the `.Paste` case rather than in `doc_insert_text`, because `doc_insert_text` also carries
-typed characters and table cell commits, where there is nothing to normalise and a scan would be
+typed characters and table cell commits, where there is nothing to normalize and a scan would be
 pure cost.
 
 ---
@@ -359,7 +359,7 @@ temp directory** before any run.
   folds into the block entry and one Ctrl+Z takes back more than the user did.
 - **Task 8** — the gated release must still *build*, and the debug build must still run every mode.
   A `when` block that silently drops a proc the product calls is a link error at best.
-- **Task 9** — a normalisation that also rewrites bytes inside the pasted text that were not line
+- **Task 9** — a normalization that also rewrites bytes inside the pasted text that were not line
   endings (a lone `\r` in the middle of a line is a real thing in log files).
 
 ## Order

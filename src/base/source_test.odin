@@ -176,9 +176,9 @@ stride_hash_detects_every_bit :: proc(t: ^testing.T) {
 	z := [3]u8{'a', 'b', 0}
 	testing.expect(t, stride_hash(z[:2]) != stride_hash(z[:3]), "\"ab\" and \"ab\\x00\" differ")
 	testing.expect(t, stride_hash(nil) != stride_hash(z[2:3]), "empty and one zero byte differ")
-	// Every tail length 0..40 hashes to something distinct from its neighbours.
+	// Every tail length 0..40 hashes to something distinct from its neighbors.
 	for n in 1 ..= 40 {
-		testing.expect(t, stride_hash(b[:n]) != stride_hash(b[:n - 1]), "neighbouring lengths differ")
+		testing.expect(t, stride_hash(b[:n]) != stride_hash(b[:n - 1]), "neighboring lengths differ")
 	}
 }
 

@@ -53,7 +53,7 @@ The comment at `file.odin:4` ("delete + rename verified to work while mapped") i
 **Why tests missed it.** No test runs a second process against an open mapped document. `bench/` verified only delete and rename, the two operations that do succeed.
 
 **Fix options**
-1. **Never hold a mapping.** Back `original` with on-demand `ReadFile` reads through a bounded page cache, using short-lived share-everything handles, the same as `file_read_range`. No lock, no SEH class (a shrunk file gives a short read, not a fault), and it also retires bug #2's whole category. Cost: a thread-safe cache under `pt_view` readers, and per-read syscalls (amortised by caching 64 KB–1 MB blocks). **This is my recommendation.**
+1. **Never hold a mapping.** Back `original` with on-demand `ReadFile` reads through a bounded page cache, using short-lived share-everything handles, the same as `file_read_range`. No lock, no SEH class (a shrunk file gives a short read, not a fault), and it also retires bug #2's whole category. Cost: a thread-safe cache under `pt_view` readers, and per-read syscalls (amortized by caching 64 KB–1 MB blocks). **This is my recommendation.**
 2. **Copy everything** (no mmap). Simple, no lock. But RAM equals file size, and opening multi-GB files is slow unless the copy streams on a worker while the viewport reads first.
 3. **Keep mmap, detach proactively.** Copy to private memory on a worker right after open, then unmap. The lock shrinks to the copy window. Same RAM cost as option 2, but open stays instant.
 4. **Keep mmap and also detach on reload/restore.** This only patches the re-map. The core lock from first open remains, so it is not a fix.
@@ -253,5 +253,5 @@ The probe's delete, rename and `ReplaceFileW` succeed only because NTFS on Win11
 - `crash.odin` handler safety was left to slice 13. I saw that the heap allocations noted in 2026-08-04 remain (`crash.odin:262`, `:324`, `utf8_to_wstring`).
 - `window.odin` message handling was skimmed: only the drop-path buffers were checked.
 - Network shares (SMB attribute caching, the redirector's stamp lag) were not tested: no share was available.
-- exFAT behaviour (06-11) was not tested.
+- exFAT behavior (06-11) was not tested.
 - `file_read_range` with `count >= 4 GB` truncates the `DWORD` read size. Unreachable in practice, so not listed.

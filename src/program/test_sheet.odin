@@ -378,7 +378,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// The Text font list (HANDOFF §6eo, A1): the real-click pass picked the row
-	// labelled "MingLiU_MSCS-ExtB" and got MS Gothic in one instance and ISOCT in
+	// labeled "MingLiU_MSCS-ExtB" and got MS Gothic in one instance and ISOCT in
 	// another. Every row, in the select and on the Font screen, must set exactly the
 	// family it names; the list has one order (sorted, case-folded) however the scan's
 	// map iterates; and a scan landing while the sheet is open must not move a row
@@ -620,7 +620,7 @@ when NEWTPAD_TESTS {
 					}
 				}
 				// Each shown control with a label holds ink; each answers a press at
-				// its centre (the producer's word, through ui.sheet_hit); a hidden one
+				// its center (the producer's word, through ui.sheet_hit); a hidden one
 				// answers nothing.
 				empty, missed, leaked := 0, 0, 0
 				for ri in 0 ..< L.n_rows {
@@ -630,7 +630,7 @@ when NEWTPAD_TESTS {
 						h := ui.sheet_hit(L, cx, cy)
 						hits := h.kind == .Part && h.row == ri && h.part == k
 						if p.inside {
-							if !hits {missed += 1;if why == "" {why = fmt.tprintf("%v: its centre answers %v", m.ctl[ri][k], h)}}
+							if !hits {missed += 1;if why == "" {why = fmt.tprintf("%v: its center answers %v", m.ctl[ri][k], h)}}
 							has_text := p.kind == .Segments || p.kind == .Stepper || p.kind == .Select || p.kind == .Button || p.kind == .Primary || p.kind == .Link
 							if has_text && inked[{ri, k}] == 0 {empty += 1;if why == "" {why = fmt.tprintf("%v holds no glyph", m.ctl[ri][k])}}
 						} else if hits && r_in(L.body, cx, cy) {
@@ -649,7 +649,7 @@ when NEWTPAD_TESTS {
 				hc := ui.sheet_hit(L, L.close.x + L.close.w * 0.5, L.close.y + L.close.h * 0.5)
 				close_ok := hc.kind == .Close && L.close.x >= L.sheet.x && L.close.x + L.close.w <= L.sheet.x + L.sheet.w
 				in_win := L.sheet.x >= 0 && L.sheet.y >= 0 && L.sheet.x + L.sheet.w <= fW && L.sheet.y + L.sheet.h <= fH
-				if !nav_ok && why == "" {why = "a section does not answer at its centre"}
+				if !nav_ok && why == "" {why = "a section does not answer at its center"}
 				if !close_ok && why == "" {why = "the close button does not answer"}
 				if !in_win && why == "" {why = "the sheet leaves the window"}
 				ok := out_card == 0 && straddle == 0 && cut == 0 && empty == 0 && missed == 0 && leaked == 0 && nav_ok && close_ok && in_win && L.shown

@@ -605,7 +605,7 @@ session_keep_backup :: proc(d: ^Document, backups: string, ti: int, used: ^[MAX_
 //     Restoring them anyway would put marks on lines nobody bookmarked, which
 //     is worse than losing them, because it is silent.
 //   - anything that is not a line start in the buffer that actually loaded is
-//     dropped individually. That is defence against a stamp that did not move
+//     dropped individually. That is defense against a stamp that did not move
 //     (mtime granularity, a same-size in-place rewrite), and it is also what
 //     keeps doc.bookmarks' invariant true for a set that came off disk rather
 //     than out of the shift rules.
@@ -860,21 +860,21 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 	// undeleteable untitled tab (audit 2026-12-09, 08-01; app_close now also falls
 	// back to a live slot on its own).
 	//
-	// In order of DISTANCE from the active tab, right neighbour first: active,
+	// In order of DISTANCE from the active tab, right neighbor first: active,
 	// +1, -1, +2, -2, ... A restored session has no real recency to replay, and
 	// display order was the first guess -- which made closing tab 7 of 10 jump to
 	// tab 1. Distance order makes the first close after a relaunch land on the
-	// right-hand neighbour, which is also what app_close's own strip fallback
+	// right-hand neighbor, which is also what app_close's own strip fallback
 	// picks, so the two halves of this fix agree about where a close goes.
 	// Behind whatever the MRU already holds (an adopted orphan restores INTO a
 	// live App), then the active tab moved to the front by app_activate.
-	centre := 0
-	for s, i in restored_slots {if s == active_slot {centre = i;break}}
+	center := 0
+	for s, i in restored_slots {if s == active_slot {center = i;break}}
 	by_distance := make([dynamic]int, 0, len(restored_slots), context.temp_allocator)
-	append(&by_distance, restored_slots[centre])
+	append(&by_distance, restored_slots[center])
 	for k := 1; len(by_distance) < len(restored_slots); k += 1 {
-		if centre + k < len(restored_slots) {append(&by_distance, restored_slots[centre + k])}
-		if centre - k >= 0 {append(&by_distance, restored_slots[centre - k])}
+		if center + k < len(restored_slots) {append(&by_distance, restored_slots[center + k])}
+		if center - k >= 0 {append(&by_distance, restored_slots[center - k])}
 	}
 	for s in by_distance {
 		in_mru := false

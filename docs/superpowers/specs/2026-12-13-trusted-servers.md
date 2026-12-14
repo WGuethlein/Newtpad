@@ -117,7 +117,7 @@ by link decoration and the click. The zone is asked only by the click (`link_net
 - **Per-server down cache**: a failed stat or read marks the server down for **60 s**; a network
   job in flight for more than **10 s** marks its server down too (watchdog, checked once per
   frame). While down, a request for that server is "could not be found" at once and its queued
-  jobs end with no I/O. At most **32** servers, oldest evicted. The cancelled-I/O variant
+  jobs end with no I/O. At most **32** servers, oldest evicted. The canceled-I/O variant
   (`CancelSynchronousIo`) is not built: it can cancel the next job's read by race.
 - When the trust generation moves (the list changed; a zone answer moves it too, with no effect
   on pictures), every network picture whose allowed-ness changed is dropped and asked again: a
@@ -165,7 +165,7 @@ All of them meet in `link_follow`; the decision is `link_net_route` there.
 
 ## 6. Storage and Settings
 
-- `settings.txt`: `trusted_servers a,b,c`. On load each entry goes through the §1 normaliser;
+- `settings.txt`: `trusted_servers a,b,c`. On load each entry goes through the §1 normalizer;
   invalid and duplicate entries are dropped, at most **16** kept. Hand edits are safe.
 - Settings ▸ **Advanced** ▸ *Trusted computers*: a heading row with the explanation; when empty it
   says how a computer gets there. Then one row per server (its name) with a **Remove** button.

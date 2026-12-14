@@ -3,7 +3,7 @@
 // only stepping with Ctrl+Z.
 //
 // The buffer already made this cheap: doc.undo holds cloned piece trees, so
-// every past state is already materialised and a jump is a walk of tree swaps,
+// every past state is already materialized and a jump is a walk of tree swaps,
 // not a re-application of edits. See doc_history_goto.
 package main
 
@@ -20,7 +20,7 @@ History_State :: struct {
 	open: bool,
 	sel:  int, // highlighted row
 	// First visible row. A stored scroll offset, not derived from `sel`:
-	// centring on the selection would make the list chase the pointer, since
+	// centering on the selection would make the list chase the pointer, since
 	// hovering sets the selection. It moves only when the selection would
 	// otherwise leave the view.
 	top:  int,
@@ -96,7 +96,7 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 	// Clamp to the window: the panel is a client-space quad, not a popup, so a
 	// long history must scroll rather than run off the bottom.
 	max_rows := max(1, int((height - y0 - sx(36)) / HISTORY_ROW))
-	// Scroll the minimum needed to keep the selection visible. Recentring on it
+	// Scroll the minimum needed to keep the selection visible. Recentering on it
 	// every frame would drag the list under the pointer while hovering.
 	if app.history.sel < app.history.top {app.history.top = app.history.sel}
 	if app.history.sel >= app.history.top + max_rows {app.history.top = app.history.sel - max_rows + 1}

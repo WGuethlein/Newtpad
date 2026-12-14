@@ -87,8 +87,8 @@ Wrap measurement itself also has to become tab-aware or lines wrap in the wrong 
 **Split into two commits so the tree is correct at each:**
 
 - **Task 1** adds `col0` everywhere, defaulted to 0, with `TAB_CELLS` still fixed. Pure
-  refactor — behaviour is bit-identical and the existing suites must pass unchanged. That is the
-  point: it isolates the mechanical sweep from the behaviour change, so a bisect lands on the
+  refactor — behavior is bit-identical and the existing suites must pass unchanged. That is the
+  point: it isolates the mechanical sweep from the behavior change, so a bisect lands on the
   real one.
 - **Task 2** flips tabs to `next multiple of tab_width`, adds the Settings row (default 4), and
   fixes every origin the plan enumerated.
@@ -129,8 +129,8 @@ under the temp dir as the end-to-end check.
 ## Task 4 — the CSS and SQL comment markers
 
 §6w disclosed both deliberately: `.css` and `.sql` fold into the C-family grammar, which knows only
-`//` and `/* */`. So a stylesheet's `url(https://...)` colours the rest of the line as a comment,
-and a SQL `-- SELECT the right index` colours `SELECT` as a keyword *inside* a comment. §6w called
+`//` and `/* */`. So a stylesheet's `url(https://...)` colors the rest of the line as a comment,
+and a SQL `-- SELECT the right index` colors `SELECT` as a keyword *inside* a comment. §6w called
 the SQL one sharper and it is right: SQL comments routinely contain SQL words.
 
 `Keyword_Set` is already data-not-branching (`lex_c.odin:82`), so this is one more field —

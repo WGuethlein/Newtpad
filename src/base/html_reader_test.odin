@@ -283,7 +283,7 @@ html_conv_images :: proc(t: ^testing.T) {
 	testing.expect(t, len(o3.res) == 1 && o3.res[0].url == "s.png")
 	testing.expect(t, strings.contains(string(o3.md[:]), "onlyalt"))
 	html_out_destroy(&o3)
-	// An image-only link: the image, then a link labelled with its alt.
+	// An image-only link: the image, then a link labeled with its alt.
 	expect_md(t, "<a href='https://e.com/'><img src='i.png' alt='Home'></a>", "![Home](nwt:1)\n\n[Home](nwt://0)\n")
 	expect_md(t, "<a href='https://e.com/'><img src='https://cdn.e.com/i.png'></a>", "![](nwt:1)\n\n[cdn.e.com](nwt://0)\n")
 }
@@ -313,7 +313,7 @@ html_conv_links :: proc(t: ^testing.T) {
 	expect_md(t, "<h2 id=s>Setup<a class=headerlink href=\"#s\">¶</a></h2><p>x <a href=#s>#</a> y <a href=#s>see setup</a> <a href=u>¶</a></p>", "## Setup\n\nx y [see setup](#s) [¶](nwt:0)\n")
 	expect_md(t, "<nav><a href=f>Features</a><a href=p>Pricing</a><a href=b>Blog</a></nav>", "[Features](nwt:0) [Pricing](nwt:1) [Blog](nwt:2)\n")
 	expect_md(t, "<p><a href=x>one</a>, <a href=y>two</a>. <a href=z>three</a>s</p>", "[one](nwt:0)\\, [two](nwt:1)\\. [three](nwt:2)s\n")
-	// A button is a box: its label does not run into its neighbours. Sabotage: no
+	// A button is a box: its label does not run into its neighbors. Sabotage: no
 	// space at a button's edges -> "AcceptReject".
 	expect_md(t, "<p>Cookies.<button>Accept</button><button>Reject</button>Thanks</p>", "Cookies\\. Accept Reject Thanks\n")
 	expect_md(t, "<b><a href=x>bold link</a></b>", "**[bold link](nwt:0)**\n")
@@ -563,7 +563,7 @@ html_conv_cancel :: proc(t: ^testing.T) {
 	rd :: proc(data: rawptr, pos: int, dst: []u8) -> int {
 		s := (^State)(data)
 		s.reads += 1
-		s.cancel = true // cancelled as soon as the first block is read
+		s.cancel = true // canceled as soon as the first block is read
 		pat := "<p>a b c</p>";for i in 0 ..< len(dst) {dst[i] = pat[(pos + i) % 12]}
 		return len(dst)
 	}
@@ -571,7 +571,7 @@ html_conv_cancel :: proc(t: ^testing.T) {
 	o: Html_Out
 	ok := html_to_md(src, {}, &st.cancel, &o)
 	html_out_destroy(&o)
-	testing.expect(t, !ok, "a cancelled conversion returns false")
+	testing.expect(t, !ok, "a canceled conversion returns false")
 	testing.expectf(t, st.reads <= 2, "it stops within one block (%d reads)", st.reads)
 	// A refused read: truncated = .Read_Fault, still a result.
 	rd2 :: proc(data: rawptr, pos: int, dst: []u8) -> int {

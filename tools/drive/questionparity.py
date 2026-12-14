@@ -82,7 +82,7 @@ def buffers(ns):
 
 def store(ns):
     """The session store after the hot-exit save: session.txt and closed.txt with the
-    instance's own directory and the file times normalised away, and each backup."""
+    instance's own directory and the file times normalized away, and each backup."""
     import re
     sd = nd._load_state(ns)["session"]
     inst = nd._inst_dir(ns)
@@ -226,7 +226,7 @@ def case_letters(old, new):
                 nd.send(ns, "clock", advance_ms=300)
             for k in keys:
                 nd.send(ns, "key", chord=k)
-            # Whatever is still up is cancelled the safe way, as the old Cancel.
+            # Whatever is still up is canceled the safe way, as the old Cancel.
             if nd.send(ns, "state", sections=["question"]).get("question") is not None:
                 nd.send(ns, "key", chord="esc")
         k = run(new, "hearth7-new", [src], ks)

@@ -6,7 +6,7 @@
 **Goal:** Make the markdown preview use CommonMark's paragraph model — consecutive prose lines join
 into one re-flowed paragraph — plus lazy continuation for lists/quotes and setext headings.
 
-**Architecture:** One new bounds function, `md_para_bounds`, modelled directly on the existing
+**Architecture:** One new bounds function, `md_para_bounds`, modeled directly on the existing
 `md_table_bounds`, becomes the single producer of a paragraph's start and end. `md_layout_build`'s
 `.Para` case uses it to absorb the run and hand the joined text to the existing span/shape path
 through `e.cls.content`. Nothing downstream changes: spans, wrapping, span boxes, links, admit and
@@ -34,7 +34,7 @@ height all already handle a block that occupies many visual lines.
   nothing.
 - **Comments must not claim evidence they do not have.** Batch 19 shipped eleven that did — a
   measured-sounding number that was never measured, a procedure named that does not exist, an API
-  behaviour stated wrongly. If a comment asserts a number, an API's behaviour, or another
+  behavior stated wrongly. If a comment asserts a number, an API's behavior, or another
   procedure's name, verify it or do not write it.
 - **Never use `Set-Content -Encoding UTF8`** (adds a BOM, has corrupted source here). Use Write/Edit.
 - **Check `git diff --stat` before committing** and confirm the line count matches what you changed —
@@ -78,7 +78,7 @@ consumes it.
 In `src/program/markdown.odin`, immediately after the `md_table_max_rows` declaration (line 581):
 
 ```odin
-// A paragraph's join budget, in bytes, and its line-count analogue. Mirrors
+// A paragraph's join budget, in bytes, and its line-count analog. Mirrors
 // MD_TABLE_BUDGET/MD_TABLE_MAX_ROWS and exists for the same reason: joining
 // stops at the first blank or non-Para line, so a file with no blank line in it
 // would otherwise be walked to EOF on the UI thread by the first block.
@@ -91,7 +91,7 @@ MD_PARA_MAX_LINES :: 4096
 
 // Required by the forward scan's guard, exactly as MD_TABLE_BUDGET's own assert
 // requires: without it the first check could trip on the entry line's length
-// alone, before a single neighbour line is examined, collapsing every paragraph
+// alone, before a single neighbor line is examined, collapsing every paragraph
 // to one line and making the whole join invisible.
 #assert(MD_PARA_BUDGET > RENDER_LINE_CAP)
 
@@ -202,7 +202,7 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, capped, ok: 
 		if fwd_lines > md_para_max_lines {trunc_fwd = true;break}
 	}
 
-	// The line-count analogue of trap 3: if neither direction's cap tripped, both
+	// The line-count analog of trap 3: if neither direction's cap tripped, both
 	// scans reached the run's true edges, so back+fwd+1 IS the run's real line
 	// count and must be checked too. Without it a 6000-line run with a 4096 cap
 	// reports capped when entered near either edge and NOT when entered near the
@@ -260,7 +260,7 @@ pj_case_entry_independent :: proc(bad: ^int) {
 			fmt.tprintf("entering at line %d gives (%d,%d,%v); line 4 gave (%d,%d,%v)", li, s, e, c, want_start, want_end, want_capped),
 		)
 	}
-	// And it must not have swallowed a neighbour.
+	// And it must not have swallowed a neighbor.
 	li_chk(bad, want_start == starts[4], fmt.tprintf("the run starts at b1 (%d, want %d)", want_start, starts[4]))
 	li_chk(bad, want_end == starts[7] - 1, fmt.tprintf("the run ends at b3's newline (%d, want %d)", want_end, starts[7] - 1))
 }
@@ -918,7 +918,7 @@ and that the appearance is unverified. Include the Step 11 measurement from Task
 bump: `0.37.0`.
 
 - [ ] **Step 5: Queue hygiene.** Delete the preview-spaces entry from `docs/reported-bugs.md` (it is a
-queue, not a history) and add the new behaviour to `docs/features.md` §Markdown, replacing the line
+queue, not a history) and add the new behavior to `docs/features.md` §Markdown, replacing the line
 that currently reads "Each source line is its own paragraph". Register `mdjointest` in **HANDOFF §7's
 mode list** and in **development-loop.md §6**.
 

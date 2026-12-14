@@ -113,7 +113,7 @@ test_lang_every_error_has_its_line :: proc(t: ^testing.T) {
 	parse_err(t, HEAD + "[files]\nextensions = [\"py\"]\n", 5, "start with a dot")
 	parse_err(t, HEAD + "[[keywords]]\nrole = \"Syn_Keywrd\"\nwords = [\"a\"]\n", 5, "unknown role \"Syn_Keywrd\"")
 	parse_err(t, HEAD + "[[keywords]]\nrole = \"Bg_Base\"\nwords = [\"a\"]\n", 5, "background role")
-	parse_err(t, HEAD + "[[keywords]]\nrole = \"#ff0000\"\nwords = [\"a\"]\n", 5, "roles, not colours")
+	parse_err(t, HEAD + "[[keywords]]\nrole = \"#ff0000\"\nwords = [\"a\"]\n", 5, "roles, not colors")
 	parse_err(t, HEAD + "[[keywords]]\nrole = \"Syn_Keyword\"\nwords = [\"a-b\"]\n", 4, "not a word character")
 	parse_err(t, HEAD + "[[keywords]]\nrole = \"Syn_Keyword\"\n", 4, "needs words")
 	parse_err(t, HEAD + "[[region]]\nrole = \"Syn_String\"\nbegin = '\"'\nmultiline = true\n", 4, "multiline region needs an end")
@@ -142,7 +142,7 @@ test_lang_every_error_has_its_line :: proc(t: ^testing.T) {
 
 @(test)
 test_lang_warnings_do_not_block :: proc(t: ^testing.T) {
-	src := HEAD + "colour = \"x\"\n[future]\nwhatever = 1\n[[match]]\npattern = 'ERROR'\nrole = \"Danger\"\n[[sample]]\nline = 'an ERROR here'\nexpect = [\"ERROR=Danger\", \"here=Accent\", \"zzz=Accent\"]\n"
+	src := HEAD + "color = \"x\"\n[future]\nwhatever = 1\n[[match]]\npattern = 'ERROR'\nrole = \"Danger\"\n[[sample]]\nline = 'an ERROR here'\nexpect = [\"ERROR=Danger\", \"here=Accent\", \"zzz=Accent\"]\n"
 	d, errs, warns, ok := lang_parse(src, T_ROLES)
 	defer lang_destroy(&d)
 	testing.expectf(t, ok && len(errs) == 0, "loads despite warnings (%v)", errs)
@@ -151,7 +151,7 @@ test_lang_warnings_do_not_block :: proc(t: ^testing.T) {
 	for w in warns {append(&lines, w.line)}
 	// unknown key (4), unknown table (5), two sample mismatches (10)
 	testing.expectf(t, len(warns) == 4 && warns[0].line == 4 && warns[1].line == 5 && warns[2].line == 10, "warnings with lines, got %v", warns)
-	testing.expect(t, strings.contains(warns[2].msg, "uncoloured") || strings.contains(warns[3].msg, "uncoloured"))
+	testing.expect(t, strings.contains(warns[2].msg, "uncolored") || strings.contains(warns[3].msg, "uncolored"))
 }
 
 // --- the pattern language ---------------------------------------------------------
@@ -391,7 +391,7 @@ escape = "'"
 	testing.expect(t, role_of(&d, "x -- comment", "-- comment") == role("Syn_Comment"))
 	// Toggle with a prefix.
 	n, s2 := lex_lang(&d, transmute([]u8)string(`v = rb"""doc`), .Normal, toks[:])
-	testing.expect(t, s2 != .Normal && n == 1 && toks[0].start == 4, "the prefix is coloured with the string")
+	testing.expect(t, s2 != .Normal && n == 1 && toks[0].start == 4, "the prefix is colored with the string")
 	_, s3 := lex_lang(&d, transmute([]u8)string(`end"""`), s2, toks[:])
 	testing.expect(t, s3 == .Normal)
 	testing.expect(t, role_of(&d, `bar"""x"""`, "bar") == LANG_ROLE_NONE, "a prefix only counts at a word start")
@@ -483,7 +483,7 @@ test_lang_matches_levels_eol :: proc(t: ^testing.T) {
 	testing.expect(t, role_of(&d, l, "INFO") == role("Success"))
 	testing.expect(t, role_of(&d, l, "main") == role("Accent"))
 	testing.expect(t, role_of(&d, l, "120ms") == role("Syn_Number"))
-	testing.expect(t, role_of(&d, "2026-12-09 14:03:22 BOGUS [x] y", "BOGUS") == LANG_ROLE_NONE, "an unknown level stays uncoloured")
+	testing.expect(t, role_of(&d, "2026-12-09 14:03:22 BOGUS [x] y", "BOGUS") == LANG_ROLE_NONE, "an unknown level stays uncolored")
 	testing.expect(t, role_of(&d, "x 2026-12-09 14:03:22 INFO [x]", "INFO") == LANG_ROLE_NONE, "^ is the start of the line")
 	testing.expect(t, role_of(&d, "boom Exception: bad 5s", "Exception: bad 5s") == role("Danger"), "to_eol paints the rest")
 	// Detect: 3 of the first 8 non-blank lines.
@@ -532,8 +532,8 @@ test_lang_budget :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_lang_budget_rest_uncoloured :: proc(t: ^testing.T) {
-	// Once the budget is out NOTHING further on the row is coloured -- not a
+test_lang_budget_rest_uncolored :: proc(t: ^testing.T) {
+	// Once the budget is out NOTHING further on the row is colored -- not a
 	// string, not a keyword, not a comment -- yet the state still comes out right.
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, HEAD + "[syntax]\nline_comment = [\"#\"]\n[[keywords]]\nrole = \"Syn_Keyword\"\nwords = [\"if\"]\n[[region]]\nrole = \"Syn_String\"\nbegin = '\"'\nend = '\"'\n[[region]]\nrole = \"Syn_Comment\"\nbegin = \"/*\"\nend = \"*/\"\nmultiline = true\n")
@@ -546,7 +546,7 @@ test_lang_budget_rest_uncoloured :: proc(t: ^testing.T) {
 	toks: [64]Token
 	n, st := lex_lang(&d, transmute([]u8)line, .Normal, toks[:])
 	testing.expect(t, lang_last_budget_hit, "the row is flagged")
-	testing.expect(t, n >= 1 && toks[0].start == 0 && toks[0].role == role("Syn_Keyword"), "what came before the budget ran out keeps its colour")
+	testing.expect(t, n >= 1 && toks[0].start == 0 && toks[0].role == role("Syn_Keyword"), "what came before the budget ran out keeps its color")
 	for k in 0 ..< n {testing.expectf(t, toks[k].start + toks[k].len <= cut, "token %d (%d+%d) is past the budget's end", k, toks[k].start, toks[k].len)}
 	testing.expect(t, st != .Normal, "the comment still opens: the next line's state is right")
 }

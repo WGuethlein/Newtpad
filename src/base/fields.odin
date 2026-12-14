@@ -19,7 +19,7 @@ import "core:fmt"
 import "core:strings"
 
 FIELD_MAX :: PAT_MAX_GROUPS // 9 fields, + the message
-FIELD_SPLIT_STEPS :: LANG_ROW_STEPS // one budget per line, the same as a row's colouring
+FIELD_SPLIT_STEPS :: LANG_ROW_STEPS // one budget per line, the same as a row's coloring
 
 Field_Split :: struct {
 	n:      u8, // fields found
@@ -111,7 +111,7 @@ lang_fields_split :: proc(d: ^Lang_Def, line: []u8, steps: ^int) -> (s: Field_Sp
 		s.role[k] = d.field_roles[k]
 		if s.role[k] == LANG_ROLE_LEVEL {
 			// `@level`: the capture, trimmed of one enclosing pair, looked up in
-			// [levels] (case-insensitively, as [levels] is). Not found = uncoloured.
+			// [levels] (case-insensitively, as [levels] is). Not found = uncolored.
 			s.role[k] = LANG_ROLE_NONE
 			if field_present(&s, k) {
 				key := string(field_level_key(ln[s.lo[k]:s.hi[k]]))
@@ -127,7 +127,7 @@ lang_fields_split :: proc(d: ^Lang_Def, line: []u8, steps: ^int) -> (s: Field_Sp
 }
 
 // [[sample]] fields = [...]: split each sample line with [fields] and WARN on a
-// mismatch, like the colour expectations (a sample is documentation that can
+// mismatch, like the color expectations (a sample is documentation that can
 // rot). "" = the field is absent.
 lang_check_field_samples :: proc(d: ^Lang_Def, warns: ^[dynamic]Lang_Error) -> (failed: int) {
 	for &smp in d.samples {

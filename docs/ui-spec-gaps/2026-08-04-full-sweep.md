@@ -8,7 +8,7 @@ beside the running binary; they were built from five screenshots and, in two pla
 ## Method, so the next session can judge it
 
 - **Mockups:** the HTML was loaded in a live browser and each section's DOM extracted with its inline
-  styles — exact labels, hex colours, px metrics, font family per element. That is stricter than
+  styles — exact labels, hex colors, px metrics, font family per element. That is stricter than
   eyeballing a screenshot, not looser. The method was calibrated on §13 first: it reproduced every
   finding `visual-gaps.md` already had, *and* four it did not, before being trusted on the other 18.
 - **As-built:** `src/program/*.odin` read per surface, plus `build/newtpad.exe` launched with
@@ -53,7 +53,7 @@ These matter more than any single gap, because two of them are load-bearing for 
 README: *"Nothing in Newtpad has ever drawn a button."* `visual-gaps.md`: *"none of which exist as
 widgets anywhere in the product, because nothing in Newtpad has ever drawn a button."*
 
-Both are wrong. `find.odin:269-369` defines `Find_Action` — a labelled box with its chord, carrying
+Both are wrong. `find.odin:269-369` defines `Find_Action` — a labeled box with its chord, carrying
 box origin, label origin and chord origin — plus `find_actions()` as the single producer and
 `find_action_at()` as the hit-test. `main.odin:2582-2599` draws it with a hover fill; the frame loop
 takes the click and the pointer cursor from the same call. It lands the ⌘6j discipline exactly:
@@ -72,7 +72,7 @@ still lacks." That is a materially smaller and lower-risk job than the README qu
 ### 2. The find bar is not "untouched," and it is not the largest gap.
 
 `visual-gaps.md` records the count as "not shown" and the chips as "present but unstyled." Both are
-wrong: `find_status_info()` (find.odin:1910) returns `(3/349)` and colours it `Danger` at zero
+wrong: `find_status_info()` (find.odin:1910) returns `(3/349)` and colors it `Danger` at zero
 matches, and `find_toggles()` gives the active chip an accent fill with `Bg_Base` text
 (main.odin:2550-2556) — which is what the mockup shows. Verified in the running app.
 
@@ -105,7 +105,7 @@ The spec asks for two families by one designer: **Monaspace Neon for the documen
 
 > Monaspace Argon for chrome, which is the single change that most removes the developer-tool feel.
 
-Every mockup in the document honours this. Tab labels, menu items, settings rows, palette rows and the
+Every mockup in the document honors this. Tab labels, menu items, settings rows, palette rows and the
 status bar's *words* are proportional; only numbers, accelerators and tabular data stay mono. In the
 running app **every one of those is Cascadia Mono**, confirmed in the captures.
 
@@ -118,7 +118,7 @@ a `.UI` font slot, and there is a settings row for it. It defaults to `"Cascadia
 So this is one deliberate deferral away from being the highest-leverage change available: it alters
 **every surface in the product at once**, and no per-surface fix substitutes for it. It is why the app
 "looks completely different in some parts" in a way the per-surface lists could not explain — they were
-all comparing labels and colours, which mostly match, while the letterforms never did.
+all comparing labels and colors, which mostly match, while the letterforms never did.
 
 ---
 
@@ -144,11 +144,11 @@ vague quality difference**. Diagnosed rather than eyeballed:
 ### 1. A fence with no resolved lexer renders in the PROPORTIONAL SERIF body face — a bug
 
 `md_layout_build`'s `.Fence_Body` case sets `px`, `lead` and `base_col` but **not `fallback_set`**, which
-defaults to `plat.Font_Set.Body` at the top of the proc. Only `.Table` overrides it. The mono, coloured
+defaults to `plat.Font_Set.Body` at the top of the proc. Only `.Table` overrides it. The mono, colored
 span path (`set = .Doc` + `syn_*` per token) is gated on `fence_lex != nil`, so:
 
-- a fence whose language HAS a lexer → mono, syntax-coloured, correct;
-- a fence whose language does not → **proportional serif, one flat colour**.
+- a fence whose language HAS a lexer → mono, syntax-colored, correct;
+- a fence whose language does not → **proportional serif, one flat color**.
 
 Inline code is unaffected (correctly mono), which is why the two disagree in the same paragraph. Code in
 a proportional face is the single biggest reason his screenshot looked unlike Obsidian's.
@@ -158,7 +158,7 @@ a proportional face is the single biggest reason his screenshot looked unlike Ob
 `md_fence_lexer` maps aliases → extension: `js`→`c`, `bash`→`sh`, `yml`→`yaml`, `csharp`→`cs`, `c++`→`cpp`.
 There is **no `powershell`/`pwsh` → `ps1`**, and `EXT_LEXERS` carries a real PowerShell lexer at `.ps1`
 (`lex_shell_ps1_adapt`, stateful, `#>` resync). So every ` ```powershell ` block — which is most of what
-his deploy docs contain — falls into case 1 above and gets neither the mono face nor the colours that
+his deploy docs contain — falls into case 1 above and gets neither the mono face nor the colors that
 are already implemented and already tested.
 
 ### 3. No language label on the fence
@@ -170,7 +170,7 @@ radius ship; the label does not.
 
 **1 and 2 are roughly two lines between them** — a `fallback_set = .Doc` in the `.Fence_Body` case, and
 one `case "powershell", "pwsh": tag = "ps1"` arm. Together they turn his screenshot's flat serif blocks
-into mono, syntax-coloured ones using machinery that already exists.
+into mono, syntax-colored ones using machinery that already exists.
 
 Wyatt deferred this behind the queued batches on the assumption it was a retouch. **It is mostly a
 two-line fix plus a genuine polish tail** (the lang label, padding, and whatever spacing comparison
@@ -186,7 +186,7 @@ The shipped `Dark Custom.theme` matches §1.1 **value for value** (read off the 
 tab): `bg_base #221F1C`, `bg_panel #1C1917`, `bg_raised #2B2724`, `bg_hover #302B27`,
 `border_subtle #322D28`, `border_strong #4A4339`, the full text ramp, `accent/caret/focus_ring
 #D99B62`, `accent_wash #302823`. The warm palette landed. *(The role-enum comments in `theme.odin`
-still narrate the old cool-grey values — they are harvest history, not current state. Do not read them
+still narrate the old cool-gray values — they are harvest history, not current state. Do not read them
 as the palette.)*
 
 - [D] `scrollbar_thumb` deviates deliberately — see correction 3.
@@ -195,7 +195,7 @@ as the palette.)*
 - [F] No third (high-contrast) theme. §17: *"Ship three, not one."*
 - [F] No `SPI_GETHIGHCONTRAST` override.
 - [F] No "Follow Windows" theme choice (settings offers Dark / Light / custom only).
-- [F] No 20px colour swatch in the gutter of an open `.theme` tab — confirmed absent in the capture.
+- [F] No 20px color swatch in the gutter of an open `.theme` tab — confirmed absent in the capture.
 
 ### §2 Metrics & type — 3 items
 - ~~[F] **Chrome family: Argon.**~~ **STRUCK by C4.**  See above. *The single highest-value item in this document.*
@@ -234,8 +234,8 @@ as the palette.)*
   indicator spanned 130..182. **A decision the register recorded as open was also a live bug, and the
   register could not have seen it — it compares pictures.**
 - ~~[F] The `>_` drop at 460px and the menu-bar → `☰` collapse at 360px.~~ **SHIPPED v0.77.0 (360px; the 460px `>_` drop is still open).**  The `☰` metric exists
-  (`ui_tabs.odin:50`); the behaviour rides on Show Menu Bar.
-- [✓] 318px floor honoured. Status cells drop at ~700px, and they drop by **measuring** the left
+  (`ui_tabs.odin:50`); the behavior rides on Show Menu Bar.
+- [✓] 318px floor honored. Status cells drop at ~700px, and they drop by **measuring** the left
   group rather than against a hardcoded breakpoint — better than the spec asks for.
 
 ### §6 Menus — 4 items
@@ -270,7 +270,7 @@ default, 8px scrollbar with accent tick marks — all present in source.
 The expectation that §9 would outweigh the find bar was half right: it is the biggest *section*, but it
 is also the most built. The split view renders a **proportional serif preview** with h1/h2 at scale
 plus their rules, real bold and italic faces, nested lists, a blockquote bar, task checkboxes, thematic
-breaks, links and `Ctrl+M` cycling three states. §9.3's serif is honoured.
+breaks, links and `Ctrl+M` cycling three states. §9.3's serif is honored.
 
 > **Correction, 2026-08-04 — four of these six were wrong, the same way §10's were.** Called from a
 > downscaled capture; re-checked at 1:1 with a 5× zoom and against the producers. The spec's own
@@ -282,7 +282,7 @@ breaks, links and `Ctrl+M` cycling three states. §9.3's serif is honoured.
 > |---|---|
 > | Inline code has no fill | `markdown.odin:5670` draws a rounded `Md_Code_Bg` box behind it, and it is plainly visible at 1:1. Fences use it too (`5571-5612`). |
 > | Bullets are not `•`/`◦` | `markdown.odin:2511` — the `•` literal, drawn in accent. Correct at 1:1. |
-> | Blockquote bar reads muted | The bar is there and coloured; §9.4's mockup is accent, the build reads quieter. Real but cosmetic, kept below. |
+> | Blockquote bar reads muted | The bar is there and colored; §9.4's mockup is accent, the build reads quieter. Real but cosmetic, kept below. |
 > | Done text not dimmed | It is — `read` renders in `Text_Muted` beside the blue `v1.json` link. |
 
 Remaining, all verified at 1:1:
@@ -359,7 +359,7 @@ Seam fixed (the drop lives in `status_cells`), and the selection count already r
 exactly as §13 asks — verified live (`Ln 3, Col 22   3 selected`).
 - ~~[F] `42.1 KB` file-size cell. [F] Language cell~~ **SHIPPED v0.74.0 (all three cells).**  — the right group shows the **view name**
   (`Markdown Split (Ctrl+M)`) where the mockup shows `Markdown`. [F] `Tab 4` cell.
-- ~~[F] `Saved` as a **cell** in `success`; today it is a centred transient notice.~~ **SHIPPED v0.87.0.**
+- ~~[F] `Saved` as a **cell** in `success`; today it is a centered transient notice.~~ **SHIPPED v0.87.0.**
 - ~~[V] The left group is one text run; the mockup is three cells, each `padding 0 12px` with a 1px
   `border_subtle` on its left edge~~ **SHIPPED v0.87.0.** *(The parenthetical it used to carry — "the first cell in each group has none" — was WRONG. The mockup DOM gives the right group's
   leading cell a `border-left` too; the rule is "every cell but the bar's very first".)*
@@ -400,9 +400,9 @@ What §16 asks for that is genuinely absent, and all this section should have sa
 - [✓] *"an app icon that does not change with the theme"* — ours is static, so this is already right.
 - [n/a] A monochrome notification-area variant. Newtpad has no tray presence.
 
-### §17 Themes & colour rules — 3 items
+### §17 Themes & color rules — 3 items
 - [F] Contrast warning on save — check six named pairs, warn once, never clamp.
-- [F] Surface "N colour rules inactive on this file" when the lexer wins (Rule 3).
+- [F] Surface "N color rules inactive on this file" when the lexer wins (Rule 3).
 - [F] Validate `Bg_*` roles on save and hide them from the rules docs.
 
 ### §18 Motion, focus, accessibility — 4 items
@@ -450,8 +450,8 @@ header warns about — it still named §7, §13, §9's bar and all three decisio
 shipped. **Quote this list, not a remembered one, and re-verify before starting anything on it.**
 
 - **§1 theme** ×4 — third (high-contrast) theme, `SPI_GETHIGHCONTRAST`, "Follow Windows", the `.theme`
-  tab's colour swatches.
-- **§17 colour rules** ×3 — contrast warning on save, "N rules inactive on this file", `Bg_*` validation.
+  tab's color swatches.
+- **§17 color rules** ×3 — contrast warning on save, "N rules inactive on this file", `Bg_*` validation.
 - **§18** ×2 + **1 blocked** — the 50ms motion table and the reduce-motion setting; the focus ring is
   **not a polish item** and needs a scope decision first (see §18 above).
 - **§11** ×3 — `Animations` row (pairs with §18's reduce-motion), `NEW` badges, `Ligatures` (needs

@@ -46,7 +46,7 @@ pattern = '\b[23]\d\d\b'
 role = "Success"
 
 # Field wrap (HANDOFF §6dy): the client and the time share the first row. The
-# status and size stay one uncoloured field, so the 2xx/4xx/5xx colours above
+# status and size stay one uncolored field, so the 2xx/4xx/5xx colors above
 # show through.
 [fields]
 pattern = '^(\S+ \S+ \S+) (\[[^\]]*\]) ("[^"]*") (\d{3} \S+) ?("[^"]*")? ?("[^"]*")?\s*'

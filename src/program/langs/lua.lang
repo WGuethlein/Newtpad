@@ -1,7 +1,7 @@
 # Lua -- a built-in language definition.
 #
 # Long brackets of level 0 only: --[[ ]] and [[ ]]. --[==[ ]==] and [=[ ]=] are
-# not recognised (a region's end is a fixed string, and the level is per use).
+# not recognized (a region's end is a fixed string, and the level is per use).
 format = 1
 id = "lua"
 name = "Lua"

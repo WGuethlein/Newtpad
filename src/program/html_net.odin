@@ -53,7 +53,7 @@ HTML_NET_POLL_MS :: 100 // the frame loop's wake while a download is in flight
 HTML_NET_STOP_MS :: 1500 // how long the exit waits for the workers
 
 Html_Net_State :: enum u8 {
-	Unknown, // never asked (html_net_state only); a dropped or cancelled fetch's result
+	Unknown, // never asked (html_net_state only); a dropped or canceled fetch's result
 	Pending, // queued or fetching
 	Ready, // the bytes are in the cache
 	Failed, // network, status, timeout, too many redirects: "Could not load" + Try again
@@ -202,7 +202,7 @@ html_net_drop_all :: proc() {
 	n := &g_html_net
 	if !net_running() {return}
 	// The epoch first, then the flags: a worker clears its flag BEFORE it reads the
-	// epoch, so it either sees the new epoch or has its fetch cancelled.
+	// epoch, so it either sees the new epoch or has its fetch canceled.
 	intrinsics.atomic_add(&n.epoch, 1)
 	for &c in n.cancel {intrinsics.atomic_store(&c, true)}
 	sync.mutex_lock(&n.mu)
@@ -212,7 +212,7 @@ html_net_drop_all :: proc() {
 	for len(n.pending) > 0 {net_drop(&n.pending, 0)}
 }
 
-// The exit (main's teardown): every worker returns, its running fetch cancelled,
+// The exit (main's teardown): every worker returns, its running fetch canceled,
 // its session closed; joined for at most HTML_NET_STOP_MS. True when all joined.
 @(optimization_mode = "favor_size")
 html_net_stop :: proc() -> bool {
@@ -270,7 +270,7 @@ html_net_merge :: proc() -> bool {
 	defer delete(results)
 	for r in results {
 		if r.state == .Unknown {
-			// Dropped or cancelled (html_net_drop_all, html_net_stop): not an answer,
+			// Dropped or canceled (html_net_drop_all, html_net_stop): not an answer,
 			// so it is cached as nothing -- a later want asks again. Its pending
 			// entry went with the drop; one of the same URL now is a newer want's.
 			delete(r.url)

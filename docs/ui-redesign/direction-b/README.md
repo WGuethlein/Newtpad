@@ -10,14 +10,14 @@ The browser keeps Ctrl+N, Ctrl+W and Ctrl+Tab, so the prototype uses the **+** b
 
 Studio makes Newtpad look like a current product tool (Zed, Linear, Raycast), not a terminal.
 All chrome fits in one 40 px top bar: an app mark, compact tabs with file-type icons, a search
-field in the centre, and two icons. The search field is the command palette, and the palette is
+field in the center, and two icons. The search field is the command palette, and the palette is
 the hub: commands, open tabs, go to line, file type and encoding all live in it. There is no menu
 bar; the app mark opens one short menu with File, Edit and View as submenus for people who browse.
 The status bar is a row of buttons that shows only what is unusual (Zed's rule).
 
 ## Type scale
 
-| Use | Face | Size / weight | Colour |
+| Use | Face | Size / weight | Color |
 |---|---|---|---|
 | Chrome: tabs, menus, buttons | Segoe UI Variable Text (Segoe UI fallback) | 13 px / 400 | text, text-2 |
 | Secondary: categories, descriptions, status bar | Segoe UI Variable Text | 12 px / 400 | text-2, text-3 |
@@ -32,7 +32,7 @@ The status bar is a row of buttons that shows only what is unusual (Zed's rule).
 
 Nothing in the chrome is monospace. Mono is for the document and for code only.
 
-## Colour tokens
+## Color tokens
 
 | Token | Light (default) | Dark | Use |
 |---|---|---|---|
@@ -76,16 +76,16 @@ One accent, and it marks state only. Neutrals are cool and low-chroma.
 | Today | In Studio |
 |---|---|
 | Menu bar File / Edit / View / Encoding / Help | Gone. The **N** app mark opens one menu: File ›, Edit ›, View › (cascading submenus), Search commands, Dark theme, Settings, Help. A lone Alt opens it. Encoding moves into View and the status bar. |
-| "Commands Ctrl+P" menu-bar item | Becomes the centre search field "Search or run a command  Ctrl K". Ctrl+P also opens it. |
+| "Commands Ctrl+P" menu-bar item | Becomes the center search field "Search or run a command  Ctrl K". Ctrl+P also opens it. |
 | `>_` glyph left of the tabs | Gone. The app mark takes its place; the search field takes its job. |
 | Tabs | Compact 28 px tabs with a 16 px file-type icon (document, list for logs, braces for JSON). Dirty = accent dot in the close slot; × on hover. Active tab = raised fill + hairline ring. |
-| Status cells (7 fixed cells) | A row of buttons. Always: Ln/Col (opens go to line), file type with icon (opens the file-type picker). Only when it matters: selection count, "Matching lines", "Unsaved", zoom when not 100 %, encoding when not UTF-8 (warn colour). Line endings and UTF-8 show on hover of the bar. |
+| Status cells (7 fixed cells) | A row of buttons. Always: Ln/Col (opens go to line), file type with icon (opens the file-type picker). Only when it matters: selection count, "Matching lines", "Unsaved", zoom when not 100 %, encoding when not UTF-8 (warn color). Line endings and UTF-8 show on hover of the bar. |
 | Key hints everywhere | Only in places that teach: menu rows and palette rows, as key chips on the right. Not in the find bar, not in the status bar, not in banners. Tooltips carry the rest. |
 | Find bar `Aa ab\| .* ↑ ↓ Filter Ctrl+L ✕` | One docked bar under the top bar: field with live count (`3/26`), three icon toggles with tooltips (match case, whole word, pattern), previous / next, a segmented **Find \| Matching lines** control, Replace…, close. Replace adds a second row with Replace and Replace all. |
 | Filter banner `FILTER 18 matching lines · context ±3 — Ctrl+L shows the whole file` | A 32 px strip in accent wash: "18 of 340 lines match", a **Nearby lines** switch, "Esc to show all lines". Gaps are a hairline with a small pill "21 hidden lines", not `-- 21 lines --`. Original line numbers stay. |
 | Preview toggle (Ctrl+M only, mode named in the status bar) | Three icon buttons in the top bar (source, split, preview), shown only for Markdown files. Ctrl+M still cycles. |
 | Settings tab (keyboard list) | Still a tab, with a sliders icon. Inside: a left nav (General, Appearance, Editor, Files, Advanced, About) and cards of rows with real controls: switches, segmented buttons, select buttons, steppers. Mouse works everywhere. |
-| View menu developer items (Edit theme, keybindings, colour rules, folders) | Settings › Advanced, as a list of links that open the files as tabs. |
+| View menu developer items (Edit theme, keybindings, color rules, folders) | Settings › Advanced, as a list of links that open the files as tabs. |
 | File Type picker | The palette in a mode: a "File type" pill in the input, "Detect from content" first, the current type ticked. Typing `#` in the palette enters the same mode. Encoding and line endings use the same mode. |
 | Right-click menus | Same items, new look: 16 px icons, key chips, 8 px radius, "Find “ERROR”" and "Only lines with “ERROR”" use the word under the click. |
 | Notices and questions | Notices: a card at the bottom right with an icon, the text and one action. The save question is a small modal with Cancel, Don't save, Save (primary, default). |
@@ -97,7 +97,7 @@ One accent, and it marks state only. Neutrals are cool and low-chroma.
 - **Find:** Ctrl+F. Type; the count updates live; Enter / Shift+Enter step. Click **Matching lines**
   (or Ctrl+L) and the same query shows only matching lines. Esc closes and keeps your place.
 - **Change the file type:** click the file type in the status bar, or type `#` in the palette.
-- **See the encoding:** hover the status bar. If it is not UTF-8 it is always shown, in warn colour.
+- **See the encoding:** hover the status bar. If it is not UTF-8 it is always shown, in warn color.
 - **Close a dirty tab:** click the dot. The modal asks Save / Don't save / Cancel. Enter saves.
 - **Change the theme:** app mark › Dark theme, or Settings › Appearance.
 
@@ -113,7 +113,7 @@ One accent, and it marks state only. Neutrals are cool and low-chroma.
 - **§7 palette:** keep ranking, results count, open tabs as results, `:` for lines. Change: 640 px
   wide, sections (Recent, Open tabs, Commands), icons, key chips, footer. Drop the `>` prefix:
   the palette always searches commands and tabs together.
-- **§7.1 entry point:** drop the `>_` glyph; the centre search field replaces both entry points.
+- **§7.1 entry point:** drop the `>_` glyph; the center search field replaces both entry points.
 - **§9.3 preview:** keep the type scale; Segoe UI body (matches the 2026-12-10 amendment).
 - **§12 find:** keep the count, the three toggles, inline regex error. Change: icons with tooltips,
   and the filter is a segment of the same bar.
@@ -129,7 +129,7 @@ S = a day or less, M = 2–4 days, L = a week or more. Estimates subtract what e
 | Theme values (cool palette, light default) | S | Theme file values plus a few new roles (`accent_wash`, `accent_text`). |
 | Segoe UI Variable in the chrome | S–M | A second atlas family exists already (`ui_font_family`); Segoe UI Variable is a variable font, so ask DirectWrite for the named instance (Text / Display). Fall back to Segoe UI. |
 | Icons (about 35, 16 px) | M | The renderer has no vector path. Two honest options: bake an icon font (Segoe Fluent Icons ships with Windows 11, or a subset of Lucide as a font) into the glyph atlas — cheapest; or draw strokes as SDF line/circle instances — more code. The first is recommended. |
-| Top bar with centre search field | S | Rects and text. The field is a button that opens the palette; it has no caret of its own. |
+| Top bar with center search field | S | Rects and text. The field is a button that opens the palette; it has no caret of its own. |
 | Tabs with icons and dot | S | Existing tab strip plus one icon glyph and one circle. |
 | App menu with cascading submenus | M | `menu_layout` handles one dropdown today; a submenu is a second dropdown anchored to a row, with hover intent. Needs its own seam test (§6j). |
 | Palette: sections, icons, chips, modes | M | Rows exist; add section headers, key chip quads, a mode pill, and the File type / Encoding modes (the File Type picker already is a palette-shaped list). |

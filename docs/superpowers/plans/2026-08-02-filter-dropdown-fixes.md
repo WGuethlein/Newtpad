@@ -1,11 +1,11 @@
 # Plan — the column filter's five reported defects
 
 Design: [2026-08-02-filter-dropdown-fixes-design.md](../specs/2026-08-02-filter-dropdown-fixes-design.md).
-Branch: `filter-fixes`. Target version: **v0.51.0** (behaviour change + a removed constant).
+Branch: `filter-fixes`. Target version: **v0.51.0** (behavior change + a removed constant).
 
-**Execution model: inline, not subagent-per-task.** Six localised fixes across three files, five of
+**Execution model: inline, not subagent-per-task.** Six localized fixes across three files, five of
 them under twenty lines. A fan-out would re-derive the same investigation six times and cost more
-than the work; per Wyatt's standing "scale process to risk". The parts that keep their full rigour
+than the work; per Wyatt's standing "scale process to risk". The parts that keep their full rigor
 are §3 sabotage discipline (every fix gets a test watched to fail) and the whole-branch review,
 because T3 touches `table_filter_apply`, which feeds `view`/`vrank` and therefore the cell-editor
 data-loss seam.

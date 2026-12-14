@@ -99,7 +99,7 @@ when NEWTPAD_TESTS {
 		return r, len(dl.rects)
 	}
 
-	// Strokes in the ring's colour that a surface's OWN draw appends. None: the
+	// Strokes in the ring's color that a surface's OWN draw appends. None: the
 	// ring is focus_ring_pass's.
 	@(private = "file")
 	ft_own_rings :: proc(app: ^App, h: ^Headless_Gpu, W, H: f32, question: bool) -> (n: int) {
@@ -113,7 +113,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// A real frame (render_frame), and in it the bounding box of the pixels that
-	// are the ring's colour. The test sets Focus_Ring to a colour nothing else has.
+	// are the ring's color. The test sets Focus_Ring to a color nothing else has.
 	@(private = "file")
 	ft_ring_pixels :: proc(h: ^Headless_Gpu) -> (box: ui.Rect, n: int) {
 		rc := active_render_ctx
@@ -127,7 +127,7 @@ when NEWTPAD_TESTS {
 		for y in 0 ..< hh {
 			for x in 0 ..< w {
 				i := (y * w + x) * 4
-				// More than half way to the ring's colour: a rounded corner's
+				// More than half way to the ring's color: a rounded corner's
 				// outermost pixels are blended.
 				d := abs(int(px[i + 2]) - int(c.r * 255 + 0.5)) + abs(int(px[i + 1]) - int(c.g * 255 + 0.5)) + abs(int(px[i]) - int(c.b * 255 + 0.5))
 				if d > 150 {continue}
@@ -147,7 +147,7 @@ when NEWTPAD_TESTS {
 	ft_modal_part :: proc(app: ^App, h: ^Headless_Gpu, W, H: f32) -> (bad: int) {
 		t := &h.text
 		d := app_active(app)
-		g_theme[.Focus_Ring] = {0.9, 0.1, 0.7, 1} // a colour nothing else in the sheet has
+		g_theme[.Focus_Ring] = {0.9, 0.1, 0.7, 1} // a color nothing else in the sheet has
 		font_choices_refresh()
 
 		// --- the sheet: every Tab stop of every page ------------------------------
@@ -221,7 +221,7 @@ when NEWTPAD_TESTS {
 		sheet_key(app, t, W, H, plat.Key_Event{key = .Tab}, false)
 		ring_s, n_kbd := ft_layer(app, h, W, H, .Sheet)
 		// THE FRAME draws that ring, and draws it over the sheet: the pixels in the
-		// ring's colour are the ring's rect.
+		// ring's color are the ring's rect.
 		box, px := ft_ring_pixels(h)
 		ft_chk(&bad, n_kbd == 1 && px > 0 && box == ring_s, fmt.tprintf("the frame paints the sheet's ring where the pass puts it (%d px, box %v, the ring %v)", px, box, ring_s))
 		app.sheet.kbd = false // what a pointer press does

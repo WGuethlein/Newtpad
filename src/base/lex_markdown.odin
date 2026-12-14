@@ -1,12 +1,12 @@
 // Layer: base — the Markdown SOURCE lexer (.md .markdown).
 //
-// This colours the raw source text in the editor's normal view. It is a
+// This colors the raw source text in the editor's normal view. It is a
 // completely different feature from markdown.odin's Ctrl+M styled preview,
 // which renders a rendered approximation of the document in its own draw
 // path — that file is not touched, referenced, or in any way coupled to this
 // one. Confusing the two would be a real regression: this lexer must never
 // try to reproduce the preview's rendering, and the preview must never be
-// asked to double as syntax colouring.
+// asked to double as syntax coloring.
 //
 // Scope, deliberately narrow (say so rather than silently half-implementing,
 // same discipline as every other lexer in this batch):
@@ -24,13 +24,13 @@
 //     lexer doesn't carry. Left to ordinary inline scanning, which is a
 //     little too eager on such a block but never wrong in a persistent way.
 //   - Reference-style links (`[text][ref]` / `[ref]: url`) are not
-//     recognized as such — `[text][ref]` still gets its brackets coloured
+//     recognized as such — `[text][ref]` still gets its brackets colored
 //     Punct by the same bracket scan a real link uses, just without a URL to
-//     colour, and a `[ref]: url` definition line isn't specially detected.
+//     color, and a `[ref]: url` definition line isn't specially detected.
 //   - HTML embedded directly in markdown (CommonMark permits raw HTML) is
 //     not recognized — falls through to ordinary inline scanning.
 //   - Nested emphasis, nested blockquotes, and nested lists are not
-//     tracked — this is lexical colouring, not a parser (CLAUDE.md's
+//     tracked — this is lexical coloring, not a parser (CLAUDE.md's
 //     out-of-scope note: "no symbol tables... lexers, not parsers").
 //
 // Reuses Lex_State (lex.odin) exactly like lex_xml/lex_c: `.In_Comment` here
@@ -184,7 +184,7 @@ mk_scan_code_span :: proc(line: []u8, i: int) -> int {
 
 // Length of a same-line "**text**" / "__text__" bold span starting at
 // line[i] (line[i] == line[i+1] == marker), or 0 if it never closes on this
-// line — left plain rather than coloured to the line's end, since a lone
+// line — left plain rather than colored to the line's end, since a lone
 // "**" or "__" is common, ordinary prose (see header).
 @(private = "file")
 mk_scan_bold :: proc(line: []u8, i: int, marker: u8) -> int {
@@ -256,12 +256,12 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 	// TWO tokens, not one: the `#` run is punctuation and the text is the
 	// heading. UI spec §9.2 row 1 asks the editor pane for "md_heading, bold,
 	// marks DIMMED" -- and this emitted one token over the whole line, so the
-	// hashes drew in the heading's own colour and were the loudest thing on it.
+	// hashes drew in the heading's own color and were the loudest thing on it.
 	// (`marks hidden` in that table is the PREVIEW column, and is a different
 	// feature -- see HANDOFF §6bz.)
 	//
 	// The run only; the space after it is left with the text, where it costs
-	// nothing because a space has no glyph to colour.
+	// nothing because a space has no glyph to color.
 	if l := mk_match_heading(line, lead); l > 0 {
 		if n < len(out) {
 			out[n] = Token{lead, l, .Punct, 0, .None}
@@ -281,7 +281,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		// EVERY marker in the prefix, not just the first. This used to emit one
 		// token and step past one marker, so on `>> nested` the second '>' fell
 		// through to the inline scan below, matched no construct, and drew in
-		// the default text colour -- Wyatt, on the source view: "the first `>`
+		// the default text color -- Wyatt, on the source view: "the first `>`
 		// is green, where the rest are white". One construct, one kind.
 		//
 		// A marker takes at most one following space, exactly as before; that

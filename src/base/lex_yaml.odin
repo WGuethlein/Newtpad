@@ -11,7 +11,7 @@
 // byte":
 //
 //   - Significant indentation: a mapping's nesting is expressed by column,
-//     not a delimiter. This lexer does not attempt to track or colour
+//     not a delimiter. This lexer does not attempt to track or color
 //     indentation structure itself (no fold/nesting-depth display) — only
 //     the ONE place indentation is load-bearing for correctness is used
 //     below, which is the next point.
@@ -187,7 +187,7 @@ YM_MAX_SCALAR_INDENT :: 254
 // Whether line[val_start:] opens a block scalar ("|" or ">" optionally
 // followed by chomping "+"/"-" and/or an explicit indent digit, then only
 // whitespace or a comment to the line's end), and if so, the indicator
-// run's length (for colouring only — the actual indent tracked is the
+// run's length (for coloring only — the actual indent tracked is the
 // introducing line's own leading whitespace, see header).
 @(private = "file")
 ym_match_block_scalar :: proc(line: []u8, val_start: int) -> (ind_len: int, ok: bool) {
@@ -218,7 +218,7 @@ lex_yaml :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, stat
 		parent_indent := int(state_in) - 1
 		if blank || lead > parent_indent {
 			// Still inside the scalar, state unchanged. No tokens before 6du; Prism
-			// colours the scalar's text as a string (scalar.string).
+			// colors the scalar's text as a string (scalar.string).
 			if !blank && n < len(out) {
 				out[n] = Token{lead, len(line) - lead, .String, 0, .Unstyled}
 				n += 1

@@ -15,7 +15,7 @@ ytok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 		got.start == want_start && got.len == want_len && got.kind == want_kind,
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
-		// desynchronises the whole argument list -- so the want triple was
+		// desynchronizes the whole argument list -- so the want triple was
 		// mis-bound too. That garbles the one output sabotage discipline
 		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
@@ -81,7 +81,7 @@ test_lex_yaml_number_value :: proc(t: ^testing.T) {
 	ytok_eq(t, out[2], strings.index(line, "8080"), 4, .Number, "8080")
 }
 
-// true/false/null are the representative keywords this table must colour.
+// true/false/null are the representative keywords this table must color.
 @(test)
 test_lex_yaml_boolean_and_null :: proc(t: ^testing.T) {
 	line := `enabled: true`
@@ -178,7 +178,7 @@ test_lex_yaml_block_scalar_spans_lines :: proc(t: ^testing.T) {
 	}
 }
 
-// Empty input: no tokens, no crash, state_in honoured.
+// Empty input: no tokens, no crash, state_in honored.
 @(test)
 test_lex_yaml_empty :: proc(t: ^testing.T) {
 	out: [8]Token

@@ -156,7 +156,7 @@ mark.cur{background:var(--mark-cur);color:#1C1B1A;box-shadow:0 0 0 1px var(--acc
 
 /* ---------- Markdown preview: today's Obsidian-matched look, NOT redesigned ----------
    Segoe UI 16 / 1.5; h1-h3 bold at Obsidian's 1.618 / 1.462 / 1.318; markers muted;
-   2 px quote bar; bordered table; centred readable column. Colours from today/07. */
+   2 px quote bar; bordered table; centered readable column. Colors from today/07. */
 .preview{font:16px/1.5 var(--md-ui);color:var(--md-text);padding:24px 40px 40vh;max-width:780px;margin:0 auto}
 .preview.serif{font-family:var(--serif)}
 .preview h1,.preview h2,.preview h3{color:var(--md-h);font-weight:700}
@@ -373,7 +373,7 @@ button:focus{outline:none}
 <script>
 /* =====================================================================
    SHARED ENGINE — identical in direction-a, -b, -c and -d.
-   Data, tokenisers, Markdown, fuzzy match, find, filter rows, settings.
+   Data, tokenizers, Markdown, fuzzy match, find, filter rows, settings.
    ===================================================================== */
 const NOTES = `# Trip planning — Lisbon
 
@@ -554,7 +554,7 @@ const SETTINGS=[
   {g:'Files',k:'eol',label:'Line endings for new files',desc:'Windows programs expect CRLF. Existing files keep theirs.',type:'seg',v:'Windows (CRLF)',opts:['Windows (CRLF)','Unix (LF)']},
   {g:'Files',k:'fw',label:'Wrap log lines at fields',desc:'Long log lines break between key=value fields, and continue under the message.',type:'switch',v:true},
 ];
-const ADVANCED=['Edit theme file…','Edit keyboard shortcuts…','Edit colour rules…','Open themes folder','Open logs folder','Open languages folder'];
+const ADVANCED=['Edit theme file…','Edit keyboard shortcuts…','Edit color rules…','Open themes folder','Open logs folder','Open languages folder'];
 /* commands: one table; every direction reads it (key hints shown only in menus + palette) */
 const COMMANDS=[
   {id:'new',t:'New tab',k:'Ctrl+N',g:'File'},{id:'open',t:'Open file…',k:'Ctrl+O',g:'File'},{id:'save',t:'Save',k:'Ctrl+S',g:'File'},

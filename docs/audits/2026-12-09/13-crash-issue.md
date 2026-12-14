@@ -19,7 +19,7 @@ everything in between, the wheel scroll included, dereferences it and writes to 
 ordinary: middle-click the active tab to close it, and the wheel ticks as it is pressed. That specific link is
 SUSPECTED. The UAF itself is VERIFIED in code, and it is the same bug the key loop was fixed for at
 `main.odin:621-632`, left in place on the mouse path. The `.dmp` that would settle it is **not on this machine**
-(see below). The crash pipeline works in debug builds, but release reports cannot be symbolised, carry no module
+(see below). The crash pipeline works in debug builds, but release reports cannot be symbolized, carry no module
 base, and its crash test never runs the hot-exit save.
 
 ## What exists locally (permission granted for this read)
@@ -30,7 +30,7 @@ base, and its crash test never runs the hot-exit save.
 |---|---|---|---|---|
 | crash-571418203 .txt/.dmp (1.3 MB) | 2026-07-26 01:37 | 0.13.0 debug | ILLEGAL_INSTRUCTION (Odin panic) | `highlight_check_ext_tables` at startup (`.xml` lexer had no resync_anchor); historical, fixed long ago |
 | crash-571869812 .txt/.dmp (1.3 MB) | 2026-07-26 01:44 | 0.13.0 debug | same | same, a repeat 7 minutes later |
-| crash-165130546 .txt/.dmp (32.8 MB) | 2026-07-29 19:35 | 0.31.0 release | 0xC000008C via `RaiseException`, inside a WndProc during a theme/DPI `SendMessage` chain | not analysed (old version, no matching exe kept) |
+| crash-165130546 .txt/.dmp (32.8 MB) | 2026-07-29 19:35 | 0.31.0 release | 0xC000008C via `RaiseException`, inside a WndProc during a theme/DPI `SendMessage` chain | not analyzed (old version, no matching exe kept) |
 | crash-165176218 .txt/.dmp (32.6 MB) | 2026-07-29 19:35 | 0.31.0 release | identical stack | a repeat 46 s later |
 
 Issue #1's report names `C:\Users\wguethlein\AppData\Roaming\Newtpad\crashes`, and it came from Windows build
@@ -162,7 +162,7 @@ The mechanism, trigger, fix and test are all given above. Two more points:
 
 Not in HANDOFF §5 or the 2026-08-04 audit (grepped for `tabs_hit_test`, stale `doc`, issue #1).
 
-### CRASH-02: release crashes cannot be symbolised (HIGH)
+### CRASH-02: release crashes cannot be symbolized (HIGH)
 
 `build.bat release` uses `-o:speed -subsystem:windows` with no `-debug`, so no PDB exists. The release exe's
 debug directory is empty. `crash.odin:298/311`'s `symbolize` therefore prints bare addresses, and
@@ -209,7 +209,7 @@ document bytes. The dialog (`crash.odin:205-212`) and the prefilled body both en
 
 `test_modes.odin:21471-21475` says the handler "must … save the session". I ran
 `newtpad-debug.exe crashtest null` with a private `NEWTPAD_SESSION_DIR`. It exited `0xC0000005` and wrote
-`crash-*.dmp` (3.2 MB) and a symbolised `.txt`. Good. But no session file was written: `diag_on_fatal` skips
+`crash-*.dmp` (3.2 MB) and a symbolized `.txt`. Good. But no session file was written: `diag_on_fatal` skips
 `session_save` unless `g_diag.primary && g_diag.app != nil`, which crashtest never sets up. **Whether hot-exit
 data survives a crash is therefore untested.** The same mode in the release exe does nothing (exit 0):
 `NEWTPAD_TESTS=false` gates it out. The `release tests` build exists but nothing runs the crash path through

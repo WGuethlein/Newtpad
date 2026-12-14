@@ -1,15 +1,15 @@
-// Layer: program — the colour model. One role per semantic slot; a Theme is a
+// Layer: program — the color model. One role per semantic slot; a Theme is a
 // TOTAL array over the enum, so adding a role forces every theme to supply a
 // value rather than silently inheriting a zero (which is transparent black, an
 // invisible hole rather than an obvious error).
 //
-// Dark is a *consolidation* of the 107 colour literals previously hand-picked
+// Dark is a *consolidation* of the 107 color literals previously hand-picked
 // per call site across src/program, not a literal transcription of all of
 // them: a faithful one-role-per-literal model came to 66 roles (see
 // docs/superpowers/specs/2026-07-25-theme-model-design.md, "Consolidation")
 // and was rejected as a theme nobody would author. Clustering the 61 distinct
 // values by chroma and luminance found the real structure -- ten neutral tiers
-// absorbing 42 near-duplicate greys/blues across 81 call sites, and fifteen
+// absorbing 42 near-duplicate grays/blues across 81 call sites, and fifteen
 // accents that carry real meaning and stay separate. That table is the single
 // source of truth for both this file and themetest; do not re-derive it.
 //
@@ -24,6 +24,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:os"
+import base "src:base"
 import plat "src:platform"
 import "core:strconv"
 import "core:strings"
@@ -72,7 +73,7 @@ Color_Role :: enum u8 {
 	//
 	// Second candidate role split (found in the final review, alongside
 	// Border_Subtle's -- see theme_light's comment): this role is both a text
-	// colour (gutter numbers, every hint line) AND a fill (the scrollbar
+	// color (gutter numbers, every hint line) AND a fill (the scrollbar
 	// thumb, main.odin:924,960,973). An author darkening it for gutter
 	// legibility unavoidably darkens the thumb too; Light already shows this
 	// as a heavy near-black bar on a pale track. Not split here -- CLAUDE.md
@@ -108,7 +109,7 @@ Color_Role :: enum u8 {
 	// --- Hearth (UI spec §1.2, batch 1): D's surfaces and states that had no
 	// name. Every one DERIVES (THEME_DERIVATIONS) when a theme file changes the
 	// roles it is made from, so a file written for v0.117.0 still loads and gets
-	// D's surfaces in its own colours.
+	// D's surfaces in its own colors.
 	//
 	// Text fields, segmented tracks, inline code in the editor. `sunk` in D.
 	Bg_Sunk,
@@ -140,7 +141,7 @@ Color_Role :: enum u8 {
 	//
 	// A role and not "12% Accent over the surface", deliberately: an alpha wash
 	// inverts on a light theme, where it must be DARKER than the page rather
-	// than lighter. Storing the resolved surface colour is the only form that
+	// than lighter. Storing the resolved surface color is the only form that
 	// survives an author replacing Accent in either direction.
 	Accent_Wash,
 	// The keyboard focus ring. Both built-ins give it the same value as Accent,
@@ -151,7 +152,7 @@ Color_Role :: enum u8 {
 	Focus_Ring,
 	// The scrollbar thumb. THE role this file has already asked for -- see the
 	// second-candidate note on Text_Muted above, which records that Text_Muted
-	// is both a text colour (gutter numbers, every hint line) AND this fill, so
+	// is both a text color (gutter numbers, every hint line) AND this fill, so
 	// "an author darkening it for gutter legibility unavoidably darkens the
 	// thumb too; Light already shows this as a heavy near-black bar on a pale
 	// track." That note ends "recorded so the next batch finds both candidates
@@ -192,7 +193,7 @@ Color_Role :: enum u8 {
 	// #F2CCA6 (1: markdown.odin MD_CODE).
 	Md_Code,
 	// Fill behind a code span and a fenced block. Md_Code is a foreground and
-	// there is no matching background, so a code span renders as coloured text
+	// there is no matching background, so a code span renders as colored text
 	// on the page rather than as a block -- the one markdown construct whose
 	// whole visual job is to be a container.
 	Md_Code_Bg,
@@ -206,7 +207,7 @@ Color_Role :: enum u8 {
 	// author tuning menu borders moves every markdown rule with them.
 	Md_Rule,
 	// --- preview roles added for the Obsidian themes (HANDOFF 6dt) ---
-	// Each exists because Obsidian's default theme draws that thing in a colour
+	// Each exists because Obsidian's default theme draws that thing in a color
 	// no other role holds, and each is DERIVED in Dark and Light (theme_derive)
 	// so those two, and every file theme based on them, draw exactly what they
 	// drew before the role existed.
@@ -226,7 +227,7 @@ Color_Role :: enum u8 {
 	// the CSV grid's banding is the only thing separating its rows (Table_Zebra's
 	// note) and must survive a theme whose preview has none. Derived: Table_Zebra.
 	Md_Table_Zebra,
-	// The preview's CALLOUT colours, one per Obsidian colour family (13 callout
+	// The preview's CALLOUT colors, one per Obsidian color family (13 callout
 	// types share 7: Md_Callout_Of maps them). Obsidian: --callout-* = the
 	// --color-*-rgb of its theme, so they differ between Obsidian Dark and Light.
 	// Derived for Dark and Light as the fixed values batch 2 drew (Obsidian
@@ -237,14 +238,14 @@ Color_Role :: enum u8 {
 	Md_Callout_Orange,
 	Md_Callout_Red,
 	Md_Callout_Purple,
-	Md_Callout_Grey,
+	Md_Callout_Gray,
 	// The external-link icon after a web link (batch 4). Obsidian draws it as a
 	// fixed #888 SVG in BOTH of its themes (measured: peak 136 on 30 and on 255),
-	// a colour no other role holds. Derived in Dark and Light: Text_Muted.
+	// a color no other role holds. Derived in Dark and Light: Text_Muted.
 	Md_Link_Icon,
 	// --- the preview's own copies of the chrome roles it used to read (UI spec
 	// §1.4, Hearth batch 1). D changes the chrome's text, accent, wash, border
-	// and match colours; the rendered document must not move by one pixel. So
+	// and match colors; the rendered document must not move by one pixel. So
 	// every markdown*.odin read of a chrome role reads its twin instead, and
 	// Dark and Light STATE each twin at exactly the value its chrome role held at
 	// v0.117.0. A theme FILE that sets the chrome role (every v0.117.0 export
@@ -269,7 +270,7 @@ Color_Role :: enum u8 {
 	// which is the direction 6v set when it took 66 down to 25.
 	// The bookmark mark in the left margin (doc_bookmark_rects). A new role
 	// rather than a reuse: the nearest existing candidates are Accent (the find
-	// bar) and Caret, and a mark that changes colour when an author retunes the
+	// bar) and Caret, and a mark that changes color when an author retunes the
 	// find bar is the kind of coupling these roles exist to prevent. It is also
 	// the one mark on the canvas that must read against the document
 	// background, which is a different constraint from any chrome accent.
@@ -320,7 +321,7 @@ Color_Role :: enum u8 {
 	Syn_Xml_Tag,
 	Syn_Xml_Attr,
 	// --- the EXTENDED syntax roles (HANDOFF 6du) ---
-	// The three colours Obsidian's code palette has that no role above holds:
+	// The three colors Obsidian's code palette has that no role above holds:
 	// --code-function (function names, Prism function/builtin/attr-value),
 	// --code-operator, and --code-important (regex, !important, a shebang).
 	// Everything else Prism draws already has a role (highlight.odin's table).
@@ -331,7 +332,7 @@ Color_Role :: enum u8 {
 	// theme that sets any of them draws Prism's classes, and an unset one of the
 	// three then draws as plain text. A file theme may set them (`syn_function
 	// #rrggbb`); Dark and Light never will, because then function names and
-	// operators in every C-family file would start changing colour.
+	// operators in every C-family file would start changing color.
 	Syn_Function,
 	Syn_Operator,
 	Syn_Important,
@@ -365,7 +366,7 @@ Theme :: [Color_Role][4]f32
 // global, never a lookup that can allocate or fail.
 g_theme: Theme
 
-// The document-canvas clear colour. The plain-text, table, and markdown-preview
+// The document-canvas clear color. The plain-text, table, and markdown-preview
 // paths draw no full-content background quad of their own (only the H_SCROLL
 // margin strip, the split-mode right half, and the Settings/Font pages do) --
 // so whatever render_frame clears the backbuffer to before drawing IS the
@@ -380,7 +381,7 @@ doc_canvas_clear :: proc() -> [4]f32 {
 	return g_theme[.Bg_Base]
 }
 
-// An sRGB hex colour as a role value: 0xRRGGBB, opaque. The Hearth values are
+// An sRGB hex color as a role value: 0xRRGGBB, opaque. The Hearth values are
 // written in the spec's own hex (UI spec §1.1, §1.2) so the two read side by side.
 hx :: proc(v: u32) -> [4]f32 {
 	return {f32((v >> 16) & 0xFF) / 255, f32((v >> 8) & 0xFF) / 255, f32(v & 0xFF) / 255, 1}
@@ -391,10 +392,10 @@ hxa :: proc(v: u32) -> [4]f32 {
 	return {f32((v >> 24) & 0xFF) / 255, f32((v >> 16) & 0xFF) / 255, f32((v >> 8) & 0xFF) / 255, f32(v & 0xFF) / 255}
 }
 
-// THE QUIET GREY -- UI spec §0.2's open question S1, kept as ONE constant per
+// THE QUIET GRAY -- UI spec §0.2's open question S1, kept as ONE constant per
 // theme so the answer is a one-line change. Text_Muted (footer, shortcuts, hints,
 // descriptions, line numbers) is this and nothing else. The default is the spec's
-// AA grey: 5.4:1 / 6.2:1 on `editor` and >= 4.5 on frame, raised and hover. The
+// AA gray: 5.4:1 / 6.2:1 on `editor` and >= 4.5 on frame, raised and hover. The
 // prototype's #8F877B / #959088 measure 3.4:1 on light `editor` and fail the AA
 // lock (§0.1); the contrast check in themetest fails if this goes back to them.
 HEARTH_QUIET_LIGHT :: 0x6F675B
@@ -437,7 +438,7 @@ theme_dark :: proc() -> Theme {
 		.Text_Dim        = hx(0x6A6660), // DISABLED ONLY (WCAG-exempt)
 		.Text_Secondary  = hx(0xC3BEB6), // text-2, 9.3
 		.Text_Primary    = hx(0xF1EEE9), // text, 14.9
-		.Text_Bright     = hx(0xF1EEE9), // D has one strong text colour
+		.Text_Bright     = hx(0xF1EEE9), // D has one strong text color
 		.Bg_Sunk         = hx(0x242322),
 		.Bg_Press        = hx(0x393735),
 		.Segment_On      = hx(0x43413D),
@@ -471,7 +472,7 @@ theme_dark :: proc() -> Theme {
 		.Md_Callout_Orange = theme_rgb(233, 151, 63),
 		.Md_Callout_Red    = theme_rgb(251, 70, 76),
 		.Md_Callout_Purple = theme_rgb(168, 130, 255),
-		.Md_Callout_Grey   = theme_rgb(158, 158, 158),
+		.Md_Callout_Gray   = theme_rgb(158, 158, 158),
 		.Md_Link_Icon      = {0.616, 0.573, 0.518, 1}, // = Md_Muted
 		.Md_Text         = V117_DARK_TEXT, // #CDC3B4
 		.Md_Bold         = {0.949, 0.922, 0.878, 1}, // #F2EBE0
@@ -562,7 +563,7 @@ theme_light :: proc() -> Theme {
 		.Md_Callout_Orange = theme_rgb(233, 151, 63),
 		.Md_Callout_Red    = theme_rgb(251, 70, 76),
 		.Md_Callout_Purple = theme_rgb(168, 130, 255),
-		.Md_Callout_Grey   = theme_rgb(158, 158, 158),
+		.Md_Callout_Gray   = theme_rgb(158, 158, 158),
 		.Md_Link_Icon      = {0.420, 0.380, 0.337, 1}, // = Md_Muted
 		.Md_Text         = V117_LIGHT_TEXT, // #3D372F
 		.Md_Bold         = {0.173, 0.149, 0.125, 1}, // #2C2620
@@ -608,7 +609,7 @@ theme_is_light :: proc(t: ^Theme) -> bool {
 	return theme_luminance(t[.Bg_Base]) > 0.5
 }
 
-// WCAG relative luminance of an sRGB colour (alpha ignored).
+// WCAG relative luminance of an sRGB color (alpha ignored).
 theme_luminance :: proc(c: [4]f32) -> f32 {
 	lin :: proc(v: f32) -> f32 {
 		return v / 12.92 if v <= 0.04045 else math.pow((v + 0.055) / 1.055, 2.4)
@@ -627,7 +628,7 @@ theme_mix :: proc(a, b: [4]f32, k: f32) -> [4]f32 {
 // which is what `base dark` inheritance means. So:
 //   * a v0.117.0 file (every v0.117.0 export names all 56 old roles) gets every
 //     new role derived from its own neutrals and accent -- D's surfaces in its
-//     colours -- and every Md_* twin equal to its own text and accent, so its
+//     colors -- and every Md_* twin equal to its own text and accent, so its
 //     preview draws exactly what v0.117.0 drew;
 //   * `base dark` + `accent #00ff00` gets the accent family (hover, pressed,
 //     on-accent, accent text, current hit) and the preview's accent in green,
@@ -762,12 +763,12 @@ theme_derive_follow :: proc(t: ^Theme, set: bit_set[Color_Role]) -> (derived: bi
 	return
 }
 
-// Obsidian's default dark theme (1.12.7), for the preview's colour parity
+// Obsidian's default dark theme (1.12.7), for the preview's color parity
 // (HANDOFF 6dt; spec 2026-12-09-obsidian-parity-design.md P11). Every value is
 // one of Obsidian's own: read from the reference dumps where the reading view
 // draws it (tools/obsidian-ref/ref/dark-r700/*.json, head.vars and computed
 // styles), and from the isolated instance's app.css variables over CDP for the
-// rest. A translucent Obsidian colour is stored composited over the surface it
+// rest. A translucent Obsidian color is stored composited over the surface it
 // sits on there, since a role is opaque. HANDOFF 6dt's table maps each role to
 // its variable. Obsidian's palette fails some of the contrast rules Dark and
 // Light are held to (themetest lists them): those are Obsidian's choices and
@@ -815,7 +816,7 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Md_Callout_Orange = h(233, 151, 63), // --callout-question/warning
 		.Md_Callout_Red    = h(251, 70, 76), // --callout-fail/error/bug
 		.Md_Callout_Purple = h(168, 130, 255), // --callout-example
-		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
+		.Md_Callout_Gray   = h(158, 158, 158), // --callout-quote
 		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
 		.Bookmark        = h(166, 138, 249), // --text-accent
 		.Match_Mark      = h(233, 151, 63), // --color-orange
@@ -905,7 +906,7 @@ theme_obsidian_light :: proc() -> Theme {
 		.Md_Callout_Orange = h(236, 117, 0), // --callout-question/warning
 		.Md_Callout_Red    = h(233, 49, 71), // --callout-fail/error/bug
 		.Md_Callout_Purple = h(120, 82, 238), // --callout-example
-		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
+		.Md_Callout_Gray   = h(158, 158, 158), // --callout-quote
 		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
 		.Bookmark        = h(138, 92, 245), // --text-accent
 		.Match_Mark      = h(236, 117, 0), // --color-orange
@@ -950,9 +951,9 @@ theme_obsidian_light :: proc() -> Theme {
 	return t
 }
 
-// An 8-bit colour as a role value. The Obsidian themes are written in Obsidian's
+// An 8-bit color as a role value. The Obsidian themes are written in Obsidian's
 // own 8-bit values so the comparer (which reads rgb() back at 8 bits) sees them
-// exactly; a 3-decimal float would round to a neighbour on some channels.
+// exactly; a 3-decimal float would round to a neighbor on some channels.
 theme_rgb :: proc(r, g, b: int) -> [4]f32 {
 	return {f32(r) / 255, f32(g) / 255, f32(b) / 255, 1}
 }
@@ -967,7 +968,7 @@ Theme_Builtin :: struct {
 	name, base_key: string,
 	make:           proc() -> Theme,
 	// Derived roles a file on this base never re-derives. Obsidian's preview
-	// roles are Obsidian's own values, not functions of its text colours, so a
+	// roles are Obsidian's own values, not functions of its text colors, so a
 	// file that retunes text_primary on `base obsidian-dark` keeps them (as it
 	// did before Hearth). The twins are NOT pinned: the preview read the chrome
 	// roles directly until batch 1, so a retuned text_primary always moved it.
@@ -1023,7 +1024,7 @@ theme_builtin :: proc(name: string) -> (b: Theme_Builtin, ok: bool) {
 // Built-in themes ("Dark", "Light") are never loaded from a file -- they are
 // theme_dark()/theme_light() directly. A name that isn't one of those two is
 // looked up as themes_dir()/<name>.theme, overlaid onto whichever built-in
-// the file's own `base` key names (see theme_resolve). Per-role colour
+// the file's own `base` key names (see theme_resolve). Per-role color
 // pickers are deliberately out of scope (CLAUDE.md principle 3, and the
 // spec's "Out of scope" section) -- editing a .theme file by hand is the
 // power-user path; the Settings row only ever picks a name.
@@ -1062,7 +1063,7 @@ themes_dir_ensure :: proc() -> (string, bool) {
 	return dir, true
 }
 
-// Parses "#rrggbb" into a fully-opaque colour. Anything else -- wrong
+// Parses "#rrggbb" into a fully-opaque color. Anything else -- wrong
 // length, a missing '#', non-hex digits -- is malformed; the caller keeps
 // whatever value the role already had rather than accepting this result, so
 // a typo'd digit can never produce transparent black.
@@ -1145,7 +1146,7 @@ theme_role_keys := [Color_Role]string {
 	.Md_Callout_Orange = "md_callout_orange",
 	.Md_Callout_Red = "md_callout_red",
 	.Md_Callout_Purple = "md_callout_purple",
-	.Md_Callout_Grey = "md_callout_grey",
+	.Md_Callout_Gray = "md_callout_gray",
 	.Md_Link_Icon    = "md_link_icon",
 	.Md_Text        = "md_text",
 	.Md_Bold        = "md_bold",
@@ -1198,6 +1199,13 @@ theme_role_from_key :: proc(key: string) -> (role: Color_Role, ok: bool) {
 			return r, true
 		}
 	}
+	// A theme file written before v0.142.0 says `md_callout_grey`: it still
+	// loads (base/spelling.odin). theme_export writes the new key.
+	if us, changed := base.us_spelling(key); changed {
+		for k, r in theme_role_keys {
+			if k == us {return r, true}
+		}
+	}
 	return {}, false
 }
 
@@ -1206,7 +1214,7 @@ theme_role_from_key :: proc(key: string) -> (role: Color_Role, ok: bool) {
 // line names -- and overlays only what the file supplies, so a file naming
 // three roles is a valid theme: the other roles simply keep the base's
 // value. Never returns a lower-quality result than that base -- an
-// unreadable file, an unknown role, or a malformed colour each just skip
+// unreadable file, an unknown role, or a malformed color each just skip
 // that one line rather than touching the rest.
 //
 // `base` exists because a fixed "always overlay Dark" base made a
@@ -1270,7 +1278,7 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 		role, rok := theme_role_from_key(key)
 		if !rok {continue}
 		col, cok := theme_parse_hex(strings.trim_space(parts[1]))
-		if !cok {continue} // malformed colour: role keeps base's value, never black
+		if !cok {continue} // malformed color: role keeps base's value, never black
 		t[role] = col
 		set += {role}
 	}
@@ -1279,7 +1287,7 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 	// role the file never touched keeps its base's value. Retuning Text_Primary on
 	// a Dark base still moves a done item's prose with it (Text_Primary ->
 	// Md_Text -> Md_Done); a v0.117.0 export gets every Hearth role from its own
-	// colours; `base dark` + one accent line keeps D's dark and recolours the
+	// colors; `base dark` + one accent line keeps D's dark and recolors the
 	// accent family.
 	theme_derive_follow(&t, set + pinned)
 	return t
@@ -1411,10 +1419,10 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "# Newtpad theme -- %s\n", target)
 	fmt.sbprint(&b, "#\n")
-	fmt.sbprint(&b, "# Edit a colour and save (Ctrl+S). The window updates immediately.\n")
+	fmt.sbprint(&b, "# Edit a color and save (Ctrl+S). The window updates immediately.\n")
 	fmt.sbprint(&b, "# Each line is `role #rrggbb` (or #rrggbbaa). Lines starting with # are comments.\n")
 	fmt.sbprint(&b, "# Delete a line to fall back to the base theme's value for that role.\n")
-	fmt.sbprint(&b, "# An unknown role or a malformed colour is skipped, never fatal.\n")
+	fmt.sbprint(&b, "# An unknown role or a malformed color is skipped, never fatal.\n")
 	fmt.sbprint(&b, "#\n")
 	fmt.sbprintf(&b, "base %s\n\n", base_name)
 
@@ -1433,7 +1441,7 @@ theme_export :: proc(from_name: string, t: Theme) -> (target: string, path: stri
 		// written commented out: as `#000000` it would load as SET, switch the
 		// exported theme to Prism's classes, and draw function names black.
 		if c.a == 0 {
-			fmt.sbprintf(&b, "# %s #rrggbb  (unset: set it to colour these tokens)\n", theme_key_from_role(role))
+			fmt.sbprintf(&b, "# %s #rrggbb  (unset: set it to color these tokens)\n", theme_key_from_role(role))
 			continue
 		}
 		fmt.sbprintf(
@@ -1499,7 +1507,7 @@ theme_edit_current :: proc(app: ^App) -> bool {
 // places: doc.path can arrive from the Save dialog, from argv, or from an
 // Explorer drop, while the theme path is constructed from themes_dir(). Those
 // can name the same file in different case and with different separators, so
-// the compare normalises both. A built-in theme has no file at all, which
+// the compare normalizes both. A built-in theme has no file at all, which
 // theme_active_file_path reports as ok=false -- without that early out, every
 // save on Dark would fall through to a string compare against nothing.
 theme_reapply_if_active :: proc(app: ^App, path: string) -> bool {
@@ -1535,13 +1543,13 @@ theme_follow_system :: proc(app: ^App, w: ^plat.Window, live: bool) -> (rethemed
 // --- high contrast (UI spec §17.2) ---------------------------------------------
 //
 // With Windows' high contrast on, the chosen theme is set aside and one is built
-// from the system colours: the user has already chosen them. ZERO (off) unless
+// from the system colors: the user has already chosen them. ZERO (off) unless
 // main() read the system (plat.system_high_contrast) or the driver set it, so no
 // test depends on the machine's setting.
 g_high_contrast: bool
 g_hc_colors: plat.Sys_Colors
 
-// Every role from the six system colours, per §17.2's table. Roles the table does
+// Every role from the six system colors, per §17.2's table. Roles the table does
 // not name follow the nearest kind: a background (code, table head, wash) is
 // Window, a text-like accent (callouts, the preview's accent) is WindowText.
 theme_high_contrast :: proc(c: plat.Sys_Colors) -> (t: Theme) {
@@ -1582,7 +1590,7 @@ theme_contrast_sync :: proc(app: ^App, w: ^plat.Window, live: bool) -> (rethemed
 	return true
 }
 
-// Windows 11's "Night sky" high-contrast colours: the driver's and hctest's.
+// Windows 11's "Night sky" high-contrast colors: the driver's and hctest's.
 HC_NIGHT_SKY :: plat.Sys_Colors {
 	window         = {0, 0, 0, 1},
 	window_text    = {1, 1, 1, 1},

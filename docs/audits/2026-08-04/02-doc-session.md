@@ -79,7 +79,7 @@ exactly the accounting `file.odin:249-261` already accepts for the other five si
 
 ### [CRITICAL] Detaching a mapping copies the whole file on the UI thread, and an allocation failure leaves the document pointing at nothing
 **Where:** src/program/doc.odin:3054-3058 (`doc_detach_mapping`), doc.odin:2106-2110 (`doc_recover_from_fault`); called unconditionally at src/program/main.odin:1450
-**Confidence:** CONFIRMED (the unbounded copy); PLAUSIBLE (the crash — depends on `make` returning an empty slice rather than aborting, which is Odin's behaviour when the allocator error is discarded)
+**Confidence:** CONFIRMED (the unbounded copy); PLAUSIBLE (the crash — depends on `make` returning an empty slice rather than aborting, which is Odin's behavior when the allocator error is discarded)
 **Fix risk:** RISKY
 **Mechanism:** `main.odin:1450` calls `doc_detach_mapping(d)` for **every** watcher report, before deciding
 what the change was. For a mapped document that means `priv := make([]u8, len(doc.original))` followed by
@@ -158,7 +158,7 @@ warning, and (separately) consider refusing hot exit for a tab whose backup coul
 **Confidence:** CONFIRMED
 **Fix risk:** SAFE
 **Mechanism:** `doc_save_err` correctly threads `doc.had_bom` in: `base.encoding_bom(bom[:], doc.enc, doc.had_bom)`.
-`encoding_bom` honours `add_bom` for `.UTF8` and **ignores it entirely for `.UTF16LE` / `.UTF16BE`**, writing
+`encoding_bom` honors `add_bom` for `.UTF8` and **ignores it entirely for `.UTF16LE` / `.UTF16BE`**, writing
 `FF FE` / `FE FF` unconditionally. Newtpad ships BOM-less UTF-16 *detection* (HANDOFF.md:966), so this case
 is reachable by design, and `doc_open` sets `doc.had_bom = bom > 0` = false for it. The doc comment on
 `doc_save_err` claims "UTF-16 files round-trip" (doc.odin:2130-2131); they do not, byte-for-byte.
@@ -223,7 +223,7 @@ The return is ignored, `ReplaceFileW` commits, `doc_save_err` returns `.None`, `
 status bar shows `[SAVED]` — and the file on disk is truncated or partially written, with the original
 already replaced.
 **Fix:** `if !win.FlushFileBuffers(aw.h) { win.CloseHandle(aw.h); win.DeleteFileW(wtmp); atomic_write_free(aw); return .Write }`,
-and treat a failing `CloseHandle` the same way. Three lines, no behavioural change on the healthy path.
+and treat a failing `CloseHandle` the same way. Three lines, no behavioral change on the healthy path.
 
 ---
 
@@ -249,7 +249,7 @@ it through the rectangle/table guards, not to bound it.
 freeze with the whole session in it.
 **Fix:** Refuse above a measured cap with an `app_note`, exactly as `format_too_large` /
 `doc_sort_lines`' `.Too_Big` already do — the house style is already written for this. Add the guard in
-`command_dispatch` beside the other refusals so the menu row can also be greyed.
+`command_dispatch` beside the other refusals so the menu row can also be grayed.
 
 ---
 
@@ -410,10 +410,10 @@ documented as such), and absorbing an appended tail (finding #4).
 A UTF-8 save writes the buffer's bytes straight through with no transcode (doc.odin:2166). Line endings
 are carried **positionally** rather than re-emitted from a global setting — `sort_split_lines` records each
 terminator's length by position and rebuilds it (doc.odin:3711-3727, 3866-3871), and `doc_move_lines`
-relocates terminator bytes without ever synthesising one (doc.odin:3473-3484), so a region whose endings
+relocates terminator bytes without ever synthesizing one (doc.odin:3473-3484), so a region whose endings
 disagree with the rest of the file survives a sort. Enter writes the document's own terminator, CRLF
 included (`doc_insert_newline`, doc.odin:3364). A CRLF pair is one caret step and one delete
-(doc.odin:3389, 3409), so editing can't leave a stray CR. Pasting from the Windows clipboard is normalised
+(doc.odin:3389, 3409), so editing can't leave a stray CR. Pasting from the Windows clipboard is normalized
 to the document's ending rather than silently mixing (commands.odin:1466). Saving as Windows-1252 counts
 what would be lost first and offers UTF-8 instead of substituting `?` (commands.odin:598-612).
 *Real limit:* a BOM-less UTF-16 file gains a BOM on save (finding #6). `detect_line_ending` sniffs only the
@@ -449,7 +449,7 @@ by display position rather than identity (finding #10), and an orphan store can 
 backups in one specific failure mode (finding #7).
 
 **6. Deep paths just work — no registry switch, no manifest opt-in.**
-`long_path_form` (path.odin:120-179) canonicalises `.`/`..` *before* applying the `\\?\` prefix, handles
+`long_path_form` (path.odin:120-179) canonicalizes `.`/`..` *before* applying the `\\?\` prefix, handles
 UNC as `\\?\UNC\…`, and leaves short and relative paths byte-identical, so ordinary paths stay ordinary.
 Every file-I/O call in the platform layer goes through `wide_path` (path.odin:185), including the directory
 primitives `core:os` would have gated behind `HKLM LongPathsEnabled`. The 248 threshold is measured against

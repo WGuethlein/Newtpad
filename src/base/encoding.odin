@@ -256,7 +256,7 @@ detect_line_ending :: proc(data: []u8) -> Line_Ending {
 // field, or terminal output with a progress bar redrawn by carriage return,
 // pasted into an LF document. Paste is the common way text enters a buffer
 // (commands.odin) and it is not allowed to alter the bytes it was handed
-// beyond the ending normalisation it was asked for.
+// beyond the ending normalization it was asked for.
 convert_line_endings :: proc(data: []u8, to: Line_Ending, allocator := context.allocator) -> []u8 {
 	out := make([dynamic]u8, 0, len(data) + len(data) / 16, allocator)
 	for i := 0; i < len(data); i += 1 {

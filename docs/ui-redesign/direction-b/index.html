@@ -8,7 +8,7 @@
 /* ============================================================
    Direction B — "Studio". Zed / Linear / Raycast.
    One 40px top bar: app mark, compact tabs, a search field in
-   the centre that is the palette, two icons, caption buttons.
+   the center that is the palette, two icons, caption buttons.
    No menu bar. A thin status bar of buttons that shows only
    what is unusual.
    ============================================================ */
@@ -292,7 +292,7 @@ mark.cur{background:var(--mark-cur);color:var(--on-accent)}
 <script>
 /* =====================================================================
    SHARED ENGINE — identical in direction-a, -b and -c.
-   Data, tokenisers, Markdown, fuzzy match, find, filter rows, settings.
+   Data, tokenizers, Markdown, fuzzy match, find, filter rows, settings.
    ===================================================================== */
 const NOTES = `# Trip planning — Lisbon
 
@@ -473,7 +473,7 @@ const SETTINGS=[
   {g:'Files',k:'eol',label:'Line endings for new files',desc:'Windows programs expect CRLF. Existing files keep theirs.',type:'seg',v:'Windows (CRLF)',opts:['Windows (CRLF)','Unix (LF)']},
   {g:'Files',k:'fw',label:'Wrap log lines at fields',desc:'Long log lines break between key=value fields, and continue under the message.',type:'switch',v:true},
 ];
-const ADVANCED=['Edit theme file…','Edit keyboard shortcuts…','Edit colour rules…','Open themes folder','Open logs folder','Open languages folder'];
+const ADVANCED=['Edit theme file…','Edit keyboard shortcuts…','Edit color rules…','Open themes folder','Open logs folder','Open languages folder'];
 /* commands: one table; every direction reads it (key hints shown only in menus + palette) */
 const COMMANDS=[
   {id:'new',t:'New tab',k:'Ctrl+N',g:'File'},{id:'open',t:'Open file…',k:'Ctrl+O',g:'File'},{id:'save',t:'Save',k:'Ctrl+S',g:'File'},

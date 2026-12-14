@@ -32,7 +32,7 @@ chrome.
 Nothing in the chrome is monospace. Numbers in the status bar use tabular figures so `Ln 9`
 to `Ln 10` does not shift the row.
 
-## Colour tokens
+## Color tokens
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
@@ -55,7 +55,7 @@ to `Ln 10` does not shift the row.
 | `warn` | `#9D5D00` | `#FCE100` | WARN level, unusual-encoding cell |
 | `mark` / `mark-cur` | `#FFF1B8` / `#F7C948` | `#5C4A12` / `#C79A1E` | Find matches / current match |
 
-The accent is fixed Windows blue. Reading the user's system accent colour is possible later
+The accent is fixed Windows blue. Reading the user's system accent color is possible later
 (one registry value), but a fixed value keeps the contrast checked.
 
 ## Spacing and radius rules
@@ -83,7 +83,7 @@ The accent is fixed Windows blue. Reading the user's system accent colour is pos
 | Replace row with text hints | Second row of the find box: Replace field, "Replace", "Replace all". |
 | `FILTER  18 matching lines · context ±3 — Ctrl+L shows the whole file` banner | A Fluent InfoBar: "Showing 18 of 340 lines that contain ERROR." + a toggle switch "Show nearby lines" + "Show all lines" + close. Original line numbers stay in a gutter. `-- 63 lines --` becomes a thin rule with "63 lines hidden". |
 | Markdown preview toggle (Ctrl+M only, mode named in status bar) | Three icon buttons (Source, Split, Preview) on the command bar, shown only for Markdown files. Ctrl+M still cycles. Also View ▸ Markdown view and the right-click menu. |
-| Settings tab with key-help line and `< >` values | Still a tab, but Windows 11 Settings-style: title, groups, one card per setting with an icon, a description and a real control (toggle switch, combo, stepper, radio list for the theme). Mouse works everywhere. Advanced files (theme, keys, colour rules, folders) are in one collapsed card. |
+| Settings tab with key-help line and `< >` values | Still a tab, but Windows 11 Settings-style: title, groups, one card per setting with an icon, a description and a real control (toggle switch, combo, stepper, radio list for the theme). Mouse works everywhere. Advanced files (theme, keys, color rules, folders) are in one collapsed card. |
 | File Type picker (palette-shaped, with a key-hint footer) | A flyout above the "Log" status cell: search box, "Detect automatically", the list with a check on the current type, one line that explains detection. Also View ▸ File type. |
 | Right-click menus (mono, no icons) | Windows 11 context menu: 8 px radius, 16 px line icons, 32 px rows, accelerators right. Same commands as today, plus "Find "ERROR"" and "Show only lines with "ERROR"" for the word under the pointer. |
 | Save/discard modal (OS message box) | A ContentDialog drawn by Newtpad, with Notepad's exact words: "Do you want to save changes to Untitled?" — Save / Don't save / Cancel. |
@@ -121,7 +121,7 @@ The accent is fixed Windows blue. Reading the user's system accent colour is pos
   measured width, 4 px inset highlight. Changed: three menus instead of five, icons on common rows.
 - **§7.1 `>_` entry point:** dropped. The search icon and Ctrl+P replace it.
 - **§12 find bar at the top, full width:** changed to a floating box at the top right (Notepad's
-  place); the "words, not glyphs" intent is kept by moving the toggles into a labelled menu.
+  place); the "words, not glyphs" intent is kept by moving the toggles into a labeled menu.
 - **§13 status bar:** kept as clickable cells; "Saved" moves to the notification.
 - **§11 settings as a tab:** kept; the rows become cards.
 - **§16a icon:** kept and used as the title-bar icon.
@@ -137,7 +137,7 @@ The accent is fixed Windows blue. Reading the user's system accent colour is pos
 | Command search | S | The palette restyled: an icon column, section headers, accent underline on the field. |
 | Find box | M | New floating geometry and a new layout producer; the Options menu reuses the menu code. |
 | Matching-lines InfoBar + toggle switch | S | The banner as a rounded rect. A toggle switch is two rounded rects and a circle. |
-| Field wrap, Markdown split | S | No change in behaviour. The view icons are three icon buttons. |
+| Field wrap, Markdown split | S | No change in behavior. The view icons are three icon buttons. |
 | Settings as cards | M | New layout for the rows (card, icon, two text lines, a control). Today's settings take no mouse; C needs hit-testing for every control. |
 | Status bar flyouts | S | The File Type picker exists; the encoding, line-ending and zoom flyouts reuse it. |
 | ContentDialog | M | Today the save question is an OS message box. Drawing our own means a modal state in the frame loop and keyboard focus between three buttons. |
@@ -146,5 +146,5 @@ The accent is fixed Windows blue. Reading the user's system accent colour is pos
 
 What the quad renderer cannot do, and what C does instead: no Mica or acrylic, so the frame is
 flat `#F3F3F3` / `#202020` (Notepad without Mica looks the same). No real blur shadow: the menu
-shadow is §19's single soft instance. No Windows system accent colour in v1. No reveal-highlight
+shadow is §19's single soft instance. No Windows system accent color in v1. No reveal-highlight
 or pointer-following effects.

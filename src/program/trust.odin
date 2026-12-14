@@ -22,15 +22,15 @@ TRUSTED_SERVERS_MAX :: 16
 // The lookup takes tens of microseconds (design §2); this is for the frame it lands.
 TRUST_CLICK_WAIT :: 250 * time.Millisecond
 
-// The settings' `trusted_servers`, each entry through plat.server_normalise:
+// The settings' `trusted_servers`, each entry through plat.server_normalize:
 // case folded, punycode, canonical IPv4, duplicates and non-names dropped, at most
 // TRUSTED_SERVERS_MAX. Heap-allocated (it lives in Settings).
-trusted_normalise :: proc(s: string) -> string {
+trusted_normalize :: proc(s: string) -> string {
 	out := make([dynamic]string, 0, TRUSTED_SERVERS_MAX, context.temp_allocator)
 	rest := s
 	for part in strings.split_iterator(&rest, ",") {
 		buf := make([]u8, plat.SERVER_BUF, context.temp_allocator)
-		h, ok := plat.server_normalise(strings.trim_space(part), buf)
+		h, ok := plat.server_normalize(strings.trim_space(part), buf)
 		if !ok {continue}
 		dup := false
 		for o in out {if o == h {dup = true}}
@@ -59,7 +59,7 @@ trusted_add :: proc(app: ^App, host: string) -> (added, full: bool) {
 	for h in l {if h == host {return false, false}}
 	if len(l) >= TRUSTED_SERVERS_MAX {return false, true}
 	joined := host if len(l) == 0 else strings.concatenate({app.settings.trusted_servers, ",", host}, context.temp_allocator)
-	app.settings.trusted_servers = trusted_normalise(joined)
+	app.settings.trusted_servers = trusted_normalize(joined)
 	settings_save(app.settings)
 	trusted_sync(app)
 	return true, false

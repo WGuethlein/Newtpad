@@ -10,7 +10,7 @@ Zed / Linear / Raycast. Deliverable: three clickable directions; the owner picks
 | Path | What |
 |---|---|
 | `today/` | 36 screenshots of v0.115.0 (dark and light) and `today/README.md`: what reads as coder-y, screen by screen. |
-| `research.md` | How the reference apps and Windows 11 solve frame, menu, status, find, settings, palette, type, colour, icons, spacing; what users dislike in Notepad++ and the new Notepad. 68 cited URLs. |
+| `research.md` | How the reference apps and Windows 11 solve frame, menu, status, find, settings, palette, type, color, icons, spacing; what users dislike in Notepad++ and the new Notepad. 68 cited URLs. |
 | `direction-a/` | **Paper** — writing-first (iA Writer, Typora). `index.html` + `README.md`. |
 | `direction-b/` | **Studio** — product tool (Zed, Linear, Raycast). `index.html` + `README.md`. |
 | `direction-c/` | **Native** — Windows 11 Notepad done right, File Pilot density. `index.html` + `README.md`. |
@@ -41,7 +41,7 @@ Size the window to 1280×800 or 1920×1080.
 | Reading view | **Serif** (Cambria 17) | Sans (Segoe UI 16) | Sans (Segoe UI 15) |
 | Rows of chrome above the text | 1 (title bar with tabs) | 1 (top bar with tabs + search field) | 2 (title bar with tabs + File/Edit/View bar) |
 | Menu | No menu bar. One **More (⋯)** menu + palette | No menu bar. **App mark** menu with File/Edit/View submenus + palette | **File / Edit / View** (Notepad's three) |
-| Palette role | Fast route; search row in More | **The hub**: centre search field; file type, encoding, go-to-line are palette modes | Fast route ("command search") |
+| Palette role | Fast route; search row in More | **The hub**: center search field; file type, encoding, go-to-line are palette modes | Fast route ("command search") |
 | Status | Quiet footer: words or lines, type, Ln/Col; encoding/EOL on hover or when unusual | Button row: Ln/Col, type; encoding/EOL on hover or when unusual | Full Notepad-style cells, each a flyout button |
 | Key hints | Menus, palette, tooltips only | Menus, palette (key chips), tooltips | Menus, palette, tooltips |
 | Icons | ~8 strokes, none in menus | ~35, in tabs, menus, palette, status | ~25 Fluent-style, in common menu rows and cards |
@@ -74,7 +74,7 @@ five product principles:
 3. **Simplicity — fight options.** C *removes* the most: Encoding and Help leave the menu bar,
    developer files move to Settings → Advanced, the `>_` and "Commands Ctrl+P" go. It adds no new
    concept (no app mark, no mode pills).
-4. **Personalisation at the edges.** Same in all three: theme, fonts, text size. A's serif reading
+4. **Personalization at the edges.** Same in all three: theme, fonts, text size. A's serif reading
    view is the one edge option worth keeping, because it is what makes Markdown read as a document
    (ui-spec §9.3 original text).
 5. **Small exe.** C and A need no font files (Segoe UI Variable, Cambria and Cascadia ship with
@@ -99,7 +99,7 @@ changes or drops, for all three directions unless a letter says otherwise.
 |---|---|---|---|
 | 0 | How to use / locked decisions | **Change one lock** (A, B): "menu bar ships visible". C keeps it. "Conventions beat cleverness", motion 50 ms, WCAG AA: **keep**. | The owner's brief asks for a full change of menus; the lock was his. He must decide (question 1). |
 | 1 | Theme files, new roles | **Keep** the role system and the nine new roles; **change values** per direction. A keeps §1's warm palette almost as is; B and C replace it with cool / Fluent neutrals. **Change the default** to light in all three. | Roles are what make a theme change cheap; the brief is about values and defaults. |
-| 1.3 | Palette rules (one accent, five syntax hues, type does hierarchy) | **Keep.** All three use colour for state only and quiet syntax colours. | This is the rule that stops code colouring from setting the look. |
+| 1.3 | Palette rules (one accent, five syntax hues, type does hierarchy) | **Keep.** All three use color for state only and quiet syntax colors. | This is the rule that stops code coloring from setting the look. |
 | 2.1–2.2 | Chrome and surface metrics | **Change.** 40 px title bar with tabs in all three; menu bar 30 → gone (A, B) or 36 (C); status 26 → 28 footer (A), 26 (B), 28 (C). Menu rows 28 → 30–32. | Fluent spacing (research §11) and fewer rows. |
 | 2.3 | Editor metrics | **Keep** 16 px top padding (A uses 28), caret 2 px, scrollbar 8 px. | Already right. |
 | 2.4 | Radii, max 8 | **Keep** in B and C (8 max). **Change** in A to 10 for floating surfaces. | A wants a softer, paper-like feel; still no 16 px "slop" radii (§21). |
@@ -110,20 +110,20 @@ changes or drops, for all three directions unless a letter says otherwise.
 | 5 | Narrow-window drop order | **Keep** the idea and the 318 × 240 floor; **re-derive** the steps per direction (A drops footer words, then More stays; C collapses File/Edit/View to ☰ last). | Same logic, different controls. |
 | 6 | Menus | **Keep** the check gutter, no "Toggle" verb, disabled-reason text, Alt underlines, live values in labels, 5 px highlight inset. **Change** structure: A one More menu; B app-mark menu with submenus; C File/Edit/View with Encoding as a View submenu. **Change** the keyboard highlight from a solid accent slab to the hover fill + accent text. | Today's orange keyboard slab is louder than the text (today/02). |
 | 7 | Command palette | **Keep** fuzzy ranking, recency, `:` for go-to-line, open tabs as results, "every command is also in a menu". **Drop** the `>` prefix and the tabs-first default: bare text searches tabs *and* commands; empty shows Recent + Open tabs. **Change** the row: no category column in A and C; key hint right. | The `>` prefix is a VS Code habit a Notepad user lacks (today/03). |
-| 7.1 | `>_` entry point and "Commands Ctrl+P" item | **Drop** both. A: search row in the More menu. B: the centre search field. C: Ctrl+P plus the command search in Edit / a search icon. | `>_` is a shell prompt — the first coder-y signal in every screenshot. |
-| 8 | Editor surface | **Keep.** **Add** A's 76-column centred measure for prose files (§8's 100-column wrap cap becomes 76 and centred for .md/.txt). | Typora/iA-style comfort for notes; logs stay full width. |
-| 9.1–9.2 | Preview grid and support list | **Keep.** | Behaviour, not look. |
+| 7.1 | `>_` entry point and "Commands Ctrl+P" item | **Drop** both. A: search row in the More menu. B: the center search field. C: Ctrl+P plus the command search in Edit / a search icon. | `>_` is a shell prompt — the first coder-y signal in every screenshot. |
+| 8 | Editor surface | **Keep.** **Add** A's 76-column centered measure for prose files (§8's 100-column wrap cap becomes 76 and centered for .md/.txt). | Typora/iA-style comfort for notes; logs stay full width. |
+| 9.1–9.2 | Preview grid and support list | **Keep.** | Behavior, not look. |
 | 9.3 | Preview type scale (amended 2026-12-10 to Segoe UI) | **A: change back to serif** (Cambria). B, C: keep the amended sans. | Owner's question 5. |
 | 9.4 | Split rules | **Keep.** **Change** Ctrl+M's only visible cue (a status-bar label) to a visible three-way control in each direction. | A general user will not discover Ctrl+M. |
 | 10 | Table view | **Keep** values; restyle with each direction's tokens. Not prototyped. | Out of the brief's screens. |
 | 11 | Settings and tab-screens | **Keep** the grouping, live apply, "rows pad", breadcrumb for sub-screens. **Change** the interaction to mouse-first real controls (switch, segmented, select, stepper) in all three, and the help line of keys goes. **Change** container: A a sheet; B, C a tab. **Move** theme/keys/rules files and folders to an *Advanced* group. **Drop** the Interface font setting (fight options; Segoe UI Variable is the product's voice). | Today's settings look like a config file (today/08). |
 | 11.1 | Font screen | **Keep**, re-styled; it is reached from Settings → Text font. | It already says why proportional fonts are not offered. |
-| 12 | Find, Replace, Filter | **Keep** count next to the field, current vs other hits, invalid regex inline, original line numbers, selection seeds the search, Esc behaviour. **Change** the toggles from glyphs (`Aa` `ab|` `.*`) to **words** in A and C (Options), icons with tooltips in B. **Change** the filter band text from `FILTER … ±3` caps to a sentence, and gaps from `-- 63 lines --` to "63 lines hidden". | Glyph toggles and grep syntax are the find bar's coder-y part (today/04, 05). |
+| 12 | Find, Replace, Filter | **Keep** count next to the field, current vs other hits, invalid regex inline, original line numbers, selection seeds the search, Esc behavior. **Change** the toggles from glyphs (`Aa` `ab|` `.*`) to **words** in A and C (Options), icons with tooltips in B. **Change** the filter band text from `FILTER … ±3` caps to a sentence, and gaps from `-- 63 lines --` to "63 lines hidden". | Glyph toggles and grep syntax are the find bar's coder-y part (today/04, 05). |
 | 13 | Status bar | **Change.** A, B: show the exception (encoding and line endings only on hover or when unusual); C: full cells. All: every item is a button; save confirmation and errors move to a toast/notice. **Drop** `Tab 4` and the file size from the bar. | Research §3 (Zed, Notepad); today/01. |
-| 14 | 10 GB filter | **Keep** in full; the progress hairline sits at the bottom of each direction's filter band. | Behaviour. |
+| 14 | 10 GB filter | **Keep** in full; the progress hairline sits at the bottom of each direction's filter band. | Behavior. |
 | 15 | Empty tab | **Keep**, but the three hints drop their key names except one: "Type, or drop a file here · Ctrl+O to open". | Fewer key hints. |
-| 16 | Icon | **Keep 16a, caret on paper.** C draws it in the title bar. Re-colour per direction's accent (rust A, indigo B, blue C). | It already says "type here" with no letter. |
-| 17 | Themes and colour rules | **Keep.** The contrast warning becomes a notice/toast instead of a status-bar takeover. | Behaviour. |
+| 16 | Icon | **Keep 16a, caret on paper.** C draws it in the title bar. Re-color per direction's accent (rust A, indigo B, blue C). | It already says "type here" with no letter. |
+| 17 | Themes and color rules | **Keep.** The contrast warning becomes a notice/toast instead of a status-bar takeover. | Behavior. |
 | 18 | Motion, focus, accessibility | **Keep** in full (50 ms, focus ring on keyboard only, AA, 24 px targets). | Unchanged. |
 | 19 | Rendering pipeline | **Keep, and build it first.** Every direction needs §19's rounded rects, per-corner radii, hairlines and the one soft shadow. | It is the prerequisite for all three. |
 | 20 | Build order | **Change** steps 3, 5, 8, 9 to the chosen direction; insert "icon atlas" before menus for B and C, and "in-app modal" before settings for all. | Dependencies change. |
@@ -136,7 +136,7 @@ changes or drops, for all three directions unless a letter says otherwise.
 2. **The status bar.** Always show every fact (C: position, type, zoom, line endings, encoding), or
    show only what is unusual and reveal the rest on hover (A, B)?
 3. **Character.** Which accent and default do you want the product to be known by: warm paper and
-   rust (A, today's family), cool neutral and indigo (B), or Windows grey and Windows blue (C)?
+   rust (A, today's family), cool neutral and indigo (B), or Windows gray and Windows blue (C)?
    Light by default in all three — is that right, or should the default follow Windows?
 4. **Icons.** Are icons in tabs, menus and the palette worth an icon set and its cost (B ~35, C ~25,
    A ~8), given Segoe Fluent Icons is Windows 11 only?

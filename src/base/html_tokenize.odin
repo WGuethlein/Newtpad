@@ -1,7 +1,7 @@
 // Layer: base -- the HTML reader's tokenizer and character references (HTML
 // reader spec §3.1, §3.4). Pure: no platform, no program.
 //
-// A forgiving tokenizer modelled on the HTML Living Standard's states, cut down
+// A forgiving tokenizer modeled on the HTML Living Standard's states, cut down
 // to what a reader needs. It never fails: every byte sequence is some sequence of
 // Text / Start / End tokens. It STREAMS its input through Html_In -- 64 KB blocks
 // read on demand, `cancel` polled once per block -- so a 100 MB one-line file
@@ -9,7 +9,7 @@
 // at 64 bytes, each attribute at its own cap (the HTML_*_CAP constants), a text token at
 // HTML_TEXT_CHUNK. A 10 MB attribute is scanned once and stored capped.
 //
-// Text it hands out is already normalised: character references decoded, CR and
+// Text it hands out is already normalized: character references decoded, CR and
 // CRLF turned into LF, U+0000, the other C0 controls (except TAB, LF, FF) and
 // invalid UTF-8 turned into U+FFFD. The converter never sees a raw byte it has to
 // second-guess, and it may use C0 bytes as private markers.
@@ -20,7 +20,7 @@ import "base:runtime"
 import "core:unicode/utf8"
 
 HTML_BLOCK :: 64 * 1024 // one source read; `cancel` is polled once per read
-HTML_TEXT_CHUNK :: 4096 // a Text token holds at most this many (normalised) bytes
+HTML_TEXT_CHUNK :: 4096 // a Text token holds at most this many (normalized) bytes
 HTML_NAME_CAP :: 64 // a longer tag name is stored as "" (an unknown element)
 HTML_HREF_CAP :: 8 * 1024 // href, src (not data:), srcset
 HTML_DATA_SRC_CAP :: 8 * 1024 * 1024 // one data: src
@@ -71,7 +71,7 @@ Html_In :: struct {
 	base:      int,
 	read:      int, // source offset of the next byte to read
 	fault:     bool,
-	cancelled: bool,
+	canceled: bool,
 }
 
 // Make at least `need` unread bytes available (need <= 256), reading blocks as
@@ -85,9 +85,9 @@ html_in_fill :: proc(r: ^Html_In, need: int) -> bool {
 		r.base += r.p
 		r.p = 0
 	}
-	for r.n - r.p < need && r.read < r.limit && !r.fault && !r.cancelled {
+	for r.n - r.p < need && r.read < r.limit && !r.fault && !r.canceled {
 		if r.cancel != nil && intrinsics.atomic_load(r.cancel) {
-			r.cancelled = true
+			r.canceled = true
 			break
 		}
 		want := min(HTML_BLOCK, r.limit - r.read, len(r.buf) - r.n)
@@ -248,7 +248,7 @@ tag_open :: #force_inline proc(c1: int) -> bool {return is_alpha(c1)}
 @(private = "file")
 is_alnum :: #force_inline proc(c: int) -> bool {return is_alpha(c) || (c >= '0' && c <= '9')}
 
-// Append rune `r` to `b` as UTF-8, with the tokenizer's normalisation.
+// Append rune `r` to `b` as UTF-8, with the tokenizer's normalization.
 @(private = "file")
 @(optimization_mode = "favor_size")
 put_rune :: proc(b: ^[dynamic]u8, r: rune) {
@@ -258,7 +258,7 @@ put_rune :: proc(b: ^[dynamic]u8, r: rune) {
 	buf_str(b, string(bytes[:n]))
 }
 
-// Copy one source character at the cursor into `b`, normalised: CR/CRLF -> LF,
+// Copy one source character at the cursor into `b`, normalized: CR/CRLF -> LF,
 // C0 controls other than TAB/LF/FF and invalid UTF-8 -> U+FFFD. Advances.
 @(private = "file")
 @(optimization_mode = "favor_size")

@@ -100,7 +100,7 @@ when NEWTPAD_TESTS {
 						find_wait(d)
 						// The frame under the card first -- the same caret, the card shut: what
 						// the card covers (a gutter number turned current, say) is not its ink.
-						// Keyed WITHOUT the colour: the current hit's glyphs change colour when the card opens.
+						// Keyed WITHOUT the color: the current hit's glyphs change color when the card opens.
 						Gk :: struct {pos, size, uv_min, uv_max: [2]f32}
 						base_g := make(map[Gk]int, 256, context.temp_allocator)
 						{
@@ -386,7 +386,7 @@ when NEWTPAD_TESTS {
 		V := find_card(d, &t, f32(win.width), find_env(&app, d))
 		c := V.card
 		// A point on the card that is no control (its left padding), and its
-		// neighbour one pixel outside; the same at the bottom edge.
+		// neighbor one pixel outside; the same at the bottom edge.
 		Probe :: struct {
 			x, y: f32,
 			in_:  bool,

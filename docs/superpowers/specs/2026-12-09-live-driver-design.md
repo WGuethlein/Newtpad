@@ -163,7 +163,7 @@ The bytes are sRGB-encoded exactly as displayed, because the RTV is `_SRGB` over
 **Encoding.**
 1. The `screenshot` command arms the capture, forces one frame and writes `<session_dir>\drive\shots\shot-<frame>.bgra`: an 8-byte magic `NPDRAW01`, then `u32` width, `u32` height, then BGRA rows top-down.
 2. The reply carries the path. The pipe never carries pixels.
-3. The Python client crops (`region`), zooms by integer nearest-neighbour (`zoom` 2–4) or downsamples (`scale` 0.5). It reorders channels with extended-slice assignment (`rgb[0::3] = row[2::4]`, and so on, fast in pure Python) and writes an RGB PNG from `IHDR`, `zlib.compress(level=6)` and `IEND`, using `zlib.crc32`.
+3. The Python client crops (`region`), zooms by integer nearest-neighbor (`zoom` 2–4) or downsamples (`scale` 0.5). It reorders channels with extended-slice assignment (`rgb[0::3] = row[2::4]`, and so on, fast in pure Python) and writes an RGB PNG from `IHDR`, `zlib.compress(level=6)` and `IEND`, using `zlib.crc32`.
 4. The MCP tool also returns the PNG inline as an `image` content block.
 
 ---
@@ -238,7 +238,7 @@ Every rectangle is `[x, y, w, h]` in client pixels, the same space as screenshot
 | `history.row[k]` | probe `history_row_at` (`history.odin:71`) | cheap |
 | `editor` | the content rectangle: `CHROME_TOP` plus inset, to `ed_right`, to `h - doc_bottom_bar_h` | cheap |
 
-Name resolution: `mouse {"op":"click","on":"tab[1].close"}` resolves the name to its rectangle's centre **at the moment of execution**, from the same producer, and fails with `no_such_widget` if the widget is absent or not drawn.
+Name resolution: `mouse {"op":"click","on":"tab[1].close"}` resolves the name to its rectangle's center **at the moment of execution**, from the same producer, and fails with `no_such_widget` if the widget is absent or not drawn.
 
 Clicking text by line and column needs an offset-to-pixel producer. I found none that is general (only `doc_current_line_rect`, `doc.odin:4765`). That is open question Q8, not part of this design.
 
@@ -253,14 +253,14 @@ A command becomes a queue of `Drive_Step`s; each step is the messages injected b
 ### Waking the idle wait
 
 `window_wait_message` (`window.odin:28`) becomes, inside a `when` block, `MsgWaitForMultipleObjectsEx(n, &handles[0], …)`. The handles are:
-- the pipe's overlapped-I/O event, signalled by a pending `ConnectNamedPipe` or `ReadFile`;
+- the pipe's overlapped-I/O event, signaled by a pending `ConnectNamedPipe` or `ReadFile`;
 - optionally, the parent process handle (`--parent-pid`).
 
 A command arriving therefore wakes the loop immediately, whatever the current idle timeout (200 or 1000 ms, or the caret-blink wait; `main.odin:418-429`).
 
 ### `wait` forms
 
-| Form | Behaviour |
+| Form | Behavior |
 |---|---|
 | `{"frames":N}` | Forces N frames. |
 | `{"until":"idle","timeout_ms":T}` | Idle means all of: no queued steps; no unconsumed `Window` input; `!mouse_down && !app.tab_drag`; every live document's workers quiet (shared `doc_workers_quiet`) and `!find.dirty`; `!update_running`; and at least one frame presented after the last step. On timeout the reply is `ok:false`, code `timeout`, with `idle_blockers` (e.g. `["doc[2].index"]`). |
@@ -275,12 +275,12 @@ A non-gated `app_now :: proc() -> time.Tick` replaces the eight `time.tick_now` 
 Consequences:
 - **Caret phase is deterministic.** After any input, elapsed time is 0, so the caret is visible (`caret_blink_visible`, `doc.odin:5010`).
 - **Notices persist until time is advanced,** so screenshots of them are deterministic.
-- **Autosave waits for advanced time.** It never fires until the agent advances at least 2 s. That is a documented behaviour difference.
+- **Autosave waits for advanced time.** It never fires until the agent advances at least 2 s. That is a documented behavior difference.
 - **Harmless idle wake-ups.** The idle loop still wakes in real time for the blink (`caret_blink_wait_ms`, `doc.odin:5022`) and finds nothing changed.
 
 ### Virtual clipboard
 
-`clipboard_set_text` and `clipboard_get_text` (`clipboard.odin:9`, `58`) branch in drive mode to a process-local buffer. The failure behaviour is preserved: the UTF-8 to UTF-16 conversion still runs first, so invalid UTF-8 still returns `false` and the cut-refuses-to-delete path (`commands.odin:1661`) still works. Commands: `clipboard {"op":"get"}` → `{"text":"…"}`; `clipboard {"op":"set","text":"…"}`. Call sites: `commands.odin:1607, 1623, 1632, 1644, 1661, 1668, 2337, 2454`.
+`clipboard_set_text` and `clipboard_get_text` (`clipboard.odin:9`, `58`) branch in drive mode to a process-local buffer. The failure behavior is preserved: the UTF-8 to UTF-16 conversion still runs first, so invalid UTF-8 still returns `false` and the cut-refuses-to-delete path (`commands.odin:1661`) still works. Commands: `clipboard {"op":"get"}` → `{"text":"…"}`; `clipboard {"op":"set","text":"…"}`. Call sites: `commands.odin:1607, 1623, 1632, 1644, 1661, 1668, 2337, 2454`.
 
 ### Dialog oracle
 
@@ -461,7 +461,7 @@ Every task ends with `modeguardtest` first, then its own check, then the §7 swe
 
 **T4: Mouse and layout.**
 - **Scope:** `mouse` (all ops), `on:` resolution, `layout` with every producer in the §4 table, menu-item probing, `status_bar_layout_frame`.
-- **Test (the seam test this repo asks for):** at window sizes 318×240, 1280×720 and 1920×1150, for every widget returned by `layout`, click its centre through the real frame loop and assert the named effect. Examples: `tab[i]` → `active == slot`; `tab[i].close` → tab count −1; `status.cell[k]` → that cell's command effect; `menu.item[k]` → that command; `palette.row[k]` → its command; `caption.close` → process exit. Also: Shift+click extends the selection; an Alt+drag gives a column block; a wheel of 3 notches gives `top_offset` > 0.
+- **Test (the seam test this repo asks for):** at window sizes 318×240, 1280×720 and 1920×1150, for every widget returned by `layout`, click its center through the real frame loop and assert the named effect. Examples: `tab[i]` → `active == slot`; `tab[i].close` → tab count −1; `status.cell[k]` → that cell's command effect; `menu.item[k]` → that command; `palette.row[k]` → its command; `caption.close` → process exit. Also: Shift+click extends the selection; an Alt+drag gives a column block; a wheel of 3 notches gives `top_offset` > 0.
 - **Sabotage:**
   - Offset `tabs_layout`'s `close_x` by `TAB_CLOSE_W` in the dump only → the close click misses and the test fails. This proves the dump is verified against clicks rather than trusted.
   - Make `window_nc_hit` wrong for `HT_CLOSE` → `caption.close` fails.
@@ -515,7 +515,7 @@ Each is a decision with a recommended answer.
   - **Recommendation:** default **visible** at `--pos 2560,32` for interactive sessions (the owner can watch); `--hidden` for replays and the sweep. Make the position configurable in one place: the client's `DEFAULT_POS`, overridable by the `NEWTPAD_DRIVE_POS` environment variable or the MCP server's `--pos`.
 - **R3. Virtual clock or real time.**
   - **Recommendation:** virtual by default, with real time only inside `wait.ms`.
-  - **Cost:** autosave and notice expiry need explicit time advances. That is a documented behaviour difference, and the price of byte-identical screenshots.
+  - **Cost:** autosave and notice expiry need explicit time advances. That is a documented behavior difference, and the price of byte-identical screenshots.
 - **R4. Keyboard layout.**
   - **The problem:** `VkKeyScanW` would follow the owner's layout and change from machine to machine.
   - **Recommendation:** a built-in US table (about 40 lines). Characters not in it go through `WM_CHAR` only, as an IME would.

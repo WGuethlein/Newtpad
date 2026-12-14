@@ -75,19 +75,19 @@ test_lex_c_css_url_double_slash_is_not_a_comment :: proc(t: ^testing.T) {
 		testing.expectf(t, out[i].kind != .Comment, "CSS has no line comment: want no Comment token at all, got one at %d len %d", out[i].start, out[i].len)
 	}
 	// The declaration AFTER the "//" must still lex -- this is the part the
-	// old behaviour swallowed, and a "no Comment token" check alone would
+	// old behavior swallowed, and a "no Comment token" check alone would
 	// still pass if the scan simply stopped at the "//" without emitting.
 	testing.expectf(t, csql_word_kind(line, &kw, "none") == .Keyword, "CSS: the declaration after the url() still lexes ('none' is a Keyword)")
 }
 
 // The OPPOSITE trade the "//" fix makes, pinned rather than left as prose in
 // CSS_KW's comment -- same discipline the two "documented gap" tests this
-// file used to carry were written with. The old "//" behaviour incidentally
+// file used to carry were written with. The old "//" behavior incidentally
 // swallowed the rest of the line and so shielded any later "/*" on it; now a
 // URL containing the literal bytes "/*" really does open a block comment
 // that persists until the next "*/" anywhere in the file. Judged clearly
 // worth it (url() is in most stylesheets, "/*" inside a URL path is close to
-// nonexistent), but it IS a behaviour change in the losing direction, so it
+// nonexistent), but it IS a behavior change in the losing direction, so it
 // gets a test that will notice if anyone ever closes it.
 @(test)
 test_lex_c_css_slash_star_inside_url_does_open_a_block_comment :: proc(t: ^testing.T) {
@@ -176,12 +176,12 @@ test_lex_c_sql_types_and_string :: proc(t: ^testing.T) {
 	for i in 0 ..< n {
 		if out[i].kind == .String {found_string = true}
 	}
-	testing.expectf(t, found_string, "SQL: a quoted string literal is coloured (SQL's own '' escape isn't modelled -- see file header on the unmodified grammar)")
+	testing.expectf(t, found_string, "SQL: a quoted string literal is colored (SQL's own '' escape isn't modeled -- see file header on the unmodified grammar)")
 }
 
 // WAS the disclosed SQL gap (§6w), CLOSED 2026-07-26, and the sharper of the
 // two: SQL comments routinely contain ordinary SQL words, so "-- SELECT the
-// right index" coloured SELECT as a Keyword INSIDE what a human reads as a
+// right index" colored SELECT as a Keyword INSIDE what a human reads as a
 // comment. SQL_KW.line_comment is now "--".
 //
 // The word asserted is SELECT specifically, not "some keyword somewhere":
@@ -207,7 +207,7 @@ test_lex_c_sql_dash_dash_is_a_line_comment :: proc(t: ^testing.T) {
 			out[0].kind,
 		)
 	}
-	testing.expectf(t, csql_word_kind(line, &kw, "SELECT") == .None, "SQL: 'SELECT' inside a '--' comment must NOT colour as a Keyword")
+	testing.expectf(t, csql_word_kind(line, &kw, "SELECT") == .None, "SQL: 'SELECT' inside a '--' comment must NOT color as a Keyword")
 }
 
 // A "--" inside a string literal must not start a comment: the string is

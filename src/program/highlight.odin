@@ -40,7 +40,7 @@ lex_json_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) 
 // A resync candidate's validity check: given the single physical line that
 // contains it and the offset just past the anchor within that line, is the
 // state right after that offset trustworthy as .Normal? nil means "trust the
-// anchor unconditionally" (XML's historical behaviour — sound for "-->" only
+// anchor unconditionally" (XML's historical behavior — sound for "-->" only
 // because Lex_State has nothing else it could be there; see EXT_LEXERS's
 // comment). See base.lex_c_resync_valid for why the C-family entries below
 // need this and XML doesn't.
@@ -147,7 +147,7 @@ lex_delimited_tsv_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []bas
 	return base.lex_delimited(line, '\t', out), .Normal
 }
 // The other two delimiters the sniffer and the grid know (2026-12-09 file types):
-// a `;` export, and `.psv`, which had a grid and no colouring until FILE_TYPES
+// a `;` export, and `.psv`, which had a grid and no coloring until FILE_TYPES
 // put both on one row.
 @(private = "file")
 lex_delimited_ssv_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
@@ -169,7 +169,7 @@ lex_config_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token
 }
 
 // 6du: INI and TOML are lex_config's tokens with Prism's classes laid over
-// them (base/lex_prism.odin), as the fences Obsidian colours are. .env and
+// them (base/lex_prism.odin), as the fences Obsidian colors are. .env and
 // .conf have no Prism grammar there, so they keep lex_config alone.
 @(private = "file")
 lex_ini_adapt :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {
@@ -210,7 +210,7 @@ lex_shell_ps1_valid :: proc(line: []u8, candidate_end: int) -> bool {
 // five lists keyed on the extension -- EXT_LEXERS here, LANG_NAMES for the status
 // cell, doc_is_tabular's four extensions, MARKDOWN_EXTS, and format_kind_for's
 // formatter lists -- and they disagreed (audit 09-12): `.tab` had a grid and no
-// colouring, `.svg` a formatter and no colouring, six markdown extensions a
+// coloring, `.svg` a formatter and no coloring, six markdown extensions a
 // preview and no lexer until a guard was added to make two of the lists agree.
 // A column on one row cannot disagree with another column on the same row.
 //
@@ -314,7 +314,7 @@ FILE_TYPES := [File_Type]Type_Info {
 // bootstrap and the filter view both call lex_resync_state with whatever anchor
 // doc_lexer hands back, and lex_resync_state's own `len(anchor) == 0` guard
 // returns `.Normal, false` silently -- not a crash, just every row of that type
-// mis-colouring the moment state matters, with nothing to point at why.
+// mis-coloring the moment state matters, with nothing to point at why.
 //
 // The other check EXT_LEXERS needed -- that every markdown extension also had the
 // markdown lexer -- is gone: preview availability is now a column on the same row
@@ -338,7 +338,7 @@ file_types_ok :: proc() -> (ok: bool, offender: string) {
 // report.
 file_types_check :: proc() {
 	if ok, offender := file_types_ok(); !ok {
-		base.log_error("FILE_TYPES: stateful row %q has no resync_anchor or no lexer -- its rows will silently mis-colour", offender)
+		base.log_error("FILE_TYPES: stateful row %q has no resync_anchor or no lexer -- its rows will silently mis-color", offender)
 		panic("FILE_TYPES: a stateful lexer must register a resync_anchor")
 	}
 }
@@ -354,14 +354,14 @@ file_types_check :: proc() {
 // reaches g_theme[...] — highlight_row_spans filters `.None` out before this
 // map is consulted — so its value here is unreachable, not meaningful.
 // The mapping, for callers outside this file. The table stays file-private so it
-// keeps exactly one definition -- the font page draws a syntax-coloured sample and
+// keeps exactly one definition -- the font page draws a syntax-colored sample and
 // needs the same answer the editor gives, and a second copy of nine rows is a
 // second thing to forget when a Token_Kind is added.
 token_kind_role :: proc(k: base.Token_Kind) -> Color_Role {return TOKEN_KIND_ROLE[k]}
 
 // The EXTENDED table (6du): Prism's classes onto the theme's roles, for a theme
 // that sets the extended roles (theme_extended: the Obsidian themes). Several
-// Prism classes share a role wherever Obsidian gives them one colour -- the
+// Prism classes share a role wherever Obsidian gives them one color -- the
 // full map is HANDOFF 6du's table.
 @(private = "file")
 TOKEN_KIND_ROLE := [base.Token_Kind]Color_Role {
@@ -437,7 +437,7 @@ lang_role_legacy :: proc(r: Color_Role) -> (Color_Role, bool) {
 // TOKEN_KIND_LEGACY row under any other (6du). `ok` false = draw it as plain
 // text: an Unstyled legacy, or a role the theme leaves unset. The editor rows,
 // the markdown fences and the font page all call this, so a ```python fence is
-// coloured exactly as a .py file is.
+// colored exactly as a .py file is.
 token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
 	ext := theme_extended(&g_theme)
 	if !ext && tok.legacy != .None {
@@ -455,7 +455,7 @@ token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
 		l := TOKEN_KIND_LEGACY[tok.kind]
 		return l.role, l.ok
 	}
-	// A token that is plain in Prism but was coloured before (Go's type names):
+	// A token that is plain in Prism but was colored before (Go's type names):
 	// kind .Unstyled carries only its legacy.
 	if tok.kind == .Unstyled {return .Text_Primary, false}
 	role = TOKEN_KIND_ROLE[tok.kind]
@@ -483,7 +483,7 @@ token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
 // minified JSON, the densest real content measured. The value this replaced,
 // 64, covered ~100 characters of that and ~370 of ordinary code, justified as
 // "a screen row is bounded by VISIBLE_COLS cells; generous headroom": wrong
-// by more than 10x, and on a minified .js/.css/.json it meant colouring
+// by more than 10x, and on a minified .js/.css/.json it meant coloring
 // stopped a tenth of the way across the row.
 //
 // Covering VISIBLE_COLS unconditionally would take 2,048 (a row of pure
@@ -491,10 +491,10 @@ token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
 // in doc_draw's frame alone. 512 is where the trade sits: 16 KB per
 // Text_Span array (32 B each), 12 KB per Token array (24 B each), ~43 KB in
 // doc_draw's frame including the row cache, and no frame over 64 KB. (Batch 10
-// added the colour rules' own 8 KB row buffer to that frame — see
+// added the color rules' own 8 KB row buffer to that frame — see
 // RULES_MAX_ROW_SPANS — taking it to ~51 KB, still inside the 64.)
 //
-// Past the cap, colouring stops but the row still DRAWS in full
+// Past the cap, coloring stops but the row still DRAWS in full
 // (text_draw_spans simply runs out of spans), and the lexer's state_out is
 // still correct — every lexer keeps SCANNING once `out` is full rather than
 // returning early with whatever state it had reached. That invariant is
@@ -525,7 +525,7 @@ HL_MAX_ROW_TOKENS :: 512
 hl_bytes_examined: int
 
 // How many span producers the merge below can take. Three today: links, the
-// lexer, and the colour rules (rules.odin). It bounds two fixed arrays, not a
+// lexer, and the color rules (rules.odin). It bounds two fixed arrays, not a
 // slice length, so raising it is a real change rather than a constant edit.
 HL_MERGE_MAX_PRODUCERS :: 3
 
@@ -534,15 +534,15 @@ HL_MERGE_MAX_PRODUCERS :: 3
 // order: producers[0] is kept whole, and a span from any later producer that
 // intersects an already-kept span anywhere is dropped WHOLE, never truncated,
 // because text_draw_spans's own contract ("sorted… must not overlap") has no
-// defined behaviour for overlapping input (see the comment at doc_draw's call
+// defined behavior for overlapping input (see the comment at doc_draw's call
 // site for the concrete example).
 //
 // The shipping order is **links > lexer > rules**, decided in the batch 10
 // plan and NOT at this keyboard: a rule matching `error` inside a JSON string
-// would otherwise recolour part of a token and make correct code look broken,
+// would otherwise recolor part of a token and make correct code look broken,
 // while a rule loses nothing where the file has no lexer — which is the .txt
 // and .log case rules exist for. doc_draw is the one site that fixes the
-// order; this proc only honours whatever order it is handed.
+// order; this proc only honors whatever order it is handed.
 //
 // Every producer must already be sorted ascending by start with no internal
 // overlaps of its own (lex_spans: tokens are found left to right; link_spans:
@@ -563,10 +563,10 @@ HL_MERGE_MAX_PRODUCERS :: 3
 // a zero-length span at the same offset, since two non-empty spans sharing a
 // start overlap and one of them has already been dropped.
 //
-// One saturation note, and it is the only behavioural difference from the
+// One saturation note, and it is the only behavioral difference from the
 // two-producer version: `survivors` is HL_MAX_ROW_TOKENS for ALL producers
 // together, so on a row that fills it the lower-priority producers lose spans
-// they used to keep. That is the row-token cap doing its job — colouring stops,
+// they used to keep. That is the row-token cap doing its job — coloring stops,
 // the row still draws in full — and it is the budget the batch 10 plan asks
 // rules to share rather than to add to.
 //
@@ -579,10 +579,10 @@ highlight_merge_spans_n :: proc(out: []plat.Text_Span, producers: ..[]plat.Text_
 	survivors: [HL_MAX_ROW_TOKENS]plat.Text_Span
 	lo, hi, cur: [HL_MERGE_MAX_PRODUCERS]int
 	sn := 0
-	// Not min(): a producer silently dropped is a whole class of colouring that
+	// Not min(): a producer silently dropped is a whole class of coloring that
 	// vanishes with nothing to notice it, and the caller list is compile-time
 	// (doc_draw passes three). Assert rather than clamp, so adding a fourth is
-	// a crash in the test run rather than a colour nobody can find.
+	// a crash in the test run rather than a color nobody can find.
 	assert(len(producers) <= HL_MERGE_MAX_PRODUCERS, "highlight_merge_spans_n: more producers than HL_MERGE_MAX_PRODUCERS")
 	np := len(producers)
 
@@ -620,7 +620,7 @@ highlight_merge_spans_n :: proc(out: []plat.Text_Span, producers: ..[]plat.Text_
 		for pi in 0 ..< np {
 			if cur[pi] >= hi[pi] {continue}
 			// <=, not <: on a tie the later (lower-priority) producer wins,
-			// preserving the two-producer behaviour described above.
+			// preserving the two-producer behavior described above.
 			if best < 0 || survivors[cur[pi]].start <= survivors[cur[best]].start {best = pi}
 		}
 		if best < 0 {break}

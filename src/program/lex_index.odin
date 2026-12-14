@@ -1,7 +1,7 @@
 // Layer: program — the multi-line lexer-state machinery: a background
 // per-line state index for small files, and a bounded backward resync for
 // huge ones. See docs/superpowers/specs/2026-07-25-syntax-highlighting-design.md
-// ("The hard problem") for why this exists at all: colouring the row at
+// ("The hard problem") for why this exists at all: coloring the row at
 // doc.top needs to know the lexer's state THERE, and doc.top can be any byte
 // offset in a multi-GB file — lexing from byte 0 to find out would break the
 // never-freeze rule outright.
@@ -104,7 +104,7 @@ lex_index_worker :: proc(data: rawptr) {
 	// A rebuild lexes a private copy of its view, read here on the worker so the
 	// main thread pays only for the tree clone. Peak extra memory is the
 	// document's size (< plat.FILE_SOURCE_THRESHOLD, see lex_index_rebuild_wanted),
-	// freed the moment the scan ends or is cancelled. A copy rather than a
+	// freed the moment the scan ends or is canceled. A copy rather than a
 	// chunked walk over the view so a rebuild lexes exactly what the first build
 	// does -- whole raw lines -- and the two cannot disagree on a long line.
 	owned: []u8
@@ -187,7 +187,7 @@ lex_index_stop :: proc(doc: ^Document) {
 // How long the buffer must sit unedited before lex_index_frame rebuilds the
 // index. Long enough that typing never starts one (a fast typist's gap is
 // 100-200 ms) and short enough that the rows a toggle definition leaves
-// uncoloured meanwhile repaint before anyone reads them.
+// uncolored meanwhile repaint before anyone reads them.
 LEX_REBUILD_DEBOUNCE_MS :: 300
 
 // Rebuilds started, ever (main thread only): lexstatetest asserts the debounce
@@ -234,7 +234,7 @@ lex_index_rebuild_start :: proc(doc: ^Document) {
 
 // Once per frame, for the document on screen: rebuild a stale index once the
 // buffer has been still for LEX_REBUILD_DEBOUNCE_MS. A build still running
-// for an older revision is cancelled at once (the worker polls the flag per
+// for an older revision is canceled at once (the worker polls the flag per
 // line) and joined when the next one starts. `now` is a parameter so the
 // headless tests can drive the clock.
 lex_index_frame :: proc(doc: ^Document, now: time.Tick) {
@@ -314,7 +314,7 @@ lex_index_lookup :: proc(idx: ^Lex_State_Index, offset: int) -> base.Lex_State {
 //
 // Returns found=false when the index is absent, unfinished or stale (a huge
 // file-backed file, or an edit past built_for_revision). The caller degrades to an
-// UNCOLOURED code block: still correctly a fence, just without syntax colours.
+// UNCOLORED code block: still correctly a fence, just without syntax colors.
 // That is honest and bounded. Scanning backward a fixed distance through the
 // document looking for a ``` instead would be the Shape A bug (HANDOFF §4) --
 // a fence can be arbitrarily far above the viewport, so a bounded backward
@@ -337,7 +337,7 @@ lex_index_fence_open :: proc(doc: ^Document, before: int) -> (line_start: int, f
 
 // Resync windows. The normal contiguous viewport (doc.top downward) needs
 // only ONE resync per frame — see doc_draw's bootstrap — so it can afford a
-// generous window: a `<!-- -->` longer than this mis-colours until scrolled
+// generous window: a `<!-- -->` longer than this mis-colors until scrolled
 // to (the documented failure mode; see lex_resync_state). The filter view
 // needs a state resolved per VISIBLE ROW independently, because filtered
 // rows are non-contiguous logical lines that can be arbitrarily far apart —
@@ -459,24 +459,24 @@ doc_lex_state_at :: proc(doc: ^Document, at: int, window: int) -> base.Lex_State
 	return state
 }
 
-// doc_lex_state_at, and whether the draw may colour from it. `known` is false
+// doc_lex_state_at, and whether the draw may color from it. `known` is false
 // in ONE case: the resync hit its cap (no trusted anchor in the window and
 // byte 0 out of reach) for a `.lang` definition that trusts no anchor at all
 // (resync_reject_all: a toggle region such as Python's """, a nesting region,
 // or two different multiline ends), AND an index is building or owed
 // (lex_index_pending), so the answer is a fraction of a second away. The
 // .Normal a cap hit returns is the inverted guess for a toggle -- the
-// docstring as code, the code between as string -- so the draw colours
+// docstring as code, the code between as string -- so the draw colors
 // nothing there until the index lands (doc_draw's hl_unknown).
 //
-// Every other cap hit colours from .Normal, as before 2026-12-10: the hand
+// Every other cap hit colors from .Normal, as before 2026-12-10: the hand
 // lexers (C-family `*/`, XML/HTML `-->`, PowerShell `#>`, Markdown, YAML) and
 // the definitions with a validated anchor. For them .Normal is right for
 // almost all code, and a cap hit after an edit is common -- 64 KB of C# with
-// no block comment in it is one -- so drawing those rows uncoloured was a
+// no block comment in it is one -- so drawing those rows uncolored was a
 // regression (24bf963) on the owner's daily files. A toggle definition with no
 // index possible (a file-backed file, or one at or over FILE_SOURCE_THRESHOLD) also
-// colours from .Normal: "uncoloured until the index lands" would be forever.
+// colors from .Normal: "uncolored until the index lands" would be forever.
 doc_lex_state_known :: proc(doc: ^Document, at: int, window: int) -> (state: base.Lex_State, known: bool) {
 	lexer, stateful, anchor, validate := doc_lexer(doc)
 	if !stateful || lexer == nil {return .Normal, true}
@@ -499,14 +499,14 @@ lex_resync_untrusted :: proc(doc: ^Document) -> bool {
 // An index is building for `doc`, or owed to it (lex_index_rebuild_wanted:
 // lex_index_frame will start one once the buffer has been still for
 // LEX_REBUILD_DEBOUNCE_MS). main's loop keeps polling while this holds, so
-// the frame after the index lands repaints the rows drawn uncoloured meanwhile.
+// the frame after the index lands repaints the rows drawn uncolored meanwhile.
 lex_index_pending :: proc(doc: ^Document) -> bool {
 	if doc == nil {return false}
 	if doc.lex_idx.th != nil && !intrinsics.atomic_load(&doc.lex_idx.done) {return true}
 	return lex_index_rebuild_wanted(doc)
 }
 
-// Rows doc_draw drew without syntax colour because their state was unknown,
+// Rows doc_draw drew without syntax color because their state was unknown,
 // accumulated across frames (main thread only), for highlighttest / langtest.
 hl_rows_unknown: int
 
@@ -527,8 +527,8 @@ hl_rows_unknown: int
 // reaching byte 0, that is a CAP HIT: return .Normal with cap_hit set rather
 // than guess further back or truncate the scan silently. .Normal is NOT an
 // answer then, and since 2026-12-10 (HANDOFF §6dq) the editor's draw treats it
-// as "unknown" (doc_lex_state_known) and colours nothing there, rather than
-// mis-colouring a comment/string longer than `window` until scrolled to its
+// as "unknown" (doc_lex_state_known) and colors nothing there, rather than
+// mis-coloring a comment/string longer than `window` until scrolled to its
 // start.
 //
 // The FORWARD-LEXING half of this proc is bounded to `window` bytes: the
@@ -561,14 +561,14 @@ hl_rows_unknown: int
 // `validate`, when non-nil, is consulted before ANY candidate occurrence of
 // `anchor` is trusted (see Resync_Validate_Proc's comment, highlight.odin,
 // and base.lex_c_resync_valid for the concrete C-family case this exists
-// for). nil preserves the original behaviour exactly — trust the LAST
+// for). nil preserves the original behavior exactly — trust the LAST
 // textual occurrence in the window unconditionally — which is what every
 // existing XML/HTML call site still gets, and is sound there only because
 // Lex_State has nothing else "-->" could be catching (see EXT_LEXERS's
 // comment, highlight.odin). With a validator, candidates are walked from the
 // LAST occurrence backward, each checked against the single physical line
 // that contains it, and the first (i.e. latest) one that validates wins —
-// so a "*/" inside a string or line comment is skipped in favour of an
+// so a "*/" inside a string or line comment is skipped in favor of an
 // earlier, real comment-close, rather than corrupting the resync.
 //
 // IMPORTANT 4 (2026-07 review): each candidate's physical line is located
@@ -626,7 +626,7 @@ lex_resync_state :: proc(
 	from := -1
 
 	if validate == nil {
-		// Original behaviour: the LAST occurrence in the window, trusted
+		// Original behavior: the LAST occurrence in the window, trusted
 		// unconditionally.
 		found_at := -1
 		scan_loop: for k := 0; k + al <= len(scan); k += 1 {

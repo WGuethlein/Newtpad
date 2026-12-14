@@ -10,7 +10,7 @@
 > **Tier 2 — item 4 (signing + installer) is the only live one.** Item 6 (gate `test_modes.odin`)
 > shipped in §6z, taking the release from 1,494,528 to 1,055,744 bytes.
 > **Tier 3 — items 7 (themes, §6v), 10 (Open Logs Folder, §6z) and 11 (the crash-reporter fix, §6z)
-> shipped.** Tab stops shipped in §6ab. Rebindable keys, sort/dedupe, keyword→colour rules,
+> shipped.** Tab stops shipped in §6ab. Rebindable keys, sort/dedupe, keyword→color rules,
 > bookmarks and scrollbar marks remain, sequenced as batch 9-10 in HANDOFF §6aa.
 >
 > **Two findings were wrong, and both were wrong in the same way — a claim of absence that nobody
@@ -25,7 +25,7 @@
 >   `TAB_CELLS :: 4` was already there; `text.odin` carried the stale comment *directly above* the
 >   live constant. The real gap was fixed-width vs true tab stops, fixed in §6ab.
 >
-> The lesson generalises and is the most useful thing this document produced: **a claim of presence
+> The lesson generalizes and is the most useful thing this document produced: **a claim of presence
 > gets exercised by every build; a claim of absence is never re-tested.** A grep for what is missing
 > finds comments, not code. Both refutations came from running a measurement the audit could have
 > run.
@@ -45,7 +45,7 @@ Verified against `0d9dac3` (v0.11.0). The second pass is the important one.
 ## The big one: there is no syntax highlighting. At all.
 
 `grep -rni 'lex_|tokenize|syntax_' src/` returns **zero**. Every occurrence of "highlight" in the
-tree means a find-match rectangle or a selection rectangle. `doc_draw` sets one foreground colour
+tree means a find-match rectangle or a selection rectangle. `doc_draw` sets one foreground color
 (`fg := {0.86, 0.90, 0.96, 1}`) and draws every byte of every file in it.
 
 This is not a small omission:
@@ -55,7 +55,7 @@ This is not a small omission:
   excellent. The thing it was built to serve does not.
 - **`research/demand-side-feature-research.md` assumes it throughout** — §B5 contrasts "we plan
   syntax *lexers* (highlight json/csv/xml)" against users wanting *reformat*, and resolves the
-  argument in favour of keeping lexers in V1 and holding reformat for V2 plugins. The V1 half was
+  argument in favor of keeping lexers in V1 and holding reformat for V2 plugins. The V1 half was
   never built either.
 - **Newtpad explicitly courts json/env/md/csv/log/xml/yaml/toml users** (CLAUDE.md's opening line).
   Those are precisely the file types where flat monochrome text is most obviously wrong.
@@ -80,12 +80,12 @@ started. HANDOFF §6 still lists it under "beyond V1 core," which contradicts §
 The cited workflows — strip a timestamp column out of a log, prefix many lines at once — are exactly
 the large-file/log audience Newtpad is aimed at.
 
-## Themes — a stated product principle, 103 hardcoded colours
+## Themes — a stated product principle, 103 hardcoded colors
 
 CLAUDE.md principle 4: *"Personalization only at the edges — **fonts, theme, hotkeys, animations**.
 Core design is ours."* Fonts shipped (there is a whole font page). The other three did not.
 
-`grep -rni theme src/` → **zero**. There are **103** literal `{r, g, b, a}` colour constants scattered
+`grep -rni theme src/` → **zero**. There are **103** literal `{r, g, b, a}` color constants scattered
 across `src/program/`. Every one is a place a theme would have to reach, and the number grows every
 batch — this session added several.
 
@@ -134,7 +134,7 @@ this product's stated audience:
 | Feature | Why it matters here | Cost |
 |---|---|---|
 | **Sort lines / remove duplicates** | log + data crowd, high frequency | Cheap |
-| **Keyword→colour rules** | *"disproportionately loved by log users"*; a poor man's highlighting that needs no lexer | Cheap given the renderer |
+| **Keyword→color rules** | *"disproportionately loved by log users"*; a poor man's highlighting that needs no lexer | Cheap given the renderer |
 | **Scrollbar match/occurrence marks** | pairs with the filter-as-you-type that already shipped | Cheap |
 | **Bookmarks (incl. numbered)** | navigation in big files | Cheap |
 | **Global hotkey / always-on-top quick capture** | *"a whole product category"*, fits the scratchpad positioning | Medium |
@@ -257,9 +257,9 @@ pipeline.
 
 **Tier 3 — cheap wins with outsized effect**
 
-7. **Themes**, before the colour-literal count grows further.
+7. **Themes**, before the color-literal count grows further.
 8. **Rebindable keys** — the hard half is already built.
-9. **Tab stops**, **sort/dedupe lines**, **keyword→colour rules**, **bookmarks**, **scrollbar match
+9. **Tab stops**, **sort/dedupe lines**, **keyword→color rules**, **bookmarks**, **scrollbar match
    marks** — all individually small, all named by the research.
 10. **"Open Logs Folder" command** — logging exists and nobody can find it.
 11. **`on_resize`/`on_dpi` crash-reporter fix** — two lines, silently undermines the 0.9.0 crash suite.

@@ -764,7 +764,7 @@ question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32)
 	// The title: one line, elided in the middle so a long name keeps both ends.
 	title := question_title_fit(text, v, L.title.w)
 	chrome_text(dl, title, L.title.x, chrome_baseline(text, L.title.y, L.title.h, UI_TITLE_PX, .UI_Semibold), UI_TITLE_PX, g_theme[.Text_Primary], .UI_Semibold)
-	// The body: the producer's lines; the last is ellipsised when the body was cut.
+	// The body: the producer's lines; the last is ellipsized when the body was cut.
 	lh := L.body.h / f32(max(L.n_lines, 1))
 	for k in 0 ..< L.n_lines {
 		ln := L.lines[k]

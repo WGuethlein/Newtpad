@@ -178,7 +178,7 @@ heading, while `md_row_fits` admits on body `line_h`. A heading near the bottom 
 taller than the budget it was admitted against, and the cover strip clips it through the middle of the
 glyphs.
 
-Strictly better than the pre-batch behaviour (it used to paint over the status bar), which is why it was
+Strictly better than the pre-batch behavior (it used to paint over the status bar), which is why it was
 carried — but a half-glyph is its own defect.
 
 **Fix.** `md_row_fits` must be asked with the row's *own* height. That means classifying the block

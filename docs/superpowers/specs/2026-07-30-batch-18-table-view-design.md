@@ -95,7 +95,7 @@ Audited: several of these are absent rather than rough, and one is the single hi
 in the spec.
 
 - **16px of top padding.** §8: *"Text starting flush against the menu bar is the clearest 'unfinished'
-  signal in the screenshots. This one change does more for the feel than any colour."* `TEXT_MARGIN_Y`
+  signal in the screenshots. This one change does more for the feel than any color."* `TEXT_MARGIN_Y`
   exists — verify what it actually is before assuming this is missing.
 - **Caret 2px, `caret` role, 500ms blink, stops while typing and for 500ms after.** `grep` finds **no
   blink implementation at all**. §8's reason for 2px: *"1px carets disappear at 150% on a bright line."*
@@ -107,7 +107,7 @@ in the spec.
 - **Current-line tint off by default, 3% when on.** §8: *"More turns a wrapped paragraph into stripes."*
 - **Wrap indent:** a wrapped line continues at the original indent + 2 columns.
 - **Wrap column cap:** cap the text column at 100 characters in wrap mode and left-align. §8: *"On a
-  maximised 1440p window an uncapped wrap gives 200-character lines."*
+  maximized 1440p window an uncapped wrap gives 200-character lines."*
 - Already believed done, verify rather than rebuild: selection as a run of rects per visual line, the 8px
   scrollbar with a 24px minimum thumb, find/bookmark tick marks, the link underline at 35% alpha
   thickening on Ctrl-hover.
@@ -126,7 +126,7 @@ in the spec.
 
 ## Out of scope
 
-- Complex-script shaping, colour emoji.
+- Complex-script shaping, color emoji.
 - §9.2 item 6's zebra rows in the **markdown preview** table — a different surface from §10's table view,
   and still owed from batch 17.
 - The async link resolver; the systemic unchecked-`make`-on-temp exposure; the `md_link_at` y-bound.

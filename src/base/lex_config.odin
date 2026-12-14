@@ -8,7 +8,7 @@
 // comments), .toml (`[table]`/`[[array]]`, `key = value`, `#` comments
 // only), .cfg/.conf (treated as ini-shaped — the most common real-world
 // shape for a generic ".conf" file a notepad user opens; an app with its own
-// bespoke .conf grammar, e.g. nginx's block-directive syntax, will colour
+// bespoke .conf grammar, e.g. nginx's block-directive syntax, will color
 // only the parts that happen to look like key/value pairs and comments,
 // same "leave the rest plain" trade every other lexer here takes on a
 // construct it doesn't recognize), .env (bare `KEY=value`, no sections, `#`
@@ -79,7 +79,7 @@ cf_scan_key :: proc(line: []u8, i: int) -> int {
 }
 
 // Length of a quoted value starting at line[i] (line[i] is '"' or '\''), or
-// 0 if unterminated — caller colours the remainder to the line's end
+// 0 if unterminated — caller colors the remainder to the line's end
 // instead, same contract as every other lexer's quoted string.
 @(private = "file")
 cf_scan_quoted :: proc(line: []u8, i: int) -> int {
@@ -97,7 +97,7 @@ cf_scan_quoted :: proc(line: []u8, i: int) -> int {
 }
 
 // Lenient number scan (leading '-', digits, optional ".digits", optional
-// exponent) — same "colour the plausible shape" leniency as lex_json's
+// exponent) — same "color the plausible shape" leniency as lex_json's
 // lj_scan_number, duplicated rather than shared (see this batch's
 // established per-file convention: each lexer's tiny scanners are
 // self-contained, not cross-imported).
@@ -224,7 +224,7 @@ lex_config :: proc(line: []u8, out: []Token) -> int {
 
 		if b == '"' || b == '\'' {
 			l := cf_scan_quoted(line, i)
-			if l == 0 {l = len(line) - i} // unterminated: colour to EOL
+			if l == 0 {l = len(line) - i} // unterminated: color to EOL
 			out[n] = Token{i, l, .String, 0, .None}
 			n += 1
 			i += l

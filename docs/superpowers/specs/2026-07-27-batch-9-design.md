@@ -137,7 +137,7 @@ scan and record it, the way `regextest` reports per-keystroke latency.
 Numbered bookmarks; an in-app key-capture UI; editing while filtered (§6h item 3 — needs its own
 design pass, since every edit invalidates both `filter_lines` and the match list *and* the view must
 stay stable under the caret); bookmark marks on the scrollbar (item 3 is find matches only — adding a
-second mark kind is a colour-role and precedence question, not free).
+second mark kind is a color-role and precedence question, not free).
 
 ## Verification
 

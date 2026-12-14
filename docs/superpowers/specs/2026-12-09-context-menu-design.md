@@ -9,7 +9,7 @@
 
 **State and target.**
 - `Menu_State` (`:802-907`) holds `ctx`, `ctx_items`, `ctx_x/y`, and three loose target ints: `ctx_col`, `ctx_tab`, `ctx_payload`.
-- `menu_init` (`:912-926`) never initialises `ctx_tab`, so it is 0 at startup. That is U-04's root.
+- `menu_init` (`:912-926`) never initializes `ctx_tab`, so it is 0 at startup. That is U-04's root.
 
 **Opening.**
 - `menu_open_ctx` (`:1276`) pre-arms the first enabled row (`:1289-1296`) even on a mouse open. That contradicts the `item` field's own contract (`:814-818`: only a keyboard open pre-arms).
@@ -169,11 +169,11 @@ Other cases:
   - at the preview selection's start;
   - otherwise at the content's top-left.
 
-  It uses `keyboard = true`, so row 0 is pre-armed with the accent fill (§6's "two selection colours").
+  It uses `keyboard = true`, so row 0 is pre-armed with the accent fill (§6's "two selection colors").
 - **Right press while the left button is held** (any drag latch, or `mouse_down`): ignored and cleared.
 - **Right-button drag:** no gesture. The menu opens on the press, as the three existing menus do. Release is ignored, so a right-release over a row does not pick it.
 - **Right press while an overlay is open:**
-  - Over an open menu: inside → ignored. Outside → close it, then treat the press as a fresh right-click at that point (native Explorer behaviour). This fixes U-02.
+  - Over an open menu: inside → ignored. Outside → close it, then treat the press as a fresh right-click at that point (native Explorer behavior). This fixes U-02.
   - Palette open → dismiss the palette, consume, no menu (the palette is modal, `main.odin:631-646`).
   - History panel: a press over the panel is consumed; elsewhere it proceeds.
   - Settings and Font pages: nothing.
@@ -181,12 +181,12 @@ Other cases:
 ## 4. Item lists
 
 **One rule for disabled versus hidden.**
-- Each surface has a fixed skeleton. A row the surface owns is greyed when it cannot act, with a reason where one exists (the tab menu's precedent, `menu.odin:765-768`).
+- Each surface has a fixed skeleton. A row the surface owns is grayed when it cannot act, with a reason where one exists (the tab menu's precedent, `menu.odin:765-768`).
 - Only rows about *what is under the pointer* (a link) appear or disappear.
 - The chord sits on the right through `command_chord`, already drawn at `:1592`. Targeted commands have none.
 
 **Editor text** (`editor_ctx_items`), with or without a selection:
-- Cut `.Cut`, Copy `.Copy` (both greyed without a selection, `has_sel`), Paste `.Paste`, Select All `.Select_All`
+- Cut `.Cut`, Copy `.Copy` (both grayed without a selection, `has_sel`), Paste `.Paste`, Select All `.Select_All`
 - separator
 - Find `.Find_Open`, Filter Lines `.Filter_Open` (both seed their query from the selection)
 - [on a link or file path only] separator, Open Link (**new** `.Open_Link_At`)
@@ -221,7 +221,7 @@ Other cases:
 - Toggle Bookmark `.Bookmark_Toggle`
 - [on a link] Open Link `.Open_Link_At`
 - Cut: Copy Line Number, Filter by Selection, Clear Filter.
-- Until Spec 2 lands, Show Context is absent, not greyed. The skeleton grows with the feature.
+- Until Spec 2 lands, Show Context is absent, not grayed. The skeleton grows with the feature.
 
 **New commands, each justified against "fight options":**
 - `Context_Menu`: the keyboard opener (Apps / Shift+F10). Plumbing; excluded from the palette like `Menu_*`.
@@ -308,9 +308,9 @@ doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: i
 ## 7. Tests (each sabotage is run and its FAIL output recorded)
 
 1. **`ctxmenuseamtest`.**
-   - Matrix: every surface's list; windows 360×240, 800×600, 3000×2000; scale 1.0, 1.25, 1.5, 2.0; anchors at the four corners, at the edges ±1px, and centre.
+   - Matrix: every surface's list; windows 360×240, 800×600, 3000×2000; scale 1.0, 1.25, 1.5, 2.0; anchors at the four corners, at the edges ±1px, and center.
    - For every row k: the draw-trace rect (`menu_draw_dropdown` writes a `Menu_Draw_Trace`, like `Draw_Trace`) equals `menu_layout().rows[k]`.
-   - `menu_item_at` at the centre gives k; 1px above or below gives not-k; the lane gives -1.
+   - `menu_item_at` at the center gives k; 1px above or below gives not-k; the lane gives -1.
    - Flip cases: `x0 + w <= width`, `x0 == ax - w`, `y0 + h <= height`.
    - Sabotages:
      - the draw takes y from `menu_origin` → the flip cases fail;
@@ -324,7 +324,7 @@ doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: i
    - (e) A disk append while open → Copy still works. A rewrite → refused with the note. Sabotage: bump `offset_epoch` in absorb → (e)'s append case fails.
 3. **`ctxmenusurfacetest`.**
    - A table of {surface, fixture, press point, expected effect per item}.
-   - Each case runs `frame_context_press`, clicks `ctxmenu.item[k]` at the centre of its `menu_layout` rect through `menu_hit_test`, then `frame_menu_command`.
+   - Each case runs `frame_context_press`, clicks `ctxmenu.item[k]` at the center of its `menu_layout` rect through `menu_hit_test`, then `frame_menu_command`.
    - It asserts the effect against the captured target, deliberately placed where it differs from any other caret.
    - A coverage check fails if any row of any `*_ctx_items` slice has no expectation.
    - The clipboard goes to a `NEWTPAD_TESTS` sink, never the real one (§6dg Owed).
@@ -359,7 +359,7 @@ doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: i
 
 ## 9. Risks and open decisions (my recommendation first)
 
-1. **Tab switch while a menu is open:** close the menu (recommended; native behaviour, and no invisible-target class), or act on the captured tab A.
+1. **Tab switch while a menu is open:** close the menu (recommended; native behavior, and no invisible-target class), or act on the captured tab A.
 2. **Gutter right-click selects the line:** yes.
 3. **Status cells and find fields get no menu in V1:** yes.
 4. **Grid gains Copy Cell and Copy Row; "filter to this value" is cut:** yes.

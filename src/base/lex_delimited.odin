@@ -5,16 +5,16 @@
 // Keyword_Set, just a single byte instead of a struct, because a delimiter
 // is the only thing that differs between the two extensions.
 //
-// RFC4180 is the model, applied leniently (colour the plausible shape, don't
+// RFC4180 is the model, applied leniently (color the plausible shape, don't
 // validate it — same philosophy as lex_json's number scanning):
 //   - A field beginning with '"' is a quoted field: `""` is an escaped quote
 //     (does not end the field), the next unescaped '"' closes it. An
-//     unterminated quoted field colours to the line's end rather than
+//     unterminated quoted field colors to the line's end rather than
 //     producing nothing, matching lex_json/lex_c's unterminated-string
 //     contract.
 //   - An unquoted field is bounded by the delimiter or the line's end. It is
-//     coloured Number only if the WHOLE field (not just a leading run) is
-//     one plausible number — "3rd" must not colour its leading digits, since
+//     colored Number only if the WHOLE field (not just a leading run) is
+//     one plausible number — "3rd" must not color its leading digits, since
 //     that would assert the field is numeric when it plainly isn't. There is
 //     no generic "this is a text cell" token: a 10th Syn_* role for "plain
 //     data" isn't worth adding for this batch, so a non-numeric unquoted
@@ -33,7 +33,7 @@
 // comment, a genuinely multi-line CSV cell is comparatively rare in files
 // Wyatt actually opens (exported spreadsheets more often escape newlines as
 // literal "\n" or strip them), and the failure mode is bounded and
-// self-correcting: it mis-colours only the lines the embedded newline
+// self-correcting: it mis-colors only the lines the embedded newline
 // spans, not "the rest of the file forever" the way an unclosed XML/C
 // comment can. If this turns out to matter on real files, it is a second
 // Lex_State value to add deliberately (see lex.odin's own comment on that
@@ -45,7 +45,7 @@ ld_is_digit :: #force_inline proc(b: u8) -> bool {return b >= '0' && b <= '9'}
 
 // Length of a quoted field starting at line[i] (line[i] == '"'), including
 // both delimiting quotes, or 0 if it never closes before the line ends (the
-// caller colours that remainder to the line's end instead — see header).
+// caller colors that remainder to the line's end instead — see header).
 // `""` inside the field is an escaped quote, not a close.
 @(private = "file")
 ld_scan_quoted_field :: proc(line: []u8, i: int) -> int {
@@ -66,7 +66,7 @@ ld_scan_quoted_field :: proc(line: []u8, i: int) -> int {
 // Whether line[i:end] is, in its entirety, one plausible number (optional
 // leading '-', digits, optional ".digits") — not just a prefix of it. Mirrors
 // lj_scan_number's leniency (lex_json.odin) but requires FULL consumption of
-// the field, which is the one thing that differs: "3rd" must not colour "3"
+// the field, which is the one thing that differs: "3rd" must not color "3"
 // as a Number when the rest of the field ("rd") is left dangling.
 @(private = "file")
 ld_field_is_number :: proc(line: []u8, i, end: int) -> bool {
@@ -107,7 +107,7 @@ lex_delimited :: proc(line: []u8, delim: u8, out: []Token) -> int {
 
 		if b == '"' {
 			l := ld_scan_quoted_field(line, i)
-			if l == 0 {l = len(line) - i} // unterminated: colour to EOL, see header
+			if l == 0 {l = len(line) - i} // unterminated: color to EOL, see header
 			out[n] = Token{i, l, .String, 0, .None}
 			n += 1
 			i += l
