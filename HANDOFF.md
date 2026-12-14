@@ -16367,6 +16367,96 @@ Sabotage of the review fixes (each put back after):
 | 8: uninstall goes on when the exe cannot be removed | `FAIL exe held open: refused, the Apps entry and the associations are still there ("")` |
 | 12: leading zeros accepted | `FAIL "01.02.03" refused`, `FAIL "v0.0139.0" refused` |
 
+## 6fb. Markdown and HTML reader follow-ups (2026-12-13, v0.140.0, branch `fix/markdown-html-followups`)
+
+Two Markdown preview bugs that the HTML fuzzer found, and three HTML reader items from the owner's
+answers of 2026-12-13 (H19, and Part 5). The fuzzer's `hf_known` mask is gone: htmlfuzztest now
+compares every document and reports `0 differ`.
+
+### What was wrong, and the fix
+
+1. **A fence-like line in a list item or a quote closed the fence.** `md_cont_apply` set
+   `.Fence_Close` on any line that `md_is_fence_line` accepted, so ```` ```` ```` holding ```` ``` ````,
+   or ```` ``` ```` holding `~~~`, closed early. It now asks the single producer of the fence state,
+   `md_cont_fence_next`: a line closes the fence only when CommonMark §4.5 says so (same character,
+   at least as long, no info string). Top-level fences were already right.
+2. **A paragraph line with two unescaped pipes became a table.** `md_para_bounds` stopped the
+   paragraph at any line that `md_classify` called `.Table`, and the layout then demoted that line
+   back to a paragraph of its own. Now a pipe line is a table only when its run of pipe lines starts
+   with a header row and a delimiter row of the same cell count (`md_table_has_delim`, now through the
+   container strip as well). Every other pipe line is paragraph text for the join
+   (`md_line_sig_at`, memoized per call by `Md_Pipe_Memo`), and a pipe line also continues a quote's
+   or item's paragraph lazily (`md_is_pipe_text` in `md_ctx_step_raw`).
+
+### Rules chosen
+
+- **H19, a page packed into a script.** The converter counts the bytes of script bodies (an unclosed
+  script counts to the end of the file) and the non-space bytes of text, and the text inside
+  `<noscript>`. A page is packed when the page has at most 1 KB of text and at least 16 KB of script,
+  at least 32 times its text (`HTML_PACKED_TEXT`, `HTML_PACKED_SCRIPT`), or when `<noscript>` holds at
+  least half of the page's text. Then Read starts with one paragraph, above the title:
+  "This page keeps its text inside scripts. Newtpad does not run scripts, so it shows only the page's
+  fallback text." Nothing is run; there is no WebView2. The existing `scripted_empty` notice (a page
+  with no text at all) is unchanged.
+- **A `<table>` in an `<li>` or a `<blockquote>`: lifted.** The preview cannot draw a table inside a
+  list item or a quote (it reads as paragraphs: the parity ledger's table-nested rows). So a DATA
+  table inside one is written as a pipe table directly after the outermost item or quote closes, at
+  the top level, with the ids its cells held. Ordered numbering is kept. A table inside a table cell
+  keeps the layout rule (its cells become blocks), and a layout table is never lifted. This applies to
+  quotes too, not only lists; the owner may want quotes left as they were (question below).
+- **Root-relative images (`/img/x.png`).** The source names the root of the site the page was saved
+  from, and on disk that root is some folder that holds the page. `html_image_path` tries the page's
+  own folder, then each folder above it to the volume's root; the first that holds the file wins.
+  When none does, the page's folder is used, so the notice names a path the reader can find. A
+  candidate is stat'd only when `plat.path_auto_read` calls it `.Local`, and the walk stops at the
+  first that it does not, so a page on a share stats nothing. `..` and `:` in the source are refused.
+  Two leading separators are not root-relative (they stay the converter's UNC case, which the image
+  door refuses). The answer is cached on the `Html_View` per shadow (`roots`, at most 1024 entries).
+  `md_img_request` asks the door again before any read. Links with a root-relative `href` are NOT
+  changed (question below).
+- Part R defaults are unchanged.
+
+### Tests and sabotages
+
+| Bug put back | FAIL line |
+|---|---|
+| `md_is_fence_line(rest)` closes a container fence | `FAIL a ```` fence in a list item holding ``` lines: one open, 3 body lines, one close, then the top-level paragraph (open 2, body 0, close 2, ...)`, and three more rows (quote, `~~~` in a ``` fence, a `~~~~` callout) |
+| a pipe line is never paragraph text (`md_line_sig_at`) | 6 mdconttest rows, e.g. `FAIL ``a || b`` and the line under it ... (got Para over 0..9 ...)`; htmlfuzztest `FAIL document 1762: block 1 differs at character 10`, `(2 differ)` |
+| `script_packed` never set | `FAIL a bundled page: fallback text and a 32 KB script: script_packed false, want true` (base, 3 cases); htmlreadertest `FAIL script-packed.html: packed false, want true; first block "Heading1:Bundled Page"` |
+| no text limit | `FAIL an article with a 128 KB script: script_packed true, want false` |
+| `<noscript>` text need not be half | `FAIL a page whose <noscript> is a small part of its text: script_packed true, want false` |
+| `lift` false | base: 4 failures incl. `a lifted table's id names the lifted table`; htmlreadertest `FAIL a table in a list item: a table after the item` |
+| no walk above the page's folder | `FAIL two folders up: /img/pic.png -> ... (key "", notice "“r” could not be found.", foreign 0)` |
+| no cache | `FAIL ...asked again, the answer comes from the view's cache: no stat (1, then 1)` |
+
+Fixtures: `tests/html/script-packed.html` (a bundler page: the fallback, then a 24 KB payload script)
+and `tests/html/table-in-list.html`. htmlreadertest also checks that no other page in `tests/html`
+gets the notice. Pictures from a hidden driven instance:
+`docs/ui-redesign/progress/md-html-1213/h19-packed-notice.png` and `table-in-list.png`.
+
+Obsidian parity (`tools/obsidian-ref/run.py`, alone): dark-r700 88 differences, light-r700 89; light
+0 new and 0 fixed. In dark, `embeds` showed 2 new and 3 fixed-but-ledgered rows once (the first
+paragraph's color and size, x and width); a second run of `embeds` showed 0 and 0, so that was a
+flaky capture, not a change. No ledger rows were changed: the table-nested rows still differ,
+because a table inside a container is still not drawn as a table.
+
+Release exe: 2,804,736 bytes (main e0ffa83) to 2,812,928 bytes: +8,192.
+
+Checks after the last change: `odin test src\base` 351 ok; every md*, html* mode and trusttest exit 0;
+`tools\sweep.ps1 -Parity` 205 modes, red 0. `tools\drive\seamtest.py` failed twice with "no driver"
+after `find.options` (a restart that did not come up) while another agent's `selftest.py` ran at the
+same time, then passed alone (315 s), as main's build did. Treat that as contention, not this branch.
+
+### Owed, and the edges that remain
+
+- A GFM edge: a run of pipe lines is judged by its FIRST two lines. When a pipe line of text sits
+  directly above a real header and delimiter row, the whole run reads as text. GFM may start a table
+  there instead; not checked against cmark-gfm or Obsidian.
+- A real table header directly under a quote's or an item's paragraph line continues that paragraph
+  lazily. A table inside a container is not modeled at all yet (table-nested in the ledger).
+- The H19 limits are judgment, not measured on a corpus of real pages.
+- A root-relative `href` (a link, not an image) still resolves beside the page.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
