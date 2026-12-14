@@ -4,7 +4,7 @@
 // it), and has the whole of it.
 //
 //   update_apply_run   (worker) download the .sig and the exe -> release_check
-//                       -> the licence seam -> exe_replace (swap + read back)
+//                       -> the license seam -> exe_replace (swap + read back)
 //   update_restart     (main)   arm the restart, close the ordinary way
 //   update_cleanup     (main, at start) delete what the last swap left
 //
@@ -64,12 +64,18 @@ update_asset_url :: proc(v: [3]int, asset: string) -> string {
 	return fmt.tprintf("%s%d.%d.%d/%s", UPDATE_DOWNLOAD_BASE, v[0], v[1], v[2], asset)
 }
 
-// THE LICENCE SEAM (spec §4.4). Paid updates -- "updates for three years from
-// purchase" -- will compare the release's SIGNED date with the licence here.
-// No licence code exists yet: every signed, newer release is allowed.
-update_licence_allows :: proc(release_date: [3]int) -> bool {
-	return true
+// THE LICENSE SEAM (license spec §6). A key covers releases SIGNED on or before
+// its "updates-until" date; `release_date` is the date in the verified .sig,
+// never the PC clock. With no key (evaluation) every update is allowed. The rule
+// is base.license_update_allows; `lic` is the worker's copy, taken at the start
+// of the job (license_update_window).
+update_license_allows :: proc(lic: Update_License, release_date: [3]int) -> bool {
+	return base.license_update_allows(lic.have, lic.until, release_date)
 }
+
+// The reason update_apply_run gives for a release past the key's window. The
+// main thread turns it into the note with the date and Renew (update_poll_apply).
+UPDATE_LICENSE_REFUSED :: "your license does not cover this version"
 
 // The running build's version as three integers.
 update_running_version :: proc() -> ([3]int, bool) {
@@ -84,7 +90,7 @@ update_running_version :: proc() -> ([3]int, bool) {
 // `rr` is exe_replace's answer when the swap ran (.Ok otherwise). When it says
 // the roll back failed (Kept_New, No_Exe), the main thread names the file that
 // holds the old exe (update_poll_apply).
-update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool) -> (ok: bool, reason: string, rr: plat.Replace_Result) {
+update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool, lic: Update_License) -> (ok: bool, reason: string, rr: plat.Replace_Result) {
 	running, rok := update_running_version()
 	if !rok {return false, "this build's own version could not be read", .Ok}
 	if !base.release_version_newer(expected, running) {return false, "the release is not newer than this version", .Ok}
@@ -106,8 +112,11 @@ update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool) -> (ok
 		base.log_warn("update: refused v%d.%d.%d: %v", expected[0], expected[1], expected[2], verdict)
 		return false, base.release_verdict_text(verdict), .Ok
 	}
-	// 3. The licence seam.
-	if !update_licence_allows(m.date) {return false, "your licence does not cover this version", .Ok}
+	// 3. The license seam: after the signature, so the date is the signed one.
+	if !update_license_allows(lic, m.date) {
+		base.log_warn("update: refused v%d.%d.%d: signed %d-%02d-%02d, after the license's window", expected[0], expected[1], expected[2], m.date[0], m.date[1], m.date[2])
+		return false, UPDATE_LICENSE_REFUSED, .Ok
+	}
 	// 4. Last chance to stop before the disk. The swap below runs to the end once
 	// begun (four renames): a half-swapped exe is never left by a cancel.
 	if intrinsics.atomic_load(cancel) {return false, "the update was cancelled", .Ok}

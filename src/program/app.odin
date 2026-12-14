@@ -99,6 +99,8 @@ App :: struct {
 	// app_destroy below, because a network worker that outlives the window
 	// writes into freed memory.
 	update:         Update_Check,
+	// The license key and the reminder's state (license.odin).
+	license:        License_State,
 	// File-backed tabs the user closed, oldest first (recent.odin): Ctrl+Shift+T
 	// pops the newest. Persisted beside session.txt as closed.txt.
 	closed:         [dynamic]Closed_Tab,

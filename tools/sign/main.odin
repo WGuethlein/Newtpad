@@ -10,11 +10,14 @@
 //
 // Commands (run from the repo root):
 //
-//   keygen [--rotate]      make the release key. Refuses if the key file exists,
+//   keygen [--rotate] [--allow-temp]
+//                          make the release key. Refuses if the key file exists,
 //                          and if release_pubkey.txt already holds a key (unless
 //                          --rotate: then installed copies refuse later updates).
 //                          Writes the PRIVATE key to the key file (below) and the
 //                          public key to src\program\release_pubkey.txt.
+//                          Refuses a key path in %TEMP% (Windows cleans it)
+//                          unless --allow-temp (the tests). So does license-keygen.
 //   sign <exe> [<out>]     sign <exe> as the version in src\program\version.odin,
 //                          dated today (UTC); writes <exe>.sig (or <out>), then
 //                          verifies what it wrote against release_pubkey.txt.
@@ -28,6 +31,28 @@
 //
 // The format and the check are src/base/release_sig.odin: the same code the
 // product reads the file with.
+//
+// LICENSE KEYS (license spec docs/superpowers/specs/2026-12-13-license.md §7):
+// a SEPARATE key pair. A leaked license key can mint licenses; it can never sign
+// an update.
+//
+//   license-keygen [--rotate] [--allow-temp]
+//                               make the license key pair. Refuses if the license
+//                               key file exists, and if license_pubkey.txt already
+//                               trusts a key (unless --rotate: the new key gets the
+//                               next ID and is ADDED; old keys stay trusted).
+//   license --name "Jane Example" --order txn_123 [--date YYYY-MM-DD] [--years 3]
+//                               print a signed license block to paste into the
+//                               buyer's email. --date defaults to today (UTC).
+//   license-verify <file>       check a block as the product will, and print it.
+//   revoked-lint <file>         refuse any line of a revoked list that is not a
+//                               comment, a blank, or exactly "order <id>" /
+//                               "key <key-id>" (the product ignores such a line).
+//
+// The license key file: $NEWTPAD_LICENSE_KEY, else
+// %USERPROFILE%\.newtpad-release\license-ed25519.key -- one line, "<key-id> <64
+// hex seed>". OUTSIDE the repo. This tool never prints the private key.
+// The format and the check are src/base/license.odin.
 package main
 
 import "core:crypto"
@@ -86,12 +111,20 @@ read_version :: proc() -> [3]int {
 
 main :: proc() {
 	args := os.args
-	if len(args) < 2 {die("usage: newtpad-sign keygen | sign <exe> [<out>] | verify <exe> <sig> | check")}
+	if len(args) < 2 {die("usage: newtpad-sign keygen | sign <exe> [<out>] | verify <exe> <sig> | check | license-keygen | license --name N --order O | license-verify <file> | revoked-lint <file>")}
 	switch args[1] {
+	case "license-keygen":
+		license_keygen(args)
+	case "license":
+		license_issue(args)
+	case "license-verify":
+		license_verify(args)
+	case "revoked-lint":
+		license_revoked_lint_cmd(args)
 	case "keygen":
-		rotate := len(args) >= 3 && args[2] == "--rotate"
-		if len(args) >= 3 && !rotate {die("usage: newtpad-sign keygen [--rotate]")}
+		rotate, allow_temp := keygen_flags(args, "newtpad-sign keygen [--rotate] [--allow-temp]")
 		kp := key_path()
+		keygen_refuse_temp(kp, allow_temp)
 		if os.exists(kp) {die("newtpad-sign: %s already exists. Refusing to replace a release key.", kp)}
 		// The TRUSTED key is the one in release_pubkey.txt: every installed copy
 		// carries it. Replacing it -- even when the private key file is gone --

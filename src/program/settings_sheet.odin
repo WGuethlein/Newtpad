@@ -102,6 +102,9 @@ Sheet_Ctl :: enum u8 {
 	Check_Updates,
 	Update_Auto,
 	Install_Here,
+	License_Buy,
+	License_Paste,
+	License_Remove,
 	About_Logs,
 	// The Font screen
 	Font_Search,
@@ -374,7 +377,19 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 			sm_row(m, "Install", "Adds Newtpad to the Start menu and to Open with. Your settings stay where they are.")
 			sm_part(m, .Install_Here, {kind = .Button, labels = one("Install Newtpad on this PC")})
 		}
-		sm_row(m, "Licence", "Sustainable Use License 1.0. Copyright 2026 Wyatt Guethlein.")
+		// The license line (spec §11.3; license spec §5.1): who it is licensed to,
+		// or how to buy and enter a key. Nothing here is ever locked. A build that
+		// trusts no license key (license_pubkey.txt says none) sells nothing: no
+		// row at all.
+		if app.license.have {
+			sm_row(m, "License", license_about(app))
+			sm_part(m, .License_Remove, {kind = .Button, labels = one("Remove license key")})
+		} else if license_selling() {
+			sm_row(m, "License", license_about(app))
+			sm_part(m, .License_Buy, {kind = .Primary, labels = one("Buy license")})
+			sm_part(m, .License_Paste, {kind = .Button, labels = one("Paste license key")})
+		}
+		sm_row(m, "License terms", "Sustainable Use License 1.0. Copyright 2026 Wyatt Guethlein.")
 		sm_row(m, "Logs", "What Newtpad wrote about problems it found.")
 		sm_part(m, .About_Logs, {kind = .Link, labels = one("Open logs folder")})
 	}
@@ -661,6 +676,14 @@ sheet_button :: proc(app: ^App, ctl: Sheet_Ctl) -> Command_Id {
 		return cmd
 	case .Install_Here:
 		return .Install_Newtpad
+	case .License_Buy:
+		return .License_Buy
+	case .License_Paste:
+		return .License_Enter
+	case .License_Remove:
+		// The keyboard moves to the row's new control (Paste license key).
+		app.sheet.focus = .License_Paste
+		return .License_Remove
 	case .Font_Options:
 		app.sheet.font = true
 		app.sheet.scroll = 0
@@ -989,7 +1012,7 @@ sheet_char :: proc(app: ^App, r: rune) -> Command_Id {
 	#partial switch st.focus {
 	case .Restore_Session, .Remember_Views, .Wrap_Default, .Gutter, .Caret_Blink, .Current_Line, .Update_Auto:
 		sheet_toggle(app, st.focus)
-	case .Theme_File, .Keys_File, .Rules_File, .Settings_File, .Folder_Themes, .Folder_Logs, .Folder_Languages, .Check_Updates, .Install_Here, .About_Logs, .Font_Options, .Close, .Crumb:
+	case .Theme_File, .Keys_File, .Rules_File, .Settings_File, .Folder_Themes, .Folder_Logs, .Folder_Languages, .Check_Updates, .Install_Here, .License_Buy, .License_Paste, .License_Remove, .About_Logs, .Font_Options, .Close, .Crumb:
 		return sheet_button(app, st.focus)
 	}
 	return .None

@@ -485,7 +485,11 @@ move_file :: proc(from, to: string, replace := false) -> bool {
 }
 
 // A rename that an antivirus scan or the indexer can block for a moment: tried
-// up to `tries` times, 100 ms apart. Used only on the roll back path.
+// up to `tries` times, 100 ms apart. Used on every rename of exe_replace (it
+// runs on a worker, so the wait blocks no frame). The forward steps had no
+// retry until v0.141.0: updateapplytest's "running exe" case failed now and
+// then under load with Aside_Failed, which a real update would hit too when a
+// scan holds the just-started exe.
 @(private = "file")
 move_retry :: proc(from, to: string, replace: bool, tries := 10) -> bool {
 	for i in 0 ..< tries {
@@ -535,14 +539,14 @@ exe_replace :: proc(target: string, data: []u8) -> Replace_Result {
 	had_target, _ := path_exists(target)
 	if had_target {
 		file_delete(aside)
-		if trip(.Aside_Failed) || !move_file(target, aside) {
+		if trip(.Aside_Failed) || !move_retry(target, aside, false) {
 			file_delete(staged)
 			return .Aside_Failed
 		}
 	}
 	hook(0, target, aside)
 	// 3. The new one in.
-	if trip(.Move_Failed) || !move_file(staged, target) {
+	if trip(.Move_Failed) || !move_retry(staged, target, false) {
 		file_delete(staged)
 		if !had_target {return .Move_Failed}
 		if move_retry(aside, target, false) {return .Move_Failed}
