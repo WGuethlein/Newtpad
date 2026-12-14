@@ -404,6 +404,7 @@ Http_Request :: struct {
 	deadline:   time.Tick, // the wall cap, checked between reads; zero: none
 	cancel:     ^bool, // atomic; checked between reads
 	session:    ^Http_Session, // nil: the hop opens and closes its own
+	accept:     string, // the one Accept header; "" = HTTP_IMG_ACCEPT (the updater's downloads set their own)
 }
 
 Http_Hop :: struct {
@@ -500,7 +501,7 @@ hop_at :: proc(r: Http_Request, port: u16, secure, check: bool, allocator: runti
 	whead: [96]u16
 	hw, hok := ascii_wide(r.host, whost[:])
 	pw, pok := ascii_wide(r.path, wpath[:])
-	aw, aok := ascii_wide(HTTP_IMG_ACCEPT, whead[:])
+	aw, aok := ascii_wide(r.accept if r.accept != "" else HTTP_IMG_ACCEPT, whead[:])
 	if !hok || !pok || !aok {return}
 
 	own: Http_Session
@@ -808,7 +809,7 @@ http_url_join :: proc(cur, loc: string, out: []u8) -> string {
 // The hop's own cap holds the body to `max_bytes` inside its read loop. Caller
 // frees with http_hop_free. Never from the UI thread.
 @(optimization_mode = "favor_size")
-http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, session: ^Http_Session = nil, allocator := context.allocator) -> (h: Http_Hop) {
+http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, session: ^Http_Session = nil, allocator := context.allocator, accept := "") -> (h: Http_Hop) {
 	deadline := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
 	cur_buf, next_buf: [HTTP_URL_MAX]u8
 	hb: [256]u8
@@ -822,7 +823,7 @@ http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, sessi
 		if cancel != nil && intrinsics.atomic_load(cancel) {return {res = .Network, hops = redirects}}
 		left := time.duration_milliseconds(time.tick_diff(time.tick_now(), deadline))
 		if left <= 0 {return {res = .Timeout, hops = redirects}}
-		req := Http_Request{host, path, max_bytes, clamp(int(left), 1, HTTP_PHASE_MS), deadline, cancel, session}
+		req := Http_Request{host, path, max_bytes, clamp(int(left), 1, HTTP_PHASE_MS), deadline, cancel, session, accept}
 		when NEWTPAD_TESTS {h = g_http_hop(req, allocator)} else {h = http_hop(req, allocator)}
 		h.hops = redirects + 1
 		if !h.peer_ok {
