@@ -47,6 +47,25 @@ Names that failed: Riffle (RIFFLENOTE, a notes app mark), Quire, Tern, Kiln, Whi
 - **Plant image:** "leaf" can read as a garden or plant app. The logo and the page must say "text".
 - Verdict: **REVISE, not KILL.** It stays the best overall because both domains look free and it is easy to say. Penknife is the runner-up: it is the most distinct name and has no USPTO mark at all, but its domains are taken, so it needs a form like `penknife.dev` or `getpenknife.com`.
 
-## Recommendation
+## Round 2 (after the owner's answers)
+
+The owner rejected round 1: the names did not fit. What he likes in "Newtpad": it sounds like "notepad", it is short and a bit playful, and it feels new. The tone can be playful, plain or a coined word. It should say "text editor" if possible.
+
+| Name | Sounds like notepad | USPTO, whole word | .com | .app | .dev | Same-name editor found |
+|---|---|---|---|---|---|---|
+| Nootpad | Yes | Clean | taken | free? | not checked | None |
+| Notepup | Yes, playful | Clean | taken | taken | free? | None |
+| Notepod | Yes | Clean | taken | unknown | free? | None |
+| Novapad | Close; "nova" = new | Clean | taken | free? | free? | None |
+| Nowpad | Close; "now" = fast | Clean | taken | taken | free? | None |
+| Neatpad | Close; plain | Clean | unknown | taken | free? | None |
+| Nuepad | Close; "nue" = new | Clean | taken | free? | not checked | Not checked |
+| Nubpad | Close; playful | Clean | free? | free? | not checked | Not checked |
+
+Failed: Neopad (one filing), Nupad (6 filings), Notely and Notepal (marks; NOTEPAL is Cooler Master, Class 9).
+
+Option 0: keep **Newtpad**. There is no USPTO filing for it. The 2008 NewtPad has had no release for 17 years, so any rights it had may be weak or gone. Only a lawyer can say this. If the lawyer says it is safe, no rename is needed.
+
+## Recommendation (round 1)
 
 Send **Swiftleaf** and **Penknife** to the attorney for clearance, together with the EULA work. If you like neither, pick any two from the list. Choose by how the name feels to you: you will say it every day.
