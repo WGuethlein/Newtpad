@@ -26,12 +26,46 @@ lt_block :: proc(t: ^testing.T, seed: [32]u8, id := "k1", name := "Jane Example"
 	return license_block(&l)
 }
 
+// The block in the one-line signature form ("ed25519 <128 hex>"), which the
+// parser still takes.
+@(private = "file")
+lt_one_line :: proc(b: string) -> string {
+	i := strings.index(b, "ed25519\n")
+	h1 := b[i + 8:i + 8 + 64]
+	h2 := b[i + 8 + 65:i + 8 + 65 + 64]
+	return strings.concatenate({b[:i], "ed25519 ", h1, h2, b[i + 8 + 65 + 64:]}, context.temp_allocator)
+}
+
+// A mail client's word wrap at `cols`: a longer line breaks at its last space
+// within the limit (the space dropped), or hard at the limit when it has none.
+@(private = "file")
+lt_word_wrap :: proc(text: string, cols: int) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for line in strings.split_lines(text, context.temp_allocator) {
+		rest := line
+		for len(rest) > cols {
+			cut := strings.last_index_byte(rest[:cols + 1], ' ')
+			if cut > 0 {
+				strings.write_string(&b, rest[:cut])
+				rest = rest[cut + 1:]
+			} else {
+				strings.write_string(&b, rest[:cols])
+				rest = rest[cols:]
+			}
+			strings.write_byte(&b, '\n')
+		}
+		strings.write_string(&b, rest)
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
 @(test)
 license_round_trip :: proc(t: ^testing.T) {
 	keys := lt_keys("k1", LT_SEED)
 	testing.expect(t, keys.n == 1, "one trusted key")
 	b := lt_block(t, LT_SEED)
-	testing.expect(t, strings.has_prefix(b, "----- BEGIN NEWTPAD LICENSE -----\nnewtpad-license 1\nkey k1\nname Jane Example\norder txn_01hv8example\nissued 2026-12-20\nupdates-until 2029-12-20\ned25519 "), "the block's format")
+	testing.expect(t, strings.has_prefix(b, "----- BEGIN NEWTPAD LICENSE -----\nnewtpad-license 1\nkey k1\nname Jane Example\norder txn_01hv8example\nissued 2026-12-20\nupdates-until 2029-12-20\ned25519\n"), "the block's format: ed25519 on its own line")
 	testing.expect(t, strings.has_suffix(b, "\n----- END NEWTPAD LICENSE -----\n"), "the END line")
 	v, l := license_check(&keys, "", b)
 	testing.expectf(t, v == .Ok, "a good block checks: %v", v)
@@ -44,6 +78,24 @@ license_round_trip :: proc(t: ^testing.T) {
 	u := lt_block(t, LT_SEED, name = "José  Müller\tÅström")
 	v, l = license_check(&keys, "", u)
 	testing.expectf(t, v == .Ok && license_name(&l) == "José Müller Åström", "a UTF-8 name, blanks folded: %v %q", v, license_name(&l))
+	// The longest name: no line of the block passes 76 columns.
+	long := lt_block(t, LT_SEED, name = strings.repeat("n", LICENSE_NAME_MAX, context.temp_allocator))
+	widest := 0
+	for line in strings.split_lines(long, context.temp_allocator) {widest = max(widest, len(line))}
+	testing.expectf(t, widest <= 76, "no line of a block passes 76 columns: %d", widest)
+	v, _ = license_check(&keys, "", long)
+	testing.expectf(t, v == .Ok, "the longest name checks: %v", v)
+	// A no-break space signs and reads as a space: one canonical message.
+	nb := lt_block(t, LT_SEED, name = "Jane\u00a0Example")
+	testing.expect(t, nb == b, "a no-break space in the signer's name gives the same block")
+	nbsp, _ := strings.replace(b, "name Jane Example", "name Jane\u00a0Example", 1, context.temp_allocator)
+	v, l = license_check(&keys, "", nbsp)
+	testing.expectf(t, v == .Ok && license_name(&l) == "Jane Example", "a no-break space a mail client put in the name: %v %q", v, license_name(&l))
+	// Shown without bidi and zero-width characters; signed and checked with them.
+	bidi := lt_block(t, LT_SEED, name = "Jane\u202eelpmaxE\u200b")
+	v, l = license_check(&keys, "", bidi)
+	db: [LICENSE_NAME_MAX]u8
+	testing.expectf(t, v == .Ok && license_name(&l) == "Jane\u202eelpmaxE\u200b" && license_name_display(&l, db[:]) == "JaneelpmaxE", "bidi and zero-width: signed as is, shown without: %v %q", v, license_name_display(&l, db[:]))
 }
 
 @(test)
@@ -61,11 +113,29 @@ license_parse_tolerance :: proc(t: ^testing.T) {
 	quo, _ := strings.replace_all(b, "\n", "\n> ", context.temp_allocator)
 	v, _ = license_check(&keys, "", strings.concatenate({"> ", quo}, context.temp_allocator))
 	testing.expectf(t, v == .Ok, "quoted as a reply: %v", v)
-	// The 128-character signature wrapped at 76 columns, and blank lines.
-	i := strings.index(b, "ed25519 ") + len("ed25519 ")
-	wrapped := strings.concatenate({b[:i + 60], "\n\n", b[i + 60:i + 100], "\n", b[i + 100:]}, context.temp_allocator)
+	// The one-line form, and its 128-character signature wrapped anywhere, with
+	// blank lines.
+	b1 := lt_one_line(b)
+	v, _ = license_check(&keys, "", b1)
+	testing.expectf(t, v == .Ok, "the one-line form ed25519 <128 hex>: %v", v)
+	i := strings.index(b1, "ed25519 ") + len("ed25519 ")
+	wrapped := strings.concatenate({b1[:i + 60], "\n\n", b1[i + 60:i + 100], "\n", b1[i + 100:]}, context.temp_allocator)
 	v, _ = license_check(&keys, "", wrapped)
 	testing.expectf(t, v == .Ok, "a wrapped signature: %v", v)
+	// "ed25519" alone on its line, the hex on the lines after (a client that
+	// broke the one-line form at its space).
+	alone, _ := strings.replace(b1, "ed25519 ", "ed25519\n", 1, context.temp_allocator)
+	v, _ = license_check(&keys, "", alone)
+	testing.expectf(t, v == .Ok, "ed25519 alone, 128 hex on the next line: %v", v)
+	// A mail client's 76-column word wrap: of the block as written, of the
+	// one-line form, and of a block with the longest name.
+	v, _ = license_check(&keys, "", lt_word_wrap(b, 76))
+	testing.expectf(t, v == .Ok, "the block word-wrapped at 76: %v", v)
+	v, _ = license_check(&keys, "", lt_word_wrap(b1, 76))
+	testing.expectf(t, v == .Ok, "the one-line form word-wrapped at 76: %v", v)
+	longest := lt_block(t, LT_SEED, name = strings.concatenate({strings.repeat("Abcdefghi ", 6, context.temp_allocator), "Abcdefghij"}, context.temp_allocator))
+	v, _ = license_check(&keys, "", lt_word_wrap(longest, 76))
+	testing.expectf(t, v == .Ok, "a 70-byte name word-wrapped at 76: %v", v)
 	// The whole email around it.
 	mail := strings.concatenate({"Hello Jane,\n\nThank you. Your key:\n\n", b, "\nKind regards,\nWyatt\n"}, context.temp_allocator)
 	v, _ = license_check(&keys, "", mail)
@@ -98,7 +168,7 @@ license_parse_refusals :: proc(t: ^testing.T) {
 	bad(t, &keys, swap(b, "order txn_01hv8example", "order txn 01"), "order with a space")
 	bad(t, &keys, swap(b, "order txn_01hv8example", strings.concatenate({"order ", strings.repeat("x", 65, context.temp_allocator)}, context.temp_allocator)), "order too long")
 	bad(t, &keys, swap(b, "name Jane Example", "name "), "empty name")
-	bad(t, &keys, swap(b, "name Jane Example", strings.concatenate({"name ", strings.repeat("n", 101, context.temp_allocator)}, context.temp_allocator)), "name too long")
+	bad(t, &keys, swap(b, "name Jane Example", strings.concatenate({"name ", strings.repeat("n", LICENSE_NAME_MAX + 1, context.temp_allocator)}, context.temp_allocator)), "name too long")
 	bad(t, &keys, swap(b, "name Jane Example", "name Jane\x01Example"), "a control character")
 	bad(t, &keys, swap(b, "name Jane Example", "name Jane\xc2\x85Example"), "a C1 control character")
 	bad(t, &keys, swap(b, "name Jane Example", "name Jane\xffExample"), "not UTF-8")
@@ -110,10 +180,13 @@ license_parse_refusals :: proc(t: ^testing.T) {
 	bad(t, &keys, swap(b, "issued 2026-12-20\n", ""), "a line missing")
 	bad(t, &keys, swap(b, "order txn_01hv8example\n", "order txn_01hv8example\nseats 1\n"), "an extra line")
 	bad(t, &keys, swap(b, "name Jane Example\norder txn_01hv8example", "order txn_01hv8example\nname Jane Example"), "lines out of order")
-	i := strings.index(b, "ed25519 ") + len("ed25519 ")
-	bad(t, &keys, strings.concatenate({b[:i + 127], b[i + 128:]}, context.temp_allocator), "a signature one character short")
-	bad(t, &keys, strings.concatenate({b[:i + 128], "0", b[i + 128:]}, context.temp_allocator), "a signature one character long")
-	upper := strings.concatenate({b[:i], strings.to_upper(b[i:i + 128], context.temp_allocator), b[i + 128:]}, context.temp_allocator)
+	b1 := lt_one_line(b)
+	i := strings.index(b1, "ed25519 ") + len("ed25519 ")
+	bad(t, &keys, strings.concatenate({b1[:i + 127], b1[i + 128:]}, context.temp_allocator), "a signature one character short")
+	bad(t, &keys, strings.concatenate({b1[:i + 128], "0", b1[i + 128:]}, context.temp_allocator), "a signature one character long")
+	bad(t, &keys, swap(b, "ed25519\n", "ed25519x\n"), "ed25519x")
+	bad(t, &keys, swap(b, "ed25519\n", "ed25519\nzz\n"), "a line that is not hex after ed25519")
+	upper := strings.concatenate({b1[:i], strings.to_upper(b1[i:i + 128], context.temp_allocator), b1[i + 128:]}, context.temp_allocator)
 	bad(t, &keys, upper, "upper-case hex")
 	bad(t, &keys, strings.concatenate({b[:len(b) - len(LICENSE_END) - 1], "thank you\n", LICENSE_END, "\n"}, context.temp_allocator), "text after the signature inside the block")
 	big := strings.concatenate({strings.repeat(" ", LICENSE_INPUT_MAX, context.temp_allocator), b}, context.temp_allocator)
@@ -185,6 +258,32 @@ license_keys_file :: proc(t: ^testing.T) {
 }
 
 @(test)
+license_revoked_list_lint :: proc(t: ^testing.T) {
+	testing.expect(t, license_revoked_lint("") == 0, "empty")
+	testing.expect(t, license_revoked_lint("# refunds\r\n\r\norder txn_01abc\r\nkey k1\n") == 0, "comments, blanks, CRLF, order and key lines")
+	Bad :: struct {
+		text: string,
+		line: int,
+	}
+	bads := []Bad {
+		{"order txn_1\norders txn_2\n", 2},
+		{"order  txn_1\n", 1}, // two spaces
+		{"order txn_1 # refund\n", 1}, // trailing text
+		{"Order txn_1\n", 1},
+		{"key K1\n", 1}, // key IDs are lower case
+		{"txn_1\n", 1}, // no kind
+		{"order\n", 1},
+		{"order txn 1\n", 1},
+		{" order txn_1\n", 1}, // indented
+		{"order txn_1 \n", 1}, // a trailing space
+	}
+	for b in bads {
+		got := license_revoked_lint(b.text)
+		testing.expectf(t, got == b.line, "%q: want line %d, got %d", b.text, b.line, got)
+	}
+}
+
+@(test)
 license_dates :: proc(t: ^testing.T) {
 	testing.expect(t, license_day_number({1970, 1, 1}) == 0 && license_day_number({2000, 3, 1}) == 11017, "day numbers")
 	testing.expect(t, license_day_number({2026, 12, 27}) - license_day_number({2026, 12, 13}) == 14, "14 days")
@@ -223,6 +322,7 @@ license_reminder_rule :: proc(t: ^testing.T) {
 	testing.expect(t, license_reminder_due(false, first, d(90), d(30)), "last shown in the future (the clock went back): due once, not silenced")
 	testing.expect(t, !license_reminder_due(false, d(30), 0, d(20)), "first run in the future: quiet")
 	testing.expect(t, license_first_run_fix(0, d(5)) == d(5), "no first run: today")
-	testing.expect(t, license_first_run_fix(d(30), d(5)) == d(5), "a first run in the future: today")
+	testing.expect(t, license_first_run_fix(d(30), d(5)) == d(30), "a first run in the future is kept (not due), never rewritten")
+	testing.expect(t, !license_reminder_due(false, d(30), 0, d(40)), "and it is not due until 14 days after it")
 	testing.expect(t, license_first_run_fix(d(1), d(5)) == d(1), "a first run in the past stays")
 }

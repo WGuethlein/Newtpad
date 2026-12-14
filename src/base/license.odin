@@ -16,13 +16,20 @@
 //     order txn_01hv8example
 //     issued 2026-12-20
 //     updates-until 2029-12-20
-//     ed25519 <128 lowercase hex>
+//     ed25519
+//     <64 lowercase hex>
+//     <64 lowercase hex>
 //     ----- END NEWTPAD LICENSE -----
+//
+// No line is longer than 76 columns ("name " + at most 70 bytes is the longest),
+// so a mail client that wraps at 76 changes nothing. The parser also takes the
+// one-line form "ed25519 <128 hex>", wrapped anywhere.
 //
 // The SIGNED MESSAGE is the six lines from "newtpad-license 1" to
 // "updates-until", each with one LF, REBUILT from the parsed fields
 // (license_signed_text). The parser's tolerance (CRLF, indents, reply quotes, a
-// wrapped signature) therefore never reaches the bytes that are verified. The
+// wrapped signature, a no-break space in the name) therefore never reaches the
+// bytes that are verified. The
 // first line is a domain tag: a signature made over anything else (a release
 // .sig, "newtpad-release 1") cannot pass as a license, and the license key pair
 // is a different pair from the release key pair anyway.
@@ -40,7 +47,8 @@ LICENSE_BEGIN :: "----- BEGIN NEWTPAD LICENSE -----"
 LICENSE_END :: "----- END NEWTPAD LICENSE -----"
 LICENSE_INPUT_MAX :: 64 * 1024 // a whole email, pasted
 LICENSE_KEY_ID_MAX :: 15
-LICENSE_NAME_MAX :: 100
+LICENSE_NAME_MAX :: 70 // "name " + 70 = 75 columns at most: under a 76-column wrap
+LICENSE_SIG_LINE :: 64 // hex characters per signature line in a block
 LICENSE_ORDER_MAX :: 64
 LICENSE_KEYS_MAX :: 8
 LICENSE_QUIET_DAYS :: 14 // owner decision P01
@@ -181,14 +189,16 @@ order_ok :: proc(s: string) -> bool {
 	return true
 }
 
-// A name with runs of spaces and tabs folded to one space, trimmed, into `out`.
-// ok=false: empty, too long, not UTF-8, or a control character. The signer
-// folds the same way, so a mail client that folds spaces breaks nothing.
+// A name with runs of spaces, tabs and NO-BREAK SPACEs (U+00A0) folded to one
+// space, trimmed, into `out`. ok=false: empty, too long, not UTF-8, or a control
+// character. The signer folds the same way, so the signed name never holds a
+// U+00A0 or a double space: a mail client that turns a space into U+00A0, or
+// folds spaces, breaks nothing, and there is one canonical message per name.
 license_name_fold :: proc(s: string, out: []u8) -> (n: int, ok: bool) {
 	if !utf8.valid_string(s) {return 0, false}
 	space := false
 	for r in s {
-		if r == ' ' || r == '\t' {
+		if r == ' ' || r == '\t' || r == 0xA0 {
 			space = n > 0
 			continue
 		}
@@ -205,6 +215,33 @@ license_name_fold :: proc(s: string, out: []u8) -> (n: int, ok: bool) {
 		n += w
 	}
 	return n, n > 0
+}
+
+// A character that changes how text around it is SHOWN without being seen:
+// the bidi marks, embeddings, overrides and isolates, the zero-width ones, and
+// the BOM. A signed name may hold them (the signature covers what was sold);
+// the name is shown without them, so "Licensed to" cannot be made to read as
+// something else.
+license_name_hidden_rune :: proc(r: rune) -> bool {
+	switch r {
+	case 0x061C, 0x200B ..= 0x200F, 0x202A ..= 0x202E, 0x2060 ..= 0x2064, 0x2066 ..= 0x2069, 0xFEFF:
+		return true
+	}
+	return false
+}
+
+// The name to SHOW (About, the accepted line): license_name without the
+// hidden characters. Display only: never signed, never compared.
+license_name_display :: proc(l: ^License, buf: []u8) -> string {
+	n := 0
+	for r in license_name(l) {
+		if license_name_hidden_rune(r) {continue}
+		b, w := utf8.encode_rune(r)
+		if n + w > len(buf) {break}
+		copy(buf[n:], b[:w])
+		n += w
+	}
+	return string(buf[:n])
 }
 
 // One line of the pasted text, as the parser reads it: CR gone, leading reply
@@ -242,7 +279,7 @@ license_parse :: proc(text: string) -> (l: License, ok: bool) {
 		ls := strings.last_index_byte(rest[:e], '\n')
 		body = rest[:ls + 1] if ls >= 0 else ""
 	}
-	PREFIX := [7]string{LICENSE_FORMAT_LINE, "key ", "name ", "order ", "issued ", "updates-until ", "ed25519 "}
+	PREFIX := [7]string{LICENSE_FORMAT_LINE, "key ", "name ", "order ", "issued ", "updates-until ", "ed25519"}
 	vals: [7]string
 	k := 0
 	sig_buf: [128]u8
@@ -257,12 +294,16 @@ license_parse :: proc(text: string) -> (l: License, ok: bool) {
 		if k < 7 {
 			if k == 0 {
 				if line != LICENSE_FORMAT_LINE {return}
+			} else if k == 6 {
+				// "ed25519" alone (the hex on the next lines), or "ed25519 <hex>".
+				if line != PREFIX[6] && !strings.has_prefix(line, "ed25519 ") {return}
+				vals[6] = strings.trim_left(line[len(PREFIX[6]):], " \t")
 			} else {
 				if !strings.has_prefix(line, PREFIX[k]) {return}
 				vals[k] = strings.trim_left(line[len(PREFIX[k]):], " \t")
 			}
-			if k == 6 {
-				// The signature's first piece.
+			if k == 6 && vals[6] != "" {
+				// The signature's first piece, on the "ed25519" line.
 				if !is_hex_lower(vals[6]) || len(vals[6]) > len(sig_buf) {return}
 				sig_n = copy(sig_buf[:], vals[6])
 			}
@@ -300,10 +341,15 @@ license_signed_text :: proc(l: ^License, allocator := context.temp_allocator) ->
 	)
 }
 
-// The block as a buyer gets it, and as license.txt stores it.
+// The block as a buyer gets it, and as license.txt stores it: the signature on
+// its own lines of LICENSE_SIG_LINE hex, so no line passes 76 columns.
 license_block :: proc(l: ^License, allocator := context.temp_allocator) -> string {
 	sig := l.sig
-	return strings.concatenate({LICENSE_BEGIN, "\n", license_signed_text(l), "ed25519 ", release_hex_encode(sig[:]), "\n", LICENSE_END, "\n"}, allocator)
+	hex := release_hex_encode(sig[:])
+	return strings.concatenate(
+		{LICENSE_BEGIN, "\n", license_signed_text(l), "ed25519\n", hex[:LICENSE_SIG_LINE], "\n", hex[LICENSE_SIG_LINE:], "\n", LICENSE_END, "\n"},
+		allocator,
+	)
 }
 
 // --- the trusted keys and the revoked list ---------------------------------------
@@ -333,7 +379,9 @@ license_keys_parse :: proc(text: string) -> (ks: License_Keys) {
 }
 
 // program/license_revoked.txt: "order <id>" or "key <key-id>" lines, "#"
-// comments. An unknown line is ignored: a typo must not withdraw every key.
+// comments. An unknown line is ignored here: a typo must not withdraw every key.
+// `newtpad-sign revoked-lint` (license_revoked_lint) refuses such a line before
+// a release, so a typo is caught instead of silently revoking nothing.
 license_revoked :: proc(list: string, l: ^License) -> bool {
 	rest := list
 	for len(rest) > 0 {
@@ -344,6 +392,27 @@ license_revoked :: proc(list: string, l: ^License) -> bool {
 		if strings.has_prefix(line, "key ") && strings.trim_space(line[4:]) == license_key_id(l) {return true}
 	}
 	return false
+}
+
+// The revoked list's own check, for the tool: 0 when every line is a comment, a
+// blank, or EXACTLY "order <id>" / "key <key-id>" (one space, a valid ID, no
+// other text); else the 1-based number of the first other line.
+license_revoked_lint :: proc(list: string) -> (bad_line: int) {
+	rest := list
+	no := 0
+	for len(rest) > 0 {
+		nl := strings.index_byte(rest, '\n')
+		line := rest if nl < 0 else rest[:nl]
+		rest = "" if nl < 0 else rest[nl + 1:]
+		no += 1
+		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
+		t := strings.trim_space(line)
+		if t == "" || t[0] == '#' {continue}
+		if strings.has_prefix(line, "order ") && order_ok(line[6:]) {continue}
+		if strings.has_prefix(line, "key ") && key_id_ok(line[4:]) {continue}
+		return no
+	}
+	return 0
 }
 
 // THE CHECK (spec §2.2). First failure wins. The revoked list is read only for a
@@ -385,11 +454,12 @@ license_reminder_due :: proc(licensed: bool, first_run, last_shown, today: int) 
 	return last_shown != today
 }
 
-// The first-run day to keep: today when there is none, or when the one stored is
-// in the future (the clock went back, or the file was edited). The reminder is
-// then delayed, never forced.
+// The first-run day to keep: today when there is none; else the one stored,
+// also when it is in the future (the clock went back, or the file was edited).
+// A future first run already means "not due" (today - first_run < 14), so it is
+// kept and never rewritten.
 license_first_run_fix :: proc(first_run, today: int) -> int {
-	if first_run <= 0 || first_run > today {return today}
+	if first_run <= 0 {return today}
 	return first_run
 }
 
