@@ -151,7 +151,7 @@ Settings :: struct {
 	// that is where an unresolvable name degrades, not here.
 	theme_name:      string,
 	// The safe list (HANDOFF §6ey): servers whose pictures show and whose links open
-	// with no question, comma-joined in their normal form (plat.server_normalise),
+	// with no question, comma-joined in their normal form (plat.server_normalize),
 	// at most TRUSTED_SERVERS_MAX. Added only by the link question's "Always open";
 	// removed in Settings ▸ Advanced. Pushed to the platform by trusted_sync.
 	trusted_servers: string,
@@ -225,7 +225,7 @@ font_choices_refresh_from :: proc(scanned: []plat.Scanned_Family) {
 	}
 	// Then anything the scan found that the curated table does not already name.
 	// CURATED WINS: those entries carry exact bold/italic/bolditalic files, which
-	// is what lets text_load_family use a real face instead of synthesising
+	// is what lets text_load_family use a real face instead of synthesizing
 	// emphasis. A scanned duplicate would offer the same family with whatever the
 	// name table happened to say -- the same choice, with less behind it.
 	for sf in scanned {
@@ -304,7 +304,7 @@ settings_default :: proc() -> Settings {
 		md_default = .Off,
 		table_default = false,
 		table_header_mode = .Auto, // judge each file on its own bytes until told otherwise
-		md_column = .Centre, // Obsidian's own default: a centred 700px column (6dr)
+		md_column = .Centre, // Obsidian's own default: a centered 700px column (6dr)
 		remember_views = true, // remembering is on by default; the toggle pins it
 		update_auto = true, // owner decision 2: check at start, then ask
 		caret_blink = true, // spec §8's 500ms blink; the setting exists to turn it OFF
@@ -319,7 +319,7 @@ settings_default :: proc() -> Settings {
 }
 
 settings_path :: proc() -> (string, bool) {
-	dir, ok := session_dir() // honours NEWTPAD_SESSION_DIR, so tests stay isolated
+	dir, ok := session_dir() // honors NEWTPAD_SESSION_DIR, so tests stay isolated
 	if !ok {
 		return "", false
 	}
@@ -337,7 +337,7 @@ settings_path :: proc() -> (string, bool) {
 // a default being applied. Anything else is a real choice and is clamped into
 // range.
 //
-// Two sides normalising the same value differently is exactly the bug this
+// Two sides normalizing the same value differently is exactly the bug this
 // replaces: save wrote 4 for a struct 0 while load turned a disk 0 into 1, so a
 // file the save side would never have produced still had to be read, and was
 // read the other way.
@@ -381,13 +381,13 @@ settings_load :: proc() -> Settings {
 				s.zoom_pct = clamp(n, ZOOM_STEPS[0], ZOOM_STEPS[len(ZOOM_STEPS) - 1])
 			}
 		case "tab_width":
-			// Through the same normaliser the save side uses, deliberately: a 0
+			// Through the same normalizer the save side uses, deliberately: a 0
 			// has to mean the same thing coming in as it does going out.
 			if n, pok := strconv.parse_int(parts[1]); pok {
 				s.tab_width = tab_width_normalise(n)
 			}
 		case "reflow_col":
-			// Same normaliser both ways, for the reason tab_width's comment above
+			// Same normalizer both ways, for the reason tab_width's comment above
 			// gives: a 0 -- or a settings.txt written by an older build, which has
 			// no such line at all -- has to mean the same thing coming in as it
 			// does going out, and here that is the default rather than a paragraph
@@ -460,7 +460,7 @@ settings_load :: proc() -> Settings {
 		case "field_wrap_types":
 			s.field_wrap_types = field_wrap_types_normalise(parts[1])
 		case "trusted_servers":
-			// Every entry through the server normaliser: a hand-edited name in another
+			// Every entry through the server normalizer: a hand-edited name in another
 			// case, a duplicate or something that is not a name is dropped or folded.
 			s.trusted_servers = trusted_normalise(parts[1])
 		case "split_frac":
@@ -485,7 +485,7 @@ settings_load :: proc() -> Settings {
 // makes reordering safe and therefore makes a mistyped id the new way to get a
 // row wrong.
 settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> string {
-	// Normalise on the way out as well as in. A zero-valued field reaching disk
+	// Normalize on the way out as well as in. A zero-valued field reaching disk
 	// would come back clamped to the minimum, which is a silent setting change
 	// rather than the default it was meant to be.
 	s := s

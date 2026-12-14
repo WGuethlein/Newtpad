@@ -8,7 +8,7 @@ tools/obsidian-ref/ref/<config>/*.json: start a HIDDEN driven Newtpad (tools/dri
 namespace NEWTPAD_OBSREF_NS) on the fixture at the reference's viewport width, under
 the config's Obsidian theme (THEMES), switch it to Preview with the readable column,
 ask the `preview` command for its box tree (the real md_pass placement), compare
-(compare.py, colours as exact values), and check the result against the ledger,
+(compare.py, colors as exact values), and check the result against the ledger,
 known-diffs.json:
 
   - a difference not in the ledger                 -> FAIL (new)
@@ -48,7 +48,7 @@ def write_dump(path, dump):
 
 
 # The Obsidian theme each reference config is compared under (6dt). Structure,
-# geometry and typography are theme-independent; colours are compared as VALUES,
+# geometry and typography are theme-independent; colors are compared as VALUES,
 # so they must be drawn by the theme that carries Obsidian's palette.
 THEMES = {"dark-r700": "Obsidian Dark", "light-r700": "Obsidian Light"}
 CONFIGS = ["dark-r700", "light-r700"]
@@ -203,7 +203,7 @@ def run_config(a, config):
                 continue
             write_dump(dpath, npd)
         # Proof the theme was really in effect: a dump drawn under any other theme
-        # would compare every colour against the wrong palette (and a light config
+        # would compare every color against the wrong palette (and a light config
         # silently run in Dark is how "light is exercised" stops being true).
         page = compare.parse_rgb(npd["head"].get("page"))
         want = compare.parse_rgb(ref["head"]["vars"].get("--background-primary"))
@@ -258,7 +258,7 @@ def run_config(a, config):
           % (config, theme, len(names), len(all_diffs), json.dumps(by_kind, sort_keys=True), len(new), len(gone),
              len(errors)))
     if a.tokens:
-        # Per fixture: the reference's code tokens Newtpad colours differently,
+        # Per fixture: the reference's code tokens Newtpad colors differently,
         # grouped by Prism class (6du). A token is one range however long.
         per = {}
         for d in all_diffs:

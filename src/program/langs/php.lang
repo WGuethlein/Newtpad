@@ -1,8 +1,8 @@
 # PHP -- a built-in language definition.
 #
-# The whole file is lexed as PHP: HTML outside <?php ... ?> is not coloured as
+# The whole file is lexed as PHP: HTML outside <?php ... ?> is not colored as
 # HTML (one definition, one language -- mixed-language files are owed work).
-# Heredoc/nowdoc (<<<EOT) is not recognised; its body reads as code.
+# Heredoc/nowdoc (<<<EOT) is not recognized; its body reads as code.
 format = 1
 id = "php"
 name = "PHP"

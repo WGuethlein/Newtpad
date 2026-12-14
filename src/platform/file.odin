@@ -789,7 +789,7 @@ build_filter :: proc(dst: ^[256]u16, parts: []string) {
 
 // Native Save-As dialog with file-type filters and a default .txt extension
 // (so a name typed without an extension becomes name.txt). Returns the chosen
-// path (heap-allocated) or ok=false if cancelled.
+// path (heap-allocated) or ok=false if canceled.
 file_save_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 	// Driven: the dialog oracle answers (drive.odin); nothing is shown.
 	when NEWTPAD_TESTS {
@@ -841,7 +841,7 @@ file_save_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 }
 
 // Native Open dialog. Returns the chosen path (temp-allocated; the caller clones
-// it) or ok=false if cancelled. The file must exist (OFN_FILEMUSTEXIST).
+// it) or ok=false if canceled. The file must exist (OFN_FILEMUSTEXIST).
 file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 	when NEWTPAD_TESTS {
 		if g_drive.on {

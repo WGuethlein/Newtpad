@@ -65,7 +65,7 @@ PICK_DETECT :: -1
 Palette :: struct {
 	active:   bool,
 	// The file-type list opened from the footer (Hearth batch 5): hung above its
-	// cell as a 290 px flyout instead of centred, with no scrim. The cell is kept
+	// cell as a 290 px flyout instead of centered, with no scrim. The cell is kept
 	// as its right edge's distance from the window's right edge and its width.
 	fly:      bool,
 	fly_rx:   f32,
@@ -86,7 +86,7 @@ Palette :: struct {
 	// every frame off the LIVE cursor and used to write `selected` directly, so a
 	// pointer resting anywhere over the list overwrote the keyboard cursor before
 	// the next frame could draw it -- arrow keys did nothing at all, and Enter ran
-	// whatever the mouse was lying on. UI spec 6's "two selection colours, two
+	// whatever the mouse was lying on. UI spec 6's "two selection colors, two
 	// states, two weights" is the same split, stated as appearance.
 	hover:    int,
 	// Pick mode. `pick_gen` pins the document the picker was opened FOR: the
@@ -305,7 +305,7 @@ palette_pick_evidence :: proc(r: base.Sniff_Result) -> string {
 	t, ok := file_type_from_sniff(r)
 	if !ok {
 		if r.undecided {return "too little to tell"}
-		return "nothing recognised"
+		return "nothing recognized"
 	}
 	#partial switch r.kind {
 	case .Delimited:
@@ -781,7 +781,7 @@ palette_total :: proc(app: ^App) -> int {
 
 // Draw `label`, accenting the characters the query matched (spec §7.1: Accent_Text,
 // "no other ranking display"). Runes, not bytes; positions from the label's glyph
-// stops, each run of one colour drawn from its stop.
+// stops, each run of one color drawn from its stop.
 palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: string, x, y: f32, fg: [4]f32) {
 	if query == "" {
 		chrome_text(dl, label, x, y, UI_PX, fg)
@@ -848,7 +848,7 @@ palette_hint_text :: proc(app: ^App) -> string {
 	case .Pick:
 		if p.pick == .Recent_Files {return "Enter opens  ·  a dimmed file is gone and leaves the list"}
 		// Two lines: 290 px holds neither sentence beside the other (palette_draw).
-		if p.fly {return "Changes how this tab is coloured.\nThe file is not changed."}
+		if p.fly {return "Changes how this tab is colored.\nThe file is not changed."}
 		name := "this file"
 		if d := palette_pick_target(app); d != nil {name = doc_display_name(d)}
 		return fmt.tprintf("File type for %s  ·  Enter sets it", name)

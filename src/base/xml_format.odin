@@ -17,7 +17,7 @@
 // subtree rather than trying to decide which of its spaces matter, because that
 // decision cannot be made from the bytes.
 //
-// The alternative -- reflow everything and honour `xml:space="preserve"` -- was
+// The alternative -- reflow everything and honor `xml:space="preserve"` -- was
 // considered and rejected with Wyatt: almost no real document sets that attribute,
 // so it amounts to rewriting significant whitespace in most files and calling it
 // formatting. A hardcoded list of "text-ish" element names (pre, textarea) works
@@ -230,7 +230,7 @@ xml_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (o
 }
 
 // The shared body. `html` adds the inline rule and changes nothing else -- one
-// formatter with one extra predicate, rather than a second copy of the tokeniser
+// formatter with one extra predicate, rather than a second copy of the tokenizer
 // that would drift from this one.
 xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context.allocator) -> (out: []u8, err: Xml_Error, at: int) {
 	buf := make([dynamic]u8, 0, len(src) + len(src) / 3 + 64, allocator)
@@ -337,7 +337,7 @@ xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context
 // xml_same parses both texts into events -- start tag, end tag, comment, PI or
 // declaration, CDATA, text -- with its own scanner (not xml_token), and compares
 // them. Markup is compared byte for byte: the formatter never edits inside a tag.
-// Text is compared byte for byte too, with ONE licence: a whitespace-only text
+// Text is compared byte for byte too, with ONE license: a whitespace-only text
 // node may differ (or vanish) when its parent also holds markup, which is the
 // indentation the formatter exists to change. Whitespace that is an element's
 // whole value (`<a> </a>`, `<a></a>`) and any text outside the root are content.

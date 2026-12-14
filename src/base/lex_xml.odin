@@ -17,7 +17,7 @@
 //     lexer's ambition quietly.
 //   - `<!DOCTYPE ...>`, `<![CDATA[ ... ]]>` and `<? ... ?>` processing
 //     instructions are not specially recognized. They fall through the
-//     generic tag scanner below and colour approximately (name-shaped runs
+//     generic tag scanner below and color approximately (name-shaped runs
 //     inside them land as Xml_Attr) -- never a crash or a hang, just an
 //     imprecise result on a construct the brief didn't ask for.
 //   - Entity refs (`&amp;`, `&#169;`, `&#xA9;`) map to Token_Kind.Keyword.
@@ -25,7 +25,7 @@
 //     locked for this batch (CLAUDE.md's scope note) -- and Keyword is the
 //     closest existing bucket to "a reserved lexical form embedded in text."
 //   - '=' between an attribute name and its value is not itself tokenized;
-//     colouring the name and the value is what actually reads, and adding a
+//     coloring the name and the value is what actually reads, and adding a
 //     Punct token for every '=' would just be noise.
 package base
 
@@ -126,7 +126,7 @@ lx_scan_tag_rest :: proc(line: []u8, start: int, out: []Token, n: ^int) -> int {
 			}
 			i += l
 			// Optional "=value"; skip the '=' itself (see header note) and
-			// colour a quoted value as a String, same shape as lj_scan_string.
+			// color a quoted value as a String, same shape as lj_scan_string.
 			j := i
 			for j < len(line) && (line[j] == ' ' || line[j] == '\t') {j += 1}
 			if j < len(line) && line[j] == '=' {
@@ -157,7 +157,7 @@ lx_scan_tag_rest :: proc(line: []u8, start: int, out: []Token, n: ^int) -> int {
 }
 
 // Lex one line of XML/HTML, threading Lex_State across calls so a `<!-- -->`
-// spanning many lines colours correctly on every one of them: a caller
+// spanning many lines colors correctly on every one of them: a caller
 // re-lexing a document line by line passes each call's state_out back in as
 // the next line's state_in (see program/doc.odin's doc_row_lex_spans for the
 // in-viewport case and program/lex_index.odin for the background index that

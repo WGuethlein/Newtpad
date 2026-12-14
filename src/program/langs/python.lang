@@ -1,7 +1,7 @@
 # Python -- a built-in language definition (docs/languages.md).
 #
-# What it does not do: f-string {expressions} are coloured as string, not code
-# (a region cannot hold code); a decorator's arguments are not coloured.
+# What it does not do: f-string {expressions} are colored as string, not code
+# (a region cannot hold code); a decorator's arguments are not colored.
 format = 1
 id = "python"
 name = "Python"

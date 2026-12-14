@@ -3,7 +3,7 @@
 // give each one a File_Type row, hot reload, and the role map.
 //
 // docs/languages.md is the user's reference; the design is
-// docs/superpowers/specs/2026-12-09-user-colouring-design.md (HANDOFF §6dq).
+// docs/superpowers/specs/2026-12-09-user-coloring-design.md (HANDOFF §6dq).
 //
 // SLOTS. Lexer_Proc has no context pointer, and a lexer's IDENTITY is
 // load-bearing (lex_index_valid compares it, doc_type_set restarts the index on
@@ -387,7 +387,7 @@ langs_load_all :: proc(app: ^App) -> (rep: Langs_Report) {
 	target := make([]int, len(parsed), context.temp_allocator)
 	taken: [LANG_SLOTS]bool
 	// A file that fails to parse KEEPS the version that last loaded from it: a
-	// half-typed edit must not decolour every tab using it while the user is
+	// half-typed edit must not decolor every tab using it while the user is
 	// still typing (the notice names the line; the fix reloads).
 	keep: [LANG_SLOTS]bool
 	for k in 0 ..< LANG_SLOTS {
@@ -558,7 +558,7 @@ langs_frame :: proc(app: ^App) {
 			app_note(app, fmt.tprintf("%s:%d: the [fields] pattern is too slow for some lines. Those lines are not field-wrapped.", file, s.def.fields_line))
 			continue
 		}
-		app_note(app, fmt.tprintf("%s:%d: a [[match]] rule is too slow for some lines. Those lines are drawn partly uncoloured.", file, line))
+		app_note(app, fmt.tprintf("%s:%d: a [[match]] rule is too slow for some lines. Those lines are drawn partly uncolored.", file, line))
 	}
 }
 

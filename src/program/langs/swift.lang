@@ -1,6 +1,6 @@
 # Swift -- a built-in language definition.
 #
-# Interpolation \( ... ) is coloured as string; raw strings #"..."# are read as
+# Interpolation \( ... ) is colored as string; raw strings #"..."# are read as
 # a # then an ordinary string.
 format = 1
 id = "swift"

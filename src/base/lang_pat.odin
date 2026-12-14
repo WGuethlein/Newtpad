@@ -1,6 +1,6 @@
 // Layer: base -- the pattern language of a language definition (`languages\*.lang`,
 // docs/languages.md). NOT a regular expression engine, on purpose
-// (docs/superpowers/specs/2026-12-09-user-colouring-design.md §1.3.4):
+// (docs/superpowers/specs/2026-12-09-user-coloring-design.md §1.3.4):
 //
 //   - core:text/regex renumbers captures when a group does not participate, and
 //     a definition's `roles = [...]` list is keyed by group number;
@@ -657,7 +657,7 @@ pm_node :: proc(c: ^Pat_Ctx, n: i8, pos: int) -> (int, bool) {
 // Match `p` at `at`. Captures land in `caps` (group 0 = the whole match); an
 // unset group is {-1, -1}. `out_of_steps` reports that the shared budget ran
 // out during this attempt, which is a failure the caller must not read as "no
-// match here" for anything but colouring (see lex_lang's budget).
+// match here" for anything but coloring (see lex_lang's budget).
 pat_match :: proc(p: ^Pat_Prog, line: []u8, at: int, word: ^[4]u64, steps: ^int, limit: int, caps: ^Pat_Caps) -> (end: int, ok: bool, out_of_steps: bool) {
 	for g in 0 ..= PAT_MAX_GROUPS {caps[g] = {-1, -1}}
 	if p.n == 0 {return at, false, false}

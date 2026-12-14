@@ -8,12 +8,12 @@
 //      ui.scrollbar_layout (8 wide, 3 from the pane's edge), and nothing else in
 //      the lane is drawn (no track fill);
 //   2. every drawn thumb pixel is that bar's to bar_at (the press, the pointer
-//      shape and the hover colour all ask bar_at), and so is the whole lane, to
+//      shape and the hover color all ask bar_at), and so is the whole lane, to
 //      its last pixel; one pixel outside the lane is not;
 //   3. the divider's line pixels are ui.split_layout's line, inside its hit
 //      band; bar_at gives the divider every pixel of the band (the editor's bar
 //      next to it gives them up) and none outside;
-//   4. hovered or dragged: the thumb changes colour and the line is 2 px
+//   4. hovered or dragged: the thumb changes color and the line is 2 px
 //      Border_Strong, from the same rects.
 //
 // The dispatch arm is in test_modes.odin (modeguardtest reads them there).
@@ -57,8 +57,8 @@ when NEWTPAD_TESTS {
 
 	// The bounding box of what is DRAWN inside `r`: every pixel that is not the
 	// canvas (a rounded thumb's edge pixels are anti-aliased, so "is the thumb's
-	// colour" would lose them). `n` counts the pixels that are exactly `c`: the
-	// thing drawn there must be that colour, not merely something.
+	// color" would lose them). `n` counts the pixels that are exactly `c`: the
+	// thing drawn there must be that color, not merely something.
 	@(private = "file")
 	bt_box :: proc(f: Bt_Frame, r: ui.Rect, c: [4]f32) -> (b: ui.Rect, n: int) {
 		x0, y0, x1, y1 := 1 << 30, 1 << 30, -1, -1
@@ -123,7 +123,7 @@ when NEWTPAD_TESTS {
 			}
 			if S.thumb_len < S.track_len - 2 {bt_chk(bad, probe_ok, fmt.tprintf("%s: there is no track fill beside the thumb", name))}
 		}
-		// Every corner of what is drawn, and its centre, is this bar's.
+		// Every corner of what is drawn, and its center, is this bar's.
 		own := 0
 		pts := [5][2]f32{{box.x, box.y}, {box.x + box.w - 1, box.y}, {box.x, box.y + box.h - 1}, {box.x + box.w - 1, box.y + box.h - 1}, {box.x + box.w * 0.5, box.y + box.h * 0.5}}
 		for p in pts {
@@ -258,7 +258,7 @@ when NEWTPAD_TESTS {
 				return
 			}
 			// The column the thumb is drawn in, the whole window high: every pixel that
-			// is the thumb's (more than a third of the way from the canvas to its colour).
+			// is the thumb's (more than a third of the way from the canvas to its color).
 			col := ui.Rect{S.thumb.x, 0, S.thumb.w, f32(f.h)}
 			box, n := bt_box(f, col, g_theme[.Scrollbar_Thumb])
 			lo, hi := top + inset, bot - inset

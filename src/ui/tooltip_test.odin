@@ -1,6 +1,6 @@
 // `odin test src/ui -collection:src=src` -- tooltip_layout without a window: the
 // box never covers its anchor, sits one gap from it, stays inside the window,
-// is centred on the anchor when there is room, and goes above when the anchor is
+// is centered on the anchor when there is room, and goes above when the anchor is
 // at the bottom (a footer cell).
 package ui
 
@@ -46,7 +46,7 @@ tooltip_stays_inside_the_window :: proc(t: ^testing.T) {
 		testing.expect(t, !overlaps(T.box, a))
 	}
 	// A text wider than the window: the box is the window less the edges, and
-	// the text's room is what is left for the caller to ellipsise into.
+	// the text's room is what is left for the caller to ellipsize into.
 	T := tooltip_layout({win, {100, 6, 60, 28}, 900}, TM)
 	testing.expect(t, T.shown)
 	testing.expect_value(t, T.box.w, win.w - 2 * TM.edge)

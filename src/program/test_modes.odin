@@ -44,7 +44,7 @@ when NEWTPAD_TESTS {
 	// `mdtest` is what that cost: it went 0 -> 20 failures between two commits on
 	// the paragraph-join branch while every sweep reading exit codes stayed green
 	// (HANDOFF §5). Nine modes were fixed in three separate rounds, and each round
-	// was found by looking rather than by the previous fix generalising -- which is
+	// was found by looking rather than by the previous fix generalizing -- which is
 	// the argument for a shared exit rather than a 61st hand-written tail.
 	//
 	// Returns `handled` so a dispatch arm reads `return mode_done(...)`: the exit
@@ -108,7 +108,7 @@ when NEWTPAD_TESTS {
 	}
 	@(private = "file")
 	MODE_GUARD_EXEMPT := []Mode_Guard_Exempt {
-		// Falsifiers: they measure a claim rather than guard a behaviour, so their
+		// Falsifiers: they measure a claim rather than guard a behavior, so their
 		// interesting result is not a failure. HANDOFF §7 lists both, and says to
 		// sweep them by diffing their printed line.
 		{"menuseam", "falsifier -- DIVERGES is the expected finding, not a defect"},
@@ -1527,7 +1527,7 @@ when NEWTPAD_TESTS {
 		p := make([dynamic]int, context.temp_allocator)
 		n := len(body)
 		append(&p, 0, 1, max(0, n - 1), n)
-		// Every live checkpoint and its two neighbours. These are the probes that
+		// Every live checkpoint and its two neighbors. These are the probes that
 		// matter: an entry shifted by the wrong amount still lands on the right LINE
 		// for most mid-stride offsets and is wrong only within a byte or two of the
 		// entry itself.
@@ -1660,7 +1660,7 @@ when NEWTPAD_TESTS {
 
 	// The mid-scan state, built by hand rather than raced for. doc_line_no_at is a
 	// pure function of (ckpts, ckpt_n, done, edit_floor, content), so publishing a
-	// partial state directly pins its behaviour at the boundary EXACTLY, with no
+	// partial state directly pins its behavior at the boundary EXACTLY, with no
 	// dependence on how fast the machine is. li_part_race below then checks a real
 	// worker agrees.
 	@(private = "file")
@@ -1717,13 +1717,13 @@ when NEWTPAD_TESTS {
 		intrinsics.atomic_store(&d.idx.done, false)
 	}
 
-	// The same properties against a REAL worker, frozen partway by cancelling it
+	// The same properties against a REAL worker, frozen partway by canceling it
 	// as soon as it has published a few checkpoints. Asserts its own precondition:
 	// if the worker somehow finished first the fixture is vacuous and that is a
 	// failure, not a pass.
 	@(private = "file")
 	li_part_race :: proc(bad: ^int) {
-		fmt.println("-- mid-scan (real worker, cancelled partway) --")
+		fmt.println("-- mid-scan (real worker, canceled partway) --")
 		c := li_fixture(64 * 1024 * 1024)
 		d := doc_from_content(c, "", .UTF8)
 		defer doc_close(&d)
@@ -2490,7 +2490,7 @@ when NEWTPAD_TESTS {
 	//     Tab-over-selection, the status bar's byte count, the highlight rects
 	//     and the block drop all read, and a select-all that is right in
 	//     isolation and wrong through Cut is a data-loss bug.
-	//   - the two read-only views, which must not quietly acquire new behaviour.
+	//   - the two read-only views, which must not quietly acquire new behavior.
 	//
 	// One-argument and non-zero on failure, per the keytest/resavetest incident:
 	// a mode nothing runs is worse than no mode.
@@ -2519,14 +2519,14 @@ when NEWTPAD_TESTS {
 	// The fixture is built the way the bug needs it: a session RESTORED, with no
 	// tab activated by hand. Every earlier tab test activated each tab itself
 	// (the tab context menu's fixture even said so, and called the respawn an
-	// artefact of the fixture), which is exactly why none of them could see it.
+	// artifact of the fixture), which is exactly why none of them could see it.
 	//
 	// Part 2 drives app_close's own fallback with the MRU deliberately starved,
 	// so the fix is covered on both sides: restore seeding the MRU, and close
 	// never trusting the MRU to describe the strip.
 	// Part 3 of mruclosetest, in its own proc so the mode never holds two Apps
 	// in one frame. A restored session has no recency to replay, so restore
-	// invents one: distance from the active tab, right neighbour first. The
+	// invents one: distance from the active tab, right neighbor first. The
 	// first version used display order, so closing tab 7 of 10 after a relaunch
 	// jumped to tab 1 (whole-branch review, 2026-12-09). Five tabs, the middle
 	// one in front: the MRU must be exactly [2, 3, 1, 4, 0] and successive
@@ -2690,9 +2690,9 @@ when NEWTPAD_TESTS {
 	}
 
 	// hctest (Hearth batch 9, UI spec 17.2): high contrast replaces whatever theme is
-	// chosen with one built from the six system colours; every role is one of them
+	// chosen with one built from the six system colors; every role is one of them
 	// (Lift and Scrim transparent); floating surfaces get a 2 px border; a setting
-	// or system-colour change flags a re-read, and the frame procedure re-themes.
+	// or system-color change flags a re-read, and the frame procedure re-themes.
 	hc_test_run :: proc() {
 		bad := 0
 		chk :: proc(bad: ^int, ok: bool, what: string) {
@@ -2719,10 +2719,10 @@ when NEWTPAD_TESTS {
 			if r == .Lift || r == .Scrim {continue}
 			if v != c.window && v != c.window_text && v != c.gray_text && v != c.highlight && v != c.highlight_text && v != c.hotlight {
 				others += 1
-				fmt.printfln("         %v is %v, not a system colour", r, v)
+				fmt.printfln("         %v is %v, not a system color", r, v)
 			}
 		}
-		chk(&bad, others == 0, "every other role is one of the six system colours")
+		chk(&bad, others == 0, "every other role is one of the six system colors")
 
 		// 2. It wins over every theme name, and goes when it goes.
 		g_high_contrast, g_hc_colors = true, c
@@ -2735,7 +2735,7 @@ when NEWTPAD_TESTS {
 		g_high_contrast = false
 		chk(&bad, theme_resolve("Dark") == theme_dark() && float_border() == hairline(), "off: Dark is Dark again and the border is 1 px")
 
-		// 3. A real (hidden) window: a setting change and a system-colour change
+		// 3. A real (hidden) window: a setting change and a system-color change
 		// both flag a re-read; the frame procedure re-themes from the answer.
 		w := plat.window_create("Newtpad hctest", 320, 200, 2560, 32)
 		if w == nil || w.hwnd == nil {
@@ -2769,7 +2769,7 @@ when NEWTPAD_TESTS {
 	// themetest's Hearth part (HANDOFF 6ef, UI spec 1.1-1.5): D's values are the
 	// spec's, every new role resolves in all four built-ins, the Md_* twins hold
 	// v0.117.0's values exactly, a v0.117.0 theme file loads and derives every new
-	// role from its own colours, `base dark` + one accent derives the accent family
+	// role from its own colors, `base dark` + one accent derives the accent family
 	// and nothing else, and #rrggbbaa parses and survives an export.
 	@(private = "file")
 	theme_hearth_test :: proc() -> (fail: bool) {
@@ -2800,7 +2800,7 @@ when NEWTPAD_TESTS {
 			chk(&fail, l[s.role] == hx(s.light) && d[s.role] == hx(s.dark), fmt.tprintf("%v is the spec's #%06X / #%06X", s.role, s.light, s.dark))
 		}
 		chk(&fail, l[.Lift] == hxa(0x3C2C1C2E) && d[.Lift] == hxa(0x0000008C) && l[.Scrim] == hxa(0x30241845) && d[.Scrim] == hxa(0x000000B3), fmt.tprintf("Lift and Scrim are the owner's D06/D07/D08 values, alpha included (light %v / %v, dark %v / %v)", l[.Lift], l[.Scrim], d[.Lift], d[.Scrim]))
-		chk(&fail, l[.Text_Muted] == hx(HEARTH_QUIET_LIGHT) && d[.Text_Muted] == hx(HEARTH_QUIET_DARK), "the quiet grey is the one HEARTH_QUIET_* token (S1)")
+		chk(&fail, l[.Text_Muted] == hx(HEARTH_QUIET_LIGHT) && d[.Text_Muted] == hx(HEARTH_QUIET_DARK), "the quiet gray is the one HEARTH_QUIET_* token (S1)")
 
 		// 2. Every Hearth role resolves in every built-in: set, and opaque unless
 		// it is one of the two alpha roles.
@@ -2852,8 +2852,8 @@ when NEWTPAD_TESTS {
 			for r in ([]Color_Role{.Md_Done, .Md_Strike, .Md_Table_Head, .Md_Table_Zebra, .Md_Link_Icon}) {
 				chk(&fail, near8(builtin[r], old[r]), fmt.tprintf("%s %v is still v0.117.0's", name, r))
 			}
-			// The v0.117.0 FILE: every Hearth role derived from its own colours
-			// (never D's), and its preview reads exactly the colours it set.
+			// The v0.117.0 FILE: every Hearth role derived from its own colors
+			// (never D's), and its preview reads exactly the colors it set.
 			chk(&fail, old[.Bg_Sunk] == old[.Bg_Panel] && old[.Bg_Sunk] != builtin[.Bg_Sunk], fmt.tprintf("%s v0.117.0 file: Bg_Sunk derives from its own Bg_Panel, not D's", name))
 			chk(&fail, old[.Accent_Hover] != builtin[.Accent_Hover] && old[.Control_Border] != builtin[.Control_Border], fmt.tprintf("%s v0.117.0 file: the accent family and control border are its own", name))
 			tw_ok := true
@@ -2874,7 +2874,7 @@ when NEWTPAD_TESTS {
 			theme_derive_follow(&want, {.Accent})
 			chk(&fail, t == want, "base dark + accent #00ff00 is Dark with only the accent's dependants re-derived")
 			chk(&fail, t[.Accent_Hover] != d[.Accent_Hover] && t[.Accent_Pressed] != d[.Accent_Pressed] && t[.Find_Match_Current] != d[.Find_Match_Current] && t[.Md_Accent] == green && t[.Accent_Text] == green, "...the hover, pressed, current-hit, preview accent and accent text follow the green")
-			chk(&fail, t[.On_Accent] == d[.Bg_Base], "...and text on a light green accent is the page colour (luminance >= 0.4)")
+			chk(&fail, t[.On_Accent] == d[.Bg_Base], "...and text on a light green accent is the page color (luminance >= 0.4)")
 			chk(&fail, t[.Bg_Sunk] == d[.Bg_Sunk] && t[.Md_Text] == d[.Md_Text] && t[.Lift] == d[.Lift] && t[.Focus_Ring] == d[.Focus_Ring] && t[.Caret] == d[.Caret], "...while the surfaces, the preview text, Lift and the separately-named caret and ring keep Dark's")
 		}
 
@@ -3121,7 +3121,7 @@ when NEWTPAD_TESTS {
 		// -- 2. app_close with a starved MRU -------------------------------------
 		//
 		// Any path that app_adds without activating has the shape restore had. The
-		// close must still find a live tab, by display neighbour, rightward first.
+		// close must still find a live tab, by display neighbor, rightward first.
 		fmt.println("-- app_close when the MRU does not describe the strip --")
 		{
 			a: App
@@ -3140,7 +3140,7 @@ when NEWTPAD_TESTS {
 			app_activate(&a, 1) // the MRU is [1]; slots 0 and 2 are live and absent
 			app_close(&a, 1)
 			li_chk(&bad, untitled_count(&a) == 0 && app_live_count(&a) == 2, fmt.tprintf("closing the only MRU tab with two others live opens no untitled tab (live %d, untitled %d)", app_live_count(&a), untitled_count(&a)))
-			li_chk(&bad, a.active == 2 && app_active(&a) == docs[2], fmt.tprintf("...and activates the right-hand neighbour (slot %d, want 2)", a.active))
+			li_chk(&bad, a.active == 2 && app_active(&a) == docs[2], fmt.tprintf("...and activates the right-hand neighbor (slot %d, want 2)", a.active))
 			li_chk(&bad, len(a.mru) > 0 && a.mru[0] == 2, "...through app_activate, so it is in the MRU now")
 			app_close(&a, 2)
 			li_chk(&bad, untitled_count(&a) == 0 && a.active == 0 && app_active(&a) == docs[0], fmt.tprintf("with nothing to the right, the left-hand one (slot %d, untitled %d)", a.active, untitled_count(&a)))
@@ -3174,7 +3174,7 @@ when NEWTPAD_TESTS {
 	// the bug survived 23 minutes of use before it crashed. The wheel is only run
 	// when the identity check passes -- running it on the stale pointer would be
 	// the use-after-free itself.
-	// The CALL SITES, which the behavioural half above cannot guard: it drives
+	// The CALL SITES, which the behavioral half above cannot guard: it drives
 	// frame_tab_strip directly, so main.odin could discard the result
 	// (`_ = frame_tab_strip(...)`, which @(require_results) accepts) or add a
 	// raw command_dispatch to the loop and every assertion above would still
@@ -3451,7 +3451,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, dlg("confirm_lossy_encoding", "a.txt") == "cancel", "confirm_lossy_encoding, nothing queued -> cancel")
 		_, oko := plat.file_open_dialog(nil)
 		_, oks := plat.file_save_dialog(nil)
-		li_chk(bad, !oko && !oks, "file_open_dialog / file_save_dialog, nothing queued -> cancelled")
+		li_chk(bad, !oko && !oks, "file_open_dialog / file_save_dialog, nothing queued -> canceled")
 		plat.message_error(nil, "Could not write all data")
 		evs = take()
 		li_chk(bad, has(evs, .Dialog, "confirm_discard", "default-cancel") && has(evs, .Dialog, "confirm_question", "default-no") && has(evs, .Dialog, "confirm_reopen", "default-no") && has(evs, .Dialog, "confirm_lossy_encoding", "default-cancel") && has(evs, .Dialog, "open_file", "default-cancel") && has(evs, .Dialog, "save_file", "default-cancel") && has(evs, .Dialog, "message_error", "default-ok"), "every dialog is in events.dialogs with answered default-<answer>")
@@ -3515,7 +3515,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, r2, "...case-folded, and anything inside it after GetFullPathNameW")
 		if short := plat.drive_short_path(real_roaming); short != "" && !strings.equal_fold(short, real_roaming) {
 			_, r3 := drive_session_dir_refused(fmt.tprintf("%s\\Newtpad", short), roots[:])
-			li_chk(bad, r3, fmt.tprintf("...and spelt with 8.3 short names (%s)", short))
+			li_chk(bad, r3, fmt.tprintf("...and spelled with 8.3 short names (%s)", short))
 		} else {
 			fmt.println("  (no 8.3 spelling of the roaming folder on this volume; short-name case not exercised)")
 		}
@@ -3817,7 +3817,7 @@ when NEWTPAD_TESTS {
 		//    before the latch is read into Drag_Latches.
 		fmt.println("-- main.odin settles the latch before the content gate --")
 		src_main := #load("main.odin", string)
-		// Generalised to frame_sel_settle when the filter view's latch arrived:
+		// Generalized to frame_sel_settle when the filter view's latch arrived:
 		// one settle for both selection drags, not a copy per latch.
 		call := "frame_sel_settle(window, doc)"
 		n := strings.count(src_main, call)
@@ -3972,7 +3972,7 @@ when NEWTPAD_TESTS {
 	// per block kind, in Preview and Split, dark and light, for Select All, a
 	// selection from the heading across a fenced block to the line after, and one
 	// inside a fence -- the selected blocks show Selection_Doc and the copy holds
-	// their text; with no selection none does (the control that keeps a colour
+	// their text; with no selection none does (the control that keeps a color
 	// coincidence from passing it).
 	@(private = "file")
 	md_sel_visible_part :: proc(bad: ^int) {
@@ -4087,7 +4087,7 @@ when NEWTPAD_TESTS {
 				// The control: no selection, no Selection_Doc pixels anywhere.
 				md_sel_clear(d)
 				buf := frame(&rc, &h)
-				// (Per block: a block may draw something near the selection colour of
+				// (Per block: a block may draw something near the selection color of
 				// its own -- the claim is that a selection ADDS it.)
 				ctl := make([]int, len(targets), context.temp_allocator)
 				for _, k in targets {ctl[k] = count_sel(buf, W, x0, x1, rows[k][:])}
@@ -6199,7 +6199,7 @@ when NEWTPAD_TESTS {
 	//
 	// Drive mode stubs every dialog (Cancel / No), the shell, the clipboard and
 	// the network, so even Save As, Exit and Check For Updates are safe to run;
-	// the document is modified so every closer asks and is cancelled. It is the
+	// the document is modified so every closer asks and is canceled. It is the
 	// mode's LAST part: drive mode cannot be turned off again.
 	@(private = "file")
 	fk_every_command_part :: proc(bad: ^int, t: ^plat.Text) {
@@ -6272,7 +6272,7 @@ when NEWTPAD_TESTS {
 			for update_running(&k.app.update) {time.sleep(time.Millisecond)}
 			ran += 1
 			// app_active, not d: Tab_New activates another tab but d stays open
-			// (a cancelled close leaves it alive).
+			// (a canceled close leaves it alive).
 			if !allowed(c) {
 				if d.cursor != cur || d.anchor != anc {
 					if moved == 0 {first_m = fmt.tprintf(" (first: %v moved %d/%d to %d/%d)", c, cur, anc, d.cursor, d.anchor)}
@@ -6622,7 +6622,7 @@ when NEWTPAD_TESTS {
 
 	// --- field wrap (fields.odin, HANDOFF §6dy) ----------------------------------
 	//
-	// The fixture is synthesised from invented names (spec §5): ordinary vendor
+	// The fixture is synthesized from invented names (spec §5): ordinary vendor
 	// lines with mixed levels, three lines over 8 KiB (a 32-byte angle-field unit
 	// repeated, so a fake 8 KiB-back "line start" lands on a '<' and WOULD split
 	// if the real-line-start predicate were missing), two lines whose function
@@ -7244,7 +7244,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, fwrow.cmd == .Toggle_Field_Wrap && fwrow.checked(&a, fwrow) && !wrow.checked(&a, wrow), "View > Field Wrap is checked and Word Wrap is not, while field wrap rides on word wrap")
 		lbl := menu_item_label(&a, fwrow)
 		if lbl == "" {lbl = command_table[.Toggle_Field_Wrap].title} // "" = the static title
-		li_chk(bad, lbl == "Wrap log lines at fields" && command_chord(.Toggle_Field_Wrap) == "Alt+Shift+Z", fmt.tprintf("...labelled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
+		li_chk(bad, lbl == "Wrap log lines at fields" && command_chord(.Toggle_Field_Wrap) == "Alt+Shift+Z", fmt.tprintf("...labeled %q, chord %q", lbl, command_chord(.Toggle_Field_Wrap)))
 		// Prose: the label says why nothing broke.
 		p := new(Document)
 		pc := make([]u8, 200)
@@ -7320,7 +7320,7 @@ when NEWTPAD_TESTS {
 				}
 			}
 			li_chk(&bad, hit_ok, fmt.tprintf("%s: filter_target_at on every field row is that row's line%s", label, why if !hit_ok else ""))
-			// Context rows keep the field LAYOUT but no field colour (C1); a Gap is one row.
+			// Context rows keep the field LAYOUT but no field color (C1); a Gap is one row.
 			if pass == 1 {
 				nctx, ctx_split, ctx_plain, gaps_ok := 0, 0, true, true
 				for r, k in rows {
@@ -7356,7 +7356,7 @@ when NEWTPAD_TESTS {
 		mode_done("fieldfiltertest", bad)
 	}
 
-	// --- fieldcolourtest: field roles in the lexer slot (spec §3) ------------------
+	// --- fieldcolortest: field roles in the lexer slot (spec §3) ------------------
 
 	@(private = "file")
 	fc_role_colour :: proc(name: string) -> [4]f32 {
@@ -7384,9 +7384,9 @@ when NEWTPAD_TESTS {
 	field_colour_test_run :: proc() {
 		bad := 0
 		h: Headless_Gpu
-		if !headless_gpu_init(&h, 1400, 900, "fieldcolourtest") {
+		if !headless_gpu_init(&h, 1400, 900, "fieldcolortest") {
 			li_chk(&bad, false, "an offscreen device came up")
-			mode_done("fieldcolourtest", bad)
+			mode_done("fieldcolortest", bad)
 			return
 		}
 		defer headless_gpu_destroy(&h)
@@ -7395,8 +7395,8 @@ when NEWTPAD_TESTS {
 		old_theme := g_theme
 		g_theme = theme_dark()
 		defer g_theme = old_theme
-		// Every role this test tells apart must be a distinct, visible colour, or a
-		// colour comparison proves nothing.
+		// Every role this test tells apart must be a distinct, visible color, or a
+		// color comparison proves nothing.
 		{
 			names := [?]string{"Text_Muted", "Syn_Number", "Danger", "Syn_Keyword"}
 			apart := g_theme[.Accent].a > 0
@@ -7405,7 +7405,7 @@ when NEWTPAD_TESTS {
 				if ca.a == 0 || ca == g_theme[.Accent] {apart = false}
 				for b in names[i + 1:] {if ca == fc_role_colour(b) {apart = false}}
 			}
-			li_chk(&bad, apart, "fixture: the theme's field colours are visible and distinct")
+			li_chk(&bad, apart, "fixture: the theme's field colors are visible and distinct")
 		}
 		langs_load_all(nil)
 		rules_install(rules_parse("pid= = Syn_Keyword\nTASK_BROKER = Accent\n"))
@@ -7441,10 +7441,10 @@ when NEWTPAD_TESTS {
 		inside := 0
 		for s in r0.hl {if s.start > ids_lo && s.start < ids_lo + ids_len {inside += 1}}
 		li_chk(&bad, soki && si.color == fc_role_colour("Syn_Number") && inside == 0, fmt.tprintf("the ids field is one Syn_Number span, no lexer span inside it (%d inside)", inside))
-		// The level row: `<error>` in [levels]' error colour.
+		// The level row: `<error>` in [levels]' error color.
 		rl, okl := row_of(rows, ls + brk[3])
 		sl, sokl := fc_span_at(rl.hl, 0, len("<error>"))
-		li_chk(&bad, okl && sokl && sl.color == fc_role_colour("Danger"), fmt.tprintf("<error> takes [levels]' Danger colour (%v)", rl.hl))
+		li_chk(&bad, okl && sokl && sl.color == fc_role_colour("Danger"), fmt.tprintf("<error> takes [levels]' Danger color (%v)", rl.hl))
 		// The message row keeps the document's lexer: exactly lex_log's spans.
 		msg := ls + brk[len(brk) - 1]
 		rm, okm := row_of(rows, msg)
@@ -7456,16 +7456,16 @@ when NEWTPAD_TESTS {
 			same := okm && len(rm.hl) == want_n && want_n > 0
 			if same {for k in 0 ..< want_n {if rm.hl[k] != buf[k] {same = false}}}
 			li_chk(&bad, same, fmt.tprintf("the message row's spans are lex_log's own (%d drawn, %d lexed)", len(rm.hl), want_n))
-			// rules.txt colours inside the message...
+			// rules.txt colors inside the message...
 			rbuf: [RULES_MAX_ROW_SPANS]plat.Text_Span
 			rn := rules_row_spans(bytes, rbuf[:])
 			merged := make([]plat.Text_Span, len(rm.hl) + rn, context.temp_allocator)
 			mn := highlight_merge_row(nil, rm.hl, rbuf[:rn], merged)
 			pid := strings.index(string(bytes), "pid=")
 			_, has_pid := fc_span_at(merged[:mn], pid, 4)
-			li_chk(&bad, has_pid, "a rules.txt rule (pid=) colours inside the message")
+			li_chk(&bad, has_pid, "a rules.txt rule (pid=) colors inside the message")
 		}
-		{ // ...and loses to a coloured field whole: <TASK_BROKER> is Syn_Keyword.
+		{ // ...and loses to a colored field whole: <TASK_BROKER> is Syn_Keyword.
 			rmod, okmod := row_of(rows, ls + brk[2])
 			bytes := transmute([]u8)fx.content[rmod.start:rmod.vis_end]
 			rbuf: [RULES_MAX_ROW_SPANS]plat.Text_Span
@@ -7475,7 +7475,7 @@ when NEWTPAD_TESTS {
 			accent := false
 			for s in merged[:mn] {if s.color == g_theme[.Accent] {accent = true}}
 			sm, sokm := fc_span_at(merged[:mn], 0, len("<TASK_BROKER>"))
-			li_chk(&bad, okmod && rn > 0 && !accent && sokm && sm.color == fc_role_colour("Syn_Keyword"), fmt.tprintf("a rule matching inside the coloured <TASK_BROKER> field is dropped whole (rules %d, accent %v)", rn, accent))
+			li_chk(&bad, okmod && rn > 0 && !accent && sokm && sm.color == fc_role_colour("Syn_Keyword"), fmt.tprintf("a rule matching inside the colored <TASK_BROKER> field is dropped whole (rules %d, accent %v)", rn, accent))
 		}
 		{ // Field wrap off: every row's spans are exactly the lexer's, as before.
 			doc.field_wrap = false
@@ -7498,7 +7498,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, !sok, "...and the stamp is not one muted field span")
 			doc.field_wrap = true
 		}
-		mode_done("fieldcolourtest", bad)
+		mode_done("fieldcolortest", bad)
 	}
 
 	// fs_frame with the measure set in CELLS, so a boundary width is exact.
@@ -8297,11 +8297,11 @@ when NEWTPAD_TESTS {
 	// reference drawn on a bare canvas from the trace alone: every Context row is
 	// its bytes in Text_Muted and nothing else (no lexer, no rules), every Gap is
 	// its label in Text_Muted at the text column's left edge whatever the pan.
-	// Match rows are not compared (they keep the lexer's colours).
+	// Match rows are not compared (they keep the lexer's colors).
 	@(private = "file")
 	fctx_draw_part :: proc(bad: ^int, h: ^Headless_Gpu, content: string, doc: ^Document) {
-		fmt.println("-- X5: context rows muted, gaps labelled, from the pixels --")
-		// The mode never ran main's theme setup: without this every colour is
+		fmt.println("-- X5: context rows muted, gaps labeled, from the pixels --")
+		// The mode never ran main's theme setup: without this every color is
 		// zero and black ink on a black canvas agrees with anything.
 		old_theme := g_theme
 		g_theme = theme_dark()
@@ -8334,7 +8334,7 @@ when NEWTPAD_TESTS {
 					plat.text_draw(&h.gfx, &h.text, content[tr.start:e], tr.x0, y, fr.px, muted, .Doc)
 				case .Gap:
 					// The quiet style (Hearth batch 6): the label in the 12 px chrome
-					// face centred on the row -- unpanned. (Its Bg_Sunk band is the
+					// face centered on the row -- unpanned. (Its Bg_Sunk band is the
 					// selection pass's, filter_gap_rects, which doc_draw alone does
 					// not paint; findcardtest checks it in a real frame.)
 					ngap += 1
@@ -8401,7 +8401,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// X4: the toggle -- the chord, the banner, and the anchor (spec test 5): the
-	// row that was clicked stays on the same screen row while its neighbours
+	// row that was clicked stays on the same screen row while its neighbors
 	// open around it, both ways, with wrap off and on.
 	@(private = "file")
 	fctx_toggle_part :: proc(bad: ^int, h: ^Headless_Gpu, content: string) {
@@ -8425,7 +8425,7 @@ when NEWTPAD_TESTS {
 			at := fr.trace.rows[10].start if len(fr.trace.rows) > 10 else -1
 			li_chk(bad, doc.find.show_context && at == r.line_start && filter_sel_live(&doc), fmt.tprintf("%s: Show Context keeps the caret's row on screen row 10 (drawn there: %d, want %d)", label, at, r.line_start))
 			above, _ := filter_row_at(&doc, fr.trace.rows[9].ri)
-			li_chk(bad, above.kind == .Context && above.line_no == r.line_no - 1, fmt.tprintf("%s: ...with its neighbours opened around it (row 9 is %v line %d)", label, above.kind, above.line_no))
+			li_chk(bad, above.kind == .Context && above.line_no == r.line_no - 1, fmt.tprintf("%s: ...with its neighbors opened around it (row 9 is %v line %d)", label, above.kind, above.line_no))
 			banner := filter_banner_text(&doc)
 			li_chk(bad, strings.contains(banner, "· context ±3"), fmt.tprintf("%s: the banner says so (%q)", label, banner))
 			// The context menu's anchor: a different row than the caret's.
@@ -10941,7 +10941,7 @@ when NEWTPAD_TESTS {
 			}
 			tf_chk(&bad, same, "...and no other cell's rectangle changed between the two")
 
-			// §13 gives a colour of its own to the selection count and Saved only.
+			// §13 gives a color of its own to the selection count and Saved only.
 			tf_chk(&bad, fi >= 0 && L1.cells[fi].role == .Text_Muted, "the cell is drawn in the ordinary cells' role")
 
 			// A click on it is "stop following": one page up, which unpins, and
@@ -11278,7 +11278,7 @@ when NEWTPAD_TESTS {
 			// ...and going back to the first one DOES extend, because its trimmed
 			// selection is still on screen. Stated as an assertion rather than left
 			// implicit: it is the one visible consequence of deriving the state
-			// instead of storing it, and it is the behaviour the screen supports.
+			// instead of storing it, and it is the behavior the screen supports.
 			doc_select_all(&a)
 			_, hia := doc_sel_range(&a)
 			li_chk(bad, hia == a.pt.length, fmt.tprintf("...while the document still SHOWING a trim extends on its next press (%d, want %d)", hia, a.pt.length))
@@ -11322,7 +11322,7 @@ when NEWTPAD_TESTS {
 		}
 		{
 			// A blank tail that does NOT fit. The whole buffer, which is today's
-			// behaviour -- never a selection stopping at some arbitrary offset in
+			// behavior -- never a selection stopping at some arbitrary offset in
 			// the middle of the tail, which is what a bounded scan that cannot tell
 			// it was truncated would produce.
 			d := sa_tail("abc\n", '\n', 16 * 1024 * 1024)
@@ -11400,7 +11400,7 @@ when NEWTPAD_TESTS {
 			// and they do, but doc_sort_lines IS selection-scoped, so what Ctrl+A
 			// hands it changed and the result changed with it. Re-confirmed here
 			// rather than trusted: the trim is what stops the blank rows floating
-			// to the top of a sorted file, which is the behaviour a user would
+			// to the top of a sorted file, which is the behavior a user would
 			// otherwise report as a second bug.
 			d := sa_doc("b\na\n\n\n")
 			defer doc_close(&d)
@@ -11584,7 +11584,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// Every byte offset inside the SAME paragraph must resolve to the SAME
-	// (start, end, capped), and the run must not have swallowed a neighbour.
+	// (start, end, capped), and the run must not have swallowed a neighbor.
 	//
 	// This does NOT catch any of the three entry-dependence traps named above
 	// md_para_bounds (confirmed by running each trap's own sabotage against this
@@ -11594,7 +11594,7 @@ when NEWTPAD_TESTS {
 	//   - a broken or absent backward scan: disabling it here produced 2 real
 	//     FAILs (lines 5 and 6 disagreeing with line 4, since only line 4's own
 	//     entry happens to already sit at the run's true start);
-	//   - bounds that swallow a neighbour paragraph: disabling both directions'
+	//   - bounds that swallow a neighbor paragraph: disabling both directions'
 	//     `md_is_para_line` terminator checks produced 2 real FAILs, on the
 	//     "run starts at b1" / "run ends at b3's newline" checks below (the
 	//     whole three-paragraph fixture collapsed into one run).
@@ -11619,7 +11619,7 @@ when NEWTPAD_TESTS {
 				fmt.tprintf("entering at line %d gives (%d,%d,%v); line 4 gave (%d,%d,%v)", li, s, e, c, want_start, want_end, want_capped),
 			)
 		}
-		// And it must not have swallowed a neighbour.
+		// And it must not have swallowed a neighbor.
 		li_chk(bad, want_start == starts[4], fmt.tprintf("the run starts at b1 (%d, want %d)", want_start, starts[4]))
 		li_chk(bad, want_end == starts[7] - 1, fmt.tprintf("the run ends at b3's newline (%d, want %d)", want_end, starts[7] - 1))
 	}
@@ -11773,7 +11773,7 @@ when NEWTPAD_TESTS {
 		own_line_end := starts[21] - 1 // line 20's own newline, with no forward join at all
 		// Round-2 review, Minor 5: the budget's whole job here is to sit strictly
 		// between one line's length and the run's true span -- above the line so
-		// there's room left to absorb a neighbour at all, below the span so the run
+		// there's room left to absorb a neighbor at all, below the span so the run
 		// stays capped and the trap's regime is actually exercised. Pin the band
 		// directly instead of trusting "500" and "~45-byte lines" to stay related.
 		own_line_len := own_line_end - starts[20]
@@ -11798,11 +11798,11 @@ when NEWTPAD_TESTS {
 	// `capped = trunc_back || trunc_fwd || (end - start) > md_para_budget ||
 	// total_lines > md_para_max_lines` -- has two terms neither per-direction
 	// guard can set on its own: the redundant byte-window check and its
-	// line-count analogue. Deleting BOTH still left mdjointest at 0 failures,
+	// line-count analog. Deleting BOTH still left mdjointest at 0 failures,
 	// because every existing case either stays comfortably under budget or
 	// enters from a spot where one guard trips on its own. This case and
 	// pj_case_line_cap_entry_independent below are what actually needs them --
-	// direct paragraph analogues of mdtabletest's K < B <= 2K band
+	// direct paragraph analogs of mdtabletest's K < B <= 2K band
 	// (test_modes.odin, "entry-independent oversize") and its row-cap
 	// entry-independence case.
 	//
@@ -11811,7 +11811,7 @@ when NEWTPAD_TESTS {
 	// lines at 44 bytes = 1750 total bytes, minus 1 for end-start excluding the
 	// position past the final newline). With md_para_budget = 1000 (K < span <=
 	// 2K), entering at byte 0 trips the forward guard (`r - p > md_para_budget`)
-	// once it has ABSORBED more than K bytes of neighbour lines -- not
+	// once it has ABSORBED more than K bytes of neighbor lines -- not
 	// "immediately": `r - p` measures bytes absorbed so far, not span remaining,
 	// and with lines ~43-44 bytes each that takes roughly 23 lines, not 0.
 	// Entering mid-block leaves BOTH directions individually under 1000 bytes
@@ -11858,14 +11858,14 @@ when NEWTPAD_TESTS {
 		)
 	}
 
-	// Round-1 review, Important 2: the line-count analogue of the case above.
+	// Round-1 review, Important 2: the line-count analog of the case above.
 	// R = 40 (the fixture's total line count); md_para_max_lines set between
 	// R/2 and R so that entering at line 0 trips the forward direction's OWN
 	// line count on its own (it must absorb all 39 remaining lines, past the
 	// cap), while entering mid-block lets BOTH directions finish under the cap
 	// individually (~20 lines each way) -- exactly the band where only the
 	// redundant `total_lines > md_para_max_lines` check catches it. Direct
-	// analogue of mdtabletest's row-cap entry-independence case.
+	// analog of mdtabletest's row-cap entry-independence case.
 	@(private = "file")
 	pj_case_line_cap_entry_independent :: proc(bad: ^int) {
 		fmt.println("-- capped is entry-independent in the R/2 < lines <= R line-cap band --")
@@ -11999,7 +11999,7 @@ when NEWTPAD_TESTS {
 		)
 	}
 
-	// Round-2 review, Important 2 (S11): the forward direction's analogue of the
+	// Round-2 review, Important 2 (S11): the forward direction's analog of the
 	// case above, `fwd_lines > md_para_max_lines`. Entering at line 0 with
 	// md_para_max_lines=5, the guard fires once fwd_lines exceeds 5 -- after
 	// absorbing lines 1..6 (six lines, fwd_lines=6) -- so `end` stops at line 6's
@@ -12032,7 +12032,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// Round-2 review, Important 2 (S13): `if ne_capped {trunc_fwd = true}` is the
-	// only thing that reports "a neighbour line I absorbed was itself
+	// only thing that reports "a neighbor line I absorbed was itself
 	// RENDER_LINE_CAP-truncated" -- distinct from pj_case_entry_capped_forces_
 	// capped above, which tests the seed's `entry_capped` term on the ENTRY's own
 	// line and never reaches this line at all (its fixture has nothing before or
@@ -12046,7 +12046,7 @@ when NEWTPAD_TESTS {
 	// when the forward scan absorbs the oversized second line.
 	@(private = "file")
 	pj_case_neighbor_capped_forces_capped :: proc(bad: ^int) {
-		fmt.println("-- an absorbed neighbour line over RENDER_LINE_CAP forces capped too --")
+		fmt.println("-- an absorbed neighbor line over RENDER_LINE_CAP forces capped too --")
 		filler, _ := strings.repeat("x", RENDER_LINE_CAP + 50, context.temp_allocator)
 		src := fmt.tprintf("p0\n%s\n", filler)
 		d := pj_doc(src)
@@ -12257,7 +12257,7 @@ when NEWTPAD_TESTS {
 	//
 	// This is the only part of the design where a block's extent depends on its
 	// PREDECESSOR, so entry independence is not a nicety here -- md_para_run
-	// memoises by byte window and answers for line starts it has never been asked
+	// memoizes by byte window and answers for line starts it has never been asked
 	// about, on the premise that every line start inside one run gives one answer.
 	// The two entries are structurally different code paths (the owner's line skips
 	// the backward scan and seeds the forward one; a continuation line runs the
@@ -12917,7 +12917,7 @@ when NEWTPAD_TESTS {
 	//
 	//   PROBE B: "s0\n" + 24576 'x' + "\n", entered at p=true_start+RENDER_LINE_CAP
 	//   (true_start=3, p=8195) -- mid-way through the SAME oversized line's second
-	//   segment, not a neighbour line. This is exactly the "second and later
+	//   segment, not a neighbor line. This is exactly the "second and later
 	//   segments" entry shape md_para_bounds' own doc comment says markdown_draw
 	//   produces. Here the backward search finds a REAL newline (the one ending
 	//   "s0\n") within RENDER_LINE_CAP of p-1, genuinely, not via the floor==0
@@ -12970,7 +12970,7 @@ when NEWTPAD_TESTS {
 	// asked about -- and a stale window (surviving an edit) or a poisoned one (a
 	// verdict stored from an entry that was not a line start) both hand back a
 	// plausible triple rather than crashing. Every row compares the memo against
-	// the unmemoised producer on the same byte, so a divergence is visible rather
+	// the unmemoized producer on the same byte, so a divergence is visible rather
 	// than merely fast.
 	@(private = "file")
 	pj_case_memo_matches_producer :: proc(bad: ^int) {
@@ -13097,7 +13097,7 @@ when NEWTPAD_TESTS {
 	//
 	// The loop bound is `p <= d.pt.length`, which is md_walk's, so a fixture ending
 	// in a newline yields a trailing `.Blank` for the empty last line. That is not
-	// an artefact of this helper -- md_walk produces it too -- so the expectations
+	// an artifact of this helper -- md_walk produces it too -- so the expectations
 	// below carry it rather than trimming it away.
 	//
 	// It exists so the setext cases can assert on WHAT IS LEFT OVER, which is the
@@ -13666,9 +13666,9 @@ when NEWTPAD_TESTS {
 		fmt.println("-- the preview reads NO chrome role (UI spec 1.4, Hearth batch 1) --")
 		{
 			// The proof of 1.4 that does not depend on before/after pixels: render a
-			// document carrying every construct the preview colours, then render it
+			// document carrying every construct the preview colors, then render it
 			// again with every role the preview must NOT read set to a garbage
-			// colour -- the chrome's text, accent, wash, borders, surfaces, states.
+			// color -- the chrome's text, accent, wash, borders, surfaces, states.
 			// Only the page (Bg_Base), the selection (Selection_Doc), Link and the
 			// preview's own Md_* / Syn_* roles keep their values. A single byte of
 			// difference is a preview read of a chrome role; the twins exist so D can
@@ -13701,7 +13701,7 @@ when NEWTPAD_TESTS {
 				n := 0
 				for r in Color_Role {
 					if keep(r) || scr[r].a == 0 {continue}
-					// A distinct loud colour per role, so two roles cannot swap
+					// A distinct loud color per role, so two roles cannot swap
 					// unnoticed.
 					k := f32(int(r) % 7) / 7
 					scr[r] = {1 - k, k, 0.5 + k * 0.5, 1}
@@ -14308,7 +14308,7 @@ when NEWTPAD_TESTS {
 				return a
 			}
 			t: plat.Text
-			// Where the first task's box is, through the real resolver at its centre.
+			// Where the first task's box is, through the real resolver at its center.
 			box_of :: proc(h: ^Headless_Gpu, d: ^Document, k: int) -> (cx, cy: f32, ok: bool) {
 				x0, x1, ytop, ybot, pok := md_pane_box(d, W, H, 0.5)
 				if !pok {return}
@@ -14735,7 +14735,7 @@ when NEWTPAD_TESTS {
 		}
 		fmt.println("-- tables: Obsidian's proportional grid, one geometry for text and rules --")
 		{
-			src := "| Left | Centre | Right |\n|:-----|:------:|------:|\n| a | b | c |\n| longer cell | mid | 1 |\n"
+			src := "| Left | Center | Right |\n|:-----|:------:|------:|\n| a | b | c |\n| longer cell | mid | 1 |\n"
 			d := cdoc(src)
 			defer doc_close(&d)
 			x0, x1, ytop, ybot, _ := md_pane_box(&d, W, H, 0.5)
@@ -14841,7 +14841,7 @@ when NEWTPAD_TESTS {
 	// of the same expression passes with the bug present, and the five sabotages this
 	// mode was written against (drop every key past the first; walk the keys in
 	// reverse precedence; take a column's type from doc.table_align; drop the
-	// empty-last rule on the secondary keys; materialise the key strings inside the
+	// empty-last rule on the secondary keys; materialize the key strings inside the
 	// row loop instead of after the key arena stops growing) all produce a *plausible*
 	// order. A literal is the only thing that can tell a plausible order from the
 	// right one.
@@ -15110,7 +15110,7 @@ when NEWTPAD_TESTS {
 		if !ok2 {li_chk(bad, false, "fixture opens");return}
 		defer ce_close(d2)
 		ce_edit(bad, d2, 0, 0, "plain", "bare", "bare", "an unquoted field is not quoted by the edit")
-		ce_edit(bad, d2, 0, 1, `"q"`, "r", `"r"`, "...while its quoted neighbour keeps its quotes")
+		ce_edit(bad, d2, 0, 1, `"q"`, "r", `"r"`, "...while its quoted neighbor keeps its quotes")
 	}
 
 	// T-13: a line longer than RENDER_LINE_CAP refuses on every row it is cut into;
@@ -15449,7 +15449,7 @@ when NEWTPAD_TESTS {
 			ce_untouched(bad, d, 3, 0, "x", "1: and `x,y` still opens")
 		}
 		// 2-4 each start from a FRESH document, so a stale cache in one cannot be
-		// cancelled out by a stale cache in the next. The fixture has no record until
+		// canceled out by a stale cache in the next. The fixture has no record until
 		// a `"` is typed before `v` (the text view writes through doc_replace_range,
 		// which is the Ctrl+T out, type, Ctrl+T back route); with it, every row below
 		// row 0 continues an open quote. Each scenario caches the carry at row 2 and
@@ -15722,7 +15722,7 @@ when NEWTPAD_TESTS {
 
 	// THE FILE CHANGES ON DISK WITH A CELL OPEN (review round 2, blocker). Through
 	// doc_take_disk_change -- the frame loop's own sequence -- with a real change to
-	// the real file. Typed text used to be CANCELLED here on an unmodified tab, so an
+	// the real file. Typed text used to be CANCELED here on an unmodified tab, so an
 	// append threw it away with no notice and nothing to undo.
 	@(private = "file")
 	ce_case_disk_change :: proc(bad: ^int, t: ^plat.Text) {
@@ -16217,7 +16217,7 @@ when NEWTPAD_TESTS {
 				"mixed content is verbatim, as it already was in XML",
 			)
 			// And the same input through xml_format must still lay out -- proof the
-			// new predicate is gated on `html` and did not change XML's behaviour.
+			// new predicate is gated on `html` and did not change XML's behavior.
 			xsrc := `<div><span>a</span><span>b</span></div>`
 			xo, _, _ := base.xml_format(transmute([]u8)xsrc, 2, context.temp_allocator)
 			xml_still_lays_out := xo != nil && strings.contains(string(xo), "\n  <span>")
@@ -16270,7 +16270,7 @@ when NEWTPAD_TESTS {
 			before := body(d)
 			command_dispatch(.Format_Document, {}, &a, nil, &t, 10)
 			chk(&bad, body(d) == before, "prose is left alone entirely")
-			chk(&bad, strings.contains(a.notice, "Nothing to format"), fmt.tprintf("...and says it did not recognise it (%q)", a.notice))
+			chk(&bad, strings.contains(a.notice, "Nothing to format"), fmt.tprintf("...and says it did not recognize it (%q)", a.notice))
 		}
 
 		fmt.println("-- who is offered the command, and the keybind --")
@@ -16314,7 +16314,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad surfacetest` -- UI spec §8, the editor surface --------------
 	//
-	// One argument, exits non-zero, in HANDOFF §7's list. The §8 behaviours that
+	// One argument, exits non-zero, in HANDOFF §7's list. The §8 behaviors that
 	// are pure enough to assert without a window: the caret's blink phase and the
 	// current line's tint rect.
 	@(private = "file")
@@ -16328,13 +16328,13 @@ when NEWTPAD_TESTS {
 		// -- the caret blink (UI spec §8: 500ms, solid while typing) -------------
 		//
 		// Pure arithmetic over "milliseconds since the last input", so the whole
-		// behaviour is testable without a clock, a window or a frame.
+		// behavior is testable without a clock, a window or a frame.
 		//
 		// THE WAIT IS TESTED ALONGSIDE THE PHASE, and that pairing is the point: the
 		// frame loop blocks on the message queue and only wakes for this, so a phase
 		// that changes at a time the loop never wakes for is a caret that blinks
 		// only when something else happens to nudge the app. They are two halves of
-		// one behaviour and neither is meaningful alone.
+		// one behavior and neither is meaningful alone.
 		fmt.println("-- the caret blink --")
 		B :: CARET_BLINK_MS
 		chk(&bad, caret_blink_visible(0, true), "at the instant of a keystroke the caret is solid")
@@ -16418,7 +16418,7 @@ when NEWTPAD_TESTS {
 		// THE TARGET IS THE POINT. Every row and every command resolves the tab
 		// through app.menu.target (by gen), never through the active document, because a
 		// right-click deliberately does not activate the tab it opens on -- so a
-		// menu that read the active document would explain, grey out and act on the
+		// menu that read the active document would explain, gray out and act on the
 		// wrong file whenever the two differ. The fixture below makes them differ
 		// on purpose: the ACTIVE tab is saved and the TARGET is untitled.
 		fmt.println("-- the tab context menu --")
@@ -16441,9 +16441,9 @@ when NEWTPAD_TESTS {
 			// BOTH activated, then the saved one left in front -- so the fixture
 			// matches a strip the user built by opening tabs. This comment used to
 			// say a fixture with only one tab ever activated "grows a third tab on
-			// the first close -- an artefact of the fixture", and that "every real
+			// the first close -- an artifact of the fixture", and that "every real
 			// tab has been activated by the path that opened it". The second half was
-			// false: session restore activated only one tab, and the "artefact" was
+			// false: session restore activated only one tab, and the "artifact" was
 			// known bug #3, the untitled tab that respawned on every close (audit
 			// 2026-12-09, 08-01). app_close now falls back to a live slot whatever
 			// the MRU holds, and restore seeds the MRU; `mruclosetest` pins both.
@@ -16474,9 +16474,9 @@ when NEWTPAD_TESTS {
 			for it in tab_menu_items {if it.cmd == .Tab_Reveal {reveal = it}}
 			copyp := Menu_Item{cmd = .Tab_Copy_Path}
 			for it in tab_menu_items {if it.cmd == .Tab_Copy_Path {copyp = it}}
-			chk(&bad, reveal.enabled != nil && !reveal.enabled(&a), "Reveal is greyed for an untitled TARGET, though the active tab is saved")
+			chk(&bad, reveal.enabled != nil && !reveal.enabled(&a), "Reveal is grayed for an untitled TARGET, though the active tab is saved")
 			chk(&bad, item_disabled_reason(&a, reveal) == "unsaved file", fmt.tprintf("...and says why (%q)", item_disabled_reason(&a, reveal)))
-			chk(&bad, copyp.enabled != nil && !copyp.enabled(&a), "Copy Full Path is greyed for the same reason")
+			chk(&bad, copyp.enabled != nil && !copyp.enabled(&a), "Copy Full Path is grayed for the same reason")
 
 			// ...and live when the target IS saved.
 			menu_open_tab_ctx(&a, 10, s_saved)
@@ -16560,7 +16560,7 @@ when NEWTPAD_TESTS {
 	// chain (menu_key), the placement and flip, ☰'s root, and THE SEAM: for every
 	// menu and every submenu, at 100/125/150/200 % and at the smallest window, the
 	// rows the draw painted (Menu_Draw_Trace) are the rows menu_chain laid out, each
-	// row hit-tests to itself at its centre, and every panel stays in the window.
+	// row hit-tests to itself at its center, and every panel stays in the window.
 	@(private = "file")
 	submenu_test_run :: proc() {
 		bad := 0
@@ -16841,7 +16841,7 @@ when NEWTPAD_TESTS {
 									it := L.items[rr.i]
 									want_row := rr.i if menu_row_kind(it) == .Item else -1
 									cx := L.P.view.x + L.P.view.w * 0.5
-									// A deeper panel may lie over this row's centre: ask
+									// A deeper panel may lie over this row's center: ask
 									// the chain, and accept the deeper panel's answer.
 									lv, got := menu_chain_at(&C, cx, rr.y + rr.h * 0.5)
 									if lv == k && got != want_row {fail(&fails, fmt.tprintf("%s: panel %d row %d hit-tests as %d", here, k, rr.i, got))}
@@ -16864,9 +16864,9 @@ when NEWTPAD_TESTS {
 	// --- `newtpad ctxmenuseamtest` -- one menu_layout, drawn == clickable ----------
 	//
 	// Spec §7 test 1. Every surface's row list, at three window sizes, four scales
-	// and anchors at the corners, the window edges +-1px and the centre:
+	// and anchors at the corners, the window edges +-1px and the center:
 	//   - the rows the DRAW painted (Menu_Draw_Trace) are menu_layout's rows;
-	//   - each row hit-tests to itself at its centre and not 1px outside it, and
+	//   - each row hit-tests to itself at its center and not 1px outside it, and
 	//     the scrollbar's lane picks nothing;
 	//   - the box stays in the window, a context menu FLIPS LEFT at the right
 	//     edge with its right side on the anchor, and a list that fits is drawn
@@ -16984,7 +16984,7 @@ when NEWTPAD_TESTS {
 						for rr in L.rows {
 							want := rr.i if items[rr.i].cmd != .None else -1
 							if got := menu_item_at(&h.text, a, cx, rr.y + rr.h * 0.5, W, H); got != want {
-								fail(&ok, &fails, fmt.tprintf("%s: row %d's centre hit-tests to %d", here, rr.i, got))
+								fail(&ok, &fails, fmt.tprintf("%s: row %d's center hit-tests to %d", here, rr.i, got))
 							}
 							if want >= 0 {
 								if got := menu_item_at(&h.text, a, cx, rr.y - 1, W, H); got == want {
@@ -17426,8 +17426,8 @@ when NEWTPAD_TESTS {
 		frame_context_press(&s.a, &h.gfx, &h.text, win, s.d, s.px, s.char_w, s.drawn, s.trows)
 	}
 
-	// Find `cmd`'s row in the open menu, check it is live (or greyed), and -- when
-	// live -- click its centre through menu_hit_test and run it through
+	// Find `cmd`'s row in the open menu, check it is live (or grayed), and -- when
+	// live -- click its center through menu_hit_test and run it through
 	// frame_menu_command, the main loop's two calls. false when it did not run.
 	@(private = "file")
 	cm_surf_pick :: proc(bad: ^int, s: ^Cm_Surf, h: ^Headless_Gpu, name: string, cmd: Command_Id, enabled: bool, W, H: f32) -> bool {
@@ -17439,7 +17439,7 @@ when NEWTPAD_TESTS {
 		k := -1
 		for rr in L.rows {if items[rr.i].cmd == cmd {k = rr.i;win.mouse_y = i32(rr.y + rr.h * 0.5)}}
 		if k < 0 {li_chk(bad, false, fmt.tprintf("%s: the menu shows a %v row", name, cmd));return false}
-		li_chk(bad, item_enabled(a, items[k]) == enabled, fmt.tprintf("%s: the %v row is %s", name, cmd, "live" if enabled else "greyed"))
+		li_chk(bad, item_enabled(a, items[k]) == enabled, fmt.tprintf("%s: the %v row is %s", name, cmd, "live" if enabled else "grayed"))
 		if !enabled || !item_enabled(a, items[k]) {return false}
 		win.mouse_x = i32(L.x0 + (L.w - L.lane) * 0.5)
 		win.mouse_pressed = true
@@ -17447,10 +17447,10 @@ when NEWTPAD_TESTS {
 		if cmd == .Menu_Sub {
 			// A submenu row picks nothing: the click opens its submenu (main.odin
 			// runs a pick only when it names a command).
-			li_chk(bad, consumed && mit.cmd == .None && a.menu.depth > 0, fmt.tprintf("%s: the click at the row's centre opens its submenu (depth %d)", name, a.menu.depth))
+			li_chk(bad, consumed && mit.cmd == .None && a.menu.depth > 0, fmt.tprintf("%s: the click at the row's center opens its submenu (depth %d)", name, a.menu.depth))
 			return consumed && a.menu.depth > 0
 		}
-		li_chk(bad, consumed && mit.cmd == cmd, fmt.tprintf("%s: the click at the row's centre picks %v (%v)", name, cmd, mit.cmd))
+		li_chk(bad, consumed && mit.cmd == cmd, fmt.tprintf("%s: the click at the row's center picks %v (%v)", name, cmd, mit.cmd))
 		s.d = frame_menu_command(mit, a, win, &h.text, s.drawn)
 		return true
 	}
@@ -17488,7 +17488,7 @@ when NEWTPAD_TESTS {
 		}
 		cases := [?]Fc {
 			{"filter: Copy inside the filter selection", .Copy, {0, 2}, 1, 3, true},
-			{"filter: Copy greys outside it", .Copy, {-1, -1}, 2, 3, false},
+			{"filter: Copy grays outside it", .Copy, {-1, -1}, 2, 3, false},
 			{"filter: Select All", .Select_All, {-1, -1}, 1, 3, true},
 			{"filter: Go to Line in Document at the press", .Filter_Jump, {-1, -1}, 2, 4, true},
 			{"filter: Toggle Bookmark marks the pressed row inside a kept selection", .Bookmark_Toggle, {0, 2}, 1, 3, true},
@@ -17769,11 +17769,11 @@ when NEWTPAD_TESTS {
 					u := cm_shell_urls()
 					li_chk(bad, u == "https://example.com/ctx-preview;", fmt.tprintf("preview: Open Link opens the pressed link (%q)", u))
 				}
-				// The preview's other rows: Copy greys on a bare press, Select All
+				// The preview's other rows: Copy grays on a bare press, Select All
 				// selects the preview, the view toggle leaves it.
 				cm_surf_press(&s, h, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
 				cov.preview_link[.Copy] = true
-				_ = cm_surf_pick(bad, &s, h, "preview: Copy greys on a bare press", .Copy, false, W, H)
+				_ = cm_surf_pick(bad, &s, h, "preview: Copy grays on a bare press", .Copy, false, W, H)
 				menu_close(&s.a)
 				cm_surf_press(&s, h, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
 				if cm_surf_pick(bad, &s, h, "preview: Select All", .Select_All, true, W, H) {
@@ -17811,7 +17811,7 @@ when NEWTPAD_TESTS {
 	//
 	// Spec §7 test 3, for the surfaces built so far (the editor and the gutter).
 	// Each case presses the right button through frame_context_press at a point,
-	// clicks the row at the centre of its menu_layout rect through menu_hit_test,
+	// clicks the row at the center of its menu_layout rect through menu_hit_test,
 	// and runs it through frame_menu_command -- the main loop's own three calls.
 	// Before the click the live caret is moved somewhere else, so a row that read
 	// the caret instead of the target lands somewhere visibly wrong. A coverage
@@ -17858,7 +17858,7 @@ when NEWTPAD_TESTS {
 			// Outside it: the caret moves to the press, so Paste lands there and
 			// Cut/Copy have nothing to take.
 			{"editor: Paste at the press, outside", false, 0, 5, 1, 7, .Paste, "XY", "", "alpha beta gamma\nsecond XYline here\nthird\n", {-1, -1}, -1, true},
-			{"editor: Copy greys outside the selection", false, 0, 5, 1, 7, .Copy, "", "", "", {-1, -1}, -1, false},
+			{"editor: Copy grays outside the selection", false, 0, 5, 1, 7, .Copy, "", "", "", {-1, -1}, -1, false},
 			// The gutter: the press selects the clicked line.
 			{"gutter: Copy takes the clicked line", true, 0, 0, 1, -1, .Copy, "", "second line here\n", "", {-1, -1}, -1, true},
 			{"gutter: Cut removes it", true, 0, 0, 1, -1, .Cut, "", "second line here\n", "alpha beta gamma\nthird\n", {-1, -1}, -1, true},
@@ -17909,12 +17909,12 @@ when NEWTPAD_TESTS {
 			k := -1
 			for rr in L.rows {if items[rr.i].cmd == c.cmd {k = rr.i;win.mouse_y = i32(rr.y + rr.h * 0.5)}}
 			if k < 0 {li_chk(&bad, false, fmt.tprintf("%s: the menu shows a %v row", c.name, c.cmd));app_destroy(&a);continue}
-			li_chk(&bad, item_enabled(&a, items[k]) == c.enabled, fmt.tprintf("%s: the %v row is %s", c.name, c.cmd, "live" if c.enabled else "greyed"))
+			li_chk(&bad, item_enabled(&a, items[k]) == c.enabled, fmt.tprintf("%s: the %v row is %s", c.name, c.cmd, "live" if c.enabled else "grayed"))
 			if !c.enabled {app_destroy(&a);continue}
 			win.mouse_x = i32(L.x0 + (L.w - L.lane) * 0.5)
 			win.mouse_pressed = true
 			mit, consumed := menu_hit_test(&a, &h.text, win, W, H)
-			li_chk(&bad, consumed && mit.cmd == c.cmd, fmt.tprintf("%s: the click at the row's centre picks %v (%v)", c.name, c.cmd, mit.cmd))
+			li_chk(&bad, consumed && mit.cmd == c.cmd, fmt.tprintf("%s: the click at the row's center picks %v (%v)", c.name, c.cmd, mit.cmd))
 			d = frame_menu_command(mit, &a, win, &h.text, drawn)
 			if c.want_clip != "" {li_chk(&bad, cm_clip() == c.want_clip, fmt.tprintf("%s: clipboard %q (want %q)", c.name, cm_clip(), c.want_clip))}
 			if c.want_text != "" {
@@ -18040,7 +18040,7 @@ when NEWTPAD_TESTS {
 
 		// AND SO DOES DROPPING INTO THE DOCUMENT, which is the rule added after
 		// v0.43.0: "if you drag the tab into the viewport it doesn't open a new tab".
-		// On a maximised window there is barely anywhere outside to go.
+		// On a maximized window there is barely anywhere outside to go.
 		strip := i32(TAB_STRIP_H)
 		drop := i32(TAB_STRIP_H + sx(TAB_TEAR_DROP_96))
 		chk(&bad, tabs_pointer_detaches(200, drop + 1, W, H), "a drop well below the strip detaches")
@@ -18400,7 +18400,7 @@ when NEWTPAD_TESTS {
 	// that every `return false` in that procedure should mean the same thing -- a
 	// refusal that sometimes left the previous order standing would be a second state
 	// for the draw and the hit-test to think about. Neither bad-vector path had a test
-	// until now, which is how a deliberate behaviour turns into an accident nobody
+	// until now, which is how a deliberate behavior turns into an accident nobody
 	// meant.
 	//
 	// `refused` is asserted FALSE on all three paths. It means one specific thing --
@@ -18720,7 +18720,7 @@ when NEWTPAD_TESTS {
 		// pin the primary key, every tie-breaker and the final file-order fallback at
 		// once. These two literals are also the only assertions in this mode that can
 		// see the key arena move -- see the sabotage note on table_sort_build's
-		// materialisation pass, which turns this case into an access violation.
+		// materialization pass, which turns this case into an access violation.
 		first, last := ts_order(&d, 1), "<none>"
 		if off, ok := table_sort_row_at(&d, TABLE_SORT_MAX - 1); ok {
 			buf: [64]u8
@@ -18812,7 +18812,7 @@ when NEWTPAD_TESTS {
 
 	// C8 (batch 19 Task 3): the key-vector operations -- table_sort_set,
 	// table_sort_add, table_sort_drop, table_sort_can_add and table_sort_toggle --
-	// plus table_sort_cycle generalised to a column that is not the primary key.
+	// plus table_sort_cycle generalized to a column that is not the primary key.
 	//
 	// C1-C7 above pin the BUILD given a vector; nothing before this task exercised
 	// how the vector gets COMPOSED before it ever reaches table_sort_build, which
@@ -19053,7 +19053,7 @@ when NEWTPAD_TESTS {
 	//
 	// item_enabled is asserted DIRECTLY, not inferred from a simulated click --
 	// the brief's own instruction, because this menu is a discoverability surface
-	// (menu.odin's header comment): what a reader sees (grey or not) is the thing
+	// (menu.odin's header comment): what a reader sees (gray or not) is the thing
 	// under test, not whether the command would have run.
 	//
 	// The fixture is four columns wide, and `target` is TABLE_SORT_KEYS_MAX --
@@ -19109,7 +19109,7 @@ when NEWTPAD_TESTS {
 			// The other half of the reason rule, and the half that has teeth:
 			// "Then by" is disabled HERE too, but for a different reason -- there
 			// is no sort to add a tie-breaker to -- and menu_draw puts whatever
-			// this returns in the accelerator column of any greyed row. Without
+			// this returns in the accelerator column of any grayed row. Without
 			// this assertion an item_disabled_reason that ignored state entirely
 			// still passed every check in this proc, and the unsorted row would
 			// have explained itself as a sort-key-cap limit that is not why it is
@@ -19146,7 +19146,7 @@ when NEWTPAD_TESTS {
 		//    column" state above does not -- table_sort_can_add says no, because
 		//    there is no room left to compose this column onto. That is also the
 		//    one case with an item_disabled_reason (the brief's own instruction:
-		//    a full vector greyed out with no explanation reads as a broken row).
+		//    a full vector grayed out with no explanation reads as a broken row).
 		{
 			a := ts_menu_app(src, COLS)
 			defer app_destroy(&a)
@@ -19158,12 +19158,12 @@ when NEWTPAD_TESTS {
 			a.menu.target = menu_header_target(&a, target)
 			check(bad, "vector full, this column not in it", &a, true, false, false, true)
 			why := item_disabled_reason(&a, find(table_header_menu_items, .Table_Sort_Then_Asc))
-			li_chk(bad, why != "", fmt.tprintf("...and the disabled Then-by row carries a reason rather than a bare grey-out (%q)", why))
+			li_chk(bad, why != "", fmt.tprintf("...and the disabled Then-by row carries a reason rather than a bare gray-out (%q)", why))
 		}
 
 		// -- the document is not in the grid at all: every row dead, including
 		//    the two plain Sort rows. This is the state where the row's own
-		//    predicate is the ONLY thing that can grey it: command_allowed_on
+		//    predicate is the ONLY thing that can gray it: command_allowed_on
 		//    says yes (none of the six mutates the document), so without an
 		//    enabled predicate matching command_dispatch's `doc.table` guard,
 		//    Sort Ascending/Descending paint live and silently do nothing. --
@@ -19182,7 +19182,7 @@ when NEWTPAD_TESTS {
 	// menu_hit_test performs BEFORE returning the picked command, then
 	// command_dispatch. The close is the point of the test: it is where ctx_col
 	// used to be zeroed, so every row acted on column 0 while item_enabled had
-	// already greyed it for column N.
+	// already grayed it for column N.
 	//
 	// The target column is deliberately non-zero (TABLE_SORT_KEYS_MAX, index 2
 	// of a four-column fixture). A fixture that targeted column 0 cannot fail
@@ -19394,7 +19394,7 @@ when NEWTPAD_TESTS {
 	// worse failure than the one being fixed. Three of the five cases below exist
 	// to pin that it stays quiet.
 	ts_case_headerless :: proc(bad: ^int) {
-		fmt.println("-- a CSV with no header row is detected, labelled and counted --")
+		fmt.println("-- a CSV with no header row is detected, labeled and counted --")
 
 		// -- the heuristic --------------------------------------------------
 		det :: proc(bad: ^int, src: string, cols: int, want: bool, why: string) {
@@ -19443,7 +19443,7 @@ when NEWTPAD_TESTS {
 			n, exact := table_row_count(&d)
 			li_chk(bad, exact && n == 3, fmt.tprintf("all three lines count as rows (%d, exact %v)", n, exact))
 
-			// ...and the band is labelled positionally instead of from a line of
+			// ...and the band is labeled positionally instead of from a line of
 			// the file. `A`, not `1`: a bare digit there is ambiguous with the
 			// precedence digits v0.36.0 draws in the same cell.
 			head := table_header_fields(&d)
@@ -20255,7 +20255,7 @@ when NEWTPAD_TESTS {
 				if it.cmd == .Table_Sort_Asc {asc = it}
 			}
 			li_chk(bad, asc.cmd == .Table_Sort_Asc, "precondition: the Sort Ascending row is in the table")
-			li_chk(bad, !item_enabled(&a, asc), "...and the row was greyed out saying so, rather than painting live and no-oping")
+			li_chk(bad, !item_enabled(&a, asc), "...and the row was grayed out saying so, rather than painting live and no-oping")
 		}
 	}
 
@@ -20355,10 +20355,10 @@ when NEWTPAD_TESTS {
 			li_chk(bad, moved, fmt.tprintf("hovering c2 moves the chevron rather than adding one (c0 %v, c2 %v)", h2[0].has_chev, h2[2].has_chev))
 
 			// c0's chevron, by hand: hard against the cell's right INNER edge
-			// (140 - 10), so it spans 120..130, and centred in the band ((30-6)/2).
+			// (140 - 10), so it spans 120..130, and centered in the band ((30-6)/2).
 			ch := hs[0].chevron
 			li_chk(bad, ch.x == 120 && ch.w == 10, fmt.tprintf("c0's chevron spans 120..130 (%.0f..%.0f)", ch.x, ch.x + ch.w))
-			li_chk(bad, ch.y == top + 12 && ch.h == 6, fmt.tprintf("...centred in the band, y +%.0f h %.0f (want +12, 6)", ch.y - top, ch.h))
+			li_chk(bad, ch.y == top + 12 && ch.h == 6, fmt.tprintf("...centered in the band, y +%.0f h %.0f (want +12, 6)", ch.y - top, ch.h))
 			// The sort arrow keeps clear of it, on the SAME column, so the two
 			// marks cannot be drawn over each other: 120 - 5 gap - 9 arrow = 106.
 			a := table_sort_arrow_rect(cols[0], px, table_right(W))
@@ -20501,7 +20501,7 @@ when NEWTPAD_TESTS {
 			// zero-is-initialization warns about, so leaving it unset here would
 			// make this block's baseline already "blocked" for the wrong reason.
 			menu_init(&app.menu)
-			li_chk(bad, !app_content_overlay_active(&app), "precondition: a freshly-initialised App has no overlay open")
+			li_chk(bad, !app_content_overlay_active(&app), "precondition: a freshly-initialized App has no overlay open")
 
 			app.palette.active = true
 			li_chk(bad, app_content_overlay_active(&app), "the palette painted over the header band blocks the right-click gate")
@@ -20915,7 +20915,7 @@ when NEWTPAD_TESTS {
 		if t != want {append(&why, fmt.tprintf("type %v, want %v (src %v)", t, want, d.type_src))}
 		lx, _, _, _ := doc_lexer(d)
 		if lx != info.lexer {append(&why, "doc_lexer is not the type's lexer")}
-		// The draw's own call: highlight_row_spans over the first line colours
+		// The draw's own call: highlight_row_spans over the first line colors
 		// something exactly when the type's lexer finds a token there.
 		row := content
 		if nl := strings.index_byte(row, '\n'); nl >= 0 {row = row[:nl]}
@@ -20927,7 +20927,7 @@ when NEWTPAD_TESTS {
 			n, _ := info.lexer(transmute([]u8)row, .Normal, toks[:])
 			for k in 0 ..< n {if toks[k].kind != .None {tn += 1}}
 		}
-		if (hn > 0) != (tn > 0) {append(&why, fmt.tprintf("highlight_row_spans coloured %d spans where the type's lexer finds %d tokens", hn, tn))}
+		if (hn > 0) != (tn > 0) {append(&why, fmt.tprintf("highlight_row_spans colored %d spans where the type's lexer finds %d tokens", hn, tn))}
 		if doc_can_table(d) != (info.delim != 0 || untitled) {append(&why, fmt.tprintf("doc_can_table %v", doc_can_table(d)))}
 		if doc_can_markdown(d) != (info.reader != .None || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
 		// The palette offers Table View exactly when the gate is open.
@@ -21112,7 +21112,7 @@ when NEWTPAD_TESTS {
 			{"svndiff.txt", "Index: x.c\n===================================================================\n--- x.c\t(revision 1)\n+++ x.c\t(working copy)\n@@ -1 +1 @@\n-a\n+b\n", .Diff, true},
 			{"dashes.txt", "--- Meeting notes ---\nBring the slides.\nAsk about the budget.\n", .Diff, false},
 			{"frontmatter.txt", "---\ntitle: Notes\ntags: [a, b]\n---\nBody text here.\n", .Diff, false},
-			// syslog.lang: a month name, not any capitalised three-letter word.
+			// syslog.lang: a month name, not any capitalized three-letter word.
 			{"diary.txt", "Mon 14 09:00:00 standup Sam: notes\nTue 15 10:00:00 dentist Ann: bring card\nWed 16 11:00:00 lunch Bob: pizza\n", .Syslog, false},
 			// access-log.lang: the client is an address.
 			{"chat.txt", "Me - - [09/Dec/2026:14:03:22 +0000] \"said hi\"\nYou - - [09/Dec/2026:14:03:23 +0000] \"hello\"\nMe - - [09/Dec/2026:14:03:24 +0000] \"bye\"\n", .Access_Log, false},
@@ -21562,7 +21562,7 @@ when NEWTPAD_TESTS {
 			_, errs, warns, ok := base.lang_parse(b.src, lang_roles())
 			for e in errs {fmt.printfln("       %s.lang:%d: error: %s", b.id, e.line, e.msg)}
 			for w in warns {fmt.printfln("       %s.lang:%d: %s", b.id, w.line, w.msg)}
-			li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("%s: no error, no warning, every [[sample]] colours as written (%d samples)", b.id, len(s.def.samples)))
+			li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("%s: no error, no warning, every [[sample]] colors as written (%d samples)", b.id, len(s.def.samples)))
 			li_chk(&bad, len(s.def.samples) > 0, fmt.tprintf("%s: has golden samples", b.id))
 			for e in s.def.extensions {
 				t, st := file_type_for_path(fmt.tprintf("C:\\x\\file%s", e))
@@ -21583,7 +21583,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("the seeded example.lang loads clean (%d errors, %d warnings)", len(errs), len(warns)))
 		}
 		{
-			// Vue and Svelte: an apostrophe in template prose colours nothing past
+			// Vue and Svelte: an apostrophe in template prose colors nothing past
 			// itself (review round 2: it opened a string to the end of the line),
 			// while a quoted script string still is one.
 			str_role, _ := base.lang_role_index(lang_roles(), "Syn_String")
@@ -21598,7 +21598,7 @@ when NEWTPAD_TESTS {
 					if tk.role == str_role {strs += 1}
 					if tk.role == tag_role && prose[tk.start:][:tk.len] == "</p" {tag_end = true}
 				}
-				li_chk(&bad, strs == 0 && tag_end, fmt.tprintf("%v: an apostrophe in prose is not a string, and the closing tag still colours (%d strings)", ty, strs))
+				li_chk(&bad, strs == 0 && tag_end, fmt.tprintf("%v: an apostrophe in prose is not a string, and the closing tag still colors (%d strings)", ty, strs))
 				code := "import { ref } from 'vue'; const s = 'it\\'s'"
 				n, _ = lx(transmute([]u8)code, .Normal, toks[:])
 				got := make([dynamic]string, context.temp_allocator)
@@ -21802,9 +21802,9 @@ when NEWTPAD_TESTS {
 
 	// HANDOFF §6dq, review finding 2. Python's """ is a toggle, so the bounded
 	// resync trusts no anchor: deep in a large file it can only hit its cap, and
-	// the .Normal it returns then colours a docstring as code and the code between
-	// docstrings as string. The draw must colour NOTHING there until the index
-	// knows, then colour it right.
+	// the .Normal it returns then colors a docstring as code and the code between
+	// docstrings as string. The draw must color NOTHING there until the index
+	// knows, then color it right.
 	@(private = "file")
 	lang_test_unknown_state :: proc(bad: ^int) {
 		W, H :: 900, 400
@@ -21890,9 +21890,9 @@ when NEWTPAD_TESTS {
 	}
 
 	// HANDOFF §6dq, the 24bf963 regression. A hand lexer's resync that finds no
-	// `*/` / `#>` in its 64 KB window used to colour from .Normal -- right for
-	// almost all code -- and 24bf963 made every such row draw UNCOLOURED, so one
-	// keystroke in a 150 KB C# or PowerShell file greyed out everything past
+	// `*/` / `#>` in its 64 KB window used to color from .Normal -- right for
+	// almost all code -- and 24bf963 made every such row draw UNCOLORED, so one
+	// keystroke in a 150 KB C# or PowerShell file grayed out everything past
 	// 64 KB. The golden is what main (v0.101.0) draws there: the same rows of a
 	// second, unedited document whose finished index says .Normal.
 	@(private = "file")
@@ -21967,7 +21967,7 @@ when NEWTPAD_TESTS {
 			for s, i in want {if s != have[i] {mism += 1;break}}
 		}
 		li_chk(bad, spans > len(got_rows), fmt.tprintf("%s golden: %d rows carry %d syntax spans", name, len(gr.trace.rows), spans))
-		li_chk(bad, mism == 0, fmt.tprintf("%s: an edited file past 64 KB with no block comment in reach draws main's colours (%d rows differ of %d)", name, mism, len(got_rows)))
+		li_chk(bad, mism == 0, fmt.tprintf("%s: an edited file past 64 KB with no block comment in reach draws main's colors (%d rows differ of %d)", name, mism, len(got_rows)))
 	}
 
 	@(private = "file")
@@ -21987,7 +21987,7 @@ when NEWTPAD_TESTS {
 				if len(tr.hl) == 1 && tr.hl[0].color == str && tr.hl[0].start == 0 {inverted += 1}
 			}
 		}
-		chk(bad, inverted == 0, fmt.tprintf("%s: no row is coloured from the inverted state (%d)", label, inverted), quiet)
+		chk(bad, inverted == 0, fmt.tprintf("%s: no row is colored from the inverted state (%d)", label, inverted), quiet)
 		if want_coloured {
 			li_chk(bad, doc_rows > 3 && doc_ok, fmt.tprintf("%s: every docstring row is one string span (%d rows)", label, doc_rows))
 			li_chk(bad, code_rows >= 2 && code_kw >= code_rows, fmt.tprintf("%s: ...and the %d code rows after it have their keywords (%d)", label, code_rows, code_kw))
@@ -22932,7 +22932,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			ck(bad, w_head > 0 && w_head_bad == 0, fmt.tprintf("wheel: the heading is an h2 in all %d frames that place it (%d were not)", w_head, w_head_bad))
 			ck(bad, w_code_bad == 0, fmt.tprintf("wheel: nothing below the closing fence draws as code (%d of %d notches did)", w_code_bad, steps))
 			// H3 of the report: the math section as Obsidian reads it. From the heading,
-			// the `$$` blocks are labelled source blocks and their TeX is shown as
+			// the `$$` blocks are labeled source blocks and their TeX is shown as
 			// written -- `\\` at a line end is a row break, not a hard-break marker.
 			{
 				dm := Md_Dump {
@@ -23229,7 +23229,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// any producer: every glyph quad of a real render_frame. Each widget's hit
 	// boxes come from its one layout procedure. A glyph that overlaps a box without
 	// lying inside it is text running out of its control -- a label under the ×,
-	// a status label into its neighbour, a menu row past the dropdown's border.
+	// a status label into its neighbor, a menu row past the dropdown's border.
 	// A layout that sized or fitted a label with a monospace advance produces
 	// exactly that on the W names (too wide for their room) -- and on the i names
 	// it fits too FEW runes, which the elision-tightness check catches.
@@ -23375,7 +23375,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					case .Find:
 						sc := find_env(&app, doc)
 						// The card (Hearth batch 6): its icon buttons hold no text and
-						// no text may run into them; each labelled control's text stays
+						// no text may run into them; each labeled control's text stays
 						// in its box.
 						V := find_card(doc, &h.text, Wf, sc)
 						for r, k in ([4]ui.Rect{V.prev, V.next, V.options, V.close}) {
@@ -23558,7 +23558,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							over := q.color == g_theme[.Bg_Hover]
 							if card || over {append(&drawn, ui.Rect{q.pos.x, q.pos.y, q.size.x, q.size.y})}
 						}
-						// Each control hovered in turn, at its centre: what the draw ADDS
+						// Each control hovered in turn, at its center: what the draw ADDS
 						// is the control as the user sees it under the pointer.
 						ctl: [ui.TITLE_CONTROLS_MAX]ui.Rect
 						nctl := ui.title_controls(B.lay, ctl[:])
@@ -23872,11 +23872,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	}
 
 	// LINEICONTEST (Hearth batch 2, UI spec §2.6). The icons are atlas entries under the
-	// reserved .Icon set, rasterised on the CPU by ui.icon_raster. What this checks
+	// reserved .Icon set, rasterized on the CPU by ui.icon_raster. What this checks
 	// is the seam between that raster and the atlas, on a real device:
 	//   - each of the 22 at 16/20/24/28 px is a miss once and a hit after;
 	//   - the key carries px: 16 and 20 are two entries with two UV rects;
-	//   - a steady frame rasterises nothing;
+	//   - a steady frame rasterizes nothing;
 	//   - the drawn quad is the raster's size, at a whole-pixel origin;
 	//   - the atlas bytes the 22 cost at one size (spec: <= 8 KB at 16 px).
 	// The raster geometry itself (coverage inside the box, stroke weight) is
@@ -23925,7 +23925,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 		}
 		rasters := g_icon_rasters - r0
-		ic_chk(&bad, rasters == 4 * ui.ICON_SPEC_COUNT, fmt.tprintf("first frame: each (icon, px) rasterised exactly once (%d rasters)", rasters))
+		ic_chk(&bad, rasters == 4 * ui.ICON_SPEC_COUNT, fmt.tprintf("first frame: each (icon, px) rasterized exactly once (%d rasters)", rasters))
 		ic_chk(&bad, quad_ok, "every drawn quad is px x px at a whole-pixel origin")
 		hits := 0
 		for px in SIZES {
@@ -23940,7 +23940,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		rd.flush(&dl)
 		plat.gfx_end_frame(&h.gfx, 0)
 
-		// 2. A steady frame rasterises nothing.
+		// 2. A steady frame rasterizes nothing.
 		r1 := g_icon_rasters
 		plat.text_frame_begin(&h.gfx, &h.text)
 		plat.gfx_begin_frame(&h.gfx, 0, 0, 0)
@@ -23952,7 +23952,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		rd.flush(&dl)
 		plat.gfx_end_frame(&h.gfx, 0)
-		ic_chk(&bad, g_icon_rasters == r1, fmt.tprintf("a steady frame rasterises nothing (%d new)", g_icon_rasters - r1))
+		ic_chk(&bad, g_icon_rasters == r1, fmt.tprintf("a steady frame rasterizes nothing (%d new)", g_icon_rasters - r1))
 		entries, _ := plat.text_atlas_use(&h.text, .Icon)
 		bytes16 := ui.ICON_SPEC_COUNT * 16 * 16
 		ic_chk(&bad, bytes16 <= 8 * 1024, fmt.tprintf("the 22 at 16 px cost %d atlas bytes (spec: <= 8 KB); %d .Icon entries at four sizes", bytes16, entries))
@@ -24248,7 +24248,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	//      atlas. A batching pass that regroups draws reorders glyph_get, which
 	//      reshuffles the packer and moves the digest with zero pixel change — a
 	//      FALSE POSITIVE arriving during precisely the work this was built for.
-	//      Add a UV-independent digest (pos/size/colour only) before batching.
+	//      Add a UV-independent digest (pos/size/color only) before batching.
 	//   3. The digest sees instances, not render state. Blend state, SRV, sampler,
 	//      stride and the per-call constants buffer are all set per draw today and
 	//      batching necessarily moves them; a bit-identical stream with the wrong
@@ -24274,17 +24274,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		menu_init(&app.menu)
 		app.settings = settings_load() // scratch session dir => the defaults, deterministically
 		// Without this g_theme stays at its zero value, which is transparent
-		// black -- and that makes the digest's whole colour dimension a constant.
-		// Every instance's 16 colour bytes would be {0,0,0,0}, the canvas clear
+		// black -- and that makes the digest's whole color dimension a constant.
+		// Every instance's 16 color bytes would be {0,0,0,0}, the canvas clear
 		// would be opaque black, and the text pixel shader emits cov * color.a,
 		// so the offscreen target would be a uniform black rectangle. "The merged
-		// batch used one call's colour for all of it" is the single likeliest bug
+		// batch used one call's color for all of it" is the single likeliest bug
 		// batching produces, and it is exactly what that hole hides -- as would
 		// any pixel hash later built on this target. Mirrors main.odin's own
 		// theme_resolve, which is the reason this is a real frame and not a
 		// plausible one.
 		g_theme = theme_resolve(app.settings.theme_name)
-		// Same reason, one line later: the colour rules (rules.odin) are a span
+		// Same reason, one line later: the color rules (rules.odin) are a span
 		// producer in doc_draw, so a frame measured without them is not the
 		// frame this machine draws. A scratch session dir means "whatever
 		// rules.txt you put THERE", which is what makes a with/without
@@ -24540,7 +24540,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// save), so the same mode runs unchanged on both sides of it.
 
 	// Deterministic fixture text. xorshift64* from a fixed seed: one kind always
-	// produces the same bytes, which is what lets `mkfixture` recognise its own
+	// produces the same bytes, which is what lets `mkfixture` recognize its own
 	// earlier output (see mkfixture_run) and two machines measure the same file
 	// without anyone shipping it.
 	@(private = "file")
@@ -27596,7 +27596,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// SINGLE press places the filter caret, a DOUBLE press jumps to the line
 		// in the full document (filter-selection spec §8, owner decisions
 		// 2026-12-09). Rewritten from the single-click-jumps assertions (HANDOFF
-		// §6h item 2) as a BEHAVIOUR CHANGE Wyatt chose, not a test fix: the old
+		// §6h item 2) as a BEHAVIOR CHANGE Wyatt chose, not a test fix: the old
 		// "a single press jumps" and "a press past the last row does nothing"
 		// would both be wrong now. Its own proc, with its own Document and its own
 		// plat.Text: test_mode_dispatch is one enormous procedure.
@@ -27803,7 +27803,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// when the head of the file has matches, an honest banner when it does
 		// not, and a cost that stays inside a frame.
 		//
-		// The last of those is a falsifier, not an assertion about behaviour: a
+		// The last of those is a falsifier, not an assertion about behavior: a
 		// bound nobody measured is the bug, so the timings are printed and the
 		// suite fails if any of them exceeds a frame.
 		findtest_first_paint :: proc() -> (bad: int) {
@@ -28858,7 +28858,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			t: plat.Text
 			plat.text_load_faces(&t)
 
-			// --- THE CLIPBOARD REFUSES RATHER THAN CRASHING, AND CUT HONOURS IT ---
+			// --- THE CLIPBOARD REFUSES RATHER THAN CRASHING, AND CUT HONORS IT ---
 			//
 			// Two v0.67.0 fixes on one path, neither of which shipped with a test.
 			//
@@ -29113,7 +29113,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							}) {
 							if find_control_at(&doc, &t, wpx, ENV, p[0], p[1]) == cmd {hits += 1}
 						}
-						rs_chk(&bad, hits == 5, fmt.tprintf("%s: clickable at its centre and all four corners (%d/5)", lbl, hits))
+						rs_chk(&bad, hits == 5, fmt.tprintf("%s: clickable at its center and all four corners (%d/5)", lbl, hits))
 						rs_chk(
 							&bad,
 							find_control_at(&doc, &t, wpx, ENV, a.x - 1, a.y + a.h * 0.5) != cmd &&
@@ -29126,7 +29126,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						rs_chk(&bad, a.y >= ry - 0.5 && a.y + a.h <= ry + sx(36) + 0.5, fmt.tprintf("%s: sits inside the REPLACE row [%.0f,%.0f), box [%.0f,%.0f)", lbl, ry, ry + sx(36), a.y, a.y + a.h))
 						rs_chk(&bad, find_control_at(&doc, &t, wpx, ENV, a.x + a.w * 0.5, V.row_y[0] + sx(36) * 0.5) != cmd, fmt.tprintf("%s: the find row above it is not this button", lbl))
 						rs_chk(&bad, a.x >= V.card.x && a.x + a.w <= V.card.x + V.card.w, fmt.tprintf("%s: inside the card (%.0f..%.0f of %.0f..%.0f)", lbl, a.x, a.x + a.w, V.card.x, V.card.x + V.card.w))
-						// The label the draw centres fits inside the box it fills.
+						// The label the draw centers fits inside the box it fills.
 						lw := chrome_text_w(&t, "Replace" if i == 0 else "Replace all", UI_PX)
 						rs_chk(&bad, lw <= a.w, fmt.tprintf("%s: the label fits inside the button (%.0f <= %.0f)", lbl, lw, a.w))
 						if i == 1 {
@@ -29248,7 +29248,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				want := (m / len(line)) * len(line)
 				li_chk(&bad, fl == want, fmt.tprintf("filter line %d starts at %d want %d", i, fl, want))
 			}
-			// Case-insensitive, matching the find bar's behaviour.
+			// Case-insensitive, matching the find bar's behavior.
 			clear(&doc.find.query)
 			for r in "straddle" {find_input_rune(&doc, r)}
 			find_wait(&doc)
@@ -29562,13 +29562,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			fnt_styles(&bad)
 
-			// THE PREVIEW'S CODE SAMPLE IS ACTUALLY COLOURED.
+			// THE PREVIEW'S CODE SAMPLE IS ACTUALLY COLORED.
 			//
-			// UI spec 11.1's preview is a pangram, a glyph line AND a syntax-coloured
+			// UI spec 11.1's preview is a pangram, a glyph line AND a syntax-colored
 			// code sample -- a pangram tells you what the letters look like and
 			// nothing about punctuation density, which is what you actually stare at.
 			//
-			// The sample is coloured by the REAL json lexer through the REAL
+			// The sample is colored by the REAL json lexer through the REAL
 			// Token_Kind -> Color_Role map, so it cannot drift from what the editor
 			// would draw for the same bytes. The failure this guards is silent: if the
 			// lexer stops claiming these bytes the sample still renders, just flat, and
@@ -29596,7 +29596,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				okc := nt > 0 && seen_key && seen_str
 				if !okc {bad += 1}
-				fmt.printfln("  %-6s the font preview's code sample lexes coloured: %d tokens, json_key=%v string=%v", "ok" if okc else "FAIL", nt, seen_key, seen_str)
+				fmt.printfln("  %-6s the font preview's code sample lexes colored: %d tokens, json_key=%v string=%v", "ok" if okc else "FAIL", nt, seen_key, seen_str)
 				// And the roles it maps to are real syntax roles, not the punctuation
 				// fallback -- which is what a silently-flat sample would look like.
 				okr := token_kind_role(.Json_Key) == .Syn_Json_Key && token_kind_role(.String) == .Syn_String
@@ -30144,7 +30144,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				zoom_pct        = 125,
 				tab_width       = 3, // non-default and in range, so the whole-struct compare below can see it
 				// Same rule, and it caught a real omission: left at its zero the
-				// normaliser turns it into the default on load, so the round-trip
+				// normalizer turns it into the default on load, so the round-trip
 				// fails on a field the fixture never set rather than on a bug.
 				reflow_col      = 72,
 				font_family     = "Courier New",
@@ -30153,9 +30153,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Same rule again, and it applies to every enum whose default IS its
 				// zero value: .Full is both, so leaving this unset would compare equal
 				// on both sides whether or not the field is written or read at all.
-				// .Centre is neither.
+				// .Center is neither.
 				md_column       = .Centre,
-				theme_name      = "Light", // non-blank, non-default -- see the blank-normalises check below for ""
+				theme_name      = "Light", // non-blank, non-default -- see the blank-normalizes check below for ""
 			}
 			settings_save(w)
 			r := settings_load()
@@ -30163,13 +30163,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.printfln("round-trip: restore=%v wrap=%v font=%d zoom=%d family=%q style=%v  %s", r.restore_session, r.wrap_default, r.font_size, r.zoom_pct, r.font_family, r.font_style, "OK" if ok else "FAIL")
 			if !ok {bad += 1}
 
-			// An empty family must normalise on the way out, not persist as blank —
+			// An empty family must normalize on the way out, not persist as blank —
 			// a blank family would resolve to the first curated entry on next load
 			// and look like the setting silently changed.
 			settings_save(Settings{font_size = 16, zoom_pct = 100})
 			blank := settings_load()
 			bok := blank.font_family == "Consolas"
-			fmt.printfln("blank family normalises to %q  %s", blank.font_family, "OK" if bok else "FAIL")
+			fmt.printfln("blank family normalizes to %q  %s", blank.font_family, "OK" if bok else "FAIL")
 			if !bok {bad += 1}
 
 			// THE INTERFACE FONT SETTING IS GONE (Hearth batch 2, spec §2.5): an
@@ -30210,7 +30210,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if !tzok {bad += 1}
 
 			// Out of range in both directions, written straight to disk so this is
-			// settings_load's own normalise and not a re-test of the save side.
+			// settings_load's own normalize and not a re-test of the save side.
 			//
 			// The 0 case is the seam, not a second clamp check: a `tab_width 0` on
 			// disk (hand-edited, or a truncated write) must resolve to whatever a
@@ -30576,7 +30576,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// the draw/hit-test seam and not the rect talking to itself: a flip
 			// applied in menu_dropdown_rect but not read by the hit-test paints the
 			// menu in one place and accepts clicks in another, which is the one
-			// failure this whole file is organised around.
+			// failure this whole file is organized around.
 			fmt.println("--- a context menu near the bottom flips up ---")
 			{
 				items := table_header_menu_items
@@ -30643,7 +30643,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				fmt.printfln("  Ctrl+%v / Menu -> %-12v %s", k, got, "OK" if got != .None else "FAIL")
 			}
 			// The Shift chords (owner D13/D15) work from an open menu too, and are
-			// not their Shift-less neighbours.
+			// not their Shift-less neighbors.
 			{
 				ss, st := resolve_key(.S, true, false, .Menu, true), resolve_key(.T, true, false, .Menu, true)
 				ok := ss == .Save_As && st == .Reopen_Closed_Tab
@@ -30895,7 +30895,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					fmt.printfln("  %-6s every menu's labels start %.0f in (File %.0f, Edit %.0f, View %.0f)", "ok" if okg else "FAIL", hairline() + sx(6) + sx(8) + sx(16) + sx(10), xs[0], xs[1], xs[2])
 				}
 				// HOVER AND THE KEYBOARD CURSOR ARE TWO FIELDS (UI spec 6's "two
-				// selection colours, two states, two weights").
+				// selection colors, two states, two weights").
 				//
 				// menu_hover_item runs every frame off the LIVE cursor -- it has to,
 				// since WM_MOUSEMOVE only records a position while a button is held --
@@ -31088,7 +31088,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// COPY IS ENABLED BY A PREVIEW SELECTION, and this is the assertion
 				// the menu was most likely to get wrong. `has_sel` asks doc_has_sel,
 				// which is the EDITOR's selection; a preview highlight leaves it
-				// false, so a menu built on it would grey out Copy in exactly the
+				// false, so a menu built on it would gray out Copy in exactly the
 				// situation the menu exists for. The two selections are mutually
 				// exclusive by construction, so this is not a case that can be
 				// covered by the editor's own state.
@@ -31499,7 +31499,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// procedures directly with hand-picked arguments, never asked what the
 		// draw itself passes:
 		//
-		//   - a done task item's prose colour (Finding 1/2): md_selftest's own
+		//   - a done task item's prose color (Finding 1/2): md_selftest's own
 		//     coverage calls md_task_prose_style directly, so a call site that
 		//     bypassed it (`task_mute = 0` after the call, or reverting to a
 		//     literal Text_Muted base) would go unnoticed.
@@ -31554,7 +31554,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// not muted twice (Finding 1/2), and not left at full strength either.
 			// "IIII": a monospace glyph whose vertical stroke gives a solid,
 			// near-full-coverage column, so the sampled pixel is close to the
-			// glyph's TRUE resolved colour and not an antialiasing blend.
+			// glyph's TRUE resolved color and not an antialiasing blend.
 			//
 			// TWO samples off the same readback, because the plain one alone
 			// cannot see the defect Wyatt actually reported ("the base color text
@@ -31562,13 +31562,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// markdown.odin's call site -- `task_col = Text_Muted` with task_mute
 			// left at 0 -- and the plain glyph draws at Text_Muted; but
 			// MD_DONE_MUTE is DERIVED so that mute(Text_Primary, 0.26) ~=
-			// Text_Muted, so `want` below and the bug's output are the same colour
+			// Text_Muted, so `want` below and the bug's output are the same color
 			// and no tolerance can separate them. That assertion rejects "muted
 			// twice" and is blind to "not muted at all" (2026-07 whole-branch
 			// review).
 			//
 			// A STYLED run can tell them apart: md_run_color overwrites the base
-			// colour for a code/bold/link/italic run, so the base is irrelevant
+			// color for a code/bold/link/italic run, so the base is irrelevant
 			// there and only the MUTE step distinguishes done from undone. With
 			// task_mute at 0 the code span draws at full Md_Code -- pixel-identical
 			// to an undone item's -- which is exactly the two checks below.
@@ -31625,7 +31625,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				dchk(&bad, pfound && cfound, "task items: the probe shaped both spans")
 				bx := cx + task_ind
 				// A narrow window at each run's FIRST glyph: a wider one would let the
-				// peak scan wander onto the neighbouring run and pass while sampling
+				// peak scan wander onto the neighboring run and pass while sampling
 				// something else entirely.
 				gx0, gx1 := int(bx + plo), int(bx + plo + (phi - plo) / 3 + 2)
 				// +1: the done item's strike (6dr) runs across the prose box right up to the
@@ -31641,7 +31641,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				// The sample FARTHEST from the background is the pixel closest to
 				// full glyph coverage -- an antialiased edge pixel is a blend along
-				// the [bg, glyph-colour] segment, so it is always nearer bg than
+				// the [bg, glyph-color] segment, so it is always nearer bg than
 				// the fully-covered interior is.
 				peak :: proc(buf: []u8, gx0, gx1, gy0, gy1, W, H: int) -> (found: bool, b, g, r: u8) {
 					bg := g_theme[.Bg_Base]
@@ -31694,7 +31694,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						)
 						// 2. ...and the DONE item's same code span is muted from
 						// it. `!near(lit, .., 10)` is the half that fails when the
-						// call site stops passing a mute -- the styled run's colour
+						// call site stops passing a mute -- the styled run's color
 						// does not depend on the base at all, so nothing else in
 						// this suite can observe that.
 						dim := md_mute(lit, MD_DONE_MUTE)
@@ -31818,7 +31818,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- a heading draws in Md_Heading, not Text_Bright ------------------
 			//
-			// 9.3 gives every heading level its own colour role. The preview used
+			// 9.3 gives every heading level its own color role. The preview used
 			// Text_Bright -- the plain-prose emphasis tier -- so headings were the
 			// same near-white as bold body text and the six levels were told apart
 			// by size alone. Reverting `base_col = g_theme[.Md_Heading]` to
@@ -31828,7 +31828,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			//
 			// "IIIIII" for the same reason the task-item fixture uses it: a stack of
 			// vertical strokes gives a near-full-coverage interior pixel, so the
-			// peak sample is the glyph's resolved colour rather than an antialiased
+			// peak sample is the glyph's resolved color rather than an antialiased
 			// blend. Every level, because the role is assigned per level in 9.3 and
 			// a fix that only reached h1 would be a different bug.
 			{
@@ -31848,7 +31848,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// whole section would pass against the bug it exists to reject.
 				head, bright := g_theme[.Md_Heading], g_theme[.Text_Bright]
 				sep := abs(int(head[0] * 255) - int(bright[0] * 255)) + abs(int(head[1] * 255) - int(bright[1] * 255)) + abs(int(head[2] * 255) - int(bright[2] * 255))
-				dchk(&bad, sep > 100, fmt.tprintf("heading colour: Md_Heading and Text_Bright are different roles (channel separation %d)", sep))
+				dchk(&bad, sep > 100, fmt.tprintf("heading color: Md_Heading and Text_Bright are different roles (channel separation %d)", sep))
 				for lvl in 1 ..= 6 {
 					hashes := strings.repeat("#", lvl, context.temp_allocator)
 					src := strings.concatenate({hashes, " IIIIII\n"}, context.temp_allocator)
@@ -31861,7 +31861,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					doc_close(&doc)
 					pix, pok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 					if !pok {
-						dchk(&bad, false, fmt.tprintf("h%d colour: readback", lvl))
+						dchk(&bad, false, fmt.tprintf("h%d color: readback", lvl))
 						continue
 					}
 					// Bounded to the glyph band: h1 and h2 carry an Md_Rule line at
@@ -31872,19 +31872,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// h2's 1.6 S of it put the glyphs below a window pinned at ytop.
 					hy := ytop + m.head_above[lvl]
 					fnd, b, g, r := hpeak(pix, int(cx), int(cx) + 300, int(hy), int(hy + m.head[lvl]), W, H)
-					dchk(&bad, fnd, fmt.tprintf("h%d colour: the heading's glyphs are on screen", lvl))
+					dchk(&bad, fnd, fmt.tprintf("h%d color: the heading's glyphs are on screen", lvl))
 					if !fnd {continue}
 					dchk(
 						&bad, near(head, b, g, r, 24) && !near(bright, b, g, r, 20),
 						fmt.tprintf("h%d draws in Md_Heading, not Text_Bright (bgr %d,%d,%d; want #%02X%02X%02X)", lvl, b, g, r, u8(head[0] * 255), u8(head[1] * 255), u8(head[2] * 255)),
 					)
 				}
-				// ...and emphasis INSIDE a heading keeps the heading's colour
+				// ...and emphasis INSIDE a heading keeps the heading's color
 				// (2026-07-29 review, L7). md_run_color repaints a bold run
 				// Text_Bright, which is the exact override this section rejects,
 				// surviving in a sub-case: the heading already forces weight 700, so
 				// `**bold**` inside one has no face change left to make and the
-				// colour was carrying the emphasis alone.
+				// color was carrying the emphasis alone.
 				{
 					src := "# **IIIIII**\n"
 					content := make([]u8, len(src))
@@ -31897,7 +31897,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					pix, pok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
 					if pok {
 						fnd, b, g, r := hpeak(pix, int(cx), int(cx) + 300, int(ytop), int(ytop + m.head[1]), W, H)
-						dchk(&bad, fnd, "heading colour: the bold-inside-a-heading fixture is on screen")
+						dchk(&bad, fnd, "heading color: the bold-inside-a-heading fixture is on screen")
 						if fnd {
 							dchk(
 								&bad, near(head, b, g, r, 24) && !near(bright, b, g, r, 20),
@@ -32482,7 +32482,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// paragraph (edge_wrong) -- once past the paragraph's own content a
 					// WHOLE block's trailing blank/EOF entry is a legitimate answer
 					// (the same "collapsed margin resolves to the zero-height Blank
-					// block" behaviour §8.2 of this task's own report calls "arguably
+					// block" behavior §8.2 of this task's own report calls "arguably
 					// correct"), so this only catches the genuinely wrong direction --
 					// and on the heights where the drawn content really is flush with
 					// ybot (within half a pixel -- "the seam sits at the pane's bottom
@@ -32705,7 +32705,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// eat six -- six lines of glyphs painted over the tab rail and the status
 			// bar in the frames before the strip lands, and six lines of link
 			// rectangles nobody could see. It now admits exactly one line. Stated as
-			// its own assertion because it is a behaviour change, not a bug fix.
+			// its own assertion because it is a behavior change, not a bug fix.
 			{
 				b2 := strings.builder_make()
 				defer strings.builder_destroy(&b2)
@@ -33125,7 +33125,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					tchk(&bad, ok, fmt.tprintf("fit: the over-wide column absorbs the shortfall and the small ones are given their width back (%v, %d of 40)", out[:n], used))
 				}
 				// (c) §10's upper clamp, reused: one enormous cell cannot claim the
-				// whole measure when its neighbour also wants room -- neither lands
+				// whole measure when its neighbor also wants room -- neither lands
 				// anywhere near its own natural width (40 and 300 cells).
 				//
 				// UNEQUAL naturals on purpose: {300, 300} used to sit here, and a
@@ -33398,7 +33398,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// ...and the one-line cell beside it did NOT grow: its own link sits
 					// on row 2's first line, so the extra height is below the id, not
 					// distributed into it. This rejects "every cell padded to the row
-					// height and then centred", which the check above cannot see.
+					// height and then centered", which the check above cannot see.
 					if pok {
 						_, _, id_ink := ink(pix, bg, int(cx + cols[0].x), int(cx + cols[0].x + cols[0].w), int(r2_y), int(r2_y + trow), W, H)
 						tchk(&bad, id_ink, "height: the row's one-line cell still draws on the row's FIRST line")
@@ -33412,7 +33412,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// columns align" -- and the reason it is asserted on PIXELS rather than on
 			// the fitted widths is that the widths agreeing is not the claim. The claim
 			// is that a column AFTER a wrapping column sits at the same x whether or not
-			// its neighbour wrapped, which is a statement about the merged glyph
+			// its neighbor wrapped, which is a statement about the merged glyph
 			// positions shape_columns produces, not about the fitted widths alone.
 			//
 			// THREE columns, not two, and the wrapping cell is column 0 -- not the last
@@ -33469,7 +33469,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					tchk(&bad, (row3_y - row2_y) > 1.5 * trow, fmt.tprintf("align: row 2's long cell actually wraps past one line (row height %.1f vs %.1f)", row3_y - row2_y, trow))
 					// THE assertion. Column 2's link -- the same two characters, "ra"
 					// and "rb" -- must land on the identical x in both rows, though row
-					// 2's neighbour (column 0) wraps to more than one line and row 1's
+					// 2's neighbor (column 0) wraps to more than one line and row 1's
 					// does not.
 					tchk(
 						&bad, row1_x == row2_x,
@@ -33483,7 +33483,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					tchk(&bad, a_ok && b_ok, fmt.tprintf("align: both rows' column-1 cell is on screen (row1 %d..%d, row2 %d..%d)", a_lo, a_hi, b_lo, b_hi))
 					if a_ok && b_ok {
 						// Identical content in identical columns, one row of which has a
-						// neighbour cell that wraps to several lines: the two must be
+						// neighbor cell that wraps to several lines: the two must be
 						// pixel-identical, not merely close.
 						tchk(
 							&bad, a_lo == b_lo && a_hi == b_hi,
@@ -33507,7 +33507,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// --- 4b. the header/body boundary is the BAND, not a rule -------------
 					//
 					// REPLACES an assertion that pinned the separator's own md_rule as
-					// vertically centred in a full-height separator row. That was right
+					// vertically centered in a full-height separator row. That was right
 					// while a table had no card around it. §9.4 draws the header on
 					// bg_raised with the body plain beneath and NO line between them, so
 					// the rule became a second answer to one question and the row
@@ -33800,11 +33800,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// The assertion is stated on PIXELS, in both directions, because either
 		// one alone is satisfiable by a wrong implementation:
 		//
-		//   drawn -> clickable: every strongly Link-coloured pixel markdown_draw
+		//   drawn -> clickable: every strongly Link-colored pixel markdown_draw
 		//     put on screen lies inside some rectangle markdown_links returned.
 		//     Rejects a rect that is short, or in the wrong place, or missing.
 		//   clickable -> drawn: every rectangle markdown_links returned contains
-		//     strongly Link-coloured pixels. Rejects a rect invented where no link
+		//     strongly Link-colored pixels. Rejects a rect invented where no link
 		//     was drawn -- which is what one covering a whole row would be.
 		//
 		// Plus the round trip through md_link_at, which is what the Ctrl+click and
@@ -33812,7 +33812,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		//
 		// The fixture puts links at the four boundaries that break this class of
 		// code: the start of a line, the end of a line, across a soft wrap, and at
-		// the measure's exact edge. Nothing else in it is Link-coloured (no inline
+		// the measure's exact edge. Nothing else in it is Link-colored (no inline
 		// code -- Dark gives Md_Code and Link the SAME value, deliberately, and a
 		// code span would make the classifier below ambiguous).
 		md_seam_selftest :: proc() -> (bad: int) {
@@ -33882,10 +33882,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			hits := markdown_links(&h.gfx, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{})
 			schk(&bad, len(hits) >= 4, fmt.tprintf("seam: all four fixture links are placed (%d rects)", len(hits)))
 
-			// A pixel is "link ink" when it is strongly the Link colour: close to
+			// A pixel is "link ink" when it is strongly the Link color: close to
 			// it, and much closer to it than to the only other foreground on
 			// screen. An antialiased edge blends bg -> Link and is deliberately
-			// NOT counted -- what is being localised is where the glyphs are, and
+			// NOT counted -- what is being localized is where the glyphs are, and
 			// a coverage threshold makes that a question about the same pixels
 			// whichever direction the assertion runs.
 			link_ink :: proc(pix: []u8, W, x, y: int) -> bool {
@@ -34055,7 +34055,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !found || got.url != hh.url {bad_round += 1}
 				round += 1
 			}
-			schk(&bad, round > 0 && bad_round == 0, fmt.tprintf("seam: every rect's centre hit-tests back to its own link (%d of %d wrong)", bad_round, round))
+			schk(&bad, round > 0 && bad_round == 0, fmt.tprintf("seam: every rect's center hit-tests back to its own link (%d of %d wrong)", bad_round, round))
 			// ...and a point OUTSIDE every rect hits nothing, or the round trip
 			// above would be satisfied by a hit-test that accepts everything.
 			_, off1 := md_link_at(hits, cx - 5, ytop + 2)
@@ -34099,7 +34099,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// The two INDENTED blocks: their links start at their block's own
 			// origin, which is NOT the content origin. Stated as its own assertion
-			// because the pixel checks above localise ink to a rect, and a rect
+			// because the pixel checks above localize ink to a rect, and a rect
 			// and the ink can be wrong together only if both come from the same
 			// place -- which is the point, but it means "the indent is applied at
 			// all" needs saying separately.
@@ -34352,7 +34352,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// CHOICE with four states, defaulting to .Full -- no column at all --
 			// because that is what Wyatt's Obsidian does (his app.json sets
 			// readableLineLength false) and so is the thing our preview is measured
-			// against. .Left/.Centre/.Right apply m.measure (43.75 S, Obsidian's
+			// against. .Left/.Center/.Right apply m.measure (43.75 S, Obsidian's
 			// 700px-at-16px expressed as a ratio) and place it.
 			//
 			// md_content_span is the single producer of BOTH numbers, so every
@@ -34391,7 +34391,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			// WHERE the column sits, and this is the half an origin-only assertion
 			// would miss: .Full and .Left share an origin and differ in WIDTH, while
-			// .Left/.Centre/.Right share a width and differ in ORIGIN. Both terms are
+			// .Left/.Center/.Right share a width and differ in ORIGIN. Both terms are
 			// checked, for all four, or two of the states are indistinguishable.
 			{
 				g_md_column = .Full
@@ -34407,9 +34407,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				mr := md_metrics(&h.text, px_)
 				cr, wr := md_content_span(&mr, x0, x1)
 				kchk(&bad, abs(cfu - cl) < 1.5 && wfu > wl + 1, fmt.tprintf("column: .Full and .Left share an ORIGIN and differ in WIDTH (%.0f/%.0f vs %.0f/%.0f)", cfu, wfu, cl, wl))
-				kchk(&bad, abs(wl - wc) < 1.5 && abs(wc - wr) < 1.5, "column: .Left/.Centre/.Right share a width")
+				kchk(&bad, abs(wl - wc) < 1.5 && abs(wc - wr) < 1.5, "column: .Left/.Center/.Right share a width")
 				kchk(&bad, cl < cc && cc < cr, fmt.tprintf("column: ...and step rightwards in origin (%.0f < %.0f < %.0f)", cl, cc, cr))
-				// Centre really is CENTRED, not merely somewhere in between: its
+				// Center really is CENTERED, not merely somewhere in between: its
 				// origin is exactly midway between .Left's and .Right's. Stated in
 				// terms of the producer's own three answers rather than against a
 				// margin formula copied here -- the margins are not symmetric (the
@@ -34417,7 +34417,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// arithmetic in the test is a second producer to keep in step.
 				kchk(
 					&bad, abs(cc - (cl + cr) * 0.5) < 1.5,
-					fmt.tprintf("column .Centre: sits exactly midway between .Left and .Right (%.0f vs %.0f)", cc, (cl + cr) * 0.5),
+					fmt.tprintf("column .Center: sits exactly midway between .Left and .Right (%.0f vs %.0f)", cc, (cl + cr) * 0.5),
 				)
 				// .Right ends where .Full ends: both are flush with the right margin,
 				// and .Full's right edge is the only one derived without any slack.
@@ -34447,18 +34447,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// The column as the DRAW actually applies it, not as arithmetic: a
 			// paragraph far too long for one line must wrap AT the column, leaving
-			// the rest of this very wide pane empty, and must START at the centred
+			// the rest of this very wide pane empty, and must START at the centered
 			// origin rather than at the pane's left margin.
 			//
-			// Under .Centre deliberately. .Full has no column to stop at, and .Left
+			// Under .Center deliberately. .Full has no column to stop at, and .Left
 			// would be satisfied by a draw that ignored the origin entirely -- only a
-			// centred column puts BOTH edges of the text somewhere the pane's own
+			// centered column puts BOTH edges of the text somewhere the pane's own
 			// edges are not.
 			//
 			// The metrics and origin for this case are LOCAL. The outer `m` and `cx`
 			// belong to the sections below (the theme case samples pixels at an
 			// origin derived from them), and reassigning them here left those
-			// sections looking for a centred column while the draw they inspect ran
+			// sections looking for a centered column while the draw they inspect ran
 			// under .Full -- five assertions failed for a reason that had nothing to
 			// do with what they test.
 			g_md_column = .Centre
@@ -34494,21 +34494,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// passes against anything.
 					kchk(
 						&bad, maxx >= 0 && f32(maxx) <= cxcen + mcen.measure + 2,
-						fmt.tprintf("column .Centre: the drawn paragraph stops at the column (rightmost ink x=%d, column ends at %.0f, pane at %.0f)", maxx, cxcen + mcen.measure, x1),
+						fmt.tprintf("column .Center: the drawn paragraph stops at the column (rightmost ink x=%d, column ends at %.0f, pane at %.0f)", maxx, cxcen + mcen.measure, x1),
 					)
 					// ...and it really did fill the column and wrap, or the bound
 					// above is satisfied by any short line.
-					kchk(&bad, f32(maxx) > cxcen + mcen.measure * 0.8, fmt.tprintf("column .Centre: ...having actually filled it (rightmost ink x=%d of %.0f)", maxx, cxcen + mcen.measure))
+					kchk(&bad, f32(maxx) > cxcen + mcen.measure * 0.8, fmt.tprintf("column .Center: ...having actually filled it (rightmost ink x=%d of %.0f)", maxx, cxcen + mcen.measure))
 					kchk(
 						&bad, f32(maxy - miny) > line_height(mcen.body) * 1.5,
-						fmt.tprintf("column .Centre: ...over several wrapped lines (ink spans %dpx, one line is %.0f)", maxy - miny, line_height(mcen.body)),
+						fmt.tprintf("column .Center: ...over several wrapped lines (ink spans %dpx, one line is %.0f)", maxy - miny, line_height(mcen.body)),
 					)
 					// The ink starts at the column, not at the pane's left margin --
-					// which is the only thing here that can see CENTRING as opposed
+					// which is the only thing here that can see CENTERING as opposed
 					// to a narrower left-aligned column.
 					kchk(
 						&bad, minx < W && f32(minx) >= cxcen - 2,
-						fmt.tprintf("column .Centre: ...beginning at the centred origin, not the pane's edge (leftmost ink x=%d, origin %.0f)", minx, cxcen),
+						fmt.tprintf("column .Center: ...beginning at the centered origin, not the pane's edge (leftmost ink x=%d, origin %.0f)", minx, cxcen),
 					)
 				}
 			}
@@ -34523,11 +34523,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// producer agreeing with itself. Between them they left five draws
 			// (markdown.odin's .Rule, .Fence_Open, .Fence_Close, .Fence_Body and the
 			// front-matter card) re-deriving their width from the PANE's right edge,
-			// painting 222px past the reader's column under .Centre. The whole-branch
+			// painting 222px past the reader's column under .Center. The whole-branch
 			// review found it; this is the assertion that would have.
 			//
 			// A FENCE is the probe because its band is the widest thing the preview
-			// paints and its colour is its own role. Md_Code_Bg is only eight units
+			// paints and its color is its own role. Md_Code_Bg is only eight units
 			// off Bg_Base (the register's own warning about quiet values), so the test
 			// is "close to the band AND measurably not the canvas" rather than a bare
 			// distance -- a loose threshold here would call the background the band
@@ -34543,7 +34543,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				plat.gfx_begin_frame(&h.gfx, bg[0], bg[1], bg[2])
 				markdown_draw(&h.gfx, &h.quads, &h.text, &doc, px_, x0, x1, ytop, ybot, Md_Anchor{})
 				pix, ok := plat.gfx_readback_bgra(&h.gfx, context.temp_allocator)
-				kchk(&bad, ok, "column .Centre: fence readback")
+				kchk(&bad, ok, "column .Center: fence readback")
 				if ok {
 					near_band :: proc(pix: []u8, W, xx, yy: int, band, bg: [4]f32) -> bool {
 						i := (yy * W + xx) * 4
@@ -34565,15 +34565,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 					// The precondition: the band is on screen at all, and is wide
 					// enough that "stops at the column" is a real claim rather than
-					// something a one-pixel artefact satisfies.
-					kchk(&bad, bmax - bmin > 100, fmt.tprintf("column .Centre: the fence band is drawn and wide (%d..%d)", bmin, bmax))
+					// something a one-pixel artifact satisfies.
+					kchk(&bad, bmax - bmin > 100, fmt.tprintf("column .Center: the fence band is drawn and wide (%d..%d)", bmin, bmax))
 					kchk(
 						&bad, bmax >= 0 && f32(bmax) <= cxf2 + wf2 + 2,
-						fmt.tprintf("column .Centre: the fence BAND stops at the column, not the pane (right edge %d, column ends %.0f, pane at %.0f)", bmax, cxf2 + wf2, x1),
+						fmt.tprintf("column .Center: the fence BAND stops at the column, not the pane (right edge %d, column ends %.0f, pane at %.0f)", bmax, cxf2 + wf2, x1),
 					)
 					kchk(
 						&bad, bmin >= 0 && f32(bmin) >= cxf2 - 2,
-						fmt.tprintf("column .Centre: ...and starts at it (left edge %d, origin %.0f)", bmin, cxf2),
+						fmt.tprintf("column .Center: ...and starts at it (left edge %d, origin %.0f)", bmin, cxf2),
 					)
 				}
 				g_md_column = .Full
@@ -34694,7 +34694,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// theme_reapply_if_active.
 			//
 			// Asserted on PIXELS, and on a heading, because a heading is the one
-			// role whose colour this batch changed (Md_Heading, not Text_Bright);
+			// role whose color this batch changed (Md_Heading, not Text_Bright);
 			// the same entry therefore has to be wrong under a stale key in a way
 			// no other assertion in the suite would notice.
 			{
@@ -34732,9 +34732,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				dark_head := theme_dark()[.Md_Heading]
 				light_head := theme_light()[.Md_Heading]
-				// Non-degenerate, or "the colour changed" is unobservable.
+				// Non-degenerate, or "the color changed" is unobservable.
 				sep := abs(int(dark_head[0] * 255) - int(light_head[0] * 255)) + abs(int(dark_head[1] * 255) - int(light_head[1] * 255)) + abs(int(dark_head[2] * 255) - int(light_head[2] * 255))
-				kchk(&bad, sep > 100, fmt.tprintf("theme: Dark and Light really give a heading different colours (channel separation %d)", sep))
+				kchk(&bad, sep > 100, fmt.tprintf("theme: Dark and Light really give a heading different colors (channel separation %d)", sep))
 
 				g_theme = theme_dark()
 				db, dg, dr, dok := ink(&h, &doc, px_, x0, x1, ytop, ybot, m.head[1], cx, W, H)
@@ -34845,7 +34845,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- (5) the loaded FACES are part of the key ------------------------
 			//
-			// The theme term one section up exists because a layout bakes colours a
+			// The theme term one section up exists because a layout bakes colors a
 			// global can move underneath it. A layout also bakes GEOMETRY -- glyph
 			// positions, soft-wrap points, the block's own height -- out of the
 			// shaper at whatever advances the loaded families have, and Settings >
@@ -35239,7 +35239,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				// md_head_rules itself is deliberately not asserted here: it is
 				// @(private = "file") and should stay that way. The height above is
-				// the behaviour, and the predicate is an implementation detail of it.
+				// the behavior, and the predicate is an implementation detail of it.
 			}
 
 			// THE FIXED-PIXEL DECORATIONS, BY VALUE. Nothing asserted these: the
@@ -35364,7 +35364,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// THE FIRST BLOCK HAS NO SPACE ABOVE IT, whatever kind it is --
 			// Obsidian's `.markdown-rendered > :first-child { margin-top: 0 }`. This
-			// generalises what m.head_above[1] used to hardcode as 0 for h1 alone,
+			// generalizes what m.head_above[1] used to hardcode as 0 for h1 alone,
 			// and it lives in the walk's collapse rather than in any block's layout,
 			// so it needs a document to be observed in.
 			//
@@ -35447,7 +35447,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		//
 		// Everything here is asserted against the DRAW where it can be. "The
 		// offset is in pixels" is not observable from the scroll state -- a model
-		// that quantised the offset to whole lines would return the same anchors
+		// that quantized the offset to whole lines would return the same anchors
 		// -- so the assertion is that the readback moved by exactly the number of
 		// pixels asked for, which only a real pixel offset can satisfy.
 		md_scroll_selftest :: proc() -> (bad: int) {
@@ -35549,7 +35549,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						continue
 					}
 					// The topmost inked row moved up by exactly k. Rejects an
-					// ignored offset (delta 0), a quantised one (delta 0 until a
+					// ignored offset (delta 0), a quantized one (delta 0 until a
 					// whole line has accumulated) and an inverted one.
 					f2, _ := ink_rows(buf, int(x0), int(x1), 0, int(ybot))
 					schk(&bad, f2 == bf - k, fmt.tprintf("pixels: px=%d moves the first inked row up by exactly %d (%d -> %d)", k, k, bf, f2))
@@ -35823,7 +35823,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				schk(&bad, abs(vb0.thumb_y - vb0.track_y) < 0.5, fmt.tprintf("bar: ...and at the top its TOP meets the track's (%.1f vs %.1f)", vb0.thumb_y, vb0.track_y))
 				// The MIDDLE of the range, which the two ends cannot see: the clamp
 				// in md_vscrollbar_geo pins both ends whatever the multiplier is, so
-				// a bar that travelled the whole track instead of the track minus
+				// a bar that traveled the whole track instead of the track minus
 				// the thumb would still pass the two rows above. What separates
 				// them is that the geometry and vbar_frac_at are exact inverses --
 				// press the thumb, hold still, and the document does not move.
@@ -36541,7 +36541,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// paragraphs. MEASURED: exactly ONE up-step diverges, the one
 					// crossing that seam, and every other position on these two
 					// fixtures is exact. The bound is 1 rather than "a few" so it
-					// is an assertion about the seam and not a licence -- a second
+					// is an assertion about the seam and not a license -- a second
 					// divergence means the defect spread. Recorded as F10.
 					wchk(&bad, rev <= 1, fmt.tprintf("wheel[%s]: reversibility is exact but for the ONE up-step crossing the front-matter seam MD_RUNUP_LINES cannot clear (%d of %d fail; %s)", fx.name, rev, len(pos) - 1, fail_msg))
 				}
@@ -36772,7 +36772,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// `open` is the whole opening fence line (e.g. "```json"); its first
 			// three bytes close the block. Run for both marker characters: the
 			// preview toggles on either, so base.lex_markdown -- which is what the
-			// seed reads -- has to recognise both or the tilde case stays broken in
+			// seed reads -- has to recognize both or the tilde case stays broken in
 			// exactly the way Wyatt reported.
 			mf_run :: proc(bad: ^int, open: string, label: string) {
 				// Lines: 0 "# Heading", 1 "", 2 open, 3..102 json,
@@ -36874,7 +36874,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// sides must agree this opens one), so "body text" on line 2 is
 			// genuinely inside a fence. Before the fix, the drawer's own walk
 			// from byte 0 counted line 0 as a toggle too, so two toggles
-			// cancelled out and it disagreed with the lexer-driven seed.
+			// canceled out and it disagreed with the lexer-driven seed.
 			{
 				fixture := "    ```json\n```\nbody text\n"
 				doc := doc_from_content(transmute([]u8)strings.clone(fixture), "x.md", .UTF8)
@@ -36907,7 +36907,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// 1. ```powershell resolves a lexer. EXT_LEXERS has carried a real
 				//    PowerShell lexer at .ps1 the whole time and md_fence_lexer had no
 				//    alias for it, so the language most of Wyatt's notes are written in
-				//    got neither the mono face nor the colours that already existed.
+				//    got neither the mono face nor the colors that already existed.
 				//
 				//    `sh` is the control: it proves the alias table is reached at all,
 				//    so a failure on powershell means the alias is missing rather than
@@ -36929,13 +36929,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//    inline code that was correctly mono.
 				//
 				//    Asserted on the shape span's SET, which is what the shaper was
-				//    actually handed, rather than on a colour: the bug is about the
-				//    face and a colour check would pass with the face still wrong.
-				// THE THEME HAS TO BE REAL for any colour claim below to mean
+				//    actually handed, rather than on a color: the bug is about the
+				//    face and a color check would pass with the face still wrong.
+				// THE THEME HAS TO BE REAL for any color claim below to mean
 				// anything. mdfencetest never set it -- every other visual mode does
 				// -- so g_theme was the zero value and every syntax role resolved to
-				// the same {0,0,0,0}. The tokenisation control below counted eight
-				// spans in "one colour" and failed, which looked like broken
+				// the same {0,0,0,0}. The tokenization control below counted eight
+				// spans in "one color" and failed, which looked like broken
 				// highlighting and was an unpainted palette.
 				g_theme, UI_SCALE = theme_dark(), 1
 				h: Headless_Gpu
@@ -36975,9 +36975,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// seed via md_fence_seed, which cannot recover a lexer without the
 					// background line index a fresh test document has never built).
 					//
-					// A tokenised fence emits one span per token, so SEVERAL spans in
-					// more than one colour is the signature the fall-through cannot
-					// produce: it emits exactly one span in one colour.
+					// A tokenized fence emits one span per token, so SEVERAL spans in
+					// more than one color is the signature the fall-through cannot
+					// produce: it emits exactly one span in one color.
 					lexed :: proc(h: ^Headless_Gpu, m: ^Md_Metrics, lang, body: string) -> (spans, colors: int) {
 						src := strings.concatenate({"```", lang, "\n", body, "\n```\n"}, context.temp_allocator)
 						content := make([]u8, len(src))
@@ -36997,11 +36997,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						return len(lay.spans), len(seen)
 					}
 					ns, nc := lexed(&h, &m, "json", "{ \"key\": 42 }")
-					mf_chk(&bad, ns > 1 && nc > 1, fmt.tprintf("control: a fence WITH a lexer is TOKENISED (%d spans, %d colours)", ns, nc))
+					mf_chk(&bad, ns > 1 && nc > 1, fmt.tprintf("control: a fence WITH a lexer is TOKENIZED (%d spans, %d colors)", ns, nc))
 					// ...and the one without is not, which is what makes the counts
 					// above a signature rather than a number.
 					us, uc := lexed(&h, &m, "notalanguage", "{ \"key\": 42 }")
-					mf_chk(&bad, us == 1 && uc == 1, fmt.tprintf("...and one without a lexer is a single flat span (%d spans, %d colours)", us, uc))
+					mf_chk(&bad, us == 1 && uc == 1, fmt.tprintf("...and one without a lexer is a single flat span (%d spans, %d colors)", us, uc))
 
 					// 3. MARKDOWN IS NOT PARSED INSIDE A FENCE. The same fall-through
 					//    that gave a lexer-less fence the proportional face also ran
@@ -37193,7 +37193,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// no longer emitted cannot be observed from outside the draw, so
 				// this is a source count -- the same #load mechanism themetest's
 				// Text_Dim guard uses, and for the same reason: it is the only
-				// instrument available. Border_Subtle was the old `sep` colour, so
+				// instrument available. Border_Subtle was the old `sep` color, so
 				// its absence here is the rule's removal, and one Table_Zebra use
 				// is what replaced it.
 				{
@@ -37204,7 +37204,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// TWO uses since 2026-07-31, not one, and the second is not a
 					// second band: the gutter pass repaints the first 56px of each
 					// row as a cover strip over cells that have scrolled under the
-					// sticky gutter, in that row's own band colour. Both read the
+					// sticky gutter, in that row's own band color. Both read the
 					// parity from table_row_band, so they cannot disagree about
 					// which rows are banded; what this count still guards is that
 					// nothing has grown a THIRD site.
@@ -37326,7 +37326,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					//    not table_row_rect_y (the band producer) -- because
 					//    those are two different procedures (table.odin's "ONE
 					//    producer" comment notwithstanding: there are two, one
-					//    for the band and one for the text) and a band-centre
+					//    for the band and one for the text) and a band-center
 					//    probe cannot tell them apart. A full-row divergence
 					//    between the two (table_row_baseline_y silently computing
 					//    row r+1's y) still lands well inside row r's BAND, so it
@@ -37478,11 +37478,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//
 				//    The header owns line 0, so doc.top == 0 and doc.top ==
 				//    off[1] are one scroll position. The first pair below is the
-				//    bug as it would be without the normalise in main.odin's
+				//    bug as it would be without the normalize in main.odin's
 				//    table wheel branch -- asserted to be a no-op, which is what
 				//    makes the second pair's success mean something. A test that
-				//    only checked the normalised path would pass with the
-				//    normalise deleted, since doc_scroll moves doc.top either way.
+				//    only checked the normalized path would pass with the
+				//    normalize deleted, since doc_scroll moves doc.top either way.
 				{
 					doc.top = 0
 					raw_before, _ := table_data_start(&doc)
@@ -37491,7 +37491,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					chk(
 						&bad,
 						raw_before == off[1] && raw_after == off[1],
-						fmt.tprintf("un-normalised, the first notch is a DEAD notch: first data row %d -> %d (both want %d)", raw_before, raw_after, off[1]),
+						fmt.tprintf("un-normalized, the first notch is a DEAD notch: first data row %d -> %d (both want %d)", raw_before, raw_after, off[1]),
 					)
 
 					doc.top = 0
@@ -37499,7 +37499,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					doc_scroll(&doc, &t, 1, trows)
 					if s, sok := table_data_start(&doc); sok {doc.top = s}
 					norm_after, _ := table_data_start(&doc)
-					chk(&bad, norm_after == off[2], fmt.tprintf("normalised, it advances one row: first data row %d (want %d)", norm_after, off[2]))
+					chk(&bad, norm_after == off[2], fmt.tprintf("normalized, it advances one row: first data row %d (want %d)", norm_after, off[2]))
 
 					// ...and scrolling back up cannot rest below line 1.
 					doc.top = off[1]
@@ -37510,13 +37510,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					doc.top = 0
 
 					// The pair above proves the MECHANISM, and nothing more: it
-					// normalises doc.top itself, so deleting the normalise from
+					// normalizes doc.top itself, so deleting the normalize from
 					// main.odin's wheel branch leaves every row of it green. This
 					// counts the two calls that have to be there -- the only
 					// instrument available, since the wheel needs a real
 					// WM_MOUSEWHEEL and this environment cannot inject one.
 					nnorm := strings.count(#load("main.odin", string), "table_data_start(doc)")
-					chk(&bad, nnorm == 2, fmt.tprintf("main.odin normalises doc.top on BOTH sides of the grid's scroll (%d calls, want 2)", nnorm))
+					chk(&bad, nnorm == 2, fmt.tprintf("main.odin normalizes doc.top on BOTH sides of the grid's scroll (%d calls, want 2)", nnorm))
 				}
 
 				// 8. A header with nothing under it has no data rows -- the case
@@ -37578,7 +37578,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//    them here, never by loosening the count. It has happened once:
 				//    2026-08-05 extracted the loop's routing into key_route, `cmd`
 				//    became `r.cmd`, and this went red on the next sweep with the
-				//    guarded behaviour completely intact. That is the check working --
+				//    guarded behavior completely intact. That is the check working --
 				//    it cannot tell a rename from the regression, so it reports both,
 				//    and the answer is to re-read the call and re-state it exactly.
 				//    Second time: 2026-12-09 routed every in-frame dispatch through
@@ -37596,7 +37596,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// 10. A zoomed font can never make rows overlap. The design values
 				//    are floors, not fixed heights -- at 200% zoom the line box is
 				//    48px and a flat 26px row would draw every cell over its
-				//    neighbour.
+				//    neighbor.
 				{
 					big := BASE_PX_96 * 3
 					chk(&bad, table_row_h(big) >= line_height(big), fmt.tprintf("at px=%.0f the row (%.0f) still holds the line box (%.0f)", big, table_row_h(big), line_height(big)))
@@ -37915,7 +37915,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					switch route {
 					case .Wheel:
 						// main.odin's wheel arm, in its own order: it commits first
-						// ("rows shift underfoot") and normalises doc.top through
+						// ("rows shift underfoot") and normalizes doc.top through
 						// table_data_start on both sides of the scroll. The commit
 						// below is the arm's own, so this route passes with or
 						// without the guard -- see the note above the proc.
@@ -38146,12 +38146,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// F3: §10's appearance -- the header fill, the rule's colour AND
+			// F3: §10's appearance -- the header fill, the rule's color AND
 			// thickness, and the zebra's parity -- asserted on PIXELS from a real
-			// device, not a source count. A source count can only prove a colour
+			// device, not a source count. A source count can only prove a color
 			// role's NAME appears somewhere in table.odin; it cannot say which
 			// rows get banded or which pixel a rule actually lands on, and a
-			// reviewer changing all three at once (header fill, rule colour +
+			// reviewer changing all three at once (header fill, rule color +
 			// thickness, zebra parity) left every existing mode green. Its own
 			// proc for the same stack-frame reason as tg_page.
 			tg_appearance :: proc() -> (bad: int) {
@@ -38177,13 +38177,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				TABLE_GUTTER_W = TABLE_GUTTER_W_96
 				BASE_PX = BASE_PX_96
 
-				// Four sentinel colours, maximally far apart in every channel, in
+				// Four sentinel colors, maximally far apart in every channel, in
 				// place of the real theme's -- Table_Zebra is DELIBERATELY close
 				// to Bg_Base (table.odin's own comment: "judged against Bg_Base
 				// ... for the LACK of contrast"), which is exactly the row this
 				// check cares about and exactly the pair a small-tolerance pixel
 				// sample could confuse with rendering noise. Sentinels turn "is
-				// this pixel close to a near-identical neighbour" into "is this
+				// this pixel close to a near-identical neighbor" into "is this
 				// pixel exactly A, B, C or D", which is what makes a tight
 				// tolerance safe to use below. Real device, real quad pipeline,
 				// real table_draw -- only the theme's VALUES are substituted.
@@ -38429,8 +38429,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// The assertion. Absolute row (r+1) is drawn at visible row r+1 in
 				// frame 1 and at visible row r in frame 2; its band must be the same
-				// colour in both. Under `r % 2` the two disagree for EVERY r, so a
-				// single mismatch is not a rounding artefact.
+				// color in both. Under `r % 2` the two disagree for EVERY r, so a
+				// single mismatch is not a rounding artifact.
 				mism, probed := 0, 0
 				for r in 0 ..< rows - 1 {
 					y1 := int(table_row_rect_y(px, r + 1) + table_row_h(px) * 0.3)
@@ -38447,9 +38447,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 				}
 				chk(&bad, probed >= 3, fmt.tprintf("enough rows were actually probed (%d)", probed))
-				chk(&bad, mism == 0, fmt.tprintf("a band belongs to its ABSOLUTE row across a one-row scroll (%d of %d rows changed colour)", mism, probed))
+				chk(&bad, mism == 0, fmt.tprintf("a band belongs to its ABSOLUTE row across a one-row scroll (%d of %d rows changed color)", mism, probed))
 
-				// And the bands are not simply all one colour, which would satisfy
+				// And the bands are not simply all one color, which would satisfy
 				// the compare above with the parity deleted entirely.
 				nband := 0
 				for r in 0 ..< rows {
@@ -38521,7 +38521,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					acc := 0
 					for v in table_abs_rows(d, n) {if v != TABLE_ABS_NONE {acc += v}}
 					el := time.duration_microseconds(time.tick_since(t0))
-					if acc < 0 {fmt.print("")} // keep the loop from being optimised away
+					if acc < 0 {fmt.print("")} // keep the loop from being optimized away
 					return el
 				}
 				one := time_n(&d, 1)
@@ -38603,7 +38603,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// all; rows 2 and 3 are data rows 1 and 2 and must say so. Row 4 is
 				// past the end: the empty line after the final newline is the file's
 				// terminator and not a row (table_is_row_start), so it has no number.
-				// This pinned the old artefact -- a numbered blank row -- so that a
+				// This pinned the old artifact -- a numbered blank row -- so that a
 				// change to it would not be silent; this is that change.
 				absn := table_abs_rows(&d, 5)
 				want := [5]int{0, TABLE_ABS_NONE, 1, 2, TABLE_ABS_NONE}
@@ -39047,17 +39047,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// 4. Double-click to fit: the override goes and the column comes
 				//    back at the width the sample measured for IT -- captured above
 				//    before the drag, and different from both the dragged width and
-				//    from its neighbours', so no two numbers here coincide.
+				//    from its neighbors', so no two numbers here coincide.
 				table_col_fit(&d, 1)
 				chk(&bad, len(d.table_widths) == 0, "a fit clears the widths so the sample runs again")
 				if len(d.table_widths) == 0 {table_compute_widths(&d, &t)}
 				chk(&bad, d.table_widths[1] == nat1, fmt.tprintf("...and column 1 is back to its own content width (%d, want %d)", d.table_widths[1], nat1))
-				chk(&bad, nat1 != d.table_widths[0] && nat1 != d.table_widths[2], fmt.tprintf("...which is distinct from its neighbours' (%d vs %d, %d)", nat1, d.table_widths[0], d.table_widths[2]))
+				chk(&bad, nat1 != d.table_widths[0] && nat1 != d.table_widths[2], fmt.tprintf("...which is distinct from its neighbors' (%d vs %d, %d)", nat1, d.table_widths[0], d.table_widths[2]))
 
 				// 5. A WIDE WINDOW STRETCHES NOTHING -- the user's dragged column
 				//    and the automatic ones alike. This case used to assert the
 				//    opposite half ("the others still absorb the leftover"), which
-				//    is the behaviour Wyatt reported as a defect on 2026-07-31; it
+				//    is the behavior Wyatt reported as a defect on 2026-07-31; it
 				//    now asserts the decision that replaced it, on the same fixture
 				//    and through the same drag, so the reversal is visible in the
 				//    test rather than only in a comment.
@@ -39152,7 +39152,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				TABLE_GUTTER_W = TABLE_GUTTER_W_96
 				BASE_PX = BASE_PX_96
 				// Sentinels again, for tg_appearance's reason: Warning against the real
-				// Bg_Base is a colour comparison, and this wants an identity one.
+				// Bg_Base is a color comparison, and this wants an identity one.
 				bg_s := [4]f32{0, 0, 0, 1}
 				warn_s := [4]f32{1, 0, 1, 1}
 				zeb_s := [4]f32{0, 0, 0.5, 1}
@@ -39269,7 +39269,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// File order deliberately unlike sorted order in BOTH columns tested,
 				// and row 4 is MALFORMED -- the plan's "with a malformed row in the
 				// set", so the sort has to carry a short row through without dropping
-				// it (§10) and without it desynchronising the offsets after it.
+				// it (§10) and without it desynchronizing the offsets after it.
 				lines := [?]string {
 					"id,name,qty",
 					"3,delta,10",
@@ -39608,7 +39608,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 				}
 				// The sort clause NAMES ITS OWN UNDO, in words. Wyatt rejected three
-				// affordances that added another unlabelled target -- "how will the
+				// affordances that added another unlabeled target -- "how will the
 				// person know what to click and where to reset" -- so the sentence
 				// itself is the answer, and it is asserted as a literal because the
 				// wording IS the feature.
@@ -39996,7 +39996,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// exactly the pair that disagreed.
 					//
 					// MEASURED AT A NARROWER WINDOW than the rest of this block,
-					// and that is a real behaviour change rather than a fixture
+					// and that is a real behavior change rather than a fixture
 					// tweak. The grid pans in pixels now, so the bar is shown only
 					// when the table genuinely overflows; under the old column model
 					// `max` was `table_cols - 1`, so ANY table with two or more
@@ -40090,7 +40090,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						chk(&bad, digit_overlaps == 0, fmt.tprintf("%s: no KEY column's label reaches into the digit's slot either (%d of %d did)", tag, digit_overlaps, digit_cols))
 						chk(&bad, digit_gaps_ok == digit_cols, fmt.tprintf("%s: ...and every one keeps the gap beside the digit too (%d of %d)", tag, digit_gaps_ok, digit_cols))
 						// The slot is inside its own cell and on screen, so the
-						// arrow cannot be drawn over the neighbouring column.
+						// arrow cannot be drawn over the neighboring column.
 						strays := 0
 						for col in cols {
 							a := table_sort_arrow_rect(col, px, table_right(W))
@@ -40130,7 +40130,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						hc, hov_off := table_header_hover_col(&d, cw, W, edge - tol - 2, hy, px)
 						chk(&bad, hov_off && hc == 0, fmt.tprintf("%s: ...and %.0fpx further in it lights column 0 (%v, %d)", tag, tol + 2, hov_off, hc))
 						// Never both, anywhere along the band, and never a hover the
-						// press would not honour: main.odin tests the edge first and
+						// press would not honor: main.odin tests the edge first and
 						// then this same producer, so hover == "a press here acts on
 						// this column" -- a sort everywhere in the cell except the
 						// chevron's own rectangle, which opens that same column's
@@ -40440,7 +40440,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			//
 			// With pixel scrolling the leftmost column slides under the row-number
 			// gutter, and there is no scissor rect in this renderer -- the gutter is
-			// drawn LAST, as a cover strip in the row's own band colour (table_draw's
+			// drawn LAST, as a cover strip in the row's own band color (table_draw's
 			// gutter pass). Draw it first, as it was until 2026-07-31, and a cell's
 			// glyphs are painted over the row numbers.
 			//
@@ -40453,7 +40453,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// had been clamped to zero. The `scrolled` assertion below is what pins
 			// it now.
 			//
-			// Detected on the GREEN CHANNEL rather than by matching a colour: the
+			// Detected on the GREEN CHANNEL rather than by matching a color: the
 			// sentinels give the cell text a channel neither the band nor the page
 			// has, so a partly-covered glyph edge counts too. x < 34 is left of where
 			// any 1-digit row number reaches (right-aligned to gutter - pad = 46,
@@ -41312,8 +41312,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// The save goes through doc_save_err -> atomic_write_begin/commit,
 				// i.e. temp file + rename, never a held handle on the target. That
-				// is how "never lock the user's file" is honoured and this path
-				// must not stop honouring it because the name got long.
+				// is how "never lock the user's file" is honored and this path
+				// must not stop honoring it because the name got long.
 				body := "long path, first write\n"
 				dup := make([]u8, len(body)) // doc_from_content takes ownership
 				copy(dup, transmute([]u8)body)
@@ -42682,7 +42682,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// glyph, do they get ink, and does the cell grid reserve the right width?
 		//
 		// Wyatt's call 2026-08-02: "basic ones supported", monochrome, correct
-		// width. NOT a colour-glyph path -- COLR/CPAL layer compositing is a
+		// width. NOT a color-glyph path -- COLR/CPAL layer compositing is a
 		// separate renderer feature and is explicitly out.
 		if os.args[1] == "emojitest" {
 			bad := 0
@@ -42707,14 +42707,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			fmt.println("-- and the grid reserves the width it actually draws --")
 			// An emoji is full-width, so the grid must give it two cells or the
-			// glyph overlaps its neighbour and every column after it on the row is
+			// glyph overlaps its neighbor and every column after it on the row is
 			// off by one -- which is the caret/selection misalignment recorded in
 			// requested-features.md §4.
 			for r in ([]rune{'\U0001F600', '\U0001F44D'}) {
 				cells := plat.text_cell_width_at(&t, r, 0, .Doc)
 				ec(&bad, cells == 2, fmt.tprintf("U+%04X occupies %d cells (want 2, full-width)", u32(r), cells))
 			}
-			// A plain ASCII neighbour must be unaffected -- the width rule is
+			// A plain ASCII neighbor must be unaffected -- the width rule is
 			// per-glyph, not a mode the emoji switches on.
 			ec(&bad, plat.text_cell_width_at(&t, 'A', 0, .Doc) == 1, "an ASCII letter is still one cell")
 			fmt.println("-- a string measures as the sum, so the caret lands after it --")
@@ -42794,7 +42794,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// during batch 7 task 1).
 		//
 		// So the cases below come in pairs wherever possible: a column where the
-		// two behaviours agree (0, 4, 8) to pin the wrap-around, and a column
+		// two behaviors agree (0, 4, 8) to pin the wrap-around, and a column
 		// where they cannot (1, 2, 3, 5) to make the check fail if the advance
 		// ever goes back to being constant.
 		if os.args[1] == "tabstoptest" {
@@ -42817,7 +42817,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				fmt.println("--- the advance, tab_width=4 ---")
 				chk("text_tab_width after text_load_faces", plat.text_tab_width(&t), 4, bad)
-				// 0 and 4 are 4 under BOTH behaviours; 1/2/3/5/6/7 cannot be.
+				// 0 and 4 are 4 under BOTH behaviors; 1/2/3/5/6/7 cannot be.
 				chk("'\\t' at col 0", plat.text_cell_width_at(&t, '\t', 0, .Doc), 4, bad)
 				chk("'\\t' at col 1", plat.text_cell_width_at(&t, '\t', 1, .Doc), 3, bad)
 				chk("'\\t' at col 2", plat.text_cell_width_at(&t, '\t', 2, .Doc), 2, bad)
@@ -43094,7 +43094,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// A row longer than BLOCK_ROW_CAP can still resolve a rectangle that
 			// sits entirely near its start: the walk finds cell_hi long before it
 			// would ever need to see past the cap, so this must SUCCEED. Refusing
-			// here (the old behaviour) meant every rectangle over a minified-JSON
+			// here (the old behavior) meant every rectangle over a minified-JSON
 			// or log line resolved to nothing.
 			long := make([]u8, BLOCK_ROW_CAP + 500)
 			for i in 0 ..< len(long) {long[i] = 'x'}
@@ -43223,12 +43223,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				block_active(&stdoc),
 			)
 
-			// block_bounds normalises regardless of drag direction: up-and-left
+			// block_bounds normalizes regardless of drag direction: up-and-left
 			// must describe the same rectangle as down-and-right from the other
 			// corner. The vertical axis is a BYTE OFFSET now (500 and 200 are
 			// line starts, not line 500 and line 200), so the min/max is a
 			// comparison of offsets -- but the property under test is unchanged:
-			// both axes normalise independently.
+			// both axes normalize independently.
 			bd: Document
 			bd.block_anchor_line_start, bd.block_anchor_cell = 500, 10
 			bd.block_cursor_line_start, bd.block_cursor_cell = 200, 3
@@ -43239,7 +43239,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			cb := loff_lo == 200 && loff_hi == 500 && lcell_lo == 3 && lcell_hi == 10 &&
 				loff_lo == roff_lo && loff_hi == roff_hi && lcell_lo == rcell_lo && lcell_hi == rcell_hi
 			if !cb {fail = true}
-			fmt.printfln("  %-6s block_bounds normalises drag direction: offs [%d,%d] cells [%d,%d]", "ok" if cb else "FAIL", loff_lo, loff_hi, lcell_lo, lcell_hi)
+			fmt.printfln("  %-6s block_bounds normalizes drag direction: offs [%d,%d] cells [%d,%d]", "ok" if cb else "FAIL", loff_lo, loff_hi, lcell_lo, lcell_hi)
 
 			// block_clear turns block_active off (and, zero-is-initialization,
 			// resets the geometry so a caller that forgets the guard reads an
@@ -43258,7 +43258,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// the non-Alt branch, so a press with Alt held and a seeded block
 			// used to leave it live. The proc no longer TAKES an `alt` argument
 			// (whole-branch review LOW 6: it never read the one it had), so what
-			// this now asserts is the same behaviour with the modifier removed
+			// this now asserts is the same behavior with the modifier removed
 			// from the interface entirely -- there is no longer a value that
 			// could gate it.
 			bd.block = true
@@ -43561,7 +43561,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// double-click word-select, triple-click line-select and jumping to
 			// a find match. Each case below sets up its own state explicitly
 			// (fresh Document, block seeded fresh) rather than depending on a
-			// neighbouring case, per the same rule as the Alt+Shift+Right fix
+			// neighboring case, per the same rule as the Alt+Shift+Right fix
 			// above.
 			{
 				// apply_snapshot, via doc_undo (doc.odin): a block active when
@@ -43641,7 +43641,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// corners, and main.odin resolves each one's line start through
 				// block_line_start_at before calling). A drag from (offset 500,
 				// cell 10) to (offset 200, cell 3), up-and-left, is stored exactly
-				// as given; block_bounds (already proven above to normalise
+				// as given; block_bounds (already proven above to normalize
 				// regardless of drag direction) is what turns it into
 				// offs [200,500] x cells [3,10].
 				psp: Document
@@ -43661,7 +43661,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					pcell_hi == 10
 				if !cP {fail = true}
 				fmt.printfln(
-					"  %-6s block_set_from_points stores both ends directly, bounds normalise: anchor=(off %d,cell %d) cursor=(off %d,cell %d) bounds=offs[%d,%d] cells[%d,%d]",
+					"  %-6s block_set_from_points stores both ends directly, bounds normalize: anchor=(off %d,cell %d) cursor=(off %d,cell %d) bounds=offs[%d,%d] cells[%d,%d]",
 					"ok" if cP else "FAIL",
 					psp.block_anchor_line_start,
 					psp.block_anchor_cell,
@@ -43773,11 +43773,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !cA {fail = true}
 				fmt.printfln("  %-6s quad count == spanned rows reaching cell_lo: n=%d (want 3)", "ok" if cA else "FAIL", nA)
 
-				// Fill colour is the same role the linear selection uses -- a
-				// rectangle is still a selection, not a new colour.
+				// Fill color is the same role the linear selection uses -- a
+				// rectangle is still a selection, not a new color.
 				cCol := nA > 0 && rectq[0].color == g_theme[.Selection_Doc]
 				if !cCol {fail = true}
-				fmt.printfln("  %-6s fill colour is g_theme[.Selection_Doc]: got=%v want=%v", "ok" if cCol else "FAIL", rectq[0].color, g_theme[.Selection_Doc])
+				fmt.printfln("  %-6s fill color is g_theme[.Selection_Doc]: got=%v want=%v", "ok" if cCol else "FAIL", rectq[0].color, g_theme[.Selection_Doc])
 
 				// B: requirement 2 -- a row too short to reach cell_lo emits no
 				// quad. Line 2 (CJK, 11 cells) reaches cells [8,10); line 3
@@ -45259,7 +45259,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// guards had no test at all. Ctrl+L's clear is load-bearing (filter
 			// view's rows are a non-contiguous subset of the document's lines,
 			// while every block operation walks the buffer's own logical lines),
-			// and the guards inside block.odin are its second line of defence.
+			// and the guards inside block.odin are its second line of defense.
 			// Same shape as AK, one view toggle over.
 			//
 			// Sabotage: remove `if block_active(doc) {block_clear(doc)}` from
@@ -45319,7 +45319,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// AM: WHOLE-BRANCH LOW 7 -- the Alt+drag gesture's latches moved out of
 			// main.odin's frame loop into Block_Drag / block_drag_press /
 			// block_drag_update (block.odin). The fold was required to be
-			// behaviour-preserving, and this is what says so: as four inline
+			// behavior-preserving, and this is what says so: as four inline
 			// locals in the frame loop none of this could be driven headlessly at
 			// all (there is no seam to simulate a real WM_LBUTTONDOWN), so the
 			// once-per-gesture note latch in particular was previously untestable.
@@ -46367,7 +46367,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// The gate is only affordable because of the resolution cache, so the
-			// cache's own behaviour is asserted rather than assumed. Three claims,
+			// cache's own behavior is asserted rather than assumed. Three claims,
 			// each of which some plausible wrong implementation would break:
 			//
 			//   - a missing target is not decorated              (the gate works)
@@ -47043,7 +47043,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// scans one line per call and the paragraph join costs nothing measurable
 			// here. Real prose that a wrapping editor produced has no blank line
 			// inside a paragraph at all, and there each md_para_bounds call walks the
-			// whole run -- every resolver call, before md_para_run memoised it.
+			// whole run -- every resolver call, before md_para_run memoized it.
 			//
 			// Whole scroll frame, debug build, this machine, 2026-08-01. The first
 			// two columns are the reviewer's on the same fixtures; the last two are
@@ -47500,9 +47500,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// recover the same offset -- geo maps an offset to a thumb origin and
 			// pos_at maps it back, so the two have to be exact inverses.
 			//
-			// This used to round-trip the thumb CENTRE, because pos_at took a
+			// This used to round-trip the thumb CENTER, because pos_at took a
 			// pointer and subtracted half a thumb from it. That made the check pass
-			// through the centring rather than through the geometry, and it is why
+			// through the centering rather than through the geometry, and it is why
 			// the vertical bar's identical mismatch went unnoticed: no test on
 			// either axis ever compared a drawn thumb position with the position a
 			// drag recovers from it.
@@ -47718,7 +47718,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// It pushed one undo entry per match. UNDO_MAX is 200 and evicts the oldest,
 		// so replacing more than 200 occurrences discarded the pre-replace snapshot --
 		// the document before the replace became unreachable by any number of Ctrl+Z.
-		// The count here is deliberately above UNDO_MAX so the old behaviour cannot
+		// The count here is deliberately above UNDO_MAX so the old behavior cannot
 		// pass. And an empty replacement went through doc_insert_text, which returns
 		// early on empty input before deleting the selection, so "remove every X" was
 		// a silent no-op.
@@ -47948,7 +47948,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			tmp := os.get_env("TEMP", context.temp_allocator)
 
 			// "caf\xC3\xA9" is valid UTF-8 for "café" and detect says UTF8. The same
-			// bytes read as Windows-1252 are "cafÃ©" -- the real-world mislabelling,
+			// bytes read as Windows-1252 are "cafÃ©" -- the real-world mislabeling,
 			// and an assertion that cannot pass if the override is ignored.
 			u8f := fmt.tprintf("%s%cnewtpad_enc_u8.txt", tmp, '\\')
 			plat.file_write_atomic(u8f, transmute([]u8)string("caf\xC3\xA9"))
@@ -48021,7 +48021,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			bad += reopen_case(u8f)
 
-			// The size cap. Re-decoding under a forced encoding materialises the
+			// The size cap. Re-decoding under a forced encoding materializes the
 			// whole file twice on the UI thread, so above REOPEN_TRANSCODE_MAX_BYTES
 			// the command must change NOTHING -- not a truncated document, not an
 			// empty one a following Ctrl+S would write over the file. The cap is
@@ -48689,7 +48689,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// was, while their Up/Down siblings worked. command_named is what lets a
 			// named invocation past the gate, and this is the only check in the tree
 			// that can see it: keytest exercises the CHORDS, and blocktest calls
-			// command_dispatch with a synthesised Alt+Shift event, so neither one
+			// command_dispatch with a synthesized Alt+Shift event, so neither one
 			// goes through palette_execute.
 			//
 			// Asserts on the RECTANGLE, not on a return value -- palette_execute
@@ -49228,7 +49228,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// cells -- NOT over WRAP_LONG_CELLS, so the line must not force-wrap.
 			// Under a fixed four each pair costs 5, 256 pairs is 1280, and the
 			// line force-wraps. The 300-pair case is the control: 1200 cells is
-			// over the threshold under either behaviour, so a check stuck at
+			// over the threshold under either behavior, so a check stuck at
 			// `false` fails it.
 			tab_wrap_decision :: proc(t: ^plat.Text) -> (bad: int) {
 				one :: proc(t: ^plat.Text, pairs: int, want: bool) -> bool {
@@ -49246,7 +49246,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return ok
 				}
 				if !one(t, 256, false) {bad += 1} // 1024 cells: exactly at, not over, the threshold
-				if !one(t, 300, true) {bad += 1} // 1200 cells: over it under either behaviour
+				if !one(t, 300, true) {bad += 1} // 1200 cells: over it under either behavior
 				return
 			}
 			bad += tab_wrap_decision(&t)
@@ -49366,9 +49366,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done_flag("rowtest", fail)
 		}
 
-		// `newtpad themetest` proves theme_dark() only ever holds colours that
+		// `newtpad themetest` proves theme_dark() only ever holds colors that
 		// genuinely appeared in the pre-migration UI. Dark is a *consolidation*
-		// (66 faithful roles collapsed to 25 by merging near-duplicate greys), so
+		// (66 faithful roles collapsed to 25 by merging near-duplicate grays), so
 		// it is no longer pixel-identical to the old literals -- the old "every
 		// value equals the one literal it replaces" guard doesn't apply anymore.
 		// What replaces it: each role may hold any one of the several literals
@@ -49390,7 +49390,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// the switch that keeps Dark drawing the pre-6du token classes.
 				if role in THEME_EXTENDED_ROLES {
 					if d[role].a != 0 {
-						fmt.printfln("  FAIL   %v is SET in Dark: every C-family file would start colouring it", role)
+						fmt.printfln("  FAIL   %v is SET in Dark: every C-family file would start coloring it", role)
 						fail = true
 					}
 					continue
@@ -49421,7 +49421,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// because the same omission is available to either one.
 			//
 			// Note this deliberately tests theme_dark()/theme_light() only, never a
-			// theme loaded from a file: `caret #ff00ff` is a legitimate colour for
+			// theme loaded from a file: `caret #ff00ff` is a legitimate color for
 			// a user to write, and the file round-trip test below uses exactly that
 			// value.
 			{
@@ -49441,7 +49441,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// Two role pairs sit next to each other on screen and must not read as
-			// the same colour. Both are lifted from HANDOFF 6w's "what only Wyatt
+			// the same color. Both are lifted from HANDOFF 6w's "what only Wyatt
 			// can check" list, so they stop depending on someone noticing:
 			//
 			//   Syn_Comment vs Text_Muted -- the gutter line numbers are Text_Muted
@@ -49486,9 +49486,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 			}
 
-			// Colourblind separation, simulated.
+			// Colorblind separation, simulated.
 			//
-			// Wyatt is orange/green colourblind and the first version of this
+			// Wyatt is orange/green colorblind and the first version of this
 			// palette was unusable for him: "it's like there's not enough of a
 			// difference between the text and comments and strings". Measured,
 			// body text and strings sat at dE 6.4 under simulation and strings
@@ -49575,7 +49575,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					ok := worst >= FLOOR
 					if !ok {fail = true}
 					fmt.printfln(
-						"  %-6s %s colourblind separation: worst adjacent pair %v/%v at dE %.1f (need %.0f)",
+						"  %-6s %s colorblind separation: worst adjacent pair %v/%v at dE %.1f (need %.0f)",
 						"ok" if ok else "FAIL", name, wa, wb, worst, FLOOR,
 					)
 				}
@@ -49630,12 +49630,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					{.Text_Primary, .Table_Zebra, 4.5, "body on a table zebra band"},
 					{.Scrollbar_Thumb, .Bg_Base, 3.0, "scrollbar thumb (non-text, 1.4.11)"},
 					// Hearth (UI spec 1.1, 1.2, 17): every pair the spec measures, on
-					// the surface it really sits on. The quiet grey is held on all
+					// the surface it really sits on. The quiet gray is held on all
 					// four surfaces it appears on -- that is the S1 lock, and the row
 					// the prototype's #8F877B fails.
-					{.Text_Muted, .Bg_Panel, 4.5, "quiet grey on the frame (menu row, settings nav)"},
-					{.Text_Muted, .Bg_Raised, 4.5, "quiet grey on a raised surface (shortcuts in a menu)"},
-					{.Text_Muted, .Bg_Hover, 4.5, "quiet grey on a hovered row"},
+					{.Text_Muted, .Bg_Panel, 4.5, "quiet gray on the frame (menu row, settings nav)"},
+					{.Text_Muted, .Bg_Raised, 4.5, "quiet gray on a raised surface (shortcuts in a menu)"},
+					{.Text_Muted, .Bg_Hover, 4.5, "quiet gray on a hovered row"},
 					{.Text_Muted, .Bg_Sunk, 4.5, "a field's placeholder"},
 					{.Text_Secondary, .Bg_Base, 4.5, "secondary text on the editor"},
 					{.Text_Secondary, .Bg_Raised, 4.5, "an inactive label on a card"},
@@ -49723,7 +49723,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// and its quietest hover FILL, measured in the same theme.
 						// Border_Subtle is the positive control that matters: it is
 						// the role the deleted column separators drew with
-						// (table.odin's old `sep`), so "reuse the separator colour
+						// (table.odin's old `sep`), so "reuse the separator color
 						// for the band" is the actual mistake available in this
 						// change, and this row is what rejects it. Bg_Hover is the
 						// other end -- the quietest thing in the palette that is
@@ -49847,13 +49847,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// is the seam the "every role differs" rule below is expressed through,
 			// and a future deliberately-shared role needs somewhere to say so.
 			is_shared_role :: proc(role: Color_Role) -> (shared: bool, reason: string) {
-				// The callout families (batch 2): a callout type's colour is its
+				// The callout families (batch 2): a callout type's color is its
 				// IDENTITY (a warning is orange), drawn on a 10% wash of itself, so
 				// Dark and Light keep the one value batch 2 drew under both. Only the
 				// Obsidian themes, which match Obsidian's per-theme palettes, differ.
 				#partial switch role {
 				case .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey:
-					return true, "a callout type's identity colour, drawn on its own wash"
+					return true, "a callout type's identity color, drawn on its own wash"
 				case .On_Match_Current:
 					return true, "text on the current find hit, a light amber fill in both themes (UI spec 1.2: #1C1B1A in both)"
 				}
@@ -49914,7 +49914,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 
 				// A file naming several roles round-trips: every named role comes
-				// back exactly as written. Expected colours are computed the same
+				// back exactly as written. Expected colors are computed the same
 				// way theme_parse_hex does (f32(digit-pair) / 255), not by
 				// reusing theme_parse_hex itself, so a bug in that arithmetic
 				// can't hide behind agreeing with its own test.
@@ -49965,7 +49965,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					os.remove(path)
 				}
 
-				// Each malformed-colour form leaves that role at the built-in
+				// Each malformed-color form leaves that role at the built-in
 				// value -- never the zero value, which is transparent black and
 				// would render as an invisible hole rather than an obvious error.
 				{
@@ -50089,7 +50089,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// A '#' comment line is ignored, including one whose text contains
 				// a role name -- the exported file is full of both.
 				{
-					path := write_theme_file(tdir, "comments", "# caret #ffffff is the caret colour\n#link #ffffff\nlink #112233\n")
+					path := write_theme_file(tdir, "comments", "# caret #ffffff is the caret color\n#link #ffffff\nlink #112233\n")
 					got := theme_load_file(path, d)
 					ok := got[.Link] == [4]f32{f32(0x11) / 255, f32(0x22) / 255, f32(0x33) / 255, 1} && got[.Caret] == d[.Caret]
 					if !ok {fail = true}
@@ -50330,7 +50330,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// read degrades to just the two built-ins on ANY failure (transient
 			// or not), so validating on load meant a good custom theme name could
 			// be silently and permanently overwritten with "Dark" by the very
-			// next settings_save. Where the fallback behaviour now lives instead
+			// next settings_save. Where the fallback behavior now lives instead
 			// is theme_resolve, so that -- not settings_load -- is what this
 			// checks.
 			{
@@ -50356,10 +50356,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				settings_save(settings_default())
 			}
 
-			// The document-canvas clear colour (main.odin:842) reads doc_canvas_clear(),
+			// The document-canvas clear color (main.odin:842) reads doc_canvas_clear(),
 			// not its own copy of Bg_Base -- see that proc's comment for the bug this
 			// guards against (a loose three-scalar literal that quietly kept the old
-			// Dark canvas colour after Light shipped, invisible to every `{r, g, b, a}`
+			// Dark canvas color after Light shipped, invisible to every `{r, g, b, a}`
 			// grep this batch ran). Reading gfx_begin_frame's actual argument isn't
 			// practical from here, so this proves the one thing that IS practical: the
 			// helper is a live read of g_theme, not a cached/baked copy -- swap
@@ -50389,7 +50389,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// time (the same #load links.odin already uses for text_exts.txt) and
 			// every occurrence is counted against an allowlist. A new one fails
 			// here and forces the question to be answered deliberately, which is
-			// all a guard can do -- the draw call takes a colour, not a role, so
+			// all a guard can do -- the draw call takes a color, not a role, so
 			// nothing at runtime can know which tier it was handed.
 			//
 			// This is the only mechanism available: Odin cannot introspect a
@@ -50498,7 +50498,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			chk("LF: last line down is a no-op", one("a\nb\n", .LF, 2, 1), "a\nb\n", &fail)
 			// the bail arithmetic could plausibly strip the trailing newline instead of
 			// preserving it -- pin the case where a properly-terminated true last line
-			// receives a new neighbour rather than being swapped with a phantom row.
+			// receives a new neighbor rather than being swapped with a phantom row.
 			chk("LF: down into true last line", one("a\nb\nc\n", .LF, 2, 1), "a\nc\nb\n", &fail)
 			// the last line WITHOUT a trailing newline -- which line lacks one changes
 			chk("LF: unterminated last up", one("a\nb", .LF, 2, -1), "b\na", &fail)
@@ -50508,10 +50508,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			chk("CRLF: unterminated last up", one("a\r\nb", .CRLF, 3, -1), "b\r\na", &fail)
 			chk("CRLF: into unterminated last", one("a\r\nb", .CRLF, 0, 1), "b\r\na", &fail)
 			// .Mixed must never rewrite a line ending the move didn't touch. The old
-			// "each line carries its own terminator" model synthesised doc.eol's bytes
+			// "each line carries its own terminator" model synthesized doc.eol's bytes
 			// whenever the piece landing first was the unterminated last line -- here
-			// that piece's real neighbour separator is a CRLF the move never touched.
-			// Both directions of the same swap, since both synthesised under the old model.
+			// that piece's real neighbor separator is a CRLF the move never touched.
+			// Both directions of the same swap, since both synthesized under the old model.
 			chk("Mixed: unterminated last up preserves CRLF", one("a\nb\r\nc", .Mixed, 5, -1), "a\nc\r\nb", &fail)
 			chk("Mixed: into unterminated last preserves CRLF", one("a\nb\r\nc", .Mixed, 2, 1), "a\nc\r\nb", &fail)
 			// Multi-line selection covering "bb" and "ccc" (bytes 2..7 of
@@ -50522,14 +50522,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			sel_fixture := "a\nbb\nccc\nd\n"
 			{
 				buf, a, c := one_sel(sel_fixture, .LF, 2, 7, 1)
-				chk("multi-line sel: down past neighbour", buf, "a\nd\nbb\nccc\n", &fail)
+				chk("multi-line sel: down past neighbor", buf, "a\nd\nbb\nccc\n", &fail)
 				ok := a == 4 && c == 9
 				if !ok {fail = true}
 				fmt.printfln("  %-6s multi-line sel down: anchor=%d cursor=%d (want 4, 9)", "ok" if ok else "FAIL", a, c)
 			}
 			{
 				buf, a, c := one_sel(sel_fixture, .LF, 2, 7, -1)
-				chk("multi-line sel: up past neighbour", buf, "bb\nccc\na\nd\n", &fail)
+				chk("multi-line sel: up past neighbor", buf, "bb\nccc\na\nd\n", &fail)
 				ok := a == 0 && c == 5
 				if !ok {fail = true}
 				fmt.printfln("  %-6s multi-line sel up: anchor=%d cursor=%d (want 0, 5)", "ok" if ok else "FAIL", a, c)
@@ -50678,7 +50678,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !same {fail = true}
 				fmt.printfln("  %-6s entering at %d matches the measure from 0", "ok" if same else "FAIL", off)
 			}
-			// Alignment comes from the separator row: left, centre, right.
+			// Alignment comes from the separator row: left, center, right.
 			if first.ncols == 3 {
 				a := first.align[0] == .Left && first.align[1] == .Center && first.align[2] == .Right
 				if !a {fail = true}
@@ -50796,7 +50796,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Every other block in this mode nil-checks its md_table_ensure result
 				// before dereferencing; this one didn't. Can't fire on this fixture (both
 				// offsets are always table rows), but a future fixture edit would turn a
-				// FAIL into a crash instead of a FAIL, so check like every neighbour does.
+				// FAIL into a crash instead of a FAIL, so check like every neighbor does.
 				if c0_nil || c1 == nil {
 					fail = true
 					fmt.println("  FAIL  entry-independent oversize: no table measured")
@@ -51134,7 +51134,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// Spec 2026-12-09 §5: a guess never changes the view by itself. A .txt
-			// whose content is CSV is typed CSV (colour, the Ctrl+T gate) but opens
+			// whose content is CSV is typed CSV (color, the Ctrl+T gate) but opens
 			// as text under table_default, and toggling its grid teaches nothing --
 			// the default it would teach is applied to files NAMED .csv.
 			fmt.println("--- a sniffed type takes no family default and teaches none ---")
@@ -51444,11 +51444,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// editor still until the anchor crossed into the next block, then jumped
 			// it a whole paragraph at once.
 			//
-			// THE ASSERTION THAT CANNOT PASS WITH BLOCK QUANTISATION PRESENT: for an
+			// THE ASSERTION THAT CANNOT PASS WITH BLOCK QUANTIZATION PRESENT: for an
 			// anchor part way down a TALL block, the editor's top line must not be
 			// that block's first line. Comparing content, or comparing against a
 			// hand-computed expected byte, would both be satisfiable by the old
-			// behaviour on a short-enough fixture; "it moved at all, without leaving
+			// behavior on a short-enough fixture; "it moved at all, without leaving
 			// the block" is the property itself.
 			{
 				h: Headless_Gpu
@@ -51503,7 +51503,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// environment, and both fail in a way that reads as "the renderer is a bit
 		// soft" rather than as a bug: a hairline rounded up to 2px straddling two
 		// device pixels renders as two half-alpha lines, and an odd chrome font size
-		// puts every vertically-centred baseline on a half pixel.
+		// puts every vertically-centered baseline on a half pixel.
 		// The two row budgets, and the seam between them.
 		//
 		// doc_visible_rows answers "how many rows fit WHOLLY" -- the scroll
@@ -51701,7 +51701,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "bartest" {
 			return mode_done("bartest", bar_test())
 		}
-		// The title row's OS behaviour on a real hidden window: the maximize
+		// The title row's OS behavior on a real hidden window: the maximize
 		// button's WM_NCHITTEST (snap layouts) and the system menu (test_sysmenu.odin).
 		if os.args[1] == "sysmenutest" {
 			return mode_done("sysmenutest", sysmenu_test())
@@ -51760,9 +51760,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				mt_chk(&bad, p >= 2, fmt.tprintf("scale %.2f: chrome px %.0f never collapses to zero", s, p))
 				lh := line_height(p)
 				mt_chk(&bad, lh == f32(int(lh)), fmt.tprintf("scale %.2f: line height %.1f is whole", s, lh))
-				// The property the evenness is FOR: a glyph centred in a row of
+				// The property the evenness is FOR: a glyph centered in a row of
 				// even height lands on a whole pixel, not a half one.
-				mt_chk(&bad, f32(int(p * 0.5)) == p * 0.5, fmt.tprintf("scale %.2f: half of chrome px (%.1f) is whole -- centring cannot land mid-pixel", s, p * 0.5))
+				mt_chk(&bad, f32(int(p * 0.5)) == p * 0.5, fmt.tprintf("scale %.2f: half of chrome px (%.1f) is whole -- centering cannot land mid-pixel", s, p * 0.5))
 
 				// --- the derived-metric seams ---
 				//
@@ -51782,7 +51782,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// The two derived tops. CHROME_TOP and CONTENT_TOP are each written
 				// in two places -- their declaration in doc.odin and again in
 				// metrics_recompute -- and the declaration's comment says outright
-				// that "the initialiser here must stay in step with
+				// that "the initializer here must stay in step with
 				// metrics_recompute, since the headless test modes never call that."
 				// This is what makes that a checked claim instead of a note.
 				mt_chk(&bad, tab_h + menu_h == sx(TAB_STRIP_H_96) + sx(MENU_BAR_H_96), fmt.tprintf("scale %.2f: chrome top = rail %.0f + menu bar %.0f = %.0f", s, tab_h, menu_h, tab_h + menu_h))
@@ -51833,7 +51833,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			//
 			// Text is drawn FROM these, and a glyph at a half-pixel x samples
 			// between texels in the alpha atlas -- the run comes out smeared. The
-			// palette centres itself, so at its maximum width an odd window width
+			// palette centers itself, so at its maximum width an odd window width
 			// put its origin on a half pixel and an even one did not. Both
 			// parities are checked at every scale for exactly that reason: testing
 			// one of them proves nothing, and the shipped bug was invisible at
@@ -52179,7 +52179,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// history-panel case is the same rule.)
 				}
 
-				// 2. Regex honours case and whole word. Both were ignored: the
+				// 2. Regex honors case and whole word. Both were ignored: the
 				// scan hardcoded Case_Insensitive and never looked at word
 				// boundaries, so two of the three chips did nothing in regex mode.
 				rcount :: proc(d: ^Document, q: string, case_sens, whole: bool) -> int {
@@ -52196,8 +52196,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				rcase := rcount(&od, "cat", true, false)
 				rword := rcount(&od, "cat", false, true)
 				mt_chk(&bad, rany > 0, fmt.tprintf("regex finds the fixture at all (%d)", rany))
-				mt_chk(&bad, rcase < rany, fmt.tprintf("regex honours match case (%d < %d)", rcase, rany))
-				mt_chk(&bad, rword < rany, fmt.tprintf("regex honours whole word (%d < %d)", rword, rany))
+				mt_chk(&bad, rcase < rany, fmt.tprintf("regex honors match case (%d < %d)", rcase, rany))
+				mt_chk(&bad, rword < rany, fmt.tprintf("regex honors whole word (%d < %d)", rword, rany))
 
 				// 3. An invalid pattern says so, rather than reading as "no
 				// matches" -- which is what an uncompilable regex looked like.
@@ -52455,7 +52455,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				Lx := doc_footer_layout(&a, &sd, &mt, W, H)
 				sb_chk(&bad, footer_cell_of(&Lx, .Saved) == nil, "...and is gone once its 1.5 s is up")
 				app_note(&a, "Saved", .Success)
-				sb_chk(&bad, !app_notice_active(&a) && app_saved_active(&a), "a Success notice is not ALSO the centred transient")
+				sb_chk(&bad, !app_notice_active(&a) && app_saved_active(&a), "a Success notice is not ALSO the centered transient")
 				a.saved_started = {}
 				app_note(&a, "", .Info)
 
@@ -52555,7 +52555,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						F := doc_footer_layout(&a, &mdd, &mt, f32(wpx), H)
 						a.footer.over = false
 						if footer_cell_of(&F, .Position) == nil || footer_cell_of(&F, .Type) == nil {gone += 1}
-						// The right side's cells (the left ellipsises and may regain a
+						// The right side's cells (the left ellipsizes and may regain a
 						// cell as the right gives way, which is the spec's own order).
 						if len(F.cells) - F.nleft > prev {gone += 1}
 						prev = len(F.cells) - F.nleft
@@ -53167,7 +53167,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 
 				// 3. A press on the bare RAIL still jumps -- thumb top to the cursor.
-				// Wyatt confirmed that behaviour is wanted, so it is pinned here
+				// Wyatt confirmed that behavior is wanted, so it is pinned here
 				// rather than left to be "fixed" by someone reading only case 1.
 				{
 					doc.top = top0
@@ -53247,7 +53247,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// BGRA8, so channel 2 is red and channel 3 is alpha.
 				//
-				// Coverage is read off the COLOUR channel, never off alpha: the frame
+				// Coverage is read off the COLOR channel, never off alpha: the frame
 				// is cleared to OPAQUE black, so every pixel comes back a=255 whether
 				// it was drawn over or not. A half-covered red quad over that clear
 				// reads r=128, which is the actual evidence of a soft edge.
@@ -53299,7 +53299,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					_, _, r_mid, _ := px(buf, 32, 32)
 					_, _, r_edge, _ := px(buf, 32, 17) // top edge, away from any corner
 					qs_chk(&bad, r_corner == 0, fmt.tprintf("radius 10: the corner pixel is cut away (r=%d)", r_corner))
-					qs_chk(&bad, r_mid == 255, fmt.tprintf("radius 10: the centre is still solid (r=%d)", r_mid))
+					qs_chk(&bad, r_mid == 255, fmt.tprintf("radius 10: the center is still solid (r=%d)", r_mid))
 					qs_chk(&bad, r_edge == 255, fmt.tprintf("radius 10: a mid-edge pixel is untouched (r=%d)", r_edge))
 					// The rounding is ANTIALIASED, not stair-stepped: somewhere along
 					// the corner arc there is a partially covered pixel. A hard cut
@@ -53332,7 +53332,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// everything drawn on top of it was correct.
 				//
 				// Asserting the round trip rather than a hand-computed constant:
-				// the property is that an OPAQUE colour survives the pipeline
+				// the property is that an OPAQUE color survives the pipeline
 				// unchanged, which is what makes the theme's authored hex the hex
 				// you actually see.
 				{
@@ -53376,7 +53376,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// 5. The focus ring is a RING: the border is drawn and the middle
 				// is not. Four quads with a hole, not a filled rect -- a filled
-				// one would pass any "is the ring coloured" check while covering
+				// one would pass any "is the ring colored" check while covering
 				// the thing it is supposed to be pointing at.
 				{
 					// g_theme is a global the product fills at startup; a headless
@@ -53405,7 +53405,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Quad.stroke > 0 is a ring, drawn by one instance. Checked against
 				// the distance field itself at the four scales the owner runs, on a
 				// real device: a 1px border is ONE pixel column (fully covered, its
-				// inner neighbour empty -- not smeared over two), the middle is
+				// inner neighbor empty -- not smeared over two), the middle is
 				// empty, the square corner pixel is cut away, and the coverage summed
 				// over the rounded corner equals the quarter annulus's area.
 				{
@@ -53468,7 +53468,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 
 				// 4. Alpha blends over what is already there. The pass bound NO blend
-				// state before this batch, so a translucent quad wrote its colour
+				// state before this batch, so a translucent quad wrote its color
 				// opaque; the SDF resolves its edge in alpha and cannot work that way.
 				{
 					buf := shot(&h, []plat.Quad {
@@ -54034,7 +54034,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad += paste_case(.LF, "a\rb", "a\rb")
 			bad += paste_case(.CRLF, "a\rb", "a\rb")
 			// The CR-then-real-break sequence, so the fix cannot be "ignore every
-			// CR": the CRLF after it must still normalise.
+			// CR": the CRLF after it must still normalize.
 			bad += paste_case(.LF, "a\rb\r\nc", "a\rb\nc")
 
 			return mode_done("pastetest", bad)
@@ -54198,7 +54198,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if !ok2 {fail = true}
 
 			// The note has to be findable, which is a wording property as much as a
-			// colour one: it rides at the end of a status line that already carries
+			// color one: it rides at the end of a status line that already carries
 			// line/column, encoding, line ending and line count. The loud
 			// conditions on that line use a [BRACKETED CAPS] idiom ([CHANGED ON
 			// DISK ...], [GLYPH CACHE FULL ...]); this asserts the folder note
@@ -54215,7 +54215,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// Re-dropping a path that is already open must activate the existing tab
 			// rather than open a second one -- pinning app_open_path's existing
-			// dedupe behaviour rather than changing it.
+			// dedupe behavior rather than changing it.
 			before := live
 			app_consume_open_requests(&a, []string{fileB})
 			after := app_live_count(&a)
@@ -54318,17 +54318,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fail := false
 
 			// The link-precedence checks below distinguish spans by their theme
-			// colour (Syn_Number vs Syn_Keyword vs Syn_String vs Link). Without a
+			// color (Syn_Number vs Syn_Keyword vs Syn_String vs Link). Without a
 			// theme loaded, g_theme is its zero value, making every Color_Role
 			// compare equal by accident. theme_dark() itself doesn't help either:
 			// its Syn_* roles are still an unfilled magenta placeholder (batch 4
-			// hasn't wired Dark's syntax colours yet, see theme.odin), so every
+			// hasn't wired Dark's syntax colors yet, see theme.odin), so every
 			// Syn_* role there is the SAME magenta too. theme_light() already has
 			// real, mutually distinct provisional values for all nine Syn_* roles
 			// (theme.odin's own comment: "chosen for legibility and mutual
 			// distinctness"), so it's what this test needs -- the other checks in
 			// this mode don't care which theme is loaded (they only ever compare
-			// one role's colour to itself).
+			// one role's color to itself).
 			g_theme = theme_light()
 
 			t: plat.Text
@@ -54341,7 +54341,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			//
 			// The lexer's token shape is unit-tested (lex_markdown_test.odin); this
 			// is the seam below it: a token kind only matters if it reaches the draw
-			// as a different COLOUR, which is the whole of the user-visible claim.
+			// as a different COLOR, which is the whole of the user-visible claim.
 			// Asserted through highlight_row_spans -- the procedure the draw calls --
 			// rather than by re-reading TOKEN_KIND_ROLE, so the test cannot pass by
 			// agreeing with a mapping the draw does not use.
@@ -54360,7 +54360,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					ok := mark.len == mark_len && mark.color != content.color
 					if !ok {bad^ = true}
 					fmt.printfln(
-						"  %-6s %s: mark len %d (want %d), mark colour %v content %v",
+						"  %-6s %s: mark len %d (want %d), mark color %v content %v",
 						"ok" if ok else "FAIL", label, mark.len, mark_len, mark.color != content.color, content.len,
 					)
 				}
@@ -54525,17 +54525,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// behind the row) so the row drew with no spans at all. Both are
 			// asserted here: the state threaded through the draw path must match
 			// what doc_lex_state_at independently reports for the same byte offset,
-			// and the row after the comment opens must actually be coloured as one.
+			// and the row after the comment opens must actually be colored as one.
 			//
 			// The SECOND half of the same bug lives nearer the front of the line
 			// and needs its own marker: for a row whose line start IS findable
 			// (exact=true, anywhere in the first WRAP_START_CAP bytes), the cached
 			// whole-line read is still capped at RENDER_LINE_CAP, so on a line
-			// longer than that it can neither colour nor account for anything past
+			// longer than that it can neither color nor account for anything past
 			// byte 8192 -- while still reporting its result as the whole line's.
 			// CLOSED_AT puts a complete `/* */` just past that cap, inside the row
 			// that straddles it, so a cache built from a truncated read shows up as
-			// an uncoloured comment rather than only as a wrong state.
+			// an uncolored comment rather than only as a wrong state.
 			//
 			// WHICH HALF THIS ACTUALLY PINS, stated plainly because the name above
 			// overclaims: every assertion here fails when the truncated-read guard
@@ -54577,7 +54577,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				open_row_start, open_row_end := -1, -1
 				open_row_state := base.Lex_State.Normal
 				next_row_len, next_row_comment := -1, 0
-				straddle_comment := 0 // Comment-coloured bytes on the row spanning RENDER_LINE_CAP
+				straddle_comment := 0 // Comment-colored bytes on the row spanning RENDER_LINE_CAP
 				hl_state := base.Lex_State.Normal // byte 0 of the document: unambiguously .Normal
 				it := visible_begin(&cd, &t, 20)
 				for {
@@ -54623,7 +54623,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					straddle_comment == CLOSED_LEN
 				if !long_ok {fail = true}
 				fmt.printfln(
-					"  %-6s wrapped row past WRAP_START_CAP: row=[%d,%d) wrapped=%v state=%v truth=%v, next row comment-coloured %d/%d bytes, straddle row %d/%d",
+					"  %-6s wrapped row past WRAP_START_CAP: row=[%d,%d) wrapped=%v state=%v truth=%v, next row comment-colored %d/%d bytes, straddle row %d/%d",
 					"ok" if long_ok else "FAIL",
 					open_row_start,
 					open_row_end,
@@ -54704,7 +54704,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if s.start == kw_start && s.len == len("ERROR") && s.color == g_theme[.Danger] {found_kw = true}
 					}
 					// The quoted-string token must be dropped WHOLE: no span anywhere
-					// in the output may carry the String colour, because the only
+					// in the output may carry the String color, because the only
 					// String token on this row is the one the link overlaps.
 					real_ok :=
 						sorted_no_overlap(out) &&
@@ -54824,8 +54824,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				hl_state := doc_lex_state_at(&wd, 0, LEX_RESYNC_WINDOW)
 				line_buf: [VISIBLE_COLS]u8
 				row_comment := [4]bool{false, false, false, false} // does this row carry ANY Comment span?
-				// Xml_Tag-coloured BYTES per row, not spans: since 6du a tag's `<` and its
-				// name are two tokens of one colour under the legacy themes (lex_xml's
+				// Xml_Tag-colored BYTES per row, not spans: since 6du a tag's `<` and its
+				// name are two tokens of one color under the legacy themes (lex_xml's
 				// overlay), so a span count measures the lexer, not the state threading.
 				row_tag := [4]int{0, 0, 0, 0}
 				row := 0
@@ -55374,7 +55374,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// Window wide enough to reach byte 0 -- the point here isn't the
 				// window bound (checks 3/6 already cover that), it's whether the
-				// front-truncated candidate gets skipped in favour of falling
+				// front-truncated candidate gets skipped in favor of falling
 				// all the way back to byte 0, which correctly forward-lexes the
 				// WHOLE line and finds the real, never-closed "/*" this time.
 				state, cap_hit := lex_resync_state(&td, target, target, lexer, anchor, validate)
@@ -55470,8 +55470,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				)
 			}
 
-			// HANDOFF §6dq: a hand lexer's cap hit colours from .Normal (main's
-			// behaviour), and a toggle definition's "unknown" lasts only until
+			// HANDOFF §6dq: a hand lexer's cap hit colors from .Normal (main's
+			// behavior), and a toggle definition's "unknown" lasts only until
 			// the debounced rebuild lands.
 			{
 				nbad := 0
@@ -55516,7 +55516,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// 2026-12-09: through file_type_for_PATH, because a language
 				// definition's `extensions` (python.lang claims .py) are consulted
 				// there, ahead of the built-in table -- file_type_for_ext alone
-				// would call .py uncovered while every .py file opens coloured.
+				// would call .py uncovered while every .py file opens colored.
 				ft, ft_how := file_type_for_path(fmt.tprintf("C:\\x\\file%s", ext))
 				ft_ok := ft_how == .Known
 				lexer := FILE_TYPES[ft].lexer if ft_ok else nil
@@ -56828,7 +56828,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// sweep -- called it green while it was red. development-loop.md §6 has
 			// counted nine of these in one day; this is the tenth, and it was found
 			// the same way all nine were, by looking rather than by the last fix
-			// generalising.
+			// generalizing.
 			mode_done("bookmarktest", bad)
 			return true
 		}
@@ -57036,7 +57036,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					r := doc_reflow(&d, &txt, 0)
 					// EXACTLY .No_Paragraph, not "one of two". This was .Unchanged,
 					// and for the wrong reason: the region GREW from the blank line
-					// into both neighbouring paragraphs (the walk only asks whether
+					// into both neighboring paragraphs (the walk only asks whether
 					// the next line starts a block), and came out equal only because
 					// both were one line long. With two-line paragraphs either side,
 					// the same keystroke rewrote both (audit 2026-12-09, 07-04 sweep).
@@ -57052,7 +57052,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					rf_chk(&bad, len(d.undo) == before, "...and pushes no undo entry")
 				}
 
-				// -- 9. the setting normalises both ways ------------------------------
+				// -- 9. the setting normalizes both ways ------------------------------
 				rf_chk(&bad, reflow_col_normalise(0) == REFLOW_COL_DEFAULT, "a 0 reflow_col means the default, not one column")
 				rf_chk(&bad, reflow_col_normalise(-5) == REFLOW_COL_DEFAULT, "...and so does a negative")
 				rf_chk(&bad, reflow_col_normalise(5) == REFLOW_COL_MIN, "below the floor clamps up")
@@ -57352,12 +57352,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// NOT what the plan says (it says re-emit doc.eol). Terminators keep
 			// their POSITIONS instead -- doc_move_lines' rule -- so a mixed region
 			// comes back with the same terminator bytes in the same places rather
-			// than normalised to one kind. It matters because detect_line_ending
+			// than normalized to one kind. It matters because detect_line_ending
 			// only sniffs the head of the file (§6ab), so doc.eol can genuinely
-			// disagree with the region being sorted, and normalising there would be
+			// disagree with the region being sorted, and normalizing there would be
 			// a silent rewrite of bytes the user did not ask to touch.
 			sl_mixed :: proc(bad: ^int) {
-				fmt.println("--- a mixed-terminator region is not normalised ---")
+				fmt.println("--- a mixed-terminator region is not normalized ---")
 				d := doc_from_content(transmute([]u8)strings.clone("b\r\na\nc\r\n"), "", .UTF8)
 				defer doc_close(&d)
 				d.eol = .LF // what detect_line_ending would say from a sniff
@@ -57799,7 +57799,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("sortlinestest", bad)
 		}
 
-		// `newtpad rulestest` — the keyword->colour rules (rules.odin) and the
+		// `newtpad rulestest` — the keyword->color rules (rules.odin) and the
 		// N-producer merge they became the third producer of (highlight.odin).
 		//
 		// Three claims need falsifying here, and only the first is about parsing:
@@ -57813,15 +57813,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		//   3. The no-overlap PRECONDITION text_draw_spans requires still holds
 		//      with three producers, including on a row that saturates the row
 		//      token cap -- where the failure is undefined rendering, not a
-		//      wrong colour.
+		//      wrong color.
 		//
 		// Plus the cost, because "bounded by construction" is a claim about a
 		// number and this is where the number comes from.
 		if os.args[1] == "rulestest" {
 			if !require_scratch_session("rulestest") {return true}
-			// Roles must resolve to real, distinct colours: with g_theme at its
+			// Roles must resolve to real, distinct colors: with g_theme at its
 			// zero value every span would be transparent black and every
-			// colour assertion below would pass against every other one.
+			// color assertion below would pass against every other one.
 			g_theme = theme_light()
 
 			ru_chk :: proc(bad: ^int, cond: bool, msg: string) {
@@ -57853,7 +57853,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			// Lexer spans for a row, through the real dispatch (the extension of
 			// `path` picks the lexer), so these cases collide with what the
-			// product actually colours rather than with hand-written geometry.
+			// product actually colors rather than with hand-written geometry.
 			ru_lex :: proc(path, row: string, out: []plat.Text_Span) -> int {
 				d: Document
 				d.path = path;doc_type_resolve(&d, .Open)
@@ -57970,9 +57970,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					ru_chk(bad, n2 == 1 && out[0].start == 7, fmt.tprintf("...and at the last byte of the row, where there is no second byte: %d span(s) %v", n2, out[:n2]))
 				}
 			}
-			// --- a rule colours its match ---------------------------------------------
+			// --- a rule colors its match ---------------------------------------------
 			ru_colour :: proc(bad: ^int) {
-				fmt.println("--- a rule colours its match ---")
+				fmt.println("--- a rule colors its match ---")
 				r := rules_parse("ERROR = Danger\n")
 				defer rules_destroy(&r)
 				row := "2026 ERROR boom"
@@ -57981,12 +57981,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				got := out[:n]
 				want := []plat.Text_Span{{5, 5, g_theme[.Danger]}}
 				ru_chk(bad, ru_eq(got, want), fmt.tprintf("one span over the match: %v (want start=5 len=5 %v)", got, g_theme[.Danger]))
-				// A pattern that is not present colours nothing -- so the case
+				// A pattern that is not present colors nothing -- so the case
 				// above is not just "any rule paints something".
 				r2 := rules_parse("ABSENT = Danger\n")
 				defer rules_destroy(&r2)
 				n2 := rules_row_spans_of(&r2, transmute([]u8)row, out[:])
-				ru_chk(bad, n2 == 0, fmt.tprintf("a pattern that does not occur colours nothing: %d spans (want 0)", n2))
+				ru_chk(bad, n2 == 0, fmt.tprintf("a pattern that does not occur colors nothing: %d spans (want 0)", n2))
 				// Matching is case-sensitive, which is a DECISION and therefore
 				// something a reader is entitled to see asserted rather than
 				// inferred.
@@ -57994,8 +57994,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				defer rules_destroy(&r3)
 				n3 := rules_row_spans_of(&r3, transmute([]u8)row, out[:])
 				ru_chk(bad, n3 == 0, fmt.tprintf("matching is case-sensitive: `error` does not match `ERROR`: %d spans (want 0)", n3))
-				// The colour is a ROLE, resolved at draw time. Switching theme
-				// must recolour the same rule with no reparse -- the property
+				// The color is a ROLE, resolved at draw time. Switching theme
+				// must recolor the same rule with no reparse -- the property
 				// that makes one rules.txt correct in Dark and in Light.
 				//
 				// Accent, not Danger: Dark and Light give Danger the SAME
@@ -58153,7 +58153,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			// --- the row token cap -------------------------------------------------------
 			//
-			// A row that saturates must DEGRADE (colouring stops) and never
+			// A row that saturates must DEGRADE (coloring stops) and never
 			// overflow. §5 already records cur_buf saturating as a live visual
 			// bug on dense wrapped lines; rules must not make it worse, which
 			// means they must respect the same budget rather than add to it.
@@ -58172,7 +58172,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// case on out[n-1] instead of reporting it -- a test that panics
 				// is a test that stops telling you which of the others failed.
 				ru_chk(bad, n > 0 && ru_sorted(out[:n]) && out[n - 1].start + out[n - 1].len <= len(row), "...with every span still sorted and inside the row")
-				// A smaller `out` is honoured too -- the cap is the caller's
+				// A smaller `out` is honored too -- the cap is the caller's
 				// slice length, not a constant the scan happens to match.
 				small := out[:3]
 				n2 := rules_row_spans_of(&r, row, small)
@@ -58188,7 +58188,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				mn := highlight_merge_row(links, lex, rules, merged)
 				out3 := merged[:mn]
 				ru_chk(bad, mn <= HL_MAX_ROW_TOKENS, fmt.tprintf("the merge never emits more than the survivor budget: %d (cap %d)", mn, HL_MAX_ROW_TOKENS))
-				ru_chk(bad, ru_sorted(out3), "...and a saturated merge is STILL sorted with no overlaps (the precondition, not the colour)")
+				ru_chk(bad, ru_sorted(out3), "...and a saturated merge is STILL sorted with no overlaps (the precondition, not the color)")
 				// Degradation, not silence: the surviving spans are the
 				// highest-priority ones, in order, not an arbitrary subset.
 				ru_chk(bad, mn > 0 && out3[0].color == g_theme[.Link], fmt.tprintf("...and the link (highest priority) is still first: %v", out3[0] if mn > 0 else plat.Text_Span{}))
@@ -58327,7 +58327,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// The budget must BIND on (3) -- otherwise it is dead code that
 				// could be deleted with the timing still green -- and must not
 				// come near (1) or (2), because a budget that clipped a real row
-				// is a colouring bug rather than a bound.
+				// is a coloring bug rather than a bound.
 				ru_chk(bad, worst_probes <= RULES_MAX_ROW_PROBES + 1 && worst_probes < unbudgeted / 4, fmt.tprintf("the probe budget really binds on the adversarial row: %d probes of %d unbudgeted", worst_probes, unbudgeted))
 				ru_chk(bad, wide_probes * 2 < RULES_MAX_ROW_PROBES, fmt.tprintf("...and leaves a full-width real row untouched, with 2x to spare: %d probes (cap %d)", wide_probes, RULES_MAX_ROW_PROBES))
 			}
@@ -58361,7 +58361,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					reloaded := rules_reload_if_active(&app_t, path)
 					ru_chk(bad, reloaded && len(g_rules.list) == 1, fmt.tprintf("the good lines still take effect alongside the bad: %d rule(s)", len(g_rules.list)))
 					ru_chk(bad, app_notice_active(&app_t) && strings.contains(app_t.notice, "2 lines refused"), fmt.tprintf("the refusals are reported in the app, not just the log: %q", app_t.notice))
-					// A duplicate is honoured, not refused, so it must NOT post
+					// A duplicate is honored, not refused, so it must NOT post
 					// a note -- telling someone a line was refused when it took
 					// effect sends them hunting for a mistake they did not make.
 					app_t.notice_started = {}
@@ -58372,7 +58372,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				os.remove(path)
 				rules_reset()
 
-				fmt.println("--- Edit Colour Rules… ---")
+				fmt.println("--- Edit Color Rules… ---")
 				{
 					app_t: App
 					menu_init(&app_t.menu)
@@ -58428,7 +58428,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			ru_command :: proc(bad: ^int) {
 				fmt.println("--- the command ---")
 				ru_chk(bad, command_in_palette(.Rules_Edit), "Rules_Edit is offered in the palette")
-				ru_chk(bad, command_table[.Rules_Edit].title == "Edit Colour Rules…" && command_table[.Rules_Edit].category == "View", fmt.tprintf("titled and filed under View: %q / %q", command_table[.Rules_Edit].title, command_table[.Rules_Edit].category))
+				ru_chk(bad, command_table[.Rules_Edit].title == "Edit Color Rules…" && command_table[.Rules_Edit].category == "View", fmt.tprintf("titled and filed under View: %q / %q", command_table[.Rules_Edit].title, command_table[.Rules_Edit].category))
 				ru_chk(bad, !command_mutates_doc(.Rules_Edit), "it is not a document mutation")
 				// In the View menu, beside the two rows it mirrors. The palette
 				// is not enough on its own: §6x and §6ad both shipped their file
@@ -58486,7 +58486,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "matchmarkstest" {
 			if !require_scratch_session("matchmarkstest") {return true}
 			// find_mark_rects reads g_theme; left at its zero value every quad
-			// would be transparent black and the colour assertion below could not
+			// would be transparent black and the color assertion below could not
 			// tell Match_Mark from any other role.
 			g_theme = theme_dark()
 
@@ -58561,7 +58561,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					mm_chk(bad, out[0].pos.y == 0 && out[1].pos.y == 50, fmt.tprintf("the two marks sit on rows 0 and 50: %.1f, %.1f", out[0].pos.y, out[1].pos.y))
 					mm_chk(bad, out[0].size == [2]f32{16, sx(MATCH_MARK_H_96)}, fmt.tprintf("a mark spans the bar's width at MATCH_MARK_H: %v", out[0].size))
 					mm_chk(bad, out[0].pos.x == 300, fmt.tprintf("marks start at the x they were given: %.1f", out[0].pos.x))
-					// Colour comes from a role, and from THIS role -- a literal or
+					// Color comes from a role, and from THIS role -- a literal or
 					// a borrowed role (Find_Match_Bg is the tempting one) would
 					// leave the tick invisible on the track it is drawn on.
 					mm_chk(bad, out[0].color == theme_dark()[.Match_Mark], fmt.tprintf("marks are drawn in Color_Role.Match_Mark: %v", out[0].color))
@@ -59306,7 +59306,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// seven entries at their declared sizes, no two sharing a bitmap offset
 		// (which would mean a scaled duplicate instead of a size-specific render),
 		// 48px and up stored as real PNGs and the four smallest as uncompressed
-		// BGRA, the warm paper colour surviving in every size, and the
+		// BGRA, the warm paper color surviving in every size, and the
 		// two/three-line rule. An
 		// icon that silently regressed to a blank or truncated resource would
 		// otherwise go unnoticed until someone looked at a real taskbar.
@@ -59397,7 +59397,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 			}
 			// Huffman codes are packed MSB-first (RFC 1951 3.1.1); accumulate bit
-			// by bit and recognise the canonical fixed-code ranges (3.2.6).
+			// by bit and recognize the canonical fixed-code ranges (3.2.6).
 			ico_decode_litlen :: proc(br: ^Ico_Bit_Reader) -> (sym: int, ok: bool) {
 				code := 0
 				for nbits in 1 ..= 9 {
@@ -59622,7 +59622,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// CORRECTED, not relaxed (2026-07-29 review, F8). This asserted
 				// `e.w == 256`, i.e. that 16/20/24/32/48/64 were all raw BGRA -- and
 				// they were, which is why 36 KB of a 39 KB resource was uncompressed
-				// bitmap in a file made entirely of flat colour. The 48 and 64 entries
+				// bitmap in a file made entirely of flat color. The 48 and 64 entries
 				// are where the bytes are (25 KB of the 36) and are PNG now; the four
 				// smallest stay BMP for shell compatibility and cost 6 KB together.
 				// The threshold matches gen_icon's ICO_PNG_FROM, and is asserted here
@@ -59666,7 +59666,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				bars, in_bar := 0, false
 				for y in 0 ..< d.h {
 					idx := (y * d.w + x) * 4
-					// A text line's own colour: the column also crosses the paper's border.
+					// A text line's own color: the column also crosses the paper's border.
 					is_content := d.rgba[idx + 3] == 255 && d.rgba[idx] == 0x8A && d.rgba[idx + 1] == 0x80 && d.rgba[idx + 2] == 0x76
 					if is_content && !in_bar {
 						bars += 1
@@ -59908,7 +59908,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			field_filter_test_run()
 			return true
 		}
-		if os.args[1] == "fieldcolourtest" {
+		if os.args[1] == "fieldcolortest" {
 			field_colour_test_run()
 			return true
 		}
@@ -60118,7 +60118,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// probe of where the draw put things.
 				//
 				// BOTH terms, for the reason Md_Column's own comment gives: .Full and
-				// .Left share an origin and differ in width, .Left/.Centre/.Right
+				// .Left share an origin and differ in width, .Left/.Center/.Right
 				// share a width and differ in origin. An assertion on the origin
 				// alone cannot tell .Full from .Left; one on the width alone cannot
 				// tell .Left from .Right.
@@ -60153,10 +60153,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// is the other side of the seam: the pixel->position mapping
 						// agrees with the rect the draw produced.
 						//
-						// Probed at the rect's own centre, not at (origin, ytop + 8).
+						// Probed at the rect's own center, not at (origin, ytop + 8).
 						// That guessed y sits in the pane's top margin above the first
 						// line's glyphs, and the first version of this check failed
-						// for .Full and .Left on exactly that -- a fixture artefact
+						// for .Full and .Left on exactly that -- a fixture artifact
 						// that looked like a geometry bug. The rect is where the draw
 						// says the text is, so it is the only y worth probing.
 						if rok {
@@ -60172,7 +60172,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					)
 					mh_chk(
 						&bad, seen_x[1] < seen_x[2] && seen_x[2] < seen_x[3] && abs(seen_w[1] - seen_w[3]) <= 1,
-						fmt.tprintf("column: .Left/.Centre/.Right share a width, differ in origin (%.0f < %.0f < %.0f, widths %.0f/%.0f)", seen_x[1], seen_x[2], seen_x[3], seen_w[1], seen_w[3]),
+						fmt.tprintf("column: .Left/.Center/.Right share a width, differ in origin (%.0f < %.0f < %.0f, widths %.0f/%.0f)", seen_x[1], seen_x[2], seen_x[3], seen_w[1], seen_w[3]),
 					)
 				}
 
@@ -60600,7 +60600,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Two renders: a table with enough data rows to stripe, and one with a
 			// single data row (index 2), which must have NO band at all. Comparing
 			// the two avoids guessing any row's y, and the second is what stops
-			// "found some zebra-coloured pixels" passing by accident.
+			// "found some zebra-colored pixels" passing by accident.
 			W, H :: 900, 600
 			h: Headless_Gpu
 			if !headless_gpu_init(&h, W, H, "mdzebratest") {
@@ -60674,7 +60674,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				fmt.println("  (skipped: offscreen draw unavailable)")
 			} else {
 				zc(&bad, many > 0, fmt.tprintf("an 8-row table paints Md_Table_Zebra pixels (%d)", many))
-				zc(&bad, one == 0, fmt.tprintf("...and a ONE-row table paints none (%d), so this is not a stray colour match", one))
+				zc(&bad, one == 0, fmt.tprintf("...and a ONE-row table paints none (%d), so this is not a stray color match", one))
 			}
 
 			return mode_done("mdzebratest", bad)
@@ -61079,7 +61079,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.println("-- the band belongs to its OWN row, not the one below --")
 			// table_row_baseline_y is rect_y + px + pad, and the hit band is
 			// [y - px, y - px + row_h) = [rect_y + pad, rect_y + pad + row_h). The
-			// centring pad shifts the band DOWN off the row's true rect, so the
+			// centering pad shifts the band DOWN off the row's true rect, so the
 			// bottom `pad` pixels of the band belong to the next row. Checked rather
 			// than assumed: a link must not be clickable from the row beneath it.
 			bleed := 0
@@ -61127,7 +61127,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			gl(&bad, url_ok == len(links), fmt.tprintf("%d of %d resolve to an http(s) URL target, not a path", url_ok, len(links)))
 			// link_follow's FIRST branch. If this claimed a web URL, the click would
 			// go to shell_reveal (Explorer) instead of the browser -- a different
-			// wrong behaviour than the one reported, and worth excluding by name.
+			// wrong behavior than the one reported, and worth excluding by name.
 			bare := 0
 			for l in links {
 				if _, want := link_bare_reveal_target(&doc, l.text, l.link); want {bare += 1}
@@ -61227,7 +61227,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// §8 capped the wrapped column at 100 characters. Wyatt overruled it in
 			// live use on 2026-08-05 -- on a ~120-column pane the text stopped at 100
 			// and left a band of dead space that reads as broken layout. The cap's
-			// argument (a maximised 1440p window handing back 200-character lines) is
+			// argument (a maximized 1440p window handing back 200-character lines) is
 			// sound in the abstract and lost to what it looked like.
 			//
 			// What is pinned now is that `wrapping` no longer changes the answer at

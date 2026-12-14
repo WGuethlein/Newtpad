@@ -61,7 +61,7 @@ Html_Job :: struct {
 	th:     ^thread.Thread,
 	view:   base.Piece_Table, // the buffer at `rev`; destroyed after the join
 	fsrc:   ^plat.File_Source, // held in slices while the worker reads (never locks the file)
-	out:    ^base.Html_Out, // the result, nil when cancelled; owned by the job until merged
+	out:    ^base.Html_Out, // the result, nil when canceled; owned by the job until merged
 	rev:    u64, // the tab's revision the view was taken at
 	edits:  Html_Edits, // the tab's edits from the shadow's revision to `rev`
 	started: time.Tick, // the frame clock when it started: an older job is let land
@@ -249,7 +249,7 @@ html_out_new :: proc() -> ^base.Html_Out {
 
 // The tab's reader state, all of it. From doc_close (the tab closes or reloads,
 // and every tab at exit) and doc_type_set (the type stops being Html). The job
-// first: it is cancelled and joined, and a result it finished but no frame merged
+// first: it is canceled and joined, and a result it finished but no frame merged
 // is freed with it (spec §3.7). The join is short -- the worker polls `cancel`
 // once per 64 KB block -- so a close or the exit's teardown never waits on a
 // conversion.
@@ -440,9 +440,9 @@ html_view_note_edit :: proc(doc: ^Document, at, removed, added: int, whole := fa
 //   2. A tab in Split or Read with no shadow converts its first 64 KB here, and
 //      starts a worker for the rest when there is more.
 //   3. A stale shadow (an edit, or the prefix) gets a job HTML_DEBOUNCE_MS after
-//      the last edit. A running job for an older revision is cancelled -- unless
+//      the last edit. A running job for an older revision is canceled -- unless
 //      it has run for the debounce already: it lands, and the next one follows
-//      (T6 review item 4: a file appended to faster than it converts, cancelled
+//      (T6 review item 4: a file appended to faster than it converts, canceled
 //      at every append, would never show anything past its prefix).
 //   4. A shadow whose read was refused is shown, and stays stale: it is tried
 //      again after HTML_FAULT_BACKOFF_MS, doubling (T6 review item 1).
@@ -489,7 +489,7 @@ html_view_frame :: proc(doc: ^Document, now: time.Tick, place: ^Html_Place) {
 	j := &v.job
 	if j.th != nil {
 		if j.rev == doc.revision || html_ms_since(j.started, now) >= HTML_DEBOUNCE_MS {return}
-		// A newer edit, and the job is young: its text is already old. Cancelled
+		// A newer edit, and the job is young: its text is already old. Canceled
 		// now; it is joined when the next one starts, a block of work later at most.
 		intrinsics.atomic_store(&j.cancel, true)
 	}
@@ -695,7 +695,7 @@ html_image_path :: proc(doc: ^Document, url: string) -> (abs: string, ok: bool) 
 //                    or -- allowed, and past the typing throttle -- the download.
 //   Image_Refused -> the reason, from the url the converter kept.
 //
-// The action (`act`, `act_url`) is the placeholder's link-coloured span, laid out
+// The action (`act`, `act_url`) is the placeholder's link-colored span, laid out
 // by md_embed_layout after the message; "" for every other notice.
 //
 // A decoded image of 2 x 2 px or less (a lazy-load spacer) is dropped: no image,

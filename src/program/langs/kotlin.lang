@@ -1,6 +1,6 @@
 # Kotlin -- a built-in language definition.
 #
-# String templates ($name, ${expr}) are coloured as string.
+# String templates ($name, ${expr}) are colored as string.
 format = 1
 id = "kotlin"
 name = "Kotlin"

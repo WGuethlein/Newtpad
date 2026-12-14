@@ -65,7 +65,7 @@ Footer_State :: struct {
 	left_at:   time.Tick, // when it last left
 	left_ok:   bool,
 	// Keyboard focus (F6): which stop has it. By KIND and segment, not by index,
-	// so a cell appearing or dropping does not move the focus to its neighbour.
+	// so a cell appearing or dropping does not move the focus to its neighbor.
 	focus:     bool,
 	focus_k:   Footer_Kind,
 	focus_seg: int,
@@ -451,7 +451,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 		shown[k] = cells[o.i]
 		shown[k].o = o
 		if shown[k].nseg == 0 && o.label_w < ins[o.i].w {
-			// The left side gave way (spec §5): the label is ellipsised to its box.
+			// The left side gave way (spec §5): the label is ellipsized to its box.
 			shown[k].label = chrome_text_fit(text, shown[k].label, o.label_w, UI_SMALL_PX)
 		}
 	}
@@ -496,7 +496,7 @@ footer_cell_at :: proc(F: ^Footer, x, y: f32) -> (c: ^Footer_Cell, seg: int) {
 // "Every cell is clickable"); then the strip swallows any fresh press, so none
 // places the caret (doc_pos_at would clamp the row onto the last one) or starts
 // anything under the bar. An in-progress drag that reaches the strip is NOT
-// cancelled -- only a fresh press is taken -- so a selection can still be dragged
+// canceled -- only a fresh press is taken -- so a selection can still be dragged
 // below the last visible line.
 //
 // It used to run after the content handlers, and the read-only swallow of a table
@@ -748,12 +748,12 @@ footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docume
 		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, on_hover(lit, col))
 	}
 	// The run between the sides: disk state, indexing, the atlas, the pin. Not
-	// cells -- sentences, several of them data-safety warnings. Ellipsised to the
+	// cells -- sentences, several of them data-safety warnings. Ellipsized to the
 	// free room rather than drawn under a cell.
 	if F.msg != "" && F.free.w > sx(24) {
 		col := g_theme[.Warning] if F.warn else g_theme[.Text_Muted]
 		chrome_text(dl, chrome_text_fit(text, F.msg, F.free.x + F.free.w - F.msg_x - sx(8), UI_SMALL_PX), F.msg_x, F.base_y, UI_SMALL_PX, col)
 	}
-	// (The centred .Info note that lived here is the notice card's since Hearth
+	// (The centered .Info note that lived here is the notice card's since Hearth
 	// batch 7: notice.odin.)
 }

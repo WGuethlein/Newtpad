@@ -10,7 +10,7 @@ package base
 
 import "core:strings"
 
-// `host` is a server in its normal form (plat.server_normalise): lower-case
+// `host` is a server in its normal form (plat.server_normalize): lower-case
 // ASCII letters, digits, `.`, `-`, `_`. Anything else gives "" (no lookup).
 zone_lookup_url :: proc(host: string, allocator := context.temp_allocator) -> string {
 	if len(host) == 0 || len(host) > 253 {return ""}

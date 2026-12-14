@@ -223,7 +223,7 @@ watch_worker :: proc(data: rawptr) {
 		// This used to be twenty 50 ms sleeps with a cancel check between them, so
 		// shutdown paid whatever was left of the current slice -- a measured 18-27 ms
 		// median, 58 ms worst, purely waiting for a sleep to end. It also woke this
-		// thread 20 times a second forever to test one flag. One signalled wait is
+		// thread 20 times a second forever to test one flag. One signaled wait is
 		// both faster to cancel and one wakeup per second instead of twenty.
 		ms := WATCH_INTERVAL_MS if w.interval_ms <= 0 else w.interval_ms
 		sync.sema_wait_with_timeout(&w.wake, time.Duration(ms) * time.Millisecond)

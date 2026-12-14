@@ -238,7 +238,7 @@ when NEWTPAD_TESTS {
 			case 0:
 				qt_chk(&bad, !open && qt_disk(out) == "scratch text", fmt.tprintf("%q / Save…, a path picked: written (%q), closed (%v)", v.title, qt_disk(out), !open))
 			case 1:
-				qt_chk(&bad, open && d.modified, "Save…, the picker cancelled: the tab stays, with its text")
+				qt_chk(&bad, open && d.modified, "Save…, the picker canceled: the tab stays, with its text")
 			case 2:
 				qt_chk(&bad, !open, "Close without saving: closed")
 			}
@@ -641,7 +641,7 @@ when NEWTPAD_TESTS {
 							if why == "" {why = fmt.tprintf("button %d's label %q is elided", k, v.labels[k])}
 						}
 					}
-					// The press: each button's centre answers it; one pixel outside the
+					// The press: each button's center answers it; one pixel outside the
 					// button, on the card, answers nothing.
 					missed := 0
 					qt_settle(&a)
@@ -660,8 +660,8 @@ when NEWTPAD_TESTS {
 							h.window.mouse_pressed = true
 							question_mouse(&a, &h.window, &h.text)
 							want := v.answers[k] if pt.z == 1 else Question_Answer.None
-							// A press just outside a button may land on its neighbour: that
-							// answers the neighbour, which is still the layout's word.
+							// A press just outside a button may land on its neighbor: that
+							// answers the neighbor, which is still the layout's word.
 							if pt.z == 0 && a.question.answer != .None {
 								nb, _ := ui.question_hit(L, f32(i32(pt.x)), f32(i32(pt.y)))
 								if nb >= 0 && nb != k {want = v.answers[nb]}
@@ -1299,13 +1299,13 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// Resize, DPI change and minimise WITH the question up (review round, "not
+	// Resize, DPI change and minimize WITH the question up (review round, "not
 	// checked"). The layout is a function of the window's size and scale each frame,
 	// so the question laid out at one size must be clickable where it is drawn at
-	// the next, and a minimised (0 x 0) window must neither answer nor fault.
+	// the next, and a minimized (0 x 0) window must neither answer nor fault.
 	@(private = "file")
 	qt_review_resize_part :: proc() -> (bad: int) {
-		fmt.println("-- review: resize / DPI change / minimise with a question up --")
+		fmt.println("-- review: resize / DPI change / minimize with a question up --")
 		g_theme = theme_dark()
 		h: Headless_Gpu
 		if !headless_gpu_init(&h, 1280, 800, "questiontest") {return 1}
@@ -1335,10 +1335,10 @@ when NEWTPAD_TESTS {
 			return got
 		}
 		// Each step: the window changes under the open question, one frame is drawn,
-		// and a press at the centre of each button as NOW laid out answers it.
+		// and a press at the center of each button as NOW laid out answers it.
 		Step :: struct {w, h: i32, dpi: u32, what: string}
 		mw, mh := plat.window_min_size(192)
-		for s in ([]Step{{1280, 800, 96, "as opened"}, {700, 500, 96, "resized smaller"}, {mw, mh, 192, "moved to a 200% monitor at its minimum"}, {1920, 1080, 144, "maximised at 150%"}}) {
+		for s in ([]Step{{1280, 800, 96, "as opened"}, {700, 500, 96, "resized smaller"}, {mw, mh, 192, "moved to a 200% monitor at its minimum"}, {1920, 1080, 144, "maximized at 150%"}}) {
 			h.window.width, h.window.height, h.window.dpi = s.w, s.h, s.dpi
 			plat.gfx_resize(&h.gfx, s.w, s.h)
 			metrics_recompute(&rc)
@@ -1353,13 +1353,13 @@ when NEWTPAD_TESTS {
 			qt_chk(&bad, L.shown && wrong == 0 && c.x >= 0 && c.y >= 0 && c.x + c.w <= f32(s.w) && c.y + c.h <= f32(s.h) && question_active(&a),
 				fmt.tprintf("%-40s %dx%d @%d%%: card inside, %d of %d buttons answer where drawn", s.what, s.w, s.h, s.dpi * 100 / 96, L.n - wrong, L.n))
 		}
-		// Minimised: WM_SIZE 0 x 0. on_resize returns before drawing; the frame
+		// Minimized: WM_SIZE 0 x 0. on_resize returns before drawing; the frame
 		// loop still runs input. A press must answer nothing and nothing faults.
 		h.window.width, h.window.height = 0, 0
 		got := press(&a, &h, 0, 0)
 		L0, _ := question_layout_for(&a, &h.text, 0, 0)
 		_ = L0
-		qt_chk(&bad, got == .None && question_active(&a), fmt.tprintf("minimised (0 x 0): a press answers nothing (%v), the question stays", got))
+		qt_chk(&bad, got == .None && question_active(&a), fmt.tprintf("minimized (0 x 0): a press answers nothing (%v), the question stays", got))
 		// Restored: the question is still there and still answers.
 		h.window.width, h.window.height, h.window.dpi = 1280, 800, 96
 		plat.gfx_resize(&h.gfx, 1280, 800)

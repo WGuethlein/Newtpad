@@ -102,7 +102,7 @@ scrollbar_hit :: proc(S: Scrollbar, x, y: f32) -> Scrollbar_Part {
 
 // Where in the thumb a press at `p` (along the axis) took hold. On the thumb,
 // that offset, so the thumb stays under the pointer. On the bare lane, `rail`:
-// 0 puts the thumb's start at the pointer, half the thumb centres it.
+// 0 puts the thumb's start at the pointer, half the thumb centers it.
 scrollbar_grab :: proc(S: Scrollbar, p, rail: f32) -> f32 {
 	if S.shown && p >= S.thumb_lo && p < S.thumb_lo + S.thumb_len {return p - S.thumb_lo}
 	return rail

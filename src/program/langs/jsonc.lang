@@ -1,7 +1,7 @@
 # JSON with Comments (VS Code workspaces, .jsonc, .json5) -- a built-in language
 # definition. Plain .json keeps the hand lexer.
 #
-# The limit, recorded: a KEY is coloured like any other string. Telling a key
+# The limit, recorded: a KEY is colored like any other string. Telling a key
 # from a value needs "a string followed by a colon", and a [[match]] may not
 # hide a string -- a "//" or "/*" inside it would then be read as a comment
 # whenever the match did not run. So strings are regions, and a region has no

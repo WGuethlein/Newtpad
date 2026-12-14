@@ -35,7 +35,7 @@ Question_Metrics :: struct {
 	btn_h:     f32, // 30
 	btn_pad:   f32, // 14: inside a button, each side
 	btn_gap:   f32, // 8: between buttons (and between stacked rows)
-	top_frac:  f32, // 0.4: the card's centre sits at this fraction of the window height
+	top_frac:  f32, // 0.4: the card's center sits at this fraction of the window height
 }
 
 Question_In :: struct {
@@ -57,7 +57,7 @@ Question_Layout :: struct {
 	body:    Rect, // the body's box (lines are line_h tall from body.y)
 	lines:   [QUESTION_LINES_MAX]Question_Line,
 	n_lines: int,
-	cut:     bool, // the body did not fit: the last line runs to the end and is ellipsised
+	cut:     bool, // the body did not fit: the last line runs to the end and is ellipsized
 	buttons: [QUESTION_BUTTONS_MAX]Rect,
 	n:       int,
 	stacked: bool, // one button per row, full width

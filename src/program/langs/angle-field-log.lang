@@ -40,7 +40,7 @@ roles = ["Text_Muted", "Syn_Number", "Syn_Xml_Tag", "Syn_String", "Syn_Type", "S
 header = "exe"
 indent = 4
 
-# Colouring when this IS the file's type (field wrap off or on):
+# Coloring when this IS the file's type (field wrap off or on):
 [[match]]
 pattern = '^<[^>]*>'
 role = "Text_Muted"
@@ -61,7 +61,7 @@ role = "Danger"
 case = "insensitive"
 
 # key=value in the message: the key muted, the value by kind. (A '...' value
-# colours as \S+ -- a literal string cannot hold its own quote.)
+# colors as \S+ -- a literal string cannot hold its own quote.)
 [[match]]
 pattern = '\b([\w.]+)=("[^"]*"|\d+\b|\S+)'
 roles = ["", "Text_Muted", "Syn_String"]

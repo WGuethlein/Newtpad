@@ -100,8 +100,8 @@ TABLE_EMPTY_CELL :: "—"
 // 0 10") ------------------------------------------------------------------
 //
 // 96-DPI design values plus a live DPI-scaled global, the same shape every other
-// metric in this file's neighbours uses (see doc.odin's block and
-// metrics_recompute, which is their sole writer). The initialisers here must
+// metric in this file's neighbors uses (see doc.odin's block and
+// metrics_recompute, which is their sole writer). The initializers here must
 // stay in step with metrics_recompute, since the headless test modes never call
 // it -- the same caveat CONTENT_TOP carries.
 TABLE_HEADER_H_96 :: f32(30)
@@ -115,7 +115,7 @@ TABLE_GUTTER_W_96 :: f32(56) // §10's row-number gutter, right-aligned, from x 
 // LAYOUT -- five consumers of the x axis have to agree on it to the pixel -- while
 // this is a decoration nothing hit-tests, wanted by the draw alone. sx() rounds
 // to whole device pixels, so the bar is 2/3/3 at 100/125/150% rather than
-// straddling two and rasterising as a smear.
+// straddling two and rasterizing as a smear.
 TABLE_WARN_W_96 :: f32(2)
 
 TABLE_HEADER_H := TABLE_HEADER_H_96
@@ -152,7 +152,7 @@ table_gutter_w :: #force_inline proc() -> f32 {return TABLE_GUTTER_W}
 // flat. 26px at 96 DPI holds a 16px font's 24px line box with 2px to spare, but
 // the document font is the user's (BASE_PX from Settings, times zoom): at 150%
 // zoom the line box is 36px and a fixed 26px row would draw every cell over its
-// neighbours. Taking the max means the spec's number governs at the sizes it was
+// neighbors. Taking the max means the spec's number governs at the sizes it was
 // drawn for and the grid degrades into a plain line-height grid past that,
 // rather than into overlap. Same for the header.
 table_row_h :: #force_inline proc(px: f32) -> f32 {return max(TABLE_ROW_H, line_height(px))}
@@ -174,7 +174,7 @@ table_row_rect_y :: #force_inline proc(px: f32, r: int) -> f32 {
 
 // Text baseline for data row r. `px` from the top of the row's LINE BOX, which
 // is the editor's own baseline relationship (row_baseline_y), plus half of
-// whatever slack the taller table row adds -- so the line box is centred in the
+// whatever slack the taller table row adds -- so the line box is centered in the
 // row and the glyphs sit exactly where they would in text view when the row has
 // no slack left (a zoomed font, where table_row_h == line_height).
 table_row_baseline_y :: #force_inline proc(px: f32, r: int) -> f32 {
@@ -334,9 +334,9 @@ group_int :: proc(v: int, allocator := context.temp_allocator) -> string {
 // answer to "there is no discoverable way to reset the sort" (Wyatt, live use,
 // v0.34.0). table_sort_cycle has cycled ascending -> descending -> the file's own
 // order since the sort shipped; nothing anywhere said so, and Wyatt rejected three
-// proposals that added another unlabelled target with *"how will the person know
-// what to click and where to reset."* He is right, and the principle generalises:
-// **a bare three-click cycle cannot be made discoverable, only labelled.** So the
+// proposals that added another unlabeled target with *"how will the person know
+// what to click and where to reset."* He is right, and the principle generalizes:
+// **a bare three-click cycle cannot be made discoverable, only labeled.** So the
 // sentence reads `sorted by Date desc  ·  click to clear`, and the run of text
 // that says it is itself the target (table_summary_layout).
 //
@@ -433,7 +433,7 @@ table_summary_parts :: proc(doc: ^Document, allocator := context.temp_allocator)
 		// It is here for the same reason the ceiling refusal above is: at
 		// TABLE_SORT_KEYS_MAX a Ctrl+click on a third column does nothing at all, and
 		// this file argues twice that a header that does nothing when clicked is
-		// indistinguishable from a broken build. The menu's greyed "Then by" rows
+		// indistinguishable from a broken build. The menu's grayed "Then by" rows
 		// already answer it for anyone who opens the menu; this answers it for the
 		// gesture that has no menu in it.
 		//
@@ -542,7 +542,7 @@ table_summary_clear_hit :: proc(sm: Table_Summary, mx, my: f32) -> bool {
 //
 // It has to fit the 30px header band on an 8-cell column, which "column 12" does
 // not. And a bare NUMBER in that band would collide with the PRECEDENCE DIGITS
-// v0.36.0 draws there: a column labelled `1` beside a sort arrow is ambiguous with
+// v0.36.0 draws there: a column labeled `1` beside a sort arrow is ambiguous with
 // the mark that means "this is the first sort key", and they can appear on the
 // same cell at the same time.
 //
@@ -569,7 +569,7 @@ table_col_pos_name :: proc(c: int, allocator := context.temp_allocator) -> strin
 // same string rather than two conventions for the same job.
 //
 // Does NOT consult table_header_fields when the document is headerless, and that is
-// load-bearing rather than an optimisation: table_header_fields builds its labels by
+// load-bearing rather than an optimization: table_header_fields builds its labels by
 // calling THIS, so consulting it back would be unbounded recursion. The headerless
 // branch is the base case.
 table_col_label :: proc(doc: ^Document, c: int, allocator := context.temp_allocator) -> string {
@@ -606,7 +606,7 @@ table_data_start :: proc(doc: ^Document) -> (start: int, ok: bool) {
 //
 // Split out of table_data_start because the sort needs the file's own starting
 // point and table_data_start answers a different question (where the VIEW starts,
-// which is doc.top normalised against it). Two callers, one definition of "the
+// which is doc.top normalized against it). Two callers, one definition of "the
 // header owns line 0 and is not a data row"; deriving it a second time inside the
 // sort is how the sort would come to disagree with the grid about which line is
 // row 0, and every offset in the permutation would be one row out.
@@ -641,7 +641,7 @@ Table_Header_Mode :: enum u8 {
 //
 // CONSERVATIVE BY CONSTRUCTION: it answers "yes" only on positive evidence and
 // says "no" whenever it cannot tell, so an ordinary CSV with text titles is never
-// touched and the failure mode is the behaviour that shipped for a year.
+// touched and the failure mode is the behavior that shipped for a year.
 //
 // THE EVIDENCE IS A TYPE DISAGREEMENT, per column, and nothing else. A column is
 // numeric-consistent when every non-empty cell BELOW line 0 parses as a number and
@@ -652,7 +652,7 @@ Table_Header_Mode :: enum u8 {
 // If ANY numeric-consistent column also has a NUMBER on line 0, line 0 is data: a
 // header cell is a name, and a name is not a number.
 //
-// WHAT IT DELIBERATELY CANNOT DO is recognise an all-text headerless file --
+// WHAT IT DELIBERATELY CANNOT DO is recognize an all-text headerless file --
 // `alice,london` over `bob,paris` has no signal in the bytes distinguishing a title
 // row from another data row, and any rule that claimed otherwise would be guessing
 // about the majority of real CSVs to serve a minority. That case is what the
@@ -730,7 +730,7 @@ table_headerless_resolve :: proc(doc: ^Document, family: Table_Header_Mode) {
 	// The cost, stated: a document that adopted a default is afterwards
 	// indistinguishable from one the user answered directly, so changing the
 	// family default does not retroactively change tabs that already adopted it.
-	// That is the same behaviour table_default has and the same one a person would
+	// That is the same behavior table_default has and the same one a person would
 	// expect -- a default applies when a thing is opened, not backwards.
 	if doc.table_header_mode == .Auto && family != .Auto {
 		doc.table_header_mode = family
@@ -972,10 +972,10 @@ table_abs_rows :: proc(doc: ^Document, rows: int, allocator := context.temp_allo
 // ONE producer, because two passes now ask. The zebra pass paints the band and
 // the gutter pass paints a COVER STRIP over the first 56px of the same row (the
 // cells scroll under the sticky gutter and there is no scissor rect here), so
-// the strip has to come back the same colour as what it covers. Two copies of
+// the strip has to come back the same color as what it covers. Two copies of
 // `absn[r] % 2 if ... else r % 2` would be two chances for the gutter to end up
 // a shade off the row it sits in, on alternating rows, which reads as a
-// rendering fault rather than as a colour bug.
+// rendering fault rather than as a color bug.
 //
 // The FALLBACK to `r % 2` on a refused row is the one place this draw is allowed
 // to guess: a band carries no information, so a wrong band is a cosmetic hiccup,
@@ -998,7 +998,7 @@ table_row_band :: #force_inline proc(absn: []int, r: int) -> int {
 //
 // THE RISK IS DATA LOSS, NOT LAYOUT. table_cell_at maps a pixel through
 // table_row_start to a field's byte range and table_edit_commit splices that range.
-// A permutation that the hit-test honoured and the draw did not (or the reverse)
+// A permutation that the hit-test honored and the draw did not (or the reverse)
 // would put the user's typed value on a line they never clicked, silently, with the
 // right value in the wrong row -- which is worse than a crash because nothing says
 // so. table_edit_line_intact is the backstop for the case where a reorder happens
@@ -1374,7 +1374,7 @@ table_sort_free :: proc(doc: ^Document) {
 //
 // `ks`/`kl` index the key arena rather than `key` being filled as the arena grows:
 // a [dynamic]u8 REALLOCATES, and a string captured before a growth points into
-// freed memory. Every key is spanned first and materialised in one pass once the
+// freed memory. Every key is spanned first and materialized in one pass once the
 // arena has stopped moving. That bug is silent -- the comparator reads plausible
 // garbage and produces a plausible ORDER -- and with TABLE_SORT_KEYS_MAX keys per
 // row there are that many times as many chances to make it, so the shape is worth
@@ -2122,7 +2122,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// live, is re-applied against them at the end of this procedure.
 	delete(s.offs)
 	s.offs = noffs
-	// The arena has stopped growing: materialise every key now, never before.
+	// The arena has stopped growing: materialize every key now, never before.
 	//
 	// SABOTAGED AND WATCHED TO FAIL, because this rule's violation is invisible at any
 	// fixture small enough to read: moving these two lines up into the row loop took
@@ -2430,7 +2430,7 @@ table_sort_toggle :: proc(doc: ^Document, col: int) {
 // One row's sort fields, read from the LIVE buffer at `off`.
 //
 // KEY STRINGS COME FROM THE FRAME'S TEMP ALLOCATOR rather than from a growing
-// arena, and that is not a convenience. table_sort_build materialises every key
+// arena, and that is not a convenience. table_sort_build materializes every key
 // only after its arena has stopped growing, because a [dynamic]u8 that reallocs
 // leaves every earlier key pointing into a freed block -- moving those two lines
 // up into its row loop turned the 100,000-row case into an ACCESS VIOLATION while
@@ -2726,7 +2726,7 @@ table_sort_thumb :: proc(doc: ^Document, rows: int) -> (frac, size: f32, ok: boo
 table_header_fields :: proc(doc: ^Document, allocator := context.temp_allocator) -> []string {
 	if doc == nil || doc.pt.length == 0 {return nil}
 	// No header row: the band still exists -- it carries the sort, the resize edges
-	// and the column menu -- but it is labelled positionally rather than from a line
+	// and the column menu -- but it is labeled positionally rather than from a line
 	// of the file, because that line is data and is being drawn as row 1.
 	if doc.table_headerless {
 		out := make([]string, max(0, doc.table_cols), allocator)
@@ -2917,7 +2917,7 @@ table_scroll_x :: proc(doc: ^Document, char_w, width: f32) -> f32 {
 // **This is a deviation from §10's literal rule, decided by Wyatt on 2026-07-31
 // from live evidence, and it must not be "fixed" back.** CLAUDE.md says the spec
 // wins about what should exist; this is the product owner overruling it after
-// seeing the result, the same way TABLE_EMPTY_CELL's dash colour deviates from
+// seeing the result, the same way TABLE_EMPTY_CELL's dash color deviates from
 // §10's `text_dim` call-out and records why above. §10's sentence reads perfectly
 // sensibly and only looks wrong once it runs: three narrow columns on a wide
 // display gave a 10-character date column ~400px, because proportional
@@ -3011,7 +3011,7 @@ TABLE_RESIZE_HIT_96 :: f32(4)
 TABLE_COL_DRAG_MAX :: 500
 
 // The header edge under a point, and the column that edge RESIZES (its left
-// neighbour, which is the one whose width the drag changes).
+// neighbor, which is the one whose width the drag changes).
 //
 // THE producer for that zone. The press, the double-click and the resize cursor
 // all ask this one procedure, so the pixel that shows a resize cursor is exactly
@@ -3105,7 +3105,7 @@ table_header_col_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (
 //   the ordering is asserted (tablesorttest C15) rather than left to that
 //   arithmetic, because nothing anywhere states that 4 must stay below 10.
 //
-// FOUR BEHAVIOURS ON ONE RECT -- sort click, resize drag, hover, and the menu
+// FOUR BEHAVIORS ON ONE RECT -- sort click, resize drag, hover, and the menu
 // chevron -- and all four resolve through table_cols_layout and this file's two
 // band gates, so the ordering above is the whole of the interaction. Note the DATA
 // rows are unaffected in every case: table_edge_at and table_header_col_at both
@@ -3285,7 +3285,7 @@ table_header_marks_right :: #force_inline proc(col: Table_Col, right: f32) -> f3
 	return min(col.x + col.w, right) - TABLE_CELL_PAD_X
 }
 
-// The arrow's rectangle inside a column's header cell: vertically centred in the
+// The arrow's rectangle inside a column's header cell: vertically centered in the
 // header band, and hard against the CHEVRON's slot rather than against the cell's
 // right inner edge, on every column, sorted or not, hovered or not.
 //
@@ -3469,7 +3469,7 @@ table_sort_mark :: proc(doc: ^Document, col: Table_Col, char_w, px, right: f32, 
 		m.digit_x = m.arrow.x - table_mark_gap() - char_w
 		// The header's own text baseline, not a coordinate of the arrow's: the
 		// digit is text and sits where every other header label sits, not
-		// where the arrow's quads are vertically centred. Named here, on the
+		// where the arrow's quads are vertically centered. Named here, on the
 		// mark, rather than left for the draw to supply, so the producer
 		// still names every one of the mark's coordinates and the draw still
 		// computes none of its own.
@@ -3607,7 +3607,7 @@ table_header_layout :: proc(
 	// the width this refuses at moves with it -- asked PER COLUMN, inside the loop,
 	// because since table_sort_digit_col it is a property of the column's own key
 	// and not of the document's sort. A key column can suppress its chevron at a
-	// width an unsorted neighbour still fits in, which is right: the neighbour is
+	// width an unsorted neighbor still fits in, which is right: the neighbor is
 	// not reserving the digit's cell.
 	for col in table_cols_layout(doc, char_w, width) {
 		dg := table_sort_digit_col(doc, col.c)
@@ -4168,7 +4168,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// grid louder than the data"). One quad per banded row, from the window's left
 	// edge to the TABLE's right edge -- so the band reads as a row rather than as a
 	// box around the text, and stops where the data does rather than trailing a few
-	// hundred pixels of empty colour to the scrollbar (Wyatt, live use, v0.34.1).
+	// hundred pixels of empty color to the scrollbar (Wyatt, live use, v0.34.1).
 	// table_cols_layout's comment has the full argument for why those two edges
 	// answer differently.
 	//
@@ -4272,11 +4272,11 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// is the same convention the sticky header below rests on. Drawn first, as it
 	// used to be, a scrolled cell's text was painted on top of the row numbers.
 	//
-	// Each row's strip is repainted in its OWN band colour, through table_row_band
+	// Each row's strip is repainted in its OWN band color, through table_row_band
 	// -- the parity producer the zebra pass reads -- so a cover can never come back
-	// a different colour from the band it covers. Bg_Base for an unbanded row is
+	// a different color from the band it covers. Bg_Base for an unbanded row is
 	// the canvas the frame was cleared to (doc_canvas_clear), not a second opinion
-	// about what the page colour is.
+	// about what the page color is.
 	//
 	// §10's MALFORMED-ROW MARK rides along here for a mechanical reason: it is a
 	// 2px bar at x = 0, inside the strip, so a cover painted after it would erase
@@ -4479,7 +4479,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				if m.ghost {
 					// Straight alpha over whatever is behind it (quads.odin binds a
 					// SRC_ALPHA blend), so the ghost is the accent at reduced weight
-					// rather than a second colour role that would have to be added to
+					// rather than a second color role that would have to be added to
 					// every theme and kept in step with Accent by hand.
 					colour[3] *= TABLE_ARROW_GHOST_A
 				}
@@ -4502,7 +4502,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				// what keeps that shortcut honest if the cap ever moves.
 				#assert(TABLE_SORT_KEYS_MAX <= 9)
 				d := [1]u8{'0' + u8(m.rank)}
-				// Accent, the arrow's own colour, and m.digit_y -- the header's own
+				// Accent, the arrow's own color, and m.digit_y -- the header's own
 				// text baseline, named on the mark rather than read off `hy` here,
 				// so this draw computes no coordinate of its own either. The digit
 				// is part of the mark rather than a second annotation, and it sits
@@ -4519,7 +4519,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		// immediately to its left, and two accent marks side by side would say the
 		// column was doing two things. The chevron is chrome that answers "there is
 		// more here", so it takes the quiet text role and lets the arrow keep the
-		// colour that carries meaning.
+		// color that carries meaning.
 		for hc in hcells {
 			if !hc.has_chev {continue}
 			table_chevron(gfx, qp, hc.chevron, on_hover(true, g_theme[.Text_Muted]))
@@ -4536,7 +4536,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		// Border_Subtle: this is the one boundary in the grid now that the column
 		// rules are gone, and §1.1 names "table header rule" as what Border_Strong is
 		// for. hairline() so it stays one device pixel at 125%/150% instead of
-		// straddling two and rasterising blurry. To cright, with the band it underlines.
+		// straddling two and rasterizing blurry. To cright, with the band it underlines.
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, table_grid_top() + table_header_h(px) - hairline()}, size = {cright, hairline()}, color = g_theme[.Border_Strong]}})
 	}
 
@@ -4590,7 +4590,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			//
 			// TWO DRAWS AT THE TWO x's THE LAYOUT PRODUCED, not one draw with the
 			// bright run painted over it: glyph coverage alpha-blends, so overdrawing
-			// would leave every antialiased edge carrying the muted colour underneath
+			// would leave every antialiased edge carrying the muted color underneath
 			// and the run would read as slightly bolder than it is. Both origins come
 			// out of sm, so the split cannot land anywhere the hit-test does not
 			// expect -- sm.clear_x IS where the bright text starts, by construction.
@@ -4611,7 +4611,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 //
 // It takes the RECT rather than an x/y/w triple so that the one producer's answer
 // is passed around whole -- a caller cannot hand it three of the four numbers from
-// the layout and the fourth from somewhere else -- and it takes the COLOUR because
+// the layout and the fourth from somewhere else -- and it takes the COLOR because
 // the hover ghost is the same triangle at a lower alpha, and a `dim: bool` here
 // would put a second policy decision inside a drawing primitive.
 @(private = "file")
@@ -5121,7 +5121,7 @@ table_edit_start :: proc(doc: ^Document, r, col, fs, fe: int, val: string) {
 //            into a buffer nothing shows and a later Enter still commits it.
 //   line  -- the row must still name the SAME OFFSET. This is the scroll case,
 //            and the compare is against table_row_start rather than against
-//            doc.top because table_data_start normalises doc.top (the header is
+//            doc.top because table_data_start normalizes doc.top (the header is
 //            sticky and owns line 0), so two different doc.top values can be the
 //            same scroll position and must not read as a move.
 //   bytes -- the offset must still hold the SAME LINE. Offsets are not identities:
@@ -5256,7 +5256,7 @@ table_edit_end :: proc(doc: ^Document) {doc.table_edit_caret = len(doc.table_edi
 // `resort` is false for the callers that are ABOUT TO REORDER THE GRID THEMSELVES
 // -- the five sort operations, which each commit first and then build, and the two
 // paths that clear the sort outright -- so the row is not placed twice, and for
-// Tab, which is a decision rather than an optimisation. Tab means "the next cell in
+// Tab, which is a decision rather than an optimization. Tab means "the next cell in
 // this row", and a row that jumped on every Tab would slide out from under the key
 // the user is holding down; it commits, stays put, and the reorder happens when the
 // row is left for good by Enter or by a click elsewhere. Everything else gets the
@@ -5349,7 +5349,7 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	// whatever row was at the top of the screen is still the row at the top of the
 	// screen after the reorder -- including, when it happens to be this one, the
 	// edited row itself. Chasing the row from here would scroll the grid on every
-	// commit, which is the behaviour table_sort_set's comment argues against for
+	// commit, which is the behavior table_sort_set's comment argues against for
 	// re-sorts generally.
 	if resort && table_sorted(doc) {
 		if !table_sort_reposition(doc, doc.table_edit_line) {

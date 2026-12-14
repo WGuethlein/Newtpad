@@ -2,7 +2,7 @@
 // Rasterizes glyphs via the hand-declared DirectWrite bindings (dwrite.odin) into
 // a shared coverage atlas, caches them, and draws cached glyphs as instanced
 // quads. Coverage is DirectWrite's antialiased ClearType 3x1 with the three
-// subpixels averaged to grayscale (see glyph_get) — no colour fringe, which is
+// subpixels averaged to grayscale (see glyph_get) — no color fringe, which is
 // what read as "blur" once a glyph was magnified. COM stays in platform.
 //
 // Current scope (milestone): single font face, ASCII via GetGlyphIndices (a cmap
@@ -199,7 +199,7 @@ Font_Style :: enum u8 {
 //
 // WHAT THE CURATED TABLE IS FOR NOW: exact style files. An entry here names the
 // bold, italic and bold-italic files by hand, which is what lets text_load_family
-// load a real face instead of letting DirectWrite synthesise one — and synthetic
+// load a real face instead of letting DirectWrite synthesize one — and synthetic
 // emphasis changes the advance, which the editor's cell grid cannot take. A
 // scanned family only knows what its files' name tables said, so where both
 // describe a family, find_family prefers this one.
@@ -431,7 +431,7 @@ Text :: struct {
 	// not of the typeface it happens to be drawn in, and the chrome and the
 	// document disagreeing about it would put a tab in a tab title on a
 	// different grid from the same tab in the document. Read it through
-	// text_tab_width, never directly -- 0 means "never initialised" and hangs.
+	// text_tab_width, never directly -- 0 means "never initialized" and hangs.
 	tab_width:  int,
 
 	// atlas + cache
@@ -524,11 +524,11 @@ VSOut vs_main(VSIn i) {
 }
 
 // Grayscale antialiasing: a single coverage value per pixel, alpha-blended.
-// This replaced ClearType's 3-channel subpixel coverage, whose colour fringes
+// This replaced ClearType's 3-channel subpixel coverage, whose color fringes
 // read as soft/blurry when a glyph is magnified (viewport zoom). Grayscale has
 // no fringe and stays crisp at any size — what most editors use for scaled text.
 // sRGB -> linear. The render target is sRGB-TYPED, so whatever this shader
-// returns is treated as linear light and encoded on write. Colours arrive
+// returns is treated as linear light and encoded on write. Colors arrive
 // authored in sRGB (a theme file says #CDC3B4), so they have to be decoded here
 // or every opaque fill would land a stop too bright.
 //
@@ -697,7 +697,7 @@ font_family_known :: proc(name: string, set := Font_Set.Doc) -> bool {
 // The file `fam` ships for `style`, and the style that file ACTUALLY is.
 //
 // A style the family doesn't ship falls back rather than letting DirectWrite
-// synthesise one: algorithmic bold/oblique changes the advance, and the editor's
+// synthesize one: algorithmic bold/oblique changes the advance, and the editor's
 // pen steps by a single cell width, so glyphs would bleed into the next column.
 // Bold-italic degrades to bold before regular — a real weight with no slant is
 // closer to what was asked for than neither.
@@ -1027,7 +1027,7 @@ prop_advance :: proc(t: ^Text, r: rune, px: f32, set: Font_Set) -> f32 {
 // in Hearth batch 2: '1' is narrower than '0' -- and `tnum` is a GSUB feature,
 // which needs the text analyzer this walk does not use. So a digit (and U+2007
 // FIGURE SPACE, which is defined as one) advances by the widest digit's advance,
-// with its glyph centred in that width (fig_offset): what a tnum glyph is, give
+// with its glyph centered in that width (fig_offset): what a tnum glyph is, give
 // or take its designer's sidebearings. Every chrome number holds still as it
 // counts, and the status bar's figure-space slots hold their width.
 @(private)
@@ -1043,7 +1043,7 @@ fig_width :: proc(t: ^Text, px: f32, set: Font_Set) -> f32 {
 	return w
 }
 
-// How far right of the pen a figure's glyph is drawn: centred in fig_width.
+// How far right of the pen a figure's glyph is drawn: centered in fig_width.
 @(private)
 fig_offset :: proc(t: ^Text, r: rune, px: f32, set: Font_Set) -> f32 {
 	if r == 0x2007 {return 0}
@@ -1417,11 +1417,11 @@ text_draw :: proc(gfx: ^Gfx, t: ^Text, str: string, x, y, px: f32, color: [4]f32
 	text_draw_spans(gfx, t, str, x, y, px, color, nil, set)
 }
 
-// A byte range within the string that draws in its own colour. Spans must be
+// A byte range within the string that draws in its own color. Spans must be
 // sorted by `start` and must not overlap; bytes outside every span use the base
-// colour. This is the primitive syntax highlighting and clickable links both
-// need — text_draw took one flat colour per call, so there was no way to
-// recolour part of a line.
+// color. This is the primitive syntax highlighting and clickable links both
+// need — text_draw took one flat color per call, so there was no way to
+// recolor part of a line.
 //
 // Underlines are deliberately NOT drawn here. This proc knows glyphs; the
 // caller owns the quad pipeline and the cell grid, and already draws selection
@@ -1510,7 +1510,7 @@ text_walk_glyphs :: proc(
 	col := 0
 	si := 0 // spans are sorted, so this only ever moves forward
 	for r, off in str {
-		// Advance past spans this rune is already beyond, then take the colour of
+		// Advance past spans this rune is already beyond, then take the color of
 		// the span containing it. One pass over both sequences, no search per rune.
 		for si < len(spans) && off >= spans[si].start + spans[si].len {si += 1}
 		color := base
@@ -1717,7 +1717,7 @@ glyph_get :: proc(gfx: ^Gfx, t: ^Text, set: Font_Set, face: int, index: u16, px:
 		if !packed {
 			// Out of room. Do not relieve the atlas here. When this was written,
 			// this branch really was reached only from inside text_draw, which
-			// holds queued UVs normalised against the current atlas, and
+			// holds queued UVs normalized against the current atlas, and
 			// atlas_relieve refuses while `drawing` for exactly that reason. That
 			// premise no longer holds: shape_run (src/platform/shape.odin) can
 			// call glyph_get with a real gfx directly, via text_advance, from
@@ -1748,7 +1748,7 @@ glyph_get :: proc(gfx: ^Gfx, t: ^Text, set: Font_Set, face: int, index: u16, px:
 		if packed {
 			// Average the three ClearType subpixels into one grayscale coverage and
 			// replicate across RGBA; the pixel shader samples .r and alpha-blends.
-			// Averaging is what removes the colour fringe that reads as blur at zoom.
+			// Averaging is what removes the color fringe that reads as blur at zoom.
 			rgba := make([]u8, int(gw * gh) * 4)
 			defer delete(rgba)
 			for i in 0 ..< int(gw * gh) {
@@ -1798,7 +1798,7 @@ text_icon_cached :: proc(t: ^Text, id: u16, px: f32) -> (Glyph, bool) {
 	return g, ok
 }
 
-// Pack a CPU-rasterised icon (`alpha`, w*h coverage bytes, row-major) into the
+// Pack a CPU-rasterized icon (`alpha`, w*h coverage bytes, row-major) into the
 // shared atlas under the reserved .Icon set, and return the Glyph that draws it.
 // `left`/`top` place the bitmap relative to the pen, as a font glyph's bearings
 // do (top negative = above). Same packer, same relief rule as glyph_get: a full
@@ -1916,7 +1916,7 @@ atlas_create :: proc(gfx: ^Gfx, t: ^Text, dim: i32) -> bool {
 @(private = "file")
 atlas_relieve :: proc(gfx: ^Gfx, t: ^Text) -> bool {
 	// Never mid-string. Instances already queued by this text_draw hold UVs
-	// normalised against the current atlas size and pointing at rects that a
+	// normalized against the current atlas size and pointing at rects that a
 	// grow would discard or a recycle would overwrite — they would all be drawn
 	// against the new texture. Callers defer to text_frame_begin instead; this
 	// stays as a guard, but it must no longer be the only thing anyone hits.
@@ -2012,7 +2012,7 @@ text_reset_atlas :: proc(t: ^Text) {
 // The texture stays CLEARTYPE_3x1 because the antialiased (NATURAL_SYMMETRIC)
 // rendering mode only fills that type — asking for ALIASED_1x1 under it returns
 // an empty glyph. glyph_get averages the three subpixels into one grayscale
-// value, which is what kills ClearType's colour fringe (the source of the
+// value, which is what kills ClearType's color fringe (the source of the
 // zoomed-in "blur") while keeping the crisp antialiased edge. NATURAL_SYMMETRIC
 // antialiases in both axes, steadier than NATURAL as the viewport zooms.
 @(private)

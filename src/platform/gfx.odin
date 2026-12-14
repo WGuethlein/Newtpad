@@ -23,7 +23,7 @@ import dxgi "vendor:directx/dxgi"
 // UNORM, and the offscreen path keeps UNORM too so gfx_readback_bgra's staging
 // copy still matches formats.
 //
-// What this does NOT change: opaque fills. Writing a colour through an sRGB
+// What this does NOT change: opaque fills. Writing a color through an sRGB
 // view converts it once, and the value was authored in sRGB, so a solid quad
 // lands on the same bytes it always did. Only BLENDED pixels move -- glyph
 // antialiasing and the rounded-rect SDF's edges -- which is exactly the target,
@@ -401,15 +401,15 @@ gfx_begin_frame :: proc(gfx: ^Gfx, r, g, b: f32) {
 	// Nothing may be issued against a dead device, and rtv is nil when the target
 	// could not be created — binding it would render into nothing at best.
 	if gfx.lost || gfx.rtv == nil {return}
-	// Linearised, because ClearRenderTargetView on an sRGB-typed view treats the
-	// colour it is given as LINEAR and encodes it on write -- exactly as a shader
+	// Linearized, because ClearRenderTargetView on an sRGB-typed view treats the
+	// color it is given as LINEAR and encodes it on write -- exactly as a shader
 	// return value is treated. The caller hands us an sRGB value (a theme file
 	// says #221F1C), so passing it through raw brightens the whole canvas by a
 	// full gamma stop.
 	//
 	// That shipped in v0.26.0 and Wyatt's word for it was "all washed out". The
 	// shaders were converted and the CLEAR was not, which is the failure mode of
-	// changing a pipeline's colour space: every producer has to move, and the one
+	// changing a pipeline's color space: every producer has to move, and the one
 	// that is not a shader is the one you forget.
 	srgb_lin :: proc(c: f32) -> f32 {
 		return c / 12.92 if c <= 0.04045 else math.pow((c + 0.055) / 1.055, 2.4)

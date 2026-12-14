@@ -128,9 +128,9 @@ find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
 }
 
 // The find bar's count text and whether it is the "nothing found" state (drawn
-// in danger). ONE producer for both, so the colour cannot describe one scope
+// in danger). ONE producer for both, so the color cannot describe one scope
 // while the text describes the other. Off scope it is find_status_info's text
-// and its old colour rule, unchanged.
+// and its old color rule, unchanged.
 find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) {
 	f := &doc.find
 	if !find_scope(app).on || len(f.query) == 0 || search_bad_pattern(doc) {

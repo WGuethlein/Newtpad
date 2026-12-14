@@ -5,7 +5,7 @@ import "core:testing"
 
 // Written before lex_markdown's real implementation, same discipline as
 // every lexer in this batch. See lex_markdown.odin's header for scope: this
-// colours the SOURCE view (Ctrl+M's rendered preview, markdown.odin, is a
+// colors the SOURCE view (Ctrl+M's rendered preview, markdown.odin, is a
 // completely different feature this lexer never touches or references).
 
 @(private = "file")
@@ -15,7 +15,7 @@ mtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 		got.start == want_start && got.len == want_len && got.kind == want_kind,
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
-		// desynchronises the whole argument list -- so the want triple was
+		// desynchronizes the whole argument list -- so the want triple was
 		// mis-bound too. That garbles the one output sabotage discipline
 		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
@@ -33,7 +33,7 @@ mtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 
 // A heading line: the '#' run is Punct (UI spec §9.2's "marks dimmed") and the
 // text after it is the Keyword. It used to be ONE token over the whole line,
-// which drew the hashes in the heading's own colour and made them the loudest
+// which drew the hashes in the heading's own color and made them the loudest
 // thing on it.
 @(test)
 test_lex_markdown_heading :: proc(t: ^testing.T) {
@@ -71,7 +71,7 @@ test_lex_markdown_hash_without_space_not_heading :: proc(t: ^testing.T) {
 	testing.expectf(t, n == 0, "want 0 tokens (no heading, no other construct), got %d", n)
 }
 
-// A blockquote marker colours just the '>' as Comment; the rest of the line
+// A blockquote marker colors just the '>' as Comment; the rest of the line
 // still gets ordinary inline scanning (bold survives inside a blockquote).
 @(test)
 test_lex_markdown_blockquote_with_inline_bold :: proc(t: ^testing.T) {
@@ -91,7 +91,7 @@ test_lex_markdown_blockquote_with_inline_bold :: proc(t: ^testing.T) {
 // EVERY '>' in a nested blockquote prefix takes the same kind.
 //
 // The defect (live pass 0.27, source view): only the first marker was
-// tokenized, so `>> nested` drew one green '>' and one default-coloured one --
+// tokenized, so `>> nested` drew one green '>' and one default-colored one --
 // Wyatt: "the first `>` is green, where the rest are white". Written as "find
 // the token covering each '>' in the prefix and assert its kind", not "expect
 // exactly 2 Comment tokens": the assertion has to be about coverage of the
@@ -128,7 +128,7 @@ test_lex_markdown_nested_blockquote_markers_share_one_kind :: proc(t: ^testing.T
 
 // The marker run must not swallow the content: `>> two` still leaves "two"
 // available to the inline scan, so a construct inside a nested quote is still
-// coloured. Without this, "consume every '>'" could pass the test above by
+// colored. Without this, "consume every '>'" could pass the test above by
 // eating the whole line.
 @(test)
 test_lex_markdown_nested_blockquote_keeps_inline_content :: proc(t: ^testing.T) {
@@ -146,7 +146,7 @@ test_lex_markdown_nested_blockquote_keeps_inline_content :: proc(t: ^testing.T) 
 	mtok_eq(t, out[4], bold_start + 2 + len("important"), 2, .Punct, "closing '**'")
 }
 
-// A list marker ("- ") colours just the bullet as Punct.
+// A list marker ("- ") colors just the bullet as Punct.
 @(test)
 test_lex_markdown_list_marker :: proc(t: ^testing.T) {
 	line := `- an item`
@@ -194,7 +194,7 @@ test_lex_markdown_horizontal_rule_asterisks_with_spaces :: proc(t: ^testing.T) {
 	mtok_eq(t, out[0], 0, len(line), .Punct, "whole hr line")
 }
 
-// Inline code span: backtick-delimited, coloured String.
+// Inline code span: backtick-delimited, colored String.
 @(test)
 test_lex_markdown_inline_code :: proc(t: ^testing.T) {
 	line := "see `code()` here"
@@ -208,7 +208,7 @@ test_lex_markdown_inline_code :: proc(t: ^testing.T) {
 }
 
 // Bold (**) and italic (*) must not be confused: bold is checked first so a
-// "**word**" run colours as ONE bold span, not two adjacent italics.
+// "**word**" run colors as ONE bold span, not two adjacent italics.
 @(test)
 test_lex_markdown_bold_vs_italic :: proc(t: ^testing.T) {
 	line := `**bold** and *italic*`
@@ -274,7 +274,7 @@ test_lex_markdown_link :: proc(t: ^testing.T) {
 	mtok_eq(t, out[3], strings.index(line, ")"), 1, .Punct, ")")
 }
 
-// An image reference additionally colours the leading '!' as Punct.
+// An image reference additionally colors the leading '!' as Punct.
 @(test)
 test_lex_markdown_image :: proc(t: ^testing.T) {
 	line := `![alt](img.png)`
@@ -288,7 +288,7 @@ test_lex_markdown_image :: proc(t: ^testing.T) {
 
 // A fenced code block opens on one line and its content is entirely
 // UNPARSED (no inline scanning inside it -- a stray "**" inside example code
-// must not be coloured as bold) until the closing fence.
+// must not be colored as bold) until the closing fence.
 @(test)
 test_lex_markdown_fence_spans_lines :: proc(t: ^testing.T) {
 	line1 := "```odin"
@@ -339,7 +339,7 @@ test_lex_markdown_tilde_fence :: proc(t: ^testing.T) {
 	testing.expectf(t, s3 == .Normal, "close: fence closes here, got %v", s3)
 
 	// Two tildes is strikethrough, not a fence: this must NOT change state, or
-	// every `~~struck~~` line would grey out the rest of the document.
+	// every `~~struck~~` line would gray out the rest of the document.
 	_, s4 := lex_markdown_legacy(transmute([]u8)line_strike, .Normal, out[:])
 	testing.expectf(t, s4 == .Normal, "`~~struck~~` is not a fence, got %v", s4)
 }
@@ -353,7 +353,7 @@ test_lex_markdown_empty :: proc(t: ^testing.T) {
 	testing.expectf(t, state == .Normal, "empty line preserves state_in, got %v", state)
 }
 
-// state_in is honoured on an empty line inside an open fence: it must stay
+// state_in is honored on an empty line inside an open fence: it must stay
 // In_Comment, not silently reset to Normal.
 @(test)
 test_lex_markdown_empty_line_inside_fence :: proc(t: ^testing.T) {

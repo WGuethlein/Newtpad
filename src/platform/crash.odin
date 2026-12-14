@@ -1,4 +1,4 @@
-// Layer: platform -- the last line of defence. Arms an unhandled-exception
+// Layer: platform -- the last line of defense. Arms an unhandled-exception
 // filter so a hard crash (access violation, illegal instruction -- which is
 // also what an Odin panic/assert traps to) does three things before the process
 // dies: save the user's unsaved work, drop a .dmp minidump for offline analysis,
@@ -283,7 +283,7 @@ crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 	//    30-field struct, and this is an exception filter. Every line in this
 	//    procedure is chosen for how little it depends on the process still being
 	//    healthy, and MessageBoxW is already proven to work here. The three
-	//    buttons are labelled in the body text instead.
+	//    buttons are labeled in the body text instead.
 	// A driven process never shows this box -- and so never reaches the browser
 	// or Explorer behind its buttons -- whatever crash_set_silent was told:
 	// structural here rather than an event, because this is an exception filter
@@ -333,9 +333,9 @@ ID_NO :: 7
 // it used to give, and it is a known hole rather than a free one.
 //
 // **The crash directory is already user-configurable.** `session_dir()`
-// (program/session.odin) honours NEWTPAD_SESSION_DIR and `diag_init` derives
+// (program/session.odin) honors NEWTPAD_SESSION_DIR and `diag_init` derives
 // `<dir>\crashes` from it, so an override long enough to push these paths past
-// MAX_PATH produces a crash file plain CreateFileW cannot open, and the artefact
+// MAX_PATH produces a crash file plain CreateFileW cannot open, and the artifact
 // the crash suite exists to produce is lost with no diagnostic at all. In
 // practice the hole opens one step earlier still: the `os.make_directory` that
 // would have created `<dir>\crashes` is core:os's registry-dependent long-path

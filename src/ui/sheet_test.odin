@@ -1,7 +1,7 @@
 // `odin test src/ui -collection:src=src` -- settings_sheet_layout without a
 // window: the sheet fits every window down to the 360 x 240 floor, the nav is a
 // column at 640 and up and segments below, every shown control lies wholly inside
-// the body and every shown control's centre hits as that control (and a hidden
+// the body and every shown control's center hits as that control (and a hidden
 // one is never hit), the scroll clamps and reaches the last row, controls stack
 // under the label when the row is too narrow for both, and the text segments
 // never overlap.
@@ -75,8 +75,8 @@ contains :: proc(a, b: Rect) -> bool {
 @(private = "file")
 centre :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
 
-// Every shown control: inside the body, its centre hits as itself; every hidden
-// one: never hit at its centre. Returns the number of failures (for the sweep
+// Every shown control: inside the body, its center hits as itself; every hidden
+// one: never hit at its center. Returns the number of failures (for the sweep
 // over sizes and scrolls).
 @(private = "file")
 check_seam :: proc(t: ^testing.T, L: Sheet_Layout, tag: string) {
@@ -86,7 +86,7 @@ check_seam :: proc(t: ^testing.T, L: Sheet_Layout, tag: string) {
 		for k in 0 ..< row.n {
 			p := row.parts[k]
 			cx, cy := centre(p.r)
-			// A list or segments is hit at a cell; probe a cell's centre instead.
+			// A list or segments is hit at a cell; probe a cell's center instead.
 			if p.kind == .Segments {cx, cy = centre(p.seg.cells[0])}
 			if p.kind == .List && p.n_items > 0 {cx, cy = centre(p.items[0])}
 			h := sheet_hit(L, cx, cy)
@@ -100,7 +100,7 @@ check_seam :: proc(t: ^testing.T, L: Sheet_Layout, tag: string) {
 				// The scrollbar sits over the body's right edge: a control under it
 				// is the bar's, which is right, so do not count that.
 				if !(L.bar_on && rect_hit(L.track, cx, cy)) {
-					testing.expect(t, h.kind == .Part && h.row == ri && h.part == k, fmt.tprintf("%s: row %d part %d centre hits %v r%d p%d", tag, ri, k, h.kind, h.row, h.part))
+					testing.expect(t, h.kind == .Part && h.row == ri && h.part == k, fmt.tprintf("%s: row %d part %d center hits %v r%d p%d", tag, ri, k, h.kind, h.row, h.part))
 				}
 			} else {
 				testing.expect(t, !(h.kind == .Part && h.row == ri && h.part == k), fmt.tprintf("%s: hidden row %d part %d is clickable", tag, ri, k))

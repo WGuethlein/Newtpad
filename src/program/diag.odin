@@ -70,7 +70,7 @@ diag_init :: proc() {
 	base.log_set_sink(diag_sink)
 	base.log_info("Newtpad %s starting (debug=%v)", NEWTPAD_VERSION, NEWTPAD_DEBUG)
 
-	// Hand-maintained table whose failure mode is silent mis-colouring. Checked
+	// Hand-maintained table whose failure mode is silent mis-coloring. Checked
 	// here, not in an @(init), so its complaint reaches the log file -- see
 	// file_types_check (highlight.odin).
 	file_types_check()

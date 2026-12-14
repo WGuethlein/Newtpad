@@ -15,7 +15,7 @@ tok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind: 
 		got.start == want_start && got.len == want_len && got.kind == want_kind,
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
-		// desynchronises the whole argument list -- so the want triple was
+		// desynchronizes the whole argument list -- so the want triple was
 		// mis-bound too. That garbles the one output sabotage discipline
 		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
@@ -179,7 +179,7 @@ test_lex_log_stops_at_capacity :: proc(t: ^testing.T) {
 
 // A string immediately followed by ':' (no whitespace) is a Json_Key, not a
 // String -- the one distinction that makes JSON highlighting worth having
-// over generic string colouring.
+// over generic string coloring.
 @(test)
 test_lex_json_key_vs_value :: proc(t: ^testing.T) {
 	line := `{"name": "Alice"}`
@@ -275,7 +275,7 @@ test_lex_json_number_exponent_unsigned :: proc(t: ^testing.T) {
 }
 
 // Malformed: a leading '.' with no integer part is invalid JSON, but it is
-// plausibly a number and must be coloured as one, not refused.
+// plausibly a number and must be colored as one, not refused.
 @(test)
 test_lex_json_number_malformed_leading_dot :: proc(t: ^testing.T) {
 	line := `.5`
@@ -288,7 +288,7 @@ test_lex_json_number_malformed_leading_dot :: proc(t: ^testing.T) {
 }
 
 // Malformed: an exponent marker with no digits after it must not be
-// consumed -- "1e" colours "1" and leaves the bare "e" unlexed, rather than
+// consumed -- "1e" colors "1" and leaves the bare "e" unlexed, rather than
 // running past the line or refusing the leading digit too.
 @(test)
 test_lex_json_number_malformed_dangling_exponent :: proc(t: ^testing.T) {
@@ -316,7 +316,7 @@ test_lex_json_number_malformed_double_dash :: proc(t: ^testing.T) {
 }
 
 // Malformed: a hex-looking literal. JSON has no hex numbers, so this
-// colours the two plausible decimal runs either side of the 'x' and skips
+// colors the two plausible decimal runs either side of the 'x' and skips
 // the 'x' itself -- not a single wrong token spanning "0x10", not a crash.
 @(test)
 test_lex_json_number_malformed_hex_prefix :: proc(t: ^testing.T) {
@@ -374,9 +374,9 @@ test_lex_json_string_escaped_quote :: proc(t: ^testing.T) {
 }
 
 // Unlike lex_log's unterminated quote (0 tokens -- no match), a JSON
-// unterminated string colours to the line's end: "the lexer colours, it
+// unterminated string colors to the line's end: "the lexer colors, it
 // does not validate" (task-2 brief), and an unterminated string is exactly
-// when you're staring at broken JSON and most want the colour.
+// when you're staring at broken JSON and most want the color.
 @(test)
 test_lex_json_unterminated_string :: proc(t: ^testing.T) {
 	line := `"abc`

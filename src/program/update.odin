@@ -317,7 +317,7 @@ update_worker :: proc(data: rawptr) {
 	// UPDATE_TIMEOUT_MS bounds — but it stops us doing anything further for a
 	// window that is already closing.
 	if intrinsics.atomic_load(&u.cancel) {
-		fail(u, "the check was cancelled")
+		fail(u, "the check was canceled")
 		return
 	}
 
@@ -335,12 +335,12 @@ update_worker :: proc(data: rawptr) {
 	defer delete(body)
 
 	if intrinsics.atomic_load(&u.cancel) {
-		fail(u, "the check was cancelled")
+		fail(u, "the check was canceled")
 		return
 	}
 
 	// Everything past this point is the pure decision table. The worker holds no
-	// judgement of its own, which is what lets updatetest exercise all of it.
+	// judgment of its own, which is what lets updatetest exercise all of it.
 	st, tag, reason := update_decide(res, status, body, NEWTPAD_VERSION, u.tag[:])
 	u.status = st
 	u.tag_len = len(tag)

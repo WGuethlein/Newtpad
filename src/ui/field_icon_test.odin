@@ -1,4 +1,4 @@
-// `odin test src/ui -collection:src=src` -- field_layout and the icon rasteriser.
+// `odin test src/ui -collection:src=src` -- field_layout and the icon rasterizer.
 package ui
 
 import "core:math"
@@ -89,8 +89,8 @@ icon_coverage_stays_inside_its_bounds :: proc(t: ^testing.T) {
 // A stroke's CROSS-SECTION carries the stroke's width of ink: across the plus's
 // vertical bar at its middle row, the coverage sums to 1.5 * s px (within a
 // quarter pixel), and the brightest pixel is >= 0.75 -- the most a 1.5 px stroke
-// centred on a whole-pixel line can give each of the two pixels it straddles.
-// (The plan asked for a centre pixel >= 0.9; a 1.5 px stroke centred on an
+// centered on a whole-pixel line can give each of the two pixels it straddles.
+// (The plan asked for a center pixel >= 0.9; a 1.5 px stroke centered on an
 // integer grid line puts 0.75 in two pixels, by the area it covers, so 0.9 is
 // not reachable at 16 px without moving the geometry. The sum is the derivable
 // value; see HANDOFF §6eg.)
@@ -113,14 +113,14 @@ icon_stroke_cross_section_carries_the_stroke :: proc(t: ^testing.T) {
 	}
 }
 
-// The caption glyphs draw at max(1, round(s)) px: a 10 px minimise line is one
-// full pixel row thick (5.5 is a pixel centre), not a smear across two.
+// The caption glyphs draw at max(1, round(s)) px: a 10 px minimize line is one
+// full pixel row thick (5.5 is a pixel center), not a smear across two.
 @(test)
 caption_min_is_one_crisp_pixel_row :: proc(t: ^testing.T) {
 	a := icon_raster(.Caption_Min, 10, context.temp_allocator)
 	for x in 1 ..< 9 {
 		testing.expectf(t, a[5 * 10 + x] == 255, "row 5 is solid at x=%d (got %d)", x, a[5 * 10 + x])
-		testing.expectf(t, a[4 * 10 + x] == 0 && a[6 * 10 + x] == 0, "and its neighbours are empty at x=%d", x)
+		testing.expectf(t, a[4 * 10 + x] == 0 && a[6 * 10 + x] == 0, "and its neighbors are empty at x=%d", x)
 	}
 	testing.expect_value(t, icon_stroke(.Caption_Min, 15), f32(2)) // 150 %: round(1.5) = 2
 }

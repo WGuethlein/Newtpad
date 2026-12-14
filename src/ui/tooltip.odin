@@ -5,10 +5,10 @@
 // (its ANCHOR, a rect the control's own layout produced); the draw reads it and
 // so does the test that checks the box never covers its anchor.
 //
-// Placement: under the anchor, `gap` below it, centred on it; pushed sideways to
+// Placement: under the anchor, `gap` below it, centered on it; pushed sideways to
 // stay `edge` inside the window; above the anchor when there is no room below
 // (the footer's cells). The box is as wide as its text plus the padding, and no
-// wider than the window allows: the caller ellipsises the text to `text.w`.
+// wider than the window allows: the caller ellipsizes the text to `text.w`.
 //
 // Pure arithmetic over f32 in device pixels: the caller scales the metrics.
 package ui
@@ -42,7 +42,7 @@ tooltip_layout :: proc(in_: Tooltip_In, m: Tooltip_Metrics) -> (T: Tooltip) {
 	if a.w <= 0 || a.h <= 0 || in_.text_w <= 0 {return}
 	room := in_.win.w - 2 * m.edge
 	// The text's width rounded UP: rounded to nearest, a label 0.4 px wider than
-	// its box was ellipsised with the whole window free beside it.
+	// its box was ellipsized with the whole window free beside it.
 	tw := f32(int(in_.text_w))
 	if tw < in_.text_w {tw += 1}
 	w := min(tw + 2 * m.pad_x, room)

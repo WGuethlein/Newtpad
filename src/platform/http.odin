@@ -72,7 +72,7 @@ Winhttp_Status_Callback :: #type proc "system" (hInternet: HINTERNET, dwContext:
 @(private = "file")
 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY :: 0
 @(private = "file")
-WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY :: 4 // Win 8.1+; honours WPAD/system proxy
+WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY :: 4 // Win 8.1+; honors WPAD/system proxy
 @(private = "file")
 WINHTTP_FLAG_SECURE :: 0x0080_0000
 @(private = "file")
@@ -297,7 +297,7 @@ http_get :: proc(
 	// setting it on the session handle silently fails. The pair used to be
 	// commented the other way round — as if the session set it and this merely
 	// restated it locally — which would have invited someone to delete the one
-	// that works and keep the one that does nothing. Behaviour was always right;
+	// that works and keep the one that does nothing. Behavior was always right;
 	// the comment was backwards. (Batch 11 whole-branch review.)
 	WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &feat, size_of(feat))
 

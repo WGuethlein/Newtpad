@@ -4,13 +4,13 @@
 // lex_log — no state carried between calls, and no multi-line index needed
 // (that is Task 3's problem for other lexers, not this one).
 //
-// This lexer colours, it does not validate: an unterminated string colours
+// This lexer colors, it does not validate: an unterminated string colors
 // to the line's end rather than producing nothing (unlike lex_log's
 // unterminated quote, which is simply "no match" — a bare apostrophe in log
 // prose usually isn't a string at all, but in JSON an open quote almost
 // certainly *is* one, and an unterminated string is exactly when you are
-// staring at broken JSON and most want it coloured). An unbalanced brace is
-// just a Punct. A malformed number (`.5`, `1e`, `--3`, `0x10`) is coloured
+// staring at broken JSON and most want it colored). An unbalanced brace is
+// just a Punct. A malformed number (`.5`, `1e`, `--3`, `0x10`) is colored
 // as far as it plausibly extends and the lexer moves on — never a crash, a
 // hang, or a read past `line`'s end. See lex_json's own comment for exactly
 // what each malformed shape produces.
@@ -29,12 +29,12 @@ lj_is_ident :: #force_inline proc(b: u8) -> bool {
 
 // Length of a double-quoted JSON string starting at line[i] (line[i] is
 // '"'), or 0 if the closing quote never appears before the line ends — the
-// caller colours that whole remainder as String rather than treating it as
+// caller colors that whole remainder as String rather than treating it as
 // no match at all (see header comment). `\"` (and any other `\x` escape)
 // does not end the string, mirroring lex_log's lg_scan_string.
 // PACKAGE-visible, not file-private: json_format.odin walks the same tokens this
-// lexer colours, and it has to agree with the highlighter about where a string
-// ends -- an escape rule that differed by one byte between the two would colour
+// lexer colors, and it has to agree with the highlighter about where a string
+// ends -- an escape rule that differed by one byte between the two would color
 // one span and rewrite another. Sharing the scanner is what makes "do not write
 // a second JSON parser" true rather than aspirational.
 lj_scan_string :: proc(line: []u8, i: int) -> int {
@@ -58,7 +58,7 @@ lj_scan_string :: proc(line: []u8, i: int) -> int {
 //     fraction with no integer part (".5") — invalid JSON, but plausibly a
 //     number, which is the whole point (see header comment);
 //   - an exponent marker ('e'/'E', optional sign) not followed by a digit
-//     is simply not consumed, so "1e" colours "1" and leaves the bare "e"
+//     is simply not consumed, so "1e" colors "1" and leaves the bare "e"
 //     for the main loop to skip, rather than swallowing the line or
 //     rejecting the digit that came before it;
 //   - a lone '-' not followed by a digit or ".digit" matches nothing (0),
@@ -126,10 +126,10 @@ lj_scan_keyword :: proc(line: []u8, i: int) -> int {
 	return 0
 }
 
-// Lex one line of JSON: a double-quoted string, coloured Json_Key if,
+// Lex one line of JSON: a double-quoted string, colored Json_Key if,
 // after skipping spaces/tabs, the byte following its closing quote is ':'
 // (distinguishing "a key before a colon" from "a string used as a value" is
-// the one thing this lexer has over generic string colouring); a number; a
+// the one thing this lexer has over generic string coloring); a number; a
 // true/false/null literal as Keyword; and structural {}[],: as Punct. No
 // allocation, no state carried between calls — this runs per visible row
 // per frame (see program/highlight.odin's highlight_row_spans). Stops at
@@ -143,7 +143,7 @@ lex_json :: proc(line: []u8, out: []Token) -> int {
 		if b == '"' {
 			l := lj_scan_string(line, i)
 			if l == 0 {
-				// Unterminated: colour to the line's end rather than
+				// Unterminated: color to the line's end rather than
 				// emitting nothing -- see header comment.
 				l = len(line) - i
 				out[n] = Token{i, l, .String, 0, .None}

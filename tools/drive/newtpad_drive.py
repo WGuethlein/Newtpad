@@ -269,7 +269,7 @@ def start(ns=DEFAULT_NS, files=(), hidden=False, pos=None, size=None, exe=DEFAUL
         # Pin the window's DPI (96..960): a picture at a scale no monitor has.
         argv += ["--dpi", str(int(dpi))]
     if high_contrast:
-        # Windows' high contrast on, with the Night sky colours (UI spec 17.2).
+        # Windows' high contrast on, with the Night sky colors (UI spec 17.2).
         argv.append("--high-contrast")
     argv += opened
 
@@ -649,7 +649,7 @@ def main(argv=None):
     p.add_argument("op", choices=["move", "press", "release", "click", "drag", "wheel"])
     p.add_argument("--x", type=int, default=None)
     p.add_argument("--y", type=int, default=None)
-    p.add_argument("--on", default=None, help="a widget name from `layout` (its rect's centre)")
+    p.add_argument("--on", default=None, help="a widget name from `layout` (its rect's center)")
     p.add_argument("--button", default="left", choices=["left", "right", "middle"])
     p.add_argument("--clicks", type=int, default=1, choices=[1, 2, 3])
     p.add_argument("--hold", type=int, default=None, help="click: frames the button stays down after the press frame (default 1, like a real mouse)")

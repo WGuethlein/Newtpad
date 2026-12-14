@@ -15,7 +15,7 @@
 //   3. The safe list: the servers the user chose "Always open" for. Set from the
 //      settings (program), read here.
 //
-// path_auto_read (file.odin's neighbour below) is the ONE producer of "may this
+// path_auto_read (file.odin's neighbor below) is the ONE producer of "may this
 // path from the text be read without a user action", and it reads all three.
 // Everything here except the zone worker runs on the main thread.
 package platform
@@ -147,7 +147,7 @@ server_normalise :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 // Has the path a component that Windows folds away -- `.`, `..`, or any run of
 // dots and spaces (`...`, `. .`, Win32 strips trailing dots and spaces)? On a
 // network path such a component can walk out of the share and onto ANOTHER
-// server after the check: `\\intranet\s\..\..\attacker\s\x` canonicalises to
+// server after the check: `\\intranet\s\..\..\attacker\s\x` canonicalizes to
 // `\\attacker\s\x` (PathCchCanonicalizeEx, explorer.exe). Refused whole (§6ey review).
 has_fold_component :: proc(s: string) -> bool {
 	i := 0
@@ -549,7 +549,7 @@ g_safe: struct {
 	gen:   u64,
 }
 
-// Replace the safe list (the settings' `trusted_servers`, already normalised).
+// Replace the safe list (the settings' `trusted_servers`, already normalized).
 trust_safe_set :: proc(hosts: []string) {
 	same := len(hosts) == len(g_safe.hosts)
 	if same {for h, i in hosts {if h != g_safe.hosts[i] {same = false}}}

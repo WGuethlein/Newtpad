@@ -22,7 +22,7 @@ TRUSTED_SERVERS_MAX :: 16
 // The lookup takes tens of microseconds (design §2); this is for the frame it lands.
 TRUST_CLICK_WAIT :: 250 * time.Millisecond
 
-// The settings' `trusted_servers`, each entry through plat.server_normalise:
+// The settings' `trusted_servers`, each entry through plat.server_normalize:
 // case folded, punycode, canonical IPv4, duplicates and non-names dropped, at most
 // TRUSTED_SERVERS_MAX. Heap-allocated (it lives in Settings).
 trusted_normalise :: proc(s: string) -> string {

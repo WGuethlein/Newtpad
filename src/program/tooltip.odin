@@ -144,7 +144,7 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	if doc.kind != .Text {return}
 
 	// The find card's count, when its box cut it (spec §12.1: a pattern's reason
-	// is end-ellipsised, "full text in the tooltip").
+	// is end-ellipsized, "full text in the tooltip").
 	if doc.find.active {
 		V := find_card(doc, t, W, find_env(app, doc))
 		if V.shown && V.count.w > 0 && V.env.count != "" && ui.rect_hit(V.count, x, y) {
@@ -217,7 +217,7 @@ tooltip_due :: proc(app: ^App) -> bool {
 Tooltip_View :: struct {
 	using T: ui.Tooltip,
 	tip:     Tip,
-	label:   string, // the text AS DRAWN (ellipsised to T.text.w)
+	label:   string, // the text AS DRAWN (ellipsized to T.text.w)
 }
 
 // THE TOOLTIP, for this frame: the target under the pointer if it is still the

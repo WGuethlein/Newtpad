@@ -254,7 +254,7 @@ app_live_count :: proc(a: ^App) -> (n: int) {
 // always appear at the end if it was newly created, dragged in, or opened", and
 // on seeing the diagnosis, "I don't want random order tabs, unacceptable."
 //
-// The `at_end` parameter that opted into the right behaviour is GONE rather than
+// The `at_end` parameter that opted into the right behavior is GONE rather than
 // defaulted: three of its four callers omitted it and got the wrong placement,
 // and a parameter with one legal value is the next caller's chance to get it
 // wrong again. Same for app_new_scratch's.
@@ -363,7 +363,7 @@ app_new_scratch :: proc(a: ^App) {
 app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 	if doc == nil || doc.kind != .Text {return}
 	// A guess never changes the view by itself: a type the CONTENT suggested
-	// colours the file and opens the Ctrl+T gate, but a learned "open CSVs as a
+	// colors the file and opens the Ctrl+T gate, but a learned "open CSVs as a
 	// grid" applies only to a type someone named -- the extension, the user, or
 	// the user's remembered choice. A .txt that sniffs as CSV opens as text.
 	if !doc_type_is_named(doc) {return}
@@ -451,7 +451,7 @@ app_close :: proc(a: ^App, slot: int) {
 		}
 		if next < 0 {
 			// Nothing in the MRU is live, but the strip may still hold tabs: the
-			// display neighbour, rightward first (what closing a browser tab
+			// display neighbor, rightward first (what closing a browser tab
 			// shows), then leftward.
 			for s in slot + 1 ..< len(a.docs) {
 				if a.docs[s] != nil {next = s;break}

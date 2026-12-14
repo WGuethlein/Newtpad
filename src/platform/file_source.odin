@@ -535,7 +535,7 @@ file_source_trim :: proc(fs: ^File_Source) {
 }
 
 // The caller has joined every worker that could read this source first; the
-// pin worker, which this file owns, is cancelled and joined here.
+// pin worker, which this file owns, is canceled and joined here.
 file_source_close :: proc(fs: ^File_Source) {
 	if fs == nil {return}
 	file_source_pin_join(fs)

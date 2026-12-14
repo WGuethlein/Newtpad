@@ -15,7 +15,7 @@ cftok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind
 		got.start == want_start && got.len == want_len && got.kind == want_kind,
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
-		// desynchronises the whole argument list -- so the want triple was
+		// desynchronizes the whole argument list -- so the want triple was
 		// mis-bound too. That garbles the one output sabotage discipline
 		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
@@ -59,7 +59,7 @@ test_lex_config_env_bare_assignment :: proc(t: ^testing.T) {
 	cftok_eq(t, out[1], strings.index(line, "="), 1, .Punct, "=")
 }
 
-// An INI-style section header, whole bracket run coloured Type.
+// An INI-style section header, whole bracket run colored Type.
 @(test)
 test_lex_config_ini_section :: proc(t: ^testing.T) {
 	line := `[database]`
@@ -95,7 +95,7 @@ test_lex_config_quoted_value :: proc(t: ^testing.T) {
 	cftok_eq(t, out[2], strings.index(line, `"Newtpad"`), len(`"Newtpad"`), .String, "quoted value")
 }
 
-// true/false are the representative keyword this table must colour --
+// true/false are the representative keyword this table must color --
 // lesson from task 4's missing "func": assert a real value, not just
 // structure.
 @(test)
@@ -110,7 +110,7 @@ test_lex_config_boolean_keyword :: proc(t: ^testing.T) {
 }
 
 // A '#' comment consumes the rest of the line -- nothing after it, including
-// what would otherwise look like a key, is coloured.
+// what would otherwise look like a key, is colored.
 @(test)
 test_lex_config_hash_comment :: proc(t: ^testing.T) {
 	line := `# a full-line comment`
@@ -173,8 +173,8 @@ test_lex_config_gitignore_plain_pattern :: proc(t: ^testing.T) {
 	testing.expectf(t, n == 0, "want 0 tokens, got %d", n)
 }
 
-// An unterminated quoted value colours to the line's end rather than
-// producing nothing, same "colour, don't validate" contract as lex_json.
+// An unterminated quoted value colors to the line's end rather than
+// producing nothing, same "color, don't validate" contract as lex_json.
 @(test)
 test_lex_config_unterminated_quote :: proc(t: ^testing.T) {
 	line := `name = "no close`

@@ -5,7 +5,7 @@
 //      origin, with the words and the chord the keymap has for Open;
 //   2. it goes with the first character and comes back with nothing else on
 //      screen changed; an empty file that has a name never shows it;
-//   3. the line is inside the editor at a narrow window (ellipsised, not cut by
+//   3. the line is inside the editor at a narrow window (ellipsized, not cut by
 //      the edge).
 //
 // The dispatch arm is in test_modes.odin (modeguardtest reads them there).
@@ -24,7 +24,7 @@ when NEWTPAD_TESTS {
 		fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", label)
 	}
 
-	// The glyphs of one frame whose centre is on text row `row` (inside the
+	// The glyphs of one frame whose center is on text row `row` (inside the
 	// editor's rows, right of the gutter).
 	@(private = "file")
 	eh_row_glyphs :: proc(rc: ^Render_Ctx, row: int) -> (n: int, x0, x1: f32) {

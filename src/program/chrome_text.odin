@@ -9,8 +9,8 @@
 //   chrome_text_w   the width of a string at a size, through the width cache
 //   chrome_measure  the same, as the ui.Measure_Proc every ui.Metrics carries
 //   chrome_text     draw a string, origin rounded to a whole pixel
-//   chrome_text_fit an ellipsised string that fits a width (middle or end)
-//   chrome_baseline the spec's vertical centring for a row
+//   chrome_text_fit an ellipsized string that fits a width (middle or end)
+//   chrome_baseline the spec's vertical centering for a row
 //
 // The rule every producer follows: a chrome width is measured here, in the
 // widget's one *_layout procedure, and the draw draws the string the layout
@@ -152,7 +152,7 @@ chrome_metrics :: proc(t: ^plat.Text, h, pad, gap, baseline: f32, label := ui.Te
 	return ui.Metrics{h = h, pad = pad, gap = gap, label = label, chord = chord, measure = chrome_measure, measure_ctx = t, baseline = baseline, snap = snap}
 }
 
-// --- vertical centring ---------------------------------------------------------
+// --- vertical centering ---------------------------------------------------------
 //
 // UI spec §2.5: baseline = row_y + round((row_h - (ascent + descent)) / 2 + ascent),
 // ascent and descent from text_vmetrics at the scaled pixel size. Returned
@@ -187,7 +187,7 @@ chrome_text :: proc(dl: ^rd.Draw_List, s: string, x, y, px: f32, color: [4]f32, 
 // An icon is drawn at a whole-pixel size `px` with its box's top-left at (x, y),
 // both rounded to whole pixels: the raster is made for exactly that grid, so a
 // fractional origin would resample it and blur the 1.5 px strokes it was made to
-// keep crisp. Rasterised once per (icon, px) by ui.icon_raster and kept in the
+// keep crisp. Rasterized once per (icon, px) by ui.icon_raster and kept in the
 // glyph atlas under the reserved .Icon key; a DPI change re-keys it by px, and
 // text_reset_atlas drops it with every glyph.
 //
@@ -218,8 +218,8 @@ segment_on_mark :: proc(dl: ^rd.Draw_List, r: ui.Rect, radius: f32) {
 	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Border_Strong], radius = {radius, radius, radius, radius}, stroke = hairline()})
 }
 
-// Icons rasterised since start (a miss in the atlas). lineicontest reads it: a
-// steady frame rasterises nothing.
+// Icons rasterized since start (a miss in the atlas). lineicontest reads it: a
+// steady frame rasterizes nothing.
 g_icon_rasters: int
 
 // --- fitting ------------------------------------------------------------------
@@ -230,7 +230,7 @@ Fit_Mode :: enum u8 {
 	Start, // "…\Code\Newtpad" -- a folder keeps the end that tells two apart
 }
 
-// `s`, or an ellipsised version of it, whose measured width is at most `max_w`.
+// `s`, or an ellipsized version of it, whose measured width is at most `max_w`.
 // Measured, never counted: a run of 'W's and a run of 'i's of one length differ
 // by a factor of three in Segoe UI. The cut lands on rune boundaries. Returns "…"
 // alone when even that is all that fits, and "" when not even that does.

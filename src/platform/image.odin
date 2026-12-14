@@ -203,7 +203,7 @@ image_decode :: proc(data: []u8, max_bytes: int, formats: Image_Formats = {}, al
 	if image_on_main_thread() {return {}, .Main_Thread}
 	if len(data) == 0 || len(data) > int(max(u32)) {return {}, .Decode}
 	// Not `if ok {defer ...}`: a defer runs at the end of ITS block, which would
-	// uninitialise COM before the first call.
+	// uninitialize COM before the first call.
 	com := win.SUCCEEDED(win.CoInitializeEx(nil, .MULTITHREADED))
 	defer if com {win.CoUninitialize()}
 

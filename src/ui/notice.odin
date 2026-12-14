@@ -44,7 +44,7 @@ Notice_Layout :: struct {
 	text:    Rect, // the text column
 	lines:   [NOTICE_LINES_MAX]Question_Line,
 	n_lines: int,
-	cut:     bool, // the last line runs to the end and is ellipsised
+	cut:     bool, // the last line runs to the end and is ellipsized
 	acts:    [NOTICE_ACTIONS_MAX]Rect,
 	n_acts:  int,
 	close:   Rect,
@@ -100,7 +100,7 @@ notice_layout :: proc(in_: Notice_In, m: Notice_Metrics, mm: Metrics) -> (L: Not
 	y = max(y, in_.win.y + m.above)
 	L.card = nrect(x, y, w, h)
 	cy := L.card.y
-	// The text block is centred on the close button's row when it is one line.
+	// The text block is centered on the close button's row when it is one line.
 	ty := cy + m.pad_t + (text_h - f32(fit) * m.line_h) * 0.5
 	L.text = nrect(tx, ty, tw, f32(fit) * m.line_h)
 	if in_.icon {L.icon = nrect(l, ty + (m.line_h - m.icon) * 0.5, m.icon, m.icon)}

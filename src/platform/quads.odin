@@ -49,7 +49,7 @@ Quad_Pipeline :: struct {
 	// at all ("opaque; don't inherit the text pass's blend"), which was fine
 	// while every edge was hard: a rect either covered a pixel or did not. The
 	// distance field resolves its edge IN alpha, so without blending every
-	// antialiased boundary would write its partial coverage as an opaque colour
+	// antialiased boundary would write its partial coverage as an opaque color
 	// and the rounded corners would come out jagged and dark.
 	blend:     ^d3d.IBlendState,
 }
@@ -74,7 +74,7 @@ struct VSIn {
 struct VSOut {
 	float4 pos    : SV_POSITION;
 	float4 color  : COLOR;
-	float2 local  : LOCAL;   // position relative to the rect's centre, in pixels
+	float2 local  : LOCAL;   // position relative to the rect's center, in pixels
 	float2 half_s : HALFSIZE;
 	float4 radius : RADIUS;
 	float  soft   : SOFT;
@@ -98,7 +98,7 @@ VSOut vs_main(VSIn i) {
 	VSOut o;
 	o.pos = float4(ndc, 0.0, 1.0);
 	o.color = i.icolor;
-	// The distance field is evaluated about the rect's centre, so the pixel
+	// The distance field is evaluated about the rect's center, so the pixel
 	// shader needs the offset from it and the half extent. Both in pixels, so
 	// fwidth below is one screen pixel at any DPI without a scale uniform.
 	o.half_s = i.isize * 0.5;
@@ -110,7 +110,7 @@ VSOut vs_main(VSIn i) {
 }
 
 // sRGB -> linear. The render target is sRGB-TYPED, so whatever this shader
-// returns is treated as linear light and encoded on write. Colours arrive
+// returns is treated as linear light and encoded on write. Colors arrive
 // authored in sRGB (a theme file says #CDC3B4), so they have to be decoded here
 // or every opaque fill would land a stop too bright.
 //
@@ -137,7 +137,7 @@ float sd_round_box(float2 p, float2 b, float4 r) {
 float4 ps_main(VSOut i) : SV_TARGET {
 	// The plain rectangle takes no distance field at all.
 	//
-	// This is not an optimisation, it is the compatibility contract. fwidth-based
+	// This is not an optimization, it is the compatibility contract. fwidth-based
 	// AA ramps coverage over the last pixel or two INSIDE any edge, so running
 	// every quad through it would have softened the border of every existing
 	// piece of chrome -- measured at r=244 instead of 255 on the pixel just

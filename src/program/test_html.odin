@@ -658,7 +658,7 @@ when NEWTPAD_TESTS {
 				under_bad += 1
 				continue
 			}
-			// The pointer: md_preview_link_at at the centre of the drawn rectangle is
+			// The pointer: md_preview_link_at at the center of the drawn rectangle is
 			// the hover cursor's and the Ctrl+click's producer.
 			r := x.rect
 			ptr, pok := md_preview_link_at(&h.gfx, &h.text, md_pdoc(tab), px, W, H, 0.5, r.pos.x + r.size.x * 0.5, r.pos.y + r.size.y * 0.5)
@@ -1127,7 +1127,7 @@ when NEWTPAD_TESTS {
 
 	// Trim, and the per-kind rules: a heading's weight is the element's, not a run's
 	// (md_dump drops .Bold from heading runs); a fence is compared as text (the lexer
-	// colours it); a table without whitespace or the cell bullet. Everywhere: the
+	// colors it); a table without whitespace or the cell bullet. Everywhere: the
 	// preview draws a code span or a link as its own chip, which the inline-HTML
 	// toggles (<u> <mark> <sub> <sup> <kbd>) do not reach -- Markdown's grammar, not
 	// the converter's, so those bits are not compared on such a run. And a block of
@@ -2042,7 +2042,7 @@ when NEWTPAD_TESTS {
 			tc := time.tick_now()
 			ok := ht_job_wait(tab)
 			lat := time.duration_milliseconds(time.tick_since(tc))
-			ht_chk(&bad, ok && v.job.out == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && sync.atomic_load(&html_jobs_finished) == f0, fmt.tprintf("the old job ended CANCELLED: no result, one cancel, no finish (cancelled +%d, finished +%d)", sync.atomic_load(&html_jobs_cancelled) - c0, sync.atomic_load(&html_jobs_finished) - f0))
+			ht_chk(&bad, ok && v.job.out == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && sync.atomic_load(&html_jobs_finished) == f0, fmt.tprintf("the old job ended CANCELED: no result, one cancel, no finish (canceled +%d, finished +%d)", sync.atomic_load(&html_jobs_cancelled) - c0, sync.atomic_load(&html_jobs_finished) - f0))
 			ht_chk(&bad, lat < 100, fmt.tprintf("...within %.1f ms of the edit's frame (a block of work, not the page)", lat))
 			ht_frame(tab, ht_ms(t0, 2), &place)
 			ht_chk(&bad, ht_gen(tab) == g0 && v.partial && html_jobs_started == js, "nothing was swapped, and no job starts inside the debounce")
@@ -2265,7 +2265,7 @@ when NEWTPAD_TESTS {
 			doc_replace_range(tab, 10, 0, transmute([]u8)string("x"))
 			ht_frame(tab, ht_ms(t0, 100), &place)
 			ht_job_wait(tab)
-			ht_chk(&bad, sync.atomic_load(&html_jobs_finished) == f0 + 1 && sync.atomic_load(&html_jobs_cancelled) == c0, fmt.tprintf("an edit 100 ms into the job does not cancel it (finished +%d, cancelled +%d)", sync.atomic_load(&html_jobs_finished) - f0, sync.atomic_load(&html_jobs_cancelled) - c0))
+			ht_chk(&bad, sync.atomic_load(&html_jobs_finished) == f0 + 1 && sync.atomic_load(&html_jobs_cancelled) == c0, fmt.tprintf("an edit 100 ms into the job does not cancel it (finished +%d, canceled +%d)", sync.atomic_load(&html_jobs_finished) - f0, sync.atomic_load(&html_jobs_cancelled) - c0))
 			ht_frame(tab, ht_ms(t0, 101), &place)
 			ht_chk(&bad, !v.partial && v.built_rev == r0 && ht_block(tab, "paragraph 74999 ") > 0, "...it lands: the whole page, one revision old")
 			js := html_jobs_started

@@ -7,7 +7,7 @@
 // lane and two fractions; md_split feeds the second. This file holds the rest:
 //
 //   - bar_at: THE ONE HIT-TEST. The press (frame loop), the pointer shape and
-//     the hover colour (render_frame) all ask it, with the same lanes the
+//     the hover color (render_frame) all ask it, with the same lanes the
 //     layouts were given, so a bar cannot be drawn hot where a press would
 //     miss it;
 //   - bar_thumb_quad / split_line_quad: the paint.
@@ -72,7 +72,7 @@ Bar_Id :: enum u8 {
 }
 
 // Which bar is being dragged: written by the frame loop, read by the draw (the
-// dragged colour, and the divider's 2 px line).
+// dragged color, and the divider's 2 px line).
 g_bar_drag: Bar_Id
 
 // THE HIT-TEST. In the frame loop's order: the editor's bar, the preview's,
@@ -95,7 +95,7 @@ bar_at :: proc(doc: ^Document, t: ^plat.Text, W, H, split_frac, char_w, x, y: f3
 	return .None
 }
 
-// The bar the pointer is on now, for the hover colour: none under a menu, the
+// The bar the pointer is on now, for the hover color: none under a menu, the
 // palette, the sheet or a question, and none while another bar is dragged.
 bar_hover :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, char_w: f32) -> Bar_Id {
 	if g_bar_drag != .None {return g_bar_drag}

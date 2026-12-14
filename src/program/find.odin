@@ -121,7 +121,7 @@ SEARCH_FIRST_PAINT :: 64 << 10
 // reads a pt_view — a cloned tree over aliased, never-moving bytes.
 //
 // The result arrays are allocated once at MAX_MATCHES and never grown. That is
-// load-bearing, not a micro-optimisation: appending to a [dynamic] moves the
+// load-bearing, not a micro-optimization: appending to a [dynamic] moves the
 // base pointer and frees the old block, so a main thread reading match i while
 // the worker appended would read freed memory. Fixed capacity makes the
 // publication protocol — worker writes by index, then stores `count`; reader
@@ -760,7 +760,7 @@ find_absorb_append :: proc(doc: ^Document) {
 //     append lies wholly on the old last line, at or past `ls`;
 //   - whole-word judges the byte before a match (on the old last line, or the
 //     '\n' before it) and the byte after (on that line too, or in the new bytes),
-//     so every judgement the append can change is for a match at or past `ls`.
+//     so every judgment the append can change is for a match at or past `ls`.
 //
 // The REGEX scan has none of those properties. A pattern can match across a '\n'
 // (`o\nb`), so a match can start lines before `ls`; and its matches depend on
@@ -1245,7 +1245,7 @@ find_merge :: proc(doc: ^Document) {
 	// merge body in between — a merge sees a count from before a block and a
 	// scanned from after it: a short prefix the jump below then treats as
 	// complete up to the caret, so it picks the match above instead of the one
-	// below. Measured, not theorised: reading them at the point of use put
+	// below. Measured, not theorized: reading them at the point of use put
 	// findtest's auto-select section red in 3 runs out of 10.
 	scanned := intrinsics.atomic_load(&s.scanned)
 	done := intrinsics.atomic_load(&s.done)
@@ -1640,7 +1640,7 @@ scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 		// Recompiled per block: compilation scales with the pattern, not the
 		// file, so it stays negligible next to the scan itself.
 		// Case-insensitivity used to be hardcoded here, so the Aa toggle did
-		// nothing in regex mode -- a toggle that is drawn, labelled and inert.
+		// nothing in regex mode -- a toggle that is drawn, labeled and inert.
 		flags: regex.Flags
 		if !s.case_sens {flags += {.Case_Insensitive}}
 		// The pattern runs PER LINE, never over the block (09-01). Odin's `.`
@@ -1918,7 +1918,7 @@ find_subst_expand :: proc(repl: []u8, src: []u8, pos: [][2]int, out: ^[dynamic]u
 // main thread, where temp holds other live allocations for the frame — and in
 // find_replace_all the expansions themselves live in temp across the whole loop.
 Subst :: struct {
-	live:    bool, // arenas initialised (find_subst_end is safe on a zero value)
+	live:    bool, // arenas initialized (find_subst_end is safe on a zero value)
 	pat:     mem.Dynamic_Arena, // owns `re` for the whole operation
 	run:     mem.Dynamic_Arena, // reset per match
 	re:      regex.Regular_Expression,
@@ -2686,7 +2686,7 @@ filter_return_apply :: proc(doc: ^Document) {
 //
 // This REPLACES the single-click jump (HANDOFF 6h item 2, find_filter_click):
 // a single press now places the filter caret, and it is the double press that
-// jumps -- a behaviour change Wyatt chose (owner decisions, 2026-12-09), not a
+// jumps -- a behavior change Wyatt chose (owner decisions, 2026-12-09), not a
 // fix. The find bar stays open. The main loop's ensure-visible brings the line
 // on screen: it fires on the caret moving OR on fsel.reveal, which is set here
 // because a jump to the byte the hidden caret already sat on moves nothing.

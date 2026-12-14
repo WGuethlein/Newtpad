@@ -90,7 +90,7 @@ test_json_format_refuses_invalid :: proc(t: ^testing.T) {
 	fmt_bad(t, `{"a":1}}`, .Trailing_Content, "one closer too many, after the value ended")
 	fmt_bad(t, `]`, .Unbalanced, "a closer with no opener at all")
 	fmt_bad(t, `{"a":1} {"b":2}`, .Trailing_Content, "two top-level values")
-	fmt_bad(t, `{"a":tru}`, .Unexpected_Byte, "a near-miss keyword the LEXER would happily colour")
+	fmt_bad(t, `{"a":tru}`, .Unexpected_Byte, "a near-miss keyword the LEXER would happily color")
 	fmt_bad(t, `{"a":,}`, .Unexpected_Byte, "a missing value")
 	fmt_bad(t, ``, .Truncated, "empty input, which must not rewrite the file to nothing")
 	fmt_bad(t, "   \n\t ", .Truncated, "whitespace only")

@@ -23,7 +23,7 @@ empty_hint_shown :: proc(doc: ^Document) -> bool {
 Empty_Hint :: struct {
 	shown: bool,
 	box:   ui.Rect, // the second text row, from the text origin to the editor's right edge
-	text:  string, // as drawn (ellipsised to the box)
+	text:  string, // as drawn (ellipsized to the box)
 }
 
 empty_hint :: proc(app: ^App, doc: ^Document, t: ^plat.Text, W, px, char_w: f32) -> (E: Empty_Hint) {

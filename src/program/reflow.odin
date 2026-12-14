@@ -19,7 +19,7 @@ REFLOW_COL_DEFAULT :: 80
 REFLOW_COL_MIN :: 20
 REFLOW_COL_MAX :: 200
 
-// Same shape as tab_width_normalise: one reading of the value, shared by the
+// Same shape as tab_width_normalize: one reading of the value, shared by the
 // loader and the saver, so a 0 (or a settings.txt from a build that predates this
 // setting, which has no such line) means the default in both directions rather
 // than a paragraph reflowed onto one column.
@@ -250,7 +250,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	if !span_ok {return .Unresolved}
 
 	// The caret's own line, when it is blank or structural, is not "in a
-	// paragraph" and must not grow into its neighbours: the walk below asks only
+	// paragraph" and must not grow into its neighbors: the walk below asks only
 	// whether the NEXT line starts a block, so from a blank line between two
 	// paragraphs it used to take in both and rewrite them.
 	// Answered as No_Paragraph rather than by acting on the line alone: a

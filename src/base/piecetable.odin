@@ -311,7 +311,7 @@ pt_snapshot :: proc(pt: ^Piece_Table) -> ^Node {return clone(pt.root)}
 // whose content never changes (a file source's cache is internal to it).
 //
 // The view therefore stays valid across any number of edits. It does NOT survive
-// pt_destroy (frees the chunks) or the owning document closing its file source; a worker holding one must be cancelled
+// pt_destroy (frees the chunks) or the owning document closing its file source; a worker holding one must be canceled
 // and joined before any of those.
 //
 // Views are for workers, so `stream` defaults to true: a worker's sequential
@@ -468,7 +468,7 @@ pt_line_start_cap :: proc(pt: ^Piece_Table, pos, cap: int) -> (start: int, exact
 
 // A byte that a row can consist entirely of and still be blank. ASCII only, and
 // deliberately: a NBSP (U+00A0) or an ideographic space is a character someone
-// typed, and a row of them is content by any reading a user would recognise --
+// typed, and a row of them is content by any reading a user would recognize --
 // "the row looks empty" is not the rule, "the row holds nothing but layout
 // whitespace" is. CR and LF are in the set because a blank row IS its terminator
 // and nothing else.
@@ -482,7 +482,7 @@ blank_byte :: proc(b: u8) -> bool {
 // run of trailing blank rows. Scans backward at most `cap` bytes from the buffer
 // end; `exact` is false when the cap was reached without finding content, and
 // `end` is then pt.length so an unguarded caller still gets today's
-// whole-buffer behaviour rather than a selection stopping mid-tail.
+// whole-buffer behavior rather than a selection stopping mid-tail.
 //
 // THREE THINGS THIS IS NOT, each of which is a wrong implementation someone
 // reaches for first:

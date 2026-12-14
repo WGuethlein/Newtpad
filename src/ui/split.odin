@@ -10,7 +10,7 @@ package ui
 
 Split_Metrics :: struct {
 	min_pane: f32, // 320: neither pane gets narrower
-	hit:      f32, // 8: the grab band, centred on the boundary
+	hit:      f32, // 8: the grab band, centered on the boundary
 	line:     f32, // 1: the line at rest
 	line_hot: f32, // 2: hovered or dragged
 }

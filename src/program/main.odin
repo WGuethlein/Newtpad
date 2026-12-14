@@ -287,7 +287,7 @@ main :: proc() {
 	keymap_load()
 	defer keymap_reset()
 	defer perf_mark("exit: rules_reset done")
-	// The colour rules, before any frame can draw a row. A missing or unreadable
+	// The color rules, before any frame can draw a row. A missing or unreadable
 	// rules.txt leaves no rules active (rules.odin).
 	rules_load()
 	defer rules_reset()
@@ -338,7 +338,7 @@ main :: proc() {
 			d := new(Document)
 			built := false
 			if !h.modified && h.path != "" {
-				// Clean tab: no bytes travelled, so reopen from the file. This is
+				// Clean tab: no bytes traveled, so reopen from the file. This is
 				// also what puts a large file back on the file source rather than
 				// leaving it as one heap copy carried across the boundary.
 				built = doc_open_into(d, h.path)
@@ -390,7 +390,7 @@ main :: proc() {
 	when NEWTPAD_TESTS {if g_driver.on {system_theme_live, g_system_light = false, g_driver.args.system_light}}
 	if system_theme_live {g_system_light = plat.system_apps_use_light()}
 	// High contrast (spec 17.2) likewise: read here and on a setting or system
-	// colour change; a driven instance gets it from `--high-contrast` only.
+	// color change; a driven instance gets it from `--high-contrast` only.
 	if system_theme_live {g_high_contrast, g_hc_colors = plat.system_high_contrast()}
 	if system_theme_live {g_motion = plat.system_client_animation()} // tooltip.odin: the 50 ms fade
 	when NEWTPAD_TESTS {if g_driver.on && g_driver.args.high_contrast {g_high_contrast, g_hc_colors = true, HC_NIGHT_SKY}}
@@ -474,13 +474,13 @@ main :: proc() {
 	// Column-select drag (Alt+drag). Four inline latches until the
 	// whole-branch review's LOW 7 folded them into one struct next to the two
 	// procedures that consume them -- see Block_Drag (block.odin) for what
-	// each field latches and why. Behaviour is unchanged; this is the same
+	// each field latches and why. Behavior is unchanged; this is the same
 	// three assignments at the press and the same one call per drag frame.
 	block_drag: Block_Drag
 
 	// The window is created hidden (platform/window.odin) and shown after the
 	// first present, so the user never sees the empty frame. Two consequences
-	// the loop below has to honour, and the first one is not obvious:
+	// the loop below has to honor, and the first one is not obvious:
 	//
 	//  1. A HIDDEN window is sent no WM_PAINT, and nothing else is queued at
 	//     this point either -- so the idle wait at the top of the loop would
@@ -922,7 +922,7 @@ main :: proc() {
 		//
 		// Hearth batch 9c: WHICH bar a press is on is bar_at's answer
 		// (scrollbars.odin), from the lanes ui.scrollbar_layout and
-		// ui.split_layout are given. The pointer shape and the hover colour ask
+		// ui.split_layout are given. The pointer shape and the hover color ask
 		// the same procedure. The rules the comments below record (the divider's
 		// band ceded by the editor's bar, no editor bar in Preview, nothing below
 		// the content box) are in the lanes now.
@@ -1014,7 +1014,7 @@ main :: proc() {
 			if bar_pressed == .H && hb.shown {
 				hscrollbar_drag = true
 				// On the thumb: hold it where it was taken. On the bare rail:
-				// half the thumb, which reproduces the centre-on-the-cursor jump
+				// half the thumb, which reproduces the center-on-the-cursor jump
 				// this bar has always made -- once, at the press, instead of on
 				// every frame of the drag.
 				hscroll_grab = ui.scrollbar_grab(hb.S, f32(window.mouse_x), hb.thumb_w * 0.5)
@@ -1028,7 +1028,7 @@ main :: proc() {
 				}
 			}
 		}
-		// Which bar is held, for the draw (the dragged colour, the divider's line).
+		// Which bar is held, for the draw (the dragged color, the divider's line).
 		g_bar_drag = .V_Editor if scrollbar_drag else .V_Preview if md_preview_drag else .Divider if divider_drag else .H if hscrollbar_drag else .None
 
 		// Ctrl+click a link inside a table cell. Cells sit at arbitrary column x's,
@@ -1655,7 +1655,7 @@ main :: proc() {
 				// And the keymap, for the same reason: editing keys.txt in another
 				// editor while Newtpad has it open should take effect here too.
 				keymap_reload_if_active(&app, d.path)
-				// And the colour rules, same reason again.
+				// And the color rules, same reason again.
 				rules_reload_if_active(&app, d.path)
 				// And a language definition edited elsewhere while open here.
 				langs_reload_if_active(&app, d.path)
@@ -1727,7 +1727,7 @@ main :: proc() {
 		// An open cell edit that has stopped sitting on its own cell commits, at
 		// ONE point, after every path above that could have moved the view and
 		// before the draw reads doc.table_edit_row. See table_edit_hold: the wheel
-		// committed here already (and still does, inline, because it renormalises
+		// committed here already (and still does, inline, because it renormalizes
 		// doc.top twice around its own scroll), but the scrollbar drag, the page
 		// keys and a window resize did not -- the box and the caret stayed drawn
 		// on a row that no longer held the bytes a commit would write.
@@ -1758,7 +1758,7 @@ main :: proc() {
 		// on_resize the update phase (2). Neither is worth a data-safety guard's
 		// complexity for a one-frame cosmetic lag; if the guard ever has to CHOOSE
 		// a write target, both become real and must be fixed first.
-		// The sorted grid's scroll normalisation, immediately BEFORE the edit
+		// The sorted grid's scroll normalization, immediately BEFORE the edit
 		// guard: it can move doc.top, and the guard's whole job is to compare the
 		// edited row's offset against where the view has finally settled. See
 		// table_sort_snap for which routes write doc.top without knowing a
@@ -1866,7 +1866,7 @@ main :: proc() {
 			if g_driver.on {
 				// NAMED fields, every one: all eight are bools, so a positional
 				// literal maps by order alone, and a latch inserted mid-struct but
-				// appended here would read its neighbour's value and still compile.
+				// appended here would read its neighbor's value and still compile.
 				// A named literal silently zeroes a field it omits, so the assert
 				// sits with the list -- grow Drag_Latches and this stops building
 				// until the new latch is named here too.
@@ -2374,10 +2374,10 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 				step := int(char_w * 4 + 0.5)
 				doc.table_hscroll_px = clamp(doc.table_hscroll_px + window.scroll_delta * step, 0, table_max_scroll_x(doc, char_w, f32(window.width)))
 			} else {
-				// Normalised through table_data_start on BOTH sides of the
+				// Normalized through table_data_start on BOTH sides of the
 				// scroll, because the header is sticky and therefore owns line
 				// 0: doc.top == 0 and doc.top == <start of line 1> are the same
-				// scroll position, so without the leading normalise the first
+				// scroll position, so without the leading normalize the first
 				// notch off the top of a freshly-opened CSV moves doc.top from
 				// one to the other and renders an identical frame -- a wheel
 				// notch that visibly does nothing. Without the trailing one the
@@ -2566,11 +2566,11 @@ hscrollbar_geo :: proc(doc: ^Document, winw, winh: f32, m: Hscroll) -> (b: Hbar)
 // consistent.
 //
 // It used to take the pointer x and subtract half the thumb width -- "thumb
-// centred on the cursor" -- which silently made every drag frame a fresh
-// centre-on-the-pointer jump, so grabbing the thumb by its edge snapped it under
+// centered on the cursor" -- which silently made every drag frame a fresh
+// center-on-the-pointer jump, so grabbing the thumb by its edge snapped it under
 // the cursor and then refused to be dragged from where it was grabbed. The
 // caller now subtracts the grab offset it latched at the press, so a rail click
-// still centres (grab = half the thumb) and a thumb grab holds (grab = where you
+// still centers (grab = half the thumb) and a thumb grab holds (grab = where you
 // actually took hold of it).
 // Every gesture that owns the pointer across frames. The read-only swallow must
 // exclude all of them, and this struct exists so the list is one thing that can
@@ -2693,7 +2693,7 @@ press_route :: proc(
 	// the decision -- and the truth table below asserts it, which is how the case
 	// was found at all.
 	//
-	// Provably behaviour-preserving, which is the bar for a change made during an
+	// Provably behavior-preserving, which is the bar for a change made during an
 	// extraction: the removed call could only ever return false.
 	if md_mode == .Off {return}
 	// A SINGLE press only. The second press of a cluster is Split's
@@ -2732,7 +2732,7 @@ frame_press_route :: proc(window: ^plat.Window, doc: ^Document, ed_right: f32, d
 // caret from preview-pane pixels (whole-branch review, 2026-12-09). The other
 // six latches never had this shape: each is cleared by an unconditional
 // `!mouse_down` check outside any gate. This is that check for the seventh --
-// and, generalised rather than copied, for the eighth: the filter view's
+// and, generalized rather than copied, for the eighth: the filter view's
 // selection drag (doc.fsel.drag) has exactly the same shape, since its frame
 // proc also runs only under the content gate.
 //
@@ -3039,7 +3039,7 @@ g_vbar_preview: Vbar
 // Where the pointer sat inside the thumb when the drag began, so the thumb stays
 // under the cursor instead of jumping to it. Zero after a press on the bare rail,
 // which is what makes that press put the thumb's top at the cursor -- the jump
-// Wyatt confirmed is the wanted behaviour -- and then track smoothly from there.
+// Wyatt confirmed is the wanted behavior -- and then track smoothly from there.
 vscroll_grab: f32
 preview_grab: f32
 hscroll_grab: f32
@@ -3339,9 +3339,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 
 		// Links. When shown (always, or only on Ctrl per the Show-links setting) the
 		// list is produced once and consumed by the underline here, the glyph
-		// colouring inside doc_draw, and the hover/click in the main loop. The
+		// coloring inside doc_draw, and the hover/click in the main loop. The
 		// underline is drawn while Ctrl is held (the activation affordance) or when
-		// the setting forces it; the "tint" style shows colour without an underline.
+		// the setting forces it; the "tint" style shows color without an underline.
 		links: []Link_Hit
 		ctrl := plat.key_ctrl_down()
 		style := rc.app.settings.link_style
@@ -3375,7 +3375,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// no separate flag to go stale, and typing then deleting everything
 		// correctly brings them back.
 		//
-		// Bottom-left rather than centred, per the spec's own reason: it "keeps them
+		// Bottom-left rather than centered, per the spec's own reason: it "keeps them
 		// clear of the first thing typed", which starts top-left at the caret.
 		//
 		// Deliberately NOT gated on `doc.path == ""`. An empty file opened from
@@ -3454,7 +3454,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 
 	// Bookmark marks, in the left margin. AFTER the H_SCROLL cover strip above,
 	// not with the selection/find quads behind the text: that strip repaints
-	// [0, TEXT_MARGIN_X) with the canvas colour whenever the view is panned
+	// [0, TEXT_MARGIN_X) with the canvas color whenever the view is panned
 	// horizontally, which is exactly the band these are drawn in -- so drawing
 	// them earlier would make every mark vanish the moment the user scrolls
 	// right. Skipped in the grid view, which has no text rows to mark.
@@ -3506,9 +3506,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		//
 		// Find-match ticks, drawn UNDER the thumb, in the thumb's own columns.
 		//
-		// Under the thumb rather than over it, deliberately. No single colour
+		// Under the thumb rather than over it, deliberately. No single color
 		// reads strongly on both surfaces in Dark -- the track is near-black and
-		// the thumb is a pale grey -- and the marks the user actually needs are
+		// the thumb is a pale gray -- and the marks the user actually needs are
 		// the ones OFF screen: every match the thumb covers is already on screen
 		// with its own highlight behind the text. The cost is that a file small
 		// enough to fit in the window hides its marks behind a full-height thumb,

@@ -105,7 +105,7 @@ face_is_mono :: proc(face: ^IFontFace, units: f32) -> bool {
 // PURE OF UI and safe to run off the main thread: it touches the filesystem and
 // DirectWrite face creation, allocates only into `allocator`, and writes no
 // global. It does need its OWN IFactory -- COM objects are not free to share
-// across threads without marshalling, and borrowing the Text's factory is
+// across threads without marshaling, and borrowing the Text's factory is
 // exactly the kind of quiet cross-thread reach that turns into a rare crash.
 font_scan :: proc(allocator := context.allocator) -> []Scanned_Family {
 	factory: ^IFactory

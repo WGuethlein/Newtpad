@@ -1,4 +1,4 @@
-"""T4 seam test for Newtpad's live driver: click the centre of every widget the
+"""T4 seam test for Newtpad's live driver: click the center of every widget the
 `layout` command names, through the real frame loop, and assert the effect the
 layout says that click has. Standard library only. Every instance is HIDDEN.
 
@@ -230,7 +230,7 @@ def assert_click(S, w, label):
               "%s %s (%s, disabled): dispatches nothing, the menu stays open (%r)" % (label, name, w.get("label", ""), disp))
         return False
     if eff == "palette_pick":
-        # WHICH row was picked, not just that one was: a click on the neighbouring
+        # WHICH row was picked, not just that one was: a click on the neighboring
         # row also dispatches Palette_Confirm.
         want = {k: w[k] for k in ("pick_cmd", "pick_slot") if k in w}
         got = {k: disp[0][k] for k in ("pick_cmd", "pick_slot") if disp and k in disp[0]}
@@ -278,7 +278,7 @@ def assert_click(S, w, label):
                   "%s %s: a click places the caret (%d -> %d)" % (label, name, d0["caret"]["offset"], d1["caret"]["offset"]))
         return True
     if eff == "sort":
-        # By THIS column: a click on the neighbouring header sorts too.
+        # By THIS column: a click on the neighboring header sorts too.
         cols = st["doc"].get("table_sort_cols", [])
         check(st["doc"]["table_sorted"] and cols[:1] == [w["slot"]],
               "%s %s: sorts the grid by column %d (sort columns %r)" % (label, name, w["slot"], cols))
@@ -372,13 +372,13 @@ def _containing(widgets, x, y, prefix):
 
 def status_edges(S, label):
     """A status cell whose click does nothing (effect `none`: the line count, the
-    size, `Saved`) cannot be checked by clicking its centre -- a miss that lands on
+    size, `Saved`) cannot be checked by clicking its center -- a miss that lands on
     another dead spot does nothing too, which is how a dump-only offset on these
     cells once passed. So each one is checked at its EDGES: the first and last
     pixel columns inside it must dispatch nothing, and the pixel just outside each
-    edge must dispatch whatever the layout says is there -- the neighbour's
+    edge must dispatch whatever the layout says is there -- the neighbor's
     command, or nothing. A rect reported anywhere but where status_cell_at hit-
-    tests it moves one of those four points onto a neighbour and fails."""
+    tests it moves one of those four points onto a neighbor and fails."""
     base = S.snapshot()
     L = S.layout()
     n = 0
@@ -840,7 +840,7 @@ def gestures(exe, check, fx):
 def _ctx_pick(S, check, what, k, want_cmd):
     """The open context menu's row k: reported with the spec §6 shape, inside the
     `ctxmenu` box, naming `want_cmd`, and CLICKED BY NAME -- the driver aims at the
-    centre of the rect the layout reports, so a report that is not the drawn row
+    center of the rect the layout reports, so a report that is not the drawn row
     misses and the effect check after this fails."""
     L = S.lmap()
     box, row = L.get("ctxmenu"), L.get("ctxmenu.item[%d]" % k)

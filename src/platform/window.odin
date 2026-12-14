@@ -43,7 +43,7 @@ foreign dwmapi {
 	DwmGetWindowAttribute :: proc(hwnd: win.HWND, attr: u32, value: rawptr, size: u32) -> win.HRESULT ---
 }
 
-// --- custom (borderless) window frame: we keep the OS resize/min/max behaviour
+// --- custom (borderless) window frame: we keep the OS resize/min/max behavior
 // and the Win11 rounded corners + shadow, but replace the caption with our tab
 // bar. See wnd_proc's WM_NCCALCSIZE / WM_NCHITTEST / WM_NCLBUTTONDOWN. ---
 @(private = "file")
@@ -273,7 +273,7 @@ window_nc_hit :: proc "contextless" (w: ^Window, x, y: i32, zoomed: bool) -> int
 			if x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1 {return HT_CLIENT}
 		}
 		// Everything else -- the mark, the gaps between tabs, the drag area: the
-		// OS drags, double-click maximises, right-click is the system menu.
+		// OS drags, double-click maximizes, right-click is the system menu.
 		return HT_CAPTION
 	}
 	return HT_CLIENT
@@ -438,7 +438,7 @@ when NEWTPAD_TESTS {
 // THE ONE PATH that opens the system menu: a right-click on the title row's
 // drag area (WM_NCRBUTTONUP over HTCAPTION) and Alt+Space (WM_SYSCHAR ' ').
 // At (sx, sy), screen pixels. A pick goes back through WM_SYSCOMMAND, so
-// DefWindowProc does the move, size, minimise, maximise or close as for any
+// DefWindowProc does the move, size, minimize, maximize or close as for any
 // window.
 @(private)
 window_system_menu :: proc "contextless" (w: ^Window, sx, sy: i32) {
@@ -625,7 +625,7 @@ Window :: struct {
 	// clears it (UI spec 1.6).
 	theme_changed: bool,
 	// Set by any WM_SETTINGCHANGE and by WM_SYSCOLORCHANGE: high contrast may have
-	// been switched or its colours changed (UI spec 17.2). The program re-reads
+	// been switched or its colors changed (UI spec 17.2). The program re-reads
 	// system_high_contrast and re-resolves the theme, then clears it.
 	contrast_changed: bool,
 	// Invoked from WM_DPICHANGED *before* the window is resized, so the nested
@@ -766,7 +766,7 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 	// into startup, DWM faded it to solid white by ~85 ms, and it stayed white
 	// until the first present at ~220 ms -- a 196 ms white box, on every build
 	// back to v0.32.0. hbrBackground is deliberately still unset (an erase brush
-	// would only choose the colour of the flash, not remove it); creating hidden
+	// would only choose the color of the flash, not remove it); creating hidden
 	// removes the gap itself. The cost being covered is gfx_init, which measured
 	// 132-145 ms of that 196 -- D3D11 device + swapchain creation, which cannot
 	// usefully be made faster and must simply not be watched.
@@ -1231,7 +1231,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		if w.on_dpi != nil {
 			w.on_dpi(w.dpi_user)
 		}
-		// Honouring the suggested rect is not optional: ignoring it breaks
+		// Honoring the suggested rect is not optional: ignoring it breaks
 		// cursor-relative position when dragging across monitors and can put the
 		// window into a recursive DPI-change cycle.
 		if sug := (^win.RECT)(uintptr(lparam)); sug != nil {
@@ -1556,13 +1556,13 @@ system_light_from_reg :: proc(value: u32, present: bool) -> bool {
 	return !present || value != 0
 }
 
-// High contrast (UI spec §17.2): the six system colours a high-contrast theme is
+// High contrast (UI spec §17.2): the six system colors a high-contrast theme is
 // built from, as linear-ready sRGB floats (alpha 1).
 Sys_Colors :: struct {
 	window, window_text, gray_text, highlight, highlight_text, hotlight: [4]f32,
 }
 
-// Is Windows' high-contrast mode on, and its colours. Read at start and again
+// Is Windows' high-contrast mode on, and its colors. Read at start and again
 // when WM_SETTINGCHANGE or WM_SYSCOLORCHANGE arrives (Window.contrast_changed).
 // Never called by a headless or driven instance: the driver sets the answer.
 system_high_contrast :: proc() -> (on: bool, c: Sys_Colors) {
@@ -1619,7 +1619,7 @@ window_send_setting_change :: proc(w: ^Window, area: string) {
 	win.SendMessageW(w.hwnd, win.WM_SETTINGCHANGE, 0, lp)
 }
 
-// Deliver WM_SYSCOLORCHANGE, as Windows does when the system colours change (hctest).
+// Deliver WM_SYSCOLORCHANGE, as Windows does when the system colors change (hctest).
 window_send_syscolor_change :: proc(w: ^Window) {
 	win.SendMessageW(w.hwnd, win.WM_SYSCOLORCHANGE, 0, 0)
 }

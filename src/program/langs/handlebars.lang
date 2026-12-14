@@ -1,6 +1,6 @@
 # Handlebars / Mustache templates -- a built-in language definition.
 #
-# The {{ }} expressions, block helpers and comments are coloured, and the HTML
+# The {{ }} expressions, block helpers and comments are colored, and the HTML
 # tags around them; the HTML's attributes and text are not lexed as HTML.
 format = 1
 id = "handlebars"

@@ -20,11 +20,11 @@
 // widening the type. That is a deliberate scope cut, not an oversight:
 //
 //   - Double-quoted strings and char literals are LINE-LOCAL, same contract
-//     as lex_json: an unterminated one colours to the line's end rather than
+//     as lex_json: an unterminated one colors to the line's end rather than
 //     carrying any state forward. Real C-family strings don't legitimately
 //     cross a physical line (that needs a line-continuation backslash, which
 //     this lexer does not track — an unclosed string is simply a broken
-//     line, coloured as far as it plausibly extends).
+//     line, colored as far as it plausibly extends).
 //   - Raw/backtick string forms (Go/JS/TS backtick, Rust `r"...#"`/
 //     `r#"...#"#`, C++ `R"delim(...)delim"`) are supported ONLY when they
 //     open AND close on the same physical line — that is pure line-local
@@ -33,7 +33,7 @@
 //     unterminated tail): unlike an unterminated double-quoted string, an
 //     unclosed raw/backtick literal is very often genuinely valid code
 //     (multi-line raw strings and template literals are exactly what these
-//     forms exist for), so colouring it "to the line's end" the way an
+//     forms exist for), so coloring it "to the line's end" the way an
 //     unterminated ordinary string does would assert an error that isn't
 //     there. This is the "leave it plain" case the task brief calls for:
 //     supporting the cross-line form soundly would need a new Lex_State
@@ -52,10 +52,10 @@
 //     token — lc_scan_regex's caller tracks a same-line "does the last thing
 //     I saw complete an expression" flag for exactly this, gated to JS/TS
 //     only (Keyword_Set.regex).
-//   - Preprocessor lines (`#include`, `#define`, ...) colour only the
+//   - Preprocessor lines (`#include`, `#define`, ...) color only the
 //     directive word itself as Keyword, then fall through to the ordinary
 //     scanner for the remainder of the line — so a string or comment after
-//     the directive still colours normally. Only C/C++/C# opt in
+//     the directive still colors normally. Only C/C++/C# opt in
 //     (Keyword_Set.preproc); Odin's `#`-prefixed compiler directives are a
 //     different shape entirely (inline, not line-anchored — see ODIN_KW's
 //     comment) and are deliberately NOT recognized by this mechanism.
@@ -69,9 +69,9 @@
 //     no Lex_State — a line comment ends with its line, by definition.
 //
 // `Syn_Type` is lexical only, per the task brief: a built-in primitive name
-// (Keyword_Set.types) colours Type unconditionally, and the identifier
+// (Keyword_Set.types) colors Type unconditionally, and the identifier
 // immediately following a Keyword_Set.type_intro word (struct/class/...)
-// colours Type once, on the shape "a name follows a type-introducing
+// colors Type once, on the shape "a name follows a type-introducing
 // keyword" — never a symbol table, never resolved across lines or files.
 // Where even that shape is ambiguous for a language (Odin: see ODIN_KW's
 // comment), type_intro is left empty rather than guessed.
@@ -100,7 +100,7 @@ Keyword_Set :: struct {
 	// comment, and reject "still comment */" alone as a syntax error --
 	// see lex_c.odin's header). Every other language here follows C's rule
 	// (the FIRST "*/" always closes, regardless of any "/*" seen since).
-	// Honoured by lc_find_block_comment_close_depth, which tracks depth as
+	// Honored by lc_find_block_comment_close_depth, which tracks depth as
 	// the RAW numeric value of Lex_State itself (see that type's comment,
 	// lex.odin) rather than widening the enum.
 	nest_comments: bool,
@@ -120,7 +120,7 @@ Keyword_Set :: struct {
 	// EMPTY MEANS "THIS LANGUAGE HAS NO LINE COMMENT" -- never "the empty
 	// string matches at every byte." A prefix compare written the obvious
 	// way succeeds trivially on a zero-length needle, which would open a
-	// comment at offset 0 of every line and colour a whole stylesheet solid;
+	// comment at offset 0 of every line and color a whole stylesheet solid;
 	// lc_line_comment_at rejects a zero-length marker before comparing
 	// anything, and that early return is the only reason "" is safe as the
 	// zero value. Note that it IS the zero value: a Keyword_Set that omits
@@ -141,15 +141,15 @@ Keyword_Set :: struct {
 	// does for the language, read off the reference dumps, not what is ideal.
 	//
 	// Prism `boolean` (--code-value): true/false/nil/NULL as the language spells
-	// them. Coloured Number; legacy Keyword where the word is in `keywords`.
+	// them. Colored Number; legacy Keyword where the word is in `keywords`.
 	booleans:      []string,
 	// Only these words are function names when a `(` follows (SQL's built-in
 	// aggregates). Empty: any identifier that is not a keyword.
 	functions:     []string,
 	fn_space:      bool, // whitespace may stand between the name and `(` (C, C++)
-	types_kw:      bool, // Prism colours the primitive `types` as keywords (C, C++, Java, C#, Rust)
+	types_kw:      bool, // Prism colors the primitive `types` as keywords (C, C++, Java, C#, Rust)
 	suffix_t:      bool, // C: an identifier ending in `_t` is a class name
-	cap_class:     u8, // 1: every Capitalised identifier is a class name (Rust, Java)
+	cap_class:     u8, // 1: every Capitalized identifier is a class name (Rust, Java)
 	// An ALL_CAPS identifier at least this long is a constant: 1 for JS/TS
 	// (Prism's /\b[A-Z](?:[A-Z_]|\dx?)*\b/, so a lone `T` too), 2 for Java; 0 off.
 	consts:        u8,
@@ -164,12 +164,12 @@ Keyword_Set :: struct {
 	css_prism:     bool, // CSS: Prism's classes come from lex_css_prism's overlay
 	arrow_punct:   bool, // Rust: `->` is punctuation
 	macro_bang:    bool, // Rust: `name!` is a macro (--code-property), bang included
-	annotation:    bool, // Java: `@Name` is one punctuation-coloured annotation
-	op_words:      []string, // words Prism colours as operators (SQL's AND, LIKE, IS, NOT)
+	annotation:    bool, // Java: `@Name` is one punctuation-colored annotation
+	op_words:      []string, // words Prism colors as operators (SQL's AND, LIKE, IS, NOT)
 }
 
 // The operator bytes Prism's C-like grammars share. A run of them is one token
-// (`+=`, `===`, `->`): the colour is the same, and the row's token budget is not.
+// (`+=`, `===`, `->`): the color is the same, and the row's token budget is not.
 @(private = "file")
 lc_is_op :: #force_inline proc(b: u8) -> bool {
 	switch b {
@@ -196,12 +196,12 @@ lc_all_caps :: proc(w: string, min_len: int) -> bool {
 }
 
 // Length of a C# string literal with a prefix or a raw quote run at line[i] --
-// @"..", $"..", $@"..", @$"..", $$"..", """..""" -- coloured to the line's end
+// @"..", $"..", $@"..", @$"..", $$"..", """..""" -- colored to the line's end
 // when it does not close here (the same rule as an ordinary "..."), or 0 when
 // line[i] begins none of them (a plain "..." is the caller's).
 //
 // Same-line only, disclosed: a verbatim or raw string that continues onto the
-// next line colours its first line to the end and the rest as code. Carrying it
+// next line colors its first line to the end and the rest as code. Carrying it
 // would need Lex_State values beyond the comment depth, and the C# row's "*/"
 // resync anchor cannot see a string that crosses lines -- owed, with the
 // resync story, to the code-token parity batch.
@@ -338,7 +338,7 @@ lc_word_in :: proc(word: string, list: []string) -> bool {
 // guards against that wraparound ever being reachable at all.
 LC_MAX_COMMENT_DEPTH :: 255
 
-// Where a block comment closes, honouring nesting when `nest` (see
+// Where a block comment closes, honoring nesting when `nest` (see
 // Keyword_Set.nest_comments): `depth_in` is the count of currently-open "/*"
 // markers on entry (>=1 — the one that got us here always counts), and the
 // scan increments on every "/*" it sees (only when `nest`) and decrements on
@@ -401,7 +401,7 @@ lc_scan_quoted :: proc(line: []u8, i: int, q: u8) -> int {
 
 // Length of a backtick run starting at line[i] (line[i] == '`'), or 0 if it
 // doesn't close on this line -- see the file header's "leave it plain" note:
-// an unclosed backtick is NOT coloured to the line's end the way an
+// an unclosed backtick is NOT colored to the line's end the way an
 // unterminated ordinary string is, because it usually means a legitimate
 // multi-line construct this lexer doesn't track, not broken code. No escape
 // processing at all (correct for Go; an approximation for JS/TS, which do
@@ -422,7 +422,7 @@ lc_scan_backtick :: proc(line: []u8, i: int) -> int {
 // the header's "leave it plain" note -- same policy as the backtick form
 // above: a same-line raw string is fully, soundly supported; one that
 // crosses a line is simply not matched at all, so the opening bytes fall
-// through to ordinary scanning rather than being coloured as if closed).
+// through to ordinary scanning rather than being colored as if closed).
 //
 //   - Rust: 'r' (never 'R'), zero or more '#', then '"'; the close is '"'
 //     followed by the SAME number of '#'. "r#foo" (a raw IDENTIFIER, using a
@@ -500,7 +500,7 @@ lc_scan_raw_string :: proc(line: []u8, i: int, kind: Raw_String_Kind) -> int {
 // scanning, no Lex_State needed, and failing to find a close just means
 // "not a regex after all" rather than "broken code."
 //
-// Honours a backslash escape (`\/` never closes it) and a `[...]` character
+// Honors a backslash escape (`\/` never closes it) and a `[...]` character
 // class (an unescaped '/' inside brackets doesn't close it either -- e.g.
 // `/[a/b]/` is one regex matching 'a', '/', or 'b', not two divisions).
 // Absorbs trailing flag letters (g, i, m, s, u, y, ...) into the same token,
@@ -512,7 +512,7 @@ lc_scan_raw_string :: proc(line: []u8, i: int, kind: Raw_String_Kind) -> int {
 // block-comment OPEN by the ordinary '/'+'*' check, which then hunts for a
 // "*/" that may not exist anywhere else in the file -- unlike every other
 // imprecision in this lexer (bounded to one token or one line), that mistake
-// mis-colours every line from there to the end of the document. Consuming
+// mis-colors every line from there to the end of the document. Consuming
 // the whole regex as one token here means its interior bytes are never
 // independently re-examined by that check at all.
 @(private = "file")
@@ -561,7 +561,7 @@ lc_scan_number_suffix :: proc(line: []u8, j: int) -> int {
 
 // Length of a number-ish token starting at line[i], or 0. Leniently accepts
 // every base this batch's eleven languages use, plus digit separators --
-// same "colour the plausible shape, don't validate it" philosophy as
+// same "color the plausible shape, don't validate it" philosophy as
 // lj_scan_number (lex_json.odin). `sep` is the language's digit-separator
 // byte (0 disables): '_' for most of these languages, '\'' for C++ (its
 // separator has used a single quote since C++14, distinct from the char-
@@ -574,7 +574,7 @@ lc_scan_number_suffix :: proc(line: []u8, j: int) -> int {
 //   - 0b/0B, 0o/0O: binary / octal digits.
 //   - otherwise: a plain decimal run, optional ".fraction", optional
 //     'e'/'E' exponent with an optional sign -- a legacy C octal like
-//     "0755" is simply a decimal digit run for colouring purposes; nothing
+//     "0755" is simply a decimal digit run for coloring purposes; nothing
 //     downstream cares that it's semantically octal.
 @(private = "file")
 lc_scan_number :: proc(line: []u8, i: int, sep: u8) -> int {
@@ -712,10 +712,10 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 	// Preprocessor directive: only at the true start of the line (past
 	// leading whitespace) and only when we didn't just fall out of a carried
 	// comment onto real code -- a '#' appearing right after a comment closes
-	// mid-line is not a fresh line start. Colours just the directive word;
+	// mid-line is not a fresh line start. Colors just the directive word;
 	// the rest of the line falls through to ordinary scanning below, so
-	// `#include "foo.h"` still colours its string.
-	in_define := false // this line is a `#define`: its plain words take the macro's colour
+	// `#include "foo.h"` still colors its string.
+	in_define := false // this line is a `#define`: its plain words take the macro's color
 	if kw.preproc && i == 0 {
 		j := i
 		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {j += 1}
@@ -728,7 +728,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 					n += 1
 				}
 			} else {
-				// Prism: the `#` is the macro's property colour, the word a keyword.
+				// Prism: the `#` is the macro's property color, the word a keyword.
 				// One Keyword token before 6du, so both halves keep that legacy.
 				if n < len(out) {
 					out[n] = Token{j, 1, .Property, 0, .Keyword}
@@ -773,7 +773,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 	}
 
 	// C# attribute: a `[` that is the line's first token opens one; the name
-	// after it (and after each top-level `,` inside it) is coloured .Type. A
+	// after it (and after each top-level `,` inside it) is colored .Type. A
 	// target (`[return: X]`, `[assembly: X]`) is a keyword and the name follows.
 	attr_open := false // inside an attribute's [ ]
 	attr_name := false // the next identifier is an attribute name
@@ -787,7 +787,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 	}
 
 	// true right after a type_intro keyword: the NEXT identifier (only) is
-	// coloured Type. Any other token in between (a number, punctuation, an
+	// colored Type. Any other token in between (a number, punctuation, an
 	// unrelated keyword) breaks the chain.
 	pending_type := false
 
@@ -903,7 +903,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 		}
 
 		// C#'s verbatim identifier: @class is a NAME that happens to be spelled
-		// like a keyword, so none of it is coloured.
+		// like a keyword, so none of it is colored.
 		if kw.csharp && b == '@' && i + 1 < len(line) && lc_is_ident_start(line[i + 1]) {
 			i += 1 + lc_scan_ident(line, i + 1)
 			pending_type = false
@@ -926,7 +926,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 
 		if b == '"' {
 			l := lc_scan_quoted(line, i, '"')
-			if l == 0 {l = len(line) - i} // unterminated: colour to EOL, like lex_json
+			if l == 0 {l = len(line) - i} // unterminated: color to EOL, like lex_json
 			if n < len(out) {
 				out[n] = Token{i, l, .String, 0, .None}
 				n += 1
@@ -1005,7 +1005,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 				kind, legacy = .Unstyled, .Type
 			case kind != .None:
 			case in_define && !(after < len(line) && line[after] == '('):
-				// Prism: a #define's body inherits the macro's property colour.
+				// Prism: a #define's body inherits the macro's property color.
 				kind, legacy = .Property, .Unstyled
 			case kw.macro_bang && after < len(line) && line[after] == '!' && (after + 1 >= len(line) || line[after + 1] != '='):
 				kind, legacy = .Property, .Unstyled
@@ -1107,7 +1107,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 			prev_dot = true
 			i += 1
 		case b == '@' && kw.annotation && i + 1 < len(line) && lc_is_ident_start(line[i + 1]):
-			// Java: the whole annotation is punctuation-coloured.
+			// Java: the whole annotation is punctuation-colored.
 			l := 1 + lc_scan_ident(line, i + 1)
 			if n < len(out) {
 				out[n] = Token{i, l, .Punct, 0, .Unstyled}
@@ -1158,7 +1158,7 @@ strings_has_suffix_t :: #force_inline proc(w: string) -> bool {
 // (program/highlight.odin) and this file's header. Blindly trusting the LAST
 // textual occurrence of "*/" in a resync window, the way lex_resync_state
 // treats XML's anchor, would land the resync inside a string on perfectly
-// ordinary code and mis-colour every row from there to the viewport -- the
+// ordinary code and mis-color every row from there to the viewport -- the
 // exact failure mode the task brief warns about.
 //
 // CORRECTNESS NOTE (2026-07 review): an earlier version of this comment
@@ -1248,7 +1248,7 @@ lex_c_resync_valid :: proc(kw: ^Keyword_Set, line: []u8, candidate_end: int) -> 
 	if n == len(toks) {return false} // truncated: see "CORRECTNESS NOTE" point 1 above
 	for k in 0 ..< n {
 		tk := toks[k]
-		lk := token_legacy(tk) // a string split for colour is still one string (6du)
+		lk := token_legacy(tk) // a string split for color is still one string (6du)
 		if lk == .String {
 			if tk.start < candidate_end && candidate_end <= tk.start + tk.len {return false}
 		} else if lk == .Comment {
@@ -1281,7 +1281,7 @@ lex_c_resync_valid :: proc(kw: ^Keyword_Set, line: []u8, candidate_end: int) -> 
 // general knowledge of the language during this task). stdint.h/stddef.h
 // typedefs (size_t, intN_t, ...) are listed as `types` even though they are
 // library typedefs, not language keywords -- extremely standard, unlike an
-// invented list, and the brief's "colour by shape" already permits "a known
+// invented list, and the brief's "color by shape" already permits "a known
 // primitive" to include the fixed-width integer family everyone in C reaches
 // for.
 C_KW := Keyword_Set {
@@ -1857,7 +1857,7 @@ TS_KW := Keyword_Set {
 // exhaustively enumerated by the spec itself: break, case, chan, const,
 // continue, default, defer, else, fallthrough, for, func, go, goto, if,
 // import, interface, map, package, range, return, select, struct, switch,
-// type, var. `type`/`struct`/`interface` are colour-equivalent Keywords via
+// type, var. `type`/`struct`/`interface` are color-equivalent Keywords via
 // type_intro below (see that field's own comment), not missing from this
 // list -- they belong there instead because Go's declaration shape puts a
 // type NAME right after each of them, which this list alone can't express.
@@ -1870,9 +1870,9 @@ TS_KW := Keyword_Set {
 // single most frequent keyword in any Go file -- every function
 // declaration starts with it) and `map`. Both are added below. true/false/
 // iota/nil are left in `keywords` rather than removed: every other
-// language's table in this file also colours its "true/false/null-ish"
+// language's table in this file also colors its "true/false/null-ish"
 // literals as Keyword for the same reason (see CPP_KW, JS_KW, JAVA_KW,
-// RUST_KW) -- "colour by shape," not by the spec's own part-of-speech label
+// RUST_KW) -- "color by shape," not by the spec's own part-of-speech label
 // -- so this is a deliberate, consistent choice, not the bug. The bug was
 // the two missing entries, and `test_lex_c_kw_table_go` below now asserts
 // `func`/`map` directly (a fixture built only from type_intro words, as the
@@ -1930,7 +1930,7 @@ GO_KW := Keyword_Set {
 // Source: The Rust Reference, "Keywords" (doc.rust-lang.org/reference/
 // keywords.html) -- strict keywords and reserved keywords tables, both
 // included (a reserved keyword can't be used as an identifier either, so it
-// belongs in the same coloured bucket). Primitive type names are from
+// belongs in the same colored bucket). Primitive type names are from
 // general knowledge of `std` (the fetched page didn't enumerate them); this
 // list is unusually stable and uncontroversial across Rust's history.
 //
@@ -2028,7 +2028,7 @@ RUST_KW := Keyword_Set {
 // "/* outer /* inner */ still comment */" (one balanced, nested comment),
 // and separately rejects "still comment */" alone (the residue C's
 // non-nesting rule would leave behind) as a syntax error. This codebase's
-// OWN source is Odin, so a non-nesting lexer would mis-colour a real file in
+// OWN source is Odin, so a non-nesting lexer would mis-color a real file in
 // this very tree the first time Wyatt opened one containing a commented-out
 // block that itself contains a comment.
 //
@@ -2036,10 +2036,10 @@ RUST_KW := Keyword_Set {
 // `Name :: struct { ... }` -- the identifier comes BEFORE `struct`, not
 // after it, the opposite of every other language in this batch. The
 // "identifier after struct/class" heuristic this file uses everywhere else
-// would, for Odin, colour the first FIELD name inside the braces as if it
+// would, for Odin, color the first FIELD name inside the braces as if it
 // were a type -- wrong, not just imprecise. Per the task brief's Step 4,
 // this is exactly the "genuinely ambiguous -- emit None rather than guess"
-// case: struct/union/enum/bit_set/bit_field/distinct still colour as plain
+// case: struct/union/enum/bit_set/bit_field/distinct still color as plain
 // Keywords, just never trigger a next-identifier Type guess.
 //
 // Odin's own `#`-prefixed directives (`#force_inline`, `#assert`, ...) are
@@ -2151,7 +2151,7 @@ ODIN_KW := Keyword_Set {
 // disclose. lex_c no longer hardcodes "//" — the marker is per-language data
 // (Keyword_Set.line_comment), and CSS's is EMPTY, because CSS Syntax Module
 // Level 3 defines no line-comment form at all. So `url(https://x/y)` now
-// lexes as an ordinary declaration instead of colouring everything after the
+// lexes as an ordinary declaration instead of coloring everything after the
 // "//" as a Comment to end of line, which was a real, visible cost on an
 // extremely common CSS pattern (font/background/@import URLs). `/* */` is
 // unaffected and is still handled by the shared block-comment path, carried
@@ -2159,14 +2159,14 @@ ODIN_KW := Keyword_Set {
 // only comment form.
 //
 // One consequence worth stating, because it is the opposite trade rather
-// than a pure win: the old "//" behaviour incidentally swallowed the rest of
+// than a pure win: the old "//" behavior incidentally swallowed the rest of
 // the line, which shielded any later "/*" on it. A URL containing the
 // literal bytes "/*" (`url(https://x/a/*/b)`) will now open a genuine block
 // comment that persists until the next "*/" anywhere in the file. That is
 // the same shape as the JS regex bug IMPORTANT 6 fixed, but the trade is
 // clearly right: `url(https://...)` occurs in most real stylesheets and
-// "/*" inside a URL path is close to nonexistent, whereas the old behaviour
-// mis-coloured the common case every time.
+// "/*" inside a URL path is close to nonexistent, whereas the old behavior
+// mis-colored the common case every time.
 //
 // Keywords: common global/property-value keywords and at-rule names, from
 // general knowledge of CSS (MDN's CSS reference) rather than one exhaustive
@@ -2218,7 +2218,7 @@ CSS_KW := Keyword_Set {
 //
 // CLOSED 2026-07-26 (batch 7 task 4): the "--" gap this table used to
 // disclose — the sharper of §6w's two, because SQL comments routinely
-// contain ordinary SQL words ("-- SELECT the right index" coloured SELECT as
+// contain ordinary SQL words ("-- SELECT the right index" colored SELECT as
 // a Keyword INSIDE the comment). lex_c's line-comment marker is now
 // per-language data (Keyword_Set.line_comment) and SQL's is "--", so the
 // whole run from "--" to the line's end is one Comment token and nothing in
@@ -2233,9 +2233,9 @@ CSS_KW := Keyword_Set {
 //     dashes and never matches. "a--1" with no space IS a comment here,
 //     which is what ANSI SQL, Postgres, SQLite and T-SQL all do -- but NOT
 //     every dialect: MySQL requires whitespace after the "--" and reads
-//     "5--3" as 5 minus negative 3. The majority behaviour is the right
+//     "5--3" as 5 minus negative 3. The majority behavior is the right
 //     default for a highlighter that does not know which dialect it is
-//     looking at; the MySQL case is a disclosed miscolour, not a claim that
+//     looking at; the MySQL case is a disclosed miscolor, not a claim that
 //     nobody disagrees.
 //   - It is behind the string scan in effect, because a string literal is
 //     consumed whole as one token, so a "--" inside 'a--b' is never examined
@@ -2250,7 +2250,7 @@ CSS_KW := Keyword_Set {
 //      language here (none of which are case-insensitive). Both UPPERCASE
 //      and lowercase forms are listed explicitly below, covering the two
 //      dominant real styles; a mixed/title-case style ("Select", "From")
-//      will not colour. Disclosed rather than silently incomplete.
+//      will not color. Disclosed rather than silently incomplete.
 //
 // Keywords/types: common vocabulary shared across the dialects Wyatt is
 // likely to actually open (T-SQL, MySQL, Postgres, SQLite), from general

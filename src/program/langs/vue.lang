@@ -1,7 +1,7 @@
 # Vue single-file component -- a built-in language definition.
 #
 # THE LIMIT, recorded honestly: a .vue file is three languages (an HTML
-# template, a <script>, a <style>), and a definition is one. This colours the
+# template, a <script>, a <style>), and a definition is one. This colors the
 # markup -- tags, attributes, directives (v-if, :prop, @event, #slot), {{ }}
 # interpolation and comments -- and the strings and keywords that are common to
 # the script; it does NOT lex the <script> block as JavaScript or the <style>
@@ -35,7 +35,7 @@ end = '"'
 
 # A '...' string is a MATCH, not a region: an apostrophe inside a word
 # (don't, it's) is prose in the template, so a word that contains one is
-# taken whole first, and a quote with no partner on its line colours nothing.
+# taken whole first, and a quote with no partner on its line colors nothing.
 [[match]]
 pattern = "\\a+'\\a+"
 role = "Text_Primary"

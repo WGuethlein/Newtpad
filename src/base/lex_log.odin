@@ -1,6 +1,6 @@
 // Layer: base — the log-file pattern lexer.
 //
-// A log line has no grammar: colouring one means recognising *patterns* — a
+// A log line has no grammar: coloring one means recognizing *patterns* — a
 // timestamp, a level word, a quoted string, a bare number — not tokens of a
 // language. That makes it entirely line-local: nothing here carries state
 // from one line to the next, which is exactly why the log lexer ships first
@@ -11,7 +11,7 @@ package base
 // The scanners below are package-private, not file-private: sniff.odin's log
 // verdict asks the same questions of a line ("does it start with a timestamp,
 // is there a level word"), and two definitions of "a timestamp" would drift --
-// the sniffer would call a file a log that the lexer then would not colour.
+// the sniffer would call a file a log that the lexer then would not color.
 @(private)
 lg_is_digit :: #force_inline proc(b: u8) -> bool {return b >= '0' && b <= '9'}
 
@@ -85,7 +85,7 @@ lg_scan_bracketed :: proc(line: []u8) -> int {
 LEVEL_WORDS :: []string{"ERROR", "WARNING", "WARN", "INFO", "DEBUG", "TRACE", "FATAL", "CRITICAL"}
 
 // The level words that make a line an ERROR line (UI spec §8: the line gets a
-// tint and the word is drawn in the danger colour).
+// tint and the word is drawn in the danger color).
 @(private = "file")
 ERROR_WORDS :: []string{"ERROR", "FATAL", "CRITICAL"}
 
@@ -100,7 +100,7 @@ log_word_is_error :: proc(word: []u8) -> bool {
 // A log line's LEVEL TOKEN: the first level word lex_log finds on it (so a
 // word inside a quoted string, or inside a larger word, is not one). ok is true
 // when that token is ERROR, FATAL or CRITICAL. One definition, asked by the
-// row tint and by the token's colour.
+// row tint and by the token's color.
 log_error_level :: proc(line: []u8) -> (start, n: int, ok: bool) {
 	toks: [32]Token
 	tn := lex_log(line, toks[:])
@@ -186,7 +186,7 @@ lg_scan_number :: proc(line: []u8, i: int) -> int {
 // Stops at `out`'s capacity rather than writing past it; a line producing
 // more matches than `out` holds simply loses the tail, which is fine for a
 // display-only span list — there is no "the rest of the line is wrong"
-// consequence, just fewer coloured tokens on an already-pathological line.
+// consequence, just fewer colored tokens on an already-pathological line.
 lex_log :: proc(line: []u8, out: []Token) -> int {
 	n := 0
 	i := 0

@@ -192,7 +192,7 @@ when NEWTPAD_TESTS {
 // THE WATCHDOG, once per frame (trust_frame): a network job running past
 // MD_NET_JOB_TIMEOUT marks its server down, so the jobs queued behind it for that
 // server end with no I/O and new requests are Missing at once. The blocked read
-// itself returns when Windows gives up (it is not cancelled: CancelSynchronousIo
+// itself returns when Windows gives up (it is not canceled: CancelSynchronousIo
 // could cancel the NEXT job's read by race).
 // MD_NET_JOB_TIMEOUT; trusttest shortens it.
 g_md_net_job_timeout := MD_NET_JOB_TIMEOUT
@@ -750,7 +750,7 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	}
 	append(draft, d)
 	if act != "" {
-		// The action: one span in the link colour, after the message on its line.
+		// The action: one span in the link color, after the message on its line.
 		// md_block_links makes its hit from this span's boxes and nothing else, so
 		// what is drawn and what a click reaches are one rectangle (spec §6.5).
 		aoff := strings.builder_len(sb^)

@@ -86,11 +86,11 @@ def t2(exe):
         check(st["doc"]["bytes"] == 0, "Ctrl+Z undoes the typing: bytes back to 0 -- got %d" % st["doc"]["bytes"])
         check("window" not in st and "doc" in st, "sections limits the reply to the sections named")
 
-        # A misspelt chord RAISES (§6en): "escape" for "esc" once went on as a
+        # A misspelled chord RAISES (§6en): "escape" for "esc" once went on as a
         # quiet ok:false and a reported bug was not real. The raw reply is still
         # bad_chord, and its message names the valid keys.
         rep = nd.request(ns, {"id": "bc", "cmd": "key", "chord": "ctrl+sihft+l"})
-        check(not rep["ok"] and rep["error"]["code"] == "bad_chord", "a misspelt chord is bad_chord -- got %r" % rep.get("error"))
+        check(not rep["ok"] and rep["error"]["code"] == "bad_chord", "a misspelled chord is bad_chord -- got %r" % rep.get("error"))
         for chord in ("ctrl+sihft+l", "escape"):
             try:
                 nd.send(ns, "key", chord=chord)
@@ -196,8 +196,8 @@ def t3(exe, visible=False):
         got = _px(w, a, 5, h - 60)
         check(all(abs(g - e) <= 1 for g, e in zip(got, BG_BASE)), "an editor pixel is Bg_Base #1C1B1A +-1 -- got #%02X%02X%02X" % got)
         # The tab strip's own background differs from the editor's: proof the
-        # image is not one flat colour, and that rows are where they belong.
-        check(_px(w, a, 100, 12) != got, "the active tab at the top is not the editor colour (rows are where they belong)")
+        # image is not one flat color, and that rows are where they belong.
+        check(_px(w, a, 100, 12) != got, "the active tab at the top is not the editor color (rows are where they belong)")
 
         r2 = nd.send(ns, "screenshot")
         _, _, b = nd.read_raw(r2["raw"])

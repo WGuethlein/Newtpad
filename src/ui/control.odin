@@ -22,7 +22,7 @@
 // `odin test` can reach.
 //
 // THE BOUNDARY, for whoever extends this: **ui decides where things are;
-// program decides what they look like.** Colours, fonts and quads stay up there.
+// program decides what they look like.** Colors, fonts and quads stay up there.
 // Text advances come DOWN as numbers, in Metrics — a number crossing the seam,
 // not a type.
 package ui
@@ -79,14 +79,14 @@ Metrics :: struct {
 	// half a pixel of divergence between them is the same seam bug as thirty, just
 	// harder to see. One producer means one rounding.
 	//
-	// Opt-in because it is not free: rounding a CENTRED glyph moves it up to half a
-	// pixel off centre, which is the right trade for chrome text (a blurry label is
+	// Opt-in because it is not free: rounding a CENTERED glyph moves it up to half a
+	// pixel off center, which is the right trade for chrome text (a blurry label is
 	// worse than a half-pixel lean) and the wrong one for a test asserting exact
 	// symmetry. find_actions and menu_bar_command set it; the unit tests do not.
 	snap:     bool,
 }
 
-// A labelled control: a box with its label and optional chord already placed.
+// A labeled control: a box with its label and optional chord already placed.
 //
 // `tag` is an int and not a Command_Id on purpose. That type belongs to
 // `program`, and a ui that named it would be a ui that depends upward — the
@@ -134,7 +134,7 @@ button_layout :: proc(x, y: f32, label, chord: string, m: Metrics, tag := 0) -> 
 	return b
 }
 
-// A square control — a stepper, a close glyph — whose label is centred rather
+// A square control — a stepper, a close glyph — whose label is centered rather
 // than left-padded. Same struct, so the draw and the hit-test do not branch.
 button_square :: proc(x, y, size: f32, label: string, m: Metrics, tag := 0) -> Button {
 	b := Button {
@@ -221,7 +221,7 @@ pack :: proc(items: []Item, avail, gap: f32, keep: []bool) -> (used: f32) {
 
 // A SEGMENTED CONTROL: N equal square cells in a row, one of them current.
 //
-// Built for the markdown preview's column control (Full / Left / Centre /
+// Built for the markdown preview's column control (Full / Left / Center /
 // Right), which is the first control in the product that sits OVER the content
 // rather than in the chrome. That is why it is square-celled and label-driven
 // rather than another `pack` group: the cells are glyphs, they are all the same
@@ -302,7 +302,7 @@ segmented_cell_at :: proc(cells: []Button, n: int, mx, my: f32) -> int {
 // --- the Settings sheet's controls (UI spec §2.2, §11.2; Hearth batch 8) --------
 //
 // One producer each, as the spec's table names them. Each returns the rects its
-// paint draws and its click reads; nothing about colour or state lives here.
+// paint draws and its click reads; nothing about color or state lives here.
 
 // A SEGMENTED CONTROL WITH TEXT: a track with `track_pad` around equal-height
 // cells, each as wide as its label plus `pad` either side, `gap` apart. Unlike
@@ -389,7 +389,7 @@ seg_text_hit :: proc(g: Seg_Geo, x, y: f32) -> int {
 
 // A SWITCH: a 32 x 18 track (radius 9) with a 12 px knob 3 in from the end it is
 // on. `hit` is taller than the track (24, spec §18.4's minimum target), the track
-// centred in it; the click and the hover read `hit`, the paint the other two.
+// centered in it; the click and the hover read `hit`, the paint the other two.
 Switch_Geo :: struct {
 	hit, track, knob: Rect,
 }

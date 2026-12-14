@@ -8,7 +8,7 @@
 //   1. the thumb's PIXELS in the presented frame are the layout's thumb rect:
 //      8 wide, 3 from the panel's inner edge, never shorter than 24;
 //   2. every drawn thumb pixel, and the lane to its last pixel, is that level's
-//      bar to menu_bar_at (the press and the hover colour both ask it), no pixel
+//      bar to menu_bar_at (the press and the hover color both ask it), no pixel
 //      beside the lane is, and no row answers in the lane;
 //   3. a press on the drawn thumb, held still, does not move the list; dragged
 //      to the end it reaches the last top; a submenu's bar drags its own list;

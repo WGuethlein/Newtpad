@@ -1,6 +1,6 @@
 // `odin test src/ui -collection:src=src` -- question_layout and notice_layout
 // without a window: the card fits every window down to the 360 x 240 floor, the
-// buttons stack when a row cannot hold them, every button's centre hits as that
+// buttons stack when a row cannot hold them, every button's center hits as that
 // button and the card's padding as the card, the body wraps at spaces, cuts a
 // word too long for a line, and gives up lines (with the cut flagged) when the
 // window is short.
@@ -46,8 +46,8 @@ question_place :: proc(t: ^testing.T) {
 	testing.expect(t, L.shown)
 	testing.expect_value(t, L.card.w, 440)
 	testing.expect_value(t, L.card.x, (1280 - 440) / 2)
-	// The card's centre at 40 % of the height (rounded once).
-	testing.expect(t, abs(L.card.y + L.card.h * 0.5 - 320) <= 0.5, fmt.tprintf("centre %v", L.card.y + L.card.h * 0.5))
+	// The card's center at 40 % of the height (rounded once).
+	testing.expect(t, abs(L.card.y + L.card.h * 0.5 - 320) <= 0.5, fmt.tprintf("center %v", L.card.y + L.card.h * 0.5))
 	testing.expect(t, !L.stacked, "three short buttons fit one row at 440")
 	// Right-aligned, Cancel at the right end, 22 in.
 	testing.expect_value(t, L.buttons[2].x + L.buttons[2].w, L.card.x + L.card.w - 22)
@@ -65,7 +65,7 @@ question_fits_every_window :: proc(t: ^testing.T) {
 			ok := L.shown && inside(L.card, win)
 			for k in 0 ..< L.n {
 				ok = ok && inside(L.buttons[k], L.card)
-				// Each button's centre hits as itself.
+				// Each button's center hits as itself.
 				b := L.buttons[k]
 				hb, on := question_hit(L, b.x + b.w * 0.5, b.y + b.h * 0.5)
 				ok = ok && hb == k && on

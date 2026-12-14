@@ -72,7 +72,7 @@ test_lex_c_line_comment :: proc(t: ^testing.T) {
 
 // The line-comment marker is per-language DATA (Keyword_Set.line_comment),
 // not a hardcoded "//" -- batch 7 task 4. The three tests below pin the three
-// ways that can go wrong; CSS's and SQL's own behaviour lives in
+// ways that can go wrong; CSS's and SQL's own behavior lives in
 // lex_c_css_sql_test.odin.
 
 // 1. An EMPTY marker must mean "this language has no line comment", NEVER
@@ -374,7 +374,7 @@ test_lex_c_backtick_same_line :: proc(t: ^testing.T) {
 }
 
 // An unterminated backtick is deliberately left PLAIN (no token for the
-// tail) rather than coloured "to line end" the way an unterminated ordinary
+// tail) rather than colored "to line end" the way an unterminated ordinary
 // string is -- see lex_c.odin's header for why: a multi-line raw/template
 // literal is usually valid code, not an error, and this lexer doesn't track
 // cross-line raw-string state at all (a Lex_State it doesn't have).
@@ -387,7 +387,7 @@ test_lex_c_unterminated_backtick_left_plain :: proc(t: ^testing.T) {
 	testing.expectf(t, state == .Normal, "backtick state is never carried across lines, got %v", state)
 	bt_start := strings.index(line, "`")
 	for i in 0 ..< n {
-		testing.expectf(t, out[i].start != bt_start || out[i].kind != .String, "unterminated backtick must not be coloured as a closed/EOL string")
+		testing.expectf(t, out[i].start != bt_start || out[i].kind != .String, "unterminated backtick must not be colored as a closed/EOL string")
 	}
 }
 
@@ -516,7 +516,7 @@ test_lex_c_preprocessor_line_then_normal_scan_resumes :: proc(t: ^testing.T) {
 			found = true
 		}
 	}
-	testing.expectf(t, found, "want the header string still coloured after the directive")
+	testing.expectf(t, found, "want the header string still colored after the directive")
 }
 
 @(test)
@@ -560,7 +560,7 @@ test_lex_c_keyword_and_type :: proc(t: ^testing.T) {
 }
 
 // The shape the brief itself gives as an example: an identifier right after
-// a type-introducing keyword ("struct") colours Type, even though it is not
+// a type-introducing keyword ("struct") colors Type, even though it is not
 // in any hardcoded type list.
 @(test)
 test_lex_c_type_intro_colours_next_identifier :: proc(t: ^testing.T) {
@@ -583,7 +583,7 @@ test_lex_c_type_intro_colours_next_identifier :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, struct_ok && widget_ok, "want both struct=%v and Widget=%v classified", struct_ok, widget_ok)
 	// The chain must not run past one identifier: "w" (the variable) must
-	// NOT also be coloured Type.
+	// NOT also be colored Type.
 	w_start := strings.index(line, " w;") + 1
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].start != w_start || out[i].kind != .Type, "the type_intro chain must stop after ONE identifier")
@@ -593,7 +593,7 @@ test_lex_c_type_intro_colours_next_identifier :: proc(t: ^testing.T) {
 // A plain identifier that is neither a keyword nor a type, and not preceded
 // by a type_intro word, must be Token_Kind.None -- not emitted as a token at
 // all (highlight_row_spans already drops .None; the point here is that
-// lex_c doesn't invent a colour for it).
+// lex_c doesn't invent a color for it).
 @(test)
 test_lex_c_unknown_identifier_is_none :: proc(t: ^testing.T) {
 	line := `frobnicate(widget);`
@@ -602,7 +602,7 @@ test_lex_c_unknown_identifier_is_none :: proc(t: ^testing.T) {
 	n, _ := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
 	for i in 0 ..< n {
 		testing.expectf(t, out[i].kind != .None, "lex_c must never emit a .None token (callers rely on absence, not the kind)")
-		testing.expectf(t, out[i].start != 0, "'frobnicate' is not a keyword/type and has no type_intro before it -- must not appear as a coloured token")
+		testing.expectf(t, out[i].start != 0, "'frobnicate' is not a keyword/type and has no type_intro before it -- must not appear as a colored token")
 	}
 }
 
@@ -695,7 +695,7 @@ test_lex_c_resync_valid_accepts_close_of_already_open_comment :: proc(t: ^testin
 // reached via `type_intro` (class/struct/interface/...). GO_KW originally
 // shipped missing `func` and `map` — 20 real keywords instead of 25 — and
 // this section's own Go test didn't catch it, because its only fixture was
-// `type Widget struct { Count int }`: every coloured word in it comes from
+// `type Widget struct { Count int }`: every colored word in it comes from
 // type_intro, so an omission anywhere in the separate `keywords` slice was
 // structurally invisible to it. Every test below now exercises at least one
 // `keywords`-only word; test_lex_c_kw_table_cpp, _js and _odin already did
@@ -894,7 +894,7 @@ test_lex_c_nested_comment_depth_saturates_not_wraps :: proc(t: ^testing.T) {
 
 // The other direction, re-confirmed against a REAL per-language table now
 // that the close-scan is shared between the nesting and non-nesting paths:
-// C++ (nest_comments == false) must still show the original C behaviour --
+// C++ (nest_comments == false) must still show the original C behavior --
 // the first "*/" always closes, regardless of any "/*" seen since.
 @(test)
 test_lex_c_cpp_still_non_nesting_via_real_table :: proc(t: ^testing.T) {
@@ -948,7 +948,7 @@ test_lex_c_resync_valid_always_rejects_for_nest_comments_languages :: proc(t: ^t
 // JS/TS regex literals (IMPORTANT 6, 2026-07 review). Before this fix, lex_c
 // had NO concept of a regex literal at all: each '/' was examined on its
 // own, which was usually harmless (a lone '/' with no special following byte
-// just falls through as an ordinary, uncoloured byte) but broke badly the
+// just falls through as an ordinary, uncolored byte) but broke badly the
 // moment a regex happened to contain the literal bytes "/*" (an escaped
 // "\/" immediately followed by a "*" quantifier is a completely ordinary way
 // to write one, e.g. matching zero-or-more slashes) or "//" -- both were
@@ -1002,7 +1002,7 @@ test_lex_c_slash_after_value_is_division_not_regex :: proc(t: ^testing.T) {
 }
 
 // A language with kw.regex == false (the other nine -- none of them have a
-// /regex/ literal syntax at all) must show the UNCHANGED old behaviour: the
+// /regex/ literal syntax at all) must show the UNCHANGED old behavior: the
 // phantom-comment mistake this fixes is JS/TS-specific, gated by the flag,
 // not a blanket change to every language's '/' handling.
 @(test)
@@ -1011,5 +1011,5 @@ test_lex_c_regex_disabled_for_language_without_it :: proc(t: ^testing.T) {
 	line := `x = /^https?:\/\/*/;`
 	out: [8]Token
 	_, state := lex_c_legacy(transmute([]u8)line, .Normal, &kw, out[:])
-	testing.expectf(t, state == .In_Comment, "kw.regex == false: the pre-existing (unfixed) behaviour for other languages must be unchanged")
+	testing.expectf(t, state == .In_Comment, "kw.regex == false: the pre-existing (unfixed) behavior for other languages must be unchanged")
 }

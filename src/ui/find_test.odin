@@ -1,6 +1,6 @@
 // `odin test src/ui -collection:src=src` -- find_card_layout and
 // filter_band_layout without a window: the card sits where §12.1 puts it, every
-// control is inside it and none overlaps another, each control's centre hits as
+// control is inside it and none overlaps another, each control's center hits as
 // that control, the card's padding hits as the card, one pixel outside hits
 // nothing, chips fold when they cannot fit, and the band gives way in order.
 package ui
@@ -94,7 +94,7 @@ find_card_seam :: proc(t: ^testing.T) {
 						testing.expectf(t, !overlap(r, rs[j]), "%s: %v %v and %v %v do not overlap", tag, kinds[i], r, kinds[j], rs[j])
 					}
 					h := find_card_hit(C, r.x + r.w * 0.5, r.y + r.h * 0.5)
-					testing.expectf(t, h.kind == kinds[i], "%s: the centre of %v hits as %v", tag, kinds[i], h.kind)
+					testing.expectf(t, h.kind == kinds[i], "%s: the center of %v hits as %v", tag, kinds[i], h.kind)
 				}
 				// Chips: one per option that is on, unless folded.
 				if chips > 0 {

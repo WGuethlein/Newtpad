@@ -66,7 +66,7 @@ lang_fuzz :: proc(defs, lines_per: int, roles: Lang_Roles, report: proc(msg: str
 				// The work must be the charged steps plus something linear with a
 				// small constant: the best of three runs within 100 us + 60 ns a
 				// byte + 150 ns a step (a step that emits a token costs most) in an
-				// unoptimised build. The worst uncharged shape measured ~12 ns a
+				// unoptimized build. The worst uncharged shape measured ~12 ns a
 				// byte; the budget escape this exists for (a match re-checked byte by
 				// byte against 16 begins) was ~170 ns a byte, ~1.4 ms an 8 KB row.
 				best := max(i64)

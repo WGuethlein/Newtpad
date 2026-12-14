@@ -5,13 +5,13 @@
 // that it matched Windows 11 Notepad's chrome. UI spec §4's mockup puts the
 // palette entry point there instead and shows no gear anywhere, and Wyatt chose
 // the mockup — Settings is still one row down in View, and the palette is the
-// thing worth a permanent, labelled affordance. Recorded because it reverses a
+// thing worth a permanent, labeled affordance. Recorded because it reverses a
 // deliberate decision rather than fixing an oversight.
 //
 // Newtpad has no Format or Help menu either — Word Wrap lives in View.
 //
 // It is a discoverability surface, not a second command system: every item names
-// a Command_Id and dispatches through command_dispatch, so behaviour lives in one
+// a Command_Id and dispatches through command_dispatch, so behavior lives in one
 // place and the shortcut shown beside each item is read from the keymap.
 //
 // The command palette (Ctrl+P) is unchanged and remains the fast path; every
@@ -101,7 +101,7 @@ Menu_Item :: struct {
 	// exists -- each is one distinct value and the tick has to come from `payload`,
 	// not from anything reachable via the app alone.
 	checked: proc(app: ^App, it: Menu_Item) -> bool,
-	// Non-nil when the item can be unavailable. Greyed out and unclickable —
+	// Non-nil when the item can be unavailable. Grayed out and unclickable —
 	// several commands silently no-op (Copy with no selection, Undo with no
 	// history), and a menu that offers them anyway is lying about what it does.
 	enabled: proc(app: ^App) -> bool,
@@ -227,7 +227,7 @@ is_table :: proc(app: ^App, _: Menu_Item) -> bool {
 	return d != nil && d.table
 }
 
-// Grey the toggles out on a file whose type doesn't fit the view (a new/untitled
+// Gray the toggles out on a file whose type doesn't fit the view (a new/untitled
 // buffer always fits — see doc_can_*).
 @(private = "file")
 can_table :: proc(app: ^App) -> bool {return doc_can_table(app_active(app))}
@@ -259,7 +259,7 @@ is_eol_crlf :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);retur
 // The header context menu's predicates. All of them read the target column off
 // menu_target_col rather than taking a parameter -- Menu_Item.enabled takes
 // only the app -- which is why this menu's rows are checked against a context
-// column and the bar's never are. A stale target has no column, so its rows grey.
+// column and the bar's never are. A stale target has no column, so its rows gray.
 //
 // Every one of them has to agree with command_dispatch's own `doc != nil &&
 // doc.table` guard on the six commands, or a row paints live and no-ops: the
@@ -560,7 +560,7 @@ sep :: Menu_Item{}
 //
 // The rows that LEFT the menus are still commands, each with a palette entry:
 // Replace All (the find card's button), Font… (Settings), Regex and All Tabs
-// (find options), Edit Current Theme…, Edit Keybindings…, Edit Colour Rules…,
+// (find options), Edit Current Theme…, Edit Keybindings…, Edit Color Rules…,
 // the two folders, and Check for Updates. menutest's reachability walk holds
 // every command to "a menu row or the palette".
 //
@@ -632,7 +632,7 @@ menus := []Menu {
 			{cmd = .Toggle_Line_Comment, text = "Toggle line comment", enabled = has_doc},
 			// Live on any text document, not just a .json: the request was
 			// illustrated with a .log file, and an extension gate excluded it. See
-			// doc_can_json. (The spec greys it "JSON files only"; this is the earlier,
+			// doc_can_json. (The spec grays it "JSON files only"; this is the earlier,
 			// deliberate decision, kept -- HANDOFF §6ei.)
 			{cmd = .Format_Document, text = "Format document", enabled = can_json},
 		},
@@ -645,7 +645,7 @@ menus := []Menu {
 			sep,
 			{cmd = .Toggle_Wrap, text = "Word wrap", checked = is_wrapped, enabled = has_doc, icon = ui.Icon_Id.Wrap},
 			// Field wrap splits ANY file at its delimiters (fields.odin), so it is not
-			// greyed "Log files only" as the spec draws it -- HANDOFF §6ei.
+			// grayed "Log files only" as the spec draws it -- HANDOFF §6ei.
 			{cmd = .Toggle_Field_Wrap, text = "Wrap log lines at fields", checked = is_field_wrapped, enabled = has_doc},
 			{cmd = .Menu_Sub, text = "Markdown view", sub = .Md_View, enabled = can_md_view},
 			{cmd = .Toggle_Table, text = "Table view", checked = is_table, enabled = can_table},
@@ -969,7 +969,7 @@ first_row_is_data :: proc(app: ^App, _: Menu_Item) -> bool {
 // considered and left out -- pin is real state with its own ordering rules, not
 // another row.
 //
-// The two file rows are GREYED with a reason on a tab that has no file on disk,
+// The two file rows are GRAYED with a reason on a tab that has no file on disk,
 // rather than hidden: a menu that changes shape per tab defeats muscle memory,
 // and the disabled-reason column already exists for exactly this (it is what the
 // table's sort menu uses to explain a dead row).
@@ -1210,7 +1210,7 @@ Menu_Target :: struct {
 // whatever is there now".
 MENU_TARGET_STALE_NOTE :: "The text under the menu changed. Right-click again."
 
-// The editor text's menu (spec §4). Fixed skeleton: Cut and Copy grey without a
+// The editor text's menu (spec §4). Fixed skeleton: Cut and Copy gray without a
 // selection rather than disappearing. Cut from the list on purpose (principle 3):
 // Undo/Redo, Delete, the text operations, Word Wrap, bookmarks -- each has a chord
 // and a menu-bar home.
@@ -1547,7 +1547,7 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 		}
 		// Show Context anchors on that same pressed row (HANDOFF §6dx): "right-click
 		// and inspect the surrounding lines" means the row under the pointer stays
-		// put while its neighbours open around it.
+		// put while its neighbors open around it.
 		if f, is_f := app.menu.target.v.(Filter_Row_Target); is_f && it.cmd == .Filter_Context_Toggle {
 			d, _, _ := menu_target_doc(app)
 			filter_context_toggle(d, t, rows, f.line_start)
@@ -1681,8 +1681,8 @@ Menu_State :: struct {
 	// Split from `item` on 2026-08-04. menu_hover_item runs every frame off the
 	// live cursor and used to write `item` directly, which conflated "the mouse is
 	// over this" with "Enter will run this" -- the same defect the palette had, and
-	// UI spec 6 asks for them to be two colours precisely because they are two
-	// states. **Not zero-initialised to a valid row**: every place that sets
+	// UI spec 6 asks for them to be two colors precisely because they are two
+	// states. **Not zero-initialized to a valid row**: every place that sets
 	// `item = -1` sets this too, or row 0 draws as hovered before the pointer has
 	// been anywhere near it.
 	hover: int,
@@ -1718,7 +1718,7 @@ Menu_State :: struct {
 	// value; it outlives the menu's close for the same reason `target` does.
 	link_buf:    [LINK_SCAN_CAP]u8,
 	// The context menu was opened from the keyboard. Only that open pre-arms a
-	// row; kept so a reopen of the same menu (the filter's) can honour it.
+	// row; kept so a reopen of the same menu (the filter's) can honor it.
 	ctx_kbd:   bool,
 	// A FOOTER FLYOUT (Hearth batch 5): this context menu hangs above a footer
 	// cell (ui .Above) instead of at a point. The cell is kept as its right edge's
@@ -1823,7 +1823,7 @@ Menu_Sub_Level :: struct {
 }
 
 // Must be called before the first frame: the zero value of `open` is 0, which
-// means "the File dropdown is open", so an uninitialised Menu_State starts the
+// means "the File dropdown is open", so an uninitialized Menu_State starts the
 // app with a menu hanging down.
 menu_init :: proc(m: ^Menu_State) {
 	m.open = -1
@@ -1902,7 +1902,7 @@ menu_close :: proc(app: ^App) {
 }
 
 // Covers `ctx` as well as the bar: without it, a click outside a context menu
-// would not be recognised as "dismiss", because the only other doorway to
+// would not be recognized as "dismiss", because the only other doorway to
 // dismissal (main.odin's alt_tapped toggle and the Ctx.Menu key-routing
 // branch) both gate on this proc, not on `open`.
 menu_is_active :: proc(app: ^App) -> bool {return app.menu.mode || app.menu.open >= 0 || app.menu.ctx}
@@ -1982,7 +1982,7 @@ menu_hover_item :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window) {
 //     last point it had on the open submenu's parent row to the submenu's near
 //     edge, the rows it crosses take no hover and the timer restarts on every
 //     move -- so a diagonal path from the parent row into the submenu never
-//     closes it, however slowly it crosses its neighbours. Resting inside the
+//     closes it, however slowly it crosses its neighbors. Resting inside the
 //     triangle still counts as resting (the timer runs), so a pointer that
 //     stops on another row gets that row after the same 120 ms.
 //
@@ -2138,12 +2138,12 @@ consume_click :: proc(win: ^plat.Window) {
 // row's own predicate agrees. Two halves, deliberately: the first is
 // command_allowed_on (commands.odin), the shared rule about what KIND of
 // document is under the cursor, which command_dispatch enforces too so a row
-// cannot be grey here and still run from the palette; the second is this row's
+// cannot be gray here and still run from the palette; the second is this row's
 // local availability -- a selection to cut, a file to reload, history to undo --
 // which only the menu has any reason to know.
-// Why a row is greyed out, in the accelerator's column.
+// Why a row is grayed out, in the accelerator's column.
 //
-// UI spec 6: "Table View greys out on a .md file with no explanation. Show the
+// UI spec 6: "Table View grays out on a .md file with no explanation. Show the
 // reason in text_muted where the accelerator would be." A disabled row with no
 // reason is indistinguishable from a broken one, and the two commands this
 // mostly affects are gated on the FILE TYPE -- which the user can see, once
@@ -2412,7 +2412,7 @@ menu_key :: proc(app: ^App, cmd: Command_Id, ev: plat.Key_Event, w: ^plat.Window
 			m.pend = false
 			break
 		}
-		// A context menu and ☰'s list have no neighbours on a bar.
+		// A context menu and ☰'s list have no neighbors on a bar.
 		if m.ctx || m.root {break}
 		d := 1 if cmd == .Menu_Next else -1
 		if m.open >= 0 {
@@ -2485,7 +2485,7 @@ menu_row_label :: proc(app: ^App, it: Menu_Item) -> string {
 }
 
 // A command title in the menus' sentence case (spec §6.2, "sentence case"): every
-// word after the first that is Capitalised-then-lowercase loses its capital.
+// word after the first that is Capitalized-then-lowercase loses its capital.
 // Acronyms (CSV, UTF-8), words with digits and proper names keep theirs. The
 // palette keeps the table's titles.
 menu_sentence_case :: proc(title: string) -> string {
@@ -2547,7 +2547,7 @@ menu_metrics :: proc() -> ui.Menu_Metrics {
 }
 
 // The text that can sit in a row's hint column: its chord, or the reason it is
-// greyed. Budgeted as the wider of the two so a row going dead does not clip.
+// grayed. Budgeted as the wider of the two so a row going dead does not clip.
 @(private = "file")
 menu_hint_budget :: proc(t: ^plat.Text, it: Menu_Item) -> f32 {
 	why := command_disabled_hint(it.cmd)
@@ -2814,7 +2814,7 @@ menu_scroll_mouse :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32
 }
 
 // THE HIT-TEST for a panel's scrollbar: the level whose LANE (x, y) is on, or
-// -1. The press asks it, and the draw asks it for the hover colour, with the
+// -1. The press asks it, and the draw asks it for the hover color, with the
 // lane the layout gave -- so a thumb is never drawn hot where a press would
 // miss it. The topmost panel at the point decides: a submenu lying over its
 // parent's lane keeps the press.
@@ -3007,7 +3007,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 }
 
 // A list panel's thumb (a menu's, the palette's): the layout's thumb rect in
-// §8's colours -- Scrollbar_Thumb; hover Text_Muted; dragged Text_Secondary.
+// §8's colors -- Scrollbar_Thumb; hover Text_Muted; dragged Text_Secondary.
 panel_thumb_quad :: proc(S: ui.Scrollbar, dragged, hot: bool) -> plat.Quad {
 	col := g_theme[.Scrollbar_Thumb]
 	if dragged {col = g_theme[.Text_Secondary]} else if hot {col = g_theme[.Text_Muted]}

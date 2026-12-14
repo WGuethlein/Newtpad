@@ -1,7 +1,7 @@
 # Dockerfile -- a built-in language definition (docs/languages.md).
 #
 # Instructions are only keywords at the start of a line (the match is anchored);
-# a line continued with \ is coloured as plain words, which is what it is.
+# a line continued with \ is colored as plain words, which is what it is.
 format = 1
 id = "dockerfile"
 name = "Dockerfile"

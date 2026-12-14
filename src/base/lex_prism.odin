@@ -2,7 +2,7 @@ package base
 
 // Prism overlays (HANDOFF 6du).
 //
-// Obsidian colours a code fence with Prism, whose classes are finer than the
+// Obsidian colors a code fence with Prism, whose classes are finer than the
 // kinds the editor's lexers had: a CSS selector, a YAML key, an XML attribute
 // value's quotes. Where a lexer's job did not change -- the same strings, the
 // same comments, the same multi-line state -- its Prism classes are produced
@@ -23,7 +23,7 @@ Prism_Span :: struct {
 }
 
 // Spans per line an overlay classifies before it stops (the rest of the line
-// keeps its old tokens' colours under every theme). Same order as
+// keeps its old tokens' colors under every theme). Same order as
 // HL_MAX_ROW_TOKENS, the bound that matters downstream.
 PRISM_MAX_SPANS :: 512
 
@@ -98,7 +98,7 @@ ps_is_digit :: #force_inline proc(b: u8) -> bool {return b >= '0' && b <= '9'}
 // stylesheets are written in. A selector split some other way across lines
 // draws its continuation as declarations: disclosed in 6du, class B.
 //
-// Obsidian's colours: selector green (--code-string), property and variable
+// Obsidian's colors: selector green (--code-string), property and variable
 // and string and url cyan (--code-property), function and @rule yellow,
 // !important orange, units plain except inside an @rule.
 lex_css_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
@@ -199,7 +199,7 @@ lex_css_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
 			if atrule {ps_add(sp, &n, j, k - j, .Function)} // atrule>unit; plain elsewhere
 			i = k
 		case b == '#':
-			// A hex colour: plain in Prism.
+			// A hex color: plain in Prism.
 			j := i + 1
 			for j < len(line) && ps_is_word(line[j]) {j += 1}
 			i = j
@@ -217,7 +217,7 @@ lex_css_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
 				ps_add(sp, &n, j, 1, .Punct)
 				e := j + 1
 				for e < len(line) && line[e] != ')' {e += 1}
-				// A quoted url keeps its string token; a bare one is the url's colour.
+				// A quoted url keeps its string token; a bare one is the url's color.
 				if !(oi < len(old) && old[oi].start <= j + 1 && old[oi].kind == .String) {
 					ps_add(sp, &n, j + 1, e - j - 1, .Property)
 					i = e
@@ -356,7 +356,7 @@ lex_ini :: proc(line: []u8, out: []Token) -> int {
 // Prism's markup: a tag's `<`, `</`, `>` and `/>` are punctuation and its name
 // a tag (--code-tag); an attribute value is --code-function with its quotes
 // and `=` punctuation; an entity is a property; a prolog (<?xml ?>), a CDATA
-// section and a doctype's words are comment-coloured. A tag whose attributes
+// section and a doctype's words are comment-colored. A tag whose attributes
 // continue on the next line is plain there (Prism matches the whole tag; this
 // is line-local, as lex_xml_base is): 6du, class B.
 lex_xml_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
@@ -388,7 +388,7 @@ lex_xml_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
 			ps_add(sp, &n, i, e - i, .Comment)
 			i = e
 		case b == '<' && len(rest) >= 2 && rest[1] == '!':
-			// A doctype: punctuation around comment-coloured words.
+			// A doctype: punctuation around comment-colored words.
 			ps_add(sp, &n, i, 2, .Punct)
 			e := i + 2
 			for e < len(line) && line[e] != '>' {e += 1}

@@ -70,7 +70,7 @@ when NEWTPAD_TESTS {
 		return near(f.px[i + 2], c.r) && near(f.px[i + 1], c.g) && near(f.px[i], c.b)
 	}
 
-	// The glyphs of colour `c` whose centre is on text row `row`.
+	// The glyphs of color `c` whose center is on text row `row`.
 	@(private = "file")
 	lr_glyphs :: proc(f: Lr_Frame, px: f32, row: int, c: [4]f32) -> (n: int) {
 		y0 := row_rect_y(px, row)
@@ -102,7 +102,7 @@ when NEWTPAD_TESTS {
 		W := f32(1280)
 		t := &h.text
 		tint, danger, canvas := g_theme[.Log_Error_Row], g_theme[.Danger], doc_canvas_clear()
-		lr_chk(&bad, tint != canvas && danger != g_theme[.Syn_Keyword], "precondition: the tint is not the canvas, Danger is not the keyword colour")
+		lr_chk(&bad, tint != canvas && danger != g_theme[.Syn_Keyword], "precondition: the tint is not the canvas, Danger is not the keyword color")
 
 		// --- 1 and 2: a Log tab ------------------------------------------------------
 		d := lr_doc(&app, LR_LOG, "server.log")
@@ -141,7 +141,7 @@ when NEWTPAD_TESTS {
 		lr_chk(&bad, pix_bad == 0, fmt.tprintf("the frame tints the ERROR, FATAL and CRITICAL rows edge to edge, and only them (%d wrong%s%s)", pix_bad, " -- " if pix_bad > 0 else "", first if pix_bad > 0 else ""))
 		lr_chk(&bad, glyph_bad == 0, fmt.tprintf("the level token is drawn in Danger, and no other glyph is (%d rows wrong%s%s)", glyph_bad, " -- " if glyph_bad > 0 && pix_bad == 0 else "", first if glyph_bad > 0 && pix_bad == 0 else ""))
 		// A quoted "ERROR" and ERRORCODE are not level tokens: rows 5 and 6 stay plain.
-		lr_chk(&bad, !want[5] && !want[6] && lr_glyphs(f, px, 5, danger) == 0, "a quoted \"ERROR\" on an INFO line tints nothing and colours nothing")
+		lr_chk(&bad, !want[5] && !want[6] && lr_glyphs(f, px, 5, danger) == 0, "a quoted \"ERROR\" on an INFO line tints nothing and colors nothing")
 
 		// --- 3: the selection is over the tint; the gutter keeps the tint's left end ---
 		doc_select_all(d)

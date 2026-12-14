@@ -1493,7 +1493,7 @@ pre_finish :: #force_no_inline proc(c: ^Html_Conv, em: ^Html_Em) {
 	clear(&c.pre_buf)
 }
 
-// `language-X` / `lang-X` in a class list: X, sanitised to a fence info word.
+// `language-X` / `lang-X` in a class list: X, sanitized to a fence info word.
 @(private = "file")
 @(optimization_mode = "favor_size")
 pre_take_info :: proc(c: ^Html_Conv, class: string) {
@@ -2377,7 +2377,7 @@ link_close :: proc(c: ^Html_Conv) {
 	}
 	if len(em.label) > 0 {em_flush_label(c, em)}
 	if !c.inl.link_wrote && len(c.inl.fallback) > 0 {
-		// An image-only link: a one-line link paragraph under the image, labelled
+		// An image-only link: a one-line link paragraph under the image, labeled
 		// with the alt text, else the host, else "Link".
 		em_end_block(c, em)
 		em_piece(c, em, .Link, c.inl.fallback)
@@ -2755,7 +2755,7 @@ notice :: proc(c: ^Html_Conv, text: string) {
 }
 
 // Convert HTML to the shadow Markdown and its side tables. Streams `read` in
-// 64 KB blocks and polls `cancel` once per block: false = cancelled (out is
+// 64 KB blocks and polls `cancel` once per block: false = canceled (out is
 // then partial and must be destroyed). A refused read ends the conversion with
 // truncated = .Read_Fault and still returns true. Never recursive; memory is
 // bounded by the caps in §3.7.
@@ -2765,7 +2765,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 	defer {
 		html_tokenizer_destroy(&c.tz)
 		for &t in c.tables {
-			for m in t.marks {str_free(m.s)} // a cancelled run leaves marks uncommitted
+			for m in t.marks {str_free(m.s)} // a canceled run leaves marks uncommitted
 			dyn_free(&t.buf)
 			dyn_free(&t.cells)
 			dyn_free(&t.rows)
@@ -2782,7 +2782,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		dyn_free(&c.pending)
 		for s in c.frags {str_free(s)}
 		dyn_free(&c.frags)
-		for s in c.lift_ids {str_free(s)} // a cancelled run leaves lifts unwritten
+		for s in c.lift_ids {str_free(s)} // a canceled run leaves lifts unwritten
 		dyn_free(&c.lift_ids)
 		dyn_free(&c.lift_buf)
 		dyn_free(&c.lifts)

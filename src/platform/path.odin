@@ -98,7 +98,7 @@ path_kind :: proc(path: string) -> Path_Kind {
 // Already an extended-length or device path (`\\?\...`, `\\.\...`)? Those are
 // returned untouched: they are already normalization-free, and prefixing one
 // again yields `\\?\\\?\C:\...`, which names nothing. Both separator spellings
-// are recognised — we never produce `//?/`, but passing an unfamiliar string
+// are recognized — we never produce `//?/`, but passing an unfamiliar string
 // through unchanged is the only safe answer for one.
 @(private = "file")
 path_is_extended :: proc(path: string) -> bool {

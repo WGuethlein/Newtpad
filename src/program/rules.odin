@@ -1,4 +1,4 @@
-// Layer: program -- keyword->colour rules (%APPDATA%\Newtpad\rules.txt).
+// Layer: program -- keyword->color rules (%APPDATA%\Newtpad\rules.txt).
 //
 // Research §C calls this "disproportionately loved by log users": the poor
 // man's highlighting that needs no lexer. One `pattern = Role_Name` per line,
@@ -14,15 +14,15 @@
 //      followed by "R", not an anchor, and the seeded header says so.
 //
 //   2. ROLES ARE Color_Role NAMES, not RGB. A rule therefore cannot invent a
-//      colour, and every rule is themeable for free -- the same rules.txt
+//      color, and every rule is themeable for free -- the same rules.txt
 //      reads correctly in Dark and in Light because it names a role. The
-//      colour is resolved out of g_theme at DRAW time, not at parse time, so
-//      switching theme recolours existing rules with no reload.
+//      color is resolved out of g_theme at DRAW time, not at parse time, so
+//      switching theme recolors existing rules with no reload.
 //
 //   3. RULES ARE THE LOWEST-PRIORITY SPAN PRODUCER: links > lexer > rules
 //      (decided in the batch 10 plan, "The precedence question"). They never
-//      punch holes in real syntax colouring -- a rule matching `error` inside
-//      a JSON string would recolour part of a token and make correct code look
+//      punch holes in real syntax coloring -- a rule matching `error` inside
+//      a JSON string would recolor part of a token and make correct code look
 //      broken -- and they win exactly where they are for, which is the .txt and
 //      .log files that have no lexer at all. The ordering is enforced by
 //      highlight_merge_spans_n (highlight.odin), the SAME merge the lexer and
@@ -72,14 +72,14 @@ RULES_PATTERN_MAX :: 64
 
 // Rule spans one row may contribute before the scan stops. Sized like the
 // lexer's own HL_MAX_ROW_TOKENS and for the same reason: a row that saturates
-// must DEGRADE (colouring stops partway across, the row still draws in full),
+// must DEGRADE (coloring stops partway across, the row still draws in full),
 // never overflow. 256 x 32 B = 8 KB in doc_draw's frame, on top of the ~42 KB
 // its existing row buffers hold -- see HL_MAX_ROW_TOKENS's own note on the
 // 64 KB frame budget.
 //
-// A visual row is VISIBLE_COLS (2048) cells wide, so 256 spans means colouring
+// A visual row is VISIBLE_COLS (2048) cells wide, so 256 spans means coloring
 // survives one match every 8 columns across a full-width row. Denser than that
-// is a row where the rules have coloured essentially everything.
+// is a row where the rules have colored essentially everything.
 RULES_MAX_ROW_SPANS :: 256
 
 // Candidate comparisons one row may spend before the scan gives up. This is the
@@ -107,7 +107,7 @@ RULES_MAX_ROW_SPANS :: 256
 // so no row anyone will write comes near it, and it puts the adversarial worst
 // case at about 0.4 ms per frame in the shipped build.
 //
-// Past the budget the row stops being coloured and still DRAWS in full -- the
+// Past the budget the row stops being colored and still DRAWS in full -- the
 // same degradation the lexer's own HL_MAX_ROW_TOKENS gives. rulestest measures
 // the adversarial frame and FAILS over the budget, so this number is GATED
 // rather than asserted; see §6ad's SEARCH_FIRST_PAINT for the same shape, and
@@ -115,7 +115,7 @@ RULES_MAX_ROW_SPANS :: 256
 RULES_MAX_ROW_PROBES :: 4096
 
 // One rule. `pattern` is owned by the Color_Rules it lives in (cloned at parse
-// time) and freed by rules_destroy; `role` is resolved to a colour at draw time
+// time) and freed by rules_destroy; `role` is resolved to a color at draw time
 // so a theme switch is free.
 Color_Rule :: struct {
 	pattern: string,
@@ -140,7 +140,7 @@ Rules_Reject :: enum u8 {
 // no second byte to index and so has to stay a candidate unconditionally. All
 // three are derived state, rebuilt by rules_index whenever `list` changes.
 //
-// They are NOT optional, and the second one is not a micro-optimisation. With
+// They are NOT optional, and the second one is not a micro-optimization. With
 // only the first-byte table, 64 rules over a viewport of FULL-WIDTH rows (the
 // minified-.json shape: doc_draw reads up to VISIBLE_COLS bytes per visual row)
 // left 2,517 candidate comparisons per row and cost 1.72 ms per frame in the
@@ -150,7 +150,7 @@ Rules_Reject :: enum u8 {
 // the figure it is measured from.
 //
 // `duplicates` is counted and logged but deliberately NOT part of
-// rules_reject_total, because a duplicate is HONOURED (last wins) rather than
+// rules_reject_total, because a duplicate is HONORED (last wins) rather than
 // refused. That total is what drives the "[RULES.TXT: n LINES REFUSED]" note
 // after a save, and telling someone a line was refused when it took effect
 // would send them looking for a mistake they did not make.
@@ -283,7 +283,7 @@ rules_parse :: proc(src: string, allocator := context.allocator) -> Color_Rules 
 		}
 		if name == "" {
 			r.rejects[.Malformed] += 1
-			base.log_warn("rules.txt:%d: no colour role after '=' in %q -- delete the line to remove a rule", line_no + 1, line)
+			base.log_warn("rules.txt:%d: no color role after '=' in %q -- delete the line to remove a rule", line_no + 1, line)
 			continue
 		}
 		if len(pat) > RULES_PATTERN_MAX {
@@ -294,7 +294,7 @@ rules_parse :: proc(src: string, allocator := context.allocator) -> Color_Rules 
 		role, rok := rules_role_from_name(name)
 		if !rok {
 			r.rejects[.Unknown_Role] += 1
-			base.log_warn("rules.txt:%d: unknown colour role %q -- see the list at the bottom of the file", line_no + 1, name)
+			base.log_warn("rules.txt:%d: unknown color role %q -- see the list at the bottom of the file", line_no + 1, name)
 			continue
 		}
 		dup := -1
@@ -328,14 +328,14 @@ rules_reject_total :: proc(r: Color_Rules) -> (n: int) {
 
 // Row-relative rule spans for one row's bytes, sorted ascending by start with
 // no overlaps -- the precondition highlight_merge_spans_n requires of every
-// producer, and the one text_draw_spans has no defined behaviour without.
+// producer, and the one text_draw_spans has no defined behavior without.
 //
 // Both properties fall out of the scan rather than being restored afterwards:
 // positions are visited left to right, and a match advances the cursor PAST its
 // own end, so two rule spans can never touch.
 //
 // Where two rules match at the SAME position, the LONGER match wins: with `ERR`
-// and `ERROR` both declared, colouring only the first three letters of ERROR
+// and `ERROR` both declared, coloring only the first three letters of ERROR
 // reads as a truncation defect, not as a precedence. Where they match at
 // DIFFERENT positions and would overlap, the LEFTMOST wins and the cursor jumps
 // past it, so the second never gets a turn.
@@ -347,7 +347,7 @@ rules_reject_total :: proc(r: Color_Rules) -> (n: int) {
 // pattern, and rules_parse collapses duplicate patterns into one entry.
 //
 // Matching is CASE-SENSITIVE. `ERROR` and `error` are different rules; write
-// both lines to colour both. Stated in the seeded header. The cost argument is
+// both lines to color both. Stated in the seeded header. The cost argument is
 // real (a fold is a branch per byte on the hottest loop in the feature) but the
 // deciding one is that log levels are conventionally cased and being able to
 // separate `ERROR` from `error` is worth more than being spared a second line.
@@ -404,7 +404,7 @@ rules_row_spans_of :: proc(r: ^Color_Rules, row: []u8, out: []plat.Text_Span) ->
 			i += 1
 			continue
 		}
-		if n >= len(out) {break} // saturated: stop colouring, never overflow
+		if n >= len(out) {break} // saturated: stop coloring, never overflow
 		out[n] = plat.Text_Span {
 			start = i,
 			len   = best_len,
@@ -454,10 +454,10 @@ rules_load :: proc() -> (active: int, refused: int) {
 // Re-read rules.txt if `path` names it. The mirror of theme_reapply_if_active
 // and keymap_reload_if_active, called from the same two places (after a
 // successful save, and after the external-change watcher reloads a document),
-// so editing the rules inside Newtpad recolours the next frame without a
+// so editing the rules inside Newtpad recolors the next frame without a
 // restart. Without it, trying a rule means restarting the app.
 //
-// The compare normalises both sides for the reason theme's and keymap's do:
+// The compare normalizes both sides for the reason theme's and keymap's do:
 // doc.path can arrive from the Save dialog, from argv or from an Explorer drop,
 // and can name the same file with different case and separators than the one
 // built from session_dir().
@@ -465,7 +465,7 @@ rules_load :: proc() -> (active: int, refused: int) {
 // A refused line is REPORTED here and only here, in the same channel and with
 // the same shape keys.txt uses: everywhere else a bad line is a log entry, which
 // is the right weight for a file read at startup, but this is the try-it loop
-// and the user is about to look at a row that did not change colour.
+// and the user is about to look at a row that did not change color.
 rules_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	rp, ok := rules_path()
 	if !ok || path == "" {
@@ -486,7 +486,7 @@ rules_reload_if_active :: proc(app: ^App, path: string) -> bool {
 }
 
 // The file Newtpad writes when there isn't one: a header that has to teach the
-// three things nobody can guess (literal not regex, role names not colours,
+// three things nobody can guess (literal not regex, role names not colors,
 // where rules sit in the precedence order), a few rules commented out as a
 // starting point, and the complete list of role names -- there is no other place
 // in the product that lists them.
@@ -496,14 +496,14 @@ rules_reload_if_active :: proc(app: ^App, path: string) -> bool {
 rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	w :: proc(b: ^strings.Builder, s: string) {strings.write_string(b, s)}
-	w(&b, "# Newtpad colour rules. Restart is not needed -- saving this file re-reads it.\n")
+	w(&b, "# Newtpad color rules. Restart is not needed -- saving this file re-reads it.\n")
 	w(&b, "#\n")
 	w(&b, "# One rule per line:\n")
 	w(&b, "#\n")
 	w(&b, "#     pattern = Role_Name\n")
 	w(&b, "#\n")
 	w(&b, "# Every line of every file you open is scanned for `pattern`, and each\n")
-	w(&b, "# match is drawn in the colour the current theme gives `Role_Name`.\n")
+	w(&b, "# match is drawn in the color the current theme gives `Role_Name`.\n")
 	w(&b, "#\n")
 	w(&b, "# --- the four things worth knowing before you write one --------------------\n")
 	w(&b, "#\n")
@@ -518,14 +518,14 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "#    rules -- write both lines if you want both.\n")
 	w(&b, "#\n")
 	w(&b, "# 3. SYNTAX HIGHLIGHTING WINS.  Where a file has a real lexer (.json, .c,\n")
-	w(&b, "#    .md and about thirty more) its colours stay, and a rule that would\n")
+	w(&b, "#    .md and about thirty more) its colors stay, and a rule that would\n")
 	w(&b, "#    overlap one of them is skipped for that match. Clickable links win over\n")
 	w(&b, "#    both.\n")
 	w(&b, "#\n")
 	w(&b, "#    THAT INCLUDES LOGS -- a .log, or any file the status bar calls \"Log\" --\n")
 	w(&b, "#    which is the surprising part and worth\n")
 	w(&b, "#    knowing before you write your first rule. Newtpad's log lexer already\n")
-	w(&b, "#    colours these six words by itself:\n")
+	w(&b, "#    colors these six words by itself:\n")
 	w(&b, "#\n")
 	w(&b, "#        ERROR   WARNING   WARN   INFO   DEBUG   TRACE\n")
 	w(&b, "#\n")
@@ -533,11 +533,11 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "#    there first, and it is already doing the job. Rules are for the words\n")
 	w(&b, "#    it does NOT know: your service names, request ids, hostnames, FATAL,\n")
 	w(&b, "#    TODO, or whatever your own logs happen to shout. On a file with no\n")
-	w(&b, "#    syntax colouring (\"Plain Text\" in the status bar), every rule shows.\n")
+	w(&b, "#    syntax coloring (\"Plain Text\" in the status bar), every rule shows.\n")
 	w(&b, "#\n")
-	w(&b, "# 4. THE COLOUR IS A ROLE, NOT AN RGB.  That is why the same file reads\n")
+	w(&b, "# 4. THE COLOR IS A ROLE, NOT AN RGB.  That is why the same file reads\n")
 	w(&b, "#    correctly in the Dark and the Light theme, and why editing a theme\n")
-	w(&b, "#    recolours your rules with it. The full list of role names is at the\n")
+	w(&b, "#    recolors your rules with it. The full list of role names is at the\n")
 	w(&b, "#    bottom of this file.\n")
 	w(&b, "#\n")
 	w(&b, "# --- the small print -------------------------------------------------------\n")
@@ -560,7 +560,7 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "# FIXME    = Warning\n")
 	w(&b, "#\n")
 	w(&b, "# These do NOT show on a .log -- see rule 3 above, the lexer already\n")
-	w(&b, "# colours them -- but they do show on a file with no syntax colouring:\n")
+	w(&b, "# colors them -- but they do show on a file with no syntax coloring:\n")
 	w(&b, "#\n")
 	w(&b, "# ERROR    = Danger\n")
 	w(&b, "# WARN     = Warning\n")
@@ -569,10 +569,10 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "# DEBUG    = Text_Muted\n")
 	w(&b, "# TRACE    = Text_Muted\n")
 	w(&b, "#\n")
-	w(&b, "# --- every colour role ------------------------------------------------------\n")
+	w(&b, "# --- every color role ------------------------------------------------------\n")
 	w(&b, "#\n")
 	w(&b, "# Case does not matter, and Syn_Keyword and syn_keyword are the same name.\n")
-	w(&b, "# The Bg_* roles are BACKGROUND colours -- a rule using one draws text you\n")
+	w(&b, "# The Bg_* roles are BACKGROUND colors -- a rule using one draws text you\n")
 	w(&b, "# cannot read against the page. They are listed for completeness.\n")
 	w(&b, "#\n")
 	for role in Color_Role {
@@ -581,7 +581,7 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	return strings.to_string(b)
 }
 
-// Edit Colour Rules: writes the seeded file if there isn't one, then opens it as
+// Edit Color Rules: writes the seeded file if there isn't one, then opens it as
 // a tab -- the loop Edit Current Theme... (§6x) and Edit Keybindings... (§6ad)
 // already give the theme and the keymap, for the same reason. A documented file
 // format nobody has a file for is not a feature.

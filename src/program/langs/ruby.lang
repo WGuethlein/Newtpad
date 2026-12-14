@@ -1,8 +1,8 @@
 # Ruby -- a built-in language definition.
 #
-# Not recognised: heredocs (<<~EOS ... EOS: the end is chosen per use), %w[] /
+# Not recognized: heredocs (<<~EOS ... EOS: the end is chosen per use), %w[] /
 # %q{} literals, regex literals /.../ (a slash is division as often as not), and
-# #{...} inside a string, which is coloured as string.
+# #{...} inside a string, which is colored as string.
 format = 1
 id = "ruby"
 name = "Ruby"

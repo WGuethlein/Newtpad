@@ -79,7 +79,7 @@ field_is_line_start :: proc(doc: ^Document, ls: int) -> bool {
 // The cached split of the logical line at `ls`, or ok=false: no field wrap, no
 // source, not a real line start, longer than FIELD_LINE_CAP, a pattern miss, or
 // the budget ran out. Main thread only (it needs nothing from a worker, and the
-// cache is unsynchronised).
+// cache is unsynchronized).
 field_line_split :: proc(doc: ^Document, ls: int) -> (s: ^base.Field_Split, ok: bool) {
 	if doc == nil || !doc.field_wrap || doc.kind != .Text {return nil, false}
 	if ls < 0 || ls >= doc.pt.length {return nil, false}
@@ -161,15 +161,15 @@ field_split_line :: proc(doc: ^Document, line: []u8) -> (base.Field_Split, bool)
 	return {}, false
 }
 
-// --- colour (spec §3) ----------------------------------------------------------------
+// --- color (spec §3) ----------------------------------------------------------------
 
-// The lexer slot's spans for one row under field wrap: a span per COLOURED field
-// (role set; an `@level` that [levels] did not know is uncoloured), clipped to
+// The lexer slot's spans for one row under field wrap: a span per COLORED field
+// (role set; an `@level` that [levels] did not know is uncolored), clipped to
 // the row [start, end) and made row-relative, plus each lexer span that touches
-// no coloured field, merged by start. So the message and any uncoloured field
+// no colored field, merged by start. So the message and any uncolored field
 // keep the document's own lexer (lex_log for a .log), and rules.txt -- still the
-// lowest producer in highlight_merge_row -- colours inside them and loses to a
-// coloured field whole, exactly as it loses to a lexer token (decision D3). Both
+// lowest producer in highlight_merge_row -- colors inside them and loses to a
+// colored field whole, exactly as it loses to a lexer token (decision D3). Both
 // inputs are sorted and non-overlapping, so the output is too: the merge's
 // precondition. The caller skips Context and Gap rows (C1).
 doc_row_field_spans :: proc(s: ^base.Field_Split, ls, start, end: int, lex: []plat.Text_Span, out: []plat.Text_Span) -> int {

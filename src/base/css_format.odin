@@ -109,9 +109,9 @@ css_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (o
 	// Was there a newline in the whitespace just consumed? ONLY COMMENTS READ IT.
 	//
 	// Every other token is deliberately reflowed -- that is what formatting is --
-	// but a comment's placement is authorship, not layout: a licence header or a
+	// but a comment's placement is authorship, not layout: a license header or a
 	// section marker sits on its own line because someone put it there, while
-	// `color: /* was blue */ red` is inline for the same reason. Honouring the
+	// `color: /* was blue */ red` is inline for the same reason. Honoring the
 	// source's newline around a comment, and nowhere else, keeps both.
 	saw_nl := false
 	// The statement being read: does it start with `@` (an at-rule prelude, whose
@@ -138,7 +138,7 @@ css_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (o
 		case '/':
 			if i + 1 < len(src) && src[i + 1] == '*' {
 				// A block comment, verbatim. It may span lines and its own layout is
-				// content -- a licence header is the obvious case.
+				// content -- a license header is the obvious case.
 				j := i + 2
 				for j + 1 < len(src) && !(src[j] == '*' && src[j + 1] == '/') {j += 1}
 				if j + 1 >= len(src) {
