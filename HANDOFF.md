@@ -16367,10 +16367,170 @@ Sabotage of the review fixes (each put back after):
 | 8: uninstall goes on when the exe cannot be removed | `FAIL exe held open: refused, the Apps entry and the associations are still there ("")` |
 | 12: leading zeros accepted | `FAIL "01.02.03" refused`, `FAIL "v0.0139.0" refused` |
 
+## 6fa. A PDB for every release, and where the release build time goes (2026-12-13, v0.139.0, branch `feat/release-symbols`)
+
+Owner decision P11 (decisions-2026-12-12, answered 2026-12-13): the release is built with
+`-debug -o:speed`, its log level stays as it was, and `release.ps1` keeps the PDB for each tag.
+This closes CRASH-02's "owed" half (§6eb). The second half of the batch measured the release build
+time against CLAUDE.md's ~5 s rule and changed nothing, because every way under it costs something
+the owner has not approved (below).
+
+### 1. What changed
+
+- **`NEWTPAD_DEBUG :: #config(NEWTPAD_DEBUG, ODIN_DEBUG)`** in `program/diag.odin` and
+  `platform/file.odin` (same name, so one `-define` sets both). Every `ODIN_DEBUG` in `src/` now
+  reads `NEWTPAD_DEBUG` (25 sites: the log level, the stderr echo, the `debug=` start-up log line, the
+  `file_source` owner-thread assert, the `md_pdoc` assert, and the perf gates' debug/`-o:speed`
+  choice in the tests). The two `#config(NEWTPAD_TESTS, ODIN_DEBUG)` defaults are untouched.
+  Odin's own library reads `ODIN_DEBUG` only in `core:c`'s `NDEBUG` (unused here),
+  `core:testing` and a generator tool.
+- **`build.bat release`** = `-o:speed -debug -define:NEWTPAD_DEBUG=false -subsystem:windows
+  -define:NEWTPAD_TESTS=false`, linked with `/PDBALTPATH:newtpad.pdb`. `release tests` gets the
+  same symbols. The debug build is unchanged. The linker-flags variable is `NP_LINK`, not `LINK`:
+  `link.exe` reads an environment variable called `LINK` as extra options.
+- **`tools\pdb-match.ps1 -Exe -Pdb`**: reads the exe's CodeView (RSDS) GUID and age and the PDB's
+  info-stream GUID and DBI age (the two values a debugger compares). Exit 0 / 1.
+- **`tools\archive-symbols.ps1 -Exe -Pdb -Tag [-Sig] [-Root]`**: runs pdb-match, then copies
+  `newtpad.exe`, `newtpad.pdb` and `newtpad.exe.sig` to `build\symbols\<tag>\`.
+- **`release.ps1`** calls it after the update signature and before `git tag`; a failure stops the
+  release with "Nothing was tagged." `-DryRun` prints what it would keep. The GitHub Release still
+  gets only `newtpad.exe` and `newtpad.exe.sig`.
+- **`crashtest null`** stores through null with `intrinsics.volatile_store`. A plain store is
+  undefined behavior, and under `-o:speed` LLVM made it `ud2`: the child died of
+  `ILLEGAL_INSTRUCTION`, and `crashreporttest` failed on every optimized build (it passed only in
+  debug, which is all the sweep runs). Found while building the crash proof below; it fails the
+  same way at v0.138.0 (`ab_At`, no `-debug`), so this batch did not cause it.
+
+**The PDB is not uploaded.** It holds every procedure name and the build machine's full source
+paths (`E:\Code\Newtpad\src\...`). The exe itself now holds only the bare name `newtpad.pdb`
+(without `/PDBALTPATH` it held the full build path; the v0.138.0 exe held no path at all).
+
+### 2. Does the release still behave the same?
+
+- **Exe size:** 2,802,688 -> **2,805,760 bytes (+3,072)**: one section grows by 4 KB of raw data
+  (the debug directory and CodeView record), `.rdata` by 512 bytes, and `.text` is 2 KB smaller
+  (next item). PDB 11.5 MB.
+- **Behavior:** a `release tests` build with the new flags prints `(gate 1000 us, -o:speed
+  build)` in `langperftest`: that label reads `NEWTPAD_DEBUG`, so it is false under `-debug`.
+- **Codegen is not byte-identical.** A `/MAP` of both builds: 2,511 symbols in both, 20 differ in
+  size, net -6.5 KB of `.text`. The cause is one thing: with `-debug`, Odin emits 15 map helpers
+  (`__$map_get$$map[platform::Glyph_Key]...` and 14 like it) as out-of-line procedures instead of
+  inlining them, so their callers (`chrome_text_w`, `advance_get`, `glyph_get`, ...) shrink.
+  **Measured, no cost:** `release tests`, three alternating runs each.
+
+| Mode (sum of its frame lines) | `-o:speed` (v0.138 flags) | `-debug -o:speed` + `NEWTPAD_DEBUG=false` |
+|---|---|---|
+| `mdperftest` whole scroll frames | 3.518 / 3.656 / 3.627 ms | 3.638 / 3.688 / 3.604 ms |
+| `langperftest` frame costs | 3013 / 3004 / 3010 us | 3002 / 3004 / 3003 us |
+
+- **Build time: +4.6 s** (release 16.9 s -> 21.5 s, three runs each: 16.97 / 16.97 / 16.70 ->
+  21.89 / 21.56 / 21.36). The P11 question named the +5 KB but not this. It is the price of the
+  debug info through LLVM; there is no flag that gives the PDB without it.
+
+### 3. How to resolve a crash from a customer
+
+The report is two files in `%APPDATA%\Newtpad\crashes\` on the customer's machine:
+`crash-<n>.txt` (version, module base, PE timestamp, fault RVA, `newtpad+0x...` frames, the newest
+160 log lines) and `crash-<n>.dmp` (minidump; it can hold text from open files, so it is never asked
+for in a public issue).
+
+1. Read `version:` in the `.txt`. The symbols are in `build\symbols\v<version>\` on the release
+   machine.
+2. Debugger: `cdb.exe` from the Windows SDK "Debugging Tools for Windows", at
+   `C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe` (installed on this machine;
+   WinDbg from the Store works the same way). Point it at the local folder only, so it does not
+   go to a symbol server:
+
+   ```
+   set _NT_SYMBOL_PATH=
+   cdb -z crash-<n>.dmp -y build\symbols\v0.139.0 -i build\symbols\v0.139.0 -c ".lines -e; .ecxr; kn 20; q"
+   ```
+
+   `.ecxr` switches to the fault's context and `kn` prints the stack with source lines. For a
+   single RVA from the `.txt` without the dump, open any dump of that version and run
+   `ln newtpad+0x<rva>`.
+3. Without the `.dmp` (the user only sent the `.txt`): the `newtpad+0x...` frames are RVAs.
+   `cdb -z build\symbols\v<ver>\newtpad.exe -y build\symbols\v<ver> -c "ln newtpad+0x<rva>; q"`
+   resolves each one against the archived exe (checked: `ln newtpad+0xb57db` gives
+   `newtpad!main::diag_assert_fail+0xfb`).
+
+**Proof (2026-12-13).** `build.bat release tests` (the exact release flags plus the test modes);
+the exe copied ALONE to a scratch folder (a customer has no PDB); `crashtest` (panic) run there
+with `NEWTPAD_SESSION_DIR` set; the `.dmp` resolved with the archived pair:
+
+```
+00 newtpad!main::diag_assert_fail+0xfb [...\src\program\diag.odin @ 156]
+01 newtpad!runtime::panic+0x33 [...\base\runtime\core_builtin.odin @ 1695]
+02 newtpad!main::[test_modes.odin]::test_mode_dispatch_modes+0x29cf3 [...\src\program\test_modes.odin @ 40740]
+03 (Inline Function) newtpad!main::test_mode_dispatch+0x808 [...\test_modes.odin @ 27326]
+04 newtpad!main::main+0x9803 [...\src\program\main.odin @ 176]
+```
+
+The `panic(...)` is at line 40742: in optimized code the line can be a couple off (the `assert` and
+`panic` arms share the failure call). Names and files are exact. **Sabotage:** the same dump with
+the PDB of another build (same GUID, other age) gives `newtpad+0xb57db`, `newtpad+0x246123`, ...
+and no names, which is also what pdb-match refuses before a release. `crashreporttest` passes on
+that build (it failed before the volatile fix).
+
+### 4. Release build time (task 2): measured, nothing changed
+
+CLAUDE.md's rule is a full rebuild under ~5 s. Today, three warm runs each:
+
+| Build | Time | Exe |
+|---|---|---|
+| debug (`build.bat`) | 6.25 / 6.19 / 6.37 s | 19.6 MB |
+| release before this batch | 16.97 / 16.97 / 16.70 s | 2,802,688 |
+| release with the PDB | 21.89 / 21.56 / 21.36 s | 2,805,760 |
+| `release tests` | ~110 s (124 s with the PDB) | 16.0 MB |
+
+`-show-more-timings` on the release: parse 0.05 s, type check 0.2 s, **LLVM module passes 9.7 s,
+LLVM object generation 5.4 s**, link 0.07 s. The test files are already out of it: every
+`test_*.odin` and `drive.odin` is `when NEWTPAD_TESTS {}` and parse+check together are 0.25 s.
+All of the time is LLVM optimizing ONE module (the `-o:speed` default is a single build unit, so
+`-thread-count` does nothing).
+
+| Variant (release, no tests) | Time | Exe | Runtime |
+|---|---|---|---|
+| `-o:speed` (before) | 16.0 s | 2,802,688 | - |
+| `-o:size` | 15.7 s | 2,756,096 | not measured |
+| `-o:speed -use-separate-modules` | **5.6 s** | 3,085,824 (+283 KB) | see below |
+| `-debug -o:speed -use-separate-modules` | 7.1 s | 3,087,872 | see below |
+| `-o:speed -lto:thin -linker:lld` | 12.7 s | 2,784,256 | not measured |
+| `-o:speed -lto:thin-files -linker:lld` | 10.6 s | 2,769,408 | not measured |
+| `-o:minimal` | 1.5 s | 4,696,064 | unoptimized |
+
+**`-use-separate-modules` is the only way near 5 s, and it is slow at run time:** no inlining
+across packages (`base` <-> `platform` <-> `main`). `release tests`, with the PDB, three runs:
+`mdperftest` 3.59-3.68 ms -> **4.60-4.67 ms (+27%)**, `langperftest` 3.0 ms -> **6.9 ms
+(2.3x)**. Plus 10% exe size. Not done: that is a cost the owner has not approved, and it goes
+against "speed everywhere". The LTO variants change the linker to lld (not audited for the
+manifest, the resource and `/STACK`) and still take 10-13 s.
+
+**What is reachable:** about 5.6-7.1 s, only by paying the runtime above. Otherwise the release
+stays at ~21.5 s with symbols. The debug build (6.2 s) is the inner loop, and it is also a little
+over the rule. The honest fix to the rule is to say it is about debug builds.
+
+### 5. Owed / open
+
+- **Where the symbols live.** `build\symbols\` is in an ignored, disposable folder of the checkout
+  that runs `release.ps1`. Deleting `build\` loses every archived PDB, and a release cut from a
+  worktree keeps them in the worktree. A durable place (a folder outside the repo, or a private
+  backup) is the owner's call.
+- **The release timing rule.** CLAUDE.md says ~5 s; the release has been over it since the tree
+  grew (§6eo measured 14.0 s at v0.127.0). Amend the rule to debug builds, or approve
+  `-use-separate-modules` with its runtime cost.
+- **Untested end to end:** `release.ps1`'s real (non-dry) path, because it builds, signs with the
+  real key and tags. The new step is `tools\archive-symbols.ps1`, tested alone: a matching pair is
+  kept (exit 0), a release exe with the debug build's PDB is refused (exit 1, nothing copied).
+- **Two PDBs can share a GUID.** The linker reuses an existing `build\newtpad.pdb` and adds 1 to
+  its age, so v0.139.0 and v0.140.0 may have the same GUID and different ages. Keep each tag's PDB
+  in its own folder (archive-symbols does) and never mix them.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
-  headless modes can print. `build.bat release` = `-o:speed -subsystem:windows`, the shipped exe.
+  headless modes can print. `build.bat release` = `-o:speed -subsystem:windows`, the shipped exe
+  (plus `-debug -define:NEWTPAD_DEBUG=false` since v0.139.0: a matching `build\newtpad.pdb`, §6fa).
   Append `run` to launch. Both embed `newtpad.res` (the per-monitor-v2 DPI manifest) and link
   `guarded.obj` (the SEH shim). **A bare `odin build` omits both.** If you edit `guarded_copy.c` or
   `newtpad.manifest`, delete the matching file in `build\` to force a rebuild.
