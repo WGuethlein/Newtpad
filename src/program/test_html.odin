@@ -1272,32 +1272,10 @@ when NEWTPAD_TESTS {
 		return ""
 	}
 
-	// Two preview limits the converter cannot write around (reported, not fixed
-	// here: fixing them changes how Markdown draws). "" when neither applies.
-	//  - Inside a list or quote, any fence-like line closes an open fence
-	//    (markdown_containers.odin `md_is_fence_line(rest)`), so a ```` fence
-	//    holding a ``` line draws wrong there. At the top level it does not.
-	//  - A line with two unescaped pipes (in a code span or a URL) is a block of
-	//    its own, so it splits the paragraph it is in (md_is_table_row in md_classify).
-	@(private = "file")
-	hf_known :: proc(o: ^base.Html_Out) -> string {
-		md := string(o.md[:])
-		for f in o.fences {
-			if f.start == 0 || md[f.start - 1] != '\n' || md[f.start] == '`' || md[f.start] == '~' {continue}
-			body := md[f.start:f.end]
-			if e := strings.index_byte(body, '\n'); e >= 0 {body = body[e + 1:]} else {continue}
-			for line in strings.split_lines_iterator(&body) {
-				t := strings.trim_left(line, " >")
-				if strings.has_prefix(t, "```") || strings.has_prefix(t, "~~~") {return "a fence-like line in a fence inside a container"}
-			}
-		}
-		rest := md
-		for line in strings.split_lines_iterator(&rest) {
-			t := strings.trim_left(line, " >")
-			if len(t) > 0 && t[0] != '|' && md_is_table_row(t) {return "a line with two unescaped pipes"}
-		}
-		return ""
-	}
+	// There is no mask of known preview differences any more (HANDOFF §6fb): the
+	// two it held -- a fence-like line closing a fence inside a container, and a
+	// pipe line splitting a paragraph -- were preview bugs, fixed and pinned by
+	// mdconttest. A difference here is a converter or preview bug to fix.
 
 	// Every fence the converter listed is where the preview opens one, and the
 	// preview opens no other.
@@ -1343,7 +1321,7 @@ when NEWTPAD_TESTS {
 		defer {os.remove(img_dir);delete(img_dir)}
 		md_img_test_root = strings.concatenate({img_dir, "\\"})
 		defer {delete(md_img_test_root);md_img_test_root = ""}
-		shown, oracle_bad, struct_bad, slow, known := 0, 0, 0, 0, 0
+		shown, oracle_bad, struct_bad, slow := 0, 0, 0, 0
 		// NEWTPAD_HF_SHOW=N prints the first N failing documents (default 6).
 		show := 6
 		if v, ok := strconv.parse_int(os.get_env("NEWTPAD_HF_SHOW", context.temp_allocator)); ok {show = v}
@@ -1371,14 +1349,7 @@ when NEWTPAD_TESTS {
 				d = md_dump_for_test(&h.gfx, &h.text, md_pdoc(tab), 16, 40, 960, 40, 1e9)
 				msg = hf_fences(o, &d)
 				if msg == "" {msg = hf_compare(hf_from_dump(&d, string(o.md[:]))[:], hf_from_intent(o)[:])}
-				if msg != "" {
-					if hf_known(o) != "" {
-						known += 1
-						msg = ""
-					} else {
-						oracle_bad += 1
-					}
-				}
+				if msg != "" {oracle_bad += 1}
 			} else {
 				struct_bad += 1
 			}
@@ -1395,7 +1366,7 @@ when NEWTPAD_TESTS {
 		ht_settle(&h.gfx)
 		total := time.duration_seconds(time.tick_since(t_all))
 		ht_chk(&bad, struct_bad == 0, fmt.tprintf("UTF-8, no CR, the line rules, the map and nwt:N hold in every document (%d failed)", struct_bad))
-		ht_chk(&bad, oracle_bad == 0, fmt.tprintf("the preview opens the listed fences and shows every document's blocks with the intended kind, text and styles (%d differ; %d more differ only at a known preview limit)", oracle_bad, known))
+		ht_chk(&bad, oracle_bad == 0, fmt.tprintf("the preview opens the listed fences and shows every document's blocks with the intended kind, text and styles (%d differ)", oracle_bad))
 		ht_chk(&bad, slow == 0, fmt.tprintf("each document converts within %d ms (worst %.1f ms; %d documents in %.1f s)", HF_DOC_MS, worst_ms, ndocs, total))
 
 		fmt.println("-- the hostile corpus: in budget, inside the caps --")

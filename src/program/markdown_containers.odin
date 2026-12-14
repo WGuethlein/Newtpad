@@ -295,6 +295,10 @@ Md_Line_Sig :: struct {
 	marker: bool, // it opens a list item
 	chead:  bool, // it is a callout header `> [!type]`
 	plain:  bool, // no quote marker, no list marker, paragraph text: a plain prose line
+	// The text is a table row to md_classify (two unescaped pipes), so `para` is
+	// false here; md_line_sig_at makes it paragraph text when no delimiter row
+	// makes its pipe run a table (GFM, HANDOFF §6fb).
+	pipe:   bool,
 	qdepth: int,
 }
 
@@ -333,7 +337,21 @@ md_line_sig :: proc(line: string) -> (s: Md_Line_Sig) {
 	}
 	s.para = len(strings.trim_space(rest)) > 0 && md_is_run_line(rest)
 	s.plain = s.qdepth == 0 && !s.marker && s.para
+	s.pipe = !s.para && md_is_pipe_text(rest)
 	return
+}
+
+// Could this text be a paragraph line that md_classify calls a table row? A line
+// with two unescaped pipes and nothing else making it a block. Whether it IS text
+// depends on the lines around it (a delimiter row); md_line_sig_at decides that
+// for the joins. The container step below cannot see the lines around it; it lets
+// such a line continue a container's paragraph lazily (GFM), and the one case it
+// gets wrong is a real table's header directly under a quote's or an item's
+// paragraph with no blank line between (HANDOFF §6fb).
+md_is_pipe_text :: proc(rest: string) -> bool {
+	// (A setext underline holds no pipe, so md_is_run_line's other half never applies.)
+	if len(strings.trim_space(rest)) == 0 {return false}
+	return md_classify(rest, strings.trim_left(rest, " \t"), {}).kind == .Table
 }
 
 // Does line `b` continue the paragraph that line `a` (directly above it) ends
@@ -477,7 +495,7 @@ md_ctx_step_raw :: proc(prev: Md_Ctx, line: string, in_fence: bool) -> (path: Md
 		opened += 1
 	}
 	rest := line[i:]
-	if opened == 0 && matched < int(pv.path.n) && prev.para && md_is_run_line(rest) {
+	if opened == 0 && matched < int(pv.path.n) && prev.para && (md_is_run_line(rest) || md_is_pipe_text(rest)) {
 		// LAZY CONTINUATION: the paragraph above stays open, and so does every
 		// container it is in.
 		path = keep(pv.path, int(pv.path.n))
@@ -488,6 +506,10 @@ md_ctx_step_raw :: proc(prev: Md_Ctx, line: string, in_fence: bool) -> (path: Md
 	}
 	next.path = keep(path, int(path.n))
 	inner := path.e[path.n - 1].kind if path.n > 0 else .None
+	// A pipe line does NOT leave `para` set for the line after it: this step cannot
+	// tell a pipe line of prose from a table row (a table inside a quote ends at an
+	// unmarked line, it is not continued lazily). The joins see the difference
+	// (md_line_sig_at) and draw `> a|b|c` / `lazy` as one quote paragraph anyway.
 	next.para = inner != .Callout && md_is_run_line(rest) || (opened > 0 && md_cont_is_item(inner) && len(strings.trim_space(rest)) > 0 && md_is_run_line(rest))
 	off = i
 	return
@@ -709,7 +731,10 @@ md_cont_apply :: proc(doc: ^Document, e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_F
 	}
 	rest := e.src[off:]
 	if in_fence {
-		if md_is_fence_line(rest) {e.cls.kind = .Fence_Close}
+		// The closer is the opener's character, at least as long (CommonMark 4.5),
+		// asked of the one producer the seed walk and the fold skip use, so the
+		// drawn close and the fence state after it cannot disagree (HANDOFF §6fb).
+		if md_cont_fence_next(fence, e.src, off).n == 0 {e.cls.kind = .Fence_Close}
 		e.cont_off = off
 		return
 	}

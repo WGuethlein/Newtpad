@@ -790,13 +790,68 @@ md_is_table_row :: proc(line: string) -> bool {
 md_table_has_delim :: proc(doc: ^Document, p: int) -> bool {
 	start, end, oversize, ok := md_table_bounds(doc, p)
 	if !ok {return false}
+	return md_table_head_ok(doc, start, end, oversize)
+}
+
+// The second half of md_table_has_delim, for a pipe run whose bounds are known.
+// A quote's `>` markers are not cells (md_cont_strip): `> | a |` over `> | --- |`
+// is a table inside a quote, which the preview draws as text but which is still
+// a table and not a paragraph's line (md_line_sig_at). Every line that reaches
+// the layout's demotion is unquoted (md_classify reads `>` first), so for it the
+// strip is the identity.
+@(private = "file")
+md_table_head_ok :: proc(doc: ^Document, start, end: int, oversize: bool) -> bool {
 	if oversize {return true}
 	buf: [RENDER_LINE_CAP]u8
 	head, hend, _ := md_line_at(doc, start, buf[:])
-	hcells := len(md_split_cells(head, context.temp_allocator, doc.html_out != nil))
+	hcells := len(md_split_cells(md_cont_strip(head), context.temp_allocator, doc.html_out != nil))
 	if hend >= end || hend + 1 > doc.pt.length {return false}
 	sep, _, _ := md_line_at(doc, hend + 1, buf[:]) // the header is counted; reuse
+	sep = md_cont_strip(sep)
 	return md_row_is_sep(sep) && len(md_split_cells(sep, context.temp_allocator, doc.html_out != nil)) == hcells
+}
+
+// One pipe run's answer, kept across ONE md_para_bounds call so a run of piped
+// prose costs one md_table_bounds scan, not one per line.
+@(private = "file")
+Md_Pipe_Memo :: struct {
+	valid:  bool,
+	lo, hi: int, // the run's bounds (md_table_bounds), inclusive
+	table:  bool,
+}
+
+// Is the pipe line starting at `p` a row of a real table (its run has a delimiter
+// row under its header, md_table_head_ok)? Asked only of a line md_classify calls
+// a table row.
+@(private = "file")
+md_pipe_is_table :: proc(doc: ^Document, p: int, memo: ^Md_Pipe_Memo) -> bool {
+	if memo.valid && p >= memo.lo && p <= memo.hi {return memo.table}
+	start, end, oversize, ok := md_table_bounds(doc, p)
+	if !ok {
+		// Not a pipe line to the raw scan (a quote line whose pipes are all
+		// escaped there): a table needs a run, so this is text.
+		memo^ = {valid = true, lo = p, hi = p}
+		return false
+	}
+	memo^ = {valid = true, lo = start, hi = end, table = md_table_head_ok(doc, start, end, oversize)}
+	return memo.table
+}
+
+// md_line_sig with GFM's table rule (HANDOFF §6fb): a line whose text md_classify
+// calls a table row (two unescaped pipes) is paragraph text unless its pipe run is
+// a table. Before this, `two `a|b|c` three` was a block of its own and split the
+// paragraph around it -- found by htmlfuzztest, whose shadow writes code spans
+// and URLs with pipes in them. md_line_sig stays pure (one line in); this is
+// the one place the neighboring lines are asked, and md_para_bounds is its only
+// caller, so every entry into a run asks the same question of the same lines.
+@(private = "file")
+md_line_sig_at :: proc(doc: ^Document, p: int, line: string, memo: ^Md_Pipe_Memo) -> Md_Line_Sig {
+	s := md_line_sig(line)
+	if s.pipe && !md_pipe_is_table(doc, p, memo) {
+		s.para = true
+		s.plain = s.qdepth == 0 && !s.marker
+	}
+	return s
 }
 
 // Split a row into cells, preserving empty ones. Strips at most one leading and
@@ -1246,7 +1301,8 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 	// containing a line is the same run from every entry, which is the property
 	// "THREE ENTRIES, ONE ANSWER" above is about. `head` is the signature of the
 	// line at `start`, `tail` of the line at `end`.
-	entry := md_line_sig(line)
+	pipes: Md_Pipe_Memo
+	entry := md_line_sig_at(doc, p, line, &pipes)
 	head, tail := entry, entry
 
 	if under := md_setext_level(line); under > 0 {
@@ -1265,12 +1321,15 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 		ps, exact := base.pt_line_start_cap(&doc.pt, entry_line_start - 1, RENDER_LINE_CAP)
 		if !exact {return 0, 0, 0, false, false}
 		pl, _, pl_capped := md_line_at(doc, ps, buf[:])
-		if !md_is_run_line(pl) {return 0, 0, 0, false, false}
+		head = md_line_sig_at(doc, ps, pl, &pipes)
+		// md_is_run_line, or a pipe line that is prose (md_line_sig_at): the prose
+		// entry's promotion reads only the line after its run, so it would underline
+		// such a run, and this entry must agree.
+		if !md_is_run_line(pl) && !(head.pipe && head.plain) {return 0, 0, 0, false, false}
 		if pl_capped {trunc_back = true}
 		setext = under
 		back_lines = 1
 		start, q = ps, ps
-		head = md_line_sig(pl)
 		scan_fwd = false
 	} else if !entry.para {
 		// Not paragraph text at all (a heading, a rule, a fence, a table row, a blank,
@@ -1283,7 +1342,7 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 		ps, exact := base.pt_line_start_cap(&doc.pt, q - 1, RENDER_LINE_CAP)
 		if !exact {trunc_back = true;break}
 		pl, _, pl_capped := md_line_at(doc, ps, buf[:])
-		ps_sig := md_line_sig(pl)
+		ps_sig := md_line_sig_at(doc, ps, pl, &pipes)
 		if !md_cont_joins(ps_sig, head) {break}
 		if pl_capped {trunc_back = true}
 		back_lines += 1
@@ -1298,7 +1357,7 @@ md_para_bounds :: proc(doc: ^Document, p: int) -> (start, end: int, setext: int,
 		ns := r + 1
 		if ns > doc.pt.length {break}
 		nl, ne, ne_capped := md_line_at(doc, ns, buf[:])
-		ns_sig := md_line_sig(nl)
+		ns_sig := md_line_sig_at(doc, ns, nl, &pipes)
 		if !md_cont_joins(tail, ns_sig) {break}
 		if ne_capped {trunc_fwd = true}
 		fwd_lines += 1
