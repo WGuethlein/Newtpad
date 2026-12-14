@@ -6,7 +6,7 @@ This is a quick search, not legal advice and not a clearance search. A trademark
 
 | Check | Result | Source |
 |---|---|---|
-| USPTO, word mark "newtpad" | No filing found (live or dead) | tmsearch.uspto.gov, query `newtpad`, 2026-12-13 |
+| USPTO, word mark "newtpad" | No filing found (live or dead). Checked again through the page's search box: the first check used a URL query, which later proved to return "No results" for every word (even "sublime", which has 392). The box search agrees: no NEWTPAD filing. | tmsearch.uspto.gov, 2026-12-13 |
 | USPTO, "newt pad" | No filing found | tmsearch.uspto.gov, query `"newt pad"`, 2026-12-13 |
 | Earlier product with the same name | **NewtPad**, a paid ($20) Windows text editor by Sean O'Connor (also author of the games Slay, Conquest, The General). Spell check, FTP, syntax highlighting, HTML tools. Windows 95 to Vista. Last version 3.1, 2008-12-23. Giveaway of the Day listing 2008-09-16. | https://www.giveawayoftheday.com/newtpad/ , https://newtpad.en.uptodown.com/windows |
 | newtpad.com | The name does not resolve today (the old NewtPad home page) | browser, 2026-12-13 |
