@@ -101,6 +101,7 @@ Update_Check :: struct {
 	expected: [3]int,
 	applied:  bool,
 	replaced: plat.Replace_Result, // .Apply: exe_replace's final state
+	lic:      Update_License, // .Apply: the license window, copied when the job starts
 	warn:     string, // .Install: literal; a part that was skipped (the PATH)
 	// Main thread only: what About shows, and the version it is about.
 	stage:    Update_Stage,
@@ -322,7 +323,7 @@ update_worker :: proc(data: rawptr) {
 
 	if u.job == .Apply {
 		// The trust path, whole, in update_apply.odin.
-		u.applied, u.reason, u.replaced = update_apply_run(u.target, u.expected, &u.cancel)
+		u.applied, u.reason, u.replaced = update_apply_run(u.target, u.expected, &u.cancel, u.lic)
 		return
 	}
 	if u.job == .Install {
@@ -405,9 +406,12 @@ update_spawn :: proc(app: ^App, job: Update_Job, quiet: bool) -> bool {
 	u.warn = ""
 	intrinsics.atomic_store(&u.done, false)
 	intrinsics.atomic_store(&u.cancel, false)
+	u.lic = {}
 	if job == .Apply {
 		u.target = update_target(context.allocator)
 		u.expected = u.avail
+		// A copy: the main thread may enter or remove a key while this runs.
+		u.lic = license_update_window(app)
 	}
 	u.th = thread.create_and_start_with_data(u, update_worker)
 	if u.th == nil {
@@ -561,6 +565,12 @@ update_poll_apply :: proc(app: ^App) {
 	}
 	// One plain line, and the exe that runs is the one that ran before.
 	u.stage = .Available
+	if u.reason == UPDATE_LICENSE_REFUSED {
+		// The release is signed after the key's window: the date, and Renew.
+		base.log_warn("update: v%d.%d.%d not installed: past the license's window", v[0], v[1], v[2])
+		license_update_refused_notice(app, u.lic.until)
+		return
+	}
 	why := u.reason if u.reason != "" else "the update did not complete"
 	base.log_warn("update: v%d.%d.%d not installed: %s", v[0], v[1], v[2], why)
 	notice_error(app, fmt.tprintf("Could not update: %s. Newtpad %s still works.", why, NEWTPAD_VERSION), .Update_Failed)

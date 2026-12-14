@@ -263,20 +263,20 @@ when NEWTPAD_TESTS {
 			ua_reset()
 			c.setup(next, later, neu)
 			cancel := false
-			ok, why, _ := update_apply_run(target, c.expected, &cancel)
+			ok, why, _ := update_apply_run(target, c.expected, &cancel, {})
 			ua_chk(bad, !ok && strings.contains(why, c.want), fmt.tprintf("%s: refused (%q)", c.why, why))
 			ua_chk(bad, ua_file_is(target, old) && ua_only_target(dir), fmt.tprintf("%s: the installed exe is untouched and alone", c.why))
 		}
 		// Not newer: refused before any download.
 		ua_reset()
 		cancel := false
-		ok, why, _ := update_apply_run(target, running, &cancel)
+		ok, why, _ := update_apply_run(target, running, &cancel, {})
 		ua_chk(bad, !ok && ua_asked() == 0 && ua_file_is(target, old), fmt.tprintf("the running version itself: refused with no download (%q)", why))
 		// No key compiled in: the product's own state until the owner makes one.
 		g_update_test_key_on = false
 		ua_reset()
 		ua_publish(next, ua_sign(UA_SEED, next, neu), neu)
-		ok, why, _ = update_apply_run(target, next, &cancel)
+		ok, why, _ = update_apply_run(target, next, &cancel, {})
 		_, has_real := base.release_pubkey_parse(RELEASE_PUBKEY_TEXT)
 		if !has_real {
 			ua_chk(bad, !ok && why == base.release_verdict_text(.No_Key), fmt.tprintf("release_pubkey.txt says none: every update refused (%q)", why))
@@ -501,8 +501,72 @@ when NEWTPAD_TESTS {
 		ua_refusals(&bad, dir, running, next)
 		ua_replace_failures(&bad, dir)
 		ua_rollback_failures(&bad, dir)
+		ua_license_window(&bad, dir, next)
 		ua_running_exe(&bad, dir)
 		ua_reset()
 		return bad
+	}
+
+	// The license's update window (license spec §6): the SIGNED date of the
+	// release (ua_sign signs 2026-12-13) against the key's updates-until.
+	@(private = "file")
+	ua_license_window :: proc(bad: ^int, dir: string, next: [3]int) {
+		fmt.println("-- the license window: the signed release date, never the clock --")
+		target := fmt.tprintf("%s\\newtpad.exe", dir)
+		old := ua_exe_bytes(1)
+		neu := ua_exe_bytes(2, 5000)
+		defer delete(old)
+		defer delete(neu)
+		cancel := false
+		// A key whose window ended the day before the release was signed.
+		plat.file_write_atomic(target, old)
+		ua_reset()
+		ua_publish(next, ua_sign(UA_SEED, next, neu), neu)
+		ok, why, _ := update_apply_run(target, next, &cancel, {have = true, until = {2026, 12, 12}})
+		ua_chk(bad, !ok && why == UPDATE_LICENSE_REFUSED, fmt.tprintf("a key's window ends 2026-12-12, the release is signed 2026-12-13: refused (%q)", why))
+		ua_chk(bad, ua_file_is(target, old) && ua_only_target(dir), "and the installed exe is untouched and alone")
+		// The window's last day is the release's date: allowed.
+		ua_reset()
+		ua_publish(next, ua_sign(UA_SEED, next, neu), neu)
+		ok, why, _ = update_apply_run(target, next, &cancel, {have = true, until = {2026, 12, 13}})
+		ua_chk(bad, ok && ua_file_is(target, neu), fmt.tprintf("a key's window ends 2026-12-13, the day the release is signed: installed (%q)", why))
+		plat.exe_cleanup_beside(target)
+		// Evaluation: allowed.
+		plat.file_write_atomic(target, old)
+		ua_reset()
+		ua_publish(next, ua_sign(UA_SEED, next, neu), neu)
+		ok, why, _ = update_apply_run(target, next, &cancel, {})
+		ua_chk(bad, ok && ua_file_is(target, neu), fmt.tprintf("no key (evaluation): installed (%q)", why))
+		plat.exe_cleanup_beside(target)
+
+		// Through the App: the worker refuses, the note names the date and offers Renew.
+		plat.file_write_atomic(target, old)
+		ua_reset()
+		ua_publish(next, ua_sign(UA_SEED, next, neu), neu)
+		g_update_api_fake = true
+		// Heap, not temp: the worker reads it while this thread allocates.
+		// (fmt reads "{" as an argument index: the braces are joined on.)
+		body := strings.concatenate({"{", fmt.tprintf(`"tag_name":"v%d.%d.%d"`, next[0], next[1], next[2]), "}"})
+		defer delete(body)
+		g_update_api_body = body
+		g_update_test_target = target
+		defer g_update_test_target = ""
+		app: App
+		menu_init(&app.menu)
+		app_new_scratch(&app)
+		app.settings = settings_default()
+		app.license.have = true
+		app.license.lic.until = {2026, 12, 12}
+		update_start(&app, true)
+		ua_chk(bad, ua_wait_worker(&app) && app.update.stage == .Available, fmt.tprintf("the check finds the release (stage %v, %q)", app.update.stage, app.update.reason))
+		update_apply_start(&app)
+		// The key is removed while the download runs: the worker kept its copy.
+		app.license.have = false
+		ua_chk(bad, ua_wait_worker(&app), "the download finished")
+		ua_chk(bad, app.notice_kind == .Error && app.notice_id == .Update_Failed && strings.contains(app.notice, "updates released after 2026-12-12 need a license renewal") && strings.contains(app.notice, "still works"), fmt.tprintf("the note says the date and that this version still works: %q", app.notice))
+		ua_chk(bad, app.notice_n_acts == 1 && app.notice_acts[0].cmd == .License_Buy && app.notice_acts[0].label == "Renew license", "its action is Renew license (opens the buy page on a click)")
+		ua_chk(bad, ua_file_is(target, old) && ua_only_target(dir), "nothing was installed")
+		app_destroy(&app)
+		g_update_api_fake = false
 	}
 }
