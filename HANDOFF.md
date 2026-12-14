@@ -16392,29 +16392,32 @@ the issue or renewal date, compared with the release's SIGNED date; revocation c
 | The store, the reminder, Enter / Remove / Buy, About's line | `src/program/license.odin` |
 | The update window on the worker (a copy, taken at spawn) | `update_license_allows` in `src/program/update_apply.odin`; `Update_Check.lic` in `update.odin` |
 | The local calendar day | `src/platform/file.odin` `local_date` |
-| The signing tool | `tools/sign/license.odin` -> `newtpad-sign license-keygen [--rotate] / license / license-verify` |
+| The signing tool | `tools/sign/license.odin` -> `newtpad-sign license-keygen [--rotate] [--allow-temp] / license / license-verify / revoked-lint` |
 | The tests | `src/base/license_test.odin`, `licensetest` (`src/program/test_license.odin`), `updateapplytest`, `tools\sign\test.ps1` |
 
 Files in the session root: `license.txt` (the canonical block, written only after the check
 passes) and `license-state.txt` (`first_run`, `last_reminder`, local calendar days).
 
-UI: the reminder is an Info notice "Newtpad is free to evaluate. A license is $30." [Buy license]
-[Enter key]. Settings > About has a "License" row: "Not licensed. A license is $30, with 3
+UI: the reminder is an Info notice "A Newtpad license is $30." [Buy license] [Enter key], one
+line at the default width. Settings > About has a "License" row: "Not licensed. A license is $30, with 3
 years of updates. Copy your key, then click Paste license key." with [Buy license] [Paste license key], or
 "Licensed to <name>. Updates until <date>." with [Remove license key]. The old software license
 row is now labeled "License terms". Palette: Enter License Key (pastes from the clipboard),
 Remove License Key, Buy a License. A refused update: "Could not update: updates released after
 <date> need a license renewal. Newtpad <version> still works." [Renew license]. The buy page is
-`LICENSE_BUY_URL :: "https://newtpad.app/buy"`, marked TODO for the owner, and opens only on a
-click.
+`LICENSE_BUY_URL :: "https://newtpad.com/buy"` (the owner's domain) and opens only on a click.
+**No keys, no sales:** while `license_pubkey.txt` says `none`, none of this shows: no reminder,
+no License row, no price, no palette Buy or Enter, no Renew button (`license_selling`).
+Releases keep shipping with `none` until the owner makes the license key.
 
 ### Choices made here (each in the spec)
 
 - **Evaluation gets every update.** Research §4.4: "An evaluator should always run the newest
   build." No key, a refused key and a revoked key are all evaluation.
 - **The clock.** The 14 days and the once-a-day rule use the local calendar, so they cannot use
-  the signed date. A `first_run` in the future is reset to today (the clock set back can only
-  delay the reminder by 14 days, never force it). `last_reminder != today`, not `<`, so a date in
+  the signed date. A `first_run` in the future is kept and never rewritten: it already means
+  "not due", and rewriting it gave a fresh 14 quiet days each time the clock went back
+  (red-team finding 7). `last_reminder != today`, not `<`, so a date in
   the future shows the reminder once and does not silence it for months. The day is also kept in
   memory, so an unwritable state file still gives once a day, never every save. Before it shows,
   the process reads both files again (torn-off windows are processes).
@@ -16427,13 +16430,13 @@ click.
 
 ### Checks
 
-- `odin test src\base` 358/358, `src\ui` 78/78; `tools\sign\test.ps1` all ok.
+- `odin test src\base` 359/359 (after the red-team fixes), `src\ui` 78/78; `tools\sign\test.ps1` all ok.
 - `licensetest`, `updateapplytest`, `updatetest`, `installtest`, `settingstest`, `menutest`,
   `modeguardtest`: all ok. `tools\sweep.ps1` (plain): 205 modes, red 1, which was
   `filetypeseamtest` flagging a `has_suffix` on a path in the new `test_license.odin`; fixed
   (a1a073e), then green alone. `python tools\drive\seamtest.py`: all ok.
-- Release exe: 2,834,432 bytes against 2,801,664 for main at 94e7250, built the same way:
-  +32,768 bytes.
+- Release exe: 2,841,600 bytes after the red-team fixes (2,834,432 before them) against 2,801,664
+  for main at 94e7250, built the same way: +39,936 bytes.
 - Picture: `docs/ui-redesign/progress/license/board-1.png` (hidden driven instances, light top,
   dark bottom): the reminder after a save, About not licensed, About licensed (a key signed by
   the test seed, which only a test build trusts), the update-refused note. The folder says
@@ -16452,12 +16455,50 @@ Sabotage (each put back after; the FAIL line it gave):
 | No re-read of the two files before the reminder | `FAIL another window showed it today (license-state.txt): not again`, `FAIL a key entered in another window: no reminder, and this window is licensed`, `FAIL licensed: none, months later` |
 | The worker gets no license window (no copy at spawn) | `FAIL the note says the date and that this version still works: "Newtpad 0.139.0 is installed. Restart to use it."`, `FAIL nothing was installed` |
 | The reminder also at a failed save | `FAIL the next save that works: the reminder` |
-| A future first_run kept | `FAIL a first run in the future: today (delayed, never forced)` |
 | The day kept only when the file write works | `FAIL a failed save: no reminder, shown or waiting`, `FAIL and not at the next saves (the in-memory guard)` |
+
+### Red-team REVISE (the same day), fixed on the branch
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | A build with `none` keys still nagged and sold, though no key could ever be accepted. | `license_selling()`: with no trusted key there is no reminder, no About License row, no price, no palette Buy or Enter, no Renew button, and `license_buy` does nothing. release.ps1 is unchanged: releases keep shipping with `none`. |
+| 2 | The buy URL was a placeholder. | `https://newtpad.com/buy`; the TODO is gone. |
+| 3 | Mail wrapping: the 136-column signature line, and U+00A0 in a name. | The block writes `ed25519` alone, then two lines of 64 hex; the name is at most 70 bytes, so no line passes 76. The parser takes `ed25519` alone, the one-line form, and both after a 76-column word wrap. U+00A0 folds to a space in the signer and the parser alike (one canonical message per name). |
+| 4 | The reminder replaced a notice from the same save. | It shows only when no notice is on screen or waiting; then the day is not used up. |
+| 5 | Fetch the `.sig` before the exe. | Skipped for now (coordinator); owed below. |
+| 6 | An older key replaced a newer one. | `license_enter` keeps the current key when the new `updates-until` is earlier, in one line. |
+| 7 | A future `first_run` was rewritten to today at every start. | Kept, never rewritten. |
+| 8 | A typo in `license_revoked.txt` silently revoked nothing. | `newtpad-sign revoked-lint <file>`; `tools\sign\test.ps1` runs it on the repo's list. |
+| 9 | Huge files; a name with bidi or zero-width characters. | The size is checked before either file is read; the name is shown without those characters (display only). |
+| test.ps1 | The key variables leaked out of the test; keys could be made in `%TEMP%`. | `try`/`finally` restores both variables; `keygen` and `license-keygen` refuse a `%TEMP%` key path without `--allow-temp`. |
+
+Sabotage of the fixes (each put back after):
+
+| Bug put back | FAIL line |
+|---|---|
+| `ed25519` alone refused | `license_parse_tolerance: ed25519 alone, 128 hex on the next line: Not_License`, `the block word-wrapped at 76: Not_License` (and every other block test) |
+| U+00A0 not folded | `license_round_trip: a no-break space in the signer's name gives the same block`, `a no-break space a mail client put in the name: Bad_Signature` |
+| Bidi not stripped from the display name | `bidi and zero-width: signed as is, shown without: Ok "Jane\u202eelpmaxE\u200b"` |
+| The block on one line again | `the block's format: ed25519 on its own line`, `no line of a block passes 76 columns: 136` |
+| revoked-lint takes any `order ` line | `license_revoked_list_lint: "order txn_1 # refund\n": want line 1, got 0` (and 3 more) |
+| A future first_run reset (base) | `license_reminder_rule: a first run in the future is kept (not due), never rewritten` |
+| A future first_run rewritten at start | `FAIL a first run in the future: kept as it is, not rewritten`, `FAIL and not due before it`, `FAIL 13 days after it: quiet` |
+| `license_selling` always true | `FAIL 30 days after the first run, a save: no reminder`, `FAIL About: no License row, no Buy`, `FAIL the palette offers no Buy a License, no Enter License Key`, `FAIL Buy by a keys.txt chord: nothing`, `FAIL the refused-update note has no Renew button` |
+| Only the palette and About guards removed | `FAIL About: no License row, no Buy`, `FAIL About: no price, no Not licensed`, `FAIL the palette offers no Buy a License, no Enter License Key` |
+| No busy check | `FAIL saving keys.txt with a bad line: its notice stays ("A Newtpad license is $30.")`, `FAIL the day is not used up` |
+| The day used up before the busy check | `FAIL the day is not used up (license-state.txt has no last_reminder)`, `FAIL the next save, with nothing to say: the reminder` |
+| An older key replaces the newer one | `FAIL a key with an earlier updates-until: the current key kept, one line: "License accepted. ... Updates until 2029-12-14."` |
+| keygen's temp guard off | `FAIL keygen with the key path in %TEMP%: refused, nothing written`, `FAIL license-keygen with the key path in %TEMP%: refused, nothing written` |
+| revoked-lint never refuses | `FAIL revoked-lint refuses 'orders txn_02' (line 2)` (and 4 more) |
+| test.ps1's `finally` restore removed | test.ps1 cannot see its caller's variables; a run from a shell with both set left them pointing at `...\newtpad-signtest-<pid>\lic2.key`, and with the restore both came back. |
+
+Not sabotage-testable: the size check before reading `license.txt` (a file over 64 KB is
+evaluation either way, because the parser refuses it; the check only stops the read).
 
 ### Owed
 
-- The "available" notice could fetch the `.sig` first and say "needs a renewal".
+- The "available" notice could fetch the `.sig` first and say "needs a renewal" (red-team
+  finding 5, skipped for now).
 - A licensed user who copies a newer build by hand runs it with no reminder (the build date is
   not compared at start).
 - A licensed user past the window can remove the key and update as an evaluator; the reminder
