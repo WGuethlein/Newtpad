@@ -2825,7 +2825,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 			break
 		}
 	}
-	if tz.inp.cancelled {return false}
+	if tz.inp.canceled {return false}
 	cut := false
 	if out.truncated == .None {
 		switch {

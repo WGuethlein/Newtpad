@@ -4207,14 +4207,14 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// "empty, and we know it" instead of meaning "short row".
 			if col.c >= len(row.fields) {continue}
 			field := row.fields[col.c]
-			colour := fg
+			color := fg
 			// Measured after any truncation, never before: the alignment nudge
 			// below is computed from what is actually DRAWN. Truncating first is
 			// also what keeps the cut LEFT-anchored in a right-aligned column --
 			// see table_cell_align_dx.
 			cells := 0
 			if len(field) == 0 {
-				field, colour = TABLE_EMPTY_CELL, dim
+				field, color = TABLE_EMPTY_CELL, dim
 				cells = plat.text_cells(text, transmute([]u8)field, 0, .Doc)
 			} else {
 				fb := transmute([]u8)field
@@ -4229,7 +4229,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				}
 			}
 			tx := table_cell_text_x(col) + table_cell_align_dx(col, cells, char_w)
-			plat.text_draw(gfx, text, field, tx, table_row_baseline_y(px, r), px, colour, .Doc)
+			plat.text_draw(gfx, text, field, tx, table_row_baseline_y(px, r), px, color, .Doc)
 		}
 	}
 
@@ -4379,9 +4379,9 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// collision at six digits and up; a truncated number would be a lie at
 			// every zoom level.
 			gx := max(f32(0), table_gutter_w() - TABLE_CELL_PAD_X - w)
-			colour := num_fg
-			if doc.table_editing && doc.table_edit_row == r {colour = cur_fg}
-			plat.text_draw(gfx, text, label, gx, table_row_baseline_y(px, r), px, colour, .Doc)
+			color := num_fg
+			if doc.table_editing && doc.table_edit_row == r {color = cur_fg}
+			plat.text_draw(gfx, text, label, gx, table_row_baseline_y(px, r), px, color, .Doc)
 		}
 	}
 
@@ -4475,13 +4475,13 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			for col in cols {
 				m, has := table_sort_mark(doc, col, char_w, px, right, hover_col)
 				if !has {continue}
-				colour := on_hover(col.c == hover_col, g_theme[.Accent])
+				color := on_hover(col.c == hover_col, g_theme[.Accent])
 				if m.ghost {
 					// Straight alpha over whatever is behind it (quads.odin binds a
 					// SRC_ALPHA blend), so the ghost is the accent at reduced weight
 					// rather than a second color role that would have to be added to
 					// every theme and kept in step with Accent by hand.
-					colour[3] *= TABLE_ARROW_GHOST_A
+					color[3] *= TABLE_ARROW_GHOST_A
 				}
 				// Quads, not a glyph. The document face is the user's monospace font
 				// and nothing guarantees it has U+25B2/U+25BC -- a missing glyph is a
@@ -4489,7 +4489,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				// sorted column indistinguishable from the others, which is the one
 				// thing this mark exists to prevent. Four stacked bars are a triangle
 				// at any font, any DPI and any theme.
-				table_sort_arrow(gfx, qp, m.arrow, m.up, colour)
+				table_sort_arrow(gfx, qp, m.arrow, m.up, color)
 				if m.rank == 0 {continue}
 				// The DIGIT is a glyph where the arrow is quads, and the difference is
 				// the guarantee rather than a preference: '1' and '2' are ASCII, which
@@ -4507,7 +4507,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				// so this draw computes no coordinate of its own either. The digit
 				// is part of the mark rather than a second annotation, and it sits
 				// on the line every other character in this band sits on.
-				plat.text_draw(gfx, text, string(d[:]), m.digit_x, m.digit_y, px, colour, .Doc)
+				plat.text_draw(gfx, text, string(d[:]), m.digit_x, m.digit_y, px, color, .Doc)
 			}
 		}
 		// The menu chevron, on the hovered column only (table_header_layout decides

@@ -284,7 +284,7 @@ test_lex_c_string_with_escape :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_lex_c_unterminated_string_colours_to_eol :: proc(t: ^testing.T) {
+test_lex_c_unterminated_string_colors_to_eol :: proc(t: ^testing.T) {
 	line := `x = "abc`
 	kw := LC_TEST_KW_C
 	out: [8]Token
@@ -563,7 +563,7 @@ test_lex_c_keyword_and_type :: proc(t: ^testing.T) {
 // a type-introducing keyword ("struct") colors Type, even though it is not
 // in any hardcoded type list.
 @(test)
-test_lex_c_type_intro_colours_next_identifier :: proc(t: ^testing.T) {
+test_lex_c_type_intro_colors_next_identifier :: proc(t: ^testing.T) {
 	line := `struct Widget w;`
 	kw := LC_TEST_KW_C
 	out: [8]Token

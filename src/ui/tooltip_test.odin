@@ -15,7 +15,7 @@ overlaps :: proc(a, b: Rect) -> bool {
 }
 
 @(test)
-tooltip_below_and_centred :: proc(t: ^testing.T) {
+tooltip_below_and_centered :: proc(t: ^testing.T) {
 	win := Rect{0, 0, 1280, 720}
 	a := Rect{600, 6, 32, 28}
 	T := tooltip_layout({win, a, 100}, TM)

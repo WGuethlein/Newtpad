@@ -1944,7 +1944,7 @@ Md_Run :: struct {
 Md_Column :: enum u8 {
 	Full, // no readable-width cap: the column IS the pane
 	Left,
-	Centre,
+	Center,
 	Right,
 }
 
@@ -5555,7 +5555,7 @@ md_content_span :: proc(m: ^Md_Metrics, x0, x1: f32) -> (cx, pane: f32) {
 	off := f32(0)
 	switch m.column {
 	case .Full, .Left:
-	case .Centre:
+	case .Center:
 		off = slack * 0.5
 	case .Right:
 		off = slack

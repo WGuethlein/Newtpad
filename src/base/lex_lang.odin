@@ -454,7 +454,7 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 
 		// 1. Line comment.
 		if k & LANG_K_COMMENT != 0 && (!d.lc_at_start || (i == lead && !carried)) && lx_comment_at(x, i) {
-			lx_colour(x, gap, i)
+			lx_color(x, gap, i)
 			lx_emit(x, i, len(line) - i, d.role_comment)
 			lx_span(x, i, len(line), -1)
 			return .Normal
@@ -464,7 +464,7 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 		if k & LANG_K_REGION != 0 {
 			if ri, p := lx_region_open(x, i); ri >= 0 {
 				r := &d.regions[ri]
-				lx_colour(x, gap, i)
+				lx_color(x, gap, i)
 				end, depth, closed := lx_region_scan(r, line, p, 1)
 				lx_emit(x, i, end - i, r.role)
 				lx_span(x, i, end, ri)
@@ -491,7 +491,7 @@ lx_run :: proc(x: ^Lx, state_in: Lex_State) -> Lex_State {
 		}
 		i += 1
 	}
-	lx_colour(x, gap, len(line))
+	lx_color(x, gap, len(line))
 	return .Normal
 }
 
@@ -510,7 +510,7 @@ lx_out_of_budget :: proc(x: ^Lx) {
 // so a row's coloring costs at most LANG_ROW_STEPS of them; the byte walk
 // between them is linear in the gap with no per-definition factor.
 @(private = "file")
-lx_colour :: proc(x: ^Lx, a, b: int) {
+lx_color :: proc(x: ^Lx, a, b: int) {
 	if x.quiet || a >= b {return}
 	d := x.d
 	line := x.line

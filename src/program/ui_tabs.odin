@@ -465,8 +465,8 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 
 @(private = "file")
 Caption_Kind :: enum {
-	Minimise,
-	Maximise,
+	Minimize,
+	Maximize,
 	Close,
 }
 
@@ -490,9 +490,9 @@ caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, 
 	box := sx(CAPTION_GLYPH_96)
 	id: ui.Icon_Id
 	switch kind {
-	case .Minimise:
+	case .Minimize:
 		id = .Caption_Min
-	case .Maximise:
+	case .Maximize:
 		id = .Caption_Restore if restored else .Caption_Max
 	case .Close:
 		id = .Caption_Close
@@ -673,7 +673,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	}
 
 	// The caption buttons: non-client, so drawn here and clicked by the platform.
-	caption_btn(dl, B.caps[0], .Minimise, hot.kind == .Cap_Min, act)
-	caption_btn(dl, B.caps[1], .Maximise, hot.kind == .Cap_Max, act, win.maximized)
+	caption_btn(dl, B.caps[0], .Minimize, hot.kind == .Cap_Min, act)
+	caption_btn(dl, B.caps[1], .Maximize, hot.kind == .Cap_Max, act, win.maximized)
 	caption_btn(dl, B.caps[2], .Close, hot.kind == .Cap_Close, act)
 }

@@ -44,7 +44,7 @@ when NEWTPAD_TESTS {
 	}
 
 	@(private = "file")
-	tt_centre :: proc(r: ui.Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
+	tt_center :: proc(r: ui.Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
 
 	@(private = "file")
 	tt_overlap :: proc(a, b: ui.Rect) -> bool {
@@ -64,7 +64,7 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	tt_control :: proc(bad: ^int, app: ^App, h: ^Headless_Gpu, what: string, want_anchor: ui.Rect, want_kind: Tip_Kind, want_text: string) {
 		W, H := f32(h.window.width), f32(h.window.height)
-		x, y := tt_centre(want_anchor)
+		x, y := tt_center(want_anchor)
 		app.tip = {}
 		tt_rest(app, h, x, y, TOOLTIP_DELAY_MS + TOOLTIP_FADE_MS) // opaque
 		tip, ok := tooltip_target(app, app_active(app), &h.text, &h.window, x, y)
@@ -149,7 +149,7 @@ when NEWTPAD_TESTS {
 		}
 		for v in B.views {
 			if app.docs[v.slot].path != "" {continue}
-			x, y := tt_centre(v.parts.label)
+			x, y := tt_center(v.parts.label)
 			_, ok := tooltip_target(&app, md, t, &h.window, x, y)
 			tt_chk(&bad, !ok, "an untitled tab has no path, and no tooltip")
 			// Spec §4.4: "Untitled" for a new tab (it was "untitled" until 9c).
@@ -193,7 +193,7 @@ when NEWTPAD_TESTS {
 			for r in "e" {find_input_rune(md, r)}
 			find_wait(md)
 			V = find_card(md, t, W, find_env(&app, md))
-			nx, ny := tt_centre(V.next)
+			nx, ny := tt_center(V.next)
 			_, on := tooltip_target(&app, md, t, &h.window, nx, ny)
 			tt_chk(&bad, len(md.find.matches) > 0 && !on, fmt.tprintf("with results (%d) the enabled Next button has no tooltip", len(md.find.matches)))
 			find_close(md)
@@ -201,7 +201,7 @@ when NEWTPAD_TESTS {
 
 		// --- 3. the delay ---------------------------------------------------------
 		anchor := B.search if B.search_on else B.menu_btn
-		x, y := tt_centre(anchor)
+		x, y := tt_center(anchor)
 		app.tip = {}
 		tt_rest(&app, &h, x, y, 0)
 		ms, owed := tooltip_wait_ms(&app)
@@ -239,7 +239,7 @@ when NEWTPAD_TESTS {
 		tt_chk(&bad, !tooltip_view(&app, md, t, &h.window).shown, "...and it stays hidden while the pointer rests on the same control")
 		for v in B.views {
 			if v.slot != app.active {continue}
-			vx, vy := tt_centre(v.card)
+			vx, vy := tt_center(v.card)
 			tt_rest(&app, &h, vx, vy, 0)
 			tt_chk(&bad, !tooltip_view(&app, md, t, &h.window).shown && app.tip.id.kind == .Tab, "the pointer goes to another control: the timer starts again")
 			tt_rest(&app, &h, vx, vy, TOOLTIP_DELAY_MS)

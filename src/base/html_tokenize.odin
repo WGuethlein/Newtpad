@@ -71,7 +71,7 @@ Html_In :: struct {
 	base:      int,
 	read:      int, // source offset of the next byte to read
 	fault:     bool,
-	cancelled: bool,
+	canceled: bool,
 }
 
 // Make at least `need` unread bytes available (need <= 256), reading blocks as
@@ -85,9 +85,9 @@ html_in_fill :: proc(r: ^Html_In, need: int) -> bool {
 		r.base += r.p
 		r.p = 0
 	}
-	for r.n - r.p < need && r.read < r.limit && !r.fault && !r.cancelled {
+	for r.n - r.p < need && r.read < r.limit && !r.fault && !r.canceled {
 		if r.cancel != nil && intrinsics.atomic_load(r.cancel) {
-			r.cancelled = true
+			r.canceled = true
 			break
 		}
 		want := min(HTML_BLOCK, r.limit - r.read, len(r.buf) - r.n)

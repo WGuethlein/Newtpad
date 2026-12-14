@@ -1117,7 +1117,7 @@ when NEWTPAD_TESTS {
 				name, _ := jstring(obj, "to_on")
 				r, found := drive_layout_find(d, name)
 				if !found {drive_fail(c, "unknown_widget", fmt.tprintf("no widget %q in the current layout (see the layout command)", name));return}
-				x1, y1 = drive_rect_centre(r)
+				x1, y1 = drive_rect_center(r)
 				to_target = name
 			}
 		}
@@ -1203,7 +1203,7 @@ when NEWTPAD_TESTS {
 			name, _ := jstring(obj, kon)
 			r, found := drive_layout_find(d, name)
 			if !found {drive_fail(c, "unknown_widget", fmt.tprintf("no widget %q in the current layout (see the layout command)", name));return}
-			x, y = drive_rect_centre(r)
+			x, y = drive_rect_center(r)
 			return x, y, name, true
 		}
 		if hx != hy {drive_fail(c, "bad_args", "x and y go together");return}
@@ -1218,7 +1218,7 @@ when NEWTPAD_TESTS {
 		return px, py, "", true
 	}
 
-	drive_rect_centre :: proc(r: Drive_Rect) -> (x, y: i32) {
+	drive_rect_center :: proc(r: Drive_Rect) -> (x, y: i32) {
 		return i32(r.x + r.w * 0.5), i32(r.y + r.h * 0.5)
 	}
 
@@ -1854,7 +1854,7 @@ when NEWTPAD_TESTS {
 			n += 1
 			strings.write_string(b, "{\"name\":")
 			jstr(b, r.name)
-			cx, cy := drive_rect_centre(r)
+			cx, cy := drive_rect_center(r)
 			fmt.sbprintf(b, ",\"x\":%v,\"y\":%v,\"w\":%v,\"h\":%v,\"center\":[%d,%d]", r.x, r.y, r.w, r.h, cx, cy)
 			jkv_s(b, "effect", r.effect)
 			if r.cmd != .None {jkv_s(b, "cmd", fmt.tprintf("%v", r.cmd))}

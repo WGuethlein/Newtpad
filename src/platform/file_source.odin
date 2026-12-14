@@ -178,7 +178,7 @@ Pin_Fail :: enum u8 {
 	Spool, // the spool file could not be created
 	Source_Changed, // the original changed (or could not be read) mid-copy
 	Write, // writing the spool failed
-	Cancelled, // the document closed first
+	Canceled, // the document closed first
 }
 
 File_Source_Stats :: struct {
@@ -1093,7 +1093,7 @@ file_source_pin_reset :: proc(fs: ^File_Source) -> bool {
 	if Pin_State(intrinsics.atomic_load(&fs.pin_state)) != .Failed {return false}
 	switch Pin_Fail(intrinsics.atomic_load(&fs.pin_fail)) {
 	case .No_Space, .Spool, .Write:
-	case .None, .Source_Changed, .Cancelled:
+	case .None, .Source_Changed, .Canceled:
 		return false
 	}
 	if file_source_state(fs) >= .Changed {return false}
@@ -1125,7 +1125,7 @@ pin_worker :: proc(data: rawptr) {
 	file_source_hold(fs)
 	copy_loop: for off := 0; why == .None && off < fs.len; off += FILE_SOURCE_PIN_CHUNK {
 		if intrinsics.atomic_load(&fs.pin_cancel) {
-			why = .Cancelled
+			why = .Canceled
 			break
 		}
 		when NEWTPAD_TESTS {if file_source_pin_hook != nil {file_source_pin_hook(fs, off)}}
@@ -1136,7 +1136,7 @@ pin_worker :: proc(data: rawptr) {
 		// violation: wait and try that chunk again, for about a second.
 		for tries := 0; !backend_read(fs, off, buf[:n]); tries += 1 {
 			if file_source_state(fs) >= .Changed || tries >= 20 || intrinsics.atomic_load(&fs.pin_cancel) {
-				why = .Cancelled if intrinsics.atomic_load(&fs.pin_cancel) else .Source_Changed
+				why = .Canceled if intrinsics.atomic_load(&fs.pin_cancel) else .Source_Changed
 				break copy_loop
 			}
 			win.Sleep(50)

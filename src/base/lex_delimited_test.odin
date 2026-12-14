@@ -114,7 +114,7 @@ test_lex_delimited_partial_number_field_stays_plain :: proc(t: ^testing.T) {
 // it simply re-starts fresh, unquoted, on the next line. See this file's
 // header for why that trade was taken over adding Lex_State here.
 @(test)
-test_lex_delimited_unterminated_quote_colours_to_eol :: proc(t: ^testing.T) {
+test_lex_delimited_unterminated_quote_colors_to_eol :: proc(t: ^testing.T) {
 	line := `"open field, no close`
 	bytes := transmute([]u8)line
 	out: [8]Token

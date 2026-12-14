@@ -23,7 +23,7 @@ REFLOW_COL_MAX :: 200
 // loader and the saver, so a 0 (or a settings.txt from a build that predates this
 // setting, which has no such line) means the default in both directions rather
 // than a paragraph reflowed onto one column.
-reflow_col_normalise :: proc(n: int) -> int {
+reflow_col_normalize :: proc(n: int) -> int {
 	if n <= 0 {return REFLOW_COL_DEFAULT}
 	return clamp(n, REFLOW_COL_MIN, REFLOW_COL_MAX)
 }

@@ -304,7 +304,7 @@ settings_default :: proc() -> Settings {
 		md_default = .Off,
 		table_default = false,
 		table_header_mode = .Auto, // judge each file on its own bytes until told otherwise
-		md_column = .Centre, // Obsidian's own default: a centered 700px column (6dr)
+		md_column = .Center, // Obsidian's own default: a centered 700px column (6dr)
 		remember_views = true, // remembering is on by default; the toggle pins it
 		update_auto = true, // owner decision 2: check at start, then ask
 		caret_blink = true, // spec §8's 500ms blink; the setting exists to turn it OFF
@@ -342,7 +342,7 @@ settings_path :: proc() -> (string, bool) {
 // file the save side would never have produced still had to be read, and was
 // read the other way.
 @(private = "file")
-tab_width_normalise :: proc(n: int) -> int {
+tab_width_normalize :: proc(n: int) -> int {
 	if n == 0 {return plat.TAB_WIDTH_DEFAULT}
 	return clamp(n, plat.TAB_WIDTH_MIN, plat.TAB_WIDTH_MAX)
 }
@@ -384,7 +384,7 @@ settings_load :: proc() -> Settings {
 			// Through the same normalizer the save side uses, deliberately: a 0
 			// has to mean the same thing coming in as it does going out.
 			if n, pok := strconv.parse_int(parts[1]); pok {
-				s.tab_width = tab_width_normalise(n)
+				s.tab_width = tab_width_normalize(n)
 			}
 		case "reflow_col":
 			// Same normalizer both ways, for the reason tab_width's comment above
@@ -393,7 +393,7 @@ settings_load :: proc() -> Settings {
 			// does going out, and here that is the default rather than a paragraph
 			// reflowed onto one column.
 			if n, pok := strconv.parse_int(parts[1]); pok {
-				s.reflow_col = reflow_col_normalise(n)
+				s.reflow_col = reflow_col_normalize(n)
 			}
 		case "font_family":
 			s.font_family = strings.clone(parts[1])
@@ -458,11 +458,11 @@ settings_load :: proc() -> Settings {
 		case "update_auto":
 			s.update_auto = parts[1] == "1"
 		case "field_wrap_types":
-			s.field_wrap_types = field_wrap_types_normalise(parts[1])
+			s.field_wrap_types = field_wrap_types_normalize(parts[1])
 		case "trusted_servers":
 			// Every entry through the server normalizer: a hand-edited name in another
 			// case, a duplicate or something that is not a name is dropped or folded.
-			s.trusted_servers = trusted_normalise(parts[1])
+			s.trusted_servers = trusted_normalize(parts[1])
 		case "split_frac":
 			// Clamp here too, not just on save: a hand-edited or corrupted file could
 			// carry a value that never went through the drag's own clamp.
@@ -492,8 +492,8 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	s.font_size = clamp(s.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX)
 	if s.zoom_pct == 0 {s.zoom_pct = ZOOM_DEFAULT}
 	s.zoom_pct = clamp(s.zoom_pct, ZOOM_STEPS[0], ZOOM_STEPS[len(ZOOM_STEPS) - 1])
-	s.tab_width = tab_width_normalise(s.tab_width)
-	s.reflow_col = reflow_col_normalise(s.reflow_col)
+	s.tab_width = tab_width_normalize(s.tab_width)
+	s.reflow_col = reflow_col_normalize(s.reflow_col)
 	// Zero means "never set" (a literal built without this field, or a struct
 	// that predates it) rather than a deliberate 0.0 fraction, which SPLIT_MIN
 	// would silently misrepresent as a real user choice.

@@ -85,7 +85,7 @@ is_sep :: proc(b: u8) -> bool {return b == '\\' || b == '/'}
 
 // One server name, as written in a path, to its normal form in `out`. ok=false
 // for anything that is not plainly a name (fail closed): see the design §1.
-server_normalise :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
+server_normalize :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 	h := raw
 	if at := strings.index_byte(h, '@'); at >= 0 {
 		suf := h[at + 1:]
@@ -181,7 +181,7 @@ unc_server :: proc(rest: string, out: []u8) -> (host: string, ok: bool) {
 	if strings.equal_fold(share, "pipe") || strings.equal_fold(share, "mailslot") || strings.equal_fold(share, "IPC$") {return}
 	if strings.index_byte(tail, ':') >= 0 {return} // a stream, or a drive-looking share
 	if path_has_dos_device(tail) {return}
-	return server_normalise(raw, out)
+	return server_normalize(raw, out)
 }
 
 // What a path names: a refused shape, a local volume, or a server (in `out`).
@@ -234,7 +234,7 @@ drive_target_server :: proc(target: string, out: []u8) -> string {
 			j := 0
 			for j < len(s) && s[j] != '\\' {j += 1}
 			if j == 0 {return ""}
-			h, ok := server_normalise(s[:j], out)
+			h, ok := server_normalize(s[:j], out)
 			return h if ok else ""
 		}
 	}

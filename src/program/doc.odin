@@ -3709,7 +3709,7 @@ doc_pin_poll :: proc(d: ^Document) {
 			}
 		case .No_Space, .Spool, .Write:
 			doc_pin_retry(d, why)
-		case .None, .Cancelled:
+		case .None, .Canceled:
 		}
 	case .Running, .Done:
 	}
@@ -3790,7 +3790,7 @@ doc_pin_progress :: proc(d: ^Document) -> (running: bool, done, total: i64) {
 doc_pin_refused :: proc(d: ^Document) -> (refused: bool, why: plat.Pin_Fail) {
 	if d.fsrc == nil || !d.modified || d.src_damaged {return}
 	st, _, _, w := plat.file_source_pin_poll(d.fsrc)
-	return st == .Failed && w != .Source_Changed && w != .Cancelled, w
+	return st == .Failed && w != .Source_Changed && w != .Canceled, w
 }
 
 // Save the buffer to `path`, re-encoded to the file's original encoding

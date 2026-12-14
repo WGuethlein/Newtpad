@@ -868,13 +868,13 @@ session_restore :: proc(a: ^App, from := "") -> bool {
 	// picks, so the two halves of this fix agree about where a close goes.
 	// Behind whatever the MRU already holds (an adopted orphan restores INTO a
 	// live App), then the active tab moved to the front by app_activate.
-	centre := 0
-	for s, i in restored_slots {if s == active_slot {centre = i;break}}
+	center := 0
+	for s, i in restored_slots {if s == active_slot {center = i;break}}
 	by_distance := make([dynamic]int, 0, len(restored_slots), context.temp_allocator)
-	append(&by_distance, restored_slots[centre])
+	append(&by_distance, restored_slots[center])
 	for k := 1; len(by_distance) < len(restored_slots); k += 1 {
-		if centre + k < len(restored_slots) {append(&by_distance, restored_slots[centre + k])}
-		if centre - k >= 0 {append(&by_distance, restored_slots[centre - k])}
+		if center + k < len(restored_slots) {append(&by_distance, restored_slots[center + k])}
+		if center - k >= 0 {append(&by_distance, restored_slots[center - k])}
 	}
 	for s in by_distance {
 		in_mru := false

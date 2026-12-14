@@ -532,7 +532,7 @@ test_lang_budget :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_lang_budget_rest_uncoloured :: proc(t: ^testing.T) {
+test_lang_budget_rest_uncolored :: proc(t: ^testing.T) {
 	// Once the budget is out NOTHING further on the row is colored -- not a
 	// string, not a keyword, not a comment -- yet the state still comes out right.
 	b := strings.builder_make(context.temp_allocator)

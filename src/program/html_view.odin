@@ -129,7 +129,7 @@ when NEWTPAD_TESTS {
 	html_main_converts: int // conversions on the main thread (the first-open prefix only)
 	html_main_bytes: int // ...and the most source bytes one of them read
 	html_jobs_started: int // worker jobs started
-	html_jobs_cancelled: int // atomic: jobs whose conversion stopped on `cancel`
+	html_jobs_canceled: int // atomic: jobs whose conversion stopped on `cancel`
 	html_jobs_finished: int // atomic: jobs whose conversion ran to the end
 	html_swaps_deferred: int // frames a finished result waited for a drag to end
 	html_outs_live: int // atomic: Html_Outs allocated and not yet freed
@@ -377,7 +377,7 @@ html_job_worker :: proc(data: rawptr) {
 		when NEWTPAD_TESTS {intrinsics.atomic_add(&html_jobs_finished, 1)}
 	} else {
 		html_out_free(out)
-		when NEWTPAD_TESTS {intrinsics.atomic_add(&html_jobs_cancelled, 1)}
+		when NEWTPAD_TESTS {intrinsics.atomic_add(&html_jobs_canceled, 1)}
 	}
 	intrinsics.atomic_store(&j.done, true)
 }

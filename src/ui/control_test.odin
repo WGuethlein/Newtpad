@@ -166,7 +166,7 @@ snap_rounds_every_coordinate :: proc(t: ^testing.T) {
 }
 
 @(test)
-square_centres_its_glyph :: proc(t: ^testing.T) {
+square_centers_its_glyph :: proc(t: ^testing.T) {
 	b := button_square(0, 0, 24, "x", M)
 	testing.expect_value(t, b.w, f32(24))
 	// Ink is one 7-wide cell in a 24 box: (24-7)/2 = 8.5 either side.

@@ -7359,7 +7359,7 @@ when NEWTPAD_TESTS {
 	// --- fieldcolortest: field roles in the lexer slot (spec §3) ------------------
 
 	@(private = "file")
-	fc_role_colour :: proc(name: string) -> [4]f32 {
+	fc_role_color :: proc(name: string) -> [4]f32 {
 		r, ok := base.lang_role_index(lang_roles(), name)
 		assert(ok, name)
 		role, rok := token_role(base.Token{kind = .Lang, role = r})
@@ -7381,7 +7381,7 @@ when NEWTPAD_TESTS {
 	}
 
 	@(private = "file")
-	field_colour_test_run :: proc() {
+	field_color_test_run :: proc() {
 		bad := 0
 		h: Headless_Gpu
 		if !headless_gpu_init(&h, 1400, 900, "fieldcolortest") {
@@ -7401,9 +7401,9 @@ when NEWTPAD_TESTS {
 			names := [?]string{"Text_Muted", "Syn_Number", "Danger", "Syn_Keyword"}
 			apart := g_theme[.Accent].a > 0
 			for a, i in names {
-				ca := fc_role_colour(a)
+				ca := fc_role_color(a)
 				if ca.a == 0 || ca == g_theme[.Accent] {apart = false}
-				for b in names[i + 1:] {if ca == fc_role_colour(b) {apart = false}}
+				for b in names[i + 1:] {if ca == fc_role_color(b) {apart = false}}
 			}
 			li_chk(&bad, apart, "fixture: the theme's field colors are visible and distinct")
 		}
@@ -7433,18 +7433,18 @@ when NEWTPAD_TESTS {
 		r0, ok0 := row_of(rows, ls)
 		stamp := strings.index_byte(line, '>') + 1
 		s0, sok0 := fc_span_at(r0.hl, 0, stamp)
-		li_chk(&bad, ok0 && sok0 && s0.color == fc_role_colour("Text_Muted"), fmt.tprintf("the stamp field is one Text_Muted span (%v)", r0.hl))
+		li_chk(&bad, ok0 && sok0 && s0.color == fc_role_color("Text_Muted"), fmt.tprintf("the stamp field is one Text_Muted span (%v)", r0.hl))
 		// The ids field `<0:51200:N>` is Syn_Number whole: lex_log's number spans inside it are dropped.
 		ids_lo := stamp + 1
 		ids_len := strings.index_byte(line[ids_lo:], '>') + 1
 		si, soki := fc_span_at(r0.hl, ids_lo, ids_len)
 		inside := 0
 		for s in r0.hl {if s.start > ids_lo && s.start < ids_lo + ids_len {inside += 1}}
-		li_chk(&bad, soki && si.color == fc_role_colour("Syn_Number") && inside == 0, fmt.tprintf("the ids field is one Syn_Number span, no lexer span inside it (%d inside)", inside))
+		li_chk(&bad, soki && si.color == fc_role_color("Syn_Number") && inside == 0, fmt.tprintf("the ids field is one Syn_Number span, no lexer span inside it (%d inside)", inside))
 		// The level row: `<error>` in [levels]' error color.
 		rl, okl := row_of(rows, ls + brk[3])
 		sl, sokl := fc_span_at(rl.hl, 0, len("<error>"))
-		li_chk(&bad, okl && sokl && sl.color == fc_role_colour("Danger"), fmt.tprintf("<error> takes [levels]' Danger color (%v)", rl.hl))
+		li_chk(&bad, okl && sokl && sl.color == fc_role_color("Danger"), fmt.tprintf("<error> takes [levels]' Danger color (%v)", rl.hl))
 		// The message row keeps the document's lexer: exactly lex_log's spans.
 		msg := ls + brk[len(brk) - 1]
 		rm, okm := row_of(rows, msg)
@@ -7475,7 +7475,7 @@ when NEWTPAD_TESTS {
 			accent := false
 			for s in merged[:mn] {if s.color == g_theme[.Accent] {accent = true}}
 			sm, sokm := fc_span_at(merged[:mn], 0, len("<TASK_BROKER>"))
-			li_chk(&bad, okmod && rn > 0 && !accent && sokm && sm.color == fc_role_colour("Syn_Keyword"), fmt.tprintf("a rule matching inside the colored <TASK_BROKER> field is dropped whole (rules %d, accent %v)", rn, accent))
+			li_chk(&bad, okmod && rn > 0 && !accent && sokm && sm.color == fc_role_color("Syn_Keyword"), fmt.tprintf("a rule matching inside the colored <TASK_BROKER> field is dropped whole (rules %d, accent %v)", rn, accent))
 		}
 		{ // Field wrap off: every row's spans are exactly the lexer's, as before.
 			doc.field_wrap = false
@@ -16595,7 +16595,7 @@ when NEWTPAD_TESTS {
 		W, H := f32(1280), f32(800)
 		t0 := time.tick_now()
 		at :: proc(t0: time.Tick, ms: int) -> time.Tick {return time.tick_add(t0, time.Duration(ms) * time.Millisecond)}
-		centre :: proc(L: Menu_Layout, row: int) -> [2]f32 {
+		center :: proc(L: Menu_Layout, row: int) -> [2]f32 {
 			rr, _ := ui.menu_panel_row_rect(L.P, row)
 			return {rr.x + rr.w * 0.6, rr.y + rr.h * 0.5}
 		}
@@ -16605,7 +16605,7 @@ when NEWTPAD_TESTS {
 		menu_open_at(a, 1)
 		a.menu.item = -1
 		L0 := menu_layout(t, a, W, H)
-		p := centre(L0, lines)
+		p := center(L0, lines)
 		menu_pointer(a, t, p.x, p.y, W, H, at(t0, 0))
 		menu_pointer(a, t, p.x, p.y, W, H, at(t0, 100))
 		early := a.menu.depth
@@ -16650,7 +16650,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, mid == 1 && a.menu.depth == 0, fmt.tprintf("on Toggle line comment: still open at once (%d), closed after the rest (%d)", mid, a.menu.depth))
 			// ...and resting on Change case opens ITS submenu in Lines' place.
 			cc := edit_row(.Change_Case)
-			q = centre(L, cc)
+			q = center(L, cc)
 			menu_pointer(a, t, q.x, q.y, W, H, at(t0, ms + 200))
 			menu_pointer(a, t, q.x, q.y, W, H, at(t0, ms + 330))
 			li_chk(&bad, a.menu.depth == 1 && a.menu.subs[0].id == .Change_Case, fmt.tprintf("resting on Change case swaps in its submenu (%v)", a.menu.subs[0].id))
@@ -21840,7 +21840,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, d.file_type == .Python, fmt.tprintf("fixture: big.py is Python (%v)", d.file_type))
 		d.top = mid
 
-		check :: proc(bad: ^int, fr: ^Fs_Frame, label: string, want_coloured: bool, close_at: int) {
+		check :: proc(bad: ^int, fr: ^Fs_Frame, label: string, want_colored: bool, close_at: int) {
 			str, kw := g_theme[.Syn_String], g_theme[.Syn_Keyword]
 			doc_rows, doc_ok, code_rows, code_kw, any := 0, true, 0, 0, 0
 			for tr in fr.trace.rows {
@@ -21853,7 +21853,7 @@ when NEWTPAD_TESTS {
 					for s in tr.hl {if s.color == kw {code_kw += 1}}
 				}
 			}
-			if want_coloured {
+			if want_colored {
 				li_chk(bad, doc_rows > 3 && doc_ok, fmt.tprintf("%s: every docstring row is one string span (%d rows)", label, doc_rows))
 				li_chk(bad, code_rows >= 2 && code_kw >= code_rows, fmt.tprintf("%s: ...and the %d code rows after it have their keywords (%d)", label, code_rows, code_kw))
 			} else {
@@ -21896,7 +21896,7 @@ when NEWTPAD_TESTS {
 	// 64 KB. The golden is what main (v0.101.0) draws there: the same rows of a
 	// second, unedited document whose finished index says .Normal.
 	@(private = "file")
-	lex_test_hand_cap_colours :: proc(bad: ^int, name: string, line_fmt: string) {
+	lex_test_hand_cap_colors :: proc(bad: ^int, name: string, line_fmt: string) {
 		W, H :: 900, 400
 		h: Headless_Gpu
 		if !headless_gpu_init(&h, W, H, "lexstatetest/hand-cap") {
@@ -21971,7 +21971,7 @@ when NEWTPAD_TESTS {
 	}
 
 	@(private = "file")
-	lex_py_check :: proc(bad: ^int, fr: ^Fs_Frame, label: string, want_coloured: bool, close_at: int, quiet := false) {
+	lex_py_check :: proc(bad: ^int, fr: ^Fs_Frame, label: string, want_colored: bool, close_at: int, quiet := false) {
 		chk := proc(bad: ^int, ok: bool, label: string, quiet: bool) {if !ok || !quiet {li_chk(bad, ok, label)}}
 		str, kw := g_theme[.Syn_String], g_theme[.Syn_Keyword]
 		doc_rows, doc_ok, code_rows, code_kw, any, inverted := 0, true, 0, 0, 0, 0
@@ -21988,7 +21988,7 @@ when NEWTPAD_TESTS {
 			}
 		}
 		chk(bad, inverted == 0, fmt.tprintf("%s: no row is colored from the inverted state (%d)", label, inverted), quiet)
-		if want_coloured {
+		if want_colored {
 			li_chk(bad, doc_rows > 3 && doc_ok, fmt.tprintf("%s: every docstring row is one string span (%d rows)", label, doc_rows))
 			li_chk(bad, code_rows >= 2 && code_kw >= code_rows, fmt.tprintf("%s: ...and the %d code rows after it have their keywords (%d)", label, code_rows, code_kw))
 		} else {
@@ -30154,7 +30154,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// zero value: .Full is both, so leaving this unset would compare equal
 				// on both sides whether or not the field is written or read at all.
 				// .Center is neither.
-				md_column       = .Centre,
+				md_column       = .Center,
 				theme_name      = "Light", // non-blank, non-default -- see the blank-normalizes check below for ""
 			}
 			settings_save(w)
@@ -34383,7 +34383,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				fmt.tprintf("column .Full: no cap -- the column is far wider than the readable width (%.0f against %.0f)", meas, m.measure),
 			)
 			// ...and the other three DO cap, at exactly m.measure.
-			for st in ([]Md_Column{.Left, .Centre, .Right}) {
+			for st in ([]Md_Column{.Left, .Center, .Right}) {
 				g_md_column = st
 				ms := md_metrics(&h.text, px_)
 				_, w := md_content_span(&ms, x0, x1)
@@ -34400,7 +34400,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				g_md_column = .Left
 				ml := md_metrics(&h.text, px_)
 				cl, wl := md_content_span(&ml, x0, x1)
-				g_md_column = .Centre
+				g_md_column = .Center
 				mc := md_metrics(&h.text, px_)
 				cc, wc := md_content_span(&mc, x0, x1)
 				g_md_column = .Right
@@ -34434,7 +34434,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			{
 				narrow_cx, narrow_w := f32(0), f32(0)
 				same := true
-				for st, i in ([]Md_Column{.Full, .Left, .Centre, .Right}) {
+				for st, i in ([]Md_Column{.Full, .Left, .Center, .Right}) {
 					g_md_column = st
 					ms := md_metrics(&h.text, px_)
 					c2, w2 := md_content_span(&ms, x0, x0 + 300)
@@ -34461,7 +34461,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// sections looking for a centered column while the draw they inspect ran
 			// under .Full -- five assertions failed for a reason that had nothing to
 			// do with what they test.
-			g_md_column = .Centre
+			g_md_column = .Center
 			mcen := md_metrics(&h.text, px_)
 			cxcen, _ := md_content_span(&mcen, x0, x1)
 			{
@@ -34533,7 +34533,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// distance -- a loose threshold here would call the background the band
 			// and pass everywhere.
 			{
-				g_md_column = .Centre
+				g_md_column = .Center
 				mfen := md_metrics(&h.text, px_)
 				cxf2, wf2 := md_content_span(&mfen, x0, x1)
 				doc := mk("```\ncode\n```\n", "fenceband.md")
@@ -55475,8 +55475,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// the debounced rebuild lands.
 			{
 				nbad := 0
-				lex_test_hand_cap_colours(&nbad, "big.cs", "    public static string Name_%d() {{ return \"v%d\"; }} // note\n")
-				lex_test_hand_cap_colours(&nbad, "big.ps1", "$value_%d = Get-Item \"C:\\temp\\f%d.txt\" -Force # note\n")
+				lex_test_hand_cap_colors(&nbad, "big.cs", "    public static string Name_%d() {{ return \"v%d\"; }} // note\n")
+				lex_test_hand_cap_colors(&nbad, "big.ps1", "$value_%d = Get-Item \"C:\\temp\\f%d.txt\" -Force # note\n")
 				lex_test_rebuild_python(&nbad)
 				if nbad > 0 {fail = true}
 			}
@@ -57053,11 +57053,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 
 				// -- 9. the setting normalizes both ways ------------------------------
-				rf_chk(&bad, reflow_col_normalise(0) == REFLOW_COL_DEFAULT, "a 0 reflow_col means the default, not one column")
-				rf_chk(&bad, reflow_col_normalise(-5) == REFLOW_COL_DEFAULT, "...and so does a negative")
-				rf_chk(&bad, reflow_col_normalise(5) == REFLOW_COL_MIN, "below the floor clamps up")
-				rf_chk(&bad, reflow_col_normalise(9999) == REFLOW_COL_MAX, "above the ceiling clamps down")
-				rf_chk(&bad, reflow_col_normalise(72) == 72, "a sane value survives")
+				rf_chk(&bad, reflow_col_normalize(0) == REFLOW_COL_DEFAULT, "a 0 reflow_col means the default, not one column")
+				rf_chk(&bad, reflow_col_normalize(-5) == REFLOW_COL_DEFAULT, "...and so does a negative")
+				rf_chk(&bad, reflow_col_normalize(5) == REFLOW_COL_MIN, "below the floor clamps up")
+				rf_chk(&bad, reflow_col_normalize(9999) == REFLOW_COL_MAX, "above the ceiling clamps down")
+				rf_chk(&bad, reflow_col_normalize(72) == 72, "a sane value survives")
 
 				// -- 10. line endings: CRLF, lone CR, mixed, no final newline, empty ----
 				//
@@ -57971,7 +57971,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 			}
 			// --- a rule colors its match ---------------------------------------------
-			ru_colour :: proc(bad: ^int) {
+			ru_color :: proc(bad: ^int) {
 				fmt.println("--- a rule colors its match ---")
 				r := rules_parse("ERROR = Danger\n")
 				defer rules_destroy(&r)
@@ -58448,7 +58448,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad := 0
 			ru_parse(&bad)
 			ru_caps_parse(&bad)
-			ru_colour(&bad)
+			ru_color(&bad)
 			ru_overlap(&bad)
 			ru_prec_lexer(&bad)
 			ru_prec_link(&bad)
@@ -59909,7 +59909,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 		if os.args[1] == "fieldcolortest" {
-			field_colour_test_run()
+			field_color_test_run()
 			return true
 		}
 		if os.args[1] == "fieldsourcetest" {
@@ -60133,7 +60133,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					ldoc.md_mode = .Preview
 					lx0, lx1, lytop, lybot, _ := md_pane_box(&ldoc, W, H, 0.5)
 					seen_x, seen_w := [4]f32{}, [4]f32{}
-					for st, i in ([]Md_Column{.Full, .Left, .Centre, .Right}) {
+					for st, i in ([]Md_Column{.Full, .Left, .Center, .Right}) {
 						g_md_column = st
 						sm := md_metrics(&h.text, px)
 						scx, swidth := md_content_span(&sm, lx0, lx1)

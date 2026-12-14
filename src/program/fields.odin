@@ -326,7 +326,7 @@ FIELD_WRAP_TYPES_MAX :: 64
 
 // A list as read from settings.txt: trimmed, empty entries and duplicates
 // dropped, capped. Unknown keys are KEPT (a removed .lang may come back).
-field_wrap_types_normalise :: proc(s: string) -> string {
+field_wrap_types_normalize :: proc(s: string) -> string {
 	out := make([dynamic]string, context.temp_allocator)
 	for k in strings.split(s, ",", context.temp_allocator) {
 		key := strings.trim_space(k)

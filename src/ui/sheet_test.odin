@@ -73,7 +73,7 @@ contains :: proc(a, b: Rect) -> bool {
 }
 
 @(private = "file")
-centre :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
+center :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
 
 // Every shown control: inside the body, its center hits as itself; every hidden
 // one: never hit at its center. Returns the number of failures (for the sweep
@@ -85,10 +85,10 @@ check_seam :: proc(t: ^testing.T, L: Sheet_Layout, tag: string) {
 		row := L.rows[ri]
 		for k in 0 ..< row.n {
 			p := row.parts[k]
-			cx, cy := centre(p.r)
+			cx, cy := center(p.r)
 			// A list or segments is hit at a cell; probe a cell's center instead.
-			if p.kind == .Segments {cx, cy = centre(p.seg.cells[0])}
-			if p.kind == .List && p.n_items > 0 {cx, cy = centre(p.items[0])}
+			if p.kind == .Segments {cx, cy = center(p.seg.cells[0])}
+			if p.kind == .List && p.n_items > 0 {cx, cy = center(p.items[0])}
 			h := sheet_hit(L, cx, cy)
 			if p.inside {
 				testing.expect(t, contains(L.body, p.r), fmt.tprintf("%s: row %d part %d drawn outside the body", tag, ri, k))
@@ -155,11 +155,11 @@ sheet_nav_and_close :: proc(t: ^testing.T) {
 	testing.expect_value(t, L.sheet.h, 560)
 	testing.expect_value(t, L.sheet.x, 240)
 	for i in 0 ..< L.n_nav {
-		cx, cy := centre(L.nav_items[i])
+		cx, cy := center(L.nav_items[i])
 		h := sheet_hit(L, cx, cy)
 		testing.expect(t, h.kind == .Nav && h.index == i, fmt.tprintf("nav %d hits %v %d", i, h.kind, h.index))
 	}
-	cx, cy := centre(L.close)
+	cx, cy := center(L.close)
 	testing.expect_value(t, sheet_hit(L, cx, cy).kind, Sheet_Hit_Kind.Close)
 	testing.expect_value(t, sheet_hit(L, 10, 10).kind, Sheet_Hit_Kind.None)
 	testing.expect_value(t, sheet_hit(L, L.sheet.x + 2, L.sheet.y + L.sheet.h - 2).kind, Sheet_Hit_Kind.Sheet)
@@ -169,7 +169,7 @@ sheet_nav_and_close :: proc(t: ^testing.T) {
 	for i in 0 ..< N.n_nav {
 		c := N.nav_items[i]
 		testing.expect(t, c.x + c.w <= N.close.x, fmt.tprintf("narrow nav %d overlaps the close", i))
-		x, y := centre(c)
+		x, y := center(c)
 		h := sheet_hit(N, x, y)
 		testing.expect(t, h.kind == .Nav && h.index == i, fmt.tprintf("narrow nav %d hits %v %d", i, h.kind, h.index))
 	}
@@ -185,7 +185,7 @@ sheet_segments_and_stepper :: proc(t: ^testing.T) {
 		c := seg.cells[i]
 		testing.expect(t, contains(seg.track, c), fmt.tprintf("segment %d outside its track", i))
 		if i > 0 {testing.expect(t, seg.cells[i - 1].x + seg.cells[i - 1].w <= c.x, "segments overlap")}
-		x, y := centre(c)
+		x, y := center(c)
 		h := sheet_hit(L, x, y)
 		testing.expect(t, h.kind == .Part && h.row == 0 && h.part == 0 && h.cell == i, fmt.tprintf("segment %d hits cell %d", i, h.cell))
 	}
@@ -194,7 +194,7 @@ sheet_segments_and_stepper :: proc(t: ^testing.T) {
 	// The stepper's three boxes hit as 0, 1, 2.
 	st := L.rows[2].parts[0].st
 	for b, i in ([?]Rect{st.minus, st.value, st.plus}) {
-		x, y := centre(b)
+		x, y := center(b)
 		testing.expect_value(t, sheet_hit(L, x, y).cell, i)
 	}
 	// The list is full width, so its row stacks; it shows its rows from 3 (one
@@ -242,7 +242,7 @@ sheet_list_gives_rows_up_for_the_first_screen :: proc(t: ^testing.T) {
 	testing.expectf(t, lp.n_items == lp.vis && lp.r.h == f32(lp.vis) * m.list_row_h, "the list draws the rows it has (%d items, %v tall)", lp.n_items, lp.r.h)
 	for i in 0 ..< lp.n_items {
 		testing.expectf(t, contains(lp.r, lp.items[i]), "item %d is inside the list", i)
-		x, y := centre(lp.items[i])
+		x, y := center(lp.items[i])
 		h := sheet_hit(L, x, y)
 		testing.expectf(t, h.kind == .Part && h.row == 1 && h.part == 1 && h.cell == i, "item %d hits as itself (%v cell %d)", i, h.kind, h.cell)
 	}
@@ -278,6 +278,6 @@ sheet_scrollbar :: proc(t: ^testing.T) {
 	testing.expect_value(t, L.scroll, L.max_scroll)
 	testing.expect(t, contains(L.track, L.thumb))
 	testing.expect_value(t, L.thumb.y + L.thumb.h, L.track.y + L.track.h)
-	x, y := centre(L.thumb)
+	x, y := center(L.thumb)
 	testing.expect_value(t, sheet_hit(L, x, y).kind, Sheet_Hit_Kind.Thumb)
 }

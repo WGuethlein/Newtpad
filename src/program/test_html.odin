@@ -2035,14 +2035,14 @@ when NEWTPAD_TESTS {
 			t0 := time.tick_now()
 			ht_frame(tab, t0, &place)
 			v := tab.html
-			c0, f0, js := sync.atomic_load(&html_jobs_cancelled), sync.atomic_load(&html_jobs_finished), html_jobs_started
+			c0, f0, js := sync.atomic_load(&html_jobs_canceled), sync.atomic_load(&html_jobs_finished), html_jobs_started
 			g0 := ht_gen(tab)
 			doc_replace_range(tab, 10, 0, transmute([]u8)string("x"))
 			html_view_frame(tab, ht_ms(t0, 1), &place)
 			tc := time.tick_now()
 			ok := ht_job_wait(tab)
 			lat := time.duration_milliseconds(time.tick_since(tc))
-			ht_chk(&bad, ok && v.job.out == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && sync.atomic_load(&html_jobs_finished) == f0, fmt.tprintf("the old job ended CANCELED: no result, one cancel, no finish (canceled +%d, finished +%d)", sync.atomic_load(&html_jobs_cancelled) - c0, sync.atomic_load(&html_jobs_finished) - f0))
+			ht_chk(&bad, ok && v.job.out == nil && sync.atomic_load(&html_jobs_canceled) == c0 + 1 && sync.atomic_load(&html_jobs_finished) == f0, fmt.tprintf("the old job ended CANCELED: no result, one cancel, no finish (canceled +%d, finished +%d)", sync.atomic_load(&html_jobs_canceled) - c0, sync.atomic_load(&html_jobs_finished) - f0))
 			ht_chk(&bad, lat < 100, fmt.tprintf("...within %.1f ms of the edit's frame (a block of work, not the page)", lat))
 			ht_frame(tab, ht_ms(t0, 2), &place)
 			ht_chk(&bad, ht_gen(tab) == g0 && v.partial && html_jobs_started == js, "nothing was swapped, and no job starts inside the debounce")
@@ -2260,12 +2260,12 @@ when NEWTPAD_TESTS {
 			t0 := time.tick_now()
 			ht_frame(tab, t0, &place)
 			v := tab.html
-			c0, f0 := sync.atomic_load(&html_jobs_cancelled), sync.atomic_load(&html_jobs_finished)
+			c0, f0 := sync.atomic_load(&html_jobs_canceled), sync.atomic_load(&html_jobs_finished)
 			r0 := tab.revision
 			doc_replace_range(tab, 10, 0, transmute([]u8)string("x"))
 			ht_frame(tab, ht_ms(t0, 100), &place)
 			ht_job_wait(tab)
-			ht_chk(&bad, sync.atomic_load(&html_jobs_finished) == f0 + 1 && sync.atomic_load(&html_jobs_cancelled) == c0, fmt.tprintf("an edit 100 ms into the job does not cancel it (finished +%d, canceled +%d)", sync.atomic_load(&html_jobs_finished) - f0, sync.atomic_load(&html_jobs_cancelled) - c0))
+			ht_chk(&bad, sync.atomic_load(&html_jobs_finished) == f0 + 1 && sync.atomic_load(&html_jobs_canceled) == c0, fmt.tprintf("an edit 100 ms into the job does not cancel it (finished +%d, canceled +%d)", sync.atomic_load(&html_jobs_finished) - f0, sync.atomic_load(&html_jobs_canceled) - c0))
 			ht_frame(tab, ht_ms(t0, 101), &place)
 			ht_chk(&bad, !v.partial && v.built_rev == r0 && ht_block(tab, "paragraph 74999 ") > 0, "...it lands: the whole page, one revision old")
 			js := html_jobs_started
@@ -2390,12 +2390,12 @@ when NEWTPAD_TESTS {
 				tab := ht_tab(page, "C:\\nowhere\\close.html")
 				tab.md_mode = .Split
 				ht_frame(tab, time.tick_now(), &place)
-				c0 := sync.atomic_load(&html_jobs_cancelled)
+				c0 := sync.atomic_load(&html_jobs_canceled)
 				running := tab.html.job.th != nil && !sync.atomic_load(&tab.html.job.done)
 				tc := time.tick_now()
 				ht_tab_close(tab)
 				ms := time.duration_milliseconds(time.tick_since(tc))
-				ht_chk(&bad, running && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && ms < 200, fmt.tprintf("closing the tab cancels and joins its running job in %.1f ms", ms))
+				ht_chk(&bad, running && sync.atomic_load(&html_jobs_canceled) == c0 + 1 && ms < 200, fmt.tprintf("closing the tab cancels and joins its running job in %.1f ms", ms))
 			}
 			// A result that finished but no frame merged.
 			{
@@ -2417,17 +2417,17 @@ when NEWTPAD_TESTS {
 					tab.md_mode = .Split
 					ht_chk(&bad, doc_is_file_backed(tab), "fixture: the 24 MB page is read through a file source")
 					ht_frame(tab, time.tick_now(), &place)
-					c0, mc := sync.atomic_load(&html_jobs_cancelled), html_main_converts
+					c0, mc := sync.atomic_load(&html_jobs_canceled), html_main_converts
 					running := tab.html != nil && tab.html.job.th != nil && !sync.atomic_load(&tab.html.job.done)
 					rok := doc_reload(tab)
-					ht_chk(&bad, running && rok && tab.html == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1, "a reload cancels the job and frees the reader with the old Document")
+					ht_chk(&bad, running && rok && tab.html == nil && sync.atomic_load(&html_jobs_canceled) == c0 + 1, "a reload cancels the job and frees the reader with the old Document")
 					tab.md_mode = .Split
 					ht_frame(tab, time.tick_now(), &place)
 					ht_chk(&bad, tab.html != nil && tab.html.partial && html_main_converts == mc + 1 && tab.html.job.th != nil, "...and the reloaded tab starts over: a prefix and a new job")
 					// A type change away from Html with that job running.
-					c0 = sync.atomic_load(&html_jobs_cancelled)
+					c0 = sync.atomic_load(&html_jobs_canceled)
 					doc_type_set(tab, .Plain, .User)
-					ht_chk(&bad, tab.html == nil && sync.atomic_load(&html_jobs_cancelled) == c0 + 1, "a type change away from Html cancels the job and frees the reader")
+					ht_chk(&bad, tab.html == nil && sync.atomic_load(&html_jobs_canceled) == c0 + 1, "a type change away from Html cancels the job and frees the reader")
 					doc_close(tab)
 				} else {
 					ht_chk(&bad, false, "fixture: the 24 MB page opens")
@@ -2441,12 +2441,12 @@ when NEWTPAD_TESTS {
 				a.active = app_add(&a, tab)
 				tab.md_mode = .Split
 				ht_frame(tab, time.tick_now(), &place)
-				c0 := sync.atomic_load(&html_jobs_cancelled)
+				c0 := sync.atomic_load(&html_jobs_canceled)
 				running := tab.html.job.th != nil && !sync.atomic_load(&tab.html.job.done)
 				tc := time.tick_now()
 				app_destroy(&a)
 				ms := time.duration_milliseconds(time.tick_since(tc))
-				ht_chk(&bad, running && sync.atomic_load(&html_jobs_cancelled) == c0 + 1 && ms < 200, fmt.tprintf("the exit's teardown cancels the running job and is done in %.1f ms", ms))
+				ht_chk(&bad, running && sync.atomic_load(&html_jobs_canceled) == c0 + 1 && ms < 200, fmt.tprintf("the exit's teardown cancels the running job and is done in %.1f ms", ms))
 			}
 			ht_chk(&bad, sync.atomic_load(&html_outs_live) == o0, fmt.tprintf("every Html_Out allocated in this section was freed (%d live, want %d)", sync.atomic_load(&html_outs_live), o0))
 		}
