@@ -16117,6 +16117,25 @@ Pictures: `docs/ui-redesign/progress/trusted-servers/board-1.png` (light and dar
 the Settings list with two servers and empty, a local note whose picture is on a listed share
 through the driver's fake share).
 
+## 6ey.1. The owner's answers to the v0.135–v0.137 hand checks (2026-12-13, v0.137.1, on main)
+
+Wyatt passed every hand check, A01–A09 of `docs/ui-redesign/decisions/checks-2026-12-13.md`
+(snap flyout once Windows' own setting was on, system menu, scrollbar gap, no bar when the file
+fits, the Shift chords, the footer switches, and the trusted-servers link, picture and remove
+flows). On the six questions he said "do what you think, i dont want to remove features though".
+Taken as built for Q02–Q05 (Table view on PSV and `;` CSV kept; the switch on a viewed untitled
+tab kept; "Alt+Shift+F" order kept; 3 px thumb gap kept). Two changes:
+
+- **Q01: Ctrl+Shift+Z is Redo**, its own Shift row in `default_bindings`. Ctrl+Y stays first, so
+  the menus still teach it. `Undo` stays in `shift_fallback_refused` as a guard. The find card
+  still refuses it (`find_fallback_writes_doc`: Redo writes to the document, like Ctrl+Y there).
+  keytest's Shift-held table and keymaptest's "owner's rows set the Shift bit" (now seven) hold it.
+  Sabotage (row removed): `Ctrl+Shift+Z -> None FAIL want=Redo`.
+- **Q06: the network question draws every button plain** (`Question_View.plain`). A filled
+  "Open" beside a focused Cancel pointed the eye at the risky answer. trusttest checks the view
+  flag. Sabotage: `FAIL every button is drawn plain: no filled Open beside the focused Cancel`.
+  The draw reads the flag in one place (`primary := k == 0 && !v.plain`); no pixel test.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
