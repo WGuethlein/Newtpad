@@ -16772,6 +16772,89 @@ the same `license` command with `--date` set to the renewal day.
 
 The merge sweep had one red: `updateapplytest`, "exe_replace on the running exe: Aside_Failed". The v0.139.0 agent saw the same now and then under load. Cause: in `exe_replace` (src/platform/install.odin) only the roll back used `move_retry`; the rename of the running exe aside and the move of the new exe in were single tries, so a scan holding the exe for a moment failed a real update. Both now use `move_retry` (10 tries, 100 ms apart, on the worker). New check: "the exe held for 250 ms: the rename aside retries, the update goes in". Sabotage (the single `move_file` put back): `FAIL ... (got Aside_Failed)`. The same case's "the cleanup removed the old exe" check now allows 2 s for the image lock to go after the child exits (the product cleanup runs at every start, so a miss is only deferred). Stress: 18 of 18 runs ok with 6 in parallel, 5 of 5 alone.
 
+## 6fd. American English across the tree (2026-12-14, v0.142.0, branch `chore/american-english`)
+
+The owner's instruction: "all documentation and strings should be in American English, not
+British". §6fc had already made it the rule for new text; this batch converts the old text. UI
+strings, log and error text, comments, docs, research notes, test names and test output, tool
+scripts and Odin identifiers now spell color, center, behavior, license, gray, canceled,
+neighbor, honor, labeled, modeled, artifact, judgment, analog, catalog, defense, skeptic, and
+-ize / -ization (normalize, initialize, serialize, recognize, rasterize, tokenize, ...). Four
+idioms went too: maths, burnt, mum and "full stop" (the punctuation sense).
+
+**The converter was a script, not a hand edit.** A fixed word table (no blind `-ise` rule:
+"promise", "precise", "exercise", "noise", "otherwise" and the rest are not British), case kept
+(`Colour` -> `Color`, `CENTRE` -> `CENTER`), run in four passes that are each one commit: docs;
+Odin comments and string literals plus every tool script; Odin identifiers (133, in 26 files);
+then the one renamed name a user's file can hold. Odin source was split into comment/string and
+code regions by a small tokenizer, so the identifier commit is exactly the code-region hits and
+the compiler checked it. All files were read and written as UTF-8 with their own line endings.
+Two files were renamed with `git mv`: `docs/superpowers/specs/2026-12-09-user-coloring-design.md`
+and `docs/ui-redesign/direction-d/shots/s1-quiet-gray.png`, and every reference followed. The
+headless mode `fieldcolourtest` is now `fieldcolortest`. The driver's `layout` reply names a
+widget's middle `center` (was `centre`); `hcseamtest.py` and `realclicktest.py` read the new key.
+
+### What a user's file can still say
+
+Only one stored name changed spelling: the theme role **`Md_Callout_Grey` -> `Md_Callout_Gray`**
+(theme key `md_callout_grey` -> `md_callout_gray`). Settings store numbers, not names; keys.txt
+command and context names, session and recent files, and the built-in language ids hold no
+British spelling (checked: `Command_Id` already said `License_*`). So the compatibility rule is
+narrow and in one place: **`base.us_spelling`** (`src/base/spelling.odin`) rewrites the old
+spellings (grey, colour, centre, behaviour, licence, cancelled) case-kept, and every reader of a
+user-written name tries the name as written first and through `us_spelling` only when that
+fails. New files are always written in the new spelling.
+
+| Reader | Old name still read | Test | Sabotage (alias removed) |
+|---|---|---|---|
+| theme file (`theme_role_from_key`) | `md_callout_grey #123456` | `themetest` "old spelling" | `FAIL old spelling: md_callout_grey lands on Md_Callout_Gray ([0.6196, 0.6196, 0.6196, 1])` |
+| rules.txt (`rules_role_from_name`) | `Md_Callout_Grey`, `md_callout_grey` | `rulestest` "the old spelling" | `FAIL the old spelling Md_Callout_Grey still lands on Md_Callout_Gray: false Bg_Base / false Bg_Base, 2 refused` |
+| .lang role (`lang_role_index`) | `role = "Md_Callout_Grey"` | `test_lang_role_old_spelling_lands` | `Md_Callout_Grey -> 255, false (want 1, the Md_Callout_Gray slot)` |
+| .lang fill role (`p_role`) | `Bg_Grey` is still refused as a *background* role, not as unknown | same test | `Bg_Grey is refused as a background role (unknown role "Bg_Grey")` |
+| command palette | `>colour rules` finds "Edit Color Rules…" | `palettetest` | `cmd '>colour rules' finds "Edit Color Rules…": false (0 results) FAIL` |
+
+`tools/theme-fixtures/*-v0117.theme` keep `md_callout_grey` on purpose: `themetest` loads them,
+so they are a second, standing old-file test.
+
+### What stays British, and why (111 hits, from 3,677, not counting this entry's own quotes of the old names)
+
+| Kept | Hits | Reason |
+|---|---|---|
+| The alias table, its tests, and comments naming the old spelling | 39 | compatibility (`spelling.odin`, `spelling_test.odin`, the four readers, `themetest`/`rulestest`/`palettetest` inputs) |
+| `tools/obsidian-ref/known-diffs.json` | 32 | the parity ledger's notes; ledgers are not rewritten for spelling |
+| Test fixtures whose bytes are the input | 19 | `tests/html/*` (6: "Colour: Sage", "harbour", "litres"), `tools/theme-fixtures` (8), the Obsidian `table-align` fixture and its two references ("Centre"), the consent test's sample `<img alt>` |
+| History | 12 | commit messages quoted in plans (7), the branch name `feat/licence` (3), the old identifier `update_licence_allows` named as what was renamed (2) |
+| The owner's own words | 4 | "I don't know about the colour shades…" (spec and `markdown.odin`) and "they're even a different colour" |
+| `CLAUDE.md` | 4 | 3 in the file ("behaviour" ×2, "Partially honoured") plus the audit that quotes it; **the constitution was not edited by this batch — the owner should convert those three words himself** |
+| Outside name | 1 | MCP's `notifications/cancelled` method in `newtpad_mcp.py` |
+
+Before and after, by word (all tracked text files): colour 1,682 -> 39; the -ise/-isation family
+536 -> 10; centre/centred/centring 375 -> 6; behaviour 269 -> 4; licence 162 -> 7; grey 135 ->
+25; neighbour 130 -> 0; honour 110 -> 3; cancelled 84 -> 3; labelled 71 -> 8; artefact 24 -> 0;
+judgement 18 -> 0; analogue 14 -> 0; defence 13 -> 0; modelled 12 -> 0; flavour 7, favour 6,
+harbour 5 -> 5, spelt 4, catalogue 3, signalled 3, travelled 3, sceptic 3, acknowledgement 2,
+analyse 2, rigour, labour, marshalling, litres 1 -> 1. The rest of each pair is 0.
+
+Also fixed: two mojibake sequences an ANSI rewrite had left (`version.odin`'s header had
+`Ã¢â‚¬â€` for an em dash; `answers-2026-12-13.md` had `Â§`). The other `Ã`/`â€` in the tree are
+deliberate examples of mojibake (`cafÃ©` in the CP1252 tests, HANDOFF's two `Ã—` examples, the
+development loop's `â€"`).
+
+### Verification
+
+- `odin test src\base` 362 ok (2 new), `odin test src\ui` 78 ok; `build.bat` and `odin check src\program` with
+  `NEWTPAD_TESTS` on and off, `tools\sign` and `tools\gen_icon` checked, at every commit.
+- `tools\sweep.ps1`: 205 modes, **red 0** (including the drive selftest, `hcseamtest` 196 checks,
+  `htmlconsenttest`). `updateapplytest` read RED once in a mid-run look at `sweep.csv` ("after it
+  exited, the cleanup removed the old exe") and ok in the final table; three standalone runs were
+  ok. That is §6fc.1's timing check under load, not this batch.
+- `python tools\drive\seamtest.py`: all ok (314 s).
+- `tools\obsidian-ref\run.py` (`compare.py` was edited): both configs 76 fixtures, 0 new, 0 fixed-but-ledgered,
+  0 errors, exit 0. A first full run exited 1 with its failing line lost to a truncated capture;
+  the rerun of each config alone and of both together were clean.
+
+Release exe: 2,853,888 -> 2,855,424 bytes (+1,536: the alias table and its four call sites).
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
