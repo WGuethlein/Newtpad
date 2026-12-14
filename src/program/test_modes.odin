@@ -31185,6 +31185,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						case .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End, .Word_Left, .Word_Right, .Page_Up, .Page_Down,
 						     .Backspace, .Delete_Fwd, .Delete_Word_Back, .Insert_Newline, .Insert_Tab, .Clear_Selection, .Find_Close, .Context_Menu:
 							continue
+						// The install offer's "Don't ask again": an answer to that notice
+						// only (HANDOFF §6ez). In the palette it would be a verb with no
+						// question in front of it.
+						case .Install_Decline:
+							continue
 						}
 						append(&missing, c)
 					}
