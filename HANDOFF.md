@@ -16185,7 +16185,7 @@ check, at most 3 redirects, a size cap of 64 MB / 4 KB, a wall deadline).
 
 **The swap.** Stage `<exe>.new`, rename the running exe to `<exe>.old-<pid>` (Windows allows a
 rename of a running image, not a delete), move `.new` in, read it back and compare its SHA-256 to
-the verified bytes. Every failure puts the old exe back and says so in one line. The next start
+the verified bytes. Every failure puts the old exe back and says so in one line (after the review: or, if that fails too, says where the old exe is kept; see below). The next start
 deletes `.old-*`, `.new` and `.bad` beside the installed exe.
 
 **The restart.** "Restart now" refuses (one Error notice) when Restore session is off and a tab
@@ -16197,7 +16197,7 @@ instance anywhere.
 
 **The uninstall** (`newtpad.exe --uninstall`, read before the test modes and before the instance
 claim, exact argument count): it acts only when this exe IS the installed one, refuses while a
-Newtpad runs ("Close Newtpad first"), asks yes/no, then asks a second question with No as the
+Newtpad window is open ("Close every Newtpad window first"), asks yes/no, then asks a second question with No as the
 default: delete settings, themes and the unsaved tabs too? Yes sends `%APPDATA%\Newtpad` to the
 Recycle Bin, never a hard delete. The running exe is moved to `%TEMP%`. Only the files Newtpad put
 in the install folder are deleted, and the folder only when empty. An Inno Apps entry for the same
@@ -16255,8 +16255,9 @@ In a test build (`NEWTPAD_TESTS`, every debug build):
 
 ### Numbers
 
-Release exe: v0.137.1 (main) 2,656,768 bytes; this branch 2,791,936 bytes (+135,168 bytes, +132.0 KB). No new
-library: `core:crypto/ed25519` and `core:crypto/sha2` are Odin core.
+Release exe: v0.137.1 (main) 2,656,768 bytes; this branch 2,802,688 bytes (+145,920 bytes, +142.5 KB;
++135,168 before the review fixes). No new library: `core:crypto/ed25519` and `core:crypto/sha2` are
+Odin core.
 
 ### Not verified (a person must do these)
 
@@ -16265,23 +16266,29 @@ library: `core:crypto/ed25519` and `core:crypto/sha2` are Odin core.
 - SmartScreen on the downloaded exe, and on the swapped exe at the restart.
 - A real update from GitHub: no signed release exists yet, because the release key does not exist.
 - A restart through the real window close (the tests arm it and check the command line only).
+- The Recycle Bin's "delete for good?" question (`FOF_WANTNUKEWARNING`): a test build never
+  recycles. The uninstall's check for torn-off windows (`instance_window_open`): a test build
+  never uninstalls. `newtpad.exe --install` and the new `install.ps1`: a test build refuses the
+  mode, and running the real one would change this PC.
 
 ### Hand checks for Wyatt
 
-1. Make the key once (see below), commit `src\program\release_pubkey.txt`, release.
-2. Copy the released newtpad.exe to Downloads and start it. Expected: the Install notice. Click
-   Install. Expected: "Newtpad is installed." Start menu has Newtpad; right-click a .log file >
-   Open with lists Newtpad; Settings > Apps lists Newtpad once, with the version.
-3. Start the copy in Downloads again and click "Don't ask again". Start it again: no notice.
-4. Settings > About: "Check at start" is on. Turn it off, restart: no check (the log has no
+1. Close Newtpad, then run `.\install.ps1` once. It now calls `newtpad.exe --install`. Expected:
+   "Newtpad installed."; Settings > Apps lists Newtpad once; the Start menu has it.
+2. Make the key once (see below), commit `src\program\release_pubkey.txt`, release.
+3. Copy the released newtpad.exe to Downloads and start it. Expected: the Install notice. Click
+   Install. Expected: "Installing Newtpad..." then "Newtpad is installed." Right-click a .log file
+   > Open with lists Newtpad.
+4. Start the copy in Downloads again and click "Don't ask again". Start it again: no notice.
+5. Settings > About: "Check at start" is on. Turn it off, restart: no check (the log has no
    `update:` line).
-5. After the NEXT signed release: start the installed Newtpad with a tab that has unsaved text.
+6. After the NEXT signed release: start the installed Newtpad with a tab that has unsaved text.
    Expected: "Newtpad x is available" -> Update -> "installed. Restart to use it." -> Restart now.
    Newtpad closes, starts again as the new version, the unsaved tab is back. Next start: no
    `newtpad.exe.old-*` beside the exe.
-6. Settings > Apps > Newtpad > Uninstall with Newtpad open: "Close Newtpad first". Close it, run
-   it again: Yes, then No for the data. Start menu entry, Open with entry and PATH entry are gone;
-   `%APPDATA%\Newtpad` is still there.
+7. Tear a tab off into its own window, then Settings > Apps > Newtpad > Uninstall. Expected:
+   "Close every Newtpad window first". Close all, run it again: Yes, then No for the data. Start
+   menu entry, Open with entry and PATH entry are gone; `%APPDATA%\Newtpad` is still there.
 
 ### The release key (Wyatt runs this once, from the repo root)
 
@@ -16291,20 +16298,74 @@ build\newtpad-sign.exe keygen
 ```
 
 It writes the private key to `%USERPROFILE%\.newtpad-release\release-ed25519.key` (or
-`$env:NEWTPAD_RELEASE_KEY`) and refuses to overwrite one. It writes the public key to
-`src\program\release_pubkey.txt`; commit that file. Back up the private key: without it no
-installed copy accepts an update. Until the key exists, release.ps1 prints "NOT SIGNED" in yellow
-and attaches no .sig, and installed copies refuse the update ("this build has no key to check
-updates with").
+`$env:NEWTPAD_RELEASE_KEY`) and the public key to `src\program\release_pubkey.txt`; commit that
+file. Back up the private key: without it no installed copy accepts an update. `keygen` refuses
+when the key file exists, and when `release_pubkey.txt` already holds a key (`keygen --rotate`
+replaces it, and says that every installed copy will then refuse later updates).
 
-### Owner questions
+Release states (`tools\sign\sign-release.ps1`, run by release.ps1 BEFORE `git tag`):
 
-- Delete `installer/newtpad.iss`, `build-installer.ps1` and `release.ps1 -Installer` now?
-- Should `install.ps1` call `newtpad.exe` to install, so there is one installer?
-- The install always adds the PATH entry. Keep it, or make it a choice?
-- ui-spec §15 "First run: no notice" is amended for the install offer. Correct?
-- The test child `updateapplytest hold` is a second argument to a known mode (like
-  `updatetest live`). Acceptable?
+| release_pubkey.txt | private key | release.ps1 |
+|---|---|---|
+| `none` | absent | releases UNSIGNED, prints "NOT SIGNED" in yellow; installed copies refuse it |
+| `none` | present | stops: the key does not match (run keygen properly, commit the file) |
+| a key | absent | stops: restore the key from its backup |
+| a key | another key | stops |
+| a key | the matching key | signs, verifies, attaches `newtpad.exe.sig` |
+
+### Owner decisions on the open questions (orchestrator, 2026-12-13, from Wyatt's earlier choices)
+
+- `installer/newtpad.iss`, `build-installer.ps1` and `release.ps1 -Installer`: deleted.
+- `install.ps1` calls `newtpad.exe --install` (one installer). It still refuses while Newtpad
+  runs; `-Force` (Stop-Process) is gone: ending Newtpad would lose unsaved tabs.
+- The install always adds the PATH entry.
+- ui-spec §15's first-run install notice: correct.
+- `updateapplytest hold` as a second argument: acceptable.
+
+### Red-team review (REVISE) and what changed
+
+The review found no forgery, replay, downgrade, TOCTOU or parser attack on the signature and the
+trust check. It found six required faults around them. All are fixed on this branch.
+
+| # | Fault | Fix | Test |
+|---|---|---|---|
+| 1 | PATH clobber: the install ignored the read's result, so a PATH value it could not read (REG_MULTI_SZ, REG_BINARY, a value that grew between two calls, a lone surrogate, a refused read) was taken as empty and replaced by the Newtpad folder alone. | `plat.reg_read_sz` returns `Ok / Missing / Failed`; ERROR_MORE_DATA is retried; unpaired surrogates are Failed. Install and uninstall write PATH only after `Ok` (or `Missing`, at install). On `Failed` the PATH is left alone and the notice says "Newtpad is installed, but your PATH was not changed, ...". | installtest writes `Environment\Path` as REG_MULTI_SZ and as REG_BINARY under the test root: the read is Failed, install and uninstall leave the value byte-identical and report it. No PATH at all: one is made. |
+| 2 | `keygen` refused only when the private key FILE existed, so after a lost key it silently replaced the trusted public key. | It also refuses when `release_pubkey.txt` holds a key, unless `--rotate` (with a warning). | `tools\sign\test.ps1` |
+| 3 | release.ps1 released unsigned whenever the private key was missing, even with a trusted key. | `tools\sign\sign-release.ps1`: only `none` + no key may release unsigned; every other state stops before `git tag`. | `tools\sign\test.ps1` (all five states) |
+| 4 | "Also delete your settings" could delete permanently with no word: `FOF_ALLOWUNDO` alone deletes for good when the bin cannot take the folder. | `FOF_WANTNUKEWARNING`: Windows asks before a permanent delete, even with `FOF_NOCONFIRMATION`; a No keeps everything. The question now says so. | Not testable: a test build never recycles. |
+| 5 | `exe_replace` did not check its roll back: a failed put-back could leave no newtpad.exe, or keep the new exe while the UI said "failed", and the next start then deleted `.old-<pid>`, the only copy of the old exe. | Each roll back step is retried (10 x 100 ms) and checked; the put-back replaces the new exe when it could not be moved out. Two new results say what is left: `Kept_New` (the new exe is at the target) and `No_Exe` (nothing is). The old exe is then renamed to `newtpad.exe.previous`, which no cleanup deletes, and the error notice names the file. `exe_cleanup_beside` deletes nothing when there is no exe at the target. | updateapplytest holds the real file open, without delete sharing, at the moment a scanner would: (a) the new exe before the readback -> `Kept_New`, `.previous` kept through the cleanup; (b) the same lock let go after 250 ms -> the retries put the old exe back; (c) the old exe after it was renamed aside, with the move in failing -> `No_Exe`, and the cleanup deletes nothing. |
+| 6 | `install_run` did the whole install on the UI thread: megabytes of reads and writes, ~80 registry writes, a COM shortcut and a WM_SETTINGCHANGE broadcast with 2 s per window. | A third job, `.Install`, on the one update worker; `install_poll` posts the result once. About shows "Installing Newtpad...". | installtest: `install_run` starts the worker with the Install job; the result is a Success notice. |
+
+Recommended items:
+
+- 7, done: the uninstall also refuses while any window of the Newtpad class is open (a torn-off
+  window does not hold the mutex).
+- 8, done: the uninstall moves or deletes the exe FIRST; if that fails, nothing else is changed
+  (installtest holds the exe open: the Apps entry and the associations stay). The exe moved to
+  `%TEMP%\newtpad-uninstall-<pid>.exe` is deleted by the next start of any Newtpad, or by
+  Windows' temp clean-up. Accepted: with no other Newtpad, it stays until then.
+- 9, done: the restart's armed flag is taken with one atomic exchange, so the main thread and the
+  teardown watchdog can never start two successors.
+- 11, done: Install by hand (About, palette, `--install`) refuses when the installed version is
+  newer: "Newtpad x is installed, and it is newer than this copy".
+- 12, done: `version_parse` takes only canonical tags: a lowercase `v` and no leading zeros
+  (`V0.139.0`, `01.02.03`, `v0.0139.0` are refused), because the URL is rebuilt from the integers.
+- 14, done: `*.key` is in `.gitignore`.
+
+Sabotage of the review fixes (each put back after):
+
+| Bug put back | FAIL line |
+|---|---|
+| 1: PATH read through the old `reg_get_sz`, result ignored | `FAIL REG_MULTI_SZ: install_apply installs and reports the PATH ("", warn "")`, `FAIL REG_MULTI_SZ: the value is unchanged after the install`, and the same for REG_BINARY |
+| 2: keygen guard skipped | `FAIL keygen while release_pubkey.txt holds a key (private key lost): refused, the trusted key unchanged` |
+| 3: unsigned allowed whenever the key is missing | `FAIL a trusted key and no private key: STOP, exit 1 (got 2)` |
+| 5: readback roll back reports Readback_Failed again | `FAIL readback failed, new exe locked: Kept_New, not Readback_Failed (got Readback_Failed)`, `FAIL the next start's cleanup does not delete .previous` |
+| 5: failed put-back reports Move_Failed again | `FAIL move in failed, old exe locked: No_Exe, nothing at the target (got Move_Failed)` |
+| 5: no retries | `FAIL a lock that goes after 250 ms: retried, the old exe back, nothing beside it (got Kept_New)` |
+| 5: cleanup with no exe at the target | `FAIL with no exe at the target, the cleanup deletes nothing: .old-<pid> is the only copy` |
+| 6: install on the UI thread | `FAIL install_run starts the update worker with the Install job (the UI thread does not install)` |
+| 8: uninstall goes on when the exe cannot be removed | `FAIL exe held open: refused, the Apps entry and the associations are still there ("")` |
+| 12: leading zeros accepted | `FAIL "01.02.03" refused`, `FAIL "v0.0139.0" refused` |
 
 ## 7. Build environment (Windows, this machine)
 
