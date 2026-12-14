@@ -56,9 +56,10 @@ the end is complete by construction.
 - **A bare launch** gives you an empty scratch buffer (or your restored session).
 - **One portable exe, 1.38 MB** (1,445,376 bytes, measured at v0.66.0 from a clean `build.bat release`).
   No install required and nothing to ship beside it — the only runtime dependencies are DLLs Windows
-  already has. Well inside the ~2–3 MB the product principles set. An optional Inno Setup installer
-  exists (`installer/newtpad.iss`) — per-user, HKCU and `%LOCALAPPDATA%` only, no elevation.
-  *Not verified:* the installer has never been compiled or run.
+  already has. Well inside the ~2–3 MB the product principles set. *Since v0.138.0* the exe is its
+  own installer: started from anywhere but its install folder it offers to install (per user,
+  HKCU and `%LOCALAPPDATA%` only, no elevation), and it updates itself from signed GitHub releases.
+  The Inno Setup installer is gone. See HANDOFF §6ez.
 
 ### External changes
 

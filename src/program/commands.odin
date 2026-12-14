@@ -165,6 +165,11 @@ Command_Id :: enum u8 {
 	Open_Languages_Folder,
 	// help
 	Check_For_Updates,
+	// the updater and the built-in installer (update_apply.odin, install.odin)
+	Update_Install,
+	Update_Restart,
+	Install_Newtpad,
+	Install_Decline,
 	// the sheet's Font screen (Edit > Font)
 	Font_Open,
 	Zoom_In,
@@ -445,6 +450,12 @@ command_table := [Command_Id]Command {
 	// says so. The user should not have to guess which row leaves the machine,
 	// and the menu row and the palette entry both read from this one string.
 	.Check_For_Updates        = {"Check for Updates (contacts GitHub)", "Help", .Active},
+	// The download, too, says where it goes.
+	.Update_Install           = {"Install Update (downloads from GitHub)", "Help", .Active},
+	.Update_Restart           = {"Restart to Finish Update", "Help", .Active},
+	.Install_Newtpad          = {"Install Newtpad on This PC", "Help", .Active},
+	// The install offer's "Don't ask again". Not in the palette: it is an answer.
+	.Install_Decline          = {"Don't Offer to Install", "Help", .Active},
 	.Font_Open                = {"Font...", "Edit", .Active},
 	.Zoom_In                  = {"Zoom In", "View", .Active},
 	.Zoom_Out                 = {"Zoom Out", "View", .Active},
@@ -2129,7 +2140,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	     .Palette_Prev, .Palette_Backspace, .Tab_New, .Tab_Open, .Tab_Close, .Tab_Next, .Tab_Prev, .Exit, .Menu_Close, .Menu_Next,
 	     .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Settings_Open, .Settings_File_Edit,
 	     .Settings_Pick, .Theme_Edit, .Keys_Edit, .Rules_Edit,
-	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Font_Open, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
+	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Update_Install, .Update_Restart, .Install_Newtpad, .Install_Decline, .Font_Open, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
 		return .Pass
 	// Opens a menu and moves nothing: the editor menu's anchor is read through
 	// doc_view_caret, and the filter list gets no menu until its own (owed, C6).
@@ -3428,6 +3439,18 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// frame loop) surfaces the answer. See update.odin.
 		menu_close(app)
 		update_start(app)
+	case .Update_Install:
+		// A worker again: the download and the check never run on this thread.
+		menu_close(app)
+		update_apply_start(app)
+	case .Update_Restart:
+		menu_close(app)
+		update_restart(app, w)
+	case .Install_Newtpad:
+		menu_close(app)
+		install_run(app)
+	case .Install_Decline:
+		install_decline(app)
 
 	case .Context_Menu:
 		context_menu_key(app, t, w)

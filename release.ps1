@@ -7,16 +7,13 @@
 #   .\release.ps1              build, tag, push (and gh release if available)
 #   .\release.ps1 -NoPush      build + tag locally only
 #   .\release.ps1 -DryRun      print what it would do, change nothing
-#   .\release.ps1 -Installer   also build and attach setup.exe (needs Inno Setup)
 #
-# -Installer is additive, never a substitute: the bare newtpad.exe is attached
-# either way. Principle 5 is "no install required", so the portable exe stays the
-# primary artifact and the setup.exe is an extra asset. If Inno Setup is absent
-# the installer step says so and skips; the release still goes out.
+# There is one download: newtpad.exe, which is its own installer (it offers to
+# install when started from anywhere else; HANDOFF 6ez), plus newtpad.exe.sig,
+# the signature the updater requires. The Inno Setup installer is gone.
 param(
     [switch]$NoPush,
-    [switch]$DryRun,
-    [switch]$Installer
+    [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -40,9 +37,6 @@ Write-Host "Releasing $tag" -ForegroundColor Cyan
 # at and nothing to type. A hardware- or HSM-backed EV certificate prompts for
 # its PIN in the driver's own dialog, outside this script.
 #
-# Called for BOTH artifacts: the exe before the installer wraps it, and the
-# setup.exe afterwards. Signing only the setup would leave an unsigned binary on
-# disk after install - and that is the one users actually run.
 function Invoke-CodeSign {
     param([Parameter(Mandatory = $true)][string[]]$Paths)
 
@@ -106,19 +100,26 @@ if (-not $DryRun) {
 
     $mb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
     Write-Host "  built $exe ($mb MB)" -ForegroundColor Green
-    # Before the installer wraps it, so the copy that lands on disk is signed too.
     Invoke-CodeSign -Paths @($exe)
 }
 
-# --- installer (optional) ---
-# build-installer.ps1 owns the ISCC hunt and exits 0 when Inno Setup is absent,
-# so a missing toolchain never costs us a release. -SkipBuild because the exe it
-# wraps was just built above.
-$setupExe = "build\newtpad-$version-setup.exe"
-if ($Installer) {
-    & (Join-Path $PSScriptRoot 'build-installer.ps1') -SkipBuild -DryRun:$DryRun
-    if ($LASTEXITCODE -ne 0) { Write-Error 'Installer build failed.'; exit 1 }
-    if (-not $DryRun -and (Test-Path $setupExe)) { Invoke-CodeSign -Paths @($setupExe) }
+# --- the update signature (installer/updater spec section 8) ---
+# AFTER code signing: Authenticode changes the exe's bytes, and the .sig must
+# cover the bytes that are uploaded. BEFORE the tag: tools\sign\sign-release.ps1
+# stops the release (exit 1) when a key is trusted but the release cannot be
+# signed with it. Only the state with no key at all may release unsigned.
+$sig = "$exe.sig"
+$signed = $false
+if (-not $DryRun) {
+    $signer = 'build\newtpad-sign.exe'
+    & odin build tools\sign -collection:src=src "-out:$signer"
+    if ($LASTEXITCODE -ne 0) { Write-Error 'The signing tool did not build. Nothing was tagged.'; exit 1 }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tools\sign\sign-release.ps1') -Exe $exe -Signer $signer
+    switch ($LASTEXITCODE) {
+        0 { $signed = $true }
+        2 { }
+        default { Write-Error 'The release is not signed for the updater. Nothing was tagged.'; exit 1 }
+    }
 }
 
 if ($DryRun) { Write-Host "[dry run] would tag $tag and push"; exit 0 }
@@ -162,10 +163,7 @@ $notes = @"
 
 # The exe first, always: it is the one that needs no install.
 $assets = @($exe)
-if ($Installer -and (Test-Path $setupExe)) {
-    $assets += $setupExe
-    $notes = $notes + "`n`nTwo downloads: ``newtpad.exe`` runs as-is from anywhere, and the setup.exe installs it per-user with an ""Open with"" registration and an uninstaller. Either is fine."
-}
+if ($signed) { $assets += $sig }
 & $gh release create $tag @assets --title "Newtpad $tag" --notes $notes --generate-notes
 if ($LASTEXITCODE -ne 0) { Write-Error "gh release create failed for $tag."; exit 1 }
 Write-Host "GitHub Release $tag created with $($assets.Count) asset(s) attached." -ForegroundColor Green

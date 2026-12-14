@@ -60,6 +60,7 @@ when NEWTPAD_TESTS {
 		{"link_style", .Links},
 		{"font_style", .Font_Style},
 		{"font_size", .Font_Size},
+		{"update_auto", .Update_Auto},
 	}
 	// Keys with no control, and why (settings.md lists them too).
 	@(private = "file")
@@ -209,7 +210,7 @@ when NEWTPAD_TESTS {
 					fmt.printfln("  FAIL key %q has no control on the sheet and is not listed as file-only", k)
 				}
 			}
-			st_chk(&bad, missing == 0 && len(keys) == 25, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
+			st_chk(&bad, missing == 0 && len(keys) == 26, fmt.tprintf("each of the %d keys in settings.txt has a control (%d) or is file-only with a reason (%d)", len(keys), len(SHEET_KEY_CTL), len(SHEET_FILE_ONLY)))
 			absent := 0
 			for kc in SHEET_KEY_CTL {
 				if _, _, ok := st_find_anywhere(&a, kc.ctl); !ok {

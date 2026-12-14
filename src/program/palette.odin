@@ -209,7 +209,9 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .History_Close, .History_Next, .History_Prev, .History_Jump,
 	     // Filter_Open supersedes it here: same key, but it opens find first
 	     // instead of silently toggling a mode with no visible UI.
-	     .Find_Toggle_Filter:
+	     .Find_Toggle_Filter,
+	     // The install offer's answer, not a command anyone looks for.
+	     .Install_Decline:
 		return false
 	}
 	return true

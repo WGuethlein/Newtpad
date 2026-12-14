@@ -15,6 +15,7 @@
 // does not run it.
 package platform
 
+import "base:intrinsics"
 import win "core:sys/windows"
 
 // End this process NOW, from inside. No C runtime atexit, no DLL_PROCESS_DETACH,
@@ -25,8 +26,67 @@ process_exit_hard :: proc "contextless" (code: u32) {
 	// exittest.py's control: with the hard exit off, the after-main hang below
 	// must keep the process alive, or the test proves nothing.
 	when NEWTPAD_TESTS {if exit_test_env_is("NEWTPAD_TEST_EXIT_SOFT", "1") {return}}
+	exit_restart_fire()
 	win.TerminateProcess(win.GetCurrentProcess(), code)
 	for {win.Sleep(win.INFINITE)} // TerminateProcess on ourselves does not return
+}
+
+// --- the restart after an update (installer/updater spec §5.3) ----------------
+//
+// "Restart now" arms this and then closes the window the ordinary way: hot exit
+// saves every tab. The successor is started HERE, in process_exit_hard -- the one
+// exit every GUI run takes, the teardown watchdog's included -- after every defer
+// of main, so the session is on disk. The single-instance mutex is let go first,
+// so the new process claims it and is the primary that restores the session. It
+// gets no arguments. Nothing else is ended: this process ends itself, as always.
+
+@(private = "file")
+restart_cmd: [1100]u16
+@(private = "file")
+restart_armed: bool // atomic: the main thread and the teardown watchdog can both reach the exit
+
+// Arm the restart with the exe to start. False (nothing armed) on a path that
+// does not fit, or in a driven process (the driver must never start a product
+// process). Main thread.
+exit_restart_arm :: proc(exe: string) -> bool {
+	when NEWTPAD_TESTS {if g_drive.on {return false}}
+	if exe == "" {return false}
+	cmd := cmdline_quote(exe, nil)
+	w := win.utf8_to_utf16(cmd, context.temp_allocator)
+	if len(w) + 1 > len(restart_cmd) {return false}
+	copy(restart_cmd[:], w)
+	restart_cmd[len(w)] = 0
+	intrinsics.atomic_store(&restart_armed, true)
+	return true
+}
+
+exit_restart_disarm :: proc() {intrinsics.atomic_store(&restart_armed, false)}
+
+when NEWTPAD_TESTS {
+	// updateapplytest: the command line an armed restart would run, "" when none.
+	exit_restart_command_for_test :: proc() -> string {
+		if !intrinsics.atomic_load(&restart_armed) {return ""}
+		n := 0
+		for restart_cmd[n] != 0 {n += 1}
+		s, _ := win.utf16_to_utf8(restart_cmd[:n], context.temp_allocator)
+		return s
+	}
+}
+
+@(private = "file")
+exit_restart_fire :: proc "contextless" () {
+	// Test and clear in ONE step (red-team recommendation 9): the main thread
+	// and the 10 s watchdog can both call process_exit_hard, and two successors
+	// must never start.
+	if !intrinsics.atomic_exchange(&restart_armed, false) {return}
+	instance_release()
+	si: win.STARTUPINFOW
+	si.cb = size_of(si)
+	pi: win.PROCESS_INFORMATION
+	if win.CreateProcessW(nil, cstring16(&restart_cmd[0]), nil, nil, win.FALSE, 0, nil, nil, &si, &pi) {
+		win.CloseHandle(pi.hThread)
+		win.CloseHandle(pi.hProcess)
+	}
 }
 
 // The exit code of a process its teardown watchdog had to end. Not 0, so the

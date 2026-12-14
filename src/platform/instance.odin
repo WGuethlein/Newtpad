@@ -17,6 +17,7 @@ foreign import user32_inst "system:User32.lib"
 @(default_calling_convention = "system")
 foreign kernel32_inst {
 	CreateMutexW :: proc(attrs: rawptr, initial_owner: win.BOOL, name: win.wstring) -> win.HANDLE ---
+	OpenMutexW :: proc(access: u32, inherit: win.BOOL, name: win.wstring) -> win.HANDLE ---
 }
 @(default_calling_convention = "system")
 foreign user32_inst {
@@ -50,6 +51,31 @@ instance_claim :: proc() -> bool {
 	instance_mutex = CreateMutexW(nil, win.BOOL(false), win.utf8_to_wstring(name))
 	if instance_mutex == nil {return true} // can't tell; behave as primary
 	return win.GetLastError() != win.ERROR_ALREADY_EXISTS
+}
+
+// Is a Newtpad running for this user (the single-instance mutex exists)? The
+// uninstall mode asks it before it removes anything; it closes nothing.
+// Is any Newtpad window open, in any process? A torn-off window runs in its own
+// process and does not hold the mutex, so instance_running alone misses it. The
+// uninstall refuses while one is open.
+instance_window_open :: proc() -> bool {
+	return win.FindWindowW(win.utf8_to_wstring(WINDOW_CLASS), nil) != nil
+}
+
+instance_running :: proc() -> bool {
+	SYNCHRONIZE :: 0x0010_0000
+	h := OpenMutexW(SYNCHRONIZE, win.FALSE, win.utf8_to_wstring(MUTEX_NAME))
+	if h == nil {return false}
+	win.CloseHandle(h)
+	return true
+}
+
+// Let the single-instance mutex go, at the very end of a process that is about
+// to start its successor (exit.odin's armed restart). Contextless: it runs inside
+// process_exit_hard, after every defer of main. The session is on disk by then.
+instance_release :: proc "contextless" () {
+	if instance_mutex != nil {win.CloseHandle(instance_mutex)}
+	instance_mutex = nil
 }
 
 // Hand `path` (empty = just focus) to the running instance. False if no window

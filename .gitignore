@@ -26,3 +26,7 @@ desktop.ini
 # Live-pass scratch: empty files used to exercise same-name and long-name tabs
 /test/
 /test1/
+
+# Release signing keys (newtpad-sign keygen). The private key lives outside the
+# repo; this is a second guard if one is ever copied in.
+*.key

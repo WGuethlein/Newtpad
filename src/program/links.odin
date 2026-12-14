@@ -152,7 +152,8 @@ TEXT_EXTS_RAW :: #load("../../text_exts.txt", string)
 @(private = "file")
 text_exts_cache: []string
 
-@(private = "file")
+// Also the built-in installer's "Open with" list (install.odin), as it is
+// install.ps1's: one list, three readers.
 text_exts_list :: proc() -> []string {
 	if text_exts_cache == nil {
 		out := make([dynamic]string, 0, 40) // process-lifetime; slices into static data
