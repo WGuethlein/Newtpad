@@ -2321,7 +2321,10 @@ md_wiki_abs :: proc(doc: ^Document, target: string) -> (abs: string, exists: boo
 	}
 	if v, hit := c.entries[abs]; hit {return abs, v, true}
 	// link_resolve's own door: link_stat, which refuses a non-local path without a syscall.
-	_, exists = link_resolve(doc, abs, Link{len = len(abs), kind = .Path, target_len = len(abs)})
+	// A network note resolves by its shape with no stat (§6ey): its existence is not
+	// known, so it is not claimed (as before: "not created yet").
+	tgt, rok := link_resolve(doc, abs, Link{len = len(abs), kind = .Path, target_len = len(abs)})
+	exists = rok && !tgt.net
 	if len(c.entries) < MD_WIKI_CACHE_CAP {c.entries[strings.clone(abs)] = exists}
 	return abs, exists, true
 }

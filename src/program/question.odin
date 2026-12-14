@@ -50,6 +50,7 @@ Question_Kind :: enum u8 {
 	Lossy_Encoding, // save_request: the encoding cannot hold some characters
 	Save_Damaged, // save_request: the original changed before it was secured
 	Replace_Tabs, // Replace all with Find in All Tabs on
+	Open_Network, // link_follow: a link to a server that is not allowed (trust.odin, §6ey)
 }
 
 // What was answered, by ROLE rather than by button index, so a kind's button
@@ -95,6 +96,7 @@ Question :: struct {
 	// Replace_Tabs: what the number asked about was, frozen at the ask
 	// (replace_tabs_ask): the query, and each tab counted, by gen, with its change
 	// witness. Heap-owned like `target`; the answer replaces in exactly these tabs.
+	// Open_Network: app.net_link's seq (the link's text is there, never here).
 	key:      u64,
 	set:      []Replace_Tab,
 }
@@ -310,6 +312,17 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.body = "Each tab gets one undo step for its changes."
 		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable
+	case .Open_Network:
+		// §6ey. Open and Always send the user's sign-in to that computer: they are
+		// marked destructive (Alt+letter only; Enter reaches them only once focused),
+		// and Cancel has focus.
+		v.oracle = "confirm_network"
+		host := net_link_host(app)
+		v.name = host
+		v.title = fmt.tprintf("Open a link to %s?", host)
+		v.body = fmt.tprintf("To open the link, Windows sends your sign-in to %s. If you select Always open, pictures from it also show with no question. Open it only if you trust this computer.", host)
+		set(&v, {"Open", fmt.tprintf("Always open from %s", host), "Cancel"}, {.Primary, .Other, .Cancel}, {'o', 'a', 'c'}, {true, true, false})
+		v.focus = 2
 	}
 	return
 }
@@ -349,6 +362,13 @@ question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
 		}
 	case .Replace_Tabs:
 		if ans == "yes" {return .Primary}
+	case .Open_Network:
+		switch ans {
+		case "open":
+			return .Primary
+		case "always":
+			return .Other
+		}
 	}
 	return .Cancel
 }
@@ -688,6 +708,8 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			}
 		}
 		replace_all_tabs_run(app, q.set)
+	case .Open_Network:
+		link_net_answer(app, q, d, a)
 	}
 }
 

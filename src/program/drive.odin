@@ -362,6 +362,11 @@ when NEWTPAD_TESTS {
 		// shipped (T9) a driven .html opens in it like any other, so this is not
 		// behind the NEWTPAD_DRIVE_HTML_READER variable the dark build used.
 		plat.g_http_hop = drive_fake_html_hop
+		// Nor for a network path (§6ey): the zone of a server is drive_fake_zone's
+		// answer, never the security manager's, and a picture on an allowed server is
+		// drive_fake_share's bytes, never a read of the share.
+		plat.g_zone_fake = test_zone_fake
+		md_img_net_fake = drive_fake_share
 		for &f in d.args.files {f = strings.clone(plat.drive_full_path(f))}
 		d.session_dir = strings.clone(plat.drive_full_path(sd))
 		drive_dir := fmt.tprintf("%s\\drive", d.session_dir)
@@ -402,6 +407,24 @@ when NEWTPAD_TESTS {
 		}
 		plat.drive_event(.Network, "html_fake_hop", strings.concatenate({r.host, r.path}, context.temp_allocator), "fixture" if h.res == .Ok else "refused")
 		return h
+	}
+
+	// The driven share: any file on a server under `.test` answers with the fixture
+	// PNG; any other server is "not there" (ERROR_BAD_NETPATH). Recorded as a
+	// network event, so a test counts what reached the share. Called on the network
+	// image worker.
+	drive_fake_share :: proc(path: string) -> (data: []u8, ok: bool, err: u32) {
+		buf: [plat.SERVER_BUF]u8
+		host, _ := plat.path_net_server(path, buf[:])
+		if strings.has_suffix(host, ".test") {
+			data = make([]u8, len(DRIVE_FAKE_PNG))
+			copy(data, DRIVE_FAKE_PNG)
+			ok = true
+		} else {
+			err = 53 // ERROR_BAD_NETPATH
+		}
+		plat.drive_event(.Network, "share_fake", path, "fixture" if ok else "refused")
+		return
 	}
 
 	// Spin (skip the idle wait) while a command is in flight.

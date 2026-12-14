@@ -22,12 +22,13 @@
 //     USB stick, a RAM disk and an ordinary fixed drive are all still resolved —
 //     see plat.path_is_local and OWED below.
 //
-// OWED (HANDOFF): resolving network targets needs an async resolver — a worker
-// that stats off-thread and feeds answers back into link_cache, the same shape
-// watch.odin already uses. Until it exists, a UNC or mapped-network-drive link
-// is text; links anchored under a UNC/mapped-network document folder don't
-// resolve either, even a plain relative one, because the anchor itself fails
-// plat.path_is_local. Removable and RAM-disk anchors are unaffected.
+// NETWORK LINKS (HANDOFF §6ey). A UNC or mapped-network-drive target -- written as
+// such, or a relative link anchored under a document on a share -- is decorated
+// by its SHAPE (plat.path_net_server names its server) and never stat'd here: so
+// "underlined" means "Ctrl+click will open it or ask", not "it exists". The click
+// goes through link_net_route: an allowed server's target is revealed in
+// Explorer, any other asks first (trust.odin). OWED: an async stat for network
+// targets (a worker feeding link_cache) would make "it exists" true again.
 package main
 
 import "core:fmt"
@@ -520,6 +521,7 @@ Link_Cache :: struct {
 	doc:      rawptr, // identity only, never dereferenced
 	revision: u64,
 	top:      int,
+	trust:    u64, // plat.trust_gen: a network target's answer can move with it
 	anchor:   string, // OWNED copy of doc.path; see link_cache_sync
 	budget:   int,
 	entries:  map[string]bool, // owned keys: raw target token -> resolves
@@ -546,6 +548,7 @@ link_cache_sync :: proc(doc: ^Document) {
 	if link_cache.doc == rawptr(doc) &&
 	   link_cache.revision == doc.revision &&
 	   link_cache.top == doc.top &&
+	   link_cache.trust == plat.trust_gen() &&
 	   link_cache.anchor == doc.path {
 		return
 	}
@@ -555,6 +558,7 @@ link_cache_sync :: proc(doc: ^Document) {
 	link_cache.doc = rawptr(doc)
 	link_cache.revision = doc.revision
 	link_cache.top = doc.top
+	link_cache.trust = plat.trust_gen()
 	link_cache.anchor = strings.clone(doc.path)
 	link_cache.budget = LINK_RESOLVE_BUDGET
 }
@@ -796,6 +800,7 @@ Link_Target :: struct {
 	line:   int,
 	col:    int,
 	is_url: bool,
+	net:    bool, // a network path: decorated by shape, never stat'd (§6ey)
 }
 
 when NEWTPAD_TESTS {
@@ -831,17 +836,12 @@ link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
 // never a walk up through parents. An untitled buffer has no anchor, so
 // relative links simply do not resolve there.
 //
-// A UNC target, or one on a letter GetDriveTypeW reports as DRIVE_REMOTE, does
-// not resolve, full stop -- which also means links_layout never decorates one.
-// A removable (USB) or RAM-disk target, and the same for the folder a relative
-// link anchors to, is not penalized: only the network case carries an unbounded
-// wait. Of the two ways to keep the UI thread off a network stat, refusing to
-// decorate is the one that stays refused: decorating optimistically would just
-// move the multi-minute block from the frame that draws the underline to the
-// click that follows it. The cost is real and is recorded as owed at the top of
-// this file: `\\server\share\x.log` and `smb://server/share/x` are plain text
-// until the async resolver exists, and so is anything anchored under a document
-// opened from a UNC path or a mapped network drive.
+// A UNC target, or one on a mapped network drive (in any spelling, and a
+// relative link anchored under a document on a share), resolves BY ITS SHAPE
+// with Link_Target.net set and no stat (§6ey): the click never stats it either,
+// it goes to link_net_route (reveal or ask). A removable (USB) or RAM-disk
+// target is not penalized: only the network case carries an unbounded wait.
+// Until v0.137.0 such a target did not resolve at all and stayed plain text.
 // The absolute-path construction shared by link_resolve (which stats the
 // result, refusing anything non-local without a syscall) and link_follow's
 // Ctrl+click bare-reveal branch (which reveals a non-local result WITHOUT
@@ -887,6 +887,16 @@ link_resolve :: proc(doc: ^Document, text: string, l: Link) -> (t: Link_Target, 
 	abs, aok := link_target_path(doc, raw)
 	if !aok {return {}, false}
 
+	// A network path (§6ey): resolved by its shape, with no stat -- a stat would
+	// block this thread for the redirector timeout. The click asks or reveals
+	// (link_net_route); nothing here touches the share.
+	hb: [plat.SERVER_BUF]u8
+	if _, net := plat.path_net_server(abs, hb[:]); net {
+		// No zone lookup here: this also runs for pictures (md_wiki_abs), and no
+		// picture host may reach MapUrlToZone (§6ey owner decision). The click asks
+		// the zone and waits up to TRUST_CLICK_WAIT for it (link_net_route).
+		return Link_Target{path = abs, line = l.line, col = l.col, net = true}, true
+	}
 	exists, _ := link_stat(abs)
 	// A broken link reaches no handler -- and so does a non-local one, which
 	// link_stat declined to look at rather than blocking the UI thread on.
@@ -911,11 +921,18 @@ link_resolve :: proc(doc: ^Document, text: string, l: Link) -> (t: Link_Target, 
 // then asks plat.path_is_local -- a cached drive-type classification, never
 // a stat. Split out from link_follow so the DECISION is testable without
 // invoking the real shell.
+//
+// §6ey: only a LETTER that is not a network drive gets here now (an unmapped
+// letter, optical). A UNC path or a network drive goes through link_net_route
+// (allowed: reveal; otherwise the question); a device path (`\\.\pipe\x`,
+// `\\?\GLOBALROOT`) is never handed to the shell.
 link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: string, want: bool) {
 	if l.kind == .URL {return "", false}
 	raw := text[l.start:l.start + l.target_len]
 	a, aok := link_target_path(doc, raw)
 	if !aok || plat.path_is_local(a) {return "", false}
+	if !(len(a) >= 3 && is_alpha(a[0]) && a[1] == ':' && (a[2] == '\\' || a[2] == '/')) {return "", false}
+	if plat.drive_is_remote(a[0]) {return "", false}
 	return a, true
 }
 
@@ -935,13 +952,11 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 // and the keyboard command have no such gate in front of them at all, so for
 // them this is the only thing standing between a dead target and silence.
 //
-// A non-local target (UNC, mapped drive) used to land in that same failure
-// branch unconditionally: link_resolve refuses it without a syscall, so what
-// the user got was "Could not resolve" immediately instead of a frozen
-// editor for the length of the SMB timeout. That refusal is still correct
-// for DECORATION -- rule 2 at the top of this file, "never advertise a
-// target we would decline" -- links_layout is untouched and still declines
-// to underline anything non-local.
+// A network target (UNC, mapped network drive) goes to link_net_route first
+// (§6ey): an allowed server's target is revealed as below; any other server's
+// asks first, because opening it sends the user's sign-in to that computer.
+// What is left for the bare reveal below is a letter that is not local and not
+// a network drive (an unmapped letter, optical media).
 //
 // But Ctrl+click is a stronger signal than an underline: the user is asking,
 // explicitly, right now, and there is a middle ground that costs nothing.
@@ -975,10 +990,11 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 //      review) -- relax is_delim later to support quoted paths with spaces
 //      and this concatenation becomes argument injection with no warning at
 //      either end.
-// Decoration stays off regardless of this change: we still cannot promise a
-// non-local target exists, only that asking Explorer to look is safe to do
-// unconditionally.
 link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, text: string, l: Link) {
+	// A network target, from any route (§6ey): an allowed server's is revealed,
+	// any other asks first. Before everything else, so no branch below can hand a
+	// UNC path to the shell without the question.
+	if link_net_route(app, doc, text, l) {return}
 	if abs, want := link_bare_reveal_target(doc, text, l); want {
 		if !plat.shell_reveal(abs) {
 			notice_error(app, fmt.tprintf("Could not open %s.", abs), .Link_Failed)

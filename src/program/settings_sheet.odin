@@ -80,6 +80,24 @@ Sheet_Ctl :: enum u8 {
 	Folder_Logs,
 	Folder_Languages,
 	Settings_File,
+	// The safe list's Remove buttons (§6ey), one per server in list order. A
+	// control per row, because focus and the driver name a control, not a row.
+	Trusted_Remove_0,
+	Trusted_Remove_1,
+	Trusted_Remove_2,
+	Trusted_Remove_3,
+	Trusted_Remove_4,
+	Trusted_Remove_5,
+	Trusted_Remove_6,
+	Trusted_Remove_7,
+	Trusted_Remove_8,
+	Trusted_Remove_9,
+	Trusted_Remove_10,
+	Trusted_Remove_11,
+	Trusted_Remove_12,
+	Trusted_Remove_13,
+	Trusted_Remove_14,
+	Trusted_Remove_15,
 	// About
 	Check_Updates,
 	About_Logs,
@@ -327,6 +345,19 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_part(m, .Folder_Languages, {kind = .Button, labels = one("Languages")})
 		sm_row(m, "Settings file", "settings.txt: every setting on this sheet, and some that change as you work.")
 		sm_part(m, .Settings_File, {kind = .Link, labels = one("Open settings file")})
+		// The safe list (§6ey): one row per server, each with Remove. No add field:
+		// a server is added only by the link question, which says what it means.
+		servers := trusted_list(s.trusted_servers)
+		if len(servers) == 0 {
+			sm_row(m, "Trusted computers", "None yet. When you open a link to another computer, Newtpad asks first. Choose “Always open from …” to add the computer here.")
+		} else {
+			sm_row(m, "Trusted computers", "Links and pictures on these computers open with no question. Links to computers in Local intranet or Trusted sites also open with no question, but their pictures show only if they are on this list.")
+			for h, i in servers {
+				if i >= TRUSTED_SERVERS_MAX {break}
+				sm_row(m, h)
+				sm_part(m, trusted_remove_ctl(i), {kind = .Button, labels = one("Remove")})
+			}
+		}
 	case .About:
 		sm_row(m, "Newtpad " + NEWTPAD_VERSION, fmt.tprintf("A fast text editor for Windows. Built %s.", build_date()))
 		note := "Newtpad asks GitHub if there is a newer version."
@@ -345,6 +376,15 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 
 @(private = "file")
 SEG_READING_2 := [?]string{"Sans", "Serif"}
+
+#assert(int(Sheet_Ctl.Trusted_Remove_15) - int(Sheet_Ctl.Trusted_Remove_0) + 1 == TRUSTED_SERVERS_MAX)
+
+// The Remove control of the i-th trusted server, and back (-1: not one).
+trusted_remove_ctl :: proc(i: int) -> Sheet_Ctl {return Sheet_Ctl(int(Sheet_Ctl.Trusted_Remove_0) + i)}
+trusted_remove_index :: proc(c: Sheet_Ctl) -> int {
+	if c < .Trusted_Remove_0 || c > .Trusted_Remove_15 {return -1}
+	return int(c) - int(Sheet_Ctl.Trusted_Remove_0)
+}
 
 // The Font screen's preview box: a pangram, the glyph line and the two-line code
 // panel, at the document's real size.
@@ -580,6 +620,13 @@ sheet_font_set :: proc(app: ^App, fi: int) {
 // Explorer and the sheet stays. The command runs through the frame's dispatch
 // (main.odin's frame_command), never from here: it can change the active tab.
 sheet_button :: proc(app: ^App, ctl: Sheet_Ctl) -> Command_Id {
+	if i := trusted_remove_index(ctl); i >= 0 {
+		// The keyboard stays on the row now there (the next server), or the last.
+		trusted_remove(app, i)
+		n := len(trusted_list(app.settings.trusted_servers))
+		app.sheet.focus = trusted_remove_ctl(min(i, n - 1)) if n > 0 else .Settings_File
+		return .None
+	}
 	#partial switch ctl {
 	case .Theme_File:
 		sheet_close(app)

@@ -1081,6 +1081,7 @@ when NEWTPAD_TESTS {
 		Confirm_Discard,
 		Confirm_Reopen,
 		Confirm_Lossy_Encoding,
+		Confirm_Network,
 		Message_Error,
 	}
 
@@ -1091,6 +1092,7 @@ when NEWTPAD_TESTS {
 		.Confirm_Discard        = "confirm_discard",
 		.Confirm_Reopen         = "confirm_reopen",
 		.Confirm_Lossy_Encoding = "confirm_lossy_encoding",
+		.Confirm_Network        = "confirm_network",
 		.Message_Error          = "message_error",
 	}
 
@@ -1105,6 +1107,7 @@ when NEWTPAD_TESTS {
 		.Confirm_Discard        = {"cancel", "save", "discard", "hold"},
 		.Confirm_Reopen         = {"no", "yes", "hold"},
 		.Confirm_Lossy_Encoding = {"cancel", "utf8", "anyway", "hold"},
+		.Confirm_Network        = {"cancel", "open", "always", "hold"},
 		.Message_Error          = {"ok"},
 	}
 

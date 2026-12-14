@@ -15866,6 +15866,257 @@ comparisons.
 - The find-match ticks are not drawn when the document fits (there is no bar to carry them);
   every match is on screen then.
 
+## 6ey. Trusted servers: pictures and links on a share, and a question before a network link (2026-12-13, v0.137.0, branch `feat/trusted-servers`)
+
+Design: `docs/superpowers/specs/2026-12-13-trusted-servers.md` (committed before the code).
+Owner decisions of 2026-12-13 (`docs/ui-redesign/decisions/answers-2026-12-13.md`): use the Windows security zones; ask before a
+Ctrl+click on a network link to a server that is not allowed, with "do not ask again"; ONE safe
+list for links and pictures; the list shows in Settings with a remove control on each row.
+Changed later the same day: the zones skip the question for LINKS only; a PICTURE needs the safe
+list or a mapped drive (see "Owner decision: pictures from the safe list only" below).
+
+### The problem
+
+Since v0.133.0 (§6eu) the preview never read a picture on a share or a mapped network drive, and
+a link to such a path was plain text. But a Ctrl+click on a network link (table view, the Open
+Link command, the context menu) went to Explorer with no question: Explorer opens an SMB session
+and Windows sends the user's NTLM sign-in to that computer.
+
+### The design
+
+- **Server identity** (`plat.server_normalise`, `src/platform/trust.odin`): lower-case ASCII;
+  IDN through `IdnToAscii`; `@SSL`, `@port`, `@SSL@port` stripped by a strict grammar; only
+  `[a-z0-9.-_]`; no leading or trailing dot, no `..`; IPv4 in any inet_aton spelling made
+  canonical `a.b.c.d` (`base.ip4_parse`), a numeric name that is not valid IPv4 refused. Shares
+  `pipe`, `mailslot`, `IPC$`, a `:` after the host and DOS device names are refused; a share is
+  required.
+- **A mapped drive's server**: `QueryDosDeviceW("X:")` gives
+  `\Device\LanmanRedirector\;X:<logon id>\server\share` (8.3 us measured, a local object-manager
+  call, no network DLL loaded); the component after `;X:<hex>` is the server. The drive cache now
+  keeps an answer for 10 s (it was the process lifetime), so a letter re-mapped to another server
+  is seen.
+- **The zone** (`MapUrlToZone`, `MUTZ_NOSAVEDFILECHECK`) is asked ONLY on the built URL
+  `\\<host>\newtpad\zone`, ONLY on a dedicated zone worker (COM MTA). The UI thread never calls
+  it, and only the link side asks (`trust_server_state`, from `link_net_route`). An unknown
+  server answers `Pending` until the answer is merged in `trust_frame`, once per frame; the click
+  waits for it at most 250 ms. Cache: 64 servers, oldest evicted, 10 min TTL (stale while asked
+  again), retry after 30 s, every answer marked stale on `WM_SETTINGCHANGE` (read from
+  `window.contrast_changed` before `theme_contrast_sync` clears it), a lookup over 1 s is logged.
+- **Allowed for a link** = zone 1 (Local intranet) or 2 (Trusted sites), or on the safe list.
+  **Allowed for a picture** = on the safe list, or a mapped network drive; never the zone. The
+  ONE picture producer is `plat.path_auto_read(path) -> {Refused, Local, Network}`;
+  `path_auto_readable` is `Local or Network`. Device paths are refused whatever the list says.
+- **The safe list**: settings key `trusted_servers a,b,c` (normal form, at most 16).
+  `trusted_sync` pushes it to the platform every frame, so a hand-edited settings.txt is seen too.
+  Writers: the question's "Always open" (`trusted_add`) and Settings ▸ Advanced's Remove
+  (`trusted_remove`). `trust_gen` moves when an allowed answer or the list changes; pictures and
+  the link cache refresh on it.
+- **Pictures** (`markdown_images.odin`): an allowed server's picture is read on a SECOND worker,
+  never the local one, so a dropped share cannot hold a local picture. A per-server down cache
+  (60 s after a read that failed with a NETWORK error, 32 servers; a missing file is not one) and a watchdog (a network job past 10 s marks its server
+  down; queued jobs for it end with no I/O; the blocked read is not cancelled, because
+  `CancelSynchronousIo` could cancel the NEXT job's read by race). `![[x.png]]` in a note on a
+  share goes to the door too.
+- **Links** (`links.odin`): a network target resolves BY ITS SHAPE (`Link_Target.net`), with no
+  stat, allowed or not; so it is decorated, and "underlined" means "Ctrl+click opens it or asks".
+  A wikilink to a note on a share is not claimed to exist (unchanged: "not created yet").
+- **The HTML reader** (`base/html_reader.odin`): a UNC image source and `file://host/share/x`
+  become `.Image_Local` with the UNC path, and the image door decides. `\\?\` and `\\.\` stay
+  refused. Links to shares stay refused (no link).
+
+### Every route that hands a network path from a document to the shell
+
+All of them end in `link_follow`, and its FIRST line is `link_net_route`:
+
+| Route | Before | Now |
+|---|---|---|
+| Ctrl+click in the editor (`main.odin` ~1450) | not decorated, so no click | allowed: reveal; else the question |
+| Ctrl+click in the table view (~1018) | Explorer, no question | allowed: reveal; else the question |
+| Ctrl+click in the Markdown preview / HTML Read (~1440) | not decorated | allowed: reveal; else the question |
+| Open Link Under Cursor (`commands.odin` .Open_Link) | Explorer, no question | allowed: reveal; else the question |
+| Context menu Open Link (`commands.odin` .Open_Link_At) | Explorer, no question | allowed: reveal; else the question |
+| `link_bare_reveal_target` (non-local letter) | any non-local path | only a letter that is neither local nor a network drive (unmapped, optical) |
+| A device path (`\\.\pipe\x`, `\\?\GLOBALROOT\...`) | Explorer | never the shell: "Could not find ..." |
+
+Not from document text, unchanged: Reveal in File Explorer on a tab (`.Tab_Reveal`, the tab's own
+path), File ▸ Open, Recent, session restore. Opening a TEXT file on an allowed share in a tab is
+still a reveal in Explorer, not a tab (a tab would read it on the UI thread): owed.
+
+### The question
+
+Title: "Open a link to {server}?" (the server elides like a file name). Body (after the review; it must fit the dialog's three lines):
+"To open the link, Windows sends your sign-in to {server}. If you select Always open, pictures from it also show with no question. Open it only if you trust this computer."
+Buttons: "Open" (Alt+O), "Always open from {server}" (Alt+A), "Cancel" (focus, Esc).
+Open and Always are marked destructive: their letter needs Alt and Enter reaches them only once
+focused. Oracle `confirm_network` = cancel / open / always / hold. The payload is POD (the tab by
+gen with its revision, epoch and length, and a seq); the link text is in ONE `app.net_link` slot.
+On the answer: the tab gone, nothing; the text changed, a note "click again"; Always on a full
+list opens once and says so.
+
+### Tests
+
+- **`trusttest`** (new headless mode, `src/program/test_trust.odin`): the producer (Pending, then
+  35 rows plain and 14 with the list: every §6eu spelling refused for a server that is not
+  allowed, allowed for intranet / trusted / listed in every spelling, device paths always
+  refused); the normal form, the cap and the settings.txt round trip; the image door counted
+  through `md_img_test_net_reads` (one read, for the allowed server only, none on the local
+  worker); the zone answer arriving after the picture was asked; the list added and removed
+  (pictures dropped both ways); links by shape with no stat; the question's continuation (Open,
+  Always, a changed tab, a device path); a slow share (1.5 s fake read) that must not delay a
+  local picture (it loads in ms); the watchdog; a missing file keeping its server, a server that
+  is not there going down.
+- **No mode asks Windows for a zone**: `test_mode_dispatch` sets `plat.g_zone_fake =
+  test_zone_fake` (`*.intranet.test` intranet, `*.trusted.test` trusted, else Internet) and
+  `mode_zone_guard` fails any mode that made a real lookup. A driven instance uses the same fake
+  and a fake share (`drive_fake_share`, a fixture PNG, recorded as a `network` event).
+- **`tools/drive/trustedtest.py`** (hidden driven instance, the real frame loop): Ctrl+click on an
+  intranet link reveals (one `shell` event) with no question; on `evil.invalid` the question
+  shows (title, buttons, default, body checked), Esc opens nothing, a click on "Always open from
+  evil.invalid" opens once and writes `trusted_servers evil.invalid`; the next click asks nothing;
+  Settings ▸ Advanced lists it, the Remove drawn on its row is the one a click there reaches, and
+  it empties the list; the next click asks again.
+- Updated for the new policy: `linktest` (a UNC link is decorated and resolves by shape with no
+  stat; link_follow on a not-allowed UNC asks), `mdimagetest` and `htmlimagetest` (settle the
+  zone first), base `html_conv_images` (share sources are `.Image_Local`; device sources refused).
+
+Sabotages (each restored, rebuilt):
+
+| Sabotage | FAIL line |
+|---|---|
+| producer: a refused server is `Network` | `FAIL path_auto_read("\\\\evil.invalid\\share\\x.png") = Network (want Refused)` (trusttest, 19 failures) |
+| network pictures on the local worker | `FAIL the local picture loads while the share sleeps (Pending in 3.007448s; the share takes 1.5s)` (trusttest, 6) |
+| every server allowed on a click | `FAIL a question shows (None)` (trustedtest, 9) |
+| "Always" does not add to the list | `FAIL settings.txt: trusted_servers None` (trustedtest, 4) |
+| Remove acts on the next row | `FAIL Remove: settings.txt has an empty list ('evil.invalid')` (trustedtest, 3) |
+| no watchdog | `FAIL past the limit, the server is marked down` (trusttest, 3) |
+| a list change does not refresh pictures | `FAIL the Missing picture was dropped when the list changed` (trusttest, 3) |
+| HTML reader: device sources pass | `img "file://./pipe/x" -> [...Image_Local...], want Image_Refused` (odin test src\base, 2 tests) |
+
+### Numbers
+
+Release 2,651,136 bytes (main 2,614,272: +36,864). Zone lookups on this machine, 600 fresh
+names each in the `\\host\newtpad\zone` form: dotless median 35.3 us, p99 80.3, max 2712, all
+zone 1; `.invalid` median 39.6, p99 180, max 412, all zone 3; `@SSL` median 35.1, max 92.6. No
+network DLL loaded by that form.
+
+**A probe touched the network once.** The first zone probe used `file://host/` and
+`file://host/x`: that form took 2.3–18.4 s and loaded ws2_32, dnsapi, mswsock, mpr, winhttp,
+davclnt, ntlanman (it tries to resolve the name). The names were `newtpad-test-nohost`; nothing
+answered. This is why the code builds ONLY the three-component form, on a worker. Probes:
+`%TEMP%\claude\...\scratchpad\zoneprobe*` (not in the tree).
+
+### Threats accepted (design §8)
+
+- A dotless name is Local intranet on this machine (`UNCAsIntranet=1`): a LINK to `\\nas\x`
+  opens on Ctrl+click with no question. Name poisoning on the LAN (LLMNR / NBT-NS) can answer for
+  such a name. This is Windows' own rule for Explorer too. Pictures do not follow it (owner
+  decision below).
+- A junction or symlink on a local disk that points to a share is read as local.
+- A letter re-mapped to another server is seen within 10 s, not at once.
+- Trust is per computer, not per share.
+- Domain policy may put sites in zones; Newtpad follows it.
+
+### Owed
+
+- An async stat for network link targets (so "underlined" can mean "exists" again), and the
+  same for a wikilink to a note on a share (now "not created yet").
+- Opening a text file on an allowed share as a tab (needs the read off the UI thread).
+- `![[x.png]]` in a note on a share has no headless test (a Document named on a share would
+  have its type looked up on the share).
+- The question's "Open" is drawn as the filled (primary) button although Cancel is the default;
+  that is the role the dialog gives `.Primary`. Owner question below.
+
+### Red-team review (REVISE) and what changed
+
+An independent review of the branch returned REVISE. Fixed on the same branch:
+
+1. **HIGH: a `.` or `..` component swapped the server after the check.** `unc_server` judged
+   only the first component, and `link_target_path` keeps an absolute path as written, so
+   `[r](\\anything\share\..\..\attacker.example\s\x.txt)` (`anything` is dotless, so Local
+   intranet) went to `explorer.exe /select` with no question, and Explorer canonicalises it to
+   `\\attacker.example\s\x.txt`. The same with `\\?\UNC\anything\..\attacker.example\s\x` and
+   `smb://anything/share/../../attacker.example/s/x`. Now `path_classify` refuses a network path
+   (UNC, `\\?\UNC\`, and the tail after a mapped drive's root) with any component made only of
+   dots and spaces (`.`, `..`, `...`, `. .`: Win32 strips trailing dots and spaces). Refused
+   names no server, so the click neither reveals nor asks: "Could not find ...". trusttest: 13
+   spellings plus `smb://`, and three clicks asserting `shell_reveal_count == 0` and no question.
+2. **A missing file marked the whole server down**, so `![](\\nas\s\typo.png)` lost the real
+   picture after it. `plat.file_stamp_err` gives the stat's Win32 error and
+   `plat.file_error_is_network` lists the network ones (BAD_NETPATH, BAD_NET_NAME,
+   NETNAME_DELETED, SEM_TIMEOUT, UNEXP_NET_ERR, NETWORK_UNREACHABLE, LOGON_FAILURE and others);
+   only those and the watchdog mark a server down. FILE_NOT_FOUND, PATH_NOT_FOUND and
+   ACCESS_DENIED do not. The fake share's hook now returns that error too.
+3. **Nothing pinned the zone URL**: every test fakes the zone. The URL is built by
+   `base.zone_lookup_url` and `zone_url_test.odin` pins `\\host\newtpad\zone` for a plain
+   host, an IPv4 address, punycode and `_`, and "" (no lookup) for anything not in normal form.
+4. **"Always open" also loads that computer's pictures with no click**: the body now says so
+   (above). The first try added a fourth sentence and the dialog (three body lines,
+   `ui.QUESTION_LINES_MAX`) cut it with an ellipsis on the board; the body was made shorter
+   instead of changing the dialog.
+5. **Zone-cache eviction dropped in-flight answers** with more than 64 servers in view. An entry
+   whose lookup is in flight is not evicted; when all 64 are in flight, the new server stays
+   Pending (refused) with no lookup. Small change; no dedicated test (it needs 65 fake servers in
+   flight at once).
+
+Not changed in the review: the zone rule for pictures. The owner was asked again; see the next
+section.
+
+Review sabotages:
+
+| Sabotage | FAIL line |
+|---|---|
+| no dot-component check | `FAIL "\\\\anything\\share\\..\\..\\attacker.example\\s\\x.txt": no server (true "anything"), Network` and `FAIL "\\\\files.intranet.test\\share\\..\\..\\attacker.example\\s\\x.txt": no reveal, no question (reveals 1, asked 0)` (trusttest, 17) |
+| any missing picture marks the server down | `FAIL the real picture beside it, queued after it, loads (Missing)` (trusttest, 2) |
+| zone URL back to `file://host/x` | `zone_lookup_url("files") = "file://files/x", want "\\\\files\\newtpad\\zone"` (odin test src\base, 1 test) |
+
+### Owner decision: pictures from the safe list only
+
+Wyatt, asked directly after the review, chose "Pictures: safe list only (Recommended)".
+
+- **The rule.** A picture on a network server loads with no click ONLY when the server is on the
+  safe list or the path is on a mapped network drive (the user mapped it, so the session to that
+  server already exists). A server that Windows puts in Local intranet or Trusted sites but that
+  is not on the list gets the normal placeholder. Links keep the zone rule: an intranet link opens
+  on Ctrl+click with no question (`link_net_route` unchanged). "Always open from X" adds X to
+  the one list, which covers links and pictures, so the question body is still true.
+- **The reason.** On his PC every dotless name is Local intranet (`UNCAsIntranet=1`,
+  `IntranetName=1`). A hostile DHCP server can push a DNS suffix, and any machine on the LAN can
+  answer an LLMNR / NBT-NS query, for a dotless name. With the zone rule, a note that shows
+  `![](\\x\s\a.png)` in the preview would send his NTLM sign-in hash to that machine with NO
+  click. A link needs a Ctrl+click and, for an Internet-zone name, a question; a picture needs
+  nothing.
+- **No zone lookup for pictures.** `path_auto_read` checks `trust_safe_has(host)` (a UNC path) or
+  the drive letter, and never calls `trust_server_state`, so a picture host never reaches
+  `MapUrlToZone` (this also removes the zone worker from the attack surface of a previewed note).
+  `link_resolve` no longer pre-asks the zone (it also runs for `![[...]]` pictures); the click
+  asks and waits at most 250 ms. `Auto_Read.Pending` and the pictures' `wait_zone` entries are
+  gone: the picture answer is known at once.
+- **Settings text** (non-empty list): "Links and pictures on these computers open with no
+  question. Links to computers in Local intranet or Trusted sites also open with no question, but
+  their pictures show only if they are on this list."
+- **Tests.** trusttest: an intranet fake server's picture is Missing at once, and
+  `trust_zone_of(host) == -2` (its zone never asked, also for a server never seen before); with
+  its zone answer in, the picture is still refused; its link opens with no question; after
+  Always (`files.intranet.test` added through the question) its picture loads; Remove drops it.
+  A mapped drive's picture (`N:`) loads on the network worker. The producer rows now expect
+  intranet and trusted servers in every spelling to be Refused, and `M:`, `\\?\N:\` Network.
+  The slow-share and down-server tests put their servers on the list first.
+- **Sabotage.** `path_auto_read` back to the zone rule (`trust_server_state(host) == .Allowed`):
+  `FAIL path_auto_read("\\\\files.intranet.test\\share\\x.png") = Network (want Refused)` and
+  `FAIL an intranet server not on the list, an Internet server and a device: Missing at once (Pending Missing Missing)`
+  (trusttest, 12 failures).
+
+### Owner questions
+
+- Q1: Should "Open" in the network question be drawn as an ordinary button rather than the
+  filled one? (Default: as built, filled; Cancel has the focus ring.) See `board-1.png`.
+- Q2 (answered): dotless intranet names. Links: open with no question (zone rule kept).
+  Pictures: only from the safe list or a mapped drive (above).
+
+Pictures: `docs/ui-redesign/progress/trusted-servers/board-1.png` (light and dark: the question,
+the Settings list with two servers and empty, a local note whose picture is on a listed share
+through the driver's fake share).
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the

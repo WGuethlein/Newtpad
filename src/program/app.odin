@@ -92,6 +92,9 @@ App :: struct {
 	saved_on:       bool,
 	// The question dialog's queue (question.odin, Hearth batch 7).
 	question:       Question_State,
+	// The link an Open_Network question is about (trust.odin): its text lives here,
+	// never in the question's POD payload.
+	net_link:       Net_Link,
 	// The manual update check (update.odin). At most one in flight; joined by
 	// app_destroy below, because a network worker that outlives the window
 	// writes into freed memory.

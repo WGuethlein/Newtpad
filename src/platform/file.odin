@@ -44,7 +44,7 @@ NEWTPAD_TESTS :: #config(NEWTPAD_TESTS, ODIN_DEBUG)
 // already recorded for the mount -- so treat it as fast-in-practice, not as a
 // guaranteed-local call; nothing here depends on it being instant, only on it
 // being current.
-@(private = "file")
+@(private)
 get_drive_type :: proc(letter: u8) -> u32 {
 	up := letter
 	if up >= 'a' && up <= 'z' {up -= 32}
@@ -55,34 +55,19 @@ get_drive_type :: proc(letter: u8) -> u32 {
 	return GetDriveTypeW(win.wstring(raw_data(root[:])))
 }
 
-// Volume type per drive letter, answered once and kept for the process lifetime.
-//
-// This cache feeds ONLY path_is_local's link-safety judgment below, where a
-// stale answer costs at most one skipped (or one over-eager) decoration -- never
-// a data-safety decision. It is NOT used by the file-source-vs-copy choice in
-// file_source_open, which calls get_drive_type live instead: a drive letter
-// that was a local fixed volume when first asked and is later ejected and
-// `net use`'d to the same letter (or vice versa) must be seen immediately there,
-// because a stale "fixed" would put main-thread block reads on SMB, where one
-// miss can block for the redirector timeout. The trade this cache still makes,
-// for the link guard alone, is that such a re-mapping is not noticed there until
-// restart.
-//
-// 0 is DRIVE_UNKNOWN, which is also the zero value, so an unknown answer is simply
-// re-asked. It is folded into "not safe to treat as local" wherever it is read.
-@(private = "file")
-drive_type_cache: [26]u32
-
+// Volume type per drive letter: drive_cached (trust.odin), an answer kept for
+// DRIVE_CACHE_TTL. It used to be kept for the process lifetime, so a letter that
+// was a local fixed volume when first asked and was later `net use`d stayed
+// "local" here until restart (HANDOFF §6eu, fixed §6ey). It feeds path_is_local's
+// link-safety judgment and path_auto_read. It is NOT used by the
+// file-source-vs-copy choice in file_source_open, which calls get_drive_type live
+// (drive_is_fixed_live): main-thread block reads on SMB must never follow even a
+// 10 s old answer.
 @(private = "file")
 drive_type_cached :: proc(letter: u8) -> u32 {
-	up := letter
-	if up >= 'a' && up <= 'z' {up -= 32}
-	if up < 'A' || up > 'Z' {return 0}
-	i := int(up - 'A')
-	if drive_type_cache[i] == 0 {
-		drive_type_cache[i] = get_drive_type(up)
-	}
-	return drive_type_cache[i]
+	buf: [SERVER_BUF]u8
+	t, _ := drive_cached(letter, buf[:])
+	return t
 }
 
 // A file source only on a local fixed drive, using a LIVE volume-type call (see
@@ -143,46 +128,43 @@ path_is_local :: proc(path: string) -> bool {
 }
 
 // May a path taken from a document's TEXT be touched (stat'd, opened, read)
-// without the user asking for it? The one producer of that answer: every
-// automatic reader -- the preview's image worker (md_img_request), link
-// decoration and the wikilink/embed existence check (link_stat) -- asks here.
-// A Ctrl+click is a user action and does not.
+// without the user asking for it? path_auto_read (trust.odin) is the one producer
+// of that answer, and this is its yes/no: every automatic reader -- the preview's
+// image worker (md_img_request), link decoration and the wikilink/embed existence
+// check (link_stat), the HTML reader's notices -- asks here or there. A Ctrl+click
+// is a user action and goes through link_follow's question instead (§6ey).
 //
-// Narrower than path_is_local, which answers "would a stat block this thread":
+// Refused, whatever the safe list says (HANDOFF §6eu):
 //
-//   - A UNC path in any spelling (`\\host\s`, `//host/s`, `\\?\UNC\host\s`) is
-//     refused, because opening one starts an SMB session with `host`, and Windows
-//     answers that host's challenge with the user's NTLM credentials. A document
-//     is attacker-controllable text; merely previewing it must not send them.
-//   - The device namespace is refused whole: `\\.\anything` (pipes, volumes,
-//     serial ports) and `\\?\` followed by anything but `X:\` (`GLOBALROOT`,
+//   - The device namespace, whole: `\\.\anything` (pipes, volumes, serial ports)
+//     and `\\?\` followed by anything but `X:\` or `UNC\` (`GLOBALROOT`,
 //     `Volume{...}`). Opening `\\.\pipe\x` connects to that pipe's server.
 //   - A DOS device name in any component (`C:\x\COM1`, `C:\x\con.png` on older
-//     Windows) is refused: Win32 maps it to the device whatever folder it is in.
-//   - What is left is `X:\...` (or `\\?\X:\...`) on a letter path_is_local
-//     accepts: fixed, removable or RAM disk. A mapped network drive is
-//     DRIVE_REMOTE and refused (the session to that server already exists, but
-//     a dropped share still blocks the reader for the redirector timeout).
+//     Windows): Win32 maps it to the device whatever folder it is in.
+//   - Relative and drive-relative paths, an unmapped or unknown letter, optical.
 //
-// Pure apart from path_is_local's cached GetDriveTypeW: never touches the path.
+// A UNC path in any spelling (`\\host\s`, `//host/s`, `\\?\UNC\host\s`) or a
+// mapped network drive is allowed ONLY when its server is (trust.odin: Local
+// intranet or Trusted sites, or the safe list). Opening one starts an SMB session
+// with `host`, and Windows answers that host's challenge with the user's NTLM
+// credentials; a document is attacker-controllable text. Such a path is read only
+// on the network image worker, never stat'd on the UI thread (path_auto_read says
+// which: .Network).
+//
+// What is left is `X:\...` (or `\\?\X:\...`) on a letter path_is_local accepts:
+// fixed, removable or RAM disk.
+//
+// Never touches the path.
 path_auto_readable :: proc(path: string) -> bool {
-	p := path
-	if len(p) >= 4 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') && (p[2] == '?' || p[2] == '.') && (p[3] == '\\' || p[3] == '/') {
-		if p[2] == '.' {return false} // the device namespace
-		p = p[4:]
-	}
-	if len(p) < 3 || !(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z') || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
-		return false // UNC, relative, drive-relative, GLOBALROOT, Volume{...}
-	}
-	if path_has_dos_device(p[3:]) {return false}
-	return path_is_local(p)
+	r := path_auto_read(path)
+	return r == .Local || r == .Network
 }
 
 // Does any component of `rest` name a DOS device (CON, PRN, AUX, NUL, COM0-9,
 // LPT0-9, CONIN$, CONOUT$)? Judged on the part before the first `.` or `:`
 // with trailing spaces dropped, case folded -- the widest of the rules Windows
 // has used, so `con.png` is refused even where Windows 11 would call it a file.
-@(private = "file")
+@(private)
 path_has_dos_device :: proc(rest: string) -> bool {
 	s := rest
 	for len(s) > 0 {
