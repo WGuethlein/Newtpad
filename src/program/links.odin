@@ -873,7 +873,7 @@ link_target_path :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool)
 	// "./x" and ".\x" are the same anchor, just drop the prefix.
 	if len(rel) > 2 && rel[0] == '.' && (rel[1] == '\\' || rel[1] == '/') {rel = rel[2:]}
 	// A parent walk is refused rather than resolved: the anchor is the
-	// document's folder, full stop.
+	// document's folder, period.
 	if strings.contains(rel, "..") {return "", false}
 	return strings.concatenate({dir, "\\", rel}, context.temp_allocator), true
 }

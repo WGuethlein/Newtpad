@@ -204,7 +204,7 @@ notice_layout_for :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_Lay
 	return ui.notice_layout(in_, notice_metrics(), mm)
 }
 
-// Where the notice's first sentence ends (the byte after its full stop), or -1
+// Where the notice's first sentence ends (the byte after its period), or -1
 // when the notice is one sentence. Spec §11.6: "first sentence 600 Text_Primary
 // when the notice has two parts". The layout's measure and the draw both ask it.
 notice_split :: proc(s: string) -> int {

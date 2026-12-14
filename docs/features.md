@@ -508,7 +508,7 @@ is viewport-scoped — only visible lines, capped at 4096 bytes per line.
     own process.
   - **Every link in a document opened from a UNC path or mapped network drive fails the same way**,
     including plain relative ones — the anchor itself is non-local.
-  - A `..` parent walk is refused; the anchor is the document's folder, full stop.
+  - A `..` parent walk is refused; the anchor is the document's folder, period.
   - A bare `/` or `\` between two words is not evidence of a path — `24/7`, `he/she`, `07/28/2026` are
     not links. A token needs a known text extension or a real root/anchor prefix.
   - `ms-msdt:` and similar handler schemes are never links.

@@ -361,7 +361,7 @@ were the priorities. Read P2 as the live list, with these amendments:
   A wide `| a | b | ... |` table is the one thing in a preview that genuinely overflows. The fix is
   to scroll the **table element**, not the pane — a different mechanism from either the text view's
   cell pan or the grid's column pan, which is why it was deliberately kept out of that fix.
-- **The app redraws at vsync when idle** — no `WaitMessage` anywhere. A core burnt on a static
+- **The app redraws at vsync when idle** — no `WaitMessage` anywhere. A core burned on a static
   screen, which also multiplies every other per-frame cost.
 - **The text pipeline batches nothing** — one heap allocation, two buffer maps and one draw call
   per string, 74 call sites, several inside per-row loops. This is the prerequisite for an
@@ -8945,7 +8945,7 @@ should read `c.tx`, and nothing catches that. Owed.
 
 ### What the review found, which is where the value of this batch is
 
-The whole-diff review confirmed the reversal, the buffer bound, the drop maths, the memory handling
+The whole-diff review confirmed the reversal, the buffer bound, the drop math, the memory handling
 and the `tabs_right` fix by re-deriving each — and then broke four things, two of them with probes it
 built and ran.
 

@@ -207,7 +207,7 @@ MD_CASES := []Md_Case {
 	{"unclosed fence gives nothing after it", "```\n# a\n- b\n- c\n", {}},
 	{"a heading inside a fence is no heading", "```\n# comment\n```\n", {.Fence}},
 	{"regex with brackets and parens", "match [a-z](foo|bar) here\n", {}},
-	{"hashtag is no heading", "#todo call mum\n#work\n", {}},
+	{"hashtag is no heading", "#todo call mom\n#work\n", {}},
 }
 
 @(test)
