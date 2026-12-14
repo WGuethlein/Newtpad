@@ -12,6 +12,10 @@
 // No feature is locked, ever (owner decision P01). Nothing here touches the
 // network. The reminder is an Info notice: it never takes focus, never blocks,
 // and runs after the save has finished.
+//
+// NO KEYS, NO SALES: a build whose license_pubkey.txt trusts no key (`none`,
+// before the owner makes the license key) cannot accept any key, so it sells
+// nothing: no reminder, no Buy, no price, no License row (license_selling).
 package main
 
 import "core:fmt"
@@ -24,8 +28,8 @@ import plat "src:platform"
 LICENSE_PUBKEY_TEXT :: #load("license_pubkey.txt", string)
 LICENSE_REVOKED_TEXT :: #load("license_revoked.txt", string)
 
-// TODO(owner): the real checkout page. Opened only when the user clicks Buy.
-LICENSE_BUY_URL :: "https://newtpad.app/buy"
+// The checkout page. Opened only when the user clicks Buy, never on its own.
+LICENSE_BUY_URL :: "https://newtpad.com/buy"
 // The price text. Never "one-time" (owner decision P03).
 LICENSE_PRICE :: "$30"
 
@@ -48,6 +52,7 @@ when NEWTPAD_TESTS {
 	// license_pubkey.txt.
 	g_license_test_keys: base.License_Keys
 	g_license_test_keys_on: bool
+	g_license_test_keys_none: bool // with the test keys: trust none (license_pubkey.txt = none)
 	g_license_test_revoked: string // with the test keys: the revoked list
 	g_license_test_today: [3]int // zero: the real local date
 	g_license_buy_count: int // Buy clicks a test build counted instead of opening
@@ -73,8 +78,15 @@ when NEWTPAD_TESTS {
 }
 
 license_keys :: proc() -> base.License_Keys {
-	when NEWTPAD_TESTS {if g_license_test_keys_on {return g_license_test_keys}}
+	when NEWTPAD_TESTS {if g_license_test_keys_on {return {} if g_license_test_keys_none else g_license_test_keys}}
 	return base.license_keys_parse(LICENSE_PUBKEY_TEXT)
+}
+
+// Whether this build sells anything: it trusts at least one license key. With
+// none, no key could ever be accepted, so there is no reminder, no Buy and no
+// price anywhere.
+license_selling :: proc() -> bool {
+	return license_keys().n > 0
 }
 
 // THE CHECK, with this build's keys and revoked list.
@@ -118,6 +130,17 @@ license_state_path :: proc() -> (string, bool) {
 	return fmt.tprintf("%s\\license-state.txt", dir), true
 }
 
+// A small file, read only when its size is at most `max`: the size is checked
+// BEFORE the read, so a huge file put there is never read into memory.
+@(private = "file")
+license_read_small :: proc(path: string, max: int) -> ([]u8, bool) {
+	st := plat.file_stamp(path)
+	if !st.ok || st.size <= 0 || st.size > i64(max) {return nil, false}
+	return plat.file_read_range(path, 0, int(st.size), context.temp_allocator)
+}
+
+LICENSE_STATE_MAX :: 4096
+
 // Read license.txt and check it again. Any failure is evaluation; the file is
 // left in place (a later build may accept it).
 @(private = "file")
@@ -126,8 +149,8 @@ license_load :: proc(st: ^License_State) {
 	st.lic = {}
 	path, ok := license_file_path()
 	if !ok {return}
-	data, rok := plat.file_read_all(path, context.temp_allocator)
-	if !rok || len(data) == 0 || len(data) > base.LICENSE_INPUT_MAX {return}
+	data, rok := license_read_small(path, base.LICENSE_INPUT_MAX)
+	if !rok {return}
 	v, l := license_check_text(string(data))
 	if v != .Ok {
 		base.log_info("license: license.txt is not used: %v", v)
@@ -143,8 +166,8 @@ license_load :: proc(st: ^License_State) {
 license_state_load :: proc() -> (first_run, last_shown: int) {
 	path, ok := license_state_path()
 	if !ok {return}
-	data, rok := plat.file_read_all(path, context.temp_allocator)
-	if !rok || len(data) > 4096 {return}
+	data, rok := license_read_small(path, LICENSE_STATE_MAX)
+	if !rok {return}
 	for line in strings.split_lines(string(data), context.temp_allocator) {
 		parts := strings.fields(line, context.temp_allocator)
 		if len(parts) != 2 {continue}
@@ -196,9 +219,11 @@ license_start :: proc(app: ^App) {
 	license_load(st)
 	today := license_today()
 	first, last := license_state_load()
+	// A missing first run becomes today and is written. A stored one is kept as
+	// it is, also in the future (base.license_first_run_fix): never rewritten.
 	st.first_run = base.license_first_run_fix(first, today)
 	st.last_shown = last
-	if st.first_run != first && today > 0 {license_state_save(st.first_run, st.last_shown)}
+	if first <= 0 && today > 0 {license_state_save(st.first_run, st.last_shown)}
 	if st.have {
 		ub: [10]u8
 		base.log_info("license: licensed (key %s, updates until %s)", base.license_key_id(&st.lic), base.license_date_text(st.lic.until, ub[:]))
@@ -235,10 +260,12 @@ license_verdict_text :: proc(v: base.License_Verdict) -> string {
 	return "Newtpad could not read this license key."
 }
 
-// "Licensed to Jane Example. Updates until 2029-12-20." Temp-allocated.
+// "Licensed to Jane Example. Updates until 2029-12-20." Temp-allocated. The
+// name as SHOWN: no bidi or zero-width characters (base.license_name_display).
 license_summary :: proc(st: ^License_State) -> string {
 	ub: [10]u8
-	return fmt.tprintf("Licensed to %s. Updates until %s.", base.license_name(&st.lic), base.license_date_text(st.lic.until, ub[:]))
+	nb: [base.LICENSE_NAME_MAX]u8
+	return fmt.tprintf("Licensed to %s. Updates until %s.", base.license_name_display(&st.lic, nb[:]), base.license_date_text(st.lic.until, ub[:]))
 }
 
 // A pasted block: checked at once, the result in one line. Only an accepted key
@@ -248,6 +275,13 @@ license_enter :: proc(app: ^App, text: string) -> base.License_Verdict {
 	v, l := license_check_text(text)
 	if v != .Ok {
 		notice_error(app, license_verdict_text(v), .License_Result)
+		return v
+	}
+	// A key that covers FEWER updates than the one in use (an old key found in
+	// the mail after a renewal) does not replace it.
+	if st.have && base.license_date_cmp(l.until, st.lic.until) < 0 {
+		ub, nb: [10]u8
+		notice_post(app, fmt.tprintf("Newtpad kept your current license key: it has updates until %s, and this key only until %s.", base.license_date_text(st.lic.until, ub[:]), base.license_date_text(l.until, nb[:])), .Info, .License_Result)
 		return v
 	}
 	st.have = true
@@ -296,7 +330,9 @@ license_remove :: proc(app: ^App) {
 }
 
 // Buy: the browser, on a click only. A test build with no driver counts it.
+// Nothing in a build that sells nothing (a keys.txt chord can still name it).
 license_buy :: proc(app: ^App) {
+	if !license_selling() {return}
 	when NEWTPAD_TESTS {
 		if !g_driver.on {
 			g_license_buy_count += 1
@@ -312,7 +348,7 @@ license_buy :: proc(app: ^App) {
 // stop, delay or change it. At most once a day; never for a licensed copy.
 license_on_save :: proc(app: ^App) {
 	st := &app.license
-	if st.have {return}
+	if st.have || !license_selling() {return}
 	today := license_today()
 	if today <= 0 {return}
 	// last_shown is set below in memory whether or not the file write works, so
@@ -326,19 +362,34 @@ license_on_save :: proc(app: ^App) {
 	if first > 0 {st.first_run = base.license_first_run_fix(first, today)}
 	if last > 0 {st.last_shown = last}
 	if !base.license_reminder_due(st.have, st.first_run, st.last_shown, today) {return}
+	// It never replaces or queues behind a notice from the same save (a keys.txt
+	// refusal, a theme error): it waits for a save with nothing to say, and the
+	// day is not used up until it has really shown.
+	if license_notice_busy(app) {return}
 	st.last_shown = today
 	license_state_save(st.first_run, st.last_shown)
 	license_reminder_post(app)
 }
 
+// A notice is on screen, or one is waiting behind an Error.
+@(private = "file")
+license_notice_busy :: proc(app: ^App) -> bool {
+	return app_error_active(app) || app_notice_active(app) || len(app.notice_wait) > 0
+}
+
 license_reminder_post :: proc(app: ^App) {
-	notice_post(app, fmt.tprintf("Newtpad is free to evaluate. A license is %s.", LICENSE_PRICE), .Info, .License_Reminder, {{"Buy license", .License_Buy, ""}, {"Enter key", .License_Enter, ""}})
+	notice_post(app, fmt.tprintf("A Newtpad license is %s.", LICENSE_PRICE), .Info, .License_Reminder, {{"Buy license", .License_Buy, ""}, {"Enter key", .License_Enter, ""}})
 }
 
 // The update worker refused a release signed after the key's window (spec §6).
 license_update_refused_notice :: proc(app: ^App, until: [3]int) {
 	ub: [10]u8
-	notice_error(app, fmt.tprintf("Could not update: updates released after %s need a license renewal. Newtpad %s still works.", base.license_date_text(until, ub[:]), NEWTPAD_VERSION), .Update_Failed, {{"Renew license", .License_Buy, ""}})
+	msg := fmt.tprintf("Could not update: updates released after %s need a license renewal. Newtpad %s still works.", base.license_date_text(until, ub[:]), NEWTPAD_VERSION)
+	if license_selling() {
+		notice_error(app, msg, .Update_Failed, {{"Renew license", .License_Buy, ""}})
+	} else {
+		notice_error(app, msg, .Update_Failed)
+	}
 }
 
 // About > License (spec §5.1): the description.

@@ -557,6 +557,10 @@ when NEWTPAD_TESTS {
 		app.settings = settings_default()
 		app.license.have = true
 		app.license.lic.until = {2026, 12, 12}
+		// A build that trusts a license key (the test key): one that trusts none
+		// sells nothing and offers no Renew (licensetest covers that side).
+		license_test_keys_enable()
+		defer g_license_test_keys_on = false
 		update_start(&app, true)
 		ua_chk(bad, ua_wait_worker(&app) && app.update.stage == .Available, fmt.tprintf("the check finds the release (stage %v, %q)", app.update.stage, app.update.reason))
 		update_apply_start(&app)

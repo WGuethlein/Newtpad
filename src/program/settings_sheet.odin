@@ -378,11 +378,14 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 			sm_part(m, .Install_Here, {kind = .Button, labels = one("Install Newtpad on this PC")})
 		}
 		// The license line (spec §11.3; license spec §5.1): who it is licensed to,
-		// or how to buy and enter a key. Nothing here is ever locked.
-		sm_row(m, "License", license_about(app))
+		// or how to buy and enter a key. Nothing here is ever locked. A build that
+		// trusts no license key (license_pubkey.txt says none) sells nothing: no
+		// row at all.
 		if app.license.have {
+			sm_row(m, "License", license_about(app))
 			sm_part(m, .License_Remove, {kind = .Button, labels = one("Remove license key")})
-		} else {
+		} else if license_selling() {
+			sm_row(m, "License", license_about(app))
 			sm_part(m, .License_Buy, {kind = .Primary, labels = one("Buy license")})
 			sm_part(m, .License_Paste, {kind = .Button, labels = one("Paste license key")})
 		}

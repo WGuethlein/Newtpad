@@ -432,6 +432,8 @@ palette_recompute :: proc(app: ^App) {
 		if cmd == .Toggle_Table && !doc_can_table(d) {return false}
 		if cmd == .Toggle_Preview && !doc_can_markdown(d) {return false}
 		if cmd == .Html_Show_Remote_Images && !html_remote_offer(d) {return false}
+		// A build that trusts no license key sells nothing (license.odin).
+		if (cmd == .License_Buy || cmd == .License_Enter) && !license_selling() {return false}
 		return true
 	}
 	commands :: proc(app: ^App, p: ^Palette, pat: string, flag: bool) {

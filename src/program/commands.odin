@@ -463,7 +463,7 @@ command_table := [Command_Id]Command {
 	// The license (license.odin). Enter reads the clipboard; Buy opens the web page.
 	.License_Enter            = {"Enter License Key (pastes from the clipboard)", "Help", .Active},
 	.License_Remove           = {"Remove License Key", "Help", .Active},
-	.License_Buy              = {"Buy a License ($30, opens newtpad.app)", "Help", .Active},
+	.License_Buy              = {"Buy a License ($30, opens newtpad.com)", "Help", .Active},
 	.Font_Open                = {"Font...", "Edit", .Active},
 	.Zoom_In                  = {"Zoom In", "View", .Active},
 	.Zoom_Out                 = {"Zoom Out", "View", .Active},

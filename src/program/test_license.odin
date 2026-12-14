@@ -78,6 +78,19 @@ when NEWTPAD_TESTS {
 		return desc, r1 >= 0, r2 >= 0, r3 >= 0
 	}
 
+	// Whether the palette offers `cmd` for the query "license".
+	@(private = "file")
+	lt_palette_has :: proc(app: ^App, cmd: Command_Id) -> bool {
+		palette_open(app)
+		append(&app.palette.query, "license")
+		palette_recompute(app)
+		found := false
+		for r in app.palette.results {if r.is_cmd && r.cmd == cmd {found = true}}
+		app.palette.active = false
+		clear(&app.palette.query)
+		return found
+	}
+
 	// --- entering a key ------------------------------------------------------------
 
 	@(private = "file")
@@ -92,6 +105,7 @@ when NEWTPAD_TESTS {
 		lt_chk(bad, strings.has_prefix(desc, "Not licensed.") && strings.contains(desc, "$30") && buy && paste && !remove, fmt.tprintf("About, no key: %q with Buy license and Paste license key", desc))
 		lt_chk(bad, !strings.contains(strings.to_lower(desc, context.temp_allocator), "one-time") && !strings.contains(strings.to_lower(desc, context.temp_allocator), "one time"), "About never says one-time")
 		lt_chk(bad, sheet_button(&app, .License_Paste) == .License_Enter && sheet_button(&app, .License_Buy) == .License_Buy, "About's buttons run Enter License Key and Buy")
+		lt_chk(bad, lt_palette_has(&app, .License_Buy) && lt_palette_has(&app, .License_Enter), "the palette offers Buy a License and Enter License Key")
 
 		Bad_Case :: struct {
 			why, text, want: string,
@@ -124,6 +138,24 @@ when NEWTPAD_TESTS {
 		lt_chk(bad, lt_read(lic) == lt_good(), "license.txt holds the canonical block")
 		desc, buy, paste, remove = lt_about(&app)
 		lt_chk(bad, desc == "Licensed to Jane Example. Updates until 2029-12-20." && remove && !buy && !paste, fmt.tprintf("About, licensed: %q with Remove license key only", desc))
+		// An older key (fewer updates) found in the mail after a renewal: kept out.
+		lt_quiet(&app)
+		plat.clipboard_set_text(nil, license_test_block("Jane Example", "txn_00old", {2026, 12, 14}, {2029, 12, 14}))
+		license_enter_clipboard(&app, nil)
+		lt_chk(bad, app.license.have && app.license.lic.until == {2029, 12, 20} && lt_read(lic) == lt_good() && app.notice == "Newtpad kept your current license key: it has updates until 2029-12-20, and this key only until 2029-12-14.", fmt.tprintf("a key with an earlier updates-until: the current key kept, one line: %q", app.notice))
+		// A renewal (a later window): replaces it.
+		lt_quiet(&app)
+		renewal := license_test_block("Jane Example", "txn_02renew", {2029, 12, 1}, {2032, 12, 1})
+		plat.clipboard_set_text(nil, renewal)
+		license_enter_clipboard(&app, nil)
+		lt_chk(bad, app.license.lic.until == {2032, 12, 1} && lt_read(lic) == renewal, "a renewal key (a later window) replaces it")
+		// A name with bidi and zero-width characters: shown without them.
+		lt_quiet(&app)
+		plat.clipboard_set_text(nil, license_test_block("Jane\u202eelpmaxE\u200b", "txn_03bidi", {2029, 12, 2}, {2032, 12, 2}))
+		license_enter_clipboard(&app, nil)
+		desc, _, _, _ = lt_about(&app)
+		lt_chk(bad, app.license.have && desc == "Licensed to JaneelpmaxE. Updates until 2032-12-02." && !strings.contains(app.notice, "\u202e"), fmt.tprintf("a bidi override in the name: shown without it (%q)", desc))
+		plat.file_write_atomic(lic, transmute([]u8)lt_good())
 		app_destroy(&app)
 
 		// The next start reads it back.
@@ -149,6 +181,14 @@ when NEWTPAD_TESTS {
 		license_start(&app3)
 		lt_chk(bad, !app3.license.have && lt_read(lic) == tampered, "a tampered license.txt (a later window): evaluation, the file left in place")
 		app_destroy(&app3)
+		// A license.txt over 64 KB is not read at all (its size is checked first).
+		huge := strings.concatenate({lt_good(), strings.repeat(" ", base.LICENSE_INPUT_MAX, context.temp_allocator)}, context.temp_allocator)
+		plat.file_write_atomic(lic, transmute([]u8)huge)
+		app6: App
+		lt_app(&app6)
+		license_start(&app6)
+		lt_chk(bad, !app6.license.have, "a license.txt over 64 KB: not read, evaluation")
+		app_destroy(&app6)
 		// A revoked one, stored by an older build.
 		plat.file_write_atomic(lic, transmute([]u8)license_test_block("Jane", "txn_rev", {2026, 12, 20}, {2029, 12, 20}))
 		app4: App
@@ -227,7 +267,7 @@ when NEWTPAD_TESTS {
 		ok := lt_save(s)
 		app := &s.app
 		lt_chk(bad, ok && app.notice_id == .License_Reminder && app.notice_kind == .Info, fmt.tprintf("day 14: the save is on disk, then an Info notice: %q", app.notice))
-		lt_chk(bad, app.notice == "Newtpad is free to evaluate. A license is $30." && !strings.contains(strings.to_lower(app.notice, context.temp_allocator), "one-time"), "its words: free to evaluate, $30, never one-time")
+		lt_chk(bad, app.notice == "A Newtpad license is $30." && !strings.contains(strings.to_lower(app.notice, context.temp_allocator), "one-time"), "its words: the price, never one-time")
 		lt_chk(bad, app.notice_n_acts == 2 && app.notice_acts[0].cmd == .License_Buy && app.notice_acts[0].label == "Buy license" && app.notice_acts[1].cmd == .License_Enter && app.notice_acts[1].label == "Enter key", "its actions: Buy license, Enter key (the close button is Not now)")
 		lt_chk(bad, !question_active(app) && !sheet_is_open(app), "no question, no sheet: nothing modal")
 		lt_chk(bad, strings.contains(lt_read(state), "last_reminder 2026-12-15"), "license-state.txt records the day")
@@ -282,9 +322,13 @@ when NEWTPAD_TESTS {
 		defer free(s)
 		lt_open(s, dir)
 		license_start(&s.app)
-		lt_chk(bad, strings.contains(lt_read(state), "first_run 2026-12-01"), "a first run in the future: today (delayed, never forced)")
-		g_license_test_today = {2026, 12, 14}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "and 13 days after that: quiet")
+		lt_chk(bad, strings.contains(lt_read(state), "first_run 2027-01-10"), "a first run in the future: kept as it is, not rewritten")
+		g_license_test_today = {2026, 12, 20}
+		lt_chk(bad, lt_save(s) && !lt_reminded(s), "and not due before it")
+		g_license_test_today = {2027, 1, 23}
+		lt_chk(bad, lt_save(s) && !lt_reminded(s), "13 days after it: quiet")
+		g_license_test_today = {2027, 1, 24}
+		lt_chk(bad, lt_save(s) && lt_reminded(s), "14 days after it: the reminder")
 		app_destroy(&s.app)
 		plat.file_delete(s.path)
 		delete(s.path)
@@ -320,6 +364,84 @@ when NEWTPAD_TESTS {
 		lt_clean()
 	}
 
+	// A notice from the same save (keys.txt's refusal) is not replaced, and the day
+	// is not used up: the next save that has nothing to say shows the reminder.
+	@(private = "file")
+	lt_reminder_busy :: proc(bad: ^int, dir: string) {
+		fmt.println("-- the reminder never replaces a notice from the same save --")
+		lt_clean()
+		_, state := lt_paths()
+		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nfirst_run 2026-11-01\n"))
+		g_license_test_today = {2026, 12, 1}
+		kp, kok := keymap_path()
+		lt_chk(bad, kok, "keymap_path in the test session")
+		plat.file_write_atomic(kp, transmute([]u8)string("this is not a binding\n"))
+		defer {
+			plat.file_delete(kp)
+			keymap_load()
+		}
+		s := new(Lt_Save)
+		defer free(s)
+		lt_open(s, dir)
+		license_start(&s.app)
+		app_open_path(&s.app, kp)
+		lt_quiet(&s.app)
+		kd := app_active(&s.app)
+		kd.cursor = kd.pt.length
+		kd.anchor = kd.cursor
+		doc_insert_text(kd, transmute([]u8)string("x\n"))
+		r := save_request(&s.app, kd, kd.path, &s.w)
+		lt_chk(bad, r == .Saved && strings.has_prefix(s.app.notice, "keys.txt:") && s.app.notice_id != .License_Reminder, fmt.tprintf("saving keys.txt with a bad line: its notice stays (%q)", s.app.notice))
+		waiting := false
+		for wt in s.app.notice_wait {if wt.id == .License_Reminder {waiting = true}}
+		lt_chk(bad, !waiting, "and no reminder waits behind it")
+		lt_chk(bad, !strings.contains(lt_read(state), "last_reminder"), "the day is not used up (license-state.txt has no last_reminder)")
+		lt_quiet(&s.app)
+		for d, i in s.app.docs {if d.path == s.path {app_activate(&s.app, i)}}
+		lt_chk(bad, lt_save(s) && lt_reminded(s), "the next save, with nothing to say: the reminder")
+		app_destroy(&s.app)
+		plat.file_delete(s.path)
+		delete(s.path)
+		lt_clean()
+	}
+
+	// No keys, no sales: a build whose license_pubkey.txt says none shows no
+	// reminder, no price and no Buy anywhere.
+	@(private = "file")
+	lt_no_keys :: proc(bad: ^int, dir: string) {
+		fmt.println("-- a build that trusts no license key sells nothing --")
+		lt_clean()
+		_, state := lt_paths()
+		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nfirst_run 2026-11-01\n"))
+		g_license_test_keys_none = true
+		defer g_license_test_keys_none = false
+		g_license_test_today = {2026, 12, 1}
+		s := new(Lt_Save)
+		defer free(s)
+		lt_open(s, dir)
+		license_start(&s.app)
+		lt_chk(bad, !license_selling(), "license_selling is false with no trusted key")
+		lt_chk(bad, lt_save(s) && !lt_reminded(s), "30 days after the first run, a save: no reminder")
+		desc, buy, paste, remove := lt_about(&s.app)
+		lt_chk(bad, desc == "" && !buy && !paste && !remove, fmt.tprintf("About: no License row, no Buy (%q)", desc))
+		m: Sheet_Model
+		sheet_model(&s.app, &m)
+		price := false
+		for r in 0 ..< m.n {if strings.contains(m.rows[r].desc, "$30") || strings.contains(m.rows[r].desc, "Not licensed") {price = true}}
+		lt_chk(bad, !price, "About: no price, no Not licensed")
+		lt_chk(bad, !lt_palette_has(&s.app, .License_Buy) && !lt_palette_has(&s.app, .License_Enter), "the palette offers no Buy a License, no Enter License Key")
+		n := g_license_buy_count
+		license_buy(&s.app)
+		lt_chk(bad, g_license_buy_count == n, "Buy by a keys.txt chord: nothing")
+		lt_quiet(&s.app)
+		license_update_refused_notice(&s.app, {2029, 12, 20})
+		lt_chk(bad, s.app.notice_n_acts == 0, "the refused-update note has no Renew button")
+		app_destroy(&s.app)
+		plat.file_delete(s.path)
+		delete(s.path)
+		lt_clean()
+	}
+
 	license_test_run :: proc() -> int {
 		bad := 0
 		base.log_init(.Warn)
@@ -337,6 +459,8 @@ when NEWTPAD_TESTS {
 		lt_enter(&bad)
 		lt_reminder(&bad, dir)
 		lt_reminder_edges(&bad, dir)
+		lt_reminder_busy(&bad, dir)
+		lt_no_keys(&bad, dir)
 		return bad
 	}
 }
