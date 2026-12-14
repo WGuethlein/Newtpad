@@ -236,6 +236,10 @@ Question_View :: struct {
 	destructive: [ui.QUESTION_BUTTONS_MAX]bool,
 	n:       int,
 	focus:   int, // the default button
+	// Draw every button plain: no Accent fill on the first. For a question whose
+	// every non-Cancel answer is a risk (Open_Network), a filled "Open" beside a
+	// focused Cancel points the eye at the risky choice (owner's Q06, 2026-12-13).
+	plain:   bool,
 	esc:     Question_Answer, // what Esc (and the caption's close) answers
 	// The dialog oracle this kind answers to (tools/drive), and each oracle answer's
 	// role -- so `dialog confirm_discard=discard` still means what it meant when the
@@ -323,6 +327,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.body = fmt.tprintf("To open the link, Windows sends your sign-in to %s. If you select Always open, pictures from it also show with no question. Open it only if you trust this computer.", host)
 		set(&v, {"Open", fmt.tprintf("Always open from %s", host), "Cancel"}, {.Primary, .Other, .Cancel}, {'o', 'a', 'c'}, {true, true, false})
 		v.focus = 2
+		v.plain = true
 	}
 	return
 }
@@ -768,12 +773,13 @@ question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32)
 		ly := L.body.y + f32(k) * lh
 		chrome_text(dl, s, L.body.x, chrome_baseline(text, ly, lh, UI_PX), UI_PX, g_theme[.Text_Secondary])
 	}
-	// The buttons: the primary in Accent, the rest secondary (spec §11.2).
+	// The buttons: the primary in Accent, the rest secondary (spec §11.2), unless
+	// the view asks for every button plain.
 	R6 := sx(6)
 	r6 := [4]f32{R6, R6, R6, R6}
 	for k in 0 ..< L.n {
 		b := L.buttons[k]
-		primary := k == 0
+		primary := k == 0 && !v.plain
 		hov := st.hover == k
 		fill := g_theme[.Accent_Hover] if primary && hov else (g_theme[.Accent] if primary else (g_theme[.Bg_Hover] if hov else g_theme[.Bg_Raised]))
 		rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = fill, radius = r6})
