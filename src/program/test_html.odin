@@ -893,6 +893,70 @@ when NEWTPAD_TESTS {
 			ht_tab_close(tab)
 		}
 
+		// HANDOFF §6fb: `/img/x.png` names the root of the site the page was saved
+		// from: the page's folder or the nearest folder above it that holds the file.
+		// Sabotage: html_image_path without its walk (the page's folder only): the
+		// "two folders up" row fails. Sabotage: drop the cache: the stat count row fails.
+		fmt.println("-- root-relative sources: the page's folder, or the nearest folder above it holding the file --")
+		{
+			site := at(dir, "site")
+			posts := fmt.tprintf("%s\\posts", site)
+			deep := fmt.tprintf("%s\\2026", posts)
+			img := fmt.tprintf("%s\\img", site)
+			for d in ([]string{site, posts, deep, img}) {os.make_directory(d)}
+			_ = os.write_entire_file(fmt.tprintf("%s\\pic.png", img), PNG)
+			_ = os.write_entire_file(fmt.tprintf("%s\\near.png", deep), PNG)
+			defer {
+				os.remove(fmt.tprintf("%s\\pic.png", img))
+				os.remove(fmt.tprintf("%s\\near.png", deep))
+				for d in ([]string{img, deep, posts, site}) {os.remove(d)}
+			}
+			Root :: struct {
+				name, src, want: string, // want: the file read, "" for a notice
+				note:            string,
+			}
+			rows := []Root {
+				{"two folders up", "/img/pic.png", fmt.tprintf("%s\\pic.png", img), ""},
+				{"the page's own folder first", "/near.png", fmt.tprintf("%s\\near.png", deep), ""},
+				{"in no folder above: a notice", "/img/none-6fb.png", "", "could not be found"},
+				{"a parent walk in the source is refused", "/../img/pic.png", "", "could not be found"},
+				{"a drive in the source is refused", "/C:/img/pic.png", "", "could not be found"},
+			}
+			for c in rows {
+				tab := ht_tab(fmt.tprintf("<p><img src=\"%s\" alt=\"r\"></p>", c.src), fmt.tprintf("%s\\page.html", deep))
+				tab.md_mode = .Preview
+				r := shot(&h, &m, tab)
+				ok: bool
+				if c.want != "" {
+					e := md_img_peek(md_img_reader_key(c.want))
+					ok = r.alien == 0 && e != nil && e.state == .Ready && r.l.img_key == md_img_reader_key(c.want) && !r.l.embed_msg
+				} else {
+					ok = r.alien == 0 && r.l.embed_msg && strings.contains(r.l.store, c.note)
+				}
+				ht_chk(&bad, ok, fmt.tprintf("%s: %s -> %q (key %q, notice %q, foreign %d)", c.name, c.src, c.want, r.l.img_key, r.l.store if r.l.embed_msg else "", r.alien))
+				if c.name == "two folders up" {
+					s := tab.html.shadow
+					n0 := html_root_stats
+					a1, _ := html_image_path(s, `\img\pic.png`)
+					n1 := html_root_stats
+					a2, _ := html_image_path(s, `\img\pic.png`)
+					ht_chk(&bad, n1 == n0 && html_root_stats == n1 && a1 == a2 && a1 == c.want, fmt.tprintf("...asked again, the answer comes from the view's cache: no stat (%d, then %d)", n1 - n0, html_root_stats - n1))
+				}
+				ht_tab_close(tab)
+			}
+			// A page on a share never walks: the first candidate is not .Local, so
+			// nothing is stat'd and the door alone judges it.
+			{
+				// A bare Document: only its path is read, so no file or share is opened.
+				share := new(Document)
+				defer free(share)
+				share.path = `\\host.example\share\site\page.html`
+				n0 := html_root_stats
+				a, ok := html_image_path(share, `\img\pic.png`)
+				ht_chk(&bad, ok && a == `\\host.example\share\site\img\pic.png` && html_root_stats == n0, fmt.tprintf("a page on a share: the page's folder, nothing stat'd (%q, %d stats)", a, html_root_stats - n0))
+			}
+		}
+
 		fmt.println("-- data: images: a bytes job, no file read, the hash as the key --")
 		{
 			url := strings.concatenate({"data:image/png;base64,", b64(PNG)}, context.temp_allocator)
