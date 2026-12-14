@@ -16367,6 +16367,116 @@ Sabotage of the review fixes (each put back after):
 | 8: uninstall goes on when the exe cannot be removed | `FAIL exe held open: refused, the Apps entry and the associations are still there ("")` |
 | 12: leading zeros accepted | `FAIL "01.02.03" refused`, `FAIL "v0.0139.0" refused` |
 
+## 6fc. The license: key, offline check, daily reminder, update window (2026-12-13, v0.141.0, branch `feat/licence`)
+
+Design: `docs/superpowers/specs/2026-12-13-license.md` (committed before the code). Inputs:
+`research/commerce-2026-12-13.md` §4 and §5, the owner's decisions P01 to P10 and D1 to D8
+(`docs/ui-redesign/decisions/answers-2026-12-13.md`). Owner rule of 2026-12-13: new text is
+American English, so this batch says "license" everywhere, and renames the §6ez seam
+`update_licence_allows` to `update_license_allows`. The branch name stays `feat/licence`.
+
+What the owner decided, built as given: one paid product with every feature on (Model C); 14
+quiet days from the first run, then the existing non-modal notice at most once a day, at the
+first save of the day; $30, never "one-time"; an Ed25519-signed text key with the name, the
+Paddle order ID, the issue date, the "updates until" date and a key ID, no email, checked
+offline only; a license key pair separate from the release key pair; 3 years of updates from
+the issue or renewal date, compared with the release's SIGNED date; revocation compiled in.
+
+### What was built
+
+| Part | Where |
+|---|---|
+| **The check, in one procedure** (parse, trusted key, signature, then revoked) | `src/base/license.odin` `license_check` |
+| The key format, the dates, the reminder rule, the update rule (pure, odin-tested) | `src/base/license.odin` |
+| The compiled-in trust and revoked list | `src/program/license_pubkey.txt` (`none`), `src/program/license_revoked.txt` |
+| The store, the reminder, Enter / Remove / Buy, About's line | `src/program/license.odin` |
+| The update window on the worker (a copy, taken at spawn) | `update_license_allows` in `src/program/update_apply.odin`; `Update_Check.lic` in `update.odin` |
+| The local calendar day | `src/platform/file.odin` `local_date` |
+| The signing tool | `tools/sign/license.odin` -> `newtpad-sign license-keygen [--rotate] / license / license-verify` |
+| The tests | `src/base/license_test.odin`, `licensetest` (`src/program/test_license.odin`), `updateapplytest`, `tools\sign\test.ps1` |
+
+Files in the session root: `license.txt` (the canonical block, written only after the check
+passes) and `license-state.txt` (`first_run`, `last_reminder`, local calendar days).
+
+UI: the reminder is an Info notice "Newtpad is free to evaluate. A license is $30." [Buy license]
+[Enter key]. Settings > About has a "License" row: "Not licensed. A license is $30, with 3
+years of updates. Copy your key, then click Paste license key." with [Buy license] [Paste license key], or
+"Licensed to <name>. Updates until <date>." with [Remove license key]. The old software license
+row is now labeled "License terms". Palette: Enter License Key (pastes from the clipboard),
+Remove License Key, Buy a License. A refused update: "Could not update: updates released after
+<date> need a license renewal. Newtpad <version> still works." [Renew license]. The buy page is
+`LICENSE_BUY_URL :: "https://newtpad.app/buy"`, marked TODO for the owner, and opens only on a
+click.
+
+### Choices made here (each in the spec)
+
+- **Evaluation gets every update.** Research §4.4: "An evaluator should always run the newest
+  build." No key, a refused key and a revoked key are all evaluation.
+- **The clock.** The 14 days and the once-a-day rule use the local calendar, so they cannot use
+  the signed date. A `first_run` in the future is reset to today (the clock set back can only
+  delay the reminder by 14 days, never force it). `last_reminder != today`, not `<`, so a date in
+  the future shows the reminder once and does not silence it for months. The day is also kept in
+  memory, so an unwritable state file still gives once a day, never every save. Before it shows,
+  the process reads both files again (torn-off windows are processes).
+- **Entering a key is a paste from the clipboard**, checked at once, one line back. No new
+  multi-line control for one use.
+- **Remove asks no question**: the key is still in the user's email.
+- **A licensed user never sees the reminder**, also after the window ends (decision 7).
+- **The "available" notice is unchanged**: the release date is in the `.sig`, which is read only
+  at the download, so it cannot say "needs a renewal" yet.
+
+### Checks
+
+- `odin test src\base` 358/358, `src\ui` 78/78; `tools\sign\test.ps1` all ok.
+- `licensetest`, `updateapplytest`, `updatetest`, `installtest`, `settingstest`, `menutest`,
+  `modeguardtest`: all ok. `tools\sweep.ps1` (plain): 205 modes, red 1, which was
+  `filetypeseamtest` flagging a `has_suffix` on a path in the new `test_license.odin`; fixed
+  (a1a073e), then green alone. `python tools\drive\seamtest.py`: all ok.
+- Release exe: 2,834,432 bytes against 2,801,664 for main at 94e7250, built the same way:
+  +32,768 bytes.
+- Picture: `docs/ui-redesign/progress/license/board-1.png` (hidden driven instances, light top,
+  dark bottom): the reminder after a save, About not licensed, About licensed (a key signed by
+  the test seed, which only a test build trusts), the update-refused note. The folder says
+  "license" under the owner's American English rule.
+
+Sabotage (each put back after; the FAIL line it gave):
+
+| Bug put back | FAIL line |
+|---|---|
+| The signature check skipped | `license_check_order: "name Jane Example" -> "name Jane Exampla": want Bad_Signature, got Ok` (and each other field) |
+| Revoked checked before the signature | `a forgery of a revoked order is a bad signature, not Revoked: Revoked` |
+| `last_shown < today` instead of `!=` | `last shown in the future (the clock went back): due once, not silenced` |
+| The window `< 0` instead of `<= 0` | `license_update_rule: a release ON the last day` |
+| CR not stripped in the parse | `license_parse_tolerance: CRLF: Not_License` |
+| `license-keygen` guard skipped | `FAIL license-keygen while the public file trusts a key: refused, unchanged`, `FAIL license-keygen --rotate: k2 ADDED, k1 still trusted` |
+| No re-read of the two files before the reminder | `FAIL another window showed it today (license-state.txt): not again`, `FAIL a key entered in another window: no reminder, and this window is licensed`, `FAIL licensed: none, months later` |
+| The worker gets no license window (no copy at spawn) | `FAIL the note says the date and that this version still works: "Newtpad 0.139.0 is installed. Restart to use it."`, `FAIL nothing was installed` |
+| The reminder also at a failed save | `FAIL the next save that works: the reminder` |
+| A future first_run kept | `FAIL a first run in the future: today (delayed, never forced)` |
+| The day kept only when the file write works | `FAIL a failed save: no reminder, shown or waiting`, `FAIL and not at the next saves (the in-memory guard)` |
+
+### Owed
+
+- The "available" notice could fetch the `.sig` first and say "needs a renewal".
+- A licensed user who copies a newer build by hand runs it with no reminder (the build date is
+  not compared at start).
+- A licensed user past the window can remove the key and update as an evaluator; the reminder
+  then comes back. Accepted (honor system).
+- The Store build (D3): a seam only.
+- The EULA text (D6) is the owner's.
+- The owner's one-time step: make the real license key (below) and commit
+  `license_pubkey.txt`.
+
+```
+odin build tools\sign -collection:src=src -out:build\newtpad-sign.exe
+build\newtpad-sign.exe license-keygen
+build\newtpad-sign.exe license --name "Jane Example" --order txn_01... [--date YYYY-MM-DD] [--years 3]
+```
+
+`license-keygen` writes `%USERPROFILE%\.newtpad-release\license-ed25519.key` (back it up; it is
+not the release key) and appends `k1 <hex>` to `src\program\license_pubkey.txt`. A renewal is
+the same `license` command with `--date` set to the renewal day.
+
 ## 7. Build environment (Windows, this machine)
 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
